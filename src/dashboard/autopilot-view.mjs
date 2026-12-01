@@ -2,12 +2,10 @@
 // 원장 전체를 다시 읽지 않는다: 대시보드가 이미 증분으로 읽은 snapshot.entries·snapshot.center만 쓴다.
 // GitHub를 부르지 않고 카드·온톨로지 파일을 직접 읽지 않는다.
 import { autopilotState, storedDecideAfterMs } from "../autopilot.mjs";
-import { stage } from "../review-flow.mjs";
-import { normalizeSha, sameCommit } from "../review-sha.mjs";
+import { indexCardsByKey, judgeReviews, reviewsFromCenter } from "../merge-check.mjs";
+import { normalizeSha } from "../review-sha.mjs";
 import { registeredCenterWorks } from "../center-wall.mjs";
 import { prNumbers } from "../dashboard-kanban.mjs";
-
-const date = (value) => Date.parse(value) || 0;
 
 // 원장 뒤에서부터 마지막 autopilot 사건 하나를 찾는다(복사 없음, watchAutopilotExpiry와 같은 방식).
 // autopilotState는 마지막 autopilot 사건만 보므로 그 하나만 넘겨도 결과가 같다.
@@ -35,30 +33,16 @@ export function autopilotStrip(snapshot, now = Date.now()) {
 }
 
 // ---- 머지 요청 줄 ----
-// 업무에 연결된 review 단계 실행 중 낡지 않은 pass·changes 판정(src/merge-check.mjs currentReviews와 같은 규칙).
-// 같은 함수를 그대로 쓰면 카드 목록·원장을 다시 읽어야 해서(상주 경로 비용) 이미 만든 center.cards로 같은 계산을 한다.
-// 같은 결과인지는 tests/dashboard-autopilot-view.test.mjs가 mergeCheck와 맞춰 본다.
-export function reviewsOfWork(center, work) {
-  const picks = [];
-  (work?.executions ?? []).forEach((link, index) => {
-    const card = (center?.cards ?? []).find((c) => c.key === link.key);
-    if (!card || (link.phase !== "review" && card.rallyStep !== "review")) return;
-    const s = stage(card);
-    if (s.outcome === "pass" || s.outcome === "changes")
-      picks.push({ key: card.key, at: s.resultAt, outcome: s.outcome, index, sha: normalizeSha(card.result?.reviewedSha) });
-  });
-  return picks.sort((a, b) => date(b.at) - date(a.at) || b.index - a.index);
+// 업무에 연결된 review 단계 실행 중 낡지 않은 pass·changes 판정(src/merge-check.mjs 순수 함수 공유).
+// 카드 목록·원장을 다시 읽지 않고 이미 만든 snapshot.center.cards(Map 1회 색인)로 계산한다.
+// 10배 점검: 상주 대시보드 요청 경로다. mergeContext에서 카드 Map을 1회만 만들어 O(N*M) → O(N+M)로 낮춘다.
+export function reviewsOfWork(center, work, cardsByKey = null) {
+  return reviewsFromCenter(center, work, cardsByKey);
 }
 
-// merge-check의 판정 부분(mergeCheck 본문과 같은 순서·같은 말).
+// merge-check의 역할별 최신 판정 규칙을 그대로 공유한다.
 export function judgeHead(reviews, headSha) {
-  const passes = reviews.filter((r) => r.outcome === "pass");
-  if (!passes.length) return "검수 pass 없음";
-  if (!passes.some((r) => r.sha)) return "검수 SHA 없음";
-  const same = reviews.filter((r) => r.sha && sameCommit(r.sha, headSha));
-  if (!same.length) return "다름";
-  if (same.some((x) => same.some((y) => !sameCommit(x.sha, y.sha)))) return "모호";
-  return same[0].outcome === "pass" ? "같음" : "같은 커밋 검수 changes";
+  return judgeReviews(reviews, headSha).result;
 }
 
 // 결정 글에 적힌 PR head: "head: <sha>"·"head SHA <sha>"·"headRefOid=<sha>" 꼴만. 7~40자리 16진이 아니면 모른다.
@@ -82,18 +66,27 @@ export function mergeLineInfo(snapshot, decision, ctx = mergeContext(snapshot)) 
   const head = prHeadOf(decision);
   const base = { prs: prNumbers(decision), head, ci: ciLineOf(decision), ciAt: decision.at ?? null };
   if (!work || !snapshot.center) return { ...base, work: workKey ?? null, reviewSha: null, review: "검수 기록 모름", match: null };
-  const reviews = reviewsOfWork(snapshot.center, work);
+  const reviews = reviewsOfWork(snapshot.center, work, ctx.cardsByKey);
   const pass = reviews.find((r) => r.outcome === "pass") ?? null;
   const reviewSha = pass?.sha ?? null;
   const review = !pass ? "검수 pass 없음" : reviewSha ? "pass" : "검수 SHA 없음";
   return { ...base, work: work.key, reviewSha, review, match: head ? judgeHead(reviews, head) : null };
 }
 
-// 한 응답 안에서 업무 찾기를 한 번만 만든다.
+// 한 응답 안에서 업무·카드 찾기를 한 번만 만든다.
+// cardsByKey는 머지 요청 줄이 실제 연결 업무를 판정할 때만 1회 지연 색인한다(머지 요청 0건 응답 비용 0).
 export function mergeContext(snapshot) {
   const works = (() => { try { return registeredCenterWorks(snapshot).works ?? []; } catch { return []; } })();
   const byKey = new Map(works.map((w) => [w.key, w]));
   const byCard = new Map();
   for (const w of works) for (const link of w.executions ?? []) if (!byCard.has(link.key)) byCard.set(link.key, w.key);
-  return { byKey, byCard };
+  let cachedCardsByKey = null;
+  return {
+    byKey,
+    byCard,
+    get cardsByKey() {
+      if (!cachedCardsByKey) cachedCardsByKey = indexCardsByKey(snapshot?.center?.cards);
+      return cachedCardsByKey;
+    },
+  };
 }

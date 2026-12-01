@@ -13,7 +13,7 @@ import { readLedger } from "../src/ledger.mjs";
 import { buildCardCenter } from "../src/card-center.mjs";
 import { mergeCheck } from "../src/merge-check.mjs";
 import { autopilotState } from "../src/autopilot.mjs";
-import { autopilotStrip, prHeadOf, ciLineOf, reviewsOfWork, judgeHead, mergeLineInfo } from "../src/dashboard/autopilot-view.mjs";
+import { autopilotStrip, prHeadOf, ciLineOf, reviewsOfWork, judgeHead, mergeLineInfo, mergeContext } from "../src/dashboard/autopilot-view.mjs";
 import { frontStrip } from "../src/dashboard/front.mjs";
 
 // Why: PR3 Autopilot 띠가 스냅샷(최신 상태 결정)으로도 autopilot status와 같은 켜짐/꺼짐을 내는지,
@@ -82,21 +82,23 @@ function fixture() {
   createDatabase(home); writeStorageMarker(home, "sqlite");
   const store = new WorkStore(home), cards = new CardStore(home);
   store.create({ key: "repo/w", title: "업무", goal: "결과", scope: "범위", acceptance: "조건", owner: "감독", repoPath: repoDir });
-  const addReview = (round) => {
+  const addReview = (round, { role = "rv-test", assign = true } = {}) => {
     store.change("repo/w", "execute", { title: `검수${round}`, body: `# 검수\n\n## 읽고 시작할 것\n- ${home}/AGENTS.md — 규칙\n`, phase: "review", round: String(round) },
       { revision: store.get("repo/w").revision, by: "감독", note: "검수 발령" });
     const key = store.get("repo/w").executions.at(-1).key;
-    cards.update(key, { status: "assigned", scope: "범위", board: "b", role: "rv-test", rallyId: "w", rallyTitle: "업무", rallyRound: String(round), rallyStep: "review" },
-      { revision: cards.get(key).revision, by: "감독", note: "발령", manual: true });
+    if (assign) {
+      cards.update(key, { status: "assigned", scope: "범위", board: "b", role, rallyId: "w", rallyTitle: "업무", rallyRound: String(round), rallyStep: "review" },
+        { revision: cards.get(key).revision, by: "감독", note: "발령", manual: true });
+    }
     return key;
   };
-  const report = (key, outcome, flags = {}) => {
+  const report = (key, outcome, flags = {}, by = "rv-test") => {
     const card = cards.get(key);
     fs.writeFileSync(card.resultPath, `검수 결과 ${key}`);
-    return cardCommand(["report", key], { revision: card.revision, outcome, ...flags }, { home, by: "rv-test" });
+    return cardCommand(["report", key], { revision: card.revision, outcome, ...flags }, { home, by });
   };
   const center = () => buildCardCenter({ cards: new CardStore(home).list(), entries: readLedger(home), tree: [], runtimeKnown: false });
-  return { home, store, addReview, report, center };
+  return { home, store, cards, addReview, report, center };
 }
 
 test("머지 줄 판정은 mergeCheck와 같다: pass 없음·SHA 없음·같음·다름·changes", () => {
@@ -136,4 +138,93 @@ test("mergeLineInfo: 연결 업무가 없으면 '검수 기록 모름', 있으�
   assert.equal(linked.ci, "CI 통과");
   const noHead = mergeLineInfo(shaped, { id: "d", work: "repo/w", at: iso(NOW) });
   assert.equal(noHead.match, null, "PR head가 결정 글에 없으면 같음/다름을 말하지 않는다");
+});
+
+test("PR-A 대시보드 동등 판정: 다중 검수자·같은 역할 재판정·교대 superseded·역할 없음이 mergeCheck와 일치한다", () => {
+  const compare = (f, head) => {
+    const expected = mergeCheck("repo/w", { head }, { home: f.home }).result;
+    const center = f.center();
+    const work = f.store.get("repo/w");
+    assert.equal(judgeHead(reviewsOfWork(center, work), head), expected);
+    const shaped = { center, entries: [], ledgerLines: 0, decisions: [], home: f.home, registeredWorks: f.store.list() };
+    assert.equal(mergeLineInfo(shaped, { id: "d", work: "repo/w", question: `PR head: ${head}`, at: iso(NOW) }).match, expected);
+    return expected;
+  };
+
+  // 대입표 1행: A changes → B pass / B pass → A changes
+  const ab = fixture();
+  ab.report(ab.addReview(1, { role: "rv-a" }), "changes", { sha: A }, "rv-a");
+  ab.report(ab.addReview(2, { role: "rv-b" }), "pass", { sha: A }, "rv-b");
+  assert.equal(compare(ab, A), "같은 커밋 검수 changes");
+
+  const ba = fixture();
+  ba.report(ba.addReview(1, { role: "rv-b" }), "pass", { sha: A }, "rv-b");
+  ba.report(ba.addReview(2, { role: "rv-a" }), "changes", { sha: A }, "rv-a");
+  assert.equal(compare(ba, A), "같은 커밋 검수 changes");
+
+  // 대입표 3행: 같은 역할 A가 재판정 pass
+  ab.report(ab.addReview(3, { role: "rv-a" }), "pass", { sha: A }, "rv-a");
+  assert.equal(compare(ab, A), "같음");
+
+  // 대입표 4행: 교대 시 앞 changes 카드 superseded 전환 전후
+  const rot = fixture();
+  const oldKey = rot.addReview(1, { role: "rv-old" });
+  const newKey = rot.addReview(2, { role: "rv-new" });
+  rot.report(oldKey, "changes", { sha: A }, "rv-old");
+  rot.report(newKey, "pass", { sha: A }, "rv-new");
+  assert.equal(compare(rot, A), "같은 커밋 검수 changes");
+  rot.cards.update(oldKey, { status: "superseded", replacedBy: newKey }, { revision: rot.cards.get(oldKey).revision, by: "감독", note: "교대 대체" });
+  assert.equal(compare(rot, A), "같음");
+
+  // 담당 역할 없는 카드 2장: changes 뒤 pass
+  const anon = fixture();
+  anon.report(anon.addReview(1, { assign: false }), "changes", { sha: A }, "사람");
+  anon.report(anon.addReview(2, { assign: false }), "pass", { sha: A }, "사람");
+  assert.equal(compare(anon, A), "같은 커밋 검수 changes");
+});
+
+test("PR-A 2라운드: mergeContext는 머지 요청 0건일 때 카드를 색인하지 않고, 2건 이상일 때 1회만 색인한다", () => {
+  const f = fixture();
+  f.report(f.addReview(1, { role: "rv-a" }), "pass", { sha: A }, "rv-a");
+  const rawCenter = f.center();
+  let reads = 0;
+  let iterations = 0;
+  const trackedCards = Object.assign([...rawCenter.cards], {
+    [Symbol.iterator]() {
+      iterations++;
+      return Array.prototype[Symbol.iterator].call(this);
+    },
+  });
+  const trackedCenter = {
+    ...rawCenter,
+    get cards() {
+      reads++;
+      return trackedCards;
+    },
+  };
+  const shaped = { center: trackedCenter, entries: [], ledgerLines: 0, decisions: [], home: f.home, registeredWorks: f.store.list() };
+
+  // (a) 머지 요청 0건: mergeContext 생성, 비-머지 질문 frontStrip, 연결 업무 없는 결정 모두 카드 색인 0회
+  const ctx = mergeContext(shaped);
+  assert.equal(reads, 0);
+  assert.equal(iterations, 0);
+  frontStrip({
+    decisions: [{ id: "q1", status: "open", to: "@user", requestedBy: "슈퍼", card: "repo/c", question: "그냥 질문" }],
+    stoppedRows: [],
+    mergeInfo: (d) => mergeLineInfo(shaped, d, ctx),
+  });
+  assert.equal(reads, 0);
+  assert.equal(iterations, 0);
+  assert.equal(mergeLineInfo(shaped, { id: "d0", card: "nowhere/c", at: iso(NOW) }, ctx).review, "검수 기록 모름");
+  assert.equal(reads, 0);
+  assert.equal(iterations, 0);
+
+  // (b) 머지 요청 2건: 같은 ctx를 공유하면 카드 색인은 첫 조회 때 1회만 일어난다
+  const d1 = { id: "m1", status: "open", to: "@user", requestedBy: "슈퍼", work: "repo/w", question: `https://github.com/o/r/pull/1\nPR head: ${A}`, at: iso(NOW) };
+  const d2 = { id: "m2", status: "open", to: "@user", requestedBy: "슈퍼", work: "repo/w", question: `https://github.com/o/r/pull/2\nPR head: ${A}`, at: iso(NOW) };
+  const out = frontStrip({ decisions: [d1, d2], stoppedRows: [], mergeInfo: (d) => mergeLineInfo(shaped, d, ctx) });
+  assert.equal(out.decisions[0].mergeInfo.match, "같음");
+  assert.equal(out.decisions[1].mergeInfo.match, "같음");
+  assert.equal(reads, 1);
+  assert.equal(iterations, 1);
 });
