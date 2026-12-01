@@ -334,8 +334,9 @@ test('17 화면 요청 판정은 그 호출 하나의 표식(부모 pid)이 맞�
 test('stop 비서 성공 출력의 다시 띄움 안내: 비서만, 막힌 길(up·reopen)과 실제 길(start·restart)을 같이 알린다', () => {
   const hint = secretaryStopHint('비서');
   assert.match(hint, /kadan start 비서 --profile secretary --hidden --cmd/);
-  assert.match(hint, /secretary-resume\.json/);
-  assert.match(hint, /kadan restart 비서/);
+  assert.match(hint, /<띄울 실행기 명령>/);
+  assert.doesNotMatch(hint, /secretary-resume\.json.*command/, '저장 파일을 복사하라는 안내는 없다');
+  assert.doesNotMatch(hint, /kadan restart 비서/, '체크포인트 없는 비서는 restart가 거절돼 안내에서 뺐다');
   assert.match(hint, /kadan up.*kadan reopen.*복원하지 않습니다/);
   for (const role of ['a-감독', '대시보드', 'watch', '디코']) assert.equal(secretaryStopHint(role), null, role);
 });
