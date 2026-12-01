@@ -10,6 +10,7 @@ import {readReviveState, writeReviveState, prepareRevive, acquireReviveLock} fro
 import {autopilotGuard, guardedReason} from '../src/autopilot-guard.mjs';
 import {normalizeForRevive, callWithoutExit, insideSession} from '../src/commands/infra-restart.mjs';
 import {wrapInfraEnv} from '../src/floor-tmux.mjs';
+import {secretaryStopHint} from '../src/commands/stop.mjs';
 import {spawnSync} from 'node:child_process';
 import {summarizeAutopilot} from '../src/autopilot-summary.mjs';
 
@@ -29,7 +30,7 @@ function world({startResult = 'started', startThrows = null, alive = true, home 
   return {home, calls, notices, records, deps, run};
 }
 
-test('1 Autopilot 켜짐 + 역할 세션: restart watch|대시보드는 통과, stop·restart --force는 거절하고 이유와 새 명령을 알린다', () => {
+test('1 Autopilot 켜짐 + 역할 세션: restart watch|대시보드와 stop·restart 비서는 통과, 비서 외 stop·restart --force는 거절하고 이유와 새 명령을 알린다', () => {
   const home = newHome();
   appendLedger({kind: 'autopilot', phase: 'on', by: '사람', text: 't', t: new Date(T0).toISOString(), to: [], delivered: []}, home);
   const entries = readLedger(home), env = {KADAN_ROLE: 'a-감독'}, base = {home, now: T0 + 1000, entries, env};
@@ -37,7 +38,13 @@ test('1 Autopilot 켜짐 + 역할 세션: restart watch|대시보드는 통과, 
     assert.equal(guardedReason('restart', [target], {}), null);
     autopilotGuard({...base, command: 'restart', args: [target], flags: {}});
   }
-  for (const target of ['watch', '대시보드', '디코', '비서']) {
+  // 비서는 켜진 동안에도 역할 세션이 끄고 다시 띄울 수 있다(2026-12-01 kyle). 다른 기반 프로세스는 그대로 거절한다.
+  assert.equal(guardedReason('stop', ['비서'], {}), null);
+  autopilotGuard({...base, command: 'stop', args: ['비서'], flags: {}});
+  assert.equal(guardedReason('restart', ['비서'], {}), null);
+  autopilotGuard({...base, command: 'restart', args: ['비서'], flags: {}});
+  assert.throws(() => autopilotGuard({...base, command: 'restart', args: ['비서'], flags: {force: true}}), error => error.exitCode === 2 && /restart --force/.test(error.message));
+  for (const target of ['watch', '대시보드', '디코']) {
     assert.throws(() => autopilotGuard({...base, command: 'stop', args: [target], flags: {}}), error => {
       assert.equal(error.exitCode, 2);
       assert.match(error.message, /자리를 비운 동안 아무도 못 봅니다/);
@@ -322,4 +329,13 @@ test('17 화면 요청 판정은 그 호출 하나의 표식(부모 pid)이 맞�
   const screen = run({KADAN_RESTART_SCREEN_PID: String(process.pid)});   // 이 호출의 부모(이 시험 프로세스)가 붙인 표식
   assert.equal(screen.status, 2);
   assert.match(screen.stderr, /화면에서는 감시기·대시보드를 다시 띄울 수 없습니다/);
+});
+
+test('stop 비서 성공 출력의 다시 띄움 안내: 비서만, 막힌 길(up·reopen)과 실제 길(start·restart)을 같이 알린다', () => {
+  const hint = secretaryStopHint('비서');
+  assert.match(hint, /kadan start 비서 --profile secretary --hidden --cmd/);
+  assert.match(hint, /secretary-resume\.json/);
+  assert.match(hint, /kadan restart 비서/);
+  assert.match(hint, /kadan up.*kadan reopen.*복원하지 않습니다/);
+  for (const role of ['a-감독', '대시보드', 'watch', '디코']) assert.equal(secretaryStopHint(role), null, role);
 });

@@ -6,6 +6,14 @@ import { createSelfStop, runSelfStopTail } from "../self-stop.mjs";
 
 export const STOP_USAGE = "사용법: kadan stop <역할>";
 
+// 비서를 끈 뒤 다시 띄우는 길. `kadan up`은 직접 끈 비서를 복원하지 않고(secretary-resume.mjs secretaryStart),
+// `kadan reopen`은 기반 프로세스를 거절한다(reopen.mjs). 남는 길은 저장된 대화 명령으로 `kadan start`다. 켜 둔 채 바꾸려면 `kadan restart 비서`가 한 번에 한다.
+export function secretaryStopHint(role) {
+  return role === "비서"
+    ? "다시 띄우려면: 데이터 폴더 secretary-resume.json의 command를 넣어 `kadan start 비서 --profile secretary --hidden --cmd \"<command>\"` (`kadan up`·`kadan reopen`은 직접 끈 비서를 복원하지 않습니다. 켜진 채 바꿀 때는 `kadan restart 비서`)"
+    : null;
+}
+
 export function cmdStop(argv, flags = {}) {
   const role = argv[0];
   if (!role) die(STOP_USAGE);
@@ -26,4 +34,6 @@ export function cmdStop(argv, flags = {}) {
   if (result.error) throw result.error;
   if (!result.ok) die(result.message, result.code);
   if (result.windowIncomplete) process.exitCode = 1;
+  const hint = secretaryStopHint(role);
+  if (hint) console.log(hint);
 }
