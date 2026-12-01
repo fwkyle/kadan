@@ -25,7 +25,7 @@ export const WORK_FLAGS={
  list:['repo','status','open'],
  show:[],
  update:[...REVISION_NOTE,'title','goal','scope','acceptance','owner','board','preset','progress','next-action','turn-owner','status','wait-until'],
- execute:[...REVISION_NOTE,'phase','round','title','body-file','difficulty','assign','dispatch'],
+ execute:[...REVISION_NOTE,'phase','round','title','body-file','difficulty','assign','dispatch','allow-old-runner'],
  // unlink는 --phase·--round를 읽지 않지만 문서가 link와 묶어 적었다(docs 쪽 정리는 감독 판단) — 거절하지 않는다.
  link:[...REVISION_NOTE,'execution','phase','round'],
  unlink:[...REVISION_NOTE,'execution','phase','round'],
@@ -70,7 +70,9 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
   if(typeof send!=='function')throw new Error('이 환경에서는 --dispatch 전송을 할 수 없다');
   const session=`kadan-${role}`,start=readLedger(home).filter(e=>e.kind==='start'&&e.session===session).at(-1);
   dispatch=send({role,pid:start?.panePid??start?.rottiePid??null,message,taskId:identity.taskIdFor(card),workKey:work.key,executionKey:card.key,
-   roleProfile:flags.phase==='review'?'reviewer':'worker',transmit:fn=>fn()});
+   roleProfile:flags.phase==='review'?'reviewer':'worker',
+   ...(flags['allow-old-runner']!==undefined?{allowOldRunner:flags['allow-old-runner']}:{}),
+   transmit:fn=>fn()});
  }
  return {work:store.get(work.key),card,plan:{board:work.board,taskId:identity.taskIdFor(card)},dispatch};
 }
@@ -164,7 +166,7 @@ function workCommandInner(args,flags,context){
  const [action='list',key]=args,store=new WorkStore(home);
  if(flags.help&&action.startsWith('auto-'))return 'kadan work auto-configure <업무키> --revision N --implementation 원본카드키 --review 검수원본키 --worker 작업자 --reviewer 검수자 [--notify 감독 --deadline 기존시한 --next-block] | auto-show <업무키> | auto-report <업무키> --execution 현재실행키 --outcome implemented|pass|changes|exception [--result-file 기존절대경로] | auto-step <업무키> | auto-run <업무키> [--interval 초]. 상세: docs/automatic-review.md';
  if(action.startsWith('auto-'))return automaticReviewCommand(args,flags,context);
- if(flags.help)return 'kadan work create <저장소/업무ID> --title 제목 --goal 결과 --scope 전체범위 --acceptance 완료조건 --owner 책임감독 --repo-path 절대경로 [--board 판] [--preset 프리셋] | list [--repo 저장소] [--status open|hold|done|cancelled | --open (끝나지 않은 업무 = open·hold, --status와 함께 쓰지 않음)] | show <키> | update <키> --revision N --note 이유 [--preset 프리셋|""] [--progress 처리수·남은항목·재개위치] [--next-action 다음행동] [--turn-owner 현재차례] [--wait-until 24시간 안의 ISO 시각|none (그 시각까지 이 업무를 감독의 할 일로 세지 않음)] | execute <키> --revision N --phase implementation|review|fix|release|research|other --round N --title 실행제목 --body-file 지시문 --note 이유 [--difficulty hard (작업자 단계 실행만)] [--assign <역할> [--dispatch "<지시>"]] | link/unlink <키> --execution 저장소/실행ID --revision N --note 이유 [--phase 단계 --round N] | mail <키> --mail 우편ID --revision N --note 이유 | complete <키> --revision N --result 결과와근거 --note 이유 [--keep-roles] | cancel <키> --revision N --result 결과와근거 --note 이유 | reopen <키> --revision N --note 이유 | backfill-close [--apply] (끝난 업무에 남은 실행 카드 소급 닫기. 업무 키를 받지 않고, --apply가 없으면 미리보기만). 실행은 별도 ID로 발령하며 업무 완료로 세지 않습니다.';
+ if(flags.help)return 'kadan work create <저장소/업무ID> --title 제목 --goal 결과 --scope 전체범위 --acceptance 완료조건 --owner 책임감독 --repo-path 절대경로 [--board 판] [--preset 프리셋] | list [--repo 저장소] [--status open|hold|done|cancelled | --open (끝나지 않은 업무 = open·hold, --status와 함께 쓰지 않음)] | show <키> | update <키> --revision N --note 이유 [--preset 프리셋|""] [--progress 처리수·남은항목·재개위치] [--next-action 다음행동] [--turn-owner 현재차례] [--wait-until 24시간 안의 ISO 시각|none (그 시각까지 이 업무를 감독의 할 일로 세지 않음)] | execute <키> --revision N --phase implementation|review|fix|release|research|other --round N --title 실행제목 --body-file 지시문 --note 이유 [--difficulty hard (작업자 단계 실행만)] [--assign <역할> [--dispatch "<지시>" [--allow-old-runner "<이유>"]]] | link/unlink <키> --execution 저장소/실행ID --revision N --note 이유 [--phase 단계 --round N] | mail <키> --mail 우편ID --revision N --note 이유 | complete <키> --revision N --result 결과와근거 --note 이유 [--keep-roles] | cancel <키> --revision N --result 결과와근거 --note 이유 | reopen <키> --revision N --note 이유 | backfill-close [--apply] (끝난 업무에 남은 실행 카드 소급 닫기. 업무 키를 받지 않고, --apply가 없으면 미리보기만). 실행은 별도 ID로 발령하며 업무 완료로 세지 않습니다.';
  if(action==='list'){const works=listWorks(store,flags),summaries=operationsFlowSummaries(home,works);return works.map(({key,title,owner,status,revision,executions,preset,presetAuto})=>({key,title,owner,status,revision,...(preset?{preset,...(presetAuto?{presetAuto:true}:{})}:{}),executions:executions.length,followup:(({executions,...summary})=>summary)(summaries.get(key).followup),timing:summaries.get(key).timing}));}
  if(action==='show'){const work=store.get(key);return {...work,...operationsFlowSummaries(home,[work]).get(key),latestPassReviewSha:latestPassReview(home,work)};}
  if(action==='backfill-close')return backfillClose(args,flags,context);
@@ -175,6 +177,14 @@ function workCommandInner(args,flags,context){
  }
  const fields={};
  for(const [flag,field] of [['title','title'],['goal','goal'],['scope','scope'],['acceptance','acceptance'],['owner','owner'],['board','board'],['preset','preset'],['progress','progress'],['next-action','nextAction'],['turn-owner','turnOwner'],['status','status'],['wait-until','waitUntil'],['execution','execution'],['phase','phase'],['round','round'],['mail','mail'],['result','result'],['difficulty','difficulty']])if(flags[flag]!==undefined)fields[field]=flags[flag];
+ if(action==='execute'&&flags['allow-old-runner']!==undefined){
+  if(flags.dispatch==null){
+   throw Object.assign(new Error('--allow-old-runner는 --dispatch와 함께 쓴다'),{exitCode:2});
+  }
+  if(typeof flags['allow-old-runner']!=='string'||!flags['allow-old-runner'].trim()){
+   throw Object.assign(new Error('--allow-old-runner에는 이유가 필요하다 — 빈 이유는 예외가 아니다'),{exitCode:2});
+  }
+ }
  if(flags['body-file'])fields.body=fs.readFileSync(flags['body-file'],'utf8');
  if(action==='execute'&&(flags.assign!=null||flags.dispatch!=null)){
   if(flags.assign==null)throw new Error('--dispatch는 --assign <역할>과 함께 쓴다');

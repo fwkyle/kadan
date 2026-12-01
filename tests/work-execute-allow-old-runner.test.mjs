@@ -1,0 +1,273 @@
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {readLedger} from '../src/ledger.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {WorkStore} from '../src/work-store.mjs';
+import {workCommand} from '../src/work-command.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const cli = path.join(root, 'src/cli.mjs');
+const hasTmux = spawnSync('tmux', ['-V']).status === 0;
+const KEY = 'repo-a/work-allow';
+
+const RUNNERS = {
+  claude: {spawn: 'claude --model {model} --effort {effort} --dangerously-skip-permissions'},
+  codex: {spawn: 'codex -p lite --model "{model}" -c model_reasoning_effort="{effort}"'},
+};
+const SETTINGS = {
+  version: 1,
+  revision: 7,
+  activePreset: 'P1',
+  presets: {
+    P1: {
+      roles: {
+        worker: {runner: 'claude', model: 'worker-model', effort: 'high'},
+        reviewer: {runner: 'codex', model: 'primary-reviewer-model', effort: 'high'},
+      },
+    },
+  },
+  runners: RUNNERS,
+};
+
+function fixture() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-work-allow-'));
+  workCommand(['create', KEY], {
+    title: '업무', goal: '결과', scope: '범위', acceptance: '완료 조건',
+    owner: '감독', 'repo-path': home, board: '시험판',
+  }, {home, by: '감독'});
+  const body = path.join(home, 'card-body.md');
+  const ruleFile = path.join(home, 'rules.md');
+  fs.writeFileSync(ruleFile, '# 규칙\n');
+  fs.writeFileSync(body, `# 검수\n\n## 읽고 시작할 것\n- ${ruleFile} — 규칙\n`);
+  return {home, body};
+}
+
+function snapshot(home) {
+  const hash = crypto.createHash('sha256');
+  const walk = dir => {
+    const entries = fs.readdirSync(dir, {withFileTypes: true})
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else hash.update(`${path.relative(home, full)}\0${fs.readFileSync(full)}\0`);
+    }
+  };
+  walk(home);
+  return hash.digest('hex');
+}
+
+test('workCommand: --allow-old-runner는 send로 전달되고 미지정 시 키를 붙이지 않는다', () => {
+  const {home, body} = fixture();
+  const sent = [];
+  const send = payload => { sent.push(payload); return {sent: true}; };
+
+  workCommand(['execute', KEY], {
+    revision: '1', phase: 'review', round: '1', title: '검수 1', 'body-file': body,
+    note: '발령 1', assign: '검수자-1', dispatch: '검수 지시 1',
+  }, {home, by: '감독', send});
+  assert.equal(sent.length, 1);
+  assert.equal(Object.hasOwn(sent[0], 'allowOldRunner'), false);
+
+  workCommand(['execute', KEY], {
+    revision: '2', phase: 'review', round: '1', title: '검수 2', 'body-file': body,
+    note: '발령 2', assign: '검수자-2', dispatch: '검수 지시 2',
+    'allow-old-runner': '둘째 검수보조 예외',
+  }, {home, by: '감독', send});
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].allowOldRunner, '둘째 검수보조 예외');
+});
+
+test('workCommand: --dispatch 없거나 이유가 비면 store.change 전에 종료 2로 거절한다', () => {
+  const {home, body} = fixture();
+  const base = {
+    revision: '1', phase: 'review', round: '1', title: '검수', 'body-file': body, note: '시험',
+  };
+  const beforeRev = new WorkStore(home).get(KEY).revision;
+  const beforeSnap = snapshot(home);
+  const ctx = {home, by: '감독', send: () => ({sent: true})};
+
+  const withoutDispatch = [
+    {...base, 'allow-old-runner': '이유'},
+    {...base, assign: '검수자-2', 'allow-old-runner': '이유'},
+  ];
+  for (const flags of withoutDispatch) {
+    assert.throws(
+      () => workCommand(['execute', KEY], flags, ctx),
+      err => err?.exitCode === 2 && /--allow-old-runner는 --dispatch와 함께 쓴다/.test(err.message),
+    );
+  }
+
+  assert.throws(
+    () => workCommand(['execute', KEY], {
+      ...base, dispatch: '검수 지시', 'allow-old-runner': '이유',
+    }, ctx),
+    err => /--dispatch는 --assign <역할>과 함께 쓴다/.test(err?.message ?? ''),
+  );
+
+  for (const blank of ['', '   ', true, ['a', 'b'], null]) {
+    assert.throws(
+      () => workCommand(['execute', KEY], {
+        ...base, assign: '검수자-2', dispatch: '검수 지시', 'allow-old-runner': blank,
+      }, ctx),
+      err => err?.exitCode === 2 && /--allow-old-runner에는 이유가 필요하다/.test(err.message),
+      String(blank),
+    );
+  }
+
+  assert.equal(new WorkStore(home).get(KEY).revision, beforeRev);
+  assert.equal(snapshot(home), beforeSnap);
+});
+
+test('workCommand: execute 도움말에 --allow-old-runner가 표시된다', () => {
+  const {home} = fixture();
+  const help = workCommand(['execute'], {help: true}, {home, by: '감독'});
+  assert.match(help, /--allow-old-runner "<이유>"/);
+});
+
+test('실제 CLI+격리 tmux: work execute --allow-old-runner 통과·거절 및 원장 기록', {skip: !hasTmux}, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-work-allow-cli-'));
+  const auxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-work-allow-aux-'));
+  const socket = path.basename(home);
+  const env = {
+    ...process.env,
+    KADAN_HOME: home,
+    KADAN_SOCKET: socket,
+    KADAN_WINDOW: 'none',
+    KADAN_FLOOR: 'tmux',
+    KADAN_NOTIFY: 'off',
+    KADAN_ROLE: '',
+  };
+  const call = (...args) => spawnSync(process.execPath, [cli, ...args], {
+    env, cwd: os.tmpdir(), encoding: 'utf8', timeout: 15000,
+  });
+  const run = (...args) => {
+    const res = call(...args);
+    assert.equal(res.status, 0, `${args.join(' ')}: ${res.stderr}`);
+    return res;
+  };
+  const tmux = (...args) => spawnSync('tmux', ['-L', socket, ...args], {env, encoding: 'utf8'});
+
+  fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify(SETTINGS));
+  const receiver = path.join(auxDir, 'codex.mjs');
+  fs.writeFileSync(
+    receiver,
+    "process.stdout.write('› ');" +
+    "import fs from 'node:fs';import path from 'node:path';" +
+    `const dir=${JSON.stringify(auxDir)};` +
+    "process.stdin.on('data',b=>fs.appendFileSync(path.join(dir,process.env.KADAN_ROLE+'.received'),b));" +
+    "fs.writeFileSync(path.join(dir,process.env.KADAN_ROLE+'.ready'),'ready');\n",
+  );
+  const harness = path.join(auxDir, 'codex');
+  fs.writeFileSync(
+    harness,
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(receiver)} "$@"\n`,
+  );
+  fs.chmodSync(harness, 0o755);
+
+  const ruleFile = path.join(auxDir, 'rules.md');
+  const bodyFile = path.join(auxDir, 'body.md');
+  fs.writeFileSync(ruleFile, '# 규칙\n');
+  fs.writeFileSync(bodyFile, `# 검수\n\n## 읽고 시작할 것\n- ${ruleFile} — 규칙\n`);
+
+  const started = [];
+  try {
+    const help = run('work', 'execute', '--help');
+    assert.match(help.stdout, /--allow-old-runner/);
+
+    run(
+      'work', 'create', KEY,
+      '--title', '업무', '--goal', '목표', '--scope', '범위', '--acceptance', '조건',
+      '--owner', '감독', '--board', '시험판', '--repo-path', auxDir,
+    );
+    run(
+      'start', 'rev-alt', '--hidden', '--profile', 'reviewer',
+      '--cmd', `${harness} --model alt-reviewer-model`,
+      '--reason', '둘째 검수보조 시험', '--no-prompt',
+    );
+    started.push('kadan-rev-alt');
+
+    const beforeRev = new WorkStore(home).get(KEY).revision;
+    const beforeCards = new CardStore(home).list().length;
+    const beforeLedger = readLedger(home).length;
+    const beforeSnap = snapshot(home);
+
+    const noDispatchCases = [
+      ['work', 'execute', KEY, '--revision', '1', '--phase', 'review', '--round', '1',
+        '--title', '검수', '--body-file', bodyFile, '--note', '시험', '--allow-old-runner', '예외'],
+      ['work', 'execute', KEY, '--revision', '1', '--phase', 'review', '--round', '1',
+        '--title', '검수', '--body-file', bodyFile, '--note', '시험',
+        '--assign', 'rev-alt', '--allow-old-runner', '예외'],
+    ];
+    for (const argv of noDispatchCases) {
+      const res = call(...argv);
+      assert.equal(res.status, 2, res.stdout + res.stderr);
+      assert.equal(res.stdout, '');
+      assert.match(res.stderr, /--allow-old-runner는 --dispatch와 함께 쓴다/);
+    }
+
+    const blankCases = [
+      ['--allow-old-runner', ''],
+      ['--allow-old-runner', '   '],
+      ['--allow-old-runner'],
+    ];
+    for (const extra of blankCases) {
+      const res = call(
+        'work', 'execute', KEY, '--revision', '1', '--phase', 'review', '--round', '1',
+        '--title', '검수', '--body-file', bodyFile, '--note', '시험',
+        '--assign', 'rev-alt', '--dispatch', '검수 지시', ...extra,
+      );
+      assert.equal(res.status, 2, `${extra.join(' ')}: ${res.stdout}${res.stderr}`);
+      assert.equal(res.stdout, '');
+      assert.match(res.stderr, /--allow-old-runner에는 이유가 필요하다/);
+    }
+    assert.equal(new WorkStore(home).get(KEY).revision, beforeRev);
+    assert.equal(new CardStore(home).list().length, beforeCards);
+    assert.equal(readLedger(home).length, beforeLedger);
+    assert.equal(snapshot(home), beforeSnap);
+
+    // 옵션 없이 호출하면 기존처럼 KADAN_STALE_RUNNER로 거절된다
+    const denied = call(
+      'work', 'execute', KEY, '--revision', '1', '--phase', 'review', '--round', '1',
+      '--title', '검수 거절', '--body-file', bodyFile, '--note', '예외 없음',
+      '--assign', 'rev-alt', '--dispatch', '검수 지시',
+    );
+    assert.notEqual(denied.status, 0);
+    assert.match(denied.stderr, /옛 실행기·모델 세션이다/);
+    const sendsAfterDenied = readLedger(home).filter(e => e.kind === 'send');
+    assert.equal(sendsAfterDenied.length, 0);
+
+    // 이유를 적으면 guardedSend까지 전달돼 예외 통과 + stderr 경고 + 원장 runnerGuard 기록
+    const nextRev = String(new WorkStore(home).get(KEY).revision);
+    const allowed = run(
+      'work', 'execute', KEY, '--revision', nextRev, '--phase', 'review', '--round', '1',
+      '--title', '검수 통과', '--body-file', bodyFile, '--note', '예외 통과',
+      '--assign', 'rev-alt', '--dispatch', '검수 지시',
+      '--allow-old-runner', '둘째 검수보조 예외',
+    );
+    assert.match(allowed.stderr, /옛 세션 예외 통과\(--allow-old-runner\)/);
+    assert.match(allowed.stderr, /둘째 검수보조 예외/);
+    const parsed = JSON.parse(allowed.stdout);
+    assert.equal(parsed.card.role, 'rev-alt');
+    assert.equal(parsed.dispatch.runnerGuard.result, 'allowed');
+    assert.equal(parsed.dispatch.runnerGuard.reason, '둘째 검수보조 예외');
+
+    const sends = readLedger(home).filter(e => e.kind === 'send');
+    assert.equal(sends.length, 1);
+    assert.deepEqual(sends[0].runnerGuard, {
+      result: 'allowed',
+      code: 'runner-or-model',
+      reason: '둘째 검수보조 예외',
+      settingsRevision: 7,
+    });
+  } finally {
+    for (const s of started) tmux('kill-session', '-t', s);
+  }
+});
