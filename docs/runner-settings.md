@@ -611,6 +611,14 @@ kadan start <역할> --profile worker --fallback 2 --reason "1순위 429 확인"
 - 공통 선택 칸 `evidence`(open-file): 저장 여부와 무관하게 대화 ID를 드러내는 다른 파일(lock 등)의 정규식 목록(캡처 그룹 1개). 본체 사슬에서 서로 다른 ID가 둘 이상 보이면 restart가 거절한다. codex는 `thread-writer-locks/<ID>.lock`.
 - 공통 선택 칸 `stored`: 다시 열 대화의 저장 파일(`~/…/*/{conversation}.jsonl`, 한 칸에 `*` 허용). 없으면 "아직 저장되지 않음"으로 거절 — restart가 끄기 전에 막는다.
 
+**무거운 codex를 가벼운 프로필로 띄우기.** 플러그인·MCP 서버가 많아 codex 시작이 무거우면, 가벼운 설정만 담은 프로필 파일을 따로 만들고 `spawn` 틀에 `-p <이름>`을 넣으면 그 실행기로 띄우는 역할만 가볍게 시작한다(`codex --help` 0.166.0 기준 `-p, --profile`은 "`$CODEX_HOME/<이름>.config.toml`을 기본 사용자 설정 위에 겹친다"이고, `CODEX_HOME`을 따로 정하지 않으면 `~/.codex`다). 예를 들어 `~/.codex/lite.config.toml`에 쓰지 않을 플러그인·MCP 서버를 끄는 설정만 두고 아래처럼 `spawn`을 바꾼다. `-p`는 하위 명령(`resume`) 앞의 전역 옵션이라 `resume`·`fork` 틀이 `spawn` 뒤에 붙어도 그대로 이어진다.
+
+```
+kadan runners runner codex --spawn 'codex -p lite --model {model} -c model_reasoning_effort="{effort}"' --revision N --reason "가벼운 프로필로 시작"
+```
+
+주의: 프로필에는 모델·강도·`service_tier`를 넣지 않는다. 프로필은 기본 설정 위에 겹쳐지므로 거기에 값을 고정하면 실행기 표·전역 설정에서 정한 값을 덮는다(2026-12-01 프로필에 둔 `fast`가 실행기 표의 `ultrafast`를 덮은 일). 모델·강도는 `{model}`·`{effort}` 자리와 기존 설정에 맡긴다.
+
 ### 2026-10-14 실측 기준 값(확인일·버전은 조사 결과 참고)
 
 | 실행기 | resume | 대화 ID 출처 | 비고 |
