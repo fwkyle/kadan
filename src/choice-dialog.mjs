@@ -162,7 +162,8 @@ export function choiceDialog(screen) {
   if (typeof screen !== "string") return null;
   const account = accountSwitchDialog(screen);
   if (account) return { kind: "account", fingerprint: account.fingerprint, line: `This session belongs to another ${account.differsBy}`, account };
-  if (claudeLimitMenu(screen) || hasTrustPrompt(screen) || hasAgyTrustPrompt(screen)) return null;
+  // 바닥 줄부터 본다(대부분의 화면은 여기서 끝난다). 맞을 때만 다른 경로가 맡는 창인지 확인한다.
   const generic = genericChoiceDialog(screen);
-  return generic ? { kind: "generic", ...generic } : null;
+  if (!generic || claudeLimitMenu(screen) || hasTrustPrompt(screen) || hasAgyTrustPrompt(screen)) return null;
+  return { kind: "generic", ...generic };
 }
