@@ -16,7 +16,9 @@ import {LEVEL_FULL} from './autopilot-terms.mjs';
 //   예외(2026-11-24 kyle): `export --out`을 뺀 쓰기는 `--quote "<kyle 원문>"`이 비어 있지 않으면 통과하고, 명령이 설정 변경 사건(`runner-settings`)에
 //   원문·`viaChat: true`·쓴 역할(by)을 남긴다. `export --out`은 원장 사건이 없어 원문을 남길 수 없으므로 `--quote`로도 거절한다.
 // - `limit`: `run`·`status`·사용법은 통과. `set`(기준 개수 등 기계 설정 쓰기)은 거절.
-// - `stop`: 기반 프로세스(TARGETS = 비서·대시보드·디코·watch)만 거절. 작업자·검수자 세션 종료는 감독의 정상 정리라 통과.
+// - `stop`: 기반 프로세스(TARGETS 중 비서를 뺀 대시보드·디코·watch)만 거절. 작업자·검수자 세션 종료는 감독의 정상 정리라 통과.
+//   예외(2026-12-01 kyle): `stop 비서`는 통과. 비서 실행기를 바꾸는 정상 작업이고, 성공하면 stop 명령이 다시 띄울 길을 알린다.
+//   (`restart 비서`는 원래 `--force`만 거절이라 이 가드가 막은 적이 없다.)
 // - `restart watch|대시보드`: 통과(끄고 같은 명령 안에서 다시 띄운다). `restart --force`는 그대로 거절.
 // - `restart`: `--force`만 거절.
 // - `autopilot wingman`: 인자 없음(보기)만 통과. 이름 저장·`--clear`는 거절.
@@ -24,6 +26,7 @@ import {LEVEL_FULL} from './autopilot-terms.mjs';
 // - `autopilot repo`: 인자 없음·`list`·`show`만 통과. `autopilot repo <저장소> …`(쓰기)는 거절(저장소 이름이 list·show면 읽기로 본다).
 //   예외(2026-11-23 kyle): `--quote "<kyle 원문>"`이 비어 있지 않으면 통과하고 명령이 원장에 원문과 쓴 역할을 남긴다.
 // 거절 검사는 `--help`와 상관없이 먼저 한다(명령 함수가 --help를 무시하고 실행하던 길이 샜다, F1).
+const SECRETARY = '비서';
 const hasQuoteFlag = flags => typeof flags.quote === 'string' && flags.quote.trim() !== '';
 
 function runnersIsReadOnly(args, flags) {
@@ -38,7 +41,7 @@ function runnersIsReadOnly(args, flags) {
 export function guardedReason(command, args = [], flags = {}) {
   const [first] = args;
   if (command === 'restart' && flags.force) return 'restart --force';
-  if (command === 'stop' && TARGETS.includes(first)) return `stop ${first}`;
+  if (command === 'stop' && TARGETS.includes(first) && first !== SECRETARY) return `stop ${first}`;
   if (command === 'window' && first !== undefined && first !== 'show') return `window ${first}`;
   if (command === 'trash' && first !== undefined && first !== 'show') return `trash ${first}`;
   if (command === 'runners' && !runnersIsReadOnly(args, flags) && !(hasQuoteFlag(flags) && first !== 'export')) return `runners ${first}`;
