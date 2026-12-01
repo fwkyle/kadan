@@ -12,6 +12,7 @@ import {commandWords} from '../src/ai-identity.mjs';
 import {writeClaudeSettings, claudeSettingsPath} from '../src/stop-hook-settings.mjs';
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
 import {previewRow} from '../src/claude-refresh.mjs';
+import {inspectRecovery, restoreRecovery} from '../src/recovery.mjs';
 import {TABLE, settingsWith} from './helpers/runner-table.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
@@ -35,12 +36,12 @@ function fixture(cmd, {conversation = ID} = {}) {
   const home = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'secretary-table-'));
   const userHome = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'user-'));
   const entries = [{kind: 'start', floor: 'tmux', role: '비서', session: 'kadan-비서', panePid: '20', cwd: home,
-    roleProfile: 'secretary', cmd, by: '사람'}];
-  let pane = {pid: '20'};
+    roleProfile: 'secretary', rottieTerminalId: 'old', cmd, by: '사람'}];
+  let pane = {pid: '20', dead: false, created: '100'};
   const calls = [], guards = [];
   const floor = {name: 'tmux', alive: () => Boolean(pane), pid: () => pane?.pid,
     stop: () => { calls.push('stop'); pane = null; },
-    create: options => { calls.push(options); pane = {pid: '30'}; return {panePid: '30'}; }};
+    create: options => { calls.push(options); pane = {pid: '30', dead: false, created: '200'}; return {panePid: '30'}; }};
   const harness = commandWords(cmd)[0];
   // claude: 뿌리 본체(25)의 PID 파일. agy: 본체 사슬이 연 대화 파일.
   fs.mkdirSync(path.join(userHome, '.claude/sessions'), {recursive: true});
@@ -62,8 +63,12 @@ function fixture(cmd, {conversation = ID} = {}) {
   // restartRole이 쓰는 의존성: 조회 묶음이 deps 자체다(commands/restart.mjs restartDeps와 같은 꼴).
   const restartDeps = {...lookup, read: deps.read, record: deps.record, readSettings: deps.readSettings, pendingCards: () => [],
     closeWindow: () => ({}), openWindow: () => ({method: 'manual'}), beforeStop: () => {}};
+  // 로티 탭 복원(restoreRecovery)의 가짜 의존성: 가짜 로티가 탭 ID 'new'를 돌려준다. 실제 대화 대조는 시험이 값을 정한다.
+  const recoveryDeps = {home, read: deps.read, record: deps.record, entries, livePane: () => pane, create: floor.create,
+    secretaryConversation: () => conversation, warn: () => {},
+    spawn: () => { calls.push('attach'); return {status: 0, stdout: JSON.stringify({ok: true, result: {terminal: {id: 'new'}}})}; }};
   // 다시 뜬 세대의 실행기 본체도 같은 PID 파일(25)을 쓴다고 본다(가짜 프로세스).
-  return {home, userHome, entries, calls, guards, floor, deps, restartDeps, lookupCalls, settings,
+  return {home, userHome, entries, calls, guards, floor, deps, restartDeps, recoveryDeps, lookupCalls, settings,
     setPane: value => { pane = value; }};
 }
 
@@ -303,4 +308,48 @@ test('로티 탭 복원: 표 길 비서는 로티가 준 명령을 일반 역할
   advanceSecretaryCheckpoint(g.home, previous, next, fromRottie);
   assert.equal(readCheckpoint(g.home).startDigest, startDigest(next));
   assert.equal(readCheckpoint(g.home).command, checkpoint.command);
+});
+
+test('로티 탭 복원(끝까지): 자동 재개가 먼저면 같은 claude 대화의 살아 있는 비서에 탭만 붙이고, 대화가 다르면 거절한다', () => {
+  const f = fixture(CLAUDE);
+  checkpointSecretary(f.deps);
+  const context = inspectRecovery({terminal: 'old'}, f.recoveryDeps);
+  const fromRottie = `claude --model claude-test --effort low --resume ${ID}`;
+  f.setPane(null);
+  assert.equal(resumeSecretary(f.deps), 'restored');
+  const result = restoreRecovery({context: JSON.stringify(context), command: fromRottie, 'rottie-bin': '/fixture/rottie',
+    'allow-reuse': 'false'}, f.recoveryDeps);
+  assert.equal(result.terminalId, 'new');
+  assert.equal(result.context.panePid, '30');
+  assert.equal(f.calls.filter(call => typeof call === 'object').length, 1, '비서를 하나 더 띄우지 않는다');
+  assert.equal(f.entries.filter(e => e.kind === 'start').length, 2);
+
+  const g = fixture(CLAUDE);
+  checkpointSecretary(g.deps);
+  const other = inspectRecovery({terminal: 'old'}, g.recoveryDeps);
+  g.setPane(null);
+  resumeSecretary(g.deps);
+  g.recoveryDeps.secretaryConversation = () => OTHER;
+  assert.throws(() => restoreRecovery({context: JSON.stringify(other), command: fromRottie, 'rottie-bin': '/fixture/rottie'},
+    g.recoveryDeps), /실제 대화가 다릅니다/);
+  assert.equal(g.calls.filter(call => typeof call === 'object').length, 1);
+});
+
+test('로티 탭 복원(끝까지): 로티가 먼저면 claude 비서를 일반 역할 길로 띄우고(권한 옵션·Stop 훅 잇기), 체크포인트가 그 세대로 넘어간다', () => {
+  const f = fixture(CLAUDE);
+  writeClaudeSettings(f.home);
+  writeCodexSlot(f.home);
+  checkpointSecretary(f.deps);
+  const context = inspectRecovery({terminal: 'old'}, f.recoveryDeps);
+  f.setPane(null);
+  restoreRecovery({context: JSON.stringify(context), command: `claude --model claude-test --effort low --resume ${ID}`,
+    'rottie-bin': '/fixture/rottie'}, f.recoveryDeps);
+  assert.deepEqual(commandWords(f.calls[0].cmd), ['claude', '--settings', claudeSettingsPath(f.home), '--model', 'claude-test',
+    '--effort', 'low', '--resume', ID, '--dangerously-skip-permissions']);
+  const current = f.entries.findLast(e => e.kind === 'start');
+  assert.equal(current.cmd, f.calls[0].cmd);
+  assert.equal('modelFromSettings' in current || 'modelFromSettingsSkipped' in current, false, '비서 자리(codex) 값은 건드리지 않는다');
+  assert.equal(readCheckpoint(f.home).startDigest, startDigest(current));
+  assert.equal(resumeSecretary(f.deps), 'reused');
+  assert.equal(f.calls.filter(call => typeof call === 'object').length, 1);
 });

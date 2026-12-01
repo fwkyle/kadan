@@ -10,7 +10,7 @@ import {spawnSync} from 'node:child_process';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
-import {markStopped, readReviveState} from '../src/revive.mjs';
+import {readReviveState} from '../src/revive.mjs';
 import {writeClaudeSettings, claudeSettingsPath} from '../src/stop-hook-settings.mjs';
 import {UUID} from './helpers/runner-table.mjs';
 
@@ -57,7 +57,7 @@ function setup(t, port) {
         conversation: {kind: 'pid-json', path: `${path.join(dir, 'sessions')}/{pid}.json`, field: 'sessionId'}},
     },
     presets: {A: {label: '시험', roles: {secretary: {runner: 'codex', model: 'gpt-6-sol', effort: 'medium'}}}}}));
-  const launchFile = name => path.join(dir, `${name}-launches.jsonl`);
+  const launchFile = name => path.join(dir, `${name.replace('/', '-')}-launches.jsonl`);
   const db = path.join(conversations, `${AGY_ID}.db`);
   fs.writeFileSync(db, '');
   // 가짜 agy: 대화 파일을 연 채 머문다. 가짜 claude: 자기 PID 파일에 대화 ID를 적는다. 둘 다 받은 인자를 한 줄 적는다.
@@ -65,6 +65,9 @@ function setup(t, port) {
     agy: `const fd=fs.openSync(${JSON.stringify(db)},'r');`,
     claude: `fs.writeFileSync(${JSON.stringify(path.join(dir, 'sessions'))}+'/'+process.pid+'.json',JSON.stringify({sessionId:${JSON.stringify(CLAUDE_ID)}}));`,
   };
+  // 대화 파일을 열지 않는 agy(첫 입력 전의 새 비서): 이름은 agy여야 실행기로 읽히므로 다른 폴더에 둔다.
+  fs.mkdirSync(path.join(dir, 'fresh'));
+  fakes['fresh/agy'] = '';
   for (const [name, body] of Object.entries(fakes)) {
     fs.writeFileSync(path.join(dir, name), `#!${process.execPath}
 const fs=require('fs');${body}
@@ -81,7 +84,7 @@ console.log('›');${WATCH_PARENT}`, {mode: 0o700});
   const env = {...process.env, KADAN_HOME: home, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_NOTIFY: 'off', HOME: userHome,
     KADAN_TEST_NOTIFY_SINK: notices, KADAN_TEST_SYSTEM_NOTIFY_TIMEOUT_MS: '30000'};
   const kadan = (...args) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8', timeout: 60000, env});
-  const up = (...extra) => kadan('up', '--cmd', 'sh', '--port', String(port), '--hidden', '--no-prompt', ...extra);
+  const up = (...extra) => kadan('up', ...(extra.includes('--cmd') ? [] : ['--cmd', 'sh']), '--port', String(port), '--hidden', '--no-prompt', ...extra);
   // 사람이 손으로 띄운 비서와 같은 원장 꼴: 세션을 만들고 start 한 줄을 남긴다.
   const startSecretary = (name, cmd) => {
     const created = tmuxFloor.create({session: SESSION, role: '비서', cwd, cmd});
@@ -119,9 +122,20 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   const agyCmd = `${path.join(f.dir, 'agy')} --model fake-neon-high --dangerously-skip-permissions`;
   const resumeArgs = ['--model', 'fake-neon-high', '--dangerously-skip-permissions', '--conversation', AGY_ID];
 
+  // ── 0) 새 agy 비서를 처음 띄움(첫 입력 전): 복원 정보는 아직 못 만들지만 오류가 아니다. 끄면 다시 띄우는 명령을 알려 준다 ──
+  fs.writeFileSync(path.join(f.home, 'auto-trust.off'), '');
+  const fresh = f.up('--cmd', `${path.join(f.dir, 'fresh', 'agy')} --model fake-neon-high --dangerously-skip-permissions`);
+  assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
+  assert.match(fresh.stdout, /비서 대화 복원 정보는 첫 대화 뒤에 저장된다/);
+  assert.doesNotMatch(fresh.stdout + fresh.stderr, /저장 확인 필요/);
+  assert.equal(fs.existsSync(path.join(f.home, 'secretary-resume.json')), false);
+  const stopped = f.kadan('stop', '비서');
+  assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+  assert.match(stopped.stdout, /`kadan start 비서 --profile secretary --inherit-mail --cmd "<띄울 실행기 명령>"`/);
+  assert.equal(readReviveState(f.home).targets.비서.state, 'stopped');
+
   // ── 1) 머지 직후 운영과 같은 상태: 사람이 끈 표시(stopped)가 남아 있고 agy 비서를 손으로 띄웠다 ──
   const first = f.startSecretary('agy', agyCmd);
-  markStopped(f.home, '비서');
   f.waitLaunch('agy', 1);
   const alive = f.up('--auto');
   assert.equal(alive.status, 0, alive.stdout + alive.stderr);
@@ -130,7 +144,7 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   const dead = f.up('--auto');
   assert.equal(dead.status, 0, dead.stdout + dead.stderr);
   assert.equal(tmuxFloor.alive(SESSION), false, '멈춤 표시가 있는 비서는 어떤 실행기든 되살리지 않는다');
-  assert.equal(f.secretaryStarts().length, 1);
+  assert.equal(f.secretaryStarts().length, 2, '새로 띄운 것과 손으로 띄운 것뿐이다');
   assert.deepEqual(f.secretaryRevives(), []);
   assert.equal(f.launches('agy').length, 1);
   assert.equal(fs.existsSync(path.join(f.home, 'secretary-resume.json')), false, '체크포인트도 만들지 않는다');
@@ -146,22 +160,26 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   assert.deepEqual([saved.version, saved.harness, saved.conversation], [2, 'agy', AGY_ID]);
   assert.equal(saved.command, `${agyCmd} --conversation ${AGY_ID}`);
 
-  // ── 3) 비서가 꺼졌는데 로그인 근거가 없다 → 띄우지 않고 한 번만 알린 뒤 멈춘다 ──
-  f.killSecretary();
-  const before = f.noticeLines().length;
+  // ── 3) 재부팅처럼 tmux 서버가 통째로 사라졌는데 로그인 근거가 없다 → 띄우지 않고 한 번만 알린 뒤 멈춘다 ──
+  // 서버 손실 주기는 기반 알림을 모아 요약으로 보낸다. 보류 알림은 울리는 알림이라 그 주기에도 바로 나가야 한다.
+  tmux(['kill-server']);
+  for (let i = 0; i < 100 && tmuxFloor.alive(SESSION); i++) sleep(50);
+  const heldNotices = () => f.noticeLines().filter(line => /agy 비서를 자동으로 다시 띄우지 않았습니다/.test(line));
+  assert.equal(heldNotices().length, 0);
   const held = f.up('--auto');
   assert.equal(held.status, 0, held.stdout + held.stderr);
   assert.equal(tmuxFloor.alive(SESSION), false);
+  assert.equal(tmuxFloor.alive('kadan-대시보드'), true, '다른 기반 프로세스는 그대로 되살린다');
   assert.match(held.stdout, /비서: 자동 복원 보류\(agy-login-no-recent-evidence\) — 멈춤/);
   assert.equal(readReviveState(f.home).targets.비서.state, 'held');
   assert.deepEqual(f.secretaryRevives().map(e => [e.result, e.detail]), [['held', 'agy-login-no-recent-evidence']]);
-  assert.equal(f.noticeLines().length, before + 1, '알림 한 통');
-  assert.match(f.noticeLines().at(-1), /agy 비서를 자동으로 다시 띄우지 않았습니다/);
+  assert.equal(heldNotices().length, 1, '보류 알림 한 통');
   for (let i = 0; i < 2; i++) {
     const again = f.up('--auto');
     assert.equal(again.stdout.trim(), '', `보류 뒤 주기는 조용하다: ${again.stdout}`);
   }
-  assert.equal(f.noticeLines().length, before + 1, '매분 다시 알리지 않는다');
+  assert.equal(heldNotices().length, 1, '매분 다시 알리지 않는다');
+  const before = f.noticeLines().length;
   assert.equal(f.secretaryRevives().length, 1);
   // 로그인 근거가 생겨도 보류는 사람이 푼다(자동 주기는 건너뛴다).
   f.writeLoggedInLog();
@@ -187,7 +205,7 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   assert.equal(agyStart.secretaryConversation, AGY_ID);
   assert.equal('modelFromSettings' in agyStart || 'modelFromSettingsSkipped' in agyStart, false);
   assert.equal(f.secretaryRevives().at(-1).result, 'started');
-  assert.equal(f.noticeLines().length, before + 1, '복원 소식은 울리지 않는다');
+  assert.equal(f.noticeLines().length, before, '복원 소식은 울리지 않는다');
 
   // ── 6) 실행기 교체 뒤의 claude 비서: restart와 up --auto 복원이 같은 대화(--resume)와 Stop 훅 설정으로 열린다 ──
   assert.equal(f.kadan('stop', '비서').status, 0);

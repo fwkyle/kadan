@@ -203,8 +203,14 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
         }
       });
     } catch (error) {
-      lines.push(`비서 대화 복원 정보 저장 확인 필요: ${error.message}`);
-      if (!auto) { console.error(`비서 대화 복원 정보 저장 확인 필요: ${error.message}`); process.exitCode = 1; }
+      // codex가 아닌 비서를 방금 새로 띄웠으면 대화가 아직 디스크에 없는 것이 정상이다(첫 입력 전 — 실행기 표의 대화 찾기가 'undetermined').
+      // 오류로 올리지 않고 사람에게만 한 줄 알린다. 복원·재사용한 비서와 codex 비서의 실패는 지금처럼 확인 필요로 남긴다.
+      if (result.secretary === "started" && error?.reason === "undetermined") {
+        if (!auto) console.log("비서 대화 복원 정보는 첫 대화 뒤에 저장된다(대화가 아직 없다) — 첫 대화 뒤 kadan up을 한 번 더 친다");
+      } else {
+        lines.push(`비서 대화 복원 정보 저장 확인 필요: ${error.message}`);
+        if (!auto) { console.error(`비서 대화 복원 정보 저장 확인 필요: ${error.message}`); process.exitCode = 1; }
+      }
     }
   }
   // 손상 상태는 prepareRevive가 이미 한 번 알렸다. 출력 중복 기록으로 손상 파일에 쓰지 않는다.
