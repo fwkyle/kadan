@@ -10,7 +10,7 @@ import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {cardCommand} from '../src/card-command.mjs';
 import {appendLedger} from '../src/ledger.mjs';
-import {mergeCheck, formatMergeCheck} from '../src/merge-check.mjs';
+import {mergeCheck, formatMergeCheck, judgeReviews} from '../src/merge-check.mjs';
 import {leaseShaFor} from '../src/review-sha.mjs';
 
 // Why: 머지 직전에 검수가 본 커밋과 PR head가 같은지 사람 눈으로만 맞추던 것을 나란히 표시한다(표시만, 관문 아님).
@@ -29,17 +29,19 @@ function fixture() {
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const store = new WorkStore(home), cards = new CardStore(home);
   store.create({key: 'repo/w', title: '업무', goal: '결과', scope: '범위', acceptance: '조건', owner: '감독', repoPath: repoDir});
-  const addReview = round => {
+  const addReview = (round, {role = 'rv-test', assign = true} = {}) => {
     store.change('repo/w', 'execute', {title: `검수${round}`, body: `# 검수\n\n## 읽고 시작할 것\n- ${home}/AGENTS.md — 규칙\n`, phase: 'review', round: String(round)}, {revision: store.get('repo/w').revision, by: '감독', note: '검수 등록'});
     const key = store.get('repo/w').executions.at(-1).key;
-    cards.update(key, {status: 'assigned', scope: '범위', board: 'b', role: 'rv-test', rallyId: 'w', rallyTitle: '업무', rallyRound: String(round), rallyStep: 'review'},
-      {revision: cards.get(key).revision, by: '감독', note: '발령', manual: true});
+    if (assign) {
+      cards.update(key, {status: 'assigned', scope: '범위', board: 'b', role, rallyId: 'w', rallyTitle: '업무', rallyRound: String(round), rallyStep: 'review'},
+        {revision: cards.get(key).revision, by: '감독', note: '발령', manual: true});
+    }
     return key;
   };
-  const report = (key, outcome, flags = {}) => {
+  const report = (key, outcome, flags = {}, by = 'rv-test') => {
     const card = cards.get(key);
     fs.writeFileSync(card.resultPath, `검수 결과 ${key}`);
-    return cardCommand(['report', key], {revision: card.revision, outcome, ...flags}, {home, by: 'rv-test'});
+    return cardCommand(['report', key], {revision: card.revision, outcome, ...flags}, {home, by});
   };
   // pool: 자리 묶음 폴더 이름, poolRepo: 그 묶음의 원본 저장소(repo.json). 기본은 카드의 저장소.
   const lease = (name, sha, at = new Date().toISOString(), {pool = 'repo-12345678', poolRepo = repoDir} = {}) => {
@@ -215,4 +217,122 @@ test('짧은 head가 서로 다른 두 검수 SHA에 맞으면 모호', () => {
   g.report(g1, 'pass', {sha: A.slice(0, 12)});
   g.report(g2, 'pass', {sha: A});
   assert.equal(g.check(A.slice(0, 7)).result, '같음');
+});
+
+// ---- PR-A: 같은 커밋 역할별 최신 검수 판정 (대입 표 1~4행 + 역할 없음 분리) ----
+test('PR-A 대입표 1행: 검수자 A changes + 검수자 B pass는 등록 순서와 무관하게 같은 커밋 검수 changes(review=A)', () => {
+  // 순서 1: A changes 먼저 → B pass 나중
+  const ab = fixture();
+  const a1 = ab.addReview(1, {role: 'rv-a'});
+  const b1 = ab.addReview(2, {role: 'rv-b'});
+  ab.report(a1, 'changes', {sha: A}, 'rv-a');
+  ab.report(b1, 'pass', {sha: A}, 'rv-b');
+  const r1 = ab.check(A);
+  assert.equal(r1.result, '같은 커밋 검수 changes');
+  assert.equal(r1.review.key, a1);
+  assert.equal(r1.reviewSha, A);
+  assert.ok(formatMergeCheck(r1).startsWith('!! 같은 커밋 검수 changes'));
+
+  // 순서 2: B pass 먼저 → A changes 나중
+  const ba = fixture();
+  const b2 = ba.addReview(1, {role: 'rv-b'});
+  const a2 = ba.addReview(2, {role: 'rv-a'});
+  ba.report(b2, 'pass', {sha: A}, 'rv-b');
+  ba.report(a2, 'changes', {sha: A}, 'rv-a');
+  const r2 = ba.check(A);
+  assert.equal(r2.result, '같은 커밋 검수 changes');
+  assert.equal(r2.review.key, a2);
+  assert.equal(r2.reviewSha, A);
+
+  // 여러 역할이 changes를 남겼을 때는 그중 가장 최근 changes를 반환한다
+  const multi = fixture();
+  const mA = multi.addReview(1, {role: 'rv-a'});
+  const mC = multi.addReview(2, {role: 'rv-c'});
+  const mB = multi.addReview(3, {role: 'rv-b'});
+  multi.report(mA, 'changes', {sha: A}, 'rv-a');
+  multi.report(mC, 'changes', {sha: A}, 'rv-c');
+  multi.report(mB, 'pass', {sha: A}, 'rv-b');
+  const r3 = multi.check(A);
+  assert.equal(r3.result, '같은 커밋 검수 changes');
+  assert.equal(r3.review.key, mC);
+  assert.equal(r3.reviewSha, A);
+});
+
+test('PR-A 대입표 2행: 검수자 한 명의 pass 1건은 같음과 기존 반환 칸을 유지한다', () => {
+  const f = fixture(), k1 = f.addReview(1, {role: 'rv-solo'});
+  f.report(k1, 'pass', {sha: A}, 'rv-solo');
+  const r = f.check(A);
+  assert.deepEqual(Object.keys(r).sort(), ['head', 'passShas', 'result', 'review', 'reviewSha', 'workKey']);
+  assert.equal(r.workKey, 'repo/w');
+  assert.equal(r.head, A);
+  assert.equal(r.result, '같음');
+  assert.equal(r.review.key, k1);
+  assert.equal(r.reviewSha, A);
+  assert.deepEqual(r.passShas, []);
+
+  // 서로 다른 역할 둘 모두 pass이면 가장 최근 pass를 반환한다
+  const k2 = f.addReview(2, {role: 'rv-second'});
+  f.report(k2, 'pass', {sha: A}, 'rv-second');
+  const both = f.check(A);
+  assert.equal(both.result, '같음');
+  assert.equal(both.review.key, k2);
+  assert.equal(both.reviewSha, A);
+});
+
+test('PR-A 대입표 3행: 같은 검수자가 같은 커밋에 changes 뒤 재판정 pass를 내면 같음(재판정 실행)', () => {
+  const f = fixture();
+  const k1 = f.addReview(1, {role: 'rv-a'});
+  const k2 = f.addReview(2, {role: 'rv-a'});
+  f.report(k1, 'changes', {sha: A}, 'rv-a');
+  f.report(k2, 'pass', {sha: A}, 'rv-a');
+  const r = f.check(A);
+  assert.equal(r.result, '같음');
+  assert.equal(r.review.key, k2);
+  assert.equal(r.reviewSha, A);
+});
+
+test('PR-A 대입표 4행: 검수자 교대 시 앞 changes 카드가 남으면 changes, superseded(replacedBy) 전환 시 같음', () => {
+  const f = fixture();
+  const oldKey = f.addReview(1, {role: 'rv-old'});
+  const newKey = f.addReview(2, {role: 'rv-new'});
+  f.report(oldKey, 'changes', {sha: A}, 'rv-old');
+  f.report(newKey, 'pass', {sha: A}, 'rv-new');
+
+  const before = f.check(A);
+  assert.equal(before.result, '같은 커밋 검수 changes');
+  assert.equal(before.review.key, oldKey);
+
+  // 결과 등록된 카드를 CardStore.update로 superseded(replacedBy 연결) 전환할 수 있는지 실제 실행 검증
+  const updated = f.cards.update(
+    oldKey,
+    {status: 'superseded', replacedBy: newKey},
+    {revision: f.cards.get(oldKey).revision, by: '감독', note: '검수자 교대로 후속 검수 카드로 대체'},
+  );
+  assert.equal(updated.status, 'superseded');
+  assert.equal(updated.replacedBy, newKey);
+
+  const after = f.check(A);
+  assert.equal(after.result, '같음');
+  assert.equal(after.review.key, newKey);
+  assert.equal(after.reviewSha, A);
+});
+
+test('PR-A 역할 없음 분리: 담당 역할 없는 카드 2장(changes 뒤 pass)은 합치지 않아 changes, 실제 역할명과 키 충돌 없음', () => {
+  const f = fixture();
+  const c1 = f.addReview(1, {assign: false});
+  const c2 = f.addReview(2, {assign: false});
+  f.report(c1, 'changes', {sha: A}, '사람');
+  f.report(c2, 'pass', {sha: A}, '사람');
+  const r = f.check(A);
+  assert.equal(r.result, '같은 커밋 검수 changes');
+  assert.equal(r.review.key, c1);
+  assert.equal(r.reviewSha, A);
+
+  // 실제 역할 문자열이 'card:<키>'와 같아도 역할 없는 카드와 충돌하지 않아야 한다
+  const synthetic = judgeReviews([
+    {key: 'repo/c2', role: 'card:repo/c1', outcome: 'pass', sha: A},
+    {key: 'repo/c1', role: null, outcome: 'changes', sha: A},
+  ], A);
+  assert.equal(synthetic.result, '같은 커밋 검수 changes');
+  assert.equal(synthetic.review.key, 'repo/c1');
 });
