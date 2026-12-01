@@ -1,0 +1,87 @@
+// 사람 선택 창 고정 화면. 계정 주소는 자리표시자다(공개 저장소 — 실제 주소를 넣지 않는다).
+// ACCOUNT_A·ACCOUNT_B는 2026-12-01 claude 작업자 화면 실측 두 장을 옮긴 것이다(주소만 바꿈).
+// 그 밖은 Claude Code 2.1.333 실행 파일의 계정 창 코드로 재구성했거나(표시함) 시험용으로 만든 화면이다.
+const RULE = "─".repeat(80);
+export const STARTED = "<계정A>", NOW = "<계정B>";
+
+// 계정 창 본체. marked: ❯가 있는 선택지 번호. footer: 바닥 줄(줄 배열). copyTo: Copy 줄에 적힌 계정.
+export function accountDialog({ marked = 0, footer = ["", " Not answered yet · ↓ after a second"], copyTo = NOW,
+  options = null, title = "This session belongs to another account", nowLine = `  Logged in as  ${NOW}` } = {}) {
+  const labels = options ?? ["Exit Claude Code", "Change login", `Copy to ${copyTo} and continue`];
+  return [RULE, `  ${title}`, "", `  Started as    ${STARTED}`, nowLine, "",
+    ...labels.map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`), "", ...footer].join("\n");
+}
+
+// 변형 A: 입력창 위에 nudge 우편이 들어간 채(입력 에코) 그 아래 선택 창. 바닥 줄은 글을 버린 뒤의 `Not answered yet`.
+export const ACCOUNT_A = [
+  "⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue",
+  "",
+  "❯ qa-감독 → qa-작업자",
+  "",
+  "  Claude 계정·한도 상태 변경을 확인하기 위한 재개 요청이다. 멈춘 곳부터 이어서 진행하라.",
+  "  … +95 lines",
+  "",
+  accountDialog(),
+].join("\n");
+
+// 변형 B: 슈퍼감독 우편의 발췌 꼴(빈 줄 없음, 바닥 줄 `Enter to confirm · Esc to exit`).
+export const ACCOUNT_B = [
+  "  This session belongs to another account",
+  `  Started as    ${STARTED}`,
+  `  Logged in as  ${NOW}`,
+  "  ❯ Exit Claude Code",
+  "    Change login",
+  `    Copy to ${NOW} and continue`,
+  "  Enter to confirm · Esc to exit",
+].join("\n");
+
+// 2단계 복사 확인 창(실행 파일 코드로 재구성 — 실측 화면 없음). 기본 선택은 Go Back.
+export function copyConfirm({ marked = 1, account = NOW, options = ["Continue", "Go Back"], footer = ["", "  Enter to confirm · Esc to cancel"] } = {}) {
+  return [RULE, `  Copy this session to ${account}?`, "",
+    "  Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.", "",
+    ...options.map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`), ...footer].join("\n");
+}
+
+// 일반 선택 창(시험용): 모델 고르기 꼴.
+export function genericDialog({ marked = 0, footer = "  Enter to confirm · Esc to exit" } = {}) {
+  const labels = ["1. Default (recommended)", "2. Fable", "3. Haiku"];
+  return ["⏺ 앞선 응답 한 줄", "", RULE, "  Select model", "  Switch between Claude models.", "",
+    ...labels.map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`), "", footer].join("\n");
+}
+
+const COMPOSER = [RULE, "❯ ", RULE, "  ⏵⏵ bypass permissions on (shift+tab to cycle)"];
+// 창을 닫은(고른) 뒤: 같은 글자가 화면에 남고 그 아래 빈 입력창이 다시 나온 화면.
+export const ACCOUNT_THEN_COMPOSER = [accountDialog({ footer: [] }), "", ...COMPOSER].join("\n");
+// 우편·카드가 이 창을 인용한 작업자 화면(도구 출력 안의 인용 + 입력창).
+export const QUOTED_IN_WORKER = [
+  "⏺ Bash(kadan card show qa/exec-1)",
+  "  ⎿  변형 B — 슈퍼감독 우편의 발췌:",
+  ...ACCOUNT_B.split("\n").map((line) => `     ${line}`),
+  "",
+  "✻ Cooked for 12s",
+  "",
+  ...COMPOSER,
+].join("\n");
+// 감독 화면: 받은 우편(입력 에코)이 이 창을 인용했고 응답이 이어진 뒤 빈 입력창.
+export const QUOTED_IN_SUPERVISOR = [
+  "❯ qa-슈퍼 → qa-감독",
+  "",
+  ...ACCOUNT_B.split("\n"),
+  "",
+  "⏺ 확인했습니다. 감시기가 이 창을 알아보게 하겠습니다.",
+  "",
+  ...COMPOSER,
+].join("\n");
+// 코드 인용 안의 창이 화면 끝까지 이어진 화면(응답이 그리는 중).
+export const FENCED = ["⏺ 화면은 이렇게 보입니다:", "", "```", ...ACCOUNT_B.split("\n")].join("\n");
+export const FENCED_GENERIC = ["⏺ 목록은 이렇게 보입니다:", "", "```", "  ❯ 1. Default", "    2. Fable", "", "  Enter to confirm · Esc to exit"].join("\n");
+// 일하는 중: 창 문구가 위에 보이지만 화면 끝은 일하는 줄과 입력창이다.
+export const WORKING = [...ACCOUNT_B.split("\n"), "", "✻ Cogitating… (32s · ↓ 1.7k tokens · esc to interrupt)", "", ...COMPOSER].join("\n");
+// 목록 덩어리 안에 일하는 표시가 있는 화면.
+export const WORKING_IN_LIST = ["  ❯ 1. Default", "    2. Fable", "  • Working (5m 12s • esc to interrupt)", "", "  Enter to confirm · Esc to exit"].join("\n");
+
+// 한도 선택 메뉴와 폴더 신뢰 창: 각자의 경로가 맡는다(바닥 줄이 일반 선택 창과 겹친다).
+export const LIMIT_MENU = ["What do you want to do?", "", "❯ 1. Stop and wait for limit to reset", "  2. Wait here, then continue automatically shortly",
+  "", "Enter to confirm · Esc to cancel"].join("\n");
+export const TRUST_PROMPT = [" Accessing workspace:", "", " /tmp/qa-repo", "", " Quick safety check: Is this a project you created or one you trust?", "",
+  " ❯ No, exit", "   Yes, I trust this folder", "", " Enter to confirm · Esc to cancel"].join("\n");

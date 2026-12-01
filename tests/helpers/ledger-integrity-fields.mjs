@@ -13,7 +13,7 @@ import {STREAMS, LEGACY, freshHome, build, label, READERS, VALIDATOR_KEYS, rowVa
 // 제품이 원장에 쓰는 사건 종류. 모은 방법: (1) 운영 원장의 새 영역 세 곳에 실제로 적힌 종류 전부(2026-11-27 조사, 37종),
 // (2) src의 `kind: '…'` 리터럴 가운데 원장 기록 호출(appendLedger·record)에 쓰이는데 (1)에 없던 것(watch-judgment 등).
 // 우편 영역의 그 밖의 종류(ledgerDomain이 mail로 보내는 reply-*·cancel-*)는 제품이 쓰지 않지만 저장 함수가 받으므로 하나 넣는다.
-export const PRODUCT_KINDS = ['adopt', 'advice', 'alert', 'alert-resolved', 'alert-update', 'autopilot', 'autopilot-delivery', 'autopilot-note',
+export const PRODUCT_KINDS = ['account-copy', 'adopt', 'advice', 'alert', 'alert-resolved', 'alert-update', 'autopilot', 'autopilot-delivery', 'autopilot-note',
   'autopilot-repo-policy', 'autopilot-summary', 'compare-pick', 'decision-proceed', 'dispatch', 'done', 'handover', 'hierarchy-loaded',
   'hierarchy-prune', 'mail-cancel', 'mail-read', 'ocx-refresh', 'plan', 'progress-judgment', 'queue-resume', 'rate-limit-retry', 'revive',
   'runner-settings', 'send', 'send-failed', 'start', 'stop', 'trust', 'watch-ai-call', 'watch-ai-delivery', 'watch-ai-report', 'watch-ai-request',
@@ -62,6 +62,7 @@ export function fieldFixtureRows() {
   add({kind: 'revive', target: '비서', reason: 'restart', result: 'started', by: 'autostart'});
   add({kind: 'adopt', phase: 'accepted', adoptionId: 'ad-1', role: 'b', session: 'kadan-b', by: 'a'});
   add({kind: 'trust', role: 'b', session: 'kadan-b', result: 'accepted', by: 'a'});
+  add({kind: 'account-copy', role: 'w', session: 'kadan-w', pid: 11, result: 'accepted', by: 'watch'});
   add({kind: 'compare-pick', pickId: 'pick-1', epoch: T1, preset: 'default', by: 'a'});
   add({kind: 'ocx-refresh', by: 'watch', provider: 'openai', outcome: 'refreshed'});
   add({kind: 'runner-settings', action: 'set', by: 'a', revision: 2});

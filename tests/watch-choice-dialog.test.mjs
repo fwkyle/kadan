@@ -1,0 +1,356 @@
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {runWatch} from '../src/watch-runner.mjs';
+import {ChoiceDialogWatch, ACCOUNT_USER_ALERT_ID, ACCOUNT_COPY_SAMPLES, writeAccountCopySample} from '../src/watch-choice-dialog.mjs';
+import {ACCOUNT_COPY_OFF} from '../src/account-copy.mjs';
+import {formatAlertBody, itemizedAlert, seedAlertState} from '../src/watch-alert-body.mjs';
+import {explainAlertRoute, dedupAlerts} from '../src/watch.mjs';
+import * as S from './fixtures/choice-dialog-screens.mjs';
+
+// 사람 선택 창 감시의 순회 단위 시험. 가짜 시계·가짜 바닥·가짜 전송기만 쓴다. 역할 이름은 운영 이름이 아닌 가짜다.
+const epoch = Date.parse('2026-12-01T04:00:00Z');
+const stamp = minute => new Date(epoch + minute * 60_000).toISOString();
+const HOME = process.env.KADAN_HOME;
+const W1 = 'qa-worker', W2 = 'qa-worker2', W3 = 'qa-worker3', BOSS = 'qa-boss', TOP = 'qa-top';
+const parents = new Map([[W1, BOSS], [W2, BOSS], [W3, BOSS], [BOSS, TOP], [TOP, '@user']]);
+const IDLE = '⏺ 결과를 기다립니다.\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on';
+const start = (role, panePid, extra = {}) => ({kind: 'start', role, session: `kadan-${role}`, panePid, harness: 'claude', model: 'm', t: stamp(0), ...extra});
+const card = (role, extra = {}) => ({id: `task-${role}`, key: `qa/task-${role}`, role, board: 'qa', status: 'assigned', workType: 'execution',
+  activity: 'running', activityRole: role, activityAt: stamp(0), at: stamp(0), ...extra});
+const dispatch = role => ({kind: 'send', role, session: `kadan-${role}`, taskId: `task-${role}`, executionKey: `qa/task-${role}`, by: BOSS, t: stamp(0)});
+
+// screens: 역할 → (분 → 화면). workers: 발령받은 작업자. copy: 계정 창 키 전송 묶음(없으면 자동 선택 없음).
+async function simulate({screens = {}, workers = [W1], cards = null, until = 3, seed = [], copy = null, holdAlerts = () => [], profiles = {}, judge = false} = {}) {
+  let minute = 0;
+  const roles = [...workers, BOSS, TOP];
+  const starts = roles.map((role, i) => start(role, i + 1, profiles[role] ? {roleProfile: profiles[role]} : {}));
+  const entries = [...starts, ...workers.map(dispatch), ...seed];
+  const records = [], sent = [], keys = [], notices = [], aiCalls = [];
+  const controller = new AbortController();
+  await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000, idleMs: 15 * 60_000,
+    parents, routes: new Map(), superRole: TOP, now: () => epoch + minute * 60_000, userNotify: true,
+    floor: {name: 'fake', list: () => starts.map(s => ({session: s.session, pid: s.panePid})),
+      read: session => (screens[session.slice(6)] ?? (() => IDLE))(minute), alive: () => true},
+    readEntries: () => entries, readCards: () => cards ?? workers.map(role => card(role)), readWorks: () => [],
+    resume429: (role, text) => keys.push(['resume429', role, text]),
+    sendQueueEnter: role => keys.push(['queue-enter', role]),
+    sendAlert: (role, message) => sent.push({role, message}),
+    sendNudge: (role, message) => keys.push(['nudge', role, message]),
+    accountCopy: copy,
+    ...(judge ? {judgeCmd: 'fake', judgeCooldownMs: 60_000,
+      ai: {reports: {retire: () => {}}, run: args => { aiCalls.push([args.source, args.role]); return {ok: true}; }}} : {}),
+    holdTracker: {beginCycle() {}, endCycle() {}, isHeld: () => false, alerts: () => holdAlerts(minute)},
+    record: e => { records.push({...e, minute}); entries.push({...e, t: stamp(minute)}); },
+    spawn: (cmd, args) => { if (cmd === 'osascript') notices.push(args.join(' ')); return {status: 0, stdout: ''}; },
+    print: () => {},
+    sleep: async () => { if (++minute >= until) controller.abort(); }});
+  const alerts = records.filter(e => e.kind === 'alert' && e.alertKind === '선택창' && !e.resolved);
+  return {records, alerts, sent, keys, notices, entries, aiCalls,
+    opened: id => alerts.filter(a => a.id.startsWith(id)),
+    others: records.filter(e => e.kind === 'alert' && e.alertKind !== '선택창' && !e.resolved)};
+}
+const accountId = role => `choice-dialog:kadan-${role}:account:`;
+const genericId = role => `choice-dialog:kadan-${role}:generic:`;
+
+test('계정 창(실측 A·B): 처음 본 주기에 직속 감독 1통 + 사용자 묶음 1통, 그 뒤 같은 창은 다시 알리지 않고 키를 보내지 않는다', async () => {
+  for (const screen of [S.ACCOUNT_A, S.ACCOUNT_B]) {
+    const r = await simulate({screens: {[W1]: () => screen}, until: 8});
+    const own = r.opened(accountId(W1));
+    assert.equal(own.length, 1);
+    assert.deepEqual([own[0].recipient, own[0].delivered, own[0].minute], [BOSS, true, 0]);
+    const user = r.alerts.filter(a => a.id === ACCOUNT_USER_ALERT_ID);
+    assert.equal(user.length, 1);
+    assert.deepEqual([user[0].recipient, user[0].delivered, user[0].minute, user[0].dialogRoles], ['@user', true, 0, [W1]]);
+    assert.equal(r.notices.length, 1);
+    // 감시기가 그 창에 넣은 것이 없다: 재개·큐 Enter·넛지·그 역할로 가는 경보 모두 0.
+    assert.deepEqual(r.keys, []);
+    assert.deepEqual(r.sent.filter(m => m.role === W1), []);
+    // 같은 화면을 정체·멈춤·감시AI 경로로 다시 알리지 않는다(8주기 = 멈춤 4분·정체 5분을 넘긴다).
+    assert.deepEqual(r.others.filter(a => a.session === `kadan-${W1}`), []);
+    // 알림에 계정 주소(자리표시자 포함)가 실리지 않는다.
+    for (const text of [...r.sent.map(m => m.message), ...r.notices]) assert.doesNotMatch(text, /<계정|@[a-z]/u);
+    assert.match(r.sent[0].message, /Claude 계정 창에서 멈춤 kadan-qa-worker/u);
+    assert.match(r.sent[0].message, /우편·지시를 보내지 말 것/u);
+    assert.doesNotMatch(r.sent[0].message, /refresh --nudge/u);
+  }
+});
+
+test('일반 선택 창: 1주기만 보이면 경보 없음, 같은 지문이 2주기면 직속 감독에게만 1통', async () => {
+  const brief = await simulate({screens: {[W1]: minute => (minute === 0 ? S.genericDialog() : IDLE)}});
+  assert.deepEqual(brief.alerts, []);
+  const moved = await simulate({screens: {[W1]: minute => S.genericDialog({marked: minute % 3})}});
+  assert.deepEqual(moved.alerts, [], '❯가 주기마다 움직이면(사람이 고르는 중) 같은 창이 아니다');
+  const stuck = await simulate({screens: {[W1]: () => S.genericDialog()}, until: 8});
+  assert.equal(stuck.alerts.length, 1);
+  assert.deepEqual([stuck.alerts[0].recipient, stuck.alerts[0].minute, stuck.alerts[0].id.startsWith(genericId(W1))], [BOSS, 1, true]);
+  assert.deepEqual(stuck.notices, [], '일반 선택 창은 사용자에게 알리지 않는다');
+  assert.deepEqual(stuck.keys, []);
+  assert.deepEqual(stuck.others.filter(a => a.session === `kadan-${W1}`), []);
+  assert.match(stuck.sent[0].message, /선택 창에서 멈춤 kadan-qa-worker \(같은 선택 창 2주기째/u);
+});
+
+test('이중 경보 금지: 선택 창으로 잡힌 역할은 감시AI(정체·진행 점검)를 부르지 않는다', async () => {
+  // 대조: 같은 길이로 멈춘 보통 화면(입력창에 글이 남아 멈춤 판정이 아닌 화면)은 감시AI가 본다.
+  const STUCK = '⏺ 도구 결과를 기다립니다.\n\n────────\n❯ 쓰다 만 글\n────────';
+  const plain = await simulate({screens: {[W1]: () => STUCK}, until: 12, judge: true});
+  assert.ok(plain.aiCalls.some(([, role]) => role === W1), '대조 화면은 감시AI가 불린다');
+  for (const screen of [S.ACCOUNT_A, S.genericDialog()]) {
+    const r = await simulate({screens: {[W1]: () => screen}, until: 12, judge: true});
+    assert.deepEqual(r.aiCalls.filter(([, role]) => role === W1), []);
+    assert.deepEqual(r.others.filter(a => a.session === `kadan-${W1}`), []);
+  }
+});
+
+test('오탐 없음: 인용한 작업자·감독 화면, 일하는 중, 코드 인용, 고른 뒤 입력창이 다시 나온 화면', async () => {
+  const worker = {작업자인용: S.QUOTED_IN_WORKER, 일하는중: S.WORKING, 코드인용: S.FENCED, 고른뒤: S.ACCOUNT_THEN_COMPOSER, 한도메뉴: S.LIMIT_MENU, 신뢰창: S.TRUST_PROMPT};
+  for (const [name, screen] of Object.entries(worker)) {
+    const r = await simulate({screens: {[W1]: () => screen}});
+    assert.deepEqual(r.alerts, [], name);
+    assert.deepEqual(r.records.filter(e => e.kind === 'account-copy'), [], name);
+  }
+  const boss = await simulate({screens: {[BOSS]: () => S.QUOTED_IN_SUPERVISOR}});
+  assert.deepEqual(boss.alerts, []);
+});
+
+test('동시 다발: 같은 주기에 여러 역할이 계정 창이면 사용자 알림은 1통이고 역할별 경보는 감독에게 간다', async () => {
+  const dialog = () => S.ACCOUNT_A;
+  const r = await simulate({workers: [W1, W2, W3], screens: {[W1]: dialog, [W2]: dialog, [W3]: dialog}, until: 5});
+  const user = r.alerts.filter(a => a.id === ACCOUNT_USER_ALERT_ID);
+  assert.equal(user.length, 1);
+  assert.deepEqual(user[0].dialogRoles, [W1, W2, W3]);
+  assert.equal(r.notices.length, 1);
+  assert.match(r.notices[0], /Claude 계정 창에서 멈춘 역할 3개: qa-worker, qa-worker2, qa-worker3/u);
+  for (const role of [W1, W2, W3]) assert.deepEqual(r.opened(accountId(role)).map(a => a.recipient), [BOSS], role);
+});
+
+test('사용자 묶음은 멈춘 역할이 새로 늘 때만 다시 알린다(줄어든 것은 알리지 않는다)', () => {
+  const bundle = roles => ({id: ACCOUNT_USER_ALERT_ID, kind: '선택창', level: 'AMBER', dialog: 'account-user', dialogRoles: roles});
+  assert.equal(dedupAlerts([bundle([W1])], [bundle([W1, W2])]).notify.length, 1);
+  assert.equal(dedupAlerts([bundle([W1, W2])], [bundle([W1])]).notify.length, 0);
+  assert.equal(dedupAlerts([bundle([W1, W2])], [bundle([W2, W1])]).notify.length, 0);
+  assert.equal(explainAlertRoute(bundle([W1]), new Map(), [`kadan-${TOP}`], TOP, parents).recipient, '@user');
+});
+
+test('경보를 받을 감독이 선택 창에 걸려 있으면 그 창에 넣지 않고 다음 상위로, 끝까지 없으면 사용자 묶음에 담는다', async () => {
+  const dialog = () => S.ACCOUNT_A;
+  const boss = await simulate({screens: {[W1]: dialog, [BOSS]: dialog}});
+  assert.deepEqual(boss.opened(accountId(W1)).map(a => a.recipient), [TOP]);
+  assert.deepEqual(boss.opened(accountId(BOSS)).map(a => a.recipient), [TOP]);
+  assert.deepEqual(boss.sent.filter(m => m.role === BOSS), []);
+  assert.deepEqual(boss.alerts.find(a => a.id === ACCOUNT_USER_ALERT_ID).dialogRoles, [BOSS, W1]);
+  // 최상위(슈퍼감독)까지 선택 창이면: 슈퍼감독 화면은 판정 대상이 아니지만 그 창에도 넣지 않는다. 역할별 경보는 따로 보내지 않고 묶음 1통뿐이다.
+  const all = await simulate({screens: {[W1]: dialog, [BOSS]: dialog, [TOP]: dialog}});
+  assert.deepEqual(all.sent, []);
+  assert.equal(all.notices.length, 1);
+  assert.deepEqual(all.opened(accountId(TOP)), [], '슈퍼감독은 대상이 아니다');
+  assert.deepEqual(all.opened(accountId(W1)).map(a => [a.recipient, a.delivered, a.route.basis]), [[null, false, 'account-user-bundle']]);
+});
+
+test('슈퍼감독 프로필 역할과 비서는 판정 대상이 아니다(정기 점검 제외 그대로)', async () => {
+  const r = await simulate({screens: {[BOSS]: () => S.ACCOUNT_A}, profiles: {[BOSS]: 'super'}});
+  assert.deepEqual(r.alerts, []);
+});
+
+test('대기 표시로 감시 범위에서 빠진 작업자의 계정 창도 본다: 3주기 동안 경보는 한 번뿐이다', async () => {
+  const waiting = card(W1, {activity: 'waiting', activityAt: stamp(0), noteKind: 'progress', note: '결과 대기', by: W1});
+  const r = await simulate({screens: {[W1]: () => S.ACCOUNT_A}, cards: [waiting], until: 4});
+  assert.deepEqual(r.opened(accountId(W1)).map(a => [a.recipient, a.minute]), [[BOSS, 0]]);
+  assert.deepEqual(r.records.filter(e => e.kind === 'alert' && e.alertKind === '감시제외'), []);
+  // 발령이 없는(감시 범위 밖) 역할의 일반 선택 창도 같다.
+  const idle = await simulate({workers: [], screens: {[BOSS]: () => S.genericDialog()}, until: 4});
+  assert.deepEqual(idle.opened(genericId(BOSS)).map(a => [a.recipient, a.minute]), [[TOP, 1]]);
+});
+
+test('감시기 재시작: 열려 있던 선택 창 경보(일반·계정·사용자 묶음)를 다시 알리지 않는다', async () => {
+  const first = await simulate({workers: [W1, W2], screens: {[W1]: () => S.genericDialog(), [W2]: () => S.ACCOUNT_A}});
+  assert.equal(first.alerts.length, 3);
+  const seed = first.records.filter(e => e.kind === 'alert').map(e => ({...e, t: stamp(0)}));
+  assert.deepEqual(seedAlertState(seed).active.find(a => a.id === ACCOUNT_USER_ALERT_ID).dialogRoles, [W2]);
+  const again = await simulate({workers: [W1, W2], screens: {[W1]: () => S.genericDialog(), [W2]: () => S.ACCOUNT_A}, seed});
+  assert.deepEqual(again.alerts, []);
+  assert.deepEqual(again.records.filter(e => e.kind === 'alert' && e.resolved), []);
+  assert.deepEqual(again.sent, []);
+});
+
+test('선택 창 경보가 열린 역할의 알림밀림은 겹쳐 알리지 않고, 경보가 없는 역할의 밀림은 그대로 사용자에게 간다', async () => {
+  const held = role => ({id: `notify-held:${role}`, kind: '알림밀림', level: 'AMBER', role, holdCount: 3, holdCode: 'KADAN_CHOICE_DIALOG', heldSince: stamp(0)});
+  const r = await simulate({screens: {[W1]: () => S.ACCOUNT_A}, holdAlerts: () => [held(W1), held(TOP)]});
+  const pushed = r.records.filter(e => e.kind === 'alert' && e.alertKind === '알림밀림');
+  assert.deepEqual(pushed.map(e => [e.role, e.recipient]), [[TOP, '@user']]);
+  assert.match(formatAlertBody(held(TOP)), /사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음/u);
+  assert.match(formatAlertBody({...held(TOP), holdCode: 'KADAN_HUMAN_ACTIVE'}), /입력 보호 없이 넣음/u);
+});
+
+// ---- 계정 창 자동 선택 ----
+const COPY = `Copy to ${S.NOW} and continue`;
+// 역할별 가짜 Claude 화면(계정 창 → 확인 창 → 일하는 화면). floor.read와 copy.read가 같은 상태를 본다.
+function fakeClaude(roles, {reopenAt = null} = {}) {
+  const panes = new Map(roles.map(role => [role, {stage: 'account', marked: 0, confirmMarked: 1, keys: [], entered: []}]));
+  const screenOf = role => {
+    const p = panes.get(role);
+    return p.stage === 'account' ? S.accountDialog({marked: p.marked}) : p.stage === 'confirm' ? S.copyConfirm({marked: p.confirmMarked}) : IDLE;
+  };
+  const copy = {
+    sleep: async () => {}, read: role => screenOf(role), paneLive: () => true,
+    key: (role, name) => {
+      const p = panes.get(role);
+      p.keys.push(name);
+      const list = p.stage === 'account' ? ['Exit Claude Code', 'Change login', COPY] : p.stage === 'confirm' ? ['Continue', 'Go Back'] : null;
+      if (!list) return;
+      const at = p.stage === 'account' ? 'marked' : 'confirmMarked';
+      if (name === 'Down') p[at] = Math.min(list.length - 1, p[at] + 1);
+      else if (name === 'Up') p[at] = Math.max(0, p[at] - 1);
+      else { p.entered.push(list[p[at]]); p.stage = p.stage === 'account' ? 'confirm' : 'done'; }
+    },
+  };
+  const screens = Object.fromEntries(roles.map(role => [role, minute => {
+    const p = panes.get(role);
+    if (reopenAt != null && minute === reopenAt && p.stage === 'done') Object.assign(p, {stage: 'account', marked: 0, confirmMarked: 1});
+    return screenOf(role);
+  }]));
+  return {panes, copy, screens};
+}
+
+test('자동 선택 성공: 키는 Down·Down·Enter·Up·Enter, 알림은 없고 원장에 시도 줄과 결과 줄만 남는다', async () => {
+  const claude = fakeClaude([W1, W2]);
+  const r = await simulate({workers: [W1, W2], screens: claude.screens, copy: claude.copy});
+  assert.deepEqual(r.alerts, []);
+  assert.deepEqual(r.sent, []);
+  assert.deepEqual(r.notices, []);
+  for (const role of [W1, W2]) {
+    assert.deepEqual(claude.panes.get(role).keys, ['Down', 'Down', 'Enter', 'Up', 'Enter'], role);
+    assert.deepEqual(claude.panes.get(role).entered, [COPY, 'Continue'], role);
+    const rows = r.records.filter(e => e.kind === 'account-copy' && e.role === role);
+    assert.deepEqual(rows.map(e => e.phase ?? e.result), ['attempt', 'accepted']);
+    const done = rows[1];
+    assert.deepEqual([done.by, done.session, done.reason, done.keys.length, done.from, done.to, done.startedAt], ['watch', `kadan-${role}`, 'copy-continue', 5, S.STARTED, S.NOW, stamp(0)]);
+    // 화면 표본은 원장 홈의 진단 폴더에만 남고, 원장에는 경로만 있다.
+    assert.ok(done.screenLog.startsWith(path.join(HOME, 'diagnostics', 'account-copy')));
+    assert.match(fs.readFileSync(done.screenLog, 'utf8'), /===== account[\s\S]*===== confirm[\s\S]*Copy this session to/u);
+  }
+});
+
+test('세대당 1회: 같은 세대에 계정 창이 다시 뜨면 누르지 않고 알린다', async () => {
+  const claude = fakeClaude([W1], {reopenAt: 2});
+  const r = await simulate({screens: claude.screens, copy: claude.copy, until: 5});
+  assert.equal(claude.panes.get(W1).keys.length, 5, '첫 번째 창에서 누른 5개뿐이다');
+  assert.equal(r.records.filter(e => e.kind === 'account-copy').length, 2);
+  const own = r.opened(accountId(W1));
+  assert.deepEqual(own.map(a => [a.recipient, a.minute, a.copyReason]), [[BOSS, 2, 'already-attempted']]);
+  assert.match(r.sent[0].message, /자동 선택 안 함: 이 세션에서 이미 한 번 자동 선택함/u);
+});
+
+test('세대당 1회는 감시기 메모리가 지킨다: 원장 기록을 못 남겼어도(기록 실패) 같은 세대는 다시 누르지 않는다', async () => {
+  const claude = fakeClaude([W1]);
+  let records = 0;
+  const watch = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {},
+    record: e => { records += 1; if (e.result) throw new Error('database is locked'); }});
+  const seen = () => new Map([[`kadan-${W1}`, {role: W1, alive: true, pid: 1, expectedPid: 1, harness: 'claude', screen: claude.screens[W1](0), startedAt: stamp(0)}]]);
+  assert.deepEqual((await watch.tick({observations: seen(), entries: []})).alerts, []);
+  assert.equal(claude.panes.get(W1).keys.length, 5);
+  // 같은 세대에 창이 다시 떴다. 원장(entries)에는 결과 줄이 없지만 메모리가 그 1회를 기억한다.
+  Object.assign(claude.panes.get(W1), {stage: 'account', marked: 0, confirmMarked: 1});
+  const again = await watch.tick({observations: seen(), entries: []});
+  assert.equal(claude.panes.get(W1).keys.length, 5);
+  assert.deepEqual(again.alerts.map(a => a.copy?.reason), ['already-attempted', undefined]);
+  // 세대가 바뀌면(다시 띄운 세션) 새로 1회다.
+  const next = new Map([[`kadan-${W1}`, {...seen().get(`kadan-${W1}`), pid: 9, expectedPid: 9, startedAt: stamp(5)}]]);
+  await watch.tick({observations: next, entries: []});
+  assert.equal(claude.panes.get(W1).keys.length, 10);
+  assert.ok(records >= 4);
+});
+
+test('세대당 1회는 감시기 재시작을 넘어 지켜진다: 원장에 그 세대의 기록이 있으면 누르지 않는다', async () => {
+  const base = {kind: 'account-copy', by: 'watch', role: W1, session: `kadan-${W1}`, pid: 1, startedAt: stamp(0), t: stamp(0)};
+  for (const [seed, reason] of [[[{...base, phase: 'attempt'}, {...base, result: 'accepted', reason: 'copy-continue', keys: []}], 'already-attempted'],
+    [[{...base, phase: 'attempt'}], 'interrupted'], [[{...base, result: 'skipped', reason: 'human-active', keys: []}], 'human-active']]) {
+    const claude = fakeClaude([W1]);
+    const r = await simulate({screens: claude.screens, copy: claude.copy, seed});
+    assert.deepEqual(claude.panes.get(W1).keys, [], reason);
+    assert.deepEqual(r.records.filter(e => e.kind === 'account-copy'), [], reason);
+    assert.deepEqual(r.opened(accountId(W1)).map(a => a.copyReason), [reason]);
+  }
+  // 다른 세대(다시 띄운 세션)의 기록은 이 세대의 1회를 쓰지 않는다.
+  const claude = fakeClaude([W1]);
+  await simulate({screens: claude.screens, copy: claude.copy, seed: [{...base, startedAt: stamp(-60), result: 'accepted', reason: 'copy-continue', keys: []}]});
+  assert.equal(claude.panes.get(W1).keys.length, 5);
+});
+
+test('끄기 파일: 누르지 않고 카드 원래 설계대로 직속 감독 + 사용자에게 알린다. 여러 역할·여러 주기에도 기록·알림은 한 번씩이다', async t => {
+  const off = path.join(HOME, ACCOUNT_COPY_OFF);
+  fs.writeFileSync(off, '');
+  t.after(() => fs.rmSync(off, {force: true}));
+  const claude = fakeClaude([W1, W2, W3]);
+  const r = await simulate({workers: [W1, W2, W3], screens: claude.screens, copy: claude.copy, until: 5});
+  for (const role of [W1, W2, W3]) {
+    assert.deepEqual(claude.panes.get(role).keys, [], role);
+    assert.deepEqual(r.records.filter(e => e.kind === 'account-copy' && e.role === role).map(e => [e.result, e.reason]), [['skipped', 'switch-off']], role);
+    assert.deepEqual(r.opened(accountId(role)).map(a => [a.recipient, a.copyReason]), [[BOSS, 'switch-off']], role);
+  }
+  assert.equal(r.notices.length, 1);
+  assert.match(r.sent[0].message, /자동 선택 꺼짐\(account-copy\.off\)/u);
+});
+
+test('자동 선택을 하지 않는 경우: claude가 아닌 실행기, 키 묶음 없음(tmux 아님), 자동 행동 보류 중 — 세대를 쓰지 않고 알림만 한다', async () => {
+  const watch = (copy) => new ChoiceDialogWatch({copy, home: HOME, record: () => assert.fail('기록 없음'), sleep: async () => {}});
+  const seen = harness => new Map([[`kadan-${W1}`, {role: W1, alive: true, pid: 1, expectedPid: 1, harness, screen: S.ACCOUNT_A, startedAt: stamp(0)}]]);
+  const claude = fakeClaude([W1]);
+  for (const [name, w, harness, autoAllowed] of [['codex', watch(claude.copy), 'codex', true], ['묶음 없음', watch(null), 'claude', true], ['보류', watch(claude.copy), 'claude', false]]) {
+    const out = await w.tick({observations: seen(harness), autoAllowed});
+    assert.deepEqual(claude.panes.get(W1).keys, [], name);
+    assert.deepEqual(out.alerts.map(a => [a.dialog, a.copy]), [['account', undefined], ['account-user', undefined]], name);
+    assert.match(formatAlertBody(out.alerts[0]), /자동 선택 안 함\)/u, name);
+    assert.equal(w.attempts.size, 0, name);
+  }
+});
+
+test('자동 선택 실패: 누른 뒤 창이 남으면 더 누르지 않고 직속 감독 + 사용자에게 알린다', async () => {
+  const claude = fakeClaude([W1]);
+  const key = claude.copy.key;
+  // 첫 Enter가 먹지 않는 창: 계정 창이 그대로 남는다.
+  claude.copy.key = (role, name) => { if (name === 'Enter') { claude.panes.get(role).keys.push(name); return; } key(role, name); };
+  const r = await simulate({screens: claude.screens, copy: claude.copy, until: 4});
+  assert.deepEqual(claude.panes.get(W1).keys, ['Down', 'Down', 'Enter']);
+  assert.deepEqual(r.records.filter(e => e.kind === 'account-copy').map(e => e.phase ?? `${e.result}:${e.reason}`), ['attempt', 'failed:enter-ignored']);
+  assert.deepEqual(r.opened(accountId(W1)).map(a => [a.recipient, a.copyResult, a.copyReason]), [[BOSS, 'failed', 'enter-ignored']]);
+  assert.equal(r.notices.length, 1);
+  assert.match(r.sent[0].message, /자동 선택 실패: Enter 뒤에도 계정 창이 그대로임 — 더 누르지 않음/u);
+});
+
+test('화면 표본은 상한까지만 쓴다', () => {
+  const dir = fs.mkdtempSync(path.join(HOME, 'sample-'));
+  const outcome = {result: 'accepted', reason: 'copy-continue', keys: ['Enter'], screens: {account: 'a', confirm: 'b'}};
+  const files = Array.from({length: ACCOUNT_COPY_SAMPLES + 2}, (_, i) => writeAccountCopySample(dir, {session: `kadan-r${i}`, at: epoch + i, outcome}));
+  assert.equal(files.filter(Boolean).length, ACCOUNT_COPY_SAMPLES);
+  assert.equal(fs.statSync(files[0]).mode & 0o777, 0o600);
+});
+
+test('경보 본문: 역할 창에 넣는 글과 사용자 묶음', () => {
+  const account = {id: 'choice-dialog:kadan-w:account:abc', kind: '선택창', level: 'AMBER', role: 'w', session: 'kadan-w', dialog: 'account',
+    line: 'This session belongs to another account', copy: {result: 'skipped', reason: 'copy-account-mismatch'}};
+  const items = itemizedAlert(account, '13:00');
+  assert.match(items, /^\[감시sh 13:00\] Claude 계정 창에서 멈춤 kadan-w/u);
+  assert.match(items, /상태: 선택 창에서 사람 선택 대기/u);
+  assert.match(items, /근거: This session belongs to another account; 자동 선택 안 함: Copy 줄의 계정이 지금 로그인 계정과 다름/u);
+  const many = {id: ACCOUNT_USER_ALERT_ID, kind: '선택창', dialog: 'account-user', dialogRoles: Array.from({length: 15}, (_, i) => `r${i}`)};
+  assert.match(formatAlertBody(many), /역할 15개: r0, .*r11 외 3개/u);
+});
+
+test('문서: 흐름 지도·감시 안내·개입 표가 선택 창과 자동 선택의 공유 경고·끄기 파일을 담는다', () => {
+  const read = p => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+  const overview = read('docs/watch-overview.md');
+  assert.ok(overview.includes('## 사람 선택 창 (`선택창`, 2026-12-01)'));
+  assert.ok(overview.includes('자동 선택은 대화 기록·Claude가 읽은 파일을 새 계정에 공유한다. 개인↔회사 계정 전환 때는 `$KADAN_HOME/account-copy.off`를 두어 끈다.'));
+  const flows = read('docs/flows.md');
+  const row = flows.split('\n').find(line => line.startsWith('| 계정 창 자동 선택 |'));
+  for (const text of ['Copy to <지금 계정> and continue', 'Continue', '세대(start 기록)당 1회', 'account-copy.off', '`account-copy`'])
+    assert.ok(row?.includes(text), `계정 창 자동 선택 행에 "${text}" 없음`);
+  const alert = flows.split('\n').find(line => line.startsWith('| 사람 선택 창 (`선택창`)'));
+  for (const text of ['2주기', '직속 감독', '묶어 한 통', 'AI를 부르지 않', 'KADAN_CHOICE_DIALOG'])
+    assert.ok(alert?.includes(text), `선택창 행에 "${text}" 없음`);
+  const table = read('skills/kadan-super/references/intervention.md');
+  for (const id of ['claude-account-switch', 'choice-dialog']) assert.ok(table.includes('`' + id + '`'), id);
+});

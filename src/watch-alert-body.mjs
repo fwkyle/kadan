@@ -32,6 +32,7 @@ const ALERT_LABELS = {
   "알림밀림": "알림이 계속 밀림",
   "보안필터": "보안 필터로 멈춤",
   "훅신뢰": "Stop 훅 신뢰 필요",
+  "선택창": "선택 창에서 사람 선택 대기",
 };
 const alertLabel = (kind) => ALERT_LABELS[kind] ?? kind;
 
@@ -113,6 +114,40 @@ function waitingCapBasis(alert) {
   return `대기 표시${when}${note}; 일하는 표시 없이 같은 화면${still}; 대기 표시 때문에 정체 감시 밖이었음`;
 }
 
+// 계정 창 자동 선택(account-copy.mjs)을 왜 안 했는지·왜 실패했는지 한 줄. 계정 주소는 싣지 않는다.
+const ACCOUNT_COPY_REASONS = {
+  "switch-off": "자동 선택 꺼짐(account-copy.off)",
+  "not-account-login": "계정 로그인 창이 아님(조직·API 키)",
+  "copy-missing": "Copy 선택지가 없음",
+  "copy-ambiguous": "Copy 선택지가 둘 이상",
+  "copy-account-mismatch": "Copy 줄의 계정이 지금 로그인 계정과 다름",
+  "marker-below-copy": "❯가 Copy 줄보다 아래에 있음",
+  "human-active": "사람이 그 창에서 최근 입력함",
+  "ledger-unavailable": "시도 기록을 남기지 못함",
+  "already-attempted": "이 세션에서 이미 한 번 자동 선택함",
+  "interrupted": "앞선 자동 선택이 도중에 끊김",
+  "key-refused": "키 전송이 거절됨",
+  "key-ignored": "화살표가 먹지 않음",
+  "enter-ignored": "Enter 뒤에도 계정 창이 그대로임",
+  "screen-changed": "누르는 도중 화면이 바뀜",
+  "confirm-account-mismatch": "복사 확인 창의 계정이 다름",
+  "returned-to-account-dialog": "복사 확인 뒤 계정 창으로 돌아옴",
+  "prompt-remains": "누른 뒤에도 창이 남음",
+  "pane-dead": "누른 뒤 세션이 끝남",
+};
+function accountCopyNote(copy) {
+  if (!copy) return "자동 선택 안 함";
+  const why = ACCOUNT_COPY_REASONS[copy.reason] ?? copy.reason;
+  return copy.result === "failed" ? `자동 선택 실패: ${why} — 더 누르지 않음` : `자동 선택 안 함: ${why}`;
+}
+// 선택 창 경보의 근거 한 줄(formatAlertBody·itemizedAlert 공용).
+function choiceDialogBasis(alert) {
+  if (alert.dialog === "account") return `${alert.line ?? "Claude 계정 창"}; ${accountCopyNote(alert.copy)}`;
+  if (alert.dialog === "generic") return `같은 선택 창 ${alert.cycles ?? 2}주기째: ${alert.line ?? ""}`;
+  return "";
+}
+const DIALOG_ROLE_LIST = 12;
+
 // 멈춤 경보에 붙는 백그라운드 셸 표시 시간. 표시가 상한을 넘겨 이어진 경우에만 값이 있다(끝나지 않는 서버를 띄워 둔 것일 수 있다).
 const backgroundNote = (alert) => Number.isFinite(alert.backgroundMs)
   ? `, 백그라운드 셸 표시 ${Math.floor(alert.backgroundMs / 60_000)}분째(${alert.backgroundCount ?? "?"}개 — 끝나지 않는 백그라운드일 수 있음)` : "";
@@ -141,7 +176,22 @@ export function formatAlertBody(alert, now = null) {
     }; 자동 중지 아님)`;
   }
   if (alert.kind === "알림밀림") {
-    return `알림이 ${alert.role} 창에 ${alert.holdCount}번 연속 밀림 (사유 ${alert.holdCode}, ${alert.heldSince}부터. 5번 밀린 다음 시도에 입력 보호 없이 넣음)`;
+    // 선택 창 보류는 입력 보호가 아니라서 5번 밀려도 넣지 않는다(사람이 창에서 고르거나 닫아야 풀린다).
+    const after = alert.holdCode === "KADAN_CHOICE_DIALOG" ? "그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음" : "5번 밀린 다음 시도에 입력 보호 없이 넣음";
+    return `알림이 ${alert.role} 창에 ${alert.holdCount}번 연속 밀림 (사유 ${alert.holdCode}, ${alert.heldSince}부터. ${after})`;
+  }
+  if (alert.kind === "선택창") {
+    if (alert.dialog === "account-user") {
+      const roles = alert.dialogRoles ?? [];
+      const shown = roles.slice(0, DIALOG_ROLE_LIST).join(", ") + (roles.length > DIALOG_ROLE_LIST ? ` 외 ${roles.length - DIALOG_ROLE_LIST}개` : "");
+      return `Claude 계정 창에서 멈춘 역할 ${roles.length}개: ${shown} — 자동 선택이 꺼져 있거나 되지 않았다. 각 창에서 직접 고른다(kadan attach <역할>)`;
+    }
+    if (alert.dialog === "account") {
+      return `Claude 계정 창에서 멈춤 ${alert.session} (${choiceDialogBasis(alert)}) · 사람이 창에서 직접 고른다(kadan attach ${alertRole(alert)}) · 이 창에 우편·지시를 보내지 말 것(기본 선택이 Exit Claude Code)`;
+    }
+    if (alert.dialog === "generic") {
+      return `선택 창에서 멈춤 ${alert.session} (${choiceDialogBasis(alert)}) · 사람이 창에서 직접 고르거나 닫는다(kadan attach ${alertRole(alert)}) · 이 창에 우편·지시를 보내지 말 것`;
+    }
   }
   if (alert.kind === "훅신뢰") {
     if (alert.state === "unknown") return `Stop 훅 신뢰 확인 불가: ${alert.text}. 완료 판정은 화면 읽기로 계속된다 — codex 화면의 훅 검토 요청이 없는지 확인한다`;
@@ -256,6 +306,8 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
       ...(alert.kind === "프로세스" ? {signals:alert.signals,text:alert.text,...(alert.since!==undefined?{since:alert.since}:{})} : {}),
       ...(alert.kind === "훅신뢰" ? {hookTrustState:alert.state,hookTrustText:alert.text} : {}),
       ...(alert.holdCount !== undefined ? {holdCount:alert.holdCount,holdCode:alert.holdCode,heldSince:alert.heldSince} : {}),
+      ...(alert.dialogRoles ? {dialogRoles:alert.dialogRoles} : {}),
+      ...(alert.copy ? {copyResult:alert.copy.result,copyReason:alert.copy.reason} : {}),
       recipient,
       ...(alert.route?{route:alert.route}:{}),
       ...(alert.idleItems ? {idleItems:alert.idleItems} : {}),
@@ -290,6 +342,7 @@ export function seedAlertState(entries) {
       ...(e.judgeNotify ? {judgeNotify:true} : {}),
       ...(e.signals !== undefined ? {signals:e.signals,text:e.text,...(e.since!==undefined?{since:e.since}:{})} : {}),
       ...(e.holdCode !== undefined ? {holdCode:e.holdCode} : {}),   // 알림밀림 사유(재시작 뒤에도 사유 변화 판정이 같도록)
+      ...(e.dialogRoles ? {dialogRoles:e.dialogRoles} : {}),         // 계정 창 사용자 묶음(재시작 뒤 같은 역할로 다시 알리지 않게)
     });
     if (e.delivered && e.recipient) recipients.set(e.id, e.recipient);
   }
@@ -340,6 +393,7 @@ export function itemizedAlert(alert, clock, ctx = null) {
   else if (alert.kind === "죽음") basis = "세션 없음 또는 PID 불일치";
   else if (alert.kind === "대기중정지") basis = waitingStopBasis(alert, ctx?.now ?? null);
   else if (alert.kind === "대기중장기정지") basis = waitingCapBasis(alert);
+  else if (alert.kind === "선택창") basis = choiceDialogBasis(alert);
   const summary = idle && alert.stage !== 2 ? buildIdleNudge(alert) : formatAlertBody(alert, ctx?.now ?? null);
   return [`[감시sh ${clock}] ${summary}`, `대상: ${alert.session ?? alert.role}`, `상태: ${alertLabel(alert.kind)}`,
     ...(basis ? [`근거: ${basis}`] : []), ...(own ? [own] : []), ...(register ? [register] : []), ...turnHint, ...proceedHints, `할 일: ${todo}`].join("\n");

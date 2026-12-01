@@ -28,6 +28,8 @@ const holdCodes = new Set([
   'KADAN_PANE_INPUT_PENDING', 'KADAN_PANE_INPUT_UNKNOWN', 'KADAN_PANE_STATE_UNKNOWN',
   'KADAN_HERDR_NOT_READY', 'KADAN_HERDR_INPUT_UNKNOWN', 'KADAN_HERDR_SCROLLED',
   'KADAN_HERDR_TRUST_PROMPT', 'KADAN_TRUST_PROMPT', 'KADAN_QUESTION_DIALOG', 'KADAN_PANE_IN_MODE', 'KADAN_PANE_MODE_UNKNOWN',
+  // 감시기 전송만 쓰는 보류(commands/watch.mjs): 받는 창이 사람 선택 창(계정 창·일반 선택 목록)에 멈춰 있다.
+  'KADAN_CHOICE_DIALOG',
 ]);
 
 export function isNotificationHold(error) {

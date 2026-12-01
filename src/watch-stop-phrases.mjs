@@ -4,6 +4,7 @@
 //
 // 행동: auto-resume(자동 재개) | alert-supervisor(직속 감독 경보) | replace-runner(실행기 교체 필요 — 직속 감독에게 올리되 같은 세션 재시도 금지)
 //   | report(보고만 — 실제 한도로 멈춘 화면. 자동 재개 없음, 경보에 대체 후보 교대 명령 한 줄이 붙는다: watch-limit-fallback.mjs)
+//   | auto-select(Claude 계정 창 하나에 한해 정해진 선택지를 세대당 1회 자동 선택. 안 됐으면 직속 감독 + 사용자 경보: account-copy.mjs)
 // scope: worker(작업자 화면) | supervisor(감독 화면). live: 지금 그려진 상태 줄이라 감시기가 처음 본 주기에도 바로 경보한다
 //   (스크롤백 줄은 처음 본 주기를 기준선으로만 삼는다 — 옛 줄 헛경보 방지).
 // sample: 실제 화면 표본이 있는 근거. '없음'은 문구를 사고표·설치본에서만 확인했고 감시AI 입력 기록에서 못 찾았다는 뜻이다.
@@ -12,8 +13,9 @@
 import { terminal429, USAGE_LIMIT_LINE } from "./watch-rate-limit.mjs";
 import { securityFilterNotice } from "./watch-security-filter.mjs";
 import { claudeLimitLine, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT } from "./claude-limit-line.mjs";
+import { accountSwitchDialog, genericChoiceDialog } from "./choice-dialog.mjs";
 
-export const STOP_ACTIONS = ["auto-resume", "alert-supervisor", "replace-runner", "report"];
+export const STOP_ACTIONS = ["auto-resume", "alert-supervisor", "replace-runner", "report", "auto-select"];
 
 export const STOP_PHRASES = [
   { id: "rate-limit-429", kind: "한도", action: "auto-resume", scope: ["worker"],
@@ -75,6 +77,17 @@ export const STOP_PHRASES = [
   // 입력창 구조 판정: 알림 줄 + cybersecurity 줄 + 빈 입력창(watch-security-filter.mjs, #194). codex 화면에서만 본다.
   { id: "security-filter", kind: "보안필터", action: "replace-runner", scope: ["worker"],
     detect: securityFilterNotice, sample: "tests/fixtures/security-filter-screens.json (2026-09-30 codex)" },
+  // 사람 선택 창(구조 판정, choice-dialog.mjs). 낱말이 아니라 화면 맨 끝의 창 모양으로 읽는다 — 문구를 인용한 우편·카드, 코드 인용,
+  // 일하는 화면, 고른 뒤 입력창이 다시 나온 화면은 아니다. 판정·경보는 watch-choice-dialog.mjs가 모든 역할 화면(작업자·검수자·감독)에 돌리고,
+  // 잡힌 역할은 정체·멈춤·감시AI 경로로 다시 알리지 않는다. 한도 선택 메뉴(claude-limit-menu.mjs)와 폴더 신뢰 창은 여기서 집지 않는다.
+  // 계정 창은 처음 본 주기에 바로 다룬다(live): `Copy to <지금 계정> and continue` 자동 선택을 세대당 1회 시도하고, 안 됐으면 직속 감독과
+  // 사용자에게 알린다. 그 밖의 선택 창은 같은 창이 2주기 이어질 때만 직속 감독에게 알린다(사람이 잠깐 연 목록과 구분, 키는 보내지 않는다).
+  { id: "claude-account-switch", kind: "선택창", action: "auto-select", scope: ["worker", "supervisor"], live: true,
+    detect: accountSwitchDialog,
+    sample: "claude `This session belongs to another account` (tests/fixtures/choice-dialog-screens.mjs: 2026-12-01 실측 2장, Claude Code 2.1.333 실행 파일의 계정 창 코드)" },
+  { id: "choice-dialog", kind: "선택창", action: "alert-supervisor", scope: ["worker", "supervisor"],
+    detect: genericChoiceDialog,
+    sample: "claude 바닥 줄 `Enter to confirm · Esc to exit`·`Not answered yet · ↓ after a second`(계정 창 실측 2장의 바닥 줄, 2.1.333 실행 파일). devin·omo·omp 바닥 줄은 없음(로티 rules.rs 참고)" },
 ];
 
 // 설명 AI(explain-diag.mjs)의 '모델 과부하' 낱말 모양. STOP_PHRASES에 넣지 않는다 — 넣으면 감시 경보가 새로 생기고,

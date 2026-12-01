@@ -1,0 +1,168 @@
+// Why: AI 화면이 사람의 선택을 기다리는 창에서 멈추면 카단 감시기는 그 화면을 조용한 대기로 봤다(2026-12-01 kyle이 Claude 로그인
+// 계정을 바꾼 뒤 claude 역할이 `This session belongs to another account` 창에서 멈췄는데 아무에게도 알리지 않았다).
+// 이 파일은 화면 글자만 읽는 순수 판정이다. 키를 보내지 않고 원장·바닥을 부르지 않는다.
+//
+// 기준점은 '화면의 맨 끝'이다(신뢰 창·질문 창 판정과 같은 방식, floor-tmux.mjs): 선택 창은 입력창을 가리고 화면 끝에 그려진다.
+// 문구를 인용한 글(우편·카드 본문·응답)은 그 아래에 입력창·상태 줄·다른 글이 이어지므로 걸리지 않는다. 애매하면 창이 아닌 쪽이다
+// (놓친 화면은 지금처럼 정체 경로와 감시AI가 본다).
+import { createHash } from "node:crypto";
+import { claudeLimitMenu } from "./claude-limit-menu.mjs";
+import { CONTROL_SEQUENCES, hasTrustPrompt, hasAgyTrustPrompt } from "./floor-tmux.mjs";
+
+const FENCE = /^\s*(```|~~~)/u;
+const MARK = /^(\s*)([❯❭›>])\s+(\S.*?)\s*$/u;
+// 일하는 중 표시가 창 덩어리 안에 있으면 선택 창이 아니다(일하는 화면의 목록·인용).
+const WORKING = /esc to interrupt|^\s*[✻✶✳✢✽·*⏺•]\s+\S+(?:…|\.\.\.)\s*\(|^\s*⎿\s+Running(?:…|\.\.\.)/iu;
+// 응답·도구 줄 머리표. 창 덩어리 안에 있으면 대화 글이다.
+const TRANSCRIPT_HEAD = /^\s*[⏺•⎿]\s/u;
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu;
+
+const digest = (text) => createHash("sha256").update(text).digest("hex").slice(0, 12);
+const indentOf = (line) => line.length - line.trimStart().length;
+// 경보·출력에 싣는 줄에서는 계정 주소 꼴을 지운다(알림·디스코드에 계정을 남기지 않는다).
+export const scrubAccount = (text) => String(text ?? "").replace(EMAIL, "<계정>");
+
+function screenLines(screen) {
+  if (typeof screen !== "string") return [];
+  const lines = screen.replace(CONTROL_SEQUENCES, "").split("\n").map((line) => line.replace(/\s+$/u, ""));
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+const insideFence = (lines, at) => lines.slice(0, at).filter((line) => FENCE.test(line)).length % 2 === 1;
+
+// 선택지 줄의 글자(❯ 표시를 뗀 것)와 그 글자가 시작하는 칸. ❯ 줄은 표시 뒤 글자의 칸, 표시 없는 줄은 첫 글자의 칸이다.
+const optionText = (line) => { const mark = MARK.exec(line); return mark && mark[2] === "❯" ? mark[3] : line.trim(); };
+const optionColumn = (line) => { const mark = MARK.exec(line); return mark && mark[2] === "❯" ? line.indexOf(mark[3], mark[1].length + 1) : indentOf(line); };
+// rows[first]에서 시작해 글자 칸이 같은 줄까지가 선택 목록이고 그 아래가 바닥 줄이다. ❯ 표시가 정확히 하나가 아니거나
+// 바닥 줄 자리에 ❯ 줄(다시 나온 입력창·입력 에코)이 있으면 null이다.
+function optionBlock(rows, first) {
+  const start = optionColumn(rows[first]);
+  let end = first;
+  while (end + 1 < rows.length && optionColumn(rows[end + 1]) === start) end++;
+  const optionRows = rows.slice(first, end + 1), footer = rows.slice(end + 1);
+  if (footer.length > DIALOG_FOOTER_LINES || footer.some((line) => /^\s*[❯›>]/u.test(line))) return null;
+  const marks = optionRows.map((line, i) => (/^\s*❯\s/u.test(line) ? i : -1)).filter((i) => i >= 0);
+  return marks.length === 1 ? { options: optionRows.map(optionText), marked: marks[0] } : null;
+}
+const DIALOG_FOOTER_LINES = 2;
+
+// ---- Claude 계정 창 ----
+// 근거: Claude Code 2.1.329~2.1.333 실행 파일의 계정 창 코드(`~/.local/share/claude/versions/<판>`, 문자열 `This session belongs to another`)와
+// 2026-12-01 실측 화면 두 장(tests/fixtures/choice-dialog-screens.mjs). 화면 모양:
+//   This session belongs to another account            ← 제목(`organization`인 변형도 있다)
+//   Started as    <처음 계정>
+//   Logged in as  <지금 계정>                           ← API 키 로그인이면 `Using         <값>`
+//   [설명 줄 0개 이상]
+//   ❯ Exit Claude Code                                  ← 항상 첫 선택지이고 기본 선택이다
+//     Change login                                      ← 로그인을 바꿀 수 있을 때만
+//     Copy to <지금 계정> and continue                  ← 복사할 수 있을 때만
+//   Enter to confirm · Esc to exit                      ← 바닥 줄. 밀려 들어온 글·키를 버린 뒤에는 `Not answered yet · …`로 바뀐다
+// 판정(모두 참일 때만): 제목이 줄 전체이고, 바로 아래 두 줄이 계정 줄이고, `Exit Claude Code`로 시작하는 선택 목록(글자 시작 칸이 같은 줄들,
+// ❯ 표시는 정확히 하나)이 있고, 목록 아래에는 바닥 줄 2줄까지만 온다. 바닥 줄의 글자는 보지 않는다(변형이 둘 이상이다).
+// 코드 인용 안, 창 안에 일하는 표시·응답 머리표가 있는 화면, 목록 아래에 입력창(❯ 줄)이 다시 나온 화면은 아니다.
+const ACCOUNT_TITLE = /^This session belongs to another (account|organization)$/u;
+const ACCOUNT_STARTED = /^Started as\s+(\S.*)$/u;
+const ACCOUNT_NOW = /^(Logged in as|Using)\s+(\S.*)$/u;
+const ACCOUNT_EXIT = "Exit Claude Code";
+const ACCOUNT_COPY = /^Copy to (\S.*) and continue$/u;
+const ACCOUNT_OPTION_LINES = 6;
+
+// 반환: 계정 창이 아니면 null. 맞으면
+//   { differsBy, started, nowLabel, now, options: [글자…], marked: ❯가 있는 선택지 번호(0부터), copy: Copy 줄 정보 또는 null, fingerprint }
+// copy는 `Copy to <X> and continue` 줄이 정확히 하나일 때만 { index, account }이다(없거나 둘 이상이면 null).
+// fingerprint는 제목·계정 줄·선택지 글자의 지문이다(❯ 위치는 넣지 않는다 — 사람이 ❯만 옮겨도 같은 창이다).
+export function accountSwitchDialog(screen) {
+  const lines = screenLines(screen);
+  const title = lines.findLastIndex((line) => ACCOUNT_TITLE.test(line.trim()));
+  if (title < 0 || insideFence(lines, title)) return null;
+  const rows = lines.slice(title + 1).filter((line) => line.trim() !== "");
+  if (rows.some((line) => FENCE.test(line) || WORKING.test(line) || TRANSCRIPT_HEAD.test(line))) return null;
+  const started = ACCOUNT_STARTED.exec(rows[0]?.trim() ?? "");
+  const now = ACCOUNT_NOW.exec(rows[1]?.trim() ?? "");
+  if (!started || !now) return null;
+  const first = rows.findIndex((line, i) => i > 1 && optionText(line) === ACCOUNT_EXIT);
+  const block = first < 0 ? null : optionBlock(rows, first);
+  if (!block || block.options.length > ACCOUNT_OPTION_LINES) return null;
+  const { options, marked } = block;
+  const copies = options.map((text, index) => ({ index, account: ACCOUNT_COPY.exec(text)?.[1] ?? null })).filter((c) => c.account);
+  return {
+    differsBy: ACCOUNT_TITLE.exec(lines[title].trim())[1], started: started[1].trim(), nowLabel: now[1], now: now[2].trim(),
+    options, marked, copy: copies.length === 1 ? copies[0] : null,
+    fingerprint: digest([lines[title].trim(), started[1].trim(), now[1], now[2].trim(), ...options].join("\n")),
+  };
+}
+
+// ---- 계정 창 2단계: 복사 확인 창 ----
+// 계정 창에서 `Copy to <X> and continue`를 고르면 바로 복사하지 않고 같은 자리에 확인 창이 뜬다(같은 실행 파일 코드, 실측 화면은 없다):
+//   Copy this session to <X>?
+//   Continuing this conversation in a new account shares its history, …
+//     Continue
+//   ❯ Go Back                                           ← 기본 선택은 Go Back이다
+// 판정: 제목이 줄 전체이고, 화면 끝 쪽에 선택지가 `Continue`·`Go Back` 둘뿐인 목록(❯ 하나)이 있고, 그 아래 바닥 줄은 2줄까지다.
+// 반환: 아니면 null. 맞으면 { account, options: ['Continue','Go Back'] 순서 그대로, marked }.
+const COPY_CONFIRM_TITLE = /^Copy this session to (\S.*)\?$/u;
+const COPY_CONFIRM_OPTIONS = ["Continue", "Go Back"];
+export function accountCopyConfirm(screen) {
+  const lines = screenLines(screen);
+  const title = lines.findLastIndex((line) => COPY_CONFIRM_TITLE.test(line.trim()));
+  if (title < 0 || insideFence(lines, title)) return null;
+  const rows = lines.slice(title + 1).filter((line) => line.trim() !== "");
+  if (rows.some((line) => FENCE.test(line) || WORKING.test(line) || TRANSCRIPT_HEAD.test(line))) return null;
+  const first = rows.findIndex((line) => COPY_CONFIRM_OPTIONS.includes(optionText(line)));
+  const block = first < 0 ? null : optionBlock(rows, first);
+  if (!block || block.options.length !== 2 || !COPY_CONFIRM_OPTIONS.every((text) => block.options.includes(text))) return null;
+  return { account: COPY_CONFIRM_TITLE.exec(lines[title].trim())[1].trim(), options: block.options, marked: block.marked };
+}
+
+// ---- 일반 선택 창 ----
+// 화면의 비지 않은 마지막 줄이 선택 창 바닥 줄이고, 그 바로 위(빈 줄만 건너) 붙은 덩어리가 선택 목록일 때다.
+// 선택 목록: 표시(❯ ❭ › >)가 붙은 줄이 정확히 하나이고, 같은 덩어리에 다른 선택지 줄(글자가 표시 칸 또는 표시 뒤 글자 칸에서 시작)이
+// 하나 이상 있다. 덩어리는 빈 줄·가로선에서 끊는다(제목·설명은 보지 않는다).
+// 바닥 줄 꼴: claude는 실행 파일의 안내 문구(Enter confirm + Esc exit|cancel)와 입력을 버린 뒤의 `Not answered yet · …`이다.
+// devin·omo·omp 꼴은 카단에 실측 표본이 없다(로티 rules.rs의 화면 규칙 시험 문자열을 참고해 적었다 — 표본을 얻으면 고친다).
+const CHOICE_FOOTERS = [
+  /^Enter to confirm\s*[·•]\s*Esc to (?:exit|cancel)$/u,
+  /^Not answered yet\s*[·•]\s*(?:\S+ after a second|wait a second, then press again)$/u,
+  /^↑↓ select\s*[·•]\s*↵ confirm\s*[·•]\s*esc cancel$/u,
+  /^↓↑ to select\s*[·•]\s*↵ to choose\s*[·•]\s*esc to quit$/u,
+  /^Enter select\s*[·•]\s*n note\s*[·•]\s*↑\/↓ move\s*[·•]\s*Esc cancel$/u,
+  /^↑↓ navigate\s+enter select\s+esc cancel$/u,
+];
+const RULE = /^[\s─━═╭╮╰╯│┌┐└┘┼├┤┬┴-]*$/u;
+const CHOICE_REGION_LINES = 20;
+
+// 반환: 아니면 null. 맞으면 { fingerprint, line }. fingerprint에는 ❯ 위치가 들어간다 — 사람이 목록을 움직이면 다른 지문이다.
+// line은 경보에 싣는 한 줄(고른 선택지 + 바닥 줄, 계정 주소 꼴은 지움).
+export function genericChoiceDialog(screen) {
+  const lines = screenLines(screen);
+  const last = lines.length - 1;
+  if (last < 2 || !CHOICE_FOOTERS.some((footer) => footer.test(lines[last].trim()))) return null;
+  let end = last - 1;
+  while (end >= 0 && lines[end].trim() === "") end--;
+  let from = end;
+  while (from > 0 && end - from + 1 < CHOICE_REGION_LINES && !RULE.test(lines[from - 1])) from--;
+  if (end < 0 || RULE.test(lines[end])) return null;
+  const region = lines.slice(from, end + 1);
+  if (insideFence(lines, from) || region.some((line) => FENCE.test(line) || WORKING.test(line) || TRANSCRIPT_HEAD.test(line))) return null;
+  const marked = region.map((line) => MARK.exec(line)).filter(Boolean);
+  if (marked.length !== 1) return null;
+  const markColumn = marked[0][1].length;
+  const textColumn = region.find((line) => MARK.test(line)).indexOf(marked[0][3], markColumn + 1);
+  const sibling = region.some((line) => !MARK.test(line) && [markColumn, textColumn].includes(indentOf(line)));
+  if (!sibling) return null;
+  return { fingerprint: digest([...region, lines[last].trim()].join("\n")),
+    line: scrubAccount(`${marked[0][3]} / ${lines[last].trim()}`) };
+}
+
+// 감시가 쓰는 한 판정. 계정 창이 먼저다. 한도 선택 메뉴(claude-limit-menu.mjs)와 폴더 신뢰 창(claude·agy, floor-tmux.mjs)은
+// 각자의 경로가 맡으므로 여기서 집지 않는다(바닥 줄 `Enter to confirm · Esc to cancel`이 겹친다).
+// 반환: 아니면 null. 맞으면 { kind: 'account' | 'generic', fingerprint, line, account?: accountSwitchDialog 결과 }.
+export function choiceDialog(screen) {
+  if (typeof screen !== "string") return null;
+  const account = accountSwitchDialog(screen);
+  if (account) return { kind: "account", fingerprint: account.fingerprint, line: `This session belongs to another ${account.differsBy}`, account };
+  if (claudeLimitMenu(screen) || hasTrustPrompt(screen) || hasAgyTrustPrompt(screen)) return null;
+  const generic = genericChoiceDialog(screen);
+  return generic ? { kind: "generic", ...generic } : null;
+}
