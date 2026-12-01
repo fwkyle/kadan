@@ -85,14 +85,17 @@ test('workCommand: --allow-old-runner는 send로 전달되고 미지정 시 키�
   assert.equal(sent[1].allowOldRunner, '둘째 검수보조 예외');
 });
 
-test('workCommand: --dispatch 없거나 이유가 비면 store.change 전에 종료 2로 거절한다', () => {
+test('workCommand: --dispatch·--assign 누락/빈 값/값 없음과 빈 예외 이유는 store.change 전에 종료 2로 거절한다', () => {
   const {home, body} = fixture();
   const base = {
     revision: '1', phase: 'review', round: '1', title: '검수', 'body-file': body, note: '시험',
   };
   const beforeRev = new WorkStore(home).get(KEY).revision;
+  const beforeCards = new CardStore(home).list().length;
+  const beforeLedger = readLedger(home).length;
   const beforeSnap = snapshot(home);
-  const ctx = {home, by: '감독', send: () => ({sent: true})};
+  let sentCount = 0;
+  const ctx = {home, by: '감독', send: () => { sentCount++; return {sent: true}; }};
 
   const withoutDispatch = [
     {...base, 'allow-old-runner': '이유'},
@@ -105,12 +108,43 @@ test('workCommand: --dispatch 없거나 이유가 비면 store.change 전에 종
     );
   }
 
-  assert.throws(
-    () => workCommand(['execute', KEY], {
+  for (const badAssign of [undefined, '', '   ', true, ['a', 'b']]) {
+    const withAllow = {
       ...base, dispatch: '검수 지시', 'allow-old-runner': '이유',
-    }, ctx),
-    err => /--dispatch는 --assign <역할>과 함께 쓴다/.test(err?.message ?? ''),
-  );
+      ...(badAssign !== undefined ? {assign: badAssign} : {}),
+    };
+    const withoutAllow = {
+      ...base, dispatch: '검수 지시',
+      ...(badAssign !== undefined ? {assign: badAssign} : {}),
+    };
+    for (const flags of [withAllow, withoutAllow]) {
+      assert.throws(
+        () => workCommand(['execute', KEY], flags, ctx),
+        err => err?.exitCode === 2 && /--dispatch는 --assign <역할>과 함께 쓴다/.test(err.message),
+        String(badAssign),
+      );
+    }
+  }
+
+  for (const badAssignOnly of ['', '   ', true, ['a', 'b']]) {
+    assert.throws(
+      () => workCommand(['execute', KEY], {...base, assign: badAssignOnly}, ctx),
+      err => err?.exitCode === 2 && /--dispatch는 --assign <역할>과 함께 쓴다/.test(err.message),
+      String(badAssignOnly),
+    );
+  }
+
+  for (const badDispatch of ['', '   ', true, ['a', 'b']]) {
+    for (const extra of [{}, {'allow-old-runner': '이유'}]) {
+      assert.throws(
+        () => workCommand(['execute', KEY], {
+          ...base, assign: '검수자-2', dispatch: badDispatch, ...extra,
+        }, ctx),
+        err => err?.exitCode === 2 && /--dispatch 지시문이 비어 있다/.test(err.message),
+        String(badDispatch),
+      );
+    }
+  }
 
   for (const blank of ['', '   ', true, ['a', 'b'], null]) {
     assert.throws(
@@ -122,7 +156,10 @@ test('workCommand: --dispatch 없거나 이유가 비면 store.change 전에 종
     );
   }
 
+  assert.equal(sentCount, 0);
   assert.equal(new WorkStore(home).get(KEY).revision, beforeRev);
+  assert.equal(new CardStore(home).list().length, beforeCards);
+  assert.equal(readLedger(home).length, beforeLedger);
   assert.equal(snapshot(home), beforeSnap);
 });
 
@@ -228,6 +265,42 @@ test('실제 CLI+격리 tmux: work execute --allow-old-runner 통과·거절 및
       assert.equal(res.stdout, '');
       assert.match(res.stderr, /--allow-old-runner에는 이유가 필요하다/);
     }
+
+    const badDispatchCliCases = [
+      ['--assign', 'rev-alt', '--dispatch', '--allow-old-runner', '예외'],
+      ['--assign', 'rev-alt', '--dispatch', '', '--allow-old-runner', '예외'],
+      ['--assign', 'rev-alt', '--dispatch', '   ', '--allow-old-runner', '예외'],
+      ['--assign', 'rev-alt', '--dispatch'],
+      ['--assign', 'rev-alt', '--dispatch', ''],
+      ['--assign', 'rev-alt', '--dispatch', '   '],
+    ];
+    for (const extra of badDispatchCliCases) {
+      const res = call(
+        'work', 'execute', KEY, '--revision', '1', '--phase', 'review', '--round', '1',
+        '--title', '검수', '--body-file', bodyFile, '--note', '시험', ...extra,
+      );
+      assert.equal(res.status, 2, `${extra.join(' ')}: ${res.stdout}${res.stderr}`);
+      assert.equal(res.stdout, '');
+      assert.match(res.stderr, /--dispatch 지시문이 비어 있다/);
+    }
+
+    const badAssignCliCases = [
+      ['--assign', '--dispatch', '검수 지시', '--allow-old-runner', '예외'],
+      ['--assign', '', '--dispatch', '검수 지시', '--allow-old-runner', '예외'],
+      ['--assign', '   ', '--dispatch', '검수 지시'],
+      ['--assign', ''],
+      ['--assign'],
+    ];
+    for (const extra of badAssignCliCases) {
+      const res = call(
+        'work', 'execute', KEY, '--revision', '1', '--phase', 'review', '--round', '1',
+        '--title', '검수', '--body-file', bodyFile, '--note', '시험', ...extra,
+      );
+      assert.equal(res.status, 2, `${extra.join(' ')}: ${res.stdout}${res.stderr}`);
+      assert.equal(res.stdout, '');
+      assert.match(res.stderr, /--dispatch는 --assign <역할>과 함께 쓴다/);
+    }
+
     assert.equal(new WorkStore(home).get(KEY).revision, beforeRev);
     assert.equal(new CardStore(home).list().length, beforeCards);
     assert.equal(readLedger(home).length, beforeLedger);

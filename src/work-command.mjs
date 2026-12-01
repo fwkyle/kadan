@@ -53,8 +53,8 @@ function rejectUnknownFlags(action,flags){
 // 감독이 손으로 4명령에 나눠 치던 것을 `work execute … --assign <역할> [--dispatch "<지시>"]` 하나로 묶는다.
 // 전송은 자동 경로의 deliver와 같이 기존 send 검사(생존·PID·배정·범위·실행기)를 그대로 거친다.
 function assignAndDispatch(store,work,before,flags,{home,by,send}){
- const role=String(flags.assign||'').trim();
- if(!role)throw new Error('--dispatch는 --assign <역할>과 함께 쓴다');
+ const role=typeof flags.assign==='string'?flags.assign.trim():'';
+ if(!role)throw Object.assign(new Error('--dispatch는 --assign <역할>과 함께 쓴다'),{exitCode:2});
  if(!RALLY_STEPS.has(flags.phase))throw new Error(`--assign은 implementation|fix|review|research 실행에만 쓴다 (${flags.phase}는 묶음에 들어가지 않는다)`);
  const link=work.executions.find(x=>!before.has(x.key));
  if(!link)throw new Error('새 실행을 찾지 못했다');
@@ -65,8 +65,10 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
  appendLedger({kind:'plan',board:work.board,...identity.write(card.key),by},home);
  let dispatch=null;
  if(flags.dispatch!=null){
-  const message=String(flags.dispatch);
-  if(!message.trim())throw new Error('--dispatch 지시문이 비어 있다');
+  if(typeof flags.dispatch!=='string'||!flags.dispatch.trim()){
+   throw Object.assign(new Error('--dispatch 지시문이 비어 있다'),{exitCode:2});
+  }
+  const message=flags.dispatch;
   if(typeof send!=='function')throw new Error('이 환경에서는 --dispatch 전송을 할 수 없다');
   const session=`kadan-${role}`,start=readLedger(home).filter(e=>e.kind==='start'&&e.session===session).at(-1);
   dispatch=send({role,pid:start?.panePid??start?.rottiePid??null,message,taskId:identity.taskIdFor(card),workKey:work.key,executionKey:card.key,
@@ -181,13 +183,21 @@ function workCommandInner(args,flags,context){
   if(flags.dispatch==null){
    throw Object.assign(new Error('--allow-old-runner는 --dispatch와 함께 쓴다'),{exitCode:2});
   }
+  if(typeof flags.dispatch!=='string'||!flags.dispatch.trim()){
+   throw Object.assign(new Error('--dispatch 지시문이 비어 있다'),{exitCode:2});
+  }
   if(typeof flags['allow-old-runner']!=='string'||!flags['allow-old-runner'].trim()){
    throw Object.assign(new Error('--allow-old-runner에는 이유가 필요하다 — 빈 이유는 예외가 아니다'),{exitCode:2});
   }
  }
  if(flags['body-file'])fields.body=fs.readFileSync(flags['body-file'],'utf8');
  if(action==='execute'&&(flags.assign!=null||flags.dispatch!=null)){
-  if(flags.assign==null)throw new Error('--dispatch는 --assign <역할>과 함께 쓴다');
+  if(typeof flags.assign!=='string'||!flags.assign.trim()){
+   throw Object.assign(new Error('--dispatch는 --assign <역할>과 함께 쓴다'),{exitCode:2});
+  }
+  if(flags.dispatch!=null&&(typeof flags.dispatch!=='string'||!flags.dispatch.trim())){
+   throw Object.assign(new Error('--dispatch 지시문이 비어 있다'),{exitCode:2});
+  }
   if(!RALLY_STEPS.has(flags.phase))throw new Error(`--assign은 implementation|fix|review|research 실행에만 쓴다 (${flags.phase}는 묶음에 들어가지 않는다)`);
   // 배정에서 거절될 본문이면 실행을 만들기 전에 막는다. 만든 뒤 실패하면 초안이 남고, 같은 명령을 고쳐 다시 치면
   // 초안이 하나 더 생겼다(2026-10-05 실측).
