@@ -235,8 +235,11 @@ test('중요 5: 진단 표본에는 선택 창 덩어리만 남고(그 밖 화�
     `Copy this session to ${SECRET}?`, `Not answered yet · ${SECRET} after a second`, '  ❯ Go Back'].join('\n');
   const shape = dialogs.dialogSample?.(tricky) ?? tricky;
   assert.ok(!shape.includes('SYNTHETIC_REVIEW_SECRET') && !shape.includes('fictional-marker') && !shape.includes('@'), shape);
-  assert.deepEqual(shape.split('\n'), ['Using <계정>', 'Started as <계정>', 'Logged in as <계정>', 'Copy to <계정> and continue',
-    'Copy this session to <계정>?', 'Not answered yet · … after a second', '  ❯ Go Back']);
+  const shapeLines = shape.split('\n');
+  assert.deepEqual([...shapeLines.slice(0, 5), shapeLines[6]], ['Using <계정>', 'Started as <계정>', 'Logged in as <계정>', 'Copy to <계정> and continue',
+    'Copy this session to <계정>?', '  ❯ Go Back']);
+  // 버린 키 표시의 기호 자리에 낱말이 있으면 아는 바닥 줄이 아니라서(3라운드 원칙 A) 글자를 모두 지운다.
+  assert.match(shapeLines[5], /^[x _=·-]+$/u);
   // 알아본 2단계 창은 덩어리가 남는다(표본의 목적).
   const ok = await simulatedPane({initial: account, afterFirstEnter: confirm}).execute();
   assert.match(ok.screens.confirm, /Copy this session to <계정>\?[\s\S]*Continue[\s\S]*Go Back/u);

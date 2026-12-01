@@ -388,3 +388,12 @@ test('문서: 흐름 지도·감시 안내·개입 표가 선택 창과 자동 �
   const table = read('skills/kadan-super/references/intervention.md');
   for (const id of ['claude-account-switch', 'choice-dialog']) assert.ok(table.includes('`' + id + '`'), id);
 });
+
+test('창 문구를 출력한 다른 실행기 화면은 선택 창으로 잡지 않는다: 선택창 경보 없음, 기존 멈춤·정체 감시는 그대로 돈다', async () => {
+  const codex = ['• Ran kadan card show qa/exec-1', '  └ 변형 B — 발췌:', ...S.ACCOUNT_B.split('\n').map(line => `    ${line}`), '',
+    '• 카드 내용을 확인했습니다.', '', '› Ask Codex to do anything', '', '  gpt-fixture high · ~/Dev/PROJ · main'].join('\n');
+  const r = await simulate({screens: {[W1]: () => codex}, until: 8});
+  assert.deepEqual(r.alerts, []);
+  assert.deepEqual(r.records.filter(e => e.kind === 'account-copy'), []);
+  assert.ok(r.others.some(a => a.session === `kadan-${W1}`), '빈 입력창으로 멈춘 화면이라 기존 경보(멈춤·정체)가 난다');
+});

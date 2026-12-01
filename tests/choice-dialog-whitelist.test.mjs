@@ -212,3 +212,50 @@ test('D: 누를 수 있는 모양(strict)인 창만 글자가 남고, 그때도 
     assert.match(sample, expected, name);
   }
 });
+
+// ---- 경계 더 넓히기(자문 뒤 추가) ----
+test('B: 창 문구를 출력·인용한 다른 실행기 화면(제목 아래에 응답 줄·codex 입력창)은 선택 창이 아니다 — 전송이 그대로 간다', () => {
+  const codex = ['• Ran kadan card show qa/exec-1', '  └ 변형 B — 발췌:', ...S.ACCOUNT_B.split('\n').map(line => `    ${line}`), '',
+    '• 카드 내용을 확인했습니다. 계정 창 판정을 구현합니다.', '', '› Ask Codex to do anything', '', '  gpt-fixture high · ~/Dev/PROJ · main'].join('\n');
+  const codexIdle = [...S.ACCOUNT_B.split('\n'), '', '› ', '', '  gpt-fixture high'].join('\n');
+  const agy = [...S.ACCOUNT_B.split('\n'), '', '──────────────', '>', '──────────────', '? for shortcuts'].join('\n');
+  const long = [S.ACCOUNT_B.split('\n')[0], ...Array.from({length: 25}, (_, i) => `  line ${i}`)].join('\n');
+  for (const [name, screen] of Object.entries({codex, codexIdle, agy, long})) {
+    assert.equal(choiceDialog(screen), null, name);
+    assert.equal(senderCalls(() => screen).calls.length, 5, name);
+  }
+});
+
+test('C: 잘린 제목이나 선택지 줄만 남은 채 입력창이 그려진 화면도 성공으로 닫지 않는다', async () => {
+  const cases = {
+    '뒤가 잘린 확인 창 제목': `  Copy this session to\n\n${DONE}`,
+    '뒤가 잘린 계정 창 제목': `  This session belongs to another\n\n${DONE}`,
+    '선택지 줄만 남음': `  ❯ Continue\n    Go Back\n\n${DONE}`,
+    'Go Back 한 줄만 남음': `    Go Back\n\n${DONE}`,
+    '계정 줄만 남음': `  Logged in as  ${S.NOW}\n\n${DONE}`,
+    '계정 창 선택지만 남음': `    Change login\n  ❯ ${COPY}\n\n${DONE}`,
+  };
+  for (const [name, after] of Object.entries(cases)) {
+    const outcome = await pane({afterSecondEnter: after}).execute();
+    assert.equal(outcome.result, 'failed', name);
+    assert.ok(['result-unconfirmed', 'prompt-remains'].includes(outcome.reason), `${name}: ${outcome.reason}`);
+  }
+  // 잘린 제목이 화면 끝이면(입력창 없음) 막는 쪽에서도 선택 창이다.
+  assert.ok(choiceDialog('⏺ 앞선 글\n\n  Copy this session to'));
+});
+
+test('D: 누를 수 있는 창의 표본도 값 자리는 고정 글자다 — 메일 주소 꼴이 아닌 계정 이름, 버린 키 표시의 낱말이 남지 않는다', () => {
+  const MARK = 'SYNTHETIC_REVIEW_SECRET';
+  // 계정 이름이 메일 주소 꼴이 아니어도 남지 않는다.
+  const named = ACCOUNT.replaceAll(S.NOW, MARK).replaceAll(S.STARTED, `${MARK}-old`);
+  assert.equal(accountSwitchDialog(named)?.strict, true);
+  const sample = dialogs.dialogSample?.(named) ?? named;
+  assert.ok(!sample.includes(MARK), sample);
+  assert.match(sample, /Started as <계정>\n\s+Logged in as <계정>[\s\S]*❯ Copy to <계정> and continue/u);
+  const confirm = dialogs.dialogSample?.(S.copyConfirm({marked: 0, account: MARK})) ?? MARK;
+  assert.ok(!confirm.includes(MARK), confirm);
+  // 버린 키 표시의 기호 자리에 다른 낱말이 있으면 아는 바닥 줄이 아니다: 누르지 않고, 표본에도 그 낱말이 남지 않는다.
+  const odd = swap(ACCOUNT, ' Not answered yet · ↓ after a second', ` Not answered yet · ${MARK} after a second`);
+  assert.ok(!accountSwitchDialog(odd)?.strict);
+  assert.ok(!(dialogs.dialogSample?.(odd) ?? odd).includes(MARK));
+});

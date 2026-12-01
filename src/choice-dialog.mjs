@@ -34,7 +34,7 @@ const insideFence = (lines, at) => lines.slice(0, at).filter((line) => FENCE.tes
 // Claude 선택 창의 바닥 줄로 아는 문구(실행 파일의 안내 문구와 실측 2장): 확인 안내, 그리고 밀려 들어온 글·키를 버린 뒤의 표시.
 const CLAUDE_FOOTERS = [
   /^Enter to confirm\s*[·•]\s*Esc to (?:exit|cancel)$/u,
-  /^Not answered yet\s*[·•]\s*(?:\S+ after a second|wait a second, then press again)$/u,
+  /^Not answered yet\s*[·•]\s*(?:[↑↓]{1,2} after a second|wait a second, then press again)$/u,
 ];
 const knownFooter = (line) => CLAUDE_FOOTERS.some((footer) => footer.test(line.trim()));
 const HRULE = /^\s*[─━]{8,}\s*$/u;
@@ -198,21 +198,27 @@ const KNOWN_PHRASES = [
   [ACCOUNT_COPY, () => "Copy to <계정> and continue"],
   [/^(?:Exit Claude Code|Change login|Continue|Go Back)$/u, (m) => m[0]],
   [CLAUDE_FOOTERS[0], (m) => m[0]],
-  [CLAUDE_FOOTERS[1], (m) => (/wait a second/u.test(m[0]) ? m[0] : "Not answered yet · … after a second")],
+  [CLAUDE_FOOTERS[1], (m) => m[0]],
 ];
-function shapeOf(line) {
+// 줄이 아는 문구면 고정 글자로 바꾼 줄(들여쓰기·❯ 유지), 아니면 null.
+function fixedPhrase(line) {
   const text = optionText(line);
   for (const [phrase, keep] of KNOWN_PHRASES) {
     const hit = phrase.exec(text);
     if (hit) return `${line.slice(0, line.length - line.trimStart().length)}${/^\s*❯\s/u.test(line) ? "❯ " : ""}${keep(hit)}`;
   }
-  return line.replace(EMAIL, "\u0000").replace(/[\p{L}\p{N}]/gu, "x").replace(/\u0000/gu, "<계정>");
+  return null;
+}
+function shapeOf(line) {
+  return fixedPhrase(line) ?? line.replace(EMAIL, "\u0000").replace(/[\p{L}\p{N}]/gu, "x").replace(/\u0000/gu, "<계정>");
 }
 export function dialogSample(screen) {
   const lines = screenLines(screen);
   if (accountSwitchDialog(screen)?.strict || accountCopyConfirm(screen)?.strict) {
+    // strict 덩어리의 줄은 모두 아는 종류다. 아는 문구는 고정 글자로 그리고(계정·값 자리는 `<계정>` — 메일 주소 꼴이 아닌 계정 이름도 남기지 않는다),
+    // 그 밖의 줄은 화이트리스트로 대조한 본문 문장의 조각뿐이라 그대로 둔다.
     const title = lines.findLastIndex((line) => ACCOUNT_TITLE.test(line.trim()) || COPY_CONFIRM_TITLE.test(line.trim()));
-    return lines.slice(title, title + SAMPLE_LINES).map(scrubAccount).join("\n");
+    return lines.slice(title, title + SAMPLE_LINES).map((line) => fixedPhrase(line) ?? scrubAccount(line)).join("\n");
   }
   return lines.slice(-SHAPE_LINES).map(shapeOf).join("\n");
 }
@@ -268,19 +274,35 @@ function composerBoxAt(lines) {
   }
   return -1;
 }
-const isDialogTitle = (line) => ACCOUNT_TITLE.test(line.trim()) || COPY_CONFIRM_TITLE.test(line.trim());
+// 제목은 줄 앞머리의 고정 글자로 본다(뒤가 잘렸거나 그리다 만 제목도 제목이다).
+const TITLE_PREFIXES = ["This session belongs to another", "Copy this session to"];
+const isDialogTitle = (line) => TITLE_PREFIXES.some((prefix) => line.trim().startsWith(prefix));
+// 창이 남긴 줄: 제목(앞머리), 계정 줄, 선택지. 성공 판정(원칙 C)에서 "창의 흔적이 화면에 없다"를 볼 때 쓴다.
+const isDialogRemnant = (line) => {
+  const text = optionText(line);
+  return isDialogTitle(line) || ACCOUNT_STARTED.test(text) || /^Logged in as\s/u.test(text)
+    || text === ACCOUNT_EXIT || text === ACCOUNT_CHANGE || ACCOUNT_COPY.test(text) || COPY_CONFIRM_OPTIONS.includes(text);
+};
+// 다른 실행기의 입력창(codex `›`, devin `❭`, agy의 빈 `>`)이나 응답·도구 줄 머리표. 제목 아래에 이런 줄이 있으면 그 화면은 Claude의 창이 아니라
+// 창 문구를 출력·인용한 화면이다(Claude의 창은 그런 줄 없이 화면 끝까지 이어진다).
+const NOT_CLAUDE_DIALOG = /^\s*[›❭](?:\s|$)|^\s*>\s*$|^\s*[⏺•⎿]\s/u;
+const DIALOG_BLOCK_LINES = 20;
 // 원칙 B: 화면 끝 덩어리에 계정 창·확인 창 제목이 보이는가. 구조(선택지 수·바닥 줄·계정 줄)는 보지 않는다 — 그리다 만 창, 모르는 줄이 낀 창,
-// 선택지가 다른 창도 사람의 선택을 기다리는 창일 수 있다. 제목 아래에 정상 입력창이 다시 나왔으면 지나간 글·인용이라 아니다. 코드 인용 안도 아니다.
+// 선택지가 다른 창도 사람의 선택을 기다리는 창일 수 있다. "화면 끝 덩어리"의 한계: 제목 아래가 비지 않은 줄 20줄 이하이고, 그 안에
+// 정상 입력창(Claude)·다른 실행기의 입력창·응답이나 도구 줄 머리표가 없다. 그런 줄이 있으면 지나간 글·인용·다른 실행기의 화면이다. 코드 인용 안도 아니다.
 function dialogTitleAtEnd(lines) {
   const title = lines.findLastIndex(isDialogTitle);
   if (title < 0 || insideFence(lines, title) || composerBoxAt(lines) > title) return null;
-  return { title, kind: ACCOUNT_TITLE.test(lines[title].trim()) ? "account" : "confirm" };
+  const below = lines.slice(title + 1).filter((line) => line.trim() !== "");
+  if (below.length > DIALOG_BLOCK_LINES || below.some((line) => NOT_CLAUDE_DIALOG.test(line) || FENCE.test(line))) return null;
+  return { title, kind: lines[title].trim().startsWith(TITLE_PREFIXES[0]) ? "account" : "confirm" };
 }
-// 원칙 C: 창이 닫히고 평소 화면으로 돌아왔다는 긍정 근거. 화면에 계정 창·확인 창 제목이 한 줄도 없고(위에 남은 것도 안 된다) 화면 끝이 정상 입력창이다.
-// 작업 표시(회전 줄·경과 시계)는 근거로 쓰지 않는다 — 창 위에 남은 옛 표시와 가를 수 없고, Claude는 일하는 동안에도 입력창을 그린다.
+// 원칙 C: 창이 닫히고 평소 화면으로 돌아왔다는 긍정 근거. 화면에 창의 흔적(제목 — 잘린 것 포함 —, 계정 줄, 선택지 줄)이 한 줄도 없고
+// (입력창 위에 남은 것도 안 된다) 화면 끝이 정상 입력창이다. 작업 표시(회전 줄·경과 시계)는 근거로 쓰지 않는다 — 창 위에 남은 옛 표시와
+// 가를 수 없고, Claude는 일하는 동안에도 입력창을 그린다. 대화 글이 창 문구를 한 줄로 그대로 담고 있으면 성공도 확인하지 못한다(실패 쪽으로 틀린다).
 export function normalPromptAtEnd(screen) {
   const lines = screenLines(screen);
-  return !lines.some(isDialogTitle) && composerBoxAt(lines) >= 0;
+  return !lines.some(isDialogRemnant) && composerBoxAt(lines) >= 0;
 }
 
 // 감시가 쓰는 한 판정(경보와, 감시기가 글을 넣지 않을 창). 누르는 판정보다 넓다: 계정 창, 복사 확인 창(strict가 아니어도), 일반 선택 창,
