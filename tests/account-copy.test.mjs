@@ -15,7 +15,7 @@ const COPY = `Copy to ${S.NOW} and continue`;
 // 가짜 Claude 화면: 계정 창 → (Copy에서 Enter) 복사 확인 창 → (Continue에서 Enter, 뜬 지 0.5초 뒤부터) 일하는 화면.
 // 가짜 시계는 sleep만큼만 흐른다. entered에는 Enter가 눌린 줄의 글자가 쌓인다.
 function fakePane({options = ['Exit Claude Code', 'Change login', COPY], marked = 0, title, nowLine, confirmAccount = S.NOW,
-  confirmOptions = ['Continue', 'Go Back'], confirmMarked = 1, dropKeys = 0, ignoreEnter = 0, stage = 'account', after = '⏺ 이어서 진행합니다.\n\n✻ Working… (2s)',
+  confirmOptions = ['Continue', 'Go Back'], confirmMarked = 1, dropKeys = 0, ignoreEnter = 0, stage = 'account', after = '⏺ 이어서 진행합니다.\n\n✻ Working… (2s)\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on',
   dieOnDone = false, keyError = null, attemptError = null, replaceAfterKey = null, onSleep = null} = {}) {
   const pane = {clock: 0, stage, marked, confirmMarked, confirmShownAt: null, keys: [], entered: [], attempts: 0, live: true};
   const screen = () => pane.stage === 'account' ? S.accountDialog({options, marked: pane.marked, title, nowLine})
@@ -152,16 +152,16 @@ test('키 0개: 끄기 파일 account-copy.off가 있으면 누르지 않는다'
 
 test('키 0개: Copy 줄의 계정이 Logged in as와 다르거나, Copy 줄이 없거나 둘이거나, organization·API 키 창이면 누르지 않는다', async () => {
   const cases = {
-    'copy-account-mismatch': {options: ['Exit Claude Code', 'Change login', 'Copy to <계정C> and continue']},
-    'copy-missing': {options: ['Exit Claude Code', 'Change login']},
-    'copy-ambiguous': {options: ['Exit Claude Code', COPY, 'Copy to <계정C> and continue']},
-    'not-account-login': {title: 'This session belongs to another organization'},
-    'marker-below-copy': {options: ['Exit Claude Code', COPY, 'Change login'], marked: 2},
+    'copy-account-mismatch': [{options: ['Exit Claude Code', 'Change login', 'Copy to <계정C> and continue']}],
+    'not-account-login': [{title: 'This session belongs to another organization'}],
+    // 선택지가 정확히 Exit·Change login·Copy 셋(이 순서)이 아니면 아는 계정 창 모양이 아니다(원칙 A): Copy 없음·Copy 둘·순서 다름.
+    'footer-unknown': [{options: ['Exit Claude Code', 'Change login']}, {options: ['Exit Claude Code', COPY, 'Copy to <계정C> and continue']},
+      {options: ['Exit Claude Code', COPY, 'Change login'], marked: 2}],
   };
-  for (const [reason, options] of Object.entries(cases)) {
+  for (const [reason, list] of Object.entries(cases)) for (const options of list) {
     const {pane, deps} = fakePane(options);
     const result = await autoCopyAccount(deps);
-    assert.deepEqual([result.result, result.reason, pane.keys], ['skipped', reason, []], reason);
+    assert.deepEqual([result.result, result.reason, pane.keys], ['skipped', reason, []], `${reason} ${JSON.stringify(options)}`);
     assert.equal(pane.attempts, 0, reason);
   }
   const apiKey = fakePane({nowLine: `  Using         ${S.NOW}`});

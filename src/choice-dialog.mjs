@@ -56,8 +56,8 @@ const optionColumn = (line) => { const mark = MARK.exec(line); return mark && ma
 const PROMPT_LINE = /^\s*[❯›>]/u;
 // rows[first]에서 시작해 글자 칸이 같은 줄까지가 선택 목록이고 그 아래가 바닥 줄이다. ❯ 표시가 정확히 하나가 아니거나
 // 바닥 줄이 2줄을 넘거나 바닥 줄 자리에 ❯ 줄(다시 나온 입력창·입력 에코)이 있으면 null이다.
-// plain: 바닥 줄이 모두 아는 문구이고 목록 위(rows[from..first))에 ❯ 줄이 없다 — 키를 누르는 쪽은 이것이 참일 때만 쓴다.
-function optionBlock(rows, first, from = 0) {
+// 이 읽기는 알리고 막는 쪽(넓은 판정)의 것이다. 키를 누르는 쪽은 아래 wholeBlockKnown(덩어리 전체 일치)이 따로 정한다.
+function optionBlock(rows, first) {
   const start = optionColumn(rows[first]);
   let end = first;
   while (end + 1 < rows.length && optionColumn(rows[end + 1]) === start) end++;
@@ -65,10 +65,47 @@ function optionBlock(rows, first, from = 0) {
   if (footer.length > DIALOG_FOOTER_LINES || footer.some((line) => PROMPT_LINE.test(line))) return null;
   const marks = optionRows.map((line, i) => (/^\s*❯\s/u.test(line) ? i : -1)).filter((i) => i >= 0);
   if (marks.length !== 1) return null;
-  return { options: optionRows.map(optionText), marked: marks[0],
-    plain: footer.every(knownFooter) && !rows.slice(from, first).some((line) => PROMPT_LINE.test(line)) };
+  return { options: optionRows.map(optionText), marked: marks[0] };
 }
 const DIALOG_FOOTER_LINES = 2;
+
+// ---- 누름 판정: 덩어리 전체 일치(화이트리스트, 2026-12-01 재검수 뒤 원칙 A) ----
+// 창 덩어리(제목 줄 ~ 화면 끝)의 **모든 줄**이 아는 종류일 때만 참이다. 아는 종류: 빈 줄, 가로선, 계정 줄(계정 창), 아는 본문 문장(확인 창),
+// 정확한 선택지, 아는 바닥 줄. 순서도 정해져 있다: [계정 줄 둘] → 본문 → 선택지 → 바닥 줄(2줄까지).
+// 선택지는 덩어리 안의 것을 위·아래 모두 세어 정확히 같아야 한다: 계정 창은 `Exit Claude Code`·`Change login`·`Copy to <X> and continue` 셋(이 순서),
+// 확인 창은 `Continue`·`Go Back` 둘(순서 무관). ❯는 선택지 줄에 정확히 하나이고 선택지 줄들은 같은 칸에서 시작한다.
+// 모르는 줄이 하나라도 있으면(위·아래·옆 들여쓰기의 다른 선택지, 모르는 설명·바닥 줄, 다시 나온 입력창) 거짓이다 — 알리고 막되 누르지 않는다.
+// 본문 문장은 화면 폭에 따라 줄이 접히므로 줄을 이어 붙여 대조한다. 계정 창의 설명 줄은 아는 문구가 없어 있으면 누르지 않는다.
+// 근거: Claude Code 2.1.333 실행 파일의 계정 창 코드. 실제 2단계 화면은 본 적이 없어, 문구·줄 모양이 다르면 2단계에서 멈추고 알린다.
+const CONFIRM_BODY_FIRST = "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.";
+const CONFIRM_BODY_SECOND = "From then on, this conversation's loops and scheduled tasks can run, and remote control, if it's on, can upload the history, even if you type nothing.";
+const CONFIRM_BODIES = [CONFIRM_BODY_FIRST, `${CONFIRM_BODY_FIRST} ${CONFIRM_BODY_SECOND}`];
+const flatText = (rows) => rows.map((line) => line.trim()).join(" ").replace(/[‘’]/gu, "'").replace(/\s+/gu, " ").trim();
+function wholeBlockKnown(lines, title, kind) {
+  if (!dialogHead(lines, title)) return false;
+  const rows = lines.slice(title + 1).filter((line) => line.trim() !== "" && !HRULE.test(line));
+  let at = 0;
+  if (kind === "account") {
+    if (!ACCOUNT_STARTED.test(rows[0]?.trim() ?? "") || !ACCOUNT_NOW.test(rows[1]?.trim() ?? "")) return false;
+    at = 2;
+  }
+  const isOption = (line) => {
+    const text = optionText(line);
+    return kind === "account" ? text === ACCOUNT_EXIT || text === ACCOUNT_CHANGE || ACCOUNT_COPY.test(text) : COPY_CONFIRM_OPTIONS.includes(text);
+  };
+  const body = [];
+  while (at < rows.length && !isOption(rows[at])) body.push(rows[at++]);
+  if (kind === "account" ? body.length > 0 : !CONFIRM_BODIES.includes(flatText(body))) return false;
+  const options = [];
+  while (at < rows.length && isOption(rows[at])) options.push(rows[at++]);
+  const footer = rows.slice(at);
+  if (footer.length > DIALOG_FOOTER_LINES || !footer.every(knownFooter)) return false;
+  const texts = options.map(optionText);
+  if (kind === "account") {
+    if (texts.length !== 3 || texts[0] !== ACCOUNT_EXIT || texts[1] !== ACCOUNT_CHANGE || !ACCOUNT_COPY.test(texts[2])) return false;
+  } else if (texts.length !== 2 || new Set(texts).size !== 2) return false;
+  return options.filter((line) => /^\s*❯\s/u.test(line)).length === 1 && new Set(options.map(optionColumn)).size === 1;
+}
 
 // ---- Claude 계정 창 ----
 // 근거: Claude Code 2.1.329~2.1.333 실행 파일의 계정 창 코드(`~/.local/share/claude/versions/<판>`, 문자열 `This session belongs to another`)와
@@ -90,13 +127,14 @@ const ACCOUNT_TITLE = /^This session belongs to another (account|organization)$/
 const ACCOUNT_STARTED = /^Started as\s+(\S.*)$/u;
 const ACCOUNT_NOW = /^(Logged in as|Using)\s+(\S.*)$/u;
 const ACCOUNT_EXIT = "Exit Claude Code";
+const ACCOUNT_CHANGE = "Change login";
 const ACCOUNT_COPY = /^Copy to (\S.*) and continue$/u;
 const ACCOUNT_OPTION_LINES = 6;
 
 // 반환: 계정 창이 아니면 null. 맞으면
 //   { differsBy, started, nowLabel, now, options: [글자…], marked: ❯가 있는 선택지 번호(0부터), copy: Copy 줄 정보 또는 null, strict, fingerprint }
 // copy는 `Copy to <X> and continue` 줄이 정확히 하나일 때만 { index, account }이다(없거나 둘 이상이면 null).
-// strict: 바닥 줄이 모두 아는 문구이고 목록 밖에 ❯ 줄이 없다. 거짓이어도 계정 창으로 알리지만, 자동 선택은 참일 때만 누른다.
+// strict: 덩어리 전체가 아는 줄뿐이고 선택지가 정확히 셋이다(wholeBlockKnown). 거짓이어도 계정 창으로 알리지만, 자동 선택은 참일 때만 누른다.
 // fingerprint는 제목·계정 줄·선택지 글자의 지문이다(❯ 위치는 넣지 않는다 — 사람이 ❯만 옮겨도 같은 창이다).
 export function accountSwitchDialog(screen) {
   const lines = screenLines(screen);
@@ -108,13 +146,13 @@ export function accountSwitchDialog(screen) {
   const now = ACCOUNT_NOW.exec(rows[1]?.trim() ?? "");
   if (!started || !now) return null;
   const first = rows.findIndex((line, i) => i > 1 && optionText(line) === ACCOUNT_EXIT);
-  const block = first < 0 ? null : optionBlock(rows, first, 2);
+  const block = first < 0 ? null : optionBlock(rows, first);
   if (!block || block.options.length > ACCOUNT_OPTION_LINES) return null;
   const { options, marked } = block;
   const copies = options.map((text, index) => ({ index, account: ACCOUNT_COPY.exec(text)?.[1] ?? null })).filter((c) => c.account);
   return {
     differsBy: ACCOUNT_TITLE.exec(lines[title].trim())[1], started: started[1].trim(), nowLabel: now[1], now: now[2].trim(),
-    options, marked, copy: copies.length === 1 ? copies[0] : null, strict: block.plain,
+    options, marked, copy: copies.length === 1 ? copies[0] : null, strict: wholeBlockKnown(lines, title, "account"),
     fingerprint: digest([lines[title].trim(), started[1].trim(), now[1], now[2].trim(), ...options].join("\n")),
   };
 }
@@ -127,8 +165,8 @@ export function accountSwitchDialog(screen) {
 //   ❯ Go Back                                           ← 기본 선택은 Go Back이다
 // 판정: 제목이 줄 전체이고, 화면 끝 쪽에 선택지가 `Continue`·`Go Back` 둘뿐인 목록(❯ 하나)이 있고, 그 아래 바닥 줄은 2줄까지다.
 // 반환: 아니면 null. 맞으면 { account, options: ['Continue','Go Back'] 순서 그대로, marked, strict }.
-// strict: 제목 위 모양이 창이고(dialogHead), 바닥 줄이 모두 아는 문구이고(다른 들여쓰기로 그린 세 번째 선택지 같은 모르는 줄이 없다),
-//   목록 밖에 ❯ 줄이 없다. 자동 선택은 strict일 때만 누른다. 감시기 전송을 막는 쪽(choiceDialog)은 strict가 아니어도 창으로 본다.
+// strict: 덩어리 전체가 아는 줄뿐이고 선택지가 정확히 둘이다(wholeBlockKnown — 위·아래·옆 어디에든 세 번째 선택지나 모르는 줄이 있으면 거짓).
+//   자동 선택은 strict일 때만 누른다. 감시기 전송을 막는 쪽(choiceDialog)은 strict가 아니어도 창으로 본다.
 const COPY_CONFIRM_TITLE = /^Copy this session to (\S.*)\?$/u;
 const COPY_CONFIRM_OPTIONS = ["Continue", "Go Back"];
 export function accountCopyConfirm(screen) {
@@ -141,12 +179,13 @@ export function accountCopyConfirm(screen) {
   const block = first < 0 ? null : optionBlock(rows, first);
   if (!block || block.options.length !== 2 || !COPY_CONFIRM_OPTIONS.every((text) => block.options.includes(text))) return null;
   return { account: COPY_CONFIRM_TITLE.exec(lines[title].trim())[1].trim(), options: block.options, marked: block.marked,
-    strict: block.plain && dialogHead(lines, title) };
+    strict: wholeBlockKnown(lines, title, "confirm") };
 }
 
 // ---- 진단 표본 ----
-// 자동 선택이 본 화면에서 남길 글. 선택 창 덩어리만 남긴다: 계정 창·복사 확인 창으로 읽힌 화면은 제목부터 끝까지(창 밖의 대화 글은 버린다),
-// 그 밖의 화면(못 알아본 확인 창 등)은 글자를 지운 모양만 남긴다 — 줄 수·들여쓰기·❯ 표시·기호와, 창에서 아는 문구(제목·선택지·바닥 줄)만 그대로다.
+// 자동 선택이 본 화면에서 남길 글(원칙 D). 화면 글자를 남기는 것은 누를 수 있는 모양(strict — 덩어리의 모든 줄이 아는 줄)인 계정 창·복사 확인 창뿐이고,
+// 그때도 제목부터 끝까지만이다(창 밖의 대화 글은 버린다). 그 밖의 화면(누르기를 거절한 창, 못 알아본 화면)은 글자를 지운 모양만 남긴다 —
+// 줄 수·들여쓰기·❯ 표시·기호와, 창에서 아는 문구(제목·선택지·바닥 줄)의 고정 글자만 그대로다.
 // 메일 주소 꼴은 어느 쪽이든 `<계정>`으로 가린다(계정은 원장의 from/to에 따로 있다).
 const SAMPLE_LINES = 30;
 const SHAPE_LINES = 20;
@@ -171,7 +210,7 @@ function shapeOf(line) {
 }
 export function dialogSample(screen) {
   const lines = screenLines(screen);
-  if (accountSwitchDialog(screen) || accountCopyConfirm(screen)) {
+  if (accountSwitchDialog(screen)?.strict || accountCopyConfirm(screen)?.strict) {
     const title = lines.findLastIndex((line) => ACCOUNT_TITLE.test(line.trim()) || COPY_CONFIRM_TITLE.test(line.trim()));
     return lines.slice(title, title + SAMPLE_LINES).map(scrubAccount).join("\n");
   }
@@ -217,11 +256,40 @@ export function genericChoiceDialog(screen) {
     line: scrubAccount(`${marked[0][3]} / ${lines[last].trim()}`) };
 }
 
-// 감시가 쓰는 한 판정(경보와, 감시기가 글을 넣지 않을 창). 누르는 판정보다 넓다: 계정 창, 복사 확인 창(strict가 아니어도), 일반 선택 창.
+// ---- 화면 끝의 창 제목과 정상 입력창 ----
+// 정상 입력창: 줄 첫 칸의 ❯ 줄이 가로선 두 줄 바로 사이에 있고(추천 문구·쓰던 글이 있어도 된다), 그 아래 바닥글 8줄까지가 화면 끝이다
+// (Claude 입력칸 모양, docs/flows.md "입력칸 추천 문구"와 같은 기준). 바닥글 자리에 응답·도구 줄이나 또 다른 ❯ 줄이 있으면 아니다.
+const COMPOSER_FOOTER_LINES = 8;
+function composerBoxAt(lines) {
+  for (let at = lines.length - 2; at >= 1; at--) {
+    if (!/^❯(?:\s|$)/u.test(lines[at]) || !HRULE.test(lines[at - 1]) || !HRULE.test(lines[at + 1])) continue;
+    const footer = lines.slice(at + 2).filter((line) => line.trim() !== "");
+    return footer.length <= COMPOSER_FOOTER_LINES && !footer.some((line) => PROMPT_LINE.test(line) || TRANSCRIPT_HEAD.test(line) || HRULE.test(line)) ? at : -1;
+  }
+  return -1;
+}
+const isDialogTitle = (line) => ACCOUNT_TITLE.test(line.trim()) || COPY_CONFIRM_TITLE.test(line.trim());
+// 원칙 B: 화면 끝 덩어리에 계정 창·확인 창 제목이 보이는가. 구조(선택지 수·바닥 줄·계정 줄)는 보지 않는다 — 그리다 만 창, 모르는 줄이 낀 창,
+// 선택지가 다른 창도 사람의 선택을 기다리는 창일 수 있다. 제목 아래에 정상 입력창이 다시 나왔으면 지나간 글·인용이라 아니다. 코드 인용 안도 아니다.
+function dialogTitleAtEnd(lines) {
+  const title = lines.findLastIndex(isDialogTitle);
+  if (title < 0 || insideFence(lines, title) || composerBoxAt(lines) > title) return null;
+  return { title, kind: ACCOUNT_TITLE.test(lines[title].trim()) ? "account" : "confirm" };
+}
+// 원칙 C: 창이 닫히고 평소 화면으로 돌아왔다는 긍정 근거. 화면에 계정 창·확인 창 제목이 한 줄도 없고(위에 남은 것도 안 된다) 화면 끝이 정상 입력창이다.
+// 작업 표시(회전 줄·경과 시계)는 근거로 쓰지 않는다 — 창 위에 남은 옛 표시와 가를 수 없고, Claude는 일하는 동안에도 입력창을 그린다.
+export function normalPromptAtEnd(screen) {
+  const lines = screenLines(screen);
+  return !lines.some(isDialogTitle) && composerBoxAt(lines) >= 0;
+}
+
+// 감시가 쓰는 한 판정(경보와, 감시기가 글을 넣지 않을 창). 누르는 판정보다 넓다: 계정 창, 복사 확인 창(strict가 아니어도), 일반 선택 창,
+// 그리고 화면 끝에 계정 창·확인 창 제목만 보이는 화면(구조가 맞지 않아도 — 원칙 B).
 // 한도 선택 메뉴(claude-limit-menu.mjs)와 폴더 신뢰 창(claude·agy, floor-tmux.mjs)은 각자의 경로가 맡으므로 여기서 집지 않는다
 // (바닥 줄 `Enter to confirm · Esc to cancel`이 겹친다).
 // 반환: 아니면 null. 맞으면 { kind: 'account' | 'generic', fingerprint, line, account?: accountSwitchDialog 결과 }.
-// 복사 확인 창은 'generic'으로 돌려준다(사람이 열어 둔 것일 수 있다 — 일반 선택 창처럼 같은 창이 이어질 때만 알린다). line에 계정은 싣지 않는다.
+// 복사 확인 창과 제목만 보이는 화면은 'generic'으로 돌려준다(사람이 열어 둔 것·그리는 중일 수 있다 — 일반 선택 창처럼 같은 화면이 이어질 때만 알린다).
+// line에 계정은 싣지 않는다.
 export function choiceDialog(screen) {
   if (typeof screen !== "string") return null;
   const account = accountSwitchDialog(screen);
@@ -233,6 +301,10 @@ export function choiceDialog(screen) {
   }
   // 바닥 줄부터 본다(대부분의 화면은 여기서 끝난다). 맞을 때만 다른 경로가 맡는 창인지 확인한다.
   const generic = genericChoiceDialog(screen);
-  if (!generic || claudeLimitMenu(screen) || hasTrustPrompt(screen) || hasAgyTrustPrompt(screen)) return null;
-  return { kind: "generic", ...generic };
+  if (generic && !(claudeLimitMenu(screen) || hasTrustPrompt(screen) || hasAgyTrustPrompt(screen))) return { kind: "generic", ...generic };
+  const lines = screenLines(screen);
+  const shown = dialogTitleAtEnd(lines);
+  if (!shown) return null;
+  return { kind: "generic", fingerprint: digest(["dialog-title", ...lines.slice(shown.title).map(shapeOf)].join("\n")),
+    line: `${shown.kind === "account" ? "This session belongs to another account" : "Copy this session to <계정>?"} 창(모양 확인 안 됨)` };
 }

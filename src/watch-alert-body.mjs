@@ -118,12 +118,9 @@ function waitingCapBasis(alert) {
 const ACCOUNT_COPY_REASONS = {
   "switch-off": "자동 선택 꺼짐(account-copy.off)",
   "not-account-login": "계정 로그인 창이 아님(조직·API 키)",
-  "footer-unknown": "창에 모르는 줄이 있음(아는 계정 창 모양이 아님)",
+  "footer-unknown": "창에 모르는 줄이 있거나 선택지가 다름(아는 계정 창 모양이 아님)",
   "screen-unreadable": "누르기 전에 화면을 다시 읽지 못함",
-  "copy-missing": "Copy 선택지가 없음",
-  "copy-ambiguous": "Copy 선택지가 둘 이상",
   "copy-account-mismatch": "Copy 줄의 계정이 지금 로그인 계정과 다름",
-  "marker-below-copy": "❯가 Copy 줄보다 아래에 있음",
   "human-active": "사람이 그 창에서 최근 입력함",
   "ledger-unavailable": "시도 기록을 남기지 못함",
   "already-attempted": "이 세션에서 이미 한 번 자동 선택함",

@@ -228,7 +228,8 @@ test('중요 5: 진단 표본에는 선택 창 덩어리만 남고(그 밖 화�
     results.push(`${outcome.result}:${outcome.reason}`);
   }
   // 세 경우가 실제로 서로 다른 길(성공 / 2단계 못 알아봄 / 끝 화면 미확인)을 지났는지 확인한다.
-  assert.deepEqual(results, ['accepted:copy-continue', 'failed:confirm-unrecognized', 'failed:result-unconfirmed']);
+  // (끝 화면에 확인 창 제목이 남은 경우는 3라운드 원칙 B·C로 "창이 남음"이다.)
+  assert.deepEqual(results, ['accepted:copy-continue', 'failed:confirm-unrecognized', 'failed:prompt-remains']);
   // 못 알아본 화면에서, 창의 문구와 같은 말로 시작하는 대화 글(값이 들어가는 자리)도 그대로 남지 않는다.
   const tricky = [`Using the ${SECRET} token`, `Started as ${SECRET}`, `Logged in as ${mail}`, `Copy to ${SECRET} and continue`,
     `Copy this session to ${SECRET}?`, `Not answered yet · ${SECRET} after a second`, '  ❯ Go Back'].join('\n');

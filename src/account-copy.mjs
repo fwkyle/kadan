@@ -14,8 +14,10 @@
 //    기본 선택은 `Go Back`이라 ❯를 `Continue`로 옮긴다(위/아래 중 필요한 쪽 1번). `Continue`는 창이 뜬 뒤 0.5초 동안 눌리지 않으므로
 //    (실행 파일의 armAfterMs 500) 창을 처음 본 뒤 그보다 오래 기다리고, ❯가 `Continue`에 있는 것을 다시 읽어 확인한 뒤에만 Enter.
 //    확인 창을 알아보지 못하면(다른 모양·다른 판, 모르는 줄이 낀 창) 넘어간 것으로 치지 않고 failed다 — 그 화면의 모양을 표본으로 남겨 사람이 본다.
-//  끝 확인: 선택 창이 하나도 보이지 않고 입력창이나 일하는 표시가 돌아온 것을 봤을 때만 accepted. 일부만 남은 화면·모르는 화면은 기다렸다가
-//    끝까지 그대로면 failed다(성공으로 닫지 않는다).
+//  끝 확인: 화면에 계정 창·확인 창 제목이 한 줄도 없고 화면 끝이 정상 입력창(가로선 사이의 ❯)일 때만 accepted다. 작업 표시는 근거로 쓰지 않는다
+//    (창 위에 남은 옛 표시와 가를 수 없다). 일부만 남은 화면·모르는 화면은 기다렸다가 끝까지 그대로면 failed다(성공으로 닫지 않는다).
+//
+// 판정 원칙(2026-12-01 재검수 뒤): 누름은 덩어리 전체가 아는 줄뿐일 때만(strict), 막기·알림은 넓게, 성공은 긍정 근거만, 표본 글자는 strict만.
 //
 // 키 한 개마다의 확인(검수 2026-12-01 중요 1): 키는 `key(name, verify)`로 보낸다. 받는 쪽(바닥의 전용 키 함수)은 세션 생존·pane PID·기록보기·
 // 사람 입력 검사를 모두 통과한 **뒤, 키를 보내기 바로 앞**에서 verify()를 부른다. verify는 화면을 다시 읽어 그 키가 눌릴 줄이 기대한 줄일 때만
@@ -25,8 +27,7 @@
 // 화살표는 Enter 없이 선택을 바꾸지 않으므로 다시 보내도 안전하다. Enter는 다시 보내지 않는다.
 import fs from "node:fs";
 import path from "node:path";
-import { accountSwitchDialog, accountCopyConfirm, choiceDialog, dialogSample } from "./choice-dialog.mjs";
-import { readStatusLine } from "./watch-status-line.mjs";
+import { accountSwitchDialog, accountCopyConfirm, choiceDialog, dialogSample, normalPromptAtEnd } from "./choice-dialog.mjs";
 
 export const ACCOUNT_COPY_OFF = "account-copy.off";
 // 2단계 창의 Continue가 눌리기 시작하는 시간(실행 파일 값 500ms)에 여유를 더한 값. 창을 처음 본 뒤 이만큼 지나야 Enter를 보낸다.
@@ -34,7 +35,6 @@ export const CONFIRM_ARM_MS = 800;
 // 끝 확인에서 입력창·일하는 표시가 돌아오기를 기다리는 횟수와 간격(합 10초). 실제 복사에 걸리는 시간은 재 보지 못했다:
 // 짧으면 성공한 복사를 실패로 알리고(역할마다 헛경보 1통) 길면 순회가 그만큼 늦어진다. 역할별로 함께 기다리므로 순회는 역할 수만큼 길어지지 않는다.
 export const DONE_TRIES = 20, DONE_INTERVAL_MS = 500;
-const COPY_LINE = /^Copy to \S.* and continue$/u;
 const SCREEN_CHANGED = "KADAN_ACCOUNT_SCREEN_CHANGED";
 
 // 반환: 지금 화면이 계정 창이 아니면 null(원장에 남기지 않는다). 화면을 읽지 못했으면 { result: 'unreadable' }(창이 사라진 것과 구분한다).
@@ -52,21 +52,18 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
   doneTries = DONE_TRIES, doneIntervalMs = DONE_INTERVAL_MS } = {}) {
   let screen;
   try { screen = read(); } catch { return { result: "unreadable", reason: "screen-unreadable", keys: [], screens: {} }; }
-  if (typeof screen !== "string") return { result: "unreadable", reason: "screen-unreadable", keys: [], screens: {} };
+  // 빈 화면·공백뿐인 화면도 읽지 못한 것이다(tmux 바닥은 조회 실패를 빈 글자로 준다). "계정 창이 아님"으로 합치지 않는다.
+  if (typeof screen !== "string" || screen.trim() === "") return { result: "unreadable", reason: "screen-unreadable", keys: [], screens: {} };
   const dialog = accountSwitchDialog(screen);
   if (!dialog) return null;
   const keys = [], screens = { account: dialogSample(screen) };
   const outcome = (result, reason) => ({ result, reason, keys, from: dialog.started, to: dialog.now, screens });
   if (fs.existsSync(path.join(home, ACCOUNT_COPY_OFF))) return outcome("skipped", "switch-off");
   if (dialog.differsBy !== "account" || dialog.nowLabel !== "Logged in as") return outcome("skipped", "not-account-login");
-  // 바닥 줄 자리에 모르는 줄이 있거나 목록 밖에 ❯ 줄이 있는 창은 알리기만 하고 누르지 않는다.
-  if (!dialog.strict) return outcome("skipped", "footer-unknown");
-  const copyLines = dialog.options.filter((text) => COPY_LINE.test(text)).length;
-  if (copyLines !== 1) return outcome("skipped", copyLines === 0 ? "copy-missing" : "copy-ambiguous");
+  // 덩어리에 모르는 줄이 하나라도 있거나 선택지가 정확히 Exit·Change login·Copy 셋이 아닌 창은 알리기만 하고 누르지 않는다.
+  // (strict면 Copy 줄은 정확히 하나이고 마지막 선택지라서, ❯는 늘 그 줄이거나 그 위다 — 아래 화살표만 쓴다.)
+  if (!dialog.strict || !dialog.copy) return outcome("skipped", "footer-unknown");
   if (dialog.copy.account !== dialog.now) return outcome("skipped", "copy-account-mismatch");
-  const downs = dialog.copy.index - dialog.marked;
-  // 아래 화살표만 쓴다. ❯가 목표 줄보다 아래에 있으면 목록이 도는지 추측하지 않고 멈춘다.
-  if (downs < 0) return outcome("skipped", "marker-below-copy");
 
   let started = false;
   const reread = () => { try { const text = read(); return typeof text === "string" ? text : null; } catch { return null; } };
@@ -154,7 +151,7 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
   const refused = send("Enter", (text) => confirmAtLine(text, target) && strictConfirm(text).options[target] === "Continue");
   if (refused) return refused;
 
-  // 끝 확인: 더 누르지 않는다. 긍정 근거(선택 창이 없고 입력창이나 일하는 표시가 돌아옴)를 봤을 때만 accepted다.
+  // 끝 확인: 더 누르지 않는다. 긍정 근거(화면에 창 제목이 없고 화면 끝이 정상 입력창)를 봤을 때만 accepted다.
   let remains = false;
   for (let i = 0; i < doneTries; i++) {
     await sleep(doneIntervalMs);
@@ -167,10 +164,9 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
     if (accountSwitchDialog(text)) return outcome("failed", "returned-to-account-dialog");
     remains = Boolean(choiceDialog(text));
     if (remains) continue;
-    const status = readStatusLine(text).kind;
-    if (status === "working" || status === "idle") {
+    if (normalPromptAtEnd(text)) {
       // 평소 화면으로 돌아왔다. 그 화면의 글은 표본으로 남기지 않는다.
-      screens.after = "(입력창 또는 일하는 표시가 돌아옴 — 화면 글은 저장하지 않음)";
+      screens.after = "(입력창이 돌아옴 — 화면 글은 저장하지 않음)";
       return outcome("accepted", "copy-continue");
     }
   }
