@@ -120,6 +120,7 @@ const ACCOUNT_COPY_REASONS = {
   "not-account-login": "계정 로그인 창이 아님(조직·API 키)",
   "footer-unknown": "창에 모르는 줄이 있거나 선택지가 다름(아는 계정 창 모양이 아님)",
   "screen-unreadable": "누르기 전에 화면을 다시 읽지 못함",
+  "shape-unknown": "계정 창이 보이지만 모양을 확인하지 못함(덜 그려졌거나 아는 모양이 아님)",
   "copy-account-mismatch": "Copy 줄의 계정이 지금 로그인 계정과 다름",
   "human-active": "사람이 그 창에서 최근 입력함",
   "ledger-unavailable": "시도 기록을 남기지 못함",

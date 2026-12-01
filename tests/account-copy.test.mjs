@@ -168,8 +168,16 @@ test('키 0개: Copy 줄의 계정이 Logged in as와 다르거나, Copy 줄이 
   assert.equal((await autoCopyAccount(apiKey.deps)).reason, 'not-account-login');
 });
 
-test('계정 창이 아닌 화면(인용·다른 선택 창·일하는 중)은 null이고 키를 보내지 않는다', async () => {
+test('계정 창이 아닌 화면(인용·다른 선택 창·일하는 중)은 키를 보내지 않는다 — 창의 흔적이 없는 정상 입력창만 null(사라짐)이다', async () => {
+  // 원칙 E(4라운드): 계정 창으로 읽히지 않는 화면을 "사라짐"(null)으로 치는 것은 창의 흔적이 없고 정상 입력창이 돌아온 때뿐이다.
+  // 창 문구가 화면에 남아 있거나(인용 포함) 다른 선택 창이면 'unrecognized'(모양 모름)로 돌려준다 — 어느 쪽이든 키는 0개다.
   for (const screen of [S.QUOTED_IN_WORKER, S.QUOTED_IN_SUPERVISOR, S.FENCED, S.WORKING, S.genericDialog(), S.copyConfirm(), S.ACCOUNT_THEN_COMPOSER]) {
+    const {pane, deps} = fakePane();
+    const outcome = await autoCopyAccount({...deps, read: () => screen});
+    assert.deepEqual([outcome?.result, outcome?.reason, outcome?.keys], ['unrecognized', 'shape-unknown', []]);
+    assert.deepEqual(pane.keys, []);
+  }
+  for (const screen of ['────────\n❯ \n────────\n  ⏵⏵ bypass permissions on', '⏺ 이어서 진행합니다.\n\n✻ Cogitating… (32s · esc to interrupt)\n\n────────\n❯ \n────────']) {
     const {pane, deps} = fakePane();
     assert.equal(await autoCopyAccount({...deps, read: () => screen}), null);
     assert.deepEqual(pane.keys, []);

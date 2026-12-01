@@ -305,28 +305,33 @@ export function normalPromptAtEnd(screen) {
   return !lines.some(isDialogRemnant) && composerBoxAt(lines) >= 0;
 }
 
-// 감시가 쓰는 한 판정(경보와, 감시기가 글을 넣지 않을 창). 누르는 판정보다 넓다: 계정 창, 복사 확인 창(strict가 아니어도), 일반 선택 창,
-// 그리고 화면 끝에 계정 창·확인 창 제목만 보이는 화면(구조가 맞지 않아도 — 원칙 B).
+// 감시가 쓰는 한 판정(경보와, 감시기가 글을 넣지 않을 창). 누르는 판정보다 넓다: 계정 창, 복사 확인 창(strict가 아니어도),
+// 화면 끝에 계정 창·확인 창 제목만 보이는 화면(구조가 맞지 않아도 — 원칙 B), 일반 선택 창.
 // 한도 선택 메뉴(claude-limit-menu.mjs)와 폴더 신뢰 창(claude·agy, floor-tmux.mjs)은 각자의 경로가 맡으므로 여기서 집지 않는다
 // (바닥 줄 `Enter to confirm · Esc to cancel`이 겹친다).
 // 반환: 아니면 null. 맞으면 { kind: 'account' | 'generic', fingerprint, line, account?: accountSwitchDialog 결과 }.
-// 복사 확인 창과 제목만 보이는 화면은 'generic'으로 돌려준다(사람이 열어 둔 것·그리는 중일 수 있다 — 일반 선택 창처럼 같은 화면이 이어질 때만 알린다).
-// line에 계정은 싣지 않는다.
+// 원칙 E(2026-12-01 3라운드 재검수 뒤) — **계정 창 종류는 제목으로 정한다**: 화면 끝 덩어리에 계정 창 제목이나 그 2단계 확인 창 제목이 보이면
+// 구조가 완전하든 아니든(계정 줄·선택지가 덜 그려졌거나, 선택지 수가 다르거나, 확인 창이 그대로 남아 있거나) kind는 'account'다 — 감시는
+// 처음 본 주기에 계정 경보(직속 감독 + 사용자 묶음)를 낸다. account 칸은 구조까지 읽힌 계정 창일 때만 있다. 누를지는 여기서 정하지 않는다
+// (자동 선택이 다시 읽어 원칙 A의 strict일 때만 누른다). line에 계정은 싣지 않는다.
 export function choiceDialog(screen) {
   if (typeof screen !== "string") return null;
   const account = accountSwitchDialog(screen);
   if (account) return { kind: "account", fingerprint: account.fingerprint, line: `This session belongs to another ${account.differsBy}`, account };
   const confirm = accountCopyConfirm(screen);
   if (confirm) {
-    return { kind: "generic", fingerprint: digest(["copy-confirm", ...confirm.options, confirm.marked].join("\n")),
+    return { kind: "account", fingerprint: digest(["copy-confirm", ...confirm.options, confirm.marked].join("\n")),
       line: `Copy this session to <계정>? / ${confirm.options[confirm.marked]}` };
+  }
+  // 제목만 보이는 화면(구조가 맞지 않아도). 일반 선택 창 판정보다 먼저 본다 — 바닥 줄과 목록이 있어도 제목이 계정 창이면 계정 창 종류다.
+  const lines = screenLines(screen);
+  const shown = dialogTitleAtEnd(lines);
+  if (shown) {
+    return { kind: "account", fingerprint: digest(["dialog-title", ...lines.slice(shown.title).map(shapeOf)].join("\n")),
+      line: `${shown.kind === "account" ? "This session belongs to another account" : "Copy this session to <계정>?"} 창(모양 확인 안 됨)` };
   }
   // 바닥 줄부터 본다(대부분의 화면은 여기서 끝난다). 맞을 때만 다른 경로가 맡는 창인지 확인한다.
   const generic = genericChoiceDialog(screen);
-  if (generic && !(claudeLimitMenu(screen) || hasTrustPrompt(screen) || hasAgyTrustPrompt(screen))) return { kind: "generic", ...generic };
-  const lines = screenLines(screen);
-  const shown = dialogTitleAtEnd(lines);
-  if (!shown) return null;
-  return { kind: "generic", fingerprint: digest(["dialog-title", ...lines.slice(shown.title).map(shapeOf)].join("\n")),
-    line: `${shown.kind === "account" ? "This session belongs to another account" : "Copy this session to <계정>?"} 창(모양 확인 안 됨)` };
+  if (!generic || claudeLimitMenu(screen) || hasTrustPrompt(screen) || hasAgyTrustPrompt(screen)) return null;
+  return { kind: "generic", ...generic };
 }

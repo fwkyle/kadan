@@ -37,7 +37,8 @@ export const CONFIRM_ARM_MS = 800;
 export const DONE_TRIES = 20, DONE_INTERVAL_MS = 500;
 const SCREEN_CHANGED = "KADAN_ACCOUNT_SCREEN_CHANGED";
 
-// 반환: 지금 화면이 계정 창이 아니면 null(원장에 남기지 않는다). 화면을 읽지 못했으면 { result: 'unreadable' }(창이 사라진 것과 구분한다).
+// 반환: 창이 사라졌으면(창의 흔적이 없고 정상 입력창이 돌아옴) null(원장에 남기지 않는다). 화면을 읽지 못했으면 { result: 'unreadable' },
+// 읽었지만 계정 창으로도 사라진 화면으로도 볼 수 없으면 { result: 'unrecognized' } — 둘 다 키 없이 그 주기에 알리는 쪽이다.
 // 계정 창이면 { result: accepted|skipped|failed, reason, keys: 실제로 보낸 키 목록, from, to, screens: { account, confirm?, after? } }.
 // screens는 선택 창 덩어리만 담는다(dialogSample: 창 밖의 화면 글은 버리고 메일 주소 꼴은 가린다).
 // deps(모두 이 세션 하나에 묶여 있다):
@@ -55,7 +56,9 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
   // 빈 화면·공백뿐인 화면도 읽지 못한 것이다(tmux 바닥은 조회 실패를 빈 글자로 준다). "계정 창이 아님"으로 합치지 않는다.
   if (typeof screen !== "string" || screen.trim() === "") return { result: "unreadable", reason: "screen-unreadable", keys: [], screens: {} };
   const dialog = accountSwitchDialog(screen);
-  if (!dialog) return null;
+  // 계정 창으로 읽히지 않을 때 "창이 사라졌다"고 답하는 것은 긍정 근거가 있을 때뿐이다(원칙 E·C): 창의 흔적이 없고 화면 끝이 정상 입력창이다.
+  // 제목이나 창의 줄이 남았거나 모양을 모르면 사라진 것이 아니다 — 누르지 않고 "모양 모름"으로 돌려줘 그 주기에 알리게 한다.
+  if (!dialog) return normalPromptAtEnd(screen) ? null : { result: "unrecognized", reason: "shape-unknown", keys: [], screens: {} };
   const keys = [], screens = { account: dialogSample(screen) };
   const outcome = (result, reason) => ({ result, reason, keys, from: dialog.started, to: dialog.now, screens });
   if (fs.existsSync(path.join(home, ACCOUNT_COPY_OFF))) return outcome("skipped", "switch-off");

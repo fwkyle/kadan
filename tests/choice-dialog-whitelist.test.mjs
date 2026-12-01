@@ -80,7 +80,8 @@ test('A: 계정 창도 같다 — 선택지가 정확히 Exit·Change login·Cop
     const p = pane({initial: screen});
     const outcome = await p.execute();
     assert.deepEqual(p.keys, [], name);
-    if (outcome !== null) assert.equal(outcome.result, 'skipped', name);
+    // 계정 창 구조로도 읽히지 않는 화면은 원칙 E 뒤로 null(사라짐)이 아니라 'unrecognized'(모양 모름 — 알림 쪽)다.
+    assert.ok(['skipped', 'unrecognized'].includes(outcome?.result), `${name}: ${outcome?.result}`);
     // 누르지 않아도 조용히 넘어가지 않는다: 선택 창으로 잡혀 경보·전송 보류 대상이다.
     assert.ok(choiceDialog(screen), `${name}: 선택 창으로는 잡힌다`);
   }
@@ -258,4 +259,86 @@ test('D: 누를 수 있는 창의 표본도 값 자리는 고정 글자다 — �
   const odd = swap(ACCOUNT, ' Not answered yet · ↓ after a second', ` Not answered yet · ${MARK} after a second`);
   assert.ok(!accountSwitchDialog(odd)?.strict);
   assert.ok(!(dialogs.dialogSample?.(odd) ?? odd).includes(MARK));
+});
+
+// ---- E. 계정 창 종류는 제목으로, 사라짐은 긍정 근거로 (3라운드 재검수 뒤) ----
+// 화면 끝 덩어리에 계정 창·확인 창 제목이 보이면 구조가 덜 그려졌어도 계정 창 종류다: 첫 주기에 직속 감독 경보 + 사용자 묶음.
+// 누르는 쪽에서 다시 읽은 화면이 계정 창이 아닐 때 "창이 사라짐"으로 치는 것은 창의 흔적이 없고 정상 입력창이 돌아온 때뿐이다.
+const FULL = S.accountDialog();
+const TITLE_ONLY = FULL.split('\n').slice(0, 2).join('\n');
+const MISSING_FIELD = S.accountDialog({options: ['Exit Claude Code', 'Change login']}).replace(/^  Started as.*\n/mu, '');
+const NO_OPTIONS = FULL.split('\n').slice(0, 5).join('\n');
+const CONFIRM_TITLE_ONLY = `────────────────\n${TITLE_CONFIRM}`;
+// 관찰 화면(screen)과 누르는 쪽이 다시 읽은 화면(capture)을 따로 준다. 세 주기 동안의 경보 종류와 보낸 키 수.
+async function threeTicks(screen, capture, {autoAllowed = true} = {}) {
+  let keys = 0;
+  const watch = new ChoiceDialogWatch({home: HOME, sleep: async () => {}, record: () => {},
+    copy: {read: () => capture, key: () => { keys += 1; }, paneLive: () => true}});
+  const ticks = [];
+  for (let i = 0; i < 3; i++) {
+    const observations = new Map([[SESSION, {role: ROLE, harness: 'claude', alive: true, pid: PID, screen}]]);
+    const view = await watch.tick({observations, elapsedMs: 60_000, intervalMs: 60_000, autoAllowed});
+    ticks.push({held: view.sessions.has(SESSION), handled: view.handled.has(SESSION), alerts: view.alerts.map(a => a.dialog), reason: view.alerts[0]?.copy?.reason});
+  }
+  return {keys, ticks};
+}
+const ACCOUNT_ALERTS = ['account', 'account-user'];
+
+test('E: 계정 창 제목이 보이는데 구조가 덜 그려진 화면도 첫 주기에 계정 경보(직속 감독 + 사용자 묶음)가 난다 — 키 0개, 전송 보류', async () => {
+  const cases = {
+    '제목만(재검수)': TITLE_ONLY,
+    '계정 줄 하나 빠짐(재검수)': MISSING_FIELD,
+    '선택지가 아직 안 그려짐': NO_OPTIONS,
+    '확인 창 제목만': CONFIRM_TITLE_ONLY,
+    '확인 창이 그대로 남아 있음': S.copyConfirm(),
+    '확인 창 선택지 3개': S.copyConfirm({marked: 1, options: ['Continue', 'Go Back', 'Cancel copy'], footer: []}),
+  };
+  for (const [name, screen] of Object.entries(cases)) {
+    assert.equal(choiceDialog(screen)?.kind, 'account', name);
+    const {keys, ticks} = await threeTicks(screen, screen);
+    assert.equal(keys, 0, name);
+    for (const tick of ticks) assert.deepEqual([tick.alerts, tick.held, tick.handled, tick.reason], [ACCOUNT_ALERTS, true, true, 'shape-unknown'], name);
+    assert.deepEqual(senderCalls(() => screen).blocked, Array(5).fill('KADAN_CHOICE_DIALOG'), name);
+  }
+});
+
+test('E: 완전한 계정 창을 관찰한 뒤 다시 읽은 화면이 계정 창이 아닐 때 — 창의 흔적이 없고 정상 입력창이 돌아온 때만 "사라짐"이다', async () => {
+  const alerting = {
+    '다시 읽으니 제목만(재검수)': [TITLE_ONLY, 'shape-unknown'],
+    '다시 읽으니 계정 줄이 빠짐': [MISSING_FIELD, 'shape-unknown'],
+    '다시 읽으니 확인 창': [S.copyConfirm(), 'shape-unknown'],
+    '제목이 남은 채 입력창이 그려짐': [`${TITLE_ACCOUNT}\n\n${DONE}`, 'shape-unknown'],
+    '선택지 줄만 남은 채 입력창': [`  ❯ Exit Claude Code\n    Change login\n\n${DONE}`, 'shape-unknown'],
+    '입력창 없이 모르는 글': ['⏺ 무언가 진행 중', 'shape-unknown'],
+    '공백 화면': [' \n ', 'screen-unreadable'],
+  };
+  for (const [name, [capture, reason]] of Object.entries(alerting)) {
+    const {keys, ticks} = await threeTicks(FULL, capture);
+    assert.equal(keys, 0, name);
+    for (const tick of ticks) assert.deepEqual([tick.alerts, tick.reason], [ACCOUNT_ALERTS, reason], name);
+  }
+  // 대조: 정상 입력창이 돌아왔으면(창의 흔적 없음) 사라진 것이다 — 경보 0건, 키 0개.
+  for (const capture of [DONE, '────────\n❯ \n────────\n  ⏵⏵ bypass permissions on']) {
+    const {keys, ticks} = await threeTicks(FULL, capture);
+    assert.equal(keys, 0);
+    for (const tick of ticks) assert.deepEqual(tick.alerts, []);
+  }
+  // 대조: 구조가 완전하지만 자동 선택이 보류된 경우는 지금처럼 첫 주기 계정 경보다.
+  assert.deepEqual((await threeTicks(FULL, FULL, {autoAllowed: false})).ticks[0].alerts, ACCOUNT_ALERTS);
+});
+
+test('E: 여러 역할이 같은 주기에 제목만 보이는 계정 창이어도 사용자 묶음은 한 건이고, 본문에 계정이 없다', async () => {
+  const {formatAlertBody} = await import('../src/watch-alert-body.mjs');
+  const roles = ['qa-a', 'qa-b', 'qa-c'];
+  const watch = new ChoiceDialogWatch({home: HOME, sleep: async () => {}, record: () => {},
+    copy: {read: () => TITLE_ONLY, key: () => assert.fail('키 없음'), paneLive: () => true}});
+  const observations = new Map(roles.map((role, i) => [`kadan-${role}`, {role, harness: 'claude', alive: true, pid: i + 1, screen: i === 0 ? TITLE_ONLY : i === 1 ? MISSING_FIELD : CONFIRM_TITLE_ONLY}]));
+  const view = await watch.tick({observations, elapsedMs: 60_000, intervalMs: 60_000});
+  assert.deepEqual(view.alerts.map(a => a.dialog), ['account', 'account', 'account', 'account-user']);
+  assert.deepEqual(view.alerts.at(-1).dialogRoles, roles);
+  for (const alert of view.alerts) {
+    const body = formatAlertBody(alert);
+    assert.doesNotMatch(body, /<계정[AB]>|@/u);
+    if (alert.dialog === 'account') assert.match(body, /Claude 계정 창에서 멈춤 .*자동 선택 안 함: 계정 창이 보이지만 모양을 확인하지 못함/u);
+  }
 });

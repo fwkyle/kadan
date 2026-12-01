@@ -107,7 +107,8 @@ test('중요 2: 닫히지 않은 도구 출력이 인용한 창 모양으로 화
   const quoted = ['⏺ 출력 예시를 보여 드립니다.', '  ⎿  아래는 카드에서 복사한 화면입니다.', S.accountDialog({marked: 2})].join('\n');
   assert.equal(accountSwitchDialog(quoted), null);
   const pane = simulatedPane({initial: quoted});
-  assert.equal(await pane.execute(), null);
+  // 원칙 E(4라운드): 누르는 쪽은 이 화면을 "사라짐"(null)이 아니라 "모양 모름"으로 돌려준다(키 0개).
+  assert.equal((await pane.execute())?.result, 'unrecognized');
   assert.deepEqual(pane.keys, []);
   // 들여쓴 인용(도구 출력 안)도 아니다. 실측 A·B는 그대로 계정 창이다.
   assert.equal(accountSwitchDialog(S.accountDialog().split('\n').map(line => `     ${line}`).join('\n')), null);
@@ -115,8 +116,9 @@ test('중요 2: 닫히지 않은 도구 출력이 인용한 창 모양으로 화
   // 한계(문서에 적음): 인용이 실제 화면과 글자까지 같은 모양(빈 줄 + 가로선 + 앞쪽 제목)으로 화면 끝에 있고 입력창이 없으면 글자만으로는 가를 수 없다.
   const exact = ['⏺ 출력 예시를 보여 드립니다.', '  ⎿  아래는 카드에서 복사한 화면입니다.', '', S.accountDialog({marked: 2})].join('\n');
   assert.ok(accountSwitchDialog(exact), '실제 화면과 같은 모양은 계정 창으로 읽힌다(알려진 한계)');
-  // 계정 창으로는 읽지 않아도 조용히 넘어가지 않는다: 바닥 줄이 있는 선택 목록이라 일반 선택 창으로 잡힌다(전송 보류·2주기 뒤 경보).
-  assert.equal(choiceDialog(quoted)?.kind, 'generic');
+  // 누를 수 있는 계정 창으로는 읽지 않아도 조용히 넘어가지 않는다. 원칙 E(4라운드): 화면 끝 덩어리에 계정 창 제목이 보이면 계정 창 종류다
+  // (전송 보류 + 첫 주기 계정 경보. 입력창 없이 인용으로 끝나는 화면이 실제 창이 아니면 오탐 쪽으로 틀린다 — 문서의 한계).
+  assert.equal(choiceDialog(quoted)?.kind, 'account');
   // 확인 창도 같은 구조 조건이다.
   const quotedConfirm = ['⏺ 확인 창은 이렇게 생겼습니다.', '  ⎿  예시:', S.copyConfirm({marked: 0})].join('\n');
   assert.ok(!accountCopyConfirm(quotedConfirm)?.strict);

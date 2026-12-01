@@ -109,8 +109,11 @@ export class ChoiceDialogWatch {
         attempt: () => this.record({ ...base, phase: "attempt" }),
       });
     } catch (error) { outcome = { result: "failed", reason: "error", keys: [], screens: {}, error: error.message }; }
-    // 방금 다시 읽은 화면이 계정 창이 아니다: 관찰한 화면이 이미 지나간 것이다. 세대를 쓰지 않고 이번 주기는 넘어간다.
+    // 방금 다시 읽은 화면에 창의 흔적이 없고 정상 입력창이 돌아왔다: 관찰한 창이 이미 지나간 것이다. 세대를 쓰지 않고 이번 주기는 넘어간다.
     if (!outcome) return { result: "vanished", reason: "screen-changed" };
+    // 다시 읽은 화면이 계정 창으로도 사라진 화면으로도 읽히지 않는다(제목만 남음·덜 그려짐·확인 창이 남음·모르는 모양): 계정 창은 그대로다.
+    // 누르지 않고 이번 주기에 알린다. 세대는 쓰지 않고 원장에도 남기지 않는다 — 누를 수 있는 모양이 되면 그때 누른다.
+    if (outcome.result === "unrecognized") return { result: "skipped", reason: "shape-unknown" };
     // 계정 창으로 관찰했는데 누르는 쪽에서 화면을 다시 읽지 못했다: 창이 사라진 것이 아니다. 누르지 않고 이번 주기에 알린다.
     // 세대는 쓰지 않고 원장에도 남기지 않는다(주기마다 같은 줄을 쌓지 않는다) — 다시 읽히면 그때 누른다.
     if (outcome.result === "unreadable") return { result: "skipped", reason: "screen-unreadable" };
