@@ -26,15 +26,15 @@ function fixture({policy = {deployBranch: '없음', nightMerge: '허용'}, autop
   if (policy) setRepoPolicy(home, {repo: GH, ...policy, by: 'test', record: () => {}});
   if (autopilot) appendLedger({kind: 'autopilot', phase: 'on', by: '사람', text: '자자', viaChat: false, until: new Date(Date.now() + 3_600_000).toISOString(), to: [], delivered: [], t: new Date().toISOString(), ...autopilot}, home);
   let round = 0;
-  const review = (outcome, sha) => {
+  const review = (outcome, sha, role = 'rv-test') => {
     round++;
     store.change('repo/w', 'execute', {title: `검수${round}`, body: `# 검수\n\n## 읽고 시작할 것\n- ${home}/AGENTS.md — 규칙\n`, phase: 'review', round: String(round)}, {revision: store.get('repo/w').revision, by: '감독', note: '검수 등록'});
     const key = store.get('repo/w').executions.at(-1).key;
-    cards.update(key, {status: 'assigned', scope: '범위', board: 'b', role: 'rv-test', rallyId: 'w', rallyTitle: '업무', rallyRound: String(round), rallyStep: 'review'},
+    cards.update(key, {status: 'assigned', scope: '범위', board: 'b', role, rallyId: 'w', rallyTitle: '업무', rallyRound: String(round), rallyStep: 'review'},
       {revision: cards.get(key).revision, by: '감독', note: '발령', manual: true});
     const card = cards.get(key);
     fs.writeFileSync(card.resultPath, `검수 결과 ${key}`);
-    cardCommand(['report', key], {revision: card.revision, outcome, sha}, {home, by: 'rv-test'});
+    cardCommand(['report', key], {revision: card.revision, outcome, sha}, {home, by: role});
   };
   const pr = (over = {}) => ({url: `https://github.com/${GH}/pull/7`, number: 7, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: H, baseRefName: 'main',
     changedFiles: 1, ...over});
@@ -389,4 +389,24 @@ test('16. deploy: 수동이면 값 없음이어도 통과. --allow(kyle 원문)�
   assert.equal(r.verdict, 'pass'); assert.equal(r.allowApplied, 'deploy-unset');
   const denied = withAutoCard(good(fixture({policy: null, autopilot: {}})));
   assert.equal(denied.gate().verdict, 'reject');
+});
+
+test('17. PR-A 대입표 1행: 같은 커밋에 검수자 A changes + 검수자 B pass면 순서 무관하게 거절한다', () => {
+  const ab = fixture();
+  ab.review('changes', H, 'rv-a');
+  ab.review('pass', H, 'rv-b');
+  const r1 = ab.gate();
+  assert.equal(r1.verdict, 'reject');
+  assert.equal(r1.reviewResult, '같은 커밋 검수 changes');
+
+  const ba = fixture();
+  ba.review('pass', H, 'rv-b');
+  ba.review('changes', H, 'rv-a');
+  const r2 = ba.gate();
+  assert.equal(r2.verdict, 'reject');
+  assert.equal(r2.reviewResult, '같은 커밋 검수 changes');
+
+  // A가 같은 커밋에 재판정 pass를 등록하면 통과한다
+  ab.review('pass', H, 'rv-a');
+  assert.equal(ab.gate().verdict, 'pass');
 });
