@@ -176,7 +176,8 @@ const GUARDED = [
   ['trash', ['set', '/tmp/x'], {reason: 'x'}],
   ['trash', ['clear'], {reason: 'x'}],
   ['trash', ['새쓰기명령'], {}],
-  ['stop', ['비서'], {}],
+  ['stop', ['대시보드'], {}],
+  ['stop', ['watch'], {}],
   ['stop', ['디코'], {}],
   ['autopilot', ['on', '밤'], {level: 'full'}],
 ];
@@ -195,7 +196,7 @@ test('켜진 동안 역할 세션의 보호 명령은 거절, 사람·꺼짐·�
   for (const [command, args, flags] of [['restart', ['x'], {}], ['stop', ['a-작업'], {}], ['window', ['show'], {}], ['runners', ['show'], {}], ['runners', ['report'], {}],
     ['runners', ['compare', 'show'], {}], ['runners', ['export', 'p'], {}], ['runners', [], {}], ['window', [], {}],
     ['trash', ['show'], {}], ['trash', [], {}],
-    ['stop', ['a-검수'], {}], ['restart', ['x', '--help'], {}]])
+    ['stop', ['a-검수'], {}], ['restart', ['x', '--help'], {}], ['stop', ['비서'], {}], ['restart', ['비서'], {}]])
     assert.equal(guardedReason(command, args, flags), null, `${command} ${args}`);
 });
 
