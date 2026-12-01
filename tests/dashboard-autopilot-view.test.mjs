@@ -13,7 +13,7 @@ import { readLedger } from "../src/ledger.mjs";
 import { buildCardCenter } from "../src/card-center.mjs";
 import { mergeCheck } from "../src/merge-check.mjs";
 import { autopilotState } from "../src/autopilot.mjs";
-import { autopilotStrip, prHeadOf, ciLineOf, reviewsOfWork, judgeHead, mergeLineInfo } from "../src/dashboard/autopilot-view.mjs";
+import { autopilotStrip, prHeadOf, ciLineOf, reviewsOfWork, judgeHead, mergeLineInfo, mergeContext } from "../src/dashboard/autopilot-view.mjs";
 import { frontStrip } from "../src/dashboard/front.mjs";
 
 // Why: PR3 Autopilot 띠가 스냅샷(최신 상태 결정)으로도 autopilot status와 같은 켜짐/꺼짐을 내는지,
@@ -181,4 +181,50 @@ test("PR-A 대시보드 동등 판정: 다중 검수자·같은 역할 재판정
   anon.report(anon.addReview(1, { assign: false }), "changes", { sha: A }, "사람");
   anon.report(anon.addReview(2, { assign: false }), "pass", { sha: A }, "사람");
   assert.equal(compare(anon, A), "같은 커밋 검수 changes");
+});
+
+test("PR-A 2라운드: mergeContext는 머지 요청 0건일 때 카드를 색인하지 않고, 2건 이상일 때 1회만 색인한다", () => {
+  const f = fixture();
+  f.report(f.addReview(1, { role: "rv-a" }), "pass", { sha: A }, "rv-a");
+  const rawCenter = f.center();
+  let reads = 0;
+  let iterations = 0;
+  const trackedCards = Object.assign([...rawCenter.cards], {
+    [Symbol.iterator]() {
+      iterations++;
+      return Array.prototype[Symbol.iterator].call(this);
+    },
+  });
+  const trackedCenter = {
+    ...rawCenter,
+    get cards() {
+      reads++;
+      return trackedCards;
+    },
+  };
+  const shaped = { center: trackedCenter, entries: [], ledgerLines: 0, decisions: [], home: f.home, registeredWorks: f.store.list() };
+
+  // (a) 머지 요청 0건: mergeContext 생성, 비-머지 질문 frontStrip, 연결 업무 없는 결정 모두 카드 색인 0회
+  const ctx = mergeContext(shaped);
+  assert.equal(reads, 0);
+  assert.equal(iterations, 0);
+  frontStrip({
+    decisions: [{ id: "q1", status: "open", to: "@user", requestedBy: "슈퍼", card: "repo/c", question: "그냥 질문" }],
+    stoppedRows: [],
+    mergeInfo: (d) => mergeLineInfo(shaped, d, ctx),
+  });
+  assert.equal(reads, 0);
+  assert.equal(iterations, 0);
+  assert.equal(mergeLineInfo(shaped, { id: "d0", card: "nowhere/c", at: iso(NOW) }, ctx).review, "검수 기록 모름");
+  assert.equal(reads, 0);
+  assert.equal(iterations, 0);
+
+  // (b) 머지 요청 2건: 같은 ctx를 공유하면 카드 색인은 첫 조회 때 1회만 일어난다
+  const d1 = { id: "m1", status: "open", to: "@user", requestedBy: "슈퍼", work: "repo/w", question: `https://github.com/o/r/pull/1\nPR head: ${A}`, at: iso(NOW) };
+  const d2 = { id: "m2", status: "open", to: "@user", requestedBy: "슈퍼", work: "repo/w", question: `https://github.com/o/r/pull/2\nPR head: ${A}`, at: iso(NOW) };
+  const out = frontStrip({ decisions: [d1, d2], stoppedRows: [], mergeInfo: (d) => mergeLineInfo(shaped, d, ctx) });
+  assert.equal(out.decisions[0].mergeInfo.match, "같음");
+  assert.equal(out.decisions[1].mergeInfo.match, "같음");
+  assert.equal(reads, 1);
+  assert.equal(iterations, 1);
 });

@@ -75,7 +75,9 @@ export function judgeReviews(reviews, headSha) {
     .slice(0, 5)
     .map(r => ({sha: r.sha, key: r.key}));
   if (!passShas.length) return {...base, result: '검수 SHA 없음', review: passes[0]};
-  const same = reviews.filter(r => r.sha && sameCommit(r.sha, headSha));
+  const same = reviews.filter(
+    r => (r.outcome === 'pass' || r.outcome === 'changes') && r.sha && sameCommit(r.sha, headSha),
+  );
   if (!same.length) {
     return {
       ...base,
@@ -106,9 +108,7 @@ export function judgeReviews(reviews, headSha) {
       reviewSha: latestChange.sha,
     };
   }
-  const latestPass = byRole.find(r => r.outcome === 'pass') ?? null;
-  if (!latestPass) return {...base, result: '검수 pass 없음'};
-  return {...base, result: '같음', review: latestPass, reviewSha: latestPass.sha};
+  return {...base, result: '같음', review: byRole[0], reviewSha: byRole[0].sha};
 }
 
 // 업무에 연결된 review 단계 실행 중 낡지 않은 pass 가운데 가장 최근 것. 없으면 null.

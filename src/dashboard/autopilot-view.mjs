@@ -74,11 +74,19 @@ export function mergeLineInfo(snapshot, decision, ctx = mergeContext(snapshot)) 
 }
 
 // 한 응답 안에서 업무·카드 찾기를 한 번만 만든다.
+// cardsByKey는 머지 요청 줄이 실제 연결 업무를 판정할 때만 1회 지연 색인한다(머지 요청 0건 응답 비용 0).
 export function mergeContext(snapshot) {
   const works = (() => { try { return registeredCenterWorks(snapshot).works ?? []; } catch { return []; } })();
   const byKey = new Map(works.map((w) => [w.key, w]));
   const byCard = new Map();
   for (const w of works) for (const link of w.executions ?? []) if (!byCard.has(link.key)) byCard.set(link.key, w.key);
-  const cardsByKey = indexCardsByKey(snapshot?.center?.cards);
-  return { byKey, byCard, cardsByKey };
+  let cachedCardsByKey = null;
+  return {
+    byKey,
+    byCard,
+    get cardsByKey() {
+      if (!cachedCardsByKey) cachedCardsByKey = indexCardsByKey(snapshot?.center?.cards);
+      return cachedCardsByKey;
+    },
+  };
 }

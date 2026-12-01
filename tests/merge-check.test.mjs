@@ -10,7 +10,7 @@ import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {cardCommand} from '../src/card-command.mjs';
 import {appendLedger} from '../src/ledger.mjs';
-import {mergeCheck, formatMergeCheck, judgeReviews} from '../src/merge-check.mjs';
+import {mergeCheck, formatMergeCheck, judgeReviews, reviewsFromCenter} from '../src/merge-check.mjs';
 import {leaseShaFor} from '../src/review-sha.mjs';
 
 // Why: 머지 직전에 검수가 본 커밋과 PR head가 같은지 사람 눈으로만 맞추던 것을 나란히 표시한다(표시만, 관문 아님).
@@ -335,4 +335,91 @@ test('PR-A 역할 없음 분리: 담당 역할 없는 카드 2장(changes 뒤 pa
   ], A);
   assert.equal(synthetic.result, '같은 커밋 검수 changes');
   assert.equal(synthetic.review.key, 'repo/c1');
+});
+
+test('PR-A 2라운드: 서로 다른 역할의 짧은/긴 SHA 혼재(12자리 changes + 40자리 pass)도 40자리·7자리 head 모두 changes', () => {
+  // 순서 1: A changes(12자리) → B pass(40자리)
+  const ab = fixture();
+  const a1 = ab.addReview(1, {role: 'rv-a'});
+  const b1 = ab.addReview(2, {role: 'rv-b'});
+  ab.report(a1, 'changes', {sha: A.slice(0, 12)}, 'rv-a');
+  ab.report(b1, 'pass', {sha: A}, 'rv-b');
+  for (const head of [A, A.slice(0, 7)]) {
+    const r = ab.check(head);
+    assert.equal(r.result, '같은 커밋 검수 changes', head);
+    assert.equal(r.review.key, a1, head);
+    assert.equal(r.reviewSha, A.slice(0, 12), head);
+  }
+
+  // 순서 2: B pass(40자리) → A changes(12자리)
+  const ba = fixture();
+  const b2 = ba.addReview(1, {role: 'rv-b'});
+  const a2 = ba.addReview(2, {role: 'rv-a'});
+  ba.report(b2, 'pass', {sha: A}, 'rv-b');
+  ba.report(a2, 'changes', {sha: A.slice(0, 12)}, 'rv-a');
+  for (const head of [A, A.slice(0, 7)]) {
+    const r = ba.check(head);
+    assert.equal(r.result, '같은 커밋 검수 changes', head);
+    assert.equal(r.review.key, a2, head);
+    assert.equal(r.reviewSha, A.slice(0, 12), head);
+  }
+});
+
+test('PR-A 2라운드: 공백 문자열 역할 카드는 서로 합치지 않고, judgeReviews는 pass|changes만 같은 커밋 판정에 담는다', () => {
+  const center = {
+    cards: [
+      {
+        key: 'repo/ws-1',
+        role: '   ',
+        rallyStep: 'review',
+        displayState: 'done',
+        runs: [],
+        history: [],
+        result: {outcome: 'changes', at: '2026-12-01T00:00:01Z', reviewedSha: A, reviewedShaSource: 'given'},
+      },
+      {
+        key: 'repo/ws-2',
+        role: '   ',
+        rallyStep: 'review',
+        displayState: 'done',
+        runs: [],
+        history: [],
+        result: {outcome: 'pass', at: '2026-12-01T00:00:02Z', reviewedSha: A, reviewedShaSource: 'given'},
+      },
+    ],
+  };
+  const work = {
+    executions: [
+      {key: 'repo/ws-1', phase: 'review', round: 1},
+      {key: 'repo/ws-2', phase: 'review', round: 2},
+    ],
+  };
+  const fromCenter = judgeReviews(reviewsFromCenter(center, work), A);
+  assert.equal(fromCenter.result, '같은 커밋 검수 changes');
+  assert.equal(fromCenter.review.key, 'repo/ws-1');
+
+  // judgeReviews 직접 호출: 공백 역할 changes + 공백/null 역할 pass 분리
+  const wsVsWs = judgeReviews([
+    {key: 'repo/ws-2', role: '   ', outcome: 'pass', sha: A},
+    {key: 'repo/ws-1', role: '   ', outcome: 'changes', sha: A},
+  ], A);
+  assert.equal(wsVsWs.result, '같은 커밋 검수 changes');
+  assert.equal(wsVsWs.review.key, 'repo/ws-1');
+
+  const wsVsNull = judgeReviews([
+    {key: 'repo/null-1', role: null, outcome: 'pass', sha: A},
+    {key: 'repo/ws-1', role: '   ', outcome: 'changes', sha: A},
+  ], A);
+  assert.equal(wsVsNull.result, '같은 커밋 검수 changes');
+  assert.equal(wsVsNull.review.key, 'repo/ws-1');
+
+  // judgeReviews 단독 호출에서 같은 커밋의 ok·exception 항목은 same에서 제외된다
+  const filtered = judgeReviews([
+    {key: 'repo/ok-1', role: 'rv-co', outcome: 'ok', sha: A},
+    {key: 'repo/exc-1', role: 'rv-a', outcome: 'exception', sha: A},
+    {key: 'repo/pass-1', role: 'rv-a', outcome: 'pass', sha: A},
+  ], A);
+  assert.equal(filtered.result, '같음');
+  assert.equal(filtered.review.key, 'repo/pass-1');
+  assert.equal(filtered.reviewSha, A);
 });
