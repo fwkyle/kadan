@@ -82,21 +82,23 @@ function fixture() {
   createDatabase(home); writeStorageMarker(home, "sqlite");
   const store = new WorkStore(home), cards = new CardStore(home);
   store.create({ key: "repo/w", title: "업무", goal: "결과", scope: "범위", acceptance: "조건", owner: "감독", repoPath: repoDir });
-  const addReview = (round) => {
+  const addReview = (round, { role = "rv-test", assign = true } = {}) => {
     store.change("repo/w", "execute", { title: `검수${round}`, body: `# 검수\n\n## 읽고 시작할 것\n- ${home}/AGENTS.md — 규칙\n`, phase: "review", round: String(round) },
       { revision: store.get("repo/w").revision, by: "감독", note: "검수 발령" });
     const key = store.get("repo/w").executions.at(-1).key;
-    cards.update(key, { status: "assigned", scope: "범위", board: "b", role: "rv-test", rallyId: "w", rallyTitle: "업무", rallyRound: String(round), rallyStep: "review" },
-      { revision: cards.get(key).revision, by: "감독", note: "발령", manual: true });
+    if (assign) {
+      cards.update(key, { status: "assigned", scope: "범위", board: "b", role, rallyId: "w", rallyTitle: "업무", rallyRound: String(round), rallyStep: "review" },
+        { revision: cards.get(key).revision, by: "감독", note: "발령", manual: true });
+    }
     return key;
   };
-  const report = (key, outcome, flags = {}) => {
+  const report = (key, outcome, flags = {}, by = "rv-test") => {
     const card = cards.get(key);
     fs.writeFileSync(card.resultPath, `검수 결과 ${key}`);
-    return cardCommand(["report", key], { revision: card.revision, outcome, ...flags }, { home, by: "rv-test" });
+    return cardCommand(["report", key], { revision: card.revision, outcome, ...flags }, { home, by });
   };
   const center = () => buildCardCenter({ cards: new CardStore(home).list(), entries: readLedger(home), tree: [], runtimeKnown: false });
-  return { home, store, addReview, report, center };
+  return { home, store, cards, addReview, report, center };
 }
 
 test("머지 줄 판정은 mergeCheck와 같다: pass 없음·SHA 없음·같음·다름·changes", () => {
@@ -136,4 +138,47 @@ test("mergeLineInfo: 연결 업무가 없으면 '검수 기록 모름', 있으�
   assert.equal(linked.ci, "CI 통과");
   const noHead = mergeLineInfo(shaped, { id: "d", work: "repo/w", at: iso(NOW) });
   assert.equal(noHead.match, null, "PR head가 결정 글에 없으면 같음/다름을 말하지 않는다");
+});
+
+test("PR-A 대시보드 동등 판정: 다중 검수자·같은 역할 재판정·교대 superseded·역할 없음이 mergeCheck와 일치한다", () => {
+  const compare = (f, head) => {
+    const expected = mergeCheck("repo/w", { head }, { home: f.home }).result;
+    const center = f.center();
+    const work = f.store.get("repo/w");
+    assert.equal(judgeHead(reviewsOfWork(center, work), head), expected);
+    const shaped = { center, entries: [], ledgerLines: 0, decisions: [], home: f.home, registeredWorks: f.store.list() };
+    assert.equal(mergeLineInfo(shaped, { id: "d", work: "repo/w", question: `PR head: ${head}`, at: iso(NOW) }).match, expected);
+    return expected;
+  };
+
+  // 대입표 1행: A changes → B pass / B pass → A changes
+  const ab = fixture();
+  ab.report(ab.addReview(1, { role: "rv-a" }), "changes", { sha: A }, "rv-a");
+  ab.report(ab.addReview(2, { role: "rv-b" }), "pass", { sha: A }, "rv-b");
+  assert.equal(compare(ab, A), "같은 커밋 검수 changes");
+
+  const ba = fixture();
+  ba.report(ba.addReview(1, { role: "rv-b" }), "pass", { sha: A }, "rv-b");
+  ba.report(ba.addReview(2, { role: "rv-a" }), "changes", { sha: A }, "rv-a");
+  assert.equal(compare(ba, A), "같은 커밋 검수 changes");
+
+  // 대입표 3행: 같은 역할 A가 재판정 pass
+  ab.report(ab.addReview(3, { role: "rv-a" }), "pass", { sha: A }, "rv-a");
+  assert.equal(compare(ab, A), "같음");
+
+  // 대입표 4행: 교대 시 앞 changes 카드 superseded 전환 전후
+  const rot = fixture();
+  const oldKey = rot.addReview(1, { role: "rv-old" });
+  const newKey = rot.addReview(2, { role: "rv-new" });
+  rot.report(oldKey, "changes", { sha: A }, "rv-old");
+  rot.report(newKey, "pass", { sha: A }, "rv-new");
+  assert.equal(compare(rot, A), "같은 커밋 검수 changes");
+  rot.cards.update(oldKey, { status: "superseded", replacedBy: newKey }, { revision: rot.cards.get(oldKey).revision, by: "감독", note: "교대 대체" });
+  assert.equal(compare(rot, A), "같음");
+
+  // 담당 역할 없는 카드 2장: changes 뒤 pass
+  const anon = fixture();
+  anon.report(anon.addReview(1, { assign: false }), "changes", { sha: A }, "사람");
+  anon.report(anon.addReview(2, { assign: false }), "pass", { sha: A }, "사람");
+  assert.equal(compare(anon, A), "같은 커밋 검수 changes");
 });
