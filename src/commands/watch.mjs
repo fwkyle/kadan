@@ -47,7 +47,7 @@ export { WATCH_ALERT_FOOTER };
 // 글 + Enter가 그 창의 기본 선택을 누를 수 있다(계정 창의 기본 선택은 Exit Claude Code다). 감시기가 보내는 모든 길(경보·놀고 있음 알림·
 // 미확인 우편 재알림·429 재개·큐 Enter·감시AI 보고 전달)이 보내기 직전에 화면을 한 번 읽어 확인한다(바닥 화면 읽기 1회).
 // 입력 보호와 같은 보류라 다음 순회에 다시 시도하고, 화면이 바뀌면 전달된다.
-// 화면을 읽지 못하면(읽기 실패·빈 응답) 보내지 않는다(실패 닫힘, `KADAN_CHOICE_SCREEN_UNREADABLE` — 선택 창인지 모르는 창에 넣지 않는다).
+// 살아 있는 세션의 화면을 읽지 못하면(읽기 실패·빈 응답) 보내지 않는다(실패 닫힘, `KADAN_CHOICE_SCREEN_UNREADABLE` — 선택 창인지 모르는 창에 넣지 않는다).
 // 화면 읽기 함수가 없는 바닥(시험용 가짜 바닥)은 확인할 방법이 없어 이 검사를 건너뛴다. 실제 바닥(tmux·herdr)은 모두 read가 있다.
 // 일반 `kadan send`·우편은 이 검사를 거치지 않는다(범위 밖). 받아들인 한계: 확인과 붙여넣기 사이에 창이 새로 뜨는 경우는 못 막는다.
 export function assertNoChoiceDialog(selectedFloor, session) {
@@ -55,7 +55,16 @@ export function assertNoChoiceDialog(selectedFloor, session) {
   const hold = (code, message) => { throw Object.assign(new Error(message), { code, delivery: "not-sent" }); };
   let screen = null;
   try { screen = readText(selectedFloor.read(session)); } catch { screen = null; }
-  if (typeof screen !== "string") hold("KADAN_CHOICE_SCREEN_UNREADABLE", "전송 보류: 받는 창의 화면을 읽지 못해 사람 선택 창인지 확인할 수 없다 — 읽히면 다시 보낸다");
+  // 세션이 없어서 못 읽은 것은 이 보류가 아니다: 아래 전송의 생존·PID 검사가 `KADAN_SESSION_MISSING` 등으로 답하게 둔다
+  // (죽은 수신자를 보류로 바꾸면 전달 실패 상신이 사라지고 꺼진 역할마다 알림밀림이 쌓인다).
+  // 빈 화면도 못 읽은 것이다: tmux 바닥은 화면 조회가 실패하면 빈 글자를 준다.
+  const unreadable = typeof screen !== "string" || screen.trim() === "";
+  if (unreadable && typeof selectedFloor.alive === "function") {
+    let alive = false;
+    try { alive = selectedFloor.alive(session) === true; } catch { alive = false; }
+    if (!alive) return;
+  }
+  if (unreadable) hold("KADAN_CHOICE_SCREEN_UNREADABLE", "전송 보류: 받는 창의 화면을 읽지 못해 사람 선택 창인지 확인할 수 없다 — 읽히면 다시 보낸다");
   if (choiceDialog(screen)) hold("KADAN_CHOICE_DIALOG", "전송 보류: 받는 창이 사람 선택 창에 멈춰 있다 — 감시기는 이 창에 글·키를 넣지 않는다. 사람이 창에서 고르거나 닫으면 다시 보낸다");
 }
 

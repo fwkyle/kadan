@@ -91,6 +91,8 @@ if (scenario === 'old') {
 }
 floor.list = () => [];
 floor.alive = () => scenario !== 'missing-session';
+// 살아 있다고 한 가짜 세션은 화면도 읽힌다: 감시기 전송은 살아 있는 세션의 화면을 못 읽으면 보내지 않는다(선택 창 확인, commands/watch.mjs).
+floor.read = () => (scenario === 'missing-session' ? '' : '⏺ fixture screen\n\n❯ ');
 floor.pid = () => pid;
 floor.notificationHold = () => scenario === 'held'
   ? {code:'KADAN_HUMAN_ACTIVE', message:'fixture hold'} : null;

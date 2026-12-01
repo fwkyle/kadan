@@ -115,3 +115,15 @@ test('격리 tmux: 끄기 파일이 있으면 키가 하나도 가지 않고 창
   assert.throws(() => w.senders.sendAlert(w.role, '[감시sh 13:00] 경보'), {code: 'KADAN_CHOICE_DIALOG'});
   assert.deepEqual(readKeys(w.log), []);
 });
+
+test('격리 tmux: 세션이 없는 수신자에게 보내면 화면 읽기 보류가 아니라 기존 "세션 없음" 실패가 난다', async t => {
+  if (!hasTmux()) return t.skip('tmux 없음');
+  const role = 'qa-acct-gone', session = `kadan-${role}`;
+  // 띄운 적 없는(또는 이미 끝난) 세션: 화면 읽기는 실패하지만 선택 창 확인의 보류로 바꾸지 않는다.
+  assert.ok(!tmuxFloor.read(session), 'tmux 바닥은 없는 세션의 화면을 빈 값으로 준다');
+  const senders = createWatchSenders(() => [{kind: 'start', role, session, panePid: '4242', harness: 'claude', t: '2026-12-01T04:00:00.000Z'}],
+    {selectedFloor: tmuxFloor});
+  for (const call of [() => senders.sendAlert(role, '[감시sh 13:00] 경보'), () => senders.sendMailReminder(role, 'inbox 확인', '4242')]) {
+    assert.throws(call, error => error.code === 'KADAN_SESSION_MISSING' && error.delivery === 'not-sent', '세션 없음으로 실패한다');
+  }
+});

@@ -150,10 +150,23 @@ export function accountCopyConfirm(screen) {
 // 메일 주소 꼴은 어느 쪽이든 `<계정>`으로 가린다(계정은 원장의 from/to에 따로 있다).
 const SAMPLE_LINES = 30;
 const SHAPE_LINES = 20;
-const KNOWN_PHRASES = [ACCOUNT_TITLE, COPY_CONFIRM_TITLE, /^Started as\s/u, /^(?:Logged in as|Using)\s/u, /^Exit Claude Code$/u, /^Change login$/u,
-  ACCOUNT_COPY, /^Continue$/u, /^Go Back$/u, ...CLAUDE_FOOTERS];
+// 아는 문구는 고정된 글자만 남긴다: 계정·값이 들어가는 자리(제목의 계정, 계정 줄의 값, Copy 줄의 계정, 버린 키 표시의 한 낱말)는
+// 그 줄이 창의 줄이 아니라 같은 말로 시작하는 대화 글일 수도 있으므로 늘 `<계정>`·`…`으로 바꾼다.
+const KNOWN_PHRASES = [
+  [ACCOUNT_TITLE, (m) => m[0]],
+  [COPY_CONFIRM_TITLE, () => "Copy this session to <계정>?"],
+  [/^(Started as|Logged in as|Using)\s/u, (m) => `${m[1]} <계정>`],
+  [ACCOUNT_COPY, () => "Copy to <계정> and continue"],
+  [/^(?:Exit Claude Code|Change login|Continue|Go Back)$/u, (m) => m[0]],
+  [CLAUDE_FOOTERS[0], (m) => m[0]],
+  [CLAUDE_FOOTERS[1], (m) => (/wait a second/u.test(m[0]) ? m[0] : "Not answered yet · … after a second")],
+];
 function shapeOf(line) {
-  if (KNOWN_PHRASES.some((phrase) => phrase.test(optionText(line)))) return scrubAccount(line);
+  const text = optionText(line);
+  for (const [phrase, keep] of KNOWN_PHRASES) {
+    const hit = phrase.exec(text);
+    if (hit) return `${line.slice(0, line.length - line.trimStart().length)}${/^\s*❯\s/u.test(line) ? "❯ " : ""}${keep(hit)}`;
+  }
   return line.replace(EMAIL, "\u0000").replace(/[\p{L}\p{N}]/gu, "x").replace(/\u0000/gu, "<계정>");
 }
 export function dialogSample(screen) {

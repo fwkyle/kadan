@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {autoCopyAccount} from '../src/account-copy.mjs';
-import {accountCopyConfirm, accountSwitchDialog, choiceDialog} from '../src/choice-dialog.mjs';
+import * as dialogs from '../src/choice-dialog.mjs';
+const {accountCopyConfirm, accountSwitchDialog, choiceDialog} = dialogs;
 import {sendTmuxAccountKey} from '../src/floor-tmux.mjs';
 import {createWatchSenders, sendWatchMessage} from '../src/commands/watch.mjs';
 import {ChoiceDialogWatch, writeAccountCopySample} from '../src/watch-choice-dialog.mjs';
@@ -111,6 +112,9 @@ test('중요 2: 닫히지 않은 도구 출력이 인용한 창 모양으로 화
   // 들여쓴 인용(도구 출력 안)도 아니다. 실측 A·B는 그대로 계정 창이다.
   assert.equal(accountSwitchDialog(S.accountDialog().split('\n').map(line => `     ${line}`).join('\n')), null);
   for (const screen of [S.ACCOUNT_A, S.ACCOUNT_B]) assert.ok(accountSwitchDialog(screen)?.strict);
+  // 한계(문서에 적음): 인용이 실제 화면과 글자까지 같은 모양(빈 줄 + 가로선 + 앞쪽 제목)으로 화면 끝에 있고 입력창이 없으면 글자만으로는 가를 수 없다.
+  const exact = ['⏺ 출력 예시를 보여 드립니다.', '  ⎿  아래는 카드에서 복사한 화면입니다.', '', S.accountDialog({marked: 2})].join('\n');
+  assert.ok(accountSwitchDialog(exact), '실제 화면과 같은 모양은 계정 창으로 읽힌다(알려진 한계)');
   // 계정 창으로는 읽지 않아도 조용히 넘어가지 않는다: 바닥 줄이 있는 선택 목록이라 일반 선택 창으로 잡힌다(전송 보류·2주기 뒤 경보).
   assert.equal(choiceDialog(quoted)?.kind, 'generic');
   // 확인 창도 같은 구조 조건이다.
@@ -139,7 +143,8 @@ test('중요 3: 바닥 줄 없는 2단계 확인 창에도 감시기 전송 5가
 });
 
 test('중요 3: 전송 전 화면 읽기가 실패하면 보내지 않는다(실패 닫힘, 다음 순회에 다시 시도하는 보류)', () => {
-  for (const read of [() => { throw new Error('synthetic capture failure'); }, () => null]) {
+  // 읽기가 던짐·빈 응답·빈 화면(tmux 바닥은 조회 실패를 빈 글자로 준다) 모두 못 읽은 것이다.
+  for (const read of [() => { throw new Error('synthetic capture failure'); }, () => null, () => '', () => '  \n\n']) {
     const {calls, blocked} = senderCalls(read);
     assert.deepEqual(calls, []);
     assert.equal(blocked.length, 5);
@@ -148,6 +153,12 @@ test('중요 3: 전송 전 화면 읽기가 실패하면 보내지 않는다(실
       assert.equal(isNotificationHold(error), true);
     }
   }
+  // 세션이 죽어서 못 읽은 것은 보류가 아니다: 전송의 생존 검사가 답하게 둔다(전달 실패 상신·보관 경로가 그대로 돈다).
+  const dead = [];
+  const deadFloor = {name: 'fake', read: () => null, alive: () => false, sendEnter: () => dead.push('queue-enter')};
+  const senders = createWatchSenders(() => [{kind: 'start', role: ROLE, session: SESSION, panePid: PID}], {selectedFloor: deadFloor, send: () => dead.push('guarded-send')});
+  senders.sendAlert(ROLE, 'test'); senders.sendMailReminder(ROLE, 'test', PID); senders.sendQueueEnter(ROLE, PID);
+  assert.deepEqual(dead, ['guarded-send', 'guarded-send', 'queue-enter'], '죽은 세션은 이 검사를 지나 전송 쪽 생존 검사로 간다');
   // 밀림이 이어져 사용자에게 올라갈 때 "입력 보호 없이 넣음"이라고 말하지 않는다.
   const body = formatAlertBody({kind: '알림밀림', role: ROLE, holdCount: 3, holdCode: 'KADAN_CHOICE_SCREEN_UNREADABLE', heldSince: 't'});
   assert.match(body, /화면을 읽지 못해/u);
@@ -218,6 +229,13 @@ test('중요 5: 진단 표본에는 선택 창 덩어리만 남고(그 밖 화�
   }
   // 세 경우가 실제로 서로 다른 길(성공 / 2단계 못 알아봄 / 끝 화면 미확인)을 지났는지 확인한다.
   assert.deepEqual(results, ['accepted:copy-continue', 'failed:confirm-unrecognized', 'failed:result-unconfirmed']);
+  // 못 알아본 화면에서, 창의 문구와 같은 말로 시작하는 대화 글(값이 들어가는 자리)도 그대로 남지 않는다.
+  const tricky = [`Using the ${SECRET} token`, `Started as ${SECRET}`, `Logged in as ${mail}`, `Copy to ${SECRET} and continue`,
+    `Copy this session to ${SECRET}?`, `Not answered yet · ${SECRET} after a second`, '  ❯ Go Back'].join('\n');
+  const shape = dialogs.dialogSample?.(tricky) ?? tricky;
+  assert.ok(!shape.includes('SYNTHETIC_REVIEW_SECRET') && !shape.includes('fictional-marker') && !shape.includes('@'), shape);
+  assert.deepEqual(shape.split('\n'), ['Using <계정>', 'Started as <계정>', 'Logged in as <계정>', 'Copy to <계정> and continue',
+    'Copy this session to <계정>?', 'Not answered yet · … after a second', '  ❯ Go Back']);
   // 알아본 2단계 창은 덩어리가 남는다(표본의 목적).
   const ok = await simulatedPane({initial: account, afterFirstEnter: confirm}).execute();
   assert.match(ok.screens.confirm, /Copy this session to <계정>\?[\s\S]*Continue[\s\S]*Go Back/u);
