@@ -13,12 +13,13 @@
 //  2단계 복사 확인 창 `Copy this session to <Y>?`: 제목의 계정이 1단계의 Y와 같고 선택지가 `Continue`·`Go Back` 둘뿐일 때만.
 //    기본 선택은 `Go Back`이라 ❯를 `Continue`로 옮긴다(위/아래 중 필요한 쪽 1번). `Continue`는 창이 뜬 뒤 0.5초 동안 눌리지 않으므로
 //    (실행 파일의 armAfterMs 500) 창을 처음 본 뒤 그보다 오래 기다리고, ❯가 `Continue`에 있는 것을 다시 읽어 확인한 뒤에만 Enter.
-//  끝 확인: 두 창이 모두 사라지고 pane이 살아 있으면 accepted. 창이 남았거나 계정 창으로 돌아왔거나 pane이 죽었으면 failed.
+//    확인 창을 알아보지 못하면(다른 모양·다른 판) 넘어간 것으로 치지 않고 failed다 — 그 화면을 표본으로 남겨 사람이 본다.
+//  끝 확인: 두 창이 모두 사라지고 다른 선택 창도 없고 pane이 살아 있으면 accepted. 창이 남았거나 계정 창으로 돌아왔거나 pane이 죽었으면 failed.
 // 키가 먹지 않은 것(❯가 안 움직임)은 한 번만 기다렸다 다시 보낸다 — 이 창은 밀려 들어온 키를 잠깐 버린다(`Not answered yet · wait a second`).
 // 화살표는 Enter 없이 선택을 바꾸지 않으므로 다시 보내도 안전하다. Enter는 다시 보내지 않는다.
 import fs from "node:fs";
 import path from "node:path";
-import { accountSwitchDialog, accountCopyConfirm } from "./choice-dialog.mjs";
+import { accountSwitchDialog, accountCopyConfirm, choiceDialog } from "./choice-dialog.mjs";
 
 export const ACCOUNT_COPY_OFF = "account-copy.off";
 // 2단계 창의 Continue가 눌리기 시작하는 시간(실행 파일 값 500ms)에 여유를 더한 값. 창을 처음 본 뒤 이만큼 지나야 Enter를 보낸다.
@@ -99,36 +100,36 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
   const enterRefused = send("Enter");
   if (enterRefused) return enterRefused;
 
-  // 2단계 확인 창을 기다린다. 창 없이 바로 넘어가는 판이면(두 창 모두 없음) 그대로 끝 확인으로 간다.
+  // 2단계 확인 창을 끝까지 기다린다(그리는 도중의 화면 한 장으로 판단하지 않는다). 설치된 모든 판(2.1.329~2.1.333)에 확인 창이 있으므로,
+  // 알아보지 못한 화면은 "넘어갔다"가 아니라 실패다: 마지막 화면을 표본으로 남기고 더 누르지 않는다.
   let confirm = null, confirmAt = null, last = null;
-  for (let i = 0; i < tries; i++) {
+  for (let i = 0; i < tries && !confirm; i++) {
     await sleep(intervalMs);
-    last = reread();
-    if (last === null) continue;
-    confirm = accountCopyConfirm(last);
-    if (confirm) { confirmAt = now(); screens.confirm = tail(last); break; }
-    if (!accountSwitchDialog(last) && last.trim()) break;
+    const text = reread();
+    if (text === null) continue;
+    last = text;
+    confirm = accountCopyConfirm(text);
+    if (confirm) confirmAt = now();
   }
-  if (!confirm && last !== null && accountSwitchDialog(last)) return outcome("failed", "enter-ignored");
-  if (confirm) {
-    if (confirm.account !== dialog.now) return outcome("failed", "confirm-account-mismatch");
-    const target = confirm.options.indexOf("Continue");
-    if (confirm.marked !== target) {
-      const failed = await arrow(confirm.marked > target ? "Up" : "Down", (text) => {
-        const next = text && accountCopyConfirm(text);
-        if (!next || next.account !== confirm.account || next.options.join() !== confirm.options.join()) return "changed";
-        return next.marked === target ? "moved" : next.marked === confirm.marked ? "same" : "changed";
-      });
-      if (failed) return failed;
-    }
-    await sleep(Math.max(settleMs, armMs - (now() - confirmAt)));
-    const armed = accountCopyConfirm(reread() ?? "");
-    if (!armed || armed.account !== dialog.now || armed.options[armed.marked] !== "Continue") return outcome("failed", "screen-changed");
-    const refused = send("Enter");
-    if (refused) return refused;
+  if (last !== null) screens.confirm = tail(last);
+  if (!confirm) return outcome("failed", last !== null && accountSwitchDialog(last) ? "enter-ignored" : "confirm-unrecognized");
+  if (confirm.account !== dialog.now) return outcome("failed", "confirm-account-mismatch");
+  const target = confirm.options.indexOf("Continue");
+  if (confirm.marked !== target) {
+    const failed = await arrow(confirm.marked > target ? "Up" : "Down", (text) => {
+      const next = text && accountCopyConfirm(text);
+      if (!next || next.account !== confirm.account || next.options.join() !== confirm.options.join()) return "changed";
+      return next.marked === target ? "moved" : next.marked === confirm.marked ? "same" : "changed";
+    });
+    if (failed) return failed;
   }
+  await sleep(Math.max(settleMs, armMs - (now() - confirmAt)));
+  const armed = accountCopyConfirm(reread() ?? "");
+  if (!armed || armed.account !== dialog.now || armed.options[armed.marked] !== "Continue") return outcome("failed", "screen-changed");
+  const refused = send("Enter");
+  if (refused) return refused;
 
-  // 끝 확인: 두 창이 사라지고 pane이 살아 있어야 한다. 더 누르지 않는다.
+  // 끝 확인: 두 창이 사라지고 다른 선택 창도 없고 pane이 살아 있어야 한다. 더 누르지 않는다.
   for (let i = 0; i < tries; i++) {
     await sleep(intervalMs);
     let live = false;
@@ -137,8 +138,8 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
     const text = reread();
     if (text === null) continue;
     screens.after = tail(text);
-    if (accountSwitchDialog(text)) return outcome("failed", confirm ? "returned-to-account-dialog" : "prompt-remains");
-    if (!accountCopyConfirm(text) && text.trim()) return outcome("accepted", confirm ? "copy-continue" : "copy");
+    if (accountSwitchDialog(text)) return outcome("failed", "returned-to-account-dialog");
+    if (!accountCopyConfirm(text) && !choiceDialog(text) && text.trim()) return outcome("accepted", "copy-continue");
   }
   return outcome("failed", "prompt-remains");
 }

@@ -103,12 +103,35 @@ test('2단계 선택지 순서가 바뀌어 Continue가 아래면 아래 화살�
   assert.deepEqual((await autoCopyAccount(already.deps)).keys, ['Down', 'Down', 'Enter', 'Enter']);
 });
 
-test('확인 창이 없는 판(Copy에서 Enter 뒤 바로 넘어감)은 한 단계로 accepted', async () => {
+test('Copy를 고른 뒤 확인 창을 알아보지 못하면 넘어간 것으로 치지 않는다: failed(confirm-unrecognized), 더 누르지 않고 그 화면을 표본으로 남긴다', async () => {
+  // 모르는 모양의 확인 창(다른 판·다른 그리기), 그리고 창 없이 바로 다른 화면으로 넘어간 경우 모두 실패로 닫는다.
+  const UNKNOWN = '  Share this conversation with the new account?\n\n  ❯ Not now\n    Yes, share\n\n  Enter to confirm · Esc to cancel';
+  for (const [name, next] of [['모르는 확인 창', UNKNOWN], ['바로 넘어감', '⏺ 이어서 진행합니다.\n\n✻ Working… (2s)']]) {
+    const {pane, deps} = fakePane();
+    const key = deps.key, read = deps.read;
+    let replaced = false;
+    deps.key = name => { key(name); if (pane.stage === 'confirm') replaced = true; };
+    deps.read = () => (replaced ? next : read());
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason, result.keys], ['failed', 'confirm-unrecognized', ['Down', 'Down', 'Enter']], name);
+    assert.equal(result.screens.confirm, next, name);
+  }
+});
+
+test('확인 창이 늦게 그려져도(그리는 도중의 화면) 끝까지 기다렸다가 읽는다', async () => {
   const {pane, deps} = fakePane();
-  const key = deps.key;
-  deps.key = name => { key(name); if (pane.stage === 'confirm') pane.stage = 'done'; };
+  const read = deps.read;
+  let confirmReads = 0;
+  // 확인 창으로 바뀐 뒤 처음 세 번은 반쯤 그려진 화면(제목만)이 읽힌다.
+  deps.read = () => (pane.stage === 'confirm' && ++confirmReads <= 3 ? `  Copy this session to ${S.NOW}?` : read());
   const result = await autoCopyAccount(deps);
-  assert.deepEqual([result.result, result.reason, result.keys], ['accepted', 'copy', ['Down', 'Down', 'Enter']]);
+  assert.deepEqual([result.result, result.keys], ['accepted', ['Down', 'Down', 'Enter', 'Up', 'Enter']]);
+});
+
+test('마지막 Enter 뒤 다른 선택 창이 남아 있으면 accepted가 아니다', async () => {
+  const {deps} = fakePane({after: S.genericDialog()});
+  const result = await autoCopyAccount(deps);
+  assert.deepEqual([result.result, result.reason], ['failed', 'prompt-remains']);
 });
 
 test('키 0개: 끄기 파일 account-copy.off가 있으면 누르지 않는다', async t => {

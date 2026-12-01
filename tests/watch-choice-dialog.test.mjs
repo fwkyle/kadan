@@ -187,11 +187,11 @@ test('선택 창 경보가 열린 역할의 알림밀림은 겹쳐 알리지 않
 // ---- 계정 창 자동 선택 ----
 const COPY = `Copy to ${S.NOW} and continue`;
 // 역할별 가짜 Claude 화면(계정 창 → 확인 창 → 일하는 화면). floor.read와 copy.read가 같은 상태를 본다.
-function fakeClaude(roles, {reopenAt = null} = {}) {
+function fakeClaude(roles, {reopenAt = null, confirmScreen = null} = {}) {
   const panes = new Map(roles.map(role => [role, {stage: 'account', marked: 0, confirmMarked: 1, keys: [], entered: []}]));
   const screenOf = role => {
     const p = panes.get(role);
-    return p.stage === 'account' ? S.accountDialog({marked: p.marked}) : p.stage === 'confirm' ? S.copyConfirm({marked: p.confirmMarked}) : IDLE;
+    return p.stage === 'account' ? S.accountDialog({marked: p.marked}) : p.stage === 'confirm' ? confirmScreen ?? S.copyConfirm({marked: p.confirmMarked}) : IDLE;
   };
   const copy = {
     sleep: async () => {}, read: role => screenOf(role), paneLive: () => true,
@@ -318,6 +318,36 @@ test('자동 선택 실패: 누른 뒤 창이 남으면 더 누르지 않고 직
   assert.deepEqual(r.opened(accountId(W1)).map(a => [a.recipient, a.copyResult, a.copyReason]), [[BOSS, 'failed', 'enter-ignored']]);
   assert.equal(r.notices.length, 1);
   assert.match(r.sent[0].message, /자동 선택 실패: Enter 뒤에도 계정 창이 그대로임 — 더 누르지 않음/u);
+});
+
+test('2단계 확인 창이 모르는 모양이면: 더 누르지 않고 직속 감독 + 사용자에게 알리며 그 화면을 표본으로 남긴다', async () => {
+  const UNKNOWN = '  Share this conversation with the new account?\n\n  ❯ Not now\n    Yes, share\n\n  Enter to confirm · Esc to cancel';
+  const claude = fakeClaude([W1], {confirmScreen: UNKNOWN});
+  const r = await simulate({screens: claude.screens, copy: claude.copy});
+  assert.deepEqual(claude.panes.get(W1).keys, ['Down', 'Down', 'Enter']);
+  const done = r.records.find(e => e.kind === 'account-copy' && e.result);
+  assert.deepEqual([done.result, done.reason], ['failed', 'confirm-unrecognized']);
+  assert.match(fs.readFileSync(done.screenLog, 'utf8'), /===== confirm\n {2}Share this conversation with the new account\?/u);
+  // 계정 창은 사라졌지만(모르는 창이 남음) 실패는 그 주기에 알린다: 직속 감독 1통 + 사용자 묶음 1통.
+  assert.deepEqual(r.opened(accountId(W1)).map(a => [a.recipient, a.copyReason, a.minute]), [[BOSS, 'confirm-unrecognized', 0]]);
+  assert.equal(r.notices.length, 1);
+  assert.match(r.sent[0].message, /자동 선택 실패: Copy를 고른 뒤 복사 확인 창을 알아보지 못함 — 더 누르지 않음/u);
+});
+
+test('원장 배열은 세대마다 한 번만 훑는다: 보류 중인 주기마다 다시 훑지 않고, 자동 선택 대상이 아닌 역할은 훑지 않는다', async () => {
+  const claude = fakeClaude([W1]);
+  let scans = 0;
+  const entries = [];
+  entries.findLast = (...args) => { scans += 1; return Array.prototype.findLast.apply(entries, args); };
+  const seen = harness => new Map([[`kadan-${W1}`, {role: W1, alive: true, pid: 1, expectedPid: 1, harness, screen: S.ACCOUNT_A, startedAt: stamp(0)}]]);
+  const held = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {}});
+  for (let i = 0; i < 4; i++) await held.tick({observations: seen('claude'), entries, autoAllowed: false});
+  assert.equal(scans, 1);
+  const codex = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {}});
+  const none = new ChoiceDialogWatch({copy: null, home: HOME, sleep: async () => {}});
+  for (let i = 0; i < 3; i++) { await codex.tick({observations: seen('codex'), entries}); await none.tick({observations: seen('claude'), entries}); }
+  assert.equal(scans, 1);
+  assert.deepEqual(claude.panes.get(W1).keys, []);
 });
 
 test('화면 표본은 상한까지만 쓴다', () => {

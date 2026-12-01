@@ -131,6 +131,7 @@ const ACCOUNT_COPY_REASONS = {
   "enter-ignored": "Enter 뒤에도 계정 창이 그대로임",
   "screen-changed": "누르는 도중 화면이 바뀜",
   "confirm-account-mismatch": "복사 확인 창의 계정이 다름",
+  "confirm-unrecognized": "Copy를 고른 뒤 복사 확인 창을 알아보지 못함",
   "returned-to-account-dialog": "복사 확인 뒤 계정 창으로 돌아옴",
   "prompt-remains": "누른 뒤에도 창이 남음",
   "pane-dead": "누른 뒤 세션이 끝남",

@@ -48,6 +48,7 @@ export class ChoiceDialogWatch {
     Object.assign(this, { record, copy, home, sleep, now, print, writeSample });
     this.states = new Map();   // session → { fingerprint, cycles }
     this.attempts = new Map(); // session → { generation, outcome }
+    this.scanned = new Map();  // session → 원장에서 그 세대의 기록을 이미 찾아본 세대(없었다)
   }
 
   // 감시기 재시작: 열려 있던 일반 선택 창 경보는 이미 CHOICE_DIALOG_CYCLES 주기를 채운 것이다. 이어 두지 않으면 첫 주기에 해소로 닫히고
@@ -66,15 +67,21 @@ export class ChoiceDialogWatch {
     // 같은 세대에서 이미 한 번 다뤘다: 성공했던 세대에 창이 또 뜨면 다시 누르지 않는다.
     const again = (outcome) => (outcome.result === "accepted" ? { result: "skipped", reason: "already-attempted" } : outcome);
     if (known?.generation === generation) return again(known.outcome);
+    // 자동 선택을 아예 하지 않는 역할(키 묶음 없음·claude가 아님)은 원장도 찾아보지 않는다.
+    if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;
     // 감시기 재시작 대비: 이 세대의 기록이 원장에 있으면 그것이 그 1회다. 시도 줄만 있고 결과 줄이 없으면 누르다 끊긴 것이다.
-    const prior = (entries ?? []).findLast((e) => e?.kind === "account-copy" && e.session === session
-      && e.startedAt === (seen.startedAt ?? null) && String(e.pid) === String(seen.pid));
-    if (prior) {
-      const outcome = prior.result ? { result: prior.result, reason: prior.reason } : { result: "failed", reason: "interrupted" };
-      this.attempts.set(session, { generation, outcome });
-      return again(outcome);
+    // 세대마다 한 번만 찾아본다(없었다는 것도 기억한다 — 보류 중인 주기마다 원장 배열을 다시 훑지 않는다).
+    if (this.scanned.get(session) !== generation) {
+      this.scanned.set(session, generation);
+      const prior = (entries ?? []).findLast((e) => e?.kind === "account-copy" && e.session === session
+        && e.startedAt === (seen.startedAt ?? null) && String(e.pid) === String(seen.pid));
+      if (prior) {
+        const outcome = prior.result ? { result: prior.result, reason: prior.reason } : { result: "failed", reason: "interrupted" };
+        this.attempts.set(session, { generation, outcome });
+        return again(outcome);
+      }
     }
-    if (!this.copy || !autoAllowed || !CLAUDE.test(String(seen.harness ?? ""))) return null;
+    if (!autoAllowed) return null;
     const base = { kind: "account-copy", by: "watch", role: seen.role, session, pid: seen.pid, startedAt: seen.startedAt ?? null };
     let outcome, home = null;
     try {
@@ -126,7 +133,7 @@ export class ChoiceDialogWatch {
         dialog: "generic", line: dialog.line, cycles });
     }
     this.states = states;
-    for (const session of this.attempts.keys()) if (!observations.has(session)) this.attempts.delete(session);
+    for (const memo of [this.attempts, this.scanned]) for (const session of memo.keys()) if (!observations.has(session)) memo.delete(session);
     // 계정 창: 역할마다 따로 누른다(창이 서로 달라 함께 기다려도 된다 — 한 주기가 역할 수만큼 길어지지 않는다).
     const outcomes = await Promise.all(accounts.map(({ session, seen }) => this.copyOnce(session, seen, { entries, autoAllowed })));
     const stuck = [];
