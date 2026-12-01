@@ -6,6 +6,7 @@ import { hierarchyRoute } from "./hierarchy.mjs";
 import { boardFromRole, supervisorForBoard } from "./board.mjs";
 import { holdPosts } from "./notify-policy.mjs";
 import { statusProgress, withoutWorkingResumeStops } from "./watch-status-line.mjs";
+import { ACCOUNT_USER_ALERT_ID } from "./watch-choice-dialog.mjs";
 
 const JUDGE_INPUT_PREFIX = [
   "너는 터미널 화면 조각을 보고 에이전트 상태를 판정한다.",
@@ -474,6 +475,8 @@ export function explainAlertRoute(alert, routes, liveSessions, superRole, parent
   if (alert.kind === '프로세스') return chosen('@user','process-memory');
   // codex가 카단 Stop 훅을 신뢰하지 않은 상태는 kyle만 풀 수 있다(codex 화면에서 승인). 작업자의 감독에게 보내도 할 일이 없다.
   if (alert.kind === '훅신뢰') return chosen('@user','stop-hook-trust');
+  // 계정 창에서 멈춘 역할 묶음(watch-choice-dialog.mjs)은 사용자만 풀 수 있다. 역할별 경보는 아래 일반 경로로 직속 감독에게 간다.
+  if (alert.id === ACCOUNT_USER_ALERT_ID) return chosen('@user','account-dialog');
   // 감시AI 호출 장애(timeout·call-failed·report-missing…)는 판정 CLI·모델의 문제라 운영자 몫이다.
   // 작업자의 감독에게 보내면 받아도 할 수 있는 일이 없다(2026-10-05 점검 보고서 2-M5).
   if (alert.kind === '감시AI오류') return chosen('@user','judge-failure');
@@ -543,7 +546,9 @@ export function dedupAlerts(previousAlerts, nextAlerts) {
         // 알림밀림의 사유가 '안 보냄'(입력 보호)에서 '새 글'(신뢰 승인 등)로 바뀌면 같은 id여도 한 번 다시 알린다. 같은 사유 반복은 그대로 중복이다(재검수 F1).
         || (alert.kind === '알림밀림' && holdPosts(alert) && !holdPosts(previous))
         // 프로세스 경보는 넘은 기준의 집합이 바뀔 때만 다시 알린다.
-        || (alert.kind === '프로세스' && (alert.signals ?? []).join() !== (previous.signals ?? []).join());
+        || (alert.kind === '프로세스' && (alert.signals ?? []).join() !== (previous.signals ?? []).join())
+        // 계정 창 사용자 묶음은 멈춘 역할이 새로 늘 때만 다시 알린다(줄어든 것은 알리지 않는다).
+        || (alert.dialogRoles ?? []).some(role => !(previous.dialogRoles ?? []).includes(role));
     }),
     resolved,
     absorbed,

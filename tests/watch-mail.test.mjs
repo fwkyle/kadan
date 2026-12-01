@@ -283,7 +283,8 @@ test('실제 guardedSend 알림 전달 뒤 저장 실패: sent·실패사유·�
           f.record(e);
         },sendAlert:()=>{},intervalMs:1000,stallN:100,routes:new Map(),now:()=>f.now,
         spawn:()=>({status:0,stdout:String(process.pid)}),signal:controller.signal,print:()=>{},sleep:async()=>controller.abort()});
-      assert.deepEqual(events,['read-before','send','read-after']);
+      // 보내기 전 읽기는 두 번이다: 순회의 화면 관찰, 그리고 감시기 전송 직전의 사람 선택 창 확인(commands/watch.mjs assertNoChoiceDialog).
+      assert.deepEqual(events,['read-before','read-before','send','read-after']);
       assert.equal(f.records.find(e=>e.kind==='watch-cycle').ok,false);
     }
     if(mode!=='runner-result-failure') {

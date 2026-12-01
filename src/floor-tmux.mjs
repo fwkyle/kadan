@@ -564,14 +564,27 @@ export function sendTmuxKey(session, key, { expectedPid, run = tmuxOut, humanIdl
 // 폴더 신뢰 창 통과 전용 키 한 개(Down·Enter만). `kadan start`가 새로 만든 세션에서만 쓴다(src/trust-accept.mjs) —
 // 우편·알림·발령이 지나는 sendTmux에는 키 절차를 넣지 않는다. 키마다 직전에 세션·pane PID·기록보기 모드·사람 입력을 다시 확인한다.
 export const TRUST_KEYS = new Set(["Down", "Enter"]);
-export function sendTmuxTrustKey(session, key, { expectedPid, run = tmuxOut, humanIdleMs } = {}) {
-  if (!/^kadan-[^\s:.]+$/u.test(session) || !TRUST_KEYS.has(key)) throw new Error("신뢰 창 키는 카단 세션 이름과 Down·Enter만 허용한다");
-  if (!expectedPid) throw new Error("신뢰 창 키 전송에는 기록된 pane PID가 필요하다");
+export function sendTmuxTrustKey(session, key, options = {}) {
+  return sendDialogKey(session, key, TRUST_KEYS, "신뢰 창", options);
+}
+// Claude 계정 창 자동 선택 전용 키 한 개(Up·Down·Enter). 감시기가 계정 창과 그 복사 확인 창에서만 쓴다(src/account-copy.mjs).
+// 위 신뢰 창 키와 같은 확인을 키마다 한다. 다른 선택 창에는 쓰지 않는다.
+// beforeKey는 필수다: 아래 검사(세션·pane PID·기록보기·사람 입력)를 모두 통과한 뒤, 키를 보내기 바로 앞에서 부른다. 부른 쪽은 거기서 화면을 다시 읽어
+// ❯ 줄이 기대한 줄이 아니면 던져서 그 키를 막는다(검사하는 사이에 선택 줄이 바뀌어 Exit·Change login에 Enter가 가던 구멍, 2026-12-01 검수).
+export const ACCOUNT_KEYS = new Set(["Up", "Down", "Enter"]);
+export function sendTmuxAccountKey(session, key, options = {}) {
+  if (typeof options.beforeKey !== "function") throw new Error("계정 창 키 전송에는 보내기 직전 화면 확인(beforeKey)이 필요하다");
+  return sendDialogKey(session, key, ACCOUNT_KEYS, "계정 창", options);
+}
+function sendDialogKey(session, key, allowed, label, { expectedPid, run = tmuxOut, humanIdleMs, beforeKey } = {}) {
+  if (!/^kadan-[^\s:.]+$/u.test(session) || !allowed.has(key)) throw new Error(`${label} 키는 카단 세션 이름과 ${[...allowed].join("·")}만 허용한다`);
+  if (!expectedPid) throw new Error(`${label} 키 전송에는 기록된 pane PID가 필요하다`);
   run(["has-session", "-t", `=${session}`]);
   const state = String(run(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}|#{pane_dead}"])).trim();
-  if (state !== `${expectedPid}|0`) throw new Error("신뢰 창 키 전송 직전 pane PID 불일치 또는 죽은 화면");
+  if (state !== `${expectedPid}|0`) throw new Error(`${label} 키 전송 직전 pane PID 불일치 또는 죽은 화면`);
   checkPaneMode(session, run);
   checkHumanIdle(session, run, { humanIdleMs });
+  beforeKey?.();
   try { run(["send-keys", "-t", `=${session}:`, key]); }
   catch (error) { error.delivery = "unknown"; throw error; }
   return { keyDelivery: "sent" };

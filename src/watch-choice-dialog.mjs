@@ -1,0 +1,172 @@
+// 사람 선택 창 감시(kadan/work-watch-choice-dialog). 감시기가 이미 읽은 화면에 결정식 판정(src/choice-dialog.mjs)을 한 번 돌린다.
+// 화면을 새로 읽지 않고 AI를 부르지 않는다. 계정 창 자동 선택(아래)을 빼면 키도 보내지 않는다.
+//
+//  - Claude 계정 창(`This session belongs to another account`): 처음 본 주기에 바로 다룬다. 조건이 맞으면 `Copy to <지금 계정> and continue`를
+//    자동 선택하고(src/account-copy.mjs, 세대당 1회) 성공이면 원장 기록만 남긴다. 자동 선택을 안 했거나 실패했으면 직속 감독에게 알리고,
+//    사용자에게는 그 주기의 역할을 묶어 한 통으로 알린다.
+//  - 그 밖의 선택 창(❯ 목록 + 바닥 줄): 같은 창 지문이 CHOICE_DIALOG_CYCLES 주기 이어질 때만 직속 감독에게 알린다
+//    (사람이 `/model`·`/resume` 목록을 잠깐 연 것과 구분). 키는 보내지 않는다.
+//
+// 대상: 감시기가 화면을 읽는 모든 역할(작업자·검수자·감독, 대기 표시·미발령 포함). 슈퍼감독·비서는 호출한 쪽이 excluded로 뺀다.
+// 상태는 감시기 메모리에만 둔다: 역할별 창 지문과 이어진 주기 수, 세대별 자동 선택 결과. 원장은 주기마다 다시 읽지 않는다 —
+// 자동 선택의 세대당 1회는 계정 창을 처음 본 세션에 한해 이번 주기가 이미 읽은 entries에서 한 번 찾아 메모리에 둔다(감시기 재시작 대비).
+// 비용: 주기당 역할 수 × 화면 한 장 훑기. 원장·역할이 10배여도 역할당 일정하다.
+import fs from "node:fs";
+import path from "node:path";
+import { choiceDialog } from "./choice-dialog.mjs";
+import { autoCopyAccount } from "./account-copy.mjs";
+import { superProfiles, isSuperRole } from "./super-role.mjs";
+import { SECRETARY } from "./mailbox.mjs";
+
+export const CHOICE_DIALOG_KIND = "선택창";
+export const CHOICE_DIALOG_CYCLES = 2;
+// 사용자에게 가는 계정 창 묶음 경보. 역할(session)을 달지 않는다 — 달면 감시 범위 밖 역할의 경보처럼 매 주기 퇴역·재발송된다.
+export const ACCOUNT_USER_ALERT_ID = "choice-dialog:account:user";
+// 실제 계정 창 화면 표본을 남기는 개수 상한(진단 폴더). 2단계 창은 실측 표본이 없어 첫 발생들을 모은다.
+export const ACCOUNT_COPY_SAMPLES = 20;
+const SAMPLE_DIR = ["diagnostics", "account-copy"];
+const CLAUDE = /^(?:kadan-)?claude$/iu;
+
+const alertId = (session, kind, fingerprint) => `choice-dialog:${session}:${kind}:${fingerprint}`;
+const generationOf = (seen) => `${seen.startedAt ?? ""}:${seen.pid ?? ""}`;
+
+// 판정 대상에서 빼는 역할(슈퍼감독·비서)인지 답하는 함수를 만든다. 슈퍼감독 프로필 표(start 기록의 roleProfile)는 원장 배열을 한 번 훑어 만들고,
+// 원장 길이가 그대로인 동안 다시 만들지 않는다(원장은 뒤에만 붙는다) — 선택 창이 여러 순회 남아 있어도 순회마다 원장을 훑지 않는다.
+// entries는 순회가 이미 읽은 원장 배열(거르지 않은 것)이다.
+export function dialogExclusion() {
+  let cache = null;
+  return (role, entries, parents) => {
+    if (role === SECRETARY) return true;
+    if (!cache || cache.length !== entries.length) cache = { length: entries.length, profiles: superProfiles(entries) };
+    return cache.profiles.get(role) === "secretary" || isSuperRole(role, parents, cache.profiles);
+  };
+}
+
+// 화면 표본 파일. 선택 창 덩어리만 담긴다(account-copy.mjs의 screens: 창 밖 화면 글 없음, 메일 주소 꼴은 가림). 원장 홈 안(600)에만 쓰고
+// 경로만 원장에 남긴다. 상한을 넘으면 쓰지 않는다.
+export function writeAccountCopySample(home, { session, at, outcome }) {
+  try {
+    const dir = path.join(home, ...SAMPLE_DIR);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (fs.readdirSync(dir).length >= ACCOUNT_COPY_SAMPLES) return null;
+    const file = path.join(dir, `${new Date(at).toISOString().replace(/[:.]/gu, "-")}-${session}.txt`);
+    const parts = Object.entries(outcome.screens ?? {}).map(([step, text]) => `===== ${step}\n${text}`);
+    fs.writeFileSync(file, `${outcome.result} ${outcome.reason} keys=${outcome.keys.join(",")}\n${parts.join("\n")}\n`, { mode: 0o600 });
+    return file;
+  } catch { return null; }
+}
+
+export class ChoiceDialogWatch {
+  // home: 원장 홈 경로 또는 그것을 주는 함수(끄기 파일·화면 표본 자리). 자동 선택을 실제로 할 때만 읽는다.
+  // copy: 계정 창 키 전송 묶음 { read(role, pid), key(role, name, pid), paneLive(role, pid), sleep? } 또는 null(tmux가 아닌 바닥 — 자동 선택 없음).
+  constructor({ record = () => {}, copy = null, home = null, sleep, now = Date.now, print = () => {}, writeSample = writeAccountCopySample } = {}) {
+    Object.assign(this, { record, copy, home, sleep, now, print, writeSample });
+    this.states = new Map();   // session → { fingerprint, cycles }
+    this.attempts = new Map(); // session → { generation, outcome }
+    this.scanned = new Map();  // session → 원장에서 그 세대의 기록을 이미 찾아본 세대(없었다)
+  }
+
+  // 감시기 재시작: 열려 있던 일반 선택 창 경보는 이미 CHOICE_DIALOG_CYCLES 주기를 채운 것이다. 이어 두지 않으면 첫 주기에 해소로 닫히고
+  // 다음 주기에 같은 경보가 다시 울린다.
+  seed(activeAlerts) {
+    for (const alert of activeAlerts ?? []) {
+      const hit = /^choice-dialog:(.+):generic:([0-9a-f]+)$/u.exec(String(alert?.id ?? ""));
+      if (hit) this.states.set(hit[1], { fingerprint: hit[2], cycles: CHOICE_DIALOG_CYCLES });
+    }
+  }
+
+  // 세대당 1회. 결과를 돌려준다: null(자동 선택 대상이 아님·이번 주기에 못 함 — 세대를 쓰지 않는다) 또는 { result, reason }.
+  async copyOnce(session, seen, { entries, autoAllowed }) {
+    const generation = generationOf(seen);
+    const known = this.attempts.get(session);
+    // 같은 세대에서 이미 한 번 다뤘다: 성공했던 세대에 창이 또 뜨면 다시 누르지 않는다.
+    const again = (outcome) => (outcome.result === "accepted" ? { result: "skipped", reason: "already-attempted" } : outcome);
+    if (known?.generation === generation) return again(known.outcome);
+    // 자동 선택을 아예 하지 않는 역할(키 묶음 없음·claude가 아님)은 원장도 찾아보지 않는다.
+    if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;
+    // 감시기 재시작 대비: 이 세대의 기록이 원장에 있으면 그것이 그 1회다. 시도 줄만 있고 결과 줄이 없으면 누르다 끊긴 것이다.
+    // 세대마다 한 번만 찾아본다(없었다는 것도 기억한다 — 보류 중인 주기마다 원장 배열을 다시 훑지 않는다).
+    if (this.scanned.get(session) !== generation) {
+      this.scanned.set(session, generation);
+      const prior = (entries ?? []).findLast((e) => e?.kind === "account-copy" && e.session === session
+        && e.startedAt === (seen.startedAt ?? null) && String(e.pid) === String(seen.pid));
+      if (prior) {
+        const outcome = prior.result ? { result: prior.result, reason: prior.reason } : { result: "failed", reason: "interrupted" };
+        this.attempts.set(session, { generation, outcome });
+        return again(outcome);
+      }
+    }
+    if (!autoAllowed) return null;
+    const base = { kind: "account-copy", by: "watch", role: seen.role, session, pid: seen.pid, startedAt: seen.startedAt ?? null };
+    let outcome, home = null;
+    try {
+      home = typeof this.home === "function" ? this.home() : this.home;
+      outcome = await autoCopyAccount({
+        home, sleep: this.copy.sleep ?? this.sleep, now: this.now,
+        read: () => this.copy.read(seen.role, seen.pid),
+        key: (name, verify) => this.copy.key(seen.role, name, seen.pid, verify),
+        paneLive: () => this.copy.paneLive(seen.role, seen.pid),
+        attempt: () => this.record({ ...base, phase: "attempt" }),
+      });
+    } catch (error) { outcome = { result: "failed", reason: "error", keys: [], screens: {}, error: error.message }; }
+    // 방금 다시 읽은 화면에 창의 흔적이 없고 정상 입력창이 돌아왔다: 관찰한 창이 이미 지나간 것이다. 세대를 쓰지 않고 이번 주기는 넘어간다.
+    if (!outcome) return { result: "vanished", reason: "screen-changed" };
+    // 다시 읽은 화면이 계정 창으로도 사라진 화면으로도 읽히지 않는다(제목만 남음·덜 그려짐·확인 창이 남음·모르는 모양): 계정 창은 그대로다.
+    // 누르지 않고 이번 주기에 알린다. 세대는 쓰지 않고 원장에도 남기지 않는다 — 누를 수 있는 모양이 되면 그때 누른다.
+    if (outcome.result === "unrecognized") return { result: "skipped", reason: "shape-unknown" };
+    // 계정 창으로 관찰했는데 누르는 쪽에서 화면을 다시 읽지 못했다: 창이 사라진 것이 아니다. 누르지 않고 이번 주기에 알린다.
+    // 세대는 쓰지 않고 원장에도 남기지 않는다(주기마다 같은 줄을 쌓지 않는다) — 다시 읽히면 그때 누른다.
+    if (outcome.result === "unreadable") return { result: "skipped", reason: "screen-unreadable" };
+    this.attempts.set(session, { generation, outcome: { result: outcome.result, reason: outcome.reason } });
+    // 표본은 키를 실제로 보낸 시도만 남긴다(1·2단계 선택 창 덩어리). 계정 주소는 원장의 from/to에만 있다.
+    const screenLog = outcome.keys.length > 0 && home ? this.writeSample(home, { session, at: this.now(), outcome }) : null;
+    try {
+      this.record({ ...base, result: outcome.result, reason: outcome.reason, keys: outcome.keys,
+        ...(outcome.from ? { from: outcome.from, to: outcome.to } : {}), ...(screenLog ? { screenLog } : {}) });
+    } catch (error) { this.print(`[watch] 계정 창 자동 선택 기록 실패: ${error.message}`); }
+    this.print(`[감시sh] 계정 창 자동 선택 ${session}: ${outcome.result}(${outcome.reason}) 키 ${outcome.keys.length}개`);
+    return { result: outcome.result, reason: outcome.reason };
+  }
+
+  // observations: 이번 순회에 읽은 화면(collectRoles). excluded(role): 대상에서 빼는 역할(슈퍼감독·비서) — 창을 본 세션에만 부른다.
+  // autoAllowed: 자동 행동 보류(정기 대조) 중이면 false — 누르지 않고 알림으로 간다(세대를 쓰지 않아 보류가 풀리면 누른다).
+  // 반환: alerts(이번 주기에 열려 있는 경보), sessions(선택 창이 보인 모든 세션 — 감시기가 글을 넣지 않을 창),
+  //       handled(경보를 냈거나 자동 선택한 세션 — 같은 화면의 정체·멈춤·감시AI 경로에서 뺀다).
+  async tick({ observations, entries = [], elapsedMs = 0, intervalMs = 0, excluded = () => false, autoAllowed = true }) {
+    const sessions = new Set(), handled = new Set(), alerts = [], accounts = [];
+    const states = new Map();
+    const slept = intervalMs > 0 && elapsedMs > intervalMs * 3;
+    for (const [session, seen] of observations) {
+      if (seen?.alive !== true || typeof seen.screen !== "string") continue;
+      if (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid)) continue;
+      const dialog = choiceDialog(seen.screen);
+      if (!dialog) continue;
+      sessions.add(session);
+      if (excluded(seen.role)) continue;
+      if (dialog.kind === "account") { accounts.push({ session, seen, dialog }); continue; }
+      const before = this.states.get(session);
+      // 잠든 공백 뒤의 첫 주기는 세지 않는다(잠들기 전에 연 목록이 깨어나자마자 울리지 않게).
+      const cycles = before?.fingerprint === dialog.fingerprint ? before.cycles + (slept ? 0 : 1) : 1;
+      states.set(session, { fingerprint: dialog.fingerprint, cycles });
+      if (cycles < CHOICE_DIALOG_CYCLES) continue;
+      handled.add(session);
+      alerts.push({ id: alertId(session, "generic", dialog.fingerprint), kind: "선택창", level: "AMBER", role: seen.role, session,
+        dialog: "generic", line: dialog.line, cycles });
+    }
+    this.states = states;
+    for (const memo of [this.attempts, this.scanned]) for (const session of memo.keys()) if (!observations.has(session)) memo.delete(session);
+    // 계정 창: 역할마다 따로 누른다(창이 서로 달라 함께 기다려도 된다 — 한 주기가 역할 수만큼 길어지지 않는다).
+    const outcomes = await Promise.all(accounts.map(({ session, seen }) => this.copyOnce(session, seen, { entries, autoAllowed })));
+    const stuck = [];
+    accounts.forEach(({ session, seen, dialog }, i) => {
+      const copy = outcomes[i];
+      handled.add(session);
+      if (copy?.result === "accepted" || copy?.result === "vanished") return;
+      stuck.push(seen.role);
+      alerts.push({ id: alertId(session, "account", dialog.fingerprint), kind: "선택창", level: "AMBER", role: seen.role, session,
+        dialog: "account", line: dialog.line, ...(copy ? { copy } : {}) });
+    });
+    if (stuck.length > 0) alerts.push({ id: ACCOUNT_USER_ALERT_ID, kind: "선택창", level: "AMBER", dialog: "account-user", dialogRoles: stuck.sort() });
+    return { alerts, sessions, handled };
+  }
+}
