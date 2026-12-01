@@ -12,3 +12,4 @@
 - 검수할 체크아웃은 새 worktree 대신 검수 자리를 빌린다: `kadan slot acquire <저장소> --for <카드id> --ref <SHA>` → 필요하면 `kadan slot deps <자리경로>` → 검수 → 결과 등록 직후 `kadan slot release <자리경로>`. 전후 비교는 두 번째 자리를 빌린다. 무거운 작업은 공통 지침의 `kadan limit run` 줄을 따른다. 상세: 카단 `docs/review-slots.md`.
 - 수동은 결과 완성 → resultPath가 있는 새 카드는 card report 등록 → 지정 직속 감독에게 자기 역할로 send 통지 한 번 → 자기 화면의 현재 실행 DONE이다. 통지에는 --task나 완성된 마커를 넣지 않는다.
 - 명시된 자동 경로는 결과 완성 → 현재 실행의 work auto-report → DONE이다. 수동 편지는 중복하지 않는다. 마커는 `KADAN:DONE <현재실행ID> <ok|failed>` 형식으로 종료 때 조립한다. 수동 원장 확정은 감독, 명시 자동 경로는 마커를 확인한 프로그램이 처리한다.
+- evidence에는 작은 검증 자료만 두고 원장·`KADAN_HOME` 사본·큰 sqlite·`.env`·`.git`·`node_modules`·venv는 두지 않는다. 사본은 카드 밖 임시 폴더에 만든다(상세: card-template의 근거 폴더 절).

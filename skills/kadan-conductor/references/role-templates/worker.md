@@ -11,3 +11,4 @@
 - 수동 경로는 결과 완성 → resultPath가 있는 새 카드는 card report 등록 → 지정 직속 감독에게 자기 역할로 send 통지 한 번 → 자기 화면에 현재 실행ID의 DONE 순서다. 통지에는 --task나 완성된 마커를 넣지 않는다. 통지 발송이 실패해도 그것만으로 실행을 `failed`로 하지 않는다. 실패는 카드 메모에 남기고, ok|failed는 결과 파일 기준으로 정해 DONE을 그대로 출력한다.
 - 명시된 자동 경로는 결과 완성 → 현재 실행의 work auto-report → DONE 순서다. 수동 완료 편지를 중복하지 않는다.
 - DONE은 `KADAN:DONE <현재실행ID> <ok|failed>` 형식만 참고해 실제 종료 때 조립한다. 수동 원장 확정은 결과와 마커를 확인한 감독, 명시 자동 경로는 마커를 확인한 프로그램이 처리한다.
+- evidence에는 작은 검증 자료만 두고 원장·`KADAN_HOME` 사본·큰 sqlite·`.env`·`.git`·`node_modules`·venv는 두지 않는다. 사본은 카드 밖 임시 폴더에 만든다(상세: card-template의 근거 폴더 절).
