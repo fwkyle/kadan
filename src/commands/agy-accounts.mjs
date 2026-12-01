@@ -1,7 +1,6 @@
 // kadan agy accounts [--target <계정 일부>] [--close-seniors] — 떠 있는 agy와 로그인 계정 한눈에 보기. 본체는 ../agy-accounts.mjs.
 // 읽기만 한다: ps·lsof·로그 파일·tmux 목록·로티 탭 목록. agy를 띄우지 않고 로그인·키체인을 건드리지 않는다.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {ledgerHome} from '../ledger.mjs';
@@ -10,6 +9,7 @@ import {currentSocket, capturePane} from '../floor-tmux.mjs';
 import {rottieQuery} from '../adopt-process.mjs';
 import {seniorTmux, seniorSocket, listSeniorSessions, seniorSessionStates, killOwn} from '../senior-session.mjs';
 import {LOG_NAME, logStartMs, readAgyLog} from '../agy-log.mjs';
+import {agyLogDir} from '../agy-login.mjs';
 import {LOG_PATH, collectAgy, formatReport, closeSeniors, makeMasker, resolveTarget} from '../agy-accounts.mjs';
 
 export const AGY_USAGE = [
@@ -42,7 +42,7 @@ export function parseAgyArgs(argv, flags) {
   return {target, close};
 }
 
-export function agyLogDir(userHome = os.homedir()) { return path.join(userHome, '.gemini', 'antigravity-cli', 'log'); }
+export {agyLogDir};
 
 // 실제 조회. 각 함수는 읽기 전용이고, 못 읽으면 빈 값으로 돌려 '모름'이 되게 한다(오류로 꾸미지 않는다).
 export function realDeps({home = ledgerHome(), env = process.env, run = spawnSync, logDir = agyLogDir()} = {}) {

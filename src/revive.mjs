@@ -1,6 +1,7 @@
 // 기반 프로세스 4개(비서·대시보드·디코 다리·감시기)를 launchd 주기 `kadan up --auto`가 되살린다(2026-10-16 [kyle] 결정 f66a5b60).
 // 이 모듈은 기반 프로세스만 다룬다. 서버 전체 손실의 감독 복원 예외는 server-restore.mjs가 담당한다.
-// 멈춤 상태($KADAN_HOME/revive-state.json): 사람이 `kadan stop`으로 끈 대상('stopped')과 1시간 상한에 걸린 대상('capped')은 --auto가 건너뛴다.
+// 멈춤 상태($KADAN_HOME/revive-state.json): 사람이 `kadan stop`으로 끈 대상('stopped')과 1시간 상한에 걸린 대상('capped'),
+// 띄우기 직전 가드가 보류한 대상('held' — 로그인 확인이 안 된 agy 비서)은 --auto가 건너뛴다.
 // 사람이 친 `kadan up`(--auto 없음)이 모든 멈춤을 푼다. 감시기·다리는 역할이 아니라 start 기록이 없으므로 원장만으로는 수동 정지를 알 수 없다.
 // 다시 띄운 기록은 start가 아니라 `revive` 사건이다(start로 적으면 역할로 읽혀 감시 대상과 역할 사망 판정에 오른다).
 import fs from 'node:fs';
@@ -253,10 +254,21 @@ export function prepareRevive({ home, auto, now = Date.now(), ops }) {
 }
 
 // 띄운 뒤 단계. results: target → 'started' | 'reused' | 'blocked' | 'failed' (runUp 결과를 옮긴 것).
-export function finishRevive({ home, pending, results, now = Date.now(), ops }) {
+// holds: target → {reason, message}. 띄우기 직전 가드가 무인 복원을 보류한 대상이다(지금은 로그인 확인이 안 된 agy 비서뿐).
+// 상한(capped)과 같은 꼴로 멈춤 표시('held')를 남겨 다음 주기부터 건너뛰고, kyle에게 한 번만 울린다. 사람이 친 `kadan up`이 푼다.
+export function finishRevive({ home, pending, results, holds = {}, now = Date.now(), ops }) {
   const state = readReviveState(home), lines = [];
   for (const [target, info] of pending) {
     const label = REVIVE_LABELS[target], result = results[target] ?? 'failed';
+    const hold = result === 'started' ? null : holds[target];
+    if (hold) {
+      state.targets[target] = { state: 'held', at: new Date(now).toISOString(), by: 'autostart', reason: hold.reason };
+      delete state.lastResult[target];
+      ops.record({ kind: 'revive', target, reason: info.reason, screenPath: info.screenPath, count: info.count - 1, result: 'held', detail: hold.reason, by: 'autostart' });
+      ops.notify(hold.message ?? `${label}를 자동으로 다시 띄우지 않았습니다. 확인 뒤 kadan up.`, { ring: true, key: `revive-held:${target}` });
+      lines.push(`${label}: 자동 복원 보류(${hold.reason}) — 멈춤`);
+      continue;
+    }
     if (result === 'started') {
       (state.history[target] ??= []).push(now);
       state.history[target] = state.history[target].filter((t) => now - t < REVIVE_WINDOW_MS);

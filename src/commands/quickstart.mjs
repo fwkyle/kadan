@@ -32,6 +32,8 @@ import { guardedSend } from "../cli-guarded-send.mjs";
 import { requireWindowChoice } from "../cli-start-support.mjs";
 import { cmdStart } from "./start.mjs";
 import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
+import { secretaryAutoRestoreGuard } from "../agy-login.mjs";
+import { conversationLookup } from "./restart.mjs";
 import { freshSecretarySettings, secretarySkipNote } from "../secretary-settings.mjs";
 import { openSecretaryTab, attachHiddenSecretary, attachFailureLine } from "../secretary-tab.mjs";
 import { dashboardBuild } from "../dashboard-static.mjs";
@@ -54,6 +56,7 @@ export function cmdUp(_argv, flags) {
     console.log("사용법: kadan up [--cmd <실행기 명령>] [--port 8790] [--hidden] [--no-prompt] [--auto]  (비서 세션 + 대시보드 세션, 기본 감시 프로필이 있으면 감시기, 디코 비밀값이 있으면 다리)");
     console.log("  --auto는 server-sessions.json의 10분 이내 생존 감독만 복원한다. 관찰 이후 재부팅·기록 없음은 알림만, 60분 상한. server-restore.off로 끈다");
     console.log("  --auto: launchd가 1분마다 부르는 자동 실행. 사람이 kadan stop으로 끈 대상·1시간 3번 상한에 걸린 대상은 건너뛰고, 바뀐 것이 있을 때만 출력한다. --auto 없이 친 up은 그 멈춤을 모두 푼다");
+    console.log("  --auto는 agy 비서를 로그 파일로 로그인이 확인될 때만 다시 띄운다. 아니면 띄우지 않고 한 번 알린 뒤 멈춘다(사람이 친 kadan up이 푼다)");
     return;
   }
   const home = ledgerHome();
@@ -149,7 +152,9 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
     ...(auto ? {} : { dashboardBuild }),
     ...(tmuxFloor ? {
       // 실행 모델 설정의 비서 자리 값을 입힌 결과를 한 줄로 남긴다(자동 실행은 autostart.log, 사람이 친 up은 화면).
+      // 사람이 없는 자동 실행만 띄우기 직전 가드를 건다(agy 비서는 로그인 확인 뒤에만). 사람이 친 up은 가드 없이 연다.
       restoreSecretary: startNew => resumeSecretary({home, floor, startNew,
+        ...(auto ? { beforeLaunch: secretaryAutoRestoreGuard } : {}),
         openTab: tab => openSecretaryTab({home, auto, ...tab}),
         onSettings: result => {
           if (result.skipped) log(`경고: ${secretarySkipNote(result.skipped)}`);
@@ -160,7 +165,8 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
     } : {}),
   });
   if (auto && prepared.pending.size) {
-    lines.push(...finishRevive({ home, pending: prepared.pending, ops, results: {
+    lines.push(...finishRevive({ home, pending: prepared.pending, ops,
+      holds: result.secretaryHold ? { 비서: result.secretaryHold } : {}, results: {
       비서: reviveResult(result.secretary), 대시보드: reviveResult(result.dashboard),
       watch: reviveResult(result.watch), 디코: reviveResult(result.bridge) } }));
   }
@@ -189,7 +195,7 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
     try {
       withRecoveryLock(home, 'kadan-비서', () => {
         for (let attempt = 0; ; attempt++) {
-          try { return checkpointSecretary({home, floor}); }
+          try { return checkpointSecretary({home, floor, lookup: conversationLookup()}); }
           catch (error) {
             if (attempt >= 7) throw error;
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);

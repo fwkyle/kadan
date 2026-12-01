@@ -97,6 +97,7 @@ function checkBase({home, probes}) {
         ? {label, state: 'warn', text: '창은 살아 있는데 일을 못 한다'}
         : {label, state: 'ok', text: '살아 있음'});
     } else if (marked?.state === 'stopped') rows.push({label, state: 'warn', text: '사람이 꺼 둔 상태(자동 되살리기가 건너뛴다)'});
+    else if (marked?.state === 'held') rows.push({label, state: 'blocked', text: '자동 복원을 보류했다(agy 로그인 확인 안 됨) — 확인 뒤 kadan up'});
     else rows.push({label, state: core ? 'blocked' : 'warn', text: '세션이 없다'});
   }
   const state4 = worst(rows.map(r => r.state));
@@ -112,7 +113,8 @@ function checkSecretaryCheckpoint({home, floorName, probes}) {
   const alive = probes.alive('비서');
   switch (found.kind) {
     case 'none': return result('na', '아직 비서 시작 기록이 없다');
-    case 'not-codex': return result('na', `비서 실행기가 ${found.runner ?? '알 수 없음'}라 체크포인트 대상이 아니다(codex 비서만 만든다)`);
+    case 'unsupported': return result('na', `비서 실행기가 ${found.runner ?? '알 수 없음'}라 체크포인트 대상이 아니다`
+      + '(시작 명령에서 등록 실행기·모델을 읽을 수 있고 실행기 표에 resume·conversation 칸이 있는 비서만 만든다)');
     case 'stopped': return result('warn', '사람이 끈 비서라 자동 복원하지 않는다', 'kadan up');
     case 'ok': return result('ok', 'secretary-resume.json이 지금 비서 기록과 맞는다');
     default: {
