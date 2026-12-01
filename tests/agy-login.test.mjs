@@ -78,6 +78,19 @@ test('이미 찾은 줄보다 고친 시각이 앞선 파일과 하루 넘게 �
   assert.deepEqual(agyLoginState({logDir: dir, now: NOW}), {state: 'unknown', why: 'log-unreadable'});
 });
 
+test('살아 있는 agy가 여럿이면 최근에 고쳐진 로그가 그만큼 많다: 기본 상한 안에서 모두 읽고 판정한다(2026-12-01 운영 실측 9개)', () => {
+  // 프로세스마다 로그 하나, 모두 방금까지 쓰였고 마지막 인증 줄(시간마다 갱신)은 각자 다른 시각이다.
+  const live = Object.fromEntries(Array.from({length: 12}, (_, i) => [`cli-20300305_09${String(i).padStart(2, '0')}00.log`,
+    {lines: [...startup(`09:${String(i).padStart(2, '0')}:00`), refreshed(`17:${String(10 + i).padStart(2, '0')}:00`), ...noise(20)],
+      mtime: NOW - 1000 * i}]));
+  const result = state(live);
+  assert.equal(result.state, 'logged-in');
+  assert.equal(Math.floor(result.atMs), local(2030, 2, 5, 17, 21, 0) + 123, '가장 늦은 갱신 줄');
+  // 그 가운데 하나가 방금 로그아웃했으면 닫는다.
+  live['cli-20300305_090500.log'].lines.push(loggingOut('17:40:00'));
+  assert.equal(state(live).state, 'logged-out');
+});
+
 test('모름: 로그 폴더 없음·최근 근거 없음·오래된 근거·읽기 상한·최근 로그가 너무 많음', () => {
   assert.deepEqual(agyLoginState({logDir: path.join(os.tmpdir(), 'agy-login-none', 'x'), now: NOW}), {state: 'unknown', why: 'log-dir-unreadable'});
   assert.deepEqual(state({}), {state: 'unknown', why: 'no-recent-evidence'});

@@ -11,7 +11,7 @@
 // 어느 계정으로 로그인돼 있는지는 보지 않는다(계정 확인은 `kadan agy accounts`).
 //
 // 비용(10배면): 폴더 목록 1번 + 파일마다 stat 1번(agy가 옛 로그를 스스로 지워 수십 개, 10배여도 수백 개).
-// 내용은 고친 시각이 최근인 파일부터 끝에서 거꾸로 읽고, 이미 찾은 줄보다 고친 시각이 앞선 파일에서 멈춘다 — 보통 1~3개 파일의 끝 수십~수백 KB다.
+// 내용은 고친 시각이 최근인 파일부터 끝에서 거꾸로 읽고, 이미 찾은 줄보다 고친 시각이 앞선 파일에서 멈춘다 — 살아 있는 agy 수만큼의 파일에서 끝 수십~수백 KB씩이다.
 // 파일당 FILE_BUDGET, 파일 수 MAX_FILES가 상한이라 최악에도 32MB를 넘지 않고, 상한 안에서 못 정하면 모름이다. 메모리는 덩어리 하나(64KB)와 한 줄이다.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,8 +19,11 @@ import path from 'node:path';
 import {LOG_NAME, logStartMs, lineMicros, scanBackward} from './agy-log.mjs';
 
 export const LOGIN_MAX_AGE_MS = 24 * 3600_000;
-export const FILE_BUDGET = 4 * 1024 * 1024;
-export const MAX_FILES = 8;
+// 살아 있는 agy는 로그를 계속 쓰므로 프로세스마다 파일 하나씩이 '최근에 고쳐진 파일'이다(2026-12-01 실측: 살아 있는 agy 9개).
+// 그 파일들은 모두 열어야 가장 늦은 줄을 정할 수 있어 파일 수 상한을 넉넉히 두고, 대신 파일당 읽는 양을 줄였다.
+// 살아 있는 agy는 약 한 시간마다 토큰을 갱신해 마지막 인증 줄이 끝에서 가깝다(실측 최대 124KB).
+export const FILE_BUDGET = 1024 * 1024;
+export const MAX_FILES = 32;
 // 파일을 고친 시각과 마지막 줄의 시각 사이에 둘 수 있는 틈, 그리고 지금보다 뒤로 찍힌 줄을 받아 주는 한도.
 const CLOCK_SLACK_MS = 5000;
 const FUTURE_SLACK_MS = 5 * 60_000;
