@@ -78,7 +78,7 @@ test('이미 찾은 줄보다 고친 시각이 앞선 파일과 하루 넘게 �
   assert.deepEqual(agyLoginState({logDir: dir, now: NOW}), {state: 'unknown', why: 'log-unreadable'});
 });
 
-test('살아 있는 agy가 여럿이면 최근에 고쳐진 로그가 그만큼 많다: 기본 상한 안에서 모두 읽고 판정한다(2026-12-01 운영 실측 9개)', () => {
+test('살아 있는 agy가 여럿이면 최근에 고쳐진 로그가 그만큼 많다: 기본 상한 안에서 모두 읽고 판정한다(2026-12-01 운영에서 떠 있는 agy 11개, 옛 상한 8에서는 판단 불가였다)', () => {
   // 프로세스마다 로그 하나, 모두 방금까지 쓰였고 마지막 인증 줄(시간마다 갱신)은 각자 다른 시각이다.
   const live = Object.fromEntries(Array.from({length: 12}, (_, i) => [`cli-20300305_09${String(i).padStart(2, '0')}00.log`,
     {lines: [...startup(`09:${String(i).padStart(2, '0')}:00`), refreshed(`17:${String(10 + i).padStart(2, '0')}:00`), ...noise(20)],
@@ -89,6 +89,37 @@ test('살아 있는 agy가 여럿이면 최근에 고쳐진 로그가 그만큼 
   // 그 가운데 하나가 방금 로그아웃했으면 닫는다.
   live['cli-20300305_090500.log'].lines.push(loggingOut('17:40:00'));
   assert.equal(state(live).state, 'logged-out');
+});
+
+test('동률: 서로 다른 로그의 마지막 인증 줄이 같은 시각이고 로그인·로그아웃이 엇갈리면 파일을 고친 순서와 무관하게 판단 불가다', () => {
+  // 두 파일의 내용은 그대로 두고 고친 시각(읽는 순서)만 바꾼다. 어느 순서로도 로그인됨이 나오면 안 된다.
+  const login = {lines: startup('17:00:00')}, logout = {lines: [...startup('16:00:00'), loggingOut('17:00:00')]};
+  const older = local(2030, 2, 5, 17, 10, 0), newer = local(2030, 2, 5, 17, 20, 0);
+  for (const [loginMtime, logoutMtime] of [[newer, older], [older, newer], [newer, newer]]) {
+    const dir = logDir({'cli-20300305_170000.log': {...login, mtime: loginMtime}, 'cli-20300305_160000.log': {...logout, mtime: logoutMtime}});
+    assert.deepEqual(agyLoginState({logDir: dir, now: NOW}), {state: 'unknown', why: 'conflicting-evidence'});
+    const verdict = secretaryAutoRestoreGuard({harness: 'agy'}, {loginState: () => agyLoginState({logDir: dir, now: NOW})});
+    assert.deepEqual([verdict.ok, verdict.reason], [false, 'agy-login-conflicting-evidence']);
+    assert.match(verdict.message, /같은 시각의 로그인·로그아웃 기록이 엇갈림/);
+  }
+  // 파일 셋: 엇갈린 둘 사이에 같은 시각의 로그인이 하나 더 있어도 닫는다.
+  const three = {'cli-20300305_170000.log': {...login, mtime: newer}, 'cli-20300305_160000.log': {...logout, mtime: newer - 1000},
+    'cli-20300305_165900.log': {lines: [...startup('16:59:00'), refreshed('17:00:00')], mtime: older}};
+  assert.equal(state(three).why, 'conflicting-evidence');
+});
+
+test('동률이어도 엇갈리지 않으면 그대로 판정하고, 더 늦은 줄이 있으면 그 줄이 답이다', () => {
+  const both = (a, b) => ({'cli-20300305_170000.log': {lines: a, mtime: local(2030, 2, 5, 17, 20, 0)},
+    'cli-20300305_160000.log': {lines: b, mtime: local(2030, 2, 5, 17, 10, 0)}});
+  assert.equal(state(both(startup('17:00:00'), [...startup('16:00:00'), refreshed('17:00:00')])).state, 'logged-in');
+  assert.equal(state(both([...startup('16:30:00'), loggingOut('17:00:00')], [...startup('16:00:00'), loggingOut('17:00:00')])).state, 'logged-out');
+  // 17:00에 엇갈린 두 줄보다 늦은 줄(17:05 갱신 / 17:05 로그아웃)이 세 번째 파일에 있으면 엇갈림은 풀린다.
+  const tied = both(startup('17:00:00'), [...startup('16:00:00'), loggingOut('17:00:00')]);
+  for (const [tail, want] of [[refreshed('17:05:00'), 'logged-in'], [loggingOut('17:05:00'), 'logged-out']]) {
+    for (const mtime of [local(2030, 2, 5, 17, 30, 0), local(2030, 2, 5, 17, 6, 0)]) {
+      assert.equal(state({...tied, 'cli-20300305_150000.log': {lines: [...startup('15:00:00'), tail], mtime}}).state, want);
+    }
+  }
 });
 
 test('모름: 로그 폴더 없음·최근 근거 없음·오래된 근거·읽기 상한·최근 로그가 너무 많음', () => {

@@ -24,10 +24,9 @@ const WATCH_PARENT = 'const pp=process.ppid;setInterval(()=>{try{process.kill(pp
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const pad = value => String(value).padStart(2, '0');
 
-function setup(t, port) {
-  const home = ledgerHome();
+function setup(t, port, {home = ledgerHome(), socket = 'runner'} = {}) {
   const prior = {socket: process.env.KADAN_SOCKET, tmpdir: process.env.TMUX_TMPDIR};
-  process.env.KADAN_SOCKET = `s${process.pid}runner`;
+  process.env.KADAN_SOCKET = `s${process.pid}${socket}`;
   const work = fs.mkdtempSync('/tmp/ku-'); // 소켓 경로가 길면 tmux가 거절한다. 비서의 작업 폴더로도 쓴다.
   process.env.TMUX_TMPDIR = work;
   t.after(() => {
@@ -68,6 +67,11 @@ function setup(t, port) {
   // 대화 파일을 열지 않는 agy(첫 입력 전의 새 비서): 이름은 agy여야 실행기로 읽히므로 다른 폴더에 둔다.
   fs.mkdirSync(path.join(dir, 'fresh'));
   fakes['fresh/agy'] = '';
+  // 서로 다른 대화 파일 둘을 연 agy(대화를 하나로 정할 수 없는 새 비서).
+  fs.mkdirSync(path.join(dir, 'twin'));
+  const otherDb = path.join(conversations, `${CLAUDE_ID}.db`);
+  fs.writeFileSync(otherDb, '');
+  fakes['twin/agy'] = `const a=fs.openSync(${JSON.stringify(db)},'r'),b=fs.openSync(${JSON.stringify(otherDb)},'r');`;
   for (const [name, body] of Object.entries(fakes)) {
     fs.writeFileSync(path.join(dir, name), `#!${process.execPath}
 const fs=require('fs');${body}
@@ -231,4 +235,21 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   assert.equal(claudeRestored.status, 0, claudeRestored.stdout + claudeRestored.stderr);
   assert.deepEqual(f.waitLaunch('claude', 3), claudeArgs);
   assert.equal(f.secretaryStarts().at(-1).secretaryConversation, CLAUDE_ID);
+});
+
+test('실제 CLI: 새로 띄운 agy 비서가 대화 둘을 열고 있으면 첫 kadan up부터 그 이유를 내고 "첫 대화 전" 안내로 덮지 않는다', {skip}, async t => {
+  const home = fs.mkdtempSync(path.join(ledgerHome(), 'twin-home-'));
+  const f = setup(t, await freePort(), {home, socket: 'twin'});
+  fs.writeFileSync(path.join(f.home, 'auto-trust.off'), '');
+  const first = f.up('--cmd', `${path.join(f.dir, 'twin', 'agy')} --model fake-neon-high --dangerously-skip-permissions`);
+  f.waitLaunch('twin/agy', 1);
+  assert.equal(first.status, 1, first.stdout + first.stderr);
+  assert.match(first.stderr, /비서 대화 복원 정보 저장 확인 필요: .*서로 다른 대화 2개/);
+  assert.doesNotMatch(first.stdout, /첫 대화 뒤에 저장된다/);
+  assert.equal(tmuxFloor.alive(SESSION), true, '비서 자체는 떠 있다');
+  assert.equal(fs.existsSync(path.join(f.home, 'secretary-resume.json')), false);
+  // 떠 있는 비서에 다시 쳐도 같은 이유·같은 종료 코드다(첫 실행과 다르지 않다).
+  const again = f.up();
+  assert.equal(again.status, 1, again.stdout + again.stderr);
+  assert.match(again.stderr, /서로 다른 대화 2개/);
 });

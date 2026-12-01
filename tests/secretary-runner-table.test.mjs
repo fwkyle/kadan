@@ -13,6 +13,8 @@ import {writeClaudeSettings, claudeSettingsPath} from '../src/stop-hook-settings
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
 import {previewRow} from '../src/claude-refresh.mjs';
 import {inspectRecovery, restoreRecovery} from '../src/recovery.mjs';
+import {agyLoginState, secretaryAutoRestoreGuard} from '../src/agy-login.mjs';
+import {prepareRevive, finishRevive, readReviveState} from '../src/revive.mjs';
 import {TABLE, settingsWith} from './helpers/runner-table.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
@@ -352,4 +354,45 @@ test('로티 탭 복원(끝까지): 로티가 먼저면 claude 비서를 일반 
   assert.equal(readCheckpoint(f.home).startDigest, startDigest(current));
   assert.equal(resumeSecretary(f.deps), 'reused');
   assert.equal(f.calls.filter(call => typeof call === 'object').length, 1);
+});
+
+test('agy 로그인 기록이 같은 시각에 엇갈리면 로그 파일을 고친 순서와 무관하게 복원 0·보류·알림 1회다', () => {
+  // 가짜 agy 로그 둘: 같은 17:00:00.123456에 한쪽은 저장소 인증, 한쪽은 로그아웃. 내용은 두고 고친 시각 순서만 바꾼다.
+  const now = new Date(2030, 2, 5, 18, 0, 0).getTime();
+  const stamp = 'I0305 17:00:00.123456    1001 ';
+  for (const loginFirst of [true, false]) {
+    const f = fixture(AGY);
+    checkpointSecretary(f.deps);
+    const logs = fs.mkdtempSync(path.join(f.home, 'agy-log-'));
+    const write = (name, line, mtime) => {
+      fs.writeFileSync(path.join(logs, name), `${stamp}${line}\n`);
+      fs.utimesSync(path.join(logs, name), mtime / 1000, mtime / 1000);
+    };
+    write('cli-20300305_165000.log', 'auth.go:120] ChainedAuth: authenticated via keyring (effective: keyring)', now - (loginFirst ? 60_000 : 120_000));
+    write('cli-20300305_165500.log', 'auth_manager.go:88] Logging out current user', now - (loginFirst ? 120_000 : 60_000));
+    const guard = input => secretaryAutoRestoreGuard(input, {loginState: () => agyLoginState({logDir: logs, now})});
+    // up --auto 한 주기: 준비 → 복원 시도(가드가 막음) → 마무리(보류 표시·알림).
+    const notices = [], records = [];
+    const ops = {sessionOf: target => `kadan-${target}`, exists: session => session !== 'kadan-비서', paneState: () => 'live',
+      capture: () => '', kill: () => {}, applicable: () => true, stuck: () => null,
+      notify: (message, options) => { notices.push({message, ...options}); return {via: 'discord'}; }, record: entry => records.push(entry)};
+    f.setPane(null);
+    const cycle = minute => {
+      const prepared = prepareRevive({home: f.home, auto: true, now: now + minute * 60_000, ops});
+      if (!prepared.pending.has('비서')) return 'skipped';
+      let hold = null;
+      try { resumeSecretary({...f.deps, beforeLaunch: guard}); } catch (error) { hold = error.hold; }
+      finishRevive({home: f.home, pending: prepared.pending, ops, now: now + minute * 60_000, holds: hold ? {비서: hold} : {},
+        results: {비서: hold ? 'blocked' : 'started', 대시보드: 'reused', 디코: 'reused', watch: 'reused'}});
+      return hold?.reason ?? 'restored';
+    };
+    assert.equal(cycle(0), 'agy-login-conflicting-evidence', `로그인 파일이 ${loginFirst ? '최신' : '더 옛'}일 때`);
+    assert.deepEqual([cycle(1), cycle(2)], ['skipped', 'skipped']);
+    assert.deepEqual(f.calls, [], '복원 0');
+    assert.equal(f.entries.length, 1);
+    assert.equal(readReviveState(f.home).targets.비서.state, 'held');
+    assert.equal(notices.length, 1, '알림 1회');
+    assert.equal(notices[0].key, 'revive-held:비서');
+    assert.deepEqual(records.map(e => [e.result, e.detail]), [['held', 'agy-login-conflicting-evidence']]);
+  }
 });

@@ -6,6 +6,7 @@
 //   로그인 근거 — 저장소에서 토큰을 읽어 인증됨 · 토큰 갱신 · 브라우저 로그인 완료
 //   로그아웃 근거 — 로그아웃 실행 · "로그인돼 있지 않다" · 브라우저 로그인 흐름 시작(아직 끝나지 않음)
 // 가장 늦은 줄이 로그인 근거이고 최근(LOGIN_MAX_AGE_MS 안)일 때만 '로그인됨'이다. 그 밖은 모두 닫는 쪽이다(로그아웃 또는 모름).
+// 가장 늦은 줄이 여러 파일에 같은 시각으로 있고 로그인·로그아웃이 엇갈려도 모름이다.
 // 틀릴 수 있는 곳: 로그에 남지 않는 로그아웃(서버 쪽 토큰 폐기, 키체인 직접 삭제)은 로그인으로 읽힌다(오탐).
 //   막 뜨는 agy가 저장소를 읽기 전에 찍는 "로그인돼 있지 않다" 한 줄, 로그인 화면에 머문 다른 agy, 하루 넘게 agy를 안 쓴 경우는 모름·로그아웃으로 읽힌다(미탐).
 // 어느 계정으로 로그인돼 있는지는 보지 않는다(계정 확인은 `kadan agy accounts`).
@@ -19,7 +20,8 @@ import path from 'node:path';
 import {LOG_NAME, logStartMs, lineMicros, scanBackward} from './agy-log.mjs';
 
 export const LOGIN_MAX_AGE_MS = 24 * 3600_000;
-// 살아 있는 agy는 로그를 계속 쓰므로 프로세스마다 파일 하나씩이 '최근에 고쳐진 파일'이다(2026-12-01 실측: 살아 있는 agy 9개).
+// 살아 있는 agy는 로그를 계속 쓰므로 프로세스마다 파일 하나씩이 '최근에 고쳐진 파일'이다.
+// 2026-12-01 운영 폴더 실측: 파일 수 상한 8에서는 늘 '판단 불가'였고, 같은 날 `kadan agy accounts`로 센 떠 있는 agy는 11개였다.
 // 그 파일들은 모두 열어야 가장 늦은 줄을 정할 수 있어 파일 수 상한을 넉넉히 두고, 대신 파일당 읽는 양을 줄였다.
 // 살아 있는 agy는 약 한 시간마다 토큰을 갱신해 마지막 인증 줄이 끝에서 가깝다(실측 최대 124KB).
 export const FILE_BUDGET = 1024 * 1024;
@@ -34,7 +36,7 @@ const LOGGED_OUT = [/Logging out current user/u, /You are not logged into Antigr
 
 export const agyLogDir = (userHome = os.homedir()) => path.join(userHome, '.gemini', 'antigravity-cli', 'log');
 
-// 로그 하나의 마지막 인증 줄. 반환: {loggedIn, atMs} | {none: true}(인증 줄 없음, 처음까지 다 봄) | {unknown: 이유}
+// 로그 하나의 마지막 인증 줄. 반환: {loggedIn, micros, atMs} | {none: true}(인증 줄 없음, 처음까지 다 봄) | {unknown: 이유}
 function lastAuthLine(item, budget) {
   let found = null;
   let scan;
@@ -46,7 +48,10 @@ function lastAuthLine(item, budget) {
       return true;
     }, {budget});
   } catch { return {unknown: 'log-unreadable'}; }
-  if (found) return found.micros == null ? {unknown: 'line-time-unreadable'} : {loggedIn: found.loggedIn, atMs: found.micros / 1000};
+  if (found) {
+    return found.micros == null ? {unknown: 'line-time-unreadable'}
+      : {loggedIn: found.loggedIn, micros: found.micros, atMs: found.micros / 1000};
+  }
   return scan.complete ? {none: true} : {unknown: 'read-budget'};
 }
 
@@ -63,6 +68,9 @@ export function agyLoginState({logDir = agyLogDir(), now = Date.now(), maxAgeMs 
   } catch { return unknown('log-dir-unreadable'); }
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
   let best = null;
+  // 서로 다른 파일의 마지막 인증 줄이 같은 시각(로그가 적는 단위까지)인데 로그인·로그아웃이 엇갈리면 어느 쪽이 나중인지 알 수 없다.
+  // 파일을 읽는 순서(고친 시각)로 정하지 않고 판단 불가로 닫는다. 더 늦은 줄이 나오면 그 줄이 답이라 엇갈림은 풀린다.
+  let conflict = false;
   let read = 0;
   for (const item of files) {
     // 이 파일(과 그 뒤 파일)의 줄은 모두 이미 찾은 줄보다 앞이거나, 너무 오래돼 근거가 되지 못한다.
@@ -72,9 +80,12 @@ export function agyLoginState({logDir = agyLogDir(), now = Date.now(), maxAgeMs 
     read += 1;
     const last = lastAuthLine(item, fileBudget);
     if (last.unknown) return unknown(last.unknown);
-    if (!last.none && (!best || last.atMs > best.atMs)) best = last;
+    if (last.none) continue;
+    if (!best || last.micros > best.micros) { best = last; conflict = false; }
+    else if (last.micros === best.micros && last.loggedIn !== best.loggedIn) conflict = true;
   }
   if (!best) return unknown('no-recent-evidence');
+  if (conflict) return unknown('conflicting-evidence');
   if (best.atMs > now + FUTURE_SLACK_MS) return unknown('line-time-in-future');
   if (!best.loggedIn) return {state: 'logged-out', atMs: best.atMs};
   if (now - best.atMs > maxAgeMs) return unknown('evidence-too-old');
@@ -91,6 +102,7 @@ const WHY = {
   'no-recent-evidence': '최근 하루 안의 인증 기록이 없음',
   'line-time-in-future': '인증 기록의 시각이 지금보다 뒤',
   'evidence-too-old': '마지막 로그인 기록이 하루보다 오래됨',
+  'conflicting-evidence': '같은 시각의 로그인·로그아웃 기록이 엇갈림',
 };
 
 // `kadan up --auto`의 비서 복원 가드(secretary-resume.mjs resumeSecretary의 beforeLaunch). agy 비서만 본다.
