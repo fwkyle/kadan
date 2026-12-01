@@ -28,8 +28,10 @@ function fakePane({options = ['Exit Claude Code', 'Change login', COPY], marked 
     now: () => pane.clock,
     paneLive: () => pane.live,
     attempt: () => { pane.attempts += 1; if (attemptError) throw attemptError; },
-    key: name => {
+    // 실제 전용 키 함수처럼, 검사를 마친 뒤 보내기 바로 앞에서 verify(화면 재확인)를 부른다. verify가 던지면 키는 가지 않는다.
+    key: (name, verify) => {
       if (keyError) throw keyError;
+      verify();
       pane.keys.push(name);
       if (dropKeys > 0) { dropKeys -= 1; return; }
       if (replaceAfterKey && pane.keys.length === 1) { pane.stage = 'replaced'; return; }
@@ -71,7 +73,9 @@ test('정상: 아래 화살표 2번 → Enter → (확인 창) 위 화살표 1�
   // 표본: 1·2단계와 끝 화면의 끝 줄들이 남는다.
   assert.match(result.screens.account, /This session belongs to another account/u);
   assert.match(result.screens.confirm, /Copy this session to/u);
-  assert.match(result.screens.after, /이어서 진행합니다/u);
+  // 평소 화면으로 돌아온 뒤의 글은 표본에 남기지 않는다.
+  assert.match(result.screens.after, /화면 글은 저장하지 않음/u);
+  assert.doesNotMatch(result.screens.after, /이어서 진행합니다/u);
 });
 
 test('❯가 이미 Copy 줄에 있으면 1단계 화살표는 0번이다', async () => {
@@ -87,7 +91,7 @@ test('2단계 Enter는 확인 창을 처음 본 뒤 0.5초 넘게 지난 다음�
   let confirmSeenAt = null, enterAt = null;
   const read = deps.read, key = deps.key;
   deps.read = () => { const text = read(); if (confirmSeenAt === null && /Copy this session to/u.test(text)) confirmSeenAt = pane.clock; return text; };
-  deps.key = name => { if (name === 'Enter' && pane.stage === 'confirm') enterAt = pane.clock; key(name); };
+  deps.key = (name, verify) => { if (name === 'Enter' && pane.stage === 'confirm') enterAt = pane.clock; key(name, verify); };
   // 기다림 설정을 아주 짧게 줘도 무시 구간보다 먼저 누르지 않는다.
   const result = await autoCopyAccount({...deps, stepMs: 10, settleMs: 10, intervalMs: 10});
   assert.equal(result.result, 'accepted');
@@ -110,11 +114,13 @@ test('Copy를 고른 뒤 확인 창을 알아보지 못하면 넘어간 것으�
     const {pane, deps} = fakePane();
     const key = deps.key, read = deps.read;
     let replaced = false;
-    deps.key = name => { key(name); if (pane.stage === 'confirm') replaced = true; };
+    deps.key = (name, verify) => { key(name, verify); if (pane.stage === 'confirm') replaced = true; };
     deps.read = () => (replaced ? next : read());
     const result = await autoCopyAccount(deps);
     assert.deepEqual([result.result, result.reason, result.keys], ['failed', 'confirm-unrecognized', ['Down', 'Down', 'Enter']], name);
-    assert.equal(result.screens.confirm, next, name);
+    // 표본은 글자를 지운 모양이다(줄 수·들여쓰기·❯·아는 문구만 남는다).
+    assert.equal(result.screens.confirm.split('\n').length, next.split('\n').length, name);
+    assert.doesNotMatch(result.screens.confirm, /Share|conversation|이어서/u, name);
   }
 });
 
@@ -168,8 +174,6 @@ test('계정 창이 아닌 화면(인용·다른 선택 창·일하는 중)은 n
     assert.equal(await autoCopyAccount({...deps, read: () => screen}), null);
     assert.deepEqual(pane.keys, []);
   }
-  const broken = fakePane();
-  assert.equal(await autoCopyAccount({...broken.deps, read: () => { throw new Error('x'); }}), null);
 });
 
 test('누른 뒤 창이 남으면 failed이고 더 누르지 않는다: 1단계 Enter가 먹지 않음', async () => {
@@ -183,7 +187,7 @@ test('누른 뒤 확인 창이 남으면 failed(prompt-remains)이고 Enter를 �
   const {pane, deps} = fakePane();
   const key = deps.key;
   let enters = 0;
-  deps.key = name => { if (name === 'Enter' && ++enters === 2) { pane.keys.push(name); return; } key(name); };
+  deps.key = (name, verify) => { if (name === 'Enter' && ++enters === 2) { verify(); pane.keys.push(name); return; } key(name, verify); };
   const result = await autoCopyAccount(deps);
   assert.deepEqual([result.result, result.reason], ['failed', 'prompt-remains']);
   assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter']);
@@ -239,6 +243,20 @@ test('시도 기록(attempt)이 실패하면 키를 보내지 않는다', async 
   const {pane, deps} = fakePane({attemptError: new Error('database is locked')});
   const result = await autoCopyAccount(deps);
   assert.deepEqual([result.result, result.reason, pane.keys], ['skipped', 'ledger-unavailable', []]);
+});
+
+test('받는 쪽이 보내기 직전 확인(verify)을 부르지 않으면 더 누르지 않는다(연결 오류를 조용히 지나치지 않는다)', async () => {
+  const {pane, deps} = fakePane();
+  const result = await autoCopyAccount({...deps, key: name => { pane.keys.push(name); }});
+  assert.deepEqual([result.result, result.reason, pane.keys], ['failed', 'unverified-key', ['Down']]);
+});
+
+test('화면을 읽지 못하면 "계정 창 아님"(null)이 아니라 읽기 실패로 구분해 돌려준다', async () => {
+  const {deps} = fakePane();
+  for (const read of [() => { throw new Error('x'); }, () => null]) {
+    const result = await autoCopyAccount({...deps, read});
+    assert.deepEqual([result.result, result.reason, result.keys], ['unreadable', 'screen-unreadable', []]);
+  }
 });
 
 test('끝 확인에서 pane이 죽었으면 failed(pane-dead)', async () => {

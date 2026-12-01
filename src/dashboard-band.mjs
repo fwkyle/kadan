@@ -93,6 +93,7 @@ const HOLD_REASONS = {
   KADAN_HERDR_TRUST_PROMPT: "승인(신뢰) 확인 화면", KADAN_TRUST_PROMPT: "폴더 신뢰 확인 창",
   KADAN_QUESTION_DIALOG: "선택 질문 창에서 사람 답을 기다리는 중",
   KADAN_CHOICE_DIALOG: "선택 창(계정 선택 등)에서 사람 선택을 기다리는 중",
+  KADAN_CHOICE_SCREEN_UNREADABLE: "받는 화면을 읽지 못해 선택 창인지 확인 못 함",
   KADAN_PANE_IN_MODE: "복사 모드(스크롤) 중", KADAN_PANE_MODE_UNKNOWN: "복사 모드 여부를 알 수 없음",
 };
 export function openAlerts(entries, { limit = 20 } = {}) {

@@ -15,6 +15,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { choiceDialog } from "./choice-dialog.mjs";
 import { autoCopyAccount } from "./account-copy.mjs";
+import { superProfiles, isSuperRole } from "./super-role.mjs";
+import { SECRETARY } from "./mailbox.mjs";
 
 export const CHOICE_DIALOG_KIND = "선택창";
 export const CHOICE_DIALOG_CYCLES = 2;
@@ -28,7 +30,20 @@ const CLAUDE = /^(?:kadan-)?claude$/iu;
 const alertId = (session, kind, fingerprint) => `choice-dialog:${session}:${kind}:${fingerprint}`;
 const generationOf = (seen) => `${seen.startedAt ?? ""}:${seen.pid ?? ""}`;
 
-// 화면 표본 파일. 계정 주소가 들어 있어 원장 홈 안(600)에만 쓰고 경로만 원장에 남긴다. 상한을 넘으면 쓰지 않는다.
+// 판정 대상에서 빼는 역할(슈퍼감독·비서)인지 답하는 함수를 만든다. 슈퍼감독 프로필 표(start 기록의 roleProfile)는 원장 배열을 한 번 훑어 만들고,
+// 원장 길이가 그대로인 동안 다시 만들지 않는다(원장은 뒤에만 붙는다) — 선택 창이 여러 순회 남아 있어도 순회마다 원장을 훑지 않는다.
+// entries는 순회가 이미 읽은 원장 배열(거르지 않은 것)이다.
+export function dialogExclusion() {
+  let cache = null;
+  return (role, entries, parents) => {
+    if (role === SECRETARY) return true;
+    if (!cache || cache.length !== entries.length) cache = { length: entries.length, profiles: superProfiles(entries) };
+    return cache.profiles.get(role) === "secretary" || isSuperRole(role, parents, cache.profiles);
+  };
+}
+
+// 화면 표본 파일. 선택 창 덩어리만 담긴다(account-copy.mjs의 screens: 창 밖 화면 글 없음, 메일 주소 꼴은 가림). 원장 홈 안(600)에만 쓰고
+// 경로만 원장에 남긴다. 상한을 넘으면 쓰지 않는다.
 export function writeAccountCopySample(home, { session, at, outcome }) {
   try {
     const dir = path.join(home, ...SAMPLE_DIR);
@@ -89,15 +104,18 @@ export class ChoiceDialogWatch {
       outcome = await autoCopyAccount({
         home, sleep: this.copy.sleep ?? this.sleep, now: this.now,
         read: () => this.copy.read(seen.role, seen.pid),
-        key: (name) => this.copy.key(seen.role, name, seen.pid),
+        key: (name, verify) => this.copy.key(seen.role, name, seen.pid, verify),
         paneLive: () => this.copy.paneLive(seen.role, seen.pid),
         attempt: () => this.record({ ...base, phase: "attempt" }),
       });
     } catch (error) { outcome = { result: "failed", reason: "error", keys: [], screens: {}, error: error.message }; }
     // 방금 다시 읽은 화면이 계정 창이 아니다: 관찰한 화면이 이미 지나간 것이다. 세대를 쓰지 않고 이번 주기는 넘어간다.
     if (!outcome) return { result: "vanished", reason: "screen-changed" };
+    // 계정 창으로 관찰했는데 누르는 쪽에서 화면을 다시 읽지 못했다: 창이 사라진 것이 아니다. 누르지 않고 이번 주기에 알린다.
+    // 세대는 쓰지 않고 원장에도 남기지 않는다(주기마다 같은 줄을 쌓지 않는다) — 다시 읽히면 그때 누른다.
+    if (outcome.result === "unreadable") return { result: "skipped", reason: "screen-unreadable" };
     this.attempts.set(session, { generation, outcome: { result: outcome.result, reason: outcome.reason } });
-    // 표본은 키를 실제로 보낸 시도만 남긴다(1·2단계 화면). 계정 주소는 원장과 이 파일에만 있다.
+    // 표본은 키를 실제로 보낸 시도만 남긴다(1·2단계 선택 창 덩어리). 계정 주소는 원장의 from/to에만 있다.
     const screenLog = outcome.keys.length > 0 && home ? this.writeSample(home, { session, at: this.now(), outcome }) : null;
     try {
       this.record({ ...base, result: outcome.result, reason: outcome.reason, keys: outcome.keys,

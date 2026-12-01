@@ -213,11 +213,22 @@ export class WatchReports {
       try { autopilot=this.readAutopilotWingman({entries:this.entries(),now:this.now()}); } catch { autopilot=null; }
       route=applyWingmanRoute({route,alert:{kind:'정체',role:request.role},autopilot,liveSessions:live});
     }
-    const recipient=route.recipient;
+    let recipient=route.recipient;
     let delivery='no-recipient',escalation=null,held=false;
-    if (recipient) {
+    // 받을 감독의 창이 사람 선택 창에 멈춰 있으면(전송 쪽이 KADAN_CHOICE_DIALOG로 보내기 전에 거절) 그 창에 넣지 않고, 살아 있지 않은
+    // 수신자처럼 건너뛰어 다음 상위(끝은 사용자)로 넘긴다 — 일반 순회 경보와 같다. 같은 수신자가 다시 나오거나 8번을 넘으면 보류로 남긴다.
+    for (let hop=0;recipient;hop++) {
       try { this.send(recipient,message); delivery='sent'; }
       catch(error) {
+        if (error.code==='KADAN_CHOICE_DIALOG'&&recipient!=='@user'&&hop<8) {
+          live.delete(`kadan-${recipient}`);
+          const next=explainAlertRoute({id:request.key,role:request.role},routes,live,request.superRole,parents);
+          if (next.recipient&&next.recipient!==recipient) {
+            route={...next,skipped:[...(next.skipped??[]),`${recipient}(선택 창)`]};
+            recipient=next.recipient;
+            continue;
+          }
+        }
         delivery=error.delivery??'unknown';
         held=isNotificationHold(error);
         // Wingman 전달이 확실히 실패하면 원래 수신자(사용자)에게 올린다.
@@ -227,6 +238,7 @@ export class WatchReports {
           catch(e) { escalation={recipient:upper,delivery:e.delivery??'unknown'}; }
         }
       }
+      break;
     }
     let userNotification=null;
     if(!held&&request.userNotify&&report.level==='RED'&&recipient!=='@user'&&escalation?.recipient!=='@user') {

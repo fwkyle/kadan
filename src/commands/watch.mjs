@@ -46,17 +46,17 @@ export { WATCH_ALERT_FOOTER };
 // 감시기는 사람 선택 창(Claude 계정 창·일반 선택 목록, src/choice-dialog.mjs)에 멈춘 화면에 글·Enter를 넣지 않는다.
 // 글 + Enter가 그 창의 기본 선택을 누를 수 있다(계정 창의 기본 선택은 Exit Claude Code다). 감시기가 보내는 모든 길(경보·놀고 있음 알림·
 // 미확인 우편 재알림·429 재개·큐 Enter·감시AI 보고 전달)이 보내기 직전에 화면을 한 번 읽어 확인한다(바닥 화면 읽기 1회).
-// 입력 보호와 같은 보류라 다음 순회에 다시 시도하고, 화면이 바뀌면 전달된다. 화면을 못 읽으면 지금까지처럼 보낸다
-// (이 검사가 새 전송 실패 원인이 되지 않게 한다). 일반 `kadan send`·우편은 이 검사를 거치지 않는다(범위 밖).
-// 받아들인 한계: 확인과 붙여넣기 사이에 창이 새로 뜨는 경우는 못 막는다.
+// 입력 보호와 같은 보류라 다음 순회에 다시 시도하고, 화면이 바뀌면 전달된다.
+// 화면을 읽지 못하면(읽기 실패·빈 응답) 보내지 않는다(실패 닫힘, `KADAN_CHOICE_SCREEN_UNREADABLE` — 선택 창인지 모르는 창에 넣지 않는다).
+// 화면 읽기 함수가 없는 바닥(시험용 가짜 바닥)은 확인할 방법이 없어 이 검사를 건너뛴다. 실제 바닥(tmux·herdr)은 모두 read가 있다.
+// 일반 `kadan send`·우편은 이 검사를 거치지 않는다(범위 밖). 받아들인 한계: 확인과 붙여넣기 사이에 창이 새로 뜨는 경우는 못 막는다.
 export function assertNoChoiceDialog(selectedFloor, session) {
+  if (typeof selectedFloor?.read !== "function") return;
+  const hold = (code, message) => { throw Object.assign(new Error(message), { code, delivery: "not-sent" }); };
   let screen = null;
-  try { screen = readText(selectedFloor.read(session)); } catch { return; }
-  if (typeof screen !== "string" || !choiceDialog(screen)) return;
-  const error = new Error("전송 보류: 받는 창이 사람 선택 창에 멈춰 있다 — 감시기는 이 창에 글·키를 넣지 않는다. 사람이 창에서 고르거나 닫으면 다시 보낸다");
-  error.code = "KADAN_CHOICE_DIALOG";
-  error.delivery = "not-sent";
-  throw error;
+  try { screen = readText(selectedFloor.read(session)); } catch { screen = null; }
+  if (typeof screen !== "string") hold("KADAN_CHOICE_SCREEN_UNREADABLE", "전송 보류: 받는 창의 화면을 읽지 못해 사람 선택 창인지 확인할 수 없다 — 읽히면 다시 보낸다");
+  if (choiceDialog(screen)) hold("KADAN_CHOICE_DIALOG", "전송 보류: 받는 창이 사람 선택 창에 멈춰 있다 — 감시기는 이 창에 글·키를 넣지 않는다. 사람이 창에서 고르거나 닫으면 다시 보낸다");
 }
 
 // 입력 보호로 밀린 횟수는 tracker가 받는 창 단위로 센다. 5번 연속이면 guardFor가 입력 보호를 뺀다(슈퍼감독 창은 30초만 본다).
@@ -164,14 +164,12 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
       return selectedFloor.sendEnter(session);
     } : null,
     // Claude 계정 창 자동 선택(src/account-copy.mjs)의 키 전송 묶음. tmux 바닥에서만 준다(다른 바닥은 알림만).
-    // 키마다 시작 기록의 세대(PID)를 다시 대조하고, 바닥 쪽에서 세션 생존·pane PID·기록보기·사람 입력(30초, 슈퍼감독 창 2분)을 확인한다.
+    // 원장을 읽지 않는다: 세대는 감시 순회가 관찰한 pane PID(expectedPid)를 바닥이 지금 pane PID와 대조해 확인한다(다시 띄운 세션은 PID가 다르다).
+    // 바닥은 키마다 세션 생존·pane PID·기록보기·사람 입력(30초)을 확인하고, 그 뒤 보내기 바로 앞에서 beforeKey(화면 재확인)를 부른다.
+    // 슈퍼감독 창(입력 보호 2분)은 자동 선택 대상이 아니라 여기 오지 않는다.
     accountCopy: selectedFloor.name === 'tmux' ? {
       read: role => readTrustScreen(sessionName(role)),
-      key: (role, name, expectedPid) => {
-        const session = sessionName(role), start = readStart(session);
-        if (String(recordedPid(start)) !== String(expectedPid)) throw new Error('계정 창 자동 선택 세대 변경');
-        return sendTmuxAccountKey(session, name, {expectedPid, humanIdleMs: humanIdleMsFor(start)});
-      },
+      key: (role, name, expectedPid, beforeKey) => sendTmuxAccountKey(sessionName(role), name, {expectedPid, beforeKey}),
       paneLive: (role, expectedPid) => {
         const state = tmux(["display-message", "-p", "-t", `=${sessionName(role)}:`, "#{pane_pid}|#{pane_dead}"]);
         return state.status === 0 && state.stdout.trim() === `${expectedPid}|0`;

@@ -118,6 +118,8 @@ function waitingCapBasis(alert) {
 const ACCOUNT_COPY_REASONS = {
   "switch-off": "자동 선택 꺼짐(account-copy.off)",
   "not-account-login": "계정 로그인 창이 아님(조직·API 키)",
+  "footer-unknown": "창에 모르는 줄이 있음(아는 계정 창 모양이 아님)",
+  "screen-unreadable": "누르기 전에 화면을 다시 읽지 못함",
   "copy-missing": "Copy 선택지가 없음",
   "copy-ambiguous": "Copy 선택지가 둘 이상",
   "copy-account-mismatch": "Copy 줄의 계정이 지금 로그인 계정과 다름",
@@ -134,6 +136,8 @@ const ACCOUNT_COPY_REASONS = {
   "confirm-unrecognized": "Copy를 고른 뒤 복사 확인 창을 알아보지 못함",
   "returned-to-account-dialog": "복사 확인 뒤 계정 창으로 돌아옴",
   "prompt-remains": "누른 뒤에도 창이 남음",
+  "result-unconfirmed": "누른 뒤 입력창이 돌아온 것을 확인하지 못함",
+  "unverified-key": "키 전송이 화면 확인을 거치지 않음",
   "pane-dead": "누른 뒤 세션이 끝남",
 };
 function accountCopyNote(copy) {
@@ -178,7 +182,9 @@ export function formatAlertBody(alert, now = null) {
   }
   if (alert.kind === "알림밀림") {
     // 선택 창 보류는 입력 보호가 아니라서 5번 밀려도 넣지 않는다(사람이 창에서 고르거나 닫아야 풀린다).
-    const after = alert.holdCode === "KADAN_CHOICE_DIALOG" ? "그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음" : "5번 밀린 다음 시도에 입력 보호 없이 넣음";
+    const after = alert.holdCode === "KADAN_CHOICE_DIALOG" ? "그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음"
+      : alert.holdCode === "KADAN_CHOICE_SCREEN_UNREADABLE" ? "그 창의 화면을 읽지 못해 선택 창인지 확인될 때까지 넣지 않음"
+        : "5번 밀린 다음 시도에 입력 보호 없이 넣음";
     return `알림이 ${alert.role} 창에 ${alert.holdCount}번 연속 밀림 (사유 ${alert.holdCode}, ${alert.heldSince}부터. ${after})`;
   }
   if (alert.kind === "선택창") {

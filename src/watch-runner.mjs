@@ -56,9 +56,8 @@ import { assessIdleStop, IDLE_STOP_AFTER_MS, hasOpenQuestion } from "./watch-sta
 import { assessHoldWorking } from "./watch-hold-working.mjs";
 import { assessWaitingStops, assessWaitingCap } from "./watch-waiting-stop.mjs";
 import { assessSupervisorIdle, buildIdleNudge, waitingExcluder } from "./watch-supervisor.mjs";
-import { superProfiles, isSuperRole } from "./super-role.mjs";
-import { ChoiceDialogWatch, CHOICE_DIALOG_KIND } from "./watch-choice-dialog.mjs";
-import { SECRETARY } from "./mailbox.mjs";
+import { superProfiles } from "./super-role.mjs";
+import { ChoiceDialogWatch, CHOICE_DIALOG_KIND, dialogExclusion } from "./watch-choice-dialog.mjs";
 import { assessProcesses, collectProcesses, processThresholds } from "./process-watch.mjs";
 import { readSettings } from "./runner-settings.mjs";
 import { limitFallbackLine } from "./watch-limit-fallback.mjs";
@@ -243,6 +242,7 @@ export async function runWatch({
   const queueResume = new QueueResume({record, sendEnter:sendQueueEnter, sleep,
     readScreen: session => { try { return readText(floor.read(session)); } catch { return null; } }});
   const choiceWatch = new ChoiceDialogWatch({record, copy:accountCopy, home:()=>ledgerHome(), now, print, sleep:ms=>sleep(ms,signal)});
+  const dialogExcluded = dialogExclusion();
   const restoredChecked = collections.set();
   let roleStates = new Map();
   // 감독 세션의 화면 지문·생존 추적. 작업자 상태와 분리해 둔다 — 같은 맵에 넣으면 감독이 정체 AI·완료후보
@@ -493,11 +493,11 @@ export async function runWatch({
     // 죽은 세션만 확인한다: 일부러 끈 것이면 작업자 감시도 죽음 경보를 내지 않는다(감독 점검과 같은 판정).
     const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}] : [s,o]));
     // 사람 선택 창(watch-choice-dialog.mjs): 읽은 모든 역할 화면에 결정식 판정을 돌린다(슈퍼감독·비서 제외 — 정기 점검 대상이 아니다).
-    // 계정 창은 조건이 맞으면 여기서 자동 선택한다(자동 행동 보류 중에는 누르지 않는다). 프로필 표는 창이 보인 주기에만 한 번 만든다.
-    let dialogProfiles = null;
+    // 계정 창은 조건이 맞으면 여기서 자동 선택한다(자동 행동 보류 중에는 누르지 않는다). 슈퍼감독 프로필 표는 창이 보인 주기에만 필요하고,
+    // 원장 길이가 그대로면 다시 만들지 않는다(dialogExclusion — 거르지 않은 원장 배열 mailEntries의 길이가 기준이다).
     const choice = observationError ? {alerts:[], sessions:new Set(), handled:new Set()} : await choiceWatch.tick({
       observations:roles.observations, entries, elapsedMs:cycleAt-lastCycleAt, intervalMs, autoAllowed:!sweepState.holding,
-      excluded:role=>role===SECRETARY||(dialogProfiles??=superProfiles(entries)).get(role)==='secretary'||isSuperRole(role,parents,dialogProfiles)});
+      excluded:role=>dialogExcluded(role,mailEntries,parents)});
     // 선택 창이 보인 화면에는 재개 우편·큐 Enter를 넣지 않는다(전송 쪽 검사와 별개로 판정 대상에서도 뺀다).
     const actionable = choice.sessions.size ? new Map([...workerObservations].filter(([s])=>!choice.sessions.has(s))) : workerObservations;
     const retrySessions = observationError || !scope || sweepState.holding ? new Set() : rateLimitRetry.tick({

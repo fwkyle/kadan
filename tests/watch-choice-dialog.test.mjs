@@ -195,8 +195,9 @@ function fakeClaude(roles, {reopenAt = null, confirmScreen = null} = {}) {
   };
   const copy = {
     sleep: async () => {}, read: role => screenOf(role), paneLive: () => true,
-    key: (role, name) => {
+    key: (role, name, pid, verify) => {
       const p = panes.get(role);
+      verify();
       p.keys.push(name);
       const list = p.stage === 'account' ? ['Exit Claude Code', 'Change login', COPY] : p.stage === 'confirm' ? ['Continue', 'Go Back'] : null;
       if (!list) return;
@@ -311,7 +312,7 @@ test('자동 선택 실패: 누른 뒤 창이 남으면 더 누르지 않고 직
   const claude = fakeClaude([W1]);
   const key = claude.copy.key;
   // 첫 Enter가 먹지 않는 창: 계정 창이 그대로 남는다.
-  claude.copy.key = (role, name) => { if (name === 'Enter') { claude.panes.get(role).keys.push(name); return; } key(role, name); };
+  claude.copy.key = (role, name, pid, verify) => { if (name === 'Enter') { verify(); claude.panes.get(role).keys.push(name); return; } key(role, name, pid, verify); };
   const r = await simulate({screens: claude.screens, copy: claude.copy, until: 4});
   assert.deepEqual(claude.panes.get(W1).keys, ['Down', 'Down', 'Enter']);
   assert.deepEqual(r.records.filter(e => e.kind === 'account-copy').map(e => e.phase ?? `${e.result}:${e.reason}`), ['attempt', 'failed:enter-ignored']);
@@ -327,7 +328,10 @@ test('2단계 확인 창이 모르는 모양이면: 더 누르지 않고 직속 
   assert.deepEqual(claude.panes.get(W1).keys, ['Down', 'Down', 'Enter']);
   const done = r.records.find(e => e.kind === 'account-copy' && e.result);
   assert.deepEqual([done.result, done.reason], ['failed', 'confirm-unrecognized']);
-  assert.match(fs.readFileSync(done.screenLog, 'utf8'), /===== confirm\n {2}Share this conversation with the new account\?/u);
+  // 못 알아본 화면은 글자를 지운 모양으로만 남는다(아는 문구인 바닥 줄은 그대로).
+  const sample = fs.readFileSync(done.screenLog, 'utf8');
+  assert.match(sample, /===== confirm\n {2}xxxxx xxxx [x ]+\?\n\n {2}❯ xxx xxx\n {4}xxx, xxxxx\n\n {2}Enter to confirm · Esc to cancel/u);
+  assert.doesNotMatch(sample, /Share|conversation/u);
   // 계정 창은 사라졌지만(모르는 창이 남음) 실패는 그 주기에 알린다: 직속 감독 1통 + 사용자 묶음 1통.
   assert.deepEqual(r.opened(accountId(W1)).map(a => [a.recipient, a.copyReason, a.minute]), [[BOSS, 'confirm-unrecognized', 0]]);
   assert.equal(r.notices.length, 1);

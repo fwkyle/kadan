@@ -61,7 +61,7 @@ test('계정 창 구조가 어긋나면 아니다: 계정 줄 없음, ❯ 없음
 
 test('2단계 복사 확인 창: 계정과 선택지 순서·❯ 위치를 읽고, 선택지가 다르면 아니다', () => {
   const confirm = accountCopyConfirm(S.copyConfirm());
-  assert.deepEqual(confirm, {account: S.NOW, options: ['Continue', 'Go Back'], marked: 1});
+  assert.deepEqual(confirm, {account: S.NOW, options: ['Continue', 'Go Back'], marked: 1, strict: true});
   assert.equal(accountCopyConfirm(S.copyConfirm({marked: 0})).marked, 0);
   assert.deepEqual(accountCopyConfirm(S.copyConfirm({options: ['Go Back', 'Continue'], marked: 0})).options, ['Go Back', 'Continue']);
   assert.equal(accountCopyConfirm(S.copyConfirm({options: ['Continue', 'Exit']})), null);
