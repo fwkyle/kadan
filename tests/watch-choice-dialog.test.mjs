@@ -397,3 +397,28 @@ test('창 문구를 출력한 다른 실행기 화면은 선택 창으로 잡지
   assert.deepEqual(r.records.filter(e => e.kind === 'account-copy'), []);
   assert.ok(r.others.some(a => a.session === `kadan-${W1}`), '빈 입력창으로 멈춘 화면이라 기존 경보(멈춤·정체)가 난다');
 });
+
+test('원칙 E: 계정 창 제목만 보이는 화면(덜 그려짐·확인 창)도 첫 주기에 직속 감독 + 사용자 묶음 1통이고, 주기가 이어져도 다시 보내지 않는다', async () => {
+  const titleOnly = () => S.accountDialog().split('\n').slice(0, 2).join('\n');
+  const confirmTitle = () => `────────────────\n  Copy this session to ${S.NOW}?`;
+  const noOptions = () => S.accountDialog().split('\n').slice(0, 5).join('\n');
+  const keys = [];
+  // 누르는 쪽이 다시 읽어도 같은 화면이다(모양 모름): 키를 보내지 않고, 원장에 account-copy 줄도 남기지 않는다.
+  const copy = {read: role => ({[W1]: titleOnly, [W2]: confirmTitle, [W3]: noOptions})[role](), key: (role, name) => keys.push([role, name]), paneLive: () => true};
+  const r = await simulate({workers: [W1, W2, W3], screens: {[W1]: titleOnly, [W2]: confirmTitle, [W3]: noOptions}, until: 6, copy, judge: true});
+  assert.deepEqual(keys, []);
+  assert.deepEqual(r.keys, []);
+  assert.deepEqual(r.records.filter(e => e.kind === 'account-copy'), []);
+  const user = r.alerts.filter(a => a.id === ACCOUNT_USER_ALERT_ID);
+  assert.deepEqual(user.map(a => [a.recipient, a.minute, a.dialogRoles]), [['@user', 0, [W1, W2, W3]]]);
+  assert.equal(r.notices.length, 1);
+  assert.doesNotMatch(r.notices[0], /@|<계정/u);
+  for (const role of [W1, W2, W3]) {
+    assert.deepEqual(r.opened(accountId(role)).map(a => [a.recipient, a.minute]), [[BOSS, 0]], role);
+    assert.deepEqual(r.opened(genericId(role)), [], role);
+  }
+  assert.equal(r.sent.filter(m => /계정 창이 보이지만 모양을 확인하지 못함/u.test(m.message)).length, 3);
+  // 같은 화면을 정체·멈춤·감시AI로 다시 알리지 않는다.
+  assert.deepEqual(r.others, []);
+  assert.deepEqual(r.aiCalls, []);
+});
