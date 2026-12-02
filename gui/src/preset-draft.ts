@@ -3,7 +3,7 @@ import type { Choice, Settings } from './pages/Runners';
 // 어려운 일 작업자 자리: 선택 칸이라 비울 수 있다(서버 SETTINGS_ROLES의 worker-hard).
 // 대체 후보 목록은 작업자와 같이 두되, 자리가 비어 있으면 둘 수 없고 자리를 비우면 목록도 함께 지운다.
 export const HARD_ROLE = 'worker-hard';
-// 비서 자리: 선택 칸이고 대체 후보가 없다(서버 SETTINGS_ROLES의 secretary). 비서를 같은 대화로 다시 열 때 모델·강도만 이 값으로 바꾼다.
+// 비서 자리: 선택 칸이고 대체 후보가 없다(서버 SETTINGS_ROLES의 secretary). 비서를 같은 대화로 다시 열 때 모델·강도만 이 값으로 바꾼다(비서의 실행기와 같을 때만).
 export const SECRETARY_ROLE = 'secretary';
 // 비울 수 있는 자리(서버 OPTIONAL_ROLES와 같다).
 export const OPTIONAL_ROLES = [HARD_ROLE, SECRETARY_ROLE];
