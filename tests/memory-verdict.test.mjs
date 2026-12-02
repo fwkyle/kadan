@@ -325,9 +325,10 @@ test('표시 서식: 경계 표본에서 한 줄·JSON·대시보드 칸·limit 
     assert.ok(cells.includes(field), field);
   }
   assert.doesNotMatch(cells, /toFixed|Math\.round/);
-  // 발견, 손대지 않음: limit 대기·종료 로그 줄은 옛 문구 그대로 반올림이다(74.99%로 시작하면서 75.0%라고 적는다).
-  assert.deepEqual([judgeStart(sampleOf(74.99, 10)).ok, /압축 공간 75\.0%/.test(judgeStart(sampleOf(74.99, 10)).line)],
-    [true, true]);
+  // 발견, 손대지 않음: limit 대기·종료 로그 줄(judgeStart·judgeRunning의 line)은 옛 문구 그대로 반올림이다.
+  // 막거나 끊을 때만 찍히는 줄이지만 84.96%가 "85.0%"로 보인다. 판정 값은 그대로다(85% 미만이라 끊지 않는다).
+  const logged = judgeRunning(sampleOf(84.96, 10));
+  assert.deepEqual([logged.over, /압축 공간 85\.0%/.test(logged.line)], [false, true]);
 });
 
 test('kadan memory: 모르는 옵션과 위치 인자는 판정을 내지 않고 사용법 오류(종료 2)다', () => {
@@ -350,15 +351,23 @@ test('kadan memory: 모르는 옵션과 위치 인자는 판정을 내지 않고
   }
 });
 
-test('불완전한 표본(known인데 한 축이 null)도 예외 없이 예전과 같은 압축 공간 값을 낸다', () => {
-  // readMachineMemory는 이런 표본을 만들지 않지만, 예전 compressorPct는 예외 없이 40을 돌려줬다.
+test('불완전한 표본(known인데 한 축이 null)은 예외 없이 예전 값을 내고 관문은 예전처럼 못 읽음으로 막는다', () => {
+  // readMachineMemory는 이런 표본을 만들지 않는다. 예전 compressorPct는 예외 없이 40을 돌려줬고,
+  // 예전 judgeStart·judgeRunning은 문구를 만들다 예외가 나 관문이 못 읽음(judgeStart(null))으로 처리했다.
   for (const sample of [{known: true, segmentPct: 40, pagePct: null}, {known: true, segmentPct: null, pagePct: 40}]) {
     assert.equal(compressorPct(sample), 40);
+    assert.equal(describeMemory(sample), '못 읽음');
+    assert.deepEqual(judgeStart(sample), judgeStart(null));
+    assert.deepEqual(judgeStart(sample), {ok: false, line: '못 읽음'});
+    assert.deepEqual(judgeRunning(sample), judgeRunning(null));
+    // 판정은 한 축만 읽힌 표본과 같다: 모름이고, 읽힌 값은 하한으로만 보인다.
     const verdict = judgeMemory(sample);
-    assert.deepEqual([verdict.compressorPct, verdict.level, verdict.startOk, verdict.alarmStage], [40, '여유', true, 0]);
-    assert.match(verdict.line, /압축 공간 40\.0%\((세그먼트 40\.0%·보관 페이지 모름|세그먼트 모름·보관 페이지 40\.0%)\)/);
-    assert.equal(judgeStart(sample).ok, true);
-    assert.deepEqual(judgeRunning(sample), {read: true, over: false, critical: false, line: describeMemory(sample)});
-    assert.match(describeMemory(sample), /^압축 공간 40\.0%\(.*모름.*\)·압박 모름·스왑 모름\(참고\)$/);
+    assert.deepEqual([verdict.compressorPct, verdict.readMaxPct, verdict.level, verdict.startOk, verdict.alarmStage],
+      [null, 40, '모름', false, 0]);
+    assert.equal(verdict.shown.space, '40.0% 이상(한 축만 읽힘)');
+    assert.match(verdict.line, /^맥 메모리 판정: 모름 — 압축 공간을 읽지 못했다\((세그먼트|보관 페이지) 40\.0%만 읽힘\)/);
   }
+  // 읽힌 한 축이 90% 이상이면 경보와 같이 위급이다(known 값과 무관하게 읽힌 축으로 센다).
+  assert.equal(judgeMemory({known: true, segmentPct: 97, pagePct: null}).level, '위급');
+  assert.equal(compressorPct({known: false, segmentPct: 40, pagePct: null}), null);
 });

@@ -71,7 +71,9 @@ function describe(sample, {level, compressorPct, readMaxPct, alarmStage, platfor
 export function judgeMemory(sample, {freeBytes, platform = null} = {}) {
   const read = [sample?.segmentPct, sample?.pagePct].filter(Number.isFinite);
   const readMaxPct = read.length ? Math.max(...read) : null;
-  const compressorPct = sample?.known === true ? Math.max(sample.segmentPct, sample.pagePct) : null;
+  // 두 축을 다 읽어야 압축 공간을 읽은 것이다. known인데 한 축이 빈 표본(readMachineMemory는 만들지 않는다)도
+  // 못 읽음으로 본다: 예전 관문은 그 표본에서 예외가 나 못 읽음으로 막았다.
+  const compressorPct = sample?.known === true && read.length === 2 ? readMaxPct : null;
   const pressure = sample?.pressure ?? null;
   const critical = pressure === MEMORY_PRESSURE_CRITICAL;
   const startOk = compressorPct !== null && compressorPct < MEMORY_START_MAX_PCT && !critical;

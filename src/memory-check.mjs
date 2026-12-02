@@ -30,16 +30,18 @@ export const MEMORY_OFF_FILE = 'memory-check.off';
 export const MEMORY_OFF_ENV = 'KADAN_MEMORY_CHECK';
 
 // readMachineMemory()의 결과에서 압축 공간 비율. 두 축을 모두 읽지 못했으면(known이 true가 아니면) null이다.
+// known인데 한 축이 빈 표본(readMachineMemory는 만들지 않는다)은 예전처럼 읽힌 축의 값을 낸다.
+// 관문 판정(judgeStart·judgeRunning)은 그런 표본을 못 읽음으로 막는다(예전에도 예외가 나 못 읽음으로 처리됐다).
 export function compressorPct(sample) {
-  return judgeMemory(sample).compressorPct;
+  return sample?.known === true ? judgeMemory(sample).readMaxPct : null;
 }
 
-// 관문 로그의 퍼센트는 옛 문구 그대로 반올림이다(74.99%가 "75.0%"로 보인다). 판정을 말할 때는 `kadan memory`를 쓴다.
-const logPercent = value => Number.isFinite(value) ? `${value.toFixed(1)}%` : '모름';
+// 관문 로그의 퍼센트는 옛 문구 그대로 반올림이다(84.96%가 "85.0%"로 보인다). 판정을 말할 때는 `kadan memory`를 쓴다.
+const logPercent = value => `${value.toFixed(1)}%`;
 
 // 대기·종료 줄에 쓰는 잰 값 한 줄. 스왑은 참고로만 보이고 판정에 쓰지 않는다.
 export function describeMemory(sample) {
-  if (compressorPct(sample) === null) return '못 읽음';
+  if (judgeMemory(sample).compressorPct === null) return '못 읽음';
   const swap = Number.isFinite(sample.swapUsedMb) ? `${(sample.swapUsedMb / 1024).toFixed(1)}G` : '모름';
   return `${memoryEvidence(sample, logPercent)}·스왑 ${swap}(참고)`;
 }
