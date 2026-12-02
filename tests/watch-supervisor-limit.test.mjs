@@ -875,3 +875,65 @@ test('3라운드 회귀(a22bc32e-1): 보류된 supervisor-health 보고가 있�
   assert.equal(recheckSent.length, 1);
   assert.equal(recheckSent[0].role, 'qa-top');
 });
+
+test('5라운드 회귀(e1f34a3b-1·24676343-1): 정상 감독의 1~2순회 일시 빈 화면은 모름 헛경보가 없고, 3순회 이상 지속 및 한도 이월 종료 직후(혼합 포함)에는 모름으로 전환·유지된다', async () => {
+  // 1) 한도 없는 정상 감독에 1순회·2순회 일시 "" / " \n" → 모름 0건, 상위 수신 0통
+  for (const [label, blankAt] of [['1순회 빈 화면', [3]], ['2순회 연속 빈·공백 화면', [3, 4]]]) {
+    const r = await runSupervisorWatch({
+      until: 7, judge: false,
+      screens: {
+        'qa-worker': () => NORMAL_IDLE,
+        'qa-boss': m => (blankAt.includes(m) ? (m % 2 === 0 ? ' \n' : '') : NORMAL_IDLE),
+        'qa-top': () => NORMAL_IDLE,
+      },
+    });
+    assert.deepEqual(r.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss'), [], `${label}: 모름 0건`);
+    assert.deepEqual(r.sent.filter(s => s.role === 'qa-top'), [], `${label}: 상위 수신 0통`);
+  }
+
+  // 대조: 한도 없는 정상 감독에 1순회 읽기 예외(throw)는 기존처럼 즉시 모름 1건
+  const rThrow = await runSupervisorWatch({
+    until: 5, judge: false,
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => { if (m === 2) throw new Error('capture failed'); return NORMAL_IDLE; },
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const throwUnknown = rThrow.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss');
+  assert.deepEqual(throwUnknown.map(e => [e.minute, Boolean(e.resolved)]), [[2, false], [3, true]], '1순회 읽기 예외는 즉시 모름 열리고 복귀 시 해소');
+
+  // 2) 한도 없는 감독에 3순회 이상 연속 "" → 3순회(minute 4)에 모름 열림·5분 유지·6분 정상 복귀 시 해소
+  const rLongBlank = await runSupervisorWatch({
+    until: 8, judge: false,
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => (m >= 2 && m <= 5 ? '' : NORMAL_IDLE),
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const longUnknown = rLongBlank.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss');
+  assert.deepEqual(longUnknown.map(e => [e.minute, Boolean(e.resolved)]), [[4, false], [6, true]], '연속 3순회(2·3·4분) 빈 화면 → 4분 모름 열림·5분 유지·6분 해소');
+
+  // 3) 한도 감독에 혼합 미판독(1분 예외 → 2분 PID불일치 → 3~4분 "" → 5분 정상 복귀):
+  //    1~2분 한도 이월 유지(모름 0), 3분 한도 해소 + 모름 즉시 열림, 4분 모름 유지(깜빡임 없음), 5분 모름 해소
+  const rMixed = await runSupervisorWatch({
+    until: 7, judge: false,
+    list: (m, starts) => starts.map(s => ({session: s.session, pid: s.role === 'qa-boss' && m === 2 ? 999 : s.panePid})),
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => {
+        if (m === 0) return SAMPLE_CONDUCTOR_TITLED;
+        if (m === 1) throw new Error('transient capture failure');
+        if (m === 2) return SAMPLE_CONDUCTOR_TITLED;
+        if (m === 3 || m === 4) return '';
+        return NORMAL_IDLE;
+      },
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const mixedLimits = rMixed.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(mixedLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [3, true]], '혼합 미판독 1~2분 이월, 3분 한도 해소');
+  const mixedUnknown = rMixed.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss');
+  assert.deepEqual(mixedUnknown.map(e => [e.minute, Boolean(e.resolved)]), [[3, false], [5, true]], '3분 모름 즉시 열림·4분 유지·5분 정상 복귀 시 해소');
+});

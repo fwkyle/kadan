@@ -439,6 +439,8 @@ test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·�
     '가로선 대화 머리표 위 ❯': `── ⏺ 응답 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
     '열린 언어 지정 코드 울타리(```text) 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`text\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
     '열린 언어 지정 코드 울타리(~~~md) 안 인용 입력창': `⏺ 예시입니다:\n~~~md\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '열린 언어 지정 코드 울타리 안 접힘 표시(복수) 인용 입력창(902669db-1)': `⏺ 예시입니다:\n\`\`\`text\n… +20 lines (ctrl+o to expand)\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '열린 언어 지정 코드 울타리 안 접힘 표시(단수) 인용 입력창(902669db-1)': `⏺ 예시입니다:\n\`\`\`text\n… +1 line (ctrl+o to expand)\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
     '닫힌 맨 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
     '닫힌 언어 지정 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`text\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
     '시작 잘린 닫힌 코드 울타리 안 인용 입력창': `${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
@@ -457,12 +459,6 @@ test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·�
     '뷰포트 잘림: 닫는 맨 울타리 + 완성 맨 코드 블록 + 정상 입력창': [
       'const scrolledOut = true;', '```', '⏺ 로그:', '```', 'ok', '```', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER,
     ].join('\n'),
-    '접힌 도구 출력 속 언어 울타리 뒤 정상 입력창(036ea46e-1)': [
-      '⏺ Read(a.md)', '     ```bash', '     npm test', '     … +20 lines (ctrl+o to expand)', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER,
-    ].join('\n'),
-    '접힌 도구 출력(+1 line 단수) 속 언어 울타리 뒤 정상 입력창': [
-      '⏺ Read(a.md)', '     ```bash', '     npm test', '     … +1 line (ctrl+o to expand)', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER,
-    ].join('\n'),
   };
   for (const [name, after] of Object.entries(goodAfterCases)) {
     assert.equal(dialogs.normalPromptAtEnd(after), true, name);
@@ -474,8 +470,14 @@ test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·�
     const out = await p.execute();
     assert.deepEqual([out.result, out.reason], ['accepted', 'copy-continue'], name);
   }
-  // 실제 autoCopyAccount에서 2단계 Enter 뒤 닫힌 울타리·열린 언어 지정 울타리 안 인용 입력창은 accepted로 오판하지 않는다.
-  for (const key of ['닫힌 맨 코드 울타리 안 인용 입력창', '닫힌 언어 지정 코드 울타리 안 인용 입력창', '열린 언어 지정 코드 울타리(```text) 안 인용 입력창']) {
+  // 실제 autoCopyAccount에서 2단계 Enter 뒤 닫힌 울타리·열린 언어 지정 울타리(접힘 표시 인용 포함) 안 인용 입력창은 accepted로 오판하지 않는다.
+  for (const key of [
+    '닫힌 맨 코드 울타리 안 인용 입력창',
+    '닫힌 언어 지정 코드 울타리 안 인용 입력창',
+    '열린 언어 지정 코드 울타리(```text) 안 인용 입력창',
+    '열린 언어 지정 코드 울타리 안 접힘 표시(복수) 인용 입력창(902669db-1)',
+    '열린 언어 지정 코드 울타리 안 접힘 표시(단수) 인용 입력창(902669db-1)',
+  ]) {
     const quotedFinish = pane({
       initial: S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']}),
       afterFirstEnter: S.copyConfirm({marked: 0}),
