@@ -270,17 +270,18 @@ export class WatchReports {
           &&e.accepted&&e.notify&&e.key===report.key);
         // 대상 감독이 이미 한도·선택 창 억제 상태면 보류된 과거 감독 관찰 보고는 재발송하지 않고 취소한다.
         const suppressed=request?.source==='supervisor-health'&&Boolean(suppressedSupervisorSessions?.has(request.session));
-        // 같은 묶음(bundleOf)으로 바뀐 판정은 보류 알림을 대체하지 않으므로 취소하지 않는다. 정상 대기로 바뀌었거나 새 알림이 대체하면 취소한다.
-        const valid=!suppressed&&request&&current&&current.level===report.level
+        // 같은 묶음(bundleOf)으로 바뀐 판정·같은 문제 재확인(notify:false)은 같은 활성 알림 묶음이다. 정상 대기로 바뀌었거나 새 알림이 대체하면 false다.
+        const sameActiveBundle=Boolean(current&&report&&current.level===report.level
           &&latestNotification?.requestId===report.requestId
-          &&bundleOf(current)===bundleOf(report)
+          &&bundleOf(current)===bundleOf(report));
+        const valid=!suppressed&&request&&sameActiveBundle
           &&currentRequest(request,this.readCards(),fresh,parents,this.readEffectiveWorks(fresh));
         const nowIso=new Date(this.now()).toISOString();
         // 전송 전 예약: 여기서 중단되면 전달 불명확이며 다음 순회에 자동 재전송하지 않는다.
         this.record({...pending,by:'watch',held:false,delivery:valid?'unknown':'cancelled',t:nowIso});
-        // 한도·선택 창 억제로 보류 보고를 취소할 때 그 보고가 해당 key의 최신 보고면 퇴역시켜,
+        // 한도·선택 창 억제로 보류 보고를 취소할 때 같은 활성 묶음(중간에 notify:false 재확인이 끼어도 포함)이면 퇴역시켜,
         // 한도가 풀린 뒤 새 응답장애 보고가 전달된 적 없는 옛 보고와 중복 판정(notify:false)으로 누락되지 않게 한다.
-        if(suppressed&&report&&current?.requestId===report.requestId) {
+        if(suppressed&&report&&sameActiveBundle) {
           this.record({kind:'watch-ai-retired',by:'watch',key:report.key,requestId:report.requestId,
             source:report.source,role:report.role,reason:'suppressed-by-limit',t:nowIso});
           if(!normal(report.verdict)) this.record({kind:'alert',by:'watch',source:'watch-ai',requestId:report.requestId,

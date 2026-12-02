@@ -833,4 +833,45 @@ test('3라운드 회귀(a22bc32e-1): 보류된 supervisor-health 보고가 있�
   assert.equal(normal.reportSent.length, 1, '정상 화면 감독은 보류 보고가 정상 재발송된다');
   assert.equal(normal.reportSent[0].role, 'qa-top');
   assert.equal(normal.finalDelivery?.delivery, 'sent');
+
+  // 3) 보류 보고 A(notify:true, held) 뒤 같은 문제 재확인 B(notify:false)가 낀 상태에서 감독이 한도에 진입해도
+  //    sameActiveBundle로 A가 취소·퇴역되어 한도 해소 뒤 새 응답장애 C가 notify:true로 정상 전달된다.
+  const repHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-held-recheck-'));
+  const parents = new Map([['qa-worker', 'qa-boss'], ['qa-boss', 'qa-top'], ['qa-top', '@user']]);
+  const live = [{session: 'kadan-qa-worker', pid: 1}, {session: 'kadan-qa-boss', pid: 2}, {session: 'kadan-qa-top', pid: 3}];
+  const card = {id: 'exec-1', key: 'qa/exec-1', role: 'qa-worker', board: 'qa', status: 'assigned', workType: 'execution', activity: 'running', activityRole: 'qa-worker', activityAt: stamp(0), at: stamp(0)};
+  const work = {key: 'qa/work-1', owner: 'qa-boss', status: 'open', board: 'qa', executions: [{key: 'qa/exec-1'}], at: stamp(0)};
+  appendLedger({kind: 'start', role: 'qa-worker', session: 'kadan-qa-worker', panePid: 1, harness: 'claude', t: stamp(0)}, repHome);
+  appendLedger({kind: 'start', role: 'qa-boss', session: 'kadan-qa-boss', panePid: 2, harness: 'claude', t: stamp(0)}, repHome);
+  appendLedger({kind: 'start', role: 'qa-top', session: 'kadan-qa-top', panePid: 3, harness: 'claude', t: stamp(0)}, repHome);
+  appendLedger({kind: 'send', role: 'qa-worker', session: 'kadan-qa-worker', taskId: 'exec-1', executionKey: 'qa/exec-1', workKey: 'qa/work-1', by: 'qa-boss', t: stamp(0)}, repHome);
+  let holdFirst = true;
+  const recheckSent = [];
+  const reports = new WatchReports({
+    home: repHome, now: () => EPOCH + 60_000, readCards: () => [card], readWorks: () => [work], floor: {list: () => live},
+    send: (role, message) => {
+      if (holdFirst) { holdFirst = false; throw Object.assign(new Error('human active'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent'}); }
+      recheckSent.push({role, message});
+    },
+  });
+  // A: 최초 응답장애(notify:true, held)
+  const reqA = reports.request({source: 'supervisor-health', role: 'qa-boss', parents, routes: new Map(), superRole: 'qa-top'});
+  const subA = reports.submit(reqA.requestId, '응답장애', '최초 응답장애 A');
+  assert.deepEqual([subA.accepted, subA.notify, subA.delivery], [true, true, 'not-sent']);
+  // B: 같은 문제 재확인(notify:false)
+  const reqB = reports.request({source: 'supervisor-health', role: 'qa-boss', parents, routes: new Map(), superRole: 'qa-top'});
+  const subB = reports.submit(reqB.requestId, '응답장애', '같은 문제 재확인 B');
+  assert.deepEqual([subB.accepted, subB.notify], [true, false]);
+  // 한도 진입 → retryHeld가 A 취소 + watch-ai-retired 기록
+  reports.retryHeld(readLedger(repHome), parents, {suppressedSupervisorSessions: new Set(['kadan-qa-boss'])});
+  assert.equal(recheckSent.length, 0);
+  const rowsAfter = readLedger(repHome);
+  assert.equal(rowsAfter.findLast(e => e.kind === 'watch-ai-delivery' && e.requestId === reqA.requestId)?.delivery, 'cancelled');
+  assert.equal(rowsAfter.filter(e => e.kind === 'watch-ai-retired' && e.requestId === reqA.requestId && e.reason === 'suppressed-by-limit').length, 1);
+  // 한도 해소 뒤 새 응답장애 C → notify:true로 정상 전달
+  const reqC = reports.request({source: 'supervisor-health', role: 'qa-boss', parents, routes: new Map(), superRole: 'qa-top'});
+  const subC = reports.submit(reqC.requestId, '응답장애', '한도 해소 뒤 새 응답장애 C');
+  assert.deepEqual([subC.accepted, subC.notify, subC.delivery], [true, true, 'sent']);
+  assert.equal(recheckSent.length, 1);
+  assert.equal(recheckSent[0].role, 'qa-top');
 });

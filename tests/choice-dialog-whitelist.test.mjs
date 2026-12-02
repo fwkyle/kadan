@@ -460,6 +460,9 @@ test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·�
     '접힌 도구 출력 속 언어 울타리 뒤 정상 입력창(036ea46e-1)': [
       '⏺ Read(a.md)', '     ```bash', '     npm test', '     … +20 lines (ctrl+o to expand)', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER,
     ].join('\n'),
+    '접힌 도구 출력(+1 line 단수) 속 언어 울타리 뒤 정상 입력창': [
+      '⏺ Read(a.md)', '     ```bash', '     npm test', '     … +1 line (ctrl+o to expand)', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER,
+    ].join('\n'),
   };
   for (const [name, after] of Object.entries(goodAfterCases)) {
     assert.equal(dialogs.normalPromptAtEnd(after), true, name);
