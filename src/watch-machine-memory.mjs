@@ -2,22 +2,21 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {notifyUser} from './user-notify.mjs';
 import {readMachineMemory, unknownMachineMemory as unknown} from './machine-memory.mjs';
+import {MACHINE_MEMORY_LIMITS, judgeMemory} from './memory-verdict.mjs';
 
 // 읽기 부분은 machine-memory.mjs로 옮겼다(무거운 명령의 메모리 보호가 알림·원장 모듈 없이 쓰게). 이름은 여기서 그대로 다시 내보낸다.
 export {MACHINE_MEMORY_KEYS, MACHINE_MEMORY_MAX_PCT, parseMachineMemory, readMachineMemory} from './machine-memory.mjs';
 
-// XNU vm_compressor.c의 공간 부족선은 약 98%. 90/97/80은 실측으로 최적화한 값이 아니다.
-// 공개 근거: apple-oss-distributions/xnu f6217f8, vm_compressor.c:903,918.
-export const MACHINE_MEMORY_LIMITS = Object.freeze({critical: 90, imminent: 97, recovery: 80});
+// 90/97/80과 단계 판정은 memory-verdict.mjs의 judgeMemory가 한다(관문·대시보드·`kadan memory`와 같은 함수). 이름은 여기서 다시 내보낸다.
+export {MACHINE_MEMORY_LIMITS} from './memory-verdict.mjs';
 // 정상 순회 간격 약190초는 허용하되 잠자기·감시 중단을 넘어 회복을 이어 세지 않는다.
 export const MACHINE_MEMORY_RECOVERY_GAP_MS = 10 * 60_000;
 const ID = 'machine:memory';
 const KIND = '기기메모리';
 
 export function assessMachineMemory(state, sample, now) {
-  const usage = Math.max(...[sample.segmentPct, sample.pagePct].filter(Number.isFinite));
-  const stage = usage >= MACHINE_MEMORY_LIMITS.imminent ? 2
-    : usage >= MACHINE_MEMORY_LIMITS.critical ? 1 : 0;
+  const verdict = judgeMemory(sample);
+  const usage = verdict.readMaxPct ?? -Infinity, stage = verdict.alarmStage;
   if (stage) {
     const next = {...state, since: state.since ?? now,
       stage: Math.max(state.stage ?? 0, stage), normalCycles: 0, lastRecoveryAt: null};

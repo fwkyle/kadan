@@ -79,3 +79,14 @@ test('HTTP judge=1만 판정을 켜고 같은 수집 표본을 재사용한다(c
     await closed;
   }
 });
+
+test('맥의 판정 한 줄이 있으면 옛 여유율 문구 대신 그 줄을 보인다 — kadan memory와 같은 말(2026-12-02)', () => {
+  const line = '맥 메모리 판정: 주의 — 압축 공간 80.0%(세그먼트 80.0%·보관 페이지 41.0%)·압박 정상. 새 무거운 작업은 시작되지 않는다(75% 이상) | 참고: 여유 메모리 3.1GB·스왑 사용 19.2GB';
+  const mac = sample({ memory: 'warning', freePercent: null, swapUsed: 19660.8, verdict: { level: '주의', line } });
+  const html = render({ resources: mac, judge: true });
+  assert.ok(html.includes(`자원 · ${line} · CPU 5분 16.59/12`));
+  assert.doesNotMatch(html, /메모리 여유 모름/);
+  assert.match(html, /카단 판정 AMBER \(memory, cpu\)/);
+  // 판정이 없는 표본(Linux)은 지금 문구 그대로다.
+  assert.match(render(), /자원 · 메모리 여유 44% \(normal\) · 스왑 10114\.56MB · CPU 5분 16\.59\/12/);
+});
