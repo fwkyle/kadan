@@ -39,7 +39,8 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 
 ### 오류
 
-오류 본문은 JSON이 아니라 사람이 읽는 한 줄(`text/plain; charset=utf-8`, `Cache-Control: no-store`)이다.
+오류 본문은 JSON이 아니라 사람이 읽는 한 줄 글자다. 400·404와 읽기 실패 503은 `text/plain; charset=utf-8`·
+`Cache-Control: no-store`로 오고, 403·405와 저장소가 없는 503은 형식 헤더 없이 온다(다른 대시보드 읽기 창구와 같다).
 **분기는 상태 코드로만 한다.** 본문 글자는 바뀔 수 있다.
 
 | 상태 | 언제 | 본문 예 |
