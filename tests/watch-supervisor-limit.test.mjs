@@ -8,7 +8,7 @@ import {runWatch} from '../src/watch-runner.mjs';
 import {
   STOP_PHRASES, SUPERVISOR_ERROR_PATTERN, currentStopPhrases, currentUsageLimit, phraseOfLine,
 } from '../src/watch-stop-phrases.mjs';
-import {isClaudeTitleRule, claudeLimitFooter} from '../src/claude-limit-line.mjs';
+import {isClaudeTitleRule, claudeLimitLine, claudeLimitFooter} from '../src/claude-limit-line.mjs';
 import {SupervisorHealth, SUPERVISOR_CHECK_MS, SUPERVISOR_ERROR_MS, assessSupervisorLimits} from '../src/watch-supervisor-health.mjs';
 import {buildSupervisorScope} from '../src/watch-scope.mjs';
 import {clockTime, formatAlertBody, seedAlertState} from '../src/watch-alert-body.mjs';
@@ -296,7 +296,7 @@ const SETTINGS = {
 
 async function runSupervisorWatch({
   screens, until = 70, seed = [], extraEntries = [], judge = true,
-  bossHarness = 'claude', topHarness = 'claude', copy = null, onAI = null,
+  bossHarness = 'claude', topHarness = 'claude', copy = null, onAI = null, list = null,
 } = {}) {
   fs.writeFileSync(settingsPath(ledgerHome()), JSON.stringify(SETTINGS));
   const W = 'qa-worker', BOSS = 'qa-boss', TOP = 'qa-top';
@@ -323,9 +323,9 @@ async function runSupervisorWatch({
     parents, routes: new Map(), superRole: TOP, now: () => EPOCH + minute * 60_000, userNotify: true,
     floor: {
       name: 'fake',
-      list: () => starts.map(s => ({session: s.session, pid: s.panePid})),
+      list: () => (list ? list(minute, starts) : starts.map(s => ({session: s.session, pid: s.panePid}))),
       read: s => (screens[s.slice(6)] ?? (() => NORMAL_IDLE))(minute),
-      alive: () => true,
+      alive: s => (list ? list(minute, starts).some(p => p.session === s) : true),
     },
     readEntries: () => entries,
     readCards: () => [card],
@@ -530,4 +530,170 @@ test('실물 시나리오 3: 계정 창 아래 Claude 제목 줄 + 복사 뒤 �
   assert.deepEqual(entered, [`Copy to ${S.NOW} and continue`, 'Continue']);
   assert.equal(STOP_PHRASES.find(p => p.id === 'usage-limit').scope.includes('supervisor'), true);
   assert.match(formatAlertBody({kind: '한도', session: 'kadan-qa-top', line: "⎿  You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)"}), /resets 3:10pm/);
+});
+
+test('2라운드 회귀(e154d62b-3): ❯ 사용자 입력·우편 줄바꿈 안 기호 없는 들여쓰기 한도 문구는 오탐하지 않고 실제 한도는 유지한다', () => {
+  const mailWrapped = [
+    '❯ qa-감시 → qa-boss',
+    '  [한도] kadan-qa-worker',
+    "  You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)",
+    '',
+    RULE,
+    '❯ ',
+    RULE,
+    '  ~/Dev/demo  main',
+  ].join('\n');
+  assert.equal(claudeLimitLine(mailWrapped), null);
+  assert.equal(currentUsageLimit(mailWrapped), null);
+
+  // 대조: ❯ 바로 아래라도 기호(⎿·⏺)가 있거나 빈 줄 뒤에 나온 한도 줄은 정상 탐지한다.
+  const symbolAfterUser = [
+    '❯ 이어서 진행해 주세요',
+    "  ⎿  You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)",
+    RULE,
+    '❯ ',
+    RULE,
+  ].join('\n');
+  assert.ok(currentUsageLimit(symbolAfterUser), '기호 있는 한도 줄은 정상 탐지');
+  const blankAfterUser = [
+    '❯ 이어서 진행해 주세요',
+    '',
+    "  You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)",
+    RULE,
+    '❯ ',
+    RULE,
+  ].join('\n');
+  assert.ok(currentUsageLimit(blankAfterUser), '빈 줄 뒤 한도 줄은 정상 탐지');
+});
+
+test('2라운드 회귀(e154d62b-2·1f31c7c1-3): Claude 상세→바닥글 전환과 agy 카운트다운 단위 변동·재시작 뒤에도 감독 한도 경보 1건만 유지된다', async () => {
+  // 1) Claude 상세 줄(0~4분) → 바닥글 2줄 짝(5~9분)
+  const rClaude = await runSupervisorWatch({
+    until: 10, judge: false,
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => (m < 5 ? SAMPLE_CONDUCTOR_TITLED : SAMPLE_FOOTER_ONLY),
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const claudeAlerts = rClaude.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(claudeAlerts.map(e => [e.minute, e.id, Boolean(e.resolved)]), [[0, 'supervisor-limit:kadan-qa-boss', false]]);
+  assert.equal(rClaude.sent.filter(s => s.role === 'qa-top' && /한도 kadan-qa-boss/u.test(s.message)).length, 1);
+
+  // 감시기 재시작 뒤 바닥글 꼴만 보여도 중복 발송·해소 없음
+  const seedClaude = claudeAlerts.map(e => ({...e, t: stamp(0)}));
+  const rClaudeRestart = await runSupervisorWatch({
+    until: 4, judge: false, seed: seedClaude,
+    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => SAMPLE_FOOTER_ONLY, 'qa-top': () => NORMAL_IDLE},
+  });
+  assert.deepEqual(rClaudeRestart.records.filter(e => e.kind === 'alert' && e.alertKind === '한도'), []);
+  assert.deepEqual(rClaudeRestart.sent.filter(s => /한도/u.test(s.message)), []);
+
+  // 2) agy 카운트다운 단위 변동(1h15m59s → 59m59s → 59m)
+  const agyOf = left => [
+    '─'.repeat(70),
+    `⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ${left}.`,
+    'Error ID: agy-err-2026',
+    '─'.repeat(70),
+    '> ',
+    '─'.repeat(70),
+    '  ? for shortcuts',
+  ].join('\n');
+  const rAgy = await runSupervisorWatch({
+    until: 9, judge: false, bossHarness: 'agy',
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => agyOf(m < 3 ? '1h15m59s' : m < 6 ? '59m59s' : '59m'),
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const agyAlerts = rAgy.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(agyAlerts.map(e => [e.minute, e.id, Boolean(e.resolved)]), [[0, 'supervisor-limit:kadan-qa-boss', false]]);
+  assert.equal(rAgy.sent.filter(s => s.role === 'qa-top' && /한도 kadan-qa-boss/u.test(s.message)).length, 1);
+
+  // 재시작 뒤 단위 바뀐 화면에서도 중복 없음
+  const seedAgy = agyAlerts.map(e => ({...e, t: stamp(0)}));
+  const rAgyRestart = await runSupervisorWatch({
+    until: 3, judge: false, bossHarness: 'agy', seed: seedAgy,
+    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => agyOf('12m'), 'qa-top': () => NORMAL_IDLE},
+  });
+  assert.deepEqual(rAgyRestart.records.filter(e => e.kind === 'alert' && e.alertKind === '한도'), []);
+});
+
+test('2라운드 회귀(1f31c7c1-4): 살아 있는 감독의 일시 화면 읽기 실패·PID 불일치에서는 열린 한도 경보를 이월하고, 정상 복귀·세션 사망 시 해소한다', async () => {
+  // 1) 한도(0분) → 일시 화면 읽기 실패(1분) → PID 불일치(2분) → 한도(3분) → 정상 화면(4분)
+  const rRecover = await runSupervisorWatch({
+    until: 6, judge: false,
+    list: (m, starts) => starts.map(s => ({session: s.session, pid: s.role === 'qa-boss' && m === 2 ? 999 : s.panePid})),
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => {
+        if (m === 1) throw new Error('transient capture-pane failure');
+        return m < 4 ? SAMPLE_CONDUCTOR_TITLED : NORMAL_IDLE;
+      },
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const bossLimits = rRecover.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(bossLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [4, true]], '읽기 실패·PID 불일치 중 해소/재발송 없고 정상 복귀(4분)에서만 해소');
+  assert.deepEqual(rRecover.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss'), [], '한도 이월 중 모름 경보 없음');
+  assert.equal(rRecover.sent.filter(s => s.role === 'qa-top' && /한도 kadan-qa-boss/u.test(s.message)).length, 1);
+
+  // 2) 한도(0분) → 세션 사망(alive: false, 2분) → 한도 해소 + 죽음 경보 발생
+  const rDead = await runSupervisorWatch({
+    until: 4, judge: false,
+    list: (m, starts) => starts.filter(s => !(s.role === 'qa-boss' && m >= 2)).map(s => ({session: s.session, pid: s.panePid})),
+    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => SAMPLE_CONDUCTOR_TITLED, 'qa-top': () => NORMAL_IDLE},
+  });
+  const deadLimits = rDead.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(deadLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [2, true]], '세션 사망 시 한도 해소');
+  assert.ok(rDead.records.some(e => e.kind === 'alert' && e.alertKind === '죽음' && e.role === 'qa-boss' && e.minute === 2 && !e.resolved), '세션 사망 시 죽음 경보 발생');
+});
+
+test('2라운드 회귀(1f31c7c1-2·e154d62b-5): 관찰AI 실행 중 감독이 한도에 진입하면 즉시 abort되고 뒤늦은 미전달 오류가 감시AI오류로 열리지 않는다', async () => {
+  let releaseObserver = () => {};
+  const pendingObserver = new Promise(resolve => { releaseObserver = resolve; });
+  let abortedAtMinute = null;
+  let observerSignal = null;
+
+  const r = await runSupervisorWatch({
+    until: 67,
+    screens: {
+      'qa-worker': m => `✢ Crafting… (${m}m 10s · ↓ 1.2k tokens)\n\n${RULE}\n❯\u00a0\n${RULE}`,
+      // 0~60분 정상 → 60분에 감독 관찰AI 시작 → 61분에 한도 진입 → 63분에 미전달 오류 결과 반환(abort 무시 가정)
+      'qa-boss': m => {
+        if (m === 63) releaseObserver({ok: false, verdict: '응답장애', reason: 'delivery-failed', deliveredRecipients: []});
+        return m >= 61 ? SAMPLE_CONDUCTOR_TITLED : NORMAL_IDLE;
+      },
+      'qa-top': () => NORMAL_IDLE,
+    },
+    onAI: (args, minute) => {
+      if (args.source === 'supervisor-health' && args.role === 'qa-boss' && minute === 60) {
+        observerSignal = args.signal;
+        args.signal?.addEventListener('abort', () => { abortedAtMinute = minute; }, {once: true});
+        return pendingObserver;
+      }
+      return {ok: true};
+    },
+  });
+  assert.ok(r.aiCalls.some(c => c.source === 'supervisor-health' && c.role === 'qa-boss' && c.minute === 60), '60분에 감독 관찰AI 시작');
+  assert.equal(observerSignal?.aborted, true, '한도 진입 시 실행 중 activeAI.controller.abort() 호출');
+  assert.ok(abortedAtMinute != null, 'abort 이벤트 수신');
+  assert.deepEqual(r.records.filter(e => e.kind === 'alert' && e.alertKind === '감시AI오류' && e.role === 'qa-boss'), [], '뒤늦은 미전달 오류도 감시AI오류로 열리지 않음');
+  const bossLimits = r.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss' && !e.resolved);
+  assert.equal(bossLimits.length, 1, '감독 한도 경보는 1건만 열림');
+
+  // 2) 한도 진입 전에 이미 열려 있던 supervisor-health 감시AI오류도 한도 진입 시 억제(해소)된다.
+  const preExistingFail = {
+    kind: 'alert', id: 'ai-call:supervisor-health:qa-boss', alertKind: '감시AI오류',
+    role: 'qa-boss', session: 'kadan-qa-boss', recipient: 'qa-top', delivered: true, t: stamp(0),
+  };
+  const rPre = await runSupervisorWatch({
+    until: 3, judge: true, seed: [preExistingFail],
+    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => SAMPLE_CONDUCTOR_TITLED, 'qa-top': () => NORMAL_IDLE},
+  });
+  assert.ok(
+    rPre.records.some(e => e.kind === 'alert' && e.id === 'ai-call:supervisor-health:qa-boss' && e.resolved && e.minute === 0),
+    '기존 supervisor-health 감시AI오류는 한도 진입 즉시 정리·해소됨',
+  );
 });

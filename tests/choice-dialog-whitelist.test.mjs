@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as dialogs from '../src/choice-dialog.mjs';
+import {isClaudeTitleRule} from '../src/claude-limit-line.mjs';
 import {createWatchSenders} from '../src/commands/watch.mjs';
 import {ChoiceDialogWatch, writeAccountCopySample} from '../src/watch-choice-dialog.mjs';
 import {simulatedPane, SESSION, ROLE, PID, COPY, DONE} from './helpers/account-copy-pane.mjs';
@@ -393,6 +394,12 @@ test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·�
     '제목 줄 2줄': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n${TITLE_DASH}\n${TITLE_DASH}`,
     '2칸 들여쓴 임의 줄 + ─': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n  Cancel copy ─`,
     '바닥 줄 뒤 모르는 줄': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n  Press x to exit`,
+    '1칸 들여쓴 모르는 안내 줄 + ─ (말줄임표 없음)': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n 모르는 안내 줄 ─`,
+    '1칸 들여쓴 번호 선택지 + ─': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n 4. Delete local history ─`,
+    '1칸 들여쓴 번호 선택지 + … ─': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n 4. Delete local history… ─`,
+    '가로선 안 대화 머리표': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n── ⏺ 모르는 응답 ─`,
+    '가로선 안 입력 기호': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n──── ❯ 1. Yes ─`,
+    '바닥 줄 없이 제목 줄 단독': `${S.accountDialog({marked: 2, footer: []})}\n${TITLE_DASH}`,
   };
   for (const [name, screen] of Object.entries(badDialogs)) {
     assert.ok(!accountSwitchDialog(screen)?.strict, `${name}: strict=false`);
@@ -401,15 +408,46 @@ test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·�
     assert.deepEqual(p.keys, [], name);
     assert.ok(['skipped', 'unrecognized'].includes(out?.result), name);
   }
-  // 복사 뒤 화면에서도 창 흔적 잔존·아래 가로선 누락·일반 문장 위 ❯는 거절한다.
+  // 2단계 확인 창에서도 1칸 들여쓴 모르는 줄 + ─와 바닥 줄 없는 제목 줄 단독은 strict=false다.
+  assert.equal(accountCopyConfirm(`${S.copyConfirm({marked: 0})}\n 모르는 안내 줄 ─`)?.strict, false);
+  assert.equal(accountCopyConfirm(`${S.copyConfirm({marked: 0, footer: []})}\n${TITLE_DASH}`)?.strict, false);
+  // isClaudeTitleRule 직접 단위 경계 확인(2라운드 지적 e154d62b-1·1f31c7c1-1).
+  for (const bad of [
+    ' 모르는 안내 줄 ─', ' 4. Delete local history ─', ' 4. Delete local history… ─',
+    ' Enter to confirm · Esc to exit ─', ' Enter to confirm · Esc to exit… ─',
+    ' Not answered yet · wait a second… ─', '── ⏺ 응답 ─', '──── ❯ 1. Yes ─',
+    '── • 항목 ─', '── 1. Option ─', '─ 한개 가로선 ─', ' ───… ─', ' 응답 글의 마지막 줄입니다 ─',
+  ]) {
+    assert.equal(isClaudeTitleRule(bad), false, `거절돼야 함: ${bad}`);
+  }
+  for (const good of [TITLE_DASH, TITLE_LONG_DASH, TITLE_OVERFLOW]) {
+    assert.equal(isClaudeTitleRule(good), true, `허용돼야 함: ${good}`);
+  }
+  // 복사 뒤 화면에서도 창 흔적 잔존·아래 가로선 누락·일반 문장·코드 블록 인용 입력창은 거절한다(1f31c7c1-5).
   const badAfter = {
     '계정 창 제목 잔존 + 제목 입력창': `${TITLE_ACCOUNT}\n\n${TITLE_OVERFLOW}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
     '확인 창 제목 잔존 + 제목 입력창': `${TITLE_CONFIRM}\n\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
     '아래 가로선 없음': `${TITLE_OVERFLOW}\n❯\n  일반 글`,
     '일반 문장 위 ❯': `⏺ 이어서 진행합니다.\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
     '들여쓴 문장 + ─ 위 ❯': `  일반 문장 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '1칸 들여쓴 일반 문장 + ─ 위 ❯': ` 응답 글의 마지막 줄입니다 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '가로선 대화 머리표 위 ❯': `── ⏺ 응답 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '열린 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '닫힌 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
+    '바닥글 안 코드 울타리': `${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\`\n  ~/Dev/demo[main]`,
   };
   for (const [name, after] of Object.entries(badAfter)) {
     assert.equal(dialogs.normalPromptAtEnd(after), false, name);
   }
+  // 대조: 닫힌 코드 블록 뒤에 진짜 제목 입력창이 나오면 정상 입력창으로 인정한다.
+  const afterClosedFence = ['⏺ 예시:', '```', 'const x = 1;', '```', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER].join('\n');
+  assert.equal(dialogs.normalPromptAtEnd(afterClosedFence), true);
+  // 실제 autoCopyAccount에서 2단계 Enter 뒤 코드 블록 인용 입력창만 보이면 accepted로 오판하지 않는다.
+  const quotedFinish = pane({
+    initial: S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']}),
+    afterFirstEnter: S.copyConfirm({marked: 0}),
+    afterSecondEnter: badAfter['닫힌 코드 울타리 안 인용 입력창'],
+  });
+  const quotedOut = await quotedFinish.execute();
+  assert.deepEqual([quotedOut.result, quotedOut.reason], ['failed', 'result-unconfirmed']);
 });

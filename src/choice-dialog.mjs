@@ -101,8 +101,10 @@ function wholeBlockKnown(lines, title, kind) {
   if (kind === "account" ? body.length > 0 : !CONFIRM_BODIES.includes(flatText(body))) return false;
   const options = [];
   while (at < rows.length && isOption(rows[at])) options.push(rows[at++]);
-  // 선택 창 맨 아래 바닥 줄 뒤에 붙는 Claude 세션 제목 가로선(1줄)은 아는 크롬 줄로 허용한다.
-  const footer = stripTrailingTitleRule(rows.slice(at));
+  // 선택 창 맨 아래 바닥 줄(1줄 이상) 뒤에 붙는 Claude 세션 제목 가로선(1줄)만 아는 크롬 줄로 허용한다.
+  // 바닥 줄 없이 제목 가로선만 단독으로 붙은 비정상 화면은 거절한다.
+  const tail = rows.slice(at);
+  const footer = tail.length >= 2 && isClaudeTitleRule(tail.at(-1)) ? tail.slice(0, -1) : tail;
   if (footer.length > DIALOG_FOOTER_LINES || !footer.every(knownFooter)) return false;
   const texts = options.map(optionText);
   if (kind === "account") {
@@ -278,8 +280,10 @@ function composerBoxAt(lines) {
     if (!/^❯(?:\s|$)/u.test(lines[at])
       || !(HRULE.test(lines[at - 1]) || isClaudeTitleRule(lines[at - 1]))
       || !HRULE.test(lines[at + 1])) continue;
+    if (insideFence(lines, at) || insideFence(lines, at - 1)) continue;
     const footer = lines.slice(at + 2).filter((line) => line.trim() !== "");
-    return footer.length <= COMPOSER_FOOTER_LINES && !footer.some((line) => PROMPT_LINE.test(line) || TRANSCRIPT_HEAD.test(line) || HRULE.test(line)) ? at : -1;
+    return footer.length <= COMPOSER_FOOTER_LINES
+      && !footer.some((line) => PROMPT_LINE.test(line) || TRANSCRIPT_HEAD.test(line) || HRULE.test(line) || FENCE.test(line)) ? at : -1;
   }
   return -1;
 }

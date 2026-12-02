@@ -32,14 +32,16 @@ const COMPOSER_RULE = /^\s*[─━]{8,}\s*$/u;
 const FOOTER_LINES = 8;
 
 // Claude Code 2.1.334 `borderText`(`QM`)가 입력칸 위 가로선이나 선택 창 아래에 그리는 세션 제목 가로선.
-// - 정상: 좌우 가로선 사이 제목(`──── <제목> (Branch) ─`, `──────── <제목> ─`)
-// - 폭 초과: 앞 공백 1칸 + 잘린 제목 + 공백 + 오른쪽 가로선(` <제목>… ─`)
-// 일반 본문·선택지(2칸 이상 들여쓰기)·대화 머리표(`⏺`/`•`/`⎿`)·입력 기호(`❯`/`›`/`>`)·코드 울타리는 아니다.
-const CLAUDE_TITLE_RULE_DASH = /^[─━]+\s+\S.*\s+[─━]+\s*$/u;
-const CLAUDE_TITLE_RULE_OVERFLOW = /^ (?!\s)(?![❯›>⏺•⎿]|```|~~~)\S.*\s+[─━]+\s*$/u;
+// - 정상: 좌우 가로선(`──` 이상) 사이 제목(`──── <제목> (Branch) ─`, `──────── <제목> ─`)
+// - 폭 초과: 앞 공백 1칸 + 잘린 제목 + `…` + 공백 + 오른쪽 가로선(` <제목>… ─`)
+// 일반 본문·선택지(2칸 이상 들여쓰기)·대화 머리표(`⏺`/`•`/`⎿`)·입력 기호(`❯`/`›`/`>`)·코드 울타리·선택지 번호·바닥 안내 문구는 아니다.
+const TITLE_BAD_START = /^(?:[❯›>⏺•⎿]|```|~~~|\d+[.)]\s|Enter to confirm\b|Not answered yet\b)/u;
+const CLAUDE_TITLE_RULE_DASH = /^[─━]{2,}\s+(\S.*?)\s+[─━]+\s*$/u;
+const CLAUDE_TITLE_RULE_OVERFLOW = /^ (\S.*?…)\s+[─━]+\s*$/u;
 export const isClaudeTitleRule = (line) => {
   const text = String(line ?? "");
-  return CLAUDE_TITLE_RULE_DASH.test(text) || CLAUDE_TITLE_RULE_OVERFLOW.test(text);
+  const hit = CLAUDE_TITLE_RULE_DASH.exec(text) ?? CLAUDE_TITLE_RULE_OVERFLOW.exec(text);
+  return Boolean(hit && !TITLE_BAD_START.test(hit[1]) && /[^\s─━…]/u.test(hit[1]));
 };
 
 // Claude Code 2.1.334 실측 한도 바닥글 2줄 짝(빈 입력창 아래).
@@ -94,7 +96,11 @@ export function claudeLimitLine(screen) {
     if (RULE_OR_BLANK.test(line) || TURN_DONE.test(line) || (at === composer - 1 && isClaudeTitleRule(line))) continue;
     if (FENCE.test(line) || USER_INPUT_LINE.test(line)) return null;
     const head = limitHeadOf(line);
-    if (head) return precededByResponse(lines, at) || insideFence(lines, at) ? null : { line: line.trim(), head, at };
+    if (head) {
+      return precededByResponse(lines, at) || insideUserInputParagraph(lines, at) || insideFence(lines, at)
+        ? null
+        : { line: line.trim(), head, at };
+    }
     if (RESPONSE_LINE.test(line) || !/^\s+\S/u.test(line)) return null; // 들여쓴 이어진 줄만 건너뛴다
   }
   return null;
@@ -124,6 +130,18 @@ function insideFence(lines, at) {
   let open = false;
   for (const line of lines.slice(0, at)) if (FENCE.test(line)) open = !open;
   return open;
+}
+
+const HAS_LEAD_SYMBOL = /^\s*[⏺⎿●✗⚠]\s+/u;
+// 기호(`[⏺⎿●✗⚠]`) 없이 들여쓰기만으로 시작하는 한도 문구가 같은 비빈줄 문단 위쪽에 사용자 입력·우편 줄(`❯ …`)을 두고 있으면
+// 우편·입력 줄바꿈 안 인용으로 보고 한도로 읽지 않는다.
+function insideUserInputParagraph(lines, at) {
+  if (HAS_LEAD_SYMBOL.test(lines[at]) || !/^\s+\S/u.test(lines[at])) return false;
+  for (let above = at - 1; above >= 0 && !RULE_OR_BLANK.test(lines[above]); above--) {
+    if (USER_INPUT_LINE.test(lines[above])) return true;
+    if (TURN_DONE.test(lines[above]) || RESPONSE_LINE.test(lines[above])) return false;
+  }
+  return false;
 }
 
 // 한도 줄과 같은 덩어리(빈 줄 전까지) 위쪽에 응답 머리표가 있거나, 빈 줄을 건너 바로 위 글줄이 응답 머리표 줄이면 응답 안의 글이다.

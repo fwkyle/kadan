@@ -64,7 +64,7 @@ watch의 AMBER·RED는 작업 이상을 확인할 입력 신호다. 화면·PID�
 
 > 아래 표의 **화면 신호 낱말은 코드 목록 `src/watch-stop-phrases.mjs`(`STOP_PHRASES`)가 원본**이다. 감시기의 작업자·감독 감시가 같은 목록을 쓰며,
 > 표는 목록의 `id`를 괄호로 참조한다. 낱말을 더하거나 바꿀 때는 목록을 먼저 고치고 이 표의 처방을 맞춘다(`tests/watch-stop-phrases.test.mjs`가 어긋남을 잡는다).
-> 감시기는 목록에 걸리면 `행동`에 따라 움직인다: `auto-resume`(429 자동 재개), `alert-supervisor`(직속 감독 경보), `replace-runner`(실행기 교체 필요 — 같은 세션 재시도 금지). `auto-select`는 Claude 계정 창 하나에만 쓴다(정해진 선택지를 기본 세대당 1회, 직전 `accepted` 뒤 다른 `(from, to)` 전환은 1회 재허용).
+> 감시기는 목록에 걸리면 `행동`에 따라 움직인다: `auto-resume`(429 자동 재개), `alert-supervisor`(직속 감독 경보), `replace-runner`(실행기 교체 필요 — 같은 세션 재시도 금지). `auto-select`는 Claude 계정 창 하나에만 쓴다(정해진 선택지를 기본 세대당 1회, 같은 세대라도 직전 `accepted` 뒤 다른 `(from, to)` 전환이 새로 뜰 때마다 그 전환에 대해 1회 허용).
 
 | 화면 신호 | 뜻 | 처방 | 하면 안 되는 것 |
 |---|---|---|---|
@@ -76,7 +76,7 @@ watch의 AMBER·RED는 작업 이상을 확인할 입력 신호다. 화면·PID�
 | `No API key`, 모델 이름 오류 (`no-api-key`; 모델 이름 오류는 표본이 없어 목록에 아직 없음) | 설정 오류 | 즉시 중단, 정확한 이름으로 다시 세우도록 올림 | 재시도 반복 |
 | `Automatic continue stopped · your login changed or ended`, `Login reached its time limit · Please run /login` (`claude-auto-continue-stopped`·`claude-login-timeout`) | 한도 자동 계속이 로그인 변경으로 멈췄거나 로그인 시간 초과 — 입력 한 번이면 이어가는 상태(교대가 아님). 감시기는 알리기만 한다 | 계정 전환·로그인이 끝났는지 사람에게 확인한 뒤 `kadan claude refresh --nudge --role <역할>`로 한 번 보낸다. 보낸 뒤에도 같은 줄이면 재시도하지 않고 사용자에게 로그인을 올린다 | 감시기·AI의 자동 전송, 같은 줄이 남은 채 반복 전송, 한도 교대로 처리 |
 | `Selected model is at capacity` (`model-capacity`) | 모델 용량 초과로 턴이 끊김 — 한도·계정 문제가 아님. 감시기는 자동 재개하지 않고 알리기만 한다 | 맡긴 감독이 그 세션에 이어가라고 다시 보낼지 판단, 되풀이되면 다른 모델·실행기로 교대를 올림 | 알림 없이 풀리기를 기다리며 방치, 한도로 단정 |
-| `This session belongs to another account` 창이 화면 끝에 떠 있음 (`claude-account-switch`) | kyle이 Claude 로그인 계정을 바꿔 그 세션을 어느 계정으로 이을지 묻는 창. 감시기가 `Copy to <지금 계정> and continue`를 기본 세대당 1회 자동 선택하며, 직전 `accepted` 뒤 다른 `(from, to)` 전환이면 1회 재허용한다(`failed`·`skipped`·`interrupted`·같은 `(from, to)` 재발생은 차단; 대화 기록·읽은 파일이 새 계정에 공유된다, 끄기 `$KADAN_HOME/account-copy.off`). 안 됐을 때만 `선택창` 경보를 낸다 | 경보를 받으면 사람이 그 창에서 직접 고른다(`kadan attach <역할>`). 개인↔회사 계정 전환이면 끄기 파일을 먼저 둔다 | 그 창에 우편·지시·nudge 보내기(기본 선택이 `Exit Claude Code`다), 대신 눌러 주기 |
+| `This session belongs to another account` 창이 화면 끝에 떠 있음 (`claude-account-switch`) | kyle이 Claude 로그인 계정을 바꿔 그 세션을 어느 계정으로 이을지 묻는 창. 감시기가 `Copy to <지금 계정> and continue`를 기본 세대당 1회 자동 선택하며, 같은 세대라도 직전 `accepted` 뒤 다른 `(from, to)` 전환이 새로 뜰 때마다 그 전환에 대해 1회 허용한다(`A→B→A` 왕복 포함; `failed`·`skipped`·`interrupted`·직전과 같은 `(from, to)` 재발생은 차단; 대화 기록·읽은 파일이 새 계정에 공유된다, 끄기 `$KADAN_HOME/account-copy.off`). 안 됐을 때만 `선택창` 경보를 낸다 | 경보를 받으면 사람이 그 창에서 직접 고른다(`kadan attach <역할>`). 개인↔회사 계정 전환이면 끄기 파일을 먼저 둔다 | 그 창에 우편·지시·nudge 보내기(기본 선택이 `Exit Claude Code`다), 대신 눌러 주기 |
 | `❯` 선택 목록 + 바닥 줄 `Enter to confirm · Esc to exit\|cancel`이 화면 끝에 2주기 넘게 있음 (`choice-dialog`) | 사람의 선택을 기다리는 창(`/model`·`/resume` 목록, 로그인 방식 선택 등). 감시기는 알리기만 하고 키를 보내지 않는다 | 사람이 창에서 고르거나 닫는다 | 그 창에 우편·지시 보내기, 무진행으로 오판 |
 | 폴더 신뢰·명령 허용 창 뒤로 출력 정지 | 사람 승인 대기 | 승인 창임을 실측 → 그 판·그 CLI에 사전 신뢰 설정 → 재기동. `dispatch-wait.md` 2단계대로 자동 통과 금지 | 무진행으로 오판, 사람이 대신 눌러주고 원인 기록 안 함 |
 | 오류 없음, 화면은 도는데 카드가 제자리 | 논리 교착 | 판 감독에게 무엇을 기다리는지 한 번 묻고 답을 원장과 대조 | 화면 활동만 보고 정상 판정 |
