@@ -152,13 +152,18 @@ export class SupervisorHealth {
       const hardUnreadable = !seen || !seen.alive || Boolean(seen.screenError) || typeof seen.screen !== 'string'
         || (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid));
       const blankScreen = !hardUnreadable && seen.screen.trim() === '';
-      // 한도 이월로 excludedSessions에 들어간 1~2순회 동안의 빈 화면·예외·PID 불일치도 연속 미판독 횟수에 반영해,
-      // 이월 상한(2순회) 종료 직후 3순회째 빈 화면에서 곧바로 모름이 열리고 정상 감독의 1~2순회 일시 빈 화면은 헛경보 없이 넘긴다.
-      const streak = (blankScreen || (hardUnreadable && seen && seen.alive !== false && excludedSessions?.has(session)))
-        ? (this.blankStreaks.get(session) ?? 0) + 1 : 0;
+      // 한도 이월 중(excluded) 1~2순회 미판독은 streak를 누적하고, 비제외 상태의 hardUnreadable로
+      // 모름이 열리면 streak를 최소 MAX_LIMIT_CARRY_CYCLES + 1로 고정해 판독 복구·사망 전 빈 화면에서 해제되지 않게 한다.
+      const prev = this.blankStreaks.get(session) ?? 0;
+      const excluded = Boolean(seen && seen.alive !== false && excludedSessions?.has(session));
+      const streak = blankScreen
+        ? prev + 1
+        : hardUnreadable && seen && seen.alive !== false
+          ? (excluded ? prev + 1 : Math.max(prev + 1, MAX_LIMIT_CARRY_CYCLES + 1))
+          : 0;
       if (streak > 0) this.blankStreaks.set(session, streak);
       else this.blankStreaks.delete(session);
-      if (seen && seen.alive !== false && excludedSessions?.has(session)) {
+      if (excluded) {
         const paused = this.states.get(session);
         if (paused) { paused.errorSince = null; paused.errorChecked = false; paused.working = false; paused.stillSince = null; }
         continue;

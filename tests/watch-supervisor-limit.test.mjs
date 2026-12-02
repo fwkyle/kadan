@@ -937,3 +937,80 @@ test('5라운드 회귀(e1f34a3b-1·24676343-1): 정상 감독의 1~2순회 일�
   const mixedUnknown = rMixed.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss');
   assert.deepEqual(mixedUnknown.map(e => [e.minute, Boolean(e.resolved)]), [[3, false], [5, true]], '3분 모름 즉시 열림·4분 유지·5분 정상 복귀 시 해소');
 });
+
+test('6라운드 회귀(2542118b-1·27eb947f-1): 비제외 hardUnreadable(예외·PID 불일치) 뒤 이어지는 빈 화면에서도 모름이 해제·재열림 없이 유지된다', async () => {
+  // 1) 한도 없는 감독: 3분 예외 → 4~6분 "" → 7분 정상 ([3, false], [7, true], 상위 1통)
+  const rNoLimit = await runSupervisorWatch({
+    until: 9, judge: false,
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => {
+        if (m === 3) throw new Error('capture failed');
+        if (m >= 4 && m <= 6) return '';
+        return NORMAL_IDLE;
+      },
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const noLimitUnknown = rNoLimit.records.filter(
+    e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss',
+  );
+  assert.deepEqual(
+    noLimitUnknown.map(e => [e.minute, Boolean(e.resolved)]),
+    [[3, false], [7, true]],
+    '한도 없는 감독: 3분 예외 뒤 4~6분 빈 화면에서 모름 유지 후 7분 해소',
+  );
+  assert.equal(rNoLimit.sent.filter(s => s.role === 'qa-top').length, 1, '한도 없는 감독: 상위 통지 1통');
+
+  // 2) 한도 감독(3순회 예외 및 3순회 PID 불일치 각각):
+  //    0분 한도 → 1~2분 "" → 3분 예외/PID 불일치 → 4~6분 "" → 7분 정상
+  for (const mode of ['exception', 'pid-mismatch']) {
+    const rCarryEnd = await runSupervisorWatch({
+      until: 9, judge: false,
+      list: mode === 'pid-mismatch'
+        ? (m, starts) => starts.map(s => ({session: s.session, pid: s.role === 'qa-boss' && m === 3 ? 999 : s.panePid}))
+        : undefined,
+      screens: {
+        'qa-worker': () => NORMAL_IDLE,
+        'qa-boss': m => {
+          if (m === 0) return SAMPLE_CONDUCTOR_TITLED;
+          if (m === 1 || m === 2) return '';
+          if (m === 3) {
+            if (mode === 'exception') throw new Error('capture failed at cycle 3');
+            return SAMPLE_CONDUCTOR_TITLED;
+          }
+          if (m >= 4 && m <= 6) return '';
+          return NORMAL_IDLE;
+        },
+        'qa-top': () => NORMAL_IDLE,
+      },
+    });
+    const limits = rCarryEnd.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+    assert.deepEqual(limits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [3, true]], `${mode}: 한도 0분 열림·3분 해소`);
+    const unknowns = rCarryEnd.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss');
+    assert.deepEqual(unknowns.map(e => [e.minute, Boolean(e.resolved)]), [[3, false], [7, true]], `${mode}: 3분 모름 열림·4~6분 유지·7분 해소`);
+    assert.equal(rCarryEnd.sent.filter(s => s.role === 'qa-top').length, 2, `${mode}: 상위 통지 2통(한도 1 + 모름 1)`);
+  }
+
+  // 3) 한도 감독(이미 모름 열린 뒤 4분 예외 낀 경우):
+  //    0분 한도 → 1~3분 "" → 4분 예외 → 5~6분 "" → 7분 정상
+  const rAfterOpen = await runSupervisorWatch({
+    until: 9, judge: false,
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => {
+        if (m === 0) return SAMPLE_CONDUCTOR_TITLED;
+        if (m >= 1 && m <= 3) return '';
+        if (m === 4) throw new Error('capture failed after unknown open');
+        if (m === 5 || m === 6) return '';
+        return NORMAL_IDLE;
+      },
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const afterLimits = rAfterOpen.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(afterLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [3, true]], '이미 모름 열린 뒤 예외: 한도 0분 열림·3분 해소');
+  const afterUnknown = rAfterOpen.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss');
+  assert.deepEqual(afterUnknown.map(e => [e.minute, Boolean(e.resolved)]), [[3, false], [7, true]], '이미 모름 열린 뒤 예외·빈 화면 연속에도 중간 해제 없이 7분 해소');
+  assert.equal(rAfterOpen.sent.filter(s => s.role === 'qa-top').length, 2, '이미 모름 열린 뒤 예외: 상위 통지 2통(한도 1 + 모름 1)');
+});
