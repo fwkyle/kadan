@@ -5,7 +5,7 @@
 카단 진행을 업무 단위로 한 화면에서 보려는 외부 화면(로티의 '오늘' 패널과 가운데 '카단' 탭)이, 카단이 내줄 값의 모양을
 미리 알고 같은 모양의 가짜 자료(fixture)로 화면을 먼저 만들 수 있게 한다. 이 문서는 그 약속이다.
 
-- 상태: **약속만 있고 창구는 아직 없다.** 창구가 생기는 PR이 이 줄을 고친다. 그 전에는 두 주소 모두 응답이 없다.
+- 상태: **약속만 있고 창구는 아직 만들지 않았다.** 창구가 생기는 PR이 이 줄을 고친다. 그 전에 두 주소가 돌려주는 것은 이 약속이 아니다.
 - 창구는 둘이다: 목록 하나(`/api/dashboard/today`)와 업무 하나의 라운드(`/api/dashboard/today-work`).
   패널의 펼침과 가운데 탭은 같은 두 창구를 쓴다. 화면마다 따로 계산하지 않으므로 숫자가 어긋나지 않는다.
 - 둘 다 읽기 전용이다. 업무·카드·원장·설정을 바꾸지 않는다.
@@ -124,7 +124,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | `…items[].title` | 글자(120자까지) | `"로그인 문구 A/B"` | `""` | 질문 제목 또는 질문의 첫 줄 |
 | `…items[].workKey` | 업무 키 \| null | `"app/work-login"` | `null` | 결정이 가리키는 업무. 실행 카드에만 걸린 결정이고 그 실행이 업무에 안 묶였으면 `null` |
 | `…items[].requestedBy` | 글자 \| null | `"app-감독"` | `null` | 요청한 역할 |
-| `…items[].at` | 시각 \| null | | `null` | 요청 시각 |
+| `…items[].at` | 시각 \| null | `"2026-12-02T03:50:00.000Z"` | `null` | 요청 시각 |
 | `…items[].merge` | 참/거짓 | `false` | — | 사용자 앞 결정이고 글에 GitHub PR 주소가 있으면 `true` |
 | `mine.turnWaits.count` | 수 \| null | `0` | `0` | 내 차례 대기: 열린 업무 중 차례 칸이 사용자이고 그 기록 뒤에 하위 실행이 움직이지 않은 것. **대기 시각(`--wait-until`)만 걸린 업무는 세지 않는다.** 감시 주기 기록이 아니라 조회 시점의 업무에서 바로 센다 |
 | `mine.turnWaits.items` | 배열(20개까지) | `[{"workKey":"app/work-login","title":"로그인 개편","since":"…"}]` | `[]` | `since`(차례가 넘어온 시각) 오름차순, 같으면 키 순 |
@@ -147,15 +147,15 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | `…items[].title` | 글자 | `"로그인 개편"` | — | 업무 제목 |
 | `…items[].state` | 코드 | `"running"` | — | 이 목록에서는 늘 `running` |
 | `…items[].owner` | 글자 | `"app-감독"` | — | 지금 책임 감독(역할 인계 반영) |
-| `…items[].openedAt` | 시각 \| null | | `null` | 마지막으로 열거나 다시 연 시각 |
+| `…items[].openedAt` | 시각 \| null | `"2026-12-01T09:08:00.000Z"` | `null` | 마지막으로 열거나 다시 연 시각 |
 | `…items[].round` | 수 \| null | `7` | `null` | 지금 라운드: 구현·수정·검수 실행이 있는 라운드 중 가장 큰 번호. 값이 있으면 라운드 창구 `rounds`에서 그런 단계가 있는 마지막 라운드의 `number`와 **늘 같다**(두 창구가 같은 계산을 쓴다). 구현·수정·검수 실행이 아직 없거나, 라운드 번호를 병렬 실행 번호표(100 이상)로 쓴 업무는 `null` |
-| `…items[].stage` | 객체 \| null | `{"verdict":"pass","label":"최종 검수 통과"}` | `round`가 `null`이면 `null` | 지금 단계 한 줄. 대시보드 업무 줄의 'N라운드째 · …'와 같은 판정 |
+| `…items[].stage` | 객체 \| null | `{"verdict":"pass","label":"최종 검수 통과"}` | `round`가 `null`이면 `null` | 지금 단계 한 줄. `round`를 정한 바로 그 라운드 묶음(업무에 연결된 실행)의 마지막 라운드로 판정한다. 판정 규칙과 문구는 대시보드 업무 줄의 'N라운드째 · …'와 같다 |
 | `…items[].stage.verdict` | 코드 | `"pending"` | — | `pending` 진행·검수 대기 · `pass` 검수 통과 · `changes` 수정 필요 · `exception` 검수 중단 · `unconfirmed` 연결 확인 필요 |
 | `…items[].stage.label` | 글자 | `"수정 진행 중"` | — | 표시용 문구(예: 구현 진행 중 · 수정 진행 중 · 검수 대기 · 검수 중 · 최종 검수 통과 · 수정 필요 · 연결 확인 필요) |
 | `…items[].next` | 글자(220자까지) | `"검수 결과 확인"` | `"다음 행동 미기록"` | 다음 행동. 늘 글자다 |
 | `…items[].note` | 객체 \| null | `{"text":"재검수 pass. CI 대기","at":"…","by":"app-감독"}` | `null` | '왜'(감독 기록). **`round`가 4 이상이고 진행 기록이 있을 때만** 값이 있다. 3라운드까지와 `round`가 `null`인 업무는 `null`. 기준은 카단이 적용하므로 받는 쪽은 `null`이 아니면 그린다 |
-| `…items[].note.text` | 글자(220자까지) | | — | 가장 최근 진행 기록. 넘으면 219자 + `…` |
-| `…items[].note.at` / `.by` | 시각 / 글자 | | — | 그 기록을 적은 시각과 역할 |
+| `…items[].note.text` | 글자(220자까지) | `"재검수 pass. CI 대기"` | — | 가장 최근 진행 기록. 넘으면 219자 + `…` |
+| `…items[].note.at` / `.by` | 시각 / 글자 | `"2026-12-02T04:15:00.000Z"` / `"app-감독"` | — | 그 기록을 적은 시각과 역할 |
 | `…items[].roles` | 배열(16개까지) | `[{"role":"app-감독","session":"kadan-app-감독"}]` | `[]` | 이 업무의 세션 맞대기용 이름. 책임 감독이 맨 앞, 그 뒤는 이 업무의 실행을 맡은 역할을 최근에 연결한 실행부터(중복 없음) |
 | `…items[].roles[].role` | 글자 | `"app-작업자"` | — | 역할 이름 |
 | `…items[].roles[].session` | 글자 | `"kadan-app-작업자"` | — | 카단의 세션 이름 규칙으로 만든 세션 이름. **받는 쪽은 이 값으로 자기 세션과 맞댄다**(규칙을 다시 만들지 않는다). 세션이 살아 있는지는 확인하지 않는다 |
@@ -226,14 +226,14 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 
 | 칸 | 타입 | 예시 | 비었을 때 | 뜻 |
 | --- | --- | --- | --- | --- |
-| `collectedAt` | 시각 | | 늘 있음 | 응답을 만든 시각 |
+| `collectedAt` | 시각 | `"2026-12-02T04:17:00.000Z"` | 늘 있음 | 응답을 만든 시각. ETag 계산에서 빠진다 |
 | `work.key` / `.title` / `.owner` | 글자 | `"app/work-login"` | — | 목록과 같은 뜻 |
 | `work.state` | 코드 | `"running"` | — | `running` 진행 중 · `hold` 일시정지 · `done` 완료 · `cancelled` 취소 |
-| `work.openedAt` / `.closedAt` | 시각 \| null | | `null` | 마지막으로 연 시각 / 끝난 업무의 마감 시각 |
+| `work.openedAt` / `.closedAt` | 시각 \| null | `"2026-12-01T09:08:00.000Z"` / `null` | `null` | 마지막으로 연 시각 / 끝난 업무의 마감 시각(끝나지 않았으면 `null`) |
 | `work.round` / `.stage` | 수 \| null / 객체 \| null | `4` | `null` | 목록과 같은 값. 끝난 업무는 둘 다 `null` |
 | `work.executionCount` | 수 | `8` | `0` | 이 업무에 연결된 실행 수 |
 | `work.roles` | 배열 | 목록과 같은 모양 | `[]` | 목록과 같은 뜻 |
-| `showNotes` | 참/거짓 | `true` | — | '왜'를 보이는 기준(4라운드째부터)을 넘었는가. `false`면 `notes`가 있어도 그리지 않는다 |
+| `showNotes` | 참/거짓 | `true` | — | '왜'를 보이는 기준(4라운드째부터)을 넘었는가: `rounds`에서 구현·수정·검수 단계가 있는 가장 큰 `number`가 4 이상이면 `true`. 업무 상태와 상관없이 판정하므로 끝난 업무(`work.round`가 `null`)도 7라운드까지 갔으면 `true`다. 라운드 번호를 병렬 번호표(100 이상)로 쓴 업무와 그런 단계가 없는 업무는 `false`. `false`면 `notes`가 있어도 그리지 않는다 |
 | `rounds` | 배열 | 아래 | `[]` | 라운드 번호 오름차순. 업무에 연결된 실행을 그 실행의 라운드 번호로 묶은 것이다(모든 단계 종류 포함) |
 | `rounds[].number` | 수 | `1` | — | 라운드 번호(연결할 때 적은 값 그대로) |
 | `rounds[].steps` | 배열 | 아래 | — | 그 라운드의 실행. 한 단계에 여러 장이 있을 수 있으므로 늘 배열이다. `registeredAt` 오름차순, 같으면 키 순 |
@@ -244,15 +244,15 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | `…steps[].state` | 코드 | `"done"` | 카드를 못 찾으면 `"unknown"` | 실행 카드의 지금 상태: `draft` `ready` `archived` `assigned` `running` `waiting` `hold` `done` `cancelled` `superseded` `unconfirmed` `orphaned` `failed` `needs-check` `unknown` |
 | `…steps[].result` | 코드 \| null | `"ok"` | `null` | 완료 표시의 결과: `ok` · `failed`. 아직 없거나 모르면 `null` |
 | `…steps[].outcome` | 코드 \| null | `"pass"` | `null` | 등록한 결과 판정: `implemented` · `pass` · `changes` · `exception`. 미등록이면 `null` |
-| `…steps[].registeredAt` | 시각 \| null | | `null` | 이 실행이 업무에 처음 연결된 시각 |
-| `…steps[].endedAt` | 시각 \| null | | 끝나지 않았으면 `null` | 완료(또는 취소·대체로 닫힌) 시각 |
+| `…steps[].registeredAt` | 시각 \| null | `"2026-12-01T11:27:00.000Z"` | `null` | 이 실행이 업무에 처음 연결된 시각 |
+| `…steps[].endedAt` | 시각 \| null | `"2026-12-01T11:33:00.000Z"` | 끝나지 않았으면 `null` | 완료(또는 취소·대체로 닫힌) 시각 |
 | `…steps[].durationMs` | 수 \| null | `360000` | 끝나지 않았거나 시각을 모르면 `null` | `endedAt − registeredAt`. 진행 중 경과는 받는 쪽이 `registeredAt`으로 계산한다 |
 | `notes` | 배열(최근 100개까지) | 아래 | `[]` | 감독 기록(업무의 진행 기록이 바뀐 줄). `at` 오름차순 |
 | `notesTotal` | 수 | `12` | `0` | 감독 기록 전체 수 |
-| `notes[].at` / `.by` | 시각 / 글자 | | — | 적은 시각과 역할 |
+| `notes[].at` / `.by` | 시각 / 글자 | `"2026-12-01T11:35:00.000Z"` / `"app-감독"` | — | 적은 시각과 역할 |
 | `notes[].text` | 글자 | `"검수 changes(중요 1)"` | — | 진행 기록 원문 전체 |
 | `notes[].link` | 코드 | `"matched"` | — | 단계에 어떻게 이었나: `recorded` 기록에 실행 키가 같이 적힘 · `matched` 글에 적힌 실행 ID로 카단이 맞춤 · `none` 잇지 못함 |
-| `notes[].executionKey` | 실행 키 \| null | | `link`가 `none`이면 `null` | 이어진 실행. `matched`는 글에서 처음 나오는 이 업무의 실행 ID다 |
+| `notes[].executionKey` | 실행 키 \| null | `"app/exec-2222bbbb-…"` | `link`가 `none`이면 `null` | 이어진 실행. `matched`는 글에서 처음 나오는 이 업무의 실행 ID다 |
 | `notes[].round` | 수 \| null | `2` | `link`가 `none`이면 `null` | 이어진 실행의 라운드. `null`인 기록을 받는 쪽이 시각으로 추측해 붙이지 않는다 |
 
 ### 예시
