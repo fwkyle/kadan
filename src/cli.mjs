@@ -207,9 +207,10 @@ export const COMMANDS = {
   work:async(args,flags)=>printWorkResult(args,await workCommand(args,flags,{
     home:ledgerHome(),by:resolveLedgerBy({env:process.env}),floor,
     closeRoles:input=>closeWorkRoles({...input,floor,callerRole:process.env.KADAN_ROLE||resolveLedgerBy({env:process.env}),warn:line=>console.error(line)}),
-    send:({role,pid,message,taskId,workKey,executionKey,roleProfile,transmit})=>guardedSend({
+    send:({role,pid,message,taskId,workKey,executionKey,roleProfile,allowOldRunner,transmit})=>guardedSend({
       floor:{...floor,send:(name,text,options)=>transmit(()=>floor.send(name,text,options))},
       session:sessionName(role),role,message,taskId,roleProfile,recordedPid:pid,
+      ...(allowOldRunner!==undefined?{allowOldRunner}:{}),
       mailContext:{workKey,executionKey},
     }),
     observeDone:s=>{
