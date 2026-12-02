@@ -423,7 +423,12 @@ test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·�
   for (const good of [TITLE_DASH, TITLE_LONG_DASH, TITLE_OVERFLOW]) {
     assert.equal(isClaudeTitleRule(good), true, `허용돼야 함: ${good}`);
   }
-  // 복사 뒤 화면에서도 창 흔적 잔존·아래 가로선 누락·일반 문장·코드 블록 인용 입력창은 거절한다(1f31c7c1-5).
+  // 복사 뒤 화면에서도 창 흔적 잔존·아래 가로선 누락·일반 문장·코드 블록 인용 입력창은 거절한다(1f31c7c1-5, a22bc32e-2).
+  // 뷰포트 잘림 경계(CommonMark 4.5):
+  //   - 닫힌 코드 블록(맨 ```·언어 지정 ```text 모두)은 바닥글 FENCE 검사로 거절한다.
+  //   - 닫히지 않은 명시적 시작 울타리(```text, ~~~md 등 정보 문자열 포함)는 위쪽 탐색으로 거절한다.
+  //   - 반면 정보 문자열 없는 맨 ```가 위쪽에만 있고 바닥글에 닫는 울타리가 없으면, 스크롤로 시작 울타리가
+  //     잘린 뒤 닫는 맨 울타리만 남은 정상 화면과 구별할 수 없어 정상 입력창 쪽을 우선한다.
   const badAfter = {
     '계정 창 제목 잔존 + 제목 입력창': `${TITLE_ACCOUNT}\n\n${TITLE_OVERFLOW}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
     '확인 창 제목 잔존 + 제목 입력창': `${TITLE_CONFIRM}\n\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
@@ -432,22 +437,45 @@ test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·�
     '들여쓴 문장 + ─ 위 ❯': `  일반 문장 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
     '1칸 들여쓴 일반 문장 + ─ 위 ❯': ` 응답 글의 마지막 줄입니다 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
     '가로선 대화 머리표 위 ❯': `── ⏺ 응답 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
-    '열린 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
-    '닫힌 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
+    '열린 언어 지정 코드 울타리(```text) 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`text\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '열린 언어 지정 코드 울타리(~~~md) 안 인용 입력창': `⏺ 예시입니다:\n~~~md\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '닫힌 맨 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
+    '닫힌 언어 지정 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`text\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
+    '시작 잘린 닫힌 코드 울타리 안 인용 입력창': `${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
     '바닥글 안 코드 울타리': `${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\`\n  ~/Dev/demo[main]`,
   };
   for (const [name, after] of Object.entries(badAfter)) {
     assert.equal(dialogs.normalPromptAtEnd(after), false, name);
   }
-  // 대조: 닫힌 코드 블록 뒤에 진짜 제목 입력창이 나오면 정상 입력창으로 인정한다.
-  const afterClosedFence = ['⏺ 예시:', '```', 'const x = 1;', '```', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER].join('\n');
-  assert.equal(dialogs.normalPromptAtEnd(afterClosedFence), true);
-  // 실제 autoCopyAccount에서 2단계 Enter 뒤 코드 블록 인용 입력창만 보이면 accepted로 오판하지 않는다.
-  const quotedFinish = pane({
-    initial: S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']}),
-    afterFirstEnter: S.copyConfirm({marked: 0}),
-    afterSecondEnter: badAfter['닫힌 코드 울타리 안 인용 입력창'],
-  });
-  const quotedOut = await quotedFinish.execute();
-  assert.deepEqual([quotedOut.result, quotedOut.reason], ['failed', 'result-unconfirmed']);
+  // 대조: 닫힌 코드 블록 뒤 정상 입력창 + 시작 울타리가 뷰포트 위로 잘려 닫는 맨 울타리(```)만 남은 정상 입력창(a22bc32e-2).
+  const goodAfterCases = {
+    '닫힌 코드 블록 뒤 진짜 제목 입력창': ['⏺ 예시:', '```', 'const x = 1;', '```', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER].join('\n'),
+    '뷰포트 잘림: 닫는 맨 울타리만 위쪽에 남은 정상 입력창': ['const scrolledOut = true;', '```', '⏺ 이어서 진행합니다.', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER].join('\n'),
+    '뷰포트 잘림: 닫는 맨 울타리 + 완성 코드 블록(언어 지정) + 정상 입력창': [
+      'const scrolledOut = true;', '```', '⏺ 수정 결과:', '```js', 'export const ok = true;', '```', '', TITLE_OVERFLOW, '❯', BOTTOM_RULE, AFTER_FOOTER,
+    ].join('\n'),
+    '뷰포트 잘림: 닫는 맨 울타리 + 완성 맨 코드 블록 + 정상 입력창': [
+      'const scrolledOut = true;', '```', '⏺ 로그:', '```', 'ok', '```', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER,
+    ].join('\n'),
+  };
+  for (const [name, after] of Object.entries(goodAfterCases)) {
+    assert.equal(dialogs.normalPromptAtEnd(after), true, name);
+    const p = pane({
+      initial: S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']}),
+      afterFirstEnter: S.copyConfirm({marked: 0}),
+      afterSecondEnter: after,
+    });
+    const out = await p.execute();
+    assert.deepEqual([out.result, out.reason], ['accepted', 'copy-continue'], name);
+  }
+  // 실제 autoCopyAccount에서 2단계 Enter 뒤 닫힌 울타리·열린 언어 지정 울타리 안 인용 입력창은 accepted로 오판하지 않는다.
+  for (const key of ['닫힌 맨 코드 울타리 안 인용 입력창', '닫힌 언어 지정 코드 울타리 안 인용 입력창', '열린 언어 지정 코드 울타리(```text) 안 인용 입력창']) {
+    const quotedFinish = pane({
+      initial: S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']}),
+      afterFirstEnter: S.copyConfirm({marked: 0}),
+      afterSecondEnter: badAfter[key],
+    });
+    const quotedOut = await quotedFinish.execute();
+    assert.deepEqual([quotedOut.result, quotedOut.reason], ['failed', 'result-unconfirmed'], key);
+  }
 });

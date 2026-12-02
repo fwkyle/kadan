@@ -276,6 +276,7 @@ export async function runWatch({
   const offlineFailures = new Map();
   const progressWatch = new ProgressWatch();
   const supervisorHealth = new SupervisorHealth();
+  const supervisorLimitCarry = new Map();
   let lastCycleAt = now();
   let lastCycleRecordedAt = null;
   // 감독 본인에게 보낼 놀고 있음 1단 알림 중 사람이 그 창에서 입력 중이라 미룬 것. 경보가 열려 있는 동안 다음 주기에 다시 시도한다.
@@ -390,6 +391,7 @@ export async function runWatch({
       if(activeAI&&!currentAI(activeAI))activeAI.controller.abort();
     }
     let aiStoreError=null;
+    let aiStoreFailed=false;
     if (scope) {
       const signature = JSON.stringify([[...scope.sessions].sort(),[...supervisorScope.sessions].sort()]);
       if (signature !== scopeSignature) {
@@ -398,16 +400,15 @@ export async function runWatch({
       }
       try {
         ai?.reports.retire(entries,cards,parents,works);
-        ai?.reports.retryHeld?.(entries,parents);
-        aiStoreFailures=0;
       }
-      // 한 주기 실패는 알리지 않고 다음 주기에 다시 한다. 3주기 연속이면 알린다.
-      catch { if(++aiStoreFailures>=3)aiStoreError={id:'watch-ai:store',kind:'감시AI오류',level:'AMBER',role:'감시 보고 저장소',reason:'report-error'}; }
+      // retryHeld는 감독 한도·선택 창 판정(suppressedSupervisorAI) 뒤에서 실행한다.
+      catch { aiStoreFailed=true; }
       for (const [key,failure] of judgeFailures) if (!observedSessions.has(failure.session)) judgeFailures.delete(key);
       for (const key of offlineFailures.keys()) if (!observedSessions.has(`kadan-${key.split(':')[1]}`)) offlineFailures.delete(key);
       // 대상 제외는 사망/회복이 아니다. 이전 비교·AI 결과와 알림을 조용히 퇴역시킨다.
       for (const session of roleStates.keys()) if (!scope.sessions.has(session)) roleStates.delete(session);
       for (const session of supervisorStates.keys()) if (!supervisorScope.sessions.has(session)) supervisorStates.delete(session);
+      for (const session of supervisorLimitCarry.keys()) if (!supervisorScope.sessions.has(session)) supervisorLimitCarry.delete(session);
       // 재시작 뒤에도 실제 호출 시각을 재사용한다. 예전 지문 없는 기록은 추측하지 않는다.
       for(const request of entries)if(request.kind==='watch-ai-request'&&request.source!=='supervisor-health'&&request.evidenceDigest){
         const at=Date.parse(request.t),previous=workerChecks.get(request.session);
@@ -518,9 +519,23 @@ export async function runWatch({
       : assessSupervisorLimits(supervisorScope.sessions, roles.observations, {
           excludedSessions: new Set([...(scope?.sessions ?? []), ...choice.handled]),
           activeAlerts,
+          carryCounts: supervisorLimitCarry,
         });
     const supervisorLimitSessions = new Set(supervisorLimitAlerts.map(a => a.session));
     const suppressedSupervisorAI = new Set([...choice.handled, ...supervisorLimitSessions]);
+    // 보류된 감시AI 보고 재발송은 감독 한도·선택 창 판정 뒤 실행해, 이미 한도인 감독의 과거 응답장애 보고를 취소한다.
+    if (scope) {
+      if (!aiStoreFailed) {
+        try { ai?.reports.retryHeld?.(entries, parents, { suppressedSupervisorSessions: suppressedSupervisorAI }); }
+        catch { aiStoreFailed = true; }
+      }
+      // 한 주기 실패는 알리지 않고 다음 주기에 다시 한다. 3주기 연속이면 알린다.
+      if (aiStoreFailed) {
+        if (++aiStoreFailures >= 3) aiStoreError = { id: 'watch-ai:store', kind: '감시AI오류', level: 'AMBER', role: '감시 보고 저장소', reason: 'report-error' };
+      } else {
+        aiStoreFailures = 0;
+      }
+    }
     // 한도·선택 창에 진입한 감독의 진행 중·대기 중 관찰AI를 즉시 중단하고, 뒤늦은 결과·기존 감시AI오류도 억제한다.
     if (!observationError && suppressedSupervisorAI.size > 0) {
       for (const [role, job] of queuedAI) {

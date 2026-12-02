@@ -254,7 +254,7 @@ export class WatchReports {
       taskId:request.taskId,alertKind:'전달실패',level:report.level,recipient:escalation.recipient,delivered:escalation.delivery==='sent'});
     return this.completed(request,{...report,recipient,delivery,escalation},reported?true:undefined);
   }
-  retryHeld(entries,parents) {
+  retryHeld(entries,parents,{suppressedSupervisorSessions=null}={}) {
     const deliveries=new Map(entries.filter(e=>e.kind==='watch-ai-delivery').map(e=>[e.requestId,e]));
     for(const pending of deliveries.values()) {
       if(!pending.held)continue;
@@ -268,8 +268,10 @@ export class WatchReports {
         // 회복 뒤 재발한 새 알림이 옛 보류 알림을 대체한다. 같은 문제의 notify:false 재확인은 제외한다.
         const latestNotification=report&&fresh.findLast(e=>e.kind==='watch-ai-report'
           &&e.accepted&&e.notify&&e.key===report.key);
+        // 대상 감독이 이미 한도·선택 창 억제 상태면 보류된 과거 감독 관찰 보고는 재발송하지 않고 취소한다.
+        const suppressed=request?.source==='supervisor-health'&&Boolean(suppressedSupervisorSessions?.has(request.session));
         // 같은 묶음(bundleOf)으로 바뀐 판정은 보류 알림을 대체하지 않으므로 취소하지 않는다. 정상 대기로 바뀌었거나 새 알림이 대체하면 취소한다.
-        const valid=request&&current&&current.level===report.level
+        const valid=!suppressed&&request&&current&&current.level===report.level
           &&latestNotification?.requestId===report.requestId
           &&bundleOf(current)===bundleOf(report)
           &&currentRequest(request,this.readCards(),fresh,parents,this.readEffectiveWorks(fresh));

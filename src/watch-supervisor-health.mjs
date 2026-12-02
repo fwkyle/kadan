@@ -68,29 +68,50 @@ function sameAsJudgedNormal(entries, session, screen, now) {
   return REUSABLE_VERDICTS.has(report?.verdict) && changeDigest(screen) === request.observationDigest;
 }
 
+// 살아 있는 감독 세션에 열린 한도 경보가 있을 때 일시 화면 읽기 실패(빈 화면·공백·예외)·PID 불일치를 이월하는 최대 연속 순회 수.
+// 이 상한을 넘겨 3순회 연속 이상 읽히지 않으면 이월을 멈추고 한도 경보를 해소해 기존 '모름'·감독 관찰 경로로 넘긴다.
+export const MAX_LIMIT_CARRY_CYCLES = 2;
+
 // 감독·슈퍼감독 화면 끝의 실제 사용 한도(Claude·Codex·agy)를 결정식으로 판정한다.
 // 인용·우편·하위 한도 경보를 화면에 띄운 정상 감독 화면은 currentUsageLimit이 거른다. 비서·제외 세션은 보지 않는다.
 // 경보 id는 세션 단위(`supervisor-limit:<session>`)로 고정해 같은 한도의 상세→바닥글 전환·카운트다운 단위 변동·재시작에서도 중복하지 않는다.
-// 살아 있는 감독 세션의 일시 화면 읽기 실패·PID 불일치 순회에는 이미 열린 한도 경보를 이월해 깜빡임·중복을 막고, 세션 종료(`alive === false`)나 정상 복귀 시 해소한다.
-export function assessSupervisorLimits(sessions, observations, {excludedSessions = null, activeAlerts = null} = {}) {
+// 살아 있는 감독 세션의 일시 화면 읽기 실패(예외·빈 문자열·공백 전용)·PID 불일치 순회에는 이미 열린 한도 경보를 최대 MAX_LIMIT_CARRY_CYCLES 순회까지만 이월해
+// 깜빡임·중복을 막고, 상한 초과·세션 종료(`alive === false`)·정상 복귀 시 해소한다.
+export function assessSupervisorLimits(sessions, observations, {excludedSessions = null, activeAlerts = null, carryCounts = null} = {}) {
   const openBySession = new Map();
   for (const alert of activeAlerts ?? []) {
     if (alert?.session && alert.id === `supervisor-limit:${alert.session}`) openBySession.set(alert.session, alert);
   }
+  if (carryCounts) {
+    for (const session of carryCounts.keys()) {
+      if (!sessions?.has(session)) carryCounts.delete(session);
+    }
+  }
   const alerts = [];
   for (const session of sessions ?? []) {
-    if (excludedSessions?.has(session)) continue;
+    if (excludedSessions?.has(session)) { carryCounts?.delete(session); continue; }
     const seen = observations.get(session);
-    if (!seen || seen.alive === false) continue;
+    if (!seen || seen.alive === false) { carryCounts?.delete(session); continue; }
     const role = seen.role ?? session.slice(6);
-    if (role === SECRETARY) continue;
-    const unreadable = seen.alive !== true || typeof seen.screen !== 'string'
+    if (role === SECRETARY) { carryCounts?.delete(session); continue; }
+    const unreadable = seen.alive !== true
+      || Boolean(seen.screenError)
+      || typeof seen.screen !== 'string'
+      || seen.screen.trim() === ''
       || (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid));
     if (unreadable) {
       const open = openBySession.get(session);
-      if (open) alerts.push(open);
+      if (!open) { carryCounts?.delete(session); continue; }
+      const carried = (carryCounts?.get(session) ?? 0) + 1;
+      if (carried <= MAX_LIMIT_CARRY_CYCLES) {
+        carryCounts?.set(session, carried);
+        alerts.push(open);
+      } else {
+        carryCounts?.delete(session);
+      }
       continue;
     }
+    carryCounts?.delete(session);
     const limit = currentUsageLimit(seen.screen);
     if (!limit) continue;
     alerts.push({

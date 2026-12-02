@@ -4,12 +4,16 @@ import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {runWatch} from '../src/watch-runner.mjs';
+import {WatchReports} from '../src/watch-report.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {
   STOP_PHRASES, SUPERVISOR_ERROR_PATTERN, currentStopPhrases, currentUsageLimit, phraseOfLine,
 } from '../src/watch-stop-phrases.mjs';
 import {isClaudeTitleRule, claudeLimitLine, claudeLimitFooter} from '../src/claude-limit-line.mjs';
-import {SupervisorHealth, SUPERVISOR_CHECK_MS, SUPERVISOR_ERROR_MS, assessSupervisorLimits} from '../src/watch-supervisor-health.mjs';
+import {SupervisorHealth, SUPERVISOR_CHECK_MS, SUPERVISOR_ERROR_MS, MAX_LIMIT_CARRY_CYCLES, assessSupervisorLimits} from '../src/watch-supervisor-health.mjs';
 import {buildSupervisorScope} from '../src/watch-scope.mjs';
 import {clockTime, formatAlertBody, seedAlertState} from '../src/watch-alert-body.mjs';
 import {accountSwitchDialog, choiceDialog, dialogSample, normalPromptAtEnd} from '../src/choice-dialog.mjs';
@@ -296,7 +300,7 @@ const SETTINGS = {
 
 async function runSupervisorWatch({
   screens, until = 70, seed = [], extraEntries = [], judge = true,
-  bossHarness = 'claude', topHarness = 'claude', copy = null, onAI = null, list = null,
+  bossHarness = 'claude', topHarness = 'claude', copy = null, onAI = null, list = null, reports = null,
 } = {}) {
   fs.writeFileSync(settingsPath(ledgerHome()), JSON.stringify(SETTINGS));
   const W = 'qa-worker', BOSS = 'qa-boss', TOP = 'qa-top';
@@ -337,7 +341,7 @@ async function runSupervisorWatch({
     ...(judge ? {
       judgeCmd: 'fake', judgeCooldownMs: 60_000,
       ai: {
-        reports: {retire: () => {}},
+        reports: reports ?? {retire: () => {}},
         run: args => {
           aiCalls.push({minute, source: args.source, role: args.role, check: args.input?.check});
           return onAI ? onAI(args, minute) : {ok: true};
@@ -696,4 +700,116 @@ test('2라운드 회귀(1f31c7c1-2·e154d62b-5): 관찰AI 실행 중 감독이 �
     rPre.records.some(e => e.kind === 'alert' && e.id === 'ai-call:supervisor-health:qa-boss' && e.resolved && e.minute === 0),
     '기존 supervisor-health 감시AI오류는 한도 진입 즉시 정리·해소됨',
   );
+});
+
+test('3라운드 회귀(1f31c7c1-4): 빈 문자열("")·공백 전용(" \\n") 일시 읽기 실패(1~2순회)에서 한도 경보를 이월하고 정상 복귀 시 해소한다', async () => {
+  assert.equal(MAX_LIMIT_CARRY_CYCLES, 2);
+  // 0분 한도 → 1분 빈 문자열("") → 2분 공백 전용(" \n  \n") → 3분 한도 → 4분 정상 화면
+  const r = await runSupervisorWatch({
+    until: 6, judge: false,
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => (m === 1 ? '' : m === 2 ? ' \n  \n' : m < 4 ? SAMPLE_CONDUCTOR_TITLED : NORMAL_IDLE),
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const bossLimits = r.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(bossLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [4, true]], '빈 화면·공백 2순회는 이월, 정상 복귀(4분)에서만 해소');
+  assert.equal(r.sent.filter(s => s.role === 'qa-top' && /한도 kadan-qa-boss/u.test(s.message)).length, 1);
+  assert.deepEqual(r.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss'), []);
+});
+
+test('3라운드 회귀(24676343-1): PID 불일치·읽기 실패가 연속 3순회 이상 지속되면 한도 경보를 해소하고 모름 경보로 전환한다', async () => {
+  // 1) PID 불일치 지속: 0분 한도 → 1~2분 이월 유지 → 3분(연속 3순회) 한도 해소 + 모름 경보 열림
+  const rPid = await runSupervisorWatch({
+    until: 6, judge: false,
+    list: (m, starts) => starts.map(s => ({session: s.session, pid: s.role === 'qa-boss' && m >= 1 ? 999 : s.panePid})),
+    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => SAMPLE_CONDUCTOR_TITLED, 'qa-top': () => NORMAL_IDLE},
+  });
+  const pidLimits = rPid.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(pidLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [3, true]], '1~2분은 이월 유지, 3분(3순회 연속)에 한도 해소');
+  const pidUnknown = rPid.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss' && !e.resolved);
+  assert.deepEqual(pidUnknown.map(e => [e.minute, e.id]), [[3, 'supervisor-health:kadan-qa-boss']], '3분에 supervisor-health 모름 경보로 전환');
+
+  // 2) 화면 읽기 실패(예외) 지속: 0분 한도 → 1~2분 이월 유지 → 3분 한도 해소 + 모름 경보 전환
+  const rErr = await runSupervisorWatch({
+    until: 6, judge: false,
+    screens: {
+      'qa-worker': () => NORMAL_IDLE,
+      'qa-boss': m => { if (m >= 1) throw new Error('persistent capture failure'); return SAMPLE_CONDUCTOR_TITLED; },
+      'qa-top': () => NORMAL_IDLE,
+    },
+  });
+  const errLimits = rErr.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(errLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [3, true]], '읽기 실패 3순회 연속 시 한도 해소');
+  const errUnknown = rErr.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss' && !e.resolved);
+  assert.deepEqual(errUnknown.map(e => [e.minute, e.id]), [[3, 'supervisor-health:kadan-qa-boss']], '읽기 실패 3순회 연속 시 모름 경보 전환');
+
+  // 3) 빈 화면("") 3순회 지속 시에도 3분에 한도 경보 해소(영구 고착 없음)
+  const rEmpty = await runSupervisorWatch({
+    until: 5, judge: false,
+    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': m => (m >= 1 ? '' : SAMPLE_CONDUCTOR_TITLED), 'qa-top': () => NORMAL_IDLE},
+  });
+  const emptyLimits = rEmpty.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+  assert.deepEqual(emptyLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [3, true]], '빈 화면 3순회 연속 시에도 한도 해소');
+});
+
+test('3라운드 회귀(a22bc32e-1): 보류된 supervisor-health 보고가 있을 때 대상 감독이 이미 한도 화면이면 보류 보고를 취소하고 한도 경보만 발송한다', async () => {
+  const runHeldCase = async ({bossScreen}) => {
+    const repHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-held-sup-'));
+    const parents = new Map([['qa-worker', 'qa-boss'], ['qa-boss', 'qa-top'], ['qa-top', '@user']]);
+    const live = [
+      {session: 'kadan-qa-worker', pid: 1},
+      {session: 'kadan-qa-boss', pid: 2},
+      {session: 'kadan-qa-top', pid: 3},
+    ];
+    const card = {id: 'exec-1', key: 'qa/exec-1', role: 'qa-worker', board: 'qa', status: 'assigned', workType: 'execution', activity: 'running', activityRole: 'qa-worker', activityAt: stamp(0), at: stamp(0)};
+    const work = {key: 'qa/work-1', owner: 'qa-boss', status: 'open', board: 'qa', executions: [{key: 'qa/exec-1'}], at: stamp(0)};
+    appendLedger({kind: 'start', role: 'qa-worker', session: 'kadan-qa-worker', panePid: 1, harness: 'claude', t: stamp(0)}, repHome);
+    appendLedger({kind: 'start', role: 'qa-boss', session: 'kadan-qa-boss', panePid: 2, harness: 'claude', t: stamp(0)}, repHome);
+    appendLedger({kind: 'start', role: 'qa-top', session: 'kadan-qa-top', panePid: 3, harness: 'claude', t: stamp(0)}, repHome);
+    appendLedger({kind: 'send', role: 'qa-worker', session: 'kadan-qa-worker', taskId: 'exec-1', executionKey: 'qa/exec-1', workKey: 'qa/work-1', by: 'qa-boss', t: stamp(0)}, repHome);
+
+    let holdFirst = true;
+    const reportSent = [];
+    const reports = new WatchReports({
+      home: repHome,
+      now: () => EPOCH + 60_000,
+      readCards: () => [card],
+      readWorks: () => [work],
+      floor: {list: () => live},
+      send: (role, message) => {
+        if (holdFirst) {
+          holdFirst = false;
+          throw Object.assign(new Error('human active'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent'});
+        }
+        reportSent.push({role, message});
+      },
+    });
+    const req = reports.request({source: 'supervisor-health', role: 'qa-boss', parents, routes: new Map(), superRole: 'qa-top'});
+    const sub = reports.submit(req.requestId, '응답장애', '이전 순회 응답장애 보류 보고');
+    assert.equal(sub.delivery, 'not-sent');
+    const preRows = readLedger(repHome);
+    assert.equal(preRows.findLast(e => e.kind === 'watch-ai-delivery' && e.requestId === req.requestId)?.held, true, '보고가 보류 상태로 기록됨');
+
+    const r = await runSupervisorWatch({
+      until: 2, judge: true, reports,
+      extraEntries: preRows.filter(e => e.kind.startsWith('watch-ai-')),
+      screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => bossScreen, 'qa-top': () => NORMAL_IDLE},
+    });
+    const finalDelivery = readLedger(repHome).findLast(e => e.kind === 'watch-ai-delivery' && e.requestId === req.requestId);
+    return {r, reportSent, finalDelivery};
+  };
+
+  // 1) 대상 감독이 이미 한도 화면이면: 보류된 과거 응답장애 보고는 취소되고 한도 경보만 발송된다.
+  const limited = await runHeldCase({bossScreen: SAMPLE_CONDUCTOR_TITLED});
+  assert.equal(limited.reportSent.length, 0, '한도 중인 감독의 보류 보고는 재발송하지 않는다');
+  assert.deepEqual([limited.finalDelivery?.held, limited.finalDelivery?.delivery], [false, 'cancelled']);
+  assert.equal(limited.r.sent.filter(s => s.role === 'qa-top' && /한도 kadan-qa-boss/u.test(s.message)).length, 1, '한도 경보만 1회 발송');
+
+  // 2) 대조: 대상 감독이 정상 화면이면 보류된 보고가 정상 재발송된다.
+  const normal = await runHeldCase({bossScreen: NORMAL_IDLE});
+  assert.equal(normal.reportSent.length, 1, '정상 화면 감독은 보류 보고가 정상 재발송된다');
+  assert.equal(normal.reportSent[0].role, 'qa-top');
+  assert.equal(normal.finalDelivery?.delivery, 'sent');
 });

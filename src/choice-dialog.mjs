@@ -11,6 +11,7 @@ import { isClaudeTitleRule } from "./claude-limit-line.mjs";
 import { CONTROL_SEQUENCES, hasTrustPrompt, hasAgyTrustPrompt } from "./floor-tmux.mjs";
 
 const FENCE = /^\s*(```|~~~)/u;
+const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/u;
 const MARK = /^(\s*)([❯❭›>])\s+(\S.*?)\s*$/u;
 // 일하는 중 표시가 창 덩어리 안에 있으면 선택 창이 아니다(일하는 화면의 목록·인용).
 const WORKING = /esc to interrupt|^\s*[✻✶✳✢✽·*⏺•]\s+\S+(?:…|\.\.\.)\s*\(|^\s*⎿\s+Running(?:…|\.\.\.)/iu;
@@ -274,13 +275,35 @@ export function genericChoiceDialog(screen) {
 // 정상 입력창: 줄 첫 칸의 ❯ 줄이 가로선(위쪽은 Claude 세션 제목 가로선 포함) 두 줄 바로 사이에 있고(추천 문구·쓰던 글이 있어도 된다),
 // 그 아래 바닥글 8줄까지가 화면 끝이다(Claude 입력칸 모양, docs/flows.md "입력칸 추천 문구"와 같은 기준).
 // 바닥글 자리에 응답·도구 줄이나 또 다른 ❯ 줄이 있으면 아니다.
+// 뷰포트 잘림을 감안한 코드 울타리 판정(CommonMark 4.5 근거).
+// 보이는 화면만 읽을 때는 위쪽 코드 블록의 시작 울타리가 스크롤 밖으로 잘려 닫는 맨 울타리(```)만 남을 수 있다.
+// CommonMark에서 닫는 울타리는 정보 문자열이 붙을 수 없으므로, 정보 문자열이 붙은 명시적 시작 울타리(예: ```text, ~~~md)가
+// 같은 문자·같은 길이 이상의 닫는 맨 울타리로 닫히지 않은 경우만 '열린 코드 블록 안'으로 판정한다.
+// 닫힌 코드 블록(맨 울타리·언어 울타리 모두) 안 인용 입력창은 아래쪽 composerBoxAt의 바닥글 FENCE 검사로 거절한다.
+// 받아들인 경계: 시작 울타리가 정보 문자열 없는 맨 ```이고 닫는 울타리도 아직 그려지지 않은 경우는
+// 스크롤로 잘린 닫는 맨 울타리와 보이는 화면만으로 구별할 수 없어, 닫는 맨 울타리 오탐(result-unconfirmed) 방지를 우선한다.
+function insideOpenExplicitFence(lines, end) {
+  let open = null;
+  for (let i = 0; i < end; i++) {
+    const m = FENCE_LINE.exec(lines[i]);
+    if (!m) continue;
+    const ch = m[1][0], len = m[1].length, info = m[2].trim();
+    if (open) {
+      if (ch === open.ch && len >= open.len && info === "") open = null;
+    } else if (info !== "" && !(ch === "`" && info.includes("`"))) {
+      open = { ch, len };
+    }
+  }
+  return open !== null;
+}
+
 const COMPOSER_FOOTER_LINES = 8;
 function composerBoxAt(lines) {
   for (let at = lines.length - 2; at >= 1; at--) {
     if (!/^❯(?:\s|$)/u.test(lines[at])
       || !(HRULE.test(lines[at - 1]) || isClaudeTitleRule(lines[at - 1]))
       || !HRULE.test(lines[at + 1])) continue;
-    if (insideFence(lines, at) || insideFence(lines, at - 1)) continue;
+    if (insideOpenExplicitFence(lines, at)) continue;
     const footer = lines.slice(at + 2).filter((line) => line.trim() !== "");
     return footer.length <= COMPOSER_FOOTER_LINES
       && !footer.some((line) => PROMPT_LINE.test(line) || TRANSCRIPT_HEAD.test(line) || HRULE.test(line) || FENCE.test(line)) ? at : -1;
