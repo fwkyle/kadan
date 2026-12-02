@@ -387,22 +387,14 @@ test("메모리 1차·스왑 2차·CPU 3차 — 2026-08-09 스왑 22.5GB로 기�
 });
 
 test("메모리 관문 25%/15% — 2026-08-09 사망과 2026-08-11 오탐을 함께 검토한 값(card-26)", () => {
+  // 25%/15%는 지금 Linux(MemAvailable)만 쓴다. 맥은 2026-12-02부터 압축 공간 판정(judgeMemory)이다.
   const memoryLevel = (freePercent) =>
-    collectResources((command, args) => {
-      if (command === "memory_pressure") {
-        return {
-          status: 0,
-          stdout: `System-wide memory free percentage: ${freePercent}%`,
-        };
-      }
-      if (args.includes("vm.swapusage")) {
-        return { status: 0, stdout: "total = 0.00M used = 0.00M free = 0.00M" };
-      }
-      if (args.includes("vm.loadavg")) {
-        return { status: 0, stdout: "{ 0.00 0.00 0.00 }" };
-      }
-      return { status: 0, stdout: "12" };
-    }, { platform: "darwin" }).current.memory;
+    collectResources(() => { throw new Error("spawn은 호출되면 안 된다"); }, {
+      platform: "linux",
+      readFile: () => `MemTotal: 1000 kB\nMemAvailable: ${freePercent * 10} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB`,
+      loadavg: () => [0, 0, 0],
+      cpus: () => Array.from({ length: 12 }),
+    }).current.memory;
 
   assert.deepEqual(
     [26, 25, 16, 15, 14].map(memoryLevel),

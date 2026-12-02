@@ -4,16 +4,17 @@
 // 내려오지 않아(11/13~17 정상 3.4일 중앙값 6.9GiB) 계속 대기를 만들어 뺐다(2026-11-22 [kyle]).
 // "압축 공간"은 감시기(watch-machine-memory.mjs)와 같은 정의다: max(세그먼트 비율, 보관 페이지 비율).
 // 문턱 숫자는 실측으로 정한 값이 아니라 시작값이다. 끄는 스위치는 파일이나 환경 변수 하나다.
+// 판정 자체는 memory-verdict.mjs의 judgeMemory 하나가 한다(2026-12-02). 여기는 그 값을 관문이 쓰던 모양으로 돌려준다.
 import fs from 'node:fs';
 import path from 'node:path';
+import {MEMORY_PRESSURE_CRITICAL, MEMORY_START_MAX_PCT, MEMORY_STOP_PCT, judgeMemory,
+  memoryEvidence} from './memory-verdict.mjs';
 
-// 시작 관문: 압축 공간이 이 값 이상이거나 압박 단계가 위급이면 시작하지 않고 기다린다.
-export const MEMORY_START_MAX_PCT = 75;
-// 실행 중 보호: 기준 둘을 따로 센다. (가) 압축 공간이 이 값 이상, (나) 압박 위급이면서 MEMORY_START_MAX_PCT 이상.
+// 시작 관문: 압축 공간이 MEMORY_START_MAX_PCT 이상이거나 압박 단계가 위급이면 시작하지 않고 기다린다.
+// 실행 중 보호: 기준 둘을 따로 센다. (가) 압축 공간이 MEMORY_STOP_PCT 이상, (나) 압박 위급이면서 MEMORY_START_MAX_PCT 이상.
 // 어느 한쪽이 연속 MEMORY_STOP_STREAK번이면 끊는다. 두 기준을 한 번씩 번갈아 만족한 것은 끊는 근거가 아니다.
-export const MEMORY_STOP_PCT = 85;
+export {MEMORY_PRESSURE_CRITICAL, MEMORY_START_MAX_PCT, MEMORY_STOP_PCT};
 export const MEMORY_STOP_STREAK = 2;
-export const MEMORY_PRESSURE_CRITICAL = 4;
 // 시작 전 다시 재는 간격이자 실행 중 읽는 간격.
 export const MEMORY_POLL_MS = 5000;
 // 시작 전 메모리가 풀리길 기다리는 최대 시간.
@@ -28,38 +29,32 @@ export const MEMORY_STOP_EXIT = 76;
 export const MEMORY_OFF_FILE = 'memory-check.off';
 export const MEMORY_OFF_ENV = 'KADAN_MEMORY_CHECK';
 
-const PRESSURE_NAME = {1: '정상', 2: '경고', 4: '위급'};
-const percent = value => `${value.toFixed(1)}%`;
-
 // readMachineMemory()의 결과에서 압축 공간 비율. 두 축을 모두 읽지 못했으면(known이 true가 아니면) null이다.
+// known인데 한 축이 빈 표본(readMachineMemory는 만들지 않는다)은 예전처럼 읽힌 축의 값을 낸다.
+// 관문 판정(judgeStart·judgeRunning)은 그런 표본을 못 읽음으로 막는다(예전에도 예외가 나 못 읽음으로 처리됐다).
 export function compressorPct(sample) {
-  if (sample?.known !== true) return null;
-  return Math.max(sample.segmentPct, sample.pagePct);
+  return sample?.known === true ? judgeMemory(sample).readMaxPct : null;
 }
+
+// 관문 로그의 퍼센트는 옛 문구 그대로 반올림이다(84.96%가 "85.0%"로 보인다). 판정을 말할 때는 `kadan memory`를 쓴다.
+const logPercent = value => `${value.toFixed(1)}%`;
 
 // 대기·종료 줄에 쓰는 잰 값 한 줄. 스왑은 참고로만 보이고 판정에 쓰지 않는다.
 export function describeMemory(sample) {
-  const used = compressorPct(sample);
-  if (used === null) return '못 읽음';
+  if (judgeMemory(sample).compressorPct === null) return '못 읽음';
   const swap = Number.isFinite(sample.swapUsedMb) ? `${(sample.swapUsedMb / 1024).toFixed(1)}G` : '모름';
-  return `압축 공간 ${percent(used)}(세그먼트 ${percent(sample.segmentPct)}·보관 페이지 ${percent(sample.pagePct)})`
-    + `·압박 ${PRESSURE_NAME[sample.pressure] ?? '모름'}·스왑 ${swap}(참고)`;
+  return `${memoryEvidence(sample, logPercent)}·스왑 ${swap}(참고)`;
 }
 
 // 시작해도 되는지. 못 읽은 값은 막는다(ok false). 압박 단계를 못 읽으면 위급이 아닌 것으로 본다.
 export function judgeStart(sample) {
-  const used = compressorPct(sample), line = describeMemory(sample);
-  if (used === null) return {ok: false, line};
-  return {ok: used < MEMORY_START_MAX_PCT && sample.pressure !== MEMORY_PRESSURE_CRITICAL, line};
+  return {ok: judgeMemory(sample).startOk, line: describeMemory(sample)};
 }
 
 // 도는 중의 읽기 한 번이 두 기준을 각각 만족하는가. 못 읽은 값은 read false이고 끊는 근거로 쓰지 않는다.
 // over는 (가) 압축 공간 MEMORY_STOP_PCT 이상, critical은 (나) 압박 위급이면서 MEMORY_START_MAX_PCT 이상이다.
 export function judgeRunning(sample) {
-  const used = compressorPct(sample), line = describeMemory(sample);
-  if (used === null) return {read: false, over: false, critical: false, line};
-  return {read: true, over: used >= MEMORY_STOP_PCT,
-    critical: sample.pressure === MEMORY_PRESSURE_CRITICAL && used >= MEMORY_START_MAX_PCT, line};
+  return {...judgeMemory(sample).running, line: describeMemory(sample)};
 }
 
 // 연속 셈 두 개. 읽은 값이 기준을 만족하면 그 셈만 +1, 아니면 그 셈을 0으로 되돌린다(한 값이 둘 다 만족하면 둘 다 센다).

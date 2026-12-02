@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import {runWatch} from './helpers/watch-runner.mjs';
 import {collectResources} from '../src/watch-resource.mjs';
+import {VM_STAT_TOTAL_BYTES,memorySpawn,sysctlText} from './helpers/machine-memory-fixture.mjs';
 import {assessResources} from '../src/watch.mjs';
 import {buildWallSnapshot,renderWallHtml} from '../src/wall.mjs';
 const lt=n=>[...String(n)].map(d=>'ghijklmnop'[d]).join(''); // 숫자만 바뀐 화면은 변화로 치지 않으므로 글자로 바꾼다
@@ -95,11 +96,15 @@ test('같은 자원 상황에서 실제 죽음·전달 실패는 기존 수신�
 });
 
 test('대시보드는 자원 수집의 메모리·스왑·CPU 원측정과 선택 평가를 계속 사용한다',()=>{
- const snapshot=buildWallSnapshot({collect:()=>collectResources(command=>({status:0,stdout:command==='memory_pressure'
-  ?'System-wide memory free percentage: 10%':'used = 321.50M'}),
-  {platform:'darwin',loadavg:()=>[1,5.25,3],cpus:()=>Array.from({length:4})})});
- assert.deepEqual(snapshot,{resources:{current:{memory:'critical',freePercent:10,swapUsed:321.5,load5:5.25,ncpu:4},ncpu:4},resourceError:null});
+ // 맥의 메모리는 관문과 같은 판정이다(2026-12-02): 세그먼트 92% → 위급 → critical. 여유율은 더 읽지 않는다.
+ const snapshot=buildWallSnapshot({collect:()=>collectResources(memorySpawn({sysctl:sysctlText({segments:920,swapUsedM:321.5})}),
+  {platform:'darwin',loadavg:()=>[1,5.25,3],cpus:()=>Array.from({length:4}),totalmem:()=>VM_STAT_TOTAL_BYTES})});
+ const {verdict,...current}=snapshot.resources.current;
+ assert.deepEqual({...snapshot,resources:{...snapshot.resources,current}},
+  {resources:{current:{memory:'critical',freePercent:null,swapUsed:321.5,load5:5.25,ncpu:4},ncpu:4},resourceError:null});
+ assert.equal(verdict.level,'위급');
  const html=renderWallHtml({tree:[],entries:[],collectedAt:new Date(t),ledgerLines:0,judge:true,...snapshot});
- assert.match(html,/메모리 여유 10% \(critical\) · 스왑 321\.50MB · CPU 5분 5\.25\/4/);
+ assert.match(html,/자원 · 맥 메모리 판정: 위급 — 압축 공간 92\.0%.*참고: 여유 메모리 5\.6GB·스왑 사용 0\.3GB · CPU 5분 5\.25\/4/);
+ assert.doesNotMatch(html,/메모리 여유 \d+%/);
  assert.match(html,/RED \(memory, cpu\)/);
 });
