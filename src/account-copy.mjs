@@ -47,8 +47,10 @@ const SCREEN_CHANGED = "KADAN_ACCOUNT_SCREEN_CHANGED";
 //                      verify가 던지면 보내지 않는다. 검사에 걸리면 던진다(error.code).
 //   paneLive()         같은 세션·같은 pane PID·살아 있는 pane이면 true.
 //   attempt()          첫 키 직전에 한 번 부른다(원장에 시도를 남긴다). 던지면 키를 보내지 않는다 — 세대당 1회를 기록 없이 넘기지 않는다.
+//   previousAccepted   같은 세대의 직전 accepted 기록의 { from, to } 또는 null. 다시 읽은 화면의 (from, to)가 이와 같으면 키를 보내지 않고 already-attempted.
 //   sleep(ms)          기다림(Promise). now() 지금 시각(ms).
 export async function autoCopyAccount({ home, read, key, paneLive, attempt = () => {}, sleep, now = Date.now,
+  previousAccepted = null,
   stepMs = 300, retryMs = 1200, settleMs = 1000, armMs = CONFIRM_ARM_MS, tries = 10, intervalMs = 300,
   doneTries = DONE_TRIES, doneIntervalMs = DONE_INTERVAL_MS } = {}) {
   let screen;
@@ -59,6 +61,9 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
   // 계정 창으로 읽히지 않을 때 "창이 사라졌다"고 답하는 것은 긍정 근거가 있을 때뿐이다(원칙 E·C): 창의 흔적이 없고 화면 끝이 정상 입력창이다.
   // 제목이나 창의 줄이 남았거나 모양을 모르면 사라진 것이 아니다 — 누르지 않고 "모양 모름"으로 돌려줘 그 주기에 알리게 한다.
   if (!dialog) return normalPromptAtEnd(screen) ? null : { result: "unrecognized", reason: "shape-unknown", keys: [], screens: {} };
+  if (previousAccepted?.from && previousAccepted?.to && dialog.started === previousAccepted.from && dialog.now === previousAccepted.to) {
+    return { result: "skipped", reason: "already-attempted", keys: [], screens: {} };
+  }
   const keys = [], screens = { account: dialogSample(screen) };
   const outcome = (result, reason) => ({ result, reason, keys, from: dialog.started, to: dialog.now, screens });
   if (fs.existsSync(path.join(home, ACCOUNT_COPY_OFF))) return outcome("skipped", "switch-off");

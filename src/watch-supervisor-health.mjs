@@ -1,7 +1,8 @@
 import {recentLetters} from './mailbox-queries.mjs';
 import {workEntries} from './handover-state.mjs';
 import {taskIdentity} from './task-identity.mjs';
-import {SUPERVISOR_ERROR_PATTERN} from './watch-stop-phrases.mjs';
+import {SUPERVISOR_ERROR_PATTERN, currentUsageLimit} from './watch-stop-phrases.mjs';
+import {SECRETARY} from './mailbox.mjs';
 import {statusProgress} from './watch-status-line.mjs';
 import {readToolTimeout} from './watch-tool-timeout.mjs';
 import {changeDigest} from './watch-roles.mjs';
@@ -67,8 +68,73 @@ function sameAsJudgedNormal(entries, session, screen, now) {
   return REUSABLE_VERDICTS.has(report?.verdict) && changeDigest(screen) === request.observationDigest;
 }
 
+// 살아 있는 감독 세션에 열린 한도 경보가 있을 때 일시 화면 읽기 실패(빈 화면·공백·예외)·PID 불일치를 이월하는 최대 연속 순회 수.
+// 이 상한을 넘겨 3순회 연속 이상 읽히지 않으면 이월을 멈추고 한도 경보를 해소해 기존 '모름'·감독 관찰 경로로 넘긴다.
+export const MAX_LIMIT_CARRY_CYCLES = 2;
+
+// 감독 화면이 판독 불가(세션 부재·생존 불명·읽기 예외·빈 문자열·공백 전용·PID 불일치)인지 판정한다.
+// assessSupervisorLimits(이월 판단)와 SupervisorHealth.select(모름 경보 전환)가 같은 기준을 공유한다.
+function unreadableSupervisorScreen(seen) {
+  return !seen
+    || seen.alive !== true
+    || Boolean(seen.screenError)
+    || typeof seen.screen !== 'string'
+    || seen.screen.trim() === ''
+    || (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid));
+}
+
+// 감독·슈퍼감독 화면 끝의 실제 사용 한도(Claude·Codex·agy)를 결정식으로 판정한다.
+// 인용·우편·하위 한도 경보를 화면에 띄운 정상 감독 화면은 currentUsageLimit이 거른다. 비서·제외 세션은 보지 않는다.
+// 경보 id는 세션 단위(`supervisor-limit:<session>`)로 고정해 같은 한도의 상세→바닥글 전환·카운트다운 단위 변동·재시작에서도 중복하지 않는다.
+// 살아 있는 감독 세션의 일시 화면 읽기 실패(예외·빈 문자열·공백 전용)·PID 불일치 순회에는 이미 열린 한도 경보를 최대 MAX_LIMIT_CARRY_CYCLES 순회까지만 이월해
+// 깜빡임·중복을 막고, 상한 초과·세션 종료(`alive === false`)·정상 복귀 시 해소한다.
+export function assessSupervisorLimits(sessions, observations, {excludedSessions = null, activeAlerts = null, carryCounts = null} = {}) {
+  const openBySession = new Map();
+  for (const alert of activeAlerts ?? []) {
+    if (alert?.session && alert.id === `supervisor-limit:${alert.session}`) openBySession.set(alert.session, alert);
+  }
+  if (carryCounts) {
+    for (const session of carryCounts.keys()) {
+      if (!sessions?.has(session)) carryCounts.delete(session);
+    }
+  }
+  const alerts = [];
+  for (const session of sessions ?? []) {
+    if (excludedSessions?.has(session)) { carryCounts?.delete(session); continue; }
+    const seen = observations.get(session);
+    if (!seen || seen.alive === false) { carryCounts?.delete(session); continue; }
+    const role = seen.role ?? session.slice(6);
+    if (role === SECRETARY) { carryCounts?.delete(session); continue; }
+    if (unreadableSupervisorScreen(seen)) {
+      const open = openBySession.get(session);
+      if (!open) { carryCounts?.delete(session); continue; }
+      const carried = (carryCounts?.get(session) ?? 0) + 1;
+      if (carried <= MAX_LIMIT_CARRY_CYCLES) {
+        carryCounts?.set(session, carried);
+        alerts.push(open);
+      } else {
+        carryCounts?.delete(session);
+      }
+      continue;
+    }
+    carryCounts?.delete(session);
+    const limit = currentUsageLimit(seen.screen);
+    if (!limit) continue;
+    alerts.push({
+      id: `supervisor-limit:${session}`,
+      kind: '한도',
+      level: 'AMBER',
+      role,
+      session,
+      line: limit.line,
+    });
+  }
+  return alerts;
+}
+
 export class SupervisorHealth {
   states = new Map();
+  blankStreaks = new Map();
   started(session,screen,now) {
     const state=this.states.get(session);
     if(!state)return;
@@ -76,12 +142,33 @@ export class SupervisorHealth {
     if(state.errorSince!=null)state.errorChecked=true;
   }
   // ownTurn: 본인 차례 항목이 있는 감독 역할 집합(놀고 있음 계산 결과). null이면 모르는 것이라 거르지 않는다.
-  select({scope,observations,entries,mailEntries=entries,cards,now,enabled,ownTurn=null,decisions}) {
+  // excludedSessions: 사용 한도·선택 창처럼 감시sh가 이미 결정식으로 잡은 세션. 후보를 내지 않고 다른 감독의 확인 자리를 막지 않는다.
+  select({scope,observations,entries,mailEntries=entries,cards,now,enabled,ownTurn=null,decisions,excludedSessions=null}) {
     for (const session of this.states.keys()) if (!scope.sessions.has(session)) this.states.delete(session);
+    for (const session of this.blankStreaks.keys()) if (!scope.sessions.has(session)) this.blankStreaks.delete(session);
     const candidates = [], alerts = [];
     for (const session of scope.sessions) {
       const seen = observations.get(session), role = session.slice(6);
-      if (!seen || !seen.alive || seen.screen == null || seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid)) {
+      const hardUnreadable = !seen || !seen.alive || Boolean(seen.screenError) || typeof seen.screen !== 'string'
+        || (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid));
+      const blankScreen = !hardUnreadable && seen.screen.trim() === '';
+      // 한도 이월 중(excluded) 1~2순회 미판독은 streak를 누적하고, 비제외 상태의 hardUnreadable로
+      // 모름이 열리면 streak를 최소 MAX_LIMIT_CARRY_CYCLES + 1로 고정해 판독 복구·사망 전 빈 화면에서 해제되지 않게 한다.
+      const prev = this.blankStreaks.get(session) ?? 0;
+      const excluded = Boolean(seen && seen.alive !== false && excludedSessions?.has(session));
+      const streak = blankScreen
+        ? prev + 1
+        : hardUnreadable && seen && seen.alive !== false
+          ? (excluded ? prev + 1 : Math.max(prev + 1, MAX_LIMIT_CARRY_CYCLES + 1))
+          : 0;
+      if (streak > 0) this.blankStreaks.set(session, streak);
+      else this.blankStreaks.delete(session);
+      if (excluded) {
+        const paused = this.states.get(session);
+        if (paused) { paused.errorSince = null; paused.errorChecked = false; paused.working = false; paused.stillSince = null; }
+        continue;
+      }
+      if (hardUnreadable || (blankScreen && streak > MAX_LIMIT_CARRY_CYCLES)) {
         // 화면을 못 읽은 순회는 일하는 화면을 본 것이 아니다: '안 나아감' 연속 셈을 끊는다(복구 첫 순회가 새 시작점). lastCheck는 그대로다.
         const lost = this.states.get(session);
         if (lost) { lost.working = false; lost.stillSince = null; }
@@ -90,6 +177,12 @@ export class SupervisorHealth {
         if (kind === '죽음' && intendedStop(entries, session)) continue;
         alerts.push({id:`supervisor-health:${session}`,kind,level:kind === '죽음'?'RED':'AMBER',role,session,
           screenError:!seen?'감독 시작 기록 없음':seen.screenError || (seen.alive?'감독 PID 또는 화면 확인 필요':'감독 세션 없음')});
+        continue;
+      }
+      if (blankScreen) {
+        // 1~2순회 일시 빈·공백 화면: 상위에 헛 '모름' 경보를 내지 않고, 진행·안 나아감 연속 셈만 끊는다.
+        const paused = this.states.get(session);
+        if (paused) { paused.working = false; paused.stillSince = null; }
         continue;
       }
       let state = this.states.get(session);
