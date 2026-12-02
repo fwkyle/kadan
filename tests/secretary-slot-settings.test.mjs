@@ -8,10 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createWallServer} from '../src/wall.mjs';
-import {DEFAULT_FAMILIES, OPTIONAL_ROLES, PROFILE_ROLES, SETTINGS_ROLES, launchFor, readSettings} from '../src/runner-settings.mjs';
+import {DEFAULT_FAMILIES, OPTIONAL_ROLES, PROFILE_ROLES, SETTINGS_ROLES, launchFor, readSettings, secretaryRunnerProblem,
+  secretaryRunners} from '../src/runner-settings.mjs';
 import {runnersData} from '../src/dashboard/settings.mjs';
 import {RUNNER_ROLE_LABELS} from '../src/runner-settings-wall.mjs';
-import {secretaryCommandLabel} from '../src/secretary-settings.mjs';
+import {secretaryCommandFromSettings, secretaryCommandLabel} from '../src/secretary-settings.mjs';
+import {rebuildResumeCommand} from '../src/runner-table.mjs';
 import {replaceModelOptions} from '../src/codex-option-merge.mjs';
 import {readLedger} from '../src/ledger.mjs';
 import {TABLE} from './helpers/runner-table.mjs';
@@ -200,6 +202,94 @@ test('화면 저장(프리셋 통째): claude·agy 비서 자리는 저장되고
     assert.deepEqual(data.secretary, {runner: 'codex', runners: ['codex', 'claude', 'agy']});
     assert.match(data.commands.secretary, /^비서가 claude일 때 다시 열면/);
   } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+// 검수 재현(2026-12-02, PR #516 중요 1건): 표의 두 칸(resume·conversation)을 채워도 카단이 그 실행기의 대화 옵션을 읽지 못하면
+// (omo의 --session) 실제 복원 경로가 늘 거절한다. 그런 실행기는 저장도 선택 목록도 받지 않아야 한다 — 판정은 실제 복원 경로의 함수다.
+// devin은 대조다: 같은 칸을 채우면 대화 옵션(--resume)을 읽을 수 있어 받는다(이름 목록이 아니라 판독으로 정한다는 근거).
+const PID_JSON = {kind: 'pid-json', path: '~/test-sessions/{pid}.json', field: 'sessionId'};
+const PROBE_ID = '0197aaaa-1111-4222-8333-444455556666';
+test('검수 재현: 두 칸을 채웠지만 복원 명령을 같은 대화로 읽을 수 없는 실행기(omo)는 저장·선택 목록 모두 받지 않는다', async () => {
+  const home = makeTableHome(), r = runner(home);
+  const table = JSON.stringify({conversation: PID_JSON});
+  // 실행기 표에 칸을 채우는 것 자체는 그대로 된다(일반 설정 명령).
+  r.ok('runner', 'omo', '--table', table, '--revision', '1', '--reason', 'omo 대화 찾기 칸');
+  r.ok('runner', 'devin', '--table', table, '--revision', '2', '--reason', 'devin 대화 찾기 칸');
+  const settings = readSettings(home);
+  assert.deepEqual(settings.runners.omo.conversation, PID_JSON);
+  // 판정의 근거: 실제 복원 경로의 조립 함수가 omo 명령을 같은 대화로 읽지 못하고, devin·agy·claude는 읽는다.
+  const startOf = (name, effort) => settings.runners[name].spawn.replace('{model}', 'm-test').replace('{effort}', effort);
+  assert.throws(() => rebuildResumeCommand(settings, 'omo', startOf('omo', 'low'), PROBE_ID), /현재 대화로 읽히지 않는다/);
+  for (const [name, flag] of [['devin', '--resume'], ['agy', '--conversation'], ['claude', '--resume']]) {
+    assert.match(rebuildResumeCommand(settings, name, startOf(name, 'low'), PROBE_ID), new RegExp(`${flag} ${PROBE_ID}$`), name);
+  }
+  // 저장: omo는 이유와 함께 거절, 정상 실행기(codex·claude·agy)와 대조 실행기(devin)는 저장된다.
+  const refused = r.run('set', 'secretary', '--runner', 'omo', '--model', 'omo-test', '--effort', 'low', '--revision', '3', '--reason', '시험');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /같은 대화로 다시 열 수 있는 실행기만 고를 수 있다: omo — 실행기 표\(runners\.omo\)의 틀로 만든 명령을 카단이 같은 대화로 다시 읽지 못한다/);
+  assert.match(refused.stderr, /지금 고를 수 있는 실행기: codex, claude, agy, devin\)/);
+  assert.equal(readSettings(home).revision, 3, '거절은 설정을 바꾸지 않는다');
+  assert.equal(readSettings(home).presets.A.roles.secretary, undefined);
+  let revision = 3;
+  for (const args of [['codex', '--model', 'gpt-6-sol', '--effort', 'medium'], ['claude', '--model', 'claude-test', '--effort', 'low'],
+    ['agy', '--model', 'gemini-test-high'], ['devin', '--model', 'swe-test']]) {
+    r.ok('set', 'secretary', '--runner', ...args, '--revision', String(revision), '--reason', '대조');
+    revision += 1;
+    assert.equal(readSettings(home).presets.A.roles.secretary.runner, args[0]);
+  }
+  // 선택 목록(대시보드 응답)도 같은 판정이다: omo는 빠지고 devin은 들어간다.
+  const now = readSettings(home);
+  assert.deepEqual(secretaryRunners(now), ['codex', 'claude', 'agy', 'devin']);
+  assert.match(secretaryRunnerProblem(now, 'omo'), /같은 대화로 다시 읽지 못한다/);
+  for (const name of ['codex', 'claude', 'agy', 'devin']) assert.equal(secretaryRunnerProblem(now, name), null, name);
+  const url = new URL('http://local/api/dashboard/runners');
+  assert.deepEqual(runnersData({home, entries: readLedger(home)}, url, {}).secretary,
+    {runner: 'codex', runners: ['codex', 'claude', 'agy', 'devin']});
+  // 화면의 프리셋 저장 길도 omo 자리를 거절한다.
+  const server = createWallServer(() => ({center: null, entries: readLedger(home), tree: [], ledgerLines: 0,
+    collectedAt: new Date()}), {home, cacheSec: 0});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const token = (await (await fetch(base)).text()).match(/name="token" value="([a-f0-9]+)"/)[1];
+    const saved = structuredClone(now.presets.A);
+    const post = secretary => fetch(base + '/runners/preset-save', {method: 'POST',
+      headers: {'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', origin: base},
+      body: new URLSearchParams({token, preset: 'A', value: JSON.stringify({...saved, roles: {...saved.roles, secretary}}),
+        revision: String(now.revision), reason: '화면 저장'})});
+    const response = await post({runner: 'omo', model: 'omo-test', effort: 'low'});
+    assert.equal(response.status, 409);
+    assert.match(await response.text(), /같은 대화로 다시 읽지 못한다/);
+    assert.equal(readSettings(home).revision, now.revision);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+  // 이 판정 전에 저장됐거나 손으로 고친 파일에 omo 자리가 남아 있어도, omo 비서를 다시 열 때 그 값은 쓰지 않고 저장된 명령 그대로 연다.
+  const stale = structuredClone(now);
+  stale.presets.A.roles.secretary = {runner: 'omo', model: 'omo-test', effort: 'low'};
+  const command = `omo --model omo-old --thinking low --no-recommended-models --session ${PROBE_ID}`;
+  const result = secretaryCommandFromSettings({home, command, read: () => stale});
+  assert.deepEqual([result.command, result.skipped, result.applied], [command, 'choice-rejected', null]);
+});
+
+test('자격 판정은 글자 계산뿐이다: 설정 값만 받고 파일을 읽지 않으며, 틀이 깨져 있어도 던지지 않고 이유를 돌려준다', t => {
+  const settings = readSettings(makeTableHome());
+  const readFileSync = fs.readFileSync, existsSync = fs.existsSync;
+  let touched = 0;
+  fs.readFileSync = (...args) => { touched += 1; return readFileSync(...args); };
+  fs.existsSync = (...args) => { touched += 1; return existsSync(...args); };
+  t.after(() => { fs.readFileSync = readFileSync; fs.existsSync = existsSync; });
+  assert.deepEqual(secretaryRunners(settings), ['codex', 'claude', 'agy']);
+  const broken = structuredClone(settings);
+  broken.runners.agy.resume = 'agy --other {model} --conversation {conversation}'; // spawn 틀 뒤에 붙인 모양이 아니다
+  broken.runners.claude.spawn = 'claude --model "{model} --effort {effort}'; // 닫히지 않은 따옴표
+  broken.runners.devin.conversation = PID_JSON;
+  broken.runners.devin.spawn = 'my-wrapper --model {model}'; // 등록 실행기로 읽히지 않는 시작 명령
+  broken.runners.devin.resume = 'my-wrapper --model {model} --resume {conversation}';
+  assert.deepEqual(secretaryRunners(broken), ['codex']);
+  for (const name of ['claude', 'agy', 'devin']) assert.equal(typeof secretaryRunnerProblem(broken, name), 'string', name);
+  assert.match(secretaryRunnerProblem(broken, 'devin'), /이 실행기와 모델을 읽을 수 없다/);
+  assert.equal(secretaryRunnerProblem(broken, 'nope'), '실행기 표에 nope가 없다');
+  assert.equal(secretaryRunnerProblem(null, 'codex'), '실행기 표에 codex가 없다');
+  assert.equal(touched, 0);
 });
 
 test('한 줄 설명: 비어 있으면 없고, codex는 지금까지와 같은 글, 그 밖의 실행기는 같은 실행기일 때만 쓴다고 말한다', () => {
