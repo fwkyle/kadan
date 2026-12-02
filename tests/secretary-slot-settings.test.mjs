@@ -35,7 +35,7 @@ function makeHome() {
 // 실행기 표(resume·conversation 칸)가 채워진 홈: codex·claude·agy는 두 칸이 다 있고, omo는 conversation이, devin은 conversation이 없다.
 const TABLE_MODELS = {
   codex: [{model: 'gpt-6-sol', efforts: ['medium', 'high']}],
-  claude: [{model: 'claude-test', efforts: ['low', 'high']}],
+  claude: [{model: 'claude-test', efforts: ['low', 'high']}, {model: 'claude-plain', efforts: []}],
   agy: [{model: 'gemini-test-high', efforts: []}],
   omo: [{model: 'omo-test', efforts: ['low']}],
   devin: [{model: 'swe-test', efforts: []}],
@@ -129,6 +129,9 @@ test('비서 자리는 실행기 표에 resume·conversation 칸이 있는 실�
   // 저장 단계의 다른 검사는 그대로다: agy는 강도를 받지 않고, claude는 지원하는 강도만 받는다. 대체 후보는 어떤 실행기도 둘 수 없다.
   refused(/agy은 강도를 받지 않는다/, 'set', 'secretary', '--runner', 'agy', '--model', 'gemini-test-high', '--effort', 'high', '--revision', '3', '--reason', '시험');
   refused(/지원하지 않는 강도/, 'set', 'secretary', '--runner', 'claude', '--model', 'claude-test', '--effort', 'max', '--revision', '3', '--reason', '시험');
+  // 강도 자리가 있는 틀(claude)은 강도를 꼭 골라야 하고, 강도 목록이 빈 모델은 둘 수 없다(다른 역할과 같은 저장 검사).
+  refused(/지원하지 않는 강도/, 'set', 'secretary', '--runner', 'claude', '--model', 'claude-test', '--revision', '3', '--reason', '시험');
+  refused(/지원하지 않는 강도/, 'set', 'secretary', '--runner', 'claude', '--model', 'claude-plain', '--revision', '3', '--reason', '시험');
   refused(/비서는 대체 후보가 없다/, 'fallback', 'secretary', '--set', 'agy:gemini-test-high', '--revision', '3', '--reason', '시험');
   refused(/비서는 대체 후보가 없다/, 'fallback', 'secretary', '--set', 'claude:claude-test:low', '--revision', '3', '--reason', '시험');
   assert.equal(readSettings(home).revision, 3, '거절은 설정을 바꾸지 않는다');

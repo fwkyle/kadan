@@ -341,7 +341,7 @@ function savedSecretaryBase(home, context, command) {
 // 반환: {command, base, settings, checkpoint}
 // - base: 설정값을 입히기 전 명령(지금까지의 savedSecretaryCommand 결과와 글자까지 같다). 원본 역할과의 모델 대조는 이것으로 한다.
 // - command: 실제로 띄울 명령. 비서 자리가 비었거나 적용하지 못했으면 base와 같다.
-// - settings: secretaryCommandFromSettings의 결과(extra·applied·skipped). 비서가 아니면 null.
+// - settings: secretaryCommandFromSettings의 결과(extra·applied·skipped·notice). 비서가 아니면 null.
 // - checkpoint: 설정값으로 값이 바뀌었을 때만, 체크포인트에 남길 명령(인라인 화면 옵션 앞).
 export function savedSecretaryLaunch(home, context, command) {
   if (context.role !== '비서') return {command, base: command, settings: null, checkpoint: null};
