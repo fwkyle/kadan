@@ -146,6 +146,8 @@ export function runUp({ home, flags = {}, floor, start, cliPath, nodePath = proc
    out.secretary = restoreSecretary ? restoreSecretary(startNew) : (startNew(), 'started');
   } catch (error) {
    out.secretary = 'blocked'; out.secretaryError = error.message;
+   // 무인 복원 가드가 보류한 경우(resumeSecretary의 beforeLaunch): 부른 쪽이 자동 되살리기 멈춤 표시와 알림 한 번으로 옮긴다.
+   if (error.hold) out.secretaryHold = error.hold;
    log(`비서 복원 확인 필요: ${error.message}`);
   }
   if (out.secretary === 'restored') log(`이전 비서 대화 복원됨: ${secretarySession}`);

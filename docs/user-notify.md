@@ -72,7 +72,7 @@ kyle이 디코에서 볼 것과 안 볼 것을 구분하지 못했다. 발령·�
 | 8 | 경보 `훅신뢰` (**PR #191 `kyle/feat/stop-hook`, 아직 합쳐지지 않음**) | `alert`, alertKind `훅신뢰` | (합쳐지면) `@user` 전용 라우팅 → 1번 길로 새 글 | 울림 | **진행 중 PR의 새 종류, 새 글 유지 제안**(b) | 기계의 codex 훅 신뢰는 kyle만 승인한다. 상태가 같으면 한 번만 나간다. 이 PR은 #191을 합치지 않았다. 합쳐질 때 `postPolicy`는 바꿀 필요가 없다(`alert` 기본이 유지) |
 | 8a | 경보 `선택창`의 사용자 묶음 (라우팅 `account-dialog`, id `choice-dialog:account:user`) | `alert`, alertKind `선택창` | `@user` 전용 라우팅 → 1번 길로 새 글 | 울림 | **새 글 유지**(b) | Claude 계정 창에서 멈춘 역할은 사람이 창에서 골라야 풀린다(자동 선택이 꺼져 있거나 안 된 경우만 온다). 역할을 묶어 한 통이고, 본문에 계정 주소를 싣지 않는다. 선택 창 때문에 밀린 알림(`알림밀림`, 사유 `KADAN_CHOICE_DIALOG`)도 5번의 새 글 유지 쪽이다 → [감시 안내](watch-overview.md#사람-선택-창-선택창-2026-12-01) |
 | 9 | `watch-runner.mjs` 경보 해소(`changes.resolved`) | `alert-resolved` | (이번 신규) 올렸던 글 고쳐 쓰기 | 없음 | **고쳐 쓰기만** | 해결됨 강화. 글을 못 찾으면 보내지 않음 |
-| 10 | `revive.mjs:191,219,234` (`kadan up --auto` 상한 `capped`·`blocked`·상태 파일 손상) | `revive`, key `revive-capped:*`·`revive-stuck:*`·`revive-corrupt` | 새 글(기본 채널) | 울림 | **새 글 유지**(b) | 자동으로 못 푼다. kyle이 `kadan up`을 쳐야 한다(#167) |
+| 10 | `revive.mjs:191,219,234` (`kadan up --auto` 상한 `capped`·`blocked`·상태 파일 손상·로그인 확인이 안 된 agy 비서의 복원 보류 `held`) | `revive`, key `revive-capped:*`·`revive-stuck:*`·`revive-corrupt`·`revive-held:*` | 새 글(기본 채널) | 울림 | **새 글 유지**(b) | 자동으로 못 푼다. kyle이 `kadan up`을 쳐야 한다(#167) |
 | 11 | `revive.mjs:254` 다시 띄움 | `revive`, ring 없음 | 새 글 | 조용히 | **안 보냄** | 소식이다. 원장 `revive` 사건은 그대로 남는다 |
 | 12 | `commands/handover.mjs:38` 인계 사용자 통지 | `handover` | 새 글 | 조용히 | **안 보냄** | 진행 소식이다. 상태는 인계 기록·대시보드에서 본다 |
 | 13 | `commands/send.mjs:91` 사용자 우편함 편지 | `mail` (+`work`) | 새 글(업무 있으면 업무 글) | 조용히 | **안 보냄**, 업무 글이 있으면 상태 메시지만 고침 — 판단 필요, 추천=안 보냄 | 완료·검수·진행 보고가 여기로 온다. kyle이 정할 일은 결정 요청(14번)으로 가야 한다. 편지 자체는 우편함에 그대로 있다 |

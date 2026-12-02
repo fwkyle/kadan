@@ -45,6 +45,13 @@ export function confirmIdleScreen(screen, session, base = floor) {
   catch (error) { throw new Error(error?.code === "KADAN_HUMAN_ACTIVE" ? "입력 중: 사람이 최근 입력함" : `판정 불가: ${error?.message ?? error}`); }
 }
 
+// 살아 있는 pane이 연 대화를 실행기 표의 방식으로 찾을 때 쓰는 프로세스 조회 묶음(role-conversation.mjs confirmPaneConversation의 deps).
+// restart와, 비서 체크포인트(kadan up)·로티 탭 복원의 비서 대화 대조가 같은 것을 쓴다.
+export const conversationLookup = () => ({
+  paneInfo, processTree, processStartedAt, openFiles: openFilesOf,
+  readJson: file => JSON.parse(fs.readFileSync(file, "utf8")),
+});
+
 // restartRole이 쓰는 실제 의존성. `kadan claude refresh --yes`도 같은 것을 쓴다(복제하지 않는다).
 // windowDeps는 시험용 주입(가짜 창 실행기 spawnFn 등)이다. 동작은 바꾸지 않는다.
 export function restartDeps(home, { env = process.env, windowDeps = {} } = {}) {
@@ -58,11 +65,7 @@ export function restartDeps(home, { env = process.env, windowDeps = {} } = {}) {
       process.platform === "darwin" ? openStartedWindow(name, process.platform, { ...windowDeps, choice, role: who, cwd, panePid }) : { method: "manual" },
     openSecretaryTab: tab => openSecretaryTab({home, env, ...(windowDeps.secretaryTab ?? {}), ...tab}),
     beforeStop: session => confirmIdleBeforeStop(session),
-    paneInfo,
-    processTree,
-    processStartedAt,
-    openFiles: openFilesOf,
-    readJson: file => JSON.parse(fs.readFileSync(file, "utf8")),
+    ...conversationLookup(),
   };
 }
 

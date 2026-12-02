@@ -293,6 +293,10 @@ function existsWithGlob(pattern) {
   return true;
 }
 
+// 대화가 아직 없어서(첫 입력 전·미저장) 못 찾은 거절에만 conversationAbsent 표시를 단다. 여러 개·형식 불일치 같은 다른 거절과
+// 가르려는 것이고(방금 띄운 비서의 kadan up 안내가 쓴다), 문구와 거절 자체는 그대로다.
+const notYet = message => Object.assign(new Error(message), {conversationAbsent: true});
+
 // deps: pids, openFiles(), readJson(경로), processStartedAt(pid)(Unix ms), tmuxLocation, homeDir, exists(패턴)
 // 0개·여러 개·형식 불일치는 모두 거절한다. "가장 최근" 같은 추측은 없다.
 export function findConversation(spec, deps) {
@@ -306,7 +310,7 @@ export function findConversation(spec, deps) {
     const seen = new Set(ids);
     for (const extra of spec.evidence ?? []) for (const file of files) { const hit = new RegExp(extra).exec(file)?.[1]; if (hit) seen.add(hit); }
     if (seen.size > 1) throw new Error(`본체 사슬이 서로 다른 대화 ${seen.size}개의 흔적을 열고 있어 하나로 확정할 수 없다`);
-    if (ids.length === 0) throw new Error('이 역할이 열어 둔 대화 파일이 없다 — 첫 입력 전이거나 아직 저장되지 않았다');
+    if (ids.length === 0) throw notYet('이 역할이 열어 둔 대화 파일이 없다 — 첫 입력 전이거나 아직 저장되지 않았다');
     if (ids.length > 1) throw new Error(`열린 대화 파일이 ${ids.length}개라 하나로 확정할 수 없다`);
     id = ids[0];
   } else {
@@ -317,7 +321,7 @@ export function findConversation(spec, deps) {
       try { json = deps.readJson(file); } catch { continue; }
       if (json && typeof json === 'object') found.push({file, json, pid});
     }
-    if (found.length === 0) throw new Error('이 역할의 프로세스에 묶인 대화 정보 파일이 없다');
+    if (found.length === 0) throw notYet('이 역할의 프로세스에 묶인 대화 정보 파일이 없다');
     if (found.length > 1) throw new Error(`대화 정보 파일이 ${found.length}개라 하나로 확정할 수 없다`);
     const {json, file, pid} = found[0];
     let startedAt;
@@ -342,7 +346,7 @@ export function findConversation(spec, deps) {
   }
   if (!CONVERSATION_ID.test(id)) throw new Error('찾은 대화 ID 형식이 안전하지 않다');
   if (spec.stored && !(deps.exists ?? existsWithGlob)(expandHome(spec.stored.replaceAll('{conversation}', id), homeDir)))
-    throw new Error('다시 열 대화가 아직 저장되지 않았다(첫 입력 전일 수 있다) — 기존 세션을 끄지 않는다');
+    throw notYet('다시 열 대화가 아직 저장되지 않았다(첫 입력 전일 수 있다) — 기존 세션을 끄지 않는다');
   return id;
 }
 
