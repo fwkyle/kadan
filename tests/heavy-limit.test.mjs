@@ -1300,3 +1300,23 @@ test('실행 파일이 없으면 started false·코드 127이다', async () => {
   assert.match(logs.at(-1), /^실행 실패:/);
   assert.equal(lockCount(home), 0);
 });
+
+test('status: 관문이 보는 것과 같은 메모리 판정 한 줄을 memory로 보인다 — 판정 숫자가 없었다(2026-12-02)', async () => {
+  const {limitCommand} = await import('../src/heavy-limit.mjs');
+  const {judgeMemory} = await import('../src/memory-verdict.mjs');
+  const home = freshHome();
+  const status = measured => limitCommand(['status'], {home, platform: 'darwin', measure: () => measured});
+  for (const measured of [sample(40), sample(80.04, {pagePct: 33.3, pressure: 2, swapUsedMb: 7065.6}), sample(20, {pressure: 4}), UNREAD]) {
+    const {memory} = await status(measured);
+    assert.equal(memory, judgeMemory(measured).line);
+    // 시작 관문이 여는 표본만 "여유"다. 관문이 막는 표본에서 status가 여유라고 말하지 않는다.
+    assert.equal(/^맥 메모리 판정: 여유 — /.test(memory), judgeStart(measured).ok, memory);
+  }
+  assert.equal((await status(sample(80.04, {pagePct: 33.3, pressure: 2, swapUsedMb: 7065.6}))).memory,
+    '맥 메모리 판정: 주의 — 압축 공간 80.0%(세그먼트 80.0%·보관 페이지 33.3%)·압박 경고. 새 무거운 작업은 시작되지 않는다(75% 이상) | 참고: 스왑 사용 6.9GB');
+  assert.equal((await limitCommand(['status'], {home, platform: 'linux'})).memory, '맥 메모리 판정: 모름 — 맥이 아니라 재지 않는다(linux)');
+  // 실제 명령도 같은 꼴의 한 줄을 싣는다(값은 이 기계의 측정이라 꼴만 본다).
+  const real = spawnSync(process.execPath, [cli, 'limit', 'status'], {env: {...process.env, KADAN_HOME: home}, encoding: 'utf8'});
+  assert.equal(real.status, 0, real.stderr);
+  assert.match(JSON.parse(real.stdout).memory, /^맥 메모리 판정: (여유|주의|위급|모름) — /);
+});

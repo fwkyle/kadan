@@ -343,7 +343,11 @@ function renderResources(resources, resourceError, judge, all, toggleHref) {
   if (resources) {
     const { current, ncpu } = resources;
     const memory = current.memory === "unknown" || current.memory == null ? "모름" : current.memory;
-    text = `자원 · 메모리 여유 ${number(current.freePercent, 0, "%")} (${memory}) · 스왑 ${number(current.swapUsed, 2, "MB")} · CPU 5분 ${number(current.load5, 2)}/${ncpu ?? "모름"}`;
+    const cpu = `CPU 5분 ${number(current.load5, 2)}/${ncpu ?? "모름"}`;
+    // 맥은 `kadan memory`와 같은 한 줄(judgeMemory)을 그대로 보인다. 판정이 없는 표본(Linux)은 여유율 문구 그대로다.
+    text = current.verdict?.line
+      ? `자원 · ${current.verdict.line} · ${cpu}`
+      : `자원 · 메모리 여유 ${number(current.freePercent, 0, "%")} (${memory}) · 스왑 ${number(current.swapUsed, 2, "MB")} · ${cpu}`;
     if (judge) {
       const alert = assessResources(null, current, ncpu).alerts[0];
       verdict = alert

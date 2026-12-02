@@ -49,6 +49,34 @@ function ProcessTable({processes}: {processes?: ProcessData | null}) {
     </tbody></table></div>
   </>;
 }
+// 맥은 `kadan memory`와 같은 판정(src/memory-verdict.mjs의 judgeMemory)이 verdict로 온다. Linux는 verdict 없이 여유율만 온다.
+type MemoryVerdict = {level: string; compressorPct: number | null; readMaxPct: number | null; pressureName: string;
+  freeBytes: number | null; swapUsedMb: number | null};
+type Resources = {
+  current: {memory: string; freePercent: number | null; swapUsed: number | null; load5: number | null; verdict?: MemoryVerdict};
+  ncpu: number | null;
+};
+function resourceFacts({current, ncpu}: Resources): [string, string][] {
+  const cpu: [string, string] = ["CPU 5분 부하",
+    current.load5 === null ? "모름" : current.load5.toFixed(2) + " / " + (ncpu ?? "모름")];
+  const verdict = current.verdict;
+  if (!verdict) return [
+    ["메모리 여유", current.freePercent === null ? "모름" : current.freePercent + "%"],
+    ["스왑 사용", current.swapUsed === null ? "모름" : current.swapUsed.toFixed(1) + " MB"],
+    cpu,
+  ];
+  // 한 축만 읽힌 값은 실제 압축 공간의 하한이라 "이상"을 붙인다.
+  const space = verdict.compressorPct !== null ? verdict.compressorPct.toFixed(1) + "%"
+    : verdict.readMaxPct !== null ? verdict.readMaxPct.toFixed(1) + "% 이상(한 축만 읽힘)" : "모름";
+  return [
+    ["메모리 판정", verdict.level],
+    ["압축 공간", space],
+    ["압박 단계", verdict.pressureName],
+    ["여유 메모리", verdict.freeBytes === null ? "모름" : gb(verdict.freeBytes / 2 ** 20)],
+    ["스왑 사용량(참고)", verdict.swapUsedMb === null ? "모름" : gb(verdict.swapUsedMb)],
+    cpu,
+  ];
+}
 type StatusData = Stamp & {
   rows: Row[]; works: Row[]; repo?: string | null; autopilot?: AutopilotStrip; sidebar?: {repo: string}[]; repoView?: {mergedToday: {id: string; prs: number[]; at: string}[] | null}; endedWorks?: {done: number; cancelled: number; total: number; included: boolean}; front?: FrontData; cleanupRequest: string; executionCount: number;
   waitingQuestions: number | null;
@@ -59,7 +87,7 @@ type StatusData = Stamp & {
   hierarchy?: Record<string, string> | null; stopped?: string[] | null; held?: Record<string, string> | null;
   boards: {name: string; state: string; total: number; counts: Record<string, number>; watchHtml?: string}[];
   watchHtml: string;
-  resources: {current: {memory: string; freePercent: number | null; swapUsed: number | null; load5: number | null}; ncpu: number | null} | null;
+  resources: Resources | null;
   resourceError: string | null; workError: string | null; decisions: Decision[] | null;
   processes?: ProcessData | null;
   recent: {at: string; kind: string; label: string; role: string; card: {key: string; title: string}}[];
@@ -246,7 +274,7 @@ export default function Status({url}: {url: URL}) {
       <details className="st-fold"><summary>판별 진행 막대 {data.boards.filter(b=>b.state!=="done").length}개 판</summary><p className="st-hint">실제 일을 하는 카드만 한 번씩 셉니다(관리·조율 카드 제외). 위 숫자와 같은 기준입니다.</p>{data.boards.filter(b=>b.state!=="done").map(board=><section className="board-progress" key={board.name}><h3><a href={"/?board="+encodeURIComponent(board.name)+"&collection=executions&state=all#dashboard"}>{board.name}</a></h3><div className="progress-track">{groups.map(([key,label])=><span key={key} className={"progress-"+key} style={{flex:board.counts[key] || 0}} title={label+" "+(board.counts[key] || 0)}/>)}</div><div className="progress-legend">{groups.filter(([key])=>board.counts[key]).map(([key,label])=><span key={key}>{label} {board.counts[key]}</span>)}</div><DocumentContent html={board.watchHtml ?? ""}/></section>)}</details>
       <details className="st-fold"><summary>진행 전 카드 {bucket("planned").length}건</summary>{bucket("planned").map(row=><p key={row.key}><CardLink row={row}/> · {row.owner || "미배정"}</p>)}</details>
       <details className="st-fold"><summary>끝난 판 {data.boards.filter(b=>b.state==="done").length}개 · 끝난 워크 {closedCount}장</summary>{closed.length > 0 ? closed.map(row=><p key={row.key}><CardLink row={row}/> · {row.stateLabel}</p>) : closedCount > 0 && <p>완료 {data.endedWorks?.done ?? 0} · 취소 {data.endedWorks?.cancelled ?? 0}건은 응답에 싣지 않았습니다. <a href="/?collection=work&state=all#dashboard">워크 화면에서 상태로 거르기</a></p>}{data.boards.filter(b=>b.state==="done").map(board=><p key={board.name}>{board.name} · 실행 {board.total}장</p>)}</details>
-      <details className="st-fold"><summary>자원 사용</summary><ErrorMessage error={data.resourceError}/>{data.resources ? <Facts items={[["메모리 여유",data.resources.current.freePercent===null ? "모름" : data.resources.current.freePercent+"%"],["스왑 사용",data.resources.current.swapUsed===null ? "모름" : data.resources.current.swapUsed.toFixed(1)+" MB"],["CPU 5분 부하",data.resources.current.load5===null ? "모름" : data.resources.current.load5.toFixed(2)+" / "+(data.resources.ncpu ?? "모름")]]}/> : <p>자원 상태 모름</p>}</details>
+      <details className="st-fold"><summary>자원 사용</summary><ErrorMessage error={data.resourceError}/>{data.resources ? <Facts items={resourceFacts(data.resources)}/> : <p>자원 상태 모름</p>}</details>
       <details className="st-fold"><summary>프로세스·메모리 (카단 세션 아래)</summary><ProcessTable processes={data.processes}/></details>
       <p className="st-footnote">모든 수치는 카드 한 장을 한 번씩 센 값이며 관리·조율 카드는 제외합니다. 제품 완성률이 아닙니다. 상세 비교·정렬은 <a href="?collection=executions#dashboard">작업 표</a>에서 확인하세요.</p>
       </details>

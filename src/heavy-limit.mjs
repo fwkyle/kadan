@@ -13,6 +13,7 @@ import {isRoleName} from './role-name.mjs';
 import {MEMORY_GROUP_GONE_MS, MEMORY_KILL_GRACE_MS, MEMORY_POLL_MS, MEMORY_START_MAX_PCT, MEMORY_STOP_EXIT, MEMORY_WAIT_EXIT,
   MEMORY_WAIT_MS, NO_STOP_STREAK, judgeRunning, judgeStart, memoryCheckEnabled, nextStopStreak, stopReason} from './memory-check.mjs';
 import {readMachineMemory} from './machine-memory.mjs';
+import {judgeMemory} from './memory-verdict.mjs';
 
 // 종류는 대기 줄·status 표시와 rust의 CARGO_BUILD_JOBS에만 쓴다. 자리 묶음은 종류와 상관없이 하나다.
 // 시험·브라우저·vite·playwright·내장 Postgres는 build로 돌린다.
@@ -405,13 +406,16 @@ export async function runLimitedResult(home, kind, command, {cwd = process.cwd()
   }
 }
 
-export async function limitCommand(args, {home, env = process.env}) {
+export async function limitCommand(args, {home, env = process.env, platform = process.platform,
+  measure = () => readMachineMemory(undefined, platform)}) {
   const [action, kind] = args;
   if (!action || action === '--help') return LIMIT_USAGE;
   if (action === 'status') {
     const config = readResourceConfig(home);
     return {heavy: config.heavy, holders: limitHolders(home), conductorOpenWorks: readConductorOpenWorks(home),
       memoryCheck: memoryCheckEnabled(home, env) && memoryCheckEnabled(home, process.env) ? '켜짐' : '꺼짐',
+      // 관문이 보는 것과 같은 판정 한 줄(`kadan memory`와 같은 judgeMemory). 부를 때만 sysctl을 한 번 읽는다.
+      memory: judgeMemory(measure(), {platform}).line,
       ...(config.limits !== undefined ? {notice: 'resource-limits.json의 limits(종류별 동시 개수)는 더 이상 쓰지 않음: 종류와 상관없이 맥 전체 한 줄(heavy)이다'} : {})};
   }
   if (action === 'set') {
