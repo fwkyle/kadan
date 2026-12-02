@@ -29,6 +29,16 @@ const CLAUDE = /^(?:kadan-)?claude$/iu;
 
 const alertId = (session, kind, fingerprint) => `choice-dialog:${session}:${kind}:${fingerprint}`;
 const generationOf = (seen) => `${seen.startedAt ?? ""}:${seen.pid ?? ""}`;
+const pairOf = (from, to) => (typeof from === "string" && from && typeof to === "string" && to ? { from, to } : { from: null, to: null });
+
+// 안 A(2026-12-02 슈퍼감독 정책): 같은 세대라도 직전 결과가 accepted이고, 새로 뜬 계정 창의 (from, to)가
+// 직전 accepted 기록의 (from, to)와 다를 때만 1회 자동 선택을 다시 허용한다.
+// failed·skipped·interrupted(시도 줄만 남음)·from/to 없는 옛 기록·같은 (from, to) 재발생은 차단한다.
+function canRetryAccountPair(outcome, account) {
+  if (outcome?.result !== "accepted" || !outcome.from || !outcome.to) return false;
+  const next = pairOf(account?.started, account?.now);
+  return Boolean(next.from && (outcome.from !== next.from || outcome.to !== next.to));
+}
 
 // 판정 대상에서 빼는 역할(슈퍼감독·비서)인지 답하는 함수를 만든다. 슈퍼감독 프로필 표(start 기록의 roleProfile)는 원장 배열을 한 번 훑어 만들고,
 // 원장 길이가 그대로인 동안 다시 만들지 않는다(원장은 뒤에만 붙는다) — 선택 창이 여러 순회 남아 있어도 순회마다 원장을 훑지 않는다.
@@ -75,34 +85,45 @@ export class ChoiceDialogWatch {
     }
   }
 
-  // 세대당 1회. 결과를 돌려준다: null(자동 선택 대상이 아님·이번 주기에 못 함 — 세대를 쓰지 않는다) 또는 { result, reason }.
-  async copyOnce(session, seen, { entries, autoAllowed }) {
+  // 세대당 1회(단, 직전 accepted 뒤 다른 (from, to) 전환은 1회 재허용; failed·skipped·interrupted·같은 (from, to) 재발생은 차단).
+  // 결과를 돌려준다: null(자동 선택 대상이 아님·이번 주기에 못 함 — 세대를 쓰지 않는다) 또는 { result, reason }.
+  async copyOnce(session, seen, { entries, autoAllowed, dialog = null }) {
     const generation = generationOf(seen);
-    const known = this.attempts.get(session);
-    // 같은 세대에서 이미 한 번 다뤘다: 성공했던 세대에 창이 또 뜨면 다시 누르지 않는다.
-    const again = (outcome) => (outcome.result === "accepted" ? { result: "skipped", reason: "already-attempted" } : outcome);
-    if (known?.generation === generation) return again(known.outcome);
-    // 자동 선택을 아예 하지 않는 역할(키 묶음 없음·claude가 아님)은 원장도 찾아보지 않는다.
-    if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;
-    // 감시기 재시작 대비: 이 세대의 기록이 원장에 있으면 그것이 그 1회다. 시도 줄만 있고 결과 줄이 없으면 누르다 끊긴 것이다.
-    // 세대마다 한 번만 찾아본다(없었다는 것도 기억한다 — 보류 중인 주기마다 원장 배열을 다시 훑지 않는다).
-    if (this.scanned.get(session) !== generation) {
-      this.scanned.set(session, generation);
-      const prior = (entries ?? []).findLast((e) => e?.kind === "account-copy" && e.session === session
-        && e.startedAt === (seen.startedAt ?? null) && String(e.pid) === String(seen.pid));
-      if (prior) {
-        const outcome = prior.result ? { result: prior.result, reason: prior.reason } : { result: "failed", reason: "interrupted" };
-        this.attempts.set(session, { generation, outcome });
-        return again(outcome);
+    // 알림·경보에는 계정 주소(from/to)를 싣지 않으므로 result·reason만 돌려준다.
+    const again = (outcome) => (outcome.result === "accepted"
+      ? { result: "skipped", reason: "already-attempted" }
+      : { result: outcome.result, reason: outcome.reason });
+    let prev = this.attempts.get(session);
+    if (prev?.generation !== generation) {
+      // 자동 선택을 아예 하지 않는 역할(키 묶음 없음·claude가 아님)은 원장도 찾아보지 않는다.
+      if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;
+      prev = null;
+      // 감시기 재시작 대비: 이 세대의 마지막 기록이 원장에 있으면 from·to까지 복원한다. 시도 줄만 있고 결과 줄이 없으면 누르다 끊긴 것이다.
+      // 세대마다 한 번만 찾아본다(없었다는 것도 기억한다 — 보류 중인 주기마다 원장 배열을 다시 훑지 않는다).
+      if (this.scanned.get(session) !== generation) {
+        this.scanned.set(session, generation);
+        const prior = (entries ?? []).findLast((e) => e?.kind === "account-copy" && e.session === session
+          && e.startedAt === (seen.startedAt ?? null) && String(e.pid) === String(seen.pid));
+        if (prior) {
+          const outcome = prior.result
+            ? { result: prior.result, reason: prior.reason, ...pairOf(prior.from, prior.to) }
+            : { result: "failed", reason: "interrupted", from: null, to: null };
+          prev = { generation, outcome };
+          this.attempts.set(session, prev);
+        }
       }
     }
+    if (prev && !canRetryAccountPair(prev.outcome, dialog?.account)) return again(prev.outcome);
+    if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;
     if (!autoAllowed) return null;
+    const previousAccepted = prev?.outcome?.result === "accepted" ? pairOf(prev.outcome.from, prev.outcome.to) : null;
     const base = { kind: "account-copy", by: "watch", role: seen.role, session, pid: seen.pid, startedAt: seen.startedAt ?? null };
     let outcome, home = null;
     try {
       home = typeof this.home === "function" ? this.home() : this.home;
       outcome = await autoCopyAccount({
         home, sleep: this.copy.sleep ?? this.sleep, now: this.now,
+        previousAccepted: previousAccepted?.from ? previousAccepted : null,
         read: () => this.copy.read(seen.role, seen.pid),
         key: (name, verify) => this.copy.key(seen.role, name, seen.pid, verify),
         paneLive: () => this.copy.paneLive(seen.role, seen.pid),
@@ -111,13 +132,15 @@ export class ChoiceDialogWatch {
     } catch (error) { outcome = { result: "failed", reason: "error", keys: [], screens: {}, error: error.message }; }
     // 방금 다시 읽은 화면에 창의 흔적이 없고 정상 입력창이 돌아왔다: 관찰한 창이 이미 지나간 것이다. 세대를 쓰지 않고 이번 주기는 넘어간다.
     if (!outcome) return { result: "vanished", reason: "screen-changed" };
+    // 다시 읽은 화면이 직전 accepted와 같은 (from, to)로 바뀌어 있었다: 누르지 않고 기존 accepted 상태를 유지한 채 알린다.
+    if (outcome.result === "skipped" && outcome.reason === "already-attempted") return { result: "skipped", reason: "already-attempted" };
     // 다시 읽은 화면이 계정 창으로도 사라진 화면으로도 읽히지 않는다(제목만 남음·덜 그려짐·확인 창이 남음·모르는 모양): 계정 창은 그대로다.
     // 누르지 않고 이번 주기에 알린다. 세대는 쓰지 않고 원장에도 남기지 않는다 — 누를 수 있는 모양이 되면 그때 누른다.
     if (outcome.result === "unrecognized") return { result: "skipped", reason: "shape-unknown" };
     // 계정 창으로 관찰했는데 누르는 쪽에서 화면을 다시 읽지 못했다: 창이 사라진 것이 아니다. 누르지 않고 이번 주기에 알린다.
     // 세대는 쓰지 않고 원장에도 남기지 않는다(주기마다 같은 줄을 쌓지 않는다) — 다시 읽히면 그때 누른다.
     if (outcome.result === "unreadable") return { result: "skipped", reason: "screen-unreadable" };
-    this.attempts.set(session, { generation, outcome: { result: outcome.result, reason: outcome.reason } });
+    this.attempts.set(session, { generation, outcome: { result: outcome.result, reason: outcome.reason, ...pairOf(outcome.from, outcome.to) } });
     // 표본은 키를 실제로 보낸 시도만 남긴다(1·2단계 선택 창 덩어리). 계정 주소는 원장의 from/to에만 있다.
     const screenLog = outcome.keys.length > 0 && home ? this.writeSample(home, { session, at: this.now(), outcome }) : null;
     try {
@@ -156,7 +179,7 @@ export class ChoiceDialogWatch {
     this.states = states;
     for (const memo of [this.attempts, this.scanned]) for (const session of memo.keys()) if (!observations.has(session)) memo.delete(session);
     // 계정 창: 역할마다 따로 누른다(창이 서로 달라 함께 기다려도 된다 — 한 주기가 역할 수만큼 길어지지 않는다).
-    const outcomes = await Promise.all(accounts.map(({ session, seen }) => this.copyOnce(session, seen, { entries, autoAllowed })));
+    const outcomes = await Promise.all(accounts.map(({ session, seen, dialog }) => this.copyOnce(session, seen, { entries, autoAllowed, dialog })));
     const stuck = [];
     accounts.forEach(({ session, seen, dialog }, i) => {
       const copy = outcomes[i];

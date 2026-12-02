@@ -187,11 +187,13 @@ test('선택 창 경보가 열린 역할의 알림밀림은 겹쳐 알리지 않
 // ---- 계정 창 자동 선택 ----
 const COPY = `Copy to ${S.NOW} and continue`;
 // 역할별 가짜 Claude 화면(계정 창 → 확인 창 → 일하는 화면). floor.read와 copy.read가 같은 상태를 본다.
-function fakeClaude(roles, {reopenAt = null, confirmScreen = null} = {}) {
-  const panes = new Map(roles.map(role => [role, {stage: 'account', marked: 0, confirmMarked: 1, keys: [], entered: []}]));
+function fakeClaude(roles, {reopenAt = null, reopenPlan = null, confirmScreen = null, started = S.STARTED, now = S.NOW} = {}) {
+  const panes = new Map(roles.map(role => [role, {stage: 'account', marked: 0, confirmMarked: 1, started, now, keys: [], entered: []}]));
   const screenOf = role => {
     const p = panes.get(role);
-    return p.stage === 'account' ? S.accountDialog({marked: p.marked}) : p.stage === 'confirm' ? confirmScreen ?? S.copyConfirm({marked: p.confirmMarked}) : IDLE;
+    if (p.stage === 'account') return S.accountDialog({marked: p.marked, started: p.started, now: p.now});
+    if (p.stage === 'confirm') return confirmScreen ?? S.copyConfirm({marked: p.confirmMarked, account: p.now});
+    return IDLE;
   };
   const copy = {
     sleep: async () => {}, read: role => screenOf(role), paneLive: () => true,
@@ -199,7 +201,7 @@ function fakeClaude(roles, {reopenAt = null, confirmScreen = null} = {}) {
       const p = panes.get(role);
       verify();
       p.keys.push(name);
-      const list = p.stage === 'account' ? ['Exit Claude Code', 'Change login', COPY] : p.stage === 'confirm' ? ['Continue', 'Go Back'] : null;
+      const list = p.stage === 'account' ? ['Exit Claude Code', 'Change login', `Copy to ${p.now} and continue`] : p.stage === 'confirm' ? ['Continue', 'Go Back'] : null;
       if (!list) return;
       const at = p.stage === 'account' ? 'marked' : 'confirmMarked';
       if (name === 'Down') p[at] = Math.min(list.length - 1, p[at] + 1);
@@ -209,7 +211,12 @@ function fakeClaude(roles, {reopenAt = null, confirmScreen = null} = {}) {
   };
   const screens = Object.fromEntries(roles.map(role => [role, minute => {
     const p = panes.get(role);
-    if (reopenAt != null && minute === reopenAt && p.stage === 'done') Object.assign(p, {stage: 'account', marked: 0, confirmMarked: 1});
+    const planned = reopenPlan?.find(step => step.at === minute);
+    if (planned && (p.stage === 'done' || planned.force)) {
+      Object.assign(p, {stage: 'account', marked: 0, confirmMarked: 1, started: planned.started, now: planned.now});
+    } else if (reopenAt != null && minute === reopenAt && p.stage === 'done') {
+      Object.assign(p, {stage: 'account', marked: 0, confirmMarked: 1});
+    }
     return screenOf(role);
   }]));
   return {panes, copy, screens};
@@ -421,4 +428,137 @@ test('원칙 E: 계정 창 제목만 보이는 화면(덜 그려짐·확인 창)
   // 같은 화면을 정체·멈춤·감시AI로 다시 알리지 않는다.
   assert.deepEqual(r.others, []);
   assert.deepEqual(r.aiCalls, []);
+});
+
+test('안 A 왕복 전환: 같은 세대에서 A→B accepted → B→A accepted → A→B accepted는 허용하고, 직전과 같은 A→B 재발생은 차단한다', async () => {
+  const claude = fakeClaude([W1], {
+    started: S.STARTED, now: S.NOW,
+    reopenPlan: [
+      {at: 2, started: S.NOW, now: S.STARTED},
+      {at: 4, started: S.STARTED, now: S.NOW},
+      {at: 6, started: S.STARTED, now: S.NOW},
+    ],
+  });
+  const r = await simulate({screens: claude.screens, copy: claude.copy, until: 8});
+  assert.equal(claude.panes.get(W1).keys.length, 15, 'A→B(5) + B→A(5) + A→B(5), 마지막 같은 A→B는 키 0개');
+  assert.deepEqual(claude.panes.get(W1).entered, [
+    `Copy to ${S.NOW} and continue`, 'Continue',
+    `Copy to ${S.STARTED} and continue`, 'Continue',
+    `Copy to ${S.NOW} and continue`, 'Continue',
+  ]);
+  const doneRows = r.records.filter(e => e.kind === 'account-copy' && e.result);
+  assert.deepEqual(doneRows.map(e => [e.result, e.from, e.to]), [
+    ['accepted', S.STARTED, S.NOW],
+    ['accepted', S.NOW, S.STARTED],
+    ['accepted', S.STARTED, S.NOW],
+  ]);
+  const own = r.opened(accountId(W1));
+  assert.deepEqual(own.map(a => [a.recipient, a.minute, a.copyReason]), [[BOSS, 6, 'already-attempted']]);
+  assert.equal(r.notices.length, 1);
+  assert.match(r.sent[0].message, /자동 선택 안 함: 이 세션에서 이미 한 번 자동 선택함/u);
+});
+
+test('안 A 금지 유지: 직전 결과가 failed·skipped이면 같은 세대에서 다른 (from, to) 전환이 떠도 더 누르지 않고 계정 주소도 경보에 싣지 않는다', async () => {
+  // 1) 직전 failed(enter-ignored) 뒤 B→A 전환 차단
+  const failedClaude = fakeClaude([W1], {reopenPlan: [{at: 2, started: S.NOW, now: S.STARTED, force: true}]});
+  const origKey = failedClaude.copy.key;
+  failedClaude.copy.key = (role, name, pid, verify) => {
+    if (name === 'Enter') { verify(); failedClaude.panes.get(role).keys.push(name); return; }
+    origKey(role, name, pid, verify);
+  };
+  const rFail = await simulate({screens: failedClaude.screens, copy: failedClaude.copy, until: 4});
+  assert.deepEqual(failedClaude.panes.get(W1).keys, ['Down', 'Down', 'Enter'], 'B→A 전환에서 추가 키 0개');
+  assert.equal(rFail.records.filter(e => e.kind === 'account-copy').length, 2, '첫 시도 attempt+failed만 기록');
+  assert.deepEqual(
+    rFail.opened(accountId(W1)).map(a => [a.minute, a.copyResult, a.copyReason]),
+    [[0, 'failed', 'enter-ignored'], [2, 'failed', 'enter-ignored']],
+    'A→B(minute 0)와 B→A(minute 2) 모두 직전 failed 사유로 경보되고 추가 키 없음',
+  );
+  for (const text of [...rFail.sent.map(m => m.message), ...rFail.notices]) assert.doesNotMatch(text, /<계정/u);
+
+  // 2) 직전 skipped(not-account-login) 뒤 다른 (from, to) 전환 차단 + alert.copy에 from/to 미노출 확인
+  const apiKeyScreen = S.accountDialog({started: S.STARTED, now: S.NOW, nowLine: `  Using API key ${S.NOW}`});
+  let currentScreen = apiKeyScreen;
+  const skippedKeys = [];
+  const watch = new ChoiceDialogWatch({
+    copy: {sleep: async () => {}, read: () => currentScreen, paneLive: () => true, key: (role, name) => skippedKeys.push(name)},
+    home: HOME, sleep: async () => {},
+  });
+  const obs = screen => new Map([[`kadan-${W1}`, {role: W1, alive: true, pid: 1, expectedPid: 1, harness: 'claude', screen, startedAt: stamp(0)}]]);
+  const first = await watch.tick({observations: obs(currentScreen), entries: []});
+  assert.deepEqual(first.alerts[0].copy, {result: 'skipped', reason: 'not-account-login'});
+  currentScreen = S.accountDialog({started: S.NOW, now: S.STARTED});
+  const second = await watch.tick({observations: obs(currentScreen), entries: []});
+  assert.deepEqual(skippedKeys, []);
+  assert.deepEqual(second.alerts[0].copy, {result: 'skipped', reason: 'not-account-login'});
+  assert.equal('from' in second.alerts[0].copy, false);
+  assert.equal('to' in second.alerts[0].copy, false);
+});
+
+test('안 A 감시기 재시작 복원: 원장의 from·to를 함께 복원해 다른 전환은 허용하고, 같은 전환·from/to 누락 옛 기록·interrupted·failed·skipped는 차단한다', async () => {
+  const base = {kind: 'account-copy', by: 'watch', role: W1, session: `kadan-${W1}`, pid: 1, startedAt: stamp(0), t: stamp(0)};
+
+  // 1) 원장 마지막 기록이 accepted(A→B)이고 재시작 뒤 B→A가 뜨면 허용
+  const allowed = fakeClaude([W1], {started: S.NOW, now: S.STARTED});
+  const rOk = await simulate({
+    screens: allowed.screens, copy: allowed.copy,
+    seed: [{...base, phase: 'attempt'}, {...base, result: 'accepted', reason: 'copy-continue', from: S.STARTED, to: S.NOW, keys: ['Enter']}],
+  });
+  assert.equal(allowed.panes.get(W1).keys.length, 5);
+  assert.deepEqual(rOk.alerts, []);
+  const added = rOk.records.filter(e => e.kind === 'account-copy' && e.result);
+  assert.deepEqual(added.map(e => [e.result, e.from, e.to]), [['accepted', S.NOW, S.STARTED]]);
+
+  // 2) 원장 마지막 기록이 accepted(A→B)이고 재시작 뒤 같은 A→B가 뜨면 차단(already-attempted)
+  const samePair = fakeClaude([W1], {started: S.STARTED, now: S.NOW});
+  const rSame = await simulate({
+    screens: samePair.screens, copy: samePair.copy,
+    seed: [{...base, phase: 'attempt'}, {...base, result: 'accepted', reason: 'copy-continue', from: S.STARTED, to: S.NOW, keys: ['Enter']}],
+  });
+  assert.deepEqual(samePair.panes.get(W1).keys, []);
+  assert.deepEqual(rSame.opened(accountId(W1)).map(a => a.copyReason), ['already-attempted']);
+
+  // 3) 옛 accepted 기록(from/to 없음)·interrupted(시도 줄만)·failed·skipped는 다른 B→A가 떠도 모두 차단
+  const blockedSeeds = [
+    [[{...base, result: 'accepted', reason: 'copy-continue', keys: []}], 'already-attempted'],
+    [[{...base, result: 'accepted', reason: 'copy-continue', from: S.STARTED, to: S.NOW, keys: []}, {...base, phase: 'attempt'}], 'interrupted'],
+    [[{...base, result: 'failed', reason: 'result-unconfirmed', from: S.STARTED, to: S.NOW, keys: ['Enter']}], 'result-unconfirmed'],
+    [[{...base, result: 'skipped', reason: 'switch-off', from: S.STARTED, to: S.NOW, keys: []}], 'switch-off'],
+  ];
+  for (const [seed, reason] of blockedSeeds) {
+    const blocked = fakeClaude([W1], {started: S.NOW, now: S.STARTED});
+    const r = await simulate({screens: blocked.screens, copy: blocked.copy, seed});
+    assert.deepEqual(blocked.panes.get(W1).keys, [], reason);
+    assert.deepEqual(r.records.filter(e => e.kind === 'account-copy'), [], reason);
+    assert.deepEqual(r.opened(accountId(W1)).map(a => a.copyReason), [reason], reason);
+  }
+});
+
+test('안 A 경계: 관찰 화면은 B→A였으나 누르기 직전 다시 읽은 화면이 직전 accepted와 같은 A→B면 키 없이 already-attempted이고 기존 accepted 상태를 유지한다', async () => {
+  const claude = fakeClaude([W1], {started: S.STARTED, now: S.NOW});
+  const recorded = [];
+  const watch = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {}, record: e => recorded.push(e)});
+  const obs = screen => new Map([[`kadan-${W1}`, {role: W1, alive: true, pid: 1, expectedPid: 1, harness: 'claude', screen, startedAt: stamp(0)}]]);
+
+  // 1차 A→B 성공
+  assert.deepEqual((await watch.tick({observations: obs(claude.screens[W1](0)), entries: []})).alerts, []);
+  assert.equal(claude.panes.get(W1).keys.length, 5);
+
+  // TOCTOU: 관찰은 B→A였지만 copy.read()는 아직 A→B를 돌려줌
+  Object.assign(claude.panes.get(W1), {stage: 'account', marked: 0, confirmMarked: 1, started: S.STARTED, now: S.NOW});
+  const race = await watch.tick({observations: obs(S.accountDialog({started: S.NOW, now: S.STARTED})), entries: []});
+  assert.equal(claude.panes.get(W1).keys.length, 5, '키를 보내지 않는다');
+  assert.equal(recorded.length, 2, '새 원장 줄을 쓰지 않는다');
+  assert.deepEqual(race.alerts[0].copy, {result: 'skipped', reason: 'already-attempted'});
+
+  // 보류(autoAllowed: false) 중 B→A가 떠도 직전 accepted 상태를 덮어쓰지 않는다
+  Object.assign(claude.panes.get(W1), {stage: 'account', marked: 0, confirmMarked: 1, started: S.NOW, now: S.STARTED});
+  const held = await watch.tick({observations: obs(claude.screens[W1](0)), entries: [], autoAllowed: false});
+  assert.equal(claude.panes.get(W1).keys.length, 5);
+  assert.equal(held.alerts[0].copy, undefined);
+
+  // 보류가 풀린 뒤 실제 B→A는 정상 자동 선택된다
+  const resumed = await watch.tick({observations: obs(claude.screens[W1](0)), entries: [], autoAllowed: true});
+  assert.deepEqual(resumed.alerts, []);
+  assert.equal(claude.panes.get(W1).keys.length, 10);
 });
