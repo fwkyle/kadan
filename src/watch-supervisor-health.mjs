@@ -1,7 +1,8 @@
 import {recentLetters} from './mailbox-queries.mjs';
 import {workEntries} from './handover-state.mjs';
 import {taskIdentity} from './task-identity.mjs';
-import {SUPERVISOR_ERROR_PATTERN} from './watch-stop-phrases.mjs';
+import {SUPERVISOR_ERROR_PATTERN, currentUsageLimit} from './watch-stop-phrases.mjs';
+import {SECRETARY} from './mailbox.mjs';
 import {statusProgress} from './watch-status-line.mjs';
 import {readToolTimeout} from './watch-tool-timeout.mjs';
 import {changeDigest} from './watch-roles.mjs';
@@ -67,6 +68,32 @@ function sameAsJudgedNormal(entries, session, screen, now) {
   return REUSABLE_VERDICTS.has(report?.verdict) && changeDigest(screen) === request.observationDigest;
 }
 
+// 감독·슈퍼감독 화면 끝의 실제 사용 한도(Claude·Codex·agy)를 결정식으로 판정한다.
+// 인용·우편·하위 한도 경보를 화면에 띄운 정상 감독 화면은 currentUsageLimit이 거른다. 비서·제외 세션은 보지 않는다.
+// 자동 재개·자동 재시작·교대 명령(limitFallbackLine)을 붙이지 않는 순수 한도 경보이며, 경보 id에 숫자를 지운 줄 키를 써 재시작 뒤에도 중복하지 않는다.
+export function assessSupervisorLimits(sessions, observations, {excludedSessions = null} = {}) {
+  const alerts = [];
+  for (const session of sessions ?? []) {
+    if (excludedSessions?.has(session)) continue;
+    const seen = observations.get(session);
+    if (!seen || seen.alive !== true || typeof seen.screen !== 'string') continue;
+    if (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid)) continue;
+    const role = seen.role ?? session.slice(6);
+    if (role === SECRETARY) continue;
+    const limit = currentUsageLimit(seen.screen);
+    if (!limit) continue;
+    alerts.push({
+      id: `supervisor-limit:${session}:${limit.key}`,
+      kind: '한도',
+      level: 'AMBER',
+      role,
+      session,
+      line: limit.line,
+    });
+  }
+  return alerts;
+}
+
 export class SupervisorHealth {
   states = new Map();
   started(session,screen,now) {
@@ -76,7 +103,8 @@ export class SupervisorHealth {
     if(state.errorSince!=null)state.errorChecked=true;
   }
   // ownTurn: 본인 차례 항목이 있는 감독 역할 집합(놀고 있음 계산 결과). null이면 모르는 것이라 거르지 않는다.
-  select({scope,observations,entries,mailEntries=entries,cards,now,enabled,ownTurn=null,decisions}) {
+  // excludedSessions: 사용 한도·선택 창처럼 감시sh가 이미 결정식으로 잡은 세션. 후보를 내지 않고 다른 감독의 확인 자리를 막지 않는다.
+  select({scope,observations,entries,mailEntries=entries,cards,now,enabled,ownTurn=null,decisions,excludedSessions=null}) {
     for (const session of this.states.keys()) if (!scope.sessions.has(session)) this.states.delete(session);
     const candidates = [], alerts = [];
     for (const session of scope.sessions) {
@@ -90,6 +118,11 @@ export class SupervisorHealth {
         if (kind === '죽음' && intendedStop(entries, session)) continue;
         alerts.push({id:`supervisor-health:${session}`,kind,level:kind === '죽음'?'RED':'AMBER',role,session,
           screenError:!seen?'감독 시작 기록 없음':seen.screenError || (seen.alive?'감독 PID 또는 화면 확인 필요':'감독 세션 없음')});
+        continue;
+      }
+      if (excludedSessions?.has(session)) {
+        const paused = this.states.get(session);
+        if (paused) { paused.errorSince = null; paused.errorChecked = false; paused.working = false; paused.stillSince = null; }
         continue;
       }
       let state = this.states.get(session);

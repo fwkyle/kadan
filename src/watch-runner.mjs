@@ -20,7 +20,7 @@ import {
 import { OFFLINE_REASONS } from "./watch-ai.mjs";
 import { aiFailureRuns, targetFailureDue, allFailureDue } from "./watch-ai-failures.mjs";
 import { buildWatchScope, buildSupervisorScope } from "./watch-scope.mjs";
-import { SupervisorHealth, observationContext } from "./watch-supervisor-health.mjs";
+import { SupervisorHealth, observationContext, assessSupervisorLimits } from "./watch-supervisor-health.mjs";
 import { intendedStop } from "./lifecycle-tail.mjs";
 import { ProgressWatch, WORKER_RECHECK_MS } from "./watch-progress.mjs";
 import { decisionList, decisionFields, waitFields, waitingCardKeys, waitsOfCard, waitOfExecution } from "./watch-waits.mjs";
@@ -559,6 +559,14 @@ export async function runWatch({
       const supervisorObservations = new Map([...roles.observations].filter(([s]) => supervisorScope.sessions.has(s) && !scope.sessions.has(s)));
       supervisorStates = assessRoles(supervisorStates, supervisorObservations, cycleAt - lastCycleAt, intervalMs, stallN).states;
     }
+    // 감독·슈퍼감독 사용 한도(Claude·Codex·agy) 결정식 판정:
+    // 한도가 잡힌 감독은 '한도' 경보 1회만 올리고 놀고 있음(1·2단)·감독 관찰AI를 억제한다(자동 재개·교대 명령 없음).
+    const supervisorLimitAlerts = observationError || !supervisorScope
+      ? []
+      : assessSupervisorLimits(supervisorScope.sessions, roles.observations, {
+          excludedSessions: new Set([...(scope?.sessions ?? []), ...choice.handled]),
+        });
+    const supervisorLimitSessions = new Set(supervisorLimitAlerts.map(a => a.session));
     // 완료후보는 정상 완료 처리에 시간을 준다. 화면에서 사라져도 done을 재확인한다.
     if (!observationError) {
       const identity = taskIdentity(cards ?? []);
@@ -683,8 +691,8 @@ export async function runWatch({
       return {responsibility,evidenceDigest,due:!same||cycleAt-previous.at>=interval};
     };
     const invokeAI=candidate=>{
-      // 선택 창으로 잡힌 역할은 같은 화면을 감시AI(정체·진행·감독 점검)로 다시 보지 않는다.
-      if(retrySessions.has(candidate.session)||queueSessions.has(candidate.session)||choice.handled.has(candidate.session))return;
+      // 선택 창·감독 사용 한도로 잡힌 역할은 같은 화면을 감시AI(정체·진행·감독 점검)로 다시 보지 않는다.
+      if(retrySessions.has(candidate.session)||queueSessions.has(candidate.session)||choice.handled.has(candidate.session)||supervisorLimitSessions.has(candidate.session))return;
       const seen=roles.observations.get(candidate.session);
       if(candidate.source!=='supervisor-health'&&!workerCheck(candidate,seen).due)return;
       const previous=latestWatchReports(entries).find(e=>e.role===candidate.role&&e.source===candidate.source&&e.taskId===(candidate.taskId??null));
@@ -834,7 +842,8 @@ export async function runWatch({
     const supervisorCheck=supervisorScope&&!observationError
       ? supervisorHealth.select({scope:supervisorScope,observations:roles.observations,entries,mailEntries,cards,now:cycleAt,enabled:Boolean(judgeCmd),
           // 원장·카드를 못 읽었으면 본인 차례를 모르는 것이라 거르지 않는다.
-          ownTurn:ledgerError||cardError||!cards?null:ownTurn,decisions:decisionsNow})
+          ownTurn:ledgerError||cardError||!cards?null:ownTurn,decisions:decisionsNow,
+          excludedSessions:new Set([...choice.handled,...supervisorLimitSessions])})
       : {candidate:null,alerts:[]};
     if(supervisorCheck.candidate)invokeAI(supervisorCheck.candidate);
     if(cardError) reportAlerts=[{id:'cards:unreadable',kind:'모름',level:'AMBER',screenError:'감시 대상 카드 읽기 실패'}];
@@ -859,8 +868,8 @@ export async function runWatch({
       if(job.candidate.source==='progress'&&waitingKeys.has(identityNow.resolve(job.candidate.taskId).key))continue;
       // 대기열에 들어간 뒤 백그라운드 유예가 시작된 progress 작업도 실행 직전에 뺀다.
       if(job.candidate.source==='progress'&&backgroundHeld.has(job.candidate.session))continue;
-      // 대기열에 들어간 뒤 선택 창으로 잡힌 역할도 실행 직전에 뺀다.
-      if(choice.handled.has(job.candidate.session))continue;
+      // 대기열에 들어간 뒤 선택 창·감독 사용 한도로 잡힌 역할도 실행 직전에 뺀다.
+      if(choice.handled.has(job.candidate.session)||supervisorLimitSessions.has(job.candidate.session))continue;
       const {candidate}=job,seen=roles.observations.get(candidate.session);
       if(!seen?.alive||!seen.screen)continue;
       const check=candidate.source==='supervisor-health'?null:workerCheck(candidate,seen);
@@ -911,7 +920,7 @@ export async function runWatch({
       const sinceMs=e=>Number.isFinite(e?.at)?e.at:Date.parse(e?.t);
       const known=new Set(activeAlerts.map(a=>a.id));
       for(const a of activeAlerts){
-        if(a.kind!=='한도'||restoredChecked.has(a.id))continue;
+        if(a.kind!=='한도'||a.id.startsWith('supervisor-limit:')||restoredChecked.has(a.id))continue;
         try{
           // 관찰하지 못했거나 한도 줄을 못 봤으면 '확인함'으로 표시하지 않는다. 한도 탐지와 같은 함수(끝 빈 줄 제거 + 훑는 범위)를 쓴다.
           const screen=roles.observations.get(a.session)?.screen;
@@ -987,9 +996,10 @@ export async function runWatch({
       ...(toolDownAlert ? [toolDownAlert] : []),
       ...roles.screenAlerts.filter(a=>!supervisorScope?.sessions.has(a.session)),
       ...supervisorCheck.alerts,
+      ...supervisorLimitAlerts,
       // 유휴 판정은 작업자뿐 아니라 감독 세션(상위가 있는 감독·최상위 감독)에도 닿는다.
       // 이전에는 작업 감시 범위로만 걸러 등록된 감독에게는 영원히 가지 않았다(2026-10-05, hierarchy.md 2-H1).
-      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session)) && (!cardError || a.id === 'ledger:unreadable') && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)))
+      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session)) && (!cardError || a.id === 'ledger:unreadable') && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)||supervisorLimitSessions.has(a.session)))
 
         // 감독의 세션 부재·화면 없음은 감독 점검이 이미 알린다. 같은 세션에 '모름'을 겹쳐 올리지 않는다.
         && !supervisorCheck.alerts.some(s=>s.session===a.session)),

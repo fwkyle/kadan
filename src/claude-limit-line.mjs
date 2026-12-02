@@ -27,7 +27,25 @@ const RESPONSE_LINE = /^\s*⏺(?:\s|$)/u;
 const TURN_DONE = /^✻\s+\S+\s+for\s+\d/u;
 const FENCE = /^\s*(```|~~~)/u;
 const RULE_OR_BLANK = /^[\s─━—-]*$/u;
-const FOOTER_LINES = 5;
+const COMPOSER_RULE = /^\s*[─━]{8,}\s*$/u;
+// 바닥글 줄 수 상한: 한도 바닥글 2줄 + 경로·모델·권한·업데이트 안내까지 최대 6~8줄(ghost-text·choice-dialog와 맞춤).
+const FOOTER_LINES = 8;
+
+// Claude Code 2.1.334 `borderText`(`QM`)가 입력칸 위 가로선이나 선택 창 아래에 그리는 세션 제목 가로선.
+// - 정상: 좌우 가로선 사이 제목(`──── <제목> (Branch) ─`, `──────── <제목> ─`)
+// - 폭 초과: 앞 공백 1칸 + 잘린 제목 + 공백 + 오른쪽 가로선(` <제목>… ─`)
+// 일반 본문·선택지(2칸 이상 들여쓰기)·대화 머리표(`⏺`/`•`/`⎿`)·입력 기호(`❯`/`›`/`>`)·코드 울타리는 아니다.
+const CLAUDE_TITLE_RULE_DASH = /^[─━]+\s+\S.*\s+[─━]+\s*$/u;
+const CLAUDE_TITLE_RULE_OVERFLOW = /^ (?!\s)(?![❯›>⏺•⎿]|```|~~~)\S.*\s+[─━]+\s*$/u;
+export const isClaudeTitleRule = (line) => {
+  const text = String(line ?? "");
+  return CLAUDE_TITLE_RULE_DASH.test(text) || CLAUDE_TITLE_RULE_OVERFLOW.test(text);
+};
+
+// Claude Code 2.1.334 실측 한도 바닥글 2줄 짝(빈 입력창 아래).
+const CLAUDE_LIMIT_FOOTER = /^\s*⚠\s+Usage limit reached\s+·\s+limit resets\s+[^·()]{1,40}\s*$/u;
+const CLAUDE_CONTINUING_FOOTER = /^\s*Continuing automatically (?:at \S.{0,40}|shortly)\s*·\s*Esc to cancel\b/iu;
+const WORKING_ABOVE_COMPOSER = /^\s*(?:[✻✶✳✢✽·*⏺]\s+\S+(?:…|\.\.\.)\s*\(|⎿\s+Running(?:…|\.\.\.))/u;
 
 function trimmedLines(screen) {
   if (typeof screen !== "string") return [];
@@ -73,13 +91,33 @@ export function claudeLimitLine(screen) {
   if (footer.length > FOOTER_LINES || footer.some((line) => ANY_COMPOSER.test(line) || FENCE.test(line) || /^\s*[•⏺]\s/u.test(line))) return null;
   for (let at = composer - 1; at >= 0; at--) {
     const line = lines[at];
-    if (RULE_OR_BLANK.test(line) || TURN_DONE.test(line)) continue;
+    if (RULE_OR_BLANK.test(line) || TURN_DONE.test(line) || (at === composer - 1 && isClaudeTitleRule(line))) continue;
     if (FENCE.test(line) || USER_INPUT_LINE.test(line)) return null;
     const head = limitHeadOf(line);
     if (head) return precededByResponse(lines, at) || insideFence(lines, at) ? null : { line: line.trim(), head, at };
     if (RESPONSE_LINE.test(line) || !/^\s+\S/u.test(line)) return null; // 들여쓴 이어진 줄만 건너뛴다
   }
   return null;
+}
+
+// 빈 입력창(가로선·제목 가로선 위, 가로선 아래) 바로 아래에 Claude 2.1.334 실측 한도 바닥글 2줄 짝이 있으면 첫 줄을 돌려준다.
+// 위쪽 상세 줄이 스크롤·배너로 떨어져 있어도 실제 한도와 해제 시각을 놓치지 않는다(인용·작업 중 화면·단독 배너는 제외).
+export function claudeLimitFooter(screen) {
+  const lines = trimmedLines(screen);
+  const composer = lines.findLastIndex((line) => ANY_COMPOSER.test(line));
+  if (composer < 1 || !CLAUDE_INPUT.test(lines[composer]) || insideFence(lines, composer)) return null;
+  if (!(COMPOSER_RULE.test(lines[composer - 1]) || isClaudeTitleRule(lines[composer - 1]))) return null;
+  if (!COMPOSER_RULE.test(lines[composer + 1] ?? "")) return null;
+  const footer = lines.slice(composer + 2).filter((line) => !RULE_OR_BLANK.test(line));
+  if (footer.length < 2 || footer.length > FOOTER_LINES) return null;
+  if (footer.some((line) => ANY_COMPOSER.test(line) || FENCE.test(line) || /^\s*[•⏺]\s/u.test(line))) return null;
+  if (!CLAUDE_LIMIT_FOOTER.test(footer[0]) || !CLAUDE_CONTINUING_FOOTER.test(footer[1])) return null;
+  for (let at = composer - 2; at >= Math.max(0, composer - 6); at--) {
+    if (RULE_OR_BLANK.test(lines[at])) continue;
+    if (WORKING_ABOVE_COMPOSER.test(lines[at])) return null;
+    break;
+  }
+  return footer[0].trim();
 }
 
 function insideFence(lines, at) {
