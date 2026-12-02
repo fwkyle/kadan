@@ -34,11 +34,14 @@ export function compressorPct(sample) {
   return judgeMemory(sample).compressorPct;
 }
 
+// 관문 로그의 퍼센트는 옛 문구 그대로 반올림이다(74.99%가 "75.0%"로 보인다). 판정을 말할 때는 `kadan memory`를 쓴다.
+const logPercent = value => Number.isFinite(value) ? `${value.toFixed(1)}%` : '모름';
+
 // 대기·종료 줄에 쓰는 잰 값 한 줄. 스왑은 참고로만 보이고 판정에 쓰지 않는다.
 export function describeMemory(sample) {
   if (compressorPct(sample) === null) return '못 읽음';
   const swap = Number.isFinite(sample.swapUsedMb) ? `${(sample.swapUsedMb / 1024).toFixed(1)}G` : '모름';
-  return `${memoryEvidence(sample)}·스왑 ${swap}(참고)`;
+  return `${memoryEvidence(sample, logPercent)}·스왑 ${swap}(참고)`;
 }
 
 // 시작해도 되는지. 못 읽은 값은 막는다(ok false). 압박 단계를 못 읽으면 위급이 아닌 것으로 본다.

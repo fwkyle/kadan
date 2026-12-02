@@ -50,8 +50,8 @@ function ProcessTable({processes}: {processes?: ProcessData | null}) {
   </>;
 }
 // 맥은 `kadan memory`와 같은 판정(src/memory-verdict.mjs의 judgeMemory)이 verdict로 온다. Linux는 verdict 없이 여유율만 온다.
-type MemoryVerdict = {level: string; compressorPct: number | null; readMaxPct: number | null; pressureName: string;
-  freeBytes: number | null; swapUsedMb: number | null};
+// 숫자는 서버가 서식까지 끝낸 글(shown)로 온다. 화면에서 다시 반올림하면 `kadan memory`와 다른 숫자가 된다.
+type MemoryVerdict = {level: string; pressureName: string; shown: {space: string; free: string; swapUsed: string}};
 type Resources = {
   current: {memory: string; freePercent: number | null; swapUsed: number | null; load5: number | null;
     verdict?: MemoryVerdict};
@@ -66,15 +66,12 @@ function resourceFacts({current, ncpu}: Resources): [string, string][] {
     ["스왑 사용", current.swapUsed === null ? "모름" : current.swapUsed.toFixed(1) + " MB"],
     cpu,
   ];
-  // 한 축만 읽힌 값은 실제 압축 공간의 하한이라 "이상"을 붙인다.
-  const space = verdict.compressorPct !== null ? verdict.compressorPct.toFixed(1) + "%"
-    : verdict.readMaxPct !== null ? verdict.readMaxPct.toFixed(1) + "% 이상(한 축만 읽힘)" : "모름";
   return [
     ["메모리 판정", verdict.level],
-    ["압축 공간", space],
+    ["압축 공간", verdict.shown.space],
     ["압박 단계", verdict.pressureName],
-    ["여유 메모리", verdict.freeBytes === null ? "모름" : gb(verdict.freeBytes / 2 ** 20)],
-    ["스왑 사용량(참고)", verdict.swapUsedMb === null ? "모름" : gb(verdict.swapUsedMb)],
+    ["여유 메모리", verdict.shown.free],
+    ["스왑 사용량(참고)", verdict.shown.swapUsed],
     cpu,
   ];
 }

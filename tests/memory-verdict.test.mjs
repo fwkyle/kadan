@@ -8,14 +8,16 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {NO_STOP_STREAK, judgeRunning, judgeStart, nextStopStreak, stopReason} from '../src/memory-check.mjs';
+import {NO_STOP_STREAK, compressorPct, describeMemory, judgeRunning, judgeStart, nextStopStreak,
+  stopReason} from '../src/memory-check.mjs';
 import {parseMachineMemory, parseMemoryBreakdown, readMachineMemory, readMemoryBreakdown,
   unknownMachineMemory} from '../src/machine-memory.mjs';
 import {assessMachineMemory} from '../src/watch-machine-memory.mjs';
-import {judgeMemory} from '../src/memory-verdict.mjs';
+import {gigabytesText, judgeMemory, percentText, shownGigabytes, shownPercent} from '../src/memory-verdict.mjs';
+import {limitCommand} from '../src/heavy-limit.mjs';
 import {collectResources} from '../src/watch-resource.mjs';
 import {assessResources} from '../src/watch.mjs';
-import {memoryCommand, memoryReport} from '../src/commands/memory.mjs';
+import {MEMORY_USAGE, memoryCommand, memoryReport} from '../src/commands/memory.mjs';
 import {VM_STAT_FREE_BYTES, VM_STAT_TOTAL_BYTES, memorySpawn, sysctlText,
   vmStatText} from './helpers/machine-memory-fixture.mjs';
 
@@ -249,4 +251,114 @@ test('kadan memory: 맥이 아니면 재지 않고 모름이며, 실제 명령�
     'freeGb', 'usedGb', 'totalGb', 'swapUsedGb', 'startOk', 'limits', 'platform', 'checkedAt', 'line']);
   assert.equal(json.platform, process.platform);
   assert.equal(run('뭔가').status, 2);
+});
+
+// ── 2라운드(2026-12-02): 보이는 숫자가 문턱을 넘어 보이지 않는다. 서식은 memory-verdict.mjs 하나다. ──
+
+const THRESHOLDS = [75, 80, 85, 90, 97];
+
+test('표시 서식: 퍼센트는 소수 첫째 자리 내림이라 보이는 값이 문턱 이상이면 실제 값도 문턱 이상이다', () => {
+  assert.deepEqual([74.99, 75, 84.99, 89.99, 96.99, 60.55, 0, 100].map(shownPercent),
+    [74.9, 75, 84.9, 89.9, 96.9, 60.5, 0, 100]);
+  assert.deepEqual([74.99, 75, 96.99, null, undefined, NaN].map(percentText),
+    ['74.9%', '75.0%', '96.9%', '모름', '모름', '모름']);
+  // 0.01% 간격 전체와 문턱 바로 아래 값: 보이는 값은 실제 값을 넘지 않고 0.1 넘게 떨어지지도 않는다.
+  const values = Array.from({length: 10001}, (_, i) => i / 100);
+  for (const limit of THRESHOLDS) values.push(limit - 1e-9, limit - limit * Number.EPSILON, limit + 1e-9);
+  for (const value of values) {
+    const shown = shownPercent(value);
+    assert.ok(shown <= value && value - shown < 0.1 + 1e-9, `${value} → ${shown}`);
+    for (const limit of THRESHOLDS) assert.equal(shown >= limit, value >= limit, `${value} → ${shown} (${limit})`);
+  }
+  // GB는 문턱과 견주지 않는 참고 숫자라 가까운 값으로 반올림한다(30.39 + 5.61 = 36.0이 보이게).
+  assert.deepEqual([5.61, 30.39, 36, 2.55].map(gb => shownGigabytes(gb * 2 ** 30)), [5.6, 30.4, 36, 2.6]);
+  assert.deepEqual([gigabytesText(5.61 * 2 ** 30), gigabytesText(null)], ['5.6GB', '모름']);
+});
+
+test('표시 서식: 경계 표본에서 한 줄·JSON·대시보드 칸·limit status가 같은 숫자를 낸다', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-memory-shown-'));
+  const parts = {totalBytes: 36 * 2 ** 30, usedBytes: 33.45 * 2 ** 30, freeBytes: 2.55 * 2 ** 30};
+  // [세그먼트, 보관 페이지, 보이는 글, 등급]. 89.99는 한 축만 읽힌 표본이다.
+  const cases = [[74.99, 10, '74.9', '여유'], [75, 10, '75.0', '주의'], [84.99, 10, '84.9', '주의'],
+    [89.99, null, '89.9', '모름'], [96.99, 10, '96.9', '위급'], [60.55, 25, '60.5', '여유']];
+  for (const [segmentPct, pagePct, want, level] of cases) {
+    const sample = {...sampleOf(segmentPct, pagePct), swapUsedMb: 2.55 * 1024};
+    const verdict = judgeMemory(sample, {freeBytes: parts.freeBytes});
+    const json = memoryReport({platform: 'darwin', now: fixedNow, read: () => sample, breakdown: () => parts});
+    const status = await limitCommand(['status'], {home, platform: 'darwin', measure: () => sample});
+    assert.equal(verdict.level, level, want);
+    // 판정에 쓴 원래 값은 그대로이고, 보이는 값만 내린다.
+    assert.equal(verdict.readMaxPct, segmentPct);
+    assert.deepEqual([json.line, json.level, json.segmentPct], [verdict.line, level, Number(want)]);
+    if (pagePct === null) {
+      assert.equal(json.compressorPct, null);
+      assert.equal(verdict.shown.space, `${want}% 이상(한 축만 읽힘)`);
+      assert.match(verdict.line, new RegExp(`세그먼트 ${want.replace('.', '\\.')}%만 읽힘`));
+    } else {
+      assert.equal(json.compressorPct, Number(want));
+      assert.equal(verdict.shown.space, `${want}%`);
+      assert.ok(verdict.line.includes(`압축 공간 ${want}%(세그먼트 ${want}%·`), verdict.line);
+    }
+    // limit status는 여유 메모리만 빠진 같은 줄이고, 어느 출력에도 실제 값보다 큰 퍼센트가 없다.
+    assert.equal(status.memory, judgeMemory(sample).line);
+    assert.equal(status.memory, verdict.line.replace('여유 메모리 2.6GB·', ''));
+    for (const text of [verdict.line, status.memory, verdict.shown.space]) {
+      const shown = [...text.matchAll(/(\d+\.\d)%(?! 이상\)| 이상이)/g)].map(match => Number(match[1]));
+      assert.ok(shown.length > 0 && shown.every(value => value <= segmentPct), text);
+    }
+    // GB도 한 줄과 JSON이 같은 숫자다(.x5에서 2.5GB와 2.6으로 갈렸었다).
+    assert.deepEqual([json.freeGb, json.swapUsedGb, json.usedGb, json.totalGb], [2.6, 2.6, 33.5, 36]);
+    assert.match(verdict.line, /참고: 여유 메모리 2\.6GB·스왑 사용 2\.6GB$/);
+    assert.deepEqual([verdict.shown.free, verdict.shown.swapUsed], ['2.6GB', '2.6GB']);
+  }
+  // 대시보드는 실제 수집 경로(sysctl 원문 → collectResources)에서도 같은 글을 받는다.
+  const collected = collectResources(
+    memorySpawn({sysctl: sysctlText({segments: 7499, limit: 10000, pages: 1000, pageLimit: 10000})}),
+    {platform: 'darwin', loadavg: () => [0, 0, 0], cpus: () => [], totalmem: () => VM_STAT_TOTAL_BYTES},
+  ).current.verdict;
+  assert.deepEqual([collected.level, collected.shown.space, collected.shown.free], ['여유', '74.9%', '5.6GB']);
+  assert.ok(collected.line.includes('압축 공간 74.9%(세그먼트 74.9%·보관 페이지 10.0%)'), collected.line);
+  // 화면 코드는 서버가 준 글을 그대로 보이고 판정 숫자를 다시 반올림하지 않는다.
+  const screen = fs.readFileSync(new URL('../gui/src/pages/Status.tsx', import.meta.url), 'utf8');
+  const cells = screen.slice(screen.indexOf('["메모리 판정"'), screen.indexOf('type StatusData'));
+  for (const field of ['verdict.shown.space', 'verdict.shown.free', 'verdict.shown.swapUsed']) {
+    assert.ok(cells.includes(field), field);
+  }
+  assert.doesNotMatch(cells, /toFixed|Math\.round/);
+  // 발견, 손대지 않음: limit 대기·종료 로그 줄은 옛 문구 그대로 반올림이다(74.99%로 시작하면서 75.0%라고 적는다).
+  assert.deepEqual([judgeStart(sampleOf(74.99, 10)).ok, /압축 공간 75\.0%/.test(judgeStart(sampleOf(74.99, 10)).line)],
+    [true, true]);
+});
+
+test('kadan memory: 모르는 옵션과 위치 인자는 판정을 내지 않고 사용법 오류(종료 2)다', () => {
+  const options = {home: '/없는/홈', env: {}, report};
+  for (const flags of [{foo: true}, {jsno: true}, {json: true, foo: 'x'}]) {
+    assert.throws(() => memoryCommand([], flags, options),
+      error => error.exitCode === 2 && /^알 수 없는 옵션: --(foo|jsno)\. 사용: kadan memory/.test(error.message));
+  }
+  assert.throws(() => memoryCommand(['extra'], {}, options), error => error.exitCode === 2);
+  assert.match(MEMORY_USAGE, /판정 결과와 무관하게 0이고, 모르는 인자·옵션 같은 사용법 오류만 2다/);
+  assert.doesNotMatch(MEMORY_USAGE, /늘 0/);
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-memory-flags-'));
+  for (const args of [['--foo'], ['--jsno'], ['extra']]) {
+    const run = spawnSync(process.execPath, [cli, 'memory', ...args],
+      {env: {...process.env, KADAN_HOME: home}, encoding: 'utf8'});
+    assert.equal(run.status, 2, args.join(' '));
+    assert.equal(run.stdout, '', '사용법 오류에서는 판정 한 줄을 내지 않는다');
+    assert.match(run.stderr, /사용: kadan memory \[--json\]/);
+  }
+});
+
+test('불완전한 표본(known인데 한 축이 null)도 예외 없이 예전과 같은 압축 공간 값을 낸다', () => {
+  // readMachineMemory는 이런 표본을 만들지 않지만, 예전 compressorPct는 예외 없이 40을 돌려줬다.
+  for (const sample of [{known: true, segmentPct: 40, pagePct: null}, {known: true, segmentPct: null, pagePct: 40}]) {
+    assert.equal(compressorPct(sample), 40);
+    const verdict = judgeMemory(sample);
+    assert.deepEqual([verdict.compressorPct, verdict.level, verdict.startOk, verdict.alarmStage], [40, '여유', true, 0]);
+    assert.match(verdict.line, /압축 공간 40\.0%\((세그먼트 40\.0%·보관 페이지 모름|세그먼트 모름·보관 페이지 40\.0%)\)/);
+    assert.equal(judgeStart(sample).ok, true);
+    assert.deepEqual(judgeRunning(sample), {read: true, over: false, critical: false, line: describeMemory(sample)});
+    assert.match(describeMemory(sample), /^압축 공간 40\.0%\(.*모름.*\)·압박 모름·스왑 모름\(참고\)$/);
+  }
 });

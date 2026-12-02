@@ -14,12 +14,25 @@ export const MACHINE_MEMORY_LIMITS = Object.freeze({critical: 90, imminent: 97, 
 
 export const MEMORY_LEVELS = Object.freeze({ok: '여유', caution: '주의', critical: '위급', unknown: '모름'});
 const PRESSURE_NAME = {1: '정상', 2: '경고', 4: '위급'};
-const percent = value => `${value.toFixed(1)}%`;
-const gigabytes = bytes => `${(bytes / 2 ** 30).toFixed(1)}GB`;
 export const pressureName = pressure => PRESSURE_NAME[pressure] ?? '모름';
 
-// 판정 근거 한 구절. 두 축을 다 읽었을 때만 쓴다(관문 로그의 describeMemory도 이 구절을 쓴다).
-export function memoryEvidence(sample) {
+// 보이는 숫자의 서식은 여기 하나다. 한 줄·`--json`·대시보드·limit status가 모두 이 값을 쓴다(따로 반올림하지 않는다).
+// 퍼센트는 소수 첫째 자리에서 내린다: 74.99%가 "75.0%"로 보이면 문턱을 넘지 않은 값이 넘은 것처럼 읽힌다.
+// 그래서 보이는 값은 실제 값을 넘지 않고, 보이는 값이 문턱 이상이면 실제 값도 문턱 이상이다.
+export function shownPercent(value) {
+  if (!Number.isFinite(value)) return null;
+  const tenths = Math.floor(value * 10);
+  return (tenths / 10 > value ? tenths - 1 : tenths) / 10;
+}
+// GB(여유 메모리·사용·전체·스왑 사용)는 가까운 값으로 반올림한다: 문턱과 견주지 않는 참고 숫자라
+// 넘어 보일 문턱이 없고, 내리면 사용 + 여유가 전체와 0.1 어긋나 보인다(30.39 + 5.61 = 36.0).
+export const shownGigabytes = bytes => Number.isFinite(bytes) ? Math.round(bytes / 2 ** 30 * 10) / 10 : null;
+const text = (shown, unit) => shown === null ? '모름' : `${shown.toFixed(1)}${unit}`;
+export const percentText = value => text(shownPercent(value), '%');
+export const gigabytesText = bytes => text(shownGigabytes(bytes), 'GB');
+
+// 판정 근거 한 구절. percent는 숫자를 글로 바꾸는 함수다: 관문 로그(describeMemory)만 옛 반올림을 넘긴다.
+export function memoryEvidence(sample, percent = percentText) {
   const used = Math.max(sample.segmentPct, sample.pagePct);
   return `압축 공간 ${percent(used)}(세그먼트 ${percent(sample.segmentPct)}·보관 페이지 ${percent(sample.pagePct)})`
     + `·압박 ${pressureName(sample.pressure)}`;
@@ -30,11 +43,11 @@ function describe(sample, {level, compressorPct, readMaxPct, alarmStage, platfor
   if (level === MEMORY_LEVELS.unknown) {
     if (sample?.reason === 'platform') return `맥이 아니라 재지 않는다${platform ? `(${platform})` : ''}`;
     const seen = readMaxPct === null ? sample?.reason ?? 'read'
-      : `${Number.isFinite(sample.segmentPct) ? '세그먼트' : '보관 페이지'} ${percent(readMaxPct)}만 읽힘`;
+      : `${Number.isFinite(sample.segmentPct) ? '세그먼트' : '보관 페이지'} ${percentText(readMaxPct)}만 읽힘`;
     return `압축 공간을 읽지 못했다(${seen}). 무거운 작업은 시작되지 않는다`;
   }
   const evidence = compressorPct === null
-    ? `${Number.isFinite(sample.segmentPct) ? '세그먼트' : '보관 페이지'} ${percent(readMaxPct)}(다른 축 못 읽음)`
+    ? `${Number.isFinite(sample.segmentPct) ? '세그먼트' : '보관 페이지'} ${percentText(readMaxPct)}(다른 축 못 읽음)`
       + `·압박 ${pressureName(sample.pressure)}`
     : memoryEvidence(sample);
   if (level === MEMORY_LEVELS.critical) {
@@ -54,6 +67,7 @@ function describe(sample, {level, compressorPct, readMaxPct, alarmStage, platfor
 // 등급(위에서부터 처음 맞는 것): 위급 = 읽힌 축 중 큰 값 90% 이상 / 모름 = 두 축을 다 읽지 못함 /
 // 주의 = 75% 이상 또는 압박 위급 / 여유 = 그 밖. 그래서 startOk === (level === '여유'), alarmStage >= 1 ⇔ level === '위급'이다.
 // startOk·running·alarmStage는 관문과 경보가 쓰던 판정 그대로다(85%·연속 2번·회복 80%는 등급이 아니라 그쪽 상태다).
+// compressorPct·readMaxPct 등은 판정에 쓴 원래 값이고, shown은 사람·AI에게 보이는 값이다(서식은 위 함수 하나).
 export function judgeMemory(sample, {freeBytes, platform = null} = {}) {
   const read = [sample?.segmentPct, sample?.pagePct].filter(Number.isFinite);
   const readMaxPct = read.length ? Math.max(...read) : null;
@@ -71,10 +85,17 @@ export function judgeMemory(sample, {freeBytes, platform = null} = {}) {
   const free = Number.isFinite(freeBytes) ? freeBytes : null;
   const why = describe(sample, {level, compressorPct, readMaxPct, alarmStage, platform});
   // 참고 숫자는 판정에 쓰지 않는다. 스왑은 used만 보이고 free는 어디에도 쓰지 않는다.
-  const noted = [...(freeBytes === undefined ? [] : [`여유 메모리 ${free === null ? '모름' : gigabytes(free)}`]),
-    `스왑 사용 ${swapUsedMb === null ? '모름' : gigabytes(swapUsedMb * 2 ** 20)}`];
+  const swapBytes = swapUsedMb === null ? null : swapUsedMb * 2 ** 20;
+  const noted = [...(freeBytes === undefined ? [] : [`여유 메모리 ${gigabytesText(free)}`]),
+    `스왑 사용 ${gigabytesText(swapBytes)}`];
   const notes = free === null && swapUsedMb === null ? '' : ` | 참고: ${noted.join('·')}`;
+  // 대시보드 "압축 공간" 칸: 한 축만 읽힌 값은 실제 압축 공간의 하한이라 "이상"을 붙인다(읽힌 값의 내림 그대로).
+  const space = compressorPct !== null ? percentText(compressorPct)
+    : readMaxPct !== null ? `${percentText(readMaxPct)} 이상(한 축만 읽힘)` : '모름';
+  const shown = {compressorPct: shownPercent(compressorPct), segmentPct: shownPercent(sample?.segmentPct),
+    pagePct: shownPercent(sample?.pagePct), readMaxPct: shownPercent(readMaxPct), freeGb: shownGigabytes(free),
+    swapUsedGb: shownGigabytes(swapBytes), space, free: gigabytesText(free), swapUsed: gigabytesText(swapBytes)};
   return {level, compressorPct, readMaxPct, segmentPct: sample?.segmentPct ?? null, pagePct: sample?.pagePct ?? null,
     pressure, pressureName: pressureName(pressure), swapUsedMb, freeBytes: free, startOk, running, alarmStage, why,
-    line: `맥 메모리 판정: ${level} — ${why}${notes}`};
+    shown, line: `맥 메모리 판정: ${level} — ${why}${notes}`};
 }
