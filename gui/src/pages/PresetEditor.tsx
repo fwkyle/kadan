@@ -35,15 +35,18 @@ export function HardSlot({draft, clear}: {draft: Settings; clear: () => void}) {
 }
 
 // 비서 자리: 비워 두면 비서는 저장된 명령 그대로 다시 열린다. 값이 있으면 다시 열 때 모델·강도만 그 값으로 바뀐다.
+// 자리의 실행기가 비서의 실행기와 같을 때만 쓰인다(다르면 저장된 명령 그대로 열고 안내만 한다).
 // 대체 후보는 없다. 비우기도 저장 전까지는 변경안이다.
 export function SecretarySlot({draft, clear}: {draft: Settings; clear: () => void}) {
   const value = draft.presets[draft.activePreset].roles[SECRETARY_ROLE] as Choice | undefined;
   return <div className="action-form">
     <p>{value ? `지금 값: ${[value.runner, value.model, value.effort].filter(Boolean).join(' / ')}`
       : '비어 있음 — 비서는 저장된 명령 그대로 다시 열립니다'}</p>
-    <p className="muted">비서를 새로 띄울 때가 아니라 같은 대화로 다시 열 때(<code>kadan restart 비서</code>, <code>kadan up</code> 복원,
-      로티 탭 복원) 쓰는 값입니다. 저장된 명령에서 모델과 추론 강도만 이 값으로 바꾸고 다른 옵션은 그대로 둡니다.
+    <p className="muted">비서를 새로 띄울 때가 아니라 같은 대화로 다시 열 때(<code>kadan restart 비서</code>, <code>kadan up</code> 복원)
+      쓰는 값입니다. 저장된 명령에서 모델과 추론 강도만 이 값으로 바꾸고 다른 옵션은 그대로 둡니다.
       지금 켜져 있는 비서에는 다음에 다시 열 때 반영됩니다. 대체 후보는 두지 않습니다.</p>
+    <p className="muted">실행기는 같은 대화로 다시 열 수 있는 것만 고를 수 있고, 이 자리의 실행기가 지금 비서의 실행기와 같을 때만 쓰입니다.
+      다르면 비서는 저장된 명령 그대로 열리고 안내 한 줄만 나옵니다(실행기를 바꾸면 같은 대화를 이어 열 수 없기 때문입니다).</p>
     <button type="button" disabled={!value} onClick={clear}>비우기</button>
   </div>;
 }

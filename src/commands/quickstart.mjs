@@ -34,7 +34,7 @@ import { cmdStart } from "./start.mjs";
 import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
 import { secretaryAutoRestoreGuard } from "../agy-login.mjs";
 import { conversationLookup } from "./restart.mjs";
-import { freshSecretarySettings, secretarySkipNote } from "../secretary-settings.mjs";
+import { freshSecretarySettings, secretarySettingsLine } from "../secretary-settings.mjs";
 import { openSecretaryTab, attachHiddenSecretary, attachFailureLine } from "../secretary-tab.mjs";
 import { dashboardBuild } from "../dashboard-static.mjs";
 
@@ -157,7 +157,8 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
         ...(auto ? { beforeLaunch: secretaryAutoRestoreGuard } : {}),
         openTab: tab => openSecretaryTab({home, auto, ...tab}),
         onSettings: result => {
-          if (result.skipped) log(`경고: ${secretarySkipNote(result.skipped)}`);
+          const line = secretarySettingsLine(result);
+          if (line) log(line);
           else if (result.applied?.changed) log(`비서 실행 모델 설정 반영: ${result.applied.model} · ${result.applied.effort ?? "강도 그대로"}`);
         }}),
       startWatch: () => startWatchSession(home),

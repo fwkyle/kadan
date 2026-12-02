@@ -10,3 +10,13 @@ export const seniorPreview = (choice: Choice) =>
   choice.runner === SENIOR_SCRIPT_RUNNER
     ? `KADAN_SENIOR_MODEL=${choice.model} KADAN_SENIOR_EFFORT=${choice.effort || 'max'} senior.sh (codex exec, 저장소 읽기 전용)`
     : `${choice.runner} 대화창 · 모델 ${choice.model} (도구 없는 에이전트, 저장소 읽기 전용 폴더)`;
+
+// 바꾸기 칸의 비서 자리 '바뀔 명령'. 서버 secretaryCommandLabel(src/secretary-settings.mjs)과 같은 갈래다.
+// legacy: 서버가 알려 주는 옛 길의 실행기(secretary.runner — 옵션 꼴을 그대로 보이는 실행기). 그 밖의 실행기는 실행기 표의
+// 모델·강도 자리 값만 바뀌므로 옵션 글자를 지어내지 않고 값만 보인다. 비서의 실행기가 자리와 다르면 쓰이지 않는다는 것도 알린다.
+export const secretaryPreview = (choice: Choice, legacy: string) =>
+  choice.runner === legacy
+    ? '비서를 다시 열 때 저장된 명령의 모델·강도만 바꿈: '
+      + `--model ${choice.model}${choice.effort ? ` -c model_reasoning_effort="${choice.effort}"` : ''}`
+    : `비서가 ${choice.runner}일 때 다시 열면 저장된 명령의 모델·강도 자리 값만 바꿈: 모델 ${choice.model}`
+      + `${choice.effort ? ` · 강도 ${choice.effort}` : ''} — 비서의 실행기가 ${choice.runner}가 아니면 쓰지 않음`;

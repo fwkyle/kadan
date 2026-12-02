@@ -71,11 +71,9 @@ test('설정이 깨졌거나 쓸 수 없으면 원래 명령으로 시작하고 
   const broken = home => { fs.writeFileSync(path.join(home, 'runner-settings.json'), '{"presets": ['); return home; };
   const cases = [
     ['깨진 설정 파일', withRunner(broken(homeWith(undefined)), 'codex'), /설정 파일을 읽지 못함/, 'settings-unreadable'],
-    ['실행기가 codex가 아닌 자리', withRunner(homeWith({runner: 'claude', model: 'claude-test', effort: 'high'},
-      {codex: CODEX_LISTED}), 'codex'), /codex가 아님/, 'runner-differs'],
     ['목록에 없는 모델', withRunner(homeWith({...SOL, model: 'gpt-nope'}), 'codex'), /목록에 없거나/, 'choice-rejected'],
     ['지원하지 않는 강도', withRunner(homeWith({...SOL, effort: 'low'}), 'codex'), /목록에 없거나/, 'choice-rejected'],
-    ['실행기 명령이 codex가 아님', withRunner(homeWith(SOL), '/opt/bin/claude --effort low'), /실행기 명령이 codex가 아니거나/, 'command-shape'],
+    ['실행기 명령이 등록 실행기가 아님', withRunner(homeWith(SOL), '/opt/bin/my-wrapper --effort low'), /실행기 명령이 codex가 아니거나/, 'command-shape'],
     ['모델 옵션 자리를 하나로 읽지 못함', withRunner(homeWith(SOL), 'codex -m gpt-6-luna --model gpt-6-sol'), /하나로 읽지 못함/, 'command-shape'],
   ];
   for (const [label, home, reason, word] of cases) {
@@ -89,6 +87,29 @@ test('설정이 깨졌거나 쓸 수 없으면 원래 명령으로 시작하고 
     assert.match(warnings[0], reason, label);
     // 복원 전용 설명(저장된 명령·resume 꼴·다시 열기)이 첫 시작 경고에 새지 않는다.
     assert.doesNotMatch(warnings[0], /다시 열|저장된|resume/, label);
+  }
+});
+
+test('자리의 실행기와 띄울 실행기가 다르거나 codex 자리가 아니면 명령 그대로 띄우고 안내만 한다(경고·원장 칸 없음)', () => {
+  const claudeSlot = {runner: 'claude', model: 'claude-test', effort: 'high'};
+  const cases = [
+    ['claude 자리 + codex 명령', withRunner(homeWith(claudeSlot), 'codex'),
+      /^안내: 비서 자리의 실행기\(claude\)가 띄울 비서의 실행기\(codex\)와 달라 자리 값을 쓰지 않고 실행기 명령 그대로 띄운다/],
+    ['codex 자리 + claude 명령', withRunner(homeWith(SOL), '/opt/bin/claude --effort low'),
+      /^안내: 비서 자리의 실행기\(codex\)가 띄울 비서의 실행기\(claude\)와 달라/],
+    // 새 비서의 첫 시작에 자리 값을 입히는 것은 codex뿐이다. 같은 실행기여도 그 밖의 자리는 다시 열 때부터 쓴다.
+    ['claude 자리 + claude 명령', withRunner(homeWith(claudeSlot), 'claude --model claude-old --effort low'),
+      /^안내: 새 비서의 첫 시작에는 codex 자리 값만 입힌다 — claude 자리 값은 비서를 같은 대화로 다시 열 때/],
+  ];
+  for (const [label, home, line] of cases) {
+    const runner = JSON.parse(fs.readFileSync(path.join(home, 'quickstart.json'), 'utf8')).runner;
+    const {secretary, logs, out} = up(home);
+    assert.equal(secretary.cmd, runner, label);
+    assert.equal('startExtra' in secretary, false, label);
+    assert.equal(out.secretary, 'started', label);
+    const notes = logs.filter(text => /비서 자리|비서 실행 모델 설정|새 비서의 첫 시작/.test(text));
+    assert.equal(notes.length, 1, label);
+    assert.match(notes[0], line, label);
   }
 });
 

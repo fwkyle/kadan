@@ -16,8 +16,11 @@ import {RUNNER_CANDIDATES} from './quickstart.mjs';
 import {openWorksUsingPresets} from './work-heads.mjs';
 import {transaction} from './storage.mjs';
 import {
-  NAME_PATTERN, TABLE_KEYS, checkConversationSpec, checkExecTemplate, runnerTemplate, tailOf,
+  NAME_PATTERN, TABLE_KEYS, checkConversationSpec, checkExecTemplate, fillTemplate, rebuildResumeCommand, runnerTemplate,
+  swapModelSlots, tailOf,
 } from './runner-table.mjs';
+import {launchIdentityOf} from './ai-identity.mjs';
+import {conversationOf} from './conversation-ref.mjs';
 
 export const SETTINGS_FILE = 'runner-settings.json';
 // start --profile 값 → 설정의 역할 키. 비서는 start --profile 대상이 아니다(아래 SECRETARY_ROLE 자리는 다시 열 때만 쓴다).
@@ -31,9 +34,52 @@ export const HARD_ROLE = 'worker-hard';
 // 비서 자리(2026-11-19 [kyle]). 선택 칸이고 대체 후보가 없다. 비서를 새로 띄울 때가 아니라 같은 대화로 다시 열 때
 // (restart·up 복원·로티 탭 복원) 저장된 명령의 모델·강도 값만 이 값으로 바꾼다 — secretary-settings.mjs.
 export const SECRETARY_ROLE = 'secretary';
-// 비서를 같은 대화로 다시 여는 길(secretary-resume.json 체크포인트)이 codex 전용이라 이 자리도 codex만 받는다.
-// 손으로 고친 파일에 다른 실행기가 있으면 다시 열 때 그 값을 쓰지 않고 저장된 명령 그대로 연다.
+// 비서 자리에는 **같은 대화로 다시 열 수 있는 실행기**만 고를 수 있다(2026-12-02). 이름 목록이 아니라 실행기 표로 정한다:
+// resume 틀과 conversation 방식이 둘 다 있고(secretary-resume.mjs의 표 길이 쓰는 두 칸), 그 틀로 만든 명령이 실제 복원 경로의
+// 함수에서 같은 대화로 다시 읽혀야 한다(아래 secretaryRunnerProblem). 아니면 이유와 함께 거절한다.
+// SECRETARY_RUNNER(codex)는 표 칸과 무관하게 받는다: 옛 체크포인트 꼴(version 1, rollout 대화 파일)이 표를 쓰지 않아
+// resume·conversation 칸 없이 codex 자리를 쓰던 설치가 그대로 돌아야 한다. 대시보드 응답의 옛 칸(secretary.runner)도 이 값이다.
+// 자리 값은 **비서의 실행기와 같을 때만** 쓰인다. 다르면 모델도 실행기도 바꾸지 않고 저장된 명령 그대로 연다(secretary-settings.mjs).
 export const SECRETARY_RUNNER = 'codex';
+// 실행기 표가 이 실행기의 같은 대화 다시 열기를 지원하는가(resume 틀 + conversation 방식). 지원하면 conversation 방식, 아니면 null.
+export function resumableSpec(settings, runner) {
+  try {
+    runnerTemplate(settings, runner, 'resume');
+    return checkConversationSpec(settings.runners[runner].conversation);
+  } catch { return null; }
+}
+// 이 실행기를 비서 자리에 둘 수 없는 이유(둘 수 있으면 null). 저장 검사와 대시보드 선택 목록이 이 판정 하나를 쓴다.
+// 두 칸이 있어도 표의 틀로 만든 명령을 카단이 같은 대화로 읽지 못하는 실행기(대화 옵션 판독이 없는 실행기)는 자리를 저장해도
+// 체크포인트·자리 값 적용·기억 유지 재시작이 늘 실패한다(2026-12-02 검수 재현). 그래서 실제 복원 경로가 쓰는 함수를 가짜 값으로
+// 미리 돌려 본다: 시작 명령의 실행기·모델 판독(launchIdentityOf) → resume 명령 조립과 같은 대화 판독(rebuildResumeCommand) →
+// 자리 값 치환(swapModelSlots)과 그 뒤의 같은 대화 판독(conversationOf). 글자 계산뿐이고 프로세스·파일을 건드리지 않는다.
+const PROBE = {model: 'kadan-probe-a', nextModel: 'kadan-probe-b', effort: 'high', conversation: '00000000-0000-4000-8000-000000000000'};
+export function secretaryRunnerProblem(settings, runner) {
+  const spec = settings?.runners?.[runner];
+  if (!spec?.spawn) return `실행기 표에 ${runner}가 없다`;
+  if (runner === SECRETARY_RUNNER) return null;
+  if (!resumableSpec(settings, runner)) return `실행기 표(runners.${runner})에 resume 틀과 conversation 방식이 둘 다 있어야 한다`;
+  const unreadable = why => `실행기 표(runners.${runner})의 틀로 만든 명령을 카단이 같은 대화로 다시 읽지 못한다: ${why}`;
+  try {
+    const start = fillTemplate(spec.spawn, {...PROBE, prompt: 'P', cwd: '/'});
+    const identity = launchIdentityOf(start);
+    if (!identity.ok || identity.harness !== runner || identity.model !== PROBE.model) {
+      return unreadable('spawn 틀의 시작 명령에서 이 실행기와 모델을 읽을 수 없다');
+    }
+    const command = rebuildResumeCommand(settings, runner, start, PROBE.conversation);
+    const again = launchIdentityOf(command);
+    if (!again.ok || again.harness !== runner || again.model !== PROBE.model) return unreadable('resume 명령의 실행기·모델이 시작 명령과 다르다');
+    const swapped = swapModelSlots(settings, runner, command,
+      {model: PROBE.nextModel, effort: spec.spawn.includes('{effort}') ? PROBE.effort : null, expectModel: PROBE.model}).command;
+    const after = conversationOf(swapped);
+    if (launchIdentityOf(swapped).model !== PROBE.nextModel || after.conversationMode !== 'resume' || after.conversationRef !== PROBE.conversation) {
+      return unreadable('모델 자리 값을 바꾼 명령이 같은 대화로 읽히지 않는다');
+    }
+    return null;
+  } catch (error) { return unreadable(error.message); }
+}
+export const secretaryRunners = settings => Object.keys(settings?.runners ?? {})
+  .filter(name => secretaryRunnerProblem(settings, name) === null);
 // 비울 수 있는 자리(set --clear). 그 밖의 역할은 값을 바꿀 수만 있다.
 export const OPTIONAL_ROLES = [HARD_ROLE, SECRETARY_ROLE];
 // 감시 AI는 scripts/watch-judge.sh가, 시니어는 scripts/senior.sh가 `codex exec`로 부른다. 실행기별 비대화 명령을 만들지 않으려고 codex만 받는다.
@@ -148,8 +194,9 @@ export function checkChoice(settings, role, {runner, model, effort}, options, {c
   const choices = runnerChoices(settings, runner, options);
   if (role === 'senior') { assertSeniorRunner(runner); assertSeniorModel({runner, model}); }
   else if (ONE_SHOT_ROLES[role] && runner !== WATCH_RUNNER) throw new Error(`${ONE_SHOT_ROLES[role]}는 ${WATCH_RUNNER} 실행기만 고를 수 있다 — ${role === 'watch' ? 'watch-judge.sh' : 'senior.sh'}가 codex exec로 부른다`);
-  else if (role === SECRETARY_ROLE && runner !== SECRETARY_RUNNER)
-    throw new Error(`비서 자리는 ${SECRETARY_RUNNER} 실행기만 고를 수 있다 — 비서를 같은 대화로 다시 여는 길이 ${SECRETARY_RUNNER} 전용이다`);
+  else if (role === SECRETARY_ROLE && secretaryRunnerProblem(settings, runner))
+    throw new Error(`비서 자리는 같은 대화로 다시 열 수 있는 실행기만 고를 수 있다: ${runner} — ${secretaryRunnerProblem(settings, runner)}`
+      + `(지금 고를 수 있는 실행기: ${secretaryRunners(settings).join(', ') || '없음'})`);
   if (!choices.has(model)) throw new Error(`${runner}에서 고를 수 없는 모델: ${model}`);
   const efforts = choices.get(model);
   // 설명 AI는 대화형 spawn 틀이 아니라 한 번 호출(exec) 틀로 부른다. 틀이 없으면 이 실행기는 고를 수 없다.

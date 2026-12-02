@@ -16,6 +16,7 @@ import {inspectRecovery, restoreRecovery} from '../src/recovery.mjs';
 import {agyLoginState, secretaryAutoRestoreGuard} from '../src/agy-login.mjs';
 import {prepareRevive, finishRevive, readReviveState} from '../src/revive.mjs';
 import {TABLE, settingsWith} from './helpers/runner-table.mjs';
+import {secretarySettingsLine} from '../src/secretary-settings.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const OTHER = '0197bbbb-1111-4222-8333-444455556666';
@@ -33,6 +34,23 @@ function writeCodexSlot(home) {
       models: [{model: 'gpt-6-sol', efforts: ['medium', 'high']}]}},
     presets: {A: {label: '시험', roles: {secretary: {runner: 'codex', model: 'gpt-6-sol', effort: 'medium'}}}}}));
 }
+
+// 실행기 표(resume·conversation 칸)까지 든 실행 모델 설정을 홈에 쓴다. 비서 자리 값을 입히는 함수는 홈의 이 파일을 읽는다.
+// codexCatalog: 운영처럼 codex 모델 목록을 캐시 파일에서 읽는 꼴(시험에서는 그 파일이 없다).
+const TABLE_MODELS = {
+  codex: [{model: 'gpt-6-sol', efforts: ['medium', 'high']}],
+  claude: [{model: 'claude-test', efforts: ['low', 'high']}, {model: 'claude-next', efforts: ['low', 'high']}],
+  agy: [{model: 'gemini-test-high', efforts: []}, {model: 'gemini-test-xhigh', efforts: []}],
+};
+function writeTableSlot(home, secretary, {blocked = [], codexCatalog = false} = {}) {
+  const runners = Object.fromEntries(Object.entries(TABLE).map(([name, spec]) => [name, {...spec, models: TABLE_MODELS[name] ?? []}]));
+  if (codexCatalog) { runners.codex.catalog = 'codex-models-cache'; delete runners.codex.models; }
+  fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 9, activePreset: 'A',
+    families: DEFAULT_FAMILIES, blocked, runners, presets: {A: {label: '시험', roles: secretary ? {secretary} : {}}}}));
+}
+const SETTINGS_KEYS = ['modelFromSettings', 'settingsRevision', 'settingsPreset', 'runnerChoice', 'previousModel', 'previousEffort',
+  'modelFromSettingsSkipped'];
+const count = (words, word) => words.filter(item => item === word).length;
 
 function fixture(cmd, {conversation = ID} = {}) {
   const home = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'secretary-table-'));
@@ -327,12 +345,13 @@ test('agy 비서: 다른 폴더의 잠금·뒤바뀐 확장자는 근거가 아�
   assert.deepEqual(restart.calls, [], '끄지 않는다');
 });
 
-test('kadan restart 비서: claude·agy 비서도 같은 대화로 다시 띄우고, --model-from-settings는 끄기 전에 거절한다', () => {
-  for (const [cmd, tail] of [[CLAUDE, ['--resume', ID]], [AGY, ['--conversation', ID]]]) {
+test('kadan restart 비서: claude·agy 비서도 같은 대화로 다시 띄우고, 자리가 다른 실행기(codex)면 --model-from-settings는 끄기 전에 거절한다', () => {
+  for (const [cmd, tail, name] of [[CLAUDE, ['--resume', ID], 'claude'], [AGY, ['--conversation', ID], 'agy']]) {
     const f = fixture(cmd);
     writeCodexSlot(f.home);
     const run = flags => restartRole({home: f.home, role: '비서', session: 'kadan-비서', flags, floor: f.floor, settings: null, deps: f.restartDeps});
-    assert.throws(() => run({'model-from-settings': true}), /codex 비서만 지원한다/);
+    assert.throws(() => run({'model-from-settings': true}),
+      new RegExp(`비서 자리 실행기\\(codex\\)가 이 비서의 실행기\\(${name}\\)와 다르다.*기존 세션은 그대로 둔다`));
     assert.deepEqual(f.calls, [], '끄지 않는다');
     const receipt = run({reason: '시험'});
     assert.equal(f.calls[0], 'stop');
@@ -340,12 +359,232 @@ test('kadan restart 비서: claude·agy 비서도 같은 대화로 다시 띄우
     assert.equal(f.calls[1].cmd.includes('model_reasoning_effort'), false);
     assert.equal(receipt.conversation, ID);
     assert.equal(receipt.settingsSkipped, undefined);
+    // 적용 못 함(경고)이 아니라 안내다: 결과에 안내가 실리고 원장에는 칸이 없다.
+    assert.deepEqual(receipt.settingsNotice, {kind: 'runner-differs', slotRunner: 'codex', commandRunner: name});
+    assert.equal('modelFromSettingsSkipped' in f.entries.at(-1), false);
+    assert.equal('modelFromSettings' in f.entries.at(-1), false);
     const [stop, start] = f.entries.slice(-2);
     assert.equal(stop.restart, true);
     assert.equal(start.restartOf, startDigest(f.entries[0]));
     assert.equal(start.secretaryConversation, ID);
     assert.equal(start.reason, '시험');
   }
+});
+
+// ---- 비서 자리(실행 모델 설정)의 실행기 고정 해제(2026-12-02): 자리의 실행기 = 비서의 실행기일 때만 모델·강도를 입힌다 ----
+
+test('자리 = 비서 실행기(claude): up 복원이 자리의 모델·강도로 같은 대화를 열고, 되풀이해도 인자가 자라지 않는다', () => {
+  const f = fixture(CLAUDE);
+  writeClaudeSettings(f.home);
+  writeTableSlot(f.home, {runner: 'claude', model: 'claude-next', effort: 'high'});
+  checkpointSecretary(f.deps);
+  f.setPane(null);
+  const seen = [];
+  assert.equal(resumeSecretary({...f.deps, onSettings: result => seen.push(result)}), 'restored');
+  const want = ['claude', '--settings', claudeSettingsPath(f.home), '--model', 'claude-next', '--effort', 'high',
+    '--dangerously-skip-permissions', '--resume', ID];
+  assert.deepEqual(commandWords(f.calls[0].cmd), want, '모델·강도 값 말고는 그대로다');
+  assert.deepEqual(seen.map(result => [result.skipped, result.notice, result.applied.changed]), [[null, null, true]]);
+  const start = f.entries.at(-1);
+  assert.deepEqual([start.modelFromSettings, start.settingsRevision, start.settingsPreset, start.previousModel, start.previousEffort],
+    [true, 9, 'A', 'claude-test', 'low']);
+  assert.deepEqual(start.runnerChoice, {runner: 'claude', model: 'claude-next', effort: 'high'});
+  assert.equal('modelFromSettingsSkipped' in start, false);
+  assert.equal(start.model, 'claude-next', '원장의 모델 칸도 설정값이다');
+  // 체크포인트에는 띄운 명령(설정값)이 남고 새 세대와 맞는다.
+  assert.equal(readCheckpoint(f.home).command, `claude --model claude-next --effort high --dangerously-skip-permissions --resume ${ID}`);
+  assert.equal(inspectSecretaryCheckpoint({home: f.home, entries: f.entries, readSettings: f.deps.readSettings}).kind, 'ok');
+  for (let i = 0; i < 3; i++) {
+    checkpointSecretary(f.deps);
+    f.setPane(null);
+    assert.equal(resumeSecretary(f.deps), 'restored');
+    const words = commandWords(f.calls.at(-1).cmd);
+    assert.deepEqual(words, want, `${i + 2}번째 복원`);
+    for (const option of ['--model', '--effort', '--resume', '--settings']) assert.equal(count(words, option), 1, option);
+    const again = f.entries.at(-1);
+    assert.equal(again.modelFromSettings, true);
+    assert.equal('previousModel' in again, false, '이미 같은 값이면 바뀐 값 칸이 없다');
+  }
+});
+
+test('자리 = 비서 실행기(claude): 저장된 명령에 강도 옵션이 없으면 한 번만 넣고, 다음부터는 값만 바꾼다', () => {
+  const f = fixture('claude --model claude-test --dangerously-skip-permissions');
+  writeTableSlot(f.home, {runner: 'claude', model: 'claude-test', effort: 'high'});
+  const want = ['claude', '--model', 'claude-test', '--effort', 'high', '--dangerously-skip-permissions', '--resume', ID];
+  for (let i = 0; i < 3; i++) {
+    checkpointSecretary(f.deps);
+    f.setPane(null);
+    assert.equal(resumeSecretary(f.deps), 'restored');
+    assert.deepEqual(commandWords(f.calls.at(-1).cmd), want);
+  }
+  assert.deepEqual([f.entries.at(-3).previousEffort, 'previousEffort' in f.entries.at(-1)], [undefined, false]);
+  // 강도를 바꾸면 그 값만 바뀐다(넣지 않고 바꾼다).
+  writeTableSlot(f.home, {runner: 'claude', model: 'claude-test', effort: 'low'});
+  checkpointSecretary(f.deps);
+  f.setPane(null);
+  assert.equal(resumeSecretary(f.deps), 'restored');
+  assert.deepEqual(commandWords(f.calls.at(-1).cmd), want.map(word => word === 'high' ? 'low' : word));
+  assert.equal(f.entries.at(-1).previousEffort, 'high');
+});
+
+test('자리 = 비서 실행기(agy): 강도 칸이 없는 실행기는 모델만 바꾸고 강도 옵션을 만들지 않는다. 되풀이해도 같다', () => {
+  const f = fixture(AGY);
+  writeTableSlot(f.home, {runner: 'agy', model: 'gemini-test-xhigh'});
+  const want = ['agy', '--model', 'gemini-test-xhigh', '--dangerously-skip-permissions', '--conversation', ID];
+  for (let i = 0; i < 3; i++) {
+    checkpointSecretary(f.deps);
+    f.setPane(null);
+    assert.equal(resumeSecretary(f.deps), 'restored');
+    assert.deepEqual(commandWords(f.calls.at(-1).cmd), want, `${i + 1}번째 복원`);
+    const start = f.entries.at(-1);
+    assert.equal(start.modelFromSettings, true);
+    assert.deepEqual(start.runnerChoice, {runner: 'agy', model: 'gemini-test-xhigh'});
+    assert.equal(start.previousModel, i === 0 ? 'gemini-test-high' : undefined);
+    assert.equal('previousEffort' in start, false);
+    assert.equal(start.secretaryConversation, ID);
+  }
+  assert.equal(readCheckpoint(f.home).command, 'agy --model gemini-test-xhigh --dangerously-skip-permissions --conversation ' + ID);
+});
+
+test('자리 = 비서 실행기(agy)이고 모델도 같으면 저장된 명령과 글자 하나 다르지 않다(설정 칸은 남는다)', () => {
+  const f = fixture(AGY);
+  writeTableSlot(f.home, {runner: 'agy', model: 'gemini-test-high'});
+  checkpointSecretary(f.deps);
+  f.setPane(null);
+  const seen = [];
+  assert.equal(resumeSecretary({...f.deps, onSettings: result => seen.push(result)}), 'restored');
+  assert.equal(f.calls[0].cmd, `${AGY} --conversation ${ID}`);
+  assert.equal(seen[0].applied.changed, false);
+  const start = f.entries.at(-1);
+  assert.deepEqual([start.modelFromSettings, start.settingsRevision, 'previousModel' in start], [true, 9, false]);
+});
+
+test('kadan restart 비서: 자리 = 비서 실행기면 옵션 없이도, --model-from-settings로도 자리 값으로 다시 띄운다(claude·agy)', () => {
+  const cases = [
+    [CLAUDE, {runner: 'claude', model: 'claude-next', effort: 'high'},
+      ['claude', '--model', 'claude-next', '--effort', 'high', '--dangerously-skip-permissions', '--resume', ID],
+      {previousModel: 'claude-test', previousEffort: 'low'}],
+    [AGY, {runner: 'agy', model: 'gemini-test-xhigh'},
+      ['agy', '--model', 'gemini-test-xhigh', '--dangerously-skip-permissions', '--conversation', ID],
+      {previousModel: 'gemini-test-high', previousEffort: null}],
+  ];
+  for (const [cmd, slot, want, previous] of cases) {
+    for (const flags of [{}, {'model-from-settings': true}]) {
+      const f = fixture(cmd);
+      writeTableSlot(f.home, slot);
+      const receipt = restartRole({home: f.home, role: '비서', session: 'kadan-비서', flags, floor: f.floor, settings: null, deps: f.restartDeps});
+      assert.equal(f.calls[0], 'stop');
+      assert.deepEqual(commandWords(f.calls[1].cmd), want);
+      assert.deepEqual(receipt.modelFromSettings, {changed: true, model: slot.model, effort: slot.effort ?? null, ...previous,
+        revision: 9, preset: 'A'});
+      assert.equal(receipt.conversation, ID);
+      assert.equal(receipt.settingsNotice, undefined);
+      assert.deepEqual(f.entries.at(-1).runnerChoice, slot);
+    }
+  }
+});
+
+test('kadan restart 비서 --model-from-settings: 끄기 전에 확인한 자리 값으로 연다(agy — 그 사이 설정이 바뀌어도)', () => {
+  const f = fixture(AGY);
+  writeTableSlot(f.home, {runner: 'agy', model: 'gemini-test-xhigh'});
+  const deps = {...f.restartDeps, beforeStop: () => writeTableSlot(f.home, null)};
+  restartRole({home: f.home, role: '비서', session: 'kadan-비서', flags: {'model-from-settings': true}, floor: f.floor, settings: null, deps});
+  assert.equal(commandWords(f.calls[1].cmd)[2], 'gemini-test-xhigh');
+  assert.equal(f.entries.at(-1).settingsRevision, 9);
+});
+
+test('자리 = 비서 실행기여도 쓸 수 없는 값이면 저장된 명령 그대로 열고 이유를 남긴다(표 길)', () => {
+  const cases = [
+    ['목록에 없는 모델', {runner: 'agy', model: 'gemini-nowhere'}, {}, 'choice-rejected'],
+    ['강도를 받지 않는 실행기에 강도', {runner: 'agy', model: 'gemini-test-xhigh', effort: 'high'}, {}, 'choice-rejected'],
+    ['정책으로 막은 모델', {runner: 'agy', model: 'gemini-test-xhigh'}, {blocked: [{model: 'gemini-test-xhigh', reason: '시험'}]}, 'model-blocked'],
+    ['이름 규칙 밖(옵션 꼴)', {runner: 'agy', model: '--print'}, {}, 'slot-invalid'],
+  ];
+  for (const [label, slot, options, reason] of cases) {
+    const f = fixture(AGY);
+    writeTableSlot(f.home, slot, options);
+    checkpointSecretary(f.deps);
+    f.setPane(null);
+    assert.equal(resumeSecretary({...f.deps, onSettings: () => {}}), 'restored', label);
+    assert.equal(f.calls[0].cmd, `${AGY} --conversation ${ID}`, label);
+    assert.equal(f.entries.at(-1).modelFromSettingsSkipped, reason, label);
+    assert.equal('modelFromSettings' in f.entries.at(-1), false, label);
+    const run = () => restartRole({home: f.home, role: '비서', session: 'kadan-비서', flags: {'model-from-settings': true},
+      floor: f.floor, settings: null, deps: f.restartDeps});
+    assert.throws(run, /비서 자리 값을 적용할 수 없다.*기존 세션은 그대로 둔다/, label);
+  }
+});
+
+// 머지 직후 운영 상태 그대로: 비서 자리 = codex(모델 목록은 캐시 파일에서 읽는 꼴), 실제 비서 = agy(체크포인트 version 2).
+// 이 조합에서 restart 비서·up 복원이 띄우는 명령은 자리가 비어 있을 때와 글자까지 같고, 원장 칸 없이 안내 한 줄만 나온다.
+// 실행기 대조가 먼저라 codex 모델 목록 파일을 읽지 않는다(없어도 "목록을 읽지 못함" 경고가 나지 않는다).
+test('운영 무변화: codex 자리 + agy 비서는 저장된 명령 그대로 열고 안내 한 줄만 낸다(restart·up 복원·점검)', t => {
+  const cache = process.env.KADAN_CODEX_MODELS_CACHE;
+  process.env.KADAN_CODEX_MODELS_CACHE = path.join(process.env.KADAN_HOME, 'no-such-models-cache.json');
+  t.after(() => { if (cache === undefined) delete process.env.KADAN_CODEX_MODELS_CACHE; else process.env.KADAN_CODEX_MODELS_CACHE = cache; });
+  const codexSlot = {runner: 'codex', model: 'gpt-6-sol', effort: 'medium'};
+  const notice = {kind: 'runner-differs', slotRunner: 'codex', commandRunner: 'agy'};
+  const launch = (slot, how) => {
+    const f = fixture(AGY);
+    if (slot !== undefined) writeTableSlot(f.home, slot, {codexCatalog: true});
+    const seen = [];
+    let receipt = null;
+    if (how === 'up') {
+      checkpointSecretary(f.deps);
+      f.setPane(null);
+      assert.equal(resumeSecretary({...f.deps, onSettings: result => seen.push(result)}), 'restored');
+    } else {
+      receipt = restartRole({home: f.home, role: '비서', session: 'kadan-비서', flags: {}, floor: f.floor, settings: null, deps: f.restartDeps});
+    }
+    return {f, seen, receipt, cmd: f.calls.at(-1).cmd, start: f.entries.at(-1), checkpoint: readCheckpoint(f.home)};
+  };
+  for (const how of ['up', 'restart']) {
+    const empty = launch(null, how), none = launch(undefined, how), mixed = launch(codexSlot, how);
+    assert.equal(mixed.cmd, `${AGY} --conversation ${ID}`, how);
+    assert.equal(mixed.cmd, empty.cmd, `${how}: 자리가 비어 있을 때와 같은 명령`);
+    assert.equal(mixed.cmd, none.cmd, `${how}: 설정 파일이 없을 때와 같은 명령`);
+    assert.equal(mixed.checkpoint.command, empty.checkpoint.command, how);
+    for (const key of SETTINGS_KEYS) assert.equal(key in mixed.start, false, `${how}: ${key}`);
+    if (how === 'up') {
+      assert.deepEqual(mixed.seen.map(result => [result.skipped, result.applied, result.notice]), [[null, null, notice]], '안내는 한 번');
+      assert.deepEqual(empty.seen.map(result => [result.skipped, result.applied, result.notice]), [[null, null, null]]);
+    } else {
+      assert.deepEqual(mixed.receipt.settingsNotice, notice);
+      assert.equal(mixed.receipt.settingsSkipped, undefined);
+      assert.equal(mixed.receipt.modelFromSettings, undefined);
+      assert.equal(empty.receipt.settingsNotice, undefined);
+    }
+    // doctor의 "비서 복원 체크포인트" 점검이 쓰는 판정: 복원 뒤에도 맞음이다.
+    assert.equal(inspectSecretaryCheckpoint({home: mixed.f.home, entries: mixed.f.entries, readSettings: mixed.f.deps.readSettings}).kind, 'ok', how);
+    // 살아 있는 비서: 다음 주기는 재사용으로 끝난다(세션을 만들지 않고, 자리 값을 입히는 단계에 가지 않는다).
+    const calls = mixed.f.calls.length, seen = [];
+    assert.equal(resumeSecretary({...mixed.f.deps, onSettings: result => seen.push(result)}), 'reused');
+    assert.deepEqual([mixed.f.calls.length, seen.length], [calls, 0]);
+  }
+  // 사람이 볼 한 줄: 경고가 아니라 안내이고, 맞추는 명령을 함께 알린다.
+  assert.match(secretarySettingsLine({notice}),
+    /^안내: 비서 자리의 실행기\(codex\)가 지금 비서의 실행기\(agy\)와 달라 자리 값을 쓰지 않고 저장된 명령 그대로 연다.*kadan runners set secretary --runner agy/);
+});
+
+test('비서가 살아 있으면 복원 함수는 실행 모델 설정 파일을 읽지 않고, 다시 열 때 한 번만 읽는다(1분 주기의 추가 읽기 0)', t => {
+  const f = fixture(AGY);
+  writeTableSlot(f.home, {runner: 'agy', model: 'gemini-test-xhigh'});
+  const file = path.join(f.home, 'runner-settings.json');
+  // 이 홈의 설정 파일을 읽는 횟수를 센다(소스가 쓰는 것과 같은 fs 객체의 읽기 함수를 감싼다).
+  const readFileSync = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = (target, ...rest) => { if (String(target) === file) reads += 1; return readFileSync(target, ...rest); };
+  t.after(() => { fs.readFileSync = readFileSync; });
+  const seen = [];
+  for (let i = 0; i < 3; i++) assert.equal(resumeSecretary({...f.deps, onSettings: result => seen.push(result)}), 'reused');
+  assert.deepEqual([f.calls.length, seen.length, reads], [0, 0, 0], '살아 있는 비서의 주기는 설정 파일을 읽지 않는다');
+  // 대조: 죽은 비서를 다시 열 때는 한 번 읽는다(세는 장치가 실제 읽기를 잡는다는 근거이기도 하다).
+  checkpointSecretary(f.deps);
+  assert.equal(reads, 0, '체크포인트 저장도 이 파일을 읽지 않는다');
+  f.setPane(null);
+  assert.equal(resumeSecretary({...f.deps, onSettings: result => seen.push(result)}), 'restored');
+  assert.equal(reads, 1);
+  assert.equal(commandWords(f.calls.at(-1).cmd)[2], 'gemini-test-xhigh');
 });
 
 test('claude 비서는 계정 전환 재시작 대상에서 계속 빠진다(미리 보기·restart 둘 다)', () => {

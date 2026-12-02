@@ -14,9 +14,9 @@ import {descendantPids, openFilesOf} from './process-tree.mjs';
 import {mergeCodexOptions, dedupeResumeCommand, serializeWords} from './codex-option-merge.mjs';
 import {secretaryCommandFromSettings, warnSecretarySkip} from './secretary-settings.mjs';
 import {conversationOf} from './conversation-ref.mjs';
-import {runnerTemplate, rebuildResumeCommand, checkConversationSpec} from './runner-table.mjs';
+import {rebuildResumeCommand} from './runner-table.mjs';
 import {confirmPaneConversation} from './role-conversation.mjs';
-import {readSettings as readRunnerSettings} from './runner-settings.mjs';
+import {readSettings as readRunnerSettings, resumableSpec} from './runner-settings.mjs';
 
 export const startDigest = entry => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
 const checkpointPath = home => path.join(home, 'secretary-resume.json');
@@ -32,13 +32,8 @@ function tableIdentity(cmd) {
   const identity = launchIdentityOf(cmd);
   return identity.ok && identity.harness !== 'codex' ? identity : null;
 }
-// 표가 이 실행기의 같은 대화 다시 열기를 지원하는가(resume 틀 + conversation 방식). 지원하면 conversation 방식을 돌려준다.
-function tableSpec(settings, harness) {
-  try {
-    runnerTemplate(settings, harness, 'resume');
-    return checkConversationSpec(settings.runners[harness].conversation);
-  } catch { return null; }
-}
+// 표가 이 실행기의 같은 대화 다시 열기를 지원하는가(resume 틀 + conversation 방식). 비서 자리에 고를 수 있는 실행기 판정과 같은 함수다.
+const tableSpec = resumableSpec;
 
 function conversationOptions(file) {
   const fd = fs.openSync(file, 'r');
@@ -263,12 +258,12 @@ export function resumeSecretary({home, floor, startNew, read = () => readSystemL
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assertCheckpointMatches(saved, start);
     const window = currentRottieWindow(entries, start.session);
-    // 표 길(version 2)의 저장된 명령은 그대로 연다. 비서 자리 설정의 모델·강도 치환은 codex 옵션 꼴이라 입히지 않는다
-    // (다른 실행기 명령에 codex 옵션이 끼면 그 실행기가 바로 끝난다). 적용하지 못했다는 경고·원장 칸도 남기지 않는다.
+    // 비서 자리 값은 저장된 명령의 실행기와 같은 실행기일 때만 입힌다(secretary-settings.mjs가 명령의 실행기를 보고 가른다):
+    // codex 꼴(version 1)은 codex 옵션 치환, 표 길(version 2)은 실행기 표의 모델·강도 자리 치환이다. 실행기가 다르면 명령은
+    // 글자 그대로이고 안내 한 줄만 남는다(원장 칸 없음) — 다른 실행기의 옵션이 끼면 그 실행기가 바로 끝난다.
     const table = saved.version === TABLE_VERSION;
     const savedCommand = table ? saved.command : dedupeResumeCommand(saved.command); // 이미 겹쳐 쌓인 체크포인트도 한 벌로 낫는다
-    const fromSettings = table ? {command: savedCommand, extra: {}, applied: null, skipped: null, pinned: null}
-      : secretaryCommandFromSettings({home, command: savedCommand, pinned: settingsPinned});
+    const fromSettings = secretaryCommandFromSettings({home, command: savedCommand, pinned: settingsPinned});
     const verdict = beforeLaunch?.({harness: launchIdentityOf(fromSettings.command).harness ?? null, command: fromSettings.command});
     if (verdict && verdict.ok === false) {
       throw Object.assign(new Error(verdict.message ?? '비서 자동 복원을 보류합니다.'),
@@ -346,7 +341,7 @@ function savedSecretaryBase(home, context, command) {
 // 반환: {command, base, settings, checkpoint}
 // - base: 설정값을 입히기 전 명령(지금까지의 savedSecretaryCommand 결과와 글자까지 같다). 원본 역할과의 모델 대조는 이것으로 한다.
 // - command: 실제로 띄울 명령. 비서 자리가 비었거나 적용하지 못했으면 base와 같다.
-// - settings: secretaryCommandFromSettings의 결과(extra·applied·skipped). 비서가 아니면 null.
+// - settings: secretaryCommandFromSettings의 결과(extra·applied·skipped·notice). 비서가 아니면 null.
 // - checkpoint: 설정값으로 값이 바뀌었을 때만, 체크포인트에 남길 명령(인라인 화면 옵션 앞).
 export function savedSecretaryLaunch(home, context, command) {
   if (context.role !== '비서') return {command, base: command, settings: null, checkpoint: null};

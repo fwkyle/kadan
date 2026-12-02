@@ -134,6 +134,7 @@ export function runUp({ home, flags = {}, floor, start, cliPath, nodePath = proc
   const startNew = () => {
    const settings = flags.cmd || !secretarySettings ? null : secretarySettings({ command: runner });
    if (settings?.skipped) log(`경고: ${settings.note}`);
+   else if (settings?.notice) log(`안내: ${settings.note}`);
    else if (settings?.applied?.changed) log(`비서 실행 모델 설정 반영: ${settings.applied.model} · ${settings.applied.effort ?? '강도 그대로'}`);
    const extra = settings?.extra ?? {};
    start([SECRETARY_ROLE], {

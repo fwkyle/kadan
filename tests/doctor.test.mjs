@@ -13,6 +13,7 @@ import {appendLedger, readSystemLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {DASHBOARD_BUILD_COMMAND} from '../src/dashboard-static.mjs';
+import {TABLE} from './helpers/runner-table.mjs';
 
 const tmp = prefix => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
@@ -149,6 +150,24 @@ test('체크포인트가 맞으면 정상이다(복원 판정과 같은 함수�
     version: 1, startDigest: startDigest(stored), transcript, conversation: 'conv-1', cwd: w.home,
     command: "'codex' 'resume' 'conv-1'"}));
   assert.equal(byId(runDoctor(w.deps), 'secretary-checkpoint').state, 'ok');
+});
+
+// 비서 자리 실행기 고정을 푼 직후의 운영 상태: 비서 자리는 codex 값, 실제 비서는 agy(체크포인트 version 2).
+// 자리의 실행기가 비서와 달라도 점검은 새로 실패하지 않는다(자리 값은 같은 실행기일 때만 쓰이고, 다르면 안내만 한다).
+test('비서 자리가 codex이고 비서가 agy여도 체크포인트·설정 점검은 정상이다', () => {
+  const w = world({settings: false});
+  fs.writeFileSync(path.join(w.home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 1, activePreset: 'p',
+    presets: {p: {roles: {secretary: {runner: 'codex', model: 'gpt-test', effort: 'medium'}}}}, runners: TABLE}));
+  const agy = 'agy --model gemini-test-high --dangerously-skip-permissions';
+  const conversation = '0197aaaa-1111-4222-8333-444455556666';
+  startEntry(w.home, agy);
+  const stored = readSystemLedger(w.home).find(e => e.kind === 'start');
+  fs.writeFileSync(path.join(w.home, 'secretary-resume.json'), JSON.stringify({version: 2, startDigest: startDigest(stored),
+    cwd: w.home, harness: 'agy', conversation, command: `${agy} --conversation ${conversation}`}));
+  const report = runDoctor(w.deps);
+  assert.equal(byId(report, 'secretary-checkpoint').state, 'ok');
+  assert.equal(byId(report, 'settings').state, 'ok');
+  assert.equal(report.blocked, 0);
 });
 
 test('디코 미설정은 해당 없음, 디코 설정 오류는 주의다', () => {
