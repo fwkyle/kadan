@@ -38,6 +38,7 @@
 | 디스코드 #비서 대화(받기·보내기) | [디스코드 #비서 대화](discord-chat.md) | — |
 | 결과 결정 때 시니어 의견(고급 모델 한 번 호출) | [시니어](senior.md) | — |
 | 역할별 실행 모델 | [실행 모델 설정](runner-settings.md) | — |
+| 외부 화면용 오늘 패널 읽기 창구(응답 모양 약속) | [오늘 패널 읽기 창구](today-panel-api.md) | — |
 | 카드 작업 시간·모델별 요약 | [카드 작업 시간](card-worktime.md) | — |
 | 저장과 복구 | [SQLite 저장](sqlite-storage.md) | — |
 | 검수 자리·무거운 명령 제한 | [검수 자리](review-slots.md) | — |
