@@ -566,16 +566,25 @@ test('운영 무변화: codex 자리 + agy 비서는 저장된 명령 그대로 
     /^안내: 비서 자리의 실행기\(codex\)가 지금 비서의 실행기\(agy\)와 달라 자리 값을 쓰지 않고 저장된 명령 그대로 연다.*kadan runners set secretary --runner agy/);
 });
 
-test('비서가 살아 있으면 복원 함수는 실행 모델 설정 파일을 읽지 않는다(1분 주기의 추가 읽기 0)', () => {
+test('비서가 살아 있으면 복원 함수는 실행 모델 설정 파일을 읽지 않고, 다시 열 때 한 번만 읽는다(1분 주기의 추가 읽기 0)', t => {
   const f = fixture(AGY);
   writeTableSlot(f.home, {runner: 'agy', model: 'gemini-test-xhigh'});
   const file = path.join(f.home, 'runner-settings.json');
-  // 읽으면 던지게 파일 자리에 폴더를 둔다(읽기 시도 = settings-unreadable 경고가 onSettings로 온다).
-  fs.rmSync(file);
-  fs.mkdirSync(file);
+  // 이 홈의 설정 파일을 읽는 횟수를 센다(소스가 쓰는 것과 같은 fs 객체의 읽기 함수를 감싼다).
+  const readFileSync = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = (target, ...rest) => { if (String(target) === file) reads += 1; return readFileSync(target, ...rest); };
+  t.after(() => { fs.readFileSync = readFileSync; });
   const seen = [];
-  assert.equal(resumeSecretary({...f.deps, onSettings: result => seen.push(result)}), 'reused');
-  assert.deepEqual([f.calls.length, seen.length], [0, 0]);
+  for (let i = 0; i < 3; i++) assert.equal(resumeSecretary({...f.deps, onSettings: result => seen.push(result)}), 'reused');
+  assert.deepEqual([f.calls.length, seen.length, reads], [0, 0, 0], '살아 있는 비서의 주기는 설정 파일을 읽지 않는다');
+  // 대조: 죽은 비서를 다시 열 때는 한 번 읽는다(세는 장치가 실제 읽기를 잡는다는 근거이기도 하다).
+  checkpointSecretary(f.deps);
+  assert.equal(reads, 0, '체크포인트 저장도 이 파일을 읽지 않는다');
+  f.setPane(null);
+  assert.equal(resumeSecretary({...f.deps, onSettings: result => seen.push(result)}), 'restored');
+  assert.equal(reads, 1);
+  assert.equal(commandWords(f.calls.at(-1).cmd)[2], 'gemini-test-xhigh');
 });
 
 test('claude 비서는 계정 전환 재시작 대상에서 계속 빠진다(미리 보기·restart 둘 다)', () => {
