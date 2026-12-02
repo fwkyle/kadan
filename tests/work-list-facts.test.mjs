@@ -53,3 +53,27 @@ test('업무 사실: 담당 전환·명시 재지정·다음 행동 변경·열�
     assert.equal(workFactsOf({...rest, workFacts: inc}), inc);
   }
 });
+
+test('업무 사실: 진행 기록이 마지막으로 바뀐 줄의 시각·역할과 실행별 첫 연결 시각을 든다(오늘 패널)', () => {
+  const at = i => new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString();
+  const link = key => ({key, phase: 'implementation', round: 1});
+  const rows = [
+    {revision: 1, at: at(1), by: '사람', action: 'create', owner: 'boss', progress: '', executions: []},
+    {revision: 2, at: at(2), by: 'boss', action: 'link', owner: 'boss', progress: '', executions: [link('r/a')]},
+    {revision: 3, at: at(3), by: 'boss', action: 'update', owner: 'boss', progress: '첫 기록', executions: [link('r/a')]},
+    // 진행 기록 글이 그대로인 수정은 적은 시각·역할을 바꾸지 않는다.
+    {revision: 4, at: at(4), by: 'worker', action: 'link', owner: 'boss', progress: '첫 기록',
+      executions: [link('r/a'), link('r/b')]},
+    {revision: 5, at: at(5), by: 'boss2', action: 'update', owner: 'boss', progress: '둘째 기록',
+      executions: [link('r/a'), link('r/b')]},
+  ];
+  const facts = workFactsFromHistory(rows);
+  assert.deepEqual(facts.progressChange, {at: at(5), by: 'boss2'});
+  assert.deepEqual(facts.linkedAt, {'r/a': at(2), 'r/b': at(4)});
+  assert.deepEqual(workFactsFromHistory(rows.slice(0, 4)).progressChange, {at: at(3), by: 'boss'});
+  assert.equal(workFactsFromHistory(rows.slice(0, 2)).progressChange, null);
+  // 앞 사실 객체의 연결 시각 표를 고치지 않는다(증분으로 쌓아도 앞 행의 사실은 그대로다).
+  const first = advanceWorkFacts(null, null, rows[0]), second = advanceWorkFacts(first, rows[0], rows[1]);
+  assert.deepEqual(first.linkedAt, {});
+  assert.deepEqual(second.linkedAt, {'r/a': at(2)});
+});
