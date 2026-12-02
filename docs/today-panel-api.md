@@ -43,14 +43,14 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 
 ### 오류
 
-오류 본문은 JSON이 아니라 사람이 읽는 한 줄 글자다. 400·404, 원격 거절 403, 읽기 실패 503은 `text/plain; charset=utf-8`·
-`Cache-Control: no-store`로 온다. 다른 사이트 출처 403·405와 저장소가 없는 503은 형식 헤더 없이 온다.
+오류 본문은 JSON이 아니라 사람이 읽는 한 줄 글자다. 400·404, 인증된 원격 요청을 거절하는 403, 읽기 실패 503은
+`text/plain; charset=utf-8`·`Cache-Control: no-store`로 온다. 그 밖의 403(허용되지 않은 주소로 온 요청·원격 인증 실패·다른 사이트 출처)과 405, 저장소가 없는 503은 서버 앞단에서 형식 헤더 없이 온다.
 **분기는 상태 코드로만 한다.** 본문 글자는 바뀔 수 있다.
 
 | 상태 | 언제 | 본문 예 |
 | --- | --- | --- |
 | 400 | 쿼리가 잘못됨: `project`가 비었거나 절대경로가 아님, 64개 초과, `work`가 없거나 둘 이상이거나 키 꼴이 아님 | `project는 절대경로여야 합니다` |
-| 403 | 이 기계 밖에서 온 요청(인증된 원격 접속 포함) | `이 창구는 이 기계에서만 조회할 수 있습니다` |
+| 403 | 이 기계 밖에서 온 요청(인증된 원격 접속 포함). 본문 예는 인증된 원격 요청의 것이고, 앞단에서 걸린 요청은 본문이 다르다 | `이 창구는 이 기계에서만 조회할 수 있습니다` |
 | 403 | 다른 사이트 출처의 브라우저 요청 | `다른 사이트에서 조회할 수 없습니다` |
 | 404 | 라운드 창구에서 그 키의 업무가 없음 | `없는 업무: app/work-login` |
 | 405 | GET이 아님(`Allow: GET`) | `조회만 지원합니다` |
@@ -104,7 +104,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 ## 라운드와 단계 판정 (두 창구 공통)
 
 두 창구의 `round`·`stage`·`showNotes`와 목록의 `note`는 모두 아래 한 계산에서 나온다. 재료는 **업무에 연결된 실행**과
-그 실행에 저장된 사실(단계 종류·라운드 번호·등록한 판정·완료 표시·취소/대체 여부)뿐이다. 세션이 살아 있는지는 보지 않는다.
+그 실행에 저장된 사실(단계 종류·라운드 번호·등록한 판정·완료 표시·취소/대체 여부)뿐이다. 세션이 살아 있는지는 보지 않는다(실행 상태 중 이 판정이 읽는 것은 `cancelled`·`superseded`·`draft`·`ready`·`unknown`뿐이다).
 대시보드 업무 줄의 'N라운드째 · …'는 다른 묶음(검수 왕복 묶음)으로 계산하므로 이 값과 다를 수 있다. 이 창구의 값이 약속이다.
 
 ### 낱말
@@ -216,7 +216,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 
 | 칸 | 타입 | 예시 | 비었을 때 | 뜻 |
 | --- | --- | --- | --- | --- |
-| `mine.decisions.count` | 수 \| null | `1` | `0`. 결정 기록을 못 읽으면 `null` | 범위 안의 열린 결정 수. 대시보드 현황의 '내 결정 대기'와 같은 기준이며 **PR 주소가 든 머지 요청 결정도 포함한다** |
+| `mine.decisions.count` | 수 \| null | `1` | `0`. 결정 기록을 못 읽으면 `null` | 범위 안의 열린 결정 수. 무엇을 열린 결정으로 세는지는 대시보드 현황의 '내 결정 대기'와 같고 **PR 주소가 든 머지 요청 결정도 포함한다**. 어느 프로젝트의 결정인지는 위 거르기 표를 따르므로 프로젝트별 수는 대시보드와 다를 수 있다 |
 | `mine.decisions.items` | 배열(20개까지) | 아래 | `[]` | `at` 오름차순(오래된 것 먼저), 다음 키는 `id` |
 | `…items[].id` | 글자 | `"d-0001"` | 늘 있음 | 결정 ID |
 | `…items[].title` | 글자(120자까지) | `"로그인 문구 A/B"` | `""` | 질문 제목 또는 질문의 첫 줄 |
@@ -363,7 +363,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | `…steps[].outcome` | 코드 \| null | `"changes"` | `null` | 등록한 결과 판정. 아래 "결과·판정·끝난 시각" |
 | `…steps[].registeredAt` | 시각 \| null | `"2026-12-01T02:27:00.000Z"` | `null` | 이 실행이 이 업무에 처음 연결된 시각 |
 | `…steps[].endedAt` | 시각 \| null | `"2026-12-01T02:33:00.000Z"` | 끝나지 않았으면 `null` | 끝난 시각. 아래 "결과·판정·끝난 시각" |
-| `…steps[].durationMs` | 수 \| null | `360000` | `null` | `endedAt − registeredAt`. 둘 중 하나가 `null`이거나 `endedAt`이 `registeredAt`보다 앞이면(끝난 뒤에 연결한 실행) `null`이다. 진행 중 경과는 받는 쪽이 `registeredAt`으로 계산한다 |
+| `…steps[].durationMs` | 수 \| null | `360000` | `null` | `endedAt − registeredAt`. 둘 중 하나가 `null`이거나 `endedAt`이 `registeredAt`보다 앞이면(끝난 뒤에 연결한 실행) `null`이다. 진행 중 경과는 받는 쪽이 `registeredAt`으로 계산하되, `state`가 진행 중(`assigned`·`running`·`waiting`·`unconfirmed`·`orphaned`)일 때만 시계를 돌린다 |
 | `notes` | 배열(최근 100개까지) | 아래 | `[]` | 감독 기록. `at` 오름차순, `at`이 같으면 업무 이력에 적힌 순서 |
 | `notesTotal` | 수 | `4` | `0` | 감독 기록 전체 수(100개를 넘으면 `notes`는 최근 100개) |
 | `notes[].at` | 시각 | `"2026-12-01T02:35:00.000Z"` | 늘 있음 | 적은 시각 |
@@ -398,7 +398,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | --- | --- |
 | `result` | `ok` 발령받은 역할이 모두 ok 완료 표시를 냄 · `failed` 하나라도 failed 완료 표시를 냄 · `null` 완료 표시가 없거나 일부 역할만 냈거나 발령·완료 연결을 확인하지 못함 |
 | `outcome` | 등록된 판정 그대로 여섯 가지: `implemented` · `pass` · `changes` · `exception` · `ok` · `failed`. 바꿔 주지 않는다. `ok`는 "판정 없이 결과만 등록"(판정 루프의 검수보조가 지적만 등록할 때)이다. 미등록이면 `null` |
-| `endedAt` | 위에서부터 처음 맞는 것: (1) `state`가 `cancelled`·`superseded`면 그 상태로 바꾼 시각 (2) `result`가 `ok`·`failed`면 마지막 완료 표시 시각 (3) 그 밖은 `null`. 실패(`failed`)도 끝난 것이라 시각이 있다. 일부 역할만 완료 표시를 낸 실행은 (3)이다 |
+| `endedAt` | 위에서부터 처음 맞는 것: (1) `state`가 `cancelled`·`superseded`면 그 상태로 바꾼 시각 (2) `result`가 `ok`·`failed`면 마지막 완료 표시 시각 (3) 그 밖은 `null`. 실패(`failed`)도 끝난 것이라 시각이 있다. 일부 역할만 완료 표시를 낸 실행과, 완료 표시 없이 상태만 완료로 바꾼 실행(`state`는 `done`, `result`는 `null`)은 (3)이다 |
 
 **`notes[].link`가 `matched`가 되는 규칙**:
 
