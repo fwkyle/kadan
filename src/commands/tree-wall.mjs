@@ -35,6 +35,7 @@ import {DecisionStore} from '../decisions.mjs';
 import {createDashboardLedgerReader} from '../dashboard-ledger-reader.mjs';
 import {createDashboardMailReader} from '../dashboard-mail-reader.mjs';
 import {createDashboardPresetsReader} from '../dashboard-presets-reader.mjs';
+import {createDashboardTodayReader} from '../dashboard-today.mjs';
 
 export function cmdTree(_argv, flags = {}) {
   if (!flags.legacy) {
@@ -229,13 +230,22 @@ export function loadWallSnapshot(runtime=null,options={}) {
 // Why: cmdWall 하나에 카드 약 7,600장 기억이 3벌, 트리 입력이 2벌 올라 있었다. 요약·우편은 사건에서 온 행만 쓰므로
 // 본문(card.md)을 읽지 않는 readRows()를 직접 연결한다: 무관한 사건 뒤에도 파일 stat이 없고, heads 손상은 호출마다
 // 잡히며, 바뀐 것이 없으면 같은 배열이라 요약 쪽의 "입력 그대로면 다시 세지 않기"가 유지된다.
-export function createDashboardReaders(home, {runtime = null, listSessions = () => floor.list(), now = Date.now} = {}) {
+const defaultSessions = () => floor.list();
+// 세션 목록을 못 읽으면 던진다. tmux 서버가 아예 없으면 세션이 없다고 확인된 것이라 빈 목록이다(buildWallData와 같은 규칙).
+function strictSessions() {
+  try { return floor.list({strict: true}); }
+  catch (error) { if (tmuxServerMissing()) return []; throw error; }
+}
+export function createDashboardReaders(home, {runtime = null, listSessions = defaultSessions, now = Date.now} = {}) {
   const readCards = () => dashboardStores(home).summaryCards.readRows();
   const readWorks = () => dashboardStores(home).works.readRows();
   return {readCards, readWorks, treeInputs,
     loadSummary: createDashboardSummaryReader(home, {runtime, listSessions, now, readCards, readWorks, treeInputs}),
     loadMail: createDashboardMailReader(home, {runtime, now, readCards}),
-    loadPresets: createDashboardPresetsReader(home, {readWorks, now})};
+    loadPresets: createDashboardPresetsReader(home, {readWorks, now}),
+    // 오늘 패널 목록 창구: 같은 카드·업무 기억과 트리 입력을 쓴다. 세션 목록은 실패를 "모두 죽음"으로 읽지 않게 엄격 조회한다.
+    loadToday: createDashboardTodayReader(home, {readCards, readWorks, treeInputs, now,
+      listSessions: listSessions === defaultSessions ? strictSessions : listSessions})};
 }
 
 export function cmdWall(_argv, flags) {
@@ -256,9 +266,9 @@ export function cmdWall(_argv, flags) {
   if(!Number.isInteger(cacheSec)||cacheSec<0)die('--cache-sec는 0 이상의 정수여야 한다');
   const runtime=captureRuntimeVersion();
   const home = ledgerHome();
-  const {loadSummary, loadMail, loadPresets} = createDashboardReaders(home, {runtime});
+  const {loadSummary, loadMail, loadPresets, loadToday} = createDashboardReaders(home, {runtime});
   const server = createWallServer(createWallSnapshotLoader(runtime, {summaryBodies:true}),
-    {home,cacheSec,gui:true,loadSummary,loadPresets,runtime,
+    {home,cacheSec,gui:true,loadSummary,loadPresets,loadToday,runtime,
     loadLedger:createDashboardLedgerReader(home, {runtime}),
     loadMail,
     loadListSnapshot: createWallSnapshotLoader(runtime, {listOnly:true,summaryBodies:true})});
