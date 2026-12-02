@@ -15,7 +15,7 @@ import {recoveryLaunch} from './recovery-launch.mjs';
 import {resumedSecretaryStart, withRecoveryLock, advanceSecretaryCheckpoint,
   liveSecretaryConversation, savedSecretaryLaunch} from './secretary-resume.mjs';
 import {conversationLookup} from './commands/restart.mjs';
-import {secretarySkipNote} from './secretary-settings.mjs';
+import {secretarySettingsLine} from './secretary-settings.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const quote = value => `'${String(value).replace(/'/g, "'\\''")}'`;
@@ -303,7 +303,8 @@ function restoreLocked(flags, deps) {
   const warn = deps.warn || (message => console.error(message));
   const launch = pane ? null : recoveryLaunch({command, start, home, warn});
   // 비서 자리 값을 적용하지 못했으면 저장된 명령 그대로 연다. 새로 띄울 때만 이유를 한 줄 알린다(막지 않는다).
-  if (!pane && saved.settings?.skipped) warn(`경고: ${secretarySkipNote(saved.settings.skipped)}`);
+  const settingsLine = pane ? null : secretarySettingsLine(saved.settings);
+  if (settingsLine) warn(settingsLine);
   const dir = path.join(home, 'recovery');
   fs.mkdirSync(dir, {recursive: true, mode: 0o700});
   const claim = path.join(dir, `${digest(context)}.json`);

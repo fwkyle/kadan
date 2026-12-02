@@ -216,6 +216,10 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   assert.equal(restored.status, 0, restored.stdout + restored.stderr);
   assert.match(restored.stdout, /비서: 다시 띄움\(이번 1시간 1번째\)/);
   assert.doesNotMatch(restored.stdout, /비서 실행 모델 설정/);
+  // 자리의 실행기(codex)가 비서(agy)와 다르다는 안내는 복원한 그 주기에 한 줄만 나온다(경고가 아니다).
+  assert.equal(restored.stdout.split('\n').filter(line => /\] 안내: 비서 자리의 실행기\(codex\)가 지금 비서의 실행기\(agy\)와 달라/.test(line)).length, 1,
+    restored.stdout);
+  assert.doesNotMatch(restored.stdout + restored.stderr, /경고: 비서/);
   assert.deepEqual(f.waitLaunch('agy', 4), resumeArgs);
   const agyStart = f.secretaryStarts().at(-1);
   assert.equal(agyStart.secretaryConversation, AGY_ID);
@@ -237,10 +241,12 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   assert.equal(restart.status, 0, restart.stdout + restart.stderr);
   assert.match(restart.stdout, new RegExp(`다시 띄움: kadan-비서 \\(claude fake-claude, 대화 ${CLAUDE_ID}`));
   assert.doesNotMatch(restart.stderr, /비서 실행 모델 설정/);
+  assert.equal(restart.stderr.split('\n').filter(line => /^안내: 비서 자리의 실행기\(codex\)가 지금 비서의 실행기\(claude\)와 달라/.test(line)).length, 1,
+    restart.stderr);
   assert.deepEqual(f.waitLaunch('claude', 2), claudeArgs);
   const refused = f.kadan('restart', '비서', '--force', '--model-from-settings');
   assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, /codex 비서만 지원한다/);
+  assert.match(refused.stderr, /비서 자리 실행기\(codex\)가 이 비서의 실행기\(claude\)와 다르다.*기존 세션은 그대로 둔다/);
   assert.equal(f.launches('claude').length, 2, '끄지 않는다');
   f.killSecretary();
   const claudeRestored = f.up('--auto');

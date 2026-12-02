@@ -256,17 +256,21 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
     // 복원 정보를 못 만들면(등록 실행기·모델을 읽을 수 없는 명령·래퍼, 실행기 표에 resume·conversation 칸이 없는 실행기) 지원하지 않는 역할을 끄지 않는다.
     if (!checkpoint) fail('이 비서는 기억 유지 restart를 지원하지 않는다 — 복원 정보(secretary-resume.json)를 만들 수 없다'
       + '(시작 명령에서 등록 실행기·모델을 읽을 수 없거나, 실행 모델 설정의 실행기 표에 그 실행기의 resume·conversation 칸이 없다). 기존 세션은 그대로 둔다');
-    // 비서 자리 설정(모델·강도 치환)은 codex 옵션 꼴만 다룬다. 다른 실행기 비서에 이 옵션을 주면 끄기 전에 거절한다.
-    if (requireSettings && checkpoint.version !== 1) {
-      fail(`--${MODEL_FROM_SETTINGS}는 codex 비서만 지원한다(이 비서의 실행기: ${checkpoint.harness}) — 옵션 없이 다시 실행한다. 기존 세션은 그대로 둔다`);
-    }
     // --model-from-settings: 다시 열 때와 같은 함수로 미리 입혀 보고, 설정값을 쓸 수 없으면 끄기 전에 거절한다.
+    // 비서 자리의 실행기가 이 비서의 실행기와 다르면(안내 대상) 자리 값을 쓸 수 없으므로 여기서도 끄기 전에 거절한다.
     // 여기서 확인한 자리 값과 설정 버전(planned.pinned)을 다시 여는 단계에 그대로 넘긴다. 끈 뒤 설정을 다시 읽으면
     // 그 사이 자리가 비워지거나 바뀌었을 때 옛 값으로 조용히 성공해 이 옵션의 약속이 깨진다(2026-11-19 검수 exec-7ecc53fa).
     // 끄기 직전에 한 번 더 읽어 거절하는 길은 쓰지 않는다: 안전 지점 확인과 floor.stop 사이에는 아무 단계도 두지 않는다.
     let planned = null;
     if (requireSettings) {
-      planned = secretaryCommandFromSettings({home, command: dedupeResumeCommand(checkpoint.command)});
+      // 겹쳐 쌓인 옵션을 걷는 것은 codex 꼴(version 1)뿐이다. 표 길(version 2)의 명령은 그대로 넘긴다(resumeSecretary와 같다).
+      planned = secretaryCommandFromSettings({home,
+        command: checkpoint.version === 1 ? dedupeResumeCommand(checkpoint.command) : checkpoint.command});
+      if (planned.notice) {
+        fail(`실행 모델 설정의 비서 자리 실행기(${planned.notice.slotRunner})가 이 비서의 실행기(${planned.notice.commandRunner})와 다르다 — `
+          + '실행기가 바뀌면 같은 대화를 이어 열 수 없어 자리 값을 쓰지 않는다. 자리 값을 이 실행기로 맞추거나 '
+          + `--${MODEL_FROM_SETTINGS} 없이 다시 실행한다. 기존 세션은 그대로 둔다`);
+      }
       if (planned.skipped) {
         const why = SECRETARY_SKIP_REASONS[planned.skipped] ?? planned.skipped;
         fail(`실행 모델 설정의 비서 자리 값을 적용할 수 없다(${why}) — 기존 세션은 그대로 둔다`);
@@ -300,5 +304,6 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
   return {role, session, conversation: latest?.secretaryConversation ?? null, command: latest?.cmd ?? null, harness: latest?.harness ?? null,
     model: latest?.model ?? null, panePid: latest?.panePid ?? null, forced: force, pending, window: latest?.window ?? 'hidden',
     ...(fromSettings?.applied ? {modelFromSettings: fromSettings.applied} : {}),
-    ...(fromSettings?.skipped ? {settingsSkipped: fromSettings.skipped} : {})};
+    ...(fromSettings?.skipped ? {settingsSkipped: fromSettings.skipped} : {}),
+    ...(fromSettings?.notice ? {settingsNotice: fromSettings.notice} : {})};
 }

@@ -52,7 +52,7 @@ function fixture({slot, startCmd = LUNA, codex, beforeStop = () => {}} = {}) {
   const entries = [{kind: 'start', floor: 'tmux', role: '비서', session: 'kadan-비서', panePid: '20', cwd: home,
     roleProfile: 'secretary', rottieTerminalId: 'tab-1', cmd: startCmd, by: '사람'}];
   let pane = {pid: '20', dead: false, created: '100'}, nextPid = 30, tabs = 1, stops = 0;
-  const launched = [], warnings = [];
+  const launched = [], warnings = [], settingsSeen = [];
   const floor = {name: 'tmux', alive: () => Boolean(pane), pid: () => pane?.pid,
     stop: () => { stops += 1; pane = null; },
     create: options => {
@@ -62,7 +62,8 @@ function fixture({slot, startCmd = LUNA, codex, beforeStop = () => {}} = {}) {
       return {panePid: pane.pid};
     }};
   const record = entry => entries.push(entry);
-  const deps = {home, floor, read: () => entries, record, findTranscript: () => transcript,
+  // onSettings: up 복원(resumeSecretary)이 자리 값을 입힌 결과를 알리는 자리. restart는 자기 것을 넘긴다.
+  const deps = {home, floor, read: () => entries, record, findTranscript: () => transcript, onSettings: result => settingsSeen.push(result),
     startNew: () => assert.fail('새 비서를 만들면 안 된다'), pendingCards: () => [], closeWindow: () => ({}),
     openWindow: () => ({method: 'manual'}), beforeStop: () => beforeStop(home)};
   const recoveryDeps = {home, entries, read: () => entries, record, livePane: () => pane, create: floor.create,
@@ -83,7 +84,7 @@ function fixture({slot, startCmd = LUNA, codex, beforeStop = () => {}} = {}) {
       return restoreRecovery({context: JSON.stringify(context), command, 'rottie-bin': '/fixture/rottie'}, recoveryDeps);
     },
   };
-  return {home, entries, launched, warnings, deps, recoveryDeps, run, kill, latestStart, stops: () => stops};
+  return {home, entries, launched, warnings, settingsSeen, deps, recoveryDeps, run, kill, latestStart, stops: () => stops};
 }
 
 const isModelOption = word => word === '--model' || word === '-m' || word.startsWith('--model=');
@@ -140,7 +141,6 @@ for (const name of PATHS) {
     const cases = [
       ['값이 무효(옵션 꼴 모델)', {slot: {runner: 'codex', model: '--print', effort: 'medium'}}, 'slot-invalid'],
       ['값이 무효(강도에 공백)', {slot: {runner: 'codex', model: 'gpt-6-sol', effort: 'very high'}}, 'slot-invalid'],
-      ['실행기가 codex가 아님', {slot: {runner: 'claude', model: 'claude-test', effort: 'high'}}, 'runner-differs'],
       ['설정 파일 깨짐', {slot: null, after: broken}, 'settings-unreadable'],
     ];
     for (const [label, {slot, after}, reason] of cases) {
@@ -152,6 +152,30 @@ for (const name of PATHS) {
       assert.equal(start.modelFromSettingsSkipped, reason, label);
       assert.equal('modelFromSettings' in start, false, label);
       assert.equal(launchIdentityOf(start.cmd).model, 'gpt-6-luna', label);
+    }
+  });
+}
+
+// 자리의 실행기가 비서의 실행기와 다르면 "적용 못 함"이 아니라 정상이다: 명령은 글자 그대로, 원장 칸 없이 안내 한 줄만 남는다.
+// (이 설정 표의 claude 줄에는 resume·conversation 칸이 없어 저장 단계는 거절할 값이지만, 다시 열 때는 실행기 대조가 먼저라
+// 모델 목록·저장 단계 검사까지 가지 않는다.)
+for (const name of PATHS) {
+  test(`${name}: 자리의 실행기가 비서(codex)와 다르면 저장된 명령 그대로 열고 안내만 한다(원장 칸 없음)`, () => {
+    const f = fixture({slot: {runner: 'claude', model: 'claude-test', effort: 'high'}});
+    const receipt = f.run[name]();
+    assert.deepEqual(f.launched, [BEFORE[name]]);
+    const start = f.latestStart();
+    for (const key of ['modelFromSettings', 'settingsRevision', 'settingsPreset', 'runnerChoice', 'previousModel',
+      'previousEffort', 'modelFromSettingsSkipped']) assert.equal(key in start, false, key);
+    const notice = {kind: 'runner-differs', slotRunner: 'claude', commandRunner: 'codex'};
+    if (name === 'restart') {
+      assert.deepEqual(receipt.settingsNotice, notice);
+      assert.equal(receipt.settingsSkipped, undefined);
+    } else if (name === 'up') {
+      assert.deepEqual(f.settingsSeen.map(result => [result.skipped, result.applied, result.notice]), [[null, null, notice]]);
+    } else {
+      assert.equal(f.warnings.length, 1);
+      assert.match(f.warnings[0], /^안내: 비서 자리의 실행기\(claude\)가 지금 비서의 실행기\(codex\)와 달라/);
     }
   });
 }
@@ -251,7 +275,8 @@ test('restart 비서 --model-from-settings: 자리가 비었거나 쓸 수 없�
     assert.equal(f.launched.length, 0);
   }
   const wrong = fixture({slot: {runner: 'claude', model: 'claude-test', effort: 'high'}});
-  assert.throws(() => wrong.run.restart({'model-from-settings': true}), /비서 자리 값을 적용할 수 없다/);
+  assert.throws(() => wrong.run.restart({'model-from-settings': true}),
+    /비서 자리 실행기\(claude\)가 이 비서의 실행기\(codex\)와 다르다.*기존 세션은 그대로 둔다/);
   assert.equal(wrong.stops(), 0);
   const f = fixture({slot: SOL});
   const receipt = f.run.restart({'model-from-settings': true});

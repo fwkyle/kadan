@@ -9,7 +9,7 @@ import { currentRottieWindow } from "../restore.mjs";
 import { openSecretaryTab } from "../secretary-tab.mjs";
 import { readSettings } from "../runner-settings.mjs";
 import { restartRole, MODEL_FROM_SETTINGS } from "../restart.mjs";
-import { secretarySkipNote } from "../secretary-settings.mjs";
+import { secretarySettingsLine } from "../secretary-settings.mjs";
 import { readStatusLine } from "../watch-status-line.mjs";
 import { processTree, openFilesOf, processStartedAt } from "../process-tree.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
@@ -131,7 +131,8 @@ export function cmdRestart(argv, flags) {
   };
   try { result = restartRole({ home, role, session, flags, floor, settings: readRoleSettings(), deps }); }
   catch (error) { die(error.message); }
-  if (result.settingsSkipped) console.error(`경고: ${secretarySkipNote(result.settingsSkipped)}`);
+  const settingsLine = secretarySettingsLine({ skipped: result.settingsSkipped, notice: result.settingsNotice });
+  if (settingsLine) console.error(settingsLine);
   if (result.pending.length) console.error(`${result.forced ? "--force: 안전 지점 확인 없이, " : ""}끝나지 않은 카드 ${result.pending.length}건은 그대로 이어진다: ${result.pending.join(", ")}`);
   const swap = result.modelFromSettings;
   if (swap) {

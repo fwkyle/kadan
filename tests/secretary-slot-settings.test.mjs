@@ -14,6 +14,7 @@ import {RUNNER_ROLE_LABELS} from '../src/runner-settings-wall.mjs';
 import {secretaryCommandLabel} from '../src/secretary-settings.mjs';
 import {replaceModelOptions} from '../src/codex-option-merge.mjs';
 import {readLedger} from '../src/ledger.mjs';
+import {TABLE} from './helpers/runner-table.mjs';
 
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
 const SOL = {runner: 'codex', model: 'gpt-6-sol', effort: 'medium'};
@@ -30,6 +31,25 @@ function makeHome() {
     presets: {A: {label: '시험', roles: {worker: {runner: 'codex', model: 'gpt-6-luna', effort: 'high'}}}}}));
   return home;
 }
+
+// 실행기 표(resume·conversation 칸)가 채워진 홈: codex·claude·agy는 두 칸이 다 있고, omo는 conversation이, devin은 conversation이 없다.
+const TABLE_MODELS = {
+  codex: [{model: 'gpt-6-sol', efforts: ['medium', 'high']}],
+  claude: [{model: 'claude-test', efforts: ['low', 'high']}],
+  agy: [{model: 'gemini-test-high', efforts: []}],
+  omo: [{model: 'omo-test', efforts: ['low']}],
+  devin: [{model: 'swe-test', efforts: []}],
+};
+function makeTableHome() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-secretary-slot-table-'));
+  fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 1, activePreset: 'A',
+    families: DEFAULT_FAMILIES, blocked: [],
+    runners: Object.fromEntries(Object.entries(TABLE).map(([name, spec]) => [name, {...spec, models: TABLE_MODELS[name]}])),
+    presets: {A: {label: '시험', roles: {worker: {runner: 'codex', model: 'gpt-6-sol', effort: 'high'}}}}}));
+  return home;
+}
+const CLAUDE_SLOT = {runner: 'claude', model: 'claude-test', effort: 'low'};
+const AGY_SLOT = {runner: 'agy', model: 'gemini-test-high'};
 
 function runner(home) {
   const env = {...process.env, KADAN_HOME: home, KADAN_ROLE: '시험-슈퍼'};
@@ -59,7 +79,8 @@ test('kadan runners set secretary: 저장하면 show·내보내기·대시보드
   const empty = runnersData({home, entries: []}, url, {});
   assert.equal(empty.roles.secretary, '비서');
   assert.equal(empty.commands.secretary, '비어 있음 — 저장된 명령 그대로 다시 연다');
-  assert.deepEqual(empty.secretary, {runner: 'codex'});
+  // 기존 칸(runner)은 그대로 두고 고를 수 있는 목록(runners)만 더했다. 이 홈의 표에는 resume·conversation 칸이 없어 codex뿐이다.
+  assert.deepEqual(empty.secretary, {runner: 'codex', runners: ['codex']});
 
   r.ok('set', 'secretary', '--runner', 'codex', '--model', 'gpt-6-sol', '--effort', 'medium', '--revision', '1', '--reason', '비서 모델');
   const shown = r.show();
@@ -83,13 +104,44 @@ test('kadan runners set secretary: 저장하면 show·내보내기·대시보드
   assert.match(r.run('set', 'secretary', '--clear', '--revision', '3', '--reason', '또 비움').stderr, /바뀐 것 없음/);
 });
 
-test('비서 자리는 codex만 받고 대체 후보·지원하지 않는 강도를 거절한다', () => {
+test('비서 자리는 실행기 표에 resume·conversation 칸이 있는 실행기를 받는다(claude·agy 저장, 칸 없는 실행기는 이유와 함께 거절)', () => {
+  const home = makeTableHome(), r = runner(home);
+  const url = new URL('http://local/api/dashboard/runners');
+  assert.deepEqual(runnersData({home, entries: []}, url, {}).secretary, {runner: 'codex', runners: ['codex', 'claude', 'agy']});
+  // 강도 자리가 있는 틀(claude)은 강도까지, 강도 자리가 없는 틀(agy — 강도가 모델 이름에 든다)은 모델만 저장된다.
+  r.ok('set', 'secretary', '--runner', 'claude', '--model', 'claude-test', '--effort', 'low', '--revision', '1', '--reason', '비서 claude');
+  assert.deepEqual(r.show().roles.secretary, CLAUDE_SLOT);
+  assert.match(r.show().launch.secretary, /^비서가 claude일 때 다시 열면.*모델 claude-test · 강도 low — 비서의 실행기가 claude가 아니면 쓰지 않는다$/);
+  r.ok('set', 'secretary', '--runner', 'agy', '--model', 'gemini-test-high', '--revision', '2', '--reason', '비서 agy');
+  assert.deepEqual(r.show().roles.secretary, AGY_SLOT);
+  assert.match(r.show().launch.secretary, /^비서가 agy일 때 다시 열면.*모델 gemini-test-high — 비서의 실행기가 agy가 아니면 쓰지 않는다$/);
+  assert.deepEqual(runnersData({home, entries: readLedger(home)}, url, {}).settings.presets.A.roles.secretary, AGY_SLOT);
+  assert.deepEqual(JSON.parse(r.ok('export', 'A')).preset.roles.secretary, AGY_SLOT);
+  const refused = (pattern, ...args) => {
+    const p = r.run(...args);
+    assert.notEqual(p.status, 0); assert.match(p.stderr, pattern);
+  };
+  // 칸이 없는 실행기: omo는 conversation이, devin도 conversation이 없다. 이유와 고를 수 있는 실행기를 함께 알린다.
+  refused(/같은 대화로 다시 열 수 있는 실행기만 고를 수 있다: omo — 실행기 표\(runners\.omo\)에 resume 틀과 conversation 방식이 둘 다 있어야 한다\(지금 고를 수 있는 실행기: codex, claude, agy\)/,
+    'set', 'secretary', '--runner', 'omo', '--model', 'omo-test', '--effort', 'low', '--revision', '3', '--reason', '시험');
+  refused(/같은 대화로 다시 열 수 있는 실행기만 고를 수 있다: devin/,
+    'set', 'secretary', '--runner', 'devin', '--model', 'swe-test', '--revision', '3', '--reason', '시험');
+  // 저장 단계의 다른 검사는 그대로다: agy는 강도를 받지 않고, claude는 지원하는 강도만 받는다. 대체 후보는 어떤 실행기도 둘 수 없다.
+  refused(/agy은 강도를 받지 않는다/, 'set', 'secretary', '--runner', 'agy', '--model', 'gemini-test-high', '--effort', 'high', '--revision', '3', '--reason', '시험');
+  refused(/지원하지 않는 강도/, 'set', 'secretary', '--runner', 'claude', '--model', 'claude-test', '--effort', 'max', '--revision', '3', '--reason', '시험');
+  refused(/비서는 대체 후보가 없다/, 'fallback', 'secretary', '--set', 'agy:gemini-test-high', '--revision', '3', '--reason', '시험');
+  refused(/비서는 대체 후보가 없다/, 'fallback', 'secretary', '--set', 'claude:claude-test:low', '--revision', '3', '--reason', '시험');
+  assert.equal(readSettings(home).revision, 3, '거절은 설정을 바꾸지 않는다');
+});
+
+test('비서 자리: 표에 resume·conversation 칸이 없는 설치에서도 codex는 받고, 다른 실행기·대체 후보·지원하지 않는 강도는 거절한다', () => {
   const home = makeHome(), r = runner(home);
   const refused = (pattern, ...args) => {
     const p = r.run(...args);
     assert.notEqual(p.status, 0); assert.match(p.stderr, pattern);
   };
-  refused(/비서 자리는 codex 실행기만/, 'set', 'secretary', '--runner', 'devin', '--model', 'swe-test', '--revision', '1', '--reason', '시험');
+  refused(/같은 대화로 다시 열 수 있는 실행기만 고를 수 있다: devin .*지금 고를 수 있는 실행기: codex\)/,
+    'set', 'secretary', '--runner', 'devin', '--model', 'swe-test', '--revision', '1', '--reason', '시험');
   refused(/지원하지 않는 강도/, 'set', 'secretary', '--runner', 'codex', '--model', 'gpt-6-sol', '--effort', 'xhigh', '--revision', '1', '--reason', '시험');
   refused(/고를 수 없는 모델/, 'set', 'secretary', '--runner', 'codex', '--model', 'gpt-nowhere', '--effort', 'high', '--revision', '1', '--reason', '시험');
   refused(/비서는 대체 후보가 없다/, 'fallback', 'secretary', '--set', 'codex:gpt-6-sol:medium', '--revision', '1', '--reason', '시험');
@@ -120,11 +172,42 @@ test('화면 저장(프리셋 통째): 비서 자리를 넣고 빼며, 다른 �
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
-test('한 줄 설명: 비어 있으면 없고, codex가 아니면 적용되지 않는다고 말한다', () => {
+test('화면 저장(프리셋 통째): claude·agy 비서 자리는 저장되고, 칸 없는 실행기와 대체 후보는 거절한다', async () => {
+  const home = makeTableHome();
+  const server = createWallServer(() => ({center: null, entries: readLedger(home), tree: [], ledgerLines: 0,
+    collectedAt: new Date()}), {home, cacheSec: 0});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const token = (await (await fetch(base)).text()).match(/name="token" value="([a-f0-9]+)"/)[1];
+    const post = (preset, revision) => fetch(base + '/runners/preset-save', {method: 'POST',
+      headers: {'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', origin: base},
+      body: new URLSearchParams({token, preset: 'A', value: JSON.stringify(preset), revision: String(revision), reason: '화면 저장'})});
+    const saved = structuredClone(readSettings(home).presets.A);
+    const withSlot = secretary => ({...saved, roles: {...saved.roles, secretary}});
+    assert.equal((await post(withSlot({runner: 'omo', model: 'omo-test', effort: 'low'}), 1)).status, 409);
+    assert.equal((await post({...withSlot(AGY_SLOT), fallback: {secretary: [AGY_SLOT]}}, 1)).status, 409);
+    assert.equal(readSettings(home).revision, 1);
+    assert.equal((await post(withSlot(AGY_SLOT), 1)).status, 200);
+    assert.deepEqual(readSettings(home).presets.A.roles.secretary, AGY_SLOT);
+    assert.equal((await post(withSlot(CLAUDE_SLOT), 2)).status, 200);
+    assert.deepEqual(readSettings(home).presets.A.roles.secretary, CLAUDE_SLOT);
+    // 대시보드 응답: 기존 칸은 그대로이고 고를 수 있는 목록 칸이 더해졌다.
+    const data = await (await fetch(base + '/api/dashboard/runners')).json();
+    assert.deepEqual(data.secretary, {runner: 'codex', runners: ['codex', 'claude', 'agy']});
+    assert.match(data.commands.secretary, /^비서가 claude일 때 다시 열면/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('한 줄 설명: 비어 있으면 없고, codex는 지금까지와 같은 글, 그 밖의 실행기는 같은 실행기일 때만 쓴다고 말한다', () => {
   assert.equal(secretaryCommandLabel(undefined), null);
   assert.match(secretaryCommandLabel(SOL), /--model gpt-6-sol -c model_reasoning_effort="medium"$/);
   assert.match(secretaryCommandLabel({runner: 'codex', model: 'gpt-6-sol'}), /--model gpt-6-sol$/);
-  assert.match(secretaryCommandLabel({runner: 'claude', model: 'claude-test'}), /^적용 안 됨/);
+  assert.equal(secretaryCommandLabel(SOL),
+    '비서를 다시 열 때(restart·up 복원·로티 탭 복원) 저장된 명령의 모델·강도만 바꾼다: --model gpt-6-sol -c model_reasoning_effort="medium"');
+  assert.equal(secretaryCommandLabel(AGY_SLOT), '비서가 agy일 때 다시 열면(restart·up 복원) 저장된 명령의 모델·강도 자리 값만 바꾼다: '
+    + '모델 gemini-test-high — 비서의 실행기가 agy가 아니면 쓰지 않는다');
+  assert.doesNotMatch(secretaryCommandLabel(CLAUDE_SLOT), /model_reasoning_effort|로티/);
 });
 
 // 모델·강도 두 값만 바꾸는 함수. 키 판정은 중복 걷기(dedupe)와 같다.
