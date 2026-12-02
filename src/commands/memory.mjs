@@ -21,7 +21,8 @@ export function memoryReport({platform = process.platform, read = () => readMach
   const line = verdict.line + (checkOn ? '' : ' (limit 메모리 확인 꺼짐)');
   return {
     level: verdict.level,
-    compressorPct: round1(verdict.compressorPct), segmentPct: round1(verdict.segmentPct), pagePct: round1(verdict.pagePct),
+    compressorPct: round1(verdict.compressorPct),
+    segmentPct: round1(verdict.segmentPct), pagePct: round1(verdict.pagePct),
     pressure: verdict.pressure, pressureName: verdict.pressureName,
     freeGb: gigabytes(parts?.freeBytes), usedGb: gigabytes(parts?.usedBytes), totalGb: gigabytes(parts?.totalBytes),
     swapUsedGb: verdict.swapUsedMb === null ? null : round1(verdict.swapUsedMb / 1024),

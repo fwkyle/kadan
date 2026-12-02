@@ -53,7 +53,8 @@ function ProcessTable({processes}: {processes?: ProcessData | null}) {
 type MemoryVerdict = {level: string; compressorPct: number | null; readMaxPct: number | null; pressureName: string;
   freeBytes: number | null; swapUsedMb: number | null};
 type Resources = {
-  current: {memory: string; freePercent: number | null; swapUsed: number | null; load5: number | null; verdict?: MemoryVerdict};
+  current: {memory: string; freePercent: number | null; swapUsed: number | null; load5: number | null;
+    verdict?: MemoryVerdict};
   ncpu: number | null;
 };
 function resourceFacts({current, ncpu}: Resources): [string, string][] {

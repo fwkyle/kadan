@@ -70,10 +70,11 @@ export function readMachineMemory(spawn = spawnSync, platform = process.platform
 }
 
 // 사용자가 메모리 화면(Stats 등)에서 보는 "여유 메모리"와 같은 계산: 물리 메모리 − (앱 + 와이어드 + 압축됨).
-// 사용 = active + inactive + speculative + wired + compressed − purgeable − external. wired·compressed는 sysctl 키가 없어 vm_stat을 한 번 부른다.
+// 사용 = active + inactive + speculative + wired + compressed − purgeable − external.
+// wired·compressed는 sysctl 키가 없어 vm_stat을 한 번 부른다.
 // 판정에는 쓰지 않는 참고 숫자라 `kadan memory`와 대시보드만 읽는다(감시 주기·limit 관문은 부르지 않는다).
-const VM_STAT_PAGES = Object.freeze({active: 'Pages active', inactive: 'Pages inactive', speculative: 'Pages speculative',
-  wired: 'Pages wired down', purgeable: 'Pages purgeable', external: 'File-backed pages',
+const VM_STAT_PAGES = Object.freeze({active: 'Pages active', inactive: 'Pages inactive',
+  speculative: 'Pages speculative', wired: 'Pages wired down', purgeable: 'Pages purgeable', external: 'File-backed pages',
   compressed: 'Pages occupied by compressor'});
 
 // 한 항이라도 못 읽으면 null(모름)이다. 일부만으로 여유를 꾸미지 않는다.

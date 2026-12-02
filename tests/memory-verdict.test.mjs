@@ -16,7 +16,8 @@ import {judgeMemory} from '../src/memory-verdict.mjs';
 import {collectResources} from '../src/watch-resource.mjs';
 import {assessResources} from '../src/watch.mjs';
 import {memoryCommand, memoryReport} from '../src/commands/memory.mjs';
-import {VM_STAT_FREE_BYTES, VM_STAT_TOTAL_BYTES, memorySpawn, sysctlText, vmStatText} from './helpers/machine-memory-fixture.mjs';
+import {VM_STAT_FREE_BYTES, VM_STAT_TOTAL_BYTES, memorySpawn, sysctlText,
+  vmStatText} from './helpers/machine-memory-fixture.mjs';
 
 const PCTS = [0, 40, 60, 74.9, 75, 75.1, 80, 84.9, 85, 85.1, 89.9, 90, 96.9, 97, 100, null];
 const PRESSURES = [1, 2, 4, null];
@@ -156,16 +157,20 @@ test('여유 메모리: vm_stat 한 번으로 물리 − (앱 + 와이어드 + �
   assert.deepEqual(parts, {totalBytes: VM_STAT_TOTAL_BYTES, usedBytes: 1991419 * 16384, freeBytes: VM_STAT_FREE_BYTES});
   assert.equal((parts.freeBytes / 2 ** 30).toFixed(2), '5.61');
   // 압축됨은 "occupied by compressor"다. "stored in compressor"(압축 전 크기)를 쓰면 사용이 물리 메모리를 넘는다.
-  assert.equal(parseMemoryBreakdown(vmStatText().replace('Pages occupied by compressor', 'Pages occupied by x'), VM_STAT_TOTAL_BYTES), null);
+  const renamed = vmStatText().replace('Pages occupied by compressor', 'Pages occupied by x');
+  assert.equal(parseMemoryBreakdown(renamed, VM_STAT_TOTAL_BYTES), null);
   assert.equal(parseMemoryBreakdown(vmStatText().replace(/^Pages wired down:.*\n/m, ''), VM_STAT_TOTAL_BYTES), null);
   assert.equal(parseMemoryBreakdown(vmStatText().replace('page size of 16384 bytes', ''), VM_STAT_TOTAL_BYTES), null);
-  assert.equal(parseMemoryBreakdown(vmStatText({compressed: 3998246}), VM_STAT_TOTAL_BYTES), null, '사용이 물리 메모리를 넘으면 모름');
+  assert.equal(parseMemoryBreakdown(vmStatText({compressed: 3998246}), VM_STAT_TOTAL_BYTES), null,
+    '사용이 물리 메모리를 넘으면 모름');
   assert.equal(parseMemoryBreakdown('', VM_STAT_TOTAL_BYTES), null);
   assert.equal(parseMemoryBreakdown(vmStatText(), NaN), null);
 
   const calls = [];
-  const read = readMemoryBreakdown((command, args, options) => { calls.push({command, args, options}); return {status: 0, stdout: vmStatText()}; },
-    'darwin', VM_STAT_TOTAL_BYTES);
+  const read = readMemoryBreakdown((command, args, options) => {
+    calls.push({command, args, options});
+    return {status: 0, stdout: vmStatText()};
+  }, 'darwin', VM_STAT_TOTAL_BYTES);
   assert.equal(read.freeBytes, VM_STAT_FREE_BYTES);
   assert.equal(calls.length, 1);
   assert.deepEqual([calls[0].command, calls[0].args, calls[0].options.timeout], ['/usr/bin/vm_stat', [], 2000]);
@@ -179,8 +184,8 @@ test('여유 메모리: vm_stat 한 번으로 물리 − (앱 + 와이어드 + �
 });
 
 test('대시보드 자원 수집(맥): 등급을 옛 낱말로 옮기고 같은 표본의 판정을 verdict로 싣는다', () => {
-  const collect = sysctl => collectResources(memorySpawn({sysctl}),
-    {platform: 'darwin', loadavg: () => [0, 1, 0], cpus: () => Array.from({length: 8}), totalmem: () => VM_STAT_TOTAL_BYTES}).current;
+  const collect = sysctl => collectResources(memorySpawn({sysctl}), {platform: 'darwin', loadavg: () => [0, 1, 0],
+    cpus: () => Array.from({length: 8}), totalmem: () => VM_STAT_TOTAL_BYTES}).current;
   const cases = [[sysctlText({segments: 400}), '여유', 'normal'], [sysctlText({segments: 750}), '주의', 'warning'],
     [sysctlText({segments: 400, pressure: 4}), '주의', 'warning'], [sysctlText({segments: 900}), '위급', 'critical'],
     ['garbage\n', '모름', 'unknown']];
@@ -192,8 +197,9 @@ test('대시보드 자원 수집(맥): 등급을 옛 낱말로 옮기고 같은 
   assert.equal(collect(sysctlText({swapUsedM: 512})).swapUsed, 512);
   assert.equal(collect('garbage\n').swapUsed, null);
   // 측정 명령이 통째로 실패해도 예외 없이 모름이다(대시보드 요청을 멈추지 않는다).
-  const failed = collectResources(() => { throw new Error('boom'); }, {platform: 'darwin', loadavg: () => [0, 0, 0], cpus: () => []});
-  assert.deepEqual([failed.current.memory, failed.current.verdict.level, failed.current.verdict.freeBytes], ['unknown', '모름', null]);
+  const failed = collectResources(() => { throw new Error('boom'); },
+    {platform: 'darwin', loadavg: () => [0, 0, 0], cpus: () => []}).current;
+  assert.deepEqual([failed.memory, failed.verdict.level, failed.verdict.freeBytes], ['unknown', '모름', null]);
 });
 
 const fixedNow = () => new Date('2026-12-02T06:36:02.000Z');
@@ -214,7 +220,8 @@ test('kadan memory: 한 줄과 JSON 필드가 계획의 형식이고 스왑 free
   assert.match(memoryCommand([], {help: true}, {}), /^사용: kadan memory \[--json\]/);
   assert.throws(() => memoryCommand(['뭔가'], {}, {home: '/없는/홈', env: {}, report}), error => error.exitCode === 2);
   // limit 메모리 확인이 꺼져 있어도 판정은 재고, 꺼졌다는 사실만 붙인다.
-  assert.match(memoryCommand([], {}, {home: '/없는/홈', env: {KADAN_MEMORY_CHECK: 'off'}, report}), / \(limit 메모리 확인 꺼짐\)$/);
+  const off = memoryCommand([], {}, {home: '/없는/홈', env: {KADAN_MEMORY_CHECK: 'off'}, report});
+  assert.match(off, / \(limit 메모리 확인 꺼짐\)$/);
   // 여유 메모리만 못 읽으면 판정은 그대로이고 참고 숫자만 모름이다.
   const noParts = report({breakdown: () => null});
   assert.deepEqual([noParts.level, noParts.freeGb, noParts.usedGb, noParts.totalGb], ['여유', null, null, null]);

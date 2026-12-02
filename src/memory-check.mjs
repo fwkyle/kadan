@@ -7,7 +7,8 @@
 // 판정 자체는 memory-verdict.mjs의 judgeMemory 하나가 한다(2026-12-02). 여기는 그 값을 관문이 쓰던 모양으로 돌려준다.
 import fs from 'node:fs';
 import path from 'node:path';
-import {MEMORY_PRESSURE_CRITICAL, MEMORY_START_MAX_PCT, MEMORY_STOP_PCT, judgeMemory, memoryEvidence} from './memory-verdict.mjs';
+import {MEMORY_PRESSURE_CRITICAL, MEMORY_START_MAX_PCT, MEMORY_STOP_PCT, judgeMemory,
+  memoryEvidence} from './memory-verdict.mjs';
 
 // 시작 관문: 압축 공간이 MEMORY_START_MAX_PCT 이상이거나 압박 단계가 위급이면 시작하지 않고 기다린다.
 // 실행 중 보호: 기준 둘을 따로 센다. (가) 압축 공간이 MEMORY_STOP_PCT 이상, (나) 압박 위급이면서 MEMORY_START_MAX_PCT 이상.
