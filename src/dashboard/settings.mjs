@@ -20,6 +20,7 @@ import {
   EXPLAIN_MAX_ATTEMPTS,
   SECRETARY_ROLE,
   SECRETARY_RUNNER,
+  secretaryRunners,
 } from "../runner-settings.mjs";
 import { secretaryCommandLabel } from "../secretary-settings.mjs";
 import { TABLE_KEYS } from "../runner-table.mjs";
@@ -159,8 +160,9 @@ export function runnersData(snapshot, url, stamp) {
         .map(([name]) => name),
       maxAttempts: EXPLAIN_MAX_ATTEMPTS,
     },
-    // 비서 자리는 codex만 고를 수 있다(비서를 같은 대화로 다시 여는 길이 codex 전용). 대체 후보는 없다.
-    secretary: { runner: SECRETARY_RUNNER },
+    // 비서 자리는 같은 대화로 다시 열 수 있는 실행기(실행기 표에 resume 틀·conversation 방식이 있는 실행기)만 고를 수 있다.
+    // runners가 고를 수 있는 목록이다. runner는 옛 화면이 읽던 칸이라 그대로 둔다(늘 codex). 대체 후보는 없다.
+    secretary: { runner: SECRETARY_RUNNER, runners: secretaryRunners(settings) },
     roles: RUNNER_ROLE_LABELS,
     history: (snapshot.entries || [])
       .filter((e) => e.kind === "runner-settings")

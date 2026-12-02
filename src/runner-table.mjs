@@ -275,6 +275,14 @@ function expandHome(value, homeDir) {
   return value.startsWith('~/') ? path.join(homeDir, value.slice(2)) : value;
 }
 
+// open-file의 pattern·evidence 정규식이 `^~/`로 시작하면 그 자리를 사용자 홈 폴더(글자 그대로)로 바꾼다(stored·path의 `~/`와 같은 뜻).
+// 표에 개인 경로를 적지 않고도 "홈 아래 이 폴더의 파일만"으로 고정할 수 있다. 그렇게 시작하지 않는 정규식은 글자 하나 바뀌지 않는다.
+const HOME_ANCHOR = '^~/';
+function homePattern(pattern, homeDir) {
+  if (!pattern.startsWith(HOME_ANCHOR)) return pattern;
+  return `^${homeDir.replace(/\/+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/${pattern.slice(HOME_ANCHOR.length)}`;
+}
+
 // 경로 한 칸(세그먼트)에만 `*`를 허용하는 존재 확인.
 function existsWithGlob(pattern) {
   let current = ['/'];
@@ -304,11 +312,11 @@ export function findConversation(spec, deps) {
   const homeDir = deps.homeDir ?? os.homedir();
   let id;
   if (spec.kind === 'open-file') {
-    const re = new RegExp(spec.pattern);
+    const re = new RegExp(homePattern(spec.pattern, homeDir));
     const files = deps.openFiles();
     const ids = [...new Set(files.map(file => re.exec(file)?.[1]).filter(Boolean))];
     const seen = new Set(ids);
-    for (const extra of spec.evidence ?? []) for (const file of files) { const hit = new RegExp(extra).exec(file)?.[1]; if (hit) seen.add(hit); }
+    for (const extra of spec.evidence ?? []) for (const file of files) { const hit = new RegExp(homePattern(extra, homeDir)).exec(file)?.[1]; if (hit) seen.add(hit); }
     if (seen.size > 1) throw new Error(`본체 사슬이 서로 다른 대화 ${seen.size}개의 흔적을 열고 있어 하나로 확정할 수 없다`);
     if (ids.length === 0) throw notYet('이 역할이 열어 둔 대화 파일이 없다 — 첫 입력 전이거나 아직 저장되지 않았다');
     if (ids.length > 1) throw new Error(`열린 대화 파일이 ${ids.length}개라 하나로 확정할 수 없다`);

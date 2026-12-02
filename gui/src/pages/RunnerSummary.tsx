@@ -26,6 +26,7 @@ export function summaryCells(data: RunnersData, role: string, settings: Settings
       command: data.commands[role] ?? "작업자와 같은 명령으로 띄웁니다",
     };
   // 비서 자리도 값이 없는 것이 기본이다. 띄우는 명령이 아니라 다시 열 때 모델·강도만 바꾸는 값이고 대체 후보는 없다.
+  // 명령 칸의 글은 서버가 실행기별로 만든다(자리의 실행기가 비서의 실행기와 같을 때만 쓰인다는 것까지).
   if (role === SECRETARY_ROLE)
     return {
       value: current ? text(current) : "비어 있음 — 저장된 명령 그대로 다시 엽니다",

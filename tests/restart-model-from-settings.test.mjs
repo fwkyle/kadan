@@ -51,7 +51,7 @@ function fixture({cmd = OLD, role = 'w', profile = 'worker', extra = {}, openFil
     beforeStop: s => { log.push(['beforeStop', s]); beforeStop(s); }};
   const run = (flags = OPTION, settings = settingsOf()) => restartRole({home, role, session, flags, floor, settings, deps});
   const stops = () => log.filter(([kind]) => kind === 'stop' || kind === 'create').length;
-  return {home, entries, log, run, session, role, stops, setBeforeStop: fn => { beforeStop = fn; }};
+  return {home, homeDir, entries, log, run, session, role, stops, setBeforeStop: fn => { beforeStop = fn; }};
 }
 
 test('옵션 + 설정 모델이 다름: 새 명령의 모델·강도가 설정값이고 같은 대화 resume이며, start에 설정 근거와 이전 값이 남는다', () => {
@@ -281,8 +281,11 @@ test('강도 자리: 옛 명령에 없으면 모델 자리 뒤에 넣고, 설정
   assert.equal(noEffort.entries.at(-1).cmd, `claude --model claude-sonnet-5-5 --effort low --dangerously-skip-permissions --resume ${ID}`);
   assert.equal(noEffort.entries.at(-1).previousEffort, undefined);
 
-  const agy = fixture({cmd: 'agy --model gemini-old --dangerously-skip-permissions',
-    openFiles: [`/h/.gemini/antigravity-cli/conversations/${ID}.db`]});
+  const agyOpen = [];
+  const agy = fixture({cmd: 'agy --model gemini-old --dangerously-skip-permissions', openFiles: agyOpen});
+  agyOpen.push(`${agy.homeDir}/.gemini/antigravity-cli/presence/${ID}.lock`);
+  fs.mkdirSync(path.join(agy.homeDir, '.gemini/antigravity-cli/conversations'), {recursive: true});
+  fs.writeFileSync(path.join(agy.homeDir, `.gemini/antigravity-cli/conversations/${ID}.db`), '');
   agy.run(OPTION, settingsOf({worker: {runner: 'agy', model: 'gemini-new', effort: 'high'}}));
   assert.equal(agy.entries.at(-1).cmd, `agy --model gemini-new --dangerously-skip-permissions --conversation ${ID}`);
 });

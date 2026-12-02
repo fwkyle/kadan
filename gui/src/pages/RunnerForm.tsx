@@ -2,7 +2,7 @@ import { useContext, useEffect, useId, useState } from "react";
 import { save } from "../resource";
 import { EMPTY_EFFORT_NOTE, NO_EFFORT_NOTE, afterModelChange, afterRunnerChange, effortNeeded, effortProblem, forRole, listProblem } from "../effort-keep";
 import { listOf, ownPart } from "../runner-draft";
-import { seniorPreview } from "../runner-preview";
+import { secretaryPreview, seniorPreview } from "../runner-preview";
 import { AppContext, ErrorMessage } from "../ui";
 import { ModelRegister } from "./ModelRegister";
 import type { Choice, Settings, RunnersData } from "./Runners";
@@ -29,6 +29,7 @@ export function RunnerForm({
   const context = useContext(AppContext),
     id = useId();
   // 감시 AI는 watch-judge.sh가, 시니어는 senior.sh가 codex exec로 부르므로 그 실행기만 보여 준다. 판정은 서버가 다시 한다.
+  // 비서 자리는 같은 대화로 다시 열 수 있는 실행기 목록(secretary.runners)을 보여 준다. 옛 서버 응답에는 목록이 없어 runner 하나로 대신한다.
   const runners =
     role === "watch" && data.watch
       ? [data.watch.runner]
@@ -37,7 +38,7 @@ export function RunnerForm({
         : role === "explain" && data.explain
           ? data.explain.runners
           : role === "secretary" && data.secretary
-            ? [data.secretary.runner]
+            ? (data.secretary.runners ?? [data.secretary.runner])
             : Object.keys(data.catalog);
   const initial = () =>
     fallback
@@ -385,8 +386,7 @@ export function RunnerForm({
                   : role === "explain"
                     ? "실행기 표의 exec 틀로 한 번 호출 (실행기 이름은 코드에 없음)"
                     : role === "secretary"
-                    ? "비서를 다시 열 때 저장된 명령의 모델·강도만 바꿈: " +
-                      `--model ${choice.model}${choice.effort ? ` -c model_reasoning_effort="${choice.effort}"` : ""}`
+                    ? secretaryPreview(choice, data.secretary?.runner ?? "")
                     : spec?.spawn
                     .replaceAll("{model}", choice.model)
                     .replaceAll("{effort}", choice.effort || "")}
