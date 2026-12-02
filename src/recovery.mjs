@@ -13,7 +13,8 @@ import {commandWords, launchIdentityOf} from './ai-identity.mjs';
 import {reportRecovery} from './recovery-report.mjs';
 import {recoveryLaunch} from './recovery-launch.mjs';
 import {resumedSecretaryStart, withRecoveryLock, advanceSecretaryCheckpoint,
-  liveSecretaryTranscript, transcriptIdentity, savedSecretaryLaunch} from './secretary-resume.mjs';
+  liveSecretaryConversation, savedSecretaryLaunch} from './secretary-resume.mjs';
+import {conversationLookup} from './commands/restart.mjs';
 import {secretarySkipNote} from './secretary-settings.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -285,8 +286,9 @@ function restoreLocked(flags, deps) {
   }
   if (!fs.statSync(context.cwd).isDirectory()) fail('카단 작업 폴더를 찾을 수 없습니다.');
   const pane = (deps.livePane || livePane)(context.session);
+  // 자동 재개된 비서가 실제로 연 대화: codex는 rollout 파일, 그 밖의 실행기는 실행기 표의 대화 찾기로 읽는다.
   if (autostart && pane && (deps.secretaryConversation || (pid =>
-    transcriptIdentity(liveSecretaryTranscript(pid)).id))(pane.pid) !== start.secretaryConversation) {
+    liveSecretaryConversation({home, start, panePid: pid, lookup: conversationLookup()})))(pane.pid) !== start.secretaryConversation) {
     fail('자동 복원된 비서의 실제 대화가 다릅니다. 새 비서를 만들지 않습니다.');
   }
   if (pane && (pane.dead || (autostart

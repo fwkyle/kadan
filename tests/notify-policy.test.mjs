@@ -50,7 +50,7 @@ test('정책 표: 새 글은 결정·최상위 경보·되살리기 멈춤뿐이
   for (const holdCode of ['KADAN_HERDR_TRUST_PROMPT', 'KADAN_HERDR_NOT_READY', 'KADAN_HERDR_SCROLLED', 'KADAN_PANE_MODE_UNKNOWN', 'KADAN_PANE_IN_MODE', 'KADAN_NEW_CODE', undefined])
     assert.equal(postPolicy({kind: 'alert', alertKind: '알림밀림', holdCode}).post, true, String(holdCode));
   assert.equal(postPolicy({kind: 'alert', alertKind: '감시AI오류'}).post, true);
-  for (const key of ['revive-corrupt', 'revive-stuck:watch', 'revive-capped:비서']) assert.equal(postPolicy({kind: 'revive', key}).post, true, key);
+  for (const key of ['revive-corrupt', 'revive-stuck:watch', 'revive-capped:비서', 'revive-held:비서']) assert.equal(postPolicy({kind: 'revive', key}).post, true, key);
   assert.equal(postPolicy({kind: 'revive'}).post, false);
   assert.equal(postPolicy({kind: 'revive', key: 'revive-other'}).post, false);
   for (const kind of ['mail', 'handover', '새종류', undefined]) assert.equal(postPolicy({kind}).post, false, String(kind));

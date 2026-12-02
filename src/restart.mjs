@@ -249,9 +249,17 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
     const start = ensureReady({role, session, floor, entries, deps, expectPid});
     const generation = restartGeneration(entries, role);
     const open = guardRunning({role, entries, deps});
-    const checkpoint = checkpointSecretary({home, floor, read: deps.read, ...(deps.findTranscript ? {findTranscript: deps.findTranscript} : {})});
-    // 복원 정보를 못 만들면(codex가 아닌 비서·래퍼 명령 등) 지원하지 않는 역할을 끄지 않는다.
-    if (!checkpoint) fail('이 비서는 기억 유지 restart를 지원하지 않는다 — 복원 정보(secretary-resume.json)를 만들 수 없다(codex 비서만 지원). 기존 세션은 그대로 둔다');
+    // codex 비서는 rollout 대화 파일, 그 밖의 등록 실행기(claude·agy 등)는 실행기 표의 대화 찾기로 복원 정보를 만든다(deps가 조회 묶음이다).
+    const checkpoint = checkpointSecretary({home, floor, read: deps.read, lookup: deps,
+      ...(deps.readSettings ? {readSettings: deps.readSettings} : {}),
+      ...(deps.findTranscript ? {findTranscript: deps.findTranscript} : {})});
+    // 복원 정보를 못 만들면(등록 실행기·모델을 읽을 수 없는 명령·래퍼, 실행기 표에 resume·conversation 칸이 없는 실행기) 지원하지 않는 역할을 끄지 않는다.
+    if (!checkpoint) fail('이 비서는 기억 유지 restart를 지원하지 않는다 — 복원 정보(secretary-resume.json)를 만들 수 없다'
+      + '(시작 명령에서 등록 실행기·모델을 읽을 수 없거나, 실행 모델 설정의 실행기 표에 그 실행기의 resume·conversation 칸이 없다). 기존 세션은 그대로 둔다');
+    // 비서 자리 설정(모델·강도 치환)은 codex 옵션 꼴만 다룬다. 다른 실행기 비서에 이 옵션을 주면 끄기 전에 거절한다.
+    if (requireSettings && checkpoint.version !== 1) {
+      fail(`--${MODEL_FROM_SETTINGS}는 codex 비서만 지원한다(이 비서의 실행기: ${checkpoint.harness}) — 옵션 없이 다시 실행한다. 기존 세션은 그대로 둔다`);
+    }
     // --model-from-settings: 다시 열 때와 같은 함수로 미리 입혀 보고, 설정값을 쓸 수 없으면 끄기 전에 거절한다.
     // 여기서 확인한 자리 값과 설정 버전(planned.pinned)을 다시 여는 단계에 그대로 넘긴다. 끈 뒤 설정을 다시 읽으면
     // 그 사이 자리가 비워지거나 바뀌었을 때 옛 값으로 조용히 성공해 이 옵션의 약속이 깨진다(2026-11-19 검수 exec-7ecc53fa).
