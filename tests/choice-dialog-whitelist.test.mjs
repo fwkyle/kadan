@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as dialogs from '../src/choice-dialog.mjs';
+import {isClaudeTitleRule} from '../src/claude-limit-line.mjs';
 import {createWatchSenders} from '../src/commands/watch.mjs';
 import {ChoiceDialogWatch, writeAccountCopySample} from '../src/watch-choice-dialog.mjs';
 import {simulatedPane, SESSION, ROLE, PID, COPY, DONE} from './helpers/account-copy-pane.mjs';
@@ -340,5 +341,149 @@ test('E: 여러 역할이 같은 주기에 제목만 보이는 계정 창이어�
     const body = formatAlertBody(alert);
     assert.doesNotMatch(body, /<계정[AB]>|@/u);
     if (alert.dialog === 'account') assert.match(body, /Claude 계정 창에서 멈춤 .*자동 선택 안 함: 계정 창이 보이지만 모양을 확인하지 못함/u);
+  }
+});
+
+// ---- F. Claude 2.1.334 세션 제목 가로선(borderText) 대응(계정 창 바닥 아래·복사 뒤 입력창 위) ----
+const TITLE_DASH = '──── qa-top → qa-boss 당신은 카단 감독 `qa-boss`(conductor)입니다. (Branch) ─';
+const TITLE_LONG_DASH = '──────── qa-top → qa-boss 당신은 카단 감독 `qa-boss`(conductor)입니다. (Branch) ─';
+const TITLE_OVERFLOW = ' qa-boss → qa-worker 당신은 카단 작업자 `qa-worker`(worker)입니다. 이어서 받는… ─';
+const BOTTOM_RULE = '─'.repeat(80);
+const AFTER_FOOTER = [
+  '  ~/Dev/demo[main]',
+  '  Opus 5.5 | effort:high | ctx:28%',
+  '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents',
+  '                                                ✔ Update installed · /restart to apply',
+].join('\n');
+
+test('F: 계정 창·복사 확인 창 바닥 줄 아래에 Claude 세션 제목 가로선이 붙어도 strict:true로 자동 선택하고 표본에서 제목을 가린다', async () => {
+  for (const [name, titleRule] of [['가로선 제목', TITLE_DASH], ['긴 가로선 제목', TITLE_LONG_DASH], ['폭 초과 제목', TITLE_OVERFLOW]]) {
+    const account = `${S.accountDialog({marked: 0, footer: ['', '  Enter to confirm · Esc to exit']})}\n${titleRule}`;
+    const confirm = `${S.copyConfirm({marked: 0})}\n${titleRule}`;
+    assert.equal(accountSwitchDialog(account)?.strict, true, `${name} account`);
+    assert.equal(accountCopyConfirm(confirm)?.strict, true, `${name} confirm`);
+    assert.equal(accountCopyConfirm(`${S.copyConfirm({marked: 1})}\n${titleRule}`)?.strict, true, `${name} confirm marked 1`);
+    // 표본에는 세션 제목 원문·비밀·메일이 남지 않고 고정 자리표시자로 가려진다.
+    const secretTitle = `──── ${SECRET} secret@example.test ─`;
+    const sampleAcct = dialogs.dialogSample(`${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n${secretTitle}`);
+    noSecret(sampleAcct, `${name} sampleAcct`);
+    assert.ok(!sampleAcct.includes('@') && sampleAcct.includes('──── <세션제목> ─'), sampleAcct);
+    const sampleConfirm = dialogs.dialogSample(`${S.copyConfirm({marked: 0})}\n${secretTitle}`);
+    noSecret(sampleConfirm, `${name} sampleConfirm`);
+    assert.ok(!sampleConfirm.includes('@') && sampleConfirm.includes('──── <세션제목> ─'), sampleConfirm);
+    // 실제 1·2단계 자동 선택이 accepted로 끝난다.
+    const afterTitled = ['⏺ 이어서 진행합니다.', '', '✽ Working… (2s · ↓ 100 tokens)', '', titleRule, '❯', BOTTOM_RULE, AFTER_FOOTER].join('\n');
+    const p = pane({initial: `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n${titleRule}`, afterFirstEnter: confirm, afterSecondEnter: afterTitled});
+    const outcome = await p.execute();
+    assert.deepEqual([outcome.result, outcome.reason], ['accepted', 'copy-continue'], name);
+    assert.deepEqual(p.enters(), [COPY, 'Continue'], name);
+  }
+});
+
+test('F: 복사 완료 뒤 정상 입력창(❯) 바로 위가 Claude 세션 제목 가로선(가로선·폭 초과 3건 꼴)이면 normalPromptAtEnd가 true다', () => {
+  for (const [name, titleRule] of [['가로선', TITLE_DASH], ['긴 가로선', TITLE_LONG_DASH], ['폭 초과', TITLE_OVERFLOW]]) {
+    const screen = ['⏺ 이어서 진행합니다.', '', '· Swirling… (4s · ↓ 200 tokens)', '', titleRule, '❯', BOTTOM_RULE, AFTER_FOOTER].join('\n');
+    assert.equal(dialogs.normalPromptAtEnd(screen), true, name);
+  }
+});
+
+test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·일반 모르는 줄·창 잔존·아래 가로선 없음은 계속 거절한다', async () => {
+  // 바닥 줄 위에 낀 제목 줄·제목 줄 2개·임의 모르는 줄은 strict가 아니다.
+  const badDialogs = {
+    '바닥 줄 위 제목 줄': `${S.accountDialog({marked: 2, footer: ['', TITLE_DASH, '  Enter to confirm · Esc to exit']})}`,
+    '제목 줄 2줄': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n${TITLE_DASH}\n${TITLE_DASH}`,
+    '2칸 들여쓴 임의 줄 + ─': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n  Cancel copy ─`,
+    '바닥 줄 뒤 모르는 줄': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n  Press x to exit`,
+    '1칸 들여쓴 모르는 안내 줄 + ─ (말줄임표 없음)': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n 모르는 안내 줄 ─`,
+    '1칸 들여쓴 번호 선택지 + ─': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n 4. Delete local history ─`,
+    '1칸 들여쓴 번호 선택지 + … ─': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n 4. Delete local history… ─`,
+    '가로선 안 대화 머리표': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n── ⏺ 모르는 응답 ─`,
+    '가로선 안 입력 기호': `${S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']})}\n──── ❯ 1. Yes ─`,
+    '바닥 줄 없이 제목 줄 단독': `${S.accountDialog({marked: 2, footer: []})}\n${TITLE_DASH}`,
+  };
+  for (const [name, screen] of Object.entries(badDialogs)) {
+    assert.ok(!accountSwitchDialog(screen)?.strict, `${name}: strict=false`);
+    const p = pane({initial: screen});
+    const out = await p.execute();
+    assert.deepEqual(p.keys, [], name);
+    assert.ok(['skipped', 'unrecognized'].includes(out?.result), name);
+  }
+  // 2단계 확인 창에서도 1칸 들여쓴 모르는 줄 + ─와 바닥 줄 없는 제목 줄 단독은 strict=false다.
+  assert.equal(accountCopyConfirm(`${S.copyConfirm({marked: 0})}\n 모르는 안내 줄 ─`)?.strict, false);
+  assert.equal(accountCopyConfirm(`${S.copyConfirm({marked: 0, footer: []})}\n${TITLE_DASH}`)?.strict, false);
+  // isClaudeTitleRule 직접 단위 경계 확인(2라운드 지적 e154d62b-1·1f31c7c1-1).
+  for (const bad of [
+    ' 모르는 안내 줄 ─', ' 4. Delete local history ─', ' 4. Delete local history… ─',
+    ' Enter to confirm · Esc to exit ─', ' Enter to confirm · Esc to exit… ─',
+    ' Not answered yet · wait a second… ─', '── ⏺ 응답 ─', '──── ❯ 1. Yes ─',
+    '── • 항목 ─', '── 1. Option ─', '─ 한개 가로선 ─', ' ───… ─', ' 응답 글의 마지막 줄입니다 ─',
+  ]) {
+    assert.equal(isClaudeTitleRule(bad), false, `거절돼야 함: ${bad}`);
+  }
+  for (const good of [TITLE_DASH, TITLE_LONG_DASH, TITLE_OVERFLOW]) {
+    assert.equal(isClaudeTitleRule(good), true, `허용돼야 함: ${good}`);
+  }
+  // 복사 뒤 화면에서도 창 흔적 잔존·아래 가로선 누락·일반 문장·코드 블록 인용 입력창은 거절한다(1f31c7c1-5, a22bc32e-2).
+  // 뷰포트 잘림 경계(CommonMark 4.5):
+  //   - 닫힌 코드 블록(맨 ```·언어 지정 ```text 모두)은 바닥글 FENCE 검사로 거절한다.
+  //   - 닫히지 않은 명시적 시작 울타리(```text, ~~~md 등 정보 문자열 포함)는 위쪽 탐색으로 거절한다.
+  //   - 반면 정보 문자열 없는 맨 ```가 위쪽에만 있고 바닥글에 닫는 울타리가 없으면, 스크롤로 시작 울타리가
+  //     잘린 뒤 닫는 맨 울타리만 남은 정상 화면과 구별할 수 없어 정상 입력창 쪽을 우선한다.
+  const badAfter = {
+    '계정 창 제목 잔존 + 제목 입력창': `${TITLE_ACCOUNT}\n\n${TITLE_OVERFLOW}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '확인 창 제목 잔존 + 제목 입력창': `${TITLE_CONFIRM}\n\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '아래 가로선 없음': `${TITLE_OVERFLOW}\n❯\n  일반 글`,
+    '일반 문장 위 ❯': `⏺ 이어서 진행합니다.\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '들여쓴 문장 + ─ 위 ❯': `  일반 문장 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '1칸 들여쓴 일반 문장 + ─ 위 ❯': ` 응답 글의 마지막 줄입니다 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '가로선 대화 머리표 위 ❯': `── ⏺ 응답 ─\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '열린 언어 지정 코드 울타리(```text) 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`text\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '열린 언어 지정 코드 울타리(~~~md) 안 인용 입력창': `⏺ 예시입니다:\n~~~md\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '열린 언어 지정 코드 울타리 안 접힘 표시(복수) 인용 입력창(902669db-1)': `⏺ 예시입니다:\n\`\`\`text\n… +20 lines (ctrl+o to expand)\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '열린 언어 지정 코드 울타리 안 접힘 표시(단수) 인용 입력창(902669db-1)': `⏺ 예시입니다:\n\`\`\`text\n… +1 line (ctrl+o to expand)\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n${AFTER_FOOTER}`,
+    '닫힌 맨 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
+    '닫힌 언어 지정 코드 울타리 안 인용 입력창': `⏺ 예시입니다:\n\`\`\`text\n${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
+    '시작 잘린 닫힌 코드 울타리 안 인용 입력창': `${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\``,
+    '바닥글 안 코드 울타리': `${TITLE_DASH}\n❯\n${BOTTOM_RULE}\n\`\`\`\n  ~/Dev/demo[main]`,
+  };
+  for (const [name, after] of Object.entries(badAfter)) {
+    assert.equal(dialogs.normalPromptAtEnd(after), false, name);
+  }
+  // 대조: 닫힌 코드 블록 뒤 정상 입력창 + 시작 울타리가 뷰포트 위로 잘려 닫는 맨 울타리(```)만 남은 정상 입력창(a22bc32e-2).
+  const goodAfterCases = {
+    '닫힌 코드 블록 뒤 진짜 제목 입력창': ['⏺ 예시:', '```', 'const x = 1;', '```', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER].join('\n'),
+    '뷰포트 잘림: 닫는 맨 울타리만 위쪽에 남은 정상 입력창': ['const scrolledOut = true;', '```', '⏺ 이어서 진행합니다.', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER].join('\n'),
+    '뷰포트 잘림: 닫는 맨 울타리 + 완성 코드 블록(언어 지정) + 정상 입력창': [
+      'const scrolledOut = true;', '```', '⏺ 수정 결과:', '```js', 'export const ok = true;', '```', '', TITLE_OVERFLOW, '❯', BOTTOM_RULE, AFTER_FOOTER,
+    ].join('\n'),
+    '뷰포트 잘림: 닫는 맨 울타리 + 완성 맨 코드 블록 + 정상 입력창': [
+      'const scrolledOut = true;', '```', '⏺ 로그:', '```', 'ok', '```', '', TITLE_DASH, '❯', BOTTOM_RULE, AFTER_FOOTER,
+    ].join('\n'),
+  };
+  for (const [name, after] of Object.entries(goodAfterCases)) {
+    assert.equal(dialogs.normalPromptAtEnd(after), true, name);
+    const p = pane({
+      initial: S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']}),
+      afterFirstEnter: S.copyConfirm({marked: 0}),
+      afterSecondEnter: after,
+    });
+    const out = await p.execute();
+    assert.deepEqual([out.result, out.reason], ['accepted', 'copy-continue'], name);
+  }
+  // 실제 autoCopyAccount에서 2단계 Enter 뒤 닫힌 울타리·열린 언어 지정 울타리(접힘 표시 인용 포함) 안 인용 입력창은 accepted로 오판하지 않는다.
+  for (const key of [
+    '닫힌 맨 코드 울타리 안 인용 입력창',
+    '닫힌 언어 지정 코드 울타리 안 인용 입력창',
+    '열린 언어 지정 코드 울타리(```text) 안 인용 입력창',
+    '열린 언어 지정 코드 울타리 안 접힘 표시(복수) 인용 입력창(902669db-1)',
+    '열린 언어 지정 코드 울타리 안 접힘 표시(단수) 인용 입력창(902669db-1)',
+  ]) {
+    const quotedFinish = pane({
+      initial: S.accountDialog({marked: 2, footer: ['', '  Enter to confirm · Esc to exit']}),
+      afterFirstEnter: S.copyConfirm({marked: 0}),
+      afterSecondEnter: badAfter[key],
+    });
+    const quotedOut = await quotedFinish.execute();
+    assert.deepEqual([quotedOut.result, quotedOut.reason], ['failed', 'result-unconfirmed'], key);
   }
 });

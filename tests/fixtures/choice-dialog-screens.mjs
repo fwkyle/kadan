@@ -5,10 +5,10 @@ const RULE = "─".repeat(80);
 export const STARTED = "<계정A>", NOW = "<계정B>";
 
 // 계정 창 본체. marked: ❯가 있는 선택지 번호. footer: 바닥 줄(줄 배열). copyTo: Copy 줄에 적힌 계정.
-export function accountDialog({ marked = 0, footer = ["", " Not answered yet · ↓ after a second"], copyTo = NOW,
-  options = null, title = "This session belongs to another account", nowLine = `  Logged in as  ${NOW}` } = {}) {
+export function accountDialog({ marked = 0, footer = ["", " Not answered yet · ↓ after a second"], started = STARTED, now = NOW,
+  copyTo = now, options = null, title = "This session belongs to another account", nowLine = `  Logged in as  ${now}` } = {}) {
   const labels = options ?? ["Exit Claude Code", "Change login", `Copy to ${copyTo} and continue`];
-  return [RULE, `  ${title}`, "", `  Started as    ${STARTED}`, nowLine, "",
+  return [RULE, `  ${title}`, "", `  Started as    ${started}`, nowLine, "",
     ...labels.map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`), "", ...footer].join("\n");
 }
 

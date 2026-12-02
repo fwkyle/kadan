@@ -7,9 +7,11 @@
 // (놓친 화면은 지금처럼 정체 경로와 감시AI가 본다).
 import { createHash } from "node:crypto";
 import { claudeLimitMenu } from "./claude-limit-menu.mjs";
+import { isClaudeTitleRule } from "./claude-limit-line.mjs";
 import { CONTROL_SEQUENCES, hasTrustPrompt, hasAgyTrustPrompt } from "./floor-tmux.mjs";
 
 const FENCE = /^\s*(```|~~~)/u;
+const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/u;
 const MARK = /^(\s*)([❯❭›>])\s+(\S.*?)\s*$/u;
 // 일하는 중 표시가 창 덩어리 안에 있으면 선택 창이 아니다(일하는 화면의 목록·인용).
 const WORKING = /esc to interrupt|^\s*[✻✶✳✢✽·*⏺•]\s+\S+(?:…|\.\.\.)\s*\(|^\s*⎿\s+Running(?:…|\.\.\.)/iu;
@@ -54,14 +56,16 @@ function dialogHead(lines, title) {
 const optionText = (line) => { const mark = MARK.exec(line); return mark && mark[2] === "❯" ? mark[3] : line.trim(); };
 const optionColumn = (line) => { const mark = MARK.exec(line); return mark && mark[2] === "❯" ? line.indexOf(mark[3], mark[1].length + 1) : indentOf(line); };
 const PROMPT_LINE = /^\s*[❯›>]/u;
+// 선택 창 바닥 줄 바로 아래에 붙은 Claude 세션 제목 가로선(최대 1줄)만 떼어 낸다.
+const stripTrailingTitleRule = (rows) => (rows.length > 0 && isClaudeTitleRule(rows.at(-1)) ? rows.slice(0, -1) : rows);
 // rows[first]에서 시작해 글자 칸이 같은 줄까지가 선택 목록이고 그 아래가 바닥 줄이다. ❯ 표시가 정확히 하나가 아니거나
 // 바닥 줄이 2줄을 넘거나 바닥 줄 자리에 ❯ 줄(다시 나온 입력창·입력 에코)이 있으면 null이다.
 // 이 읽기는 알리고 막는 쪽(넓은 판정)의 것이다. 키를 누르는 쪽은 아래 wholeBlockKnown(덩어리 전체 일치)이 따로 정한다.
 function optionBlock(rows, first) {
   const start = optionColumn(rows[first]);
   let end = first;
-  while (end + 1 < rows.length && optionColumn(rows[end + 1]) === start) end++;
-  const optionRows = rows.slice(first, end + 1), footer = rows.slice(end + 1);
+  while (end + 1 < rows.length && !isClaudeTitleRule(rows[end + 1]) && optionColumn(rows[end + 1]) === start) end++;
+  const optionRows = rows.slice(first, end + 1), footer = stripTrailingTitleRule(rows.slice(end + 1));
   if (footer.length > DIALOG_FOOTER_LINES || footer.some((line) => PROMPT_LINE.test(line))) return null;
   const marks = optionRows.map((line, i) => (/^\s*❯\s/u.test(line) ? i : -1)).filter((i) => i >= 0);
   if (marks.length !== 1) return null;
@@ -98,7 +102,10 @@ function wholeBlockKnown(lines, title, kind) {
   if (kind === "account" ? body.length > 0 : !CONFIRM_BODIES.includes(flatText(body))) return false;
   const options = [];
   while (at < rows.length && isOption(rows[at])) options.push(rows[at++]);
-  const footer = rows.slice(at);
+  // 선택 창 맨 아래 바닥 줄(1줄 이상) 뒤에 붙는 Claude 세션 제목 가로선(1줄)만 아는 크롬 줄로 허용한다.
+  // 바닥 줄 없이 제목 가로선만 단독으로 붙은 비정상 화면은 거절한다.
+  const tail = rows.slice(at);
+  const footer = tail.length >= 2 && isClaudeTitleRule(tail.at(-1)) ? tail.slice(0, -1) : tail;
   if (footer.length > DIALOG_FOOTER_LINES || !footer.every(knownFooter)) return false;
   const texts = options.map(optionText);
   if (kind === "account") {
@@ -140,7 +147,7 @@ export function accountSwitchDialog(screen) {
   const lines = screenLines(screen);
   const title = lines.findLastIndex((line) => ACCOUNT_TITLE.test(line.trim()));
   if (title < 0 || insideFence(lines, title) || !dialogHead(lines, title)) return null;
-  const rows = lines.slice(title + 1).filter((line) => line.trim() !== "");
+  const rows = stripTrailingTitleRule(lines.slice(title + 1).filter((line) => line.trim() !== ""));
   if (rows.some((line) => FENCE.test(line) || WORKING.test(line) || TRANSCRIPT_HEAD.test(line))) return null;
   const started = ACCOUNT_STARTED.exec(rows[0]?.trim() ?? "");
   const now = ACCOUNT_NOW.exec(rows[1]?.trim() ?? "");
@@ -173,7 +180,7 @@ export function accountCopyConfirm(screen) {
   const lines = screenLines(screen);
   const title = lines.findLastIndex((line) => COPY_CONFIRM_TITLE.test(line.trim()));
   if (title < 0 || insideFence(lines, title)) return null;
-  const rows = lines.slice(title + 1).filter((line) => line.trim() !== "");
+  const rows = stripTrailingTitleRule(lines.slice(title + 1).filter((line) => line.trim() !== ""));
   if (rows.some((line) => FENCE.test(line) || WORKING.test(line) || TRANSCRIPT_HEAD.test(line))) return null;
   const first = rows.findIndex((line) => COPY_CONFIRM_OPTIONS.includes(optionText(line)));
   const block = first < 0 ? null : optionBlock(rows, first);
@@ -218,7 +225,9 @@ export function dialogSample(screen) {
     // strict 덩어리의 줄은 모두 아는 종류다. 아는 문구는 고정 글자로 그리고(계정·값 자리는 `<계정>` — 메일 주소 꼴이 아닌 계정 이름도 남기지 않는다),
     // 그 밖의 줄은 화이트리스트로 대조한 본문 문장의 조각뿐이라 그대로 둔다.
     const title = lines.findLastIndex((line) => ACCOUNT_TITLE.test(line.trim()) || COPY_CONFIRM_TITLE.test(line.trim()));
-    return lines.slice(title, title + SAMPLE_LINES).map((line) => fixedPhrase(line) ?? scrubAccount(line)).join("\n");
+    return lines.slice(title, title + SAMPLE_LINES)
+      .map((line) => (isClaudeTitleRule(line) ? "──── <세션제목> ─" : fixedPhrase(line) ?? scrubAccount(line)))
+      .join("\n");
   }
   return lines.slice(-SHAPE_LINES).map(shapeOf).join("\n");
 }
@@ -263,14 +272,41 @@ export function genericChoiceDialog(screen) {
 }
 
 // ---- 화면 끝의 창 제목과 정상 입력창 ----
-// 정상 입력창: 줄 첫 칸의 ❯ 줄이 가로선 두 줄 바로 사이에 있고(추천 문구·쓰던 글이 있어도 된다), 그 아래 바닥글 8줄까지가 화면 끝이다
-// (Claude 입력칸 모양, docs/flows.md "입력칸 추천 문구"와 같은 기준). 바닥글 자리에 응답·도구 줄이나 또 다른 ❯ 줄이 있으면 아니다.
+// 정상 입력창: 줄 첫 칸의 ❯ 줄이 가로선(위쪽은 Claude 세션 제목 가로선 포함) 두 줄 바로 사이에 있고(추천 문구·쓰던 글이 있어도 된다),
+// 그 아래 바닥글 8줄까지가 화면 끝이다(Claude 입력칸 모양, docs/flows.md "입력칸 추천 문구"와 같은 기준).
+// 바닥글 자리에 응답·도구 줄이나 또 다른 ❯ 줄이 있으면 아니다.
+// 뷰포트 잘림을 감안한 코드 울타리 판정(CommonMark 4.5 근거).
+// 보이는 화면만 읽을 때는 위쪽 코드 블록의 시작 울타리가 스크롤 밖으로 잘려 닫는 맨 울타리(```)만 남을 수 있다.
+// CommonMark에서 닫는 울타리는 정보 문자열이 붙을 수 없으므로, 정보 문자열이 붙은 명시적 시작 울타리(예: ```text, ~~~md)가
+// 같은 문자·같은 길이 이상의 닫는 맨 울타리로 닫히지 않은 경우만 '열린 코드 블록 안'으로 판정한다.
+// 닫힌 코드 블록(맨 울타리·언어 울타리 모두) 안 인용 입력창은 아래쪽 composerBoxAt의 바닥글 FENCE 검사로 거절한다.
+// 받아들인 경계: 시작 울타리가 정보 문자열 없는 맨 ```이고 닫는 울타리도 아직 그려지지 않은 경우는
+// 스크롤로 잘린 닫는 맨 울타리와 보이는 화면만으로 구별할 수 없어, 닫는 맨 울타리 오탐(result-unconfirmed) 방지를 우선한다.
+function insideOpenExplicitFence(lines, end) {
+  let open = null;
+  for (let i = 0; i < end; i++) {
+    const m = FENCE_LINE.exec(lines[i]);
+    if (!m) continue;
+    const ch = m[1][0], len = m[1].length, info = m[2].trim();
+    if (open) {
+      if (ch === open.ch && len >= open.len && info === "") open = null;
+    } else if (info !== "" && !(ch === "`" && info.includes("`"))) {
+      open = { ch, len };
+    }
+  }
+  return open !== null;
+}
+
 const COMPOSER_FOOTER_LINES = 8;
 function composerBoxAt(lines) {
   for (let at = lines.length - 2; at >= 1; at--) {
-    if (!/^❯(?:\s|$)/u.test(lines[at]) || !HRULE.test(lines[at - 1]) || !HRULE.test(lines[at + 1])) continue;
+    if (!/^❯(?:\s|$)/u.test(lines[at])
+      || !(HRULE.test(lines[at - 1]) || isClaudeTitleRule(lines[at - 1]))
+      || !HRULE.test(lines[at + 1])) continue;
+    if (insideOpenExplicitFence(lines, at)) continue;
     const footer = lines.slice(at + 2).filter((line) => line.trim() !== "");
-    return footer.length <= COMPOSER_FOOTER_LINES && !footer.some((line) => PROMPT_LINE.test(line) || TRANSCRIPT_HEAD.test(line) || HRULE.test(line)) ? at : -1;
+    return footer.length <= COMPOSER_FOOTER_LINES
+      && !footer.some((line) => PROMPT_LINE.test(line) || TRANSCRIPT_HEAD.test(line) || HRULE.test(line) || FENCE.test(line)) ? at : -1;
   }
   return -1;
 }

@@ -20,7 +20,7 @@ import {
 import { OFFLINE_REASONS } from "./watch-ai.mjs";
 import { aiFailureRuns, targetFailureDue, allFailureDue } from "./watch-ai-failures.mjs";
 import { buildWatchScope, buildSupervisorScope } from "./watch-scope.mjs";
-import { SupervisorHealth, observationContext } from "./watch-supervisor-health.mjs";
+import { SupervisorHealth, observationContext, assessSupervisorLimits } from "./watch-supervisor-health.mjs";
 import { intendedStop } from "./lifecycle-tail.mjs";
 import { ProgressWatch, WORKER_RECHECK_MS } from "./watch-progress.mjs";
 import { decisionList, decisionFields, waitFields, waitingCardKeys, waitsOfCard, waitOfExecution } from "./watch-waits.mjs";
@@ -276,6 +276,7 @@ export async function runWatch({
   const offlineFailures = new Map();
   const progressWatch = new ProgressWatch();
   const supervisorHealth = new SupervisorHealth();
+  const supervisorLimitCarry = new Map();
   let lastCycleAt = now();
   let lastCycleRecordedAt = null;
   // 감독 본인에게 보낼 놀고 있음 1단 알림 중 사람이 그 창에서 입력 중이라 미룬 것. 경보가 열려 있는 동안 다음 주기에 다시 시도한다.
@@ -385,59 +386,12 @@ export async function runWatch({
     if (observedSessions) rememberObservedRoles?.([...observedSessions].map(session => session.slice(6)));
     const currentAI = job => !observationError && (!observedSessions || observedSessions.has(job.candidate.session))
       && job.responsibility === watchResponsibility(job.candidate.role,cards??[],entries,parents,job.candidate.source,works);
-    const aiRecipients = new Set();
-    for(const {job,result} of observationError?[]:completedAI.splice(0)) {
-      if(!currentAI(job)||result.reason==='cancelled')continue;
-      for(const recipient of result.deliveredRecipients||[])aiRecipients.add(recipient);
-      if(result.deliveredRecipients?.length)print(`[${watchAILabel(job.candidate.source)}] ${job.candidate.role} 보고 전달 → ${result.deliveredRecipients.join(', ')} (호출 ${result.requestId})`);
-      const failure=(reason,run=null)=>judgeFailures.set(job.key,{id:`ai-call:${job.key}`,kind:'감시AI오류',level:'AMBER',role:job.candidate.role,
-        session:job.candidate.session,taskId:job.candidate.taskId,source:job.candidate.source,reason,
-        ...(run?{failCount:run.count,failMinutes:Math.floor((cycleAt-run.since)/60_000)}:{}),
-        ...(result.verdict?{judgeVerdict:result.verdict,judgeDeliveredTo:result.deliveredRecipients??[],...(result.judgeNotify?{judgeNotify:true}:{})}:{})});
-      // 인터넷 없음·잠자기는 알리지 않고 다음 정기 점검에 다시 부른다. 이전 알림은 그대로 둔다(성공해야 풀린다).
-      if(OFFLINE_REASONS.has(result.reason)){
-        const count=result.reason==='network'?(offlineFailures.get(job.key)??0)+1:0;
-        offlineFailures.set(job.key,count);
-        if(count>=3)failure('network');
-        continue;
-      }
-      offlineFailures.delete(job.key);
-      if(result.ok){
-        // 건너뛴 점검(책임이 사라져 요청을 만들지 않음)은 성공한 점검이 아니다. 열린 경보를 닫지 않는다.
-        if(!result.skipped){judgeFailures.delete(job.key);toolDownAlert=null;}
-        continue;
-      }
-      // 점검 도구 실패(watch-ai-failures.mjs): 한 번은 원장의 호출 기록과 감시 출력에만 남기고 사람에게 보내지 않는다.
-      // 같은 대상에서 이어지거나 여러 대상이 잇달아 실패할 때만 올린다. 횟수는 이미 읽은 원장의 호출 기록에서 센다.
-      // 호출 기록 없이 실패한 점검(준비·저장 단계 오류)은 같은 종류의 기록을 여기서 남겨 같은 방식으로 센다.
-      const unrecorded=[];
-      if(!result.requestId){
-        const call={kind:'watch-ai-call',by:'watch',requestId:null,role:job.candidate.role,session:job.candidate.session,
-          source:job.candidate.source,taskId:job.candidate.taskId??null,reason:result.reason,t:new Date(cycleAt).toISOString()};
-        // 기록에 실패해도 이번 실패는 센다. 기록 오류가 나머지 결과 처리를 끊지 않게 한다.
-        try{record(call);}catch(error){print(`[watch] 점검 호출 기록 실패: ${error.message}`);}
-        unrecorded.push(call);
-      }
-      const runs=aiFailureRuns(mailEntries,cycleAt,unrecorded),run=runs.target(job.key);
-      // 알리라는 판정이 기록됐는데 전달 기록이 없으면 도구 실패만이 아니다(문제 판정이 아무에게도 안 갔을 수 있다). 지금처럼 바로 알린다.
-      // 판정 낱말만 보지 않는다: 낱말이 정상(입력대기)이어도 보고 저장소가 알릴 문제로 기록한 판정(judgeNotify)은 여기에 든다.
-      // 낱말이 비정상이면 알림 표시가 없어도 든다(애매하면 올리는 쪽).
-      const undelivered=result.verdict&&(result.judgeNotify===true||!normalWatchVerdict(result.verdict))&&!result.deliveredRecipients?.length;
-      if(undelivered)failure(result.reason);
-      else if(allFailureDue(runs.all,cycleAt)){
-        // 전체 장애 경보가 열려 있는 동안은 대상별 경보를 따로 올리지 않는다(같은 장애를 두 번 알리지 않는다).
-        toolDownAlert??={id:TOOL_DOWN_ID,kind:'감시AI오류',level:'AMBER',role:'점검 도구',reason:'tool-down',lastReason:result.reason,
-          failCount:runs.all.count,failTargets:runs.all.targets.size,failMinutes:Math.floor((cycleAt-runs.all.since)/60_000)};
-      }
-      // 이미 열린 대상별 경보는 사유가 바뀌어도 그대로 둔다(이어지는 장애에서 사유만 바뀔 때 다시 알리지 않는다).
-      else if(targetFailureDue(run,cycleAt)&&!toolDownAlert){if(!judgeFailures.has(job.key))failure(result.reason,run);}
-      else print(`[감시sh ${clockTime(cycleAt)}] 점검 도구 오류(기록만) ${job.candidate.role}: ${result.reason}, 연속 ${run.count}회 — 사람에게 알리지 않음`);
-    }
     if(!observationError) {
       for(const [role,job] of queuedAI)if(!currentAI(job))queuedAI.delete(role);
       if(activeAI&&!currentAI(activeAI))activeAI.controller.abort();
     }
     let aiStoreError=null;
+    let aiStoreFailed=false;
     if (scope) {
       const signature = JSON.stringify([[...scope.sessions].sort(),[...supervisorScope.sessions].sort()]);
       if (signature !== scopeSignature) {
@@ -446,16 +400,15 @@ export async function runWatch({
       }
       try {
         ai?.reports.retire(entries,cards,parents,works);
-        ai?.reports.retryHeld?.(entries,parents);
-        aiStoreFailures=0;
       }
-      // 한 주기 실패는 알리지 않고 다음 주기에 다시 한다. 3주기 연속이면 알린다.
-      catch { if(++aiStoreFailures>=3)aiStoreError={id:'watch-ai:store',kind:'감시AI오류',level:'AMBER',role:'감시 보고 저장소',reason:'report-error'}; }
+      // retryHeld는 감독 한도·선택 창 판정(suppressedSupervisorAI) 뒤에서 실행한다.
+      catch { aiStoreFailed=true; }
       for (const [key,failure] of judgeFailures) if (!observedSessions.has(failure.session)) judgeFailures.delete(key);
       for (const key of offlineFailures.keys()) if (!observedSessions.has(`kadan-${key.split(':')[1]}`)) offlineFailures.delete(key);
       // 대상 제외는 사망/회복이 아니다. 이전 비교·AI 결과와 알림을 조용히 퇴역시킨다.
       for (const session of roleStates.keys()) if (!scope.sessions.has(session)) roleStates.delete(session);
       for (const session of supervisorStates.keys()) if (!supervisorScope.sessions.has(session)) supervisorStates.delete(session);
+      for (const session of supervisorLimitCarry.keys()) if (!supervisorScope.sessions.has(session)) supervisorLimitCarry.delete(session);
       // 재시작 뒤에도 실제 호출 시각을 재사용한다. 예전 지문 없는 기록은 추측하지 않는다.
       for(const request of entries)if(request.kind==='watch-ai-request'&&request.source!=='supervisor-health'&&request.evidenceDigest){
         const at=Date.parse(request.t),previous=workerChecks.get(request.session);
@@ -558,6 +511,97 @@ export async function runWatch({
     if (!observationError && supervisorScope) {
       const supervisorObservations = new Map([...roles.observations].filter(([s]) => supervisorScope.sessions.has(s) && !scope.sessions.has(s)));
       supervisorStates = assessRoles(supervisorStates, supervisorObservations, cycleAt - lastCycleAt, intervalMs, stallN).states;
+    }
+    // 감독·슈퍼감독 사용 한도(Claude·Codex·agy) 결정식 판정:
+    // 한도가 잡힌 감독은 '한도' 경보 1회만 올리고 놀고 있음(1·2단)·감독 관찰AI를 억제한다(자동 재개·교대 명령 없음).
+    const supervisorLimitAlerts = observationError || !supervisorScope
+      ? []
+      : assessSupervisorLimits(supervisorScope.sessions, roles.observations, {
+          excludedSessions: new Set([...(scope?.sessions ?? []), ...choice.handled]),
+          activeAlerts,
+          carryCounts: supervisorLimitCarry,
+        });
+    const supervisorLimitSessions = new Set(supervisorLimitAlerts.map(a => a.session));
+    const suppressedSupervisorAI = new Set([...choice.handled, ...supervisorLimitSessions]);
+    // 보류된 감시AI 보고 재발송은 감독 한도·선택 창 판정 뒤 실행해, 이미 한도인 감독의 과거 응답장애 보고를 취소한다.
+    if (scope) {
+      if (!aiStoreFailed) {
+        try { ai?.reports.retryHeld?.(entries, parents, { suppressedSupervisorSessions: suppressedSupervisorAI }); }
+        catch { aiStoreFailed = true; }
+      }
+      // 한 주기 실패는 알리지 않고 다음 주기에 다시 한다. 3주기 연속이면 알린다.
+      if (aiStoreFailed) {
+        if (++aiStoreFailures >= 3) aiStoreError = { id: 'watch-ai:store', kind: '감시AI오류', level: 'AMBER', role: '감시 보고 저장소', reason: 'report-error' };
+      } else {
+        aiStoreFailures = 0;
+      }
+    }
+    // 한도·선택 창에 진입한 감독의 진행 중·대기 중 관찰AI를 즉시 중단하고, 뒤늦은 결과·기존 감시AI오류도 억제한다.
+    if (!observationError && suppressedSupervisorAI.size > 0) {
+      for (const [role, job] of queuedAI) {
+        if (job.candidate.source === 'supervisor-health' && suppressedSupervisorAI.has(job.candidate.session)) queuedAI.delete(role);
+      }
+      if (activeAI?.candidate.source === 'supervisor-health' && suppressedSupervisorAI.has(activeAI.candidate.session)) {
+        activeAI.suppressedByLimit = true;
+        activeAI.controller.abort();
+      }
+      for (const [key, failure] of judgeFailures) {
+        if ((failure.source === 'supervisor-health' || key.startsWith('supervisor-health:')) && suppressedSupervisorAI.has(failure.session)) {
+          judgeFailures.delete(key);
+        }
+      }
+      for (const key of offlineFailures.keys()) {
+        if (key.startsWith('supervisor-health:') && suppressedSupervisorAI.has(`kadan-${key.split(':')[1]}`)) offlineFailures.delete(key);
+      }
+    }
+    const aiRecipients = new Set();
+    for(const {job,result} of observationError?[]:completedAI.splice(0)) {
+      if(!currentAI(job)||result.reason==='cancelled'||job.suppressedByLimit
+        ||(job.candidate.source==='supervisor-health'&&suppressedSupervisorAI.has(job.candidate.session)))continue;
+      for(const recipient of result.deliveredRecipients||[])aiRecipients.add(recipient);
+      if(result.deliveredRecipients?.length)print(`[${watchAILabel(job.candidate.source)}] ${job.candidate.role} 보고 전달 → ${result.deliveredRecipients.join(', ')} (호출 ${result.requestId})`);
+      const failure=(reason,run=null)=>judgeFailures.set(job.key,{id:`ai-call:${job.key}`,kind:'감시AI오류',level:'AMBER',role:job.candidate.role,
+        session:job.candidate.session,taskId:job.candidate.taskId,source:job.candidate.source,reason,
+        ...(run?{failCount:run.count,failMinutes:Math.floor((cycleAt-run.since)/60_000)}:{}),
+        ...(result.verdict?{judgeVerdict:result.verdict,judgeDeliveredTo:result.deliveredRecipients??[],...(result.judgeNotify?{judgeNotify:true}:{})}:{})});
+      // 인터넷 없음·잠자기는 알리지 않고 다음 정기 점검에 다시 부른다. 이전 알림은 그대로 둔다(성공해야 풀린다).
+      if(OFFLINE_REASONS.has(result.reason)){
+        const count=result.reason==='network'?(offlineFailures.get(job.key)??0)+1:0;
+        offlineFailures.set(job.key,count);
+        if(count>=3)failure('network');
+        continue;
+      }
+      offlineFailures.delete(job.key);
+      if(result.ok){
+        // 건너뛴 점검(책임이 사라져 요청을 만들지 않음)은 성공한 점검이 아니다. 열린 경보를 닫지 않는다.
+        if(!result.skipped){judgeFailures.delete(job.key);toolDownAlert=null;}
+        continue;
+      }
+      // 점검 도구 실패(watch-ai-failures.mjs): 한 번은 원장의 호출 기록과 감시 출력에만 남기고 사람에게 보내지 않는다.
+      // 같은 대상에서 이어지거나 여러 대상이 잇달아 실패할 때만 올린다. 횟수는 이미 읽은 원장의 호출 기록에서 센다.
+      // 호출 기록 없이 실패한 점검(준비·저장 단계 오류)은 같은 종류의 기록을 여기서 남겨 같은 방식으로 센다.
+      const unrecorded=[];
+      if(!result.requestId){
+        const call={kind:'watch-ai-call',by:'watch',requestId:null,role:job.candidate.role,session:job.candidate.session,
+          source:job.candidate.source,taskId:job.candidate.taskId??null,reason:result.reason,t:new Date(cycleAt).toISOString()};
+        // 기록에 실패해도 이번 실패는 센다. 기록 오류가 나머지 결과 처리를 끊지 않게 한다.
+        try{record(call);}catch(error){print(`[watch] 점검 호출 기록 실패: ${error.message}`);}
+        unrecorded.push(call);
+      }
+      const runs=aiFailureRuns(mailEntries,cycleAt,unrecorded),run=runs.target(job.key);
+      // 알리라는 판정이 기록됐는데 전달 기록이 없으면 도구 실패만이 아니다(문제 판정이 아무에게도 안 갔을 수 있다). 지금처럼 바로 알린다.
+      // 판정 낱말만 보지 않는다: 낱말이 정상(입력대기)이어도 보고 저장소가 알릴 문제로 기록한 판정(judgeNotify)은 여기에 든다.
+      // 낱말이 비정상이면 알림 표시가 없어도 든다(애매하면 올리는 쪽).
+      const undelivered=result.verdict&&(result.judgeNotify===true||!normalWatchVerdict(result.verdict))&&!result.deliveredRecipients?.length;
+      if(undelivered)failure(result.reason);
+      else if(allFailureDue(runs.all,cycleAt)){
+        // 전체 장애 경보가 열려 있는 동안은 대상별 경보를 따로 올리지 않는다(같은 장애를 두 번 알리지 않는다).
+        toolDownAlert??={id:TOOL_DOWN_ID,kind:'감시AI오류',level:'AMBER',role:'점검 도구',reason:'tool-down',lastReason:result.reason,
+          failCount:runs.all.count,failTargets:runs.all.targets.size,failMinutes:Math.floor((cycleAt-runs.all.since)/60_000)};
+      }
+      // 이미 열린 대상별 경보는 사유가 바뀌어도 그대로 둔다(이어지는 장애에서 사유만 바뀔 때 다시 알리지 않는다).
+      else if(targetFailureDue(run,cycleAt)&&!toolDownAlert){if(!judgeFailures.has(job.key))failure(result.reason,run);}
+      else print(`[감시sh ${clockTime(cycleAt)}] 점검 도구 오류(기록만) ${job.candidate.role}: ${result.reason}, 연속 ${run.count}회 — 사람에게 알리지 않음`);
     }
     // 완료후보는 정상 완료 처리에 시간을 준다. 화면에서 사라져도 done을 재확인한다.
     if (!observationError) {
@@ -683,8 +727,8 @@ export async function runWatch({
       return {responsibility,evidenceDigest,due:!same||cycleAt-previous.at>=interval};
     };
     const invokeAI=candidate=>{
-      // 선택 창으로 잡힌 역할은 같은 화면을 감시AI(정체·진행·감독 점검)로 다시 보지 않는다.
-      if(retrySessions.has(candidate.session)||queueSessions.has(candidate.session)||choice.handled.has(candidate.session))return;
+      // 선택 창·감독 사용 한도로 잡힌 역할은 같은 화면을 감시AI(정체·진행·감독 점검)로 다시 보지 않는다.
+      if(retrySessions.has(candidate.session)||queueSessions.has(candidate.session)||choice.handled.has(candidate.session)||supervisorLimitSessions.has(candidate.session))return;
       const seen=roles.observations.get(candidate.session);
       if(candidate.source!=='supervisor-health'&&!workerCheck(candidate,seen).due)return;
       const previous=latestWatchReports(entries).find(e=>e.role===candidate.role&&e.source===candidate.source&&e.taskId===(candidate.taskId??null));
@@ -834,7 +878,8 @@ export async function runWatch({
     const supervisorCheck=supervisorScope&&!observationError
       ? supervisorHealth.select({scope:supervisorScope,observations:roles.observations,entries,mailEntries,cards,now:cycleAt,enabled:Boolean(judgeCmd),
           // 원장·카드를 못 읽었으면 본인 차례를 모르는 것이라 거르지 않는다.
-          ownTurn:ledgerError||cardError||!cards?null:ownTurn,decisions:decisionsNow})
+          ownTurn:ledgerError||cardError||!cards?null:ownTurn,decisions:decisionsNow,
+          excludedSessions:new Set([...choice.handled,...supervisorLimitSessions])})
       : {candidate:null,alerts:[]};
     if(supervisorCheck.candidate)invokeAI(supervisorCheck.candidate);
     if(cardError) reportAlerts=[{id:'cards:unreadable',kind:'모름',level:'AMBER',screenError:'감시 대상 카드 읽기 실패'}];
@@ -859,8 +904,8 @@ export async function runWatch({
       if(job.candidate.source==='progress'&&waitingKeys.has(identityNow.resolve(job.candidate.taskId).key))continue;
       // 대기열에 들어간 뒤 백그라운드 유예가 시작된 progress 작업도 실행 직전에 뺀다.
       if(job.candidate.source==='progress'&&backgroundHeld.has(job.candidate.session))continue;
-      // 대기열에 들어간 뒤 선택 창으로 잡힌 역할도 실행 직전에 뺀다.
-      if(choice.handled.has(job.candidate.session))continue;
+      // 대기열에 들어간 뒤 선택 창·감독 사용 한도로 잡힌 역할도 실행 직전에 뺀다.
+      if(choice.handled.has(job.candidate.session)||supervisorLimitSessions.has(job.candidate.session))continue;
       const {candidate}=job,seen=roles.observations.get(candidate.session);
       if(!seen?.alive||!seen.screen)continue;
       const check=candidate.source==='supervisor-health'?null:workerCheck(candidate,seen);
@@ -911,7 +956,7 @@ export async function runWatch({
       const sinceMs=e=>Number.isFinite(e?.at)?e.at:Date.parse(e?.t);
       const known=new Set(activeAlerts.map(a=>a.id));
       for(const a of activeAlerts){
-        if(a.kind!=='한도'||restoredChecked.has(a.id))continue;
+        if(a.kind!=='한도'||a.id.startsWith('supervisor-limit:')||restoredChecked.has(a.id))continue;
         try{
           // 관찰하지 못했거나 한도 줄을 못 봤으면 '확인함'으로 표시하지 않는다. 한도 탐지와 같은 함수(끝 빈 줄 제거 + 훑는 범위)를 쓴다.
           const screen=roles.observations.get(a.session)?.screen;
@@ -987,10 +1032,13 @@ export async function runWatch({
       ...(toolDownAlert ? [toolDownAlert] : []),
       ...roles.screenAlerts.filter(a=>!supervisorScope?.sessions.has(a.session)),
       ...supervisorCheck.alerts,
+      ...supervisorLimitAlerts,
       // 유휴 판정은 작업자뿐 아니라 감독 세션(상위가 있는 감독·최상위 감독)에도 닿는다.
       // 이전에는 작업 감시 범위로만 걸러 등록된 감독에게는 영원히 가지 않았다(2026-10-05, hierarchy.md 2-H1).
-      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session)) && (!cardError || a.id === 'ledger:unreadable') && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)))
-
+      // 사용 한도 중인 감독(일시 화면 읽기 실패 이월 포함)은 놀고 있음·화면 모름 경보를 겹쳐 올리지 않는다.
+      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session)) && (!cardError || a.id === 'ledger:unreadable')
+        && !supervisorLimitSessions.has(a.session)
+        && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)))
         // 감독의 세션 부재·화면 없음은 감독 점검이 이미 알린다. 같은 세션에 '모름'을 겹쳐 올리지 않는다.
         && !supervisorCheck.alerts.some(s=>s.session===a.session)),
       ...(observationError ? activeAlerts.filter(a=>a.session||a.kind===CHOICE_DIALOG_KIND) : []),
