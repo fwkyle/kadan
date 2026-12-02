@@ -50,12 +50,17 @@ function fixture(cmd, {conversation = ID} = {}) {
   fs.mkdirSync(path.join(userHome, '.claude/projects/-x'), {recursive: true});
   fs.writeFileSync(path.join(userHome, '.claude/sessions/25.json'), JSON.stringify({sessionId: conversation}));
   fs.writeFileSync(path.join(userHome, `.claude/projects/-x/${conversation}.jsonl`), '{}\n');
+  // agy가 디스크에 저장한 대화 파일(실행기 표의 stored가 확인한다).
+  fs.mkdirSync(path.join(userHome, '.gemini/antigravity-cli/conversations'), {recursive: true});
+  fs.writeFileSync(path.join(userHome, `.gemini/antigravity-cli/conversations/${conversation}.db`), '');
   const lookupCalls = [];
   const lookup = {
     paneInfo: () => { lookupCalls.push('paneInfo'); return {panePid: pane?.pid, location: 'kadan-비서:@0.%0'}; },
     processTree: () => [{pid: pane?.pid, ppid: '1', args: '-zsh'},
       {pid: '25', ppid: pane?.pid, args: entries.findLast(e => e.kind === 'start').cmd}],
-    openFiles: () => harness === 'agy' ? [`/x/.gemini/antigravity-cli/conversations/${conversation}.db`] : [],
+    // 쉬는 agy의 실제 모양: 대화 .db는 열어 두지 않고 presence 잠금과 로그만 연다(자기 로그 + 남의 로그).
+    openFiles: () => harness === 'agy' ? [`${userHome}/.gemini/antigravity-cli/presence/${conversation}.lock`,
+      `${userHome}/.gemini/antigravity-cli/log/cli-20300305_170000.log`, `${userHome}/.gemini/antigravity-cli/log/cli-20300305_090000.log`] : [],
     processStartedAt: () => 1000,
     readJson: file => JSON.parse(fs.readFileSync(file, 'utf8')), homeDir: userHome,
   };
@@ -245,11 +250,81 @@ test('대화를 확정하지 못하면 체크포인트를 만들지 않는다(�
   none.deps.lookup.openFiles = () => [];
   assert.throws(() => checkpointSecretary(none.deps), /열어 둔 대화 파일이 없다/);
   const two = fixture(AGY);
-  two.deps.lookup.openFiles = () => [`/x/antigravity-cli/conversations/${ID}.db`, `/x/antigravity-cli/conversations/${OTHER}.db`];
+  two.deps.lookup.openFiles = () => [ID, OTHER].map(id => `${two.userHome}/.gemini/antigravity-cli/conversations/${id}.db`);
   assert.throws(() => checkpointSecretary(two.deps), /하나로 확정할 수 없다/);
   const noLookup = fixture(AGY);
   assert.throws(() => checkpointSecretary({...noLookup.deps, lookup: null}), /조회 장치가 없습니다/);
   for (const f of [none, two, noLookup]) assert.equal(fs.existsSync(checkpointFile(f.home)), false);
+});
+
+// 쉬는 agy는 대화 .db를 열어 두지 않는다(2026-12-02 운영 실측). 가짜 agy 비서는 presence 잠금만 열고, 저장된 .db는 디스크에만 있다.
+test('agy 비서(쉬는 중): 연 .db가 없어도 presence 잠금으로 대화를 찾아 체크포인트를 만들고, 글 쓰는 순간(.db도 열림)에도 같다', () => {
+  const lockOf = f => id => `${f.userHome}/.gemini/antigravity-cli/presence/${id}.lock`;
+  const dbOf = f => id => `${f.userHome}/.gemini/antigravity-cli/conversations/${id}.db`;
+  const idle = fixture(AGY);
+  assert.equal(idle.deps.lookup.openFiles().some(file => file.endsWith('.db')), false, '가짜 agy는 .db를 열지 않는다');
+  const checkpoint = checkpointSecretary(idle.deps);
+  assert.deepEqual([checkpoint.version, checkpoint.harness, checkpoint.conversation], [2, 'agy', ID]);
+  assert.equal(checkpoint.command, `${AGY} --conversation ${ID}`);
+  const writing = fixture(AGY);
+  writing.deps.lookup.openFiles = () => [lockOf(writing)(ID), dbOf(writing)(ID), `${dbOf(writing)(ID)}-wal`];
+  assert.equal(checkpointSecretary(writing.deps).conversation, ID);
+});
+
+test('agy 비서: .db와 잠금이 다르거나, 잠금이 둘이거나, 잠금은 있는데 저장된 .db가 없으면 체크포인트를 만들지 않는다', () => {
+  const lockOf = f => id => `${f.userHome}/.gemini/antigravity-cli/presence/${id}.lock`;
+  const dbOf = f => id => `${f.userHome}/.gemini/antigravity-cli/conversations/${id}.db`;
+  const differ = fixture(AGY);
+  differ.deps.lookup.openFiles = () => [dbOf(differ)(ID), lockOf(differ)(OTHER)];
+  assert.throws(() => checkpointSecretary(differ.deps), /하나로 확정할 수 없다/);
+  const twoLocks = fixture(AGY);
+  twoLocks.deps.lookup.openFiles = () => [lockOf(twoLocks)(ID), lockOf(twoLocks)(OTHER)];
+  assert.throws(() => checkpointSecretary(twoLocks.deps), /하나로 확정할 수 없다/);
+  // 잠금은 쥐고 있는데 저장 파일이 없다: 다시 열 수 없는 대화라 거절한다("아직 없음" 쪽이라 방금 띄운 비서면 첫 대화 전 안내가 된다).
+  const unsaved = fixture(AGY);
+  fs.renameSync(path.join(unsaved.userHome, `.gemini/antigravity-cli/conversations/${ID}.db`),
+    path.join(unsaved.userHome, '.gemini/antigravity-cli/conversations/moved-away'));
+  assert.throws(() => checkpointSecretary(unsaved.deps), error => error.conversationAbsent === true && /아직 저장되지 않았다/.test(error.message));
+  for (const f of [differ, twoLocks, unsaved]) assert.equal(fs.existsSync(checkpointFile(f.home)), false);
+  // 같은 판정이 kadan restart 비서에도 닿는다: 끄기 전에 거절한다.
+  const restart = fixture(AGY);
+  restart.restartDeps.openFiles = () => [lockOf(restart)(ID), lockOf(restart)(OTHER)];
+  assert.throws(() => restartRole({home: restart.home, role: '비서', session: 'kadan-비서', flags: {}, floor: restart.floor, settings: null,
+    deps: restart.restartDeps}), /하나로 확정할 수 없다/);
+  assert.deepEqual(restart.calls, [], '끄지 않는다');
+});
+
+// 검수 발견(2026-12-02): 정규식에 루트 경계와 폴더-확장자 짝이 없으면 다른 폴더의 잠금이 근거가 되어 다른 대화로 열린다.
+test('agy 비서: 다른 폴더의 잠금·뒤바뀐 확장자는 근거가 아니다 — 다른 대화의 저장 파일이 있어도 그 대화로 체크포인트를 만들지 않는다', () => {
+  const root = f => `${f.userHome}/.gemini/antigravity-cli`;
+  const save = (f, id) => fs.writeFileSync(`${root(f)}/conversations/${id}.db`, '');
+  const foreign = (f, id) => `${f.userHome}/scratch/antigravity-cli/presence/${id}.lock`;
+  // 다른 루트의 잠금만 열려 있다(그 ID의 저장 파일은 정상 폴더에 있다): 근거 없음 → 체크포인트 없음.
+  const alone = fixture(AGY);
+  save(alone, OTHER);
+  alone.deps.lookup.openFiles = () => [foreign(alone, OTHER)];
+  assert.throws(() => checkpointSecretary(alone.deps), error => error.conversationAbsent === true);
+  assert.equal(fs.existsSync(checkpointFile(alone.home)), false);
+  // 홈 아래 다른 폴더 안의 .gemini, 뒤바뀐 확장자도 같다.
+  for (const file of [f => `${f.userHome}/scratch/.gemini/antigravity-cli/presence/${OTHER}.lock`,
+    f => `${root(f)}/presence/${OTHER}.db`, f => `${root(f)}/conversations/${OTHER}.lock`]) {
+    const f = fixture(AGY);
+    save(f, OTHER);
+    f.deps.lookup.openFiles = () => [file(f)];
+    assert.throws(() => checkpointSecretary(f.deps), error => error.conversationAbsent === true, file(f));
+  }
+  // 정상 잠금과 다른 루트의 잠금(다른 ID)이 함께 열려 있다: 다른 루트 것은 없는 것으로 보고 정상 잠금의 대화를 찾는다.
+  const both = fixture(AGY);
+  save(both, OTHER);
+  both.deps.lookup.openFiles = () => [`${root(both)}/presence/${ID}.lock`, foreign(both, OTHER), `${root(both)}/presence/${OTHER}.db`];
+  assert.equal(checkpointSecretary(both.deps).conversation, ID);
+  // kadan restart 비서도 같다: 다른 루트의 잠금만 있으면 끄기 전에 거절한다.
+  const restart = fixture(AGY);
+  save(restart, OTHER);
+  restart.restartDeps.openFiles = () => [foreign(restart, OTHER)];
+  assert.throws(() => restartRole({home: restart.home, role: '비서', session: 'kadan-비서', flags: {}, floor: restart.floor, settings: null,
+    deps: restart.restartDeps}), /열어 둔 대화 파일이 없다/);
+  assert.deepEqual(restart.calls, [], '끄지 않는다');
 });
 
 test('kadan restart 비서: claude·agy 비서도 같은 대화로 다시 띄우고, --model-from-settings는 끄기 전에 거절한다', () => {
