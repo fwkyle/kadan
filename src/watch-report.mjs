@@ -275,9 +275,18 @@ export class WatchReports {
           &&latestNotification?.requestId===report.requestId
           &&bundleOf(current)===bundleOf(report)
           &&currentRequest(request,this.readCards(),fresh,parents,this.readEffectiveWorks(fresh));
+        const nowIso=new Date(this.now()).toISOString();
         // 전송 전 예약: 여기서 중단되면 전달 불명확이며 다음 순회에 자동 재전송하지 않는다.
-        this.record({...pending,by:'watch',held:false,delivery:valid?'unknown':'cancelled',
-          t:new Date(this.now()).toISOString()});
+        this.record({...pending,by:'watch',held:false,delivery:valid?'unknown':'cancelled',t:nowIso});
+        // 한도·선택 창 억제로 보류 보고를 취소할 때 그 보고가 해당 key의 최신 보고면 퇴역시켜,
+        // 한도가 풀린 뒤 새 응답장애 보고가 전달된 적 없는 옛 보고와 중복 판정(notify:false)으로 누락되지 않게 한다.
+        if(suppressed&&report&&current?.requestId===report.requestId) {
+          this.record({kind:'watch-ai-retired',by:'watch',key:report.key,requestId:report.requestId,
+            source:report.source,role:report.role,reason:'suppressed-by-limit',t:nowIso});
+          if(!normal(report.verdict)) this.record({kind:'alert',by:'watch',source:'watch-ai',requestId:report.requestId,
+            role:report.role,session:report.session,taskId:report.taskId,alertKind:report.verdict,level:report.level,
+            resolved:true,delivered:false,recipient:null,resolution:'suppressed-by-limit',t:nowIso});
+        }
         if(!valid)request=null;
       });
       if(request){

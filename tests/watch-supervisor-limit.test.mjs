@@ -745,13 +745,17 @@ test('3라운드 회귀(24676343-1): PID 불일치·읽기 실패가 연속 3순
   const errUnknown = rErr.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss' && !e.resolved);
   assert.deepEqual(errUnknown.map(e => [e.minute, e.id]), [[3, 'supervisor-health:kadan-qa-boss']], '읽기 실패 3순회 연속 시 모름 경보 전환');
 
-  // 3) 빈 화면("") 3순회 지속 시에도 3분에 한도 경보 해소(영구 고착 없음)
-  const rEmpty = await runSupervisorWatch({
-    until: 5, judge: false,
-    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': m => (m >= 1 ? '' : SAMPLE_CONDUCTOR_TITLED), 'qa-top': () => NORMAL_IDLE},
-  });
-  const emptyLimits = rEmpty.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
-  assert.deepEqual(emptyLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [3, true]], '빈 화면 3순회 연속 시에도 한도 해소');
+  // 3) 빈 화면("")·공백 전용(" \n") 3순회 지속 시 1~2분은 이월 유지, 3분에 한도 해소 + 모름 경보 전환(24676343-1)
+  for (const [label, blank] of [['빈 문자열', ''], ['공백 전용', ' \n  \n']]) {
+    const rEmpty = await runSupervisorWatch({
+      until: 5, judge: false,
+      screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': m => (m >= 1 ? blank : SAMPLE_CONDUCTOR_TITLED), 'qa-top': () => NORMAL_IDLE},
+    });
+    const emptyLimits = rEmpty.records.filter(e => e.kind === 'alert' && e.alertKind === '한도' && e.role === 'qa-boss');
+    assert.deepEqual(emptyLimits.map(e => [e.minute, Boolean(e.resolved)]), [[0, false], [3, true]], `${label} 3순회 연속 시 한도 해소`);
+    const emptyUnknown = rEmpty.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss' && !e.resolved);
+    assert.deepEqual(emptyUnknown.map(e => [e.minute, e.id]), [[3, 'supervisor-health:kadan-qa-boss']], `${label} 3순회 연속 시 3분에 모름 경보 전환(1~2분 0건)`);
+  }
 });
 
 test('3라운드 회귀(a22bc32e-1): 보류된 supervisor-health 보고가 있을 때 대상 감독이 이미 한도 화면이면 보류 보고를 취소하고 한도 경보만 발송한다', async () => {
@@ -798,14 +802,31 @@ test('3라운드 회귀(a22bc32e-1): 보류된 supervisor-health 보고가 있�
       screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => bossScreen, 'qa-top': () => NORMAL_IDLE},
     });
     const finalDelivery = readLedger(repHome).findLast(e => e.kind === 'watch-ai-delivery' && e.requestId === req.requestId);
-    return {r, reportSent, finalDelivery};
+    return {r, repHome, parents, reports, req, reportSent, finalDelivery};
   };
 
-  // 1) 대상 감독이 이미 한도 화면이면: 보류된 과거 응답장애 보고는 취소되고 한도 경보만 발송된다.
+  // 1) 대상 감독이 이미 한도 화면이면: 보류된 과거 응답장애 보고는 취소·퇴역되고 한도 경보만 발송된다.
   const limited = await runHeldCase({bossScreen: SAMPLE_CONDUCTOR_TITLED});
   assert.equal(limited.reportSent.length, 0, '한도 중인 감독의 보류 보고는 재발송하지 않는다');
   assert.deepEqual([limited.finalDelivery?.held, limited.finalDelivery?.delivery], [false, 'cancelled']);
   assert.equal(limited.r.sent.filter(s => s.role === 'qa-top' && /한도 kadan-qa-boss/u.test(s.message)).length, 1, '한도 경보만 1회 발송');
+  const retiredRows = readLedger(limited.repHome).filter(e => e.kind === 'watch-ai-retired' && e.requestId === limited.req.requestId);
+  assert.equal(retiredRows.length, 1, '취소된 최신 보류 보고에 watch-ai-retired 1건 기록(29482fe9-1)');
+  assert.equal(retiredRows[0].reason, 'suppressed-by-limit');
+  assert.ok(
+    readLedger(limited.repHome).some(e => e.kind === 'alert' && e.requestId === limited.req.requestId && e.resolved && e.resolution === 'suppressed-by-limit'),
+    '대응 watch-ai alert 해소 기록 남김',
+  );
+  // 멱등성: 이미 취소된 뒤 retryHeld를 다시 불러도 watch-ai-retired가 중복 기록되지 않는다.
+  limited.reports.retryHeld(readLedger(limited.repHome), limited.parents, {suppressedSupervisorSessions: new Set(['kadan-qa-boss'])});
+  assert.equal(readLedger(limited.repHome).filter(e => e.kind === 'watch-ai-retired' && e.requestId === limited.req.requestId).length, 1);
+
+  // 한도 해소 뒤 같은 책임에서 새 응답장애 보고를 제출하면 중복(notify:false)으로 누락되지 않고 상위에 정상 전달된다(29482fe9-1).
+  const nextReq = limited.reports.request({source: 'supervisor-health', role: 'qa-boss', parents: limited.parents, routes: new Map(), superRole: 'qa-top'});
+  const nextSub = limited.reports.submit(nextReq.requestId, '응답장애', '한도 해소 뒤 새로 관측된 응답장애');
+  assert.deepEqual([nextSub.accepted, nextSub.notify, nextSub.delivery], [true, true, 'sent']);
+  assert.equal(limited.reportSent.length, 1, '한도 해소 뒤 새 응답장애가 qa-top에 정상 전달됨');
+  assert.equal(limited.reportSent[0].role, 'qa-top');
 
   // 2) 대조: 대상 감독이 정상 화면이면 보류된 보고가 정상 재발송된다.
   const normal = await runHeldCase({bossScreen: NORMAL_IDLE});

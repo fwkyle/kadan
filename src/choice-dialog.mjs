@@ -282,9 +282,13 @@ export function genericChoiceDialog(screen) {
 // 닫힌 코드 블록(맨 울타리·언어 울타리 모두) 안 인용 입력창은 아래쪽 composerBoxAt의 바닥글 FENCE 검사로 거절한다.
 // 받아들인 경계: 시작 울타리가 정보 문자열 없는 맨 ```이고 닫는 울타리도 아직 그려지지 않은 경우는
 // 스크롤로 잘린 닫는 맨 울타리와 보이는 화면만으로 구별할 수 없어, 닫는 맨 울타리 오탐(result-unconfirmed) 방지를 우선한다.
+const COLLAPSED_TOOL_OUTPUT = /^\s*…\s+\+\d+\s+lines\s+\(ctrl\+o to expand\)\s*$/u;
+
 function insideOpenExplicitFence(lines, end) {
   let open = null;
   for (let i = 0; i < end; i++) {
+    // 접힌 도구 출력 줄이 언어 울타리의 닫는 줄을 가린 경우, 블록이 접힘 경계에서 끝난 것으로 본다.
+    if (open && COLLAPSED_TOOL_OUTPUT.test(lines[i])) { open = null; continue; }
     const m = FENCE_LINE.exec(lines[i]);
     if (!m) continue;
     const ch = m[1][0], len = m[1].length, info = m[2].trim();

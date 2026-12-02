@@ -72,6 +72,17 @@ function sameAsJudgedNormal(entries, session, screen, now) {
 // 이 상한을 넘겨 3순회 연속 이상 읽히지 않으면 이월을 멈추고 한도 경보를 해소해 기존 '모름'·감독 관찰 경로로 넘긴다.
 export const MAX_LIMIT_CARRY_CYCLES = 2;
 
+// 감독 화면이 판독 불가(세션 부재·생존 불명·읽기 예외·빈 문자열·공백 전용·PID 불일치)인지 판정한다.
+// assessSupervisorLimits(이월 판단)와 SupervisorHealth.select(모름 경보 전환)가 같은 기준을 공유한다.
+function unreadableSupervisorScreen(seen) {
+  return !seen
+    || seen.alive !== true
+    || Boolean(seen.screenError)
+    || typeof seen.screen !== 'string'
+    || seen.screen.trim() === ''
+    || (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid));
+}
+
 // 감독·슈퍼감독 화면 끝의 실제 사용 한도(Claude·Codex·agy)를 결정식으로 판정한다.
 // 인용·우편·하위 한도 경보를 화면에 띄운 정상 감독 화면은 currentUsageLimit이 거른다. 비서·제외 세션은 보지 않는다.
 // 경보 id는 세션 단위(`supervisor-limit:<session>`)로 고정해 같은 한도의 상세→바닥글 전환·카운트다운 단위 변동·재시작에서도 중복하지 않는다.
@@ -94,12 +105,7 @@ export function assessSupervisorLimits(sessions, observations, {excludedSessions
     if (!seen || seen.alive === false) { carryCounts?.delete(session); continue; }
     const role = seen.role ?? session.slice(6);
     if (role === SECRETARY) { carryCounts?.delete(session); continue; }
-    const unreadable = seen.alive !== true
-      || Boolean(seen.screenError)
-      || typeof seen.screen !== 'string'
-      || seen.screen.trim() === ''
-      || (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid));
-    if (unreadable) {
+    if (unreadableSupervisorScreen(seen)) {
       const open = openBySession.get(session);
       if (!open) { carryCounts?.delete(session); continue; }
       const carried = (carryCounts?.get(session) ?? 0) + 1;
@@ -146,7 +152,7 @@ export class SupervisorHealth {
         if (paused) { paused.errorSince = null; paused.errorChecked = false; paused.working = false; paused.stillSince = null; }
         continue;
       }
-      if (!seen || !seen.alive || seen.screen == null || seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid)) {
+      if (unreadableSupervisorScreen(seen)) {
         // 화면을 못 읽은 순회는 일하는 화면을 본 것이 아니다: '안 나아감' 연속 셈을 끊는다(복구 첫 순회가 새 시작점). lastCheck는 그대로다.
         const lost = this.states.get(session);
         if (lost) { lost.working = false; lost.stillSince = null; }
