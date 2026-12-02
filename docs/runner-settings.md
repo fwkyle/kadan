@@ -612,6 +612,7 @@ kadan start <역할> --profile worker --fallback 2 --reason "1순위 429 확인"
 - 공통 선택 칸 `evidence`(open-file): 저장 여부와 무관하게 대화 ID를 드러내는 다른 파일(lock 등)의 정규식 목록(캡처 그룹 1개). 본체 사슬에서 서로 다른 ID가 둘 이상 보이면 restart가 거절한다. codex는 `thread-writer-locks/<ID>.lock`.
 - 공통 선택 칸 `stored`: 다시 열 대화의 저장 파일(`~/…/*/{conversation}.jsonl`, 한 칸에 `*` 허용. `*` 없이 정확한 경로를 쓰면 파일 하나만 확인한다). 없으면 "아직 저장되지 않음"으로 거절 — restart가 끄기 전에 막는다.
 - `pattern`은 캡처 그룹이 하나이기만 하면 파일 종류를 여럿 묶을 수 있다(agy: 열린 대화 `.db` **또는** presence 잠금 — 아래 [agy 대화 찾기](#agy-대화-찾기-2026-12-02)). 묶인 파일들에서 서로 다른 ID가 보이면 다른 open-file과 똑같이 거절한다.
+- `pattern`·`evidence` 정규식이 `^~/`로 시작하면 그 자리가 **사용자 홈 폴더**로 바뀐다(`stored`·`path`의 `~/`와 같은 뜻). "홈 아래 이 폴더의 파일만"으로 고정할 때 쓴다. 그렇게 시작하지 않는 정규식은 그대로다(경로 어디든 맞는다). 열린 파일 이름은 `lsof`가 내는 실제 경로라, 홈 폴더가 심볼릭 링크인 기계에서는 맞지 않아 "열어 둔 대화 파일이 없다"가 된다(끄지 않는 쪽).
 
 **무거운 codex를 가벼운 프로필로 띄우기.** 플러그인·MCP 서버가 많아 codex 시작이 무거우면, 가벼운 설정만 담은 프로필 파일을 따로 만들고 `spawn` 틀에 `-p <이름>`을 넣으면 그 실행기로 띄우는 역할만 가볍게 시작한다(`codex --help` 0.166.0 기준 `-p, --profile`은 "`$CODEX_HOME/<이름>.config.toml`을 기본 사용자 설정 위에 겹친다"이고, `CODEX_HOME`을 따로 정하지 않으면 `~/.codex`다). 예를 들어 `~/.codex/lite.config.toml`에 쓰지 않을 플러그인·MCP 서버를 끄는 설정만 두고, `resume`·`fork` 칸이 비어 있으면 아래처럼 `spawn`만 바꾼다.
 
@@ -649,13 +650,14 @@ kadan runners runner codex --spawn 'codex -p lite --model {model} -c model_reaso
 Why: 쉬는 agy는 대화 `.db`를 열어 두지 않는다. 표가 열린 `.db`만 보면 agy 역할의 `kadan stop`(대화 번호 기록)·`restart`·`reopen`과 agy 비서의 복원 정보 저장(`kadan up`)이 "이 역할이 열어 둔 대화 파일이 없다"로 끝난다(2026-12-02 운영: `kadan up` 뒤 `kadan doctor`가 비서 복원 체크포인트 주의).
 
 - **실측(2026-12-02, 떠 있는 agy 8개, 읽기 전용):** 8개 모두 연 대화 `.db`는 0개였고, `~/.gemini/antigravity-cli/presence/<대화 ID>.lock`을 정확히 1개 열고 있었다. 그 ID는 8개 모두 자기 로그의 "대화 만듦/이어 엶" 줄의 ID와 같았고 `conversations/<ID>.db`가 디스크에 있었다. `--conversation`으로 뜬 1개는 잠금 ID가 그 인자와 같았다. 하위 에이전트 흐름이 3개 더 있던 프로세스도 잠금은 1개였다.
-- **표 값:** `pattern`이 열린 대화 `.db`와 presence 잠금을 함께 ID 출처로 보고(캡처 그룹 하나), `stored`가 저장된 `.db`를 `*` 없는 정확한 경로로 확인한다. 코드에는 agy 전용 분기가 없다.
+- **표 값:** `pattern`이 **사용자 홈의 agy 폴더(`~/.gemini/antigravity-cli/`) 아래** 열린 대화 `.db`와 presence 잠금을 함께 ID 출처로 보고(캡처 그룹 하나), `stored`가 저장된 `.db`를 `*` 없는 정확한 경로로 확인한다. 인정하는 짝은 `conversations/<ID>.db`와 `presence/<ID>.lock` 둘뿐이다(폴더마다 앞보기 `(?=…)`로 확장자를 묶었다). 코드에는 agy 전용 분기가 없다.
 
 ```sh
-kadan runners runner agy --table '{"conversation":{"kind":"open-file","pattern":"/antigravity-cli/(?:conversations|presence)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.(?:db|lock)$","stored":"~/.gemini/antigravity-cli/conversations/{conversation}.db"}}' --revision N --reason "쉬는 agy는 대화 .db를 열어 두지 않는다: presence 잠금도 대화 ID 출처로 본다"
+kadan runners runner agy --table '{"conversation":{"kind":"open-file","pattern":"^~/\\.gemini/antigravity-cli/(?:conversations/(?=[^/]*\\.db$)|presence/(?=[^/]*\\.lock$))([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.(?:db|lock)$","stored":"~/.gemini/antigravity-cli/conversations/{conversation}.db"}}' --revision N --reason "쉬는 agy는 대화 .db를 열어 두지 않는다: presence 잠금도 대화 ID 출처로 본다"
 ```
 
-  `N`은 `kadan runners show`의 `revision`이다. `conversation` 칸은 통째로 바뀐다(다른 칸 `spawn`·`resume`·`exec`는 그대로). Autopilot이 켜진 동안 역할 세션이 치려면 끝에 `--quote "<kyle 원문>"`이 필요하다. 넣은 뒤 `kadan up`(살아 있는 agy 비서의 복원 정보를 저장한다) → `kadan doctor`(비서 복원 체크포인트 확인) 순서로 확인한다.
+  `N`은 `kadan runners show`의 `revision`이다. `conversation` 칸은 통째로 바뀐다(다른 칸 `spawn`·`resume`·`exec`는 그대로). 이 값의 `^~/`(홈 폴더 자리표시)는 2026-12-02 뒤의 코드가 읽는다 — 그보다 옛 코드에서는 저장은 되지만 글자 그대로의 정규식으로 읽혀 agy 대화를 찾지 못한다(끄지 않는 쪽). Autopilot이 켜진 동안 역할 세션이 치려면 끝에 `--quote "<kyle 원문>"`이 필요하다. 넣은 뒤 `kadan up`(살아 있는 agy 비서의 복원 정보를 저장한다) → `kadan doctor`(비서 복원 체크포인트 확인) 순서로 확인한다.
+- **근거로 치지 않는 것:** 다른 폴더 아래의 같은 이름(`…/다른 곳/antigravity-cli/presence/<ID>.lock`, 홈 아래 다른 폴더 안의 `.gemini/…` 포함), 뒤바뀐 확장자(`presence/<ID>.db`·`conversations/<ID>.lock`), `.db-wal`·`.db-shm`만 열린 경우. 이런 파일은 없는 것으로 본다 — 정상 잠금과 함께 있어도 그 대화를 그대로 찾는다. 다른 대화의 저장 파일이 정상 폴더에 있어도 그 ID로 열리지 않는다(2026-12-02 검수 발견).
 - **판정(모두 open-file의 일반 규칙):** 잠금만 열려 있음 → 찾음. 같은 대화의 `.db`와 잠금이 함께 열려 있음 → 찾음. `.db`와 잠금의 ID가 다름·잠금이 둘 → 거절(추측하지 않는다). 잠금도 `.db`도 없음(첫 입력 전) → 거절. 잠금은 있는데 저장된 `.db`가 없음 → 거절(`stored`).
 - **codex와 다른 점:** codex의 잠금(`thread-writer-locks`)은 첫 입력 전에도 열려 있어 `evidence`(다른 ID 흔적 잡기)로만 쓴다. agy의 presence 잠금은 ID 출처로 쓰되, 저장되지 않은 대화의 잠금으로 다시 여는 일은 `stored`가 막는다.
 - **한계(확인하지 못한 것):**

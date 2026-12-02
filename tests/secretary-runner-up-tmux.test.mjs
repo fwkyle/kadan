@@ -12,7 +12,7 @@ import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
 import {readReviveState} from '../src/revive.mjs';
 import {writeClaudeSettings, claudeSettingsPath} from '../src/stop-hook-settings.mjs';
-import {AGY_CONVERSATION_PATTERN} from './helpers/runner-table.mjs';
+import {AGY_CONVERSATION_PATTERN, AGY_CONVERSATION_STORED} from './helpers/runner-table.mjs';
 
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
 const skip = spawnSync('tmux', ['-V']).status !== 0;
@@ -38,10 +38,14 @@ function setup(t, port, {home = ledgerHome(), socket = 'runner'} = {}) {
   });
   const cwd = fs.realpathSync(work);
   const dir = path.join(home, 'runner-up');
-  const userHome = path.join(home, 'user-home'); // 가짜 사용자 홈: agy 로그 폴더가 이 아래다
-  const agyLogs = path.join(userHome, '.gemini', 'antigravity-cli', 'log');
-  const conversations = path.join(dir, 'antigravity-cli', 'conversations');
-  const presence = path.join(dir, 'antigravity-cli', 'presence');
+  // 가짜 사용자 홈: agy의 로그·대화·presence 폴더가 실제와 같은 자리(~/.gemini/antigravity-cli/)에 있다.
+  // lsof가 내는 실제 경로와 맞아야 하므로(표의 `^~/`는 홈 폴더 글자 그대로다) 심볼릭 링크를 푼 경로를 쓴다.
+  fs.mkdirSync(path.join(home, 'user-home'), {recursive: true});
+  const userHome = fs.realpathSync(path.join(home, 'user-home'));
+  const agyRoot = path.join(userHome, '.gemini', 'antigravity-cli');
+  const agyLogs = path.join(agyRoot, 'log');
+  const conversations = path.join(agyRoot, 'conversations');
+  const presence = path.join(agyRoot, 'presence');
   for (const made of [agyLogs, conversations, presence, path.join(dir, 'sessions')]) fs.mkdirSync(made, {recursive: true});
   const notices = path.join(dir, 'notices.log');
   // 실행기 표: 대화 찾기 경로는 모두 격리 홈 안이다(실제 ~/.claude·~/.gemini를 읽지 않는다). 비서 자리는 운영처럼 codex로 채운다.
@@ -51,8 +55,8 @@ function setup(t, port, {home = ledgerHome(), socket = 'runner'} = {}) {
       codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"', models: [{model: 'gpt-6-sol', efforts: ['medium', 'high']}]},
       agy: {spawn: 'agy --model {model} --dangerously-skip-permissions',
         resume: 'agy --model {model} --dangerously-skip-permissions --conversation {conversation}',
-        // 운영 표에 넣는 스펙과 같은 꼴: 열린 .db 또는 presence 잠금이 ID 출처, 저장 파일은 stored(글롭 없는 정확한 경로)로 확인한다.
-        conversation: {kind: 'open-file', pattern: AGY_CONVERSATION_PATTERN, stored: `${conversations}/{conversation}.db`}},
+        // 운영 표에 넣는 값 그대로: 홈의 agy 폴더 아래 열린 .db 또는 presence 잠금이 ID 출처, 저장 파일은 stored로 확인한다.
+        conversation: {kind: 'open-file', pattern: AGY_CONVERSATION_PATTERN, stored: AGY_CONVERSATION_STORED}},
       claude: {spawn: 'claude --model {model} --effort {effort} --dangerously-skip-permissions',
         resume: 'claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation}',
         conversation: {kind: 'pid-json', path: `${path.join(dir, 'sessions')}/{pid}.json`, field: 'sessionId'}},
@@ -64,18 +68,21 @@ function setup(t, port, {home = ledgerHome(), socket = 'runner'} = {}) {
   // 가짜 agy: 쉬는 agy의 실제 모양대로 대화 .db는 열지 않고 presence 잠금만 연 채 머문다(2026-12-02 운영 실측). .db는 디스크에만 있다.
   // 가짜 claude: 자기 PID 파일에 대화 ID를 적는다. 둘 다 받은 인자를 한 줄 적는다.
   const lockOf = id => path.join(presence, `${id}.lock`);
-  for (const id of [AGY_ID, CLAUDE_ID]) fs.writeFileSync(lockOf(id), '');
+  for (const id of [AGY_ID, CLAUDE_ID]) { fs.writeFileSync(lockOf(id), ''); fs.writeFileSync(path.join(conversations, `${id}.db`), ''); }
   const fakes = {
     agy: `const fd=fs.openSync(${JSON.stringify(lockOf(AGY_ID))},'r');`,
     claude: `fs.writeFileSync(${JSON.stringify(path.join(dir, 'sessions'))}+'/'+process.pid+'.json',JSON.stringify({sessionId:${JSON.stringify(CLAUDE_ID)}}));`,
   };
-  // 대화 파일을 열지 않는 agy(첫 입력 전의 새 비서): 이름은 agy여야 실행기로 읽히므로 다른 폴더에 둔다.
+  // 대화가 아직 없는 agy(첫 입력 전의 새 비서): 이름은 agy여야 실행기로 읽히므로 다른 폴더에 둔다.
+  // 이 가짜는 **다른 폴더**의 같은 이름 잠금(…/antigravity-cli/presence/<ID>.lock)을 열고 있고, 그 ID의 저장 파일은 정상 폴더에 있다.
+  // 홈의 agy 폴더 밖 파일은 근거가 아니므로(2026-12-02 검수 발견) 대화가 없는 것으로 읽혀야 한다 — 그 ID로 복원 정보를 만들면 다른 대화가 열린다.
   fs.mkdirSync(path.join(dir, 'fresh'));
-  fakes['fresh/agy'] = '';
+  const strayLock = path.join(dir, 'antigravity-cli', 'presence', `${CLAUDE_ID}.lock`);
+  fs.mkdirSync(path.dirname(strayLock), {recursive: true});
+  fs.writeFileSync(strayLock, '');
+  fakes['fresh/agy'] = `const stray=fs.openSync(${JSON.stringify(strayLock)},'r');`;
   // 서로 다른 대화의 presence 잠금 둘을 연 agy(대화를 하나로 정할 수 없는 새 비서).
   fs.mkdirSync(path.join(dir, 'twin'));
-  const otherDb = path.join(conversations, `${CLAUDE_ID}.db`);
-  fs.writeFileSync(otherDb, '');
   fakes['twin/agy'] = `const a=fs.openSync(${JSON.stringify(lockOf(AGY_ID))},'r'),b=fs.openSync(${JSON.stringify(lockOf(CLAUDE_ID))},'r');`;
   for (const [name, body] of Object.entries(fakes)) {
     fs.writeFileSync(path.join(dir, name), `#!${process.execPath}

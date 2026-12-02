@@ -124,6 +124,56 @@ test('open-file(agy 표): 잠금만 열려 있어도 찾고, .db와 잠금이 �
   assert.equal(conversationStored(spec, ID, {homeDir: '/h', exists: () => false}), false);
 });
 
+// 검수 발견(2026-12-02): 루트 경계와 폴더-확장자 짝이 없으면 다른 폴더의 같은 이름이 근거가 되어 다른 대화로 열린다.
+test('open-file(agy 표): 사용자 홈의 agy 폴더 밖 파일과 뒤바뀐 확장자는 근거가 아니다', () => {
+  const spec = TABLE.agy.conversation;
+  const OTHER = '0197bbbb-1111-4222-8333-444455556666';
+  for (const homeDir of ['/h', '/home/a.b (c)+[d]', '/h/']) {
+    const home = homeDir.replace(/\/$/, ''), root = `${home}/.gemini/antigravity-cli`;
+    const find = files => findConversation(spec, {openFiles: () => files, homeDir, exists: () => true}); // 저장 파일은 어느 ID든 있다고 친다
+    const absent = (files, label) => assert.throws(() => find(files), error => error.conversationAbsent === true, `${label} @ ${homeDir}`);
+    const lock = id => `${root}/presence/${id}.lock`, db = id => `${root}/conversations/${id}.db`;
+    assert.equal(find([lock(ID)]), ID, homeDir);
+    assert.equal(find([db(ID)]), ID, homeDir);
+    // 다른 루트의 같은 이름: 단독이면 근거 없음, 정상 잠금과 함께면 없는 것으로 보고 정상 것만 읽는다.
+    const foreign = [`${home}/scratch/antigravity-cli/presence/${OTHER}.lock`, `${home}/scratch/.gemini/antigravity-cli/presence/${OTHER}.lock`,
+      `/elsewhere${root}/presence/${OTHER}.lock`, `/elsewhere/.gemini/antigravity-cli/conversations/${OTHER}.db`, `${home}x/.gemini/antigravity-cli/presence/${OTHER}.lock`];
+    for (const file of foreign) {
+      absent([file], '다른 루트 단독');
+      assert.equal(find([lock(ID), file]), ID, `정상 잠금 + ${file}`);
+    }
+    // 뒤바뀐 확장자·폴더 안 하위 경로·덧붙은 이름.
+    for (const file of [`${root}/presence/${OTHER}.db`, `${root}/conversations/${OTHER}.lock`, `${root}/presence/sub/${OTHER}.lock`,
+      `${root}/conversations/${OTHER}.db.lock`, `${root}/presence/${OTHER}.lock.db`, `${root}/conversations/x${OTHER}.db`]) {
+      absent([file], '뒤바뀐 짝');
+      assert.equal(find([db(ID), file]), ID, `정상 .db + ${file}`);
+    }
+    // 정상 짝끼리 서로 다른 ID면 지금까지처럼 거절한다.
+    assert.throws(() => find([lock(ID), db(OTHER)]), /하나로 확정할 수 없다/);
+  }
+  // 정규식에서 뜻이 있는 글자가 든 홈 이름은 글자 그대로만 맞는다(`.`이 아무 글자로 읽히지 않는다).
+  assert.throws(() => findConversation(spec, {openFiles: () => [`/home/aXb/.gemini/antigravity-cli/presence/${ID}.lock`], homeDir: '/home/a.b', exists: () => true}),
+    error => error.conversationAbsent === true);
+});
+
+test('pattern·evidence의 `^~/`만 홈 폴더로 바뀐다: 그렇게 시작하지 않는 표 값(codex·claude)은 홈과 무관하게 지금과 같다', () => {
+  // codex 표 값(홈 자리표시 없음): 홈이 무엇이든, 경로가 어디든 지금처럼 찾고 evidence도 그대로 본다.
+  for (const homeDir of ['/h', '/somewhere/else', '/home/a.b (c)']) {
+    assert.equal(findConversation(TABLE.codex.conversation, {openFiles: () => [rollout, lock], homeDir}), ID);
+    assert.throws(() => findConversation(TABLE.codex.conversation, {openFiles: () => [rollout, lock.replace(ID, NEW)], homeDir}), /서로 다른 대화 2개/);
+  }
+  assert.equal(TABLE.codex.conversation.pattern.startsWith('^~/'), false);
+  assert.equal(TABLE.claude.conversation.kind, 'pid-json', 'claude는 정규식을 쓰지 않는다');
+  // 가운데의 `~/`·`^~`로 시작하지만 `/`가 없는 것은 바꾸지 않는다(글자 그대로의 정규식이다).
+  assert.equal(findConversation({kind: 'open-file', pattern: '/x/~/(a+)$'}, {openFiles: () => ['/x/~/aa'], homeDir: '/h'}), 'aa');
+  assert.throws(() => findConversation({kind: 'open-file', pattern: '^~x/(a+)$'}, {openFiles: () => ['/h/x/aa'], homeDir: '/h'}), /열어 둔 대화 파일이 없다/);
+  // evidence도 같은 규칙: 홈 아래의 다른 ID 흔적만 잡는다.
+  const spec = {kind: 'open-file', pattern: '^~/d/(a+)\\.db$', evidence: ['^~/l/(a+)\\.lock$']};
+  assert.equal(checkConversationSpec(spec), spec, '저장 검사는 `^~/`가 든 정규식을 그대로 받는다(캡처 그룹 하나)');
+  assert.equal(findConversation(spec, {openFiles: () => ['/h/d/aa.db', '/other/l/aaa.lock'], homeDir: '/h'}), 'aa');
+  assert.throws(() => findConversation(spec, {openFiles: () => ['/h/d/aa.db', '/h/l/aaa.lock'], homeDir: '/h'}), /서로 다른 대화 2개/);
+});
+
 function jsonFixture(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-pid-json-'));
   fs.mkdirSync(path.join(dir, '.claude/sessions'), {recursive: true});

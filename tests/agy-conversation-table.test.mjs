@@ -73,6 +73,12 @@ test('격리 홈에서 문서의 명령 그대로 실행: conversation 칸만 �
   assert.throws(() => find(conversation, idle, () => false), /아직 저장되지 않았다/);
   assert.throws(() => find(conversation, ['/h/.gemini/antigravity-cli/log/cli-20300305_170000.log']), /열어 둔 대화 파일이 없다/);
   assert.equal(conversationStored(conversation, ID, {homeDir: '/h', exists: () => true}), true);
+  // 검수 재현 입력(2026-12-02): 다른 루트의 잠금·뒤바뀐 확장자는 저장 파일이 있어도 근거가 아니다.
+  for (const file of [`/h/scratch/antigravity-cli/presence/${OTHER}.lock`, `/h/scratch/.gemini/antigravity-cli/presence/${OTHER}.lock`,
+    `/h/.gemini/antigravity-cli/presence/${OTHER}.db`, `/h/.gemini/antigravity-cli/conversations/${OTHER}.lock`]) {
+    assert.throws(() => find(conversation, [file]), error => error.conversationAbsent === true, file);
+    assert.equal(find(conversation, [lock(ID), file]), ID, `정상 잠금 + ${file}`);
+  }
 
   // 같은 명령을 낡은 revision으로 다시 치면 거절되고 값은 그대로다.
   const again = spawnSync(process.execPath, [CLI, ...words.slice(1)], {env: env(home), encoding: 'utf8', timeout: 30000});

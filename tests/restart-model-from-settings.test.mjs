@@ -281,8 +281,9 @@ test('강도 자리: 옛 명령에 없으면 모델 자리 뒤에 넣고, 설정
   assert.equal(noEffort.entries.at(-1).cmd, `claude --model claude-sonnet-5-5 --effort low --dangerously-skip-permissions --resume ${ID}`);
   assert.equal(noEffort.entries.at(-1).previousEffort, undefined);
 
-  const agy = fixture({cmd: 'agy --model gemini-old --dangerously-skip-permissions',
-    openFiles: [`/h/.gemini/antigravity-cli/presence/${ID}.lock`]});
+  const agyOpen = [];
+  const agy = fixture({cmd: 'agy --model gemini-old --dangerously-skip-permissions', openFiles: agyOpen});
+  agyOpen.push(`${agy.homeDir}/.gemini/antigravity-cli/presence/${ID}.lock`);
   fs.mkdirSync(path.join(agy.homeDir, '.gemini/antigravity-cli/conversations'), {recursive: true});
   fs.writeFileSync(path.join(agy.homeDir, `.gemini/antigravity-cli/conversations/${ID}.db`), '');
   agy.run(OPTION, settingsOf({worker: {runner: 'agy', model: 'gemini-new', effort: 'high'}}));
