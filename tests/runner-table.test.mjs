@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {runnerTemplate, fillTemplate, resumeTail, rebuildResumeCommand, findConversation, checkConversationSpec} from '../src/runner-table.mjs';
+import {runnerTemplate, fillTemplate, resumeTail, rebuildResumeCommand, findConversation, checkConversationSpec, conversationStored} from '../src/runner-table.mjs';
 import {conversationOf} from '../src/conversation-ref.mjs';
 import {launchIdentityOf, commandWords} from '../src/ai-identity.mjs';
 import {restoreCommand} from '../src/server-restore-command.mjs';
@@ -89,8 +89,39 @@ test('open-file: 열린 대화 파일이 0개(첫 입력 전 lock만)·여러 �
   assert.throws(() => findConversation(spec, {openFiles: () => [rollout, other]}), /서로 다른 대화 2개/);
   // 저장된 대화는 하나여도 다른 ID의 lock이 보이면 거절한다.
   assert.throws(() => findConversation(spec, {openFiles: () => [rollout, lock.replace(ID, '0197bbbb-1111-4222-8333-444455556666')]}), /서로 다른 대화 2개/);
-  const agy = TABLE.agy.conversation;
-  assert.equal(findConversation(agy, {openFiles: () => [`/h/.gemini/antigravity-cli/conversations/${ID}.db`, `/h/.gemini/antigravity-cli/conversations/${ID}.db-wal`]}), ID);
+});
+
+// 쉬는 agy는 대화 .db를 열어 두지 않고 presence 잠금만 쥔다(2026-12-02 운영 실측). 표의 pattern이 둘 다 ID 출처로 보고 stored가 저장 파일을 확인한다.
+// 코드에는 agy 전용 분기가 없다: 아래 판정은 모두 open-file의 일반 규칙(서로 다른 ID 0개·2개 이상 거절)과 stored에서 나온다.
+test('open-file(agy 표): 잠금만 열려 있어도 찾고, .db와 잠금이 다르거나 잠금이 둘이거나 저장 파일이 없으면 거절한다', () => {
+  const spec = TABLE.agy.conversation;
+  const base = '/h/.gemini/antigravity-cli';
+  const db = id => `${base}/conversations/${id}.db`, lockOf = id => `${base}/presence/${id}.lock`;
+  const OTHER = '0197bbbb-1111-4222-8333-444455556666';
+  const stored = [];
+  const find = (files, exists = true) => findConversation(spec, {openFiles: () => files, homeDir: '/h',
+    exists: file => { stored.push(file); return exists; }});
+  // 쉬는 agy: 잠금 하나(+ 자기 로그·남의 로그·설정 파일). 로그 파일 이름은 ID 출처가 아니다.
+  assert.equal(find([lockOf(ID), `${base}/log/cli-20300305_170000.log`, `${base}/log/cli-20300305_090000.log`, `${base}/settings.json`]), ID);
+  assert.deepEqual(stored, [`/h/.gemini/antigravity-cli/conversations/${ID}.db`], '저장 파일은 글롭 없는 정확한 경로 하나만 본다');
+  // 글 쓰는 순간: 같은 대화의 .db(-wal·-shm 포함)와 잠금이 함께 열려 있다 → 한 대화.
+  assert.equal(find([db(ID), `${db(ID)}-wal`, `${db(ID)}-shm`, lockOf(ID)]), ID);
+  assert.equal(find([db(ID)]), ID, '열린 .db만 있어도 지금까지처럼 찾는다');
+  // 서로 다른 ID: .db와 잠금이 다름 / 잠금이 둘 / .db가 둘 → 추측하지 않고 거절.
+  for (const files of [[db(ID), lockOf(OTHER)], [lockOf(ID), lockOf(OTHER)], [db(ID), db(OTHER)]]) {
+    assert.throws(() => find(files), /서로 다른 대화 2개의 흔적을 열고 있어 하나로 확정할 수 없다/);
+  }
+  // 아무것도 없음(첫 입력 전): '아직 없음' 표시와 함께 거절.
+  assert.throws(() => find([`${base}/log/cli-20300305_170000.log`, `${base}/conversations/summary.db`, `${base}/presence/readme.lock`]),
+    error => error.conversationAbsent === true && /열어 둔 대화 파일이 없다/.test(error.message));
+  // 잠금은 쥐고 있는데 저장된 .db가 없음 → 다시 열 수 없는 대화라 거절.
+  assert.throws(() => find([lockOf(ID)], false), error => error.conversationAbsent === true && /아직 저장되지 않았다/.test(error.message));
+  // 비슷한 이름은 ID 출처가 아니다: 다른 폴더의 잠금, 잠금 폴더의 다른 확장자, .db-wal만.
+  for (const file of [`/h/other/presence/${ID}.lock`, `${base}/presence/${ID}.lock.tmp`, `${base}/presence/${ID}.json`, `${db(ID)}-wal`, `${base}/brain/${ID}`]) {
+    assert.throws(() => find([file]), /열어 둔 대화 파일이 없다/, file);
+  }
+  assert.equal(conversationStored(spec, ID, {homeDir: '/h', exists: file => file === `/h/.gemini/antigravity-cli/conversations/${ID}.db`}), true);
+  assert.equal(conversationStored(spec, ID, {homeDir: '/h', exists: () => false}), false);
 });
 
 function jsonFixture(files) {

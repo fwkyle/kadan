@@ -22,7 +22,10 @@ function fixture({cmd = CLAUDE, role = 'w', cwd, profile = 'worker', files = {},
   const dir = cwd ?? fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-restart-cwd-'));
   fs.mkdirSync(path.join(homeDir, '.claude/sessions'), {recursive: true});
   fs.mkdirSync(path.join(homeDir, '.claude/projects/-x'), {recursive: true});
-  for (const [name, value] of Object.entries(files)) fs.writeFileSync(path.join(homeDir, name), JSON.stringify(value));
+  for (const [name, value] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(homeDir, name)), {recursive: true});
+    fs.writeFileSync(path.join(homeDir, name), JSON.stringify(value));
+  }
   const session = `kadan-${role}`;
   const entries = [{kind: 'start', floor: 'tmux', role, session, cmd, cwd: dir, panePid: '100', roleProfile: profile, by: 'boss', t: '2026-10-14T00:00:00Z'}];
   const log = [];
@@ -467,7 +470,9 @@ test('pid-json: 뿌리 본체의 PID 파일이 없고 자식 PID의 파일만 �
 });
 
 test('정상 모양: claude·agy 단일 프로세스, codex 래퍼→네이티브(대화 하나)는 진행한다', () => {
-  const agy = fixture({cmd: 'agy --model gemini-3.8-flash-low --dangerously-skip-permissions', held: {150: [`/h/.gemini/antigravity-cli/conversations/${ID}.db`, `/h/.gemini/antigravity-cli/conversations/${ID}.db-wal`]}});
+  // 쉬는 agy의 실제 모양: 대화 .db는 열어 두지 않고 presence 잠금만 쥔다. 저장된 .db는 디스크에 있다.
+  const agy = fixture({cmd: 'agy --model gemini-3.8-flash-low --dangerously-skip-permissions',
+    files: {[`.gemini/antigravity-cli/conversations/${ID}.db`]: {}}, held: {150: [`/h/.gemini/antigravity-cli/presence/${ID}.lock`]}});
   const settings = settingsWith();
   agy.run({}, settings);
   assert.match(agy.entries.at(-1).cmd, new RegExp(`--conversation ${ID}$`));

@@ -12,7 +12,7 @@ import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
 import {readReviveState} from '../src/revive.mjs';
 import {writeClaudeSettings, claudeSettingsPath} from '../src/stop-hook-settings.mjs';
-import {UUID} from './helpers/runner-table.mjs';
+import {AGY_CONVERSATION_PATTERN} from './helpers/runner-table.mjs';
 
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
 const skip = spawnSync('tmux', ['-V']).status !== 0;
@@ -41,7 +41,8 @@ function setup(t, port, {home = ledgerHome(), socket = 'runner'} = {}) {
   const userHome = path.join(home, 'user-home'); // 가짜 사용자 홈: agy 로그 폴더가 이 아래다
   const agyLogs = path.join(userHome, '.gemini', 'antigravity-cli', 'log');
   const conversations = path.join(dir, 'antigravity-cli', 'conversations');
-  for (const made of [agyLogs, conversations, path.join(dir, 'sessions')]) fs.mkdirSync(made, {recursive: true});
+  const presence = path.join(dir, 'antigravity-cli', 'presence');
+  for (const made of [agyLogs, conversations, presence, path.join(dir, 'sessions')]) fs.mkdirSync(made, {recursive: true});
   const notices = path.join(dir, 'notices.log');
   // 실행기 표: 대화 찾기 경로는 모두 격리 홈 안이다(실제 ~/.claude·~/.gemini를 읽지 않는다). 비서 자리는 운영처럼 codex로 채운다.
   fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({
@@ -50,7 +51,8 @@ function setup(t, port, {home = ledgerHome(), socket = 'runner'} = {}) {
       codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"', models: [{model: 'gpt-6-sol', efforts: ['medium', 'high']}]},
       agy: {spawn: 'agy --model {model} --dangerously-skip-permissions',
         resume: 'agy --model {model} --dangerously-skip-permissions --conversation {conversation}',
-        conversation: {kind: 'open-file', pattern: `/antigravity-cli/conversations/(${UUID})\\.db$`}},
+        // 운영 표에 넣는 스펙과 같은 꼴: 열린 .db 또는 presence 잠금이 ID 출처, 저장 파일은 stored(글롭 없는 정확한 경로)로 확인한다.
+        conversation: {kind: 'open-file', pattern: AGY_CONVERSATION_PATTERN, stored: `${conversations}/{conversation}.db`}},
       claude: {spawn: 'claude --model {model} --effort {effort} --dangerously-skip-permissions',
         resume: 'claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation}',
         conversation: {kind: 'pid-json', path: `${path.join(dir, 'sessions')}/{pid}.json`, field: 'sessionId'}},
@@ -59,19 +61,22 @@ function setup(t, port, {home = ledgerHome(), socket = 'runner'} = {}) {
   const launchFile = name => path.join(dir, `${name.replace('/', '-')}-launches.jsonl`);
   const db = path.join(conversations, `${AGY_ID}.db`);
   fs.writeFileSync(db, '');
-  // 가짜 agy: 대화 파일을 연 채 머문다. 가짜 claude: 자기 PID 파일에 대화 ID를 적는다. 둘 다 받은 인자를 한 줄 적는다.
+  // 가짜 agy: 쉬는 agy의 실제 모양대로 대화 .db는 열지 않고 presence 잠금만 연 채 머문다(2026-12-02 운영 실측). .db는 디스크에만 있다.
+  // 가짜 claude: 자기 PID 파일에 대화 ID를 적는다. 둘 다 받은 인자를 한 줄 적는다.
+  const lockOf = id => path.join(presence, `${id}.lock`);
+  for (const id of [AGY_ID, CLAUDE_ID]) fs.writeFileSync(lockOf(id), '');
   const fakes = {
-    agy: `const fd=fs.openSync(${JSON.stringify(db)},'r');`,
+    agy: `const fd=fs.openSync(${JSON.stringify(lockOf(AGY_ID))},'r');`,
     claude: `fs.writeFileSync(${JSON.stringify(path.join(dir, 'sessions'))}+'/'+process.pid+'.json',JSON.stringify({sessionId:${JSON.stringify(CLAUDE_ID)}}));`,
   };
   // 대화 파일을 열지 않는 agy(첫 입력 전의 새 비서): 이름은 agy여야 실행기로 읽히므로 다른 폴더에 둔다.
   fs.mkdirSync(path.join(dir, 'fresh'));
   fakes['fresh/agy'] = '';
-  // 서로 다른 대화 파일 둘을 연 agy(대화를 하나로 정할 수 없는 새 비서).
+  // 서로 다른 대화의 presence 잠금 둘을 연 agy(대화를 하나로 정할 수 없는 새 비서).
   fs.mkdirSync(path.join(dir, 'twin'));
   const otherDb = path.join(conversations, `${CLAUDE_ID}.db`);
   fs.writeFileSync(otherDb, '');
-  fakes['twin/agy'] = `const a=fs.openSync(${JSON.stringify(db)},'r'),b=fs.openSync(${JSON.stringify(otherDb)},'r');`;
+  fakes['twin/agy'] = `const a=fs.openSync(${JSON.stringify(lockOf(AGY_ID))},'r'),b=fs.openSync(${JSON.stringify(lockOf(CLAUDE_ID))},'r');`;
   for (const [name, body] of Object.entries(fakes)) {
     fs.writeFileSync(path.join(dir, name), `#!${process.execPath}
 const fs=require('fs');${body}

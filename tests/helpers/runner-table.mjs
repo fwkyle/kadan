@@ -1,5 +1,7 @@
 // 실행기 명령 표 시험용 값 — 2026-10-14 실측 조사(실행기 명령 표)에서 확인한 틀. 운영 설정이 아니다.
 export const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+export const AGY_CONVERSATION_PATTERN = `/antigravity-cli/(?:conversations|presence)/(${UUID})\\.(?:db|lock)$`;
+export const AGY_CONVERSATION_STORED = '~/.gemini/antigravity-cli/conversations/{conversation}.db';
 export const TABLE = {
   codex: {
     spawn: 'codex -p lite --model {model} -c model_reasoning_effort="{effort}"',
@@ -24,7 +26,9 @@ export const TABLE = {
     resume: 'agy --model {model} --dangerously-skip-permissions --conversation {conversation}',
     exec: 'agy --model {model} --print-timeout 90s --output-format json --print {prompt}',
     version: 'agy --version', update: 'agy update',
-    conversation: {kind: 'open-file', pattern: `/antigravity-cli/conversations/(${UUID})\\.db$`},
+    // 쉬는 agy는 대화 .db를 열어 두지 않고 presence 잠금(`presence/<ID>.lock`)만 쥔다(2026-12-02 운영 실측: 떠 있는 agy 8개 모두).
+    // 그래서 열린 .db와 잠금 둘 다 ID 출처로 보고(캡처 그룹은 하나), 저장 파일은 stored로 확인한다.
+    conversation: {kind: 'open-file', pattern: AGY_CONVERSATION_PATTERN, stored: AGY_CONVERSATION_STORED},
   },
   omo: {
     spawn: 'omo --model {model} --thinking {effort} --no-recommended-models',
