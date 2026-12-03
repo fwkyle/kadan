@@ -13,6 +13,7 @@ import { installedWorkingDirectory } from "../autostart.mjs";
 import { readWatchProcesses } from "../watch-overview.mjs";
 import { watchProcessName } from "../watch-system.mjs";
 import { buildStopLedgerEntry } from "../cli-start-support.mjs";
+import { readReviveState, writeReviveState } from "../revive.mjs";
 
 const CLI = new URL("../cli.mjs", import.meta.url).pathname;
 const CODE_ROOT = new URL("../..", import.meta.url).pathname;
@@ -67,6 +68,21 @@ export function watchSessionPids({ panePid, parents }) {
   }
   return owned;
 }
+// 재시작이 끈 kadan-watch 세션에 속해 있던 감시기의 기록: revive-state.json의 restartLeftover.watch = [{pid, startedAt}].
+// Why: 세션을 끈 뒤에도 기존 감시기가 살아 있으면, 다음 재시작 때는 세션이 없어 그 감시기가 "세션 밖"으로 보인다. 그대로 두면
+// 실패한 재시작 뒤의 두 번째 재시작이 새 감시기를 띄워 둘이 된다. 그래서 끄기 직전에 적어 두고, 다음 재시작이 아직 살아 있는
+// 기록을 세션 소속(기존 운영 감시기)으로 센다.
+const LEFTOVER_KEY = "restartLeftover";
+// 상태에서 기록을 읽는다. 칸이 이상한 모양이면 그 칸만 무시한다(파일 전체를 손상으로 보지 않는다).
+export function watchLeftoverOf(state) {
+  const box = state?.[LEFTOVER_KEY];
+  const list = box !== null && typeof box === "object" && !Array.isArray(box) ? box.watch : null;
+  if (!Array.isArray(list)) return [];
+  return list.filter((item) => item !== null && typeof item === "object" && Number.isInteger(item.pid) && item.pid > 0)
+    .map((item) => ({ pid: item.pid, startedAt: typeof item.startedAt === "string" ? item.startedAt : null }));
+}
+// 기록한 그 프로세스인가: PID가 같고 시작 시각이 같다. 한쪽 시작 시각을 모르면 같은 것으로 본다(새로 띄우지 않는 쪽).
+const sameWatchProcess = (entry, proc) => entry.pid === proc.pid && (entry.startedAt == null || proc.startedAt == null || entry.startedAt === proc.startedAt);
 function defaultParentMap() {
   const r = spawnSync("ps", ["-Ao", "pid=,ppid="], { encoding: "utf8" });
   if (r.status !== 0 || typeof r.stdout !== "string") throw new Error("프로세스 목록 조회 실패");
@@ -85,10 +101,15 @@ function defaultParentMap() {
 // - 띄울 때 "이미 도는 감시기"는 세션 소속만 센다. 세션 밖의 같은 이름 프로세스는 건드리지 않고(신호 없음) PID를 새 감시기에 넘겨
 //   중복으로 보지 않게 하며, outsiders()로 알려 재시작 결과·기록에 경고가 남게 한다.
 // - 살아났는지 확인도 지금 세션 소속만 센다.
-// watchProcesses·parentMap·stopSession·startWatch도 시험이 넣는 것(프로세스 목록, 부모 표, 세션 끄기, 감시기 세션 띄우기).
+// - 끄기 직전에 그 세션의 감시기(소속을 모르면 같은 이름 전부)를 상태 파일에 적는다. 적지 못하면 끄지 않는다. 다음 재시작은 그
+//   기록 가운데 아직 살아 있는 것(같은 PID·같은 시작 시각)을 세션 소속으로 세고, 죽었거나 다른 프로세스면 기록에서 지운다.
+//   새 감시기는 기록된 것이 모두 죽은 뒤에만 뜨므로, 성공한 재시작 뒤에는 기록이 남지 않는다.
+// watchProcesses·parentMap·stopSession·startWatch·writeState도 시험이 넣는 것(프로세스 목록, 부모 표, 세션 끄기, 감시기 세션 띄우기,
+// 상태 파일 쓰기).
 export function infraDeps(home, { port = null, env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session),
   watchProcesses = () => readWatchProcesses(spawnSync, watchProcessName(home)), parentMap = defaultParentMap,
-  stopSession = (session) => floor.stop(session), startWatch = (options) => startWatchSession(home, options) } = {}) {
+  stopSession = (session) => floor.stop(session), startWatch = (options) => startWatchSession(home, options),
+  writeState = (state) => writeReviveState(home, state) } = {}) {
   const ops = reviveOps(home);
   const watchSession = sessionName("watch");
   // 지금 kadan-watch 세션 소속: {known, pids}. 세션이 없으면 확실히 빈 집합, 조회에 실패하면 모름(known: false).
@@ -101,6 +122,17 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     } catch { return { known: false, pids: new Set() }; }
   };
   let watchOwnedAtStop = { known: true, pids: new Set() }, watchOutsiders = [];
+  // 기록 가운데 지금 목록에 살아 있는 것만.
+  const leftoverAlive = (procs) => watchLeftoverOf(readReviveState(home)).filter((entry) => procs.some((proc) => sameWatchProcess(entry, proc)));
+  // 기록을 바꿔 쓴다: 상태를 새로 읽어 그 칸만 고친다(빈 목록이면 칸을 지운다). 달라진 것이 없으면 쓰지 않는다.
+  const saveLeftover = (entries) => {
+    const state = readReviveState(home);
+    if (state.corrupt) throw new Error("상태 파일(revive-state.json)이 손상돼 끈 세션의 감시기 PID를 기록하지 못함");
+    const before = JSON.stringify(state[LEFTOVER_KEY] ?? null);
+    if (entries.length) state[LEFTOVER_KEY] = { watch: entries.map(({ pid, startedAt }) => ({ pid, startedAt: startedAt ?? null })) };
+    else delete state[LEFTOVER_KEY];
+    if (JSON.stringify(state[LEFTOVER_KEY] ?? null) !== before) writeState(state);
+  };
   const flags = {};
   let fixedPort = port;
   const requestPort = () => fixedPort ??= dashboardRequestPort({ home, flags, env });
@@ -112,7 +144,15 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     stop: (target) => {
       const session = sessionName(target);
       if (!alive(session)) return;
-      if (target === "watch") watchOwnedAtStop = watchOwnedNow();
+      if (target === "watch") {
+        watchOwnedAtStop = watchOwnedNow();
+        // 끄기 직전에 이 세션의 감시기를 적어 둔다(소속을 모르면 같은 이름 전부). 아직 살아 있는 앞선 기록은 그대로 둔다.
+        // 여기서 던지면 재시작은 "끄지 못함"으로 끝나고 세션은 그대로다 — 끈 뒤에 기록이 없는 상태를 만들지 않는다.
+        const procs = watchProcesses();
+        const members = watchOwnedAtStop.known ? procs.filter((p) => watchOwnedAtStop.pids.has(p.pid)) : procs;
+        const kept = leftoverAlive(procs).filter((entry) => !members.some((p) => p.pid === entry.pid));
+        saveLeftover([...kept, ...members]);
+      }
       stopSession(session);
       // 대시보드는 start 기록이 있는 세션이라 stop 기록을 남긴다(감시기는 원래 기록이 없다). 멈춤 표시는 남기지 않는다.
       if (target === DASHBOARD_ROLE) appendLedger({ ...buildStopLedgerEntry({ role: target, session }), restart: true, reason: "infra-restart" }, home);
@@ -120,15 +160,19 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     start: (target) => {
       normalizeForRevive();
       if (target === "watch") {
-        // 끄기 전에 찍어 둔 소속과 지금 세션 소속(끄지 못했거나 아직 살아 있는 경우)만 운영 감시기로 센다.
+        // 기록(이번 또는 앞선 재시작이 끈 세션의 감시기) 가운데 아직 살아 있는 것. 죽었거나 다른 프로세스가 된 항목은 지운다.
+        const procs = watchProcesses();
+        const kept = leftoverAlive(procs);
+        try { saveLeftover(kept); } catch { /* 지우지 못해도 판정은 그대로다: 죽은 항목은 살아 있는 목록과 맞지 않는다 */ }
+        // 끄기 전에 찍어 둔 소속과 지금 세션 소속(끄지 못했거나 아직 살아 있는 경우), 그리고 살아 있는 기록만 운영 감시기로 센다.
         const now = watchOwnedNow();
         if (!watchOwnedAtStop.known || !now.known) {
           // 소속을 모른다: 같은 이름 프로세스를 세션 밖으로 확정하지 않는다. 모두 "이미 도는 감시기"로 세고 제외 목록은 비운다.
           watchOutsiders = [];
           return startWatch({ running: () => watchProcesses(), outsidePids: [] });
         }
-        const owned = new Set([...watchOwnedAtStop.pids, ...now.pids]);
-        watchOutsiders = watchProcesses().filter((p) => !owned.has(p.pid)).map((p) => p.pid);
+        const owned = new Set([...watchOwnedAtStop.pids, ...now.pids, ...kept.map((entry) => entry.pid)]);
+        watchOutsiders = procs.filter((p) => !owned.has(p.pid)).map((p) => p.pid);
         return startWatch({ running: () => watchProcesses().filter((p) => owned.has(p.pid)), outsidePids: watchOutsiders });
       }
       const cmd = launchCmd();
