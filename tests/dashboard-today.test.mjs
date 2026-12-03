@@ -928,3 +928,60 @@ test('today [감독 수정-4] 같은 우편 ID가 두 번 있는 원장: 이 칸
   const noNap = counting(awake, {readEntries: () => [...readLedgerIncremental(awake), twice, twice]}).read(urlOf(repo));
   assert.deepEqual(noNap.mine.sleepingQuestions, {count: 0, items: []});
 });
+
+// ── 잠재우기 PR-2 2라운드(검수 exec-12ae6ec4) ─────────────────────────────────────────────────
+test('today [12ae6ec4-2] 업무 라운드 창구(today-work)는 우편 상태를 만들지 않는다 — 원장이 10배여도 추가 순회 0', () => {
+  const repo = tmp('repo'), at = minute(0);
+  const work = {key: 'probe/work', title: 'probe', status: 'open', owner: 'higher', repoPath: repo, executions: [],
+    revision: 1, at};
+  const probe = history => {
+    const entries = Array.from({length: history}, () => ({kind: 'watch-cycle', t: at}));
+    entries.push({kind: 'start', floor: 'tmux', role: 'nap', session: 'kadan-nap', panePid: 1, cmd: 'claude --model m',
+      cwd: repo, t: at}, {kind: 'stop', role: 'nap', session: 'kadan-nap', sleep: true, repoRoot: repo, t: at},
+    {kind: 'send', mailId: 'q', role: 'nap', by: SUP, expectReply: true, t: at});
+    // 우편 상태를 만드는 함수(mailboxLetters)가 이 원장 배열을 훑은 줄 수를 센다.
+    let mailboxRows = 0;
+    entries.some = function (predicate) {
+      const mailbox = new Error().stack.includes('mailboxLetters');
+      return Array.prototype.some.call(this, (entry, index, array) => {
+        if (mailbox) mailboxRows++;
+        return predicate(entry, index, array);
+      });
+    };
+    const read = createDashboardTodayReader(tmp('nostore'), {readEntries: () => entries, readWorks: () => [work],
+      readCards: () => [], readDecisions: () => [], readHistory: () => [], listSessions: () => [], now: () => T0});
+    const body = read.work(new URL('http://localhost/api/dashboard/today-work?work=probe/work'));
+    const afterWork = mailboxRows;
+    const list = read(urlOf(repo));
+    return {afterWork, afterList: mailboxRows, key: body.work.key, count: list.mine.sleepingQuestions.count};
+  };
+  const small = probe(10), large = probe(100);
+  assert.deepEqual([small.afterWork, large.afterWork], [0, 0], '새 칸이 없는 창구는 우편 상태를 만들지 않는다');
+  assert.deepEqual([small.key, large.key], ['probe/work', 'probe/work']);
+  // 대조: 새 칸을 돌려주는 목록 창구만 계산한다(같은 판독기, 같은 원장).
+  assert.deepEqual([small.count, large.count], [1, 1]);
+  assert.ok(small.afterList > 0 && large.afterList > small.afterList);
+});
+
+test('today [12ae6ec4-3][12ae6ec4-4] sleepingQuestions: 답을 요청한 발령은 세지 않고, 범위 경로를 모르는 역할도 세지 않는다', () => {
+  const home = makeHome(), repo = tmp('repo');
+  seed(home, repo, 1);
+  // (3) 잠든 역할 앞의 발령(taskId)은 답을 요청했어도 질문이 아니다. 일반 질문만 센다.
+  nap(home, 'demo-잠든A', repo);
+  question(home, 'd-a', 'demo-잠든A', 5, {taskId: 'demo/exec-000', dispatchId: 'd-a'});
+  const {read} = counting(home);
+  assert.deepEqual(mineOf(read, repo).sleepingQuestions, {count: 0, items: []});
+  question(home, 'q-a', 'demo-잠든A', 6);
+  assert.deepEqual(mineOf(read, repo).sleepingQuestions,
+    {count: 1, items: [{role: 'demo-잠든A', count: 1, oldestAt: minute(6)}]});
+  // (4) 과거 세대는 이 저장소에서 떴지만, 지금 세대의 작업 폴더를 모르고 저장소 뿌리도 없으면 어느 프로젝트에도 세지 않는다.
+  const session = 'kadan-demo-잠든B';
+  appendLedger({kind: 'start', floor: 'tmux', role: 'demo-잠든B', session, panePid: 1, cmd: 'claude --model m',
+    cwd: repo, by: '사람', t: minute(1)}, home);
+  appendLedger({kind: 'stop', role: 'demo-잠든B', session, by: '사람', t: minute(2)}, home);
+  appendLedger({kind: 'start', floor: 'tmux', role: 'demo-잠든B', session, panePid: 2, cmd: 'claude --model m',
+    by: '사람', t: minute(3)}, home);
+  appendLedger({kind: 'stop', role: 'demo-잠든B', session, by: '사람', sleep: true, conversation: 'c', t: minute(4)}, home);
+  question(home, 'q-b', 'demo-잠든B', 7);
+  assert.deepEqual(mineOf(read, repo).sleepingQuestions.items.map(item => item.role), ['demo-잠든A']);
+});

@@ -531,3 +531,25 @@ test('[감독 수정-3] 실제 CLI: 창 설정이 틀리면 --json은 이름마�
     [['a', 'refused', 'window-refused', {reason: 'window-setting'}],
       ['b', 'refused', 'window-refused', {reason: 'window-setting'}]]);
 });
+
+// ── 2라운드(검수 exec-12ae6ec4) ───────────────────────────────────────────────────────────────
+test('[12ae6ec4-6] 깊이 65인 직선 관계표에서도 상위 → 하위 순서가 지켜진다', () => {
+  const tree = Object.fromEntries(Array.from({length: 66}, (_, i) => [`d${i}`, i === 0 ? '@user' : `d${i - 1}`]));
+  const parents = new Map(Object.entries(tree));
+  assert.deepEqual(wakeOrder(['d64', 'd63'], parents), ['d63', 'd64']);
+  assert.deepEqual(wakeOrder(['d65', 'd64', 'd63'], parents), ['d63', 'd64', 'd65']);
+  // 순환하는 표가 넘어와도 끝난다(관계표 검증이 막지만 순서 계산이 멈추지 않게).
+  assert.deepEqual(wakeOrder(['a', 'b'], new Map([['a', 'b'], ['b', 'a']])).sort(), ['a', 'b']);
+});
+
+test('[12ae6ec4-7] 실제 CLI: 공백뿐인 이름도 그 자리의 항목으로 나오고, 단독이면 예전처럼 부적합한 이름 오류다', {skip}, () => {
+  const json = kadan(['wake', '--json', ' ', 'absent']);
+  assert.equal(json.status, 2, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout).results.map(item => [item.role, item.result, item.code, item.details]), [
+    [' ', 'refused', 'unknown-role', {reason: 'not-canonical', canonical: ''}],
+    ['absent', 'refused', 'unknown-role', {}]]);
+  const plain = kadan(['wake', ' ']);
+  assert.deepEqual([plain.status, plain.stdout, plain.stderr], [1, '', '오류: 역할 이름이 비어 있거나 부적합하다\n']);
+  // 빈 글자는 예전처럼 이름이 아니다(사용법).
+  assert.equal(kadan(['wake', '']).stderr, `오류: ${USAGE}\n`);
+});

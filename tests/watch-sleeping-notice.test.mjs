@@ -268,3 +268,55 @@ test('같은 우편 ID가 두 번 있는 원장(우편 상태를 만들 수 없�
   assert.deepEqual(sent, []);
   assert.equal(records.some(entry => entry.kind === SLEEPING_NOTICE_KIND), false);
 });
+
+// ── 2라운드(검수 exec-12ae6ec4) ───────────────────────────────────────────────────────────────
+test('[12ae6ec4-1] 알림을 보낸 뒤 기록 전에 깨웠다 다시 재우면, 두 번째 잠의 같은 질문을 다음 주기에 다시 1회 알린다', () => {
+  // 두 잠재움 줄의 내용(시각 포함)이 똑같아도 다른 잠이다: 기록은 어느 잠의 stop을 보고 보냈는지를 담는다.
+  const rows = [start('nap'), start('asker'), sleep('nap'), ask('q1', 'nap')];
+  let sent = 0;
+  const record = entry => rows.push({t: at(60), ...entry});
+  // 첫 알림을 내는 사이(기록 전)에 깨웠다가 같은 질문을 둔 채 다시 재운다.
+  const first = sleepingNoticeTick({entries: rows, record,
+    notify: () => { sent++; rows.push(start('nap', {panePid: 2}), sleep('nap')); return null; }});
+  assert.deepEqual(first, [{role: 'nap', delivered: true}]);
+  const notify = () => { sent++; return null; };
+  assert.deepEqual(sleepingNoticeTick({entries: rows, notify, record}), [{role: 'nap', delivered: true}],
+    '첫 잠을 보고 보낸 기록은 두 번째 잠의 "이미 알림"이 아니다');
+  assert.deepEqual(sleepingNoticeTick({entries: rows, notify, record}), [], '그 뒤로는 조용하다');
+  assert.equal(sent, 2);
+  const notices = rows.filter(entry => entry.kind === SLEEPING_NOTICE_KIND);
+  assert.equal(notices.length, 2);
+  assert.notEqual(notices[0].sleepSeq, notices[1].sleepSeq, '두 기록은 서로 다른 잠을 가리킨다');
+  assert.deepEqual(notices.map(notice => [typeof notice.sleepSeq, notice.sleepAt]),
+    [['number', at(10)], ['number', at(10)]]);
+});
+
+test('[12ae6ec4-3] 답을 요청한 발령(taskId + expectReply)은 알리지 않고, 일반 질문(mail --expect-reply)은 그대로 알린다', () => {
+  const dispatch = more => ({kind: 'send', mailId: 'd1', dispatchId: 'd1', role: 'nap', by: 'asker', taskId: 'card-1',
+    t: at(21), ...more});
+  const only = memory([start('nap'), start('asker'), sleep('nap'), dispatch({expectReply: true})]);
+  assert.deepEqual(only.tick(), []);
+  assert.deepEqual([only.sent, only.notices()], [[], []]);
+  // 일반 질문이 같이 있으면 그 한 통만 센다.
+  const mixed = memory([start('nap'), start('asker'), sleep('nap'), dispatch({expectReply: true}), ask('q1', 'nap')]);
+  assert.deepEqual(mixed.tick(), [{role: 'nap', delivered: true}]);
+  assert.deepEqual(mixed.sent, ['잠든 nap 앞으로 답을 기다리는 질문 1통 — 깨우기: kadan wake nap']);
+  assert.deepEqual(mixed.notices()[0].mailIds, ['q1']);
+});
+
+test('[12ae6ec4-3] 운영 경로(저장소의 우편 상태표)에서도 답을 요청한 발령은 세지 않는다', () => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-notice-sql-task-')));
+  createDatabase(home);writeStorageMarker(home, 'sqlite');
+  for (const entry of [start('nap'), start('asker'), sleep('nap'),
+    {kind: 'send', mailId: 'd1', dispatchId: 'd1', role: 'nap', by: 'asker', taskId: 'card-1', expectReply: true,
+      t: at(21)}]) appendLedger(entry, home);
+  const reader = createWatchMailReader(home, null, {readCards: () => [], readWorks: () => []});
+  const sent = [];
+  const cycle = () => sleepingNoticeTick({entries: reader.readEntries(),
+    notify: message => { sent.push(message); return null; },
+    record: entry => appendLedger({...entry, t: new Date().toISOString()}, home)});
+  assert.deepEqual(cycle(), []);
+  appendLedger(ask('q1', 'nap'), home);
+  assert.deepEqual(cycle(), [{role: 'nap', delivered: true}]);
+  assert.deepEqual(sent, ['잠든 nap 앞으로 답을 기다리는 질문 1통 — 깨우기: kadan wake nap']);
+});

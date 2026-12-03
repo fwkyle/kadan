@@ -109,3 +109,31 @@ test('세 곳이 같은 통 수를 낸다: 감시기 조건(isAnswerWaiting)과 
   assert.equal(isAnswerWaiting({expectReply: true, replyStatus: 'answered', currentRecipient: 'nap'}), false);
   assert.equal(isAnswerWaiting({expectReply: true, replyStatus: 'waiting', currentRecipient: ''}), false);
 });
+
+// ── 2라운드(검수 exec-12ae6ec4) ───────────────────────────────────────────────────────────────
+test('[12ae6ec4-3] 답을 요청한 발령(taskId가 있는 우편)은 잠든 역할 앞 질문으로 세지 않는다', () => {
+  const dispatch = {kind: 'send', mailId: 'd1', dispatchId: 'd1', role: 'nap', by: 'asker', taskId: 'card-1',
+    expectReply: true, t: at(21)};
+  assert.deepEqual(view([start('nap'), start('asker'), sleep('nap'), dispatch]), []);
+  assert.deepEqual(view([start('nap'), start('asker'), sleep('nap'), dispatch, ask('q1', 'nap')])
+    .map(item => [item.count, item.mailIds]), [[1, ['q1']]], '일반 질문은 그대로 센다');
+});
+
+test('[12ae6ec4-4] 저장소 뿌리가 없고 지금 세대의 작업 폴더도 모르면 범위 경로는 null이다 — 과거 세대의 폴더를 쓰지 않는다', () => {
+  const bare = sleep('nap', {repoRoot: undefined});
+  const ended = {kind: 'stop', role: 'nap', session: 'kadan-nap', by: 'top', t: at(3)};
+  // 작업 폴더가 있는 과거 세대 → 종료 → 작업 폴더를 모르는 새 세대 → 저장소 뿌리 없는 잠재움.
+  const unknown = [start('nap'), ended, {...start('nap', {t: at(5), panePid: 2}), cwd: undefined}, bare,
+    ask('q1', 'nap')];
+  assert.equal(view(unknown)[0].basis, null);
+  // 새 세대를 띄운 기록에 실행 명령도 없으면(그 세대를 띄운 start를 모름) 마찬가지다.
+  const nameless = [start('nap'), ended, {kind: 'start', role: 'nap', session: 'kadan-nap', panePid: 2, t: at(5)},
+    bare, ask('q1', 'nap')];
+  assert.equal(view(nameless)[0].basis, null);
+  // 대조: 지금 세대의 작업 폴더를 알면 그 폴더다(과거 세대의 것이 아니다).
+  const known = [start('nap'), ended, start('nap', {t: at(5), panePid: 2, cwd: '/work/new'}), bare, ask('q1', 'nap')];
+  assert.equal(view(known)[0].basis, '/work/new');
+  // 대조: 세션이 사라진 뒤 잠재움으로 기록만 한 역할(stop이 두 번 이어짐)은 그 세대의 폴더를 그대로 쓴다.
+  const recorded = [start('nap'), ended, {...bare, sessionGone: true}, ask('q1', 'nap')];
+  assert.equal(view(recorded)[0].basis, '/work/nap');
+});

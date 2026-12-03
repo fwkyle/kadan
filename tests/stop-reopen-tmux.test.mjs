@@ -672,3 +672,23 @@ test('[S1][S2][S4][S5][S6] 실제 CLI: 잠든 역할에 보내면 깨우는 말�
   // 깨우면 다시 살아 있는 역할이다(줄 없음). S3(일반 종료의 "꺼져 있습니다")는 위 왕복 시험이 고정한다.
   assert.equal(kadan('wake', 'mailnap').status, 0);
 });
+
+test('[12ae6ec4-5] 실제 CLI: 잠든 역할에 답을 요청한 발령이 실패하면(보관 안 됨) 알린다는 말을 붙이지 않는다', {skip}, t => {
+  const s = setup(t, 'tasknap');
+  launch({HOLD: `${s.lock(A)},${s.rollout(A)}`}, s, 'kadan-tasknap', 'tasknap');
+  assert.equal(kadan('sleep', 'tasknap', '--json').status, 0);
+  const line = '받는 역할 tasknap은(는) 잠들어 있습니다 — 깨우기: kadan wake tasknap';
+  const mails = () => readLedger().filter(e => e.kind === 'send' && e.role === 'tasknap').length;
+  const before = mails();
+  // 발령은 보관할 수 없다: 실패하고 질문도 남지 않는다. 깨우는 법만 알린다.
+  const failed = kadan('send', 'tasknap', '--task', 'no-such-card', '--expect-reply', '답을 요청한 발령');
+  assert.notEqual(failed.status, 0);
+  assert.equal(mails(), before, '원장에 질문이 남지 않았다');
+  assert.ok(failed.stderr.split('\n').includes(line), failed.stderr);
+  assert.doesNotMatch(failed.stderr, /답을 기다리는 질문은 kyle에게 한 번 알립니다/);
+  // 대조: 실제로 보관된 질문(mail --expect-reply)에는 지금처럼 붙는다.
+  const asked = kadan('mail', 'tasknap', '--expect-reply', '보관되는 질문');
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+  assert.equal(mails(), before + 1);
+  assert.ok(asked.stderr.split('\n').includes(`${line} · 답을 기다리는 질문은 kyle에게 한 번 알립니다`), asked.stderr);
+});
