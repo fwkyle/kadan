@@ -53,12 +53,14 @@ function pick<T>(source: Record<string, T> | undefined, names: string[]): Record
   return Object.fromEntries(names.filter(name => source?.[name] != null).map(name => [name, (source as Record<string, T>)[name]]));
 }
 
-// 프리셋 한 벌에서 기계 공통 자리(값·대체 후보)를 뺀 것. 남은 대체 후보가 없으면 fallback 칸 자체를 두지 않는다.
+// 프리셋 한 벌에서 기계 공통 자리(값·대체 후보)를 뺀 것. 서버가 프리셋 저장으로 남기는 꼴과 같게 만든다:
+// 빈 대체 후보 목록은 싣지 않고(서버가 빈 목록을 저장하지 않는다) fallback 칸은 비어 있어도 둔다(서버가 빈 칸으로 저장한다).
+// 저장 요청과 프리셋 지문이 이 꼴을 같이 쓰므로, 저장 직후 변경안의 지문이 서버 설정의 지문과 같다(거짓 충돌 없음).
 // 서버는 machine 칸이 있는 파일에서 다섯 자리의 키가 든 프리셋 저장을 값이 비어 있어도 거절한다.
 export function presetSlots(preset: Settings['presets'][string]): Settings['presets'][string] {
   const { fallback: _fallback, ...rest } = preset;
-  const fallback = others(preset.fallback);
-  return { ...rest, roles: others(preset.roles), ...(Object.keys(fallback).length ? { fallback } : {}) };
+  const fallback = Object.fromEntries(Object.entries(others(preset.fallback)).filter(([, list]) => list.length > 0));
+  return { ...rest, roles: others(preset.roles), fallback };
 }
 
 // 편집 칸에 넘기는 한 벌: 아홉 자리가 활성 프리셋 하나에 풀린 모양(다섯 자리는 machine 값, 네 자리는 프리셋 값)이고 machine 칸이 없다.
@@ -78,6 +80,13 @@ export function flatView(settings: Settings): Settings {
 // 설정을 다시 읽을 때 기계 공통 쪽 변경안이 조용히 사라지지 않게 하려는 것이다. machine 칸이 없으면 늘 빈 글이다.
 export const machineStamp = (settings: Settings) =>
   hasMachine(settings) ? JSON.stringify({ roles: settings.machine?.roles ?? {}, fallback: settings.machine?.fallback ?? {} }) : '';
+
+// 설정을 다시 읽었을 때 변경안이 새 버전을 이어 써도 되는가. 변경안이 고치는 부분이 서버에서 그대로일 때만이다:
+// 프리셋 쪽 지문이 같고(presetSame — 부르는 쪽이 견준다) 서버의 machine이 변경안의 기준(machineBase)과 같아야 한다.
+// 서버의 machine이 남의 손으로 바뀌었는데 버전만 올리면, 기계 공통 저장이 서버의 버전 충돌 확인을 지나 남의 변경을 덮는다.
+// machine 칸이 없는 설정은 기계 공통 지문이 늘 빈 글이라 지금과 같다.
+export const mayFollow = (settings: Settings, presetSame: boolean, machineBase: string) =>
+  presetSame && machineStamp(settings) === machineBase;
 
 // 저장된 설정과 변경안이 다른 줄을 프리셋 쪽(네 자리)과 기계 공통 쪽(다섯 자리)으로 나눈다. 줄의 다름은 값이나 목록이 다른 것이다.
 export function splitChanged(saved: Shape, draft: Shape, roles: string[]): { preset: string[]; machine: string[] } {
@@ -107,8 +116,10 @@ export function machineSaveFields(draft: Settings, saved: Settings, reason: stri
   if (!(typeof runnerSlots === 'number' && Number.isInteger(runnerSlots) && runnerSlots >= MACHINE_WRITE_LEVEL))
     return { ok: false, code: 'server-too-old' };
   if (!hasMachine(draft) || !hasMachine(saved)) return { ok: false, code: 'no-machine' };
-  const roles = pick(draft.machine?.roles, MACHINE_ROLES);
-  const lost = MACHINE_ROLES.filter(role => !CLEARABLE.includes(role) && saved.machine?.roles[role] != null && roles[role] == null);
+  // 빈 목록(시니어를 0명으로 지운 변경안)은 값 없음이다: 서버는 빈 시니어 목록을 거절하고, 지금 값이 있던 자리면 비우기다.
+  const empty = (value: unknown) => value == null || (Array.isArray(value) && !value.length);
+  const roles = Object.fromEntries(Object.entries(pick(draft.machine?.roles, MACHINE_ROLES)).filter(([, value]) => !empty(value)));
+  const lost = MACHINE_ROLES.filter(role => !CLEARABLE.includes(role) && !empty(saved.machine?.roles[role]) && empty(roles[role]));
   if (lost.length) return { ok: false, code: 'cannot-clear', roles: lost };
   const lists: Record<string, Choice[]> = draft.machine?.fallback ?? {};
   const fallback = Object.fromEntries(MACHINE_FALLBACK_ROLES.filter(role => lists[role]?.length).map(role => [role, lists[role]]));

@@ -6,7 +6,7 @@ import {
   withRegistered,
 } from '../preset-draft';
 import {changedRoles, effortProblems, emptyModelRoles} from '../runner-draft';
-import {compareLocksRole, flatView, hasMachine, isMachineRole, machineStamp, slotValue} from '../machine-draft';
+import {compareLocksRole, flatView, hasMachine, isMachineRole, machineStamp, mayFollow, slotValue} from '../machine-draft';
 import {EMPTY_EFFORT_NOTE} from '../effort-keep';
 import {RunnerForm} from './RunnerForm';
 import {CommandButton, NumberedList as List, OriginLine, ValueCell, summaryCells} from './RunnerSummary';
@@ -109,9 +109,10 @@ export function PresetEditor({data, settings, initialOpen = [], live}: {
     if (!dirty && !machineDirty) {
       setDraft(old => adoptSettings(old, settings)); setBase(presetStamp(settings)); setMachineBase(machineStamp(settings));
     }
-    // 다른 프리셋·모델 목록·즐겨찾기만 바뀌었으면 최신 revision으로 이어 쓴다.
-    else if (presetStamp(settings) === base) setDraft(old => followSettings(old, settings));
-  }, [settings, busy, dirty, machineDirty, base]);
+    // 다른 프리셋·모델 목록·즐겨찾기만 바뀌었으면 최신 revision으로 이어 쓴다. 서버의 machine이 변경안의 기준과 달라졌으면
+    // 이어 쓰지 않는다(버전만 올리면 기계 공통 저장이 서버의 버전 충돌 확인을 지나 남의 변경을 덮는다).
+    else if (mayFollow(settings, presetStamp(settings) === base, machineBase)) setDraft(old => followSettings(old, settings));
+  }, [settings, busy, dirty, machineDirty, base, machineBase]);
   const stage = (r: string, f: boolean, c: Choice, op: string) => setDraft(stagePreset(draft, r, f, c, op));
   // 편집 칸에 넘기는 한 벌(아홉 자리가 활성 프리셋 하나에 풀린 모양). 변경안이 바뀔 때만 새로 만든다: 편집 칸은 받은 설정 객체가
   // 바뀌면 고르던 값을 다시 맞추므로, 그릴 때마다 새 객체를 주면 안 된다. machine 칸이 없으면 변경안 그 객체다(지금과 같다).
