@@ -12,7 +12,7 @@ import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {configPath, dashboardCommand} from '../src/quickstart.mjs';
-import {readSettings} from '../src/runner-settings.mjs';
+import {initSettings, readSettings} from '../src/runner-settings.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 import {buildCycleEntry} from '../src/watch-cycle.mjs';
 import {restartRole} from '../src/restart.mjs';
@@ -919,21 +919,6 @@ test('N7 저장 잠금 안에서 비교 모드를 다시 확인하고, 백업은
   assert.equal(out.removedFrom.includes('비교-a'), false);
   assert.deepEqual(out.removedFrom, Object.keys(event.removed));
 });
-test('N2 남은 기록 파일을 쓰지 못해도 원장 기록은 한다(남은 기록은 원장 기록 실패에 대비한 것이지 기록의 조건이 아니다)', () => {
-  // 남은 기록을 쓰는 임시 파일 자리에 폴더를 두어 쓰기를 실패시킨다.
-  const block = home => fs.mkdirSync(`${pendingFile(home)}.${process.pid}.tmp`);
-  const home = homeWith(opsShaped(), 'kadan-migrate-');
-  block(home);
-  assert.equal(run(home, WRITE).revision, REVISION + 1);
-  assert.deepEqual(settingsEvents(home).map(eventLine), [['migrate', REVISION + 1, false, false]]);
-  // 되돌리기·정리도 같다.
-  addLeftovers(home);
-  assert.equal(run(home, {revision: REVISION + 1, reason: '정리'}).revision, REVISION + 2);
-  assert.equal(run(home, {undo: true, revision: REVISION + 2, reason: '되돌리기'}).undone, true);
-  assert.deepEqual(settingsEvents(home).map(eventLine),
-    [['migrate', REVISION + 1, false, false], ['migrate', REVISION + 2, false, true], ['migrate-undo', REVISION + 3, false, false]]);
-});
-
 test('N3 남은 기록 파일이 있으면 백업이 상했어도 그 기록의 지운 값으로 빠진 이주 사건을 채운다(지운 값은 남은 기록에 그대로 있다)', () => {
   const home = homeWith(opsShaped(), 'kadan-migrate-'), record = failOnce(home);
   assert.match(attempt(home, WRITE, {record}).error?.message ?? '', /원장 쓰기 실패/);
@@ -947,4 +932,144 @@ test('N3 남은 기록 파일이 있으면 백업이 상했어도 그 기록의 
   assert.deepEqual(event.removed['B-x'].roles.watch, opsShaped().presets['B-x'].roles.watch, '지운 값이 실린다');
   assert.deepEqual(Object.keys(event.removed), Object.keys(opsShaped().presets));
   assert.equal(fs.existsSync(pendingFile(home)), false);
+});
+
+// ── PR 4 2라운드 수정(기대값 표 P1~P3): 순서는 남은 기록(사건 전체) 쓰기 → 설정 교체 → 원장 → 남은 기록 치우기.
+const settingsFileOf = home => path.join(home, 'runner-settings.json');
+const pendingTmp = home => `${pendingFile(home)}.${process.pid}.tmp`;
+// 설정 파일 교체(임시 파일을 rename한다) 지점에서 한 번 끊는다. when: 'after' = 교체 직후 중단, 'before' = 교체 전 중단.
+// 목적지가 그 홈의 설정 파일인 rename만 끊는다(잠금 해제·남은 기록 쓰기도 rename을 쓴다).
+function cutAtReplace(home, when, body) {
+  const real = fs.renameSync;
+  let cut = false;
+  fs.renameSync = (from, to) => {
+    if (!cut && to === settingsFileOf(home)) { cut = true; if (when === 'after') real(from, to); throw new Error('중단(주입)'); }
+    return real(from, to);
+  };
+  try { return body(); } finally { fs.renameSync = real; }
+}
+// 새 설치로 만든 홈(machine 칸 있음).
+function initHome() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-migrate-init-'));
+  setPort(home, CLOSED_PORT);
+  fs.writeFileSync(path.join(home, 'agent-runners.json'), JSON.stringify({runners: [{id: 'codex', spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'}]}));
+  initSettings(home, {by: '사람', reason: '새 설치', record: ledgerRecord(home)});
+  return home;
+}
+// 네 동작: 이주, 되돌리기, 옛 키 정리, 새 설치 되돌리기. flags(revision)는 그 revision에서 치는 명령, line은 남을 사건의 꼴.
+const OPERATIONS = [
+  {name: '이주', make: () => homeWith(opsShaped(), 'kadan-migrate-'), flags: revision => ({revision, reason: '이주'}), action: 'migrate', cleanup: false},
+  {name: '되돌리기', make: () => migrated(), flags: revision => ({undo: true, revision, reason: '되돌리기'}), action: 'migrate-undo', cleanup: false},
+  {name: '옛 키 정리', make: () => { const home = migrated(); addLeftovers(home); return home; }, flags: revision => ({revision, reason: '정리'}), action: 'migrate', cleanup: true},
+  {name: '새 설치 되돌리기', make: () => initHome(), flags: revision => ({undo: true, revision, reason: '되돌리기'}), action: 'migrate-undo', cleanup: false},
+];
+
+test('P1 (가) 설정 교체 직후 중단: 남은 기록이 교체 전에 쓰여 있어, 다시 실행하면 빠진 사건을 채우고 세 번째는 "바뀐 것 없음"이다(네 동작)', () => {
+  for (const op of OPERATIONS) {
+    const home = op.make(), revision = fileJson(home).revision, recorded = settingsEvents(home).length;
+    const cut = cutAtReplace(home, 'after', () => attempt(home, op.flags(revision)));
+    assert.match(cut.error?.message ?? '', /중단\(주입\)/, op.name);
+    assert.equal(fileJson(home).revision, revision + 1, `${op.name}: 설정은 교체됐다`);
+    assert.equal(settingsEvents(home).length, recorded, `${op.name}: 원장에는 아직 없다`);
+    assert.equal(fs.existsSync(pendingFile(home)), true, `${op.name}: 남은 기록이 교체 전에 쓰였다`);
+    assert.equal(fs.statSync(pendingFile(home)).mode & 0o777, 0o600, op.name);
+    const text = fileText(home);
+    const second = run(home, op.flags(revision + 1));
+    assert.deepEqual([second.refilled, second.revision], [true, revision + 1], op.name);
+    assert.equal(fileText(home), text, `${op.name}: 파일은 그대로다`);
+    const events = settingsEvents(home);
+    assert.equal(events.length, recorded + 1, op.name);
+    assert.deepEqual(eventLine(events.at(-1)), [op.action, revision + 1, true, op.cleanup], op.name);
+    if (op.cleanup) assert.deepEqual(events.at(-1).removed, LEFT_REMOVED, `${op.name}: 지운 값이 실린다`);
+    if (op.name === '이주') assert.deepEqual(events.at(-1).removed['B-x'].roles.watch, opsShaped().presets['B-x'].roles.watch);
+    assert.match(attempt(home, op.flags(revision + 1)).error?.message ?? '', /바뀐 것 없음/, op.name);
+    assert.equal(settingsEvents(home).length, recorded + 1, op.name);
+    assert.equal(fs.existsSync(pendingFile(home)), false, op.name);
+  }
+});
+
+test('P1 (다) 남은 기록을 쓰지 못하면 설정을 바꾸지 않고 거절한다(파일·revision·원장 그대로, 네 동작)', () => {
+  for (const op of OPERATIONS) {
+    const home = op.make(), revision = fileJson(home).revision, recorded = settingsEvents(home).length, text = fileText(home);
+    // 남은 기록을 쓰는 임시 파일 자리에 폴더를 두어 쓰기를 실패시킨다.
+    fs.mkdirSync(pendingTmp(home));
+    const refused = attempt(home, op.flags(revision));
+    assert.match(refused.error?.message ?? '', /남은 기록.*쓰지 못/, op.name);
+    assert.equal(fileText(home), text, `${op.name}: 설정 파일은 그대로다`);
+    assert.equal(settingsEvents(home).length, recorded, op.name);
+    assert.equal(fs.existsSync(pendingFile(home)), false, op.name);
+    // 막힌 것을 치우면 같은 명령이 그대로 된다.
+    fs.renameSync(pendingTmp(home), `${pendingTmp(home)}.moved`);
+    assert.equal(run(home, op.flags(revision)).revision, revision + 1, op.name);
+    assert.deepEqual(eventLine(settingsEvents(home).at(-1)), [op.action, revision + 1, false, op.cleanup], op.name);
+  }
+});
+
+test('P1 설정 교체 전 중단: 남은 기록이 지금 파일과 맞지 않으면 버리고 정상으로 진행한다(가짜 사건을 채우지 않는다)', () => {
+  // 교체 전에 끊겼다: 설정은 그대로이고 남은 기록(revision이 파일보다 큼)만 있다 → 버리고 정상 이주·되돌리기.
+  for (const op of OPERATIONS.filter(item => ['이주', '되돌리기'].includes(item.name))) {
+    const home = op.make(), revision = fileJson(home).revision, recorded = settingsEvents(home).length, text = fileText(home);
+    assert.match(cutAtReplace(home, 'before', () => attempt(home, op.flags(revision))).error?.message ?? '', /중단\(주입\)/, op.name);
+    assert.equal(fileText(home), text, `${op.name}: 설정은 교체되지 않았다`);
+    assert.equal(JSON.parse(fs.readFileSync(pendingFile(home), 'utf8')).revision, revision + 1, op.name);
+    const out = run(home, op.flags(revision));
+    assert.deepEqual([out.revision, out.refilled], [revision + 1, undefined], `${op.name}: 채우기가 아니라 정상 실행이다`);
+    assert.deepEqual(settingsEvents(home).slice(recorded).map(eventLine), [[op.action, revision + 1, false, false]], op.name);
+    assert.equal(fs.existsSync(pendingFile(home)), false, op.name);
+  }
+  // 교체 전에 끊긴 기록이 남은 채 다른 쓰기가 그 revision을 가져갔다 → 그 revision의 이주 사건을 지어내지 않는다.
+  const home = homeWith(opsShaped(), 'kadan-migrate-');
+  assert.match(cutAtReplace(home, 'before', () => attempt(home, WRITE)).error?.message ?? '', /중단\(주입\)/);
+  runnersCommand(['set', 'worker'], {runner: 'claude', model: 'claude-t-opus', effort: 'medium', revision: REVISION, reason: '다른 쓰기'},
+    {home, by: '사람', kadanRole: null, record: ledgerRecord(home)});
+  assert.equal(fileJson(home).revision, REVISION + 1);
+  assert.equal(fileJson(home).machine, undefined);
+  const out = run(home, {revision: REVISION + 1, reason: '이주'});
+  assert.deepEqual([out.migrated, out.refilled, out.revision], [true, undefined, REVISION + 2]);
+  assert.deepEqual(settingsEvents(home).map(event => [event.action, event.revision, event.refilled === true]),
+    [['set', REVISION + 1, false], ['migrate', REVISION + 2, false]]);
+});
+
+test('P2 백업에서 빠진 이주 사건을 만들 때도 설정 읽기와 같은 정규화를 거친다: 옛 advisor 형식의 시니어가 정상 이주의 사건과 같게 실린다', () => {
+  // 활성(B)·비활성(B-x) 프리셋의 시니어가 옛 이름 advisor(한 명짜리 객체)로 저장된 파일.
+  const old = () => {
+    const value = opsShaped();
+    for (const name of ['B', 'B-x']) {
+      const roles = value.presets[name].roles;
+      roles.advisor = roles.senior[0];
+      delete roles.senior;
+    }
+    return value;
+  };
+  const advisors = {B: opsShaped().presets.B.roles.senior[0], 'B-x': opsShaped().presets['B-x'].roles.senior[0]};
+  // 정상 이주가 남기는 사건.
+  const normal = homeWith(old(), 'kadan-migrate-');
+  run(normal, WRITE);
+  const [expected] = settingsEvents(normal);
+  assert.deepEqual(expected.after.roles.senior, [advisors.B], '정상 이주는 옛 advisor를 시니어 목록으로 읽는다');
+  assert.deepEqual(expected.removed['B-x'].roles.senior, [advisors['B-x']]);
+  assert.ok(expected.differs.some(item => item.preset === 'B-x' && item.slot === 'senior'));
+  // 같은 파일에서 원장 기록이 실패했고 남은 기록도 없다 → 백업에서 만든 사건이 정상 이주의 사건과 같다.
+  const home = homeWith(old(), 'kadan-migrate-');
+  assert.match(attempt(home, WRITE, {record: failAlways}).error?.message ?? '', /원장 쓰기 실패/);
+  fs.renameSync(pendingFile(home), `${pendingFile(home)}.moved`);
+  assert.equal(run(home, {revision: REVISION + 1, reason: '다시'}).refilled, true);
+  const [event] = settingsEvents(home);
+  assert.deepEqual(eventLine(event), ['migrate', REVISION + 1, true, false]);
+  for (const key of ['from', 'before', 'after', 'removed', 'differs', 'backup']) assert.deepEqual(event[key], expected[key], key);
+  assert.deepEqual(fileJson(home).machine.roles.senior, [advisors.B]);
+});
+
+test('P3 남은 기록 파일은 늘 권한 600이다: 임시 파일·최종 파일이 이미 644로 있어도', () => {
+  const home = homeWith(opsShaped(), 'kadan-migrate-');
+  // 같은 호출이 쓸 임시 이름에 644 파일이 있고, 최종 이름에도 644 파일(지금 파일보다 앞선 revision의 기록이라 버려진다)이 있다.
+  fs.writeFileSync(pendingTmp(home), 'x', {mode: 0o644});
+  fs.chmodSync(pendingTmp(home), 0o644);
+  fs.writeFileSync(pendingFile(home), JSON.stringify({kind: 'runner-settings', action: 'migrate', revision: REVISION + 50}), {mode: 0o644});
+  fs.chmodSync(pendingFile(home), 0o644);
+  assert.match(attempt(home, WRITE, {record: failAlways}).error?.message ?? '', /원장 쓰기 실패/);
+  assert.equal(fs.statSync(pendingFile(home)).mode & 0o777, 0o600);
+  const kept = JSON.parse(fs.readFileSync(pendingFile(home), 'utf8'));
+  assert.deepEqual([kept.action, kept.revision, typeof kept.removed], ['migrate', REVISION + 1, 'object']);
+  assert.equal(fs.existsSync(pendingTmp(home)), false);
 });
