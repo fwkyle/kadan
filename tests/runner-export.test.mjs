@@ -33,10 +33,19 @@ const patch = (dir, fn) => {
 };
 
 // 홈 만들기. claudeModels: claude에 등록할 모델 {모델: [강도]}, null이면 claude 실행기를 등록하지 않는다.
+// 이 파일의 주제는 설정 파일의 모양이 아니다. 새 설치(initSettings)는 처음부터 machine 칸(기계 공통 자리)을 만들므로, 준비 단계에서
+// 그 칸을 걷어 옛 모양(다섯 자리가 프리셋 안)으로 되돌려 쓴다. machine 칸이 있는 파일의 동작은 runner-slots·runner-machine-write·
+// runner-migrate 시험이 본다.
+function oldShape(home) {
+  const file = path.join(home, 'runner-settings.json'), {machine, ...old} = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(old.presets[old.activePreset].roles, machine?.roles);
+  fs.writeFileSync(file, JSON.stringify(old, null, 2) + '\n');
+}
 function makeHome(claudeModels) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-export-'));
   fs.copyFileSync(example, path.join(dir, 'agent-runners.json'));
   initSettings(dir, {by: 'kyle', reason: '시험', record: () => {}, detect: {installed: claudeModels ? ['codex', 'claude'] : ['codex'], readCodexModels, notes: []}});
+  oldShape(dir);
   let revision = 1;
   for (const [model, efforts] of Object.entries(claudeModels ?? {}))
     setRunnerModel(dir, {runner: 'claude', model, efforts: efforts.join(','), ...meta(revision++)});

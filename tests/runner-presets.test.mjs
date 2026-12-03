@@ -29,7 +29,8 @@ const records = () => { const list = []; return {list, record: e => list.push(e)
 function init(installed, readCodexModels = () => ({models: fakeModels})) {
   const dir = home(), {list, record} = records(), notes = [];
   const value = initSettings(dir, {by: 'kyle', reason: '시험', record, detect: {installed, readCodexModels, notes}});
-  return {dir, list, value, notes, roles: value.presets['기본'].roles};
+  // 새 설치는 네 자리(작업자·일반감독)를 기본 프리셋에, 기계 공통 자리(슈퍼감독)를 machine 칸에 채운다.
+  return {dir, list, value, notes, roles: value.presets['기본'].roles, machine: value.machine};
 }
 const noCache = () => { throw new Error('ENOENT'); };
 const meta = (revision, extra = {}) => ({revision, by: 'kyle', reason: '시험', record: () => {}, ...extra});
@@ -38,7 +39,9 @@ test('기본 프리셋: codex만 — 목록의 첫 보이는 모델로 작업자
   const r = init(['codex']);
   assert.deepEqual(Object.keys(r.value.runners), ['codex']);
   const expected = {runner: 'codex', model: 'fake-model-1', effort: 'medium'};
-  assert.deepEqual(r.roles, {worker: expected, conductor: expected, super: expected});
+  assert.deepEqual(r.roles, {worker: expected, conductor: expected});
+  assert.deepEqual(r.machine, {roles: {super: expected}});
+  assert.equal(launchFor(r.value, 'super').model, 'fake-model-1');
   assert.equal(r.roles.reviewer, undefined);
   assert.ok(r.notes.some(n => /검수자/.test(n)));
   assert.ok(!r.notes.some(n => /claude/.test(n)));
@@ -56,7 +59,8 @@ test('기본 프리셋: claude만 — 실행기만 등록하고 역할은 모두
 test('기본 프리셋: 둘 다 — codex 역할만 채우고 claude는 비우며 안내한다', () => {
   const r = init(['codex', 'claude']);
   assert.deepEqual(Object.keys(r.value.runners).sort(), ['claude', 'codex']);
-  assert.deepEqual(Object.keys(r.roles).sort(), ['conductor', 'super', 'worker']);
+  assert.deepEqual(Object.keys(r.roles).sort(), ['conductor', 'worker']);
+  assert.deepEqual(Object.keys(r.machine.roles), ['super']);
   assert.ok(r.notes.some(n => /runners model claude/.test(n)));
 });
 
