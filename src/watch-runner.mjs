@@ -23,6 +23,8 @@ import { aiFailureRuns, targetFailureDue, allFailureDue } from "./watch-ai-failu
 import { buildWatchScope, buildSupervisorScope } from "./watch-scope.mjs";
 import { SupervisorHealth, observationContext, assessSupervisorLimits } from "./watch-supervisor-health.mjs";
 import { intendedStop } from "./lifecycle-tail.mjs";
+import { sleepingNoticeTick } from "./watch-sleeping-notice.mjs";
+import { isAnswerWaiting, scanSleeping, sleepingRolesOf } from "./sleeping-questions.mjs";
 import { ProgressWatch, WORKER_RECHECK_MS } from "./watch-progress.mjs";
 import { decisionList, decisionFields, waitFields, waitingCardKeys, waitsOfCard, waitOfExecution } from "./watch-waits.mjs";
 import { assessMissingStartReports, alertedStartReports } from "./watch-start-report.mjs";
@@ -151,6 +153,9 @@ export async function runWatch({
   sendNudge = null,
   resume429 = null,
   sendMailReminder = null,
+  // 잠든 역할 앞 답 대기 질문 알림(watch-sleeping-notice.mjs). (message) => 실패 글자 또는 null. 없으면 하지 않는다.
+  // 사용자 알림 통로(notifyUser)를 거치지 않는 별도 길이다: 디스코드로 보내지 않고 맥 알림만 낸다.
+  sleepingNotify = null,
   mailHold = null,
   // 받는 창별 입력 보호 연속 미룸 횟수(watch-notify-hold.mjs). 없으면 세지 않는다.
   holdTracker = null,
@@ -698,6 +703,16 @@ export async function runWatch({
         catch (storeError) { print(`[watch] 우편 감시 실패 기록 오류: ${storeError.message}`); }
       }
     }
+    // 잠든 역할 앞으로 답을 기다리는 질문이 새로 있으면 사용자에게 한 번 알린다. 역할에게 무엇을 넣는 일이 아니라서
+    // 자동 행동 보류(정기 대조) 중에도 낸다. 이미 읽은 원장 배열만 본다(원장이 10배면 그 배열을 한 번 훑는 일이 10배).
+    // 잠든 역할은 이 주기에 한 번만 가린다: 아래 알림과 감독 놀고 있음 판정(화면 없음 경보 거름)이 같이 쓴다.
+    const sleepScan = observationError ? null : scanSleeping(mailEntries);
+    const sleepingSessions = new Set(sleepScan ? sleepingRolesOf(sleepScan).map(({entry}) => entry.session) : []);
+    if (sleepingNotify && sleepingSessions.size) {
+      // 우편 상태를 만들다 던질 수 있다(같은 우편 ID가 두 번 있는 원장 등). 알림을 못 내도 감시 주기는 이어 간다.
+      try { sleepingNoticeTick({entries: mailEntries, state: sleepScan, notify: sleepingNotify, record, print}); }
+      catch (error) { print(`[watch] 잠든 역할 질문 알림 실패: ${error.message}`); }
+    }
     // 계측 단계 이름·순서와 측정 호출 횟수는 그대로 둔다(시험이 고정). 앞당긴 우편 감시 시간은 다음 칸('ai')에 잡힌다.
     // 순서: 죽음 → 끊김·한도 → 완료후보 → 멈춤(상태 줄, AI 없음) → 정체. 앞 단계가 걸린 세션과 재개·큐 배너 처리 중인 세션은 멈춤에서 뺀다.
     // 알림이 밀리는 창(입력 보호·복사 모드 등 holdCode 무엇이든)도 정당한 대기라 멈춤에서 뺀다.
@@ -793,7 +808,7 @@ export async function runWatch({
         waits.push({ ...item(d.card ?? null, null, d.work ?? null, released === "duty" ? d.requestedBy : "@user"), kind: "decision", ref: d.id });
       }
       for (const l of waitingLetters(entries))
-        if (l.expectReply && !l.replyFinal && !l.notificationOnly && !l.systemGenerated && l.currentRecipient) waits.push({ ...item(l.executionKey, l.taskId, l.workKey, l.currentRecipient), kind: "mail", ref: l.mailId, mailId: l.mailId, asker: l.currentSender || l.by });
+        if (isAnswerWaiting(l)) waits.push({ ...item(l.executionKey, l.taskId, l.workKey, l.currentRecipient), kind: "mail", ref: l.mailId, mailId: l.mailId, asker: l.currentSender || l.by });
       // 차례 칸이 사용자이고 기록이 current인 업무도 사용자 답 대기다(B4a). 카드를 못 읽었으면 current를 모르므로 빼지 않는다.
       if (cards) {
         userTurnWaits = userTurnWaitList(works, cards);
@@ -886,7 +901,8 @@ export async function runWatch({
       ledgerError,
       parents,
       { works, cards: cards ?? [], waits, roleWaits, decisionReleases, peerEntries: observationError ? [] : mailEntries, ownTurn,
-        executionEntries: observationError || !cards ? null : entries, liveRoleSessions: observationError ? null : roles.liveSessions }
+        executionEntries: observationError || !cards ? null : entries, liveRoleSessions: observationError ? null : roles.liveSessions,
+        sleepingSessions }
     );
     const supervisorCheck=supervisorScope&&!observationError
       ? supervisorHealth.select({scope:supervisorScope,observations:roles.observations,entries,mailEntries,cards,now:cycleAt,enabled:Boolean(judgeCmd),

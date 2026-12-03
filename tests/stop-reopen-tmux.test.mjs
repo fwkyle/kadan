@@ -306,7 +306,7 @@ test('실제 CLI: 없는 세션의 stop과 실행기가 아닌 세션의 stop은
   assert.equal(tmuxFloor.alive('kadan-shellcase'), false);
   const usage = kadan('reopen');
   assert.notEqual(usage.status, 0);
-  assert.match(usage.stderr, /사용법: kadan reopen <역할> \[--hidden\]/);
+  assert.match(usage.stderr, /사용법: kadan reopen <역할> \[<역할>\.\.\.\] \[--hidden\] \[--json\]/);
   const help = kadan('reopen', 'shellcase', '--help');
   assert.equal(help.status, 0);
   assert.match(help.stdout, /사용법: kadan reopen/);
@@ -591,4 +591,104 @@ test('[7b12184c-2] 실제 CLI: --as 값이 지금 설정에서 막혔으면 재�
   fs.writeFileSync(file, JSON.stringify(settings));
   const slept = kadan('sleep', role);
   assert.equal(slept.status, 0, slept.stdout + slept.stderr);
+});
+
+// 잠재우기 PR-2: 이름 여러 개와 --json. 번호([W…]·[T…])는 설계 문서 "PR-2 기대값 표"의 줄이다.
+test('[W2][W5][W16][T4] 실제 CLI: kadan wake --json 두 이름 — stdout은 JSON 한 덩어리, 상위부터 하나씩, 종료 0·2·1', {skip}, t => {
+  const s = setup(t, 'multi');
+  launch({HOLD: `${s.lock(A)},${s.rollout(A)}`}, s, 'kadan-multitop', 'multitop');
+  fs.rmSync(s.ready, {force: true});
+  launch({HOLD: `${s.lock(B)},${s.rollout(B)}`}, s, 'kadan-multisub', 'multisub');
+  const table = path.join(s.dir, 'hierarchy.json');
+  fs.writeFileSync(table, JSON.stringify({multitop: '@user', multisub: 'multitop'}));
+  appendLedger({kind: 'hierarchy-loaded', path: table, by: 'fixture'});
+  const slept = kadan('sleep', 'multitop', 'multisub', '--json');
+  assert.equal(slept.status, 0, slept.stdout + slept.stderr);
+  assert.deepEqual(JSON.parse(slept.stdout).results.map(item => [item.role, item.result]),
+    [['multisub', 'slept'], ['multitop', 'slept']], '재우기는 하위 → 상위');
+
+  // 적은 순서는 하위 → 상위지만 깨우기는 상위부터 한다. 플래그 위치와 상관없이 --json은 값 없는 플래그다.
+  const woke = kadan('wake', '--json', 'multisub', 'multitop');
+  assert.equal(woke.status, 0, woke.stdout + woke.stderr);
+  const body = JSON.parse(woke.stdout);
+  assert.deepEqual(Object.keys(body), ['results'], 'stdout 전체가 JSON 한 덩어리다');
+  assert.deepEqual(body.results.map(item => [item.role, item.ok, item.result, item.runner, item.model, item.window,
+    item.rottieTerminalId, item.rottieTerminalIdReason, item.unheld, item.unheldSkipped]), [
+    ['multitop', true, 'woken', 'codex', 'test-model', 'manual', null, 'window-none', [], []],
+    ['multisub', true, 'woken', 'codex', 'test-model', 'manual', null, 'window-none', [], []]]);
+  assert.equal(tmuxFloor.alive('kadan-multitop') && tmuxFloor.alive('kadan-multisub'), true);
+  for (const item of body.results) assert.equal(String(tmuxFloor.pid(item.session)), String(item.panePid));
+  const lines = woke.stderr.split('\n');
+  const at = text => lines.findIndex(line => line.startsWith(text));
+  assert.ok(at('다시 열림: kadan-multitop') >= 0 && at('다시 열림: kadan-multitop') < at('다시 열림: kadan-multisub'));
+  assert.ok(lines.includes('깨움 2 · 거절 0 · 실패 0'), '사람용 줄은 모두 stderr다');
+  // 이 파일의 다른 시험이 같은 원장을 쓴다. 이 시험의 두 역할만 본다.
+  const reopened = () => readLedger().filter(e => e.kind === 'start' && e.reopenOf && e.role.startsWith('multi'));
+  const starts = reopened().map(e => e.role);
+  assert.deepEqual(starts, ['multitop', 'multisub'], '시작 줄도 상위가 먼저다');
+  assert.deepEqual(starts.map(role => of(`kadan-${role}`).at(-1).reopenConversation), [A, B], '각자 자기 대화로 열렸다');
+
+  // 이미 살아 있는 역할은 거절이다: --json 종료 2, 없으면 역할마다 한 줄 + 요약과 종료 1.
+  const again = kadan('reopen', 'multitop', 'multisub', '--json');
+  assert.equal(again.status, 2, again.stdout + again.stderr);
+  assert.deepEqual(JSON.parse(again.stdout).results.map(item => [item.role, item.result, item.code, item.forceable]),
+    [['multitop', 'refused', 'already-alive', false], ['multisub', 'refused', 'already-alive', false]]);
+  const plain = kadan('wake', 'multitop', 'multisub');
+  assert.equal(plain.status, 1);
+  assert.equal(plain.stdout, '깨움 0 · 거절 2 · 실패 0\n');
+  assert.match(plain.stderr, /깨우지 못함: multitop — 이미 살아 있다: kadan-multitop/);
+  assert.equal(reopened().length, 2, '거절은 원장 줄이 없다');
+});
+
+test('[S1][S2][S4][S5][S6] 실제 CLI: 잠든 역할에 보내면 깨우는 말로 안내한다 — 보관·종료 코드는 그대로', {skip}, t => {
+  const s = setup(t, 'mailnap');
+  launch({HOLD: `${s.lock(A)},${s.rollout(A)}`}, s, 'kadan-mailnap', 'mailnap');
+  // S5: 살아 있는 역할에게는 아무 줄도 더하지 않는다.
+  const live = kadan('mail', 'mailnap', '살아 있을 때');
+  assert.doesNotMatch(live.stderr, /잠들어 있습니다|꺼져 있습니다/);
+  const slept = kadan('sleep', 'mailnap', '--json');
+  assert.equal(slept.status, 0, slept.stdout + slept.stderr);
+  const line = '받는 역할 mailnap은(는) 잠들어 있습니다 — 깨우기: kadan wake mailnap';
+  // S1: 일반 우편 — 보관(종료 0)과 stdout 영수증은 그대로, stderr 한 줄만 바뀐다.
+  const mail = kadan('mail', 'mailnap', '자는 동안 온 우편');
+  assert.equal(mail.status, 0, mail.stdout + mail.stderr);
+  assert.ok(mail.stderr.split('\n').includes(line), mail.stderr);
+  assert.doesNotMatch(mail.stderr, /꺼져 있습니다|답을 기다리는 질문은/);
+  assert.equal(JSON.parse(mail.stdout.trim().split('\n').at(-1)).wake, 'watch-required');
+  // S2: 답을 기다리는 질문이면 사용자에게 한 번 알린다는 말을 같은 줄에 붙인다.
+  const asked = kadan('mail', 'mailnap', '--expect-reply', '자는 동안 온 질문');
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+  assert.ok(asked.stderr.split('\n').includes(`${line} · 답을 기다리는 질문은 kyle에게 한 번 알립니다`), asked.stderr);
+  // S4: 보관할 수 없는 --raw는 예전처럼 실패하고 같은 줄이 더해진다.
+  const raw = kadan('send', 'mailnap', '--raw', '날것');
+  assert.notEqual(raw.status, 0);
+  assert.ok(raw.stderr.split('\n').includes(line), raw.stderr);
+  // S6: 다시 열 번호가 없는 꺼진 역할에는 줄이 없다.
+  appendLedger({kind: 'start', floor: 'tmux', role: 'noconv', session: 'kadan-noconv', cwd: s.work, cmd: 'sleep 300',
+    panePid: 99999, by: 'test'});
+  appendLedger({kind: 'stop', role: 'noconv', session: 'kadan-noconv', by: 'test', conversationMissing: 'not-ai-runner'});
+  const none = kadan('mail', 'noconv', '번호 없는 역할');
+  assert.doesNotMatch(none.stderr, /잠들어 있습니다|꺼져 있습니다/);
+  // 깨우면 다시 살아 있는 역할이다(줄 없음). S3(일반 종료의 "꺼져 있습니다")는 위 왕복 시험이 고정한다.
+  assert.equal(kadan('wake', 'mailnap').status, 0);
+});
+
+test('[12ae6ec4-5] 실제 CLI: 잠든 역할에 답을 요청한 발령이 실패하면(보관 안 됨) 알린다는 말을 붙이지 않는다', {skip}, t => {
+  const s = setup(t, 'tasknap');
+  launch({HOLD: `${s.lock(A)},${s.rollout(A)}`}, s, 'kadan-tasknap', 'tasknap');
+  assert.equal(kadan('sleep', 'tasknap', '--json').status, 0);
+  const line = '받는 역할 tasknap은(는) 잠들어 있습니다 — 깨우기: kadan wake tasknap';
+  const mails = () => readLedger().filter(e => e.kind === 'send' && e.role === 'tasknap').length;
+  const before = mails();
+  // 발령은 보관할 수 없다: 실패하고 질문도 남지 않는다. 깨우는 법만 알린다.
+  const failed = kadan('send', 'tasknap', '--task', 'no-such-card', '--expect-reply', '답을 요청한 발령');
+  assert.notEqual(failed.status, 0);
+  assert.equal(mails(), before, '원장에 질문이 남지 않았다');
+  assert.ok(failed.stderr.split('\n').includes(line), failed.stderr);
+  assert.doesNotMatch(failed.stderr, /답을 기다리는 질문은 kyle에게 한 번 알립니다/);
+  // 대조: 실제로 보관된 질문(mail --expect-reply)에는 지금처럼 붙는다.
+  const asked = kadan('mail', 'tasknap', '--expect-reply', '보관되는 질문');
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+  assert.equal(mails(), before + 1);
+  assert.ok(asked.stderr.split('\n').includes(`${line} · 답을 기다리는 질문은 kyle에게 한 번 알립니다`), asked.stderr);
 });

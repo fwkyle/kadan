@@ -21,6 +21,7 @@ import { tmux } from "../floor-tmux.mjs";
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
+import { sleepStop } from "../lifecycle-tail.mjs";
 import { readActiveHierarchy } from "../hierarchy-register.mjs";
 import { isPeerSuperMail } from "../peer-mail.mjs";
 import { humanIdleMsFor, isStorableMailHold } from "../notification-guard.mjs";
@@ -135,10 +136,17 @@ function deliverMessage(argv, flags, command) {
     const owner = sessionOwner(entries, session, recipient);
     // 받는 역할이 꺼져 있고(현재 세대 시작 기록 없음) stop 기록에 다시 열 대화 번호가 있으면, 보관·실패 결과는 그대로 두고
     // 다시 여는 명령 한 줄만 stderr에 더한다. 이미 읽은 원장 배열만 보고, 살아 있는 수신자에게는 아무 계산도 하지 않는다.
-    reopenHint = () => {
+    reopenHint = ({stored = false} = {}) => {
       try {
-        if (!owner.start && canReopen(entries, session, recipient))
-          console.error(`받는 역할 ${recipient}은(는) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan reopen ${recipient}`);
+        if (!owner.start && canReopen(entries, session, recipient)) {
+          // 잠든 역할(kadan sleep)은 깨우는 말로 알린다. 답을 기다리는 질문이 실제로 보관됐을 때만(stored) 감시기가
+          // 사용자에게 한 번 알린다는 것도 붙인다. 전송이 실패해 질문이 남지 않았으면(발령·--raw) 붙이지 않는다.
+          const asleep = sleepStop(entries, session) !== null;
+          const noticed = stored && flags['expect-reply'] === true ? ' · 답을 기다리는 질문은 kyle에게 한 번 알립니다' : '';
+          console.error(asleep
+            ? `받는 역할 ${recipient}은(는) 잠들어 있습니다 — 깨우기: kadan wake ${recipient}${noticed}`
+            : `받는 역할 ${recipient}은(는) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan reopen ${recipient}`);
+        }
       } catch { /* 안내는 선택이다 */ }
     };
     // 바로 넣을 수 없어 보관할 수 있는 우편: 발령(--task)·--raw는 보관하지 않는다.
@@ -160,7 +168,7 @@ function deliverMessage(argv, flags, command) {
       console.log(JSON.stringify({...stored, wake:'watch-required',
         note:'우편 보관됨. 감시기가 안전한 입력 대기 때 알립니다. 저장은 착수·완료가 아닙니다.'}));
       loadHint();
-      reopenHint();
+      reopenHint({stored: true});
     };
     const expectedPid=recordedPid(owner.start);
     // 일반 우편도 현재 세대의 시작 PID가 없으면 기존 보관·감시기 안내 경로를 쓴다.
