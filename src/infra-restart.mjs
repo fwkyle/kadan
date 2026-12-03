@@ -15,6 +15,7 @@ export const RESTART_STABLE_MS = 3_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // deps: stop(target) · start(target) → 'started'|'restored'|'reused'|… · verify(target, sinceMs) → boolean · notify(message, opts) · record(entry) · lock(opts)
+//   leftovers(target)(선택) → 띄우지 못하게 막은 같은 이름 프로세스의 PID 목록. 있으면 실패 글에 싣고, 알림에 "자동으로 살아난다"를 붙이지 않는다.
 // byRole: 부른 역할 이름(역할 세션이면) 또는 null(사람). now: 시각 함수.
 // 반환 {ok, code, result, message}. 던지지 않는다. 재시도하지 않는다.
 export async function restartInfra({ home, target, byRole = null, deps, now = Date.now, waitMs = RESTART_VERIFY_MS, pollMs = 500, stableMs = RESTART_STABLE_MS }) {
@@ -47,9 +48,10 @@ export async function restartInfra({ home, target, byRole = null, deps, now = Da
 
     const by = byRole ?? '사람';
     const entry = (result, extra = {}) => ({ kind: 'revive', target, reason: 'restart', result, by, ...extra, t: new Date(now()).toISOString() });
-    const fail = (result, message) => {
+    // tail: 알림 끝에 붙는 안내. 기본은 "자동 되살리기가 살린다"이고, 같은 이름 프로세스가 남은 실패만 다른 글을 넘긴다.
+    const fail = (result, message, tail = '다음 자동 되살리기 주기(약 1분)가 살립니다. 안 살아나면 kadan up.') => {
       let alerted = true;
-      try { deps.notify(`${label} 재시작이 ${result === 'unverified' ? '살아났는지 확인하지 못했습니다' : '실패했습니다'}(${message}). 다음 자동 되살리기 주기(약 1분)가 살립니다. 안 살아나면 kadan up.`, { ring: true, key: `infra-restart:${target}` }); }
+      try { deps.notify(`${label} 재시작이 ${result === 'unverified' ? '살아났는지 확인하지 못했습니다' : '실패했습니다'}(${message}). ${tail}`, { ring: true, key: `infra-restart:${target}` }); }
       catch { alerted = false; }
       try { deps.record(entry(result, { message: String(message).slice(0, 200), ...(alerted ? {} : { notified: false }) })); } catch { /* 기록 실패는 결과를 바꾸지 않는다 */ }
       return { ok: false, code: 1, result, message: `${label} 재시작 ${result === 'unverified' ? '확인 시간 초과(모름)' : '실패'}: ${message}` };
@@ -59,7 +61,17 @@ export async function restartInfra({ home, target, byRole = null, deps, now = Da
     const sinceMs = now();
     let started;
     try { started = deps.start(target); } catch (error) { return fail('failed', `시작 실패: ${error.message}`); }
-    if (!['started', 'restored'].includes(started)) return fail('failed', `이전 프로세스가 아직 남아 있거나 시작하지 못함(${started})`);
+    if (!['started', 'restored'].includes(started)) {
+      // 같은 이름 프로세스가 남아 띄우지 못했으면 그 PID와 풀리는 방법을 싣는다. 이 경우 자동 되살리기(kadan up --auto)와 kadan up도
+      // 이름을 보고 띄우지 않으므로 "자동으로 살아난다"는 안내를 붙이지 않는다 — 사람이 기다리기만 하지 않게.
+      let left = [];
+      try { left = deps.leftovers?.(target) ?? []; } catch { left = []; }
+      if (left.length) {
+        return fail('failed', `이전 ${label} 프로세스가 아직 남아 있음: PID ${left.join(', ')} — 운영 ${label}인지 확인 뒤 끄고 다시 kadan restart ${target}`,
+          `남아 있는 동안은 자동 되살리기도 kadan up도 ${label}를 띄우지 않습니다.`);
+      }
+      return fail('failed', `이전 프로세스가 아직 남아 있거나 시작하지 못함(${started})`);
+    }
     const deadline = Date.now() + waitMs;
     let alive = false;
     for (;;) {

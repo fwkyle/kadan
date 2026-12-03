@@ -133,14 +133,15 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     else delete state[LEFTOVER_KEY];
     if (JSON.stringify(state[LEFTOVER_KEY] ?? null) !== before) writeState(state);
   };
-  // 감시기를 띄우고, 같은 이름 프로세스가 남아 띄우지 못했으면('reused') 남은 PID를 결과 글에 싣는다. 재시작 본체가 이 글을 실패 글·
-  // 알림·원장 기록에 그대로 옮긴다. 판단은 바꾸지 않는다(새로 띄우지 않는다) — 무엇을 확인·끄면 풀리는지만 보이게 한다.
+  // 감시기를 띄우고, 같은 이름 프로세스가 남아 띄우지 못했으면('reused') 그 PID를 적어 둔다. 재시작 본체가 leftovers()로 받아 실패 글·
+  // 알림·원장 기록에 싣는다. 판단은 바꾸지 않는다(새로 띄우지 않는다) — 무엇을 확인·끄면 풀리는지만 보이게 한다.
+  let watchLeftPids = [];
   const startWatchReporting = (running, outsidePids) => {
+    watchLeftPids = [];
     const result = startWatch({ running, outsidePids });
     if (result !== "reused") return result;
-    let pids = [];
-    try { pids = running().map((p) => p.pid); } catch { /* 목록을 다시 읽지 못하면 PID 없이 지금 글 그대로 */ }
-    return pids.length ? `reused: 남은 같은 이름 프로세스 PID ${pids.join(", ")} — 운영 감시기인지 확인 뒤 끄고 다시 kadan restart watch` : result;
+    try { watchLeftPids = running().map((p) => p.pid); } catch { /* 목록을 다시 읽지 못하면 PID 없이 지금 글 그대로 */ }
+    return result;
   };
   const flags = {};
   let fixedPort = port;
@@ -192,6 +193,8 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     insideTarget: (target) => insideSession(target),
     // 이번 재시작이 본 "kadan-watch 세션 밖의 같은 이름 프로세스" PID(감시기 재시작만). 재시작 본체가 결과·기록에 경고로 싣는다.
     outsiders: (target) => target === "watch" ? [...watchOutsiders] : [],
+    // 이번 재시작에서 감시기를 띄우지 못하게 막은 같은 이름 프로세스의 PID(없으면 빈 목록).
+    leftovers: (target) => target === "watch" ? [...watchLeftPids] : [],
     // 살아 있으면 프로세스 표식(같은 표식이 안정 구간 뒤에도 보여야 성공), 아니면 null.
     verify: async (target) => {
       const session = sessionName(target);
