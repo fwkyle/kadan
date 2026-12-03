@@ -105,7 +105,15 @@ export function relaunchPreview({home, floor, workKey = null, readEntries = read
   const entries = readEntries(home);
   const assigned = assignedWorks(home, works, entries);
   const out = {settingsRevision: settings?.revision ?? null, checked: 0, ok: 0, relaunch: [], fallbackOk: []};
-  for (const live of liveSessions(entries, floor)) {
+  const lives = liveSessions(entries, floor);
+  // 직접 지정(--as) 검수자의 검수 대상 작업자: 살아 있으면 지금 세대의 모델(발령 검사와 같은 판정에 쓴다).
+  const reviewWorker = reviewFor => {
+    const worker = lives.find(item => item.session === (reviewFor?.session ?? `kadan-${reviewFor?.role}`));
+    if (!worker) return {alive: false};
+    const found = inspectCardSendIdentity({entries: worker.entries, session: worker.session, currentPid: worker.pid});
+    return {alive: true, model: found.ok ? found.model : null};
+  };
+  for (const live of lives) {
     const identity = inspectCardSendIdentity({entries: live.entries, session: live.session, currentPid: live.pid});
     const profile = identity.ok ? identity.launch.roleProfile : null;
     if (!GUARDED_PROFILES.includes(profile)) continue;
@@ -116,7 +124,7 @@ export function relaunchPreview({home, floor, workKey = null, readEntries = read
     if (workKey && !mine.size) continue;
     for (const work of mine.size ? mine.values() : [null]) {
       const workPreset = work?.preset ?? null, hasWork = Boolean(work);
-      const guard = inspectDispatchRunnerGuard({home, role, session: live.session, profile, identity, workPreset, hasWork, readSettingsFn});
+      const guard = inspectDispatchRunnerGuard({home, role, session: live.session, profile, identity, workPreset, hasWork, readSettingsFn, reviewWorker});
       out.checked++;
       const item = {
         role, session: live.session, profile, work: work?.key ?? null,

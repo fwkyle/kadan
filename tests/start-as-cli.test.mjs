@@ -118,7 +118,7 @@ test('A1·A2·A4·A6 --as 거절은 모두 세션을 만들기 전이다: 문법
       ['x-preset', ['--profile', 'worker', ...AS, '--preset', 'P'], /--as는 .*--preset.*함께 쓸 수 없다/],
       ['x-work', ['--profile', 'worker', ...AS, '--work', 'repo-a/w'], /--as는 .*--work.*함께 쓸 수 없다/],
       ['x-hard', ['--profile', 'worker', ...AS, '--difficulty', 'hard'], /--difficulty hard는 .*--as.*함께 쓸 수 없다|--as는 .*--difficulty hard.*함께 쓸 수 없다/],
-      ['x-noprofile', [...AS], /--as는 --profile worker\|reviewer\|conductor\|super에서만 쓴다/],
+      ['x-noprofile', [...AS], /--as는 --profile <worker\|reviewer\|conductor\|super>와 함께 쓴다/],
       ['x-비서', ['--profile', 'secretary', ...AS], /--as는 --profile worker\|reviewer\|conductor\|super에서만 쓴다/],
     ];
     for (const [role, args, pattern] of cases) r.refused(r.run('start', role, ...args), role, pattern);

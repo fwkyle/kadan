@@ -13,7 +13,7 @@ import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, checkConversationSpec, swapModelSlots} from './runner-table.mjs';
 import {PROFILE_ROLES, launchFor, launchForHard} from './runner-settings.mjs';
 import {MACHINE_ROLES, hasMachine, settingsCells} from './runner-slots.mjs';
-import {asCarryCells, isAsStart} from './start-as.mjs';
+import {asCarryCells, assertAsRelaunchAllowed, isAsStart} from './start-as.mjs';
 import {confirmPaneConversation} from './role-conversation.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
@@ -146,6 +146,12 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   const insideHome = workdirInsideHome(start.cwd, home);
   if (insideHome) fail(workdirInsideHomeMessage(insideHome));
   const launch = flags[MODEL_FROM_SETTINGS] === true ? settingsLaunch({start, settings, harness}) : null;
+  // 직접 지정(--as) 세션을 같은 모델로 다시 띄우기 전에 그 값을 지금 설정으로 다시 검사한다(끄기 전). 띄운 뒤 막았거나 목록에서 뺀 모델은
+  // 저장된 명령으로 다시 뜨지 않는다. 설정값으로 바꾸는 재시작(--model-from-settings)은 대상이 아니다.
+  if (!launch) {
+    try { assertAsRelaunchAllowed(settings, start, `kadan restart ${role} --${MODEL_FROM_SETTINGS}로 설정값으로 다시 띄우세요`); }
+    catch (error) { fail(error.message); }
+  }
 
   // 1) 지금 이 pane이 실제로 연 대화를 표의 방식으로 확정한다. 확정 못 하면 끄지 않고 거절한다.
   // kadan stop도 같은 함수로 찾는다(role-conversation.mjs — 본체 사슬이 연 파일만 후보다).

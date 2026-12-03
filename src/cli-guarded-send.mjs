@@ -163,7 +163,14 @@ export function guardedSend({
         if (work.preset) workPreset = work.preset;
       }
     } catch { /* 업무를 못 읽으면 미연결로 두고 기존 검사를 따른다 */ }
-    runnerGuard = inspectDispatchRunnerGuard({ home, role, session, identity, profile: guardProfile, phaseProfile, allowOldRunner, workPreset, hasWork });
+    // 직접 지정(--as) 검수자: 검수 대상 작업자의 지금 세대를 이미 읽은 원장과 바닥으로 확인해 넘긴다(원장을 새로 읽지 않는다).
+    const reviewWorker = reviewFor => {
+      const workerSession = typeof reviewFor?.session === "string" && reviewFor.session ? reviewFor.session : `kadan-${reviewFor?.role}`;
+      if (!selectedFloor.alive(workerSession)) return { alive: false };
+      const worker = inspectCardSendIdentity({ entries, session: workerSession, currentPid: selectedFloor.pid(workerSession) });
+      return { alive: true, model: worker.ok ? worker.model : null };
+    };
+    runnerGuard = inspectDispatchRunnerGuard({ home, role, session, identity, profile: guardProfile, phaseProfile, allowOldRunner, workPreset, hasWork, reviewWorker });
     if (runnerGuard.result === "reject") {
       const error = new Error(runnerGuard.message);
       error.code = "KADAN_STALE_RUNNER";

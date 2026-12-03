@@ -12,7 +12,7 @@
 // 비용: 원장 읽기 2번(처음 고를 때·세션을 만들기 직전 다시 확인), 설정 읽기 1번. 한 번 돌고 끝나는 명령이다.
 // 원장이 10배면 이 두 번의 읽기가 각각 10배가 된다. 일반 start·stop은 이 명령의 잠금을 쓰지 않으므로, 잠금이 아니라
 // 다시 읽기로 "확인하는 사이 다른 세대가 떴다 꺼진" 경우를 막는다.
-import {asCarryCells} from './start-as.mjs';
+import {asCarryCells, assertAsRelaunchAllowed} from './start-as.mjs';
 import fs from 'node:fs';
 import {startDigest, withRecoveryLock} from './secretary-resume.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -99,6 +99,11 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
     try { models = deps.modelChoices(settings, harness); }
     catch (error) { fail(`${harness}의 모델 목록을 읽지 못해 다시 열지 않는다: ${error.message}`); }
     if (!models.has(model)) fail(`이 모델(${model})은 지금 설정의 ${harness} 모델 목록에 없다 — 같은 모델로 다시 열 수 없다`);
+    // 직접 지정(--as) 세션은 그 값을 지금 설정으로 다시 검사한다(차단 포함). 막힌 모델로는 다시 열지 않는다.
+    try {
+      assertAsRelaunchAllowed(settings, start,
+        `막힌 모델로는 다시 열지 않는다. kadan start ${role} --profile ${start.roleProfile ?? '<프로필>'}로 설정값으로 새로 띄우세요`);
+    } catch (error) { fail(error.message); }
 
     let isDirectory = false;
     try { isDirectory = fs.statSync(start.cwd).isDirectory(); } catch { /* 없으면 아래에서 거절 */ }

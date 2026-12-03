@@ -11,24 +11,26 @@
 // - 시작 기록: launchSource "override" + overrideKind "as" + runnerChoice. launchSource에 새 값을 만들지 않는다 — 이 값을 읽는 곳
 //   (비교 보고서·세션 출처 분류)이 값 목록을 고정해 두어, 새 값은 옛 화면에서 "귀속 불명"으로 보인다.
 import {launchIdentityOf} from './ai-identity.mjs';
-import {PROFILE_ROLES, checkChoice, fillLaunchCommand, parseFallbackSpec} from './runner-settings.mjs';
+import {PROFILE_ROLES, checkChoice, fillLaunchCommand} from './runner-settings.mjs';
 
 export const AS_KIND = 'as';
 export const AS_PROFILES_MESSAGE = '--as는 --profile worker|reviewer|conductor|super에서만 쓴다';
 // 이 시작 기록이 --as로 띄운(또는 그것을 이어 적은) 세션의 것인가.
 export const isAsStart = start => start?.overrideKind === AS_KIND;
-export const shownChoice = value => [value?.runner, value?.model, value?.effort ?? '강도 없음'].join(' · ');
+const shown = value => [value?.runner, value?.model, value?.effort ?? '강도 없음'].join(' · ');
 
 // '실행기:모델[:강도]' 하나 → {runner, model, effort?}. 쉼표로 여러 개, 빈 칸, 남는 칸은 거절한다.
+// 대체 후보 문법(parseFallbackSpec)과 같은 꼴이지만 빈 칸을 받지 않는다: 끝의 빈 강도 칸(`모델:`)도 문법 오류다 —
+// 강도를 적으려다 빠뜨린 것을 강도 없는 지정으로 읽지 않는다.
 export function parseAsSpec(text) {
   const shape = '--as에는 실행기:모델[:강도] 하나만 준다(예: --as codex:<모델>:high)';
   if (typeof text !== 'string' || !text.trim()) throw new Error(shape);
-  const parts = text.split(',').map(part => part.trim());
-  if (parts.length !== 1) throw new Error(`${shape} — 쉼표로 여러 개를 줄 수 없다: ${text}`);
-  let items;
-  try { items = parseFallbackSpec(parts[0]); } catch { throw new Error(`${shape} — 받은 값: ${text}`); }
-  if (items.length !== 1) throw new Error(`${shape} — 받은 값: ${text}`);
-  return items[0];
+  if (text.includes(',')) throw new Error(`${shape} — 쉼표로 여러 개를 줄 수 없다: ${text}`);
+  const fields = text.trim().split(':');
+  if (fields.length < 2 || fields.length > 3 || fields.some(field => !field.trim() || field !== field.trim()))
+    throw new Error(`${shape} — 빈 칸이나 남는 칸이 있다: ${text}`);
+  const [runner, model, effort] = fields;
+  return {runner, model, ...(effort ? {effort} : {})};
 }
 
 // 고른 값을 검사하고 실행 명령을 만든다. 반환 꼴은 설정값 기동(launchFor)과 같되 프리셋 칸이 없다.
@@ -60,4 +62,18 @@ export function asCarryCells(start, relaunched) {
   if (!read?.ok || read.harness !== start.runnerChoice.runner || read.model !== start.runnerChoice.model) return {};
   return {launchSource: 'override', overrideKind: AS_KIND, runnerChoice: start.runnerChoice,
     ...Object.fromEntries(CARRIED.filter(key => start[key] != null).map(key => [key, start[key]]))};
+}
+
+// 모델을 바꾸지 않고 다시 띄우기 전에(재시작·다시 열기·복원) --as 값을 지금 설정으로 다시 검사한다. --as 세션이 아니면 아무것도 하지 않는다.
+// 띄운 뒤 그 모델을 막았거나 목록에서 뺐으면 던진다: 저장된 명령으로 막힌 모델이 다시 뜨지 않게 한다(첫 시작·발령과 같은 checkChoice).
+// hint: 부르는 쪽이 줄 다음 행동 안내(설정값으로 다시 띄우는 명령).
+export function assertAsRelaunchAllowed(settings, start, hint) {
+  if (!isAsStart(start)) return;
+  const refuse = why => { throw new Error(`직접 지정(--as) 값(${shown(start.runnerChoice)})으로 다시 띄울 수 없다 — ${why} — ${hint}`); };
+  if (!settings) refuse('실행 모델 설정을 읽지 못해 다시 검사할 수 없다');
+  const choice = start.runnerChoice;
+  if (!choice || typeof choice.runner !== 'string' || typeof choice.model !== 'string') refuse('직접 지정 값(runnerChoice)이 시작 기록에 없다');
+  const role = PROFILE_ROLES[start.roleProfile];
+  if (!role) refuse(`시작 기록의 프로필(${start.roleProfile ?? '없음'})로는 검사할 수 없다`);
+  try { checkChoice(settings, role, choice); } catch (error) { refuse(error.message); }
 }

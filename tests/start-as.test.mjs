@@ -204,7 +204,8 @@ function dispatchRig(start, {difficulty, settings = asSettings(), workPreset = n
   const lines = [], original = console.error;
   console.error = (...args) => lines.push(args.join(' '));
   try {
-    guardedSend({floor: {name: 'fake', alive: () => true, pid: () => String(start.panePid), send: () => ({})}, session: start.session, role: start.role,
+    // 가짜 바닥: 보내는 대상 세션만 살아 있다(검수 대상 작업자는 꺼져 있어 시작 때 기록한 계열로 판단된다).
+    guardedSend({floor: {name: 'fake', alive: session => session === start.session, pid: () => String(start.panePid), send: () => ({})}, session: start.session, role: start.role,
       message: '시험', taskId: card.id, recordedPid: String(start.panePid), env: {...process.env, KADAN_HOME: home, KADAN_ROLE: 'lead'},
       ...(workKey ? {mailContext: {workKey, executionKey: card.key}} : {}),
       readEntries: () => readLedger(home), record: entry => appendLedger(entry, home), saveBody: () => {}});

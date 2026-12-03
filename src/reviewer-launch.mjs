@@ -71,6 +71,11 @@ export function reviewerLaunchAs({settings, entries, workerRole, workerSession, 
   if (!identity.ok) throw new Error(`검수자 시작 거절: 작업자 실행 모델 확인 실패 — ${identity.message}`);
   const family = modelFamily(identity.model, settings?.families);
   if (!family) throw new Error(`검수자 시작 거절: 작업자 ${identity.model}의 계열을 모른다`);
+  // 작업자가 고정한 프리셋(업무·지정·비교)이 지금 설정에 없으면 reviewerLaunch와 같이 거절한다: 사라진 이름을 검수자 기록에 잇지 않는다.
+  // 프리셋이 있고 검수자 값만 비어 있는 것은 괜찮다(직접 지정은 프리셋의 검수자 값을 읽지 않는다).
+  const workerPinned = identity.launch.compareMode ? identity.launch.settingsPreset
+    : identity.launch.presetSource && identity.launch.settingsPreset ? identity.launch.settingsPreset : null;
+  if (workerPinned && !Object.hasOwn(settings?.presets ?? {}, workerPinned)) throw new Error(`검수자 시작 거절: 없는 프리셋: ${workerPinned}`);
   const candidate = launchAs(settings, 'reviewer', choice);
   const other = modelFamily(candidate.model, settings.families);
   if (!other) throw new Error(`검수자 시작 거절: 지정한 ${candidate.model}의 계열을 모른다 — 작업자와 다른 계열인지 확인할 수 없다(설정의 families 규칙에 없는 이름)`);

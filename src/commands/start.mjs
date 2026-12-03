@@ -96,6 +96,8 @@ export function cmdStart(argv, flags) {
       if (given !== undefined) die(`--as는 ${name} 함께 쓸 수 없다`, 2);
     }
     if (flags.difficulty === "hard") die("--as는 --difficulty hard와 함께 쓸 수 없다 — 어려운 일 작업자 자리는 프리셋 값으로 띄운다", 2);
+    // 프로필은 명령줄에 직접 적어야 한다: 역할 설정에 등록된 프로필로 조용히 정해지지 않게 한다(kadan super --as는 프로필을 넘긴다).
+    if (typeof flags.profile !== "string" || !flags.profile.trim()) die("--as는 --profile <worker|reviewer|conductor|super>와 함께 쓴다(명령줄에 직접 적는다)", 2);
     if (!Object.hasOwn(PROFILE_ROLES, roleProfile ?? "")) die(AS_PROFILES_MESSAGE, 2);
     if (reusing) die("--as는 역할을 새로 띄울 때만 쓴다 — 살아 있는 세션은 바꾸지 않는다", 2);
     try { asChoice = parseAsSpec(flags.as); } catch (error) { die(error.message, 2); }
