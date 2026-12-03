@@ -27,8 +27,9 @@
 // - 설정 파일은 바뀌었는데 원장에 적지 못한 틈(원장 기록 실패·교체 직후 중단): 순서는 "남은 기록" 파일(runner-settings.migrate-pending.json,
 //   권한 600)에 원장에 적을 사건 전체를 먼저 쓰기 → 설정 교체 → 원장 → 남은 기록 치우기다. 남은 기록을 쓰지 못하면 설정을 바꾸지
 //   않는다. 다음 이주·되돌리기 명령은 저장 잠금 안에서 원장을 다시 읽어, 그 사건이 원장에 없으면 먼저 채운다(refilled 표시, revision
-//   그대로). 정리로 지운 값·되돌리기 사건처럼 파일만 봐서는 알 수 없는 것도 이 파일에 있다. 교체 전에 끊겨 지금 파일과 맞지 않는
-//   남은 기록(revision이 파일보다 크다·그 revision을 다른 쓰기가 가져갔다·machine 유무가 사건과 어긋난다)은 버린다.
+//   그대로). 정리로 지운 값·되돌리기 사건처럼 파일만 봐서는 알 수 없는 것도 이 파일에 있다. 남은 기록에는 교체 뒤 설정 파일 내용의
+//   sha256을 함께 적고, 다시 칠 때 지금 설정 파일의 sha256이 그 값과 같을 때만 그 기록으로 채운다. 다르면(교체 전에 끊겼다·그 뒤
+//   다른 쓰기가 파일을 바꿨다) 그 기록은 지금 파일의 결과가 아니므로 버리고 지금 파일 기준으로 간다.
 //   남은 기록 파일이 없는데 machine.migratedFrom의 이주 사건이 원장에 없으면 검증된 백업에서 지운 값을 읽어 채우고, 백업이 없거나
 //   검증에 실패하면 채우지 않고 거절한다(지운 값 없는 사건을 만들지 않는다).
 // - 잠금 밖에서 본 조건은 저장 잠금 안에서 다시 본다: 비교 모드, 남은 기록, 지울 값.
@@ -37,6 +38,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {runnersMigrateDryRun} from './autopilot-guard.mjs';
 import {lastStartFor, sessionName} from './cli-basics.mjs';
 import {COMPARE_OFF_HINT} from './compare-policy.mjs';
@@ -52,7 +54,9 @@ import {watchProcessName} from './watch-system.mjs';
 
 const SUMMARY_PATH = '/api/dashboard/summary';
 export const backupPath = (home, revision) => path.join(home, `runner-settings.before-machine.r${revision}.json`);
-// 남은 기록: 설정 파일은 바꿨는데 아직 원장에 적지 못한 이주 계열 사건 하나.
+// 남은 기록: 설정 파일은 바꿨는데 아직 원장에 적지 못한 이주 계열 사건 하나. 사건의 칸들에 settingsSha256(교체 뒤 설정 파일 내용의
+// sha256) 한 칸을 더해 적는다. 그 칸은 원장 사건에는 싣지 않는다.
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export const pendingPath = home => path.join(home, 'runner-settings.migrate-pending.json');
 
 // 한 벌(source)에서 names 가운데 값이 있는 칸만. 목록 칸은 빈 목록을 값 없음으로 본다(nonEmpty).
@@ -172,7 +176,6 @@ function dashboardCheck({deps}) {
 
 const SKIPPED = ok('되돌리기는 확인하지 않는다 — 되돌린 파일은 옛 코드도 읽는다');
 const NOTHING = '바뀐 것 없음';
-const migrateEvents = entries => entries.filter(entry => entry?.kind === 'runner-settings' && (entry.action === 'migrate' || entry.action === 'migrate-undo'));
 
 // 원본을 백업 파일로 남긴다(원본 바이트 그대로, 권한 600). 같은 revision의 백업이 이미 있으면 원본과 같은 바이트·권한 600인지
 // 확인하고 그대로 쓴다. 아니면 저장 전에 거절한다 — 덮어쓰지 않고, 옛 값을 담지 않은 파일을 백업으로 믿지도 않는다.
@@ -237,7 +240,8 @@ const tidyPending = home => { try { clearPending(home); } catch { /* 다음 실�
 
 // 원장에 빠진 이주 계열 사건을 채운다(설정 파일은 건드리지 않는다, revision 그대로). 저장 잠금 안에서 원장을 다시 읽어 정하므로
 // 같은 누락을 본 두 호출이 함께 와도 한 번만 채운다. 채웠으면 그 사건의 action·revision을, 채울 것이 없으면 null을 돌려준다.
-// (1) 남은 기록 파일이 있으면 그 사건이 원장에 있는지 보고, 없으면 채운다(되돌리기·정리 사건과 지운 값이 여기에 있다).
+// (1) 남은 기록 파일이 있고 그 기록의 지문(교체 뒤 설정 파일 내용의 sha256)이 지금 설정 파일과 같으면, 그 사건이 원장에 있는지 보고
+//     없으면 채운다(되돌리기·정리 사건과 지운 값이 여기에 있다). 지문이 다르거나 없으면 그 기록은 지금 파일의 결과가 아니다 — 버린다.
 // (2) 남은 기록 파일이 없는 이주 재실행: machine.migratedFrom의 이주 사건이 원장에 없으면 검증된 백업에서 지운 값을 읽어 채운다.
 //     백업이 없거나 검증에 실패하면 거절한다. 되돌리기에서는 이 추정을 하지 않는다(백업이 상해도 되돌리기는 막지 않는다).
 function recoverGap(home, {undo, by, reason, record, readEntries}) {
@@ -246,18 +250,17 @@ function recoverGap(home, {undo, by, reason, record, readEntries}) {
     if (!current) return null;
     const pending = readPending(home);
     let events;
-    // 설정 변경 사건 전체(이주 계열만이 아니다): 남은 기록의 revision을 다른 쓰기가 가져갔는지도 본다.
     const recorded = match => (events ??= readEntries().filter(entry => entry?.kind === 'runner-settings')).some(match);
     let event = null;
     if (pending) {
-      if (recorded(entry => entry.action === pending.action && entry.revision === pending.revision)) { clearPending(home); return null; }
-      // 남은 기록은 설정 교체 전에 쓴다. 교체 전에 끊겼으면 지금 파일과 맞지 않는다 — 버리고(그 사건은 일어나지 않았다) 정상으로 간다.
-      // 버리는 조건은 셋: revision이 파일보다 크다 / 그 revision을 다른 종류의 쓰기가 가져갔다(원장에 있다) / machine 칸의 유무가
-      // 사건과 어긋난다(이주·정리 뒤에는 있어야 하고 되돌리기 뒤에는 없어야 한다). machine 안의 출처 표시는 보지 않는다.
-      const stale = pending.revision > current.revision
-        || recorded(entry => entry.revision === pending.revision && entry.action !== pending.action)
-        || (pending.action === 'migrate-undo' ? hasMachine(current) : !hasMachine(current));
-      if (stale) clearPending(home); else event = pending;
+      // 남은 기록은 설정 교체 전에 쓰고, 교체 뒤 설정 파일 내용의 지문을 함께 적는다. 지금 파일의 지문이 그 값과 같을 때만 이 기록이
+      // 지금 파일을 만든 쓰기의 것이다. 다르면(교체 전에 끊겼다·그 뒤 다른 쓰기가 파일을 바꿨다·지문 없는 옛 기록) 버린다 —
+      // revision 번호나 원장만으로는 같은 번호를 가져간 다른 쓰기와 가리지 못한다.
+      const {settingsSha256, ...kept} = pending;
+      const mine = typeof settingsSha256 === 'string' && settingsSha256 === sha256(fs.readFileSync(settingsPath(home)));
+      if (!mine) clearPending(home);
+      else if (recorded(entry => entry.action === kept.action && entry.revision === kept.revision)) { clearPending(home); return null; }
+      else event = kept;
     }
     if (!event && !undo && hasMachine(current)) {
       const from = current.machine.migratedFrom;
@@ -325,7 +328,8 @@ export function runMigrate(home, {args = [], flags = {}, by, role = null, record
   // 순서: 남은 기록(원장에 적을 사건 전체) 쓰기 → 설정 교체 → 원장 → 남은 기록 치우기. 남은 기록을 쓰지 못하면 설정을 바꾸지 않는다
   // (change의 beforeWrite가 던지면 교체가 일어나지 않는다). 교체 직후 끊기거나 원장 기록이 실패해도 다음 실행이 이 기록으로 채운다.
   const meta = {revision: flags.revision, by, reason: flags.reason,
-    beforeWrite: entry => writePending(home, entry), record: entry => { record(entry); tidyPending(home); }};
+    beforeWrite: (entry, {text}) => writePending(home, {...entry, settingsSha256: sha256(text)}),
+    record: entry => { record(entry); tidyPending(home); }};
   // 잠금 밖에서 본 조건을 저장 잠금 안에서 다시 본다.
   const recheck = draft => {
     if (draft.compare?.enabled) throw new Error(compareCheck(draft).reason);

@@ -361,9 +361,11 @@ export function editFallback(list, {op, index, item}) {
   return next;
 }
 
+// 설정 파일에 쓰는 글. write와 change의 beforeWrite가 같은 글을 쓴다(교체 뒤 파일 내용의 지문을 교체 전에 알 수 있게).
+const fileText = value => JSON.stringify(value, null, 2) + '\n';
 function write(home, value) {
   const file = settingsPath(home), tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', {mode: 0o600});
+  fs.writeFileSync(tmp, fileText(value), {mode: 0o600});
   fs.renameSync(tmp, file);
 }
 
@@ -483,8 +485,8 @@ function writeKeepingOpenWorkPresets(home, current, next) {
 }
 
 // 설정 한 곳을 고치는 공통 경로: revision 대조 → 변경 → 계열 확인 → (이름이 사라지면 열린 업무 참조 확인과 함께) 저장 → 원장 사건.
-// beforeWrite(선택): 모든 검사가 끝나고 설정 파일을 바꾸기 바로 앞에, 원장에 적을 사건을 그대로 받아 부른다. 던지면 설정을 바꾸지
-// 않는다(이주 명령이 "아직 원장에 적지 못한 사건"을 교체 전에 남기는 데 쓴다).
+// beforeWrite(선택): 모든 검사가 끝나고 설정 파일을 바꾸기 바로 앞에, 원장에 적을 사건과 교체 뒤 설정 파일의 글(text)을 받아 부른다.
+// 던지면 설정을 바꾸지 않는다(이주 명령이 "아직 원장에 적지 못한 사건"과 교체 뒤 파일의 지문을 교체 전에 남기는 데 쓴다).
 export function change(home, {revision, by, reason, record, action, beforeWrite}, apply) {
   if (!reason?.trim()) throw new Error('이유가 필요하다 (--reason)');
   return lockedSettings(home, () => {
@@ -501,7 +503,7 @@ export function change(home, {revision, by, reason, record, action, beforeWrite}
     next.revision = current.revision + 1;
     const entry = {kind: 'runner-settings', action, by, reason: reason.trim(), revision: next.revision,
       ...detail, ...(warnings.length ? {warnings} : {})};
-    beforeWrite?.(entry);
+    beforeWrite?.(entry, {text: fileText(next)});
     writeKeepingOpenWorkPresets(home, current, next);
     record(entry);
     return warnings.length ? {...next, warnings} : next;
