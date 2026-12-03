@@ -50,7 +50,8 @@ export function createProjectScope({now = Date.now, maxAgeMs = DERIVED_MAX_AGE_M
   function lookup(known, text, onEvict) {
     const hit = known.get(text);
     if (hit) return hit.root;
-    const entry = {root: check(text), at: now()};
+    // 같은 글자를 다른 쪽이 이미 기억하고 있으면 그 풀이를 같이 쓴다(보낸 경로와 기록 경로가 같은 글자면 늘 같은 값).
+    const entry = (known === requests ? records : requests).get(text) ?? {root: check(text), at: now()};
     // 상한을 넘으면 가장 먼저 넣은 것부터 버린다.
     if (known.size >= maxEntries) { known.delete(known.keys().next().value);onEvict?.(); }
     known.set(text, entry);

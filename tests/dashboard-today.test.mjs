@@ -710,3 +710,36 @@ test('today f0455ac9-6 요청당 세션 목록 하위 프로세스는 1회다(�
     }
   }
 });
+
+test('today f0455ac9-3 검수 재현 그대로(상한 2, 기록 경로 하나): 보낸 경로가 기록 경로의 풀이를 밀어내지 않는다', () => {
+  const home = makeHome(), base = tmp('evict-one');
+  const [a, b, c] = ['a', 'b', 'c'].map(name => {
+    const dir = path.join(base, name);
+    fs.mkdirSync(dir);
+    return dir;
+  });
+  const alias = path.join(base, 'alias');
+  fs.symlinkSync(a, alias);
+  const works = [fakeWork('moved', {repoPath: alias})];
+  let time = NOW;
+  const scope = createProjectScope({maxEntries: 2, now: () => time});
+  const read = fixed(home, {works, scope, now: () => time});
+  const stateOf = body => [body.scope.projects[0].status, body.open.count];
+  const state = project => stateOf(read(urlOf(project)));
+  assert.deepEqual([state(a), state(b)], [['matched', 1], ['empty', 0]]);
+  // 링크를 b로 돌리고 c를 조회한다. 보낸 경로 a가 기억에서 밀려나지만 기록 경로 alias의 풀이는 그대로다.
+  fs.renameSync(alias, path.join(base, 'alias-old'));
+  fs.symlinkSync(b, alias);
+  const checksBefore = scope.info().checks;
+  assert.deepEqual(state(c), ['empty', 0]);
+  assert.equal(scope.info().checks - checksBefore, 1, 'c만 새로 풀었다. alias는 다시 풀지 않았다');
+  assert.equal(scope.epoch(), 0);
+  // 기억하는 동안(10분)은 모든 집계가 같은 풀이(alias → a)를 쓴다. 한 집계만 새 풀이를 보는 일은 없다.
+  assert.deepEqual([state(a), state(b)], [['matched', 1], ['empty', 0]]);
+  // 10분 뒤 다시 확인하면 세대가 올라 모든 집계가 새 풀이를 쓰고, 새로 만든 판독기와 같다.
+  time += 10 * 60_000;
+  assert.deepEqual([state(a), state(b)], [['empty', 0], ['matched', 1]]);
+  assert.equal(scope.epoch(), 1);
+  const fresh = project => stateOf(fixed(home, {works, now: () => time})(urlOf(project)));
+  assert.deepEqual([state(a), state(b), state(c)], [fresh(a), fresh(b), fresh(c)]);
+});

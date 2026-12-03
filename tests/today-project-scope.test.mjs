@@ -180,3 +180,17 @@ test('today f0455ac9-3 기억에서 밀려난 기록 경로는 다시 풀 때 �
   assert.equal(scope.record(alias), b, '다시 풀면 새 값');
   assert.equal(scope.epoch(), 2, 'alias가 들어오며 b가 밀려났다');
 });
+
+test('today 경로 기억: 같은 글자는 보낸 경로로 풀든 기록 경로로 풀든 같은 값이다', () => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-scope-share-')));
+  const a = path.join(base, 'a'), b = path.join(base, 'b'), alias = path.join(base, 'alias');
+  fs.mkdirSync(a);fs.mkdirSync(b);
+  fs.symlinkSync(a, alias);
+  const scope = createProjectScope({now: () => 0});
+  assert.equal(scope.request(alias), a);
+  fs.renameSync(alias, path.join(base, 'alias-old'));
+  fs.symlinkSync(b, alias);
+  // 링크가 바뀐 뒤 기록 경로로 처음 풀어도, 이미 기억한 보낸 경로의 풀이와 같다.
+  assert.equal(scope.record(alias), a);
+  assert.equal(scope.info().checks, 1);
+});
