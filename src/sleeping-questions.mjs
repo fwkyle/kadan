@@ -1,6 +1,7 @@
 // Why: 잠든 역할(kadan sleep) 앞으로 답을 기다리는 질문은 받을 창이 없어 묻는 쪽이 조용히 멈춘다.
 // 감시기의 맥 알림(watch-sleeping-notice.mjs)·오늘 패널의 mine.sleepingQuestions(dashboard-today.mjs)·
 // 재우기 판정의 waiting-questions(sleep-check.mjs)가 같은 통 수를 내도록 셈을 한곳에 둔다.
+// 예외 하나: 답을 요청한 발령은 알림·패널에서는 빼고 재우기 판정에서는 센다(아래 isSleepingQuestion).
 //
 // 원장을 읽지 않는다. 넘겨받은 원장 배열만 본다.
 // 데이터가 10배면? scanSleeping은 넘겨받은 구간의 줄 수에 비례한다(줄마다 종류 비교 한두 번).
@@ -18,8 +19,9 @@ export const isAnswerWaiting = letter => letter?.expectReply === true && letter.
   !letter.replyFinal && !letter.notificationOnly && !letter.systemGenerated && Boolean(letter.currentRecipient);
 
 // 잠든 역할 앞 "질문"에는 발령을 넣지 않는다: 답을 요청한 발령(send --task --expect-reply, taskId가 있는 우편)도
-// 카드 발령이다. 알림·오늘 패널·재우기 판정(waiting-questions)이 이 조건을 같이 쓴다(그 발령은 pending-cards가 거절한다).
-// 감시기의 답 대기 목록(놀고 있음·정체 판정)은 위 조건 그대로다.
+// 카드 발령이다. 알림과 오늘 패널이 이 조건을 쓴다. 재우기 판정(waiting-questions)과 감시기의 답 대기 목록은
+// 위 조건(isAnswerWaiting) 그대로라 그 발령도 센다 — 재우기는 실패 닫힘이 우선이다(카드 판독이 실패해 pending-cards에서
+// 빠져도 거절에 남는다).
 export const isSleepingQuestion = letter => isAnswerWaiting(letter) && letter.taskId == null;
 
 export const answerWaitingLetters = entries => waitingLetters(entries).filter(isSleepingQuestion);

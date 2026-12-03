@@ -15,6 +15,8 @@ import {startDigest, recoveryLockPath} from '../src/secretary-resume.mjs';
 import {holdWorksForSleep, holdNote} from '../src/sleep-hold.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {taskIdentity} from '../src/task-identity.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 
 // kadan sleep의 PR-1 기대값 표(exec-daec9dd4 evidence/pr1-expected-table.md)를 줄 번호대로 단언한다. 시험 이름 앞의 [N]이 표의 줄이다.
@@ -842,19 +844,46 @@ test('[31] 자기 세션 넘김: 잠재우기는 `kadan sleep <역할> --self-st
   assert.equal(calls.every(args => args[0] === CLI), true);
 });
 
-// PR-2 2라운드(감독 결정 B, 검수 12ae6ec4-3): 답을 요청한 발령은 "답할 질문"이 아니라 카드 발령이다.
-// 알림·오늘 패널과 같은 통 수를 내도록 재우기의 waiting-questions에서도 뺀다. 그 발령은 pending-cards가 거절한다.
-test('[12ae6ec4-3·B] 답을 요청한 발령 한 통만 있는 역할을 재우면 pending-cards로 거절되고 waiting-questions에는 들지 않는다', () => {
+// PR-2 3라운드(검수 1836ce39-1, 감독 수정-5): 재우기는 답을 요청한 발령도 "답할 질문"으로 센다.
+// 맥 알림·오늘 패널은 그 발령을 빼지만(N13) 재우기는 실패 닫힘이 우선이다 — 카드 판독이 실패해 pending-cards에서
+// 빠지더라도 거절에 남아야 한다. (2라운드의 감독 결정 B "재우기에서도 뺀다"는 철회됐다.)
+test('[1836ce39-1] 답을 요청한 발령만 남은 역할: pending-cards가 먼저이고 also에 waiting-questions도 실린다', () => {
   const w = world(), role = w.add(), asker = w.add();
   appendLedger({kind: 'send', mailId: 'd-1', dispatchId: 'd-1', role, session: `kadan-${role}`, taskId: 'card-a',
     by: 'boss', expectReply: true}, w.home);
-  const refused = one(w.run([role]));
-  assert.deepEqual([refused.code, ...refused.also.map(other => other.code)], ['pending-cards']);
-  assert.deepEqual(refused.details, {cards: ['card-a']});
-  assert.deepEqual(w.stopped, []);
-  // 대조: 일반 질문(mail --expect-reply)이 같이 있으면 그 한 통만 waiting-questions로 센다.
+  const result = w.run([role]);
+  const refused = one(result);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual([refused.result, refused.code, ...refused.also.map(other => other.code)],
+    ['refused', 'pending-cards', 'waiting-questions']);
+  assert.deepEqual([refused.details, refused.also[0].details], [{cards: ['card-a']}, {count: 1}]);
+  assert.deepEqual([w.stopped, w.stops(role)], [[], []], '--force 없이 재워지지 않는다');
+  // 일반 질문(mail --expect-reply)은 지금처럼 센다: 발령 한 통 + 질문 한 통.
   new Mailbox(w.home, role).send({by: asker, message: '이 값이 맞나요?', expectReply: true, category: 'request'});
   const both = one(w.run([role]));
   assert.deepEqual([both.code, ...both.also.map(other => other.code)], ['pending-cards', 'waiting-questions']);
-  assert.deepEqual(both.also[0].details, {count: 1});
+  assert.deepEqual(both.also[0].details, {count: 2});
+});
+
+test('[1836ce39-1] 발령의 짧은 ID가 저장소 사이에서 겹쳐 카드 판독이 모호해도 waiting-questions로 거절된다', () => {
+  // 검수 재현: 정식 주소 없이 기록한 발령의 짧은 ID가 뒤에 두 저장소에서 겹치면 pending-cards가 그 카드를 세지 못한다.
+  const w = world(), role = w.add(), id = name('amb-');
+  const mail = {kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role, session: `kadan-${role}`, taskId: id,
+    by: 'boss', expectReply: true};
+  appendLedger(mail, w.home);
+  const cards = new CardStore(w.home);
+  for (const repo of ['repo1', 'repo2']) {
+    const card = cards.create({repo, id, repoPath: w.home, body: '# test'});
+    if (repo === 'repo1') {
+      cards.update(card.key, {status: 'assigned', role, board: 'test', scope: 'test', rallyId: 'test',
+        rallyTitle: 'test', rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, note: 'fixture'});
+    }
+  }
+  assert.equal(taskIdentity(cards.listSummaries()).projectEntry(mail).taskConnection.state, 'ambiguous', '전제');
+  const result = w.run([role]);
+  const refused = one(result);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual([refused.result, refused.code, refused.forceable, refused.also, refused.details],
+    ['refused', 'waiting-questions', true, [], {count: 1}]);
+  assert.deepEqual([w.stopped, w.stops(role)], [[], []], '--force 없이 재워지지 않는다');
 });

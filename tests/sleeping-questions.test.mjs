@@ -5,7 +5,8 @@ import {answerWaitingLetters, emptySleepScan, isAnswerWaiting, scanSleeping, sle
 import {mailboxLetters} from '../src/mailbox-state.mjs';
 import {launchStart} from '../src/role-conversation.mjs';
 
-// Why: 잠든 역할 앞 답 대기 질문의 셈은 하나다. 감시기 알림·오늘 패널·재우기 판정이 같은 통 수를 낸다.
+// Why: 잠든 역할 앞 답 대기 질문의 셈은 하나다. 감시기 알림·오늘 패널·재우기 판정이 같은 통 수를 낸다
+// (예외 하나: 답을 요청한 발령은 알림·패널에서만 뺀다 — 재우기 판정은 tests/role-sleep.test.mjs).
 // 번호([N…]·[P…])는 설계 문서 "PR-2 기대값 표"의 줄이다.
 const at = minutes => new Date(Date.parse('2026-12-01T00:00:00.000Z') + minutes * 60_000).toISOString();
 const start = (role, more = {}) => ({kind: 'start', role, session: `kadan-${role}`, panePid: 1, cmd: 'claude --model m',
@@ -99,7 +100,7 @@ test('이어 붙은 줄만 훑어도(오늘 패널) 처음부터 훑은 것과 �
   assert.deepEqual(sleepingQuestionsOf([start('nap'), ask('q1', 'nap')], () => assert.fail('부르지 않는다')), []);
 });
 
-test('세 곳이 같은 통 수를 낸다: 감시기 조건(isAnswerWaiting)과 재우기 판정의 옛 조건은 한 경우만 다르다', () => {
+test('세 곳이 같은 통 수를 낸다(발령이 없는 원장): 감시기 조건(isAnswerWaiting)과 재우기 판정의 옛 조건은 한 경우만 다르다', () => {
   const entries = [start('nap'), start('asker'), ask('q1', 'nap'), ask('q2', 'nap', {notificationOnly: true}),
     ask('q3', 'nap', {systemGenerated: 'task-completion'}), ask('q4', 'nap', {expectReply: false}),
     {kind: 'send', mailId: 'a1', role: 'asker', by: 'nap', replyTo: 'q1', replyFinal: true, t: at(25)},
