@@ -11,7 +11,7 @@
 // - 시작 기록: launchSource "override" + overrideKind "as" + runnerChoice. launchSource에 새 값을 만들지 않는다 — 이 값을 읽는 곳
 //   (비교 보고서·세션 출처 분류)이 값 목록을 고정해 두어, 새 값은 옛 화면에서 "귀속 불명"으로 보인다.
 import {launchIdentityOf} from './ai-identity.mjs';
-import {HARD_ROLE, PROFILE_ROLES, checkChoice, fillLaunchCommand, findBlocked, launchFor, launchForHard, runnerChoices} from './runner-settings.mjs';
+import {PROFILE_ROLES, checkChoice, fillLaunchCommand, findBlocked, launchFor, launchForHard, runnerChoices} from './runner-settings.mjs';
 
 export const AS_KIND = 'as';
 export const AS_PROFILES_MESSAGE = '--as는 --profile worker|reviewer|conductor|super에서만 쓴다';
@@ -97,7 +97,7 @@ export function settingsFallbackHint(settings, start, otherwise) {
     const profile = start.roleProfile;
     const preset = start.presetSource && start.settingsPreset && Object.hasOwn(settings?.presets ?? {}, start.settingsPreset) ? start.settingsPreset : undefined;
     const launch = (start.difficulty === 'hard' && PROFILE_ROLES[profile] === 'worker' ? launchForHard(settings, preset) : null) ?? launchFor(settings, profile, preset);
-    if (!launch) return `그 역할의 설정값도 없습니다 — 실행 모델 설정에서 ${PROFILE_ROLES[profile] ?? HARD_ROLE} 값을 정한 뒤 새로 띄우세요`;
+    if (!launch) return `그 역할의 설정값도 없습니다 — 실행 모델 설정에서 ${PROFILE_ROLES[profile] ?? (profile || '역할')} 값을 정한 뒤 새로 띄우세요`;
     const problem = settingsValueProblem(settings, launch);
     return problem ? `설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요(${problem})` : otherwise;
   } catch { return otherwise; }

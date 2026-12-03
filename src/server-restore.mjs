@@ -72,6 +72,22 @@ function writeState(home, state) {
 }
 
 // 최초 관찰이 missing인 주기에서만, 기반 프로세스를 실행한 뒤 호출한다.
+// 직접 지정(--as)으로 뜬 감독의 모델이 지금 설정에서 막혔는가. 막혔으면 구조화한 이유와 대체 안내, 아니면 null(--as가 아니어도 null).
+// 복원 전 사전 검사(prepareServerRestore)와, 시작 단계가 거절한 뒤의 재확인(server-restore-runtime.mjs)이 같이 쓴다 — 어느 단계에서
+// 막혀도 결과의 이유·수동 안내가 같다. 수동 안내: 설정값이 멀쩡하면 설정값으로 새로 띄우는 명령, 설정값도 막혔으면 설정을 바꾸라는
+// 문구(막힌 모델의 저장 명령은 권하지 않는다).
+export const AS_MODEL_BLOCKED = 'as-model-blocked';
+export function asRestoreBlock({start, profile, home, readSettings = () => readRunnerSettings(home)}) {
+  if (!isAsStart(start)) return null;
+  let settings = null;
+  try { settings = readSettings(); } catch { /* 못 읽으면 다시 검사할 수 없어 막힘으로 본다 */ }
+  const fresh = `cd ${shellQuote(start.cwd)} && kadan start '${start.role}' --profile ${profile} — 설정값으로 새로 띄운다(대화는 새로 시작된다)`;
+  const manual = settingsFallbackHint(settings, start, fresh);
+  try { assertAsRelaunchAllowed(settings, start, manual === fresh ? '설정값으로 새로 띄우세요' : manual); }
+  catch (error) { return {code: AS_MODEL_BLOCKED, reason: error.message, manual}; }
+  return null;
+}
+
 export function prepareServerRestore({home, read, hierarchy, bootTime, projectsDir, loss = {},
   now = Date.now(), id = randomUUID(), readSettings = () => readRunnerSettings(home)}) {
   if (fs.existsSync(path.join(home, 'server-restore.off'))) return null;
@@ -117,16 +133,10 @@ export function prepareServerRestore({home, read, hierarchy, bootTime, projectsD
     const reason = stopped ? '수동 정지' : blocked;
     // 직접 지정(--as)으로 뜬 감독은 복원 전에 그 모델을 지금 설정으로 다시 검사한다(등록·강도·차단). 띄운 뒤 막았거나 목록에서 뺀 모델은
     // 저장 명령으로 다시 띄우지 않는다: 그 역할만 건너뛰고 이유를 남긴다(다른 후보의 복원은 계속). --as가 아닌 감독은 설정을 읽지 않는다.
-    if (isAsStart(start)) {
-      let settings = null;
-      try { settings = readSettings(); } catch { /* 못 읽으면 아래에서 건너뛴다 */ }
-      // 수동 안내: 설정값이 멀쩡하면 설정값으로 새로 띄우는 명령, 설정값도 막혔으면 설정을 바꾸라는 문구(막힌 모델의 저장 명령은 권하지 않는다).
-      const fresh = `cd ${shellQuote(start.cwd)} && kadan start '${start.role}' --profile ${base.profile} — 설정값으로 새로 띄운다(대화는 새로 시작된다)`;
-      const manual = settingsFallbackHint(settings, start, fresh);
-      try { assertAsRelaunchAllowed(settings, start, manual === fresh ? '설정값으로 새로 띄우세요' : manual); }
-      catch (error) {
-        return {...base, result: 'skipped', asManual: manual, reason: [reason, error.message].filter(Boolean).join(' · ')};
-      }
+    const block = asRestoreBlock({start, profile: base.profile, readSettings});
+    if (block) {
+      return {...base, result: 'skipped', reasonCode: block.code, asManual: block.manual,
+        reason: [reason, block.reason].filter(Boolean).join(' · ')};
     }
     // 건너뛰는 경우에도 확인 가능한 명령은 수동 안내에 쓴다. 실행 허용과는 별개다.
     try {
@@ -153,19 +163,28 @@ export function finishServerRestore(plan, {startRole, send, notify, record}, bas
   for (const item of plan.items) {
     const result = {role: item.role, session: item.session,
       ...(item.transcript ? {transcript: {path: item.transcript.path, mtime: item.transcript.mtime}} : {})};
+    let asManual = item.asManual;
     if (item.result) {
-      Object.assign(result, {result: 'skipped', reason: item.reason});
+      Object.assign(result, {result: 'skipped', reason: item.reason, ...(item.reasonCode ? {reasonCode: item.reasonCode} : {})});
     } else {
       try {
         const started = startRole(item, plan.id);
         Object.assign(result, {result: 'started', hidden: Boolean(started?.hidden)});
         try { send(item.role, RESTORE_NOTICE); result.mail = 'accepted'; }
         catch { result.mail = 'failed'; }
-      } catch { Object.assign(result, {result: 'failed', reason: '역할 시작 실패 — 자동 재시도 없음'}); }
+      } catch (error) {
+        // 사전 검사 뒤 설정이 바뀌어 시작 단계가 막힌 모델을 거절한 경우(복원 실행부가 restoreBlock을 붙여 던진다): 사전 검사에서
+        // 막힌 것과 같은 모양으로 남긴다. 그 밖의 시작 실패는 지금처럼 일반 실패다.
+        const block = error?.restoreBlock;
+        if (block?.code === AS_MODEL_BLOCKED) {
+          Object.assign(result, {result: 'skipped', reasonCode: block.code, reason: block.reason});
+          asManual = block.manual;
+        } else Object.assign(result, {result: 'failed', reason: '역할 시작 실패 — 자동 재시도 없음'});
+      }
     }
-    if (item.asManual) {
+    if (asManual) {
       // 막힌 모델의 저장 명령을 수동 안내로도 권하지 않는다.
-      result.manual = item.asManual;
+      result.manual = asManual;
     } else if (result.result !== 'started') {
       result.manual = item.command
         ? `cd ${shellQuote(item.start.cwd)} && kadan start '${item.role}'` +

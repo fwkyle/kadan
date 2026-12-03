@@ -149,7 +149,7 @@ export function guardedSend({
     // 카드는 위 카드 단계 대조가 이미 찾은 것이다(새 조회 없음).
     if (phase?.cardDifficulty === "hard" && guardProfile === "worker") cardDifficulty = "hard";
     // 연결된 업무가 지정한 프리셋을 구한다. workKey가 있으면 해당 업무 1건만 읽고(O(1)), executionKey만 있으면 연결 업무를 찾는다.
-    let workPreset = null, hasWork = false, linkedWork = null;
+    let workPreset = null, hasWork = false, linkedWork = null, workUnknown = null;
     try {
       const works = new WorkStore(home);
       let work = null;
@@ -158,13 +158,17 @@ export function guardedSend({
       } else if (mailContext?.executionKey) {
         const linked = works.listLatest().filter(w => w.executions.some(e => e.key === mailContext.executionKey));
         if (linked.length === 1) work = linked[0];
+        else if (linked.length > 1) workUnknown = `실행 ${mailContext.executionKey}이(가) 업무 ${linked.length}개에 묶여 있다(${linked.map(w => w.key).join(", ")})`;
       }
       if (work) {
         hasWork = true;
         linkedWork = work;
         if (work.preset) workPreset = work.preset;
       }
-    } catch { /* 업무를 못 읽으면 미연결로 두고 기존 검사를 따른다 */ }
+    } catch (error) {
+      // 업무를 못 읽으면 미연결로 두고 기존 검사를 따른다. 다만 "업무가 없음"을 확인한 것은 아니므로 이유를 남겨 둔다(아래 currentWorker).
+      workUnknown = `업무 저장소를 읽지 못했다(${error?.message ?? error})`;
+    }
     // 직접 지정(--as) 검수자: 검수 대상 작업자의 지금 세대를 이미 읽은 원장과 바닥으로 확인해 넘긴다(원장을 새로 읽지 않는다).
     const reviewWorker = reviewFor => {
       const workerSession = typeof reviewFor?.session === "string" && reviewFor.session ? reviewFor.session : `kadan-${reviewFor?.role}`;
@@ -174,13 +178,19 @@ export function guardedSend({
     };
     // 업무의 지금 작업자: 그 업무의 가장 최근 구현·수정 실행(초안·취소·대체 제외)의 담당(인계 반영). 새 이름으로 교대한 후임을 잡는다.
     // 이미 읽은 업무·카드 요약·원장만 쓴다(새 조회 없음). 살아 있으면 지금 세대의 명령, 꺼졌으면 마지막 시작 기록의 명령에서 모델을 읽는다.
+    // "후임이 없음을 확인"한 것(null)과 "확인하지 못함"(던진다 → 검사 함수가 거절)을 가른다. 확인하지 못함: 업무 저장소 조회 실패,
+    // 실행이 업무 둘 이상에 묶임, 묶인 구현·수정 실행의 카드를 목록에서 못 읽음. 없음 확인: 업무 연결 없음, 구현·수정 실행 없음,
+    // 담당 없이 준비만 된 카드(건너뛰고 직전 유효 담당을 본다).
     const currentWorker = () => {
+      if (workUnknown) throw new Error(workUnknown);
       if (!linkedWork) return null;
-      const byKey = new Map((cards ?? []).map(card => [card.key, card]));
+      if (!Array.isArray(cards)) throw new Error("카드 목록을 읽지 못했다");
+      const byKey = new Map(cards.map(card => [card.key, card]));
       for (const link of [...(linkedWork.executions ?? [])].reverse()) {
         if (link.phase !== "implementation" && link.phase !== "fix") continue;
         const card = byKey.get(link.key);
-        if (!card?.role || ["draft", "cancelled", "superseded"].includes(card.status)) continue;
+        if (!card) throw new Error(`구현·수정 실행 ${link.key}의 카드를 읽지 못했다`);
+        if (!card.role || ["draft", "cancelled", "superseded"].includes(card.status)) continue;
         const workerRole = effectiveCardRole(card, entries, cards);
         const workerSession = `kadan-${workerRole}`;
         if (selectedFloor.alive(workerSession)) {

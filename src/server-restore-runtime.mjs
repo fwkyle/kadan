@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {readSystemLedger} from './ledger.mjs';
 import {readWindowSetting} from './window-setting.mjs';
 import {rottieConnectivity} from './floor-tmux.mjs';
+import {asRestoreBlock} from './server-restore.mjs';
 
 export const restoreStartDigest = entry => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
 const cli = new URL('./cli.mjs', import.meta.url).pathname;
@@ -30,7 +31,8 @@ export function restoreEnvironment({home, setting, connected, env = process.env}
 export function launchServerRole({home, item, id, env = process.env, run = spawnSync,
   read = () => readSystemLedger(home), window = () => readWindowSetting(home),
   connect = bin => rottieConnectivity({bin,
-    spawnFn: (executable, args, options) => spawnSync(executable, args, {...options, timeout: 5000})}).ok}) {
+    spawnFn: (executable, args, options) => spawnSync(executable, args, {...options, timeout: 5000})}).ok,
+  readSettings}) {
   const entries = read();
   const last = entries.findLast(e => e.kind === 'start' && e.session === item.session);
   const index = entries.indexOf(last);
@@ -59,6 +61,13 @@ export function launchServerRole({home, item, id, env = process.env, run = spawn
   if (result.status !== 0 || result.error || !started || started.reused === true
     || started.serverRestoreId !== id || started.serverRestoreOf !== childEnv.KADAN_SERVER_RESTORE_OF
     || started.reason !== 'server-restore' || started.by !== 'autostart') {
+    // 자식 start가 스스로 실패로 끝났고 이 복원의 새 시작 기록이 없을 때: 직접 지정(--as) 항목이면 지금 설정으로 다시 검사한다.
+    // 사전 검사 뒤 설정이 바뀌어 시작 단계가 막힌 모델을 거절한 경우를 일반 실패로 뭉개지 않고 구조화한 이유로 올린다(결과 처리부가
+    // 막힌 모델의 저장 명령을 수동 안내로 내지 않게). 종료 0인데 기록 대조만 실패한 경우는 세션이 떴을 수 있어 일반 실패 그대로다.
+    if (typeof result.status === 'number' && result.status !== 0 && !result.error && started?.serverRestoreId !== id) {
+      const block = asRestoreBlock({start: item.start, profile: item.profile, home, ...(readSettings ? {readSettings} : {})});
+      if (block) throw Object.assign(new Error(block.reason), {restoreBlock: block});
+    }
     throw new Error('서버 복원 시작 기록 확인 실패');
   }
   return {hidden};

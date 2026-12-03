@@ -230,7 +230,8 @@ function reviewFamilyProblem({ settings, identity, reviewWorker, currentWorker }
   }
   if (family === mine) return `작업자 ${reviewFor.role} ${shown}와 검수자 ${identity.model}(${mine})가 같은 계열이다 — 자기 검수가 된다`;
   // 업무의 지금 작업자(그 업무의 가장 최근 구현·수정 실행의 담당)가 검수 대상으로 기록된 역할과 다르면 — 새 이름으로 교대한 경우 —
-  // 그 역할의 계열도 대조한다. 호출부가 currentWorker() → {role, alive, model} | null(구현·수정 실행 없음)로 넘긴다.
+  // 그 역할의 계열도 대조한다. 호출부가 currentWorker() → {role, alive, model} | null로 넘긴다. null은 후임이 없음을 **확인한** 경우뿐이다
+  // (업무 연결 없음·구현·수정 실행 없음). 확인하지 못한 경우(업무 조회 실패·이중 연결·카드 못 읽음)는 호출부가 던지고, 여기서 거절한다.
   let current = null;
   try { current = typeof currentWorker === "function" ? currentWorker() : null; }
   catch (error) { return `업무의 지금 작업자를 확인하지 못했다(${error?.message ?? error})`; }
