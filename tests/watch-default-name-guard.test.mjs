@@ -192,6 +192,17 @@ test('X2·Y2 중복 확인은 재시작이 직접 넘긴 세션 밖 PID만 건�
   const watchSource = fs.readFileSync(new URL('../src/commands/watch.mjs', import.meta.url), 'utf8');
   assert.ok(watchSource.indexOf('takeOutsidePids(flags)') > 0 && watchSource.indexOf('takeOutsidePids(flags)') < watchSource.indexOf('Object.keys(flags).length === 0'),
     '내부 인자를 먼저 꺼낸 뒤에 "옵션이 하나도 없으면 기본 프로필"을 판단한다');
+  // 왕복: 재시작이 새 감시기 명령에 붙인 글자를 kadan의 실제 옵션 해석이 읽고, kadan watch가 그 목록을 본체에 넘긴다.
+  // (이 고리가 끊기면 새 감시기가 자기 중복 확인에서 끝나, 가짜로는 통과하는 X2가 실제 재시작에서 깨진다.)
+  const {parseFlags} = await import('../src/cli-basics.mjs');
+  const {watchSessionCommand} = await import('../src/commands/quickstart.mjs');
+  const tail = watchSessionCommand({outsidePids: [72090, 81]}).match(/' watch (--outside-pids \S+)$/);
+  assert.ok(tail, '명령 끝에 내부 인자가 붙는다');
+  const parsed = parseFlags(tail[1].split(' '));
+  assert.deepEqual(parsed.rest, []);
+  assert.deepEqual(takeOutsidePids(parsed.flags), [72090, 81]);
+  assert.deepEqual(parsed.flags, {});
+  assert.match(watchSource, /return runWatch\(\{\n\s*home: ledgerHome\(\),\n\s*outsidePids,/);
   // 중복 확인(이 시험은 다른 홈의 이름을 쓴다 — 시험 프로세스 이름을 운영 이름으로 바꾸지 않는다).
   const name = watchProcessName(newHome());
   const ps = text => () => ({status: 0, stdout: text});
@@ -270,6 +281,7 @@ test('Y2 기반 세션 명령을 감싸는 환경 정리가 상속된 세션 밖
 test('Y1 pane PID 조회가 실패하면 소속은 모름이다: 같은 이름 프로세스를 세션 밖으로 분류하지 않고, 지금처럼 "이전 프로세스가 아직 남아 있음"으로 실패한다', async () => {
   const failures = [
     ['pane PID가 null', w => ({pid: () => null})],
+    ['pane PID가 빈 글', w => ({pid: () => ''})],
     ['pane PID가 숫자가 아님', w => ({pid: () => 'not-a-pid'})],
     ['pane PID 조회가 던짐', w => ({pid: () => { throw new Error('tmux 조회 실패'); }})],
     ['부모 표 조회가 던짐', w => ({parentMap: () => { throw new Error('프로세스 목록 조회 실패'); }})],
