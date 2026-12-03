@@ -108,3 +108,63 @@ test('H8 화면에 연결하지 않았다: 편집기·화면 파일에 machine-s
   // 주소 글자는 요청을 만드는 순수 함수 파일 한 곳에만 있다.
   assert.match(read('machine-draft.ts'), /\/runners\/machine-save/);
 });
+
+// ── PR 3a 1라운드 수정(기대값 표 J3~J5): 화면 함수의 판단을 실제 저장 주소와 대조한다.
+test('J3 기계 공통 변경안이 있는 동안 서버의 machine이 바뀌면 변경안의 버전을 올리지 않고, 그 본문은 서버가 409로 거절한다', async () => {
+  const {stagePreset, presetStamp} = await import(gui('preset-draft.ts'));
+  const {machineSaveFields, machineStamp, mayFollow} = await import(gui('machine-draft.ts'));
+  const {runnersCommand} = await import('../src/runners-command.mjs');
+  const home = homeWith(machineShaped(), 'kadan-screen-data-m-');
+  const saved = fileJson(home), base = presetStamp(saved), machineBase = machineStamp(saved);
+  const draft = stagePreset(saved, 'watch', false, c('codex', 'gpt-t-luna', 'low'), 'add');
+  // 남이 기계 공통의 설명 AI를 바꿨다(revision 122). 프리셋 지문은 같다.
+  runnersCommand(['set', 'explain'], {runner: 'agy', model: 'gem-t-high', revision: REVISION, reason: '남의 변경'}, {home, by: '사람', record: () => {}});
+  const theirs = fileJson(home);
+  assert.equal(presetStamp(theirs), base);
+  assert.equal(mayFollow(theirs, presetStamp(theirs) === base, machineBase), false);
+  // 그래서 변경안의 버전은 121 그대로이고, 그 본문은 남의 변경을 덮지 못한다.
+  const made = machineSaveFields(draft, saved, '화면 저장', 2);
+  assert.equal(made.fields.revision, String(REVISION));
+  const response = await withWall(home, post => post('/runners/machine-save', made.fields));
+  assert.equal(response.status, 409);
+  assert.match(response.body, /설정이 바뀌었다\(현재 revision 122\)/);
+  assert.deepEqual(fileJson(home).machine.roles.explain, c('agy', 'gem-t-high'));
+  // 편집기의 다시 읽기 처리가 이 판단을 쓴다.
+  assert.match(fs.readFileSync(gui('pages/PresetEditor.tsx'), 'utf8'), /else if \(mayFollow\(settings, presetStamp\(settings\) === base, machineBase\)\)/);
+});
+
+test('J4 프리셋 쪽 대체 후보를 마지막까지 지워 저장한 직후: 변경안의 프리셋 지문이 서버 설정의 지문과 같다(거짓 충돌 없음)', async () => {
+  const {stagePreset, presetSaveFields, presetStamp} = await import(gui('preset-draft.ts'));
+  const home = homeWith(machineShaped(), 'kadan-screen-data-m-');
+  let draft = fileJson(home);
+  for (const _ of draft.presets.B.fallback.reviewer) draft = stagePreset(draft, 'reviewer', true, c('codex', 'gpt-t-sol', 'high'), 'remove:1');
+  draft = stagePreset(draft, 'worker-hard', true, c('codex', 'gpt-t-sol', 'high'), 'remove:1');
+  assert.deepEqual([draft.presets.B.fallback.reviewer, draft.presets.B.fallback['worker-hard']], [[], []]);
+  const response = await withWall(home, post => post('/runners/preset-save', presetSaveFields(draft, '후보 비움')));
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const server = fileJson(home);
+  assert.equal(Object.hasOwn(server.presets.B.fallback ?? {}, 'reviewer'), false, '서버는 빈 목록을 저장하지 않는다');
+  assert.equal(presetStamp(draft), presetStamp(server));
+  // 한쪽만 비운 경우도 같다.
+  const second = homeWith(machineShaped(), 'kadan-screen-data-m-');
+  let one = fileJson(second);
+  for (const _ of one.presets.B.fallback.reviewer) one = stagePreset(one, 'reviewer', true, c('codex', 'gpt-t-sol', 'high'), 'remove:1');
+  assert.equal((await withWall(second, post => post('/runners/preset-save', presetSaveFields(one, '후보 비움')))).status, 200);
+  assert.equal(presetStamp(one), presetStamp(fileJson(second)));
+});
+
+test('J5 시니어를 0명으로 만든 변경안: 화면 함수는 요청을 만들지 않는다(같은 한 벌을 그대로 보내면 서버가 409로 거절한다)', async () => {
+  const {stagePreset} = await import(gui('preset-draft.ts'));
+  const {machineSaveFields} = await import(gui('machine-draft.ts'));
+  const home = homeWith(machineShaped(), 'kadan-screen-data-m-');
+  const saved = fileJson(home);
+  let draft = saved;
+  for (const _ of saved.machine.roles.senior) draft = stagePreset(draft, 'senior', true, c('codex', 'gpt-t-sol', 'high'), 'remove:1');
+  assert.deepEqual(draft.machine.roles.senior, []);
+  assert.deepEqual(machineSaveFields(draft, saved, '화면 저장', 2), {ok: false, code: 'cannot-clear', roles: ['senior']});
+  // 대조: 그 한 벌을 그대로 보내면 서버가 거절한다.
+  const raw = {value: JSON.stringify({roles: draft.machine.roles, fallback: draft.machine.fallback}), revision: String(REVISION), reason: '그대로'};
+  const response = await withWall(home, post => post('/runners/machine-save', raw));
+  assert.equal(response.status, 409);
+  assert.equal(fileJson(home).revision, REVISION);
+});

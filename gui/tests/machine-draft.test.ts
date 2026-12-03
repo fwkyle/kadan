@@ -170,10 +170,10 @@ test('H3 machine 있는 설정의 프리셋 저장 요청: 네 자리와 그 대
   assert.deepEqual(presetSlots(saved.presets.B), {label: '시험',
     roles: Object.fromEntries(FOUR.map(role => [role, preset().roles[role as keyof ReturnType<typeof preset>['roles']]])),
     fallback: {reviewer: preset().fallback.reviewer, 'worker-hard': preset().fallback['worker-hard']}});
-  // 대체 후보가 다섯 자리 것뿐이던 프리셋은 fallback 칸 자체를 싣지 않는다(빈 객체도 남기지 않는다).
+  // 대체 후보가 다섯 자리 것뿐이던 프리셋은 빈 fallback 칸을 싣는다(서버가 저장하는 꼴과 같다 — J4).
   const onlyFive = machineSettings();
   onlyFive.presets.B.fallback = {watch: [c('codex', 'm1', 'high')]};
-  assert.equal(Object.hasOwn(JSON.parse(presetSaveFields(onlyFive, '이유').value), 'fallback'), false);
+  assert.deepEqual(JSON.parse(presetSaveFields(onlyFive, '이유').value).fallback, {});
   // machine 없는 설정은 지금처럼 활성 프리셋 한 벌을 글자 그대로 싣는다.
   const old = plainSettings();
   assert.equal(presetSaveFields(old, '이유').value, JSON.stringify(old.presets.B));
@@ -211,7 +211,7 @@ test('H4 기계 공통 저장 요청을 만들지 않는 경우: 서버 단계�
   assert.equal(machineSaveFields(draft, saved, '이유', 2).ok, true);
   assert.deepEqual(machineSaveFields(plainSettings(), plainSettings(), '이유', 2), {ok: false, code: 'no-machine'});
   assert.deepEqual(machineSaveFields(draft, plainSettings(), '이유', 2), {ok: false, code: 'no-machine'});
-  // 변경안이 지금 값이 있는 비울 수 없는 자리를 잃었으면(화면 조작으로는 생기지 않는다) 보내지 않는다.
+  // 변경안이 지금 값이 있는 비울 수 없는 자리를 잃었으면 보내지 않는다(시니어 목록을 다 지우는 화면 조작은 J5).
   const broken = structuredClone(draft);
   delete broken.machine!.roles.super;
   delete broken.machine!.roles.explain;
@@ -338,4 +338,114 @@ test('H7 세션 출처 데이터의 as: 타입이 받아 넘기고 이름표 글
   assert.equal(originLine([session], 'worker'), '떠 있는 1개 · 덮어쓰기 1');
   assert.equal(originLine([session, {...session, role: 'w2', launch: {source: 'override'}}], 'worker'), '떠 있는 2개 · 덮어쓰기 2');
   assert.equal(session.launch.as, true);
+});
+
+// ── PR 3a 1라운드 수정(기대값 표 J1~J5)
+test('J1 machine 있는 설정의 프리셋 저장 사건: 옛 다섯 자리 키가 정리된 것은 변경으로 세지 않고, 네 자리 차이만 요약·되돌린다', () => {
+  // 작업자만 바꿔 저장했다. 서버는 네 자리만 저장하므로 사건의 before에는 옛 다섯 자리 키가 있고 after에는 없다.
+  const fourOnly = (worker: Choice) => ({label: '시험', roles: {conductor: preset().roles.conductor, worker, 'worker-hard': preset().roles['worker-hard'],
+    reviewer: preset().roles.reviewer}, fallback: {reviewer: preset().fallback.reviewer, 'worker-hard': preset().fallback['worker-hard']}});
+  const after = fourOnly(c('claude', 'opus', 'medium'));
+  const saved = machineSettings({presets: {B: after, X: plainSettings().presets.X}});
+  const event: SettingsEvent = {kind: 'runner-settings', action: 'preset-import', preset: 'B', revision: 10, before: preset(), after};
+  // 옛 키가 처음부터 없던 대조군.
+  const control: SettingsEvent = {...event, before: fourOnly(preset().roles.worker)};
+  for (const [name, item] of [['옛 키 정리', event], ['대조군', control]] as const) {
+    assert.deepEqual(eventSlots(item, saved), {slots: [{role: 'worker', list: false, before: preset().roles.worker, after: c('claude', 'opus', 'medium')}]}, name);
+    assert.deepEqual(describeEvent(item, roles), {what: '프리셋 B · 작업자', change: 'claude / sonnet / high → claude / opus / medium'}, name);
+    const plan = planRevert(item, saved, saved, data);
+    assert.equal(plan.state, 'ready', `${name} ${JSON.stringify(plan)}`);
+    if (plan.state !== 'ready') continue;
+    assert.deepEqual(plan.roles, ['worker'], name);
+    const filled = plan.apply(saved);
+    assert.deepEqual(filled.presets.B.roles.worker, preset().roles.worker, name);
+    assert.deepEqual(filled.machine, saved.machine, `${name}: 기계 공통 쪽은 건드리지 않는다`);
+    assert.equal(Object.hasOwn(filled.presets.B.roles, 'watch'), false, `${name}: 옛 다섯 자리 값을 프리셋에 되살리지 않는다`);
+  }
+  // 다섯 자리 키만 정리된 저장(네 자리는 그대로)은 되돌릴 칸이 없다.
+  const cleanupOnly: SettingsEvent = {...event, after: fourOnly(preset().roles.worker)};
+  assert.equal('reason' in eventSlots(cleanupOnly, saved), true);
+  // machine 없는 설정의 아홉 자리 저장 사건은 지금처럼 다섯 자리 차이도 센다.
+  const nine = {...preset(), roles: {...preset().roles, watch: c('codex', 'luna', 'low')}};
+  const oldEvent: SettingsEvent = {kind: 'runner-settings', action: 'preset-import', preset: 'B', revision: 10, before: preset(), after: nine};
+  const oldSaved = plainSettings({presets: {B: nine, X: plainSettings().presets.X}});
+  assert.deepEqual(eventSlots(oldEvent, oldSaved), {slots: [{role: 'watch', list: false, before: preset().roles.watch, after: c('codex', 'luna', 'low')}]});
+  assert.equal(describeEvent(oldEvent, roles).what, '프리셋 B · 감시 AI');
+  assert.equal(planRevert(oldEvent, oldSaved, oldSaved, data).state, 'ready');
+});
+
+test('J2 기계 공통 사건인데 지금 설정에 machine이 없으면 되돌리지 않는다(활성 프리셋 하나에 적용하지 않는다)', () => {
+  // 이주를 되돌린 뒤의 설정: 기계 공통 값이 모든 프리셋에 다시 적혔고 machine 칸이 없다.
+  const undone = plainSettings();
+  undone.presets.B.roles.watch = c('codex', 'luna', 'low');
+  undone.presets.X.roles.watch = c('codex', 'luna', 'low');
+  const events: SettingsEvent[] = [
+    machineEvent({action: 'set', role: 'watch', before: MACHINE.roles.watch, after: c('codex', 'luna', 'low')}),
+    machineEvent({action: 'fallback', role: 'watch', before: MACHINE.fallback.watch, after: preset().fallback.watch}),
+    machineEvent({action: 'machine-save', before: {roles: {...undone.presets.B.roles, watch: MACHINE.roles.watch}, fallback: {}}, after: {roles: undone.presets.B.roles, fallback: {}}}),
+    {kind: 'runner-settings', action: 'migrate', revision: 10, before: {roles: {watch: MACHINE.roles.watch}, fallback: {}}, after: {roles: {watch: c('codex', 'luna', 'low')}, fallback: {}}},
+    {kind: 'runner-settings', action: 'migrate-undo', revision: 10, before: {roles: {watch: MACHINE.roles.watch}, fallback: {}}, after: {roles: {watch: c('codex', 'luna', 'low')}, fallback: {}}},
+  ];
+  for (const event of events) {
+    const plan = planRevert(event, undone, undone, data);
+    assert.deepEqual(plan, {state: 'blocked', reason: '기계 공통 자리의 변경입니다. 지금 설정에는 기계 공통 자리가 없습니다'}, event.action);
+  }
+  // machine 있는 설정에서는 지금처럼 기계 공통 쪽 변경안에 채운다.
+  const saved = stagePreset(machineSettings(), 'watch', false, c('codex', 'luna', 'low'), 'add');
+  const plan = planRevert(events[0], saved, saved, data);
+  assert.equal(plan.state, 'ready');
+  assert.deepEqual(plan.state === 'ready' && plan.apply(saved).machine!.roles.watch, MACHINE.roles.watch);
+  // machine 없는 설정의 프리셋 사건(지금 운영)은 지금처럼 활성 프리셋에서 되돌린다.
+  const presetEvent: SettingsEvent = {kind: 'runner-settings', action: 'set', preset: 'B', role: 'watch', revision: 10, before: preset().roles.watch, after: c('codex', 'luna', 'low')};
+  assert.equal(planRevert(presetEvent, undone, undone, data).state, 'ready');
+});
+
+test('J3 설정을 다시 읽었을 때: 서버의 machine이 변경안의 기준과 달라졌으면 변경안의 버전을 이어 쓰지 않는다', async () => {
+  const {mayFollow} = await import('../src/machine-draft.ts');
+  const saved = machineSettings();
+  const base = machineStamp(saved);
+  // 남이 기계 공통의 설명 AI를 바꿨다(프리셋 지문은 같다).
+  const theirs = stagePreset({...saved, revision: 10}, 'explain', false, c('agy', 'gem'), 'add');
+  assert.equal(presetStamp(theirs), presetStamp(saved));
+  assert.equal(mayFollow(theirs, true, base), false);
+  // 서버의 machine이 그대로면(모델 등록·즐겨찾기·다른 프리셋만 바뀜) 지금처럼 이어 쓴다. 프리셋 지문이 달라졌으면 이어 쓰지 않는다.
+  assert.equal(mayFollow({...saved, revision: 10}, true, base), true);
+  assert.equal(mayFollow({...saved, revision: 10}, false, base), false);
+  // machine 없는 설정은 지금과 같다(기계 공통 지문이 늘 빈 글).
+  assert.equal(mayFollow({...plainSettings(), revision: 10}, true, machineStamp(plainSettings())), true);
+});
+
+test('J4 프리셋 쪽 지문·저장 요청은 빈 대체 후보 목록을 싣지 않는다(서버가 저장하는 꼴과 같다)', () => {
+  const saved = machineSettings();
+  let draft = stagePreset(saved, 'reviewer', true, c('codex', 'astra', 'high'), 'remove:1');
+  draft = stagePreset(draft, 'reviewer', true, c('codex', 'astra', 'high'), 'remove:1');
+  assert.deepEqual(draft.presets.B.fallback!.reviewer, []);
+  const sent = JSON.parse(presetSaveFields(draft, '이유').value);
+  assert.deepEqual(sent.fallback, {'worker-hard': preset().fallback['worker-hard']});
+  // 서버가 저장한 뒤의 프리셋(빈 목록·옛 다섯 자리 키 없음)과 지문이 같다.
+  const server = machineSettings({presets: {B: sent, X: saved.presets.X}});
+  assert.equal(presetStamp(draft), presetStamp(server));
+  // 대체 후보가 하나도 안 남으면 빈 fallback 칸으로 싣는다(서버도 빈 칸으로 저장한다). fallback 칸이 없던 프리셋도 같은 지문이다.
+  let none = stagePreset(draft, 'worker-hard', true, c('codex', 'astra', 'high'), 'remove:1');
+  assert.deepEqual(JSON.parse(presetSaveFields(none, '이유').value).fallback, {});
+  const {fallback: _fallback, ...bare} = JSON.parse(presetSaveFields(none, '이유').value);
+  assert.equal(presetStamp(none), presetStamp(machineSettings({presets: {B: bare, X: saved.presets.X}})));
+});
+
+test('J5 시니어를 0명으로 만든 기계 공통 변경안은 요청을 만들지 않는다(서버가 거절하기 전에)', () => {
+  const saved = machineSettings();
+  // 화면 조작: 시니어 목록에서 한 명씩 지운다.
+  let draft = stagePreset(saved, 'senior', true, c('codex', 'terra', 'medium'), 'remove:1');
+  assert.equal(machineSaveFields(draft, saved, '이유', 2).ok, true, '한 명 남은 목록은 보낸다');
+  draft = stagePreset(draft, 'senior', true, c('codex', 'terra', 'medium'), 'remove:1');
+  assert.deepEqual(draft.machine!.roles.senior, []);
+  assert.deepEqual(machineSaveFields(draft, saved, '이유', 2), {ok: false, code: 'cannot-clear', roles: ['senior']});
+  // 비서 비우기는 지금처럼 허용한다.
+  const cleared = machineSaveFields(clearPreset(saved, 'secretary'), saved, '이유', 2);
+  assert.equal(cleared.ok && Object.hasOwn(JSON.parse(cleared.fields.value).roles, 'secretary'), false);
+  // 원래 시니어가 없던 설정은 빈 목록을 키째 빼고 보낸다(비우는 것이 아니다).
+  const noSenior = machineSettings();
+  delete noSenior.machine!.roles.senior;
+  const kept = machineSaveFields({...noSenior, machine: {...noSenior.machine!, roles: {...noSenior.machine!.roles, senior: []}}}, noSenior, '이유', 2);
+  assert.equal(kept.ok && Object.hasOwn(JSON.parse(kept.fields.value).roles, 'senior'), false);
 });
