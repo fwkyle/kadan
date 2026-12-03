@@ -165,6 +165,26 @@ test('끝 확인 (c): 진행 줄 아래에 응답 종료 줄·다른 새 출력�
   }
 });
 
+test('끝 확인 (c2): 입력창 상자가 없으면 제목 모양 줄(앞 1칸·2칸)도 출력 줄이다 — 진행 줄 아래의 `─ … ─` 경고 줄은 성공으로 닫지 않는다', async () => {
+  const cases = {
+    '1칸 제목 모양 인증 실패 줄': [STALE, '', '─ ⚠ Authentication failed (401 Unauthorized) ─'].join('\n'),
+    '2칸 제목 모양 줄': [STALE, '', '──── ⚠ Authentication failed (401 Unauthorized) ─'].join('\n'),
+    '진행 줄 + 1칸 제목 모양 줄 + 가로선만(상자 아님)': [STALE, '', '─ 가짜 경고 ─', '────────'].join('\n'),
+  };
+  for (const [name, after] of Object.entries(cases)) {
+    const {pane, deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed'], name);
+    onlySafeEnters(pane);
+  }
+  // 대조: 같은 모양이 입력창 상자 바로 위 한 줄이면 제목 줄이라 건너뛴다(진행 줄이 마지막 출력 줄).
+  for (const title of ['─ 가짜 세션 제목 ─', '──── 가짜 세션 제목 ─']) {
+    const {deps} = fakePane({after: [STALE, '', title, '❯ ', '────────', '  ⏵⏵ bypass permissions on'].join('\n')});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['accepted', 'copy-continue'], title);
+  }
+});
+
 test('끝 확인 (b2): 화면 어딘가에 창 문구 줄(창의 흔적)이 남아 있으면 일하는 표시만으로는 accepted가 아니다', async () => {
   const after = ['⏺ 이어서 진행합니다.', `  Copy to ${S.NOW} and continue`, '', '✻ Puzzling… (2s)'].join('\n');
   const {deps} = fakePane({after});
