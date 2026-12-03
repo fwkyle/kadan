@@ -450,3 +450,64 @@ test('C3 서버 손실 복원: --as 감독의 모델이 막히지 않았으면 �
   assert.match(unread.reason, /직접 지정\(--as\).*다시 검사할 수 없다/);
   assert.match(unread.manual, /^실행 모델 설정을 읽을 수 있게 고친 뒤 새로 띄우세요/);
 });
+
+// ── PR A 3라운드 수정(기대값 표 D2): 사전 검사는 통과했는데 시작 단계가 막힌 모델로 거절한 경우도 "모델 막힘"으로 남긴다.
+const BLOCK = {blocked: [{model: 'test', roles: ['conductor'], reason: '띄운 뒤 막음'}]};
+const writeSettings = (home, {blocked = [], roles = {conductor: {runner: 'claude', model: 'other'}}} = {}) =>
+  fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 4, activePreset: 'A', presets: {A: {roles}},
+    runners: {claude: {spawn: 'claude --model {model}', models: [{model: 'test', efforts: []}, {model: 'other', efforts: []}]}}, blocked}));
+const leadOf = event => event.results.find(item => item.role === 'test-lead');
+const shape = result => ({result: result.result, reasonCode: result.reasonCode, reason: result.reason, manual: result.manual});
+
+test('D2 서버 손실 복원: 시작 단계가 막힌 모델로 거절하면 사전 검사에서 막힌 경우와 같은 이유·대체 안내를 남긴다(결과 처리부)', async () => {
+  const {AS_MODEL_BLOCKED, asRestoreBlock} = await import('../src/server-restore.mjs');
+  // 기준: 사전 검사에서 막힌 경우.
+  const pre = asFixture(BLOCK);
+  const expected = shape(leadOf(finishServerRestore(prepareServerRestore(pre.options), pre.ops)));
+  assert.deepEqual([expected.result, expected.reasonCode], ['skipped', AS_MODEL_BLOCKED]);
+  // 사전 검사 통과 → 그 뒤 설정이 바뀌어 시작 단계가 거절(복원 실행부가 같은 도우미로 만든 구조화 이유를 던진다).
+  const f = asFixture();
+  const plan = prepareServerRestore(f.options);
+  assert.equal(plan.items.find(item => item.role === 'test-lead').result, undefined);
+  writeSettings(f.home, BLOCK);
+  f.ops.startRole = item => {
+    if (item.role !== 'test-lead') return {hidden: false};
+    const block = asRestoreBlock({start: item.start, profile: item.profile, home: f.home});
+    throw Object.assign(new Error(block.reason), {restoreBlock: block});
+  };
+  const event = finishServerRestore(plan, f.ops);
+  const lead = leadOf(event);
+  assert.deepEqual(shape(lead), {...expected, manual: expected.manual.replace(pre.cwd, f.cwd)});
+  assert.doesNotMatch(lead.manual, /--cmd|--resume/);
+  const notice = f.calls.notices.at(-1);
+  assert.match(notice, /test-lead: skipped \(직접 지정\(--as\).*정책으로 막은 모델: test/);
+  assert.doesNotMatch(notice.split('\n').filter(line => line.includes('test-lead') || line.startsWith('수동:')).join('\n'), /--cmd/);
+  assert.equal(event.results.find(item => item.role === 'test-super').result, 'started');
+});
+
+test('D2 서버 손실 복원: 다른 이유의 시작 실패는 지금처럼 일반 실패와 저장 명령 안내다', () => {
+  const f = asFixture();
+  f.ops.startRole = item => { if (item.role === 'test-lead') throw new Error('서버 복원 시작 기록 확인 실패'); return {hidden: false}; };
+  const lead = leadOf(finishServerRestore(prepareServerRestore(f.options), f.ops));
+  assert.deepEqual([lead.result, lead.reason, lead.reasonCode], ['failed', '역할 시작 실패 — 자동 재시도 없음', undefined]);
+  assert.match(lead.manual, /kadan start 'test-lead' --cmd .* --profile conductor --reason server-restore --no-prompt/);
+});
+
+test('D2 서버 손실 복원: 실제 복원 실행부를 꽂아도 시작 단계의 모델 막힘이 결과·알림까지 이어진다(이음 시험)', async () => {
+  const {launchServerRole} = await import('../src/server-restore-runtime.mjs');
+  const f = asFixture();
+  const plan = prepareServerRestore(f.options);
+  writeSettings(f.home, BLOCK);
+  let runs = 0;
+  // 자식 start가 막힌 모델을 거절한 모양: 종료 2, 새 시작 기록 없음.
+  const refusedRun = () => { runs++; return {status: 2, stderr: '직접 지정(--as) 값으로 다시 띄울 수 없다'}; };
+  f.ops.startRole = (item, id) => item.role === 'test-lead'
+    ? launchServerRole({home: f.home, item, id, run: refusedRun, read: () => f.entries, window: () => null})
+    : {hidden: false};
+  const lead = leadOf(finishServerRestore(plan, f.ops));
+  assert.equal(runs, 1);
+  assert.deepEqual([lead.result, lead.reasonCode], ['skipped', 'as-model-blocked']);
+  assert.match(lead.reason, /직접 지정\(--as\).*정책으로 막은 모델: test/);
+  assert.match(lead.manual, /kadan start 'test-lead' --profile conductor/);
+  assert.doesNotMatch(lead.manual, /--cmd/);
+});

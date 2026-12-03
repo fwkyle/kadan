@@ -6,6 +6,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {storagePath} from '../src/storage.mjs';
 import {launchFor, readSettings} from '../src/runner-settings.mjs';
 import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
 import {inspectDispatchRunnerGuard} from '../src/dispatch-runner-guard.mjs';
@@ -506,7 +508,7 @@ test('C1 --as 검수자 발령: 업무의 지금 작업자가 검수 대상과 �
 });
 
 // 업무 W: 구현(선임 wk) → 수정(후임, 새 이름) → 검수(rv). 실제 발령 함수로 검수 카드를 보낸다.
-function handoffRig({successor, successorAlive = true, extraFix = null, handover = null} = {}) {
+function handoffRig({successor, successorAlive = true, extraFix = null, handover = null, noImpl = false, bareFix = false, unlinkedReview = false} = {}) {
   const home = asHome();
   const store = new CardStore(home), works = new WorkStore(home);
   const work = works.create({key: 'test/w', title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner: 'lead', repoPath: home, board: 'test'});
@@ -524,7 +526,7 @@ function handoffRig({successor, successorAlive = true, extraFix = null, handover
   appendLedger({kind: 'start', floor: 'tmux', role: 'wk', session: 'kadan-wk', panePid: '50', cmd: CMD.workerB, roleProfile: 'worker', launchSource: 'settings'}, home);
   appendLedger(asStart({role: 'rv', profile: 'reviewer', choice: c('codex', 'gpt-t-astra', 'high'), cmd: CMD.astra, extra: {reviewFor}}), home);
   appendLedger({kind: 'stop', role: 'wk', session: 'kadan-wk'}, home);
-  const impl = link('impl-1', 'wk', 'implementation');
+  const impl = noImpl ? null : link('impl-1', 'wk', 'implementation');
   // 인계: 구현 카드의 담당 칸은 선임 wk 그대로이고, 인계 기록이 그 카드를 후임에게 넘긴다(새 실행 없음).
   if (handover) {
     appendLedger({kind: 'start', floor: 'tmux', role: handover.role, session: `kadan-${handover.role}`, panePid: '70', cmd: handover.cmd,
@@ -539,7 +541,18 @@ function handoffRig({successor, successorAlive = true, extraFix = null, handover
     link('fix-1', successor.role, 'fix');
   }
   if (extraFix) link('fix-2', extraFix.role, 'fix', {status: extraFix.status});
-  const review = link('review-1', 'rv', 'review');
+  // 담당 없이 준비만 해 둔 수정 카드(아직 아무에게도 배정하지 않음).
+  if (bareFix) {
+    const bare = store.create({repo: 'test', id: 'fix-bare', repoPath: home, body: '# 카드'});
+    works.change(work.key, 'link', {execution: bare.key, phase: 'fix', round: 2}, {revision: works.get(work.key).revision, by: 'lead', note: '연결'});
+  }
+  let review;
+  if (unlinkedReview) {
+    // 어느 업무에도 묶지 않은 검수 카드.
+    review = store.create({repo: 'test', id: 'review-1', repoPath: home, body: '# 카드'});
+    store.update(review.key, {status: 'assigned', role: 'rv', board: 'test', scope: '범위', rallyId: 'w', rallyTitle: '묶음', rallyRound: '1',
+      rallyStep: 'review'}, {revision: 1, note: '배정'});
+  } else review = link('review-1', 'rv', 'review');
   const floor = {name: 'fake', alive: session => session in pids, pid: session => pids[session], send: () => ({})};
   const send = (extra = {}) => {
     const original = console.error;
@@ -550,7 +563,7 @@ function handoffRig({successor, successorAlive = true, extraFix = null, handover
         readEntries: () => readLedger(home), record: entry => appendLedger(entry, home), saveBody: () => {}, ...extra});
     } finally { console.error = original; }
   };
-  return {home, send, sent: () => readLedger(home).filter(entry => entry.kind === 'send')};
+  return {home, send, sent: () => readLedger(home).filter(entry => entry.kind === 'send'), store, works, work, impl, review};
 }
 
 test('C1 선임(claude) 작업자가 새 이름 후임(codex)으로 교대된 뒤 codex --as 검수자에게 검수 카드를 보내면 거절한다(실제 발령 경로)', () => {
@@ -599,4 +612,73 @@ test('C2 설정값 안내 도우미: 설정값이 멀쩡하면 받은 안내 그
   assert.equal(settingsValueProblem(settings, launchFor(settings, 'worker')), null);
   const unlisted = asSettings(); unlisted.runners.claude.models = [];
   assert.match(settingsValueProblem(readSettings(asHome(unlisted)), launchFor(settings, 'worker')), /claude의 모델 목록에 없다/);
+});
+
+// ── PR A 3라운드 수정(기대값 표 D1): 지금 작업자를 "확인하지 못한" 것은 "후임 없음 확인"과 다르다 — 거절한다.
+const UNCONFIRMED = /업무의 지금 작업자를 확인하지 못했다/;
+// 정상 명령으로는 만들 수 없는 저장소 상태(깨진 업무 기록·이중 연결·사라진 카드)를 시험 홈의 저장소에 직접 만든다.
+const rawStore = (home, sql) => { const db = new DatabaseSync(storagePath(home)); try { db.exec(sql); } finally { db.close(); } };
+const refusedUnconfirmed = (r, extra, reason) => {
+  assert.throws(() => r.send(extra), error => error.code === 'KADAN_STALE_RUNNER' && UNCONFIRMED.test(error.message) && reason.test(error.message),
+    `거절 이유: ${reason}`);
+  assert.equal(r.sent().length, 0);
+  r.send({...extra, allowOldRunner: '감독이 확인함'});
+  assert.deepEqual([r.sent()[0].runnerGuard.result, r.sent()[0].runnerGuard.code], ['allowed', 'as-review-family']);
+};
+
+test('D1 (가) --as 검수자 발령: 업무 저장소 조회에 실패하면 지금 작업자를 확인하지 못한 것으로 거절한다', () => {
+  // 후임 codex가 있지만 업무 기록이 깨져 읽히지 않는다.
+  const r = handoffRig({successor: {role: 'wk2', cmd: CMD.reviewerB}});
+  rawStore(r.home, `INSERT INTO events(stream,seq,payload) SELECT stream, MAX(seq)+1, '{"key":"test/other","revision":1,"executions":[],"mailRefs":[]}'
+    FROM events WHERE stream='works/test/w/events.jsonl'`);
+  assert.throws(() => r.works.get(r.work.key), /업무 이력 손상/);
+  refusedUnconfirmed(r, {}, /업무.*읽지 못했다.*업무 이력 손상/);
+});
+
+test('D1 (나) --as 검수자 발령: 실행이 업무 둘 이상에 묶여 있으면 지금 작업자를 확인하지 못한 것으로 거절한다', () => {
+  // 업무 주소 없이 카드만 지정해 보낸다(발령 함수가 실행 → 업무를 찾는다). 정상 연결 명령은 둘째 연결을 거절하므로 기록을 직접 고쳐 만든다.
+  const r = handoffRig({successor: {role: 'wk2', cmd: CMD.fable}});
+  const second = r.works.create({key: 'test/w2', title: '업무 2', goal: '목표', scope: '범위', acceptance: '조건', owner: 'lead', repoPath: r.home, board: 'test'});
+  const spare = r.store.create({repo: 'test', id: 'spare-1', repoPath: r.home, body: '# 카드'});
+  r.works.change(second.key, 'link', {execution: spare.key, phase: 'review', round: 1}, {revision: second.revision, by: 'lead', note: '연결'});
+  const stream = `stream='works/test/w2/events.jsonl'`;
+  rawStore(r.home, `INSERT INTO events(stream,seq,payload) SELECT stream, seq+1, json_set(replace(payload,'${spare.key}','${r.review.key}'),'$.revision',seq+1)
+    FROM events WHERE ${stream} ORDER BY seq DESC LIMIT 1;
+    UPDATE heads SET seq=(SELECT MAX(seq) FROM events WHERE ${stream}),
+      payload=(SELECT payload FROM events WHERE ${stream} ORDER BY seq DESC LIMIT 1) WHERE ${stream}`);
+  assert.equal(r.works.listLatest().filter(work => work.executions.some(link => link.key === r.review.key)).length, 2);
+  refusedUnconfirmed(r, {mailContext: undefined}, /업무 2개에 묶여/);
+});
+
+test('D1 (다) --as 검수자 발령: 업무에 묶인 구현·수정 실행의 카드를 읽지 못하면 지금 작업자를 확인하지 못한 것으로 거절한다', () => {
+  // 가장 최근 수정 실행(fix-1)의 카드가 카드 목록에서 사라졌다. 그 앞 실행이나 검수 대상 기록으로 돌아가지 않는다.
+  const r = handoffRig({successor: {role: 'wk2', cmd: CMD.fable}});
+  rawStore(r.home, `DELETE FROM heads WHERE stream='cards/test/fix-1/events.jsonl'`);
+  assert.equal(r.store.listSummaries().some(card => card.key === 'test/fix-1'), false);
+  refusedUnconfirmed(r, {}, /test\/fix-1.*카드를 읽지 못했다/);
+});
+
+test('D1 (라) 후임이 없음을 확인한 경우는 지금처럼 판단한다: 업무 연결 없음·구현·수정 실행 없음·담당 없이 준비만 된 카드', () => {
+  const passes = r => { r.send(r.unlinked ? {mailContext: undefined} : {}); assert.equal(r.sent()[0].runnerGuard.code, 'as-choice'); };
+  // 어느 업무에도 묶이지 않은 검수 카드: 검수 대상 기록만으로.
+  passes({...handoffRig({unlinkedReview: true}), unlinked: true});
+  // 업무에 구현·수정 실행이 하나도 없다: 검수 대상 기록만으로.
+  passes(handoffRig({noImpl: true}));
+  // 담당 없이 준비만 된 수정 카드는 건너뛰고 직전 유효 담당(후임 wk2)으로 판단한다: claude면 통과, codex면 거절.
+  passes(handoffRig({successor: {role: 'wk2', cmd: CMD.fable}, bareFix: true}));
+  const refused = handoffRig({successor: {role: 'wk2', cmd: CMD.reviewerB}, bareFix: true});
+  assert.throws(() => refused.send(), /지금 작업자 wk2.*같은 계열/);
+});
+
+// ── PR A 3라운드 수정(기대값 표 D3): 프로필이 비거나 모르는 값인 시작 기록의 안내에 무관한 자리 이름(worker-hard)을 쓰지 않는다.
+test('D3 설정값 안내 도우미: 프로필이 비거나 모르는 값이면 문구에 worker-hard 대신 "역할" 또는 그 프로필 값을 쓴다', async () => {
+  const {settingsFallbackHint} = await startAs();
+  const settings = readSettings(asHome(asSettings()));
+  const choice = {runner: 'claude', model: 'claude-t-fable'};
+  const empty = settingsFallbackHint(settings, {overrideKind: 'as', runnerChoice: choice}, '정상 안내');
+  assert.match(empty, /실행 모델 설정에서 역할 값을 정한 뒤/);
+  assert.doesNotMatch(empty, /worker-hard/);
+  const unknown = settingsFallbackHint(settings, {overrideKind: 'as', runnerChoice: choice, roleProfile: 'mystery'}, '정상 안내');
+  assert.match(unknown, /실행 모델 설정에서 mystery 값을 정한 뒤/);
+  assert.doesNotMatch(unknown, /worker-hard/);
 });

@@ -256,3 +256,37 @@ test('CLI: 기반 상태 손상 울림은 감독 복원 요약과 별도로 전�
   assert.equal(f.invoke().status, 0, '손상 상태와 같은 스냅숏의 다음 주기도 안전하게 건너뜀');
   assert.equal(fs.readFileSync(f.env.KADAN_TEST_NOTIFY_SINK, 'utf8').trim().split('\n').length, 2);
 });
+
+// PR A 3라운드 수정(기대값 표 D2): 자식 start가 실패했고 이 복원의 새 시작 기록이 없을 때, --as 항목이면 지금 설정으로 다시 검사해
+// 모델이 막혔으면 구조화한 이유(restoreBlock)를 던진다. 그 밖의 실패는 지금처럼 일반 실패다.
+test('D2 복원 실행부: 자식 start 실패 뒤 --as 모델이 막혀 있으면 구조화한 이유를 던지고, 그 밖은 지금처럼 일반 실패다', () => {
+  const settingsFile = (home, blocked) => fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 4,
+    activePreset: 'A', presets: {A: {roles: {conductor: {runner: 'claude', model: 'other'}}}},
+    runners: {claude: {spawn: 'claude --model {model}', models: [{model: 'test', efforts: []}, {model: 'other', efforts: []}]}}, blocked}));
+  const asCells = {roleProfile: 'conductor', launchSource: 'override', overrideKind: 'as', runnerChoice: {runner: 'claude', model: 'test'}};
+  const attempt = ({blocked, cells = asCells, run = () => ({status: 2})}) => {
+    const home = root();
+    settingsFile(home, blocked);
+    const start = {kind: 'start', role: 'test-lead', session: 'kadan-test-lead', cwd: home, cmd: 'claude --model test', ...cells};
+    const item = {start, role: start.role, session: start.session, profile: 'conductor', command: `claude --model test --resume ${ID}`};
+    const entries = [start];
+    try { launchServerRole({home, item, id: ID, run: (...args) => run(entries, item, ...args), read: () => entries, window: () => null}); }
+    catch (error) { return error; }
+    return null;
+  };
+  const BLOCKED = [{model: 'test', reason: '띄운 뒤 막음'}];
+  const blocked = attempt({blocked: BLOCKED});
+  assert.equal(blocked.restoreBlock.code, 'as-model-blocked');
+  assert.match(blocked.restoreBlock.reason, /직접 지정\(--as\).*정책으로 막은 모델: test/);
+  assert.match(blocked.restoreBlock.manual, /kadan start 'test-lead' --profile conductor/);
+  assert.doesNotMatch(blocked.restoreBlock.manual, /--cmd/);
+  // 모델이 막히지 않았으면(다른 이유의 실패) 일반 실패.
+  const other = attempt({blocked: []});
+  assert.deepEqual([other.message, other.restoreBlock], ['서버 복원 시작 기록 확인 실패', undefined]);
+  // --as가 아닌 항목은 모델이 막혀 있어도 다시 검사하지 않는다.
+  const plain = attempt({blocked: BLOCKED, cells: {roleProfile: 'conductor'}});
+  assert.deepEqual([plain.message, plain.restoreBlock], ['서버 복원 시작 기록 확인 실패', undefined]);
+  // 자식이 종료 0이었는데 기록 대조만 실패한 경우는 세션이 떴을 수 있다: 모델 막힘으로 바꾸지 않는다.
+  const zero = attempt({blocked: BLOCKED, run: () => ({status: 0})});
+  assert.deepEqual([zero.message, zero.restoreBlock], ['서버 복원 시작 기록 확인 실패', undefined]);
+});
