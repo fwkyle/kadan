@@ -111,7 +111,13 @@ test('X1 이름 정하기: home이 없으면 시험 표시 없는 실행은 거�
   assert.equal(watchProcessName(defaultHome), OPS_NAME);
   // home이 명시되면 지금과 같다: 기본 홈은 운영 이름, 다른 홈은 그 홈의 이름.
   assert.equal(watchRunName({home: defaultHome, env: {}}), OPS_NAME);
-  assert.equal(watchRunName({env: {KADAN_HOME: defaultHome}}), OPS_NAME, '환경의 KADAN_HOME도 명시다(운영 진입점이 이렇게 뜬다)');
+  // 운영 이름은 home 인자를 받은 호출만 쓴다. 환경만으로 기본 홈이 풀리는 것은 명시가 아니다 — 역할 세션의 셸에는
+  // KADAN_HOME=운영 홈이 들어 있어, 거기서 home 없이 본체를 부른 탐침이 운영 이름을 쓰게 된다(2026-12-04 사고의 꼴).
+  for (const env of [{KADAN_HOME: defaultHome}, {KADAN_LITE_HOME: defaultHome}, {KADAN_HOME: `${defaultHome}/`}]) {
+    assert.throws(() => watchRunName({env}), /home을 명시/, JSON.stringify(env));
+    assert.equal(watchRunName({env: {...env, ...TEST}, pid: 7}), 'kadan-watch:test-7', '시험 실행이면 시험용 이름');
+    assert.equal(watchRunName({home: defaultHome, env}), OPS_NAME, 'home 인자를 받으면 운영 이름(운영 진입점)');
+  }
   const other = newHome();
   assert.equal(watchRunName({home: other, env: {}}), watchProcessName(other));
   assert.equal(watchRunName({env: {KADAN_LITE_HOME: other}}), watchProcessName(other));
@@ -137,6 +143,10 @@ test('X1 감시기 본체: home 없이 불리면(시험 표시 없는 실행) �
   const source = fs.readFileSync(new URL('../src/watch-runner.mjs', import.meta.url), 'utf8');
   assert.match(source, /const watchName = watchRunName\(\{ ?home, env ?\}\);\n\s*assertSingleWatch\(spawn, watchName, /);
   assert.equal(/watchProcessName\(process\.env/.test(source), false, '환경에서 바로 이름을 만드는 옛 줄이 없다');
+  // 본체를 부르기 전에 이름 정하기가 먼저 거절하는지 본다(통과하지 못하면 아래 호출이 시험 프로세스 이름을 운영 이름으로 바꾼다).
+  const {watchRunName} = await import('../src/watch-run-name.mjs');
+  const opsHome = path.join(os.homedir(), '.kadan');
+  assert.throws(() => watchRunName({env: {KADAN_HOME: opsHome}}), /home을 명시/);
   const {runWatch} = await import('../src/watch-runner.mjs');
   const title = process.title;
   const aborted = AbortSignal.abort();
@@ -144,7 +154,7 @@ test('X1 감시기 본체: home 없이 불리면(시험 표시 없는 실행) �
   const base = {signal: aborted, floor: {list: () => [], read: () => ''}, readEntries: () => [], sendAlert: () => {}, intervalMs: 1000, stallN: 1,
     routes: new Map(), superRole: 'top', print: () => {}, spawn: (...args) => { calls.push(args[0]); return {status: 0, stdout: ''}; }};
   try {
-    for (const extra of [{home: null, env: {}}, {home: '', env: {}}, {home: '', env: {KADAN_HOME: newHome()}}]) {
+    for (const extra of [{home: null, env: {}}, {home: '', env: {}}, {home: '', env: {KADAN_HOME: newHome()}}, {env: {KADAN_HOME: opsHome}}]) {
       await assert.rejects(runWatch({...base, ...extra}), /home을 명시/);
       assert.equal(process.title, title, '프로세스 이름은 그대로다');
     }
@@ -197,4 +207,38 @@ test('X2 감시기 세션을 띄울 때: 세션 밖 PID는 재시작이 넘길 �
   // kadan up(되살리기 포함)이 감시기를 띄우는 줄은 넘기는 것이 없다.
   const source = fs.readFileSync(new URL('../src/commands/quickstart.mjs', import.meta.url), 'utf8');
   assert.match(source, /startWatch: \(\) => startWatchSession\(home\),/);
+});
+
+test('X2 본체 연결: 새 감시기는 환경으로 받은 세션 밖 PID만 중복 확인에서 건너뛴다(없으면 지금처럼 "이미 실행 중")', async () => {
+  const {runWatch} = await import('../src/watch-runner.mjs');
+  const {watchProcessName} = await import('../src/watch-system.mjs');
+  // 다른 홈의 이름을 쓴다(시험 프로세스 이름이 운영 이름이 되지 않는다). 가짜 프로세스 목록에 같은 이름의 PID 72090이 있다.
+  const home = newHome(), name = watchProcessName(home);
+  assert.notEqual(name, OPS_NAME);
+  const title = process.title;
+  const spawn = command => ({status: 0, stdout: command === 'ps' ? `${STRANGER} ${name}\n` : ''});
+  const base = {home, signal: AbortSignal.abort(), floor: {list: () => [], read: () => ''}, readEntries: () => [], sendAlert: () => {}, intervalMs: 1000,
+    stallN: 1, routes: new Map(), superRole: 'top', print: () => {}, spawn};
+  try {
+    // kadan up·손으로 친 kadan watch: 넘겨받은 PID가 없다 → 같은 이름이 있으면 거절.
+    await assert.rejects(runWatch({...base, env: {}}), /watch가 이미 실행 중이다 \(PID 72090\)/);
+    // 재시작이 넘긴 다른 PID: 여전히 거절.
+    await assert.rejects(runWatch({...base, env: {KADAN_WATCH_OUTSIDE_PIDS: '81'}}), /PID 72090/);
+    // 재시작이 그 PID를 넘겼다 → 중복으로 보지 않는다(끊긴 신호라 한 바퀴도 돌지 않고 끝난다).
+    let passed = true;
+    try { await runWatch({...base, env: {KADAN_WATCH_OUTSIDE_PIDS: String(STRANGER)}}); }
+    catch (error) { passed = !/이미 실행 중/.test(String(error?.message)); }
+    assert.equal(passed, true, '넘겨받은 세션 밖 PID는 중복 확인에 걸리지 않는다');
+  } finally { process.title = title; }
+});
+
+test('X2 세션 밖 PID는 감시기 세션의 환경으로 새 감시기까지 간다: 기반 세션 명령을 감싸는 환경 정리가 그 값을 지우지 않는다', async () => {
+  const {wrapInfraEnv} = await import('../src/floor-tmux.mjs');
+  const {spawnSync} = await import('node:child_process');
+  const out = path.join(newHome(), 'seen.txt');
+  // tmux가 세션 환경(-e)으로 넣는 값을 자식 셸의 환경으로 흉내 낸다. 감싼 명령이 그 값을 그대로 본다.
+  const result = spawnSync('sh', ['-c', wrapInfraEnv(`printf '%s|%s' "$KADAN_WATCH_OUTSIDE_PIDS" "$KADAN_ROLE" > '${out}'`)],
+    {encoding: 'utf8', env: {PATH: process.env.PATH, KADAN_WATCH_OUTSIDE_PIDS: '72090,81', KADAN_ROLE: 'x-부른역할'}});
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(out, 'utf8'), '72090,81|', '세션 밖 PID는 남고, 부른 역할 값은 지워진다');
 });
