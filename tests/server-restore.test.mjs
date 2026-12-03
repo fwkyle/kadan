@@ -446,5 +446,7 @@ test('C3 서버 손실 복원: --as 감독의 모델이 막히지 않았으면 �
   fs.writeFileSync(path.join(broken.home, 'runner-settings.json'), '{깨진 파일');
   const second = finishServerRestore(prepareServerRestore(broken.options), broken.ops);
   assert.deepEqual(broken.calls.starts.map(call => call.item.role), ['test-super']);
-  assert.match(second.results.find(item => item.role === 'test-lead').reason, /직접 지정\(--as\).*다시 검사할 수 없다/);
+  const unread = second.results.find(item => item.role === 'test-lead');
+  assert.match(unread.reason, /직접 지정\(--as\).*다시 검사할 수 없다/);
+  assert.match(unread.manual, /^실행 모델 설정을 읽을 수 있게 고친 뒤 새로 띄우세요/);
 });

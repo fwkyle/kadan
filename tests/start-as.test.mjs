@@ -595,6 +595,7 @@ test('C2 설정값 안내 도우미: 설정값이 멀쩡하면 받은 안내 그
   assert.match(settingsFallbackHint(readSettings(asHome(blockedValue)), asStart(), 'x'), /^설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요\(정책으로 막은 모델: claude-t-sonnet/);
   const noValue = asSettings(); delete noValue.presets.B.roles.worker;
   assert.match(settingsFallbackHint(readSettings(asHome(noValue)), asStart(), 'x'), /설정값도 없습니다/);
+  assert.match(settingsFallbackHint(null, asStart(), 'x'), /^실행 모델 설정을 읽을 수 있게 고친 뒤/);
   assert.equal(settingsValueProblem(settings, launchFor(settings, 'worker')), null);
   const unlisted = asSettings(); unlisted.runners.claude.models = [];
   assert.match(settingsValueProblem(readSettings(asHome(unlisted)), launchFor(settings, 'worker')), /claude의 모델 목록에 없다/);

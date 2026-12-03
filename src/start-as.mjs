@@ -91,6 +91,8 @@ export function settingsValueProblem(settings, launch) {
 // 막힌 --as 세션에 "설정값으로 새로 띄우세요"를 안내하기 전에 그 설정값이 실제로 쓸 수 있는지 본다(다시 열기·복원·서버 손실 복원의 안내).
 // 설정값도 막혔거나 없으면 그 길을 권하지 않고 설정을 바꾸라고 알린다. otherwise: 설정값이 멀쩡할 때의 안내.
 export function settingsFallbackHint(settings, start, otherwise) {
+  // 설정을 읽지 못했으면 설정값이 있는지도 알 수 없다: 없는 값을 정하라고 하지 않고 설정부터 고치라고 알린다.
+  if (!settings) return '실행 모델 설정을 읽을 수 있게 고친 뒤 새로 띄우세요';
   try {
     const profile = start.roleProfile;
     const preset = start.presetSource && start.settingsPreset && Object.hasOwn(settings?.presets ?? {}, start.settingsPreset) ? start.settingsPreset : undefined;
