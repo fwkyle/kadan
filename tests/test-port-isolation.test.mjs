@@ -114,7 +114,7 @@ test('V1 재시작 명령은 포트를 시작에서 한 번만 풀어 정지·�
   for (const env of [TEST, OPS]) for (const [name, later] of cases) {
     const home = homeWithPort(24680);
     const steps = [], calls = [], recorded = [];
-    let resolved = 0, configReads = 0, startedWith = null, servingPid;
+    let resolved = 0, configReads = 0, startedWith = null, launchCmd = null, servingPid;
     const resolvePort = options => { resolved++; return dashboardRequestPort(options); };
     // 설정 파일을 읽는 횟수를 센다(명령이 도는 동안만).
     const realRead = fs.readFileSync;
@@ -133,8 +133,9 @@ test('V1 재시작 명령은 포트를 시작에서 한 번만 풀어 정지·�
           // 사전 확인 뒤·정지 전에 불리는 대상 세션 조회에서 설정의 포트가 빠지거나 바뀐다.
           insideTarget: () => { steps.push('config-changed-before-stop'); fs.writeFileSync(configPath(home), JSON.stringify(later)); return false; },
           stop: () => { steps.push('stop'); },
-          // 시작의 효과만 넣는다(실제 세션을 띄우지 않는다). 시작이 받는 포트는 명령이 처음 푼 포트다.
-          start: () => { steps.push('start'); startedWith = base.port; servingPid = 4242; return 'started'; },
+          // 시작의 효과만 넣는다(실제 세션을 띄우지 않는다). 시작이 받는 포트는 명령이 처음 푼 포트다. 실제 시작이 새 세션에
+          // 넘기는 명령 글(base.launchCmd — 글자만 만든다)도 이 시점(설정이 바뀐 뒤)에 그 포트로 만들어져야 한다.
+          start: () => { steps.push('start'); startedWith = base.port; launchCmd = base.launchCmd(); servingPid = 4242; return 'started'; },
           notify: () => {}, record: entry => recorded.push(entry.result),
         })});
     } finally { fs.readFileSync = realRead; }
@@ -143,6 +144,7 @@ test('V1 재시작 명령은 포트를 시작에서 한 번만 풀어 정지·�
     assert.equal(configReads, 1, `${label}: 설정 파일도 한 번만 읽는다(다시 읽기 0회)`);
     assert.deepEqual(steps, ['config-changed-before-stop', 'stop', 'start'], label);
     assert.equal(startedWith, '24680', `${label}: 시작이 받는 포트`);
+    assert.match(launchCmd ?? '', / dashboard --port 24680$/, `${label}: 새 세션을 띄우는 명령의 포트(설정을 다시 읽지 않는다)`);
     assert.deepEqual(calls, ['24680', '24680', '24680', '24680'], `${label}: 모든 확인 요청의 포트`);
     assert.deepEqual([result.ok, result.result], [true, 'started'], label);
     assert.deepEqual(recorded, ['started'], label);
