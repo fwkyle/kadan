@@ -406,10 +406,10 @@ test('present 스냅숏 쓰기 실패: 기반 실행 유지, 오류 사건과 �
 });
 
 // 프리셋 분리 PR A 2라운드 수정(기대값 표 C3): --as(직접 지정)로 뜬 감독은 복원 전에 그 모델을 지금 설정으로 다시 검사한다.
-function asFixture({blocked = []} = {}) {
+function asFixture({blocked = [], roles = {conductor: {runner: 'claude', model: 'other'}}} = {}) {
   const f = fixture();
-  fs.writeFileSync(path.join(f.home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 3, activePreset: 'A', presets: {A: {roles: {}}},
-    runners: {claude: {spawn: 'claude --model {model}', models: [{model: 'test', efforts: []}]}}, blocked}));
+  fs.writeFileSync(path.join(f.home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 3, activePreset: 'A', presets: {A: {roles}},
+    runners: {claude: {spawn: 'claude --model {model}', models: [{model: 'test', efforts: []}, {model: 'other', efforts: []}]}}, blocked}));
   const asCells = {launchSource: 'override', overrideKind: 'as', runnerChoice: {runner: 'claude', model: 'test'}, overrideReason: '오늘만', settingsRevision: 2};
   f.entries.length = 0;
   f.entries.push(f.start('test-super', 'super'), f.start('test-lead', 'conductor', asCells));
@@ -429,6 +429,12 @@ test('C3 서버 손실 복원: --as로 뜬 감독의 모델이 막혔으면 그 
   assert.match(lead.manual, /kadan start 'test-lead' --profile conductor/);
   assert.match(f.calls.notices.at(-1), /test-lead: skipped \(직접 지정\(--as\)/);
   assert.equal(event.results.find(item => item.role === 'test-super').result, 'started');
+  // 설정값(프리셋의 감독 값)도 같은 막힌 모델이면(C2) 설정값으로 새로 띄우라고 하지 않고 설정을 바꾸라고 안내한다.
+  const both = asFixture({blocked: [{model: 'test', reason: '띄운 뒤 막음'}], roles: {conductor: {runner: 'claude', model: 'test'}}});
+  const second = finishServerRestore(prepareServerRestore(both.options), both.ops).results.find(item => item.role === 'test-lead');
+  assert.match(second.manual, /^설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요/);
+  assert.doesNotMatch(second.manual, /kadan start/);
+  assert.match(second.reason, /설정값 모델도 막혀 있습니다/);
 });
 
 test('C3 서버 손실 복원: --as 감독의 모델이 막히지 않았으면 지금처럼 복원하고, 설정을 못 읽으면 그 역할은 복원하지 않는다', () => {

@@ -7,7 +7,7 @@ import {readReviveState} from './revive.mjs';
 import {restoreCommand} from './server-restore-command.mjs';
 import {readServerSessions, describeLostSessions} from './server-sessions.mjs';
 import {readSettings as readRunnerSettings} from './runner-settings.mjs';
-import {assertAsRelaunchAllowed, isAsStart} from './start-as.mjs';
+import {assertAsRelaunchAllowed, isAsStart, settingsFallbackHint} from './start-as.mjs';
 
 export const RESTORE_WINDOW_MS = 60 * 60 * 1000;
 export const RESTORE_NOTICE = '서버 통째 종료 뒤 자동 복원됨. ' +
@@ -120,9 +120,12 @@ export function prepareServerRestore({home, read, hierarchy, bootTime, projectsD
     if (isAsStart(start)) {
       let settings = null;
       try { settings = readSettings(); } catch { /* 못 읽으면 아래에서 건너뛴다 */ }
-      try { assertAsRelaunchAllowed(settings, start, '설정값으로 새로 띄우세요'); }
+      // 수동 안내: 설정값이 멀쩡하면 설정값으로 새로 띄우는 명령, 설정값도 막혔으면 설정을 바꾸라는 문구(막힌 모델의 저장 명령은 권하지 않는다).
+      const fresh = `cd ${shellQuote(start.cwd)} && kadan start '${start.role}' --profile ${base.profile} — 설정값으로 새로 띄운다(대화는 새로 시작된다)`;
+      const manual = settingsFallbackHint(settings, start, fresh);
+      try { assertAsRelaunchAllowed(settings, start, manual === fresh ? '설정값으로 새로 띄우세요' : manual); }
       catch (error) {
-        return {...base, result: 'skipped', asBlocked: true, reason: [reason, error.message].filter(Boolean).join(' · ')};
+        return {...base, result: 'skipped', asManual: manual, reason: [reason, error.message].filter(Boolean).join(' · ')};
       }
     }
     // 건너뛰는 경우에도 확인 가능한 명령은 수동 안내에 쓴다. 실행 허용과는 별개다.
@@ -160,9 +163,9 @@ export function finishServerRestore(plan, {startRole, send, notify, record}, bas
         catch { result.mail = 'failed'; }
       } catch { Object.assign(result, {result: 'failed', reason: '역할 시작 실패 — 자동 재시도 없음'}); }
     }
-    if (item.asBlocked) {
+    if (item.asManual) {
       // 막힌 모델의 저장 명령을 수동 안내로도 권하지 않는다.
-      result.manual = `cd ${shellQuote(item.start.cwd)} && kadan start '${item.role}' --profile ${item.profile} — 설정값으로 새로 띄운다(대화는 새로 시작된다)`;
+      result.manual = item.asManual;
     } else if (result.result !== 'started') {
       result.manual = item.command
         ? `cd ${shellQuote(item.start.cwd)} && kadan start '${item.role}'` +

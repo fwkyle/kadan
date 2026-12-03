@@ -550,6 +550,9 @@ test('C1 선임(claude) 작업자가 새 이름 후임(codex)으로 교대된 �
   const r = handoffRig({successor: {role: 'wk2', cmd: CMD.reviewerB}});
   assert.throws(() => r.send(), error => error.code === 'KADAN_STALE_RUNNER' && /지금 작업자 wk2.*gpt-t-sol\(gpt\).*같은 계열/.test(error.message));
   assert.equal(r.sent().length, 0);
+  // 업무 주소 없이 카드만 지정해 보내도(카드에서 실행 → 업무를 찾는다) 같은 거절이다.
+  assert.throws(() => r.send({mailContext: undefined}), /지금 작업자 wk2.*같은 계열/);
+  assert.equal(r.sent().length, 0);
   r.send({allowOldRunner: '감독이 확인함'});
   assert.deepEqual([r.sent()[0].runnerGuard.result, r.sent()[0].runnerGuard.code], ['allowed', 'as-review-family']);
   // 후임이 꺼져 있어도 마지막 시작 기록으로 판단해 거절한다.
@@ -569,4 +572,17 @@ test('C1 후임도 검수자와 다른 계열(claude)이면 지금처럼 as-choi
   const plain = handoffRig({});
   plain.send();
   assert.equal(plain.sent()[0].runnerGuard.code, 'as-choice');
+});
+
+test('C2 설정값 안내 도우미: 설정값이 멀쩡하면 받은 안내 그대로, 설정값도 막혔거나 없으면 설정을 바꾸라는 문구다', async () => {
+  const {settingsFallbackHint, settingsValueProblem} = await startAs();
+  const settings = readSettings(asHome(asSettings()));
+  assert.equal(settingsFallbackHint(settings, asStart(), '설정값으로 새로 띄우세요'), '설정값으로 새로 띄우세요');
+  const blockedValue = asSettings(); blockedValue.blocked.push({model: 'claude-t-sonnet', reason: '정책'});
+  assert.match(settingsFallbackHint(readSettings(asHome(blockedValue)), asStart(), 'x'), /^설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요\(정책으로 막은 모델: claude-t-sonnet/);
+  const noValue = asSettings(); delete noValue.presets.B.roles.worker;
+  assert.match(settingsFallbackHint(readSettings(asHome(noValue)), asStart(), 'x'), /설정값도 없습니다/);
+  assert.equal(settingsValueProblem(settings, launchFor(settings, 'worker')), null);
+  const unlisted = asSettings(); unlisted.runners.claude.models = [];
+  assert.match(settingsValueProblem(readSettings(asHome(unlisted)), launchFor(settings, 'worker')), /claude의 모델 목록에 없다/);
 });

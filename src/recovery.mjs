@@ -1,5 +1,5 @@
 // Rottie owns conversation references; Kadan owns role generations and tmux creation.
-import {asCarryCells, assertAsRelaunchAllowed, isAsStart} from './start-as.mjs';
+import {asCarryCells, assertAsRelaunchAllowed, isAsStart, settingsFallbackHint} from './start-as.mjs';
 import {readSettings} from './runner-settings.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -294,8 +294,8 @@ function restoreLocked(flags, deps) {
     let settings = null;
     try { settings = readSettings(home); } catch { /* 못 읽으면 아래에서 거절한다 */ }
     try {
-      assertAsRelaunchAllowed(settings, start,
-        `막힌 모델로는 복원하지 않습니다. kadan start ${context.role} --profile ${start.roleProfile ?? '<프로필>'}로 설정값으로 새로 띄우세요`);
+      assertAsRelaunchAllowed(settings, start, () => settingsFallbackHint(settings, start,
+        `막힌 모델로는 복원하지 않습니다. kadan start ${context.role} --profile ${start.roleProfile ?? '<프로필>'}로 설정값으로 새로 띄우세요`));
     } catch (error) { fail(error.message); }
   }
   // 자동 재개된 비서가 실제로 연 대화: codex는 rollout 파일, 그 밖의 실행기는 실행기 표의 대화 찾기로 읽는다.

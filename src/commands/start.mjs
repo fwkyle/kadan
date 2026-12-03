@@ -4,7 +4,7 @@ import { reviewerLaunch, reviewerLaunchAs } from "../reviewer-launch.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
 import { launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
-import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec } from "../start-as.mjs";
+import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec, settingsFallbackHint } from "../start-as.mjs";
 import { WorkStore } from "../work-store.mjs";
 import { registerRoleManually, registerStartedRole, reparentStartedRole, isKadanToolCommand } from "../hierarchy-register.mjs";
 import { inspectStartCmdPolicy } from "../ai-identity.mjs";
@@ -255,7 +255,10 @@ export function cmdStart(argv, flags) {
     if (isAsStart(previous)) {
       let settings = null;
       try { settings = readSettings(ledgerHome()); } catch { /* 못 읽으면 아래에서 거절한다 */ }
-      try { assertAsRelaunchAllowed(settings, previous, `막힌 모델로는 복원하지 않는다. kadan start ${role} --profile ${roleProfile ?? "<프로필>"}로 설정값으로 새로 띄우세요`); }
+      try {
+        assertAsRelaunchAllowed(settings, previous, () => settingsFallbackHint(settings, previous,
+          `막힌 모델로는 복원하지 않는다. kadan start ${role} --profile ${roleProfile ?? "<프로필>"}로 설정값으로 새로 띄우세요`));
+      }
       catch (error) { die(error.message, 2); }
       const cells = asCarryCells(previous, flags.cmd);
       if (Object.keys(cells).length) {

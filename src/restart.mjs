@@ -11,9 +11,9 @@ import {startDigest, withRecoveryLock, checkpointSecretary, resumeSecretary} fro
 import {launchIdentityOf} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, checkConversationSpec, swapModelSlots} from './runner-table.mjs';
-import {PROFILE_ROLES, findBlocked, launchFor, launchForHard, runnerChoices} from './runner-settings.mjs';
+import {PROFILE_ROLES, launchFor, launchForHard} from './runner-settings.mjs';
 import {MACHINE_ROLES, hasMachine, settingsCells} from './runner-slots.mjs';
-import {asCarryCells, assertAsRelaunchAllowed, isAsStart} from './start-as.mjs';
+import {asCarryCells, assertAsRelaunchAllowed, isAsStart, settingsValueProblem} from './start-as.mjs';
 import {confirmPaneConversation} from './role-conversation.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
@@ -263,15 +263,6 @@ function settingsLaunch({start, settings, harness}) {
   const problem = settingsValueProblem(settings, launch);
   if (problem) fail(`설정값 모델(${launch.runner} · ${launch.model})을 쓸 수 없습니다 — ${problem}. 실행 모델 설정을 바꾸세요(kadan runners set ${launch.role} …)`);
   return launch;
-}
-
-// 설정값(실행기·모델)을 지금 쓸 수 있는가: 정책 차단과 모델 목록만 본다(강도는 보지 않는다 — 설정에 강도가 없으면 옛 강도를 두는 규칙이 있다).
-function settingsValueProblem(settings, launch) {
-  const blocked = findBlocked(settings, launch.role, launch.model);
-  if (blocked) return `정책으로 막은 모델: ${launch.model} — ${blocked.reason}`;
-  let models;
-  try { models = runnerChoices(settings, launch.runner); } catch (error) { return `${launch.runner}의 모델 목록을 읽지 못했다(${error.message})`; }
-  return models.has(launch.model) ? null : `${launch.model}은(는) ${launch.runner}의 모델 목록에 없다`;
 }
 
 // kept(옛 명령에 현재 대화 꼬리를 붙인 평소 restart 명령)에서 모델·강도 자리의 값만 설정값으로 바꾼다.

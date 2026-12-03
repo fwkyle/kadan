@@ -11,7 +11,7 @@
 // - 시작 기록: launchSource "override" + overrideKind "as" + runnerChoice. launchSource에 새 값을 만들지 않는다 — 이 값을 읽는 곳
 //   (비교 보고서·세션 출처 분류)이 값 목록을 고정해 두어, 새 값은 옛 화면에서 "귀속 불명"으로 보인다.
 import {launchIdentityOf} from './ai-identity.mjs';
-import {PROFILE_ROLES, checkChoice, fillLaunchCommand} from './runner-settings.mjs';
+import {HARD_ROLE, PROFILE_ROLES, checkChoice, fillLaunchCommand, findBlocked, launchFor, launchForHard, runnerChoices} from './runner-settings.mjs';
 
 export const AS_KIND = 'as';
 export const AS_PROFILES_MESSAGE = '--as는 --profile worker|reviewer|conductor|super에서만 쓴다';
@@ -69,11 +69,34 @@ export function asCarryCells(start, relaunched) {
 // hint: 부르는 쪽이 줄 다음 행동 안내(설정값으로 다시 띄우는 명령).
 export function assertAsRelaunchAllowed(settings, start, hint) {
   if (!isAsStart(start)) return;
-  const refuse = why => { throw new Error(`직접 지정(--as) 값(${shown(start.runnerChoice)})으로 다시 띄울 수 없다 — ${why} — ${hint}`); };
+  const refuse = why => { throw new Error(`직접 지정(--as) 값(${shown(start.runnerChoice)})으로 다시 띄울 수 없다 — ${why} — ${typeof hint === 'function' ? hint() : hint}`); };
   if (!settings) refuse('실행 모델 설정을 읽지 못해 다시 검사할 수 없다');
   const choice = start.runnerChoice;
   if (!choice || typeof choice.runner !== 'string' || typeof choice.model !== 'string') refuse('직접 지정 값(runnerChoice)이 시작 기록에 없다');
   const role = PROFILE_ROLES[start.roleProfile];
   if (!role) refuse(`시작 기록의 프로필(${start.roleProfile ?? '없음'})로는 검사할 수 없다`);
   try { checkChoice(settings, role, choice); } catch (error) { refuse(error.message); }
+}
+
+// 설정값(실행기·모델)을 지금 쓸 수 있는가: 정책 차단과 모델 목록만 본다(강도는 보지 않는다 — 설정에 강도가 없으면 옛 강도를 두는 규칙이 있다).
+// 쓸 수 있으면 null, 아니면 이유 글. launch는 launchFor·launchForHard의 반환(role·runner·model)이다.
+export function settingsValueProblem(settings, launch) {
+  const blocked = findBlocked(settings, launch.role, launch.model);
+  if (blocked) return `정책으로 막은 모델: ${launch.model} — ${blocked.reason}`;
+  let models;
+  try { models = runnerChoices(settings, launch.runner); } catch (error) { return `${launch.runner}의 모델 목록을 읽지 못했다(${error.message})`; }
+  return models.has(launch.model) ? null : `${launch.model}은(는) ${launch.runner}의 모델 목록에 없다`;
+}
+
+// 막힌 --as 세션에 "설정값으로 새로 띄우세요"를 안내하기 전에 그 설정값이 실제로 쓸 수 있는지 본다(다시 열기·복원·서버 손실 복원의 안내).
+// 설정값도 막혔거나 없으면 그 길을 권하지 않고 설정을 바꾸라고 알린다. otherwise: 설정값이 멀쩡할 때의 안내.
+export function settingsFallbackHint(settings, start, otherwise) {
+  try {
+    const profile = start.roleProfile;
+    const preset = start.presetSource && start.settingsPreset && Object.hasOwn(settings?.presets ?? {}, start.settingsPreset) ? start.settingsPreset : undefined;
+    const launch = (start.difficulty === 'hard' && PROFILE_ROLES[profile] === 'worker' ? launchForHard(settings, preset) : null) ?? launchFor(settings, profile, preset);
+    if (!launch) return `그 역할의 설정값도 없습니다 — 실행 모델 설정에서 ${PROFILE_ROLES[profile] ?? HARD_ROLE} 값을 정한 뒤 새로 띄우세요`;
+    const problem = settingsValueProblem(settings, launch);
+    return problem ? `설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요(${problem})` : otherwise;
+  } catch { return otherwise; }
 }

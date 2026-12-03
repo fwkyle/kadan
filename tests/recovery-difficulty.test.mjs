@@ -136,6 +136,11 @@ test('B2 복원: --as 세션의 모델이 막혔으면 세션을 만들기 전�
   const r = rig({slot: 'hard', startExtra: extra, blocked: [{model: 'fixture-hard', reason: '띄운 뒤 막음'}]});
   assert.throws(() => r.restore('fixture-hard'), error => /직접 지정\(--as\)/.test(error.message) && /정책으로 막은 모델: fixture-hard/.test(error.message));
   assert.equal(readLedger(r.home).filter(e => e.kind === 'start').length, 1);
+  // 직접 지정 값이 설정값(작업자 값)과 같은 막힌 모델이면(C2) 설정값으로 새로 띄우라고 하지 않는다.
+  const both = rig({slot: 'worker', startExtra: {launchSource: 'override', overrideKind: 'as', runnerChoice: choice('fixture-normal')},
+    blocked: [{model: 'fixture-normal', reason: '띄운 뒤 막음'}]});
+  assert.throws(() => both.restore('fixture-normal'), error => /설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요/.test(error.message)
+    && !/설정값으로 새로 띄우세요/.test(error.message));
   // --as가 아닌 세션은 모델이 막혀 있어도 지금처럼 복원된다(재검사 대상이 아니다).
   const plain = rig({slot: 'hard', blocked: [{model: 'fixture-hard', reason: '띄운 뒤 막음'}]});
   assert.equal(plain.restore('fixture-hard').start.restoredFrom, 'old');

@@ -439,12 +439,19 @@ test('B2 reopen: --as 세션의 모델이 막혔으면 세션을 만들기 전�
   const choice = {runner: 'claude', model: MODEL, effort: 'low'};
   const startExtra = {launchSource: 'override', overrideKind: 'as', runnerChoice: choice, settingsRevision: 3, compareMode: undefined, pickId: undefined};
   const settings = settingsWith();
-  settings.runners.claude.models = [{model: MODEL, efforts: ['low']}];
+  settings.runners.claude.models = [{model: MODEL, efforts: ['low']}, {model: 'claude-ok', efforts: ['low']}];
   settings.blocked = [{model: MODEL, reason: '띄운 뒤 막음'}];
+  // 설정값(작업자 값)은 막히지 않은 다른 모델이다: 안내가 "설정값으로 새로 띄우세요"가 된다.
+  settings.presets.B.roles.worker = {runner: 'claude', model: 'claude-ok', effort: 'low'};
   const f = fixture({startExtra});
   assert.throws(() => f.run({settings}), error => /직접 지정\(--as\)/.test(error.message) && /정책으로 막은 모델/.test(error.message)
     && /설정값으로/.test(error.message));
   assert.equal(f.created(), false);
+  // 설정값도 같은 막힌 모델이면(C2) 설정값으로 새로 띄우라고 하지 않고 설정을 바꾸라고 안내한다.
+  const both = structuredClone(settings);
+  both.presets.B.roles.worker = choice;
+  assert.throws(() => fixture({startExtra}).run({settings: both}), error => /설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요/.test(error.message)
+    && !/설정값으로 새로 띄우세요/.test(error.message));
   // --as가 아닌 세션은 지금처럼 다시 열린다.
   const plain = fixture({startExtra: {compareMode: undefined, pickId: undefined}});
   plain.run({settings});
