@@ -277,6 +277,8 @@ export function createDashboardTodayReader(home, {
   readWorks = createDashboardStoreReader(home, 'works', {facts: true}).readRows,
   readEntries = () => readLedgerIncremental(home),
   readDecisions = () => new DecisionStore(home).list({dashboard: true}),
+  // readHistory: 업무 하나의 이력 흐름(줄마다 그 revision의 업무 기록). 라운드 창구의 감독 기록이 쓴다.
+  readHistory = key => readStream(home, `works/${key}/events.jsonl`),
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
   treeInputs = createTreeInputCache(), scope = createProjectScope(), now = Date.now,
 } = {}) {
@@ -392,7 +394,7 @@ export function createDashboardTodayReader(home, {
     let hit = histories.get(work.key);
     if (hit?.revision !== work.revision) {
       stats.histories++;
-      const rows = readStream(home, `works/${work.key}/events.jsonl`).filter(row => row.revision <= work.revision);
+      const rows = readHistory(work.key).filter(row => row.revision <= work.revision);
       hit = {revision: work.revision, notes: notesOf(rows, work.executions)};
     }
     histories.delete(work.key);histories.set(work.key, hit);

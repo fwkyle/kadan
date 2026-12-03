@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createDatabase, readStream, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger} from '../src/ledger.mjs';
@@ -298,6 +298,25 @@ test('today-work 끝난·멈춘·취소한 업무도 조회한다: state·closed
   assert.deepEqual(r.observe(day('03:00'), done).work.stage, {verdict: 'pending', label: '검수 대기'});
 });
 
+test('today-work 정렬: rounds는 연결한 순서가 아니라 번호 오름차순, notes는 이력 순서가 아니라 at 오름차순이다', t => {
+  const r = rig(t), work = r.work(day('00:30'), 'work-order');
+  // 10라운드를 2라운드보다 먼저 연결한다. 판정 대상이 아닌 단계(배포·연결, 기타)도 rounds에는 그대로 싣는다.
+  // 이 두 단계는 묶음에 들어가지 않아 카드를 배정하지 않은 채(초안) 연결한다.
+  const release = r.execution(day('01:00'), work, 'exec-aaaa0010', 'release', 10, null);
+  const other = r.execution(day('01:10'), work, 'exec-aaaa0002', 'other', 2, null);
+  const body = r.observe(day('03:00'), work);
+  assert.deepEqual(body.rounds.map(round => round.number), [2, 10]);
+  assert.deepEqual(pick(stepOf(body, release), 'phase', 'phaseLabel'), ['release', '배포·연결']);
+  assert.deepEqual(pick(stepOf(body, other), 'phase', 'phaseLabel', 'state', 'role'),
+    ['other', '기타', 'draft', null]);
+  assert.deepEqual([body.work.round, body.work.stage, body.showNotes], [null, null, false],
+    '판정 대상 실행이 없으면 라운드 없음');
+  // 뒤에 적힌 이력 줄의 시각이 더 이르면 앞에 놓는다. 시각이 같으면 이력 순서다.
+  const rows = [{at: day('02:00'), by: SUP, progress: '나중 시각'},
+    {at: day('01:00'), by: SUP, progress: '이른 시각'}, {at: day('01:00'), by: SUP, progress: '이른 시각 둘째'}];
+  assert.deepEqual(notesOf(rows, []).map(note => note.text), ['이른 시각', '이른 시각 둘째', '나중 시각']);
+});
+
 // ── HTTP ──
 async function serve(home, options = {}) {
   let collected = 0;
@@ -436,11 +455,13 @@ test('today-work 상시 경로: 변경 없는 재조회는 업무·카드·원�
   }
   const works = createDashboardStoreReader(r.home, 'works', {facts: true});
   const cards = createDashboardStoreReader(r.home, 'cards', {facts: true});
-  const calls = {works: 0, cards: 0, ledger: 0, sessions: 0};
+  // calls는 이 시험이 판독기 바깥에서 직접 센 호출 수다(구현이 스스로 센 stats와 따로 견준다).
+  const calls = {works: 0, cards: 0, ledger: 0, sessions: 0, history: 0};
   const read = createDashboardTodayReader(r.home, {
     readWorks: () => { calls.works++;return works.readRows(); },
     readCards: () => { calls.cards++;return cards.readRows(); },
     readEntries: () => { calls.ledger++;return readLedgerIncremental(r.home); },
+    readHistory: key => { calls.history++;return readStream(r.home, `works/${key}/events.jsonl`); },
     listSessions: () => { calls.sessions++;return []; }});
   const url = urlOf('today-work', 'work', work);
   const measure = () => {
@@ -450,10 +471,11 @@ test('today-work 상시 경로: 변경 없는 재조회는 업무·카드·원�
       stats: delta(stats, before.stats,
         ['gate', 'events', 'full', 'works', 'cards', 'ledger', 'centers', 'histories'])};
   };
-  const quietCalls = {works: 0, cards: 0, ledger: 0, sessions: 1};
+  const quietCalls = {works: 0, cards: 0, ledger: 0, sessions: 1, history: 0};
   const quietStats = {gate: 1, events: 0, full: 0, works: 0, cards: 0, ledger: 0, centers: 0, histories: 0};
   const first = measure();
-  assert.deepEqual([first.stats.full, first.stats.histories, first.calls.works, first.calls.cards], [1, 1, 1, 1]);
+  assert.deepEqual([first.stats.full, first.stats.histories, first.calls.works, first.calls.cards, first.calls.history],
+    [1, 1, 1, 1, 1]);
   for (let i = 0; i < 3; i++) {
     const again = measure();
     assert.deepEqual([again.calls, again.stats], [quietCalls, quietStats], `변경 없는 재조회 ${i + 1}`);
@@ -470,7 +492,7 @@ test('today-work 상시 경로: 변경 없는 재조회는 업무·카드·원�
   r.progress(null, work, '검수 exec-2222bbbb changes');
   const changed = measure();
   assert.deepEqual([changed.calls, changed.stats],
-    [{...quietCalls, works: 1}, {...quietStats, events: 1, works: 1, histories: 1}]);
+    [{...quietCalls, works: 1, history: 1}, {...quietStats, events: 1, works: 1, histories: 1}]);
   assert.equal(changed.value.notesTotal, 2);
   assert.deepEqual([measure().calls, measure().stats], [quietCalls, quietStats]);
 });
