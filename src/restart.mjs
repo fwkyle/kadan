@@ -13,6 +13,7 @@ import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, checkConversationSpec, swapModelSlots} from './runner-table.mjs';
 import {PROFILE_ROLES, launchFor, launchForHard} from './runner-settings.mjs';
 import {MACHINE_ROLES, hasMachine, settingsCells} from './runner-slots.mjs';
+import {asCarryCells, isAsStart} from './start-as.mjs';
 import {confirmPaneConversation} from './role-conversation.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
@@ -192,6 +193,9 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
       ...(start.settingsPreset ? {settingsPreset: start.settingsPreset} : {}),
       ...(start.presetWorkKey ? {presetWorkKey: start.presetWorkKey} : {}),
     } : {}),
+    // `--as`(직접 지정)로 뜬 세션: 모델을 바꾸지 않는 재시작은 직접 지정 표시와 프리셋 출처 칸을 잇는다(start-as.mjs).
+    // 설정값으로 바꾸는 재시작(--model-from-settings)은 잇지 않는다 — 그 세션은 설정값 세션이 된다.
+    ...(swap ? {} : asCarryCells(start, command)),
     // 설정에서 값을 가져온 재시작: 설정 칸은 kadan start --profile과 같은 이름으로 남긴다. launchSource는 적지 않는다 —
     // 명령이 설정 틀 그대로가 아니라 옛 명령에서 모델·강도 값만 바꾼 것이기 때문이다.
     ...(swap ? {
@@ -209,7 +213,9 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
     forced: force, accountRefresh, pending, window: window.method ?? 'hidden',
     ...(swap ? {modelFromSettings: {changed: swap.changed, model: launch.model, effort: launch.effort ?? null,
       previousModel: model, previousEffort: swap.oldEffort, revision: launch.revision, preset: launch.preset,
-      ...(launch.scope === 'machine' ? {scope: 'machine'} : {})}} : {})};
+      ...(launch.scope === 'machine' ? {scope: 'machine'} : {}),
+      // 직접 지정(--as) 세션이 설정값 세션으로 바뀌었다. 명령 출력이 "직접 지정 해제"를 알린다.
+      ...(isAsStart(start) ? {asCleared: true} : {})}} : {})};
 }
 
 // --model-from-settings가 쓸 설정값: 마지막 start의 프로필 + 지정 프리셋(없으면 활성 프리셋)의 모델·강도. 설정 명령(cmd)은 실행기 확인에만 쓴다.

@@ -12,6 +12,7 @@
 // 비용: 원장 읽기 2번(처음 고를 때·세션을 만들기 직전 다시 확인), 설정 읽기 1번. 한 번 돌고 끝나는 명령이다.
 // 원장이 10배면 이 두 번의 읽기가 각각 10배가 된다. 일반 start·stop은 이 명령의 잠금을 쓰지 않으므로, 잠금이 아니라
 // 다시 읽기로 "확인하는 사이 다른 세대가 떴다 꺼진" 경우를 막는다.
+import {asCarryCells} from './start-as.mjs';
 import fs from 'node:fs';
 import {startDigest, withRecoveryLock} from './secretary-resume.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -145,6 +146,8 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
           ...(start.settingsPreset ? {settingsPreset: start.settingsPreset} : {}),
           ...(start.presetWorkKey ? {presetWorkKey: start.presetWorkKey} : {}),
         } : {}),
+        // `--as`(직접 지정)로 뜬 세션은 직접 지정 표시와 프리셋 출처 칸을 잇는다(start-as.mjs).
+        ...asCarryCells(start, command),
         ...windowFields,
         // 무엇으로 열었는지: reopen, 어느 세대(그 세대의 마지막 start 사건 지문)·어느 stop(시각)의 번호인지.
         reopenOf: startDigest(lastStart), reopenStopAt: stop.t ?? null, reopenConversation: conversation,

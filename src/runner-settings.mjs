@@ -258,6 +258,8 @@ export function launchForHard(settings, preset = settings?.activePreset) {
   return {cmd: fill(settings, value), role: HARD_ROLE, preset, revision: settings.revision, ...value};
 }
 
+// 실행기 표의 spawn 틀에 모델·강도를 채운 실행 명령. 설정값 기동과 `--as` 기동(start-as.mjs)이 같은 함수를 써서 같은 값이면 글자까지 같다.
+export const fillLaunchCommand = (settings, value) => fill(settings, value);
 function fill(settings, value) {
   const spawn = settings.runners[value.runner]?.spawn;
   if (!spawn) throw new Error(`실행 모델 설정의 실행기 틀 없음: ${value.runner}`);

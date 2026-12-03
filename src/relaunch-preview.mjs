@@ -130,6 +130,9 @@ export function relaunchPreview({home, floor, workKey = null, readEntries = read
           action: (lines.find(line => line.startsWith('조치: ')) ?? '').replace(/^조치: /, '').replace(/ \(의도한 예외면 [^)]*\)$/, '')});
       } else if (guard.result === 'warn' && guard.code === 'fallback') {
         out.fallbackOk.push({...item, fallbackIndex: guard.ledger.fallbackIndex});
+      } else if (guard.result === 'warn' && guard.code === 'as-choice') {
+        // `--as`(직접 지정) 세션: 설정을 바꿔도 발령은 그대로 통과한다. 따로 보여 준다(칸은 그런 세션이 있을 때만 만든다).
+        (out.asChoice ??= []).push(item);
       } else out.ok++;
     }
   }
@@ -181,6 +184,11 @@ export function relaunchLines(preview) {
   if (preview.fallbackOk.length) {
     lines.push(`다시 띄울 필요 없음(대체 후보) ${preview.fallbackOk.length}개:`);
     for (const item of preview.fallbackOk) lines.push(`${head(item)} 대체 후보 ${item.fallbackIndex}번`);
+  }
+  if (preview.asChoice?.length) {
+    lines.push(`직접 지정(--as) 세션 ${preview.asChoice.length}개(설정을 바꿔도 그대로 발령된다. `
+      + 'kadan restart <역할> --model-from-settings를 쓰면 설정값으로 바뀌고 직접 지정이 풀린다):');
+    for (const item of preview.asChoice) lines.push(head(item));
   }
   if (!preview.relaunch.length && !preview.fallbackOk.length) {
     lines.push(`다시 띄울 작업자·검수자 없음(살아 있는 세션·업무 짝 ${preview.checked}개 확인)`);

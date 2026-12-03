@@ -1,4 +1,5 @@
 // Rottie owns conversation references; Kadan owns role generations and tmux creation.
+import {asCarryCells} from './start-as.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import tty from 'node:tty';
@@ -342,6 +343,9 @@ function restoreLocked(flags, deps) {
     // 어려운 일 작업자 표시는 복원 대상 세대의 것을 그대로 잇는다(restart·reopen과 같다). 이 칸이 빠지면 발령 검사가
     // 이 세션을 보통 작업자 기본값과 대조해 "옛 세션"으로 거절한다. 실행 명령의 모델·강도는 바꾸지 않는다.
     ...(start.difficulty ? {difficulty: start.difficulty} : {}),
+    // `--as`(직접 지정)로 뜬 세션은 직접 지정 표시·검수 대상·프리셋 출처 칸을 잇는다(start-as.mjs). 복원한 명령의 실행기·모델이
+    // 직접 지정 값과 같을 때만이다. 이 칸이 빠지면 복원 뒤 발령이 프리셋 값과 대조돼 "옛 세션"으로 거절된다.
+    ...asCarryCells(start, resumedIdentity),
     ...(resumedIdentity.ok ? {
       harness: resumedIdentity.harness, model: resumedIdentity.model,
     } : {}),

@@ -52,7 +52,9 @@ export function launchOrigin(start) {
   const resumed = ["restartOf", "reopenOf", "restoredFrom", "secretaryResumeSource"].some((key) => start[key]);
   const source = resumed ? "resume"
     : ["settings", "fallback", "override", "review-for"].includes(start.launchSource) ? start.launchSource : "unknown";
-  return {source, ...(source === "fallback" || (source === "review-for" && index) ? {fallbackIndex: index} : {}), ...(hard ? {hard: true} : {})};
+  // as: `--as`(띄울 때 직접 지정)로 띄운 세션이다. 다시 띄운 뒤에도 표시는 남는다. 화면 이름표는 이 값으로 아직 바꾸지 않는다.
+  return {source, ...(source === "fallback" || (source === "review-for" && index) ? {fallbackIndex: index} : {}), ...(hard ? {hard: true} : {}),
+    ...(start.overrideKind === "as" ? {as: true} : {})};
 }
 
 function lastStartModel(entries, role) {

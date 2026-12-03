@@ -81,6 +81,17 @@ export const RESTART_USAGE = "사용법: kadan restart <역할> [--force] [--rea
 // 값을 받지 않는 restart 전용 옵션(뒤 낱말을 값으로 먹지 않게 한다).
 export const RESTART_BOOLEANS = [MODEL_FROM_SETTINGS];
 
+// --model-from-settings 결과 한 줄. `--as`(직접 지정)로 떠 있던 세션이면 설정값 세션이 됐다는 것("직접 지정 해제")을 덧붙인다 —
+// 모델 일괄 교체 때 이 명령이 직접 지정 세션을 조용히 되돌리지 않게 한다.
+export function modelFromSettingsLine(swap) {
+  const shown = (model, effort) => `${model} · ${effort ?? "강도 없음"}`;
+  const basis = `설정 revision ${swap.revision}, ${swap.scope === "machine" ? "기계 공통" : `프리셋 ${swap.preset}`}`;
+  const line = swap.changed
+    ? `설정 반영: ${shown(swap.previousModel, swap.previousEffort)} → ${shown(swap.model, swap.effort)} (${basis})`
+    : `설정과 같음: 바뀐 것 없음 — ${shown(swap.model, swap.effort)} (${basis})`;
+  return swap.asCleared ? `${line} — 직접 지정(--as) 해제` : line;
+}
+
 export function cmdRestart(argv, flags) {
   flags = cliRestartFlags(flags);
   const role = argv[0];
@@ -134,13 +145,6 @@ export function cmdRestart(argv, flags) {
   const settingsLine = secretarySettingsLine({ skipped: result.settingsSkipped, notice: result.settingsNotice });
   if (settingsLine) console.error(settingsLine);
   if (result.pending.length) console.error(`${result.forced ? "--force: 안전 지점 확인 없이, " : ""}끝나지 않은 카드 ${result.pending.length}건은 그대로 이어진다: ${result.pending.join(", ")}`);
-  const swap = result.modelFromSettings;
-  if (swap) {
-    const shown = (model, effort) => `${model} · ${effort ?? "강도 없음"}`;
-    const basis = `설정 revision ${swap.revision}, ${swap.scope === "machine" ? "기계 공통" : `프리셋 ${swap.preset}`}`;
-    console.log(swap.changed
-      ? `설정 반영: ${shown(swap.previousModel, swap.previousEffort)} → ${shown(swap.model, swap.effort)} (${basis})`
-      : `설정과 같음: 바뀐 것 없음 — ${shown(swap.model, swap.effort)} (${basis})`);
-  }
+  if (result.modelFromSettings) console.log(modelFromSettingsLine(result.modelFromSettings));
   console.log(`다시 띄움: ${session} (${result.harness ?? "?"} ${result.model ?? "?"}, 대화 ${result.conversation ?? "?"}, pane PID ${result.panePid ?? "?"}, 창: ${result.window})`);
 }

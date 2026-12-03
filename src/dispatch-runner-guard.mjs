@@ -25,7 +25,16 @@
 //   카드 단계를 모름·세션 프로필이 작업자/검수자가 아님      → 기존 동작 그대로
 // 폴백 — 2026-10-02 [kyle]. 기본값과 실행기·모델이 달라도 지금 설정의 그 프로필 폴백 목록 중 하나와 같으면
 // 통과 + 경고 한 줄(폴백 번호), send 기록에 fallbackIndex를 남긴다. 어느 것과도 다르면 기존처럼 거절.
-import { readSettings, launchFor, launchForFallback, launchForHard, HARD_ROLE, PROFILE_ROLES } from "./runner-settings.mjs";
+//
+// 직접 지정(--as) 세션 — 2026-12-03 [kyle]. `kadan start … --as 실행기:모델[:강도]`로 띄운 세션(시작 기록 overrideKind: "as")은
+// 프리셋 값과 대조하지 않는다: 그 일만 다른 모델을 쓰려고 띄운 것이다. 카드 단계 대조 뒤에 따로 본다.
+//   (1) 시작 기록의 runnerChoice를 지금 설정으로 다시 검사(등록·강도·차단 — 자리 저장과 같은 checkChoice)
+//   (2) 세션의 실제 시작 명령에서 읽은 실행기·모델이 runnerChoice와 같음
+//   둘 다 맞음 → 통과 + 경고 한 줄(code "as-choice"). 프리셋에 그 역할 값이 없어도, 업무 고정 프리셋에 값이 없어도 같다
+//   하나라도 안 맞음 → 거절(as-choice-invalid). --allow-old-runner 예외 규칙은 같다
+//   설정 파일을 못 읽거나 없음 → 거절(다시 검사할 수 없다)
+// 프리셋 대조로 넘기지 않는 이유: 그 대조는 막은 모델인지 보지 않고, 프리셋에 역할 값이 없으면 검사 없이 건너뛴다.
+import { readSettings, launchFor, launchForFallback, launchForHard, checkChoice, HARD_ROLE, PROFILE_ROLES } from "./runner-settings.mjs";
 import { withoutInlineScreen } from "./inline-screen.mjs";
 import { launchIdentityOf } from "./ai-identity.mjs";
 import { describeCommandDiff } from "./command-summary.mjs";
@@ -69,22 +78,29 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
   const { preset: resolvedPreset, pinnedKind } = resolveGuardPreset({ settings: null, identity, workPreset, hasWork });
   const pinnedPreset = pinnedKind === "work" || pinnedKind === "session";
   const command = `kadan stop ${role} 뒤 kadan start ${role} --profile ${target}${hardSession ? " --difficulty hard" : ""}${pinnedPreset && resolvedPreset ? ` --preset ${resolvedPreset}` : ""}로 새로 띄워 보내라`;
+  const asSession = identity.launch?.overrideKind === "as";
   let expected, settings, expectedPreset = null, slotName = `${profile} 기본값`;
   try {
     settings = readSettingsFn(home);
     if (!settings) {
+      if (asSession) throw new Error("직접 지정(--as) 세션의 값을 다시 검사할 설정 파일 없음");
       if (pinnedKind === "compare") throw new Error("비교 세션의 설정 파일 없음");
       if (pinnedKind === "work") throw new Error(`업무 지정 프리셋 ${resolvedPreset}의 설정 파일 없음`);
       if (pinnedKind === "session") throw new Error(`지정 프리셋 ${resolvedPreset}의 설정 파일 없음`);
       return { result: "skip", reason: "no-settings" };
     }
     expectedPreset = pinnedKind ? resolvedPreset : settings.activePreset;
-    expected = hardSession ? launchForHard(settings, expectedPreset) : null;
-    if (expected) slotName = "어려운 일 작업자 자리";
-    else expected = launchFor(settings, target, expectedPreset);
-    if (pinnedKind && !expected) {
-      if (pinnedKind === "compare") throw new Error(`비교 프리셋 ${expectedPreset}의 역할 값 없음`);
-      throw new Error(`프리셋 ${expectedPreset}의 ${target} 역할 값 없음`);
+    // 직접 지정 세션은 프리셋 값과 대조하지 않는다. 프리셋 값은 아래 카드 단계 어긋남 글에만 쓰므로 못 읽어도 거절하지 않는다.
+    if (asSession) {
+      try { expected = launchFor(settings, target, expectedPreset); } catch { expected = null; }
+    } else {
+      expected = hardSession ? launchForHard(settings, expectedPreset) : null;
+      if (expected) slotName = "어려운 일 작업자 자리";
+      else expected = launchFor(settings, target, expectedPreset);
+      if (pinnedKind && !expected) {
+        if (pinnedKind === "compare") throw new Error(`비교 프리셋 ${expectedPreset}의 역할 값 없음`);
+        throw new Error(`프리셋 ${expectedPreset}의 ${target} 역할 값 없음`);
+      }
     }
   } catch (error) {
     return stop("settings-unreadable", [
@@ -102,6 +118,7 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
       `조치: ${command} (의도한 예외면 --allow-old-runner "<이유>")`,
     ], expected?.revision);
   }
+  if (asSession) return inspectAsChoice({ settings, identity, session, role, profile, have, startInfo, stop });
   if (!expected) return { result: "skip", reason: "no-role-value" };
 
   const want = launchIdentityOf(expected.cmd);
@@ -152,6 +169,29 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     };
   }
   return { result: "pass" };
+}
+
+// 직접 지정(--as) 세션의 발령 검사. 머리말의 "직접 지정(--as) 세션" 표 그대로다.
+function inspectAsChoice({ settings, identity, session, role, profile, have, startInfo, stop }) {
+  const choice = identity.launch.runnerChoice;
+  const reject = why => stop("as-choice-invalid", [
+    `카드 발령 거절: 직접 지정(--as) 세션의 값을 지금 설정으로 확인하지 못했다 — ${why}`,
+    `이 세션(${session}) 값 = ${have}${startInfo}${choice ? ` · 직접 지정 값 ${shownValue(choice)}` : ""}`,
+    `조치: kadan stop ${role} 뒤 kadan start ${role} --profile ${profile}${profile === "reviewer" ? " --for <작업자>" : ""} --as <실행기:모델[:강도]>로 새로 띄워 보내라 (의도한 예외면 --allow-old-runner "<이유>")`,
+  ], settings.revision);
+  if (!choice || typeof choice.runner !== "string" || typeof choice.model !== "string") {
+    return reject("직접 지정 값(runnerChoice)이 시작 기록에 없다");
+  }
+  try { checkChoice(settings, PROFILE_ROLES[profile], choice); }
+  catch (error) { return reject(error.message); }
+  if (identity.harness !== choice.runner || identity.model !== choice.model) {
+    return reject(`시작 명령에서 읽은 값(${have})이 직접 지정 값(${shownValue(choice)})과 다르다`);
+  }
+  return {
+    result: "warn", code: "as-choice",
+    warning: `경고: ${session}은(는) 직접 지정(--as) ${shownValue(choice)}(으)로 떠 있다 — 프리셋 값과 대조하지 않는다`,
+    ledger: { result: "warn", code: "as-choice", settingsRevision: settings.revision },
+  };
 }
 
 // 기본값과 다른 세션이 지금 설정의 폴백 목록 중 하나와 실행기·모델이 같으면 그 폴백(번호 포함)을 돌려준다.
