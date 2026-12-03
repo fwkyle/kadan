@@ -23,22 +23,3 @@ export function watchRunName({ home, env = process.env, pid = process.pid } = {}
   if (env.KADAN_TEST_RUN === "1") return `${BASE_NAME}:test-${pid}`;
   throw new Error("감시기를 띄울 home이 없다 — runWatch에 home을 명시하라(또는 KADAN_HOME). home 없이 띄우면 운영 감시기와 같은 이름(kadan-watch)을 쓰게 된다");
 }
-
-// 재시작(kadan restart watch)이 새 감시기에게 넘기는 "kadan-watch 세션 밖의 같은 이름 프로세스" PID 목록. 새 감시기는 이 PID만
-// 중복 확인에서 건너뛴다. 이번 재시작이 새 감시기 **명령에 직접 붙이는 내부 인자**(kadan watch --outside-pids 1,2)로만 받는다.
-// 환경 변수로 받지 않는다 — 셸·tmux 세션 환경은 상속되므로, 예전 값이 남아 있으면 손으로 친 kadan watch나 kadan up이 띄운 감시기도
-// 같은 이름 프로세스를 건너뛰어 감시기가 둘이 된다. kadan up과 손으로 친 kadan watch는 이 인자를 붙이지 않아 빈 목록이다.
-export const OUTSIDE_PIDS_FLAG = "outside-pids";
-// 예전에 쓰던 환경 변수 이름. 받지 않고, 감시기가 뜰 때 남아 있으면 지운다(자식에게 넘어가지 않게).
-export const STALE_OUTSIDE_PIDS_ENV = "KADAN_WATCH_OUTSIDE_PIDS";
-// 인자 값(쉼표로 이은 글)에서 양의 정수 PID만 읽는다. 값이 없거나 글이 아니면 빈 목록.
-export function parseOutsidePids(value) {
-  if (typeof value !== "string") return [];
-  return value.split(",").map((text) => text.trim()).filter((text) => /^[1-9]\d*$/.test(text)).map(Number);
-}
-// kadan watch가 받은 옵션에서 내부 인자를 꺼내고 지운다. 지워야 "옵션이 하나도 없으면 기본 감시 프로필 적용"이 지금처럼 돈다.
-export function takeOutsidePids(flags) {
-  const list = parseOutsidePids(flags[OUTSIDE_PIDS_FLAG]);
-  delete flags[OUTSIDE_PIDS_FLAG];
-  return list;
-}

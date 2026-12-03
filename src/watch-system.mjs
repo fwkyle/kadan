@@ -31,8 +31,7 @@ export function watchProcessName(home, defaultHome = path.join(os.homedir(), ".k
 }
 
 // 같은 이름의 감시기가 이미 있으면 던진다. 이름은 반드시 받는다(기본 이름을 쓰지 않는다) — 없으면 프로세스 이름을 바꾸기 전에 던진다.
-// ignorePids: 중복으로 보지 않을 PID(재시작이 넘긴 세션 밖 프로세스).
-export function assertSingleWatch(spawn, name, { ignorePids = [] } = {}) {
+export function assertSingleWatch(spawn, name) {
   if (!name) throw new Error("감시기 프로세스 이름이 없다 — 이름을 정한 뒤 불러야 한다(기본 이름을 쓰지 않는다)");
   process.title = name;
   const output = commandText("ps", ["-Ao", "pid=,command="], spawn);
@@ -44,7 +43,6 @@ export function assertSingleWatch(spawn, name, { ignorePids = [] } = {}) {
       (match) =>
         match &&
         Number(match[1]) !== process.pid &&
-        !ignorePids.includes(Number(match[1])) &&
         match[2] === name
     );
   if (duplicate) {

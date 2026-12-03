@@ -16,7 +16,6 @@ import { spawnSync } from "node:child_process";
 import { defaultProfilePath } from "../watch-profile.mjs";
 import { readWatchProcesses } from "../watch-overview.mjs";
 import { watchProcessName } from "../watch-system.mjs";
-import { OUTSIDE_PIDS_FLAG } from "../watch-run-name.mjs";
 import { autostartCommand, describeStale } from "../autostart.mjs";
 import { floor } from "../floor.mjs";
 import { notifyUser } from "../user-notify.mjs";
@@ -227,31 +226,17 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
 // 감시기·다리 세션은 프로세스가 죽어도 마지막 화면이 남게 한다(2026-10-16). `up`이 그 화면을 저장하고 치운 뒤 다시 띄운다.
 const KEEP_DEAD_PANE = (session) => [";", "set-option", "-t", `=${session}:`, "remain-on-exit", "on"];
 
-// 감시기 세션에 넘길 환경(tmux new-session의 -e 인자). 세션 밖 PID는 여기에 싣지 않는다(환경은 상속된다 — 명령의 내부 인자로 넘긴다).
-export function watchSessionEnv(home) {
-  return ["-e", `KADAN_HOME=${home}`, "-e", paneSocketEnv(), ...(process.env.KADAN_SOCKET ? ["-e", `KADAN_SOCKET=${process.env.KADAN_SOCKET}`] : [])];
-}
-
-// 감시기 세션이 실행할 명령. outsidePids는 kadan restart watch만 넘긴다: kadan-watch 세션 밖에 있는 같은 이름 프로세스의 PID이고,
-// 새 감시기가 그 PID만 중복 확인에서 건너뛴다. 이번에 띄우는 그 명령에만 붙는다 — kadan up은 넘기지 않아 지금과 같은 명령이다.
-export function watchSessionCommand({ outsidePids = [] } = {}) {
-  const node = process.execPath, cli = new URL("../cli.mjs", import.meta.url).pathname;
-  const pids = outsidePids.filter((pid) => Number.isInteger(pid) && pid > 0);
-  return `'${node}' '${cli}' watch${pids.length ? ` --${OUTSIDE_PIDS_FLAG} ${pids.join(",")}` : ""}`;
-}
-
 // 감시기는 역할이 아니라 원장 기록 없이 tmux 세션 kadan-watch에서 돈다(사람이 띄우던 방식 그대로).
-// running·outsidePids는 kadan restart watch가 넘기는 선택 인자다(기본값은 지금 동작): running은 "이미 도는 감시기"로 셀 목록
-// (재시작은 kadan-watch 세션 소속만 센다), outsidePids는 새 감시기에게 넘길 세션 밖 PID.
-export function startWatchSession(home, { running = () => readWatchProcesses(spawnSync, watchProcessName(home)), outsidePids = [] } = {}) {
+export function startWatchSession(home) {
   const session = sessionName("watch");
-  const env = watchSessionEnv(home);
+  const node = process.execPath, cli = new URL("../cli.mjs", import.meta.url).pathname;
+  const env = ["-e", `KADAN_HOME=${home}`, "-e", paneSocketEnv(), ...(process.env.KADAN_SOCKET ? ["-e", `KADAN_SOCKET=${process.env.KADAN_SOCKET}`] : [])];
   return ensureWatch({
     profileExists: () => fs.existsSync(defaultProfilePath(home)),
-    running,
+    running: () => readWatchProcesses(spawnSync, watchProcessName(home)),
     alive: () => floor.alive(session),
     create: () => {
-      const result = tmux(["new-session", "-d", "-s", session, "-c", new URL("../..", import.meta.url).pathname, ...env, wrapInfraEnv(watchSessionCommand({ outsidePids })), ...KEEP_DEAD_PANE(session)]);
+      const result = tmux(["new-session", "-d", "-s", session, "-c", new URL("../..", import.meta.url).pathname, ...env, wrapInfraEnv(`'${node}' '${cli}' watch`), ...KEEP_DEAD_PANE(session)]);
       if (result.status !== 0) throw new Error((result.stderr || "tmux new-session 실패").trim());
     },
   });

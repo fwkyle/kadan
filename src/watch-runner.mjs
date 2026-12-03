@@ -68,7 +68,7 @@ import { readSettings } from "./runner-settings.mjs";
 import { limitFallbackLine } from "./watch-limit-fallback.mjs";
 import { currentSocket } from "./floor-tmux.mjs";
 import { assertSingleWatch, notifyUser } from "./watch-system.mjs";
-import { STALE_OUTSIDE_PIDS_ENV, watchRunName } from "./watch-run-name.mjs";
+import { watchRunName } from "./watch-run-name.mjs";
 import { ALERT_DEDUP_WINDOW_MS } from "./user-notify.mjs";
 import { readDecisions as readUserPosts } from "./notify-threads.mjs";
 import { withEffectiveOwner, userTurnWaitList, effectiveCardRole } from "./handover-state.mjs";
@@ -136,9 +136,6 @@ export async function runWatch({
   // (watch-run-name.mjs의 watchRunName: 시험 실행은 시험용 이름, 그 밖은 이름을 바꾸기 전에 거절).
   home,
   env = process.env,
-  // 중복 확인에서 건너뛸 PID. kadan restart watch가 새 감시기 명령에 직접 붙인 내부 인자에서만 온다(kadan watch가 넘긴다).
-  // 환경에서 읽지 않는다 — 상속된 값으로 같은 이름 프로세스를 건너뛰면 감시기가 둘이 된다.
-  outsidePids = [],
   runtime = null,
   collections = createProcessCollections(),
   measure = () => performance.now(),
@@ -210,11 +207,9 @@ export async function runWatch({
   metrics = null,
 }) {
   if (judgeCmd && !ai) throw new Error("감시AI 보고 실행기가 필요합니다");
-  // 예전 방식의 환경 값(세션 밖 PID)이 남아 있으면 지운다 — 쓰지 않고, 자식에게도 넘기지 않는다.
-  delete env[STALE_OUTSIDE_PIDS_ENV];
   // 이름을 정하지 못하면(home 없음) 여기서 던진다 — 프로세스 이름을 바꾸기 전이다.
   const watchName = watchRunName({home, env});
-  assertSingleWatch(spawn, watchName, {ignorePids: outsidePids});
+  assertSingleWatch(spawn, watchName);
   metrics ??= createWatchReplayMetrics({memoryUsage});
   // 기록 쓰기·알림 전송은 여러 단계에서 불리고 원장 잠금이나 바닥 전송을 기다릴 수 있다.
   // 단계 구간과 별도로 호출 수·총시간·최대시간을 모은다.
