@@ -655,3 +655,26 @@ test('A14 restart --model-from-settings: --as 세션은 설정값으로 뜨고 -
   assert.equal(modelFromSettingsLine(fixture().run().modelFromSettings),
     '설정 반영: claude-haiku-5-5 · low → claude-sonnet-5-5 · high (설정 revision 7, 프리셋 B)');
 });
+
+// PR A 1라운드 수정(기대값 표 B2): --as 세션의 모델이 막혔거나 목록에서 빠졌으면 모델을 유지하는 재시작은 끄기 전에 거절한다.
+test('B2 restart: --as 세션의 모델이 막혔거나 목록에서 빠졌으면 끄기 전에 거절하고 --model-from-settings를 안내한다', () => {
+  const blocked = asSettingsOf(); blocked.blocked = [{model: 'claude-haiku-5-5', reason: '띄운 뒤 막음'}];
+  const removed = asSettingsOf(); removed.runners.claude.models = removed.runners.claude.models.filter(m => m.model !== 'claude-haiku-5-5');
+  for (const [name, settings, pattern] of [['막힘', blocked, /정책으로 막은 모델: claude-haiku-5-5/], ['목록에서 빠짐', removed, /고를 수 없는 모델: claude-haiku-5-5/]]) {
+    const f = fixture({extra: asExtra()});
+    assert.throws(() => f.run({}, settings), error => pattern.test(error.message)
+      && /직접 지정\(--as\)/.test(error.message) && /kadan restart w --model-from-settings/.test(error.message), name);
+    assert.equal(f.stops(), 0, name);
+    // 안내대로 --model-from-settings를 쓰면 설정값으로 다시 뜬다.
+    const receipt = f.run(OPTION, settings);
+    assert.equal(receipt.modelFromSettings.asCleared, true, name);
+    assert.equal('overrideKind' in f.entries.at(-1), false, name);
+  }
+  // 막히지 않았으면 지금처럼 다시 띄운다. --as가 아닌 세션은 모델이 막혀 있어도 지금처럼 다시 뜬다(재검사 대상이 아니다).
+  const ok = fixture({extra: asExtra()});
+  ok.run({}, asSettingsOf());
+  assert.equal(ok.entries.at(-1).overrideKind, 'as');
+  const plain = fixture();
+  plain.run({}, blocked);
+  assert.equal(plain.stops(), 2);
+});

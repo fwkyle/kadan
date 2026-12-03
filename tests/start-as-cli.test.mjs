@@ -261,3 +261,23 @@ test('A17 쓰는 흐름: 프리셋 P에 고정된 업무에서 검수자 둘을 
     r.refused(r.run('start', 'g-rv3', '--profile', 'reviewer', '--for', 'g-wk', '--as', 'codex:gpt-t-sol:high'), 'g-rv3', /작업자와 같은 계열\(gpt\)/);
   } finally { r.cleanup(); }
 });
+
+// ── PR A 1라운드 수정(기대값 표 B3·B4)
+test('B3·B4 실물 CLI: 빈 강도 칸은 거절하고, --as는 역할 설정에 프로필이 등록돼 있어도 명령줄 --profile이 없으면 거절한다', {skip: !hasTmux}, () => {
+  const r = rig('b4');
+  try {
+    // 역할 설정에 프로필이 등록된 역할: --profile 없이도 프로필이 정해진다(지금 start의 규칙).
+    fs.writeFileSync(path.join(r.home, 'role-instructions.json'), JSON.stringify({version: 1, roles: {'reg-작업자': 'worker'}}));
+    r.refused(r.run('start', 'reg-작업자', '--as', 'claude:claude-t-fable:high'), 'reg-작업자', /--as는 --profile <worker\|reviewer\|conductor\|super>와 함께 쓴다/);
+    r.ok('start', 'reg-작업자', '--profile', 'worker', '--as', 'claude:claude-t-fable:high');
+    assert.deepEqual([r.start('reg-작업자').cmd, r.start('reg-작업자').overrideKind], [CMD.fable, 'as']);
+    // 등록된 역할을 --as 없이 띄우는 것은 지금 그대로다(프로필을 설정에서 읽어 설정값으로 뜬다).
+    fs.writeFileSync(path.join(r.home, 'role-instructions.json'), JSON.stringify({version: 1, roles: {'reg-작업자': 'worker', 'reg2-작업자': 'worker'}}));
+    r.ok('start', 'reg2-작업자');
+    assert.deepEqual([r.start('reg2-작업자').cmd, r.start('reg2-작업자').launchSource], [CMD.workerB, 'settings']);
+    // 빈 강도 칸: 강도를 받지 않는 실행기도, 받는 실행기도 문법 오류.
+    r.refused(r.run('start', 'e-1', '--profile', 'worker', '--as', 'agy:gem-t-high:'), 'e-1', /--as에는 실행기:모델\[:강도\] 하나만/);
+    r.refused(r.run('start', 'e-2', '--profile', 'worker', '--as', 'codex:gpt-t-sol:'), 'e-2', /--as에는 실행기:모델\[:강도\] 하나만/);
+    r.refused(r.run('start', 'e-3', '--profile', 'worker', '--as', ':gem-t-high'), 'e-3', /--as에는 실행기:모델\[:강도\] 하나만/);
+  } finally { r.cleanup(); }
+});

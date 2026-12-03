@@ -115,7 +115,10 @@ function guard({start, settings = asSettings(), home = asHome(settings), ...opti
   assert.equal(identity.ok, true, identity.message);
   return inspectDispatchRunnerGuard({home, role: start.role, session: start.session, profile: start.roleProfile, identity, ...options});
 }
-const reviewerAs = (extra = {}) => asStart({role: 'rv', profile: 'reviewer', choice: c('claude', 'claude-t-fable', 'high'), cmd: CMD.fable, extra});
+// --as 검수자의 시작 기록에는 늘 검수 대상(reviewFor)이 있다(검수자 --as는 --for 없이는 못 띄운다).
+const REVIEW_FOR = {role: 'wk', session: 'kadan-wk', panePid: '50', model: 'gpt-t-astra', family: 'gpt', reviewerModel: 'claude-t-fable', reviewerFamily: 'claude'};
+const reviewerAs = (extra = {}) => asStart({role: 'rv', profile: 'reviewer', choice: c('claude', 'claude-t-fable', 'high'), cmd: CMD.fable,
+  extra: {reviewFor: REVIEW_FOR, ...extra}});
 
 test('A11 발령 검사: --as로 뜬 작업자·검수자는 프리셋 값과 달라도, 값이 없어도, 업무 고정 프리셋에 검수자 값이 없어도 경고와 함께 통과한다', () => {
   const cases = [
@@ -216,7 +219,7 @@ test('A11·A16 --as 세션 발령 기록: runnerGuard는 warn·as-choice, runner
   assert.equal(send.launchSource, 'override');
   assert.ok(lines.some(line => /직접 지정\(--as\)/.test(line)), lines.join('\n'));
   // 검수자: reviewFor도 발령 기록으로 옮겨진다.
-  const reviewFor = {role: 'wk', session: 'kadan-wk', panePid: '50', model: 'gpt-t-astra', family: 'gpt'};
+  const reviewFor = REVIEW_FOR;
   const review = dispatchRig(reviewerAs({reviewFor}));
   assert.deepEqual(review.send.runnerGuard, {result: 'warn', code: 'as-choice', settingsRevision: 9});
   assert.deepEqual(review.send.reviewFor, reviewFor);
@@ -293,7 +296,8 @@ test('A13 이어 적기 도우미: 모델을 바꾸지 않은 다시 띄우기�
     settingsCmd: CMD.reviewerB, overrideReason: '둘째 검수자', reviewFor, presetSource: 'review-for', settingsPreset: 'P', presetWorkKey: 'repo/w1'});
   // 비교 작업자에 붙인 검수자: settingsPreset만 있어도 잇는다.
   assert.deepEqual(asCarryCells(reviewerAs({settingsPreset: 'Q'}), CMD.fable),
-    {launchSource: 'override', overrideKind: 'as', runnerChoice: c('claude', 'claude-t-fable', 'high'), settingsRevision: 9, settingsPreset: 'Q'});
+    {launchSource: 'override', overrideKind: 'as', runnerChoice: c('claude', 'claude-t-fable', 'high'), settingsRevision: 9, reviewFor: REVIEW_FOR,
+      settingsPreset: 'Q'});
   // 모델·실행기가 바뀐 다시 띄우기(한도 교대 등)는 --as 표시를 잇지 않는다 — 이으면 발령 검사의 신원 대조가 그 세션을 거절한다.
   assert.deepEqual(asCarryCells(start, CMD.workerB), {});
   assert.deepEqual(asCarryCells(start, CMD.astra), {});
@@ -361,4 +365,114 @@ test('A16 runners report: --as 세션의 발령은 조합(강도 포함)으로 �
   assert.equal(JSON.stringify(rows[0]).includes('claude-t-fable'), true);
   assert.equal(JSON.stringify(report.groups[0]).includes('omo-t-a'), true);
   assert.equal(report.unknown.count, 0);
+});
+
+// ── PR A 1라운드 수정(기대값 표 B1~B6)
+test('B1 --as 검수자 발령: 검수 대상 작업자의 지금 계열이 검수자와 같거나 모르면 거절하고, 다르면 지금처럼 as-choice 경고로 통과한다', () => {
+  const now = model => () => ({alive: true, model});
+  const check = (input, expected, pattern) => {
+    const verdict = guard({phaseProfile: 'reviewer', ...input});
+    assert.deepEqual([verdict.result, verdict.code], expected, JSON.stringify(verdict));
+    if (pattern) assert.match(verdict.message, pattern);
+    return verdict;
+  };
+  // 살아 있는 작업자: 지금 세대의 실제 명령에서 읽은 모델로 본다(시작 때 기록한 계열이 아니다).
+  check({start: reviewerAs(), reviewWorker: now('gpt-t-astra')}, ['warn', 'as-choice']);
+  const same = check({start: reviewerAs(), reviewWorker: now('claude-t-sonnet')}, ['reject', 'as-review-family'], /작업자 wk.*claude-t-sonnet\(claude\).*검수자.*claude-t-fable\(claude\).*같은 계열/);
+  assert.match(same.message.split('\n')[0], /^카드 발령 거절: /);
+  assert.ok(same.message.split('\n').some(line => line.startsWith('조치: ')));
+  check({start: reviewerAs(), reviewWorker: now('mystery-model')}, ['reject', 'as-review-family'], /작업자 wk.*mystery-model.*계열을 모른다/);
+  check({start: reviewerAs(), reviewWorker: () => ({alive: true, model: null})}, ['reject', 'as-review-family'], /작업자 wk.*실행 모델을 읽지 못했다/);
+  // 작업자가 살아 있지 않으면 시작 때 기록한 계열로 판단한다.
+  check({start: reviewerAs(), reviewWorker: () => ({alive: false})}, ['warn', 'as-choice']);
+  check({start: reviewerAs({reviewFor: {...REVIEW_FOR, family: 'claude'}}), reviewWorker: () => ({alive: false})}, ['reject', 'as-review-family'], /같은 계열/);
+  check({start: reviewerAs({reviewFor: {...REVIEW_FOR, family: undefined}}), reviewWorker: () => ({alive: false})}, ['reject', 'as-review-family'], /계열을 모른다/);
+  // 검수 대상 기록이 없으면 확인할 수 없어 거절한다. 예외는 --allow-old-runner 이유뿐이다.
+  check({start: reviewerAs({reviewFor: undefined})}, ['reject', 'as-review-family'], /검수 대상\(reviewFor\)/);
+  const allowed = guard({start: reviewerAs(), phaseProfile: 'reviewer', reviewWorker: now('claude-t-sonnet'), allowOldRunner: '감독 확인'});
+  assert.deepEqual([allowed.result, allowed.code, allowed.ledger.reason], ['allowed', 'as-review-family', '감독 확인']);
+  // 검수자 자신의 계열을 모르게 된 경우(계열 규칙이 지워짐)도 거절한다.
+  const noFamily = asSettings(); delete noFamily.families.claude;
+  check({start: reviewerAs(), settings: noFamily, reviewWorker: now('gpt-t-astra')}, ['reject', 'as-review-family'], /검수자.*계열을 모른다/);
+  // 작업자 세션(--as)에는 이 검사가 없다.
+  assert.deepEqual([guard({start: asStart(), reviewWorker: now('claude-t-sonnet')}).code], ['as-choice']);
+});
+
+test('B1 작업자를 같은 이름으로 교대해 검수자와 같은 계열이 되면, 이미 떠 있던 --as 검수자의 발령이 거절된다(실제 발령 경로)', () => {
+  const home = asHome();
+  const pids = {'kadan-wk': '50', 'kadan-rv': '111'};
+  const floor = {name: 'fake', alive: session => session in pids, pid: session => pids[session], send: () => ({})};
+  const store = new CardStore(home);
+  const cardFor = id => {
+    const card = store.create({repo: 'test', id, repoPath: home, body: '# 검수'});
+    store.update(card.key, {status: 'assigned', role: 'rv', board: 'test', scope: '시험', rallyId: 'test', rallyTitle: '묶음', rallyRound: '1', rallyStep: 'review'},
+      {revision: 1, note: '시험 배정'});
+    return card;
+  };
+  const send = (card, extra = {}) => guardedSend({floor, session: 'kadan-rv', role: 'rv', message: '검수', taskId: card.id, recordedPid: '111',
+    env: {...process.env, KADAN_HOME: home, KADAN_ROLE: 'lead'}, readEntries: () => readLedger(home), record: entry => appendLedger(entry, home),
+    saveBody: () => {}, ...extra});
+  const quiet = fn => { const original = console.error; console.error = () => {}; try { return fn(); } finally { console.error = original; } };
+  const sends = () => readLedger(home).filter(entry => entry.kind === 'send');
+  appendLedger({kind: 'start', floor: 'tmux', role: 'wk', session: 'kadan-wk', panePid: '50', cmd: CMD.astra, roleProfile: 'worker', launchSource: 'settings'}, home);
+  appendLedger(reviewerAs(), home);
+  // 처음: 작업자 gpt, 검수자 claude → 통과.
+  quiet(() => send(cardFor('review-1')));
+  assert.deepEqual(sends().at(-1).runnerGuard, {result: 'warn', code: 'as-choice', settingsRevision: 9});
+  // 작업자가 한도로 멈춰 같은 이름으로 claude 대체 후보로 다시 떴다(새 세대).
+  appendLedger({kind: 'stop', role: 'wk', session: 'kadan-wk'}, home);
+  pids['kadan-wk'] = '60';
+  appendLedger({kind: 'start', floor: 'tmux', role: 'wk', session: 'kadan-wk', panePid: '60', cmd: CMD.workerB, roleProfile: 'worker',
+    launchSource: 'fallback', fallbackIndex: 1}, home);
+  const second = cardFor('review-2');
+  assert.throws(() => quiet(() => send(second)), error => error.code === 'KADAN_STALE_RUNNER' && /작업자 wk.*claude-t-sonnet\(claude\).*같은 계열/.test(error.message));
+  assert.equal(sends().length, 1);
+  // 의도한 예외는 이유와 함께만.
+  quiet(() => send(second, {allowOldRunner: '감독이 확인함'}));
+  assert.deepEqual([sends().at(-1).runnerGuard.result, sends().at(-1).runnerGuard.code], ['allowed', 'as-review-family']);
+  // 작업자가 꺼져 있으면 시작 때 기록한 계열(gpt)로 판단해 통과한다.
+  delete pids['kadan-wk'];
+  quiet(() => send(cardFor('review-3')));
+  assert.deepEqual(sends().at(-1).runnerGuard, {result: 'warn', code: 'as-choice', settingsRevision: 9});
+});
+
+test('B2 다시 띄우기 전 재검사 도우미: --as 세션의 모델이 막혔거나 목록에서 빠졌으면 던지고 설정값으로 다시 띄우라고 안내한다', async () => {
+  const {assertAsRelaunchAllowed} = await startAs();
+  const blocked = asSettings(); blocked.blocked.push({model: 'claude-t-fable', reason: '띄운 뒤 막음'});
+  const removed = asSettings(); removed.runners.claude.models = removed.runners.claude.models.filter(m => m.model !== 'claude-t-fable');
+  const read = value => readSettings(asHome(value));
+  assert.doesNotThrow(() => assertAsRelaunchAllowed(read(asSettings()), asStart(), '안내'));
+  assert.throws(() => assertAsRelaunchAllowed(read(blocked), asStart(), 'kadan restart w --model-from-settings로 설정값으로 다시 띄우세요'),
+    /직접 지정\(--as\) 값\(claude · claude-t-fable · high\).*정책으로 막은 모델: claude-t-fable.*--model-from-settings로 설정값으로 다시 띄우세요/);
+  assert.throws(() => assertAsRelaunchAllowed(read(removed), asStart(), '안내'), /고를 수 없는 모델: claude-t-fable/);
+  assert.throws(() => assertAsRelaunchAllowed(read(asSettings()), asStart({extra: {runnerChoice: undefined}}), '안내'), /runnerChoice/);
+  assert.throws(() => assertAsRelaunchAllowed(null, asStart(), '안내'), /실행 모델 설정/);
+  // --as가 아닌 세션은 검사하지 않는다(지금 그대로).
+  assert.doesNotThrow(() => assertAsRelaunchAllowed(read(blocked), {kind: 'start', cmd: CMD.fable, roleProfile: 'worker', launchSource: 'override'}, '안내'));
+});
+
+test('B3 --as의 빈 칸은 모두 문법 오류다: 끝의 빈 강도 칸(모델:), 빈 실행기, 빈 모델', async () => {
+  const {parseAsSpec} = await startAs();
+  for (const bad of ['agy:gem-t-high:', 'codex:gpt-t-sol:', ':gem-t-high', ':gpt-t-sol:high', 'codex::high', 'agy::', 'codex: :high', 'agy:gem-t-high: '])
+    assert.throws(() => parseAsSpec(bad), /--as에는 실행기:모델\[:강도\] 하나만/, bad);
+  assert.deepEqual(parseAsSpec('agy:gem-t-high'), {runner: 'agy', model: 'gem-t-high'});
+  assert.deepEqual(parseAsSpec('codex:gpt-t-sol:high'), {runner: 'codex', model: 'gpt-t-sol', effort: 'high'});
+});
+
+test('B5 --for --as: 작업자가 고정한 프리셋이 지금 설정에 없으면 기존 --for처럼 거절하고, 프리셋이 있고 검수자 값만 비어 있으면 통과한다', async () => {
+  const settings = settingsOf(), choice = c('claude', 'claude-t-fable', 'high');
+  await assert.rejects(() => forAs(settings, workerEntry({settingsPreset: 'Gone', presetSource: 'work', presetWorkKey: 'repo/w1'}), choice),
+    /^Error: 검수자 시작 거절: 없는 프리셋: Gone$/);
+  await assert.rejects(() => forAs(settings, workerEntry({settingsPreset: 'Gone', compareMode: true, pickId: 'pick-1'}), choice), /검수자 시작 거절: 없는 프리셋: Gone/);
+  // 기존 --for의 같은 경우 문구.
+  const {reviewerLaunch} = await import('../src/reviewer-launch.mjs');
+  assert.throws(() => reviewerLaunch({settings, entries: [workerEntry({settingsPreset: 'Gone', presetSource: 'work'})], workerRole: 'wk',
+    workerSession: 'kadan-wk', currentPid: '50'}), /검수자 시작 거절: 없는 프리셋: Gone/);
+  // P는 있고 검수자 값만 없다 → 통과(쓰는 흐름 3).
+  const pinned = await forAs(settings, workerEntry({settingsPreset: 'P', presetSource: 'work', presetWorkKey: 'repo/w1'}), choice);
+  assert.deepEqual([pinned.presetSource, pinned.settingsPreset], ['review-for', 'P']);
+});
+
+test('B6 쓰지 않는 내보내기 shownChoice는 없다', async () => {
+  assert.equal('shownChoice' in await startAs(), false);
 });

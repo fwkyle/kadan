@@ -16,10 +16,10 @@ const ID = '22222222-2222-4222-8222-222222222222';
 const choice = model => ({runner: 'codex', model, effort: 'high'});
 
 // 작업자 기본값과 어려운 일 자리가 서로 다른 모델인 설정, 그리고 격리 홈의 실제 원장.
-function rig({difficulty, slot = difficulty === 'hard' ? 'hard' : 'worker', startExtra = {}} = {}) {
+function rig({difficulty, slot = difficulty === 'hard' ? 'hard' : 'worker', startExtra = {}, blocked = []} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-recovery-difficulty-'));
   fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({
-    version: 1, revision: 1, activePreset: 'A', families: DEFAULT_FAMILIES,
+    version: 1, revision: 1, activePreset: 'A', families: DEFAULT_FAMILIES, blocked,
     runners: {codex: {spawn: 'codex --model {model} -c model_reasoning_effort={effort}',
       models: ['fixture-normal', 'fixture-hard', 'fixture-hard-next', 'fixture-review'].map(model => ({model, efforts: ['high']}))}},
     presets: {A: {roles: {worker: choice('fixture-normal'), reviewer: choice('fixture-review'),
@@ -128,4 +128,15 @@ test('A13 복원은 --as 표시·reviewFor·프리셋 출처 세 칸을 잇고, 
   const [sent] = r.sends();
   assert.deepEqual([sent.runnerGuard.result, sent.runnerGuard.code, sent.difficultyMismatch, sent.launchSource], ['warn', 'as-choice', true, 'override']);
   assert.deepEqual(sent.runnerChoice, choice('fixture-hard'));
+});
+
+// PR A 1라운드 수정(기대값 표 B2)
+test('B2 복원: --as 세션의 모델이 막혔으면 세션을 만들기 전에 거절한다', () => {
+  const extra = {launchSource: 'override', overrideKind: 'as', runnerChoice: choice('fixture-hard')};
+  const r = rig({slot: 'hard', startExtra: extra, blocked: [{model: 'fixture-hard', reason: '띄운 뒤 막음'}]});
+  assert.throws(() => r.restore('fixture-hard'), error => /직접 지정\(--as\)/.test(error.message) && /정책으로 막은 모델: fixture-hard/.test(error.message));
+  assert.equal(readLedger(r.home).filter(e => e.kind === 'start').length, 1);
+  // --as가 아닌 세션은 모델이 막혀 있어도 지금처럼 복원된다(재검사 대상이 아니다).
+  const plain = rig({slot: 'hard', blocked: [{model: 'fixture-hard', reason: '띄운 뒤 막음'}]});
+  assert.equal(plain.restore('fixture-hard').start.restoredFrom, 'old');
 });

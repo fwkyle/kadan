@@ -433,3 +433,20 @@ test('A13 지금과 같다: --as가 아닌 세션의 reopen은 launchSource·run
   const started = f.entries.at(-1);
   for (const key of ['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason']) assert.equal(key in started, false, key);
 });
+
+// PR A 1라운드 수정(기대값 표 B2)
+test('B2 reopen: --as 세션의 모델이 막혔으면 세션을 만들기 전에 거절한다', () => {
+  const choice = {runner: 'claude', model: MODEL, effort: 'low'};
+  const startExtra = {launchSource: 'override', overrideKind: 'as', runnerChoice: choice, settingsRevision: 3, compareMode: undefined, pickId: undefined};
+  const settings = settingsWith();
+  settings.runners.claude.models = [{model: MODEL, efforts: ['low']}];
+  settings.blocked = [{model: MODEL, reason: '띄운 뒤 막음'}];
+  const f = fixture({startExtra});
+  assert.throws(() => f.run({settings}), error => /직접 지정\(--as\)/.test(error.message) && /정책으로 막은 모델/.test(error.message)
+    && /설정값으로/.test(error.message));
+  assert.equal(f.created(), false);
+  // --as가 아닌 세션은 지금처럼 다시 열린다.
+  const plain = fixture({startExtra: {compareMode: undefined, pickId: undefined}});
+  plain.run({settings});
+  assert.equal(plain.created(), true);
+});
