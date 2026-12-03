@@ -11,6 +11,7 @@ import {readLedgerIncremental} from '../src/ledger-incremental.mjs';
 import {createWallServer} from '../src/wall.mjs';
 import {createDashboardSleepingReader} from '../src/dashboard-sleeping.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
+import {createDashboardReaders} from '../src/commands/tree-wall.mjs';
 import {planHierarchyPrune} from '../src/hierarchy-prune.mjs';
 import {TEAM, AUD, EMAIL, HOST, makeKey, sign} from './helpers/access-jwt-fixture.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
@@ -670,4 +671,23 @@ test('[G15] 넘겨받지 않은 서버의 기본 판독기도 답한다 — 세�
     assert.deepEqual([item.role, item.parent, item.children], ['app-감독', '@user', {total: 1, live: null, sleeping: 0}]);
     assert.deepEqual([item.wakeable, item.wakeBlock.code], [null, 'unknown'], '격리 홈에는 실행 모델 설정이 없다');
   } finally { server.close(); }
+});
+
+test('[G15] 대시보드 명령이 쓰는 판독기 묶음(createDashboardReaders)의 목록 판독기는 넘겨받은 세션 목록으로 live를 센다', () => {
+  const home = makeHome();
+  const file = path.join(home, 'hierarchy.json');
+  fs.writeFileSync(file, JSON.stringify({'app-감독': '@user', 'app-작업자': 'app-감독', 'app-검수자': 'app-감독'}));
+  appendLedger({kind: 'hierarchy-loaded', path: file, by: 'watch', t: minute(0)}, home);
+  appendLedger({kind: 'start', floor: 'tmux', role: 'app-감독', session: 'kadan-app-감독', panePid: 1, cmd: 'bash',
+    cwd: home, by: SUP, t: minute(1)}, home);
+  appendLedger({kind: 'stop', role: 'app-감독', session: 'kadan-app-감독', by: '사람', sleep: true,
+    conversation: conv(1), t: minute(2)}, home);
+  let listed = 0;
+  const {loadSleeping} = createDashboardReaders(home, {now: () => T0 + 3_600_000,
+    listSessions: () => { listed++;return [{session: 'kadan-app-작업자', alive: true}]; }});
+  const body = loadSleeping();
+  assert.equal(body.collectedAt, new Date(T0 + 3_600_000).toISOString());
+  assert.deepEqual(body.sleeping.map(item => [item.role, item.children]),
+    [['app-감독', {total: 2, live: 1, sleeping: 0}]]);
+  assert.equal(listed, 1);
 });

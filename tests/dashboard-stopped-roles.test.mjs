@@ -198,9 +198,21 @@ test("[T5][T6][T8] 현황 sleeping은 잠든 역할 이름이고, stopped는 그
   assert.deepEqual(after.stopped, [...before.stopped, "사라짐"].sort((a, b) => a.localeCompare(b, "ko")),
     "T5: stopped는 지금 규칙 그대로(잠든 역할을 빼지 않고, 지도 밖 역할을 더하지 않는다)");
   assert.equal(after.stopped.includes("꺼짐-빈손"), true);
-  assert.deepEqual(Object.keys(after).filter((key) => !(key in before)), [], "칸은 처음부터 있다");
-  assert.deepEqual(Object.keys(before).filter((key) => key !== "sleeping"),
-    Object.keys(status({ ...snapshotOf(f), center: { ...snapshotOf(f).center } })).filter((key) => key !== "sleeping"));
+  assert.deepEqual(Object.keys(after), Object.keys(before), "칸은 잠든 역할이 없을 때도 있다");
+  const index = Object.keys(after).indexOf("sleeping");
+  assert.equal(Object.keys(after)[index - 1], "stopped", "sleeping은 stopped 옆에 더한 칸이다");
+  // 잠재움 칸을 모르는 원장(sleep 칸을 뗀 같은 줄)과 견주면 sleeping 말고는 같은 값이다 — 기존 칸의 뜻·값 불변.
+  const { sleeping, collectedAt, ...rest } = after;
+  const plainEntries = readLedger(f.home).map(({ sleep, ...entry }) => entry);
+  const alive = Object.fromEntries(ALIVE.map((role) => [`kadan-${role}`, { session: `kadan-${role}`, alive: true, pid: pidOf(role) }]));
+  const tree = buildTree(plainEntries, alive, f.cards.listSummaries());
+  const { sleeping: none, collectedAt: stamp, ...old } = status({ ...snapshotOf(f), entries: plainEntries, tree,
+    center: buildCardCenter({ cards: f.cards.list(), entries: plainEntries, tree, runtimeKnown: true, now }) });
+  assert.deepEqual(none, []);
+  // 슈퍼감독 줄의 sleeping도 새 칸이다. 그 칸을 떼고 견준다.
+  const bare = (data) => ({ ...data, supervisors: { ...data.supervisors,
+    items: data.supervisors.items.map(({ sleeping: flag, ...item }) => item) } });
+  assert.deepEqual(bare(rest), bare(old));
 });
 
 test("[T7] 세션 상태를 모르면 sleeping은 null이다(stopped와 같은 규칙)", () => {

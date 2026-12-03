@@ -297,7 +297,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | `details` | 객체 | 코드마다 다른 덧붙임 값 |
 | `also` | 배열 | 같이 걸린 다른 거절 `[{code, message, forceable, details}]`. 앞의 것이 `code`다 |
 | `sleptAt` | 시각 \| `null` | 잠든 시각. `handed-off`면 아직 `null` |
-| `conversation` | 참·거짓 | 다시 열 대화 번호를 정했는가(`handed-off` 응답에 실린다) |
+| `conversation` | 참·거짓 | 다시 열 대화 번호를 정했는가. 성공한 항목(`ok: true`)에 실린다. 번호 자체는 싣지 않는다 |
 | `heldWorks` | 배열 | `--force`로 넘겨 보류로 돌린 업무 `[{key, revision}]` |
 | `holdSkipped` | 배열 | 보류하지 않은 업무 `[{key, reason}]` |
 | `warnings` | 배열 | 재우되 알릴 것 `[{code, message, …}]` |
@@ -329,13 +329,13 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | `result` | `"woken"` | — |
 | `session` | 글자 | 세션 이름 |
 | `runner` · `model` | 글자 | 다시 연 실행기와 모델 |
-| `panePid` | 글자 | 새 세션의 pane PID |
-| `window` | 글자 | 창을 연 방식 |
+| `panePid` | 글자 \| `null` | 새 세션의 pane PID. 읽지 못했으면 `null` |
+| `window` | 글자 | 창을 연 방식의 이름. 창을 열지 않았으면 `hidden` |
 | `rottieTerminalId` | 글자 \| `null` | 이번에 열린 로티 탭 번호 |
 | `rottieTerminalIdReason` | 글자 \| `null` | 탭 번호가 없는 이유. 번호가 있으면 `null`. 어느 이유든 역할은 깨어난 것이다 |
 | `storedChecked` | 참·거짓 | 대화 저장 파일을 확인했는가 |
-| `pendingCards` | 배열 | 받았지만 끝내지 않은 카드 |
-| `watchContinues` | 참·거짓 | 감시가 이어지는가 |
+| `pendingCards` | 배열 | 받았지만 끝내지 않은 카드(안내용. 세지 못하면 `[]`) |
+| `watchContinues` | 참·거짓 | 감시기가 이 시작 기록으로 끝내지 않은 발령을 이어서 볼 수 있는가 |
 | `unheld` | 글자 배열 | 재울 때 보류했다가 이번에 다시 연 업무 키 |
 | `unheldSkipped` | 배열 | 풀지 않은 업무 `[{key, reason}]`. 그 사이 바뀐 업무(`changed`)만 지금 `revision`을 같이 싣는다 |
 

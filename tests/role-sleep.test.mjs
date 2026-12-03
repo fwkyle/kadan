@@ -1105,9 +1105,12 @@ test('[K1][K3][K8] 잠든 역할이 없으면 --json은 빈 목록 본문, 사�
   assert.deepEqual(describeSleeping({sleeping: []}), ['잠든 역할 없음']);
 });
 
-test('[K2][K8][K9] 깨울 수 없는 항목이 있어도 종료 코드 0 — 역할 세션·Autopilot·--force 없이 읽기만 하고 원장에 쓰지 않는다', () => {
+test('[K2][K8][K9] 깨울 수 없는 항목이 있어도 종료 코드 0 — Autopilot 중 역할 세션에서도 읽고 원장에 쓰지 않는다', async () => {
   const home = freshHome();
   napLine(home, 'app-작업자', 1);
+  appendLedger({kind: 'autopilot', phase: 'on', by: '사람', t: '2026-12-02T00:05:00.000Z'}, home);
+  const {autopilotState} = await import('../src/autopilot.mjs');
+  assert.equal(autopilotState(readLedger(home), Date.now()).on, true, 'Autopilot이 켜진 원장이다');
   const before = readLedger(home).length;
   const json = cli(['--list', '--json'], {KADAN_HOME: home, KADAN_ROLE: 'app-감독'});
   assert.equal(json.status, 0, json.stderr);
