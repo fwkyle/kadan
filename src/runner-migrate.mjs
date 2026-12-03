@@ -45,7 +45,7 @@ import {runnersMigrateDryRun} from './autopilot-guard.mjs';
 import {lastStartFor, sessionName} from './cli-basics.mjs';
 import {COMPARE_OFF_HINT} from './compare-policy.mjs';
 import {readRecoveryLedger} from './ledger.mjs';
-import {DASHBOARD_ROLE, dashboardCommand} from './quickstart.mjs';
+import {DASHBOARD_ROLE, dashboardRequestPort} from './quickstart.mjs';
 import {change, lockedSettings, readSettings, readSettingsFile, settingsPath} from './runner-settings.mjs';
 import {
   MACHINE_FALLBACK_ROLES, MACHINE_ROLES, MIGRATE_DASHBOARD_LEVEL, MIGRATE_WATCH_LEVEL, assertMachineShape, hasMachine, slotsLevelOf,
@@ -106,14 +106,16 @@ export function readDashboardSummary(port, {timeoutMs = 4000} = {}) {
 }
 
 // 바깥 상태를 읽는 길(시험은 가짜를 넣는다). floor가 없으면 대시보드 세션을 알 수 없으므로 "모름"으로 거절한다 — 없음으로 치지 않는다.
-// 대시보드 포트는 이 홈의 설정(quickstart.json의 port, 없으면 기본 포트)에서만 읽는다 — 대시보드를 띄우는 명령과 같은 출처다.
+// 대시보드 포트는 요청하는 쪽의 포트 풀기(quickstart.mjs의 dashboardRequestPort)로 푼다: 이 홈의 설정(quickstart.json의 port),
+// 없으면 기본 포트. 시험 실행 중 포트를 정하지 않은 격리 홈이면 그 함수가 던져, 대시보드 확인이 요청 전에 거절로 끝난다
+// (기본 포트는 운영 대시보드다).
 function defaultDeps(home, floor) {
   return {
     now: Date.now(),
     watchProcesses: () => readWatchProcesses(spawnSync, watchProcessName(home)),
     dashboard: {
       alive: () => { if (!floor) throw new Error('세션 바닥을 받지 못했다'); return floor.alive(sessionName(DASHBOARD_ROLE)); },
-      read: () => readDashboardSummary(dashboardCommand({home, cliPath: ''}).port),
+      read: () => readDashboardSummary(dashboardRequestPort({home})),
     },
   };
 }
