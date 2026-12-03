@@ -121,7 +121,7 @@ test('J3 기계 공통 변경안이 있는 동안 서버의 machine이 바뀌면
   runnersCommand(['set', 'explain'], {runner: 'agy', model: 'gem-t-high', revision: REVISION, reason: '남의 변경'}, {home, by: '사람', record: () => {}});
   const theirs = fileJson(home);
   assert.equal(presetStamp(theirs), base);
-  assert.equal(mayFollow(theirs, presetStamp(theirs) === base, machineBase), false);
+  assert.equal(mayFollow(theirs, presetStamp(theirs) === base, machineBase, true), false);
   // 그래서 변경안의 버전은 121 그대로이고, 그 본문은 남의 변경을 덮지 못한다.
   const made = machineSaveFields(draft, saved, '화면 저장', 2);
   assert.equal(made.fields.revision, String(REVISION));
@@ -130,7 +130,27 @@ test('J3 기계 공통 변경안이 있는 동안 서버의 machine이 바뀌면
   assert.match(response.body, /설정이 바뀌었다\(현재 revision 122\)/);
   assert.deepEqual(fileJson(home).machine.roles.explain, c('agy', 'gem-t-high'));
   // 편집기의 다시 읽기 처리가 이 판단을 쓴다.
-  assert.match(fs.readFileSync(gui('pages/PresetEditor.tsx'), 'utf8'), /else if \(mayFollow\(settings, presetStamp\(settings\) === base, machineBase\)\)/);
+  assert.match(fs.readFileSync(gui('pages/PresetEditor.tsx'), 'utf8'), /else if \(mayFollow\(settings, presetStamp\(settings\) === base, machineBase, machineDirty\)\)/);
+});
+
+test('J3 프리셋 쪽만 고치는 중에는 서버의 machine이 바뀌어도 지금처럼 버전을 이어 쓰고, 그 프리셋 저장을 서버가 받는다', async () => {
+  const {followSettings, presetSaveFields, presetStamp, stagePreset} = await import(gui('preset-draft.ts'));
+  const {machineStamp, mayFollow} = await import(gui('machine-draft.ts'));
+  const {runnersCommand} = await import('../src/runners-command.mjs');
+  const home = homeWith(machineShaped(), 'kadan-screen-data-m-');
+  const saved = fileJson(home), base = presetStamp(saved), machineBase = machineStamp(saved);
+  const draft = stagePreset(saved, 'worker', false, c('claude', 'claude-t-opus', 'medium'), 'add');
+  runnersCommand(['set', 'explain'], {runner: 'agy', model: 'gem-t-high', revision: REVISION, reason: '남의 변경'}, {home, by: '사람', record: () => {}});
+  const theirs = fileJson(home);
+  // 기계 공통 변경안이 없으므로(machineDirty 아님) 이어 쓴다.
+  assert.equal(mayFollow(theirs, presetStamp(theirs) === base, machineBase, false), true);
+  const followed = followSettings(draft, theirs);
+  assert.equal(followed.revision, REVISION + 1);
+  const response = await withWall(home, post => post('/runners/preset-save', presetSaveFields(followed, '프리셋 저장')));
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  // 남이 바꾼 기계 공통 값은 그대로다(프리셋 저장은 machine을 건드리지 않는다).
+  assert.deepEqual(fileJson(home).machine.roles.explain, c('agy', 'gem-t-high'));
+  assert.deepEqual(fileJson(home).presets.B.roles.worker, c('claude', 'claude-t-opus', 'medium'));
 });
 
 test('J4 프리셋 쪽 대체 후보를 마지막까지 지워 저장한 직후: 변경안의 프리셋 지문이 서버 설정의 지문과 같다(거짓 충돌 없음)', async () => {

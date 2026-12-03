@@ -372,6 +372,14 @@ test('J1 machine 있는 설정의 프리셋 저장 사건: 옛 다섯 자리 키
   assert.deepEqual(eventSlots(oldEvent, oldSaved), {slots: [{role: 'watch', list: false, before: preset().roles.watch, after: c('codex', 'luna', 'low')}]});
   assert.equal(describeEvent(oldEvent, roles).what, '프리셋 B · 감시 AI');
   assert.equal(planRevert(oldEvent, oldSaved, oldSaved, data).state, 'ready');
+  // 알려 둔 어긋남 하나: 요약 글은 설정을 받지 못해(최근 변경 표가 사건과 이름표만 넘긴다) 사건만 보고 판정한다. machine 없는 설정에서
+  // 다섯 자리가 있던 프리셋을 네 자리만 든 한 벌로 바꾼 저장(파일 가져오기 --replace)은 요약에 다섯 자리 삭제가 보이지 않지만,
+  // 되돌리기 판단은 지금 설정으로 하므로 다섯 자리까지 센다.
+  const stripped: SettingsEvent = {...event, after: fourOnly(preset().roles.worker)};
+  const strippedSaved = plainSettings({presets: {B: fourOnly(preset().roles.worker), X: plainSettings().presets.X}});
+  assert.equal('reason' in eventSlots(stripped), true, '설정 없이 보면 바뀐 칸이 없다');
+  const withSettings = eventSlots(stripped, strippedSaved);
+  assert.deepEqual('slots' in withSettings && [...new Set(withSettings.slots.map(slot => slot.role))], ['super', 'watch', 'senior', 'explain', 'secretary']);
 });
 
 test('J2 기계 공통 사건인데 지금 설정에 machine이 없으면 되돌리지 않는다(활성 프리셋 하나에 적용하지 않는다)', () => {
@@ -407,12 +415,16 @@ test('J3 설정을 다시 읽었을 때: 서버의 machine이 변경안의 기�
   // 남이 기계 공통의 설명 AI를 바꿨다(프리셋 지문은 같다).
   const theirs = stagePreset({...saved, revision: 10}, 'explain', false, c('agy', 'gem'), 'add');
   assert.equal(presetStamp(theirs), presetStamp(saved));
-  assert.equal(mayFollow(theirs, true, base), false);
+  // 기계 공통 변경안이 있는 동안(machineDirty)에는 이어 쓰지 않는다.
+  assert.equal(mayFollow(theirs, true, base, true), false);
+  // 기계 공통 변경안이 없으면(프리셋 쪽만 고치는 중) 지금처럼 이어 쓴다: 프리셋 저장이 서버의 machine 변경 때문에 막히지 않는다.
+  assert.equal(mayFollow(theirs, true, base, false), true);
   // 서버의 machine이 그대로면(모델 등록·즐겨찾기·다른 프리셋만 바뀜) 지금처럼 이어 쓴다. 프리셋 지문이 달라졌으면 이어 쓰지 않는다.
-  assert.equal(mayFollow({...saved, revision: 10}, true, base), true);
-  assert.equal(mayFollow({...saved, revision: 10}, false, base), false);
-  // machine 없는 설정은 지금과 같다(기계 공통 지문이 늘 빈 글).
-  assert.equal(mayFollow({...plainSettings(), revision: 10}, true, machineStamp(plainSettings())), true);
+  assert.equal(mayFollow({...saved, revision: 10}, true, base, true), true);
+  assert.equal(mayFollow({...saved, revision: 10}, false, base, true), false);
+  assert.equal(mayFollow({...saved, revision: 10}, false, base, false), false);
+  // machine 없는 설정은 지금과 같다(기계 공통 지문이 늘 빈 글이고 기계 공통 변경안이 없다).
+  assert.equal(mayFollow({...plainSettings(), revision: 10}, true, machineStamp(plainSettings()), false), true);
 });
 
 test('J4 프리셋 쪽 지문·저장 요청은 빈 대체 후보 목록을 싣지 않는다(서버가 저장하는 꼴과 같다)', () => {
