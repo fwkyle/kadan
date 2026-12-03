@@ -55,18 +55,19 @@ console.log('›');${WATCH_PARENT}`, {mode: 0o700});
   waitLaunch(1);
   const restart = (...flags) => spawnSync(process.execPath, [cli, 'restart', '비서', '--force', '--reason', '시험', ...flags],
     {encoding: 'utf8', timeout: 60000, env: {...process.env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux'}});
-  const writeSettings = secretary => fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({
+  // machine을 주면 기계 공통(machine 칸)이 있는 파일을 쓴다. 그때 프리셋의 비서 값은 쓰이지 않는 옛 값이다.
+  const writeSettings = (secretary, machine) => fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({
     version: 1, revision: 4, activePreset: 'A', families: DEFAULT_FAMILIES, blocked: [],
     runners: {codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"',
       models: [{model: 'gpt-6-sol', efforts: ['medium', 'high']}]}},
-    presets: {A: {label: '시험', roles: secretary ? {secretary} : {}}}}));
+    presets: {A: {label: '시험', roles: secretary ? {secretary} : {}}}, ...(machine ? {machine} : {})}));
   const latestStart = () => readLedger(home).findLast(e => e.kind === 'start' && e.session === SESSION);
   return {home, restart, writeSettings, waitLaunch, launchCount, latestStart};
 }
 
 const effortArgs = args => args.filter(word => word.startsWith('model_reasoning_effort='));
 
-test('실제 CLI: 설정 파일이 깨져 있어도 비서는 저장된 명령 그대로 다시 뜨고, 자리 값이 생기면 그 모델·강도로 뜬다', {skip}, t => {
+test('실제 CLI: 설정 파일이 깨져 있어도 비서는 저장된 명령 그대로 다시 뜨고, 자리 값이 생기면 그 모델·강도로 뜬다 (E9: machine 칸이 있으면 기계 공통 값·시작 기록·출력 줄)', {skip}, t => {
   const f = setup(t);
 
   // 1) 설정 파일 깨짐: 막지 않고 저장된 명령 그대로, 경고 한 줄과 원장 이유.
@@ -97,6 +98,7 @@ test('실제 CLI: 설정 파일이 깨져 있어도 비서는 저장된 명령 �
   assert.equal(start.modelFromSettings, true);
   assert.deepEqual(start.runnerChoice, {runner: 'codex', model: 'gpt-6-sol', effort: 'medium'});
   assert.deepEqual([start.settingsRevision, start.settingsPreset, start.previousModel, start.previousEffort], [4, 'A', 'gpt-6-luna', 'high']);
+  assert.equal('settingsScope' in start, false, 'machine 칸이 없는 파일의 기록에는 새 칸이 없다');
   assert.equal(start.reason, '시험');
 
   // 3) 한 번 더: 이미 설정값이라 바뀐 것이 없고 옵션은 여전히 한 벌이다.
@@ -112,7 +114,37 @@ test('실제 CLI: 설정 파일이 깨져 있어도 비서는 저장된 명령 �
   const pid = tmuxFloor.pid(SESSION);
   const refused = f.restart('--model-from-settings');
   assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, /비서 자리가 비어 있다/);
+  assert.match(refused.stderr, /실행 모델 설정\(활성 프리셋\)의 비서 자리가 비어 있다/);
   assert.equal(tmuxFloor.pid(SESSION), pid, '기존 세션은 그대로다');
   assert.equal(f.launchCount(), 4);
+
+  // 5) 기대값 표 E9(프리셋 분리 PR 1): machine 칸이 있는 파일이면 비서 자리를 기계 공통에서 읽는다. 프리셋 A에 남은 값(medium)은 쓰지 않는다.
+  // 실제 다시 띄운 start 기록에 settingsPreset: null · settingsScope: "machine"이 남고, 명령 출력의 근거 글도 "기계 공통"이다.
+  const SOL_MEDIUM = {runner: 'codex', model: 'gpt-6-sol', effort: 'medium'}, SOL_HIGH = {runner: 'codex', model: 'gpt-6-sol', effort: 'high'};
+  f.writeSettings(SOL_MEDIUM, {roles: {secretary: SOL_HIGH}});
+  const machine = f.restart();
+  assert.equal(machine.status, 0, machine.stderr);
+  assert.match(machine.stdout, /설정 반영: gpt-6-sol · medium → gpt-6-sol · high \(설정 revision 4, 기계 공통\)/);
+  assert.deepEqual(effortArgs(f.waitLaunch(5)), ['model_reasoning_effort="high"']);
+  const machineStart = f.latestStart();
+  assert.equal(machineStart.modelFromSettings, true);
+  assert.deepEqual(machineStart.runnerChoice, SOL_HIGH);
+  assert.deepEqual([machineStart.settingsRevision, machineStart.settingsPreset, machineStart.settingsScope, machineStart.previousEffort],
+    [4, null, 'machine', 'medium']);
+  assert.equal('settingsPreset' in machineStart, true, 'settingsPreset 칸은 null로 적힌다');
+
+  // 6) machine에서 비서 자리를 비워 두면 프리셋에 값이 남아 있어도 --model-from-settings는 "기계 공통" 자리가 비었다고 거절한다.
+  f.writeSettings(SOL_MEDIUM, {roles: {}});
+  const machinePid = tmuxFloor.pid(SESSION);
+  const machineRefused = f.restart('--model-from-settings');
+  assert.notEqual(machineRefused.status, 0);
+  assert.match(machineRefused.stderr, /실행 모델 설정\(기계 공통\)의 비서 자리가 비어 있다/);
+  assert.equal(tmuxFloor.pid(SESSION), machinePid, '기존 세션은 그대로다');
+  assert.equal(f.launchCount(), 5);
+  // 옵션 없이 다시 띄우면 비운 자리라 저장된 명령 그대로다(프리셋의 medium으로 되살아나지 않는다).
+  const kept5 = f.restart();
+  assert.equal(kept5.status, 0, kept5.stderr);
+  assert.doesNotMatch(kept5.stdout, /설정 반영|설정과 같음/);
+  assert.deepEqual(effortArgs(f.waitLaunch(6)), ['model_reasoning_effort="high"']);
+  assert.equal('modelFromSettings' in f.latestStart(), false);
 });
