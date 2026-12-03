@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {NAME_PATTERN} from './runner-table.mjs';
 import {assertComparePresetMutable} from './compare-policy.mjs';
-import {hasMachine, machineSlotsIn, presetSlotsOnly, withoutMachineSlots} from './runner-slots.mjs';
+import {MACHINE_ROLES, hasMachine, presetSlotsOnly} from './runner-slots.mjs';
 import {
   EXPLAIN_MAX_ATTEMPTS, HARD_ROLE, SECRETARY_ROLE, SETTINGS_ROLES, assertHardFallbackHasSlot, assertSeniorShape, change, checkChoice, checkNewPresetName,
   findBlocked, readSettings, runnerChoices, seniorList,
@@ -262,14 +262,36 @@ function ruleDifferences(next, file) {
   return diff;
 }
 
+// 받은 한 벌(파일 값 그대로)의 roles·fallback에 있는 기계 공통 자리의 **키**. 값이 비어 있어도(빈 목록·null·빈 객체) 키가 있으면 센다:
+// 형식 읽기(readExport)가 빈 대체 후보 목록을 버리므로, 읽은 뒤에 세면 "감시 AI 대체 후보를 비워라"가 거절 검사에 닿지 않고
+// 저장 성공으로 끝난다(아무것도 안 바뀐 채). 값은 자리 이름, 대체 후보는 '<자리> 대체 후보'.
+function machineKeysIn(data) {
+  const keys = source => isPlain(source) ? MACHINE_ROLES.filter(role => Object.hasOwn(source, role)) : [];
+  return isPlain(data?.preset) ? [...keys(data.preset.roles), ...keys(data.preset.fallback).map(role => `${role} 대체 후보`)] : [];
+}
+// 받은 한 벌에서 기계 공통 자리의 키를 뺀 새 값(형식 읽기 전에 쓴다). roles·fallback이 객체가 아니면 그대로 둔다(형식 오류는 읽기가 알린다).
+function withoutMachineKeys(data) {
+  const strip = source => isPlain(source) ? Object.fromEntries(Object.entries(source).filter(([role]) => !MACHINE_ROLES.includes(role))) : source;
+  const {preset} = data;
+  return {...data, preset: {...preset, roles: strip(preset.roles), ...(preset.fallback !== undefined ? {fallback: strip(preset.fallback)} : {})}};
+}
+
 // 프리셋 한 벌을 더하거나 명시적으로 교체한다. 형식 → 이름 → 선택지 → 차단 → 계열 검사 뒤 한 번 저장한다.
 // 활성 프리셋 이름·실행기 표·계열 규칙·차단·즐겨찾기는 바꾸지 않는다.
-// machineSlots: machine 칸이 있는 파일에 다섯 자리가 든 한 벌이 왔을 때. 'drop'(파일 가져오기)은 이 기계의 모델·차단 검사 전에 걸러 내고
-// 버린 자리를 결과의 dropped로 알린다 — 다른 기계의 프리셋을 옮기려는 것이라 버리는 것이 뜻에 맞고, 검사 뒤에 거르면 여기 없는 감시 AI
-// 모델 때문에 통째로 거절된다. 'reject'(화면의 프리셋 저장)는 거절한다 — 옛 화면이 보낸 것이라 조용히 버리면 고친 값을 잃는다.
+// machineSlots: machine 칸이 있는 파일에 다섯 자리의 키가 든 한 벌이 왔을 때(값이 비어 있어도 키가 있으면 같다).
+// 'drop'(파일 가져오기)은 형식 읽기와 이 기계의 모델·차단 검사 전에 걸러 내고 버린 자리를 결과의 dropped로 알린다 — 다른 기계의 프리셋을
+// 옮기려는 것이라 버리는 것이 뜻에 맞고, 검사 뒤에 거르면 여기 없는 감시 AI 모델 때문에 통째로 거절된다. 'reject'(화면의 프리셋 저장)는
+// 거절한다 — 옛 화면이 보낸 것이라 조용히 버리면 고친 값을 잃는다. 거절·거르기는 형식 읽기보다 먼저다.
+// machine 칸의 유무는 잠금 밖에서 먼저 읽고, 저장 잠금 안에서 그대로인지 다시 본다(그 사이에 바뀌었으면 다시 읽고 저장하라고 거절한다).
 export function importPreset(home, {data, as, replace = false, machineSlots = 'drop', readCodexModels, ...meta}) {
   if (as != null && typeof as !== 'string') throw new Error('--as에는 새 이름이 필요하다');
-  const file = readExport(data);
+  let machineNow = false;
+  try { machineNow = hasMachine(readSettings(home)); } catch { /* 설정 손상은 아래 공통 저장 경로가 알린다 */ }
+  const machineKeys = machineNow ? machineKeysIn(data) : [];
+  if (machineKeys.length && machineSlots === 'reject')
+    throw new Error(`화면을 새로 고치세요 — 이 설정은 기계 공통 자리를 프리셋에 두지 않는다(받은 한 벌에 든 기계 공통 자리: ${machineKeys.join(', ')}). `
+      + '슈퍼감독·감시 AI·시니어·설명 AI·비서는 기계 공통 저장으로 쓴다. 저장된 것은 없다');
+  const file = readExport(machineKeys.length ? withoutMachineKeys(data) : data);
   let differences, dropped;
   const next = change(home, {...meta, action: 'preset-import'}, settings => {
     const name = as ?? file.name;
@@ -287,11 +309,9 @@ export function importPreset(home, {data, as, replace = false, machineSlots = 'd
     catch (error) {
       throw new Error(`${error.message} (${tail}) — 다른 이름으로 가져오려면 --as <새 이름>`);
     }
-    dropped = hasMachine(settings) ? machineSlotsIn(file.preset) : undefined;
-    if (dropped?.length && machineSlots === 'reject')
-      throw new Error(`화면을 새로 고치세요 — 이 설정은 기계 공통 자리를 프리셋에 두지 않는다(받은 한 벌에 든 기계 공통 자리: ${dropped.join(', ')}). `
-        + '슈퍼감독·감시 AI·시니어·설명 AI·비서는 기계 공통 저장으로 쓴다. 저장된 것은 없다');
-    const preset = dropped?.length ? withoutMachineSlots(file.preset) : file.preset;
+    if (hasMachine(settings) !== machineNow) throw new Error('설정이 바뀌었다(기계 공통 칸의 유무가 달라졌다) — 다시 읽고 저장');
+    dropped = machineNow ? machineKeys : undefined;
+    const preset = file.preset;
     const report = missingReport(settings, preset, readCodexModels);
     if (report) throw new Error(report);
     const blocked = slots(preset).map(({role, value, where}) => ({where, hit: findBlocked(settings, role, value.model), value})).filter(x => x.hit);

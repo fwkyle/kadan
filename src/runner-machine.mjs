@@ -8,9 +8,12 @@
 // - 비교 잠금을 걸지 않는다. 프리셋의 roles가 바뀌지 않으므로 저장 뒤 비교 대조도 통과한다.
 // - 사건은 action 'machine-save'·scope 'machine'이고 preset 칸이 없다(preset 칸이 있으면 비교 잠금·계열 경고·화면 되돌리기가
 //   그 프리셋의 변경으로 본다).
-// - 한 벌 통째 교체다(프리셋 저장과 같다): 보낸 값에 없는 자리·목록은 비워진다. machine의 다른 칸(이주 기록 등)은 그대로 둔다.
+// - 한 벌을 받아 roles·fallback을 바꾸되, **비울 수 없는 자리는 이 길로도 못 비운다**: 단일 자리 저장(`runners set <자리> --clear`)이
+//   비우기를 거절하는 자리(슈퍼감독·감시 AI·시니어·설명 AI)에 지금 값이 있는데 보낸 한 벌에 그 자리가 없으면 거절한다. 빈 한 벌 하나로
+//   슈퍼감독이 읽을 모델과 감시 AI 호출 목록을 잃지 않게 하려는 것이다. 비울 수 있는 자리(비서)는 빼면 비워지고, 대체 후보 목록은
+//   빼면 비워진다(`runners fallback <자리> --set ''`가 언제나 허용하는 것과 같다). machine의 다른 칸(이주 기록 등)은 그대로 둔다.
 // 판정(어디에 쓰는가)은 runner-slots.mjs, 공통 저장 경로(revision 대조·잠금·사건)는 runner-settings.mjs의 change다.
-import {EXPLAIN_MAX_ATTEMPTS, assertSeniorShape, change, checkChoice} from './runner-settings.mjs';
+import {EXPLAIN_MAX_ATTEMPTS, OPTIONAL_ROLES, assertSeniorShape, change, checkChoice} from './runner-settings.mjs';
 import {MACHINE_FALLBACK_ROLES, MACHINE_ROLES, assertMachineShape, hasMachine} from './runner-slots.mjs';
 
 const isPlain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -45,6 +48,11 @@ export function saveMachine(home, {value, readCodexModels, ...meta}) {
     if (!hasMachine(next))
       throw new Error('기계 공통 자리를 아직 나누지 않았다 — 이 설정 파일에는 machine 칸이 없다. 다섯 자리는 지금처럼 프리셋 저장으로 쓴다');
     assertMachineShape(next.machine);
+    // 비울 수 없는 자리: 지금 값이 있는데 보낸 한 벌에 없으면(빠졌거나 null) 거절한다. 판정은 --clear 규칙(OPTIONAL_ROLES) 그대로다.
+    const emptied = MACHINE_ROLES.filter(role => !OPTIONAL_ROLES.includes(role) && next.machine.roles[role] != null && value.roles[role] == null);
+    if (emptied.length)
+      throw new Error(`기계 공통 저장 거절: 비울 수 없는 자리가 빠졌다 — ${emptied.join(', ')}. 한 벌 저장은 지금 값이 있는 자리를 모두 실어 보낸다`
+        + `(비울 수 있는 자리는 ${MACHINE_ROLES.filter(role => OPTIONAL_ROLES.includes(role)).join('·')}뿐이다 — kadan runners set <자리> --clear와 같은 규칙). 저장된 것은 없다`);
     const roles = {};
     for (const role of MACHINE_ROLES) {
       const given = value.roles[role];
