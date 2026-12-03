@@ -57,7 +57,7 @@ for (const active of ['B', 'B-x']) {
     for (const role of FIVE) assert.deepEqual(shown.roles[role], MACHINE.roles[role], role);
     assert.deepEqual(screen(home).seniorCommands, seniorCommandLines(MACHINE.roles.senior));
     const secretary = secretaryCommandFromSettings({home, command: SECRETARY_CMD});
-    assert.equal(secretary.command, `codex resume ${SECRETARY_ID} --model gpt-t-m3 -c model_reasoning_effort="low"`);
+    assert.equal(secretary.command, `'codex' 'resume' '${SECRETARY_ID}' '--model' 'gpt-t-m3' '-c' 'model_reasoning_effort="low"'`);
     // 네 자리: 프리셋 값이고 machine 없는 파일의 기준값과 글자까지 같다(새 칸 없음).
     for (const profile of ['worker', 'reviewer', 'conductor'])
       assert.deepEqual(JSON.parse(JSON.stringify(launchFor(settings, profile))), BASELINE[active].launch[profile], profile);
