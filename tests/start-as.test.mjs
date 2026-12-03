@@ -637,17 +637,22 @@ test('D1 (가) --as 검수자 발령: 업무 저장소 조회에 실패하면 �
 
 test('D1 (나) --as 검수자 발령: 실행이 업무 둘 이상에 묶여 있으면 지금 작업자를 확인하지 못한 것으로 거절한다', () => {
   // 업무 주소 없이 카드만 지정해 보낸다(발령 함수가 실행 → 업무를 찾는다). 정상 연결 명령은 둘째 연결을 거절하므로 기록을 직접 고쳐 만든다.
-  const r = handoffRig({successor: {role: 'wk2', cmd: CMD.fable}});
-  const second = r.works.create({key: 'test/w2', title: '업무 2', goal: '목표', scope: '범위', acceptance: '조건', owner: 'lead', repoPath: r.home, board: 'test'});
-  const spare = r.store.create({repo: 'test', id: 'spare-1', repoPath: r.home, body: '# 카드'});
-  r.works.change(second.key, 'link', {execution: spare.key, phase: 'review', round: 1}, {revision: second.revision, by: 'lead', note: '연결'});
-  const stream = `stream='works/test/w2/events.jsonl'`;
-  rawStore(r.home, `INSERT INTO events(stream,seq,payload) SELECT stream, seq+1, json_set(replace(payload,'${spare.key}','${r.review.key}'),'$.revision',seq+1)
-    FROM events WHERE ${stream} ORDER BY seq DESC LIMIT 1;
-    UPDATE heads SET seq=(SELECT MAX(seq) FROM events WHERE ${stream}),
-      payload=(SELECT payload FROM events WHERE ${stream} ORDER BY seq DESC LIMIT 1) WHERE ${stream}`);
-  assert.equal(r.works.listLatest().filter(work => work.executions.some(link => link.key === r.review.key)).length, 2);
-  refusedUnconfirmed(r, {mailContext: undefined}, /업무 2개에 묶여/);
+  const doubleLinked = () => {
+    const r = handoffRig({successor: {role: 'wk2', cmd: CMD.fable}});
+    const second = r.works.create({key: 'test/w2', title: '업무 2', goal: '목표', scope: '범위', acceptance: '조건', owner: 'lead', repoPath: r.home, board: 'test'});
+    const spare = r.store.create({repo: 'test', id: 'spare-1', repoPath: r.home, body: '# 카드'});
+    r.works.change(second.key, 'link', {execution: spare.key, phase: 'review', round: 1}, {revision: second.revision, by: 'lead', note: '연결'});
+    const stream = `stream='works/test/w2/events.jsonl'`;
+    rawStore(r.home, `INSERT INTO events(stream,seq,payload) SELECT stream, seq+1, json_set(replace(payload,'${spare.key}','${r.review.key}'),'$.revision',seq+1)
+      FROM events WHERE ${stream} ORDER BY seq DESC LIMIT 1;
+      UPDATE heads SET seq=(SELECT MAX(seq) FROM events WHERE ${stream}),
+        payload=(SELECT payload FROM events WHERE ${stream} ORDER BY seq DESC LIMIT 1) WHERE ${stream}`);
+    assert.equal(r.works.listLatest().filter(work => work.executions.some(link => link.key === r.review.key)).length, 2);
+    return r;
+  };
+  refusedUnconfirmed(doubleLinked(), {mailContext: undefined}, /업무 2개에 묶여/);
+  // 업무 주소를 함께 받아 온 발령(--work·--execution, work execute)도 같다: 주소로 받은 업무 하나만 보고 통과시키지 않는다.
+  refusedUnconfirmed(doubleLinked(), {}, /업무 2개에 묶여.*test\/w.*test\/w2/);
 });
 
 test('D1 (다) --as 검수자 발령: 업무에 묶인 구현·수정 실행의 카드를 읽지 못하면 지금 작업자를 확인하지 못한 것으로 거절한다', () => {
