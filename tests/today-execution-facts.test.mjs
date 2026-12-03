@@ -256,3 +256,31 @@ test('today 사례 표 같은 담당 재개(hold → assigned) 뒤 늦은 완료
     {today: ['ok', null, null], label: '검수 판정 미기록', flow: ['ok', null], display: 'done'});
   assert.equal(finished.stuck, 0, '카드 표시 상태가 완료라 막힌 것에서 빠지고, 단계도 끝난 검수로 본다');
 });
+
+// ── 11라운드: 지금 발령은 실행 자신의 발령 시각으로 가른다 ──
+test('today 사례 표 b0aed4b3-1 새 발령 뒤에 늦게 저장된 옛 담당의 실패는 지금 발령의 것이 아니다', t => {
+  const r = rig(t);r.implemented();
+  const key = r.execution('01:00', 'exec-review', 'review', A);
+  r.send('01:05', key, A);r.status('02:00', key, 'done');r.status('03:00', key, 'assigned', B);
+  r.send('03:10', key, B);r.done('03:20', key, A, 'failed');
+  check(t, 'B 발령 뒤 A의 늦은 failed', r.observe('03:25', key),
+    {today: [null, null, null], label: '검수 중', flow: ['failed', null], display: 'failed', differs: DOC});
+  r.report('03:30', key, B, 'pass');r.done('03:40', key, B);
+  check(t, 'B pass 등록 → B DONE', r.observe('03:45', key),
+    {today: ['ok', 'pass', '03:30'], label: '최종 검수 통과', flow: ['failed', 'pass'], display: 'failed', differs: DOC});
+});
+
+test('today 사례 표 b0aed4b3-1 대조: 새로 발령받은 B가 스스로 실패하면 검수 중단이다', t => {
+  const r = rig(t);r.implemented();
+  const key = r.execution('01:00', 'exec-review', 'review', A);
+  r.send('01:05', key, A);r.status('02:00', key, 'done');r.status('03:00', key, 'assigned', B);
+  r.send('03:10', key, B);r.done('03:20', key, B, 'failed');
+  check(t, 'B 스스로 실패', r.observe('03:25', key),
+    {today: ['failed', null, null], label: '검수 중단', flow: ['failed', null], display: 'failed'});
+});
+
+test('today 1a5bfbe2-1 완료 시각이 발령 시각보다 앞선 실패(시계 역전)를 ok로 돌려주지 않는다', () => {
+  const card = {status: 'done', role: 'app-작업자', result: null,
+    runs: [{role: 'app-작업자', state: 'failed', sentAt: iso('02:00'), at: iso('01:59:59.000')}]};
+  assert.equal(executionFacts(card).result, 'failed');
+});

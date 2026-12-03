@@ -90,7 +90,8 @@ export function stageOf(steps) {
 //  - 발령 기록이 없거나 발령 시각을 읽을 수 없는 담당이 있으면 완료 표시·판정이 없다(완료 줄만 있는 실행 포함).
 //  - 카드 상태를 다시 초안·준비·배정으로 바꾼 뒤(재배정·재개) 새 발령·완료가 없으면 완료 표시·판정이 없다.
 //  - 판정은 지금 발령 뒤에 등록됐고, 등록 뒤에 재배정·재개나 범위·역할·저장소 변경이 없을 때만 센다.
-//  - 끝난 실행을 다시 발령하면 그 발령보다 앞선 완료 표시는 쓰지 않는다(문서 "끝난 실행을 다시 발령하면 … null").
+//  - 다시 발령하면 그 앞 발령의 실행은 쓰지 않는다: 가장 늦은 발령 시각에 발령된 실행만 지금 발령이다
+//    (문서 "끝난 실행을 다시 발령하면 … null"). 앞 발령의 완료·실패가 새 발령 뒤에 늦게 저장돼도 같다.
 //    사례 표(tests/today-execution-facts.test.mjs)의 줄에서 기존 계산과 다른 곳은 이것과 첫 줄(발령 기록 없는 완료 줄)이다.
 const REOPENED = new Set(['draft', 'ready', 'assigned']);
 export function executionFacts(card) {
@@ -99,7 +100,7 @@ export function executionFacts(card) {
   const all = card.runs ?? [];
   if (!all.length || all.some(run => time(run.sentAt) === null)) return none;
   const sentAt = Math.max(...all.map(run => time(run.sentAt)));
-  const runs = all.filter(run => !['done', 'failed'].includes(run.state) || (time(run.at) ?? sentAt) >= sentAt);
+  const runs = all.filter(run => time(run.sentAt) === sentAt);
   const facts = listFactsOf(card);
   const reopenedAt = REOPENED.has(card.status) ? time((card.watchHistorySummary ?? facts.center).transition?.at) : null;
   const lastRun = Math.max(...runs.map(run => time(run.at) ?? 0));
