@@ -58,7 +58,9 @@ import { assessHoldWorking } from "./watch-hold-working.mjs";
 import { assessWaitingStops, assessWaitingCap } from "./watch-waiting-stop.mjs";
 import { assessSupervisorIdle, buildIdleNudge, waitingExcluder } from "./watch-supervisor.mjs";
 import { superProfiles } from "./super-role.mjs";
-import { ChoiceDialogWatch, CHOICE_DIALOG_KIND, ACCOUNT_USER_ALERT_ID, dialogExclusion } from "./watch-choice-dialog.mjs";
+import {
+  ChoiceDialogWatch, CHOICE_DIALOG_KIND, ACCOUNT_USER_ALERT_ID, dialogExclusion,
+} from "./watch-choice-dialog.mjs";
 import { assessProcesses, collectProcesses, processThresholds } from "./process-watch.mjs";
 import { readSettings } from "./runner-settings.mjs";
 import { limitFallbackLine } from "./watch-limit-fallback.mjs";
