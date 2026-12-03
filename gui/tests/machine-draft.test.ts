@@ -3,6 +3,7 @@
 // 기존 시험(preset-draft·runner-draft·revert·launch-origin)과 tests/runner-screen-data.test.mjs의 기준값 대조가 본다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   MACHINE_ROLES, compareLocksRole, flatView, hasMachine, isMachineRole, machineSaveFields, machineStamp, presetSlots, slotList, slotValue, splitChanged,
 } from '../src/machine-draft.ts';
@@ -352,7 +353,7 @@ test('J1 machine 있는 설정의 프리셋 저장 사건: 옛 다섯 자리 키
   const control: SettingsEvent = {...event, before: fourOnly(preset().roles.worker)};
   for (const [name, item] of [['옛 키 정리', event], ['대조군', control]] as const) {
     assert.deepEqual(eventSlots(item, saved), {slots: [{role: 'worker', list: false, before: preset().roles.worker, after: c('claude', 'opus', 'medium')}]}, name);
-    assert.deepEqual(describeEvent(item, roles), {what: '프리셋 B · 작업자', change: 'claude / sonnet / high → claude / opus / medium'}, name);
+    assert.deepEqual(describeEvent(item, roles, saved), {what: '프리셋 B · 작업자', change: 'claude / sonnet / high → claude / opus / medium'}, name);
     const plan = planRevert(item, saved, saved, data);
     assert.equal(plan.state, 'ready', `${name} ${JSON.stringify(plan)}`);
     if (plan.state !== 'ready') continue;
@@ -372,14 +373,47 @@ test('J1 machine 있는 설정의 프리셋 저장 사건: 옛 다섯 자리 키
   assert.deepEqual(eventSlots(oldEvent, oldSaved), {slots: [{role: 'watch', list: false, before: preset().roles.watch, after: c('codex', 'luna', 'low')}]});
   assert.equal(describeEvent(oldEvent, roles).what, '프리셋 B · 감시 AI');
   assert.equal(planRevert(oldEvent, oldSaved, oldSaved, data).state, 'ready');
-  // 알려 둔 어긋남 하나: 요약 글은 설정을 받지 못해(최근 변경 표가 사건과 이름표만 넘긴다) 사건만 보고 판정한다. machine 없는 설정에서
-  // 다섯 자리가 있던 프리셋을 네 자리만 든 한 벌로 바꾼 저장(파일 가져오기 --replace)은 요약에 다섯 자리 삭제가 보이지 않지만,
-  // 되돌리기 판단은 지금 설정으로 하므로 다섯 자리까지 센다.
+  // 다섯 자리가 어디 사는지는 사건 모양으로 추정하지 않는다(K1): machine 없는 설정에서 다섯 자리가 있던 프리셋을 네 자리만 든 한 벌로
+  // 바꾼 저장(파일 가져오기 --replace)은 요약도 되돌리기도 다섯 자리 삭제를 센다. 설정을 받지 못한 호출도 같다(추정하지 않는다).
   const stripped: SettingsEvent = {...event, after: fourOnly(preset().roles.worker)};
   const strippedSaved = plainSettings({presets: {B: fourOnly(preset().roles.worker), X: plainSettings().presets.X}});
-  assert.equal('reason' in eventSlots(stripped), true, '설정 없이 보면 바뀐 칸이 없다');
-  const withSettings = eventSlots(stripped, strippedSaved);
-  assert.deepEqual('slots' in withSettings && [...new Set(withSettings.slots.map(slot => slot.role))], ['super', 'watch', 'senior', 'explain', 'secretary']);
+  for (const found of [eventSlots(stripped, strippedSaved), eventSlots(stripped)])
+    assert.deepEqual('slots' in found && [...new Set(found.slots.map(slot => slot.role))], ['super', 'watch', 'senior', 'explain', 'secretary']);
+  for (const text of [describeEvent(stripped, roles, strippedSaved), describeEvent(stripped, roles)])
+    assert.equal(text.what, '프리셋 B · 슈퍼감독, 감시 AI, 시니어, 설명 AI, 비서, 감시 AI 대체 후보');
+});
+
+// ── PR 3a 2라운드 수정(기대값 표 K1): 검수자의 재현 자료(tests/fixtures/runner-screen-legacy-import-case.json — machine 없는 홈에서
+// 실제 프리셋 가져오기 --replace로 만든 설정과 사건)와, 기준 커밋 fbb105fd의 화면 코드가 그 사건에 낸 값(…-baseline.json).
+const fixture = (name: string) => JSON.parse(fs.readFileSync(new URL(`../../tests/fixtures/${name}`, import.meta.url), 'utf8'));
+test('K1 다섯 자리가 어디 사는지는 사건 모양이 아니라 지금 설정으로 정한다: machine 없는 설정의 프리셋 가져오기는 기준 커밋과 같은 요약·되돌리기', () => {
+  const {saved, event} = fixture('runner-screen-legacy-import-case.json') as {saved: Settings & {runners: typeof catalog}; event: SettingsEvent};
+  const base = fixture('runner-screen-legacy-import-baseline.json');
+  const screen = {catalog: saved.runners, roles};
+  // 재현의 꼴: machine 없는 설정, before에 다섯 자리가 있고 after에는 다섯 자리 키가 하나도 없으며 작업자도 바뀌었다.
+  assert.equal(hasMachine(saved), false);
+  const {before, after} = event as unknown as {before: Settings['presets'][string]; after: Settings['presets'][string]};
+  assert.deepEqual(FIVE.filter(role => Object.hasOwn(before.roles, role)), FIVE);
+  assert.deepEqual(FIVE.filter(role => Object.hasOwn(after.roles, role) || Object.hasOwn(after.fallback ?? {}, role)), []);
+  // (가) machine 없는 설정: 요약·칸·되돌리기 범위·되돌린 한 벌이 기준 커밋과 같다(작업자 + 지운 다섯 자리·감시 AI 대체 후보).
+  assert.deepEqual(describeEvent(event, roles, saved), base.describe);
+  assert.equal(base.describe.what, '프리셋 B · 작업자, 슈퍼감독, 감시 AI, 시니어, 설명 AI, 비서, 감시 AI 대체 후보');
+  assert.deepEqual(eventSlots(event, saved), base.slots);
+  const plan = planRevert(event, saved, saved, screen);
+  assert.equal(plan.state, 'ready', JSON.stringify(plan));
+  assert.deepEqual({state: plan.state, roles: plan.state === 'ready' ? plan.roles : null, reason: null}, base.plan);
+  assert.deepEqual(plan.state === 'ready' && plan.apply(saved).presets[saved.activePreset], base.applied);
+  // 설정을 받지 못한 호출도 추정하지 않는다: machine 없는 설정으로 본다.
+  assert.deepEqual(describeEvent(event, roles), base.describe);
+  assert.deepEqual(eventSlots(event), base.slots);
+  // (나) machine 있는 설정 + 같은 사건(J1): 요약·되돌리기 모두 네 자리 차이만(작업자).
+  const withMachine: Settings = {...saved, machine: {roles: Object.fromEntries(FIVE.map(role => [role, before.roles[role]])),
+    fallback: {watch: before.fallback!.watch}}} as Settings;
+  assert.deepEqual(describeEvent(event, roles, withMachine),
+    {what: '프리셋 B · 작업자', change: 'claude / claude-t-sonnet / high → claude / claude-t-opus / medium'});
+  const machinePlan = planRevert(event, withMachine, withMachine, screen);
+  assert.equal(machinePlan.state, 'ready', JSON.stringify(machinePlan));
+  assert.deepEqual(machinePlan.state === 'ready' && machinePlan.roles, ['worker']);
 });
 
 test('J2 기계 공통 사건인데 지금 설정에 machine이 없으면 되돌리지 않는다(활성 프리셋 하나에 적용하지 않는다)', () => {

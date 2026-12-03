@@ -27,11 +27,13 @@ for (const ext of [".ts", ".tsx"]) M._extensions[ext] = (module, filename) => {
 };
 const { RunnerSummary } = req("./src/pages/RunnerSummary.tsx");
 const { PresetEditor } = req("./src/pages/PresetEditor.tsx");
+const { RecentChanges } = req("./src/pages/RecentChanges.tsx");
 const { AppContext } = req("./src/ui.tsx");
 
 const c = (runner: string, model: string, effort?: string) => ({ runner, model, ...(effort ? { effort } : {}) });
 const roles = { conductor: "일반감독", worker: "작업자", "worker-hard": "어려운 일 작업자", reviewer: "검수자", super: "슈퍼감독", watch: "감시 AI",
   senior: "시니어", explain: "설명 AI", secretary: "비서" };
+const FIVE_KEYS = ["super", "watch", "senior", "explain", "secretary"];
 const FIVE = ["슈퍼감독", "감시 AI", "시니어", "설명 AI", "비서"], FOUR = ["일반감독", "작업자", "어려운 일 작업자", "검수자"];
 const catalog = {
   codex: { spawn: "codex -m {model} -c effort={effort}", needsEffort: true, models: ["sol", "astra", "terra", "luna", "m1", "m2"].map(model => ({ model, efforts: ["low", "medium", "high"] })) },
@@ -142,4 +144,34 @@ test("H6 최근 변경(비교 모드 중): machine이 있으면 기계 공통 �
   const free = settingsOf();
   const freeRows = changes(render(React.createElement(PresetEditor, { data: dataOf(free, history), settings: free })));
   assert.deepEqual(freeRows.map(row => row.disabled), [false, false, true]);
+});
+
+// PR 3a 2라운드 수정(K1): 최근 변경 표가 요약 함수에 지금 설정을 넘긴다. 검수자의 재현 자료(machine 없는 홈의 실제 프리셋 가져오기)로
+// 표를 그리면 "무엇을"·"전 → 후" 칸이 기준 커밋 fbb105fd의 요약과 같고, 같은 사건을 machine 있는 설정으로 그리면 네 자리 차이만 보인다.
+test("K1 최근 변경 표: 프리셋 가져오기 사건의 요약은 지금 설정의 machine 유무로 정해진다(없으면 기준 커밋과 같은 글, 있으면 네 자리만)", () => {
+  const fixture = (name: string) => JSON.parse(fs.readFileSync(path.join(root, "..", "tests", "fixtures", name), "utf8"));
+  const { saved, event } = fixture("runner-screen-legacy-import-case.json");
+  const base = fixture("runner-screen-legacy-import-baseline.json");
+  const labels = { ...roles, conductor: "감독" };
+  const cells = (settings: unknown, editing: boolean) => {
+    const html = render(React.createElement(RecentChanges, { data: { settings, catalog: saved.runners, roles: labels, history: [event] },
+      saved: editing ? settings : null, draft: editing ? settings : null, locked: editing ? null : "보기 전용" }));
+    return { what: html.match(/<td data-label="무엇을">([^<]*)<small/)?.[1], change: html.match(/<td data-label="전 → 후">([^<]*)</)?.[1],
+      disabled: /<button[^>]*class="row-revert"[^>]*disabled=""/.test(html) };
+  };
+  // machine 없는 설정(지금 운영 꼴): 편집기 안의 표와 보기 전용 표(저장된 설정을 넘기지 않는 쪽) 모두 기준 커밋과 같은 글.
+  for (const editing of [true, false]) {
+    const shown = cells(saved, editing);
+    assert.equal(shown.what, base.describe.what, `편집 ${editing}`);
+    assert.equal(shown.change, base.describe.change, `편집 ${editing}`);
+    assert.equal(shown.disabled, !editing);
+  }
+  // machine 있는 설정: 같은 사건의 요약은 작업자만.
+  const withMachine = { ...saved, machine: { roles: Object.fromEntries(FIVE_KEYS.map(role => [role, event.before.roles[role]])),
+    fallback: { watch: event.before.fallback.watch } } };
+  for (const editing of [true, false]) {
+    const shown = cells(withMachine, editing);
+    assert.equal(shown.what, "프리셋 B · 작업자", `편집 ${editing}`);
+    assert.equal(shown.change, "claude / claude-t-sonnet / high → claude / claude-t-opus / medium", `편집 ${editing}`);
+  }
 });
