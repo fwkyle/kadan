@@ -1,0 +1,2534 @@
+{
+ "B": {
+  "launch": {
+   "worker": {
+    "cmd": "claude --model claude-t-sonnet --effort high --dangerously-skip-permissions",
+    "role": "worker",
+    "preset": "B",
+    "revision": 121,
+    "runner": "claude",
+    "model": "claude-t-sonnet",
+    "effort": "high"
+   },
+   "reviewer": {
+    "cmd": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen",
+    "role": "reviewer",
+    "preset": "B",
+    "revision": 121,
+    "runner": "codex",
+    "model": "gpt-t-sol",
+    "effort": "high"
+   },
+   "conductor": {
+    "cmd": "claude --model claude-t-opus --effort high --dangerously-skip-permissions",
+    "role": "conductor",
+    "preset": "B",
+    "revision": 121,
+    "runner": "claude",
+    "model": "claude-t-opus",
+    "effort": "high"
+   },
+   "super": {
+    "cmd": "claude --model claude-t-opus --effort medium --dangerously-skip-permissions",
+    "role": "super",
+    "preset": "B",
+    "revision": 121,
+    "runner": "claude",
+    "model": "claude-t-opus",
+    "effort": "medium"
+   }
+  },
+  "hard": {
+   "cmd": "claude --model claude-t-fable --effort high --dangerously-skip-permissions",
+   "role": "worker-hard",
+   "preset": "B",
+   "revision": 121,
+   "runner": "claude",
+   "model": "claude-t-fable",
+   "effort": "high"
+  },
+  "fallback": {
+   "worker": [
+    {
+     "error": "없는 폴백 번호: 1 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 2 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 3 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 없음(폴백 목록이 비어 있다)"
+    }
+   ],
+   "worker-hard": [
+    {
+     "cmd": "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen",
+     "role": "worker-hard",
+     "preset": "B",
+     "revision": 121,
+     "fallbackIndex": 1,
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    },
+    {
+     "error": "없는 폴백 번호: 2 — 가능: 1..1"
+    },
+    {
+     "error": "없는 폴백 번호: 3 — 가능: 1..1"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 1..1"
+    }
+   ],
+   "reviewer": [
+    {
+     "cmd": "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen",
+     "role": "reviewer",
+     "preset": "B",
+     "revision": 121,
+     "fallbackIndex": 1,
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    },
+    {
+     "cmd": "claude --model claude-t-fable --effort high --dangerously-skip-permissions",
+     "role": "reviewer",
+     "preset": "B",
+     "revision": 121,
+     "fallbackIndex": 2,
+     "runner": "claude",
+     "model": "claude-t-fable",
+     "effort": "high"
+    },
+    {
+     "cmd": "agy --model gem-t-high --dangerously-skip-permissions",
+     "role": "reviewer",
+     "preset": "B",
+     "revision": 121,
+     "fallbackIndex": 3,
+     "runner": "agy",
+     "model": "gem-t-high"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 1..3"
+    }
+   ],
+   "conductor": [
+    {
+     "error": "없는 폴백 번호: 1 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 2 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 3 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 없음(폴백 목록이 비어 있다)"
+    }
+   ],
+   "super": [
+    {
+     "error": "없는 폴백 번호: 1 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 2 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 3 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 없음(폴백 목록이 비어 있다)"
+    }
+   ]
+  },
+  "watchChain": [
+   {
+    "model": "gpt-t-terra",
+    "effort": "medium",
+    "fallbackIndex": 0,
+    "revision": 121,
+    "preset": "B"
+   },
+   {
+    "model": "gpt-t-m1",
+    "effort": "max",
+    "fallbackIndex": 1,
+    "revision": 121,
+    "preset": "B"
+   },
+   {
+    "model": "gpt-t-m2",
+    "effort": "max",
+    "fallbackIndex": 2,
+    "revision": 121,
+    "preset": "B"
+   }
+  ],
+  "explainChain": [
+   {
+    "runner": "claude",
+    "model": "claude-t-haiku",
+    "effort": null,
+    "fallbackIndex": 0,
+    "revision": 121,
+    "preset": "B"
+   }
+  ],
+  "fallbackCommands": {
+   "reviewer": [
+    "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen",
+    "claude --model claude-t-fable --effort high --dangerously-skip-permissions",
+    "agy --model gem-t-high --dangerously-skip-permissions"
+   ],
+   "watch": [
+    "KADAN_JUDGE_MODEL=gpt-t-m1 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)",
+    "KADAN_JUDGE_MODEL=gpt-t-m2 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)"
+   ],
+   "worker-hard": [
+    "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen"
+   ]
+  },
+  "show": {
+   "exists": true,
+   "revision": 121,
+   "activePreset": "B",
+   "roles": {
+    "conductor": {
+     "runner": "claude",
+     "model": "claude-t-opus",
+     "effort": "high"
+    },
+    "worker": {
+     "runner": "claude",
+     "model": "claude-t-sonnet",
+     "effort": "high"
+    },
+    "worker-hard": {
+     "runner": "claude",
+     "model": "claude-t-fable",
+     "effort": "high"
+    },
+    "reviewer": {
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "high"
+    },
+    "super": {
+     "runner": "claude",
+     "model": "claude-t-opus",
+     "effort": "medium"
+    },
+    "watch": {
+     "runner": "codex",
+     "model": "gpt-t-terra",
+     "effort": "medium"
+    },
+    "senior": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-xhigh"
+     }
+    ],
+    "explain": {
+     "runner": "claude",
+     "model": "claude-t-haiku"
+    },
+    "secretary": {
+     "runner": "codex",
+     "model": "gpt-t-luna",
+     "effort": "medium"
+    }
+   },
+   "launch": {
+    "worker": "claude --model claude-t-sonnet --effort high --dangerously-skip-permissions",
+    "reviewer": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen",
+    "conductor": "claude --model claude-t-opus --effort high --dangerously-skip-permissions",
+    "super": "claude --model claude-t-opus --effort medium --dangerously-skip-permissions",
+    "worker-hard": "claude --model claude-t-fable --effort high --dangerously-skip-permissions",
+    "watch": "KADAN_JUDGE_MODEL=gpt-t-terra KADAN_JUDGE_EFFORT=medium watch-judge.sh (codex exec)",
+    "senior": "KADAN_SENIOR_MODEL=gpt-t-astra KADAN_SENIOR_EFFORT=high senior.sh (codex exec, 저장소 읽기 전용) + agy 대화창 · 모델 gem-t-xhigh (도구 없는 에이전트, 저장소 읽기 전용 폴더)",
+    "explain": "claude -p --model claude-t-haiku --tools \"\" --no-session-persistence --output-format json",
+    "secretary": "비서를 다시 열 때(restart·up 복원·로티 탭 복원) 저장된 명령의 모델·강도만 바꾼다: --model gpt-t-luna -c model_reasoning_effort=\"medium\""
+   },
+   "fallback": {
+    "reviewer": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high",
+      "cmd": "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen"
+     },
+     {
+      "runner": "claude",
+      "model": "claude-t-fable",
+      "effort": "high",
+      "cmd": "claude --model claude-t-fable --effort high --dangerously-skip-permissions"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-high",
+      "cmd": "agy --model gem-t-high --dangerously-skip-permissions"
+     }
+    ],
+    "watch": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m1",
+      "effort": "max",
+      "cmd": "KADAN_JUDGE_MODEL=gpt-t-m1 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max",
+      "cmd": "KADAN_JUDGE_MODEL=gpt-t-m2 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)"
+     }
+    ],
+    "worker-hard": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high",
+      "cmd": "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen"
+     }
+    ]
+   },
+   "favorites": [
+    {
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "high"
+    },
+    {
+     "runner": "claude",
+     "model": "claude-t-opus",
+     "effort": "high"
+    },
+    {
+     "runner": "agy",
+     "model": "gem-t-high"
+    },
+    {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    }
+   ]
+  },
+  "secretary": {
+   "command": "'codex' 'resume' '0197aaaa-1111-4222-8333-444455556666' '--model' 'gpt-t-luna' '-c' 'model_reasoning_effort=\"medium\"'",
+   "extra": {
+    "modelFromSettings": true,
+    "settingsRevision": 121,
+    "settingsPreset": "B",
+    "runnerChoice": {
+     "runner": "codex",
+     "model": "gpt-t-luna",
+     "effort": "medium"
+    },
+    "previousModel": "gpt-t-old",
+    "previousEffort": "max"
+   },
+   "applied": {
+    "changed": true,
+    "model": "gpt-t-luna",
+    "effort": "medium",
+    "previousModel": "gpt-t-old",
+    "previousEffort": "max",
+    "revision": 121,
+    "preset": "B"
+   },
+   "skipped": null,
+   "notice": null,
+   "pinned": {
+    "slot": {
+     "runner": "codex",
+     "model": "gpt-t-luna",
+     "effort": "medium"
+    },
+    "revision": 121,
+    "preset": "B"
+   }
+  },
+  "screen": {
+   "settings": {
+    "version": 1,
+    "revision": 121,
+    "activePreset": "B",
+    "presets": {
+     "B": {
+      "label": "값싼 병렬판",
+      "roles": {
+       "conductor": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "worker": {
+        "runner": "claude",
+        "model": "claude-t-sonnet",
+        "effort": "high"
+       },
+       "worker-hard": {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       "reviewer": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "medium"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-terra",
+        "effort": "medium"
+       },
+       "senior": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        },
+        {
+         "runner": "agy",
+         "model": "gem-t-xhigh"
+        }
+       ],
+       "explain": {
+        "runner": "claude",
+        "model": "claude-t-haiku"
+       },
+       "secretary": {
+        "runner": "codex",
+        "model": "gpt-t-luna",
+        "effort": "medium"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        },
+        {
+         "runner": "claude",
+         "model": "claude-t-fable",
+         "effort": "high"
+        },
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m1",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m2",
+         "effort": "max"
+        }
+       ],
+       "worker-hard": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        }
+       ]
+      }
+     },
+     "비교-a": {
+      "label": "비교 a",
+      "roles": {
+       "conductor": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "worker": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "reviewer": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "low"
+       },
+       "senior": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-luna",
+         "effort": "max"
+        }
+       ],
+       "explain": {
+        "runner": "claude",
+        "model": "claude-t-sonnet"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-luna",
+         "effort": "high"
+        },
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m1",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m3",
+         "effort": "max"
+        }
+       ],
+       "explain": [
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ]
+      }
+     },
+     "비교-b": {
+      "label": "비교 b",
+      "roles": {
+       "conductor": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "worker": {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       "reviewer": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "low"
+       },
+       "senior": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-luna",
+         "effort": "max"
+        }
+       ],
+       "explain": {
+        "runner": "claude",
+        "model": "claude-t-sonnet"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-luna",
+         "effort": "high"
+        },
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m1",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m3",
+         "effort": "max"
+        }
+       ],
+       "explain": [
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ]
+      }
+     },
+     "B-x": {
+      "label": "B 변형",
+      "roles": {
+       "conductor": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "worker": {
+        "runner": "agy",
+        "model": "gem-t-high"
+       },
+       "worker-hard": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "reviewer": {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-luna",
+        "effort": "low"
+       },
+       "senior": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "high"
+        }
+       ],
+       "explain": {
+        "runner": "agy",
+        "model": "gem-t-high"
+       },
+       "secretary": {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "high"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        },
+        {
+         "runner": "claude",
+         "model": "claude-t-sonnet",
+         "effort": "high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m2",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m3",
+         "effort": "max"
+        }
+       ],
+       "worker-hard": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        }
+       ],
+       "worker": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "medium"
+        }
+       ]
+      }
+     },
+     "x-루프": {
+      "label": "시험 루프",
+      "roles": {
+       "conductor": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "worker": {
+        "runner": "agy",
+        "model": "gem-t-high"
+       },
+       "worker-hard": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "reviewer": {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-terra",
+        "effort": "high"
+       },
+       "senior": [
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ],
+       "explain": {
+        "runner": "claude",
+        "model": "claude-t-haiku"
+       },
+       "secretary": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "low"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "high"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        },
+        {
+         "runner": "claude",
+         "model": "claude-t-sonnet",
+         "effort": "high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m2",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m3",
+         "effort": "max"
+        }
+       ],
+       "worker-hard": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        }
+       ],
+       "worker": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "medium"
+        }
+       ]
+      }
+     }
+    },
+    "runners": {
+     "codex": {
+      "spawn": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\"",
+      "resume": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\" resume {conversation}",
+      "fork": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\" fork {conversation}",
+      "exec": "codex exec -m {model} -c model_reasoning_effort={effort} -s read-only --skip-git-repo-check",
+      "version": "codex --version",
+      "update": "codex update",
+      "conversation": {
+       "kind": "open-file",
+       "pattern": "/sessions/.+/rollout-[0-9T-]+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.jsonl$",
+       "evidence": [
+        "/thread-writer-locks/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.lock$"
+       ]
+      },
+      "models": [
+       {
+        "model": "gpt-t-sol",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-astra",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-terra",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-luna",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-m1",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-m2",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-m3",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       }
+      ]
+     },
+     "claude": {
+      "spawn": "claude --model {model} --effort {effort} --dangerously-skip-permissions",
+      "resume": "claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation}",
+      "fork": "claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation} --fork-session",
+      "exec": "claude -p --model {model} --tools \"\" --no-session-persistence --output-format json",
+      "version": "claude --version",
+      "update": "claude update",
+      "conversation": {
+       "kind": "pid-json",
+       "path": "~/.claude/sessions/{pid}.json",
+       "field": "sessionId",
+       "match": {
+        "tmux": "{tmux}"
+       },
+       "stored": "~/.claude/projects/*/{conversation}.jsonl"
+      },
+      "models": [
+       {
+        "model": "claude-t-opus",
+        "efforts": [
+         "low",
+         "medium",
+         "high"
+        ]
+       },
+       {
+        "model": "claude-t-sonnet",
+        "efforts": [
+         "low",
+         "medium",
+         "high"
+        ]
+       },
+       {
+        "model": "claude-t-fable",
+        "efforts": [
+         "low",
+         "medium",
+         "high"
+        ]
+       },
+       {
+        "model": "claude-t-haiku",
+        "efforts": [
+         "low",
+         "medium",
+         "high"
+        ]
+       }
+      ]
+     },
+     "agy": {
+      "spawn": "agy --model {model} --dangerously-skip-permissions",
+      "resume": "agy --model {model} --dangerously-skip-permissions --conversation {conversation}",
+      "exec": "agy --model {model} --print-timeout 90s --output-format json --print {prompt}",
+      "version": "agy --version",
+      "update": "agy update",
+      "conversation": {
+       "kind": "open-file",
+       "pattern": "^~/\\.gemini/antigravity-cli/(?:conversations/(?=[^/]*\\.db$)|presence/(?=[^/]*\\.lock$))([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.(?:db|lock)$",
+       "stored": "~/.gemini/antigravity-cli/conversations/{conversation}.db"
+      },
+      "models": [
+       {
+        "model": "gem-t-high",
+        "efforts": []
+       },
+       {
+        "model": "gem-t-xhigh",
+        "efforts": []
+       }
+      ]
+     }
+    },
+    "families": {
+     "gpt": [
+      "gpt-",
+      "openai-codex/gpt-"
+     ],
+     "claude": [
+      "claude-",
+      "anthropic/claude-"
+     ],
+     "grok": [
+      "xai/grok-"
+     ],
+     "glm": [
+      "zai/glm-"
+     ],
+     "kimi": [
+      "kimi/k3"
+     ],
+     "deepseek": [
+      "command-code/deepseek-"
+     ],
+     "gemini": [
+      "google/gemini-"
+     ],
+     "devin-swe": [
+      "swe-"
+     ]
+    },
+    "blocked": [
+     {
+      "model": "gpt-t-blocked",
+      "reason": "시험 차단"
+     },
+     {
+      "model": "gem-t-blocked",
+      "roles": [
+       "reviewer"
+      ],
+      "reason": "시험 차단"
+     }
+    ],
+    "favorites": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high"
+     },
+     {
+      "runner": "claude",
+      "model": "claude-t-opus",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-high"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     }
+    ],
+    "compare": {
+     "enabled": false,
+     "presets": [
+      "B",
+      "B-x"
+     ],
+     "enabledAt": "2026-11-24T04:44:59.798Z",
+     "afterRowid": 10,
+     "historyStartRowid": 5
+    }
+   },
+   "catalog": {
+    "codex": {
+     "spawn": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\"",
+     "needsEffort": true,
+     "catalog": false,
+     "table": {
+      "resume": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\" resume {conversation}",
+      "fork": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\" fork {conversation}",
+      "exec": "codex exec -m {model} -c model_reasoning_effort={effort} -s read-only --skip-git-repo-check",
+      "execField": "",
+      "version": "codex --version",
+      "update": "codex update",
+      "listModels": ""
+     },
+     "conversation": "{\n  \"kind\": \"open-file\",\n  \"pattern\": \"/sessions/.+/rollout-[0-9T-]+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\\\.jsonl$\",\n  \"evidence\": [\n    \"/thread-writer-locks/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\\\.lock$\"\n  ]\n}",
+     "canListModels": false,
+     "models": [
+      {
+       "model": "gpt-t-sol",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-astra",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-terra",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-luna",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-m1",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-m2",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-m3",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      }
+     ]
+    },
+    "claude": {
+     "spawn": "claude --model {model} --effort {effort} --dangerously-skip-permissions",
+     "needsEffort": true,
+     "catalog": false,
+     "table": {
+      "resume": "claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation}",
+      "fork": "claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation} --fork-session",
+      "exec": "claude -p --model {model} --tools \"\" --no-session-persistence --output-format json",
+      "execField": "",
+      "version": "claude --version",
+      "update": "claude update",
+      "listModels": ""
+     },
+     "conversation": "{\n  \"kind\": \"pid-json\",\n  \"path\": \"~/.claude/sessions/{pid}.json\",\n  \"field\": \"sessionId\",\n  \"match\": {\n    \"tmux\": \"{tmux}\"\n  },\n  \"stored\": \"~/.claude/projects/*/{conversation}.jsonl\"\n}",
+     "canListModels": false,
+     "models": [
+      {
+       "model": "claude-t-opus",
+       "efforts": [
+        "low",
+        "medium",
+        "high"
+       ]
+      },
+      {
+       "model": "claude-t-sonnet",
+       "efforts": [
+        "low",
+        "medium",
+        "high"
+       ]
+      },
+      {
+       "model": "claude-t-fable",
+       "efforts": [
+        "low",
+        "medium",
+        "high"
+       ]
+      },
+      {
+       "model": "claude-t-haiku",
+       "efforts": [
+        "low",
+        "medium",
+        "high"
+       ]
+      }
+     ]
+    },
+    "agy": {
+     "spawn": "agy --model {model} --dangerously-skip-permissions",
+     "needsEffort": false,
+     "catalog": false,
+     "table": {
+      "resume": "agy --model {model} --dangerously-skip-permissions --conversation {conversation}",
+      "fork": "",
+      "exec": "agy --model {model} --print-timeout 90s --output-format json --print {prompt}",
+      "execField": "",
+      "version": "agy --version",
+      "update": "agy update",
+      "listModels": ""
+     },
+     "conversation": "{\n  \"kind\": \"open-file\",\n  \"pattern\": \"^~/\\\\.gemini/antigravity-cli/(?:conversations/(?=[^/]*\\\\.db$)|presence/(?=[^/]*\\\\.lock$))([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\\\.(?:db|lock)$\",\n  \"stored\": \"~/.gemini/antigravity-cli/conversations/{conversation}.db\"\n}",
+     "canListModels": false,
+     "models": [
+      {
+       "model": "gem-t-high",
+       "efforts": []
+      },
+      {
+       "model": "gem-t-xhigh",
+       "efforts": []
+      }
+     ]
+    }
+   },
+   "commands": {
+    "worker": "claude --model claude-t-sonnet --effort high --dangerously-skip-permissions",
+    "reviewer": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen",
+    "conductor": "claude --model claude-t-opus --effort high --dangerously-skip-permissions",
+    "super": "claude --model claude-t-opus --effort medium --dangerously-skip-permissions",
+    "worker-hard": "claude --model claude-t-fable --effort high --dangerously-skip-permissions",
+    "watch": "KADAN_JUDGE_MODEL=gpt-t-terra KADAN_JUDGE_EFFORT=medium watch-judge.sh (codex exec)",
+    "senior": "KADAN_SENIOR_MODEL=gpt-t-astra KADAN_SENIOR_EFFORT=high senior.sh (codex exec, 저장소 읽기 전용) + agy 대화창 · 모델 gem-t-xhigh (도구 없는 에이전트, 저장소 읽기 전용 폴더)",
+    "explain": "claude -p --model claude-t-haiku --tools \"\" --no-session-persistence --output-format json",
+    "secretary": "비서를 다시 열 때(restart·up 복원·로티 탭 복원) 저장된 명령의 모델·강도만 바꾼다: --model gpt-t-luna -c model_reasoning_effort=\"medium\""
+   },
+   "fallbackCommands": {
+    "reviewer": [
+     "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen",
+     "claude --model claude-t-fable --effort high --dangerously-skip-permissions",
+     "agy --model gem-t-high --dangerously-skip-permissions"
+    ],
+    "watch": [
+     "KADAN_JUDGE_MODEL=gpt-t-m1 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)",
+     "KADAN_JUDGE_MODEL=gpt-t-m2 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)"
+    ],
+    "worker-hard": [
+     "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen"
+    ]
+   },
+   "seniorCommands": [
+    "KADAN_SENIOR_MODEL=gpt-t-astra KADAN_SENIOR_EFFORT=high senior.sh (codex exec, 저장소 읽기 전용)",
+    "agy 대화창 · 모델 gem-t-xhigh (도구 없는 에이전트, 저장소 읽기 전용 폴더)"
+   ],
+   "watch": {
+    "runner": "codex",
+    "maxAttempts": 3
+   },
+   "senior": {
+    "runners": [
+     "codex",
+     "agy"
+    ],
+    "max": 2
+   },
+   "explain": {
+    "runners": [
+     "codex",
+     "claude",
+     "agy"
+    ],
+    "maxAttempts": 2
+   },
+   "secretary": {
+    "runner": "codex",
+    "runners": [
+     "codex",
+     "claude",
+     "agy"
+    ]
+   },
+   "roles": {
+    "worker": "작업자",
+    "worker-hard": "어려운 일 작업자",
+    "reviewer": "검수자",
+    "conductor": "일반감독",
+    "super": "슈퍼감독",
+    "watch": "감시 AI",
+    "senior": "시니어",
+    "explain": "설명 AI",
+    "secretary": "비서"
+   }
+  },
+  "screenKeys": [
+   "catalog",
+   "commands",
+   "explain",
+   "fallbackCommands",
+   "history",
+   "idleRoles",
+   "roles",
+   "secretary",
+   "senior",
+   "seniorCommands",
+   "settings",
+   "watch",
+   "window"
+  ],
+  "wallHtml": "<section class=\"panel\" id=\"runner-settings\" data-view=\"runner-settings\"><h2>실행 모델</h2><p class=\"muted\">역할별 실행기·모델·추론 강도입니다. 다음 발령부터 적용, 떠 있는 세션은 그대로입니다.</p><p class=\"muted\">화면을 읽은 설정 revision 121 · 그사이 다른 곳에서 바뀌면 저장을 거부합니다. 저장은 사람 명의로 원장에 남습니다.</p>\n<h3>지금 설정 (프리셋 B)</h3><div class=\"scroll\"><table class=\"rs-summary\"><thead><tr><th>역할</th><th>지금 값</th><th>발령 때 채워질 명령</th><th>폴백</th><th><span class=\"dw-sr\">바꾸기</span></th></tr></thead><tbody><tr><th scope=\"row\">작업자<br><small class=\"muted\">worker</small></th><td>claude / claude-t-sonnet / high</td><td><code>claude --model claude-t-sonnet --effort high --dangerously-skip-permissions</code></td><td>0개</td><td><button type=\"button\" data-rs-open=\"worker\">바꾸기</button></td></tr><tr><th scope=\"row\">검수자<br><small class=\"muted\">reviewer</small></th><td>codex / gpt-t-sol / high</td><td><code>codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;high&quot; --no-alt-screen</code></td><td>3개</td><td><button type=\"button\" data-rs-open=\"reviewer\">바꾸기</button></td></tr><tr><th scope=\"row\">일반감독<br><small class=\"muted\">conductor</small></th><td>claude / claude-t-opus / high</td><td><code>claude --model claude-t-opus --effort high --dangerously-skip-permissions</code></td><td>0개</td><td><button type=\"button\" data-rs-open=\"conductor\">바꾸기</button></td></tr><tr><th scope=\"row\">슈퍼감독<br><small class=\"muted\">super</small></th><td>claude / claude-t-opus / medium</td><td><code>claude --model claude-t-opus --effort medium --dangerously-skip-permissions</code></td><td>0개</td><td><button type=\"button\" data-rs-open=\"super\">바꾸기</button></td></tr></tbody></table></div>\n<h3>바꾸기</h3><p role=\"note\"><strong>내려가는 조건: 원인이 확인된 막힘(쿼터·429·로그인 실패·모델 이름 오류)만. 원인을 모르면 멈추고 보고. 내리기 전에 감시기 ocx 새로고침 결과를 본다.</strong> 자동 전환은 없습니다. 사람이나 감독이 번호를 골라 발령합니다. 고르는 즉시 바뀔 명령을 보여 주고, 저장은 이유를 적어야 됩니다.</p><details class=\"rs-edit\" id=\"rs-edit-worker\"><summary>작업자 값·폴백 변경</summary><form method=\"post\" action=\"/runners/set\" class=\"edit rs-row\" data-role=\"worker\" data-launch=\"claude --model claude-t-sonnet --effort high --dangerously-skip-permissions\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"worker\">\n<h3>작업자 <small class=\"muted\">worker</small></h3><p>지금: claude / claude-t-sonnet / high</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\">codex</option><option value=\"claude\" selected>claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" disabled>모델 고르기</option><option value=\"claude-t-opus\">claude-t-opus</option><option value=\"claude-t-sonnet\" selected>claude-t-sonnet</option><option value=\"claude-t-fable\">claude-t-fable</option><option value=\"claude-t-haiku\">claude-t-haiku</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"low\">low</option><option value=\"medium\">medium</option><option value=\"high\" selected>high</option></select></label></div>\n<label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>저장</button>\n<p class=\"muted\">지금 채워질 실행 명령: <code>claude --model claude-t-sonnet --effort high --dangerously-skip-permissions</code></p><p class=\"rs-preview\" hidden>바뀔 명령: <code class=\"rs-before\">claude --model claude-t-sonnet --effort high --dangerously-skip-permissions</code> → <code class=\"rs-after\"></code></p></form><form method=\"post\" action=\"/runners/fallback\" class=\"edit rs-row rs-fallback\" data-role=\"worker\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"worker\">\n<h4>작업자 폴백 순서</h4><p>폴백 없음</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" selected disabled>모델 고르기</option><option value=\"gpt-t-sol\">gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"\" selected disabled>모델을 먼저 고르세요</option></select></label></div>\n<p class=\"rs-preview\" hidden>추가될 명령: <code class=\"rs-after\"></code></p><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button name=\"op\" value=\"add\">폴백 추가</button></form></details><details class=\"rs-edit\" id=\"rs-edit-reviewer\"><summary>검수자 값·폴백 변경</summary><form method=\"post\" action=\"/runners/set\" class=\"edit rs-row\" data-role=\"reviewer\" data-launch=\"codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;high&quot; --no-alt-screen\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"reviewer\">\n<h3>검수자 <small class=\"muted\">reviewer</small></h3><p>지금: codex / gpt-t-sol / high</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" disabled>모델 고르기</option><option value=\"gpt-t-sol\" selected>gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"low\">low</option><option value=\"medium\">medium</option><option value=\"high\" selected>high</option><option value=\"max\">max</option></select></label></div>\n<label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>저장</button>\n<p class=\"muted\">지금 채워질 실행 명령: <code>codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;high&quot; --no-alt-screen</code></p><p class=\"rs-preview\" hidden>바뀔 명령: <code class=\"rs-before\">codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;high&quot; --no-alt-screen</code> → <code class=\"rs-after\"></code></p></form><form method=\"post\" action=\"/runners/fallback\" class=\"edit rs-row rs-fallback\" data-role=\"reviewer\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"reviewer\">\n<h4>검수자 폴백 순서</h4><ol><li><span>1번 codex / gpt-t-astra / high</span> <code>codex -p lite --model gpt-t-astra -c model_reasoning_effort=&quot;high&quot; --no-alt-screen</code> <span class=\"rs-ops\"><button name=\"op\" value=\"up:1\" disabled>위로</button><button name=\"op\" value=\"down:1\">아래로</button><button name=\"op\" value=\"remove:1\">삭제</button></span></li><li><span>2번 claude / claude-t-fable / high</span> <code>claude --model claude-t-fable --effort high --dangerously-skip-permissions</code> <span class=\"rs-ops\"><button name=\"op\" value=\"up:2\">위로</button><button name=\"op\" value=\"down:2\">아래로</button><button name=\"op\" value=\"remove:2\">삭제</button></span></li><li><span>3번 agy / gem-t-high</span> <code>agy --model gem-t-high --dangerously-skip-permissions</code> <span class=\"rs-ops\"><button name=\"op\" value=\"up:3\">위로</button><button name=\"op\" value=\"down:3\" disabled>아래로</button><button name=\"op\" value=\"remove:3\">삭제</button></span></li></ol><p class=\"muted\">발령: <code>kadan start &lt;역할&gt; --profile reviewer --fallback N --reason &lt;이유&gt;</code></p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" selected disabled>모델 고르기</option><option value=\"gpt-t-sol\">gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"\" selected disabled>모델을 먼저 고르세요</option></select></label></div>\n<p class=\"rs-preview\" hidden>추가될 명령: <code class=\"rs-after\"></code></p><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button name=\"op\" value=\"add\">폴백 추가</button></form></details><details class=\"rs-edit\" id=\"rs-edit-conductor\"><summary>일반감독 값·폴백 변경</summary><form method=\"post\" action=\"/runners/set\" class=\"edit rs-row\" data-role=\"conductor\" data-launch=\"claude --model claude-t-opus --effort high --dangerously-skip-permissions\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"conductor\">\n<h3>일반감독 <small class=\"muted\">conductor</small></h3><p>지금: claude / claude-t-opus / high</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\">codex</option><option value=\"claude\" selected>claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" disabled>모델 고르기</option><option value=\"claude-t-opus\" selected>claude-t-opus</option><option value=\"claude-t-sonnet\">claude-t-sonnet</option><option value=\"claude-t-fable\">claude-t-fable</option><option value=\"claude-t-haiku\">claude-t-haiku</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"low\">low</option><option value=\"medium\">medium</option><option value=\"high\" selected>high</option></select></label></div>\n<label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>저장</button>\n<p class=\"muted\">지금 채워질 실행 명령: <code>claude --model claude-t-opus --effort high --dangerously-skip-permissions</code></p><p class=\"rs-preview\" hidden>바뀔 명령: <code class=\"rs-before\">claude --model claude-t-opus --effort high --dangerously-skip-permissions</code> → <code class=\"rs-after\"></code></p></form><form method=\"post\" action=\"/runners/fallback\" class=\"edit rs-row rs-fallback\" data-role=\"conductor\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"conductor\">\n<h4>일반감독 폴백 순서</h4><p>폴백 없음</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" selected disabled>모델 고르기</option><option value=\"gpt-t-sol\">gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"\" selected disabled>모델을 먼저 고르세요</option></select></label></div>\n<p class=\"rs-preview\" hidden>추가될 명령: <code class=\"rs-after\"></code></p><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button name=\"op\" value=\"add\">폴백 추가</button></form></details><details class=\"rs-edit\" id=\"rs-edit-super\"><summary>슈퍼감독 값·폴백 변경</summary><form method=\"post\" action=\"/runners/set\" class=\"edit rs-row\" data-role=\"super\" data-launch=\"claude --model claude-t-opus --effort medium --dangerously-skip-permissions\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"super\">\n<h3>슈퍼감독 <small class=\"muted\">super</small></h3><p>지금: claude / claude-t-opus / medium</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\">codex</option><option value=\"claude\" selected>claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" disabled>모델 고르기</option><option value=\"claude-t-opus\" selected>claude-t-opus</option><option value=\"claude-t-sonnet\">claude-t-sonnet</option><option value=\"claude-t-fable\">claude-t-fable</option><option value=\"claude-t-haiku\">claude-t-haiku</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"low\">low</option><option value=\"medium\" selected>medium</option><option value=\"high\">high</option></select></label></div>\n<label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>저장</button>\n<p class=\"muted\">지금 채워질 실행 명령: <code>claude --model claude-t-opus --effort medium --dangerously-skip-permissions</code></p><p class=\"rs-preview\" hidden>바뀔 명령: <code class=\"rs-before\">claude --model claude-t-opus --effort medium --dangerously-skip-permissions</code> → <code class=\"rs-after\"></code></p></form><form method=\"post\" action=\"/runners/fallback\" class=\"edit rs-row rs-fallback\" data-role=\"super\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"super\">\n<h4>슈퍼감독 폴백 순서</h4><p>폴백 없음</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" selected disabled>모델 고르기</option><option value=\"gpt-t-sol\">gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"\" selected disabled>모델을 먼저 고르세요</option></select></label></div>\n<p class=\"rs-preview\" hidden>추가될 명령: <code class=\"rs-after\"></code></p><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button name=\"op\" value=\"add\">폴백 추가</button></form></details>\n<h3>프리셋</h3><form method=\"post\" action=\"/runners/preset\" class=\"edit rs-preset\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><p>활성 프리셋: <strong>B — 값싼 병렬판</strong></p><label>바꿀 프리셋<select name=\"preset\"><option value=\"B\" selected disabled>B — 값싼 병렬판</option><option value=\"비교-a\">비교-a — 비교 a</option><option value=\"비교-b\">비교-b — 비교 b</option><option value=\"B-x\">B-x — B 변형</option><option value=\"x-루프\">x-루프 — 시험 루프</option></select></label><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>프리셋 전환</button></form><h3>최근 변경 0건</h3><div class=\"scroll\"><table><thead><tr><th>시각</th><th>누가</th><th>무엇을</th><th>전 → 후</th><th>이유</th></tr></thead><tbody><tr><td colspan=\"5\">기록 없음</td></tr></tbody></table></div>\n<script type=\"application/json\" id=\"rs-data\">{\"runners\":{\"codex\":{\"needsEffort\":true,\"models\":[{\"model\":\"gpt-t-sol\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-astra\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-terra\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-luna\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-m1\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-m2\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-m3\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]}]},\"claude\":{\"needsEffort\":true,\"models\":[{\"model\":\"claude-t-opus\",\"efforts\":[\"low\",\"medium\",\"high\"]},{\"model\":\"claude-t-sonnet\",\"efforts\":[\"low\",\"medium\",\"high\"]},{\"model\":\"claude-t-fable\",\"efforts\":[\"low\",\"medium\",\"high\"]},{\"model\":\"claude-t-haiku\",\"efforts\":[\"low\",\"medium\",\"high\"]}]},\"agy\":{\"needsEffort\":false,\"models\":[{\"model\":\"gem-t-high\",\"efforts\":[]},{\"model\":\"gem-t-xhigh\",\"efforts\":[]}]}},\"blocked\":[{\"model\":\"gpt-t-blocked\",\"reason\":\"시험 차단\"},{\"model\":\"gem-t-blocked\",\"roles\":[\"reviewer\"],\"reason\":\"시험 차단\"}],\"spawns\":{\"codex\":\"codex -p lite --model {model} -c model_reasoning_effort=\\\"{effort}\\\"\",\"claude\":\"claude --model {model} --effort {effort} --dangerously-skip-permissions\",\"agy\":\"agy --model {model} --dangerously-skip-permissions\"}}</script><script>(()=>{const data=JSON.parse(document.getElementById('rs-data').textContent);\nconst opt=(v,t,sel,dis)=>{const o=document.createElement('option');o.value=v;o.textContent=t;o.selected=Boolean(sel);o.disabled=Boolean(dis);return o;};\nconst blocked=(m,role)=>data.blocked.find(b=>b.model===m&&(!b.roles||b.roles.includes(role)));\nfunction effort(f){const r=data.runners[f.runner.value],m=r&&r.models.find(x=>x.model===f.model.value),s=f.effort,prev=s.value;s.replaceChildren();\n if(!r||!r.needsEffort){s.append(opt('','해당 없음'));s.disabled=true;return;}s.disabled=false;\n if(!m||!m.efforts.length){s.append(opt('',m?'고를 강도 없음':'모델을 먼저 고르세요',true,true));return;}m.efforts.forEach(v=>s.append(opt(v,v,v===prev)));}\nfunction model(f){const r=data.runners[f.runner.value],s=f.model;s.replaceChildren(opt('','모델 고르기',true,true));\n if(r&&r.error)s.append(opt('','모델 목록을 읽을 수 없음: '+r.error,false,true));\n (r?r.models:[]).forEach(m=>{const b=blocked(m.model,f.dataset.role);s.append(opt(m.model,b?m.model+' — 차단: '+b.reason:m.model,false,b));});effort(f);}\n// 고르는 즉시 바뀔 명령을 보인다. 서버와 같은 규칙: 실행기 틀의 {model}·{effort}를 바꿔 끼운다.\nfunction preview(f){const box=f.querySelector&&f.querySelector('.rs-preview');if(!box)return;const tpl=data.spawns[f.runner.value];\n if(!tpl||!f.model.value){box.hidden=true;return;}const cmd=tpl.split('{model}').join(f.model.value).split('{effort}').join(f.effort.disabled?'':(f.effort.value||''));\n box.querySelector('.rs-after').textContent=cmd;box.hidden=cmd===(f.dataset.launch||null);}\ndocument.querySelectorAll('form.rs-row').forEach(f=>{f.runner.addEventListener('change',()=>{model(f);preview(f);});f.model.addEventListener('change',()=>{effort(f);preview(f);});f.effort.addEventListener('change',()=>preview(f));});\n// 요약표의 바꾸기는 그 역할의 변경 칸을 펼쳐 보여 준다. 펼친 칸은 새로 읽어도 다시 펼친다(2026-09-25: 새로고침하면 고르기 칸이 접혀 사라진 것처럼 보였다).\nconst openKey='kadan.runners.open',edits=[...document.querySelectorAll('details.rs-edit')];\nlet opened=[];try{opened=JSON.parse(sessionStorage.getItem(openKey)||'[]');}catch{}\nedits.forEach(d=>{if(opened.includes(d.id))d.open=true;d.addEventListener('toggle',()=>{try{sessionStorage.setItem(openKey,JSON.stringify(edits.filter(x=>x.open).map(x=>x.id)));}catch{}});});\ndocument.querySelectorAll('[data-rs-open]').forEach(b=>b.addEventListener('click',()=>{const d=document.getElementById('rs-edit-'+b.dataset.rsOpen);if(!d)return;d.open=true;d.scrollIntoView({block:'start'});d.querySelector('select')?.focus({preventScroll:true});}));})();</script></section>"
+ },
+ "B-x": {
+  "launch": {
+   "worker": {
+    "cmd": "agy --model gem-t-high --dangerously-skip-permissions",
+    "role": "worker",
+    "preset": "B-x",
+    "revision": 121,
+    "runner": "agy",
+    "model": "gem-t-high"
+   },
+   "reviewer": {
+    "cmd": "claude --model claude-t-fable --effort high --dangerously-skip-permissions",
+    "role": "reviewer",
+    "preset": "B-x",
+    "revision": 121,
+    "runner": "claude",
+    "model": "claude-t-fable",
+    "effort": "high"
+   },
+   "conductor": {
+    "cmd": "agy --model gem-t-xhigh --dangerously-skip-permissions",
+    "role": "conductor",
+    "preset": "B-x",
+    "revision": 121,
+    "runner": "agy",
+    "model": "gem-t-xhigh"
+   },
+   "super": {
+    "cmd": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen",
+    "role": "super",
+    "preset": "B-x",
+    "revision": 121,
+    "runner": "codex",
+    "model": "gpt-t-sol",
+    "effort": "high"
+   }
+  },
+  "hard": {
+   "cmd": "agy --model gem-t-xhigh --dangerously-skip-permissions",
+   "role": "worker-hard",
+   "preset": "B-x",
+   "revision": 121,
+   "runner": "agy",
+   "model": "gem-t-xhigh"
+  },
+  "fallback": {
+   "worker": [
+    {
+     "cmd": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"medium\" --no-alt-screen",
+     "role": "worker",
+     "preset": "B-x",
+     "revision": 121,
+     "fallbackIndex": 1,
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "medium"
+    },
+    {
+     "error": "없는 폴백 번호: 2 — 가능: 1..1"
+    },
+    {
+     "error": "없는 폴백 번호: 3 — 가능: 1..1"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 1..1"
+    }
+   ],
+   "worker-hard": [
+    {
+     "cmd": "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen",
+     "role": "worker-hard",
+     "preset": "B-x",
+     "revision": 121,
+     "fallbackIndex": 1,
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    },
+    {
+     "error": "없는 폴백 번호: 2 — 가능: 1..1"
+    },
+    {
+     "error": "없는 폴백 번호: 3 — 가능: 1..1"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 1..1"
+    }
+   ],
+   "reviewer": [
+    {
+     "cmd": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen",
+     "role": "reviewer",
+     "preset": "B-x",
+     "revision": 121,
+     "fallbackIndex": 1,
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "high"
+    },
+    {
+     "cmd": "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen",
+     "role": "reviewer",
+     "preset": "B-x",
+     "revision": 121,
+     "fallbackIndex": 2,
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    },
+    {
+     "cmd": "claude --model claude-t-sonnet --effort high --dangerously-skip-permissions",
+     "role": "reviewer",
+     "preset": "B-x",
+     "revision": 121,
+     "fallbackIndex": 3,
+     "runner": "claude",
+     "model": "claude-t-sonnet",
+     "effort": "high"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 1..3"
+    }
+   ],
+   "conductor": [
+    {
+     "error": "없는 폴백 번호: 1 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 2 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 3 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 없음(폴백 목록이 비어 있다)"
+    }
+   ],
+   "super": [
+    {
+     "error": "없는 폴백 번호: 1 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 2 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 3 — 가능: 없음(폴백 목록이 비어 있다)"
+    },
+    {
+     "error": "없는 폴백 번호: 4 — 가능: 없음(폴백 목록이 비어 있다)"
+    }
+   ]
+  },
+  "watchChain": [
+   {
+    "model": "gpt-t-luna",
+    "effort": "low",
+    "fallbackIndex": 0,
+    "revision": 121,
+    "preset": "B-x"
+   },
+   {
+    "model": "gpt-t-m2",
+    "effort": "max",
+    "fallbackIndex": 1,
+    "revision": 121,
+    "preset": "B-x"
+   },
+   {
+    "model": "gpt-t-m3",
+    "effort": "max",
+    "fallbackIndex": 2,
+    "revision": 121,
+    "preset": "B-x"
+   }
+  ],
+  "explainChain": [
+   {
+    "runner": "agy",
+    "model": "gem-t-high",
+    "effort": null,
+    "fallbackIndex": 0,
+    "revision": 121,
+    "preset": "B-x"
+   }
+  ],
+  "fallbackCommands": {
+   "reviewer": [
+    "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen",
+    "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen",
+    "claude --model claude-t-sonnet --effort high --dangerously-skip-permissions"
+   ],
+   "watch": [
+    "KADAN_JUDGE_MODEL=gpt-t-m2 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)",
+    "KADAN_JUDGE_MODEL=gpt-t-m3 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)"
+   ],
+   "worker-hard": [
+    "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen"
+   ],
+   "worker": [
+    "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"medium\" --no-alt-screen"
+   ]
+  },
+  "show": {
+   "exists": true,
+   "revision": 121,
+   "activePreset": "B-x",
+   "roles": {
+    "conductor": {
+     "runner": "agy",
+     "model": "gem-t-xhigh"
+    },
+    "worker": {
+     "runner": "agy",
+     "model": "gem-t-high"
+    },
+    "worker-hard": {
+     "runner": "agy",
+     "model": "gem-t-xhigh"
+    },
+    "reviewer": {
+     "runner": "claude",
+     "model": "claude-t-fable",
+     "effort": "high"
+    },
+    "super": {
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "high"
+    },
+    "watch": {
+     "runner": "codex",
+     "model": "gpt-t-luna",
+     "effort": "low"
+    },
+    "senior": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high"
+     }
+    ],
+    "explain": {
+     "runner": "agy",
+     "model": "gem-t-high"
+    },
+    "secretary": {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    }
+   },
+   "launch": {
+    "worker": "agy --model gem-t-high --dangerously-skip-permissions",
+    "reviewer": "claude --model claude-t-fable --effort high --dangerously-skip-permissions",
+    "conductor": "agy --model gem-t-xhigh --dangerously-skip-permissions",
+    "super": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen",
+    "worker-hard": "agy --model gem-t-xhigh --dangerously-skip-permissions",
+    "watch": "KADAN_JUDGE_MODEL=gpt-t-luna KADAN_JUDGE_EFFORT=low watch-judge.sh (codex exec)",
+    "senior": "KADAN_SENIOR_MODEL=gpt-t-sol KADAN_SENIOR_EFFORT=high senior.sh (codex exec, 저장소 읽기 전용)",
+    "explain": "agy --model gem-t-high --print-timeout 90s --output-format json --print {prompt}",
+    "secretary": "비서를 다시 열 때(restart·up 복원·로티 탭 복원) 저장된 명령의 모델·강도만 바꾼다: --model gpt-t-astra -c model_reasoning_effort=\"high\""
+   },
+   "fallback": {
+    "reviewer": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high",
+      "cmd": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high",
+      "cmd": "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen"
+     },
+     {
+      "runner": "claude",
+      "model": "claude-t-sonnet",
+      "effort": "high",
+      "cmd": "claude --model claude-t-sonnet --effort high --dangerously-skip-permissions"
+     }
+    ],
+    "watch": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max",
+      "cmd": "KADAN_JUDGE_MODEL=gpt-t-m2 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m3",
+      "effort": "max",
+      "cmd": "KADAN_JUDGE_MODEL=gpt-t-m3 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)"
+     }
+    ],
+    "worker-hard": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high",
+      "cmd": "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen"
+     }
+    ],
+    "worker": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "medium",
+      "cmd": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"medium\" --no-alt-screen"
+     }
+    ]
+   },
+   "favorites": [
+    {
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "high"
+    },
+    {
+     "runner": "claude",
+     "model": "claude-t-opus",
+     "effort": "high"
+    },
+    {
+     "runner": "agy",
+     "model": "gem-t-high"
+    },
+    {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    }
+   ]
+  },
+  "secretary": {
+   "command": "'codex' 'resume' '0197aaaa-1111-4222-8333-444455556666' '--model' 'gpt-t-astra' '-c' 'model_reasoning_effort=\"high\"'",
+   "extra": {
+    "modelFromSettings": true,
+    "settingsRevision": 121,
+    "settingsPreset": "B-x",
+    "runnerChoice": {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    },
+    "previousModel": "gpt-t-old",
+    "previousEffort": "max"
+   },
+   "applied": {
+    "changed": true,
+    "model": "gpt-t-astra",
+    "effort": "high",
+    "previousModel": "gpt-t-old",
+    "previousEffort": "max",
+    "revision": 121,
+    "preset": "B-x"
+   },
+   "skipped": null,
+   "notice": null,
+   "pinned": {
+    "slot": {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    },
+    "revision": 121,
+    "preset": "B-x"
+   }
+  },
+  "screen": {
+   "settings": {
+    "version": 1,
+    "revision": 121,
+    "activePreset": "B-x",
+    "presets": {
+     "B": {
+      "label": "값싼 병렬판",
+      "roles": {
+       "conductor": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "worker": {
+        "runner": "claude",
+        "model": "claude-t-sonnet",
+        "effort": "high"
+       },
+       "worker-hard": {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       "reviewer": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "medium"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-terra",
+        "effort": "medium"
+       },
+       "senior": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        },
+        {
+         "runner": "agy",
+         "model": "gem-t-xhigh"
+        }
+       ],
+       "explain": {
+        "runner": "claude",
+        "model": "claude-t-haiku"
+       },
+       "secretary": {
+        "runner": "codex",
+        "model": "gpt-t-luna",
+        "effort": "medium"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        },
+        {
+         "runner": "claude",
+         "model": "claude-t-fable",
+         "effort": "high"
+        },
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m1",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m2",
+         "effort": "max"
+        }
+       ],
+       "worker-hard": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        }
+       ]
+      }
+     },
+     "비교-a": {
+      "label": "비교 a",
+      "roles": {
+       "conductor": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "worker": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "reviewer": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "low"
+       },
+       "senior": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-luna",
+         "effort": "max"
+        }
+       ],
+       "explain": {
+        "runner": "claude",
+        "model": "claude-t-sonnet"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-luna",
+         "effort": "high"
+        },
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m1",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m3",
+         "effort": "max"
+        }
+       ],
+       "explain": [
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ]
+      }
+     },
+     "비교-b": {
+      "label": "비교 b",
+      "roles": {
+       "conductor": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "worker": {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       "reviewer": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "low"
+       },
+       "senior": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-luna",
+         "effort": "max"
+        }
+       ],
+       "explain": {
+        "runner": "claude",
+        "model": "claude-t-sonnet"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-luna",
+         "effort": "high"
+        },
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m1",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m3",
+         "effort": "max"
+        }
+       ],
+       "explain": [
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ]
+      }
+     },
+     "B-x": {
+      "label": "B 변형",
+      "roles": {
+       "conductor": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "worker": {
+        "runner": "agy",
+        "model": "gem-t-high"
+       },
+       "worker-hard": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "reviewer": {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-luna",
+        "effort": "low"
+       },
+       "senior": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "high"
+        }
+       ],
+       "explain": {
+        "runner": "agy",
+        "model": "gem-t-high"
+       },
+       "secretary": {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "high"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        },
+        {
+         "runner": "claude",
+         "model": "claude-t-sonnet",
+         "effort": "high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m2",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m3",
+         "effort": "max"
+        }
+       ],
+       "worker-hard": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        }
+       ],
+       "worker": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "medium"
+        }
+       ]
+      }
+     },
+     "x-루프": {
+      "label": "시험 루프",
+      "roles": {
+       "conductor": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "worker": {
+        "runner": "agy",
+        "model": "gem-t-high"
+       },
+       "worker-hard": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "reviewer": {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       "super": {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       },
+       "watch": {
+        "runner": "codex",
+        "model": "gpt-t-terra",
+        "effort": "high"
+       },
+       "senior": [
+        {
+         "runner": "agy",
+         "model": "gem-t-high"
+        }
+       ],
+       "explain": {
+        "runner": "claude",
+        "model": "claude-t-haiku"
+       },
+       "secretary": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "low"
+       }
+      },
+      "fallback": {
+       "reviewer": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "high"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        },
+        {
+         "runner": "claude",
+         "model": "claude-t-sonnet",
+         "effort": "high"
+        }
+       ],
+       "watch": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-m2",
+         "effort": "max"
+        },
+        {
+         "runner": "codex",
+         "model": "gpt-t-m3",
+         "effort": "max"
+        }
+       ],
+       "worker-hard": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-astra",
+         "effort": "high"
+        }
+       ],
+       "worker": [
+        {
+         "runner": "codex",
+         "model": "gpt-t-sol",
+         "effort": "medium"
+        }
+       ]
+      }
+     }
+    },
+    "runners": {
+     "codex": {
+      "spawn": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\"",
+      "resume": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\" resume {conversation}",
+      "fork": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\" fork {conversation}",
+      "exec": "codex exec -m {model} -c model_reasoning_effort={effort} -s read-only --skip-git-repo-check",
+      "version": "codex --version",
+      "update": "codex update",
+      "conversation": {
+       "kind": "open-file",
+       "pattern": "/sessions/.+/rollout-[0-9T-]+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.jsonl$",
+       "evidence": [
+        "/thread-writer-locks/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.lock$"
+       ]
+      },
+      "models": [
+       {
+        "model": "gpt-t-sol",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-astra",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-terra",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-luna",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-m1",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-m2",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       },
+       {
+        "model": "gpt-t-m3",
+        "efforts": [
+         "low",
+         "medium",
+         "high",
+         "max"
+        ]
+       }
+      ]
+     },
+     "claude": {
+      "spawn": "claude --model {model} --effort {effort} --dangerously-skip-permissions",
+      "resume": "claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation}",
+      "fork": "claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation} --fork-session",
+      "exec": "claude -p --model {model} --tools \"\" --no-session-persistence --output-format json",
+      "version": "claude --version",
+      "update": "claude update",
+      "conversation": {
+       "kind": "pid-json",
+       "path": "~/.claude/sessions/{pid}.json",
+       "field": "sessionId",
+       "match": {
+        "tmux": "{tmux}"
+       },
+       "stored": "~/.claude/projects/*/{conversation}.jsonl"
+      },
+      "models": [
+       {
+        "model": "claude-t-opus",
+        "efforts": [
+         "low",
+         "medium",
+         "high"
+        ]
+       },
+       {
+        "model": "claude-t-sonnet",
+        "efforts": [
+         "low",
+         "medium",
+         "high"
+        ]
+       },
+       {
+        "model": "claude-t-fable",
+        "efforts": [
+         "low",
+         "medium",
+         "high"
+        ]
+       },
+       {
+        "model": "claude-t-haiku",
+        "efforts": [
+         "low",
+         "medium",
+         "high"
+        ]
+       }
+      ]
+     },
+     "agy": {
+      "spawn": "agy --model {model} --dangerously-skip-permissions",
+      "resume": "agy --model {model} --dangerously-skip-permissions --conversation {conversation}",
+      "exec": "agy --model {model} --print-timeout 90s --output-format json --print {prompt}",
+      "version": "agy --version",
+      "update": "agy update",
+      "conversation": {
+       "kind": "open-file",
+       "pattern": "^~/\\.gemini/antigravity-cli/(?:conversations/(?=[^/]*\\.db$)|presence/(?=[^/]*\\.lock$))([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.(?:db|lock)$",
+       "stored": "~/.gemini/antigravity-cli/conversations/{conversation}.db"
+      },
+      "models": [
+       {
+        "model": "gem-t-high",
+        "efforts": []
+       },
+       {
+        "model": "gem-t-xhigh",
+        "efforts": []
+       }
+      ]
+     }
+    },
+    "families": {
+     "gpt": [
+      "gpt-",
+      "openai-codex/gpt-"
+     ],
+     "claude": [
+      "claude-",
+      "anthropic/claude-"
+     ],
+     "grok": [
+      "xai/grok-"
+     ],
+     "glm": [
+      "zai/glm-"
+     ],
+     "kimi": [
+      "kimi/k3"
+     ],
+     "deepseek": [
+      "command-code/deepseek-"
+     ],
+     "gemini": [
+      "google/gemini-"
+     ],
+     "devin-swe": [
+      "swe-"
+     ]
+    },
+    "blocked": [
+     {
+      "model": "gpt-t-blocked",
+      "reason": "시험 차단"
+     },
+     {
+      "model": "gem-t-blocked",
+      "roles": [
+       "reviewer"
+      ],
+      "reason": "시험 차단"
+     }
+    ],
+    "favorites": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high"
+     },
+     {
+      "runner": "claude",
+      "model": "claude-t-opus",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-high"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     }
+    ],
+    "compare": {
+     "enabled": false,
+     "presets": [
+      "B",
+      "B-x"
+     ],
+     "enabledAt": "2026-11-24T04:44:59.798Z",
+     "afterRowid": 10,
+     "historyStartRowid": 5
+    }
+   },
+   "catalog": {
+    "codex": {
+     "spawn": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\"",
+     "needsEffort": true,
+     "catalog": false,
+     "table": {
+      "resume": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\" resume {conversation}",
+      "fork": "codex -p lite --model {model} -c model_reasoning_effort=\"{effort}\" fork {conversation}",
+      "exec": "codex exec -m {model} -c model_reasoning_effort={effort} -s read-only --skip-git-repo-check",
+      "execField": "",
+      "version": "codex --version",
+      "update": "codex update",
+      "listModels": ""
+     },
+     "conversation": "{\n  \"kind\": \"open-file\",\n  \"pattern\": \"/sessions/.+/rollout-[0-9T-]+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\\\.jsonl$\",\n  \"evidence\": [\n    \"/thread-writer-locks/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\\\.lock$\"\n  ]\n}",
+     "canListModels": false,
+     "models": [
+      {
+       "model": "gpt-t-sol",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-astra",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-terra",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-luna",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-m1",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-m2",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      },
+      {
+       "model": "gpt-t-m3",
+       "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      }
+     ]
+    },
+    "claude": {
+     "spawn": "claude --model {model} --effort {effort} --dangerously-skip-permissions",
+     "needsEffort": true,
+     "catalog": false,
+     "table": {
+      "resume": "claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation}",
+      "fork": "claude --model {model} --effort {effort} --dangerously-skip-permissions --resume {conversation} --fork-session",
+      "exec": "claude -p --model {model} --tools \"\" --no-session-persistence --output-format json",
+      "execField": "",
+      "version": "claude --version",
+      "update": "claude update",
+      "listModels": ""
+     },
+     "conversation": "{\n  \"kind\": \"pid-json\",\n  \"path\": \"~/.claude/sessions/{pid}.json\",\n  \"field\": \"sessionId\",\n  \"match\": {\n    \"tmux\": \"{tmux}\"\n  },\n  \"stored\": \"~/.claude/projects/*/{conversation}.jsonl\"\n}",
+     "canListModels": false,
+     "models": [
+      {
+       "model": "claude-t-opus",
+       "efforts": [
+        "low",
+        "medium",
+        "high"
+       ]
+      },
+      {
+       "model": "claude-t-sonnet",
+       "efforts": [
+        "low",
+        "medium",
+        "high"
+       ]
+      },
+      {
+       "model": "claude-t-fable",
+       "efforts": [
+        "low",
+        "medium",
+        "high"
+       ]
+      },
+      {
+       "model": "claude-t-haiku",
+       "efforts": [
+        "low",
+        "medium",
+        "high"
+       ]
+      }
+     ]
+    },
+    "agy": {
+     "spawn": "agy --model {model} --dangerously-skip-permissions",
+     "needsEffort": false,
+     "catalog": false,
+     "table": {
+      "resume": "agy --model {model} --dangerously-skip-permissions --conversation {conversation}",
+      "fork": "",
+      "exec": "agy --model {model} --print-timeout 90s --output-format json --print {prompt}",
+      "execField": "",
+      "version": "agy --version",
+      "update": "agy update",
+      "listModels": ""
+     },
+     "conversation": "{\n  \"kind\": \"open-file\",\n  \"pattern\": \"^~/\\\\.gemini/antigravity-cli/(?:conversations/(?=[^/]*\\\\.db$)|presence/(?=[^/]*\\\\.lock$))([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\\\.(?:db|lock)$\",\n  \"stored\": \"~/.gemini/antigravity-cli/conversations/{conversation}.db\"\n}",
+     "canListModels": false,
+     "models": [
+      {
+       "model": "gem-t-high",
+       "efforts": []
+      },
+      {
+       "model": "gem-t-xhigh",
+       "efforts": []
+      }
+     ]
+    }
+   },
+   "commands": {
+    "worker": "agy --model gem-t-high --dangerously-skip-permissions",
+    "reviewer": "claude --model claude-t-fable --effort high --dangerously-skip-permissions",
+    "conductor": "agy --model gem-t-xhigh --dangerously-skip-permissions",
+    "super": "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen",
+    "worker-hard": "agy --model gem-t-xhigh --dangerously-skip-permissions",
+    "watch": "KADAN_JUDGE_MODEL=gpt-t-luna KADAN_JUDGE_EFFORT=low watch-judge.sh (codex exec)",
+    "senior": "KADAN_SENIOR_MODEL=gpt-t-sol KADAN_SENIOR_EFFORT=high senior.sh (codex exec, 저장소 읽기 전용)",
+    "explain": "agy --model gem-t-high --print-timeout 90s --output-format json --print {prompt}",
+    "secretary": "비서를 다시 열 때(restart·up 복원·로티 탭 복원) 저장된 명령의 모델·강도만 바꾼다: --model gpt-t-astra -c model_reasoning_effort=\"high\""
+   },
+   "fallbackCommands": {
+    "reviewer": [
+     "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"high\" --no-alt-screen",
+     "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen",
+     "claude --model claude-t-sonnet --effort high --dangerously-skip-permissions"
+    ],
+    "watch": [
+     "KADAN_JUDGE_MODEL=gpt-t-m2 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)",
+     "KADAN_JUDGE_MODEL=gpt-t-m3 KADAN_JUDGE_EFFORT=max watch-judge.sh (codex exec)"
+    ],
+    "worker-hard": [
+     "codex -p lite --model gpt-t-astra -c model_reasoning_effort=\"high\" --no-alt-screen"
+    ],
+    "worker": [
+     "codex -p lite --model gpt-t-sol -c model_reasoning_effort=\"medium\" --no-alt-screen"
+    ]
+   },
+   "seniorCommands": [
+    "KADAN_SENIOR_MODEL=gpt-t-sol KADAN_SENIOR_EFFORT=high senior.sh (codex exec, 저장소 읽기 전용)"
+   ],
+   "watch": {
+    "runner": "codex",
+    "maxAttempts": 3
+   },
+   "senior": {
+    "runners": [
+     "codex",
+     "agy"
+    ],
+    "max": 2
+   },
+   "explain": {
+    "runners": [
+     "codex",
+     "claude",
+     "agy"
+    ],
+    "maxAttempts": 2
+   },
+   "secretary": {
+    "runner": "codex",
+    "runners": [
+     "codex",
+     "claude",
+     "agy"
+    ]
+   },
+   "roles": {
+    "worker": "작업자",
+    "worker-hard": "어려운 일 작업자",
+    "reviewer": "검수자",
+    "conductor": "일반감독",
+    "super": "슈퍼감독",
+    "watch": "감시 AI",
+    "senior": "시니어",
+    "explain": "설명 AI",
+    "secretary": "비서"
+   }
+  },
+  "screenKeys": [
+   "catalog",
+   "commands",
+   "explain",
+   "fallbackCommands",
+   "history",
+   "idleRoles",
+   "roles",
+   "secretary",
+   "senior",
+   "seniorCommands",
+   "settings",
+   "watch",
+   "window"
+  ],
+  "wallHtml": "<section class=\"panel\" id=\"runner-settings\" data-view=\"runner-settings\"><h2>실행 모델</h2><p class=\"muted\">역할별 실행기·모델·추론 강도입니다. 다음 발령부터 적용, 떠 있는 세션은 그대로입니다.</p><p class=\"muted\">화면을 읽은 설정 revision 121 · 그사이 다른 곳에서 바뀌면 저장을 거부합니다. 저장은 사람 명의로 원장에 남습니다.</p>\n<h3>지금 설정 (프리셋 B-x)</h3><div class=\"scroll\"><table class=\"rs-summary\"><thead><tr><th>역할</th><th>지금 값</th><th>발령 때 채워질 명령</th><th>폴백</th><th><span class=\"dw-sr\">바꾸기</span></th></tr></thead><tbody><tr><th scope=\"row\">작업자<br><small class=\"muted\">worker</small></th><td>agy / gem-t-high</td><td><code>agy --model gem-t-high --dangerously-skip-permissions</code></td><td>1개</td><td><button type=\"button\" data-rs-open=\"worker\">바꾸기</button></td></tr><tr><th scope=\"row\">검수자<br><small class=\"muted\">reviewer</small></th><td>claude / claude-t-fable / high</td><td><code>claude --model claude-t-fable --effort high --dangerously-skip-permissions</code></td><td>3개</td><td><button type=\"button\" data-rs-open=\"reviewer\">바꾸기</button></td></tr><tr><th scope=\"row\">일반감독<br><small class=\"muted\">conductor</small></th><td>agy / gem-t-xhigh</td><td><code>agy --model gem-t-xhigh --dangerously-skip-permissions</code></td><td>0개</td><td><button type=\"button\" data-rs-open=\"conductor\">바꾸기</button></td></tr><tr><th scope=\"row\">슈퍼감독<br><small class=\"muted\">super</small></th><td>codex / gpt-t-sol / high</td><td><code>codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;high&quot; --no-alt-screen</code></td><td>0개</td><td><button type=\"button\" data-rs-open=\"super\">바꾸기</button></td></tr></tbody></table></div>\n<h3>바꾸기</h3><p role=\"note\"><strong>내려가는 조건: 원인이 확인된 막힘(쿼터·429·로그인 실패·모델 이름 오류)만. 원인을 모르면 멈추고 보고. 내리기 전에 감시기 ocx 새로고침 결과를 본다.</strong> 자동 전환은 없습니다. 사람이나 감독이 번호를 골라 발령합니다. 고르는 즉시 바뀔 명령을 보여 주고, 저장은 이유를 적어야 됩니다.</p><details class=\"rs-edit\" id=\"rs-edit-worker\"><summary>작업자 값·폴백 변경</summary><form method=\"post\" action=\"/runners/set\" class=\"edit rs-row\" data-role=\"worker\" data-launch=\"agy --model gem-t-high --dangerously-skip-permissions\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"worker\">\n<h3>작업자 <small class=\"muted\">worker</small></h3><p>지금: agy / gem-t-high</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\">codex</option><option value=\"claude\">claude</option><option value=\"agy\" selected>agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" disabled>모델 고르기</option><option value=\"gem-t-high\" selected>gem-t-high</option><option value=\"gem-t-xhigh\">gem-t-xhigh</option></select></label><label>추론 강도<select name=\"effort\" disabled><option value=\"\">해당 없음</option></select></label></div>\n<label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>저장</button>\n<p class=\"muted\">지금 채워질 실행 명령: <code>agy --model gem-t-high --dangerously-skip-permissions</code></p><p class=\"rs-preview\" hidden>바뀔 명령: <code class=\"rs-before\">agy --model gem-t-high --dangerously-skip-permissions</code> → <code class=\"rs-after\"></code></p></form><form method=\"post\" action=\"/runners/fallback\" class=\"edit rs-row rs-fallback\" data-role=\"worker\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"worker\">\n<h4>작업자 폴백 순서</h4><ol><li><span>1번 codex / gpt-t-sol / medium</span> <code>codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;medium&quot; --no-alt-screen</code> <span class=\"rs-ops\"><button name=\"op\" value=\"up:1\" disabled>위로</button><button name=\"op\" value=\"down:1\" disabled>아래로</button><button name=\"op\" value=\"remove:1\">삭제</button></span></li></ol><p class=\"muted\">발령: <code>kadan start &lt;역할&gt; --profile worker --fallback N --reason &lt;이유&gt;</code></p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" selected disabled>모델 고르기</option><option value=\"gpt-t-sol\">gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"\" selected disabled>모델을 먼저 고르세요</option></select></label></div>\n<p class=\"rs-preview\" hidden>추가될 명령: <code class=\"rs-after\"></code></p><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button name=\"op\" value=\"add\">폴백 추가</button></form></details><details class=\"rs-edit\" id=\"rs-edit-reviewer\"><summary>검수자 값·폴백 변경</summary><form method=\"post\" action=\"/runners/set\" class=\"edit rs-row\" data-role=\"reviewer\" data-launch=\"claude --model claude-t-fable --effort high --dangerously-skip-permissions\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"reviewer\">\n<h3>검수자 <small class=\"muted\">reviewer</small></h3><p>지금: claude / claude-t-fable / high</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\">codex</option><option value=\"claude\" selected>claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" disabled>모델 고르기</option><option value=\"claude-t-opus\">claude-t-opus</option><option value=\"claude-t-sonnet\">claude-t-sonnet</option><option value=\"claude-t-fable\" selected>claude-t-fable</option><option value=\"claude-t-haiku\">claude-t-haiku</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"low\">low</option><option value=\"medium\">medium</option><option value=\"high\" selected>high</option></select></label></div>\n<label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>저장</button>\n<p class=\"muted\">지금 채워질 실행 명령: <code>claude --model claude-t-fable --effort high --dangerously-skip-permissions</code></p><p class=\"rs-preview\" hidden>바뀔 명령: <code class=\"rs-before\">claude --model claude-t-fable --effort high --dangerously-skip-permissions</code> → <code class=\"rs-after\"></code></p></form><form method=\"post\" action=\"/runners/fallback\" class=\"edit rs-row rs-fallback\" data-role=\"reviewer\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"reviewer\">\n<h4>검수자 폴백 순서</h4><ol><li><span>1번 codex / gpt-t-sol / high</span> <code>codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;high&quot; --no-alt-screen</code> <span class=\"rs-ops\"><button name=\"op\" value=\"up:1\" disabled>위로</button><button name=\"op\" value=\"down:1\">아래로</button><button name=\"op\" value=\"remove:1\">삭제</button></span></li><li><span>2번 codex / gpt-t-astra / high</span> <code>codex -p lite --model gpt-t-astra -c model_reasoning_effort=&quot;high&quot; --no-alt-screen</code> <span class=\"rs-ops\"><button name=\"op\" value=\"up:2\">위로</button><button name=\"op\" value=\"down:2\">아래로</button><button name=\"op\" value=\"remove:2\">삭제</button></span></li><li><span>3번 claude / claude-t-sonnet / high</span> <code>claude --model claude-t-sonnet --effort high --dangerously-skip-permissions</code> <span class=\"rs-ops\"><button name=\"op\" value=\"up:3\">위로</button><button name=\"op\" value=\"down:3\" disabled>아래로</button><button name=\"op\" value=\"remove:3\">삭제</button></span></li></ol><p class=\"muted\">발령: <code>kadan start &lt;역할&gt; --profile reviewer --fallback N --reason &lt;이유&gt;</code></p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" selected disabled>모델 고르기</option><option value=\"gpt-t-sol\">gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"\" selected disabled>모델을 먼저 고르세요</option></select></label></div>\n<p class=\"rs-preview\" hidden>추가될 명령: <code class=\"rs-after\"></code></p><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button name=\"op\" value=\"add\">폴백 추가</button></form></details><details class=\"rs-edit\" id=\"rs-edit-conductor\"><summary>일반감독 값·폴백 변경</summary><form method=\"post\" action=\"/runners/set\" class=\"edit rs-row\" data-role=\"conductor\" data-launch=\"agy --model gem-t-xhigh --dangerously-skip-permissions\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"conductor\">\n<h3>일반감독 <small class=\"muted\">conductor</small></h3><p>지금: agy / gem-t-xhigh</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\">codex</option><option value=\"claude\">claude</option><option value=\"agy\" selected>agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" disabled>모델 고르기</option><option value=\"gem-t-high\">gem-t-high</option><option value=\"gem-t-xhigh\" selected>gem-t-xhigh</option></select></label><label>추론 강도<select name=\"effort\" disabled><option value=\"\">해당 없음</option></select></label></div>\n<label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>저장</button>\n<p class=\"muted\">지금 채워질 실행 명령: <code>agy --model gem-t-xhigh --dangerously-skip-permissions</code></p><p class=\"rs-preview\" hidden>바뀔 명령: <code class=\"rs-before\">agy --model gem-t-xhigh --dangerously-skip-permissions</code> → <code class=\"rs-after\"></code></p></form><form method=\"post\" action=\"/runners/fallback\" class=\"edit rs-row rs-fallback\" data-role=\"conductor\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"conductor\">\n<h4>일반감독 폴백 순서</h4><p>폴백 없음</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" selected disabled>모델 고르기</option><option value=\"gpt-t-sol\">gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"\" selected disabled>모델을 먼저 고르세요</option></select></label></div>\n<p class=\"rs-preview\" hidden>추가될 명령: <code class=\"rs-after\"></code></p><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button name=\"op\" value=\"add\">폴백 추가</button></form></details><details class=\"rs-edit\" id=\"rs-edit-super\"><summary>슈퍼감독 값·폴백 변경</summary><form method=\"post\" action=\"/runners/set\" class=\"edit rs-row\" data-role=\"super\" data-launch=\"codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;high&quot; --no-alt-screen\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"super\">\n<h3>슈퍼감독 <small class=\"muted\">super</small></h3><p>지금: codex / gpt-t-sol / high</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" disabled>모델 고르기</option><option value=\"gpt-t-sol\" selected>gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"low\">low</option><option value=\"medium\">medium</option><option value=\"high\" selected>high</option><option value=\"max\">max</option></select></label></div>\n<label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>저장</button>\n<p class=\"muted\">지금 채워질 실행 명령: <code>codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;high&quot; --no-alt-screen</code></p><p class=\"rs-preview\" hidden>바뀔 명령: <code class=\"rs-before\">codex -p lite --model gpt-t-sol -c model_reasoning_effort=&quot;high&quot; --no-alt-screen</code> → <code class=\"rs-after\"></code></p></form><form method=\"post\" action=\"/runners/fallback\" class=\"edit rs-row rs-fallback\" data-role=\"super\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><input type=\"hidden\" name=\"role\" value=\"super\">\n<h4>슈퍼감독 폴백 순서</h4><p>폴백 없음</p>\n<div class=\"rs-pick\"><label>실행기<select name=\"runner\"><option value=\"codex\" selected>codex</option><option value=\"claude\">claude</option><option value=\"agy\">agy</option></select></label><label>모델<select name=\"model\"><option value=\"\" selected disabled>모델 고르기</option><option value=\"gpt-t-sol\">gpt-t-sol</option><option value=\"gpt-t-astra\">gpt-t-astra</option><option value=\"gpt-t-terra\">gpt-t-terra</option><option value=\"gpt-t-luna\">gpt-t-luna</option><option value=\"gpt-t-m1\">gpt-t-m1</option><option value=\"gpt-t-m2\">gpt-t-m2</option><option value=\"gpt-t-m3\">gpt-t-m3</option></select></label><label>추론 강도<select name=\"effort\"><option value=\"\" selected disabled>모델을 먼저 고르세요</option></select></label></div>\n<p class=\"rs-preview\" hidden>추가될 명령: <code class=\"rs-after\"></code></p><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button name=\"op\" value=\"add\">폴백 추가</button></form></details>\n<h3>프리셋</h3><form method=\"post\" action=\"/runners/preset\" class=\"edit rs-preset\"><input type=\"hidden\" name=\"token\" value=\"t\"><input type=\"hidden\" name=\"revision\" value=\"121\"><p>활성 프리셋: <strong>B-x — B 변형</strong></p><label>바꿀 프리셋<select name=\"preset\"><option value=\"B\">B — 값싼 병렬판</option><option value=\"비교-a\">비교-a — 비교 a</option><option value=\"비교-b\">비교-b — 비교 b</option><option value=\"B-x\" selected disabled>B-x — B 변형</option><option value=\"x-루프\">x-루프 — 시험 루프</option></select></label><label>바꾸는 이유 (필수)<input name=\"reason\" required maxlength=\"500\"></label><button>프리셋 전환</button></form><h3>최근 변경 0건</h3><div class=\"scroll\"><table><thead><tr><th>시각</th><th>누가</th><th>무엇을</th><th>전 → 후</th><th>이유</th></tr></thead><tbody><tr><td colspan=\"5\">기록 없음</td></tr></tbody></table></div>\n<script type=\"application/json\" id=\"rs-data\">{\"runners\":{\"codex\":{\"needsEffort\":true,\"models\":[{\"model\":\"gpt-t-sol\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-astra\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-terra\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-luna\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-m1\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-m2\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]},{\"model\":\"gpt-t-m3\",\"efforts\":[\"low\",\"medium\",\"high\",\"max\"]}]},\"claude\":{\"needsEffort\":true,\"models\":[{\"model\":\"claude-t-opus\",\"efforts\":[\"low\",\"medium\",\"high\"]},{\"model\":\"claude-t-sonnet\",\"efforts\":[\"low\",\"medium\",\"high\"]},{\"model\":\"claude-t-fable\",\"efforts\":[\"low\",\"medium\",\"high\"]},{\"model\":\"claude-t-haiku\",\"efforts\":[\"low\",\"medium\",\"high\"]}]},\"agy\":{\"needsEffort\":false,\"models\":[{\"model\":\"gem-t-high\",\"efforts\":[]},{\"model\":\"gem-t-xhigh\",\"efforts\":[]}]}},\"blocked\":[{\"model\":\"gpt-t-blocked\",\"reason\":\"시험 차단\"},{\"model\":\"gem-t-blocked\",\"roles\":[\"reviewer\"],\"reason\":\"시험 차단\"}],\"spawns\":{\"codex\":\"codex -p lite --model {model} -c model_reasoning_effort=\\\"{effort}\\\"\",\"claude\":\"claude --model {model} --effort {effort} --dangerously-skip-permissions\",\"agy\":\"agy --model {model} --dangerously-skip-permissions\"}}</script><script>(()=>{const data=JSON.parse(document.getElementById('rs-data').textContent);\nconst opt=(v,t,sel,dis)=>{const o=document.createElement('option');o.value=v;o.textContent=t;o.selected=Boolean(sel);o.disabled=Boolean(dis);return o;};\nconst blocked=(m,role)=>data.blocked.find(b=>b.model===m&&(!b.roles||b.roles.includes(role)));\nfunction effort(f){const r=data.runners[f.runner.value],m=r&&r.models.find(x=>x.model===f.model.value),s=f.effort,prev=s.value;s.replaceChildren();\n if(!r||!r.needsEffort){s.append(opt('','해당 없음'));s.disabled=true;return;}s.disabled=false;\n if(!m||!m.efforts.length){s.append(opt('',m?'고를 강도 없음':'모델을 먼저 고르세요',true,true));return;}m.efforts.forEach(v=>s.append(opt(v,v,v===prev)));}\nfunction model(f){const r=data.runners[f.runner.value],s=f.model;s.replaceChildren(opt('','모델 고르기',true,true));\n if(r&&r.error)s.append(opt('','모델 목록을 읽을 수 없음: '+r.error,false,true));\n (r?r.models:[]).forEach(m=>{const b=blocked(m.model,f.dataset.role);s.append(opt(m.model,b?m.model+' — 차단: '+b.reason:m.model,false,b));});effort(f);}\n// 고르는 즉시 바뀔 명령을 보인다. 서버와 같은 규칙: 실행기 틀의 {model}·{effort}를 바꿔 끼운다.\nfunction preview(f){const box=f.querySelector&&f.querySelector('.rs-preview');if(!box)return;const tpl=data.spawns[f.runner.value];\n if(!tpl||!f.model.value){box.hidden=true;return;}const cmd=tpl.split('{model}').join(f.model.value).split('{effort}').join(f.effort.disabled?'':(f.effort.value||''));\n box.querySelector('.rs-after').textContent=cmd;box.hidden=cmd===(f.dataset.launch||null);}\ndocument.querySelectorAll('form.rs-row').forEach(f=>{f.runner.addEventListener('change',()=>{model(f);preview(f);});f.model.addEventListener('change',()=>{effort(f);preview(f);});f.effort.addEventListener('change',()=>preview(f));});\n// 요약표의 바꾸기는 그 역할의 변경 칸을 펼쳐 보여 준다. 펼친 칸은 새로 읽어도 다시 펼친다(2026-09-25: 새로고침하면 고르기 칸이 접혀 사라진 것처럼 보였다).\nconst openKey='kadan.runners.open',edits=[...document.querySelectorAll('details.rs-edit')];\nlet opened=[];try{opened=JSON.parse(sessionStorage.getItem(openKey)||'[]');}catch{}\nedits.forEach(d=>{if(opened.includes(d.id))d.open=true;d.addEventListener('toggle',()=>{try{sessionStorage.setItem(openKey,JSON.stringify(edits.filter(x=>x.open).map(x=>x.id)));}catch{}});});\ndocument.querySelectorAll('[data-rs-open]').forEach(b=>b.addEventListener('click',()=>{const d=document.getElementById('rs-edit-'+b.dataset.rsOpen);if(!d)return;d.open=true;d.scrollIntoView({block:'start'});d.querySelector('select')?.focus({preventScroll:true});}));})();</script></section>"
+ }
+}

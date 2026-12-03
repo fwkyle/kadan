@@ -542,3 +542,52 @@ test('난이도 폴백: 보통 세션이 어려운 일 폴백 모델이면 발�
   const verdict = guardOf(plain, settings);
   assert.deepEqual([verdict.result, verdict.code], ['reject', 'runner-or-model'], JSON.stringify(verdict));
 });
+
+// 기대값 표 E8(설계 13절 55e8198a-8): 슈퍼감독 자리는 machine 칸이 있으면 기계 공통에서 읽는다.
+const superValue = {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'};
+const pinnedSuper = () => fixture({profile: 'super', extra: {launchSource: 'settings', presetSource: 'preset', settingsPreset: 'Old'}});
+
+test('E8 machine 있는 파일: 프리셋 출처 칸이 남은 슈퍼감독도 그 프리셋이 없어진 뒤 기계 공통 값으로 다시 뜬다', () => {
+  const f = pinnedSuper();
+  const settings = {...settingsOf({}), machine: {roles: {super: superValue}}};
+  assert.equal(Object.hasOwn(settings.presets, 'Old'), false);
+  const receipt = f.run(OPTION, settings);
+  const start = f.entries.at(-1);
+  assert.equal(start.cmd, `${NEW} --resume ${ID}`);
+  assert.equal(start.roleProfile, 'super');
+  assert.equal(start.modelFromSettings, true);
+  assert.deepEqual([start.settingsRevision, start.settingsPreset, start.settingsScope], [7, null, 'machine']);
+  assert.equal('settingsPreset' in start, true, 'settingsPreset 칸은 null로 적힌다');
+  // 기계 공통에서 읽은 재시작은 옛 프리셋 출처 칸을 잇지 않는다.
+  assert.equal('presetSource' in start, false);
+  assert.equal('presetWorkKey' in start, false);
+  assert.deepEqual(start.runnerChoice, superValue);
+  assert.deepEqual(receipt.modelFromSettings, {changed: true, model: 'claude-sonnet-5-5', effort: 'high',
+    previousModel: 'claude-haiku-5-5', previousEffort: 'low', revision: 7, preset: null, scope: 'machine'});
+  // 활성 프리셋에 남은 옛 슈퍼감독 값은 쓰지 않는다.
+  const g = pinnedSuper();
+  g.run(OPTION, {...settingsOf({super: {runner: 'claude', model: 'claude-opus-5-5', effort: 'low'}}), machine: {roles: {super: superValue}}});
+  assert.equal(g.entries.at(-1).cmd, `${NEW} --resume ${ID}`);
+});
+
+test('E8 machine 있는 파일: 기계 공통에 슈퍼감독 값이 없으면 끄기 전에 "기계 공통" 꼴로 거절한다', () => {
+  const f = pinnedSuper();
+  assert.throws(() => f.run(OPTION, {...settingsOf({super: superValue}), machine: {roles: {}}}),
+    /실행 모델 설정\(기계 공통\)에 super 역할 값이 없다/);
+  assert.equal(f.stops(), 0);
+});
+
+test('E8 machine 없는 파일: 지정 프리셋이 없어진 슈퍼감독은 지금처럼 거절하고, 지정 프리셋이 있으면 지금처럼 그 값·칸으로 뜬다', () => {
+  const f = pinnedSuper();
+  assert.throws(() => f.run(OPTION, settingsOf({super: superValue})), /실행 모델 설정에 지정 프리셋\(Old\)이 없다/);
+  assert.equal(f.stops(), 0);
+  // 지정 프리셋이 있으면 지금처럼 그 프리셋 값·칸으로 뜬다(새 칸 없음).
+  const g = pinnedSuper();
+  const settings = {...settingsOf({}), presets: {B: {roles: {}}, Old: {roles: {super: superValue}}}};
+  const receipt = g.run(OPTION, settings);
+  const start = g.entries.at(-1);
+  assert.deepEqual([start.settingsPreset, start.presetSource], ['Old', 'preset']);
+  assert.equal('settingsScope' in start, false);
+  assert.deepEqual(receipt.modelFromSettings, {changed: true, model: 'claude-sonnet-5-5', effort: 'high',
+    previousModel: 'claude-haiku-5-5', previousEffort: 'low', revision: 7, preset: 'Old'});
+});
