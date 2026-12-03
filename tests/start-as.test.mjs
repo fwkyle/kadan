@@ -11,6 +11,7 @@ import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
 import {inspectDispatchRunnerGuard} from '../src/dispatch-runner-guard.mjs';
 import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {CardStore} from '../src/card-store.mjs';
+import {WorkStore} from '../src/work-store.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {launchOrigin} from '../src/cli-family.mjs';
 import {relaunchLines, relaunchPreview} from '../src/relaunch-preview.mjs';
@@ -181,18 +182,28 @@ test('A11 --as가 아닌 세션의 발령은 지금과 같다: --cmd로 뜬 다�
 });
 
 // 실제 발령 경로(guardedSend)로 카드를 보낸다. 바닥만 가짜다.
-function dispatchRig(start, {difficulty, settings = asSettings()} = {}) {
+// workPreset을 주면 그 프리셋에 고정된 업무를 만들어 카드를 묶고, 발령이 업무에서 프리셋을 읽는 실제 길로 보낸다.
+function dispatchRig(start, {difficulty, settings = asSettings(), workPreset = null} = {}) {
   const home = asHome(settings);
   appendLedger(start, home);
   const store = new CardStore(home);
   const card = store.create({repo: 'test', id: 'card-1', repoPath: home, body: '# 시험', ...(difficulty ? {difficulty} : {})});
   store.update(card.key, {status: 'assigned', role: start.role, board: 'test', scope: '시험', rallyId: 'test', rallyTitle: '묶음', rallyRound: '1',
     rallyStep: start.roleProfile === 'reviewer' ? 'review' : 'implementation'}, {revision: 1, note: '시험 배정'});
+  let workKey = null;
+  if (workPreset) {
+    const works = new WorkStore(home);
+    const work = works.create({key: 'test/work', title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner: 'lead', repoPath: home, board: 'test', preset: workPreset});
+    works.change(work.key, 'link', {execution: card.key, phase: start.roleProfile === 'reviewer' ? 'review' : 'implementation', round: 1},
+      {revision: work.revision, by: 'lead', note: '연결'});
+    workKey = work.key;
+  }
   const lines = [], original = console.error;
   console.error = (...args) => lines.push(args.join(' '));
   try {
     guardedSend({floor: {name: 'fake', alive: () => true, pid: () => String(start.panePid), send: () => ({})}, session: start.session, role: start.role,
       message: '시험', taskId: card.id, recordedPid: String(start.panePid), env: {...process.env, KADAN_HOME: home, KADAN_ROLE: 'lead'},
+      ...(workKey ? {mailContext: {workKey, executionKey: card.key}} : {}),
       readEntries: () => readLedger(home), record: entry => appendLedger(entry, home), saveBody: () => {}});
   } finally { console.error = original; }
   return {lines, send: readLedger(home).find(entry => entry.kind === 'send')};
@@ -209,6 +220,50 @@ test('A11·A16 --as 세션 발령 기록: runnerGuard는 warn·as-choice, runner
   const review = dispatchRig(reviewerAs({reviewFor}));
   assert.deepEqual(review.send.runnerGuard, {result: 'warn', code: 'as-choice', settingsRevision: 9});
   assert.deepEqual(review.send.reviewFor, reviewFor);
+});
+
+test('A11·A17 업무가 고정한 프리셋에 검수자 값이 없어도(P)·달라도(Q) --as 검수자의 실제 발령 기록은 warn·as-choice다', () => {
+  for (const workPreset of ['P', 'Q']) {
+    const {send} = dispatchRig(reviewerAs({presetSource: 'review-for', settingsPreset: workPreset, presetWorkKey: 'test/work'}), {workPreset});
+    assert.equal(send.workKey, 'test/work', workPreset);
+    assert.deepEqual(send.runnerGuard, {result: 'warn', code: 'as-choice', settingsRevision: 9}, workPreset);
+    assert.deepEqual([send.launchSource, send.settingsPreset], ['override', workPreset]);
+    assert.equal('allowOldRunner' in send, false);
+  }
+  // 대조: 같은 업무(P)에 설정값으로 뜬 검수자(프리셋 B의 값)를 보내면 지금처럼 거절된다 — P에는 검수자 값이 없다.
+  const plain = {kind: 'start', floor: 'tmux', role: 'rv', session: 'kadan-rv', panePid: '111', cmd: CMD.reviewerB, roleProfile: 'reviewer',
+    launchSource: 'settings', settingsPreset: 'B', settingsRevision: 9};
+  assert.throws(() => dispatchRig(plain, {workPreset: 'P'}), /프리셋 P의 reviewer 역할 값 없음/);
+});
+
+// 운영의 codex는 모델 목록을 설정 파일이 아니라 codex 모델 목록 파일에서 읽는다(catalog). --as 기동과 발령 재검사가 그 파일을 읽는다.
+test('A2·A11 모델 목록 파일을 쓰는 실행기(catalog): 목록에 있는 모델만 --as로 띄우고, 발령 재검사도 그 파일로 한다(못 읽으면 거절)', async () => {
+  const {launchAs} = await startAs();
+  const cache = path.join(asHome(null), 'models_cache.json');
+  const writeCache = slugs => fs.writeFileSync(cache, JSON.stringify({models: slugs.map(slug => ({slug, supported_reasoning_levels: [{effort: 'low'}, {effort: 'high'}]}))}));
+  const value = asSettings();
+  value.runners.codex = {...value.runners.codex, catalog: 'codex-models-cache'};
+  delete value.runners.codex.models;
+  const before = process.env.KADAN_CODEX_MODELS_CACHE;
+  process.env.KADAN_CODEX_MODELS_CACHE = cache;
+  try {
+    writeCache(['gpt-cat-a']);
+    const settings = readSettings(asHome(value));
+    const picked = launchAs(settings, 'worker', c('codex', 'gpt-cat-a', 'high'));
+    assert.match(picked.cmd, /^codex -p lite --model gpt-cat-a /);
+    assert.throws(() => launchAs(settings, 'worker', c('codex', 'gpt-t-sol', 'high')), /codex에서 고를 수 없는 모델: gpt-t-sol/);
+    assert.throws(() => launchAs(settings, 'worker', c('codex', 'gpt-cat-a', 'medium')), /지원하지 않는 강도: medium — 가능: low\/high/);
+    const start = asStart({choice: c('codex', 'gpt-cat-a', 'high'), cmd: picked.cmd});
+    assert.deepEqual([guard({start, settings: value}).result, guard({start, settings: value}).code], ['warn', 'as-choice']);
+    // 띄운 뒤 목록 파일에서 모델이 빠지면 거절, 파일을 못 읽어도 거절한다(다시 검사할 수 없다).
+    writeCache(['gpt-cat-b']);
+    assert.deepEqual([guard({start, settings: value}).result, guard({start, settings: value}).code], ['reject', 'as-choice-invalid']);
+    fs.writeFileSync(cache, '{깨진 파일');
+    const unreadable = guard({start, settings: value});
+    assert.deepEqual([unreadable.result, unreadable.code], ['reject', 'as-choice-invalid']);
+  } finally {
+    if (before === undefined) delete process.env.KADAN_CODEX_MODELS_CACHE; else process.env.KADAN_CODEX_MODELS_CACHE = before;
+  }
 });
 
 test('A12 어려움 카드를 --as 작업자에게 보내면 막지 않고 지금처럼 difficultyMismatch 경고·기록을 남긴다', () => {
