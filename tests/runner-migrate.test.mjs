@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {configPath, dashboardCommand} from '../src/quickstart.mjs';
 import {initSettings, readSettings} from '../src/runner-settings.mjs';
@@ -1074,16 +1075,78 @@ test('P3 남은 기록 파일은 늘 권한 600이다: 임시 파일·최종 파
   assert.equal(fs.existsSync(pendingTmp(home)), false);
 });
 
-test('P1 원장 기록이 실패한 이주의 남은 기록은 그 뒤 machine 칸의 출처 표시(migratedFrom)가 없어져도 버리지 않는다', () => {
-  // 남은 기록이 유효한지는 revision과 원장, machine 칸의 유무로만 본다. 출처 표시를 지우는 쓰기가 끼어도 빠진 이주 사건을 채운다.
+// ── PR 4 3라운드 수정(기대값 표 Q1): 남은 기록에는 "교체 뒤 설정 파일 내용의 sha256"이 함께 적히고, 다시 칠 때 지금 설정 파일의
+// sha256이 그 값과 같을 때만 그 기록으로 빠진 사건을 채운다. 다르면 그 기록은 지금 파일의 결과가 아니므로 버리고 정상으로 간다.
+const sha256File = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+test('Q1 남은 기록의 지문: 교체 직후 중단이면 남은 기록의 sha256이 지금 설정 파일과 같고, 채운 사건에는 지문 칸이 실리지 않는다(네 동작)', () => {
+  for (const op of OPERATIONS) {
+    const home = op.make(), revision = fileJson(home).revision;
+    assert.match(cutAtReplace(home, 'after', () => attempt(home, op.flags(revision))).error?.message ?? '', /중단\(주입\)/, op.name);
+    const kept = JSON.parse(fs.readFileSync(pendingFile(home), 'utf8'));
+    assert.match(kept.settingsSha256 ?? '', /^[0-9a-f]{64}$/, op.name);
+    assert.equal(kept.settingsSha256, sha256File(settingsFileOf(home)), `${op.name}: 교체 뒤 파일 내용의 지문이다`);
+    assert.equal(run(home, op.flags(revision + 1)).refilled, true, op.name);
+    const event = settingsEvents(home).at(-1);
+    assert.deepEqual(eventLine(event), [op.action, revision + 1, true, op.cleanup], op.name);
+    assert.equal(Object.hasOwn(event, 'settingsSha256'), false, `${op.name}: 원장 사건에는 지문을 싣지 않는다`);
+  }
+});
+
+test('Q1 검수자 재현: 정리를 교체 전에 중단 → 다른 쓰기가 그 revision을 가져가고 그 원장 기록도 실패 → 정리를 다시 쳐도 하지 않은 정리를 원장에 적지 않는다', () => {
+  const favorite = (home, revision, record) => runnersCommand(['favorite'], {set: '', revision, reason: '즐겨찾기 비우기'},
+    {home, by: '사람', kadanRole: null, record});
+  const prepare = () => {
+    const home = migrated();
+    addLeftovers(home);
+    // 옛 키 정리를 설정 교체 직전에 중단한다: 설정은 그대로(revision 122)이고 남은 기록(정리, revision 123)만 있다.
+    assert.match(cutAtReplace(home, 'before', () => attempt(home, {revision: REVISION + 1, reason: '정리'})).error?.message ?? '', /중단\(주입\)/);
+    assert.equal(JSON.parse(fs.readFileSync(pendingFile(home), 'utf8')).revision, REVISION + 2);
+    return home;
+  };
+  // 즐겨찾기 비우기가 revision 123을 가져가고 그 원장 기록은 실패한다(원장에는 그 revision의 사건이 없다).
+  const home = prepare();
+  assert.throws(() => favorite(home, REVISION + 1, failAlways), /원장 쓰기 실패/);
+  assert.deepEqual([fileJson(home).revision, fileJson(home).favorites ?? []], [REVISION + 2, []]);
+  assert.deepEqual(fileJson(home).presets.B.roles.watch, LEFT_WATCH, '정리는 일어나지 않았다');
+  // 옛 revision으로 정리를 다시 친다: 채웠다고 하지 않고, 원장에 정리 사건을 적지 않는다.
+  const stale = attempt(home, {revision: REVISION + 1, reason: '정리 다시'});
+  assert.equal(stale.result?.refilled, undefined);
+  assert.match(stale.error?.message ?? '', /설정이 바뀌었다\(현재 revision 123\)/);
+  assert.deepEqual(settingsEvents(home).map(eventLine), [['migrate', REVISION + 1, false, false]], '하지 않은 정리를 적지 않는다');
+  assert.equal(fs.existsSync(pendingFile(home)), false, '지금 파일의 결과가 아닌 남은 기록은 치운다');
+  assert.deepEqual(fileJson(home).presets.B.roles.watch, LEFT_WATCH);
+  // 지금 revision으로 치면 실제 정리가 한 번 일어나고, 정리 사건은 그 한 건뿐이다.
+  const out = run(home, {revision: REVISION + 2, reason: '정리'});
+  assert.deepEqual([out.migrated, out.refilled, out.revision], [true, undefined, REVISION + 3]);
+  assert.deepEqual(settingsEvents(home).map(eventLine), [['migrate', REVISION + 1, false, false], ['migrate', REVISION + 3, false, true]]);
+  assert.deepEqual(settingsEvents(home).at(-1).removed, LEFT_REMOVED);
+  // 대조군: 즐겨찾기의 원장 기록이 성공하면 123에 즐겨찾기, 124에 정리만 남는다.
+  const control = prepare();
+  favorite(control, REVISION + 1, ledgerRecord(control));
+  assert.match(attempt(control, {revision: REVISION + 1, reason: '정리 다시'}).error?.message ?? '', /설정이 바뀌었다/);
+  run(control, {revision: REVISION + 2, reason: '정리'});
+  assert.deepEqual(settingsEvents(control).map(event => [event.action, event.revision, event.refilled === true, event.cleanup === true]),
+    [['migrate', REVISION + 1, false, false], ['favorite', REVISION + 2, false, false], ['migrate', REVISION + 3, false, true]]);
+});
+
+test('Q1 교체 뒤 설정 파일이 달라졌으면 남은 기록으로 채우지 않는다: 지문이 없는 옛 기록·내용이 바뀐 파일은 버리고 지금 파일 기준으로 간다', () => {
+  // 이주의 원장 기록이 실패한 뒤 파일이 손으로 바뀌었다(출처 표시 삭제): 남은 기록의 지문과 다르므로 그 기록으로 채우지 않는다.
   const home = homeWith(opsShaped(), 'kadan-migrate-');
   assert.match(attempt(home, WRITE, {record: failAlways}).error?.message ?? '', /원장 쓰기 실패/);
   const value = fileJson(home);
   delete value.machine.migratedFrom;
   writeSettings(home, value);
-  const second = run(home, {revision: REVISION + 1, reason: '다시'});
-  assert.deepEqual([second.refilled, second.revision], [true, REVISION + 1]);
-  const [event] = settingsEvents(home);
+  assert.match(attempt(home, {revision: REVISION + 1, reason: '다시'}).error?.message ?? '', /바뀐 것 없음/);
+  assert.deepEqual(settingsEvents(home), []);
+  assert.equal(fs.existsSync(pendingFile(home)), false);
+  // 지문 칸이 없는 남은 기록(이 규칙 전에 쓰인 것)도 버린다. 출처 표시와 검증된 백업이 있으면 그쪽으로 채운다.
+  const old = homeWith(opsShaped(), 'kadan-migrate-');
+  assert.match(attempt(old, WRITE, {record: failAlways}).error?.message ?? '', /원장 쓰기 실패/);
+  const {settingsSha256: _dropped, ...withoutHash} = JSON.parse(fs.readFileSync(pendingFile(old), 'utf8'));
+  fs.writeFileSync(pendingFile(old), JSON.stringify({...withoutHash, removed: {}}));
+  assert.equal(run(old, {revision: REVISION + 1, reason: '다시'}).refilled, true);
+  const [event] = settingsEvents(old);
   assert.deepEqual(eventLine(event), ['migrate', REVISION + 1, true, false]);
-  assert.deepEqual(event.removed['B-x'].roles.watch, opsShaped().presets['B-x'].roles.watch);
+  assert.deepEqual(Object.keys(event.removed), Object.keys(opsShaped().presets), '버린 기록의 값이 아니라 검증된 백업에서 읽은 값이다');
 });
