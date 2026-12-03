@@ -15,6 +15,8 @@ import {infraDeps, watchSessionPids} from '../src/commands/infra-restart.mjs';
 
 const newHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-watch-guard-'));
 const STRANGER = 72090;
+// AA1: 같은 이름 프로세스가 남아 실패할 때의 글 — 남은 PID와 무엇을 하면 풀리는지를 싣는다.
+const reusedWith = (...pids) => new RegExp(`이전 프로세스가 아직 남아 있거나 시작하지 못함\\(reused: 남은 같은 이름 프로세스 PID ${pids.join(', ')} — 운영 감시기인지 확인 뒤 끄고 다시`);
 
 // 가짜 세계: kadan-watch 세션(pane PID 500) 안에서 운영 감시기(PID 501)가 돌고, 세션 밖에 같은 이름의 낯선 프로세스가 있을 수 있다.
 // oldDies: 세션을 끄면 옛 감시기가 바로 사라지는가. newStarts: 새 세션을 띄우면 그 안에서 새 감시기(PID 601)가 뜨는가.
@@ -88,7 +90,7 @@ test('X3 같은 이름 프로세스가 kadan-watch 세션 소속이면(운영 �
     const w = world({strangers, oldDies: false});
     const result = await w.run();
     assert.deepEqual([result.ok, result.result], [false, 'failed'], result.message);
-    assert.match(result.message, /이전 프로세스가 아직 남아 있거나 시작하지 못함\(reused\)/);
+    assert.match(result.message, reusedWith(501));
     assert.deepEqual(w.state.startCalls.map(call => call.running), [[501]], '세션 소속인 옛 감시기만 센다');
     assert.equal(w.state.sessionAlive, false, '새 세션을 띄우지 않았다');
   }
@@ -292,7 +294,7 @@ test('Y1 pane PID 조회가 실패하면 소속은 모름이다: 같은 이름 �
     const result = await w.run();
     const label = `${name} / 낯선 프로세스 ${strangers.length}개`;
     assert.deepEqual([result.ok, result.result], [false, 'failed'], `${label}: ${result.message}`);
-    assert.match(result.message, /이전 프로세스가 아직 남아 있거나 시작하지 못함\(reused\)/, label);
+    assert.match(result.message, reusedWith(501, ...strangers), label);
     // 소속을 모르므로 같은 이름 프로세스를 모두 "이미 도는 감시기"로 세고, 제외 목록은 비운다.
     assert.deepEqual(w.state.startCalls, [{running: [501, ...strangers], outsidePids: []}], label);
     assert.equal(w.state.sessionAlive, false, `${label}: 새 감시기를 띄우지 않았다`);
@@ -336,7 +338,7 @@ const leftover = async home => {
   assert.notEqual(state.corrupt, true, '상태 파일을 깨뜨리지 않는다');
   return state.restartLeftover?.watch ?? null;
 };
-const REUSED = /이전 프로세스가 아직 남아 있거나 시작하지 못함\(reused\)/;
+const REUSED = reusedWith(501);
 const killOld = w => { w.state.processes = w.state.processes.filter(item => item.pid !== 501); w.state.parents.delete(501); };
 
 test('Z1 실패한 재시작 뒤의 2차 재시작: 남아 있는 기존 감시기를 세션 소속으로 세어 새로 띄우지 않는다(pane PID를 얻은 경우·모름인 경우 둘 다)', async () => {
@@ -452,4 +454,35 @@ test('Z1 기록을 남기지 못하면 세션을 끄지 않는다. 기록 칸이
     assert.equal(await leftover(w.home), null, JSON.stringify(bad));
     assert.equal(readReviveState(w.home).restartLeftover, undefined, JSON.stringify(bad));
   }
+});
+
+// ── AA1(PR #536 작은 수정): 같은 이름 프로세스가 남아 재시작이 실패하면, 실패 글에 남은 PID를 싣는다. 막힘을 자동으로 풀지는 않고
+// (감시기가 둘 뜨는 길을 다시 열지 않는다) 사람이 무엇을 확인·끄면 풀리는지 보이게 한다. 사람이 보는 출력·알림·원장 기록 모두.
+test('AA1 같은 이름 프로세스가 남아 실패하면 실패 글·알림·원장 기록에 남은 PID가 실린다(세션 소속·기록된 PID·소속 모름), 새로 띄우지 않는 판단은 그대로', async () => {
+  const paneFails = state => ({pid: () => state.panePid === 500 ? null : state.panePid});
+  const check = (w, result, pids, label) => {
+    const text = `PID ${pids.join(', ')} — 운영 감시기인지 확인 뒤 끄고 다시`;
+    assert.deepEqual([result.ok, result.result], [false, 'failed'], `${label}: ${result.message}`);
+    assert.match(result.message, reusedWith(...pids), label);
+    assert.ok(w.notices.at(-1).includes(text), `${label} 알림: ${w.notices.at(-1)}`);
+    assert.ok(w.records.at(-1).message.includes(text), `${label} 원장 기록: ${w.records.at(-1).message}`);
+    assert.equal(w.records.at(-1).result, 'failed', label);
+    assert.equal(w.state.processes.some(item => item.pid === 601), false, `${label}: 새 감시기를 띄우지 않았다`);
+  };
+  // 세션 소속: 끈 세션의 감시기가 아직 살아 있다. 세션 밖 낯선 프로세스(72090)는 남은 것으로 세지 않는다.
+  const owned = world({oldDies: false});
+  check(owned, await owned.run(), [501], '세션 소속');
+  // 기록된 PID: 2차 재시작(세션은 이미 없다).
+  check(owned, await owned.run(), [501], '기록된 PID');
+  // 소속 모름: 같은 이름 전부가 남은 것이다(낯선 프로세스 포함) — 기존 감시기가 죽은 뒤에는 낯선 프로세스만 실린다.
+  const unknown = world({oldDies: false, override: paneFails});
+  check(unknown, await unknown.run(), [501, STRANGER], '소속 모름');
+  killOld(unknown);
+  check(unknown, await unknown.run(), [STRANGER], '소속 모름 뒤 낯선 프로세스만 남음');
+  // 그 PID를 끄면 풀린다.
+  unknown.state.processes = unknown.state.processes.filter(item => item.pid !== STRANGER);
+  const cleared = await unknown.run();
+  assert.deepEqual([cleared.ok, cleared.result], [true, 'started'], cleared.message);
+  // 원장 기록의 글은 200자에서 잘린다: PID가 그 안에 들어간다.
+  assert.ok(owned.records.at(-1).message.length <= 200);
 });
