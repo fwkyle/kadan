@@ -8,7 +8,7 @@ import {
 } from '../src/machine-draft.ts';
 import {clearPreset, presetSaveFields, presetStamp, stagePreset} from '../src/preset-draft.ts';
 import {changedRoles, effortProblems, emptyModelRoles, fallbackLabels, listOf, ownPart} from '../src/runner-draft.ts';
-import {REVERT_COMPARE_NOTE, compareBlocksRevert, describeEvent, eventSlots, planRevert, revertSaveBlock, type SettingsEvent} from '../src/revert.ts';
+import {COMPARE_LOCK_NOTE, REVERT_COMPARE_NOTE, compareBlocksRevert, describeEvent, eventSlots, planRevert, revertSaveBlock, type SettingsEvent} from '../src/revert.ts';
 import {originLine, type LaunchOrigin} from '../src/launch-origin.ts';
 import type {Choice, Settings} from '../src/pages/Runners';
 
@@ -132,6 +132,15 @@ test('H3 machine 있는 설정의 변경안: 다섯 자리 편집은 machine 쪽
   assert.notEqual(presetStamp(fourOnly), presetStamp(saved));
   assert.equal(machineStamp(fourOnly), machineStamp(saved));
   assert.equal(machineStamp(plainSettings()), '');
+  // 프리셋 지문은 저장 요청과 같은 것을 본다: machine이 있으면 프리셋에 남은 옛 다섯 자리 값은 지문에 들지 않는다
+  // (저장하면 서버가 그 값을 빼므로, 지문에 넣으면 저장 뒤 "다른 곳에서 바뀌었다"가 잘못 뜬다).
+  const cleaned = machineSettings();
+  for (const role of FIVE) delete cleaned.presets.B.roles[role];
+  delete cleaned.presets.B.fallback!.watch;
+  assert.equal(presetStamp(cleaned), presetStamp(saved));
+  const oldCleaned = plainSettings();
+  delete oldCleaned.presets.B.roles.watch;
+  assert.notEqual(presetStamp(oldCleaned), presetStamp(plainSettings()), 'machine 없는 설정은 지금처럼 다섯 자리도 지문에 든다');
   // 모델을 안 고른 변경안·강도 문제도 그 자리의 집에서 본다.
   const unpicked = stagePreset(saved, 'watch', false, c('codex', ''), 'add');
   assert.deepEqual(emptyModelRoles(unpicked, ROLES), ['watch']);
@@ -304,12 +313,19 @@ test('H6 비교 모드 중 되돌리기 판단: 기계 공통 변경은 막지 �
   assert.equal(revertSaveBlock([event, workerEvent], workerSaved, workerFilled, true), REVERT_COMPARE_NOTE);
   // 비교가 꺼져 있으면 어느 쪽도 막지 않는다(지금과 같다).
   assert.equal(compareBlocksRevert(workerEvent, machineSettings()), false);
+  // 줄 단위 판단(planRevert): machine 있는 설정에서는 비교 중 프리셋 쪽 사건과 칸으로 못 푸는 사건을 지금의 잠금 글로 막고,
+  // 기계 공통 사건은 막지 않는다. (machine 없는 설정은 화면이 모든 줄을 한꺼번에 끄므로 planRevert는 지금과 같다 — 아래.)
+  assert.equal(COMPARE_LOCK_NOTE, '비교 모드 중 — 먼저 끄기');
+  assert.deepEqual(planRevert(workerEvent, workerSaved, workerSaved, data), {state: 'blocked', reason: COMPARE_LOCK_NOTE});
+  assert.deepEqual(planRevert({kind: 'runner-settings', action: 'favorite', revision: 3}, saved, saved, data), {state: 'blocked', reason: COMPARE_LOCK_NOTE});
+  assert.equal(planRevert(event, saved, saved, data).state, 'ready');
   // machine 없는 설정에서는 다섯 자리 변경도 지금처럼 프리셋 변경이라 비교 중 막힌다.
   const old = comparing(plainSettings());
   const oldSaved = stagePreset(old, 'watch', false, c('codex', 'luna', 'low'), 'add');
   const oldEvent: SettingsEvent = {kind: 'runner-settings', action: 'set', preset: 'B', role: 'watch', revision: 10, before: preset().roles.watch, after: c('codex', 'luna', 'low')};
   const oldPlan = planRevert(oldEvent, oldSaved, oldSaved, data);
   assert.equal(compareBlocksRevert(oldEvent, oldSaved), true);
+  assert.equal(oldPlan.state, 'ready', 'machine 없는 설정의 planRevert는 비교 모드를 보지 않는다(지금과 같다)');
   assert.equal(revertSaveBlock([oldEvent], oldSaved, oldPlan.state === 'ready' ? oldPlan.apply(oldSaved) : oldSaved, true), REVERT_COMPARE_NOTE);
 });
 
