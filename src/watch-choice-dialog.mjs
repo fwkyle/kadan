@@ -7,7 +7,9 @@
 //  - 그 밖의 선택 창(❯ 목록 + 바닥 줄): 같은 창 지문이 CHOICE_DIALOG_CYCLES 주기 이어질 때만 직속 감독에게 알린다
 //    (사람이 `/model`·`/resume` 목록을 잠깐 연 것과 구분). 키는 보내지 않는다.
 //
-// 대상: 감시기가 화면을 읽는 모든 역할(작업자·검수자·감독, 대기 표시·미발령 포함). 슈퍼감독·비서는 호출한 쪽이 excluded로 뺀다.
+// 대상: 감시기가 화면을 읽는 모든 역할(작업자·검수자·감독, 대기 표시·미발령 포함). 호출한 쪽이 excluded로 빼는 슈퍼감독·비서는
+// 계정 창만 다룬다(2026-12-03 kyle): 자동 선택은 같은 조건으로 하고, 안 됐으면 역할별 경보 없이 사용자 묶음에만 담는다.
+// 그들의 그 밖의 선택 창은 경보도 키도 없다.
 // 상태는 감시기 메모리에만 둔다: 역할별 창 지문과 이어진 주기 수, 세대별 자동 선택 결과. 원장은 주기마다 다시 읽지 않는다 —
 // 자동 선택의 세대당 1회는 계정 창을 처음 본 세션에 한해 이번 주기가 이미 읽은 entries에서 한 번 찾아 메모리에 둔다(감시기 재시작 대비).
 // 비용: 주기당 역할 수 × 화면 한 장 훑기. 원장·역할이 10배여도 역할당 일정하다.
@@ -151,7 +153,8 @@ export class ChoiceDialogWatch {
     return { result: outcome.result, reason: outcome.reason };
   }
 
-  // observations: 이번 순회에 읽은 화면(collectRoles). excluded(role): 대상에서 빼는 역할(슈퍼감독·비서) — 창을 본 세션에만 부른다.
+  // observations: 이번 순회에 읽은 화면(collectRoles). excluded(role): 계정 창만 다루고 감독 경보를 만들지 않는 역할(슈퍼감독·비서)
+  // — 창을 본 세션에만 부른다.
   // autoAllowed: 자동 행동 보류(정기 대조) 중이면 false — 누르지 않고 알림으로 간다(세대를 쓰지 않아 보류가 풀리면 누른다).
   // 반환: alerts(이번 주기에 열려 있는 경보), sessions(선택 창이 보인 모든 세션 — 감시기가 글을 넣지 않을 창),
   //       handled(경보를 냈거나 자동 선택한 세션 — 같은 화면의 정체·멈춤·감시AI 경로에서 뺀다).
@@ -165,8 +168,9 @@ export class ChoiceDialogWatch {
       const dialog = choiceDialog(seen.screen);
       if (!dialog) continue;
       sessions.add(session);
-      if (excluded(seen.role)) continue;
-      if (dialog.kind === "account") { accounts.push({ session, seen, dialog }); continue; }
+      const userOnly = excluded(seen.role);
+      if (dialog.kind === "account") { accounts.push({ session, seen, dialog, userOnly }); continue; }
+      if (userOnly) continue;
       const before = this.states.get(session);
       // 잠든 공백 뒤의 첫 주기는 세지 않는다(잠들기 전에 연 목록이 깨어나자마자 울리지 않게).
       const cycles = before?.fingerprint === dialog.fingerprint ? before.cycles + (slept ? 0 : 1) : 1;
@@ -181,11 +185,13 @@ export class ChoiceDialogWatch {
     // 계정 창: 역할마다 따로 누른다(창이 서로 달라 함께 기다려도 된다 — 한 주기가 역할 수만큼 길어지지 않는다).
     const outcomes = await Promise.all(accounts.map(({ session, seen, dialog }) => this.copyOnce(session, seen, { entries, autoAllowed, dialog })));
     const stuck = [];
-    accounts.forEach(({ session, seen, dialog }, i) => {
+    accounts.forEach(({ session, seen, dialog, userOnly }, i) => {
       const copy = outcomes[i];
       handled.add(session);
       if (copy?.result === "accepted" || copy?.result === "vanished") return;
       stuck.push(seen.role);
+      // 슈퍼감독·비서는 세션 달린 역할별 경보를 만들지 않는다: 알림은 세션 없는 사용자 묶음 한 통뿐이다.
+      if (userOnly) return;
       alerts.push({ id: alertId(session, "account", dialog.fingerprint), kind: "선택창", level: "AMBER", role: seen.role, session,
         dialog: "account", line: dialog.line, ...(copy ? { copy } : {}) });
     });

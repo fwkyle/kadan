@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import {createWatchReplayMetrics, watchMetric} from './watch-replay-metrics.mjs';
 import {watchResourceStats, memoryMegabytes} from './watch-resource-stats.mjs';
 import {createProcessCollections} from './process-collections.mjs';
@@ -57,7 +58,9 @@ import { assessHoldWorking } from "./watch-hold-working.mjs";
 import { assessWaitingStops, assessWaitingCap } from "./watch-waiting-stop.mjs";
 import { assessSupervisorIdle, buildIdleNudge, waitingExcluder } from "./watch-supervisor.mjs";
 import { superProfiles } from "./super-role.mjs";
-import { ChoiceDialogWatch, CHOICE_DIALOG_KIND, dialogExclusion } from "./watch-choice-dialog.mjs";
+import {
+  ChoiceDialogWatch, CHOICE_DIALOG_KIND, ACCOUNT_USER_ALERT_ID, dialogExclusion,
+} from "./watch-choice-dialog.mjs";
 import { assessProcesses, collectProcesses, processThresholds } from "./process-watch.mjs";
 import { readSettings } from "./runner-settings.mjs";
 import { limitFallbackLine } from "./watch-limit-fallback.mjs";
@@ -107,6 +110,16 @@ export function workKeyOfAlert(alert, identity, works) {
 // 프로세스·메모리 경보의 알림 중복 막기 키이자 디코 글 장부 id. 등급·기준 집합이 아니라 경보가 열린 시각(since)으로 묶어
 // 열려 있는 동안 RED↔AMBER를 오가도 같은 글이다. 닫혔다 다시 열리면 since가 달라 새 글이 된다.
 export const processPostKey = alert => `alert:${alert.id}:${alert.since ?? ""}`;
+
+// 경보 전송의 중복 막기 키. 계정 창 사용자 묶음은 id가 늘 같아서 역할 집합의 짧은 지문을 덧붙인다: 10분 창 안에서도 새 구성은
+// 새로 보내고, 이미 보낸 구성(순서 무관)은 다시 보내지 않는다. 그 밖의 경보는 id와 등급(프로세스는 사고 키)이다.
+export function alertSendKey(alert) {
+  if (alert.kind === "프로세스") return processPostKey(alert);
+  const key = `alert:${alert.id}:${alert.level ?? ""}`;
+  if (alert.id !== ACCOUNT_USER_ALERT_ID) return key;
+  const roles = [...(alert.dialogRoles ?? [])].sort().join("\n");
+  return `${key}:${createHash("sha256").update(roles).digest("hex").slice(0, 12)}`;
+}
 
 export function repoOfAlert(alert, identity) {
   if (!alert?.taskId) return undefined;
@@ -445,7 +458,7 @@ export async function runWatch({
     const scoped = scope ? [...roles.observations].filter(([s])=>scope.sessions.has(s)) : [...roles.observations];
     // 죽은 세션만 확인한다: 일부러 끈 것이면 작업자 감시도 죽음 경보를 내지 않는다(감독 점검과 같은 판정).
     const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}] : [s,o]));
-    // 사람 선택 창(watch-choice-dialog.mjs): 읽은 모든 역할 화면에 결정식 판정을 돌린다(슈퍼감독·비서 제외 — 정기 점검 대상이 아니다).
+    // 사람 선택 창(watch-choice-dialog.mjs): 읽은 모든 역할 화면에 결정식 판정을 돌린다. 슈퍼감독·비서(excluded)는 계정 창만 다룬다.
     // 계정 창은 조건이 맞으면 여기서 자동 선택한다(자동 행동 보류 중에는 누르지 않는다). 슈퍼감독 프로필 표는 창이 보인 주기에만 필요하고,
     // 원장 길이가 그대로면 다시 만들지 않는다(dialogExclusion — 거르지 않은 원장 배열 mailEntries의 길이가 기준이다).
     const choice = observationError ? {alerts:[], sessions:new Set(), handled:new Set()} : await choiceWatch.tick({
@@ -1139,7 +1152,7 @@ export async function runWatch({
         }
         try {
           sendAlert(recipient, recipient === USER_RECIPIENT ? message : itemizedAlert(alert, clockTime(cycleAt), { now: cycleAt }),
-            alert.kind === "프로세스" ? processPostKey(alert) : `alert:${alert.id}:${alert.level ?? ""}`,
+            alertSendKey(alert),
             workOfAlert(alert), repoOf(alert), alert.kind, alert.id, alert.holdCode, alert.level);
           delivered = true;
           target = recipient;
