@@ -26,10 +26,15 @@ export function runnersCommand(argv, flags, context) {
   return {...result, relaunchPreview: preview};
 }
 
-function runnersCommandInner([action, role, model, extra], flags, {home, by, record, detect = detectRunners, floor, migrate}) {
+function runnersCommandInner([action, role, model, extra], flags, {home, by, record, detect = detectRunners, floor, migrate, kadanRole}) {
+  // 카단 세션 안에서 치는가: 호출 프로세스의 KADAN_ROLE(세션을 띄울 때 카단이 넣는 값). 이주 명령은 사람/역할 세션을 이 값으로 가른다
+  // (원장 행위자 이름 by는 스스로 밝힌 이름이라 사람 이름과 겹칠 수 있다). 시험은 kadanRole로 밝혀 넣는다(null = 세션 밖).
+  const sessionRole = kadanRole !== undefined ? (kadanRole || null) : (process.env.KADAN_ROLE?.trim() || null);
   flags = {...flags, _model: model};
   // 역할 세션(사람 아님)이 --quote로 kyle 원문을 가져오면 설정 변경 사건에 원문과 viaChat을 남긴다(autopilot repo와 같은 모양). 사람 쓰기는 그대로다.
-  const quote = !isUserActor(by) && typeof flags.quote === 'string' ? flags.quote.trim() : '';
+  // 이주 명령은 이름이 사람 이름과 겹치는 역할 세션의 원문도 남긴다(세션 판정 기준이 KADAN_ROLE이다). 다른 명령은 지금처럼 이름으로 본다.
+  const fromRole = !isUserActor(by) || (action === 'migrate' && sessionRole !== null);
+  const quote = fromRole && typeof flags.quote === 'string' ? flags.quote.trim() : '';
   if (quote.length > MAX_QUOTE) throw new Error(`kyle 원문이 ${MAX_QUOTE}자를 넘습니다(${quote.length}자): 줄여서 다시 쓰세요`);
   if (quote && record) { const write = record; record = entry => write({...entry, quote, viaChat: true}); }
   if (flags.help || !action) return RUNNERS_USAGE + '\n'
@@ -50,7 +55,9 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
       revision: flags.revision, reason: flags.reason, by, record});
   }
   // 이주(기계 공통 자리로 나누기)와 되돌리기. 바깥 상태(감시기·대시보드)를 읽는 길은 시험이 migrate로 바꿔 넣는다.
-  if (action === 'migrate') return runMigrate(home, {flags, by, record, floor, deps: migrate});
+  // 위치 인자는 받지 않는다(migrate undo 같은 오타가 반대 방향의 이주가 되지 않게 runMigrate가 맨 먼저 거절한다).
+  if (action === 'migrate')
+    return runMigrate(home, {args: [role, model, extra].filter(arg => arg !== undefined), flags, by, role: sessionRole, record, floor, deps: migrate});
   if (action === 'show') {
     const settings = readSettings(home);
     if (!settings) return {path: settingsPath(home), exists: false};

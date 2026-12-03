@@ -118,7 +118,7 @@ test('runners migrate: Autopilot이 꺼져 있어도 역할 세션은 --quote가
   const file = path.join(home, 'runner-settings.json'), {machine: _machine, ...old} = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify(old));
   // 대시보드 확인은 홈 설정의 포트를 읽는다: 닫힌 포트를 적어 두고(운영 포트로 가지 않게) 읽기도 가짜를 넣는다.
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({port: 1}));
+  fs.writeFileSync(path.join(home, 'quickstart.json'), JSON.stringify({port: 4}));
   const deps = {now: Date.now(), watchProcesses: () => [], dashboard: {alive: () => false,
     read: () => { throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1'), {code: 'ECONNREFUSED'}); }}};
   const events = [];

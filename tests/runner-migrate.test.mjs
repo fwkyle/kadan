@@ -4,13 +4,14 @@
 // 운영에 닿지 않게: 설정·원장은 격리 홈, 감시기 프로세스 목록과 대시보드 응답은 주입한 가짜다. 주입을 빠뜨린 호출은 기본 의존을
 // 타지 않고 던진다(시험 홈에는 floor가 없다). 실물 CLI 시험은 격리 tmux 소켓과 아무도 듣지 않는 포트를 쓴다.
 import './helpers/isolated-home.mjs';
-import test from 'node:test';
+import test, {after} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {configPath, dashboardCommand} from '../src/quickstart.mjs';
 import {readSettings} from '../src/runner-settings.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 import {buildCycleEntry} from '../src/watch-cycle.mjs';
@@ -18,11 +19,24 @@ import {restartRole} from '../src/restart.mjs';
 import {c, collect, homeWith as plainHome, opsShaped} from './helpers/runner-slots-fixture.mjs';
 
 // 이주를 부르는 시험 홈에는 예외 없이 닫힌 포트를 적는다. 대시보드 확인은 카단 세션이 없어도 홈 설정의 포트를 읽으므로(N1),
-// 포트를 적지 않은 홈은 기본 포트(운영 대시보드가 쓰는 포트)로 간다.
-const CLOSED_PORT = 1;
+// 포트를 적지 않은 홈은 기본 포트(운영 대시보드가 쓰는 포트)로 간다. 설정 파일 이름은 코드에서 가져오고(quickstart.json),
+// 적은 뒤에는 이주 명령이 읽을 포트가 정말 그 포트인지 확인한다(2026-12-04: 파일 이름을 잘못 알고 적어 운영 포트로 요청이 갔다).
+// 닫힌 포트: 관리자 권한 없이는 열 수 없는 낮은 번호이고 fetch가 스스로 막는 포트 목록(1·7·9 …)에 들지 않는다 — 실제로 연결을
+// 시도해 연결 거부를 받는다.
+const CLOSED_PORT = 4, OPS_PORT = 8790;
+const PORTS = new Set();
+const setPort = (home, port) => {
+  assert.notEqual(Number(port), OPS_PORT, '운영 대시보드 포트는 시험에서 쓰지 않는다');
+  fs.writeFileSync(configPath(home), JSON.stringify({port}));
+  const resolved = dashboardCommand({home, cliPath: ''}).port;
+  assert.equal(resolved, String(port), '이주 명령이 읽을 대시보드 포트가 시험이 적은 포트다');
+  assert.notEqual(resolved, String(OPS_PORT), '이주 명령이 읽을 대시보드 포트가 운영 포트가 아니다');
+  PORTS.add(Number(port));
+};
+after(() => console.log(`대시보드 포트 기록(시험 홈에 적은 포트 전부, 이주 명령은 이 포트만 읽는다): ${[...PORTS].join(', ')} — ${OPS_PORT} 없음`));
 const homeWith = (settings, prefix) => {
   const home = plainHome(settings, prefix);
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({port: CLOSED_PORT}));
+  setPort(home, CLOSED_PORT);
   return home;
 };
 
@@ -480,8 +494,8 @@ test('M12 이주 전 --preset으로 뜬 슈퍼감독: 실제로 이주한 파일
 
 test('M1 실제 CLI: migrate --dry-run은 온전한 JSON 한 벌을 내고 격리 홈을 건드리지 않는다(운영 세션·포트에 닿지 않게 격리 소켓·빈 포트)', () => {
   const home = homeWith(opsShaped(), 'kadan-migrate-');
-  // 아무도 듣지 않는 포트를 격리 홈 설정에 적는다(대시보드 세션이 없으면 읽지도 않는다).
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({port: 1}));
+  // 아무도 듣지 않는 포트가 격리 홈 설정에 적혀 있다(homeWith). 세션이 없어도 그 포트를 읽고, 연결 거부라 꺼진 것으로 본다.
+  assert.equal(dashboardCommand({home, cliPath: ''}).port, String(CLOSED_PORT));
   const before = {files: listing(home), text: fileText(home)};
   const result = spawnSync(process.execPath, [CLI, 'runners', 'migrate', '--dry-run'], {encoding: 'utf8', timeout: 30000,
     env: {...process.env, KADAN_HOME: home, KADAN_ROLE: '', KADAN_SOCKET: `kadan-migrate-test-${process.pid}`, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', TMUX: '', TMUX_PANE: ''}});
@@ -543,10 +557,10 @@ async function fakeDashboard(mode) {
 
 test('N1 대시보드 확인은 카단 세션 유무와 무관하게 설정 포트의 요약 응답을 한 번 읽는다: 연결 거부만 "꺼짐"이고, 단독으로 뜬 옛 대시보드는 거절한다', async () => {
   const {readDashboardSummary} = await import('../src/runner-migrate.mjs');
-  // 읽기는 가짜를 넣지 않는다: 기본 길(격리 홈 config.json의 포트로 127.0.0.1에 실제 GET)을 탄다. 세션 유무만 넣는다.
+  // 읽기는 가짜를 넣지 않는다: 기본 길(격리 홈 설정의 포트로 127.0.0.1에 실제 GET)을 탄다. 세션 유무만 넣는다.
   const at = (port, session = false) => {
     const home = homeWith(opsShaped(), 'kadan-migrate-');
-    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({port}));
+    setPort(home, port);
     const migrate = {now: NOW, watchProcesses: () => [], dashboard: {alive: () => session}};
     return {home, dry: run(home, {'dry-run': true}, {migrate}).checks.dashboard, write: attempt(home, WRITE, {migrate})};
   };
@@ -605,7 +619,7 @@ test('N1 대시보드 확인은 카단 세션 유무와 무관하게 설정 포�
 test('N2 (가) 새 설치(machine 있음) 뒤 --undo의 원장 기록 실패: 다시 실행하면 빠진 migrate-undo 사건을 채우고 세 번째는 "바뀐 것 없음"이다', async () => {
   const {initSettings} = await import('../src/runner-settings.mjs');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-migrate-init-'));
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({port: CLOSED_PORT}));
+  setPort(home, CLOSED_PORT);
   fs.writeFileSync(path.join(home, 'agent-runners.json'), JSON.stringify({runners: [{id: 'codex', spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'}]}));
   initSettings(home, {by: '사람', reason: '새 설치', record: ledgerRecord(home)});
   assert.ok(fileJson(home).machine, '새 설치는 machine 칸을 만든다');
