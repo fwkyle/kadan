@@ -591,3 +591,67 @@ test('E8 machine 없는 파일: 지정 프리셋이 없어진 슈퍼감독은 �
   assert.deepEqual(receipt.modelFromSettings, {changed: true, model: 'claude-sonnet-5-5', effort: 'high',
     previousModel: 'claude-haiku-5-5', previousEffort: 'low', revision: 7, preset: 'Old'});
 });
+
+// 프리셋 분리 PR A: `--as`(띄울 때 직접 지정)로 뜬 세션의 재시작. 기대값 표 A13·A14.
+const AS_CHOICE = {runner: 'claude', model: 'claude-haiku-5-5', effort: 'low'};
+const AS_REVIEW_FOR = {role: 'wk', model: 'gpt-6-sol', family: 'gpt'};
+const asExtra = (more = {}) => ({launchSource: 'override', overrideKind: 'as', runnerChoice: AS_CHOICE, settingsRevision: 5,
+  overrideReason: '둘째 검수자', reviewFor: AS_REVIEW_FOR, ...more});
+// 발령 검사의 --as 재검사는 등록 모델 목록을 본다.
+const asSettingsOf = roles => {
+  const settings = settingsOf(roles);
+  settings.runners.claude.models = [{model: 'claude-haiku-5-5', efforts: ['low', 'high']}, {model: 'claude-sonnet-5-5', efforts: ['high']}];
+  return settings;
+};
+const AS_CELLS = ['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason', 'reviewFor', 'presetSource', 'settingsPreset', 'presetWorkKey'];
+const pick = (entry, keys) => Object.fromEntries(keys.filter(key => key in entry).map(key => [key, entry[key]]));
+
+test('A13 평소 restart는 --as 표시와 프리셋 출처 칸을 이어 적고, 다시 띄운 뒤에도(두 번째도) 발령이 as-choice 경고로 통과한다', () => {
+  const settings = asSettingsOf();
+  const f = fixture({extra: asExtra({presetSource: 'review-for', settingsPreset: 'P', presetWorkKey: 'repo/w1'})});
+  f.run({}, settings);
+  const start = f.entries.at(-1);
+  assert.equal(bare(start.cmd), `${OLD} --resume ${ID}`);
+  assert.deepEqual(pick(start, AS_CELLS), {launchSource: 'override', overrideKind: 'as', runnerChoice: AS_CHOICE, overrideReason: '둘째 검수자',
+    reviewFor: AS_REVIEW_FOR, presetSource: 'review-for', settingsPreset: 'P', presetWorkKey: 'repo/w1'});
+  assert.equal('modelFromSettings' in start, false);
+  const verdict = guardOf(f, settings);
+  assert.deepEqual([verdict.result, verdict.code], ['warn', 'as-choice'], JSON.stringify(verdict));
+  // 이미 한 번 다시 띄운 세션(시작 기록에 restartOf, 명령에 resume 꼬리)을 또 다시 띄워도 같다.
+  const again = fixture({cmd: `${OLD} --resume ${ID}`, extra: asExtra({restartOf: 'earlier', settingsPreset: 'Q'})});
+  again.run({}, settings);
+  const second = again.entries.at(-1);
+  // 비교 작업자에 붙인 검수자는 presetSource 없이 settingsPreset만 있다. 그것도 잇는다.
+  assert.deepEqual(pick(second, AS_CELLS), {launchSource: 'override', overrideKind: 'as', runnerChoice: AS_CHOICE, overrideReason: '둘째 검수자',
+    reviewFor: AS_REVIEW_FOR, settingsPreset: 'Q'});
+  assert.deepEqual([guardOf(again, settings).result, guardOf(again, settings).code], ['warn', 'as-choice']);
+});
+
+test('A13 지금과 같다: --as가 아닌 세션의 평소 restart는 launchSource·runnerChoice를 적지 않는다', () => {
+  const f = fixture({extra: {launchSource: 'override', overrideReason: '손 명령', settingsCmd: NEW, runnerChoice: AS_CHOICE, reviewFor: AS_REVIEW_FOR}});
+  f.run({});
+  assert.deepEqual(pick(f.entries.at(-1), [...AS_CELLS, 'settingsCmd']), {});
+});
+
+test('A14 restart --model-from-settings: --as 세션은 설정값으로 뜨고 --as 표시가 지워지며 결과에 직접 지정 해제가 실린다', async () => {
+  const f = fixture({extra: asExtra()});
+  const receipt = f.run(OPTION, asSettingsOf());
+  const start = f.entries.at(-1);
+  assert.equal(bare(start.cmd), `${NEW} --resume ${ID}`);
+  assert.deepEqual(pick(start, [...AS_CELLS, 'modelFromSettings']), {runnerChoice: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'},
+    settingsPreset: 'B', modelFromSettings: true});
+  assert.equal(receipt.modelFromSettings.asCleared, true);
+  // 설정값과 같은 모델이었어도(바뀐 것 없음) 설정값 세션이 되므로 표시는 지워진다.
+  const same = fixture({cmd: NEW, extra: asExtra({runnerChoice: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'}})});
+  const sameReceipt = same.run(OPTION, asSettingsOf());
+  assert.equal('overrideKind' in same.entries.at(-1), false);
+  assert.deepEqual([sameReceipt.modelFromSettings.changed, sameReceipt.modelFromSettings.asCleared], [false, true]);
+  // --as가 아닌 세션의 결과에는 그 칸이 없다.
+  assert.equal('asCleared' in fixture().run().modelFromSettings, false);
+  // 사람이 읽는 결과 글.
+  const {modelFromSettingsLine} = await import('../src/commands/restart.mjs');
+  assert.match(modelFromSettingsLine(receipt.modelFromSettings), /^설정 반영: claude-haiku-5-5 · low → claude-sonnet-5-5 · high \(설정 revision 7, 프리셋 B\) — 직접 지정\(--as\) 해제$/);
+  assert.match(modelFromSettingsLine(sameReceipt.modelFromSettings), /^설정과 같음: 바뀐 것 없음 — claude-sonnet-5-5 · high \(설정 revision 7, 프리셋 B\) — 직접 지정\(--as\) 해제$/);
+  assert.equal(modelFromSettingsLine(fixture().run().modelFromSettings),
+    '설정 반영: claude-haiku-5-5 · low → claude-sonnet-5-5 · high (설정 revision 7, 프리셋 B)');
+});

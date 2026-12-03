@@ -16,7 +16,7 @@ const ID = '22222222-2222-4222-8222-222222222222';
 const choice = model => ({runner: 'codex', model, effort: 'high'});
 
 // 작업자 기본값과 어려운 일 자리가 서로 다른 모델인 설정, 그리고 격리 홈의 실제 원장.
-function rig({difficulty, slot = difficulty === 'hard' ? 'hard' : 'worker'} = {}) {
+function rig({difficulty, slot = difficulty === 'hard' ? 'hard' : 'worker', startExtra = {}} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-recovery-difficulty-'));
   fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({
     version: 1, revision: 1, activePreset: 'A', families: DEFAULT_FAMILIES,
@@ -30,7 +30,7 @@ function rig({difficulty, slot = difficulty === 'hard' ? 'hard' : 'worker'} = {}
   const launch = slot === 'hard' ? launchForHard(settings) : launchFor(settings, 'worker');
   appendLedger({kind: 'start', floor: 'tmux', role: 'hw', session: 'kadan-hw', cwd: home, cmd: launch.cmd,
     panePid: '20', roleProfile: 'worker', by: 'lead', rottieTerminalId: 'old', harness: 'codex',
-    model: launch.model, settingsRevision: 1, ...(difficulty ? {difficulty} : {})}, home);
+    model: launch.model, settingsRevision: 1, ...(difficulty ? {difficulty} : {}), ...startExtra}, home);
   let pane = null, pid = 30, terminal = 0;
   const deps = {home, livePane: () => pane, warn: () => {},
     create: () => { pane = {pid: String(pid), dead: false, created: String(pid)}; return {panePid: String(pid++)}; },
@@ -109,4 +109,23 @@ test('the mark does not make a session with another model pass', () => {
     error => /카드 발령 거절: 옛 실행기·모델 세션이다/.test(error.message)
       && /어려운 일 작업자 자리 = codex · fixture-hard-next/.test(error.message)
       && /--difficulty hard/.test(error.message) && !/설정을 읽을 수 없다/.test(error.message));
+});
+
+// 프리셋 분리 PR A: `--as`(띄울 때 직접 지정)로 뜬 세션의 로티 탭 복원. 기대값 표 A13(설계 13절 21280da2-4).
+test('A13 복원은 --as 표시·reviewFor·프리셋 출처 세 칸을 잇고, 복원한 세션(두 번째 복원 포함)의 발령이 as-choice 경고로 통과한다', () => {
+  const reviewFor = {role: 'wk', model: 'claude-x', family: 'claude'};
+  const extra = {launchSource: 'override', overrideKind: 'as', runnerChoice: choice('fixture-hard'), overrideReason: '이 일만',
+    reviewFor, presetSource: 'review-for', settingsPreset: 'A', presetWorkKey: 'repo/w1'};
+  const r = rig({slot: 'hard', startExtra: extra});
+  const first = r.restore('fixture-hard');
+  const second = r.restore('fixture-hard', first.receipt.terminalId);
+  for (const start of [first.start, second.start]) {
+    assert.deepEqual(Object.fromEntries(Object.keys(extra).map(key => [key, start[key]])), extra);
+    assert.equal('difficulty' in start, false);
+  }
+  // --as 작업자에게 어려움 카드: 막지 않고 as-choice 경고 + 난이도 어긋남 기록(A12).
+  assert.ok(r.dispatch(second.start, 'as-card'), '발령이 거절되지 않았다');
+  const [sent] = r.sends();
+  assert.deepEqual([sent.runnerGuard.result, sent.runnerGuard.code, sent.difficultyMismatch, sent.launchSource], ['warn', 'as-choice', true, 'override']);
+  assert.deepEqual(sent.runnerChoice, choice('fixture-hard'));
 });

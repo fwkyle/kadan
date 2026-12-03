@@ -247,12 +247,16 @@ test('A13 이어 적기 도우미: 모델을 바꾸지 않은 다시 띄우기�
   assert.deepEqual(asCarryCells({kind: 'start', cmd: CMD.workerB, launchSource: 'settings'}, CMD.workerB), {});
 });
 
-test('A14 살아 있는 세션 미리 보기: --as 세션을 따로 표시하고, --as 세션이 없으면 결과 꼴이 지금과 같다', () => {
-  const home = asHome();
-  const floor = {name: 'fake', alive: () => true, pid: session => (session === 'kadan-w' ? '111' : '222')};
-  const plain = {kind: 'start', floor: 'tmux', role: 'p', session: 'kadan-p', panePid: '222', cmd: CMD.workerB, roleProfile: 'worker', launchSource: 'settings', settingsPreset: 'B'};
-  const without = relaunchPreview({home, floor, readEntries: () => [plain]});
+const previewFloor = {name: 'fake', alive: () => true, pid: session => (session === 'kadan-w' ? '111' : '222')};
+const plainWorker = {kind: 'start', floor: 'tmux', role: 'p', session: 'kadan-p', panePid: '222', cmd: CMD.workerB, roleProfile: 'worker', launchSource: 'settings', settingsPreset: 'B'};
+
+test('A14 지금과 같다: --as 세션이 없으면 살아 있는 세션 미리 보기의 결과 꼴이 그대로다', () => {
+  const without = relaunchPreview({home: asHome(), floor: previewFloor, readEntries: () => [plainWorker]});
   assert.deepEqual(without, {settingsRevision: 9, checked: 1, ok: 1, relaunch: [], fallbackOk: []});
+});
+
+test('A14 살아 있는 세션 미리 보기: --as 세션을 따로 표시한다', () => {
+  const home = asHome(), floor = previewFloor, plain = plainWorker;
   const preview = relaunchPreview({home, floor, readEntries: () => [plain, asStart()]});
   assert.deepEqual([preview.checked, preview.ok, preview.relaunch.length], [2, 1, 0]);
   assert.deepEqual(preview.asChoice, [{role: 'w', session: 'kadan-w', profile: 'worker', work: null, preset: 'B', have: 'claude · claude-t-fable'}]);
@@ -262,25 +266,25 @@ test('A14 살아 있는 세션 미리 보기: --as 세션을 따로 표시하고
   assert.match(text, /--model-from-settings.*직접 지정이 풀린다/);
 });
 
-test('A15 kadan super --as: 없으면 start에 --as와 --reason을 넘기고, 그 밖의 옵션 없는 호출은 지금처럼 프로필만 넘긴다', () => {
+// kadan super --as의 거절·기동은 실물 CLI 시험(tests/start-as-cli.test.mjs)이 본다: 지금 코드는 옵션이 있으면 프로세스를 끝낸다.
+test('A15 지금과 같다: 옵션 없는 kadan super는 start에 프로필만 넘긴다', () => {
   const calls = [];
   const deps = {start: (argv, flags) => calls.push(['start', argv, flags]), attach: argv => calls.push(['attach', argv]), alive: () => false,
     livePid: () => null, cwd: '/w/sample-repo', home: '/nonexistent-kadan-home', entries: [], rootOf: dir => dir};
   cmdSuper([], {}, deps);
-  assert.deepEqual(calls.at(-1), ['start', ['sample-repo-슈퍼감독'], {profile: 'super'}]);
-  cmdSuper([], {as: 'agy:gem-t-high'}, deps);
-  assert.deepEqual(calls.at(-1), ['start', ['sample-repo-슈퍼감독'], {profile: 'super', as: 'agy:gem-t-high'}]);
-  cmdSuper([], {as: 'codex:gpt-t-sol:high', reason: '오늘만'}, deps);
-  assert.deepEqual(calls.at(-1), ['start', ['sample-repo-슈퍼감독'], {profile: 'super', as: 'codex:gpt-t-sol:high', reason: '오늘만'}]);
+  assert.deepEqual(calls, [['start', ['sample-repo-슈퍼감독'], {profile: 'super'}]]);
 });
 
-test('A16 세션 출처 분류: --as 세션에는 as:true가 더해지고 --cmd 세션은 지금 표시 그대로다', () => {
+test('A16 지금과 같다: --cmd 세션과 설정값 세션의 출처 분류는 그대로다', () => {
   assert.deepEqual(launchOrigin({launchSource: 'override', overrideReason: '시험', settingsCmd: 'x'}), {source: 'override'});
   assert.deepEqual(launchOrigin({launchSource: 'settings'}), {source: 'settings'});
+  assert.deepEqual(launchOrigin({launchSource: 'settings', restartOf: 'abc'}), {source: 'resume'});
+});
+
+test('A16 세션 출처 분류: --as 세션에는 as:true가 더해진다', () => {
   assert.deepEqual(launchOrigin(asStart()), {source: 'override', as: true});
   // 다시 띄운 --as 세션은 지금처럼 "다시 띄움"이고 as 표시가 남는다.
   assert.deepEqual(launchOrigin(asStart({extra: {restartOf: 'abc'}})), {source: 'resume', as: true});
-  assert.deepEqual(launchOrigin({launchSource: 'settings', restartOf: 'abc'}), {source: 'resume'});
 });
 
 test('A16 runners report: --as 세션의 발령은 조합(강도 포함)으로 귀속되고 "명시 명령"으로 집계된다', () => {
@@ -301,5 +305,5 @@ test('A16 runners report: --as 세션의 발령은 조합(강도 포함)으로 �
   assert.equal(JSON.stringify(report).includes('명시 명령'), true);
   assert.equal(JSON.stringify(rows[0]).includes('claude-t-fable'), true);
   assert.equal(JSON.stringify(report.groups[0]).includes('omo-t-a'), true);
-  assert.deepEqual(report.unknown ?? [], []);
+  assert.equal(report.unknown.count, 0);
 });
