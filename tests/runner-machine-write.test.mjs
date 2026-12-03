@@ -308,6 +308,12 @@ test('G1 machine-save: 단일 자리 저장이 비우기를 거절하는 자리(
       await refused({roles: without(role), fallback: NEW_MACHINE.fallback}, new RegExp(`비울 수 없는 자리[^—]*— ${role}\\b`));
       await refused({roles: {...NEW_MACHINE.roles, [role]: null}}, new RegExp(`— ${role}\\b`));
     }
+    // 다른 꼴의 빈 값(빈 목록·빈 객체·빈 글)도 저장되지 않는다. 이 꼴들은 모양·목록 검사가 거절한다(거절 글은 다르다).
+    for (const roles of [{...NEW_MACHINE.roles, senior: []}, {...NEW_MACHINE.roles, watch: {}}, {...NEW_MACHINE.roles, super: ''},
+      {...NEW_MACHINE.roles, explain: []}]) {
+      const response = await saveMachine(post, {roles});
+      assert.equal(response.status, 409, JSON.stringify(roles).slice(0, 90));
+    }
   });
   assert.equal(fileText(home), text);
   assert.deepEqual(wallEvents(home), []);
@@ -559,4 +565,32 @@ test('G2 프리셋 가져오기(machine 있는 파일): 값이 빈 다섯 자리
   const old = importFile(structuredClone(data), {as: '새것'}, homeWith(banned(opsShaped()), 'kadan-machine-write-o-'));
   assert.match(old.error?.message ?? '', /파일 형식 오류: roles\.secretary/);
   unchanged(old);
+  // 거르기가 형식 읽기보다 먼저라, machine 있는 파일에서는 다섯 자리 키의 형식 오류(예: 대체 후보를 둘 수 없는 시니어의 목록)도
+  // 파일 전체 거절이 아니라 버린 자리가 된다. machine 없는 파일은 지금처럼 형식 오류로 거절한다.
+  const odd = foreignFile();
+  odd.preset.fallback.senior = [c('codex', 'gpt-t-sol', 'high')];
+  const kept = importFile(structuredClone(odd), {as: '새것'}, machineHome(banned));
+  assert.equal(kept.error, undefined);
+  assert.deepEqual(kept.result.dropped, [...DROPPED.slice(0, 6), 'senior 대체 후보', 'explain 대체 후보']);
+  const oldOdd = importFile(structuredClone(odd), {as: '새것'}, homeWith(banned(opsShaped()), 'kadan-machine-write-o-'));
+  assert.match(oldOdd.error?.message ?? '', /파일 형식 오류: 대체 후보를 둘 수 없는 역할 fallback\.senior/);
+});
+
+test('G2 가져오기·프리셋 저장: machine 칸의 유무를 잠금 밖에서 읽은 뒤 저장 잠금 안에서 달라져 있으면 저장하지 않고 다시 읽으라고 거절한다', async () => {
+  const {importPreset} = await import('../src/runner-export.mjs');
+  const home = machineHome(), text = fileText(home), events = [], data = foreignFile();
+  // 첫 읽기(잠금 밖)만 machine 없는 내용을 돌려준다: 그 사이에 다른 프로세스가 machine 칸을 만든 상황.
+  const real = fs.readFileSync;
+  let first = true;
+  fs.readFileSync = function (target, ...rest) {
+    if (first && String(target).endsWith('runner-settings.json')) { first = false; return JSON.stringify(opsShaped()); }
+    return real.call(this, target, ...rest);
+  };
+  try {
+    assert.throws(() => importPreset(home, {data, as: '새것', revision: REVISION, reason: '시험', by: 'tester', record: entry => events.push(entry)}),
+      /설정이 바뀌었다\(기계 공통 칸의 유무가 달라졌다\) — 다시 읽고 저장/);
+  } finally { fs.readFileSync = real; }
+  assert.equal(first, false, '첫 읽기를 바꿔치기했다');
+  assert.equal(fileText(home), text);
+  assert.deepEqual(events, []);
 });
