@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {answerWaitingLetters, emptySleepScan, isAnswerWaiting, scanSleeping, sleepingQuestions,
   sleepingQuestionsOf, sleepingRolesOf, SLEEPING_NOTICE_KIND} from '../src/sleeping-questions.mjs';
 import {mailboxLetters} from '../src/mailbox-state.mjs';
+import {launchStart} from '../src/role-conversation.mjs';
 
 // Why: 잠든 역할 앞 답 대기 질문의 셈은 하나다. 감시기 알림·오늘 패널·재우기 판정이 같은 통 수를 낸다.
 // 번호([N…]·[P…])는 설계 문서 "PR-2 기대값 표"의 줄이다.
@@ -143,4 +144,15 @@ test('[12ae6ec4-4] 저장소 뿌리가 없고 지금 세대의 작업 폴더도 
   // 대조: 세션이 사라진 뒤 잠재움으로 기록만 한 역할(stop이 두 번 이어짐)은 그 세대의 폴더를 그대로 쓴다.
   const recorded = [start('nap'), ended, {...bare, sessionGone: true}, ask('q1', 'nap')];
   assert.equal(view(recorded)[0].basis, '/work/nap');
+  // stop 없이 사라진 세대 뒤에 다른 pane의 명령 없는 start가 붙으면 그 세대를 띄운 start를 모른다.
+  const orphan = [start('nap'), {kind: 'start', role: 'nap', session: 'kadan-nap', panePid: 9, cwd: '/x', t: at(5)},
+    bare, ask('q1', 'nap')];
+  assert.equal(view(orphan)[0].basis, null);
+  // 깨우기가 쓰는 판정(launchStart)과 같은 답이다: 그 세대를 띄운 start의 작업 폴더, 모르면 null.
+  const reuse = {kind: 'start', role: 'nap', session: 'kadan-nap', panePid: 1, cwd: '/somewhere/else', t: at(4)};
+  for (const rows of [unknown, nameless, known, recorded, orphan, [start('nap'), reuse, bare, ask('q1', 'nap')]]) {
+    const events = rows.filter(entry => entry.session === 'kadan-nap');
+    const stopAt = events.findLastIndex(entry => entry.kind === 'stop');
+    assert.equal(view(rows)[0].basis, launchStart(events.slice(0, stopAt))?.cwd ?? null);
+  }
 });

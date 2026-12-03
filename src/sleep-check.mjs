@@ -27,7 +27,7 @@ import {assertAsRelaunchAllowed} from './start-as.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {pendingCardsFor} from './cli-start-support.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
-import {isAnswerWaiting} from './sleeping-questions.mjs';
+import {isSleepingQuestion} from './sleeping-questions.mjs';
 import {isDescendant} from './hierarchy.mjs';
 import {readStatusLine} from './watch-status-line.mjs';
 
@@ -289,7 +289,8 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
   const waiting = mailboxLetters(entries, undefined, {view: 'waiting'})
     .filter(letter => !letter.notificationOnly && !letter.systemGenerated);
   // 답할 질문의 셈은 감시기 알림·오늘 패널과 같은 조건이다(sleeping-questions.mjs) — 셋이 같은 통 수를 낸다.
-  const owes = waiting.filter(letter => letter.currentRecipient === role && isAnswerWaiting(letter));
+  // 답을 요청한 발령(taskId가 있는 우편)은 질문이 아니라 카드 발령이라 뺀다. 그 발령은 위 pending-cards가 거절한다.
+  const owes = waiting.filter(letter => letter.currentRecipient === role && isSleepingQuestion(letter));
   if (owes.length) {
     refusals.push(refusal('waiting-questions',
       `이 역할이 답할 질문 ${owes.length}통이 열려 있다 — 답한 뒤 다시 시도하거나 --force`, true, {count: owes.length}));

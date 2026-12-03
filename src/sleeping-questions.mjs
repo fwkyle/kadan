@@ -18,13 +18,15 @@ export const isAnswerWaiting = letter => letter?.expectReply === true && letter.
   !letter.replyFinal && !letter.notificationOnly && !letter.systemGenerated && Boolean(letter.currentRecipient);
 
 // 잠든 역할 앞 "질문"에는 발령을 넣지 않는다: 답을 요청한 발령(send --task --expect-reply, taskId가 있는 우편)도
-// 카드 발령이다. 감시기의 답 대기 목록·재우기 판정은 위 조건 그대로이고, 알림과 오늘 패널만 발령을 뺀다.
+// 카드 발령이다. 알림·오늘 패널·재우기 판정(waiting-questions)이 이 조건을 같이 쓴다(그 발령은 pending-cards가 거절한다).
+// 감시기의 답 대기 목록(놀고 있음·정체 판정)은 위 조건 그대로다.
 export const isSleepingQuestion = letter => isAnswerWaiting(letter) && letter.taskId == null;
 
 export const answerWaitingLetters = entries => waitingLetters(entries).filter(isSleepingQuestion);
 
-export const emptySleepScan = () => ({last: new Map(), launchCwd: new Map(), ended: new Set(), seq: new Map(),
-  notices: new Map(), scanned: 0});
+export const emptySleepScan = () => ({last: new Map(), launchCwd: new Map(), launchPid: new Map(), ended: new Set(),
+  seq: new Map(), notices: new Map(), scanned: 0});
+const pidOf = entry => entry?.panePid ?? entry?.rottiePid;
 
 // entries[state.scanned…]를 훑어 세션마다 마지막 수명 사건, 지금 세대를 띄운 작업 폴더, 역할마다 알림 기록을 모은다.
 // 위치(index)는 넘겨받은 배열 안의 자리다. 같은 배열에 이어 붙은 줄만 넘길 때 state를 다시 쓴다.
@@ -36,13 +38,20 @@ export function scanSleeping(entries, state = emptySleepScan()) {
       const seq = (state.seq.get(entry.session) ?? 0) + 1;
       state.seq.set(entry.session, seq);
       state.last.set(entry.session, {entry, index, seq});
-      // 작업 폴더는 지금 세대를 띄운 start(실행 명령이 있는 것)의 값이다. 살아 있는 세션을 다시 연 start(명령 없음)는
-      // 부른 쪽 폴더라 쓰지 않는다. 새 세대가 폴더 없이 떴거나 그 세대를 띄운 start를 모르면 과거 세대의 폴더를 지운다.
+      // 작업 폴더는 지금 세대를 띄운 start(실행 명령이 있는 것)의 값이다(role-conversation.mjs launchStart와 같은 판정).
+      // 살아 있는 세션을 다시 연 start(명령 없음, 같은 pane PID)는 부른 쪽 폴더라 쓰지 않고 띄운 start의 값을 그대로 둔다.
+      // 새 세대가 폴더 없이 떴거나 그 세대를 띄운 start를 모르면(종료 뒤 또는 다른 PID의 명령 없는 start) 과거 값을 지운다.
       if (entry.kind === 'stop') state.ended.add(entry.session);
       else {
-        const launched = typeof entry.cmd === 'string' && entry.cmd.trim();
-        if (launched && entry.cwd) state.launchCwd.set(entry.session, entry.cwd);
-        else if (launched || state.ended.has(entry.session)) state.launchCwd.delete(entry.session);
+        const launched = typeof entry.cmd === 'string' && entry.cmd.trim(), pid = pidOf(entry);
+        const samePane = pid != null && String(pid) === String(state.launchPid.get(entry.session));
+        if (launched) {
+          state.launchPid.set(entry.session, pid);
+          if (entry.cwd) state.launchCwd.set(entry.session, entry.cwd);
+          else state.launchCwd.delete(entry.session);
+        } else if (state.ended.has(entry.session) || !samePane) {
+          state.launchCwd.delete(entry.session);state.launchPid.delete(entry.session);
+        }
         state.ended.delete(entry.session);
       }
     } else if (entry?.kind === SLEEPING_NOTICE_KIND && entry.role) {

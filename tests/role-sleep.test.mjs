@@ -841,3 +841,20 @@ test('[31] 자기 세션 넘김: 잠재우기는 `kadan sleep <역할> --self-st
     ['stop', role, '--self-stop-tail', body]]);
   assert.equal(calls.every(args => args[0] === CLI), true);
 });
+
+// PR-2 2라운드(감독 결정 B, 검수 12ae6ec4-3): 답을 요청한 발령은 "답할 질문"이 아니라 카드 발령이다.
+// 알림·오늘 패널과 같은 통 수를 내도록 재우기의 waiting-questions에서도 뺀다. 그 발령은 pending-cards가 거절한다.
+test('[12ae6ec4-3·B] 답을 요청한 발령 한 통만 있는 역할을 재우면 pending-cards로 거절되고 waiting-questions에는 들지 않는다', () => {
+  const w = world(), role = w.add(), asker = w.add();
+  appendLedger({kind: 'send', mailId: 'd-1', dispatchId: 'd-1', role, session: `kadan-${role}`, taskId: 'card-a',
+    by: 'boss', expectReply: true}, w.home);
+  const refused = one(w.run([role]));
+  assert.deepEqual([refused.code, ...refused.also.map(other => other.code)], ['pending-cards']);
+  assert.deepEqual(refused.details, {cards: ['card-a']});
+  assert.deepEqual(w.stopped, []);
+  // 대조: 일반 질문(mail --expect-reply)이 같이 있으면 그 한 통만 waiting-questions로 센다.
+  new Mailbox(w.home, role).send({by: asker, message: '이 값이 맞나요?', expectReply: true, category: 'request'});
+  const both = one(w.run([role]));
+  assert.deepEqual([both.code, ...both.also.map(other => other.code)], ['pending-cards', 'waiting-questions']);
+  assert.deepEqual(both.also[0].details, {count: 1});
+});
