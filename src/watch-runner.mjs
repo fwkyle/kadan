@@ -445,7 +445,7 @@ export async function runWatch({
     const scoped = scope ? [...roles.observations].filter(([s])=>scope.sessions.has(s)) : [...roles.observations];
     // 죽은 세션만 확인한다: 일부러 끈 것이면 작업자 감시도 죽음 경보를 내지 않는다(감독 점검과 같은 판정).
     const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}] : [s,o]));
-    // 사람 선택 창(watch-choice-dialog.mjs): 읽은 모든 역할 화면에 결정식 판정을 돌린다(슈퍼감독·비서 제외 — 정기 점검 대상이 아니다).
+    // 사람 선택 창(watch-choice-dialog.mjs): 읽은 모든 역할 화면에 결정식 판정을 돌린다. 슈퍼감독·비서(excluded)는 계정 창만 다룬다.
     // 계정 창은 조건이 맞으면 여기서 자동 선택한다(자동 행동 보류 중에는 누르지 않는다). 슈퍼감독 프로필 표는 창이 보인 주기에만 필요하고,
     // 원장 길이가 그대로면 다시 만들지 않는다(dialogExclusion — 거르지 않은 원장 배열 mailEntries의 길이가 기준이다).
     const choice = observationError ? {alerts:[], sessions:new Set(), handled:new Set()} : await choiceWatch.tick({

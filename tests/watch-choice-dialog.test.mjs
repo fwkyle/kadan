@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {runWatch} from '../src/watch-runner.mjs';
-import {ChoiceDialogWatch, ACCOUNT_USER_ALERT_ID, ACCOUNT_COPY_SAMPLES, writeAccountCopySample} from '../src/watch-choice-dialog.mjs';
+import {ChoiceDialogWatch, ACCOUNT_USER_ALERT_ID, ACCOUNT_COPY_SAMPLES, CHOICE_DIALOG_CYCLES, writeAccountCopySample}
+  from '../src/watch-choice-dialog.mjs';
 import {ACCOUNT_COPY_OFF} from '../src/account-copy.mjs';
 import {formatAlertBody, itemizedAlert, seedAlertState} from '../src/watch-alert-body.mjs';
 import {explainAlertRoute, dedupAlerts} from '../src/watch.mjs';
@@ -141,17 +142,98 @@ test('경보를 받을 감독이 선택 창에 걸려 있으면 그 창에 넣�
   assert.deepEqual(boss.opened(accountId(BOSS)).map(a => a.recipient), [TOP]);
   assert.deepEqual(boss.sent.filter(m => m.role === BOSS), []);
   assert.deepEqual(boss.alerts.find(a => a.id === ACCOUNT_USER_ALERT_ID).dialogRoles, [BOSS, W1]);
-  // 최상위(슈퍼감독)까지 선택 창이면: 슈퍼감독 화면은 판정 대상이 아니지만 그 창에도 넣지 않는다. 역할별 경보는 따로 보내지 않고 묶음 1통뿐이다.
+  // 최상위(슈퍼감독)까지 계정 창이면: 그 창에도 넣지 않는다. 슈퍼감독은 역할별 경보 없이 묶음에만 담기고, 받을 창이 없는
+  // 다른 역할별 경보도 따로 보내지 않아 묶음 1통뿐이다.
   const all = await simulate({screens: {[W1]: dialog, [BOSS]: dialog, [TOP]: dialog}});
   assert.deepEqual(all.sent, []);
   assert.equal(all.notices.length, 1);
-  assert.deepEqual(all.opened(accountId(TOP)), [], '슈퍼감독은 대상이 아니다');
+  assert.deepEqual(all.opened(accountId(TOP)), [], '슈퍼감독은 역할별 경보가 없다');
+  assert.deepEqual(all.alerts.find(a => a.id === ACCOUNT_USER_ALERT_ID).dialogRoles, [BOSS, TOP, W1]);
   assert.deepEqual(all.opened(accountId(W1)).map(a => [a.recipient, a.delivered, a.route.basis]), [[null, false, 'account-user-bundle']]);
 });
 
-test('슈퍼감독 프로필 역할과 비서는 판정 대상이 아니다(정기 점검 제외 그대로)', async () => {
-  const r = await simulate({screens: {[BOSS]: () => S.ACCOUNT_A}, profiles: {[BOSS]: 'super'}});
-  assert.deepEqual(r.alerts, []);
+// 슈퍼감독·비서(2026-12-03): 계정 창만 다룬다. 세 꼴 — 프로필 슈퍼감독, 프로필 기록 없는 최상위(위치), 프로필 비서(claude 실행기).
+const EXCLUDED = [
+  ['프로필 슈퍼감독', BOSS, {[BOSS]: 'super'}],
+  ['최상위 슈퍼감독', TOP, {}],
+  ['비서', BOSS, {[BOSS]: 'secretary'}],
+];
+
+test('슈퍼감독·비서의 일반 선택 창은 판정 대상이 아니다: 주기가 이어져도 경보·키 없음', async () => {
+  for (const [name, role, profiles] of EXCLUDED) {
+    const claude = fakeClaude([role]);
+    const r = await simulate({screens: {[role]: () => S.genericDialog()}, profiles, copy: claude.copy, until: CHOICE_DIALOG_CYCLES + 4});
+    assert.deepEqual(r.alerts, [], name);
+    assert.deepEqual(claude.panes.get(role).keys, [], name);
+    assert.deepEqual(r.keys, [], name);
+    assert.deepEqual(r.records.filter(e => e.kind === 'account-copy'), [], name);
+    assert.deepEqual(r.sent.filter(m => /선택 창/u.test(m.message)), [], name);
+  }
+});
+
+test('슈퍼감독·비서의 계정 창도 자동 선택한다: 같은 키 순서, 시도 줄 + accepted, 알림 없음', async () => {
+  for (const [name, role, profiles] of EXCLUDED) {
+    const claude = fakeClaude([role]);
+    const r = await simulate({screens: {[role]: claude.screens[role]}, profiles, copy: claude.copy});
+    assert.deepEqual(claude.panes.get(role).keys, ['Down', 'Down', 'Enter', 'Up', 'Enter'], name);
+    assert.deepEqual(claude.panes.get(role).entered, [COPY, 'Continue'], name);
+    const rows = r.records.filter(e => e.kind === 'account-copy');
+    assert.deepEqual(rows.map(e => [e.role, e.session, e.phase ?? e.result]),
+      [[role, `kadan-${role}`, 'attempt'], [role, `kadan-${role}`, 'accepted']], name);
+    assert.deepEqual([r.alerts, r.sent, r.notices], [[], [], []], name);
+  }
+});
+
+test('슈퍼감독·비서의 계정 창 자동 선택이 안 되면(꺼짐·실패) 사용자 묶음 1통뿐: 역할별 경보·재발송·퇴역 없음', async t => {
+  const off = path.join(HOME, ACCOUNT_COPY_OFF);
+  t.after(() => fs.rmSync(off, {force: true}));
+  for (const outcome of ['skipped:switch-off', 'failed:enter-ignored']) {
+    for (const [kind, role, profiles] of EXCLUDED) {
+      const name = `${kind} ${outcome}`;
+      const claude = fakeClaude([role]);
+      if (outcome === 'skipped:switch-off') fs.writeFileSync(off, '');
+      else {
+        fs.rmSync(off, {force: true});
+        const key = claude.copy.key;
+        claude.copy.key = (r, keyName, pid, verify) => {
+          if (keyName === 'Enter') { verify(); claude.panes.get(r).keys.push(keyName); return; }
+          key(r, keyName, pid, verify);
+        };
+      }
+      // 20주기: 정체 5분·놀고 있음 15분을 넘겨도 그 역할의 같은 화면을 다른 길로 알리지 않는다(발령받은 작업자의 경보는 따로다).
+      const r = await simulate({screens: {[role]: claude.screens[role]}, profiles, copy: claude.copy, until: 20});
+      assert.deepEqual(r.records.filter(e => e.kind === 'account-copy' && e.result).map(e => `${e.result}:${e.reason}`), [outcome], name);
+      assert.deepEqual(r.alerts.map(a => [a.id, a.recipient, a.delivered, a.minute, a.dialogRoles]),
+        [[ACCOUNT_USER_ALERT_ID, '@user', true, 0, [role]]], name);
+      assert.equal(r.notices.length, 1, name);
+      assert.deepEqual(r.sent.filter(m => m.role === role || m.message.includes(`kadan-${role} `)), [], name);
+      assert.deepEqual(r.sent.filter(m => /계정 창|선택 창/u.test(m.message)), [], name);
+      assert.deepEqual(r.keys.filter(k => k[1] === role), [], name);
+      assert.deepEqual(r.records.filter(e => e.kind === 'alert' && e.id.startsWith('choice-dialog:') && e.resolved), [], name);
+      assert.deepEqual(r.records.filter(e => e.kind === 'alert' && e.alertKind === '감시제외'), [], name);
+      assert.deepEqual(r.others.filter(a => a.session === `kadan-${role}`), [], name);
+    }
+  }
+});
+
+test('슈퍼감독·비서의 계정 창: 자동 행동 보류 중이면 누르지 않고 묶음만, 보류가 풀리면 누른다', async () => {
+  const claude = fakeClaude([BOSS]);
+  const watch = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {}});
+  const observations = () => new Map([[`kadan-${BOSS}`, {role: BOSS, alive: true, pid: 1, expectedPid: 1, harness: 'claude',
+    screen: claude.screens[BOSS](0), startedAt: stamp(0)}]]);
+  let previous = [], notified = [];
+  for (let cycle = 0; cycle < 4; cycle++) {
+    const out = await watch.tick({observations: observations(), autoAllowed: false, excluded: () => true});
+    assert.deepEqual(out.alerts.map(a => [a.id, a.session, a.dialogRoles]), [[ACCOUNT_USER_ALERT_ID, undefined, [BOSS]]]);
+    assert.deepEqual([...out.handled], [`kadan-${BOSS}`]);
+    notified = notified.concat(dedupAlerts(previous, out.alerts).notify);
+    previous = out.alerts;
+  }
+  assert.equal(notified.length, 1);
+  assert.deepEqual(claude.panes.get(BOSS).keys, []);
+  const resumed = await watch.tick({observations: observations(), excluded: () => true});
+  assert.deepEqual(resumed.alerts, []);
+  assert.equal(claude.panes.get(BOSS).keys.length, 5);
 });
 
 test('대기 표시로 감시 범위에서 빠진 작업자의 계정 창도 본다: 3주기 동안 경보는 한 번뿐이다', async () => {
