@@ -13,7 +13,7 @@ import {setArchivedSync, botSecrets} from './thread-archive.mjs';
 import {WorkStore} from './work-store.mjs';
 import {buildWorkStatus} from './work-status-message.mjs';
 import {postPolicy} from './notify-policy.mjs';
-import {Mailbox, SECRETARY} from './mailbox.mjs';
+import {copyToSecretary} from './secretary-copy.mjs';
 
 export const DISCORD_LIMIT = 2000;
 export const SUPPRESS_NOTIFICATIONS = 4096;
@@ -506,33 +506,12 @@ function deliverToUser(message, spawn, opts = {}) {
   return result;
 }
 
-// ---------- 비서 우편함 사본 ----------
-// kyle에게 "새 경보 알림"이 나가는 순간마다 비서 우편함에 짧은 사본 1통을 남긴다(kyle이 로티 비서 탭을 보는 길).
-// 디코 설정·성공 여부와 무관하다: 사본 판정은 게시 정책(postPolicy)과 중복 판정만 같은 기준으로 따로 본다.
-// 일반 미확인 우편이라 감시기의 미확인 우편 재안내 대상이다(notificationOnly 아님). 원 경보의 결과·기록은 건드리지 않는다.
-export const SECRETARY_COPY_NOTE = 'kyle에게 간 경보의 사본입니다. kyle이 물으면 요약해 답하고, 다른 역할을 깨우거나 고치지 마세요.';
-
-// opts.targetRoles: 경보가 가리키는 역할들(계정 창 묶음은 여럿). 비서만 가리키면 사본이 없다 — kyle이 비서 탭에서 이미 본다.
-export function shouldCopyToSecretary(opts, result) {
-  if (opts.kind !== 'alert' || result.duplicate || result.skipped) return false;
-  if (!postPolicy(opts).post) return false;
-  const roles = opts.targetRoles;
-  return !(Array.isArray(roles) && roles.length > 0 && roles.every(role => role === SECRETARY));
-}
-
-function copyToSecretary(message, opts, result) {
-  if (!shouldCopyToSecretary(opts, result)) return;
-  try {
-    const home = opts.home ?? ledgerHome();
-    new Mailbox(home, SECRETARY).send({by: 'watch', category: 'report', message: `${message}\n\n${SECRETARY_COPY_NOTE}`});
-  } catch (error) {
-    // 사본 실패가 원 경보를 바꾸지 않는다: 새 경보·재시도 없이 한 줄만 남긴다.
-    try { process.stderr.write(`kadan: 비서 우편함 사본 실패(${scrubSecrets(error.message)})\n`); } catch { /* 출력도 막히면 조용히 */ }
-  }
-}
-
+// 사용자에게 새 경보가 나가면 비서 우편함에도 사본 1통(secretary-copy.mjs). deferSecretaryCopy: 사본 저장을 부른 쪽이 원 기록을 쓴 뒤로 미룬다
+// (결과의 secretaryCopy()를 부른다. 사본 실패·지연이 원 기록을 막지 않게).
 export function notifyUser(message, spawn, opts = {}) {
   const result = deliverToUser(message, spawn, opts);
-  copyToSecretary(message, opts, result);
+  const copy = () => { try { copyToSecretary(message, opts, result, {home: opts.home ?? ledgerHome(), now: (opts.now ?? Date.now)()}); } catch { /* 홈 해석 실패도 원 경보를 바꾸지 않는다 */ } };
+  if (opts.deferSecretaryCopy === true) return {...result, secretaryCopy: copy};
+  copy();
   return result;
 }

@@ -234,7 +234,7 @@ export class WatchReports {
         // Wingman 전달이 확실히 실패하면 원래 수신자(사용자)에게 올린다.
         const upper=route.basis===WINGMAN_BASIS?'@user':failureEscalation(recipient,routes,live,request.superRole,parents);
         if (!held&&delivery==='not-sent'&&upper&&upper!==recipient&&recipient!=='@user') {
-          try { this.send(upper,`[${watchAILabel(request.source)}] 보고 전달 실패 · ${recipient}에게 전달하지 못했습니다. ${message}`); escalation={recipient:upper,delivery:'sent'}; }
+          try { this.send(upper,`[${watchAILabel(request.source)}] 보고 전달 실패 · ${recipient}에게 전달하지 못했습니다. ${message}`,...(upper==='@user'?[{targetRoles:[request.role]}]:[])); escalation={recipient:upper,delivery:'sent'}; }
           catch(e) { escalation={recipient:upper,delivery:e.delivery??'unknown'}; }
         }
       }

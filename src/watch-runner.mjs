@@ -1185,7 +1185,9 @@ export async function runWatch({
             let escalationTarget = failureRecipient;
             let escalationDelivered = false;
             try {
-              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`);
+              // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게). 키·창은 기존대로 없다.
+              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+                alert.dialogRoles ?? (alert.role ? [alert.role] : undefined));
               escalationDelivered = true;
               alertRecipients.set(alert.id, failureRecipient);
               deliveryFailures.set(alert.id, escalation);
