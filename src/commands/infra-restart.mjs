@@ -133,6 +133,15 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     else delete state[LEFTOVER_KEY];
     if (JSON.stringify(state[LEFTOVER_KEY] ?? null) !== before) writeState(state);
   };
+  // 감시기를 띄우고, 같은 이름 프로세스가 남아 띄우지 못했으면('reused') 남은 PID를 결과 글에 싣는다. 재시작 본체가 이 글을 실패 글·
+  // 알림·원장 기록에 그대로 옮긴다. 판단은 바꾸지 않는다(새로 띄우지 않는다) — 무엇을 확인·끄면 풀리는지만 보이게 한다.
+  const startWatchReporting = (running, outsidePids) => {
+    const result = startWatch({ running, outsidePids });
+    if (result !== "reused") return result;
+    let pids = [];
+    try { pids = running().map((p) => p.pid); } catch { /* 목록을 다시 읽지 못하면 PID 없이 지금 글 그대로 */ }
+    return pids.length ? `reused: 남은 같은 이름 프로세스 PID ${pids.join(", ")} — 운영 감시기인지 확인 뒤 끄고 다시 kadan restart watch` : result;
+  };
   const flags = {};
   let fixedPort = port;
   const requestPort = () => fixedPort ??= dashboardRequestPort({ home, flags, env });
@@ -169,11 +178,11 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
         if (!watchOwnedAtStop.known || !now.known) {
           // 소속을 모른다: 같은 이름 프로세스를 세션 밖으로 확정하지 않는다. 모두 "이미 도는 감시기"로 세고 제외 목록은 비운다.
           watchOutsiders = [];
-          return startWatch({ running: () => watchProcesses(), outsidePids: [] });
+          return startWatchReporting(() => watchProcesses(), []);
         }
         const owned = new Set([...watchOwnedAtStop.pids, ...now.pids, ...kept.map((entry) => entry.pid)]);
         watchOutsiders = procs.filter((p) => !owned.has(p.pid)).map((p) => p.pid);
-        return startWatch({ running: () => watchProcesses().filter((p) => owned.has(p.pid)), outsidePids: watchOutsiders });
+        return startWatchReporting(() => watchProcesses().filter((p) => owned.has(p.pid)), watchOutsiders);
       }
       const cmd = launchCmd();
       setCleanInfraDashboard(true);   // 재시작이 만드는 대시보드만 자식 쪽 환경 고정(사람의 up 경로는 안 건드림)
