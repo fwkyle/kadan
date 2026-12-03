@@ -447,6 +447,8 @@ kadan start <역할> --profile worker --difficulty hard --fallback N --reason <�
 
 ## 비서 자리
 
+> `machine` 칸이 있는 파일에서는 이 절의 "활성 프리셋"을 `machine`으로 읽는다: 비서 자리 값은 `machine.roles.secretary`에 있고 활성 프리셋을 바꿔도 그대로다([기계 공통 자리](#기계-공통-자리-machine-칸)).
+
 비서의 모델·추론 강도를 다른 역할처럼 실행 모델 설정에서 정하는 선택 칸이다(2026-11-19 [kyle]). 지금까지는 비서가 설정의 역할이 아니어서, 비서 안에서 `/model`로 바꿔도 다음에 다시 열릴 때 처음 시작 명령의 모델·강도로 돌아갔다.
 
 ```sh
@@ -743,7 +745,7 @@ kadan start <역할> --profile worker --fallback 2 --reason "1순위 429 확인"
 
 감시 AI(작업 감시AI·감독 관찰AI)는 사람이 띄우는 세션이 아니라 감시기(`kadan watch`)가 `scripts/watch-judge.sh`로 부르는 일회성 호출이다. 번호를 골라 줄 사람이 없으므로, 감시 AI의 폴백은 감시기가 스스로 내려간다(2026-10-03 [kyle] 결정 — 9/20 이후 실패가 모두 공급자 접속 장애·연결 끊김이었다).
 
-- 설정: 활성 프리셋의 `roles.watch`가 1순위, `fallback.watch`가 폴백 순서다. 명령은 `kadan runners set watch …`·`kadan runners fallback watch --set …`, 대시보드는 '실행 모델'의 **감시 AI** 줄이다. 프리셋을 바꾸면 감시 AI 값도 그 프리셋 것으로 바뀐다.
+- 설정: 활성 프리셋의 `roles.watch`가 1순위, `fallback.watch`가 폴백 순서다(`machine` 칸이 있는 파일에서는 활성 프리셋이 아니라 `machine.roles.watch`·`machine.fallback.watch` — [기계 공통 자리](#기계-공통-자리-machine-칸)). 명령은 `kadan runners set watch …`·`kadan runners fallback watch --set …`, 대시보드는 '실행 모델'의 **감시 AI** 줄이다. 프리셋을 바꾸면 감시 AI 값도 그 프리셋 것으로 바뀐다.
 - 실행기는 `codex`만 받는다. `watch-judge.sh`가 `codex exec`로 부르기 때문이다. 다른 실행기용 비대화 명령(어댑터)은 만들지 않는다. 작업자↔검수자 계열 규칙은 감시 AI에 적용하지 않는다. 정책 차단(`block --roles watch`)은 적용한다.
 - 호출 순서: 감시기는 AI를 부를 때마다 설정 파일을 새로 읽어 `[1순위, 폴백…]`을 만들고, 1순위부터 `KADAN_JUDGE_MODEL`·`KADAN_JUDGE_EFFORT`를 채워 부른다. 1순위 포함 **최대 3개**까지만 시도한다.
 - **내려가는 조건: 그 모델이 응답하지 못한 경우만** — 호출 결과가 시간 초과(`timeout`) 또는 호출 실패(`call-failed`, 종료 코드 ≠ 0). 보고 누락·불완전(`report-missing`·`report-incomplete`)은 모델이 돌았는데 지시를 어긴 것이라 내려가지 않는다. 감시 종료·대상 제외로 취소되면(`cancelled`) 멈춘다. 오류 문구는 아래 인터넷 없음 한 가지만 본다.
@@ -760,7 +762,7 @@ kadan start <역할> --profile worker --fallback 2 --reason "1순위 429 확인"
 
 시니어는 감독이 판단을 앞두고 한 번 부르는 자문이다. 기본은 대화창(codex·agy)이며 로티에서 읽기 전용으로 볼 수 있다. 기존 호출은 `$KADAN_HOME/senior-mode`에 `headless`를 적어 선택한다. 헤드리스는 codex만 부르고(`scripts/senior.sh`), 등록 목록에 agy가 있으면 아무도 부르지 않는다 — agy는 대화창으로만 부른다(2026-11-18 [kyle]). 시니어는 실행기 표의 `exec` 틀을 쓰지 않는다. [시니어](senior.md)
 
-- 설정: 활성 프리셋의 `roles.senior`는 **최대 2명 목록**(`{runner, model, effort}`)이다(2026-10-22 [kyle] 승인). 옛 단일 객체는 1명 목록으로 읽고 다음 저장 때 목록으로 남는다. 명령은 `kadan runners set senior --set "실행기:모델[:강도],…" --revision N --reason …`(최대 2명, 각 항목은 한 명 등록과 같은 검사, 같은 실행기+모델 중복·3명 이상 거절)이고, 한 명이면 기존 `--runner codex --model … [--effort …]`가 된다(목록이 그 한 명으로 바뀐다). 대시보드는 '실행 모델'의 **시니어** 줄(등록 목록)과 '시니어 바꾸기'(추가·삭제·위로·아래로)다. 값이 없으면 `kadan senior`가 거절한다(기본 모델 없음). 감독이 `kadan senior`를 부르면 **등록된 전원에게 동시에** 묻는다.
+- 설정: 활성 프리셋의 `roles.senior`는 **최대 2명 목록**(`{runner, model, effort}`)이다(2026-10-22 [kyle] 승인). `machine` 칸이 있는 파일에서는 활성 프리셋이 아니라 `machine.roles.senior`다([기계 공통 자리](#기계-공통-자리-machine-칸)). 옛 단일 객체는 1명 목록으로 읽고 다음 저장 때 목록으로 남는다. 명령은 `kadan runners set senior --set "실행기:모델[:강도],…" --revision N --reason …`(최대 2명, 각 항목은 한 명 등록과 같은 검사, 같은 실행기+모델 중복·3명 이상 거절)이고, 한 명이면 기존 `--runner codex --model … [--effort …]`가 된다(목록이 그 한 명으로 바뀐다). 대시보드는 '실행 모델'의 **시니어** 줄(등록 목록)과 '시니어 바꾸기'(추가·삭제·위로·아래로)다. 값이 없으면 `kadan senior`가 거절한다(기본 모델 없음). 감독이 `kadan senior`를 부르면 **등록된 전원에게 동시에** 묻는다.
 - 실행기는 안전 허용 목록(`SENIOR_SAFE_RUNNERS`, 지금 `codex`·`agy`)에 든 것만 받는다. agy는 대화창 + 도구 없는 에이전트(`--agent kadan-noexec`, 실행 꼴은 코드에 고정)로 부르며, 카드 저장소(git·안전한 경로)는 `--add-dir`로 읽기 전용으로 읽는다. 강도는 넘기지 않는다(모델 이름이 정한다). 첫 호출에 그 홈의 고정 작업 폴더(`$KADAN_HOME/senior-agy`) 신뢰 창을 한 번 지나 사용자 agy 신뢰 목록에 그 폴더 하나가 더해진다([시니어](senior.md#agy-대화창)). 저장(`runners set senior`)과 호출(`kadan senior --runner`)이 같은 검사로 거절한다. 작업자↔검수자 계열 규칙은 적용하지 않고, 정책 차단(`block --roles senior`)은 호출 때 골라 부른 모델에도 적용한다.
 - **호출 때 고르기**: `kadan senior … [--runner <실행기> --model <모델>]`은 **등록된 시니어 중 한 명만** 고른다. 등록 밖의 모델은 거절하고 등록 목록을 보인다. 설정은 그대로다([시니어](senior.md)). 카드 글은 외부로 보내기 전에 `scrubForAI`로 웹훅 주소·토큰 모양을 가린다.
 - **폴백이 없다.** `runners fallback senior`는 거절한다. 두 시니어는 폴백이 아니라 동등하고, 감독이 명령으로 부르고 한도·실패(시간 초과·호출 실패·빈 답)를 칸마다 그 자리에서 보므로 자동으로 내려갈 이유가 없다. 재시도도 없다.
@@ -778,7 +780,7 @@ kadan start <역할> --profile worker --fallback 2 --reason "1순위 429 확인"
 
 설명 AI(`explain`)는 대시보드 카드의 요약 칸(`card brief`)을 싼 AI가 채우게 하는 역할이다(2026-10-15 [kyle]). 세션이 아니라 감시기(`kadan watch`)가 사건이 난 카드에만 한 번씩 부르는 일회성 호출이다. **감시 AI가 아니다**: 판정·보고·알림을 하지 않고 요약 줄만 쓰며, 감시 AI와 자리·모델·기록을 나누지 않는다.
 
-- 설정: 활성 프리셋의 `roles.explain`이 1순위, `fallback.explain`이 대체 후보다. 1순위 포함 **최대 2개**(대체 후보는 1개)다. 명령은 `kadan runners set explain …`·`kadan runners fallback explain --set …`, 대시보드는 '실행 모델'의 **설명 AI** 줄이다.
+- 설정: 활성 프리셋의 `roles.explain`이 1순위, `fallback.explain`이 대체 후보다(`machine` 칸이 있는 파일에서는 활성 프리셋이 아니라 `machine.roles.explain`·`machine.fallback.explain` — [기계 공통 자리](#기계-공통-자리-machine-칸)). 1순위 포함 **최대 2개**(대체 후보는 1개)다. 명령은 `kadan runners set explain …`·`kadan runners fallback explain --set …`, 대시보드는 '실행 모델'의 **설명 AI** 줄이다.
 - 실행기는 codex로 묶지 않는다. **실행기 표에 `exec` 틀이 있는 실행기만** 고를 수 있다(없으면 저장 거절). 강도는 그 `exec` 틀에 `{effort}`가 있을 때만 받는다. 작업자↔검수자 계열 규칙은 적용하지 않고 정책 차단(`block --roles explain`)은 적용한다. 감시 AI의 codex 고정은 그대로다. 시니어는 안전 허용 목록(`codex`·`agy`)에 든 실행기만 받는다.
 - 코드에는 실행기 이름이 없다. `runners.<실행기>.exec` 틀을 채워 빈 작업 폴더(`<KADAN_HOME>/explain-ai-work`)에서 실행하고, `execField`가 가리키는 필드(없으면 표준 출력 전체)를 답으로 읽는다. **카드 글은 명령 문자열에 글자로 끼워 넣지 않는다**(2026-10-15 검수 F1): `{prompt}` 자리는 셸 변수 참조 `"$KADAN_EXPLAIN_PROMPT"`로 채우고 글은 그 프로세스의 환경변수로만 넘긴다. 셸은 변수 값을 다시 해석하지 않으므로 명령 치환·백틱·따옴표·줄바꿈이 든 카드 글도 원문 그대로 전달된다(따옴표 처리로 막는 방식은 틀 작성자가 `"{prompt}"`로 쓰면 깨진다). `{prompt}`가 없는 틀은 표준 입력으로 보낸다. 명령줄(`ps`)에는 글이 나오지 않는다. 자리 채우기는 한 번에 처리해 `$&` 같은 글자나 값 안의 `{cwd}`가 바뀌지 않는다.
 - 표준 출력·표준 오류는 합쳐 1MiB까지만 받는다. 넘으면 그 프로세스 묶음을 끝내고 사유(`output-limit`)만 기록하며 줄을 쓰지 않고 대체 후보로 내려가지 않는다(설명 AI 경로만, 감시 AI는 그대로).
