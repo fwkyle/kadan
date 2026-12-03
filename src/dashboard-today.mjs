@@ -12,7 +12,7 @@
 //  - 잠든 역할 앞 답 대기 질문(mine.sleepingQuestions): 원장이 바뀐 조회에서 새로 붙은 줄만 훑어 잠든 역할을 가린다.
 //    잠든 역할이 하나도 없거나 감시 주기 줄(순회·범위)만 붙었으면 거기서 끝난다(우편을 보지 않는다). 그 밖에는 답 대기
 //    우편 목록을 한 번 만든다 — 우편 투영은 원장 길이에 비례한다(가짜 원장 실측 2026-12-04: 7만 줄 약 29ms,
-//    70만 줄 약 330ms. 새 줄 훑기는 0.01ms 아래). 같은 원장 배열이면 투영을 다시 쓴다(mailbox-state.mjs).
+//    70만 줄 약 330ms. 새 줄 훑기는 0.03ms 아래). 같은 원장 배열이면 투영을 다시 쓴다(mailbox-state.mjs).
 import path from 'node:path';
 import {databaseIdentity, readStream, storageMode, storageSnapshot} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
