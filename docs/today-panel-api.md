@@ -58,12 +58,13 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 
 - 업무·카드·원장을 읽지 못했을 때 빈 목록이나 0을 주지 않는다(503). 받는 쪽은 직전 값을 그대로 두고 "못 읽음"을 보인다.
 - 원장에 손상된 줄이 있으면 두 창구 모두 503이다(일부 칸만 비워 200으로 답하지 않는다). 원장을 읽지 않는 `project` 0개 요청만 예외로 200 빈 결과다(아래 "프로젝트 거르기").
-- 일부만 모를 때는 200이고 그 수만 `null`이다. `null`이 되는 경우는 아래 두 가지뿐이다.
+- 일부만 모를 때는 200이고 그 수만 `null`이다. `null`이 되는 경우는 아래 세 가지뿐이다.
 
 | 칸 | `null`이 되는 때 | 그때 나머지 |
 | --- | --- | --- |
 | `mine.decisions.count` | 결정 기록을 읽지 못함 | `mine.decisions.items`는 `[]` |
 | `attention.stuck.count` | 세션 생존 목록을 읽지 못함(살아 있는지 모르면 진행 중 실행이 모두 막힘으로 보이므로 수를 내지 않는다) | 다른 칸은 그대로 계산 |
+| `mine.sleepingQuestions.count` | 잠든 역할이 있는데 우편 상태를 만들지 못함(같은 우편 ID가 두 번 있는 원장 등. 손상된 줄이 있으면 위 규칙대로 503이다) | `mine.sleepingQuestions.items`는 `[]`, 다른 칸은 그대로 계산 |
 
 - `mine.turnWaits.count`와 `attention.alerts.count`는 타입이 `수 | null`이지만 지금 약속에서 `null`이 되는 경우가 없다
   (재료를 못 읽거나 원장에 손상된 줄이 있으면 503).
@@ -155,6 +156,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | 실행(막힌 것 세기) | 그 실행 카드에 적힌 저장소 경로. 업무에 연결됐는지와 상관없다 |
 | 결정 | (1) 결정에 업무가 적혀 있으면(결정이 막고 있는 업무) **그 업무**의 경로. 카드가 다른 저장소여도 업무가 우선이다. (2) 업무가 없고 카드가 있으면 **그 카드**의 경로. (3) 업무도 카드도 없는 채팅 결정은 어느 프로젝트에도 속하지 않아 이 창구에서 세지 않는다. (4) 적힌 업무·카드를 찾지 못하면 세지 않는다 |
 | 경보 | 경보에는 저장소가 없다. 범위 안의 끝나지 않은 업무의 책임 감독과, 범위 안의 끝나지 않은 실행을 맡은 역할을 모아, 경보의 대상 역할이나 받는 사람이 그 안에 있으면 센다 |
+| 잠든 역할 앞 질문 | 그 역할을 재울 때 기록한 저장소 뿌리(`kadan sleep`이 남긴 값). 그 값이 없는 역할(git 저장소 밖 작업 폴더)은 그 역할을 띄운 작업 폴더. 둘 다 없으면 세지 않는다 |
 
 - **`project`가 0개면 전체가 아니라 빈 결과다.** 저장소를 읽지 않고 200으로 답하며, 이 규칙이 읽기 실패·원장 손상(503)보다 먼저다(그런 상태여도 200 빈 결과다. 403·405와 저장소가 없는 503만 이보다 앞이다): 모든 `count`는 `0`
   (`mine.decisions.count`도 `null`이 아니라 `0`), 모든 `items`는 `[]`, `mine.merges.count`만 `null`이다.
@@ -197,6 +199,11 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | `…items[].title` | 글자 | `"검색 속도"` | 늘 있음 | 업무 제목 |
 | `…items[].since` | 시각 | `"2026-12-02T01:00:00.000Z"` | 늘 있음 | 차례가 사용자에게 넘어온 시각 |
 | `mine.merges.count` | 수 \| null | `null` | **지금은 늘 `null`** | 머지 대기 수. "미룬 칸" 참고 |
+| `mine.sleepingQuestions.count` | 수 \| null | `3` | `0`. 우편 상태를 만들지 못하면 `null`("오류"의 `null` 표) | 잠든 역할(`kadan sleep`으로 재운 역할) 앞으로 답을 기다리는 질문(`--expect-reply`)의 **통 수 합** — 역할 수가 아니다. 범위 안의 잠든 역할만 센다. 답이 달리거나 취소된 질문, 일반 우편·발령·기록용 알림, 잠든 역할이 묻는 질문은 세지 않는다. 역할을 깨우거나 `kadan stop`으로 끝내면 다음 조회부터 빠진다. 감시기의 맥 알림이 갔는지와는 무관하게 조회 시점의 상태에서 센다 |
+| `mine.sleepingQuestions.items` | 배열(20개까지) | 아래 | `[]` | 역할마다 한 칸. `oldestAt` 오름차순(오래 기다린 것 먼저), 다음 키는 `role` |
+| `…items[].role` | 글자 | `"app-감독"` | 늘 있음 | 잠든 역할 이름. 깨우는 명령은 `kadan wake <role>` |
+| `…items[].count` | 수 | `2` | 늘 있음(1 이상) | 그 역할 앞의 답 대기 질문 통 수 |
+| `…items[].oldestAt` | 시각 \| null | `"2026-12-02T02:10:00.000Z"` | `null` | 그 가운데 가장 오래된 질문을 보낸 시각 |
 
 `attention`:
 
@@ -262,7 +269,10 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
        "requestedBy": "app-감독", "at": "2026-12-02T03:50:00.000Z", "merge": false}]},
     "turnWaits": {"count": 1, "items": [
       {"workKey": "app/work-search", "title": "검색 속도", "since": "2026-12-02T01:00:00.000Z"}]},
-    "merges": {"count": null}
+    "merges": {"count": null},
+    "sleepingQuestions": {"count": 3, "items": [
+      {"role": "app-감독", "count": 2, "oldestAt": "2026-12-02T02:10:00.000Z"},
+      {"role": "app-검수자", "count": 1, "oldestAt": "2026-12-02T03:05:00.000Z"}]}
   },
   "attention": {"alerts": {"count": 0}, "stuck": {"count": 0}},
   "open": {"count": 2, "items": [

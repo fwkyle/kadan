@@ -29,7 +29,7 @@ import {TARGETS} from './revive.mjs';
 
 // 거절·실패는 문장과 함께 분류 칸(wake)을 싣는다: {result: 'refused'|'failed', code, details}.
 // `kadan wake --json`의 코드는 이 칸에서만 나온다(문장을 대조하지 않는다 — 문장은 바뀔 수 있다).
-// 낱말은 재우기(sleep-check.mjs)와 같은 것을 쓰고, 목록은 docs/commands.md의 깨우기 코드 표에 있다.
+// 낱말은 재우기(sleep-check.mjs)와 같은 것을 쓰고, 목록은 docs/commands.md의 `kadan wake` 줄에 있다.
 const tagged = (error, code, details = {}, result = 'refused') =>
   Object.assign(error instanceof Error ? error : new Error(String(error)), {wake: {result, code, details}});
 const fail = (message, code = 'internal', details = {}, result = 'refused') => {

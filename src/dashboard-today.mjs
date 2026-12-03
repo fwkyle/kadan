@@ -10,8 +10,9 @@
 //    그 뒤 카드 상태(카드 수 + 관련 사건 수)와 범위 집계(업무 수 + 카드 수)를 메모리에서 다시 계산한다. 이 구간은 자료에 비례한다.
 //  - 처음·DB 파일 교체·10분 안전망: 전체를 읽는다.
 //  - 잠든 역할 앞 답 대기 질문(mine.sleepingQuestions): 원장이 바뀐 조회에서 새로 붙은 줄만 훑어 잠든 역할을 가린다.
-//    잠든 역할이 하나도 없으면 거기서 끝난다(우편을 보지 않는다). 있으면 답 대기 우편 목록을 한 번 만든다 — 우편 투영은
-//    원장 길이에 비례하고(10배면 10배), 같은 원장 배열이면 투영을 다시 쓴다(mailbox-state.mjs).
+//    잠든 역할이 하나도 없거나 감시 주기 줄(순회·범위)만 붙었으면 거기서 끝난다(우편을 보지 않는다). 그 밖에는 답 대기
+//    우편 목록을 한 번 만든다 — 우편 투영은 원장 길이에 비례한다(가짜 원장 실측 2026-12-04: 7만 줄 약 29ms,
+//    70만 줄 약 330ms. 새 줄 훑기는 0.01ms 아래). 같은 원장 배열이면 투영을 다시 쓴다(mailbox-state.mjs).
 import path from 'node:path';
 import {databaseIdentity, readStream, storageMode, storageSnapshot} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
@@ -48,6 +49,8 @@ const MAX_SCOPES = 8, MAX_HISTORIES = 8;
 const KST_MS = 9 * 3_600_000, DAY_MS = 24 * 3_600_000;
 const LEDGER_STREAMS = new Set(['ledger.jsonl', ...Object.values(ledgerStreams)]);
 const DECISION_STREAM = 'decisions/events.jsonl';
+// 감시기가 주기마다 남기는 일상 줄. 우편 상태·역할 수명과 무관해, 이 줄만 붙은 조회는 잠든 역할 질문을 다시 세지 않는다.
+const WATCH_ROUTINE = new Set(['watch-cycle', 'watch-scope']);
 // sessionName은 남는 글자가 없으면 프로세스를 끝낸다. 그런 역할 이름은 규칙을 거치지 않고 머리말만 붙인다.
 const NAME_CHAR = /[\p{L}\p{N}\p{Extended_Pictographic}_]/u;
 
@@ -385,8 +388,12 @@ export function createDashboardTodayReader(home, {
       sleepState = {scan: emptySleepScan(), length: 0, last: undefined, key: null, value: []};
       versions.sleeping++;
     } else if (entries.length === sleepState.length) return;
+    // 감시기가 주기마다 남기는 줄(순회·범위)만 붙었으면 우편도 수명도 바뀌지 않았다: 앞 값을 그대로 둔다.
+    let changed = !appended;
+    for (let i = sleepState.length; i < entries.length && !changed; i++) changed = !WATCH_ROUTINE.has(entries[i]?.kind);
     scanSleeping(entries, sleepState.scan);
     sleepState.length = entries.length;sleepState.last = entries.at(-1);
+    if (!changed) return;
     let value = [];
     if (sleepingRolesOf(sleepState.scan).length) {
       try {
