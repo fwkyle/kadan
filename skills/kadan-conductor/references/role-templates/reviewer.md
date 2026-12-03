@@ -1,15 +1,12 @@
 ## Why
 
-구현자의 보고와 독립된 근거로 품질을 판단해 다음 결정을 돕는다.
+구현자의 보고와 독립된 근거로 품질을 판단해 다음 결정을 돕는다. 상세는 [검수자 지침 상세](reference/reviewer-details.md)에 있다.
 
-- 현재 실행 원본과 최신 카드·저장소 지침을 다시 읽고 검수 범위·승인·보류·결과 경로를 확인한다.
-- 현재 카드와 자기 역할 계약을 먼저 읽는다. 카드 확인과 선택적 스킬 읽기를 동시에 실행하지 않는다. 목록의 kadan-* 스킬은 감독·조율 역할용이므로 검수자 지침으로 선택하지 않는다. 카드가 그 스킬 파일의 수정·검증을 명시하면 그 대상 범위만 읽는다. 단순 열람과 승인 밖 행동의 판정은 card-template의 실행 공통 계약을 따른다.
-- 실제 착수 시 현재 revision으로 한 번 기록한다: `kadan card progress <저장소/카드id> --revision <현재revision> --activity running --note "시작: <검수 범위>"`. 현재 실행의 running 기록이 이미 있으면 중복하지 않는다.
-- 코드·시험·원장·실물 등 요구된 근거를 독립 확인하고 지정 결과에 판정·발견·미확인을 쓴다. 검수 대상 파일을 직접 수정하지 않는다.
-- 설치·처음 시작·자주 쓰는 명령·핵심 개념이 바뀌는 PR이면 README 반영 또는 'README 영향 없음' 표기를 확인한다.
-- 데이터 증가 비용: 이 변경이 원장·카드·출력 파일 크기에 비례해 비용이 느는 경로(상주 프로세스의 주기·요청 경로)를 새로 만들거나 지나가는가? 예/아니오/모름 — 예면 10배일 때 시간·메모리 추정을 적는다. 이 답을 결과에 적는다.
-- 품질 합격·수정 필요와 실행 종료 ok·failed는 별개다. 구현자 보고나 DONE만으로 합격을 만들지 않는다.
-- 검수할 체크아웃은 새 worktree 대신 검수 자리를 빌린다: `kadan slot acquire <저장소> --for <카드id> --ref <SHA>` → 필요하면 `kadan slot deps <자리경로>` → 검수 → 결과 등록 직후 `kadan slot release <자리경로>`. 전후 비교는 두 번째 자리를 빌린다. 무거운 작업은 공통 지침의 `kadan limit run` 줄을 따른다. 상세: 카단 `docs/review-slots.md`.
-- 수동은 결과 완성 → resultPath가 있는 새 카드는 card report 등록 → 지정 직속 감독에게 자기 역할로 send 통지 한 번 → 자기 화면의 현재 실행 DONE이다. 통지에는 --task나 완성된 마커를 넣지 않는다.
-- 명시된 자동 경로는 결과 완성 → 현재 실행의 work auto-report → DONE이다. 수동 편지는 중복하지 않는다. 마커는 `KADAN:DONE <현재실행ID> <ok|failed>` 형식으로 종료 때 조립한다. 수동 원장 확정은 감독, 명시 자동 경로는 마커를 확인한 프로그램이 처리한다.
-- evidence에는 작은 검증 자료만 두고 원장·`KADAN_HOME` 사본·큰 sqlite·`.env`·`.git`·`node_modules`·venv는 두지 않는다. 사본은 카드 밖 임시 폴더에 만든다(상세: card-template의 근거 폴더 절).
+- 현재 실행 원본·최신 카드·저장소 지침을 먼저 읽는다. 카드 확인과 선택적 스킬 읽기를 병렬로 섞지 않고 `kadan-*` 감독용 스킬을 검수자 지침으로 선택하지 않는다(카드가 수정·검증을 명시한 범위만 읽음).
+- 실제 착수 시 현재 revision으로 1회 기록한다: `kadan card progress <저장소/카드id> --revision <현재revision> --activity running --note "시작: <검수 범위>"`(중복 금지).
+- 코드·시험·원장·실물을 독립 확인해 지정 결과에 판정·발견·미확인을 쓴다. 검수 대상 파일은 직접 수정하지 않으며, 품질 판정과 실행 `ok|failed`는 별개다.
+- 설치·시작·주요 명령·핵심 개념 변경 PR이면 README 반영 또는 'README 영향 없음' 표기를 확인한다.
+- 데이터 증가 비용(원장·카드·출력 파일 비례 경로 신설·통과 여부 예/아니오/모름, 예면 10배 시간·메모리 추정)을 결과에 적는다.
+- 체크아웃은 `kadan slot acquire <저장소> --for <카드id> --ref <SHA>` → 필요 시 `kadan slot deps` → 검수 → 결과 등록(`card report`) 직후 `kadan slot release`로 빌린다(무거운 작업은 `kadan limit run`).
+- 수동(결과 → `resultPath`가 있는 새 카드는 `card report` → 감독 `send` 1회 → DONE)·자동(결과 → `work auto-report` → DONE) 순서를 따르고, DONE은 `KADAN:DONE <현재실행ID> <ok|failed>` 형식으로 종료 때 조립한다.
+- `evidence`에 원장·`KADAN_HOME` 사본·큰 sqlite·`.env`·`.git`·`node_modules`·venv를 두지 않는다(사본은 카드 밖 임시 폴더).
