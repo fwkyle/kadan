@@ -131,8 +131,9 @@ export function repoOfAlert(alert, identity) {
 }
 
 export async function runWatch({
-  // 이 감시기의 홈. 프로세스 이름을 정한다(기본 홈이면 kadan-watch, 다른 홈이면 그 홈의 이름). 주지 않으면 env의 KADAN_HOME →
-  // KADAN_LITE_HOME을 본다. 둘 다 없으면 운영 이름을 쓰지 않는다(watch-run-name.mjs의 watchRunName: 시험 실행은 시험용 이름, 그 밖은 거절).
+  // 이 감시기의 홈. 프로세스 이름을 정한다(기본 홈이면 kadan-watch, 다른 홈이면 그 홈의 이름). 운영 이름은 이 인자를 받은 호출만
+  // 쓴다. 주지 않으면 env의 KADAN_HOME → KADAN_LITE_HOME을 보되, 그것이 없거나 기본 홈이면 운영 이름을 쓰지 않는다
+  // (watch-run-name.mjs의 watchRunName: 시험 실행은 시험용 이름, 그 밖은 이름을 바꾸기 전에 거절).
   home,
   env = process.env,
   runtime = null,
