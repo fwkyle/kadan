@@ -1,9 +1,10 @@
 // kadan start (HW-3-impl: cli.mjs에서 옮김)
 import { startRoleProfile } from "../role-instructions.mjs";
-import { reviewerLaunch } from "../reviewer-launch.mjs";
+import { reviewerLaunch, reviewerLaunchAs } from "../reviewer-launch.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
 import { launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
+import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, asRestoreRefusalLine, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec, settingsFallbackHint } from "../start-as.mjs";
 import { WorkStore } from "../work-store.mjs";
 import { registerRoleManually, registerStartedRole, reparentStartedRole, isKadanToolCommand } from "../hierarchy-register.mjs";
 import { inspectStartCmdPolicy } from "../ai-identity.mjs";
@@ -33,6 +34,7 @@ import {
   inspectHiddenStartPolicy,
   inspectRottieStartPreflight,
   buildStartLedgerEntry,
+  serverRestoreStartFields,
   openStartedWindow,
   unpinnedWindowWarning,
   inheritedWindowWarning,
@@ -57,7 +59,7 @@ function readAlternateOn(session) {
 
 export function cmdStart(argv, flags) {
   const role = argv[0];
-  if (!role) die("사용법: kadan start <역할> [--hidden] [--cmd <명령> [--reason 이유] | --fallback N --reason 이유] [--profile secretary|super|conductor|worker|reviewer] [--preset 프리셋 | --work 업무키] [--difficulty normal|hard (hard도 --fallback N 가능: 어려운 일 작업자 자리의 대체 후보)] [--for 작업자역할] [--no-prompt]");
+  if (!role) die("사용법: kadan start <역할> [--hidden] [--cmd <명령> [--reason 이유] | --fallback N --reason 이유 | --as 실행기:모델[:강도] [--reason 이유]] [--profile secretary|super|conductor|worker|reviewer] [--preset 프리셋 | --work 업무키] [--difficulty normal|hard (hard도 --fallback N 가능: 어려운 일 작업자 자리의 대체 후보)] [--for 작업자역할] [--no-prompt]");
   const insideHome = workdirInsideHome(process.cwd(), ledgerHome());
   if (insideHome) die(workdirInsideHomeMessage(insideHome), 2);
   const windowChoice = floor.name === "tmux" ? requireWindowChoice() : null;
@@ -87,6 +89,25 @@ export function cmdStart(argv, flags) {
   const roleProfile = startRoleProfile({home:ledgerHome(),role,profile:flags.profile,previous:reusing?lastStartFor(session):null,reusing});
   const hiddenPolicy = inspectHiddenStartPolicy({ floorName: floor.name, hidden: Boolean(flags.hidden), roleProfile, reusing });
   if (!hiddenPolicy.ok) die(hiddenPolicy.message, 2);
+  // --as 실행기:모델[:강도]: 설정값 대신 등록된 모델 하나를 골라 띄운다(start-as.mjs, 2026-12-03 [kyle]). 거절은 모두 세션을 만들기 전이다(종료 2).
+  // 프리셋에서 읽을 값이 없는 길이라 프리셋·번호·명령을 고르는 다른 옵션과는 함께 쓰지 않는다. 검수자는 --for와 함께여야 한다:
+  // 직접 지정 검수자는 발령 검사가 프리셋과 대조하지 않으므로, 작업자와 같은 계열인지는 띄울 때 --for가 막는 것이 유일한 자리다.
+  let asChoice = null;
+  if (flags.as !== undefined) {
+    for (const [name, given] of [["--cmd와", flags.cmd], ["--fallback과", flags.fallback], ["--preset과", flags.preset], ["--work와", flags.work]]) {
+      if (given !== undefined) die(`--as는 ${name} 함께 쓸 수 없다`, 2);
+    }
+    if (flags.difficulty === "hard") die("--as는 --difficulty hard와 함께 쓸 수 없다 — 어려운 일 작업자 자리는 프리셋 값으로 띄운다", 2);
+    // 프로필은 명령줄에 직접 적어야 한다: 역할 설정에 등록된 프로필로 조용히 정해지지 않게 한다(kadan super --as는 프로필을 넘긴다).
+    if (typeof flags.profile !== "string" || !flags.profile.trim()) die("--as는 --profile <worker|reviewer|conductor|super>와 함께 쓴다(명령줄에 직접 적는다)", 2);
+    if (!Object.hasOwn(PROFILE_ROLES, roleProfile ?? "")) die(AS_PROFILES_MESSAGE, 2);
+    if (reusing) die("--as는 역할을 새로 띄울 때만 쓴다 — 살아 있는 세션은 바꾸지 않는다", 2);
+    try { asChoice = parseAsSpec(flags.as); } catch (error) { die(error.message, 2); }
+    if (process.env.KADAN_ROLE && !(typeof flags.reason === "string" && flags.reason.trim()))
+      die("역할 세션이 --as를 쓰려면 --reason <이유>가 필요하다(사람이 직접 칠 때는 생략할 수 있다)", 2);
+    if (roleProfile === "reviewer" && flags.for === undefined)
+      die("검수자는 --for <작업자>와 함께 --as를 쓴다 — 작업자와 같은 계열인지 띄울 때 확인한다(예: --for <작업자> --as 실행기:모델[:강도])", 2);
+  }
   // --difficulty hard: 어려운 일 작업자 자리(worker-hard)로 새 작업자를 띄운다. normal은 옵션이 없는 것과 같다.
   if (flags.difficulty !== undefined && !["normal", "hard"].includes(flags.difficulty))
     die("--difficulty에는 normal 또는 hard가 필요하다", 2);
@@ -136,7 +157,7 @@ export function cmdStart(argv, flags) {
       }
     }
   }
-  let reviewSelection = null;
+  let reviewSelection = null, asLaunch = null;
   if (flags.for !== undefined) {
     if (typeof flags.for !== "string" || !flags.for.trim()) die("--for에는 작업자 역할이 필요하다", 2);
     if (roleProfile !== "reviewer") die("--for는 --profile reviewer에서만 쓴다", 2);
@@ -146,13 +167,26 @@ export function cmdStart(argv, flags) {
     const workerSession = sessionName(flags.for);
     if (!floor.alive(workerSession)) die(`작업자가 살아 있지 않다: ${flags.for}`, 2);
     try {
-      reviewSelection = reviewerLaunch({settings: readSettings(ledgerHome()), entries: readLedger(ledgerHome()),
-        workerRole: flags.for, workerSession, currentPid: floor.pid(workerSession), preset: explicitPreset});
+      const picking = {settings: readSettings(ledgerHome()), entries: readLedger(ledgerHome()),
+        workerRole: flags.for, workerSession, currentPid: floor.pid(workerSession)};
+      // --as와 함께면 프리셋의 검수자 후보를 훑지 않고 지정한 값 하나만 본다(프리셋에 검수자 값이 없어도 된다).
+      if (asChoice) asLaunch = reviewerLaunchAs({...picking, choice: asChoice});
+      else reviewSelection = reviewerLaunch({...picking, preset: explicitPreset});
+    } catch (error) { die(error.message, 2); }
+  }
+  // --as: 고른 값을 검사하고 명령을 만든다. 그 자리의 설정 명령이 있으면 기록에 함께 남긴다(무엇 대신 띄웠는지).
+  let asSettingsCmd = null;
+  if (asChoice) {
+    try {
+      const settings = readSettings(ledgerHome());
+      asLaunch ??= launchAs(settings, roleProfile, asChoice);
+      try { asSettingsCmd = launchFor(settings, roleProfile, asLaunch.settingsPreset ?? undefined)?.cmd ?? null; } catch { /* 설정 명령은 참고 칸이다 */ }
     } catch (error) { die(error.message, 2); }
   }
   // 실행 모델 설정이 있으면 --cmd 없이도 역할 기본 명령을 채운다. 다른 명령은 이유를 남긴다(2026-09-23 [kyle] 승인 1단계).
+  // --as로 띄울 때는 설정값을 고르지 않는다(비교 모드의 돌려 고르기도 타지 않는다 — --cmd와 같은 자리다).
   let launch = null, hardLaunch = null;
-  if (!reusing && Object.hasOwn(PROFILE_ROLES, roleProfile ?? "")) {
+  if (!reusing && !asChoice && Object.hasOwn(PROFILE_ROLES, roleProfile ?? "")) {
     try {
       const settings = readSettings(ledgerHome());
       const targetPreset = explicitPreset ?? settings?.activePreset;
@@ -190,6 +224,7 @@ export function cmdStart(argv, flags) {
   }
   const useSettings = !fallback && launch && !(typeof flags.cmd === "string" && flags.cmd.trim());
   if (useSettings) flags.cmd = launch.cmd;
+  if (asLaunch) flags.cmd = asLaunch.cmd;
   const launchRecord = fallback
     ? {
       launchSource:"fallback", fallbackIndex:fallback.fallbackIndex, fallbackReason:flags.reason.trim(),
@@ -198,6 +233,46 @@ export function cmdStart(argv, flags) {
     : !launch ? {} : useSettings || flags.cmd.trim() === launch.cmd
     ? {launchSource:"settings", settingsRevision:launch.revision, ...settingsCells(launch)}
     : {launchSource:"override", overrideReason:flags.reason.trim(), settingsRevision:launch.revision, settingsCmd:launch.cmd};
+  // --as 기록: launchSource는 새 값을 만들지 않고 override를 쓰고, overrideKind로 --cmd와 가른다. runnerChoice가 남아 보고서 귀속이 된다.
+  if (asLaunch) {
+    Object.assign(launchRecord, {
+      launchSource: "override", overrideKind: AS_KIND,
+      runnerChoice: {runner: asLaunch.runner, model: asLaunch.model, ...(asLaunch.effort ? {effort: asLaunch.effort} : {})},
+      settingsRevision: asLaunch.revision,
+      ...(asSettingsCmd ? {settingsCmd: asSettingsCmd} : {}),
+      ...(typeof flags.reason === "string" && flags.reason.trim() ? {overrideReason: flags.reason.trim()} : {}),
+      // 검수자(--for --as): 검수 대상과, 작업자가 고정 프리셋·비교 프리셋으로 떴으면 그 프리셋 출처 칸.
+      ...(asLaunch.reviewFor ? {reviewFor: asLaunch.reviewFor} : {}),
+      ...(asLaunch.presetSource ? {presetSource: asLaunch.presetSource} : {}),
+      ...(asLaunch.settingsPreset ? {settingsPreset: asLaunch.settingsPreset} : {}),
+      ...(asLaunch.presetWorkKey ? {presetWorkKey: asLaunch.presetWorkKey} : {}),
+    });
+    if (asLaunch.reviewFor) console.error(`검수자 선택: ${asLaunch.model} — ${asLaunch.reviewFor.reason}`);
+  }
+  // 서버 통째 손실 복원이 부른 start(환경 값 KADAN_SERVER_RESTORE_*): 직전 세대가 --as(직접 지정)였으면 그 값을 지금 설정으로 다시 검사하고
+  // (막혔으면 세션을 만들기 전에 거절) 직접 지정 칸을 잇는다. 복원 명령의 실행기·모델이 직접 지정 값과 같을 때만이다(start-as.mjs).
+  if (!reusing && serverRestoreStartFields(process.env, {cmd: flags.cmd}).serverRestoreId) {
+    const previous = startEntries?.findLast(entry => entry?.kind === "start" && entry.session === session && typeof entry.cmd === "string" && entry.cmd.trim());
+    if (isAsStart(previous)) {
+      let settings = null;
+      try { settings = readSettings(ledgerHome()); } catch { /* 못 읽으면 아래에서 거절한다 */ }
+      try {
+        assertAsRelaunchAllowed(settings, previous, () => settingsFallbackHint(settings, previous,
+          `막힌 모델로는 복원하지 않는다. kadan start ${role} --profile ${roleProfile ?? "<프로필>"}로 설정값으로 새로 띄우세요`));
+      }
+      catch (error) {
+        // 부모(복원 실행부)가 이 거절을 "모델 막힘"으로 분류할 수 있게 기계가 읽는 한 줄을 먼저 낸다(start-as.mjs).
+        console.error(asRestoreRefusalLine(error.message));
+        die(error.message, 2);
+      }
+      const cells = asCarryCells(previous, flags.cmd);
+      if (Object.keys(cells).length) {
+        delete launchRecord.settingsPreset;
+        delete launchRecord.settingsScope;
+        Object.assign(launchRecord, cells);
+      }
+    }
+  }
   if (reviewSelection) {
     launchRecord.reviewFor = reviewSelection.reviewFor;
     launchRecord.launchSource = 'review-for';

@@ -169,7 +169,7 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 | `kadan sleep <역할>` | 역할 재우기 (끄되 같은 대화로 깨울 수 있게) |
 | `kadan wake <역할>` | 재운 역할을 같은 대화로 깨우기 |
 | `kadan start <역할>` | 역할 세션 만들기 |
-| `kadan super` | 지금 폴더 레포의 슈퍼감독 열기 (없으면 띄움) |
+| `kadan super` | 지금 폴더 레포의 슈퍼감독 열기 (없으면 띄움. `--as 실행기:모델[:강도]`로 그날만 다른 등록 모델로 띄울 수 있다) |
 | `kadan dispatch <역할> --task <카드ID> <지시>` | 명시한 실행 카드 발령 |
 | `kadan send <역할> <메시지>` | 기존 호출 호환. 새 우편은 `mail`, 새 발령은 `dispatch` |
 | `kadan wait <역할>` | 완료 마커나 조용함 기다리기 |

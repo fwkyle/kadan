@@ -13,6 +13,7 @@ import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, checkConversationSpec, swapModelSlots} from './runner-table.mjs';
 import {PROFILE_ROLES, launchFor, launchForHard} from './runner-settings.mjs';
 import {MACHINE_ROLES, hasMachine, settingsCells} from './runner-slots.mjs';
+import {asCarryCells, assertAsRelaunchAllowed, isAsStart, settingsValueProblem} from './start-as.mjs';
 import {confirmPaneConversation} from './role-conversation.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
@@ -145,6 +146,23 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   const insideHome = workdirInsideHome(start.cwd, home);
   if (insideHome) fail(workdirInsideHomeMessage(insideHome));
   const launch = flags[MODEL_FROM_SETTINGS] === true ? settingsLaunch({start, settings, harness}) : null;
+  // 직접 지정(--as) 세션을 같은 모델로 다시 띄우기 전에 그 값을 지금 설정으로 다시 검사한다(끄기 전). 띄운 뒤 막았거나 목록에서 뺀 모델은
+  // 저장된 명령으로 다시 뜨지 않는다. 설정값으로 바꾸는 재시작(--model-from-settings)은 대상이 아니다.
+  if (!launch) {
+    try { assertAsRelaunchAllowed(settings, start, `kadan restart ${role} --${MODEL_FROM_SETTINGS}로 설정값으로 다시 띄우세요`); }
+    catch (error) {
+      // 안내하는 길(설정값 재시작)이 실제로 되는지 본다. 설정값도 막혀 있으면 그 길을 권하지 않고 설정을 바꾸라고 알린다.
+      let message = error.message;
+      try { settingsLaunch({start, settings, harness}); }
+      catch (settingsError) {
+        const hint = settingsError.message.startsWith('설정값 모델')
+          ? `설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요(${settingsError.message})`
+          : `설정값으로도 다시 띄울 수 없습니다(${settingsError.message})`;
+        message = message.replace(/ — kadan restart .*$/, ` — ${hint}`);
+      }
+      fail(message);
+    }
+  }
 
   // 1) 지금 이 pane이 실제로 연 대화를 표의 방식으로 확정한다. 확정 못 하면 끄지 않고 거절한다.
   // kadan stop도 같은 함수로 찾는다(role-conversation.mjs — 본체 사슬이 연 파일만 후보다).
@@ -192,6 +210,9 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
       ...(start.settingsPreset ? {settingsPreset: start.settingsPreset} : {}),
       ...(start.presetWorkKey ? {presetWorkKey: start.presetWorkKey} : {}),
     } : {}),
+    // `--as`(직접 지정)로 뜬 세션: 모델을 바꾸지 않는 재시작은 직접 지정 표시와 프리셋 출처 칸을 잇는다(start-as.mjs).
+    // 설정값으로 바꾸는 재시작(--model-from-settings)은 잇지 않는다 — 그 세션은 설정값 세션이 된다.
+    ...(swap ? {} : asCarryCells(start, command)),
     // 설정에서 값을 가져온 재시작: 설정 칸은 kadan start --profile과 같은 이름으로 남긴다. launchSource는 적지 않는다 —
     // 명령이 설정 틀 그대로가 아니라 옛 명령에서 모델·강도 값만 바꾼 것이기 때문이다.
     ...(swap ? {
@@ -209,7 +230,9 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
     forced: force, accountRefresh, pending, window: window.method ?? 'hidden',
     ...(swap ? {modelFromSettings: {changed: swap.changed, model: launch.model, effort: launch.effort ?? null,
       previousModel: model, previousEffort: swap.oldEffort, revision: launch.revision, preset: launch.preset,
-      ...(launch.scope === 'machine' ? {scope: 'machine'} : {})}} : {})};
+      ...(launch.scope === 'machine' ? {scope: 'machine'} : {}),
+      // 직접 지정(--as) 세션이 설정값 세션으로 바뀌었다. 명령 출력이 "직접 지정 해제"를 알린다.
+      ...(isAsStart(start) ? {asCleared: true} : {})}} : {})};
 }
 
 // --model-from-settings가 쓸 설정값: 마지막 start의 프로필 + 지정 프리셋(없으면 활성 프리셋)의 모델·강도. 설정 명령(cmd)은 실행기 확인에만 쓴다.
@@ -235,6 +258,10 @@ function settingsLaunch({start, settings, harness}) {
   if (!want.ok) fail(`설정 명령에서 등록 실행기·모델을 읽지 못했다(${want.reason})`);
   if (want.harness !== harness)
     fail(`설정의 ${profile} 실행기(${want.harness})가 이 역할의 실행기(${harness})와 다르다 — 실행기가 바뀌면 같은 대화를 이어 열 수 없다`);
+  // 설정값 모델이 정책으로 막혔거나 그 실행기의 모델 목록에 없으면 끄기 전에 거절한다(--as 세션이든 아니든). 막힌 모델을 설정값이라는
+  // 이유로 다시 띄우지 않는다 — 차단은 프리셋 값을 지우지 않으므로 프리셋이 막힌 모델을 계속 가리킬 수 있다.
+  const problem = settingsValueProblem(settings, launch);
+  if (problem) fail(`설정값 모델(${launch.runner} · ${launch.model})을 쓸 수 없습니다 — ${problem}. 실행 모델 설정을 바꾸세요(kadan runners set ${launch.role} …)`);
   return launch;
 }
 

@@ -12,7 +12,7 @@ import { launchStart } from "../role-conversation.mjs";
 import { cmdStart } from "./start.mjs";
 import { cmdAttach } from "./inspect.mjs";
 
-export const SUPER_USAGE = "사용: kadan super — 지금 폴더(git 최상위)의 레포 슈퍼감독을 연다. 없으면 `<레포>-슈퍼감독`을 --profile super로 새로 띄우고, 있으면 그 창을 연다. 인자·옵션 없음. 창·모델은 기계 설정(kadan window · kadan runners)을 따른다.";
+export const SUPER_USAGE = "사용: kadan super — 지금 폴더(git 최상위)의 레포 슈퍼감독을 연다. 없으면 `<레포>-슈퍼감독`을 --profile super로 새로 띄우고, 있으면 그 창을 연다. 인자 없음. 창·모델은 기계 설정(kadan window · kadan runners)을 따른다. 옵션은 `--as 실행기:모델[:강도] [--reason 이유]`뿐이다: 슈퍼감독이 없을 때 그 등록 모델로 띄운다(살아 있으면 거절, 역할 세션은 --reason 필수).";
 
 const realOrResolved = dir => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } };
 
@@ -93,8 +93,14 @@ const roleOfStart = start => start.role ?? String(start.session).replace(/^kadan
 export function cmdSuper(argv, flags, deps = {}) {
   const { start = cmdStart, attach = cmdAttach, alive = name => floor.alive(name), livePid = name => floor.pid(name), cwd = process.cwd(),
     home = ledgerHome(), entries = readLedger(home), rootOf = gitRootOf } = deps;
-  if (argv.length > 0 || Object.keys(flags).length > 0) die(SUPER_USAGE, 2);
+  // 받는 옵션은 `--as 실행기:모델[:강도]`(그날만 다른 모델로 띄우기)와 그 이유 `--reason`뿐이다. --reason만 단독으로는 받지 않는다.
+  const unknown = Object.keys(flags).filter(name => name !== "as" && name !== "reason");
+  if (argv.length > 0 || unknown.length > 0 || (flags.reason !== undefined && flags.as === undefined)) die(SUPER_USAGE, 2);
   const plan = planSuper({ cwd, home, entries, alive, livePid, rootOf });
+  // 살아 있는 슈퍼감독은 바꾸지 않는다: --as는 새로 띄울 때만 쓴다(붙지도 않고 멈춘다).
+  if (flags.as !== undefined && plan.action === "attach") {
+    die(`이미 살아 있다: ${plan.target.session} — --as는 슈퍼감독을 새로 띄울 때만 쓴다(살아 있는 세션의 모델은 바꾸지 않는다). 그 창은 옵션 없이 \`kadan super\`로 연다`, 2);
+  }
   switch (plan.action) {
     case "inside-home":
       die(plan.message, 2);
@@ -114,6 +120,6 @@ export function cmdSuper(argv, flags, deps = {}) {
     case "attach":
       return attach([roleOfStart(plan.target)]);
     default:
-      return start([plan.role], { profile: "super" });
+      return start([plan.role], { profile: "super", ...(flags.as !== undefined ? { as: flags.as } : {}), ...(flags.reason !== undefined ? { reason: flags.reason } : {}) });
   }
 }
