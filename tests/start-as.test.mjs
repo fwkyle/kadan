@@ -1,0 +1,305 @@
+// `--as 실행기:모델[:강도]` — 띄울 때 등록 모델 바로 고르기(프리셋 분리 PR A). 감독이 고정한 기대값 표의 행 번호(A1~A18)를 시험 이름에 넣었다.
+// 이 파일은 함수 수준 시험이다(가짜 바닥·직접 만든 시작 기록). 실물 CLI + 격리 tmux는 tests/start-as-cli.test.mjs.
+// 새 모듈(src/start-as.mjs)과 새 함수는 필요한 시험 안에서만 불러온다 — "지금과 같다" 시험이 새 코드 없이도 돌아야 한다.
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {launchFor, readSettings} from '../src/runner-settings.mjs';
+import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
+import {inspectDispatchRunnerGuard} from '../src/dispatch-runner-guard.mjs';
+import {guardedSend} from '../src/cli-guarded-send.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {launchOrigin} from '../src/cli-family.mjs';
+import {relaunchLines, relaunchPreview} from '../src/relaunch-preview.mjs';
+import {calculateCompareReport} from '../src/compare-report.mjs';
+import {cmdSuper} from '../src/commands/super.mjs';
+import {CMD, asHome, asSettings, asStart, c} from './helpers/start-as-fixture.mjs';
+
+const settingsOf = (change = () => {}) => { const value = asSettings(); change(value); return readSettings(asHome(value)); };
+const startAs = () => import('../src/start-as.mjs');
+
+test('A1 --as 문법: 실행기:모델[:강도] 하나만 받고 쉼표·빈 칸·남는 칸은 거절한다', async () => {
+  const {parseAsSpec} = await startAs();
+  assert.deepEqual(parseAsSpec('codex:gpt-t-sol:high'), {runner: 'codex', model: 'gpt-t-sol', effort: 'high'});
+  assert.deepEqual(parseAsSpec('agy:gem-t-high'), {runner: 'agy', model: 'gem-t-high'});
+  assert.deepEqual(parseAsSpec(' agy:gem-t-high '), {runner: 'agy', model: 'gem-t-high'});
+  for (const bad of ['codex:gpt-t-sol:high,claude:claude-t-fable:high', 'codex:gpt-t-sol:high,', ',codex:gpt-t-sol', 'codex', 'codex:', ':gpt-t-sol',
+    'codex:gpt-t-sol:high:extra', 'codex::high', '', '   ', true, undefined, ['codex:gpt-t-sol:high', 'agy:gem-t-high']])
+    assert.throws(() => parseAsSpec(bad), /--as/, JSON.stringify(bad));
+});
+
+test('A2 --as 검사: 등록 밖 실행기·모델, 강도 없음·틀림·불필요, 막은 모델을 자리 저장과 같은 판정으로 거절한다', async () => {
+  const {launchAs} = await startAs();
+  const settings = settingsOf();
+  assert.throws(() => launchAs(settings, 'worker', c('nope', 'gpt-t-sol', 'high')), /등록되지 않은 실행기: nope/);
+  assert.throws(() => launchAs(settings, 'worker', c('codex', 'gpt-t-none', 'high')), /codex에서 고를 수 없는 모델: gpt-t-none/);
+  assert.throws(() => launchAs(settings, 'worker', c('codex', 'gpt-t-sol')), /지원하지 않는 강도: \(없음\) — 가능: low\/medium\/high/);
+  assert.throws(() => launchAs(settings, 'worker', c('codex', 'gpt-t-sol', 'max')), /지원하지 않는 강도: max — 가능: low\/medium\/high/);
+  assert.throws(() => launchAs(settings, 'worker', c('agy', 'gem-t-high', 'high')), /agy은 강도를 받지 않는다/);
+  assert.throws(() => launchAs(settings, 'worker', c('codex', 'gpt-t-blocked', 'high')), /정책으로 막은 모델: gpt-t-blocked — 시험 차단/);
+  // 역할별 차단: 검수자에게만 막은 모델은 검수자 프로필에서만 걸린다.
+  assert.throws(() => launchAs(settings, 'reviewer', c('codex', 'gpt-t-revblock', 'high')), /정책으로 막은 모델: gpt-t-revblock/);
+  assert.equal(launchAs(settings, 'worker', c('codex', 'gpt-t-revblock', 'high')).model, 'gpt-t-revblock');
+  // 설정 대상 프로필(worker|reviewer|conductor|super)만 받는다.
+  assert.throws(() => launchAs(settings, 'secretary', c('codex', 'gpt-t-sol', 'high')), /--profile worker\|reviewer\|conductor\|super/);
+  assert.throws(() => launchAs(null, 'worker', c('codex', 'gpt-t-sol', 'high')), /실행 모델 설정이 없다/);
+});
+
+test('A3 --as 조립: 같은 실행기·모델·강도를 설정값으로 띄울 때의 명령과 바이트까지 같다', async () => {
+  const {launchAs} = await startAs();
+  for (const [profile, choice] of [['worker', c('claude', 'claude-t-fable', 'high')], ['reviewer', c('codex', 'gpt-t-astra', 'medium')],
+    ['conductor', c('agy', 'gem-t-xhigh')], ['super', c('omo', 'omo-t-a', 'low')]]) {
+    const settings = settingsOf(value => { value.presets.B.roles[profile] = choice; });
+    const viaSettings = launchFor(settings, profile), viaAs = launchAs(settingsOf(), profile, choice);
+    assert.equal(viaAs.cmd, viaSettings.cmd, profile);
+    assert.deepEqual({runner: viaAs.runner, model: viaAs.model, effort: viaAs.effort}, {runner: choice.runner, model: choice.model, effort: choice.effort});
+    assert.equal(viaAs.revision, 9);
+  }
+});
+
+test('A4 --as 다시 읽어 대조: 조립한 명령에서 읽은 실행기·모델이 고른 값과 다르면 띄우기 전에 거절한다', async () => {
+  const {launchAs} = await startAs();
+  // odd 실행기: 등록은 됐지만 틀이 모델을 --model로 싣지 않아 시작 명령에서 모델이 읽히지 않는다(카드 발령이 세션을 못 알아본다).
+  assert.throws(() => launchAs(settingsOf(), 'worker', c('odd', 'gpt-t-odd')), /--as 거절: 조립한 명령에서 고른 실행기·모델\(odd · gpt-t-odd\)을 다시 읽지 못했다/);
+  // 틀이 다른 모델을 박아 두면 읽은 모델이 고른 값과 다르다.
+  const fixed = settingsOf(value => { value.runners.agy.spawn = 'agy --model gem-t-xhigh --note {model}'; });
+  assert.throws(() => launchAs(fixed, 'worker', c('agy', 'gem-t-high')), /--as 거절: 조립한 명령에서 고른 실행기·모델/);
+});
+
+// 검수자 --for --as: 작업자 시작 기록을 직접 만들어 선택 함수만 본다.
+const workerEntry = (extra = {}) => ({kind: 'start', floor: 'tmux', role: 'wk', session: 'kadan-wk', panePid: '50', roleProfile: 'worker',
+  cmd: CMD.astra, launchSource: 'settings', settingsPreset: 'B', ...extra});
+const forAs = async (settings, worker, choice) => {
+  const {reviewerLaunchAs} = await import('../src/reviewer-launch.mjs');
+  return reviewerLaunchAs({settings, entries: [worker], workerRole: 'wk', workerSession: 'kadan-wk', currentPid: '50', choice});
+};
+
+test('A8 검수자 --for --as: 프리셋에 검수자 값이 없어도 고르고, 작업자와 같은 계열·모르는 계열·등록 밖·차단은 거절한다', async () => {
+  const noReviewer = settingsOf(value => { delete value.presets.B.roles.reviewer; delete value.presets.B.fallback; });
+  const picked = await forAs(noReviewer, workerEntry(), c('claude', 'claude-t-fable', 'high'));
+  assert.equal(picked.cmd, CMD.fable);
+  assert.deepEqual([picked.runner, picked.model, picked.effort], ['claude', 'claude-t-fable', 'high']);
+  assert.deepEqual({role: picked.reviewFor.role, session: picked.reviewFor.session, panePid: picked.reviewFor.panePid, model: picked.reviewFor.model,
+    family: picked.reviewFor.family, reviewerModel: picked.reviewFor.reviewerModel, reviewerFamily: picked.reviewFor.reviewerFamily},
+    {role: 'wk', session: 'kadan-wk', panePid: '50', model: 'gpt-t-astra', family: 'gpt', reviewerModel: 'claude-t-fable', reviewerFamily: 'claude'});
+  assert.match(picked.reviewFor.reason, /gpt-t-astra\(gpt\).*claude/);
+  for (const key of ['presetSource', 'settingsPreset', 'presetWorkKey', 'compareMode', 'pickId']) assert.equal(key in picked, false, key);
+  const settings = settingsOf();
+  await assert.rejects(() => forAs(settings, workerEntry(), c('codex', 'gpt-t-sol', 'high')), /검수자 시작 거절: .*작업자와 같은 계열\(gpt\)/);
+  const unknown = settingsOf(value => { delete value.families.omot; });
+  await assert.rejects(() => forAs(unknown, workerEntry(), c('omo', 'omo-t-a', 'low')), /검수자 시작 거절: .*계열을 모른다/);
+  await assert.rejects(() => forAs(settings, workerEntry(), c('claude', 'claude-t-none', 'high')), /고를 수 없는 모델: claude-t-none/);
+  await assert.rejects(() => forAs(settings, workerEntry({cmd: CMD.workerB}), c('codex', 'gpt-t-revblock', 'high')), /정책으로 막은 모델: gpt-t-revblock/);
+  // 작업자 쪽 확인은 지금 --for와 같다: 작업자 계열을 모르면 거절.
+  await assert.rejects(() => forAs(unknown, workerEntry({cmd: CMD.omo}), c('claude', 'claude-t-fable', 'high')), /작업자 omo-t-a의 계열을 모른다/);
+});
+
+test('A8 검수자 --for --as의 프리셋 출처 칸: 고정 프리셋 작업자면 세 칸을 잇고, 비교 모드 작업자면 settingsPreset만 적는다', async () => {
+  const settings = settingsOf(), choice = c('claude', 'claude-t-fable', 'high');
+  const pinned = await forAs(settings, workerEntry({settingsPreset: 'P', presetSource: 'work', presetWorkKey: 'repo/w1'}), choice);
+  assert.deepEqual([pinned.presetSource, pinned.settingsPreset, pinned.presetWorkKey], ['review-for', 'P', 'repo/w1']);
+  const byPreset = await forAs(settings, workerEntry({settingsPreset: 'Q', presetSource: 'preset'}), choice);
+  assert.deepEqual([byPreset.presetSource, byPreset.settingsPreset, 'presetWorkKey' in byPreset], ['review-for', 'Q', false]);
+  const compare = await forAs(settings, workerEntry({settingsPreset: 'Q', compareMode: true, pickId: 'pick-1'}), choice);
+  assert.equal(compare.settingsPreset, 'Q');
+  for (const key of ['presetSource', 'presetWorkKey', 'compareMode', 'pickId']) assert.equal(key in compare, false, key);
+});
+
+// 발령 검사: 시작 기록 하나로 세션 신원을 만들고 검사 함수만 부른다.
+function guard({start, settings = asSettings(), home = asHome(settings), ...options}) {
+  const identity = inspectCardSendIdentity({entries: [start], session: start.session, currentPid: start.panePid});
+  assert.equal(identity.ok, true, identity.message);
+  return inspectDispatchRunnerGuard({home, role: start.role, session: start.session, profile: start.roleProfile, identity, ...options});
+}
+const reviewerAs = (extra = {}) => asStart({role: 'rv', profile: 'reviewer', choice: c('claude', 'claude-t-fable', 'high'), cmd: CMD.fable, extra});
+
+test('A11 발령 검사: --as로 뜬 작업자·검수자는 프리셋 값과 달라도, 값이 없어도, 업무 고정 프리셋에 검수자 값이 없어도 경고와 함께 통과한다', () => {
+  const cases = [
+    ['작업자, 프리셋 값과 다름', {start: asStart()}],
+    ['검수자, 프리셋 값과 다름', {start: reviewerAs(), phaseProfile: 'reviewer'}],
+    ['프리셋에 그 역할 값 없음', {start: reviewerAs(), settings: (() => { const v = asSettings(); delete v.presets.B.roles.reviewer; return v; })()}],
+    ['업무 고정 프리셋 P에 검수자 값 없음', {start: reviewerAs(), workPreset: 'P', hasWork: true}],
+    ['업무 고정 프리셋 Q의 검수자 값과 다름', {start: reviewerAs(), workPreset: 'Q', hasWork: true}],
+    ['프리셋 출처 칸을 이은 검수자(단독 카드)', {start: reviewerAs({presetSource: 'review-for', settingsPreset: 'P'})}],
+    ['비교 프리셋만 적힌 검수자', {start: reviewerAs({settingsPreset: 'Q'})}],
+  ];
+  for (const [name, input] of cases) {
+    const verdict = guard(input);
+    assert.deepEqual([verdict.result, verdict.code], ['warn', 'as-choice'], `${name}: ${JSON.stringify(verdict)}`);
+    assert.deepEqual(verdict.ledger, {result: 'warn', code: 'as-choice', settingsRevision: 9}, name);
+    assert.match(verdict.warning, /^경고: .*직접 지정\(--as\)/, name);
+  }
+});
+
+test('A11 발령 검사: --as 세션은 재검사나 신원 대조가 하나라도 안 맞으면 거절하고, --allow-old-runner 이유만 예외다', () => {
+  const blocked = asSettings(); blocked.blocked.push({model: 'claude-t-fable', reason: '띄운 뒤 막음'});
+  const removed = asSettings(); removed.runners.claude.models = removed.runners.claude.models.filter(m => m.model !== 'claude-t-fable');
+  const effort = asSettings(); effort.runners.claude.models.find(m => m.model === 'claude-t-fable').efforts = ['low'];
+  const cases = [
+    ['띄운 뒤 막은 모델', {start: asStart(), settings: blocked}, /정책으로 막은 모델/],
+    ['목록에서 빠진 모델', {start: asStart(), settings: removed}, /고를 수 없는 모델/],
+    ['지원하지 않게 된 강도', {start: asStart(), settings: effort}, /지원하지 않는 강도/],
+    ['시작 명령의 모델이 runnerChoice와 다름', {start: asStart({cmd: CMD.workerB})}, /시작 명령.*claude · claude-t-sonnet/],
+    ['시작 명령의 실행기가 runnerChoice와 다름', {start: asStart({cmd: CMD.astra})}, /시작 명령.*codex · gpt-t-astra/],
+    ['runnerChoice 칸이 없음', {start: asStart({extra: {runnerChoice: undefined}})}, /직접 지정 값\(runnerChoice\)이 시작 기록에 없다/],
+  ];
+  for (const [name, input, pattern] of cases) {
+    const verdict = guard(input);
+    assert.deepEqual([verdict.result, verdict.code], ['reject', 'as-choice-invalid'], `${name}: ${JSON.stringify(verdict)}`);
+    const lines = verdict.message.split('\n');
+    assert.match(lines[0], /^카드 발령 거절: /, name);
+    assert.match(verdict.message, pattern, name);
+    assert.ok(lines.some(line => line.startsWith('조치: ')), name);
+    const allowed = guard({...input, allowOldRunner: '감독 확인'});
+    assert.deepEqual([allowed.result, allowed.code, allowed.ledger.reason], ['allowed', 'as-choice-invalid', '감독 확인'], name);
+  }
+  // 카드 종류 검사가 먼저다: 작업 카드를 --as 검수자 세션에 보내면 지금처럼 종류 어긋남으로 거절한다.
+  const mismatch = guard({start: reviewerAs(), phaseProfile: 'worker'});
+  assert.deepEqual([mismatch.result, mismatch.code], ['reject', 'profile-phase-mismatch']);
+  // 설정 파일을 못 읽으면 지금처럼 거절한다.
+  const home = asHome(null);
+  fs.writeFileSync(path.join(home, 'runner-settings.json'), '{깨진 파일');
+  const unreadable = guard({start: asStart(), home});
+  assert.deepEqual([unreadable.result, unreadable.code], ['reject', 'settings-unreadable']);
+});
+
+test('A11 --as가 아닌 세션의 발령은 지금과 같다: --cmd로 뜬 다른 모델 세션은 거절, 설정값 세션은 통과, 대체 후보 세션은 경고', () => {
+  const byCmd = {kind: 'start', floor: 'tmux', role: 'w', session: 'kadan-w', panePid: '111', cmd: CMD.fable, roleProfile: 'worker',
+    launchSource: 'override', overrideReason: '시험', settingsRevision: 9, settingsCmd: CMD.workerB};
+  const rejected = guard({start: byCmd});
+  assert.deepEqual([rejected.result, rejected.code], ['reject', 'runner-or-model']);
+  assert.match(rejected.message, /옛 실행기·모델 세션이다/);
+  assert.deepEqual(guard({start: {...byCmd, cmd: CMD.workerB, launchSource: 'settings', settingsPreset: 'B'}}), {result: 'pass'});
+  const fallback = guard({start: {...byCmd, role: 'rv', session: 'kadan-rv', roleProfile: 'reviewer', cmd: CMD.agy, launchSource: 'fallback', fallbackIndex: 1}});
+  assert.deepEqual([fallback.result, fallback.code], ['warn', 'fallback']);
+  // 프리셋에 역할 값이 없으면 --cmd 세션은 지금처럼 검사 없이 건너뛴다.
+  const noValue = asSettings(); delete noValue.presets.B.roles.worker;
+  assert.deepEqual(guard({start: byCmd, settings: noValue}), {result: 'skip', reason: 'no-role-value'});
+});
+
+// 실제 발령 경로(guardedSend)로 카드를 보낸다. 바닥만 가짜다.
+function dispatchRig(start, {difficulty, settings = asSettings()} = {}) {
+  const home = asHome(settings);
+  appendLedger(start, home);
+  const store = new CardStore(home);
+  const card = store.create({repo: 'test', id: 'card-1', repoPath: home, body: '# 시험', ...(difficulty ? {difficulty} : {})});
+  store.update(card.key, {status: 'assigned', role: start.role, board: 'test', scope: '시험', rallyId: 'test', rallyTitle: '묶음', rallyRound: '1',
+    rallyStep: start.roleProfile === 'reviewer' ? 'review' : 'implementation'}, {revision: 1, note: '시험 배정'});
+  const lines = [], original = console.error;
+  console.error = (...args) => lines.push(args.join(' '));
+  try {
+    guardedSend({floor: {name: 'fake', alive: () => true, pid: () => String(start.panePid), send: () => ({})}, session: start.session, role: start.role,
+      message: '시험', taskId: card.id, recordedPid: String(start.panePid), env: {...process.env, KADAN_HOME: home, KADAN_ROLE: 'lead'},
+      readEntries: () => readLedger(home), record: entry => appendLedger(entry, home), saveBody: () => {}});
+  } finally { console.error = original; }
+  return {lines, send: readLedger(home).find(entry => entry.kind === 'send')};
+}
+
+test('A11·A16 --as 세션 발령 기록: runnerGuard는 warn·as-choice, runnerChoice에 강도까지, launchSource는 override', () => {
+  const {lines, send} = dispatchRig(asStart());
+  assert.deepEqual(send.runnerGuard, {result: 'warn', code: 'as-choice', settingsRevision: 9});
+  assert.deepEqual(send.runnerChoice, {runner: 'claude', model: 'claude-t-fable', effort: 'high'});
+  assert.equal(send.launchSource, 'override');
+  assert.ok(lines.some(line => /직접 지정\(--as\)/.test(line)), lines.join('\n'));
+  // 검수자: reviewFor도 발령 기록으로 옮겨진다.
+  const reviewFor = {role: 'wk', session: 'kadan-wk', panePid: '50', model: 'gpt-t-astra', family: 'gpt'};
+  const review = dispatchRig(reviewerAs({reviewFor}));
+  assert.deepEqual(review.send.runnerGuard, {result: 'warn', code: 'as-choice', settingsRevision: 9});
+  assert.deepEqual(review.send.reviewFor, reviewFor);
+});
+
+test('A12 어려움 카드를 --as 작업자에게 보내면 막지 않고 지금처럼 difficultyMismatch 경고·기록을 남긴다', () => {
+  const settings = asSettings(); settings.presets.B.roles['worker-hard'] = c('claude', 'claude-t-opus', 'high');
+  const {lines, send} = dispatchRig(asStart(), {difficulty: 'hard', settings});
+  assert.equal(send.difficulty, 'hard');
+  assert.equal(send.difficultyMismatch, true);
+  assert.equal(send.runnerGuard.code, 'as-choice');
+  assert.ok(lines.some(line => /어려움 카드\(card-1\)를 어려운 일 작업자가 아닌 kadan-w에 보낸다/.test(line)), lines.join('\n'));
+});
+
+test('A12 지금과 같다: 설정값으로 뜬 보통 작업자에게 어려움 카드를 보내도 같은 경고·기록이다', () => {
+  const settings = asSettings(); settings.presets.B.roles['worker-hard'] = c('claude', 'claude-t-opus', 'high');
+  const plain = {kind: 'start', floor: 'tmux', role: 'w', session: 'kadan-w', panePid: '111', cmd: CMD.workerB, roleProfile: 'worker',
+    launchSource: 'settings', settingsPreset: 'B', settingsRevision: 9, runnerChoice: c('claude', 'claude-t-sonnet', 'high')};
+  const {send} = dispatchRig(plain, {difficulty: 'hard', settings});
+  assert.equal(send.difficultyMismatch, true);
+  assert.equal('runnerGuard' in send, false);
+});
+
+test('A13 이어 적기 도우미: 모델을 바꾸지 않은 다시 띄우기만 --as 칸을 잇고, 명령의 실행기·모델이 달라졌으면 잇지 않는다', async () => {
+  const {asCarryCells} = await startAs();
+  const reviewFor = {role: 'wk', model: 'gpt-t-astra', family: 'gpt'};
+  const start = reviewerAs({overrideReason: '둘째 검수자', settingsCmd: CMD.reviewerB, reviewFor, presetSource: 'review-for', settingsPreset: 'P', presetWorkKey: 'repo/w1'});
+  assert.deepEqual(asCarryCells(start, `${CMD.fable} --resume 0197aaaa-1111-4222-8333-444455556666`), {
+    launchSource: 'override', overrideKind: 'as', runnerChoice: c('claude', 'claude-t-fable', 'high'), settingsRevision: 9,
+    settingsCmd: CMD.reviewerB, overrideReason: '둘째 검수자', reviewFor, presetSource: 'review-for', settingsPreset: 'P', presetWorkKey: 'repo/w1'});
+  // 비교 작업자에 붙인 검수자: settingsPreset만 있어도 잇는다.
+  assert.deepEqual(asCarryCells(reviewerAs({settingsPreset: 'Q'}), CMD.fable),
+    {launchSource: 'override', overrideKind: 'as', runnerChoice: c('claude', 'claude-t-fable', 'high'), settingsRevision: 9, settingsPreset: 'Q'});
+  // 모델·실행기가 바뀐 다시 띄우기(한도 교대 등)는 --as 표시를 잇지 않는다 — 이으면 발령 검사의 신원 대조가 그 세션을 거절한다.
+  assert.deepEqual(asCarryCells(start, CMD.workerB), {});
+  assert.deepEqual(asCarryCells(start, CMD.astra), {});
+  // --as가 아닌 세션에는 아무것도 더하지 않는다.
+  assert.deepEqual(asCarryCells({kind: 'start', cmd: CMD.fable, launchSource: 'override', overrideReason: 'x', runnerChoice: c('claude', 'claude-t-fable', 'high')}, CMD.fable), {});
+  assert.deepEqual(asCarryCells({kind: 'start', cmd: CMD.workerB, launchSource: 'settings'}, CMD.workerB), {});
+});
+
+test('A14 살아 있는 세션 미리 보기: --as 세션을 따로 표시하고, --as 세션이 없으면 결과 꼴이 지금과 같다', () => {
+  const home = asHome();
+  const floor = {name: 'fake', alive: () => true, pid: session => (session === 'kadan-w' ? '111' : '222')};
+  const plain = {kind: 'start', floor: 'tmux', role: 'p', session: 'kadan-p', panePid: '222', cmd: CMD.workerB, roleProfile: 'worker', launchSource: 'settings', settingsPreset: 'B'};
+  const without = relaunchPreview({home, floor, readEntries: () => [plain]});
+  assert.deepEqual(without, {settingsRevision: 9, checked: 1, ok: 1, relaunch: [], fallbackOk: []});
+  const preview = relaunchPreview({home, floor, readEntries: () => [plain, asStart()]});
+  assert.deepEqual([preview.checked, preview.ok, preview.relaunch.length], [2, 1, 0]);
+  assert.deepEqual(preview.asChoice, [{role: 'w', session: 'kadan-w', profile: 'worker', work: null, preset: 'B', have: 'claude · claude-t-fable'}]);
+  const text = relaunchLines(preview).join('\n');
+  assert.match(text, /직접 지정\(--as\) 세션 1개/);
+  assert.match(text, /w\(worker · claude · claude-t-fable\)/);
+  assert.match(text, /--model-from-settings.*직접 지정이 풀린다/);
+});
+
+test('A15 kadan super --as: 없으면 start에 --as와 --reason을 넘기고, 그 밖의 옵션 없는 호출은 지금처럼 프로필만 넘긴다', () => {
+  const calls = [];
+  const deps = {start: (argv, flags) => calls.push(['start', argv, flags]), attach: argv => calls.push(['attach', argv]), alive: () => false,
+    livePid: () => null, cwd: '/w/sample-repo', home: '/nonexistent-kadan-home', entries: [], rootOf: dir => dir};
+  cmdSuper([], {}, deps);
+  assert.deepEqual(calls.at(-1), ['start', ['sample-repo-슈퍼감독'], {profile: 'super'}]);
+  cmdSuper([], {as: 'agy:gem-t-high'}, deps);
+  assert.deepEqual(calls.at(-1), ['start', ['sample-repo-슈퍼감독'], {profile: 'super', as: 'agy:gem-t-high'}]);
+  cmdSuper([], {as: 'codex:gpt-t-sol:high', reason: '오늘만'}, deps);
+  assert.deepEqual(calls.at(-1), ['start', ['sample-repo-슈퍼감독'], {profile: 'super', as: 'codex:gpt-t-sol:high', reason: '오늘만'}]);
+});
+
+test('A16 세션 출처 분류: --as 세션에는 as:true가 더해지고 --cmd 세션은 지금 표시 그대로다', () => {
+  assert.deepEqual(launchOrigin({launchSource: 'override', overrideReason: '시험', settingsCmd: 'x'}), {source: 'override'});
+  assert.deepEqual(launchOrigin({launchSource: 'settings'}), {source: 'settings'});
+  assert.deepEqual(launchOrigin(asStart()), {source: 'override', as: true});
+  // 다시 띄운 --as 세션은 지금처럼 "다시 띄움"이고 as 표시가 남는다.
+  assert.deepEqual(launchOrigin(asStart({extra: {restartOf: 'abc'}})), {source: 'resume', as: true});
+  assert.deepEqual(launchOrigin({launchSource: 'settings', restartOf: 'abc'}), {source: 'resume'});
+});
+
+test('A16 runners report: --as 세션의 발령은 조합(강도 포함)으로 귀속되고 "명시 명령"으로 집계된다', () => {
+  const stamp = minutes => new Date(Date.parse('2026-12-01T00:00:00.000Z') + minutes * 60000).toISOString();
+  const worker = c('claude', 'claude-t-fable', 'high'), reviewer = c('omo', 'omo-t-a', 'low');
+  const entries = [
+    {kind: 'send', taskId: 'impl-1', executionKey: 'test/impl-1', workKey: 'test/work', role: 'w', compareMode: false, settingsPreset: null, pickId: null,
+      launchSource: 'override', runnerChoice: worker, runnerGuard: {result: 'warn', code: 'as-choice'}, t: stamp(1)},
+    {kind: 'done', taskId: 'impl-1', executionKey: 'test/impl-1', role: 'w', result: 'ok', t: stamp(11)},
+    {kind: 'send', taskId: 'review-1', executionKey: 'test/review-1', workKey: 'test/work', role: 'rv', reviewFor: {role: 'w'}, compareMode: false,
+      settingsPreset: 'P', pickId: null, launchSource: 'override', runnerChoice: reviewer, t: stamp(12)},
+    {kind: 'done', taskId: 'review-1', executionKey: 'test/review-1', role: 'rv', result: 'ok', t: stamp(20)},
+  ];
+  const works = [{key: 'test/work', status: 'open', executions: [{key: 'test/impl-1', phase: 'implementation', round: 1}, {key: 'test/review-1', phase: 'review', round: 1}]}];
+  const report = calculateCompareReport({entries, works, cards: [{key: 'test/review-1', result: {outcome: 'pass'}}]}, {asOf: stamp(30)});
+  const rows = report.groups.flatMap(group => group.rows);
+  assert.equal(rows.length, 1, JSON.stringify(report));
+  assert.equal(JSON.stringify(report).includes('명시 명령'), true);
+  assert.equal(JSON.stringify(rows[0]).includes('claude-t-fable'), true);
+  assert.equal(JSON.stringify(report.groups[0]).includes('omo-t-a'), true);
+  assert.deepEqual(report.unknown ?? [], []);
+});
