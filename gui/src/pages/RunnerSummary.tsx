@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { fallbackLabels } from "../runner-draft";
 import { HARD_ROLE, SECRETARY_ROLE } from "../preset-draft";
+import { slotValue } from "../machine-draft";
 import { originLine, type OriginSession } from "../launch-origin";
 import type { Choice, RunnersData, Settings } from "./Runners";
 
@@ -13,7 +14,8 @@ const text = (c: Choice) => [c.runner, c.model || "(모델 안 골랐음)", c.ef
 // seniors: 시니어 줄의 '지금 값'에 번호 목록으로 보일 등록 목록(그 밖의 역할은 null).
 type Cells = { value: string; seniors: string[] | null; fallbacks: string[]; note: string; command: string; commandTitle?: string };
 export function summaryCells(data: RunnersData, role: string, settings: Settings = data.settings!): Cells {
-  const current = settings.presets[settings.activePreset].roles[role] as Choice | undefined;
+  // 값은 그 자리의 집에서 읽는다: 설정에 machine 칸이 있으면 기계 공통 자리는 machine, 그 밖은 활성 프리셋(machine-draft.ts).
+  const current = slotValue(settings, role) as Choice | undefined;
   const fallbacks = fallbackLabels(settings, role);
   if (role === "senior")
     return { value: fallbacks.join(" + ") || "미설정", seniors: fallbacks, fallbacks: [], note: "없음 (등록된 시니어 전원에게 동시에 묻습니다)", command: data.commands[role] };

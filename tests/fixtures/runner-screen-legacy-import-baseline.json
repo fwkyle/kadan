@@ -1,0 +1,201 @@
+{
+  "source": "fbb105fd4bbaeeb207d2ffbd07ba15ac3c217429 gui/src/revert.ts",
+  "describe": {
+    "what": "프리셋 B · 작업자, 슈퍼감독, 감시 AI, 시니어, 설명 AI, 비서, 감시 AI 대체 후보",
+    "change": "작업자: claude / claude-t-sonnet / high → claude / claude-t-opus / medium / 슈퍼감독: claude / claude-t-opus / medium → 없음 / 감시 AI: codex / gpt-t-terra / medium → 없음 / 시니어: 1. codex / gpt-t-astra / high; 2. agy / gem-t-xhigh → 없음 / 설명 AI: claude / claude-t-haiku → 없음 / 비서: codex / gpt-t-luna / medium → 없음 / 감시 AI 대체 후보: 1. codex / gpt-t-m1 / max; 2. codex / gpt-t-m2 / max → 없음"
+  },
+  "slots": {
+    "slots": [
+      {
+        "role": "worker",
+        "list": false,
+        "before": {
+          "runner": "claude",
+          "model": "claude-t-sonnet",
+          "effort": "high"
+        },
+        "after": {
+          "runner": "claude",
+          "model": "claude-t-opus",
+          "effort": "medium"
+        }
+      },
+      {
+        "role": "super",
+        "list": false,
+        "before": {
+          "runner": "claude",
+          "model": "claude-t-opus",
+          "effort": "medium"
+        },
+        "after": null
+      },
+      {
+        "role": "watch",
+        "list": false,
+        "before": {
+          "runner": "codex",
+          "model": "gpt-t-terra",
+          "effort": "medium"
+        },
+        "after": null
+      },
+      {
+        "role": "senior",
+        "list": false,
+        "before": [
+          {
+            "runner": "codex",
+            "model": "gpt-t-astra",
+            "effort": "high"
+          },
+          {
+            "runner": "agy",
+            "model": "gem-t-xhigh"
+          }
+        ],
+        "after": null
+      },
+      {
+        "role": "explain",
+        "list": false,
+        "before": {
+          "runner": "claude",
+          "model": "claude-t-haiku"
+        },
+        "after": null
+      },
+      {
+        "role": "secretary",
+        "list": false,
+        "before": {
+          "runner": "codex",
+          "model": "gpt-t-luna",
+          "effort": "medium"
+        },
+        "after": null
+      },
+      {
+        "role": "watch",
+        "list": true,
+        "before": [
+          {
+            "runner": "codex",
+            "model": "gpt-t-m1",
+            "effort": "max"
+          },
+          {
+            "runner": "codex",
+            "model": "gpt-t-m2",
+            "effort": "max"
+          }
+        ],
+        "after": []
+      }
+    ]
+  },
+  "plan": {
+    "state": "ready",
+    "roles": [
+      "worker",
+      "super",
+      "watch",
+      "senior",
+      "explain",
+      "secretary"
+    ],
+    "reason": null
+  },
+  "applied": {
+    "label": "시험 기본",
+    "roles": {
+      "conductor": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "high"
+      },
+      "worker": {
+        "runner": "claude",
+        "model": "claude-t-sonnet",
+        "effort": "high"
+      },
+      "worker-hard": {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+      },
+      "reviewer": {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+      },
+      "super": {
+        "runner": "claude",
+        "model": "claude-t-opus",
+        "effort": "medium"
+      },
+      "watch": {
+        "runner": "codex",
+        "model": "gpt-t-terra",
+        "effort": "medium"
+      },
+      "senior": [
+        {
+          "runner": "codex",
+          "model": "gpt-t-astra",
+          "effort": "high"
+        },
+        {
+          "runner": "agy",
+          "model": "gem-t-xhigh"
+        }
+      ],
+      "explain": {
+        "runner": "claude",
+        "model": "claude-t-haiku"
+      },
+      "secretary": {
+        "runner": "codex",
+        "model": "gpt-t-luna",
+        "effort": "medium"
+      }
+    },
+    "fallback": {
+      "reviewer": [
+        {
+          "runner": "codex",
+          "model": "gpt-t-astra",
+          "effort": "high"
+        },
+        {
+          "runner": "claude",
+          "model": "claude-t-fable",
+          "effort": "high"
+        },
+        {
+          "runner": "agy",
+          "model": "gem-t-high"
+        }
+      ],
+      "worker-hard": [
+        {
+          "runner": "codex",
+          "model": "gpt-t-astra",
+          "effort": "high"
+        }
+      ],
+      "watch": [
+        {
+          "runner": "codex",
+          "model": "gpt-t-m1",
+          "effort": "max"
+        },
+        {
+          "runner": "codex",
+          "model": "gpt-t-m2",
+          "effort": "max"
+        }
+      ]
+    }
+  }
+}

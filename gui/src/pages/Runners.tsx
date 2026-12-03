@@ -17,18 +17,19 @@ import {
   Loading,
 } from "../ui";
 export type Choice = { runner: string; model: string; effort?: string };
+// 자리 값 한 벌: 역할 값(roles)과 대체 후보 목록(fallback). 프리셋과 기계 공통(machine 칸)이 같은 모양이다.
+export type SlotSet = {
+  roles: Record<string, Choice | Choice[]>;
+  fallback?: Record<string, Choice[]>;
+};
 export type Settings = {
   revision: number;
   compare?: {enabled: boolean; presets: string[]; enabledAt: string | null};
   activePreset: string;
-  presets: Record<
-    string,
-    {
-      label?: string;
-      roles: Record<string, Choice | Choice[]>;
-      fallback?: Record<string, Choice[]>;
-    }
-  >;
+  presets: Record<string, SlotSet & { label?: string }>;
+  // 기계 공통 자리(슈퍼감독·감시 AI·시니어·설명 AI·비서)의 값. 이 칸이 있으면 다섯 자리는 프리셋이 아니라 여기서 읽고 쓴다
+  // (gui/src/machine-draft.ts). 지금 운영 설정에는 없다(이주 전).
+  machine?: SlotSet;
   blocked?: { model: string; roles?: string[]; reason: string }[];
   favorites?: Choice[];
 };
