@@ -901,7 +901,7 @@ test('today [P8] sleepingQuestions: 이 칸의 값이 바뀌면 ETag가 바뀌�
   } finally { server.close(); }
 });
 
-test('today [감독 수정-4] 같은 우편 ID가 두 번 있는 원장: 이 칸만 모름(null)이고 200, 기존 칸은 그대로다', () => {
+test('today [감독 수정-4] 같은 우편 ID가 두 번 있는 원장: 이 칸만 모름(null)이고 200, 기존 칸은 그대로다', async () => {
   const home = makeHome(), repo = tmp('repo');
   seed(home, repo, 2);
   nap(home, 'demo-잠든A', repo);
@@ -915,6 +915,13 @@ test('today [감독 수정-4] 같은 우편 ID가 두 번 있는 원장: 이 칸
   assert.deepEqual(dirty.mine.sleepingQuestions, {count: null, items: []}, 'null은 모름이다(0이 아니다)');
   assert.deepEqual(strip(dirty.mine), strip(clean.mine), '기존 mine 칸은 같은 값이다');
   for (const key of ['scope', 'attention', 'open', 'paused', 'done']) assert.deepEqual(dirty[key], clean[key], key);
+  // 실제 서버 응답도 503이 아니라 200이다.
+  const server = await serve(home, withSessions(home, {readEntries: () => [...readLedgerIncremental(home), twice]}));
+  try {
+    const response = await server.call(pathOf(repo));
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.text).mine.sleepingQuestions, {count: null, items: []});
+  } finally { server.close(); }
   // 잠든 역할이 없으면 우편 상태를 보지 않으므로 같은 원장이어도 0이다.
   const awake = makeHome();
   seed(awake, repo, 1);

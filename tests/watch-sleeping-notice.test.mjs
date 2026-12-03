@@ -15,6 +15,8 @@ import {reopenSource} from '../src/reopen.mjs';
 import {classifySleepTarget} from '../src/sleep-check.mjs';
 import {sleepStop} from '../src/lifecycle-tail.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 
 // Why: 잠든 역할 앞으로 답을 기다리는 질문이 오면 사용자에게 한 번 알린다(맥 알림, 디스코드 아님).
 // 번호([N…])는 설계 문서 "PR-2 기대값 표" (라)의 줄이다. 실제 알림은 내지 않는다(가짜 알림 함수·시험 관문).
@@ -232,4 +234,37 @@ test('[N1][N15] 배선: 감시 명령은 맥 알림 함수를 직접 부르고(�
   assert.match(source, /import \{ systemNotify \} from "\.\.\/user-notify\.mjs";/);
   const notice = fs.readFileSync(new URL('../src/watch-sleeping-notice.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(notice, /notifyUser|discord/i, '디스코드 경로를 타지 않는다');
+});
+
+test('[N1][N2] 운영 경로: 감시기의 원장 판독기(저장소의 우편 상태표)로 읽어도 한 번만 알리고 자기 기록을 되읽는다', () => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-notice-sql-')));
+  createDatabase(home);writeStorageMarker(home, 'sqlite');
+  for (const entry of [start('nap'), start('asker'), sleep('nap'), ask('q1', 'nap'),
+    ask('plain', 'nap', {expectReply: false})]) appendLedger(entry, home);
+  const reader = createWatchMailReader(home, null, {readCards: () => [], readWorks: () => []});
+  const sent = [];
+  const cycle = () => sleepingNoticeTick({entries: reader.readEntries(),
+    notify: message => { sent.push(message); return null; },
+    record: entry => appendLedger({...entry, t: new Date().toISOString()}, home)});
+  assert.deepEqual(cycle(), [{role: 'nap', delivered: true}]);
+  assert.deepEqual(sent, ['잠든 nap 앞으로 답을 기다리는 질문 1통 — 깨우기: kadan wake nap']);
+  // 다음 주기: 같은 판독기로 다시 읽은 배열에 잠재움 칸과 알림 기록 줄이 그대로 남아 있어야 조용하다.
+  const again = reader.readEntries();
+  const notice = again.find(entry => entry.kind === SLEEPING_NOTICE_KIND);
+  assert.deepEqual([notice.role, notice.mailIds, notice.delivered], ['nap', ['q1'], true]);
+  assert.equal(again.find(entry => entry.kind === 'stop' && entry.role === 'nap').sleep, true);
+  assert.deepEqual(cycle(), []);
+  appendLedger(ask('q2', 'nap', {t: at(30)}), home);
+  assert.deepEqual(cycle(), [{role: 'nap', delivered: true}]);
+  assert.equal(sent.at(-1), '잠든 nap 앞으로 답을 기다리는 질문 2통(새 1통) — 깨우기: kadan wake nap');
+  assert.deepEqual(cycle(), []);
+});
+
+test('같은 우편 ID가 두 번 있는 원장(우편 상태를 만들 수 없음): 감시기는 세 주기를 끝까지 돌고 알림은 0건이다', async () => {
+  // 이 원장은 감시기의 앞 단계(카드·우편 읽기)에서 먼저 "읽기 실패"로 잡혀 알림 단계까지 오지 않는다.
+  // 알림 단계 자체도 던지면 한 줄만 남기고 주기를 이어 가게 감싸 두었다(watch-runner.mjs).
+  const twice = [ask('q1', 'nap'), ask('q1', 'nap', {t: at(21)})];
+  const {records, sent} = await watched([start('nap'), sleep('nap'), ...twice]);
+  assert.deepEqual(sent, []);
+  assert.equal(records.some(entry => entry.kind === SLEEPING_NOTICE_KIND), false);
 });

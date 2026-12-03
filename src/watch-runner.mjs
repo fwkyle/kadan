@@ -709,7 +709,9 @@ export async function runWatch({
     const sleepScan = observationError ? null : scanSleeping(mailEntries);
     const sleepingSessions = new Set(sleepScan ? sleepingRolesOf(sleepScan).map(({entry}) => entry.session) : []);
     if (sleepingNotify && sleepingSessions.size) {
-      sleepingNoticeTick({entries: mailEntries, state: sleepScan, notify: sleepingNotify, record, print});
+      // 우편 상태를 만들다 던질 수 있다(같은 우편 ID가 두 번 있는 원장 등). 알림을 못 내도 감시 주기는 이어 간다.
+      try { sleepingNoticeTick({entries: mailEntries, state: sleepScan, notify: sleepingNotify, record, print}); }
+      catch (error) { print(`[watch] 잠든 역할 질문 알림 실패: ${error.message}`); }
     }
     // 계측 단계 이름·순서와 측정 호출 횟수는 그대로 둔다(시험이 고정). 앞당긴 우편 감시 시간은 다음 칸('ai')에 잡힌다.
     // 순서: 죽음 → 끊김·한도 → 완료후보 → 멈춤(상태 줄, AI 없음) → 정체. 앞 단계가 걸린 세션과 재개·큐 배너 처리 중인 세션은 멈춤에서 뺀다.

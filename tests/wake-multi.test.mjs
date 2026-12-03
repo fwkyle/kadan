@@ -476,6 +476,8 @@ const kadan = (args, env = {}) => spawnSync(process.execPath, [cli, ...args], {e
   env: {...process.env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ROLE: '',
     KADAN_SOCKET: `wake-multi-${process.pid}`, ...env}});
 const USAGE = '사용법: kadan reopen <역할> [<역할>...] [--hidden] [--json]';
+// 없는 역할을 깨우는 갈래는 세션이 살아 있는지 tmux에 묻는다. tmux가 없는 기계에서는 건너뛴다.
+const skip = spawnSync('tmux', ['-V']).status !== 0;
 
 test('[W13] 이름이 없으면 usage — --json이면 results 없이 객체 하나, 종료 1', () => {
   const plain = kadan(['wake']);
@@ -488,7 +490,7 @@ test('[W13] 이름이 없으면 usage — --json이면 results 없이 객체 하
   assert.equal(help.stdout, '사용법: kadan wake <역할> [<역할>...] [--hidden] [--json] (= kadan reopen)\n');
 });
 
-test('[W3][W4][R6] 실제 CLI: 없는 역할 — --json 없으면 문장 한 줄·종료 1, 있으면 results·종료 2', () => {
+test('[W3][W4][R6] 실제 CLI: 없는 역할 — --json 없으면 문장 한 줄·종료 1, 있으면 results·종료 2', {skip}, () => {
   const plain = kadan(['wake', 'nosuch']);
   assert.deepEqual([plain.status, plain.stdout, plain.stderr], [1, '', '오류: kadan-nosuch의 시작 기록이 없다\n']);
   for (const args of [['wake', '--json', 'nosuch', 'nosuch2'], ['reopen', 'nosuch', 'nosuch2', '--json']]) {
