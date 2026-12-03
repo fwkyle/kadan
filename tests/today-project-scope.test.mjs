@@ -10,9 +10,12 @@ import {createProjectScope, repoRootOf} from '../src/today-project-scope.mjs';
 // (git 명령은 이 가짜 저장소를 저장소로 인정하지 않는다: HEAD·objects가 없다).
 function fixture() {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-scope-')));
-  const main = path.join(base, 'Main'), tree = path.join(base, 'trees', 'feature'), plain = path.join(base, 'plain', 'deep');
+  const main = path.join(base, 'Main'), tree = path.join(base, 'trees', 'feature');
+  const plain = path.join(base, 'plain', 'deep');
   const admin = path.join(main, '.git', 'worktrees', 'feature');
-  for (const dir of [path.join(main, 'src'), admin, path.join(tree, 'src'), plain]) fs.mkdirSync(dir, {recursive: true});
+  for (const dir of [path.join(main, 'src'), admin, path.join(tree, 'src'), plain]) {
+    fs.mkdirSync(dir, {recursive: true});
+  }
   fs.writeFileSync(path.join(admin, 'commondir'), '../..\n');
   fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${admin}\n`);
   return {base, main, tree, plain};

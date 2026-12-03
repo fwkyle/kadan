@@ -92,7 +92,8 @@ test('today §6-7 사례 표: 같은 역할의 검수 두 장은 뒤 것만, 실
   assert.deepEqual(verdict(pair({}, {outcome: 'changes'})), [1, 'changes', '수정 필요', false]);
   assert.deepEqual(verdict(pair({result: 'failed', outcome: null}, {})), [1, 'pass', '최종 검수 통과', false]);
   // 연결 시각이 같으면 실행 키가 뒤인 것이 유효하다.
-  const tie = [impl(1), review(1, {registeredAt: t('02:00'), outcome: 'changes'}), review(1, {registeredAt: t('02:00')})];
+  const tie = [impl(1), review(1, {registeredAt: t('02:00'), outcome: 'changes'}),
+    review(1, {registeredAt: t('02:00')})];
   assert.deepEqual(verdict(tie), [1, 'pass', '최종 검수 통과', false]);
   assert.deepEqual(verdict([tie[0], tie[2], tie[1]]), [1, 'pass', '최종 검수 통과', false]);
   // 역할이 없는 검수는 저마다 따로 센다.
@@ -140,6 +141,16 @@ test('today §6-7 실행 카드에서 뽑는 사실: 완료 표시는 지금 발
   // 다시 발령하면 새 결과 등록이 올 때까지 판정이 없다. 발령 기록이 없는 실행의 판정도 세지 않는다.
   assert.equal(executionFacts(card([run('unconfirmed', t('03:00'))], pass)).outcome, null);
   assert.equal(executionFacts(card([], pass)).outcome, null);
+});
+
+test('today §6-7 저장 상태가 ready인 실행은 발령 기록이 있어도 세지 않는다(표시 상태가 아니라 저장된 상태)', () => {
+  // 준비(ready)로 되돌린 카드에 옛 발령 기록이 남아 있으면 화면 표시는 미확인이지만, 판정은 저장된 상태를 본다.
+  const stored = executionFacts({status: 'ready', role: null, displayState: 'unconfirmed',
+    runs: [{role: 'app-작업자', state: 'unconfirmed', sentAt: t('01:00')}], result: null});
+  assert.equal(stored.status, 'ready');
+  assert.deepEqual(verdict([impl(3), review(3, {outcome: 'changes'}), fix(4, stored)]), [3, 'changes', '수정 필요', false]);
+  assert.deepEqual(verdict([impl(3), review(3, {outcome: 'changes'}), fix(4, {...stored, status: 'assigned'})]),
+    [4, 'pending', '수정 진행 중', true]);
 });
 
 test('today §6-13 글자 비교는 코드 포인트 순이다', () => {

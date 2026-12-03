@@ -13,6 +13,7 @@ import {appendLedger} from '../src/ledger.mjs';
 import {incrementalCounts, readLedgerIncremental} from '../src/ledger-incremental.mjs';
 import {createDashboardStoreReader} from '../src/dashboard-store-reader.mjs';
 import {createWallServer} from '../src/wall.mjs';
+import {createDashboardReaders} from '../src/commands/tree-wall.mjs';
 import {emptyWorkFacts} from '../src/work-list-facts.mjs';
 import {createDashboardTodayReader, cut, kstDayStart, sortBy, TODAY_LIMITS} from '../src/dashboard-today.mjs';
 import {TEAM, AUD, EMAIL, HOST, makeKey, sign} from './helpers/access-jwt-fixture.mjs';
@@ -55,7 +56,9 @@ function addExecution(home, repo, workKey, id, phase, round, {role = WORKER, don
     fs.writeFileSync(current.resultPath, '결과');
     cards.report(card.key, {revision: current.revision, outcome, by: role});
   }
-  if (done) appendLedger({kind: 'done', role, by: role, taskId: card.key, result: done, t: new Date().toISOString()}, home);
+  if (done) {
+    appendLedger({kind: 'done', role, by: role, taskId: card.key, result: done, t: new Date().toISOString()}, home);
+  }
   return card.key;
 }
 function seed(home, repo, count, from = 0) {
@@ -76,12 +79,13 @@ function counting(home, options = {}) {
     readDecisions: () => { calls.decisions++;return new DecisionStore(home).list({dashboard: true}); },
     listSessions: () => { calls.sessions++;return []; },
     ...options});
-  const snapshot = () => ({...calls, applied: works.info().rows + cards.info().rows, ...read.info(), ledgerCounts: incrementalCounts()});
+  const snapshot = () => ({...calls, applied: works.info().rows + cards.info().rows, ...read.info(),
+    ledgerCounts: incrementalCounts()});
   // 한 번 조회하는 동안 늘어난 계측만 돌려준다.
   const measure = url => {
     const before = snapshot(), value = read(url), after = snapshot();
-    const delta = Object.fromEntries(Object.keys(calls).concat(['applied', 'gate', 'events', 'full', 'centers', 'aggregates'])
-      .map(name => [name, after[name] - before[name]]));
+    const names = Object.keys(calls).concat(['applied', 'gate', 'events', 'full', 'centers', 'aggregates']);
+    const delta = Object.fromEntries(names.map(name => [name, after[name] - before[name]]));
     delta.ledgerFull = after.ledgerCounts.full - before.ledgerCounts.full;
     return {value, delta};
   };
@@ -149,8 +153,10 @@ test('today 후속(나) 시계만 지나도 늦은 값을 내지 않는다: 카�
   seed(home, repo, 2);
   const cards = new CardStore(home), key = 'demo/exec-000';
   // 담당 세션이 살아 있고(시작 기록의 PID와 같음) 진행 보고가 있으면 보고 시각 뒤로는 막힌 것이 아니다.
-  appendLedger({kind: 'start', role: WORKER, session: `kadan-${WORKER}`, panePid: 4242, t: new Date().toISOString()}, home);
-  cards.update(key, {activity: 'running'}, {revision: cards.get(key).revision, by: WORKER, noteKind: 'progress', note: '시작'});
+  appendLedger({kind: 'start', role: WORKER, session: `kadan-${WORKER}`, panePid: 4242,
+    t: new Date().toISOString()}, home);
+  cards.update(key, {activity: 'running'},
+    {revision: cards.get(key).revision, by: WORKER, noteKind: 'progress', note: '시작'});
   const real = Date.now();
   let time = real - 5 * 60_000;
   // 세션 목록을 이 시험의 것으로 바꿔 넣었으므로 세는 칸(sessions)은 늘 0이다.
@@ -179,8 +185,8 @@ const REPO = '/없는/저장소/app';
 function fakeWork(id, fields = {}) {
   const {openedAt = '2026-12-01T00:00:00.000Z', closedAt = null, facts = {}, ...rest} = fields;
   return {key: `app/${id}`, repo: 'app', id, repoPath: REPO, title: `업무 ${id}`, owner: 'app-감독', status: 'open',
-    executions: [], mailRefs: [], progress: '', nextAction: '', turnOwner: '', revision: 1, at: openedAt ?? '2026-12-01T00:00:00.000Z',
-    by: 'app-감독', ...rest,
+    executions: [], mailRefs: [], progress: '', nextAction: '', turnOwner: '', revision: 1,
+    at: openedAt ?? '2026-12-01T00:00:00.000Z', by: 'app-감독', ...rest,
     workFacts: {...emptyWorkFacts(), n: 1, ownerChange: {at: '2026-12-01T00:00:00.000Z'},
       opened: openedAt ? {at: openedAt} : null, ended: closedAt ? {at: closedAt} : null, ...facts}};
 }
@@ -241,11 +247,12 @@ test('today §6-13 정렬·상한·자르기: null은 맨 뒤, 동률은 다음 
     inRepo('held', {status: 'hold'}),
   ];
   const first = fixed(home, {works})(urlOf(realRepo));
-  assert.deepEqual(first.open.items.map(item => item.key), ['app/newest', 'app/a', 'app/b', 'app/\u{FF21}', 'app/\u{20000}',
-    'app/exact', 'app/long', 'app/bad-time', 'app/none-1', 'app/none-2']);
+  assert.deepEqual(first.open.items.map(item => item.key), ['app/newest', 'app/a', 'app/b', 'app/\u{FF21}',
+    'app/\u{20000}', 'app/exact', 'app/long', 'app/bad-time', 'app/none-1', 'app/none-2']);
   assert.equal(first.open.items.at(-1).openedAt, null);
   assert.equal(first.paused.count, 1);
-  const long = first.open.items.find(item => item.key === 'app/long'), exact = first.open.items.find(item => item.key === 'app/exact');
+  const long = first.open.items.find(item => item.key === 'app/long');
+  const exact = first.open.items.find(item => item.key === 'app/exact');
   assert.equal(long.next, `${'가'.repeat(219)}…`);
   assert.equal([...exact.next].length, 220, '상한과 같은 길이는 자르지 않는다(글자는 코드 포인트로 센다)');
   assert.deepEqual(first.mine.turnWaits.items.map(item => item.workKey), ['app/exact', 'app/long'], '같은 시각이면 업무 키 순');
@@ -258,7 +265,8 @@ test('today §6-13 정렬·상한·자르기: null은 맨 뒤, 동률은 다음 
     .map(x => `${x.t}${x.k}`), ['1z', '2a', '2b', 'nulla']);
   // count는 전체 수, items는 상한까지.
   const many = Array.from({length: 101}, (_, i) => inRepo(`w${String(i).padStart(3, '0')}`))
-    .concat(Array.from({length: 51}, (_, i) => inRepo(`d${i}`, {status: 'done', closedAt: '2026-12-02T01:00:00.000Z'})));
+    .concat(Array.from({length: 51},
+      (_, i) => inRepo(`d${i}`, {status: 'done', closedAt: '2026-12-02T01:00:00.000Z'})));
   const capped = fixed(home, {works: many})(urlOf(realRepo));
   assert.deepEqual([capped.open.count, capped.open.items.length], [101, TODAY_LIMITS.open]);
   assert.deepEqual([capped.done.today.count, capped.done.today.items.length], [51, TODAY_LIMITS.done]);
@@ -269,17 +277,21 @@ test('today 프로젝트 거르기: 결정은 업무가 먼저·카드가 다음
   const works = [inRepo('login', {executions: [{key: 'app/exec-1', phase: 'implementation', round: 1}]}),
     fakeWork('elsewhere', {repoPath: other, owner: 'other-감독'}), fakeWork('gone', {owner: 'gone-감독'})];
   const decision = (id, fields) => ({id, to: '@user', requestedBy: 'app-슈퍼감독', question: `질문 ${id}?\n덧붙임`,
-    options: ['가', '나'], recommendation: '가', reason: '이유', status: 'open', at: '2026-12-02T03:00:00.000Z', card: null, ...fields});
+    options: ['가', '나'], recommendation: '가', reason: '이유', status: 'open', at: '2026-12-02T03:00:00.000Z',
+    card: null, ...fields});
   const decisions = [
     decision('d-work', {work: 'app/login', card: 'other/exec-9'}),
-    decision('d-merge', {work: 'app/login', reason: '머지 요청 https://github.com/example/app/pull/12', at: '2026-12-02T02:00:00.000Z'}),
+    decision('d-merge', {work: 'app/login', reason: '머지 요청 https://github.com/example/app/pull/12',
+      at: '2026-12-02T02:00:00.000Z'}),
     decision('d-other', {work: 'app/elsewhere'}), decision('d-missing', {work: 'app/없는-업무'}),
     decision('d-card-missing', {card: 'app/exec-없음'}), decision('d-answered', {work: 'app/login', status: 'answered'}),
     decision('d-null-time', {work: 'app/login', at: null}),
   ];
-  const alert = (id, fields) => ({kind: 'alert', id, alertKind: '멈춤', by: 'watch', t: '2026-12-02T04:00:00.000Z', ...fields});
+  const alert = (id, fields) => ({kind: 'alert', id, alertKind: '멈춤', by: 'watch', t: '2026-12-02T04:00:00.000Z',
+    ...fields});
   const entries = [alert('a1', {role: 'app-감독'}), alert('a2', {recipient: 'app-감독'}), alert('a3', {role: 'other-감독'}),
-    alert('a4', {role: 'app-감독'}), alert('a4', {role: 'app-감독', resolved: true}), alert('a5', {role: 'app-감독', alertKind: '자원'})];
+    alert('a4', {role: 'app-감독'}), alert('a4', {role: 'app-감독', resolved: true}),
+    alert('a5', {role: 'app-감독', alertKind: '자원'})];
   const read = fixed(home, {works, decisions, entries});
   const mine = read(urlOf(realRepo));
   assert.deepEqual(mine.scope.projects, [{status: 'matched'}]);
@@ -318,7 +330,8 @@ async function serve(home, options = {}) {
   });
   return {call, collected: () => collected, close: () => server.close()};
 }
-const withSessions = (home, options = {}) => ({loadToday: createDashboardTodayReader(home, {listSessions: () => [], ...options})});
+const withSessions = (home, options = {}) => (
+  {loadToday: createDashboardTodayReader(home, {listSessions: () => [], ...options})});
 
 test('today §6-4 scope.projects는 보낸 순서·중복 그대로이고 ETag가 다르다. 같은 요청은 같은 본문·ETag·304, fresh는 200', async () => {
   const home = makeHome(), repo = tmp('repo'), missing = path.join(repo, '없는-폴더');
@@ -327,14 +340,16 @@ test('today §6-4 scope.projects는 보낸 순서·중복 그대로이고 ETag�
   try {
     const a = await server.call(pathOf(repo, missing, repo)), b = await server.call(pathOf(missing, repo));
     assert.deepEqual([a.status, b.status], [200, 200]);
-    assert.deepEqual(JSON.parse(a.text).scope.projects, [{status: 'matched'}, {status: 'unresolved'}, {status: 'matched'}]);
+    assert.deepEqual(JSON.parse(a.text).scope.projects,
+      [{status: 'matched'}, {status: 'unresolved'}, {status: 'matched'}]);
     assert.deepEqual(JSON.parse(b.text).scope.projects, [{status: 'unresolved'}, {status: 'matched'}]);
     assert.notEqual(a.headers.etag, b.headers.etag);
     assert.match(a.headers.etag, /^W\/"[0-9a-f]{64}"$/);
     assert.equal(a.headers['cache-control'], 'private, no-cache');
     assert.equal(a.headers['content-type'], 'application/json; charset=utf-8');
     assert.equal(a.headers['x-content-type-options'], 'nosniff');
-    const {scope: scopeA, collectedAt: atA, ...restA} = JSON.parse(a.text), {scope: scopeB, collectedAt: atB, ...restB} = JSON.parse(b.text);
+    const {scope: scopeA, collectedAt: atA, ...restA} = JSON.parse(a.text);
+    const {scope: scopeB, collectedAt: atB, ...restB} = JSON.parse(b.text);
     assert.deepEqual(restA, restB, '범위 집계는 같다');
     await new Promise(resolve => setTimeout(resolve, 5));
     const again = await server.call(pathOf(repo, missing, repo));
@@ -343,8 +358,10 @@ test('today §6-4 scope.projects는 보낸 순서·중복 그대로이고 ETag�
     assert.notEqual(JSON.parse(again.text).collectedAt, atA, 'collectedAt은 ETag 계산에서 빠진다');
     const cached = await server.call(pathOf(repo, missing, repo), {headers: {'if-none-match': a.headers.etag}});
     assert.deepEqual([cached.status, cached.text, cached.headers.etag], [304, '', a.headers.etag]);
-    assert.equal((await server.call(pathOf(repo, missing, repo), {headers: {'if-none-match': b.headers.etag}})).status, 200);
-    const fresh = await server.call(`${pathOf(repo, missing, repo)}&fresh`, {headers: {'if-none-match': a.headers.etag}});
+    const other = await server.call(pathOf(repo, missing, repo), {headers: {'if-none-match': b.headers.etag}});
+    assert.equal(other.status, 200);
+    const fresh = await server.call(`${pathOf(repo, missing, repo)}&fresh`,
+      {headers: {'if-none-match': a.headers.etag}});
     assert.equal(fresh.status, 200);
     assert.equal(server.collected(), 0, '화면 수집을 부르지 않는다');
   } finally { server.close(); }
@@ -356,7 +373,8 @@ test('today §6-5 원장에 손상 줄이 있으면 503, project 0개는 그 상
   let broken = true, failWorks = false, sessionCalls = 0;
   const works = createDashboardStoreReader(home, 'works', {facts: true});
   const loadToday = createDashboardTodayReader(home, {
-    readEntries: () => (broken ? [...readLedgerIncremental(home), {broken: true, line: 3}] : readLedgerIncremental(home)),
+    readEntries: () => (broken
+      ? [...readLedgerIncremental(home), {broken: true, line: 3}] : readLedgerIncremental(home)),
     readWorks: () => { if (failWorks) throw new Error('업무 읽기 실패'); return works.readRows(); },
     listSessions: () => { sessionCalls++;return []; }});
   const server = await serve(home, {loadToday});
@@ -393,7 +411,8 @@ test('today §6-6 세션 목록을 못 읽으면 200이고 막힌 것 수만 모
   const home = makeHome(), repo = tmp('repo');
   seed(home, repo, 2);
   let fail = true;
-  const server = await serve(home, withSessions(home, {listSessions: () => { if (fail) throw new Error('tmux 조회 실패'); return []; }}));
+  const listSessions = () => { if (fail) throw new Error('tmux 조회 실패'); return []; };
+  const server = await serve(home, withSessions(home, {listSessions}));
   // 판독기를 넘기지 않은 서버(기본값)는 세션 목록을 조회하지 않는다: 하위 프로세스 없이 모름으로 답한다.
   const plain = await serve(home);
   try {
@@ -413,12 +432,14 @@ test('today §6-6 세션 목록을 못 읽으면 200이고 막힌 것 수만 모
 
 test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(왜 보임), 검수 통과, 실행 없는 업무', async () => {
   const home = makeHome(), repo = tmp('repo');
-  const login = addWork(home, repo, 'work-login'), search = addWork(home, repo, 'work-search'), docs = addWork(home, repo, 'work-docs');
+  const login = addWork(home, repo, 'work-login'), search = addWork(home, repo, 'work-search');
+  const docs = addWork(home, repo, 'work-docs');
   addExecution(home, repo, login, 'exec-impl', 'implementation', 3, {done: 'ok', outcome: 'implemented'});
   addExecution(home, repo, login, 'exec-review', 'review', 3, {role: REVIEWER, done: 'ok', outcome: 'changes'});
   addExecution(home, repo, login, 'exec-fix', 'fix', 4);
   // 초안으로 연결만 한 5라운드 실행은 세지 않는다.
-  const draft = new CardStore(home).create({repo: 'demo', id: 'exec-draft', repoPath: repo, title: '초안', body: '# 초안', by: '사람'});
+  const draft = new CardStore(home).create({repo: 'demo', id: 'exec-draft', repoPath: repo, title: '초안',
+    body: '# 초안', by: '사람'});
   patchWork(home, login, 'link', {execution: draft.key, phase: 'fix', round: 5});
   patchWork(home, login, 'update', {progress: '수정 발령, 범위는 판정표 3건', nextAction: '수정 완료 통지 뒤 재검수 연결'});
   addExecution(home, repo, search, 'exec-s-impl', 'implementation', 1, {done: 'ok', outcome: 'implemented'});
@@ -428,7 +449,8 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
   const held = addWork(home, repo, 'work-held');
   patchWork(home, held, 'update', {status: 'hold'});
   addWork(home, repo, 'work-empty');
-  appendLedger({kind: 'alert', id: 'alert-1', alertKind: '멈춤', by: 'watch', role: WORKER, t: new Date().toISOString()}, home);
+  appendLedger({kind: 'alert', id: 'alert-1', alertKind: '멈춤', by: 'watch', role: WORKER,
+    t: new Date().toISOString()}, home);
   new DecisionStore(home, {notify: () => ({delivered: true})}).request('demo/exec-fix',
     {question: '로그인 문구 A/B?', options: ['A', 'B'], recommendation: 'A', reason: '이유\n- 확인 경로 없음: 시험'}, 'demo-슈퍼감독');
   const server = await serve(home, withSessions(home));
@@ -440,7 +462,8 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
     const byKey = Object.fromEntries(body.open.items.map(item => [item.key, item]));
     assert.deepEqual(body.open.items.map(item => item.key), ['demo/work-empty', 'demo/work-search', 'demo/work-login']);
     const item = byKey[login];
-    assert.deepEqual(Object.keys(item), ['key', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'next', 'note', 'roles']);
+    assert.deepEqual(Object.keys(item),
+      ['key', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'next', 'note', 'roles']);
     assert.deepEqual([item.round, item.stage, item.state, item.owner, item.next],
       [4, {verdict: 'pending', label: '수정 진행 중'}, 'running', SUP, '수정 완료 통지 뒤 재검수 연결']);
     assert.deepEqual([item.note.text, item.note.by], ['수정 발령, 범위는 판정표 3건', SUP]);
@@ -450,15 +473,16 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
     // 검수 통과: 1라운드라 '왜'는 싣지 않는다.
     assert.deepEqual([byKey[search].round, byKey[search].stage, byKey[search].note],
       [1, {verdict: 'pass', label: '최종 검수 통과'}, null]);
-    assert.deepEqual(byKey['demo/work-empty'], {key: 'demo/work-empty', title: '업무 work-empty', state: 'running', owner: SUP,
-      openedAt: byKey['demo/work-empty'].openedAt, round: null, stage: null, next: '', note: null,
+    assert.deepEqual(byKey['demo/work-empty'], {key: 'demo/work-empty', title: '업무 work-empty', state: 'running',
+      owner: SUP, openedAt: byKey['demo/work-empty'].openedAt, round: null, stage: null, next: '', note: null,
       roles: [{role: SUP, session: `kadan-${SUP}`}]});
     assert.deepEqual(body.mine.turnWaits.items.map(wait => Object.keys(wait)), [['workKey', 'title', 'since']]);
     assert.equal(body.mine.turnWaits.items[0].workKey, search);
     assert.deepEqual(body.mine.merges, {count: null});
     const [decision] = body.mine.decisions.items;
     assert.deepEqual(Object.keys(decision), ['id', 'title', 'workKey', 'requestedBy', 'at', 'merge']);
-    assert.deepEqual([decision.title, decision.workKey, decision.requestedBy, decision.merge, body.mine.decisions.count],
+    assert.deepEqual(
+      [decision.title, decision.workKey, decision.requestedBy, decision.merge, body.mine.decisions.count],
       ['로그인 문구 A/B?', login, 'demo-슈퍼감독', false, 1]);
     assert.deepEqual(body.attention, {alerts: {count: 1}, stuck: {count: 1}});
     assert.deepEqual(body.paused, {count: 1});
@@ -492,7 +516,8 @@ test('today §6-11 이 기계 밖 요청은 403, GET이 아니면 405, 다른 �
     assert.equal((await server.call('/api/dashboard/presets', {headers: remote})).status, 200);
     const denied = await server.call(target, {headers: remote});
     assert.deepEqual([denied.status, denied.text], [403, '이 창구는 이 기계에서만 조회할 수 있습니다']);
-    assert.deepEqual([denied.headers['content-type'], denied.headers['cache-control']], ['text/plain; charset=utf-8', 'no-store']);
+    assert.deepEqual([denied.headers['content-type'], denied.headers['cache-control']],
+      ['text/plain; charset=utf-8', 'no-store']);
     assert.equal((await server.call('/api/dashboard/today', {headers: remote})).status, 403, 'project 0개보다 403이 먼저');
     assert.equal((await server.call(target, {headers: {host: HOST}})).status, 403, '인증 없는 외부 주소');
     const before = reads;
@@ -501,7 +526,8 @@ test('today §6-11 이 기계 밖 요청은 403, GET이 아니면 405, 다른 �
     assert.equal((await server.call(target, {headers: {'sec-fetch-site': 'cross-site'}})).status, 403);
     assert.equal((await server.call(target, {headers: {origin: 'https://evil.example.com'}})).status, 403);
     assert.equal(reads, before, '거절한 요청은 판독기를 부르지 않는다');
-    for (const [query, message] of [['?project=', 'project는 절대경로여야 합니다'], ['?project=relative%2Fpath', 'project는 절대경로여야 합니다'],
+    for (const [query, message] of [['?project=', 'project는 절대경로여야 합니다'],
+      ['?project=relative%2Fpath', 'project는 절대경로여야 합니다'],
       [`?${Array(65).fill('project=%2Fa').join('&')}`, 'project는 최대 64개까지 줄 수 있습니다: 65개']]) {
       const bad = await server.call(`/api/dashboard/today${query}`);
       assert.deepEqual([bad.status, bad.text, bad.headers['content-type'], bad.headers['cache-control']],
@@ -515,4 +541,29 @@ test('today §6-11 이 기계 밖 요청은 403, GET이 아니면 405, 다른 �
     }).on('error', reject));
     assert.equal(none, 503);
   } finally { server.close();certs.close();bare.close(); }
+});
+
+test('today §6-2 실제 서버 연결: 요약 창구와 카드·업무·트리 입력 기억을 함께 써도 감시 주기 한 줄로 다시 계산하지 않는다', () => {
+  const home = makeHome(), repo = tmp('repo');
+  seed(home, repo, 2);
+  const {loadToday, loadSummary} = createDashboardReaders(home, {listSessions: () => []});
+  const url = urlOf(repo);
+  const first = loadToday(url);
+  assert.equal(first.attention.stuck.count, 2);
+  loadSummary();
+  loadToday(url);
+  const before = loadToday.info();
+  appendLedger({kind: 'watch-cycle', by: 'watch', pid: 7, hierarchy: '/h.json', judge: true, intervalMs: 60000,
+    sessions: 2, supervisorSessions: 1, ok: true, t: new Date().toISOString()}, home);
+  // 요약 창구가 먼저 새 사건을 읽고, 그 뒤에 오늘 창구가 읽는다. 순서를 바꿔 한 번 더.
+  loadSummary();
+  assert.deepEqual(bodyOf(loadToday(url)), bodyOf(first));
+  appendLedger({kind: 'watch-cycle', by: 'watch', pid: 7, ok: true, t: new Date().toISOString()}, home);
+  loadToday(url);
+  loadSummary();
+  loadToday(url);
+  const after = loadToday.info();
+  assert.deepEqual([after.centers, after.aggregates, after.works, after.cards, after.full],
+    [before.centers, before.aggregates, before.works, before.cards, before.full]);
+  assert.equal(after.events - before.events, 2, '새 사건 두 줄만 읽었다');
 });
