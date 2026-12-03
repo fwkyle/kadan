@@ -246,3 +246,29 @@ test('CLI add는 자동 등록이 빠진 역할을 표에 더하고 잘못된 �
   assert.throws(()=>hierarchyCommand(['add','역할','상위'],{apply:true},{home:f.home,floor:{list:()=>[]}}),/사용법/);
   assert.throws(()=>hierarchyCommand(['add'],{},{home:f.home,floor:{list:()=>[]}}),/사용법/);
 });
+
+// 잠재우기 PR-1 기대값 표 56·57줄(2026-12-03).
+test('[56] 잠든 역할(마지막 종료 근거가 sleep: true인 stop)은 24시간이 지나도 남기고 reasons에 잠재움으로 센다', () => {
+  const asleep = [start('boss'), start('leaf'), stop('boss'), {...stop('leaf'), sleep: true, conversation: 'c-1'}];
+  const result = plan({entries: asleep});
+  assert.equal(reason(result), '잠재움');
+  assert.equal(result.reasons['잠재움'], 1);
+  assert.deepEqual(result.remove, []);
+  // 한참 지나도 같다(상한 없음).
+  assert.equal(reason(plan({entries: asleep, now: now + 400 * PRUNE_GRACE_MS})), '잠재움');
+  // 일반 종료는 지금처럼 정리된다(같은 표에서 sleep 칸만 뺀 것).
+  assert.deepEqual(plan().remove.map(r => r.role), ['leaf']);
+  // 새 칸을 모르는 옛 판독기처럼 sleep 칸이 없으면 평범한 stop으로 떨어진다.
+  assert.equal(plan({entries: asleep.map(({sleep, ...e}) => e)}).removeCount, 1);
+});
+
+test('[57] 잠든 역할을 kadan stop으로 종료 전환하면(sleepEnded) 그 시각부터 24시간 규칙을 탄다', () => {
+  const recent = new Date(now - PRUNE_GRACE_MS / 2).toISOString();
+  const base = [start('boss'), start('leaf'), stop('boss'), {...stop('leaf'), sleep: true, conversation: 'c-1'}];
+  const ended = t => ({kind: 'stop', role: 'leaf', t, sessionGone: true, sleepEnded: true, conversation: 'c-1'});
+  assert.equal(reason(plan({entries: [...base, ended(recent)]})), '종료 후 24시간 미경과');
+  assert.deepEqual(plan({entries: [...base, ended(old)]}).remove.map(r => r.role), ['leaf']);
+  // 깨우면(새 start) 잠재움이 풀려 보통 판정으로 돌아간다.
+  const woke = [...base, {...start('leaf'), t: recent}];
+  assert.equal(reason(plan({entries: woke, sessions: [{session: 'kadan-leaf', pid: 10}]})), '살아 있음');
+});

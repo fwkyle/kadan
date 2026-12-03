@@ -1000,6 +1000,15 @@ function stop(session) {
   }
 }
 
+// 세션 목록을 못 읽은 까닭이 "tmux 서버가 없음"인가. 마지막 세션이 꺼지면 서버도 끝난다(소켓이 없거나 받는 쪽이 없다).
+// 그 밖의 실패(권한·시간 초과 등)는 false다 — 세션이 없다고 단정하지 않는다. `kadan sleep`·`stop`의 잠재움 전환이 쓴다.
+export function serverAbsent(run = tmux) {
+  const result = run(["list-sessions"]);
+  if (result.status === 0) return false;
+  return /no server running|error connecting to .*\((No such file or directory|Connection refused)\)/i
+    .test(String(result.stderr || ""));
+}
+
 function list({ strict = false, run = tmux, observeOutput = false } = {}) {
   const outputFormat = '\t#{window_activity}\t#{window_id}\t#{pane_width}\t#{pane_height}' +
     '\t#{alternate_on}\t#{pane_in_mode}\t#{pane_dead}';

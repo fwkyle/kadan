@@ -160,3 +160,20 @@ test("정상 종료 판정은 역할 나무의 기존 훑기에서 나온다(현
   assert.deepEqual(stoppedRoles(snapshot.center, new Set(["꺼짐-빈손", "사라짐"])), ["꺼짐-빈손"]);
   assert.equal(stoppedRoles({ ...snapshot.center, runtimeKnown: false }, new Set(["꺼짐-빈손"])), null, "세션 상태를 모르면 모름");
 });
+
+// 잠재우기 PR-1(2026-12-03): 대시보드는 sleep 칸을 모른다. 잠재움 줄을 평범한 "일부러 끈 stop"으로 읽어 꺼진 역할로 보인다(빨강 아님).
+test("잠재움 줄(stop + sleep: true)은 현황에서 꺼진 역할이다 — 새 칸을 몰라도 세션 사라짐으로 보이지 않는다", () => {
+  const f = fixture();
+  assert.equal(status(snapshotOf(f)).stopped.includes("사라짐"), false, "stop 기록이 없으면 사라진 세션이다");
+  appendLedger({ kind: "stop", role: "사라짐", session: "kadan-사라짐", by: "사람", sleep: true, conversation: "0197aaaa-1111-4222-8333-444455556666",
+    conversationStart: "digest", repoRoot: "/work/repo", sleepForced: ["owned-open-works"], sleepHeldWorks: [{ key: "demo/none", revision: 2 }],
+    t: at(1) }, f.home);
+  const snapshot = snapshotOf(f), data = status(snapshot);
+  assert.equal(data.stopped.includes("사라짐"), true);
+  assert.equal(intendedStop(snapshot.entries, "kadan-사라짐"), true);
+  assert.equal("사라짐" in data.held, false);
+  // 관계표 정리는 같은 줄을 잠재움으로 남긴다(24시간이 지나도).
+  const plan = planHierarchyPrune({ table, entries: snapshot.entries, cards: f.cards.listSummaries(), works: f.works.list(), now: now + 3 * PRUNE_GRACE_MS,
+    sessions: ALIVE.map((role) => ({ session: `kadan-${role}`, alive: true, pid: pidOf(role) })) });
+  assert.equal(plan.retain.find((r) => r.role === "사라짐")?.reason, "잠재움");
+});

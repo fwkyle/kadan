@@ -66,7 +66,9 @@ export function selfStopLogPath(home, session, parentPid) {
 }
 
 // 앞쪽 프로세스가 부른다: 분리된 프로세스를 띄우고 로그 경로를 돌려준다. 넘기는 값은 역할과 앞쪽 PID뿐이다.
-export function handoffSelfStop({ home, role, session }, deps = {}) {
+// command·extraArgs는 `kadan sleep`의 자기 세션 잠재우기가 쓴다(`kadan sleep <역할> --self-stop-tail <JSON> [--force]`).
+// 넘겨받은 쪽은 잠재우기 판정을 처음부터 다시 한다(commands/sleep.mjs). 기본값이면 stop의 명령 줄은 예전 글자 그대로다.
+export function handoffSelfStop({ home, role, session, command = "stop", extraArgs = [] }, deps = {}) {
   const { spawnFn = spawn, execPath = process.execPath, env = process.env } = deps;
   const logPath = selfStopLogPath(home, session, process.pid);
   fs.mkdirSync(path.dirname(logPath), { recursive: true });
@@ -75,7 +77,7 @@ export function handoffSelfStop({ home, role, session }, deps = {}) {
     const first = { t: new Date().toISOString(), step: "handoff", pid: process.pid, role, session };
     fs.writeSync(fd, JSON.stringify(first) + "\n");
     const body = JSON.stringify({ role, parentPid: process.pid });
-    const child = spawnFn(execPath, [CLI, "stop", role, "--self-stop-tail", body],
+    const child = spawnFn(execPath, [CLI, command, role, "--self-stop-tail", body, ...extraArgs],
       { detached: true, stdio: ["ignore", fd, fd], env });
     child.on?.("error", () => {});
     if (!child.pid) throw new Error("분리된 프로세스를 띄우지 못했다");
@@ -85,10 +87,10 @@ export function handoffSelfStop({ home, role, session }, deps = {}) {
 }
 
 // cmdStop에 넣는 짝: 판정과 넘기기.
-export function createSelfStop(home, deps = {}) {
+export function createSelfStop(home, deps = {}, { command = "stop", extraArgs = [] } = {}) {
   return {
     isSelf: panePid => isInPaneTree(panePid, deps.table ? { table: deps.table } : {}),
-    handoff: payload => handoffSelfStop({ ...payload, home }, deps),
+    handoff: payload => handoffSelfStop({ ...payload, home, command, extraArgs }, deps),
   };
 }
 
