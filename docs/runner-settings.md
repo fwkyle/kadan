@@ -26,7 +26,40 @@
 | `families` | 모델 이름 앞머리로 계열을 읽는 규칙 |
 | `blocked` | 정책으로 막은 모델과 적용 역할 |
 | `favorites` | 화면에서 한 번에 고르는 조합 목록 `[{runner, model, effort}]`. 발령은 읽지 않는다 |
+| `machine.roles`, `machine.fallback` | 선택 칸. 기계 공통 자리(`super`·`watch`·`senior`·`explain`·`secretary`)의 값과 대체 후보(`super`·`watch`·`explain`). 이 칸이 있으면 다섯 자리는 프리셋이 아니라 여기서 읽는다 → [기계 공통 자리](#기계-공통-자리-machine-칸) |
 | `idleRoleHours` | 선택 칸. 쉬는 역할을 정리 후보로 보는 기준 시간(1~168, 없으면 12). 실행 모델과 무관하지만 같은 revision·이유 기록 방식을 쓰려고 이 파일에 둔다. `kadan idle-roles set`·대시보드로 바꾼다 → [쉬는 역할 정리 후보](idle-roles.md) |
+
+## 기계 공통 자리 (machine 칸)
+
+슈퍼감독·감시 AI·시니어·설명 AI·비서 다섯 자리는 업무마다 바뀌는 값이 아니라 이 기계의 값이다. 프리셋 안에 두면 활성 프리셋을 바꿀 때
+감시 AI·비서가 말없이 따라 바뀐다. 그래서 다섯 자리를 프리셋 밖 `machine` 칸으로 옮긴다(2026-12-03 [kyle] 승인). 지금은 **읽기만** 들어와 있다.
+
+- **읽는 규칙은 하나다**(`src/runner-slots.mjs`의 `slotHome`): 설정 파일에 `machine` 칸이 **있으면** 다섯 자리와 그 대체 후보
+  (`super`·`watch`·`explain`)를 `machine`에서 읽고, **없으면** 지금처럼 프리셋에서 읽는다. 감독·작업자·어려운 일 작업자·검수자는 늘 프리셋이다.
+- 가르는 기준은 "그 자리에 값이 있는가"가 아니라 "`machine` 칸이 있는가"다. `machine`에서 비워 둔 설명 AI·비서는 프리셋에 남은 값으로
+  되살아나지 않는다(설명 AI는 꺼짐, 비서는 저장된 명령 그대로).
+- **`machine` 칸을 만드는 명령은 아직 없다**(이주 명령은 뒤에 나온다). 그래서 지금 설정 파일에는 이 칸이 없고 동작은 전과 같다.
+  손으로 만들지 않는다: 쓰기 명령(`runners set`·`fallback`)과 화면 저장은 아직 프리셋에만 쓴다.
+- `machine` 칸의 모양이 깨져 있으면(`machine`이나 `roles`가 객체가 아님, `fallback`이 있는데 객체가 아님, `machine: {}`) 읽기가
+  "실행 모델 설정 손상"으로 멈춘다. `machine.roles.senior`가 한 명짜리 객체면 한 명짜리 목록으로 읽는다.
+
+`machine` 칸이 있는 파일에서 달라지는 것:
+
+| 곳 | 동작 |
+| --- | --- |
+| `kadan start <슈퍼감독> --profile super` | `machine.roles.super`로 뜬다. `--preset`·`--work`를 붙여도 거절하지 않고 기계 공통 값으로 띄우며 "슈퍼감독 자리는 기계 공통이라 프리셋을 보지 않는다"를 한 줄 알린다. `--fallback N`은 `machine.fallback.super`에서 번호를 읽는다 |
+| `kadan restart <슈퍼감독> --model-from-settings` | 기계 공통 값으로 다시 뜬다. 시작 기록에 옛 프리셋 출처 칸이 남아 있고 그 프리셋이 지워졌어도 거절하지 않는다 |
+| 감시 AI·설명 AI | 1순위와 자동 하향 순서를 모두 `machine`에서 읽는다(활성 프리셋을 바꿔도 그대로) |
+| 시니어·비서 | 시니어 목록과 비서 자리 값을 `machine`에서 읽는다 |
+| 기록 | 기계 공통에서 읽은 시작·재시작·감시 AI 호출·시니어 자문·비서 시작 기록은 `settingsPreset: null`에 `settingsScope: "machine"`을 더한다. 슈퍼감독 시작 기록에는 `presetSource`·`presetWorkKey`를 적지 않는다. `machine` 칸이 없는 파일의 기록은 전과 같은 칸·값이다 |
+| `kadan runners show` | `roles`·`fallback`은 전처럼 아홉 자리 꼴이고 값은 자리별 집에서 온다. `scope`가 자리마다 `machine`/`preset`을 알린다(`machine` 칸이 없으면 모두 `preset`). 프리셋에 다섯 자리 값이 남아 있으면 `warnings`에 한 줄이 실린다(쓰이지 않는 값) |
+| `kadan runners model <실행기> <모델> --remove` | `machine`에서 쓰는 모델도 "쓰는 곳"으로 보고 거절한다 |
+| 대시보드 읽기 응답 | 다섯 자리의 명령 글을 같은 규칙으로 만들고, `machine: {present, roles, fallback, commands}`를 더한다. `present`가 `false`면 값은 활성 프리셋에서 읽은 것이다 |
+
+**감시기·대시보드가 이 칸을 아는지 확인하는 표시**: 프로세스가 시작할 때 잡는 실행 코드 묶음(`runtime`)에 `runnerSlots` 숫자가 실린다.
+`1`은 "`machine` 칸을 읽는다"다(쓰기·화면 저장이 붙으면 숫자가 오른다). 감시기는 주기 기록(`watch-cycle`의 `runtime`)에, 대시보드는
+요약 응답(`GET /api/dashboard/summary`의 `runtime`)에 같은 칸으로 낸다. 이 코드가 나오기 전에 띄운 프로세스의 기록에는 칸이 없다
+("표시 없음"). 뒤에 나올 이주 명령이 이 숫자를 보고, 옛 코드로 떠 있는 감시기·대시보드가 있으면 `machine` 칸을 만들지 않는다.
 
 ## 명령
 

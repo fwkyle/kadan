@@ -137,7 +137,7 @@ export function cmdRestart(argv, flags) {
   const swap = result.modelFromSettings;
   if (swap) {
     const shown = (model, effort) => `${model} · ${effort ?? "강도 없음"}`;
-    const basis = `설정 revision ${swap.revision}, 프리셋 ${swap.preset}`;
+    const basis = `설정 revision ${swap.revision}, ${swap.scope === "machine" ? "기계 공통" : `프리셋 ${swap.preset}`}`;
     console.log(swap.changed
       ? `설정 반영: ${shown(swap.previousModel, swap.previousEffort)} → ${shown(swap.model, swap.effort)} (${basis})`
       : `설정과 같음: 바뀐 것 없음 — ${shown(swap.model, swap.effort)} (${basis})`);

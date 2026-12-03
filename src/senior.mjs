@@ -13,6 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {CardStore} from './card-store.mjs';
 import {SENIOR_SCRIPT_RUNNER, assertSeniorCallable, assertSeniorRunner, readSettings, runnerChoices, seniorList} from './runner-settings.mjs';
+import {activeSlotHome, homeCells, settingsCells} from './runner-slots.mjs';
 import {scrubForAI} from './explain-input.mjs';
 import {isReadDirValue} from './exec-agent.mjs';
 import {runJudgeProcess} from './watch-ai-process.mjs';
@@ -248,7 +249,9 @@ export async function seniorCommand(argv, flags, {home, by, spawn = runJudgeProc
   // 호출 방식은 시작 때 한 번 읽어 고정한다. 파일이 없으면 대화형이다. 대화형이 실패해도 헤드리스로 넘어가지 않는다.
   const interactive = readSeniorMode(home) === 'interactive';
   const settings = read();
-  const configured = seniorList(settings?.presets?.[settings.activePreset]?.roles?.senior);
+  // 시니어 목록은 machine 칸이 있으면 기계 공통에서, 없으면 지금처럼 활성 프리셋에서 읽는다(runner-slots.mjs).
+  const seniorHome = activeSlotHome(settings, 'senior');
+  const configured = seniorList(seniorHome?.roles?.senior);
   if (!configured.length) throw new Error('시니어 모델 설정 없음 — kadan runners set senior --runner codex --model <모델> [--effort <강도>] --revision N --reason <이유> (둘이면 --set "실행기:모델[:강도],…")');
   // 호출 직전 검사는 저장 검사와 같은 함수다. 덮어쓰기로 한 명만 골라도 설정 목록 전체가 통과해야 한다(하나라도 걸리면 전원 거절).
   assertSeniorCallable(settings, configured);
@@ -308,7 +311,7 @@ export async function seniorCommand(argv, flags, {home, by, spawn = runJudgeProc
     question: question.trim().slice(0, QUESTION_PREVIEW), questionDigest: digest(question.trim()), ...(interactive ? {mode: 'interactive'} : {}),
     ...(picked ? {source: 'flag', runner: call.value.runner} : call.onScreen ? {runner: call.value.runner} : {}),
     model: call.value.model, ...effortOf(call),
-    ...(flags.effort == null || call.onScreen ? {} : {effortOverride: true, settingsEffort: call.base.effort ?? 'max'}), settingsRevision: settings.revision, settingsPreset: settings.activePreset,
+    ...(flags.effort == null || call.onScreen ? {} : {effortOverride: true, settingsEffort: call.base.effort ?? 'max'}), settingsRevision: settings.revision, ...settingsCells(homeCells(seniorHome)),
     files: attachments.map(a => a.file), evidencePath: call.dir, ...call.tab, ...(call.opened.tabKey ? {tabKey: call.opened.tabKey} : {}),
     ...(call.opened.rottieTerminalId ? {rottieTerminalId: call.opened.rottieTerminalId} : {}), t: new Date(started).toISOString(), ...fields});
   // 신호로 끝나도 아직 끝나지 않은 시니어마다 advice 사건 한 줄(reason: interrupted)을 남긴다. 모든 단계가 동기이고 실패해도 신호 종료 코드는 지킨다.

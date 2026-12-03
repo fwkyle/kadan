@@ -3,6 +3,7 @@ import { startRoleProfile } from "../role-instructions.mjs";
 import { reviewerLaunch } from "../reviewer-launch.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
 import { launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
+import { settingsCells, slotHome } from "../runner-slots.mjs";
 import { WorkStore } from "../work-store.mjs";
 import { registerRoleManually, registerStartedRole, reparentStartedRole, isKadanToolCommand } from "../hierarchy-register.mjs";
 import { inspectStartCmdPolicy } from "../ai-identity.mjs";
@@ -126,6 +127,12 @@ export function cmdStart(argv, flags) {
       try { settings = readSettings(ledgerHome()); } catch (error) { die(error.message, 2); }
       if (!settings) die("실행 모델 설정이 없다 — kadan runners init 먼저", 2);
       if (!Object.hasOwn(settings.presets, explicitPreset)) die(`없는 프리셋: ${explicitPreset}`, 2);
+      // 기계 공통 자리(machine 칸이 있는 파일의 슈퍼감독)는 프리셋을 보지 않는다. 지금 그렇게 띄우는 명령이 깨지지 않게 옵션은 받되
+      // 값은 기계 공통에서 읽고 한 줄 알린다. 프리셋 출처 칸(presetSource·presetWorkKey)도 적지 않는다.
+      if (slotHome(settings, PROFILE_ROLES[roleProfile], explicitPreset).scope === "machine") {
+        console.error(`슈퍼감독 자리는 기계 공통이라 프리셋을 보지 않는다 — ${flagName}(${explicitPreset})는 받되 값은 기계 공통에서 읽는다`);
+        explicitPreset = null; presetSource = null; presetWorkKey = null;
+      }
     }
   }
   let reviewSelection = null;
@@ -185,10 +192,10 @@ export function cmdStart(argv, flags) {
   const launchRecord = fallback
     ? {
       launchSource:"fallback", fallbackIndex:fallback.fallbackIndex, fallbackReason:flags.reason.trim(),
-      settingsRevision:fallback.revision, settingsPreset:fallback.preset, ...(launch ? {settingsCmd:launch.cmd} : {})
+      settingsRevision:fallback.revision, ...settingsCells(fallback), ...(launch ? {settingsCmd:launch.cmd} : {})
     }
     : !launch ? {} : useSettings || flags.cmd.trim() === launch.cmd
-    ? {launchSource:"settings", settingsRevision:launch.revision, settingsPreset:launch.preset}
+    ? {launchSource:"settings", settingsRevision:launch.revision, ...settingsCells(launch)}
     : {launchSource:"override", overrideReason:flags.reason.trim(), settingsRevision:launch.revision, settingsCmd:launch.cmd};
   if (reviewSelection) {
     launchRecord.reviewFor = reviewSelection.reviewFor;
