@@ -506,7 +506,7 @@ test('C1 --as 검수자 발령: 업무의 지금 작업자가 검수 대상과 �
 });
 
 // 업무 W: 구현(선임 wk) → 수정(후임, 새 이름) → 검수(rv). 실제 발령 함수로 검수 카드를 보낸다.
-function handoffRig({successor, successorAlive = true, extraFix = null} = {}) {
+function handoffRig({successor, successorAlive = true, extraFix = null, handover = null} = {}) {
   const home = asHome();
   const store = new CardStore(home), works = new WorkStore(home);
   const work = works.create({key: 'test/w', title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner: 'lead', repoPath: home, board: 'test'});
@@ -524,7 +524,14 @@ function handoffRig({successor, successorAlive = true, extraFix = null} = {}) {
   appendLedger({kind: 'start', floor: 'tmux', role: 'wk', session: 'kadan-wk', panePid: '50', cmd: CMD.workerB, roleProfile: 'worker', launchSource: 'settings'}, home);
   appendLedger(asStart({role: 'rv', profile: 'reviewer', choice: c('codex', 'gpt-t-astra', 'high'), cmd: CMD.astra, extra: {reviewFor}}), home);
   appendLedger({kind: 'stop', role: 'wk', session: 'kadan-wk'}, home);
-  link('impl-1', 'wk', 'implementation');
+  const impl = link('impl-1', 'wk', 'implementation');
+  // 인계: 구현 카드의 담당 칸은 선임 wk 그대로이고, 인계 기록이 그 카드를 후임에게 넘긴다(새 실행 없음).
+  if (handover) {
+    appendLedger({kind: 'start', floor: 'tmux', role: handover.role, session: `kadan-${handover.role}`, panePid: '70', cmd: handover.cmd,
+      roleProfile: 'worker', launchSource: 'fallback', fallbackIndex: 1}, home);
+    pids[`kadan-${handover.role}`] = '70';
+    appendLedger({kind: 'handover', phase: 'transferred', from: 'wk', to: handover.role, taskIds: [impl.key]}, home);
+  }
   if (successor) {
     appendLedger({kind: 'start', floor: 'tmux', role: successor.role, session: `kadan-${successor.role}`, panePid: '60', cmd: successor.cmd,
       roleProfile: 'worker', launchSource: 'fallback', fallbackIndex: 1}, home);
@@ -568,6 +575,12 @@ test('C1 후임도 검수자와 다른 계열(claude)이면 지금처럼 as-choi
   const cancelled = handoffRig({successor: {role: 'wk2', cmd: CMD.fable}, extraFix: {role: 'wk3', status: 'cancelled'}});
   cancelled.send();
   assert.equal(cancelled.sent()[0].runnerGuard.code, 'as-choice');
+  // 인계로 담당이 바뀐 경우: 구현 카드의 담당 칸은 선임이어도 인계받은 역할(codex)을 지금 작업자로 본다. 인계받은 쪽이 claude면 통과한다.
+  const handed = handoffRig({handover: {role: 'wk9', cmd: CMD.reviewerB}});
+  assert.throws(() => handed.send(), /지금 작업자 wk9.*gpt-t-sol\(gpt\).*같은 계열/);
+  const handedOk = handoffRig({handover: {role: 'wk9', cmd: CMD.fable}});
+  handedOk.send();
+  assert.equal(handedOk.sent()[0].runnerGuard.code, 'as-choice');
   // 업무에 선임의 구현 실행만 있으면(교대 없음) 검수 대상 기록만으로 판단한다.
   const plain = handoffRig({});
   plain.send();
