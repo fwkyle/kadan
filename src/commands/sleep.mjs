@@ -62,13 +62,20 @@ export function gitRepoRootOf(folder) {
   let dir = fs.realpathSync.native(folder);
   if (!fs.statSync(dir).isDirectory()) dir = path.dirname(dir);
   for (; ; dir = path.dirname(dir)) {
-    if (fs.statSync(path.join(dir, ".git"), { throwIfNoEntry: false })) return repoRootOf(folder);
+    const marker = path.join(dir, ".git"), stat = fs.statSync(marker, { throwIfNoEntry: false });
+    // `.git`이 "gitdir: <경로>" 파일인데 그 관리 폴더가 지워졌으면 저장소가 아니다(2026-12-03 재검수 43a1617b-3).
+    if (stat?.isFile()) {
+      const gitDir = path.resolve(dir, fs.readFileSync(marker, "utf8").replace(/^gitdir:\s*/, "").trim());
+      if (!fs.statSync(gitDir, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+    }
+    if (stat) return repoRootOf(folder);
     if (path.dirname(dir) === dir) return undefined;
   }
 }
 
 // 세션은 껐는데 잠재움 줄을 못 썼을 때 사람이 칠 명령: 같은 실행기·모델로 그 대화를 이어 여는 kadan start다.
 // 명령을 다시 만들지 못하면(설정 없음 등) 자리 표시로 알린다.
+const RECOVER_REASON = "잠재움 기록 실패 복구";
 function recoverCommand({ role, start, settings, conversation }) {
   let command = null;
   try {
@@ -77,7 +84,9 @@ function recoverCommand({ role, start, settings, conversation }) {
   } catch { command = null; }
   const shown = command ? command.replaceAll("'", "'\\''") : `<같은 실행 명령 + 대화 번호 ${conversation}>`;
   const profile = start?.roleProfile ? ` --profile ${start.roleProfile}` : "";
-  return `kadan start ${role} --cmd '${shown}'${profile} --no-prompt`;
+  // resume 꼬리가 붙은 명령은 실행 모델 설정의 새 시작 명령과 달라, 프리셋이 있는 역할이면 start가 --reason을
+  // 요구한다(2026-12-03 재검수 43a1617b-1). 이유를 같이 실어 그대로 치면 열리게 한다.
+  return `kadan start ${role} --cmd '${shown}'${profile} --reason "${RECOVER_REASON}" --no-prompt`;
 }
 
 export function sleepDeps(home, floor = defaultFloor, { force = false } = {}) {

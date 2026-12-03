@@ -18,10 +18,13 @@ import {ownedOpenWorksOf, holdWorksForSleep, unholdWorksAfterWake} from '../src/
 import {planHierarchyPrune} from '../src/hierarchy-prune.mjs';
 import {rebuildResumeCommand} from '../src/runner-table.mjs';
 import {conversationOf} from '../src/conversation-ref.mjs';
+import {commandWords} from '../src/ai-identity.mjs';
+import {SHORT_LIST} from '../src/command-help.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 
 // 잠재우기 PR-1 1라운드 검수(exec-d18167ed·exec-dbf44dde)가 찾은 결함의 재현을 기대 동작으로 뒤집어 옮긴 시험이다.
 // 시험 이름 앞의 [검수 실행 앞 8자리-번호]가 판정표의 지적 ID다. 실제 tmux 꼴은 stop-reopen-tmux.test.mjs에 있다.
+// 2라운드 재검수(exec-43a1617b·exec-54c77c4b)의 지적 5건은 파일 끝에 있다.
 // 가짜 바닥 하나(역할 하나)와 진짜 원장·업무 저장소·끄기 본체(stopRole)·보류(sleep-hold)를 쓴다.
 const {sleepOne, sleepDeps} = sleepCommand;
 delete process.env.KADAN_ROLE;
@@ -32,7 +35,7 @@ const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 let seq = 0;
 
-function world({role = `rv${++seq}`, cwd = process.cwd()} = {}) {
+function world({role = `rv${++seq}`, cwd = process.cwd(), cmd = CODEX} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sleep-review-'));
   const session = `kadan-${role}`, stopped = [], others = [];
   let pid = '101', alive = true;
@@ -47,7 +50,7 @@ function world({role = `rv${++seq}`, cwd = process.cwd()} = {}) {
   const add = value => {
     pid = value;
     alive = true;
-    appendLedger({kind: 'start', role, session, panePid: pid, floor: 'tmux', cmd: CODEX, cwd,
+    appendLedger({kind: 'start', role, session, panePid: pid, floor: 'tmux', cmd, cwd,
       roleProfile: 'worker', by: 'fixture'}, home);
     return readLedger(home).at(-1);
   };
@@ -65,7 +68,9 @@ function world({role = `rv${++seq}`, cwd = process.cwd()} = {}) {
   const stops = () => readLedger(home).filter(entry => entry.kind === 'stop' && entry.session === session);
   // 평범한 `kadan stop`: 대화 번호를 남기고 끈다.
   const plainStop = () => stopRole({role, session, home, floor, lookup: deps.lookup, log() {}, warn() {}});
-  return {role, home, session, floor, deps, first, add, stopped, others, run, last, stops, plainStop};
+  // 시작 기록은 그대로 두고 pane PID만 바꾼다(같은 이름의 다른 프로세스).
+  const repid = value => { pid = value; };
+  return {role, home, session, floor, deps, first, add, repid, stopped, others, run, last, stops, plainStop};
 }
 const createWork = (store, key, owner) =>
   store.create({key, title: '시험', goal: '목표', scope: '범위', acceptance: '조건', owner, repoPath: process.cwd()});
@@ -254,7 +259,8 @@ test('[d18167ed-7] 세션은 껐는데 기록에 실패하면 실패 결과에 �
   assert.match(failed.message, new RegExp(ID), '사람용 줄에도 대화 번호가 있다');
   // 복구 명령: 같은 실행기·모델로 그 대화를 이어 여는 kadan start다.
   const resume = rebuildResumeCommand(settingsWith(), 'codex', CODEX, ID);
-  assert.equal(failed.details.recover, `kadan start ${w.role} --cmd '${resume}' --profile worker --no-prompt`);
+  assert.equal(failed.details.recover,
+    `kadan start ${w.role} --cmd '${resume}' --profile worker --reason "잠재움 기록 실패 복구" --no-prompt`);
   assert.deepEqual(conversationOf(resume), {...conversationOf(resume), conversationMode: 'resume', conversationRef: ID});
   assert.ok(failed.message.includes(failed.details.recover), '사람용 줄에 복구 명령이 그대로 있다');
 });
@@ -383,4 +389,125 @@ test('[d18167ed-9·dbf44dde-7] 문서: 명령 표의 sleep·wake 줄은 3열이�
   const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
   assert.match(readme, /`kadan sleep <역할>/);
   assert.match(readme, /`kadan wake <역할>`/);
+});
+
+// ── 2라운드 재검수(exec-43a1617b·exec-54c77c4b) ──────────────────────────────────────────────
+test('[43a1617b-1] 기록 실패 때 안내하는 복구 명령은 --reason을 싣는다(설정과 다른 명령이라 start가 이유를 요구한다)', () => {
+  const w = world();
+  const stop = w.floor.stop;
+  let failRecord = false;
+  w.floor.stop = (...args) => { stop(...args); failRecord = true; };
+  Object.defineProperty(w.floor, 'name', {get() {
+    if (failRecord) throw new Error('기록 단계 실패 주입');
+    return 'tmux';
+  }});
+  const failed = w.run();
+  assert.equal(failed.code, 'record-failed');
+  const words = commandWords(failed.details.recover);
+  const at = words.indexOf('--reason');
+  assert.ok(at > 0, failed.details.recover);
+  assert.equal(words[at + 1], '잠재움 기록 실패 복구', '이유는 낱말 하나로 읽힌다');
+  assert.ok(failed.message.includes(failed.details.recover), '사람용 줄의 명령도 같다');
+});
+
+test('[43a1617b-2] 시작 명령을 이어 열기로 재구성할 수 없는 역할(--continue)은 재우지 않는다 — 살아 있는 역할·꺼진 역할', () => {
+  const AGY = 'agy --model test-agy --continue';
+  const models = () => new Map([['test-agy', ['low']]]);
+  // 깨우기(reopen)가 이 시작 명령을 거절한다는 사실부터 확인한다(같은 함수).
+  assert.throws(() => rebuildResumeCommand(settingsWith(), 'agy', AGY, ID), /대화 지정.*resume 꼬리와 다르다/);
+  const live = world({cmd: AGY});
+  live.deps.modelChoices = models;
+  for (const force of [false, true]) {
+    const refused = live.run(force);
+    const {result, code, forceable, details} = refused;
+    assert.deepEqual({result, code, forceable, details}, {result: 'refused', code: 'runner-no-resume',
+      forceable: false, details: {runner: 'agy', reason: 'resume-unbuildable'}}, `force=${force}`);
+  }
+  assert.deepEqual(live.stopped, [], '세션을 끄지 않는다');
+  assert.equal(live.last().kind, 'start', '원장에 아무것도 쓰지 않는다');
+  // 꺼진 역할(평범한 stop이 대화 번호를 남겼다)도 잠재움으로 바꿔 적지 않는다.
+  const gone = world({cmd: AGY});
+  gone.deps.modelChoices = models;
+  assert.equal(gone.plainStop().ok, true);
+  for (const force of [false, true]) {
+    const refused = gone.run(force);
+    assert.deepEqual({result: refused.result, code: refused.code, forceable: refused.forceable,
+      reason: refused.details.reason}, {result: 'refused', code: 'runner-no-resume', forceable: false,
+      reason: 'resume-unbuildable'}, `force=${force}`);
+  }
+  assert.equal(gone.stops().length, 1);
+  assert.equal(gone.last().sleep, undefined, '꺼짐 기록은 그대로다');
+  // 대조: 재구성할 수 있는 보통 역할은 지금과 같이 잠든다.
+  const plain = world({cmd: 'agy --model test-agy --dangerously-skip-permissions'});
+  plain.deps.modelChoices = models;
+  assert.equal(plain.run().result, 'slept');
+  assert.equal(world().run().result, 'slept');
+});
+
+test('[43a1617b-3] .git 파일이 없는 관리 폴더를 가리키면 저장소가 아니다 — repoRoot를 싣지 않는다', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sleep-dangling-')));
+  const gitRepoRootOf = folder => sleepCommand.gitRepoRootOf(folder);
+  // 꼴 1: 지워진 관리 폴더(상대 경로).
+  const broken = path.join(root, 'worktree-metadata-removed');
+  fs.mkdirSync(broken);
+  fs.writeFileSync(path.join(broken, '.git'), 'gitdir: ../removed-admin-directory\n');
+  assert.equal(gitRepoRootOf(broken), undefined);
+  // 꼴 2: 주 저장소 폴더는 남았는데 그 안의 .git(관리 폴더)만 지워졌다.
+  const survivor = path.join(root, 'main-repo'), orphan = path.join(root, 'orphan');
+  fs.mkdirSync(survivor);
+  fs.mkdirSync(orphan);
+  fs.writeFileSync(path.join(orphan, '.git'), `gitdir: ${path.join(survivor, '.git')}\n`);
+  assert.equal(gitRepoRootOf(orphan), undefined, '남은 부모 폴더를 저장소 꼭대기로 적지 않는다');
+  // 하위 폴더에서 불러도 같다.
+  fs.mkdirSync(path.join(orphan, 'src'));
+  assert.equal(gitRepoRootOf(path.join(orphan, 'src')), undefined);
+  // 대조: 관리 폴더가 있는 worktree는 그대로 주 저장소 쪽이다.
+  const repo = path.join(root, 'repo'), worktree = path.join(root, 'wt');
+  fs.mkdirSync(path.join(repo, '.git/worktrees/wt'), {recursive: true});
+  fs.mkdirSync(worktree);
+  fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${path.join(repo, '.git/worktrees/wt')}\n`);
+  fs.writeFileSync(path.join(repo, '.git/worktrees/wt/commondir'), '../..\n');
+  assert.equal(gitRepoRootOf(worktree), repo);
+  // 명령 수준: 잠재움 줄에 repoRoot 칸이 없다.
+  const w = world({cwd: broken});
+  assert.equal(w.run().result, 'slept');
+  assert.equal(Object.hasOwn(w.last(), 'repoRoot'), false);
+});
+
+test('[54c77c4b-1] 시작 기록은 그대로인데 pane PID만 바뀌면 두 대조 시점 모두 pid-mismatch로 거절한다', () => {
+  const expected = {result: 'refused', code: 'pid-mismatch', forceable: false};
+  const shape = result => ({result: result.result, code: result.code, forceable: result.forceable});
+  // 시점 A: 판정 도중(결정 목록을 읽는 자리)에 바뀐다 — 끄기 본체의 첫 대조가 잡는다.
+  const a = world();
+  a.deps.decisions = () => { a.repid('202'); return []; };
+  for (const force of [false, true]) assert.deepEqual(shape(a.run(force)), expected, `A force=${force}`);
+  assert.deepEqual(a.stopped, []);
+  assert.equal(a.last().kind, 'start');
+  // 시점 B: 첫 대조를 지난 뒤 끄기 바로 앞에서 바뀐다 — 끄기 직전 대조가 잡는다.
+  const b = world();
+  const late = force => sleepOne({home: b.home, role: b.role, floor: b.floor, deps: b.deps, force,
+    beforeStop: () => b.repid('202'), log() {}, warn() {}});
+  for (const force of [false, true]) {
+    b.repid('101');
+    assert.deepEqual(shape(late(force)), expected, `B force=${force}`);
+  }
+  assert.deepEqual(b.stopped, []);
+  assert.equal(b.last().kind, 'start');
+  // 대조: PID가 그대로면 잠든다.
+  assert.equal(world().run().result, 'slept');
+});
+
+test('[54c77c4b-2] README 명령 표의 앞 9줄은 kadan help의 짧은 목록과 같은 순서다 — sleep·wake는 그 아래', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const lines = fs.readFileSync(path.join(root, 'README.md'), 'utf8').split('\n');
+  const from = lines.findIndex(line => line.startsWith(`| \`${SHORT_LIST[0][0]}\` |`));
+  assert.ok(from >= 0);
+  const until = lines.findIndex((line, i) => i > from && !line.startsWith('| `'));
+  const rows = lines.slice(from, until);
+  assert.deepEqual(rows.slice(0, SHORT_LIST.length),
+    SHORT_LIST.map(([command, text]) => `| \`${command}\` | ${text} |`));
+  assert.match(lines[until + 1] ?? '', /^앞 9줄은 `kadan help`와 같습니다/);
+  for (const name of ['sleep', 'wake']) {
+    assert.ok(rows.findIndex(row => row.startsWith(`| \`kadan ${name} <역할>\` |`)) >= SHORT_LIST.length, name);
+  }
 });

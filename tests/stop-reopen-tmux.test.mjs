@@ -13,6 +13,8 @@ import {WorkStore} from '../src/work-store.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {watchRoleState} from '../src/watch-role-facts.mjs';
 import {collectRoles} from '../src/watch-roles.mjs';
+import {sleepOne, sleepDeps} from '../src/commands/sleep.mjs';
+import {commandWords} from '../src/ai-identity.mjs';
 
 // 실제 tmux·ps·lsof·CLI로 "끌 때 대화 번호 남기기 → 그 번호로 다시 열기" 왕복을 확인한다.
 // 실행기는 가짜 Node 스크립트이고(실제 AI 없음), 격리 홈·격리 tmux 서버만 쓴다(restart-tmux.test.mjs와 같은 틀).
@@ -505,4 +507,37 @@ test('[d18167ed-2] 실제 CLI: 시작 모델이 설정의 모델 목록에서 �
   }
   assert.equal(tmuxFloor.alive(session), true, '거절이면 끄지 않는다');
   assert.equal(of(session).filter(e => e.kind === 'stop').length, 0);
+});
+
+// 잠재우기 PR-1 2라운드 재검수(exec-43a1617b)의 실제 CLI 재현을 기대 동작으로 뒤집은 것.
+test('[43a1617b-1] 실제 CLI: 기록 실패 때 안내한 복구 명령을 그대로 치면 프리셋이 있는 역할도 같은 대화로 열린다', {skip}, t => {
+  const s = setup(t, 'recover');
+  const role = 'recover', session = `kadan-${role}`;
+  // 작업자 프리셋이 있으면 kadan start는 설정과 다른 명령(resume 꼬리)에 --reason을 요구한다.
+  const file = path.join(s.home, 'runner-settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  settings.presets.B.roles.worker = {runner: 'codex', model: 'test-model', effort: 'low'};
+  fs.writeFileSync(file, JSON.stringify(settings));
+  launch({HOLD: s.rollout(A)}, s, session, role);
+  // 세션을 끈 직후의 기록 단계에서 실패를 주입한다.
+  let recording = false;
+  const floor = {...tmuxFloor, stop(value) { tmuxFloor.stop(value); recording = true; }};
+  Object.defineProperty(floor, 'name', {get() {
+    if (recording) throw new Error('기록 단계 실패 주입');
+    return 'tmux';
+  }});
+  const failed = sleepOne({home: s.home, role, floor, deps: sleepDeps(s.home, floor), log() {}, warn() {}});
+  assert.equal(failed.code, 'record-failed', JSON.stringify(failed));
+  assert.equal(failed.details.conversation, A);
+  assert.equal(tmuxFloor.alive(session), false);
+  const words = commandWords(failed.details.recover);
+  assert.equal(words[0], 'kadan');
+  assert.ok(words.includes('--reason'), failed.details.recover);
+  // 안내한 명령을 한 글자도 바꾸지 않고, 안내한 작업 폴더에서 친다.
+  const ran = spawnSync(process.execPath, [cli, ...words.slice(1)], {cwd: failed.details.cwd, encoding: 'utf8',
+    env: {...process.env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ROLE: ''}});
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  until(() => fs.existsSync(s.ready + '.resumed'), '가짜 실행기가 같은 대화로 떴다');
+  assert.equal(JSON.parse(fs.readFileSync(s.ready + '.resumed', 'utf8')).id, A);
+  assert.equal(tmuxFloor.alive(session), true);
 });

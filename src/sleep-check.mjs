@@ -21,7 +21,7 @@ import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
 import {isLifecycle, isSleepStop} from './lifecycle-tail.mjs';
 import {launchStart} from './role-conversation.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
-import {runnerTemplate, conversationStored} from './runner-table.mjs';
+import {runnerTemplate, rebuildResumeCommand, conversationStored} from './runner-table.mjs';
 import {reopenSource} from './reopen.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {pendingCardsFor} from './cli-start-support.mjs';
@@ -99,6 +99,16 @@ function wakeChecks({role, start, conversation, settings, settingsError = null, 
         confirmed.push(refusal('runner-no-resume',
           `모델 ${identity.model}이 지금 설정의 ${identity.harness} 모델 목록에 없어 깨울 수 없다 — ${stopHint(role)}`,
           false, {runner: identity.harness, reason: 'model-missing', model: identity.model}));
+      } else if (models && conversation) {
+        // 깨우기는 마지막 시작 명령에서 대화 인자만 바꿔 연다. 그 재구성을 깨우기가 쓰는 같은 함수로 미리 해 본다
+        // (2026-12-03 재검수 43a1617b-2: `--continue`로 연 역할은 대화 번호를 알아도 깨우기가 거절한다).
+        // 명령과 설정만 보는 함수라 던지면 "깨울 수 없음이 확정"이다.
+        try { rebuildResumeCommand(settings, identity.harness, start.cmd, conversation); }
+        catch (error) {
+          confirmed.push(refusal('runner-no-resume',
+            `시작 명령을 이어 열기 명령으로 다시 만들 수 없어 깨울 수 없다(${error?.message ?? error}) — ` +
+            stopHint(role), false, {runner: identity.harness, reason: 'resume-unbuildable'}));
+        }
       }
     }
   }

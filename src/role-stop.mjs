@@ -180,10 +180,12 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
   }
   const entries = readLedger(home);
   let owner;
-  try {
-    owner = sessionOwner(entries, session, role);
-    assertSessionOwner(owner, floor.pid(session), { infrastructure });
-  } catch (error) { return refuse(error.message); }
+  try { owner = sessionOwner(entries, session, role); }
+  catch (error) { return refuse(error.message); }
+  // pane PID가 시작 기록과 다르면 판정이 본 세대가 아니다. 끄기 직전 대조(아래)와 같은 종류로 알린다
+  // (2026-12-03 재검수 54c77c4b-1). kind는 sleep일 때만 붙으므로 stop의 반환은 그대로다.
+  try { assertSessionOwner(owner, floor.pid(session), { infrastructure }); }
+  catch (error) { return refuse(error.message, "generation-changed"); }
   const owned = announce(entries);
   // 자기 세션이면 끄는 순간 이 프로세스도 죽는다. 표시·대화 조회·끄기는 pane 밖의 분리된 프로세스가 처음부터 다시 한다.
   // 자기 세션 판정은 프로세스 조상으로 한다. 넘기지 못하면 아무것도 바꾸지 않고 거절한다(표시 저장 전이다).
