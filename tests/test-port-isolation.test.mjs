@@ -11,7 +11,7 @@ import path from 'node:path';
 import {DEFAULT_PORT, configPath, dashboardCommand, dashboardRequestPort} from '../src/quickstart.mjs';
 import {httpJson} from '../src/board-data.mjs';
 import {boardPort} from '../src/commands/board.mjs';
-import {infraDeps, infraPortProblem} from '../src/commands/infra-restart.mjs';
+import {infraDeps, runRestartInfra} from '../src/commands/infra-restart.mjs';
 
 const TEST = {KADAN_TEST_RUN: '1'}, OPS = {};
 const UNSET = /시험 중 대시보드 포트 미지정 — 격리 홈 quickstart\.json에 포트를 적으세요/;
@@ -37,8 +37,11 @@ test('T1 시험 실행 중 포트를 정하지 않은 격리 홈: 대시보드�
   assert.throws(() => httpJson(boardPort({}, home, TEST), board.fetchFn), UNSET);
   assert.deepEqual(board.urls, []);
   // kadan restart 대시보드: 시작 전에 거절할 문제로 잡히고(세션을 끄거나 띄우기 전), 살아 있는 세션을 확인하는 요청도 보내지 않는다.
-  assert.match(infraPortProblem('대시보드', home, TEST) ?? '', UNSET);
-  assert.equal(infraPortProblem('watch', home, TEST), null, '감시기 재시작은 대시보드 포트를 쓰지 않는다');
+  const stops = [];
+  const refused = await runRestartInfra('대시보드', {home, env: TEST, deps: () => ({stop: () => stops.push('stop'), start: () => stops.push('start')})});
+  assert.deepEqual([refused.ok, refused.code, refused.result], [false, 1, 'port-unset']);
+  assert.match(refused.message, UNSET);
+  assert.deepEqual(stops, [], '세션을 끄거나 띄우기 전에 거절한다');
   const restart = recorder();
   const deps = infraDeps(home, {env: TEST, fetchFn: restart.fetchFn, alive: () => true, pid: () => 4242});
   await assert.rejects(deps.verify('대시보드'), UNSET);
@@ -53,7 +56,6 @@ test('T2 시험 실행 중에도 격리 홈 quickstart.json의 포트나 --port�
   assert.throws(() => dashboardRequestPort({home, flags: {port: 'abc'}, env: TEST}), /--port는 0부터 65535까지의 정수여야 한다/);
   assert.equal(boardPort({}, home, TEST), '4567');
   assert.equal(boardPort({port: '5678'}, emptyHome(), TEST), '5678');
-  assert.equal(infraPortProblem('대시보드', home, TEST), null);
   const restart = recorder();
   const deps = infraDeps(home, {env: TEST, fetchFn: restart.fetchFn, alive: () => true, pid: () => 4242});
   assert.equal(await deps.verify('대시보드'), '4242');
@@ -65,7 +67,6 @@ test('T3 운영(KADAN_TEST_RUN 없음)에서는 포트 설정이 없으면 지�
   assert.equal(dashboardRequestPort({home, env: OPS}), '8790');
   assert.equal(dashboardRequestPort({home, env: {KADAN_TEST_RUN: '0'}}), '8790', '표시는 값 1일 때만이다');
   assert.equal(boardPort({}, home, OPS), '8790');
-  assert.equal(infraPortProblem('대시보드', home, OPS), null);
   // 연결 함수는 가짜다(주소만 기록한다): 운영에서는 기본 포트로 확인 요청을 보낸다.
   const restart = recorder();
   const deps = infraDeps(home, {env: OPS, fetchFn: restart.fetchFn, alive: () => true, pid: () => 4242});
@@ -104,4 +105,61 @@ test('U1 대시보드 재시작 한 번 안에서 첫 확인 뒤 quickstart.json
     assert.equal(result.result, 'started');
     assert.deepEqual(recorded, ['started']);
   }
+});
+
+// PR #535 2라운드 수정(V1): 대시보드 포트를 푸는 곳은 kadan restart 대시보드 명령의 시작 한 곳뿐이다. 그 값을 정지·시작·모든 확인이
+// 받아 쓰고, 그 뒤에는 설정을 다시 읽지 않는다. 사전 확인 뒤 설정의 포트가 빠지거나 바뀌어도 기존 세션만 끄고 시작에 실패하지 않는다.
+test('V1 재시작 명령은 포트를 시작에서 한 번만 풀어 정지·시작·확인에 넘긴다: 그 뒤 quickstart.json의 포트가 빠지거나 바뀌어도 started', async () => {
+  const cases = [['포트가 빠짐', {}], ['포트가 바뀜', {port: 24681}]];
+  for (const env of [TEST, OPS]) for (const [name, later] of cases) {
+    const home = homeWithPort(24680);
+    const steps = [], calls = [], recorded = [];
+    let resolved = 0, configReads = 0, startedWith = null, servingPid;
+    const resolvePort = options => { resolved++; return dashboardRequestPort(options); };
+    // 설정 파일을 읽는 횟수를 센다(명령이 도는 동안만).
+    const realRead = fs.readFileSync;
+    fs.readFileSync = function (file, ...rest) {
+      if (file === configPath(home)) configReads++;
+      return Reflect.apply(realRead, this, [file, ...rest]);
+    };
+    let result;
+    try {
+      result = await runRestartInfra('대시보드', {home, env, stableMs: 0, waitMs: 0, resolvePort,
+        // 가짜 연결: 처음 푼 포트에서만 답한다.
+        fetchFn: async url => { const {port} = new URL(url); calls.push(port); if (port !== '24680') throw new Error('가짜 연결 거부'); return {ok: true, status: 200}; },
+        alive: () => servingPid !== undefined, pid: () => servingPid,
+        deps: base => ({
+          lock: () => () => {},
+          // 사전 확인 뒤·정지 전에 불리는 대상 세션 조회에서 설정의 포트가 빠지거나 바뀐다.
+          insideTarget: () => { steps.push('config-changed-before-stop'); fs.writeFileSync(configPath(home), JSON.stringify(later)); return false; },
+          stop: () => { steps.push('stop'); },
+          // 시작의 효과만 넣는다(실제 세션을 띄우지 않는다). 시작이 받는 포트는 명령이 처음 푼 포트다.
+          start: () => { steps.push('start'); startedWith = base.port; servingPid = 4242; return 'started'; },
+          notify: () => {}, record: entry => recorded.push(entry.result),
+        })});
+    } finally { fs.readFileSync = realRead; }
+    const label = `${name} / ${env === TEST ? '시험 표시' : '운영 표시'}`;
+    assert.equal(resolved, 1, `${label}: 포트 풀기는 명령당 1회`);
+    assert.equal(configReads, 1, `${label}: 설정 파일도 한 번만 읽는다(다시 읽기 0회)`);
+    assert.deepEqual(steps, ['config-changed-before-stop', 'stop', 'start'], label);
+    assert.equal(startedWith, '24680', `${label}: 시작이 받는 포트`);
+    assert.deepEqual(calls, ['24680', '24680', '24680', '24680'], `${label}: 모든 확인 요청의 포트`);
+    assert.deepEqual([result.ok, result.result], [true, 'started'], label);
+    assert.deepEqual(recorded, ['started'], label);
+  }
+  // 처음부터 못 풀면 정지 0회로 거절하고 홈에 아무것도 만들지 않는다(지금 동작).
+  const empty = emptyHome(), touched = [];
+  let resolved = 0;
+  const refused = await runRestartInfra('대시보드', {home: empty, env: TEST, resolvePort: options => { resolved++; return dashboardRequestPort(options); },
+    fetchFn: async () => { touched.push('fetch'); return {ok: true, status: 200}; }, alive: () => { touched.push('alive'); return true; },
+    deps: () => ({insideTarget: () => { touched.push('inside'); return false; }, stop: () => touched.push('stop'), start: () => touched.push('start')})});
+  assert.deepEqual([refused.ok, refused.code, refused.result, resolved], [false, 1, 'port-unset', 1]);
+  assert.match(refused.message, UNSET);
+  assert.deepEqual(touched, []);
+  assert.deepEqual(fs.readdirSync(empty), []);
+  // 감시기 재시작은 대시보드 포트를 풀지 않는다.
+  let watchResolved = 0;
+  const watch = await runRestartInfra('watch', {home: emptyHome(), env: TEST, stableMs: 0, waitMs: 0, resolvePort: () => { watchResolved++; return '1'; },
+    deps: () => ({lock: () => () => {}, insideTarget: () => false, stop: () => {}, start: () => 'started', verify: async () => '77', notify: () => {}, record: () => {}})});
+  assert.deepEqual([watch.result, watchResolved], ['started', 0]);
 });
