@@ -272,6 +272,7 @@ export function cmdWall(_argv, flags) {
   const runtime=captureRuntimeVersion();
   const home = ledgerHome();
   const {loadSummary, loadMail, loadPresets, loadToday} = createDashboardReaders(home, {runtime});
+  // 업무 라운드 창구(today-work)는 loadToday.work로 같은 기억을 쓴다(wall.mjs가 꺼내 쓴다).
   const server = createWallServer(createWallSnapshotLoader(runtime, {summaryBodies:true}),
     {home,cacheSec,gui:true,loadSummary,loadPresets,loadToday,runtime,
     loadLedger:createDashboardLedgerReader(home, {runtime}),

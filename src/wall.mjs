@@ -470,10 +470,12 @@ export function needsDecisions(url){
 
 export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date.now,warmAfterMs=12_000,runtime=null,
   gui=false,guiRoot,startSecretary,ask,hierarchy,restart,sessionAlive,remote,remoteOptions,loadSummary,loadListSnapshot,
-  loadLedger,loadMail,howToFile,loadPresets,loadToday} = {}) {
+  loadLedger,loadMail,howToFile,loadPresets,loadToday,loadTodayWork} = {}) {
   const presetsLoader=loadPresets??(home?createDashboardPresetsReader(home,{now}):null);
   // 넘겨받지 않은 서버(시험·옛 호출자)의 기본 판독기는 세션 목록을 조회하지 않는다(막힌 것 수는 모름으로 나간다).
   const todayLoader=loadToday??(home?createDashboardTodayReader(home,{now}):null);
+  // 업무 라운드 창구는 목록 판독기와 기억을 같이 쓴다(판독기의 work). 따로 넘기면 그것을 쓴다.
+  const todayWorkLoader=loadTodayWork??todayLoader?.work??(home?createDashboardTodayReader(home,{now}).work:null);
   const centerHandler=home?createCenterHandler(home,{notify,...(startSecretary?{startSecretary}:{}),...(ask?{ask}:{}),...(hierarchy?{hierarchy}:{}),...(restart?{restart}:{}),...(sessionAlive?{sessionAlive}:{})}):null;
  // 같은 주소를 15초마다 다시 읽는 화면에서 원장 읽기와 렌더를 줄인다(2026-09-18). 수집 시각은 페이지에 그대로 남는다.
  // 원격 접속 설정(KADAN_HOME/remote-access.json)이 있을 때만 게이트를 만든다. 없으면 열쇠 조회도 타이머도 없다(2026-10-18).
@@ -564,17 +566,18 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
         }
         return;
       }
-      // 오늘 패널 목록 창구(docs/today-panel-api.md): 이 기계에서 온 요청만 받는다. 화면 수집(스냅숏)·미리 수집보다 앞에서 끝낸다.
-      if(url.pathname==='/api/dashboard/today'){
+      // 오늘 패널의 두 창구(목록·업무 라운드, docs/today-panel-api.md): 이 기계에서 온 요청만 받는다. 화면 수집(스냅숏)·미리 수집보다 앞에서 끝낸다.
+      if(url.pathname==='/api/dashboard/today'||url.pathname==='/api/dashboard/today-work'){
         const plain={'content-type':'text/plain; charset=utf-8','cache-control':'no-store',
           'x-content-type-options':'nosniff'};
         if(remoteView){response.writeHead(403,plain);response.end('이 창구는 이 기계에서만 조회할 수 있습니다');return;}
         // 원격 판정이 지우지 않은 fresh만 여기 온다(이 창구는 원격을 받지 않는다).
-        try{sendVersionedJson(request,response,todayLoader(url),{fresh:url.searchParams.has('fresh')});}
+        const load=url.pathname==='/api/dashboard/today'?todayLoader:todayWorkLoader;
+        try{sendVersionedJson(request,response,load(url),{fresh:url.searchParams.has('fresh')});}
         catch(error){
           const status=error.status||503;
           response.writeHead(status,plain);
-          response.end((status===400?'':'저장소 확인 불가: ')+error.message);
+          response.end((status===503?'저장소 확인 불가: ':'')+error.message);
         }
         return;
       }
