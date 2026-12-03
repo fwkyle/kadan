@@ -71,7 +71,7 @@ test('F2 machine 있는 파일: 다섯 자리에 --preset을 붙이면 거절하
   unchanged(clear);
 });
 
-test('F2·F11 실제 CLI: machine 있는 파일에서 runners set watch는 machine에 쓰고, --preset을 붙이면 종료 코드 1과 거절 글이다', () => {
+test('F2·F3 실제 CLI: machine 있는 파일에서 runners set·fallback watch는 machine에 쓰고, --preset을 붙이면 종료 코드 1과 거절 글이다', () => {
   const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
   const home = machineHome(), before = presetsText(home);
   const run = (...args) => spawnSync(process.execPath, [cli, 'runners', ...args, '--revision', String(fileJson(home).revision), '--reason', '시험'],
@@ -290,13 +290,45 @@ test('F8 machine-save: revision이 어긋나면 프리셋 저장과 같은 충�
   assert.deepEqual(wallEvents(home), []);
 });
 
-test('F8 machine-save: 빠진 자리는 비워지고(한 벌 통째 교체), 막은 모델은 거절한다', async () => {
-  const home = machineHome();
-  const {explain: _explain, secretary: _secretary, ...three} = NEW_MACHINE.roles;
-  const response = await withWall(home, post => saveMachine(post, {roles: three}));
+test('G1 machine-save: 단일 자리 저장이 비우기를 거절하는 자리(슈퍼감독·감시 AI·시니어·설명 AI)를 빼거나 비우면 거절하고 아무것도 쓰지 않는다', async () => {
+  const {secretary: _secretary, ...four} = NEW_MACHINE.roles;
+  const without = role => Object.fromEntries(Object.entries(NEW_MACHINE.roles).filter(([key]) => key !== role));
+  const home = machineHome(), text = fileText(home);
+  await withWall(home, async post => {
+    const refused = async (value, pattern) => {
+      const response = await saveMachine(post, value);
+      assert.equal(response.status, 409, JSON.stringify(value).slice(0, 90));
+      assert.match(String(response.body), /비울 수 없는 자리/);
+      assert.match(String(response.body), pattern);
+    };
+    // 빈 한 벌: 지금 값이 있는 네 자리가 모두 걸린다(비서는 비울 수 있어 걸리지 않는다).
+    await refused({roles: {}}, /super, watch, senior, explain/);
+    await refused({roles: {secretary: NEW_MACHINE.roles.secretary}}, /super, watch, senior, explain/);
+    for (const role of ['super', 'watch', 'senior', 'explain']) {
+      await refused({roles: without(role), fallback: NEW_MACHINE.fallback}, new RegExp(`비울 수 없는 자리[^—]*— ${role}\\b`));
+      await refused({roles: {...NEW_MACHINE.roles, [role]: null}}, new RegExp(`— ${role}\\b`));
+    }
+  });
+  assert.equal(fileText(home), text);
+  assert.deepEqual(wallEvents(home), []);
+  // 기준: 단일 자리 저장도 같은 자리의 비우기를 거절한다(같은 규칙).
+  for (const role of ['super', 'watch', 'senior', 'explain'])
+    assert.match(write(machineHome(), ['set', role], {clear: true}).error?.message ?? '', /--clear는 worker-hard·secretary 자리에만 쓴다/, role);
+  // 비울 수 있는 자리(비서)만 뺀 한 벌은 저장되고 비서가 비워진다. 대체 후보 목록은 빼면 비워진다(runners fallback --set ''와 같다).
+  const cleared = machineHome();
+  const response = await withWall(cleared, post => saveMachine(post, {roles: four}));
   assert.equal(response.status, 200, JSON.stringify(response.body));
-  assert.deepEqual(fileJson(home).machine.roles, three);
-  assert.deepEqual(fileJson(home).machine.fallback, {});
+  assert.deepEqual(fileJson(cleared).machine.roles, four);
+  assert.deepEqual(fileJson(cleared).machine.fallback, {});
+  assert.equal(fileJson(cleared).revision, REVISION + 1);
+  // 지금 비어 있는 자리는 빼도 된다(비우는 것이 아니다).
+  const noExplain = machineHome(value => { delete value.machine.roles.explain; return value; });
+  const kept = await withWall(noExplain, post => saveMachine(post, {roles: without('explain'), fallback: NEW_MACHINE.fallback}));
+  assert.equal(kept.status, 200, JSON.stringify(kept.body));
+  assert.equal(Object.hasOwn(fileJson(noExplain).machine.roles, 'explain'), false);
+});
+
+test('F8 machine-save: 막은 모델과 비서의 다시 열 수 없는 실행기는 거절한다', async () => {
   // 비서: 같은 대화로 다시 열 수 없는 실행기는 한 벌 저장에서도 거절한다(자리 저장과 같은 검사).
   const noResumeHome = machineHome(value => { delete value.runners.agy.resume; return value; });
   const secretary = await withWall(noResumeHome, post => saveMachine(post, {...NEW_MACHINE, roles: {...NEW_MACHINE.roles, secretary: c('agy', 'gem-t-high')}}));
@@ -471,4 +503,60 @@ test('F12 프리셋 내보내기·복제(machine 있는 파일): 네 자리와 �
 test('F13 시작 커밋 묶음의 runnerSlots 단계는 2다(이 코드는 machine에 쓰고 옛 화면의 다섯 자리 저장을 거절한다)', () => {
   assert.equal(RUNNER_SLOTS_LEVEL, 2);
   assert.equal(captureRuntimeVersion().runnerSlots, 2);
+});
+
+// ── PR 2 1라운드 수정(기대값 표 G2): 다섯 자리의 키가 값이 빈 목록·null·빈 객체로라도 있으면, 값이 있는 키와 같은 결과다.
+test('G2 POST /runners/preset-save(machine 있는 파일): 다섯 자리 키가 빈 목록·null·빈 객체로 와도 거절하고 아무것도 쓰지 않는다', async () => {
+  const home = machineHome(), text = fileText(home), settings = fileJson(home);
+  const fourOnly = {label: '시험 기본', roles: Object.fromEntries(FOUR.map(role => [role, settings.presets.B.roles[role]])),
+    fallback: {reviewer: settings.presets.B.fallback.reviewer, 'worker-hard': settings.presets.B.fallback['worker-hard']}};
+  fourOnly.roles.worker = c('claude', 'claude-t-opus', 'medium');
+  const empties = [
+    {...fourOnly, fallback: {...fourOnly.fallback, watch: []}}, {...fourOnly, fallback: {...fourOnly.fallback, super: null}},
+    {...fourOnly, fallback: {...fourOnly.fallback, explain: {}}}, {...fourOnly, fallback: {...fourOnly.fallback, senior: []}},
+    {...fourOnly, roles: {...fourOnly.roles, watch: null}}, {...fourOnly, roles: {...fourOnly.roles, senior: []}},
+    {...fourOnly, roles: {...fourOnly.roles, secretary: {}}}, {...fourOnly, roles: {...fourOnly.roles, super: ''}},
+  ];
+  await withWall(home, async post => {
+    for (const value of empties) {
+      const response = await post('/runners/preset-save', {preset: 'B', value: JSON.stringify(value)});
+      assert.equal(response.status, 409, JSON.stringify(value).slice(-120));
+      assert.match(String(response.body), /화면을 새로 고치세요/, JSON.stringify(value).slice(-120));
+      assert.match(String(response.body), /기계 공통 자리/);
+    }
+    // 옛 revision이어도 같은 거절이다(값이 있는 키와 같은 결과).
+    const stale = await post('/runners/preset-save', {preset: 'B', value: JSON.stringify(empties[0]), revision: String(REVISION - 1)});
+    assert.equal(stale.status, 409);
+  });
+  assert.equal(fileText(home), text);
+  assert.deepEqual(wallEvents(home), []);
+  // machine 없는 파일은 지금 동작 그대로다: 빈 대체 후보 목록은 버리고 저장한다.
+  const old = homeWith(opsShaped(), 'kadan-machine-write-o-');
+  const saved = await withWall(old, post => post('/runners/preset-save', {preset: 'B', value: JSON.stringify(empties[0])}));
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(fileJson(old).revision, REVISION + 1);
+});
+
+test('G2 프리셋 가져오기(machine 있는 파일): 값이 빈 다섯 자리 키도 걸러 내고 버린 자리에 적는다', () => {
+  const importFile = (data, flags, home) => {
+    const file = `${fs.mkdtempSync(`${home}-file-`)}/preset.json`;
+    fs.writeFileSync(file, JSON.stringify(data));
+    return write(home, ['import', file], flags);
+  };
+  // 네 자리 값 + 빈 다섯 자리 키: 대체 후보 빈 목록, 값 null.
+  const data = foreignFile();
+  for (const role of FIVE) { delete data.preset.roles[role]; delete data.preset.fallback[role]; }
+  data.preset.fallback.watch = [];
+  data.preset.fallback.super = [];
+  data.preset.roles.secretary = null;
+  const run = importFile(structuredClone(data), {as: '새것'}, machineHome(banned));
+  assert.equal(run.error, undefined);
+  assert.deepEqual(run.result.dropped, ['secretary', 'super 대체 후보', 'watch 대체 후보']);
+  assert.deepEqual(run.events[0].dropped, run.result.dropped);
+  assert.deepEqual(Object.keys(run.after.presets['새것'].roles), FOUR);
+  assert.deepEqual(run.after.machine, run.before.machine);
+  // machine 없는 파일은 지금처럼 파일 형식 검사에 걸린다(값이 null인 역할).
+  const old = importFile(structuredClone(data), {as: '새것'}, homeWith(banned(opsShaped()), 'kadan-machine-write-o-'));
+  assert.match(old.error?.message ?? '', /파일 형식 오류: roles\.secretary/);
+  unchanged(old);
 });
