@@ -21,8 +21,23 @@ const ROLLOUT = [`/h/.codex/sessions/2026/10/14/rollout-2026-10-14T16-35-00-${ID
 const OPTION = {'model-from-settings': true};
 
 // 활성 프리셋 B의 역할 값. 기본은 worker = claude 새 모델·새 강도.
+// 설정값으로 쓰는 모델은 그 실행기의 모델 목록에 등록돼 있어야 한다(실제 설정은 저장할 때 검사한다). 시험 자료도 역할 값의 모델을 목록에 넣는다.
 function settingsOf(roles = {worker: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'}}) {
-  return {...settingsWith(), revision: 7, presets: {B: {roles}}};
+  const settings = {...settingsWith(), revision: 7, presets: {B: {roles}}};
+  for (const value of Object.values(roles).flat()) {
+    const spec = settings.runners[value?.runner];
+    if (spec) spec.models = [...(spec.models ?? []), {model: value.model, efforts: ['low', 'medium', 'high', 'xhigh', 'max']}];
+  }
+  return settings;
+}
+
+// 손으로 조립한 설정에 모델을 등록한다(설정값으로 쓰는 모델은 실행기의 모델 목록에 있어야 한다).
+function registered(settings, ...values) {
+  for (const value of values) {
+    const spec = settings.runners[value.runner];
+    spec.models = [...(spec.models ?? []), {model: value.model, efforts: ['low', 'medium', 'high', 'xhigh', 'max']}];
+  }
+  return settings;
 }
 
 function fixture({cmd = OLD, role = 'w', profile = 'worker', extra = {}, openFiles = [], processArgs} = {}) {
@@ -248,6 +263,7 @@ test('N1: 다른 옵션의 값이 설정 틀과 달라도 옛 값 그대로다(�
   const spawn = 'claude --model {model} --effort {effort} --allowedTools Edit --disallowedTools Read';
   const settings = {...settingsOf(), runners: {...structuredClone(TABLE),
     claude: {...structuredClone(TABLE.claude), spawn, resume: `${spawn} --resume {conversation}`, fork: undefined}}};
+  registered(settings, {runner: 'claude', model: 'claude-sonnet-5-5'});
   const f = fixture({cmd: `${BARE} --allowedTools Read --disallowedTools Edit`});
   f.run(OPTION, settings);
   assert.equal(f.entries.at(-1).cmd, `${SWAPPED} --allowedTools Read --disallowedTools Edit --resume ${ID}`);
@@ -549,7 +565,7 @@ const pinnedSuper = () => fixture({profile: 'super', extra: {launchSource: 'sett
 
 test('E8 machine 있는 파일: 프리셋 출처 칸이 남은 슈퍼감독도 그 프리셋이 없어진 뒤 기계 공통 값으로 다시 뜬다', () => {
   const f = pinnedSuper();
-  const settings = {...settingsOf({}), machine: {roles: {super: superValue}}};
+  const settings = registered({...settingsOf({}), machine: {roles: {super: superValue}}}, superValue);
   assert.equal(Object.hasOwn(settings.presets, 'Old'), false);
   const receipt = f.run(OPTION, settings);
   const start = f.entries.at(-1);
@@ -566,7 +582,7 @@ test('E8 machine 있는 파일: 프리셋 출처 칸이 남은 슈퍼감독도 �
     previousModel: 'claude-haiku-5-5', previousEffort: 'low', revision: 7, preset: null, scope: 'machine'});
   // 활성 프리셋에 남은 옛 슈퍼감독 값은 쓰지 않는다.
   const g = pinnedSuper();
-  g.run(OPTION, {...settingsOf({super: {runner: 'claude', model: 'claude-opus-5-5', effort: 'low'}}), machine: {roles: {super: superValue}}});
+  g.run(OPTION, registered({...settingsOf({super: {runner: 'claude', model: 'claude-opus-5-5', effort: 'low'}}), machine: {roles: {super: superValue}}}, superValue));
   assert.equal(bare(g.entries.at(-1).cmd), `${NEW} --resume ${ID}`);
 });
 
@@ -583,11 +599,132 @@ test('E8 machine 없는 파일: 지정 프리셋이 없어진 슈퍼감독은 �
   assert.equal(f.stops(), 0);
   // 지정 프리셋이 있으면 지금처럼 그 프리셋 값·칸으로 뜬다(새 칸 없음).
   const g = pinnedSuper();
-  const settings = {...settingsOf({}), presets: {B: {roles: {}}, Old: {roles: {super: superValue}}}};
+  const settings = registered({...settingsOf({}), presets: {B: {roles: {}}, Old: {roles: {super: superValue}}}}, superValue);
   const receipt = g.run(OPTION, settings);
   const start = g.entries.at(-1);
   assert.deepEqual([start.settingsPreset, start.presetSource], ['Old', 'preset']);
   assert.equal('settingsScope' in start, false);
   assert.deepEqual(receipt.modelFromSettings, {changed: true, model: 'claude-sonnet-5-5', effort: 'high',
     previousModel: 'claude-haiku-5-5', previousEffort: 'low', revision: 7, preset: 'Old'});
+});
+
+// 프리셋 분리 PR A: `--as`(띄울 때 직접 지정)로 뜬 세션의 재시작. 기대값 표 A13·A14.
+const AS_CHOICE = {runner: 'claude', model: 'claude-haiku-5-5', effort: 'low'};
+const AS_REVIEW_FOR = {role: 'wk', model: 'gpt-6-sol', family: 'gpt'};
+const asExtra = (more = {}) => ({launchSource: 'override', overrideKind: 'as', runnerChoice: AS_CHOICE, settingsRevision: 5,
+  overrideReason: '둘째 검수자', reviewFor: AS_REVIEW_FOR, ...more});
+// 발령 검사의 --as 재검사는 등록 모델 목록을 본다.
+const asSettingsOf = roles => {
+  const settings = settingsOf(roles);
+  settings.runners.claude.models = [{model: 'claude-haiku-5-5', efforts: ['low', 'high']}, {model: 'claude-sonnet-5-5', efforts: ['high']}];
+  return settings;
+};
+const AS_CELLS = ['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason', 'reviewFor', 'presetSource', 'settingsPreset', 'presetWorkKey'];
+const pick = (entry, keys) => Object.fromEntries(keys.filter(key => key in entry).map(key => [key, entry[key]]));
+
+test('A13 평소 restart는 --as 표시와 프리셋 출처 칸을 이어 적고, 다시 띄운 뒤에도(두 번째도) 발령이 as-choice 경고로 통과한다', () => {
+  const settings = asSettingsOf();
+  const f = fixture({extra: asExtra({presetSource: 'review-for', settingsPreset: 'P', presetWorkKey: 'repo/w1'})});
+  f.run({}, settings);
+  const start = f.entries.at(-1);
+  assert.equal(bare(start.cmd), `${OLD} --resume ${ID}`);
+  assert.deepEqual(pick(start, AS_CELLS), {launchSource: 'override', overrideKind: 'as', runnerChoice: AS_CHOICE, overrideReason: '둘째 검수자',
+    reviewFor: AS_REVIEW_FOR, presetSource: 'review-for', settingsPreset: 'P', presetWorkKey: 'repo/w1'});
+  assert.equal('modelFromSettings' in start, false);
+  const verdict = guardOf(f, settings);
+  assert.deepEqual([verdict.result, verdict.code], ['warn', 'as-choice'], JSON.stringify(verdict));
+  // 이미 한 번 다시 띄운 세션(시작 기록에 restartOf, 명령에 resume 꼬리)을 또 다시 띄워도 같다.
+  const again = fixture({cmd: `${OLD} --resume ${ID}`, extra: asExtra({restartOf: 'earlier', settingsPreset: 'Q'})});
+  again.run({}, settings);
+  const second = again.entries.at(-1);
+  // 비교 작업자에 붙인 검수자는 presetSource 없이 settingsPreset만 있다. 그것도 잇는다.
+  assert.deepEqual(pick(second, AS_CELLS), {launchSource: 'override', overrideKind: 'as', runnerChoice: AS_CHOICE, overrideReason: '둘째 검수자',
+    reviewFor: AS_REVIEW_FOR, settingsPreset: 'Q'});
+  assert.deepEqual([guardOf(again, settings).result, guardOf(again, settings).code], ['warn', 'as-choice']);
+});
+
+test('A13 지금과 같다: --as가 아닌 세션의 평소 restart는 launchSource·runnerChoice를 적지 않는다', () => {
+  const f = fixture({extra: {launchSource: 'override', overrideReason: '손 명령', settingsCmd: NEW, runnerChoice: AS_CHOICE, reviewFor: AS_REVIEW_FOR}});
+  f.run({});
+  assert.deepEqual(pick(f.entries.at(-1), [...AS_CELLS, 'settingsCmd']), {});
+});
+
+test('A14 restart --model-from-settings: --as 세션은 설정값으로 뜨고 --as 표시가 지워지며 결과에 직접 지정 해제가 실린다', async () => {
+  const f = fixture({extra: asExtra()});
+  const receipt = f.run(OPTION, asSettingsOf());
+  const start = f.entries.at(-1);
+  assert.equal(bare(start.cmd), `${NEW} --resume ${ID}`);
+  assert.deepEqual(pick(start, [...AS_CELLS, 'modelFromSettings']), {runnerChoice: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'},
+    settingsPreset: 'B', modelFromSettings: true});
+  assert.equal(receipt.modelFromSettings.asCleared, true);
+  // 설정값과 같은 모델이었어도(바뀐 것 없음) 설정값 세션이 되므로 표시는 지워진다.
+  const same = fixture({cmd: NEW, extra: asExtra({runnerChoice: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'}})});
+  const sameReceipt = same.run(OPTION, asSettingsOf());
+  assert.equal('overrideKind' in same.entries.at(-1), false);
+  assert.deepEqual([sameReceipt.modelFromSettings.changed, sameReceipt.modelFromSettings.asCleared], [false, true]);
+  // --as가 아닌 세션의 결과에는 그 칸이 없다.
+  assert.equal('asCleared' in fixture().run().modelFromSettings, false);
+  // 사람이 읽는 결과 글.
+  const {modelFromSettingsLine} = await import('../src/commands/restart.mjs');
+  assert.match(modelFromSettingsLine(receipt.modelFromSettings), /^설정 반영: claude-haiku-5-5 · low → claude-sonnet-5-5 · high \(설정 revision 7, 프리셋 B\) — 직접 지정\(--as\) 해제$/);
+  assert.match(modelFromSettingsLine(sameReceipt.modelFromSettings), /^설정과 같음: 바뀐 것 없음 — claude-sonnet-5-5 · high \(설정 revision 7, 프리셋 B\) — 직접 지정\(--as\) 해제$/);
+  assert.equal(modelFromSettingsLine(fixture().run().modelFromSettings),
+    '설정 반영: claude-haiku-5-5 · low → claude-sonnet-5-5 · high (설정 revision 7, 프리셋 B)');
+});
+
+// PR A 1라운드 수정(기대값 표 B2): --as 세션의 모델이 막혔거나 목록에서 빠졌으면 모델을 유지하는 재시작은 끄기 전에 거절한다.
+test('B2 restart: --as 세션의 모델이 막혔거나 목록에서 빠졌으면 끄기 전에 거절하고 --model-from-settings를 안내한다', () => {
+  const blocked = asSettingsOf(); blocked.blocked = [{model: 'claude-haiku-5-5', reason: '띄운 뒤 막음'}];
+  const removed = asSettingsOf(); removed.runners.claude.models = removed.runners.claude.models.filter(m => m.model !== 'claude-haiku-5-5');
+  for (const [name, settings, pattern] of [['막힘', blocked, /정책으로 막은 모델: claude-haiku-5-5/], ['목록에서 빠짐', removed, /고를 수 없는 모델: claude-haiku-5-5/]]) {
+    const f = fixture({extra: asExtra()});
+    assert.throws(() => f.run({}, settings), error => pattern.test(error.message)
+      && /직접 지정\(--as\)/.test(error.message) && /kadan restart w --model-from-settings/.test(error.message), name);
+    assert.equal(f.stops(), 0, name);
+    // 안내대로 --model-from-settings를 쓰면 설정값으로 다시 뜬다.
+    const receipt = f.run(OPTION, settings);
+    assert.equal(receipt.modelFromSettings.asCleared, true, name);
+    assert.equal('overrideKind' in f.entries.at(-1), false, name);
+  }
+  // 막히지 않았으면 지금처럼 다시 띄운다. --as가 아닌 세션은 모델이 막혀 있어도 지금처럼 다시 뜬다(재검사 대상이 아니다).
+  const ok = fixture({extra: asExtra()});
+  ok.run({}, asSettingsOf());
+  assert.equal(ok.entries.at(-1).overrideKind, 'as');
+  const plain = fixture();
+  plain.run({}, blocked);
+  assert.equal(plain.stops(), 2);
+});
+
+// PR A 2라운드 수정(기대값 표 C2): --model-from-settings는 설정값 모델이 막혔거나 목록에 없으면 끄기 전에 거절한다(--as 세션이든 아니든).
+test('C2 restart --model-from-settings: 설정값 모델이 막혔거나 목록에 없으면 끄기 전에 거절하고 실행 모델 설정을 바꾸라고 안내한다', () => {
+  const blocked = settingsOf(); blocked.blocked = [{model: 'claude-sonnet-5-5', reason: '정책'}];
+  const unlisted = settingsOf(); unlisted.runners.claude.models = [];
+  const reviewerOnly = settingsOf(); reviewerOnly.blocked = [{model: 'claude-sonnet-5-5', roles: ['reviewer'], reason: '검수자만'}];
+  for (const [name, settings, pattern] of [['막힘', blocked, /정책으로 막은 모델/], ['목록에 없음', unlisted, /모델 목록에 없다/]]) {
+    const f = fixture();
+    assert.throws(() => f.run(OPTION, settings), error => /설정값 모델\(claude · claude-sonnet-5-5\)/.test(error.message) && pattern.test(error.message)
+      && /실행 모델 설정을 바꾸세요/.test(error.message), name);
+    assert.equal(f.stops(), 0, name);
+  }
+  // 다른 역할에만 막은 모델은 그대로 쓴다. 막히지 않았으면 지금처럼 다시 뜬다.
+  const ok = fixture();
+  ok.run(OPTION, reviewerOnly);
+  assert.equal(ok.entries.at(-1).modelFromSettings, true);
+});
+
+test('C2 --as 세션: 설정값이 같은 막힌 모델이면 --model-from-settings도 거절하고, 모델 유지 재시작의 거절 안내도 설정을 바꾸라는 문구가 된다', () => {
+  // 직접 지정 값도 설정값도 haiku이고, 띄운 뒤 haiku를 막았다.
+  const settings = asSettingsOf({worker: AS_CHOICE});
+  settings.blocked = [{model: 'claude-haiku-5-5', reason: '띄운 뒤 막음'}];
+  const viaSettings = fixture({extra: asExtra()});
+  assert.throws(() => viaSettings.run(OPTION, settings), /설정값 모델\(claude · claude-haiku-5-5\).*정책으로 막은 모델.*실행 모델 설정을 바꾸세요/);
+  assert.equal(viaSettings.stops(), 0);
+  const keep = fixture({extra: asExtra()});
+  assert.throws(() => keep.run({}, settings), error => /직접 지정\(--as\)/.test(error.message) && /설정값 모델도 막혀 있습니다/.test(error.message)
+    && /실행 모델 설정을 바꾸세요/.test(error.message) && !/--model-from-settings로 설정값으로 다시 띄우세요/.test(error.message));
+  assert.equal(keep.stops(), 0);
+  // 설정값이 멀쩡하면 지금처럼 --model-from-settings를 안내한다(B2).
+  const other = asSettingsOf(); other.blocked = [{model: 'claude-haiku-5-5', reason: '띄운 뒤 막음'}];
+  const hinted = fixture({extra: asExtra()});
+  assert.throws(() => hinted.run({}, other), /kadan restart w --model-from-settings로 설정값으로 다시 띄우세요/);
 });

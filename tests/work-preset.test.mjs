@@ -503,6 +503,8 @@ test('restart · reopen · watch-limit-fallback: 지정 프리셋 이어 적기,
       'neon-루프': {roles: {worker: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'}}},
     },
   };
+  // 설정값으로 쓰는 모델은 실행기의 모델 목록에 있어야 한다(--model-from-settings가 끄기 전에 확인한다).
+  settings.runners.claude.models = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'].map(model => ({model, efforts: ['low', 'high']}));
   const makeRestart = (extra = {}) => {
     const entries = [{kind: 'start', floor: 'tmux', role: 'w', session: 'kadan-w', cmd: OLD, cwd, panePid: '100',
       roleProfile: 'worker', by: 'boss', t: '2026-11-26T00:00:00Z', ...extra}];
