@@ -332,6 +332,7 @@ export function cmdWatch(argv, flags) {
   const collections = createProcessCollections();
   if(processName!=='kadan-watch')console.log(`감시 프로세스 이름: ${processName}`);
   return runWatch({
+    home: ledgerHome(),
     metrics,
     machineMemory: createMachineMemoryWatch(),
     collections,

@@ -67,7 +67,8 @@ import { assessProcesses, collectProcesses, processThresholds } from "./process-
 import { readSettings } from "./runner-settings.mjs";
 import { limitFallbackLine } from "./watch-limit-fallback.mjs";
 import { currentSocket } from "./floor-tmux.mjs";
-import { assertSingleWatch, notifyUser, watchProcessName } from "./watch-system.mjs";
+import { assertSingleWatch, notifyUser } from "./watch-system.mjs";
+import { watchRunName } from "./watch-run-name.mjs";
 import { ALERT_DEDUP_WINDOW_MS } from "./user-notify.mjs";
 import { readDecisions as readUserPosts } from "./notify-threads.mjs";
 import { withEffectiveOwner, userTurnWaitList, effectiveCardRole } from "./handover-state.mjs";
@@ -130,6 +131,11 @@ export function repoOfAlert(alert, identity) {
 }
 
 export async function runWatch({
+  // 이 감시기의 홈. 프로세스 이름을 정한다(기본 홈이면 kadan-watch, 다른 홈이면 그 홈의 이름). 운영 이름은 이 인자를 받은 호출만
+  // 쓴다. 주지 않으면 env의 KADAN_HOME → KADAN_LITE_HOME을 보되, 그것이 없거나 기본 홈이면 운영 이름을 쓰지 않는다
+  // (watch-run-name.mjs의 watchRunName: 시험 실행은 시험용 이름, 그 밖은 이름을 바꾸기 전에 거절).
+  home,
+  env = process.env,
   runtime = null,
   collections = createProcessCollections(),
   measure = () => performance.now(),
@@ -201,7 +207,9 @@ export async function runWatch({
   metrics = null,
 }) {
   if (judgeCmd && !ai) throw new Error("감시AI 보고 실행기가 필요합니다");
-  assertSingleWatch(spawn, watchProcessName(process.env.KADAN_HOME || process.env.KADAN_LITE_HOME));
+  // 이름을 정하지 못하면(home 없음) 여기서 던진다 — 프로세스 이름을 바꾸기 전이다.
+  const watchName = watchRunName({home, env});
+  assertSingleWatch(spawn, watchName);
   metrics ??= createWatchReplayMetrics({memoryUsage});
   // 기록 쓰기·알림 전송은 여러 단계에서 불리고 원장 잠금이나 바닥 전송을 기다릴 수 있다.
   // 단계 구간과 별도로 호출 수·총시간·최대시간을 모은다.
