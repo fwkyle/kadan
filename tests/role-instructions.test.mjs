@@ -204,17 +204,22 @@ test('카드 본문 유실·hierarchy 실패는 모름 표시, 원장 오류는 
   assert.equal(mailbox.read(stored.mailId).body,'sender → 비서\n\n카드 유실 보고');
 });
 
-test('09-24 작업자·검수자 안내에는 카드 양식만 붙고 감독용 발령·결정 범위·교대 문서는 붙지 않는다', () => {
+test('09-24 작업자·검수자 안내에는 공통·자기 상세와 카드 양식만 붙고 감독용 문서는 붙지 않는다', () => {
   const {compose} = fixture();
-  const supervisorDocs = /dispatch-wait\.md|operating-contract\.md|kadan-super\/references\/handover\.md/;
+  const supervisorDocs = /dispatch-wait\.md|operating-contract\.md|kadan-super\/references\/handover\.md|conductor-details\.md|super-details\.md|secretary-details\.md|SKILL\.md/;
   for (const profile of ['worker', 'reviewer']) {
     const {instructions, metadata} = compose({profile});
     assert.equal(metadata.profile, profile);
     assert.match(instructions, /skills\/kadan-conductor\/references\/card-template\.md/);
+    assert.match(instructions, /role-templates\/reference\/common-details\.md/);
+    assert.match(instructions, new RegExp(`role-templates/reference/${profile}-details\\.md`));
+    assert.match(instructions, /kadan memory/);
     assert.doesNotMatch(instructions, supervisorDocs);
   }
   for (const profile of ['conductor', 'super', 'secretary']) {
     const {instructions} = compose({profile});
+    assert.match(instructions, /role-templates\/reference\/common-details\.md/);
+    assert.match(instructions, new RegExp(`role-templates/reference/${profile}-details\\.md`));
     assert.match(instructions, /operating-contract\.md/);
     assert.match(instructions, /dispatch-wait\.md/);
     assert.match(instructions, /kadan-super\/references\/handover\.md/);

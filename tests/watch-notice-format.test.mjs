@@ -48,12 +48,12 @@ test('알림만 있던 역할의 첫 일반 우편은 전문(generation-first)�
   assert.ok(t.state.messages.at(-1).includes(MARK));
 });
 
-test('일반 전문 뒤 알림이 여러 번 가도 다음 일반 우편은 요약(within-interval)이다', () => {
+test('일반 전문 뒤 알림이 여러 번 가도 다음 일반 우편은 요약(same-generation)이다', () => {
   const t = fixture();
   assert.equal(t.mail().instructions.mode, 'full');
   t.notice(); t.notice(); t.notice();
   const next = t.mail();
-  assert.deepEqual([next.instructions.mode, next.instructions.reason], ['summary', 'within-interval']);
+  assert.deepEqual([next.instructions.mode, next.instructions.reason], ['summary', 'same-generation']);
 });
 
 test('알림 전달이 실패해도 send-failed(전문 시도)를 남기지 않아 다음 일반 우편이 delivery-unclear가 되지 않는다', () => {
@@ -65,7 +65,7 @@ test('알림 전달이 실패해도 send-failed(전문 시도)를 남기지 않�
     t.state.fail = null;
     assert.equal(readLedger(t.h).filter(e => e.kind === 'send-failed').length, 0);
     const next = t.mail();
-    assert.deepEqual([next.instructions.mode, next.instructions.reason], ['summary', 'within-interval']);
+    assert.deepEqual([next.instructions.mode, next.instructions.reason], ['summary', 'same-generation']);
   }
 });
 
