@@ -24,9 +24,11 @@
 //   기계 공통에서 비운 자리는 프리셋에서도 비운다(있는 값만 덮으면 옛 값이 되살아난다). 되돌린 파일은 옛 코드도 읽으므로
 //   감시기·대시보드 확인은 하지 않는다(코드는 옛것인데 파일에 machine이 남은 경우의 탈출구다).
 // - 다시 치면: 이미 나뉘어 있으면 "바뀐 것 없음". 프리셋에 다섯 자리 값이 다시 생겼으면(옛 코드가 쓴 경우) 그것만 지운다.
-// - 설정 파일은 바뀌었는데 원장 기록이 실패한 틈: 원장에 적기 직전에 그 사건을 "남은 기록" 파일(runner-settings.migrate-pending.json,
-//   권한 600)로 남기고 기록이 성공하면 치운다. 다음 이주·되돌리기 명령은 저장 잠금 안에서 원장을 다시 읽어, 그 사건이 원장에 없으면
-//   먼저 채운다(refilled 표시, revision 그대로). 정리로 지운 값·되돌리기 사건처럼 파일만 봐서는 알 수 없는 것도 이 파일에 있다.
+// - 설정 파일은 바뀌었는데 원장에 적지 못한 틈(원장 기록 실패·교체 직후 중단): 순서는 "남은 기록" 파일(runner-settings.migrate-pending.json,
+//   권한 600)에 원장에 적을 사건 전체를 먼저 쓰기 → 설정 교체 → 원장 → 남은 기록 치우기다. 남은 기록을 쓰지 못하면 설정을 바꾸지
+//   않는다. 다음 이주·되돌리기 명령은 저장 잠금 안에서 원장을 다시 읽어, 그 사건이 원장에 없으면 먼저 채운다(refilled 표시, revision
+//   그대로). 정리로 지운 값·되돌리기 사건처럼 파일만 봐서는 알 수 없는 것도 이 파일에 있다. 교체 전에 끊겨 지금 파일과 맞지 않는
+//   남은 기록(revision이 파일보다 크다·그 revision을 다른 쓰기가 가져갔다·machine 유무가 사건과 어긋난다)은 버린다.
 //   남은 기록 파일이 없는데 machine.migratedFrom의 이주 사건이 원장에 없으면 검증된 백업에서 지운 값을 읽어 채우고, 백업이 없거나
 //   검증에 실패하면 채우지 않고 거절한다(지운 값 없는 사건을 만들지 않는다).
 // - 잠금 밖에서 본 조건은 저장 잠금 안에서 다시 본다: 비교 모드, 남은 기록, 지울 값.
@@ -40,7 +42,7 @@ import {lastStartFor, sessionName} from './cli-basics.mjs';
 import {COMPARE_OFF_HINT} from './compare-policy.mjs';
 import {readRecoveryLedger} from './ledger.mjs';
 import {DASHBOARD_ROLE, dashboardCommand} from './quickstart.mjs';
-import {change, lockedSettings, readSettings, settingsPath} from './runner-settings.mjs';
+import {change, lockedSettings, readSettings, readSettingsFile, settingsPath} from './runner-settings.mjs';
 import {
   MACHINE_FALLBACK_ROLES, MACHINE_ROLES, MIGRATE_DASHBOARD_LEVEL, MIGRATE_WATCH_LEVEL, assertMachineShape, hasMachine, slotsLevelOf,
 } from './runner-slots.mjs';
@@ -197,8 +199,9 @@ function planFromBackup(home, from) {
   let stat;
   try { stat = fs.lstatSync(file); } catch { throw refuse('이 없다'); }
   if (!stat.isFile() || (stat.mode & 0o777) !== 0o600) throw refuse('의 권한이 600이 아니다');
+  // 설정 읽기와 같은 함수로 읽는다: 옛 이름(advisor)·옛 모양(한 명짜리 시니어)을 정상 이주가 읽는 것과 같게 정규화해야 사건 값이 같다.
   let value;
-  try { value = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw refuse('을 읽지 못했다(JSON이 아니다)'); }
+  try { value = readSettingsFile(file); } catch { throw refuse('을 설정으로 읽지 못했다(JSON이 아니거나 설정 모양이 아니다)'); }
   const active = value?.presets?.[from.preset];
   if (value?.revision !== from.revision || value.activePreset !== from.preset || hasMachine(value) || !active?.roles)
     throw refuse('이 이주 직전의 설정이 아니다(revision·활성 프리셋·machine 칸 대조)');
@@ -215,10 +218,18 @@ function readPending(home) {
     throw new Error(`남은 기록 파일 ${file}을 읽지 못했다 — 원장에 적지 못한 이주 계열 사건이 들어 있어야 한다. 파일을 확인한 뒤 다시`);
   return value;
 }
+// 남은 기록을 쓴다(늘 권한 600). 임시 이름에 남아 있던 파일은 치우고 새로 만들어(wx) 내용이 넓은 권한의 파일에 잠깐도 쓰이지 않게
+// 하고, 이름을 바꿔 최종 파일을 통째로 갈아 끼운다. 쓰지 못하면 던진다 — 부르는 쪽(설정 교체 직전)이 설정을 바꾸지 않는다.
 function writePending(home, entry) {
   const file = pendingPath(home), tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(entry, null, 2) + '\n', {mode: 0o600});
-  fs.renameSync(tmp, file);
+  try {
+    try { fs.unlinkSync(tmp); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    fs.writeFileSync(tmp, JSON.stringify(entry, null, 2) + '\n', {mode: 0o600, flag: 'wx'});
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    throw new Error(`남은 기록 파일 ${file}을 쓰지 못했다(${error.code ?? error.message}) — 설정을 바꾸지 않았다. 원장에 적지 못할 때를 대비한 기록 없이는 바꾸지 않는다`);
+  }
 }
 const clearPending = home => { try { fs.unlinkSync(pendingPath(home)); } catch (error) { if (error.code !== 'ENOENT') throw error; } };
 // 원장에 적은 뒤의 치우기: 못 치워도 명령을 실패로 만들지 않는다(다음 실행이 원장에서 그 사건을 보고 치운다).
@@ -235,14 +246,20 @@ function recoverGap(home, {undo, by, reason, record, readEntries}) {
     if (!current) return null;
     const pending = readPending(home);
     let events;
-    const recorded = match => (events ??= migrateEvents(readEntries())).some(match);
+    // 설정 변경 사건 전체(이주 계열만이 아니다): 남은 기록의 revision을 다른 쓰기가 가져갔는지도 본다.
+    const recorded = match => (events ??= readEntries().filter(entry => entry?.kind === 'runner-settings')).some(match);
     let event = null;
     if (pending) {
       if (recorded(entry => entry.action === pending.action && entry.revision === pending.revision)) { clearPending(home); return null; }
-      if (pending.revision > current.revision)
-        throw new Error(`남은 기록 파일 ${pendingPath(home)}의 revision(${pending.revision})이 설정(${current.revision})보다 크다 — 파일을 확인한 뒤 다시`);
-      event = pending;
-    } else if (!undo && hasMachine(current)) {
+      // 남은 기록은 설정 교체 전에 쓴다. 교체 전에 끊겼으면 지금 파일과 맞지 않는다 — 버리고(그 사건은 일어나지 않았다) 정상으로 간다.
+      const migrated = pending.action === 'migrate' && !pending.cleanup;
+      const stale = pending.revision > current.revision
+        || recorded(entry => entry.revision === pending.revision && entry.action !== pending.action)
+        || (pending.action === 'migrate-undo' ? hasMachine(current) : !hasMachine(current))
+        || (migrated && current.machine.migratedFrom?.revision !== pending.revision - 1);
+      if (stale) clearPending(home); else event = pending;
+    }
+    if (!event && !undo && hasMachine(current)) {
       const from = current.machine.migratedFrom;
       const missing = from && Number.isInteger(from.revision)
         && !recorded(entry => entry.action === 'migrate' && !entry.cleanup && entry.revision === from.revision + 1);
@@ -305,14 +322,10 @@ export function runMigrate(home, {args = [], flags = {}, by, role = null, record
     return {refilled: true, revision: current.revision,
       next: `빠진 사건은 채웠다. 남은 ${undo ? '되돌리기' : '프리셋 정리'}는 kadan runners migrate${undo ? ' --undo' : ''} --revision ${current.revision} --reason <이유>로 다시 친다`};
 
-  // 설정 파일을 바꾼 직후·원장에 적기 직전에 그 사건을 남은 기록 파일로 남기고, 원장 기록이 성공하면 치운다.
-  // 남은 기록은 원장 기록 실패에 대비한 것이다: 남은 기록을 쓰지 못해도 원장 기록은 한다(쓰기 실패가 사건을 빠뜨리지 않게).
-  const journaled = entry => {
-    try { writePending(home, entry); } catch { /* 남은 기록 없이 원장에 적는다 */ }
-    record(entry);
-    tidyPending(home);
-  };
-  const meta = {revision: flags.revision, by, reason: flags.reason, record: journaled};
+  // 순서: 남은 기록(원장에 적을 사건 전체) 쓰기 → 설정 교체 → 원장 → 남은 기록 치우기. 남은 기록을 쓰지 못하면 설정을 바꾸지 않는다
+  // (change의 beforeWrite가 던지면 교체가 일어나지 않는다). 교체 직후 끊기거나 원장 기록이 실패해도 다음 실행이 이 기록으로 채운다.
+  const meta = {revision: flags.revision, by, reason: flags.reason,
+    beforeWrite: entry => writePending(home, entry), record: entry => { record(entry); tidyPending(home); }};
   // 잠금 밖에서 본 조건을 저장 잠금 안에서 다시 본다.
   const recheck = draft => {
     if (draft.compare?.enabled) throw new Error(compareCheck(draft).reason);

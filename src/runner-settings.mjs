@@ -125,6 +125,12 @@ export function modelFamily(model, families = DEFAULT_FAMILIES) {
 export function readSettings(home) {
   const file = settingsPath(home);
   if (!fs.existsSync(file)) return null;
+  return readSettingsFile(file);
+}
+
+// 설정 파일 한 개를 읽어 검사·정규화한다(옛 이름·옛 모양을 지금 모양으로). readSettings가 쓰는 그 읽기다 — 이주 직전 설정을 담은
+// 백업 파일도 같은 규칙으로 읽으려고 경로를 받는 꼴로 나눴다(runner-migrate.mjs).
+export function readSettingsFile(file) {
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   assertCompareShape(value.compare);
   if (value?.version !== 1 || !Number.isInteger(value.revision) || !value.presets?.[value.activePreset]?.roles || typeof value.runners !== 'object')
@@ -477,7 +483,9 @@ function writeKeepingOpenWorkPresets(home, current, next) {
 }
 
 // 설정 한 곳을 고치는 공통 경로: revision 대조 → 변경 → 계열 확인 → (이름이 사라지면 열린 업무 참조 확인과 함께) 저장 → 원장 사건.
-export function change(home, {revision, by, reason, record, action}, apply) {
+// beforeWrite(선택): 모든 검사가 끝나고 설정 파일을 바꾸기 바로 앞에, 원장에 적을 사건을 그대로 받아 부른다. 던지면 설정을 바꾸지
+// 않는다(이주 명령이 "아직 원장에 적지 못한 사건"을 교체 전에 남기는 데 쓴다).
+export function change(home, {revision, by, reason, record, action, beforeWrite}, apply) {
   if (!reason?.trim()) throw new Error('이유가 필요하다 (--reason)');
   return lockedSettings(home, () => {
     const current = readSettings(home);
@@ -491,9 +499,11 @@ export function change(home, {revision, by, reason, record, action}, apply) {
     const warnings = detail?.preset && next.presets[detail.preset]
       ? checkPresetFamilies(next.presets[detail.preset], next.families) : [];
     next.revision = current.revision + 1;
+    const entry = {kind: 'runner-settings', action, by, reason: reason.trim(), revision: next.revision,
+      ...detail, ...(warnings.length ? {warnings} : {})};
+    beforeWrite?.(entry);
     writeKeepingOpenWorkPresets(home, current, next);
-    record({kind: 'runner-settings', action, by, reason: reason.trim(), revision: next.revision,
-      ...detail, ...(warnings.length ? {warnings} : {})});
+    record(entry);
     return warnings.length ? {...next, warnings} : next;
   });
 }
