@@ -1167,3 +1167,38 @@ test('Q1 원장 기록이 실패한 정리 뒤에 다른 쓰기가 설정을 먼
     [['migrate', REVISION + 1, false], ['favorite', REVISION + 3, false]], '정리 사건은 채워지지 않는다');
   assert.equal(fs.existsSync(pendingFile(home)), false, '남은 기록은 치워진다');
 });
+
+// ── PR 4 4라운드 수정(기대값 표 R1): 채우는 조건은 "지문 일치 그리고 그 revision의 원장 사건 없음" 둘 다다. 지문은 파일 내용이 같은지만
+// 보므로, 다른 명령이 바이트까지 같은 파일을 만들고 그 원장 기록이 성공했으면 그 revision은 이미 그 명령의 것이다.
+test('R1 검수자 재현: 정리를 교체 전에 중단 → 정상 내보내기·가져오기가 같은 바이트의 파일을 만들고 원장에 적힘 → 정리를 다시 쳐도 그 revision에 하지 않은 정리를 덧붙이지 않는다', async () => {
+  const {exportPreset, importPreset} = await import('../src/runner-export.mjs');
+  // 기계 공통 설정이 있고 프리셋 B-x에만 옛 감시 AI 키가 남은 홈.
+  const home = migrated();
+  const value = fileJson(home);
+  value.presets['B-x'].roles.watch = c('codex', 'gpt-t-astra', 'high');
+  writeSettings(home, value);
+  // 정리를 설정 교체 직전에 중단한다: 남은 기록(정리, revision 123)에는 "정리 뒤 파일"의 지문이 적혀 있다.
+  assert.match(cutAtReplace(home, 'before', () => attempt(home, {revision: REVISION + 1, reason: '정리'})).error?.message ?? '', /중단\(주입\)/);
+  const kept = JSON.parse(fs.readFileSync(pendingFile(home), 'utf8'));
+  assert.deepEqual([kept.action, kept.revision, kept.cleanup], ['migrate', REVISION + 2, true]);
+  assert.notEqual(kept.settingsSha256, sha256File(settingsFileOf(home)));
+  // B-x를 정상으로 내보낸 뒤 같은 프리셋을 정상으로 가져와 바꾼다. 내보내기는 옛 키를 싣지 않으므로 가져오기가 만든 파일이
+  // 중단된 정리가 만들었을 파일과 바이트까지 같다. 가져오기와 그 원장 기록은 모두 성공한다.
+  const data = exportPreset(home, {name: 'B-x'});
+  assert.equal(Object.hasOwn(data.preset.roles, 'watch'), false);
+  const imported = importPreset(home, {data, replace: true, revision: REVISION + 1, reason: '프리셋 가져오기', by: '사람', record: ledgerRecord(home)});
+  assert.equal(imported.revision, REVISION + 2);
+  assert.equal(sha256File(settingsFileOf(home)), kept.settingsSha256, '다른 명령이 같은 바이트의 파일을 만들었다');
+  const rows = () => settingsEvents(home).map(eventLine);
+  assert.deepEqual(rows(), [['migrate', REVISION + 1, false, false], ['preset-import', REVISION + 2, false, false]]);
+  // 정리를 다시 친다(옛 revision으로도, 지금 revision으로도): 채웠다고 하지 않고, 그 revision에 정리 사건을 덧붙이지 않는다.
+  const text = fileText(home);
+  for (const revision of [REVISION + 1, REVISION + 2]) {
+    const again = attempt(home, {revision, reason: '정리 다시'});
+    assert.equal(again.result?.refilled, undefined, `revision ${revision}`);
+    assert.match(again.error?.message ?? '', /바뀐 것 없음/, `revision ${revision}`);
+    assert.deepEqual(rows(), [['migrate', REVISION + 1, false, false], ['preset-import', REVISION + 2, false, false]], '하지 않은 정리를 적지 않는다');
+    assert.equal(fileText(home), text);
+    assert.equal(fs.existsSync(pendingFile(home)), false, '그 revision이 이미 다른 사건의 것이면 남은 기록을 치운다');
+  }
+});
