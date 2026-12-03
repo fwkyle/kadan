@@ -29,8 +29,8 @@ import {isEnded} from './status-labels.mjs';
 import {isUserActor} from './actors.mjs';
 import {sessionName} from './cli-basics.mjs';
 import {splitQuestion} from './decision-wall.mjs';
-// 머지 요청 결정인지는 대시보드 칸반과 같은 함수로 가른다(사용자 앞 + 질문·이유의 GitHub PR 주소).
-import {isMergeRequest} from './dashboard-kanban.mjs';
+// GitHub PR 주소를 알아보는 규칙은 대시보드 칸반과 같은 정규식을 쓴다.
+import {PR_URL} from './dashboard-kanban.mjs';
 import {createProjectScope} from './today-project-scope.mjs';
 import {compareText, executionFacts, stageOf} from './today-stage.mjs';
 
@@ -42,6 +42,12 @@ const LEDGER_STREAMS = new Set(['ledger.jsonl', ...Object.values(ledgerStreams)]
 const DECISION_STREAM = 'decisions/events.jsonl';
 // sessionName은 남는 글자가 없으면 프로세스를 끝낸다. 그런 역할 이름은 규칙을 거치지 않고 머리말만 붙인다.
 const NAME_CHAR = /[\p{L}\p{N}\p{Extended_Pictographic}_]/u;
+
+// 결정의 merge 표시: 사용자에게 보이는 결정 글 전체(질문·이유·선택지·추천)에 GitHub PR 주소가 있는가.
+// 칸반의 머지 요청 판정(질문·이유만 본다)과 주소 규칙은 같고 보는 글의 범위만 넓다. 칸마다 따로 견준다
+// (칸의 첫 글자가 주소여도 "문장 처음"으로 인정되게).
+const mentionsPr = decision => [decision.question, decision.reason, decision.recommendation,
+  ...(decision.options ?? [])].some(text => typeof text === 'string' && text.match(PR_URL) !== null);
 
 const bad = message => Object.assign(new Error(message), {status: 400});
 // 상한이 N자인 칸: N자를 넘으면 앞 N−1자 + … (합쳐 N자). 글자는 코드 포인트로 센다.
@@ -154,7 +160,7 @@ function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roo
       if (basis === null || !inScope(basis)) continue;
       items.push({id: decision.id, title: cut(splitQuestion(decision.question)[0], TODAY_LIMITS.title), workKey,
         requestedBy: decision.requestedBy ?? null, at: iso(decision.at),
-        merge: isMergeRequest(decision)});
+        merge: decision.to === '@user' && mentionsPr(decision)});
     }
     const sorted = sortBy(items, item => (item.at ? Date.parse(item.at) : null), item => item.id, 1);
     mineDecisions = {count: sorted.length, items: sorted.slice(0, TODAY_LIMITS.decisions)};

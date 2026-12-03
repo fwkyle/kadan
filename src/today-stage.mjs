@@ -85,30 +85,35 @@ export function stageOf(steps) {
 }
 
 // 실행 카드(카드 상태 계산을 거친 것)에서 지금 발령의 완료 표시와 판정을 뽑는다. 두 창구가 같이 쓴다.
-// card.runs: 역할별 지금 발령(state: unconfirmed·orphaned·done·failed, sentAt, at). 카드를 찾지 못했으면 card는 null.
-// 유효한 지금 발령만 쓴다. 기준은 카드 표시 상태(card-center)·운영 흐름(operations-flow)의 실행 줄과 같다:
-//  - 발령 기록이 없거나 발령 시각을 읽을 수 없는 담당이 있으면 완료 표시·판정이 없다(완료 줄만 있는 실행 포함).
-//  - 카드 상태를 다시 초안·준비·배정으로 바꾼 뒤(재배정·재개) 새 발령·완료가 없으면 완료 표시·판정이 없다.
-//  - 판정은 지금 발령 뒤에 등록됐고, 등록 뒤에 재배정·재개나 범위·역할·저장소 변경이 없을 때만 센다.
+// card.runs: 역할별 발령(state: unconfirmed·orphaned·done·failed, sentAt, at). 카드를 찾지 못했으면 card는 null.
+// 유효한 지금 발령만 쓴다:
+//  - 경계: 카드 상태가 초안·준비·배정이면, 카드의 상태나 담당 역할이 마지막으로 바뀐 시각(재배정·재개)이 경계다.
+//    경계보다 뒤에 발령된 실행만 센다. 경계 전에 발령된 실행의 완료·실패는 경계 뒤에 도착해도 쓰지 않는다.
+//  - 담당 역할이 바뀐 적이 있는 카드는 지금 담당 역할의 실행만 센다(옛 담당의 실패·완료가 새 담당 것에 섞이지 않게).
+//  - 그렇게 남은 실행에 발령 시각을 읽을 수 없는 것이 있거나(완료 줄만 있는 실행 포함) 남은 실행이 없으면
+//    완료 표시·판정이 없다.
+//  - 판정은 지금 발령 뒤에 등록됐고, 등록 뒤에 경계나 범위·역할·저장소 변경이 없을 때만 센다.
 const REOPENED = new Set(['draft', 'ready', 'assigned']);
 export function executionFacts(card) {
   if (!card) return {status: 'unknown', role: null, result: null, outcome: null, resultAt: null};
   const none = {status: card.status, role: card.role ?? null, result: null, outcome: null, resultAt: null};
-  const runs = card.runs ?? [];
-  if (!runs.length || runs.some(run => time(run.sentAt) === null)) return none;
   const facts = listFactsOf(card);
-  const reopenedAt = REOPENED.has(card.status) ? time((card.watchHistorySummary ?? facts.center).transition?.at) : null;
-  const lastRun = Math.max(...runs.map(run => time(run.at) ?? 0));
-  if (reopenedAt !== null && reopenedAt > lastRun) return none;
+  // 역할은 저장된 값으로 견준다(card.role은 인계를 반영한 값이라 저장된 값과 다를 수 있다).
+  const stored = facts.last ?? card;
+  const roleChanged = [...facts.assignments.keys()].some(role => role !== stored.role);
+  const mine = (card.runs ?? []).filter(run => !roleChanged || run.role === stored.role || run.role === card.role);
+  if (mine.some(run => time(run.sentAt) === null)) return none;
+  const boundary = REOPENED.has(card.status)
+    ? time(facts.boundary?.at) ?? time((card.watchHistorySummary ?? facts.center).transition?.at) : null;
+  const runs = mine.filter(run => boundary === null || time(run.sentAt) >= boundary);
+  if (!runs.length) return none;
   const result = runs.some(run => run.state === 'failed') ? 'failed'
     : runs.every(run => run.state === 'done') ? 'ok' : null;
   const sentAt = Math.max(...runs.map(run => time(run.sentAt)));
   const reportedAt = time(card.result?.at);
-  // 역할은 인계를 반영한 값이 아니라 저장된 값으로 견준다(등록 때의 저장된 값과 같은지).
-  const stored = facts.last ?? card;
   const changed = facts.registered
     && ['scope', 'role', 'repoPath'].some(name => facts.registered[name] !== stored[name]);
   const counted = card.result?.outcome && reportedAt !== null && reportedAt >= sentAt && !changed
-    && !(reopenedAt !== null && reopenedAt > reportedAt);
+    && !(boundary !== null && boundary > reportedAt);
   return {...none, result, outcome: counted ? card.result.outcome : null, resultAt: counted ? card.result.at : null};
 }

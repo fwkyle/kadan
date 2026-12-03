@@ -29,7 +29,7 @@ const time = (value) => (Number.isFinite(Date.parse(value)) ? Date.parse(value) 
 // 호스트는 github.com 또는 www.github.com(대소문자 무시)이다. 앞은 문장 처음·공백·여는 괄호·`<`·따옴표이고,
 // 그 바로 뒤에 http(s)://가 올 수 있다. `//`만 단독으로 오는 것은 다른 호스트 경로 안일 수 있어 허용하지 않는다.
 // 번호 뒤에 숫자·영문자가 이어지면 PR 주소가 아니다.
-const PR_URL = /(?:^|[\s(\[<"'])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s/]+\/[^\s/]+\/pull\/(\d+)(?![0-9A-Za-z])/gi;
+export const PR_URL = /(?:^|[\s(\[<"'])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s/]+\/[^\s/]+\/pull\/(\d+)(?![0-9A-Za-z])/gi;
 export function prNumbers(decision) {
   const text = `${decision?.question ?? ""}\n${decision?.reason ?? ""}`;
   return [...new Set([...text.matchAll(PR_URL)].map((m) => m[1]))];

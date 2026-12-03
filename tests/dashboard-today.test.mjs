@@ -749,3 +749,83 @@ test('today f0455ac9-3 검수 재현 그대로(상한 2, 기록 경로 하나): 
   const fresh = project => stateOf(fixed(home, {works, now: () => time})(urlOf(project)));
   assert.deepEqual([state(a), state(b), state(c)], [fresh(a), fresh(b), fresh(c)]);
 });
+
+// ── 9라운드 판정표 ──
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const stageOfWork = async (server, repo, key) => {
+  const body = JSON.parse((await server.call(pathOf(repo))).text);
+  return body.open.items.find(item => item.key === key).stage;
+};
+
+test('today 30dda702-1 재현 그대로(HTTP): 재배정 뒤 옛 담당의 실패·늦은 완료가 단계에 섞이지 않는다', async () => {
+  const home = makeHome(), repo = tmp('repo'), cards = new CardStore(home);
+  const A = REVIEWER, B = 'demo-검수자-2';
+  const done = (key, role, result) => appendLedger({kind: 'done', role, by: role, taskId: key, result,
+    t: new Date().toISOString()}, home);
+  const send = (key, role) => appendLedger({kind: 'send', role, by: SUP, taskId: key,
+    t: new Date().toISOString()}, home);
+  const change = (key, patch) => cards.update(key, patch, {revision: cards.get(key).revision, by: SUP, note: '시험'});
+  // (가) A 발령 → A failed → 카드 done → B로 assigned → B 발령 → B pass 등록 → B 완료
+  const first = addWork(home, repo, 'work-a');
+  addExecution(home, repo, first, 'exec-a-impl', 'implementation', 1, {done: 'ok', outcome: 'implemented'});
+  const review = addExecution(home, repo, first, 'exec-a-review', 'review', 1, {role: A});
+  // (나) A 발령 → hold → B로 재배정 → A가 늦게 ok, B 발령 없음
+  const second = addWork(home, repo, 'work-b');
+  addExecution(home, repo, second, 'exec-b-impl', 'implementation', 1, {done: 'ok', outcome: 'implemented'});
+  const held = addExecution(home, repo, second, 'exec-b-review', 'review', 1, {role: A});
+  const server = await serve(home, withSessions(home));
+  try {
+    done(review, A, 'failed');
+    assert.deepEqual(await stageOfWork(server, repo, first), {verdict: 'exception', label: '검수 중단'}, '대조군: A의 실패');
+    change(review, {status: 'done'});
+    await pause(5);
+    change(review, {status: 'assigned', role: B});
+    assert.deepEqual(await stageOfWork(server, repo, first), {verdict: 'pending', label: '검수 중'}, '새 발령 전');
+    await pause(5);
+    send(review, B);
+    assert.deepEqual(await stageOfWork(server, repo, first), {verdict: 'pending', label: '검수 중'}, '새 담당 발령 뒤');
+    const current = cards.get(review);
+    fs.writeFileSync(current.resultPath, '결과');
+    cards.report(review, {revision: current.revision, outcome: 'pass', by: B});
+    done(review, B, 'ok');
+    assert.deepEqual(await stageOfWork(server, repo, first), {verdict: 'pass', label: '최종 검수 통과'}, '새 담당 완료 뒤');
+
+    change(held, {status: 'hold'});
+    await pause(5);
+    change(held, {status: 'assigned', role: B});
+    await pause(5);
+    done(held, A, 'ok');
+    assert.deepEqual(await stageOfWork(server, repo, second), {verdict: 'pending', label: '검수 중'},
+      '옛 담당의 늦은 완료는 검수 판정 미기록으로 넘어가지 않는다');
+  } finally { server.close(); }
+});
+
+test('today 30dda702-2 merge 표시는 사용자에게 보이는 결정 글 전체를 본다(선택지·추천에만 PR 주소가 있어도 참)', async () => {
+  const home = makeHome(), repo = tmp('repo');
+  const work = addWork(home, repo, 'work-merge');
+  const store = new DecisionStore(home, {notify: () => ({delivered: true})});
+  const address = 'https://github.com/example/project/pull/9', plain = '이유\n- 확인 경로 없음: 시험';
+  // 질문에는 주소를 넣지 않는다. 저장소가 같은 질문의 다른 요청을 받지 않으므로 사례 이름만 붙인다.
+  const ask = (name, fields) => store.request(null, {chat: true, work, question: `어떻게 할까요? (${name})`,
+    options: ['머지', '보류'], recommendation: '보류', reason: plain, ...fields}, 'demo-슈퍼감독').id;
+  const cases = [
+    ['추천하지 않은 선택지에만', {options: [`머지 ${address}`, '보류'], recommendation: '보류'}, true, false],
+    ['추천한 선택지에만', {options: [`머지 ${address}`, '보류'], recommendation: `머지 ${address}`}, true, false],
+    ['이유에(대조군)', {reason: `머지 ${address}\n- 확인 경로 없음: 시험`}, true, true],
+    ['선택지가 주소로 시작', {options: [address, '보류']}, true, false],
+    ['번호 뒤 영문자(주소 아님)', {options: [`머지 ${address}abc`, '보류']}, false, false],
+    ['어디에도 없음(대조군)', {}, false, false],
+  ];
+  const ids = cases.map(([name, fields]) => ask(name, fields));
+  const server = await serve(home, withSessions(home));
+  try {
+    const {mine} = JSON.parse((await server.call(pathOf(repo))).text);
+    const byId = new Map(mine.decisions.items.map(item => [item.id, item]));
+    assert.deepEqual(cases.map(([name], i) => [name, byId.get(ids[i]).merge]),
+      cases.map(([name, , merge]) => [name, merge]));
+    // 칸반의 머지 요청 판정(질문·이유만 본다)은 그대로다.
+    const stored = new Map(store.list({dashboard: true}).map(decision => [decision.id, decision]));
+    assert.deepEqual(cases.map(([name], i) => [name, isMergeRequest(stored.get(ids[i]))]),
+      cases.map(([name, , , kanban]) => [name, kanban]));
+  } finally { server.close(); }
+});
