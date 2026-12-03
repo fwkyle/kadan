@@ -2,6 +2,7 @@ import {addPreset, blockModel, initSettings, PRESET_ACTIONS, removePreset, renam
 import {secretaryCommandLabel} from './secretary-settings.mjs';
 import {leftoverWarning, slotHome, slotView} from './runner-slots.mjs';
 import {exportPreset, importPreset, readExportFile, writeExportFile} from './runner-export.mjs';
+import {runMigrate} from './runner-migrate.mjs';
 import {seniorCommandLabel} from './senior.mjs';
 import {detectRunners} from './quickstart.mjs';
 import {compareState, setCompare} from './runner-compare.mjs';
@@ -25,15 +26,22 @@ export function runnersCommand(argv, flags, context) {
   return {...result, relaunchPreview: preview};
 }
 
-function runnersCommandInner([action, role, model, extra], flags, {home, by, record, detect = detectRunners}) {
+function runnersCommandInner([action, role, model, extra], flags, {home, by, record, detect = detectRunners, floor, migrate, kadanRole}) {
+  // 카단 세션 안에서 치는가: 호출 프로세스의 KADAN_ROLE(세션을 띄울 때 카단이 넣는 값). 이주 명령은 사람/역할 세션을 이 값으로 가른다
+  // (원장 행위자 이름 by는 스스로 밝힌 이름이라 사람 이름과 겹칠 수 있다). 시험은 kadanRole로 밝혀 넣는다(null = 세션 밖).
+  const sessionRole = kadanRole !== undefined ? (kadanRole || null) : (process.env.KADAN_ROLE?.trim() || null);
   flags = {...flags, _model: model};
   // 역할 세션(사람 아님)이 --quote로 kyle 원문을 가져오면 설정 변경 사건에 원문과 viaChat을 남긴다(autopilot repo와 같은 모양). 사람 쓰기는 그대로다.
-  const quote = !isUserActor(by) && typeof flags.quote === 'string' ? flags.quote.trim() : '';
+  // 이주 명령은 이름이 사람 이름과 겹치는 역할 세션의 원문도 남긴다(세션 판정 기준이 KADAN_ROLE이다). 다른 명령은 지금처럼 이름으로 본다.
+  const fromRole = !isUserActor(by) || (action === 'migrate' && sessionRole !== null);
+  const quote = fromRole && typeof flags.quote === 'string' ? flags.quote.trim() : '';
   if (quote.length > MAX_QUOTE) throw new Error(`kyle 원문이 ${MAX_QUOTE}자를 넘습니다(${quote.length}자): 줄여서 다시 쓰세요`);
   if (quote && record) { const write = record; record = entry => write({...entry, quote, viaChat: true}); }
   if (flags.help || !action) return RUNNERS_USAGE + '\n'
     + 'kadan runners compare on --presets A,B --revision N --reason 이유 | compare off --revision N --reason 이유'
     + ' | compare show | report [--since ISO] [--until ISO] [--json]'
+    + ' | migrate --dry-run | migrate --revision N --reason 이유 [--quote 원문] | migrate --undo --revision N --reason 이유 [--quote 원문]'
+    + ' (다섯 자리를 기계 공통으로 나눈다. 역할 세션은 슈퍼감독만, --quote 필수 — docs/runner-settings.md)'
     + ' (모드와 무관하게 발령의 실제 조합별 성과. 기간을 안 주면 최근 14일)\n'
     + 'Autopilot이 켜진 동안 역할 세션은 쓰기 명령 끝에 --quote "<kyle 원문>"을 붙여야 쓸 수 있다(export --out 제외). 원문과 쓴 역할이 설정 변경 사건에 남는다.';
   if (action === 'report') {
@@ -46,6 +54,10 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
     return setCompare(home, {enabled: role === 'on', presets: flags.presets,
       revision: flags.revision, reason: flags.reason, by, record});
   }
+  // 이주(기계 공통 자리로 나누기)와 되돌리기. 바깥 상태(감시기·대시보드)를 읽는 길은 시험이 migrate로 바꿔 넣는다.
+  // 위치 인자는 받지 않는다(migrate undo 같은 오타가 반대 방향의 이주가 되지 않게 runMigrate가 맨 먼저 거절한다).
+  if (action === 'migrate')
+    return runMigrate(home, {args: [role, model, extra].filter(arg => arg !== undefined), flags, by, role: sessionRole, record, floor, deps: migrate});
   if (action === 'show') {
     const settings = readSettings(home);
     if (!settings) return {path: settingsPath(home), exists: false};
