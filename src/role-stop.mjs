@@ -76,7 +76,8 @@ function recordGoneStop({ role, session, home, floor, log, announce, sleep = nul
     if (JSON.stringify(last) !== JSON.stringify(sleep.record.last)) {
       return refuse(`확인하는 사이 ${session}의 시작·종료 기록이 바뀌었습니다 — 잠재움으로 기록하지 않았습니다. 상태를 확인한 뒤 다시 치세요`);
     }
-    entry = { ...buildStopLedgerEntry({ role, session }), sessionGone: true, sleep: true,
+    // 시각을 여기서 정한다: 응답의 sleptAt과 원장의 t가 같은 값이어야 한다(원장 쓰기는 넘긴 t를 그대로 쓴다).
+    entry = { t: new Date().toISOString(), ...buildStopLedgerEntry({ role, session }), sessionGone: true, sleep: true,
       conversation: sleep.record.conversation, conversationStart: sleep.record.conversationStart,
       ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),
       ...(sleep.forced?.length ? { sleepForced: sleep.forced } : {}) };
@@ -214,7 +215,8 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
     if (sleep?.hold) hold = sleep.hold() ?? hold;
     const windowFields = floor.name === "tmux" ? closeStartedWindow(currentRottieWindow(readLedger(home), session), { print: warn }) : {};
     const entry = { ...buildStopLedgerEntry({ role, session }),
-      ...(sleep ? { sleep: true, ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),
+      // 잠재움 줄은 시각을 여기서 정한다: 응답의 sleptAt과 원장의 t가 같은 값이어야 한다(원장 쓰기는 넘긴 t를 그대로 쓴다).
+      ...(sleep ? { t: new Date().toISOString(), sleep: true, ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),
         ...(sleep.forced?.length ? { sleepForced: sleep.forced } : {}),
         ...(hold.held.length > 0 ? { sleepHeldWorks: hold.held } : {}),
         ...(hold.skipped.length > 0 ? { sleepHoldSkipped: hold.skipped } : {}) } : {}),

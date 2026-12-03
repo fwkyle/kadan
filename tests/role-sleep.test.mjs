@@ -80,8 +80,8 @@ test('[1] 살아 있고 든 일이 없으면 재우고 잠재움 줄을 남긴�
   assert.deepEqual({ok: item.ok, result: item.result, conversation: item.conversation, heldWorks: item.heldWorks, holdSkipped: item.holdSkipped,
     warnings: item.warnings, windowIncomplete: item.windowIncomplete, tab: item.tab},
   {ok: true, result: 'slept', conversation: true, heldWorks: [], holdSkipped: [], warnings: [], windowIncomplete: false, tab: null});
-  assert.equal(typeof item.sleptAt, 'string');
   const [stop] = w.stops(role);
+  assert.equal(item.sleptAt, stop.t, '응답의 sleptAt은 원장 줄의 시각과 같다');
   assert.deepEqual({kind: stop.kind, role: stop.role, session: stop.session, by: stop.by, sleep: stop.sleep, conversation: stop.conversation,
     repoRoot: stop.repoRoot},
   {kind: 'stop', role, session: `kadan-${role}`, by: '사람', sleep: true, conversation: ID, repoRoot: '/work/repo/realpath'});
@@ -125,25 +125,41 @@ test('[2] 경고만 있으면 재우고 warnings에 싣는다 — 묻고 답 대
 
 test('[3] 로티 탭 정리가 끝나지 않아도 잠들고(ok: true), windowIncomplete·tab에 이유를 싣고 종료 코드는 1이다 — 가짜 로티', () => {
   const w = world(), role = w.add();
-  // 가짜 로티: 어떤 하위 명령에도 오류 JSON을 내고 1로 끝난다(실제 로티 탭은 건드리지 않는다).
+  // 가짜 로티: 연결 확인(status)과 탭 조회(terminal show)에는 성공으로 답하고 닫기(terminal close)만 실패한다. 받은 인자를 파일에 남긴다.
+  // 자동 붙기를 꺼서 이 기계에 켜진 실제 로티로 넘어가지 않게 한다(실제 로티 탭은 건드리지 않는다).
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-fake-rottie-'));
-  const bin = path.join(dir, 'rottie');
-  fs.writeFileSync(bin, '#!/bin/sh\necho \'{"error":{"code":"ROTTIE_INTERNAL","message":"failed"}}\'\nexit 1\n', {mode: 0o755});
+  const bin = path.join(dir, 'rottie'), argvLog = path.join(dir, 'argv.log');
+  fs.writeFileSync(bin, `#!/bin/sh
+echo "$*" >> ${JSON.stringify(argvLog)}
+case "$1 $2" in
+  "status --json") echo '{"ok":true,"runtime":{"bundleId":"example.fake-rottie"}}'; exit 0;;
+  "terminal show") echo '{"ok":true,"result":{"terminal":{"state":"running"}}}'; exit 0;;
+esac
+echo '{"error":{"code":"ROTTIE_INTERNAL","message":"failed"}}'
+exit 1
+`, {mode: 0o755});
   appendLedger({kind: 'start', floor: 'tmux', role, session: `kadan-${role}`, cmd: CODEX, cwd: '/work/repo', panePid: '100', roleProfile: 'worker',
     by: 'boss', window: 'rottie', rottieTerminalId: 'tab-1'}, w.home);
-  const before = process.env.KADAN_ROTTIE_BIN;
+  const before = {bin: process.env.KADAN_ROTTIE_BIN, attach: process.env.KADAN_ROTTIE_AUTO_ATTACH};
   process.env.KADAN_ROTTIE_BIN = bin;
+  process.env.KADAN_ROTTIE_AUTO_ATTACH = 'off';
   let result;
-  try { result = w.run([role]); } finally { if (before === undefined) delete process.env.KADAN_ROTTIE_BIN; else process.env.KADAN_ROTTIE_BIN = before; }
+  try { result = w.run([role]); } finally {
+    for (const [key, value] of [['KADAN_ROTTIE_BIN', before.bin], ['KADAN_ROTTIE_AUTO_ATTACH', before.attach]]) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+  assert.deepEqual(fs.readFileSync(argvLog, 'utf8').trim().split('\n'),
+    ['status --json', 'terminal show --terminal tab-1 --json', 'terminal close --terminal tab-1 --json'], '세 호출 모두 가짜 로티가 받았다');
   const item = one(result);
   assert.equal(result.exitCode, 1);
   assert.deepEqual({ok: item.ok, result: item.result, windowIncomplete: item.windowIncomplete}, {ok: true, result: 'slept', windowIncomplete: true});
   assert.equal(item.tab.rottieTerminalId, 'tab-1');
-  assert.equal(item.tab.closed, false);
-  assert.equal(typeof item.tab.error, 'string');
+  assert.deepEqual(item.tab, {rottieTerminalId: 'tab-1', closed: false, removed: null, error: 'ROTTIE_INTERNAL', message: 'failed'});
   const [stop] = w.stops(role);
   assert.equal(stop.sleep, true, '잠재움 줄은 남는다');
   assert.equal(stop.rottieWindowClosed, false);
+  assert.equal(stop.rottieWindowError, 'ROTTIE_INTERNAL', '탭 칸에 실패 이유가 남는다');
   assert.match(w.err.join('\n'), /세션은 잠듦: .* · 로티 탭 정리 미완료: tab-1 — /);
 });
 
@@ -155,7 +171,7 @@ test('[4] 이미 잠든 역할은 already-asleep — 원장에 아무것도 덧�
   const result = w.run([role]);
   assert.equal(result.exitCode, 0);
   assert.deepEqual({ok: one(result).ok, result: one(result).result}, {ok: true, result: 'already-asleep'});
-  assert.equal(typeof one(result).sleptAt, 'string');
+  assert.equal(one(result).sleptAt, w.stops(role)[0].t, '처음 재울 때의 시각을 그대로 돌려준다');
   assert.equal(readLedger(w.home).length, count);
   assert.deepEqual(w.out, [`이미 잠들어 있음: ${role}`]);
 });
@@ -170,6 +186,7 @@ test('[5] 세션이 없고 마지막 stop에 대화 번호가 있으면 잠재�
   assert.equal(result.exitCode, 0);
   assert.deepEqual({ok: one(result).ok, result: one(result).result, heldWorks: one(result).heldWorks}, {ok: true, result: 'recorded', heldWorks: []});
   const stop = w.stops(role)[1];
+  assert.equal(one(result).sleptAt, stop.t);
   assert.deepEqual({kind: stop.kind, sessionGone: stop.sessionGone, sleep: stop.sleep, conversation: stop.conversation, conversationStart: stop.conversationStart},
     {kind: 'stop', sessionGone: true, sleep: true, conversation: before.conversation, conversationStart: before.conversationStart});
   assert.equal(w.workNow(key).status, 'open', 'owner인 열린 업무가 있어도 거절·보류하지 않는다');

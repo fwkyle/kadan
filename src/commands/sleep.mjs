@@ -109,9 +109,10 @@ export function sleepOne({ home, role, floor, force = false, deps, prior = new M
       const forced = check.refusals.map(item => item.code);
       const recorded = deps.stop({ role, session, home, floor, log: () => {}, warn, recordGone: true,
         sleep: { record: check.record, repoRoot, forced } });
+      // 판정과 기록 사이에 다른 요청이 먼저 잠재움으로 적었다. 시각은 원장에 있다(여기서는 다시 읽지 않는다).
       if (recorded.alreadyAsleep) return { role, ok: true, result: "already-asleep", sleptAt: null, conversation: true, heldWorks: [], holdSkipped: [], warnings: [], windowIncomplete: false, tab: null };
       if (!recorded.ok) return failed(role, "record-failed", recorded.message, { sessionStopped: false, heldWorks: [] });
-      return { role, ok: true, result: "recorded", sleptAt: recorded.entry?.t ?? new Date().toISOString(), conversation: true,
+      return { role, ok: true, result: "recorded", sleptAt: recorded.entry?.t ?? null, conversation: true,
         heldWorks: [], holdSkipped: [], warnings: check.warnings, windowIncomplete: false, tab: null };
     }
 
@@ -145,7 +146,7 @@ export function sleepOne({ home, role, floor, force = false, deps, prior = new M
         message: `살아 있는 하위(${children.join(", ")})를 두고 업무 ${held.length}개를 보류했다 — 하위가 일하는 업무가 보류로 보이고 그 업무의 우편 재알림이 멈춘다` });
     }
     const identity = start ? launchIdentityOf(start.cmd) : { ok: false };
-    return { role, ok: true, result: "slept", sleptAt: stopped.entry?.t ?? new Date().toISOString(), conversation: true,
+    return { role, ok: true, result: "slept", sleptAt: stopped.entry?.t ?? null, conversation: true,
       heldWorks: held, holdSkipped, warnings, windowIncomplete: stopped.windowIncomplete === true, tab: tabOf(stopped.entry),
       forced, runner: identity.ok ? identity.harness : null, conversationId: check.conversation.conversation };
   } catch (error) {

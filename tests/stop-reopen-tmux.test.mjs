@@ -9,6 +9,7 @@ import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {reopenRole} from '../src/reopen.mjs';
+import {WorkStore} from '../src/work-store.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {watchRoleState} from '../src/watch-role-facts.mjs';
 import {collectRoles} from '../src/watch-roles.mjs';
@@ -57,6 +58,13 @@ const ri=process.argv.indexOf('resume');
 if(ri>0&&process.argv[ri+1]){const id=process.argv[ri+1];const base=__dirname;for(const f of [base+'/codex-home/thread-writer-locks/'+id+'.lock',base+'/codex-home/sessions/2026/11/10/rollout-2026-11-10T16-35-00-'+id+'.jsonl'])try{fs.openSync(f,'r')}catch{}
 fs.writeFileSync(${JSON.stringify(ready)}+'.resumed',JSON.stringify({id,cwd:process.cwd(),argv:process.argv.slice(2)}));}
 if(process.env.CHILD_FILES)cp.spawn(process.execPath,[${JSON.stringify(path.join(dir, 'child.js'))},...process.env.CHILD_FILES.split(',')],{stdio:'ignore'});
+// SELF_CMD(잠재우기 PR-1): 창 안에서 자기 역할에 카단 명령을 친다(AI 도구처럼 자기 프로세스 묶음에서 돌리고, 세션이 끊기면 그 묶음을 죽인다).
+// 시작 기록이 원장에 적힌 뒤(ready.go)에 친다. 결과는 ready.self에 남긴다.
+if(process.env.SELF_CMD){const go=setInterval(()=>{if(!fs.existsSync(${JSON.stringify(ready)}+'.go'))return;clearInterval(go);
+const c=cp.spawn(process.execPath,[${JSON.stringify(cli)},...process.env.SELF_CMD.split(':')],{env:process.env,detached:true,stdio:['ignore','pipe','pipe']});
+let o='',e='';c.stdout.on('data',d=>o+=d);c.stderr.on('data',d=>e+=d);
+process.on('SIGHUP',()=>{try{process.kill(-c.pid,'SIGKILL')}catch{}process.exit(129)});
+c.on('close',status=>fs.writeFileSync(${JSON.stringify(ready)}+'.self',JSON.stringify({status,stdout:o,stderr:e})));},50);}
 console.log('›');fs.writeFileSync(${JSON.stringify(ready)},'ok');${WATCH_PARENT}`, {mode: 0o700});
   const settings = settingsWith({codex: {
     spawn: `${fake} --model {model} -c e={effort}`, resume: `${fake} --model {model} -c e={effort} resume {conversation}`,
@@ -166,15 +174,94 @@ test('실제 CLI: sleep(잠재움 줄·--json) → 다시 sleep(이미 잠듦) �
   assert.equal(JSON.parse(fs.readFileSync(s.ready + '.resumed', 'utf8')).id, A, '같은 대화 번호로 떴다');
   assert.equal(of(session).findLast(e => e.kind === 'start').reopenConversation, A);
 
-  // 다시 재운 뒤 같은 이름으로 새로 시작하면 막지 않고 알린다.
+  // owner인 열린 업무가 있으면 --force로 재울 때 보류하고, 깨울 때 그 업무만 다시 연다(실제 명령의 출력까지).
   until(() => fs.existsSync(s.ready), '깨운 가짜 실행기가 대화 파일을 열었다');
-  const again = kadan('sleep', 'sleepcase');
+  const works = new WorkStore(s.home), key = 'demo/sleepcase-work';
+  works.create({key, title: '시험', goal: '목표', scope: '범위', acceptance: '조건', owner: 'sleepcase', repoPath: s.work});
+  const refused = kadan('sleep', 'sleepcase');
+  assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+  assert.match(refused.stdout, /^거절\(owned-open-works\): sleepcase — .*demo\/sleepcase-work.* — 넘기거나 --force\(보류로 돌린다\)/);
+  assert.equal(tmuxFloor.alive(session), true, '거절이면 끄지 않는다');
+  const forced = kadan('sleep', 'sleepcase', '--force');
+  assert.equal(forced.status, 0, forced.stdout + forced.stderr);
+  assert.match(forced.stdout, new RegExp(`^잠재움: ${session} .*\n보류로 돌림: ${key} \\(깨우면 다시 열린다\\)\n`));
+  assert.match(forced.stdout, /경고\(stored-unchecked\)/, '이 시험 설정에는 stored 칸이 없어 경고가 한 줄 붙는다');
+  assert.equal(works.get(key).status, 'hold');
+  assert.deepEqual(of(session).findLast(e => e.kind === 'stop').sleepHeldWorks, [{key, revision: 2}]);
+  fs.rmSync(s.ready, {force: true});
+  const unheld = kadan('reopen', 'sleepcase');
+  assert.equal(unheld.status, 0, unheld.stdout + unheld.stderr);
+  assert.match(unheld.stdout, new RegExp(`\n보류 풂: ${key}\n`), 'reopen·wake 모두 푼다');
+  assert.equal(works.get(key).status, 'open');
+
+  // 다시 재운 뒤 같은 이름으로 새로 시작하면 막지 않고 알린다. 보류한 업무는 풀지 않고 그 키를 같이 알린다.
+  until(() => fs.existsSync(s.ready), '다시 깨운 가짜 실행기가 대화 파일을 열었다');
+  const again = kadan('sleep', 'sleepcase', '--force');
   assert.equal(again.status, 0, again.stdout + again.stderr);
   assert.match(again.stdout, new RegExp(`^잠재움: ${session} `));
   const started = kadan('start', 'sleepcase', '--cmd', `${s.fake} --model test-model -c e=low`, '--no-prompt', '--profile', 'worker');
-  assert.match(started.stderr, /sleepcase는 잠든 역할이다 — 새 대화로 시작하면 옛 대화로 깨울 수 없다\. 깨우려면 kadan wake sleepcase/);
+  assert.match(started.stderr, new RegExp('sleepcase는 잠든 역할이다 — 새 대화로 시작하면 옛 대화로 깨울 수 없다\\. 깨우려면 kadan wake sleepcase' +
+    ` · 잠재울 때 보류한 업무는 풀리지 않는다: ${key}`));
   assert.equal(started.status, 0, started.stdout + started.stderr);
   assert.equal(tmuxFloor.alive(session), true, '시작은 그대로 된다');
+  assert.equal(works.get(key).status, 'hold', '새로 시작해도 보류는 풀지 않는다');
+});
+
+// 잠재우기 PR-1 기대값 표 31·34줄과 감독 수정-1: 역할이 자기 세션 안에서 kadan sleep을 치는 실제 왕복.
+test('실제 tmux: 역할이 자기 세션 안에서 kadan sleep하면 넘겨받은 프로세스가 끄고 잠재움 줄을 쓴다 — 응답 중 여부는 보지 않는다', {skip}, t => {
+  const s = setup(t, 'selfsleep');
+  const session = 'kadan-selfsleep', role = 'selfsleep';
+  const env = {HOLD: `${s.lock(A)},${s.rollout(A)}`, SELF_CMD: `sleep:${role}`, KADAN_ROLE: role, KADAN_HOME: s.home,
+    KADAN_SOCKET: process.env.KADAN_SOCKET, TMUX_TMPDIR: process.env.TMUX_TMPDIR, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off'};
+  launch(env, s, session, role);
+  fs.writeFileSync(s.ready + '.go', 'go'); // 시작 기록을 쓴 뒤에 치게 한다
+  const selfOut = () => (fs.existsSync(s.ready + '.self') ? fs.readFileSync(s.ready + '.self', 'utf8') : '(창 안 명령 결과 없음)');
+  until(() => !tmuxFloor.alive(session), `세션이 꺼졌다 — 창 안 명령: ${selfOut()}`);
+  until(() => of(session).some(e => e.kind === 'stop'), `잠재움 줄이 생겼다 — 창 안 명령: ${selfOut()}`);
+  const stops = of(session).filter(e => e.kind === 'stop');
+  assert.equal(stops.length, 1, '부른 명령은 쓰지 않고 넘겨받은 프로세스가 한 줄만 쓴다');
+  assert.equal(stops[0].sleep, true);
+  assert.equal(stops[0].conversation, A);
+  assert.equal(stops[0].by, role, '명령을 친 쪽(KADAN_ROLE)이 by로 남는다');
+  const self = JSON.parse(fs.readFileSync(s.ready + '.self', 'utf8'));
+  assert.equal(self.status, 0, self.stderr);
+  assert.match(self.stdout, /자기 세션 잠재우기를 분리된 프로세스로 넘김\(기록: .+\)/);
+  // 넘겨받은 쪽의 기록 파일: 끄기 직전에 창 밖이었고, 결과 줄이 남는다.
+  const lines = fs.readFileSync(/기록: (.+)\)/.exec(self.stdout)[1], 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  assert.equal(lines.find(l => l.step === 'before-stop').inPaneTree, false);
+  assert.equal(lines.some(l => l.step === 'out' && /^잠재움: kadan-selfsleep /.test(l.text)), true);
+  assert.equal(lines.at(-1).step, 'done');
+  assert.equal(lines.at(-1).ok, true);
+  // 깨우면 같은 대화다.
+  fs.rmSync(s.ready, {force: true});
+  const woke = kadan('wake', role);
+  assert.equal(woke.status, 0, woke.stdout + woke.stderr);
+  assert.match(woke.stdout, new RegExp(`대화 ${A}`));
+});
+
+// 감독 수정-1: 숨은 인자(--self-stop-tail)를 사람이 직접 부른 경우. 일반 kadan sleep과 같은 판정을 처음부터 다시 하고
+// (응답 중 여부만 보지 않는다), 든 일이 있으면 --force 없이는 끄지 않는다 — kadan stop보다 세지 않다.
+test('실제 CLI: 숨은 인자 --self-stop-tail을 사람이 직접 불러도 든 일이 있으면 끄지 않고, 없으면 잠재움 줄을 쓴다', {skip}, t => {
+  const s = setup(t, 'tailhand');
+  const session = 'kadan-tailhand', role = 'tailhand';
+  launch({HOLD: `${s.lock(A)},${s.rollout(A)}`}, s, session, role);
+  const gone = spawnSync(process.execPath, ['-e', '']).pid; // 이미 끝난 프로세스 번호(앞쪽 명령 자리)
+  const body = JSON.stringify({role, parentPid: gone});
+  appendLedger({kind: 'send', role, session, taskId: 'card-tail', by: 'test'});
+  const refused = kadan('sleep', role, '--self-stop-tail', body);
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+  assert.equal(tmuxFloor.alive(session), true, '끝내지 않은 카드가 있으면 끄지 않는다');
+  assert.equal(of(session).filter(e => e.kind === 'stop').length, 0);
+  // 역할 이름이 본문과 다르면 아무것도 하지 않는다.
+  assert.equal(kadan('sleep', role, '--self-stop-tail', JSON.stringify({role: 'other', parentPid: gone})).status, 1);
+  assert.equal(tmuxFloor.alive(session), true);
+  appendLedger({kind: 'done', role, session, taskId: 'card-tail', result: 'ok', by: 'test'});
+  const slept = kadan('sleep', role, '--self-stop-tail', body);
+  assert.equal(slept.status, 0, slept.stdout + slept.stderr);
+  assert.equal(tmuxFloor.alive(session), false);
+  const stop = of(session).findLast(e => e.kind === 'stop');
+  assert.equal(stop.sleep, true);
+  assert.equal(stop.conversation, A);
 });
 
 test('실제 CLI: 본체는 A lock만, 자식이 B 대화를 연 경우 B를 적지 않고 끈다 — reopen은 거절하고 세션을 만들지 않는다', {skip}, t => {
