@@ -68,6 +68,11 @@ export function infraPortProblem(target, home, env = process.env) {
 export function infraDeps(home, { env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session) } = {}) {
   const ops = reviveOps(home);
   const flags = {};
+  // 재시작 한 번 안에서 대시보드 포트는 한 번만 푼다: 처음 푼 포트로 새 세션을 띄우고 같은 포트로 끝까지 확인한다. 확인 도중에
+  // 설정(quickstart.json)의 포트가 바뀌어도, 이미 그 포트에서 응답한 대시보드를 다른 포트로 다시 확인하지 않는다. 처음 쓰일 때
+  // 푼다(감시기 재시작은 이 포트를 쓰지 않으므로 풀지 않는다). 풀 수 없으면(시험 실행 중 포트 미지정) 던진다.
+  let fixedPort = null;
+  const requestPort = () => fixedPort ??= dashboardRequestPort({ home, flags, env });
   return {
     stop: (target) => {
       const session = sessionName(target);
@@ -79,7 +84,7 @@ export function infraDeps(home, { env = process.env, fetchFn = fetch, alive = (s
     start: (target) => {
       normalizeForRevive();
       if (target === "watch") return startWatchSession(home);
-      const { cmd } = dashboardCommand({ home, flags, cliPath: CLI });
+      const { cmd } = dashboardCommand({ home, flags: { ...flags, port: requestPort() }, cliPath: CLI });
       setCleanInfraDashboard(true);   // 재시작이 만드는 대시보드만 자식 쪽 환경 고정(사람의 up 경로는 안 건드림)
       callWithoutExit(() => cmdStart([DASHBOARD_ROLE], { cmd, hidden: true }));
       return "started";
@@ -90,8 +95,9 @@ export function infraDeps(home, { env = process.env, fetchFn = fetch, alive = (s
       const session = sessionName(target);
       if (!alive(session)) return null;
       if (target === "watch") { const procs = readWatchProcesses(spawnSync, watchProcessName(home)); return procs.length ? procs.map((p) => p.pid).sort().join(",") : null; }
-      // 요청을 보내는 쪽의 포트 풀기: 시험 실행 중 포트를 정하지 않은 격리 홈이면 여기서 던지고 요청을 보내지 않는다.
-      const port = dashboardRequestPort({ home, flags, env });
+      // 요청을 보내는 쪽의 포트 풀기(이 재시작에서 처음 푼 포트를 그대로 쓴다): 시험 실행 중 포트를 정하지 않은 격리 홈이면
+      // 여기서 던지고 요청을 보내지 않는다.
+      const port = requestPort();
       try {
         const base = `http://127.0.0.1:${port}`;
         const status = await fetchFn(`${base}/api/dashboard/status`, { signal: AbortSignal.timeout(3000) });
