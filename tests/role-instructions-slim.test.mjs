@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import * as roleInstructions from '../src/role-instructions.mjs';
 import {composeRoleInstructions,ROLE_PROFILES,SUMMARY_PROFILES} from '../src/role-instructions.mjs';
 import {guardedSend} from '../src/cli.mjs';
 import {readLedger,readMailLedger,readTaskLedger,findMailBySourceKeyAny,appendLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
+import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {createMailGenerations} from '../src/mail-generation.mjs';
 
 const KADAN_ROLE_NAME = 'kadan-시험판-감독', OTHER_ROLE_NAME = '타레포-시험-감독';
@@ -107,8 +109,8 @@ test('8 같은 역할 새 start(새 대화) → full/generation-first', () => {
   assert.equal(r.metadata.generation, 1);
 });
 
-test('9 worker·reviewer·secretary: 첫 우편 full/generation-first, 이후 일반 우편 summary/same-generation, 활성 발령 full/dispatch', () => {
-  for (const profile of ['worker', 'reviewer', 'secretary']) {
+test('9 5개 프로필 전체: 첫 우편 full/generation-first, 이후 일반 우편 summary/same-generation, 활성 발령 full/dispatch', () => {
+  for (const profile of ROLE_PROFILES) {
     const role = 'kadan-시험판-' + profile;
     const h = home();
     const first = compose(role, {home: h, entries: [start(role)], profile});
@@ -120,15 +122,16 @@ test('9 worker·reviewer·secretary: 첫 우편 full/generation-first, 이후 �
     assert.deepEqual(meta(next), ['summary', 'same-generation'], profile);
     assert.match(next.instructions, new RegExp(`role-templates/${profile}\\.md`));
     assert.match(next.instructions, new RegExp(`role-templates/reference/${profile}-details\\.md`));
+    assert.match(next.instructions, /상세 문서 변경은 지문에 미포함, 행동 전 직접 열람/);
     assert.doesNotMatch(next.instructions, /herdr 화면 확인/);
-    if (profile !== 'secretary') {
+    if (['worker', 'reviewer'].includes(profile)) {
       assert.doesNotMatch(next.instructions, /conductor-details\.md|super-details\.md|dispatch-wait\.md|operating-contract\.md|handover\.md|SKILL\.md/);
-      const store = new CardStore(h);
-      const c = store.create({repo: 'kadan', id: `cur-${profile}`, repoPath: h, body: '# 시험'});
-      const a = store.update(c.key, {status: 'assigned', role, board: 'kadan-시험판', scope: 's', rallyId: 'r', rallyTitle: 't', rallyRound: '1', rallyStep: profile === 'reviewer' ? 'review' : 'implementation'}, {revision: c.revision, note: '배정'});
-      const dispatched = compose(role, {home: h, entries, profile, taskId: a.id, mailContext: {executionKey: a.key}});
-      assert.deepEqual(meta(dispatched), ['full', 'dispatch'], profile);
     }
+    const store = new CardStore(h);
+    const c = store.create({repo: 'kadan', id: `cur-${profile}`, repoPath: h, body: '# 시험'});
+    const a = store.update(c.key, {status: 'assigned', role, board: 'kadan-시험판', scope: 's', rallyId: 'r', rallyTitle: 't', rallyRound: '1', rallyStep: profile === 'reviewer' ? 'review' : 'implementation'}, {revision: c.revision, note: '배정'});
+    const dispatched = compose(role, {home: h, entries, profile, taskId: a.id, mailContext: {executionKey: a.key}});
+    assert.deepEqual(meta(dispatched), ['full', 'dispatch'], profile);
   }
 });
 
@@ -348,10 +351,26 @@ test('28 다른 판 super 역할도 summary/same-generation, 이름 특례 없�
   }
 });
 
-test('29 요약 파일은 템플릿 지문에 들어가지 않는다(알려진 성질) · Mailbox.read는 항상 full', () => {
-  const h = home(), a = composeRoleInstructions({home: h, role: SUPER_ROLE, profile: 'super', entries: [start(SUPER_ROLE)], slim: true, now: NOW}).metadata;
+test('29 templateDigest는 핵심 본문 2개만 해시(요약·상세 미포함) · 실제 Mailbox.read()는 같은 세대 full 뒤에도 항상 full/not-slim', () => {
+  const h = home();
+  createDatabase(h);
+  writeStorageMarker(h, 'sqlite');
+  const first = composeRoleInstructions({home: h, role: SUPER_ROLE, profile: 'super', entries: [start(SUPER_ROLE)], slim: true, now: NOW});
+  const a = first.metadata;
   assert.deepEqual(a.templates.map(t => t.name), ['common', 'super']);
-  const fullOnly = composeRoleInstructions({home: h, role: SUPER_ROLE, profile: 'super', entries: [start(SUPER_ROLE),
-    {kind: 'send', role: SUPER_ROLE, keyDelivery: 'sent', t: iso(NOW - 1000), instructions: {mode: 'full', reason: 'generation-first', profile: 'super', templateDigest: a.templateDigest, generation: 0}}], slim: false});
-  assert.deepEqual(meta(fullOnly), ['full', 'not-slim']);
+  const expectedDigest = createHash('sha256').update(JSON.stringify(a.templates.map(t => [t.name, createHash('sha256').update(fs.readFileSync(t.path)).digest('hex')]))).digest('hex');
+  assert.equal(a.templateDigest, expectedDigest);
+  assert.ok(a.templates.every(t => !t.path.includes('/reference/') && !t.path.endsWith('-summary.md')));
+  // 같은 세대에 이미 full 전송 기록이 있어 일반 우편(slim:true)은 summary가 되는 상태에서도 실제 Mailbox.read()는 full/not-slim을 반환한다.
+  appendLedger({...start(SUPER_ROLE), roleProfile: 'super'}, h);
+  appendLedger({kind: 'send', role: SUPER_ROLE, keyDelivery: 'sent', t: iso(NOW - 1000),
+    instructions: {mode: 'full', reason: 'generation-first', profile: 'super', templateDigest: a.templateDigest, generation: 0}}, h);
+  const slimCheck = composeRoleInstructions({home: h, role: SUPER_ROLE, profile: 'super', entries: readLedger(h), slim: true, now: NOW});
+  assert.deepEqual(meta(slimCheck), ['summary', 'same-generation']);
+  const mailbox = new Mailbox(h, SUPER_ROLE);
+  const stored = mailbox.send({by: '발신', message: '보관 편지'});
+  const read = mailbox.read(stored.mailId);
+  assert.equal(read.roleInstructions.instructionsMode, 'full');
+  assert.equal(read.roleInstructions.instructionsReason, 'not-slim');
+  assert.match(read.receiverInstructions, /herdr 화면 확인/);
 });

@@ -136,7 +136,7 @@ Why: 일반 우편마다 같은 규칙 전문이 반복 첨부되어 에이전�
 `SUMMARY_PROFILES`는 `ROLE_PROFILES` 5개 전체이며 설정·환경변수 스위치는 없다. 되돌리기는 PR 되돌리기다.
 시간 경과만으로 전문을 다시 붙이던 3시간 주기(`FULL_INTERVAL_MS`·`interval`)는 제거했다.
 역할 이름·판 조건은 보지 않는다. 프로필을 못 정한 역할은 지침을 붙이지 않는다(`mode=none`, 메타 `status=not-applied`, 사유 `unknown-role` 등 프로필 근거 값; 코드 `composeRoleInstructions`).
-전문 조건은 아래 표 그대로다. 요약 파일은 템플릿 지문에 들어가지 않아 나중에 고쳐도 전문 재전송이 없다.
+전문 조건은 아래 표 그대로다. `templateDigest`는 핵심 본문 템플릿 두 파일(`common.md`·`<프로필>.md`)만 해시한다. 요약 파일(`*-summary.md`)과 경로 링크로만 첨부하는 상세 문서(`reference/*-details.md`)는 템플릿 지문에 들어가지 않으므로, 그 파일들을 고쳐도 전문 자동 재전송이 일어나지 않는다 — 행동 전에 '참고할 실제 파일'의 최신 상세 문서를 직접 읽는다.
 
 전문이 되는 이유와 기록 이름(`instructions.reason`):
 
@@ -147,7 +147,7 @@ Why: 일반 우편마다 같은 규칙 전문이 반복 첨부되어 에이전�
 | 현재 발령(`--task`) | `dispatch` |
 | 이 세대에 전문이 없음(첫 안내·새 대화 첫 우편 포함) | `generation-first` |
 | 이 세대 마지막 전문이 `keyDelivery !== 'sent'` | `delivery-unclear` |
-| 프로필 또는 `templateDigest`가 마지막 전문과 다름 | `profile-changed` · `template-changed` |
+| 프로필 또는 핵심 본문 `templateDigest`(`common.md`·`<프로필>.md`)가 마지막 전문과 다름 | `profile-changed` · `template-changed` |
 | 위에 해당 없음(같은 세대의 일반 우편, 시간 경과 무관) | 요약(`same-generation`) |
 
 - 이어 연 start는 세대 경계가 아니라서(우편 세대 그대로) 압축된 대화가 규칙을 잊었을 수 있는 자리만 따로 센다. 센다: `restartOf`, `conversationMode==='resume'`, `--inherit-mail`(`inheritMail`), `restoredFrom`, `secretaryResumeSource`. 안 센다: `sameProcess`(같은 pane PID로 다시 기록된 살아 있는 세션 재사용, 새 프로세스도 대화 재로드도 없음). new·fork는 이미 새 세대라 `generation-first`다. 전문이 한 번 시도되면(`sent`면 풀리고, 실패면 `delivery-unclear`) `resumed-generation`은 끝난다. 이유 우선순위는 resumed-generation → dispatch → generation-first → 나머지 순이며 어느 쪽이든 전문이다.

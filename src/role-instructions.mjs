@@ -226,12 +226,16 @@ function decideInstructionsMode({role,profile,templateDigest,entries,current,una
   entries.forEach((e,i)=>gens.apply(e,i));
   const generation=gens.generationOf(role);
   const full=reason=>({mode:'full',reason,generation});
-  if (!SUMMARY_PROFILES.has(profile)) return full('profile-not-in-trial');
   if (unavailable.length) return full('facts-unavailable');
-  const fulls=entries.map((e,i)=>({e,i})).filter(({e,i})=>(e.kind==='send'||e.kind==='send-failed')&&e.role===role&&e.instructions?.mode==='full'&&!gens.isPrevious(role,i));
-  const lastAt=fulls.at(-1),last=lastAt?.e;
+  let last=null,lastIndex=-1;
+  for (let i=entries.length-1;i>=0;i--) {
+    const e=entries[i];
+    if ((e.kind==='send'||e.kind==='send-failed')&&e.role===role&&e.instructions?.mode==='full'&&!gens.isPrevious(role,i)) {
+      last=e; lastIndex=i; break;
+    }
+  }
   // 이어 연 start(restart·resume·inherit 등)가 마지막 전문 시도보다 늦으면 압축 뒤 규칙 기억을 모르므로 전문을 다시 보낸다.
-  if (last&&gens.resumedAfter(role,lastAt.i)) return full('resumed-generation');
+  if (last&&gens.resumedAfter(role,lastIndex)) return full('resumed-generation');
   if (current) return full('dispatch');
   if (!last) return full('generation-first');
   if (last.keyDelivery!=='sent') return full('delivery-unclear');

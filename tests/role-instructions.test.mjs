@@ -214,6 +214,10 @@ test('09-24 작업자·검수자 안내에는 공통·자기 상세와 카드 �
     assert.match(instructions, /role-templates\/reference\/common-details\.md/);
     assert.match(instructions, new RegExp(`role-templates/reference/${profile}-details\\.md`));
     assert.match(instructions, /kadan memory/);
+    assert.match(instructions, /발송 전 원인 거절 중 자가 수정 가능할 때만 1회 재전송/);
+    assert.match(instructions, /수신 측 사정·전달 불명확은 재전송 없이 카드 메모/);
+    assert.match(instructions, /`resultPath`가 있는 새 카드는 `card report`/);
+    if (profile === 'reviewer') assert.match(instructions, /결과 등록\(`card report`\) 직후 `kadan slot release`/);
     assert.doesNotMatch(instructions, supervisorDocs);
   }
   for (const profile of ['conductor', 'super', 'secretary']) {
