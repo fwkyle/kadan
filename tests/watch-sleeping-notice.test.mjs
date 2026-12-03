@@ -224,3 +224,12 @@ test('회귀: 알림 기록 줄(role·session이 실린다)이 잠재움 줄 뒤
   const floor = {name: 'tmux', alive: () => false};
   assert.equal(classifySleepTarget({role: 'nap', session, floor, entries: m.entries}).kind, 'asleep');
 });
+
+test('[N1][N15] 배선: 감시 명령은 맥 알림 함수를 직접 부르고(사용자 알림 통로 아님) spawnSync를 그대로 넘긴다', () => {
+  // 시험 관문(KADAN_NOTIFY=off)은 넘겨받은 함수가 진짜 spawnSync인지로 알아본다. 감싸 넘기면 시험에서 실제 알림이 뜬다.
+  const source = fs.readFileSync(new URL('../src/commands/watch.mjs', import.meta.url), 'utf8');
+  assert.match(source, /sleepingNotify: message => systemNotify\(message, spawnSync\),/);
+  assert.match(source, /import \{ systemNotify \} from "\.\.\/user-notify\.mjs";/);
+  const notice = fs.readFileSync(new URL('../src/watch-sleeping-notice.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(notice, /notifyUser|discord/i, '디스코드 경로를 타지 않는다');
+});
