@@ -1,5 +1,6 @@
-import {addPreset, blockModel, initSettings, PRESET_ACTIONS, removePreset, renamePreset, removeRunnerModel, launchFor, fallbackCommands, parseFallbackSpec, readSettings, setActivePreset, setFallback, setRole, setSeniors, setFavorites, setRunner, setRunnerModel, settingsPath, watchJudgeCommand, explainCommand, launchForHard, HARD_ROLE, PROFILE_ROLES, SECRETARY_ROLE} from './runner-settings.mjs';
+import {addPreset, blockModel, initSettings, PRESET_ACTIONS, removePreset, renamePreset, removeRunnerModel, launchFor, fallbackCommands, parseFallbackSpec, readSettings, setActivePreset, setFallback, setRole, setSeniors, setFavorites, setRunner, setRunnerModel, settingsPath, watchJudgeCommand, explainCommand, launchForHard, HARD_ROLE, PROFILE_ROLES, SECRETARY_ROLE, SETTINGS_ROLES} from './runner-settings.mjs';
 import {secretaryCommandLabel} from './secretary-settings.mjs';
+import {leftoverWarning, slotHome, slotView} from './runner-slots.mjs';
 import {exportPreset, importPreset, readExportFile, writeExportFile} from './runner-export.mjs';
 import {seniorCommandLabel} from './senior.mjs';
 import {detectRunners} from './quickstart.mjs';
@@ -50,18 +51,23 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
     if (!settings) return {path: settingsPath(home), exists: false};
     const launch = Object.fromEntries(Object.keys(PROFILE_ROLES).map(profile => [profile, launchFor(settings, profile)?.cmd ?? null]));
     launch[HARD_ROLE] = launchForHard(settings)?.cmd ?? '비어 있음 — 작업자와 같다';
-    launch.watch = watchJudgeCommand(settings.presets[settings.activePreset].roles.watch);
-    launch.senior = seniorCommandLabel(settings.presets[settings.activePreset].roles.senior);
-    launch.explain = explainCommand(settings, settings.presets[settings.activePreset].roles.explain);
+    // 값과 명령 글을 같은 집에서 읽는다: machine 칸이 있으면 다섯 자리는 기계 공통, 없으면 지금처럼 활성 프리셋(runner-slots.mjs).
+    const view = slotView(settings);
+    launch.watch = watchJudgeCommand(view.roles.watch);
+    launch.senior = seniorCommandLabel(view.roles.senior);
+    launch.explain = explainCommand(settings, view.roles.explain);
     // 비서 자리는 띄우는 명령이 아니라, 비서를 같은 대화로 다시 열 때 저장된 명령의 모델·강도를 바꾸는 값이다(비서의 실행기와 같을 때만).
-    launch[SECRETARY_ROLE] = secretaryCommandLabel(settings.presets[settings.activePreset].roles[SECRETARY_ROLE])
+    launch[SECRETARY_ROLE] = secretaryCommandLabel(view.roles[SECRETARY_ROLE])
       ?? '비어 있음 — 저장된 명령 그대로 다시 연다';
-    const fallbacks = settings.presets[settings.activePreset].fallback ?? {};
+    const fallbacks = view.fallback;
     const commands = fallbackCommands(settings);
     const fallback = Object.fromEntries(Object.entries(fallbacks).map(([r, list]) =>
       [r, list.map((item, i) => ({...item, cmd: commands[r][i]}))]));
     return {path: settingsPath(home), exists: true, revision: settings.revision, activePreset: settings.activePreset,
-      roles: settings.presets[settings.activePreset].roles, launch, fallback, favorites: settings.favorites ?? []};
+      roles: view.roles, launch, fallback, favorites: settings.favorites ?? [],
+      // 자리마다 값이 사는 곳(machine: 기계 공통, preset: 활성 프리셋). machine 칸이 없는 파일은 모두 preset이다.
+      scope: Object.fromEntries(SETTINGS_ROLES.map(slot => [slot, slotHome(settings, slot).scope])),
+      ...(leftoverWarning(settings) ? {warnings: [leftoverWarning(settings)]} : {})};
   }
   if (action === 'init') {
     // 설치된 실행기(PATH)만 등록하고 기본 프리셋을 채운다. 채우지 못한 칸은 안내(notes)로 알린다.

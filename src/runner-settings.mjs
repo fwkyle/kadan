@@ -21,6 +21,7 @@ import {
 } from './runner-table.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
+import {MACHINE_ROLES, activeSlotHome, assertMachineShape, hasMachine, homeCells, slotHome, slotView} from './runner-slots.mjs';
 
 export const SETTINGS_FILE = 'runner-settings.json';
 // start --profile 값 → 설정의 역할 키. 비서는 start --profile 대상이 아니다(아래 SECRETARY_ROLE 자리는 다시 열 때만 쓴다).
@@ -135,6 +136,13 @@ export function readSettings(home) {
     // 옛 단일 객체 senior는 1개짜리 목록으로 읽는다(2026-10-22). 다음 저장 때 목록으로 남는다.
     if (preset?.roles?.senior && !Array.isArray(preset.roles.senior)) preset.roles.senior = [preset.roles.senior];
   }
+  // 기계 공통(machine) 칸: 칸이 있으면 모양을 검사하고(말없이 비우지 않는다) 시니어 값은 프리셋 쪽과 같은 규칙으로 목록으로 읽는다.
+  // 칸이 없는 파일은 이 줄을 지나지 않는다 — 다섯 자리를 지금처럼 프리셋에서 읽는다(runner-slots.mjs).
+  if (Object.hasOwn(value, 'machine')) {
+    assertMachineShape(value.machine, file);
+    const roles = value.machine.roles;
+    if (roles.senior && !Array.isArray(roles.senior)) roles.senior = [roles.senior];
+  }
   return value;
 }
 
@@ -229,12 +237,17 @@ export function checkPresetFamilies(preset, families = DEFAULT_FAMILIES) {
 }
 
 // 현재 설정으로 역할의 실행 명령을 만든다. 설정이 없거나 역할 값이 없으면 null.
+// 슈퍼감독처럼 기계 공통 자리(machine 칸이 있을 때)는 프리셋 이름을 보지 않는다: 없는 프리셋 확인도 하지 않고 값은 machine에서 온다.
+// 반환의 preset은 프리셋 갈래면 지금 그대로이고, 기계 공통 갈래면 null에 scope: 'machine'이 붙는다(runner-slots.mjs homeCells).
+const isMachineSlot = (settings, role) => hasMachine(settings) && MACHINE_ROLES.includes(role);
 export function launchFor(settings, profile, preset = settings?.activePreset) {
   const role = PROFILE_ROLES[profile];
-  if (settings && !Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
-  const value = role && settings?.presets[preset].roles[role];
+  const machine = isMachineSlot(settings, role);
+  if (settings && !machine && !Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
+  const home = role && settings ? slotHome(settings, role, preset) : null;
+  const value = home?.roles[role];
   if (!value) return null;
-  return {cmd: fill(settings, value), role, preset, revision: settings.revision, ...value};
+  return {cmd: fill(settings, value), role, ...homeCells(home), revision: settings.revision, ...value};
 }
 
 // 어려운 일 작업자 자리로 만든 실행 명령. 자리가 비어 있으면 null — 호출부가 작업자 값으로 내려간다.
@@ -256,35 +269,40 @@ function fill(settings, value) {
 export function launchForFallback(settings, profile, n, preset = settings?.activePreset) {
   const role = profile === HARD_ROLE ? HARD_ROLE : PROFILE_ROLES[profile];
   if (!role || !settings) throw new Error('폴백 발령에는 실행 모델 설정과 역할 프로필이 필요하다');
-  if (!Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
+  // 기계 공통 자리(machine 칸이 있을 때의 슈퍼감독)는 1순위와 같은 집의 목록에서 번호를 읽는다. 프리셋 이름은 보지 않는다.
+  const machine = isMachineSlot(settings, role);
+  if (!machine && !Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
   if (role === HARD_ROLE && !settings.presets[preset].roles[HARD_ROLE])
     throw new Error('어려운 일 작업자 자리가 비어 있어 대체 후보를 쓸 수 없다 — 먼저 kadan runners set worker-hard로 자리를 채운다');
-  const list = settings.presets[preset].fallback?.[role] ?? [];
+  const home = slotHome(settings, role, preset);
+  const list = home.fallback[role] ?? [];
   const index = Number(n);
   if (!Number.isInteger(index) || index < 1 || index > list.length)
     throw new Error(`없는 폴백 번호: ${n} — 가능: ${list.length ? `1..${list.length}` : '없음(폴백 목록이 비어 있다)'}`);
   const value = list[index - 1];
-  return {cmd: fill(settings, value), role, preset, revision: settings.revision, fallbackIndex: index, ...value};
+  return {cmd: fill(settings, value), role, ...homeCells(home), revision: settings.revision, fallbackIndex: index, ...value};
 }
 
 // 감시 AI 호출 순서: 1순위 뒤에 폴백 목록, 최대 WATCH_MAX_ATTEMPTS개. 설정 파일이나 watch 값이 없으면 null(감시 프로필의 KADAN_JUDGE_MODEL을 쓴다).
+// 1순위와 대체 후보는 같은 집(machine 칸이 있으면 기계 공통, 없으면 활성 프리셋)에서 읽는다.
 export function watchJudgeChain(settings) {
-  const preset = settings?.presets?.[settings.activePreset];
-  const primary = preset?.roles?.watch;
+  const home = activeSlotHome(settings, 'watch');
+  const primary = home?.roles?.watch;
   if (!primary) return null;
-  return [primary, ...(preset.fallback?.watch ?? [])].slice(0, WATCH_MAX_ATTEMPTS)
-    .map((value, i) => ({model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision, preset: settings.activePreset}));
+  return [primary, ...(home.fallback?.watch ?? [])].slice(0, WATCH_MAX_ATTEMPTS)
+    .map((value, i) => ({model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision, ...homeCells(home)}));
 }
 
 // 설명 AI 호출 순서: 1순위 뒤에 폴백 목록, 최대 EXPLAIN_MAX_ATTEMPTS개. 칸이 비었거나 1순위 실행기에 exec 틀이 없으면 null(아무것도 안 한다).
 // 폴백 중 exec 틀이 없는 실행기는 건너뛴다(그 칸은 저장 때 막히지만 표를 나중에 비웠을 수 있다).
 export function explainChain(settings) {
-  const preset = settings?.presets?.[settings.activePreset];
-  const primary = preset?.roles?.explain;
+  const home = activeSlotHome(settings, 'explain');
+  const primary = home?.roles?.explain;
   const hasExec = value => typeof settings.runners?.[value?.runner]?.exec === 'string' && settings.runners[value.runner].exec.trim();
   if (!primary || !hasExec(primary)) return null;
-  return [primary, ...(preset.fallback?.explain ?? [])].filter(hasExec).slice(0, EXPLAIN_MAX_ATTEMPTS)
-    .map((value, i) => ({runner: value.runner, model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision, preset: settings.activePreset}));
+  return [primary, ...(home.fallback?.explain ?? [])].filter(hasExec).slice(0, EXPLAIN_MAX_ATTEMPTS)
+    .map((value, i) => ({runner: value.runner, model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision,
+      ...homeCells(home)}));
 }
 
 // 설명 AI 한 줄 보기. 화면·show에서 '호출 때 채워질 명령' 자리에 보여 준다.
@@ -299,10 +317,11 @@ export function explainCommand(settings, value) {
 // 감시 AI가 채울 호출 값. 화면·show에서 '발령 때 채워질 명령' 자리에 보여 준다.
 export const watchJudgeCommand = value => value ? `KADAN_JUDGE_MODEL=${value.model} KADAN_JUDGE_EFFORT=${value.effort ?? 'max'} watch-judge.sh (codex exec)` : null;
 
-// 활성 프리셋의 역할별 대체 후보 명령 글(순서대로). `kadan runners show`와 대시보드의 '발령 명령 보기'가 같은 값을 쓴다.
+// 지금 쓰이는 역할별 대체 후보 명령 글(순서대로). 목록은 자리별 집에서 모은다(slotView: machine 칸이 없으면 활성 프리셋 그대로).
+// `kadan runners show`와 대시보드의 '발령 명령 보기'가 같은 값을 쓴다.
 // 손으로 고친 설정 파일에 자리 없는 어려운 일 대체 후보가 남아 있어도 전체가 죽지 않게 그 줄만 '모름'으로 보인다.
 export function fallbackCommands(settings) {
-  const fallbacks = settings.presets[settings.activePreset].fallback ?? {};
+  const fallbacks = slotView(settings).fallback;
   return Object.fromEntries(Object.entries(fallbacks).map(([role, list]) => [role, list.map((item, i) => {
     if (role === 'watch') return watchJudgeCommand(item);
     if (role === 'explain') return explainCommand(settings, item);
@@ -541,7 +560,7 @@ export function setRunnerModel(home, {runner, model, efforts, newOnly = false, .
   });
 }
 
-// 등록된 모델을 쓰는 곳: 모든 프리셋의 역할 값·대체 후보와 즐겨찾기.
+// 등록된 모델을 쓰는 곳: 모든 프리셋의 역할 값·대체 후보, 기계 공통(machine 칸)의 역할 값·대체 후보, 즐겨찾기.
 function modelUsage(settings, runner, model) {
   const hit = v => v?.runner === runner && v.model === model;
   const found = [];
@@ -549,6 +568,11 @@ function modelUsage(settings, runner, model) {
     for (const [role, value] of Object.entries(preset.roles ?? {})) if ([].concat(value).some(hit)) found.push(`프리셋 ${name} ${role} 값`);
     for (const [role, list] of Object.entries(preset.fallback ?? {}))
       list.forEach((item, i) => { if (hit(item)) found.push(`프리셋 ${name} ${role} 대체 후보 ${i + 1}번`); });
+  }
+  if (hasMachine(settings)) {
+    for (const [role, value] of Object.entries(settings.machine.roles ?? {})) if ([].concat(value).some(hit)) found.push(`기계 공통 ${role} 값`);
+    for (const [role, list] of Object.entries(settings.machine.fallback ?? {}))
+      [].concat(list).forEach((item, i) => { if (hit(item)) found.push(`기계 공통 ${role} 대체 후보 ${i + 1}번`); });
   }
   (settings.favorites ?? []).forEach((item, i) => { if (hit(item)) found.push(`즐겨찾기 ${i + 1}번`); });
   return found;

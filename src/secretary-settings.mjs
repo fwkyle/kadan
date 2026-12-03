@@ -24,6 +24,7 @@ import {swapModelSlots} from './runner-table.mjs';
 import {
   SECRETARY_ROLE, SECRETARY_RUNNER, checkChoice, codexModelsCachePath, findBlocked, isArgvSafeModel, readSettings, runnerChoices,
 } from './runner-settings.mjs';
+import {activeSlotHome, hasMachine, homeCells, settingsCells} from './runner-slots.mjs';
 
 // 원장 start의 modelFromSettingsSkipped 칸에 남는 이유 낱말과 사람이 읽는 풀이.
 export const SECRETARY_SKIP_REASONS = {
@@ -60,18 +61,20 @@ export function secretarySettingsLine(result, options) {
   return null;
 }
 
-// 활성 프리셋의 비서 자리를 읽는다(모양만 본다). 반환: {slot, settings, revision, preset}(자리가 비었으면 slot null) 또는 {skipped: 이유 낱말}.
+// 비서 자리를 읽는다(모양만 본다): machine 칸이 있으면 기계 공통에서, 없으면 지금처럼 활성 프리셋에서(runner-slots.mjs).
+// 반환: {slot, settings, revision, preset}(자리가 비었으면 slot null) 또는 {skipped: 이유 낱말}. 기계 공통이면 preset은 null이고 scope: 'machine'이 붙는다.
 function readSlot(home, read) {
   let settings;
   try { settings = read(home); } catch { return {skipped: 'settings-unreadable'}; }
-  const slot = settings?.presets?.[settings.activePreset]?.roles?.[SECRETARY_ROLE] ?? null;
+  const slotSource = activeSlotHome(settings, SECRETARY_ROLE);
+  const slot = slotSource?.roles?.[SECRETARY_ROLE] ?? null;
   if (!slot) return {slot: null};
   const {runner, model} = slot;
   // 강도 칸이 없거나 빈 글자면 "강도는 바꾸지 않는다"로 읽는다.
   const effort = slot.effort == null || slot.effort === '' ? null : slot.effort;
   if (typeof slot !== 'object' || !isArgvSafeModel(runner) || !isArgvSafeModel(model)
     || (effort !== null && !isArgvSafeModel(effort))) return {skipped: 'slot-invalid'};
-  return {slot: {runner, model, effort}, settings, revision: settings.revision, preset: settings.activePreset};
+  return {slot: {runner, model, effort}, settings, revision: settings.revision, ...homeCells(slotSource)};
 }
 
 // 저장 단계(setRole)와 같은 판정을 쓴다. 통과하면 null, 아니면 이유 낱말. 판정에 쓰는 모델 목록 파일은 한 번만 읽는다.
@@ -155,7 +158,8 @@ export function secretaryCommandFromSettings({home, command, read = readSettings
   const keep = (skipped = null, notice = null) =>
     ({command, extra: skipped ? {modelFromSettingsSkipped: skipped} : {}, applied: null, skipped, notice, pinned: null});
   try {
-    const {slot, settings, revision, preset, skipped} = pinned ?? readSlot(home, read);
+    const {slot, settings, revision, preset, scope, skipped} = pinned ?? readSlot(home, read);
+    const source = scope === 'machine' ? {scope} : {};
     if (skipped) return keep(skipped);
     if (!slot) return keep();
     const words = commandWords(command);
@@ -175,13 +179,13 @@ export function secretaryCommandFromSettings({home, command, read = readSettings
     return {
       command: swapped.command, skipped: null, notice: null,
       extra: {
-        modelFromSettings: true, settingsRevision: revision, settingsPreset: preset,
+        modelFromSettings: true, settingsRevision: revision, ...settingsCells({preset, scope}),
         runnerChoice: {runner: slot.runner, model, ...(effort ? {effort} : {})},
         ...(previousModel ? {previousModel} : {}), ...(previousEffort ? {previousEffort} : {}),
       },
       applied: {changed: swapped.changed, model, effort, previousModel: previous.model, previousEffort: previous.effort,
-        revision, preset},
-      pinned: {slot, revision, preset, settings},
+        revision, preset, ...source},
+      pinned: {slot, revision, preset, settings, ...source},
     };
   } catch { return keep('internal'); }
 }
@@ -198,6 +202,11 @@ export const freshSecretarySettings = home => ({command}) => {
     ? `비서 실행 모델 설정을 적용하지 못해 실행기 명령 그대로 띄운다(${SECRETARY_FRESH_SKIP_REASONS[result.skipped] ?? result.skipped})`
     : result.notice ? secretaryNoticeNote(result.notice, {fresh: true}) : null};
 };
+
+// 비서 자리 값이 사는 곳의 이름(안내 글용). 설정을 못 읽으면 지금까지의 말(활성 프리셋)이다.
+export function secretarySlotWhere(home, read = readSettings) {
+  try { return hasMachine(read(home)) ? '기계 공통' : '활성 프리셋'; } catch { return '활성 프리셋'; }
+}
 
 // 설정 화면·runners show의 '무엇이 일어나는가' 한 줄. 자리가 비어 있으면 null이다.
 // codex 자리는 지금까지와 같은 글이다. 그 밖의 실행기는 옵션 이름을 코드에 두지 않으려고 모델·강도 값만 적는다
