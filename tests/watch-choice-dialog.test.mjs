@@ -709,3 +709,12 @@ test('result-unconfirmed 뒤 경계: 관찰 화면은 새 전환이었으나 누
   assert.deepEqual(recorded, [], '새 원장 줄을 쓰지 않는다');
   assert.deepEqual(race.alerts[0].copy, {result: 'skipped', reason: 'already-attempted'});
 });
+
+test('오래된 진행 줄 아래에 새 정지 문구가 있으면 성공으로 닫지 않는다: 원장 failed/result-unconfirmed, 직속 감독 + 사용자 경보가 그대로 간다', async () => {
+  const stopped = '✻ Puzzling… (2s)\n\n⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue';
+  const claude = fakeClaude([W1], {started: S.STARTED, now: S.NOW, doneScreen: stopped});
+  const r = await simulate({screens: claude.screens, copy: claude.copy, until: 2});
+  assert.deepEqual(r.records.filter(e => e.kind === 'account-copy' && e.result).map(e => [e.result, e.reason]), [['failed', 'result-unconfirmed']]);
+  assert.deepEqual(r.opened(accountId(W1)).map(a => [a.recipient, a.copyResult, a.copyReason]), [[BOSS, 'failed', 'result-unconfirmed']]);
+  assert.deepEqual(r.alerts.filter(a => a.id === ACCOUNT_USER_ALERT_ID).map(a => a.recipient), ['@user']);
+});

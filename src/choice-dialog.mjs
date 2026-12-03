@@ -349,6 +349,20 @@ function dialogTitleAtEnd(lines) {
 export function noDialogTrace(screen) {
   return !screenLines(screen).some(isDialogRemnant);
 }
+// 화면의 "지금 마지막 출력 줄": 입력창 상자가 있으면 그 위, 없으면 화면 전체에서 빈 줄·가로선·세션 제목 줄을 뺀 마지막 줄(없으면 null).
+// 입력창 아래 바닥글은 보지 않는다. 진행 줄(readStatusLine이 일하는 중으로 보는 줄)이 이 줄일 때만 "지금도 일하는 중"이다 —
+// 진행 줄 아래에 더 새 출력(정지·오류 문구, 끝난 줄 등)이 있으면 그 진행 줄은 지나간 것이다(2026-12-03 검수 fdfc891b-1).
+export function lastOutputLine(screen) {
+  const lines = screenLines(screen);
+  const box = composerBoxAt(lines);
+  const above = box >= 0 ? lines.slice(0, box) : lines;
+  for (let at = above.length - 1; at >= 0; at--) {
+    const line = above[at];
+    if (line.trim() === "" || HRULE.test(line) || isClaudeTitleRule(line) || isOneDashTitleRule(line)) continue;
+    return line;
+  }
+  return null;
+}
 export function normalPromptAtEnd(screen) {
   const lines = screenLines(screen);
   return !lines.some(isDialogRemnant) && composerBoxAt(lines) >= 0;

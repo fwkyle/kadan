@@ -118,6 +118,53 @@ test('끝 확인 (c): 입력창도 일하는 표시도 아닌 화면은 끝까�
   assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter']);
 });
 
+// ---- 끝 확인: 진행 줄은 화면의 "지금 마지막 출력 줄"일 때만 성공(검수 fdfc891b-1) ----
+const STALE = '✻ Puzzling… (2s)';
+const STOPPED = '⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue';
+const BOX = ['', '────────', '❯ ', '────────', '  ⏵⏵ bypass permissions on'];
+
+test('끝 확인 (a): 오래된 진행 줄 아래에 더 새 정지 문구가 있으면 accepted가 아니라 failed(result-unconfirmed)이고 더 누르지 않는다', async () => {
+  const cases = {
+    '입력창 없이 진행 줄 + 정지 문구': [STALE, '', STOPPED].join('\n'),
+    '진행 줄이 위로 멀리 밀림 + 정지 문구': [STALE, ...Array.from({length: 15}, (_, i) => `  로그 ${i}`), STOPPED].join('\n'),
+    '입력창 위: 진행 줄 + 정지 문구 + 입력창이 아직 안 그려진 가로선': [STALE, '', STOPPED, '', '────────'].join('\n'),
+  };
+  for (const [name, after] of Object.entries(cases)) {
+    const {pane, deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed'], name);
+    assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter'], `${name}: 더 누르지 않는다`);
+    onlySafeEnters(pane);
+  }
+});
+
+test('끝 확인 (b): 진행 줄이 화면의 마지막 출력 줄이면 accepted — 입력창 없이도, 입력창·제목 줄·바닥글이 아래에 그려져도, 도구 실행 줄도 같다', async () => {
+  const cases = {
+    '진행 줄만': ['⏺ 이어서 진행합니다.', '', STALE].join('\n'),
+    '진행 줄 + 빈 줄 + 가로선': ['⏺ 이어서 진행합니다.', '', STALE, '', '────────'].join('\n'),
+    '진행 줄 + 제목 줄 + 입력창 + 바닥글(앞 1칸 제목)': ['⏺ 이어서 진행합니다.', '', STALE, '', '─ 가짜 세션 제목 ─', '❯ ', '────────', '  ⏵⏵ bypass permissions on'].join('\n'),
+    '도구 실행 줄': ['⏺ Bash(sleep 5)', '  ⎿  Running… (3s)'].join('\n'),
+  };
+  for (const [name, after] of Object.entries(cases)) {
+    const {deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['accepted', 'copy-continue'], name);
+  }
+});
+
+test('끝 확인 (c): 진행 줄 아래에 응답 종료 줄·다른 새 출력이 있으면 accepted가 아니다', async () => {
+  const cases = {
+    '끝난 줄(✻ … for Ns)': [STALE, '', '✻ Cooked for 12s'].join('\n'),
+    '진행 줄 + 응답 글': [STALE, '', '⏺ 작업을 마쳤습니다.'].join('\n'),
+    '진행 줄 + 들여쓴 오류 줄': [STALE, '  ⎿  Error: connection reset'].join('\n'),
+  };
+  for (const [name, after] of Object.entries(cases)) {
+    const {deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed'], name);
+  }
+});
+
 test('끝 확인 (b2): 화면 어딘가에 창 문구 줄(창의 흔적)이 남아 있으면 일하는 표시만으로는 accepted가 아니다', async () => {
   const after = ['⏺ 이어서 진행합니다.', `  Copy to ${S.NOW} and continue`, '', '✻ Puzzling… (2s)'].join('\n');
   const {deps} = fakePane({after});

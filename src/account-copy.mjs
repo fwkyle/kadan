@@ -16,6 +16,7 @@
 //    확인 창을 알아보지 못하면(다른 모양·다른 판, 모르는 줄이 낀 창) 넘어간 것으로 치지 않고 failed다 — 그 화면의 모양을 표본으로 남겨 사람이 본다.
 //  끝 확인: 화면 끝에 계정 창·확인 창 제목이 없고(choiceDialog) 화면에 창의 흔적이 한 줄도 없으며, (1) 화면 끝이 정상 입력창(가로선 사이의 ❯)이거나
 //    (2) 화면 끝에 일하는 표시(응답 생성 중, src/watch-status-line.mjs의 readStatusLine)가 있을 때 accepted다 — 복사한 세션이 곧바로 일을 이어 가는 경우.
+//    (2)는 그 진행 줄이 화면의 마지막 출력 줄(입력창 위, 빈 줄·가로선·제목 줄 제외)일 때만이다 — 아래에 더 새 출력이 있으면 지나간 줄이다.
 //    (2)도 창 제목 검사와 흔적 검사를 먼저 통과해야 한다: 창이 남아 있으면 위쪽 기록에 일하는 표시가 있어도 성공이 아니다. 그 밖의 일부만 남은 화면·모르는 화면은
 //    기다렸다가 끝까지 그대로면 failed다(성공으로 닫지 않는다).
 //
@@ -29,7 +30,7 @@
 // 화살표는 Enter 없이 선택을 바꾸지 않으므로 다시 보내도 안전하다. Enter는 다시 보내지 않는다.
 import fs from "node:fs";
 import path from "node:path";
-import { accountSwitchDialog, accountCopyConfirm, choiceDialog, dialogSample, noDialogTrace, normalPromptAtEnd } from "./choice-dialog.mjs";
+import { accountSwitchDialog, accountCopyConfirm, choiceDialog, dialogSample, lastOutputLine, noDialogTrace, normalPromptAtEnd } from "./choice-dialog.mjs";
 import { readStatusLine } from "./watch-status-line.mjs";
 
 export const ACCOUNT_COPY_OFF = "account-copy.off";
@@ -182,8 +183,10 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
     }
     // 복사한 세션이 곧바로 일을 이어 가면 화면은 입력창이 아니라 응답 생성 줄로 넘어간다. 창 제목이 화면 끝에 없음(위 두 검사)과 창의 흔적이
     // 화면 어디에도 없음(noDialogTrace — 입력창 성공과 같은 조건)을 본 뒤에, 화면 끝의 일하는 표시(readStatusLine, 감시가 쓰는 같은 판정)가
-    // 있으면 창이 닫히고 일이 이어진 것이다(reason은 그대로 copy-continue).
-    if (noDialogTrace(text) && readStatusLine(text).kind === "working") {
+    // 있으면 창이 닫히고 일이 이어진 것이다(reason은 그대로 copy-continue). 그 진행 줄이 화면의 마지막 출력 줄일 때만이다 —
+    // readStatusLine은 끝 14줄 안의 아무 진행 줄이나 집으므로, 그 아래에 정지·오류 문구 같은 더 새 출력이 있으면 지나간 줄이다(성공 아님).
+    const last = lastOutputLine(text);
+    if (noDialogTrace(text) && last !== null && readStatusLine(last).kind === "working") {
       screens.after = "(응답 생성 중 — 화면 글은 저장하지 않음)";
       return outcome("accepted", "copy-continue");
     }
