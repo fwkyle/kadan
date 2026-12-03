@@ -21,7 +21,7 @@ import {
 } from './runner-table.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
-import {MACHINE_ROLES, activeSlotHome, assertMachineShape, hasMachine, homeCells, slotHome, slotView} from './runner-slots.mjs';
+import {MACHINE_ROLES, activeSlotHome, assertMachineShape, hasMachine, homeCells, machineWriteHome, presetSlotsOnly, slotHome, slotView} from './runner-slots.mjs';
 
 export const SETTINGS_FILE = 'runner-settings.json';
 // start --profile 값 → 설정의 역할 키. 비서는 start --profile 대상이 아니다(아래 SECRETARY_ROLE 자리는 다시 열 때만 쓴다).
@@ -648,7 +648,8 @@ export function addPreset(home, {name, from, ...meta}) {
     checkNewPresetName(next, name);
     const source = from ?? next.activePreset;
     if (!Object.hasOwn(next.presets, source)) throw new Error(`복사할 프리셋이 없다: ${source}`);
-    next.presets[name] = {...structuredClone(next.presets[source]), label: `${source} 복사`};
+    // machine 칸이 있는 파일에서는 원본에 다섯 자리 값이 남아 있어도 네 자리만 복제한다(runner-slots.mjs).
+    next.presets[name] = {...presetSlotsOnly(next, structuredClone(next.presets[source])), label: `${source} 복사`};
     return {preset: name, from: source, after: next.presets[name]};
   });
 }
@@ -683,25 +684,31 @@ export function setRole(home, {role, runner, model, effort, preset, clear = fals
   if (clear && !OPTIONAL_ROLES.includes(role)) throw new Error(`--clear는 ${OPTIONAL_ROLES.join('·')} 자리에만 쓴다 — 다른 역할은 비울 수 없다`);
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'set'}, next => {
-    const name = preset ?? next.activePreset;
-    assertComparePresetMutable(next, name);
+    // machine 칸이 있는 파일의 다섯 자리는 기계 공통에 쓴다: 프리셋 이름이 없고(주면 거절) 비교 잠금을 걸지 않으며,
+    // 사건에는 preset 칸 없이 scope: 'machine'만 남는다(runner-slots.mjs). 그 밖은 지금처럼 프리셋에 쓴다.
+    const machine = machineWriteHome(next, role, preset);
+    const name = machine ? null : preset ?? next.activePreset;
+    const where = machine ? {scope: 'machine'} : {preset: name};
+    if (!machine) assertComparePresetMutable(next, name);
     if (clear) {
-      if (!Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
-      const was = next.presets[name].roles[role] ?? null;
+      if (!machine && !Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
+      const slot = machine ?? next.presets[name];
+      const was = slot.roles[role] ?? null;
       if (!was) throw new Error('바뀐 것 없음 — 이미 비어 있다');
-      delete next.presets[name].roles[role];
+      delete slot.roles[role];
       // 1순위 없이 대체 후보만 남기지 않는다: 같은 변경(한 번의 revision)에서 목록도 지우고, 지운 목록은 기록에 남긴다.
-      const droppedFallback = next.presets[name].fallback?.[role] ?? null;
-      if (droppedFallback) delete next.presets[name].fallback[role];
-      return {preset: name, role, before: was, after: null, ...(droppedFallback ? {fallbackBefore: droppedFallback} : {})};
+      const droppedFallback = slot.fallback?.[role] ?? null;
+      if (droppedFallback) delete slot.fallback[role];
+      return {...where, role, before: was, after: null, ...(droppedFallback ? {fallbackBefore: droppedFallback} : {})};
     }
-    ensurePreset(next, name);
+    if (!machine) ensurePreset(next, name);
+    const slot = machine ?? next.presets[name];
     const value = {runner, model, ...(effort != null ? {effort} : {})};
     checkChoice(next, role, value, readCodexModels ? {readCodexModels} : {});
-    const before = next.presets[name].roles[role] ?? null;
+    const before = slot.roles[role] ?? null;
     // 시니어 칸은 목록이다: 한 명 등록은 목록을 그 한 명으로 바꾼다. 둘을 등록하려면 setSeniors(--set).
-    next.presets[name].roles[role] = role === 'senior' ? [value] : value;
-    return {preset: name, role, before, after: role === 'senior' ? [value] : value};
+    slot.roles[role] = role === 'senior' ? [value] : value;
+    return {...where, role, before, after: role === 'senior' ? [value] : value};
   });
 }
 
@@ -711,18 +718,20 @@ export function setSeniors(home, {items, preset, ...meta}) {
   assertSeniorShape(items);
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'set'}, next => {
-    const name = preset ?? next.activePreset;
-    assertComparePresetMutable(next, name);
-    ensurePreset(next, name);
+    // machine 칸이 있는 파일에서는 기계 공통의 시니어 목록에 쓴다(setRole과 같은 갈래).
+    const machine = machineWriteHome(next, 'senior', preset);
+    const name = machine ? null : preset ?? next.activePreset;
+    if (!machine) { assertComparePresetMutable(next, name); ensurePreset(next, name); }
+    const slot = machine ?? next.presets[name];
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
     list.forEach((item, i) => {
       try { checkChoice(next, 'senior', item, readCodexModels ? {readCodexModels} : {}); }
       catch (error) { throw new Error(`시니어 ${i + 1}번: ${error.message}`); }
     });
     assertSeniorShape(list);
-    const before = next.presets[name].roles.senior ?? null;
-    next.presets[name].roles.senior = list;
-    return {preset: name, role: 'senior', before, after: list};
+    const before = slot.roles.senior ?? null;
+    slot.roles.senior = list;
+    return {...(machine ? {scope: 'machine'} : {preset: name}), role: 'senior', before, after: list};
   });
 }
 
@@ -743,21 +752,24 @@ export function setFallback(home, {role, items, preset, ...meta}) {
   if (!Array.isArray(items)) throw new Error('폴백 목록 필요');
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'fallback'}, next => {
-    const name = preset ?? next.activePreset;
-    if (!Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
+    // machine 칸이 있는 파일에서 슈퍼감독·감시 AI·설명 AI의 대체 후보는 기계 공통 목록에 쓴다(1순위와 같은 집).
+    const machine = machineWriteHome(next, role, preset);
+    const name = machine ? null : preset ?? next.activePreset;
+    if (!machine && !Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
+    const slot = machine ?? next.presets[name];
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
-    if (role === HARD_ROLE) assertHardFallbackHasSlot(Boolean(next.presets[name].roles[HARD_ROLE]), list);
+    if (role === HARD_ROLE) assertHardFallbackHasSlot(Boolean(slot.roles[HARD_ROLE]), list);
     list.forEach((item, i) => {
       try { checkChoice(next, role, item, readCodexModels ? {readCodexModels} : {}); }
       catch (error) { throw new Error(`폴백 ${i + 1}번: ${error.message}`); }
     });
     const seen = new Set(list.map(item => JSON.stringify(item)));
     if (seen.size !== list.length) throw new Error('같은 폴백 항목이 두 번 있다');
-    const before = next.presets[name].fallback?.[role] ?? [];
+    const before = slot.fallback?.[role] ?? [];
     if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
-    next.presets[name].fallback = {...(next.presets[name].fallback ?? {}), [role]: list};
-    if (!list.length) delete next.presets[name].fallback[role];
-    return {preset: name, role, before, after: list};
+    slot.fallback = {...(slot.fallback ?? {}), [role]: list};
+    if (!list.length) delete slot.fallback[role];
+    return {...(machine ? {scope: 'machine'} : {preset: name}), role, before, after: list};
   });
 }
 
