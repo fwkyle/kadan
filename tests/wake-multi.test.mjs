@@ -10,6 +10,7 @@ import {wakeRoles, wakeOne, wakeOrder, wakeExitCode, tabReason, reopenDeps} from
 import {startDigest, recoveryLockPath} from '../src/secretary-resume.mjs';
 import {generationLog} from './helpers/generation-log.mjs';
 import {settingsWith, TABLE} from './helpers/runner-table.mjs';
+import {chmodDenies} from './helpers/chmod-denied.mjs';
 
 // Why: `kadan wake`(= reopen)가 이름 여러 개와 `--json`을 받는다(잠재우기 PR-2). 기준은 설계 문서의 "PR-2 기대값 표"다.
 // 시험 이름의 [W…]·[R…]·[T…]는 그 표의 줄 번호다. 가짜 바닥으로 순서·항목·코드·종료 코드를 보고,
@@ -552,4 +553,29 @@ test('[12ae6ec4-7] 실제 CLI: 공백뿐인 이름도 그 자리의 항목으로
   assert.deepEqual([plain.status, plain.stdout, plain.stderr], [1, '', '오류: 역할 이름이 비어 있거나 부적합하다\n']);
   // 빈 글자는 예전처럼 이름이 아니다(사용법).
   assert.equal(kadan(['wake', '']).stderr, `오류: ${USAGE}\n`);
+});
+
+// 잠재우기 PR-3 2라운드(exec-1bef2edf) F2: 깨우기의 대화 파일 확인을 실제 폴더 권한으로 본다(deps.exists를 끼우지 않는다).
+test('[F2] 깨우기: 대화 저장 폴더에 권한이 없으면 conversation-file-missing이 아니라 wake-check-failed(stored)다', t => {
+  const w = world(['s']);
+  const project = path.join(w.home, '.claude', 'projects', 'app-example');
+  fs.mkdirSync(project, {recursive: true});
+  if (!chmodDenies(project)) return t.skip('권한 000이 막지 않는 환경이다(root)');
+  const file = path.join(project, `${id(1)}.jsonl`);
+  fs.writeFileSync(file, '{}\n');
+  delete w.deps.exists;
+  const before = w.entries.length;
+  fs.chmodSync(project, 0);
+  let denied;
+  try { denied = w.one('s'); } finally { fs.chmodSync(project, 0o700); }
+  assert.deepEqual([denied.result, denied.code, denied.forceable, denied.details.check],
+    ['refused', 'wake-check-failed', false, 'stored']);
+  assert.match(denied.details.error, /^EACCES/);
+  assert.equal(w.entries.length, before, '거절이면 원장 줄 없음');
+  // 없음이 확정(파일을 옮김)이면 지금처럼 conversation-file-missing이다.
+  fs.renameSync(file, path.join(w.home, 'moved.jsonl'));
+  const missing = w.one('s');
+  assert.deepEqual([missing.code, missing.details], ['conversation-file-missing', {reason: 'file-missing'}]);
+  fs.renameSync(path.join(w.home, 'moved.jsonl'), file);
+  assert.equal(w.one('s').result, 'woken', '파일이 있고 권한이 있으면 깨운다');
 });

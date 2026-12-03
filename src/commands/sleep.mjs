@@ -16,7 +16,7 @@ import { floor as defaultFloor } from "../floor.mjs";
 import { ledgerHome, readLedger } from "../ledger.mjs";
 import { assertWritable } from "../storage.mjs";
 import { readSettings, runnerChoices } from "../runner-settings.mjs";
-import { rebuildResumeCommand, existsWithGlob } from "../runner-table.mjs";
+import { rebuildResumeCommand, existsWithGlobStrict } from "../runner-table.mjs";
 import { CardStore } from "../card-store.mjs";
 import { DecisionStore } from "../decisions.mjs";
 import { readActiveHierarchyStrict } from "../hierarchy-register.mjs";
@@ -51,9 +51,12 @@ const canonicalRole = role => String(role).trim()
 // stop이 원장에 적는 칸(stopConversationFields의 반환)과 조회 자체는 그대로 두고, 조회가 부르는 저장 확인의 결과만 지켜본다.
 export function sleepLookup(input, base = lookupDeps({ paneInfo })) {
   let storedMissing = false;
-  const check = base.exists ?? existsWithGlob;
+  const check = base.exists ?? existsWithGlobStrict;
   const exists = pattern => {
-    const found = check(pattern);
+    let found;
+    // 확인하다 난 오류(권한 없음 등)는 "없음"이 아니다. 번호는 찾은 것으로 두고, 저장 파일 판정은 뒤의 판정(wakeChecks)이
+    // 같은 확인을 다시 해 "확인 필요"(wake-check-failed, check: stored)로 알린다(2026-12-04 검수 1f9d86d2-1).
+    try { found = check(pattern); } catch { return true; }
     if (!found) storedMissing = true;
     return found;
   };

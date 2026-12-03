@@ -19,6 +19,7 @@ import os from 'node:os';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {ledgerBy} from './ledger.mjs';
+import {legacyCorrupt} from './ledger-domains.mjs';
 import {DERIVED_MAX_AGE_MS} from './wall-snapshot-cache.mjs';
 import {LEDGER_STREAMS, WATCH_ROUTINE} from './dashboard-today.mjs';
 import {emptySleepScan, scanSleeping, sleepingRolesOf, answerWaitingLetters} from './sleeping-questions.mjs';
@@ -30,7 +31,10 @@ import {globPaths, storedPattern} from './runner-table.mjs';
 import {parseHierarchy, USER_RECIPIENT} from './hierarchy.mjs';
 
 const SESSION_PREFIX = 'kadan-';
+// 이름 비교는 JS 기본 문자열 비교(UTF-16 코드 단위 순)다. 다른 화면 목록의 비교 함수와 같은 순서를 낸다.
 const byText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
+// 대화 파일 찾기: "없음이 확정"일 때만 빈 배열이고, 권한 오류처럼 확인하지 못했으면 던진다.
+const findStrict = pattern => globPaths(pattern, {strict: true});
 
 // 그 역할에 기록된 로티 탭과 정리 결과(재우기 응답의 tab과 같은 칸). 탭 기록이 없던 역할이면 null.
 export function sleepTabOf(entry) {
@@ -94,13 +98,14 @@ export function createDashboardSleepingReader(home, {
   settings = () => readSettings(home),
   modelChoices = (value, runner) => runnerChoices(value, runner),
   readHierarchy = file => Object.fromEntries(parseHierarchy(JSON.parse(fs.readFileSync(file, 'utf8')))),
-  statCwd = defaultStatCwd, exists = fs.existsSync, findPaths = globPaths, homeDir = os.homedir(), now = Date.now,
+  statCwd = defaultStatCwd, exists = fs.existsSync, findPaths = findStrict, homeDir = os.homedir(), now = Date.now,
 } = {}) {
   // base: 원장 배열과 그것을 읽은 사건 번호. scan: 그 배열을 어디까지 훑었는지와 훑어 얻은 값. 읽기에 실패하면 둘 다 버린다.
   let base = null, scan = null;
   // paths: 세션 → 지난번에 찾은 대화 파일 경로. 지금 잠든 역할 것만 둔다.
   const paths = new Map();
-  // gate: 사건 번호 확인, events: 새 사건을 찾으며 읽은 줄, full: 전체 읽기, ledger: 원장 판독기를 부른 횟수,
+  // gate: 사건 번호 확인, events: 새 사건을 찾으며 읽은 줄, full: 원장 배열을 다시 받아 처음부터 훑은 횟수,
+  // ledger: 원장 판독기를 부른 횟수(대시보드 서버의 판독기는 증분이라 full이어도 SQLite를 처음부터 읽지는 않는다),
   // scanned: 훑은 원장 줄, mail: 우편 상태를 만든 횟수, settings·hierarchy·sessions·models·cwd: 그 읽기를 한 횟수,
   // stored: 대화 파일 확인, globs: 그 가운데 글롭으로 다시 찾은 횟수. 응답에는 싣지 않는다.
   const stats = {gate: 0, events: 0, full: 0, ledger: 0, scanned: 0, mail: 0, settings: 0, hierarchy: 0, sessions: 0,
@@ -167,7 +172,8 @@ export function createDashboardSleepingReader(home, {
     for (let i = scan.length; i < entries.length; i++) {
       const entry = entries[i];
       stats.scanned++;
-      if (entry?.broken) scan.broken = true;
+      // 손상 판정은 도메인 조회와 같은 기준 하나다(ledger-domains.mjs legacyCorrupt): 종류(kind) 없는 줄·broken 줄.
+      if (legacyCorrupt([entry])) scan.broken = true;
       // 감시기가 실제로 읽는 관계표 경로: 마지막 hierarchy-loaded(hierarchy-register.mjs activeHierarchyPath와 같은 값).
       if (entry?.kind === 'hierarchy-loaded' && typeof entry.path === 'string' && entry.path) {
         scan.hierarchyPath = entry.path;
@@ -185,6 +191,8 @@ export function createDashboardSleepingReader(home, {
   }
 
   // 대화 저장 파일이 남아 있는가. 확인할 수단이 없는 실행기(표에 stored 칸 없음)는 null.
+  // false는 "없음이 확정"일 때만이다. 찾다가 권한 오류 등으로 확인하지 못하면 던지고(wakeChecks가 "확인 필요"로 가른다),
+  // 그때 기억한 경로는 지우지 않는다 — 권한이 돌아오면 그 경로만 다시 본다.
   function storedOf(session, spec, conversation) {
     const pattern = storedPattern(spec, conversation, homeDir);
     if (pattern === null) return null;

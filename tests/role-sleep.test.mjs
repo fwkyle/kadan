@@ -10,7 +10,7 @@ import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {sleepRoles, sleepOne, sleepDeps, sleepOrder, sleepingListBody, describeSleeping,
   SLEEP_USAGE} from '../src/commands/sleep.mjs';
 import {createDashboardSleepingReader} from '../src/dashboard-sleeping.mjs';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.mjs';
 import {stopRole} from '../src/role-stop.mjs';
 import {intendedStop, sleepStop, isIntendedStop} from '../src/lifecycle-tail.mjs';
 import {canReopen} from '../src/reopen.mjs';
@@ -21,6 +21,7 @@ import {Mailbox} from '../src/mailbox.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {taskIdentity} from '../src/task-identity.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
+import {chmodDenies} from './helpers/chmod-denied.mjs';
 
 // kadan sleep의 PR-1 기대값 표(exec-daec9dd4 evidence/pr1-expected-table.md)를 줄 번호대로 단언한다. 시험 이름 앞의 [N]이 표의 줄이다.
 // 가짜 바닥(세션 목록·화면·끄기)과 가짜 대화 조회를 쓰고, 원장·업무 저장소·우편함·끄기 본체(stopRole)·보류(sleep-hold)는 진짜다.
@@ -1202,4 +1203,60 @@ test('[K10] 세션 목록을 읽지 못해도 본문은 같고 children.live만 
   assert.deepEqual(known.children, {total: 1, live: 1, sleeping: 0});
   const unknown = of(listDeps(w, {listSessions: () => { throw new Error('tmux 응답 없음'); }}));
   assert.deepEqual(unknown, {...known, children: {total: 1, live: null, sleeping: 0}});
+});
+
+// 2라운드 수정(exec-1bef2edf) 기대값 표 F1·F3의 명령 쪽. 실제 명령을 격리 홈으로 띄운다.
+test('[F1][F1-2][F1-3] 명령으로: 대화 파일이 든 폴더에 권한이 없으면 깨우기 확인 필요(unknown·stored)다', t => {
+  const home = freshHome();
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-sleep-list-store-')));
+  const project = path.join(root, 'projects', 'app-example'), cwd = path.join(root, 'work');
+  fs.mkdirSync(project, {recursive: true});
+  fs.mkdirSync(cwd);
+  if (!chmodDenies(project)) return t.skip('권한 000이 막지 않는 환경이다(root)');
+  const file = path.join(project, `${ID}.jsonl`);
+  fs.writeFileSync(file, '{}\n');
+  const settings = settingsWith();
+  settings.runners.claude.models = [{model: 'opus-x', efforts: ['high']}];
+  settings.runners.claude.conversation.stored = path.join(root, 'projects', '*', '{conversation}.jsonl');
+  fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify(settings));
+  const role = 'app-작업자', session = `kadan-${role}`;
+  appendLedger({kind: 'start', floor: 'tmux', role, session, panePid: '100', roleProfile: 'worker', by: 'boss',
+    cmd: 'claude --model opus-x --effort high --dangerously-skip-permissions', cwd,
+    t: '2026-12-02T00:01:00.000Z'}, home);
+  appendLedger({kind: 'stop', role, session, by: '사람', sleep: true, conversation: ID,
+    t: '2026-12-02T00:02:00.000Z'}, home);
+  const wake = () => {
+    const run = cli(['--list', '--json'], {KADAN_HOME: home});
+    assert.equal(run.status, 0, run.stderr);
+    const [item] = JSON.parse(run.stdout).sleeping;
+    return [item.wakeable, item.storedChecked, item.wakeBlock?.code ?? null, item.wakeBlock?.details ?? null];
+  };
+  try {
+    assert.deepEqual(wake(), [true, true, null, null], '권한이 있을 때');
+    fs.chmodSync(project, 0);
+    assert.deepEqual(wake(), [null, false, 'unknown', {check: 'stored', error: 'EACCES'}], 'F1');
+    assert.match(cli(['--list'], {KADAN_HOME: home}).stdout, /app-작업자 · .* · claude · 깨우기 확인 필요\n/);
+    fs.chmodSync(project, 0o700);
+    assert.deepEqual(wake(), [true, true, null, null], 'F1-2: 권한을 되돌리면 깨울 수 있다');
+    fs.renameSync(file, path.join(root, 'moved.jsonl'));
+    assert.deepEqual(wake(), [false, true, 'conversation-file-missing', {reason: 'file-missing'}], 'F1-3');
+  } finally { fs.chmodSync(project, 0o700); }
+});
+
+test('[F3] 명령으로: 옛 원장 영역에 종류(kind) 없는 줄이 있으면 목록이 아니라 실패다 — internal, 종료 코드 1', () => {
+  for (const row of [{t: '2026-12-01T00:06:00Z'}, {broken: true, line: 7}]) {
+    const home = freshHome();
+    napLine(home, 'app-작업자', 1);
+    assert.equal(cli(['--list', '--json'], {KADAN_HOME: home}).status, 0);
+    appendStream(home, 'ledger.jsonl', row);
+    const json = cli(['--list', '--json'], {KADAN_HOME: home});
+    assert.equal(json.status, 1, JSON.stringify(row));
+    const body = JSON.parse(json.stdout);
+    assert.deepEqual({ok: body.ok, result: body.result, code: body.code, forceable: body.forceable,
+      sleeping: body.sleeping}, {ok: false, result: 'failed', code: 'internal', forceable: false, sleeping: undefined});
+    assert.match(body.message, /^원장 손상/);
+    const plain = cli(['--list'], {KADAN_HOME: home});
+    assert.deepEqual([plain.status, plain.stdout], [1, '']);
+    assert.match(plain.stderr, /^오류: 원장 손상/);
+  }
 });

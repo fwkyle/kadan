@@ -285,24 +285,40 @@ function homePattern(pattern, homeDir) {
 
 // 경로 한 칸(세그먼트)에만 `*`를 허용하는 찾기. 맞는 경로를 모두 돌려준다(없으면 빈 배열).
 // 비용: `*` 칸마다 폴더 나열 1번 + 그 뒤 칸에서 후보마다 존재 확인 1번(후보 수 = 그 폴더의 항목 수).
-export function globPaths(pattern) {
-  let current = ['/'];
+// strict: "없음이 확정"(ENOENT·ENOTDIR)만 없음으로 본다. 하나도 찾지 못했는데 그 밖의 오류(권한 없음 등)로 보지 못한
+// 자리가 있으면 처음 만난 그 오류를 그대로 던진다 — 부르는 쪽이 "없음"과 "확인 못 함"을 가른다. 하나라도 찾으면 던지지 않는다.
+// 기본(strict 아님)은 모든 오류를 없음으로 삼는다(끄기·재시작·인계의 대화 번호 조회가 이 기본을 쓴다).
+const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
+export function globPaths(pattern, {strict = false} = {}) {
+  let current = ['/'], blocked = null;
+  const missed = error => { if (strict && !ABSENT.has(error?.code)) blocked ??= error; };
   for (const segment of pattern.split('/').filter(Boolean)) {
     const next = [];
     for (const dir of current) {
-      if (!segment.includes('*')) { const full = path.join(dir, segment); if (fs.existsSync(full)) next.push(full); continue; }
-      const re = new RegExp(`^${segment.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);
+      if (!segment.includes('*')) {
+        const full = path.join(dir, segment);
+        if (!strict) { if (fs.existsSync(full)) next.push(full); continue; }
+        try { fs.statSync(full); next.push(full); } catch (error) { missed(error); }
+        continue;
+      }
+      const quoted = segment.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'));
+      const re = new RegExp(`^${quoted.join('[^/]*')}$`);
       let names = [];
-      try { names = fs.readdirSync(dir); } catch { /* 없는 폴더는 후보 없음 */ }
+      try { names = fs.readdirSync(dir); } catch (error) { missed(error); /* 없는 폴더는 후보 없음 */ }
       for (const name of names) if (re.test(name)) next.push(path.join(dir, name));
     }
-    if (!next.length) return [];
+    if (!next.length) {
+      if (blocked) throw blocked;
+      return [];
+    }
     current = next;
   }
   return current;
 }
 // 경로 한 칸(세그먼트)에만 `*`를 허용하는 존재 확인.
 export const existsWithGlob = pattern => globPaths(pattern).length > 0;
+// 엄격한 존재 확인: 없음이 확정일 때만 false다. 권한 오류처럼 확인하지 못했으면 던진다(globPaths strict).
+export const existsWithGlobStrict = pattern => globPaths(pattern, {strict: true}).length > 0;
 
 // 대화가 아직 없어서(첫 입력 전·미저장) 못 찾은 거절에만 conversationAbsent 표시를 단다. 여러 개·형식 불일치 같은 다른 거절과
 // 가르려는 것이고(방금 띄운 비서의 kadan up 안내가 쓴다), 문구와 거절 자체는 그대로다.
@@ -362,7 +378,9 @@ export function findConversation(spec, deps) {
 }
 
 // 저장된 대화가 지금도 남아 있는가(꺼진 역할을 다시 열기 전 확인). 표에 stored 칸이 없는 실행기는 확인할 수 없어 null이다.
-export function conversationStored(spec, id, {homeDir = os.homedir(), exists = existsWithGlob} = {}) {
+// false는 "없음이 확정"일 때만이다. 권한 오류처럼 확인하지 못했으면 던진다 — 부르는 쪽(깨우기·재우기 판정)이
+// "확인 필요"(wake-check-failed, check: stored)로 가른다(2026-12-04 검수 1f9d86d2-1).
+export function conversationStored(spec, id, {homeDir = os.homedir(), exists = existsWithGlobStrict} = {}) {
   const pattern = storedPattern(spec, id, homeDir);
   return pattern === null ? null : Boolean(exists(pattern));
 }

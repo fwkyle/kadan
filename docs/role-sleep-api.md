@@ -61,9 +61,11 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | 403 | 이 기계 밖에서 온 요청(인증된 원격 접속 포함) | `이 창구는 이 기계에서만 조회할 수 있습니다` |
 | 403 | 다른 사이트 출처의 브라우저 요청 | `다른 사이트에서 조회할 수 없습니다` |
 | 405 | GET이 아님(`Allow: GET`) | `조회만 지원합니다` |
-| 503 | 원장을 읽지 못함(손상된 줄이 있는 경우 포함), 또는 대시보드에 저장소가 없음 | `저장소 확인 불가: …` |
+| 503 | 원장을 읽지 못함(손상된 줄이 있는 경우 포함 — 아래), 또는 대시보드에 저장소가 없음 | `저장소 확인 불가: …` |
 
 - 원장을 읽지 못했을 때 **빈 목록을 주지 않는다**(503). 받는 쪽은 직전 값을 그대로 두고 "못 읽음"을 보인다.
+- 손상된 줄은 다른 원장 조회와 같은 판정 하나다: 읽히지 않은 줄과, 옛 원장 영역의 종류(`kind`) 없는 줄. 하나라도 있으면
+  일부 기록이 빠진 목록을 주지 않고 503이다(`kadan sleep --list`는 종료 코드 1·`internal`).
 - 400은 없다. 쿼리 값을 검사하지 않는다.
 - 원장 말고 다른 것(실행 모델 설정·관계표·세션 목록·우편 상태·파일)을 못 읽으면 503이 아니라 **200이고 그 칸만 `null`** 이다
   (아래 "모를 때").
@@ -93,7 +95,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | `repoRoot` | 글자 \| `null` | 작업 폴더가 속한 git 저장소 꼭대기(worktree면 주 저장소 쪽). git 저장소가 아니면 `null` |
 | `hasConversation` | 참·거짓 | 잠재움 기록에 다시 열 대화 번호가 있는가. 번호 자체는 싣지 않는다 |
 | `wakeable` | `true` \| `false` \| `null` | 지금 깨울 수 있는가. `null`은 "확인 필요"(아래) |
-| `storedChecked` | 참·거짓 | 대화 저장 파일이 있는지 이번 조회에서 실제로 확인했는가. 확인할 수단이 없는 실행기는 `false` |
+| `storedChecked` | 참·거짓 | 대화 저장 파일이 있는지 이번 조회에서 실제로 확인했는가. 확인할 수단이 없는 실행기와 확인이 오류로 끝난 때는 `false` |
 | `wakeBlock` | 객체 \| `null` | `wakeable`이 `true`가 아닐 때의 이유 `{code, message, forceable, details}`. `true`면 `null` |
 | `forced` | 글자 배열 | 재울 때 `--force`로 넘긴 거절 코드(없으면 `[]`) |
 | `children` | 객체 | 관계표에서 이 역할 아래의 모든 역할(직속이 아닌 것 포함) 수 `{total, live, sleeping}`. 각 수는 수 \| `null` |
@@ -126,6 +128,10 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 - 여럿이 걸리면 **확정이 먼저**다: 이어 열기·모델 → 대화 → 작업 폴더. 확정이 하나라도 있으면 `false`다.
   확정이 없고 오류만 있으면 `null`이고 `check`는 `runner` → `cwd` → `stored` 순으로 처음 것이다. 나머지를 싣는 칸은 없다.
 - 실행 모델 설정이 없거나 읽지 못하면 확정 거절이 없는 **모든** 항목이 `null`·`unknown`(`check: "runner"`)이다.
+- **"없다"는 없음이 확정일 때만이다.** 대화 파일도 작업 폴더도 그 파일·폴더가 없을 때만 `false`
+  (`conversation-file-missing`·`cwd-missing`)다. 권한이 없어 폴더를 볼 수 없는 것처럼 확인하지 못했으면
+  `wakeable: null`·`unknown`이다. 대화 파일이면 `storedChecked: false`, `details`는 `check: "stored"`와
+  `error`(`EACCES` 같은 오류 코드)다. 권한이 돌아오면 다음 조회에 `true`로 바뀐다.
 - 깨우기 명령이 내는 `runner-unregistered`·`wake-check-failed`는 목록에 나오지 않는다([7절](#7-거절실패-코드와-이유-낱말--전체-표)의 짝).
 
 ### 우편 두 수
@@ -149,9 +155,14 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | 세션 목록 | 200. `children.live`만 `null` |
 | 우편 상태 | 200. `unreadMail`·`waitingQuestions`가 `null` |
 
+- 관계표가 **등록된 적이 없으면** 하위 없음이 확정이라 `children`의 세 수가 모두 `0`이다. 세션 목록을 읽지 못해도 같다
+  (셀 하위가 없으니 `live`도 `0`이 맞다). 위 표의 `null`은 등록된 관계표가 있을 때의 것이다.
+
 ### 정렬
 
-`sleptAt` 최신 먼저. 시각이 없거나 읽을 수 없는 항목은 맨 뒤. 같으면 `role` 오름차순(유니코드 코드 포인트 순).
+`sleptAt` 최신 먼저. 시각이 없거나 읽을 수 없는 항목은 맨 뒤. 같으면 `role` 오름차순이다.
+이름 비교는 JS 기본 문자열 비교(UTF-16 코드 단위 순)다. 언어별 정렬이 아니고 유니코드 코드 포인트 순과도 다르다 —
+U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞에 온다. 받는 쪽은 다시 정렬하지 말고 온 순서를 쓴다.
 
 ### 예시
 
@@ -296,15 +307,19 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | `forceable` | 참·거짓 | 거절일 때, `--force`를 붙여 다시 부르면 넘어가는가 |
 | `details` | 객체 | 코드마다 다른 덧붙임 값 |
 | `also` | 배열 | 같이 걸린 다른 거절 `[{code, message, forceable, details}]`. 앞의 것이 `code`다 |
-| `sleptAt` | 시각 \| `null` | 잠든 시각. `handed-off`면 아직 `null` |
+| `sleptAt` | 시각 \| `null` | 잠든 시각. `handed-off`면 아직 `null`(판정 사이에 다른 요청이 먼저 재운 `already-asleep`도 `null`일 수 있다) |
 | `conversation` | 참·거짓 | 다시 열 대화 번호를 정했는가. 성공한 항목(`ok: true`)에 실린다. 번호 자체는 싣지 않는다 |
-| `heldWorks` | 배열 | `--force`로 넘겨 보류로 돌린 업무 `[{key, revision}]` |
-| `holdSkipped` | 배열 | 보류하지 않은 업무 `[{key, reason}]` |
+| `heldWorks` | 배열 \| `null` | `--force`로 넘겨 보류로 돌린 업무 `[{key, revision}]`(없으면 `[]`). `already-asleep`·`recorded`는 앞선 잠재움 기록의 보류 목록. `handed-off`면 아직 몰라 `null` |
+| `holdSkipped` | 배열 \| `null` | 보류하지 않은 업무 `[{key, reason}]`(없으면 `[]`). `handed-off`면 `null` |
 | `warnings` | 배열 | 재우되 알릴 것 `[{code, message, …}]` |
-| `windowIncomplete` | 참·거짓 \| `null` | 탭 정리가 끝나지 않았는가(그 역할은 잠들었다) |
-| `tab` | 객체 \| `null` | 탭 정리가 끝나지 않았을 때의 `{rottieTerminalId, closed, removed, error, message}` — 목록의 `leftoverTab`과 같은 칸 |
+| `windowIncomplete` | 참·거짓 \| `null` | 탭 정리가 끝나지 않았는가(그 역할은 잠들었다). `handed-off`면 `null` |
+| `tab` | 객체 \| `null` | 그 역할에 기록된 로티 탭과 정리 결과 `{rottieTerminalId, closed, removed, error, message}`. `slept`에서 탭 기록이 있던 역할이면 **정리가 끝났어도 실린다**(`closed: true, removed: true, error: null, message: null`). 탭 기록이 없던 역할과 `already-asleep`·`recorded`·`handed-off`는 `null` |
 | `pollAfterMs` | 수 | `handed-off`일 때 목록을 다시 읽기를 권하는 간격 |
 
+- `tab`이 있다고 탭이 남은 것이 아니다. 정리가 끝났는지는 `windowIncomplete`(또는 `tab.closed`·`tab.removed`)로 가른다.
+  목록의 `leftoverTab`은 같은 모양이되 **정리가 끝나지 않았을 때만** 실린다.
+- 실패 `record-failed`의 `details`는 갈래가 둘이다([7절](#7-거절실패-코드와-이유-낱말--전체-표)): 세션을 끈 뒤 기록에 실패한 경우와,
+  이미 꺼져 있던 역할을 잠재움으로 기록만 하다 실패한 경우(`sessionStopped: false`).
 - 이름이 없거나 판정 전에 오류가 나면 `results` 없이 `code`가 `usage`·`internal`인 객체 하나다.
 - **종료 코드**: 실패가 하나라도 있으면 1(탭 정리 미완료·보류 저장 오류 포함 — 그 역할은 잠들었다), 없고 거절이 있으면 2, 아니면 0.
   **분기는 종료 코드가 아니라 항목의 `ok`·`result`·`code`로 한다.**
@@ -359,7 +374,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | `slept` | 재 | true | 재웠다(탭 정리 미완료·보류 저장 오류여도 `true`) |
 | `already-asleep` | 재 | true | 이미 잠든 역할. 기록을 더 쓰지 않는다 |
 | `recorded` | 재 | true | 세션이 이미 없는 역할을 잠재움으로 기록만 했다 |
-| `handed-off` | 재 | true | 자기 세션이라 분리된 프로세스가 이어서 끈다 |
+| `handed-off` | 재 | true | 자기 세션이라 분리된 프로세스가 이어서 끈다. 아직 끄기 전이라 `sleptAt`·`heldWorks`·`holdSkipped`·`windowIncomplete`·`tab`이 모두 `null`이다 |
 | `woken` | 깨 | true | 깨웠다(탭이 없어도, 보류 풀기 저장 오류여도 `true`) |
 | `refused` | 재·깨 | false | 거절. 아무것도 바뀌지 않았다 |
 | `failed` | 재·깨 | false | 실행 실패. `code`에 따라 일부가 바뀌었을 수 있다 |
@@ -400,7 +415,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | --- | --- | --- | --- |
 | `handoff-failed` | 재 | — | 자기 세션 끄기를 분리된 프로세스로 넘기지 못함. 바뀐 것 없음 |
 | `stop-failed` | 재 | `error` | 세션을 끄지 못함. 바뀐 것 없음 |
-| `record-failed` | 재 | `sessionStopped`·`heldWorks`·`error`·`conversation`·`cwd`·`recover` | 세션은 껐는데 잠재움 기록을 못 씀 — 잠든 것으로 보이지 않는다(목록에 없다) |
+| `record-failed` | 재 | 세션을 끈 뒤: `sessionStopped: true`·`heldWorks`(보류로 남은 업무)·`error`·`conversation`·`cwd`·`recover`(같은 대화로 다시 여는 명령). 이미 꺼져 있던 역할: `sessionStopped: false`·`heldWorks: []` 둘뿐 | 잠재움 기록을 못 씀 — 잠든 것으로 보이지 않는다(목록에 없다). `sessionStopped: true`면 세션은 꺼졌고, `false`면 이번 명령이 끈 것도 바꾼 것도 없다 |
 | `record-failed` | 깨 | `sessionClosed`(닫음 `true` · 닫지 않음 `false` · 확인 못 함 `null`), `error` | 세션은 만들었는데 시작 기록을 못 씀 |
 | `start-failed` | 깨 | `error` | 새 세션을 만들지 못함 |
 | `usage` | 재·깨 | — | 인자 오류. `results` 없이 객체 하나(`kadan sleep --list`에 이름·`--force`를 같이 준 경우 포함) |
@@ -450,6 +465,9 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
   | 확인이 오류로 끝남 | `wake-check-failed`(`forceable: true`) | `wake-check-failed` | `unknown`(`wakeable: null`) |
   | 실행 모델 설정이 없음 | `wake-check-failed`(`check: runner`) | `runner-unregistered` + `reason: settings-missing` | `unknown`(`check: runner`) |
   | 이미 그 상태임 | `already-asleep`(성공) | `already-alive`(거절) | — |
+
+  "대화 저장 파일이 없음" 줄은 없음이 확정일 때만이다. 권한이 없어 저장 폴더를 볼 수 없으면 셋 모두 "확인이 오류로 끝남" 줄
+  (`check: stored`)이다.
 
 - **목록의 `waitingQuestions`와 재우기 거절 `waiting-questions`의 `count`는 다를 수 있다.** 재우기 판정은 답을 요청한 발령도 세고,
   목록·오늘 패널·맥 알림은 세지 않는다.

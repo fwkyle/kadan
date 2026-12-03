@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {readLedgerIncremental} from '../src/ledger-incremental.mjs';
 import {createWallServer} from '../src/wall.mjs';
@@ -15,6 +15,7 @@ import {createDashboardReaders} from '../src/commands/tree-wall.mjs';
 import {planHierarchyPrune} from '../src/hierarchy-prune.mjs';
 import {TEAM, AUD, EMAIL, HOST, makeKey, sign} from './helpers/access-jwt-fixture.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
+import {chmodDenies} from './helpers/chmod-denied.mjs';
 
 // 잠재우기 PR-3 기대값 표(exec-81c74bb3 evidence/pr3-expectation-table.md)의 (가)·(나)·(마)를 줄 번호대로 단언한다.
 // 시험 이름 앞의 [G1]·[W3]·[C1]·[X5]가 표의 줄이다. 원장·서버는 진짜(격리 홈·빈 포트), 설정·세션·파일 확인은 가짜다.
@@ -465,13 +466,17 @@ test('[C4] 원장이 10배여도 변화 없는 조회의 셈은 같고, 역할�
   assert.deepEqual([b.stats.scanned, b.stats.mail, b.stats.ledger], [0, 0, 0]);
 });
 
-test('[C8-2] 10분 안전망이 지나면 전체를 다시 훑고 우편 상태를 1번 만든다', () => {
+// 10분 안전망이 다시 하는 것은 "받은 원장 배열을 처음부터 다시 훑기"와 우편 상태 만들기다(2라운드 F5).
+// 여기서 세는 full·ledger는 원장 판독기를 부른 횟수다. 대시보드 서버의 판독기는 증분(readLedgerIncremental)이라
+// 그 안에서 SQLite를 처음부터 다시 읽지 않고, 기억한 대화 파일 경로도 버리지 않는다(경로는 요청마다 다시 확인한다 — C7).
+test('[C8-2] 10분 안전망이 지나면 원장 배열 전체를 다시 훑고 우편 상태를 1번 만든다 — 증분 판독기·경로 기억은 이어 쓴다', () => {
   const w = world();
   nap(w, 'app-작업자');
   w.measure();
   w.state.now += 10 * 60_000;
   const full = w.measure();
   assert.deepEqual([full.stats.full, full.stats.ledger, full.stats.mail, full.stats.scanned], [1, 1, 1, 2]);
+  assert.deepEqual([full.calls.exists, full.calls.globs], [1, 0], '기억한 경로를 그대로 쓴다(글롭으로 다시 찾지 않는다)');
   assert.deepEqual([w.measure().stats.full, w.measure().stats.scanned], [0, 0]);
 });
 
@@ -690,4 +695,107 @@ test('[G15] 대시보드 명령이 쓰는 판독기 묶음(createDashboardReader
   assert.deepEqual(body.sleeping.map(item => [item.role, item.children]),
     [['app-감독', {total: 2, live: 1, sleeping: 0}]]);
   assert.equal(listed, 1);
+});
+
+// ── 2라운드 수정(exec-1bef2edf)의 기대값 표 F1~F7. 시험 이름 앞의 [F1]·[F3]이 그 표의 줄이다 ──
+// F1은 가짜 함수가 아니라 실제 임시 폴더의 권한으로 한다: 대화 파일 찾기·존재 확인·작업 폴더 확인이 기본값 그대로다.
+function realStore() {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-sleeping-store-')));
+  const projects = path.join(root, 'projects'), project = path.join(projects, 'app-example');
+  const cwd = path.join(root, 'work'), file = path.join(project, `${conv(1)}.jsonl`);
+  fs.mkdirSync(project, {recursive: true});
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(file, '{}\n');
+  const settings = settingsWith();
+  settings.runners.claude.conversation.stored = path.join(projects, '*', '{conversation}.jsonl');
+  return {root, projects, project, cwd, file, settings};
+}
+const wakeShape = item => ({wakeable: item.wakeable, storedChecked: item.storedChecked,
+  code: item.wakeBlock?.code ?? null, forceable: item.wakeBlock?.forceable ?? null,
+  details: item.wakeBlock?.details ?? null});
+const AWAKE = {wakeable: true, storedChecked: true, code: null, forceable: null, details: null};
+
+test('[F1][F1-2][F1-3] 대화 파일이 든 폴더에 권한이 없으면 "없음"이 아니라 확인 필요다 — 권한이 돌아오면 true, 옮겨지면 false', async t => {
+  const store = realStore();
+  if (!chmodDenies(store.project)) return t.skip('권한 000이 막지 않는 환경이다(root)');
+  const home = makeHome();
+  nap({home, files: new Set()}, 'app-작업자', {cwd: store.cwd});
+  const read = createDashboardSleepingReader(home, {listSessions: () => [], settings: () => store.settings,
+    modelChoices: () => new Map([['opus-x', []]]), now: () => T0 + 3_600_000});
+  const server = await serve(home, {loadSleeping: read});
+  const item = async () => {
+    const response = await server.call(TARGET);
+    assert.equal(response.status, 200);
+    return JSON.parse(response.text).sleeping[0];
+  };
+  try {
+    assert.deepEqual(wakeShape(await item()), AWAKE, '권한이 있을 때');
+    assert.equal(read.info().globs, 1, '첫 조회에 글롭으로 찾아 경로를 기억한다');
+    // 파일이 든 폴더(기억한 경로의 존재 확인이 막힌다)와 그 위 나열 폴더(글롭의 폴더 나열이 막힌다) 둘 다 본다.
+    for (const dir of [store.project, store.projects]) {
+      fs.chmodSync(dir, 0);
+      let denied;
+      try { denied = await item(); } finally { fs.chmodSync(dir, 0o700); }
+      assert.deepEqual(wakeShape(denied), {wakeable: null, storedChecked: false, code: 'unknown', forceable: false,
+        details: {check: 'stored', error: 'EACCES'}}, `F1 ${path.basename(dir)}`);
+      assert.match(denied.wakeBlock.message, /^깨울 수 있는지 확인하지 못했다\(stored: EACCES\)$/);
+      const globs = read.info().globs;
+      assert.deepEqual(wakeShape(await item()), AWAKE, `F1-2 ${path.basename(dir)}: 권한을 되돌리면 깨울 수 있다`);
+      assert.equal(read.info().globs, globs, 'F1-2: 기억한 경로만 다시 본다(글롭으로 다시 찾지 않는다)');
+    }
+    fs.renameSync(store.file, path.join(store.root, 'moved.jsonl'));
+    assert.deepEqual(wakeShape(await item()), {wakeable: false, storedChecked: true, code: 'conversation-file-missing',
+      forceable: false, details: {reason: 'file-missing'}}, 'F1-3: 없음이 확정이면 지금처럼 거절이다');
+  } finally {
+    for (const dir of [store.projects, store.project]) fs.chmodSync(dir, 0o700);
+    server.close();
+  }
+});
+
+test('[F3][F3-2] 옛 원장 영역에 종류(kind) 없는 줄이 있으면 손상이다 — 살아 있는 판독기도 503, broken 줄과 같은 판정', async () => {
+  for (const row of [{t: '2026-12-01T00:06:00Z'}, {broken: true, line: 7}]) {
+    const w = world();
+    nap(w, 'app-작업자');
+    const server = await serve(w.home, {loadSleeping: w.read});
+    try {
+      const ok = await server.call(TARGET);
+      assert.deepEqual([ok.status, JSON.parse(ok.text).sleeping.length], [200, 1]);
+      // F3-2: 종류가 있는 옛 줄은 정상이다 — 응답도 ETag도 그대로다.
+      appendStream(w.home, 'ledger.jsonl', {kind: 'note', by: 'watch', text: '옛 줄', t: '2026-12-01T00:05:00Z'});
+      const same = await server.call(TARGET, {headers: {'if-none-match': ok.headers.etag}});
+      assert.deepEqual([same.status, same.headers.etag], [304, ok.headers.etag], JSON.stringify(row));
+      appendStream(w.home, 'ledger.jsonl', row);
+      const bad = await server.call(TARGET);
+      assert.deepEqual([bad.status, bad.headers['cache-control']], [503, 'no-store'], JSON.stringify(row));
+      assert.match(bad.text, /^저장소 확인 불가: 원장 손상/);
+      assert.equal((await server.call(`${TARGET}?fresh`)).status, 503, '다시 물어도 손상이다');
+    } finally { server.close(); }
+  }
+});
+
+test('[F4] 같은 시각이면 이름은 JS 기본 문자열 비교(UTF-16 코드 단위) 오름차순이다 — 이모지가 전각 글자보다 먼저', () => {
+  const wide = 'app-Ａ', emoji = 'app-\u{1F600}';
+  const w = world();
+  nap(w, wide, {at: 10, n: 1});
+  nap(w, emoji, {at: 10, n: 2});
+  nap(w, 'app-a', {at: 10, n: 3});
+  assert.deepEqual(w.items().map(item => item.role), ['app-a', emoji, wide]);
+  // 코드 포인트 순이면 U+FF21이 U+1F600보다 먼저다. 약속한 순서는 그것이 아니라 코드 단위(D83D < FF21) 순이다.
+  assert.equal(wide.codePointAt(4) < emoji.codePointAt(4), true);
+  assert.equal(emoji < wide, true);
+});
+
+test('[F7][X9] 관계표가 등록된 적 없으면 하위 없음이 확정이라 세 수가 0이다 — 세션 목록을 읽지 못해도 같다', () => {
+  const w = world();
+  nap(w, 'app-작업자');
+  assert.deepEqual([w.one('app-작업자').parent, w.one('app-작업자').children], [null, {total: 0, live: 0, sleeping: 0}]);
+  w.state.sessions = new Error('세션 조회 실패');
+  assert.deepEqual(w.one('app-작업자').children, {total: 0, live: 0, sleeping: 0}, 'F7: 세션 목록 실패와 무관하다');
+  assert.equal(w.calls.hierarchy, 0, '등록된 관계표가 없으면 관계표 파일을 읽지 않는다');
+  // X9: 관계표는 등록됐는데 그 표에 없는 잠든 역할 — parent는 null, children은 셋 다 0.
+  const x = world();
+  table(x, {'app-감독': '@user', 'app-작업자': 'app-감독'});
+  nap(x, 'app-밖', {n: 2});
+  x.state.sessions = ['kadan-app-작업자'];
+  assert.deepEqual([x.one('app-밖').parent, x.one('app-밖').children], [null, {total: 0, live: 0, sleeping: 0}]);
 });

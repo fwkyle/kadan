@@ -21,6 +21,8 @@ import {conversationOf} from '../src/conversation-ref.mjs';
 import {commandWords} from '../src/ai-identity.mjs';
 import {SHORT_LIST} from '../src/command-help.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
+import {chmodDenies} from './helpers/chmod-denied.mjs';
+import {defaultStored} from '../src/sleep-check.mjs';
 
 // 잠재우기 PR-1 1라운드 검수(exec-d18167ed·exec-dbf44dde)가 찾은 결함의 재현을 기대 동작으로 뒤집어 옮긴 시험이다.
 // 시험 이름 앞의 [검수 실행 앞 8자리-번호]가 판정표의 지적 ID다. 실제 tmux 꼴은 stop-reopen-tmux.test.mjs에 있다.
@@ -510,4 +512,46 @@ test('[54c77c4b-2] README 명령 표의 앞 9줄은 kadan help의 짧은 목록�
   for (const name of ['sleep', 'wake']) {
     assert.ok(rows.findIndex(row => row.startsWith(`| \`kadan ${name} <역할>\` |`)) >= SHORT_LIST.length, name);
   }
+});
+
+// PR-3 2라운드(exec-1bef2edf) F2: 대화 저장 폴더의 권한 오류는 "저장 파일 없음"이 아니라 "확인 필요"다. 실제 폴더 권한으로 본다.
+test('[F2] 살아 있는 역할·꺼진 역할: 대화 저장 폴더에 권한이 없으면 file-missing이 아니라 wake-check-failed(stored)다', t => {
+  const w = world();
+  const store = path.join(w.home, 'store');
+  fs.mkdirSync(store);
+  if (!chmodDenies(store)) return t.skip('권한 000이 막지 않는 환경이다(root)');
+  fs.writeFileSync(path.join(store, 'review-conversation.jsonl'), '{}');
+  const settings = settingsWith();
+  settings.runners.codex.conversation = {kind: 'open-file', pattern: '/sessions/(review-[a-z]+)\\.jsonl$',
+    stored: path.join(store, '{conversation}.jsonl')};
+  w.deps.settings = () => settings;
+  const base = {paneInfo: () => ({panePid: '101'}), processTree: () => [{pid: 101, ppid: 1, args: CODEX}],
+    openFiles: () => ['/sessions/review-conversation.jsonl']};
+  // 조회와 저장 확인 모두 명령이 쓰는 실제 함수다(sleepDeps의 기본값과 같다).
+  w.deps.lookup = input => sleepCommand.sleepLookup(input, base);
+  w.deps.stored = defaultStored;
+  const shape = item => ({result: item.result, code: item.code, forceable: item.forceable, details: item.details});
+  const unsure = {result: 'refused', code: 'wake-check-failed', forceable: true,
+    details: {check: 'stored', error: 'EACCES'}};
+  fs.chmodSync(store, 0);
+  try {
+    assert.deepEqual(shape(w.run()), unsure, '살아 있는 역할: 번호는 찾았고 저장 확인만 못 했다');
+    assert.equal(w.floor.alive(w.session), true, '거절이면 끄지 않는다');
+    assert.equal(w.stops().length, 0);
+    // 일반 stop이 쓰는 조회(느슨한 기본)의 결과는 그대로다.
+    const forStop = stopConversationFields({session: w.session, entries: readLedger(w.home), floorName: 'tmux',
+      readSettings: () => settings, deps: base});
+    assert.deepEqual(forStop, {conversationMissing: 'undetermined', conversationStart: startDigest(w.first)});
+    const forced = w.run(true);
+    assert.equal(forced.result, 'slept', '확인 필요는 지금 규칙대로 --force로 넘는다');
+    assert.deepEqual([w.last().conversation, w.last().sleepForced], ['review-conversation', ['wake-check-failed']]);
+    // 꺼진 역할(잠재움으로 기록만): 같은 저장 확인이 같은 분류를 낸다.
+    const gone = world();
+    assert.equal(gone.plainStop().ok, true);
+    gone.deps.settings = () => settings;
+    gone.deps.stored = defaultStored;
+    assert.deepEqual(shape(gone.run()), unsure, '꺼진 역할');
+    assert.equal(gone.stops().length, 1, '거절이면 원장이 바뀌지 않는다');
+  } finally { fs.chmodSync(store, 0o700); }
+  // 없음이 확정(저장 파일 없음)인 쪽은 위 [d18167ed-3]이 그대로 본다(no-conversation·file-missing).
 });
