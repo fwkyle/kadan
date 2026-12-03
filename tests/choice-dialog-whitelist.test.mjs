@@ -141,13 +141,12 @@ test('B: 계정 창으로 본 뒤 다시 읽은 화면이 비었거나 공백뿐
 });
 
 // ---- C ----
-test('C: 마지막 Enter 뒤 창 제목이 화면에 남아 있거나 화면 끝이 정상 입력창이 아니면 성공으로 닫지 않는다', async () => {
+test('C: 마지막 Enter 뒤 창 제목이 화면에 남아 있거나 화면 끝이 정상 입력창도 일하는 표시도 아니면 성공으로 닫지 않는다', async () => {
   const cases = {
     '제목 위에 옛 작업 표시(재검수 3)': ['✻ Working… (2s)', '', TITLE_CONFIRM].join('\n'),
     '제목 일부 + 아래에 작업 표시': [TITLE_CONFIRM, '', '✻ Working… (2s)'].join('\n'),
     '제목이 남은 채 입력창이 그려짐': `${TITLE_CONFIRM}\n\n${DONE}`,
     '계정 창 제목이 남은 채 입력창': `${TITLE_ACCOUNT}\n\n${DONE}`,
-    '작업 표시만 있고 입력창 없음': '⏺ 이어서 진행합니다.\n\n✻ Working… (2s)',
     '입력창 없이 글만': '⏺ 복사를 준비합니다.',
     '입력창 줄은 있으나 가로선 사이가 아님': '⏺ 이어서 진행합니다.\n\n❯ ',
     '입력창 아래에 또 다른 글': `${DONE}\n\n⏺ 추가 출력\n  계속되는 글`,
@@ -161,12 +160,14 @@ test('C: 마지막 Enter 뒤 창 제목이 화면에 남아 있거나 화면 끝
   }
 });
 
-test('C: 창 제목이 없고 화면 끝이 정상 입력창이면 accepted — 일하는 중이어도, 입력창에 추천 문구가 보여도 같다', async () => {
+test('C: 창 제목이 없고 화면 끝이 정상 입력창이거나 일하는 표시(입력창이 안 그려졌어도)면 accepted — 입력창에 추천 문구가 보여도 같다', async () => {
   const cases = {
     '빈 입력창': DONE,
     '일하는 표시 + 입력창': '⏺ 이어서 진행합니다.\n\n✻ Cogitating… (3s · ↓ 12 tokens)\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on',
     '입력창에 추천 문구': '⏺ 이어서 진행합니다.\n\n────────\n❯ Try "fix lint errors"\n────────\n  ? for shortcuts',
     '바닥글 없는 입력창': '⏺ 이어서 진행합니다.\n\n────────\n❯ \n────────',
+    // 복사한 세션이 곧바로 일을 이어 가면 입력창 없이 응답 생성 줄만 보일 수 있다(12-03).
+    '일하는 표시만 있고 입력창 없음': '⏺ 이어서 진행합니다.\n\n✻ Working… (2s)',
   };
   for (const [name, after] of Object.entries(cases)) assert.equal((await pane({afterSecondEnter: after}).execute()).result, 'accepted', name);
 });
@@ -385,6 +386,43 @@ test('F: 복사 완료 뒤 정상 입력창(❯) 바로 위가 Claude 세션 제
     const screen = ['⏺ 이어서 진행합니다.', '', '· Swirling… (4s · ↓ 200 tokens)', '', titleRule, '❯', BOTTOM_RULE, AFTER_FOOTER].join('\n');
     assert.equal(dialogs.normalPromptAtEnd(screen), true, name);
   }
+});
+
+// 제목이 길어 폭을 채우면 제목 가로선이 앞 가로선 1칸(`─ 제목 ─`)이 된다(2026-12-03 실측: 두 사고 역할). 가짜 제목, 글자 수·모양만 실측과 같다.
+const TITLE_ONE_DASH = '─ qa-top → qa-boss 가짜 세션 제목입니다 · fake/repo-branch 설명이 길어 폭을 꽉 채우는 제목 줄 ─';
+const IDLE_BOX = ['❯', BOTTOM_RULE, AFTER_FOOTER];
+
+test('F: 앞 가로선 1칸 제목(`─ 제목 ─`)이 입력창 바로 위에 있어도 정상 입력창이다 — 빈 입력창·응답 생성 중 모두, 공용 isClaudeTitleRule은 그대로 거절', async () => {
+  // (a) 빈 입력창
+  const idle = ['⏺ 이어서 진행합니다.', '', TITLE_ONE_DASH, ...IDLE_BOX].join('\n');
+  assert.equal(dialogs.normalPromptAtEnd(idle), true);
+  // (b) 응답 생성 중(입력창도 같이 그려진 화면)
+  const working = ['⏺ 이어서 진행합니다.', '', '✻ Puzzling… (4s · ↓ 200 tokens)', '', TITLE_ONE_DASH, ...IDLE_BOX].join('\n');
+  assert.equal(dialogs.normalPromptAtEnd(working), true);
+  for (const [name, after] of Object.entries({'빈 입력창': idle, '응답 생성 중': working})) {
+    const p = pane({afterSecondEnter: after});
+    const outcome = await p.execute();
+    assert.deepEqual([outcome.result, outcome.reason], ['accepted', 'copy-continue'], name);
+  }
+  // 공용 함수는 바꾸지 않았다(한도 감지와 같이 쓴다).
+  assert.equal(isClaudeTitleRule(TITLE_ONE_DASH), false);
+  // 옛 창 제목이 위에 남아 있어도 그 아래 정상 입력창이 다시 그려졌으면 지금 열린 창이 아니다(2칸 제목과 같은 취급).
+  assert.equal(dialogs.choiceDialog([S.accountDialog({marked: 0}), '', TITLE_ONE_DASH, ...IDLE_BOX].join('\n')), null);
+});
+
+test('F: 앞 가로선 1칸 제목은 입력창 바로 위 한 줄일 때만 쓴다 — 본문 중간의 `─ … ─`·대화 머리표·입력 기호·끝 가로선 없음·입력창 아래 가로선 없음은 거절', () => {
+  const box = [BOTTOM_RULE, AFTER_FOOTER];
+  const cases = {
+    '본문 중간의 ─ 무엇 ─ 줄 + 본문 줄 + 입력창': ['─ 무엇 ─', '  본문 줄', '❯', ...box],
+    '제목 줄과 입력창 사이에 빈 줄': ['─ 무엇 ─', '', '❯', ...box],
+    '가로선 안 대화 머리표': ['─ ⏺ 모르는 응답 ─', '❯', ...box],
+    '가로선 안 입력 기호': ['─ ❯ 1. Yes ─', '❯', ...box],
+    '가로선 안 번호 선택지': ['─ 1. Option ─', '❯', ...box],
+    '끝 가로선 없음': ['─ 가짜 제목입니다', '❯', ...box],
+    '제목 글자 없음': ['─ ─', '❯', ...box],
+    '입력창 아래 가로선 없음': [TITLE_ONE_DASH, '❯', AFTER_FOOTER],
+  };
+  for (const [name, lines] of Object.entries(cases)) assert.equal(dialogs.normalPromptAtEnd(lines.join('\n')), false, name);
 });
 
 test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·일반 모르는 줄·창 잔존·아래 가로선 없음은 계속 거절한다', async () => {
