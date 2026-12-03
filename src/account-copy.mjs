@@ -14,8 +14,10 @@
 //    기본 선택은 `Go Back`이라 ❯를 `Continue`로 옮긴다(위/아래 중 필요한 쪽 1번). `Continue`는 창이 뜬 뒤 0.5초 동안 눌리지 않으므로
 //    (실행 파일의 armAfterMs 500) 창을 처음 본 뒤 그보다 오래 기다리고, ❯가 `Continue`에 있는 것을 다시 읽어 확인한 뒤에만 Enter.
 //    확인 창을 알아보지 못하면(다른 모양·다른 판, 모르는 줄이 낀 창) 넘어간 것으로 치지 않고 failed다 — 그 화면의 모양을 표본으로 남겨 사람이 본다.
-//  끝 확인: 화면에 계정 창·확인 창 제목이 한 줄도 없고 화면 끝이 정상 입력창(가로선 사이의 ❯)일 때만 accepted다. 작업 표시는 근거로 쓰지 않는다
-//    (창 위에 남은 옛 표시와 가를 수 없다). 일부만 남은 화면·모르는 화면은 기다렸다가 끝까지 그대로면 failed다(성공으로 닫지 않는다).
+//  끝 확인: 화면 끝에 계정 창·확인 창 제목이 없고(choiceDialog) (1) 화면에 창의 흔적이 한 줄도 없이 화면 끝이 정상 입력창(가로선 사이의 ❯)이거나
+//    (2) 화면 끝에 일하는 표시(응답 생성 중, src/watch-status-line.mjs의 readStatusLine)가 있을 때 accepted다 — 복사한 세션이 곧바로 일을 이어 가는 경우.
+//    (2)는 창 제목 검사를 통과한 뒤에만 본다: 창이 남아 있으면 위쪽 기록에 일하는 표시가 있어도 성공이 아니다. 그 밖의 일부만 남은 화면·모르는 화면은
+//    기다렸다가 끝까지 그대로면 failed다(성공으로 닫지 않는다).
 //
 // 판정 원칙(2026-12-01 재검수 뒤): 누름은 덩어리 전체가 아는 줄뿐일 때만(strict), 막기·알림은 넓게, 성공은 긍정 근거만, 표본 글자는 strict만.
 //
@@ -28,6 +30,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { accountSwitchDialog, accountCopyConfirm, choiceDialog, dialogSample, normalPromptAtEnd } from "./choice-dialog.mjs";
+import { readStatusLine } from "./watch-status-line.mjs";
 
 export const ACCOUNT_COPY_OFF = "account-copy.off";
 // 2단계 창의 Continue가 눌리기 시작하는 시간(실행 파일 값 500ms)에 여유를 더한 값. 창을 처음 본 뒤 이만큼 지나야 Enter를 보낸다.
@@ -47,7 +50,7 @@ const SCREEN_CHANGED = "KADAN_ACCOUNT_SCREEN_CHANGED";
 //                      verify가 던지면 보내지 않는다. 검사에 걸리면 던진다(error.code).
 //   paneLive()         같은 세션·같은 pane PID·살아 있는 pane이면 true.
 //   attempt()          첫 키 직전에 한 번 부른다(원장에 시도를 남긴다). 던지면 키를 보내지 않는다 — 세대당 1회를 기록 없이 넘기지 않는다.
-//   previousAccepted   같은 세대의 직전 accepted 기록의 { from, to } 또는 null. 다시 읽은 화면의 (from, to)가 이와 같으면 키를 보내지 않고 already-attempted.
+//   previousAccepted   같은 세대의 직전 accepted(또는 result-unconfirmed) 기록의 { from, to } 또는 null. 다시 읽은 화면의 (from, to)가 이와 같으면 키를 보내지 않고 already-attempted.
 //   sleep(ms)          기다림(Promise). now() 지금 시각(ms).
 export async function autoCopyAccount({ home, read, key, paneLive, attempt = () => {}, sleep, now = Date.now,
   previousAccepted = null,
@@ -175,6 +178,12 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
     if (normalPromptAtEnd(text)) {
       // 평소 화면으로 돌아왔다. 그 화면의 글은 표본으로 남기지 않는다.
       screens.after = "(입력창이 돌아옴 — 화면 글은 저장하지 않음)";
+      return outcome("accepted", "copy-continue");
+    }
+    // 복사한 세션이 곧바로 일을 이어 가면 화면은 입력창이 아니라 응답 생성 줄로 넘어간다. 창 제목이 화면 끝에 없음(위 두 검사)을 본 뒤에,
+    // 화면 끝의 일하는 표시(readStatusLine, 감시가 쓰는 같은 판정)가 있으면 창이 닫히고 일이 이어진 것이다(reason은 그대로 copy-continue).
+    if (readStatusLine(text).kind === "working") {
+      screens.after = "(응답 생성 중 — 화면 글은 저장하지 않음)";
       return outcome("accepted", "copy-continue");
     }
   }

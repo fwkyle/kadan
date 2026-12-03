@@ -141,13 +141,12 @@ test('B: 계정 창으로 본 뒤 다시 읽은 화면이 비었거나 공백뿐
 });
 
 // ---- C ----
-test('C: 마지막 Enter 뒤 창 제목이 화면에 남아 있거나 화면 끝이 정상 입력창이 아니면 성공으로 닫지 않는다', async () => {
+test('C: 마지막 Enter 뒤 창 제목이 화면에 남아 있거나 화면 끝이 정상 입력창도 일하는 표시도 아니면 성공으로 닫지 않는다', async () => {
   const cases = {
     '제목 위에 옛 작업 표시(재검수 3)': ['✻ Working… (2s)', '', TITLE_CONFIRM].join('\n'),
     '제목 일부 + 아래에 작업 표시': [TITLE_CONFIRM, '', '✻ Working… (2s)'].join('\n'),
     '제목이 남은 채 입력창이 그려짐': `${TITLE_CONFIRM}\n\n${DONE}`,
     '계정 창 제목이 남은 채 입력창': `${TITLE_ACCOUNT}\n\n${DONE}`,
-    '작업 표시만 있고 입력창 없음': '⏺ 이어서 진행합니다.\n\n✻ Working… (2s)',
     '입력창 없이 글만': '⏺ 복사를 준비합니다.',
     '입력창 줄은 있으나 가로선 사이가 아님': '⏺ 이어서 진행합니다.\n\n❯ ',
     '입력창 아래에 또 다른 글': `${DONE}\n\n⏺ 추가 출력\n  계속되는 글`,
@@ -161,12 +160,14 @@ test('C: 마지막 Enter 뒤 창 제목이 화면에 남아 있거나 화면 끝
   }
 });
 
-test('C: 창 제목이 없고 화면 끝이 정상 입력창이면 accepted — 일하는 중이어도, 입력창에 추천 문구가 보여도 같다', async () => {
+test('C: 창 제목이 없고 화면 끝이 정상 입력창이거나 일하는 표시(입력창이 안 그려졌어도)면 accepted — 입력창에 추천 문구가 보여도 같다', async () => {
   const cases = {
     '빈 입력창': DONE,
     '일하는 표시 + 입력창': '⏺ 이어서 진행합니다.\n\n✻ Cogitating… (3s · ↓ 12 tokens)\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on',
     '입력창에 추천 문구': '⏺ 이어서 진행합니다.\n\n────────\n❯ Try "fix lint errors"\n────────\n  ? for shortcuts',
     '바닥글 없는 입력창': '⏺ 이어서 진행합니다.\n\n────────\n❯ \n────────',
+    // 복사한 세션이 곧바로 일을 이어 가면 입력창 없이 응답 생성 줄만 보일 수 있다(12-03).
+    '일하는 표시만 있고 입력창 없음': '⏺ 이어서 진행합니다.\n\n✻ Working… (2s)',
   };
   for (const [name, after] of Object.entries(cases)) assert.equal((await pane({afterSecondEnter: after}).execute()).result, 'accepted', name);
 });

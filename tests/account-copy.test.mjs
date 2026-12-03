@@ -78,6 +78,46 @@ test('정상: 아래 화살표 2번 → Enter → (확인 창) 위 화살표 1�
   assert.doesNotMatch(result.screens.after, /이어서 진행합니다/u);
 });
 
+// ---- 끝 확인: 진행 표시도 성공(2026-12-03) ----
+// 복사한 세션이 곧바로 일을 이어 가면 화면은 입력창이 아니라 응답 생성 줄로 넘어간다. 그 화면을 성공으로 본다.
+test('끝 확인 (a): Continue 뒤 화면 끝이 응답 생성 중이면 입력창이 안 그려졌어도 accepted(reason 그대로 copy-continue), 화면 글은 표본에 남기지 않는다', async () => {
+  for (const [name, after] of Object.entries({
+    '진행 줄만': '⏺ 이어서 진행합니다.\n\n✻ Puzzling… (2s)',
+    '도구 실행 줄': '⏺ 이어서 진행합니다.\n\n✻ Cogitating… (3s · ↓ 12 tokens)\n',
+  })) {
+    const {pane, deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['accepted', 'copy-continue'], name);
+    assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter'], name);
+    assert.match(result.screens.after, /응답 생성 중[\s\S]*화면 글은 저장하지 않음/u, name);
+    assert.doesNotMatch(result.screens.after, /이어서 진행합니다|Puzzling|Cogitating/u, name);
+    onlySafeEnters(pane);
+  }
+});
+
+test('끝 확인 (b): 일하는 표시가 있어도 계정 창·확인 창이 화면 끝에 남아 있으면 accepted가 아니다', async () => {
+  const cases = {
+    '확인 창 위에 옛 일하는 표시': ['✻ Puzzling… (2s)', '', S.copyConfirm({account: S.NOW, marked: 0})].join('\n'),
+    '계정 창 위에 옛 일하는 표시': ['✻ Puzzling… (2s)', '', S.accountDialog({})].join('\n'),
+  };
+  const wanted = {'확인 창 위에 옛 일하는 표시': 'prompt-remains', '계정 창 위에 옛 일하는 표시': 'returned-to-account-dialog'};
+  for (const [name, after] of Object.entries(cases)) {
+    const {pane, deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.equal(result.result, 'failed', name);
+    assert.equal(result.reason, wanted[name], name);
+    assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter'], `${name}: 더 누르지 않는다`);
+    onlySafeEnters(pane);
+  }
+});
+
+test('끝 확인 (c): 입력창도 일하는 표시도 아닌 화면은 끝까지 그대로면 여전히 failed(result-unconfirmed)다', async () => {
+  const {deps} = fakePane({after: '⏺ 복사를 준비합니다.\n  계속되는 글'});
+  const result = await autoCopyAccount(deps);
+  assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed']);
+  assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter']);
+});
+
 test('❯가 이미 Copy 줄에 있으면 1단계 화살표는 0번이다', async () => {
   const {pane, deps} = fakePane({marked: 2});
   const result = await autoCopyAccount(deps);
