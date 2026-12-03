@@ -1006,15 +1006,15 @@ test('P1 (다) 남은 기록을 쓰지 못하면 설정을 바꾸지 않고 거�
 });
 
 test('P1 설정 교체 전 중단: 남은 기록이 지금 파일과 맞지 않으면 버리고 정상으로 진행한다(가짜 사건을 채우지 않는다)', () => {
-  // 교체 전에 끊겼다: 설정은 그대로이고 남은 기록(revision이 파일보다 큼)만 있다 → 버리고 정상 이주·되돌리기.
-  for (const op of OPERATIONS.filter(item => ['이주', '되돌리기'].includes(item.name))) {
+  // 교체 전에 끊겼다: 설정은 그대로이고 남은 기록(revision이 파일보다 큼)만 있다 → 버리고 정상으로 한다(네 동작).
+  for (const op of OPERATIONS) {
     const home = op.make(), revision = fileJson(home).revision, recorded = settingsEvents(home).length, text = fileText(home);
     assert.match(cutAtReplace(home, 'before', () => attempt(home, op.flags(revision))).error?.message ?? '', /중단\(주입\)/, op.name);
     assert.equal(fileText(home), text, `${op.name}: 설정은 교체되지 않았다`);
     assert.equal(JSON.parse(fs.readFileSync(pendingFile(home), 'utf8')).revision, revision + 1, op.name);
     const out = run(home, op.flags(revision));
     assert.deepEqual([out.revision, out.refilled], [revision + 1, undefined], `${op.name}: 채우기가 아니라 정상 실행이다`);
-    assert.deepEqual(settingsEvents(home).slice(recorded).map(eventLine), [[op.action, revision + 1, false, false]], op.name);
+    assert.deepEqual(settingsEvents(home).slice(recorded).map(eventLine), [[op.action, revision + 1, false, op.cleanup]], op.name);
     assert.equal(fs.existsSync(pendingFile(home)), false, op.name);
   }
   // 교체 전에 끊긴 기록이 남은 채 다른 쓰기가 그 revision을 가져갔다 → 그 revision의 이주 사건을 지어내지 않는다.
@@ -1072,4 +1072,18 @@ test('P3 남은 기록 파일은 늘 권한 600이다: 임시 파일·최종 파
   const kept = JSON.parse(fs.readFileSync(pendingFile(home), 'utf8'));
   assert.deepEqual([kept.action, kept.revision, typeof kept.removed], ['migrate', REVISION + 1, 'object']);
   assert.equal(fs.existsSync(pendingTmp(home)), false);
+});
+
+test('P1 원장 기록이 실패한 이주의 남은 기록은 그 뒤 machine 칸의 출처 표시(migratedFrom)가 없어져도 버리지 않는다', () => {
+  // 남은 기록이 유효한지는 revision과 원장, machine 칸의 유무로만 본다. 출처 표시를 지우는 쓰기가 끼어도 빠진 이주 사건을 채운다.
+  const home = homeWith(opsShaped(), 'kadan-migrate-');
+  assert.match(attempt(home, WRITE, {record: failAlways}).error?.message ?? '', /원장 쓰기 실패/);
+  const value = fileJson(home);
+  delete value.machine.migratedFrom;
+  writeSettings(home, value);
+  const second = run(home, {revision: REVISION + 1, reason: '다시'});
+  assert.deepEqual([second.refilled, second.revision], [true, REVISION + 1]);
+  const [event] = settingsEvents(home);
+  assert.deepEqual(eventLine(event), ['migrate', REVISION + 1, true, false]);
+  assert.deepEqual(event.removed['B-x'].roles.watch, opsShaped().presets['B-x'].roles.watch);
 });
