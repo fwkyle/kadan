@@ -26,6 +26,14 @@ export function readActiveHierarchy(entries) {
   }
 }
 
+// 판정용 읽기(`kadan sleep`의 살아 있는 하위 확인). 관계표가 한 번도 등록되지 않았으면 null이고,
+// 등록된 파일을 읽지 못하면 던진다 — "하위 없음"과 "모름"을 가른다(2026-12-03 검수 d18167ed-4).
+export function readActiveHierarchyStrict(entries) {
+  const hierarchyPath = activeHierarchyPath(entries ?? []);
+  if (!hierarchyPath) return null;
+  return Object.fromEntries(parseHierarchy(JSON.parse(fs.readFileSync(hierarchyPath, "utf8"))));
+}
+
 function readTable(hierarchyPath) {
   const raw = fs.readFileSync(hierarchyPath, "utf8");
   const value = JSON.parse(raw);

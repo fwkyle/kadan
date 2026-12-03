@@ -32,6 +32,7 @@ function world() {
   appendLedger({kind: 'start', floor: 'tmux', role, session, cmd: CODEX, cwd, panePid: '100', roleProfile: 'supervisor', by: 'boss'}, home);
   const startOf = () => readLedger(home).findLast(entry => entry.kind === 'start' && entry.session === session);
   const sleepWith = {...sleepDeps(home, floor), settings: () => settingsWith(),
+    modelChoices: () => new Map([['gpt-6-sol', ['low']]]),
     lookup: () => ({conversation: ID, conversationStart: startDigest(startOf())}),
     statCwd: () => ({isDirectory: () => true}), stored: () => true, hierarchy: () => null, liveSessions: () => (alive ? [session] : []),
     confirmIdle: () => {}, handoverOpen: () => false, decisions: () => [], selfStop: {isSelf: () => false}, repoRoot: folder => folder,

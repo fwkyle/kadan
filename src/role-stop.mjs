@@ -17,7 +17,9 @@ import { readSettings } from "./runner-settings.mjs";
 import { sessionOwner, assertSessionOwner } from "./session-ownership.mjs";
 import { TARGETS, acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, markStopped, unmarkStopped, readReviveState } from "./revive.mjs";
 import { pendingCardsFor, buildStopLedgerEntry, closeStartedWindow } from "./cli-start-support.mjs";
-import { stopConversationFields, lookupDeps } from "./role-conversation.mjs";
+import { stopConversationFields, lookupDeps, launchStart } from "./role-conversation.mjs";
+import { startDigest } from "./secretary-resume.mjs";
+import { serverAbsent as tmuxServerAbsent } from "./floor-tmux.mjs";
 import { paneInfo } from "./commands/restart.mjs";
 import { isIntendedStop, isLifecycle, isSleepStop } from "./lifecycle-tail.mjs";
 
@@ -46,10 +48,14 @@ function ownedOpenWorks(role, entries, readWorks) {
 // - 잠재움 → 종료(`kadan stop <잠든 역할>`): sleep 없는 stop을 덧붙이고 앞 stop의 대화 번호·sleepHeldWorks를 옮겨 적는다.
 //   reopen은 마지막 stop의 번호로 열므로, 옮겨 적지 않으면 종료로 바꾼 순간 다시 열 수 없게 된다. 이때부터 24시간 뒤 관계표 정리 대상이다.
 // - 꺼짐 → 잠재움(`kadan sleep <꺼진 역할>`, sleep.record): 판정(sleep-check.mjs)이 다시 열 수 있다고 본 마지막 stop의 번호를 옮겨 적는다.
-//   판정이 본 stop(sleep.record.last)이 지금도 마지막 수명 사건일 때만 쓴다.
+//   판정이 본 stop(sleep.record.last)이 지금도 마지막 수명 사건일 때만 쓴다. 그 stop에 sleepHeldWorks가 있으면
+//   (잠재움 → 종료로 옮겨 적힌 것) 새 잠재움 줄로 다시 옮겨 적는다 — 안 그러면 깨울 때 그 업무를 풀지 못한다.
+// - 두 전환은 tmux 서버가 없어 세션 목록을 못 읽어도 된다(2026-12-03 검수 d18167ed-5): 마지막 역할을 끄면
+//   서버도 끝난다. 서버가 없다고 적극 확인된 때(serverAbsent)만 "세션 없음"으로 보고, 그 밖의 목록 실패와
+//   잠재움과 무관한 꺼짐 기록은 예전 그대로 거절한다.
 const RECHECKS = 3;
 const lifecycleOf = (entries, session) => entries.filter(e => isLifecycle(e) && e.session === session);
-function recordGoneStop({ role, session, home, floor, log, announce, sleep = null }) {
+function recordGoneStop({ role, session, home, floor, log, announce, sleep = null, serverAbsent = () => false }) {
   const refuse = (message) => ({ ok: false, code: 1, message, ...(sleep ? { kind: "refused" } : {}) });
   const already = (last) => {
     log(`이미 꺼짐으로 기록됨: ${session}${last.t ? ` (${last.t})` : ""} — 다시 기록하지 않습니다`);
@@ -61,12 +67,16 @@ function recordGoneStop({ role, session, home, floor, log, announce, sleep = nul
   try { sessionOwner(entries, session, role); } catch (error) { return refuse(error.message); }
   // 시작 기록이 없는 이름은 예전과 똑같이 거절한다(출력·종료 코드 불변).
   if (!entries.some(e => e?.kind === "start" && e.session === session)) return refuse(`세션 없음: ${session}`);
+  const seen = lifecycleOf(entries, session), last = seen.at(-1);
   try {
     if (floor.list({ strict: true }).some(s => s.session === session && s.alive !== false)) {
       return refuse(`세션 상태가 엇갈립니다: ${session} — 꺼짐으로 기록하지 않았습니다. 잠시 뒤 다시 치세요`);
     }
-  } catch (error) { return refuse(`세션 상태를 확인하지 못해 꺼짐으로 기록하지 않았습니다: ${error.message}`); }
-  const seen = lifecycleOf(entries, session), last = seen.at(-1);
+  } catch (error) {
+    let absent = false;
+    if (sleep || isSleepStop(last)) { try { absent = serverAbsent() === true; } catch { absent = false; } }
+    if (!absent) return refuse(`세션 상태를 확인하지 못해 꺼짐으로 기록하지 않았습니다: ${error.message}`);
+  }
   // 이미 그 상태인가: stop은 "잠재움이 아닌 일부러 끈 stop", sleep은 "잠재움 stop"이 마지막일 때다.
   const settled = e => (sleep ? isSleepStop(e) : isIntendedStop(e) && !isSleepStop(e));
   const done = e => (sleep ? { ok: true, session, windowIncomplete: false, alreadyAsleep: true } : already(e));
@@ -77,10 +87,12 @@ function recordGoneStop({ role, session, home, floor, log, announce, sleep = nul
       return refuse(`확인하는 사이 ${session}의 시작·종료 기록이 바뀌었습니다 — 잠재움으로 기록하지 않았습니다. 상태를 확인한 뒤 다시 치세요`);
     }
     // 시각을 여기서 정한다: 응답의 sleptAt과 원장의 t가 같은 값이어야 한다(원장 쓰기는 넘긴 t를 그대로 쓴다).
+    const carried = Array.isArray(last?.sleepHeldWorks) ? last.sleepHeldWorks : [];
     entry = { t: new Date().toISOString(), ...buildStopLedgerEntry({ role, session }), sessionGone: true, sleep: true,
       conversation: sleep.record.conversation, conversationStart: sleep.record.conversationStart,
       ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),
-      ...(sleep.forced?.length ? { sleepForced: sleep.forced } : {}) };
+      ...(sleep.forced?.length ? { sleepForced: sleep.forced } : {}),
+      ...(carried.length > 0 ? { sleepHeldWorks: carried } : {}) };
     message = null;
     extra = { sleepRecorded: true };
   } else if (isSleepStop(last)) {
@@ -124,7 +136,9 @@ function recordGoneStop({ role, session, home, floor, log, announce, sleep = nul
 // {ok: false, stopped: true, error} — 세션은 껐지만 창 정리·기록에서 예외가 났다(호출자가 다시 던지거나 보고한다).
 // {ok: true, session, handedOff: true, logPath} — 자기 세션이라 끄기부터를 분리된 프로세스에 넘겼다(selfStop 때만).
 // log는 stdout, warn은 stderr 줄이다. lookup은 시험에서 가짜 조회를 넣는 자리다.
-// sleep일 때만 거절에 kind가 붙는다(stop의 반환 모양은 그대로다): refused(끄기 전 확인) · handoff-failed · stop-failed(끄기 직전 확인·끄기 실패).
+// sleep일 때만 거절에 kind가 붙는다(stop의 반환 모양은 그대로다): refused(끄기 전 확인) · handoff-failed · stop-failed(끄기 직전 확인·끄기 실패)
+//   · generation-changed(판정이 본 세대가 아니다 — 시작 기록의 지문이나 pane PID가 그 사이 바뀌었다. 끄지 않는다).
+// serverAbsent: tmux 서버가 없음을 적극 확인하는 함수(시험 주입). 잠재움 ↔ 꺼짐 전환에서만 쓴다(recordGoneStop).
 // sleep(`kadan sleep`만 넘긴다, 본체는 commands/sleep.mjs): 잠재움으로 끈다. 거절 판정은 부르는 쪽이 끝내고 온다(sleep-check.mjs).
 //   {conversation: {conversation, conversationStart} 판정이 찾은 대화 번호(다시 찾지 않는다), forced: [넘긴 거절 코드], repoRoot,
 //    hold(): 세션을 끈 뒤 업무 보류 → {held, skipped}, revert(held): 기록 실패 때 되돌리기 → 못 되돌린 것,
@@ -132,7 +146,7 @@ function recordGoneStop({ role, session, home, floor, log, announce, sleep = nul
 //   대화 번호가 없으면 끄지 않는다. 안내 두 줄(미확정 카드·owner 업무)과 "종료됨" 줄은 내지 않는다(출력은 부르는 쪽이 낸다).
 //   반환에 held·holdSkipped가 더해진다. 기록 실패({stopped: true})에는 heldLeft(못 되돌린 보류)가 붙는다.
 export function stopRole({ role, session, home, floor = defaultFloor, log = console.log, warn = console.error, beforeStop = null,
-  selfStop = null, recordGone = false, sleep = null,
+  selfStop = null, recordGone = false, sleep = null, serverAbsent = tmuxServerAbsent,
   readWorks = () => new WorkStore(home).listWatch(),
   lookup = input => stopConversationFields({ ...input, deps: lookupDeps({ paneInfo }) }) }) {
   const infrastructure = TARGETS.includes(role);
@@ -159,7 +173,8 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
     // 기반 프로세스는 꺼짐 기록을 만들지 않는다: stop 기록이 생기면 `kadan up --auto`가 되살리기를 건너뛴다(잠긴 규칙 3).
     if (!recordGone || infrastructure) return refuse(`세션 없음: ${session}`);
     if (sleep && !sleep.record) return refuse(`세션 없음: ${session}`, "stop-failed");
-    const gone = recordGoneStop({ role, session, home, floor, log, announce, sleep });
+    const gone = recordGoneStop({ role, session, home, floor, log, announce, sleep,
+      serverAbsent: () => floor.name === "tmux" && serverAbsent() === true });
     release();
     return gone;
   }
@@ -188,6 +203,13 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
     // 깨울 수 없으면 재우지 않는다. 판정이 찾은 번호를 그대로 쓴다(끄기 직전 소유 재확인이 그 사이 pane 변화를 막는다).
     conversation = sleep.conversation;
     if (!conversation?.conversation) return refuse(`대화 번호가 없어 재우지 않았습니다: ${session}`, "stop-failed");
+    // 판정이 번호를 찾은 세대가 지금 읽은 원장의 세대와 같은가(2026-12-03 검수 d18167ed-1). 판정 뒤 같은 이름의
+    // 새 프로세스가 떴으면 소유 확인은 새 시작 기록과 새 PID로 통과해 버린다. 지문이 다르면 끄지 않는다.
+    const launched = launchStart(entries.filter(e => e.session === session));
+    if (!launched || startDigest(launched) !== conversation.conversationStart) {
+      return refuse(`확인하는 사이 ${session}의 시작 기록이 바뀌었습니다 — 재우지 않았습니다. 상태를 확인한 뒤 다시 치세요`,
+        "generation-changed");
+    }
   } else {
     try { conversation = lookup({ session, entries, floorName: floor.name, infrastructure, readSettings: () => readSettings(home) }); }
     catch { conversation = { conversationMissing: "error" }; }
@@ -203,11 +225,13 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
   try {
     // 선택: 끄기 직전 확인(업무 마감의 끄기만 넘긴다). 대화 번호 조회가 끝난 뒤라 그 사이의 변화를 잡는다. 던지면 끄지 않는다.
     if (beforeStop) beforeStop();
-    assertSessionOwner(owner, floor.pid(session), { infrastructure });
+    const livePid = floor.pid(session);
+    try { assertSessionOwner(owner, livePid, { infrastructure }); }
+    catch (error) { throw Object.assign(error, { stopKind: "generation-changed" }); }
     floor.stop(session);
   } catch (error) {
     if (marked) { try { unmarkStopped(home, role, marked); } catch { /* 표시를 못 되돌려도 오류는 알린다 */ } }
-    return refuse(error.message, "stop-failed");
+    return refuse(error.message, error?.stopKind ?? "stop-failed");
   }
   // 잠재우기: 세션을 끈 뒤에 업무를 보류한다(끄기 전에 보류하면 끄기가 실패했을 때 되돌릴 것이 생긴다). hold는 던지지 않는다.
   let hold = { held: [], skipped: [] };

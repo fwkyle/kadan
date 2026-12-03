@@ -13,10 +13,11 @@
 import { floor as defaultFloor } from "../floor.mjs";
 import { ledgerHome, readLedger } from "../ledger.mjs";
 import { assertWritable } from "../storage.mjs";
-import { readSettings } from "../runner-settings.mjs";
+import { readSettings, runnerChoices } from "../runner-settings.mjs";
+import { rebuildResumeCommand, existsWithGlob } from "../runner-table.mjs";
 import { CardStore } from "../card-store.mjs";
 import { DecisionStore } from "../decisions.mjs";
-import { readActiveHierarchy } from "../hierarchy-register.mjs";
+import { readActiveHierarchyStrict } from "../hierarchy-register.mjs";
 import { stopRole } from "../role-stop.mjs";
 import { createSelfStop, runSelfStopTail } from "../self-stop.mjs";
 import { stopConversationFields, lookupDeps, launchStart } from "../role-conversation.mjs";
@@ -30,6 +31,7 @@ import { autopilotState } from "../autopilot.mjs";
 import { recoveryLockPath } from "../secretary-resume.mjs";
 import { acquireDirLock } from "../dir-lock.mjs";
 import fs from "node:fs";
+import path from "node:path";
 
 export const SLEEP_USAGE = "사용법: kadan sleep <역할> [<역할>...] [--force] [--json]";
 const AUTOPILOT_FORCE = "Autopilot이 켜져 있어 역할 세션에서는 kadan sleep --force를 쓸 수 없습니다 — --force를 빼거나 kyle이 직접";
@@ -37,17 +39,57 @@ const SESSION_PREFIX = "kadan-";
 // cli-basics.mjs sessionName과 같은 정규화다. 그 함수는 빈 이름에서 프로세스를 끝내 `--json` 약속을 깨므로 여기서는 값만 구한다.
 const canonicalRole = role => String(role).trim().replace(/[^\p{L}\p{N}\p{Extended_Pictographic}_-]+/gu, "-").replace(/^-+|-+$/g, "");
 
+// 대화 번호 조회. stop과 같은 조회에 "번호는 찾았는데 저장 파일이 없어서 못 정했다"만 더 알아낸다(2026-12-03 검수 d18167ed-3).
+// stop이 원장에 적는 칸(stopConversationFields의 반환)과 조회 자체는 그대로 두고, 조회가 부르는 저장 확인의 결과만 지켜본다.
+export function sleepLookup(input, base = lookupDeps({ paneInfo })) {
+  let storedMissing = false;
+  const check = base.exists ?? existsWithGlob;
+  const exists = pattern => {
+    const found = check(pattern);
+    if (!found) storedMissing = true;
+    return found;
+  };
+  const found = stopConversationFields({ ...input, deps: { ...base, exists } });
+  return !found.conversation && storedMissing ? { ...found, conversationMissingDetail: "file-missing" } : found;
+}
+
+// stop 사건의 repoRoot: 작업 폴더가 속한 git 저장소 꼭대기의 실제 경로(worktree면 주 저장소 쪽).
+// git 저장소가 아니면 값이 없다(2026-12-03 검수 dbf44dde-2 — 설계 3절 "못 구하면 칸을 싣지 않는다").
+// 계산은 오늘 패널과 같은 함수(repoRootOf)다. 그 함수는 저장소 밖이면 폴더 자신을 돌려주므로 `.git`이 있는지를 먼저 본다.
+// 폴더가 없거나 읽을 수 없으면 던진다(부르는 쪽이 칸을 싣지 않는다).
+export function gitRepoRootOf(folder) {
+  let dir = fs.realpathSync.native(folder);
+  if (!fs.statSync(dir).isDirectory()) dir = path.dirname(dir);
+  for (; ; dir = path.dirname(dir)) {
+    if (fs.statSync(path.join(dir, ".git"), { throwIfNoEntry: false })) return repoRootOf(folder);
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
+
+// 세션은 껐는데 잠재움 줄을 못 썼을 때 사람이 칠 명령: 같은 실행기·모델로 그 대화를 이어 여는 kadan start다.
+// 명령을 다시 만들지 못하면(설정 없음 등) 자리 표시로 알린다.
+function recoverCommand({ role, start, settings, conversation }) {
+  let command = null;
+  try {
+    const identity = launchIdentityOf(start.cmd);
+    if (identity.ok) command = rebuildResumeCommand(settings, identity.harness, start.cmd, conversation);
+  } catch { command = null; }
+  const shown = command ? command.replaceAll("'", "'\\''") : `<같은 실행 명령 + 대화 번호 ${conversation}>`;
+  return `kadan start ${role} --cmd '${shown}'${start?.roleProfile ? ` --profile ${start.roleProfile}` : ""} --no-prompt`;
+}
+
 export function sleepDeps(home, floor = defaultFloor, { force = false } = {}) {
   return {
     readEntries: () => readLedger(home),
     settings: () => readSettings(home),
-    lookup: input => stopConversationFields({ ...input, deps: lookupDeps({ paneInfo }) }),
+    modelChoices: (settings, runner) => runnerChoices(settings, runner),
+    lookup: input => sleepLookup(input),
     statCwd: defaultStatCwd,
     stored: defaultStored,
     cardSummaries: () => new CardStore(home).listSummaries(),
     ownedWorks: (role, entries) => ownedOpenWorksOf({ home, role, entries }),
     decisions: () => new DecisionStore(home).list(),
-    hierarchy: entries => readActiveHierarchy(entries),
+    hierarchy: entries => readActiveHierarchyStrict(entries),
     liveSessions: () => floor.list({ strict: true }).filter(item => item.alive !== false).map(item => item.session),
     confirmIdle: (session, screen) => confirmIdleScreen(screen, session, floor),
     handoverOpen: handoverInProgress,
@@ -59,7 +101,7 @@ export function sleepDeps(home, floor = defaultFloor, { force = false } = {}) {
     lockPath: session => recoveryLockPath(home, session),
     selfStop: createSelfStop(home, {}, { command: "sleep", extraArgs: force ? ["--force"] : [] }),
     stop: stopRole,
-    repoRoot: cwd => repoRootOf(cwd),
+    repoRoot: cwd => gitRepoRootOf(cwd),
     hold: input => holdWorksForSleep({ home, ...input }),
     revert: input => revertHolds({ home, ...input }),
     autopilotOn: entries => autopilotState(entries, Date.now()).on === true,
@@ -96,15 +138,16 @@ export function sleepOne({ home, role, floor, force = false, deps, prior = new M
       return refused(role, [{ code: "in-progress", forceable: false, details: { retryAfterMs: 2000 },
         message: `이 역할을 지금 다른 요청이 재우거나 깨우는 중이다 — 잠시 뒤 다시 시도. 멈춘 잠금이면 확인 뒤 지운다: ${deps.lockPath(session)}` }]);
     }
-    let settings = null;
-    try { settings = deps.settings(); } catch { /* 못 읽으면 대화 번호 조회가 unsupported로 걸린다 */ }
+    // 설정을 못 읽으면 살아 있는 역할은 대화 번호 조회가 unsupported로 걸리고, 꺼진 역할은 "확인 필요"로 걸린다.
+    let settings = null, settingsError = null;
+    try { settings = deps.settings(); } catch (error) { settingsError = error?.message ?? String(error); }
     const start = launchStart(entries.filter(entry => entry.session === session));
     let repoRoot;
     try { repoRoot = start?.cwd ? deps.repoRoot(start.cwd) : undefined; } catch { repoRoot = undefined; }
     const blocks = refusals => refusals.length > 0 && (!force || refusals.some(item => !item.forceable));
 
     if (target.kind === "gone") {
-      const check = checkGoneSleep({ role, session, entries, last: target.last, settings, deps });
+      const check = checkGoneSleep({ role, session, entries, last: target.last, settings, settingsError, deps });
       if (blocks(check.refusals)) return refused(role, check.refusals, check.warnings);
       const forced = check.refusals.map(item => item.code);
       const recorded = deps.stop({ role, session, home, floor, log: () => {}, warn, recordGone: true,
@@ -112,13 +155,16 @@ export function sleepOne({ home, role, floor, force = false, deps, prior = new M
       // 판정과 기록 사이에 다른 요청이 먼저 잠재움으로 적었다. 시각은 원장에 있다(여기서는 다시 읽지 않는다).
       if (recorded.alreadyAsleep) return { role, ok: true, result: "already-asleep", sleptAt: null, conversation: true, heldWorks: [], holdSkipped: [], warnings: [], windowIncomplete: false, tab: null };
       if (!recorded.ok) return failed(role, "record-failed", recorded.message, { sessionStopped: false, heldWorks: [] });
+      // 앞 stop에서 옮겨 적은 보류 목록(재웠다가 종료로 바꾼 역할): 깨우면 풀릴 업무다. 이 명령이 새로 보류한 것은 없다.
+      const carried = Array.isArray(recorded.entry?.sleepHeldWorks) ? recorded.entry.sleepHeldWorks : [];
       return { role, ok: true, result: "recorded", sleptAt: recorded.entry?.t ?? null, conversation: true,
-        heldWorks: [], holdSkipped: [], warnings: check.warnings, windowIncomplete: false, tab: null };
+        heldWorks: carried, holdSkipped: [], warnings: check.warnings, windowIncomplete: false, tab: null };
     }
 
     let self = tail;
     if (!self) { try { self = Boolean(deps.selfStop?.isSelf(floor.pid(session))); } catch { self = false; } }
-    const check = checkLiveSleep({ home, role, session, floor, entries, owner: target.owner, settings, self, callerRole, prior, deps });
+    const check = checkLiveSleep({ home, role, session, floor, entries, owner: target.owner, settings, settingsError,
+      self, callerRole, prior, deps });
     if (blocks(check.refusals)) return refused(role, check.refusals, check.warnings);
     const forced = check.refusals.map(item => item.code);
     const stopped = deps.stop({ role, session, home, floor, log, warn, beforeStop, selfStop: tail ? null : deps.selfStop,
@@ -130,9 +176,19 @@ export function sleepOne({ home, role, floor, force = false, deps, prior = new M
       return { role, ok: true, result: "handed-off", sleptAt: null, conversation: true, pollAfterMs: 1000, logPath: stopped.logPath,
         heldWorks: null, holdSkipped: null, warnings: check.warnings, windowIncomplete: null, tab: null };
     }
+    // 판정 뒤 그 이름의 세대가 바뀌었다(새 시작 기록·다른 pane PID). 끄지 않았다 — 처음부터 PID가 달랐던 것과 같은 거절이다.
+    if (!stopped.ok && stopped.kind === "generation-changed") {
+      return refused(role, [{ code: "pid-mismatch", forceable: false, details: {}, message: stopped.message }], check.warnings);
+    }
     if (!stopped.ok && stopped.stopped) {
-      return failed(role, "record-failed", `세션은 꺼졌으나 기록 실패 — 잠든 것으로 보이지 않는다: ${stopped.message}`,
-        { sessionStopped: true, heldWorks: stopped.heldLeft ?? [], error: stopped.message });
+      // 세션은 이미 없어 다시 치면 대화 번호를 찾을 수 없다. 찾아 둔 번호와 같은 대화로 여는 명령을 실패 결과에 남긴다.
+      const conversation = check.conversation.conversation;
+      const recover = recoverCommand({ role, start, settings, conversation });
+      return failed(role, "record-failed",
+        `세션은 꺼졌으나 기록 실패 — 잠든 것으로 보이지 않는다: ${stopped.message} · 대화 번호 ${conversation} — ` +
+        `같은 대화로 다시 여는 명령(작업 폴더 ${start?.cwd ?? "?"}에서): ${recover}`,
+        { sessionStopped: true, heldWorks: stopped.heldLeft ?? [], error: stopped.message, conversation,
+          cwd: start?.cwd ?? null, recover });
     }
     if (!stopped.ok) {
       return stopped.kind === "handoff-failed" ? failed(role, "handoff-failed", stopped.message)
@@ -178,7 +234,12 @@ export function describeResult(item, { out, err }) {
   }
   if (item.result === "failed") { err(`실패(${item.code}): ${item.role} — ${item.message}`); return; }
   if (item.result === "already-asleep") out(`이미 잠들어 있음: ${item.role}`);
-  else if (item.result === "recorded") out(`잠재움으로 기록: ${item.role} (세션은 이미 없음)`);
+  else if (item.result === "recorded") {
+    out(`잠재움으로 기록: ${item.role} (세션은 이미 없음)`);
+    if (item.heldWorks.length) {
+      out(`보류로 남아 있음: ${item.heldWorks.map(work => work.key).join(", ")} (깨우면 다시 열린다)`);
+    }
+  }
   else if (item.result === "slept") {
     out(`잠재움: ${session} (${item.runner ?? "실행기 모름"}, 대화 ${String(item.conversationId ?? "").slice(0, 8)}, 깨우기: kadan wake ${item.role})`);
     if (item.heldWorks.length) out(`보류로 돌림: ${item.heldWorks.map(work => work.key).join(", ")} (깨우면 다시 열린다)`);
@@ -253,6 +314,11 @@ export function cmdSleep(argv, flags = {}) {
       let body;
       try { body = JSON.parse(flags["self-stop-tail"]); } catch { return single("usage", SLEEP_USAGE); }
       const role = roles[0], session = `${SESSION_PREFIX}${role}`;
+      // 세션 이름과 기록 파일 경로를 이 이름으로 만든다. 정규화가 바꾸는 이름(슬래시·`..` 등)은 여기서 거절한다
+      // (2026-12-03 검수 dbf44dde-5: 검사 없이 넘기면 KADAN_HOME 밖에 기록 파일을 쓴다).
+      if (canonicalRole(role) !== role) {
+        return single("usage", `역할 이름이 정확하지 않다('${role}') — 끄지 않았다`);
+      }
       const deps = sleepDeps(home, defaultFloor, { force });
       const result = runSelfStopTail(body, { role, session, home }, { stop: ({ floor, log, warn, beforeStop }) => {
         if (force && String(process.env.KADAN_ROLE ?? "").trim() && deps.autopilotOn(deps.readEntries())) return { ok: false, message: AUTOPILOT_FORCE };

@@ -9,6 +9,7 @@
 //   5 깨울 수 없음이 확정(--force 불가): runner-no-resume → no-conversation → cwd-missing
 //   5-2 깨울 수 있는지 확인 못 함(--force 가능): wake-check-failed  (대화 번호는 찾았는데 나머지 확인이 오류로 끝남)
 //   6 든 일(--force 가능): busy → pending-cards → owned-open-works → waiting-questions → live-children
+//     (등록된 관계표 파일을 읽지 못하면 live-children 자리에 hierarchy-unreadable — 하위가 없다고 보지 않는다)
 //   7 경고(재운다): asked-waiting · open-decision · unread-mail · stored-unchecked
 // 세션이 이미 없는 역할(잠재움으로 기록만)은 5번 묶음만 본다. 든 일(6)은 보지 않는다 — 세션이 없어 끊을 일이 없다.
 // 자기 세션을 재울 때는 busy를 보지 않는다: 명령을 치는 순간 그 화면은 늘 응답 중이다(2026-12-03 감독 수정-1).
@@ -60,17 +61,38 @@ export function classifySleepTarget({role, session, floor, entries}) {
 // 5번·5-2번 묶음: 이 대화 번호로 나중에 다시 열 수 있겠는가. reopen이 거절하는 것 가운데 지금 볼 수 있는 것을 본다.
 // "없음이 확정"(ENOENT·폴더 아님·저장 파일 없음)만 확정 거절로, 그 밖의 오류는 "확인 필요"(wake-check-failed)로 가른다.
 // 반환: {confirmed: [거절], unsure: [거절], warnings: [경고]}. conversation이 없으면 unsure·stored 확인은 건너뛴다.
-function wakeChecks({role, start, conversation, settings, deps}) {
+function wakeChecks({role, start, conversation, settings, settingsError = null, deps}) {
   const confirmed = [], unsure = [], warnings = [];
   const identity = start ? launchIdentityOf(start.cmd) : {ok: false};
   const failed = (check, what, error) => unsure.push(refusal('wake-check-failed',
     `깨울 수 있는지 확인하지 못했다(${what}: ${error}) — 확인한 뒤 다시 시도하거나, 대화 번호는 확보했으니 --force로 재울 수 있다`, true, {check, error: String(error)}));
-  // 실행기 설정을 읽지 못했으면 이어 열기 틀을 확정할 수 없다. 그 경우는 대화 번호 조회가 unsupported로 걸린다.
-  if (settings && identity.ok) {
+  if (!settings || !identity.ok) {
+    // 실행 모델 설정을 읽지 못했거나 시작 명령의 실행기를 읽지 못하면 이어 열 수 있는지 모른다(2026-12-03 검수 dbf44dde-3).
+    // 살아 있는 역할은 이 경우 대화 번호 조회가 먼저 걸리므로(no-conversation), 번호가 있을 때(꺼진 역할)만 알린다.
+    if (conversation) {
+      failed('runner', '실행 모델 설정 확인 오류',
+        settingsError ?? (settings ? '시작 명령에서 등록 실행기를 읽지 못함' : '설정 없음'));
+    }
+  } else {
+    let template = true;
     try { runnerTemplate(settings, identity.harness, 'resume'); }
     catch {
+      template = false;
       confirmed.push(refusal('runner-no-resume',
         `실행기 ${identity.harness}의 설정에 이어 열기(resume) 명령이 없어 깨울 수 없다 — ${stopHint(role)}`, false, {runner: identity.harness}));
+    }
+    // 깨우기(reopen)는 시작 때의 모델이 지금 설정의 모델 목록에 있어야 연다(2026-12-03 검수 d18167ed-2).
+    // 목록에 없음은 "깨울 수 없음이 확정"이라 이어 열기 틀 없음과 같은 코드에 이유 낱말만 더한다(--force 불가).
+    // 목록을 읽다 난 오류는 "확인 필요"다.
+    if (template) {
+      let models = null;
+      try { models = deps.modelChoices(settings, identity.harness); }
+      catch (error) { if (conversation) failed('runner', '모델 목록 확인 오류', error?.message ?? error); }
+      if (models && !models.has(identity.model)) {
+        confirmed.push(refusal('runner-no-resume',
+          `모델 ${identity.model}이 지금 설정의 ${identity.harness} 모델 목록에 없어 깨울 수 없다 — ${stopHint(role)}`,
+          false, {runner: identity.harness, reason: 'model-missing', model: identity.model}));
+      }
     }
   }
   if (start?.cwd) {
@@ -104,7 +126,7 @@ const sort5 = list => [...list].sort((a, b) => ORDER5.indexOf(a.code) - ORDER5.i
 // 세션이 이미 없는 역할: 마지막 stop의 대화 번호로 다시 열 수 있으면 잠재움으로 기록만 할 수 있다.
 // 판정은 reopen과 같은 함수(reopenSource)다 — 인계로 끝난 stop·다른 세대의 번호를 잠재움으로 옮겨 적지 않는다.
 // 반환: {refusals, warnings, record: {last, conversation, conversationStart} | null}
-export function checkGoneSleep({role, session, entries, last, settings, deps}) {
+export function checkGoneSleep({role, session, entries, last, settings, settingsError = null, deps}) {
   let source;
   try { source = reopenSource(entries, session, role); }
   catch (error) {
@@ -114,7 +136,7 @@ export function checkGoneSleep({role, session, entries, last, settings, deps}) {
     return {warnings: [], record: null,
       refusals: [refusal('no-conversation', `세션이 이미 없고 다시 열 대화 번호도 없다 — 깨울 수 없다(${error.message})`, false, {reason})]};
   }
-  const checks = wakeChecks({role, start: source.start, conversation: source.conversation, settings, deps});
+  const checks = wakeChecks({role, start: source.start, conversation: source.conversation, settings, settingsError, deps});
   return {refusals: [...sort5(checks.confirmed), ...checks.unsure], warnings: checks.warnings,
     record: {last: source.stop, conversation: source.conversation, conversationStart: source.stop.conversationStart}};
 }
@@ -130,6 +152,10 @@ function childRow({child, session, entries, parents, floor, deps, prior}) {
 
 function liveChildrenRefusal({role, entries, parents, liveSessions, floor, deps, prior, callerRole}) {
   if (!parents) return null;
+  // 이 명령을 부른 프로세스가 그 세션 안에 있는가. 부른 역할이 명령 인자에 없어도 하위일 수 있다(검수 dbf44dde-6).
+  const callerIn = session => {
+    try { return Boolean(deps.selfStop?.isSelf(floor.pid(session))); } catch { return false; }
+  };
   const depth = name => { let n = 0; for (let at = name; parents.has(at) && at !== role; at = parents.get(at)) n++; return n; };
   const children = liveSessions.filter(name => name.startsWith(SESSION_PREFIX)).map(name => name.slice(SESSION_PREFIX.length))
     .filter(other => other !== role && isDescendant(other, role, parents))
@@ -140,8 +166,10 @@ function liveChildrenRefusal({role, entries, parents, liveSessions, floor, deps,
   const only = '이 역할만 재우려면 --force';
   const stuck = rows.filter(row => row.refused && row.refused.forceable === false);
   const refused = rows.filter(row => row.refused);
+  const callerIsChild = (callerRole && children.includes(callerRole)) ||
+    (!callerRole && children.some(child => callerIn(`${SESSION_PREFIX}${child}`)));
   let message;
-  if (callerRole && children.includes(callerRole)) {
+  if (callerIsChild) {
     message = `살아 있는 하위 ${children.length}개(${children.join(', ')}) — 부른 역할 자신이 하위다. 상위나 사람 셸에서 부르거나, ${only}`;
   } else if (stuck.length) {
     message = `재울 수 없는 하위 ${stuck.length}개(${stuck.map(row => `${row.role}: ${row.refused.code}`).join(', ')}) — ` +
@@ -160,7 +188,8 @@ function liveChildrenRefusal({role, entries, parents, liveSessions, floor, deps,
 // ctx: {home, role, session, floor, entries, owner, settings(못 읽었으면 null), self(자기 세션인가), callerRole, prior(Map 역할→{code, forceable}),
 //       deps: {lookup, statCwd, stored, cardSummaries, ownedWorks, decisions, hierarchy, liveSessions, confirmIdle, handoverOpen}}
 // 반환: {refusals, warnings, conversation: {conversation, conversationStart} | null, ownedWorks: [업무]}
-export function checkLiveSleep({home, role, session, floor, entries, owner, settings, self = false, callerRole = null, prior = new Map(), deps}) {
+export function checkLiveSleep({home, role, session, floor, entries, owner, settings, settingsError = null, self = false,
+  callerRole = null, prior = new Map(), deps}) {
   const refusals = [], warnings = [];
   // 4 소유 확인
   try { assertSessionOwner(owner, floor.pid(session)); }
@@ -178,13 +207,15 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
   const conversation = found?.conversation ? {conversation: found.conversation, conversationStart: found.conversationStart} : null;
   const five = [];
   if (!conversation) {
-    const reason = found?.conversationMissing ?? 'error', retryable = RETRYABLE.has(reason);
+    // conversationMissingDetail: 번호는 찾았는데 저장 파일이 없어 못 정한 경우의 이유 낱말(commands/sleep.mjs sleepLookup).
+    const reason = found?.conversationMissingDetail ?? found?.conversationMissing ?? 'error';
+    const retryable = RETRYABLE.has(reason);
     five.push(refusal('no-conversation',
       `대화 번호를 확정하지 못해 재울 수 없다(${REASON_TEXT[reason] ?? reason}) — ${retryable ? '다시 시도하거나, ' : ''}${stopHint(role)}`,
       false, {reason, ...(retryable ? {retryable: true} : {})}));
   }
   const start = launchStart(entries.filter(entry => entry.session === session));
-  const checks = wakeChecks({role, start, conversation: conversation?.conversation ?? null, settings, deps});
+  const checks = wakeChecks({role, start, conversation: conversation?.conversation ?? null, settings, settingsError, deps});
   refusals.push(...sort5([...five, ...checks.confirmed]), ...checks.unsure);
   // 6 든 일
   if (!self) {
@@ -208,9 +239,22 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
   if (owes.length) {
     refusals.push(refusal('waiting-questions', `이 역할이 답할 질문 ${owes.length}통이 열려 있다 — 답한 뒤 다시 시도하거나 --force`, true, {count: owes.length}));
   }
-  const parents = (() => { const table = deps.hierarchy(entries); return table ? new Map(Object.entries(table)) : null; })();
-  const children = liveChildrenRefusal({role, entries, parents, liveSessions: deps.liveSessions(), floor, deps, prior, callerRole});
-  if (children) refusals.push(children);
+  // 관계표: 등록된 적이 없으면 하위 없음(null)이고, 등록된 파일을 못 읽으면 하위가 없다고 보지 않는다(검수 d18167ed-4).
+  let parents = null, hierarchyError = null;
+  try {
+    const table = deps.hierarchy(entries);
+    parents = table ? new Map(Object.entries(table)) : null;
+  } catch (error) { hierarchyError = error; }
+  if (hierarchyError) {
+    refusals.push(refusal('hierarchy-unreadable',
+      `관계표를 읽지 못해 살아 있는 하위가 있는지 확인하지 못했다(${hierarchyError?.message ?? hierarchyError}) — ` +
+      '관계표를 확인한 뒤 다시 시도하거나, 이 역할만 재우려면 --force', true,
+      {error: String(hierarchyError?.message ?? hierarchyError)}));
+  } else {
+    const children = liveChildrenRefusal({role, entries, parents, liveSessions: deps.liveSessions(), floor, deps,
+      prior, callerRole});
+    if (children) refusals.push(children);
+  }
   // 7 경고
   const asked = waiting.filter(letter => letter.currentSender === role);
   if (asked.length) warnings.push({code: 'asked-waiting', message: `이 역할이 보낸 질문 ${asked.length}통이 답을 기다린다 — 답은 보관되고 깨우면 전달된다`, count: asked.length});

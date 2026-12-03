@@ -97,6 +97,7 @@ kadan doctor        # 막힌 곳이 있으면 한 번에 점검 (읽기 전용)
 - 감시기·대시보드 프로그램을 갱신한 뒤에는 `kadan restart watch`, `kadan restart 대시보드`(끄고 같은 명령 안에서 다시 띄워 확인,
   Autopilot 중 역할 세션도 가능, 화면 버튼에서는 안 됨)나 `kadan stop` 후 `kadan up --hidden`으로 다시 켠다. 그 밖의 `restart <역할>`은 AI 역할의 대화를 이어 여는 명령이다.
 - 끝난 작업자·검수자는 `kadan stop <역할>`로 꺼도 된다. 끌 때 대화 번호가 기록에 남고, 필요하면 `kadan reopen <역할>`로 같은 대화를 다시 연다(세션이 이미 사라진 역할은 대화 번호 없이 꺼짐 기록만 남는다). 업무를 `kadan work complete`로 마감하면 띄운 뒤 한 번도 꺼졌다 켜지지 않은 그 업무의 작업자·검수자가 함께 꺼진다(다시 띄웠거나 이어 열었거나 인계에 관련된 세션은 남고, `--keep-roles`로 모두 남긴다).
+- 안 쓰는 감독·슈퍼감독 탭이 쌓이면 `kadan sleep <역할>`으로 재운다. 끄되 같은 대화로 깨울 수 있게 기록하고(깨울 수 없거나 하던 일이 있으면 거절한다), 잠든 역할은 관계표 정리에서 빠진다. 깨울 때는 `kadan wake <역할>`(`kadan reopen`과 같다). 자세한 규칙 → [명령 표](docs/commands.md)
 - 자주 쓰는 옵션: `kadan up --cmd 'claude' --port 8800 --no-prompt`
 
 ## 하던 대화를 카단으로 옮기기
@@ -163,6 +164,8 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 | `kadan status` | 지금 켜진 역할 보기 |
 | `kadan mail <역할> <말>` | 역할에게 메시지 보내기 |
 | `kadan stop <역할>` | 역할 끝내기 |
+| `kadan sleep <역할>` | 역할 재우기 (끄되 같은 대화로 깨울 수 있게) |
+| `kadan wake <역할>` | 재운 역할을 같은 대화로 깨우기 |
 | `kadan doctor` | 막힌 곳 한 번에 점검하기 |
 | `kadan help --all` | 전체 명령 목록 보기 |
 | `kadan start <역할>` | 역할 세션 만들기 |

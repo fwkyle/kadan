@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
-import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
+import {tmuxFloor, tmux, serverAbsent} from '../src/floor-tmux.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {reopenRole} from '../src/reopen.mjs';
@@ -161,7 +161,7 @@ test('실제 CLI: sleep(잠재움 줄·--json) → 다시 sleep(이미 잠듦) �
   assert.equal(stop.sleep, true);
   assert.equal(stop.conversation, A);
   assert.equal(stop.conversationStart, startDigest(of(session).find(e => e.kind === 'start')));
-  assert.equal(stop.repoRoot, fs.realpathSync(s.work), 'git 저장소가 아니면 작업 폴더의 실제 경로다');
+  assert.equal(Object.hasOwn(stop, 'repoRoot'), false, 'git 저장소가 아닌 작업 폴더면 repoRoot 칸을 싣지 않는다');
   const twice = kadan('sleep', 'sleepcase');
   assert.equal(twice.status, 0, twice.stdout + twice.stderr);
   assert.equal(twice.stdout, '이미 잠들어 있음: sleepcase\n');
@@ -461,4 +461,48 @@ test('실제 CLI: 마지막 시작 기록에 세대를 구분하는 값이 없�
   const live = [{session, pid: String(tmuxFloor.pid(session)), alive: true}];
   const seen = collectRoles({list: () => live, read: () => '›'}, entries, null, cards, {hookHome: s.home}).observations.get(session);
   assert.deepEqual([...seen.completionDispatches.keys()], [], '감시기도 발령을 잇지 않는다');
+});
+
+// 잠재우기 PR-1 1라운드 검수(exec-d18167ed)의 실제 tmux 재현을 기대 동작으로 뒤집은 것.
+test('[d18167ed-5] 실제 tmux: 마지막 역할을 재워 서버가 끝난 뒤에도 잠재움 → 종료 → 잠재움 전환과 깨우기가 된다', {skip}, t => {
+  const s = setup(t, 'lastone');
+  const role = 'lastone', session = `kadan-${role}`;
+  launch({HOLD: s.rollout(A)}, s, session, role);
+  const slept = kadan('sleep', role);
+  assert.equal(slept.status, 0, slept.stdout + slept.stderr);
+  assert.notEqual(tmux(['list-sessions']).status, 0, '세션이 하나뿐이었으니 tmux 서버도 끝났다');
+  assert.equal(serverAbsent(), true, '서버 없음으로 확인된다');
+  const ended = kadan('stop', role);
+  assert.equal(ended.status, 0, ended.stdout + ended.stderr);
+  assert.match(ended.stdout, new RegExp(`^잠재움을 끝냄: ${session} `));
+  assert.equal(of(session).at(-1).sleepEnded, true);
+  const again = kadan('sleep', role, '--json');
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.equal(JSON.parse(again.stdout).results[0].result, 'recorded');
+  assert.equal(of(session).at(-1).sleep, true);
+  fs.rmSync(s.ready, {force: true});
+  const woke = kadan('wake', role);
+  assert.equal(woke.status, 0, woke.stdout + woke.stderr);
+  until(() => fs.existsSync(s.ready + '.resumed'), '깨운 가짜 실행기가 resume 표시를 남겼다');
+  assert.equal(JSON.parse(fs.readFileSync(s.ready + '.resumed', 'utf8')).id, A, '같은 대화 번호로 떴다');
+});
+
+test('[d18167ed-2] 실제 CLI: 시작 모델이 설정의 모델 목록에서 빠졌으면 재우지 않는다(깨우기가 거절할 역할)', {skip}, t => {
+  const s = setup(t, 'nomodel');
+  const role = 'nomodel', session = `kadan-${role}`;
+  launch({HOLD: s.rollout(A)}, s, session, role);
+  const file = path.join(s.home, 'runner-settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  settings.runners.codex.models = [{model: 'replacement-test-model', efforts: ['low']}];
+  fs.writeFileSync(file, JSON.stringify(settings));
+  for (const args of [['sleep', role, '--json'], ['sleep', role, '--json', '--force']]) {
+    const refused = kadan(...args);
+    assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+    const [item] = JSON.parse(refused.stdout).results;
+    assert.deepEqual({result: item.result, code: item.code, forceable: item.forceable, details: item.details},
+      {result: 'refused', code: 'runner-no-resume', forceable: false,
+        details: {runner: 'codex', reason: 'model-missing', model: 'test-model'}});
+  }
+  assert.equal(tmuxFloor.alive(session), true, '거절이면 끄지 않는다');
+  assert.equal(of(session).filter(e => e.kind === 'stop').length, 0);
 });

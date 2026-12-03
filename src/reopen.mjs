@@ -10,7 +10,8 @@
 // (보통 그 세대를 띄운 start이고, 살아 있는 세션을 다시 연 start가 있었으면 그 start다). 세대를 띄운 start의 지문은 stop의
 // conversationStart에 있다. restartOf는 붙이지 않는다 — 로티 탭 계보와 재시작 집계에 섞지 않는다.
 // 비용: 원장 읽기 2번(처음 고를 때·세션을 만들기 직전 다시 확인), 설정 읽기 1번. 한 번 돌고 끝나는 명령이다.
-// 원장이 10배면 이 두 번의 읽기가 각각 10배가 된다. 일반 start·stop은 이 명령의 잠금을 쓰지 않으므로, 잠금이 아니라
+// 잠재울 때 보류한 업무가 있으면 풀기 직전에 원장을 한 번 더 읽는다(3번째, 그 경우만).
+// 원장이 10배면 이 읽기들이 각각 10배가 된다. 일반 start·stop은 이 명령의 잠금을 쓰지 않으므로, 잠금이 아니라
 // 다시 읽기로 "확인하는 사이 다른 세대가 떴다 꺼진" 경우를 막는다.
 import fs from 'node:fs';
 import {startDigest, withRecoveryLock} from './secretary-resume.mjs';
@@ -170,9 +171,11 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
     try { registration = deps.register({role, cmd: command, roleProfile: start.roleProfile ?? null}); } catch { /* 등록 실패는 다시 열기를 막지 않는다 */ }
     // 잠재울 때 보류로 돌린 업무(stop의 sleepHeldWorks)만 다시 연다. 시작 기록까지 남긴 뒤에만, 이 역할의 잠금 안에서 한다.
     // 풀지 못해도 깨우기는 성공이다(세션은 이미 떴다). 결과는 명령이 사람에게 알린다. 목록이 없으면 아무것도 하지 않는다.
+    // 실효 owner는 풀기 직전에 다시 읽은 원장으로 본다(2026-12-03 검수 d18167ed-10): 세션을 만들고 창을 여는 사이
+    // 인계가 확정되면 업무 revision은 그대로인 채 owner만 바뀐다. 읽기와 저장 사이의 짧은 틈은 남는다.
     let unhold = null;
     if (Array.isArray(stop.sleepHeldWorks) && stop.sleepHeldWorks.length && deps.unhold) {
-      try { unhold = deps.unhold({role, held: stop.sleepHeldWorks, entries: latest}); }
+      try { unhold = deps.unhold({role, held: stop.sleepHeldWorks, entries: deps.read()}); }
       catch { unhold = {unheld: [], skipped: stop.sleepHeldWorks.map(item => ({key: item?.key, reason: 'error'}))}; }
     }
     return {role, session, conversation, command, harness, model, cwd: start.cwd, roleProfile: start.roleProfile ?? null,

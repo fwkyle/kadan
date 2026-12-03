@@ -9,6 +9,7 @@ import { Handover } from './handover.mjs';
 import { CardStore } from './card-store.mjs';
 import { buildCardCenter } from './card-center.mjs';
 import { WorkStore } from './work-store.mjs';
+import { isSleepStop } from './lifecycle-tail.mjs';
 import { readLedger } from './ledger.mjs';
 import { storageSnapshot, storageTransaction, storageVersion } from './storage.mjs';
 import { taskIdentity, taskConnectionError, taskEventKey } from './task-identity.mjs';
@@ -104,11 +105,12 @@ export function planHierarchyPrune({ table, entries, cards, works, sessions, now
     if (session && session.alive !== false) {
       reason = pidOf(start) != null && String(pidOf(start)) === String(session.pid) ? '살아 있음' : 'PID 또는 시작 기록 모름';
     } else if (!start || pidOf(start) == null || !Number.isFinite(startedAt) || startedAt > now) reason = '시작 기록 모름';
-    else if (required.has(role)) reason = required.get(role);
-    else if (!Number.isFinite(diedAt) || diedAt < startedAt || diedAt > now) reason = '종료 시각 모름';
     // 잠재움(kadan sleep이 남긴 stop의 sleep: true)은 유예 없이 무기한 남긴다. 깨울 수 있는지는 여기서 보지 않는다(파일 조회 없음).
     // `kadan stop <잠든 역할>`이 종료로 바꾸면(sleepEnded) 그 시각부터 아래 24시간 규칙을 탄다. 추가 읽기는 없다(이미 고른 종료 사건의 칸 하나).
-    else if (death.kind === 'stop' && death.sleep === true) reason = '잠재움';
+    // 미완료 업무·카드 이유보다 먼저 본다: 잠재울 때 보류한 업무가 남은 역할도 미리보기에서 잠재움으로 센다(검수 d18167ed-8).
+    else if (isSleepStop(death) && Number.isFinite(diedAt) && diedAt >= startedAt && diedAt <= now) reason = '잠재움';
+    else if (required.has(role)) reason = required.get(role);
+    else if (!Number.isFinite(diedAt) || diedAt < startedAt || diedAt > now) reason = '종료 시각 모름';
     else if (now - diedAt < PRUNE_GRACE_MS) reason = '종료 후 24시간 미경과';
     // 이번 표에서 자식이 있는 역할은 남긴다. 다음 실행 때 잎부터 다시 판정한다.
     else if (hasChildren.has(role)) reason = '하위 역할 있음';

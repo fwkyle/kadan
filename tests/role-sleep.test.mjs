@@ -39,6 +39,8 @@ function world() {
   const startOf = session => readLedger(home).findLast(entry => entry.kind === 'start' && entry.session === session);
   const deps = {...sleepDeps(home, floor),
     settings: () => settingsWith(),
+    // 시험용 설정 표에는 모델 목록이 없다. 깨우기(reopen)와 같은 모델 확인을 통과하게 시작 모델을 넣는다.
+    modelChoices: () => new Map([['gpt-6-sol', ['low']]]),
     lookup: ({session}) => (missing.has(session) ? {conversationMissing: missing.get(session), conversationStart: startDigest(startOf(session))}
       : {conversation: ID, conversationStart: startDigest(startOf(session))}),
     statCwd: () => ({isDirectory: () => true}),

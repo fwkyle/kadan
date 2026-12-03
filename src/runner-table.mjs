@@ -284,7 +284,7 @@ function homePattern(pattern, homeDir) {
 }
 
 // 경로 한 칸(세그먼트)에만 `*`를 허용하는 존재 확인.
-function existsWithGlob(pattern) {
+export function existsWithGlob(pattern) {
   let current = ['/'];
   for (const segment of pattern.split('/').filter(Boolean)) {
     const next = [];

@@ -19,9 +19,12 @@ export const unholdNote = role => `깨움: ${role} — 잠재움 보류 해제`;
 export const revertNote = role => `잠재움 기록 실패: ${role} — 보류를 되돌림`;
 const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
-// 이 역할이 실효 owner인 열린 업무의 최신 판(이력 없음). 못 읽으면 던진다.
+// 이 역할이 실효 owner인 열린 업무의 최신 판. 못 읽으면 던진다.
+// 목록은 감시·stop이 owner를 셀 때 쓰는 listWatch다(2026-12-03 검수 dbf44dde-1): 실효 owner 판정은 이력의
+// "마지막 담당 변경 시각"과 인계 시각을 견준다. 이력이 없는 목록(listLatest)은 최근 수정 시각을 담당 시각으로 잘못 읽어,
+// 인계받은 업무를 한 번 갱신하면 옛 owner의 것으로 돌려주고 보류 저장 뒤에는 owner가 바뀐 것으로 오판한다.
 export function ownedOpenWorksOf({home, role, entries, store = new WorkStore(home)}) {
-  return store.listLatest().map(work => withEffectiveOwner(work, entries))
+  return store.listWatch().map(work => withEffectiveOwner(work, entries))
     .filter(work => work.status === 'open' && work.owner === role).sort(byKey);
 }
 
@@ -72,6 +75,7 @@ export function revertHolds({home, role, held, by = resolveLedgerBy(), store = n
 }
 
 // 깨울 때: 마지막 stop의 sleepHeldWorks에 적힌 업무만 본다. 던지지 않는다.
+// entries는 부르는 쪽이 풀기 직전에 다시 읽은 원장이어야 한다(그 사이 확정된 인계를 실효 owner에 반영한다).
 // 반환: {unheld: [key], skipped: [{key, reason: not-held|owner-changed|changed|missing|error, revision?, status?(not-held만)}]}
 // 판정 순서는 "보류 아님 → owner 바뀜 → revision 달라짐"이다. owner를 바꾸면 revision도 오르므로 revision을 먼저 보면 owner-changed가 나올 수 없다.
 export function unholdWorksAfterWake({home, role, held, entries, by = resolveLedgerBy(), store = new WorkStore(home)}) {
@@ -79,7 +83,7 @@ export function unholdWorksAfterWake({home, role, held, entries, by = resolveLed
   const list = Array.isArray(held) ? held.filter(item => typeof item?.key === 'string') : [];
   if (!list.length) return {unheld, skipped};
   let latest;
-  try { latest = new Map(store.listLatest().map(work => [work.key, work])); }
+  try { latest = new Map(store.listWatch().map(work => [work.key, work])); }
   catch { return {unheld, skipped: list.map(item => ({key: item.key, reason: 'error'}))}; }
   for (const item of list) {
     const work = latest.get(item.key);
