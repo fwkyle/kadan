@@ -1150,3 +1150,20 @@ test('Q1 교체 뒤 설정 파일이 달라졌으면 남은 기록으로 채우�
   assert.deepEqual(eventLine(event), ['migrate', REVISION + 1, true, false]);
   assert.deepEqual(Object.keys(event.removed), Object.keys(opsShaped().presets), '버린 기록의 값이 아니라 검증된 백업에서 읽은 값이다');
 });
+
+test('Q1 원장 기록이 실패한 정리 뒤에 다른 쓰기가 설정을 먼저 바꾸면, 그 정리 사건은 채워지지 않는다(지금 파일이 그 정리의 결과와 다르다)', () => {
+  // 지문 규칙의 결과다: 남은 기록은 "교체 뒤 파일 그대로"일 때만 채운다. 원장 기록 실패를 보면 다른 설정 변경보다 먼저 다시 쳐야 한다.
+  const home = migrated();
+  addLeftovers(home);
+  assert.match(attempt(home, {revision: REVISION + 1, reason: '정리'}, {record: failAlways}).error?.message ?? '', /원장 쓰기 실패/);
+  assert.equal(fileJson(home).revision, REVISION + 2);
+  assert.equal(fs.existsSync(pendingFile(home)), true);
+  // 원장 기록이 성공한 다른 쓰기(즐겨찾기 비우기)가 끼어 설정이 바뀐다.
+  runnersCommand(['favorite'], {set: '', revision: REVISION + 2, reason: '즐겨찾기 비우기'}, {home, by: '사람', kadanRole: null, record: ledgerRecord(home)});
+  const again = attempt(home, {revision: REVISION + 3, reason: '정리 다시'});
+  assert.equal(again.result?.refilled, undefined);
+  assert.match(again.error?.message ?? '', /바뀐 것 없음/);
+  assert.deepEqual(settingsEvents(home).map(event => [event.action, event.revision, event.cleanup === true]),
+    [['migrate', REVISION + 1, false], ['favorite', REVISION + 3, false]], '정리 사건은 채워지지 않는다');
+  assert.equal(fs.existsSync(pendingFile(home)), false, '남은 기록은 치워진다');
+});
