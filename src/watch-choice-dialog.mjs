@@ -35,9 +35,13 @@ const pairOf = (from, to) => (typeof from === "string" && from && typeof to === 
 
 // 안 A(2026-12-02 슈퍼감독 정책): 같은 세대라도 직전 결과가 accepted이고, 새로 뜬 계정 창의 (from, to)가
 // 직전 accepted 기록의 (from, to)와 다를 때만 1회 자동 선택을 다시 허용한다.
-// failed·skipped·interrupted(시도 줄만 남음)·from/to 없는 옛 기록·같은 (from, to) 재발생은 차단한다.
+// 12-03 보강: `failed`·`result-unconfirmed`("누른 뒤 입력창이 돌아온 것을 확인 못 함")는 실패가 아니라 "모름"이라 accepted와 같이 본다
+// (키는 끝까지 갔고, 화면이 곧바로 일로 넘어가 확인만 못 했을 수 있다). 원장 모양은 그대로이고 reason으로만 연다.
+// 그 밖의 failed(enter-ignored·prompt-remains 등)·skipped·interrupted(시도 줄만 남음)·from/to 없는 옛 기록·같은 (from, to) 재발생은 차단한다.
+const pressedOrUnknown = (outcome) => outcome?.result === "accepted"
+  || (outcome?.result === "failed" && outcome.reason === "result-unconfirmed");
 function canRetryAccountPair(outcome, account) {
-  if (outcome?.result !== "accepted" || !outcome.from || !outcome.to) return false;
+  if (!pressedOrUnknown(outcome) || !outcome.from || !outcome.to) return false;
   const next = pairOf(account?.started, account?.now);
   return Boolean(next.from && (outcome.from !== next.from || outcome.to !== next.to));
 }
@@ -87,7 +91,7 @@ export class ChoiceDialogWatch {
     }
   }
 
-  // 세대당 1회(단, 직전 accepted 뒤 다른 (from, to) 전환은 1회 재허용; failed·skipped·interrupted·같은 (from, to) 재발생은 차단).
+  // 세대당 1회(단, 직전 accepted·result-unconfirmed 뒤 다른 (from, to) 전환은 1회 재허용; 그 밖의 failed·skipped·interrupted·같은 (from, to) 재발생은 차단).
   // 결과를 돌려준다: null(자동 선택 대상이 아님·이번 주기에 못 함 — 세대를 쓰지 않는다) 또는 { result, reason }.
   async copyOnce(session, seen, { entries, autoAllowed, dialog = null }) {
     const generation = generationOf(seen);
@@ -118,7 +122,8 @@ export class ChoiceDialogWatch {
     if (prev && !canRetryAccountPair(prev.outcome, dialog?.account)) return again(prev.outcome);
     if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;
     if (!autoAllowed) return null;
-    const previousAccepted = prev?.outcome?.result === "accepted" ? pairOf(prev.outcome.from, prev.outcome.to) : null;
+    // 누르기 직전 다시 읽은 화면이 직전 기록과 같은 (from, to)면 누르지 않는다(accepted와 result-unconfirmed 둘 다 — 이름은 옛 그대로).
+    const previousAccepted = pressedOrUnknown(prev?.outcome) ? pairOf(prev.outcome.from, prev.outcome.to) : null;
     const base = { kind: "account-copy", by: "watch", role: seen.role, session, pid: seen.pid, startedAt: seen.startedAt ?? null };
     let outcome, home = null;
     try {

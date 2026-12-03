@@ -11,14 +11,15 @@ import {startDigest, withRecoveryLock, checkpointSecretary, resumeSecretary} fro
 import {launchIdentityOf} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, checkConversationSpec, swapModelSlots} from './runner-table.mjs';
-import {launchFor, launchForHard} from './runner-settings.mjs';
+import {PROFILE_ROLES, launchFor, launchForHard} from './runner-settings.mjs';
+import {MACHINE_ROLES, hasMachine, settingsCells} from './runner-slots.mjs';
 import {confirmPaneConversation} from './role-conversation.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
 import {buildStartLedgerEntry, buildStopLedgerEntry, workdirInsideHome, workdirInsideHomeMessage} from './cli-start-support.mjs';
 import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
 import {dedupeResumeCommand} from './codex-option-merge.mjs';
-import {secretaryCommandFromSettings, SECRETARY_SKIP_REASONS} from './secretary-settings.mjs';
+import {secretaryCommandFromSettings, secretarySlotWhere, SECRETARY_SKIP_REASONS} from './secretary-settings.mjs';
 
 const SECRETARY = '비서';
 export const MODEL_FROM_SETTINGS = 'model-from-settings';
@@ -185,7 +186,8 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
     ...(window.rottieBundleId ? {rottieBundleId: window.rottieBundleId, rottieConnect: window.rottieConnect, rottieConnectError: window.rottieConnectError} : {}),
     ...(start.roleProfile ? {roleProfile: start.roleProfile} : {}),
     ...(start.difficulty ? {difficulty: start.difficulty} : {}),
-    ...(start.presetSource ? {
+    // 기계 공통(machine 칸)에서 값을 읽은 재시작은 옛 프리셋 출처 칸을 잇지 않는다: 그 자리는 더는 프리셋을 보지 않는다.
+    ...(start.presetSource && !(swap && launch.scope === 'machine') ? {
       presetSource: start.presetSource,
       ...(start.settingsPreset ? {settingsPreset: start.settingsPreset} : {}),
       ...(start.presetWorkKey ? {presetWorkKey: start.presetWorkKey} : {}),
@@ -193,7 +195,7 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
     // 설정에서 값을 가져온 재시작: 설정 칸은 kadan start --profile과 같은 이름으로 남긴다. launchSource는 적지 않는다 —
     // 명령이 설정 틀 그대로가 아니라 옛 명령에서 모델·강도 값만 바꾼 것이기 때문이다.
     ...(swap ? {
-      modelFromSettings: true, settingsRevision: launch.revision, settingsPreset: launch.preset,
+      modelFromSettings: true, settingsRevision: launch.revision, ...settingsCells(launch),
       runnerChoice: {runner: launch.runner, model: launch.model, ...(launch.effort ? {effort: launch.effort} : {})},
       ...(swap.previousModel ? {previousModel: swap.previousModel} : {}),
       ...(swap.previousEffort ? {previousEffort: swap.previousEffort} : {}),
@@ -206,10 +208,13 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   return {role, session, conversation, command, harness, model: expectedModel, panePid: evidence.panePid ?? null,
     forced: force, accountRefresh, pending, window: window.method ?? 'hidden',
     ...(swap ? {modelFromSettings: {changed: swap.changed, model: launch.model, effort: launch.effort ?? null,
-      previousModel: model, previousEffort: swap.oldEffort, revision: launch.revision, preset: launch.preset}} : {})};
+      previousModel: model, previousEffort: swap.oldEffort, revision: launch.revision, preset: launch.preset,
+      ...(launch.scope === 'machine' ? {scope: 'machine'} : {})}} : {})};
 }
 
 // --model-from-settings가 쓸 설정값: 마지막 start의 프로필 + 지정 프리셋(없으면 활성 프리셋)의 모델·강도. 설정 명령(cmd)은 실행기 확인에만 쓴다.
+// 기계 공통 자리(machine 칸이 있는 파일의 슈퍼감독)는 프리셋을 보지 않는다: 이주 전에 --preset·--work로 띄워 시작 기록에 프리셋 출처 칸이
+// 남았어도, 그 프리셋이 지워졌어도, 기계 공통 값으로 다시 뜬다.
 // 프로필을 추측하지 않고, 대화를 이어 열 수 없는 실행기 교체와 비교 보고서 귀속이 바뀌는 비교 모드 세션은 거절한다.
 function settingsLaunch({start, settings, harness}) {
   const option = `--${MODEL_FROM_SETTINGS}`;
@@ -217,13 +222,15 @@ function settingsLaunch({start, settings, harness}) {
   if (start.compareMode) fail(`비교 모드로 띄운 역할은 ${option}로 모델을 바꾸지 않는다 — 비교 보고서의 귀속(프리셋·예약)이 중간에 바뀐다`);
   if (!profile)
     fail(`이 역할은 시작 기록에 프로필이 없어 설정에서 모델을 정할 수 없다 — ${option} 없이 다시 띄우거나 kadan start --profile로 새로 띄운다`);
-  const pinnedPreset = start.presetSource && start.settingsPreset ? start.settingsPreset : null;
+  const machine = hasMachine(settings) && MACHINE_ROLES.includes(PROFILE_ROLES[profile]);
+  const pinnedPreset = !machine && start.presetSource && start.settingsPreset ? start.settingsPreset : null;
   const preset = pinnedPreset ?? settings.activePreset;
   if (pinnedPreset && !Object.hasOwn(settings.presets ?? {}, pinnedPreset))
     fail(`실행 모델 설정에 지정 프리셋(${pinnedPreset})이 없다 — 설정에서 모델을 정할 수 없다`);
   // 어려운 일 작업자(시작 기록 difficulty: hard)는 어려운 일 자리 값을 쓴다. 자리가 비면 작업자 값이다.
   const launch = (start.difficulty === 'hard' && profile === 'worker' ? launchForHard(settings, preset) : null) ?? launchFor(settings, profile, preset);
-  if (!launch) fail(`실행 모델 설정(${pinnedPreset ? `지정 프리셋 ${preset}` : `활성 프리셋 ${preset}`})에 ${profile} 역할 값이 없다 — 설정에서 모델을 정할 수 없다`);
+  const where = machine ? '기계 공통' : pinnedPreset ? `지정 프리셋 ${preset}` : `활성 프리셋 ${preset}`;
+  if (!launch) fail(`실행 모델 설정(${where})에 ${profile} 역할 값이 없다 — 설정에서 모델을 정할 수 없다`);
   const want = launchIdentityOf(launch.cmd);
   if (!want.ok) fail(`설정 명령에서 등록 실행기·모델을 읽지 못했다(${want.reason})`);
   if (want.harness !== harness)
@@ -276,7 +283,7 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
         fail(`실행 모델 설정의 비서 자리 값을 적용할 수 없다(${why}) — 기존 세션은 그대로 둔다`);
       }
       if (!planned.applied) {
-        fail('실행 모델 설정(활성 프리셋)의 비서 자리가 비어 있다 — kadan runners set secretary --runner … --model … 로 채우거나 '
+        fail(`실행 모델 설정(${secretarySlotWhere(home, deps.readSettings)})의 비서 자리가 비어 있다 — kadan runners set secretary --runner … --model … 로 채우거나 `
           + `--${MODEL_FROM_SETTINGS} 없이 다시 실행한다. 기존 세션은 그대로 둔다`);
       }
     }

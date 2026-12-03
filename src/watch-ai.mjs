@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {WatchReports,WATCH_AI_TIMEOUT_MS,watchAILabel} from './watch-report.mjs';
 import {runJudgeProcess} from './watch-ai-process.mjs';
 import {readSettings,watchJudgeChain} from './runner-settings.mjs';
+import {settingsCells} from './runner-slots.mjs';
 
 const quote = value => `'${String(value).replace(/'/g,"'\\''")}'`;
 const digest = text => createHash('sha256').update(text).digest('hex');
@@ -98,7 +99,8 @@ export class WatchAI {
       durationMs:Date.now()-started,inputDigest:digest(prompt),outputDigest:digest(stdout),outputBytes:Buffer.byteLength(stdout),
       model:fs.existsSync(file('model.txt'))?fs.readFileSync(file('model.txt'),'utf8').trim():null,evidencePath:request.evidencePath,
       judgeSource:judge?'settings':'profile',
-      ...(judge?{fallbackIndex:judge.fallbackIndex,settingsRevision:judge.revision,settingsPreset:judge.preset}:{}),
+      // 기계 공통(machine 칸)에서 읽은 값이면 settingsPreset은 null이고 settingsScope: 'machine'이 붙는다. 프리셋 값이면 지금 그대로다.
+      ...(judge?{fallbackIndex:judge.fallbackIndex,settingsRevision:judge.revision,...settingsCells(judge)}:{}),
       ...(settingsError?{settingsError}:{}),...(previous?{previousRequestId:previous.requestId,previousReason:previous.reason}:{})};
     this.reports.record(call);
     const d=receipt?.delivery;

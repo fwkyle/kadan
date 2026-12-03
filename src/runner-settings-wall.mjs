@@ -1,6 +1,8 @@
 // 대시보드 '실행 모델' 화면 — 역할별 실행기·모델·강도와 활성 프리셋(2단계), 역할별 폴백 순서(3단계)를 고른다(2026-09-23 [kyle]).
+// 값과 폴백 목록은 자리별 집에서 읽는다(runner-slots.mjs: machine 칸이 있으면 슈퍼감독은 기계 공통, 없으면 지금처럼 활성 프리셋).
 // 선택지는 runnerChoices에서만 온다. 저장 검사는 서버의 setRole·setActivePreset·setFallback이 맡고, 화면 스크립트는 선택지만 좁힌다.
 import {launchFor, launchForFallback, readSettings, runnerChoices, PROFILE_ROLES} from './runner-settings.mjs';
+import {slotHome} from './runner-slots.mjs';
 
 const e=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const stamp=x=>x?new Date(x).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'모름';
@@ -47,7 +49,7 @@ function pickers(settings,runners,role,current){
 const hiddenFields=(settings,role,token)=>`<input type="hidden" name="token" value="${e(token)}"><input type="hidden" name="revision" value="${settings.revision}"><input type="hidden" name="role" value="${e(role)}">`;
 
 function roleForm(settings,runners,role,token){
- const current=settings.presets[settings.activePreset].roles[role]??null;
+ const current=slotHome(settings,role).roles[role]??null;
  let launch;try{launch=launchFor(settings,role)?.cmd??null}catch(error){launch='모름: '+error.message}
  return `<form method="post" action="/runners/set" class="edit rs-row" data-role="${e(role)}" data-launch="${e(launch??'')}">${hiddenFields(settings,role,token)}
 <h3>${e(RUNNER_ROLE_LABELS[role])} <small class="muted">${e(role)}</small></h3><p>지금: ${e(choice(current)??'비어 있음 — 발령 때 --cmd 필요')}</p>
@@ -58,7 +60,7 @@ ${pickers(settings,runners,role,current)}
 
 // 역할별 폴백 순서(3단계). 버튼 한 번이 서버 저장 한 번이다: 추가·삭제·위로·아래로. 판정은 서버가 한다.
 function fallbackForm(settings,runners,role,token){
- const list=settings.presets[settings.activePreset].fallback?.[role]??[];
+ const list=slotHome(settings,role).fallback[role]??[];
  const cmd=i=>{try{return launchForFallback(settings,role,i).cmd}catch(error){return '모름: '+error.message}};
  const rows=list.map((item,i)=>`<li><span>${i+1}번 ${e(choice(item))}</span> <code>${e(cmd(i+1))}</code> <span class="rs-ops"><button name="op" value="up:${i+1}"${i===0?' disabled':''}>위로</button><button name="op" value="down:${i+1}"${i===list.length-1?' disabled':''}>아래로</button><button name="op" value="remove:${i+1}">삭제</button></span></li>`).join('');
  return `<form method="post" action="/runners/fallback" class="edit rs-row rs-fallback" data-role="${e(role)}">${hiddenFields(settings,role,token)}
@@ -108,8 +110,8 @@ export function renderRunnerSettings({home,entries=[],token='',saved=null,readCo
  const runners=catalog(settings,readCodexModels?{readCodexModels}:{});
  const data=JSON.stringify({runners,blocked:settings.blocked??[],spawns:Object.fromEntries(Object.entries(settings.runners||{}).map(([k,v])=>[k,v.spawn]))}).replaceAll('<','\\u003c');
  // 기본은 읽기 전용 요약표. 편집 틀은 역할별 '변경'을 펼쳐야 보인다(2026-09-24 UX 검토: 들어가자마자 입력 틀 8개가 열려 실수로 바꾸기 쉬웠다).
- const summaryRow=role=>{const current=settings.presets[settings.activePreset].roles[role]??null;let launch;try{launch=launchFor(settings,role)?.cmd??null}catch(error){launch='모름: '+error.message}
-  const fallbacks=(settings.presets[settings.activePreset].fallback?.[role]??[]).length;
+ const summaryRow=role=>{const current=slotHome(settings,role).roles[role]??null;let launch;try{launch=launchFor(settings,role)?.cmd??null}catch(error){launch='모름: '+error.message}
+  const fallbacks=(slotHome(settings,role).fallback[role]??[]).length;
   return `<tr><th scope="row">${e(RUNNER_ROLE_LABELS[role])}<br><small class="muted">${e(role)}</small></th><td>${e(choice(current)??'비어 있음')}</td><td><code>${e(launch??'없음')}</code></td><td>${fallbacks}개</td><td><button type="button" data-rs-open="${e(role)}">바꾸기</button></td></tr>`;};
  const summaryTable=`<div class="scroll"><table class="rs-summary"><thead><tr><th>역할</th><th>지금 값</th><th>발령 때 채워질 명령</th><th>폴백</th><th><span class="dw-sr">바꾸기</span></th></tr></thead><tbody>${Object.keys(PROFILE_ROLES).map(summaryRow).join('')}</tbody></table></div>`;
  const editors=Object.keys(PROFILE_ROLES).map(role=>`<details class="rs-edit" id="rs-edit-${e(role)}"><summary>${e(RUNNER_ROLE_LABELS[role])} 값·폴백 변경</summary>${roleForm(settings,runners,role,token)}${fallbackForm(settings,runners,role,token)}</details>`).join('');

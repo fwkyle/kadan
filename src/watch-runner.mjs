@@ -208,7 +208,7 @@ export async function runWatch({
   const userPosts = new Map();
   // 그 글 장부 id로 올린 디코 글이 있는가. 장부를 못 읽으면 없는 것으로 본다(새 글 길의 중복 막기 키가 다시 막는다).
   const hasUserPost = post => { try { return Boolean(readUserPosts(ledgerHome())[post]); } catch { return false; } };
-  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level) => {
+  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles) => {
     if (role !== USER_RECIPIENT) return sendToRole(role, message);
     // 프로세스·메모리 경보는 한 사고(경보가 열린 시각)가 글 하나다. 키가 곧 글 장부 id라서 재시작 뒤에도 같은 글을 찾는다.
     const episode = alertKind === "프로세스";
@@ -219,7 +219,7 @@ export async function runWatch({
       return;
     }
     // 사고 키는 한 번뿐이라 시간 창 없이 막는다. 다른 경보는 같은 id가 풀렸다 다시 뜰 수 있어 10분 창만 본다.
-    const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind, holdCode, level,
+    const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind, holdCode, level, targetRoles,
       dedupWindowMs: episode ? undefined : ALERT_DEDUP_WINDOW_MS, ...(post ? {decision: {id: post}} : {})});
     const errorText = sent.error;
     // 이번에 실제로 올린 메시지만 연결한다. 중복·정책 안 보냄 반환은 기존 연결(처음 올린 글)을 덮어쓰지 않는다.
@@ -1153,7 +1153,8 @@ export async function runWatch({
         try {
           sendAlert(recipient, recipient === USER_RECIPIENT ? message : itemizedAlert(alert, clockTime(cycleAt), { now: cycleAt }),
             alertSendKey(alert),
-            workOfAlert(alert), repoOf(alert), alert.kind, alert.id, alert.holdCode, alert.level);
+            workOfAlert(alert), repoOf(alert), alert.kind, alert.id, alert.holdCode, alert.level,
+            alert.dialogRoles ?? (alert.role ? [alert.role] : undefined));
           delivered = true;
           target = recipient;
           if (!alertRecipients.has(alert.id)) {
@@ -1184,7 +1185,9 @@ export async function runWatch({
             let escalationTarget = failureRecipient;
             let escalationDelivered = false;
             try {
-              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`);
+              // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게). 키·창은 기존대로 없다.
+              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+                alert.dialogRoles ?? (alert.role ? [alert.role] : undefined));
               escalationDelivered = true;
               alertRecipients.set(alert.id, failureRecipient);
               deliveryFailures.set(alert.id, escalation);
