@@ -58,8 +58,12 @@ export function clearPreset(settings: Settings, role: string) {
   return next;
 }
 
+// 프리셋 쪽 변경안의 지문. 저장 요청(presetSaveFields)과 같은 것을 본다: 설정에 machine 칸이 있으면 네 자리와 그 대체 후보만이다.
+// 프리셋에 남은 옛 다섯 자리 값을 지문에 넣으면, 저장으로 서버가 그 값을 뺀 뒤 "다른 곳에서 바뀌었다"가 잘못 뜬다.
+// machine 칸이 없으면 지금처럼 활성 프리셋 한 벌 전체다.
 export const presetStamp = (settings: Settings) => JSON.stringify({
-  name: settings.activePreset, value: settings.presets[settings.activePreset],
+  name: settings.activePreset,
+  value: hasMachine(settings) ? presetSlots(settings.presets[settings.activePreset]) : settings.presets[settings.activePreset],
 });
 
 // 프리셋 저장 요청. 설정에 machine 칸이 있으면 네 자리와 그 대체 후보만 싣는다: 프리셋에 옛 다섯 자리 값이 남아 있어도 키째 뺀다

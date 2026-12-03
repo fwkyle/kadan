@@ -1,4 +1,4 @@
-import {Fragment, useContext, useEffect, useId, useState} from 'react';
+import {Fragment, useContext, useEffect, useId, useMemo, useState} from 'react';
 import {invalidateResources, save} from '../resource';
 import {AppContext, ErrorMessage} from '../ui';
 import {
@@ -6,7 +6,7 @@ import {
   withRegistered,
 } from '../preset-draft';
 import {changedRoles, effortProblems, emptyModelRoles} from '../runner-draft';
-import {compareLocksRole, flatView, isMachineRole, machineStamp, slotValue} from '../machine-draft';
+import {compareLocksRole, flatView, hasMachine, isMachineRole, machineStamp, slotValue} from '../machine-draft';
 import {EMPTY_EFFORT_NOTE} from '../effort-keep';
 import {RunnerForm} from './RunnerForm';
 import {CommandButton, NumberedList as List, OriginLine, ValueCell, summaryCells} from './RunnerSummary';
@@ -113,6 +113,9 @@ export function PresetEditor({data, settings, initialOpen = [], live}: {
     else if (presetStamp(settings) === base) setDraft(old => followSettings(old, settings));
   }, [settings, busy, dirty, machineDirty, base]);
   const stage = (r: string, f: boolean, c: Choice, op: string) => setDraft(stagePreset(draft, r, f, c, op));
+  // 편집 칸에 넘기는 한 벌(아홉 자리가 활성 프리셋 하나에 풀린 모양). 변경안이 바뀔 때만 새로 만든다: 편집 칸은 받은 설정 객체가
+  // 바뀌면 고르던 값을 다시 맞추므로, 그릴 때마다 새 객체를 주면 안 된다. machine 칸이 없으면 변경안 그 객체다(지금과 같다).
+  const formView = useMemo(() => flatView(draft), [draft]);
   // 바꾸기 창에서 새 모델을 등록했다: 설정 버전만 올라간 것이라 고친 다른 줄은 그대로 두고 버전만 이어 쓴다.
   // 이 줄은 등록한 모델을 고른 변경안으로 만든다(대체 후보 칸은 '추가'를 눌러야 반영). 등록을 기다리는 동안 고친 줄을 잃지 않게 함수형 갱신이다.
   const registered = (role: string, fallback: boolean, choice: Choice, revision: number) =>
@@ -136,7 +139,9 @@ export function PresetEditor({data, settings, initialOpen = [], live}: {
     setDraft(old => apply(old)); setReverts(old => [...old, event]);
   };
   // 최근 변경의 되돌리기는 활성 프리셋이 비교 목록 안이든 밖이든 비교 모드가 켜져 있으면 모두 끈다(일반 편집 잠금 locked와 따로 판정).
-  const lockReason = busy ? '저장 중입니다' : locked || settings.compare?.enabled ? '비교 모드 중 — 먼저 끄기'
+  // 설정에 machine 칸이 있으면 비교 잠금은 줄마다 갈린다(기계 공통 사건은 끄지 않는다): 그때는 여기서 모든 줄을 끄지 않고
+  // 되돌리기 판단(planRevert)이 프리셋 쪽 사건만 같은 글로 끈다.
+  const lockReason = busy ? '저장 중입니다' : !hasMachine(settings) && (locked || settings.compare?.enabled) ? '비교 모드 중 — 먼저 끄기'
     : conflict || waiting ? '다른 곳에서 설정이 바뀌었습니다 — 최신 값을 읽은 뒤 되돌릴 수 있습니다' : null;
   const toggle = (role: string) => setOpen(old => old.includes(role) ? old.filter(r => r !== role) : [...old, role]);
   return <div style={{wordBreak: 'keep-all', overflowWrap: 'break-word', textWrap: 'pretty'}}>
@@ -191,14 +196,14 @@ export function PresetEditor({data, settings, initialOpen = [], live}: {
                     <fieldset disabled={rowFrozen(role)}>
                       <legend>{label} 바꾸기</legend>
                       {/* 편집 칸에는 아홉 자리가 풀린 한 벌(flatView)을 넘긴다: machine 칸이 있어도 편집 칸은 활성 프리셋만 읽으면 된다. */}
-                      {role !== 'senior' && <RunnerForm key={`${reset}:${role}:base`} data={data} settings={flatView(draft)}
+                      {role !== 'senior' && <RunnerForm key={`${reset}:${role}:base`} data={data} settings={formView}
                         role={role} stage={stage} registered={registered} />}
                       {role === HARD_ROLE && <HardSlot draft={draft} clear={() => setDraft(clearPreset(draft, HARD_ROLE))} />}
                       {role === SECRETARY_ROLE && <SecretarySlot draft={draft}
                         clear={() => setDraft(clearPreset(draft, SECRETARY_ROLE))} />}
                       {role !== SECRETARY_ROLE && (role !== HARD_ROLE || hardReady(draft)) && <RunnerForm
                         key={`${reset}:${role}:fallback`} data={data}
-                        settings={flatView(draft)} role={role} fallback stage={stage} registered={registered} />}
+                        settings={formView} role={role} fallback stage={stage} registered={registered} />}
                     </fieldset>
                   </div>
                 </td>

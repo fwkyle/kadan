@@ -4,7 +4,7 @@
 // 프리셋 통째 before/after(화면 저장·가져오기)는 둘의 차이로 바뀐 칸을 계산해 그 칸만 쓴다 — 옛 통째 값으로 덮으면 그 뒤의 무관한 변경이 사라진다.
 import {effortProblems} from './runner-draft.ts';
 import {HARD_ROLE, OPTIONAL_ROLES} from './preset-draft.ts';
-import {isMachineRole, slotHome} from './machine-draft.ts';
+import {hasMachine, isMachineRole, slotHome} from './machine-draft.ts';
 import type {Choice, RunnersData, Settings} from './pages/Runners';
 
 export type SettingsEvent = {
@@ -78,8 +78,14 @@ const current = (settings: Settings, slot: Slot): Value => {
   return (slot.list ? (home?.fallback?.[slot.role] ?? []) : (home?.roles[slot.role] ?? null)) as Value;
 };
 
+// 비교 모드 중 되돌리기를 끄는 이유 글(편집기의 잠금 글과 같은 문구).
+export const COMPARE_LOCK_NOTE = '비교 모드 중 — 먼저 끄기';
+
 // 이 변경을 지금 되돌릴 수 있는가. saved는 서버가 준 저장된 설정, draft는 지금 변경안이다.
+// 비교 모드의 잠금: machine 칸이 없는 설정에서는 화면(편집기)이 비교 중 모든 줄을 한꺼번에 끈다 — 여기서는 보지 않는다(지금과 같다).
+// machine 칸이 있는 설정에서는 줄마다 갈리므로 여기서 본다: 기계 공통 쪽 칸만 바꾼 사건은 막지 않고, 그 밖은 같은 글로 막는다.
 export function planRevert(event: SettingsEvent, saved: Settings, draft: Settings, data: Pick<RunnersData, 'catalog' | 'roles'>): RevertPlan {
+  if (hasMachine(saved) && compareBlocksRevert(event, saved)) return {state: 'blocked', reason: COMPARE_LOCK_NOTE};
   const found = eventSlots(event);
   if ('reason' in found) return {state: 'blocked', reason: found.reason};
   const {slots} = found, name = (role: string) => data.roles[role] ?? role;

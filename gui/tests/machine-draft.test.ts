@@ -305,8 +305,11 @@ test('H6 비교 모드 중 되돌리기 판단: 기계 공통 변경은 막지 �
   const workerSaved = stagePreset(base, 'worker', false, c('claude', 'opus', 'medium'), 'add');
   const workerEvent: SettingsEvent = {kind: 'runner-settings', action: 'set', preset: 'B', role: 'worker', revision: 10,
     before: preset().roles.worker, after: c('claude', 'opus', 'medium')};
-  const workerPlan = planRevert(workerEvent, workerSaved, workerSaved, data);
-  const workerFilled = workerPlan.state === 'ready' ? workerPlan.apply(workerSaved) : workerSaved;
+  // (비교를 켜기 전에 채운 변경안: 비교가 꺼진 같은 설정에서 채운 뒤, 비교가 켜진 상태의 저장 판단을 본다.)
+  const workerFree = {...workerSaved, compare: undefined};
+  const workerPlan = planRevert(workerEvent, workerFree, workerFree, data);
+  assert.equal(workerPlan.state, 'ready', JSON.stringify(workerPlan));
+  const workerFilled = workerPlan.state === 'ready' ? {...workerPlan.apply(workerFree), compare: workerSaved.compare} : workerSaved;
   assert.equal(compareBlocksRevert(workerEvent, workerSaved), true);
   assert.equal(revertSaveBlock([workerEvent], workerSaved, workerFilled, true), REVERT_COMPARE_NOTE);
   // 둘을 함께 채운 변경안: 프리셋 쪽 칸이 남아 있는 동안만 막는다.
