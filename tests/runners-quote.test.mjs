@@ -97,3 +97,34 @@ test('CLI: 꺼진 홈에서는 역할 세션도 --quote 없이 쓴다', () => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(settingsEvents(home).at(-1).quote, undefined);
 });
+
+// 프리셋 분리 PR 4(기대값 표 M1·M5): kadan runners migrate. --dry-run은 읽기라 켜진 동안 역할 세션도 칠 수 있고, 그 밖의 migrate는 쓰기다.
+test('가드: runners migrate --dry-run은 읽기로 통과하고, 값이 붙은 --dry-run·이주·--undo는 쓰기라 --quote가 있어야 통과한다', () => {
+  assert.equal(guardedReason('runners', ['migrate'], {'dry-run': true}), null);
+  assert.equal(guardedReason('runners', ['migrate'], {'dry-run': true, undo: true}), null);
+  for (const flags of [{}, {revision: 1, reason: '이주'}, {undo: true, revision: 1, reason: '되돌리기'}, {'dry-run': 'false'}, {'dry-run': '0'}, {'dry-run': 'true'}])
+    assert.equal(guardedReason('runners', ['migrate'], flags), 'runners migrate', JSON.stringify(flags));
+  assert.equal(guardedReason('runners', ['migrate'], {revision: 1, reason: '이주', quote: QUOTE}), null);
+  // 켜진 홈의 역할 세션: --dry-run은 통과, 원문 없는 이주는 종료 코드 2.
+  const home = makeHome();
+  autopilotGuard({command: 'runners', args: ['migrate'], flags: {'dry-run': true}, home, env: {KADAN_ROLE: 'a-슈퍼감독'}});
+  assert.throws(() => autopilotGuard({command: 'runners', args: ['migrate'], flags: {revision: 1, reason: '이주'}, home, env: {KADAN_ROLE: 'a-슈퍼감독'}}),
+    error => error.exitCode === 2 && /runners migrate/.test(error.message) && /--quote "<kyle 원문>"/.test(error.message));
+});
+
+test('runners migrate: Autopilot이 꺼져 있어도 역할 세션은 --quote가 있어야 하고, 가드를 지난 원문 있는 요청도 슈퍼감독이 아니면 거절한다', () => {
+  const home = makeHome({on: false});
+  const deps = {now: Date.now(), watchProcesses: () => [], dashboard: {alive: () => false, read: () => { throw new Error('읽지 않는다'); }}};
+  const events = [];
+  const call = (flags, by) => runnersCommand(['migrate'], {revision: 1, reason: '이주', ...flags}, {home, by, migrate: deps, record: e => events.push(e)});
+  assert.throws(() => call({}, 'a-슈퍼감독'), /--quote "<kyle 원문>"/);
+  // 시작 기록이 없는 역할·슈퍼감독이 아닌 역할은 원문이 있어도 거절.
+  assert.throws(() => call({quote: QUOTE}, 'a-슈퍼감독'), /시작 기록.*없/);
+  appendLedger({kind: 'start', floor: 'tmux', role: 'a-작업', session: 'kadan-a-작업', panePid: '1', cmd: 'codex --model m', roleProfile: 'worker', t: new Date().toISOString()}, home);
+  assert.throws(() => call({quote: QUOTE}, 'a-작업'), /슈퍼감독.*만/);
+  assert.equal(events.length, 0);
+  // 사람은 원문 없이 친다.
+  const out = call({}, '사람');
+  assert.equal(out.revision, 2);
+  assert.deepEqual([events[0].action, events[0].by, events[0].quote], ['migrate', '사람', undefined]);
+});
