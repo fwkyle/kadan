@@ -10,7 +10,7 @@
 
 | 알림 | 부르는 곳 | 중복 막기 키 | 휴대폰 |
 |---|---|---|---|
-| **감시 경보의 `@user` 전달** | `watch-runner.mjs` | `alert:<경보 id>:<단계>` (10분 창). `프로세스` 경보만 `alert:process:memory:<열린 시각>`(창 없음, 한 사고 1번) | **울림**(멘션) |
+| **감시 경보의 `@user` 전달** | `watch-runner.mjs` | `alert:<경보 id>:<단계>` (10분 창). 계정 창 사용자 묶음(`choice-dialog:account:user`)만 끝에 `:<역할 구성 지문>`이 붙는다(새 구성은 10분 안에도 새로 보냄). `프로세스` 경보만 `alert:process:memory:<열린 시각>`(창 없음, 한 사고 1번) | **울림**(멘션) |
 | **RED·죽음 경보의 사용자 겹알림** | `watch-runner.mjs` | `alert:<경보 id>:<단계>:겹알림` (10분 창) | 새 글 정책으로 **안 보냄**(옛 동작: 울림) |
 | **감시 AI의 사용자 경보**(직행·상신. RED 사용자 사본은 안 보냄)와 일반 감시기의 `@user` 전달 | `commands/watch.mjs` `sendWatchMessage` (`watch-report.mjs` `WatchReports.deliver`가 부름) | 없음 | **울림**(멘션) |
 | 인계 사용자 통지 | `commands/handover.mjs` | 없음 | 조용히 |
@@ -70,7 +70,7 @@ kyle이 디코에서 볼 것과 안 볼 것을 구분하지 못했다. 발령·�
 | 6 | 경보 `감시AI오류` (`judge-failure`) | `alert`, alertKind `감시AI오류` | 새 글 | 울림 | **새 글 유지**(b). 다만 경보 자체가 한 번 실패로는 생기지 않는다(2026-11-13): 같은 대상에서 이어지거나 여러 대상이 잇달아 실패할 때만 감시기가 올린다 → [감시 안내](watch-overview.md#감시sh가-직접-알리는-것) | 감시 AI 호출 설정은 운영자(kyle)만 고친다. 한 번 실패는 할 일이 없어 부르지 않는다 |
 | 7 | 경보 `자원`(recipient 명시), `hierarchy:unreadable` | `alert` | 새 글 | 울림 | **새 글 유지**(b) — 판단 필요, 추천=유지 | 관계표를 못 읽으면 감독 사슬이 없다. 자원 경보는 recipient를 감시기가 정한 대로 따른다(현재 `@user`로만 오는 것을 코드에서 확인하지 못함) |
 | 8 | 경보 `훅신뢰` (**PR #191 `kyle/feat/stop-hook`, 아직 합쳐지지 않음**) | `alert`, alertKind `훅신뢰` | (합쳐지면) `@user` 전용 라우팅 → 1번 길로 새 글 | 울림 | **진행 중 PR의 새 종류, 새 글 유지 제안**(b) | 기계의 codex 훅 신뢰는 kyle만 승인한다. 상태가 같으면 한 번만 나간다. 이 PR은 #191을 합치지 않았다. 합쳐질 때 `postPolicy`는 바꿀 필요가 없다(`alert` 기본이 유지) |
-| 8a | 경보 `선택창`의 사용자 묶음 (라우팅 `account-dialog`, id `choice-dialog:account:user`) | `alert`, alertKind `선택창` | `@user` 전용 라우팅 → 1번 길로 새 글 | 울림 | **새 글 유지**(b) | Claude 계정 창에서 멈춘 역할은 사람이 창에서 골라야 풀린다(자동 선택이 꺼져 있거나 안 된 경우만 온다). 역할을 묶어 한 통이고, 본문에 계정 주소를 싣지 않는다. 선택 창 때문에 밀린 알림(`알림밀림`, 사유 `KADAN_CHOICE_DIALOG`)도 5번의 새 글 유지 쪽이다 → [감시 안내](watch-overview.md#사람-선택-창-선택창-2026-12-01) |
+| 8a | 경보 `선택창`의 사용자 묶음 (라우팅 `account-dialog`, id `choice-dialog:account:user`) | `alert`, alertKind `선택창` | `@user` 전용 라우팅 → 1번 길로 새 글 | 울림 | **새 글 유지**(b) | Claude 계정 창에서 멈춘 역할은 사람이 창에서 골라야 풀린다(자동 선택이 꺼져 있거나 안 된 경우만 온다). 역할을 묶어 한 통이고(10분 안에 역할이 새로 늘면 새 글, 이미 보낸 구성은 다시 보내지 않음), 본문에 계정 주소를 싣지 않는다. 선택 창 때문에 밀린 알림(`알림밀림`, 사유 `KADAN_CHOICE_DIALOG`)도 5번의 새 글 유지 쪽이다 → [감시 안내](watch-overview.md#사람-선택-창-선택창-2026-12-01) |
 | 9 | `watch-runner.mjs` 경보 해소(`changes.resolved`) | `alert-resolved` | (이번 신규) 올렸던 글 고쳐 쓰기 | 없음 | **고쳐 쓰기만** | 해결됨 강화. 글을 못 찾으면 보내지 않음 |
 | 10 | `revive.mjs:191,219,234` (`kadan up --auto` 상한 `capped`·`blocked`·상태 파일 손상·로그인 확인이 안 된 agy 비서의 복원 보류 `held`) | `revive`, key `revive-capped:*`·`revive-stuck:*`·`revive-corrupt`·`revive-held:*` | 새 글(기본 채널) | 울림 | **새 글 유지**(b) | 자동으로 못 푼다. kyle이 `kadan up`을 쳐야 한다(#167) |
 | 11 | `revive.mjs:254` 다시 띄움 | `revive`, ring 없음 | 새 글 | 조용히 | **안 보냄** | 소식이다. 원장 `revive` 사건은 그대로 남는다 |
