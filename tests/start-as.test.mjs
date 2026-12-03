@@ -687,3 +687,30 @@ test('D3 설정값 안내 도우미: 프로필이 비거나 모르는 값이면 
   assert.match(unknown, /실행 모델 설정에서 mystery 값을 정한 뒤/);
   assert.doesNotMatch(unknown, /worker-hard/);
 });
+
+// ── PR A 4라운드 수정(기대값 표 E2): 프로필 대응표는 자기 속성만 본다. 상속 속성 이름이 프로필로 와도 함수·객체 글자가 안내에 나오지 않는다.
+test('E2 설정값 안내 도우미: 프로필이 constructor·toString·__proto__여도 입력값으로 안내하고 함수·객체 글자를 내지 않는다', async () => {
+  const {settingsFallbackHint} = await startAs();
+  const settings = readSettings(asHome(asSettings()));
+  for (const roleProfile of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+    const hint = settingsFallbackHint(settings, {overrideKind: 'as', runnerChoice: {runner: 'claude', model: 'claude-t-fable'}, roleProfile}, '정상 안내');
+    assert.equal(hint, `그 역할의 설정값도 없습니다 — 실행 모델 설정에서 ${roleProfile} 값을 정한 뒤 새로 띄우세요`);
+    assert.doesNotMatch(hint, /function|\[object|native code/);
+  }
+  // 글자가 아닌 프로필 값은 "역할"로.
+  assert.match(settingsFallbackHint(settings, {overrideKind: 'as', roleProfile: {}}, '정상 안내'), /실행 모델 설정에서 역할 값을 정한 뒤/);
+  // 아는 프로필은 지금처럼: 설정값이 멀쩡하면 받은 안내 그대로.
+  assert.equal(settingsFallbackHint(settings, asStart(), '정상 안내'), '정상 안내');
+});
+
+// ── PR A 4라운드 수정(기대값 표 E1): 복원 start의 모델 막힘 거절을 알리는 기계가 읽는 한 줄. 쓰는 쪽(start)과 읽는 쪽(복원 실행부)이 같은 함수를 쓴다.
+test('E1 거절 사유 줄: 한 줄로 쓰고 그 줄만 읽는다(줄바꿈이 든 이유도 한 줄, 깨진 줄·모르는 코드는 무시)', async () => {
+  const {asRestoreRefusalLine, readAsRestoreRefusal, AS_MODEL_BLOCKED} = await startAs();
+  assert.equal(AS_MODEL_BLOCKED, 'as-model-blocked');
+  const line = asRestoreRefusalLine('이유 첫 줄\n둘째 줄');
+  assert.equal(line, 'KADAN_RESTORE_REFUSAL {"code":"as-model-blocked","reason":"이유 첫 줄\\n둘째 줄"}');
+  assert.deepEqual(readAsRestoreRefusal(`앞줄\n${line}\n오류: 이유\n`), {code: 'as-model-blocked', reason: '이유 첫 줄\n둘째 줄'});
+  for (const text of [undefined, '', '오류: 별도 실패', 'KADAN_RESTORE_REFUSAL {깨짐', `앞 글자 ${line}`, 'KADAN_RESTORE_REFUSAL {"code":"other","reason":"x"}',
+    'KADAN_RESTORE_REFUSAL {"code":"as-model-blocked"}'])
+    assert.equal(readAsRestoreRefusal(text), null, String(text));
+});

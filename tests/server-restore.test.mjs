@@ -451,37 +451,40 @@ test('C3 서버 손실 복원: --as 감독의 모델이 막히지 않았으면 �
   assert.match(unread.manual, /^실행 모델 설정을 읽을 수 있게 고친 뒤 새로 띄우세요/);
 });
 
-// ── PR A 3라운드 수정(기대값 표 D2): 사전 검사는 통과했는데 시작 단계가 막힌 모델로 거절한 경우도 "모델 막힘"으로 남긴다.
+// ── PR A 3·4라운드 수정(기대값 표 D2 → E1): 사전 검사는 통과했는데 시작 단계가 막힌 모델로 거절한 경우도 "모델 막힘"으로 남긴다.
+// 분류는 자식 start가 낸 구조화된 거절 사유로만 한다(부모가 설정을 다시 읽어 원인을 추정하지 않는다). 설정을 다시 읽는 곳은
+// 수동 안내를 만드는 자리뿐이다: 자식이 막힘이라 했거나 그때 설정이 막혔으면 저장 명령 대신 대체 안내.
 const BLOCK = {blocked: [{model: 'test', roles: ['conductor'], reason: '띄운 뒤 막음'}]};
 const writeSettings = (home, {blocked = [], roles = {conductor: {runner: 'claude', model: 'other'}}} = {}) =>
   fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 4, activePreset: 'A', presets: {A: {roles}},
     runners: {claude: {spawn: 'claude --model {model}', models: [{model: 'test', efforts: []}, {model: 'other', efforts: []}]}}, blocked}));
 const leadOf = event => event.results.find(item => item.role === 'test-lead');
-const shape = result => ({result: result.result, reasonCode: result.reasonCode, reason: result.reason, manual: result.manual});
+const CHILD_REASON = '직접 지정(--as) 값(claude · test · 강도 없음)으로 다시 띄울 수 없다 — 정책으로 막은 모델: test — 자식이 본 그때의 막음 — 막힌 모델로는 복원하지 않는다';
+// 자식 start가 표준 오류에 내는 기계가 읽는 한 줄(글자 그대로): KADAN_RESTORE_REFUSAL {"code":"as-model-blocked","reason":"…"}
+const REFUSED_STDERR = `KADAN_RESTORE_REFUSAL ${JSON.stringify({code: 'as-model-blocked', reason: CHILD_REASON})}\n오류: ${CHILD_REASON}\n`;
 
-test('D2 서버 손실 복원: 시작 단계가 막힌 모델로 거절하면 사전 검사에서 막힌 경우와 같은 이유·대체 안내를 남긴다(결과 처리부)', async () => {
-  const {AS_MODEL_BLOCKED, asRestoreBlock} = await import('../src/server-restore.mjs');
+test('E1 서버 손실 복원(결과 처리부): 시작 단계의 구조화된 모델 막힘은 사전 검사에서 막힌 것과 같은 결과 낱말·이유 코드·대체 안내로 남는다', () => {
   // 기준: 사전 검사에서 막힌 경우.
   const pre = asFixture(BLOCK);
-  const expected = shape(leadOf(finishServerRestore(prepareServerRestore(pre.options), pre.ops)));
-  assert.deepEqual([expected.result, expected.reasonCode], ['skipped', AS_MODEL_BLOCKED]);
-  // 사전 검사 통과 → 그 뒤 설정이 바뀌어 시작 단계가 거절(복원 실행부가 같은 도우미로 만든 구조화 이유를 던진다).
+  const expected = leadOf(finishServerRestore(prepareServerRestore(pre.options), pre.ops));
+  assert.deepEqual([expected.result, expected.reasonCode], ['skipped', 'as-model-blocked']);
+  // 사전 검사 통과 → 시작 단계가 거절. 복원 실행부가 던지는 모양 그대로: 이유 코드와 자식의 이유 글만 든다(안내는 들지 않는다).
   const f = asFixture();
   const plan = prepareServerRestore(f.options);
   assert.equal(plan.items.find(item => item.role === 'test-lead').result, undefined);
   writeSettings(f.home, BLOCK);
   f.ops.startRole = item => {
     if (item.role !== 'test-lead') return {hidden: false};
-    const block = asRestoreBlock({start: item.start, profile: item.profile, home: f.home});
-    throw Object.assign(new Error(block.reason), {restoreBlock: block});
+    throw Object.assign(new Error(CHILD_REASON), {restoreBlock: {code: 'as-model-blocked', reason: CHILD_REASON}});
   };
   const event = finishServerRestore(plan, f.ops);
   const lead = leadOf(event);
-  assert.deepEqual(shape(lead), {...expected, manual: expected.manual.replace(pre.cwd, f.cwd)});
+  assert.deepEqual([lead.result, lead.reasonCode, lead.reason], ['skipped', 'as-model-blocked', CHILD_REASON]);
+  assert.equal(lead.manual, expected.manual.replace(pre.cwd, f.cwd));
   assert.doesNotMatch(lead.manual, /--cmd|--resume/);
   const notice = f.calls.notices.at(-1);
   assert.match(notice, /test-lead: skipped \(직접 지정\(--as\).*정책으로 막은 모델: test/);
-  assert.doesNotMatch(notice.split('\n').filter(line => line.includes('test-lead') || line.startsWith('수동:')).join('\n'), /--cmd/);
+  assert.doesNotMatch(notice, /test-lead'? --cmd/);
   assert.equal(event.results.find(item => item.role === 'test-super').result, 'started');
 });
 
@@ -493,21 +496,38 @@ test('D2 서버 손실 복원: 다른 이유의 시작 실패는 지금처럼 �
   assert.match(lead.manual, /kadan start 'test-lead' --cmd .* --profile conductor --reason server-restore --no-prompt/);
 });
 
-test('D2 서버 손실 복원: 실제 복원 실행부를 꽂아도 시작 단계의 모델 막힘이 결과·알림까지 이어진다(이음 시험)', async () => {
+// 실제 복원 실행부(launchServerRole)에 가짜 자식을 꽂아 결과·알림까지 잇는다. 사전 검사는 네 칸 모두 통과한 상태에서 시작한다.
+test('E1 (가)~(라) 서버 손실 복원: 분류는 자식이 낸 거절 사유로만, 저장 명령 안내는 안내를 만드는 그때의 설정으로 다시 검사한다', async () => {
   const {launchServerRole} = await import('../src/server-restore-runtime.mjs');
-  const f = asFixture();
-  const plan = prepareServerRestore(f.options);
-  writeSettings(f.home, BLOCK);
-  let runs = 0;
-  // 자식 start가 막힌 모델을 거절한 모양: 종료 2, 새 시작 기록 없음.
-  const refusedRun = () => { runs++; return {status: 2, stderr: '직접 지정(--as) 값으로 다시 띄울 수 없다'}; };
-  f.ops.startRole = (item, id) => item.role === 'test-lead'
-    ? launchServerRole({home: f.home, item, id, run: refusedRun, read: () => f.entries, window: () => null})
-    : {hidden: false};
-  const lead = leadOf(finishServerRestore(plan, f.ops));
-  assert.equal(runs, 1);
-  assert.deepEqual([lead.result, lead.reasonCode], ['skipped', 'as-model-blocked']);
-  assert.match(lead.reason, /직접 지정\(--as\).*정책으로 막은 모델: test/);
-  assert.match(lead.manual, /kadan start 'test-lead' --profile conductor/);
-  assert.doesNotMatch(lead.manual, /--cmd/);
+  const OTHER_STDERR = '오류: 별도 시작 실패\n';
+  for (const [name, childRefuses, parentBlocked] of [['(가) 자식 막힘 + 부모 허용', true, false], ['(나) 자식 다른 실패 + 부모 막힘', false, true],
+    ['(다) 자식 막힘 + 부모 막힘', true, true], ['(라) 자식 다른 실패 + 부모 허용', false, false]]) {
+    const f = asFixture();
+    const plan = prepareServerRestore(f.options);
+    // 사전 검사 뒤 설정이 바뀐다(부모가 다시 본다면 보게 될 값).
+    writeSettings(f.home, parentBlocked ? BLOCK : {});
+    let runs = 0;
+    const run = () => { runs++; return childRefuses ? {status: 2, stderr: REFUSED_STDERR} : {status: 1, stderr: OTHER_STDERR}; };
+    f.ops.startRole = (item, id) => item.role === 'test-lead'
+      ? launchServerRole({home: f.home, item, id, run, read: () => f.entries, window: () => null})
+      : {hidden: false};
+    const event = finishServerRestore(plan, f.ops);
+    const lead = leadOf(event), notice = f.calls.notices.at(-1);
+    assert.equal(runs, 1, name);
+    // 분류: 자식의 신호만 따른다.
+    assert.deepEqual([lead.result, lead.reasonCode], childRefuses ? ['skipped', 'as-model-blocked'] : ['failed', undefined], name);
+    if (childRefuses) assert.match(lead.reason, /직접 지정\(--as\).*정책으로 막은 모델: test/, name);
+    else assert.equal(lead.reason, '역할 시작 실패 — 자동 재시도 없음', name);
+    // 수동 안내: 자식이 막힘이라 했거나 지금 설정이 막혔으면 저장 명령을 내지 않는다. 둘 다 아니면((라)) 지금처럼 저장 명령.
+    const stored = !childRefuses && !parentBlocked;
+    if (stored) {
+      assert.match(lead.manual, /kadan start 'test-lead' --cmd .* --profile conductor --reason server-restore --no-prompt/, name);
+      assert.match(notice, /--cmd/, name);
+    } else {
+      assert.match(lead.manual, /kadan start 'test-lead' --profile conductor — 설정값으로 새로 띄운다/, name);
+      assert.doesNotMatch(lead.manual, /--cmd|--resume/, name);
+      assert.doesNotMatch(notice, /--cmd/, name);
+    }
+    assert.equal(event.results.find(item => item.role === 'test-super').result, 'started', name);
+  }
 });

@@ -257,36 +257,41 @@ test('CLI: 기반 상태 손상 울림은 감독 복원 요약과 별도로 전�
   assert.equal(fs.readFileSync(f.env.KADAN_TEST_NOTIFY_SINK, 'utf8').trim().split('\n').length, 2);
 });
 
-// PR A 3라운드 수정(기대값 표 D2): 자식 start가 실패했고 이 복원의 새 시작 기록이 없을 때, --as 항목이면 지금 설정으로 다시 검사해
-// 모델이 막혔으면 구조화한 이유(restoreBlock)를 던진다. 그 밖의 실패는 지금처럼 일반 실패다.
-test('D2 복원 실행부: 자식 start 실패 뒤 --as 모델이 막혀 있으면 구조화한 이유를 던지고, 그 밖은 지금처럼 일반 실패다', () => {
+// PR A 4라운드 수정(기대값 표 E1): 복원 실행부는 자식 start가 낸 구조화된 거절 사유(표준 오류의 기계가 읽는 한 줄)로만 분류한다.
+// 설정을 다시 읽어 원인을 추정하지 않는다 — 자식이 막힘이라 했으면 그때 설정이 허용이어도 막힘, 자식이 다른 이유로 실패했으면
+// 그때 설정이 막힘이어도 일반 실패다. (3라운드 D2 시험은 "설정으로 분류"를 단언했다. 표가 바뀌어 기대값을 바꿨다.)
+test('E1 복원 실행부: 자식 start의 거절 사유 줄이 있으면 구조화한 이유를 던지고(설정과 무관), 없으면 지금처럼 일반 실패다', () => {
   const settingsFile = (home, blocked) => fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 4,
     activePreset: 'A', presets: {A: {roles: {conductor: {runner: 'claude', model: 'other'}}}},
     runners: {claude: {spawn: 'claude --model {model}', models: [{model: 'test', efforts: []}, {model: 'other', efforts: []}]}}, blocked}));
   const asCells = {roleProfile: 'conductor', launchSource: 'override', overrideKind: 'as', runnerChoice: {runner: 'claude', model: 'test'}};
-  const attempt = ({blocked, cells = asCells, run = () => ({status: 2})}) => {
+  const REASON = '직접 지정(--as) 값(claude · test · 강도 없음)으로 다시 띄울 수 없다 — 정책으로 막은 모델: test — 자식이 본 그때의 막음';
+  const LINE = `KADAN_RESTORE_REFUSAL ${JSON.stringify({code: 'as-model-blocked', reason: REASON})}`;
+  const BLOCKED = [{model: 'test', reason: '띄운 뒤 막음'}];
+  const attempt = ({blocked, run}) => {
     const home = root();
     settingsFile(home, blocked);
-    const start = {kind: 'start', role: 'test-lead', session: 'kadan-test-lead', cwd: home, cmd: 'claude --model test', ...cells};
+    const start = {kind: 'start', role: 'test-lead', session: 'kadan-test-lead', cwd: home, cmd: 'claude --model test', ...asCells};
     const item = {start, role: start.role, session: start.session, profile: 'conductor', command: `claude --model test --resume ${ID}`};
     const entries = [start];
     try { launchServerRole({home, item, id: ID, run: (...args) => run(entries, item, ...args), read: () => entries, window: () => null}); }
     catch (error) { return error; }
     return null;
   };
-  const BLOCKED = [{model: 'test', reason: '띄운 뒤 막음'}];
-  const blocked = attempt({blocked: BLOCKED});
-  assert.equal(blocked.restoreBlock.code, 'as-model-blocked');
-  assert.match(blocked.restoreBlock.reason, /직접 지정\(--as\).*정책으로 막은 모델: test/);
-  assert.match(blocked.restoreBlock.manual, /kadan start 'test-lead' --profile conductor/);
-  assert.doesNotMatch(blocked.restoreBlock.manual, /--cmd/);
-  // 모델이 막히지 않았으면(다른 이유의 실패) 일반 실패.
-  const other = attempt({blocked: []});
-  assert.deepEqual([other.message, other.restoreBlock], ['서버 복원 시작 기록 확인 실패', undefined]);
-  // --as가 아닌 항목은 모델이 막혀 있어도 다시 검사하지 않는다.
-  const plain = attempt({blocked: BLOCKED, cells: {roleProfile: 'conductor'}});
-  assert.deepEqual([plain.message, plain.restoreBlock], ['서버 복원 시작 기록 확인 실패', undefined]);
-  // 자식이 종료 0이었는데 기록 대조만 실패한 경우는 세션이 떴을 수 있다: 모델 막힘으로 바꾸지 않는다.
-  const zero = attempt({blocked: BLOCKED, run: () => ({status: 0})});
-  assert.deepEqual([zero.message, zero.restoreBlock], ['서버 복원 시작 기록 확인 실패', undefined]);
+  // 자식이 막힘으로 거절: 부모가 볼 때 설정이 허용이어도, 막힘이어도 같은 구조화 이유다. 이유 글은 자식의 것 그대로, 안내는 들지 않는다.
+  for (const blocked of [[], BLOCKED]) {
+    const refused = attempt({blocked, run: () => ({status: 2, stderr: `앞줄\n${LINE}\n오류: ${REASON}\n`})});
+    assert.deepEqual(refused.restoreBlock, {code: 'as-model-blocked', reason: REASON});
+  }
+  // 자식이 다른 이유로 실패: 부모가 볼 때 설정이 막힘이어도 일반 실패다.
+  for (const blocked of [BLOCKED, []]) {
+    const other = attempt({blocked, run: () => ({status: 1, stderr: '오류: 별도 시작 실패\n'})});
+    assert.deepEqual([other.message, other.restoreBlock], ['서버 복원 시작 기록 확인 실패', undefined]);
+  }
+  // 깨진 줄·모르는 사유 코드·줄 중간의 글자는 신호로 치지 않는다.
+  for (const stderr of ['KADAN_RESTORE_REFUSAL {깨짐\n', `KADAN_RESTORE_REFUSAL ${JSON.stringify({code: 'something-else', reason: REASON})}\n`,
+    `오류: 앞 글자 ${LINE}\n`, undefined]) {
+    const none = attempt({blocked: BLOCKED, run: () => ({status: 2, stderr})});
+    assert.deepEqual([none.message, none.restoreBlock], ['서버 복원 시작 기록 확인 실패', undefined], String(stderr));
+  }
 });

@@ -306,7 +306,7 @@ test('B3·B4 실물 CLI: 빈 강도 칸은 거절하고, --as는 역할 설정�
 
 // ── PR A 2라운드 수정(기대값 표 C3): 서버 손실 복원이 부르는 start(환경 값 KADAN_SERVER_RESTORE_*)는 직전 세대가 --as였으면
 // 그 값을 다시 검사하고 --as 칸을 잇는다. 실제 tmux 서버 손실은 만들지 않는다: 격리 소켓에서 직전 세대의 시작 기록만 둔다.
-test('C3 서버 손실 복원의 start: 직전 세대가 --as 감독이면 재검사 뒤 --as 칸을 잇고, 막힌 모델이면 띄우지 않는다', {skip: !hasTmux}, () => {
+test('C3 서버 손실 복원의 start: 직전 세대가 --as 감독이면 재검사 뒤 --as 칸을 잇고, 막힌 모델이면 띄우지 않는다', {skip: !hasTmux}, async () => {
   const settings = asSettings();
   const r = rig('c3', settings);
   try {
@@ -343,6 +343,20 @@ test('C3 서버 손실 복원의 start: 직전 세대가 --as 감독이면 재�
       assert.equal(refused.status, 2, refused.stdout + refused.stderr);
       assert.match(refused.stderr, /직접 지정\(--as\).*정책으로 막은 모델: claude-t-fable/);
       assert.equal(readLedger(r.home).filter(entry => entry.kind === 'start' && entry.role === 'bl-감독').length, 1);
+      // PR A 4라운드 수정(기대값 표 E1): 자식은 모델 막힘 거절을 기계가 읽는 한 줄로도 알린다. 그 실제 출력(종료 코드·표준 오류)을
+      // 복원 실행부에 그대로 돌려주면 구조화한 이유가 된다(새 프로세스 없이 자식 → 부모를 잇는다).
+      const line = refused.stderr.split('\n').find(text => text.startsWith('KADAN_RESTORE_REFUSAL '));
+      assert.ok(line, refused.stderr);
+      const told = JSON.parse(line.slice('KADAN_RESTORE_REFUSAL '.length));
+      assert.equal(told.code, 'as-model-blocked');
+      assert.match(told.reason, /직접 지정\(--as\).*정책으로 막은 모델: claude-t-fable/);
+      const {launchServerRole} = await import('../src/server-restore-runtime.mjs');
+      const last = readLedger(r.home).findLast(entry => entry.kind === 'start' && entry.role === 'bl-감독');
+      const item = {start: last, role: last.role, session: last.session, profile: 'conductor', command: resumed};
+      assert.throws(() => launchServerRole({home: r.home, item, id: RESTORE_ID, run: () => refused, read: () => readLedger(r.home), window: () => null}),
+        error => error.restoreBlock?.code === 'as-model-blocked' && error.restoreBlock.reason === told.reason);
+      // 막히지 않은 복원 start(위 sv-감독·pl-감독)는 그 줄을 내지 않는다.
+      assert.doesNotMatch(done.stderr, /KADAN_RESTORE_REFUSAL/);
     } finally {
       console.log(`격리 소켓 kill-server: kadan-as-c3r-${process.pid}`);
       spawnSync('tmux', ['-L', `kadan-as-c3r-${process.pid}`, 'kill-server']);
