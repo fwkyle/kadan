@@ -40,8 +40,6 @@ function importedSlots(before: PresetPart, after: PresetPart): Slot[] {
 }
 
 const MACHINE_SET_ACTIONS = ['machine-save', 'migrate', 'migrate-undo'];
-const holdsMachineKey = (part: PresetPart) =>
-  MACHINE_ROLES.some(role => Object.hasOwn(part.roles ?? {}, role) || Object.hasOwn(part.fallback ?? {}, role));
 // 이 사건이 기계 공통 쪽 변경인가(프리셋 칸 없이 scope가 machine이거나, 기계 공통 한 벌의 변경).
 export const isMachineEvent = (event: SettingsEvent) =>
   event.scope === 'machine' || MACHINE_SET_ACTIONS.includes(event.action ?? '');
@@ -51,14 +49,15 @@ export const isMachineEvent = (event: SettingsEvent) =>
 // scope가 machine인 사건의 다섯 자리 칸은 machine 칸이 있는 설정에서 기계 공통 쪽 변경안에 채워진다.
 // 프리셋 저장 사건(preset-import)의 다섯 자리 차이: 설정에 machine 칸이 있으면 프리셋 저장은 네 자리만 남기므로, 프리셋에 남아 있던
 // 옛 다섯 자리 키가 정리된 것은 변경이 아니다(쓰이지 않던 값이고 기계 공통 값은 그대로다) — 네 자리 차이만 센다.
-// 그 판정은 지금 설정(settings)으로 하고, 설정을 받지 못한 호출(요약 글)은 사건으로 한다: 저장된 한 벌(after)에 다섯 자리 키가
-// 하나도 없으면 machine 칸이 있는 설정에서 저장한 것이다. machine 칸이 없는 설정의 아홉 자리 저장은 지금처럼 모두 센다.
+// 그 판정은 지금 설정(settings)의 machine 유무로만 한다. 사건 모양으로 추정하지 않는다: machine 칸이 없는 설정에서도 다섯 자리를
+// 모두 지우는 저장(네 자리만 든 파일 가져오기)이 있고, 그것은 실제 변경이라 모두 센다. 설정을 받지 못한 호출은 machine 칸이 없는
+// 설정으로 본다(다섯 자리 차이도 센다).
 export function eventSlots(event: SettingsEvent, settings?: Settings): {slots: Slot[]} | {reason: string} {
   const {action} = event;
   if (action === 'preset-import') {
     const {before, after} = event as {before?: PresetPart | null; after?: PresetPart | null};
     if (!before || !after) return {reason: '프리셋을 새로 만든 변경은 되돌리지 않습니다'};
-    const fourOnly = settings ? hasMachine(settings) : !holdsMachineKey(after);
+    const fourOnly = settings !== undefined && hasMachine(settings);
     const slots = importedSlots(before, after).filter(slot => !(fourOnly && MACHINE_ROLES.includes(slot.role)));
     return slots.length ? {slots} : {reason: '되돌릴 역할 칸이 없습니다(이름·설명만 바뀐 변경)'};
   }
@@ -187,9 +186,10 @@ const valueText = (value: Value, empty: string) => Array.isArray(value)
   : value ? choiceText(value) : empty;
 
 // 표 한 줄의 글: 무엇을(프리셋 · 바뀐 칸) · 전 → 후. 역할 값·대체 후보가 아닌 변경은 종류 이름만 보이고 원문은 줄의 '원문'에서 본다.
-export function describeEvent(event: SettingsEvent, roles: Record<string, string>) {
+// settings는 지금 설정이다(최근 변경 표가 넘긴다): 되돌리기 판단(planRevert)과 같은 설정으로 칸을 세어 요약과 되돌리는 범위가 같다.
+export function describeEvent(event: SettingsEvent, roles: Record<string, string>, settings?: Settings | null) {
   const kind = ACTION_LABEL[event.action ?? ''] ?? event.action ?? '변경';
-  const found = eventSlots(event);
+  const found = eventSlots(event, settings ?? undefined);
   const prefix = event.preset ? `프리셋 ${event.preset} · ` : '';
   if (!('slots' in found)) return {what: `${prefix}${kind}`, change: ''};
   const label = (slot: Slot) => `${roles[slot.role] ?? slot.role}${slot.list ? (slot.role === 'senior' ? ' 목록' : ' 대체 후보') : ''}`;

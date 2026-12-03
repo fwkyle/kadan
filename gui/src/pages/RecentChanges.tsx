@@ -28,7 +28,7 @@ export function RecentChanges({ data, saved, draft, locked, fill }: {
             </thead>
             <tbody>
               {history.map((event, i) => {
-                const text = describeEvent(event, data.roles);
+                const text = describeEvent(event, data.roles, data.settings);
                 const plan = saved && draft ? planRevert(event, saved, draft, data) : null;
                 const why = locked ?? (plan?.state === "blocked" ? plan.reason : plan?.state === "filled" ? "변경안에 채웠습니다 — 저장하면 반영됩니다" : null);
                 return (
