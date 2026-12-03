@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendStream, createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
@@ -16,6 +16,8 @@ import {createWallServer} from '../src/wall.mjs';
 import {createDashboardReaders} from '../src/commands/tree-wall.mjs';
 import {emptyWorkFacts} from '../src/work-list-facts.mjs';
 import {createDashboardTodayReader, cut, kstDayStart, sortBy, TODAY_LIMITS} from '../src/dashboard-today.mjs';
+import {createProjectScope} from '../src/today-project-scope.mjs';
+import {isMergeRequest} from '../src/dashboard-kanban.mjs';
 import {TEAM, AUD, EMAIL, HOST, makeKey, sign} from './helpers/access-jwt-fixture.mjs';
 
 const tmp = name => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `kadan-today-${name}-`)));
@@ -79,20 +81,27 @@ function counting(home, options = {}) {
     readDecisions: () => { calls.decisions++;return new DecisionStore(home).list({dashboard: true}); },
     listSessions: () => { calls.sessions++;return []; },
     ...options});
-  const snapshot = () => ({...calls, applied: works.info().rows + cards.info().rows, ...read.info(),
-    ledgerCounts: incrementalCounts()});
+  // calls: 이 시험이 판독기 바깥에서 직접 센 호출 수. stats: 구현이 스스로 센 값(read.info()).
+  // 둘을 다른 칸에 둔다. 같은 이름으로 합치면 한쪽이 다른 쪽을 덮어써, 구현의 자기 보고만 보게 된다.
+  const snapshot = () => ({calls: {...calls}, stats: read.info(), applied: works.info().rows + cards.info().rows,
+    ledgerFull: incrementalCounts().full});
+  const minus = (after, before, names) => Object.fromEntries(names.map(name => [name, after[name] - before[name]]));
   // 한 번 조회하는 동안 늘어난 계측만 돌려준다.
   const measure = url => {
     const before = snapshot(), value = read(url), after = snapshot();
-    const names = Object.keys(calls).concat(['applied', 'gate', 'events', 'full', 'centers', 'aggregates']);
-    const delta = Object.fromEntries(names.map(name => [name, after[name] - before[name]]));
-    delta.ledgerFull = after.ledgerCounts.full - before.ledgerCounts.full;
-    return {value, delta};
+    return {value, delta: {calls: minus(after.calls, before.calls, Object.keys(calls)),
+      stats: minus(after.stats, before.stats, STAT_NAMES),
+      applied: after.applied - before.applied, ledgerFull: after.ledgerFull - before.ledgerFull}};
   };
   return {read, measure};
 }
-const QUIET = {works: 0, cards: 0, ledger: 0, decisions: 0, sessions: 1, applied: 0, gate: 1, events: 0, full: 0,
-  centers: 0, aggregates: 0, ledgerFull: 0};
+const STAT_NAMES = ['gate', 'events', 'full', 'works', 'cards', 'ledger', 'decisions', 'centers', 'aggregates'];
+// 변경 없는 조회의 계측. 인자로 달라지는 칸만 적는다.
+const quiet = (calls = {}, stats = {}, rest = {}) => ({
+  calls: {works: 0, cards: 0, ledger: 0, decisions: 0, sessions: 1, ...calls},
+  stats: {gate: 1, events: 0, full: 0, works: 0, cards: 0, ledger: 0, decisions: 0, centers: 0, aggregates: 0,
+    ...stats},
+  applied: 0, ledgerFull: 0, ...rest});
 
 for (const size of [3, 30]) {
   test(`today §6-1 §6-2 §6-3 읽기 계측(업무 ${size}건): 변경 없는 조회 0줄, 감시 주기 한 줄은 새 줄만, 원장은 증분`, () => {
@@ -100,13 +109,13 @@ for (const size of [3, 30]) {
     seed(home, repo, size);
     const {measure} = counting(home), url = urlOf(repo);
     const first = measure(url);
-    assert.equal(first.delta.full, 1);
+    assert.deepEqual([first.delta.stats.full, first.delta.calls.works, first.delta.calls.cards], [1, 1, 1]);
     assert.equal(first.value.open.count, size);
     assert.equal(first.value.attention.stuck.count, size, '세션이 없는 발령은 모두 확인 필요');
     // §6-1: 변경 없는 조회는 사건 번호 한 줄과 세션 목록 한 번뿐이다. 업무·카드·원장·결정을 읽지 않는다.
     for (let i = 0; i < 3; i++) {
       const again = measure(url);
-      assert.deepEqual(again.delta, QUIET, `변경 없는 조회 ${i + 1}`);
+      assert.deepEqual(again.delta, quiet(), `변경 없는 조회 ${i + 1}`);
       assert.deepEqual(bodyOf(again.value), bodyOf(first.value));
     }
     // §6-2 + 후속(가): 감시 주기 사건 한 줄 뒤에는 새 사건 줄 하나만 읽는다. 업무·카드 판독기를 부르지 않고,
@@ -114,21 +123,24 @@ for (const size of [3, 30]) {
     appendLedger({kind: 'watch-cycle', by: 'watch', pid: 7, hierarchy: '/h.json', judge: true, intervalMs: 60000,
       sessions: 2, supervisorSessions: 1, ok: true, t: new Date().toISOString()}, home);
     const cycle = measure(url);
-    assert.deepEqual(cycle.delta, {...QUIET, events: 1, ledger: 1});
+    assert.deepEqual(cycle.delta, quiet({ledger: 1}, {events: 1, ledger: 1}));
     assert.deepEqual(bodyOf(cycle.value), bodyOf(first.value));
-    assert.deepEqual(measure(url).delta, QUIET);
+    assert.deepEqual(measure(url).delta, quiet());
     // 업무 한 건이 바뀌면 업무 판독기만 부르고(바뀐 흐름의 새 사건 1줄 적용) 범위 집계만 다시 계산한다.
     patchWork(home, 'demo/work-000', 'update', {nextAction: '다음 행동'});
     const changed = measure(url);
-    assert.deepEqual(changed.delta, {...QUIET, events: 1, works: 1, applied: 1, aggregates: 1});
+    assert.deepEqual(changed.delta, quiet({works: 1}, {events: 1, works: 1, aggregates: 1}, {applied: 1}));
     assert.equal(changed.value.open.items.find(item => item.key === 'demo/work-000').next, '다음 행동');
     // 결정 한 건: 결정만 다시 읽는다.
     new DecisionStore(home, {notify: () => ({delivered: true})}).request('demo/exec-000',
       {question: '적용할까요?', options: ['적용', '보류'], recommendation: '적용', reason: '이유\n- 확인 경로 없음: 시험'}, 'demo-슈퍼감독');
     const decided = measure(url);
-    assert.deepEqual(decided.delta, {...QUIET, events: 1, decisions: 1, aggregates: 1});
+    assert.deepEqual(decided.delta, quiet({decisions: 1}, {events: 1, decisions: 1, aggregates: 1}));
     assert.equal(decided.value.mine.decisions.count, 1);
-    assert.deepEqual(measure(url).delta, QUIET);
+    assert.deepEqual(measure(url).delta, quiet());
+    // 5767797f-5: 카드의 사건 흐름이 아닌 흐름(설명 기록)이 붙어도 카드 판독기를 부르지 않는다.
+    appendStream(home, 'cards/demo/exec-000/briefs.jsonl', {at: new Date().toISOString(), text: '설명'});
+    assert.deepEqual(measure(url).delta, quiet({}, {events: 1}), '5767797f-5');
   });
 }
 
@@ -137,14 +149,14 @@ test('today 후속(가) 범위 집계는 정규화한 프로젝트 집합으로 
   seed(home, repoA, 2);
   addWork(home, repoB, 'other');
   const {measure} = counting(home);
-  assert.equal(measure(urlOf(repoA)).delta.aggregates, 1);
-  assert.equal(measure(urlOf(repoA, repoA)).delta.aggregates, 0);
-  assert.equal(measure(urlOf(`${repoA}/`)).delta.aggregates, 0, '끝의 /만 다른 경로는 같은 집합');
+  assert.equal(measure(urlOf(repoA)).delta.stats.aggregates, 1);
+  assert.equal(measure(urlOf(repoA, repoA)).delta.stats.aggregates, 0);
+  assert.equal(measure(urlOf(`${repoA}/`)).delta.stats.aggregates, 0, '끝의 /만 다른 경로는 같은 집합');
   const both = measure(urlOf(repoB, repoA));
-  assert.equal(both.delta.aggregates, 1);
+  assert.equal(both.delta.stats.aggregates, 1);
   assert.equal(both.value.open.count, 3);
-  assert.equal(measure(urlOf(repoA, repoB)).delta.aggregates, 0);
-  assert.equal(measure(urlOf(repoA)).delta.aggregates, 0, '앞서 본 집합은 그대로 남아 있다');
+  assert.equal(measure(urlOf(repoA, repoB)).delta.stats.aggregates, 0);
+  assert.equal(measure(urlOf(repoA)).delta.stats.aggregates, 0, '앞서 본 집합은 그대로 남아 있다');
   assert.equal(measure(urlOf(repoB)).value.open.count, 1);
 });
 
@@ -160,7 +172,7 @@ test('today 후속(나) 시계만 지나도 늦은 값을 내지 않는다: 카�
   const real = Date.now();
   let time = real - 5 * 60_000;
   // 세션 목록을 이 시험의 것으로 바꿔 넣었으므로 세는 칸(sessions)은 늘 0이다.
-  const sessions = () => [{session: `kadan-${WORKER}`, pid: 4242, alive: true}], quiet = {...QUIET, sessions: 0};
+  const sessions = () => [{session: `kadan-${WORKER}`, pid: 4242, alive: true}], still = quiet({sessions: 0});
   const cached = counting(home, {now: () => time, listSessions: sessions}), url = urlOf(repo);
   const fresh = () => counting(home, {now: () => time, listSessions: sessions}).read(url);
   const early = cached.measure(url);
@@ -168,15 +180,19 @@ test('today 후속(나) 시계만 지나도 늦은 값을 내지 않는다: 카�
   // 사건은 그대로이고(읽기 0줄) 시계만 4분 58초 지났다: 발령·보고 시각을 지났으므로 다시 계산해야 한다.
   time = real + 2000;
   const late = cached.measure(url);
-  assert.deepEqual({...late.delta, centers: 0, aggregates: 0}, quiet);
-  assert.equal(late.delta.centers, 1);
-  assert.equal(late.delta.aggregates, 1);
+  assert.deepEqual(late.delta, quiet({sessions: 0}, {centers: 1, aggregates: 1}));
   assert.deepEqual(bodyOf(late.value), bodyOf(fresh()), '새로 만든 판독기와 같은 값');
   assert.deepEqual([early.value.attention.stuck.count, late.value.attention.stuck.count], [2, 1],
     '보고 시각 전에는 두 실행 모두 확인 필요, 뒤에는 보고한 실행이 빠진다');
   // 경계를 다 지난 뒤에는 시계가 가도 다시 계산하지 않는다.
   time += 60_000;
-  assert.deepEqual(cached.measure(url).delta, quiet);
+  assert.deepEqual(cached.measure(url).delta, still);
+  // f0455ac9-5: 시계가 보고 시각보다 앞으로 돌아가면(같은 날짜 안) 앞 집계를 쓰지 않는다.
+  time = real - 60_000;
+  const back = cached.measure(url);
+  assert.deepEqual(back.delta, quiet({sessions: 0}, {centers: 1, aggregates: 1}), 'f0455ac9-5');
+  assert.equal(back.value.attention.stuck.count, 2, '보고 시각 전으로 돌아갔으므로 다시 둘 다 확인 필요');
+  assert.deepEqual(bodyOf(back.value), bodyOf(fresh()), '새로 만든 판독기와 같은 값');
 });
 
 // ── 저장소 없이 판독기에 고정 자료를 넣는 시험 ──
@@ -387,11 +403,15 @@ test('today §6-5 원장에 손상 줄이 있으면 503, project 0개는 그 상
     assert.equal((await server.call(`${pathOf(repo)}&fresh`)).status, 503, 'fresh는 오류 응답을 바꾸지 않는다');
     const none = await server.call('/api/dashboard/today');
     assert.equal(none.status, 200);
+    // 5767797f-4: done도 명시값과 대조한다. 기준 시각은 응답의 collectedAt에서 이 시험이 따로 계산한 KST 자정이다.
+    const day = 24 * 3_600_000, shift = 9 * 3_600_000;
+    const midnight = Math.floor((Date.parse(JSON.parse(none.text).collectedAt) + shift) / day) * day - shift;
     assert.deepEqual(bodyOf(JSON.parse(none.text)), {scope: {projects: []},
       mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null}},
       attention: {alerts: {count: 0}, stuck: {count: 0}}, open: {count: 0, items: []}, paused: {count: 0},
-      done: bodyOf(JSON.parse(none.text)).done});
-    assert.deepEqual(Object.keys(JSON.parse(none.text).done.today), ['since', 'count', 'items']);
+      done: {timeZone: 'Asia/Seoul',
+        today: {since: new Date(midnight).toISOString(), count: 0, items: []},
+        previous: {since: new Date(midnight - day).toISOString(), count: 0, items: []}}});
     const before = sessionCalls;
     await server.call('/api/dashboard/today');
     assert.equal(sessionCalls, before, 'project 0개는 세션 목록도 읽지 않는다');
@@ -566,4 +586,127 @@ test('today §6-2 실제 서버 연결: 요약 창구와 카드·업무·트리 
   assert.deepEqual([after.centers, after.aggregates, after.works, after.cards, after.full],
     [before.centers, before.aggregates, before.works, before.cards, before.full]);
   assert.equal(after.events - before.events, 2, '새 사건 두 줄만 읽었다');
+});
+
+// ── 8라운드 판정표 ──
+test('today f0455ac9-4 merge 표시는 대시보드 칸반과 같은 PR 주소 판정이다(www 주소는 참, 번호 뒤 영문자는 거짓)', async () => {
+  const home = makeHome(), repo = tmp('repo');
+  const work = addWork(home, repo, 'work-merge');
+  const store = new DecisionStore(home, {notify: () => ({delivered: true})});
+  const ask = address => store.request(null, {chat: true, work, question: `머지할까요? ${address}`,
+    options: ['머지', '보류'], recommendation: '머지', reason: '이유\n- 확인 경로 없음: 시험'}, 'demo-슈퍼감독');
+  const cases = [
+    ['https://www.github.com/example/project/pull/7', true],
+    ['https://github.com/example/project/pull/7abc', false],
+    ['https://github.com/example/project/pull/7', true],
+  ];
+  const ids = cases.map(([address]) => ask(address).id);
+  const server = await serve(home, withSessions(home));
+  try {
+    const {mine} = JSON.parse((await server.call(pathOf(repo))).text);
+    const byId = new Map(mine.decisions.items.map(item => [item.id, item]));
+    assert.deepEqual(ids.map(id => byId.get(id).merge), cases.map(([, expected]) => expected));
+    // 칸반이 같은 결정을 머지 요청으로 보는지와 하나씩 같다.
+    const stored = new Map(store.list({dashboard: true}).map(decision => [decision.id, decision]));
+    assert.deepEqual(ids.map(id => isMergeRequest(stored.get(id))), cases.map(([, expected]) => expected));
+  } finally { server.close(); }
+});
+
+test('today 5767797f-6 경보의 역할 집합은 막힌 것과 같이 조율 카드를 뺀다', () => {
+  const home = makeHome(), repo = tmp('repo');
+  const cards = new CardStore(home);
+  const card = cards.create({repo: 'demo', id: 'coord-1', repoPath: repo, title: '조율', body: '# 조율', by: '사람',
+    workType: 'coordination'});
+  cards.update(card.key, {status: 'assigned', scope: '범위', board: 'board', role: 'demo-조율자'},
+    {revision: card.revision, by: SUP, note: '배정'});
+  appendLedger({kind: 'send', role: 'demo-조율자', by: SUP, taskId: card.key, t: new Date().toISOString()}, home);
+  const alert = (id, role) => appendLedger({kind: 'alert', id, alertKind: '멈춤', by: 'watch', role,
+    t: new Date().toISOString()}, home);
+  alert('alert-coord', 'demo-조율자');
+  const {read} = counting(home);
+  const only = read(urlOf(repo));
+  assert.deepEqual([only.attention.alerts.count, only.attention.stuck.count], [0, 0], '조율 카드만 있으면 둘 다 세지 않는다');
+  // 대조군: 같은 저장소의 실행 카드 담당 앞 경보는 센다.
+  const work = addWork(home, repo, 'work-a');
+  addExecution(home, repo, work, 'exec-a', 'implementation', 1);
+  alert('alert-worker', WORKER);
+  const both = read(urlOf(repo));
+  assert.deepEqual([both.attention.alerts.count, both.attention.stuck.count], [1, 1]);
+});
+
+test('today f0455ac9-3 기록 경로가 기억에서 밀렸다가 다른 프로젝트로 다시 풀리면 앞서 계산한 집계도 다시 만든다', () => {
+  const home = makeHome(), base = tmp('evict');
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(name => {
+    const dir = path.join(base, name);
+    fs.mkdirSync(dir);
+    return dir;
+  });
+  const alias = path.join(base, 'alias');
+  fs.symlinkSync(a, alias);
+  // 기록 경로 셋(alias → a, c, d)에 기억 상한 2: 집계 한 번에 기록 경로가 밀려난다(제품 기본 상한은 4,096).
+  const works = [fakeWork('moved', {repoPath: alias}), fakeWork('in-c', {repoPath: c}),
+    fakeWork('in-d', {repoPath: d})];
+  const make = () => fixed(home, {works, scope: createProjectScope({maxEntries: 2})});
+  const read = make();
+  const stateOf = body => [body.scope.projects[0].status, body.open.count];
+  const state = project => stateOf(read(urlOf(project)));
+  const freshState = project => stateOf(make()(urlOf(project)));
+  assert.deepEqual([state(a), state(b)], [['matched', 1], ['empty', 0]]);
+  // 링크를 b로 돌린 뒤 다른 프로젝트를 조회하면 그 집계가 alias를 다시 푼다(→ b).
+  fs.renameSync(alias, path.join(base, 'alias-old'));
+  fs.symlinkSync(b, alias);
+  assert.deepEqual(state(c), ['matched', 1]);
+  // 원장·업무·날짜는 그대로지만, 앞서 계산한 a·b의 집계는 옛 풀이로 만든 것이라 다시 만들어야 한다.
+  assert.deepEqual([state(a), state(b)], [['empty', 0], ['matched', 1]]);
+  assert.deepEqual([state(a), state(b)], [freshState(a), freshState(b)], '새로 만든 판독기와 같은 값');
+});
+
+// 실행 횟수를 파일에 남기는 가짜 tmux·git을 PATH 맨 앞에 둔다(실제 하위 프로세스 수를 잰다).
+function fakeBinaries() {
+  const dir = tmp('bin'), log = path.join(dir, 'calls.log');
+  fs.writeFileSync(path.join(dir, 'tmux'), `#!/bin/sh
+echo "tmux $*" >> "$FAKE_BIN_LOG"
+case "$FAKE_TMUX_MODE" in
+  empty) exit 0;;
+  missing) echo "no server running on /tmp/fake-socket" >&2; exit 1;;
+  *) echo "open terminal failed: not a terminal" >&2; exit 1;;
+esac
+`, {mode: 0o755});
+  fs.writeFileSync(path.join(dir, 'git'), '#!/bin/sh\necho "git $*" >> "$FAKE_BIN_LOG"\nexit 0\n', {mode: 0o755});
+  fs.writeFileSync(log, '');
+  const count = name => fs.readFileSync(log, 'utf8').split('\n').filter(line => line.startsWith(`${name} `)).length;
+  return {dir, log, count, reset: () => fs.writeFileSync(log, '')};
+}
+
+test('today f0455ac9-6 요청당 세션 목록 하위 프로세스는 1회다(정상·서버 없음·조회 실패 모두), git은 0회', () => {
+  const home = makeHome(), repo = tmp('repo');
+  seed(home, repo, 1);
+  const bin = fakeBinaries();
+  const saved = {PATH: process.env.PATH, log: process.env.FAKE_BIN_LOG, mode: process.env.FAKE_TMUX_MODE};
+  process.env.PATH = `${bin.dir}${path.delimiter}${saved.PATH}`;
+  process.env.FAKE_BIN_LOG = bin.log;
+  try {
+    // 세션 목록 조회를 바꿔 넣지 않는다: 대시보드 서버가 쓰는 실제 조회(tmux 실행)를 그대로 탄다.
+    const {loadToday} = createDashboardReaders(home);
+    const url = urlOf(repo);
+    for (const [mode, stuck] of [['empty', 1], ['missing', 1], ['fail', null], ['empty', 1]]) {
+      bin.reset();
+      process.env.FAKE_TMUX_MODE = mode;
+      assert.equal(loadToday(url).attention.stuck.count, stuck, mode);
+      assert.deepEqual([bin.count('tmux'), bin.count('git')], [1, 0], `${mode}: tmux 1회, git 0회`);
+      // 변경 없는 다음 조회도 같다.
+      bin.reset();
+      assert.equal(loadToday(url).attention.stuck.count, stuck, mode);
+      assert.deepEqual([bin.count('tmux'), bin.count('git')], [1, 0], `${mode} 두 번째`);
+    }
+    // project 0개는 하위 프로세스가 없다.
+    bin.reset();
+    loadToday(urlOf());
+    assert.deepEqual([bin.count('tmux'), bin.count('git')], [0, 0]);
+  } finally {
+    process.env.PATH = saved.PATH;
+    for (const [name, value] of [['FAKE_BIN_LOG', saved.log], ['FAKE_TMUX_MODE', saved.mode]]) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
 });

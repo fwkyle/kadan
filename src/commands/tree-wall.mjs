@@ -232,9 +232,14 @@ export function loadWallSnapshot(runtime=null,options={}) {
 // 잡히며, 바뀐 것이 없으면 같은 배열이라 요약 쪽의 "입력 그대로면 다시 세지 않기"가 유지된다.
 const defaultSessions = () => floor.list();
 // 세션 목록을 못 읽으면 던진다. tmux 서버가 아예 없으면 세션이 없다고 확인된 것이라 빈 목록이다(buildWallData와 같은 규칙).
+// 60초마다 오는 창구가 쓰므로 하위 프로세스는 요청당 1회다: 실패했을 때 tmux를 다시 부르지 않고,
+// 그 한 번의 실패 결과를 같은 함수(serverState)로 판정한다. 5초 안에 답이 없으면 모름이다.
 function strictSessions() {
-  try { return floor.list({strict: true}); }
-  catch (error) { if (tmuxServerMissing()) return []; throw error; }
+  if (floor.name !== "tmux") return floor.list({strict: true});
+  let last = null;
+  const run = args => (last = tmux(args, undefined, {timeout: 5000}));
+  try { return floor.list({strict: true, run}); }
+  catch (error) { if (last && serverState(last) === "missing") return []; throw error; }
 }
 export function createDashboardReaders(home, {runtime = null, listSessions = defaultSessions, now = Date.now} = {}) {
   const readCards = () => dashboardStores(home).summaryCards.readRows();

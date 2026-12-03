@@ -12,6 +12,8 @@
 //   resultAt      그 판정을 등록한 시각(없으면 null)
 //   role          배정된 역할(인계 반영) 또는 null
 //   registeredAt  이 실행이 업무에 처음 연결된 시각 또는 null
+import {listFactsOf} from './card-list-facts.mjs';
+
 const JUDGED_PHASE = new Set(['implementation', 'fix', 'review']);
 const NOT_JUDGED_STATUS = new Set(['draft', 'ready', 'cancelled', 'superseded']);
 export const NOTES_FROM_ROUND = 4;
@@ -30,9 +32,11 @@ const time = value => {
 };
 
 // 지금 라운드: 판정 대상 실행의 가장 큰 라운드 번호. 판정 대상이 없거나 번호표(100 이상)로 쓴 업무는 없음(null).
+// 라운드 번호는 1~99의 정수만 센다. 0·빈 값·소수는 저장소가 만들지 않는 값이라 번호표와 같이 없음으로 둔다.
+const isRound = value => Number.isInteger(value) && value >= 1 && value < 100;
 export function baseRound(steps) {
   const judged = steps.filter(isJudged);
-  if (!judged.length || judged.some(step => !(step.round < 100))) return null;
+  if (!judged.length || judged.some(step => !isRound(step.round))) return null;
   return Math.max(...judged.map(step => step.round));
 }
 
@@ -81,16 +85,30 @@ export function stageOf(steps) {
 }
 
 // 실행 카드(카드 상태 계산을 거친 것)에서 지금 발령의 완료 표시와 판정을 뽑는다. 두 창구가 같이 쓴다.
-// card.runs: 역할별 지금 발령(state: unconfirmed·orphaned·done·failed, sentAt). 카드를 찾지 못했으면 card는 null.
+// card.runs: 역할별 지금 발령(state: unconfirmed·orphaned·done·failed, sentAt, at). 카드를 찾지 못했으면 card는 null.
+// 유효한 지금 발령만 쓴다. 기준은 카드 표시 상태(card-center)·운영 흐름(operations-flow)의 실행 줄과 같다:
+//  - 발령 기록이 없거나 발령 시각을 읽을 수 없는 담당이 있으면 완료 표시·판정이 없다(완료 줄만 있는 실행 포함).
+//  - 카드 상태를 다시 초안·준비·배정으로 바꾼 뒤(재배정·재개) 새 발령·완료가 없으면 완료 표시·판정이 없다.
+//  - 판정은 지금 발령 뒤에 등록됐고, 등록 뒤에 재배정·재개나 범위·역할·저장소 변경이 없을 때만 센다.
+const REOPENED = new Set(['draft', 'ready', 'assigned']);
 export function executionFacts(card) {
   if (!card) return {status: 'unknown', role: null, result: null, outcome: null, resultAt: null};
+  const none = {status: card.status, role: card.role ?? null, result: null, outcome: null, resultAt: null};
   const runs = card.runs ?? [];
+  if (!runs.length || runs.some(run => time(run.sentAt) === null)) return none;
+  const facts = listFactsOf(card);
+  const reopenedAt = REOPENED.has(card.status) ? time((card.watchHistorySummary ?? facts.center).transition?.at) : null;
+  const lastRun = Math.max(...runs.map(run => time(run.at) ?? 0));
+  if (reopenedAt !== null && reopenedAt > lastRun) return none;
   const result = runs.some(run => run.state === 'failed') ? 'failed'
-    : runs.length && runs.every(run => run.state === 'done') ? 'ok' : null;
-  // 판정은 지금 발령 뒤에 등록된 것만 센다. 발령 기록이 없는 실행의 판정은 세지 않는다.
-  const sentAt = Math.max(-Infinity, ...runs.map(run => time(run.sentAt) ?? -Infinity));
+    : runs.every(run => run.state === 'done') ? 'ok' : null;
+  const sentAt = Math.max(...runs.map(run => time(run.sentAt)));
   const reportedAt = time(card.result?.at);
-  const counted = runs.length > 0 && reportedAt !== null && reportedAt >= sentAt && card.result?.outcome;
-  return {status: card.status, role: card.role ?? null, result,
-    outcome: counted ? card.result.outcome : null, resultAt: counted ? card.result.at : null};
+  // 역할은 인계를 반영한 값이 아니라 저장된 값으로 견준다(등록 때의 저장된 값과 같은지).
+  const stored = facts.last ?? card;
+  const changed = facts.registered
+    && ['scope', 'role', 'repoPath'].some(name => facts.registered[name] !== stored[name]);
+  const counted = card.result?.outcome && reportedAt !== null && reportedAt >= sentAt && !changed
+    && !(reopenedAt !== null && reopenedAt > reportedAt);
+  return {...none, result, outcome: counted ? card.result.outcome : null, resultAt: counted ? card.result.at : null};
 }

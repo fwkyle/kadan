@@ -2,6 +2,7 @@ import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {stageOf, baseRound, executionFacts, compareText} from '../src/today-stage.mjs';
+import {buildCardCenter} from '../src/card-center.mjs';
 
 const t = hm => `2026-12-01T${hm}:00.000Z`;
 let n = 0;
@@ -157,4 +158,83 @@ test('today §6-13 글자 비교는 코드 포인트 순이다', () => {
   // UTF-16 단위 순이면 보충 평면 글자(𠀀)가 U+FFxx 글자보다 앞에 온다.
   assert.ok(compareText('\u{FF21}', '\u{20000}') < 0);
   assert.ok(['b', 'a', '가', 'A'].sort(compareText).join('') === 'Aab가');
+});
+
+// ── 8라운드 판정표: 유효한 지금 발령만 쓴다 ──
+const reviewCard = (history, result = {outcome: 'pass', at: t('02:00')}) => {
+  const last = history.at(-1);
+  return {...last, result, history};
+};
+const row = (revision, hm, fields) => ({key: 'app/exec-2', repo: 'app', id: 'exec-2', repoPath: '/repo/app',
+  scope: '범위', workType: 'execution', board: 'board', revision, at: t(hm), ...fields});
+const centerOf = (card, entries) => buildCardCenter({cards: [card], entries, tree: [], runtimeKnown: false,
+  now: Date.parse(t('05:00'))}).cards[0];
+const sent = (role, hm) => ({kind: 'send', role, by: 'app-감독', taskId: 'app/exec-2', t: t(hm)});
+const finished = (role, hm, result = 'ok') => ({kind: 'done', role, by: role, taskId: 'app/exec-2', result, t: t(hm)});
+
+test('today f0455ac9-1 5767797f-2 다시 배정한 검수는 새 발령 전까지 완료 표시·판정이 없다(옛 pass를 쓰지 않는다)', () => {
+  const history = [
+    row(1, '01:00', {status: 'assigned', role: 'app-검수자'}),
+    row(2, '02:00', {status: 'assigned', role: 'app-검수자', result: {outcome: 'pass', at: t('02:00')}}),
+    row(3, '02:30', {status: 'done', role: 'app-검수자', result: {outcome: 'pass', at: t('02:00')}}),
+  ];
+  const entries = [sent('app-검수자', '01:05'), finished('app-검수자', '02:01')];
+  // 대조군: 다시 배정하기 전에는 끝난 검수의 pass다.
+  assert.deepEqual(executionFacts(centerOf(reviewCard(history), entries)),
+    {status: 'done', role: 'app-검수자', result: 'ok', outcome: 'pass', resultAt: t('02:00')});
+  // 03:00에 새 역할로 다시 배정(새 발령 전): 표시 상태는 assigned이고 옛 완료 표시·판정은 지금 발령의 것이 아니다.
+  const reassigned = reviewCard([...history,
+    row(4, '03:00', {status: 'assigned', role: 'app-검수자-2', result: {outcome: 'pass', at: t('02:00')}})]);
+  const card = centerOf(reassigned, entries);
+  assert.equal(card.displayState, 'assigned');
+  assert.deepEqual(executionFacts(card),
+    {status: 'assigned', role: 'app-검수자-2', result: null, outcome: null, resultAt: null});
+  assert.deepEqual(verdict([impl(1), review(1, {...executionFacts(card), registeredAt: t('01:00')})]),
+    [1, 'pending', '검수 중', false]);
+  // 새 역할에 발령까지 한 대조군도 옛 판정을 쓰지 않는다. 새 담당이 끝내도 판정은 새로 등록해야 한다.
+  const resent = [...entries, sent('app-검수자-2', '03:10')];
+  assert.deepEqual(executionFacts(centerOf(reassigned, resent)),
+    {status: 'assigned', role: 'app-검수자-2', result: null, outcome: null, resultAt: null});
+  const done = executionFacts(centerOf(reassigned, [...resent, finished('app-검수자-2', '03:20')]));
+  assert.deepEqual([done.result, done.outcome, done.resultAt], ['ok', null, null]);
+  // 상태는 그대로 두고 역할만 바꿔도(판정 등록 뒤) 옛 판정은 새 역할의 것이 아니다.
+  const roleOnly = reviewCard([...history.slice(0, 2),
+    row(3, '02:10', {status: 'assigned', role: 'app-검수자-2', result: {outcome: 'pass', at: t('02:00')}})]);
+  assert.equal(executionFacts(centerOf(roleOnly, entries)).outcome, null);
+  // 판정 등록 뒤 멈췄다가 다시 연 실행은 완료 표시가 와도 옛 판정을 세지 않는다.
+  const resumed = reviewCard([...history.slice(0, 2),
+    row(3, '02:10', {status: 'hold', role: 'app-검수자', result: {outcome: 'pass', at: t('02:00')}}),
+    row(4, '02:20', {status: 'assigned', role: 'app-검수자', result: {outcome: 'pass', at: t('02:00')}})]);
+  assert.deepEqual(executionFacts(centerOf(resumed, [sent('app-검수자', '01:05')])),
+    {status: 'assigned', role: 'app-검수자', result: null, outcome: null, resultAt: null});
+  const late = executionFacts(centerOf(resumed, [sent('app-검수자', '01:05'), finished('app-검수자', '02:40')]));
+  assert.deepEqual([late.result, late.outcome], ['ok', null]);
+});
+
+test('today f0455ac9-1 5767797f-1 발령 기록이 없거나 발령 시각이 손상된 실행은 완료 줄·판정이 있어도 쓰지 않는다', () => {
+  const pass = {outcome: 'pass', at: t('02:00')};
+  // 발령(send) 없이 완료 줄만 있는 실행: card-center는 sentAt 없는 run을 만든다.
+  const noSend = {status: 'assigned', role: 'app-검수자', result: pass,
+    runs: [{role: 'app-검수자', state: 'done', at: t('02:01')}]};
+  assert.deepEqual(executionFacts(noSend),
+    {status: 'assigned', role: 'app-검수자', result: null, outcome: null, resultAt: null});
+  const broken = {...noSend, runs: [{role: 'app-검수자', state: 'done', sentAt: '시각 아님', at: t('02:01')}]};
+  assert.deepEqual([executionFacts(broken).result, executionFacts(broken).outcome], [null, null]);
+  // 담당 둘 중 하나만 발령 시각이 없어도 지금 발령으로 치지 않는다.
+  const mixed = {...noSend, runs: [{role: 'a', state: 'done', sentAt: t('01:00'), at: t('01:30')}, ...noSend.runs]};
+  assert.deepEqual([executionFacts(mixed).result, executionFacts(mixed).outcome], [null, null]);
+  // 원장으로 같은 것을 만든다: 발령 없이 implemented를 등록하고 완료 줄만 남긴 구현은 '검수 대기'가 아니라 '구현 진행 중'이다.
+  const card = centerOf(reviewCard([row(1, '01:00', {status: 'assigned', role: 'app-작업자'})],
+    {outcome: 'implemented', at: t('02:00')}), [finished('app-작업자', '02:01')]);
+  const facts = executionFacts(card);
+  assert.deepEqual([facts.result, facts.outcome], [null, null]);
+  assert.deepEqual(verdict([impl(1, facts)]), [1, 'pending', '구현 진행 중', false]);
+});
+
+test('today 5767797f-7 지금 라운드는 1~99의 정수만 센다(0·빈 값·소수는 없음)', () => {
+  for (const round of [0, null, undefined, 1.5, NaN, '2', 100]) {
+    assert.equal(baseRound([impl(round, going)]), null, String(round));
+    assert.deepEqual(verdict([impl(1), impl(round, going)]), [null, null, null, false], String(round));
+  }
+  assert.equal(baseRound([impl(1), impl(99, going)]), 99);
 });

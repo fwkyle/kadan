@@ -4,7 +4,8 @@
 // 데이터가 10배면?
 //  - 변경 없는 조회: 마지막 사건 번호 한 줄 + 세션 목록 한 번. 업무·카드·원장·결정 줄을 읽지 않고 기억한 집계를 쓴다(자료 크기와 무관).
 //  - 감시 주기 사건처럼 업무·카드 흐름이 아닌 사건만 붙은 조회: 새 사건 줄만 읽는다. 업무·카드 판독기를 부르지 않고,
-//    카드 상태와 범위 집계를 다시 계산하지 않는다.
+//    카드 상태와 범위 집계를 다시 계산하지 않는다. 다만 공용 원장 증분 판독기가 새 줄을 잇느라 기존 원장 배열을
+//    새 배열로 복사한다(원장 길이에 비례하는 메모리 복사. docs/dashboard-read-cost.md).
 //  - 업무·카드 흐름이 바뀐 조회: 그 종류의 판독기가 마지막 줄 전체(업무 수 또는 카드 수)를 대조하고 바뀐 흐름의 새 사건만 적용한다.
 //    그 뒤 카드 상태(카드 수 + 관련 사건 수)와 범위 집계(업무 수 + 카드 수)를 메모리에서 다시 계산한다. 이 구간은 자료에 비례한다.
 //  - 처음·DB 파일 교체·10분 안전망: 전체를 읽는다.
@@ -27,6 +28,8 @@ import {isEnded} from './status-labels.mjs';
 import {isUserActor} from './actors.mjs';
 import {sessionName} from './cli-basics.mjs';
 import {splitQuestion} from './decision-wall.mjs';
+// 머지 요청 결정인지는 대시보드 칸반과 같은 함수로 가른다(사용자 앞 + 질문·이유의 GitHub PR 주소).
+import {isMergeRequest} from './dashboard-kanban.mjs';
 import {createProjectScope} from './today-project-scope.mjs';
 import {compareText, executionFacts, stageOf} from './today-stage.mjs';
 
@@ -36,7 +39,6 @@ const MAX_SCOPES = 8;
 const KST_MS = 9 * 3_600_000, DAY_MS = 24 * 3_600_000;
 const LEDGER_STREAMS = new Set(['ledger.jsonl', ...Object.values(ledgerStreams)]);
 const DECISION_STREAM = 'decisions/events.jsonl';
-const PR_URL = /https?:\/\/github\.com\/\S+\/pull\/\d+/;
 // sessionName은 남는 글자가 없으면 프로세스를 끝낸다. 그런 역할 이름은 규칙을 거치지 않고 머리말만 붙인다.
 const NAME_CHAR = /[\p{L}\p{N}\p{Extended_Pictographic}_]/u;
 
@@ -149,19 +151,18 @@ function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roo
         basis = cardByKey.get(decision.card)?.repoPath ?? null;workKey = workOfExecution.get(decision.card) ?? null;
       }
       if (basis === null || !inScope(basis)) continue;
-      const text = [decision.question, decision.reason, decision.recommendation, ...(decision.options ?? [])]
-        .join('\n');
       items.push({id: decision.id, title: cut(splitQuestion(decision.question)[0], TODAY_LIMITS.title), workKey,
         requestedBy: decision.requestedBy ?? null, at: iso(decision.at),
-        merge: isUserActor(decision.to) && PR_URL.test(text)});
+        merge: isMergeRequest(decision)});
     }
     const sorted = sortBy(items, item => (item.at ? Date.parse(item.at) : null), item => item.id, 1);
     mineDecisions = {count: sorted.length, items: sorted.slice(0, TODAY_LIMITS.decisions)};
   }
 
   // 경보에는 저장소가 없다: 범위 안의 끝나지 않은 업무의 책임 감독과 끝나지 않은 실행의 담당 역할이 대상이면 센다.
-  const scopedCards = center.cards.filter(card => inScope(card.repoPath));
-  const live = scopedCards.filter(card => !isEnded(card.displayState));
+  // 끝나지 않은 실행: 조율 카드는 실행이 아니라 뺀다(막힌 것 수와 경보의 역할 집합이 같은 카드를 본다).
+  const live = center.cards.filter(card => card.workType !== 'coordination' && inScope(card.repoPath)
+    && !isEnded(card.displayState));
   const roles = new Set([...scoped.filter(work => ['open', 'hold'].includes(work.status)).map(ownerOf),
     ...live.map(card => card.role).filter(Boolean)]);
   let alertCount = 0;
@@ -170,9 +171,7 @@ function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roo
         && (roles.has(alert.role) || roles.has(alert.recipient))) alertCount++;
   }
   const stuck = runtimeKnown
-    ? live.filter(card => card.workType !== 'coordination'
-      && ['stuck', 'stale'].includes(executionBucket(card, time))).length
-    : null;
+    ? live.filter(card => ['stuck', 'stale'].includes(executionBucket(card, time))).length : null;
 
   return {matchedRoots,
     sections: {
@@ -220,7 +219,9 @@ export function createDashboardTodayReader(home, {
       stats.gate++;
       const rowid = db.prepare('SELECT max(rowid) AS v FROM events').get().v ?? 0;
       let next;
-      if (!base || base.identity !== identity || rowid < base.rowid || now() - base.fullAt >= DERIVED_MAX_AGE_MS) {
+      const age = base ? now() - base.fullAt : 0;
+      // 시계가 전체 읽기 시각보다 뒤로 가도(age < 0) 전체를 다시 읽는다.
+      if (!base || base.identity !== identity || rowid < base.rowid || age < 0 || age >= DERIVED_MAX_AGE_MS) {
         next = readAll(identity, rowid);
       } else if (rowid === base.rowid) {
         // 결정 기록을 읽지 못했던 조회 뒤에는 바뀐 것이 없어도 다시 읽어 본다.
@@ -231,10 +232,10 @@ export function createDashboardTodayReader(home, {
         for (const row of db.prepare('SELECT stream FROM events WHERE rowid>?').iterate(base.rowid)) {
           stats.events++;names.add(row.stream);
         }
-        const touched = prefix => [...names].some(name => name.startsWith(prefix));
+        const touched = kind => [...names].some(name => name.startsWith(`${kind}/`) && name.endsWith('/events.jsonl'));
         next = {...base, rowid};
-        if (touched('works/')) { stats.works++;next.works = readWorks(); }
-        if (touched('cards/')) { stats.cards++;next.cards = readCards(); }
+        if (touched('works')) { stats.works++;next.works = readWorks(); }
+        if (touched('cards')) { stats.cards++;next.cards = readCards(); }
         if ([...names].some(name => LEDGER_STREAMS.has(name))) { stats.ledger++;next.entries = readEntries(); }
         if (names.has(DECISION_STREAM) || base.decisions === null) next.decisions = tryDecisions();
       }
@@ -267,12 +268,13 @@ export function createDashboardTodayReader(home, {
     const aliveKey = JSON.stringify(Object.keys(aliveBySession).sort()
       .map(name => [name, aliveBySession[name].pid ?? null]));
     // 카드 상태는 카드·카드에 닿는 원장 사건·세션 생존이 같으면 같다. 카드에 적힌 다음 시각 경계가 지나면 다시 계산한다.
+    // 시계가 앞 계산 시각보다 뒤로 가도 다시 계산한다(지나간 것으로 본 보고·발령 시각이 다시 앞날이 될 수 있다).
     if (!center || center.cards !== cards || center.revision !== inputs.revision || center.runtimeKnown !== runtimeKnown
-        || center.aliveKey !== aliveKey || time >= center.boundary) {
+        || center.aliveKey !== aliveKey || time >= center.boundary || time < center.at) {
       stats.centers++;versions.center++;
       const tree = buildTree(inputs.entries, aliveBySession, cards);
       const value = buildCardCenter({cards, entries: inputs.entries, tree, runtimeKnown, now: time});
-      center = {cards, revision: inputs.revision, runtimeKnown, aliveKey, value,
+      center = {cards, revision: inputs.revision, runtimeKnown, aliveKey, value, at: time,
         boundary: nextTimeBoundary(value.cards, time) ?? Infinity};
     }
     return {value: center.value, runtimeKnown};
@@ -302,9 +304,10 @@ export function createDashboardTodayReader(home, {
     const key = [versions.works, versions.center, versions.alerts, versions.decisions, kstDayStart(time),
       scope.epoch(), setKey].join('|');
     let hit = scopes.get(setKey);
-    if (hit?.key !== key) {
+    // 시계가 이 집계를 계산한 시각보다 뒤로 갔을 때도 다시 계산한다.
+    if (hit?.key !== key || time < hit.at) {
       stats.aggregates++;
-      hit = {key, ...aggregate({works: data.works, center: live.value, alerts: alertState.latest,
+      hit = {key, at: time, ...aggregate({works: data.works, center: live.value, alerts: alertState.latest,
         decisions: data.decisions, entries: inputs.entries, runtimeKnown: live.runtimeKnown, roots, scope, time})};
     }
     scopes.delete(setKey);scopes.set(setKey, hit);
