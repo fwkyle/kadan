@@ -118,6 +118,13 @@ test('끝 확인 (c): 입력창도 일하는 표시도 아닌 화면은 끝까�
   assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter']);
 });
 
+test('끝 확인 (b2): 화면 어딘가에 창 문구 줄(창의 흔적)이 남아 있으면 일하는 표시만으로는 accepted가 아니다', async () => {
+  const after = ['⏺ 이어서 진행합니다.', `  Copy to ${S.NOW} and continue`, '', '✻ Puzzling… (2s)'].join('\n');
+  const {deps} = fakePane({after});
+  const result = await autoCopyAccount(deps);
+  assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed']);
+});
+
 test('❯가 이미 Copy 줄에 있으면 1단계 화살표는 0번이다', async () => {
   const {pane, deps} = fakePane({marked: 2});
   const result = await autoCopyAccount(deps);

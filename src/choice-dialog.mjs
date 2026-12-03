@@ -334,8 +334,12 @@ function dialogTitleAtEnd(lines) {
   return { title, kind: lines[title].trim().startsWith(TITLE_PREFIXES[0]) ? "account" : "confirm" };
 }
 // 원칙 C: 창이 닫히고 평소 화면으로 돌아왔다는 긍정 근거. 화면에 창의 흔적(제목 — 잘린 것 포함 —, 계정 줄, 선택지 줄)이 한 줄도 없고
-// (입력창 위에 남은 것도 안 된다) 화면 끝이 정상 입력창이다. 작업 표시(회전 줄·경과 시계)는 근거로 쓰지 않는다 — 창 위에 남은 옛 표시와
+// (입력창 위에 남은 것도 안 된다) 화면 끝이 정상 입력창이다. 이 함수는 작업 표시(회전 줄·경과 시계)를 근거로 쓰지 않는다 — 창 위에 남은 옛 표시와
 // 가를 수 없고, Claude는 일하는 동안에도 입력창을 그린다. 대화 글이 창 문구를 한 줄로 그대로 담고 있으면 성공도 확인하지 못한다(실패 쪽으로 틀린다).
+// 입력창이 아직 안 그려진 채 곧바로 일을 이어 가는 화면은 src/account-copy.mjs가 noDialogTrace(아래) + 일하는 표시로 따로 본다(2026-12-03).
+export function noDialogTrace(screen) {
+  return !screenLines(screen).some(isDialogRemnant);
+}
 export function normalPromptAtEnd(screen) {
   const lines = screenLines(screen);
   return !lines.some(isDialogRemnant) && composerBoxAt(lines) >= 0;
