@@ -298,10 +298,19 @@ function insideOpenExplicitFence(lines, end) {
 }
 
 const COMPOSER_FOOTER_LINES = 8;
+// 세션 제목이 길어 폭을 채우면 Claude는 제목 가로선을 앞 가로선 1칸(`─ 제목 ─`)으로 그린다(2026-12-03 실측: 계정 창 자동 선택의 오판 원인).
+// 공용 isClaudeTitleRule은 앞 2칸 이상만 받고 한도 감지와 같이 쓰여서 건드리지 않고, 입력창 상자 찾기에서만 이 모양을 더 받는다.
+// 입력창 `❯` 줄 바로 위 한 줄에 대해서만 부른다(본문 중간의 `─ … ─` 줄은 이 자리가 아니면 쓰이지 않는다).
+const ONE_DASH_TITLE_RULE = /^[─━] (\S.*?) [─━]+\s*$/u;
+const ONE_DASH_BAD_START = /^(?:[❯›>⏺•⎿]|```|~~~|\d+[.)]\s)/u;
+const isOneDashTitleRule = (line) => {
+  const hit = ONE_DASH_TITLE_RULE.exec(String(line ?? ""));
+  return Boolean(hit && !ONE_DASH_BAD_START.test(hit[1]) && /[^\s─━…]/u.test(hit[1]));
+};
 function composerBoxAt(lines) {
   for (let at = lines.length - 2; at >= 1; at--) {
     if (!/^❯(?:\s|$)/u.test(lines[at])
-      || !(HRULE.test(lines[at - 1]) || isClaudeTitleRule(lines[at - 1]))
+      || !(HRULE.test(lines[at - 1]) || isClaudeTitleRule(lines[at - 1]) || isOneDashTitleRule(lines[at - 1]))
       || !HRULE.test(lines[at + 1])) continue;
     if (insideOpenExplicitFence(lines, at)) continue;
     const footer = lines.slice(at + 2).filter((line) => line.trim() !== "");
@@ -334,8 +343,29 @@ function dialogTitleAtEnd(lines) {
   return { title, kind: lines[title].trim().startsWith(TITLE_PREFIXES[0]) ? "account" : "confirm" };
 }
 // 원칙 C: 창이 닫히고 평소 화면으로 돌아왔다는 긍정 근거. 화면에 창의 흔적(제목 — 잘린 것 포함 —, 계정 줄, 선택지 줄)이 한 줄도 없고
-// (입력창 위에 남은 것도 안 된다) 화면 끝이 정상 입력창이다. 작업 표시(회전 줄·경과 시계)는 근거로 쓰지 않는다 — 창 위에 남은 옛 표시와
+// (입력창 위에 남은 것도 안 된다) 화면 끝이 정상 입력창이다. 이 함수는 작업 표시(회전 줄·경과 시계)를 근거로 쓰지 않는다 — 창 위에 남은 옛 표시와
 // 가를 수 없고, Claude는 일하는 동안에도 입력창을 그린다. 대화 글이 창 문구를 한 줄로 그대로 담고 있으면 성공도 확인하지 못한다(실패 쪽으로 틀린다).
+// 입력창이 아직 안 그려진 채 곧바로 일을 이어 가는 화면은 src/account-copy.mjs가 noDialogTrace(아래) + 일하는 표시로 따로 본다(2026-12-03).
+export function noDialogTrace(screen) {
+  return !screenLines(screen).some(isDialogRemnant);
+}
+// 화면의 "지금 마지막 출력 줄": 입력창 상자가 있으면 그 위, 없으면 화면 전체에서 빈 줄·가로선(HRULE)을 뺀 마지막 줄(없으면 null).
+// 세션 제목 줄(2칸·1칸)은 입력창 상자를 찾았고 그 상자 바로 위 한 줄일 때만 건너뛴다(composerBoxAt이 제목으로 인정하는 자리와 같다).
+// 상자가 없으면 제목 모양 줄도 출력 줄로 본다 — 진행 줄이 아니라서 확인 실패 쪽이다(놓침 없음, 5ab8e7c8-1).
+// 입력창 아래 바닥글은 보지 않는다. 진행 줄(readStatusLine이 일하는 중으로 보는 줄)이 이 줄일 때만 "지금도 일하는 중"이다 —
+// 진행 줄 아래에 더 새 출력(정지·오류 문구, 끝난 줄 등)이 있으면 그 진행 줄은 지나간 것이다(2026-12-03 검수 fdfc891b-1).
+export function lastOutputLine(screen) {
+  const lines = screenLines(screen);
+  const box = composerBoxAt(lines);
+  const above = box >= 0 ? lines.slice(0, box) : lines;
+  let end = above.length - 1;
+  if (box >= 0 && end >= 0 && (isClaudeTitleRule(above[end]) || isOneDashTitleRule(above[end]))) end--;
+  for (let at = end; at >= 0; at--) {
+    if (above[at].trim() === "" || HRULE.test(above[at])) continue;
+    return above[at];
+  }
+  return null;
+}
 export function normalPromptAtEnd(screen) {
   const lines = screenLines(screen);
   return !lines.some(isDialogRemnant) && composerBoxAt(lines) >= 0;

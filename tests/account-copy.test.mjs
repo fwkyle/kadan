@@ -78,6 +78,120 @@ test('정상: 아래 화살표 2번 → Enter → (확인 창) 위 화살표 1�
   assert.doesNotMatch(result.screens.after, /이어서 진행합니다/u);
 });
 
+// ---- 끝 확인: 진행 표시도 성공(2026-12-03) ----
+// 복사한 세션이 곧바로 일을 이어 가면 화면은 입력창이 아니라 응답 생성 줄로 넘어간다. 그 화면을 성공으로 본다.
+test('끝 확인 (a): Continue 뒤 화면 끝이 응답 생성 중이면 입력창이 안 그려졌어도 accepted(reason 그대로 copy-continue), 화면 글은 표본에 남기지 않는다', async () => {
+  for (const [name, after] of Object.entries({
+    '진행 줄만': '⏺ 이어서 진행합니다.\n\n✻ Puzzling… (2s)',
+    '도구 실행 줄': '⏺ 이어서 진행합니다.\n\n✻ Cogitating… (3s · ↓ 12 tokens)\n',
+  })) {
+    const {pane, deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['accepted', 'copy-continue'], name);
+    assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter'], name);
+    assert.match(result.screens.after, /응답 생성 중[\s\S]*화면 글은 저장하지 않음/u, name);
+    assert.doesNotMatch(result.screens.after, /이어서 진행합니다|Puzzling|Cogitating/u, name);
+    onlySafeEnters(pane);
+  }
+});
+
+test('끝 확인 (b): 일하는 표시가 있어도 계정 창·확인 창이 화면 끝에 남아 있으면 accepted가 아니다', async () => {
+  const cases = {
+    '확인 창 위에 옛 일하는 표시': ['✻ Puzzling… (2s)', '', S.copyConfirm({account: S.NOW, marked: 0})].join('\n'),
+    '계정 창 위에 옛 일하는 표시': ['✻ Puzzling… (2s)', '', S.accountDialog({})].join('\n'),
+  };
+  const wanted = {'확인 창 위에 옛 일하는 표시': 'prompt-remains', '계정 창 위에 옛 일하는 표시': 'returned-to-account-dialog'};
+  for (const [name, after] of Object.entries(cases)) {
+    const {pane, deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.equal(result.result, 'failed', name);
+    assert.equal(result.reason, wanted[name], name);
+    assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter'], `${name}: 더 누르지 않는다`);
+    onlySafeEnters(pane);
+  }
+});
+
+test('끝 확인 (c): 입력창도 일하는 표시도 아닌 화면은 끝까지 그대로면 여전히 failed(result-unconfirmed)다', async () => {
+  const {deps} = fakePane({after: '⏺ 복사를 준비합니다.\n  계속되는 글'});
+  const result = await autoCopyAccount(deps);
+  assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed']);
+  assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter']);
+});
+
+// ---- 끝 확인: 진행 줄은 화면의 "지금 마지막 출력 줄"일 때만 성공(검수 fdfc891b-1) ----
+const STALE = '✻ Puzzling… (2s)';
+const STOPPED = '⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue';
+const BOX = ['', '────────', '❯ ', '────────', '  ⏵⏵ bypass permissions on'];
+
+test('끝 확인 (a): 오래된 진행 줄 아래에 더 새 정지 문구가 있으면 accepted가 아니라 failed(result-unconfirmed)이고 더 누르지 않는다', async () => {
+  const cases = {
+    '입력창 없이 진행 줄 + 정지 문구': [STALE, '', STOPPED].join('\n'),
+    '진행 줄이 위로 멀리 밀림 + 정지 문구': [STALE, ...Array.from({length: 15}, (_, i) => `  로그 ${i}`), STOPPED].join('\n'),
+    '입력창 위: 진행 줄 + 정지 문구 + 입력창이 아직 안 그려진 가로선': [STALE, '', STOPPED, '', '────────'].join('\n'),
+  };
+  for (const [name, after] of Object.entries(cases)) {
+    const {pane, deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed'], name);
+    assert.deepEqual(result.keys, ['Down', 'Down', 'Enter', 'Up', 'Enter'], `${name}: 더 누르지 않는다`);
+    onlySafeEnters(pane);
+  }
+});
+
+test('끝 확인 (b): 진행 줄이 화면의 마지막 출력 줄이면 accepted — 입력창 없이도, 입력창·제목 줄·바닥글이 아래에 그려져도, 도구 실행 줄도 같다', async () => {
+  const cases = {
+    '진행 줄만': ['⏺ 이어서 진행합니다.', '', STALE].join('\n'),
+    '진행 줄 + 빈 줄 + 가로선': ['⏺ 이어서 진행합니다.', '', STALE, '', '────────'].join('\n'),
+    '진행 줄 + 제목 줄 + 입력창 + 바닥글(앞 1칸 제목)': ['⏺ 이어서 진행합니다.', '', STALE, '', '─ 가짜 세션 제목 ─', '❯ ', '────────', '  ⏵⏵ bypass permissions on'].join('\n'),
+    '도구 실행 줄': ['⏺ Bash(sleep 5)', '  ⎿  Running… (3s)'].join('\n'),
+  };
+  for (const [name, after] of Object.entries(cases)) {
+    const {deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['accepted', 'copy-continue'], name);
+  }
+});
+
+test('끝 확인 (c): 진행 줄 아래에 응답 종료 줄·다른 새 출력이 있으면 accepted가 아니다', async () => {
+  const cases = {
+    '끝난 줄(✻ … for Ns)': [STALE, '', '✻ Cooked for 12s'].join('\n'),
+    '진행 줄 + 응답 글': [STALE, '', '⏺ 작업을 마쳤습니다.'].join('\n'),
+    '진행 줄 + 들여쓴 오류 줄': [STALE, '  ⎿  Error: connection reset'].join('\n'),
+  };
+  for (const [name, after] of Object.entries(cases)) {
+    const {deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed'], name);
+  }
+});
+
+test('끝 확인 (c2): 입력창 상자가 없으면 제목 모양 줄(앞 1칸·2칸)도 출력 줄이다 — 진행 줄 아래의 `─ … ─` 경고 줄은 성공으로 닫지 않는다', async () => {
+  const cases = {
+    '1칸 제목 모양 인증 실패 줄': [STALE, '', '─ ⚠ Authentication failed (401 Unauthorized) ─'].join('\n'),
+    '2칸 제목 모양 줄': [STALE, '', '──── ⚠ Authentication failed (401 Unauthorized) ─'].join('\n'),
+    '진행 줄 + 1칸 제목 모양 줄 + 가로선만(상자 아님)': [STALE, '', '─ 가짜 경고 ─', '────────'].join('\n'),
+  };
+  for (const [name, after] of Object.entries(cases)) {
+    const {pane, deps} = fakePane({after});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed'], name);
+    onlySafeEnters(pane);
+  }
+  // 대조: 같은 모양이 입력창 상자 바로 위 한 줄이면 제목 줄이라 건너뛴다(진행 줄이 마지막 출력 줄).
+  for (const title of ['─ 가짜 세션 제목 ─', '──── 가짜 세션 제목 ─']) {
+    const {deps} = fakePane({after: [STALE, '', title, '❯ ', '────────', '  ⏵⏵ bypass permissions on'].join('\n')});
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason], ['accepted', 'copy-continue'], title);
+  }
+});
+
+test('끝 확인 (b2): 화면 어딘가에 창 문구 줄(창의 흔적)이 남아 있으면 일하는 표시만으로는 accepted가 아니다', async () => {
+  const after = ['⏺ 이어서 진행합니다.', `  Copy to ${S.NOW} and continue`, '', '✻ Puzzling… (2s)'].join('\n');
+  const {deps} = fakePane({after});
+  const result = await autoCopyAccount(deps);
+  assert.deepEqual([result.result, result.reason], ['failed', 'result-unconfirmed']);
+});
+
 test('❯가 이미 Copy 줄에 있으면 1단계 화살표는 0번이다', async () => {
   const {pane, deps} = fakePane({marked: 2});
   const result = await autoCopyAccount(deps);
