@@ -1202,3 +1202,24 @@ test('R1 검수자 재현: 정리를 교체 전에 중단 → 정상 내보내�
     assert.equal(fs.existsSync(pendingFile(home)), false, '그 revision이 이미 다른 사건의 것이면 남은 기록을 치운다');
   }
 });
+
+test('R1 남는 한계(고정): 다른 명령이 바이트까지 같은 파일을 만들었는데 그 명령의 원장 기록이 실패했으면, 지문도 같고 그 revision에 사건도 없어 남은 기록으로 채운다', async () => {
+  // 파일과 원장만으로는 가릴 수 없는 경우다. 채워지는 사건의 지운 값은 그 revision에서 실제로 없어진 값이고, 어긋나는 것은
+  // "어느 명령이 했는가"뿐이다(가져오기 사건은 원장에 없다).
+  const {exportPreset, importPreset} = await import('../src/runner-export.mjs');
+  const home = migrated();
+  const value = fileJson(home);
+  value.presets['B-x'].roles.watch = c('codex', 'gpt-t-astra', 'high');
+  writeSettings(home, value);
+  assert.match(cutAtReplace(home, 'before', () => attempt(home, {revision: REVISION + 1, reason: '정리'})).error?.message ?? '', /중단\(주입\)/);
+  const kept = JSON.parse(fs.readFileSync(pendingFile(home), 'utf8'));
+  const data = exportPreset(home, {name: 'B-x'});
+  assert.throws(() => importPreset(home, {data, replace: true, revision: REVISION + 1, reason: '프리셋 가져오기', by: '사람', record: failAlways}), /원장 쓰기 실패/);
+  assert.equal(sha256File(settingsFileOf(home)), kept.settingsSha256);
+  assert.deepEqual(settingsEvents(home).map(eventLine), [['migrate', REVISION + 1, false, false]]);
+  const again = run(home, {revision: REVISION + 2, reason: '정리 다시'});
+  assert.deepEqual([again.refilled, again.revision], [true, REVISION + 2]);
+  const events = settingsEvents(home);
+  assert.deepEqual(events.map(eventLine), [['migrate', REVISION + 1, false, false], ['migrate', REVISION + 2, true, true]]);
+  assert.deepEqual(events[1].removed, {'B-x': {roles: {watch: c('codex', 'gpt-t-astra', 'high')}, fallback: {}}});
+});
