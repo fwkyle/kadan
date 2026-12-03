@@ -926,7 +926,7 @@ test('[02924b33-1] 일반 발령의 짧은 ID가 저장소 사이에서 겹쳐 �
   assert.deepEqual(w.stops(role).at(-1).sleepForced, ['pending-cards']);
 });
 
-test('[02924b33-1] 판독이 정상인 발령은 지금과 같고(모호 칸 없음), 완료가 확인된 발령은 세지 않는다', () => {
+test('[02924b33-1] 판독이 정상인 발령은 지금과 같고(모호 칸 없음), 판독이 끝난 카드의 완료만 세지 않는다', () => {
   // 카드가 한 저장소에만 있어 판독이 정상이면 pending-cards 거절이고 details에 ambiguous 칸이 없다.
   const w = world(), role = w.add(), id = name('one-');
   const cards = new CardStore(w.home);
@@ -941,9 +941,14 @@ test('[02924b33-1] 판독이 정상인 발령은 지금과 같고(모호 칸 없
   // 완료 표시가 붙으면 세지 않는다 — 재워진다.
   appendLedger({kind: 'done', role, session: `kadan-${role}`, taskId: id, result: 'ok', by: role}, w.home);
   assert.deepEqual([one(w.run([role])).result, w.stops(role).length], ['slept', 1]);
-  // 판독이 모호한 발령도 같은 역할의 완료 표시(같은 ID)가 뒤에 있으면 세지 않는다.
+  // 판독이 모호한 발령은 같은 ID의 완료 표시가 뒤에 있어도 센다: 그 완료 표시도 어느 카드의 것인지 모른다.
+  // (같은 짧은 ID로 온 발령이 둘이면 완료 표시 하나로는 둘 다 끝났다고 할 수 없다.)
   const other = w.add(), amb = ambiguousDispatch(w, other);
-  assert.equal(one(w.run([other])).code, 'pending-cards');
+  appendLedger({kind: 'send', mailId: `m2-${amb}`, dispatchId: `m2-${amb}`, role: other, session: `kadan-${other}`,
+    taskId: amb, by: 'boss'}, w.home);
   appendLedger({kind: 'done', role: other, session: `kadan-${other}`, taskId: amb, result: 'ok', by: other}, w.home);
-  assert.deepEqual([one(w.run([other])).result, w.stops(other).length], ['slept', 1]);
+  const still = one(w.run([other]));
+  assert.deepEqual([still.result, still.code, still.details],
+    ['refused', 'pending-cards', {cards: [amb], ambiguous: [amb]}]);
+  assert.deepEqual([w.stopped.includes(`kadan-${other}`), w.stops(other)], [false, []]);
 });

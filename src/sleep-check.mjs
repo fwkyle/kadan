@@ -75,13 +75,13 @@ function asProblem(settings, start, role) {
 // 5번·5-2번 묶음: 이 대화 번호로 나중에 다시 열 수 있겠는가. reopen이 거절하는 것 가운데 지금 볼 수 있는 것을 본다.
 // "없음이 확정"(ENOENT·폴더 아님·저장 파일 없음)만 확정 거절로, 그 밖의 오류는 "확인 필요"(wake-check-failed)로 가른다.
 // 이 역할 앞 발령 가운데 카드 판독이 모호하거나 실패한 것(짧은 ID가 저장소 사이에서 겹침 등)의 ID.
-// 같은 역할의 완료 표시(같은 ID)가 뒤에 있으면 뺀다. 공용 셈(handover-state.mjs openTaskIds)이 빼는 줄만 본다.
+// 공용 셈(handover-state.mjs openTaskIds)이 빼는 줄만 본다. 같은 ID의 완료 표시가 뒤에 있어도 빼지 않는다:
+// 그 완료 표시도 판독이 모호해 어느 카드의 것인지 모른다(같은 짧은 ID의 발령이 둘이면 하나는 안 끝났을 수 있다).
 function unreadableDispatches(projected, role) {
   const open = new Set();
   for (const entry of projected) {
-    if (entry?.role !== role || !entry.taskId || !taskConnectionError(entry)) continue;
-    if (entry.kind === 'send') open.add(entry.taskId);
-    if (entry.kind === 'done') open.delete(entry.taskId);
+    const dispatch = entry?.role === role && entry.kind === 'send' && entry.taskId;
+    if (dispatch && taskConnectionError(entry)) open.add(entry.taskId);
   }
   return [...open].sort();
 }
