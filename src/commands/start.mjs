@@ -12,6 +12,7 @@ import { withInlineScreen } from "../inline-screen.mjs";
 import { withStopHook } from "../stop-hook-settings.mjs";
 import { appendLedger, ledgerHome, resolveLedgerBy, readLedger } from "../ledger.mjs";
 import { mailboxLetters } from "../mailbox-state.mjs";
+import { sleepStop } from "../lifecycle-tail.mjs";
 import { unreadForRole } from "../mail-generation.mjs";
 import { roleNameWarning } from "../role-name.mjs";
 import { conversationOf } from "../conversation-ref.mjs";
@@ -220,6 +221,16 @@ export function cmdStart(argv, flags) {
   // 새 세션을 만들 때만 이름을 본다. 과거에 쓴 이름이면 이전 세대 우편을 넘겨받지 않았다고 알리고,
   // 처음 쓰는 이름이면 이름 규칙을 안내한다. 둘 다 거절하지 않는다(mail-generation.mjs·role-name.mjs).
   let nameCheck = null;
+  // 잠든 이름으로 새로 시작하면 막지 않고 알린다: 새 start가 잠재움을 끝내므로 옛 대화로는 kadan wake로 깨울 수 없게 된다.
+  // 잠재울 때 보류로 돌린 업무는 풀지 않는다(풀기는 깨울 때만 한다).
+  if (!reusing) {
+    const asleep = sleepStop(startEntries, session);
+    if (asleep) {
+      const held = (Array.isArray(asleep.sleepHeldWorks) ? asleep.sleepHeldWorks : []).map(item => item?.key).filter(Boolean);
+      console.error(`${role}는 잠든 역할이다 — 새 대화로 시작하면 옛 대화로 깨울 수 없다. 깨우려면 kadan wake ${role}` +
+        (held.length ? ` · 잠재울 때 보류한 업무는 풀리지 않는다: ${held.join(", ")}` : ""));
+    }
+  }
   if (!reusing) {
     let previous = null, previousUnread = null;
     try {

@@ -168,8 +168,15 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
     }
     let registration = null;
     try { registration = deps.register({role, cmd: command, roleProfile: start.roleProfile ?? null}); } catch { /* 등록 실패는 다시 열기를 막지 않는다 */ }
+    // 잠재울 때 보류로 돌린 업무(stop의 sleepHeldWorks)만 다시 연다. 시작 기록까지 남긴 뒤에만, 이 역할의 잠금 안에서 한다.
+    // 풀지 못해도 깨우기는 성공이다(세션은 이미 떴다). 결과는 명령이 사람에게 알린다. 목록이 없으면 아무것도 하지 않는다.
+    let unhold = null;
+    if (Array.isArray(stop.sleepHeldWorks) && stop.sleepHeldWorks.length && deps.unhold) {
+      try { unhold = deps.unhold({role, held: stop.sleepHeldWorks, entries: latest}); }
+      catch { unhold = {unheld: [], skipped: stop.sleepHeldWorks.map(item => ({key: item?.key, reason: 'error'}))}; }
+    }
     return {role, session, conversation, command, harness, model, cwd: start.cwd, roleProfile: start.roleProfile ?? null,
-      panePid: evidence.panePid ?? null, window: window.method ?? 'hidden', storedChecked: stored !== null, registration, pending,
+      panePid: evidence.panePid ?? null, window: window.method ?? 'hidden', storedChecked: stored !== null, registration, pending, unhold,
       // 감시기가 이 start로 발령을 이을 수 있는가(감시기와 같은 함수). 아니면 명령이 "감시가 이어진다"고 말하지 않는다.
       watchContinues: generationDistinct(lastStart)};
   });

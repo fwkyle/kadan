@@ -106,6 +106,9 @@ export function planHierarchyPrune({ table, entries, cards, works, sessions, now
     } else if (!start || pidOf(start) == null || !Number.isFinite(startedAt) || startedAt > now) reason = '시작 기록 모름';
     else if (required.has(role)) reason = required.get(role);
     else if (!Number.isFinite(diedAt) || diedAt < startedAt || diedAt > now) reason = '종료 시각 모름';
+    // 잠재움(kadan sleep이 남긴 stop의 sleep: true)은 유예 없이 무기한 남긴다. 깨울 수 있는지는 여기서 보지 않는다(파일 조회 없음).
+    // `kadan stop <잠든 역할>`이 종료로 바꾸면(sleepEnded) 그 시각부터 아래 24시간 규칙을 탄다. 추가 읽기는 없다(이미 고른 종료 사건의 칸 하나).
+    else if (death.kind === 'stop' && death.sleep === true) reason = '잠재움';
     else if (now - diedAt < PRUNE_GRACE_MS) reason = '종료 후 24시간 미경과';
     // 이번 표에서 자식이 있는 역할은 남긴다. 다음 실행 때 잎부터 다시 판정한다.
     else if (hasChildren.has(role)) reason = '하위 역할 있음';

@@ -136,6 +136,47 @@ test('실제 CLI: 시작 → stop(원장에 번호) → reopen(같은 번호·�
   assert.equal(lastStop.conversationStart, startDigest(of('kadan-roundcase').findLast(e => e.kind === 'start')));
 });
 
+// 잠재우기 PR-1(2026-12-03): 실제 tmux·CLI로 재우고 같은 대화로 깨운다(기대값 표 1·4·50·55줄의 명령 수준 확인).
+test('실제 CLI: sleep(잠재움 줄·--json) → 다시 sleep(이미 잠듦) → wake(같은 대화) → sleep → start(잠든 이름 경고)', {skip}, t => {
+  const s = setup(t, 'sleep');
+  const session = 'kadan-sleepcase';
+  launch({HOLD: `${s.lock(A)},${s.rollout(A)}`}, s, session, 'sleepcase');
+  const slept = kadan('sleep', 'sleepcase', '--json');
+  assert.equal(slept.status, 0, slept.stdout + slept.stderr);
+  const body = JSON.parse(slept.stdout);
+  assert.deepEqual(Object.keys(body), ['results'], 'stdout은 JSON 한 덩어리다');
+  assert.deepEqual({role: body.results[0].role, ok: body.results[0].ok, result: body.results[0].result, heldWorks: body.results[0].heldWorks},
+    {role: 'sleepcase', ok: true, result: 'slept', heldWorks: []});
+  assert.match(slept.stderr, new RegExp(`잠재움: ${session} \\(codex, 대화 ${A.slice(0, 8)}, 깨우기: kadan wake sleepcase\\)`), '사람용 줄은 stderr로 간다');
+  assert.equal(tmuxFloor.alive(session), false);
+  const stop = of(session).findLast(e => e.kind === 'stop');
+  assert.equal(stop.sleep, true);
+  assert.equal(stop.conversation, A);
+  assert.equal(stop.conversationStart, startDigest(of(session).find(e => e.kind === 'start')));
+  assert.equal(stop.repoRoot, fs.realpathSync(s.work), 'git 저장소가 아니면 작업 폴더의 실제 경로다');
+  const twice = kadan('sleep', 'sleepcase');
+  assert.equal(twice.status, 0, twice.stdout + twice.stderr);
+  assert.equal(twice.stdout, '이미 잠들어 있음: sleepcase\n');
+
+  fs.rmSync(s.ready, {force: true});
+  const woke = kadan('wake', 'sleepcase');
+  assert.equal(woke.status, 0, woke.stdout + woke.stderr);
+  assert.match(woke.stdout, new RegExp(`^다시 열림: ${session} \\(codex test-model, 대화 ${A}, `), 'wake는 reopen과 같은 명령이다');
+  until(() => fs.existsSync(s.ready + '.resumed'), '깨운 가짜 실행기가 resume 표시를 남겼다');
+  assert.equal(JSON.parse(fs.readFileSync(s.ready + '.resumed', 'utf8')).id, A, '같은 대화 번호로 떴다');
+  assert.equal(of(session).findLast(e => e.kind === 'start').reopenConversation, A);
+
+  // 다시 재운 뒤 같은 이름으로 새로 시작하면 막지 않고 알린다.
+  until(() => fs.existsSync(s.ready), '깨운 가짜 실행기가 대화 파일을 열었다');
+  const again = kadan('sleep', 'sleepcase');
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.match(again.stdout, new RegExp(`^잠재움: ${session} `));
+  const started = kadan('start', 'sleepcase', '--cmd', `${s.fake} --model test-model -c e=low`, '--no-prompt', '--profile', 'worker');
+  assert.match(started.stderr, /sleepcase는 잠든 역할이다 — 새 대화로 시작하면 옛 대화로 깨울 수 없다\. 깨우려면 kadan wake sleepcase/);
+  assert.equal(started.status, 0, started.stdout + started.stderr);
+  assert.equal(tmuxFloor.alive(session), true, '시작은 그대로 된다');
+});
+
 test('실제 CLI: 본체는 A lock만, 자식이 B 대화를 연 경우 B를 적지 않고 끈다 — reopen은 거절하고 세션을 만들지 않는다', {skip}, t => {
   const s = setup(t, 'child');
   launch({HOLD: s.lock(A), CHILD_FILES: s.rollout(B)}, s, 'kadan-childstop', 'childstop');

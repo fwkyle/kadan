@@ -69,7 +69,8 @@ export function claimIdleRolesRun(home, now = Date.now()) {
   writeIdleState(home, {...readIdleState(home), lastRunAt: now});
 }
 
-function handoverInProgress(home, role) {
+// 잠재우기 판정(sleep-check.mjs)도 같은 것을 쓴다.
+export function handoverInProgress(home, role) {
   let names = [];
   try { names = fs.readdirSync(path.join(home, 'handovers')).filter(name => name.endsWith('.json')); }
   catch (error) { if (error.code !== 'ENOENT') throw new Error('인계 상태를 읽지 못함'); }

@@ -1,0 +1,270 @@
+// kadan sleep — 역할을 "끄되 같은 대화로 되살릴 수 있게" 재운다(2026-12-03). 깨우기는 kadan wake(= kadan reopen).
+// Why: 안 쓰는 슈퍼감독·감독 탭이 쌓인다. `kadan stop`으로 끄면 완전 종료와 구분되지 않고 24시간 뒤 관계표에서 지워진다.
+// 재우기는 stop 사건에 sleep: true를 남겨 관계표에 무기한 남기고, 깨울 수 없으면(대화 번호·작업 폴더·이어 열기 설정) 끄지 않는다.
+// 여기는 인자·순서·출력·종료 코드만 맡는다. 판정은 ../sleep-check.mjs, 끄기·기록은 ../role-stop.mjs(stopRole의 sleep), 업무 보류는 ../sleep-hold.mjs.
+// - 이름을 여러 개 받는다. 처리 순서는 적은 순서가 아니라 관계표의 하위 → 상위다(하위가 먼저 잠들어야 상위가 "살아 있는 하위"에 걸리지 않는다).
+//   부르는 역할 자신이 목록에 있으면 맨 마지막이다(끄는 순간 이 명령도 끝난다). 한 역할의 거절·실패가 나머지를 막지 않는다.
+// - 판정은 역할마다 자기 차례에, 그때 다시 읽은 원장·세션 목록으로 한다.
+// - 종료 코드: 실패가 하나라도 있으면 1(탭 정리 미완료·보류 저장 오류 포함 — 그 역할은 잠들었다), 없고 거절이 있으면 2, 아니면 0.
+// - `--json`이면 stdout은 JSON 한 덩어리뿐이고 사람용 줄은 모두 stderr로 간다.
+// - Autopilot이 켜진 동안 역할 세션(KADAN_ROLE)의 `--force`는 명령 전체를 거절한다. 가드 표(autopilot-guard.mjs)가 아니라 여기서 낸다:
+//   가드는 명령 본체 앞에서 던져 `--json`의 JSON 한 덩어리 약속을 지킬 수 없다.
+// 비용: 역할 하나에 원장 읽기 1번(판정) + stopRole의 읽기 2번, 그리고 sleep-check.mjs·sleep-hold.mjs에 적은 읽기. 원장이 10배면 읽기가 10배다.
+import { floor as defaultFloor } from "../floor.mjs";
+import { ledgerHome, readLedger } from "../ledger.mjs";
+import { assertWritable } from "../storage.mjs";
+import { readSettings } from "../runner-settings.mjs";
+import { CardStore } from "../card-store.mjs";
+import { DecisionStore } from "../decisions.mjs";
+import { readActiveHierarchy } from "../hierarchy-register.mjs";
+import { stopRole } from "../role-stop.mjs";
+import { createSelfStop, runSelfStopTail } from "../self-stop.mjs";
+import { stopConversationFields, lookupDeps, launchStart } from "../role-conversation.mjs";
+import { launchIdentityOf } from "../ai-identity.mjs";
+import { confirmIdleScreen, paneInfo } from "./restart.mjs";
+import { handoverInProgress } from "../idle-roles.mjs";
+import { classifySleepTarget, checkLiveSleep, checkGoneSleep, defaultStatCwd, defaultStored } from "../sleep-check.mjs";
+import { ownedOpenWorksOf, holdWorksForSleep, revertHolds } from "../sleep-hold.mjs";
+import { repoRootOf } from "../today-project-scope.mjs";
+import { autopilotState } from "../autopilot.mjs";
+import { recoveryLockPath } from "../secretary-resume.mjs";
+import { acquireDirLock } from "../dir-lock.mjs";
+import fs from "node:fs";
+
+export const SLEEP_USAGE = "사용법: kadan sleep <역할> [<역할>...] [--force] [--json]";
+const AUTOPILOT_FORCE = "Autopilot이 켜져 있어 역할 세션에서는 kadan sleep --force를 쓸 수 없습니다 — --force를 빼거나 kyle이 직접";
+const SESSION_PREFIX = "kadan-";
+// cli-basics.mjs sessionName과 같은 정규화다. 그 함수는 빈 이름에서 프로세스를 끝내 `--json` 약속을 깨므로 여기서는 값만 구한다.
+const canonicalRole = role => String(role).trim().replace(/[^\p{L}\p{N}\p{Extended_Pictographic}_-]+/gu, "-").replace(/^-+|-+$/g, "");
+
+export function sleepDeps(home, floor = defaultFloor, { force = false } = {}) {
+  return {
+    readEntries: () => readLedger(home),
+    settings: () => readSettings(home),
+    lookup: input => stopConversationFields({ ...input, deps: lookupDeps({ paneInfo }) }),
+    statCwd: defaultStatCwd,
+    stored: defaultStored,
+    cardSummaries: () => new CardStore(home).listSummaries(),
+    ownedWorks: (role, entries) => ownedOpenWorksOf({ home, role, entries }),
+    decisions: () => new DecisionStore(home).list(),
+    hierarchy: entries => readActiveHierarchy(entries),
+    liveSessions: () => floor.list({ strict: true }).filter(item => item.alive !== false).map(item => item.session),
+    confirmIdle: (session, screen) => confirmIdleScreen(screen, session, floor),
+    handoverOpen: handoverInProgress,
+    // 역할별 잠금: kadan reopen·restart와 같은 잠금이다. 기다리지 않는다 — 못 잡으면 in-progress로 거절한다.
+    lock: session => {
+      const lock = recoveryLockPath(home, session);
+      return acquireDirLock(lock, { waitMs: 0 }) ? () => fs.rmdirSync(lock) : null;
+    },
+    lockPath: session => recoveryLockPath(home, session),
+    selfStop: createSelfStop(home, {}, { command: "sleep", extraArgs: force ? ["--force"] : [] }),
+    stop: stopRole,
+    repoRoot: cwd => repoRootOf(cwd),
+    hold: input => holdWorksForSleep({ home, ...input }),
+    revert: input => revertHolds({ home, ...input }),
+    autopilotOn: entries => autopilotState(entries, Date.now()).on === true,
+  };
+}
+
+const refused = (role, [first, ...rest], warnings = []) => ({ role, ok: false, result: "refused", code: first.code, message: first.message,
+  forceable: first.forceable, details: first.details ?? {}, also: rest, warnings });
+const failed = (role, code, message, details = {}) => ({ role, ok: false, result: "failed", code, message, forceable: false, details, also: [], warnings: [] });
+// 응답의 tab: 그 역할에 기록된 로티 탭과 정리 결과. 탭 기록이 없던 역할이면 null.
+function tabOf(entry) {
+  if (!entry?.rottieTerminalId) return null;
+  const closed = entry.rottieWindowClosed === true;
+  return { rottieTerminalId: entry.rottieTerminalId, closed, removed: closed ? entry.rottieWindowRemoved === true : null,
+    error: entry.rottieWindowError ?? entry.rottieRemoveError ?? null, message: entry.rottieWindowMessage ?? entry.rottieRemoveMessage ?? null };
+}
+
+// 한 역할. 던지지 않는다(예상 밖 오류는 failed·internal). tail: 자기 세션 잠재우기를 넘겨받은 분리된 프로세스다(판정을 처음부터 다시 한다).
+// prior: 같은 명령에서 앞서 거절·실패한 역할 → {code, forceable}. callerRole: 이 명령을 부른 역할(목록에 있을 때만).
+export function sleepOne({ home, role, floor, force = false, deps, prior = new Map(), callerRole = null, tail = false, beforeStop = null,
+  log = console.log, warn = console.error }) {
+  const session = `${SESSION_PREFIX}${role}`;
+  let release = null;
+  try {
+    const entries = deps.readEntries();
+    const target = classifySleepTarget({ role, session, floor, entries });
+    if (target.kind === "refused") return refused(role, [target.refusal]);
+    if (target.kind === "asleep") {
+      return { role, ok: true, result: "already-asleep", sleptAt: target.stop.t ?? null, conversation: Boolean(target.stop.conversation),
+        heldWorks: Array.isArray(target.stop.sleepHeldWorks) ? target.stop.sleepHeldWorks : [], holdSkipped: [], warnings: [], windowIncomplete: false, tab: null };
+    }
+    release = deps.lock(session);
+    if (!release) {
+      return refused(role, [{ code: "in-progress", forceable: false, details: { retryAfterMs: 2000 },
+        message: `이 역할을 지금 다른 요청이 재우거나 깨우는 중이다 — 잠시 뒤 다시 시도. 멈춘 잠금이면 확인 뒤 지운다: ${deps.lockPath(session)}` }]);
+    }
+    let settings = null;
+    try { settings = deps.settings(); } catch { /* 못 읽으면 대화 번호 조회가 unsupported로 걸린다 */ }
+    const start = launchStart(entries.filter(entry => entry.session === session));
+    let repoRoot;
+    try { repoRoot = start?.cwd ? deps.repoRoot(start.cwd) : undefined; } catch { repoRoot = undefined; }
+    const blocks = refusals => refusals.length > 0 && (!force || refusals.some(item => !item.forceable));
+
+    if (target.kind === "gone") {
+      const check = checkGoneSleep({ role, session, entries, last: target.last, settings, deps });
+      if (blocks(check.refusals)) return refused(role, check.refusals, check.warnings);
+      const forced = check.refusals.map(item => item.code);
+      const recorded = deps.stop({ role, session, home, floor, log: () => {}, warn, recordGone: true,
+        sleep: { record: check.record, repoRoot, forced } });
+      if (recorded.alreadyAsleep) return { role, ok: true, result: "already-asleep", sleptAt: null, conversation: true, heldWorks: [], holdSkipped: [], warnings: [], windowIncomplete: false, tab: null };
+      if (!recorded.ok) return failed(role, "record-failed", recorded.message, { sessionStopped: false, heldWorks: [] });
+      return { role, ok: true, result: "recorded", sleptAt: recorded.entry?.t ?? new Date().toISOString(), conversation: true,
+        heldWorks: [], holdSkipped: [], warnings: check.warnings, windowIncomplete: false, tab: null };
+    }
+
+    let self = tail;
+    if (!self) { try { self = Boolean(deps.selfStop?.isSelf(floor.pid(session))); } catch { self = false; } }
+    const check = checkLiveSleep({ home, role, session, floor, entries, owner: target.owner, settings, self, callerRole, prior, deps });
+    if (blocks(check.refusals)) return refused(role, check.refusals, check.warnings);
+    const forced = check.refusals.map(item => item.code);
+    const stopped = deps.stop({ role, session, home, floor, log, warn, beforeStop, selfStop: tail ? null : deps.selfStop,
+      sleep: { conversation: check.conversation, forced, repoRoot,
+        hold: () => deps.hold({ role, works: check.ownedWorks, entries }),
+        revert: held => deps.revert({ role, held }) } });
+    if (stopped.handedOff) {
+      // 끄기는 분리된 프로세스가 이어서 한다. 자기 세션을 끄기 전에 잠금을 놓아야 넘겨받은 쪽이 잡는다(finally).
+      return { role, ok: true, result: "handed-off", sleptAt: null, conversation: true, pollAfterMs: 1000, logPath: stopped.logPath,
+        heldWorks: null, holdSkipped: null, warnings: check.warnings, windowIncomplete: null, tab: null };
+    }
+    if (!stopped.ok && stopped.stopped) {
+      return failed(role, "record-failed", `세션은 꺼졌으나 기록 실패 — 잠든 것으로 보이지 않는다: ${stopped.message}`,
+        { sessionStopped: true, heldWorks: stopped.heldLeft ?? [], error: stopped.message });
+    }
+    if (!stopped.ok) {
+      return stopped.kind === "handoff-failed" ? failed(role, "handoff-failed", stopped.message)
+        : failed(role, "stop-failed", stopped.message, { error: stopped.message });
+    }
+    const held = stopped.held ?? [], holdSkipped = stopped.holdSkipped ?? [];
+    const warnings = [...check.warnings];
+    if (forced.includes("live-children") && held.length > 0) {
+      const children = check.refusals.find(item => item.code === "live-children")?.details.children ?? [];
+      warnings.push({ code: "held-with-live-children", works: held.map(item => item.key), children,
+        message: `살아 있는 하위(${children.join(", ")})를 두고 업무 ${held.length}개를 보류했다 — 하위가 일하는 업무가 보류로 보이고 그 업무의 우편 재알림이 멈춘다` });
+    }
+    const identity = start ? launchIdentityOf(start.cmd) : { ok: false };
+    return { role, ok: true, result: "slept", sleptAt: stopped.entry?.t ?? new Date().toISOString(), conversation: true,
+      heldWorks: held, holdSkipped, warnings, windowIncomplete: stopped.windowIncomplete === true, tab: tabOf(stopped.entry),
+      forced, runner: identity.ok ? identity.harness : null, conversationId: check.conversation.conversation };
+  } catch (error) {
+    return failed(role, "internal", `예상하지 못한 오류로 재우지 못했다: ${error?.message ?? error}`);
+  } finally {
+    if (release) { try { release(); } catch { /* 잠금 폴더를 못 지워도 결과는 돌려준다 */ } }
+  }
+}
+
+// 처리 순서: 관계표에서 깊은 역할부터. 깊이가 같으면 적은 순서, 관계표에 없는 이름은 맨 앞(잎으로 본다), 부르는 역할 자신은 맨 마지막.
+export function sleepOrder(roles, parents, callerRole = null) {
+  const depth = role => {
+    if (!parents?.has(role)) return Infinity;
+    let n = 0;
+    for (let at = role; parents.has(at); at = parents.get(at)) n++;
+    return n;
+  };
+  const unique = [...new Set(roles)];
+  return unique.map((role, index) => ({ role, index, depth: depth(role) }))
+    .sort((a, b) => (a.role === callerRole) - (b.role === callerRole) || b.depth - a.depth || a.index - b.index).map(item => item.role);
+}
+
+// 사람용 줄. out은 결과 줄, err는 실패 줄이다.
+export function describeResult(item, { out, err }) {
+  const session = `${SESSION_PREFIX}${item.role}`;
+  if (item.result === "refused") {
+    out(`거절(${item.code}): ${item.role} — ${item.message}${item.also.length ? ` (함께: ${item.also.map(other => other.code).join(", ")})` : ""}`);
+    return;
+  }
+  if (item.result === "failed") { err(`실패(${item.code}): ${item.role} — ${item.message}`); return; }
+  if (item.result === "already-asleep") out(`이미 잠들어 있음: ${item.role}`);
+  else if (item.result === "recorded") out(`잠재움으로 기록: ${item.role} (세션은 이미 없음)`);
+  else if (item.result === "slept") {
+    out(`잠재움: ${session} (${item.runner ?? "실행기 모름"}, 대화 ${String(item.conversationId ?? "").slice(0, 8)}, 깨우기: kadan wake ${item.role})`);
+    if (item.heldWorks.length) out(`보류로 돌림: ${item.heldWorks.map(work => work.key).join(", ")} (깨우면 다시 열린다)`);
+    for (const skipped of item.holdSkipped) {
+      out(skipped.reason === "user-turn" ? `보류하지 않음: ${skipped.key} (kyle 차례)`
+        : `보류하지 못함: ${skipped.key} (${skipped.reason === "changed" ? "그 사이 바뀜" : "저장 오류"})`);
+    }
+  }
+  // handed-off는 stopRole이 "분리된 프로세스로 넘김" 줄을 이미 냈다.
+  for (const warning of item.warnings ?? []) out(`경고(${warning.code}): ${warning.message}`);
+}
+
+const publicItem = ({ forced, runner, conversationId, logPath, ...item }) => item;
+export function sleepExitCode(results) {
+  if (results.some(item => item.result === "failed" || item.windowIncomplete === true ||
+    (item.holdSkipped ?? []).some(skipped => skipped.reason === "error"))) return 1;
+  return results.some(item => item.result === "refused") ? 2 : 0;
+}
+
+// 여러 역할. 반환: {results, exitCode}. 출력은 out(결과 줄)·err(실패·경고성 줄)로만 한다.
+export function sleepRoles({ home, roles, floor = defaultFloor, force = false, env = process.env, deps = sleepDeps(home, floor, { force }),
+  out = console.log, err = console.error }) {
+  const entries = deps.readEntries();
+  const names = [...new Set(roles)];
+  // 0 명령 전체 거절: Autopilot 중 역할 세션의 --force. 어떤 이름도 판정하지 않는다.
+  if (force && String(env.KADAN_ROLE ?? "").trim() && deps.autopilotOn(entries)) {
+    const results = names.map(role => refused(role, [{ code: "autopilot-force", message: AUTOPILOT_FORCE, forceable: false, details: {} }]));
+    for (const item of results) describeResult(item, { out, err });
+    return { results, exitCode: 2 };
+  }
+  const bad = names.filter(role => canonicalRole(role) !== role);
+  // 부르는 역할 자신: 프로세스 조상으로 본다(KADAN_ROLE은 넘겨받은 프로세스도 물려받아 판정에 쓰지 않는다).
+  let callerRole = null;
+  for (const role of names) {
+    if (bad.includes(role)) continue;
+    try { if (floor.alive(`${SESSION_PREFIX}${role}`) && deps.selfStop?.isSelf(floor.pid(`${SESSION_PREFIX}${role}`))) { callerRole = role; break; } }
+    catch { /* 판정하지 못하면 자기 세션이 아닌 것으로 본다 */ }
+  }
+  let parents = null;
+  try { const table = deps.hierarchy(entries); parents = table ? new Map(Object.entries(table)) : null; } catch { parents = null; }
+  const results = [], prior = new Map();
+  for (const role of sleepOrder(names, parents, callerRole)) {
+    const item = bad.includes(role)
+      ? refused(role, [{ code: "unknown-role", forceable: false, details: {},
+        message: `역할 이름이 정확하지 않다('${role}'는 정규화하면 '${canonicalRole(role)}') — 정확한 이름으로 다시 실행한다` }])
+      : sleepOne({ home, role, floor, force, deps, prior, callerRole, log: out, warn: err });
+    if (!item.ok) prior.set(role, { code: item.code, forceable: item.forceable });
+    describeResult(item, { out, err });
+    results.push(item);
+  }
+  return { results, exitCode: sleepExitCode(results) };
+}
+
+export function cmdSleep(argv, flags = {}) {
+  const json = flags.json === true, force = flags.force === true;
+  // --json이면 사람용 줄은 모두 stderr로 간다(stdout은 JSON 한 덩어리).
+  const out = json ? line => console.error(line) : line => console.log(line);
+  const single = (code, message) => {
+    if (json) process.stdout.write(`${JSON.stringify({ ok: false, result: "failed", code, message, forceable: false })}\n`);
+    else console.error(code === "usage" ? message : `오류: ${message}`);
+    process.exitCode = 1;
+  };
+  const roles = argv.filter(arg => typeof arg === "string" && arg.trim() !== "");
+  if (!roles.length) return single("usage", SLEEP_USAGE);
+  try {
+    const home = ledgerHome();
+    // 쓰기 가능 확인을 cli.mjs의 목록이 아니라 여기서 한다: 거기서 던지면 `--json`의 JSON 한 덩어리 약속을 지킬 수 없다.
+    assertWritable(home);
+    // 내부용: 자기 세션 잠재우기를 넘겨받은 분리된 프로세스. 일반 `kadan sleep`보다 힘이 세지 않다 — 판정을 처음부터 다시 하고
+    // (자기 세션이라 응답 중 여부만 보지 않는다), Autopilot 중 역할 세션의 --force도 같이 거절한다. 결과는 기록 파일에 남는다.
+    if (flags["self-stop-tail"] !== undefined) {
+      let body;
+      try { body = JSON.parse(flags["self-stop-tail"]); } catch { return single("usage", SLEEP_USAGE); }
+      const role = roles[0], session = `${SESSION_PREFIX}${role}`;
+      const deps = sleepDeps(home, defaultFloor, { force });
+      const result = runSelfStopTail(body, { role, session, home }, { stop: ({ floor, log, warn, beforeStop }) => {
+        if (force && String(process.env.KADAN_ROLE ?? "").trim() && deps.autopilotOn(deps.readEntries())) return { ok: false, message: AUTOPILOT_FORCE };
+        const item = sleepOne({ home, role, floor, force, deps, tail: true, beforeStop, log, warn });
+        describeResult(item, { out: log, err: warn });
+        return { ok: item.ok && sleepExitCode([item]) === 0, windowIncomplete: item.windowIncomplete === true,
+          message: item.ok ? item.result : `${item.code}: ${item.message}` };
+      } });
+      if (!result.ok || result.windowIncomplete) process.exitCode = 1;
+      return;
+    }
+    const { results, exitCode } = sleepRoles({ home, roles, force, out, err: line => console.error(line) });
+    if (json) process.stdout.write(`${JSON.stringify({ results: results.map(publicItem) })}\n`);
+    if (exitCode) process.exitCode = exitCode;
+  } catch (error) { single("internal", error?.message ?? String(error)); }
+}
