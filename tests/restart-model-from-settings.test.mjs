@@ -31,6 +31,15 @@ function settingsOf(roles = {worker: {runner: 'claude', model: 'claude-sonnet-5-
   return settings;
 }
 
+// 손으로 조립한 설정에 모델을 등록한다(설정값으로 쓰는 모델은 실행기의 모델 목록에 있어야 한다).
+function registered(settings, ...values) {
+  for (const value of values) {
+    const spec = settings.runners[value.runner];
+    spec.models = [...(spec.models ?? []), {model: value.model, efforts: ['low', 'medium', 'high', 'xhigh', 'max']}];
+  }
+  return settings;
+}
+
 function fixture({cmd = OLD, role = 'w', profile = 'worker', extra = {}, openFiles = [], processArgs} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-restart-model-'));
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-restart-model-user-'));
@@ -254,6 +263,7 @@ test('N1: 다른 옵션의 값이 설정 틀과 달라도 옛 값 그대로다(�
   const spawn = 'claude --model {model} --effort {effort} --allowedTools Edit --disallowedTools Read';
   const settings = {...settingsOf(), runners: {...structuredClone(TABLE),
     claude: {...structuredClone(TABLE.claude), spawn, resume: `${spawn} --resume {conversation}`, fork: undefined}}};
+  registered(settings, {runner: 'claude', model: 'claude-sonnet-5-5'});
   const f = fixture({cmd: `${BARE} --allowedTools Read --disallowedTools Edit`});
   f.run(OPTION, settings);
   assert.equal(f.entries.at(-1).cmd, `${SWAPPED} --allowedTools Read --disallowedTools Edit --resume ${ID}`);
@@ -555,7 +565,7 @@ const pinnedSuper = () => fixture({profile: 'super', extra: {launchSource: 'sett
 
 test('E8 machine 있는 파일: 프리셋 출처 칸이 남은 슈퍼감독도 그 프리셋이 없어진 뒤 기계 공통 값으로 다시 뜬다', () => {
   const f = pinnedSuper();
-  const settings = {...settingsOf({}), machine: {roles: {super: superValue}}};
+  const settings = registered({...settingsOf({}), machine: {roles: {super: superValue}}}, superValue);
   assert.equal(Object.hasOwn(settings.presets, 'Old'), false);
   const receipt = f.run(OPTION, settings);
   const start = f.entries.at(-1);
@@ -572,7 +582,7 @@ test('E8 machine 있는 파일: 프리셋 출처 칸이 남은 슈퍼감독도 �
     previousModel: 'claude-haiku-5-5', previousEffort: 'low', revision: 7, preset: null, scope: 'machine'});
   // 활성 프리셋에 남은 옛 슈퍼감독 값은 쓰지 않는다.
   const g = pinnedSuper();
-  g.run(OPTION, {...settingsOf({super: {runner: 'claude', model: 'claude-opus-5-5', effort: 'low'}}), machine: {roles: {super: superValue}}});
+  g.run(OPTION, registered({...settingsOf({super: {runner: 'claude', model: 'claude-opus-5-5', effort: 'low'}}), machine: {roles: {super: superValue}}}, superValue));
   assert.equal(bare(g.entries.at(-1).cmd), `${NEW} --resume ${ID}`);
 });
 
@@ -589,7 +599,7 @@ test('E8 machine 없는 파일: 지정 프리셋이 없어진 슈퍼감독은 �
   assert.equal(f.stops(), 0);
   // 지정 프리셋이 있으면 지금처럼 그 프리셋 값·칸으로 뜬다(새 칸 없음).
   const g = pinnedSuper();
-  const settings = {...settingsOf({}), presets: {B: {roles: {}}, Old: {roles: {super: superValue}}}};
+  const settings = registered({...settingsOf({}), presets: {B: {roles: {}}, Old: {roles: {super: superValue}}}}, superValue);
   const receipt = g.run(OPTION, settings);
   const start = g.entries.at(-1);
   assert.deepEqual([start.settingsPreset, start.presetSource], ['Old', 'preset']);

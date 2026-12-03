@@ -310,7 +310,8 @@ test('C3 서버 손실 복원의 start: 직전 세대가 --as 감독이면 재�
   const settings = asSettings();
   const r = rig('c3', settings);
   try {
-    const restoreEnv = {KADAN_SERVER_RESTORE_ID: 'restore-1', KADAN_SERVER_RESTORE_OF: 'digest-1'};
+    const RESTORE_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const restoreEnv = {KADAN_SERVER_RESTORE_ID: RESTORE_ID, KADAN_SERVER_RESTORE_OF: 'a'.repeat(64)};
     const restore = (role, cmd) => spawnSync(process.execPath, [CLI, 'start', role, '--cmd', cmd, '--profile', 'conductor', '--reason', 'server-restore',
       '--no-prompt', '--hidden'], {env: {...process.env, PATH: `${path.join(r.home, 'bin')}:${process.env.PATH}`, KADAN_HOME: r.home,
       KADAN_SOCKET: `kadan-as-c3r-${process.pid}`, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off', KADAN_ALT_CHECK_MS: '0',
@@ -325,7 +326,7 @@ test('C3 서버 손실 복원의 start: 직전 세대가 --as 감독이면 재�
       const done = restore('sv-감독', resumed);
       assert.equal(done.status, 0, done.stderr);
       const start = r.start('sv-감독');
-      assert.equal(start.serverRestoreId, 'restore-1');
+      assert.equal(start.serverRestoreId, RESTORE_ID);
       assert.deepEqual(cells(start, ['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason', 'reason', 'settingsPreset']),
         {launchSource: 'override', overrideKind: 'as', runnerChoice: choice, overrideReason: '이 일만 fable', reason: 'server-restore'});
       // --as가 아니던 감독의 복원은 지금 기록 그대로다(--cmd 기동: overrideKind·runnerChoice 없음).

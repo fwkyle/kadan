@@ -6,6 +6,8 @@ import {randomUUID} from 'node:crypto';
 import {readReviveState} from './revive.mjs';
 import {restoreCommand} from './server-restore-command.mjs';
 import {readServerSessions, describeLostSessions} from './server-sessions.mjs';
+import {readSettings as readRunnerSettings} from './runner-settings.mjs';
+import {assertAsRelaunchAllowed, isAsStart} from './start-as.mjs';
 
 export const RESTORE_WINDOW_MS = 60 * 60 * 1000;
 export const RESTORE_NOTICE = '서버 통째 종료 뒤 자동 복원됨. ' +
@@ -71,7 +73,7 @@ function writeState(home, state) {
 
 // 최초 관찰이 missing인 주기에서만, 기반 프로세스를 실행한 뒤 호출한다.
 export function prepareServerRestore({home, read, hierarchy, bootTime, projectsDir, loss = {},
-  now = Date.now(), id = randomUUID()}) {
+  now = Date.now(), id = randomUUID(), readSettings = () => readRunnerSettings(home)}) {
   if (fs.existsSync(path.join(home, 'server-restore.off'))) return null;
   const observed = readServerSessions(home, now);
   Object.assign(loss, {observedAt: observed.snapshot?.observedAt ?? null,
@@ -113,6 +115,16 @@ export function prepareServerRestore({home, read, hierarchy, bootTime, projectsD
     const {start} = base;
     const stopped = reviveState.targets[start.role]?.state === 'stopped';
     const reason = stopped ? '수동 정지' : blocked;
+    // 직접 지정(--as)으로 뜬 감독은 복원 전에 그 모델을 지금 설정으로 다시 검사한다(등록·강도·차단). 띄운 뒤 막았거나 목록에서 뺀 모델은
+    // 저장 명령으로 다시 띄우지 않는다: 그 역할만 건너뛰고 이유를 남긴다(다른 후보의 복원은 계속). --as가 아닌 감독은 설정을 읽지 않는다.
+    if (isAsStart(start)) {
+      let settings = null;
+      try { settings = readSettings(); } catch { /* 못 읽으면 아래에서 건너뛴다 */ }
+      try { assertAsRelaunchAllowed(settings, start, '설정값으로 새로 띄우세요'); }
+      catch (error) {
+        return {...base, result: 'skipped', asBlocked: true, reason: [reason, error.message].filter(Boolean).join(' · ')};
+      }
+    }
     // 건너뛰는 경우에도 확인 가능한 명령은 수동 안내에 쓴다. 실행 허용과는 별개다.
     try {
       return {...base, ...restoreCommand({start, projectsDir, now}),
@@ -148,7 +160,10 @@ export function finishServerRestore(plan, {startRole, send, notify, record}, bas
         catch { result.mail = 'failed'; }
       } catch { Object.assign(result, {result: 'failed', reason: '역할 시작 실패 — 자동 재시도 없음'}); }
     }
-    if (result.result !== 'started') {
+    if (item.asBlocked) {
+      // 막힌 모델의 저장 명령을 수동 안내로도 권하지 않는다.
+      result.manual = `cd ${shellQuote(item.start.cwd)} && kadan start '${item.role}' --profile ${item.profile} — 설정값으로 새로 띄운다(대화는 새로 시작된다)`;
+    } else if (result.result !== 'started') {
       result.manual = item.command
         ? `cd ${shellQuote(item.start.cwd)} && kadan start '${item.role}'` +
           ` --cmd ${shellQuote(item.command)} --profile ${item.profile} --reason server-restore --no-prompt`

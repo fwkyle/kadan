@@ -11,7 +11,7 @@ import {startDigest, withRecoveryLock, checkpointSecretary, resumeSecretary} fro
 import {launchIdentityOf} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, checkConversationSpec, swapModelSlots} from './runner-table.mjs';
-import {PROFILE_ROLES, launchFor, launchForHard} from './runner-settings.mjs';
+import {PROFILE_ROLES, findBlocked, launchFor, launchForHard, runnerChoices} from './runner-settings.mjs';
 import {MACHINE_ROLES, hasMachine, settingsCells} from './runner-slots.mjs';
 import {asCarryCells, assertAsRelaunchAllowed, isAsStart} from './start-as.mjs';
 import {confirmPaneConversation} from './role-conversation.mjs';
@@ -150,7 +150,18 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   // 저장된 명령으로 다시 뜨지 않는다. 설정값으로 바꾸는 재시작(--model-from-settings)은 대상이 아니다.
   if (!launch) {
     try { assertAsRelaunchAllowed(settings, start, `kadan restart ${role} --${MODEL_FROM_SETTINGS}로 설정값으로 다시 띄우세요`); }
-    catch (error) { fail(error.message); }
+    catch (error) {
+      // 안내하는 길(설정값 재시작)이 실제로 되는지 본다. 설정값도 막혀 있으면 그 길을 권하지 않고 설정을 바꾸라고 알린다.
+      let message = error.message;
+      try { settingsLaunch({start, settings, harness}); }
+      catch (settingsError) {
+        const hint = settingsError.message.startsWith('설정값 모델')
+          ? `설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요(${settingsError.message})`
+          : `설정값으로도 다시 띄울 수 없습니다(${settingsError.message})`;
+        message = message.replace(/ — kadan restart .*$/, ` — ${hint}`);
+      }
+      fail(message);
+    }
   }
 
   // 1) 지금 이 pane이 실제로 연 대화를 표의 방식으로 확정한다. 확정 못 하면 끄지 않고 거절한다.
@@ -247,7 +258,20 @@ function settingsLaunch({start, settings, harness}) {
   if (!want.ok) fail(`설정 명령에서 등록 실행기·모델을 읽지 못했다(${want.reason})`);
   if (want.harness !== harness)
     fail(`설정의 ${profile} 실행기(${want.harness})가 이 역할의 실행기(${harness})와 다르다 — 실행기가 바뀌면 같은 대화를 이어 열 수 없다`);
+  // 설정값 모델이 정책으로 막혔거나 그 실행기의 모델 목록에 없으면 끄기 전에 거절한다(--as 세션이든 아니든). 막힌 모델을 설정값이라는
+  // 이유로 다시 띄우지 않는다 — 차단은 프리셋 값을 지우지 않으므로 프리셋이 막힌 모델을 계속 가리킬 수 있다.
+  const problem = settingsValueProblem(settings, launch);
+  if (problem) fail(`설정값 모델(${launch.runner} · ${launch.model})을 쓸 수 없습니다 — ${problem}. 실행 모델 설정을 바꾸세요(kadan runners set ${launch.role} …)`);
   return launch;
+}
+
+// 설정값(실행기·모델)을 지금 쓸 수 있는가: 정책 차단과 모델 목록만 본다(강도는 보지 않는다 — 설정에 강도가 없으면 옛 강도를 두는 규칙이 있다).
+function settingsValueProblem(settings, launch) {
+  const blocked = findBlocked(settings, launch.role, launch.model);
+  if (blocked) return `정책으로 막은 모델: ${launch.model} — ${blocked.reason}`;
+  let models;
+  try { models = runnerChoices(settings, launch.runner); } catch (error) { return `${launch.runner}의 모델 목록을 읽지 못했다(${error.message})`; }
+  return models.has(launch.model) ? null : `${launch.model}은(는) ${launch.runner}의 모델 목록에 없다`;
 }
 
 // kept(옛 명령에 현재 대화 꼬리를 붙인 평소 restart 명령)에서 모델·강도 자리의 값만 설정값으로 바꾼다.

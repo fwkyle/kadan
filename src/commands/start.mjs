@@ -4,7 +4,7 @@ import { reviewerLaunch, reviewerLaunchAs } from "../reviewer-launch.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
 import { launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
-import { AS_KIND, AS_PROFILES_MESSAGE, launchAs, parseAsSpec } from "../start-as.mjs";
+import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec } from "../start-as.mjs";
 import { WorkStore } from "../work-store.mjs";
 import { registerRoleManually, registerStartedRole, reparentStartedRole, isKadanToolCommand } from "../hierarchy-register.mjs";
 import { inspectStartCmdPolicy } from "../ai-identity.mjs";
@@ -33,6 +33,7 @@ import {
   inspectHiddenStartPolicy,
   inspectRottieStartPreflight,
   buildStartLedgerEntry,
+  serverRestoreStartFields,
   openStartedWindow,
   unpinnedWindowWarning,
   inheritedWindowWarning,
@@ -246,6 +247,23 @@ export function cmdStart(argv, flags) {
       ...(asLaunch.presetWorkKey ? {presetWorkKey: asLaunch.presetWorkKey} : {}),
     });
     if (asLaunch.reviewFor) console.error(`검수자 선택: ${asLaunch.model} — ${asLaunch.reviewFor.reason}`);
+  }
+  // 서버 통째 손실 복원이 부른 start(환경 값 KADAN_SERVER_RESTORE_*): 직전 세대가 --as(직접 지정)였으면 그 값을 지금 설정으로 다시 검사하고
+  // (막혔으면 세션을 만들기 전에 거절) 직접 지정 칸을 잇는다. 복원 명령의 실행기·모델이 직접 지정 값과 같을 때만이다(start-as.mjs).
+  if (!reusing && serverRestoreStartFields(process.env, {cmd: flags.cmd}).serverRestoreId) {
+    const previous = startEntries?.findLast(entry => entry?.kind === "start" && entry.session === session && typeof entry.cmd === "string" && entry.cmd.trim());
+    if (isAsStart(previous)) {
+      let settings = null;
+      try { settings = readSettings(ledgerHome()); } catch { /* 못 읽으면 아래에서 거절한다 */ }
+      try { assertAsRelaunchAllowed(settings, previous, `막힌 모델로는 복원하지 않는다. kadan start ${role} --profile ${roleProfile ?? "<프로필>"}로 설정값으로 새로 띄우세요`); }
+      catch (error) { die(error.message, 2); }
+      const cells = asCarryCells(previous, flags.cmd);
+      if (Object.keys(cells).length) {
+        delete launchRecord.settingsPreset;
+        delete launchRecord.settingsScope;
+        Object.assign(launchRecord, cells);
+      }
+    }
   }
   if (reviewSelection) {
     launchRecord.reviewFor = reviewSelection.reviewFor;

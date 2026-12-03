@@ -12,7 +12,8 @@ import { mailHeaderLine } from "./mail-header.mjs";
 import { CardStore } from "./card-store.mjs";
 import { WorkStore } from "./work-store.mjs";
 import { resolveWorkMail } from "./work-mail.mjs";
-import { inspectCardSendIdentity } from "./ai-identity.mjs";
+import { inspectCardSendIdentity, launchIdentityOf } from "./ai-identity.mjs";
+import { effectiveCardRole } from "./handover-state.mjs";
 import { inspectDispatchRunnerGuard, resolveGuardPreset } from "./dispatch-runner-guard.mjs";
 import { readSettings } from "./runner-settings.mjs";
 import { randomUUID } from "node:crypto";
@@ -148,7 +149,7 @@ export function guardedSend({
     // 카드는 위 카드 단계 대조가 이미 찾은 것이다(새 조회 없음).
     if (phase?.cardDifficulty === "hard" && guardProfile === "worker") cardDifficulty = "hard";
     // 연결된 업무가 지정한 프리셋을 구한다. workKey가 있으면 해당 업무 1건만 읽고(O(1)), executionKey만 있으면 연결 업무를 찾는다.
-    let workPreset = null, hasWork = false;
+    let workPreset = null, hasWork = false, linkedWork = null;
     try {
       const works = new WorkStore(home);
       let work = null;
@@ -160,6 +161,7 @@ export function guardedSend({
       }
       if (work) {
         hasWork = true;
+        linkedWork = work;
         if (work.preset) workPreset = work.preset;
       }
     } catch { /* 업무를 못 읽으면 미연결로 두고 기존 검사를 따른다 */ }
@@ -170,7 +172,28 @@ export function guardedSend({
       const worker = inspectCardSendIdentity({ entries, session: workerSession, currentPid: selectedFloor.pid(workerSession) });
       return { alive: true, model: worker.ok ? worker.model : null };
     };
-    runnerGuard = inspectDispatchRunnerGuard({ home, role, session, identity, profile: guardProfile, phaseProfile, allowOldRunner, workPreset, hasWork, reviewWorker });
+    // 업무의 지금 작업자: 그 업무의 가장 최근 구현·수정 실행(초안·취소·대체 제외)의 담당(인계 반영). 새 이름으로 교대한 후임을 잡는다.
+    // 이미 읽은 업무·카드 요약·원장만 쓴다(새 조회 없음). 살아 있으면 지금 세대의 명령, 꺼졌으면 마지막 시작 기록의 명령에서 모델을 읽는다.
+    const currentWorker = () => {
+      if (!linkedWork) return null;
+      const byKey = new Map((cards ?? []).map(card => [card.key, card]));
+      for (const link of [...(linkedWork.executions ?? [])].reverse()) {
+        if (link.phase !== "implementation" && link.phase !== "fix") continue;
+        const card = byKey.get(link.key);
+        if (!card?.role || ["draft", "cancelled", "superseded"].includes(card.status)) continue;
+        const workerRole = effectiveCardRole(card, entries, cards);
+        const workerSession = `kadan-${workerRole}`;
+        if (selectedFloor.alive(workerSession)) {
+          const worker = inspectCardSendIdentity({ entries, session: workerSession, currentPid: selectedFloor.pid(workerSession) });
+          return { role: workerRole, alive: true, model: worker.ok ? worker.model : null };
+        }
+        const last = entries.findLast(entry => entry?.kind === "start" && entry.session === workerSession && typeof entry.cmd === "string" && entry.cmd.trim());
+        const read = last ? launchIdentityOf(last.cmd) : null;
+        return { role: workerRole, alive: false, model: read?.ok ? read.model : null };
+      }
+      return null;
+    };
+    runnerGuard = inspectDispatchRunnerGuard({ home, role, session, identity, profile: guardProfile, phaseProfile, allowOldRunner, workPreset, hasWork, reviewWorker, currentWorker });
     if (runnerGuard.result === "reject") {
       const error = new Error(runnerGuard.message);
       error.code = "KADAN_STALE_RUNNER";

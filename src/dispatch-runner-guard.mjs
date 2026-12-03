@@ -33,6 +33,8 @@
 //   (3) 검수자면 검수 대상 작업자(reviewFor)의 **지금** 계열이 검수자 계열과 다름 — 작업자가 살아 있으면 지금 세대의 실제 명령에서 읽은 모델,
 //       살아 있지 않으면 시작 때 기록한 계열. 같거나 모르면 거절(as-review-family): 띄운 뒤 작업자가 교대해 같은 계열이 된 경우를 막는다.
 //       지금 작업자 값은 호출부가 reviewWorker(reviewFor) → {alive, model}로 넘긴다(발령은 이미 읽은 원장과 바닥으로 만든다).
+//       업무에 묶인 발령이면 그 업무의 가장 최근 구현·수정 실행의 담당(currentWorker() → {role, alive, model})도 본다: 작업자를 새 이름으로
+//       교대하면 검수 대상 기록은 꺼진 선임을 가리키므로, 지금 담당의 계열이 검수자와 같거나 모르면 같은 거절이다.
 //   둘 다 맞음 → 통과 + 경고 한 줄(code "as-choice"). 프리셋에 그 역할 값이 없어도, 업무 고정 프리셋에 값이 없어도 같다
 //   하나라도 안 맞음 → 거절(as-choice-invalid). --allow-old-runner 예외 규칙은 같다
 //   설정 파일을 못 읽거나 없음 → 거절(다시 검사할 수 없다)
@@ -59,7 +61,7 @@ export function resolveGuardPreset({ settings, identity, workPreset = null, hasW
   return { preset: settings?.activePreset ?? null, pinnedKind: null };
 }
 
-export function inspectDispatchRunnerGuard({ home, role, session, profile, phaseProfile, identity, allowOldRunner, workPreset = null, hasWork = false, readSettingsFn = readSettings, reviewWorker = null } = {}) {
+export function inspectDispatchRunnerGuard({ home, role, session, profile, phaseProfile, identity, allowOldRunner, workPreset = null, hasWork = false, readSettingsFn = readSettings, reviewWorker = null, currentWorker = null } = {}) {
   const exception = typeof allowOldRunner === "string" && allowOldRunner.trim() ? allowOldRunner.trim() : null;
   if (allowOldRunner !== undefined && !exception) {
     return { result: "reject", code: "blank-exception-reason", message: [
@@ -121,7 +123,7 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
       `조치: ${command} (의도한 예외면 --allow-old-runner "<이유>")`,
     ], expected?.revision);
   }
-  if (asSession) return inspectAsChoice({ settings, identity, session, role, profile, have, startInfo, stop, reviewWorker });
+  if (asSession) return inspectAsChoice({ settings, identity, session, role, profile, have, startInfo, stop, reviewWorker, currentWorker });
   if (!expected) return { result: "skip", reason: "no-role-value" };
 
   const want = launchIdentityOf(expected.cmd);
@@ -175,7 +177,7 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
 }
 
 // 직접 지정(--as) 세션의 발령 검사. 머리말의 "직접 지정(--as) 세션" 표 그대로다.
-function inspectAsChoice({ settings, identity, session, role, profile, have, startInfo, stop, reviewWorker }) {
+function inspectAsChoice({ settings, identity, session, role, profile, have, startInfo, stop, reviewWorker, currentWorker }) {
   const choice = identity.launch.runnerChoice;
   const reject = why => stop("as-choice-invalid", [
     `카드 발령 거절: 직접 지정(--as) 세션의 값을 지금 설정으로 확인하지 못했다 — ${why}`,
@@ -191,7 +193,7 @@ function inspectAsChoice({ settings, identity, session, role, profile, have, sta
     return reject(`시작 명령에서 읽은 값(${have})이 직접 지정 값(${shownValue(choice)})과 다르다`);
   }
   if (profile === "reviewer") {
-    const problem = reviewFamilyProblem({ settings, identity, reviewWorker });
+    const problem = reviewFamilyProblem({ settings, identity, reviewWorker, currentWorker });
     if (problem) return stop("as-review-family", [
       `카드 발령 거절: 직접 지정(--as) 검수자가 검수 대상 작업자와 다른 계열인지 확인하지 못했다 — ${problem}`,
       `이 세션(${session}) 값 = ${have}${startInfo}`,
@@ -206,7 +208,7 @@ function inspectAsChoice({ settings, identity, session, role, profile, have, sta
 }
 
 // 직접 지정 검수자와 검수 대상 작업자의 계열 대조. 문제가 없으면 null, 있으면 이유 글(두 계열을 적는다).
-function reviewFamilyProblem({ settings, identity, reviewWorker }) {
+function reviewFamilyProblem({ settings, identity, reviewWorker, currentWorker }) {
   const reviewFor = identity.launch.reviewFor;
   if (!reviewFor?.role) return "검수 대상(reviewFor)이 시작 기록에 없어 작업자와 다른 계열인지 확인할 수 없다";
   const mine = modelFamily(identity.model, settings.families);
@@ -226,7 +228,19 @@ function reviewFamilyProblem({ settings, identity, reviewWorker }) {
     if (!family) return `작업자 ${reviewFor.role}의 계열을 모른다(시작 때 기록한 계열이 없다)`;
     shown = `${reviewFor.model ?? "모델 모름"}(${family}, 시작 때 기록)`;
   }
-  return family === mine ? `작업자 ${reviewFor.role} ${shown}와 검수자 ${identity.model}(${mine})가 같은 계열이다 — 자기 검수가 된다` : null;
+  if (family === mine) return `작업자 ${reviewFor.role} ${shown}와 검수자 ${identity.model}(${mine})가 같은 계열이다 — 자기 검수가 된다`;
+  // 업무의 지금 작업자(그 업무의 가장 최근 구현·수정 실행의 담당)가 검수 대상으로 기록된 역할과 다르면 — 새 이름으로 교대한 경우 —
+  // 그 역할의 계열도 대조한다. 호출부가 currentWorker() → {role, alive, model} | null(구현·수정 실행 없음)로 넘긴다.
+  let current = null;
+  try { current = typeof currentWorker === "function" ? currentWorker() : null; }
+  catch (error) { return `업무의 지금 작업자를 확인하지 못했다(${error?.message ?? error})`; }
+  if (!current?.role || current.role === reviewFor.role) return null;
+  if (!current.model) return `업무의 지금 작업자 ${current.role}의 실행 모델을 읽지 못했다(검수 대상으로 기록된 ${reviewFor.role}에서 교대됨)`;
+  const currentFamily = modelFamily(current.model, settings.families);
+  if (!currentFamily) return `업무의 지금 작업자 ${current.role}의 모델 ${current.model}의 계열을 모른다(검수 대상으로 기록된 ${reviewFor.role}에서 교대됨)`;
+  return currentFamily === mine
+    ? `업무의 지금 작업자 ${current.role} ${current.model}(${currentFamily})와 검수자 ${identity.model}(${mine})가 같은 계열이다 — 자기 검수가 된다(검수 대상으로 기록된 ${reviewFor.role}에서 교대됨)`
+    : null;
 }
 
 // 기본값과 다른 세션이 지금 설정의 폴백 목록 중 하나와 실행기·모델이 같으면 그 폴백(번호 포함)을 돌려준다.
