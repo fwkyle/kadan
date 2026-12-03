@@ -11,7 +11,8 @@ import {LEVEL_FULL} from './autopilot-terms.mjs';
 // 새 쓰기 하위 명령이 생겨도 여기 넣지 않는 한 켜진 동안 역할 세션에서 자동으로 거절된다.
 // - `window`: 하위 명령 없음(사용법 출력)·`show`만 통과. `set`·`unset`과 모르는 것은 거절.
 // - `trash`: `window`와 같다. 하위 명령 없음(사용법 출력)·`show`만 통과. `set`·`clear`와 모르는 것은 거절(휴지통 자리를 KADAN_HOME 밖으로 바꾸지 못하게).
-// - `runners`: 하위 명령 없음(사용법)·`show`·`report`·`compare show`·`--out` 없는 `export`만 통과.
+// - `runners`: 하위 명령 없음(사용법)·`show`·`report`·`compare show`·`--out` 없는 `export`·`migrate --dry-run`만 통과.
+//   `migrate`(이주·`--undo`)는 쓰기다. `--dry-run`은 값 없이 쓴 것만 읽기로 본다(`--dry-run false` 같은 값은 읽기가 아니다).
 //   `set`·`runner`·`model`·`block`·`preset`·`import`·`fallback`·`favorite`·`init`·`compare on|off`·`export --out`은 거절.
 //   예외(2026-11-24 kyle): `export --out`을 뺀 쓰기는 `--quote "<kyle 원문>"`이 비어 있지 않으면 통과하고, 명령이 설정 변경 사건(`runner-settings`)에
 //   원문·`viaChat: true`·쓴 역할(by)을 남긴다. `export --out`은 원장 사건이 없어 원문을 남길 수 없으므로 `--quote`로도 거절한다.
@@ -28,12 +29,16 @@ import {LEVEL_FULL} from './autopilot-terms.mjs';
 // 거절 검사는 `--help`와 상관없이 먼저 한다(명령 함수가 --help를 무시하고 실행하던 길이 샜다, F1).
 const SECRETARY = '비서';
 const hasQuoteFlag = flags => typeof flags.quote === 'string' && flags.quote.trim() !== '';
+// `kadan runners migrate --dry-run`인가. 가드(읽기 통과)와 명령(쓰지 않음)이 같은 판정을 쓴다: 가드는 읽기로 통과시켰는데
+// 명령은 쓰는 틈이 없게.
+export const runnersMigrateDryRun = flags => flags?.['dry-run'] === true;
 
 function runnersIsReadOnly(args, flags) {
   const [action, sub] = args;
   if (action === undefined || action === 'show' || action === 'report') return true;
   if (action === 'compare') return sub === 'show';
   if (action === 'export') return flags.out == null;
+  if (action === 'migrate') return runnersMigrateDryRun(flags);
   return false;
 }
 

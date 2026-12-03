@@ -427,13 +427,16 @@ export function initSettings(home, {runnersFile = path.join(home, 'agent-runners
     if (detect && !detect.installed.length)
       throw new Error(`설치된 실행기(${RUNNER_CANDIDATES.join('·')})를 PATH에서 찾지 못했다 — 하나를 설치한 뒤 다시 kadan runners init`);
     if (!detect && !runners.codex) throw new Error('agent-runners.json에 codex 실행기 틀이 없다');
+    // 새로 만드는 파일은 처음부터 기계 공통 자리(슈퍼감독·감시 AI·시니어·설명 AI·비서)를 machine 칸에 둔다: 프리셋에는 네 자리만.
+    // 이미 있는 파일은 이 길을 타지 않는다(위에서 거절) — 옛 모양 파일을 나누는 것은 이주 명령(kadan runners migrate)이다.
     const value = {
-      version: 1, revision: 1, activePreset: '기본', presets: {'기본': {label: '처음 시작용', roles: {}}},
+      version: 1, revision: 1, activePreset: '기본', machine: {roles: {}}, presets: {'기본': {label: '처음 시작용', roles: {}}},
       runners, families: DEFAULT_FAMILIES, blocked: [],
     };
     if (detect) {
       const readCodexModels = detect.readCodexModels ?? (() => JSON.parse(fs.readFileSync(codexModelsCachePath(), 'utf8')));
-      value.presets['기본'].roles = defaultRoles(value, detect.installed, readCodexModels, detect.notes ?? []);
+      for (const [role, choice] of Object.entries(defaultRoles(value, detect.installed, readCodexModels, detect.notes ?? [])))
+        (MACHINE_ROLES.includes(role) ? value.machine : value.presets['기본']).roles[role] = choice;
     }
     write(home, value);
     record({kind: 'runner-settings', action: 'init', by, reason: reason.trim(), revision: 1, after: value});

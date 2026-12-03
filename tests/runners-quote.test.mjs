@@ -114,6 +114,9 @@ test('가드: runners migrate --dry-run은 읽기로 통과하고, 값이 붙은
 
 test('runners migrate: Autopilot이 꺼져 있어도 역할 세션은 --quote가 있어야 하고, 가드를 지난 원문 있는 요청도 슈퍼감독이 아니면 거절한다', () => {
   const home = makeHome({on: false});
+  // 이주 대상은 machine 칸이 없는 옛 모양 파일이다(새 설치는 처음부터 machine 칸을 둔다): 시험 홈의 파일을 옛 모양으로 되돌려 둔다.
+  const file = path.join(home, 'runner-settings.json'), {machine: _machine, ...old} = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify(old));
   const deps = {now: Date.now(), watchProcesses: () => [], dashboard: {alive: () => false, read: () => { throw new Error('읽지 않는다'); }}};
   const events = [];
   const call = (flags, by) => runnersCommand(['migrate'], {revision: 1, reason: '이주', ...flags}, {home, by, migrate: deps, record: e => events.push(e)});

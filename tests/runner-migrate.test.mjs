@@ -236,8 +236,8 @@ test('M5 누가 치나: 사람은 --reason만, 역할 세션은 Autopilot과 무
 });
 
 // 이주 앞뒤로 "지금 코드가 읽는 값"이 같은지 본다(PR 1의 collect). 대조에서 빼는 칸: 값이 어디서 왔는지 알리는 칸
-// (preset·scope·settingsPreset·settingsScope)과 설정 버전(revision), 그리고 설정 파일 자체를 싣는 화면 응답(screen·screenKeys·wallHtml).
-const READ_SKIP = ['preset', 'scope', 'settingsPreset', 'settingsScope', 'revision', 'screen', 'screenKeys', 'wallHtml'];
+// (preset·scope·settingsPreset·settingsScope)과 설정 버전(revision·settingsRevision), 그리고 설정 파일 자체를 싣는 화면 응답(screen·screenKeys·wallHtml).
+const READ_SKIP = ['preset', 'scope', 'settingsPreset', 'settingsScope', 'revision', 'settingsRevision', 'screen', 'screenKeys', 'wallHtml'];
 const stripped = value => Array.isArray(value) ? value.map(stripped)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !READ_SKIP.includes(key)).map(([key, item]) => [key, stripped(item)]))
     : value;
