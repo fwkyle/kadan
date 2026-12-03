@@ -106,6 +106,21 @@ export function waitForSettled({ read, tries = 20, sleep = sleepMs, intervalMs =
 }
 function sleepMs(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
+// 대시보드에 **요청을 보내는 쪽**이 쓰는 포트. 푸는 순서는 dashboardCommand와 같다(--port → 홈 설정 quickstart.json의 port → 기본 포트).
+// 다만 시험 실행 중(tests/run.mjs가 넣는 KADAN_TEST_RUN=1)에 기본 포트로 풀리게 되면 던진다 — 요청을 보내기 전에 멈추게.
+// 격리 홈(KADAN_HOME)은 홈과 tmux 소켓만 바꾸므로, 포트를 적지 않은 격리 홈의 요청은 기본 포트 = 운영 대시보드로 간다
+// (2026-12-04: 시험이 운영 대시보드에 읽기 요청을 보냈다). 운영(KADAN_TEST_RUN 없음)의 기본 포트는 그대로다.
+// 대시보드 서버가 자기가 들을 포트를 고르는 길(dashboardCommand, kadan wall/dashboard --port)은 이 함수를 쓰지 않는다.
+export const TEST_PORT_UNSET = '시험 중 대시보드 포트 미지정 — 격리 홈 quickstart.json에 포트를 적으세요';
+export function dashboardRequestPort({ home, flags = {}, env = process.env }) {
+ const set = flags.port ?? readConfig(home).port ?? null;
+ if (set === null && env.KADAN_TEST_RUN === '1')
+  throw new Error(`${TEST_PORT_UNSET}(--port도 됩니다. 기본 포트 ${DEFAULT_PORT}은 운영 대시보드가 쓰는 포트라 요청을 보내지 않았습니다)`);
+ const port = String(set ?? DEFAULT_PORT);
+ if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error('--port는 0부터 65535까지의 정수여야 한다');
+ return port;
+}
+
 // 대시보드 세션이 실행할 명령과 포트. `kadan up`(되살리기 포함)과 `kadan restart 대시보드`가 같은 출처를 쓴다.
 export function dashboardCommand({ home, flags = {}, cliPath, nodePath = process.execPath }) {
  const port = String(flags.port ?? readConfig(home).port ?? DEFAULT_PORT);
