@@ -298,10 +298,19 @@ function insideOpenExplicitFence(lines, end) {
 }
 
 const COMPOSER_FOOTER_LINES = 8;
+// 세션 제목이 길어 폭을 채우면 Claude는 제목 가로선을 앞 가로선 1칸(`─ 제목 ─`)으로 그린다(2026-12-03 실측: 계정 창 자동 선택의 오판 원인).
+// 공용 isClaudeTitleRule은 앞 2칸 이상만 받고 한도 감지와 같이 쓰여서 건드리지 않고, 입력창 상자 찾기에서만 이 모양을 더 받는다.
+// 입력창 `❯` 줄 바로 위 한 줄에 대해서만 부른다(본문 중간의 `─ … ─` 줄은 이 자리가 아니면 쓰이지 않는다).
+const ONE_DASH_TITLE_RULE = /^[─━] (\S.*?) [─━]+\s*$/u;
+const ONE_DASH_BAD_START = /^(?:[❯›>⏺•⎿]|```|~~~|\d+[.)]\s)/u;
+const isOneDashTitleRule = (line) => {
+  const hit = ONE_DASH_TITLE_RULE.exec(String(line ?? ""));
+  return Boolean(hit && !ONE_DASH_BAD_START.test(hit[1]) && /[^\s─━…]/u.test(hit[1]));
+};
 function composerBoxAt(lines) {
   for (let at = lines.length - 2; at >= 1; at--) {
     if (!/^❯(?:\s|$)/u.test(lines[at])
-      || !(HRULE.test(lines[at - 1]) || isClaudeTitleRule(lines[at - 1]))
+      || !(HRULE.test(lines[at - 1]) || isClaudeTitleRule(lines[at - 1]) || isOneDashTitleRule(lines[at - 1]))
       || !HRULE.test(lines[at + 1])) continue;
     if (insideOpenExplicitFence(lines, at)) continue;
     const footer = lines.slice(at + 2).filter((line) => line.trim() !== "");

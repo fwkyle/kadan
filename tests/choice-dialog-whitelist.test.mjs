@@ -388,6 +388,43 @@ test('F: 복사 완료 뒤 정상 입력창(❯) 바로 위가 Claude 세션 제
   }
 });
 
+// 제목이 길어 폭을 채우면 제목 가로선이 앞 가로선 1칸(`─ 제목 ─`)이 된다(2026-12-03 실측: 두 사고 역할). 가짜 제목, 글자 수·모양만 실측과 같다.
+const TITLE_ONE_DASH = '─ qa-top → qa-boss 가짜 세션 제목입니다 · fake/repo-branch 설명이 길어 폭을 꽉 채우는 제목 줄 ─';
+const IDLE_BOX = ['❯', BOTTOM_RULE, AFTER_FOOTER];
+
+test('F: 앞 가로선 1칸 제목(`─ 제목 ─`)이 입력창 바로 위에 있어도 정상 입력창이다 — 빈 입력창·응답 생성 중 모두, 공용 isClaudeTitleRule은 그대로 거절', async () => {
+  // (a) 빈 입력창
+  const idle = ['⏺ 이어서 진행합니다.', '', TITLE_ONE_DASH, ...IDLE_BOX].join('\n');
+  assert.equal(dialogs.normalPromptAtEnd(idle), true);
+  // (b) 응답 생성 중(입력창도 같이 그려진 화면)
+  const working = ['⏺ 이어서 진행합니다.', '', '✻ Puzzling… (4s · ↓ 200 tokens)', '', TITLE_ONE_DASH, ...IDLE_BOX].join('\n');
+  assert.equal(dialogs.normalPromptAtEnd(working), true);
+  for (const [name, after] of Object.entries({'빈 입력창': idle, '응답 생성 중': working})) {
+    const p = pane({afterSecondEnter: after});
+    const outcome = await p.execute();
+    assert.deepEqual([outcome.result, outcome.reason], ['accepted', 'copy-continue'], name);
+  }
+  // 공용 함수는 바꾸지 않았다(한도 감지와 같이 쓴다).
+  assert.equal(isClaudeTitleRule(TITLE_ONE_DASH), false);
+  // 옛 창 제목이 위에 남아 있어도 그 아래 정상 입력창이 다시 그려졌으면 지금 열린 창이 아니다(2칸 제목과 같은 취급).
+  assert.equal(dialogs.choiceDialog([S.accountDialog({marked: 0}), '', TITLE_ONE_DASH, ...IDLE_BOX].join('\n')), null);
+});
+
+test('F: 앞 가로선 1칸 제목은 입력창 바로 위 한 줄일 때만 쓴다 — 본문 중간의 `─ … ─`·대화 머리표·입력 기호·끝 가로선 없음·입력창 아래 가로선 없음은 거절', () => {
+  const box = [BOTTOM_RULE, AFTER_FOOTER];
+  const cases = {
+    '본문 중간의 ─ 무엇 ─ 줄 + 본문 줄 + 입력창': ['─ 무엇 ─', '  본문 줄', '❯', ...box],
+    '제목 줄과 입력창 사이에 빈 줄': ['─ 무엇 ─', '', '❯', ...box],
+    '가로선 안 대화 머리표': ['─ ⏺ 모르는 응답 ─', '❯', ...box],
+    '가로선 안 입력 기호': ['─ ❯ 1. Yes ─', '❯', ...box],
+    '가로선 안 번호 선택지': ['─ 1. Option ─', '❯', ...box],
+    '끝 가로선 없음': ['─ 가짜 제목입니다', '❯', ...box],
+    '제목 글자 없음': ['─ ─', '❯', ...box],
+    '입력창 아래 가로선 없음': [TITLE_ONE_DASH, '❯', AFTER_FOOTER],
+  };
+  for (const [name, lines] of Object.entries(cases)) assert.equal(dialogs.normalPromptAtEnd(lines.join('\n')), false, name);
+});
+
 test('F: 제목 줄 안전 경계 — 바닥 위 제목 줄·제목 줄 2개·일반 모르는 줄·창 잔존·아래 가로선 없음은 계속 거절한다', async () => {
   // 바닥 줄 위에 낀 제목 줄·제목 줄 2개·임의 모르는 줄은 strict가 아니다.
   const badDialogs = {
