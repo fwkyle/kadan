@@ -1,6 +1,7 @@
 // 실행 모델 설정 겸용 읽기(PR 1): 슈퍼감독·감시 AI·시니어·설명 AI·비서 다섯 자리를 machine 칸이 있으면 거기서,
 // 없으면 지금처럼 프리셋에서 읽는다. 감독이 고정한 기대값 표의 행 번호(E1~E14)를 시험 이름에 넣었다.
-// 기준값(tests/fixtures/runner-slots-baseline.json)은 origin/main 1775bed5 코드(src 미변경)로 한 번 만들었다. 다시 만들지 않는다.
+// 기준값(tests/fixtures/runner-slots-baseline.json)은 machine 칸을 모르는 origin/main 코드(f7f30d50, 이 PR 전)로 만들었다.
+// 손으로 고치지 않는다: 자료(tests/helpers/runner-slots-fixture.mjs)를 바꾸면 그 커밋의 코드로 collect()를 다시 돌려 만든다.
 // 새 파일(src/runner-slots.mjs)은 필요한 시험 안에서만 불러온다 — "지금과 같다" 시험이 새 파일 없이도 돌아야 한다.
 // 모델 이름은 모두 가짜다. 설정은 격리 홈에만 쓴다.
 import './helpers/isolated-home.mjs';
@@ -221,11 +222,14 @@ test('E11 machine에서만 쓰는 모델은 목록에서 뺄 수 없다(쓰는 �
   assert.deepEqual(readFile(home).machine, value.machine);
 });
 
-test('E13 대시보드 읽기 응답(machine 없는 파일): 기존 칸은 origin/main 기준값과 같다', () => {
+// 응답 전체 값을 대조한다(바깥의 window·idleRoles·history 포함). 새로 생긴 machine 칸만 뺀다.
+test('E13 대시보드 읽기 응답(machine 없는 파일): 기존 응답 전체 값이 origin/main 기준값과 같다', () => {
   for (const active of ['B', 'B-x']) {
     const got = collect(homeWith(opsShaped(active)));
     assert.deepEqual(got.screen, BASELINE[active].screen, active);
     assert.deepEqual(got.screenKeys, BASELINE[active].screenKeys, active);
+    assert.deepEqual(Object.keys(got.screen).sort(), got.screenKeys, active);
+    for (const key of ['window', 'idleRoles', 'history']) assert.notEqual(BASELINE[active].screen[key], undefined, key);
   }
 });
 

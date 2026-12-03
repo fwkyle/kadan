@@ -108,6 +108,8 @@ test('E9 시니어 자문 기록(machine 있는 파일): machine의 시니어에
   assert.deepEqual(Object.keys(machine.advice[0]).filter(key => !(key in plain.advice[0])), ['settingsScope']);
 });
 
+// 여기는 시작 기록에 펼쳐지는 칸 묶음까지 본다. 실제로 다시 띄운 최종 start 기록(실물 CLI·격리 tmux·격리 원장)은
+// tests/secretary-restart-tmux.test.mjs의 5)·6) 단계가 본다(machine 파일: settingsPreset null·settingsScope machine, 옛 파일: 지금 칸 그대로).
 test('E9 비서 시작 기록에 실리는 칸: machine 있는 파일은 settingsPreset:null·settingsScope:machine, 없는 파일은 지금과 같다', () => {
   const machine = secretaryCommandFromSettings({home: homeWith(machineShaped('B')), command: SECRETARY_CMD});
   assert.deepEqual(machine.extra, {modelFromSettings: true, settingsRevision: 121, settingsPreset: null, settingsScope: 'machine',
