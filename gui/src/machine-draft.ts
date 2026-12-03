@@ -82,11 +82,13 @@ export const machineStamp = (settings: Settings) =>
   hasMachine(settings) ? JSON.stringify({ roles: settings.machine?.roles ?? {}, fallback: settings.machine?.fallback ?? {} }) : '';
 
 // 설정을 다시 읽었을 때 변경안이 새 버전을 이어 써도 되는가. 변경안이 고치는 부분이 서버에서 그대로일 때만이다:
-// 프리셋 쪽 지문이 같고(presetSame — 부르는 쪽이 견준다) 서버의 machine이 변경안의 기준(machineBase)과 같아야 한다.
-// 서버의 machine이 남의 손으로 바뀌었는데 버전만 올리면, 기계 공통 저장이 서버의 버전 충돌 확인을 지나 남의 변경을 덮는다.
-// machine 칸이 없는 설정은 기계 공통 지문이 늘 빈 글이라 지금과 같다.
-export const mayFollow = (settings: Settings, presetSame: boolean, machineBase: string) =>
-  presetSame && machineStamp(settings) === machineBase;
+// 프리셋 쪽 지문이 같아야 하고(presetSame — 부르는 쪽이 견준다), 기계 공통 쪽 변경안이 있으면(machineDirty) 서버의 machine도
+// 변경안의 기준(machineBase)과 같아야 한다. 기계 공통을 고치는 중에 서버의 machine이 남의 손으로 바뀌었는데 버전만 올리면,
+// 기계 공통 저장이 서버의 버전 충돌 확인을 지나 남의 변경을 덮는다.
+// 기계 공통 변경안이 없으면(프리셋 쪽만 고치는 중) 서버의 machine이 바뀌어도 지금처럼 이어 쓴다 — 프리셋 저장은 machine을
+// 건드리지 않는다. machine 칸이 없는 설정은 기계 공통 변경안이 생기지 않으므로 지금과 같다.
+export const mayFollow = (settings: Settings, presetSame: boolean, machineBase: string, machineDirty: boolean) =>
+  presetSame && (!machineDirty || machineStamp(settings) === machineBase);
 
 // 저장된 설정과 변경안이 다른 줄을 프리셋 쪽(네 자리)과 기계 공통 쪽(다섯 자리)으로 나눈다. 줄의 다름은 값이나 목록이 다른 것이다.
 export function splitChanged(saved: Shape, draft: Shape, roles: string[]): { preset: string[]; machine: string[] } {

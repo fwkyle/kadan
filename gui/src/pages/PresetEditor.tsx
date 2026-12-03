@@ -109,9 +109,9 @@ export function PresetEditor({data, settings, initialOpen = [], live}: {
     if (!dirty && !machineDirty) {
       setDraft(old => adoptSettings(old, settings)); setBase(presetStamp(settings)); setMachineBase(machineStamp(settings));
     }
-    // 다른 프리셋·모델 목록·즐겨찾기만 바뀌었으면 최신 revision으로 이어 쓴다. 서버의 machine이 변경안의 기준과 달라졌으면
-    // 이어 쓰지 않는다(버전만 올리면 기계 공통 저장이 서버의 버전 충돌 확인을 지나 남의 변경을 덮는다).
-    else if (mayFollow(settings, presetStamp(settings) === base, machineBase)) setDraft(old => followSettings(old, settings));
+    // 다른 프리셋·모델 목록·즐겨찾기만 바뀌었으면 최신 revision으로 이어 쓴다. 기계 공통 쪽 변경안이 있는데 서버의 machine이
+    // 그 기준과 달라졌으면 이어 쓰지 않는다(버전만 올리면 기계 공통 저장이 서버의 버전 충돌 확인을 지나 남의 변경을 덮는다).
+    else if (mayFollow(settings, presetStamp(settings) === base, machineBase, machineDirty)) setDraft(old => followSettings(old, settings));
   }, [settings, busy, dirty, machineDirty, base, machineBase]);
   const stage = (r: string, f: boolean, c: Choice, op: string) => setDraft(stagePreset(draft, r, f, c, op));
   // 편집 칸에 넘기는 한 벌(아홉 자리가 활성 프리셋 하나에 풀린 모양). 변경안이 바뀔 때만 새로 만든다: 편집 칸은 받은 설정 객체가
