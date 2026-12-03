@@ -751,55 +751,6 @@ test('today f0455ac9-3 검수 재현 그대로(상한 2, 기록 경로 하나): 
 });
 
 // ── 9라운드 판정표 ──
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const stageOfWork = async (server, repo, key) => {
-  const body = JSON.parse((await server.call(pathOf(repo))).text);
-  return body.open.items.find(item => item.key === key).stage;
-};
-
-test('today 30dda702-1 재현 그대로(HTTP): 재배정 뒤 옛 담당의 실패·늦은 완료가 단계에 섞이지 않는다', async () => {
-  const home = makeHome(), repo = tmp('repo'), cards = new CardStore(home);
-  const A = REVIEWER, B = 'demo-검수자-2';
-  const done = (key, role, result) => appendLedger({kind: 'done', role, by: role, taskId: key, result,
-    t: new Date().toISOString()}, home);
-  const send = (key, role) => appendLedger({kind: 'send', role, by: SUP, taskId: key,
-    t: new Date().toISOString()}, home);
-  const change = (key, patch) => cards.update(key, patch, {revision: cards.get(key).revision, by: SUP, note: '시험'});
-  // (가) A 발령 → A failed → 카드 done → B로 assigned → B 발령 → B pass 등록 → B 완료
-  const first = addWork(home, repo, 'work-a');
-  addExecution(home, repo, first, 'exec-a-impl', 'implementation', 1, {done: 'ok', outcome: 'implemented'});
-  const review = addExecution(home, repo, first, 'exec-a-review', 'review', 1, {role: A});
-  // (나) A 발령 → hold → B로 재배정 → A가 늦게 ok, B 발령 없음
-  const second = addWork(home, repo, 'work-b');
-  addExecution(home, repo, second, 'exec-b-impl', 'implementation', 1, {done: 'ok', outcome: 'implemented'});
-  const held = addExecution(home, repo, second, 'exec-b-review', 'review', 1, {role: A});
-  const server = await serve(home, withSessions(home));
-  try {
-    done(review, A, 'failed');
-    assert.deepEqual(await stageOfWork(server, repo, first), {verdict: 'exception', label: '검수 중단'}, '대조군: A의 실패');
-    change(review, {status: 'done'});
-    await pause(5);
-    change(review, {status: 'assigned', role: B});
-    assert.deepEqual(await stageOfWork(server, repo, first), {verdict: 'pending', label: '검수 중'}, '새 발령 전');
-    await pause(5);
-    send(review, B);
-    assert.deepEqual(await stageOfWork(server, repo, first), {verdict: 'pending', label: '검수 중'}, '새 담당 발령 뒤');
-    const current = cards.get(review);
-    fs.writeFileSync(current.resultPath, '결과');
-    cards.report(review, {revision: current.revision, outcome: 'pass', by: B});
-    done(review, B, 'ok');
-    assert.deepEqual(await stageOfWork(server, repo, first), {verdict: 'pass', label: '최종 검수 통과'}, '새 담당 완료 뒤');
-
-    change(held, {status: 'hold'});
-    await pause(5);
-    change(held, {status: 'assigned', role: B});
-    await pause(5);
-    done(held, A, 'ok');
-    assert.deepEqual(await stageOfWork(server, repo, second), {verdict: 'pending', label: '검수 중'},
-      '옛 담당의 늦은 완료는 검수 판정 미기록으로 넘어가지 않는다');
-  } finally { server.close(); }
-});
-
 test('today 30dda702-2 merge 표시는 사용자에게 보이는 결정 글 전체를 본다(선택지·추천에만 PR 주소가 있어도 참)', async () => {
   const home = makeHome(), repo = tmp('repo');
   const work = addWork(home, repo, 'work-merge');

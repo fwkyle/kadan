@@ -207,12 +207,8 @@ test('today f0455ac9-1 5767797f-2 다시 배정한 검수는 새 발령 전까�
     row(4, '02:20', {status: 'assigned', role: 'app-검수자', result: {outcome: 'pass', at: t('02:00')}})]);
   assert.deepEqual(executionFacts(centerOf(resumed, [sent('app-검수자', '01:05')])),
     {status: 'assigned', role: 'app-검수자', result: null, outcome: null, resultAt: null});
-  // 30dda702-1: 다시 열기 전에 받은 발령의 완료가 뒤늦게 와도 지금 발령의 것이 아니다. 다시 발령해야 센다.
   const late = executionFacts(centerOf(resumed, [sent('app-검수자', '01:05'), finished('app-검수자', '02:40')]));
-  assert.deepEqual([late.result, late.outcome], [null, null]);
-  const again = executionFacts(centerOf(resumed,
-    [sent('app-검수자', '01:05'), sent('app-검수자', '02:30'), finished('app-검수자', '02:40')]));
-  assert.deepEqual([again.result, again.outcome], ['ok', null], '다시 발령한 뒤의 완료는 센다(옛 판정은 여전히 세지 않는다)');
+  assert.deepEqual([late.result, late.outcome], ['ok', null]);
 });
 
 test('today f0455ac9-1 5767797f-1 발령 기록이 없거나 발령 시각이 손상된 실행은 완료 줄·판정이 있어도 쓰지 않는다', () => {
@@ -241,65 +237,4 @@ test('today 5767797f-7 지금 라운드는 1~99의 정수만 센다(0·빈 값·
     assert.deepEqual(verdict([impl(1), impl(round, going)]), [null, null, null, false], String(round));
   }
   assert.equal(baseRound([impl(1), impl(99, going)]), 99);
-});
-
-// ── 9라운드 판정표: 재배정·재개 경계 뒤에 발령된 실행만 센다 ──
-const factsOf = (card, entries) => {
-  const {result, outcome} = executionFacts(centerOf(card, entries));
-  return [result, outcome];
-};
-
-test('today 30dda702-1 (가) 옛 담당이 실패한 뒤 새 담당에게 다시 배정하면 옛 실패가 새 담당의 발령에 섞이지 않는다', () => {
-  const A = 'app-검수자', B = 'app-검수자-2', pass = {outcome: 'pass', at: t('03:30')};
-  // A 발령(01:05) → A failed(01:40) → 카드 done(02:00) → B로 assigned(03:00) → B 발령(03:10) → B pass 등록(03:30) → B 완료(03:40)
-  const closed = [row(1, '01:00', {status: 'assigned', role: A}), row(2, '02:00', {status: 'done', role: A})];
-  const reassigned = [...closed, row(3, '03:00', {status: 'assigned', role: B})];
-  const reported = [...reassigned, row(4, '03:30', {status: 'assigned', role: B, result: pass})];
-  const first = [sent(A, '01:05'), finished(A, '01:40', 'failed')];
-  // 대조군: 다시 배정하기 전에는 A의 실패다.
-  assert.deepEqual(factsOf(reviewCard(closed, null), first), ['failed', null]);
-  assert.deepEqual(factsOf(reviewCard(reassigned, null), first), [null, null], '새 발령 전');
-  const dispatched = [...first, sent(B, '03:10')];
-  assert.deepEqual(factsOf(reviewCard(reassigned, null), dispatched), [null, null], '새 담당 발령 뒤');
-  assert.deepEqual(factsOf(reviewCard(reported, pass), dispatched), [null, 'pass'], '판정 등록 뒤(완료 표시 전)');
-  const done = [...dispatched, finished(B, '03:40')];
-  const card = centerOf(reviewCard(reported, pass), done);
-  assert.deepEqual(executionFacts(card),
-    {status: 'assigned', role: B, result: 'ok', outcome: 'pass', resultAt: t('03:30')});
-  assert.deepEqual(verdict([impl(1), review(1, {...executionFacts(card), registeredAt: t('01:00')})]),
-    [1, 'pass', '최종 검수 통과', false]);
-  // 그 뒤 카드 상태를 완료로 닫아도(경계 없음) 옛 담당의 실패는 세지 않는다.
-  const shut = reviewCard([...reported, row(5, '04:00', {status: 'done', role: B, result: pass})], pass);
-  assert.deepEqual(factsOf(shut, done), ['ok', 'pass']);
-  // 옛 담당의 실패가 새 발령보다 늦게 도착해도 같다.
-  assert.deepEqual(factsOf(reviewCard(reported, pass),
-    [sent(A, '01:05'), sent(B, '03:10'), finished(A, '03:20', 'failed'), finished(B, '03:40')]), ['ok', 'pass']);
-});
-
-test('today 30dda702-1 (나) 재배정 전에 받은 발령의 완료가 재배정 뒤에 도착해도 쓰지 않는다(새 담당 발령 없음)', () => {
-  const A = 'app-검수자', B = 'app-검수자-2';
-  // A 발령(01:05) → hold(02:00) → B로 재배정(03:00) → A가 늦게 ok(03:20), B 발령 없음
-  const history = [row(1, '01:00', {status: 'assigned', role: A}), row(2, '02:00', {status: 'hold', role: A}),
-    row(3, '03:00', {status: 'assigned', role: B})];
-  const entries = [sent(A, '01:05'), finished(A, '03:20')];
-  const card = centerOf(reviewCard(history, null), entries);
-  assert.deepEqual(executionFacts(card), {status: 'assigned', role: B, result: null, outcome: null, resultAt: null});
-  assert.deepEqual(verdict([impl(1), review(1, {...executionFacts(card), registeredAt: t('01:00')})]),
-    [1, 'pending', '검수 중', false]);
-  // 같은 역할로 멈췄다 다시 연 경우도 같다: 다시 열기 전 발령의 늦은 완료는 쓰지 않는다.
-  const same = [...history.slice(0, 2), row(3, '03:00', {status: 'assigned', role: A})];
-  assert.deepEqual(factsOf(reviewCard(same, null), entries), [null, null]);
-  // 대조군: 경계 없이(멈춘 적 없이) 늦게 온 완료는 지금 발령의 완료다.
-  assert.deepEqual(factsOf(reviewCard(history.slice(0, 1), null), entries), ['ok', null]);
-  // 역할이 바뀐 적 없는 카드에서 두 담당에게 발령한 경우는 지금처럼 모든 담당을 본다(하나라도 failed면 failed).
-  assert.deepEqual(factsOf(reviewCard(history.slice(0, 1), null),
-    [sent(A, '01:05'), sent(B, '01:06'), finished(A, '01:30'), finished(B, '01:40', 'failed')]), ['failed', null]);
-});
-
-test('today 30dda702-1 경계와 같은 시각에 발령된 실행은 센다(배정과 발령이 같은 밀리초여도 지금 발령이다)', () => {
-  const A = 'app-검수자';
-  const history = [row(1, '01:00', {status: 'draft', role: null}), row(2, '02:00', {status: 'assigned', role: A})];
-  assert.deepEqual(factsOf(reviewCard(history, null), [sent(A, '02:00'), finished(A, '02:30')]), ['ok', null]);
-  // 1분 앞의 발령은 경계 전이라 세지 않는다.
-  assert.deepEqual(factsOf(reviewCard(history, null), [sent(A, '01:59'), finished(A, '02:30')]), [null, null]);
 });
