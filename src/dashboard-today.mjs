@@ -437,7 +437,6 @@ export function createDashboardTodayReader(home, {
       if (base.works !== refs.works) { refs.works = base.works;versions.works++; }
       if (base.decisions !== refs.decisions) { refs.decisions = base.decisions;versions.decisions++; }
       syncAlerts(data.entries);
-      syncSleeping(data.entries);
       const inputs = treeInputs(data.entries);
       return {data, inputs, live: syncCenter(data.cards, inputs, time)};
     } catch (error) {
@@ -470,6 +469,8 @@ export function createDashboardTodayReader(home, {
     const requestRoots = requested.map(text => scope.request(text));
     const roots = new Set(requestRoots.filter(root => root !== null));
     const {data, live, inputs} = load(time);
+    // 잠든 역할 앞 질문은 이 창구만 돌려준다. 업무 라운드 창구(read.work)는 세지 않는다(우편 상태를 만들지 않는다).
+    syncSleeping(data.entries);
     // 범위 집계는 사건 번호가 아니라 파생 버전 조합이 같으면 다시 계산하지 않는다(감시 주기 사건 한 줄로는 바뀌지 않는다).
     const setKey = JSON.stringify([...roots].sort(compareText));
     const key = [versions.works, versions.center, versions.alerts, versions.decisions, versions.sleeping,

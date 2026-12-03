@@ -17,8 +17,9 @@ const view = entries => sleepingQuestionsOf(entries).map(({noticed, ...item}) =>
 
 test('잠든 역할 앞 답 대기 질문을 역할마다 모은다: 통 수·우편 ID·가장 오래된 시각·범위 경로', () => {
   const entries = [start('nap'), start('asker'), sleep('nap'), ask('q2', 'nap', {t: at(30)}), ask('q1', 'nap')];
+  // sleepSeq: 그 세션의 수명 사건 순번(start 1, 잠재움 stop 2), sleepAt: 그 잠재움 줄의 시각.
   assert.deepEqual(view(entries), [{role: 'nap', session: 'kadan-nap', count: 2, mailIds: ['q2', 'q1'],
-    oldestAt: at(20), noticed: [], basis: '/repo/app'}]);
+    oldestAt: at(20), noticed: [], sleepSeq: 2, sleepAt: at(10), basis: '/repo/app'}]);
   // 살아 있는 역할 앞 질문은 세지 않는다.
   assert.deepEqual(view([start('nap'), ask('q1', 'nap')]), []);
 });
@@ -59,15 +60,21 @@ test('[N4][N5] 답이 달리거나 취소된 질문은 빠진다', () => {
   assert.deepEqual(view(entries)[0].mailIds, ['q3']);
 });
 
-test('이번 잠에 이미 알린 우편 ID: 지금 잠재움 줄 뒤의 알림 기록만 모은다', () => {
+test('이번 잠에 이미 알린 우편 ID: 이번 잠을 보고 보낸 알림 기록(sleepSeq가 같은 것)만 모은다', () => {
   const notice = (mailIds, more = {}) => ({kind: SLEEPING_NOTICE_KIND, by: 'watch', role: 'nap', session: 'kadan-nap',
-    count: mailIds.length, mailIds, newMailIds: mailIds, delivered: true, t: at(22), ...more});
+    sleepSeq: 2, count: mailIds.length, mailIds, newMailIds: mailIds, delivered: true, t: at(22), ...more});
   const first = [start('nap'), sleep('nap'), ask('q1', 'nap'), notice(['q1'])];
   assert.deepEqual(view(first)[0].noticed, ['q1']);
   assert.deepEqual(view([...first, ask('q2', 'nap'), notice(['q1', 'q2'])])[0].noticed, ['q1', 'q2']);
-  // 깨웠다 다시 재우면 앞 기록은 지난 것이다.
+  // 깨웠다 다시 재우면 앞 기록은 지난 것이다(새 잠은 그 세션의 네 번째 수명 사건이다).
   const again = [...first, start('nap', {t: at(40)}), sleep('nap', {t: at(50)})];
-  assert.deepEqual(view(again)[0].noticed, []);
+  assert.deepEqual([view(again)[0].sleepSeq, view(again)[0].noticed], [4, []]);
+  // 앞 잠을 보고 보낸 기록이 새 잠재움 줄 뒤에 적혀도(보낸 뒤 기록 전에 깨웠다 재움) 새 잠의 것이 아니다.
+  assert.deepEqual(view([...again, notice(['q1'])])[0].noticed, []);
+  assert.deepEqual(view([...again, notice(['q1'], {sleepSeq: 4})])[0].noticed, ['q1']);
+  // 어느 잠인지 적지 않은 기록은 이번 잠의 것으로 치지 않는다.
+  const unmarked = [start('nap'), sleep('nap'), ask('q1', 'nap'), notice(['q1'], {sleepSeq: undefined})];
+  assert.deepEqual(view(unmarked)[0].noticed, []);
   // 다른 역할의 기록은 섞이지 않는다.
   const foreign = [start('nap'), sleep('nap'), ask('q1', 'nap'), notice(['q1'], {role: 'other'})];
   assert.deepEqual(view(foreign)[0].noticed, []);

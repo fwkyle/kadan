@@ -3,8 +3,10 @@
 // 디스코드가 아니라 맥 알림 + 오늘 패널). 오늘 패널 칸은 이 기록과 무관하게 상태에서 센다(dashboard-today.mjs).
 //
 // 약속(설계 문서 "PR-2 기대값 표" (라)):
-//  - 같은 질문은 다시 알리지 않는다. 기준은 통 수가 아니라 우편 ID다: 지금 잠재움 줄 뒤에 적힌 알림 기록 줄들의
+//  - 같은 질문은 다시 알리지 않는다. 기준은 통 수가 아니라 우편 ID다: 이번 잠을 보고 보낸 알림 기록 줄들의
 //    mailIds에 없는 질문이 하나라도 있을 때만 알린다. 깨우면(start) 잠든 역할이 아니고, 다시 재우면 새로 센다.
+//    기록 줄은 어느 잠을 보고 보냈는지(sleepSeq: 그 세션의 수명 사건 순번, sleepAt: 그 잠재움 줄의 시각)를 담는다 —
+//    알림을 보낸 뒤 기록하기 전에 깨웠다 다시 재워도, 앞 잠의 기록이 새 잠의 질문을 "이미 알림"으로 만들지 않는다.
 //  - 맥 알림이 실패해도 기록 줄을 남기고(delivered: false) 그 질문으로는 다시 시도하지 않는다.
 //  - 한 주기에 역할 이름 오름차순으로 3개 역할까지만 알린다(알림 호출이 하나씩 기다리므로 주기를 붙잡지 않게).
 //    나머지는 기록이 없으니 다음 주기에 나간다.
@@ -35,7 +37,8 @@ export function sleepingNoticeTick({entries, state, notify, record, print = () =
     catch { error = '알림 호출 오류'; }
     if (error) print(`[watch] 잠든 역할 질문 알림 실패(${item.role}): ${error}`);
     try {
-      record({kind: SLEEPING_NOTICE_KIND, by: 'watch', role: item.role, session: item.session, count: item.count,
+      record({kind: SLEEPING_NOTICE_KIND, by: 'watch', role: item.role, session: item.session,
+        sleepSeq: item.sleepSeq, sleepAt: item.sleepAt, count: item.count,
         mailIds: item.mailIds, newMailIds: item.fresh, delivered: !error, ...(error ? {error: String(error)} : {})});
     } catch (failure) {
       // 알림은 이미 나갔다. 기록이 없으니 다음 주기에 한 번 더 나갈 수 있다(못 알리는 쪽보다 낫다).

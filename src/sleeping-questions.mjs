@@ -17,24 +17,37 @@ export const SLEEPING_NOTICE_KIND = 'sleeping-question-notice';
 export const isAnswerWaiting = letter => letter?.expectReply === true && letter.replyStatus === 'waiting' &&
   !letter.replyFinal && !letter.notificationOnly && !letter.systemGenerated && Boolean(letter.currentRecipient);
 
-export const answerWaitingLetters = entries => waitingLetters(entries).filter(isAnswerWaiting);
+// 잠든 역할 앞 "질문"에는 발령을 넣지 않는다: 답을 요청한 발령(send --task --expect-reply, taskId가 있는 우편)도
+// 카드 발령이다. 감시기의 답 대기 목록·재우기 판정은 위 조건 그대로이고, 알림과 오늘 패널만 발령을 뺀다.
+export const isSleepingQuestion = letter => isAnswerWaiting(letter) && letter.taskId == null;
 
-export const emptySleepScan = () => ({last: new Map(), launchCwd: new Map(), notices: new Map(), scanned: 0});
+export const answerWaitingLetters = entries => waitingLetters(entries).filter(isSleepingQuestion);
 
-// entries[state.scanned…]를 훑어 세션마다 마지막 수명 사건, 그 세션을 띄운 작업 폴더, 역할마다 알림 기록을 모은다.
+export const emptySleepScan = () => ({last: new Map(), launchCwd: new Map(), ended: new Set(), seq: new Map(),
+  notices: new Map(), scanned: 0});
+
+// entries[state.scanned…]를 훑어 세션마다 마지막 수명 사건, 지금 세대를 띄운 작업 폴더, 역할마다 알림 기록을 모은다.
 // 위치(index)는 넘겨받은 배열 안의 자리다. 같은 배열에 이어 붙은 줄만 넘길 때 state를 다시 쓴다.
+// seq: 그 세션의 수명 사건 가운데 몇 번째인가. 잠재움 줄의 내용이 같아도(같은 시각 등) 다른 잠을 가른다.
 export function scanSleeping(entries, state = emptySleepScan()) {
   for (let index = state.scanned; index < entries.length; index++) {
     const entry = entries[index];
     if (isLifecycle(entry) && entry.session) {
-      state.last.set(entry.session, {entry, index});
-      // 작업 폴더는 그 세대를 띄운 start(실행 명령이 있는 것)의 값이다. 살아 있는 세션을 다시 연 start는 부른 쪽 폴더라 쓰지 않는다.
-      if (entry.kind === 'start' && typeof entry.cmd === 'string' && entry.cmd.trim() && entry.cwd) {
-        state.launchCwd.set(entry.session, entry.cwd);
+      const seq = (state.seq.get(entry.session) ?? 0) + 1;
+      state.seq.set(entry.session, seq);
+      state.last.set(entry.session, {entry, index, seq});
+      // 작업 폴더는 지금 세대를 띄운 start(실행 명령이 있는 것)의 값이다. 살아 있는 세션을 다시 연 start(명령 없음)는
+      // 부른 쪽 폴더라 쓰지 않는다. 새 세대가 폴더 없이 떴거나 그 세대를 띄운 start를 모르면 과거 세대의 폴더를 지운다.
+      if (entry.kind === 'stop') state.ended.add(entry.session);
+      else {
+        const launched = typeof entry.cmd === 'string' && entry.cmd.trim();
+        if (launched && entry.cwd) state.launchCwd.set(entry.session, entry.cwd);
+        else if (launched || state.ended.has(entry.session)) state.launchCwd.delete(entry.session);
+        state.ended.delete(entry.session);
       }
     } else if (entry?.kind === SLEEPING_NOTICE_KIND && entry.role) {
       const list = state.notices.get(entry.role) ?? [];
-      list.push({index, mailIds: Array.isArray(entry.mailIds) ? entry.mailIds : []});
+      list.push({sleepSeq: entry.sleepSeq, mailIds: Array.isArray(entry.mailIds) ? entry.mailIds : []});
       state.notices.set(entry.role, list);
     }
   }
@@ -50,8 +63,10 @@ const byText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 
 // 잠든 역할 가운데 답 대기 질문이 있는 것만, 역할 이름 오름차순으로 돌려준다.
 //  - count: 통 수, mailIds: 그 질문들의 우편 ID, oldestAt: 가장 오래된 질문을 보낸 시각(읽지 못하면 null)
-//  - noticed: 이번 잠(지금 잠재움 줄 뒤)에 이미 알린 우편 ID 집합
-//  - basis: 어느 프로젝트의 역할인지 가리는 경로(잠재움 줄의 repoRoot, 없으면 그 세대를 띄운 작업 폴더, 둘 다 없으면 null)
+//  - sleepSeq·sleepAt: 지금 잠재움 줄(그 세션의 수명 사건 순번과 시각). 알림 기록이 어느 잠을 보고 보냈는지 남긴다
+//  - noticed: 이번 잠을 보고 보낸 알림 기록(sleepSeq가 같은 것)에 든 우편 ID 집합. 다른 잠의 기록은 세지 않는다 —
+//    알림을 보낸 뒤 기록하기 전에 깨웠다 다시 재우면 그 기록은 앞 잠의 것이다
+//  - basis: 어느 프로젝트의 역할인지 가리는 경로(잠재움 줄의 repoRoot, 없으면 지금 세대를 띄운 작업 폴더, 둘 다 없으면 null)
 export function sleepingQuestions(state, letters) {
   const waiting = new Map();
   for (const letter of letters) {
@@ -60,16 +75,17 @@ export function sleepingQuestions(state, letters) {
     waiting.set(letter.currentRecipient, list);
   }
   const found = [];
-  for (const {entry: stop, index} of sleepingRolesOf(state)) {
+  for (const {entry: stop, seq} of sleepingRolesOf(state)) {
     const owed = waiting.get(stop.role);
     if (!owed?.length) continue;
     const noticed = new Set();
     for (const notice of state.notices.get(stop.role) ?? []) {
-      if (notice.index > index) for (const mailId of notice.mailIds) noticed.add(mailId);
+      if (notice.sleepSeq === seq) for (const mailId of notice.mailIds) noticed.add(mailId);
     }
     const times = owed.map(letter => Date.parse(letter.t)).filter(Number.isFinite);
     found.push({role: stop.role, session: stop.session, count: owed.length, mailIds: owed.map(letterId),
       oldestAt: times.length ? new Date(Math.min(...times)).toISOString() : null, noticed,
+      sleepSeq: seq, sleepAt: stop.t ?? null,
       basis: stop.repoRoot ?? state.launchCwd.get(stop.session) ?? null});
   }
   return found.sort((left, right) => byText(left.role, right.role));

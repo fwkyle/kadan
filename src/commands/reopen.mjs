@@ -148,7 +148,8 @@ export function wakeOrder(roles, parents) {
   const depth = role => {
     if (!parents?.has(role)) return Infinity;
     let n = 0;
-    for (let at = role; parents.has(at) && n < 64; at = parents.get(at)) n++;
+    // 순환하는 표가 넘어와도 끝나게 표의 크기에서 멈춘다(관계표 검증이 허용하는 깊이는 그대로 센다).
+    for (let at = role; parents.has(at) && n <= parents.size; at = parents.get(at)) n++;
     return n;
   };
   return [...new Set(roles)].map((role, index) => ({ role, index, depth: depth(role) }))
@@ -205,7 +206,8 @@ export function cmdReopen(argv, flags = {}) {
   };
   // --json이 없으면 예전 순서 그대로다: 쓰기 가능 확인 → 사용법 → 바닥 → 이름 → 창 설정.
   if (!json) assertWritable(ledgerHome());
-  const roles = argv.filter(arg => typeof arg === "string" && arg.trim() !== "");
+  // 공백뿐인 이름은 버리지 않는다: 그 자리의 부적합한 이름으로 답한다(빈 글자만 예전처럼 이름이 아니다).
+  const roles = argv.filter(arg => typeof arg === "string" && arg !== "");
   if (!roles.length) {
     if (!json) die(REOPEN_USAGE);
     return emit({ ok: false, result: "failed", code: "usage", message: REOPEN_USAGE, forceable: false }, 1);
