@@ -193,6 +193,12 @@ test('today 후속(나) 시계만 지나도 늦은 값을 내지 않는다: 카�
   assert.deepEqual(back.delta, quiet({sessions: 0}, {centers: 1, aggregates: 1}), 'f0455ac9-5');
   assert.equal(back.value.attention.stuck.count, 2, '보고 시각 전으로 돌아갔으므로 다시 둘 다 확인 필요');
   assert.deepEqual(bodyOf(back.value), bodyOf(fresh()), '새로 만든 판독기와 같은 값');
+  // 되돌아간 뒤 사건 없이 다시 보고 시각을 지나도 늦은 값을 내지 않는다(되돌아간 시각에서 경계를 새로 잡는다).
+  time = real + 2000;
+  const again = cached.measure(url);
+  assert.deepEqual(again.delta, quiet({sessions: 0}, {centers: 1, aggregates: 1}), 'f0455ac9-5 다시 앞으로');
+  assert.equal(again.value.attention.stuck.count, 1);
+  assert.deepEqual(bodyOf(again.value), bodyOf(fresh()), '새로 만든 판독기와 같은 값');
 });
 
 // ── 저장소 없이 판독기에 고정 자료를 넣는 시험 ──

@@ -24,6 +24,7 @@ import {executionBucket} from './dashboard-execution.mjs';
 import {SILENTLY_CLOSED} from './dashboard-band.mjs';
 import {effectiveWorkOwnership, turnState} from './handover-state.mjs';
 import {workFactsOf} from './work-list-facts.mjs';
+import {listFactsClockHigh} from './card-list-facts.mjs';
 import {isEnded} from './status-labels.mjs';
 import {isUserActor} from './actors.mjs';
 import {sessionName} from './cli-basics.mjs';
@@ -260,6 +261,9 @@ export function createDashboardTodayReader(home, {
     alertState.length = entries.length;alertState.last = entries.at(-1);
     if (alertState.broken) throw new Error('원장 손상: 손상된 줄이 있어 현황을 계산할 수 없습니다');
   }
+  // 카드 사실의 "앞날 시각" 목록은 사건을 적용하던 시계 기준이다. 시계가 그 최고점보다 뒤에 있는 동안에는
+  // 다음 시각 경계를 믿을 수 없으므로 기억을 쓰지 않고 매번 계산한다(dashboard/shared.mjs의 조각 기억과 같은 규칙).
+  const rewound = time => time < listFactsClockHigh();
   function syncCenter(cards, inputs, time) {
     let sessions = null;
     try { sessions = listSessions().filter(item => item.alive !== false); } catch { sessions = null; }
@@ -270,7 +274,7 @@ export function createDashboardTodayReader(home, {
     // 카드 상태는 카드·카드에 닿는 원장 사건·세션 생존이 같으면 같다. 카드에 적힌 다음 시각 경계가 지나면 다시 계산한다.
     // 시계가 앞 계산 시각보다 뒤로 가도 다시 계산한다(지나간 것으로 본 보고·발령 시각이 다시 앞날이 될 수 있다).
     if (!center || center.cards !== cards || center.revision !== inputs.revision || center.runtimeKnown !== runtimeKnown
-        || center.aliveKey !== aliveKey || time >= center.boundary || time < center.at) {
+        || center.aliveKey !== aliveKey || time >= center.boundary || time < center.at || rewound(time)) {
       stats.centers++;versions.center++;
       const tree = buildTree(inputs.entries, aliveBySession, cards);
       const value = buildCardCenter({cards, entries: inputs.entries, tree, runtimeKnown, now: time});
@@ -305,7 +309,7 @@ export function createDashboardTodayReader(home, {
       scope.epoch(), setKey].join('|');
     let hit = scopes.get(setKey);
     // 시계가 이 집계를 계산한 시각보다 뒤로 갔을 때도 다시 계산한다.
-    if (hit?.key !== key || time < hit.at) {
+    if (hit?.key !== key || time < hit.at || rewound(time)) {
       stats.aggregates++;
       hit = {key, at: time, ...aggregate({works: data.works, center: live.value, alerts: alertState.latest,
         decisions: data.decisions, entries: inputs.entries, runtimeKnown: live.runtimeKnown, roots, scope, time})};
