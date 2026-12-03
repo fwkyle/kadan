@@ -24,7 +24,7 @@ import {launchIdentityOf} from './ai-identity.mjs';
 import {runnerTemplate, rebuildResumeCommand, conversationStored} from './runner-table.mjs';
 import {reopenSource} from './reopen.mjs';
 import {assertAsRelaunchAllowed} from './start-as.mjs';
-import {taskIdentity} from './task-identity.mjs';
+import {taskIdentity, taskConnectionError} from './task-identity.mjs';
 import {pendingCardsFor} from './cli-start-support.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 import {isAnswerWaiting} from './sleeping-questions.mjs';
@@ -74,6 +74,18 @@ function asProblem(settings, start, role) {
 
 // 5번·5-2번 묶음: 이 대화 번호로 나중에 다시 열 수 있겠는가. reopen이 거절하는 것 가운데 지금 볼 수 있는 것을 본다.
 // "없음이 확정"(ENOENT·폴더 아님·저장 파일 없음)만 확정 거절로, 그 밖의 오류는 "확인 필요"(wake-check-failed)로 가른다.
+// 이 역할 앞 발령 가운데 카드 판독이 모호하거나 실패한 것(짧은 ID가 저장소 사이에서 겹침 등)의 ID.
+// 같은 역할의 완료 표시(같은 ID)가 뒤에 있으면 뺀다. 공용 셈(handover-state.mjs openTaskIds)이 빼는 줄만 본다.
+function unreadableDispatches(projected, role) {
+  const open = new Set();
+  for (const entry of projected) {
+    if (entry?.role !== role || !entry.taskId || !taskConnectionError(entry)) continue;
+    if (entry.kind === 'send') open.add(entry.taskId);
+    if (entry.kind === 'done') open.delete(entry.taskId);
+  }
+  return [...open].sort();
+}
+
 // 반환: {confirmed: [거절], unsure: [거절], warnings: [경고]}. conversation이 없으면 unsure·stored 확인은 건너뛴다.
 function wakeChecks({role, start, conversation, settings, settingsError = null, deps}) {
   const confirmed = [], unsure = [], warnings = [];
@@ -273,11 +285,17 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
     try { kind = readStatusLine(floor.read(session)).kind; } catch { /* 화면을 못 읽으면 응답 중이라고 단정하지 않는다 */ }
     if (kind === 'working') refusals.push(refusal('busy', '화면이 응답 생성 중이다 — 끝난 뒤 다시 시도하거나 --force', true));
   }
-  const pending = pendingCardsFor(taskIdentity(deps.cardSummaries()).project(entries), role);
+  // 받았지만 끝내지 않은 카드. 공용 셈(pendingCardsFor)은 카드 판독이 모호하거나 실패한 발령을 뺀다(다른 곳은 그
+  // 뜻으로 쓴다). 재우기는 실패 닫힘이라 그런 발령도 끝나지 않은 것으로 센다: 끝났는지 확인할 수 없기 때문이다
+  // (2026-12-04 검수 02924b33-1 — 짧은 ID가 저장소 사이에서 겹친 일반 발령만 남은 역할이 --force 없이 재워졌다).
+  const projected = taskIdentity(deps.cardSummaries()).project(entries);
+  const ambiguous = unreadableDispatches(projected, role);
+  const pending = [...new Set([...pendingCardsFor(projected, role), ...ambiguous])].sort();
   if (pending.length) {
+    const unsure = ambiguous.length ? ` · 카드 판독이 모호해 끝났는지 확인하지 못한 것: ${ambiguous.join(', ')}` : '';
     refusals.push(refusal('pending-cards',
-      `받았지만 끝내지 않은 카드 ${pending.length}건(${pending.join(', ')}) — 끝낸 뒤 다시 시도하거나 --force`,
-      true, {cards: pending}));
+      `받았지만 끝내지 않은 카드 ${pending.length}건(${pending.join(', ')}) — 끝낸 뒤 다시 시도하거나 --force${unsure}`,
+      true, {cards: pending, ...(ambiguous.length ? {ambiguous} : {})}));
   }
   const ownedWorks = deps.ownedWorks(role, entries);
   if (ownedWorks.length) {

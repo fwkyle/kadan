@@ -883,7 +883,67 @@ test('[1836ce39-1] 발령의 짧은 ID가 저장소 사이에서 겹쳐 카드 �
   const result = w.run([role]);
   const refused = one(result);
   assert.equal(result.exitCode, 2);
-  assert.deepEqual([refused.result, refused.code, refused.forceable, refused.also, refused.details],
-    ['refused', 'waiting-questions', true, [], {count: 1}]);
+  // 4라운드(02924b33-1)부터는 판독이 모호한 발령도 pending-cards가 세므로 순서대로 그것이 먼저 온다.
+  assert.deepEqual([refused.result, refused.code, refused.forceable, ...refused.also.map(other => other.code)],
+    ['refused', 'pending-cards', true, 'waiting-questions']);
+  assert.deepEqual([refused.details, refused.also[0].details], [{cards: [id], ambiguous: [id]}, {count: 1}]);
   assert.deepEqual([w.stopped, w.stops(role)], [[], []], '--force 없이 재워지지 않는다');
+});
+
+// PR-2 4라운드(검수 02924b33-1): 재우기는 실패 닫힘이다. 카드 판독이 모호한 발령은 끝났는지 확인할 수 없으므로
+// 끝나지 않은 것으로 센다(pending-cards). 공용 카드 판독기는 그대로이고 재우기 판정만 그 결과를 받아 처리한다.
+function ambiguousDispatch(w, role, more = {}) {
+  const id = name('amb-');
+  const mail = {kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role, session: `kadan-${role}`, taskId: id,
+    by: 'boss', ...more};
+  appendLedger(mail, w.home);
+  const cards = new CardStore(w.home);
+  for (const repo of ['repo1', 'repo2']) {
+    const card = cards.create({repo, id, repoPath: w.home, body: '# test'});
+    if (repo === 'repo1') {
+      cards.update(card.key, {status: 'assigned', role, board: 'test', scope: 'test', rallyId: 'test',
+        rallyTitle: 'test', rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, note: 'fixture'});
+    }
+  }
+  assert.equal(taskIdentity(cards.listSummaries()).projectEntry(mail).taskConnection.state, 'ambiguous', '전제');
+  return id;
+}
+
+test('[02924b33-1] 일반 발령의 짧은 ID가 저장소 사이에서 겹쳐 카드 판독이 모호해도 pending-cards로 거절된다', () => {
+  const w = world(), role = w.add(), id = ambiguousDispatch(w, role);
+  const before = readLedger(w.home).length;
+  const result = w.run([role]);
+  const refused = one(result);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual([refused.result, refused.code, refused.forceable, refused.also],
+    ['refused', 'pending-cards', true, []]);
+  assert.deepEqual(refused.details, {cards: [id], ambiguous: [id]}, 'details가 판독이 모호한 발령을 구분한다');
+  assert.match(w.out.at(-1), new RegExp(`^거절\\(pending-cards\\): .*${id}.*카드 판독이 모호`));
+  assert.deepEqual([w.stopped, w.stops(role), readLedger(w.home).length], [[], [], before], '정지 0·원장 무변화');
+  // --force면 지금의 규칙대로 재운다(넘긴 코드가 잠재움 줄에 남는다).
+  const forced = w.run([role], {force: true});
+  assert.deepEqual([forced.exitCode, one(forced).result], [0, 'slept']);
+  assert.deepEqual(w.stops(role).at(-1).sleepForced, ['pending-cards']);
+});
+
+test('[02924b33-1] 판독이 정상인 발령은 지금과 같고(모호 칸 없음), 완료가 확인된 발령은 세지 않는다', () => {
+  // 카드가 한 저장소에만 있어 판독이 정상이면 pending-cards 거절이고 details에 ambiguous 칸이 없다.
+  const w = world(), role = w.add(), id = name('one-');
+  const cards = new CardStore(w.home);
+  const card = cards.create({repo: 'repo1', id, repoPath: w.home, body: '# test'});
+  cards.update(card.key, {status: 'assigned', role, board: 'test', scope: 'test', rallyId: 'test', rallyTitle: 'test',
+    rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, note: 'fixture'});
+  appendLedger({kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role, session: `kadan-${role}`, taskId: id,
+    by: 'boss'}, w.home);
+  const refused = one(w.run([role]));
+  assert.deepEqual([refused.code, refused.details.cards.length, 'ambiguous' in refused.details],
+    ['pending-cards', 1, false]);
+  // 완료 표시가 붙으면 세지 않는다 — 재워진다.
+  appendLedger({kind: 'done', role, session: `kadan-${role}`, taskId: id, result: 'ok', by: role}, w.home);
+  assert.deepEqual([one(w.run([role])).result, w.stops(role).length], ['slept', 1]);
+  // 판독이 모호한 발령도 같은 역할의 완료 표시(같은 ID)가 뒤에 있으면 세지 않는다.
+  const other = w.add(), amb = ambiguousDispatch(w, other);
+  assert.equal(one(w.run([other])).code, 'pending-cards');
+  appendLedger({kind: 'done', role: other, session: `kadan-${other}`, taskId: amb, result: 'ok', by: other}, w.home);
+  assert.deepEqual([one(w.run([other])).result, w.stops(other).length], ['slept', 1]);
 });
