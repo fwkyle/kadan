@@ -295,3 +295,11 @@ test('today 30dda702-1 (나) 재배정 전에 받은 발령의 완료가 재배�
   assert.deepEqual(factsOf(reviewCard(history.slice(0, 1), null),
     [sent(A, '01:05'), sent(B, '01:06'), finished(A, '01:30'), finished(B, '01:40', 'failed')]), ['failed', null]);
 });
+
+test('today 30dda702-1 경계와 같은 시각에 발령된 실행은 센다(배정과 발령이 같은 밀리초여도 지금 발령이다)', () => {
+  const A = 'app-검수자';
+  const history = [row(1, '01:00', {status: 'draft', role: null}), row(2, '02:00', {status: 'assigned', role: A})];
+  assert.deepEqual(factsOf(reviewCard(history, null), [sent(A, '02:00'), finished(A, '02:30')]), ['ok', null]);
+  // 1분 앞의 발령은 경계 전이라 세지 않는다.
+  assert.deepEqual(factsOf(reviewCard(history, null), [sent(A, '01:59'), finished(A, '02:30')]), [null, null]);
+});
