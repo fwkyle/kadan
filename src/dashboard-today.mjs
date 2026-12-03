@@ -128,6 +128,7 @@ export function matchNote(text, executions) {
   return {link: 'none', executionKey: null, round: null};
 }
 // 감독 기록이 되는 줄: 업무 이력에서 진행 기록 글이 직전 줄과 달라졌고 비어 있지 않은 줄. at 오름차순(같으면 이력 순서).
+// 시각을 읽을 수 없는 줄(at이 null)은 맨 뒤다.
 export function notesOf(history, executions) {
   const notes = [];
   let previous = '';
@@ -138,8 +139,9 @@ export function notesOf(history, executions) {
     }
     previous = text;
   }
+  const order = note => (note.at === null ? Infinity : Date.parse(note.at));
   return notes.map((note, index) => [note, index])
-    .sort(([a, i], [b, j]) => Date.parse(a.at) - Date.parse(b.at) || i - j).map(([note]) => note);
+    .sort(([a, i], [b, j]) => (order(a) === order(b) ? i - j : order(a) < order(b) ? -1 : 1)).map(([note]) => note);
 }
 // endedAt − registeredAt. 둘 중 하나를 모르거나 끝난 뒤에 연결한 실행(음수)이면 null이다.
 export function durationOf(registeredAt, endedAt) {
@@ -299,6 +301,9 @@ export function createDashboardTodayReader(home, {
   };
   function readAll(identity, rowid) {
     stats.full++;stats.works++;stats.cards++;stats.ledger++;
+    // 전체를 다시 읽는 때(처음·DB 파일 교체·사건 번호 감소·시계 역행·10분 안전망)에는 감독 기록 기억도 버린다.
+    // 업무 키와 revision이 같아도 다른 원장의 이력일 수 있다.
+    histories.clear();
     return {identity, rowid, fullAt: now(), works: readWorks(), cards: readCards(), entries: readEntries(),
       decisions: tryDecisions()};
   }

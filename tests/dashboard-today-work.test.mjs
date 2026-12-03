@@ -17,6 +17,7 @@ import {createDashboardStoreReader} from '../src/dashboard-store-reader.mjs';
 import {createWallServer} from '../src/wall.mjs';
 import {createDashboardReaders} from '../src/commands/tree-wall.mjs';
 import {createDashboardTodayReader, durationOf, matchNote, notesOf} from '../src/dashboard-today.mjs';
+import {executionEndedAt} from '../src/today-stage.mjs';
 import {TEAM, AUD, EMAIL, HOST, makeKey, sign} from './helpers/access-jwt-fixture.mjs';
 
 const SUP = 'app-감독', WORKER = 'app-작업자', WORKER2 = 'app-작업자-2', REVIEWER = 'app-검수자', REVIEWER2 = 'app-검수자-2';
@@ -518,4 +519,112 @@ test('today-work 요청마다 하위 프로세스는 세션 목록 1회뿐이고
     process.env.PATH = saved.PATH;
     if (saved.log === undefined) delete process.env.FAKE_BIN_LOG; else process.env.FAKE_BIN_LOG = saved.log;
   }
+});
+
+// ── 13라운드 판정표 ──
+// 같은 업무 키·같은 revision(3)의 격리 홈: 4라운드 수정이 진행 중이고, 세 번째 줄만 다르다.
+function swapHome(title, third) {
+  const r = rig();
+  const work = r.work(null, 'work-swap', title);
+  const fix = r.execution(null, work, 'exec-aaaa0001', 'fix', 4, WORKER);
+  r.send(null, fix, WORKER);
+  r.update(null, work, third);
+  assert.equal(r.works.get(work).revision, 3);
+  return r;
+}
+// DB 파일을 다른 홈의 것으로 바꾼다(옛 파일은 지우지 않고 옆으로 옮긴다).
+function swapDatabase(home, from, tag) {
+  for (const suffix of ['', '-wal', '-shm']) {
+    const target = path.join(home, `kadan.sqlite${suffix}`), source = path.join(from, `kadan.sqlite${suffix}`);
+    if (fs.existsSync(target)) fs.renameSync(target, `${target}.replaced-${tag}`);
+    if (fs.existsSync(source)) fs.copyFileSync(source, target);
+  }
+}
+
+test('today-work e2bbdeb3-1 75393446-1 원장 교체 뒤 감독 기록은 새 원장의 것이다(일반·fresh 조회), 목록의 note와도 같다', async () => {
+  const first = swapHome('옛 제목', {progress: '옛 원장의 기록'});
+  const empty = swapHome('기록 없는 새 제목', {nextAction: '진행 기록 없이 다음 행동만'});
+  const other = swapHome('기록 있는 새 제목', {progress: '새 원장의 기록'});
+  const key = 'app/work-swap';
+  const server = await serve(first.home, {loadToday: first.reader()});
+  const detail = async (suffix = '') => JSON.parse((await server.call(`${pathOf(key)}${suffix}`)).text);
+  const listed = async repo => JSON.parse((await server.call(
+    `/api/dashboard/today?project=${encodeURIComponent(repo)}`)).text).open.items.find(item => item.key === key);
+  const seen = body => [body.work.title, body.notesTotal, body.notes.map(note => note.text)];
+  try {
+    assert.deepEqual(seen(await detail()), ['옛 제목', 1, ['옛 원장의 기록']]);
+    assert.equal((await listed(first.repo)).note.text, '옛 원장의 기록');
+    // 감독 기록 1건인 원장 → 0건인 원장으로 교체(같은 업무 키·같은 revision).
+    swapDatabase(first.home, empty.home, 'a');
+    assert.deepEqual(seen(await detail()), ['기록 없는 새 제목', 0, []], '일반 조회');
+    assert.deepEqual(seen(await detail('&fresh')), ['기록 없는 새 제목', 0, []], 'fresh 조회');
+    assert.equal((await listed(empty.repo)).note, null, '목록의 note도 없다');
+    // 다른 기록이 있는 원장으로 교체: 상세의 마지막 기록과 목록의 note가 같은 새 기록이다.
+    swapDatabase(first.home, other.home, 'b');
+    const body = await detail(), item = await listed(other.repo);
+    assert.deepEqual(seen(body), ['기록 있는 새 제목', 1, ['새 원장의 기록']]);
+    assert.deepEqual([item.note.text, item.note.at, item.note.by], pick(body.notes.at(-1), 'text', 'at', 'by'));
+    assert.deepEqual(pick(item, 'title', 'round', 'stage'), pick(body.work, 'title', 'round', 'stage'));
+  } finally { server.close(); }
+});
+
+test('today-work e2bbdeb3-1 전체를 다시 읽는 10분 안전망에서도 감독 기록을 다시 읽는다(그 사이에는 읽지 않는다)', () => {
+  const r = rig(), {work} = small(r);
+  let time = Date.now() + 1000, history = 0;
+  const read = r.reader({now: () => time,
+    readHistory: key => { history++;return readStream(r.home, `works/${key}/events.jsonl`); }});
+  const url = urlOf('today-work', 'work', work);
+  const first = read.work(url);
+  time += 9 * 60_000;
+  read.work(url);
+  assert.equal(history, 1, '10분 전에는 기억한 기록을 쓴다');
+  time += 60_000;
+  assert.deepEqual(bodyOf(read.work(url)), bodyOf(first));
+  assert.deepEqual([history, read.info().full], [2, 2], '전체를 다시 읽을 때 기록도 다시 읽는다');
+});
+
+test('today-work e2bbdeb3-2 75393446-2 읽을 수 없는 완료 시각: 200이고 endedAt·durationMs만 null이다(result는 그대로)', async () => {
+  const r = rig(), work = r.work(null, 'work-broken-time');
+  const closed = r.execution(null, work, 'exec-aaaa0001', 'implementation', 1, WORKER);
+  const open = r.execution(null, work, 'exec-aaaa0002', 'implementation', 1, WORKER);
+  const sound = r.execution(null, work, 'exec-aaaa0003', 'implementation', 1, WORKER);
+  for (const key of [closed, open, sound]) r.send(null, key, WORKER);
+  // 정상 발령 뒤의 완료 줄에 읽을 수 없는 시각. closed는 카드 저장 상태를 done으로 닫고, open은 배정 그대로 둔다.
+  r.done('not-a-timestamp', closed, WORKER);
+  r.status(null, closed, 'done');
+  r.done('not-a-timestamp', open, WORKER);
+  r.done(null, sound, WORKER);
+  const server = await serve(r.home, {loadToday: r.reader()});
+  try {
+    const response = await server.call(pathOf(work));
+    assert.equal(response.status, 200);
+    const body = JSON.parse(response.text);
+    const row = key => pick(stepOf(body, key), 'state', 'result', 'endedAt', 'durationMs');
+    assert.deepEqual(row(closed), ['done', 'ok', null, null], '저장 상태 done + 손상된 완료 시각');
+    // 카드 표시 상태는 완료 시각을 모르는 완료 줄을 배정보다 앞선 것으로 보아 assigned로 둔다(기존 계산 그대로).
+    assert.deepEqual(row(open), ['assigned', null, null, null], '대조: 저장 상태 assigned');
+    const [state, result, endedAt, durationMs] = row(sound);
+    assert.deepEqual([state, result, typeof endedAt, typeof durationMs], ['done', 'ok', 'string', 'number'],
+      '대조: 같은 업무의 정상 시각 실행');
+    // 목록 창구도 같은 자료에서 200이다.
+    assert.equal((await server.call(`/api/dashboard/today?project=${encodeURIComponent(r.repo)}`)).status, 200);
+  } finally { server.close(); }
+  // 담당 둘 중 한쪽의 완료 시각만 손상돼도 끝난 시각은 모름이다(나머지 한쪽 시각을 쓰지 않는다).
+  const run = (role, at) => ({role, state: 'done', sentAt: day('01:00'), at});
+  const card = runs => ({status: 'done', role: WORKER, result: null, runs});
+  assert.equal(executionEndedAt(card([run(WORKER, day('02:00')), run(WORKER2, 'not-a-timestamp')])), null);
+  assert.equal(executionEndedAt(card([run(WORKER, day('02:00')), run(WORKER2, undefined)])), null);
+  assert.equal(executionEndedAt(card([run(WORKER, day('02:00')), run(WORKER2, day('02:10'))])),
+    Date.parse(day('02:10')));
+});
+
+test('today-work 75393446-3 시각을 읽을 수 없는 감독 기록(at: null)은 맨 뒤이고, 같으면 이력 순서다', () => {
+  const row = (at, progress) => ({at, by: SUP, progress});
+  const notes = notesOf(
+    [row(day('03:00'), '셋(03:00)'), row('invalid-time', '둘(null)'), row(day('01:00'), '하나(01:00)')], []);
+  assert.deepEqual(notes.map(note => [note.text, note.at]),
+    [['하나(01:00)', day('01:00')], ['셋(03:00)', day('03:00')], ['둘(null)', null]]);
+  const many = notesOf([row('invalid-time', 'null 첫째'), row(day('03:00'), '03:00'), row(undefined, 'null 둘째'),
+    row(day('01:00'), '01:00 첫째'), row(day('01:00'), '01:00 둘째')], []);
+  assert.deepEqual(many.map(note => note.text), ['01:00 첫째', '01:00 둘째', '03:00', 'null 첫째', 'null 둘째']);
 });

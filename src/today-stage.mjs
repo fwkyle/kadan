@@ -128,6 +128,7 @@ export function executionFacts(card) {
 //  - 취소·대체된 실행: 그 상태로 바꾼 시각.
 //  - 그 밖: 지금 발령의 모든 담당이 완료 표시를 냈을 때(ok든 실패든) 가장 늦은 완료 표시 시각.
 //    아직 내지 않은 담당이 있거나, 지금 발령이 없거나, 완료 표시 없이 상태만 완료로 닫았으면 null.
+//    완료 표시의 시각을 읽을 수 없는 담당이 있어도 null이다(그 담당이 언제 끝났는지 모른다).
 export function executionEndedAt(card) {
   if (!card) return null;
   if (card.status === 'cancelled' || card.status === 'superseded') {
@@ -135,5 +136,6 @@ export function executionEndedAt(card) {
   }
   const runs = currentDispatch(card)?.runs ?? [];
   if (!runs.length || !runs.every(run => run.state === 'done' || run.state === 'failed')) return null;
-  return Math.max(...runs.map(run => time(run.at) ?? -Infinity));
+  const times = runs.map(run => time(run.at));
+  return times.includes(null) ? null : Math.max(...times);
 }
