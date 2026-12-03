@@ -404,3 +404,41 @@ test('present 스냅숏 쓰기 실패: 기반 실행 유지, 오류 사건과 �
   assert.equal(f.calls.records.length, 2);
   assert.ok(f.calls.records.every(e => e.reason === 'server-restore-error'));
 });
+
+// 프리셋 분리 PR A 2라운드 수정(기대값 표 C3): --as(직접 지정)로 뜬 감독은 복원 전에 그 모델을 지금 설정으로 다시 검사한다.
+function asFixture({blocked = []} = {}) {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 3, activePreset: 'A', presets: {A: {roles: {}}},
+    runners: {claude: {spawn: 'claude --model {model}', models: [{model: 'test', efforts: []}]}}, blocked}));
+  const asCells = {launchSource: 'override', overrideKind: 'as', runnerChoice: {runner: 'claude', model: 'test'}, overrideReason: '오늘만', settingsRevision: 2};
+  f.entries.length = 0;
+  f.entries.push(f.start('test-super', 'super'), f.start('test-lead', 'conductor', asCells));
+  f.snapshot();
+  return f;
+}
+
+test('C3 서버 손실 복원: --as로 뜬 감독의 모델이 막혔으면 그 역할만 복원하지 않고 이유를 남기며, 다른 후보는 계속 복원한다', () => {
+  const f = asFixture({blocked: [{model: 'test', roles: ['conductor'], reason: '띄운 뒤 막음'}]});
+  const event = finishServerRestore(prepareServerRestore(f.options), f.ops);
+  assert.deepEqual(f.calls.starts.map(call => call.item.role), ['test-super']);
+  const lead = event.results.find(item => item.role === 'test-lead');
+  assert.equal(lead.result, 'skipped');
+  assert.match(lead.reason, /직접 지정\(--as\).*정책으로 막은 모델: test/);
+  // 수동 안내도 막힌 모델의 저장 명령을 권하지 않는다.
+  assert.doesNotMatch(lead.manual, /--cmd/);
+  assert.match(lead.manual, /kadan start 'test-lead' --profile conductor/);
+  assert.match(f.calls.notices.at(-1), /test-lead: skipped \(직접 지정\(--as\)/);
+  assert.equal(event.results.find(item => item.role === 'test-super').result, 'started');
+});
+
+test('C3 서버 손실 복원: --as 감독의 모델이 막히지 않았으면 지금처럼 복원하고, 설정을 못 읽으면 그 역할은 복원하지 않는다', () => {
+  const ok = asFixture();
+  const event = finishServerRestore(prepareServerRestore(ok.options), ok.ops);
+  assert.deepEqual(ok.calls.starts.map(call => call.item.role).sort(), ['test-lead', 'test-super']);
+  assert.equal(event.results.every(item => item.result === 'started'), true);
+  const broken = asFixture();
+  fs.writeFileSync(path.join(broken.home, 'runner-settings.json'), '{깨진 파일');
+  const second = finishServerRestore(prepareServerRestore(broken.options), broken.ops);
+  assert.deepEqual(broken.calls.starts.map(call => call.item.role), ['test-super']);
+  assert.match(second.results.find(item => item.role === 'test-lead').reason, /직접 지정\(--as\).*다시 검사할 수 없다/);
+});

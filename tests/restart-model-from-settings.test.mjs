@@ -21,8 +21,14 @@ const ROLLOUT = [`/h/.codex/sessions/2026/10/14/rollout-2026-10-14T16-35-00-${ID
 const OPTION = {'model-from-settings': true};
 
 // 활성 프리셋 B의 역할 값. 기본은 worker = claude 새 모델·새 강도.
+// 설정값으로 쓰는 모델은 그 실행기의 모델 목록에 등록돼 있어야 한다(실제 설정은 저장할 때 검사한다). 시험 자료도 역할 값의 모델을 목록에 넣는다.
 function settingsOf(roles = {worker: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'}}) {
-  return {...settingsWith(), revision: 7, presets: {B: {roles}}};
+  const settings = {...settingsWith(), revision: 7, presets: {B: {roles}}};
+  for (const value of Object.values(roles).flat()) {
+    const spec = settings.runners[value?.runner];
+    if (spec) spec.models = [...(spec.models ?? []), {model: value.model, efforts: ['low', 'medium', 'high', 'xhigh', 'max']}];
+  }
+  return settings;
 }
 
 function fixture({cmd = OLD, role = 'w', profile = 'worker', extra = {}, openFiles = [], processArgs} = {}) {
@@ -677,4 +683,38 @@ test('B2 restart: --as 세션의 모델이 막혔거나 목록에서 빠졌으�
   const plain = fixture();
   plain.run({}, blocked);
   assert.equal(plain.stops(), 2);
+});
+
+// PR A 2라운드 수정(기대값 표 C2): --model-from-settings는 설정값 모델이 막혔거나 목록에 없으면 끄기 전에 거절한다(--as 세션이든 아니든).
+test('C2 restart --model-from-settings: 설정값 모델이 막혔거나 목록에 없으면 끄기 전에 거절하고 실행 모델 설정을 바꾸라고 안내한다', () => {
+  const blocked = settingsOf(); blocked.blocked = [{model: 'claude-sonnet-5-5', reason: '정책'}];
+  const unlisted = settingsOf(); unlisted.runners.claude.models = [];
+  const reviewerOnly = settingsOf(); reviewerOnly.blocked = [{model: 'claude-sonnet-5-5', roles: ['reviewer'], reason: '검수자만'}];
+  for (const [name, settings, pattern] of [['막힘', blocked, /정책으로 막은 모델/], ['목록에 없음', unlisted, /모델 목록에 없다/]]) {
+    const f = fixture();
+    assert.throws(() => f.run(OPTION, settings), error => /설정값 모델\(claude · claude-sonnet-5-5\)/.test(error.message) && pattern.test(error.message)
+      && /실행 모델 설정을 바꾸세요/.test(error.message), name);
+    assert.equal(f.stops(), 0, name);
+  }
+  // 다른 역할에만 막은 모델은 그대로 쓴다. 막히지 않았으면 지금처럼 다시 뜬다.
+  const ok = fixture();
+  ok.run(OPTION, reviewerOnly);
+  assert.equal(ok.entries.at(-1).modelFromSettings, true);
+});
+
+test('C2 --as 세션: 설정값이 같은 막힌 모델이면 --model-from-settings도 거절하고, 모델 유지 재시작의 거절 안내도 설정을 바꾸라는 문구가 된다', () => {
+  // 직접 지정 값도 설정값도 haiku이고, 띄운 뒤 haiku를 막았다.
+  const settings = asSettingsOf({worker: AS_CHOICE});
+  settings.blocked = [{model: 'claude-haiku-5-5', reason: '띄운 뒤 막음'}];
+  const viaSettings = fixture({extra: asExtra()});
+  assert.throws(() => viaSettings.run(OPTION, settings), /설정값 모델\(claude · claude-haiku-5-5\).*정책으로 막은 모델.*실행 모델 설정을 바꾸세요/);
+  assert.equal(viaSettings.stops(), 0);
+  const keep = fixture({extra: asExtra()});
+  assert.throws(() => keep.run({}, settings), error => /직접 지정\(--as\)/.test(error.message) && /설정값 모델도 막혀 있습니다/.test(error.message)
+    && /실행 모델 설정을 바꾸세요/.test(error.message) && !/--model-from-settings로 설정값으로 다시 띄우세요/.test(error.message));
+  assert.equal(keep.stops(), 0);
+  // 설정값이 멀쩡하면 지금처럼 --model-from-settings를 안내한다(B2).
+  const other = asSettingsOf(); other.blocked = [{model: 'claude-haiku-5-5', reason: '띄운 뒤 막음'}];
+  const hinted = fixture({extra: asExtra()});
+  assert.throws(() => hinted.run({}, other), /kadan restart w --model-from-settings로 설정값으로 다시 띄우세요/);
 });

@@ -303,3 +303,48 @@ test('B3·B4 실물 CLI: 빈 강도 칸은 거절하고, --as는 역할 설정�
     r.refused(r.run('start', 'e-3', '--profile', 'worker', '--as', ':gem-t-high'), 'e-3', /--as에는 실행기:모델\[:강도\] 하나만/);
   } finally { r.cleanup(); }
 });
+
+// ── PR A 2라운드 수정(기대값 표 C3): 서버 손실 복원이 부르는 start(환경 값 KADAN_SERVER_RESTORE_*)는 직전 세대가 --as였으면
+// 그 값을 다시 검사하고 --as 칸을 잇는다. 실제 tmux 서버 손실은 만들지 않는다: 격리 소켓에서 직전 세대의 시작 기록만 둔다.
+test('C3 서버 손실 복원의 start: 직전 세대가 --as 감독이면 재검사 뒤 --as 칸을 잇고, 막힌 모델이면 띄우지 않는다', {skip: !hasTmux}, () => {
+  const settings = asSettings();
+  const r = rig('c3', settings);
+  try {
+    const restoreEnv = {KADAN_SERVER_RESTORE_ID: 'restore-1', KADAN_SERVER_RESTORE_OF: 'digest-1'};
+    const restore = (role, cmd) => spawnSync(process.execPath, [CLI, 'start', role, '--cmd', cmd, '--profile', 'conductor', '--reason', 'server-restore',
+      '--no-prompt', '--hidden'], {env: {...process.env, PATH: `${path.join(r.home, 'bin')}:${process.env.PATH}`, KADAN_HOME: r.home,
+      KADAN_SOCKET: `kadan-as-c3r-${process.pid}`, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off', KADAN_ALT_CHECK_MS: '0',
+      KADAN_TRUST_TRIES: '1', KADAN_TRUST_INTERVAL_MS: '1', KADAN_ROLE: 'autostart', TMUX: '', TMUX_PANE: '', ...restoreEnv},
+      cwd: r.repo, encoding: 'utf8', timeout: 20000});
+    try {
+      // 직전 세대: --as로 뜬 감독(서버가 통째로 사라져 stop 기록이 없다).
+      const choice = {runner: 'claude', model: 'claude-t-fable', effort: 'high'};
+      appendLedger({kind: 'start', floor: 'tmux', role: 'sv-감독', session: 'kadan-sv-감독', panePid: '900', cmd: CMD.fable, cwd: r.repo, roleProfile: 'conductor',
+        by: 'x-슈퍼감독', launchSource: 'override', overrideKind: 'as', runnerChoice: choice, overrideReason: '이 일만 fable', settingsRevision: 9}, r.home);
+      const resumed = `${CMD.fable} --resume 0197aaaa-1111-4222-8333-444455556666`;
+      const done = restore('sv-감독', resumed);
+      assert.equal(done.status, 0, done.stderr);
+      const start = r.start('sv-감독');
+      assert.equal(start.serverRestoreId, 'restore-1');
+      assert.deepEqual(cells(start, ['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason', 'reason', 'settingsPreset']),
+        {launchSource: 'override', overrideKind: 'as', runnerChoice: choice, overrideReason: '이 일만 fable', reason: 'server-restore'});
+      // --as가 아니던 감독의 복원은 지금 기록 그대로다(--cmd 기동: overrideKind·runnerChoice 없음).
+      appendLedger({kind: 'start', floor: 'tmux', role: 'pl-감독', session: 'kadan-pl-감독', panePid: '901', cmd: CMD.fable, cwd: r.repo, roleProfile: 'conductor',
+        by: 'x-슈퍼감독', launchSource: 'override', overrideReason: '손 명령'}, r.home);
+      assert.equal(restore('pl-감독', resumed).status, 0);
+      assert.deepEqual(cells(r.start('pl-감독'), ['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason']), {launchSource: 'override', overrideReason: 'server-restore'});
+      // 띄운 뒤 막힌 모델: 복원 start가 세션을 만들기 전에 거절한다.
+      appendLedger({kind: 'start', floor: 'tmux', role: 'bl-감독', session: 'kadan-bl-감독', panePid: '902', cmd: CMD.fable, cwd: r.repo, roleProfile: 'conductor',
+        by: 'x-슈퍼감독', launchSource: 'override', overrideKind: 'as', runnerChoice: choice, settingsRevision: 9}, r.home);
+      settings.blocked.push({model: 'claude-t-fable', reason: '띄운 뒤 막음'});
+      fs.writeFileSync(path.join(r.home, 'runner-settings.json'), JSON.stringify(settings));
+      const refused = restore('bl-감독', resumed);
+      assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+      assert.match(refused.stderr, /직접 지정\(--as\).*정책으로 막은 모델: claude-t-fable/);
+      assert.equal(readLedger(r.home).filter(entry => entry.kind === 'start' && entry.role === 'bl-감독').length, 1);
+    } finally {
+      console.log(`격리 소켓 kill-server: kadan-as-c3r-${process.pid}`);
+      spawnSync('tmux', ['-L', `kadan-as-c3r-${process.pid}`, 'kill-server']);
+    }
+  } finally { r.cleanup(); }
+});

@@ -479,3 +479,94 @@ test('B5 --for --as: 작업자가 고정한 프리셋이 지금 설정에 없으
 test('B6 쓰지 않는 내보내기 shownChoice는 없다', async () => {
   assert.equal('shownChoice' in await startAs(), false);
 });
+
+// ── PR A 2라운드 수정(기대값 표 C1): 새 이름으로 교대한 "업무의 지금 작업자"도 대조한다.
+test('C1 --as 검수자 발령: 업무의 지금 작업자가 검수 대상과 다른 역할이면 그 역할의 계열도 대조한다(검사 함수)', () => {
+  // 검수자 codex(gpt). 검수 대상으로 기록된 선임 wk는 claude(다른 계열)이고 꺼져 있다.
+  const reviewFor = {...REVIEW_FOR, model: 'claude-t-sonnet', family: 'claude', reviewerModel: 'gpt-t-astra', reviewerFamily: 'gpt'};
+  const start = asStart({role: 'rv', profile: 'reviewer', choice: c('codex', 'gpt-t-astra', 'high'), cmd: CMD.astra, extra: {reviewFor}});
+  const off = () => ({alive: false});
+  const verdict = current => guard({start, phaseProfile: 'reviewer', reviewWorker: off, currentWorker: () => current});
+  const same = verdict({role: 'wk2', alive: true, model: 'gpt-t-sol'});
+  assert.deepEqual([same.result, same.code], ['reject', 'as-review-family'], JSON.stringify(same));
+  assert.match(same.message, /지금 작업자 wk2.*gpt-t-sol\(gpt\).*검수자.*gpt-t-astra\(gpt\).*같은 계열/);
+  assert.deepEqual([verdict({role: 'wk2', alive: true, model: 'claude-t-fable'}).code], ['as-choice']);
+  // 후임이 꺼져 있어도 마지막 시작 기록의 모델로 본다(호출부가 넘긴다). 모델·계열을 모르면 거절.
+  assert.deepEqual([verdict({role: 'wk2', alive: false, model: 'gpt-t-sol'}).code], ['as-review-family']);
+  assert.match(verdict({role: 'wk2', alive: true, model: null}).message, /지금 작업자 wk2.*실행 모델을 읽지 못했다/);
+  assert.match(verdict({role: 'wk2', alive: true, model: 'mystery-model'}).message, /지금 작업자 wk2.*mystery-model.*계열을 모른다/);
+  // 지금 작업자가 검수 대상과 같은 역할이거나, 업무에 구현·수정 실행이 없으면(null) 검수 대상만으로 판단한다(지금 동작).
+  assert.deepEqual([verdict({role: 'wk', alive: false, model: 'gpt-t-sol'}).code], ['as-choice']);
+  assert.deepEqual([verdict(null).code], ['as-choice']);
+  // 지금 작업자 조회가 실패하면 거절한다. 예외는 --allow-old-runner 이유뿐이다.
+  const failed = guard({start, phaseProfile: 'reviewer', reviewWorker: off, currentWorker: () => { throw new Error('카드 조회 실패'); }});
+  assert.deepEqual([failed.result, failed.code], ['reject', 'as-review-family']);
+  const allowed = guard({start, phaseProfile: 'reviewer', reviewWorker: off, currentWorker: () => ({role: 'wk2', alive: true, model: 'gpt-t-sol'}), allowOldRunner: '감독 확인'});
+  assert.deepEqual([allowed.result, allowed.code], ['allowed', 'as-review-family']);
+});
+
+// 업무 W: 구현(선임 wk) → 수정(후임, 새 이름) → 검수(rv). 실제 발령 함수로 검수 카드를 보낸다.
+function handoffRig({successor, successorAlive = true, extraFix = null} = {}) {
+  const home = asHome();
+  const store = new CardStore(home), works = new WorkStore(home);
+  const work = works.create({key: 'test/w', title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner: 'lead', repoPath: home, board: 'test'});
+  const link = (id, role, phase, {status = 'assigned'} = {}) => {
+    const card = store.create({repo: 'test', id, repoPath: home, body: '# 카드'});
+    store.update(card.key, {status: 'assigned', role, board: 'test', scope: '범위', rallyId: 'w', rallyTitle: '묶음', rallyRound: '1',
+      rallyStep: phase}, {revision: 1, note: '배정'});
+    if (status !== 'assigned') store.update(card.key, {status}, {revision: 2, note: status});
+    works.change(work.key, 'link', {execution: card.key, phase, round: 1}, {revision: works.get(work.key).revision, by: 'lead', note: '연결'});
+    return card;
+  };
+  const pids = {'kadan-rv': '111'};
+  const reviewFor = {...REVIEW_FOR, model: 'claude-t-sonnet', family: 'claude', reviewerModel: 'gpt-t-astra', reviewerFamily: 'gpt'};
+  // 선임 wk(claude)는 한도로 꺼졌다.
+  appendLedger({kind: 'start', floor: 'tmux', role: 'wk', session: 'kadan-wk', panePid: '50', cmd: CMD.workerB, roleProfile: 'worker', launchSource: 'settings'}, home);
+  appendLedger(asStart({role: 'rv', profile: 'reviewer', choice: c('codex', 'gpt-t-astra', 'high'), cmd: CMD.astra, extra: {reviewFor}}), home);
+  appendLedger({kind: 'stop', role: 'wk', session: 'kadan-wk'}, home);
+  link('impl-1', 'wk', 'implementation');
+  if (successor) {
+    appendLedger({kind: 'start', floor: 'tmux', role: successor.role, session: `kadan-${successor.role}`, panePid: '60', cmd: successor.cmd,
+      roleProfile: 'worker', launchSource: 'fallback', fallbackIndex: 1}, home);
+    if (successorAlive) pids[`kadan-${successor.role}`] = '60';
+    link('fix-1', successor.role, 'fix');
+  }
+  if (extraFix) link('fix-2', extraFix.role, 'fix', {status: extraFix.status});
+  const review = link('review-1', 'rv', 'review');
+  const floor = {name: 'fake', alive: session => session in pids, pid: session => pids[session], send: () => ({})};
+  const send = (extra = {}) => {
+    const original = console.error;
+    console.error = () => {};
+    try {
+      return guardedSend({floor, session: 'kadan-rv', role: 'rv', message: '검수', taskId: review.id, recordedPid: '111',
+        mailContext: {workKey: work.key, executionKey: review.key}, env: {...process.env, KADAN_HOME: home, KADAN_ROLE: 'lead'},
+        readEntries: () => readLedger(home), record: entry => appendLedger(entry, home), saveBody: () => {}, ...extra});
+    } finally { console.error = original; }
+  };
+  return {home, send, sent: () => readLedger(home).filter(entry => entry.kind === 'send')};
+}
+
+test('C1 선임(claude) 작업자가 새 이름 후임(codex)으로 교대된 뒤 codex --as 검수자에게 검수 카드를 보내면 거절한다(실제 발령 경로)', () => {
+  const r = handoffRig({successor: {role: 'wk2', cmd: CMD.reviewerB}});
+  assert.throws(() => r.send(), error => error.code === 'KADAN_STALE_RUNNER' && /지금 작업자 wk2.*gpt-t-sol\(gpt\).*같은 계열/.test(error.message));
+  assert.equal(r.sent().length, 0);
+  r.send({allowOldRunner: '감독이 확인함'});
+  assert.deepEqual([r.sent()[0].runnerGuard.result, r.sent()[0].runnerGuard.code], ['allowed', 'as-review-family']);
+  // 후임이 꺼져 있어도 마지막 시작 기록으로 판단해 거절한다.
+  const off = handoffRig({successor: {role: 'wk2', cmd: CMD.reviewerB}, successorAlive: false});
+  assert.throws(() => off.send(), /지금 작업자 wk2.*같은 계열/);
+});
+
+test('C1 후임도 검수자와 다른 계열(claude)이면 지금처럼 as-choice 경고로 통과하고, 초안·취소 실행의 담당은 지금 작업자로 보지 않는다', () => {
+  const r = handoffRig({successor: {role: 'wk2', cmd: CMD.fable}});
+  r.send();
+  assert.deepEqual(r.sent()[0].runnerGuard, {result: 'warn', code: 'as-choice', settingsRevision: 9});
+  // 가장 최근 수정 실행이 취소된 것이면 그 담당(codex 후임 후보)은 보지 않고 그 앞의 유효한 실행(wk2 claude)을 본다.
+  const cancelled = handoffRig({successor: {role: 'wk2', cmd: CMD.fable}, extraFix: {role: 'wk3', status: 'cancelled'}});
+  cancelled.send();
+  assert.equal(cancelled.sent()[0].runnerGuard.code, 'as-choice');
+  // 업무에 선임의 구현 실행만 있으면(교대 없음) 검수 대상 기록만으로 판단한다.
+  const plain = handoffRig({});
+  plain.send();
+  assert.equal(plain.sent()[0].runnerGuard.code, 'as-choice');
+});
