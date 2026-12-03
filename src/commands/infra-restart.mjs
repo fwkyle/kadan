@@ -56,24 +56,17 @@ function defaultParentOf(pid) {
   return r.status === 0 && Number.isInteger(n) ? n : NaN;
 }
 
-// 대시보드 재시작은 살아났는지 확인하려고 대시보드에 요청을 보낸다. 그 포트를 풀 수 없으면(시험 실행 중 포트를 정하지 않은 격리 홈 —
-// 기본 포트는 운영 대시보드다) 문제 글을, 아니면 null을 돌려준다. 세션을 끄거나 띄우기 전에 본다.
-export function infraPortProblem(target, home, env = process.env) {
-  if (target !== DASHBOARD_ROLE) return null;
-  try { dashboardRequestPort({ home, env }); return null; }
-  catch (error) { return error.message; }
-}
-
-// env·fetchFn·alive·pid는 시험이 넣는 것(확인 요청의 포트 풀기와 연결, 세션 유무). 기본은 실제 환경·fetch·바닥이다.
-export function infraDeps(home, { env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session) } = {}) {
+// port: 이 재시작이 쓸 대시보드 포트. 명령 본체(runRestartInfra)가 시작에서 한 번 풀어 넘기고, 새 세션을 띄우는 명령과 모든 확인
+// 요청이 그 값을 쓴다 — 설정(quickstart.json)을 다시 읽지 않는다. 그 사이 설정의 포트가 빠지거나 바뀌어도 두 시점의 값을 섞지 않는다.
+// 넘겨받지 못한 호출(시험이 이 묶음만 따로 쓰는 경우)은 처음 쓰일 때 한 번 풀어 끝까지 쓴다.
+// env·fetchFn·alive·pid는 시험이 넣는 것(포트 풀기의 환경과 연결, 세션 유무). 기본은 실제 환경·fetch·바닥이다.
+export function infraDeps(home, { port = null, env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session) } = {}) {
   const ops = reviveOps(home);
   const flags = {};
-  // 재시작 한 번 안에서 대시보드 포트는 한 번만 푼다: 처음 푼 포트로 새 세션을 띄우고 같은 포트로 끝까지 확인한다. 확인 도중에
-  // 설정(quickstart.json)의 포트가 바뀌어도, 이미 그 포트에서 응답한 대시보드를 다른 포트로 다시 확인하지 않는다. 처음 쓰일 때
-  // 푼다(감시기 재시작은 이 포트를 쓰지 않으므로 풀지 않는다). 풀 수 없으면(시험 실행 중 포트 미지정) 던진다.
-  let fixedPort = null;
+  let fixedPort = port;
   const requestPort = () => fixedPort ??= dashboardRequestPort({ home, flags, env });
   return {
+    port: fixedPort,
     stop: (target) => {
       const session = sessionName(target);
       if (!floor.alive(session)) return;
@@ -95,8 +88,8 @@ export function infraDeps(home, { env = process.env, fetchFn = fetch, alive = (s
       const session = sessionName(target);
       if (!alive(session)) return null;
       if (target === "watch") { const procs = readWatchProcesses(spawnSync, watchProcessName(home)); return procs.length ? procs.map((p) => p.pid).sort().join(",") : null; }
-      // 요청을 보내는 쪽의 포트 풀기(이 재시작에서 처음 푼 포트를 그대로 쓴다): 시험 실행 중 포트를 정하지 않은 격리 홈이면
-      // 여기서 던지고 요청을 보내지 않는다.
+      // 이 재시작의 포트(명령 시작에서 푼 값)로 확인한다. 넘겨받지 못했고 풀 수도 없으면(시험 실행 중 포트 미지정) 여기서 던지고
+      // 요청을 보내지 않는다.
       const port = requestPort();
       try {
         const base = `http://127.0.0.1:${port}`;
@@ -110,17 +103,33 @@ export function infraDeps(home, { env = process.env, fetchFn = fetch, alive = (s
   };
 }
 
+// kadan restart <대상> 한 번의 본체. 대시보드 포트를 푸는 곳은 여기 한 곳뿐이다: 시작에서 한 번 풀고(resolvePort), 그 값을 정지·시작·
+// 모든 확인이 받아 쓴다. 풀 수 없으면(시험 실행 중 포트를 정하지 않은 격리 홈 — 기본 포트는 운영 대시보드다) 아무것도 하기 전에
+// 거절한다(result: 'port-unset'). 감시기 재시작은 대시보드 포트를 쓰지 않으므로 풀지 않는다.
+// deps(base): 시험이 재시작에 넘길 묶음의 일부를 바꿔 넣는 길(base는 실제 묶음). fetchFn·alive·pid·stableMs·pollMs도 시험용이다.
+export async function runRestartInfra(target, { home, env = process.env, byRole = null, waitMs, stableMs, pollMs,
+  resolvePort = dashboardRequestPort, fetchFn, alive, pid, deps = () => ({}) } = {}) {
+  let port = null;
+  if (target === DASHBOARD_ROLE) {
+    try { port = resolvePort({ home, env }); }
+    catch (error) { return { ok: false, code: 1, result: "port-unset", message: error.message }; }
+  }
+  const given = Object.fromEntries(Object.entries({ fetchFn, alive, pid }).filter(([, value]) => value !== undefined));
+  const base = infraDeps(home, { port, env, ...given });
+  const timing = Object.fromEntries(Object.entries({ waitMs, stableMs, pollMs }).filter(([, value]) => value !== undefined));
+  return restartInfra({ home, target, byRole, deps: { ...base, ...deps(base) }, ...timing });
+}
+
 export async function cmdRestartInfra(target, flags) {
   if (!INFRA_RESTART_TARGETS.includes(target)) die(`재시작 대상이 아님: ${target}`, 2);
   const extra = Object.keys(flags);
   if (extra.length) die(`kadan restart ${target}는 옵션을 받지 않는다(받은 옵션: ${extra.map((k) => `--${k}`).join(" ")})`, 2);
   const home = ledgerHome();
-  // 확인 요청의 포트를 풀 수 없으면 끄기 전에 거절한다(시험 실행 중 포트를 정하지 않은 격리 홈).
-  const portProblem = infraPortProblem(target, home);
-  if (portProblem) die(portProblem, 1);
   const byRole = String(process.env.KADAN_ROLE ?? "").trim() || null;
   const waitMs = Number(process.env.KADAN_INFRA_RESTART_WAIT_MS);
-  const result = await restartInfra({ home, target, byRole, deps: infraDeps(home), ...(Number.isFinite(waitMs) && waitMs >= 0 && process.env.KADAN_INFRA_RESTART_WAIT_MS !== undefined ? { waitMs } : {}) });
+  const result = await runRestartInfra(target, { home, byRole, ...(Number.isFinite(waitMs) && waitMs >= 0 && process.env.KADAN_INFRA_RESTART_WAIT_MS !== undefined ? { waitMs } : {}) });
+  // 포트를 풀 수 없으면 세션을 끄기 전에 거절한다(시험 실행 중 포트를 정하지 않은 격리 홈).
+  if (result.result === "port-unset") die(result.message, 1);
   (result.ok ? console.log : console.error)(result.message);
   if (!result.ok) process.exitCode = result.code;
 }
