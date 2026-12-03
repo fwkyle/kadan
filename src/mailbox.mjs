@@ -3,7 +3,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {isUserActor} from './actors.mjs';
 import * as ledger from './ledger.mjs';
-import {assertWritable,preparedTransaction} from './storage.mjs';
+import {assertWritable,preparedTransaction,storageTransaction} from './storage.mjs';
 import {resolveWorkMail} from './work-mail.mjs';
 import {composeRoleInstructions,readRoleInstructionsConfig} from './role-instructions.mjs';
 import {composeMailInstructions} from './mail-instructions.mjs';
@@ -47,6 +47,16 @@ export class Mailbox {
    return context;
   };
   return preparedTransaction(this.home,prepare,context=>this.#store(options,context));
+ }
+ // 업무·답장 연결이 없는 단순 우편(감시 경보 사본)의 좁은 저장: 우편함·원장 전건 읽기와 연결 계산 없이 한 건만 붙인다.
+ // send와 같은 우편 모양(원장 send·transport mailbox·표지)이고 본문 검사도 같다. appendLedger는 끝 줄(heads)만 읽는다.
+ sendUnlinked({by,message,category='report'}){
+  if(!categories.has(category))throw new Error('공식 우편 종류는 request/decision/report만 지원합니다');
+  if(typeof by!=='string'||!by.trim())throw new Error('보낸 역할 필요');
+  if(typeof message!=='string'||!message.trim())throw new Error('우편 내용 필요');
+  if(Buffer.byteLength(message)>64*1024)throw new Error('우편은 64KiB 이내로 작성하세요');
+  assertWritable(this.home);
+  return storageTransaction(this.home,()=>this.#store({by,message,category},{}));
  }
  #store({by,message:body,category='report',sourceKey,workKey},context){
   assertWritable(this.home);

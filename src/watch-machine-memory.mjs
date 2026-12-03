@@ -79,14 +79,15 @@ export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMa
       state = assessed.state;
       if (assessed.alert || assessed.resolved) {
         const incident = assessed.alert ?? assessed.resolved;
-        let delivered = false;
+        let delivered = false, copyLater = null;
         let text;
         if (assessed.alert) {
           text = machineMemoryBody(incident, topMachineProcesses(spawn));
           const key = `alert:${ID}:${process.pid}:${incident.since}:${incident.stage}`;
           try {
             const sent = notify(text, spawn, {kind: 'alert', alertKind: KIND, level: 'RED', ring: true,
-              key, decision: {id: key}});
+              key, decision: {id: key}, deferSecretaryCopy: true});
+            copyLater = sent?.secretaryCopy ?? null;
             delivered = sent?.error === null && !sent.skipped && !sent.duplicate
               && ['discord', 'system'].includes(sent.via);
           } catch { /* 알림 전달 실패도 나머지 감시를 막지 않는다. 같은 단계는 다시 울리지 않는다. */ }
@@ -96,6 +97,8 @@ export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMa
             recipient: '@user', since: incident.since, stage: incident.stage, delivered,
             ...(text ? {text} : {}), ...(assessed.resolved ? {resolved: true} : {})});
         } catch { /* 원장 잠금도 기기 경보·감시 순회를 멈추지 않는다. */ }
+        // 비서 우편함 사본은 원 경보 기록 뒤에 남긴다(사본 지연·실패가 기록을 밀지 않게). 실패는 사본 쪽이 삼킨다.
+        try { copyLater?.(); } catch { /* 사본 실패는 원 경보와 무관 */ }
       }
       return sample;
     },
