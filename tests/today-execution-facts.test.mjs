@@ -89,12 +89,13 @@ function rig(t) {
 // 기존 계산의 실행 요약을 오늘 창구의 [result, outcome]로 옮긴 값. 일부 완료·미보고·모름은 null이다.
 const fromFlow = ([reportState, quality]) => [['ok', 'failed'].includes(reportState) ? reportState : null, quality];
 // 한 관찰의 기대값. differs: 오늘 창구 값이 기존 계산과 다른 줄이면 그 이유(문서·메모가 다르게 정한 것).
-function check(t, name, seen, {today, label, flow, display, differs = null}) {
+function check(t, name, seen, {today, label, flow, display, stuck = null, differs = null}) {
   t.diagnostic(`${name} | 오늘 ${JSON.stringify(seen.today)} ${seen.label}`
     + ` | 기존 ${JSON.stringify(seen.flow)} 표시 ${seen.display} | 막힌 것 ${seen.stuck}`
     + `${differs ? ` | 기존 계산과 다름: ${differs}` : ''}`);
   assert.deepEqual({today: seen.today, label: seen.label}, {today, label}, `${name}: 오늘 창구 값`);
   assert.deepEqual({flow: seen.flow, display: seen.display}, {flow, display}, `${name}: 기존 계산 값(원문)`);
+  if (stuck !== null) assert.equal(seen.stuck, stuck, `${name}: 막힌 것 수`);
   // 차이 대조: 이유를 적지 않은 줄은 기존 계산과 같아야 한다. 이유를 적은 줄은 실제로 달라야 한다.
   const same = JSON.stringify(seen.today.slice(0, 2)) === JSON.stringify(fromFlow(seen.flow));
   assert.equal(same, differs === null, `${name}: 기존 계산과 ${differs === null ? '같아야' : '달라야'} 한다`);
@@ -116,18 +117,21 @@ test('today 사례 표 f0455ac9-1a 같은 역할 재배정: 새 발령 전·같�
     {today: [null, null, null], label: '검수 중', flow: ['unreported', null], display: 'unconfirmed'});
 });
 
-test('today 사례 표 f0455ac9-1b 5767797f-1 발령 없이 온 완료 줄: 완료 표시·판정 없음(기존 계산은 ok로 본다)', t => {
+test('today 사례 표 f0455ac9-1b 발령 없이 implemented 등록 + 단독 완료 줄: 완료 표시·판정 없음(기존 계산은 ok로 본다)', t => {
   const r = rig(t);
   // f0455ac9-1b: 발령 없이 implemented 등록 + 단독 완료 줄(구현)
   const impl = r.execution('01:00', 'exec-impl', 'implementation', WORKER);
   r.report('02:00', impl, WORKER, 'implemented');r.done('02:01', impl, WORKER);
   check(t, 'f0455ac9-1b 구현', r.observe('02:10', impl),
     {today: [null, null, null], label: '구현 진행 중', flow: ['ok', null], display: 'done', differs: MEMO});
-  // 5767797f-1: send 없이 done만 있는 검수(pass 등록)
-  const review = r.execution('02:20', 'exec-review', 'review', A);
-  r.report('02:30', review, A, 'pass');r.done('02:31', review, A);
-  check(t, '5767797f-1 검수', r.observe('02:40', review),
-    {today: [null, null, null], label: '구현 진행 중', flow: ['ok', null], display: 'done', differs: MEMO});
+});
+
+test('today 사례 표 5767797f-1 send 없이 done만 있는 검수(pass 등록): 완료 표시·판정 없음, 발령 시각 손상도 같다', t => {
+  const r = rig(t);r.implemented();
+  const review = r.execution('01:00', 'exec-review', 'review', A);
+  r.report('02:00', review, A, 'pass');r.done('02:01', review, A);
+  check(t, '5767797f-1 검수', r.observe('02:10', review),
+    {today: [null, null, null], label: '검수 중', flow: ['ok', null], display: 'done', differs: MEMO});
   // 발령 시각이 손상된 실행(원장에 넣을 수 없는 값이라 계산 함수에 직접 준다)
   const broken = {status: 'assigned', role: A, result: {outcome: 'pass', at: iso('02:00')},
     runs: [{role: A, state: 'done', sentAt: '시각 아님', at: iso('02:01')}]};
@@ -158,19 +162,22 @@ test('today 사례 표 30dda702-1가 옛 담당 실패 → B로 재배정 → B 
   const key = r.execution('01:00', 'exec-review', 'review', A);
   r.send('01:05', key, A);r.done('01:40', key, A, 'failed');
   check(t, '대조: A 실패', r.observe('01:50', key),
-    {today: ['failed', null, null], label: '검수 중단', flow: ['failed', null], display: 'failed'});
+    {today: ['failed', null, null], label: '검수 중단', flow: ['failed', null], display: 'failed', stuck: 1});
   r.status('02:00', key, 'done');r.status('03:00', key, 'assigned', B);
   check(t, 'B로 assigned(새 발령 전)', r.observe('03:05', key),
-    {today: [null, null, null], label: '검수 중', flow: ['unreported', null], display: 'failed'});
+    {today: [null, null, null], label: '검수 중', flow: ['unreported', null], display: 'failed', stuck: 1});
   r.send('03:10', key, B);
   check(t, 'B 발령 뒤', r.observe('03:15', key),
-    {today: [null, null, null], label: '검수 중', flow: ['failed', null], display: 'failed', differs: DOC});
+    {today: [null, null, null], label: '검수 중', flow: ['failed', null], display: 'failed', stuck: 1, differs: DOC});
   r.report('03:30', key, B, 'pass');
   check(t, 'B pass 등록 뒤(완료 표시 전)', r.observe('03:35', key),
-    {today: [null, 'pass', '03:30'], label: '검수 중', flow: ['failed', 'pass'], display: 'failed', differs: DOC});
+    {today: [null, 'pass', '03:30'], label: '검수 중', flow: ['failed', 'pass'], display: 'failed', stuck: 1,
+      differs: DOC});
   r.done('03:40', key, B);
   check(t, 'B 완료 뒤', r.observe('03:45', key),
-    {today: ['ok', 'pass', '03:30'], label: '최종 검수 통과', flow: ['failed', 'pass'], display: 'failed', differs: DOC});
+  // 여기서는 단계 값과 막힌 것 수가 갈린다: 카드 표시 상태(기존 계산)는 옛 담당의 실패를 계속 실패로 본다.
+    {today: ['ok', 'pass', '03:30'], label: '최종 검수 통과', flow: ['failed', 'pass'], display: 'failed', stuck: 1,
+      differs: DOC});
 });
 
 test('today 사례 표 30dda702-1나 A 발령 → hold → B로 재배정 → A의 늦은 ok, B 발령 없음', t => {

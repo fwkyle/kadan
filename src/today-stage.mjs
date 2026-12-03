@@ -91,7 +91,7 @@ export function stageOf(steps) {
 //  - 카드 상태를 다시 초안·준비·배정으로 바꾼 뒤(재배정·재개) 새 발령·완료가 없으면 완료 표시·판정이 없다.
 //  - 판정은 지금 발령 뒤에 등록됐고, 등록 뒤에 재배정·재개나 범위·역할·저장소 변경이 없을 때만 센다.
 //  - 끝난 실행을 다시 발령하면 그 발령보다 앞선 완료 표시는 쓰지 않는다(문서 "끝난 실행을 다시 발령하면 … null").
-//    기존 계산과 다른 곳은 이것과 첫 줄(발령 기록 없는 완료 줄)뿐이다. tests/today-execution-facts.test.mjs가 줄마다 견준다.
+//    사례 표(tests/today-execution-facts.test.mjs)의 줄에서 기존 계산과 다른 곳은 이것과 첫 줄(발령 기록 없는 완료 줄)이다.
 const REOPENED = new Set(['draft', 'ready', 'assigned']);
 export function executionFacts(card) {
   if (!card) return {status: 'unknown', role: null, result: null, outcome: null, resultAt: null};
