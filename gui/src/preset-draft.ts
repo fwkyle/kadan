@@ -1,3 +1,4 @@
+import { hasMachine, presetSlots, slotHome } from './machine-draft.ts';
 import type { Choice, Settings } from './pages/Runners';
 
 // 어려운 일 작업자 자리: 선택 칸이라 비울 수 있다(서버 SETTINGS_ROLES의 worker-hard).
@@ -9,9 +10,11 @@ export const SECRETARY_ROLE = 'secretary';
 export const OPTIONAL_ROLES = [HARD_ROLE, SECRETARY_ROLE];
 
 // 여러 칸을 고쳐도 서버에는 보내지 않는다. 프리셋 저장 때 한 요청으로 보낸다.
+// 설정에 machine 칸이 있으면 기계 공통 자리(슈퍼감독·감시 AI·시니어·설명 AI·비서)의 편집은 변경안의 machine 쪽에 들어간다
+// (프리셋 쪽은 그대로). 그래서 변경안이 프리셋 쪽과 기계 공통 쪽으로 나뉜다. machine 칸이 없으면 지금처럼 활성 프리셋에 들어간다.
 export function stagePreset(settings: Settings, role: string, fallback: boolean, value: Choice, op: string) {
   const next = structuredClone(settings);
-  const preset = next.presets[next.activePreset];
+  const preset = slotHome(next, role) as Settings['presets'][string];
   if (fallback && role === HARD_ROLE && !(preset.roles[HARD_ROLE] as Choice | undefined)?.model)
     throw new Error('어려운 일 작업자 값이 비어 있어 대체 후보를 둘 수 없습니다. 먼저 값을 고르세요.');
   if (fallback && role === SECRETARY_ROLE) throw new Error('비서 자리에는 대체 후보를 둘 수 없습니다.');
@@ -46,7 +49,7 @@ export function stagePreset(settings: Settings, role: string, fallback: boolean,
 export function clearPreset(settings: Settings, role: string) {
   if (!OPTIONAL_ROLES.includes(role)) throw new Error('비울 수 없는 역할입니다.');
   const next = structuredClone(settings);
-  const preset = next.presets[next.activePreset];
+  const preset = slotHome(next, role) as Settings['presets'][string];
   delete preset.roles[role];
   if (preset.fallback && Object.hasOwn(preset.fallback, role)) {
     delete preset.fallback[role];
@@ -59,9 +62,11 @@ export const presetStamp = (settings: Settings) => JSON.stringify({
   name: settings.activePreset, value: settings.presets[settings.activePreset],
 });
 
+// 프리셋 저장 요청. 설정에 machine 칸이 있으면 네 자리와 그 대체 후보만 싣는다: 프리셋에 옛 다섯 자리 값이 남아 있어도 키째 뺀다
+// (서버는 그 키가 든 한 벌을 값이 비어 있어도 거절한다). machine 칸이 없으면 지금처럼 활성 프리셋 한 벌을 글자 그대로 싣는다.
 export const presetSaveFields = (settings: Settings, reason: string) => ({
   preset: settings.activePreset,
-  value: JSON.stringify(settings.presets[settings.activePreset]),
+  value: JSON.stringify(hasMachine(settings) ? presetSlots(settings.presets[settings.activePreset]) : settings.presets[settings.activePreset]),
   revision: String(settings.revision), reason,
 });
 
