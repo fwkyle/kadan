@@ -4,7 +4,8 @@
 const OPENING = ['create', 'reopen'], ENDING = ['complete', 'cancel'];
 
 export function emptyWorkFacts() {
-  return {n: 0, ownerChange: null, ownerAssignedAt: null, nextActionChange: null, opened: null, ended: null};
+  return {n: 0, ownerChange: null, ownerAssignedAt: null, nextActionChange: null, opened: null, ended: null,
+    progressChange: null, linkedAt: {}};
 }
 
 export function advanceWorkFacts(previous, previousRow, row) {
@@ -20,6 +21,13 @@ export function advanceWorkFacts(previous, previousRow, row) {
   // operations-flow: 마지막 열기·마지막 닫기
   if (OPENING.includes(row.action)) facts.opened = {at: row.at};
   if (ENDING.includes(row.action)) facts.ended = {at: row.at};
+  // 오늘 패널(dashboard-today): 진행 기록 글이 마지막으로 바뀐 줄의 시각·쓴 역할, 실행마다 처음 연결된 줄의 시각.
+  // 열린 업무마다 이력 전체를 다시 열지 않게 사실로 든다. linkedAt은 연결된 실행 수만큼만 자란다.
+  if ((row.progress ?? '') !== (previousRow?.progress ?? '')) facts.progressChange = {at: row.at, by: row.by ?? null};
+  const fresh = (row.executions ?? []).filter(link => !Object.hasOwn(facts.linkedAt ?? {}, link.key));
+  if (fresh.length) {
+    facts.linkedAt = {...facts.linkedAt, ...Object.fromEntries(fresh.map(link => [link.key, row.at]))};
+  }
   return facts;
 }
 

@@ -81,7 +81,7 @@ export function supervisorSummary({ hierarchy, rows = [], works = [], decisions 
 // id가 없는 옛 기록은 복원 재료가 없어 세지 않는다.
 // 자원·전달실패 경보는 감시기가 해소 기록을 남기지 않고 조용히 닫는다(deliverResolution의 자원 분기, 해소 루프의
 // 전달실패 continue). 원장만 보면 영원히 열린 것으로 보이므로 세지 않는다.
-const SILENTLY_CLOSED = new Set(["자원", "전달실패"]);
+export const SILENTLY_CLOSED = new Set(["자원", "전달실패"]);
 // limit은 화면에 보여 줄 항목 수다(count는 전체). 슈퍼감독별 묶기처럼 전부 필요하면 Infinity를 준다.
 // 알림밀림 사유 코드를 쉬운 말로. 모르는 코드는 원문만 보인다.
 const HOLD_REASONS = {
