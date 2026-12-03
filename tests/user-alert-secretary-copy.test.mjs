@@ -10,7 +10,7 @@ import {Mailbox, SECRETARY} from '../src/mailbox.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {MailWatch} from '../src/watch-mail.mjs';
 import {notifyUser, resetDiscordBlock} from '../src/user-notify.mjs';
-import {shouldCopyToSecretary, SECRETARY_COPY_NOTE, claimCopyKey, stripTodo, COPY_MARK_DIR, COPY_MARK_KEEP_MS} from '../src/secretary-copy.mjs';
+import {shouldCopyToSecretary, SECRETARY_COPY_NOTE} from '../src/secretary-copy.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {formatAlertBody} from '../src/watch-alert-body.mjs';
 import {createMachineMemoryWatch} from '../src/watch-machine-memory.mjs';
@@ -252,43 +252,28 @@ test('순회 경보: 계정 창 묶음이 비서 하나뿐이면 사본이 없�
 });
 
 // ---------- 2라운드: 검수 발견 수정 ----------
-test('같은 키 재발의 사본은 디코 200·401·미설정·off 어느 쪽이든 10분 창 안에서 1통이다', async () => {
-  for (const [mode, status] of [['webhook', 200], ['webhook', 401], ['none'], ['off']]) {
+// 기준: 사본 수 = 사용자에게 새 경보 알림이 실제로 나간 횟수(원 알림의 중복 억제를 그대로 따른다).
+test('같은 키 재발: 디코 성공은 알림 1·사본 1, 디코 실패(맥 대체)·미설정·off는 알림 2·사본 2', async () => {
+  const notified = r => (r.duplicate !== true && r.skipped !== true && r.error === null ? 1 : 0);
+  const table = [];
+  for (const [mode, status] of [['webhook', 200], ['webhook', 401], ['none'], ['broken'], ['off']]) {
     const w = await world(mode, status);
-    notifyUser(TEXT, system(), {...ALERT, home: w.home});
-    notifyUser(TEXT, system(), {...ALERT, home: w.home});
-    assert.equal(w.copies().length, 1, `${mode} ${status ?? ''}`);
-    notifyUser(TEXT, system(), {...ALERT, key: 'alert:qa:다른키', home: w.home});
-    assert.equal(w.copies().length, 2, '다른 키는 새 경보');
+    const first = notifyUser(TEXT, system(), {...ALERT, home: w.home});
+    const second = notifyUser(TEXT, system(), {...ALERT, home: w.home});
+    const alerts = notified(first) + notified(second);
+    table.push([mode, status ?? '-', alerts, w.copies().length]);
+    assert.equal(w.copies().length, alerts, `${mode} ${status ?? ''}: 사본 수 = 사용자 알림 수`);
+    const expected = mode === 'webhook' && status === 200 ? 1 : 2;
+    assert.equal(alerts, expected, `${mode} ${status ?? ''}: 사용자 알림 수(main과 같음)`);
   }
+  assert.deepEqual(table, [['webhook', 200, 1, 1], ['webhook', 401, 2, 2], ['none', '-', 2, 2], ['broken', '-', 2, 2], ['off', '-', 2, 2]]);
 });
 
-test('창이 지나면 같은 키도 새 경보이고, 창 없는 사고 키는 계속 막는다(가짜 시계)', async () => {
+test('사본을 위한 별도 중복 상태 파일은 없다', async () => {
   const w = await world('off');
-  const t0 = Date.parse('2026-12-03T09:00:00Z'), at = minutes => () => t0 + minutes * 60_000;
-  notifyUser(TEXT, system(), {...ALERT, home: w.home, now: at(0)});
-  notifyUser(TEXT, system(), {...ALERT, home: w.home, now: at(9)});
-  assert.equal(w.copies().length, 1, '9분 뒤는 같은 창');
-  notifyUser(TEXT, system(), {...ALERT, home: w.home, now: at(11)});
-  assert.equal(w.copies().length, 2, '11분 뒤는 새 경보');
-  const episode = {kind: 'alert', ring: true, key: 'alert:process:memory:t0'};
-  notifyUser(TEXT, system(), {...episode, home: w.home, now: at(0)});
-  notifyUser(TEXT, system(), {...episode, home: w.home, now: at(600)});
-  assert.equal(w.copies().length, 3, '창 없는 키는 몇 시간 뒤에도 한 번뿐');
-  notifyUser(TEXT, system(), {kind: 'alert', ring: true, home: w.home});
-  notifyUser(TEXT, system(), {kind: 'alert', ring: true, home: w.home});
-  assert.equal(w.copies().length, 5, '키 없는 경보(감시 AI 직행)는 호출마다 — 억제는 원 경보 쪽(report.notify) 몫');
-});
-
-test('사본 표시는 파일 하나로 두 프로세스가 함께 써도 한쪽만 이기고, 오래된 표시는 새 표시를 만들 때 치운다', async () => {
-  const w = await world('off');
-  assert.deepEqual([claimCopyKey(w.home, 'k1', 600_000), claimCopyKey(w.home, 'k1', 600_000)], [true, false]);
-  const dir = path.join(w.home, COPY_MARK_DIR);
-  const [mark] = fs.readdirSync(dir);
-  const old = new Date(Date.now() - COPY_MARK_KEEP_MS - 60_000);
-  fs.utimesSync(path.join(dir, mark), old, old);
-  assert.equal(claimCopyKey(w.home, 'k2', 600_000), true);
-  assert.deepEqual(fs.readdirSync(dir).includes(mark), false, '7일 지난 표시는 치운다');
+  notifyUser(TEXT, system(), {...ALERT, home: w.home});
+  notifyUser(TEXT, system(), {...ALERT, key: 'alert:qa:다른키', home: w.home});
+  assert.deepEqual(fs.readdirSync(w.home).filter(name => /copy|secretary/iu.test(name)), []);
 });
 
 test('사본 저장은 우편함·원장을 읽는 조회 없이 끝 줄(heads)만 보고 한 건을 붙인다', async () => {
@@ -377,17 +362,13 @@ test('순회 경보 전달 실패 상신: 일반 역할 대상이면 사용자 �
   // 비서는 순회 감시 범위 밖이라(계정 창 사용자 묶음만 낸다) 순회 상신의 비서 대상은 만들 수 없다. 같은 판정은 위 shouldCopyToSecretary 표와 감시 AI 상신 시험이 지킨다.
 });
 
-test('사본 본문에서 할 일 구절은 빠지고 원 사용자 알림 본문은 그대로다', async () => {
+test('사본 본문은 원 사용자 경보 본문 그대로 + 표지 한 줄이다(인용 문구를 자르지 않는다)', async () => {
   const w = await world('off');
-  const spawnFake = system();
   const body = formatAlertBody({id: 'watch-ai:store', kind: '감시AI오류'});
   assert.match(body, /할 일:/u, '원 경보 본문에는 있다');
-  notifyUser(body, spawnFake, {...ALERT, home: w.home});
+  notifyUser(body, system(), {...ALERT, home: w.home});
   const [letter] = w.copies();
-  const stored = w.mailbox.read(letter.mailId).body;
-  assert.doesNotMatch(stored, /할 일:/u);
-  assert.match(stored, /점검 도구 오류/u);
-  assert.equal(stripTodo('프로세스 경보 · 할 일: 정리\n다음 줄'), '프로세스 경보\n다음 줄');
+  assert.equal(w.mailbox.read(letter.mailId).body, `watch → ${SECRETARY}\n\n${body}\n\n${SECRETARY_COPY_NOTE}`);
   const sink = fs.readFileSync(process.env.KADAN_TEST_NOTIFY_SINK, 'utf8');
-  assert.match(sink, /할 일:/u, '맥 알림 본문은 그대로');
+  assert.match(sink, /할 일:/u, '맥 알림 본문도 그대로');
 });

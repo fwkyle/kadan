@@ -510,7 +510,7 @@ function deliverToUser(message, spawn, opts = {}) {
 // (결과의 secretaryCopy()를 부른다. 사본 실패·지연이 원 기록을 막지 않게).
 export function notifyUser(message, spawn, opts = {}) {
   const result = deliverToUser(message, spawn, opts);
-  const copy = () => { try { copyToSecretary(message, opts, result, {home: opts.home ?? ledgerHome(), now: (opts.now ?? Date.now)()}); } catch { /* 홈 해석 실패도 원 경보를 바꾸지 않는다 */ } };
+  const copy = () => { try { copyToSecretary(message, opts, result, {home: opts.home ?? ledgerHome()}); } catch { /* 홈 해석 실패도 원 경보를 바꾸지 않는다 */ } };
   if (opts.deferSecretaryCopy === true) return {...result, secretaryCopy: copy};
   copy();
   return result;
