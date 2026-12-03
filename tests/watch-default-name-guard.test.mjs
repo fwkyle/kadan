@@ -16,7 +16,10 @@ import {infraDeps, watchSessionPids} from '../src/commands/infra-restart.mjs';
 const newHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-watch-guard-'));
 const STRANGER = 72090;
 // AA1: 같은 이름 프로세스가 남아 실패할 때의 글 — 남은 PID와 무엇을 하면 풀리는지를 싣는다.
-const reusedWith = (...pids) => new RegExp(`이전 프로세스가 아직 남아 있거나 시작하지 못함\\(reused: 남은 같은 이름 프로세스 PID ${pids.join(', ')} — 운영 감시기인지 확인 뒤 끄고 다시`);
+const reusedWith = (...pids) => new RegExp(`감시기 재시작 실패: 이전 감시기 프로세스가 아직 남아 있음: PID ${pids.join(', ')} — 운영 감시기인지 확인 뒤 끄고 다시 kadan restart watch$`);
+// BB1·BB2: 실패 알림의 꼬리. 같은 이름 프로세스가 남은 실패에는 "자동으로 살아난다"를 붙이지 않는다(자동 되살리기도 이름을 보고 띄우지 않는다).
+const AUTO_TAIL = '다음 자동 되살리기 주기(약 1분)가 살립니다. 안 살아나면 kadan up.';
+const LEFT_TAIL = '남아 있는 동안은 자동 되살리기도 kadan up도 감시기를 띄우지 않습니다.';
 
 // 가짜 세계: kadan-watch 세션(pane PID 500) 안에서 운영 감시기(PID 501)가 돌고, 세션 밖에 같은 이름의 낯선 프로세스가 있을 수 있다.
 // oldDies: 세션을 끄면 옛 감시기가 바로 사라지는가. newStarts: 새 세션을 띄우면 그 안에서 새 감시기(PID 601)가 뜨는가.
@@ -465,6 +468,9 @@ test('AA1 같은 이름 프로세스가 남아 실패하면 실패 글·알림·
     assert.deepEqual([result.ok, result.result], [false, 'failed'], `${label}: ${result.message}`);
     assert.match(result.message, reusedWith(...pids), label);
     assert.ok(w.notices.at(-1).includes(text), `${label} 알림: ${w.notices.at(-1)}`);
+    // BB1: 이 경우의 알림은 "자동 되살리기가 살립니다"로 끝나지 않는다.
+    assert.equal(w.notices.at(-1), `감시기 재시작이 실패했습니다(이전 감시기 프로세스가 아직 남아 있음: ${text} kadan restart watch). ${LEFT_TAIL}`, label);
+    assert.equal(w.notices.at(-1).includes('살립니다'), false, label);
     assert.ok(w.records.at(-1).message.includes(text), `${label} 원장 기록: ${w.records.at(-1).message}`);
     assert.equal(w.records.at(-1).result, 'failed', label);
     assert.equal(w.state.processes.some(item => item.pid === 601), false, `${label}: 새 감시기를 띄우지 않았다`);
@@ -485,4 +491,29 @@ test('AA1 같은 이름 프로세스가 남아 실패하면 실패 글·알림·
   assert.deepEqual([cleared.ok, cleared.result], [true, 'started'], cleared.message);
   // 원장 기록의 글은 200자에서 잘린다: PID가 그 안에 들어간다.
   assert.ok(owned.records.at(-1).message.length <= 200);
+});
+
+// ── BB2(PR #536 작은 수정): 남은 같은 이름 프로세스가 없는 재시작 실패의 글과 알림 꼬리는 지금 그대로다.
+test('BB2 남은 프로세스가 없는 재시작 실패는 꼬리 포함 지금 글 그대로다(시작 실패·확인 시간 초과·이유를 모르는 reused·blocked)', async () => {
+  // 띄우기가 던짐.
+  const thrown = world({strangers: [], override: () => ({startWatch: () => { throw new Error('tmux new-session 실패'); }})});
+  const thrownResult = await thrown.run();
+  assert.equal(thrownResult.message, '감시기 재시작 실패: 시작 실패: tmux new-session 실패');
+  assert.equal(thrown.notices.at(-1), `감시기 재시작이 실패했습니다(시작 실패: tmux new-session 실패). ${AUTO_TAIL}`);
+  // 새 세션은 떴는데 감시기가 안 떴다(확인 시간 초과).
+  const silent = world({strangers: [], newStarts: false});
+  const silentResult = await silent.run();
+  assert.equal(silentResult.result, 'unverified');
+  assert.equal(silent.notices.at(-1), `감시기 재시작이 살아났는지 확인하지 못했습니다(0초 안에 살아난 것을 보지 못함). ${AUTO_TAIL}`);
+  // 세션이 남아 있어 띄우지 못함(blocked): 같은 이름 프로세스는 없다.
+  const blocked = world({strangers: [], override: () => ({stopSession: () => {}, watchProcesses: () => []})});
+  const blockedResult = await blocked.run();
+  assert.equal(blockedResult.message, '감시기 재시작 실패: 이전 프로세스가 아직 남아 있거나 시작하지 못함(blocked)');
+  assert.equal(blocked.notices.at(-1), `감시기 재시작이 실패했습니다(이전 프로세스가 아직 남아 있거나 시작하지 못함(blocked)). ${AUTO_TAIL}`);
+  // 남은 PID를 알려 주지 않는 묶음(대시보드·옛 묶음)의 reused: 지금 글 그대로.
+  const notices = [];
+  const plain = await restartInfra({home: newHome(), target: 'watch', stableMs: 0, waitMs: 0, deps: {stop: () => {}, start: () => 'reused', verify: async () => null,
+    insideTarget: () => false, lock: () => () => {}, notify: message => notices.push(message), record: () => {}}});
+  assert.equal(plain.message, '감시기 재시작 실패: 이전 프로세스가 아직 남아 있거나 시작하지 못함(reused)');
+  assert.equal(notices.at(-1), `감시기 재시작이 실패했습니다(이전 프로세스가 아직 남아 있거나 시작하지 못함(reused)). ${AUTO_TAIL}`);
 });
