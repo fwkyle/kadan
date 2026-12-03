@@ -297,6 +297,12 @@ test('F8 machine-save: 빠진 자리는 비워지고(한 벌 통째 교체), 막
   assert.equal(response.status, 200, JSON.stringify(response.body));
   assert.deepEqual(fileJson(home).machine.roles, three);
   assert.deepEqual(fileJson(home).machine.fallback, {});
+  // 비서: 같은 대화로 다시 열 수 없는 실행기는 한 벌 저장에서도 거절한다(자리 저장과 같은 검사).
+  const noResumeHome = machineHome(value => { delete value.runners.agy.resume; return value; });
+  const secretary = await withWall(noResumeHome, post => saveMachine(post, {...NEW_MACHINE, roles: {...NEW_MACHINE.roles, secretary: c('agy', 'gem-t-high')}}));
+  assert.equal(secretary.status, 409);
+  assert.match(secretary.body, /비서 자리는 같은 대화로 다시 열 수 있는 실행기만/);
+  assert.equal(fileJson(noResumeHome).revision, REVISION);
   const blockedHome = machineHome(value => { value.blocked.push({model: 'gpt-t-luna', roles: ['watch'], reason: '시험으로 막음'}); return value; });
   const blocked = await withWall(blockedHome, post => saveMachine(post));
   assert.equal(blocked.status, 409);

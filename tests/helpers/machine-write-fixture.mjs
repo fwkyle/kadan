@@ -46,6 +46,7 @@ export async function withWall(home, run) {
     await new Promise(resolve => server.close(resolve));
     const listeners = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'], {encoding: 'utf8'});
     if (listeners.stdout.trim()) throw new Error(`검증 서버가 남아 있다: 127.0.0.1:${port}`);
+    console.log(`검증 서버 종료: PID ${process.pid}, 127.0.0.1:${port}, lsof LISTEN 없음`);
   }
 }
 // 화면 주소로 쓴 사건은 원장에서 읽는다(시각 칸만 뺀다).
