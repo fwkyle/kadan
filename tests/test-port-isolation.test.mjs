@@ -74,3 +74,34 @@ test('T3 운영(KADAN_TEST_RUN 없음)에서는 포트 설정이 없으면 지�
   // 대시보드를 띄우는 명령의 포트(서버가 자기 포트를 고르는 길)는 시험 실행 중에도 그대로다 — 요청이 아니다.
   assert.equal(dashboardCommand({home, cliPath: '/x/cli.mjs'}).port, '8790');
 });
+
+// PR #535 1라운드 수정(U1): 재시작 한 번 안에서는 처음 푼 포트(시작에 쓴 포트)로 모든 확인 요청을 보낸다. 확인 도중에 설정의 포트가
+// 바뀌어도, 이미 정상 응답한 대시보드를 다른 포트로 다시 확인해 "확인하지 못함"으로 적지 않는다.
+test('U1 대시보드 재시작 한 번 안에서 첫 확인 뒤 quickstart.json의 포트가 바뀌어도 처음 푼 포트로 끝까지 확인한다', async () => {
+  const {restartInfra} = await import('../src/infra-restart.mjs');
+  for (const env of [OPS, TEST]) {
+    const home = homeWithPort(24680);
+    const calls = [], recorded = [];
+    let startedPort = null, servingPid;
+    // 가짜 연결: 시작한 포트에서만 답한다. 첫 확인(상태·페이지 두 요청)이 끝나는 순간 설정의 포트가 바뀐다.
+    const fetchFn = async url => {
+      const {port, pathname} = new URL(url);
+      calls.push(port);
+      if (port !== startedPort) throw new Error('가짜 연결 거부: 그 포트에는 새 세션이 없다');
+      if (pathname === '/' && calls.length === 2) fs.writeFileSync(configPath(home), JSON.stringify({port: 24681}));
+      return {ok: true, status: 200};
+    };
+    const result = await restartInfra({home, target: '대시보드', stableMs: 0, waitMs: 0, deps: {
+      ...infraDeps(home, {env, fetchFn, alive: () => servingPid !== undefined, pid: () => servingPid}),
+      insideTarget: () => false, lock: () => () => {}, stop: () => {},
+      // 시작의 효과만 넣는다(실제 세션을 띄우지 않는다): 그때의 설정 포트로 새 세션이 떴다.
+      start: () => { startedPort = dashboardCommand({home, cliPath: 'cli.mjs'}).port; servingPid = 4242; return 'started'; },
+      notify: () => {}, record: entry => recorded.push(entry.result),
+    }});
+    assert.equal(startedPort, '24680');
+    assert.equal(dashboardCommand({home, cliPath: 'cli.mjs'}).port, '24681', '설정의 포트는 도중에 바뀌었다');
+    assert.deepEqual(calls, ['24680', '24680', '24680', '24680'], '모든 확인 요청이 처음 푼 포트로 간다');
+    assert.equal(result.result, 'started');
+    assert.deepEqual(recorded, ['started']);
+  }
+});
