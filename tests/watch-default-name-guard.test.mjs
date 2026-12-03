@@ -325,3 +325,131 @@ test('Y1 살아났는지 확인에서도 소속을 모르면 살아났다고 하
   const result = await w.run();
   assert.deepEqual([result.ok, result.result], [false, 'unverified'], result.message);
 });
+
+// ── Z1(PR #536 2라운드 수정): 실패한 재시작 뒤의 두 번째 재시작이 감시기를 둘로 만들지 않는다. 1차가 세션을 끈 뒤 기존 감시기가
+// 아직 살아 있으면, 2차 때는 세션이 "확실히 없음"이라 그 감시기가 세션 밖으로 보인다. 그래서 세션을 끄기 직전에 그 세션의 감시기
+// PID(와 시작 시각)를 재시작 상태 기록(revive-state.json의 restartLeftover.watch)에 적어 두고, 다음 재시작이 아직 살아 있는 기록을
+// 세션 소속(기존 운영 감시기)으로 센다. 죽었거나 시작 시각이 다르면(같은 PID의 다른 프로세스) 기록을 버린다.
+const leftover = async home => {
+  const {readReviveState} = await import('../src/revive.mjs');
+  const state = readReviveState(home);
+  assert.notEqual(state.corrupt, true, '상태 파일을 깨뜨리지 않는다');
+  return state.restartLeftover?.watch ?? null;
+};
+const REUSED = /이전 프로세스가 아직 남아 있거나 시작하지 못함\(reused\)/;
+const killOld = w => { w.state.processes = w.state.processes.filter(item => item.pid !== 501); w.state.parents.delete(501); };
+
+test('Z1 실패한 재시작 뒤의 2차 재시작: 남아 있는 기존 감시기를 세션 소속으로 세어 새로 띄우지 않는다(pane PID를 얻은 경우·모름인 경우 둘 다)', async () => {
+  const cases = [
+    ['pane PID를 얻음', () => ({})],
+    // 처음 세션(pane 500)의 pane PID 조회만 실패한다(Y1의 "모름"). 새 세션(pane 600)은 조회된다.
+    ['소속 모름', state => ({pid: () => state.panePid === 500 ? null : state.panePid})],
+  ];
+  for (const [label, override] of cases) {
+    // 직전 결과의 재현 그대로: 세션을 꺼도 기존 감시기(501)가 계속 살아 있다.
+    const w = world({strangers: [], oldDies: false, override});
+    const first = await w.run();
+    assert.deepEqual([first.ok, first.result], [false, 'failed'], `${label} 1차: ${first.message}`);
+    assert.match(first.message, REUSED, label);
+    assert.deepEqual(await leftover(w.home), [{pid: 501, startedAt: null}], `${label}: 끈 세션의 감시기 PID를 기록에 남긴다`);
+    // 2차: 세션은 이미 없다. 기록된 501이 아직 살아 있으므로 1차와 같은 실패다.
+    const second = await w.run();
+    assert.deepEqual([second.ok, second.result], [false, 'failed'], `${label} 2차: ${second.message}`);
+    assert.match(second.message, REUSED, label);
+    assert.deepEqual(w.state.startCalls, [{running: [501], outsidePids: []}, {running: [501], outsidePids: []}], label);
+    assert.equal(w.state.stops, 1, `${label}: 2차에는 끌 세션이 없다`);
+    assert.equal(w.state.sessionAlive, false, `${label}: 새 감시기를 띄우지 않았다`);
+    assert.deepEqual(w.state.processes.map(item => item.pid), [501], label);
+    assert.deepEqual(await leftover(w.home), [{pid: 501, startedAt: null}], label);
+    // 3차: 그 PID가 죽었다 → 기록을 버리고 정상 진행. 성공한 재시작 뒤에는 기록이 없다.
+    killOld(w);
+    const third = await w.run();
+    assert.deepEqual([third.ok, third.result], [true, 'started'], `${label} 3차: ${third.message}`);
+    assert.doesNotMatch(third.message, /경고/, label);
+    assert.deepEqual(w.state.startCalls.at(-1), {running: [], outsidePids: []}, label);
+    assert.deepEqual(w.state.processes.map(item => item.pid), [601], label);
+    assert.equal(await leftover(w.home), null, `${label}: 성공한 재시작 뒤에는 기록이 없다`);
+  }
+});
+
+test('Z1 세션 밖 낯선 프로세스는 기록에 남기지 않는다: 재시도에서도 X2대로 세션 밖이고, 기존 감시기가 죽으면 새로 띄운다', async () => {
+  const w = world({oldDies: false});
+  const first = await w.run();
+  assert.match(first.message, REUSED);
+  assert.deepEqual(await leftover(w.home), [{pid: 501, startedAt: null}], '낯선 프로세스(72090)는 기록하지 않는다');
+  const second = await w.run();
+  assert.deepEqual([second.ok, second.result], [false, 'failed'], second.message);
+  assert.deepEqual(w.state.startCalls, [{running: [501], outsidePids: [STRANGER]}, {running: [501], outsidePids: [STRANGER]}]);
+  killOld(w);
+  const third = await w.run();
+  assert.deepEqual([third.ok, third.result], [true, 'started'], third.message);
+  assert.match(third.message, /세션 밖 같은 이름 프로세스 PID 72090/);
+  assert.deepEqual(w.state.startCalls.at(-1), {running: [], outsidePids: [STRANGER]});
+  assert.deepEqual(w.state.processes.map(item => item.pid).sort(), [601, STRANGER]);
+  assert.equal(await leftover(w.home), null);
+});
+
+test('Z1 같은 PID라도 시작 시각이 다르면 다른 프로세스다: 기록을 버리고 정상 진행한다(한쪽 시작 시각을 모르면 같은 프로세스로 본다)', async () => {
+  const w = world({strangers: [], oldDies: false});
+  const BORN = '2026-12-04T01:00:00.000Z', OTHER = '2026-12-04T02:30:00.000Z';
+  const setStart = value => { w.state.processes.find(item => item.pid === 501).startedAt = value; };
+  setStart(BORN);
+  const first = await w.run();
+  assert.match(first.message, REUSED);
+  assert.deepEqual(await leftover(w.home), [{pid: 501, startedAt: BORN}]);
+  // 지금 목록에서 시작 시각을 읽지 못했다: 모르는 것은 같은 프로세스로 본다(새로 띄우지 않는다).
+  setStart(null);
+  const unknownStart = await w.run();
+  assert.deepEqual([unknownStart.ok, unknownStart.result], [false, 'failed'], unknownStart.message);
+  assert.deepEqual(w.state.startCalls.at(-1), {running: [501], outsidePids: []});
+  // 같은 PID·같은 이름인데 시작 시각이 다르다: 기존 감시기는 죽었고 다른 프로세스가 그 PID를 받았다 → 기록을 버리고 X2대로(세션 밖).
+  setStart(OTHER);
+  const reused = await w.run();
+  assert.deepEqual([reused.ok, reused.result], [true, 'started'], reused.message);
+  assert.deepEqual(w.state.startCalls.at(-1), {running: [], outsidePids: [501]});
+  assert.match(reused.message, /세션 밖 같은 이름 프로세스 PID 501/);
+  assert.equal(await leftover(w.home), null);
+});
+
+test('Z1 기록은 세션을 끄기 직전에 남긴다: 띄우기가 던져 끝난 재시작 뒤에도 2차가 기존 감시기를 세고, 상태 파일의 다른 값은 그대로다', async () => {
+  const {readReviveState, writeReviveState} = await import('../src/revive.mjs');
+  let boom = true;
+  const w = world({strangers: [], oldDies: false, override: state => ({startWatch: options => {
+    if (boom) { boom = false; throw new Error('프로세스 목록 조회 실패'); }
+    return state.realStart(options);
+  }})});
+  const stopped = {state: 'stopped', at: '2026-12-04T00:00:00.000Z', by: '사람'};
+  writeReviveState(w.home, {...readReviveState(w.home), targets: {디코: stopped}});
+  const first = await w.run();
+  assert.deepEqual([first.ok, first.result], [false, 'failed'], first.message);
+  assert.match(first.message, /시작 실패: 프로세스 목록 조회 실패/);
+  assert.deepEqual(await leftover(w.home), [{pid: 501, startedAt: null}], '실패 꼴과 무관하게 끄기 전에 적어 둔다');
+  assert.deepEqual(readReviveState(w.home).targets, {디코: stopped}, '다른 값은 건드리지 않는다');
+  const second = await w.run();
+  assert.deepEqual([second.ok, second.result], [false, 'failed'], second.message);
+  assert.match(second.message, REUSED);
+  assert.deepEqual(w.state.startCalls, [{running: [501], outsidePids: []}]);
+  assert.deepEqual(w.state.processes.map(item => item.pid), [501]);
+  assert.deepEqual(readReviveState(w.home).targets, {디코: stopped});
+});
+
+test('Z1 기록을 남기지 못하면 세션을 끄지 않는다. 기록 칸이 이상한 모양이면 그 칸만 무시한다', async () => {
+  const {readReviveState, writeReviveState} = await import('../src/revive.mjs');
+  // 쓰기 실패: 끄지 못함으로 끝나고 세션은 그대로다(끈 뒤에 기록이 없는 상태를 만들지 않는다).
+  const blocked = world({strangers: [], override: () => ({writeState: () => { throw new Error('디스크 가득'); }})});
+  const refused = await blocked.run();
+  assert.deepEqual([refused.ok, refused.result], [false, 'failed'], refused.message);
+  assert.match(refused.message, /끄지 못함: .*디스크 가득/);
+  assert.equal(blocked.state.stops, 0);
+  assert.equal(blocked.state.sessionAlive, true);
+  assert.deepEqual(blocked.state.startCalls, []);
+  // 이상한 모양: 글, 배열이 아닌 값, 틀린 항목 — 파일 전체를 손상으로 보지 않고 그 칸만 무시한다.
+  for (const bad of ['garbage', {watch: 'x'}, {watch: [null, 'x', {pid: 'abc'}, {pid: -3}]}]) {
+    const w = world({strangers: []});
+    writeReviveState(w.home, {...readReviveState(w.home), restartLeftover: bad});
+    const result = await w.run();
+    assert.deepEqual([result.ok, result.result], [true, 'started'], `${JSON.stringify(bad)}: ${result.message}`);
+    assert.equal(await leftover(w.home), null, JSON.stringify(bad));
+    assert.equal(readReviveState(w.home).restartLeftover, undefined, JSON.stringify(bad));
+  }
+});
