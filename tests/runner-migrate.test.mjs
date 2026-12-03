@@ -12,7 +12,7 @@ import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
-import {configPath, dashboardCommand} from '../src/quickstart.mjs';
+import {configPath, dashboardRequestPort} from '../src/quickstart.mjs';
 import {initSettings, readSettings} from '../src/runner-settings.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 import {buildCycleEntry} from '../src/watch-cycle.mjs';
@@ -29,7 +29,7 @@ const PORTS = new Set();
 const setPort = (home, port) => {
   assert.notEqual(Number(port), OPS_PORT, '운영 대시보드 포트는 시험에서 쓰지 않는다');
   fs.writeFileSync(configPath(home), JSON.stringify({port}));
-  const resolved = dashboardCommand({home, cliPath: ''}).port;
+  const resolved = dashboardRequestPort({home});
   assert.equal(resolved, String(port), '이주 명령이 읽을 대시보드 포트가 시험이 적은 포트다');
   assert.notEqual(resolved, String(OPS_PORT), '이주 명령이 읽을 대시보드 포트가 운영 포트가 아니다');
   PORTS.add(Number(port));
@@ -496,7 +496,7 @@ test('M12 이주 전 --preset으로 뜬 슈퍼감독: 실제로 이주한 파일
 test('M1 실제 CLI: migrate --dry-run은 온전한 JSON 한 벌을 내고 격리 홈을 건드리지 않는다(운영 세션·포트에 닿지 않게 격리 소켓·빈 포트)', () => {
   const home = homeWith(opsShaped(), 'kadan-migrate-');
   // 아무도 듣지 않는 포트가 격리 홈 설정에 적혀 있다(homeWith). 세션이 없어도 그 포트를 읽고, 연결 거부라 꺼진 것으로 본다.
-  assert.equal(dashboardCommand({home, cliPath: ''}).port, String(CLOSED_PORT));
+  assert.equal(dashboardRequestPort({home}), String(CLOSED_PORT));
   const before = {files: listing(home), text: fileText(home)};
   const result = spawnSync(process.execPath, [CLI, 'runners', 'migrate', '--dry-run'], {encoding: 'utf8', timeout: 30000,
     env: {...process.env, KADAN_HOME: home, KADAN_ROLE: '', KADAN_SOCKET: `kadan-migrate-test-${process.pid}`, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', TMUX: '', TMUX_PANE: ''}});
@@ -1222,4 +1222,31 @@ test('R1 남는 한계(고정): 다른 명령이 바이트까지 같은 파일�
   const events = settingsEvents(home);
   assert.deepEqual(events.map(eventLine), [['migrate', REVISION + 1, false, false], ['migrate', REVISION + 2, true, true]]);
   assert.deepEqual(events[1].removed, {'B-x': {roles: {watch: c('codex', 'gpt-t-astra', 'high')}, fallback: {}}});
+});
+// ── main 합치기(PR #535 뒤, 기대값 표 W1): 이주 명령의 대시보드 포트는 요청하는 쪽의 포트 풀기(dashboardRequestPort)로 푼다.
+// 시험 실행 중 포트를 정하지 않은 격리 홈이면 대시보드에 요청하기 전에 멈춘다(기본 포트 8790 = 운영 대시보드로 가지 않는다).
+test('W1 시험 실행 중 포트를 정하지 않은 격리 홈: 이주 명령의 대시보드 확인이 요청 전에 멈춘다(미리 보기·이주 모두)', () => {
+  // 아래 실행이 운영 포트로 가지 않게, 실행 전에 두 가지를 본다: 시험 표시가 켜져 있고, 이주 명령이 포트를 푸는 길이 그 함수 하나다.
+  assert.equal(process.env.KADAN_TEST_RUN, '1', 'tests/run.mjs가 넣는 시험 표시');
+  const source = fs.readFileSync(new URL('../src/runner-migrate.mjs', import.meta.url), 'utf8');
+  assert.equal(/dashboardCommand\(/.test(source), false, '띄우는 쪽의 포트 풀기(dashboardCommand)를 쓰지 않는다');
+  assert.match(source, /read: \(\) => readDashboardSummary\(dashboardRequestPort\(\{home\}\)\)/);
+  const UNSET = /시험 중 대시보드 포트 미지정 — 격리 홈 quickstart\.json에 포트를 적으세요/;
+  for (const session of [false, true]) {
+    // 포트를 적지 않은 격리 홈(이 파일의 다른 시험과 달리 setPort를 거치지 않는다).
+    const home = plainHome(opsShaped(), 'kadan-migrate-noport-');
+    assert.equal(fs.existsSync(configPath(home)), false);
+    assert.throws(() => dashboardRequestPort({home}), UNSET);
+    // 읽기는 가짜를 넣지 않는다(기본 길). 세션 유무만 넣는다.
+    const migrate = {now: NOW, watchProcesses: () => [], dashboard: {alive: () => session}};
+    const text = fileText(home);
+    const dry = run(home, {'dry-run': true}, {migrate});
+    assert.equal(dry.checks.dashboard.ok, false, `세션 ${session}`);
+    assert.match(dry.checks.dashboard.reason, UNSET, `세션 ${session}`);
+    assert.equal(dry.ready, false);
+    assert.match(attempt(home, WRITE, {migrate}).error?.message ?? '', UNSET, `세션 ${session}`);
+    assert.equal(fileText(home), text, '설정은 그대로다');
+    assert.deepEqual(settingsEvents(home), []);
+    assert.equal(fs.existsSync(backupFile(home)), false);
+  }
 });
