@@ -1014,3 +1014,57 @@ test('[02924b33-1] 판독 실패의 다른 꼴(없는 정식 주소)도 끝나�
   assert.equal(state, 'missing-address', '전제');
   assert.deepEqual(pendingOf(w, role), ['refused', 'pending-cards', [id]]);
 });
+
+// PR-2 6라운드. (A) 0cce9d72-1: 판정과 끄기 사이에 든 일이 생기면 끄지 않는다(끄기 직전 든 일 재판정).
+// (B) 9a187939-1: 판독이 모호한 발령의 인계 따라가기는 원장 순서에 기대지 않는다.
+// 대화 번호 조회(판정 안의 느린 단계)가 도는 사이에 같은 역할로 새 카드가 발령되는 경합을 만든다.
+function lateDispatch(w, role) {
+  const lookup = w.deps.lookup, id = name('late-');
+  let done = false;
+  w.deps.lookup = input => {
+    if (!done && input.session === `kadan-${role}`) {
+      done = true;
+      appendLedger({kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role, session: `kadan-${role}`, taskId: id,
+        by: 'boss'}, w.home);
+    }
+    return lookup(input);
+  };
+  return id;
+}
+
+test('[0cce9d72-1] 판정 뒤·끄기 전에 같은 역할로 새 카드가 발령되면 끄지 않고 pending-cards로 거절한다', () => {
+  const w = world(), role = w.add(), id = lateDispatch(w, role);
+  const result = w.run([role]);
+  const refused = one(result);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual([refused.result, refused.code, refused.forceable, refused.details],
+    ['refused', 'pending-cards', true, {cards: [id]}]);
+  assert.deepEqual([w.stopped, w.stops(role), w.alive.has(`kadan-${role}`)], [[], [], true], '원장에 stop 없음·세션 살아 있음');
+  // 그 뒤 다시 치면 처음 판정에서 같은 거절이다. --force면 지금의 규칙대로 재운다.
+  assert.equal(one(w.run([role])).code, 'pending-cards');
+  const other = world(), forcedRole = other.add();
+  lateDispatch(other, forcedRole);
+  const forced = other.run([forcedRole], {force: true});
+  assert.deepEqual([forced.exitCode, one(forced).result, other.stops(forcedRole).length], [0, 'slept', 1]);
+});
+
+test('[0cce9d72-1] 자기 세션 재우기를 넘겨받은 쪽도 끄기 직전 재판정으로 거절한다', () => {
+  const w = world(), role = w.add(), id = lateDispatch(w, role);
+  const item = sleepOne({home: w.home, role, floor: w.floor, deps: w.deps, tail: true, log: () => {}, warn: () => {}});
+  assert.deepEqual([item.result, item.code, item.details], ['refused', 'pending-cards', {cards: [id]}]);
+  assert.deepEqual([w.stopped, w.stops(role)], [[], []]);
+});
+
+test('[9a187939-1] 확정 인계가 발령보다 원장에서 먼저 와도 판독이 모호한 발령은 후임에게서 센다(이어진 인계 포함)', () => {
+  const w = world(), old = w.add(), next = w.add(), third = w.add(), id = name('amb-');
+  // 인계 두 건(이어진 것이 먼저)이 발령보다 앞에 적힌 원장.
+  handover(w, next, third, [id]);
+  handover(w, old, next, [id]);
+  const mail = {kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role: old, session: `kadan-${old}`, taskId: id,
+    by: 'boss'};
+  appendLedger(mail, w.home);
+  const cards = new CardStore(w.home);
+  for (const repo of ['repo1', 'repo2']) cards.create({repo, id, repoPath: w.home, body: '# test'});
+  assert.equal(taskIdentity(cards.listSummaries()).projectEntry(mail).taskConnection.state, 'ambiguous', '전제');
+  for (const role of [next, third, old]) assert.deepEqual(pendingOf(w, role), ['refused', 'pending-cards', [id]], role);
+});

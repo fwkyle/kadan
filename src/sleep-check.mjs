@@ -80,13 +80,25 @@ function asProblem(settings, start, role) {
 //  - 확정된 인계(phase: transferred)가 그 ID를 담았으면 후임도 맡은 것으로 센다(이어진 인계도 따라간다).
 //    원래 역할에서도 뺄 수 없다 — 판독이 모호해 누구의 일인지 확정할 수 없으니 양쪽에서 센다(2026-12-04 검수 849e11a1-1).
 function unreadableDispatches(projected, role) {
+  // 원장 순서에 기대지 않는다(인계가 발령보다 먼저 적혀 있을 수 있다, 2026-12-04 검수 9a187939-1):
+  // 먼저 판독 오류가 있는 발령을 모두 모으고, 그다음 확정 인계를 더할 것이 없을 때까지 따라간다.
   const holders = new Map(); // 발령 ID → 그 발령을 맡은(또는 인계받은) 역할들
+  const transfers = [];
   for (const entry of projected) {
     if (entry?.kind === 'send' && entry.role && entry.taskId && taskConnectionError(entry)) {
       if (!holders.has(entry.taskId)) holders.set(entry.taskId, new Set());
       holders.get(entry.taskId).add(entry.role);
     } else if (entry?.kind === 'handover' && entry.phase === 'transferred' && Array.isArray(entry.taskIds)) {
-      for (const id of entry.taskIds) if (holders.get(id)?.has(entry.from)) holders.get(id).add(entry.to);
+      transfers.push(entry);
+    }
+  }
+  for (let grew = holders.size > 0; grew;) {
+    grew = false;
+    for (const {from, to, taskIds} of transfers) {
+      for (const id of taskIds) {
+        const roles = holders.get(id);
+        if (roles?.has(from) && !roles.has(to)) { roles.add(to); grew = true; }
+      }
     }
   }
   return [...holders].filter(([, roles]) => roles.has(role)).map(([id]) => id).sort();
@@ -247,45 +259,12 @@ function liveChildrenRefusal({role, entries, parents, liveSessions, floor, deps,
     {children, liveChildren: rows, allIdle: rows.every(row => row.idle === true), roles, command});
 }
 
-// 살아 있는 역할의 4~7번 묶음.
-// ctx: {home, role, session, floor, entries, owner, settings(못 읽었으면 null), settingsError,
-//       self(자기 세션인가), callerRole, prior(Map 역할→{code, forceable}),
-//       deps: {lookup, statCwd, stored, modelChoices, cardSummaries, ownedWorks, decisions, hierarchy,
-//              liveSessions, confirmIdle, handoverOpen, selfStop}}
-// 반환: {refusals, warnings, conversation: {conversation, conversationStart} | null, ownedWorks: [업무]}
-export function checkLiveSleep({home, role, session, floor, entries, owner, settings, settingsError = null,
-  self = false, callerRole = null, prior = new Map(), deps}) {
-  const refusals = [], warnings = [];
-  // 4 소유 확인
-  try { assertSessionOwner(owner, floor.pid(session)); }
-  catch (error) { refusals.push(refusal('pid-mismatch', error.message, false)); }
-  let handover = false, handoverError = null;
-  try { handover = deps.handoverOpen(home, role); } catch (error) { handoverError = error; }
-  if (handover || handoverError) {
-    refusals.push(refusal('handover-open', handoverError ? `인계 상태를 읽지 못해 재우지 않는다: ${handoverError.message}`
-      : '이 역할이 낀 인계가 진행 중이다 — 인계가 끝난 뒤 다시 시도', false));
-  }
-  // 5 깨울 수 있는가: 끌 때와 같은 조회로 대화 번호를 찾는다(조회는 던지지 않는다. 감싸는 것은 예상 밖 오류용이다).
-  let found;
-  const readSettings = () => { if (!settings) throw new Error('설정 없음'); return settings; };
-  try { found = deps.lookup({session, entries, floorName: floor.name, readSettings}); }
-  catch { found = {conversationMissing: 'error'}; }
-  const conversation = found?.conversation
-    ? {conversation: found.conversation, conversationStart: found.conversationStart} : null;
-  const five = [];
-  if (!conversation) {
-    // conversationMissingDetail: 번호는 찾았는데 저장 파일이 없어 못 정한 경우의 이유 낱말(commands/sleep.mjs sleepLookup).
-    const reason = found?.conversationMissingDetail ?? found?.conversationMissing ?? 'error';
-    const retryable = RETRYABLE.has(reason);
-    five.push(refusal('no-conversation',
-      `대화 번호를 확정하지 못해 재울 수 없다(${REASON_TEXT[reason] ?? reason}) — ${retryable ? '다시 시도하거나, ' : ''}${stopHint(role)}`,
-      false, {reason, ...(retryable ? {retryable: true} : {})}));
-  }
-  const start = launchStart(entries.filter(entry => entry.session === session));
-  const checks = wakeChecks({role, start, conversation: conversation?.conversation ?? null, settings,
-    settingsError, deps});
-  refusals.push(...sort5([...five, ...checks.confirmed]), ...checks.unsure);
-  // 6 든 일
+// 6번 묶음(든 일, --force 가능): busy → pending-cards → owned-open-works → waiting-questions → live-children.
+// 판정(checkLiveSleep)과 끄기 직전 재판정(commands/sleep.mjs)이 같은 함수를 쓴다 — 판정과 끄기 사이에 새 카드가
+// 발령되는 것처럼 든 일이 생기면 끄지 않으려는 것이다(2026-12-04 검수 0cce9d72-1).
+// 반환: {refusals, ownedWorks: [업무], waiting: [답 대기 우편]}
+export function busyChecks({role, session, floor, entries, self = false, callerRole = null, prior = new Map(), deps}) {
+  const refusals = [];
   if (!self) {
     let kind = null;
     try { kind = readStatusLine(floor.read(session)).kind; } catch { /* 화면을 못 읽으면 응답 중이라고 단정하지 않는다 */ }
@@ -337,6 +316,51 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
       prior, callerRole});
     if (children) refusals.push(children);
   }
+  return {refusals, ownedWorks, waiting};
+}
+
+// 살아 있는 역할의 4~7번 묶음.
+// ctx: {home, role, session, floor, entries, owner, settings(못 읽었으면 null), settingsError,
+//       self(자기 세션인가), callerRole, prior(Map 역할→{code, forceable}),
+//       deps: {lookup, statCwd, stored, modelChoices, cardSummaries, ownedWorks, decisions, hierarchy,
+//              liveSessions, confirmIdle, handoverOpen, selfStop}}
+// 반환: {refusals, warnings, conversation: {conversation, conversationStart} | null, ownedWorks: [업무]}
+export function checkLiveSleep({home, role, session, floor, entries, owner, settings, settingsError = null,
+  self = false, callerRole = null, prior = new Map(), deps}) {
+  const refusals = [], warnings = [];
+  // 4 소유 확인
+  try { assertSessionOwner(owner, floor.pid(session)); }
+  catch (error) { refusals.push(refusal('pid-mismatch', error.message, false)); }
+  let handover = false, handoverError = null;
+  try { handover = deps.handoverOpen(home, role); } catch (error) { handoverError = error; }
+  if (handover || handoverError) {
+    refusals.push(refusal('handover-open', handoverError ? `인계 상태를 읽지 못해 재우지 않는다: ${handoverError.message}`
+      : '이 역할이 낀 인계가 진행 중이다 — 인계가 끝난 뒤 다시 시도', false));
+  }
+  // 5 깨울 수 있는가: 끌 때와 같은 조회로 대화 번호를 찾는다(조회는 던지지 않는다. 감싸는 것은 예상 밖 오류용이다).
+  let found;
+  const readSettings = () => { if (!settings) throw new Error('설정 없음'); return settings; };
+  try { found = deps.lookup({session, entries, floorName: floor.name, readSettings}); }
+  catch { found = {conversationMissing: 'error'}; }
+  const conversation = found?.conversation
+    ? {conversation: found.conversation, conversationStart: found.conversationStart} : null;
+  const five = [];
+  if (!conversation) {
+    // conversationMissingDetail: 번호는 찾았는데 저장 파일이 없어 못 정한 경우의 이유 낱말(commands/sleep.mjs sleepLookup).
+    const reason = found?.conversationMissingDetail ?? found?.conversationMissing ?? 'error';
+    const retryable = RETRYABLE.has(reason);
+    five.push(refusal('no-conversation',
+      `대화 번호를 확정하지 못해 재울 수 없다(${REASON_TEXT[reason] ?? reason}) — ${retryable ? '다시 시도하거나, ' : ''}${stopHint(role)}`,
+      false, {reason, ...(retryable ? {retryable: true} : {})}));
+  }
+  const start = launchStart(entries.filter(entry => entry.session === session));
+  const checks = wakeChecks({role, start, conversation: conversation?.conversation ?? null, settings,
+    settingsError, deps});
+  refusals.push(...sort5([...five, ...checks.confirmed]), ...checks.unsure);
+  // 6 든 일
+  const busy = busyChecks({role, session, floor, entries, self, callerRole, prior, deps});
+  refusals.push(...busy.refusals);
+  const {ownedWorks, waiting} = busy;
   // 7 경고
   const asked = waiting.filter(letter => letter.currentSender === role);
   if (asked.length) {

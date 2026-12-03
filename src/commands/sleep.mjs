@@ -24,7 +24,9 @@ import { stopConversationFields, lookupDeps, launchStart } from "../role-convers
 import { launchIdentityOf } from "../ai-identity.mjs";
 import { confirmIdleScreen, paneInfo } from "./restart.mjs";
 import { handoverInProgress } from "../idle-roles.mjs";
-import { classifySleepTarget, checkLiveSleep, checkGoneSleep, defaultStatCwd, defaultStored } from "../sleep-check.mjs";
+import {
+  classifySleepTarget, checkLiveSleep, checkGoneSleep, busyChecks, defaultStatCwd, defaultStored,
+} from "../sleep-check.mjs";
 import { ownedOpenWorksOf, holdWorksForSleep, revertHolds } from "../sleep-hold.mjs";
 import { repoRootOf } from "../today-project-scope.mjs";
 import { autopilotState } from "../autopilot.mjs";
@@ -189,7 +191,17 @@ export function sleepOne({ home, role, floor, force = false, deps, prior = new M
       self, callerRole, prior, deps });
     if (blocks(check.refusals)) return refused(role, check.refusals, check.warnings);
     const forced = check.refusals.map(item => item.code);
-    const stopped = deps.stop({ role, session, home, floor, log, warn, beforeStop,
+    // 끄기 직전 든 일 재판정: 판정(대화 번호 조회 포함)과 끄기 사이에 새 카드가 발령되는 것처럼 든 일이 생겼으면
+    // 끄지 않는다. 원장을 다시 읽어 판정과 같은 함수(6번 묶음)를 돌린다. --force는 든 일을 넘기는 것이라 건너뛴다.
+    // 남는 틈: 이 재판정이 끝난 뒤 세션을 끄기까지(소유 PID 대조 + tmux 끄기 호출 하나)의 짧은 사이.
+    let late = null;
+    const recheck = () => {
+      if (beforeStop) beforeStop();
+      if (force) return;
+      const again = busyChecks({ role, session, floor, entries: deps.readEntries(), self, callerRole, prior, deps });
+      if (again.refusals.length) { late = again.refusals; throw new Error(again.refusals[0].message); }
+    };
+    const stopped = deps.stop({ role, session, home, floor, log, warn, beforeStop: recheck,
       selfStop: tail ? null : deps.selfStop,
       sleep: { conversation: check.conversation, forced, repoRoot,
         hold: () => deps.hold({ role, works: check.ownedWorks, entries }),
@@ -200,6 +212,8 @@ export function sleepOne({ home, role, floor, force = false, deps, prior = new M
         logPath: stopped.logPath, heldWorks: null, holdSkipped: null, warnings: check.warnings,
         windowIncomplete: null, tab: null };
     }
+    // 끄기 직전 재판정에서 든 일이 새로 걸렸다. 끄지 않았고 원장도 그대로다 — 처음 판정에서 걸린 것과 같은 거절이다.
+    if (!stopped.ok && late) return refused(role, late, check.warnings);
     // 판정 뒤 그 이름의 세대가 바뀌었다(새 시작 기록·다른 pane PID). 끄지 않았다 — 처음부터 PID가 달랐던 것과 같은 거절이다.
     if (!stopped.ok && stopped.kind === "generation-changed") {
       const refusal = { code: "pid-mismatch", forceable: false, details: {}, message: stopped.message };
