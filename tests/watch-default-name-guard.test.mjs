@@ -105,7 +105,8 @@ const OPS_NAME = 'kadan-watch';
 const TEST = {KADAN_TEST_RUN: '1'};
 
 test('X1 이름 정하기: home이 없으면 시험 표시 없는 실행은 거절하고, 시험 실행은 운영 이름이 아닌 시험용 이름을 쓴다', async () => {
-  const {watchProcessName, watchRunName} = await import('../src/watch-system.mjs');
+  const {watchProcessName} = await import('../src/watch-system.mjs');
+  const {watchRunName} = await import('../src/watch-run-name.mjs');
   const defaultHome = path.join(os.homedir(), '.kadan');
   assert.equal(watchProcessName(defaultHome), OPS_NAME);
   // home이 명시되면 지금과 같다: 기본 홈은 운영 이름, 다른 홈은 그 홈의 이름.
@@ -159,7 +160,8 @@ test('X1 운영 진입점은 home을 명시한다: kadan watch가 본체에 지�
 // ── X2의 나머지: 새로 뜬 감시기는 재시작이 넘긴 "세션 밖" PID만 중복 확인에서 건너뛴다. kadan up과 손으로 친 kadan watch는
 // 넘기는 것이 없어(빈 목록) 지금처럼 같은 이름의 프로세스가 있으면 거절한다.
 test('X2 중복 확인은 재시작이 넘긴 세션 밖 PID만 건너뛴다: 넘긴 것이 없으면 지금처럼 거절', async () => {
-  const {assertSingleWatch, outsidePidsFrom, watchProcessName} = await import('../src/watch-system.mjs');
+  const {assertSingleWatch, watchProcessName} = await import('../src/watch-system.mjs');
+  const {outsidePidsFrom} = await import('../src/watch-run-name.mjs');
   // 환경에서 읽는 목록: 없으면 빈 목록, 양의 정수만.
   assert.deepEqual(outsidePidsFrom({}), []);
   assert.deepEqual(outsidePidsFrom({KADAN_WATCH_OUTSIDE_PIDS: ''}), []);

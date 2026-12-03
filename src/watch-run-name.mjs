@@ -1,0 +1,25 @@
+// Why: 감시기 본체(runWatch)를 home 없이 부르면 프로세스 이름이 운영 감시기와 같은 "kadan-watch"가 됐다. 2026-12-04 시험 밖
+// 탐침이 그렇게 남았고, restart watch가 그것을 살아 있는 운영 감시기로 보고 새로 띄우지 않아 운영 감시가 잠시 비었다.
+// 감시기 본체가 쓸 이름은 여기서 정한다: home이 명시돼야만 그 홈의 이름(기본 홈이면 kadan-watch)을 쓴다.
+// (watch-system.mjs에 두지 않는 이유: 그 모듈을 통째로 가짜로 바꿔 넣는 시험이 있고, 거기서도 이 규칙은 그대로 돌아야 한다.)
+import { watchProcessName } from "./watch-system.mjs";
+
+const BASE_NAME = "kadan-watch";
+
+// 감시기 본체가 쓸 프로세스 이름. home은 인자가 먼저이고, 인자를 주지 않았으면(undefined) 환경(KADAN_HOME → KADAN_LITE_HOME)이다.
+// home이 없으면 운영 이름을 쓰지 않는다:
+// - 시험 실행 중(tests/run.mjs가 넣는 KADAN_TEST_RUN=1)에는 시험용 이름 "kadan-watch:test-<PID>"를 쓴다. 운영 이름과 같을 수 없다.
+// - 그 밖에는 던진다. 부르는 쪽(runWatch)은 프로세스 이름을 바꾸기 전에 이 함수를 부른다.
+export function watchRunName({ home, env = process.env, pid = process.pid } = {}) {
+  const chosen = home === undefined ? (env.KADAN_HOME || env.KADAN_LITE_HOME) : home;
+  if (chosen) return watchProcessName(chosen);
+  if (env.KADAN_TEST_RUN === "1") return `${BASE_NAME}:test-${pid}`;
+  throw new Error("감시기를 띄울 home이 없다 — runWatch에 home을 명시하라(또는 KADAN_HOME). home 없이 띄우면 운영 감시기와 같은 이름(kadan-watch)을 쓰게 된다");
+}
+
+// 재시작(kadan restart watch)이 새 감시기에게 넘기는 "kadan-watch 세션 밖의 같은 이름 프로세스" PID 목록(환경 KADAN_WATCH_OUTSIDE_PIDS,
+// 쉼표 구분). 새 감시기는 이 PID만 중복 확인에서 건너뛴다. kadan up과 손으로 친 kadan watch는 넘기는 것이 없어 빈 목록이다.
+export function outsidePidsFrom(env = process.env) {
+  return String(env.KADAN_WATCH_OUTSIDE_PIDS ?? "").split(",").map((text) => text.trim())
+    .filter((text) => /^[1-9]\d*$/.test(text)).map(Number);
+}

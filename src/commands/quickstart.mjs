@@ -226,14 +226,23 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
 // 감시기·다리 세션은 프로세스가 죽어도 마지막 화면이 남게 한다(2026-10-16). `up`이 그 화면을 저장하고 치운 뒤 다시 띄운다.
 const KEEP_DEAD_PANE = (session) => [";", "set-option", "-t", `=${session}:`, "remain-on-exit", "on"];
 
+// 감시기 세션에 넘길 환경(tmux new-session의 -e 인자). outsidePids는 kadan restart watch만 넘긴다: kadan-watch 세션 밖에 있는 같은
+// 이름 프로세스의 PID이고, 새 감시기가 그 PID만 중복 확인에서 건너뛴다. kadan up은 넘기지 않는다(지금과 같은 환경).
+export function watchSessionEnv(home, { outsidePids = [] } = {}) {
+  return ["-e", `KADAN_HOME=${home}`, "-e", paneSocketEnv(), ...(process.env.KADAN_SOCKET ? ["-e", `KADAN_SOCKET=${process.env.KADAN_SOCKET}`] : []),
+    ...(outsidePids.length ? ["-e", `KADAN_WATCH_OUTSIDE_PIDS=${outsidePids.join(",")}`] : [])];
+}
+
 // 감시기는 역할이 아니라 원장 기록 없이 tmux 세션 kadan-watch에서 돈다(사람이 띄우던 방식 그대로).
-export function startWatchSession(home) {
+// running·outsidePids는 kadan restart watch가 넘기는 선택 인자다(기본값은 지금 동작): running은 "이미 도는 감시기"로 셀 목록
+// (재시작은 kadan-watch 세션 소속만 센다), outsidePids는 새 감시기에게 넘길 세션 밖 PID.
+export function startWatchSession(home, { running = () => readWatchProcesses(spawnSync, watchProcessName(home)), outsidePids = [] } = {}) {
   const session = sessionName("watch");
   const node = process.execPath, cli = new URL("../cli.mjs", import.meta.url).pathname;
-  const env = ["-e", `KADAN_HOME=${home}`, "-e", paneSocketEnv(), ...(process.env.KADAN_SOCKET ? ["-e", `KADAN_SOCKET=${process.env.KADAN_SOCKET}`] : [])];
+  const env = watchSessionEnv(home, { outsidePids });
   return ensureWatch({
     profileExists: () => fs.existsSync(defaultProfilePath(home)),
-    running: () => readWatchProcesses(spawnSync, watchProcessName(home)),
+    running,
     alive: () => floor.alive(session),
     create: () => {
       const result = tmux(["new-session", "-d", "-s", session, "-c", new URL("../..", import.meta.url).pathname, ...env, wrapInfraEnv(`'${node}' '${cli}' watch`), ...KEEP_DEAD_PANE(session)]);

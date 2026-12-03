@@ -56,12 +56,40 @@ function defaultParentOf(pid) {
   return r.status === 0 && Number.isInteger(n) ? n : NaN;
 }
 
+// kadan-watch 세션에 속한 PID: 세션의 pane 프로세스와 그 자손. parents는 PID → 부모 PID 표. pane PID를 모르면 빈 집합이다.
+export function watchSessionPids({ panePid, parents }) {
+  const owned = new Set();
+  if (!Number.isInteger(panePid) || panePid <= 0) return owned;
+  owned.add(panePid);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [pid, parent] of parents) if (owned.has(parent) && !owned.has(pid)) { owned.add(pid); grew = true; }
+  }
+  return owned;
+}
+function defaultParentMap() {
+  const r = spawnSync("ps", ["-Ao", "pid=,ppid="], { encoding: "utf8" });
+  if (r.status !== 0 || typeof r.stdout !== "string") throw new Error("프로세스 목록 조회 실패");
+  return new Map(r.stdout.split("\n").map((line) => line.trim().split(/\s+/).map(Number)).filter(([pid, parent]) => Number.isInteger(pid) && Number.isInteger(parent)));
+}
+
 // port: 이 재시작이 쓸 대시보드 포트. 명령 본체(runRestartInfra)가 시작에서 한 번 풀어 넘기고, 새 세션을 띄우는 명령과 모든 확인
 // 요청이 그 값을 쓴다 — 설정(quickstart.json)을 다시 읽지 않는다. 그 사이 설정의 포트가 빠지거나 바뀌어도 두 시점의 값을 섞지 않는다.
 // 넘겨받지 못한 호출(시험이 이 묶음만 따로 쓰는 경우)은 처음 쓰일 때 한 번 풀어 끝까지 쓴다.
 // env·fetchFn·alive·pid는 시험이 넣는 것(포트 풀기의 환경과 연결, 세션 유무). 기본은 실제 환경·fetch·바닥이다.
-export function infraDeps(home, { port = null, env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session) } = {}) {
+// 감시기 재시작의 생존 판정은 이름만이 아니라 kadan-watch tmux 세션 소속까지 본다(같은 이름의 낯선 프로세스를 운영 감시기로 보지 않게):
+// - 끄기 전에 세션 소속 PID를 찍어 둔다(세션을 끄면 자손의 부모가 1로 바뀌어 나중에는 가릴 수 없다).
+// - 띄울 때 "이미 도는 감시기"는 세션 소속만 센다. 세션 밖의 같은 이름 프로세스는 건드리지 않고(신호 없음) PID를 새 감시기에 넘겨
+//   중복으로 보지 않게 하며, outsiders()로 알려 재시작 결과·기록에 경고가 남게 한다.
+// - 살아났는지 확인도 지금 세션 소속만 센다.
+// watchProcesses·parentMap·stopSession·startWatch도 시험이 넣는 것(프로세스 목록, 부모 표, 세션 끄기, 감시기 세션 띄우기).
+export function infraDeps(home, { port = null, env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session),
+  watchProcesses = () => readWatchProcesses(spawnSync, watchProcessName(home)), parentMap = defaultParentMap,
+  stopSession = (session) => floor.stop(session), startWatch = (options) => startWatchSession(home, options) } = {}) {
   const ops = reviveOps(home);
+  const watchSession = sessionName("watch");
+  const watchOwnedNow = () => alive(watchSession) ? watchSessionPids({ panePid: Number(pid(watchSession)), parents: parentMap() }) : new Set();
+  let watchOwnedAtStop = new Set(), watchOutsiders = [];
   const flags = {};
   let fixedPort = port;
   const requestPort = () => fixedPort ??= dashboardRequestPort({ home, flags, env });
@@ -72,25 +100,37 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     launchCmd,
     stop: (target) => {
       const session = sessionName(target);
-      if (!floor.alive(session)) return;
-      floor.stop(session);
+      if (!alive(session)) return;
+      if (target === "watch") watchOwnedAtStop = watchOwnedNow();
+      stopSession(session);
       // 대시보드는 start 기록이 있는 세션이라 stop 기록을 남긴다(감시기는 원래 기록이 없다). 멈춤 표시는 남기지 않는다.
       if (target === DASHBOARD_ROLE) appendLedger({ ...buildStopLedgerEntry({ role: target, session }), restart: true, reason: "infra-restart" }, home);
     },
     start: (target) => {
       normalizeForRevive();
-      if (target === "watch") return startWatchSession(home);
+      if (target === "watch") {
+        // 끄기 전에 찍어 둔 소속과 지금 세션 소속(끄지 못했거나 아직 살아 있는 경우)만 운영 감시기로 센다.
+        const owned = new Set([...watchOwnedAtStop, ...watchOwnedNow()]);
+        watchOutsiders = watchProcesses().filter((p) => !owned.has(p.pid)).map((p) => p.pid);
+        return startWatch({ running: () => watchProcesses().filter((p) => owned.has(p.pid)), outsidePids: watchOutsiders });
+      }
       const cmd = launchCmd();
       setCleanInfraDashboard(true);   // 재시작이 만드는 대시보드만 자식 쪽 환경 고정(사람의 up 경로는 안 건드림)
       callWithoutExit(() => cmdStart([DASHBOARD_ROLE], { cmd, hidden: true }));
       return "started";
     },
     insideTarget: (target) => insideSession(target),
+    // 이번 재시작이 본 "kadan-watch 세션 밖의 같은 이름 프로세스" PID(감시기 재시작만). 재시작 본체가 결과·기록에 경고로 싣는다.
+    outsiders: (target) => target === "watch" ? [...watchOutsiders] : [],
     // 살아 있으면 프로세스 표식(같은 표식이 안정 구간 뒤에도 보여야 성공), 아니면 null.
     verify: async (target) => {
       const session = sessionName(target);
       if (!alive(session)) return null;
-      if (target === "watch") { const procs = readWatchProcesses(spawnSync, watchProcessName(home)); return procs.length ? procs.map((p) => p.pid).sort().join(",") : null; }
+      if (target === "watch") {
+        const owned = watchOwnedNow();
+        const procs = watchProcesses().filter((p) => owned.has(p.pid));
+        return procs.length ? procs.map((p) => p.pid).sort().join(",") : null;
+      }
       // 이 재시작의 포트(명령 시작에서 푼 값)로 확인한다. 넘겨받지 못했고 풀 수도 없으면(시험 실행 중 포트 미지정) 여기서 던지고
       // 요청을 보내지 않는다.
       const port = requestPort();

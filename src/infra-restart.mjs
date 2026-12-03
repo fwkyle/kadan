@@ -76,7 +76,11 @@ export async function restartInfra({ home, target, byRole = null, deps, now = Da
       await sleep(pollMs);
     }
     if (!alive) return fail('unverified', `${Math.round(waitMs / 1000)}초 안에 살아난 것을 보지 못함`);
-    try { deps.record(entry('started')); } catch (error) { return { ok: true, code: 0, result: 'started', message: `${label} 다시 띄움(원장 기록 실패: ${error.message})` }; }
-    return { ok: true, code: 0, result: 'started', message: `${label} 다시 띄움` };
+    // 세션 밖에 같은 이름의 프로세스가 있었으면(운영 감시기로 보지 않았고 신호도 보내지 않았다) 결과와 기록에 경고로 남긴다.
+    let outsiders = [];
+    try { outsiders = deps.outsiders?.(target) ?? []; } catch { outsiders = []; }
+    const warning = outsiders.length ? ` (경고: 세션 밖 같은 이름 프로세스 PID ${outsiders.join(', ')} — 운영 ${label}로 보지 않았고 건드리지 않았습니다. 무엇인지 확인하세요)` : '';
+    try { deps.record(entry('started', outsiders.length ? { outsiders } : {})); } catch (error) { return { ok: true, code: 0, result: 'started', message: `${label} 다시 띄움(원장 기록 실패: ${error.message})${warning}` }; }
+    return { ok: true, code: 0, result: 'started', message: `${label} 다시 띄움${warning}` };
   } finally { release(); }
 }
