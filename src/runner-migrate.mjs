@@ -28,8 +28,10 @@
 //   권한 600)에 원장에 적을 사건 전체를 먼저 쓰기 → 설정 교체 → 원장 → 남은 기록 치우기다. 남은 기록을 쓰지 못하면 설정을 바꾸지
 //   않는다. 다음 이주·되돌리기 명령은 저장 잠금 안에서 원장을 다시 읽어, 그 사건이 원장에 없으면 먼저 채운다(refilled 표시, revision
 //   그대로). 정리로 지운 값·되돌리기 사건처럼 파일만 봐서는 알 수 없는 것도 이 파일에 있다. 남은 기록에는 교체 뒤 설정 파일 내용의
-//   sha256을 함께 적고, 다시 칠 때 지금 설정 파일의 sha256이 그 값과 같을 때만 그 기록으로 채운다. 다르면(교체 전에 끊겼다·그 뒤
-//   다른 쓰기가 파일을 바꿨다) 그 기록은 지금 파일의 결과가 아니므로 버리고 지금 파일 기준으로 간다.
+//   sha256을 함께 적고, 다시 칠 때 지금 설정 파일의 sha256이 그 값과 같고 그 revision의 설정 변경 사건이 원장에 하나도 없을 때만
+//   그 기록으로 채운다. 지문이 다르면(교체 전에 끊겼다·그 뒤 다른 쓰기가 파일을 바꿨다) 그 기록은 지금 파일의 결과가 아니고,
+//   그 revision에 이미 사건이 있으면(다른 명령이 같은 내용의 파일을 만들고 적혔다) 그 revision은 그 명령의 것이다 — 버리고 지금
+//   파일 기준으로 간다.
 //   남은 기록 파일이 없는데 machine.migratedFrom의 이주 사건이 원장에 없으면 검증된 백업에서 지운 값을 읽어 채우고, 백업이 없거나
 //   검증에 실패하면 채우지 않고 거절한다(지운 값 없는 사건을 만들지 않는다).
 // - 잠금 밖에서 본 조건은 저장 잠금 안에서 다시 본다: 비교 모드, 남은 기록, 지울 값.
@@ -240,8 +242,9 @@ const tidyPending = home => { try { clearPending(home); } catch { /* 다음 실�
 
 // 원장에 빠진 이주 계열 사건을 채운다(설정 파일은 건드리지 않는다, revision 그대로). 저장 잠금 안에서 원장을 다시 읽어 정하므로
 // 같은 누락을 본 두 호출이 함께 와도 한 번만 채운다. 채웠으면 그 사건의 action·revision을, 채울 것이 없으면 null을 돌려준다.
-// (1) 남은 기록 파일이 있고 그 기록의 지문(교체 뒤 설정 파일 내용의 sha256)이 지금 설정 파일과 같으면, 그 사건이 원장에 있는지 보고
-//     없으면 채운다(되돌리기·정리 사건과 지운 값이 여기에 있다). 지문이 다르거나 없으면 그 기록은 지금 파일의 결과가 아니다 — 버린다.
+// (1) 남은 기록 파일이 있고 그 기록의 지문(교체 뒤 설정 파일 내용의 sha256)이 지금 설정 파일과 같고, 그 revision의 설정 변경 사건이
+//     원장에 하나도 없으면 채운다(되돌리기·정리 사건과 지운 값이 여기에 있다). 지문이 다르거나 없으면, 또는 그 revision에 이미
+//     사건이 있으면 버린다.
 // (2) 남은 기록 파일이 없는 이주 재실행: machine.migratedFrom의 이주 사건이 원장에 없으면 검증된 백업에서 지운 값을 읽어 채운다.
 //     백업이 없거나 검증에 실패하면 거절한다. 되돌리기에서는 이 추정을 하지 않는다(백업이 상해도 되돌리기는 막지 않는다).
 function recoverGap(home, {undo, by, reason, record, readEntries}) {
@@ -253,14 +256,16 @@ function recoverGap(home, {undo, by, reason, record, readEntries}) {
     const recorded = match => (events ??= readEntries().filter(entry => entry?.kind === 'runner-settings')).some(match);
     let event = null;
     if (pending) {
-      // 남은 기록은 설정 교체 전에 쓰고, 교체 뒤 설정 파일 내용의 지문을 함께 적는다. 지금 파일의 지문이 그 값과 같을 때만 이 기록이
-      // 지금 파일을 만든 쓰기의 것이다. 다르면(교체 전에 끊겼다·그 뒤 다른 쓰기가 파일을 바꿨다·지문 없는 옛 기록) 버린다 —
-      // revision 번호나 원장만으로는 같은 번호를 가져간 다른 쓰기와 가리지 못한다.
+      // 남은 기록은 설정 교체 전에 쓰고, 교체 뒤 설정 파일 내용의 지문을 함께 적는다. 이 기록으로 채우는 조건은 둘 다다:
+      // (가) 지금 파일의 지문이 그 값과 같다 — 다르면(교체 전에 끊겼다·그 뒤 다른 쓰기가 파일을 바꿨다·지문 없는 옛 기록) 이 기록은
+      //      지금 파일의 결과가 아니다. revision 번호만으로는 같은 번호를 가져간 다른 쓰기와 가리지 못한다.
+      // (나) 그 revision의 설정 변경 사건이 원장에 하나도 없다(종류 불문) — 지문은 내용이 같은지만 보므로, 다른 명령이 바이트까지
+      //      같은 파일을 만들고 원장에 적혔으면 그 revision은 이미 그 명령의 것이다. 같은 사건이 이미 적힌 경우(중복)도 여기서 걸린다.
+      // 하나라도 어긋나면 버리고(치우고) 지금 파일 기준으로 간다.
       const {settingsSha256, ...kept} = pending;
       const mine = typeof settingsSha256 === 'string' && settingsSha256 === sha256(fs.readFileSync(settingsPath(home)));
-      if (!mine) clearPending(home);
-      else if (recorded(entry => entry.action === kept.action && entry.revision === kept.revision)) { clearPending(home); return null; }
-      else event = kept;
+      if (mine && !recorded(entry => entry.revision === kept.revision)) event = kept;
+      else clearPending(home);
     }
     if (!event && !undo && hasMachine(current)) {
       const from = current.machine.migratedFrom;
