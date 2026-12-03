@@ -112,13 +112,15 @@ test('가드: runners migrate --dry-run은 읽기로 통과하고, 값이 붙은
     error => error.exitCode === 2 && /runners migrate/.test(error.message) && /--quote "<kyle 원문>"/.test(error.message));
 });
 
-test('runners migrate: Autopilot이 꺼져 있어도 역할 세션은 --quote가 있어야 하고, 가드를 지난 원문 있는 요청도 슈퍼감독이 아니면 거절한다', () => {
+test('runners migrate: Autopilot이 꺼져 있어도 역할 세션은 --quote가 있어야 하고, 가드를 지난 원문 있는 요청도 슈퍼감독이 아니면 거절한다', async () => {
   const home = makeHome({on: false});
   // 이주 대상은 machine 칸이 없는 옛 모양 파일이다(새 설치는 처음부터 machine 칸을 둔다): 시험 홈의 파일을 옛 모양으로 되돌려 둔다.
   const file = path.join(home, 'runner-settings.json'), {machine: _machine, ...old} = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify(old));
   // 대시보드 확인은 홈 설정의 포트를 읽는다: 닫힌 포트를 적어 두고(운영 포트로 가지 않게) 읽기도 가짜를 넣는다.
   fs.writeFileSync(path.join(home, 'quickstart.json'), JSON.stringify({port: 4}));
+  const {dashboardCommand} = await import('../src/quickstart.mjs');
+  assert.equal(dashboardCommand({home, cliPath: ''}).port, '4', '이주 명령이 읽을 대시보드 포트가 닫힌 포트다(운영 포트 8790이 아니다)');
   const deps = {now: Date.now(), watchProcesses: () => [], dashboard: {alive: () => false,
     read: () => { throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1'), {code: 'ECONNREFUSED'}); }}};
   const events = [];

@@ -919,3 +919,32 @@ test('N7 저장 잠금 안에서 비교 모드를 다시 확인하고, 백업은
   assert.equal(out.removedFrom.includes('비교-a'), false);
   assert.deepEqual(out.removedFrom, Object.keys(event.removed));
 });
+test('N2 남은 기록 파일을 쓰지 못해도 원장 기록은 한다(남은 기록은 원장 기록 실패에 대비한 것이지 기록의 조건이 아니다)', () => {
+  // 남은 기록을 쓰는 임시 파일 자리에 폴더를 두어 쓰기를 실패시킨다.
+  const block = home => fs.mkdirSync(`${pendingFile(home)}.${process.pid}.tmp`);
+  const home = homeWith(opsShaped(), 'kadan-migrate-');
+  block(home);
+  assert.equal(run(home, WRITE).revision, REVISION + 1);
+  assert.deepEqual(settingsEvents(home).map(eventLine), [['migrate', REVISION + 1, false, false]]);
+  // 되돌리기·정리도 같다.
+  addLeftovers(home);
+  assert.equal(run(home, {revision: REVISION + 1, reason: '정리'}).revision, REVISION + 2);
+  assert.equal(run(home, {undo: true, revision: REVISION + 2, reason: '되돌리기'}).undone, true);
+  assert.deepEqual(settingsEvents(home).map(eventLine),
+    [['migrate', REVISION + 1, false, false], ['migrate', REVISION + 2, false, true], ['migrate-undo', REVISION + 3, false, false]]);
+});
+
+test('N3 남은 기록 파일이 있으면 백업이 상했어도 그 기록의 지운 값으로 빠진 이주 사건을 채운다(지운 값은 남은 기록에 그대로 있다)', () => {
+  const home = homeWith(opsShaped(), 'kadan-migrate-'), record = failOnce(home);
+  assert.match(attempt(home, WRITE, {record}).error?.message ?? '', /원장 쓰기 실패/);
+  assert.equal(fs.existsSync(pendingFile(home)), true);
+  assert.equal(fs.statSync(pendingFile(home)).mode & 0o777, 0o600);
+  fs.writeFileSync(backupFile(home), '');
+  const second = run(home, {revision: REVISION + 1, reason: '다시'}, {record});
+  assert.deepEqual([second.refilled, second.revision], [true, REVISION + 1]);
+  const [event] = settingsEvents(home);
+  assert.deepEqual(eventLine(event), ['migrate', REVISION + 1, true, false]);
+  assert.deepEqual(event.removed['B-x'].roles.watch, opsShaped().presets['B-x'].roles.watch, '지운 값이 실린다');
+  assert.deepEqual(Object.keys(event.removed), Object.keys(opsShaped().presets));
+  assert.equal(fs.existsSync(pendingFile(home)), false);
+});
