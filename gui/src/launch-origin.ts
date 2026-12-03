@@ -5,6 +5,8 @@ export type LaunchOrigin = {
   source: 'settings' | 'fallback' | 'override' | 'review-for' | 'resume' | 'unknown';
   fallbackIndex?: number;
   hard?: boolean;
+  // 덮어쓰기 가운데 `--as 실행기:모델`로 등록 모델을 직접 고른 것(서버 launchOrigin). 받아 두기만 하고 이름표 글자는 '덮어쓰기' 그대로다.
+  as?: boolean;
 };
 export type OriginSession = {
   role: string; profile?: string | null; launch?: LaunchOrigin | null; pidState?: string | null;

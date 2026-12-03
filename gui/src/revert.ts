@@ -4,11 +4,14 @@
 // 프리셋 통째 before/after(화면 저장·가져오기)는 둘의 차이로 바뀐 칸을 계산해 그 칸만 쓴다 — 옛 통째 값으로 덮으면 그 뒤의 무관한 변경이 사라진다.
 import {effortProblems} from './runner-draft.ts';
 import {HARD_ROLE, OPTIONAL_ROLES} from './preset-draft.ts';
+import {MACHINE_ROLES, hasMachine, isMachineRole, slotHome} from './machine-draft.ts';
 import type {Choice, RunnersData, Settings} from './pages/Runners';
 
 export type SettingsEvent = {
   t?: string; by?: string; kind?: string; action?: string; revision?: number; reason?: string;
   preset?: string; role?: string; before?: unknown; after?: unknown; fallbackBefore?: unknown;
+  // 기계 공통 자리의 변경은 preset 칸이 없고 scope가 'machine'이다(서버 runner-slots.mjs).
+  scope?: string;
 };
 type Value = Choice | Choice[] | null;
 // 값 칸(roles[role]) 또는 대체 후보 목록 칸(fallback[role])
@@ -36,13 +39,26 @@ function importedSlots(before: PresetPart, after: PresetPart): Slot[] {
   return out;
 }
 
+const MACHINE_SET_ACTIONS = ['machine-save', 'migrate', 'migrate-undo'];
+// 이 사건이 기계 공통 쪽 변경인가(프리셋 칸 없이 scope가 machine이거나, 기계 공통 한 벌의 변경).
+export const isMachineEvent = (event: SettingsEvent) =>
+  event.scope === 'machine' || MACHINE_SET_ACTIONS.includes(event.action ?? '');
+
 // 사건이 바꾼 칸. 역할 값·대체 후보·시니어 목록이 아닌 변경(즐겨찾기·프리셋 전환·차단 등)은 이유와 함께 거절한다.
-export function eventSlots(event: SettingsEvent): {slots: Slot[]} | {reason: string} {
+// 칸이 어디 사는지(프리셋/기계 공통)는 사건이 아니라 지금 설정으로 정한다(current·apply가 machine-draft의 slotHome을 쓴다):
+// scope가 machine인 사건의 다섯 자리 칸은 machine 칸이 있는 설정에서 기계 공통 쪽 변경안에 채워진다.
+// 프리셋 저장 사건(preset-import)의 다섯 자리 차이: 설정에 machine 칸이 있으면 프리셋 저장은 네 자리만 남기므로, 프리셋에 남아 있던
+// 옛 다섯 자리 키가 정리된 것은 변경이 아니다(쓰이지 않던 값이고 기계 공통 값은 그대로다) — 네 자리 차이만 센다.
+// 그 판정은 지금 설정(settings)의 machine 유무로만 한다. 사건 모양으로 추정하지 않는다: machine 칸이 없는 설정에서도 다섯 자리를
+// 모두 지우는 저장(네 자리만 든 파일 가져오기)이 있고, 그것은 실제 변경이라 모두 센다. 설정을 받지 못한 호출은 machine 칸이 없는
+// 설정으로 본다(다섯 자리 차이도 센다).
+export function eventSlots(event: SettingsEvent, settings?: Settings): {slots: Slot[]} | {reason: string} {
   const {action} = event;
   if (action === 'preset-import') {
     const {before, after} = event as {before?: PresetPart | null; after?: PresetPart | null};
     if (!before || !after) return {reason: '프리셋을 새로 만든 변경은 되돌리지 않습니다'};
-    const slots = importedSlots(before, after);
+    const fourOnly = settings !== undefined && hasMachine(settings);
+    const slots = importedSlots(before, after).filter(slot => !(fourOnly && MACHINE_ROLES.includes(slot.role)));
     return slots.length ? {slots} : {reason: '되돌릴 역할 칸이 없습니다(이름·설명만 바뀐 변경)'};
   }
   if (action === 'set' && event.role) {
@@ -52,6 +68,13 @@ export function eventSlots(event: SettingsEvent): {slots: Slot[]} | {reason: str
   }
   if (action === 'fallback' && event.role)
     return {slots: [{role: event.role, list: true, before: (event.before ?? []) as Choice[], after: (event.after ?? []) as Choice[]}]};
+  // 기계 공통 한 벌의 변경(한 벌 저장·이주·이주 되돌리기): 앞뒤 한 벌(roles·fallback)의 차이로 바뀐 칸을 읽는다.
+  // 앞뒤 한 벌이 실리지 않은 사건은 칸으로 풀 수 없으므로 아래의 "모르는 변경"과 같다.
+  if (action && MACHINE_SET_ACTIONS.includes(action)) {
+    const {before, after} = event as {before?: PresetPart | null; after?: PresetPart | null};
+    const slots = before?.roles && after?.roles ? importedSlots(before, after) : [];
+    if (slots.length) return {slots};
+  }
   return {reason: '역할 값·대체 후보가 아닌 변경은 되돌리지 않습니다'};
 }
 
@@ -61,14 +84,25 @@ export type RevertPlan =
   | {state: 'blocked'; reason: string};
 
 const current = (settings: Settings, slot: Slot): Value => {
-  const preset = settings.presets[settings.activePreset];
-  return (slot.list ? (preset?.fallback?.[slot.role] ?? []) : (preset?.roles[slot.role] ?? null)) as Value;
+  const home = slotHome(settings, slot.role);
+  return (slot.list ? (home?.fallback?.[slot.role] ?? []) : (home?.roles[slot.role] ?? null)) as Value;
 };
 
+// 기계 공통 쪽 사건을 machine 칸이 없는 설정에서 되돌리려 할 때의 이유 글.
+export const NO_MACHINE_NOTE = '기계 공통 자리의 변경입니다. 지금 설정에는 기계 공통 자리가 없습니다';
+// 비교 모드 중 되돌리기를 끄는 이유 글(편집기의 잠금 글과 같은 문구).
+export const COMPARE_LOCK_NOTE = '비교 모드 중 — 먼저 끄기';
+
 // 이 변경을 지금 되돌릴 수 있는가. saved는 서버가 준 저장된 설정, draft는 지금 변경안이다.
+// 비교 모드의 잠금: machine 칸이 없는 설정에서는 화면(편집기)이 비교 중 모든 줄을 한꺼번에 끈다 — 여기서는 보지 않는다(지금과 같다).
+// machine 칸이 있는 설정에서는 줄마다 갈리므로 여기서 본다: 기계 공통 쪽 칸만 바꾼 사건은 막지 않고, 그 밖은 같은 글로 막는다.
 export function planRevert(event: SettingsEvent, saved: Settings, draft: Settings, data: Pick<RunnersData, 'catalog' | 'roles'>): RevertPlan {
-  const found = eventSlots(event);
+  if (hasMachine(saved) && compareBlocksRevert(event, saved)) return {state: 'blocked', reason: COMPARE_LOCK_NOTE};
+  const found = eventSlots(event, saved);
   if ('reason' in found) return {state: 'blocked', reason: found.reason};
+  // 기계 공통 쪽 사건인데 지금 설정에 machine 칸이 없다(이주를 되돌린 뒤): 되돌리지 않는다. 기계 전체에서 바꾼 값을
+  // 지금 고른 프리셋 하나에만 되돌리는 변경안을 만들지 않는다.
+  if (isMachineEvent(event) && !hasMachine(saved)) return {state: 'blocked', reason: NO_MACHINE_NOTE};
   const {slots} = found, name = (role: string) => data.roles[role] ?? role;
   if (event.preset !== undefined && event.preset !== saved.activePreset)
     return {state: 'blocked', reason: `다른 프리셋(${event.preset})의 변경입니다. 지금 쓰는 프리셋은 ${saved.activePreset}입니다`};
@@ -94,8 +128,10 @@ export function planRevert(event: SettingsEvent, saved: Settings, draft: Setting
     }
   }
   const apply = (base: Settings): Settings => {
-    const next = structuredClone(base), preset = next.presets[next.activePreset];
+    const next = structuredClone(base);
     for (const slot of slots) {
+      // 이 칸이 사는 한 벌: 기계 공통 자리(machine 칸이 있을 때)는 변경안의 machine 쪽, 그 밖은 활성 프리셋.
+      const preset = slotHome(next, slot.role) as Settings['presets'][string];
       if (slot.list) {
         const list = (slot.before ?? []) as Choice[];
         const rest = {...preset.fallback};
@@ -121,11 +157,20 @@ export const REVERT_COMPARE_NOTE =
   '비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요';
 const slotStillReverted = (slot: Slot, saved: Settings, draft: Settings) =>
   sameValue(current(saved, slot), slot.after) && sameValue(current(draft, slot), slot.before) && !sameValue(slot.before, slot.after);
+// 기계 공통 쪽 칸은 세지 않는다: 비교 모드는 프리셋의 값을 잠글 뿐이고 기계 공통 쓰기는 잠그지 않는다(machine 칸이 있을 때만 갈린다).
 export const revertSaveBlock = (events: SettingsEvent[], saved: Settings, draft: Settings, compareOn: boolean): string | null =>
   compareOn && events.some(event => {
-    const found = eventSlots(event);
-    return 'slots' in found && found.slots.some(slot => slotStillReverted(slot, saved, draft));
+    const found = eventSlots(event, saved);
+    return 'slots' in found && found.slots.some(slot => !isMachineRole(saved, slot.role) && slotStillReverted(slot, saved, draft));
   }) ? REVERT_COMPARE_NOTE : null;
+
+// 비교 모드가 이 사건의 되돌리기를 막는가(줄 단위 판단). 비교가 꺼져 있으면 막지 않는다. 켜져 있으면 지금처럼 막되,
+// 바꾼 칸이 모두 기계 공통 쪽인 사건은 막지 않는다. 칸으로 풀 수 없는 사건은 지금처럼 막는다(어차피 되돌리지 않는다).
+export function compareBlocksRevert(event: SettingsEvent, saved: Settings): boolean {
+  if (!saved.compare?.enabled) return false;
+  const found = eventSlots(event, saved);
+  return !('slots' in found) || found.slots.some(slot => !isMachineRole(saved, slot.role));
+}
 
 // 되돌리기 뒤 저장 줄의 기본 이유 문구: 'N번 변경 되돌리기'(N = 그 변경이 만든 설정 버전. 여러 개를 채웠으면 'N·M번').
 export const revertReason = (events: SettingsEvent[]) => `${events.map(event => event.revision ?? '?').join('·')}번 변경 되돌리기`;
@@ -141,9 +186,10 @@ const valueText = (value: Value, empty: string) => Array.isArray(value)
   : value ? choiceText(value) : empty;
 
 // 표 한 줄의 글: 무엇을(프리셋 · 바뀐 칸) · 전 → 후. 역할 값·대체 후보가 아닌 변경은 종류 이름만 보이고 원문은 줄의 '원문'에서 본다.
-export function describeEvent(event: SettingsEvent, roles: Record<string, string>) {
+// settings는 지금 설정이다(최근 변경 표가 넘긴다): 되돌리기 판단(planRevert)과 같은 설정으로 칸을 세어 요약과 되돌리는 범위가 같다.
+export function describeEvent(event: SettingsEvent, roles: Record<string, string>, settings?: Settings | null) {
   const kind = ACTION_LABEL[event.action ?? ''] ?? event.action ?? '변경';
-  const found = eventSlots(event);
+  const found = eventSlots(event, settings ?? undefined);
   const prefix = event.preset ? `프리셋 ${event.preset} · ` : '';
   if (!('slots' in found)) return {what: `${prefix}${kind}`, change: ''};
   const label = (slot: Slot) => `${roles[slot.role] ?? slot.role}${slot.list ? (slot.role === 'senior' ? ' 목록' : ' 대체 후보') : ''}`;

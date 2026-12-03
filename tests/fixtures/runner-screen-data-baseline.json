@@ -1,0 +1,878 @@
+{
+ "stamp": "{\"name\":\"B\",\"value\":{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}}",
+ "save": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "read": {
+  "conductor": {
+   "list": [],
+   "value": "{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"}",
+   "listPart": "[]",
+   "labels": []
+  },
+  "worker": {
+   "list": [],
+   "value": "{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"}",
+   "listPart": "[]",
+   "labels": []
+  },
+  "worker-hard": {
+   "list": [
+    {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    }
+   ],
+   "value": "{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"}",
+   "listPart": "[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]",
+   "labels": [
+    "codex / gpt-t-astra / high"
+   ]
+  },
+  "reviewer": {
+   "list": [
+    {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    },
+    {
+     "runner": "claude",
+     "model": "claude-t-fable",
+     "effort": "high"
+    },
+    {
+     "runner": "agy",
+     "model": "gem-t-high"
+    }
+   ],
+   "value": "{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"}",
+   "listPart": "[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}]",
+   "labels": [
+    "codex / gpt-t-astra / high",
+    "claude / claude-t-fable / high",
+    "agy / gem-t-high"
+   ]
+  },
+  "super": {
+   "list": [],
+   "value": "{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"}",
+   "listPart": "[]",
+   "labels": []
+  },
+  "watch": {
+   "list": [
+    {
+     "runner": "codex",
+     "model": "gpt-t-m1",
+     "effort": "max"
+    },
+    {
+     "runner": "codex",
+     "model": "gpt-t-m2",
+     "effort": "max"
+    }
+   ],
+   "value": "{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"}",
+   "listPart": "[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}]",
+   "labels": [
+    "codex / gpt-t-m1 / max",
+    "codex / gpt-t-m2 / max"
+   ]
+  },
+  "senior": {
+   "list": [
+    {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    },
+    {
+     "runner": "agy",
+     "model": "gem-t-xhigh"
+    }
+   ],
+   "value": "[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}]",
+   "listPart": "[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}]",
+   "labels": [
+    "codex / gpt-t-astra / high",
+    "agy / gem-t-xhigh"
+   ]
+  },
+  "explain": {
+   "list": [],
+   "value": "{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"}",
+   "listPart": "[]",
+   "labels": []
+  },
+  "secretary": {
+   "list": [],
+   "value": "{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}",
+   "listPart": "[]",
+   "labels": []
+  }
+ },
+ "stage": {
+  "worker 값": {
+   "settings": "4148cff4459c1ccc7e90d12ee1004d916004c59f55227345537e3defe066a149",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "8c518efa9970b12e60d8175646057d676afa6c6a21eeb2e0d2e760c32a6f9daa",
+   "changed": [
+    "worker"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "reviewer 값": {
+   "settings": "9b5c807a582dd726917ab0687e82488f78b6c801e0419b6cc5bb3d1da227e418",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "b7846e5909fdbb76ce259c925530f08280a794594ead48eaeccd4c4dd715a43c",
+   "changed": [
+    "reviewer"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "worker-hard 값": {
+   "settings": "377233b34152937812644b1b2168d46577f9bc496973429aa55b383f10795bdf",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "184600b2bb5b8c63f9a9586e684f6dd22373f85c48bf934a22e79957a636796f",
+   "changed": [
+    "worker-hard"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "watch 값": {
+   "settings": "a995c84a353871effc80f24cecfadfd72a719f223d20f83f9082fea31a01067d",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"low\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "ff92c9a7425847488f26f10d7c903f624c33f16b5b0024aae4be74b0054462e4",
+   "changed": [
+    "watch"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "super 값": {
+   "settings": "e1260ca4a35a02c20e197d47f83efa8d5a580d904c9613ed44a881f85a47579c",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "a9d532207e63079cafbf953f66cbb4aa4e1791f24a5ec9b459f2f11fe86aa116",
+   "changed": [
+    "super"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "explain 값": {
+   "settings": "fd88aec57dc6c12b2171ce904de2c462661d6129b5b696d37f302a06d65b8541",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"agy\",\"model\":\"gem-t-high\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "4d5a693a472a13945ddbae17c92dbc4cea337f02fa20b2260b30fe03064367f0",
+   "changed": [
+    "explain"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "secretary 값": {
+   "settings": "a35c39d62753b956c4bf62ccecebdcdcdb294afaea4c1970177f7f2d95bc0d70",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "07565d4cb4e3b87d0381e9c79dca1b3277bc44f46afbf42134253d603321dbd8",
+   "changed": [
+    "secretary"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "watch 값(모델 안 고름)": {
+   "settings": "c7a487ab0c99ab4ce180c8721d7751b9fc35cc43184c5bcbe80fd216ed06c10b",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "bd1c0072f84e3c4c7451acaa3aa9bac8a7cdc4bb9f19becfa9974aff1da42935",
+   "changed": [
+    "watch"
+   ],
+   "emptyModel": [
+    "watch"
+   ],
+   "effort": []
+  },
+  "senior 추가": {
+   "settings": "76af9b6e7608380d7776ec09a8191275a822bb51e497cb5d5932fd215b7480cf",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"},{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "1861e8072bae6406cc3453cbdb69602e3f1b4d906623d045b047d3d6d8d8d9a6",
+   "changed": [
+    "senior"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "senior 1번 삭제": {
+   "settings": "7799d127f6529490740f6588569f90619a01cd69504aa274e98f17bd9614c619",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "10cc169ab90ac95d0c59baad263fd866a6fdd499d814818e8ec47a8358cb3f84",
+   "changed": [
+    "senior"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "senior 2번 위로": {
+   "settings": "ad4b01a03a0e9f33e800a1ee644d77e5c3b050a87c385af91f31d8dce2440f84",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"},{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "bfdee58459775ca7d7ac3080a636e4efdceac305fe8e1cef97689f4e8c5afb09",
+   "changed": [
+    "senior"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "watch 후보 추가": {
+   "settings": "0384c897416d1b78d1611273c6755e40e13093336773160b6156c7d53667df5a",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"low\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "f6e288b3c57f446ca295a7ac6e8c5f2cd83720e0b6a3ef9f955d9a070c1eeee2",
+   "changed": [
+    "watch"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "watch 후보 1번 삭제": {
+   "settings": "f548d36141a7e1539a18ff534f24effb1ff9f52a7a29fea3b9b3e2c896474294",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "2e0ffb9ce6caa60a89b888ba4771c3a28ac370bd61f365e8c67a28dae34a3000",
+   "changed": [
+    "watch"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "watch 후보 2번 고치기": {
+   "settings": "481de6792fb6f027d104e31c9f27c97abfe47d03041ca01902fa211e45c0f57b",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"high\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "82d720ec0d307ee17e1ba5d901061b1396dac44a9eb28b4a1d809eec8b03ae3a",
+   "changed": [
+    "watch"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "watch 후보 2번 위로": {
+   "settings": "f1b47f9b887c059af00a0361b3c9b0a5510f2c7aa1507740094e735dddd10518",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "3112576a573ed6979fb5fa51b3bf3d72eca2445375e45945baf34a2979f9d6ba",
+   "changed": [
+    "watch"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "super 후보 추가": {
+   "settings": "91e53fbab3401427e9d87eee9709128c7a350fdda195085bba15a3a3e64b74cd",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}],\"super\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"low\"}]}}",
+   "stamp": "b235adc53b7c993b91e6dc094d2483b1dd7566bed36f2fab22e64cb99b9683ef",
+   "changed": [
+    "super"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "explain 후보 추가": {
+   "settings": "2fba7449358d5d3c1c49802656cee5e7c5544c63b64e1302d8d762f7569822f1",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}],\"explain\":[{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}]}}",
+   "stamp": "34c736e38e2af0e16d2516f2e5915003aeb481d26c36082f18d4bfd65d26a9b8",
+   "changed": [
+    "explain"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "reviewer 후보 1번 아래로": {
+   "settings": "39d58b3230095151ff5cc4cd76c19941fa01956c3d00ca6e8d8a00d5690cc71c",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+   "stamp": "43a26497e52bbbd34a873bcdf86c1d207638ca506ae39a7f2b345556243c75f9",
+   "changed": [
+    "reviewer"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "worker-hard 후보 추가": {
+   "settings": "a062ae1ef6c135490688d1bfc5c9dfdb1e667445c42bbd88403698bdee65435c",
+   "save": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"}]}}",
+   "stamp": "e547c502390c0070eea2bd55a8f35c4c78d33c2dae75872145a0fbdcc5b26dd1",
+   "changed": [
+    "worker-hard"
+   ],
+   "emptyModel": [],
+   "effort": []
+  },
+  "secretary 후보 추가(거절)": {
+   "error": "비서 자리에는 대체 후보를 둘 수 없습니다."
+  },
+  "watch 후보 9번 삭제(거절)": {
+   "error": "없는 후보 번호입니다."
+  }
+ },
+ "clear": {
+  "worker-hard": {
+   "settings": "119f46935f4035cbcf21af47eeef0b091120c478b10ff05ea439b259f2ce1f9a",
+   "save": "7f5eeedf1c269f3d7bb4ef1dc886c089516ca81c760d864b70133d9f74e27d7f",
+   "changed": [
+    "worker-hard"
+   ]
+  },
+  "secretary": {
+   "settings": "1269f93e0a85c0164400fbad8b4d12e29d248a079c01b592327530b952a854ba",
+   "save": "8f2e4130cf35fe22e2e3dbd609d67a0fbcec0f28ca33aaa87804e0523d2db657",
+   "changed": [
+    "secretary"
+   ]
+  },
+  "super": {
+   "error": "비울 수 없는 역할입니다."
+  },
+  "watch": {
+   "error": "비울 수 없는 역할입니다."
+  }
+ },
+ "registered": {
+  "value": "73c54fd74c5b9067b3e6df04a099f08bec1710402c52c7353bc7ec920c01ac81",
+  "list": "442da0637ae39c5a79fb2149b1c2d186438069447ee191d639cbabbbf735bce6"
+ },
+ "follow": [
+  125,
+  125,
+  121
+ ],
+ "reason": [
+  "대시보드 표에서 변경: 감시 AI, 작업자",
+  "직접 적음"
+ ],
+ "revert": {
+  "set worker": {
+   "slots": {
+    "slots": [
+     {
+      "role": "worker",
+      "list": false,
+      "before": {
+       "runner": "claude",
+       "model": "claude-t-sonnet",
+       "effort": "high"
+      },
+      "after": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "medium"
+      }
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 작업자",
+    "change": "claude / claude-t-sonnet / high → claude / claude-t-opus / medium"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "worker"
+    ]
+   },
+   "applied": "d1bcf7b1199db27af297ade1b279b1f4ca9d46260490391aa6233405fe295084",
+   "appliedSave": "605246a5c59920cab24b209dc7878c6c4d4428b6c765ac4906f7d1c878728c2f",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "set watch": {
+   "slots": {
+    "slots": [
+     {
+      "role": "watch",
+      "list": false,
+      "before": {
+       "runner": "codex",
+       "model": "gpt-t-terra",
+       "effort": "medium"
+      },
+      "after": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "low"
+      }
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 감시 AI",
+    "change": "codex / gpt-t-terra / medium → codex / gpt-t-luna / low"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "watch"
+    ]
+   },
+   "applied": "d1bcf7b1199db27af297ade1b279b1f4ca9d46260490391aa6233405fe295084",
+   "appliedSave": "605246a5c59920cab24b209dc7878c6c4d4428b6c765ac4906f7d1c878728c2f",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "set super": {
+   "slots": {
+    "slots": [
+     {
+      "role": "super",
+      "list": false,
+      "before": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "medium"
+      },
+      "after": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "high"
+      }
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 슈퍼감독",
+    "change": "claude / claude-t-opus / medium → codex / gpt-t-sol / high"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "super"
+    ]
+   },
+   "applied": "d1bcf7b1199db27af297ade1b279b1f4ca9d46260490391aa6233405fe295084",
+   "appliedSave": "605246a5c59920cab24b209dc7878c6c4d4428b6c765ac4906f7d1c878728c2f",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "set secretary": {
+   "slots": {
+    "slots": [
+     {
+      "role": "secretary",
+      "list": false,
+      "before": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "medium"
+      },
+      "after": {
+       "runner": "codex",
+       "model": "gpt-t-astra",
+       "effort": "high"
+      }
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 비서",
+    "change": "codex / gpt-t-luna / medium → codex / gpt-t-astra / high"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "secretary"
+    ]
+   },
+   "applied": "d1bcf7b1199db27af297ade1b279b1f4ca9d46260490391aa6233405fe295084",
+   "appliedSave": "605246a5c59920cab24b209dc7878c6c4d4428b6c765ac4906f7d1c878728c2f",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "set senior(목록)": {
+   "slots": {
+    "slots": [
+     {
+      "role": "senior",
+      "list": false,
+      "before": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       }
+      ],
+      "after": [
+       {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       }
+      ]
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 시니어",
+    "change": "1. codex / gpt-t-astra / high; 2. agy / gem-t-xhigh → 1. agy / gem-t-xhigh"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "senior"
+    ]
+   },
+   "applied": "d1bcf7b1199db27af297ade1b279b1f4ca9d46260490391aa6233405fe295084",
+   "appliedSave": "605246a5c59920cab24b209dc7878c6c4d4428b6c765ac4906f7d1c878728c2f",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "fallback watch": {
+   "slots": {
+    "slots": [
+     {
+      "role": "watch",
+      "list": true,
+      "before": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m1",
+        "effort": "max"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       }
+      ],
+      "after": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       }
+      ]
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 감시 AI 대체 후보",
+    "change": "1. codex / gpt-t-m1 / max; 2. codex / gpt-t-m2 / max → 1. codex / gpt-t-m2 / max"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "watch"
+    ]
+   },
+   "applied": "d1bcf7b1199db27af297ade1b279b1f4ca9d46260490391aa6233405fe295084",
+   "appliedSave": "605246a5c59920cab24b209dc7878c6c4d4428b6c765ac4906f7d1c878728c2f",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "fallback reviewer": {
+   "slots": {
+    "slots": [
+     {
+      "role": "reviewer",
+      "list": true,
+      "before": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-high"
+       }
+      ],
+      "after": [
+       {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-high"
+       }
+      ]
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 검수자 대체 후보",
+    "change": "1. codex / gpt-t-astra / high; 2. claude / claude-t-fable / high; 3. agy / gem-t-high → 1. claude / claude-t-fable / high; 2. codex / gpt-t-astra / high; 3. agy / gem-t-high"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "reviewer"
+    ]
+   },
+   "applied": "d1bcf7b1199db27af297ade1b279b1f4ca9d46260490391aa6233405fe295084",
+   "appliedSave": "605246a5c59920cab24b209dc7878c6c4d4428b6c765ac4906f7d1c878728c2f",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "fallback super": {
+   "slots": {
+    "slots": [
+     {
+      "role": "super",
+      "list": true,
+      "before": [],
+      "after": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "low"
+       }
+      ]
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 슈퍼감독 대체 후보",
+    "change": "없음 → 1. codex / gpt-t-astra / low"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "super"
+    ]
+   },
+   "applied": "d1bcf7b1199db27af297ade1b279b1f4ca9d46260490391aa6233405fe295084",
+   "appliedSave": "605246a5c59920cab24b209dc7878c6c4d4428b6c765ac4906f7d1c878728c2f",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "set worker-hard --clear(대체 후보 함께)": {
+   "slots": {
+    "slots": [
+     {
+      "role": "worker-hard",
+      "list": false,
+      "before": {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      "after": null
+     },
+     {
+      "role": "worker-hard",
+      "list": true,
+      "before": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      ],
+      "after": []
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 어려운 일 작업자, 어려운 일 작업자 대체 후보",
+    "change": "어려운 일 작업자: claude / claude-t-fable / high → 없음 / 어려운 일 작업자 대체 후보: 1. codex / gpt-t-astra / high → 없음"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "worker-hard"
+    ]
+   },
+   "applied": "1994df60b8c4e647b944287c27cd91a668ca0852689fe0f470aa7dc71b137ebd",
+   "appliedSave": "182b95e7f6d5e874c5e870df8cfe05639a2f250166b6821113e39a44f53ee2a6",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "프리셋 저장(통째)": {
+   "slots": {
+    "slots": [
+     {
+      "role": "watch",
+      "list": false,
+      "before": {
+       "runner": "codex",
+       "model": "gpt-t-terra",
+       "effort": "medium"
+      },
+      "after": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "low"
+      }
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 감시 AI",
+    "change": "codex / gpt-t-terra / medium → codex / gpt-t-luna / low"
+   },
+   "plan": {
+    "state": "ready",
+    "roles": [
+     "watch"
+    ]
+   },
+   "applied": "d1bcf7b1199db27af297ade1b279b1f4ca9d46260490391aa6233405fe295084",
+   "appliedSave": "605246a5c59920cab24b209dc7878c6c4d4428b6c765ac4906f7d1c878728c2f",
+   "again": "filled",
+   "blockCompareOn": "비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요",
+   "blockCompareOff": null
+  },
+  "프리셋 새로 만듦": {
+   "slots": {
+    "reason": "프리셋을 새로 만든 변경은 되돌리지 않습니다"
+   },
+   "describe": {
+    "what": "프리셋 새것 · 프리셋 저장",
+    "change": ""
+   },
+   "plan": {
+    "state": "blocked",
+    "reason": "프리셋을 새로 만든 변경은 되돌리지 않습니다"
+   }
+  },
+  "다른 프리셋의 변경": {
+   "slots": {
+    "slots": [
+     {
+      "role": "watch",
+      "list": false,
+      "before": {
+       "runner": "codex",
+       "model": "gpt-t-terra",
+       "effort": "medium"
+      },
+      "after": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "low"
+      }
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B-x · 감시 AI",
+    "change": "codex / gpt-t-terra / medium → codex / gpt-t-luna / low"
+   },
+   "plan": {
+    "state": "blocked",
+    "reason": "다른 프리셋(B-x)의 변경입니다. 지금 쓰는 프리셋은 B입니다"
+   }
+  },
+  "즐겨찾기": {
+   "slots": {
+    "reason": "역할 값·대체 후보가 아닌 변경은 되돌리지 않습니다"
+   },
+   "describe": {
+    "what": "즐겨찾기",
+    "change": ""
+   },
+   "plan": {
+    "state": "blocked",
+    "reason": "역할 값·대체 후보가 아닌 변경은 되돌리지 않습니다"
+   }
+  },
+  "모르는 동작": {
+   "slots": {
+    "reason": "역할 값·대체 후보가 아닌 변경은 되돌리지 않습니다"
+   },
+   "describe": {
+    "what": "machine-like-unknown",
+    "change": ""
+   },
+   "plan": {
+    "state": "blocked",
+    "reason": "역할 값·대체 후보가 아닌 변경은 되돌리지 않습니다"
+   }
+  },
+  "그 뒤에 또 바뀜": {
+   "slots": {
+    "slots": [
+     {
+      "role": "watch",
+      "list": false,
+      "before": {
+       "runner": "codex",
+       "model": "gpt-t-terra",
+       "effort": "medium"
+      },
+      "after": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "low"
+      }
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 감시 AI",
+    "change": "codex / gpt-t-terra / medium → codex / gpt-t-luna / low"
+   },
+   "plan": {
+    "state": "blocked",
+    "reason": "그 뒤에 감시 AI 칸이 또 바뀌어 이전 값으로 돌릴 수 없습니다"
+   }
+  },
+  "비울 수 없는 자리의 이전 값 없음": {
+   "slots": {
+    "slots": [
+     {
+      "role": "watch",
+      "list": false,
+      "before": null,
+      "after": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "low"
+      }
+     }
+    ]
+   },
+   "describe": {
+    "what": "프리셋 B · 감시 AI",
+    "change": "없음 → codex / gpt-t-luna / low"
+   },
+   "plan": {
+    "state": "blocked",
+    "reason": "감시 AI 자리는 비울 수 없습니다"
+   }
+  }
+ },
+ "revertReason": "5·9·?번 변경 되돌리기",
+ "origin": {
+  "worker": "떠 있는 3개 · 설정 1 · 대체 2번 1 · 덮어쓰기 1",
+  "worker-hard": "떠 있는 1개 · 설정 1",
+  "reviewer": "떠 있는 3개 · 검수 지정 1 · 다시 띄움 1 · 기록 없음 1",
+  "super": "떠 있는 1개 · 덮어쓰기 1",
+  "watch": null,
+  "conductor": null
+ }
+}
