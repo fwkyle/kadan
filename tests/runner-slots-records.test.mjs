@@ -128,14 +128,15 @@ const at = minutesAgo => new Date(now - minutesAgo * 60_000).toISOString();
 
 test('E12 감시기 주기 기록: 새 코드의 기록에는 "기계 공통 읽기" 단계가 숫자로 실려 주기 상태 읽기로 나오고, 옛 기록은 표시 없음으로 읽힌다', async () => {
   const runtime = captureRuntimeVersion();
-  assert.equal(runtime.runnerSlots, 1);
+  // F13(PR 2): 기계 공통 쓰기와 옛 화면의 다섯 자리 저장 거절이 붙어 단계가 2가 됐다.
+  assert.equal(runtime.runnerSlots, 2);
   const {RUNNER_SLOTS_LEVEL, slotsLevelOf} = await import('../src/runner-slots.mjs');
-  assert.equal(RUNNER_SLOTS_LEVEL, 1);
+  assert.equal(RUNNER_SLOTS_LEVEL, 2);
   const worker = {pid: 7, startedAt: at(600)};
   // 감시기가 실제로 쓰는 길: 시작 때 잡은 runtime을 주기 기록에 싣고(buildCycleEntry), 상태 읽기(cycleStatus)가 허용 칸으로 낸다.
   const fresh = cycleStatus([{...buildCycleEntry({runtime, pid: 7, hierarchyPath: '/h.json', judge: true}), t: at(2)}], worker, now);
-  assert.equal(fresh.settings.runtime.runnerSlots, 1);
-  assert.equal(slotsLevelOf(fresh.settings.runtime), 1);
+  assert.equal(fresh.settings.runtime.runnerSlots, 2);
+  assert.equal(slotsLevelOf(fresh.settings.runtime), 2);
   // 옛 코드가 남긴 기록: 시작 커밋 묶음에 단계 칸이 없거나, 묶음 자체가 없다.
   const oldRuntime = {commit: 'a'.repeat(40), dirty: false, startedAt: at(600)};
   const old = cycleStatus([{...buildCycleEntry({runtime: oldRuntime, pid: 7, hierarchyPath: '/h.json', judge: true}), t: at(2)}], worker, now);
@@ -152,6 +153,6 @@ test('E12 대시보드 요약 응답의 runtime에도 같은 단계 칸이 나�
   const f = dashboardFixture({count: 3});
   const runtime = captureRuntimeVersion();
   const summary = createDashboardSummaryReader(f.home, {runtime, listSessions: () => []})();
-  assert.equal(summary.runtime.runnerSlots, 1);
+  assert.equal(summary.runtime.runnerSlots, 2);
   assert.equal(summary.runtime.commit, runtime.commit);
 });

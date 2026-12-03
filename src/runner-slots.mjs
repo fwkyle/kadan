@@ -6,6 +6,8 @@
 // - 가르는 기준은 "그 자리에 값이 있는가"가 아니라 "machine 칸이 있는가"다. 값으로 가르면 machine에서 꺼 둔(비워 둔) 설명 AI가
 //   프리셋에 남은 옛 값으로 되살아난다.
 // - machine 칸을 만드는 코드는 아직 없다(이주 명령·새 설치는 뒤 PR). 운영 파일에는 machine이 없으므로 동작은 바뀌지 않는다.
+// - 쓰기도 같은 기준이다(PR 2): machine 칸이 있으면 다섯 자리 쓰기는 machine으로 가고 프리셋 저장·가져오기·내보내기·복제는 네 자리만
+//   다룬다. 없으면 모든 쓰기가 지금과 같다. 이 파일에는 그 판정(어디에 쓰는가, 프리셋 한 벌에서 무엇을 빼는가)만 둔다.
 // - 감독·작업자·어려운 일 작업자·검수자 네 자리는 늘 프리셋에서 읽는다.
 // 다른 모듈을 불러오지 않는다(runner-settings.mjs와 runtime-version.mjs가 이 파일을 쓴다).
 
@@ -13,11 +15,12 @@ export const MACHINE_ROLES = ['super', 'watch', 'senior', 'explain', 'secretary'
 // 대체 후보 목록이 있는 기계 공통 자리. 시니어·비서는 대체 후보가 없다.
 export const MACHINE_FALLBACK_ROLES = ['super', 'watch', 'explain'];
 
-// 이 코드가 machine 칸을 어디까지 다루는가(숫자 단계). 1 = 읽는다. 쓰기·화면 저장 거절이 붙는 PR이 2·3으로 올리고,
+// 이 코드가 machine 칸을 어디까지 다루는가(숫자 단계). 1 = 읽는다. 2 = machine에 쓰고, 옛 화면이 다섯 자리를 실어 보낸 프리셋 저장을
+// 거절한다(서버 쪽). 화면 저장이 붙는 PR이 3으로 올리고,
 // 이주 명령은 떠 있는 감시기·대시보드의 단계가 필요한 값 이상일 때만 machine을 만든다. 참/거짓이 아닌 이유: 읽기만 아는
 // 코드로 떠 있는 대시보드가 "안다"로 통과하면 그 화면의 저장이 프리셋 한 벌을 통째로 바꾼다.
 // 시작 커밋 묶음(runtime-version.mjs)에 실려 감시기 주기 기록과 대시보드 요약 응답에 같은 칸(runnerSlots)으로 나간다.
-export const RUNNER_SLOTS_LEVEL = 1;
+export const RUNNER_SLOTS_LEVEL = 2;
 // 주기 기록·요약 응답의 runtime에서 단계를 읽는다. 옛 코드가 남긴 기록(칸 없음)과 숫자 단계가 아닌 값은 0(표시 없음)이다.
 export const slotsLevelOf = runtime =>
   Number.isInteger(runtime?.runnerSlots) && runtime.runnerSlots > 0 ? runtime.runnerSlots : 0;
@@ -87,3 +90,27 @@ export function leftoverWarning(settings) {
   return `프리셋 ${left.map(item => `${item.preset}(${item.slots.join(', ')})`).join(' · ')}에 기계 공통 자리 값이 남아 있다 — `
     + '쓰이지 않는다(슈퍼감독·감시 AI·시니어·설명 AI·비서는 machine 칸에서 읽는다)';
 }
+
+// ── 쓰기 쪽 판정(PR 2). 값 검사·저장은 runner-settings.mjs·runner-machine.mjs가 한다.
+// 이 자리의 쓰기가 machine으로 가는가. machine 칸이 있고 다섯 자리 중 하나면 machine 객체를, 아니면 null(지금처럼 프리셋에 쓴다)을 돌려준다.
+// 기계 공통 자리에 프리셋 이름을 주면 거절한다: 그 값은 어느 프리셋에도 살지 않는다. 부르는 쪽은 새 프리셋을 만들기 전에 이 함수를 부른다.
+export function machineWriteHome(settings, role, preset) {
+  if (!hasMachine(settings) || !MACHINE_ROLES.includes(role)) return null;
+  if (preset != null)
+    throw new Error(`기계 공통 자리(${role})는 프리셋을 받지 않는다 — --preset 없이 쓴다(슈퍼감독·감시 AI·시니어·설명 AI·비서는 설정의 machine 칸에 산다)`);
+  assertMachineShape(settings.machine);
+  return settings.machine;
+}
+
+// 프리셋 한 벌(roles·fallback)에 든 기계 공통 자리의 이름. 값은 자리 이름, 대체 후보는 '<자리> 대체 후보'.
+export function machineSlotsIn(preset) {
+  return [...MACHINE_ROLES.filter(role => preset?.roles?.[role] != null),
+    ...MACHINE_ROLES.filter(role => preset?.fallback?.[role] != null).map(role => `${role} 대체 후보`)];
+}
+// 프리셋 한 벌에서 기계 공통 자리(값·대체 후보)를 뺀 새 객체. 다른 칸(label)과 fallback 칸의 유무는 그대로다.
+export function withoutMachineSlots(preset) {
+  const others = source => Object.fromEntries(Object.entries(source ?? {}).filter(([role]) => !MACHINE_ROLES.includes(role)));
+  return {...preset, roles: others(preset.roles), ...(preset.fallback !== undefined ? {fallback: others(preset.fallback)} : {})};
+}
+// machine 칸이 있는 파일에서 프리셋이 다루는 네 자리만 남긴다(내보내기·복제). machine이 없으면 받은 그대로다.
+export const presetSlotsOnly = (settings, preset) => hasMachine(settings) ? withoutMachineSlots(preset) : preset;

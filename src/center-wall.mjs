@@ -34,6 +34,8 @@ import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {previewAfterSettingsChange,settingsBefore} from './relaunch-preview.mjs';
 import {addPreset,changedRunnerFields,editFallback,readSettings,removePreset,removeRunnerModel,renamePreset,seniorList,setActivePreset,setFallback,setFavorites,setRole,setSeniors,setRunner,setRunnerModel} from './runner-settings.mjs';
 import {listRunnerModels} from './runner-model-list.mjs';
+import {saveMachine} from './runner-machine.mjs';
+import {slotHome} from './runner-slots.mjs';
 import {compareState, setCompare} from './runner-compare.mjs';
 import {setIdleHours} from './idle-roles-setting.mjs';
 import {compareReport} from './compare-report.mjs';
@@ -250,7 +252,7 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
   }
   if(req.method!=='POST'||![
     '/ask','/secretary/start','/roles/restart','/cards/update','/cards/create','/decisions/answer',
-    '/runners/compare','/runners/set','/runners/preset-save','/runners/preset','/runners/fallback','/runners/favorite',
+    '/runners/compare','/runners/set','/runners/preset-save','/runners/machine-save','/runners/preset','/runners/fallback','/runners/favorite',
     '/runners/preset-add','/runners/preset-rename','/runners/preset-remove','/runners/preset-import','/runners/preset-export',
     '/runners/runner','/runners/model-add','/runners/model-remove','/runners/models-list','/runners/idle-hours','/api/autopilot/repos',
     ...['create','update','link','unlink','execute','mail','complete','cancel','reopen'].map(x=>'/works/'+x),
@@ -343,9 +345,11 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
      if(op==='add'&&!f.model)throw new Error('추가할 모델을 고르세요');
      const current=readSettings(home);
      if(!current)throw new Error('실행 모델 설정이 없다 — kadan runners init 먼저');
-     const preset=current.presets[current.activePreset];
+     // 고칠 목록은 그 자리의 집에서 읽는다: machine 칸이 있으면 다섯 자리는 기계 공통 목록, 없으면 지금처럼 활성 프리셋(runner-slots.mjs).
+     // 프리셋에 남은 옛 목록을 고쳐 machine에 쓰지 않게 한다. 저장도 같은 갈래로 간다(setSeniors·setFallback).
+     const slot=slotHome(current,f.role);
      // 시니어는 폴백이 아니라 등록 목록(최대 2명)이다. 같은 추가·삭제·위로·아래로 조작을 쓰되 senior 칸에 저장한다.
-     const items=editFallback(f.role==='senior'?seniorList(preset.roles.senior):preset.fallback?.[f.role]??[],{op,index,item:{runner:f.runner,model:f.model,effort:f.effort||undefined}});
+     const items=editFallback(f.role==='senior'?seniorList(slot.roles.senior):slot.fallback[f.role]??[],{op,index,item:{runner:f.runner,model:f.model,effort:f.effort||undefined}});
      if(f.role==='senior')return setSeniors(home,{items,...meta});
      return setFallback(home,{role:f.role,items,...meta});
     };
@@ -376,10 +380,17 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     const presetSave = () => {
       let preset;
       try { preset = JSON.parse(f.value); } catch { throw new Error('프리셋은 JSON 글이어야 한다'); }
+      // machine 칸이 있는 파일에 다섯 자리가 든 한 벌이 오면 거절한다(옛 화면이 보낸 것 — 조용히 버리면 고친 값을 잃는다).
       return importPreset(home, {
         data: {format: EXPORT_FORMAT, version: EXPORT_VERSION, preset: {...preset, name: f.preset}},
-        replace: true, ...meta,
+        replace: true, machineSlots: 'reject', ...meta,
       });
+    };
+    // 기계 공통 한 벌 저장(machine 칸이 있는 파일에서만): 다섯 자리와 그 대체 후보를 한 번에 받는다. 비교 잠금이 없다(runner-machine.mjs).
+    const machineSave = () => {
+      let value;
+      try { value = JSON.parse(f.value); } catch { throw new Error('기계 공통 한 벌은 JSON 글이어야 한다'); }
+      return saveMachine(home, {value, ...meta});
     };
     // 가져오기: 파일 글을 CLI import와 같은 importPreset에 넘긴다. 같은 이름은 replace='1'(명시)일 때만 교체한다.
     const presetImport = () => {
@@ -391,6 +402,7 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     // 저장 뒤 "다시 띄워야 할 살아 있는 작업자·검수자"를 응답 데이터에 싣는다(CLI와 같은 계산, 화면 표시는 아직 없다).
     const settingsWas = settingsBefore(home);
     const next = url.pathname === '/runners/preset-save' ? presetSave()
+      : url.pathname === '/runners/machine-save' ? machineSave()
       : url.pathname === '/runners/preset-add' ? addPreset(home, {name: f.preset, from: f.from || undefined, ...meta})
       : url.pathname === '/runners/preset-rename' ? renamePreset(home, {from: f.from, to: f.preset, ...meta})
       : url.pathname === '/runners/preset-remove' ? removePreset(home, {name: f.preset, ...meta})
@@ -409,6 +421,8 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     const relaunch = previewAfterSettingsChange(home, settingsWas, {floor, readEntries: readLedgerIncremental});
     saved('/?runnersSaved='+next.revision+'#runner-settings',{
       revision: next.revision, warnings: next.warnings ?? [], ...(next.imported ? {imported: next.imported, next: next.next} : {}),
+      // 가져오기가 걸러 낸 기계 공통 자리(machine 칸이 있는 파일에서만 실린다).
+      ...(next.dropped ? {dropped: next.dropped} : {}),
       ...(relaunch ? {relaunchPreview: relaunch} : {}),
     });return true;
    }
