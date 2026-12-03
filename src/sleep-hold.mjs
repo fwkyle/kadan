@@ -33,7 +33,8 @@ function userTurnKeys({home, works, entries, now}) {
   const candidates = works.filter(work => isUserActor(work.turnOwner));
   if (!candidates.length) return new Set();
   const summaries = new CardStore(home).listSummaries().map(card => ({...card, history: card.history ?? []}));
-  const cards = new Map(buildCardCenter({cards: summaries, entries, tree: [], runtimeKnown: false, now}).cards.map(card => [card.key, card]));
+  const center = buildCardCenter({cards: summaries, entries, tree: [], runtimeKnown: false, now});
+  const cards = new Map(center.cards.map(card => [card.key, card]));
   const linked = work => (work.executions ?? []).map(link => cards.get(link.key)).filter(Boolean);
   return new Set(candidates.filter(work => turnState(work, linked(work)) === 'current').map(work => work.key));
 }
@@ -45,7 +46,8 @@ function failureReason(store, key, expected) {
 
 // 재울 때: works(ownedOpenWorksOf가 돌려준 것)를 보류로 돌린다. 던지지 않는다.
 // 반환: {held: [{key, revision}], skipped: [{key, reason: user-turn|changed|error}]}
-export function holdWorksForSleep({home, role, works, entries, now = Date.now(), by = resolveLedgerBy(), store = new WorkStore(home)}) {
+export function holdWorksForSleep({home, role, works, entries, now = Date.now(), by = resolveLedgerBy(),
+  store = new WorkStore(home)}) {
   const held = [], skipped = [];
   if (!works.length) return {held, skipped};
   let userTurn;
@@ -54,7 +56,8 @@ export function holdWorksForSleep({home, role, works, entries, now = Date.now(),
   for (const work of works) {
     if (userTurn.has(work.key)) { skipped.push({key: work.key, reason: 'user-turn'}); continue; }
     try {
-      const saved = store.change(work.key, 'update', {status: 'hold'}, {revision: work.revision, by, note: holdNote(role)});
+      const saved = store.change(work.key, 'update', {status: 'hold'},
+        {revision: work.revision, by, note: holdNote(role)});
       held.push({key: work.key, revision: saved.revision});
     } catch { skipped.push({key: work.key, reason: failureReason(store, work.key, work.revision)}); }
   }
@@ -76,7 +79,8 @@ export function revertHolds({home, role, held, by = resolveLedgerBy(), store = n
 
 // 깨울 때: 마지막 stop의 sleepHeldWorks에 적힌 업무만 본다. 던지지 않는다.
 // entries는 부르는 쪽이 풀기 직전에 다시 읽은 원장이어야 한다(그 사이 확정된 인계를 실효 owner에 반영한다).
-// 반환: {unheld: [key], skipped: [{key, reason: not-held|owner-changed|changed|missing|error, revision?, status?(not-held만)}]}
+// 반환: {unheld: [key], skipped: [{key, reason, revision?, status?(not-held만)}]}
+//   reason: not-held | owner-changed | changed | missing | error
 // 판정 순서는 "보류 아님 → owner 바뀜 → revision 달라짐"이다. owner를 바꾸면 revision도 오르므로 revision을 먼저 보면 owner-changed가 나올 수 없다.
 export function unholdWorksAfterWake({home, role, held, entries, by = resolveLedgerBy(), store = new WorkStore(home)}) {
   const unheld = [], skipped = [];
@@ -88,9 +92,18 @@ export function unholdWorksAfterWake({home, role, held, entries, by = resolveLed
   for (const item of list) {
     const work = latest.get(item.key);
     if (!work) { skipped.push({key: item.key, reason: 'missing'}); continue; }
-    if (work.status !== 'hold') { skipped.push({key: item.key, reason: 'not-held', revision: work.revision, status: work.status}); continue; }
-    if (withEffectiveOwner(work, entries).owner !== role) { skipped.push({key: item.key, reason: 'owner-changed', revision: work.revision}); continue; }
-    if (work.revision !== item.revision) { skipped.push({key: item.key, reason: 'changed', revision: work.revision}); continue; }
+    if (work.status !== 'hold') {
+      skipped.push({key: item.key, reason: 'not-held', revision: work.revision, status: work.status});
+      continue;
+    }
+    if (withEffectiveOwner(work, entries).owner !== role) {
+      skipped.push({key: item.key, reason: 'owner-changed', revision: work.revision});
+      continue;
+    }
+    if (work.revision !== item.revision) {
+      skipped.push({key: item.key, reason: 'changed', revision: work.revision});
+      continue;
+    }
     try {
       store.change(item.key, 'update', {status: 'open'}, {revision: work.revision, by, note: unholdNote(role)});
       unheld.push(item.key);

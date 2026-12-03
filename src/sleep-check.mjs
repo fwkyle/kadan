@@ -44,14 +44,19 @@ const stopHint = role => `다시 열 수 없어도 끄려면 kadan stop ${role}`
 // 1·2번 묶음. 반환: {kind: 'refused', refusal} | {kind: 'asleep', stop} | {kind: 'gone', last} | {kind: 'alive', owner}
 // 세션이 살아 있는지는 floor.alive 한 번으로 본다. 못 읽으면 던진다(부르는 쪽이 실패로 돌려준다).
 export function classifySleepTarget({role, session, floor, entries}) {
-  if (TARGETS.includes(role)) return {kind: 'refused', refusal: refusal('infrastructure', `기반 프로세스는 재울 수 없다: ${role}`, false)};
+  if (TARGETS.includes(role)) {
+    return {kind: 'refused', refusal: refusal('infrastructure', `기반 프로세스는 재울 수 없다: ${role}`, false)};
+  }
   let owner;
   try { owner = sessionOwner(entries, session, role); }
   catch (error) { return {kind: 'refused', refusal: refusal('unknown-role', error.message, false)}; }
   if (!entries.some(entry => entry?.kind === 'start' && entry.session === session)) {
     return {kind: 'refused', refusal: refusal('unknown-role', `세션 없음: ${session}`, false)};
   }
-  if (floor.name !== 'tmux') return {kind: 'refused', refusal: refusal('non-tmux', '잠재우기는 tmux 바닥에서만 쓴다(다시 열기가 tmux만 지원한다)', false)};
+  if (floor.name !== 'tmux') {
+    return {kind: 'refused',
+      refusal: refusal('non-tmux', '잠재우기는 tmux 바닥에서만 쓴다(다시 열기가 tmux만 지원한다)', false)};
+  }
   const last = entries.findLast(entry => isLifecycle(entry) && entry.session === session);
   if (floor.alive(session)) return {kind: 'alive', owner};
   if (isSleepStop(last)) return {kind: 'asleep', stop: last};
@@ -65,7 +70,8 @@ function wakeChecks({role, start, conversation, settings, settingsError = null, 
   const confirmed = [], unsure = [], warnings = [];
   const identity = start ? launchIdentityOf(start.cmd) : {ok: false};
   const failed = (check, what, error) => unsure.push(refusal('wake-check-failed',
-    `깨울 수 있는지 확인하지 못했다(${what}: ${error}) — 확인한 뒤 다시 시도하거나, 대화 번호는 확보했으니 --force로 재울 수 있다`, true, {check, error: String(error)}));
+    `깨울 수 있는지 확인하지 못했다(${what}: ${error}) — 확인한 뒤 다시 시도하거나, ` +
+    '대화 번호는 확보했으니 --force로 재울 수 있다', true, {check, error: String(error)}));
   if (!settings || !identity.ok) {
     // 실행 모델 설정을 읽지 못했거나 시작 명령의 실행기를 읽지 못하면 이어 열 수 있는지 모른다(2026-12-03 검수 dbf44dde-3).
     // 살아 있는 역할은 이 경우 대화 번호 조회가 먼저 걸리므로(no-conversation), 번호가 있을 때(꺼진 역할)만 알린다.
@@ -79,7 +85,8 @@ function wakeChecks({role, start, conversation, settings, settingsError = null, 
     catch {
       template = false;
       confirmed.push(refusal('runner-no-resume',
-        `실행기 ${identity.harness}의 설정에 이어 열기(resume) 명령이 없어 깨울 수 없다 — ${stopHint(role)}`, false, {runner: identity.harness}));
+        `실행기 ${identity.harness}의 설정에 이어 열기(resume) 명령이 없어 깨울 수 없다 — ${stopHint(role)}`,
+        false, {runner: identity.harness}));
     }
     // 깨우기(reopen)는 시작 때의 모델이 지금 설정의 모델 목록에 있어야 연다(2026-12-03 검수 d18167ed-2).
     // 목록에 없음은 "깨울 수 없음이 확정"이라 이어 열기 틀 없음과 같은 코드에 이유 낱말만 더한다(--force 불가).
@@ -100,7 +107,9 @@ function wakeChecks({role, start, conversation, settings, settingsError = null, 
       if (!deps.statCwd(start.cwd).isDirectory()) throw Object.assign(new Error('폴더가 아님'), {code: 'ENOTDIR'});
     } catch (error) {
       if (['ENOENT', 'ENOTDIR'].includes(error?.code)) {
-        confirmed.push(refusal('cwd-missing', `역할 작업 폴더가 없다: ${start.cwd} — 같은 폴더가 있어야 같은 대화를 이어 연다. ${stopHint(role)}`, false, {cwd: start.cwd}));
+        confirmed.push(refusal('cwd-missing',
+          `역할 작업 폴더가 없다: ${start.cwd} — 같은 폴더가 있어야 같은 대화를 이어 연다. ${stopHint(role)}`,
+          false, {cwd: start.cwd}));
       } else if (conversation) failed('cwd', `작업 폴더 확인 오류 ${start.cwd}`, error?.code ?? error?.message ?? error);
     }
   }
@@ -111,9 +120,11 @@ function wakeChecks({role, start, conversation, settings, settingsError = null, 
     if (checked && stored === false) {
       // 확인할 수 있는 실행기인데 저장 파일이 없다 = 깨울 수 없음이 확정(2026-12-03 감독 수정-2: 새 코드를 만들지 않고 이유 낱말만 더한다).
       confirmed.push(refusal('no-conversation',
-        `대화 ${String(conversation).slice(0, 8)}의 저장 파일이 없어 깨울 수 없다(실행기의 보존 기간이 지났을 수 있다) — ${stopHint(role)}`, false, {reason: 'file-missing'}));
+        `대화 ${String(conversation).slice(0, 8)}의 저장 파일이 없어 깨울 수 없다` +
+        `(실행기의 보존 기간이 지났을 수 있다) — ${stopHint(role)}`, false, {reason: 'file-missing'}));
     } else if (checked && stored === null) {
-      warnings.push({code: 'stored-unchecked', message: `대화 파일이 남아 있는지는 확인할 수 없는 실행기다(${identity.harness}) — 깨울 때 열어 봐야 안다`});
+      warnings.push({code: 'stored-unchecked',
+        message: `대화 파일이 남아 있는지는 확인할 수 없는 실행기다(${identity.harness}) — 깨울 때 열어 봐야 안다`});
     }
   }
   return {confirmed, unsure, warnings};
@@ -136,7 +147,8 @@ export function checkGoneSleep({role, session, entries, last, settings, settings
     return {warnings: [], record: null,
       refusals: [refusal('no-conversation', `세션이 이미 없고 다시 열 대화 번호도 없다 — 깨울 수 없다(${error.message})`, false, {reason})]};
   }
-  const checks = wakeChecks({role, start: source.start, conversation: source.conversation, settings, settingsError, deps});
+  const checks = wakeChecks({role, start: source.start, conversation: source.conversation, settings,
+    settingsError, deps});
   return {refusals: [...sort5(checks.confirmed), ...checks.unsure], warnings: checks.warnings,
     record: {last: source.stop, conversation: source.conversation, conversationStart: source.stop.conversationStart}};
 }
@@ -147,7 +159,8 @@ function childRow({child, session, entries, parents, floor, deps, prior}) {
   try { deps.confirmIdle(session, floor.read(session)); idle = true; }
   catch (error) { idle = /^(working|입력 중)/.test(String(error?.message ?? '')) ? false : null; }
   const start = entries.findLast(entry => entry?.kind === 'start' && entry.session === session);
-  return {role: child, session, profile: start?.roleProfile ?? null, parent: parents.get(child) ?? null, idle, refused: prior.get(child) ?? null};
+  return {role: child, session, profile: start?.roleProfile ?? null, parent: parents.get(child) ?? null, idle,
+    refused: prior.get(child) ?? null};
 }
 
 function liveChildrenRefusal({role, entries, parents, liveSessions, floor, deps, prior, callerRole}) {
@@ -156,12 +169,18 @@ function liveChildrenRefusal({role, entries, parents, liveSessions, floor, deps,
   const callerIn = session => {
     try { return Boolean(deps.selfStop?.isSelf(floor.pid(session))); } catch { return false; }
   };
-  const depth = name => { let n = 0; for (let at = name; parents.has(at) && at !== role; at = parents.get(at)) n++; return n; };
-  const children = liveSessions.filter(name => name.startsWith(SESSION_PREFIX)).map(name => name.slice(SESSION_PREFIX.length))
+  const depth = name => {
+    let n = 0;
+    for (let at = name; parents.has(at) && at !== role; at = parents.get(at)) n++;
+    return n;
+  };
+  const children = liveSessions.filter(name => name.startsWith(SESSION_PREFIX))
+    .map(name => name.slice(SESSION_PREFIX.length))
     .filter(other => other !== role && isDescendant(other, role, parents))
     .sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0));
   if (!children.length) return null;
-  const rows = children.map(child => childRow({child, session: `${SESSION_PREFIX}${child}`, entries, parents, floor, deps, prior}));
+  const rows = children.map(child => childRow({child, session: `${SESSION_PREFIX}${child}`, entries, parents,
+    floor, deps, prior}));
   const roles = [role, ...children], command = `kadan sleep ${roles.join(' ')}`;
   const only = '이 역할만 재우려면 --force';
   const stuck = rows.filter(row => row.refused && row.refused.forceable === false);
@@ -175,7 +194,8 @@ function liveChildrenRefusal({role, entries, parents, liveSessions, floor, deps,
     message = `재울 수 없는 하위 ${stuck.length}개(${stuck.map(row => `${row.role}: ${row.refused.code}`).join(', ')}) — ` +
       `${stuck.map(row => `kadan stop ${row.role}`).join(', ')} 로 끄거나, ${only}`;
   } else if (refused.length) {
-    message = `살아 있는 하위 ${children.length}개(${children.join(', ')}) — 같은 명령에서 거절됨(${refused.map(row => `${row.role}: ${row.refused.code}`).join(', ')}). ` +
+    message = `살아 있는 하위 ${children.length}개(${children.join(', ')}) — 같은 명령에서 거절됨(` +
+      `${refused.map(row => `${row.role}: ${row.refused.code}`).join(', ')}). ` +
       `끝난 뒤 다시 시도하거나, ${only}`;
   } else {
     message = `살아 있는 하위 ${children.length}개(${children.join(', ')}) — 함께 재우려면: ${command} · ${only}`;
@@ -185,11 +205,13 @@ function liveChildrenRefusal({role, entries, parents, liveSessions, floor, deps,
 }
 
 // 살아 있는 역할의 4~7번 묶음.
-// ctx: {home, role, session, floor, entries, owner, settings(못 읽었으면 null), self(자기 세션인가), callerRole, prior(Map 역할→{code, forceable}),
-//       deps: {lookup, statCwd, stored, cardSummaries, ownedWorks, decisions, hierarchy, liveSessions, confirmIdle, handoverOpen}}
+// ctx: {home, role, session, floor, entries, owner, settings(못 읽었으면 null), settingsError,
+//       self(자기 세션인가), callerRole, prior(Map 역할→{code, forceable}),
+//       deps: {lookup, statCwd, stored, modelChoices, cardSummaries, ownedWorks, decisions, hierarchy,
+//              liveSessions, confirmIdle, handoverOpen, selfStop}}
 // 반환: {refusals, warnings, conversation: {conversation, conversationStart} | null, ownedWorks: [업무]}
-export function checkLiveSleep({home, role, session, floor, entries, owner, settings, settingsError = null, self = false,
-  callerRole = null, prior = new Map(), deps}) {
+export function checkLiveSleep({home, role, session, floor, entries, owner, settings, settingsError = null,
+  self = false, callerRole = null, prior = new Map(), deps}) {
   const refusals = [], warnings = [];
   // 4 소유 확인
   try { assertSessionOwner(owner, floor.pid(session)); }
@@ -202,9 +224,11 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
   }
   // 5 깨울 수 있는가: 끌 때와 같은 조회로 대화 번호를 찾는다(조회는 던지지 않는다. 감싸는 것은 예상 밖 오류용이다).
   let found;
-  try { found = deps.lookup({session, entries, floorName: floor.name, readSettings: () => { if (!settings) throw new Error('설정 없음'); return settings; }}); }
+  const readSettings = () => { if (!settings) throw new Error('설정 없음'); return settings; };
+  try { found = deps.lookup({session, entries, floorName: floor.name, readSettings}); }
   catch { found = {conversationMissing: 'error'}; }
-  const conversation = found?.conversation ? {conversation: found.conversation, conversationStart: found.conversationStart} : null;
+  const conversation = found?.conversation
+    ? {conversation: found.conversation, conversationStart: found.conversationStart} : null;
   const five = [];
   if (!conversation) {
     // conversationMissingDetail: 번호는 찾았는데 저장 파일이 없어 못 정한 경우의 이유 낱말(commands/sleep.mjs sleepLookup).
@@ -215,7 +239,8 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
       false, {reason, ...(retryable ? {retryable: true} : {})}));
   }
   const start = launchStart(entries.filter(entry => entry.session === session));
-  const checks = wakeChecks({role, start, conversation: conversation?.conversation ?? null, settings, settingsError, deps});
+  const checks = wakeChecks({role, start, conversation: conversation?.conversation ?? null, settings,
+    settingsError, deps});
   refusals.push(...sort5([...five, ...checks.confirmed]), ...checks.unsure);
   // 6 든 일
   if (!self) {
@@ -225,7 +250,9 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
   }
   const pending = pendingCardsFor(taskIdentity(deps.cardSummaries()).project(entries), role);
   if (pending.length) {
-    refusals.push(refusal('pending-cards', `받았지만 끝내지 않은 카드 ${pending.length}건(${pending.join(', ')}) — 끝낸 뒤 다시 시도하거나 --force`, true, {cards: pending}));
+    refusals.push(refusal('pending-cards',
+      `받았지만 끝내지 않은 카드 ${pending.length}건(${pending.join(', ')}) — 끝낸 뒤 다시 시도하거나 --force`,
+      true, {cards: pending}));
   }
   const ownedWorks = deps.ownedWorks(role, entries);
   if (ownedWorks.length) {
@@ -234,10 +261,12 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
       `이 역할이 owner인 열린 업무 ${keys.length}개(${keys.join(', ')}) — 넘기거나 --force(보류로 돌린다)`, true, {works: keys}));
   }
   // 답을 기다리는 질문(감시기·쉬는 역할 판정과 같은 범위: 기록용 알림·자동 생성 우편은 뺀다).
-  const waiting = mailboxLetters(entries, undefined, {view: 'waiting'}).filter(letter => !letter.notificationOnly && !letter.systemGenerated);
+  const waiting = mailboxLetters(entries, undefined, {view: 'waiting'})
+    .filter(letter => !letter.notificationOnly && !letter.systemGenerated);
   const owes = waiting.filter(letter => letter.currentRecipient === role);
   if (owes.length) {
-    refusals.push(refusal('waiting-questions', `이 역할이 답할 질문 ${owes.length}통이 열려 있다 — 답한 뒤 다시 시도하거나 --force`, true, {count: owes.length}));
+    refusals.push(refusal('waiting-questions',
+      `이 역할이 답할 질문 ${owes.length}통이 열려 있다 — 답한 뒤 다시 시도하거나 --force`, true, {count: owes.length}));
   }
   // 관계표: 등록된 적이 없으면 하위 없음(null)이고, 등록된 파일을 못 읽으면 하위가 없다고 보지 않는다(검수 d18167ed-4).
   let parents = null, hierarchyError = null;
@@ -257,11 +286,22 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
   }
   // 7 경고
   const asked = waiting.filter(letter => letter.currentSender === role);
-  if (asked.length) warnings.push({code: 'asked-waiting', message: `이 역할이 보낸 질문 ${asked.length}통이 답을 기다린다 — 답은 보관되고 깨우면 전달된다`, count: asked.length});
+  if (asked.length) {
+    warnings.push({code: 'asked-waiting',
+      message: `이 역할이 보낸 질문 ${asked.length}통이 답을 기다린다 — 답은 보관되고 깨우면 전달된다`, count: asked.length});
+  }
   const decisions = deps.decisions().filter(decision => decision?.status === 'open' && decision.requestedBy === role);
-  if (decisions.length) warnings.push({code: 'open-decision', message: `이 역할이 kyle에게 물어 둔 열린 결정 ${decisions.length}건 — 결정은 열린 채 남고, 답은 깨운 뒤 전달된다`, count: decisions.length});
-  const unread = mailboxLetters(entries, role, {unread: true, previousGenerations: 'exclude'}).filter(letter => letter.transport === 'mailbox');
-  if (unread.length) warnings.push({code: 'unread-mail', message: `안 읽은 보관 우편 ${unread.length}통 — 깨우면 전달된다`, count: unread.length});
+  if (decisions.length) {
+    warnings.push({code: 'open-decision',
+      message: `이 역할이 kyle에게 물어 둔 열린 결정 ${decisions.length}건 — 결정은 열린 채 남고, 답은 깨운 뒤 전달된다`,
+      count: decisions.length});
+  }
+  const unread = mailboxLetters(entries, role, {unread: true, previousGenerations: 'exclude'})
+    .filter(letter => letter.transport === 'mailbox');
+  if (unread.length) {
+    warnings.push({code: 'unread-mail', message: `안 읽은 보관 우편 ${unread.length}통 — 깨우면 전달된다`,
+      count: unread.length});
+  }
   warnings.push(...checks.warnings); // stored-unchecked는 경고 순서에서 unread-mail 뒤다
   return {refusals, warnings, conversation, ownedWorks};
 }
