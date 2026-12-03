@@ -15,7 +15,16 @@ import {readSettings} from '../src/runner-settings.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 import {buildCycleEntry} from '../src/watch-cycle.mjs';
 import {restartRole} from '../src/restart.mjs';
-import {c, collect, homeWith, opsShaped} from './helpers/runner-slots-fixture.mjs';
+import {c, collect, homeWith as plainHome, opsShaped} from './helpers/runner-slots-fixture.mjs';
+
+// 이주를 부르는 시험 홈에는 예외 없이 닫힌 포트를 적는다. 대시보드 확인은 카단 세션이 없어도 홈 설정의 포트를 읽으므로(N1),
+// 포트를 적지 않은 홈은 기본 포트(운영 대시보드가 쓰는 포트)로 간다.
+const CLOSED_PORT = 1;
+const homeWith = (settings, prefix) => {
+  const home = plainHome(settings, prefix);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({port: CLOSED_PORT}));
+  return home;
+};
 
 const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
 const FIVE = ['super', 'watch', 'senior', 'explain', 'secretary'], FOUR = ['conductor', 'worker', 'worker-hard', 'reviewer'];
@@ -27,11 +36,13 @@ const settingsEvents = home => readLedger(home).filter(entry => entry.kind === '
 const listing = home => fs.readdirSync(home).sort();
 const backupFile = (home, revision = REVISION) => path.join(home, `runner-settings.before-machine.r${revision}.json`);
 
-// 조건이 모두 통과하는 가짜 바깥 상태: 감시기 없음, 대시보드 꺼짐(읽으면 던진다).
+// 조건이 모두 통과하는 가짜 바깥 상태: 감시기 없음, 대시보드 꺼짐(세션이 없고 설정 포트는 연결 거부).
+const refused = () => { throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1'), {code: 'ECONNREFUSED'}); };
 const clear = (over = {}) => ({now: NOW, watchProcesses: () => [], ...over,
-  dashboard: {alive: () => false, read: () => { throw new Error('꺼진 대시보드를 읽으면 안 된다'); }, ...over.dashboard}});
-function run(home, flags, {by = '사람', migrate = clear(), record} = {}) {
-  return runnersCommand(['migrate'], flags, {home, by, migrate,
+  dashboard: {alive: () => false, read: refused, ...over.dashboard}});
+// role은 호출 프로세스의 KADAN_ROLE(카단 세션 안에서 치는가)이다. 사람은 null. 시험은 늘 밝혀 넣는다(시험을 돌리는 세션의 값을 타지 않게).
+function run(home, flags, {by = '사람', role = by === '사람' ? null : by, migrate = clear(), record} = {}) {
+  return runnersCommand(['migrate'], flags, {home, by, kadanRole: role, migrate,
     record: record ?? (entry => appendLedger({...entry, t: new Date().toISOString()}, home))});
 }
 const attempt = (...args) => { try { return {result: run(...args)}; } catch (error) { return {error}; } };
@@ -155,14 +166,14 @@ test('M4 대시보드 확인: 살아 있는 대시보드의 요약 응답 runtim
     assert.match(low.write.error?.message ?? '', /대시보드.*단계/);
     assert.equal(fileJson(low.home).machine, undefined);
   }
-  // (다) 연결 실패·응답 해석 실패 → 거절
-  for (const failure of [() => { throw new Error('connect ECONNREFUSED 127.0.0.1'); }, () => { throw new SyntaxError('Unexpected token'); }, () => 'not-json', () => null]) {
+  // (다) 연결 실패·응답 해석 실패 → 거절(세션이 살아 있는데 연결이 거부돼도 거절이다)
+  for (const failure of [() => { throw new Error('connect ECONNREFUSED 127.0.0.1'); }, refused, () => { throw new SyntaxError('Unexpected token'); }, () => 'not-json', () => null]) {
     const broken = check(failure);
     assert.equal(broken.dry.ok, false);
     assert.match(broken.dry.reason, /대시보드.*읽지 못/);
     assert.match(broken.write.error?.message ?? '', /대시보드.*읽지 못/);
   }
-  // (라) 대시보드 프로세스 없음 → 통과(응답을 읽지 않는다)
+  // (라) 대시보드 프로세스 없음(세션이 없고 설정 포트는 연결 거부) → 통과
   const home = homeWith(opsShaped(), 'kadan-migrate-');
   assert.equal(run(home, {'dry-run': true}).checks.dashboard.ok, true);
   assert.equal(attempt(home, WRITE).error, undefined);
@@ -480,4 +491,417 @@ test('M1 실제 CLI: migrate --dry-run은 온전한 JSON 한 벌을 내고 격�
   assert.deepEqual([out.checks.watch.ok, out.checks.dashboard.ok], [true, true], '격리 홈에는 감시기도 대시보드 세션도 없다');
   assert.deepEqual({files: listing(home).filter(name => !name.startsWith('kadan.sqlite')), text: fileText(home)},
     {files: before.files.filter(name => !name.startsWith('kadan.sqlite')), text: before.text});
+});
+// ── PR 4 1라운드 수정(기대값 표 N1~N7)
+// 남은 기록 파일: 설정 파일은 바꿨는데 아직 원장에 적지 못한 이주 계열 사건(원장 기록이 성공하면 치운다).
+const pendingFile = home => path.join(home, 'runner-settings.migrate-pending.json');
+const writeSettings = (home, value) => fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify(value, null, 2) + '\n');
+const ledgerRecord = home => entry => appendLedger({...entry, t: new Date().toISOString()}, home);
+// 첫 기록만 실패하는 기록 함수(설정 파일 교체는 성공하고 원장 기록만 실패한 틈).
+const failOnce = home => {
+  let failed = false;
+  return entry => { if (!failed) { failed = true; throw new Error('원장 쓰기 실패'); } ledgerRecord(home)(entry); };
+};
+const failAlways = () => { throw new Error('원장 쓰기 실패'); };
+const eventLine = event => [event.action, event.revision, event.refilled === true, event.cleanup === true];
+const LEFT_WATCH = c('codex', 'gpt-t-luna', 'low'), LEFT_LIST = [c('codex', 'gpt-t-m1', 'max')];
+// 옛 코드가 프리셋에 다섯 자리 값을 다시 적은 파일로 만든다(revision은 그대로).
+const addLeftovers = home => {
+  const value = fileJson(home);
+  value.presets.B.roles.watch = LEFT_WATCH;
+  value.presets['B-x'].fallback = {...value.presets['B-x'].fallback, watch: LEFT_LIST};
+  writeSettings(home, value);
+};
+const LEFT_REMOVED = {B: {roles: {watch: LEFT_WATCH}, fallback: {}}, 'B-x': {roles: {}, fallback: {watch: LEFT_LIST}}};
+
+// 가짜 대시보드(다른 프로세스, 127.0.0.1의 임시 포트). mode: 숫자면 그 단계를 답하고, garbage·http500·hang은 이름대로다.
+async function fakeDashboard(mode) {
+  const server = spawn(process.execPath, ['-e', `
+    const http = require('node:http');
+    const mode = process.argv[1];
+    const s = http.createServer((req, res) => {
+      if (mode === 'hang') return;
+      if (mode === 'http500') { res.writeHead(500); return res.end('no'); }
+      res.writeHead(200, {'content-type': 'application/json'});
+      if (mode === 'garbage') return res.end('<html>');
+      res.end(JSON.stringify({runtime: {commit: 'd'.repeat(40), runnerSlots: Number(mode)}, path: req.url}));
+    });
+    s.listen(0, '127.0.0.1', () => console.log(s.address().port));
+  `, String(mode)], {stdio: ['ignore', 'pipe', 'inherit']});
+  const port = await new Promise((resolve, reject) => {
+    server.stdout.once('data', chunk => resolve(Number(String(chunk).trim())));
+    server.once('error', reject);
+  });
+  return {port, async stop() {
+    server.kill('SIGKILL');
+    if (server.exitCode === null && server.signalCode === null) await new Promise(resolve => server.once('exit', resolve));
+    const listeners = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'], {encoding: 'utf8'});
+    assert.equal(listeners.stdout.trim(), '');
+    console.log(`검증 서버 종료: PID ${server.pid}, 127.0.0.1:${port}, lsof LISTEN 없음`);
+  }};
+}
+
+test('N1 대시보드 확인은 카단 세션 유무와 무관하게 설정 포트의 요약 응답을 한 번 읽는다: 연결 거부만 "꺼짐"이고, 단독으로 뜬 옛 대시보드는 거절한다', async () => {
+  const {readDashboardSummary} = await import('../src/runner-migrate.mjs');
+  // 읽기는 가짜를 넣지 않는다: 기본 길(격리 홈 config.json의 포트로 127.0.0.1에 실제 GET)을 탄다. 세션 유무만 넣는다.
+  const at = (port, session = false) => {
+    const home = homeWith(opsShaped(), 'kadan-migrate-');
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({port}));
+    const migrate = {now: NOW, watchProcesses: () => [], dashboard: {alive: () => session}};
+    return {home, dry: run(home, {'dry-run': true}, {migrate}).checks.dashboard, write: attempt(home, WRITE, {migrate})};
+  };
+  const servers = [];
+  const up = async mode => { const server = await fakeDashboard(mode); servers.push(server); return server; };
+  try {
+    // (가) 세션은 없는데 설정 포트에 단계 2 대시보드가 떠 있다(카단 세션 밖에서 단독으로 띄운 옛 대시보드) → 거절.
+    for (const session of [false, true]) {
+      const low = at((await up(2)).port, session);
+      assert.equal(low.dry.ok, false, `세션 ${session}`);
+      assert.match(low.dry.reason, /대시보드.*단계/);
+      assert.match(low.write.error?.message ?? '', /대시보드.*단계/);
+      assert.equal(fileJson(low.home).machine, undefined);
+      assert.equal(fileJson(low.home).revision, REVISION);
+    }
+    // (나) 단계 3 → 통과(세션이 없어도 응답이 오면 단계를 본다).
+    const three = await up(3);
+    for (const session of [false, true]) {
+      const pass = at(three.port, session);
+      assert.equal(pass.dry.ok, true, pass.dry.reason);
+      assert.equal(pass.write.error, undefined);
+      assert.equal(fileJson(pass.home).revision, REVISION + 1);
+    }
+    // (라) 해석 실패·HTTP 오류·시간 초과 → 세션이 없어도 거절("꺼짐"으로 보지 않는다).
+    for (const mode of ['garbage', 'http500']) {
+      const broken = at((await up(mode)).port);
+      assert.equal(broken.dry.ok, false, mode);
+      assert.match(broken.dry.reason, /대시보드.*읽지 못/, mode);
+      assert.match(broken.write.error?.message ?? '', /대시보드.*읽지 못/, mode);
+      assert.equal(fileJson(broken.home).machine, undefined, mode);
+    }
+    const hang = await up('hang');
+    const slow = (() => { try { readDashboardSummary(hang.port, {timeoutMs: 300}); return null; } catch (error) { return error; } })();
+    assert.match(slow?.message ?? '', /대시보드 요약 응답/);
+    assert.notEqual(slow.code, 'ECONNREFUSED');
+    const hangHome = homeWith(opsShaped(), 'kadan-migrate-');
+    const hangDeps = {now: NOW, watchProcesses: () => [], dashboard: {alive: () => false, read: () => readDashboardSummary(hang.port, {timeoutMs: 300})}};
+    assert.match(attempt(hangHome, WRITE, {migrate: hangDeps}).error?.message ?? '', /대시보드.*읽지 못/);
+    assert.equal(fileJson(hangHome).machine, undefined);
+    // (다) 연결 거부(그 포트에 듣는 것이 없다): 세션이 없으면 "꺼짐"으로 통과, 세션이 살아 있으면 지금처럼 거절.
+    await three.stop();
+    const refusedError = (() => { try { readDashboardSummary(three.port); return null; } catch (error) { return error; } })();
+    assert.equal(refusedError?.code, 'ECONNREFUSED');
+    const off = at(three.port);
+    assert.equal(off.dry.ok, true, off.dry.reason);
+    assert.match(off.dry.reason, /꺼짐/);
+    assert.equal(off.write.error, undefined);
+    assert.equal(fileJson(off.home).revision, REVISION + 1);
+    const lost = at(three.port, true);
+    assert.equal(lost.dry.ok, false);
+    assert.match(lost.write.error?.message ?? '', /대시보드.*읽지 못/);
+    assert.equal(fileJson(lost.home).machine, undefined);
+  } finally { for (const server of servers) await server.stop(); }
+});
+
+test('N2 (가) 새 설치(machine 있음) 뒤 --undo의 원장 기록 실패: 다시 실행하면 빠진 migrate-undo 사건을 채우고 세 번째는 "바뀐 것 없음"이다', async () => {
+  const {initSettings} = await import('../src/runner-settings.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-migrate-init-'));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({port: CLOSED_PORT}));
+  fs.writeFileSync(path.join(home, 'agent-runners.json'), JSON.stringify({runners: [{id: 'codex', spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'}]}));
+  initSettings(home, {by: '사람', reason: '새 설치', record: ledgerRecord(home)});
+  assert.ok(fileJson(home).machine, '새 설치는 machine 칸을 만든다');
+  const record = failOnce(home);
+  assert.match(attempt(home, {undo: true, revision: 1, reason: '되돌리기'}, {record}).error?.message ?? '', /원장 쓰기 실패/);
+  assert.deepEqual([fileJson(home).revision, Object.hasOwn(fileJson(home), 'machine')], [2, false]);
+  assert.deepEqual(settingsEvents(home).map(event => event.action), ['init']);
+  const text = fileText(home);
+  const second = run(home, {undo: true, revision: 2, reason: '되돌리기 다시'}, {record});
+  assert.deepEqual([second.refilled, second.revision], [true, 2]);
+  assert.equal(fileText(home), text, '파일은 그대로다');
+  const events = settingsEvents(home);
+  assert.deepEqual(events.map(event => [event.action, event.revision, event.refilled === true]), [['init', 1, false], ['migrate-undo', 2, true]]);
+  assert.deepEqual([events[1].scope, events[1].reason, Object.hasOwn(events[1], 'preset')], ['machine', '되돌리기 다시', false]);
+  assert.match(attempt(home, {undo: true, revision: 2, reason: '세 번째'}, {record}).error?.message ?? '', /바뀐 것 없음/);
+  assert.equal(settingsEvents(home).length, 2);
+  assert.equal(fs.existsSync(pendingFile(home)), false, '채운 뒤에는 남은 기록 파일이 없다');
+});
+
+test('N2 (나) 이주 뒤 옛 키 정리의 원장 기록 실패: 다시 실행하면 지운 값이 실린 정리 사건을 채우고 세 번째는 "바뀐 것 없음"이다', () => {
+  const home = migrated();
+  addLeftovers(home);
+  const record = failOnce(home);
+  assert.match(attempt(home, {revision: REVISION + 1, reason: '남은 값 정리'}, {record}).error?.message ?? '', /원장 쓰기 실패/);
+  assert.equal(fileJson(home).revision, REVISION + 2);
+  assert.deepEqual(settingsEvents(home).map(eventLine), [['migrate', REVISION + 1, false, false]]);
+  const text = fileText(home);
+  const second = run(home, {revision: REVISION + 2, reason: '정리 다시'}, {record});
+  assert.deepEqual([second.refilled, second.revision], [true, REVISION + 2]);
+  assert.equal(fileText(home), text, '파일은 그대로다');
+  const events = settingsEvents(home);
+  assert.deepEqual(events.map(eventLine), [['migrate', REVISION + 1, false, false], ['migrate', REVISION + 2, true, true]]);
+  assert.deepEqual(events[1].removed, LEFT_REMOVED, '정리로 지운 값이 채운 사건에 실린다');
+  assert.equal(events[1].reason, '정리 다시');
+  assert.match(attempt(home, {revision: REVISION + 2, reason: '세 번째'}, {record}).error?.message ?? '', /바뀐 것 없음/);
+  assert.equal(settingsEvents(home).length, 2);
+});
+
+test('N2 (다) 이주 기록 실패 뒤 프리셋에 다섯 자리 값이 다시 생긴 파일: 빠진 이주 사건을 먼저 채우고 그다음 정리한다(원래 이주의 출처·달랐던 값·백업 정보 보존)', () => {
+  const gap = () => {
+    const home = homeWith(opsShaped(), 'kadan-migrate-'), record = failOnce(home);
+    assert.match(attempt(home, WRITE, {record}).error?.message ?? '', /원장 쓰기 실패/);
+    assert.deepEqual(settingsEvents(home), []);
+    addLeftovers(home);
+    return {home, record};
+  };
+  const original = (home, event) => {
+    assert.deepEqual(eventLine(event), ['migrate', REVISION + 1, true, false]);
+    assert.deepEqual([event.scope, event.from, event.backup], ['machine', {preset: 'B', revision: REVISION}, path.basename(backupFile(home))]);
+    assert.deepEqual(event.removed['B-x'].roles.watch, opsShaped().presets['B-x'].roles.watch);
+    assert.deepEqual(Object.keys(event.removed), Object.keys(opsShaped().presets));
+    assert.ok(event.differs.some(item => item.preset === 'B-x' && item.slot === 'watch'));
+    assert.deepEqual(event.before, event.after);
+  };
+  // 지금 revision으로 다시 치면 한 번에: 빠진 이주 사건을 채우고 남은 값을 정리한다.
+  const a = gap();
+  const out = run(a.home, {revision: REVISION + 1, reason: '다시'}, {record: a.record});
+  assert.deepEqual([out.migrated, out.refilled, out.revision, fileJson(a.home).revision], [true, true, REVISION + 2, REVISION + 2]);
+  const events = settingsEvents(a.home);
+  assert.deepEqual(events.map(eventLine), [['migrate', REVISION + 1, true, false], ['migrate', REVISION + 2, false, true]]);
+  original(a.home, events[0]);
+  assert.deepEqual(events[1].removed, LEFT_REMOVED);
+  assert.match(attempt(a.home, {revision: REVISION + 2, reason: '세 번째'}, {record: a.record}).error?.message ?? '', /바뀐 것 없음/);
+  // 실패한 명령을 그대로(옛 revision) 다시 치면 채우기만 되고 정리는 남는다. 오류로 끝나지 않고 다음에 칠 것을 알린다.
+  const b = gap();
+  const stale = run(b.home, {...WRITE, reason: '그대로 다시'}, {record: b.record});
+  assert.deepEqual([stale.refilled, stale.revision, stale.migrated], [true, REVISION + 1, undefined]);
+  assert.match(stale.next, new RegExp(`--revision ${REVISION + 1}`));
+  assert.equal(settingsEvents(b.home).length, 1);
+  original(b.home, settingsEvents(b.home)[0]);
+  assert.deepEqual(fileJson(b.home).presets.B.roles.watch, LEFT_WATCH, '정리는 아직이다');
+  const cleaned = run(b.home, {revision: REVISION + 1, reason: '정리'}, {record: b.record});
+  assert.deepEqual([cleaned.migrated, cleaned.revision], [true, REVISION + 2]);
+  assert.deepEqual(settingsEvents(b.home).map(eventLine), [['migrate', REVISION + 1, true, false], ['migrate', REVISION + 2, false, true]]);
+});
+
+test('N2 (라) 같은 누락을 두 호출이 함께 복구해도 복구 사건은 1건이다: 복구가 필요한지는 잠금 안에서 원장을 다시 읽어 정한다', () => {
+  // 남은 기록 파일이 없는 틈(파일에는 machine·migratedFrom, 원장에는 이주 사건 없음): 원장을 보고 추정하는 길.
+  const home = homeWith(opsShaped(), 'kadan-migrate-');
+  assert.match(attempt(home, WRITE, {record: failAlways}).error?.message ?? '', /원장 쓰기 실패/);
+  fs.renameSync(pendingFile(home), `${pendingFile(home)}.moved`);
+  started(home, SUPER, 'super');
+  const stale = readLedger(home);
+  assert.equal(stale.filter(entry => entry.kind === 'runner-settings').length, 0);
+  // 둘째 호출(슈퍼감독 세션)은 잠금 전에 원장을 읽었고(옛 모습), 잠금을 잡기 전에 첫째 호출의 복구가 끝난다.
+  let reads = 0, firstDone = false;
+  const migrate = clear({entries: () => reads++ === 0 ? stale : readLedger(home), dashboard: {alive: () => false, read: () => {
+    if (!firstDone) { firstDone = true; assert.equal(run(home, {revision: REVISION + 1, reason: '첫째 호출'}).refilled, true); }
+    throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1'), {code: 'ECONNREFUSED'});
+  }}});
+  const second = attempt(home, {revision: REVISION + 1, reason: '둘째 호출', quote: QUOTE}, {by: SUPER, migrate});
+  assert.match(second.error?.message ?? '', /바뀐 것 없음/);
+  assert.ok(reads >= 2, '잠금 안에서 원장을 다시 읽는다');
+  const events = settingsEvents(home);
+  assert.deepEqual(events.map(event => [event.action, event.revision, event.refilled === true, event.reason]), [['migrate', REVISION + 1, true, '첫째 호출']]);
+});
+
+test('N3 이미 있는 백업 파일: 원본과 같은 바이트·권한 600일 때만 그대로 쓰고, 내용이 다르거나 비었거나 권한이 다르면 저장 전에 거절한다', () => {
+  const settingsFile = home => path.join(home, 'runner-settings.json');
+  // (가) 같은 바이트·600 → 그대로 쓴다.
+  const same = homeWith(opsShaped(), 'kadan-migrate-'), bytes = fs.readFileSync(settingsFile(same));
+  fs.writeFileSync(backupFile(same), bytes, {mode: 0o600});
+  assert.equal(run(same, WRITE).revision, REVISION + 1);
+  assert.deepEqual(fs.readFileSync(backupFile(same)), bytes);
+  // (나) 내용이 다름·빈 파일, (다) 권한이 600이 아님 → 거절. 설정·원장·그 백업 파일 모두 그대로다.
+  const cases = [
+    ['빈 파일', home => fs.writeFileSync(backupFile(home), '', {mode: 0o600})],
+    ['다른 내용', home => fs.writeFileSync(backupFile(home), JSON.stringify({...opsShaped(), activePreset: 'B-x'}), {mode: 0o600})],
+    ['권한 644', home => { fs.writeFileSync(backupFile(home), fs.readFileSync(settingsFile(home)), {mode: 0o600}); fs.chmodSync(backupFile(home), 0o644); }],
+  ];
+  for (const [name, prepare] of cases) {
+    const home = homeWith(opsShaped(), 'kadan-migrate-');
+    prepare(home);
+    const before = {text: fileText(home), backup: fs.readFileSync(backupFile(home)), mode: fs.statSync(backupFile(home)).mode & 0o777};
+    const error = attempt(home, WRITE).error;
+    assert.match(error?.message ?? '', /백업 파일/, name);
+    assert.ok(error.message.includes(path.basename(backupFile(home))), `${name}: 어느 파일인지 알린다`);
+    assert.equal(fileText(home), before.text, name);
+    assert.deepEqual(fs.readFileSync(backupFile(home)), before.backup, `${name}: 덮어쓰지 않는다`);
+    assert.equal(fs.statSync(backupFile(home)).mode & 0o777, before.mode, name);
+    assert.deepEqual(settingsEvents(home), [], name);
+    assert.equal(fs.existsSync(pendingFile(home)), false, name);
+  }
+});
+
+test('N3 빠진 이주 사건을 원장만 보고 채울 때는 검증된 백업에서 지운 값을 읽는다: 백업이 없거나 검증에 실패하면 채우지 않고 거절한다', () => {
+  // 남은 기록 파일이 없는 틈을 만든다(파일에는 machine·migratedFrom, 원장에는 이주 사건 없음).
+  const gap = () => {
+    const home = homeWith(opsShaped(), 'kadan-migrate-');
+    assert.match(attempt(home, WRITE, {record: failAlways}).error?.message ?? '', /원장 쓰기 실패/);
+    fs.renameSync(pendingFile(home), `${pendingFile(home)}.moved`);
+    return home;
+  };
+  const again = {revision: REVISION + 1, reason: '다시'};
+  // 검증된 백업(600·해석됨·revision과 활성 프리셋이 출처와 같음·machine 없음) → 채운다.
+  const valid = gap();
+  assert.equal(run(valid, again).refilled, true);
+  const [event] = settingsEvents(valid);
+  assert.deepEqual(eventLine(event), ['migrate', REVISION + 1, true, false]);
+  assert.deepEqual(event.removed['B-x'].roles.watch, opsShaped().presets['B-x'].roles.watch);
+  assert.deepEqual(event.from, {preset: 'B', revision: REVISION});
+  // 백업이 없거나 검증 실패 → 거절. 지운 값 없이 채우지 않는다.
+  const broken = [
+    ['없음', home => fs.renameSync(backupFile(home), `${backupFile(home)}.moved`)],
+    ['빈 파일', home => fs.writeFileSync(backupFile(home), '')],
+    ['다른 revision', home => fs.writeFileSync(backupFile(home), JSON.stringify({...opsShaped(), revision: REVISION - 1}))],
+    ['다른 활성 프리셋', home => fs.writeFileSync(backupFile(home), JSON.stringify({...opsShaped(), activePreset: 'B-x'}))],
+    ['machine이 든 파일', home => fs.writeFileSync(backupFile(home), fileText(home))],
+    ['권한 644', home => fs.chmodSync(backupFile(home), 0o644)],
+  ];
+  for (const [name, damage] of broken) {
+    const home = gap();
+    damage(home);
+    const text = fileText(home);
+    const error = attempt(home, again).error;
+    assert.match(error?.message ?? '', /백업 파일/, name);
+    assert.doesNotMatch(error.message, /바뀐 것 없음/, name);
+    assert.deepEqual(settingsEvents(home), [], `${name}: 채우지 않는다`);
+    assert.equal(fileText(home), text, name);
+  }
+});
+
+test('N4 사람인지 역할 세션인지는 호출 프로세스의 KADAN_ROLE 유무로 정한다(원장 행위자 이름으로 정하지 않는다)', () => {
+  // 사람 이름 목록과 이름이 겹치는 역할 세션: 원문이 없으면 거절, 원문이 있어도 슈퍼감독이 아니면 거절.
+  const named = (prepare, flags) => {
+    const home = homeWith(opsShaped(), 'kadan-migrate-');
+    prepare?.(home);
+    return {home, ...attempt(home, flags, {by: '사람', role: '사람'}), dry: run(home, {'dry-run': true}, {by: '사람', role: '사람'}).checks.who};
+  };
+  const bare = named(home => started(home, '사람', 'super'), WRITE);
+  assert.match(bare.error?.message ?? '', /--quote "<kyle 원문>"/);
+  assert.equal(fileJson(bare.home).machine, undefined);
+  const worker = named(home => started(home, '사람', 'worker'), {...WRITE, quote: QUOTE});
+  assert.match(worker.error?.message ?? '', /슈퍼감독.*만/);
+  assert.equal(worker.dry.ok, false);
+  assert.equal(fileJson(worker.home).machine, undefined);
+  const unknown = named(null, {...WRITE, quote: QUOTE});
+  assert.match(unknown.error?.message ?? '', /시작 기록.*없/);
+  // 이름이 겹쳐도 슈퍼감독 세션 + 원문이면 통과하고, 원문이 사건에 남는다.
+  const ok = named(home => started(home, '사람', 'super'), {...WRITE, quote: QUOTE});
+  assert.equal(ok.error, undefined);
+  const [event] = settingsEvents(ok.home);
+  assert.deepEqual([event.action, event.by, event.quote, event.viaChat], ['migrate', '사람', QUOTE, true]);
+  // 세션 밖(KADAN_ROLE 없음)에서 치면 원장 행위자 이름이 무엇이든 사람이다.
+  const outside = homeWith(opsShaped(), 'kadan-migrate-');
+  assert.equal(run(outside, WRITE, {by: SUPER, role: null}).revision, REVISION + 1);
+  assert.equal(run(homeWith(opsShaped(), 'kadan-migrate-'), {'dry-run': true}, {by: SUPER, role: null}).checks.who.ok, true);
+});
+
+// 실제 CLI: 격리 홈·격리 tmux 소켓·닫힌 포트. 운영 홈·운영 세션·운영 포트에 닿지 않는다.
+const cli = (home, args, env = {}) => spawnSync(process.execPath, [CLI, 'runners', 'migrate', ...args], {encoding: 'utf8', timeout: 30000,
+  env: {...process.env, KADAN_HOME: home, KADAN_ROLE: '', KADAN_SOCKET: `kadan-migrate-test-${process.pid}`, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', TMUX: '', TMUX_PANE: '', ...env}});
+
+test('N4 실제 CLI: KADAN_ROLE이 있는 세션은 이름이 사람 이름과 겹쳐도 원문 없이 치지 못하고, KADAN_ROLE이 없으면 --reason만으로 이주한다', () => {
+  const home = homeWith(opsShaped(), 'kadan-migrate-'), text = fileText(home);
+  const refused = cli(home, ['--revision', String(REVISION), '--reason', '이주'], {KADAN_ROLE: '사람'});
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /--quote "<kyle 원문>"/);
+  assert.equal(fileText(home), text);
+  const person = cli(home, ['--revision', String(REVISION), '--reason', '이주']);
+  assert.equal(person.status, 0, person.stderr);
+  assert.deepEqual([JSON.parse(person.stdout).migrated, fileJson(home).revision, typeof fileJson(home).machine], [true, REVISION + 1, 'object']);
+});
+
+test('N5 위치 인자는 받지 않는다: migrate undo·--dry-run false는 아무것도 바꾸지 않고 거절한다(되돌리기는 --undo로만)', () => {
+  const context = home => ({home, by: '사람', kadanRole: null, migrate: clear(), record: ledgerRecord(home)});
+  for (const [argv, flags] of [[['migrate', 'undo'], WRITE], [['migrate', 'false'], {'dry-run': true}], [['migrate', '--undo'], WRITE], [['migrate', 'B', 'x'], WRITE]]) {
+    const home = homeWith(opsShaped(), 'kadan-migrate-'), text = fileText(home);
+    assert.throws(() => runnersCommand(argv, flags, context(home)), /위치 인자.*--undo/, argv.join(' '));
+    assert.equal(fileText(home), text, argv.join(' '));
+    assert.deepEqual(settingsEvents(home), [], argv.join(' '));
+  }
+  // 이미 나뉜 파일에서 undo를 위치 인자로 쳐도 되돌리지 않는다.
+  const done = migrated(), doneText = fileText(done);
+  assert.throws(() => runnersCommand(['migrate', 'undo'], {revision: REVISION + 1, reason: '되돌리기'}, context(done)), /위치 인자/);
+  assert.equal(fileText(done), doneText);
+  // 실제 CLI로도 같다.
+  const home = homeWith(opsShaped(), 'kadan-migrate-'), text = fileText(home);
+  for (const args of [['undo', '--revision', String(REVISION), '--reason', '오타'], ['--dry-run', 'false'], ['--dry-run', 'false', '--revision', String(REVISION), '--reason', '오타']]) {
+    const result = cli(home, args);
+    assert.notEqual(result.status, 0, args.join(' '));
+    assert.match(result.stderr, /위치 인자/, args.join(' '));
+    assert.equal(fileText(home), text, args.join(' '));
+  }
+  assert.deepEqual(settingsEvents(home), []);
+});
+
+test('N6 --undo: 프리셋에 비서 값·대체 후보가 남아 있고 기계 공통의 그 자리가 빈 파일이면 모든 프리셋에서 그 자리를 비운다', () => {
+  const home = migrated();
+  const value = fileJson(home);
+  // 기계 공통의 비서와 감시 AI 대체 후보는 비어 있는데, 프리셋에는 옛 값이 남아 있다(옛 코드가 다시 적은 값).
+  delete value.machine.roles.secretary;
+  value.machine.fallback = {};
+  for (const name of ['B', 'B-x', '비교-a']) {
+    value.presets[name].roles.secretary = c('codex', 'gpt-t-astra', 'high');
+    value.presets[name].fallback = {...value.presets[name].fallback, watch: LEFT_LIST, explain: [c('agy', 'gem-t-high')]};
+  }
+  writeSettings(home, value);
+  run(home, {undo: true, revision: value.revision, reason: '되돌리기'});
+  const after = fileJson(home);
+  assert.equal(Object.hasOwn(after, 'machine'), false);
+  for (const [name, preset] of Object.entries(after.presets)) {
+    assert.equal(Object.hasOwn(preset.roles, 'secretary'), false, `${name}: 비서 자리 없음`);
+    assert.equal(Object.hasOwn(preset.fallback ?? {}, 'watch'), false, `${name}: 감시 AI 대체 후보 없음`);
+    assert.equal(Object.hasOwn(preset.fallback ?? {}, 'explain'), false, `${name}: 설명 AI 대체 후보 없음`);
+    assert.deepEqual(preset.roles.watch, value.machine.roles.watch, name);
+  }
+});
+
+test('N6 M9를 슈퍼감독 역할 세션으로: 원문 없이 다시 치면 거절하고, 원문과 함께 다시 치면 채운 사건에 원문·이유가 남는다', () => {
+  const home = homeWith(opsShaped(), 'kadan-migrate-');
+  started(home, SUPER, 'super');
+  const record = failOnce(home);
+  assert.match(attempt(home, {...WRITE, quote: QUOTE}, {by: SUPER, record}).error?.message ?? '', /원장 쓰기 실패/);
+  assert.equal(fileJson(home).revision, REVISION + 1);
+  assert.deepEqual(settingsEvents(home), []);
+  assert.match(attempt(home, {revision: REVISION + 1, reason: '다시 실행'}, {by: SUPER, record}).error?.message ?? '', /--quote "<kyle 원문>"/);
+  assert.deepEqual(settingsEvents(home), [], '원문 없이 채우지 않는다');
+  const second = run(home, {revision: REVISION + 1, reason: '다시 실행', quote: '다시 나눠 줘'}, {by: SUPER, record});
+  assert.deepEqual([second.refilled, second.revision], [true, REVISION + 1]);
+  const events = settingsEvents(home);
+  assert.equal(events.length, 1);
+  assert.deepEqual([events[0].action, events[0].by, events[0].quote, events[0].viaChat, events[0].reason, events[0].refilled, events[0].revision],
+    ['migrate', SUPER, '다시 나눠 줘', true, '다시 실행', true, REVISION + 1]);
+  assert.match(attempt(home, {revision: REVISION + 1, reason: '세 번째', quote: QUOTE}, {by: SUPER, record}).error?.message ?? '', /바뀐 것 없음/);
+});
+
+test('N7 저장 잠금 안에서 비교 모드를 다시 확인하고, 백업은 그 뒤에 쓰며, 결과의 removedFrom은 잠금 안에서 본 값이다', () => {
+  // 조건 확인(잠금 밖)과 저장(잠금 안) 사이에 파일이 바뀐 경우를 재현한다: 대시보드 응답을 읽는 가짜 안에서 파일을 고친다.
+  const between = (home, edit) => clear({dashboard: {alive: () => true, read: () => {
+    const value = fileJson(home); edit(value); writeSettings(home, value);
+    return {runtime: {runnerSlots: 3}};
+  }}});
+  // 그 사이에 비교 모드가 켜졌다 → 저장하지 않고, 백업도 남기지 않는다.
+  const home = homeWith(opsShaped(), 'kadan-migrate-');
+  const refused = attempt(home, WRITE, {migrate: between(home, value => { value.compare = {...value.compare, enabled: true}; })});
+  assert.match(refused.error?.message ?? '', /비교 모드.*먼저 `kadan runners compare off`/);
+  assert.equal(fs.existsSync(backupFile(home)), false, '백업은 비교 모드 확인 뒤에 쓴다');
+  assert.equal(fileJson(home).machine, undefined);
+  assert.deepEqual(settingsEvents(home), []);
+  // 되돌리기도 잠금 안에서 다시 본다(되돌리기는 대시보드를 읽지 않으므로, 슈퍼감독 세션의 잠금 전 원장 읽기에서 켠다).
+  const undoHome = migrated();
+  started(undoHome, SUPER, 'super');
+  const flip = clear({entries: () => {
+    const value = fileJson(undoHome); value.compare = {...value.compare, enabled: true}; writeSettings(undoHome, value);
+    return readLedger(undoHome);
+  }});
+  const undoRefused = attempt(undoHome, {undo: true, revision: REVISION + 1, reason: '되돌리기', quote: QUOTE}, {by: SUPER, migrate: flip});
+  assert.match(undoRefused.error?.message ?? '', /비교 모드.*먼저 `kadan runners compare off`/);
+  assert.ok(fileJson(undoHome).machine, '되돌리지 않았다');
+  // 그 사이에 한 프리셋의 다섯 자리가 지워졌다 → 결과의 removedFrom은 잠금 안에서 실제로 지운 프리셋만이다.
+  const racing = homeWith(opsShaped(), 'kadan-migrate-');
+  const out = run(racing, WRITE, {migrate: between(racing, value => {
+    for (const role of FIVE) { delete value.presets['비교-a'].roles[role]; delete value.presets['비교-a'].fallback?.[role]; }
+  })});
+  const [event] = settingsEvents(racing);
+  assert.equal(out.removedFrom.includes('비교-a'), false);
+  assert.deepEqual(out.removedFrom, Object.keys(event.removed));
 });
