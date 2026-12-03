@@ -6,7 +6,7 @@
 //   슈퍼감독 현황·Autopilot 정책은 시작과 r 때만. 원장·카드는 (대시보드가 꺼졌을 때의 시작·r 한 번 말고는) 읽지 않으므로 데이터가 10배여도 tick 비용은 같다.
 import { floor } from "../floor.mjs";
 import { sendHumanKeys, HUMAN_KEYS_PASTE_LABEL } from "../floor-tmux.mjs";
-import { DEFAULT_PORT, readConfig } from "../quickstart.mjs";
+import { TEST_PORT_UNSET, dashboardRequestPort } from "../quickstart.mjs";
 import { ledgerHome } from "../ledger.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
 import { buildEntries, reduceKey } from "../board-model.mjs";
@@ -26,10 +26,14 @@ export const INPUT_FLUSH_MS = 50;
 
 export const BOARD_USAGE = "사용법: kadan board [--port 8790]  (한 화면 세 칸: 사이드바 · 현재 세션 설명 · 터미널. 1 2 3 칸 켜고 끄기 · Enter/Tab 터미널 입력 · Ctrl-] 목록으로 · r 새로 읽기 · q 끝)";
 
-export function boardPort(flags, home = ledgerHome()) {
-  const port = String(flags.port ?? readConfig(home).port ?? DEFAULT_PORT);
-  if (!/^\d+$/.test(port) || Number(port) > 65535) die("--port는 0부터 65535까지의 정수여야 한다");
-  return port;
+// kadan board는 대시보드에 요청을 보낸다: 요청하는 쪽의 포트 풀기(dashboardRequestPort)를 쓴다. 시험 실행 중에 포트를 정하지 않은
+// 격리 홈이면 요청 전에 던진다(운영 대시보드의 기본 포트로 가지 않게). 잘못된 --port는 지금처럼 die로 끝낸다.
+export function boardPort(flags, home = ledgerHome(), env = process.env) {
+  try { return dashboardRequestPort({ home, flags, env }); }
+  catch (error) {
+    if (String(error?.message).startsWith(TEST_PORT_UNSET)) throw error;
+    die(error.message);
+  }
 }
 
 // 화면·입력·조회를 묶는 본체. 터미널·tmux·HTTP·시계는 모두 deps로 받아 가짜로 시험한다.

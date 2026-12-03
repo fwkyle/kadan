@@ -6,7 +6,7 @@ import { setCleanInfraDashboard } from "../floor-tmux.mjs";
 import { appendLedger, ledgerHome } from "../ledger.mjs";
 import { sessionName, die } from "../cli-basics.mjs";
 import { restartInfra, INFRA_RESTART_TARGETS } from "../infra-restart.mjs";
-import { dashboardCommand, ensureWatch, DASHBOARD_ROLE } from "../quickstart.mjs";
+import { dashboardCommand, dashboardRequestPort, ensureWatch, DASHBOARD_ROLE } from "../quickstart.mjs";
 import { cmdStart } from "./start.mjs";
 import { reviveOps, startWatchSession } from "./quickstart.mjs";
 import { installedWorkingDirectory } from "../autostart.mjs";
@@ -56,11 +56,20 @@ function defaultParentOf(pid) {
   return r.status === 0 && Number.isInteger(n) ? n : NaN;
 }
 
-export function infraDeps(home) {
+// port: 이 재시작이 쓸 대시보드 포트. 명령 본체(runRestartInfra)가 시작에서 한 번 풀어 넘기고, 새 세션을 띄우는 명령과 모든 확인
+// 요청이 그 값을 쓴다 — 설정(quickstart.json)을 다시 읽지 않는다. 그 사이 설정의 포트가 빠지거나 바뀌어도 두 시점의 값을 섞지 않는다.
+// 넘겨받지 못한 호출(시험이 이 묶음만 따로 쓰는 경우)은 처음 쓰일 때 한 번 풀어 끝까지 쓴다.
+// env·fetchFn·alive·pid는 시험이 넣는 것(포트 풀기의 환경과 연결, 세션 유무). 기본은 실제 환경·fetch·바닥이다.
+export function infraDeps(home, { port = null, env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session) } = {}) {
   const ops = reviveOps(home);
   const flags = {};
-  const { port } = dashboardCommand({ home, flags, cliPath: CLI });
+  let fixedPort = port;
+  const requestPort = () => fixedPort ??= dashboardRequestPort({ home, flags, env });
+  // 새 대시보드 세션에 넘길 명령 글(글자만 만든다). 포트는 이 재시작의 포트를 넣어 준다 — 여기서 설정을 다시 읽지 않는다.
+  const launchCmd = () => dashboardCommand({ home, flags: { ...flags, port: requestPort() }, cliPath: CLI }).cmd;
   return {
+    port: fixedPort,
+    launchCmd,
     stop: (target) => {
       const session = sessionName(target);
       if (!floor.alive(session)) return;
@@ -71,7 +80,7 @@ export function infraDeps(home) {
     start: (target) => {
       normalizeForRevive();
       if (target === "watch") return startWatchSession(home);
-      const { cmd } = dashboardCommand({ home, flags, cliPath: CLI });
+      const cmd = launchCmd();
       setCleanInfraDashboard(true);   // 재시작이 만드는 대시보드만 자식 쪽 환경 고정(사람의 up 경로는 안 건드림)
       callWithoutExit(() => cmdStart([DASHBOARD_ROLE], { cmd, hidden: true }));
       return "started";
@@ -80,18 +89,38 @@ export function infraDeps(home) {
     // 살아 있으면 프로세스 표식(같은 표식이 안정 구간 뒤에도 보여야 성공), 아니면 null.
     verify: async (target) => {
       const session = sessionName(target);
-      if (!floor.alive(session)) return null;
+      if (!alive(session)) return null;
       if (target === "watch") { const procs = readWatchProcesses(spawnSync, watchProcessName(home)); return procs.length ? procs.map((p) => p.pid).sort().join(",") : null; }
+      // 이 재시작의 포트(명령 시작에서 푼 값)로 확인한다. 넘겨받지 못했고 풀 수도 없으면(시험 실행 중 포트 미지정) 여기서 던지고
+      // 요청을 보내지 않는다.
+      const port = requestPort();
       try {
         const base = `http://127.0.0.1:${port}`;
-        const status = await fetch(`${base}/api/dashboard/status`, { signal: AbortSignal.timeout(3000) });
-        const page = await fetch(`${base}/`, { signal: AbortSignal.timeout(3000) });
-        return status.ok && page.status !== 503 ? String(floor.pid(session)) : null;
+        const status = await fetchFn(`${base}/api/dashboard/status`, { signal: AbortSignal.timeout(3000) });
+        const page = await fetchFn(`${base}/`, { signal: AbortSignal.timeout(3000) });
+        return status.ok && page.status !== 503 ? String(pid(session)) : null;
       } catch { return null; }
     },
     notify: (message, opts) => ops.notify(message, opts),
     record: (entry) => appendLedger(entry, home),
   };
+}
+
+// kadan restart <대상> 한 번의 본체. 대시보드 포트를 푸는 곳은 여기 한 곳뿐이다: 시작에서 한 번 풀고(resolvePort), 그 값을 정지·시작·
+// 모든 확인이 받아 쓴다. 풀 수 없으면(시험 실행 중 포트를 정하지 않은 격리 홈 — 기본 포트는 운영 대시보드다) 아무것도 하기 전에
+// 거절한다(result: 'port-unset'). 감시기 재시작은 대시보드 포트를 쓰지 않으므로 풀지 않는다.
+// deps(base): 시험이 재시작에 넘길 묶음의 일부를 바꿔 넣는 길(base는 실제 묶음). fetchFn·alive·pid·stableMs·pollMs도 시험용이다.
+export async function runRestartInfra(target, { home, env = process.env, byRole = null, waitMs, stableMs, pollMs,
+  resolvePort = dashboardRequestPort, fetchFn, alive, pid, deps = () => ({}) } = {}) {
+  let port = null;
+  if (target === DASHBOARD_ROLE) {
+    try { port = resolvePort({ home, env }); }
+    catch (error) { return { ok: false, code: 1, result: "port-unset", message: error.message }; }
+  }
+  const given = Object.fromEntries(Object.entries({ fetchFn, alive, pid }).filter(([, value]) => value !== undefined));
+  const base = infraDeps(home, { port, env, ...given });
+  const timing = Object.fromEntries(Object.entries({ waitMs, stableMs, pollMs }).filter(([, value]) => value !== undefined));
+  return restartInfra({ home, target, byRole, deps: { ...base, ...deps(base) }, ...timing });
 }
 
 export async function cmdRestartInfra(target, flags) {
@@ -101,7 +130,9 @@ export async function cmdRestartInfra(target, flags) {
   const home = ledgerHome();
   const byRole = String(process.env.KADAN_ROLE ?? "").trim() || null;
   const waitMs = Number(process.env.KADAN_INFRA_RESTART_WAIT_MS);
-  const result = await restartInfra({ home, target, byRole, deps: infraDeps(home), ...(Number.isFinite(waitMs) && waitMs >= 0 && process.env.KADAN_INFRA_RESTART_WAIT_MS !== undefined ? { waitMs } : {}) });
+  const result = await runRestartInfra(target, { home, byRole, ...(Number.isFinite(waitMs) && waitMs >= 0 && process.env.KADAN_INFRA_RESTART_WAIT_MS !== undefined ? { waitMs } : {}) });
+  // 포트를 풀 수 없으면 세션을 끄기 전에 거절한다(시험 실행 중 포트를 정하지 않은 격리 홈).
+  if (result.result === "port-unset") die(result.message, 1);
   (result.ok ? console.log : console.error)(result.message);
   if (!result.ok) process.exitCode = result.code;
 }
