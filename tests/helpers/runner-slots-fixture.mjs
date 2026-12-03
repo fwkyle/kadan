@@ -1,5 +1,6 @@
 // 실행 모델 설정의 "기계 공통(machine) 칸" 겸용 읽기 시험 자료(PR 1, 기대값 표 E1~E14).
-// 모양은 운영 파일과 같게(프리셋 5개·활성 B·슈퍼감독 대체 후보 0개·감시 AI 대체 후보 2개), 모델 이름은 모두 가짜다.
+// 모양은 운영 파일과 같게(프리셋 5개·활성 B·슈퍼감독 대체 후보 0개·감시 AI 대체 후보 2개), 값은 모두 시험용이다
+// (모델 이름·프리셋 설명·시각 모두 지어낸 값 — 운영 파일의 글자를 옮겨 적지 않는다).
 // collect()는 이미 있던 공개 함수만 쓴다: machine 칸을 모르는 코드(origin/main)에서도 돌아 기준값을 만들 수 있어야 한다.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,7 +51,7 @@ export function opsShaped(activePreset = 'B') {
   return {
     version: 1, revision: 121, activePreset,
     presets: {
-      B: {label: '값싼 병렬판', roles: {
+      B: {label: '시험 기본', roles: {
         conductor: c('claude', 'claude-t-opus', 'high'), worker: c('claude', 'claude-t-sonnet', 'high'),
         'worker-hard': c('claude', 'claude-t-fable', 'high'), reviewer: c('codex', 'gpt-t-sol', 'high'),
         super: c('claude', 'claude-t-opus', 'medium'), watch: c('codex', 'gpt-t-terra', 'medium'),
@@ -75,7 +76,7 @@ export function opsShaped(activePreset = 'B') {
     runners: runners(), families: DEFAULT_FAMILIES,
     blocked: [{model: 'gpt-t-blocked', reason: '시험 차단'}, {model: 'gem-t-blocked', roles: ['reviewer'], reason: '시험 차단'}],
     favorites: [c('codex', 'gpt-t-sol', 'high'), c('claude', 'claude-t-opus', 'high'), c('agy', 'gem-t-high'), c('codex', 'gpt-t-astra', 'high')],
-    compare: {enabled: false, presets: ['B', 'B-x'], enabledAt: '2026-11-24T04:44:59.798Z', afterRowid: 10, historyStartRowid: 5},
+    compare: {enabled: false, presets: ['B', 'B-x'], enabledAt: '2026-01-01T00:00:00.000Z', afterRowid: 10, historyStartRowid: 5},
   };
 }
 
@@ -112,7 +113,6 @@ export const SECRETARY_ID = '0197aaaa-1111-4222-8333-444455556666';
 export const SECRETARY_CMD = `codex resume ${SECRETARY_ID} --model gpt-t-old -c model_reasoning_effort="max"`;
 
 const attempt = fn => { try { return fn(); } catch (error) { return {error: error.message}; } };
-const SCREEN_KEYS = ['settings', 'catalog', 'commands', 'fallbackCommands', 'seniorCommands', 'watch', 'senior', 'explain', 'secretary', 'roles'];
 
 // 한 설정 파일을 "지금 코드"가 어떻게 읽는지 한 벌로 모은다. E1·E13·E14의 "origin/main과 같다" 대조에 쓴다.
 // 새로 생긴 칸(show의 scope·warnings, 화면 응답의 machine)은 여기서 빼고 해당 행의 시험이 따로 본다.
@@ -133,7 +133,8 @@ export function collect(home) {
     show,
     secretary: {command: secretary.command, extra: secretary.extra, applied: secretary.applied, skipped: secretary.skipped,
       notice: secretary.notice, pinned: secretary.pinned && {slot: secretary.pinned.slot, revision: secretary.pinned.revision, preset: secretary.pinned.preset}},
-    screen: Object.fromEntries(SCREEN_KEYS.map(key => [key, screen[key]])),
+    // 대시보드 읽기 응답은 새 machine 칸만 빼고 전부(바깥의 window·idleRoles·history 포함) 값으로 대조한다.
+    screen: Object.fromEntries(Object.entries(screen).filter(([key]) => key !== 'machine')),
     screenKeys: Object.keys(screen).filter(key => key !== 'machine').sort(),
     // 옛 HTML 화면(E14). 원장 사건 없이 그리므로 시각이 들어가지 않는다.
     wallHtml: renderRunnerSettings({home, entries: [], token: 't'}),
