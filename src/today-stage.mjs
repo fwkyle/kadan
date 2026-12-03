@@ -94,17 +94,24 @@ export function stageOf(steps) {
 //    (문서 "끝난 실행을 다시 발령하면 … null"). 앞 발령의 완료·실패가 새 발령 뒤에 늦게 저장돼도 같다.
 //    사례 표(tests/today-execution-facts.test.mjs)의 줄에서 기존 계산과 다른 곳은 이것과 첫 줄(발령 기록 없는 완료 줄)이다.
 const REOPENED = new Set(['draft', 'ready', 'assigned']);
-export function executionFacts(card) {
-  if (!card) return {status: 'unknown', role: null, result: null, outcome: null, resultAt: null};
-  const none = {status: card.status, role: card.role ?? null, result: null, outcome: null, resultAt: null};
+// 지금 발령의 실행들. 지금 발령이 없으면(위 첫 두 경우) null이다. executionFacts와 executionEndedAt이 같이 쓴다.
+function currentDispatch(card) {
   const all = card.runs ?? [];
-  if (!all.length || all.some(run => time(run.sentAt) === null)) return none;
+  if (!all.length || all.some(run => time(run.sentAt) === null)) return null;
   const sentAt = Math.max(...all.map(run => time(run.sentAt)));
   const runs = all.filter(run => time(run.sentAt) === sentAt);
   const facts = listFactsOf(card);
   const reopenedAt = REOPENED.has(card.status) ? time((card.watchHistorySummary ?? facts.center).transition?.at) : null;
   const lastRun = Math.max(...runs.map(run => time(run.at) ?? 0));
-  if (reopenedAt !== null && reopenedAt > lastRun) return none;
+  if (reopenedAt !== null && reopenedAt > lastRun) return null;
+  return {runs, sentAt, facts, reopenedAt};
+}
+export function executionFacts(card) {
+  if (!card) return {status: 'unknown', role: null, result: null, outcome: null, resultAt: null};
+  const none = {status: card.status, role: card.role ?? null, result: null, outcome: null, resultAt: null};
+  const current = currentDispatch(card);
+  if (!current) return none;
+  const {runs, sentAt, facts, reopenedAt} = current;
   const result = runs.some(run => run.state === 'failed') ? 'failed'
     : runs.every(run => run.state === 'done') ? 'ok' : null;
   const reportedAt = time(card.result?.at);
@@ -115,4 +122,18 @@ export function executionFacts(card) {
   const counted = card.result?.outcome && reportedAt !== null && reportedAt >= sentAt && !changed
     && !(reopenedAt !== null && reopenedAt > reportedAt);
   return {...none, result, outcome: counted ? card.result.outcome : null, resultAt: counted ? card.result.at : null};
+}
+
+// 실행 전체가 끝난 시각(ms). 끝나지 않았으면 null. 완료 표시의 결과(result)와 따로 정한다.
+//  - 취소·대체된 실행: 그 상태로 바꾼 시각.
+//  - 그 밖: 지금 발령의 모든 담당이 완료 표시를 냈을 때(ok든 실패든) 가장 늦은 완료 표시 시각.
+//    아직 내지 않은 담당이 있거나, 지금 발령이 없거나, 완료 표시 없이 상태만 완료로 닫았으면 null.
+export function executionEndedAt(card) {
+  if (!card) return null;
+  if (card.status === 'cancelled' || card.status === 'superseded') {
+    return time((card.watchHistorySummary ?? listFactsOf(card).center).transition?.at);
+  }
+  const runs = currentDispatch(card)?.runs ?? [];
+  if (!runs.length || !runs.every(run => run.state === 'done' || run.state === 'failed')) return null;
+  return Math.max(...runs.map(run => time(run.at) ?? -Infinity));
 }

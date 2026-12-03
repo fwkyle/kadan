@@ -10,7 +10,7 @@
 //    그 뒤 카드 상태(카드 수 + 관련 사건 수)와 범위 집계(업무 수 + 카드 수)를 메모리에서 다시 계산한다. 이 구간은 자료에 비례한다.
 //  - 처음·DB 파일 교체·10분 안전망: 전체를 읽는다.
 import path from 'node:path';
-import {databaseIdentity, storageMode, storageSnapshot} from './storage.mjs';
+import {databaseIdentity, readStream, storageMode, storageSnapshot} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {ledgerStreams} from './ledger-domains.mjs';
 import {createDashboardStoreReader} from './dashboard-store-reader.mjs';
@@ -32,11 +32,13 @@ import {splitQuestion} from './decision-wall.mjs';
 // GitHub PR 주소를 알아보는 규칙은 대시보드 칸반과 같은 정규식을 쓴다.
 import {PR_URL} from './dashboard-kanban.mjs';
 import {createProjectScope} from './today-project-scope.mjs';
-import {compareText, executionFacts, stageOf} from './today-stage.mjs';
+import {compareText, executionEndedAt, executionFacts, stageOf} from './today-stage.mjs';
+import {workPhases} from './work-store.mjs';
 
 export const MAX_TODAY_PROJECTS = 64;
 export const TODAY_LIMITS = {decisions: 20, turnWaits: 20, open: 100, done: 50, roles: 16, title: 120, text: 220};
-const MAX_SCOPES = 8;
+export const MAX_TODAY_NOTES = 100;
+const MAX_SCOPES = 8, MAX_HISTORIES = 8;
 const KST_MS = 9 * 3_600_000, DAY_MS = 24 * 3_600_000;
 const LEDGER_STREAMS = new Set(['ledger.jsonl', ...Object.values(ledgerStreams)]);
 const DECISION_STREAM = 'decisions/events.jsonl';
@@ -50,6 +52,8 @@ const mentionsPr = decision => [decision.question, decision.reason, decision.rec
   ...(decision.options ?? [])].some(text => typeof text === 'string' && text.match(PR_URL) !== null);
 
 const bad = message => Object.assign(new Error(message), {status: 400});
+const WORK_KEY = /^[\p{L}\p{N}_-]+\/[\p{L}\p{N}_-]+$/u;
+const WORK_STATE = {open: 'running', hold: 'hold', done: 'done', cancelled: 'cancelled'};
 // 상한이 N자인 칸: N자를 넘으면 앞 N−1자 + … (합쳐 N자). 글자는 코드 포인트로 센다.
 export function cut(value, limit) {
   const chars = [...String(value ?? '')];
@@ -85,6 +89,87 @@ export function parseTodayQuery(url) {
   return projects;
 }
 
+export function parseTodayWorkQuery(url) {
+  const keys = url.searchParams.getAll('work');
+  if (keys.length !== 1 || !WORK_KEY.test(keys[0])) throw bad('work는 업무 키(저장소/업무ID) 하나여야 합니다');
+  return keys[0];
+}
+
+// 두 창구가 같이 쓰는 업무 한 건의 계산: 책임 감독·연 시각·라운드·단계·'왜' 기준·세션 맞대기용 역할.
+// 목록의 open.items[]와 라운드 창구의 work가 이 함수 하나에서 나오므로 같은 자료에서 늘 같은 값이다.
+function workView(work, cardByKey, ownerOf) {
+  const facts = workFactsOf(work), owner = ownerOf(work);
+  const steps = work.executions.map(link => {
+    const card = cardByKey.get(link.key) ?? null;
+    return {executionKey: link.key, phase: link.phase, round: Number(link.round), card,
+      ...executionFacts(card), registeredAt: iso(facts.linkedAt?.[link.key])};
+  });
+  const roles = [owner];
+  const latestFirst = sortBy(steps, step => (step.registeredAt ? Date.parse(step.registeredAt) : null),
+    step => step.executionKey, -1);
+  for (const step of latestFirst) if (step.role && !roles.includes(step.role)) roles.push(step.role);
+  return {facts, owner, steps, ...stageOf(steps), openedAt: iso(facts.opened?.at),
+    roles: roles.slice(0, TODAY_LIMITS.roles).map(role => ({role, session: sessionOf(role)}))};
+}
+
+// 감독 기록(진행 기록 글)에 적힌 실행 ID를 이 업무의 실행 하나에 잇는다.
+// 글에서 exec- 뒤에 16진수 글자나 -가 8자 이상 이어진 토막을 왼쪽부터 본다. 토막 바로 앞이 "저장소/"면 전체 주소라
+// 저장소가 같은 실행만 후보이고, 아니면 저장소를 보지 않는다. 후보가 정확히 하나인 첫 토막에 잇는다.
+// 후보가 없거나 둘 이상인 토막은 건너뛴다(전체 주소가 맞지 않았다고 저장소를 떼고 다시 맞추지 않는다).
+const EXECUTION_TOKEN = /(?:([\p{L}\p{N}_-]+)\/)?(exec-[0-9a-f-]{8,})/gu;
+export function matchNote(text, executions) {
+  for (const [, repo, token] of text.matchAll(EXECUTION_TOKEN)) {
+    const hits = executions.filter(link => {
+      const [linkRepo, id] = link.key.split('/');
+      return (repo === undefined || linkRepo === repo) && id.startsWith(token);
+    });
+    if (hits.length === 1) return {link: 'matched', executionKey: hits[0].key, round: Number(hits[0].round)};
+  }
+  return {link: 'none', executionKey: null, round: null};
+}
+// 감독 기록이 되는 줄: 업무 이력에서 진행 기록 글이 직전 줄과 달라졌고 비어 있지 않은 줄. at 오름차순(같으면 이력 순서).
+export function notesOf(history, executions) {
+  const notes = [];
+  let previous = '';
+  for (const row of history) {
+    const text = typeof row.progress === 'string' ? row.progress : '';
+    if (text !== previous && text.trim()) {
+      notes.push({at: iso(row.at), by: row.by ?? '', text, ...matchNote(text, executions)});
+    }
+    previous = text;
+  }
+  return notes.map((note, index) => [note, index])
+    .sort(([a, i], [b, j]) => Date.parse(a.at) - Date.parse(b.at) || i - j).map(([note]) => note);
+}
+// endedAt − registeredAt. 둘 중 하나를 모르거나 끝난 뒤에 연결한 실행(음수)이면 null이다.
+export function durationOf(registeredAt, endedAt) {
+  if (registeredAt === null || endedAt === null) return null;
+  const length = Date.parse(endedAt) - Date.parse(registeredAt);
+  return length >= 0 ? length : null;
+}
+// 라운드 창구의 본문(collectedAt·notes 제외). view는 workView의 결과다.
+function workBody(work, view) {
+  const rounds = new Map();
+  for (const step of view.steps) {
+    const ended = executionEndedAt(step.card);
+    const endedAt = ended === null ? null : new Date(ended).toISOString();
+    const phase = Object.hasOwn(workPhases, step.phase) ? step.phase : 'other';
+    if (!rounds.has(step.round)) rounds.set(step.round, []);
+    rounds.get(step.round).push({executionKey: step.executionKey, phase, phaseLabel: workPhases[phase], role: step.role,
+      state: step.card ? step.card.displayState : 'unknown', result: step.result, outcome: step.outcome,
+      registeredAt: step.registeredAt, endedAt, durationMs: durationOf(step.registeredAt, endedAt)});
+  }
+  return {
+    work: {key: work.key, title: work.title, state: WORK_STATE[work.status] ?? work.status, owner: view.owner,
+      openedAt: view.openedAt, closedAt: ['done', 'cancelled'].includes(work.status) ? iso(view.facts.ended?.at) : null,
+      round: view.round, stage: view.stage, executionCount: work.executions.length, roles: view.roles},
+    showNotes: view.showNotes,
+    rounds: [...rounds.keys()].sort((a, b) => a - b).map(number => ({number,
+      steps: sortBy(rounds.get(number), step => (step.registeredAt ? Date.parse(step.registeredAt) : null),
+        step => step.executionKey, 1)})),
+  };
+}
+
 const emptyBody = (collectedAt, time) => ({
   collectedAt, scope: {projects: []},
   mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null}},
@@ -117,21 +202,14 @@ function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roo
   const linkedCards = work => work.executions.map(link => cardByKey.get(link.key)).filter(Boolean);
 
   const open = sortBy(scoped.filter(work => work.status === 'open').map(work => {
-    const facts = workFactsOf(work), owner = ownerOf(work);
-    const steps = work.executions.map(link => ({executionKey: link.key, phase: link.phase, round: Number(link.round),
-      ...executionFacts(cardByKey.get(link.key) ?? null), registeredAt: iso(facts.linkedAt?.[link.key])}));
-    const {round, stage, showNotes} = stageOf(steps);
+    const {facts, owner, openedAt, round, stage, showNotes, roles} = workView(work, cardByKey, ownerOf);
     const progress = typeof work.progress === 'string' ? work.progress : '';
     const noteAt = iso(facts.progressChange?.at) ?? iso(work.at);
-    const roles = [owner];
-    const latestFirst = sortBy(steps, step => (step.registeredAt ? Date.parse(step.registeredAt) : null),
-      step => step.executionKey, -1);
-    for (const step of latestFirst) if (step.role && !roles.includes(step.role)) roles.push(step.role);
-    return {key: work.key, title: work.title, state: 'running', owner, openedAt: iso(facts.opened?.at), round, stage,
+    return {key: work.key, title: work.title, state: 'running', owner, openedAt, round, stage,
       next: cut(work.nextAction, TODAY_LIMITS.text),
       note: showNotes && progress.trim() && noteAt
         ? {text: cut(progress, TODAY_LIMITS.text), at: noteAt, by: facts.progressChange?.by ?? work.by ?? ''} : null,
-      roles: roles.slice(0, TODAY_LIMITS.roles).map(role => ({role, session: sessionOf(role)}))};
+      roles};
   }), item => (item.openedAt ? Date.parse(item.openedAt) : null), item => item.key, -1);
 
   const waits = sortBy(scoped.filter(work => work.status === 'open' && isUserActor(work.turnOwner)
@@ -206,9 +284,12 @@ export function createDashboardTodayReader(home, {
   let base = null, center = null, alertState = null;
   const versions = {works: 0, center: 0, alerts: 0, decisions: 0};
   const scopes = new Map(), refs = {works: undefined, decisions: undefined};
+  // histories: 업무 키 → 그 업무의 감독 기록(최근 본 업무 몇 개). index: 업무·카드를 키로 찾는 표(재료가 바뀔 때만 다시 만든다).
+  const histories = new Map(), index = {works: null, byKey: null, center: null, cards: null};
   // gate: 사건 번호 확인 횟수, events: 새 사건을 찾으며 읽은 줄, works·cards·ledger·decisions: 그 판독기를 부른 횟수,
   // centers: 카드 상태를 계산한 횟수, aggregates: 범위 집계를 계산한 횟수. 응답에는 싣지 않는다.
-  const stats = {gate: 0, events: 0, full: 0, works: 0, cards: 0, ledger: 0, decisions: 0, centers: 0, aggregates: 0};
+  const stats = {gate: 0, events: 0, full: 0, works: 0, cards: 0, ledger: 0, decisions: 0, centers: 0, aggregates: 0,
+    histories: 0};
 
   const tryDecisions = () => {
     stats.decisions++;
@@ -290,6 +371,36 @@ export function createDashboardTodayReader(home, {
     return {value: center.value, runtimeKnown};
   }
 
+  // 두 창구가 같이 쓰는 읽기 앞단: 저장소 재료·경보·카드 상태를 맞춘다. 실패하면 기억을 버리고 던진다.
+  function load(time) {
+    try {
+      const data = base = sync();
+      if (base.works !== refs.works) { refs.works = base.works;versions.works++; }
+      if (base.decisions !== refs.decisions) { refs.decisions = base.decisions;versions.decisions++; }
+      syncAlerts(data.entries);
+      const inputs = treeInputs(data.entries);
+      return {data, inputs, live: syncCenter(data.cards, inputs, time)};
+    } catch (error) {
+      base = null;center = null;alertState = null;scopes.clear();refs.works = refs.decisions = undefined;
+      histories.clear();
+      throw error;
+    }
+  }
+  // 업무 하나의 감독 기록. 그 업무의 이력 흐름 하나만 읽고, 업무가 바뀌지 않았으면(같은 revision) 다시 읽지 않는다.
+  // 데이터가 10배면? 읽는 줄 수는 그 업무의 이력 길이에 비례하고 업무·카드 수와는 무관하다.
+  function notesFor(work) {
+    let hit = histories.get(work.key);
+    if (hit?.revision !== work.revision) {
+      stats.histories++;
+      const rows = readStream(home, `works/${work.key}/events.jsonl`).filter(row => row.revision <= work.revision);
+      hit = {revision: work.revision, notes: notesOf(rows, work.executions)};
+    }
+    histories.delete(work.key);histories.set(work.key, hit);
+    const extra = Math.max(0, histories.size - MAX_HISTORIES);
+    for (const old of [...histories.keys()].slice(0, extra)) histories.delete(old);
+    return hit.notes;
+  }
+
   const read = url => {
     const requested = parseTodayQuery(url), time = now(), collectedAt = new Date(time).toISOString();
     // project가 0개면 저장소를 읽지 않는다. 읽기 실패·원장 손상보다 먼저다.
@@ -297,18 +408,7 @@ export function createDashboardTodayReader(home, {
     scope.refresh();
     const requestRoots = requested.map(text => scope.request(text));
     const roots = new Set(requestRoots.filter(root => root !== null));
-    let data, live, inputs;
-    try {
-      base = data = sync();
-      if (base.works !== refs.works) { refs.works = base.works;versions.works++; }
-      if (base.decisions !== refs.decisions) { refs.decisions = base.decisions;versions.decisions++; }
-      syncAlerts(data.entries);
-      inputs = treeInputs(data.entries);
-      live = syncCenter(data.cards, inputs, time);
-    } catch (error) {
-      base = null;center = null;alertState = null;scopes.clear();refs.works = refs.decisions = undefined;
-      throw error;
-    }
+    const {data, live, inputs} = load(time);
     // 범위 집계는 사건 번호가 아니라 파생 버전 조합이 같으면 다시 계산하지 않는다(감시 주기 사건 한 줄로는 바뀌지 않는다).
     const setKey = JSON.stringify([...roots].sort(compareText));
     const key = [versions.works, versions.center, versions.alerts, versions.decisions, kstDayStart(time),
@@ -327,6 +427,23 @@ export function createDashboardTodayReader(home, {
       scope: {projects: requestRoots.map(root => ({
         status: root === null ? 'unresolved' : hit.matchedRoots.has(root) ? 'matched' : 'empty'}))},
       ...hit.sections};
+  };
+  // 라운드 창구: 누른 업무 하나. 프로젝트로 거르지 않고 끝난 업무도 답한다.
+  read.work = url => {
+    const key = parseTodayWorkQuery(url), time = now();
+    const {data, live, inputs} = load(time);
+    if (index.works !== data.works) {
+      index.works = data.works;index.byKey = new Map(data.works.map(work => [work.key, work]));
+    }
+    const work = index.byKey.get(key);
+    if (!work) throw Object.assign(new Error(`없는 업무: ${key}`), {status: 404});
+    if (index.center !== live.value) {
+      index.center = live.value;index.cards = new Map(live.value.cards.map(card => [card.key, card]));
+    }
+    const view = workView(work, index.cards, item => effectiveWorkOwnership(item, inputs.entries).owner);
+    const notes = notesFor(work);
+    return {collectedAt: new Date(time).toISOString(), ...workBody(work, view),
+      notes: notes.slice(-MAX_TODAY_NOTES), notesTotal: notes.length};
   };
   read.info = () => ({...stats, scopes: scopes.size, paths: scope.info()});
   return read;
