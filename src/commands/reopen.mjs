@@ -6,6 +6,7 @@ import { currentSocket } from "../floor-tmux.mjs";
 import { readSettings, runnerChoices } from "../runner-settings.mjs";
 import { registerRoleManually, registerStartedRole } from "../hierarchy-register.mjs";
 import { reopenRole } from "../reopen.mjs";
+import { unholdWorksAfterWake } from "../sleep-hold.mjs";
 import { taskIdentity } from "../task-identity.mjs";
 import { CardStore } from "../card-store.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
@@ -15,6 +16,8 @@ import {
 } from "../cli-start-support.mjs";
 
 export const REOPEN_USAGE = "사용법: kadan reopen <역할> [--hidden]";
+// wake는 reopen의 별칭이다(kadan sleep의 짝). 이 PR에서는 이름 하나만 받는다.
+export const WAKE_USAGE = "사용법: kadan wake <역할> [--hidden] (= kadan reopen)";
 
 // reopenRole이 쓰는 실제 의존성. 창 규칙은 kadan start와 같다(창 선택·로티 사전 점검·역할 프로필의 --hidden 금지).
 export function reopenDeps(home, { env = process.env, hidden = false, windowDeps = {} } = {}) {
@@ -35,10 +38,27 @@ export function reopenDeps(home, { env = process.env, hidden = false, windowDeps
     openWindow: ({ session, role, cwd, panePid }) =>
       process.platform === "darwin" ? openStartedWindow(session, process.platform, { ...windowDeps, choice, role, cwd, panePid }) : { method: "manual" },
     // 관계표: 이미 있으면 그대로 두고, 정리(prune)로 빠졌으면 start와 같은 규칙으로 다시 넣는다(슈퍼감독은 @user 직속).
+    // 잠재울 때 보류로 돌린 업무만 다시 연다(sleep-hold.mjs). 던지지 않는다.
+    unhold: input => unholdWorksAfterWake({ home, ...input }),
     register: ({ role, cmd, roleProfile }) => roleProfile === "super"
       ? registerRoleManually({ role, parent: "@user", home })
       : registerStartedRole({ role, cmd, creator: resolveLedgerBy({ env }), home }),
   };
+}
+
+// 깨울 때 보류 풀기 결과를 사람용 줄로. 저장 오류로 못 푼 업무가 있으면 true(종료 코드 1 — 세션은 떴다).
+export function describeUnhold(unhold, { out = console.log, err = console.error } = {}) {
+  if (!unhold) return false;
+  if (unhold.unheld.length) out(`보류 풂: ${unhold.unheld.join(", ")}`);
+  const manual = item => `풀려면 kadan work update ${item.key} --revision ${item.revision ?? "<현재 revision>"} --status open --note '<이유>'`;
+  for (const item of unhold.skipped) {
+    if (item.reason === "not-held") out(`풀 것 없음: ${item.key} (${item.status === "open" ? "이미 열림" : `보류 아님: ${item.status ?? "?"}`})`);
+    else if (item.reason === "missing") out(`풀 것 없음: ${item.key} (찾지 못함)`);
+    else if (item.reason === "owner-changed") err(`보류 유지: ${item.key} (owner 바뀜)`);
+    else if (item.reason === "changed") err(`보류 유지: ${item.key} (그 사이 바뀜, 지금 r${item.revision}) — ${manual(item)}`);
+    else err(`보류 유지: ${item.key} (풀기 저장 오류) — ${manual(item)}`);
+  }
+  return unhold.skipped.some(item => item.reason === "error");
 }
 
 export function cmdReopen(argv, flags) {
@@ -74,4 +94,5 @@ export function cmdReopen(argv, flags) {
   const registration = result.registration;
   if (registration?.registered) console.log(`감시 등록: ${role} → ${registration.parent}`);
   else if (registration?.hierarchyPath && registration.reason !== "이미 등록됨") console.error(`감시 등록 안 됨(${registration.reason}) — 알림 수신자를 직접 확인하라`);
+  if (describeUnhold(result.unhold)) process.exitCode = 1;
 }

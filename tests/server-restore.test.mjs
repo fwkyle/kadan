@@ -159,6 +159,16 @@ test('관찰 이후 stop만 제외, 이전 stop은 생존 관찰이 우선', () 
   assert.deepEqual(f.calls.starts.map(x => x.item.role), ['test-super']);
 });
 
+// 잠재우기 PR-1(2026-12-03): 잠재움 줄(stop + sleep: true)도 관찰 이후의 stop이다 — 재부팅 뒤 잠든 역할을 되살리지 않는다.
+test('관찰 이후 kadan sleep으로 재운 역할(잠재움 줄)은 복원에서 제외한다 — 평범한 stop과 같다', () => {
+  const f = fixture();
+  f.entries.push({kind: 'stop', role: 'test-lead', session: 'kadan-test-lead', t: new Date(NOW).toISOString(), sleep: true,
+    conversation: '0197aaaa-1111-4222-8333-444455556666', conversationStart: 'digest', repoRoot: '/work/repo',
+    sleepForced: ['owned-open-works'], sleepHeldWorks: [{key: 'demo/work', revision: 2}]});
+  finishServerRestore(prepareServerRestore(f.options), f.ops);
+  assert.deepEqual(f.calls.starts.map(x => x.item.role), ['test-super']);
+});
+
 test('프로필 없는 옛 start는 관계표의 자식 유무로 판정, 명시 worker·비서는 제외', () => {
   const f = fixture();
   const entries = [f.start('root'), f.start('middle'), f.start('leaf'),

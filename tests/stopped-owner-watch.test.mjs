@@ -41,6 +41,16 @@ test('stop 없이 세션이 사라진 감독은 그대로 죽음 경보를 받�
 test('owner인 감독을 일부러 stop했으면 죽음 경보를 내지 않는다 (d)', async () => {
   assert.deepEqual(await bossAlerts([stop()]), []);
 });
+// 잠재우기 PR-1(2026-12-03): kadan sleep이 남긴 stop은 칸만 더 있는 "일부러 끈 stop"이다. 감시는 그 칸을 몰라도 같은 판정을 한다.
+const SLEEP_FIELDS = {sleep: true, conversation: '0197aaaa-1111-4222-8333-444455556666', conversationStart: 'digest', repoRoot: '/work/repo',
+  sleepForced: ['owned-open-works'], sleepHeldWorks: [{key: 'repo/work', revision: 2}], sleepHoldSkipped: [{key: 'repo/other', reason: 'user-turn'}]};
+test('owner인 감독을 kadan sleep으로 재웠으면(잠재움 줄) 죽음 경보를 내지 않는다 — 새 칸을 모르는 판독기에게 평범한 stop이다', async () => {
+  assert.deepEqual(await bossAlerts([stop(SLEEP_FIELDS)]), []);
+  // 잠재움을 종료로 바꾼 줄(kadan stop <잠든 역할>)도 같다.
+  assert.deepEqual(await bossAlerts([stop(SLEEP_FIELDS), stop({sessionGone: true, sleepEnded: true, t: '2026-11-16T00:01:30.000Z'})]), []);
+  // 깨운 뒤(새 start) 세션이 사라지면 죽음 경보가 다시 난다.
+  assert.ok((await bossAlerts([stop(SLEEP_FIELDS), restart])).some(e => e.alertKind === '죽음'));
+});
 test('stop 뒤 다시 start했는데 세션이 사라지면 죽음 경보가 다시 난다 (b)', async () => {
   assert.ok((await bossAlerts([stop(), restart])).some(e => e.alertKind === '죽음'));
 });

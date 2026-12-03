@@ -6,6 +6,14 @@
 // 판정식은 하나다: 감시(아래 intendedStop)·대시보드 지도(cli-tree.mjs buildTree)·세션 없는 역할의 stop 기록(role-stop.mjs)이 같이 쓴다.
 export const isIntendedStop = e => e?.kind === 'stop' && e.restart !== true;
 export const isLifecycle = e => e?.kind === 'start' || e?.kind === 'stop';
+// 잠재움(2026-12-03) = 일부러 끈 stop 가운데 sleep: true인 것. "끄되 같은 대화로 되살릴 역할"이라 관계표 정리가 무기한 남긴다.
+// 새 kind가 아니라 stop의 칸이다: 이 칸을 모르는 옛 감시기·대시보드는 평범한 "일부러 끈 stop"으로 읽는다(안전한 쪽).
+// 잠든 역할 = 그 세션의 마지막 수명 사건이 잠재움 stop이다. 그 뒤 start(reopen·새 start)나 sleep 없는 stop이 붙으면 풀린다.
+export const isSleepStop = e => isIntendedStop(e) && e.sleep === true;
+export function sleepStop(entries, session) {
+  const last = entries.findLast(x => isLifecycle(x) && x.session === session);
+  return isSleepStop(last) ? last : null;
+}
 export function intendedStop(entries, session) {
   return isIntendedStop(entries.findLast(x => isLifecycle(x) && x.session === session));
 }

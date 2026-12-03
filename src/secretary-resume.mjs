@@ -65,10 +65,15 @@ function conversationOptions(file) {
   } finally { fs.closeSync(fd); }
 }
 
-export function withRecoveryLock(home, session, run) {
+// 역할별 복원 잠금의 경로(폴더가 없으면 만든다). kadan sleep은 기다리지 않고 잡아야 해서 경로만 받아 간다.
+export function recoveryLockPath(home, session) {
   const dir = path.join(home, 'recovery');
   fs.mkdirSync(dir, {recursive: true, mode: 0o700});
-  const lock = path.join(dir, `role-${startDigest(session)}.lock`);
+  return path.join(dir, `role-${startDigest(session)}.lock`);
+}
+
+export function withRecoveryLock(home, session, run) {
+  const lock = recoveryLockPath(home, session);
   // 멈춘 잠금(도중에 죽은 restart 등)을 자동으로 지우지 않는다 — 사람이 확인하고 지우게 경로를 보인다(dir-lock 규칙).
   if (!acquireDirLock(lock)) throw new Error(`역할 복원이 진행 중입니다. 중복 실행하지 않습니다. 멈춘 잠금이면 확인 뒤 지운다: ${lock}`);
   try { return run(); } finally { fs.rmdirSync(lock); }
