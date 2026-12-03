@@ -252,11 +252,11 @@ function recoverGap(home, {undo, by, reason, record, readEntries}) {
     if (pending) {
       if (recorded(entry => entry.action === pending.action && entry.revision === pending.revision)) { clearPending(home); return null; }
       // 남은 기록은 설정 교체 전에 쓴다. 교체 전에 끊겼으면 지금 파일과 맞지 않는다 — 버리고(그 사건은 일어나지 않았다) 정상으로 간다.
-      const migrated = pending.action === 'migrate' && !pending.cleanup;
+      // 버리는 조건은 셋: revision이 파일보다 크다 / 그 revision을 다른 종류의 쓰기가 가져갔다(원장에 있다) / machine 칸의 유무가
+      // 사건과 어긋난다(이주·정리 뒤에는 있어야 하고 되돌리기 뒤에는 없어야 한다). machine 안의 출처 표시는 보지 않는다.
       const stale = pending.revision > current.revision
         || recorded(entry => entry.revision === pending.revision && entry.action !== pending.action)
-        || (pending.action === 'migrate-undo' ? hasMachine(current) : !hasMachine(current))
-        || (migrated && current.machine.migratedFrom?.revision !== pending.revision - 1);
+        || (pending.action === 'migrate-undo' ? hasMachine(current) : !hasMachine(current));
       if (stale) clearPending(home); else event = pending;
     }
     if (!event && !undo && hasMachine(current)) {
