@@ -65,8 +65,11 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
   const flags = {};
   let fixedPort = port;
   const requestPort = () => fixedPort ??= dashboardRequestPort({ home, flags, env });
+  // 새 대시보드 세션에 넘길 명령 글(글자만 만든다). 포트는 이 재시작의 포트를 넣어 준다 — 여기서 설정을 다시 읽지 않는다.
+  const launchCmd = () => dashboardCommand({ home, flags: { ...flags, port: requestPort() }, cliPath: CLI }).cmd;
   return {
     port: fixedPort,
+    launchCmd,
     stop: (target) => {
       const session = sessionName(target);
       if (!floor.alive(session)) return;
@@ -77,7 +80,7 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     start: (target) => {
       normalizeForRevive();
       if (target === "watch") return startWatchSession(home);
-      const { cmd } = dashboardCommand({ home, flags: { ...flags, port: requestPort() }, cliPath: CLI });
+      const cmd = launchCmd();
       setCleanInfraDashboard(true);   // 재시작이 만드는 대시보드만 자식 쪽 환경 고정(사람의 up 경로는 안 건드림)
       callWithoutExit(() => cmdStart([DASHBOARD_ROLE], { cmd, hidden: true }));
       return "started";
