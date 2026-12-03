@@ -5,7 +5,7 @@ import { ledgerBy } from "./ledger.mjs";
 import { boardFromRole } from "./board.mjs";
 import { recordedPid } from "./cli-basics.mjs";
 import { launchOrigin, startDisplay } from "./cli-family.mjs";
-import { isIntendedStop, isLifecycle } from "./lifecycle-tail.mjs";
+import { isIntendedStop, isLifecycle, isSleepStop } from "./lifecycle-tail.mjs";
 
 export function roleFromSession(session) {
   return typeof session === "string" && session.startsWith("kadan-")
@@ -180,6 +180,12 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
       // 일부러 끈 역할인가(감시의 intendedStop과 같은 판정식). life.state "dead"는 stop이 한 번이라도 있었다는 뜻일 뿐이라
       // (재시작·뒤의 start를 가리지 않는다) 대시보드 지도는 이 값을 쓴다.
       intendedStop: isIntendedStop(item.lastLifecycle),
+      // 잠재움(kadan sleep): 마지막 수명 사건이 잠재움 stop이면 그 시각·재운 쪽·대화 번호 유무, 아니면 null.
+      // 더하기만 한다 — life·intendedStop은 그대로라 이 칸을 모르는 화면은 "일부러 끈 역할"로 읽는다.
+      sleep: isSleepStop(item.lastLifecycle)
+        ? { at: item.lastLifecycle.t ?? null, by: ledgerBy(item.lastLifecycle),
+          hasConversation: Boolean(item.lastLifecycle.conversation) }
+        : null,
       roleProfile: item.lastStart?.roleProfile ?? null,
       ...startDisplay(item.lastStart),
       launch: launchOrigin(item.originStart),
@@ -248,7 +254,7 @@ export function renderTree(tree) {
             ? "살아있음 PID일치"
             : `살아있음 PID변경(${role.life.recordedPid ?? "?"}→${role.life.currentPid ?? "?"})`;
       } else if (role.life.state === "dead") {
-        state = `죽음(stop ${shortTime(role.life.stoppedAt)})`;
+        state = role.sleep ? `잠재움(${shortTime(role.sleep.at)})` : `죽음(stop ${shortTime(role.life.stoppedAt)})`;
       } else {
         state = role.life.startedAt
           ? `세션 없음(start ${shortTime(role.life.startedAt)})`

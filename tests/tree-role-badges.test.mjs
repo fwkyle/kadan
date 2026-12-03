@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CardStore } from '../src/card-store.mjs';
-import { buildTree } from '../src/cli-tree.mjs';
+import { buildTree, renderTree } from '../src/cli-tree.mjs';
 import { buildCardCenter } from '../src/card-center.mjs';
 import { centerSummary } from '../src/center-summary.mjs';
 import { executionKindByRole } from '../src/role-execution-kind.mjs';
@@ -139,4 +139,58 @@ test('원장·카드·업무 읽기 횟수는 두 칸을 더해도 한 번씩이
   } finally {
     delete process.env.KADAN_HOME;
   }
+});
+
+// 잠재우기 PR-3 기대값 표 (라): 역할 나무의 sleep 칸과 `kadan tree --legacy` 글자. [T…]가 표의 줄이다.
+const CONVERSATION = '0197aaaa-1111-4222-8333-444455556666';
+const stop = (role, n, extra = {}) => ({ kind: 'stop', role, session: `kadan-${role}`, by: '사람', t: T(n), ...extra });
+const rolesOf = (entries, ...aliveRoles) => Object.fromEntries(
+  buildTree(entries, alive(...aliveRoles), []).flatMap((b) => b.roles).map((r) => [r.role, r]));
+
+test('[T1][T2][T3] 잠든 역할은 sleep 칸이 생기고 기존 칸(life·intendedStop)은 그대로다 — 그 밖의 역할은 null', () => {
+  const entries = [
+    start('잠-잠든', 1, { roleProfile: 'worker' }), stop('잠-잠든', 2, { sleep: true, conversation: CONVERSATION, by: '잠-감독' }),
+    start('잠-꺼짐', 1), stop('잠-꺼짐', 2),
+    start('잠-사라짐', 1), start('잠-살아', 1),
+    start('잠-끝냄', 1), stop('잠-끝냄', 2, { sleep: true, conversation: CONVERSATION }), stop('잠-끝냄', 3, { sleepEnded: true }),
+    start('잠-깨움', 1), stop('잠-깨움', 2, { sleep: true, conversation: CONVERSATION }), start('잠-깨움', 3),
+    start('잠-번호없음', 1), stop('잠-번호없음', 2, { sleep: true, by: undefined }),
+  ];
+  const roles = rolesOf(entries, '잠-살아');
+  assert.deepEqual(roles['잠-잠든'].sleep, { at: T(2), by: '잠-감독', hasConversation: true });
+  assert.deepEqual([roles['잠-잠든'].life, roles['잠-잠든'].intendedStop, roles['잠-잠든'].roleProfile],
+    [{ state: 'dead', stoppedAt: T(2) }, true, 'worker'], 'T3: 기존 칸은 일부러 끈 역할 그대로');
+  for (const role of ['잠-꺼짐', '잠-사라짐', '잠-살아', '잠-끝냄', '잠-깨움']) assert.equal(roles[role].sleep, null, role);
+  assert.deepEqual(roles['잠-번호없음'].sleep, { at: T(2), by: '모름', hasConversation: false });
+  // 칸은 더하기만 한다: sleep을 빼면 잠재움 칸을 모르는 판독기가 보던 모양과 같다.
+  const plain = rolesOf(entries.map(({ sleep, ...entry }) => entry), '잠-살아');
+  for (const role of ['잠-잠든', '잠-꺼짐', '잠-살아']) {
+    const { sleep, ...rest } = roles[role], { sleep: none, ...before } = plain[role];
+    assert.deepEqual(rest, before, role);
+  }
+});
+
+test('[T4][T11][T12][T13] --legacy 글자: 잠든 역할은 잠재움(시각), 꺼진 역할은 죽음(stop), 세션이 살아 있으면 살아있음', () => {
+  const entries = [
+    start('잠-잠든', 1), stop('잠-잠든', 2, { sleep: true, conversation: CONVERSATION }),
+    start('잠-꺼짐', 1), stop('잠-꺼짐', 2),
+    start('잠-밖에서뜸', 1), stop('잠-밖에서뜸', 2, { sleep: true, conversation: CONVERSATION }),
+  ];
+  const tree = buildTree(entries, alive('잠-밖에서뜸'), []);
+  const lines = renderTree(tree).split('\n'), line = (role) => lines.find((text) => text.includes(`역할 ${role} `));
+  const clock = (value) => { const d = new Date(value); return [d.getHours(), d.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':'); };
+  assert.ok(line('잠-잠든').includes(`잠재움(${clock(T(2))})`), line('잠-잠든'));
+  assert.ok(!line('잠-잠든').includes('죽음'));
+  assert.ok(line('잠-꺼짐').includes(`죽음(stop ${clock(T(2))})`), line('잠-꺼짐'));
+  assert.ok(line('잠-밖에서뜸').includes('살아있음'), line('잠-밖에서뜸'));
+  const outside = tree.flatMap((b) => b.roles).find((r) => r.role === '잠-밖에서뜸');
+  assert.deepEqual([outside.life.state, outside.sleep?.at], ['alive', T(2)], 'T4: 나무는 원장과 세션을 섞어 판정하지 않는다');
+});
+
+test('[T14] 기본 kadan tree(요약)의 역할 칸은 그대로다 — 잠든 역할은 살아 있는 역할 목록에 없고 sleep 칸도 싣지 않는다', () => {
+  const entries = [start('잠-살아', 1, { roleProfile: 'worker' }), start('잠-잠든', 1),
+    stop('잠-잠든', 2, { sleep: true, conversation: CONVERSATION })];
+  const live = liveRolesOf({ entries, cards: [], aliveRoles: ['잠-살아'] });
+  assert.deepEqual(Object.keys(live), ['잠-살아']);
+  assert.equal('sleep' in live['잠-살아'], false);
 });

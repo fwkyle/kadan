@@ -157,3 +157,22 @@ test('[12ae6ec4-4] 저장소 뿌리가 없고 지금 세대의 작업 폴더도 
     assert.equal(view(rows)[0].basis, launchStart(events.slice(0, stopAt))?.cwd ?? null);
   }
 });
+
+test('[PR-3] 훑기가 세션마다 그 세대를 띄운 시작 줄을 챙긴다 — 깨우기가 쓰는 판정(launchStart)과 같다', () => {
+  const again = start('nap', {cmd: undefined, cwd: '/caller', t: at(5)}); // 살아 있는 세션을 다시 연 start
+  const entries = [start('nap', {roleProfile: 'worker'}), again, sleep('nap'),
+    start('other', {panePid: 7}), {...start('other', {panePid: 8, cmd: undefined}), t: at(6)}, sleep('other'),
+    start('back', {t: at(1)}), sleep('back', {t: at(2)}), start('back', {cmd: 'claude --model n', t: at(3)}),
+    sleep('back', {t: at(4)})];
+  const state = scanSleeping(entries);
+  const expected = role => launchStart(entries.filter(entry => entry.session === `kadan-${role}`).slice(0, -1));
+  assert.equal(state.launch.get('kadan-nap'), entries[0], '다시 연 start가 아니라 띄운 start');
+  assert.equal(state.launch.get('kadan-nap').roleProfile, 'worker');
+  assert.equal(state.launch.get('kadan-other') ?? null, null, '다른 PID의 명령 없는 start 뒤에는 모른다');
+  assert.equal(state.launch.get('kadan-back').cmd, 'claude --model n', '새 세대의 것');
+  for (const role of ['nap', 'other', 'back']) assert.equal(state.launch.get(`kadan-${role}`) ?? null, expected(role), role);
+  // 이어 훑어도 같다.
+  const stepped = emptySleepScan();
+  for (let i = 1; i <= entries.length; i++) scanSleeping(entries.slice(0, i), stepped);
+  assert.deepEqual([...stepped.launch], [...state.launch]);
+});
