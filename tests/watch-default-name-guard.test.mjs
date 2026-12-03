@@ -18,11 +18,22 @@ const STRANGER = 72090;
 
 // 가짜 세계: kadan-watch 세션(pane PID 500) 안에서 운영 감시기(PID 501)가 돌고, 세션 밖에 같은 이름의 낯선 프로세스가 있을 수 있다.
 // oldDies: 세션을 끄면 옛 감시기가 바로 사라지는가. newStarts: 새 세션을 띄우면 그 안에서 새 감시기(PID 601)가 뜨는가.
-function world({strangers = [STRANGER], oldDies = true, newStarts = true} = {}) {
+// sessionAlive: 처음에 세션이 있는가. override(state): 넣어 줄 가짜의 일부를 바꾼다(조회 실패를 흉내 낼 때).
+function world({strangers = [STRANGER], oldDies = true, newStarts = true, sessionAlive = true, override = () => ({})} = {}) {
   const home = newHome();
-  const state = {sessionAlive: true, panePid: 500, stops: 0, startCalls: [],
+  const state = {sessionAlive, panePid: 500, stops: 0, startCalls: [],
     processes: [{pid: 501, startedAt: null}, ...strangers.map(pid => ({pid, startedAt: null}))],
     parents: new Map([[500, 1], [501, 500], ...strangers.map(pid => [pid, 1])])};
+  const startWatch = ({running, outsidePids} = {}) => {
+    const seen = (running ? running() : state.processes).map(item => item.pid);
+    state.startCalls.push({running: seen, outsidePids: outsidePids ?? null});
+    if (seen.length) return 'reused';
+    if (state.sessionAlive) return 'blocked';
+    state.sessionAlive = true; state.panePid = 600; state.parents.set(600, 1);
+    if (newStarts) { state.processes.push({pid: 601, startedAt: null}); state.parents.set(601, 600); }
+    return 'started';
+  };
+  state.realStart = startWatch;
   const options = {
     alive: () => state.sessionAlive, pid: () => state.panePid,
     watchProcesses: () => state.processes.map(item => ({...item})),
@@ -35,16 +46,9 @@ function world({strangers = [STRANGER], oldDies = true, newStarts = true} = {}) 
       else state.parents.set(501, 1);
       state.parents.delete(500);
     },
-    startWatch: ({running, outsidePids} = {}) => {
-      const seen = (running ? running() : state.processes).map(item => item.pid);
-      state.startCalls.push({running: seen, outsidePids: outsidePids ?? null});
-      if (seen.length) return 'reused';
-      if (state.sessionAlive) return 'blocked';
-      state.sessionAlive = true; state.panePid = 600; state.parents.set(600, 1);
-      if (newStarts) { state.processes.push({pid: 601, startedAt: null}); state.parents.set(601, 600); }
-      return 'started';
-    },
+    startWatch,
   };
+  Object.assign(options, override(state));
   const records = [], notices = [];
   const run = () => restartInfra({home, target: 'watch', stableMs: 0, waitMs: 0, deps: {...infraDeps(home, options),
     insideTarget: () => false, lock: () => () => {}, notify: message => notices.push(message), record: entry => records.push(entry)}});
@@ -169,14 +173,25 @@ test('X1 운영 진입점은 home을 명시한다: kadan watch가 본체에 지�
 
 // ── X2의 나머지: 새로 뜬 감시기는 재시작이 넘긴 "세션 밖" PID만 중복 확인에서 건너뛴다. kadan up과 손으로 친 kadan watch는
 // 넘기는 것이 없어(빈 목록) 지금처럼 같은 이름의 프로세스가 있으면 거절한다.
-test('X2 중복 확인은 재시작이 넘긴 세션 밖 PID만 건너뛴다: 넘긴 것이 없으면 지금처럼 거절', async () => {
+// Y2(PR #536 1라운드 수정): 그 목록은 이번 재시작이 새 감시기 명령에 직접 붙이는 내부 인자(--outside-pids)로만 받는다. 셸·세션
+// 환경은 상속되므로 환경 변수(KADAN_WATCH_OUTSIDE_PIDS)로는 받지 않고, 남아 있으면 지운다.
+test('X2·Y2 중복 확인은 재시작이 직접 넘긴 세션 밖 PID만 건너뛴다: 넘긴 것이 없으면 지금처럼 거절', async () => {
   const {assertSingleWatch, watchProcessName} = await import('../src/watch-system.mjs');
-  const {outsidePidsFrom} = await import('../src/watch-run-name.mjs');
-  // 환경에서 읽는 목록: 없으면 빈 목록, 양의 정수만.
-  assert.deepEqual(outsidePidsFrom({}), []);
-  assert.deepEqual(outsidePidsFrom({KADAN_WATCH_OUTSIDE_PIDS: ''}), []);
-  assert.deepEqual(outsidePidsFrom({KADAN_WATCH_OUTSIDE_PIDS: '72090'}), [72090]);
-  assert.deepEqual(outsidePidsFrom({KADAN_WATCH_OUTSIDE_PIDS: '72090, 81,abc,-3,0,4.5'}), [72090, 81]);
+  const {parseOutsidePids, takeOutsidePids} = await import('../src/watch-run-name.mjs');
+  // 내부 인자의 값 읽기: 쉼표로 이은 양의 정수만. 값이 없거나 글이 아니면 빈 목록.
+  for (const value of [undefined, null, '', true, ['72090']]) assert.deepEqual(parseOutsidePids(value), [], JSON.stringify(value));
+  assert.deepEqual(parseOutsidePids('72090'), [72090]);
+  assert.deepEqual(parseOutsidePids('72090, 81,abc,-3,0,4.5'), [72090, 81]);
+  // kadan watch가 받은 옵션에서 그 내부 인자를 꺼내고 지운다(남은 옵션이 없어야 기본 감시 프로필이 지금처럼 자동 적용된다).
+  const flags = {'outside-pids': '72090,81'};
+  assert.deepEqual(takeOutsidePids(flags), [72090, 81]);
+  assert.deepEqual(flags, {});
+  const plain = {interval: '30'};
+  assert.deepEqual(takeOutsidePids(plain), []);
+  assert.deepEqual(plain, {interval: '30'});
+  const watchSource = fs.readFileSync(new URL('../src/commands/watch.mjs', import.meta.url), 'utf8');
+  assert.ok(watchSource.indexOf('takeOutsidePids(flags)') > 0 && watchSource.indexOf('takeOutsidePids(flags)') < watchSource.indexOf('Object.keys(flags).length === 0'),
+    '내부 인자를 먼저 꺼낸 뒤에 "옵션이 하나도 없으면 기본 프로필"을 판단한다');
   // 중복 확인(이 시험은 다른 홈의 이름을 쓴다 — 시험 프로세스 이름을 운영 이름으로 바꾸지 않는다).
   const name = watchProcessName(newHome());
   const ps = text => () => ({status: 0, stdout: text});
@@ -194,22 +209,25 @@ test('X2 중복 확인은 재시작이 넘긴 세션 밖 PID만 건너뛴다: �
   } finally { process.title = title; }
 });
 
-test('X2 감시기 세션을 띄울 때: 세션 밖 PID는 재시작이 넘길 때만 새 감시기의 환경에 실린다(kadan up은 넘기지 않는다)', async () => {
-  const {watchSessionEnv} = await import('../src/commands/quickstart.mjs');
+test('X2·Y2 감시기 세션을 띄울 때: 세션 밖 PID는 재시작이 넘길 때만 새 감시기 명령의 내부 인자로 붙는다(환경에는 싣지 않고, kadan up은 넘기지 않는다)', async () => {
+  const {watchSessionCommand, watchSessionEnv} = await import('../src/commands/quickstart.mjs');
+  // 명령: 기본(kadan up)은 지금과 같은 글자, 재시작이 넘기면 내부 인자가 붙는다.
+  const plain = watchSessionCommand();
+  assert.match(plain, /^'[^']+' '[^']+cli\.mjs' watch$/);
+  assert.equal(watchSessionCommand({outsidePids: []}), plain);
+  assert.equal(watchSessionCommand({outsidePids: [72090, 81]}), `${plain} --outside-pids 72090,81`);
+  // 환경: 어느 경우에도 세션 밖 PID를 싣지 않는다(환경은 상속된다).
   const home = newHome();
-  const plain = watchSessionEnv(home);
-  assert.ok(plain.includes(`KADAN_HOME=${home}`));
-  assert.equal(plain.some(arg => String(arg).startsWith('KADAN_WATCH_OUTSIDE_PIDS=')), false, '기본은 지금과 같다');
-  assert.deepEqual(watchSessionEnv(home, {outsidePids: []}), plain);
-  const passed = watchSessionEnv(home, {outsidePids: [72090, 81]});
-  assert.deepEqual(passed.slice(0, plain.length), plain);
-  assert.deepEqual(passed.slice(plain.length), ['-e', 'KADAN_WATCH_OUTSIDE_PIDS=72090,81']);
+  const env = watchSessionEnv(home);
+  assert.ok(env.includes(`KADAN_HOME=${home}`));
+  assert.equal(env.some(arg => String(arg).includes('OUTSIDE_PIDS')), false);
+  assert.deepEqual(watchSessionEnv(home, {outsidePids: [72090]}), env, '넘겨도 환경에는 싣지 않는다');
   // kadan up(되살리기 포함)이 감시기를 띄우는 줄은 넘기는 것이 없다.
   const source = fs.readFileSync(new URL('../src/commands/quickstart.mjs', import.meta.url), 'utf8');
   assert.match(source, /startWatch: \(\) => startWatchSession\(home\),/);
 });
 
-test('X2 본체 연결: 새 감시기는 환경으로 받은 세션 밖 PID만 중복 확인에서 건너뛴다(없으면 지금처럼 "이미 실행 중")', async () => {
+test('X2·Y2 본체 연결: 새 감시기는 인자로 받은 세션 밖 PID만 중복 확인에서 건너뛴다. 환경에 상속된 값으로는 아무 PID도 건너뛰지 않고, 그 값은 지운다', async () => {
   const {runWatch} = await import('../src/watch-runner.mjs');
   const {watchProcessName} = await import('../src/watch-system.mjs');
   // 다른 홈의 이름을 쓴다(시험 프로세스 이름이 운영 이름이 되지 않는다). 가짜 프로세스 목록에 같은 이름의 PID 72090이 있다.
@@ -222,23 +240,76 @@ test('X2 본체 연결: 새 감시기는 환경으로 받은 세션 밖 PID만 �
   try {
     // kadan up·손으로 친 kadan watch: 넘겨받은 PID가 없다 → 같은 이름이 있으면 거절.
     await assert.rejects(runWatch({...base, env: {}}), /watch가 이미 실행 중이다 \(PID 72090\)/);
+    // 검수자 재현: 셸·세션 환경에 그 값이 상속돼 있어도(재시작이 넘긴 것이 아니다) 아무 PID도 건너뛰지 않는다. 남은 값은 지운다.
+    const inherited = {KADAN_WATCH_OUTSIDE_PIDS: String(STRANGER)};
+    await assert.rejects(runWatch({...base, env: inherited}), /watch가 이미 실행 중이다 \(PID 72090\)/);
+    assert.equal(Object.hasOwn(inherited, 'KADAN_WATCH_OUTSIDE_PIDS'), false, '감시기 시작 때 남아 있던 값을 지운다');
     // 재시작이 넘긴 다른 PID: 여전히 거절.
-    await assert.rejects(runWatch({...base, env: {KADAN_WATCH_OUTSIDE_PIDS: '81'}}), /PID 72090/);
+    await assert.rejects(runWatch({...base, env: {}, outsidePids: [81]}), /PID 72090/);
     // 재시작이 그 PID를 넘겼다 → 중복으로 보지 않는다(끊긴 신호라 한 바퀴도 돌지 않고 끝난다).
     let passed = true;
-    try { await runWatch({...base, env: {KADAN_WATCH_OUTSIDE_PIDS: String(STRANGER)}}); }
+    try { await runWatch({...base, env: {}, outsidePids: [STRANGER]}); }
     catch (error) { passed = !/이미 실행 중/.test(String(error?.message)); }
     assert.equal(passed, true, '넘겨받은 세션 밖 PID는 중복 확인에 걸리지 않는다');
   } finally { process.title = title; }
 });
 
-test('X2 세션 밖 PID는 감시기 세션의 환경으로 새 감시기까지 간다: 기반 세션 명령을 감싸는 환경 정리가 그 값을 지우지 않는다', async () => {
+test('Y2 기반 세션 명령을 감싸는 환경 정리가 상속된 세션 밖 PID 값을 지운다(새 감시기의 환경에 닿지 않는다)', async () => {
   const {wrapInfraEnv} = await import('../src/floor-tmux.mjs');
   const {spawnSync} = await import('node:child_process');
   const out = path.join(newHome(), 'seen.txt');
-  // tmux가 세션 환경(-e)으로 넣는 값을 자식 셸의 환경으로 흉내 낸다. 감싼 명령이 그 값을 그대로 본다.
+  // 셸·tmux 세션 환경에 남아 있던 값을 자식 셸의 환경으로 흉내 낸다. 감싼 명령에서는 그 값이 보이지 않는다.
   const result = spawnSync('sh', ['-c', wrapInfraEnv(`printf '%s|%s' "$KADAN_WATCH_OUTSIDE_PIDS" "$KADAN_ROLE" > '${out}'`)],
     {encoding: 'utf8', env: {PATH: process.env.PATH, KADAN_WATCH_OUTSIDE_PIDS: '72090,81', KADAN_ROLE: 'x-부른역할'}});
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.readFileSync(out, 'utf8'), '72090,81|', '세션 밖 PID는 남고, 부른 역할 값은 지워진다');
+  assert.equal(fs.readFileSync(out, 'utf8'), '|', '상속된 세션 밖 PID 값도, 부른 역할 값도 지워진다');
+});
+
+// ── Y1(PR #536 1라운드 수정): 세션은 있는데 소속을 확인하지 못하면(pane PID 조회 실패·부모 표 조회 실패) "모름"이다. 모르는
+// 프로세스를 "세션 밖"으로 확정하지 않는다 — 남아 있는 기존 감시기를 새 감시기의 중복 확인에서 빼면 감시기가 둘이 된다.
+test('Y1 pane PID 조회가 실패하면 소속은 모름이다: 같은 이름 프로세스를 세션 밖으로 분류하지 않고, 지금처럼 "이전 프로세스가 아직 남아 있음"으로 실패한다', async () => {
+  const failures = [
+    ['pane PID가 null', w => ({pid: () => null})],
+    ['pane PID가 숫자가 아님', w => ({pid: () => 'not-a-pid'})],
+    ['pane PID 조회가 던짐', w => ({pid: () => { throw new Error('tmux 조회 실패'); }})],
+    ['부모 표 조회가 던짐', w => ({parentMap: () => { throw new Error('프로세스 목록 조회 실패'); }})],
+  ];
+  for (const [name, broken] of failures) for (const strangers of [[], [STRANGER]]) {
+    // 검수자 재현: 기존 감시기(501)가 정지 뒤에도 잠시 살아 있다.
+    const w = world({strangers, oldDies: false, override: broken});
+    const result = await w.run();
+    const label = `${name} / 낯선 프로세스 ${strangers.length}개`;
+    assert.deepEqual([result.ok, result.result], [false, 'failed'], `${label}: ${result.message}`);
+    assert.match(result.message, /이전 프로세스가 아직 남아 있거나 시작하지 못함\(reused\)/, label);
+    // 소속을 모르므로 같은 이름 프로세스를 모두 "이미 도는 감시기"로 세고, 제외 목록은 비운다.
+    assert.deepEqual(w.state.startCalls, [{running: [501, ...strangers], outsidePids: []}], label);
+    assert.equal(w.state.sessionAlive, false, `${label}: 새 감시기를 띄우지 않았다`);
+    assert.equal(w.state.processes.some(item => item.pid === 601), false, label);
+  }
+});
+
+test('Y1 대조: pane PID를 확실히 얻었거나 세션이 확실히 없을 때만 "세션 밖"으로 가른다', async () => {
+  // pane PID를 얻은 경우: 기존 감시기가 남아 있으면 지금처럼 reused(X3), 낯선 프로세스만 세션 밖이다.
+  const known = world({oldDies: false});
+  const knownResult = await known.run();
+  assert.equal(knownResult.result, 'failed');
+  assert.deepEqual(known.state.startCalls, [{running: [501], outsidePids: [STRANGER]}]);
+  // 세션이 처음부터 없는 경우(끌 것이 없다): 같은 이름 프로세스는 모두 세션 밖이다 — pane PID를 조회할 일도 없다.
+  const absent = world({sessionAlive: false, override: state => ({pid: () => {
+    assert.equal(state.sessionAlive, true, '세션이 없으면 pane PID를 조회하지 않는다');
+    return state.panePid;
+  }})});
+  const absentResult = await absent.run();
+  assert.deepEqual([absentResult.ok, absentResult.result], [true, 'started'], absentResult.message);
+  assert.equal(absent.state.stops, 0);
+  assert.deepEqual(absent.state.startCalls, [{running: [], outsidePids: [501, STRANGER]}]);
+});
+
+test('Y1 살아났는지 확인에서도 소속을 모르면 살아났다고 하지 않는다', async () => {
+  // 새 세션을 띄운 뒤 pane PID 조회가 실패한다(끄기 전에는 됐다): 새 감시기가 떴어도 소속을 확인하지 못했으므로 확인 실패다.
+  let started = false;
+  const w = world({strangers: [], override: state => ({pid: () => started ? null : state.panePid,
+    startWatch: options => { const result = state.realStart(options); started = true; return result; }})});
+  const result = await w.run();
+  assert.deepEqual([result.ok, result.result], [false, 'unverified'], result.message);
 });
