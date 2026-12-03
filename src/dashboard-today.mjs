@@ -9,6 +9,9 @@
 //  - 업무·카드 흐름이 바뀐 조회: 그 종류의 판독기가 마지막 줄 전체(업무 수 또는 카드 수)를 대조하고 바뀐 흐름의 새 사건만 적용한다.
 //    그 뒤 카드 상태(카드 수 + 관련 사건 수)와 범위 집계(업무 수 + 카드 수)를 메모리에서 다시 계산한다. 이 구간은 자료에 비례한다.
 //  - 처음·DB 파일 교체·10분 안전망: 전체를 읽는다.
+//  - 잠든 역할 앞 답 대기 질문(mine.sleepingQuestions): 원장이 바뀐 조회에서 새로 붙은 줄만 훑어 잠든 역할을 가린다.
+//    잠든 역할이 하나도 없으면 거기서 끝난다(우편을 보지 않는다). 있으면 답 대기 우편 목록을 한 번 만든다 — 우편 투영은
+//    원장 길이에 비례하고(10배면 10배), 같은 원장 배열이면 투영을 다시 쓴다(mailbox-state.mjs).
 import path from 'node:path';
 import {databaseIdentity, readStream, storageMode, storageSnapshot} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
@@ -34,9 +37,12 @@ import {PR_URL} from './dashboard-kanban.mjs';
 import {createProjectScope} from './today-project-scope.mjs';
 import {compareText, executionEndedAt, executionFacts, stageOf} from './today-stage.mjs';
 import {workPhases} from './work-store.mjs';
+import {answerWaitingLetters, emptySleepScan, scanSleeping, sleepingQuestions,
+  sleepingRolesOf} from './sleeping-questions.mjs';
 
 export const MAX_TODAY_PROJECTS = 64;
-export const TODAY_LIMITS = {decisions: 20, turnWaits: 20, open: 100, done: 50, roles: 16, title: 120, text: 220};
+export const TODAY_LIMITS = {decisions: 20, turnWaits: 20, sleepingQuestions: 20, open: 100, done: 50, roles: 16,
+  title: 120, text: 220};
 export const MAX_TODAY_NOTES = 100;
 const MAX_SCOPES = 8, MAX_HISTORIES = 8;
 const KST_MS = 9 * 3_600_000, DAY_MS = 24 * 3_600_000;
@@ -174,7 +180,8 @@ function workBody(work, view) {
 
 const emptyBody = (collectedAt, time) => ({
   collectedAt, scope: {projects: []},
-  mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null}},
+  mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null},
+    sleepingQuestions: {count: 0, items: []}},
   attention: {alerts: {count: 0}, stuck: {count: 0}},
   open: {count: 0, items: []}, paused: {count: 0},
   done: doneSection(time, [], []),
@@ -187,7 +194,8 @@ function doneSection(time, today, previous) {
 }
 
 // 범위(본 저장소 뿌리의 집합) 하나의 집계. 요청 순서·중복과 무관한 값만 든다.
-function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roots, scope, time}) {
+// sleeping: 잠든 역할 앞 답 대기 질문 [{role, count, oldestAt, basis}]. 우편 상태를 읽지 못했으면 null(모름).
+function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roots, scope, time, sleeping}) {
   const inScope = text => typeof text === 'string' && roots.has(scope.record(text));
   const cardByKey = new Map(center.cards.map(card => [card.key, card]));
   const ownerOf = work => effectiveWorkOwnership(work, entries).owner;
@@ -260,10 +268,22 @@ function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roo
   const stuck = runtimeKnown
     ? live.filter(card => ['stuck', 'stale'].includes(executionBucket(card, time))).length : null;
 
+  // 잠든 역할 앞 답 대기 질문: 그 역할의 경로(잠재움 줄의 저장소 뿌리, 없으면 띄운 작업 폴더)가 범위 안일 때만 센다.
+  // count는 통 수의 합(역할 수가 아니다)이고 items는 역할마다 한 칸이다.
+  let sleepingQuestions = {count: null, items: []};
+  if (sleeping) {
+    const rows = sortBy(sleeping.filter(item => inScope(item.basis)),
+      item => (item.oldestAt ? Date.parse(item.oldestAt) : null), item => item.role, 1)
+      .map(({role, count, oldestAt}) => ({role, count, oldestAt}));
+    sleepingQuestions = {count: rows.reduce((sum, item) => sum + item.count, 0),
+      items: rows.slice(0, TODAY_LIMITS.sleepingQuestions)};
+  }
+
   return {matchedRoots,
     sections: {
       mine: {decisions: mineDecisions,
-        turnWaits: {count: waits.length, items: waits.slice(0, TODAY_LIMITS.turnWaits)}, merges: {count: null}},
+        turnWaits: {count: waits.length, items: waits.slice(0, TODAY_LIMITS.turnWaits)}, merges: {count: null},
+        sleepingQuestions},
       attention: {alerts: {count: alertCount}, stuck: {count: stuck}},
       open: {count: open.length, items: open.slice(0, TODAY_LIMITS.open)},
       paused: {count: scoped.filter(work => work.status === 'hold').length},
@@ -285,8 +305,8 @@ export function createDashboardTodayReader(home, {
   treeInputs = createTreeInputCache(), scope = createProjectScope(), now = Date.now,
 } = {}) {
   // base: 저장소에서 읽은 재료와 그것을 읽은 사건 번호. 읽기에 실패하면 버린다.
-  let base = null, center = null, alertState = null;
-  const versions = {works: 0, center: 0, alerts: 0, decisions: 0};
+  let base = null, center = null, alertState = null, sleepState = null;
+  const versions = {works: 0, center: 0, alerts: 0, decisions: 0, sleeping: 0};
   const scopes = new Map(), refs = {works: undefined, decisions: undefined};
   // histories: 업무 키 → 그 업무의 감독 기록(최근 본 업무 몇 개). index: 업무·카드를 키로 찾는 표(재료가 바뀔 때만 다시 만든다).
   const histories = new Map(), index = {works: null, byKey: null, center: null, cards: null};
@@ -355,6 +375,31 @@ export function createDashboardTodayReader(home, {
     alertState.length = entries.length;alertState.last = entries.at(-1);
     if (alertState.broken) throw new Error('원장 손상: 손상된 줄이 있어 현황을 계산할 수 없습니다');
   }
+  // 잠든 역할 앞 답 대기 질문을 원장에서 이어 센다(경보와 같은 방식: 이어 붙은 줄만 훑는다).
+  // 값이 실제로 바뀔 때만 버전을 올려, 감시 주기 사건 같은 무관한 줄로는 범위 집계를 다시 계산하지 않는다.
+  // 우편 상태를 만들다 던지면(같은 우편 ID가 두 번 있는 원장 등) 이 칸만 모름(null)이고 다른 칸은 그대로 답한다.
+  function syncSleeping(entries) {
+    const appended = sleepState && entries.length >= sleepState.length
+      && (!sleepState.length || entries[sleepState.length - 1] === sleepState.last);
+    if (!appended) {
+      sleepState = {scan: emptySleepScan(), length: 0, last: undefined, key: null, value: []};
+      versions.sleeping++;
+    } else if (entries.length === sleepState.length) return;
+    scanSleeping(entries, sleepState.scan);
+    sleepState.length = entries.length;sleepState.last = entries.at(-1);
+    let value = [];
+    if (sleepingRolesOf(sleepState.scan).length) {
+      try {
+        value = sleepingQuestions(sleepState.scan, answerWaitingLetters(entries))
+          .map(({role, count, oldestAt, basis}) => ({role, count, oldestAt, basis}));
+      } catch { value = null; }
+    }
+    const key = JSON.stringify(value);
+    if (key !== sleepState.key) {
+      if (sleepState.key !== null) versions.sleeping++;
+      sleepState.key = key;sleepState.value = value;
+    }
+  }
   // 카드 사실의 "앞날 시각" 목록은 사건을 적용하던 시계 기준이다. 시계가 그 최고점보다 뒤에 있는 동안에는
   // 다음 시각 경계를 믿을 수 없으므로 기억을 쓰지 않고 매번 계산한다(dashboard/shared.mjs의 조각 기억과 같은 규칙).
   const rewound = time => time < listFactsClockHigh();
@@ -385,10 +430,12 @@ export function createDashboardTodayReader(home, {
       if (base.works !== refs.works) { refs.works = base.works;versions.works++; }
       if (base.decisions !== refs.decisions) { refs.decisions = base.decisions;versions.decisions++; }
       syncAlerts(data.entries);
+      syncSleeping(data.entries);
       const inputs = treeInputs(data.entries);
       return {data, inputs, live: syncCenter(data.cards, inputs, time)};
     } catch (error) {
-      base = null;center = null;alertState = null;scopes.clear();refs.works = refs.decisions = undefined;
+      base = null;center = null;alertState = null;sleepState = null;scopes.clear();
+      refs.works = refs.decisions = undefined;
       histories.clear();
       throw error;
     }
@@ -418,14 +465,15 @@ export function createDashboardTodayReader(home, {
     const {data, live, inputs} = load(time);
     // 범위 집계는 사건 번호가 아니라 파생 버전 조합이 같으면 다시 계산하지 않는다(감시 주기 사건 한 줄로는 바뀌지 않는다).
     const setKey = JSON.stringify([...roots].sort(compareText));
-    const key = [versions.works, versions.center, versions.alerts, versions.decisions, kstDayStart(time),
-      scope.epoch(), setKey].join('|');
+    const key = [versions.works, versions.center, versions.alerts, versions.decisions, versions.sleeping,
+      kstDayStart(time), scope.epoch(), setKey].join('|');
     let hit = scopes.get(setKey);
     // 시계가 이 집계를 계산한 시각보다 뒤로 갔을 때도 다시 계산한다.
     if (hit?.key !== key || time < hit.at || rewound(time)) {
       stats.aggregates++;
       hit = {key, at: time, ...aggregate({works: data.works, center: live.value, alerts: alertState.latest,
-        decisions: data.decisions, entries: inputs.entries, runtimeKnown: live.runtimeKnown, roots, scope, time})};
+        decisions: data.decisions, entries: inputs.entries, runtimeKnown: live.runtimeKnown, roots, scope, time,
+        sleeping: sleepState.value})};
     }
     scopes.delete(setKey);scopes.set(setKey, hit);
     for (const old of [...scopes.keys()].slice(0, Math.max(0, scopes.size - MAX_SCOPES))) scopes.delete(old);

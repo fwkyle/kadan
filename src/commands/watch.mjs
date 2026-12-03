@@ -27,6 +27,7 @@ import { pruneHierarchy } from "../hierarchy-prune.mjs";
 import { watchAutopilotExpiry, autopilotWingmanSnapshot } from "../autopilot.mjs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { systemNotify } from "../user-notify.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { floor } from "../floor.mjs";
@@ -350,6 +351,8 @@ export function cmdWatch(argv, flags) {
     record,
     holdTracker,
     sweepTick: () => sweepRunner.tick(),
+    // 잠든 역할 앞 질문은 맥 알림으로 직접 낸다. spawnSync를 그대로 넘긴다(시험 관문 KADAN_NOTIFY=off가 그 함수로 알아본다).
+    sleepingNotify: message => systemNotify(message, spawnSync),
     ...senders,
     ai: flags['judge-cmd'] ? new WatchAI({home:ledgerHome(),floor,send:senders.sendAlert,readEntries:reads.readEntries,readCards:reads.readCards,readWorks:reads.readWorks}) : null,
     explain: new ExplainAI({home:ledgerHome(),print:console.log,collections}),

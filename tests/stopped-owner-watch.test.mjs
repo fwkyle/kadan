@@ -5,6 +5,7 @@ import './helpers/isolated-home.mjs';
 import {runWatch} from './helpers/watch-runner.mjs';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {stopRole} from '../src/role-stop.mjs';
+import {assessSupervisorIdle} from '../src/watch-supervisor.mjs';
 
 // Why: 상위가 `kadan stop`으로 일부러 끈 감독에게 "세션 종료 의심(죽음)"이 가면 오보다.
 // 열린 업무의 owner였던 감독만 이 오보를 받았다(owner는 차례를 옮겨도 책임 대상에 남는다).
@@ -156,4 +157,41 @@ test('통합 대조: 카드 별칭이 그대로면 재시작 후 죽음이 난�
 test('통합 회귀: 카드 별칭 충돌 후에도 재시작 후 죽음이 나야 한다',async()=>{
  const alerts=await collisionRun(true);
  assert.ok(alerts.some(e=>e.alertKind==='죽음'),'원장 재해석으로 길이가 같아져 새 start 누락; 실제 runWatch 죽음 경보 0건');
+});
+
+// 잠재우기 PR-2 [M1][M2][M3]: 본인 차례 일이 남은 감독이 꺼져 있으면 감독 놀고 있음 판정이 "화면 없음"(모름)을 상위에게 올린다.
+// 잠든 감독(kadan sleep)은 화면이 없는 것이 정상이라 내지 않는다. 일반 종료(kadan stop)는 예전처럼 낸다.
+async function idleAlerts(extra) {
+  let cycle = 0;const end = Error('end'), records = [];
+  const open = {...card, status: 'open'}, own = {...work, turnOwner: 'boss'};
+  const rows = [...starts, {kind: 'send', role: 'worker', taskId: 'task', t}, ...extra];
+  const load = os.loadavg;os.loadavg = () => [0, 0, 0];
+  try {
+    await assert.rejects(() => runWatch({
+      floor: {list: () => starts.filter(s => s.role !== 'boss').map(s => ({session: s.session, pid: s.panePid})), read: () => '정상 대기'},
+      readEntries: () => rows, readCards: () => [open], readWorks: () => [own], parents, superRole: 'old', routes: new Map(),
+      intervalMs: 60000, stallN: 2, now: () => epoch + cycle * 60000, sendAlert: () => {}, record: e => records.push(e), print: () => {},
+      spawn: cmd => {
+        if (cmd === 'sleep' && ++cycle === 20) throw end;
+        return {status: 0, stdout: cmd === 'memory_pressure' ? 'System-wide memory free percentage: 80%' : cmd === 'sysctl' ? 'used = 0M' : ''};
+      },
+    }), e => e === end);
+  } finally {os.loadavg = load;}
+  return records.filter(e => e.kind === 'alert' && e.role === 'boss').map(e => [e.id, e.alertKind, e.recipient]);
+}
+test('[M2][M3] 재현: 본인 차례 일이 남은 감독을 일반 종료하면 화면 없음(모름) 경보가 상위에게 간다 — 지금 그대로', async () => {
+  assert.deepEqual(await idleAlerts([stop()]), [['idle:hierarchy:screen:boss', '모름', 'top']]);
+});
+test('[M1] 잠든 감독은 본인 차례 일이 남아 있어도 화면 없음·놀고 있음 경보를 내지 않는다(20주기 동안 0건)', async () => {
+  assert.deepEqual(await idleAlerts([stop(SLEEP_FIELDS)]), []);
+  // 잠재움을 종료로 바꾸면(kadan stop <잠든 역할>) 일반 종료와 같아져 경보가 다시 난다.
+  assert.deepEqual(await idleAlerts([stop(SLEEP_FIELDS), stop({sessionGone: true, sleepEnded: true, t: '2026-11-16T00:01:30.000Z'})]),
+    [['idle:hierarchy:screen:boss', '모름', 'top']]);
+});
+test('[M1] 관계표에 없는 판의 옛 경로(idle:screen:<판>)도 잠든 감독이면 내지 않는다', () => {
+  const plan = [{kind: 'plan', board: 'old', taskId: 'x', t}];
+  const ids = sleepingSessions => assessSupervisorIdle(plan, new Map(), epoch + 3_600_000, 900_000, null, new Map(),
+    {sleepingSessions}).map(alert => [alert.id, alert.kind, alert.session]);
+  assert.deepEqual(ids(new Set()), [['idle:screen:old', '모름', 'kadan-old-감독']], '대조: 잠들지 않았으면 난다');
+  assert.deepEqual(ids(new Set(['kadan-old-감독'])), []);
 });

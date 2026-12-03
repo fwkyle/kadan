@@ -21,6 +21,7 @@ import { tmux } from "../floor-tmux.mjs";
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
+import { sleepStop } from "../lifecycle-tail.mjs";
 import { readActiveHierarchy } from "../hierarchy-register.mjs";
 import { isPeerSuperMail } from "../peer-mail.mjs";
 import { humanIdleMsFor, isStorableMailHold } from "../notification-guard.mjs";
@@ -137,8 +138,14 @@ function deliverMessage(argv, flags, command) {
     // 다시 여는 명령 한 줄만 stderr에 더한다. 이미 읽은 원장 배열만 보고, 살아 있는 수신자에게는 아무 계산도 하지 않는다.
     reopenHint = () => {
       try {
-        if (!owner.start && canReopen(entries, session, recipient))
-          console.error(`받는 역할 ${recipient}은(는) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan reopen ${recipient}`);
+        if (!owner.start && canReopen(entries, session, recipient)) {
+          // 잠든 역할(kadan sleep)은 깨우는 말로 알린다. 답을 기다리는 질문이면 감시기가 사용자에게 한 번 알린다는 것도 붙인다.
+          const asleep = sleepStop(entries, session) !== null;
+          const noticed = flags['expect-reply'] === true ? ' · 답을 기다리는 질문은 kyle에게 한 번 알립니다' : '';
+          console.error(asleep
+            ? `받는 역할 ${recipient}은(는) 잠들어 있습니다 — 깨우기: kadan wake ${recipient}${noticed}`
+            : `받는 역할 ${recipient}은(는) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan reopen ${recipient}`);
+        }
       } catch { /* 안내는 선택이다 */ }
     };
     // 바로 넣을 수 없어 보관할 수 있는 우편: 발령(--task)·--raw는 보관하지 않는다.

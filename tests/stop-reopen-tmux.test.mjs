@@ -639,3 +639,36 @@ test('[W2][W5][W16][T4] 실제 CLI: kadan wake --json 두 이름 — stdout은 J
   assert.match(plain.stderr, /깨우지 못함: multitop — 이미 살아 있다: kadan-multitop/);
   assert.equal(reopened().length, 2, '거절은 원장 줄이 없다');
 });
+
+test('[S1][S2][S4][S5][S6] 실제 CLI: 잠든 역할에 보내면 깨우는 말로 안내한다 — 보관·종료 코드는 그대로', {skip}, t => {
+  const s = setup(t, 'mailnap');
+  launch({HOLD: `${s.lock(A)},${s.rollout(A)}`}, s, 'kadan-mailnap', 'mailnap');
+  // S5: 살아 있는 역할에게는 아무 줄도 더하지 않는다.
+  const live = kadan('mail', 'mailnap', '살아 있을 때');
+  assert.doesNotMatch(live.stderr, /잠들어 있습니다|꺼져 있습니다/);
+  const slept = kadan('sleep', 'mailnap', '--json');
+  assert.equal(slept.status, 0, slept.stdout + slept.stderr);
+  const line = '받는 역할 mailnap은(는) 잠들어 있습니다 — 깨우기: kadan wake mailnap';
+  // S1: 일반 우편 — 보관(종료 0)과 stdout 영수증은 그대로, stderr 한 줄만 바뀐다.
+  const mail = kadan('mail', 'mailnap', '자는 동안 온 우편');
+  assert.equal(mail.status, 0, mail.stdout + mail.stderr);
+  assert.ok(mail.stderr.split('\n').includes(line), mail.stderr);
+  assert.doesNotMatch(mail.stderr, /꺼져 있습니다|답을 기다리는 질문은/);
+  assert.equal(JSON.parse(mail.stdout.trim().split('\n').at(-1)).wake, 'watch-required');
+  // S2: 답을 기다리는 질문이면 사용자에게 한 번 알린다는 말을 같은 줄에 붙인다.
+  const asked = kadan('mail', 'mailnap', '--expect-reply', '자는 동안 온 질문');
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+  assert.ok(asked.stderr.split('\n').includes(`${line} · 답을 기다리는 질문은 kyle에게 한 번 알립니다`), asked.stderr);
+  // S4: 보관할 수 없는 --raw는 예전처럼 실패하고 같은 줄이 더해진다.
+  const raw = kadan('send', 'mailnap', '--raw', '날것');
+  assert.notEqual(raw.status, 0);
+  assert.ok(raw.stderr.split('\n').includes(line), raw.stderr);
+  // S6: 다시 열 번호가 없는 꺼진 역할에는 줄이 없다.
+  appendLedger({kind: 'start', floor: 'tmux', role: 'noconv', session: 'kadan-noconv', cwd: s.work, cmd: 'sleep 300',
+    panePid: 99999, by: 'test'});
+  appendLedger({kind: 'stop', role: 'noconv', session: 'kadan-noconv', by: 'test', conversationMissing: 'not-ai-runner'});
+  const none = kadan('mail', 'noconv', '번호 없는 역할');
+  assert.doesNotMatch(none.stderr, /잠들어 있습니다|꺼져 있습니다/);
+  // 깨우면 다시 살아 있는 역할이다(줄 없음). S3(일반 종료의 "꺼져 있습니다")는 위 왕복 시험이 고정한다.
+  assert.equal(kadan('wake', 'mailnap').status, 0);
+});

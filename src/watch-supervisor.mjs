@@ -169,7 +169,9 @@ export function assessSupervisorIdle(
   idleMs,
   ledgerError = null,
   parents = new Map(),
-  { works = [], cards = [], waits = [], roleWaits = new Set(), decisionReleases = [], peerEntries = entries, ownTurn = null, executionEntries = null, liveRoleSessions = null } = {}
+  { works = [], cards = [], waits = [], roleWaits = new Set(), decisionReleases = [], peerEntries = entries, ownTurn = null, executionEntries = null, liveRoleSessions = null,
+    // 잠든 역할(kadan sleep)의 세션 이름. 화면이 없는 것이 정상이라 "화면 없음" 모름 경보를 내지 않는다(일반 종료는 그대로 낸다).
+    sleepingSessions = new Set() } = {}
 ) {
   const excluded = waitingExcluder(waits, parents);
   if (ledgerError) {
@@ -227,6 +229,7 @@ export function assessSupervisorIdle(
     const state = roleStates.get(session);
     if (state?.deathActive) continue;
     if (!state?.alive || state.digest == null) {
+      if (sleepingSessions.has(session)) continue;
       alerts.push({
         id: `idle:screen:${board}`,
         kind: "모름",
@@ -272,6 +275,7 @@ export function assessSupervisorIdle(
     roleStates, now, idleMs, parents, waiting,
     new Set(all.filter(e => e.kind === "send" && parents.has(e.role) && e.taskId).map(e => e.taskId)),
     ownTurn,
+    sleepingSessions,
   ));
   return alerts;
 }
@@ -370,7 +374,8 @@ export function idleRegisterHint(alert, ctx = {}) {
   return `상위·kyle의 답을 실제로 기다리는 중일 때만 등록한다: ${sup ? decision : mail}. ${tail}`;
 }
 
-export function assessHierarchyIdle(entries, states, now, idleMs, parents, excluded = () => false, assignedTaskIds = null, ownTurn = null) {
+export function assessHierarchyIdle(entries, states, now, idleMs, parents, excluded = () => false, assignedTaskIds = null, ownTurn = null,
+  sleepingSessions = new Set()) {
   const userWaiting = excluded.userWait ?? (() => false), answers = excluded.answers ?? (() => false);
   const questions = excluded.questions ?? (() => []);
   const pending = new Map();
@@ -417,6 +422,8 @@ export function assessHierarchyIdle(entries, states, now, idleMs, parents, exclu
     const state = states.get(session);
     if (state?.deathActive) continue;
     if (!state?.alive || state.digest == null) {
+      // 잠든 감독은 본인 차례 일이 남아 있어도 화면이 없는 것이 정상이다(재운 사람이 알고 넘겼다). 깨우면 다시 본다.
+      if (sleepingSessions.has(session)) continue;
       alerts.push({ id: `idle:hierarchy:screen:${role}`, kind: "모름", level: "AMBER",
         role, session, openCards: cards.length, screenError: state?.screenError ?? "화면 없음" });
       continue;
