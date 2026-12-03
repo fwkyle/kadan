@@ -74,16 +74,22 @@ function asProblem(settings, start, role) {
 
 // 5번·5-2번 묶음: 이 대화 번호로 나중에 다시 열 수 있겠는가. reopen이 거절하는 것 가운데 지금 볼 수 있는 것을 본다.
 // "없음이 확정"(ENOENT·폴더 아님·저장 파일 없음)만 확정 거절로, 그 밖의 오류는 "확인 필요"(wake-check-failed)로 가른다.
-// 이 역할 앞 발령 가운데 카드 판독이 모호하거나 실패한 것(짧은 ID가 저장소 사이에서 겹침 등)의 ID.
-// 공용 셈(handover-state.mjs openTaskIds)이 빼는 줄만 본다. 같은 ID의 완료 표시가 뒤에 있어도 빼지 않는다:
-// 그 완료 표시도 판독이 모호해 어느 카드의 것인지 모른다(같은 짧은 ID의 발령이 둘이면 하나는 안 끝났을 수 있다).
+// 이 역할이 맡은 발령 가운데 카드 판독이 모호하거나 실패한 것(짧은 ID가 저장소 사이에서 겹침 등)의 ID.
+// 공용 셈(handover-state.mjs openTaskIds·workEntries)이 빼거나 옮기지 않는 줄만 여기서 따로 본다:
+//  - 같은 ID의 완료 표시가 뒤에 있어도 빼지 않는다. 그 완료 표시도 판독이 모호해 어느 카드의 것인지 모른다.
+//  - 확정된 인계(phase: transferred)가 그 ID를 담았으면 후임도 맡은 것으로 센다(이어진 인계도 따라간다).
+//    원래 역할에서도 뺄 수 없다 — 판독이 모호해 누구의 일인지 확정할 수 없으니 양쪽에서 센다(2026-12-04 검수 849e11a1-1).
 function unreadableDispatches(projected, role) {
-  const open = new Set();
+  const holders = new Map(); // 발령 ID → 그 발령을 맡은(또는 인계받은) 역할들
   for (const entry of projected) {
-    const dispatch = entry?.role === role && entry.kind === 'send' && entry.taskId;
-    if (dispatch && taskConnectionError(entry)) open.add(entry.taskId);
+    if (entry?.kind === 'send' && entry.role && entry.taskId && taskConnectionError(entry)) {
+      if (!holders.has(entry.taskId)) holders.set(entry.taskId, new Set());
+      holders.get(entry.taskId).add(entry.role);
+    } else if (entry?.kind === 'handover' && entry.phase === 'transferred' && Array.isArray(entry.taskIds)) {
+      for (const id of entry.taskIds) if (holders.get(id)?.has(entry.from)) holders.get(id).add(entry.to);
+    }
   }
-  return [...open].sort();
+  return [...holders].filter(([, roles]) => roles.has(role)).map(([id]) => id).sort();
 }
 
 // 반환: {confirmed: [거절], unsure: [거절], warnings: [경고]}. conversation이 없으면 unsure·stored 확인은 건너뛴다.
