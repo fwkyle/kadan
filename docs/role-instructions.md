@@ -30,14 +30,14 @@ kadan start custom-role --profile conductor --cmd "<실행 명령>"
 [비서의 슈퍼 생성](../skills/kadan-secretary/SKILL.md#슈퍼감독-세우기-부트스트랩)에 프로필을 포함한다.
 새 역할을 만들 때만 사용하며 기존 세션을 프로필 적용 목적으로 재시작하지 않는다.
 
-| 프로필 | 기본 책임 | 자동 리마인더 원본 |
-|---|---|---|
-| 공통 | 최신 지시·승인·보류·교대 조건 우선, 정상 ACK·반복 조회 금지, 미확인 구분 | [common.md](../skills/kadan-conductor/references/role-templates/common.md) |
-| `secretary` | 사용자 의도를 맥락 우편으로 전달, 공식 보고 근거 확인·설명, 우편 read 후 필요한 ack | [secretary.md](../skills/kadan-conductor/references/role-templates/secretary.md) |
-| `super` | 맥락 우편 전달·담당 감독 연결·충돌·우선순위 조정, 하위 실행 미확정 해소, 공식회신 1회 | [super.md](../skills/kadan-conductor/references/role-templates/super.md) |
-| `conductor` | 설계·카드 작성·작업자 발령, 실행 근거·DONE 대조, 독립검수와 후속 연결, owner의 최종 업무 마감 | [conductor.md](../skills/kadan-conductor/references/role-templates/conductor.md) |
-| `worker` | 현재 실행의 시작 기록, 소유 범위 구현·검증, 지정 결과와 완료 보고 | [worker.md](../skills/kadan-conductor/references/role-templates/worker.md) |
-| `reviewer` | 현재 실행의 시작 기록, 독립 근거 검수, 직접 수정 없이 판정·완료 보고 | [reviewer.md](../skills/kadan-conductor/references/role-templates/reviewer.md) |
+| 프로필 | 기본 책임 | 자동 리마인더 원본(핵심) | 상세 원문 |
+|---|---|---|---|
+| 공통 | 최신 지시·승인·보류·교대 조건 우선, 정상 ACK·반복 조회 금지, 미확인 구분 | [common.md](../skills/kadan-conductor/references/role-templates/common.md) | [common-details.md](../skills/kadan-conductor/references/role-templates/reference/common-details.md) |
+| `secretary` | 사용자 의도를 맥락 우편으로 전달, 공식 보고 근거 확인·설명, 우편 read 후 필요한 ack | [secretary.md](../skills/kadan-conductor/references/role-templates/secretary.md) | [secretary-details.md](../skills/kadan-conductor/references/role-templates/reference/secretary-details.md) |
+| `super` | 맥락 우편 전달·담당 감독 연결·충돌·우선순위 조정, 하위 실행 미확정 해소, 공식회신 1회 | [super.md](../skills/kadan-conductor/references/role-templates/super.md) | [super-details.md](../skills/kadan-conductor/references/role-templates/reference/super-details.md) |
+| `conductor` | 설계·카드 작성·작업자 발령, 실행 근거·DONE 대조, 독립검수와 후속 연결, owner의 최종 업무 마감 | [conductor.md](../skills/kadan-conductor/references/role-templates/conductor.md) | [conductor-details.md](../skills/kadan-conductor/references/role-templates/reference/conductor-details.md) |
+| `worker` | 현재 실행의 시작 기록, 소유 범위 구현·검증, 지정 결과와 완료 보고 | [worker.md](../skills/kadan-conductor/references/role-templates/worker.md) | [worker-details.md](../skills/kadan-conductor/references/role-templates/reference/worker-details.md) |
+| `reviewer` | 현재 실행의 시작 기록, 독립 근거 검수, 직접 수정 없이 판정·완료 보고 | [reviewer.md](../skills/kadan-conductor/references/role-templates/reviewer.md) | [reviewer-details.md](../skills/kadan-conductor/references/role-templates/reference/reviewer-details.md) |
 
 `common`은 항상 프로필과 함께 읽는 템플릿이며 `start --profile` 값은 아니다.
 시작 때 정한 프로필은 그 역할 세대의 `start.roleProfile`에 기록한다. 살아 있는 세션을 재사용하며
@@ -94,9 +94,9 @@ kadan start custom-role --profile conductor --cmd "<실행 명령>"
 지침이 붙었다는 이유로 새 발령·권한을 얻거나 보류·교대 조건을 해제하지 않는다.
 수신자는 받은 본문과 현재 실행 원본·최신 카드/판단·저장소 지침을 읽고, 안내된 참조의 필요한 절만 다시 읽는다.
 
-비서·슈퍼·일반감독에게는 해당 역할의 SKILL과 발령·대기, 운영계약, 교대 문서를 안내한다.
-작업자·검수자에게는 카드 템플릿만 안내한다. 시작·대기 기록과 수동/자동 완료 순서는 역할 틀과 지침 본문에 이미 있고,
-발령·대기, 감독 결정 범위, 슈퍼감독 교대 문서는 감독용이라 읽으면 역할을 넘는 판단을 부를 수 있다(2026-09-24 [kyle] 결정).
+비서·슈퍼·일반감독에게는 공통·해당 프로필 상세 문서(`reference/*-details.md`), `docs/flows.md`, 해당 역할의 SKILL과 발령·대기, 운영계약, 교대 문서를 안내한다.
+작업자·검수자에게는 공통·자기 프로필 상세 문서(`common-details.md`·`worker-details.md`/`reviewer-details.md`)와 카드 템플릿만 안내한다. 시작·대기 기록과 수동/자동 완료 순서는 역할 틀과 지침 본문에 이미 있고,
+발령·대기, 감독 결정 범위, 슈퍼감독 교대 문서와 감독용 상세 문서(`conductor-details.md`·`super-details.md`)는 감독용이라 읽으면 역할을 넘는 판단을 부를 수 있다(2026-09-24 [kyle] 결정).
 실제 파일 경로는 실행 중인 카단 설치 위치에서 정한다.
 
 시작 기록은 `kadan card progress <키> --revision <현재revision> --activity running --note "시작: <현재 작업>"`으로 한 번 남긴다.
@@ -125,32 +125,30 @@ send의 바이트 수와 지문은 지침까지 포함한 실제 전달문 기�
 **프로그램을 새로 시작한 뒤 적용된다.** 저장소 업데이트만으로 기존 프로세스에 적용됐다고 보장하지 않는다.
 이 기능은 운영 프로세스를 자동 재시작하지 않는다. 기존 편지·과거 원장·카드를 소급 수정하지 않는다.
 
-## 요약 우편 (conductor·super 프로필, 모든 판)
+## 요약 우편 (5개 프로필 전체·모든 판)
 
-Why: 감독 창이 같은 규칙 전문의 반복으로 차서 압축이 잦았다. 결정 cc77fcc2, 시니어 자문 452d380f.
+Why: 일반 우편마다 같은 규칙 전문이 반복 첨부되어 에이전트 대화 문맥과 화면이 불필요하게 찼다. 핵심 규칙 한 줄과 상세 문서(`reference/*-details.md`)로 분리하고, 일반 우편은 요약 + 참고 파일 절대경로로, 발령·새 세대·재개·규칙 변경 등 꼭 필요한 때만 전문을 붙인다.
 
 `guardedSend`는 우편마다 전문(`full`)과 요약(`summary`) 중 하나를 고른다.
 요약은 템플릿 전문만 빼고, 수신 역할·회신 대상·연결 업무/실행·완료 방식·참고 파일 경로는 그대로 둔다.
-대신 `role-templates/<프로필>-summary.md`(`conductor-summary.md`·`super-summary.md`)가 붙는다. 전문 경로는 참고 파일 목록에 남는다.
+대신 `role-templates/<프로필>-summary.md`(`secretary`·`super`·`conductor`·`worker`·`reviewer` 5종)가 붙는다. 전문과 상세 문서 경로는 '참고할 실제 파일' 목록에 남는다.
 요약일 때도 템플릿 파일은 읽는다(지문 비교용). 줄어드는 것은 메시지뿐이다.
-`SUMMARY_PROFILES`·`FULL_INTERVAL_MS`(3시간)는 시험값 상수이며 설정·환경변수 스위치는 없다. 되돌리기는 PR 되돌리기다.
-현재 범위는 프로필 `conductor`·`super`, 모든 판이다(2026-10-24 슈퍼 승인, kyle 단계안 'c'의 2단계).
-역할 이름·판 조건은 보지 않는다. 비서·작업자·검수자는 전문이다. 프로필을 못 정한 역할은 지침을 붙이지 않는다(`mode=none`, 메타 `status=not-applied`, 사유 `unknown-role` 등 프로필 근거 값; 코드 `composeRoleInstructions`).
-전문 조건은 아래 표 그대로다. 요약 파일은 템플릿 지문에 들어가지 않아 나중에 고쳐도 전문 재전송이 없다.
+`SUMMARY_PROFILES`는 `ROLE_PROFILES` 5개 전체이며 설정·환경변수 스위치는 없다. 되돌리기는 PR 되돌리기다.
+시간 경과만으로 전문을 다시 붙이던 3시간 주기(`FULL_INTERVAL_MS`·`interval`)는 제거했다.
+역할 이름·판 조건은 보지 않는다. 프로필을 못 정한 역할은 지침을 붙이지 않는다(`mode=none`, 메타 `status=not-applied`, 사유 `unknown-role` 등 프로필 근거 값; 코드 `composeRoleInstructions`).
+전문 조건은 아래 표 그대로다. `templateDigest`는 핵심 본문 템플릿 두 파일(`common.md`·`<프로필>.md`)만 해시한다. 요약 파일(`*-summary.md`)과 경로 링크로만 첨부하는 상세 문서(`reference/*-details.md`)는 템플릿 지문에 들어가지 않으므로, 그 파일들을 고쳐도 전문 자동 재전송이 일어나지 않는다 — 행동 전에 '참고할 실제 파일'의 최신 상세 문서를 직접 읽는다.
 
 전문이 되는 이유와 기록 이름(`instructions.reason`):
 
 | 조건 | 이유 값 |
 |---|---|
-| 요약 프로필(conductor·super)이 아님(프로필은 있음. 프로필 없음은 지침 자체를 안 붙인다) | `profile-not-in-trial` |
 | 업무·카드 사실을 못 읽음 | `facts-unavailable` |
 | 이 세대 마지막 전문 시도 뒤에 이어 연 start가 있음(아래 목록) | `resumed-generation` |
 | 현재 발령(`--task`) | `dispatch` |
 | 이 세대에 전문이 없음(첫 안내·새 대화 첫 우편 포함) | `generation-first` |
 | 이 세대 마지막 전문이 `keyDelivery !== 'sent'` | `delivery-unclear` |
-| 프로필 또는 `templateDigest`가 마지막 전문과 다름 | `profile-changed` · `template-changed` |
-| 마지막 전달 성공 전문 뒤 3시간 이상 경과(정확히 180분 포함) | `interval` |
-| 위에 해당 없음 | 요약(`within-interval`) |
+| 프로필 또는 핵심 본문 `templateDigest`(`common.md`·`<프로필>.md`)가 마지막 전문과 다름 | `profile-changed` · `template-changed` |
+| 위에 해당 없음(같은 세대의 일반 우편, 시간 경과 무관) | 요약(`same-generation`) |
 
 - 이어 연 start는 세대 경계가 아니라서(우편 세대 그대로) 압축된 대화가 규칙을 잊었을 수 있는 자리만 따로 센다. 센다: `restartOf`, `conversationMode==='resume'`, `--inherit-mail`(`inheritMail`), `restoredFrom`, `secretaryResumeSource`. 안 센다: `sameProcess`(같은 pane PID로 다시 기록된 살아 있는 세션 재사용, 새 프로세스도 대화 재로드도 없음). new·fork는 이미 새 세대라 `generation-first`다. 전문이 한 번 시도되면(`sent`면 풀리고, 실패면 `delivery-unclear`) `resumed-generation`은 끝난다. 이유 우선순위는 resumed-generation → dispatch → generation-first → 나머지 순이며 어느 쪽이든 전문이다.
 - '전달 성공'은 `keyDelivery === 'sent'`만이다. 세대는 `mail-generation.mjs`의 start 경계를 그대로 쓴다. raw 전송은 `instructions`가 없어 건너뛴다.
