@@ -283,8 +283,9 @@ function homePattern(pattern, homeDir) {
   return `^${homeDir.replace(/\/+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/${pattern.slice(HOME_ANCHOR.length)}`;
 }
 
-// 경로 한 칸(세그먼트)에만 `*`를 허용하는 존재 확인.
-export function existsWithGlob(pattern) {
+// 경로 한 칸(세그먼트)에만 `*`를 허용하는 찾기. 맞는 경로를 모두 돌려준다(없으면 빈 배열).
+// 비용: `*` 칸마다 폴더 나열 1번 + 그 뒤 칸에서 후보마다 존재 확인 1번(후보 수 = 그 폴더의 항목 수).
+export function globPaths(pattern) {
   let current = ['/'];
   for (const segment of pattern.split('/').filter(Boolean)) {
     const next = [];
@@ -295,11 +296,13 @@ export function existsWithGlob(pattern) {
       try { names = fs.readdirSync(dir); } catch { /* 없는 폴더는 후보 없음 */ }
       for (const name of names) if (re.test(name)) next.push(path.join(dir, name));
     }
-    if (!next.length) return false;
+    if (!next.length) return [];
     current = next;
   }
-  return true;
+  return current;
 }
+// 경로 한 칸(세그먼트)에만 `*`를 허용하는 존재 확인.
+export const existsWithGlob = pattern => globPaths(pattern).length > 0;
 
 // 대화가 아직 없어서(첫 입력 전·미저장) 못 찾은 거절에만 conversationAbsent 표시를 단다. 여러 개·형식 불일치 같은 다른 거절과
 // 가르려는 것이고(방금 띄운 비서의 kadan up 안내가 쓴다), 문구와 거절 자체는 그대로다.
@@ -360,6 +363,10 @@ export function findConversation(spec, deps) {
 
 // 저장된 대화가 지금도 남아 있는가(꺼진 역할을 다시 열기 전 확인). 표에 stored 칸이 없는 실행기는 확인할 수 없어 null이다.
 export function conversationStored(spec, id, {homeDir = os.homedir(), exists = existsWithGlob} = {}) {
-  if (!spec?.stored) return null;
-  return Boolean(exists(expandHome(spec.stored.replaceAll('{conversation}', id), homeDir)));
+  const pattern = storedPattern(spec, id, homeDir);
+  return pattern === null ? null : Boolean(exists(pattern));
+}
+// 그 대화의 저장 경로 틀(`*`가 남아 있을 수 있다). 표에 stored 칸이 없는 실행기는 null.
+export function storedPattern(spec, id, homeDir = os.homedir()) {
+  return spec?.stored ? expandHome(spec.stored.replaceAll('{conversation}', id), homeDir) : null;
 }

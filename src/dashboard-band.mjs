@@ -47,7 +47,8 @@ export function supervisorOf(hierarchy, role, profiles = null) {
 }
 
 // stopped: 일부러 끈 역할 이름 목록(dashboard/status.mjs stoppedRoles). 줄마다 stopped 칸으로 싣는다 — 화면이 "세션 사라짐"과 가른다.
-export function supervisorSummary({ hierarchy, rows = [], works = [], decisions = null, alerts = null, live = null, profiles = null, stopped = null }) {
+// sleeping: 잠든 역할 이름 목록(sleepingRoles). 줄마다 sleeping 칸으로 싣는다(stopped 칸은 그대로 — 잠든 슈퍼감독은 둘 다 참일 수 있다).
+export function supervisorSummary({ hierarchy, rows = [], works = [], decisions = null, alerts = null, live = null, profiles = null, stopped = null, sleeping = null }) {
   if (!hierarchy || typeof hierarchy !== "object") return null;
   const parents = new Map(Object.entries(hierarchy));
   const topOf = (role) => supervisorOf(parents, role, profiles);
@@ -72,7 +73,8 @@ export function supervisorSummary({ hierarchy, rows = [], works = [], decisions 
   const items = [...bySuper.values()].map((s) => {
     const session = live === null ? null : live.find((l) => l.role === s.super) ?? null;
     return { ...s, repos: [...s.repos].sort(), alive: live === null ? null : Boolean(session), model: session?.model ?? null,
-      stopped: live !== null && !session && (stopped ?? []).includes(s.super) };
+      stopped: live !== null && !session && (stopped ?? []).includes(s.super),
+      sleeping: live !== null && !session && (sleeping ?? []).includes(s.super) };
   });
   return { items, unassigned, unowned };
 }

@@ -10,6 +10,8 @@
 // - Autopilot이 켜진 동안 역할 세션(KADAN_ROLE)의 `--force`는 명령 전체를 거절한다. 가드 표(autopilot-guard.mjs)가 아니라 여기서 낸다:
 //   가드는 명령 본체 앞에서 던져 `--json`의 JSON 한 덩어리 약속을 지킬 수 없다.
 // 비용: 역할 하나에 원장 읽기 1번(판정) + stopRole의 읽기 2번, 그리고 sleep-check.mjs·sleep-hold.mjs에 적은 읽기. 원장이 10배면 읽기가 10배다.
+// - `kadan sleep --list [--json]`은 잠든 역할 목록만 읽는다(아무도 재우지 않고 원장에 쓰지 않는다). 본문은
+//   GET /api/dashboard/sleeping과 같은 함수가 만든다. 뜰 때마다 원장을 처음부터 읽으므로 한 번 확인하는 용도다(주기 조회 금지).
 import { floor as defaultFloor } from "../floor.mjs";
 import { ledgerHome, readLedger } from "../ledger.mjs";
 import { assertWritable } from "../storage.mjs";
@@ -32,10 +34,13 @@ import { repoRootOf } from "../today-project-scope.mjs";
 import { autopilotState } from "../autopilot.mjs";
 import { recoveryLockPath } from "../secretary-resume.mjs";
 import { acquireDirLock } from "../dir-lock.mjs";
+import { createDashboardSleepingReader, sleepTabOf } from "../dashboard-sleeping.mjs";
+import { strictSessions } from "../strict-sessions.mjs";
 import fs from "node:fs";
 import path from "node:path";
 
-export const SLEEP_USAGE = "사용법: kadan sleep <역할> [<역할>...] [--force] [--json]";
+export const SLEEP_USAGE =
+  "사용법: kadan sleep <역할> [<역할>...] [--force] [--json] · kadan sleep --list [--json]";
 const AUTOPILOT_FORCE = "Autopilot이 켜져 있어 역할 세션에서는 kadan sleep --force를 쓸 수 없습니다 — --force를 빼거나 kyle이 직접";
 const SESSION_PREFIX = "kadan-";
 // cli-basics.mjs sessionName과 같은 정규화다. 그 함수는 빈 이름에서 프로세스를 끝내 `--json` 약속을 깨므로 여기서는 값만 구한다.
@@ -126,15 +131,8 @@ const refused = (role, [first, ...rest], warnings = []) => ({ role, ok: false, r
   also: rest, warnings });
 const failed = (role, code, message, details = {}) => ({ role, ok: false, result: "failed", code, message,
   forceable: false, details, also: [], warnings: [] });
-// 응답의 tab: 그 역할에 기록된 로티 탭과 정리 결과. 탭 기록이 없던 역할이면 null.
-function tabOf(entry) {
-  if (!entry?.rottieTerminalId) return null;
-  const closed = entry.rottieWindowClosed === true;
-  return { rottieTerminalId: entry.rottieTerminalId, closed,
-    removed: closed ? entry.rottieWindowRemoved === true : null,
-    error: entry.rottieWindowError ?? entry.rottieRemoveError ?? null,
-    message: entry.rottieWindowMessage ?? entry.rottieRemoveMessage ?? null };
-}
+// 응답의 tab: 그 역할에 기록된 로티 탭과 정리 결과. 탭 기록이 없던 역할이면 null(잠재움 목록의 leftoverTab과 같은 함수).
+const tabOf = sleepTabOf;
 
 // 한 역할. 던지지 않는다(예상 밖 오류는 failed·internal). tail: 자기 세션 잠재우기를 넘겨받은 분리된 프로세스다(판정을 처음부터 다시 한다).
 // prior: 같은 명령에서 앞서 거절·실패한 역할 → {code, forceable}. callerRole: 이 명령을 부른 역할(목록에 있을 때만).
@@ -344,6 +342,35 @@ export function sleepRoles({ home, roles, floor = defaultFloor, force = false, e
   return { results, exitCode: sleepExitCode(results) };
 }
 
+// 잠든 역할 목록 본문({collectedAt, sleeping}). 대시보드 서버를 거치지 않고 원장을 직접 한 번 읽는다.
+// 원장을 읽지 못하거나 손상된 줄이 있으면 던진다(빈 목록을 내지 않는다).
+export function sleepingListBody(home, options = {}) {
+  return createDashboardSleepingReader(home, { readEntries: () => readLedger(home), listSessions: strictSessions,
+    ...options })();
+}
+
+const pad = value => String(value).padStart(2, "0");
+function localStamp(value) {
+  const date = new Date(value);
+  if (value == null || Number.isNaN(date.getTime())) return "시각 모름";
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+// 사람용 줄. 글자는 바뀔 수 있다(기계는 --json을 쓴다). 수가 모름(null)이면 ?로 적고, 0이면 그 칸을 적지 않는다.
+export function describeSleeping(body) {
+  if (!body.sleeping.length) return ["잠든 역할 없음"];
+  const count = (label, value) => (value === 0 ? [] : [`${label} ${value ?? "?"}`]);
+  const lines = [`잠든 역할 ${body.sleeping.length}개`];
+  for (const item of body.sleeping) {
+    const wake = item.wakeable === true ? "가능" : item.wakeable === false ? `불가(${item.wakeBlock.code})` : "확인 필요";
+    lines.push([`  ${item.role}`, localStamp(item.sleptAt), item.runner ?? "실행기 모름", `깨우기 ${wake}`,
+      ...count("안 읽은 우편", item.unreadMail), ...count("답할 질문", item.waitingQuestions),
+      ...count("보류 업무", item.heldWorks.length),
+      ...(item.leftoverTab ? [`남은 탭 ${item.leftoverTab.rottieTerminalId}`] : [])].join(" · "));
+  }
+  lines.push("깨우기: kadan wake <역할>");
+  return lines;
+}
+
 export function cmdSleep(argv, flags = {}) {
   const json = flags.json === true, force = flags.force === true;
   // --json이면 사람용 줄은 모두 stderr로 간다(stdout은 JSON 한 덩어리).
@@ -356,6 +383,16 @@ export function cmdSleep(argv, flags = {}) {
     process.exitCode = 1;
   };
   const roles = argv.filter(arg => typeof arg === "string" && arg.trim() !== "");
+  // --list: 읽기 전용. 쓰기 가능 확인·Autopilot 판정·역할 잠금을 거치지 않는다. 이름이나 --force를 같이 주면 아무도 재우지 않고 거절한다.
+  if (flags.list !== undefined) {
+    if (flags.list !== true || roles.length || flags.force !== undefined) return single("usage", SLEEP_USAGE);
+    try {
+      const body = sleepingListBody(ledgerHome());
+      if (json) process.stdout.write(`${JSON.stringify(body)}\n`);
+      else for (const line of describeSleeping(body)) console.log(line);
+    } catch (error) { single("internal", error?.message ?? String(error)); }
+    return;
+  }
   if (!roles.length) return single("usage", SLEEP_USAGE);
   try {
     const home = ledgerHome();

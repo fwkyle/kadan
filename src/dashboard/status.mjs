@@ -76,6 +76,14 @@ export function stoppedRoles(center, roles) {
   return (center.roles ?? []).filter((r) => r.intendedStop === true && r.life?.state !== "alive" && roles.has(r.role))
     .map((r) => r.role).sort((a, b) => a.localeCompare(b, "ko"));
 }
+// 잠든 역할(kadan sleep): 세션이 없고 마지막 수명 사건이 잠재움 stop이다. 역할 나무가 챙긴 값(sleep)을 읽기만 한다.
+// stopped와 달리 지도 역할로 좁히지 않는다. 같은 역할이 stopped에도 그대로 나온다(stopped의 뜻·값은 바꾸지 않는다) —
+// 화면이 꺼짐과 잠재움을 가를 때는 이 목록을 먼저 본다. 세션 상태를 모르면 null.
+export function sleepingRoles(center) {
+  if (!center?.runtimeKnown) return null;
+  return (center.roles ?? []).filter((r) => r.sleep && r.life?.state !== "alive")
+    .map((r) => r.role).sort((a, b) => a.localeCompare(b, "ko"));
+}
 // 역할이 든 일(미완료 카드·업무·발령)의 이유. 관계표 정리와 같은 함수(hierarchy-prune.mjs heldRoles)라 기준이 갈리지 않는다.
 // 비용: 카드·업무 목록 한 번 + 원장 사건 한 번 훑기. 원장·카드·업무 배열이 직전과 같을 때만 다시 계산하지 않는다 —
 // 원장 배열은 사건이 붙을 때마다 새 배열이라, 사건이 계속 붙는 운영에서는 수집마다 다시 계산될 수 있다.
@@ -140,7 +148,8 @@ export function statusData(snapshot, url, stamp, m) {
   // 대상은 지도에 오를 수 있는 역할(관계표·열린 실행 담당·경보 대상)로 좁힌다 — 원장의 모든 과거 역할을 싣지 않는다.
   const mapRoles = new Set([...Object.keys(m.hierarchy ?? {}), ...statusRows.map((r) => r.owner).filter(Boolean), ...(allAlerts?.items ?? []).map((a) => a.role)]);
   const stopped = stoppedRoles(snapshot.center, mapRoles);
-  const supervisors = supervisorSummary({ hierarchy: m.hierarchy, rows: statusRows, works: statusWorks, decisions: openDecisions, alerts: allAlerts, live, profiles, stopped });
+  const sleeping = sleepingRoles(snapshot.center);
+  const supervisors = supervisorSummary({ hierarchy: m.hierarchy, rows: statusRows, works: statusWorks, decisions: openDecisions, alerts: allAlerts, live, profiles, stopped, sleeping });
   // ?super=<역할>: 그 슈퍼감독 몫만. 감독(AI)이 경보를 받고 행동 전에 자기 판의 지금 상태를 작게 읽는 용도(2026-10-05 [kyle]).
   // 사람 화면과 같은 계산을 쓰고, 담당·요청자·수신자를 사슬 끝으로 올려 거른다.
   const previousItems = previousGenerationItems(snapshot, m);
@@ -245,6 +254,8 @@ export function statusData(snapshot, url, stamp, m) {
     live,
     // 일부러 끈 역할 이름(세션이 없는 역할만)과 역할이 든 일의 이유. 모르면 null — 화면은 모를 때 숨기지 않는다.
     stopped,
+    // 잠든 역할 이름(kadan sleep, 세션이 없는 것만). stopped와 겹칠 수 있다. 모르면 null.
+    sleeping,
     held,
     // 유닛마다 '슈퍼감독에게 묻기'가 실제로 갈 곳. 관계표를 모르면 null.
     askTo,

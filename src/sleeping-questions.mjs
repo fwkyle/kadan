@@ -27,10 +27,11 @@ export const isSleepingQuestion = letter => isAnswerWaiting(letter) && letter.ta
 export const answerWaitingLetters = entries => waitingLetters(entries).filter(isSleepingQuestion);
 
 export const emptySleepScan = () => ({last: new Map(), launchCwd: new Map(), launchPid: new Map(), ended: new Set(),
-  seq: new Map(), notices: new Map(), scanned: 0});
+  launch: new Map(), seq: new Map(), notices: new Map(), scanned: 0});
 const pidOf = entry => entry?.panePid ?? entry?.rottiePid;
 
-// entries[state.scanned…]를 훑어 세션마다 마지막 수명 사건, 지금 세대를 띄운 작업 폴더, 역할마다 알림 기록을 모은다.
+// entries[state.scanned…]를 훑어 세션마다 마지막 수명 사건, 지금 세대를 띄운 작업 폴더와 시작 줄, 역할마다 알림 기록을 모은다.
+// launch: 그 세대를 띄운 start 줄(실행 명령·작업 폴더·프로필). 잠재움 목록(dashboard-sleeping.mjs)이 역할마다 원장을 다시 거르지 않고 쓴다.
 // 위치(index)는 넘겨받은 배열 안의 자리다. 같은 배열에 이어 붙은 줄만 넘길 때 state를 다시 쓴다.
 // seq: 그 세션의 수명 사건 가운데 몇 번째인가. 잠재움 줄의 내용이 같아도(같은 시각 등) 다른 잠을 가른다.
 export function scanSleeping(entries, state = emptySleepScan()) {
@@ -48,11 +49,12 @@ export function scanSleeping(entries, state = emptySleepScan()) {
         const launched = typeof entry.cmd === 'string' && entry.cmd.trim(), pid = pidOf(entry);
         const samePane = pid != null && String(pid) === String(state.launchPid.get(entry.session));
         if (launched) {
-          state.launchPid.set(entry.session, pid);
+          state.launchPid.set(entry.session, pid);state.launch.set(entry.session, entry);
           if (entry.cwd) state.launchCwd.set(entry.session, entry.cwd);
           else state.launchCwd.delete(entry.session);
         } else if (state.ended.has(entry.session) || !samePane) {
           state.launchCwd.delete(entry.session);state.launchPid.delete(entry.session);
+          state.launch.delete(entry.session);
         }
         state.ended.delete(entry.session);
       }

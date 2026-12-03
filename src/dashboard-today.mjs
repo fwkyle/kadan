@@ -47,10 +47,10 @@ export const TODAY_LIMITS = {decisions: 20, turnWaits: 20, sleepingQuestions: 20
 export const MAX_TODAY_NOTES = 100;
 const MAX_SCOPES = 8, MAX_HISTORIES = 8;
 const KST_MS = 9 * 3_600_000, DAY_MS = 24 * 3_600_000;
-const LEDGER_STREAMS = new Set(['ledger.jsonl', ...Object.values(ledgerStreams)]);
+export const LEDGER_STREAMS = new Set(['ledger.jsonl', ...Object.values(ledgerStreams)]);
 const DECISION_STREAM = 'decisions/events.jsonl';
 // 감시기가 주기마다 남기는 일상 줄. 우편 상태·역할 수명과 무관해, 이 줄만 붙은 조회는 잠든 역할 질문을 다시 세지 않는다.
-const WATCH_ROUTINE = new Set(['watch-cycle', 'watch-scope']);
+export const WATCH_ROUTINE = new Set(['watch-cycle', 'watch-scope']);
 // sessionName은 남는 글자가 없으면 프로세스를 끝낸다. 그런 역할 이름은 규칙을 거치지 않고 머리말만 붙인다.
 const NAME_CHAR = /[\p{L}\p{N}\p{Extended_Pictographic}_]/u;
 

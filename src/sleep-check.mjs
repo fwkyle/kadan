@@ -105,7 +105,8 @@ function unreadableDispatches(projected, role) {
 }
 
 // 반환: {confirmed: [거절], unsure: [거절], warnings: [경고]}. conversation이 없으면 unsure·stored 확인은 건너뛴다.
-function wakeChecks({role, start, conversation, settings, settingsError = null, deps}) {
+// 잠재움 목록(dashboard-sleeping.mjs)도 이 함수로 "지금 깨울 수 있는가"를 본다(낱말만 깨우기 이름으로 옮긴다).
+export function wakeChecks({role, start, conversation, settings, settingsError = null, deps}) {
   const confirmed = [], unsure = [], warnings = [];
   const identity = start ? launchIdentityOf(start.cmd) : {ok: false};
   const failed = (check, what, error) => unsure.push(refusal('wake-check-failed',
@@ -187,7 +188,7 @@ function wakeChecks({role, start, conversation, settings, settingsError = null, 
 
 // 5번 묶음 안에서의 순서: runner-no-resume → no-conversation → cwd-missing.
 const ORDER5 = ['runner-no-resume', 'no-conversation', 'cwd-missing'];
-const sort5 = list => [...list].sort((a, b) => ORDER5.indexOf(a.code) - ORDER5.indexOf(b.code));
+export const sort5 = list => [...list].sort((a, b) => ORDER5.indexOf(a.code) - ORDER5.indexOf(b.code));
 
 // 세션이 이미 없는 역할: 마지막 stop의 대화 번호로 다시 열 수 있으면 잠재움으로 기록만 할 수 있다.
 // 판정은 reopen과 같은 함수(reopenSource)다 — 인계로 끝난 stop·다른 세대의 번호를 잠재움으로 옮겨 적지 않는다.

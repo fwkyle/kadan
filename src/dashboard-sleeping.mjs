@@ -1,0 +1,300 @@
+// Why: 로티(잠든 역할 서랍)와 사람이 "지금 잠든 역할이 누구이고 깨울 수 있는가"를 한 번에 읽는다.
+// 읽기 창구 GET /api/dashboard/sleeping과 `kadan sleep --list`가 이 판독기 하나를 같이 쓴다(본문 모양이 같다).
+// 계약: docs/role-sleep-api.md. 잠든 역할 = 그 세션의 마지막 수명 사건이 잠재움 stop(lifecycle-tail.mjs isSleepStop).
+//
+// 읽기만 한다. 원장에 아무것도 쓰지 않고, 재우기·깨우기의 판정과 출력을 바꾸지 않는다.
+// 본문에는 "지금"에 따라 변하는 칸이 없다(collectedAt만 예외이고 ETag에서 빠진다) — 같은 상태면 304가 난다.
+//
+// 데이터가 10배면? 요청 길은 원장 길이와 무관하다.
+//  - 바뀐 것이 없으면: 사건 번호 확인(SQL 1번)뿐이고 원장을 읽지도 훑지도 않는다.
+//  - 감시 주기 줄만 붙었으면: 증분 읽기 1번 + 붙은 줄만 훑는다(우편 상태는 다시 만들지 않는다).
+//  - 그 밖의 줄이 붙었고 잠든 역할이 있으면: 우편 상태 1번(원장 길이에 비례 — 요청마다가 아니라 그 줄이 붙은 뒤 첫 요청에).
+//  - 처음·저장소 파일 교체·10분 안전망: 전체 훑기 1번.
+// 요청마다 하는 일(잠든 역할이 있을 때만): 실행 모델 설정 읽기 1번, 관계표 파일 읽기 1번, 세션 목록 조회 1번,
+// 잠든 역할의 실행기마다 모델 목록 1번, 역할마다 작업 폴더 확인 1번 + 대화 파일 확인 1번.
+// 대화 파일 확인은 찾은 경로를 기억해 그 경로만 다시 본다. 기억이 없거나 그 파일이 사라졌을 때만 글롭으로 다시 찾는다
+// (claude의 저장 틀은 `~/.claude/projects/*/<대화>.jsonl`이라 글롭 1번이 프로젝트 폴더 수만큼의 파일 확인이다).
+import fs from 'node:fs';
+import os from 'node:os';
+import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
+import {readLedgerIncremental} from './ledger-incremental.mjs';
+import {ledgerBy} from './ledger.mjs';
+import {DERIVED_MAX_AGE_MS} from './wall-snapshot-cache.mjs';
+import {LEDGER_STREAMS, WATCH_ROUTINE} from './dashboard-today.mjs';
+import {emptySleepScan, scanSleeping, sleepingRolesOf, answerWaitingLetters} from './sleeping-questions.mjs';
+import {mailboxLetters} from './mailbox-state.mjs';
+import {wakeChecks, sort5, defaultStatCwd} from './sleep-check.mjs';
+import {launchIdentityOf} from './ai-identity.mjs';
+import {readSettings, runnerChoices} from './runner-settings.mjs';
+import {globPaths, storedPattern} from './runner-table.mjs';
+import {parseHierarchy, USER_RECIPIENT} from './hierarchy.mjs';
+
+const SESSION_PREFIX = 'kadan-';
+const byText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
+
+// 그 역할에 기록된 로티 탭과 정리 결과(재우기 응답의 tab과 같은 칸). 탭 기록이 없던 역할이면 null.
+export function sleepTabOf(entry) {
+  if (!entry?.rottieTerminalId) return null;
+  const closed = entry.rottieWindowClosed === true;
+  return {rottieTerminalId: entry.rottieTerminalId, closed,
+    removed: closed ? entry.rottieWindowRemoved === true : null,
+    error: entry.rottieWindowError ?? entry.rottieRemoveError ?? null,
+    message: entry.rottieWindowMessage ?? entry.rottieRemoveMessage ?? null};
+}
+// 재울 때 탭 정리가 끝나지 않았을 때만 싣는다(재우기가 종료 코드 1을 내는 조건과 같다 — role-stop.mjs).
+const leftoverTabOf = stop => (stop.rottieWindowClosed === false || stop.rottieWindowRemoved === false
+  ? sleepTabOf(stop) : null);
+
+// 목록용 문장. 재우기 판정의 문장("--force로 재울 수 있다", "끄려면 kadan stop")은 이미 잠든 역할에 맞지 않아 쓰지 않는다.
+// 문구는 바뀔 수 있다. 받는 쪽은 code로 가른다.
+function blockMessage(code, details) {
+  if (code === 'conversation-file-missing') return '대화 저장 파일이 없어 깨울 수 없다(실행기의 보존 기간이 지났을 수 있다)';
+  if (code === 'cwd-missing') return `역할 작업 폴더가 없어 깨울 수 없다: ${details.cwd}`;
+  if (code === 'model-unregistered') {
+    return `모델 ${details.model}이 지금 설정의 ${details.runner} 모델 목록에 없어 깨울 수 없다`;
+  }
+  if (code === 'runner-no-resume') {
+    if (details.reason === 'as-not-allowed') return '직접 지정(--as)으로 띄운 값이 지금 설정에서 막혀 깨울 수 없다';
+    if (details.reason === 'resume-unbuildable') return '시작 명령을 이어 열기 명령으로 다시 만들 수 없어 깨울 수 없다';
+    return `실행기 ${details.runner}의 설정에 이어 열기(resume) 명령이 없어 깨울 수 없다`;
+  }
+  if (code === 'no-conversation') {
+    return details.reason === 'start-missing' ? '이 역할을 띄운 시작 기록(실행 명령)을 찾지 못해 깨울 수 없다'
+      : '잠재움 기록에 대화 번호가 없어 깨울 수 없다';
+  }
+  return `깨울 수 있는지 확인하지 못했다(${details.check}: ${details.error})`;
+}
+// 재우기 판정(sleep-check.mjs wakeChecks)의 거절 하나를 깨우기가 내는 이름으로 옮긴다. forceable은 늘 false다(깨우기에는 --force가 없다).
+function blockOf(item) {
+  const from = item.details ?? {};
+  let code = item.code, details = from;
+  if (code === 'wake-check-failed') code = 'unknown';
+  else if (code === 'runner-no-resume' && from.reason === 'model-missing') {
+    code = 'model-unregistered';
+    details = {runner: from.runner, model: from.model, reason: 'model-missing'};
+  } else if (code === 'no-conversation' && from.reason === 'file-missing') code = 'conversation-file-missing';
+  return {code, message: blockMessage(code, details), forceable: false, details};
+}
+
+// 정렬: 잠든 시각 최신 먼저, 같으면 역할 이름 오름차순. 시각이 없거나 읽히지 않는 항목은 맨 뒤.
+function byRecent(left, right) {
+  const a = Date.parse(left.sleptAt), b = Date.parse(right.sleptAt);
+  const known = [Number.isFinite(a), Number.isFinite(b)];
+  if (known[0] !== known[1]) return known[0] ? -1 : 1;
+  if (known[0] && a !== b) return b - a;
+  return byText(left.role, right.role);
+}
+
+// readEntries: 원장 배열(대시보드 서버는 증분 읽기, `kadan sleep --list`는 한 번 전체 읽기).
+// listSessions: 살아 있는 세션 목록. 읽지 못하면 던져야 한다(빈 목록은 "세션 없음"으로 확인된 것이다).
+// settings·modelChoices·readHierarchy·statCwd·exists·findPaths: 시험이 바꿔 끼우는 바깥 읽기.
+export function createDashboardSleepingReader(home, {
+  readEntries = () => readLedgerIncremental(home),
+  listSessions = () => { throw new Error('세션 목록 조회 없음'); },
+  settings = () => readSettings(home),
+  modelChoices = (value, runner) => runnerChoices(value, runner),
+  readHierarchy = file => Object.fromEntries(parseHierarchy(JSON.parse(fs.readFileSync(file, 'utf8')))),
+  statCwd = defaultStatCwd, exists = fs.existsSync, findPaths = globPaths, homeDir = os.homedir(), now = Date.now,
+} = {}) {
+  // base: 원장 배열과 그것을 읽은 사건 번호. scan: 그 배열을 어디까지 훑었는지와 훑어 얻은 값. 읽기에 실패하면 둘 다 버린다.
+  let base = null, scan = null;
+  // paths: 세션 → 지난번에 찾은 대화 파일 경로. 지금 잠든 역할 것만 둔다.
+  const paths = new Map();
+  // gate: 사건 번호 확인, events: 새 사건을 찾으며 읽은 줄, full: 전체 읽기, ledger: 원장 판독기를 부른 횟수,
+  // scanned: 훑은 원장 줄, mail: 우편 상태를 만든 횟수, settings·hierarchy·sessions·models·cwd: 그 읽기를 한 횟수,
+  // stored: 대화 파일 확인, globs: 그 가운데 글롭으로 다시 찾은 횟수. 응답에는 싣지 않는다.
+  const stats = {gate: 0, events: 0, full: 0, ledger: 0, scanned: 0, mail: 0, settings: 0, hierarchy: 0, sessions: 0,
+    models: 0, cwd: 0, stored: 0, globs: 0};
+
+  // 반환: {next, full}. full이면 훑은 기억을 버리고 처음부터 다시 훑는다.
+  function sync() {
+    const all = (identity, rowid) => {
+      stats.full++;stats.ledger++;
+      return {next: {identity, rowid, fullAt: now(), entries: readEntries()}, full: true};
+    };
+    if (storageMode(home) === 'none') return all('none', 0);
+    return storageSnapshot(home, db => {
+      const identity = databaseIdentity(home);
+      stats.gate++;
+      const rowid = db.prepare('SELECT max(rowid) AS v FROM events').get().v ?? 0;
+      const age = base ? now() - base.fullAt : 0;
+      let out;
+      if (!base || base.identity !== identity || rowid < base.rowid || age < 0 || age >= DERIVED_MAX_AGE_MS) {
+        out = all(identity, rowid);
+      } else if (rowid === base.rowid) out = {next: base, full: false};
+      else {
+        // 새 사건이 원장 흐름의 것일 때만 원장을 읽는다(카드·업무 사건만 붙었으면 읽지 않는다).
+        let touched = false;
+        for (const row of db.prepare('SELECT stream FROM events WHERE rowid>?').iterate(base.rowid)) {
+          stats.events++;
+          if (LEDGER_STREAMS.has(row.stream)) touched = true;
+        }
+        out = {next: {...base, rowid}, full: false};
+        if (touched) { stats.ledger++;out.next.entries = readEntries(); }
+      }
+      if (databaseIdentity(home) !== identity) throw new Error('조회 중 저장소 파일 교체: 다시 읽어야 합니다');
+      return out;
+    });
+  }
+
+  // 안 읽은 보관 우편 수와 답할 질문 수(역할별). 우편 상태를 만들다 던지면 둘 다 모름(null)이다.
+  //  - 안 읽은 보관 우편: 재우기 경고 unread-mail·쉬는 역할 판정과 같은 식(이전 세대 것 제외, 보관만).
+  //  - 답할 질문: 오늘 패널·맥 알림과 같은 식(isSleepingQuestion — 답을 요청한 발령은 세지 않는다).
+  function mailCounts(entries) {
+    stats.mail++;
+    const count = letters => {
+      const found = new Map();
+      for (const letter of letters) found.set(letter.currentRecipient, (found.get(letter.currentRecipient) ?? 0) + 1);
+      return found;
+    };
+    try {
+      return {
+        unread: count(mailboxLetters(entries, undefined, {unread: true, previousGenerations: 'exclude'})
+          .filter(letter => letter.transport === 'mailbox')),
+        waiting: count(answerWaitingLetters(entries))};
+    } catch { return null; }
+  }
+
+  // 원장 배열에 이어 붙은 줄만 훑는다. 이어 붙은 것이 아니면(교체·복구·전체 읽기) 처음부터 다시 훑는다.
+  function syncScan(entries, full) {
+    const appended = !full && scan && entries.length >= scan.length
+      && (!scan.length || entries[scan.length - 1] === scan.last);
+    if (!appended) {
+      scan = {state: emptySleepScan(), length: 0, last: undefined, broken: false, hierarchyPath: null,
+        sleepers: [], mail: null};
+    }
+    let changed = !appended;
+    for (let i = scan.length; i < entries.length; i++) {
+      const entry = entries[i];
+      stats.scanned++;
+      if (entry?.broken) scan.broken = true;
+      // 감시기가 실제로 읽는 관계표 경로: 마지막 hierarchy-loaded(hierarchy-register.mjs activeHierarchyPath와 같은 값).
+      if (entry?.kind === 'hierarchy-loaded' && typeof entry.path === 'string' && entry.path) {
+        scan.hierarchyPath = entry.path;
+      }
+      // 감시기가 주기마다 남기는 줄만 붙었으면 우편도 수명도 바뀌지 않았다: 앞 값을 그대로 둔다.
+      if (!WATCH_ROUTINE.has(entry?.kind)) changed = true;
+    }
+    scanSleeping(entries, scan.state);
+    scan.length = entries.length;scan.last = entries.at(-1);
+    if (scan.broken) throw new Error('원장 손상: 손상된 줄이 있어 잠든 역할을 계산할 수 없습니다');
+    if (!changed) return;
+    scan.sleepers = sleepingRolesOf(scan.state).map(({entry}) => entry);
+    // 잠든 역할이 없으면 우편 상태를 만들지 않는다.
+    scan.mail = scan.sleepers.length ? mailCounts(entries) : null;
+  }
+
+  // 대화 저장 파일이 남아 있는가. 확인할 수단이 없는 실행기(표에 stored 칸 없음)는 null.
+  function storedOf(session, spec, conversation) {
+    const pattern = storedPattern(spec, conversation, homeDir);
+    if (pattern === null) return null;
+    stats.stored++;
+    const known = paths.get(session);
+    if (known?.pattern === pattern && exists(known.path)) return true;
+    stats.globs++;
+    const [found] = findPaths(pattern);
+    if (found) paths.set(session, {pattern, path: found});
+    else paths.delete(session);
+    return Boolean(found);
+  }
+
+  // 지금 깨울 수 있는가: 재울 때 본 그 확인(wakeChecks)을 다시 돌린다. 확정 거절이 있으면 false, 없고 확인 오류가 있으면 null.
+  // 보지 않는 것: 역할 잠금(in-progress)·이미 살아 있음·창 점검·세대 지문 — wakeable: true는 성공 보증이 아니다.
+  function wakeOf(stop, start, config, choices) {
+    const conversation = stop.conversation || null;
+    let storedChecked = false;
+    const checks = wakeChecks({role: stop.role, start, conversation, settings: config.value,
+      settingsError: config.error,
+      deps: {modelChoices: choices,
+        statCwd: folder => { stats.cwd++;return statCwd(folder); },
+        stored: (spec, id) => {
+          const found = storedOf(stop.session, spec, id);
+          storedChecked = found !== null;
+          return found;
+        }}});
+    const confirmed = [...checks.confirmed];
+    if (!conversation) confirmed.push({code: 'no-conversation', details: {reason: 'not-recorded'}});
+    else if (!start) confirmed.push({code: 'no-conversation', details: {reason: 'start-missing'}});
+    const first = sort5(confirmed)[0] ?? checks.unsure[0] ?? null;
+    return {wakeable: confirmed.length ? false : checks.unsure.length ? null : true, storedChecked,
+      wakeBlock: first ? blockOf(first) : null};
+  }
+
+  // 관계표에서 잠든 역할마다 모든 하위의 수·살아 있는 수·잠든 수. 관계표를 읽지 못하면 셋 다 null, 등록된 적 없으면 0.
+  function childCounts(sleepers, parents, tableKnown, live) {
+    const asleep = new Set(sleepers.map(stop => stop.role));
+    const counts = new Map(sleepers.map(stop => [stop.role, {total: 0, live: 0, sleeping: 0}]));
+    for (const role of parents?.keys() ?? []) {
+      for (let up = parents.get(role); up && up !== USER_RECIPIENT; up = parents.get(up)) {
+        const count = counts.get(up);
+        if (!count) continue;
+        count.total++;
+        if (live?.has(`${SESSION_PREFIX}${role}`)) count.live++;
+        if (asleep.has(role)) count.sleeping++;
+      }
+    }
+    return role => {
+      if (!tableKnown) return {total: null, live: null, sleeping: null};
+      const count = counts.get(role);
+      return parents && live === null ? {...count, live: null} : count;
+    };
+  }
+
+  const read = () => {
+    const time = now(), collectedAt = new Date(time).toISOString();
+    try {
+      const {next, full} = sync();
+      base = next;
+      syncScan(base.entries, full);
+    } catch (error) {
+      base = null;scan = null;
+      throw error;
+    }
+    const sleepers = scan.sleepers, sessions = new Set(sleepers.map(stop => stop.session));
+    for (const session of [...paths.keys()]) if (!sessions.has(session)) paths.delete(session);
+    // 잠든 역할이 없으면 설정·관계표·세션 목록·파일을 보지 않는다.
+    if (!sleepers.length) return {collectedAt, sleeping: []};
+    const config = {value: null, error: null};
+    stats.settings++;
+    try { config.value = settings(); } catch (error) { config.error = error?.message ?? String(error); }
+    // 모델 목록은 실행기마다 한 번만 읽는다(codex는 모델 목록 파일을 읽는다). 던진 것도 같이 기억한다.
+    const models = new Map();
+    const choices = (value, runner) => {
+      if (!models.has(runner)) {
+        stats.models++;
+        try { models.set(runner, {value: modelChoices(value, runner)}); }
+        catch (error) { models.set(runner, {error}); }
+      }
+      const hit = models.get(runner);
+      if (hit.error) throw hit.error;
+      return hit.value;
+    };
+    let parents = null, tableKnown = true;
+    if (scan.hierarchyPath) {
+      stats.hierarchy++;
+      try { parents = new Map(Object.entries(readHierarchy(scan.hierarchyPath))); } catch { tableKnown = false; }
+    }
+    let live = null;
+    stats.sessions++;
+    try {
+      live = new Set(listSessions().filter(item => item.alive !== false).map(item => item.session));
+    } catch { live = null; }
+    const childrenOf = childCounts(sleepers, parents, tableKnown, live);
+    const sleeping = sleepers.map(stop => {
+      const start = scan.state.launch.get(stop.session) ?? null;
+      const identity = start ? launchIdentityOf(start.cmd) : {ok: false};
+      return {role: stop.role, session: stop.session, profile: start?.roleProfile ?? null,
+        parent: parents?.get(stop.role) ?? null, sleptAt: stop.t ?? null, sleptBy: ledgerBy(stop),
+        runner: identity.ok ? identity.harness : null, model: identity.ok ? identity.model : null,
+        cwd: start?.cwd ?? null, repoRoot: stop.repoRoot ?? null, hasConversation: Boolean(stop.conversation),
+        ...wakeOf(stop, start, config, choices),
+        forced: Array.isArray(stop.sleepForced) ? stop.sleepForced : [], children: childrenOf(stop.role),
+        unreadMail: scan.mail ? scan.mail.unread.get(stop.role) ?? 0 : null,
+        waitingQuestions: scan.mail ? scan.mail.waiting.get(stop.role) ?? 0 : null,
+        heldWorks: Array.isArray(stop.sleepHeldWorks) ? stop.sleepHeldWorks : [], leftoverTab: leftoverTabOf(stop)};
+    });
+    return {collectedAt, sleeping: sleeping.sort(byRecent)};
+  };
+  read.info = () => ({...stats, paths: paths.size});
+  return read;
+}

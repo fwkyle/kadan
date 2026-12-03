@@ -7,7 +7,10 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
-import {sleepRoles, sleepOne, sleepDeps, sleepOrder} from '../src/commands/sleep.mjs';
+import {sleepRoles, sleepOne, sleepDeps, sleepOrder, sleepingListBody, describeSleeping,
+  SLEEP_USAGE} from '../src/commands/sleep.mjs';
+import {createDashboardSleepingReader} from '../src/dashboard-sleeping.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {stopRole} from '../src/role-stop.mjs';
 import {intendedStop, sleepStop, isIntendedStop} from '../src/lifecycle-tail.mjs';
 import {canReopen} from '../src/reopen.mjs';
@@ -573,7 +576,9 @@ test('--json이면 stdout은 {"results": […]} 한 덩어리뿐이고 사람용
   assert.match(plain.stdout, /거절\(unknown-role\)/);
   const help = cli(['--help']);
   assert.equal(help.status, 0);
-  assert.equal(help.stdout.trim(), '사용법: kadan sleep <역할> [<역할>...] [--force] [--json]');
+  assert.equal(help.stdout.trim(),
+    '사용법: kadan sleep <역할> [<역할>...] [--force] [--json] · kadan sleep --list [--json]');
+  assert.equal(help.stdout.trim(), SLEEP_USAGE, '[K7] 사용법에 --list가 있다');
 });
 
 test('[31·수정-1] 역할이 자기 세션을 재우면 판정 뒤 분리된 프로세스로 넘긴다 — 응답 중이어도(busy 안 봄) handed-off, 원장은 쓰지 않는다', () => {
@@ -1067,4 +1072,131 @@ test('[9a187939-1] 확정 인계가 발령보다 원장에서 먼저 와도 판�
   for (const repo of ['repo1', 'repo2']) cards.create({repo, id, repoPath: w.home, body: '# test'});
   assert.equal(taskIdentity(cards.listSummaries()).projectEntry(mail).taskConnection.state, 'ambiguous', '전제');
   for (const role of [next, third, old]) assert.deepEqual(pendingOf(w, role), ['refused', 'pending-cards', [id]], role);
+});
+
+// 잠재우기 PR-3 기대값 표 (다): `kadan sleep --list [--json]`. [K…]가 표의 줄이다.
+// 명령을 실제로 띄우는 시험은 빈 격리 홈이거나(잠든 역할 없음) 실행 모델 설정이 없는 격리 홈이라 사용자 홈의 파일을 보지 않는다.
+const listDeps = (w, more = {}) => ({listSessions: () => [...w.alive].map(session => ({session, alive: true})),
+  settings: () => settingsWith(), modelChoices: () => new Map([['gpt-6-sol', ['low']]]),
+  statCwd: () => ({isDirectory: () => true}), ...more});
+function freshHome() {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-sleep-list-')));
+  createDatabase(home);writeStorageMarker(home, 'sqlite');
+  return home;
+}
+const napLine = (home, role, minute, more = {}) => {
+  const session = `kadan-${role}`, t = n => `2026-12-02T00:${String(n).padStart(2, '0')}:00.000Z`;
+  appendLedger({kind: 'start', floor: 'tmux', role, session, panePid: '100', cmd: CODEX, cwd: '/gone/app-example',
+    roleProfile: 'worker', by: 'boss', t: t(minute)}, home);
+  appendLedger({kind: 'stop', role, session, by: '사람', sleep: true, conversation: ID, t: t(minute + 1), ...more}, home);
+};
+
+test('[K1][K3][K8] 잠든 역할이 없으면 --json은 빈 목록 본문, 사람용은 "잠든 역할 없음" — 서버 없이 종료 코드 0', () => {
+  const home = freshHome();
+  const json = cli(['--list', '--json'], {KADAN_HOME: home});
+  assert.deepEqual([json.status, json.stderr], [0, '']);
+  const body = JSON.parse(json.stdout);
+  assert.deepEqual(Object.keys(body), ['collectedAt', 'sleeping']);
+  assert.deepEqual(body.sleeping, []);
+  assert.equal(Number.isFinite(Date.parse(body.collectedAt)), true);
+  assert.equal(json.stdout.endsWith('}\n'), true, '한 덩어리와 줄바꿈');
+  const plain = cli(['--list'], {KADAN_HOME: home});
+  assert.deepEqual([plain.status, plain.stdout, plain.stderr], [0, '잠든 역할 없음\n', '']);
+  assert.deepEqual(describeSleeping({sleeping: []}), ['잠든 역할 없음']);
+});
+
+test('[K2][K8][K9] 깨울 수 없는 항목이 있어도 종료 코드 0 — 역할 세션·Autopilot·--force 없이 읽기만 하고 원장에 쓰지 않는다', () => {
+  const home = freshHome();
+  napLine(home, 'app-작업자', 1);
+  const before = readLedger(home).length;
+  const json = cli(['--list', '--json'], {KADAN_HOME: home, KADAN_ROLE: 'app-감독'});
+  assert.equal(json.status, 0, json.stderr);
+  const [item] = JSON.parse(json.stdout).sleeping;
+  assert.deepEqual([item.role, item.wakeable, item.wakeBlock.code, item.sleptAt],
+    ['app-작업자', false, 'cwd-missing', '2026-12-02T00:02:00.000Z']);
+  assert.equal(Object.keys(item).length, 20);
+  const plain = cli(['--list'], {KADAN_HOME: home});
+  assert.equal(plain.status, 0);
+  assert.match(plain.stdout, /^잠든 역할 1개\n {2}app-작업자 · \d\d-\d\d \d\d:\d\d · codex · 깨우기 불가\(cwd-missing\)\n깨우기: kadan wake <역할>\n$/);
+  assert.equal(readLedger(home).length, before, '원장에 아무것도 쓰지 않는다');
+});
+
+test('[K2] --json 본문은 GET /api/dashboard/sleeping과 같은 함수가 만든다 — 같은 원장·같은 바깥 값이면 같은 본문', () => {
+  const w = world(), parent = w.add('sup', {profile: 'conductor'}), child = w.add('w', {parent});
+  w.parents[parent] = '@user';
+  assert.equal(w.run([child, parent]).exitCode, 0);
+  const now = () => Date.parse('2026-12-03T00:00:00.000Z');
+  const deps = listDeps(w, {now, findPaths: () => assert.fail('codex는 대화 파일 확인 수단이 없다')});
+  const mine = body => ({...body, sleeping: body.sleeping.filter(item => [child, parent].includes(item.role))});
+  const listed = mine(sleepingListBody(w.home, deps));
+  const served = mine(createDashboardSleepingReader(w.home, {...deps, readEntries: () => readLedger(w.home)})());
+  assert.deepEqual(listed, served);
+  assert.deepEqual(listed.sleeping.map(item => [item.role, item.wakeable, item.storedChecked, item.profile]),
+    [[parent, true, false, 'conductor'], [child, true, false, 'worker']], '최신 먼저: 상위가 나중에 잠들었다');
+  assert.equal(listed.collectedAt, '2026-12-03T00:00:00.000Z');
+});
+
+test('[K4] 사람용 줄: 역할마다 한 줄(이름·잠든 시각·실행기·깨우기), 0이 아닌 수만 붙이고 모르는 수는 ?로 적는다', () => {
+  const item = (role, more = {}) => ({role, sleptAt: '2026-12-02T03:04:00.000Z', runner: 'claude', wakeable: true,
+    wakeBlock: null, unreadMail: 0, waitingQuestions: 0, heldWorks: [], leftoverTab: null, ...more});
+  const stamp = new Date('2026-12-02T03:04:00.000Z');
+  const local = [stamp.getMonth() + 1, stamp.getDate()].map(n => String(n).padStart(2, '0')).join('-') + ' ' +
+    [stamp.getHours(), stamp.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+  const lines = describeSleeping({sleeping: [
+    item('app-가'),
+    item('app-나', {wakeable: false, wakeBlock: {code: 'cwd-missing'}, unreadMail: 2, waitingQuestions: 1,
+      heldWorks: [{key: 'app/work-example', revision: 3}], leftoverTab: {rottieTerminalId: 'tab-7'}}),
+    item('app-다', {wakeable: null, wakeBlock: {code: 'unknown'}, runner: null, sleptAt: null, unreadMail: null,
+      waitingQuestions: null}),
+  ]});
+  assert.deepEqual(lines, ['잠든 역할 3개',
+    `  app-가 · ${local} · claude · 깨우기 가능`,
+    `  app-나 · ${local} · claude · 깨우기 불가(cwd-missing) · 안 읽은 우편 2 · 답할 질문 1 · 보류 업무 1 · 남은 탭 tab-7`,
+    '  app-다 · 시각 모름 · 실행기 모름 · 깨우기 확인 필요 · 안 읽은 우편 ? · 답할 질문 ?',
+    '깨우기: kadan wake <역할>']);
+});
+
+test('[K5] 원장을 읽지 못하면 빈 목록이 아니라 실패다 — --json은 internal 객체 하나, 종료 코드 1', () => {
+  const w = world();
+  assert.throws(() => sleepingListBody(w.home, listDeps(w, {readEntries: () => { throw new Error('원장 읽기 실패'); }})),
+    /원장 읽기 실패/);
+  assert.throws(() => sleepingListBody(w.home, listDeps(w, {readEntries: () => [{broken: true, line: 1}]})), /원장 손상/);
+  // 명령으로: 본 파일 없이 -wal만 남은 홈은 저장소 확인 오류다(tests/storage-init-race.test.mjs와 같은 꼴).
+  const file = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-sleep-bad-'));
+  fs.writeFileSync(path.join(file, 'kadan.sqlite-wal'), '');
+  const json = cli(['--list', '--json'], {KADAN_HOME: file});
+  assert.equal(json.status, 1);
+  const body = JSON.parse(json.stdout);
+  assert.deepEqual({ok: body.ok, result: body.result, code: body.code, forceable: body.forceable, sleeping: body.sleeping},
+    {ok: false, result: 'failed', code: 'internal', forceable: false, sleeping: undefined});
+  const plain = cli(['--list'], {KADAN_HOME: file});
+  assert.deepEqual([plain.status, plain.stdout], [1, '']);
+  assert.match(plain.stderr, /^오류: /);
+});
+
+test('[K6] --list에 역할 이름이나 --force를 같이 주면 usage — 아무도 재우지 않는다(이름을 --list의 값으로 삼키지 않는다)', () => {
+  const w = world(), role = w.add();
+  for (const args of [['--list', role], [role, '--list'], ['--list', '--force'], ['--list', role, '--force']]) {
+    const json = cli([...args, '--json']);
+    assert.equal(json.status, 1, args.join(' '));
+    assert.deepEqual({code: JSON.parse(json.stdout).code, results: JSON.parse(json.stdout).results},
+      {code: 'usage', results: undefined}, args.join(' '));
+  }
+  const plain = cli(['--list', role]);
+  assert.deepEqual([plain.status, plain.stdout, plain.stderr.trim()], [1, '', SLEEP_USAGE]);
+  assert.equal(w.stops(role).length, 0, '재우지 않았다');
+});
+
+test('[K10] 세션 목록을 읽지 못해도 본문은 같고 children.live만 null이다', () => {
+  const w = world(), parent = w.add('sup', {profile: 'conductor'}), child = w.add('w', {parent});
+  w.parents[parent] = '@user';
+  assert.equal(w.run([parent], {force: true}).exitCode, 0);
+  const file = path.join(w.home, `hierarchy-${parent}.json`);
+  fs.writeFileSync(file, JSON.stringify({[parent]: '@user', [child]: parent}));
+  appendLedger({kind: 'hierarchy-loaded', path: file, by: 'watch'}, w.home);
+  const of = deps => sleepingListBody(w.home, deps).sleeping.find(item => item.role === parent);
+  const known = of(listDeps(w));
+  assert.deepEqual(known.children, {total: 1, live: 1, sleeping: 0});
+  const unknown = of(listDeps(w, {listSessions: () => { throw new Error('tmux 응답 없음'); }}));
+  assert.deepEqual(unknown, {...known, children: {total: 1, live: null, sleeping: 0}});
 });
