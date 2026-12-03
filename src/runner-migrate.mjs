@@ -221,6 +221,8 @@ function writePending(home, entry) {
   fs.renameSync(tmp, file);
 }
 const clearPending = home => { try { fs.unlinkSync(pendingPath(home)); } catch (error) { if (error.code !== 'ENOENT') throw error; } };
+// 원장에 적은 뒤의 치우기: 못 치워도 명령을 실패로 만들지 않는다(다음 실행이 원장에서 그 사건을 보고 치운다).
+const tidyPending = home => { try { clearPending(home); } catch { /* 다음 실행이 치운다 */ } };
 
 // 원장에 빠진 이주 계열 사건을 채운다(설정 파일은 건드리지 않는다, revision 그대로). 저장 잠금 안에서 원장을 다시 읽어 정하므로
 // 같은 누락을 본 두 호출이 함께 와도 한 번만 채운다. 채웠으면 그 사건의 action·revision을, 채울 것이 없으면 null을 돌려준다.
@@ -253,7 +255,7 @@ function recoverGap(home, {undo, by, reason, record, readEntries}) {
     if (!event) return null;
     if (!reason?.trim()) throw new Error('이유가 필요하다 (--reason)');
     record({...event, by, reason: reason.trim(), refilled: true});
-    clearPending(home);
+    tidyPending(home);
     return {action: event.action, revision: event.revision};
   });
 }
@@ -304,7 +306,12 @@ export function runMigrate(home, {args = [], flags = {}, by, role = null, record
       next: `빠진 사건은 채웠다. 남은 ${undo ? '되돌리기' : '프리셋 정리'}는 kadan runners migrate${undo ? ' --undo' : ''} --revision ${current.revision} --reason <이유>로 다시 친다`};
 
   // 설정 파일을 바꾼 직후·원장에 적기 직전에 그 사건을 남은 기록 파일로 남기고, 원장 기록이 성공하면 치운다.
-  const journaled = entry => { writePending(home, entry); record(entry); clearPending(home); };
+  // 남은 기록은 원장 기록 실패에 대비한 것이다: 남은 기록을 쓰지 못해도 원장 기록은 한다(쓰기 실패가 사건을 빠뜨리지 않게).
+  const journaled = entry => {
+    try { writePending(home, entry); } catch { /* 남은 기록 없이 원장에 적는다 */ }
+    record(entry);
+    tidyPending(home);
+  };
   const meta = {revision: flags.revision, by, reason: flags.reason, record: journaled};
   // 잠금 밖에서 본 조건을 저장 잠금 안에서 다시 본다.
   const recheck = draft => {
