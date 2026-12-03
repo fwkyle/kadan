@@ -553,7 +553,7 @@ test('E8 machine 있는 파일: 프리셋 출처 칸이 남은 슈퍼감독도 �
   assert.equal(Object.hasOwn(settings.presets, 'Old'), false);
   const receipt = f.run(OPTION, settings);
   const start = f.entries.at(-1);
-  assert.equal(start.cmd, `${NEW} --resume ${ID}`);
+  assert.equal(bare(start.cmd), `${NEW} --resume ${ID}`);
   assert.equal(start.roleProfile, 'super');
   assert.equal(start.modelFromSettings, true);
   assert.deepEqual([start.settingsRevision, start.settingsPreset, start.settingsScope], [7, null, 'machine']);
@@ -567,7 +567,7 @@ test('E8 machine 있는 파일: 프리셋 출처 칸이 남은 슈퍼감독도 �
   // 활성 프리셋에 남은 옛 슈퍼감독 값은 쓰지 않는다.
   const g = pinnedSuper();
   g.run(OPTION, {...settingsOf({super: {runner: 'claude', model: 'claude-opus-5-5', effort: 'low'}}), machine: {roles: {super: superValue}}});
-  assert.equal(g.entries.at(-1).cmd, `${NEW} --resume ${ID}`);
+  assert.equal(bare(g.entries.at(-1).cmd), `${NEW} --resume ${ID}`);
 });
 
 test('E8 machine 있는 파일: 기계 공통에 슈퍼감독 값이 없으면 끄기 전에 "기계 공통" 꼴로 거절한다', () => {

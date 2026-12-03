@@ -147,7 +147,7 @@ test('E12 감시기 주기 기록: 새 코드의 기록에는 "기계 공통 읽
 });
 
 test('E12 대시보드 요약 응답의 runtime에도 같은 단계 칸이 나온다', () => {
-  const f = dashboardFixture({count: 1});
+  const f = dashboardFixture({count: 3});
   const runtime = captureRuntimeVersion();
   const summary = createDashboardSummaryReader(f.home, {runtime, listSessions: () => []})();
   assert.equal(summary.runtime.runnerSlots, 1);
