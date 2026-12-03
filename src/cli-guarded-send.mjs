@@ -150,6 +150,7 @@ export function guardedSend({
     if (phase?.cardDifficulty === "hard" && guardProfile === "worker") cardDifficulty = "hard";
     // 연결된 업무가 지정한 프리셋을 구한다. workKey가 있으면 해당 업무 1건만 읽고(O(1)), executionKey만 있으면 연결 업무를 찾는다.
     let workPreset = null, hasWork = false, linkedWork = null, workUnknown = null;
+    const multiLinked = linked => `실행 ${mailContext.executionKey}이(가) 업무 ${linked.length}개에 묶여 있다(${linked.map(w => w.key).join(", ")})`;
     try {
       const works = new WorkStore(home);
       let work = null;
@@ -158,7 +159,7 @@ export function guardedSend({
       } else if (mailContext?.executionKey) {
         const linked = works.listLatest().filter(w => w.executions.some(e => e.key === mailContext.executionKey));
         if (linked.length === 1) work = linked[0];
-        else if (linked.length > 1) workUnknown = `실행 ${mailContext.executionKey}이(가) 업무 ${linked.length}개에 묶여 있다(${linked.map(w => w.key).join(", ")})`;
+        else if (linked.length > 1) workUnknown = multiLinked(linked);
       }
       if (work) {
         hasWork = true;
@@ -184,6 +185,14 @@ export function guardedSend({
     const currentWorker = () => {
       if (workUnknown) throw new Error(workUnknown);
       if (!linkedWork) return null;
+      // 업무 주소를 함께 받아 온 발령은 위에서 그 업무 1건만 읽었다. 그 실행이 다른 업무에도 묶여 있지 않은지는 여기서만 한 번 확인한다
+      // (직접 지정 검수자 발령 때만 업무 목록을 읽는다 — 그 밖의 발령은 지금처럼 1건만 읽는다).
+      if (mailContext?.workKey && mailContext?.executionKey) {
+        let linked;
+        try { linked = new WorkStore(home).listLatest().filter(w => w.executions.some(e => e.key === mailContext.executionKey)); }
+        catch (error) { throw new Error(`업무 저장소를 읽지 못했다(${error?.message ?? error})`); }
+        if (linked.length > 1) throw new Error(multiLinked(linked));
+      }
       if (!Array.isArray(cards)) throw new Error("카드 목록을 읽지 못했다");
       const byKey = new Map(cards.map(card => [card.key, card]));
       for (const link of [...(linkedWork.executions ?? [])].reverse()) {
