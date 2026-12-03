@@ -13,6 +13,7 @@ import {setArchivedSync, botSecrets} from './thread-archive.mjs';
 import {WorkStore} from './work-store.mjs';
 import {buildWorkStatus} from './work-status-message.mjs';
 import {postPolicy} from './notify-policy.mjs';
+import {Mailbox, SECRETARY} from './mailbox.mjs';
 
 export const DISCORD_LIMIT = 2000;
 export const SUPPRESS_NOTIFICATIONS = 4096;
@@ -419,13 +420,13 @@ function decisionSystemMessage(home, decision, message) {
 }
 
 // message: 시스템 알림에 쓰는 짧은 문구. discord: {content, mention} 또는 (사용자ID)=>{content, mention}을 주면 디스코드에는 그 본문을 쓴다.
-// opts: {systemFallback(false면 디코 실패 때 맥 알림으로 대신하지 않음), ring, kind, key, work, workTitle, repo, tagRepo, forumKey, forumTitle, decision, dedupWindowMs, home, env, discord}. work: 업무 키(없으면 기본 #브리핑),
+// opts: {targetRoles(경보가 가리키는 역할들 — 비서뿐이면 비서 우편함 사본 없음, 아래 "비서 우편함 사본"), systemFallback(false면 디코 실패 때 맥 알림으로 대신하지 않음), ring, kind, key, work, workTitle, repo, tagRepo, forumKey, forumTitle, decision, dedupWindowMs, home, env, discord}. work: 업무 키(없으면 기본 #브리핑),
 //   repo: 생략하면 업무 키의 저장소 앞부분. 레포 웹훅(DISCORD_WEBHOOK_URL_<레포>)이 있고 업무 키(또는 forumKey)가 있을 때만 포럼 글로 간다.
 //   tagRepo: 알림 첫머리 `[레포]`에 쓸 이름(생략하면 repo, 그것도 모르면 표시하지 않는다 — 추측 금지). discord 본문을 직접 주면 그쪽이 표시를 책임진다.
 //   forumKey·forumTitle: 업무가 없을 때 쓰는 포럼 글 키와 글 제목(결정의 레포 '결정' 글). decision: {id, edit?, latest?, resolvedContent?} — 요청은 메시지 id를 남기고(보내기 직전 latest()로 현재 상태를 다시 읽어 이미 해결됐으면 resolvedContent로 대신 보내거나 건너뜀), edit 본문이 있으면 남긴 메시지를 고친다.
 // 반환: {via:'discord'|'system', error, duplicate?, posted?(디코에 새로 올렸을 때만 true), discord:{outcome,reason}|null}
 //   error는 호출 쪽이 쓰던 "시스템 알림 실패 문구"(성공이면 null)다. 디스코드 성공이면 항상 null.
-export function notifyUser(message, spawn, opts = {}) {
+function deliverToUser(message, spawn, opts = {}) {
   const env = opts.env ?? process.env;
   const deadline = Date.now() + (opts.totalMs ?? TOTAL_BUDGET_MS);
   if (env.KADAN_TEST_RUN) process.env.KADAN_TEST_RUN = env.KADAN_TEST_RUN; // 제한만 하는 표시라 옮겨도 안전하다
@@ -502,5 +503,36 @@ export function notifyUser(message, spawn, opts = {}) {
   const sysMessage = decisionSystemMessage(home, opts.decision, message);
   if (sysMessage === null) return {...result, via: 'discord', discord: result.discord ?? {outcome: 'resolved-skip', reason: '이미 해결됨'}};
   result.error = systemNotify(tagged(sysMessage), spawn, env);
+  return result;
+}
+
+// ---------- 비서 우편함 사본 ----------
+// kyle에게 "새 경보 알림"이 나가는 순간마다 비서 우편함에 짧은 사본 1통을 남긴다(kyle이 로티 비서 탭을 보는 길).
+// 디코 설정·성공 여부와 무관하다: 사본 판정은 게시 정책(postPolicy)과 중복 판정만 같은 기준으로 따로 본다.
+// 일반 미확인 우편이라 감시기의 미확인 우편 재안내 대상이다(notificationOnly 아님). 원 경보의 결과·기록은 건드리지 않는다.
+export const SECRETARY_COPY_NOTE = 'kyle에게 간 경보의 사본입니다. kyle이 물으면 요약해 답하고, 다른 역할을 깨우거나 고치지 마세요.';
+
+// opts.targetRoles: 경보가 가리키는 역할들(계정 창 묶음은 여럿). 비서만 가리키면 사본이 없다 — kyle이 비서 탭에서 이미 본다.
+export function shouldCopyToSecretary(opts, result) {
+  if (opts.kind !== 'alert' || result.duplicate || result.skipped) return false;
+  if (!postPolicy(opts).post) return false;
+  const roles = opts.targetRoles;
+  return !(Array.isArray(roles) && roles.length > 0 && roles.every(role => role === SECRETARY));
+}
+
+function copyToSecretary(message, opts, result) {
+  if (!shouldCopyToSecretary(opts, result)) return;
+  try {
+    const home = opts.home ?? ledgerHome();
+    new Mailbox(home, SECRETARY).send({by: 'watch', category: 'report', message: `${message}\n\n${SECRETARY_COPY_NOTE}`});
+  } catch (error) {
+    // 사본 실패가 원 경보를 바꾸지 않는다: 새 경보·재시도 없이 한 줄만 남긴다.
+    try { process.stderr.write(`kadan: 비서 우편함 사본 실패(${scrubSecrets(error.message)})\n`); } catch { /* 출력도 막히면 조용히 */ }
+  }
+}
+
+export function notifyUser(message, spawn, opts = {}) {
+  const result = deliverToUser(message, spawn, opts);
+  copyToSecretary(message, opts, result);
   return result;
 }
