@@ -1,9 +1,12 @@
 // 프리셋 한 벌 내보내기·가져오기(PR1b). 파일에는 프리셋(roles·fallback·label)과 쓰는 실행기 이름만 담고,
 // 실행기 명령 틀·경로·계정·revision·즐겨찾기는 싣지 않는다. 가져오기는 프리셋 한 벌만 더하고 받는 쪽 전역 규칙은 바꾸지 않는다.
+// 설정에 machine 칸이 있으면(기계 공통 다섯 자리가 프리셋 밖에 산다) 프리셋 한 벌은 네 자리와 그 대체 후보뿐이다: 내보내기는 네 자리만
+// 싣고, 가져오기는 파일에 든 다섯 자리를 이 기계의 검사 전에 걸러 내고 알린다. machine 칸이 없으면 지금처럼 아홉 자리를 다룬다.
 import fs from 'node:fs';
 import path from 'node:path';
 import {NAME_PATTERN} from './runner-table.mjs';
 import {assertComparePresetMutable} from './compare-policy.mjs';
+import {hasMachine, machineSlotsIn, presetSlotsOnly, withoutMachineSlots} from './runner-slots.mjs';
 import {
   EXPLAIN_MAX_ATTEMPTS, HARD_ROLE, SECRETARY_ROLE, SETTINGS_ROLES, assertHardFallbackHasSlot, assertSeniorShape, change, checkChoice, checkNewPresetName,
   findBlocked, readSettings, runnerChoices, seniorList,
@@ -77,7 +80,8 @@ export function exportPreset(home, {name, now = () => new Date()}) {
   const settings = readSettings(home);
   if (!settings) throw new Error('실행 모델 설정이 없다 — kadan runners init 먼저');
   if (typeof name !== 'string' || !Object.hasOwn(settings.presets, name)) throw new Error(`없는 프리셋: ${name ?? '(없음)'}`);
-  const preset = settings.presets[name];
+  // machine 칸이 있는 파일에서는 프리셋에 남아 있는 다섯 자리 값·대체 후보를 싣지 않는다(쓰는 실행기 목록도 네 자리 기준이 된다).
+  const preset = presetSlotsOnly(settings, settings.presets[name]);
   const roles = Object.fromEntries(Object.entries(preset.roles ?? {}).map(([role, value]) =>
     [role, role === 'senior' ? seniorList(value).map(pickChoice) : pickChoice(value)]));
   const fallback = Object.fromEntries(Object.entries(preset.fallback ?? {}).map(([role, list]) => [role, list.map(pickChoice)]));
@@ -260,10 +264,13 @@ function ruleDifferences(next, file) {
 
 // 프리셋 한 벌을 더하거나 명시적으로 교체한다. 형식 → 이름 → 선택지 → 차단 → 계열 검사 뒤 한 번 저장한다.
 // 활성 프리셋 이름·실행기 표·계열 규칙·차단·즐겨찾기는 바꾸지 않는다.
-export function importPreset(home, {data, as, replace = false, readCodexModels, ...meta}) {
+// machineSlots: machine 칸이 있는 파일에 다섯 자리가 든 한 벌이 왔을 때. 'drop'(파일 가져오기)은 이 기계의 모델·차단 검사 전에 걸러 내고
+// 버린 자리를 결과의 dropped로 알린다 — 다른 기계의 프리셋을 옮기려는 것이라 버리는 것이 뜻에 맞고, 검사 뒤에 거르면 여기 없는 감시 AI
+// 모델 때문에 통째로 거절된다. 'reject'(화면의 프리셋 저장)는 거절한다 — 옛 화면이 보낸 것이라 조용히 버리면 고친 값을 잃는다.
+export function importPreset(home, {data, as, replace = false, machineSlots = 'drop', readCodexModels, ...meta}) {
   if (as != null && typeof as !== 'string') throw new Error('--as에는 새 이름이 필요하다');
   const file = readExport(data);
-  let differences;
+  let differences, dropped;
   const next = change(home, {...meta, action: 'preset-import'}, settings => {
     const name = as ?? file.name;
     assertComparePresetMutable(settings, name);
@@ -280,19 +287,26 @@ export function importPreset(home, {data, as, replace = false, readCodexModels, 
     catch (error) {
       throw new Error(`${error.message} (${tail}) — 다른 이름으로 가져오려면 --as <새 이름>`);
     }
-    const report = missingReport(settings, file.preset, readCodexModels);
+    dropped = hasMachine(settings) ? machineSlotsIn(file.preset) : undefined;
+    if (dropped?.length && machineSlots === 'reject')
+      throw new Error(`화면을 새로 고치세요 — 이 설정은 기계 공통 자리를 프리셋에 두지 않는다(받은 한 벌에 든 기계 공통 자리: ${dropped.join(', ')}). `
+        + '슈퍼감독·감시 AI·시니어·설명 AI·비서는 기계 공통 저장으로 쓴다. 저장된 것은 없다');
+    const preset = dropped?.length ? withoutMachineSlots(file.preset) : file.preset;
+    const report = missingReport(settings, preset, readCodexModels);
     if (report) throw new Error(report);
-    const blocked = slots(file.preset).map(({role, value, where}) => ({where, hit: findBlocked(settings, role, value.model), value})).filter(x => x.hit);
+    const blocked = slots(preset).map(({role, value, where}) => ({where, hit: findBlocked(settings, role, value.model), value})).filter(x => x.hit);
     if (blocked.length)
       throw new Error(`가져오기 거절: 이 기계에서 막은 모델이 있다 — ${blocked.map(b => `${b.where}: ${b.value.model} (${b.hit.reason})`).join('; ')}`);
     differences = ruleDifferences(settings, file);
     const before = settings.presets[name] ?? null;
-    settings.presets[name] = structuredClone(file.preset);
-    return {preset: name, source: file.name, replace, before, after: settings.presets[name]};
+    settings.presets[name] = structuredClone(preset);
+    return {preset: name, source: file.name, replace, before, after: settings.presets[name], ...(dropped?.length ? {dropped} : {})};
   });
   const imported = as ?? file.name;
   return {imported, revision: next.revision, activePreset: next.activePreset, differences,
     warnings: next.warnings ?? [],
+    // machine 칸이 있는 파일에서만 싣는다: 파일에서 걸러 낸 기계 공통 자리(없으면 빈 목록).
+    ...(dropped ? {dropped} : {}),
     next: imported === next.activePreset ? '활성 프리셋을 교체했다. 다음 발령부터 적용된다.'
       : `활성 프리셋은 그대로다. 쓰려면 kadan runners preset ${imported} --revision ${next.revision} --reason <이유>`};
 }
