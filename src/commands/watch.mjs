@@ -33,6 +33,7 @@ import path from "node:path";
 import { floor } from "../floor.mjs";
 import { appendLedger, ledgerHome } from "../ledger.mjs";
 import { runWatch } from "../watch-runner.mjs";
+import { takeOutsidePids } from "../watch-run-name.mjs";
 import {createMachineMemoryWatch} from '../watch-machine-memory.mjs';
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
@@ -213,6 +214,9 @@ export function cmdWatch(argv, flags) {
     return;
   }
   if (argv.length > 0) die(usage, 2);
+  // 내부 인자(kadan restart watch가 새 감시기 명령에만 붙인다): 중복 확인에서 건너뛸 세션 밖 PID. 옵션 목록에서 먼저 꺼내 지운다 —
+  // 남겨 두면 아래의 "옵션이 하나도 없으면 기본 감시 프로필 적용"이 꺼진다.
+  const outsidePids = takeOutsidePids(flags);
   const allowed = new Set([
     "profile",
     "interval",
@@ -333,6 +337,7 @@ export function cmdWatch(argv, flags) {
   if(processName!=='kadan-watch')console.log(`감시 프로세스 이름: ${processName}`);
   return runWatch({
     home: ledgerHome(),
+    outsidePids,
     metrics,
     machineMemory: createMachineMemoryWatch(),
     collections,

@@ -79,6 +79,9 @@ function defaultParentMap() {
 // env·fetchFn·alive·pid는 시험이 넣는 것(포트 풀기의 환경과 연결, 세션 유무). 기본은 실제 환경·fetch·바닥이다.
 // 감시기 재시작의 생존 판정은 이름만이 아니라 kadan-watch tmux 세션 소속까지 본다(같은 이름의 낯선 프로세스를 운영 감시기로 보지 않게):
 // - 끄기 전에 세션 소속 PID를 찍어 둔다(세션을 끄면 자손의 부모가 1로 바뀌어 나중에는 가릴 수 없다).
+// - 소속은 셋 가운데 하나다: 세션이 확실히 없음(소속 없음) / pane PID와 부모 표를 얻음(그 PID와 자손) / **모름**(세션은 있는데
+//   pane PID나 부모 표를 얻지 못함). 모를 때는 같은 이름 프로세스를 "세션 밖"으로 확정하지 않는다: 모두 "이미 도는 감시기"로
+//   세고 제외 목록을 비운다 — 남아 있는 기존 감시기를 새 감시기의 중복 확인에서 빼면 감시기가 둘이 된다.
 // - 띄울 때 "이미 도는 감시기"는 세션 소속만 센다. 세션 밖의 같은 이름 프로세스는 건드리지 않고(신호 없음) PID를 새 감시기에 넘겨
 //   중복으로 보지 않게 하며, outsiders()로 알려 재시작 결과·기록에 경고가 남게 한다.
 // - 살아났는지 확인도 지금 세션 소속만 센다.
@@ -88,8 +91,16 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
   stopSession = (session) => floor.stop(session), startWatch = (options) => startWatchSession(home, options) } = {}) {
   const ops = reviveOps(home);
   const watchSession = sessionName("watch");
-  const watchOwnedNow = () => alive(watchSession) ? watchSessionPids({ panePid: Number(pid(watchSession)), parents: parentMap() }) : new Set();
-  let watchOwnedAtStop = new Set(), watchOutsiders = [];
+  // 지금 kadan-watch 세션 소속: {known, pids}. 세션이 없으면 확실히 빈 집합, 조회에 실패하면 모름(known: false).
+  const watchOwnedNow = () => {
+    if (!alive(watchSession)) return { known: true, pids: new Set() };
+    try {
+      const panePid = Number(pid(watchSession));
+      if (!Number.isInteger(panePid) || panePid <= 0) return { known: false, pids: new Set() };
+      return { known: true, pids: watchSessionPids({ panePid, parents: parentMap() }) };
+    } catch { return { known: false, pids: new Set() }; }
+  };
+  let watchOwnedAtStop = { known: true, pids: new Set() }, watchOutsiders = [];
   const flags = {};
   let fixedPort = port;
   const requestPort = () => fixedPort ??= dashboardRequestPort({ home, flags, env });
@@ -110,7 +121,13 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
       normalizeForRevive();
       if (target === "watch") {
         // 끄기 전에 찍어 둔 소속과 지금 세션 소속(끄지 못했거나 아직 살아 있는 경우)만 운영 감시기로 센다.
-        const owned = new Set([...watchOwnedAtStop, ...watchOwnedNow()]);
+        const now = watchOwnedNow();
+        if (!watchOwnedAtStop.known || !now.known) {
+          // 소속을 모른다: 같은 이름 프로세스를 세션 밖으로 확정하지 않는다. 모두 "이미 도는 감시기"로 세고 제외 목록은 비운다.
+          watchOutsiders = [];
+          return startWatch({ running: () => watchProcesses(), outsidePids: [] });
+        }
+        const owned = new Set([...watchOwnedAtStop.pids, ...now.pids]);
         watchOutsiders = watchProcesses().filter((p) => !owned.has(p.pid)).map((p) => p.pid);
         return startWatch({ running: () => watchProcesses().filter((p) => owned.has(p.pid)), outsidePids: watchOutsiders });
       }
@@ -127,8 +144,10 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
       const session = sessionName(target);
       if (!alive(session)) return null;
       if (target === "watch") {
+        // 소속을 모르면 살아났다고 하지 않는다(세션 밖 프로세스를 새 감시기로 잘못 세지 않게).
         const owned = watchOwnedNow();
-        const procs = watchProcesses().filter((p) => owned.has(p.pid));
+        if (!owned.known) return null;
+        const procs = watchProcesses().filter((p) => owned.pids.has(p.pid));
         return procs.length ? procs.map((p) => p.pid).sort().join(",") : null;
       }
       // 이 재시작의 포트(명령 시작에서 푼 값)로 확인한다. 넘겨받지 못했고 풀 수도 없으면(시험 실행 중 포트 미지정) 여기서 던지고
