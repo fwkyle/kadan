@@ -395,6 +395,8 @@ test('B1 --as 검수자 발령: 검수 대상 작업자의 지금 계열이 검�
   // 검수자 자신의 계열을 모르게 된 경우(계열 규칙이 지워짐)도 거절한다.
   const noFamily = asSettings(); delete noFamily.families.claude;
   check({start: reviewerAs(), settings: noFamily, reviewWorker: now('gpt-t-astra')}, ['reject', 'as-review-family'], /검수자.*계열을 모른다/);
+  // 작업자의 지금 상태를 확인하다 실패하면 기록한 계열로 넘어가지 않고 거절한다.
+  check({start: reviewerAs(), reviewWorker: () => { throw new Error('바닥 조회 실패'); }}, ['reject', 'as-review-family'], /지금 상태를 확인하지 못했다\(바닥 조회 실패\)/);
   // 작업자 세션(--as)에는 이 검사가 없다.
   assert.deepEqual([guard({start: asStart(), reviewWorker: now('claude-t-sonnet')}).code], ['as-choice']);
 });

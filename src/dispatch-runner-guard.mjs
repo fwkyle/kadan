@@ -212,7 +212,9 @@ function reviewFamilyProblem({ settings, identity, reviewWorker }) {
   const mine = modelFamily(identity.model, settings.families);
   if (!mine) return `검수자 ${identity.model}의 계열을 모른다`;
   let now = null;
-  try { now = typeof reviewWorker === "function" ? reviewWorker(reviewFor) : null; } catch { now = null; }
+  // 작업자의 지금 상태를 확인하다 실패하면 기록한 계열로 넘어가지 않고 거절한다(확인하지 못한 것을 통과시키지 않는다).
+  try { now = typeof reviewWorker === "function" ? reviewWorker(reviewFor) : null; }
+  catch (error) { return `작업자 ${reviewFor.role}의 지금 상태를 확인하지 못했다(${error?.message ?? error})`; }
   let family, shown;
   if (now?.alive) {
     if (!now.model) return `작업자 ${reviewFor.role}의 지금 실행 모델을 읽지 못했다`;

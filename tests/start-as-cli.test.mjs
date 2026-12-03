@@ -8,7 +8,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {readLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger, readSendLedgerNarrow} from '../src/ledger.mjs';
+import {guardedSend} from '../src/cli-guarded-send.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {WorkStore} from '../src/work-store.mjs';
 import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
 import {inspectDispatchRunnerGuard} from '../src/dispatch-runner-guard.mjs';
 import {CMD, asHome, asSettings} from './helpers/start-as-fixture.mjs';
@@ -244,6 +247,25 @@ test('A17 쓰는 흐름: 프리셋 P에 고정된 업무에서 검수자 둘을 
       warned(role, {phaseProfile: 'reviewer', workPreset: 'Q', hasWork: true});
     }
     r.refused(r.run('start', 'f-rv3', '--profile', 'reviewer', '--for', 'f-wk', '--as', 'codex:gpt-t-sol:high'), 'f-rv3', /작업자와 같은 계열\(gpt\)/);
+    // B1: 실제 발령 함수 + 실제 `kadan send`가 쓰는 좁은 원장 읽기로, 작업자가 살아 있는 채 검수 카드를 보낸다.
+    // 검수 대상 작업자의 지금 세대(codex·gpt)를 원장에서 읽어 검수자(claude)와 다른 계열임을 확인하고 통과해야 한다.
+    const store = new CardStore(r.home);
+    const card = store.create({repo: 'repo-f', id: 'review-live', repoPath: r.repo, body: '# 검수'});
+    store.update(card.key, {status: 'assigned', role: 'f-rv1', board: 'f', scope: '범위', rallyId: 'f', rallyTitle: '묶음', rallyRound: '1', rallyStep: 'review'},
+      {revision: 1, note: '배정'});
+    const works = new WorkStore(r.home);
+    works.change('repo-f/w', 'link', {execution: card.key, phase: 'review', round: 1}, {revision: works.get('repo-f/w').revision, by: 'f-감독', note: '연결'});
+    const pidOf = session => String(readLedger(r.home).findLast(entry => entry.kind === 'start' && entry.session === session && entry.cmd).panePid);
+    const original = console.error;
+    console.error = () => {};
+    try {
+      guardedSend({floor: {name: 'fake', alive: session => ['kadan-f-wk', 'kadan-f-rv1'].includes(session), pid: pidOf, send: () => ({})},
+        session: 'kadan-f-rv1', role: 'f-rv1', message: '검수', taskId: card.id, recordedPid: pidOf('kadan-f-rv1'),
+        mailContext: {workKey: 'repo-f/w', executionKey: card.key}, env: {...process.env, KADAN_HOME: r.home, KADAN_ROLE: 'f-감독'},
+        readEntries: () => readSendLedgerNarrow(r.home), record: entry => appendLedger(entry, r.home), saveBody: () => {}});
+    } finally { console.error = original; }
+    const sent = readLedger(r.home).findLast(entry => entry.kind === 'send' && entry.role === 'f-rv1');
+    assert.deepEqual([sent.runnerGuard.result, sent.runnerGuard.code, sent.settingsPreset], ['warn', 'as-choice', 'P']);
     // 설정값으로 뜬 작업자 자신은 지금처럼 프리셋 P 값과 대조해 통과한다.
     assert.deepEqual(r.guard('f-wk', {phaseProfile: 'worker', workPreset: 'P', hasWork: true}), {result: 'pass'});
 
