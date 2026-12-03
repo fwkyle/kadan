@@ -82,7 +82,8 @@ export const STOP_PHRASES = [
   // 일하는 화면, 고른 뒤 입력창이 다시 나온 화면은 아니다. 판정·경보는 watch-choice-dialog.mjs가 모든 역할 화면(작업자·검수자·감독)에 돌리고,
   // 잡힌 역할은 정체·멈춤·감시AI 경로로 다시 알리지 않는다. 한도 선택 메뉴(claude-limit-menu.mjs)와 폴더 신뢰 창은 여기서 집지 않는다.
   // 계정 창은 처음 본 주기에 바로 다룬다(live): `Copy to <지금 계정> and continue` 자동 선택을 세대당 1회 시도하고, 안 됐으면 직속 감독과
-  // 사용자에게 알린다. 그 밖의 선택 창은 같은 창이 2주기 이어질 때만 직속 감독에게 알린다(사람이 잠깐 연 목록과 구분, 키는 보내지 않는다).
+  // 사용자에게 알린다(슈퍼감독·비서는 계정 창만 다루고 사용자 묶음만 낸다).
+  // 그 밖의 선택 창은 같은 창이 2주기 이어질 때만 직속 감독에게 알린다(사람이 잠깐 연 목록과 구분, 키는 보내지 않는다).
   { id: "claude-account-switch", kind: "선택창", action: "auto-select", scope: ["worker", "supervisor"], live: true,
     detect: accountSwitchDialog,
     sample: "claude `This session belongs to another account` (tests/fixtures/choice-dialog-screens.mjs: 2026-12-01 실측 2장, Claude Code 2.1.333 실행 파일의 계정 창 코드)" },

@@ -175,7 +175,7 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
     // Claude 계정 창 자동 선택(src/account-copy.mjs)의 키 전송 묶음. tmux 바닥에서만 준다(다른 바닥은 알림만).
     // 원장을 읽지 않는다: 세대는 감시 순회가 관찰한 pane PID(expectedPid)를 바닥이 지금 pane PID와 대조해 확인한다(다시 띄운 세션은 PID가 다르다).
     // 바닥은 키마다 세션 생존·pane PID·기록보기·사람 입력(30초)을 확인하고, 그 뒤 보내기 바로 앞에서 beforeKey(화면 재확인)를 부른다.
-    // 슈퍼감독 창(입력 보호 2분)은 자동 선택 대상이 아니라 여기 오지 않는다.
+    // 계정 창 자동 선택 키는 슈퍼감독·비서 창도 30초 보호다(우편·경보 글의 2분 보호와 별개).
     accountCopy: selectedFloor.name === 'tmux' ? {
       read: role => readTrustScreen(sessionName(role)),
       key: (role, name, expectedPid, beforeKey) => sendTmuxAccountKey(sessionName(role), name, {expectedPid, beforeKey}),
