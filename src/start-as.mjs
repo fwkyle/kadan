@@ -95,10 +95,35 @@ export function settingsFallbackHint(settings, start, otherwise) {
   if (!settings) return '실행 모델 설정을 읽을 수 있게 고친 뒤 새로 띄우세요';
   try {
     const profile = start.roleProfile;
+    // 프로필 대응표는 자기 속성만 본다: constructor·toString 같은 상속 속성 이름이 프로필로 와도 함수가 역할 이름이 되지 않는다.
+    // 모르는 프로필이면 설정값을 찾지 않고 입력값(글자가 아니거나 비면 "역할")으로 안내한다.
+    const role = typeof profile === 'string' && Object.hasOwn(PROFILE_ROLES, profile) ? PROFILE_ROLES[profile] : null;
     const preset = start.presetSource && start.settingsPreset && Object.hasOwn(settings?.presets ?? {}, start.settingsPreset) ? start.settingsPreset : undefined;
-    const launch = (start.difficulty === 'hard' && PROFILE_ROLES[profile] === 'worker' ? launchForHard(settings, preset) : null) ?? launchFor(settings, profile, preset);
-    if (!launch) return `그 역할의 설정값도 없습니다 — 실행 모델 설정에서 ${PROFILE_ROLES[profile] ?? (profile || '역할')} 값을 정한 뒤 새로 띄우세요`;
+    const launch = role ? (start.difficulty === 'hard' && role === 'worker' ? launchForHard(settings, preset) : null) ?? launchFor(settings, profile, preset) : null;
+    if (!launch) {
+      const name = role ?? (typeof profile === 'string' && profile ? profile : '역할');
+      return `그 역할의 설정값도 없습니다 — 실행 모델 설정에서 ${name} 값을 정한 뒤 새로 띄우세요`;
+    }
     const problem = settingsValueProblem(settings, launch);
     return problem ? `설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요(${problem})` : otherwise;
   } catch { return otherwise; }
+}
+
+// 서버 손실 복원이 부른 start가 "직접 지정(--as) 모델이 막혀 띄우지 않았다"를 부모(복원 실행부)에 알리는 기계가 읽는 한 줄.
+// 부모는 이 줄로만 "모델 막힘"을 분류한다: 종료 코드나 그 뒤에 다시 읽은 설정으로 원인을 추정하지 않는다(자식이 본 그때의 설정이
+// 판정의 근거다). 쓰는 쪽(commands/start.mjs)은 표준 오류에 한 줄로 내고, 읽는 쪽(server-restore-runtime.mjs)은 줄 머리가 표지인
+// 줄만 읽는다. 깨진 줄·모르는 사유 코드는 신호가 아니다.
+export const AS_MODEL_BLOCKED = 'as-model-blocked';
+const REFUSAL_MARK = 'KADAN_RESTORE_REFUSAL ';
+export const asRestoreRefusalLine = reason => `${REFUSAL_MARK}${JSON.stringify({code: AS_MODEL_BLOCKED, reason: String(reason)})}`;
+export function readAsRestoreRefusal(stderr) {
+  if (typeof stderr !== 'string') return null;
+  for (const line of stderr.split('\n').reverse()) {
+    if (!line.startsWith(REFUSAL_MARK)) continue;
+    try {
+      const told = JSON.parse(line.slice(REFUSAL_MARK.length));
+      if (told?.code === AS_MODEL_BLOCKED && typeof told.reason === 'string') return {code: told.code, reason: told.reason};
+    } catch { /* 깨진 줄은 신호가 아니다 */ }
+  }
+  return null;
 }

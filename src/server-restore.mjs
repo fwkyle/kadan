@@ -7,7 +7,7 @@ import {readReviveState} from './revive.mjs';
 import {restoreCommand} from './server-restore-command.mjs';
 import {readServerSessions, describeLostSessions} from './server-sessions.mjs';
 import {readSettings as readRunnerSettings} from './runner-settings.mjs';
-import {assertAsRelaunchAllowed, isAsStart, settingsFallbackHint} from './start-as.mjs';
+import {AS_MODEL_BLOCKED, assertAsRelaunchAllowed, isAsStart, settingsFallbackHint} from './start-as.mjs';
 
 export const RESTORE_WINDOW_MS = 60 * 60 * 1000;
 export const RESTORE_NOTICE = '서버 통째 종료 뒤 자동 복원됨. ' +
@@ -73,16 +73,19 @@ function writeState(home, state) {
 
 // 최초 관찰이 missing인 주기에서만, 기반 프로세스를 실행한 뒤 호출한다.
 // 직접 지정(--as)으로 뜬 감독의 모델이 지금 설정에서 막혔는가. 막혔으면 구조화한 이유와 대체 안내, 아니면 null(--as가 아니어도 null).
-// 복원 전 사전 검사(prepareServerRestore)와, 시작 단계가 거절한 뒤의 재확인(server-restore-runtime.mjs)이 같이 쓴다 — 어느 단계에서
-// 막혀도 결과의 이유·수동 안내가 같다. 수동 안내: 설정값이 멀쩡하면 설정값으로 새로 띄우는 명령, 설정값도 막혔으면 설정을 바꾸라는
-// 문구(막힌 모델의 저장 명령은 권하지 않는다).
-export const AS_MODEL_BLOCKED = 'as-model-blocked';
+// 쓰는 곳은 둘이다: 복원 전 사전 검사(prepareServerRestore)와, 수동 안내에 저장 명령을 내기 직전의 재검사(finishServerRestore).
+// 시작 단계의 거절을 "모델 막힘"으로 분류하는 데는 쓰지 않는다 — 그 분류는 자식 start가 낸 사유로만 한다(server-restore-runtime.mjs).
+// 대체 안내: 설정값이 멀쩡하면 설정값으로 새로 띄우는 명령, 설정값도 막혔으면 설정을 바꾸라는 문구(막힌 모델의 저장 명령은 권하지 않는다).
+export {AS_MODEL_BLOCKED};
+function readOrNull(readSettings) { try { return readSettings(); } catch { return null; /* 못 읽으면 다시 검사할 수 없어 막힘으로 본다 */ } }
+function asRestoreGuide(settings, start, profile) {
+  const fresh = `cd ${shellQuote(start.cwd)} && kadan start '${start.role}' --profile ${profile} — 설정값으로 새로 띄운다(대화는 새로 시작된다)`;
+  return {fresh, manual: settingsFallbackHint(settings, start, fresh)};
+}
 export function asRestoreBlock({start, profile, home, readSettings = () => readRunnerSettings(home)}) {
   if (!isAsStart(start)) return null;
-  let settings = null;
-  try { settings = readSettings(); } catch { /* 못 읽으면 다시 검사할 수 없어 막힘으로 본다 */ }
-  const fresh = `cd ${shellQuote(start.cwd)} && kadan start '${start.role}' --profile ${profile} — 설정값으로 새로 띄운다(대화는 새로 시작된다)`;
-  const manual = settingsFallbackHint(settings, start, fresh);
+  const settings = readOrNull(readSettings);
+  const {fresh, manual} = asRestoreGuide(settings, start, profile);
   try { assertAsRelaunchAllowed(settings, start, manual === fresh ? '설정값으로 새로 띄우세요' : manual); }
   catch (error) { return {code: AS_MODEL_BLOCKED, reason: error.message, manual}; }
   return null;
@@ -152,7 +155,8 @@ export function prepareServerRestore({home, read, hierarchy, bootTime, projectsD
   // 먼저 예약한다. 시작 중 프로세스가 죽어도 다음 손실에서 상한을 잃지 않는다.
   writeState(home, {attemptedAt: attempted ? now : (saved?.attemptedAt ?? 0), id,
     snapshotKey: observed.key});
-  return {id, now, items, attempted, blocked, loss};
+  // readSettings: 결과 처리부가 수동 안내를 만드는 그때의 설정을 읽는 길(직접 지정 항목에만 쓴다).
+  return {id, now, items, attempted, blocked, loss, readSettings};
 }
 
 export function finishServerRestore(plan, {startRole, send, notify, record}, baseNotices) {
@@ -163,7 +167,7 @@ export function finishServerRestore(plan, {startRole, send, notify, record}, bas
   for (const item of plan.items) {
     const result = {role: item.role, session: item.session,
       ...(item.transcript ? {transcript: {path: item.transcript.path, mtime: item.transcript.mtime}} : {})};
-    let asManual = item.asManual;
+    let asManual = item.asManual, childBlocked = false;
     if (item.result) {
       Object.assign(result, {result: 'skipped', reason: item.reason, ...(item.reasonCode ? {reasonCode: item.reasonCode} : {})});
     } else {
@@ -173,14 +177,22 @@ export function finishServerRestore(plan, {startRole, send, notify, record}, bas
         try { send(item.role, RESTORE_NOTICE); result.mail = 'accepted'; }
         catch { result.mail = 'failed'; }
       } catch (error) {
-        // 사전 검사 뒤 설정이 바뀌어 시작 단계가 막힌 모델을 거절한 경우(복원 실행부가 restoreBlock을 붙여 던진다): 사전 검사에서
-        // 막힌 것과 같은 모양으로 남긴다. 그 밖의 시작 실패는 지금처럼 일반 실패다.
+        // 시작 단계가 막힌 모델을 거절한 경우(자식이 낸 사유를 복원 실행부가 restoreBlock으로 올린다): 사전 검사에서 막힌 것과
+        // 같은 결과 낱말·이유 코드로 남긴다. 그 밖의 시작 실패는 지금처럼 일반 실패다(여기서 설정으로 원인을 추정하지 않는다).
         const block = error?.restoreBlock;
         if (block?.code === AS_MODEL_BLOCKED) {
           Object.assign(result, {result: 'skipped', reasonCode: block.code, reason: block.reason});
-          asManual = block.manual;
+          childBlocked = true;
         } else Object.assign(result, {result: 'failed', reason: '역할 시작 실패 — 자동 재시도 없음'});
       }
+    }
+    // 수동 안내의 저장 명령은 안내를 만드는 지금의 설정으로 다시 검사한다(직접 지정 항목만 — 그 밖은 설정을 읽지 않는다).
+    // 자식이 막힘이라 했으면 지금 설정이 허용이어도, 지금 설정이 막혔으면 실패 이유가 달라도 저장 명령 대신 대체 안내를 낸다.
+    if (!asManual && result.result !== 'started' && isAsStart(item.start)) {
+      const readSettings = plan.readSettings ?? (() => { throw new Error('설정 읽는 길 없음'); });
+      asManual = childBlocked
+        ? asRestoreGuide(readOrNull(readSettings), item.start, item.profile).manual
+        : asRestoreBlock({start: item.start, profile: item.profile, readSettings})?.manual;
     }
     if (asManual) {
       // 막힌 모델의 저장 명령을 수동 안내로도 권하지 않는다.
