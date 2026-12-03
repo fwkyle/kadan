@@ -78,10 +78,11 @@ console.log('›');fs.writeFileSync(${JSON.stringify(ready)},'ok');${WATCH_PAREN
 }
 
 // 역할의 작업 폴더는 KADAN_HOME 밖이어야 한다. 소켓 폴더가 이미 홈 밖의 정리 대상이라 그것을 쓴다.
-function launch(env, {fake, ready, work}, session, role) {
+function launch(env, {fake, ready, work}, session, role, extra = {}) {
   const cmd = `${fake} --model test-model -c e=low`;
   const created = tmuxFloor.create({session, role, cwd: work, cmd: `env ${Object.entries(env).map(([k, v]) => `${k}=${v}`).join(' ')} ${cmd}`});
-  appendLedger({kind: 'start', floor: 'tmux', role, session, cwd: work, cmd, roleProfile: 'worker', by: 'test', ...created});
+  appendLedger({kind: 'start', floor: 'tmux', role, session, cwd: work, cmd, roleProfile: 'worker', by: 'test', ...created,
+    ...extra});
   until(() => fs.existsSync(ready) && (!env.CHILD_FILES || fs.existsSync(ready + '.child')), '가짜 실행기가 파일을 열었다');
   return created;
 }
@@ -540,4 +541,54 @@ test('[43a1617b-1] 실제 CLI: 기록 실패 때 안내한 복구 명령을 그�
   until(() => fs.existsSync(s.ready + '.resumed'), '가짜 실행기가 같은 대화로 떴다');
   assert.equal(JSON.parse(fs.readFileSync(s.ready + '.resumed', 'utf8')).id, A);
   assert.equal(tmuxFloor.alive(session), true);
+});
+
+// #529(`kadan start --as`)와의 맞물림(exec-7b12184c): 직접 지정으로 띄운 역할을 재우고 깨운다.
+// 시작 기록은 --as가 남기는 꼴(launchSource: override, overrideKind: as, runnerChoice)이다.
+const AS_CELLS = {launchSource: 'override', overrideKind: 'as',
+  runnerChoice: {runner: 'codex', model: 'test-model', effort: 'low'}, settingsRevision: 1};
+
+test('[7b12184c-1] 실제 CLI: --as로 띄운 역할도 재우고 깨우면 같은 대화로 열리고 직접 지정 칸이 이어진다', {skip}, t => {
+  const s = setup(t, 'aswake');
+  const role = 'aswake', session = `kadan-${role}`;
+  launch({HOLD: s.rollout(A)}, s, session, role, AS_CELLS);
+  const slept = kadan('sleep', role);
+  assert.equal(slept.status, 0, slept.stdout + slept.stderr);
+  assert.equal(of(session).at(-1).sleep, true);
+  fs.rmSync(s.ready, {force: true});
+  const woke = kadan('wake', role);
+  assert.equal(woke.status, 0, woke.stdout + woke.stderr);
+  until(() => fs.existsSync(s.ready + '.resumed'), '깨운 가짜 실행기가 resume 표시를 남겼다');
+  assert.equal(JSON.parse(fs.readFileSync(s.ready + '.resumed', 'utf8')).id, A, '같은 대화 번호로 떴다');
+  const started = of(session).findLast(e => e.kind === 'start');
+  assert.deepEqual({launchSource: started.launchSource, overrideKind: started.overrideKind,
+    runnerChoice: started.runnerChoice}, {launchSource: 'override', overrideKind: 'as',
+    runnerChoice: AS_CELLS.runnerChoice}, '깨운 시작 기록에도 직접 지정 칸이 있다');
+});
+
+test('[7b12184c-2] 실제 CLI: --as 값이 지금 설정에서 막혔으면 재우지 않는다(깨우기가 거절할 역할)', {skip}, t => {
+  const s = setup(t, 'asblock');
+  const role = 'asblock', session = `kadan-${role}`;
+  launch({HOLD: s.rollout(A)}, s, session, role, AS_CELLS);
+  // 띄운 뒤 그 모델을 정책으로 막는다. 모델 목록에는 그대로 있다.
+  const file = path.join(s.home, 'runner-settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  settings.blocked = [{model: 'test-model', reason: '띄운 뒤 막음'}];
+  fs.writeFileSync(file, JSON.stringify(settings));
+  for (const args of [['sleep', role, '--json'], ['sleep', role, '--json', '--force']]) {
+    const refused = kadan(...args);
+    assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+    const [item] = JSON.parse(refused.stdout).results;
+    assert.deepEqual({result: item.result, code: item.code, forceable: item.forceable, details: item.details},
+      {result: 'refused', code: 'runner-no-resume', forceable: false,
+        details: {runner: 'codex', reason: 'as-not-allowed'}});
+    assert.match(item.message, /정책으로 막은 모델: test-model/);
+  }
+  assert.equal(tmuxFloor.alive(session), true, '거절이면 끄지 않는다');
+  assert.equal(of(session).filter(e => e.kind === 'stop').length, 0);
+  // 대조: 막음을 풀면 잠든다.
+  delete settings.blocked;
+  fs.writeFileSync(file, JSON.stringify(settings));
+  const slept = kadan('sleep', role);
+  assert.equal(slept.status, 0, slept.stdout + slept.stderr);
 });

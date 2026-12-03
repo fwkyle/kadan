@@ -23,6 +23,7 @@ import {launchStart} from './role-conversation.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {runnerTemplate, rebuildResumeCommand, conversationStored} from './runner-table.mjs';
 import {reopenSource} from './reopen.mjs';
+import {assertAsRelaunchAllowed} from './start-as.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {pendingCardsFor} from './cli-start-support.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
@@ -63,6 +64,13 @@ export function classifySleepTarget({role, session, floor, entries}) {
   return {kind: 'gone', last};
 }
 
+// 직접 지정(--as) 값의 다시 띄우기 검사(깨우기와 같은 함수). 막혔으면 이유 글, 아니면 null.
+function asProblem(settings, start, role) {
+  try { assertAsRelaunchAllowed(settings, start, stopHint(role)); }
+  catch (error) { return error?.message ?? String(error); }
+  return null;
+}
+
 // 5번·5-2번 묶음: 이 대화 번호로 나중에 다시 열 수 있겠는가. reopen이 거절하는 것 가운데 지금 볼 수 있는 것을 본다.
 // "없음이 확정"(ENOENT·폴더 아님·저장 파일 없음)만 확정 거절로, 그 밖의 오류는 "확인 필요"(wake-check-failed)로 가른다.
 // 반환: {confirmed: [거절], unsure: [거절], warnings: [경고]}. conversation이 없으면 unsure·stored 확인은 건너뛴다.
@@ -95,10 +103,16 @@ function wakeChecks({role, start, conversation, settings, settingsError = null, 
       let models = null;
       try { models = deps.modelChoices(settings, identity.harness); }
       catch (error) { if (conversation) failed('runner', '모델 목록 확인 오류', error?.message ?? error); }
+      const asWhy = models?.has(identity.model) ? asProblem(settings, start, role) : null;
       if (models && !models.has(identity.model)) {
         confirmed.push(refusal('runner-no-resume',
           `모델 ${identity.model}이 지금 설정의 ${identity.harness} 모델 목록에 없어 깨울 수 없다 — ${stopHint(role)}`,
           false, {runner: identity.harness, reason: 'model-missing', model: identity.model}));
+      } else if (asWhy) {
+        // 직접 지정(`kadan start --as`)으로 띄운 역할은 깨우기가 그 값을 지금 설정으로 다시 검사한다(막은 모델·강도).
+        // 같은 함수로 미리 본다(2026-12-03 맞물림 확인 exec-7b12184c). --as 세션이 아니면 아무것도 하지 않는 함수다.
+        confirmed.push(refusal('runner-no-resume', `깨울 수 없다: ${asWhy}`,
+          false, {runner: identity.harness, reason: 'as-not-allowed'}));
       } else if (models && conversation) {
         // 깨우기는 마지막 시작 명령에서 대화 인자만 바꿔 연다. 그 재구성을 깨우기가 쓰는 같은 함수로 미리 해 본다
         // (2026-12-03 재검수 43a1617b-2: `--continue`로 연 역할은 대화 번호를 알아도 깨우기가 거절한다).
