@@ -269,13 +269,13 @@ test('선택 창 경보가 열린 역할의 알림밀림은 겹쳐 알리지 않
 // ---- 계정 창 자동 선택 ----
 const COPY = `Copy to ${S.NOW} and continue`;
 // 역할별 가짜 Claude 화면(계정 창 → 확인 창 → 일하는 화면). floor.read와 copy.read가 같은 상태를 본다.
-function fakeClaude(roles, {reopenAt = null, reopenPlan = null, confirmScreen = null, started = S.STARTED, now = S.NOW} = {}) {
+function fakeClaude(roles, {reopenAt = null, reopenPlan = null, confirmScreen = null, doneScreen = null, started = S.STARTED, now = S.NOW} = {}) {
   const panes = new Map(roles.map(role => [role, {stage: 'account', marked: 0, confirmMarked: 1, started, now, keys: [], entered: []}]));
   const screenOf = role => {
     const p = panes.get(role);
     if (p.stage === 'account') return S.accountDialog({marked: p.marked, started: p.started, now: p.now});
     if (p.stage === 'confirm') return confirmScreen ?? S.copyConfirm({marked: p.confirmMarked, account: p.now});
-    return IDLE;
+    return doneScreen ?? IDLE;
   };
   const copy = {
     sleep: async () => {}, read: role => screenOf(role), paneLive: () => true,
@@ -577,7 +577,7 @@ test('안 A 금지 유지: 직전 결과가 failed·skipped이면 같은 세대�
   assert.equal('to' in second.alerts[0].copy, false);
 });
 
-test('안 A 감시기 재시작 복원: 원장의 from·to를 함께 복원해 다른 전환은 허용하고, 같은 전환·from/to 누락 옛 기록·interrupted·failed·skipped는 차단한다', async () => {
+test('안 A 감시기 재시작 복원: 원장의 from·to를 함께 복원해 다른 전환은 허용하고, 같은 전환·from/to 누락 옛 기록·interrupted·result-unconfirmed 아닌 failed·skipped는 차단한다', async () => {
   const base = {kind: 'account-copy', by: 'watch', role: W1, session: `kadan-${W1}`, pid: 1, startedAt: stamp(0), t: stamp(0)};
 
   // 1) 원장 마지막 기록이 accepted(A→B)이고 재시작 뒤 B→A가 뜨면 허용
@@ -604,7 +604,8 @@ test('안 A 감시기 재시작 복원: 원장의 from·to를 함께 복원해 �
   const blockedSeeds = [
     [[{...base, result: 'accepted', reason: 'copy-continue', keys: []}], 'already-attempted'],
     [[{...base, result: 'accepted', reason: 'copy-continue', from: S.STARTED, to: S.NOW, keys: []}, {...base, phase: 'attempt'}], 'interrupted'],
-    [[{...base, result: 'failed', reason: 'result-unconfirmed', from: S.STARTED, to: S.NOW, keys: ['Enter']}], 'result-unconfirmed'],
+    [[{...base, result: 'failed', reason: 'enter-ignored', from: S.STARTED, to: S.NOW, keys: ['Enter']}], 'enter-ignored'],
+    [[{...base, result: 'failed', reason: 'prompt-remains', from: S.STARTED, to: S.NOW, keys: ['Enter']}], 'prompt-remains'],
     [[{...base, result: 'skipped', reason: 'switch-off', from: S.STARTED, to: S.NOW, keys: []}], 'switch-off'],
   ];
   for (const [seed, reason] of blockedSeeds) {
@@ -643,4 +644,77 @@ test('안 A 경계: 관찰 화면은 B→A였으나 누르기 직전 다시 읽�
   const resumed = await watch.tick({observations: obs(claude.screens[W1](0)), entries: [], autoAllowed: true});
   assert.deepEqual(resumed.alerts, []);
   assert.equal(claude.panes.get(W1).keys.length, 10);
+});
+
+// ---- result-unconfirmed는 "모름"(2026-12-03): 다음 계정 전환(다른 from·to)에서 1회 다시 시도한다 ----
+const UNCONFIRMED_AFTER = '⏺ 복사를 준비합니다.\n  계속되는 글';
+
+test('result-unconfirmed 뒤 다른 (from, to) 전환은 1회 다시 시도하고, 같은 (from, to) 재발생은 차단한다', async () => {
+  const claude = fakeClaude([W1], {
+    started: S.STARTED, now: S.NOW, doneScreen: UNCONFIRMED_AFTER,
+    reopenPlan: [
+      {at: 2, started: S.NOW, now: S.STARTED},
+      {at: 4, started: S.NOW, now: S.STARTED},
+    ],
+  });
+  const r = await simulate({screens: claude.screens, copy: claude.copy, until: 6});
+  assert.equal(claude.panes.get(W1).keys.length, 10, 'A→B(5) + B→A(5), 마지막 같은 B→A는 키 0개');
+  const doneRows = r.records.filter(e => e.kind === 'account-copy' && e.result);
+  assert.deepEqual(doneRows.map(e => [e.result, e.reason, e.from, e.to]), [
+    ['failed', 'result-unconfirmed', S.STARTED, S.NOW],
+    ['failed', 'result-unconfirmed', S.NOW, S.STARTED],
+  ], '원장 모양은 그대로(failed/result-unconfirmed)');
+  assert.deepEqual(r.opened(accountId(W1)).map(a => [a.minute, a.copyResult, a.copyReason]), [
+    [0, 'failed', 'result-unconfirmed'], [2, 'failed', 'result-unconfirmed'], [4, 'failed', 'result-unconfirmed'],
+  ], '남은 진짜 "모름"은 지금처럼 알린다(문구·행선지 그대로)');
+  for (const text of [...r.sent.map(m => m.message), ...r.notices]) assert.doesNotMatch(text, /<계정/u);
+});
+
+test('result-unconfirmed 기록은 감시기 재시작(원장 복원) 뒤에도 같다: 다른 전환은 1회 시도, 같은 전환·다른 failed 이유는 차단', async () => {
+  const base = {kind: 'account-copy', by: 'watch', role: W1, session: `kadan-${W1}`, pid: 1, startedAt: stamp(0), t: stamp(0)};
+  const unconfirmed = {...base, result: 'failed', reason: 'result-unconfirmed', from: S.STARTED, to: S.NOW, keys: ['Enter']};
+
+  // 새 전환(B→A): 원장에 이주 없이 그대로 읽혀 5키 시도
+  const allowed = fakeClaude([W1], {started: S.NOW, now: S.STARTED});
+  const rOk = await simulate({screens: allowed.screens, copy: allowed.copy, seed: [{...base, phase: 'attempt'}, unconfirmed]});
+  assert.equal(allowed.panes.get(W1).keys.length, 5);
+  assert.deepEqual(rOk.alerts, []);
+  assert.deepEqual(rOk.records.filter(e => e.kind === 'account-copy' && e.result).map(e => [e.result, e.reason, e.from, e.to]),
+    [['accepted', 'copy-continue', S.NOW, S.STARTED]]);
+
+  // 같은 전환(A→B) 재발생: 누르지 않고 기록한 이유 그대로 알린다
+  const same = fakeClaude([W1], {started: S.STARTED, now: S.NOW});
+  const rSame = await simulate({screens: same.screens, copy: same.copy, seed: [{...base, phase: 'attempt'}, unconfirmed]});
+  assert.deepEqual(same.panes.get(W1).keys, []);
+  assert.deepEqual(rSame.opened(accountId(W1)).map(a => a.copyReason), ['result-unconfirmed']);
+
+  // from/to 없는 옛 result-unconfirmed 줄은 비교할 쌍이 없어 그대로 차단한다
+  const old = fakeClaude([W1], {started: S.NOW, now: S.STARTED});
+  const rOld = await simulate({screens: old.screens, copy: old.copy,
+    seed: [{...base, result: 'failed', reason: 'result-unconfirmed', keys: ['Enter']}]});
+  assert.deepEqual(old.panes.get(W1).keys, []);
+  assert.deepEqual(rOld.opened(accountId(W1)).map(a => a.copyReason), ['result-unconfirmed']);
+});
+
+test('result-unconfirmed 뒤 경계: 관찰 화면은 새 전환이었으나 누르기 직전 다시 읽은 화면이 같은 (from, to)면 키 없이 already-attempted다', async () => {
+  const claude = fakeClaude([W1], {started: S.STARTED, now: S.NOW});
+  const recorded = [];
+  const watch = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {}, record: e => recorded.push(e)});
+  const base = {kind: 'account-copy', by: 'watch', role: W1, session: `kadan-${W1}`, pid: 1, startedAt: stamp(0), t: stamp(0)};
+  const entries = [{...base, phase: 'attempt'}, {...base, result: 'failed', reason: 'result-unconfirmed', from: S.STARTED, to: S.NOW, keys: ['Enter']}];
+  const observed = new Map([[`kadan-${W1}`, {role: W1, alive: true, pid: 1, expectedPid: 1, harness: 'claude', startedAt: stamp(0),
+    screen: S.accountDialog({started: S.NOW, now: S.STARTED})}]]);
+  const race = await watch.tick({observations: observed, entries});
+  assert.deepEqual(claude.panes.get(W1).keys, [], '키를 보내지 않는다');
+  assert.deepEqual(recorded, [], '새 원장 줄을 쓰지 않는다');
+  assert.deepEqual(race.alerts[0].copy, {result: 'skipped', reason: 'already-attempted'});
+});
+
+test('오래된 진행 줄 아래에 새 정지 문구가 있으면 성공으로 닫지 않는다: 원장 failed/result-unconfirmed, 직속 감독 + 사용자 경보가 그대로 간다', async () => {
+  const stopped = '✻ Puzzling… (2s)\n\n⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue';
+  const claude = fakeClaude([W1], {started: S.STARTED, now: S.NOW, doneScreen: stopped});
+  const r = await simulate({screens: claude.screens, copy: claude.copy, until: 2});
+  assert.deepEqual(r.records.filter(e => e.kind === 'account-copy' && e.result).map(e => [e.result, e.reason]), [['failed', 'result-unconfirmed']]);
+  assert.deepEqual(r.opened(accountId(W1)).map(a => [a.recipient, a.copyResult, a.copyReason]), [[BOSS, 'failed', 'result-unconfirmed']]);
+  assert.deepEqual(r.alerts.filter(a => a.id === ACCOUNT_USER_ALERT_ID).map(a => a.recipient), ['@user']);
 });
