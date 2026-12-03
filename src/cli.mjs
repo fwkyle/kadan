@@ -334,7 +334,7 @@ export function main(argv) {
     console.error(`모르는 명령: ${command}\n\n${formatShortHelp()}`);
     process.exit(1);
   }
-  const { flags, rest: args } = parseFlags(rest, command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json']} : undefined);
+  const { flags, rest: args } = parseFlags(rest, command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : ['sleep', 'reopen', 'wake'].includes(command) ? {booleans: ['json']} : undefined);
   try {
     // 환경변수에 없는 창 선택·로티 경로는 기계 설정으로 채운다. window 명령은 둘을 따로 보여 주려고, 도움말은 홈을 읽을 이유가 없어 건너뛴다.
     if (command !== 'window' && command !== 'help' && !flags.help) adoptWindowForCommand(command, process.env, ledgerHome(), {socket: currentSocket()});
@@ -343,7 +343,7 @@ export function main(argv) {
     // 쓰기·종료 명령은 --help면 사용법만 보이고 아무것도 실행하지 않는다.
     if(flags.help&&HELP_ONLY[command]){console.log(HELP_ONLY[command]);return;}
     if(
-      ['init','up','start','super','send','mail','dispatch','stop','done','plan','watch-report','restore','restart','reopen','wake'].includes(command)||
+      ['init','up','start','super','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
       command==='handover'&&!['show','list'].includes(args[0])||
       command==='card'&&!['list','show'].includes(args[0])||
       command==='decision'&&!['list','show'].includes(args[0])||

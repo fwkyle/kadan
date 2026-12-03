@@ -42,23 +42,28 @@ export function resolveWindowChoice(env = process.env) {
   return { error: "KADAN_WINDOW_INVALID", value };
 }
 
-export function requireWindowChoice(env = process.env) {
+// 창 선택을 쓸 수 있는지 죽지 않고 본다: {ok: true, choice} 또는 {ok: false, message}.
+// `kadan wake --json`처럼 stdout에 JSON 한 덩어리를 약속한 명령이 거절을 항목으로 싣는 데 쓴다.
+export function inspectWindowChoice(env = process.env) {
   const blocked = windowSettingBlock(env);
-  if (blocked) die(blocked, 2);
+  if (blocked) return { ok: false, message: blocked };
   const choice = resolveWindowChoice(env);
   if (choice.error) {
-    die(
-      `${choice.error}: KADAN_WINDOW=${choice.value} (orca|rottie|none만 허용)`,
-      2
-    );
+    return { ok: false, message: `${choice.error}: KADAN_WINDOW=${choice.value} (orca|rottie|none만 허용)` };
   }
   if (choice.kind === "orca" && !env.KADAN_ORCA_BIN) {
-    die("KADAN_ORCA_BIN_REQUIRED: KADAN_WINDOW=orca에는 절대경로가 필요하다", 2);
+    return { ok: false, message: "KADAN_ORCA_BIN_REQUIRED: KADAN_WINDOW=orca에는 절대경로가 필요하다" };
   }
   if (choice.kind === "rottie" && !env.KADAN_ROTTIE_BIN) {
-    die("KADAN_ROTTIE_BIN_REQUIRED: KADAN_WINDOW=rottie에는 절대경로가 필요하다", 2);
+    return { ok: false, message: "KADAN_ROTTIE_BIN_REQUIRED: KADAN_WINDOW=rottie에는 절대경로가 필요하다" };
   }
-  return choice;
+  return { ok: true, choice };
+}
+
+export function requireWindowChoice(env = process.env) {
+  const inspected = inspectWindowChoice(env);
+  if (!inspected.ok) die(inspected.message, 2);
+  return inspected.choice;
 }
 
 // 고정값이 없는데(환경변수도 기계 설정도 없음) 로티가 켜져 있으면 한 줄로 알린다. 자동으로 고르지 않고 시작도 막지 않는다.

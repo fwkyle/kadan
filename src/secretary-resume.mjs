@@ -75,7 +75,11 @@ export function recoveryLockPath(home, session) {
 export function withRecoveryLock(home, session, run) {
   const lock = recoveryLockPath(home, session);
   // 멈춘 잠금(도중에 죽은 restart 등)을 자동으로 지우지 않는다 — 사람이 확인하고 지우게 경로를 보인다(dir-lock 규칙).
-  if (!acquireDirLock(lock)) throw new Error(`역할 복원이 진행 중입니다. 중복 실행하지 않습니다. 멈춘 잠금이면 확인 뒤 지운다: ${lock}`);
+  // lockBusy: 잠금을 못 잡았다는 표시(문장을 대조하지 않고 가르게 — kadan wake --json의 in-progress).
+  if (!acquireDirLock(lock)) {
+    throw Object.assign(new Error(`역할 복원이 진행 중입니다. 중복 실행하지 않습니다. 멈춘 잠금이면 확인 뒤 지운다: ${lock}`),
+      {lockBusy: true});
+  }
   try { return run(); } finally { fs.rmdirSync(lock); }
 }
 

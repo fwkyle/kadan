@@ -31,12 +31,16 @@ export const die = (message, code = 1) => {
   process.exit(code);
 };
 
+// 역할 이름의 정규화한 꼴(세션 이름에서 머리말을 뺀 것). 빈 이름에서도 죽지 않고 ""를 돌려준다.
+export const canonicalRoleName = role => String(role)
+  .trim()
+  .replace(/[^\p{L}\p{N}\p{Extended_Pictographic}_-]+/gu, "-")
+  .replace(/^-+|-+$/g, "");
+export const EMPTY_ROLE_NAME = "역할 이름이 비어 있거나 부적합하다";
+
 export function sessionName(role) {
-  const safe = role
-    .trim()
-    .replace(/[^\p{L}\p{N}\p{Extended_Pictographic}_-]+/gu, "-")
-    .replace(/^-+|-+$/g, "");
-  if (!safe) die("역할 이름이 비어 있거나 부적합하다");
+  const safe = canonicalRoleName(role);
+  if (!safe) die(EMPTY_ROLE_NAME);
   return `kadan-${safe}`;
 }
 
