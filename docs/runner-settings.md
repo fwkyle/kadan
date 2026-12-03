@@ -32,15 +32,15 @@
 ## 기계 공통 자리 (machine 칸)
 
 슈퍼감독·감시 AI·시니어·설명 AI·비서 다섯 자리는 업무마다 바뀌는 값이 아니라 이 기계의 값이다. 프리셋 안에 두면 활성 프리셋을 바꿀 때
-감시 AI·비서가 말없이 따라 바뀐다. 그래서 다섯 자리를 프리셋 밖 `machine` 칸으로 옮긴다(2026-12-03 [kyle] 승인). 지금은 **읽기와 쓰기**가 들어와 있고, 이 칸을 만드는
-이주 명령과 화면 저장은 아직 없다.
+감시 AI·비서가 말없이 따라 바뀐다. 그래서 다섯 자리를 프리셋 밖 `machine` 칸으로 옮긴다(2026-12-03 [kyle] 승인). **읽기·쓰기**와 이 칸을 만드는
+이주 명령(아래 [이주](#이주-kadan-runners-migrate))이 들어와 있고, 화면 저장은 아직 없다.
 
 - **읽는 규칙은 하나다**(`src/runner-slots.mjs`의 `slotHome`): 설정 파일에 `machine` 칸이 **있으면** 다섯 자리와 그 대체 후보
   (`super`·`watch`·`explain`)를 `machine`에서 읽고, **없으면** 지금처럼 프리셋에서 읽는다. 감독·작업자·어려운 일 작업자·검수자는 늘 프리셋이다.
 - 가르는 기준은 "그 자리에 값이 있는가"가 아니라 "`machine` 칸이 있는가"다. `machine`에서 비워 둔 설명 AI·비서는 프리셋에 남은 값으로
   되살아나지 않는다(설명 AI는 꺼짐, 비서는 저장된 명령 그대로).
-- **`machine` 칸을 만드는 명령은 아직 없다**(이주 명령은 뒤에 나온다). 그래서 지금 설정 파일에는 이 칸이 없고 동작은 전과 같다.
-  손으로 만들지 않는다.
+- **`machine` 칸은 이주 명령(`kadan runners migrate`)과 새 설치(`kadan runners init`)만 만든다.** 이주를 치기 전의 설정 파일에는 이 칸이 없고
+  동작은 전과 같다. 손으로 만들지 않는다.
 - **쓰는 규칙도 같은 기준이다**: `machine` 칸이 **있는** 파일에서만 다섯 자리 쓰기가 `machine`으로 가고, **없는** 파일에서는 모든 쓰기가
   전과 글자까지 같다(아래 "`machine` 칸이 있는 파일의 쓰기").
 - `machine` 칸의 모양이 깨져 있으면(`machine`이나 `roles`가 객체가 아님, `fallback`이 있는데 객체가 아님, `machine: {}`) 읽기가
@@ -80,12 +80,87 @@
 | 프리셋 복제(`kadan runners preset add`) | 원본에 다섯 자리 값이 남아 있어도 네 자리와 그 대체 후보만 복제한다 |
 
 화면(`gui/src`)은 아직 `machine-save`를 부르지 않는다(화면 쪽은 뒤 PR). 그래서 `machine` 칸이 있는 파일에서 지금 화면의 프리셋 저장은
-거절된다 — `machine` 칸을 만드는 이주 명령이 화면 PR 뒤에 나가는 이유다.
+거절된다 — 이주 명령이 대시보드의 단계를 보고 스스로 거절하는 이유다(아래 [이주](#이주-kadan-runners-migrate)).
 
 **감시기·대시보드가 이 칸을 아는지 확인하는 표시**: 프로세스가 시작할 때 잡는 실행 코드 묶음(`runtime`)에 `runnerSlots` 숫자가 실린다.
 `1`은 "`machine` 칸을 읽는다", `2`는 "`machine`에 쓰고 옛 화면이 다섯 자리를 실어 보낸 프리셋 저장을 거절한다"다(지금 값. 화면 저장이 붙으면 숫자가 오른다). 감시기는 주기 기록(`watch-cycle`의 `runtime`)에, 대시보드는
 요약 응답(`GET /api/dashboard/summary`의 `runtime`)에 같은 칸으로 낸다. 이 코드가 나오기 전에 띄운 프로세스의 기록에는 칸이 없다
-("표시 없음"). 뒤에 나올 이주 명령이 이 숫자를 보고, 옛 코드로 떠 있는 감시기·대시보드가 있으면 `machine` 칸을 만들지 않는다.
+("표시 없음"). 이주 명령이 이 숫자를 보고, 옛 코드로 떠 있는 감시기·대시보드가 있으면 `machine` 칸을 만들지 않는다.
+
+### 이주 (`kadan runners migrate`)
+
+옛 모양 파일(다섯 자리가 프리셋 안)을 `machine` 칸이 있는 모양으로 나누는 명령이다. 운영 설정을 한 번 고치는 일이라 자동으로 하지 않고,
+누가·왜 나눴는지 남는 이 명령으로만 한다(2026-12-03 [kyle] 승인). **치기 전까지 파일은 그대로다.**
+
+```sh
+kadan runners migrate --dry-run                                         # 무엇이 어디로 가는지와 앞선 조건만 낸다(쓰지 않는다)
+kadan runners migrate --revision N --reason "<이유>" [--quote "<kyle 원문>"]         # 이주
+kadan runners migrate --undo --revision N --reason "<이유>" [--quote "<kyle 원문>"]  # 되돌리기
+```
+
+**누가 치나**
+
+| 치는 쪽 | 조건 |
+| --- | --- |
+| 사람(터미널, `KADAN_ROLE` 없음) | `--reason`만. 원문은 필요 없다 |
+| 역할 세션 | Autopilot이 **꺼져 있어도** `--quote "<kyle 원문>"`이 있어야 한다. 그 역할의 마지막 시작 기록 프로필이 `super`가 아니면 거절한다(시작 기록이 없어도 거절). 원문은 다른 `runners` 쓰기와 같은 칸(`quote`·`viaChat`)으로 사건에 남는다 |
+| `--dry-run` | 읽기다. Autopilot이 켜진 역할 세션도 원문 없이 친다. 값 없이 쓴 `--dry-run`만 읽기로 본다 |
+
+**앞선 조건** — 하나라도 안 맞으면 저장 전에 거절한다. `--dry-run`의 `checks`가 조건마다 통과·거절과 이유를 알린다.
+
+| 조건 | 통과 | 거절 |
+| --- | --- | --- |
+| 비교 모드 | 꺼져 있다 | 켜져 있다("먼저 `kadan runners compare off`"). 이주와 되돌리기 모두 프리셋의 `roles`를 고친다 |
+| 감시기 | 떠 있는 감시기가 없다 / **지금 살아 있는** 감시기(PID·시작 시각)의 주기 기록에 `runnerSlots` 1 이상 | 살아 있는 감시기의 주기 기록이 없다(다른 PID가 예전에 남긴 표시로는 통과하지 않는다) · 표시가 없다(옛 코드) · 방금 떠서 첫 주기 기록 전이다("잠시 뒤 다시") · 감시기가 2개 이상이다 · 프로세스나 시작 시각을 확인하지 못했다 |
+| 대시보드 | 대시보드 세션이 없다 / `127.0.0.1`의 대시보드 포트에서 읽은 요약 응답(`GET /api/dashboard/summary`)의 `runtime.runnerSlots`가 **3 이상** | 단계가 모자라거나 칸이 없다 · 연결하지 못했다 · 응답을 읽지 못했다 |
+
+대시보드에 필요한 단계 3은 "화면이 다섯 자리를 `machine`에 저장할 줄 안다"는 뜻이다. 지금 코드의 단계는 2라서(화면 저장이 아직 없다)
+**대시보드가 떠 있는 동안에는 이주가 거절된다.** 화면 저장이 붙는 변경이 단계를 3으로 올린 뒤에 통과한다.
+되돌리기(`--undo`)는 감시기·대시보드를 확인하지 않는다(되돌린 파일은 옛 코드도 읽는다).
+
+**이주 절차**
+
+1. 이주 명령과 화면 저장이 든 코드를 받는다(머지).
+2. 화면을 빌드하고(`npm run build:gui`) `kadan restart 대시보드`, `kadan restart watch`로 새 코드로 다시 띄운다.
+3. 새 코드로 떴는지 본다: 대시보드 화면 맨 아래의 "실행 코드 … · 시작 …", 감시기는 재시작 뒤 첫 주기 기록이 남을 때까지 잠시 기다린다.
+4. `kadan runners migrate --dry-run`으로 옮길 값·지울 값·`differs`(활성 프리셋과 달라 파일에서 사라지는 값)와 조건 넷을 본다. `ready`가 `true`여야 한다.
+5. `kadan runners migrate --revision N --reason "<이유>"`(역할 세션은 `--quote`도)로 이주한다.
+6. 열려 있던 대시보드 탭을 새로 고친다(옛 화면이 들고 있던 아홉 자리 한 벌의 저장은 거절된다).
+
+**이주가 하는 일**(저장 한 번, revision 1 증가)
+
+- 쓰기 전에 원본을 `$KADAN_HOME/runner-settings.before-machine.r<N>.json`(권한 600, `N`은 이주 직전 revision)으로 남긴다. **참고용이다**
+  — 프리셋마다 달랐던 옛 값을 손으로 옮길 때 본다.
+- 활성 프리셋의 다섯 자리를 `machine.roles`로, 활성 프리셋의 `fallback.super`·`watch`·`explain`을 `machine.fallback`으로 옮긴다.
+  지금 실제로 쓰이는 값이 활성 프리셋의 것뿐이라 읽기 결과(다섯 자리 값·대체 후보·명령 글)는 이주 전과 같다.
+- **모든 프리셋**에서 다섯 자리와 그 대체 후보를 지운다. `machine.migratedFrom`에 어느 프리셋·어느 revision에서 왔는지와 시각을 적는다.
+- 사건은 `action: "migrate"`, `scope: "machine"`이고 `preset` 칸이 없다. `before`·`after`는 다섯 자리 한 벌(`{roles, fallback}`)이고,
+  `removed`에 프리셋마다 지운 값, `differs`에 활성 프리셋과 달랐던 값, `backup`에 백업 파일 이름, `from`에 출처가 실린다.
+
+**이주로 좁아지는 동작**
+
+- 활성 프리셋을 바꿔도(`kadan runners preset <이름>`) 슈퍼감독·감시 AI·시니어·설명 AI·비서 값은 **더 이상 바뀌지 않는다.** 이 다섯 자리는 `kadan runners set <자리> …`로 기계 공통 값을 고친다.
+- 활성이 아닌 프리셋에만 있던 다섯 자리 값은 파일에서 사라진다(`--dry-run`의 `differs`, 이주 사건, 백업 파일에 남는다).
+- 슈퍼감독을 `--preset <이름>`·`--work`로 띄워도 그 프리셋의 값이 아니라 기계 공통 값으로 뜬다. 이주 전에 그렇게 띄운 슈퍼감독의 `kadan restart <역할> --model-from-settings`도 기계 공통 값으로 다시 뜬다.
+- 프리셋 저장·가져오기·내보내기·복제는 네 자리만 다룬다(위 표).
+
+**다시 치면**: 이미 나뉘어 있으면 "바뀐 것 없음"으로 끝난다(파일·revision 그대로). 프리셋에 다섯 자리 값이 다시 생겨 있으면(옛 코드가 쓴 경우)
+`machine` 값은 건드리지 않고 그것만 지운다(revision 1 증가, 사건에 `cleanup: true`). 파일은 바뀌었는데 원장 기록이 실패한 틈은 같은 명령을
+다시 치면 빠진 사건을 채운다(revision 그대로, 사건에 `refilled: true`). 그다음부터는 "바뀐 것 없음"이다. 되돌리기도 같다.
+
+**되돌리기(`--undo`)**: **지금의** `machine.roles`·`machine.fallback`을 모든 프리셋에 다시 적고 `machine`을 지운다. 이주 뒤 기계 공통에서
+고친 값이 그대로 실리고, 기계 공통에서 비워 둔 자리(예: 비서)와 빈 대체 후보 목록은 모든 프리셋에서도 비운다. 프리셋·모델 등록·즐겨찾기 등
+다른 칸은 그대로다. 사건은 `action: "migrate-undo"`이고 `before`·`after` 꼴은 이주와 같다. `machine` 칸이 없는 파일에서는 "바뀐 것 없음"이다.
+
+| 상황 | 방법 | 잃는 것 |
+| --- | --- | --- |
+| 이주 뒤 마음이 바뀜 | `kadan runners migrate --undo …` | 이주 전에 프리셋마다 달랐던 값(백업 파일·이주 사건의 `removed`에서 손으로 옮긴다). 이주 뒤 변경은 남는다 |
+| 코드를 되돌려야 함(PR revert) | **먼저** `--undo`, 그다음 revert | 같음 |
+| 순서를 놓침(코드는 옛것, 파일에는 `machine`) | 이주 명령이 있는 커밋의 작업 폴더에서 `node <그 폴더>/src/cli.mjs runners migrate --undo …`를 친다. **백업 파일로 통째 교체하지 않는다** — 이주 뒤 저장한 프리셋·모델 등록·즐겨찾기·revision이 함께 되돌아간다 | 같음 |
+| 이주를 아예 안 함 | 아무 일도 없다. 옛 모양 파일은 계속 쓸 수 있다 | 없음 |
+
+**새 설치**: `kadan runners init`이 새로 만드는 파일은 처음부터 `machine` 칸을 두고 슈퍼감독 값을 거기에 채운다([기본 프리셋](#기본-프리셋)).
+이미 있는 파일은 건드리지 않는다 — 옛 모양 파일을 나누는 길은 이주 명령뿐이다.
 
 ## 명령
 
@@ -109,6 +184,7 @@ kadan runners fallback worker --set '<실행기>:<모델>[:<강도>],…' --revi
 kadan runners fallback worker-hard --set '<실행기>:<모델>[:<강도>],…' --revision N --reason <이유>  # 어려운 일 작업자 자리의 대체 후보(자리가 차 있을 때만)
 kadan runners set secretary --runner codex --model <모델> --effort <강도> --revision N --reason <이유>  # 비서 자리([비서 자리](#비서-자리)). 비우기는 --clear
 kadan runners favorite --set '<실행기>:<모델>[:<강도>],…' --revision N --reason <이유>  # 즐겨찾기 전체(빈 글이면 비움)
+kadan runners migrate --dry-run             # 다섯 자리를 기계 공통(machine)으로 나누기 전 미리 보기([이주](#이주-kadan-runners-migrate)). 이주는 --revision N --reason, 되돌리기는 --undo
 kadan start <역할> --profile worker          # --cmd 없이: 설정의 명령으로 띄운다
 kadan start <역할> --profile worker --cmd '<명령>' --reason <이유>   # 설정과 다른 명령
 kadan start <역할> --profile worker --fallback 2 --reason <이유>   # 2번 폴백으로 띄운다
@@ -291,6 +367,7 @@ kadan start <검수자> --profile reviewer --for <작업자>         # 작업자
 처음 `kadan runners init`을 할 때만 만든다. 설정 파일이 이미 있으면 거절하므로 운영 중인 설정에는 아무것도 소급하지 않는다.
 
 - **감지**: `kadan init`과 같은 `detectRunners`(PATH에서 `which codex`·`which claude`)다. 감지된 실행기만 등록한다. `agent-runners.json`에 적힌 그 밖의 실행기는 감지 대상이 아니라 적힌 대로 등록한다. 하나도 감지되지 않으면 파일을 만들지 않고 거절한다(설치 뒤 다시 init).
+- **어디에 채우나**: 새 파일은 처음부터 `machine` 칸을 둔다. 작업자·일반감독은 `기본` 프리셋에, 슈퍼감독은 `machine.roles`에 채운다(프리셋에는 네 자리만).
 - **codex**: `~/.codex/models_cache.json`(또는 `KADAN_CODEX_MODELS_CACHE`)의 숨김(`visibility: hide`)이 아닌 첫 모델과 그 모델의 기본 강도로 작업자·일반감독·슈퍼감독을 채운다. 모델 이름은 코드에 없다. 목록이 아직 없으면(codex를 한 번도 안 돌린 기계) 등록만 하고 역할은 비우고 안내를 낸다.
 - **claude**: 모델 목록 파일이 없고 코드에 이름을 두지 않으므로 역할을 비우고 안내한다. `kadan runners model claude <모델> --efforts …`로 모델을 등록한 뒤 `kadan runners set …`로 채운다. 그러니 바로 쓸 수 있는 것은 codex가 깔린 기계뿐이다.
 - **검수자**: 작업자와 다른 계열이어야 하므로 늘 비운다. 절반만 채운 프리셋은 저장 때 계열 검사가 받아 준다.
