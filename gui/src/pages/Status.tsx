@@ -8,7 +8,10 @@ import { AutopilotBand, AutopilotPolicyNotes, OtherGithub, RepoAutopilotHead, us
 import type { AutopilotStrip } from "../autopilot-repos";
 import { radarBlips } from "../radar-blips";
 import { ALERT_SHOWN, STOP_SHOWN, alertMore, firstLine, groupAskText, groupStopped, headRest, shortenTurn, type StopGroup } from "../stopped";
-import { bandChips, isIdleSuper, liveLabel, shownSupervisors, supervisorLife, supervisorLine, type FlowSummary, type LiveSession, type OpenAlerts, type Supervisors } from "../status-band";
+import {
+  bandChips, isIdleSuper, liveLabel, shownSupervisors, supervisorLife, supervisorLine, supervisorRowClass,
+  type FlowSummary, type LiveSession, type OpenAlerts, type Supervisors,
+} from "../status-band";
 import { buildMap } from "../strategy-map";
 import { roundLine } from "../round-line";
 
@@ -83,6 +86,7 @@ type StatusData = Stamp & {
   live: LiveSession[] | null; flow: FlowSummary; alerts: OpenAlerts | null; supervisors: Supervisors | null;
   // 전략 맵과 같은 재료: 관계표, 일부러 끈 역할, 역할이 든 일의 이유(모르면 null).
   hierarchy?: Record<string, string> | null; stopped?: string[] | null; held?: Record<string, string> | null;
+  sleeping?: string[] | null; // 잠든 역할 이름. 옛 서버는 이 칸이 없다
   boards: {name: string; state: string; total: number; counts: Record<string, number>; watchHtml?: string}[];
   watchHtml: string;
   resources: Resources | null;
@@ -133,7 +137,11 @@ export default function Status({url}: {url: URL}) {
   const closed = data?.works.filter(row => ["done","cancelled"].includes(row.state)) || [];
   const closedCount = data?.endedWorks && !data.endedWorks.included ? data.endedWorks.total : closed.length;
   // 슈퍼감독 줄은 전략 맵과 같은 계산(buildMap)으로 거른다: 일부러 껐고 지도에도 없는 슈퍼감독은 줄에서 뺀다. 기준을 여기서 다시 만들지 않는다.
-  const onMap = new Set(data && !repo ? buildMap({ hierarchy: data.hierarchy ?? null, rows: data.rows, live: data.live, alerts: data.alerts, stopped: data.stopped, held: data.held }).bases.flatMap(b => b.units.map(u => u.role)) : []);
+  // 잠든 슈퍼감독은 든 일이 없어도 지도에 있으므로 줄에서 빠지지 않는다(sleeping도 같이 넘긴다).
+  const onMap = new Set(data && !repo ? buildMap({
+    hierarchy: data.hierarchy ?? null, rows: data.rows, live: data.live, alerts: data.alerts,
+    stopped: data.stopped, sleeping: data.sleeping, held: data.held,
+  }).bases.flatMap(b => b.units.map(u => u.role)) : []);
   const supers = data?.supervisors ? shownSupervisors(data.supervisors.items, onMap) : [];
   const execution = (row: Row) => <article className={row.healthKind === "attention" ? "st-attn-card" : "st-work"} key={row.key}>
     <div className="st-attn-head"><Health row={row}/><strong><CardLink row={row}/></strong></div>
@@ -239,7 +247,8 @@ export default function Status({url}: {url: URL}) {
         <header className="st-sec-head"><h2>슈퍼감독별 현황</h2><span className="st-cnt">{data.supervisors ? supers.length + "명" : "모름"}</span><span className="st-hint">슈퍼감독(--profile super로 시작한 역할)마다 한 줄입니다. 그 아래 감독·담당의 실행을 가장 가까운 슈퍼감독 한 곳에만 묶어 세므로, 묻지 않아도 어디가 돌고 어디가 막혔는지 보입니다.</span></header>
         {data.supervisors === null ? <p className="st-error" role="alert">관계표를 읽지 못해 슈퍼감독별로 묶지 못했습니다. 감시기가 읽는 관계표 파일(원장의 마지막 hierarchy-loaded 기록이 가리키는 경로)을 확인하세요.</p>
           : supers.length === 0 ? <p className="st-empty">슈퍼감독(--profile super)으로 시작한 역할이 관계표에 없습니다.</p>
-          : <><ul className="st-sup-list">{busySupers(supers).map(s => <li key={s.super} data-fresh={`sup:${s.super}:${s.stuck}:${s.alerts ?? 0}`} className={"st-sup-row" + (s.stuck || (s.alerts ?? 0) ? " st-sup-attn" : "") + (s.alive === false ? (s.stopped ? " st-sup-stopped" : " st-sup-dead") : "")}>
+          : <><ul className="st-sup-list">{busySupers(supers).map(s => <li key={s.super}
+              className={supervisorRowClass(s)} data-fresh={`sup:${s.super}:${s.stuck}:${s.alerts ?? 0}`}>
               <strong>{s.super}</strong>
               <span className="st-sup-life">{supervisorLife(s)}</span>
               <small>{supervisorLine(s)} · 마지막 신호 {s.lastSignal ? time(s.lastSignal) : "없음"}</small>

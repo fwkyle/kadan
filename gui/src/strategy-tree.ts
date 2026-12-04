@@ -15,7 +15,7 @@ export function shapeOf(harness: string | null): Shape {
 }
 
 // 상태별 개수. 접은 줄에 하위 상태를 합쳐 보일 때 쓴다. 0인 상태는 뺀다.
-const STATE_ORDER: UnitState[] = ["running", "stuck", "stale", "dead", "stopped", "idle", "unknown", "off"];
+const STATE_ORDER: UnitState[] = ["running", "stuck", "stale", "dead", "stopped", "sleeping", "idle", "unknown", "off"];
 export type Count = { state: UnitState; n: number };
 export function stateCounts(units: Unit[]): Count[] {
   return STATE_ORDER.map((state) => ({ state, n: units.filter((u) => u.state === state).length })).filter((c) => c.n > 0);
@@ -60,6 +60,8 @@ export function buildForest(bases: Base[], showResting: boolean): Forest {
     for (const u of units) if (!seen.has(u.role)) nodes.push(place(u));
     groups.push({ id: base.id, label: base.label, root, tops: nodes, units, counts: stateCounts(units.filter((u) => u !== root)) });
   }
+  // 하위 역할 없는 슈퍼감독 줄도 형제 규칙을 따른다: 잠든 슈퍼감독은 맨 끝, 나머지 순서는 그대로.
+  lone.sort((a, b) => Number(a.state === "sleeping") - Number(b.state === "sleeping"));
   const harness = { claude: 0, codex: 0, agy: 0 };
   for (const u of all) { const h = harnessName(u); if (h === "claude" || h === "codex" || h === "agy") harness[h]++; }
   return { groups, lone, boards: groups.length + lone.length, idle: all.filter((u) => u.state === "idle").length, harness };

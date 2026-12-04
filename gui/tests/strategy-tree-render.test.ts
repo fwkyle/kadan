@@ -219,3 +219,72 @@ test("표 3·4·5행: 이름은 앞을 떼지 않고 줄을 나눠 그리며, �
   for (const role of ["home-board-투자감독", worker, long]) assert.match(narrow, new RegExp(`title="${role}"[^>]*>.*?<span class="smt-nm">${role}</span>`));
   assert.match(narrow, new RegExp(`class="smt-pick smt-k-worker" aria-pressed="false" title="${worker}"`), "작업자·검수자 줄은 세 줄까지(.smt-k-worker)");
 });
+
+// 잠든 역할 보이기(2026-12-04 [kyle]). 기대값 표 S1·S6·S7·S9의 그린 글자를 실제 화면 소스로 확인한다.
+const sleepStatus = (sleeping?: string[] | null) => ({
+  collectedAt: new Date().toISOString(), alerts: null, rows: [], held: {},
+  // s-잠든감독은 관계표에 하위(창도 일도 없어 지도에는 없는 옛 작업자)가 있어 감독이다.
+  hierarchy: {
+    "s-슈퍼": "@user", "s-감독": "s-슈퍼", "s-작업": "s-감독", "s-잠든작업": "s-감독",
+    "s-잠든감독": "s-슈퍼", "s-옛작업": "s-잠든감독", "z-잠든슈퍼": "@user",
+  },
+  live: [on("s-슈퍼", "claude"), on("s-감독", "claude"), on("s-작업", "codex")],
+  lastRuns: { "s-잠든작업": { harness: "codex", model: "gpt" }, "s-잠든감독": { harness: "claude", model: "opus" } },
+  stopped: ["s-잠든작업", "s-잠든감독", "z-잠든슈퍼"],
+  ...(sleeping === undefined ? {} : { sleeping }),
+});
+const text = (html: string) => html.replace(/<[^>]+>/g, "");
+const totals = (html: string) => text(html.match(/<p class="sm-totals"[^>]*>(.*?)<\/p>/)?.[1] ?? "");
+const legend = (html: string) => html.match(/<ul class="sm-legend"[^>]*>(.*?)<\/ul>/)?.[1] ?? "";
+const withData = (data: object, run: (html: string) => void) => {
+  const before = current;
+  current = data;
+  try { run(page(null)); } finally { current = before; }
+};
+
+test("잠든 역할 칸(S1·S9): 남보라 표시, 둘째 줄 '<실행 도구> · 잠재움', 기록 없는 역할은 점선 표시", () => {
+  withData(sleepStatus(["s-잠든작업", "s-잠든감독", "z-잠든슈퍼", "관계표에-없는-잠든역할"]), (html) => {
+    const cell = (label: string) => stage(html).match(new RegExp(`aria-label="${label}"[^>]*>(.*?)</g>`))?.[1] ?? "";
+    const worker = cell("s-잠든작업 · 작업자·검수자 · codex · 잠재움");
+    assert.match(worker, /<rect class="smt-shape sm-s-sleeping"/, "codex는 네모, 색은 잠재움");
+    assert.match(worker, /<text[^>]*class="smt-t2 smt-sleep-word"[^>]*>codex · 잠재움<\/text>/);
+    const director = cell("s-잠든감독 · 감독 · claude · 잠재움");
+    assert.match(director, /<circle class="smt-shape sm-s-sleeping"/);
+    assert.match(director, /class="smt-t2 smt-sleep-word"[^>]*>claude · 잠재움</);
+    // 실행 기록이 없는 잠든 슈퍼감독과 관계표에 없는 잠든 역할: 점선 동그라미 + "세션 · 잠재움".
+    const lone = cell("z-잠든슈퍼 · 슈퍼감독 · 세션 · 잠재움");
+    assert.match(lone, /class="smt-shape sm-s-sleeping smt-nohar"/);
+    assert.match(lone, />세션 · 잠재움</);
+    assert.match(cell("관계표에-없는-잠든역할 · 작업자·검수자 · 세션 · 잠재움"), /sm-s-sleeping smt-nohar/);
+    assert.match(stage(html), /관계표 밖/, "관계표에 없는 잠든 역할은 '관계표 밖' 판에");
+    // 깨어 있는 칸의 둘째 줄에는 잠재움 글자색이 붙지 않는다.
+    assert.doesNotMatch(cell("s-작업 · 작업자·검수자 · codex · 대기"), /smt-sleep-word|sm-s-sleeping/);
+    assert.match(totals(html), /4 잠재움/);
+    assert.match(html, /<span class="sm-t-sleeping">/, "0이 아니면 숫자에 남보라");
+    assert.doesNotMatch(html, /깨우기|<form|kadan wake/, "표시만 한다 — 깨우기 단추·명령 복사가 없다");
+  });
+});
+
+test("요약 줄과 범례(S6·S7): 'N 잠재움'과 범례의 잠재움은 0일 때도, sleeping 칸이 없는 옛 서버 응답에도 보인다", () => {
+  const order = (html: string) => [...legend(html).matchAll(/<i class="sm-dot sm-s-([a-z]+)"><\/i>([^<]+)/g)]
+    .map((m) => `${m[1]}:${m[2]}`);
+  const states = ["running:작업중", "stuck:막힘", "stale:오래된 미확정", "dead:세션 사라짐", "stopped:꺼짐 · 인계 필요",
+    "sleeping:잠재움", "idle:대기", "off:쉬는 중"];
+  withData(sleepStatus(["s-잠든작업", "s-잠든감독", "z-잠든슈퍼"]), (html) => {
+    assert.match(totals(html), /0 세션 사라짐3 잠재움0 열린 경보/, "세션 사라짐 뒤, 열린 경보 앞");
+    assert.deepEqual(order(html), states);
+  });
+  // 잠든 역할 0개, sleeping 칸 없음, null — 셋 다 "0 잠재움"이고 남보라 칸이 하나도 없다. 오류 없이 지금 화면과 같다.
+  const pages: string[] = [];
+  for (const sleeping of [[], undefined, null]) withData(sleepStatus(sleeping), (html) => {
+    assert.match(totals(html), /0 잠재움0 열린 경보/);
+    assert.doesNotMatch(html, /class="sm-t-sleeping"/, "0이면 숫자에 색을 켜지 않는다");
+    assert.deepEqual(order(html), states, "범례에는 늘 있다");
+    assert.doesNotMatch(stage(html), /sm-s-sleeping|smt-sleep-word|잠재움/, "지도에는 잠재움 칸이 없다");
+    // 옛 서버: 잠든 역할은 지금처럼 꺼진 역할 규칙을 따른다 — 빈손 하위는 오르지 않고, 빈손 최상위(든 일 없음)도 오르지 않는다.
+    assert.doesNotMatch(stage(html), /s-잠든작업|z-잠든슈퍼/);
+    pages.push(stage(html));
+  });
+  assert.equal(pages[1], pages[0], "sleeping 칸이 없는 응답 = 잠든 역할이 0개인 응답");
+  assert.equal(pages[2], pages[0], "sleeping: null도 같다");
+});

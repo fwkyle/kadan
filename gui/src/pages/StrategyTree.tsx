@@ -64,7 +64,8 @@ function UnitBox({ cell, variant, lines, selected, onSelect }: Common & { cell: 
     <rect className="smt-frame" x={x} y={y} width={w} height={h} rx={rx} />
     <ShapeMark harness={harnessName(unit)} state={unit.state} cx={x + (lines ? 16 : 14)} cy={lines ? first - 4 : y + h / 2} r={5.5} />
     {name.map((line, i) => <text key={i} className="smt-t1" x={tx} y={first + i * TREE.LINE}>{line}</text>)}
-    {tail.map((line, i) => <text key={i} className="smt-t2" x={tx} y={first + (name.length + i) * TREE.LINE}>
+    {tail.map((line, i) => <text key={i} x={tx} y={first + (name.length + i) * TREE.LINE}
+      className={i === 0 && unit.state === "sleeping" ? "smt-t2 smt-sleep-word" : "smt-t2"}>
       {fitLine(line, STATE_LABEL[unit.state], w - (lines ? 36 : variant === "director" ? 40 : 30))}</text>)}
     {on && <rect className="smt-sel" x={x - 3} y={y - 3} width={w + 6} height={h + 6} rx={rx + 2} />}
   </g>;
