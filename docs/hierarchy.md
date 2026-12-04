@@ -30,6 +30,8 @@
 
 **행위자 판정(결정 요청 작성·Autopilot 명령, 2026-12-04).** `kadan decision request`와 `kadan autopilot`(on·off·deliver·wingman)이 묻는 "이 행위자가 슈퍼감독인가"(`isSupervisorActor`, `src/actors.mjs`)도 같은 기준이다: **이름 규칙(`…슈퍼감독`, `…슈퍼감독-N`) 또는 그 이름의 최신 프로필 기록 start가 `super`**. 그래서 `--profile super`로 시작한 `<레포>-슈퍼`도 결정 요청을 쓰고 Autopilot을 켜고 끈다. 이름 규칙은 그대로 인정하므로 기존 `…슈퍼감독(-N)`은 달라지지 않는다. 새 길은 "프로필 super" 하나뿐이다: conductor·worker·reviewer·secretary 프로필이나 프로필 기록이 없는 역할은 이름에 `슈퍼`가 있어도 인정하지 않고, 위 `isSuperRole`의 "상위가 `@user`" 폴백도 쓰지 않는다(옛 일반감독에게 새 길이 생기므로). 원장을 못 읽거나 원장이 없는 호출처는 이름 규칙만 쓴다. 사용자 행위자(`사람`·`사용자`·`@user`·`KADAN_USER_NAMES`)는 프로필 기록이 있어도 슈퍼감독이 아니다. 인증이 아니라 스스로 밝힌 이름이라는 점은 그대로다. 프로필로만 인정된 결정 요청은 행에 `requestedProfile: "super"`를 남겨, 뒤에 프로필이 바뀌어도 결정 이력 검사가 깨지지 않게 한다.
 
+**`kadan senior`(자문·세션 정리) 허용 행위자(2026-12-04).** 같은 공용 함수(`src/actors.mjs`)로 판정한다: **이름 규칙(`…감독`·`…슈퍼감독`, 뒤에 `-N` 가능) 또는 최신 프로필 기록 start가 `super`·`conductor`, 또는 사용자 행위자**. 새 길은 프로필 super·conductor뿐이고, worker·reviewer·secretary 프로필과 프로필 기록 없는 역할은 이름에 `슈퍼`가 있어도 거절한다. 원장을 못 읽으면 이름 규칙만 쓴다.
+
 **"슈퍼감독인가"와 "최상위인가"는 다르다.** 상위가 `@user`인지를 묻는 곳은 위치를 뜻하므로 그대로다: 경보를 위로 올리는 사슬(`hierarchyRoute`), 감독 점검 범위가 `@user`까지 거슬러 오르는 길, 자원 알림 등 `@user` 수신. 바꾼 곳은 "누가 슈퍼감독인가"를 묻는 곳뿐이다: 대시보드 슈퍼감독별 현황, `status?super=`, 슈퍼 간 우편(`peer-mail`), 대시보드 질문 수신자(`askRecipient`), `start --profile super`의 상위 기본값.
 
 대시보드 범위: **요약 목록**은 각 행·업무를 가장 가까운 슈퍼 조상 한 곳에만 묶어 한 번만 센다. `status?super=X`는 X가 슈퍼감독이면 200이고 X 자신과 X 아래 전부(하위 슈퍼감독의 몫 포함)를 돌려준다. 슈퍼감독이 아니면 400("슈퍼감독(--profile super)으로 시작한 역할이 아님")이다. 그래서 총괄의 `?super=` 값은 요약 목록의 총괄 한 줄보다 넓다.

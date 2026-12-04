@@ -19,7 +19,8 @@ import {isReadDirValue} from './exec-agent.mjs';
 import {runJudgeProcess} from './watch-ai-process.mjs';
 import {appendLedger} from './ledger.mjs';
 import {assertWritable} from './storage.mjs';
-import {isUserActor} from './actors.mjs';
+import {isUserActor, isConductorActor} from './actors.mjs';
+import {homeSuperProfiles} from './super-role.mjs';
 import {closeKeptTab, closeOnSignal, closeSeniorTab, forgetOpenTab, openSeniorTab, rememberOpenTab, seniorAttachCommand, sweepOpenTabs,
   writeTabState} from './senior-tab.mjs';
 import {markerParts} from './senior-screen.mjs';
@@ -40,7 +41,8 @@ const SESSION_GRACE_MS = 30_000;
 const DEFAULT_SCRIPT = fileURLToPath(new URL('../scripts/senior.sh', import.meta.url));
 const FOLLOW_SCRIPT = fileURLToPath(new URL('../scripts/senior-follow.sh', import.meta.url));
 // 감독(일반감독·슈퍼감독)과 사람만 부른다. 작업자·검수자는 자기 카드의 판단을 감독에게 묻는다.
-const supervisor = by => typeof by === 'string' && /(^|-)(슈퍼)?감독(?:-\d+)?$/.test(by);
+// 감독 = 이름(…감독·…슈퍼감독) 또는 최신 start 프로필이 super·conductor. 원장을 못 읽으면 이름만 본다(docs/hierarchy.md 27절).
+const supervisor = (by, home) => isConductorActor(by, () => homeSuperProfiles(home));
 const quote = value => `'${String(value).replace(/'/g, "'\\''")}'`;
 const digest = text => createHash('sha256').update(text).digest('hex');
 
@@ -190,7 +192,7 @@ export function seniorCleanupCommand(argv, flags, {home, by, env = process.env, 
   const unknown = [...argv.slice(1), ...Object.keys(flags).filter(key => key !== 'dry-run').map(key => `--${key}`),
     ...(Object.hasOwn(flags, 'dry-run') && flags['dry-run'] !== true ? [`--dry-run ${flags['dry-run']}`] : [])];
   if (unknown.length) throw new Error(`kadan senior cleanup은 --dry-run 하나만 받는다 — 알 수 없는 인자: ${unknown.join(' ')}. 아무것도 끄지 않았다. 사용: kadan senior cleanup [--dry-run]`);
-  if (!supervisor(by) && !isUserActor(by)) throw new Error('시니어 세션 정리는 감독(일반감독·슈퍼감독) 또는 사람 명의로만 부른다 — KADAN_ROLE 확인');
+  if (!supervisor(by, home) && !isUserActor(by)) throw new Error('시니어 세션 정리는 감독(일반감독·슈퍼감독) 또는 사람 명의로만 부른다 — KADAN_ROLE 확인');
   const dryRun = flags['dry-run'] === true;
   if (!dryRun) assertWritable(home);
   // --dry-run은 파일을 하나도 만들지 않는다(tmux 설정 파일·표지 폴더·잠금 포함).
@@ -239,7 +241,7 @@ export async function seniorCommand(argv, flags, {home, by, spawn = runJudgeProc
   if (argv.length !== 1) throw new Error(SENIOR_USAGE);
   // 내보낸 세션과 그 탭 닫기 결과. 영수증·오류 글에 싣는다.
   const evicted = [];
-  if (!supervisor(by) && !isUserActor(by)) throw new Error('자문은 감독(일반감독·슈퍼감독) 또는 사람 명의로만 부른다 — KADAN_ROLE 확인');
+  if (!supervisor(by, home) && !isUserActor(by)) throw new Error('자문은 감독(일반감독·슈퍼감독) 또는 사람 명의로만 부른다 — KADAN_ROLE 확인');
   const question = flags.question;
   if (typeof question !== 'string' || !question.trim()) throw new Error('질문 필요 (--question)');
   const timeoutS = flags.timeout == null ? SENIOR_TIMEOUT_MS / 1000 : Number(flags.timeout);
