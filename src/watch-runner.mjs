@@ -1064,7 +1064,9 @@ export async function runWatch({
       ...processAlerts,
       ...(observationError ? [] : stopHookAlerts),
       ...(hierarchyError ? [hierarchyError] : []),
-      ...(decisionFailures >= DECISION_UNREADABLE_CYCLES
+      // 앞 경보 복원(seed)이 끝난 뒤에만 낸다: 원장을 못 읽는 동안은 복원 전이라 같은 장애를 새로 본 것으로 판정해 다시 보내게 된다.
+      // 그동안은 ledger:unreadable이 상황을 알리고, 실패 횟수는 계속 센다(복원이 끝난 첫 주기에 문턱 이상이면 그 주기에 판정).
+      ...(alertsSeeded && decisionFailures >= DECISION_UNREADABLE_CYCLES
         ? [{ id: "decisions:unreadable", kind: "모름", level: "AMBER", decisionError: decisionFailureWhy }] : []),
       ...sweepState.alerts,
       ...(aiStoreError ? [aiStoreError] : []),
