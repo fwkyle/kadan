@@ -6,6 +6,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {USER_RECIPIENT} from './hierarchy.mjs';
 import {isSupervisorActor} from './actors.mjs';
+import {homeSuperProfiles} from './super-role.mjs';
 import {NO_WINGMAN, WINGMAN_BASIS, LEVEL_AUTOPILOT, HELD_PREFIX, atLeast} from './autopilot-terms.mjs';
 
 export {NO_WINGMAN, WINGMAN_BASIS};
@@ -31,8 +32,10 @@ function writeWingman(home, body) {
 }
 
 // 저장할 때는 슈퍼감독 역할 이름 꼴인지만 본다. 살아 있는지·이번 켜짐의 대상인지는 켤 때 본다.
-export function setDefaultWingman(home, {wingman, by, now = Date.now()}) {
-  if (typeof wingman !== 'string' || !isSupervisorActor(wingman)) throw new Error(`Wingman은 슈퍼감독 역할 이름이어야 합니다(받은 값: ${typeof wingman === 'string' ? wingman : '없음'})`);
+// profiles: 슈퍼 프로필 표를 돌려주는 함수(시험 주입용). 없으면 홈 원장의 start 사건에서 읽는다.
+export function setDefaultWingman(home, {wingman, by, now = Date.now(), profiles = () => homeSuperProfiles(home)}) {
+  if (typeof wingman !== 'string' || !isSupervisorActor(wingman, profiles))
+    throw new Error(`Wingman은 슈퍼감독 역할 이름이어야 합니다(받은 값: ${typeof wingman === 'string' ? wingman : '없음'})`);
   const before = readDefaultWingman(home).wingman;
   writeWingman(home, {wingman, at: new Date(now).toISOString(), by});
   return {wingman, before};

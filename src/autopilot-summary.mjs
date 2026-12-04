@@ -2,6 +2,7 @@
 // 순수 함수다: 읽기는 부르는 쪽이 한다. 장치는 판정하지 않고 센 것만 적는다 — 모르는 것(실제 머지)은 모른다고 적는다.
 import {stripStoredHeader} from './mail-header.mjs';
 import {isUserActor,isSupervisorActor} from './actors.mjs';
+import {superProfiles} from './super-role.mjs';
 import {tallyNotes, cleanNoteText} from './autopilot-note.mjs';
 import {WINGMAN_BASIS, HELD_PREFIX, ALLOW_LABEL, MODE, WINGMAN, NO_WINGMAN} from './autopilot-terms.mjs';
 
@@ -22,7 +23,7 @@ const stamp = ms => {
 const REASON = {running: '아직 켜져 있음 — 지금까지', off: 'autopilot off로 껐음', expired: '끝 시각이 되어 꺼짐', 'ended-by-input': 'kyle의 새 입력으로 꺼짐'};
 
 // 결정 이력(같은 id의 여러 revision)에서 구간 안의 답·취소를 id당 한 번씩만 센다.
-function countDecisions(events, startMs, endMs) {
+function countDecisions(events, startMs, endMs, isSuper) {
   const inWindow = at => { const ms = Date.parse(at); return ms >= startMs && ms <= endMs; };
   const answered = new Map(), cancelled = new Map(), chatRegistered = new Set(), proceeded = new Set();
   for (const e of events) {
@@ -34,8 +35,8 @@ function countDecisions(events, startMs, endMs) {
     if (e?.status === 'cancelled' && inWindow(e.cancelledAt) && !cancelled.has(e.id)) cancelled.set(e.id, e);
   }
   const merge = e => PR_URL.test([e.question, e.reason, e.recommendation, ...(e.options ?? [])].join('\n'));
-  const byHuman = [...cancelled.values()].filter(e => !isSupervisorActor(e.cancelledBy));
-  const bySuper = [...cancelled.values()].filter(e => isSupervisorActor(e.cancelledBy));
+  const byHuman = [...cancelled.values()].filter(e => !isSuper(e.cancelledBy));
+  const bySuper = [...cancelled.values()].filter(e => isSuper(e.cancelledBy));
   return {
     answered: answered.size,
     proceeded: proceeded.size,
@@ -85,7 +86,9 @@ function noteLines(t, listN) {
 export function summarizeAutopilot({start, phase, endedAt, entries, decisionEvents, readBody}) {
   const startMs = Date.parse(start.t);
   const inWindow = e => { const ms = Date.parse(e.t); return ms >= startMs && ms <= endedAt; };
-  const decisions = countDecisions(decisionEvents, startMs, endedAt);
+  // 취소한 쪽이 슈퍼인지: 이름 규칙 또는 그 구간 원장의 최신 start 프로필 super(원장은 이미 읽은 entries를 쓴다).
+  const profiles = () => superProfiles(entries);
+  const decisions = countDecisions(decisionEvents, startMs, endedAt, by => isSupervisorActor(by, profiles));
   // AI 역할의 restart(stop+restart:true)와 감시기·대시보드 재시작(revive reason=restart 성공). 대시보드 재시작의 stop 줄(reason infra-restart)은 revive 줄과 겹치므로 세지 않는다.
   const restarts = entries.filter(e => inWindow(e) && ((e?.kind === 'stop' && e.restart === true && e.reason !== 'infra-restart') || (e?.kind === 'revive' && e.reason === 'restart' && e.result === 'started'))).length;
   const delivered = new Set((start.delivered ?? []).map(d => d.mailId).filter(Boolean));

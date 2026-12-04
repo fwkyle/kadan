@@ -11,6 +11,7 @@ import {buildAutopilotNote} from './autopilot-note.mjs';
 import {proceedEligibility,mayProceed,gatedDecisionText,holdBlocks,holdReason,PROHIBITED_SUMMARY,WORD_HINT} from './decision-proceed.mjs';
 import {effectiveCardRole} from './handover-state.mjs';
 import {isUserActor,isSupervisorActor} from './actors.mjs';
+import {homeSuperProfiles,superProfiles} from './super-role.mjs';
 import {notifyUser,fitDiscord} from './user-notify.mjs';
 import {DEFAULT_PORT} from './quickstart.mjs';
 import {readDecisions} from './notify-threads.mjs';
@@ -55,10 +56,12 @@ export function withoutAuditFields(d){
  if(!d?.answer||!('remote' in d.answer))return d;
  const {remote,...answer}=d.answer;return {...d,answer};
 }
+// 요청자 검사: 슈퍼감독 이름이거나, 요청 때 프로필 super로 인정받아 requestedProfile이 남은 행만 맞다. 그 밖은 손상이다.
+const badRequester=e=>(e.requestedProfile!==undefined&&e.requestedProfile!=='super')||!(supervisor(e.requestedBy)||e.requestedProfile==='super');
 // 저장된 줄에서 결정마다 마지막 상태를 고른다. 형식이나 순번이 어긋난 줄이 하나라도 있으면 '결정 이력 손상'이다.
 function latestDecisions(rows){
  const latest=new Map();for(const e of rows){
-  const old=latest.get(e.id);if(!Array.isArray(e.options)||e.options.length<2||!e.options.every(x=>typeof x==='string')||typeof e.question!=='string'||typeof e.reason!=='string'||(e.chat!==undefined&&e.chat!==true)||(e.chat===true?(e.card!==null||typeof e.work!=='string'):typeof e.card!=='string')||(e.work!==undefined&&typeof e.work!=='string')||(e.reversible!==undefined&&(typeof e.reversible!=='string'||!e.reversible.trim()))||(e.notProhibited!==undefined&&(!e.notProhibited||typeof e.notProhibited.by!=='string'||typeof e.notProhibited.at!=='string'))||(e.proceeded!==undefined&&(!e.proceeded||typeof e.proceeded.by!=='string'||typeof e.proceeded.at!=='string'||typeof e.proceeded.recommendation!=='string'||typeof e.proceeded.reversible!=='string'))||!supervisor(e.requestedBy)||(e.status==='answered'&&typeof e.answer?.text!=='string')||(e.answer?.source!==undefined&&e.answer.source!=='discord')||(e.answer?.messageId!==undefined&&typeof e.answer.messageId!=='string')||!e.id||e.to!=='@user'||e.revision!==(old?.revision??0)+1||!['open','answered','cancelled'].includes(e.status))throw new Error('결정 이력 손상');latest.set(e.id,e);
+  const old=latest.get(e.id);if(!Array.isArray(e.options)||e.options.length<2||!e.options.every(x=>typeof x==='string')||typeof e.question!=='string'||typeof e.reason!=='string'||(e.chat!==undefined&&e.chat!==true)||(e.chat===true?(e.card!==null||typeof e.work!=='string'):typeof e.card!=='string')||(e.work!==undefined&&typeof e.work!=='string')||(e.reversible!==undefined&&(typeof e.reversible!=='string'||!e.reversible.trim()))||(e.notProhibited!==undefined&&(!e.notProhibited||typeof e.notProhibited.by!=='string'||typeof e.notProhibited.at!=='string'))||(e.proceeded!==undefined&&(!e.proceeded||typeof e.proceeded.by!=='string'||typeof e.proceeded.at!=='string'||typeof e.proceeded.recommendation!=='string'||typeof e.proceeded.reversible!=='string'))||badRequester(e)||(e.status==='answered'&&typeof e.answer?.text!=='string')||(e.answer?.source!==undefined&&e.answer.source!=='discord')||(e.answer?.messageId!==undefined&&typeof e.answer.messageId!=='string')||!e.id||e.to!=='@user'||e.revision!==(old?.revision??0)+1||!['open','answered','cancelled'].includes(e.status))throw new Error('결정 이력 손상');latest.set(e.id,e);
  }return [...latest.values()];}
 // 대시보드 읽기 전용 목록(list({dashboard:true})). 결정 기록이 바뀌지 않았으면 DB를 다시 읽지 않고 직전 목록(같은 배열, 얼려 있음)을 돌려준다.
 const dashboardLists=new WeakMap();
@@ -89,7 +92,9 @@ export class DecisionStore {
   question,options,recommendation,reason,work,chat,reversible,notProhibited,bodyFile,replyTo,
  },by){
  let created=false;const saved=this.locked(()=>{
-  if(!supervisor(by))throw new Error('사용자 결정 요청은 슈퍼감독만 작성');
+  // 슈퍼감독 = 이름 규칙 또는 최신 start 프로필 super. 프로필로만 인정된 요청자는 행에 requestedProfile을 남겨, 뒤에 프로필이 바뀌어도 이력 검사가 깨지지 않게 한다.
+  const byName=supervisor(by);
+  if(!byName&&!isSupervisorActor(by,()=>homeSuperProfiles(this.home)))throw new Error('사용자 결정 요청은 슈퍼감독만 작성');
   const body=bodyFile===undefined?undefined:loadDecisionBodyFile(bodyFile);
   if(replyTo!==undefined){
    replyTo=required(replyTo,'원 질문 감독');
@@ -150,7 +155,8 @@ export class DecisionStore {
   const d=this.write({
    id:randomUUID(),revision:1,card:chat?null:card,...(chat?{chat:true,work}:{}),...(!chat&&work?{work}:{}),
    ...(reversible?{reversible,notProhibited:{by,at:new Date().toISOString()}}:{}),
-   to:'@user',requestedBy:by,question,options,recommendation,reason,status:'open',at:new Date().toISOString(),
+   to:'@user',requestedBy:by,...(byName?{}:{requestedProfile:'super'}),
+   question,options,recommendation,reason,status:'open',at:new Date().toISOString(),
    ...(body?{body:{bytes:body.bytes,sha256:body.sha256}}:{}),...(replyTo?{replyTo}:{}),
   });
   if(body)writeDecisionBody(this.home,d,body);
@@ -252,7 +258,8 @@ export class DecisionStore {
   const reasons=rows?[...proceedEligibility(d,ap,at).reasons]:['원장을 읽지 못해 Autopilot 상태를 확인할 수 없습니다(진행하지 않음)'];
   if(ap?.on&&expectStartedAt!==undefined&&ap.startedAt!==expectStartedAt)reasons.push('명령을 받은 뒤 Autopilot 켜짐 구간이 바뀌었습니다(꺼졌다 다시 켜짐)');
   const held=holdReason(holdBlocks(rows,d.work));if(held)reasons.push(held);
-  if(!mayProceed(by,d,rows?readActiveHierarchy(rows):null))reasons.push(`요청한 역할(${d.requestedBy}) 또는 그 가장 가까운 슈퍼감독만 진행할 수 있습니다(부른 쪽: ${by})`);
+  const parents=rows?readActiveHierarchy(rows):null,profiles=rows?superProfiles(rows):null;
+  if(!mayProceed(by,d,parents,profiles))reasons.push(`요청한 역할(${d.requestedBy}) 또는 그 가장 가까운 슈퍼감독만 진행할 수 있습니다(부른 쪽: ${by})`);
   if(reasons.length)throw Object.assign(new Error(`추천대로 진행할 수 없습니다: ${reasons.join('; ')}`),{exitCode:2});
   if(Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경: 다시 확인');
   return this.write({...d,revision:d.revision+1,proceeded:{by,at:new Date(at).toISOString(),recommendation:d.recommendation,reversible:d.reversible,notProhibited:d.notProhibited}});
