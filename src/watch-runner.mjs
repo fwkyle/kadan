@@ -362,6 +362,12 @@ export async function runWatch({
       activeAlerts = seeded.active.filter(a => a.id !== 'machine:memory');
       processState = {processAlert: activeAlerts.find(a => a.id === 'process:memory') ?? null, normalCycles: 0};
       for (const [id, recipient] of seeded.recipients) if (id !== 'machine:memory') alertRecipients.set(id, recipient);
+      // 재시작 전에 발송한 결정 목록 경보가 해소 없이 남아 있으면 그 장애를 이어받는다: 실패 횟수를 문턱으로 시작해
+      // 실패가 이어지는 동안 경보가 후보에서 빠져 거짓 해소되거나 3주기 뒤 다시 발송되지 않게 한다.
+      // 해소는 결정 목록을 실제로 읽은 주기에서만 난다. 새 원장 읽기는 없다(위 seedAlertState 결과만 쓴다).
+      if (activeAlerts.some(a => a.id === "decisions:unreadable")) {
+        decisionFailures = Math.max(decisionFailures, DECISION_UNREADABLE_CYCLES);
+      }
       for (const a of activeAlerts) {
         if (a.held) pendingAlerts.set(a.id, a);
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
