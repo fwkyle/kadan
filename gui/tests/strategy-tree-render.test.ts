@@ -219,3 +219,138 @@ test("표 3·4·5행: 이름은 앞을 떼지 않고 줄을 나눠 그리며, �
   for (const role of ["home-board-투자감독", worker, long]) assert.match(narrow, new RegExp(`title="${role}"[^>]*>.*?<span class="smt-nm">${role}</span>`));
   assert.match(narrow, new RegExp(`class="smt-pick smt-k-worker" aria-pressed="false" title="${worker}"`), "작업자·검수자 줄은 세 줄까지(.smt-k-worker)");
 });
+
+// 잠든 역할 보이기(2026-12-04 [kyle]). 기대값 표 S1·S6·S7·S9의 그린 글자를 실제 화면 소스로 확인한다.
+const sleepStatus = (sleeping?: string[] | null) => ({
+  collectedAt: new Date().toISOString(), alerts: null, rows: [], held: {},
+  // s-잠든감독은 관계표에 하위(창도 일도 없어 지도에는 없는 옛 작업자)가 있어 감독이다.
+  hierarchy: {
+    "s-슈퍼": "@user", "s-감독": "s-슈퍼", "s-작업": "s-감독", "s-잠든작업": "s-감독",
+    "s-잠든감독": "s-슈퍼", "s-옛작업": "s-잠든감독", "z-잠든슈퍼": "@user",
+  },
+  live: [on("s-슈퍼", "claude"), on("s-감독", "claude"), on("s-작업", "codex")],
+  lastRuns: { "s-잠든작업": { harness: "codex", model: "gpt" }, "s-잠든감독": { harness: "claude", model: "opus" } },
+  stopped: ["s-잠든작업", "s-잠든감독", "z-잠든슈퍼"],
+  ...(sleeping === undefined ? {} : { sleeping }),
+});
+const text = (html: string) => html.replace(/<[^>]+>/g, "");
+const totals = (html: string) => text(html.match(/<p class="sm-totals"[^>]*>(.*?)<\/p>/)?.[1] ?? "");
+const legend = (html: string) => html.match(/<ul class="sm-legend"[^>]*>(.*?)<\/ul>/)?.[1] ?? "";
+const withData = (data: object, run: (html: string) => void) => {
+  const before = current;
+  current = data;
+  try { run(page(null)); } finally { current = before; }
+};
+
+test("잠든 역할 칸(S1·S9): 남보라 표시, 둘째 줄 '<실행 도구> · 잠재움', 기록 없는 역할은 점선 표시", () => {
+  withData(sleepStatus(["s-잠든작업", "s-잠든감독", "z-잠든슈퍼", "관계표에-없는-잠든역할"]), (html) => {
+    const cell = (label: string) => stage(html).match(new RegExp(`aria-label="${label}"[^>]*>(.*?)</g>`))?.[1] ?? "";
+    const worker = cell("s-잠든작업 · 작업자·검수자 · codex · 잠재움");
+    assert.match(worker, /<rect class="smt-shape sm-s-sleeping"/, "codex는 네모, 색은 잠재움");
+    assert.match(worker, /<text[^>]*class="smt-t2 smt-sleep-word"[^>]*>codex · 잠재움<\/text>/);
+    const director = cell("s-잠든감독 · 감독 · claude · 잠재움");
+    assert.match(director, /<circle class="smt-shape sm-s-sleeping"/);
+    assert.match(director, /class="smt-t2 smt-sleep-word"[^>]*>claude · 잠재움</);
+    // 실행 기록이 없는 잠든 슈퍼감독과 관계표에 없는 잠든 역할: 점선 동그라미 + "세션 · 잠재움".
+    const lone = cell("z-잠든슈퍼 · 슈퍼감독 · 세션 · 잠재움");
+    assert.match(lone, /class="smt-shape sm-s-sleeping smt-nohar"/);
+    assert.match(lone, />세션 · 잠재움</);
+    assert.match(cell("관계표에-없는-잠든역할 · 작업자·검수자 · 세션 · 잠재움"), /sm-s-sleeping smt-nohar/);
+    assert.match(stage(html), /관계표 밖/, "관계표에 없는 잠든 역할은 '관계표 밖' 판에");
+    // 깨어 있는 칸의 둘째 줄에는 잠재움 글자색이 붙지 않는다.
+    assert.doesNotMatch(cell("s-작업 · 작업자·검수자 · codex · 대기"), /smt-sleep-word|sm-s-sleeping/);
+    assert.match(totals(html), /4 잠재움/);
+    assert.match(html, /<span class="sm-t-sleeping">/, "0이 아니면 숫자에 남보라");
+    assert.doesNotMatch(html, /깨우기|<form|kadan wake/, "표시만 한다 — 깨우기 단추·명령 복사가 없다");
+  });
+});
+
+test("요약 줄과 범례(S6·S7): 'N 잠재움'과 범례의 잠재움은 0일 때도, sleeping 칸이 없는 옛 서버 응답에도 보인다", () => {
+  const order = (html: string) => [...legend(html).matchAll(/<i class="sm-dot sm-s-([a-z]+)"><\/i>([^<]+)/g)]
+    .map((m) => `${m[1]}:${m[2]}`);
+  const states = ["running:작업중", "stuck:막힘", "stale:오래된 미확정", "dead:세션 사라짐", "stopped:꺼짐 · 인계 필요",
+    "sleeping:잠재움", "idle:대기", "off:쉬는 중"];
+  withData(sleepStatus(["s-잠든작업", "s-잠든감독", "z-잠든슈퍼"]), (html) => {
+    assert.match(totals(html), /0 세션 사라짐3 잠재움0 열린 경보/, "세션 사라짐 뒤, 열린 경보 앞");
+    assert.deepEqual(order(html), states);
+  });
+  // 잠든 역할 0개, sleeping 칸 없음, null — 셋 다 "0 잠재움"이고 남보라 칸이 하나도 없다. 오류 없이 지금 화면과 같다.
+  const pages: string[] = [];
+  for (const sleeping of [[], undefined, null]) withData(sleepStatus(sleeping), (html) => {
+    assert.match(totals(html), /0 잠재움0 열린 경보/);
+    assert.doesNotMatch(html, /class="sm-t-sleeping"/, "0이면 숫자에 색을 켜지 않는다");
+    assert.deepEqual(order(html), states, "범례에는 늘 있다");
+    assert.doesNotMatch(stage(html), /sm-s-sleeping|smt-sleep-word|잠재움/, "지도에는 잠재움 칸이 없다");
+    // 옛 서버: 잠든 역할은 지금처럼 꺼진 역할 규칙을 따른다 — 빈손 하위는 오르지 않고, 빈손 최상위(든 일 없음)도 오르지 않는다.
+    assert.doesNotMatch(stage(html), /s-잠든작업|z-잠든슈퍼/);
+    pages.push(stage(html));
+  });
+  assert.equal(pages[1], pages[0], "sleeping 칸이 없는 응답 = 잠든 역할이 0개인 응답");
+  assert.equal(pages[2], pages[0], "sleeping: null도 같다");
+});
+
+// PR-4 1라운드 수정(검수 9cb8d7f6-1): 잠든 역할 때문에 줄이 넘쳐도 깨어 있는 역할의 순서·보임은 그대로다.
+// 기대값 표 F1(재현: 가·나는 잠듦, 다·라·마·바는 깨어 있고 바만 작업중)과 F7(좁은 목록)을 실제 그림으로 확인한다.
+const pickOrMore = (kind: string, prefix: string) => new RegExp(
+  `class="smt-pick smt-k-${kind}[^"]*"[^>]*title="(${prefix}-[^"]+)"`
+  + '|class="smt-more-row"[^>]*>(\\+\\d+ 더 보기)<', "g");
+const sleepLine = (awake: string[], asleep: string[], busy: string, expanded: string[] = []) => {
+  const names = [...asleep, ...awake];
+  const map = buildMap({
+    hierarchy: { "f-슈퍼": "@user", "f-감독": "f-슈퍼", ...Object.fromEntries(names.map((n) => [n, "f-감독"])) },
+    live: ["f-슈퍼", "f-감독", ...awake].map((r) => on(r, "claude")), alerts: null, held: {},
+    rows: [{ key: "f/1", owner: busy, bucket: "running", title: "t" }], stopped: asleep, sleeping: asleep,
+  });
+  const props = {
+    forest: buildForest(map.bases, false), model: map, sessions: [], fold: {}, expanded: new Set(expanded),
+    selected: null, depotKey: "depot", onSelect: () => {}, onFold: () => {}, onMore: () => {},
+  };
+  const wide = renderToStaticMarkup(React.createElement(TreeSvg, { ...props, width: 980 })) as string;
+  const narrow = renderToStaticMarkup(React.createElement(TreeList, props)) as string;
+  return {
+    // 넓은 그림: 작업자·검수자 칸과 "+N 더 보기" 칸을 그린 순서대로.
+    wide: [...wide.matchAll(/aria-label="(f-[^" ]+) · 작업자·검수자 ·[^"]*"|aria-label="(\+\d+ 더 보기: [^"]*)"/g)]
+      .map((m) => m[1] ?? m[2]),
+    // 좁은 목록: 작업자·검수자 줄과 "+N 더 보기" 줄을 그린 순서대로.
+    narrow: [...narrow.matchAll(pickOrMore("worker", "f"))].map((m) => m[1] ?? m[2]),
+  };
+};
+
+test("F1 재현: 잠든 2명 때문에 줄이 넘쳐도 깨어 있는 4칸은 이름순 그대로이고 잠든 2명만 '+2 더 보기'로 간다", () => {
+  const awake = ["f-다", "f-라", "f-마", "f-바"], asleep = ["f-가", "f-나"];
+  const line = sleepLine(awake, asleep, "f-바");
+  assert.deepEqual(line.wide, [...awake, "+2 더 보기: f-가, f-나"], "작업중인 f-바를 앞으로 옮기지 않는다");
+  // 잠든 역할을 뺀 입력의 그림과 깨어 있는 칸이 같다(원칙 1).
+  assert.deepEqual(line.wide.slice(0, 4), sleepLine(awake, [], "f-바").wide);
+  // F6: 펼치면 깨어 있는 역할 다음에 잠든 역할 순으로 전부 보인다.
+  assert.deepEqual(sleepLine(awake, asleep, "f-바", ["f-감독"]).wide, [...awake, ...asleep]);
+  // 좁은 목록은 8명까지 그대로 보이므로 이 줄은 넘치지 않는다: 깨어 있는 4 → 잠든 2.
+  assert.deepEqual(line.narrow, [...awake, ...asleep]);
+});
+
+test("F7 좁은 목록: 깨어 있는 7 + 잠든 2면 깨어 있는 7줄은 잠든 역할이 없을 때와 같고 잠든 2명만 '+2 더 보기'", () => {
+  const awake = ["f-다", "f-라", "f-마", "f-바", "f-사", "f-아", "f-자"], asleep = ["f-가", "f-나"];
+  const line = sleepLine(awake, asleep, "f-자");
+  assert.deepEqual(line.narrow, [...awake, "+2 더 보기"]);
+  assert.deepEqual(line.narrow.slice(0, 7), sleepLine(awake, [], "f-자").narrow, "잠든 역할을 뺀 목록과 같다");
+  assert.deepEqual(sleepLine(awake, asleep, "f-자", ["f-감독"]).narrow, [...awake, ...asleep], "펼치면 전부");
+});
+
+test("F7 좁은 목록의 하위 없는 슈퍼감독 묶음: 깨어 있는 7 + 잠든 2면 깨어 있는 7줄은 그대로, 잠든 2명만 '+2 더 보기'", () => {
+  const awake = ["g-다", "g-라", "g-마", "g-바", "g-사", "g-아", "g-자"], asleep = ["g-가", "g-나"];
+  const list = (sleeping: string[], expanded: string[] = []) => {
+    const map = buildMap({
+      hierarchy: Object.fromEntries([...awake, ...sleeping].map((n) => [n, "@user"])), alerts: null, held: {},
+      live: awake.map((r) => on(r, "claude")), rows: [{ key: "g/1", owner: "g-자", bucket: "running", title: "t" }],
+      stopped: sleeping, sleeping,
+    });
+    const html = renderToStaticMarkup(React.createElement(TreeList, {
+      forest: buildForest(map.bases, false), model: map, sessions: [], fold: {}, expanded: new Set(expanded),
+      selected: null, depotKey: "depot", onSelect: () => {}, onFold: () => {}, onMore: () => {},
+    })) as string;
+    return [...html.matchAll(pickOrMore("super", "g"))].map((m) => m[1] ?? m[2]);
+  };
+  assert.deepEqual(list([]), awake, "잠든 슈퍼감독이 없을 때: 8명 이하라 그대로");
+  assert.deepEqual(list(asleep), [...awake, "+2 더 보기"]);
+  assert.deepEqual(list(asleep, ["\u0000lone"]), [...awake, ...asleep], "펼치면 깨어 있는 역할 → 잠든 역할");
+});
