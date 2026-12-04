@@ -13,6 +13,7 @@ import {mayProceed} from '../src/decision-proceed.mjs';
 import {autopilotCommand} from '../src/commands/autopilot.mjs';
 import {setDefaultWingman} from '../src/autopilot-wingman.mjs';
 import {summarizeAutopilot} from '../src/autopilot-summary.mjs';
+import {readDecisionEvents} from '../src/autopilot.mjs';
 
 // 슈퍼감독 행위자 = 이름 규칙 또는 최신 프로필 기록 start가 super. 시험용 이름만 쓴다(운영 역할명 금지).
 // 이름 꼴: A …슈퍼감독(-N) / B …-슈퍼 / C 기타.
@@ -209,13 +210,71 @@ test('기본 Wingman 저장: 프로필 super B 이름은 저장되고 conductor�
   assert.equal(setDefaultWingman(f.dir, {wingman: 'a-슈퍼감독', by: '사람'}).wingman, 'a-슈퍼감독', 'A 이름은 그대로');
 });
 
-test('Autopilot 요약: 취소한 쪽이 프로필 super B 이름이면 슈퍼로, conductor B 이름이면 사람 쪽으로 센다', () => {
-  const T = Date.parse('2026-12-04T00:00:00.000Z');
-  const cancelled = cancelledBy => ({id: cancelledBy, status: 'cancelled', cancelledBy, cancelledAt: new Date(T + 1000).toISOString(),
-    question: 'q', reason: 'r', recommendation: 'x', options: ['a', 'b']});
-  const entries = [start('b-슈퍼', 'super'), start('c-슈퍼', 'conductor')];
-  const s = summarizeAutopilot({start: {t: new Date(T).toISOString(), text: '밤'}, phase: 'off', endedAt: T + 3600_000, entries,
-    decisionEvents: [cancelled('b-슈퍼'), cancelled('c-슈퍼'), cancelled('x-슈퍼감독'), cancelled('사람')], readBody: () => null});
-  assert.equal(s.counts.cancelledBySuper, 2, 'b-슈퍼(프로필 super)와 x-슈퍼감독(이름)');
-  assert.equal(s.counts.cancelledByHuman, 2, 'c-슈퍼(conductor)와 사람');
+// ---- 3. 끝난 Autopilot 구간 집계는 뒤에 온 start로 바뀌지 않는다(1라운드 F1~F5) ----
+// 취소 한 건의 분류는 취소 때 행에 남긴 cancelledProfile로 정한다(requestedProfile과 같은 방식: 원장 시각 재계산보다 단순하고,
+// 요약 경로가 원장을 다시 읽지 않는다). 칸이 없는 옛 행은 이름 규칙으로 가른다.
+const summarize = f => {
+  const t = Date.now();
+  const s = summarizeAutopilot({start: {t: new Date(t - 3600_000).toISOString(), text: '밤'}, phase: 'off',
+    endedAt: t + 3600_000, entries: readLedger(f.dir), decisionEvents: readDecisionEvents(f.dir),
+    readBody: () => null});
+  return [s.counts.cancelledByHuman, s.counts.cancelledBySuper];
+};
+const ask = (f, by, question) => f.store.request('repo/card-a', {...input, question}, by);
+const close = (f, d, by) => f.store.cancel(d.id, {revision: d.revision, reason: '시험'}, by);
+
+test('F1·F2 프로필 super B 이름과 이름 규칙 슈퍼의 취소는 슈퍼로 세고, 뒤에 온 conductor start로 구간 숫자가 바뀌지 않는다', () => {
+  const f = decisionFixture();
+  appendLedger(start('y-슈퍼감독', 'conductor'), f.dir);
+  const x = ask(f, 'b-슈퍼', '질문 1'), y = ask(f, 'y-슈퍼감독', '질문 2');
+  assert.equal(close(f, x, 'b-슈퍼').cancelledProfile, 'super');
+  assert.equal('cancelledProfile' in close(f, y, 'y-슈퍼감독'), false, '이름 규칙이면 표시 필요 없음');
+  assert.deepEqual(summarize(f), [0, 2], 'F1: 사람 0 · 슈퍼 2');
+  appendLedger(start('b-슈퍼', 'conductor'), f.dir);
+  assert.deepEqual(summarize(f), [0, 2], 'F2: 같은 구간 다시 요약해도 불변');
+});
+
+test('F3 취소 시점 프로필을 따른다: conductor인 동안의 취소는 슈퍼로 세지 않고, 뒤에 super로 돌아와도 그대로', () => {
+  const f = decisionFixture();
+  const d = ask(f, 'b-슈퍼', '질문 3');
+  appendLedger(start('b-슈퍼', 'conductor'), f.dir);
+  assert.equal('cancelledProfile' in close(f, d, 'b-슈퍼'), false);
+  appendLedger(start('b-슈퍼', 'super'), f.dir);
+  assert.deepEqual(summarize(f), [1, 0]);
+});
+
+test('F4 칸이 없는 옛 취소 행은 이름 규칙으로 가른다(사람·B 이름은 사람 쪽)', () => {
+  const T = Date.now();
+  const row = cancelledBy => ({id: cancelledBy, status: 'cancelled', cancelledBy,
+    cancelledAt: new Date(T).toISOString(), question: 'q', reason: 'r', recommendation: 'x', options: ['a', 'b']});
+  const s = summarizeAutopilot({start: {t: new Date(T - 1000).toISOString(), text: '밤'}, phase: 'off',
+    endedAt: T + 1000, entries: [start('b-슈퍼', 'super')], readBody: () => null,
+    decisionEvents: [row('b-슈퍼'), row('x-슈퍼감독'), row('사람')]});
+  assert.equal(s.counts.cancelledBySuper, 1, '이름 규칙의 x-슈퍼감독만(원장의 b-슈퍼 프로필은 보지 않는다)');
+  assert.equal(s.counts.cancelledByHuman, 2);
+});
+
+test('F5 requestedProfile·cancelledProfile이 있는 행은 짝 이름이 비지 않은 문자열이어야 하고 아니면 결정 이력 손상', async () => {
+  const {appendStream} = await import('../src/storage.mjs');
+  const bad = (n, patch, drop = []) => {
+    const f = decisionFixture();
+    const d = ask(f, 'b-슈퍼', `질문 ${n}`);
+    const row = {...d, id: `bad-${n}`, revision: 1, ...patch};
+    for (const key of drop) delete row[key];
+    appendStream(f.dir, 'decisions/events.jsonl', row);
+    assert.throws(() => f.store.list(), /결정 이력 손상/, JSON.stringify(patch));
+  };
+  bad(1, {requestedProfile: 'super'}, ['requestedBy']);
+  bad(2, {requestedProfile: 'super', requestedBy: ''});
+  bad(3, {requestedProfile: 'super', requestedBy: 7});
+  bad(4, {requestedProfile: 'super', requestedBy: null});
+  const f = decisionFixture();
+  const d = close(f, ask(f, 'b-슈퍼', '질문 5'), 'b-슈퍼');
+  assert.equal(f.store.list().length, 1, '정상 행은 읽힌다');
+  const g = decisionFixture();
+  const e = ask(g, 'b-슈퍼', '질문 6');
+  appendStream(g.dir, 'decisions/events.jsonl',
+    {...e, revision: 2, status: 'cancelled', cancelReason: 'r', cancelledAt: e.at, cancelledProfile: 'super'});
+  assert.throws(() => g.store.list(), /결정 이력 손상/, 'cancelledProfile인데 cancelledBy 없음');
+  assert.equal(d.cancelledProfile, 'super');
 });

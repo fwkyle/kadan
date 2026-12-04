@@ -57,7 +57,11 @@ export function withoutAuditFields(d){
  const {remote,...answer}=d.answer;return {...d,answer};
 }
 // 요청자 검사: 슈퍼감독 이름이거나, 요청 때 프로필 super로 인정받아 requestedProfile이 남은 행만 맞다. 그 밖은 손상이다.
-const badRequester=e=>(e.requestedProfile!==undefined&&e.requestedProfile!=='super')||!(supervisor(e.requestedBy)||e.requestedProfile==='super');
+// requestedProfile·cancelledProfile은 값이 'super'이고 짝이 되는 이름(requestedBy·cancelledBy)이 비지 않은 문자열일 때만 맞다.
+const namedBy=v=>typeof v==='string'&&v.length>0;
+const badStamp=(stamp,by)=>stamp!==undefined&&(stamp!=='super'||!namedBy(by));
+const badRequester=e=>badStamp(e.requestedProfile,e.requestedBy)||badStamp(e.cancelledProfile,e.cancelledBy)
+  ||!(supervisor(e.requestedBy)||e.requestedProfile==='super');
 // 저장된 줄에서 결정마다 마지막 상태를 고른다. 형식이나 순번이 어긋난 줄이 하나라도 있으면 '결정 이력 손상'이다.
 function latestDecisions(rows){
  const latest=new Map();for(const e of rows){
@@ -242,7 +246,13 @@ export class DecisionStore {
  // 기록은 고치지 않고 취소 사건을 뒤에 쌓는다. 선택지 답과 디코 밖의 답은 지금처럼 취소하지 못한다. 취소하면 그 스레드에 조용한 글을 단다.
  cancel(id,{revision,reason,via},by){let freeAnswer=false;const cancelled=this.locked(()=>{const d=this.get(id);if(!human(by)&&by!==d.requestedBy&&!(by===AUTO_BY&&d.chat===true))throw new Error('요청자 또는 사용자만 취소');
   freeAnswer=d.status==='answered'&&d.answer.source==='discord'&&!d.answer.choice&&by===d.requestedBy;
-  if((d.status!=='open'&&!freeAnswer)||Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경');return this.write({...d,status:'cancelled',revision:d.revision+1,cancelReason:required(reason,'취소 이유'),cancelledBy:by,cancelledAt:new Date().toISOString(),...(via?{cancelledVia:via}:{}),...(freeAnswer?{cancelledAnswer:true}:{})});});this.announce('cancel',cancelled);
+  if((d.status!=='open'&&!freeAnswer)||Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경');
+  // 취소한 쪽이 프로필로만 슈퍼감독이면 그 사실을 행에 남긴다: 요약이 끝난 구간을 나중의 start로 다시 세지 않게 한다(이름 규칙이면 필요 없다).
+  const asSuper=!human(by)&&!supervisor(by)&&isSupervisorActor(by,()=>homeSuperProfiles(this.home));
+  return this.write({...d,status:'cancelled',revision:d.revision+1,cancelReason:required(reason,'취소 이유'),cancelledBy:by,
+   ...(asSuper?{cancelledProfile:'super'}:{}),cancelledAt:new Date().toISOString(),
+   ...(via?{cancelledVia:via}:{}),...(freeAnswer?{cancelledAnswer:true}:{})});});
+  this.announce('cancel',cancelled);
   if(freeAnswer)this.threadNote(cancelled,'기타 답 기록 취소됨');return cancelled;}
  // 완전자율: 답 없는 결정을 추천대로 진행했다는 기록을 덧붙인다. 자격은 proceedEligibility 한 곳에서 검사하고(통과 못 하면 이유를 모두 모아 종료 코드 2, 아무것도 쓰지 않음),
  // 결정은 닫지 않는다: 상태는 그대로 열려 있고 kyle의 늦은 답이 정상 답으로 기록된다. 이미 진행했으면 기록 없이 already를 돌려준다.
