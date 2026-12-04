@@ -1,0 +1,122 @@
+{
+ "ops / lower / 작업자 값": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / lower / 검수자 대체 후보 추가": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"},{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / lower / 검수자 대체 후보 1번 아래로": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / lower / 어려운 일 대체 후보를 마지막까지 삭제": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / lower / 어려운 일 작업자 비우기": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / lower / 연속 편집": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"},\"worker\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"},{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / upper / 감시 AI 값": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"low\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / upper / 슈퍼감독 대체 후보 추가": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}],\"super\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"low\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / upper / 감시 AI 대체 후보를 마지막까지 삭제": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / upper / 비서 비우기": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / upper / 시니어 추가 뒤 1번 삭제": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"},{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "ops / upper / 연속 편집": {
+  "preset": "B",
+  "value": "{\"label\":\"시험 기본\",\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"low\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"agy\",\"model\":\"gem-t-high\"}},\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-high\"}],\"watch\":[{\"runner\":\"codex\",\"model\":\"gpt-t-m1\",\"effort\":\"max\"},{\"runner\":\"codex\",\"model\":\"gpt-t-m2\",\"effort\":\"max\"}],\"worker-hard\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"}],\"super\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"low\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "bare / lower / 작업자 값": {
+  "preset": "B",
+  "value": "{\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"label\":\"뒤에 붙은 설명\"}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "bare / lower / 검수자 대체 후보 추가": {
+  "preset": "B",
+  "value": "{\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"label\":\"뒤에 붙은 설명\",\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "bare / lower / 어려운 일 작업자 비우기": {
+  "preset": "B",
+  "value": "{\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"label\":\"뒤에 붙은 설명\"}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "bare / lower / 연속 편집": {
+  "preset": "B",
+  "value": "{\"roles\":{\"conductor\":{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"},\"worker\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"label\":\"뒤에 붙은 설명\",\"fallback\":{\"reviewer\":[{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"high\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "bare / upper / 감시 AI 값": {
+  "preset": "B",
+  "value": "{\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"low\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"label\":\"뒤에 붙은 설명\"}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "bare / upper / 슈퍼감독 대체 후보 추가": {
+  "preset": "B",
+  "value": "{\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"},\"secretary\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"medium\"}},\"label\":\"뒤에 붙은 설명\",\"fallback\":{\"super\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"low\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "bare / upper / 비서 비우기": {
+  "preset": "B",
+  "value": "{\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"medium\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-terra\",\"effort\":\"medium\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"claude\",\"model\":\"claude-t-haiku\"}},\"label\":\"뒤에 붙은 설명\"}",
+  "revision": "121",
+  "reason": "이유"
+ },
+ "bare / upper / 연속 편집": {
+  "preset": "B",
+  "value": "{\"roles\":{\"conductor\":{\"runner\":\"claude\",\"model\":\"claude-t-opus\",\"effort\":\"high\"},\"worker\":{\"runner\":\"claude\",\"model\":\"claude-t-sonnet\",\"effort\":\"high\"},\"worker-hard\":{\"runner\":\"claude\",\"model\":\"claude-t-fable\",\"effort\":\"high\"},\"reviewer\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"super\":{\"runner\":\"codex\",\"model\":\"gpt-t-sol\",\"effort\":\"high\"},\"watch\":{\"runner\":\"codex\",\"model\":\"gpt-t-luna\",\"effort\":\"low\"},\"senior\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"high\"},{\"runner\":\"agy\",\"model\":\"gem-t-xhigh\"}],\"explain\":{\"runner\":\"agy\",\"model\":\"gem-t-high\"}},\"label\":\"뒤에 붙은 설명\",\"fallback\":{\"super\":[{\"runner\":\"codex\",\"model\":\"gpt-t-astra\",\"effort\":\"low\"}]}}",
+  "revision": "121",
+  "reason": "이유"
+ }
+}

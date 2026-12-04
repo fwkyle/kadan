@@ -281,14 +281,15 @@ test('H6 machine-save·migrate·migrate-undo 사건: 앞뒤 한 벌(roles·fallb
     assert.deepEqual(filled.machine!.roles, MACHINE.roles, action);
     assert.deepEqual(filled.machine!.fallback, MACHINE.fallback, action);
     assert.equal(JSON.stringify(filled.presets), JSON.stringify(saved.presets), action);
-    // 요약: 동작 이름표를 새로 붙이지 않고 바뀐 칸 이름으로 적는다(프리셋 이름 머리말 없음).
-    assert.deepEqual(describeEvent(event, roles).what, '감시 AI, 비서, 감시 AI 대체 후보', action);
+    // 요약(PR 3b S11): 프리셋 이름 머리말 자리에 "기계 공통 ·"이 붙고 바뀐 칸 이름을 적는다.
+    assert.deepEqual(describeEvent(event, roles).what, '기계 공통 · 감시 AI, 비서, 감시 AI 대체 후보', action);
   }
-  // 앞뒤 한 벌이 없는 사건(모양을 모르는 이주 사건 등)은 지금의 "모르는 동작"과 같다: 동작 이름 그대로 보이고 되돌리지 않는다.
+  // 앞뒤 한 벌이 없는 사건(모양을 모르는 이주 사건 등)은 칸으로 풀지 못해 되돌리지 않고, 동작 이름(PR 3b S11)만 보인다.
+  const names: Record<string, string> = {'machine-save': '기계 공통 저장', migrate: '기계 공통으로 나누기', 'migrate-undo': '나누기 되돌리기'};
   for (const action of ['machine-save', 'migrate', 'migrate-undo']) {
     const event = machineEvent({action});
     assert.deepEqual(eventSlots(event), {reason: '역할 값·대체 후보가 아닌 변경은 되돌리지 않습니다'}, action);
-    assert.deepEqual(describeEvent(event, roles), {what: action, change: ''}, action);
+    assert.deepEqual(describeEvent(event, roles), {what: names[action], change: ''}, action);
   }
 });
 
@@ -333,11 +334,12 @@ test('H6 비교 모드 중 되돌리기 판단: 기계 공통 변경은 막지 �
   assert.equal(revertSaveBlock([oldEvent], oldSaved, oldPlan.state === 'ready' ? oldPlan.apply(oldSaved) : oldSaved, true), REVERT_COMPARE_NOTE);
 });
 
-test('H7 세션 출처 데이터의 as: 타입이 받아 넘기고 이름표 글자는 지금 그대로다', () => {
+// PR 3b(S10, kyle 4B): --as로 뜬 세션은 "덮어쓰기"와 따로 "직접 지정"으로 센다.
+test('H7 세션 출처 데이터의 as: --as로 뜬 세션은 "직접 지정"으로 따로 센다', () => {
   const launch: LaunchOrigin = {source: 'override', as: true};
   const session = {role: 'w1', profile: 'worker', launch, pidState: 'match'};
-  assert.equal(originLine([session], 'worker'), '떠 있는 1개 · 덮어쓰기 1');
-  assert.equal(originLine([session, {...session, role: 'w2', launch: {source: 'override'}}], 'worker'), '떠 있는 2개 · 덮어쓰기 2');
+  assert.equal(originLine([session], 'worker'), '떠 있는 1개 · 직접 지정 1');
+  assert.equal(originLine([session, {...session, role: 'w2', launch: {source: 'override'}}], 'worker'), '떠 있는 2개 · 직접 지정 1 · 덮어쓰기 1');
   assert.equal(session.launch.as, true);
 });
 
