@@ -96,6 +96,7 @@ export const machineStamp = (settings: Settings) =>
 // 기계 공통 저장이 서버의 버전 충돌 확인을 지나 남의 변경을 덮는다.
 // 기계 공통 변경안이 없으면(프리셋 쪽만 고치는 중) 서버의 machine이 바뀌어도 지금처럼 이어 쓴다 — 프리셋 저장은 machine을
 // 건드리지 않는다. machine 칸이 없는 설정은 기계 공통 변경안이 생기지 않으므로 지금과 같다.
+// (PR 3b부터 편집기는 이 함수 대신 아래 "표 단위" 판정(tableStatus)을 쓴다: 변경안 하나에 버전 하나를 두지 않고 표마다 자기 자리만 견준다.)
 export const mayFollow = (settings: Settings, presetSame: boolean, machineBase: string, machineDirty: boolean) =>
   presetSame && (!machineDirty || machineStamp(settings) === machineBase);
 

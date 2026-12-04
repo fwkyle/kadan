@@ -5,7 +5,7 @@ import {HARD_ROLE, SECRETARY_ROLE, clearPreset, reasonFor, stagePreset} from '..
 import {changedRoles, effortProblems, emptyModelRoles} from '../runner-draft';
 import {
   NO_EDIT, compareLocksTable, dropDraft, flatView, hasMachine, raiseFloor, resolveView, savedEdit, screenSettings, slotHome, slotValue,
-  tableSave, tableStatus, takeScreen, type Edit, type TableKind, type View,
+  tableOf, tableSave, tableStatus, takeScreen, type Edit, type TableKind, type View,
 } from '../machine-draft';
 import {EMPTY_EFFORT_NOTE} from '../effort-keep';
 import {RunnerForm} from './RunnerForm';
@@ -146,11 +146,14 @@ export function PresetEditor({data, settings, initialOpen = [], initialEdit = NO
   const stage = (r: string, f: boolean, c: Choice, op: string) => take(stagePreset(screen, r, f, c, op));
   // 바꾸기 창에서 새 모델을 등록했다: 설정 버전만 올라간 것이라 고친 줄은 그대로 둔다. 이 줄은 등록한 모델을 고른 변경안으로 만든다
   // (대체 후보 칸은 '추가'를 눌러야 반영). 등록을 기다리는 동안 고친 줄을 잃지 않게 함수형 갱신이다.
-  const registered = (role: string, fallback: boolean, choice: Choice, revision: number) => setEdit(old => {
-    const raised = raiseFloor(old, revision);
-    return fallback ? raised
-      : takeScreen(settings, name, raised, stagePreset(screenSettings(settings, name, raised), role, false, choice, 'add')).edit;
-  });
+  const registered = (role: string, fallback: boolean, choice: Choice, revision: number) => {
+    setEdit(old => {
+      const raised = raiseFloor(old, revision);
+      return fallback ? raised
+        : takeScreen(settings, name, raised, stagePreset(screenSettings(settings, name, raised), role, false, choice, 'add')).edit;
+    });
+    if (!fallback && tableOf(role) === 'preset' && view === null) onView?.({name});
+  };
   const discard = (kind: TableKind) => { setEdit(old => dropDraft(old, kind)); ui[kind].clear(); ui[kind].setRefused(null); };
   // 다시 읽기: 최신 설정을 새로 받아 오고 그 표에서 고치던 변경안은 버린다. 설정 파일은 건드리지 않는다.
   const reload = (kind: TableKind) => { invalidateResources(); discard(kind); };
