@@ -83,7 +83,8 @@ const editDisabled = (row: string) => /<button[^>]*class="row-edit"[^>]*disabled
 // 위 구역(기계 공통 접힘)과 아래 구역(업무 프리셋)의 글.
 const upperOf = (html: string) => /<details class="machine-fold"[^>]*>[\s\S]*?<\/details>/.exec(html.replace(/<dialog[\s\S]*?<\/dialog>/g, "").replace(/<details class="raw">[\s\S]*?<\/details>/g, ""))?.[0] ?? "";
 const lowerOf = (html: string) => /<section class="preset-section"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
-const labelsIn = (part: string) => [...part.matchAll(/<tr[^>]*><th>([^<]+)<\/th>/g)].map(m => m[1]);
+// 표의 역할 줄 이름(머리 줄의 '역할' 칸은 뺀다).
+const labelsIn = (part: string) => [...part.matchAll(/<tr[^>]*><th>([^<]+)<\/th>/g)].map(m => m[1]).filter(label => label !== "역할");
 const changes = (html: string) => [...html.matchAll(/<tr><td data-label="시각">[\s\S]*?<\/tr>/g)].map(m => ({
   disabled: /<button[^>]*class="row-revert"[^>]*disabled/.test(m[0]) || /disabled=""[^>]*class="row-revert"/.test(m[0]),
   what: /<td data-label="무엇을">([^<]*)</.exec(m[0])?.[1], why: /class="why muted">([^<]+)</.exec(m[0])?.[1] ?? null,

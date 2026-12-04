@@ -22,6 +22,8 @@ const {changedRoles} = await import(gui('runner-draft.ts'));
 const FIVE = ['super', 'watch', 'senior', 'explain', 'secretary'], FOUR = ['conductor', 'worker', 'worker-hard', 'reviewer'];
 const ALL = [...FOUR, ...FIVE];
 const luna = c('codex', 'gpt-t-luna', 'low'), opus = c('claude', 'claude-t-opus', 'medium'), gem = c('agy', 'gem-t-high');
+// B-x·x-루프의 검수자는 claude 계열이라, 그 프리셋의 작업자에는 다른 계열 값을 쓴다(같은 계열이면 서버가 자기 검수로 거절한다).
+const astra = c('codex', 'gpt-t-astra', 'medium');
 const pick = (source, names) => Object.fromEntries(names.filter(name => source?.[name] !== undefined).map(name => [name, source[name]]));
 const others = (home, by, argv, flags) => runnersCommand(argv, {reason: '남의 변경', ...flags}, {home, by, record: () => {}});
 
@@ -37,7 +39,8 @@ function editor(read, view = null) {
     stage: (role, fallback, value, op = 'add') => api.take(D.stagePreset(api.screen(), role, fallback, value, op)),
     clear: role => api.take(D.clearPreset(api.screen(), role)),
     status: kind => T.tableStatus(server, name(), edit, kind),
-    request: (kind, slots = RUNNER_SLOTS_LEVEL, reason = '이유') => T.tableSave(server, name(), edit, kind, reason, slots),
+    // 대시보드 단계를 안 주면 지금 코드의 단계다(undefined를 일부러 넘기는 시험이 있어 기본 인자를 쓰지 않는다).
+    request: (kind, ...level) => T.tableSave(server, name(), edit, kind, '이유', level.length ? level[0] : RUNNER_SLOTS_LEVEL),
     saved(kind, revision) { edit = T.savedEdit(edit, kind, revision); },
     reread() { server = read(); },
     look(next) { wanted = next; },
@@ -317,14 +320,14 @@ for (const [shape, make] of [['machine 있는', machineShaped], ['machine 없는
     // 아래 표는 B-x의 네 자리, 위 표(요약 줄)는 활성 프리셋(또는 machine) 값이다.
     assert.deepEqual(e.value('worker'), before.presets['B-x'].roles.worker);
     assert.deepEqual(e.value('watch'), watchOf(before));
-    e.stage('worker', false, opus);
+    e.stage('worker', false, astra);
     e.stage('watch', false, luna);
     assert.deepEqual(e.changed(), ['worker', 'watch']);
     const request = e.request('preset');
     assert.equal(request.path, '/runners/preset-save');
     assert.equal(request.fields.preset, 'B-x');
     const sent = JSON.parse(request.fields.value);
-    assert.deepEqual(sent.roles.worker, opus);
+    assert.deepEqual(sent.roles.worker, astra);
     if (split) assert.deepEqual(Object.keys(sent.roles), FOUR);
     // machine 없는 설정: 다섯 자리는 B-x에 저장된 자기 값 그대로다(활성 프리셋 값도, 위 표 변경안도 아니다).
     else assert.deepEqual(pick(sent.roles, FIVE), pick(before.presets['B-x'].roles, FIVE));
@@ -334,7 +337,7 @@ for (const [shape, make] of [['machine 있는', machineShaped], ['machine 없는
     e.reread();
     const after = fileJson(home);
     assert.equal(after.activePreset, 'B');
-    assert.deepEqual(after.presets['B-x'].roles.worker, opus);
+    assert.deepEqual(after.presets['B-x'].roles.worker, astra);
     assert.deepEqual(after.presets.B, before.presets.B, '활성 프리셋은 바뀌지 않았다');
     assert.deepEqual(watchOf(after), watchOf(before));
     // 저장·다시 읽기 뒤에도 보던 프리셋이 유지되고, 위 표의 변경안도 남아 있다.
@@ -398,10 +401,10 @@ test('S9 비교 모드 중: 서버가 잠근 프리셋의 아래 표 저장은 �
   // 목록 밖 프리셋(x-루프)을 보고 고친 저장은 비교 중에도 받는다.
   const second = homeWith(comparing(machineShaped()), 'kadan-screen-tables-');
   const r = editor(() => fileJson(second), {name: 'x-루프'});
-  r.stage('worker', false, opus);
+  r.stage('worker', false, astra);
   const request = r.request('preset');
   assert.equal((await withWall(second, post => post(request.path, request.fields))).status, 200);
-  assert.deepEqual(fileJson(second).presets['x-루프'].roles.worker, opus);
+  assert.deepEqual(fileJson(second).presets['x-루프'].roles.worker, astra);
 });
 
 test('S15 옛 대시보드(runnerSlots 2 미만·모름)·비울 수 없는 자리: 위 표의 저장 요청을 만들지 않고 이유를 코드로 돌려준다', () => {

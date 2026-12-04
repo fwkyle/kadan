@@ -8,6 +8,7 @@ import { RunnerTables } from "./RunnerTables";
 import { RunnerSummary } from "./RunnerSummary";
 import { RecentChanges } from "./RecentChanges";
 import type { OriginSession } from "../launch-origin";
+import type { View } from "../machine-draft";
 import {
   ActionForm,
   AppContext,
@@ -30,6 +31,8 @@ export type Settings = {
   // 기계 공통 자리(슈퍼감독·감시 AI·시니어·설명 AI·비서)의 값. 이 칸이 있으면 다섯 자리는 프리셋이 아니라 여기서 읽고 쓴다
   // (gui/src/machine-draft.ts). 지금 운영 설정에는 없다(이주 전).
   machine?: SlotSet;
+  // 아래 표가 보고 있는 프리셋(화면이 얹는 칸 — 서버 응답·저장 요청에는 없다). 없으면 활성 프리셋이다.
+  viewPreset?: string;
   blocked?: { model: string; roles?: string[]; reason: string }[];
   favorites?: Choice[];
 };
@@ -94,6 +97,12 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
     viewOnly = readOnly || !ready || resource.stored,
     // 열어 둔 고급 설정이 주기 새로고침·저장 뒤에도 닫히지 않도록 이 화면이 직접 들고 있는다.
     [advancedOpen, setAdvancedOpen] = useState(false),
+    // 아래 표(업무 프리셋)가 보려는 프리셋. 고르기는 보기만 바꾼다(활성 전환은 따로 있는 단추). 이 화면이 들고 있어 주기 새로고침·
+    // 저장 뒤에도 유지되고, 저장소에는 두지 않아 브라우저를 새로 고치면 활성 프리셋으로 돌아간다.
+    [view, setView] = useState<View>(null),
+    // 대시보드 요약 응답의 서버 단계(runtime.runnerSlots). 옛 코드로 떠 있는 대시보드에는 기계 공통 저장을 보내지 않는다.
+    // 요약은 모든 화면이 이미 읽는 조회라 같은 주소를 다시 보내지 않는다. 아직 못 읽었으면 모름(undefined)이다.
+    summary = useResource<{ runtime?: { runnerSlots?: unknown } | null }>("summary"),
     // 역할 줄의 '값의 출처'가 세는 살아 있는 세션 목록. 표를 그린 뒤에 따로 읽고(OriginFeed), 모르면 줄에 아무것도 보이지 않는다.
     [live, setLive] = useState<OriginSession[] | null>(null);
   return (
@@ -135,11 +144,11 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
           {/* 값의 출처는 표를 그린 뒤 현황의 살아 있는 세션 자료를 따로 읽어 채운다. 보관 값으로 그리는 동안은 읽지 않는다. */}
           {ready && !resource.stored && <OriginFeed onLive={setLive} />}
           {viewOnly ? (
-            <RunnerSummary data={data} live={live} />
+            <RunnerSummary data={data} live={live} view={view} onView={setView} />
           ) : (
-            <PresetEditor data={data} settings={data.settings} live={live} />
+            <PresetEditor data={data} settings={data.settings} live={live} view={view} onView={setView}
+              runnerSlots={summary.data?.runtime?.runnerSlots} />
           )}
-          {!viewOnly && <PresetSwitch settings={data.settings} />}
           {/* 비교 모드는 따로 조회(/runners/compare)를 보낸다. 표를 먼저 그리고, 최신 설정과 session을 읽은 뒤에 붙인다. */}
           {ready && !resource.stored && <CompareMode settings={data.settings} />}
           {viewOnly ? (
@@ -177,7 +186,9 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
                   exec 틀이 없으면 아무것도 하지 않고, 칸을 채운 시점 이후의 사건만 다룹니다.
                 </p>
               </details>
-              <PresetManager settings={data.settings} />
+              {/* 보던 프리셋의 이름을 여기서 바꾸면 아래 표가 새 이름을 따라간다. */}
+              <PresetManager settings={data.settings}
+                onRenamed={(from, to) => setView((old) => (old?.name === from ? { name: to, was: from } : old))} />
               <Favorites settings={data.settings} />
               <RunnerTables catalog={data.catalog} revision={data.settings.revision} />
               {data.idleRoles && (
@@ -225,40 +236,6 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
         </>
       )}
     </section>
-  );
-}
-function PresetSwitch({ settings }: { settings: Settings }) {
-  return (
-    <details>
-      <summary>프리셋 전환</summary>
-      <ActionForm
-        revision={settings.revision}
-        spec={{
-          action: "/runners/preset",
-          title: "프리셋 전환",
-          fields: [
-            {
-              name: "preset",
-              label: "프리셋",
-              value: settings.activePreset,
-              type: "select",
-              options: Object.entries(settings.presets).map(
-                ([name, s]) => [name, s.label || name],
-              ),
-              required: true,
-            },
-            {
-              name: "reason",
-              label: "바꾸는 이유",
-              value: "",
-              type: "text",
-              options: null,
-              required: true,
-            },
-          ],
-        }}
-      />
-    </details>
   );
 }
 // 현황(status)의 살아 있는 세션 자료를 읽어 부모에 넘긴다. 이 화면의 첫 표시가 아니라 표를 그린 뒤에 마운트된다.

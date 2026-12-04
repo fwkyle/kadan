@@ -6,9 +6,11 @@
 // 규칙 하나(서버와 같다): 설정에 machine 칸이 **있으면** 다섯 자리와 그 대체 후보는 machine에서 읽고 쓰고, **없으면** 지금처럼 활성 프리셋이다.
 // - 가르는 기준은 "그 자리에 값이 있는가"가 아니라 "machine 칸이 있는가"다. machine에서 비운 자리가 프리셋에 남은 옛 값으로 되살아나지 않는다.
 // - machine 칸이 없는 설정(지금 운영)에서는 이 파일의 함수가 모두 지금까지의 식(settings.presets[활성])과 같은 값을 낸다.
-// - 보이는 배치·문구·저장 단추는 이 파일과 무관하다. 기계 공통 저장 요청을 만드는 함수는 있지만 화면에 연결하지 않았다(저장 흐름은 다음 단계).
-// 다른 화면 모듈을 불러오지 않는다(preset-draft·runner-draft·revert가 이 파일을 쓴다).
+// - 화면은 표 둘이다(PR 3b): 위 표 = 다섯 자리, 아래 표 = 보고 있는 프리셋의 네 자리. 표마다 변경안·지문·저장 요청이 따로다(파일 아래쪽 "표 단위").
+//   아래 표가 보는 프리셋은 활성 프리셋이 아닐 수 있다(viewPreset). machine 칸이 없으면 위 표가 사는 곳은 활성 프리셋의 다섯 자리다.
+// 다른 화면 모듈의 값을 불러오지 않는다(preset-draft·runner-draft·revert가 이 파일을 쓴다). 타입만 받는다.
 import type { Choice, Settings } from './pages/Runners';
+import type { SettingsEvent } from './revert.ts';
 
 export const MACHINE_ROLES = ['super', 'watch', 'senior', 'explain', 'secretary'];
 // 대체 후보 목록이 있는 기계 공통 자리. 시니어·비서는 대체 후보가 없다.
@@ -22,16 +24,20 @@ export const MACHINE_WRITE_LEVEL = 2;
 
 // 자리 값이 담긴 한 벌(프리셋이나 machine 칸의 공통 모양). 화면 타입(Settings)과 변경안 일부만 든 값(runner-draft의 Part)이 함께 맞는다.
 type SlotSet = { roles: Record<string, unknown>; fallback?: Record<string, unknown[]> };
-type Shape = { activePreset: string; presets: Record<string, SlotSet>; machine?: SlotSet | null };
+// viewPreset: 아래 표가 보고 있는 프리셋(화면 전용 칸, 저장 요청에 싣지 않는다). 없으면 활성 프리셋이다.
+type Shape = { activePreset: string; viewPreset?: string; presets: Record<string, SlotSet>; machine?: SlotSet | null };
 
 // machine 칸이 있는가(값이 참인지가 아니라 칸의 유무).
 export const hasMachine = (settings: { machine?: unknown }) => settings.machine !== undefined && settings.machine !== null;
 // 이 자리가 지금 설정에서 기계 공통에 사는가.
 export const isMachineRole = (settings: { machine?: unknown }, role: string) => hasMachine(settings) && MACHINE_ROLES.includes(role);
 
-// 자리 값이 사는 한 벌. 기계 공통 자리(machine 칸이 있을 때)는 machine, 그 밖은 활성 프리셋. 읽기와 변경안 쓰기가 같이 쓴다.
+// 자리 값이 사는 한 벌. 읽기와 변경안 쓰기가 같이 쓴다.
+// - 다섯 자리: machine 칸이 있으면 machine, 없으면 활성 프리셋(보고 있는 프리셋이 아니다 — 띄울 때 쓰이는 값은 활성 프리셋의 것이다).
+// - 네 자리: 보고 있는 프리셋(viewPreset). 따로 고르지 않았으면 활성 프리셋이라 지금까지와 같다.
 export function slotHome(settings: Shape, role: string): SlotSet | undefined {
-  return isMachineRole(settings, role) ? (settings.machine ?? undefined) : settings.presets[settings.activePreset];
+  if (isMachineRole(settings, role)) return settings.machine ?? undefined;
+  return settings.presets[MACHINE_ROLES.includes(role) ? settings.activePreset : (settings.viewPreset ?? settings.activePreset)];
 }
 // 자리의 값(roles[자리]).
 export const slotValue = (settings: Shape, role: string): unknown => slotHome(settings, role)?.roles[role];
@@ -63,16 +69,19 @@ export function presetSlots(preset: Settings['presets'][string]): Settings['pres
   return { ...rest, roles: others(preset.roles), fallback };
 }
 
-// 편집 칸에 넘기는 한 벌: 아홉 자리가 활성 프리셋 하나에 풀린 모양(다섯 자리는 machine 값, 네 자리는 프리셋 값)이고 machine 칸이 없다.
-// 활성 프리셋을 직접 읽는 편집 칸(RunnerForm)이 손대지 않고 맞는 값을 보게 한다. 읽기 전용 한 방향이다: 이 모양을 변경안이나
-// 저장 요청으로 되돌리지 않는다(다섯 자리가 프리셋에 실린다). machine 칸이 없으므로 두 번 적용해도 같고, 없는 설정은 받은 그대로다.
+// 편집 칸에 넘기는 한 벌: 아홉 자리가 활성 프리셋 하나에 풀린 모양(다섯 자리는 machine 또는 활성 프리셋 값, 네 자리는 보고 있는
+// 프리셋 값)이고 machine·viewPreset 칸이 없다. 활성 프리셋을 직접 읽는 편집 칸(RunnerForm)이 손대지 않고 맞는 값을 보게 한다.
+// 읽기 전용 한 방향이다: 이 모양을 변경안이나 저장 요청으로 되돌리지 않는다(다섯 자리가 프리셋에 실린다). 두 번 적용해도 같고,
+// machine 칸이 없고 활성 프리셋을 보는 설정은 받은 그대로다.
 export function flatView(settings: Settings): Settings {
-  if (!hasMachine(settings)) return settings;
-  const { machine, ...rest } = settings;
-  const { fallback: _fallback, ...preset } = settings.presets[settings.activePreset];
-  const fallback = { ...others(settings.presets[settings.activePreset].fallback), ...pick(machine?.fallback, MACHINE_FALLBACK_ROLES) };
+  const view = settings.viewPreset ?? settings.activePreset;
+  if (!hasMachine(settings) && view === settings.activePreset) return settings;
+  const { machine, viewPreset: _view, ...rest } = settings;
+  const upper = machine ?? settings.presets[settings.activePreset], lower = settings.presets[view];
+  const { fallback: _fallback, ...preset } = lower;
+  const fallback = { ...others(lower.fallback), ...pick(upper.fallback, MACHINE_FALLBACK_ROLES) };
   return { ...rest, presets: { ...settings.presets, [settings.activePreset]: {
-    ...preset, roles: { ...others(preset.roles), ...pick(machine?.roles, MACHINE_ROLES) }, ...(Object.keys(fallback).length ? { fallback } : {}),
+    ...preset, roles: { ...others(preset.roles), ...pick(upper.roles, MACHINE_ROLES) }, ...(Object.keys(fallback).length ? { fallback } : {}),
   } } };
 }
 
@@ -107,10 +116,10 @@ export type MachineSave =
   | { ok: false; code: 'server-too-old' | 'no-machine' }
   | { ok: false; code: 'cannot-clear'; roles: string[] };
 
-// 기계 공통 저장 요청(POST /runners/machine-save)의 본문을 만든다. 화면의 단추·저장 줄에는 아직 연결하지 않았다.
+// 기계 공통 저장 요청(POST /runners/machine-save)의 본문을 만든다. 화면의 위 표 저장 줄이 tableSave를 거쳐 쓴다.
 // 본문은 지금 machine 값에 기계 공통 쪽 변경안을 얹은 roles·fallback 한 벌이다(machine의 다른 칸은 서버가 그대로 둔다).
 // 고치지 않은 자리도 지금 값 그대로 싣는다: 서버는 비울 수 없는 자리(슈퍼감독·감시 AI·시니어·설명 AI)가 빠진 한 벌을 거절한다.
-// 만들지 않는 경우는 이유를 코드로 돌려준다(보이는 문구는 저장 흐름을 붙일 때 정한다).
+// 만들지 않는 경우는 이유를 코드로 돌려준다(보이는 문구는 편집기가 정한다).
 //  - server-too-old: 대시보드 요약 응답의 runtime.runnerSlots가 2 미만이거나 숫자 단계가 아니다(옛 서버는 이 주소에 200을 줄 수 있다).
 //  - no-machine: 저장된 설정이나 변경안에 machine 칸이 없다(아직 나누지 않음).
 //  - cannot-clear: 변경안이 지금 값이 있는 비울 수 없는 자리를 잃었다.
@@ -126,4 +135,170 @@ export function machineSaveFields(draft: Settings, saved: Settings, reason: stri
   const lists: Record<string, Choice[]> = draft.machine?.fallback ?? {};
   const fallback = Object.fromEntries(MACHINE_FALLBACK_ROLES.filter(role => lists[role]?.length).map(role => [role, lists[role]]));
   return { ok: true, path: MACHINE_SAVE_PATH, fields: { value: JSON.stringify({ roles, fallback }), revision: String(draft.revision), reason } };
+}
+
+// ── 표 단위(PR 3b, 2026-12-04 [kyle] 시안 2B): 저장 줄·변경안·지문·"새 버전 따라가기"는 machine 유무와 무관하게 표 단위다.
+// 위 표 = 다섯 자리(machine 칸이 있으면 machine, 없으면 활성 프리셋의 다섯 자리), 아래 표 = 보고 있는 프리셋의 네 자리.
+// 변경안은 표마다 "자기 자리를 고친 한 벌"만 들고, 화면이 쓰는 설정 한 벌은 그릴 때마다 최신 서버 설정에 얹어 만든다(screenSettings).
+// 그래서 손대지 않은 표는 늘 새 서버 값을 보이고(변경안에 남의 자리나 activePreset을 복사해 두지 않는다), 고치던 표는 자기 자리가
+// 서버에서 그대로인 동안 새 버전을 이어 쓰며, 자기 자리가 바뀌었을 때만 그 표가 충돌이다. 두 표가 같은 프리셋에 쓰더라도
+// (machine 없는 설정에서 활성 프리셋을 볼 때) 각 표는 자기 자리만 견주고 자기 자리만 보낸다.
+type Home = Settings['presets'][string];
+export type TableKind = 'machine' | 'preset';
+// home: 이 표의 자리를 고친 한 벌(다른 자리는 쓰지 않는다). base: 고치기 시작할 때 서버의 자기 자리 지문.
+// held: 방금 저장한 응답의 버전 — 설정을 그 버전까지 다시 읽기 전에는 저장한 값을 계속 보인다. on: home을 꺼낸 곳(프리셋 이름).
+// reverts: '최근 변경'의 되돌리기로 이 표에 채운 사건(저장 이유의 기본 문구, 비교 중 저장 막기).
+export type TableDraft = { home: Home; base: string; held?: number; on: string; reverts: SettingsEvent[] };
+// floor: 이 화면이 한 쓰기(저장·모델 등록)의 응답으로 아는 가장 높은 설정 버전.
+export type Edit = { machine: TableDraft | null; preset: TableDraft | null; floor: number };
+export const NO_EDIT: Edit = { machine: null, preset: null, floor: 0 };
+// 아래 표가 보려는 프리셋. null이면 활성 프리셋을 따라간다. was: 같은 화면에서 이름을 바꾸기 전의 이름.
+export type View = { name: string; was?: string } | null;
+export const PRESET_SAVE_PATH = '/runners/preset-save';
+const KINDS: TableKind[] = ['machine', 'preset'];
+
+export const tableOf = (role: string): TableKind => (MACHINE_ROLES.includes(role) ? 'machine' : 'preset');
+const owns = (kind: TableKind) => (role: string) => tableOf(role) === kind;
+
+// 볼 프리셋의 이름을 정한다. 고른 이름이 설정에 없으면: 이름 바꾸기 직후(아직 옛 설정)는 옛 이름을, 지워졌으면 활성 프리셋을
+// 보고 lost로 알린다(화면이 그 프리셋의 변경안을 버린다). 브라우저를 새로 고치면 null(활성 프리셋)부터 시작한다.
+export function resolveView(settings: Settings, view: View): { name: string; lost: boolean } {
+  if (!view) return { name: settings.activePreset, lost: false };
+  if (settings.presets[view.name]) return { name: view.name, lost: false };
+  if (view.was && settings.presets[view.was]) return { name: view.was, lost: false };
+  return { name: settings.activePreset, lost: true };
+}
+
+// 표가 사는 한 벌과 그곳의 이름표(기계 공통은 빈 글).
+const homeName = (settings: Settings, kind: TableKind, view: string) =>
+  kind === 'preset' ? view : hasMachine(settings) ? '' : settings.activePreset;
+function homeIn(settings: Settings, kind: TableKind, view: string): Home {
+  return kind === 'machine' && hasMachine(settings) ? (settings.machine as Home) : settings.presets[homeName(settings, kind, view)];
+}
+
+// 표의 지문: 자기 자리의 값과 대체 후보만 본다. 프리셋 이름은 넣지 않는다(이름 바꾸기·활성 전환 뒤에도 값이 같으면 이어 쓴다).
+// 빈 목록과 없는 칸은 같다(서버는 빈 목록을 저장하지 않는다 — J4). 키 순서도 보지 않는다.
+const blank = (value: unknown) => value == null || (Array.isArray(value) && !value.length);
+export function tableStamp(home: SlotSet, kind: TableKind): string {
+  const mine = owns(kind);
+  const part = (source: Record<string, unknown> | undefined) =>
+    Object.entries(source ?? {}).filter(([role, value]) => mine(role) && !blank(value)).sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify([part(home.roles), part(home.fallback)]);
+}
+
+// 서버의 한 벌에 이 표의 변경안을 얹는다: 자기 자리는 변경안, 남의 자리·설명(label)은 서버 값이다.
+// 키 순서는 변경안을 따른다 — 서버가 그대로면 결과가 변경안과 글자까지 같아, machine 없는 설정의 저장 본문이 main과 같다.
+function mergeHome(server: Home, draft: Home, kind: TableKind): Home {
+  const mine = owns(kind);
+  function merge<T>(theirs: Record<string, T> | undefined, ours: Record<string, T> | undefined): Record<string, T> {
+    const out: Record<string, T> = {};
+    for (const [role, value] of Object.entries(ours ?? {})) {
+      if (mine(role)) out[role] = value;
+      else if (theirs && Object.hasOwn(theirs, role)) out[role] = theirs[role];
+    }
+    for (const [role, value] of Object.entries(theirs ?? {})) if (!mine(role) && !Object.hasOwn(out, role)) out[role] = value;
+    return out;
+  }
+  const out: Home = { ...server, roles: merge(server.roles, draft.roles) };
+  const fallback = merge(server.fallback, draft.fallback);
+  if (Object.hasOwn(draft, 'fallback') || Object.keys(fallback).length) out.fallback = fallback;
+  else delete out.fallback;
+  return out;
+}
+
+const dirtyOf = (draft: TableDraft, kind: TableKind) => tableStamp(draft.home, kind) !== draft.base;
+// 방금 저장했고 설정을 아직 그 버전까지 다시 읽지 못했다(저장한 곳이 그대로일 때만).
+const pendingOf = (settings: Settings, kind: TableKind, view: string, draft: TableDraft) =>
+  settings.revision < (draft.held ?? 0) && draft.on === homeName(settings, kind, view);
+// 지금 화면에 얹을 변경안: 저장 전 변경이 있거나, 방금 저장한 값을 아직 다시 읽지 못한 동안.
+function liveDraft(settings: Settings, view: string, edit: Edit, kind: TableKind): TableDraft | null {
+  const draft = edit[kind];
+  return draft && (dirtyOf(draft, kind) || pendingOf(settings, kind, view, draft)) ? draft : null;
+}
+// 저장 요청·지문에 쓰는 한 벌: 서버의 한 벌 + 이 표의 변경안만(다른 표의 변경안은 얹지 않는다).
+function tableHome(settings: Settings, view: string, edit: Edit, kind: TableKind): Home {
+  const draft = liveDraft(settings, view, edit, kind), server = homeIn(settings, kind, view);
+  return draft ? mergeHome(server, draft.home, kind) : server;
+}
+
+// 화면이 쓰는 설정 한 벌: 최신 서버 설정에 두 표의 변경안을 얹고 보고 있는 프리셋을 적는다. 요약표·편집 칸·바뀐 줄·되돌리기 판단이
+// 모두 이 한 벌을 읽는다(자리의 집은 slotHome). revision은 이 화면이 아는 가장 높은 버전이다(편집 칸의 즐겨찾기 저장 등이 쓴다).
+export function screenSettings(settings: Settings, view: string, edit: Edit): Settings {
+  const presets = { ...settings.presets };
+  const next: Settings = { ...settings, revision: Math.max(settings.revision, edit.floor), viewPreset: view, presets };
+  const upper = tableHome(settings, view, edit, 'machine');
+  if (hasMachine(settings)) next.machine = upper;
+  else presets[settings.activePreset] = upper;
+  const lower = liveDraft(settings, view, edit, 'preset');
+  if (lower) presets[view] = mergeHome(presets[view], lower.home, 'preset');
+  return next;
+}
+
+// 표의 상태. dirty: 저장 전 변경이 있다. conflict: 고치던 자기 자리가 서버에서 바뀌었다(그 표만 — 변경안은 지우지 않는다).
+// catching: 이 화면이 한 쓰기의 응답보다 옛 설정을 들고 있다(다시 읽는 중). 이 동안에는 저장 본문을 만들지 않는다.
+export function tableStatus(settings: Settings, view: string, edit: Edit, kind: TableKind) {
+  const draft = edit[kind], dirty = draft !== null && dirtyOf(draft, kind);
+  const conflict = draft !== null && dirty && !pendingOf(settings, kind, view, draft)
+    && tableStamp(homeIn(settings, kind, view), kind) !== draft.base;
+  return { dirty, conflict, catching: settings.revision < edit.floor };
+}
+
+// 변경안 조작(stagePreset·clearPreset)이나 되돌리기 채우기를 화면 한 벌에 건 결과(after)에서, 자기 자리가 달라진 표의 한 벌을
+// 그 표의 변경안으로 받는다. event는 되돌리기로 채운 사건이다(달라진 표의 이력에만 적는다 — 표마다 자기 되돌리기만 든다).
+export function takeScreen(settings: Settings, view: string, edit: Edit, after: Settings, event?: SettingsEvent): { edit: Edit; touched: TableKind[] } {
+  const before = screenSettings(settings, view, edit), next = { ...edit }, touched: TableKind[] = [];
+  for (const kind of KINDS) {
+    const home = homeIn(after, kind, view);
+    if (tableStamp(home, kind) === tableStamp(homeIn(before, kind, view), kind)) continue;
+    const old = liveDraft(settings, view, edit, kind);
+    next[kind] = {
+      home, base: old?.base ?? tableStamp(homeIn(settings, kind, view), kind), on: homeName(settings, kind, view),
+      ...(old?.held ? { held: old.held } : {}), reverts: [...(old?.reverts ?? []), ...(event ? [event] : [])],
+    };
+    touched.push(kind);
+  }
+  return { edit: next, touched };
+}
+// 저장 성공: 그 표의 기준을 저장한 값으로 옮기고 되돌리기 이력을 비운다. 다른 표의 변경안·이력은 그대로다.
+export function savedEdit(edit: Edit, kind: TableKind, revision: number): Edit {
+  const draft = edit[kind];
+  return { ...edit, floor: Math.max(edit.floor, revision),
+    [kind]: draft && { ...draft, base: tableStamp(draft.home, kind), held: revision, reverts: [] } };
+}
+// 바꾸기 창에서 새 모델을 등록했다: 설정 버전만 올랐다.
+export const raiseFloor = (edit: Edit, revision: number): Edit => ({ ...edit, floor: Math.max(edit.floor, revision) });
+// 그 표의 변경안을 버린다.
+export const dropDraft = (edit: Edit, kind: TableKind): Edit => ({ ...edit, [kind]: null });
+
+export type TableSave =
+  | { ok: true; path: string; fields: Record<string, string> }
+  | { ok: false; code: 'server-too-old' | 'no-machine' | 'catching-up' | 'conflict' }
+  | { ok: false; code: 'cannot-clear'; roles: string[] };
+
+// 표의 저장 요청. 저장 줄마다 자기 표의 변경만 보낸다.
+// - 위 표: machine 칸이 있으면 machine-save(다섯 자리와 대체 후보 한 벌). 없으면 preset-save로 활성 프리셋에 아홉 자리 한 벌을
+//   보내되 네 자리는 서버에 저장된 값 그대로 싣는다(아래 표의 변경안은 싣지 않는다).
+// - 아래 표: preset-save로 보고 있는 프리셋에 보낸다. machine 칸이 있으면 네 자리만, 없으면 아홉 자리 한 벌이고 다섯 자리는
+//   그 프리셋에 저장된 값 그대로다(활성 프리셋 값도, 위 표의 변경안도 아니다).
+// 버전은 지금 읽은 설정의 버전이다. 이 화면이 방금 한 쓰기를 아직 다시 읽지 못했으면(catching-up) 만들지 않는다: 옛 설정으로 만든
+// 본문은 서버가 새 버전으로 받아 주면서 방금 저장한 다른 표의 값을 옛 값으로 되돌린다(machine 없는 설정 — 두 표가 한 프리셋에 쓴다).
+// 고치던 자기 자리가 서버에서 바뀌었으면(conflict) 만들지 않는다.
+export function tableSave(settings: Settings, view: string, edit: Edit, kind: TableKind, reason: string, runnerSlots: unknown): TableSave {
+  const status = tableStatus(settings, view, edit, kind);
+  if (status.catching) return { ok: false, code: 'catching-up' };
+  if (status.conflict) return { ok: false, code: 'conflict' };
+  const home = tableHome(settings, view, edit, kind);
+  if (kind === 'machine' && hasMachine(settings)) return machineSaveFields({ ...settings, machine: home }, settings, reason, runnerSlots);
+  return { ok: true, path: PRESET_SAVE_PATH, fields: {
+    preset: homeName(settings, kind, view), value: JSON.stringify(hasMachine(settings) ? presetSlots(home) : home),
+    revision: String(settings.revision), reason,
+  } };
+}
+
+// 비교 모드가 이 표의 편집을 잠그는가(서버 assertComparePresetMutable과 같은 판정: 비교 목록에 든 프리셋은 바꿀 수 없다).
+// 아래 표는 보고 있는 프리셋이 목록에 있을 때, 위 표는 machine 칸이 없고(다섯 자리가 프리셋 안) 활성 프리셋이 목록에 있을 때다.
+export function compareLocksTable(settings: Settings, kind: TableKind, view: string): boolean {
+  if (!settings.compare?.enabled) return false;
+  if (kind === 'machine') return !hasMachine(settings) && settings.compare.presets.includes(settings.activePreset);
+  return settings.compare.presets.includes(view);
 }

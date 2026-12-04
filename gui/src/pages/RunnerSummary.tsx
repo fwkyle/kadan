@@ -1,7 +1,7 @@
-import { useRef } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { fallbackLabels } from "../runner-draft";
 import { HARD_ROLE, SECRETARY_ROLE } from "../preset-draft";
-import { slotValue } from "../machine-draft";
+import { NO_EDIT, hasMachine, resolveView, screenSettings, slotValue, tableOf, type TableKind, type View } from "../machine-draft";
 import { originLine, type OriginSession } from "../launch-origin";
 import type { Choice, RunnersData, Settings } from "./Runners";
 
@@ -82,7 +82,73 @@ export function CommandButton({ data, role, label, cells }: { data: RunnersData;
   );
 }
 
-export function RunnerSummary({ data, live }: { data: RunnersData; live?: OriginSession[] | null }) {
+// 표 하나에 들어가는 역할 줄: 위 표(기계 공통)는 다섯 자리, 아래 표(업무 프리셋)는 네 자리. 순서는 서버가 준 역할 순서 그대로다.
+export const tableRoles = (data: RunnersData, kind: TableKind) =>
+  Object.entries(data.roles).filter(([role]) => tableOf(role) === kind);
+
+// 기계 공통 구역. 접힘이 기본이고, 접힌 줄에 다섯 자리 값을 한 줄로 보인다(펼치면 그 값은 표에 있어 줄에서는 숨긴다 — style.css).
+// settings는 화면이 쓰는 설정 한 벌(보고 있는 프리셋이 적힌 것)이다. forceOpen: 저장 전 변경이 있으면 접지 않는다.
+// 설정에 machine 칸이 없으면(아직 나누지 않음) 값은 활성 프리셋의 것이고, 펼친 안에 그 안내가 나온다(2026-12-04 [kyle] 시안 1A).
+export function MachineFold({ data, settings, forceOpen = false, children }: {
+  data: RunnersData; settings: Settings; forceOpen?: boolean; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const split = hasMachine(settings);
+  const values = tableRoles(data, "machine").map(([role, label]) => `${label} ${summaryCells(data, role, settings).value}`).join(" · ");
+  return (
+    <details className="machine-fold" open={open || forceOpen} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary onClick={(event) => { if (forceOpen) event.preventDefault(); }}>
+        <strong className="fold-title">기계 공통</strong>
+        {split ? <span className="slot-badge">이 맥 전체 한 벌</span> : (
+          <>
+            <span className="slot-badge">아직 나누지 않음</span>
+            <span className="slot-badge">{`활성 프리셋 ${settings.activePreset} 값`}</span>
+          </>
+        )}
+        <span className="fold-values">{values}</span>
+      </summary>
+      {split ? <p className="muted">프리셋을 바꿔도 그대로입니다. 슈퍼감독·감시 AI·시니어·설명 AI·비서.</p> : (
+        <p className="fold-notice">
+          <strong>기계 공통으로 아직 나누지 않았습니다.</strong>
+          {` 슈퍼감독·감시 AI·시니어·설명 AI·비서는 활성 프리셋 ${settings.activePreset}의 값을 씁니다. 프리셋을 전환하면 이 다섯 자리도 함께 바뀝니다. 나누기는 `}
+          <code>kadan runners migrate</code>로 합니다.
+        </p>
+      )}
+      {children}
+    </details>
+  );
+}
+
+// 업무 프리셋 구역의 머리: 제목, 볼 프리셋 고르기(보기만 바꾼다 — 활성 전환은 children의 단추로 따로 한다), 설명.
+// locked가 글이면 고르기를 잠그고 그 이유를 보인다(아래 표에 저장 전 변경이 있을 때).
+export function PresetHead({ settings, view, onView, locked = null, children }: {
+  settings: Settings; view: string; onView: (name: string) => void; locked?: string | null; children?: ReactNode;
+}) {
+  return (
+    <div className="preset-head">
+      <h3>업무 프리셋</h3>
+      <div className="preset-pick">
+        <select className="preset-view" aria-label="프리셋" value={view} disabled={locked !== null} onChange={(event) => onView(event.target.value)}>
+          {Object.entries(settings.presets).map(([name, preset]) => (
+            <option key={name} value={name}>
+              {`${name}${preset.label && preset.label !== name ? ` — ${preset.label}` : ""}${name === settings.activePreset ? " (활성)" : ""}`}
+            </option>
+          ))}
+        </select>
+        {children}
+        <span className="muted">업무마다 고르는 값입니다. 감독·작업자·검수자.</span>
+      </div>
+      {locked && <p className="muted preset-view-lock">{locked}</p>}
+    </div>
+  );
+}
+
+// 고르는 칸의 값(이름)을 보기 상태로: 활성 프리셋을 고르면 "활성 프리셋을 따라간다"(null)로 돌아간다.
+export const viewOf = (settings: Settings, name: string): View => (name === settings.activePreset ? null : { name });
+
+function SummaryTable({ data, settings, kind, live, commands = true }: {
+  data: RunnersData; settings: Settings; kind: TableKind; live?: OriginSession[] | null; commands?: boolean;
+}) {
   return (
     <div className="table-scroll runners-summary">
       <table>
@@ -94,15 +160,15 @@ export function RunnerSummary({ data, live }: { data: RunnersData; live?: Origin
           </tr>
         </thead>
         <tbody>
-          {Object.entries(data.roles).map(([role, label]) => {
-            const cells = summaryCells(data, role);
+          {tableRoles(data, kind).map(([role, label]) => {
+            const cells = summaryCells(data, role, settings);
             return (
               <tr key={role}>
                 <th>{label}</th>
                 <td>
                   <ValueCell cells={cells} />
                   <OriginLine live={live} role={role} />
-                  <CommandButton data={data} role={role} label={label} cells={cells} />
+                  {commands && <CommandButton data={data} role={role} label={label} cells={cells} />}
                 </td>
                 <td>
                   <NumberedList items={cells.fallbacks} empty={cells.note} />
@@ -113,5 +179,26 @@ export function RunnerSummary({ data, live }: { data: RunnersData; live?: Origin
         </tbody>
       </table>
     </div>
+  );
+}
+
+// 읽기 전용 화면(원격 보기·보관 값·준비 전): 편집 화면과 같은 배치(기계 공통 요약 줄 + 업무 프리셋 표)에 바꾸기·저장 줄·전환 단추가 없다.
+// 볼 프리셋은 고를 수 있다. 발령 명령 글은 서버가 활성 프리셋으로 만든 것이라, 활성이 아닌 프리셋을 볼 때는 아래 표에 단추를 두지 않는다.
+export function RunnerSummary({ data, live, view = null, onView }: {
+  data: RunnersData; live?: OriginSession[] | null; view?: View; onView?: (view: View) => void;
+}) {
+  const settings = data.settings!;
+  const name = resolveView(settings, view).name;
+  const screen = useMemo(() => screenSettings(settings, name, NO_EDIT), [settings, name]);
+  return (
+    <>
+      <MachineFold data={data} settings={screen}>
+        <SummaryTable data={data} settings={screen} kind="machine" live={live} />
+      </MachineFold>
+      <section className="preset-section">
+        <PresetHead settings={settings} view={name} onView={(next) => onView?.(viewOf(settings, next))} />
+        <SummaryTable data={data} settings={screen} kind="preset" live={live} commands={name === settings.activePreset} />
+      </section>
+    </>
   );
 }
