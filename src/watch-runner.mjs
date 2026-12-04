@@ -100,6 +100,9 @@ export {
 
 
 
+// 결정 목록을 이만큼 연속으로 못 읽으면 '모름' 경보를 낸다(원장 잠금 3주기 규칙과 같은 기준).
+const DECISION_UNREADABLE_CYCLES = 3;
+
 // 경보의 실행 키가 어느 업무 하나에 속하면 그 업무 키를 돌려준다(그 업무 글로 보내려고). 역할 단위 경보(실행 키 없음)나
 // 못 찾은 경우·여러 업무에 걸친 경우는 undefined → 기본 #브리핑.
 export function workKeyOfAlert(alert, identity, works) {
@@ -298,6 +301,9 @@ export async function runWatch({
   let toolDownAlert = null;
   // 감시 보고 저장소 정리가 연속으로 실패한 주기 수. 한 주기 실패는 알리지 않는다(원장 잠금 3주기 규칙과 같은 기준).
   let aiStoreFailures = 0;
+  // 결정 목록을 못 읽은 연속 주기 수와 첫 실패 이유. 1~2주기는 조용하고 3주기째부터 '모름' 경보 1회(읽히면 해소).
+  // 못 읽는 동안에도 답 대기 판정은 아무것도 빼지 않는다(2026-12-04: 옛 상주 감시기가 새 결정 행을 손상으로 버려 8시간 조용히 오탐).
+  let decisionFailures = 0, decisionFailureWhy = "";
   // 감시 AI가 인터넷 없음으로 실패한 연속 횟수(호출 대상별). 깨어 있는 동안 3번 이어질 때만 알린다(잠긴 규칙 3, 2026-10-07).
   const offlineFailures = new Map();
   const progressWatch = new ProgressWatch();
@@ -356,6 +362,12 @@ export async function runWatch({
       activeAlerts = seeded.active.filter(a => a.id !== 'machine:memory');
       processState = {processAlert: activeAlerts.find(a => a.id === 'process:memory') ?? null, normalCycles: 0};
       for (const [id, recipient] of seeded.recipients) if (id !== 'machine:memory') alertRecipients.set(id, recipient);
+      // 재시작 전에 발송한 결정 목록 경보가 해소 없이 남아 있으면 그 장애를 이어받는다: 실패 횟수를 문턱으로 시작해
+      // 실패가 이어지는 동안 경보가 후보에서 빠져 거짓 해소되거나 3주기 뒤 다시 발송되지 않게 한다.
+      // 해소는 결정 목록을 실제로 읽은 주기에서만 난다. 새 원장 읽기는 없다(위 seedAlertState 결과만 쓴다).
+      if (activeAlerts.some(a => a.id === "decisions:unreadable")) {
+        decisionFailures = Math.max(decisionFailures, DECISION_UNREADABLE_CYCLES);
+      }
       for (const a of activeAlerts) {
         if (a.held) pendingAlerts.set(a.id, a);
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
@@ -681,7 +693,13 @@ export async function runWatch({
     // 설명 AI는 대기열에 넣기까지만 이 순회에서 하고, AI 호출은 뒤에서 따로 돈다. 실패해도 감시를 멈추지 않는다.
     // 결정 목록은 순회마다 한 번만 읽는다. 설명 AI·답 대기 계산·감시AI 입력이 같은 결과를 쓴다. 못 읽으면 null(없음 []과 구분).
     let decisionsNow = null;
-    try { decisionsNow = decisionList(readDecisions()); } catch { decisionsNow = null; }
+    let decisionReadError = null;
+    try { decisionsNow = decisionList(readDecisions()); } catch (error) { decisionReadError = error; }
+    decisionFailures = decisionsNow === null ? decisionFailures + 1 : 0;
+    if (decisionsNow !== null) decisionFailureWhy = "";
+    else if (!decisionFailureWhy) {
+      decisionFailureWhy = String(decisionReadError?.message ?? "결정 목록 형식 아님").split("\n")[0].slice(0, 120);
+    }
     // 완전자율 스냅샷은 필요한 첫 결정에서 주기당 한 번만 만든다(실패도 캐시). 결정 수에 비례해 새로 읽는 것은 없다: 위에서 이미 읽은 결정 목록과 이 스냅샷 하나만 쓴다.
     let autopilotWingman, autopilotWingmanRead = false;
     const autopilotWingmanOnce = () => {
@@ -1046,6 +1064,10 @@ export async function runWatch({
       ...processAlerts,
       ...(observationError ? [] : stopHookAlerts),
       ...(hierarchyError ? [hierarchyError] : []),
+      // 앞 경보 복원(seed)이 끝난 뒤에만 낸다: 원장을 못 읽는 동안은 복원 전이라 같은 장애를 새로 본 것으로 판정해 다시 보내게 된다.
+      // 그동안은 ledger:unreadable이 상황을 알리고, 실패 횟수는 계속 센다(복원이 끝난 첫 주기에 문턱 이상이면 그 주기에 판정).
+      ...(alertsSeeded && decisionFailures >= DECISION_UNREADABLE_CYCLES
+        ? [{ id: "decisions:unreadable", kind: "모름", level: "AMBER", decisionError: decisionFailureWhy }] : []),
       ...sweepState.alerts,
       ...(aiStoreError ? [aiStoreError] : []),
       // 429 재개가 예약된 세션의 '한도' 경보는 새로 알리지 않는다. 다만 이미 알린 경보는 화면에 429가 남아 있는 동안
