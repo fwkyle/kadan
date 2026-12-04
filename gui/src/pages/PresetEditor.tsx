@@ -4,8 +4,8 @@ import {AppContext, ErrorMessage} from '../ui';
 import {HARD_ROLE, SECRETARY_ROLE, clearPreset, reasonFor, stagePreset} from '../preset-draft';
 import {changedRoles, effortProblems, emptyModelRoles} from '../runner-draft';
 import {
-  NO_EDIT, compareLocksTable, dropDraft, flatView, hasMachine, raiseFloor, resolveView, savedEdit, screenSettings, slotHome, slotValue,
-  tableOf, tableSave, tableStatus, takeScreen, type Edit, type TableKind, type View,
+  NO_EDIT, compareLocksTable, dropDraft, flatView, hasMachine, raiseFloor, resolveView, savedEdit, screenSettings,
+  slotHome, slotValue, tableOf, tableSave, tableStatus, takeScreen, type Edit, type TableKind, type View,
 } from '../machine-draft';
 import {EMPTY_EFFORT_NOTE} from '../effort-keep';
 import {RunnerForm} from './RunnerForm';
@@ -19,7 +19,8 @@ import type {Choice, RunnersData, Settings} from './Runners';
 
 // 어려운 일 작업자 자리의 값이 정해져 있는가(모델까지 골랐는가). 대체 후보 칸은 이때만 연다.
 // 자리의 집은 보고 있는 프리셋이다(slotHome — 따로 고르지 않았으면 활성 프리셋).
-export const hardReady = (draft: Settings) => Boolean((slotHome(draft, HARD_ROLE)?.roles[HARD_ROLE] as Choice | undefined)?.model);
+export const hardReady = (draft: Settings) =>
+  Boolean((slotHome(draft, HARD_ROLE)?.roles[HARD_ROLE] as Choice | undefined)?.model);
 
 // 어려운 일 작업자 자리: 비우면 작업자와 같은 값으로 띄운다. 값이 있어야 대체 후보를 둘 수 있고, 비우면 대체 후보도 함께 지운다.
 // 비우기도 저장 전까지는 변경안이다.
@@ -70,13 +71,16 @@ function useTableUi(initialOpen: string[]) {
   // 편집 칸을 여는 것만으로는 변경안이 바뀌지 않는다(열린 줄 이름만 따로 든다).
   const [open, setOpen] = useState<string[]>(initialOpen);
   const clear = () => { setReason(null); setError(null); setOpen([]); setReset(n => n + 1); };
-  return {reason, setReason, busy, setBusy, refused, setRefused, error, setError, warnings, setWarnings, reset, open, setOpen, clear};
+  return {
+    reason, setReason, busy, setBusy, refused, setRefused, error, setError, warnings, setWarnings, reset, open, setOpen, clear,
+  };
 }
 
 // 보고 있는 프리셋을 활성으로 전환한다(지금의 /runners/preset과 이유 칸). 보기만 바꾸는 고르기와 따로 둔 단추다.
 function ActivateForm({name, revision}: {name: string; revision: number}) {
   const context = useContext(AppContext);
-  const [reason, setReason] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const [reason, setReason] = useState(''), [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   return <form className="preset-activate" onSubmit={async event => {
     event.preventDefault();
     if (busy) return;
@@ -87,7 +91,8 @@ function ActivateForm({name, revision}: {name: string; revision: number}) {
     } catch (e) { setError(e instanceof Error ? e.message : '저장 실패'); }
     finally { setBusy(false); }
   }}>
-    <label>바꾸는 이유<input required maxLength={500} value={reason} disabled={busy} onChange={event => setReason(event.target.value)} /></label>
+    <label>바꾸는 이유<input required maxLength={500} value={reason} disabled={busy}
+      onChange={event => setReason(event.target.value)} /></label>
     <button disabled={busy}>활성으로 전환</button>
     <ErrorMessage error={error} />
   </form>;
@@ -97,7 +102,9 @@ function ActivateForm({name, revision}: {name: string; revision: number}) {
 // 네 자리. 표마다 변경안·충돌 판정·저장 줄이 따로이고, 저장 줄은 자기 표의 변경만 보낸다(판정은 machine-draft.ts의 "표 단위").
 // 설정에 machine 칸이 없으면(아직 나누지 않음) 위 표가 사는 곳은 활성 프리셋의 다섯 자리다. 새 서버 경로는 없다.
 // view: 아래 표가 보려는 프리셋(null이면 활성 프리셋). 화면(Runners)이 들고 있어 주기 새로고침·저장 뒤에도 유지된다.
-export function PresetEditor({data, settings, initialOpen = [], initialEdit = NO_EDIT, live, view = null, onView, runnerSlots}: {
+export function PresetEditor({
+  data, settings, initialOpen = [], initialEdit = NO_EDIT, live, view = null, onView, runnerSlots,
+}: {
   data: RunnersData; settings: Settings; initialOpen?: string[]; initialEdit?: Edit; live?: OriginSession[] | null;
   view?: View; onView?: (view: View) => void;
   // 대시보드 요약 응답의 runtime.runnerSlots(서버 단계). 옛 코드로 떠 있는 대시보드에는 기계 공통 저장을 보내지 않는다.
@@ -114,7 +121,9 @@ export function PresetEditor({data, settings, initialOpen = [], initialEdit = NO
   const screen = useMemo(() => screenSettings(settings, name, edit), [settings, name, edit]);
   // 편집 칸에 넘기는 한 벌(아홉 자리가 활성 프리셋 하나에 풀린 모양).
   const formView = useMemo(() => flatView(screen), [screen]);
-  const status = {machine: tableStatus(settings, name, edit, 'machine'), preset: tableStatus(settings, name, edit, 'preset')};
+  const status = {
+    machine: tableStatus(settings, name, edit, 'machine'), preset: tableStatus(settings, name, edit, 'preset'),
+  };
   const anyBusy = ui.machine.busy || ui.preset.busy, anyDirty = status.machine.dirty || status.preset.dirty;
   useEffect(() => {
     context.draft(id, anyDirty || anyBusy);
@@ -149,17 +158,22 @@ export function PresetEditor({data, settings, initialOpen = [], initialEdit = NO
   const registered = (role: string, fallback: boolean, choice: Choice, revision: number) => {
     setEdit(old => {
       const raised = raiseFloor(old, revision);
-      return fallback ? raised
-        : takeScreen(settings, name, raised, stagePreset(screenSettings(settings, name, raised), role, false, choice, 'add')).edit;
+      if (fallback) return raised;
+      const after = stagePreset(screenSettings(settings, name, raised), role, false, choice, 'add');
+      return takeScreen(settings, name, raised, after).edit;
     });
     if (!fallback && tableOf(role) === 'preset' && view === null) onView?.({name});
   };
-  const discard = (kind: TableKind) => { setEdit(old => dropDraft(old, kind)); ui[kind].clear(); ui[kind].setRefused(null); };
+  const discard = (kind: TableKind) => {
+    setEdit(old => dropDraft(old, kind)); ui[kind].clear(); ui[kind].setRefused(null);
+  };
   // 다시 읽기: 최신 설정을 새로 받아 오고 그 표에서 고치던 변경안은 버린다. 설정 파일은 건드리지 않는다.
   const reload = (kind: TableKind) => { invalidateResources(); discard(kind); };
   // 되돌리기: 그 변경이 바꾼 칸만 이전 값으로 변경안에 채운다(저장은 그 표의 '저장'을 눌러야 한다). 채워진 표의 이력에만 적힌다.
   const fillRevert = (event: SettingsEvent, apply: (draft: Settings) => Settings) => take(apply(screen), event);
-  const pick = (next: string) => { setEdit(old => dropDraft(old, 'preset')); ui.preset.clear(); onView?.(viewOf(settings, next)); };
+  const pick = (next: string) => {
+    setEdit(old => dropDraft(old, 'preset')); ui.preset.clear(); onView?.(viewOf(settings, next));
+  };
   const anyStuck = KINDS.some(kind => status[kind].conflict || ui[kind].refused !== null);
   // 최근 변경의 되돌리기 잠금. machine 칸이 없으면 비교 모드가 켜져 있는 동안 모두 끈다(보고 있는 프리셋이 비교 목록 안이든 밖이든).
   // machine 칸이 있으면 비교 잠금은 사건마다 갈린다(기계 공통 사건은 끄지 않는다): 되돌리기 판단(planRevert)이 프리셋 쪽 사건만 끈다.
@@ -188,10 +202,14 @@ export function PresetEditor({data, settings, initialOpen = [], initialEdit = NO
     const made = dirty ? tableSave(settings, name, edit, kind, reasonText, runnerSlots) : null;
     const refusal = !made || made.ok ? null : made.code === 'server-too-old' ? OLD_SERVER_NOTE
       : made.code === 'cannot-clear' ? `${made.roles.map(label).join('·')} 자리는 비울 수 없습니다` : null;
-    const blocked = frozen || catching || unpicked.length > 0 || problems.length > 0 || revertBlock !== null || !made?.ok;
+    const blocked = frozen || catching || unpicked.length > 0 || problems.length > 0 || revertBlock !== null
+      || !made?.ok;
     const toMachine = kind === 'machine' && split;
+    // 이 표의 값이 지금 발령에 쓰이는 값인가(위 표는 늘, 아래 표는 활성 프리셋을 볼 때).
+    const current = kind === 'machine' || name === settings.activePreset;
     const target = kind === 'machine' ? settings.activePreset : name;
-    const toggle = (role: string) => t.setOpen(old => old.includes(role) ? old.filter(r => r !== role) : [...old, role]);
+    const toggle = (role: string) =>
+      t.setOpen(old => old.includes(role) ? old.filter(r => r !== role) : [...old, role]);
     const submit = async () => {
       if (blocked || !made?.ok) return;
       t.setBusy(true); t.setError(null);
@@ -233,18 +251,19 @@ export function PresetEditor({data, settings, initialOpen = [], initialEdit = NO
                     ? (cells.seniors
                       ? <>
                         <div>지금: <List items={cells.seniors} empty="미설정" /></div>
-                        <div><strong>바꿀 값</strong> <span className="pending-mark">(저장 전)</span>: <List items={next.seniors ?? []} empty="미설정" /></div>
+                        <div><strong>바꿀 값</strong> <span className="pending-mark">(저장 전)</span>: <List
+                          items={next.seniors ?? []} empty="미설정" /></div>
                       </>
                       : <>{cells.value} → <strong>{next.value}</strong> <span className="pending-mark">(저장 전)</span></>)
                     : <ValueCell cells={cells} />}
-                    <OriginLine live={live} role={role} />
-                    {/* 발령 명령 글은 서버가 활성 프리셋으로 만든 것이다. 활성이 아닌 프리셋을 볼 때 아래 표에는 두지 않는다. */}
-                    {(kind === 'machine' || name === settings.activePreset)
-                      && <CommandButton data={data} role={role} label={roleLabel} cells={cells} />}</td>
+                    {/* 떠 있는 세션 줄과 발령 명령 글은 지금 쓰는 설정(활성 프리셋) 기준이다. 활성이 아닌 프리셋을 볼 때 아래 표에는 두지 않는다. */}
+                    {current && <OriginLine live={live} role={role} />}
+                    {current && <CommandButton data={data} role={role} label={roleLabel} cells={cells} />}</td>
                   <td>{listChanged
                     ? <>
                       <div>지금: <List items={cells.fallbacks} empty="없음" /></div>
-                      <div><strong>바꿀 값</strong> <span className="pending-mark">(저장 전)</span>: <List items={next.fallbacks} empty="없음" /></div>
+                      <div><strong>바꿀 값</strong> <span className="pending-mark">(저장 전)</span>: <List
+                        items={next.fallbacks} empty="없음" /></div>
                     </>
                     : <List items={cells.fallbacks} empty={cells.note} />}</td>
                   {/* '바꾸기'는 역할 칸이 아니라 오른쪽 끝 '편집' 칸에 둔다(2026-11-20 [kyle]). 펼침 편집·저장 흐름은 그대로다. */}
@@ -261,10 +280,12 @@ export function PresetEditor({data, settings, initialOpen = [], initialEdit = NO
                       <fieldset disabled={frozen}>
                         <legend>{roleLabel} 바꾸기</legend>
                         {/* 편집 칸에는 아홉 자리가 풀린 한 벌(flatView)을 넘긴다: 편집 칸은 활성 프리셋만 읽으면 된다. */}
-                        {role !== 'senior' && <RunnerForm key={`${t.reset}:${role}:base`} data={data} settings={formView}
-                          role={role} stage={stage} registered={registered} />}
-                        {role === HARD_ROLE && <HardSlot draft={screen} clear={() => take(clearPreset(screen, HARD_ROLE))} />}
-                        {role === SECRETARY_ROLE && <SecretarySlot draft={screen} clear={() => take(clearPreset(screen, SECRETARY_ROLE))} />}
+                        {role !== 'senior' && <RunnerForm key={`${t.reset}:${role}:base`} data={data}
+                          settings={formView} role={role} stage={stage} registered={registered} />}
+                        {role === HARD_ROLE && <HardSlot draft={screen}
+                          clear={() => take(clearPreset(screen, HARD_ROLE))} />}
+                        {role === SECRETARY_ROLE && <SecretarySlot draft={screen}
+                          clear={() => take(clearPreset(screen, SECRETARY_ROLE))} />}
                         {role !== SECRETARY_ROLE && (role !== HARD_ROLE || hardReady(screen)) && <RunnerForm
                           key={`${t.reset}:${role}:fallback`} data={data}
                           settings={formView} role={role} fallback stage={stage} registered={registered} />}
@@ -277,8 +298,10 @@ export function PresetEditor({data, settings, initialOpen = [], initialEdit = NO
           </tbody>
         </table>
       </div>
-      {dirty && <div className="runner-save-bar"><form className="runner-save-row" onSubmit={event => { event.preventDefault(); void submit(); }}>
-        <p className="save-title"><strong>{changed.length ? `바꾼 것 ${changed.length}줄` : '바꾼 것 있음'} — 아직 저장 전</strong></p>
+      {dirty && <div className="runner-save-bar"><form className="runner-save-row"
+        onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <p className="save-title"><strong>{changed.length
+          ? `바꾼 것 ${changed.length}줄` : '바꾼 것 있음'} — 아직 저장 전</strong></p>
         <button className="primary" disabled={blocked}>{t.busy ? '저장 중…' : '저장'}</button>
         <button type="button" disabled={t.busy} onClick={() => discard(kind)}>되돌리기</button>
         {toMachine
@@ -293,7 +316,8 @@ export function PresetEditor({data, settings, initialOpen = [], initialEdit = NO
         {revertBlock && <p className="save-warn">{revertBlock}</p>}
         {unpicked.length > 0 && <p className="save-warn">{unpicked.map(text => `${text}: 모델을 고르세요`).join(' · ')}</p>}
         {noEffort.length > 0 && <p className="save-warn">{noEffort.map(text => `${text}: 강도를 고르세요`).join(' · ')}</p>}
-        {emptyList.length > 0 && <p className="save-warn">{emptyList.map(text => `${text}: ${EMPTY_EFFORT_NOTE}`).join(' · ')}</p>}
+        {emptyList.length > 0
+          && <p className="save-warn">{emptyList.map(text => `${text}: ${EMPTY_EFFORT_NOTE}`).join(' · ')}</p>}
         <label className="save-reason">바꾸는 이유
           <input maxLength={500} value={t.reason ?? autoReason} disabled={t.busy}
             placeholder="비우면 바꾼 역할 이름으로 채웁니다" onChange={event => t.setReason(event.target.value)} />

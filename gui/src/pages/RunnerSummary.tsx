@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { fallbackLabels } from "../runner-draft";
 import { HARD_ROLE, SECRETARY_ROLE } from "../preset-draft";
-import { NO_EDIT, hasMachine, resolveView, screenSettings, slotValue, tableOf, type TableKind, type View } from "../machine-draft";
+import {
+  NO_EDIT, hasMachine, resolveView, screenSettings, slotValue, tableOf, type TableKind, type View,
+} from "../machine-draft";
 import { originLine, type OriginSession } from "../launch-origin";
 import type { Choice, RunnersData, Settings } from "./Runners";
 
@@ -94,7 +96,8 @@ export function MachineFold({ data, settings, forceOpen = false, children }: {
 }) {
   const [open, setOpen] = useState(false);
   const split = hasMachine(settings);
-  const values = tableRoles(data, "machine").map(([role, label]) => `${label} ${summaryCells(data, role, settings).value}`).join(" · ");
+  const values = tableRoles(data, "machine")
+    .map(([role, label]) => `${label} ${summaryCells(data, role, settings).value}`).join(" · ");
   return (
     <details className="machine-fold" open={open || forceOpen} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary onClick={(event) => { if (forceOpen) event.preventDefault(); }}>
@@ -128,12 +131,12 @@ export function PresetHead({ settings, view, onView, locked = null, children }: 
     <div className="preset-head">
       <h3>업무 프리셋</h3>
       <div className="preset-pick">
-        <select className="preset-view" aria-label="프리셋" value={view} disabled={locked !== null} onChange={(event) => onView(event.target.value)}>
-          {Object.entries(settings.presets).map(([name, preset]) => (
-            <option key={name} value={name}>
-              {`${name}${preset.label && preset.label !== name ? ` — ${preset.label}` : ""}${name === settings.activePreset ? " (활성)" : ""}`}
-            </option>
-          ))}
+        <select className="preset-view" aria-label="프리셋" value={view} disabled={locked !== null}
+          onChange={(event) => onView(event.target.value)}>
+          {Object.entries(settings.presets).map(([name, preset]) => {
+            const label = preset.label && preset.label !== name ? ` — ${preset.label}` : "";
+            return <option key={name} value={name}>{`${name}${label}${name === settings.activePreset ? " (활성)" : ""}`}</option>;
+          })}
         </select>
         {children}
         <span className="muted">업무마다 고르는 값입니다. 감독·작업자·검수자.</span>
@@ -146,8 +149,9 @@ export function PresetHead({ settings, view, onView, locked = null, children }: 
 // 고르는 칸의 값(이름)을 보기 상태로: 활성 프리셋을 고르면 "활성 프리셋을 따라간다"(null)로 돌아간다.
 export const viewOf = (settings: Settings, name: string): View => (name === settings.activePreset ? null : { name });
 
-function SummaryTable({ data, settings, kind, live, commands = true }: {
-  data: RunnersData; settings: Settings; kind: TableKind; live?: OriginSession[] | null; commands?: boolean;
+// current: 이 표의 값이 지금 발령에 쓰이는 값인가. 아니면(활성이 아닌 프리셋 보기) 떠 있는 세션 줄과 발령 명령 단추를 두지 않는다.
+function SummaryTable({ data, settings, kind, live, current = true }: {
+  data: RunnersData; settings: Settings; kind: TableKind; live?: OriginSession[] | null; current?: boolean;
 }) {
   return (
     <div className="table-scroll runners-summary">
@@ -167,8 +171,8 @@ function SummaryTable({ data, settings, kind, live, commands = true }: {
                 <th>{label}</th>
                 <td>
                   <ValueCell cells={cells} />
-                  <OriginLine live={live} role={role} />
-                  {commands && <CommandButton data={data} role={role} label={label} cells={cells} />}
+                  {current && <OriginLine live={live} role={role} />}
+                  {current && <CommandButton data={data} role={role} label={label} cells={cells} />}
                 </td>
                 <td>
                   <NumberedList items={cells.fallbacks} empty={cells.note} />
@@ -183,7 +187,7 @@ function SummaryTable({ data, settings, kind, live, commands = true }: {
 }
 
 // 읽기 전용 화면(원격 보기·보관 값·준비 전): 편집 화면과 같은 배치(기계 공통 요약 줄 + 업무 프리셋 표)에 바꾸기·저장 줄·전환 단추가 없다.
-// 볼 프리셋은 고를 수 있다. 발령 명령 글은 서버가 활성 프리셋으로 만든 것이라, 활성이 아닌 프리셋을 볼 때는 아래 표에 단추를 두지 않는다.
+// 볼 프리셋은 고를 수 있다. 떠 있는 세션 줄과 발령 명령 글은 활성 프리셋 기준이라, 활성이 아닌 프리셋을 볼 때는 아래 표에 두지 않는다.
 export function RunnerSummary({ data, live, view = null, onView }: {
   data: RunnersData; live?: OriginSession[] | null; view?: View; onView?: (view: View) => void;
 }) {
@@ -197,7 +201,8 @@ export function RunnerSummary({ data, live, view = null, onView }: {
       </MachineFold>
       <section className="preset-section">
         <PresetHead settings={settings} view={name} onView={(next) => onView?.(viewOf(settings, next))} />
-        <SummaryTable data={data} settings={screen} kind="preset" live={live} commands={name === settings.activePreset} />
+        <SummaryTable data={data} settings={screen} kind="preset" live={live}
+          current={name === settings.activePreset} />
       </section>
     </>
   );

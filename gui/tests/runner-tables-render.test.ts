@@ -198,6 +198,15 @@ test("S7 보기 전환: 활성이 아닌 프리셋 X를 고르면 아래 표는 
     // 발령 명령 글은 서버가 활성 프리셋으로 만든 것이라, 활성이 아닌 프리셋을 볼 때는 단추를 두지 않는다.
     assert.doesNotMatch(lower, /발령 명령 보기/);
     assert.match(lowerOf(editorOf(settings)), /발령 명령 보기/);
+    // 떠 있는 세션 줄도 같다: 그 세션들은 지금 쓰는 설정(활성 프리셋)으로 뜬 것이라 다른 프리셋의 값 아래에 두지 않는다. 위 표에는 남는다.
+    const live = [{ role: "w", profile: "worker", pidState: "match", launch: { source: "settings" } },
+      { role: "s", profile: "super", pidState: "match", launch: { source: "settings" } }];
+    const origins = (part: string) => [...part.matchAll(/class="origin"[^>]*>([^<]+)</g)].map(m => m[1]);
+    for (const shown of [editorOf(settings, { view: { name: "X" }, live }), render(React.createElement(RunnerSummary, { data: dataOf(settings), view: { name: "X" }, live }))]) {
+      assert.deepEqual(origins(lowerOf(shown)), [], String(machine));
+      assert.deepEqual(origins(upperOf(shown)), ["떠 있는 1개 · 설정 1"], String(machine));
+    }
+    assert.deepEqual(origins(lowerOf(editorOf(settings, { live }))), ["떠 있는 1개 · 설정 1"]);
     const summary = /<summary>[\s\S]*?<\/summary>/.exec(upperOf(html))?.[0] ?? "";
     assert.ok(summary.includes(machine ? "감시 AI codex / astra / high" : "감시 AI codex / terra / medium"), String(machine));
     // 연 편집 칸의 처음 값도 X의 값이다.

@@ -7,7 +7,9 @@ import type {Settings} from './Runners';
 
 // 프리셋 만들기(복사)·이름 바꾸기·삭제·내보내기·가져오기. 판정은 모두 서버(CLI와 같은 함수)가 한다.
 // onRenamed: 이름 바꾸기가 저장됐다(옛 이름, 새 이름). 같은 화면의 표가 보던 프리셋의 새 이름을 따라가는 데 쓴다.
-export function PresetManager({settings, onRenamed}: {settings: Settings; onRenamed?: (from: string, to: string) => void}) {
+export function PresetManager({settings, onRenamed}: {
+  settings: Settings; onRenamed?: (from: string, to: string) => void;
+}) {
   const context = useContext(AppContext);
   const names = Object.keys(settings.presets);
   const [reason, setReason] = useState(''), [busy, setBusy] = useState(false);

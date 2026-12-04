@@ -37,7 +37,8 @@ export const isMachineRole = (settings: { machine?: unknown }, role: string) => 
 // - 네 자리: 보고 있는 프리셋(viewPreset). 따로 고르지 않았으면 활성 프리셋이라 지금까지와 같다.
 export function slotHome(settings: Shape, role: string): SlotSet | undefined {
   if (isMachineRole(settings, role)) return settings.machine ?? undefined;
-  return settings.presets[MACHINE_ROLES.includes(role) ? settings.activePreset : (settings.viewPreset ?? settings.activePreset)];
+  const view = settings.viewPreset ?? settings.activePreset;
+  return settings.presets[MACHINE_ROLES.includes(role) ? settings.activePreset : view];
 }
 // 자리의 값(roles[자리]).
 export const slotValue = (settings: Shape, role: string): unknown => slotHome(settings, role)?.roles[role];
@@ -81,7 +82,8 @@ export function flatView(settings: Settings): Settings {
   const { fallback: _fallback, ...preset } = lower;
   const fallback = { ...others(lower.fallback), ...pick(upper.fallback, MACHINE_FALLBACK_ROLES) };
   return { ...rest, presets: { ...settings.presets, [settings.activePreset]: {
-    ...preset, roles: { ...others(preset.roles), ...pick(upper.roles, MACHINE_ROLES) }, ...(Object.keys(fallback).length ? { fallback } : {}),
+    ...preset, roles: { ...others(preset.roles), ...pick(upper.roles, MACHINE_ROLES) },
+    ...(Object.keys(fallback).length ? { fallback } : {}),
   } } };
 }
 
@@ -174,7 +176,8 @@ export function resolveView(settings: Settings, view: View): { name: string; los
 const homeName = (settings: Settings, kind: TableKind, view: string) =>
   kind === 'preset' ? view : hasMachine(settings) ? '' : settings.activePreset;
 function homeIn(settings: Settings, kind: TableKind, view: string): Home {
-  return kind === 'machine' && hasMachine(settings) ? (settings.machine as Home) : settings.presets[homeName(settings, kind, view)];
+  if (kind === 'machine' && hasMachine(settings)) return settings.machine as Home;
+  return settings.presets[homeName(settings, kind, view)];
 }
 
 // 표의 지문: 자기 자리의 값과 대체 후보만 본다. 프리셋 이름은 넣지 않는다(이름 바꾸기·활성 전환 뒤에도 값이 같으면 이어 쓴다).
@@ -182,8 +185,8 @@ function homeIn(settings: Settings, kind: TableKind, view: string): Home {
 const blank = (value: unknown) => value == null || (Array.isArray(value) && !value.length);
 export function tableStamp(home: SlotSet, kind: TableKind): string {
   const mine = owns(kind);
-  const part = (source: Record<string, unknown> | undefined) =>
-    Object.entries(source ?? {}).filter(([role, value]) => mine(role) && !blank(value)).sort(([a], [b]) => (a < b ? -1 : 1));
+  const part = (source: Record<string, unknown> | undefined) => Object.entries(source ?? {})
+    .filter(([role, value]) => mine(role) && !blank(value)).sort(([a], [b]) => (a < b ? -1 : 1));
   return JSON.stringify([part(home.roles), part(home.fallback)]);
 }
 
@@ -197,7 +200,9 @@ function mergeHome(server: Home, draft: Home, kind: TableKind): Home {
       if (mine(role)) out[role] = value;
       else if (theirs && Object.hasOwn(theirs, role)) out[role] = theirs[role];
     }
-    for (const [role, value] of Object.entries(theirs ?? {})) if (!mine(role) && !Object.hasOwn(out, role)) out[role] = value;
+    for (const [role, value] of Object.entries(theirs ?? {})) {
+      if (!mine(role) && !Object.hasOwn(out, role)) out[role] = value;
+    }
     return out;
   }
   const out: Home = { ...server, roles: merge(server.roles, draft.roles) };
@@ -246,7 +251,9 @@ export function tableStatus(settings: Settings, view: string, edit: Edit, kind: 
 
 // 변경안 조작(stagePreset·clearPreset)이나 되돌리기 채우기를 화면 한 벌에 건 결과(after)에서, 자기 자리가 달라진 표의 한 벌을
 // 그 표의 변경안으로 받는다. event는 되돌리기로 채운 사건이다(달라진 표의 이력에만 적는다 — 표마다 자기 되돌리기만 든다).
-export function takeScreen(settings: Settings, view: string, edit: Edit, after: Settings, event?: SettingsEvent): { edit: Edit; touched: TableKind[] } {
+export function takeScreen(
+  settings: Settings, view: string, edit: Edit, after: Settings, event?: SettingsEvent,
+): { edit: Edit; touched: TableKind[] } {
   const before = screenSettings(settings, view, edit), next = { ...edit }, touched: TableKind[] = [];
   for (const kind of KINDS) {
     const home = homeIn(after, kind, view);
@@ -284,12 +291,15 @@ export type TableSave =
 // 버전은 지금 읽은 설정의 버전이다. 이 화면이 방금 한 쓰기를 아직 다시 읽지 못했으면(catching-up) 만들지 않는다: 옛 설정으로 만든
 // 본문은 서버가 새 버전으로 받아 주면서 방금 저장한 다른 표의 값을 옛 값으로 되돌린다(machine 없는 설정 — 두 표가 한 프리셋에 쓴다).
 // 고치던 자기 자리가 서버에서 바뀌었으면(conflict) 만들지 않는다.
-export function tableSave(settings: Settings, view: string, edit: Edit, kind: TableKind, reason: string, runnerSlots: unknown): TableSave {
+export function tableSave(
+  settings: Settings, view: string, edit: Edit, kind: TableKind, reason: string, runnerSlots: unknown,
+): TableSave {
   const status = tableStatus(settings, view, edit, kind);
   if (status.catching) return { ok: false, code: 'catching-up' };
   if (status.conflict) return { ok: false, code: 'conflict' };
   const home = tableHome(settings, view, edit, kind);
-  if (kind === 'machine' && hasMachine(settings)) return machineSaveFields({ ...settings, machine: home }, settings, reason, runnerSlots);
+  if (kind === 'machine' && hasMachine(settings))
+    return machineSaveFields({ ...settings, machine: home }, settings, reason, runnerSlots);
   return { ok: true, path: PRESET_SAVE_PATH, fields: {
     preset: homeName(settings, kind, view), value: JSON.stringify(hasMachine(settings) ? presetSlots(home) : home),
     revision: String(settings.revision), reason,
