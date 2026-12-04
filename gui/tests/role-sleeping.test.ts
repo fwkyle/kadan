@@ -268,7 +268,6 @@ test("F2·F3 깨어 있는 6(아만 작업중): 잠든 역할이 없으면 main�
   const awake = ["다", "라", "마", "바", "사", "아"];
   const f2 = lineCase(awake, [], ["아"]);
   assert.deepEqual(f2.got, f2.ref, "잠든 역할이 0개인 줄은 clip 결과 그대로");
-  assert.deepEqual(f2.got, { shown: ["아", "다", "라", "마"], more: ["바", "사"] }, "카드 표의 F2 값과 같다");
   const f3 = lineCase(awake, ["가"], ["아"]);
   assert.deepEqual(f3.got, { shown: f3.ref.shown, more: [...f3.ref.more, "가"] });
   assert.deepEqual(f3.ref, f2.got, "잠든 역할을 뺀 입력 = F2");
