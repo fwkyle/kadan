@@ -493,7 +493,9 @@ export function explainAlertRoute(alert, routes, liveSessions, superRole, parent
     skipped.push(`${superRole}(super 세션 없음)`);
     return chosen('@user','user-fallback');
   };
-  if(alert.id.startsWith('idle:')||alert.id==='ledger:unreadable')return toSuper('supervisor');
+  // 원장·결정 목록을 못 읽은 경보는 같은 받는 쪽(최상위 슈퍼감독)이다.
+  const unreadable=['ledger:unreadable','decisions:unreadable'].includes(alert.id);
+  if(alert.id.startsWith('idle:')||unreadable)return toSuper('supervisor');
   if(alert.role){
     const key=routeKeyFor(alert.role,routes);
     if(key){

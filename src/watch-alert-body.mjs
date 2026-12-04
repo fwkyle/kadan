@@ -166,6 +166,10 @@ export function formatAlertBody(alert, now = null) {
     return `전달실패 ${alert.sourceBody} (수신자 ${alert.failedRecipient} 없음: ${alert.deliveryError})`;
   }
   if (alert.id === "hierarchy:unreadable") return "관계표 읽기 실패: 마지막 정상 관계 유지, 원본 설정 확인 필요";
+  if (alert.id === "decisions:unreadable") {
+    return `모름 결정 목록 (연속 읽기 실패: ${alert.decisionError || "이유 모름"}) — `
+      + "열린 결정의 답 대기를 못 세는 중이라 놀고 있음 오탐이 날 수 있음";
+  }
   if (alert.id === "ledger:unreadable") {
     return `모름 원장 (읽기 실패: ${alert.ledgerError})`;
   }
@@ -282,6 +286,7 @@ export function resolvedBody(alert) {
   if (alert.kind === "시작보고누락") {
     return `시작 보고 누락 - 해소됨 ${alert.role} / ${alert.taskId}`;
   }
+  if (alert.id === "decisions:unreadable") return "모름 결정 목록 - 해소됨(다시 읽힘)";
   if (alert.kind === "모름") {
     return `상태 확인 필요 - 해소됨${alert.session ? ` ${alert.session}` : ''} (작업 완료를 뜻하지 않음)`;
   }
