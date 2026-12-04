@@ -3,7 +3,8 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { KIND_LABEL, STATE_LABEL, systemSessions, type MapModel, type Unit, type UnitState } from "../strategy-map";
 import type { LiveSession } from "../status-band";
 import {
-  arrange, buildForest, clip, depotLine, fitText, flatten, harnessName, isBranch, isOpen, isRunning, layoutTree, LONE_KEY, shapeOf, staleKey, stateCounts, TREE,
+  arrange, buildForest, clipUnits, depotLine, fitText, flatten, harnessName, isBranch, isOpen, layoutTree, LONE_KEY,
+  shapeOf, staleKey, stateCounts, TREE,
   type Box, type Cell, type Count, type Forest, type Group, type MoreCell, type TreeNode,
 } from "../strategy-tree";
 
@@ -177,7 +178,8 @@ export function TreeList({ forest, model, sessions, fold, expanded, selected, on
   // 하위 없는 슈퍼감독 묶음(bundle)은 그림처럼 전부를 넘침 대상으로만 본다.
   const kids = (key: string, nodes: TreeNode[], bundle = false) => {
     const branches = bundle ? [] : nodes.filter(isBranch), leaves = (bundle ? nodes : nodes.filter((n) => !isBranch(n))).map((n) => n.unit);
-    const { shown, more, old, oldOpen } = bundle ? { ...clip(leaves, LIST_LIMIT, LIST_KEEP, expanded.has(key), isRunning), old: [], oldOpen: false }
+    const { shown, more, old, oldOpen } = bundle
+      ? { ...clipUnits(leaves, LIST_LIMIT, LIST_KEEP, expanded.has(key)), old: [], oldOpen: false }
       : arrange(leaves, key, LIST_LIMIT, LIST_KEEP, expanded);
     return <>{branches.map(node)}{shown.map(leaf)}
       {more.length > 0 && <button type="button" className="smt-more-row" onClick={() => onMore(key)}>{moreLabel(more.length)}</button>}

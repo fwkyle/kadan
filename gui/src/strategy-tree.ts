@@ -81,13 +81,26 @@ export function clip<T>(items: T[], limit: number, keep: number, all: boolean, f
   return all || ordered.length - cut <= limit - keep ? { shown: ordered, more: [] } : { shown: ordered.slice(0, cut), more: ordered.slice(cut) };
 }
 export const isRunning = (unit: Unit) => unit.state === "running";
+export const isSleeping = (unit: Unit) => unit.state === "sleeping";
+// 유닛 줄의 넘침(2026-12-04 [kyle], PR-4 검수 9cb8d7f6-1): 잠든 역할을 더한 것만으로 깨어 있는 역할의 순서·보임·묶음이
+// 달라지면 안 된다. 깨어 있는 역할만 clip에 넣어 잠든 역할이 없을 때와 같은 결과를 얻고, 잠든 역할은 늘 그 뒤에 둔다.
+// "더 보기"로 먼저 가는 것은 잠든 역할이다 — 깨어 있는 칸이 keep보다 적어 자리가 남을 때만 잠든 칸을 그만큼 보인다.
+// 그래서 깨어 있는 5 + 잠든 1처럼 깨어 있는 칸이 limit을 채운 줄은 5칸 뒤에 "+1 더 보기"가 붙는다.
+export function clipUnits(units: Unit[], limit: number, keep: number, all: boolean): { shown: Unit[]; more: Unit[] } {
+  const asleep = units.filter(isSleeping);
+  if (!asleep.length) return clip(units, limit, keep, all, isRunning);
+  const awake = clip(units.filter((u) => !isSleeping(u)), limit, keep, all, isRunning);
+  if (all || (!awake.more.length && units.length <= limit)) return { shown: [...awake.shown, ...asleep], more: [] };
+  const room = awake.more.length ? 0 : Math.max(0, keep - awake.shown.length);
+  return { shown: [...awake.shown, ...asleep.slice(0, room)], more: [...awake.more, ...asleep.slice(room)] };
+}
 // 감독 아래 한 줄의 순서(2026-11-23 [kyle]): 오래된 미확정은 살아 있는 작업자·검수자와 섞지 않고 줄 끝의 묶음 하나로 둔다.
 // 넘침("+N 더 보기") 셈에서도 뺀다. 묶음은 누르면 그 자리에 펼친다(expanded에 staleKey). 그림과 목록이 이 함수 하나를 같이 쓴다.
 export const isStale = (unit: Unit) => unit.state === "stale";
 export const staleKey = (key: string) => key + "\u0000stale";
 export function arrange(units: Unit[], key: string, limit: number, keep: number, expanded: ReadonlySet<string>) {
   const old = units.filter(isStale);
-  const { shown, more } = clip(units.filter((u) => !isStale(u)), limit, keep, expanded.has(key), isRunning);
+  const { shown, more } = clipUnits(units.filter((u) => !isStale(u)), limit, keep, expanded.has(key));
   return { shown, more, old, oldOpen: expanded.has(staleKey(key)) };
 }
 // 가지인가(감독 줄로 그린다) 잎인가(작업자·검수자 칸으로 그린다).
@@ -231,7 +244,7 @@ export function layoutTree(forest: Forest, { width, fold, expanded, depot, syste
   let lone: TreeLayout["lone"] = null;
   if (forest.lone.length) {
     const pitch = T.LONE_W + 8, perRow = Math.max(1, Math.floor((w + 8) / pitch)), limit = perRow * T.LONE_ROWS;
-    const { shown, more } = clip(forest.lone, limit, limit - 1, expanded.has(LONE_KEY), isRunning);
+    const { shown, more } = clipUnits(forest.lone, limit, limit - 1, expanded.has(LONE_KEY));
     const named = shown.map((unit) => ({ unit, name: nameLines(unit.role, "lone") }));
     const h = cellHeight(Math.max(1, ...named.map((c) => c.name.length)));
     const titleY = y, at = (i: number): Box => ({ x: (i % perRow) * pitch, y: titleY + 28 + Math.floor(i / perRow) * (h + 10), w: T.LONE_W, h });

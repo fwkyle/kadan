@@ -288,3 +288,69 @@ test("요약 줄과 범례(S6·S7): 'N 잠재움'과 범례의 잠재움은 0일
   assert.equal(pages[1], pages[0], "sleeping 칸이 없는 응답 = 잠든 역할이 0개인 응답");
   assert.equal(pages[2], pages[0], "sleeping: null도 같다");
 });
+
+// PR-4 1라운드 수정(검수 9cb8d7f6-1): 잠든 역할 때문에 줄이 넘쳐도 깨어 있는 역할의 순서·보임은 그대로다.
+// 기대값 표 F1(재현: 가·나는 잠듦, 다·라·마·바는 깨어 있고 바만 작업중)과 F7(좁은 목록)을 실제 그림으로 확인한다.
+const pickOrMore = (kind: string, prefix: string) => new RegExp(
+  `class="smt-pick smt-k-${kind}[^"]*"[^>]*title="(${prefix}-[^"]+)"`
+  + '|class="smt-more-row"[^>]*>(\\+\\d+ 더 보기)<', "g");
+const sleepLine = (awake: string[], asleep: string[], busy: string, expanded: string[] = []) => {
+  const names = [...asleep, ...awake];
+  const map = buildMap({
+    hierarchy: { "f-슈퍼": "@user", "f-감독": "f-슈퍼", ...Object.fromEntries(names.map((n) => [n, "f-감독"])) },
+    live: ["f-슈퍼", "f-감독", ...awake].map((r) => on(r, "claude")), alerts: null, held: {},
+    rows: [{ key: "f/1", owner: busy, bucket: "running", title: "t" }], stopped: asleep, sleeping: asleep,
+  });
+  const props = {
+    forest: buildForest(map.bases, false), model: map, sessions: [], fold: {}, expanded: new Set(expanded),
+    selected: null, depotKey: "depot", onSelect: () => {}, onFold: () => {}, onMore: () => {},
+  };
+  const wide = renderToStaticMarkup(React.createElement(TreeSvg, { ...props, width: 980 })) as string;
+  const narrow = renderToStaticMarkup(React.createElement(TreeList, props)) as string;
+  return {
+    // 넓은 그림: 작업자·검수자 칸과 "+N 더 보기" 칸을 그린 순서대로.
+    wide: [...wide.matchAll(/aria-label="(f-[^" ]+) · 작업자·검수자 ·[^"]*"|aria-label="(\+\d+ 더 보기: [^"]*)"/g)]
+      .map((m) => m[1] ?? m[2]),
+    // 좁은 목록: 작업자·검수자 줄과 "+N 더 보기" 줄을 그린 순서대로.
+    narrow: [...narrow.matchAll(pickOrMore("worker", "f"))].map((m) => m[1] ?? m[2]),
+  };
+};
+
+test("F1 재현: 잠든 2명 때문에 줄이 넘쳐도 깨어 있는 4칸은 이름순 그대로이고 잠든 2명만 '+2 더 보기'로 간다", () => {
+  const awake = ["f-다", "f-라", "f-마", "f-바"], asleep = ["f-가", "f-나"];
+  const line = sleepLine(awake, asleep, "f-바");
+  assert.deepEqual(line.wide, [...awake, "+2 더 보기: f-가, f-나"], "작업중인 f-바를 앞으로 옮기지 않는다");
+  // 잠든 역할을 뺀 입력의 그림과 깨어 있는 칸이 같다(원칙 1).
+  assert.deepEqual(line.wide.slice(0, 4), sleepLine(awake, [], "f-바").wide);
+  // F6: 펼치면 깨어 있는 역할 다음에 잠든 역할 순으로 전부 보인다.
+  assert.deepEqual(sleepLine(awake, asleep, "f-바", ["f-감독"]).wide, [...awake, ...asleep]);
+  // 좁은 목록은 8명까지 그대로 보이므로 이 줄은 넘치지 않는다: 깨어 있는 4 → 잠든 2.
+  assert.deepEqual(line.narrow, [...awake, ...asleep]);
+});
+
+test("F7 좁은 목록: 깨어 있는 7 + 잠든 2면 깨어 있는 7줄은 잠든 역할이 없을 때와 같고 잠든 2명만 '+2 더 보기'", () => {
+  const awake = ["f-다", "f-라", "f-마", "f-바", "f-사", "f-아", "f-자"], asleep = ["f-가", "f-나"];
+  const line = sleepLine(awake, asleep, "f-자");
+  assert.deepEqual(line.narrow, [...awake, "+2 더 보기"]);
+  assert.deepEqual(line.narrow.slice(0, 7), sleepLine(awake, [], "f-자").narrow, "잠든 역할을 뺀 목록과 같다");
+  assert.deepEqual(sleepLine(awake, asleep, "f-자", ["f-감독"]).narrow, [...awake, ...asleep], "펼치면 전부");
+});
+
+test("F7 좁은 목록의 하위 없는 슈퍼감독 묶음: 깨어 있는 7 + 잠든 2면 깨어 있는 7줄은 그대로, 잠든 2명만 '+2 더 보기'", () => {
+  const awake = ["g-다", "g-라", "g-마", "g-바", "g-사", "g-아", "g-자"], asleep = ["g-가", "g-나"];
+  const list = (sleeping: string[], expanded: string[] = []) => {
+    const map = buildMap({
+      hierarchy: Object.fromEntries([...awake, ...sleeping].map((n) => [n, "@user"])), alerts: null, held: {},
+      live: awake.map((r) => on(r, "claude")), rows: [{ key: "g/1", owner: "g-자", bucket: "running", title: "t" }],
+      stopped: sleeping, sleeping,
+    });
+    const html = renderToStaticMarkup(React.createElement(TreeList, {
+      forest: buildForest(map.bases, false), model: map, sessions: [], fold: {}, expanded: new Set(expanded),
+      selected: null, depotKey: "depot", onSelect: () => {}, onFold: () => {}, onMore: () => {},
+    })) as string;
+    return [...html.matchAll(pickOrMore("super", "g"))].map((m) => m[1] ?? m[2]);
+  };
+  assert.deepEqual(list([]), awake, "잠든 슈퍼감독이 없을 때: 8명 이하라 그대로");
+  assert.deepEqual(list(asleep), [...awake, "+2 더 보기"]);
+  assert.deepEqual(list(asleep, ["\u0000lone"]), [...awake, ...asleep], "펼치면 깨어 있는 역할 → 잠든 역할");
+});

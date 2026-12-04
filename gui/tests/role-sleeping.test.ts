@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildMap, LEGEND_STATES, runLabel, STATE_LABEL, visibleUnits, type MapInput } from "../src/strategy-map.ts";
-import { buildForest, harnessName, layoutTree, shapeOf, stateCounts } from "../src/strategy-tree.ts";
+import {
+  buildForest, clip, clipUnits, harnessName, isRunning, isSleeping, layoutTree, shapeOf, stateCounts,
+} from "../src/strategy-tree.ts";
 import { shownSupervisors, supervisorLife, supervisorRowClass } from "../src/status-band.ts";
 import type { Row } from "../src/types.ts";
 
@@ -224,4 +226,131 @@ test("S12 기존 상태 여덟 가지의 글자·순서는 그대로이고, 잠�
     ["running", "stuck", "stale", "dead", "stopped", "sleeping", "idle"]);
   assert.deepEqual(units.filter((u) => u.kind === "worker").map((u) => [u.role, u.state]),
     [["ㄱ", "running"], ["ㄴ", "stuck"], ["ㄷ", "dead"], ["ㄹ", "stopped"], ["ㅂ", "stale"], ["ㅁ", "sleeping"]]);
+});
+
+// ── PR-4 1라운드 수정(검수 9cb8d7f6-1) 기대값 표 F1~F7 ──
+// 원칙: (1) 잠든 역할을 뺀 입력의 결과(깨어 있는 역할의 순서·보임·묶음)는 잠든 역할이 없을 때의 clip 결과와 같다.
+// (2) 잠든 역할은 늘 깨어 있는 역할 뒤, 잠든 역할끼리는 이름순. (3) "더 보기"로 먼저 가는 것은 잠든 역할.
+// (4) 펼친 줄은 깨어 있는 역할 → 잠든 역할 순으로 전부. clip 자체는 고치지 않았다(기준값으로 쓴다).
+// 감독 한 명 아래의 작업자 줄. awake는 깨어 있는 이름, asleep은 잠든 이름, busy는 진행 카드를 든 이름.
+const lineInput = (awake: string[], asleep: string[], busy: string[]): MapInput => ({
+  hierarchy: { "판": "@user", "감독": "판", ...Object.fromEntries([...awake, ...asleep].map((n) => [n, "감독"])) },
+  alerts: null, held: {}, live: [on("판"), on("감독"), ...awake.map((n) => on(n))],
+  rows: busy.map((n, i) => row(`f/${i}`, n, "running")), stopped: asleep, sleeping: asleep,
+});
+const workersOf = (input: MapInput) => buildMap(input).bases[0].units.filter((u) => u.parent === "감독");
+const names = (result: { shown: { role: string }[]; more: { role: string }[] }) =>
+  ({ shown: result.shown.map((u) => u.role), more: result.more.map((u) => u.role) });
+// 실제 줄(잠든 역할 포함)과 기준(잠든 역할을 뺀 입력을 main의 clip에 넣은 값)을 같이 낸다.
+const OPEN = { fold: {}, expanded: new Set<string>(), depot: 0, system: 0 };
+const lineCase = (awake: string[], asleep: string[], busy: string[], limit = 5, keep = 4, all = false) => {
+  const awakeOnly = workersOf(lineInput(awake, [], busy));
+  assert.deepEqual(awakeOnly.map((u) => u.role).sort(), [...awake].sort(), "잠든 역할을 뺀 입력에는 그 역할이 지도에 없다");
+  return {
+    got: names(clipUnits(workersOf(lineInput(awake, asleep, busy)), limit, keep, all)),
+    ref: names(clip(awakeOnly, limit, keep, all, isRunning)),
+  };
+};
+
+test("F1 잠 가·나 + 깨 다·라·마·바*: 깨어 있는 4칸은 이름순 그대로 보이고 잠든 2명이 더 보기로 간다", () => {
+  const { got, ref } = lineCase(["다", "라", "마", "바"], ["가", "나"], ["바"]);
+  assert.deepEqual(got, { shown: ["다", "라", "마", "바"], more: ["가", "나"] });
+  assert.deepEqual(ref, { shown: ["다", "라", "마", "바"], more: [] }, "잠든 역할을 뺀 입력: 넘치지 않아 순서를 바꾸지 않는다");
+  // 실제 배치(buildMap → buildForest → layoutTree)에서도 같다.
+  const map = buildMap(lineInput(["다", "라", "마", "바"], ["가", "나"], ["바"]));
+  const line = layoutTree(buildForest(map.bases, false), { ...OPEN, width: 980 }).groups[0].rows
+    .find((r) => r.key === "감독")!;
+  assert.deepEqual(line.workers.map((c) => c.unit.role), ["다", "라", "마", "바"]);
+  assert.deepEqual(line.more?.units.map((u) => u.role), ["가", "나"]);
+});
+
+test("F2·F3 깨어 있는 6(아만 작업중): 잠든 역할이 없으면 main과 같고, 잠든 가를 더해도 깨어 있는 쪽은 그대로 + 가는 더 보기 맨 끝", () => {
+  const awake = ["다", "라", "마", "바", "사", "아"];
+  const f2 = lineCase(awake, [], ["아"]);
+  assert.deepEqual(f2.got, f2.ref, "잠든 역할이 0개인 줄은 clip 결과 그대로");
+  assert.deepEqual(f2.got, { shown: ["아", "다", "라", "마"], more: ["바", "사"] }, "카드 표의 F2 값과 같다");
+  const f3 = lineCase(awake, ["가"], ["아"]);
+  assert.deepEqual(f3.got, { shown: f3.ref.shown, more: [...f3.ref.more, "가"] });
+  assert.deepEqual(f3.ref, f2.got, "잠든 역할을 뺀 입력 = F2");
+});
+
+test("F4 깨어 있는 5(사만 작업중) + 잠 가: main의 5칸을 그대로 두고 '+1'만 붙는다", () => {
+  const { got, ref } = lineCase(["다", "라", "마", "바", "사"], ["가"], ["사"]);
+  assert.deepEqual(got, { shown: ["다", "라", "마", "바", "사"], more: ["가"] });
+  assert.deepEqual(ref, { shown: ["다", "라", "마", "바", "사"], more: [] });
+  // 그림 폭 980에서는 한 줄에 다섯 칸이라 "+1 더 보기" 칸은 다음 줄 첫 자리로 내려간다(그림 밖으로 넘치지 않는다).
+  const map = buildMap(lineInput(["다", "라", "마", "바", "사"], ["가"], ["사"]));
+  const layout = layoutTree(buildForest(map.bases, false), { ...OPEN, width: 980 });
+  const line = layout.groups[0].rows.find((r) => r.key === "감독")!;
+  assert.equal(layout.cols, 5);
+  assert.equal(line.more!.x, line.workers[0].x);
+  assert.ok(line.more!.y > line.workers[4].y);
+  assert.ok(line.workers.every((c) => c.x + c.w <= layout.width) && line.more!.x + line.more!.w <= layout.width);
+});
+
+test("F5·F6 넘치지 않는 줄은 깨어 있는 역할 → 잠든 역할 순으로 전부, 펼친 줄도 같다", () => {
+  const f5 = lineCase(["다", "라"], ["가", "나"], ["라"]);
+  assert.deepEqual(f5.got, { shown: ["다", "라", "가", "나"], more: [] });
+  const f6 = lineCase(["다", "라", "마", "바"], ["가", "나"], ["바"], 5, 4, true);
+  assert.deepEqual(f6.got, { shown: ["다", "라", "마", "바", "가", "나"], more: [] });
+});
+
+test("F7 하위 역할 없는 슈퍼감독 줄: 잠든 슈퍼감독 때문에 넘쳐도 깨어 있는 슈퍼감독의 순서·보임은 그대로", () => {
+  // 그림 폭 620이면 한 줄 3칸 × 2줄 = limit 6, keep 5. 깨어 있는 5(ㅂ만 자기 카드로 작업중) + 잠든 2.
+  const awake = ["ㄷ-슈퍼", "ㄹ-슈퍼", "ㅁ-슈퍼", "ㅂ-슈퍼", "ㅅ-슈퍼"], asleep = ["ㄱ-슈퍼", "ㄴ-슈퍼"];
+  const input = (sleeping: string[]): MapInput => ({
+    hierarchy: Object.fromEntries([...awake, ...sleeping].map((n) => [n, "@user"])), alerts: null, held: {},
+    live: awake.map((n) => on(n)), rows: [row("f/1", "ㅂ-슈퍼", "running")], stopped: sleeping, sleeping,
+  });
+  const loneOf = (sleeping: string[], expanded: string[] = []) => {
+    const lone = layoutTree(buildForest(buildMap(input(sleeping)).bases, false),
+      { ...OPEN, width: 620, expanded: new Set(expanded) }).lone!;
+    return { shown: lone.cells.map((c) => c.unit.role), more: lone.more?.units.map((u) => u.role) ?? [] };
+  };
+  assert.deepEqual(loneOf([]), { shown: awake, more: [] }, "잠든 슈퍼감독이 없을 때: 6칸 이하라 그대로");
+  assert.deepEqual(loneOf(asleep), { shown: awake, more: asleep }, "깨어 있는 5칸은 그대로, 잠든 2명만 더 보기");
+  assert.deepEqual(loneOf(asleep, ["\u0000lone"]), { shown: [...awake, ...asleep], more: [] }, "펼치면 전부");
+  // 깨어 있는 6(limit을 채움) + 잠든 1: 6칸 뒤에 "+1 더 보기"가 붙어 셋째 줄이 생긴다.
+  const six = [...awake, "ㅇ-슈퍼"];
+  const map = buildMap({ ...input(["ㄱ-슈퍼"]), hierarchy: Object.fromEntries([...six, "ㄱ-슈퍼"].map((n) => [n, "@user"])),
+    live: six.map((n) => on(n)) });
+  const lone = layoutTree(buildForest(map.bases, false), { ...OPEN, width: 620 }).lone!;
+  assert.deepEqual([lone.cells.map((c) => c.unit.role), lone.more!.units.map((u) => u.role)], [six, ["ㄱ-슈퍼"]]);
+  assert.equal(new Set([...lone.cells, lone.more!].map((c) => c.y)).size, 3);
+});
+
+test("F 원칙 표: 깨어 있는 0~7 × 잠든 0~3 × 작업중 자리 × 펼침 × 줄 종류 — 깨어 있는 쪽은 clip 그대로, 잠든 쪽은 늘 뒤", () => {
+  const A = ["다", "라", "마", "바", "사", "아", "자"], Z = ["가", "나", "더"];
+  let cases = 0;
+  for (const [limit, keep] of [[5, 4], [8, 6], [6, 5]]) for (let n = 0; n <= 7; n++) for (let z = 0; z <= 3; z++)
+    for (const busy of [[], A.slice(0, 1), A.slice(n - 1, n), A.slice(0, n)]) for (const all of [false, true]) {
+      if (n + z === 0) continue;
+      const awake = A.slice(0, n), asleep = Z.slice(0, z), label = JSON.stringify({ limit, keep, n, z, busy, all });
+      const working = busy.filter((b) => awake.includes(b));
+      const units = workersOf(lineInput(awake, asleep, working)), got = clipUnits(units, limit, keep, all);
+      const ref = names(clip(workersOf(lineInput(awake, [], working)), limit, keep, all, isRunning));
+      const awakeOf = (list: typeof units) => list.filter((u) => !isSleeping(u)).map((u) => u.role);
+      // (1) 깨어 있는 역할의 순서·보임·묶음은 잠든 역할을 뺀 입력의 clip 결과와 같다.
+      assert.deepEqual({ shown: awakeOf(got.shown), more: awakeOf(got.more) }, ref, label);
+      // (2) 보이는 칸에서도 더 보기에서도 잠든 역할은 깨어 있는 역할 뒤, 잠든 역할끼리는 이름순.
+      for (const list of [got.shown, got.more]) {
+        const firstAsleep = list.findIndex(isSleeping);
+        assert.ok(firstAsleep < 0 || list.slice(firstAsleep).every(isSleeping), label);
+      }
+      assert.deepEqual([...got.shown, ...got.more].filter(isSleeping).map((u) => u.role), asleep, label);
+      // (3) 잠든 칸이 하나라도 보이면 깨어 있는 역할은 더 보기에 없다.
+      if (got.shown.some(isSleeping)) assert.equal(got.more.some((u) => !isSleeping(u)), false, label);
+      // (4) 펼치면 전부 보인다. 어느 경우에도 빠지거나 겹치는 역할이 없다.
+      if (all) assert.equal(got.more.length, 0, label);
+      assert.equal(new Set([...got.shown, ...got.more].map((u) => u.role)).size, units.length, label);
+      assert.equal(got.shown.length + got.more.length, units.length, label);
+      if (z === 0) assert.deepEqual(names(got), ref, label);
+      cases++;
+    }
+  assert.ok(cases > 500, String(cases));
+  // 표에 없는 조합에서 정한 규칙: 깨어 있는 칸이 keep보다 적으면 남는 자리만큼만 잠든 칸을 보인다.
+  assert.deepEqual(lineCase(["다", "라"], ["가", "나", "더", "러"], []).got,
+    { shown: ["다", "라", "가", "나"], more: ["더", "러"] });
+  assert.deepEqual(lineCase([], ["가", "나", "더", "러", "머", "버"], []).got,
+    { shown: ["가", "나", "더", "러"], more: ["머", "버"] });
 });
