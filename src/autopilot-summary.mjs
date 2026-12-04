@@ -87,7 +87,8 @@ export function summarizeAutopilot({start, phase, endedAt, entries, decisionEven
   const startMs = Date.parse(start.t);
   const inWindow = e => { const ms = Date.parse(e.t); return ms >= startMs && ms <= endedAt; };
   // 취소한 쪽이 슈퍼인지: 이름 규칙 또는 그 구간 원장의 최신 start 프로필 super(원장은 이미 읽은 entries를 쓴다).
-  const profiles = () => superProfiles(entries);
+  let table = null;
+  const profiles = () => (table ??= superProfiles(entries)); // 취소 건마다 원장을 다시 훑지 않게 한 번만 만든다
   const decisions = countDecisions(decisionEvents, startMs, endedAt, by => isSupervisorActor(by, profiles));
   // AI 역할의 restart(stop+restart:true)와 감시기·대시보드 재시작(revive reason=restart 성공). 대시보드 재시작의 stop 줄(reason infra-restart)은 revive 줄과 겹치므로 세지 않는다.
   const restarts = entries.filter(e => inWindow(e) && ((e?.kind === 'stop' && e.restart === true && e.reason !== 'infra-restart') || (e?.kind === 'revive' && e.reason === 'restart' && e.result === 'started'))).length;
