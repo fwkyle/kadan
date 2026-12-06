@@ -259,7 +259,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | `…items[].waiting` | 객체 \| null | 아래 세 칸 | `null` | 이 업무가 지금 기다리는 것 한 칸. 값의 뜻·우선순위는 "기다리는 것 — `waiting`" |
 | `…items[].waiting.kind` | 코드 | `"user-answer"` | 늘 있음 | `user-answer` · `user-turn` · `merge` · `deploy` · `verify` · `external` |
 | `…items[].waiting.label` | 글자(120자까지) | `"로그인 문구 A/B"` | 늘 있음 | 기다리는 것을 설명하는 한 줄. `user-turn`은 `내 차례` |
-| `…items[].waiting.since` | 시각 \| null | `"2026-12-02T03:50:00.000Z"` | 늘 있음 | 기다리기 시작한 시각 |
+| `…items[].waiting.since` | 시각 \| null | `"2026-12-02T03:50:00.000Z"` | 계산 값의 원본 시각을 못 읽을 때만 `null` | 기다리기 시작한 시각 |
 | `…items[].note` | 객체 \| null | 아래 세 칸 | `null` | '왜'(감독 기록). **`round`가 4 이상이고 지금 진행 기록이 비어 있지 않을 때만** 값이 있다. 기준은 카단이 적용하므로 받는 쪽은 `null`이 아니면 그린다 |
 | `…items[].note.text` | 글자(220자까지) | `"수정 exec-88881111 발령, 범위는 판정표 3건"` | 늘 있음 | 지금 진행 기록(`work update --progress`). 라운드 창구 `notes`의 마지막 줄과 같은 기록이다 |
 | `…items[].note.at` | 시각 | `"2026-12-02T04:11:00.000Z"` | 늘 있음 | 그 진행 기록을 적은 시각 |
@@ -417,7 +417,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 
 ### 예시
 
-목록 예시와 같은 시각·같은 자료다(`app/work-login`). 줄이지 않은 전체 응답이다. 다만 `work.waiting`은 열린 결정이 걸리지 않은 자료의 값(`null`)을 보인다(목록 예시는 결정 `d-0001`이 이 업무에 걸려 있다).
+목록 예시와 같은 시각·같은 자료다(`app/work-login`). 줄이지 않은 전체 응답이다.
 
 ```json
 {
@@ -429,7 +429,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
               {"role": "app-작업자", "session": "kadan-app-작업자"},
               {"role": "app-검수자", "session": "kadan-app-검수자"},
               {"role": "app-검수자-2", "session": "kadan-app-검수자-2"}],
-    "waiting": null},
+    "waiting": {"kind": "user-answer", "label": "로그인 문구 A/B", "since": "2026-12-02T03:50:00.000Z"}},
   "showNotes": true,
   "rounds": [
     {"number": 1, "steps": [

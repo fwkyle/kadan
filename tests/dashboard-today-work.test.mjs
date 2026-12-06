@@ -248,6 +248,9 @@ function docExample(r) {
   r.progress(day('04:11', D2), work, '수정 exec-88881111 발령, 범위는 판정표 3건', {nextAction: '수정 완료 통지 뒤 재검수 연결'});
   return {work, listSessions: () => [{session: `kadan-${WORKER}`, pid: 4242, alive: true}], now: day('04:17', D2)};
 }
+// 문서 예시의 열린 결정 한 건(목록 예시의 d-0001). 이 업무에 걸려 있어 waiting은 user-answer다.
+const docDecisions = () => [{id: 'd-0001', work: 'app/work-login', card: null, status: 'open', to: '@user',
+  question: '로그인 문구 A/B', requestedBy: SUP, at: day('03:50', '2026-12-02')}];
 // 문서 2절의 예시 JSON 블록(업무 라운드 창구 절 아래 첫 json 블록).
 function docJson() {
   const text = fs.readFileSync(new URL('../docs/today-panel-api.md', import.meta.url), 'utf8');
@@ -258,7 +261,7 @@ function docJson() {
 
 test('today-work 문서 2절 예시: 같은 자료의 전체 응답이 문서의 예시 JSON과 통째로 같다', t => {
   const r = rig(t), {work, listSessions, now} = docExample(r);
-  const body = r.observe(now, work, {listSessions});
+  const body = r.observe(now, work, {listSessions, readDecisions: docDecisions});
   assert.deepEqual(JSON.parse(JSON.stringify(body)), docJson());
   assert.deepEqual(Object.keys(body), ['collectedAt', 'work', 'showNotes', 'rounds', 'notes', 'notesTotal']);
   assert.deepEqual(Object.keys(body.work),
@@ -271,12 +274,13 @@ test('today-work 문서 2절 예시: 같은 자료의 전체 응답이 문서의
 test('today-work 목록 창구와 같은 값: 같은 업무의 key·title·state·owner·openedAt·round·stage·roles (메모 §6-10)', t => {
   const r = rig(t), {work, listSessions, now} = docExample(r);
   t.mock.timers.setTime(Date.parse(now));
-  const read = r.reader({listSessions});
+  const read = r.reader({listSessions, readDecisions: docDecisions});
   const item = read(urlOf('today', 'project', r.repo)).open.items.find(entry => entry.key === work);
   const detail = read.work(urlOf('today-work', 'work', work));
-  const common = ['key', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'roles'];
+  const common = ['key', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'roles', 'waiting'];
   assert.deepEqual(pick(detail.work, ...common), pick(item, ...common));
   assert.deepEqual(pick(item, 'round', 'state', 'owner'), [4, 'running', SUP]);
+  assert.deepEqual(item.waiting, {kind: 'user-answer', label: '로그인 문구 A/B', since: day('03:50', '2026-12-02')});
   // 목록의 note는 감독 기록의 마지막 줄과 같은 기록이다.
   assert.deepEqual([item.note.text, item.note.at, item.note.by], pick(detail.notes.at(-1), 'text', 'at', 'by'));
 });

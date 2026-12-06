@@ -27,9 +27,18 @@ function listUrl(project) { return urlWith('today', 'project', project); }
 function workUrl(key) { return urlWith('today-work', 'work', key); }
 const NOW = Date.parse('2026-12-02T04:17:00.000Z');
 
+// 격리 홈의 quickstart.json에 닫힌 포트(운영 8790이 아님)를 적는다. 이 시험의 CLI·판독기는 대시보드에 요청하지 않지만,
+// 혹시 요청이 나가도 운영이 아니라 닫힌 포트로 가서 실패하게 한다. 포트는 자식 프로세스가 열었다 닫은 임시 포트다.
+function writeClosedPort(home) {
+  const probe = "const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;"
+    + "s.close(()=>console.log(p));});";
+  const port = Number(spawnSync(process.execPath, ['-e', probe], {encoding: 'utf8'}).stdout);
+  assert.ok(port > 0 && port !== 8790, `닫힌 포트: ${port}`);
+  fs.writeFileSync(path.join(home, 'quickstart.json'), JSON.stringify({port}));
+}
 function setup(keys = ['repo/w1']) {
   const home = tmp('home'), repo = tmp('repo');
-  createDatabase(home);writeStorageMarker(home, 'sqlite');
+  createDatabase(home);writeStorageMarker(home, 'sqlite');writeClosedPort(home);
   const store = new WorkStore(home);
   for (const key of keys) {
     store.create({key, title: `t ${key}`, goal: 'g', scope: 's', acceptance: 'a', owner: SUP, repoPath: repo});
