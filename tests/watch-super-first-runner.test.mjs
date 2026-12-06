@@ -43,12 +43,12 @@ const starts = [W, BOSS, SUP, OW, OBOSS].map((role, i) => ({
 const IDLE = '⏺ 결과를 기다립니다.\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on';
 const HANDOFF = '슈퍼가 15분 안에 풀지 못해 넘김', GONE = '슈퍼 세션이 없어 넘김';
 
-async function world() {
+async function world({discord = true, messageIds = ['M1']} = {}) {
   resetDiscordBlock();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-super-first-'));
   const home = path.join(dir, 'home'), logFile = path.join(dir, 'requests.jsonl');
   fs.mkdirSync(home);
-  const reply = JSON.stringify([{status: 200, body: {id: 'M1', channel_id: 'C1'}}]);
+  const reply = JSON.stringify(messageIds.map(id => ({status: 200, body: {id, channel_id: 'C1'}})));
   const child = spawn(process.execPath, [helper, logFile, reply], {stdio: ['ignore', 'pipe', 'inherit']});
   live.push(child);
   const port = await new Promise(resolve => {
@@ -58,7 +58,9 @@ async function world() {
   const hook = `http://127.0.0.1:${port}/api/webhooks/111/FAKETOKEN-abc123`;
   fs.writeFileSync(envFile, `DISCORD_WEBHOOK_URL=${hook}\nDISCORD_USER_ID="424242424242"\n`);
   for (const k of ENV) saved[k] = process.env[k];
-  process.env.KADAN_NOTIFY = ''; process.env.KADAN_NOTIFY_ENV_FILE = envFile; process.env.KADAN_HOME = home;
+  process.env.KADAN_NOTIFY = ''; process.env.KADAN_HOME = home;
+  // discord=false: 디코 설정이 없어 맥 시스템 알림(osascript 가짜)으로만 간다.
+  process.env.KADAN_NOTIFY_ENV_FILE = discord ? envFile : path.join(dir, 'missing.env');
   const requests = () => (fs.existsSync(logFile)
     ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
   // kyle에게 새로 올라간 글(고치기 제외)과 고쳐 쓴 글.
@@ -66,16 +68,19 @@ async function world() {
   const edits = () => requests().filter(q => /\/messages\//u.test(q.url)).map(q => JSON.parse(q.body).content);
   const mailbox = new Mailbox(home, SECRETARY);
   const copies = () => mailbox.list({all: true});
-  return {posts, edits, copies, mailbox, entries: [...starts]};
+  const editedIds = () => requests().filter(q => /\/messages\//u.test(q.url)).map(q => q.url.split('/').at(-1));
+  return {posts, edits, editedIds, copies, mailbox, entries: [...starts], attempts: [], system: []};
 }
 
 // stuck(minute): 그 분에 계정 창에 멈춘 역할들. dead(minute): 그 분에 세션이 없는 역할들. generic(minute): 일반 선택 창에 멈춘 역할들.
 // failSuper: 슈퍼 창에 글을 못 넣음(true거나 분을 받는 함수). receiptFail: 슈퍼 창에는 들어갔고 영수증만 실패. preSendThrow: 전송 전 검사가 던짐.
-// ledgerFail(minute): 그 분에 원장을 못 읽음.
+// ledgerFail(minute): 그 분에 원장을 못 읽음. osFails(minute, message): 맥 알림 실패. stampOffset(row): 원장 시각이 순회 시각보다 늦게 찍힘(ms).
+// failRecord(row): 그 행의 원장 쓰기 실패.
 async function run(w, opts) {
   const {from = 0, until, hierarchy = null, tree = parents} = opts;
   const {stuck = () => [], dead = () => [], generic = () => [], failSuper = false, receiptFail = false} = opts;
-  const {preSendThrow = () => false, ledgerFail = () => false} = opts;
+  const {preSendThrow = () => false, ledgerFail = () => false, osFails = () => false} = opts;
+  const {stampOffset = () => 0, failRecord = () => false} = opts;
   let minute = from;
   const records = [], sent = [];
   const controller = new AbortController();
@@ -107,8 +112,21 @@ async function run(w, opts) {
       if (role === SUP && receiptFail) throw Object.assign(new Error('영수증 실패(시험)'), {delivery: 'sent'});
     },
     holdTracker: {beginCycle() {}, endCycle() {}, isHeld: () => false, alerts: () => []},
-    record: e => { records.push({...e, minute}); w.entries.push({...e, t: stamp(minute)}); },
-    spawn: () => ({status: 0, stdout: ''}), print: () => {},
+    record: e => {
+      if (failRecord(e)) throw new Error('원장 쓰기 실패(시험)');
+      records.push({...e, minute});
+      w.entries.push({...e, t: new Date(Date.parse(stamp(minute)) + stampOffset(e)).toISOString()});
+    },
+    spawn: (bin, args) => {
+      if (bin === 'osascript') {
+        const message = args.join(' ');
+        w.attempts.push({minute, message});
+        if (osFails(minute, message)) return {status: 1, stdout: ''};
+        w.system.push({minute, message});
+      }
+      return {status: 0, stdout: ''};
+    },
+    print: () => {},
     sleep: async () => { if (++minute >= until) controller.abort(); }});
   const bundle = records.filter(e => e.kind === 'alert' && e.id === ACCOUNT_USER_ALERT_ID);
   const toSuper = sent.filter(m => m.role === SUP && /계정 창에서 멈춘 역할/u.test(m.message));
@@ -400,4 +418,82 @@ test('R7 상위 부재로 kyle까지 간 일반 감독의 놀고 있음은 사�
   assert.equal(idlePosts().length, 2, 'kyle 알림은 그대로');
   const copies = w.copies().filter(c => /놀고 있음/u.test(w.mailbox.read(c.mailId).body));
   assert.equal(copies.length, 1, '최상위 감독의 놀고 있음은 사본이 늘지 않는다');
+});
+
+// ---- 2라운드 수정(감독 카드 exec-e8b14aa1): 3중 실패 유실, 묶음이 커진 뒤 해결 표시, 넘김 키 시각 ----
+const hierSystem = w => w.system.filter(item => item.message.includes('관계표 읽기 실패'));
+const hierTries = w => w.attempts.filter(item => item.message.includes('관계표 읽기 실패')).map(item => item.minute);
+const hierMessage = m => m.includes('관계표 읽기 실패');
+
+test('Q1 관계표·원장 동시 실패에 슈퍼 전송 전 검사와 kyle 대체 알림까지 실패해도 회복 주기에 kyle + 사본 정확히 1통', async () => {
+  const w = await world({discord: false});
+  const r = await run(w, {until: 25, hierarchy: unreadable(parents), ledgerFail: m => m === 3,
+    preSendThrow: m => m === 3, osFails: (m, message) => m === 3 && hierMessage(message)});
+  assert.deepEqual(hierTries(w), [3, 4], '3분 실패, 회복한 4분에 다시 보내고 더 시도하지 않는다');
+  assert.equal(hierSystem(w).length, 1);
+  assert.equal(r.sent.filter(m => m.role === SUP && hierMessage(m.message)).length, 0);
+  assert.equal(w.copies().length, 1);
+});
+
+test('Q1b 대체 알림이 계속 실패하는 동안 매 주기 다시 시도하되 원장 기록은 늘지 않고, 회복하면 1통', async () => {
+  const w = await world({discord: false});
+  const r = await run(w, {until: 12, hierarchy: unreadable(parents), ledgerFail: m => m === 3,
+    preSendThrow: m => m === 3, osFails: (m, message) => m >= 3 && m < 9 && hierMessage(message)});
+  assert.deepEqual(hierTries(w), [3, 4, 5, 6, 7, 8, 9]);
+  assert.equal(hierSystem(w).length, 1);
+  assert.equal(w.copies().length, 1);
+  const rows = r.records.filter(e => e.id?.startsWith('delivery-failed:') || e.id === 'hierarchy:unreadable');
+  // 첫 주기의 실패 기록(상신 행·원 경보 행)과 성공 때의 두 행뿐이다: 실패가 이어진 5주기 동안 기록이 늘지 않는다.
+  assert.equal(rows.filter(e => e.minute < 9).length, 2, JSON.stringify(rows.map(e => [e.minute, e.id, e.delivered])));
+  assert.equal(rows.filter(e => e.minute >= 9).length, 2);
+});
+
+const cohort = (w, ids) => ids.every(id => w.editedIds().includes(id));
+
+test('Q2 넘김 글 M1 뒤 묶음 역할이 늘어 새 글 M2가 올라가도 해소 때 M1·M2 둘 다 해결됨으로 고쳐진다(재시작 없음)', async () => {
+  const w = await world({messageIds: ['M1', 'M2', 'M3']});
+  const r = await run(w, {until: 28, stuck: m => (m < 18 ? [W] : m < 23 ? [W, BOSS] : [])});
+  assert.deepEqual(handoffRows(r).map(e => e.minute), [15]);
+  assert.equal(bundlePosts(w).length, 2, w.posts().join('\n---\n'));
+  assert.ok(cohort(w, ['M1', 'M2']), `고친 글: ${w.editedIds()}`);
+  assert.equal(w.editedIds().filter(id => id === 'M1').length, 1, '같은 글은 한 번만');
+});
+
+test('Q2b 같은 경우를 재시작을 끼워도 M1·M2 둘 다 고쳐진다', async () => {
+  const w = await world({messageIds: ['M1', 'M2', 'M3']});
+  const first = await run(w, {until: 18, stuck: () => [W]});
+  assert.deepEqual(handoffRows(first).map(e => e.minute), [15]);
+  const second = await run(w, {from: 18, until: 28, stuck: m => (m < 23 ? [W, BOSS] : [])});
+  assert.deepEqual(handoffRows(second), []);
+  assert.equal(bundlePosts(w).length, 2);
+  assert.ok(cohort(w, ['M1', 'M2']), `고친 글: ${w.editedIds()}`);
+});
+
+test('Q3 첫 슈퍼 경보 행 시각이 순회 시작보다 늦게 저장되고 넘김 행 저장만 실패해도 재시작 뒤 글·사본 각 1개', async () => {
+  const w = await world();
+  const keys = [];
+  await run(w, {until: 18, stuck: () => [W],
+    stampOffset: row => (row.id === ACCOUNT_USER_ALERT_ID && row.route?.basis === 'super-first' ? 250 : 0),
+    failRecord: row => {
+      if (row.route?.basis !== 'super-handoff') return false;
+      keys.push(row.route.post);
+      return true;
+    }});
+  assert.equal(bundlePosts(w).length, 1);
+  assert.equal(w.copies().length, 1);
+  const r = await run(w, {from: 18, until: 24, stuck: () => [W]});
+  assert.equal(bundlePosts(w).length, 1, '같은 사고는 재시작 뒤에도 중복 키로 막힌다');
+  assert.equal(w.copies().length, 1);
+  assert.deepEqual(r.bundle.filter(row => row.route?.basis === 'super-handoff'), [],
+    '새 글이 나가지 않았으니 넘김 행을 쓰지 않는다');
+  assert.equal(keys.length, 1);
+});
+
+test('Q2c 묶음이 두 번 커져 글이 셋이 되어도 해소 때 M1·M2·M3 모두 고쳐진다', async () => {
+  const w = await world({messageIds: ['M1', 'M2', 'M3', 'M4']});
+  const stuck = m => (m < 18 ? [W] : m < 21 ? [W, BOSS] : m < 24 ? [W, BOSS, SUP] : []);
+  await run(w, {until: 30, stuck});
+  const posted = bundlePosts(w).length;
+  assert.equal(posted, 3, w.posts().join('\n---\n'));
+  assert.ok(cohort(w, ['M1', 'M2', 'M3']), `고친 글: ${w.editedIds()}`);
 });

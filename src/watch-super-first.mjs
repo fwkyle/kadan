@@ -64,6 +64,8 @@ export class SuperHandoffs {
   }
   handedOff(id) { return this.open.get(id)?.handedOff === true; }
   postOf(id) { return this.open.get(id)?.post; }
+  // 사고 시각의 한 출처: 넘김 키·글 id는 이 값으로 만들고, 원장 슈퍼 경보 행에도 같은 값을 저장해 재시작 때 그대로 복원한다.
+  sinceOf(id) { return this.open.get(id)?.since; }
   markHandedOff(id, post) {
     const state = this.open.get(id);
     if (state) { state.handedOff = true; if (post) state.post = post; }
@@ -90,14 +92,22 @@ export class SuperHandoffs {
   }
 }
 
+// 이번 주기에 관찰한 경보만 고른다: 원장 읽기 실패로 이월한 항목은 집합으로 걸러 비교 횟수가 이월 수에 비례한다.
+export function observedAlerts(nextAlerts, carriedOver) {
+  if (carriedOver.length === 0) return nextAlerts;
+  const carried = new Set(carriedOver);
+  return nextAlerts.filter(alert => !carried.has(alert));
+}
+
 // 주기마다 한 번: 넘길 때가 된 경보를 kyle에게 보낸다. 보내기에 실패하면 장부를 그대로 두어 다음 주기에 다시 시도한다.
 // openAlerts는 이번 주기에 실제로 관찰한 경보만이다(원장 읽기 실패 주기에 이월한 것은 제외 — 모름을 열림으로 보지 않는다).
+// 배열이거나 배열을 만드는 함수다: 장부가 비어 있으면 함수를 부르지 않아 열린 경보 배열을 만들지 않는다.
 // send(alert, note, post)는 사용자에게 가는 경보 한 통(본문 끝에 note 한 줄)을 보내고 notifyUser 결과를 돌려주며 실패하면 던진다.
 // 결과가 duplicate·skipped면 새 글이 나가지 않은 것이라 넘김 성공으로 기록하지 않는다(장부는 닫아 다시 시도하지 않는다).
 // record(alert, state, {basis, post})는 원장 기록이다.
 export function handOffSuperFirst({handoffs, now, openAlerts, aliveSuper, send, record, print}) {
   if (handoffs.open.size === 0) return;
-  const byId = new Map(openAlerts.map(alert => [alert.id, alert]));
+  const byId = new Map((typeof openAlerts === 'function' ? openAlerts() : openAlerts).map(alert => [alert.id, alert]));
   for (const {id, note, basis} of handoffs.due(now, aliveSuper)) {
     const alert = byId.get(id);
     if (!alert) continue;

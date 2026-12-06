@@ -6,7 +6,8 @@ import {postPolicy, NO_SECRETARY_COPY_KINDS, NO_SECRETARY_COPY_TOP_KIND} from '.
 export const SECRETARY_COPY_NOTE = 'kyle에게 간 경보의 사본입니다. kyle이 물으면 요약해 답하고, 다른 역할을 깨우거나 고치지 마세요.';
 // opts.targetRoles: 경보가 가리키는 역할들(계정 창 묶음은 여럿). 비서만 가리키면 사본이 없다 — kyle이 비서 탭에서 이미 본다.
 export function shouldCopyToSecretary(opts, result) {
-  if (opts.kind !== 'alert' || result.duplicate || result.skipped) return false;
+  // result.error: 알림이 어디로도 나가지 않았다(디코·맥 알림 모두 실패). 실제로 나간 것만 사본을 만든다 — 다시 보낼 때 사본이 둘이 되지 않게.
+  if (opts.kind !== 'alert' || result.duplicate || result.skipped || result.error) return false;
   if (!postPolicy(opts).post) return false;
   if (NO_SECRETARY_COPY_KINDS.has(opts.alertKind)) return false;
   if (opts.alertKind === NO_SECRETARY_COPY_TOP_KIND && opts.topSupervisor === true) return false;

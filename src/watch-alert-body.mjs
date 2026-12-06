@@ -349,7 +349,9 @@ export function seedAlertState(entries) {
       const state = superFirst.get(e.id) ?? {superRole: null, since: Number.isFinite(at) ? at : null};
       superFirst.set(e.id, {...state, handedOff: true, ...(e.route?.post ? {post: e.route.post} : {})});
     } else if (basis === 'super-first') {
-      const state = {superRole: e.recipient, since: Number.isFinite(at) ? at : null, handedOff: false};
+      // 사고 시각은 감시기가 슈퍼에게 보낼 때 쓴 값(route.since)이 우선이다. 원장 행의 t는 그보다 늦게 찍혀 키가 어긋난다.
+      const since = Number.isFinite(e.route?.since) ? e.route.since : (Number.isFinite(at) ? at : null);
+      const state = {superRole: e.recipient, since, handedOff: false};
       // 슈퍼 먼저 전달이 실패해 사용자에게 상신한 행: 넘김은 끝난 것이다(상신 글이 따로 나갔다).
       if (e.route?.escalatedTo === '@user') {
         superFirst.set(e.id, {...(superFirst.get(e.id) ?? state), handedOff: true});

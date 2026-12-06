@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {explainAlertRoute, failureEscalation} from '../src/watch.mjs';
 import {
   chainSuper, bundleSuper, lastKnownSuper, SuperHandoffs, handOffSuperFirst, SUPER_HANDOFF_MS, isTopRole, handoffPostId,
+  observedAlerts,
 } from '../src/watch-super-first.mjs';
 import {seedAlertState, recordAlert} from '../src/watch-alert-body.mjs';
 import {shouldCopyToSecretary} from '../src/secretary-copy.mjs';
@@ -340,4 +341,32 @@ test('복원: 슈퍼 부재 넘김 행도 넘김으로 읽고 글 장부 id를 �
   assert.equal(state.handedOff, true);
   assert.equal(state.post, 'alert:a:handoff:1');
   assert.equal(state.since, Date.parse('2026-12-06T04:00:00.000Z'));
+});
+
+// ---- 2라운드 수정(감독 카드 exec-e8b14aa1) ----
+test('Q4 장부가 비면 열린 경보 배열을 만들지 않고, 이월 N개는 집합으로 걸러 비교가 N에 비례한다', () => {
+  let built = 0;
+  handOffSuperFirst({handoffs: new SuperHandoffs(), now: 0, openAlerts: () => { built += 1; return []; },
+    aliveSuper: () => true, send: () => ({}), record: () => {}, print: () => {}});
+  assert.equal(built, 0, '장부가 비었으니 배열 생성 0');
+  // 이월이 없으면 같은 배열을 그대로 쓴다(새 배열 없음).
+  const next = [{id: 'a'}, {id: 'b'}];
+  assert.equal(observedAlerts(next, []), next);
+  // 이월 항목 N개: includes·indexOf 같은 선형 검색 없이 집합 한 번으로 걸러낸다.
+  const carried = Array.from({length: 500}, (_, i) => ({id: `c${i}`}));
+  const guard = new Proxy(carried, {get(target, key) {
+    if (['includes', 'indexOf', 'find', 'some'].includes(key)) throw new Error(`선형 검색 ${String(key)}`);
+    return Reflect.get(target, key);
+  }});
+  const fresh = [{id: 'x'}, {id: 'y'}];
+  assert.deepEqual(observedAlerts([...carried, ...fresh], guard).map(alert => alert.id), ['x', 'y']);
+});
+
+test('Q3 복원: 슈퍼에게 보낸 행의 route.since가 원장 시각(t)보다 우선한다', () => {
+  const exact = Date.parse('2026-12-06T04:00:00.000Z'), stored = Date.parse('2026-12-06T04:00:00.250Z');
+  const row = {kind: 'alert', id: 'a', alertKind: '선택창', level: 'AMBER', by: 'watch', recipient: SUP, delivered: true,
+    t: '2026-12-06T04:00:00.250Z', route: {recipient: SUP, basis: 'super-first', since: exact}};
+  assert.equal(seedAlertState([row]).superFirst.get('a').since, exact);
+  const old = {...row, route: {recipient: SUP, basis: 'super-first'}};
+  assert.equal(seedAlertState([old]).superFirst.get('a').since, stored, 'since 없는 옛 행은 t');
 });
