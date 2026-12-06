@@ -135,6 +135,23 @@ test('W4 121자·빈 한 줄·콜론 없음·줄바꿈은 거절하고 기록도
   } finally { t.done(); }
 });
 
+test('W4 none에 줄바꿈·U+2028·U+2029가 섞이면 거절하고 칸은 그대로다. 정상 none은 지운다', () => {
+  const t = setup();
+  try {
+    assert.equal(t.update('repo/w1', '--waiting', 'merge:PR #30 머지').status, 0);
+    const before = t.store.get('repo/w1');
+    for (const value of ['none\n', '\rnone', 'none\u2028', '\u2029none']) {
+      const r = t.update('repo/w1', '--waiting', value);
+      assert.equal(r.status, 2, `${JSON.stringify(value)}: ${r.stderr}`);
+      assert.match(r.stderr, /한 줄/);
+      assert.equal(t.store.get('repo/w1').revision, before.revision, '기록이 남지 않는다');
+      assert.deepEqual(t.store.get('repo/w1').waiting, before.waiting);
+    }
+    assert.equal(t.update('repo/w1', '--waiting', 'none').status, 0);
+    assert.equal(t.store.get('repo/w1').waiting, undefined);
+  } finally { t.done(); }
+});
+
 test('W5 모르는 kind와 계산 kind(user-answer·user-turn)는 거절하고 기록이 안 남는다', () => {
   const t = setup();
   try {
@@ -405,5 +422,31 @@ test('W15 결정 목록이 바뀌면 색인을 갈아 끼우고 새 결정이 �
     assert.equal(read.info().decisionIndexes, 2, '결정이 바뀌면 색인을 한 번 갈아 끼운다');
     assert.equal(waiting().kind, 'user-answer');
     assert.equal(read.info().decisionIndexes, 2);
+  } finally { t.done(); }
+});
+
+test('W15 보류·완료 업무의 상세는 색인을 만들지도 바꾸지도 않는다(첫 조회·결정이 바뀐 뒤 조회 모두)', () => {
+  const t = setup(['repo/w1', 'repo/w2']);
+  try {
+    assert.equal(t.update('repo/w2', '--status', 'hold').status, 0);
+    const read = t.reader();
+    const info = () => {
+      const {decisionIndexes, decisionScans} = read.info();
+      return [decisionIndexes, decisionScans];
+    };
+    assert.equal(read.work(workUrl('repo/w2')).work.waiting, null);
+    assert.deepEqual(info(), [0, 0], '보류 업무의 첫 조회: 색인 구성 0회, 훑은 결정 0건');
+    new DecisionStore(t.home, {notify: () => ({delivered: true})}).request(null,
+      {chat: true, work: 'repo/w1', question: '적용할까요?', options: ['적용', '보류'], recommendation: '적용', reason: '이유'},
+      'test-슈퍼감독');
+    assert.equal(read.work(workUrl('repo/w2')).work.waiting, null);
+    assert.deepEqual(info(), [0, 0], '결정이 바뀐 뒤에도 보류 업무 조회는 색인을 만들지 않는다');
+    t.update('repo/w2', '--status', 'open');
+    assert.equal(t.close('cancel', 'repo/w2').status, 0);
+    assert.equal(read.work(workUrl('repo/w2')).work.waiting, null);
+    assert.deepEqual(info(), [0, 0], '취소한 업무도 같다');
+    // 열린 업무를 보면 그때 색인을 한 번 만든다.
+    assert.equal(read.work(workUrl('repo/w1')).work.waiting.kind, 'user-answer');
+    assert.deepEqual(info(), [1, 1]);
   } finally { t.done(); }
 });

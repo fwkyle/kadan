@@ -8,12 +8,15 @@ export const WAITING_FORMAT =
 
 const bad = reason => ({ok: false, reason});
 
+// 한 줄이 아닌 값: 줄바꿈(CR·LF)과 U+2028·U+2029(줄·문단 구분). trim이 지우기 전의 원래 값에서 본다.
+export const hasLineBreak = value => /[\r\n\u2028\u2029]/.test(value);
+
 // 명령줄 값을 {kind, label}로. 처음 나오는 ':' 앞이 kind, 뒤가 글이다(글 안의 ':'는 그대로 둔다).
 // 줄바꿈은 고쳐 쓰지 않고 거절한다: 한 줄이 아닌 값이 조용히 바뀌어 저장되지 않게 한다.
 export function parseWaiting(value) {
   if (typeof value !== 'string') return bad('--waiting은 값이 필요합니다');
   // 줄 끝 글자는 trim이 지우기 전에 본다: 앞뒤 줄바꿈과 U+2028·U+2029(줄·문단 구분)도 한 줄이 아니다.
-  if (/[\r\n\u2028\u2029]/.test(value)) return bad('한 줄이어야 합니다(줄바꿈 불가)');
+  if (hasLineBreak(value)) return bad('한 줄이어야 합니다(줄바꿈 불가)');
   const colon = value.indexOf(':');
   if (colon < 0) return bad('--waiting은 kind:글 꼴이어야 합니다');
   const kind = value.slice(0, colon).trim();

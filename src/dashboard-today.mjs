@@ -553,7 +553,8 @@ export function createDashboardTodayReader(home, {
     }
     const view = workView(work, index.cards, item => effectiveWorkOwnership(item, inputs.entries).owner);
     const notes = notesFor(work);
-    const waiting = waitingOf(work, answerForDecisions(data.decisions),
+    // 열린 업무가 아니면 waitingOf가 바로 null을 주므로 색인을 만들거나 바꾸지 않는다(결정 전체를 훑지 않는다).
+    const waiting = waitingOf(work, item => answerForDecisions(data.decisions)(item),
       () => work.executions.map(link => index.cards.get(link.key)).filter(Boolean));
     return {collectedAt: new Date(time).toISOString(), ...workBody(work, view, waiting),
       notes: notes.slice(-MAX_TODAY_NOTES), notesTotal: notes.length};

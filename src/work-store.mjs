@@ -9,7 +9,7 @@ import {readLedger} from './ledger.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
 import {readWatchWorkSummaries} from './work-watch-summary.mjs';
 import {parseWaitUntil,WAIT_UNTIL_FORMAT} from './wait-until.mjs';
-import {parseWaiting,WAITING_FORMAT} from './work-waiting.mjs';
+import {hasLineBreak,parseWaiting,WAITING_FORMAT} from './work-waiting.mjs';
 import {planCardClose,closeWorkCards} from './work-card-close.mjs';
 import {readSettings} from './runner-settings.mjs';
 
@@ -163,6 +163,10 @@ export class WorkStore {
     if(next.status!=='open')delete next.waiting;
     if(waiting!==undefined){
      if(typeof waiting!=='string')throw Object.assign(new Error(`--waiting은 값이 필요합니다. ${WAITING_FORMAT}`),{exitCode:2});
+     // 비우기 값도 한 줄이어야 한다: none\n처럼 줄바꿈이 섞인 값이 trim에 지워져 칸을 비우지 않게 trim 전에 거절한다.
+     if(hasLineBreak(waiting)){
+      throw Object.assign(new Error(`--waiting은 한 줄이어야 합니다(줄바꿈 불가). ${WAITING_FORMAT}`),{exitCode:2});
+     }
      if(waiting.trim()==='none')delete next.waiting;
      else{
       if(next.status!=='open')throw Object.assign(new Error('기다리는 것은 열린(open) 업무에만 적을 수 있습니다'),{exitCode:2});
