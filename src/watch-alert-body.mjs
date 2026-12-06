@@ -351,7 +351,11 @@ export function seedAlertState(entries) {
     } else if (basis === 'super-first') {
       const state = {superRole: e.recipient, since: Number.isFinite(at) ? at : null, handedOff: false};
       if (e.delivered && !superFirst.has(e.id)) superFirst.set(e.id, state);
-    } else if (basis !== undefined) superFirst.delete(e.id);  // 다른 길로 다시 알린 경보는 슈퍼 시계에서 뺀다
+    } else if (basis !== undefined && superFirst.has(e.id)) {
+      // 다른 길로 다시 알렸다. 사용자에게 간 경보는 넘긴 것으로 치고(두 번째 글 방지), 그 밖의 수신자면 슈퍼 시계에서 뺀다.
+      if (e.delivered && e.recipient === '@user') superFirst.get(e.id).handedOff = true;
+      else superFirst.delete(e.id);
+    }
   }
   const active = [], recipients = new Map();
   for (const e of latest.values()) {

@@ -151,8 +151,9 @@ test('T14 프로세스·기기 메모리·최상위 놀고 있음은 kyle 알림
   const copy = alertKind => shouldCopyToSecretary({kind: 'alert', alertKind, key: `alert:${alertKind}:x`}, {});
   assert.equal(copy('프로세스'), false);
   assert.equal(copy('자원'), false);
+  assert.equal(copy('기기메모리'), false);
   assert.equal(copy('놀고 있음'), false);
-  assert.deepEqual([...NO_SECRETARY_COPY_KINDS].sort(), ['놀고 있음', '자원', '프로세스'].sort());
+  assert.deepEqual([...NO_SECRETARY_COPY_KINDS].sort(), ['기기메모리', '놀고 있음', '자원', '프로세스'].sort());
   // 다른 종류는 사본이 그대로다.
   for (const kind of ['알림밀림', '훅신뢰', '선택창', '감시AI오류', '모름']) assert.equal(copy(kind), true, kind);
   // 프로세스 AMBER의 정책(새 글 아님)·겹알림 규칙은 별개로 그대로다.
@@ -215,19 +216,25 @@ test('T16 복원: 원장의 슈퍼 먼저 기록에서 첫 전달 시각·넘김
   const toSuper = {recipient: SUP, basis: 'super-first', skipped: []};
   const first = {...base, id: 'a', recipient: SUP, delivered: true, route: toSuper, t: '2026-12-06T04:00:00.000Z'};
   const again = {...first, t: '2026-12-06T04:05:00.000Z'};
-  const handoff = {...base, id: 'b', recipient: '@user', delivered: true,
-    route: {recipient: '@user', basis: 'super-handoff', skipped: [`${SUP}(15분 넘김)`]}, t: '2026-12-06T04:15:00.000Z'};
+  const handoffRoute = {recipient: '@user', basis: 'super-handoff', skipped: [`${SUP}(15분 넘김)`]};
+  const at15 = '2026-12-06T04:15:00.000Z';
+  const handoff = {...base, id: 'b', recipient: '@user', delivered: true, route: handoffRoute, t: at15};
   const kyle = {recipient: '@user', basis: 'account-dialog', skipped: []};
   const entries = [first, again, {...first, id: 'b'}, handoff, {...first, id: 'c'}, {...first, id: 'c', resolved: true},
     {...first, id: 'd'}, {...base, id: 'd', recipient: '@user', delivered: true, route: kyle}];
   const {superFirst} = seedAlertState(entries);
-  assert.deepEqual([...superFirst.keys()].sort(), ['a', 'b']);
+  assert.deepEqual([...superFirst.keys()].sort(), ['a', 'b', 'd']);
   const expected = {superRole: SUP, since: Date.parse(first.t), handedOff: false};
   assert.deepEqual(superFirst.get('a'), expected, '두 번째 기록이 아니라 첫 전달 시각');
+  assert.equal(superFirst.get('d').handedOff, true, '다른 길로 이미 kyle에게 간 경보는 넘긴 것으로 친다');
   assert.equal(superFirst.get('b').handedOff, true);
   const h = new SuperHandoffs();
   h.seed(superFirst, 0);
   assert.deepEqual(h.due(Date.parse(first.t) + SUPER_HANDOFF_MS, () => true).map(x => x.id), ['a']);
+  // 넘김 뒤에 다른 길 기록이 이어져도 넘김 여부는 사용자 전달이면 유지된다.
+  const afterHandoff = [{...base, id: 'e', recipient: '@user', delivered: true, route: handoffRoute, t: first.t},
+    {...base, id: 'e', recipient: '@user', delivered: true, route: kyle, t: again.t}];
+  assert.equal(seedAlertState(afterHandoff).superFirst.get('e').handedOff, true);
   // 전달에 실패한 기록(delivered:false)은 슈퍼에게 간 것이 아니므로 시계를 시작하지 않는다.
   assert.equal(seedAlertState([{...first, delivered: false}]).superFirst.size, 0);
 });

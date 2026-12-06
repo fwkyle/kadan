@@ -1110,6 +1110,8 @@ export async function runWatch({
     const sourceIds = new Set(nextAlerts.map(alert => alert.id));
     nextAlerts.push(...[...deliveryFailures.values()].filter(alert => sourceIds.has(alert.sourceAlertId)));
     const changes = dedupAlerts(activeAlerts, nextAlerts);
+    // 이번 주기에 열려 있지 않은 경보는 슈퍼 장부에서 뺀다(감시 제외 등 해소 경로 밖으로 사라진 것). 다시 열리면 새 수명이다.
+    if (!observationError) superHandoffs.prune(sourceIds);
     const deliveredRecipients = aiRecipients;
     // 놀고 있음 1단은 상위가 아니라 감독 본인에게 간다(2026-10-05 [kyle]). 사람이 그 창에서 입력 중이면 미루고 다음 주기에 다시.
     const sendIdleNudge = (alert, retry = false) => {
@@ -1196,7 +1198,10 @@ export async function runWatch({
       const recipient=route.recipient;
       let target = "stdout";
       // Wingman은 사용자 대신 받는 자리다: Wingman 전달이 확실히 실패하면 상신 대상은 원래 수신자(사용자)다. 관계표에 Wingman이 없어도 같다.
-      const failureRecipient = route.basis === WINGMAN_BASIS ? USER_RECIPIENT : failureEscalation(recipient, routes, routeLive, superRole, parents);
+      // 슈퍼 먼저 전달이 확실히 실패해도 같다: 비서를 거치지 않고 사용자에게 올린다(슈퍼 먼저가 없던 때 사용자가 받던 경보다).
+      const toUserOnFailure = route.basis === WINGMAN_BASIS || route.basis === SUPER_FIRST_BASIS;
+      const failureRecipient = toUserOnFailure ? USER_RECIPIENT
+        : failureEscalation(recipient, routes, routeLive, superRole, parents);
       let delivered = false, held = false;
       if (recipient) {
         if (retry && !recordAlert(record, {...alert,route,held:false}, recipient, false)) {
@@ -1211,6 +1216,8 @@ export async function runWatch({
           delivered = true;
           target = recipient;
           if (route.basis === SUPER_FIRST_BASIS) superHandoffs.sent(alert.id, recipient, cycleAt);
+          // 어떤 길로든 사용자에게 간 경보는 더 넘기지 않는다(슈퍼 시계가 남아 두 번째 글이 나가는 것을 막는다).
+          else if (recipient === USER_RECIPIENT) superHandoffs.markHandedOff(alert.id);
           if (!alertRecipients.has(alert.id)) {
             alertRecipients.set(alert.id, recipient);
           }
@@ -1308,7 +1315,8 @@ export async function runWatch({
           alert.holdCode, alert.level, alert.dialogRoles ?? (alert.role ? [alert.role] : undefined)),
         record: (alert, state) => {
           alertRecipients.set(alert.id, USER_RECIPIENT);
-          const route = {recipient: USER_RECIPIENT, basis: SUPER_HANDOFF_BASIS, skipped: [`${state.superRole}(15분 넘김)`]};
+          const skipped = [`${state.superRole}(15분 넘김)`];
+          const route = {recipient: USER_RECIPIENT, basis: SUPER_HANDOFF_BASIS, skipped};
           recordAlert(record, {...alert, route}, USER_RECIPIENT, true);
         }});
     }

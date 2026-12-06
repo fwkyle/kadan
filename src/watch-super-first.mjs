@@ -57,6 +57,8 @@ export class SuperHandoffs {
   handedOff(id) { return this.open.get(id)?.handedOff === true; }
   markHandedOff(id) { const state = this.open.get(id); if (state) state.handedOff = true; }
   drop(id) { this.open.delete(id); }
+  // 이번 주기에 열려 있는 경보 id 집합에 없는 항목을 지운다(열린 경보 수만큼만 유지).
+  prune(openIds) { for (const id of [...this.open.keys()]) if (!openIds.has(id)) this.open.delete(id); }
   // 넘길 때가 된 경보: 15분이 지났거나 슈퍼 세션이 없어졌다. aliveSuper(S)가 null을 돌려주면 생존을 모름으로 보고 시간만 본다.
   due(now, aliveSuper) {
     const out = [];

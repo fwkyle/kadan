@@ -22,7 +22,7 @@ export const holdPosts = alert => postPolicy({kind: 'alert', alertKind: '알림�
 
 // kyle에게 새 경보 알림이 나가도 비서 우편함 사본을 만들지 않는 경보 종류(alertKind). 기계 수치(프로세스·기기 메모리)와
 // 최상위 감독의 놀고 있음은 비서가 kyle에게 설명할 거리가 아니라 kyle이 바로 보는 것이다. 알림 자체는 그대로 나간다.
-export const NO_SECRETARY_COPY_KINDS = new Set(['프로세스', '자원', '놀고 있음']);
+export const NO_SECRETARY_COPY_KINDS = new Set(['프로세스', '자원', '기기메모리', '놀고 있음']);
 
 // notifyUser를 부르는 모든 종류(kind). 새 종류를 쓰면 여기와 docs/user-notify.md 표에 올려야 한다(tests/notify-policy.test.mjs가 소스와 대조한다).
 export const KNOWN_KINDS = ['alert', 'alert-update', 'alert-resolved', 'decision-request', 'decision-answer', 'decision-cancel', 'decision-proceed', 'revive', 'mail', 'handover', 'autopilot-summary'];
