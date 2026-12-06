@@ -228,7 +228,7 @@ export async function runWatch({
   // 그 글 장부 id로 올린 디코 글이 있는가. 장부를 못 읽으면 없는 것으로 본다(새 글 길의 중복 막기 키가 다시 막는다).
   const hasUserPost = post => { try { return Boolean(readUserPosts(ledgerHome())[post]); } catch { return false; } };
   // postId: 넘김 글처럼 호출하는 쪽이 글 장부 id를 정할 때(재시작 뒤에도 같은 id로 글을 찾는다). 사용자 알림이면 notifyUser 결과를 돌려준다.
-  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles, postId) => {
+  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles, postId, resend) => {
     if (role !== USER_RECIPIENT) return sendToRole(role, message);
     // 프로세스·메모리 경보는 한 사고(경보가 열린 시각)가 글 하나다. 키가 곧 글 장부 id라서 재시작 뒤에도 같은 글을 찾는다.
     const episode = alertKind === "프로세스";
@@ -243,7 +243,7 @@ export async function runWatch({
     const topSupervisor = alertKind === "놀고 있음" && Array.isArray(targetRoles) && targetRoles.length > 0
       && targetRoles.every(target => isTopRole(parents, target));
     const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind,
-      holdCode, level, targetRoles, topSupervisor,
+      holdCode, level, targetRoles, topSupervisor, ...(resend ? {noSecretaryCopy: true} : {}),
       dedupWindowMs: episode ? undefined : ALERT_DEDUP_WINDOW_MS, ...(post ? {decision: {id: post}} : {})});
     const errorText = sent.error;
     // 이번에 실제로 올린 메시지만 연결한다. 중복·정책 안 보냄 반환은 기존 연결(처음 올린 글)을 덮어쓰지 않는다.
@@ -1368,7 +1368,7 @@ export async function runWatch({
       if (!sourceIds.has(id) || userRetries.get(id) !== held) continue;
       try {
         sendAlert(USER_RECIPIENT, held.message, undefined, undefined, undefined, undefined, undefined, undefined,
-          undefined, held.targetRoles);
+          undefined, held.targetRoles, undefined, true);
       } catch { continue; }
       userRetries.delete(id);
       alertRecipients.set(id, USER_RECIPIENT);
