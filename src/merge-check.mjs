@@ -11,9 +11,7 @@ import {buildCardCenter} from './card-center.mjs';
 import {readLedger} from './ledger.mjs';
 import {readReviewResult, stage} from './review-flow.mjs';
 import {normalizeSha, sameCommit} from './review-sha.mjs';
-import {DISMISSED_RESULT, judgeDismissal, readDismissals} from './review-dismissal.mjs';
-
-const date = value => Date.parse(value) || 0;
+import {DISMISSED_RESULT, judgeDismissal, newerFirst, readDismissals, roleGenerations} from './review-dismissal.mjs';
 
 // 카드 목록을 키→카드 Map으로 한 번만 색인한다(중복 키는 앞 항목 우선).
 export function indexCardsByKey(cards) {
@@ -46,7 +44,7 @@ export function reviewsFromCenter(center, work, cardsByKey = null) {
       source: card.result?.reviewedShaSource ?? null,
     });
   }
-  return picks.sort((a, b) => date(b.at) - date(a.at) || b.index - a.index);
+  return picks.sort(newerFirst);
 }
 
 // 카드 목록과 원장을 한 번 읽어 카드 중심 표를 만든다(entries는 부르는 쪽이 책임 감독 확인에 다시 쓴다).
@@ -71,7 +69,13 @@ export function reviewRoster(work, byKey) {
     if (!card || (link.phase !== 'review' && card.rallyStep !== 'review') || ENDED.has(card.displayState)) return;
     const outcome = ['pass', 'changes'].includes(stage(card).outcome) ? stage(card).outcome : null;
     const role = typeof card.role === 'string' && card.role.trim() ? card.role.trim() : null;
-    roster.push({key: card.key, role, outcome, sha: outcome ? normalizeSha(card.result?.reviewedSha) : null, index});
+    // 발령 시각: 이 역할에게 처음 assigned가 된 카드 이력 행의 시각. 이력을 못 읽으면 null(반박 증명이 거절된다).
+    const assigned = Array.isArray(card.history)
+      ? card.history.find(h => h.status === 'assigned' && h.role === role) : null;
+    roster.push({
+      key: card.key, role, outcome, sha: outcome ? normalizeSha(card.result?.reviewedSha) : null,
+      at: outcome ? stage(card).resultAt : null, assignedAt: assigned?.at ?? null, index,
+    });
   });
   return roster;
 }
@@ -152,7 +156,7 @@ export function mergeCheck(workKey, {head} = {}, {home}) {
   const headSha = normalizeSha(head);
   if (!headSha) throw usage('--head에는 PR head 커밋(7~40자리 16진)이 필요합니다');
   const work = new WorkStore(home).get(workKey);
-  const {center} = loadCenter(home);
+  const {center, entries} = loadCenter(home);
   const byKey = indexCardsByKey(center.cards);
   const base = {workKey, head: headSha, ...judgeReviews(reviewsFromCenter(center, work, byKey), headSha)};
   // 기각 길은 "같은 커밋 검수 changes"일 때만 열린다. 그 밖의 결과는 기록이 있어도 그대로 둔다.
@@ -162,6 +166,7 @@ export function mergeCheck(workKey, {head} = {}, {home}) {
     head: headSha,
     records: readDismissals(home, workKey),
     readBody: resultBodyOf(byKey),
+    generations: roleGenerations(entries),
   });
   if (!judged.ok) return base;
   const source = byKey.get(judged.pass.key)?.result?.reviewedShaSource ?? null;
@@ -189,7 +194,7 @@ export function formatMergeCheck(r) {
   for (const d of r.dismissed ?? []) {
     lines.push(`기각된 changes: ${d.execution} (역할 ${d.role}, SHA ${d.sha})`);
     lines.push(...d.findings.map(f => `  지적 ${f.id}(${f.severity}) 기각 근거 ${f.at}`));
-    lines.push(`  기록: ${d.by} ${d.at}${d.note ? ` — ${d.note}` : ''}`);
+    lines.push(`  기록: ${d.by} ${d.at} (기록ID ${d.id}, 판정표 ${d.table.path})${d.note ? ` — ${d.note}` : ''}`);
   }
   if (r.passShas?.length) {
     lines.push(

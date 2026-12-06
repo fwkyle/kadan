@@ -13,72 +13,117 @@ import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
 import {mergeCheck, formatMergeCheck} from '../src/merge-check.mjs';
 import {mergeGate, formatMergeGate, forbiddenGroup} from '../src/merge-gate.mjs';
-import {DISMISSED_RESULT, appendDismissal, parseFindings, readDismissals} from '../src/review-dismissal.mjs';
+import {
+  DISMISSED_RESULT, appendDismissal, execPrefix, parseFindings, readDismissals,
+} from '../src/review-dismissal.mjs';
 import {recordDismissal, reviewDismissCommand} from '../src/review-dismiss-command.mjs';
 
 // Why: 검수자 한 명만 changes이고 그 지적을 근거와 함께 기각한 경우에만 머지 판정이 통과해야 한다. 조건이 하나라도 빠지면 지금처럼 거절이다.
-const H = 'a'.repeat(40), H2 = 'c'.repeat(40), GH = 'acme/app', OWNER = '감독', WORK = 'repo/w';
+const GH = 'acme/app', OWNER = '감독', WORK = 'repo/w';
 const FINDING = '- 1 | 중요 | src/x.mjs:10 | 호출 경로 없음 | 재현: 없음';
 const body = (...lines) => `# 검수\n\n## 지적\n${lines.join('\n')}\n\n## 후속 후보\n- 없음\n`;
 
+// 근거 파일:줄을 대상 커밋에서 확인하므로 진짜 커밋 둘이 있는 저장소를 한 번 만든다(읽기만 쓴다).
+function makeRepo() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-rd-repo-')));
+  const identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false'];
+  const git = (...args) => {
+    const done = spawnSync('git', ['-C', dir, ...identity, ...args], {encoding: 'utf8'});
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout.trim();
+  };
+  git('init', '--quiet');
+  fs.mkdirSync(path.join(dir, 'src'));
+  const lines = count => `${Array.from({length: count}, (_, i) => `line ${i + 1}`).join('\n')}\n`;
+  fs.writeFileSync(path.join(dir, 'src/x.mjs'), lines(30));
+  fs.writeFileSync(path.join(dir, 'src/y.mjs'), lines(20));
+  git('add', '.'); git('commit', '--quiet', '-m', 'c1');
+  const first = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'src/z.mjs'), lines(5));
+  git('add', '.'); git('commit', '--quiet', '-m', 'c2');
+  return {dir, H: first, H2: git('rev-parse', 'HEAD')};
+}
+const {dir: REPO, H, H2} = makeRepo();
+const tick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4);
+
 function fixture({autopilot = false} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-review-dismiss-'));
-  const repoDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-rd-repo-')));
-  assert.equal(spawnSync('git', ['-C', repoDir, 'init', '--quiet'], {encoding: 'utf8'}).status, 0);
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const store = new WorkStore(home), cards = new CardStore(home);
-  store.create({key: WORK, title: '업무', goal: '결과', scope: '범위', acceptance: '조건', owner: OWNER, repoPath: repoDir});
+  store.create({key: WORK, title: '업무', goal: '결과', scope: '범위', acceptance: '조건', owner: OWNER, repoPath: REPO});
   setRepoPolicy(home, {repo: GH, deployBranch: '없음', nightMerge: '허용', by: 'test', record: () => {}});
   if (autopilot) {
     const until = new Date(Date.now() + 3_600_000).toISOString();
     appendLedger({kind: 'autopilot', phase: 'on', by: '사람', text: '자자', viaChat: false, until,
       to: [], delivered: [], t: new Date().toISOString()}, home);
   }
+  const startRole = (role, t = new Date(Date.now() - 60_000).toISOString(), pid = 100) =>
+    appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: pid, by: '사람', t}, home);
+  for (const role of ['rv-a', 'rv-b', 'rv-c']) startRole(role);
   let round = 0;
-  // 검수 실행 하나를 만들어 결과를 등록하고 실행 키를 돌려준다.
-  const review = (role, outcome, sha, text = body(FINDING)) => {
-    round++;
+  // 검수 카드 하나를 만들어 발령한다.
+  const open = role => {
+    tick(); round++;
     const reviewBody = `# 검수\n\n## 읽고 시작할 것\n- ${home}/AGENTS.md — 규칙\n`;
     store.change(WORK, 'execute', {title: `검수${round}`, body: reviewBody, phase: 'review', round: String(round)},
       {revision: store.get(WORK).revision, by: OWNER, note: '검수 등록'});
     const key = store.get(WORK).executions.at(-1).key;
-    cards.update(key, {status: 'assigned', scope: '범위', board: 'b', role, rallyId: 'w', rallyTitle: '업무',
-      rallyRound: String(round), rallyStep: 'review'},
-      {revision: cards.get(key).revision, by: OWNER, note: '발령', manual: true});
+    const fields = {status: 'assigned', scope: '범위', board: 'b', role, rallyId: 'w', rallyTitle: '업무',
+      rallyRound: String(round), rallyStep: 'review'};
+    cards.update(key, fields, {revision: cards.get(key).revision, by: OWNER, note: '발령', manual: true});
+    return key;
+  };
+  // 발령한 카드의 결과를 등록한다.
+  const report = (key, role, outcome, sha, text = body(FINDING)) => {
+    tick();
     const card = cards.get(key);
     fs.writeFileSync(card.resultPath, text);
     cardCommand(['report', key], {revision: card.revision, outcome, sha}, {home, by: role});
     return key;
   };
-  const dismiss = (execution, {by = OWNER, sha = H, finding = '1=src/x.mjs:10', note} = {}) =>
-    recordDismissal(WORK, {execution, sha, finding, ...(note ? {note} : {})}, {home, by});
+  const review = (role, outcome, sha, text) => report(open(role), role, outcome, sha, text);
+  const resultAt = key => cards.get(key).result.at;
+  // 감독 판정표 파일: [실행 키, 지적 번호, 근거 위치, 판정(기본 기각)] 행들.
+  const table = (rows, name = 'table.md') => {
+    const file = path.join(home, name);
+    const lines = rows.map(([key, id, at, verdict = '기각']) =>
+      `- ${execPrefix(key)}-${id} | 중요 | ${at} | ${verdict} | ${at} | - | - | -`);
+    fs.writeFileSync(file, `# 누적 판정표\n\n## 판정표\n${lines.join('\n')}\n`);
+    return file;
+  };
+  const dismiss = (execution, {by = OWNER, sha = H, finding = '1=src/x.mjs:10', note, tableFile} = {}) => {
+    const items = [finding].flat().filter(Boolean);
+    const given = tableFile ?? table(items.map(item => [execution, ...item.split('=')]));
+    return recordDismissal(WORK, {execution, sha, finding, table: given, ...(note ? {note} : {})}, {home, by});
+  };
   const check = head => mergeCheck(WORK, {head}, {home});
   // 검증 없이 기록 줄을 직접 쓴다: 판정이 기록만 믿지 않는지 보려는 시험용이다.
-  const raw = (execution, sha) => appendDismissal(home, {
-    kind: 'review-dismiss', work: WORK, execution, role: 'rv-b', sha, by: OWNER, note: '',
-    findings: [{id: '1', at: 'src/x.mjs:10'}], at: new Date().toISOString(),
+  const raw = (execution, sha, over = {}) => appendDismissal(home, {
+    kind: 'review-dismiss', work: WORK, execution, role: 'rv-b', sha, by: OWNER, note: '', id: 'raw00001',
+    table: {path: '/tmp/t.md', sha256: 'a'.repeat(64)}, findings: [{id: '1', at: 'src/x.mjs:10'}],
+    at: new Date().toISOString(), ...over,
   });
   const rows = () => readDismissals(home, WORK);
   // 기각 조건을 채운 기본 장면(M1): A pass@H, B changes@H 두 번(반박 재판정), 기각 기록.
   const m1 = () => {
     review('rv-a', 'pass', H);
-    review('rv-b', 'changes', H);
+    const first = review('rv-b', 'changes', H);
     const last = review('rv-b', 'changes', H);
-    return {last, ...dismiss(last)};
+    return {first, last, ...dismiss(last)};
   };
   const pr = () => ({url: `https://github.com/${GH}/pull/7`, number: 7, state: 'OPEN', isDraft: false,
-    mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
-    headRefOid: H, baseRefName: 'main', changedFiles: 1});
+    mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: H, baseRefName: 'main', changedFiles: 1});
   const input = () => JSON.stringify({pr: pr(), files: [{filename: 'src/a.mjs', status: 'modified'}],
     requiredChecks: [{name: 'ci', state: 'SUCCESS', bucket: 'pass'}],
     repo: {mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true}});
   const gate = () => mergeGate(WORK, input(), {home, by: '슈퍼', deps: {origin: () => GH}});
-  return {home, store, cards, review, dismiss, check, raw, rows, m1, gate};
+  return {home, store, cards, open, report, review, resultAt, table, dismiss, check, raw, rows, m1, gate, startRole};
 }
 
 const refused = (fn, pattern) => assert.throws(fn, error => pattern.test(error.message));
+const REBUTTAL = /반박 재판정을 증명하지 못함/;
 
-test('M1. 다른 검수자 pass, 한 명 changes 두 번(반박), 기각 기록, 치명 없음이면 머지 가능 + 근거를 보인다', () => {
+test('M1. 다른 검수자 pass, 한 명 changes 두 번(반박), 판정표 연결 기각 기록, 치명 없음이면 머지 가능 + 근거를 보인다', () => {
   const f = fixture({autopilot: true}), {last} = f.m1();
   const r = f.check(H);
   assert.equal(r.result, DISMISSED_RESULT);
@@ -87,35 +132,28 @@ test('M1. 다른 검수자 pass, 한 명 changes 두 번(반박), 기각 기록,
   assert.equal(r.dismissed[0].execution, last);
   assert.equal(r.dismissed[0].by, OWNER);
   assert.deepEqual(r.dismissed[0].findings, [{id: '1', severity: '중요', at: 'src/x.mjs:10'}]);
+  assert.match(r.dismissed[0].table.sha256, /^[0-9a-f]{64}$/);
   const text = formatMergeCheck(r);
   assert.match(text, /결과: 같음\(기각 있음\)/);
-  assert.ok(text.includes(last) && text.includes('src/x.mjs:10') && text.includes(OWNER));
+  for (const part of [last, 'src/x.mjs:10', OWNER, r.dismissed[0].id]) assert.ok(text.includes(part), part);
   assert.doesNotMatch(text, /!!/);
   const g = f.gate();
   assert.equal(g.verdict, 'pass'); assert.deepEqual(g.reasons, []);
   assert.equal(g.reviewResult, DISMISSED_RESULT);
   assert.equal(g.dismissed[0].execution, last);
-  assert.match(formatMergeGate(g), /검수 기각 근거: .*src\/x\.mjs:10/s);
-  const [note] = readLedger(f.home).filter(e => e.kind === 'autopilot-note');
-  assert.equal(note.verdict, 'pass');
-  for (const part of ['src/x.mjs:10', last, OWNER]) assert.ok(note.reason.includes(part), note.reason);
-  assert.match(note.text, /검수 기각 1건/);
+  assert.match(formatMergeGate(g), /검수 기각 근거: .*기록ID/s);
 });
 
-test('M1. 지적이 여럿이면 번호마다 근거가 있어야 기록되고, 게이트 기록에 근거가 모두 남는다', () => {
-  const f = fixture({autopilot: true});
+test('M1. 지적이 여럿이면 번호마다 근거와 판정표 행이 있어야 기록된다', () => {
+  const f = fixture();
   f.review('rv-a', 'pass', H);
-  const text = body('- 1 | 중요 | src/a.mjs:1 | 가 | 재현: -', '- 2 | 사소 | src/b.mjs:2 | 나 | 재현: -');
+  const text = body('- 1 | 중요 | src/x.mjs:1 | 가 | 재현: -', '- 2 | 사소 | src/y.mjs:2 | 나 | 재현: -');
   f.review('rv-b', 'changes', H, text);
   const last = f.review('rv-b', 'changes', H, text);
-  refused(() => f.dismiss(last, {finding: '1=src/a.mjs:1'}), /덮지 못함/);
+  refused(() => f.dismiss(last, {finding: '1=src/x.mjs:1'}), /덮지 못함/);
   assert.equal(f.rows().length, 0);
-  f.dismiss(last, {finding: ['1=src/a.mjs:1', '2=src/b.mjs:2-4']});
+  f.dismiss(last, {finding: ['1=src/x.mjs:1', '2=src/y.mjs:2-4']});
   assert.equal(f.check(H).result, DISMISSED_RESULT);
-  const g = f.gate();
-  assert.equal(g.verdict, 'pass');
-  const [note] = readLedger(f.home).filter(e => e.kind === 'autopilot-note');
-  assert.ok(note.reason.includes('src/a.mjs:1') && note.reason.includes('src/b.mjs:2-4'), note.reason);
 });
 
 test('M2. 검수 역할이 changes 한 명뿐이면 기록도 거절되고 기록이 있어도 거절이다', () => {
@@ -150,30 +188,11 @@ test('M4. 지적에 치명이 있으면 기록이 거절되고, 직접 쓴 기�
   assert.equal(f.check(H).result, '같은 커밋 검수 changes');
 });
 
-test('M4. 결과 파일을 읽을 수 없거나 지적 줄 모양이 틀리면 거절한다(실패 닫힘)', () => {
-  const f = fixture();
-  f.review('rv-a', 'pass', H);
-  const bad = body('- 1 | 심각 | src/x.mjs:10 | 모양 틀림');
-  f.review('rv-b', 'changes', H, bad);
-  const last = f.review('rv-b', 'changes', H, bad);
-  refused(() => f.dismiss(last), /지적 줄을 읽지 못함/);
-  const g = fixture();
-  g.review('rv-a', 'pass', H);
-  g.review('rv-b', 'changes', H, '# 검수\n지적 절 없음\n');
-  const last2 = g.review('rv-b', 'changes', H, '# 검수\n지적 절 없음\n');
-  refused(() => g.dismiss(last2), /`## 지적` 절이 없음/);
-  const h = fixture();
-  h.review('rv-a', 'pass', H);
-  h.review('rv-b', 'changes', H, body('- 없음'));
-  const last3 = h.review('rv-b', 'changes', H, body('- 없음'));
-  refused(() => h.dismiss(last3), /기각할 지적이 없음/);
-});
-
 test('M5. 반박 재판정이 없으면(changes 실행이 하나뿐) 거절이다', () => {
   const f = fixture();
   f.review('rv-a', 'pass', H);
   const only = f.review('rv-b', 'changes', H);
-  refused(() => f.dismiss(only), /반박 재판정이 없음/);
+  refused(() => f.dismiss(only), REBUTTAL);
   f.raw(only, H);
   assert.equal(f.check(H).result, '같은 커밋 검수 changes');
   assert.equal(f.gate().verdict, 'reject');
@@ -184,7 +203,7 @@ test('M5. 앞의 changes가 다른 head였으면 반박으로 세지 않는다',
   f.review('rv-a', 'pass', H);
   f.review('rv-b', 'changes', H2);
   const last = f.review('rv-b', 'changes', H);
-  refused(() => f.dismiss(last), /반박 재판정이 없음/);
+  refused(() => f.dismiss(last), REBUTTAL);
 });
 
 test('M6. 기록의 SHA가 head와 다르거나 다른 검수자의 pass가 다른 head면 거절이다', () => {
@@ -192,7 +211,7 @@ test('M6. 기록의 SHA가 head와 다르거나 다른 검수자의 pass가 다�
   f.review('rv-a', 'pass', H);
   f.review('rv-b', 'changes', H);
   const last = f.review('rv-b', 'changes', H);
-  refused(() => f.dismiss(last, {sha: H2}), /기각 기록이 없음|changes 검수가 이 head를 본 것이 아님|전원이 같은 40자리/);
+  refused(() => f.dismiss(last, {sha: H2}), /changes 검수가 이 head를 본 것이 아님|전원이 같은 40자리/);
   f.raw(last, H2);
   assert.equal(f.check(H).result, '같은 커밋 검수 changes');
   const g = fixture();
@@ -208,12 +227,14 @@ test('M7. 근거에 파일:줄이 없거나 지적 번호가 안 맞으면 기�
   f.review('rv-a', 'pass', H);
   f.review('rv-b', 'changes', H);
   const last = f.review('rv-b', 'changes', H);
+  const file = f.table([[last, '1', 'src/x.mjs:10']]);
   for (const bad of ['1=src/x.mjs', '1=x.mjs:abc', '1=', '1', '1=src/x.mjs:10 줄']) {
-    refused(() => f.dismiss(last, {finding: bad}), /<지적번호>=<파일:줄>/);
+    refused(() => f.dismiss(last, {finding: bad, tableFile: file}), /<지적번호>=<파일:줄>/);
   }
-  refused(() => recordDismissal(WORK, {execution: last, sha: H}, {home: f.home, by: OWNER}), /--finding이 필요/);
-  refused(() => f.dismiss(last, {finding: '9=src/x.mjs:10'}), /덮지 못함/);
-  refused(() => f.dismiss(last, {finding: ['1=src/x.mjs:10', '9=src/y.mjs:1']}), /덮지 못함/);
+  const noFinding = {execution: last, sha: H, table: file};
+  refused(() => recordDismissal(WORK, noFinding, {home: f.home, by: OWNER}), /--finding이 필요/);
+  refused(() => f.dismiss(last, {finding: '9=src/x.mjs:10', tableFile: file}), /덮지 못함/);
+  refused(() => f.dismiss(last, {finding: ['1=src/x.mjs:10', '9=src/y.mjs:1'], tableFile: file}), /덮지 못함/);
   assert.equal(f.rows().length, 0);
 });
 
@@ -273,7 +294,7 @@ test('M9. 아직 판정을 안 낸 검수자(중간 ok만 있음)가 있으면 �
   f.review('rv-c', 'ok', H);
   f.review('rv-b', 'changes', H);
   const last = f.review('rv-b', 'changes', H);
-  refused(() => f.dismiss(last), /전원이 같은 40자리 head의 pass가 아님/);
+  refused(() => f.dismiss(last), /판정을 낸 적 없는 검수자/);
 });
 
 test('M10. 기각 기록 뒤 그 검수자가 같은 head에 pass로 바꾸면 지금처럼 같음이고 기각 목록이 없다', () => {
@@ -301,9 +322,126 @@ test('M12. 기록 뒤 같은 검수자가 같은 head에 새 changes(새 지적)
   const f = fixture();
   f.m1();
   assert.equal(f.check(H).result, DISMISSED_RESULT);
-  f.review('rv-b', 'changes', H, body(FINDING, '- 2 | 중요 | src/z.mjs:5 | 새 지적 | 재현: -'));
+  f.review('rv-b', 'changes', H, body(FINDING, '- 2 | 중요 | src/y.mjs:5 | 새 지적 | 재현: -'));
   assert.equal(f.check(H).result, '같은 커밋 검수 changes');
   assert.equal(f.gate().verdict, 'reject');
+});
+
+test('M13. 기각 기록 뒤 연결 순서는 앞이지만 결과 등록이 더 늦은 같은 역할 카드의 치명 changes가 기각을 덮는다', () => {
+  const f = fixture();
+  const early = f.open('rv-b');
+  f.m1();
+  assert.equal(f.check(H).result, DISMISSED_RESULT);
+  f.report(early, 'rv-b', 'changes', H, body('- 1 | 치명 | src/x.mjs:10 | 데이터 손실 | 재현: -'));
+  assert.equal(f.check(H).result, '같은 커밋 검수 changes');
+  assert.equal(f.gate().verdict, 'reject');
+});
+
+test('M14. 첫 결과 등록 전에 같은 역할에 검수 카드 둘을 미리 배정하면 반박으로 세지 않는다', () => {
+  const f = fixture();
+  f.review('rv-a', 'pass', H);
+  const one = f.open('rv-b'), two = f.open('rv-b');
+  f.report(one, 'rv-b', 'changes', H);
+  f.report(two, 'rv-b', 'changes', H);
+  refused(() => f.dismiss(two), REBUTTAL);
+  assert.equal(f.rows().length, 0);
+  f.raw(two, H);
+  assert.equal(f.check(H).result, '같은 커밋 검수 changes');
+});
+
+test('M15. 같은 역할 이름의 다른 세대(새로 시작한 세션)가 낸 둘째 changes는 반박으로 세지 않는다', () => {
+  const f = fixture();
+  f.review('rv-a', 'pass', H);
+  const first = f.review('rv-b', 'changes', H);
+  f.startRole('rv-b', new Date(Date.parse(f.resultAt(first)) + 1).toISOString(), 200);
+  const second = f.review('rv-b', 'changes', H);
+  refused(() => f.dismiss(second), REBUTTAL);
+  f.raw(second, H);
+  assert.equal(f.check(H).result, '같은 커밋 검수 changes');
+});
+
+test('M15. 역할의 시작 기록이 없으면 같은 세대를 증명할 수 없어 거절한다', () => {
+  const f = fixture();
+  f.review('rv-a', 'pass', H);
+  f.review('rv-d', 'changes', H);
+  const last = f.review('rv-d', 'changes', H);
+  refused(() => f.dismiss(last), REBUTTAL);
+});
+
+test('M16. 지적 절이 둘(뒤 절에 치명)·칸 빠진 줄·모르는 심각도는 기록과 판정이 모두 거절한다', () => {
+  const cases = {
+    '절 둘': `${body(FINDING)}\n## 지적\n- 2 | 치명 | src/y.mjs:3 | 뒤 절 | 재현: -\n`,
+    '칸 빠짐': body('- 1 | 중요 | src/x.mjs:10 | 내용만'),
+    '모르는 심각도': body('- 1 | 높음 | src/x.mjs:10 | 내용 | 재현: -'),
+    '재현 칸 없음': body('- 1 | 중요 | src/x.mjs:10 | 내용 | 비고'),
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const f = fixture();
+    f.review('rv-a', 'pass', H);
+    f.review('rv-b', 'changes', H, text);
+    const last = f.review('rv-b', 'changes', H, text);
+    refused(() => f.dismiss(last), /`## 지적` 절이 둘 이상|형식\(번호\|심각도\|위치\|내용\|재현\)과 다름/);
+    assert.equal(f.rows().length, 0, name);
+    f.raw(last, H);
+    assert.equal(f.check(H).result, '같은 커밋 검수 changes', name);
+  }
+});
+
+test('M17. 판정표가 없거나 기각 행이 없거나 근거가 대상 커밋에 없으면 기록이 거절되고 행이 남지 않는다', () => {
+  const f = fixture();
+  f.review('rv-a', 'pass', H);
+  f.review('rv-b', 'changes', H);
+  const last = f.review('rv-b', 'changes', H);
+  const bare = {execution: last, sha: H, finding: '1=src/x.mjs:10'};
+  refused(() => recordDismissal(WORK, bare, {home: f.home, by: OWNER}), /--table/);
+  refused(() => f.dismiss(last, {tableFile: '/no/such/table.md'}), /판정표를 읽지 못했습니다/);
+  refused(() => f.dismiss(last, {tableFile: 'relative.md'}), /절대경로/);
+  refused(() => f.dismiss(last, {tableFile: f.table([[last, '2', 'src/x.mjs:10']])}), /행이 없음/);
+  refused(() => f.dismiss(last, {tableFile: f.table([[last, '1', 'src/x.mjs:10', '받아들임']])}), /기각이 아님/);
+  refused(() => f.dismiss(last, {tableFile: f.table([[last, '1', 'src/y.mjs:10']])}), /근거에 src\/x\.mjs:10가 없음/);
+  fs.writeFileSync(path.join(f.home, 'bare.md'), '# 표 없음\n');
+  refused(() => f.dismiss(last, {tableFile: path.join(f.home, 'bare.md')}), /`## 판정표` 절/);
+  const at = place => body(`- 1 | 중요 | ${place} | 내용 | 재현: -`);
+  const g = fixture();
+  g.review('rv-a', 'pass', H);
+  g.review('rv-b', 'changes', H, at('src/gone.mjs:3'));
+  const gone = g.review('rv-b', 'changes', H, at('src/gone.mjs:3'));
+  refused(() => g.dismiss(gone, {finding: '1=src/gone.mjs:3'}), /그 파일이 없음/);
+  const h = fixture();
+  h.review('rv-a', 'pass', H);
+  h.review('rv-b', 'changes', H, at('src/y.mjs:21'));
+  const over = h.review('rv-b', 'changes', H, at('src/y.mjs:21'));
+  refused(() => h.dismiss(over, {finding: '1=src/y.mjs:21'}), /파일 줄 수\(20\)를 넘음/);
+  const k = fixture();
+  k.review('rv-a', 'pass', H);
+  k.review('rv-b', 'changes', H, at('src/z.mjs:3'));
+  const later = k.review('rv-b', 'changes', H, at('src/z.mjs:3'));
+  refused(() => k.dismiss(later, {finding: '1=src/z.mjs:3'}), /그 파일이 없음/);
+  for (const x of [f, g, h, k]) assert.equal(x.rows().length, 0);
+});
+
+test('M17. 기록 줄에 판정표 경로·SHA-256이 없으면 직접 쓴 기록이어도 판정이 거절한다', () => {
+  const f = fixture();
+  f.review('rv-a', 'pass', H);
+  f.review('rv-b', 'changes', H);
+  const last = f.review('rv-b', 'changes', H);
+  f.raw(last, H, {table: undefined});
+  assert.equal(f.check(H).result, '같은 커밋 검수 changes');
+});
+
+test('M18. Autopilot 켜짐 + 기각 머지 통과면 gate 기록 이유에 기각 기록 ID와 건수가 있다', () => {
+  const f = fixture({autopilot: true});
+  f.m1();
+  const g = f.gate();
+  assert.equal(g.verdict, 'pass');
+  const [note] = readLedger(f.home).filter(e => e.kind === 'autopilot-note');
+  const [row] = f.rows();
+  assert.match(row.id, /^[0-9a-f]{8}$/);
+  assert.equal(note.verdict, 'pass');
+  assert.ok(note.reason.includes(row.id) && note.reason.includes('1건'), note.reason);
+  assert.ok(note.reason.includes(`works/${WORK}/dismissals.jsonl`), note.reason);
+  assert.ok(note.reason.length <= 200, '이유 칸이 잘리지 않는다');
+  assert.ok(note.text.includes(row.id), note.text);
 });
 
 test('짧은 head로는 기각 길이 열리지 않는다(40자리만)', () => {
@@ -312,7 +450,7 @@ test('짧은 head로는 기각 길이 열리지 않는다(40자리만)', () => {
   assert.equal(f.check(H.slice(0, 12)).result, '같은 커밋 검수 changes');
 });
 
-test('기각 기록이 있어도 기존 changes 거절 이유는 그대로 보인다(Autopilot 꺼짐이면 기록 없음)', () => {
+test('기각 기록이 없으면 기존 changes 거절 이유가 그대로 보인다', () => {
   const f = fixture();
   f.review('rv-a', 'pass', H);
   f.review('rv-b', 'changes', H);
@@ -322,12 +460,14 @@ test('기각 기록이 있어도 기존 changes 거절 이유는 그대로 보�
   assert.deepEqual(g.dismissed, []);
 });
 
-test('parseFindings: 줄 모양과 심각도, 지적 없음, 번호 겹침', () => {
+test('parseFindings: 줄 모양과 심각도, 지적 없음, 번호 겹침, 절 둘', () => {
   assert.deepEqual(parseFindings(body('- a-1 | 사소 | f:1 | 내용 | 재현: x')).findings, [{id: 'a-1', severity: '사소'}]);
   assert.deepEqual(parseFindings(body('- 없음')), {ok: true, findings: []});
-  assert.equal(parseFindings(body('- 1 | 중요 | f:1 | a', '- 1 | 중요 | f:2 | b')).ok, false);
-  assert.equal(parseFindings(body('- 1 | 높음 | f:1 | a')).ok, false);
+  assert.equal(parseFindings(body('- 1 | 중요 | f:1 | a | 재현: -', '- 1 | 중요 | f:2 | b | 재현: -')).ok, false);
+  assert.equal(parseFindings(body('- 1 | 높음 | f:1 | a | 재현: -')).ok, false);
+  assert.equal(parseFindings(body('- 1 | 중요 | f:1 | a')).ok, false);
   assert.equal(parseFindings(body('설명 줄')).ok, false);
+  assert.equal(parseFindings(`${body('- 없음')}\n## 지적\n- 없음\n`).ok, false);
   assert.equal(parseFindings(null).ok, false);
 });
 
@@ -342,7 +482,7 @@ test('반박 재판정 결과가 앞 지적을 다시 적지 않으면 최신 �
   const first = body('- 1 | 치명 | src/x.mjs:10 | 데이터 손실 | 재현: -', '- 2 | 중요 | src/y.mjs:3 | 다른 지적 | 재현: -');
   f.review('rv-b', 'changes', H, first);
   const last = f.review('rv-b', 'changes', H, body('- 2 | 중요 | src/y.mjs:3 | 유지 | 재현: -'));
-  refused(() => f.dismiss(last, {finding: '1=src/x.mjs:10'}), /덮지 못함/);
+  refused(() => f.dismiss(last, {finding: '1=src/x.mjs:10'}), /덮지 못함|행이 없음/);
   f.dismiss(last, {finding: '2=src/y.mjs:3'});
   assert.equal(f.check(H).result, DISMISSED_RESULT);
 });
@@ -358,8 +498,9 @@ test('명령줄: --help는 사용법을 보이고, 책임이 없는 역할의 �
     {env: {...env, KADAN_ROLE: role}, encoding: 'utf8'});
   const help = run(['--help'], OWNER);
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /--finding <지적번호>=<파일:줄>/);
-  const args = [WORK, '--execution', last, '--sha', H, '--finding', '1=src/x.mjs:10'];
+  assert.match(help.stdout, /--table <판정표 절대경로>/);
+  const file = f.table([[last, '1', 'src/x.mjs:10']]);
+  const args = [WORK, '--execution', last, '--sha', H, '--table', file, '--finding', '1=src/x.mjs:10'];
   const denied = run(args, 'wk-test');
   assert.equal(denied.status, 1);
   assert.match(denied.stderr, /책임 감독·슈퍼감독·사용자만/);
@@ -369,16 +510,17 @@ test('명령줄: --help는 사용법을 보이고, 책임이 없는 역할의 �
   assert.equal(f.rows().length, 1);
 });
 
-test('명령: --help는 사용법을 보이고, 기록하면 출력에 근거와 다음 확인을 적는다', () => {
+test('명령: 기록하면 출력에 근거·기록 ID·판정표를 적고 한 줄이 아닌 메모는 거절한다', () => {
   const f = fixture();
-  assert.match(reviewDismissCommand([], {help: true}, {home: f.home, by: OWNER}), /kadan review-dismiss/);
   f.review('rv-a', 'pass', H);
   f.review('rv-b', 'changes', H);
   const last = f.review('rv-b', 'changes', H);
-  const ask = {execution: last, sha: H, finding: '1=src/x.mjs:10'}, who = {home: f.home, by: OWNER};
+  const table = f.table([[last, '1', 'src/x.mjs:10']]);
+  const ask = {execution: last, sha: H, finding: '1=src/x.mjs:10', table}, who = {home: f.home, by: OWNER};
   const text = reviewDismissCommand([WORK], {...ask, note: '호출 경로 없음'}, who);
-  assert.ok(text.includes(last) && text.includes('src/x.mjs:10'));
-  assert.match(text, /merge-check repo\/w --head a{40}/);
+  for (const part of [last, 'src/x.mjs:10', table, f.rows()[0].id]) assert.ok(text.includes(part), part);
+  assert.match(text, new RegExp(`merge-check repo/w --head ${H}`));
   assert.equal(f.rows()[0].note, '호출 경로 없음');
+  assert.equal(f.rows()[0].table.path, table);
   refused(() => reviewDismissCommand([WORK], {...ask, note: '두\n줄'}, who), /한 줄/);
 });

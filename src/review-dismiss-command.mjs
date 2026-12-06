@@ -2,18 +2,59 @@
 // 칠 수 있는 쪽: 그 업무의 현재 책임 감독, 슈퍼 프로필, 사용자. 작업자·검수자·검수 본인은 거절하고 아무것도 기록하지 않는다.
 // 기록하기 전에 머지 판정과 같은 조건(review-dismissal.mjs judgeDismissal)을 지금 채우는지 본다. 채우지 못하면 기록하지 않는다.
 // 기록은 지우거나 고치지 않는다. 그 역할이 pass로 바꾸거나 새 changes·새 커밋이 오면 옛 기록은 저절로 쓰이지 않는다.
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
 import {WorkStore} from './work-store.mjs';
 import {isSupervisorActor, isUserActor} from './actors.mjs';
 import {superProfiles} from './super-role.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
 import {indexCardsByKey, loadCenter, resultBodyOf, reviewRoster} from './merge-check.mjs';
-import {FILE_LINE, appendDismissal, judgeDismissal, readDismissals} from './review-dismissal.mjs';
+import {
+  FILE_LINE, appendDismissal, checkTable, execPrefix, judgeDismissal, readDismissals, recordId, roleGenerations,
+} from './review-dismissal.mjs';
 
 const usage = message => Object.assign(new Error(message), {exitCode: 2});
 const refusal = message => Object.assign(new Error(message), {exitCode: 1});
 const USAGE = '사용: kadan review-dismiss <저장소/업무ID> --execution <검수 실행키> --sha <40자리> '
-  + '--finding <지적번호>=<파일:줄> [--finding …] [--note "<한 줄 이유>"]';
+  + '--table <판정표 절대경로> --finding <지적번호>=<파일:줄> [--finding …] [--note "<한 줄 이유>"]';
 const NOTE_LIMIT = 200;
+const TABLE_LIMIT = 1024 * 1024;
+
+// 판정표 파일을 읽고 경로·SHA-256을 낸다. 절대경로의 일반 파일(1MB 이하)만 받는다.
+function readTable(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) throw usage(`--table에는 판정표의 절대경로가 필요합니다. ${USAGE}`);
+  let bytes;
+  try {
+    const stat = fs.lstatSync(value);
+    if (!stat.isFile() || stat.size > TABLE_LIMIT) throw new Error('일반 파일(1MB 이하)이 아님');
+    bytes = fs.readFileSync(value);
+  } catch (error) {
+    throw usage(`판정표를 읽지 못했습니다: ${value} (${error.message})`);
+  }
+  return {text: bytes.toString('utf8'), table: {path: value, sha256: createHash('sha256').update(bytes).digest('hex')}};
+}
+
+// 근거 파일:줄이 대상 커밋에 실제로 있는지 업무 저장소에서 본다. 어긋나면 이유 한 줄, 맞으면 null.
+function missingLocation(repoPath, sha, findings) {
+  for (const {id, at} of findings) {
+    const cut = at.lastIndexOf(':');
+    const file = at.slice(0, cut), [from, to = from] = at.slice(cut + 1).split('-').map(Number);
+    if (!file || file.startsWith('/') || file.split('/').includes('..') || from < 1 || to < from) {
+      return `근거 위치가 올바르지 않음(지적 ${id}: ${at})`;
+    }
+    const spec = `${sha}:${file}`;
+    const kind = spawnSync('git', ['-C', repoPath, 'cat-file', '-t', spec], {encoding: 'utf8'});
+    if (kind.status !== 0 || kind.stdout.trim() !== 'blob') return `대상 커밋에 그 파일이 없음(지적 ${id}: ${at})`;
+    const blob = spawnSync('git', ['-C', repoPath, 'cat-file', '-p', spec],
+      {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024});
+    if (blob.status !== 0) return `대상 커밋의 파일을 읽지 못함(지적 ${id}: ${at})`;
+    const lines = blob.stdout.split('\n').length - (blob.stdout.endsWith('\n') ? 1 : 0);
+    if (to > lines) return `근거 줄이 파일 줄 수(${lines})를 넘음(지적 ${id}: ${at})`;
+  }
+  return null;
+}
 
 // --finding은 한 번이면 문자열, 여러 번이면 배열, 값이 없으면 true로 온다.
 function parseFindingFlags(value) {
@@ -53,17 +94,26 @@ export function recordDismissal(workKey, flags, {home, by, now = Date.now}) {
     throw usage(`--note는 ${NOTE_LIMIT}자 이하 한 줄이어야 합니다`);
   }
   const findings = parseFindingFlags(flags.finding);
+  const {text: tableText, table} = readTable(flags.table);
   const byKey = indexCardsByKey(center.cards), roster = reviewRoster(work, byKey);
   const target = roster.find(entry => entry.key === execution);
   const row = {
-    kind: 'review-dismiss', work: workKey, execution, role: target?.role ?? null, sha, findings, by, note,
+    kind: 'review-dismiss', work: workKey, execution, role: target?.role ?? null, sha, findings, by, note, table,
     at: new Date(now()).toISOString(),
   };
-  const judged = judgeDismissal({roster, head: sha, records: [row], readBody: resultBodyOf(byKey)});
+  row.id = recordId(row);
+  const judged = judgeDismissal({
+    roster, head: sha, records: [row], readBody: resultBodyOf(byKey), generations: roleGenerations(entries),
+  });
   if (!judged.ok) throw refusal(`기각 기록을 남기지 않았습니다: ${judged.reason}`);
   if (judged.dismissal.role === by) {
     throw refusal('검수 본인은 자기 changes를 기각 기록할 수 없습니다. 기록하지 않았습니다');
   }
+  const prefixes = judged.chain.map(execPrefix);
+  const tableCheck = checkTable(tableText, prefixes, judged.dismissal.findings);
+  if (!tableCheck.ok) throw refusal(`기각 기록을 남기지 않았습니다: ${tableCheck.reason}`);
+  const missing = missingLocation(work.repoPath, sha, judged.dismissal.findings);
+  if (missing) throw refusal(`기각 기록을 남기지 않았습니다: ${missing}`);
   appendDismissal(home, row);
   return {row, earlier: readDismissals(home, workKey).length - 1};
 }
@@ -73,6 +123,7 @@ export function formatDismissal({row, earlier}) {
     `기각 기록을 남겼습니다: ${row.work}`,
     `검수 실행: ${row.execution} (역할 ${row.role}, SHA ${row.sha})`,
     ...row.findings.map(f => `  지적 ${f.id} 기각 근거 ${f.at}`),
+    `기록 ID: ${row.id} · 판정표: ${row.table.path}`,
     `기록: ${row.by} ${row.at}${earlier > 0 ? ` (이 업무의 앞선 기각 기록 ${earlier}건)` : ''}`,
     `머지 요청 전에 kadan merge-check ${row.work} --head ${row.sha} 결과가 같음(기각 있음)인지 확인하세요.`,
   ].join('\n');

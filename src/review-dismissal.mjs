@@ -2,7 +2,9 @@
 // 기록은 업무 이력(events.jsonl)과 따로 둔 append-only 스트림 `works/<저장소/업무ID>/dismissals.jsonl`(kadan.sqlite events)에 쓴다.
 // 판정은 순수 함수다: 검수 명단·기록·결과 파일 읽기를 입력으로 받아 {ok, ...}를 돌려준다. 하나라도 못 읽으면 거절한다(실패 닫힘).
 // 10배 점검: 명령 한 번에 업무 하나의 기록 몇 줄과 검수 결과 파일 하나만 읽는다. 상주 경로가 아니다.
+import {createHash} from 'node:crypto';
 import {appendStream, readStream} from './storage.mjs';
+import {createMailGenerations} from './mail-generation.mjs';
 
 export const DISMISSED_RESULT = '같음(기각 있음)';
 const FULL_SHA = /^[0-9a-f]{40}$/;
@@ -20,22 +22,30 @@ export const readDismissals = (home, workKey) => readStream(home, dismissalStrea
 // 낮은 층: 검증 없이 한 줄을 더한다. 사람이 쓰는 길은 review-dismiss-command의 recordDismissal이다.
 export const appendDismissal = (home, row) => appendStream(home, dismissalStream(row.work), row);
 
+const date = value => Date.parse(value) || 0;
+// 검수 판정을 "최신"으로 고르는 기준. 기존 판정(reviewsFromCenter)과 기각 판정이 같은 함수를 쓴다:
+// 결과 등록 시각이 늦은 것이 앞, 같은 시각이면 나중에 연결된 것이 앞.
+export const newerFirst = (a, b) => date(b.at) - date(a.at) || b.index - a.index;
+
 // 검수 결과 본문의 `## 지적` 절을 읽는다. 줄 모양: `- <번호> | <치명|중요|사소> | <파일:줄> | <내용> | 재현: …`.
-// 절이 없거나 모양을 못 읽은 줄이 하나라도 있으면 실패다. 지적 없음(`- 없음`)은 성공이되 findings가 비어 있다.
+// 절이 없거나 둘 이상이거나, 줄이 5칸(번호·심각도·위치·내용·재현)을 못 채우거나 심각도가 낯설면 실패다(읽기 실패는 닫힘).
+// 지적 없음(`- 없음`)만 있는 절은 성공이되 findings가 비어 있다.
 export function parseFindings(body) {
   if (typeof body !== 'string') return {ok: false, reason: '검수 결과 본문을 읽지 못함'};
   const lines = body.split(/\r?\n/);
-  const start = lines.findIndex(line => line.trim() === '## 지적');
-  if (start < 0) return {ok: false, reason: '검수 결과에 `## 지적` 절이 없음'};
-  const rest = lines.slice(start + 1);
+  const starts = lines.map((line, i) => (line.trim() === '## 지적' ? i : -1)).filter(i => i >= 0);
+  if (!starts.length) return {ok: false, reason: '검수 결과에 `## 지적` 절이 없음'};
+  if (starts.length > 1) return {ok: false, reason: '검수 결과에 `## 지적` 절이 둘 이상'};
+  const rest = lines.slice(starts[0] + 1);
   const end = rest.findIndex(line => /^##\s/.test(line));
   const section = (end < 0 ? rest : rest.slice(0, end)).map(line => line.trim()).filter(Boolean);
   if (section.length === 1 && /^-\s*없음$/.test(section[0])) return {ok: true, findings: []};
   const findings = [];
   for (const line of section) {
     const parts = /^-\s+(.*)$/.exec(line)?.[1].split('|').map(part => part.trim());
-    if (!parts || parts.length < 3 || !parts[0] || /\s/.test(parts[0]) || !SEVERITIES.includes(parts[1])) {
-      return {ok: false, reason: `지적 줄을 읽지 못함: ${line.slice(0, 60)}`};
+    const filled = parts && parts.length >= 5 && parts.slice(0, 4).every(Boolean) && /^재현\s*:/.test(parts.at(-1));
+    if (!filled || /\s/.test(parts[0]) || !SEVERITIES.includes(parts[1])) {
+      return {ok: false, reason: `지적 줄이 형식(번호|심각도|위치|내용|재현)과 다름: ${line.slice(0, 60)}`};
     }
     if (findings.some(f => f.id === parts[0])) return {ok: false, reason: `지적 번호가 겹침: ${parts[0]}`};
     findings.push({id: parts[0], severity: parts[1]});
@@ -43,14 +53,59 @@ export function parseFindings(body) {
   return findings.length ? {ok: true, findings} : {ok: false, reason: '`## 지적` 절이 비어 있음'};
 }
 
-const no = reason => ({ok: false, reason});
+// 역할마다 첫 시작 시각과 새 세대 경계 시각들. 세대 판정은 우편·책임과 같은 createMailGenerations를 그대로 쓴다:
+// start를 순서대로 먹이다가 그 역할의 세대 수가 늘면 그 start의 시각이 경계다. 같은 정체로 이어 연 start는 경계가 아니다.
+export function roleGenerations(entries) {
+  const generations = createMailGenerations(), roles = new Map();
+  (entries ?? []).forEach((entry, index) => {
+    if (entry?.kind !== 'start') return;
+    const role = entry.role ?? String(entry.session ?? '').replace(/^kadan-/, '');
+    const before = generations.generationOf(role);
+    generations.apply(entry, index);
+    const info = roles.get(role) ?? {first: null, boundaries: []};
+    const at = Date.parse(entry.t);
+    if (Number.isFinite(at)) {
+      info.first = info.first === null ? at : Math.min(info.first, at);
+      if (generations.generationOf(role) > before) info.boundaries.push(at);
+    }
+    roles.set(role, info);
+  });
+  return roles;
+}
 
-// roster: 업무에 연결된 review 단계 실행(끝난 것 제외) {key, role, outcome(pass|changes|null), sha(원문), index(연결 순서)}.
+// 감독 판정표(`## 판정표`)가 지적마다 그 검수 실행·번호를 가리키고 판정이 `기각`이며 같은 파일:줄 근거를 갖는지 본다.
+// 지적 ID는 `exec-`를 뺀 실행 ID 앞 8자리-번호다(tiki-taka 판정표 형식). 그 역할의 같은 head changes 실행 중 어느 것의 ID든 받는다.
+export function checkTable(text, prefixes, findings) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const starts = lines.map((line, i) => (/^##\s*판정표\s*$/.test(line.trim()) ? i : -1)).filter(i => i >= 0);
+  if (starts.length !== 1) return no('판정표 파일에 `## 판정표` 절이 하나 있어야 함');
+  const rest = lines.slice(starts[0] + 1);
+  const end = rest.findIndex(line => /^##\s/.test(line));
+  const rows = (end < 0 ? rest : rest.slice(0, end)).map(line => line.trim()).filter(line => line.startsWith('-'))
+    .map(line => line.replace(/^-\s*/, '').split('|').map(cell => cell.trim()));
+  for (const finding of findings) {
+    const row = rows.find(cells => prefixes.some(prefix => cells[0] === `${prefix}-${finding.id}`));
+    if (!row) return no(`판정표에 지적 ${finding.id}의 행이 없음(ID는 <실행 앞 8자리>-<번호>)`);
+    if (row[3] !== '기각') return no(`판정표에서 지적 ${finding.id}의 판정이 기각이 아님(${row[3] ?? '칸 없음'})`);
+    if (!(row[4] ?? '').split(/[\s,;]+/).includes(finding.at)) return no(`판정표 근거에 ${finding.at}가 없음(지적 ${finding.id})`);
+  }
+  return {ok: true};
+}
+
+export const execPrefix = key => String(key).split('/').pop().replace(/^exec-/, '').slice(0, 8);
+export const recordId = row => createHash('sha256')
+  .update(JSON.stringify([row.work, row.execution, row.sha, row.at, row.by, row.findings])).digest('hex').slice(0, 8);
+
+const no = reason => ({ok: false, reason});
+const ms = value => (Number.isFinite(Date.parse(value)) ? Date.parse(value) : null);
+
+// roster: 업무에 연결된 review 단계 실행(끝난 것 제외).
+//   {key, role, outcome(pass|changes|null), sha(원문), at(결과 등록 시각), assignedAt(발령 시각), index(연결 순서)}
 // records: 이 업무의 기각 기록 줄들. readBody(실행키): 그 검수 결과 본문(등록 당시 지문 확인) 또는 null.
-// 조건을 모두 채울 때만 {ok:true, dismissal, pass}를 돌려준다. 이유는 가장 먼저 걸린 조건 하나다.
-export function judgeDismissal({roster, head, records, readBody}) {
+// generations: roleGenerations(원장) 결과. 조건을 모두 채울 때만 {ok:true, dismissal, pass, chain}를 돌려준다. 이유는 가장 먼저 걸린 조건 하나다.
+export function judgeDismissal({roster, head, records, readBody, generations}) {
   if (!FULL_SHA.test(head ?? '')) return no('head가 소문자 40자리가 아님');
-  const latest = new Map(), byRole = new Map();
+  const byRole = new Map();
   for (const entry of roster) {
     const role = typeof entry.role === 'string' ? entry.role.trim() : '';
     if (!role) {
@@ -58,7 +113,13 @@ export function judgeDismissal({roster, head, records, readBody}) {
       continue;
     }
     byRole.set(role, [...(byRole.get(role) ?? []), entry]);
-    if (!latest.has(role) || entry.index > latest.get(role).index) latest.set(role, entry);
+  }
+  const latest = new Map();
+  for (const [role, entries] of byRole) {
+    const done = entries.filter(e => e.outcome).sort(newerFirst);
+    if (!done.length) return no(`판정을 낸 적 없는 검수자가 있음(${role})`);
+    if (entries.some(e => !e.outcome && e.index > done[0].index)) return no(`아직 판정을 안 낸 검수 실행이 남은 검수자가 있음(${role})`);
+    latest.set(role, done[0]);
   }
   const changes = [...latest].filter(([, e]) => e.outcome === 'changes');
   if (changes.length !== 1) return no(`changes인 검수자가 ${changes.length}명(정확히 1명이어야 함)`);
@@ -68,10 +129,20 @@ export function judgeDismissal({roster, head, records, readBody}) {
   const notPass = others.find(e => e.outcome !== 'pass' || e.sha !== head);
   if (notPass) return no(`다른 검수자 전원이 같은 40자리 head의 pass가 아님(${notPass.key})`);
   if (target.sha !== head) return no('changes 검수가 이 head를 본 것이 아님');
-  const rebuttals = byRole.get(role).filter(e => e.outcome === 'changes' && e.sha === head);
-  if (rebuttals.length < 2) return no('반박 재판정이 없음(같은 head의 changes 실행이 하나뿐)');
+  // 반박 재판정: 앞 changes 실행이 결과를 낸 뒤에 발령됐고, 그 앞 실행과 같은 역할 세대에서 나온 같은 head의 changes여야 한다.
+  const earlier = byRole.get(role).filter(e => e !== target && e.outcome === 'changes' && e.sha === head);
+  const dispatched = ms(target.assignedAt), generation = generations?.get(role);
+  const proved = earlier.filter(prior => {
+    const done = ms(prior.at), mine = ms(target.at);
+    if (done === null || mine === null || dispatched === null || !generation || generation.first === null) return false;
+    return dispatched > done && generation.first <= done && !generation.boundaries.some(b => b > done && b <= mine);
+  });
+  if (!proved.length) return no('반박 재판정을 증명하지 못함(앞 changes 결과 뒤에 발령된 같은 역할 세대의 같은 head changes가 없음)');
   const record = [...(records ?? [])].reverse().find(r => r?.execution === target.key && r.sha === head);
-  if (!record) return no('이 검수 실행(최신 changes)을 가리키는 기각 기록이 없음');
+  if (!record) return no('이 검수 실행(그 역할의 최신 판정)을 가리키는 기각 기록이 없음');
+  if (!/^[0-9a-f]{64}$/.test(record.table?.sha256 ?? '') || !String(record.table?.path ?? '').startsWith('/')) {
+    return no('기각 기록에 판정표 경로·SHA-256이 없음');
+  }
   const parsed = parseFindings(readBody(target.key));
   if (!parsed.ok) return no(parsed.reason);
   if (!parsed.findings.length) return no('기각할 지적이 없음');
@@ -81,12 +152,14 @@ export function judgeDismissal({roster, head, records, readBody}) {
   const covered = parsed.findings.length === given.size
     && parsed.findings.every(f => FILE_LINE.test(given.get(f.id) ?? ''));
   if (!covered) return no('기각 근거(파일:줄)가 검수 결과의 모든 지적을 덮지 못함');
-  const pick = others.reduce((a, b) => (b.index > a.index ? b : a));
+  const pick = others.reduce((a, b) => (newerFirst(a, b) <= 0 ? a : b));
   return {
     ok: true,
     pass: pick,
+    chain: [target, ...earlier].map(e => e.key),
     dismissal: {
-      execution: target.key, role, sha: head, by: record.by, at: record.at, note: record.note ?? '',
+      id: record.id ?? recordId(record), execution: target.key, role, sha: head, by: record.by, at: record.at,
+      note: record.note ?? '', table: record.table,
       findings: parsed.findings.map(f => ({id: f.id, severity: f.severity, at: given.get(f.id)})),
     },
   };

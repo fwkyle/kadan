@@ -175,12 +175,13 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
     policy, allowApplied, allow, autopilotOn: state.on, recorded: false};
   if (state.on) {
     const dismissed = verdict === 'pass' ? result.dismissed : [];
-    const ids = dismissed.map(d => d.execution.split('/').pop().slice(0, 13)).join(',');
     const who = dismissed.map(d => d.by).join(',');
-    const dismissText = dismissed.length ? ` — 검수 기각 ${dismissed.length}건(실행 ${ids}, 기록 ${who})` : '';
-    // 근거(파일:줄)를 이유 칸 앞쪽에 둔다: autopilot-note 이유는 200자에서 잘린다. 전체 근거는 기각 기록 스트림에 있다.
-    const dismissReason = dismissed
-      .map(d => `기각 근거 ${d.findings.map(f => f.at).join(',')} 실행 ${d.execution} 기록 ${d.by}`).join(' / ');
+    const dismissText = dismissed.length
+      ? ` — 검수 기각 ${dismissed.length}건(기록ID ${dismissed.map(d => d.id).join(',')}, 기록 ${who})` : '';
+    // autopilot-note 이유는 200자에서 잘린다: 짧은 기록 ID와 건수만 싣고, 근거 원문은 기각 기록 스트림에서 찾게 한다.
+    const dismissReason = dismissed.length
+      ? `검수 기각 ${dismissed.length}건 기록ID ${dismissed.map(d => d.id).join(',')} (원문: works/${workKey}/dismissals.jsonl)`
+      : '';
     const allowText = allowApplied ? ` (kyle 허용 --allow로 ${allowApplied} 보류를 풂)` : '';
     const text = verdict === 'pass' ? `관문 통과${dismissText}${allowText}` : `관문 거절: ${reasons[0]}`;
     const passParts = [allowApplied && `allow:${allowApplied}`, dismissReason].filter(Boolean);
@@ -198,7 +199,7 @@ export function formatMergeGate(r) {
   if (r.policy) lines.push(`저장소 정책: ${r.policy.action === 'merge' ? 'Autopilot 중 자동 머지' : `보류(${r.policy.reason})`}`);
   if (r.allowApplied) lines.push(`kyle 허용(--allow)으로 ${r.allowApplied} 보류를 풂`);
   for (const d of r.dismissed ?? []) {
-    lines.push(`검수 기각 근거: ${d.execution} (역할 ${d.role}, 기록 ${d.by} ${d.at})`);
+    lines.push(`검수 기각 근거: ${d.execution} (역할 ${d.role}, 기록 ${d.by} ${d.at}, 기록ID ${d.id})`);
     lines.push(...d.findings.map(f => `  지적 ${f.id}(${f.severity}) ${f.at}`));
   }
   for (const reason of r.reasons) lines.push(`!! ${reason}`);
