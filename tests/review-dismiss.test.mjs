@@ -14,7 +14,7 @@ import {setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
 import {mergeCheck, formatMergeCheck} from '../src/merge-check.mjs';
 import {mergeGate, formatMergeGate, forbiddenGroup} from '../src/merge-gate.mjs';
 import {
-  DISMISSED_RESULT, appendDismissal, execPrefix, lineRange, parseFindings, readDismissals,
+  DISMISSED_RESULT, appendDismissal, execPrefix, lineRange, parseFindings, readDismissals, roleGenerations,
 } from '../src/review-dismissal.mjs';
 import {recordDismissal, reviewDismissCommand} from '../src/review-dismiss-command.mjs';
 
@@ -360,6 +360,32 @@ test('M15. 같은 역할 이름의 다른 세대(새로 시작한 세션)가 낸
   f.review('rv-a', 'pass', H);
   const first = f.review('rv-b', 'changes', H);
   f.startRole('rv-b', new Date(Date.parse(f.resultAt(first)) + 1).toISOString(), 200);
+  const second = f.review('rv-b', 'changes', H);
+  refused(() => f.dismiss(second), REBUTTAL);
+  f.raw(second, H);
+  assert.equal(f.check(H).result, '같은 커밋 검수 changes');
+});
+
+test('M15. 세대 경계: 종료 뒤 같은 PID의 새 대화는 경계 1, 종료 없는 같은 프로세스 재사용은 경계 0, PID가 다른 새 대화는 경계 1', () => {
+  const role = 'fixture-review', session = 'kadan-fixture-review';
+  const start = (t, panePid, more = {}) =>
+    ({kind: 'start', role, session, t, panePid, conversationMode: 'new', ...more});
+  const at = ['2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z', '2026-01-01T00:02:00.000Z'];
+  const stop = {kind: 'stop', role, session, t: at[1]};
+  const bounds = entries => roleGenerations(entries).get(role).boundaries;
+  assert.deepEqual(bounds([start(at[0], 100), stop, start(at[2], 100)]), [Date.parse(at[2])]);
+  assert.deepEqual(bounds([start(at[0], 100), start(at[2], 100, {reuseOf: at[0]})]), []);
+  assert.deepEqual(bounds([start(at[0], 100), stop, start(at[2], 200)]), [Date.parse(at[2])]);
+});
+
+test('M15. 종료 기록 뒤 같은 PID로 다시 시작한 세션이 낸 둘째 changes도 반박으로 세지 않는다', () => {
+  const f = fixture();
+  f.review('rv-a', 'pass', H);
+  const first = f.review('rv-b', 'changes', H);
+  const done = Date.parse(f.resultAt(first));
+  const stopAt = new Date(done + 1).toISOString();
+  appendLedger({kind: 'stop', role: 'rv-b', session: 'kadan-rv-b', by: '사람', t: stopAt}, f.home);
+  f.startRole('rv-b', new Date(done + 2).toISOString(), 100);
   const second = f.review('rv-b', 'changes', H);
   refused(() => f.dismiss(second), REBUTTAL);
   f.raw(second, H);

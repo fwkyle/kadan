@@ -68,10 +68,12 @@ export function lineRange(place) {
 const rangeOk = place => lineRange(place) !== null;
 
 // 역할마다 첫 시작 시각과 새 세대 경계 시각들. 세대 판정은 우편·책임과 같은 createMailGenerations를 그대로 쓴다:
-// start를 순서대로 먹이다가 그 역할의 세대 수가 늘면 그 start의 시각이 경계다. 같은 정체로 이어 연 start는 경계가 아니다.
+// start·stop을 순서대로 먹이다가 그 역할의 세대 수가 늘면 그 start의 시각이 경계다. 같은 정체로 이어 연 start는 경계가 아니다.
 export function roleGenerations(entries) {
   const generations = createMailGenerations(), roles = new Map();
   (entries ?? []).forEach((entry, index) => {
+    // stop도 공용 판독에 먹인다: 종료된 세션은 살아 있는 세션에서 빠져, 같은 PID의 새 start도 새 세대가 된다.
+    if (entry?.kind === 'stop') return generations.apply(entry, index);
     if (entry?.kind !== 'start') return;
     const role = entry.role ?? String(entry.session ?? '').replace(/^kadan-/, '');
     // 역할을 못 읽는 start는 어느 역할의 경계인지 알 수 없다: 전체를 못 읽는 것으로 표시한다(키 '').
