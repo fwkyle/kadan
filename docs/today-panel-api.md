@@ -11,6 +11,7 @@
   가운데 '카단' 탭에 그 업무를 열 때는 둘 다 그 업무의 `key`로 라운드 창구를 부른다. 가운데 탭의 왼쪽 업무 목록은 패널과 같은
   목록 응답을 쓴다. 화면마다 따로 계산하지 않으므로 숫자가 어긋나지 않는다.
 - 둘 다 읽기 전용이다. 업무·카드·원장·설정을 바꾸지 않는다.
+- 열린 업무에는 **'기다리는 것'(`waiting`) 한 칸**이 있다(2026-12-06 추가, 칸 추가만): 목록 `open.items[].waiting`과 라운드 창구 `work.waiting`이 같은 값이다("기다리는 것 — `waiting`").
 
 ## 공통 약속
 
@@ -128,6 +129,33 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 - 한 라운드에 검수가 여러 장인 것(검수자 여럿)은 정상이다. **유효한 검수는 같은 라운드에서 담당 역할마다 가장 늦게 등록된 검수 하나다**(초안·취소·대체된 검수는 빼고 `registeredAt`이 가장 늦은 것, 같으면 실행 키가 뒤인 것. 같은 역할이 다시 검수하면 앞의 판정은 쓰지 않는다). 다만 그 검수의 결과가 등록된 뒤(결과가 아직 없으면 연결된 뒤) 같은 라운드에 새 구현·수정(초안·취소·대체된 것은 빼고)이 연결되면 그 검수도 유효하지 않다. 유효하지 않은 검수는 실패한 것이라도 `stage`의 어떤 값에도 쓰지 않으며, 유효한 검수가 하나도 없으면 아직 검수가 없는 것과 같다. 유효한 검수가 모두 끝나야 `pass`·`changes`가 난다. **초안·취소·대체된 실행은 `stage`에 쓰지 않는다**: 위 표와 이 설명의 구현·수정·검수는 모두 그런 실행을 뺀 것이다.
 - `label`은 표시용 문구라 바뀔 수 있다. 분기는 `verdict`로 한다.
 
+## 기다리는 것 — `waiting` (두 창구 공통)
+
+열린 업무가 지금 무엇을 기다리는지 한 칸으로 준다. 받는 쪽은 그대로 보이기만 한다(`next` 글에서 추정하지 않는다).
+값은 `{"kind", "label", "since"}` 또는 `null`(기다리는 것이 없다)이다. 칸은 늘 있다. 목록의 `open.items[].waiting`과 라운드 창구의
+`work.waiting`은 같은 자료에서 늘 같은 값이다. 열린(`open`) 업무가 아니면 라운드 창구에서도 `null`이다.
+
+| 칸 | 타입 | 뜻 |
+| --- | --- | --- |
+| `kind` | 코드 | `user-answer` · `user-turn`(조회 때 계산) / `merge` · `deploy` · `verify` · `external`(감독이 적는 값) |
+| `label` | 글자(120자까지) | 사람이 읽는 한 줄. `user-turn`은 늘 `내 차례`다 |
+| `since` | 시각 \| null | 기다리기 시작한 시각. 계산 값은 원본 기록의 시각(아래), 적은 값은 적은 시각. 원본 시각을 못 읽을 때만 `null`이다 |
+
+- **계산하는 값**
+  - `user-answer`: 그 업무에 걸린 열린 결정이 있다. `label`은 결정 제목(`mine.decisions.items[].title`과 같은 자르기),
+    `since`는 결정 `at`이다. 열린 결정이 여럿이면 가장 오래된 것이다. 결정이 어느 업무에 걸리는지는 `mine.decisions`와 같다
+    (업무가 먼저, 없으면 카드가 연결된 업무). 다만 프로젝트 거르기로 결정을 빼지 않는다: 업무가 보이는 곳에서 그 업무의 결정은 늘 센다.
+  - `user-turn`: `mine.turnWaits`와 같은 조건(차례 칸이 사용자이고 그 기록 뒤에 하위 실행이 움직이지 않음)이다. `since`는 `turnAt`이다.
+- **적는 값** `merge` · `deploy` · `verify` · `external`: 감독이 `kadan work update <키> --revision N --waiting <kind>:<한 줄 120자까지> --note …`로 적는다.
+  `--waiting none`으로 비운다. `since`는 적은 시각이고, 수정 기록(revision)에 남으며 `work show`로 읽힌다.
+  업무당 한 칸이다. 업무가 `open`을 벗어나는 수정, `work complete`·`cancel`·`reopen`은 칸을 비운다(`--wait-until`과 같다).
+  `user-answer`·`user-turn`은 적을 수 없고, 빈 글·120자 초과·줄바꿈(`\r`·`\n`·U+2028·U+2029, 앞뒤 포함)은 거절한다(기록도 revision도 그대로).
+- **겹칠 때 우선순위**: `user-answer` > 감독이 적은 값 > `user-turn`. 열린 결정이 가장 구체적인 막힘이고,
+  적은 값(`PR #30 머지`)은 `내 차례`보다 많은 정보를 주기 때문이다. 한 업무에는 하나만 나간다.
+- **결정 기록을 못 읽을 때**(`mine.decisions.count`가 `null`인 경우): `user-answer`만 건너뛰고 다음 순위로 간다. 응답은 오류 없이 성공이다.
+- 값은 업무·결정 기록이 바뀔 때, 그리고 `user-turn`은 그 업무에 연결된 실행 카드가 바뀔 때만 바뀐다(차례 뒤 하위 실행이 움직였는지 보기 때문). 시각이 지나는 것만으로는 바뀌지 않으므로 ETag/304가 그대로 유지된다.
+- 칸이 생기기 전의 옛 업무 기록, 모양이 틀린 기록은 `null`이다(오류 없음). 모르는 `kind`가 오면 받는 쪽은 그 글을 그대로 보이면 된다(코드 칸에는 새 값이 더해질 수 있다).
+
 ## 1. 목록 창구 — `GET /api/dashboard/today`
 
 ### 쿼리
@@ -228,6 +256,10 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | `…items[].stage.verdict` | 코드 | `"pending"` | 늘 있음 | `pending` · `pass` · `changes` · `exception` · `unconfirmed` (뜻은 "라운드와 단계 — 값의 뜻"의 표) |
 | `…items[].stage.label` | 글자 | `"수정 진행 중"` | 늘 있음 | 같은 표의 문구(표시용) |
 | `…items[].next` | 글자(220자까지) | `"수정 완료 통지 뒤 재검수 연결"` | `""` | 업무에 적어 둔 다음 행동(`work update --next-action`) 그대로. 적지 않았으면 빈 글자이고 카단이 대신 채우는 문구는 없다 |
+| `…items[].waiting` | 객체 \| null | 아래 세 칸 | `null` | 이 업무가 지금 기다리는 것 한 칸. 값의 뜻·우선순위는 "기다리는 것 — `waiting`" |
+| `…items[].waiting.kind` | 코드 | `"user-answer"` | 늘 있음 | `user-answer` · `user-turn` · `merge` · `deploy` · `verify` · `external` |
+| `…items[].waiting.label` | 글자(120자까지) | `"로그인 문구 A/B"` | 늘 있음 | 기다리는 것을 설명하는 한 줄. `user-turn`은 `내 차례` |
+| `…items[].waiting.since` | 시각 \| null | `"2026-12-02T03:50:00.000Z"` | 계산 값의 원본 시각을 못 읽을 때만 `null` | 기다리기 시작한 시각 |
 | `…items[].note` | 객체 \| null | 아래 세 칸 | `null` | '왜'(감독 기록). **`round`가 4 이상이고 지금 진행 기록이 비어 있지 않을 때만** 값이 있다. 기준은 카단이 적용하므로 받는 쪽은 `null`이 아니면 그린다 |
 | `…items[].note.text` | 글자(220자까지) | `"수정 exec-88881111 발령, 범위는 판정표 3건"` | 늘 있음 | 지금 진행 기록(`work update --progress`). 라운드 창구 `notes`의 마지막 줄과 같은 기록이다 |
 | `…items[].note.at` | 시각 | `"2026-12-02T04:11:00.000Z"` | 늘 있음 | 그 진행 기록을 적은 시각 |
@@ -280,6 +312,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
      "openedAt": "2026-12-01T00:08:00.000Z", "round": 4,
      "stage": {"verdict": "pending", "label": "수정 진행 중"},
      "next": "수정 완료 통지 뒤 재검수 연결",
+     "waiting": {"kind": "user-answer", "label": "로그인 문구 A/B", "since": "2026-12-02T03:50:00.000Z"},
      "note": {"text": "수정 exec-88881111 발령, 범위는 판정표 3건",
               "at": "2026-12-02T04:11:00.000Z", "by": "app-감독"},
      "roles": [{"role": "app-감독", "session": "kadan-app-감독"},
@@ -288,7 +321,8 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
                {"role": "app-검수자-2", "session": "kadan-app-검수자-2"}]},
     {"key": "app/work-search", "title": "검색 속도", "state": "running", "owner": "app-감독",
      "openedAt": "2026-11-30T02:00:00.000Z", "round": null, "stage": null,
-     "next": "", "note": null,
+     "next": "",
+     "waiting": {"kind": "user-turn", "label": "내 차례", "since": "2026-12-02T01:00:00.000Z"}, "note": null,
      "roles": [{"role": "app-감독", "session": "kadan-app-감독"}]}]},
   "paused": {"count": 6},
   "done": {"timeZone": "Asia/Seoul",
@@ -327,6 +361,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | `work.stage` | 객체 \| null | `{"verdict":"pending","label":"수정 진행 중"}` | `work.round`가 `null`이면 `null` | 목록의 `stage`와 같은 모양·같은 값 |
 | `work.executionCount` | 수 | `8` | `0` | 이 업무에 연결된 실행 수. `rounds[].steps`를 모두 더한 수와 같다 |
 | `work.roles` | 배열(16개까지) | 목록의 `roles`와 같은 모양 | `[]` | 목록과 같은 뜻·같은 순서 |
+| `work.waiting` | 객체 \| null | 목록의 `waiting`과 같은 모양 | `null` | 목록 `open.items[].waiting`과 같은 값("기다리는 것 — `waiting`"). 열린 업무가 아니면 `null` |
 | `showNotes` | 참/거짓 | `true` | 늘 있음 | '왜'를 보이는 기준(4라운드째부터)을 넘었는가: `work.round`가 4 이상이면 `true`, 그 밖(`null` 포함)은 `false`. `false`면 `notes`가 있어도 그리지 않는다 |
 | `rounds` | 배열 | 아래 | `[]` | `number` 오름차순. 업무에 연결된 **모든** 실행(모든 단계 종류, 취소·대체 포함)을 라운드 번호로 묶는다. 줄이지 않는다 |
 | `rounds[].number` | 수 | `1` | 늘 있음 | 라운드 번호(연결할 때 적은 값 그대로) |
@@ -393,7 +428,8 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
     "roles": [{"role": "app-감독", "session": "kadan-app-감독"},
               {"role": "app-작업자", "session": "kadan-app-작업자"},
               {"role": "app-검수자", "session": "kadan-app-검수자"},
-              {"role": "app-검수자-2", "session": "kadan-app-검수자-2"}]},
+              {"role": "app-검수자-2", "session": "kadan-app-검수자-2"}],
+    "waiting": {"kind": "user-answer", "label": "로그인 문구 A/B", "since": "2026-12-02T03:50:00.000Z"}},
   "showNotes": true,
   "rounds": [
     {"number": 1, "steps": [
