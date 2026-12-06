@@ -425,7 +425,7 @@ function decisionSystemMessage(home, decision, message) {
 //   tagRepo: 알림 첫머리 `[레포]`에 쓸 이름(생략하면 repo, 그것도 모르면 표시하지 않는다 — 추측 금지). discord 본문을 직접 주면 그쪽이 표시를 책임진다.
 //   forumKey·forumTitle: 업무가 없을 때 쓰는 포럼 글 키와 글 제목(결정의 레포 '결정' 글). decision: {id, edit?, latest?, resolvedContent?} — 요청은 메시지 id를 남기고(보내기 직전 latest()로 현재 상태를 다시 읽어 이미 해결됐으면 resolvedContent로 대신 보내거나 건너뜀), edit 본문이 있으면 남긴 메시지를 고친다.
 // topSupervisor: 놀고 있음 경보가 최상위 감독 것이면 true — 비서 우편함 사본이 없다(secretary-copy.mjs).
-// noSecretaryCopy: 다시 보내는 알림(첫 시도가 이미 사본을 남김)이면 true — 사본을 또 만들지 않는다.
+// copyOnlyIfSent: 슈퍼 먼저 경보의 kyle 대체·넘김·재시도 호출이면 true — 알림이 어디로도 못 나갔으면 사본을 남기지 않는다.
 // 반환: {via:'discord'|'system', error, duplicate?, posted?(디코에 새로 올렸을 때만 true), discord:{outcome,reason}|null}
 //   error는 호출 쪽이 쓰던 "시스템 알림 실패 문구"(성공이면 null)다. 디스코드 성공이면 항상 null.
 function deliverToUser(message, spawn, opts = {}) {

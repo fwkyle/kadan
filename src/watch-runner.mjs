@@ -228,7 +228,8 @@ export async function runWatch({
   // 그 글 장부 id로 올린 디코 글이 있는가. 장부를 못 읽으면 없는 것으로 본다(새 글 길의 중복 막기 키가 다시 막는다).
   const hasUserPost = post => { try { return Boolean(readUserPosts(ledgerHome())[post]); } catch { return false; } };
   // postId: 넘김 글처럼 호출하는 쪽이 글 장부 id를 정할 때(재시작 뒤에도 같은 id로 글을 찾는다). 사용자 알림이면 notifyUser 결과를 돌려준다.
-  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles, postId, resend) => {
+  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles, postId,
+    copyOnlyIfSent) => {
     if (role !== USER_RECIPIENT) return sendToRole(role, message);
     // 프로세스·메모리 경보는 한 사고(경보가 열린 시각)가 글 하나다. 키가 곧 글 장부 id라서 재시작 뒤에도 같은 글을 찾는다.
     const episode = alertKind === "프로세스";
@@ -243,7 +244,7 @@ export async function runWatch({
     const topSupervisor = alertKind === "놀고 있음" && Array.isArray(targetRoles) && targetRoles.length > 0
       && targetRoles.every(target => isTopRole(parents, target));
     const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind,
-      holdCode, level, targetRoles, topSupervisor, ...(resend ? {noSecretaryCopy: true} : {}),
+      holdCode, level, targetRoles, topSupervisor, ...(copyOnlyIfSent ? {copyOnlyIfSent: true} : {}),
       dedupWindowMs: episode ? undefined : ALERT_DEDUP_WINDOW_MS, ...(post ? {decision: {id: post}} : {})});
     const errorText = sent.error;
     // 이번에 실제로 올린 메시지만 연결한다. 중복·정책 안 보냄 반환은 기존 연결(처음 올린 글)을 덮어쓰지 않는다.
@@ -1278,7 +1279,8 @@ export async function runWatch({
             try {
               // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게). 키·창은 기존대로 없다.
               sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-                alert.dialogRoles ?? (alert.role ? [alert.role] : undefined));
+                alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), undefined,
+                route.basis === SUPER_FIRST_BASIS && failureRecipient === USER_RECIPIENT);
               escalationDelivered = true;
               alertRecipients.set(alert.id, failureRecipient);
               deliveryFailures.set(alert.id, escalation);
@@ -1384,10 +1386,15 @@ export async function runWatch({
     handOffSuperFirst({handoffs: superHandoffs, now: cycleAt, print,
       openAlerts: () => observedAlerts(nextAlerts, carriedOver),
       aliveSuper: name => (routeLive == null ? null : routeLive.has(`kadan-${name}`)),
-      send: (alert, note, post) => sendAlert(USER_RECIPIENT,
-        `[감시sh ${clockTime(cycleAt)}] ${formatAlertBody(alert, cycleAt)}\n${note}`,
-        post, workOfAlert(alert), repoOf(alert), alert.kind, alert.id,
-        alert.holdCode, alert.level, alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), post),
+      send: (alert, note, post) => {
+        const sent = sendAlert(USER_RECIPIENT,
+          `[감시sh ${clockTime(cycleAt)}] ${formatAlertBody(alert, cycleAt)}\n${note}`,
+          post, workOfAlert(alert), repoOf(alert), alert.kind, alert.id,
+          alert.holdCode, alert.level, alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), post, true);
+        // kyle이 이미 받았다(던지지 않고 돌아옴): 같은 경보의 대체 재시도는 끝낸다. 경보 수명당 kyle 1통.
+        userRetries.delete(alert.id);
+        return sent;
+      },
       record: (alert, state, {basis, post}) => {
         alertRecipients.set(alert.id, USER_RECIPIENT);
         const why = basis === SUPER_HANDOFF_BASIS ? "15분 넘김" : "슈퍼 부재 넘김";

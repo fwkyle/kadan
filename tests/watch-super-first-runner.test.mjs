@@ -69,18 +69,18 @@ async function world({discord = true, messageIds = ['M1']} = {}) {
   const mailbox = new Mailbox(home, SECRETARY);
   const copies = () => mailbox.list({all: true});
   const editedIds = () => requests().filter(q => /\/messages\//u.test(q.url)).map(q => q.url.split('/').at(-1));
-  return {posts, edits, editedIds, copies, mailbox, entries: [...starts], attempts: [], system: []};
+  return {posts, edits, editedIds, copies, mailbox, entries: [...starts], attempts: [], system: [], copyAt: {}, home};
 }
 
 // stuck(minute): 그 분에 계정 창에 멈춘 역할들. dead(minute): 그 분에 세션이 없는 역할들. generic(minute): 일반 선택 창에 멈춘 역할들.
 // failSuper: 슈퍼 창에 글을 못 넣음(true거나 분을 받는 함수). receiptFail: 슈퍼 창에는 들어갔고 영수증만 실패. preSendThrow: 전송 전 검사가 던짐.
 // ledgerFail(minute): 그 분에 원장을 못 읽음. osFails(minute, message): 맥 알림 실패. stampOffset(row): 원장 시각이 순회 시각보다 늦게 찍힘(ms).
-// failRecord(row): 그 행의 원장 쓰기 실패.
+// failRecord(row): 그 행의 원장 쓰기 실패. beforeMinute(분): 그 분 순회 직전 훅(사본 저장소 막기 등). w.copyAt[분]: 그 분 끝의 사본 수.
 async function run(w, opts) {
   const {from = 0, until, hierarchy = null, tree = parents} = opts;
   const {stuck = () => [], dead = () => [], generic = () => [], failSuper = false, receiptFail = false} = opts;
   const {preSendThrow = () => false, ledgerFail = () => false, osFails = () => false} = opts;
-  const {stampOffset = () => 0, failRecord = () => false} = opts;
+  const {stampOffset = () => 0, failRecord = () => false, beforeMinute = () => {}} = opts;
   let minute = from;
   const records = [], sent = [];
   const controller = new AbortController();
@@ -127,7 +127,12 @@ async function run(w, opts) {
       return {status: 0, stdout: ''};
     },
     print: () => {},
-    sleep: async () => { if (++minute >= until) controller.abort(); }});
+    sleep: async () => {
+      // 사본 저장소를 막아 둔 분에는 읽을 수 없어 앞 분의 값을 이어 쓴다.
+      try { w.copyAt[minute] = w.copies().length; } catch { w.copyAt[minute] = w.copyAt[minute - 1] ?? 0; }
+      if (++minute >= until) controller.abort();
+      beforeMinute(minute);
+    }});
   const bundle = records.filter(e => e.kind === 'alert' && e.id === ACCOUNT_USER_ALERT_ID);
   const toSuper = sent.filter(m => m.role === SUP && /계정 창에서 멈춘 역할/u.test(m.message));
   return {records, sent, bundle, toSuper};
@@ -433,6 +438,32 @@ test('Q1 관계표·원장 동시 실패에 슈퍼 전송 전 검사와 kyle 대
   assert.equal(hierSystem(w).length, 1);
   assert.equal(r.sent.filter(m => m.role === SUP && hierMessage(m.message)).length, 0);
   assert.equal(w.copies().length, 1);
+  // 사본은 kyle 알림이 실제로 나간 회복 주기(4분)에 생긴다: 실패 주기(3분)엔 0.
+  assert.equal(w.copyAt[3], 0, '실패한 주기에는 사본 없음');
+  assert.equal(w.copyAt[4], 1, '회복 주기에 사본 1');
+  assert.deepEqual(hierSystem(w).map(item => item.minute), [4]);
+});
+
+test('Q5 Q1 + 실패 주기에 사본 저장소도 막혀 있어도 회복 주기에 kyle 1·사본 1, 최종 사본 1', async () => {
+  const w = await world({discord: false});
+  const mail = path.join(w.home, 'mail');
+  const aside = `${mail}.aside`;
+  const r = await run(w, {until: 25, hierarchy: unreadable(parents), ledgerFail: m => m === 3,
+    preSendThrow: m => m === 3, osFails: (m, message) => m === 3 && hierMessage(message),
+    beforeMinute: m => {
+      // 3분 동안만 우편 폴더 자리를 파일로 막는다(사본 저장 실패 주입).
+      if (m === 3) {
+        fs.mkdirSync(mail, {recursive: true});
+        fs.renameSync(mail, aside);
+        fs.writeFileSync(mail, 'blocked');
+      }
+      if (m === 4) { fs.unlinkSync(mail); fs.renameSync(aside, mail); }
+    }});
+  assert.deepEqual(hierSystem(w).map(item => item.minute), [4]);
+  assert.equal(w.copyAt[3], 0);
+  assert.equal(w.copyAt[4], 1);
+  assert.equal(w.copies().length, 1);
+  assert.equal(r.sent.filter(m => m.role === SUP && hierMessage(m.message)).length, 0);
 });
 
 test('Q1b 대체 알림이 계속 실패하는 동안 매 주기 다시 시도하되 원장 기록은 늘지 않고, 회복하면 1통', async () => {
@@ -496,4 +527,40 @@ test('Q2c 묶음이 두 번 커져 글이 셋이 되어도 해소 때 M1·M2·M3
   const posted = bundlePosts(w).length;
   assert.equal(posted, 3, w.posts().join('\n---\n'));
   assert.ok(cohort(w, ['M1', 'M2', 'M3']), `고친 글: ${w.editedIds()}`);
+});
+
+const kyleBundle = w => w.system.filter(item => /Claude 계정 창에서 멈춘 역할/u.test(item.message));
+const bundleMessage = message => /계정 창에서 멈춘 역할/u.test(message);
+
+// 0분 슈퍼 전달 → grow분에 묶음이 커져 슈퍼 재전송 실패 → 첫 kyle 대체(전달실패 문구)만 실패. 15분에는 넘김도 도착한다.
+async function overlap(growAt, until = 30) {
+  const w = await world({discord: false});
+  let failed = false;
+  const r = await run(w, {until, stuck: m => (m < growAt ? [W] : [W, BOSS]),
+    failSuper: (m, message) => m >= growAt && bundleMessage(message),
+    osFails: (m, message) => {
+      if (failed || m < growAt || !bundleMessage(message) || !message.includes('전달실패')) return false;
+      failed = true;
+      return true;
+    }});
+  return {w, r};
+}
+
+test('Q6 대체 재시도가 걸린 채 15분 넘김이 같은 주기에 성공해도 경보 수명당 kyle 1·사본 1, 그 뒤 추가 0', async () => {
+  const {w, r} = await overlap(15);
+  assert.equal(kyleBundle(w).length, 1, JSON.stringify(kyleBundle(w).map(x => [x.minute, x.message.slice(0, 60)])));
+  assert.deepEqual(handoffRows(r).map(e => e.minute), [15]);
+  assert.equal(w.copies().length, 1);
+  assert.equal(w.copyAt[15], 1);
+  assert.equal(w.copyAt[29], 1);
+});
+
+test('Q6b 대체 재시도가 15분 전에 성공하면 넘김은 0, kyle 1·사본 1이고 그 뒤 추가 0', async () => {
+  const {w, r} = await overlap(12);
+  assert.deepEqual(kyleBundle(w).map(x => x.minute), [13]);
+  assert.deepEqual(handoffRows(r), []);
+  assert.equal(w.copies().length, 1);
+  assert.equal(w.copyAt[12], 0, '실패한 12분에는 사본 없음');
+  assert.equal(w.copyAt[13], 1);
+  assert.equal(w.copyAt[29], 1);
 });

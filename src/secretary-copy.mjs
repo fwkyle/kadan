@@ -7,8 +7,9 @@ export const SECRETARY_COPY_NOTE = 'kyle에게 간 경보의 사본입니다. ky
 // opts.targetRoles: 경보가 가리키는 역할들(계정 창 묶음은 여럿). 비서만 가리키면 사본이 없다 — kyle이 비서 탭에서 이미 본다.
 export function shouldCopyToSecretary(opts, result) {
   if (opts.kind !== 'alert' || result.duplicate || result.skipped) return false;
-  // 다시 보내는 알림(첫 시도가 어디로도 못 나가 이미 사본 1통을 남김)은 사본을 또 만들지 않는다.
-  if (opts.noSecretaryCopy === true) return false;
+  // 슈퍼 먼저 경보의 kyle 대체·넘김·재시도 호출: 알림이 어디로도 못 나갔으면(error) 사본을 남기지 않는다.
+  // 나중에 다시 보내 실제로 나간 호출이 사본 1통을 남긴다(사본 수 = 실제로 나간 알림 수).
+  if (opts.copyOnlyIfSent === true && result.error) return false;
   if (!postPolicy(opts).post) return false;
   if (NO_SECRETARY_COPY_KINDS.has(opts.alertKind)) return false;
   if (opts.alertKind === NO_SECRETARY_COPY_TOP_KIND && opts.topSupervisor === true) return false;
