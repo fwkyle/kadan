@@ -1,6 +1,7 @@
 // 머지 직전 표시: 독립 검수가 본 커밋(검수 SHA)과 PR head를 나란히 보인다. 표시만 한다 — 머지를 막는 관문이 아니다.
 // PR head는 입력이다(슈퍼감독이 `gh pr view --json headRefOid`로 갖고 있는 값). 카단은 GitHub를 부르지 않는다.
-// 판정: 같음 / 같은 커밋 검수 changes / 다름 / 모호 / 검수 SHA 없음 / 검수 pass 없음.
+// 판정: 같음 / 같음(기각 있음) / 같은 커밋 검수 changes / 다름 / 모호 / 검수 SHA 없음 / 검수 pass 없음.
+// `같음(기각 있음)`은 검수자 한 명의 changes가 review-dismiss 기록으로 기각된 경우뿐이다(조건은 review-dismissal.mjs).
 // 10배 점검: CLI 명령(mergeCheck·latestPassReview)은 한 번 읽고 끝나며,
 // 상주 대시보드(src/dashboard/autopilot-view.mjs)는 순수 함수(indexCardsByKey·reviewsFromCenter·judgeReviews)만 공유한다.
 // center.cards를 키→카드 Map으로 1회 색인해 업무 실행 찾기를 O(N*M)에서 O(N+M)로 낮춘다.
@@ -8,8 +9,9 @@ import {CardStore} from './card-store.mjs';
 import {WorkStore} from './work-store.mjs';
 import {buildCardCenter} from './card-center.mjs';
 import {readLedger} from './ledger.mjs';
-import {stage} from './review-flow.mjs';
+import {readReviewResult, stage} from './review-flow.mjs';
 import {normalizeSha, sameCommit} from './review-sha.mjs';
+import {DISMISSED_RESULT, judgeDismissal, readDismissals} from './review-dismissal.mjs';
 
 const date = value => Date.parse(value) || 0;
 
@@ -47,14 +49,40 @@ export function reviewsFromCenter(center, work, cardsByKey = null) {
   return picks.sort((a, b) => date(b.at) - date(a.at) || b.index - a.index);
 }
 
+// 카드 목록과 원장을 한 번 읽어 카드 중심 표를 만든다(entries는 부르는 쪽이 책임 감독 확인에 다시 쓴다).
+export function loadCenter(home) {
+  const entries = readLedger(home);
+  const center = buildCardCenter({cards: new CardStore(home).list(), entries, tree: [], runtimeKnown: false});
+  return {center, entries};
+}
+
 function currentReviews(home, work) {
-  const center = buildCardCenter({
-    cards: new CardStore(home).list(),
-    entries: readLedger(home),
-    tree: [],
-    runtimeKnown: false,
+  return reviewsFromCenter(loadCenter(home).center, work);
+}
+
+const ENDED = new Set(['cancelled', 'superseded']);
+
+// 업무에 연결된 review 단계 실행 전부(끝난 것 제외)와 낡지 않은 판정. 기각 판정이 "검수자 전원"을 셀 때 쓴다.
+// 판정이 없는 실행(진행 중·중간 검수 ok·낡은 결과)도 담아 그 역할이 아직 끝나지 않았음을 보인다.
+export function reviewRoster(work, byKey) {
+  const roster = [];
+  (work?.executions ?? []).forEach((link, index) => {
+    const card = byKey.get(link.key);
+    if (!card || (link.phase !== 'review' && card.rallyStep !== 'review') || ENDED.has(card.displayState)) return;
+    const outcome = ['pass', 'changes'].includes(stage(card).outcome) ? stage(card).outcome : null;
+    const role = typeof card.role === 'string' && card.role.trim() ? card.role.trim() : null;
+    roster.push({key: card.key, role, outcome, sha: outcome ? normalizeSha(card.result?.reviewedSha) : null, index});
   });
-  return reviewsFromCenter(center, work);
+  return roster;
+}
+
+// 등록 당시 지문이 맞는 검수 결과 본문. 못 읽으면 null.
+export function resultBodyOf(byKey) {
+  return key => {
+    const card = byKey.get(key);
+    const read = card ? readReviewResult(card) : null;
+    return read && !read.error ? read.body : null;
+  };
 }
 
 // 담당 역할별 묶음 키. 역할이 없는 카드는 서로 합치지 않고 실제 역할 이름과도 충돌하지 않게 분리한다.
@@ -123,8 +151,24 @@ export function mergeCheck(workKey, {head} = {}, {home}) {
   }
   const headSha = normalizeSha(head);
   if (!headSha) throw usage('--head에는 PR head 커밋(7~40자리 16진)이 필요합니다');
-  const reviews = currentReviews(home, new WorkStore(home).get(workKey));
-  return {workKey, head: headSha, ...judgeReviews(reviews, headSha)};
+  const work = new WorkStore(home).get(workKey);
+  const {center} = loadCenter(home);
+  const byKey = indexCardsByKey(center.cards);
+  const base = {workKey, head: headSha, ...judgeReviews(reviewsFromCenter(center, work, byKey), headSha)};
+  // 기각 길은 "같은 커밋 검수 changes"일 때만 열린다. 그 밖의 결과는 기록이 있어도 그대로 둔다.
+  if (base.result !== '같은 커밋 검수 changes') return base;
+  const judged = judgeDismissal({
+    roster: reviewRoster(work, byKey),
+    head: headSha,
+    records: readDismissals(home, workKey),
+    readBody: resultBodyOf(byKey),
+  });
+  if (!judged.ok) return base;
+  const source = byKey.get(judged.pass.key)?.result?.reviewedShaSource ?? null;
+  return {
+    ...base, result: DISMISSED_RESULT, review: {...judged.pass, source}, reviewSha: headSha,
+    dismissed: [judged.dismissal],
+  };
 }
 
 const usage = message => Object.assign(new Error(message), {exitCode: 2});
@@ -141,6 +185,11 @@ export function formatMergeCheck(r) {
   lines.push(`결과: ${r.result}`, `검수 SHA: ${r.reviewSha ?? '-'}`, `PR head: ${r.head}`);
   if (r.review) {
     lines.push(`검수 실행: ${r.review.key} (SHA 출처: ${r.review.source ?? '없음'})`);
+  }
+  for (const d of r.dismissed ?? []) {
+    lines.push(`기각된 changes: ${d.execution} (역할 ${d.role}, SHA ${d.sha})`);
+    lines.push(...d.findings.map(f => `  지적 ${f.id}(${f.severity}) 기각 근거 ${f.at}`));
+    lines.push(`  기록: ${d.by} ${d.at}${d.note ? ` — ${d.note}` : ''}`);
   }
   if (r.passShas?.length) {
     lines.push(

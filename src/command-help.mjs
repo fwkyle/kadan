@@ -70,6 +70,7 @@ export const GROUPS = [
     ["slot", "검수용 작업 폴더 빌려 쓰기"],
     ["merge-check", "머지 직전 검수 커밋과 PR head 나란히 보기"],
     ["merge-gate", "Autopilot 중 자동 머지 관문 판정하기"],
+    ["review-dismiss", "검수자 한 명의 changes를 근거와 함께 기각 기록하기"],
   ]],
   ["우편", [
     ["mail", "역할에게 메시지 보내기"],
