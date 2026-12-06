@@ -491,7 +491,7 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
     assert.deepEqual(body.open.items.map(item => item.key), ['demo/work-empty', 'demo/work-search', 'demo/work-login']);
     const item = byKey[login];
     assert.deepEqual(Object.keys(item),
-      ['key', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'next', 'note', 'roles']);
+      ['key', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'next', 'waiting', 'note', 'roles']);
     assert.deepEqual([item.round, item.stage, item.state, item.owner, item.next],
       [4, {verdict: 'pending', label: '수정 진행 중'}, 'running', SUP, '수정 완료 통지 뒤 재검수 연결']);
     assert.deepEqual([item.note.text, item.note.by], ['수정 발령, 범위는 판정표 3건', SUP]);
@@ -502,8 +502,8 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
     assert.deepEqual([byKey[search].round, byKey[search].stage, byKey[search].note],
       [1, {verdict: 'pass', label: '최종 검수 통과'}, null]);
     assert.deepEqual(byKey['demo/work-empty'], {key: 'demo/work-empty', title: '업무 work-empty', state: 'running',
-      owner: SUP, openedAt: byKey['demo/work-empty'].openedAt, round: null, stage: null, next: '', note: null,
-      roles: [{role: SUP, session: `kadan-${SUP}`}]});
+      owner: SUP, openedAt: byKey['demo/work-empty'].openedAt, round: null, stage: null, next: '', waiting: null,
+      note: null, roles: [{role: SUP, session: `kadan-${SUP}`}]});
     assert.deepEqual(body.mine.turnWaits.items.map(wait => Object.keys(wait)), [['workKey', 'title', 'since']]);
     assert.equal(body.mine.turnWaits.items[0].workKey, search);
     assert.deepEqual(body.mine.merges, {count: null});
