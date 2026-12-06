@@ -336,6 +336,39 @@ test('관문 금지 경로 표에 새 판정 파일이 들어 있다', () => {
   assert.equal(forbiddenGroup('src/review-dismiss-command.mjs'), '관문 판정 재료');
 });
 
+test('반박 재판정 결과가 앞 지적을 다시 적지 않으면 최신 파일의 지적만 기준이다(철회로 본다)', () => {
+  const f = fixture();
+  f.review('rv-a', 'pass', H);
+  const first = body('- 1 | 치명 | src/x.mjs:10 | 데이터 손실 | 재현: -', '- 2 | 중요 | src/y.mjs:3 | 다른 지적 | 재현: -');
+  f.review('rv-b', 'changes', H, first);
+  const last = f.review('rv-b', 'changes', H, body('- 2 | 중요 | src/y.mjs:3 | 유지 | 재현: -'));
+  refused(() => f.dismiss(last, {finding: '1=src/x.mjs:10'}), /덮지 못함/);
+  f.dismiss(last, {finding: '2=src/y.mjs:3'});
+  assert.equal(f.check(H).result, DISMISSED_RESULT);
+});
+
+test('명령줄: --help는 사용법을 보이고, 책임이 없는 역할의 기록은 종료 코드 1로 거절되며 기록이 남지 않는다', () => {
+  const f = fixture();
+  f.review('rv-a', 'pass', H);
+  f.review('rv-b', 'changes', H);
+  const last = f.review('rv-b', 'changes', H);
+  const cli = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'src', 'cli.mjs');
+  const env = {...process.env, KADAN_HOME: f.home, KADAN_NOTIFY: 'off', KADAN_WINDOW: 'none'};
+  const run = (args, role) => spawnSync(process.execPath, [cli, 'review-dismiss', ...args],
+    {env: {...env, KADAN_ROLE: role}, encoding: 'utf8'});
+  const help = run(['--help'], OWNER);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /--finding <지적번호>=<파일:줄>/);
+  const args = [WORK, '--execution', last, '--sha', H, '--finding', '1=src/x.mjs:10'];
+  const denied = run(args, 'wk-test');
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /책임 감독·슈퍼감독·사용자만/);
+  assert.equal(f.rows().length, 0);
+  const ok = run(args, OWNER);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(f.rows().length, 1);
+});
+
 test('명령: --help는 사용법을 보이고, 기록하면 출력에 근거와 다음 확인을 적는다', () => {
   const f = fixture();
   assert.match(reviewDismissCommand([], {help: true}, {home: f.home, by: OWNER}), /kadan review-dismiss/);
