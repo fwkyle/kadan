@@ -69,12 +69,13 @@ export function reviewRoster(work, byKey) {
     if (!card || (link.phase !== 'review' && card.rallyStep !== 'review') || ENDED.has(card.displayState)) return;
     const outcome = ['pass', 'changes'].includes(stage(card).outcome) ? stage(card).outcome : null;
     const role = typeof card.role === 'string' && card.role.trim() ? card.role.trim() : null;
-    // 발령 시각: 이 역할에게 처음 assigned가 된 카드 이력 행의 시각. 이력을 못 읽으면 null(반박 증명이 거절된다).
-    const assigned = Array.isArray(card.history)
-      ? card.history.find(h => h.status === 'assigned' && h.role === role) : null;
+    // 실제 전달 시각: 원장 send 중 이 실행 키로 이 역할에 간 첫 전달. 배정·결과만 있으면 null(반박 증명이 거절된다).
+    const sends = (card.runs ?? []).filter(r => r.role === role && r.taskConnection?.state === 'resolved'
+      && r.executionKey === card.key).map(r => Date.parse(r.firstSentAt));
+    const sentAt = sends.length && sends.every(Number.isFinite) ? new Date(Math.min(...sends)).toISOString() : null;
     roster.push({
       key: card.key, role, outcome, sha: outcome ? normalizeSha(card.result?.reviewedSha) : null,
-      at: outcome ? stage(card).resultAt : null, assignedAt: assigned?.at ?? null, index,
+      at: outcome ? stage(card).resultAt : null, sentAt, index,
     });
   });
   return roster;

@@ -12,7 +12,8 @@ import {superProfiles} from './super-role.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
 import {indexCardsByKey, loadCenter, resultBodyOf, reviewRoster} from './merge-check.mjs';
 import {
-  FILE_LINE, appendDismissal, checkTable, execPrefix, judgeDismissal, readDismissals, recordId, roleGenerations,
+  FILE_LINE, appendDismissal, checkTable, execPrefix, judgeDismissal, lineRange, readDismissals, recordId,
+  roleGenerations,
 } from './review-dismissal.mjs';
 
 const usage = message => Object.assign(new Error(message), {exitCode: 2});
@@ -37,11 +38,23 @@ function readTable(value) {
 }
 
 // 근거 파일:줄이 대상 커밋에 실제로 있는지 업무 저장소에서 본다. 어긋나면 이유 한 줄, 맞으면 null.
+// 업무 repoPath가 Git 최상위일 때만 본다: 하위 폴더면 상위 저장소의 파일로 근거를 확인하게 되므로 거절한다.
+function isRepoRoot(repoPath) {
+  const top = spawnSync('git', ['-C', repoPath, 'rev-parse', '--show-toplevel'], {encoding: 'utf8'});
+  if (top.status !== 0) return false;
+  try {
+    return fs.realpathSync(top.stdout.trim()) === fs.realpathSync(repoPath);
+  } catch {
+    return false;
+  }
+}
+
 function missingLocation(repoPath, sha, findings) {
+  if (!isRepoRoot(repoPath)) return `업무 repoPath가 Git 저장소 최상위가 아님: ${repoPath}`;
   for (const {id, at} of findings) {
-    const cut = at.lastIndexOf(':');
-    const file = at.slice(0, cut), [from, to = from] = at.slice(cut + 1).split('-').map(Number);
-    if (!file || file.startsWith('/') || file.split('/').includes('..') || from < 1 || to < from) {
+    const range = lineRange(at);
+    const file = range?.file ?? '', to = range?.to ?? 0;
+    if (!range || !file || file.startsWith('/') || file.split('/').includes('..')) {
       return `근거 위치가 올바르지 않음(지적 ${id}: ${at})`;
     }
     const spec = `${sha}:${file}`;
@@ -50,7 +63,8 @@ function missingLocation(repoPath, sha, findings) {
     const blob = spawnSync('git', ['-C', repoPath, 'cat-file', '-p', spec],
       {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024});
     if (blob.status !== 0) return `대상 커밋의 파일을 읽지 못함(지적 ${id}: ${at})`;
-    const lines = blob.stdout.split('\n').length - (blob.stdout.endsWith('\n') ? 1 : 0);
+    const text = blob.stdout;
+    const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
     if (to > lines) return `근거 줄이 파일 줄 수(${lines})를 넘음(지적 ${id}: ${at})`;
   }
   return null;
