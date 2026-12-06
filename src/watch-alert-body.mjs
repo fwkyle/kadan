@@ -338,9 +338,20 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
 // id가 없는 옛 기록(2026-09-12 이전)은 복원 재료가 없어 건너뛰며, 그 경보는 마지막으로 한 번만 더 울릴 수 있다.
 export function seedAlertState(entries) {
   const latest = new Map();
+  // 슈퍼 먼저(watch-super-first.mjs): 슈퍼에게 전달된 열린 경보의 첫 시각과 15분 넘김 여부. 같은 순회에서 함께 모은다.
+  const superFirst = new Map();
   for (const e of entries || []) {
     if (e?.kind !== 'alert' || typeof e.id !== 'string' || !e.id) continue;
     latest.set(e.id, e);
+    const basis = e.route?.basis, at = Date.parse(e.t);
+    if (e.resolved) superFirst.delete(e.id);
+    else if (basis === 'super-handoff') {
+      const state = superFirst.get(e.id) ?? {superRole: null, since: Number.isFinite(at) ? at : null};
+      superFirst.set(e.id, {...state, handedOff: true});
+    } else if (basis === 'super-first') {
+      const state = {superRole: e.recipient, since: Number.isFinite(at) ? at : null, handedOff: false};
+      if (e.delivered && !superFirst.has(e.id)) superFirst.set(e.id, state);
+    } else if (basis !== undefined) superFirst.delete(e.id);  // 다른 길로 다시 알린 경보는 슈퍼 시계에서 뺀다
   }
   const active = [], recipients = new Map();
   for (const e of latest.values()) {
@@ -356,7 +367,8 @@ export function seedAlertState(entries) {
     });
     if (e.delivered && e.recipient) recipients.set(e.id, e.recipient);
   }
-  return { active, recipients };
+  const openSuperFirst = new Map([...superFirst].filter(([id]) => latest.has(id) && !latest.get(id).resolved));
+  return { active, recipients, superFirst: openSuperFirst };
 }
 
 export function deliverResolution({
@@ -405,6 +417,7 @@ export function itemizedAlert(alert, clock, ctx = null) {
   else if (alert.kind === "대기중장기정지") basis = waitingCapBasis(alert);
   else if (alert.kind === "선택창") basis = choiceDialogBasis(alert);
   const summary = idle && alert.stage !== 2 ? buildIdleNudge(alert) : formatAlertBody(alert, ctx?.now ?? null);
-  return [`[감시sh ${clock}] ${summary}`, `대상: ${alert.session ?? alert.role}`, `상태: ${alertLabel(alert.kind)}`,
+  const target = alert.session ?? alert.role ?? alert.dialogRoles?.join(", ");
+  return [`[감시sh ${clock}] ${summary}`, ...(target ? [`대상: ${target}`] : []), `상태: ${alertLabel(alert.kind)}`,
     ...(basis ? [`근거: ${basis}`] : []), ...(own ? [own] : []), ...(register ? [register] : []), ...turnHint, ...proceedHints, `할 일: ${todo}`].join("\n");
 }

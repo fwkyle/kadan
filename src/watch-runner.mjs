@@ -38,6 +38,7 @@ import {
   accumulateMachineMemory,
 } from "./watch-cycle.mjs";
 import { USER_RECIPIENT } from "./hierarchy.mjs";
+import { SuperHandoffs, handOffSuperFirst, SUPER_FIRST_BASIS, SUPER_HANDOFF_BASIS } from "./watch-super-first.mjs";
 import { applyWingmanRoute, WINGMAN_BASIS } from "./autopilot-wingman.mjs";
 import { runDailyHierarchyPrune } from "./watch-prune.mjs";
 import { createOcxRefresher, codexBasis, ocxAlertLine } from "./ocx-refresh.mjs";
@@ -292,6 +293,8 @@ export async function runWatch({
   let processState = { processAlert: null, normalCycles: 0 };
   let lastProcessAt = -Infinity;
   const alertRecipients = new Map();
+  // 슈퍼에게 보낸 열린 경보와 15분 넘김 여부(watch-super-first.mjs). 열린 경보 수만큼만 두고 풀리면 지운다.
+  const superHandoffs = new SuperHandoffs();
   const deliveryFailures = new Map();
   const pendingAlerts = new Map();
   const workerChecks = new Map();
@@ -362,6 +365,8 @@ export async function runWatch({
       activeAlerts = seeded.active.filter(a => a.id !== 'machine:memory');
       processState = {processAlert: activeAlerts.find(a => a.id === 'process:memory') ?? null, normalCycles: 0};
       for (const [id, recipient] of seeded.recipients) if (id !== 'machine:memory') alertRecipients.set(id, recipient);
+      // 재시작 전에 슈퍼에게 보낸 경보의 15분 시계와 넘김 여부를 이어받는다(위 seedAlertState 결과만 쓴다. 새 원장 읽기 없음).
+      superHandoffs.seed(seeded.superFirst, cycleAt);
       // 재시작 전에 발송한 결정 목록 경보가 해소 없이 남아 있으면 그 장애를 이어받는다: 실패 횟수를 문턱으로 시작해
       // 실패가 이어지는 동안 경보가 후보에서 빠져 거짓 해소되거나 3주기 뒤 다시 발송되지 않게 한다.
       // 해소는 결정 목록을 실제로 읽은 주기에서만 난다. 새 원장 읽기는 없다(위 seedAlertState 결과만 쓴다).
@@ -1175,7 +1180,9 @@ export async function runWatch({
         // 조회 실패(observationError)는 사망이 아니라 모름이다 — 생존 검사를 건너뛴다.
         routeLive,
         superRole,
-        parents
+        parents,
+        // 이미 kyle에게 넘긴 경보를 다시 슈퍼에게 돌리지 않는다.
+        !superHandoffs.handedOff(alert.id)
       );
       // Autopilot Wingman 경로(PR F): 사용자로 갈 놀고 있음 2단·정체만 Wingman으로 돌린다. 스냅샷은 필요한 첫 경보에서 주기당 한 번만 만든다.
       const route = baseRoute.recipient === USER_RECIPIENT && readAutopilotWingman && (alert.kind === "정체" || (alert.kind === "놀고 있음" && alert.stage === 2))
@@ -1203,6 +1210,7 @@ export async function runWatch({
             alert.dialogRoles ?? (alert.role ? [alert.role] : undefined));
           delivered = true;
           target = recipient;
+          if (route.basis === SUPER_FIRST_BASIS) superHandoffs.sent(alert.id, recipient, cycleAt);
           if (!alertRecipients.has(alert.id)) {
             alertRecipients.set(alert.id, recipient);
           }
@@ -1255,6 +1263,7 @@ export async function runWatch({
     }
     for (const alert of changes.absorbed) {
       alertRecipients.delete(alert.id);
+      superHandoffs.drop(alert.id);
       deliveryFailures.delete(alert.id);
       pendingNudges.delete(alert.id);
       pendingAlerts.delete(alert.id);
@@ -1265,6 +1274,7 @@ export async function runWatch({
     for (const alert of changes.resolved) {
       if (alert.kind === "전달실패") continue;
       deliveryFailures.delete(alert.id);
+      superHandoffs.drop(alert.id);
       pendingNudges.delete(alert.id);
       pendingAlerts.delete(alert.id);
       if (alert.kind === "감시AI오류") { recordAlert(record,alert,null,false,true); }
@@ -1287,6 +1297,20 @@ export async function runWatch({
         record,
       });
       if (recipient) deliveredRecipients.add(recipient);
+    }
+    // 슈퍼에게 간 경보가 15분 안에 풀리지 않았거나 슈퍼 세션이 없어졌으면 kyle(+비서 사본)에게 경보당 한 번 넘긴다.
+    if (!observationError) {
+      handOffSuperFirst({handoffs: superHandoffs, now: cycleAt, openAlerts: nextAlerts, print,
+        aliveSuper: name => (routeLive == null ? null : routeLive.has(`kadan-${name}`)),
+        send: (alert, note) => sendAlert(USER_RECIPIENT,
+          `[감시sh ${clockTime(cycleAt)}] ${formatAlertBody(alert, cycleAt)}\n${note}`,
+          `${alertSendKey(alert)}:super-handoff`, workOfAlert(alert), repoOf(alert), alert.kind, alert.id,
+          alert.holdCode, alert.level, alert.dialogRoles ?? (alert.role ? [alert.role] : undefined)),
+        record: (alert, state) => {
+          alertRecipients.set(alert.id, USER_RECIPIENT);
+          const route = {recipient: USER_RECIPIENT, basis: SUPER_HANDOFF_BASIS, skipped: [`${state.superRole}(15분 넘김)`]};
+          recordAlert(record, {...alert, route}, USER_RECIPIENT, true);
+        }});
     }
     // 보류됐던 1단 알림 재시도: 경보가 아직 열려 있는 동안만. 전달되면 그때 기록한다.
     for (const [id, alert] of heldNudges) {
