@@ -12,6 +12,8 @@ const bad = reason => ({ok: false, reason});
 // 줄바꿈은 고쳐 쓰지 않고 거절한다: 한 줄이 아닌 값이 조용히 바뀌어 저장되지 않게 한다.
 export function parseWaiting(value) {
   if (typeof value !== 'string') return bad('--waiting은 값이 필요합니다');
+  // 줄 끝 글자는 trim이 지우기 전에 본다: 앞뒤 줄바꿈과 U+2028·U+2029(줄·문단 구분)도 한 줄이 아니다.
+  if (/[\r\n\u2028\u2029]/.test(value)) return bad('한 줄이어야 합니다(줄바꿈 불가)');
   const colon = value.indexOf(':');
   if (colon < 0) return bad('--waiting은 kind:글 꼴이어야 합니다');
   const kind = value.slice(0, colon).trim();
@@ -21,7 +23,6 @@ export function parseWaiting(value) {
   }
   const label = value.slice(colon + 1).trim();
   if (!label) return bad('기다리는 것을 한 줄로 적어야 합니다');
-  if (/[\r\n]/.test(label)) return bad('한 줄이어야 합니다(줄바꿈 불가)');
   if ([...label].length > WAITING_LABEL_MAX) return bad(`${WAITING_LABEL_MAX}자를 넘을 수 없습니다`);
   return {ok: true, kind, label};
 }

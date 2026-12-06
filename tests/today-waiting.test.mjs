@@ -8,6 +8,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
+import {DecisionStore} from '../src/decisions.mjs';
 import {createWallServer} from '../src/wall.mjs';
 import {emptyWorkFacts} from '../src/work-list-facts.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
@@ -114,7 +115,9 @@ test('W4 121자·빈 한 줄·콜론 없음·줄바꿈은 거절하고 기록도
   const t = setup();
   try {
     const before = t.store.get('repo/w1').revision;
-    const values = [`merge:${'가'.repeat(121)}`, 'merge:', 'merge:   ', 'PR 머지', 'merge:한 줄\n두 줄', 'merge:한 줄\r두 줄'];
+    const values = [`merge:${'가'.repeat(121)}`, 'merge:', 'merge:   ', 'PR 머지', 'merge:한 줄\n두 줄', 'merge:한 줄\r두 줄',
+      // 앞뒤 줄바꿈은 trim에 지워지기 전에, 가운데 U+2028·U+2029(줄·문단 구분)도 거절한다.
+      'merge:\nline', 'merge:line\r\n', 'merge:가\u2028나', 'merge:가\u2029나'];
     for (const value of values) {
       const r = t.update('repo/w1', '--waiting', value);
       assert.equal(r.status, 2, `${JSON.stringify(value)}: ${r.stderr}`);
@@ -345,4 +348,62 @@ test('W14 열린 업무가 아니면(보류·완료) open.items에 없고, 라�
     assert.equal(read.work(workUrl('app/done')).work.waiting, null);
     assert.equal(read.work(workUrl('app/open')).work.waiting.kind, 'merge');
   } finally { fs.rmSync(home, {recursive: true, force: true}); }
+});
+
+// W15: 라운드 창구 비용 — 같은 업무를 결정 20건·200건에서 다시 조회해도 훑는 결정 수는 그 업무의 결정 수뿐이다.
+test('W15 라운드 창구 재조회는 그 업무의 결정만 훑는다(결정 총수 20건·200건 같음), 색인은 결정이 바뀔 때만 다시 만든다', () => {
+  const turn = {turnOwner: 'app-작업자', turnAt: '2026-12-02T01:00:00.000Z'};
+  const run = total => {
+    const works = [inRepo('target', turn), inRepo('held', {status: 'hold'})];
+    const decisions = [decision('d-t1', {work: 'app/target'}),
+      decision('d-t2', {work: 'app/target', at: '2026-12-02T01:30:00.000Z'}),
+      ...Array.from({length: total - 2}, (_, i) => decision(`d-o${i}`, {work: `app/other-${i}`}))];
+    const home = tmp('cost-home');
+    createDatabase(home);writeStorageMarker(home, 'sqlite');
+    try {
+      const read = fixed(home, {works, decisions});
+      const info = () => {
+        const {decisionIndexes, decisionScans} = read.info();
+        return {decisionIndexes, decisionScans};
+      };
+      const first = read.work(workUrl('app/target'));
+      const before = info();
+      const again = read.work(workUrl('app/target'));
+      const after = info();
+      const {collectedAt: a, ...firstBody} = first;
+      const {collectedAt: b, ...againBody} = again;
+      assert.deepEqual(againBody, firstBody, '같은 자료의 재조회는 같은 본문(304가 나오는 조건)');
+      assert.equal(first.work.waiting.kind, 'user-answer');
+      assert.equal(first.work.waiting.since, '2026-12-02T01:30:00.000Z', '여럿이면 가장 오래된 결정');
+      // 열린 업무가 아니면 결정을 훑지 않는다.
+      const mid = info();
+      assert.equal(read.work(workUrl('app/held')).work.waiting, null);
+      return {scans: after.decisionScans - before.decisionScans,
+        rebuilt: after.decisionIndexes - before.decisionIndexes,
+        held: info().decisionScans - mid.decisionScans, firstBuilt: before.decisionIndexes};
+    } finally { fs.rmSync(home, {recursive: true, force: true}); }
+  };
+  const small = run(20), large = run(200);
+  assert.deepEqual(small, {scans: 2, rebuilt: 0, held: 0, firstBuilt: 1});
+  assert.deepEqual(large, small, '결정 총수가 10배여도 재조회가 훑는 결정 수와 색인 재구성 수는 같다');
+});
+
+test('W15 결정 목록이 바뀌면 색인을 갈아 끼우고 새 결정이 바로 보인다(실제 결정 저장소)', () => {
+  const t = setup();
+  try {
+    const read = t.reader();
+    const waiting = () => read.work(workUrl('repo/w1')).work.waiting;
+    assert.equal(waiting(), null);
+    assert.equal(read.info().decisionIndexes, 1);
+    assert.equal(waiting(), null);
+    assert.equal(read.info().decisionIndexes, 1, '결정이 그대로면 색인을 다시 만들지 않는다');
+    new DecisionStore(t.home, {notify: () => ({delivered: true})}).request(null,
+      {chat: true, work: 'repo/w1', question: '적용할까요?', options: ['적용', '보류'], recommendation: '적용', reason: '이유'},
+      'test-슈퍼감독');
+    assert.equal(waiting().kind, 'user-answer');
+    assert.equal(waiting().label, '적용할까요?');
+    assert.equal(read.info().decisionIndexes, 2, '결정이 바뀌면 색인을 한 번 갈아 끼운다');
+    assert.equal(waiting().kind, 'user-answer');
+    assert.equal(read.info().decisionIndexes, 2);
+  } finally { t.done(); }
 });

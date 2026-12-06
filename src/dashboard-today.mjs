@@ -165,29 +165,36 @@ export const TURN_LABEL = '내 차례';
 // mine.turnWaits와 같은 조건(열린 업무, 차례 칸이 사용자, 기록이 현재)이다. 두 곳이 같은 함수를 쓴다.
 const isUserTurn = (work, cards) => work.status === 'open' && isUserActor(work.turnOwner)
   && turnState(work, cards) === 'current';
-// 열린 결정 → 업무 키별 가장 오래된 한 건. 결정이 어느 업무에 걸리는지는 mine.decisions와 같다(업무가 먼저, 없으면 카드의 실행 연결).
-// 목록을 못 읽었으면(decisions null) 빈 표다. 프로젝트 거르기는 하지 않는다: 업무가 보이는 곳에서 그 업무의 결정은 늘 센다.
-function userAnswers(decisions, workOfExecution) {
-  const found = new Map();
-  if (!decisions) return found;
-  const items = [];
-  for (const decision of decisions) {
+// 열린 결정 색인: 결정 목록을 한 번 훑어 업무 키·카드 키별 묶음을 만든다. 결정이 어느 업무에 걸리는지는 mine.decisions와 같다
+// (업무 칸이 먼저, 없으면 카드의 실행 연결). 돌려주는 함수는 업무 하나의 가장 오래된 열린 결정을 user-answer 값으로 준다.
+// 그 업무의 후보(업무에 건 결정 + 그 업무의 실행 카드에 건 결정)만 훑는다: 비용은 그 업무의 결정 수에 비례하고 결정 총수와 무관하다.
+// 목록을 못 읽었으면(decisions null) 늘 null이다. 프로젝트 거르기는 하지 않는다: 업무가 보이는 곳에서 그 업무의 결정은 늘 센다.
+// scan(n): 후보를 n건 훑었다는 계측 호출이다.
+export function answerIndex(decisions, scan = () => {}) {
+  const byWork = new Map(), byCard = new Map();
+  for (const decision of decisions ?? []) {
     if (decision.status !== 'open') continue;
-    const workKey = decision.work || (decision.card ? workOfExecution.get(decision.card) : null);
-    if (!workKey) continue;
-    items.push({id: decision.id, workKey, label: cut(splitQuestion(decision.question)[0], TODAY_LIMITS.title),
-      since: iso(decision.at)});
+    const map = decision.work ? byWork : byCard, key = decision.work || decision.card;
+    if (!key) continue;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(decision);
   }
-  for (const item of sortBy(items, item => (item.since ? Date.parse(item.since) : null), item => item.id, 1)) {
-    if (!found.has(item.workKey)) found.set(item.workKey, {kind: 'user-answer', label: item.label, since: item.since});
-  }
-  return found;
+  return work => {
+    const found = [...(byWork.get(work.key) ?? []), ...work.executions.flatMap(link => byCard.get(link.key) ?? [])];
+    scan(found.length);
+    if (!found.length) return null;
+    const [oldest] = sortBy(found.map(decision => ({id: decision.id, since: iso(decision.at),
+      label: cut(splitQuestion(decision.question)[0], TODAY_LIMITS.title)})),
+    item => (item.since ? Date.parse(item.since) : null), item => item.id, 1);
+    return {kind: 'user-answer', label: oldest.label, since: oldest.since};
+  };
 }
-function waitingOf(work, answers, cards) {
+// answerFor: answerIndex가 돌려준 함수. 열린 업무가 아니면 부르지 않는다.
+function waitingOf(work, answerFor, cardsOf) {
   if (work.status !== 'open') return null;
   const written = writtenWaiting(work);
-  return answers.get(work.key) ?? (written && {...written, label: cut(written.label, TODAY_LIMITS.title)})
-    ?? (isUserTurn(work, cards) ? {kind: 'user-turn', label: TURN_LABEL, since: iso(work.turnAt)} : null);
+  return answerFor(work) ?? (written && {...written, label: cut(written.label, TODAY_LIMITS.title)})
+    ?? (isUserTurn(work, cardsOf()) ? {kind: 'user-turn', label: TURN_LABEL, since: iso(work.turnAt)} : null);
 }
 // 라운드 창구의 본문(collectedAt·notes 제외). view는 workView의 결과, waiting은 waitingOf의 값이다.
 function workBody(work, view, waiting) {
@@ -229,7 +236,7 @@ function doneSection(time, today, previous) {
 
 // 범위(본 저장소 뿌리의 집합) 하나의 집계. 요청 순서·중복과 무관한 값만 든다.
 // sleeping: 잠든 역할 앞 답 대기 질문 [{role, count, oldestAt, basis}]. 우편 상태를 읽지 못했으면 null(모름).
-function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roots, scope, time, sleeping}) {
+function aggregate({works, center, alerts, decisions, answerFor, entries, runtimeKnown, roots, scope, time, sleeping}) {
   const inScope = text => typeof text === 'string' && roots.has(scope.record(text));
   const cardByKey = new Map(center.cards.map(card => [card.key, card]));
   const ownerOf = work => effectiveWorkOwnership(work, entries).owner;
@@ -245,13 +252,12 @@ function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roo
   const scoped = works.filter(work => inScope(work.repoPath));
   const linkedCards = work => work.executions.map(link => cardByKey.get(link.key)).filter(Boolean);
 
-  const answers = userAnswers(decisions, workOfExecution);
   const open = sortBy(scoped.filter(work => work.status === 'open').map(work => {
     const {facts, owner, openedAt, round, stage, showNotes, roles} = workView(work, cardByKey, ownerOf);
     const progress = typeof work.progress === 'string' ? work.progress : '';
     const noteAt = iso(facts.progressChange?.at) ?? iso(work.at);
     return {key: work.key, title: work.title, state: 'running', owner, openedAt, round, stage,
-      next: cut(work.nextAction, TODAY_LIMITS.text), waiting: waitingOf(work, answers, linkedCards(work)),
+      next: cut(work.nextAction, TODAY_LIMITS.text), waiting: waitingOf(work, answerFor, () => linkedCards(work)),
       note: showNotes && progress.trim() && noteAt
         ? {text: cut(progress, TODAY_LIMITS.text), at: noteAt, by: facts.progressChange?.by ?? work.by ?? ''} : null,
       roles};
@@ -343,11 +349,12 @@ export function createDashboardTodayReader(home, {
   const versions = {works: 0, center: 0, alerts: 0, decisions: 0, sleeping: 0};
   const scopes = new Map(), refs = {works: undefined, decisions: undefined};
   // histories: 업무 키 → 그 업무의 감독 기록(최근 본 업무 몇 개). index: 업무·카드를 키로 찾는 표(재료가 바뀔 때만 다시 만든다).
-  const histories = new Map(), index = {works: null, byKey: null, byExecution: null, center: null, cards: null};
+  const histories = new Map(), index = {works: null, byKey: null, center: null, cards: null};
   // gate: 사건 번호 확인 횟수, events: 새 사건을 찾으며 읽은 줄, works·cards·ledger·decisions: 그 판독기를 부른 횟수,
-  // centers: 카드 상태를 계산한 횟수, aggregates: 범위 집계를 계산한 횟수. 응답에는 싣지 않는다.
+  // centers: 카드 상태를 계산한 횟수, aggregates: 범위 집계를 계산한 횟수, decisionIndexes: 열린 결정 색인을 만든 횟수,
+  // decisionScans: 업무 하나의 waiting을 정하며 훑은 결정 수. 응답에는 싣지 않는다.
   const stats = {gate: 0, events: 0, full: 0, works: 0, cards: 0, ledger: 0, decisions: 0, centers: 0, aggregates: 0,
-    histories: 0};
+    decisionIndexes: 0, decisionScans: 0, histories: 0};
 
   const tryDecisions = () => {
     stats.decisions++;
@@ -477,6 +484,16 @@ export function createDashboardTodayReader(home, {
       throw error;
     }
   }
+  // 열린 결정 색인은 결정 판독 결과 하나만 붙든다: 같은 결과(참조)이면 그대로 쓰고, 바뀌면 갈아 끼운다(쌓지 않는다).
+  // 데이터가 10배면? 색인은 결정 목록이 바뀔 때만 결정 수에 비례해 다시 만든다. 조회 한 번(304 포함)은 그 업무의 결정 수만 훑는다.
+  let answers = null;
+  function answerForDecisions(decisions) {
+    if (answers === null || answers.ref !== decisions) {
+      stats.decisionIndexes++;
+      answers = {ref: decisions, answerFor: answerIndex(decisions, count => { stats.decisionScans += count; })};
+    }
+    return answers.answerFor;
+  }
   // 업무 하나의 감독 기록. 그 업무의 이력 흐름 하나만 읽고, 업무가 바뀌지 않았으면(같은 revision) 다시 읽지 않는다.
   // 데이터가 10배면? 읽는 줄 수는 그 업무의 이력 길이에 비례하고 업무·카드 수와는 무관하다.
   function notesFor(work) {
@@ -511,8 +528,8 @@ export function createDashboardTodayReader(home, {
     if (hit?.key !== key || time < hit.at || rewound(time)) {
       stats.aggregates++;
       hit = {key, at: time, ...aggregate({works: data.works, center: live.value, alerts: alertState.latest,
-        decisions: data.decisions, entries: inputs.entries, runtimeKnown: live.runtimeKnown, roots, scope, time,
-        sleeping: sleepState.value})};
+        decisions: data.decisions, answerFor: answerForDecisions(data.decisions), entries: inputs.entries,
+        runtimeKnown: live.runtimeKnown, roots, scope, time, sleeping: sleepState.value})};
     }
     scopes.delete(setKey);scopes.set(setKey, hit);
     for (const old of [...scopes.keys()].slice(0, Math.max(0, scopes.size - MAX_SCOPES))) scopes.delete(old);
@@ -528,7 +545,6 @@ export function createDashboardTodayReader(home, {
     const {data, live, inputs} = load(time);
     if (index.works !== data.works) {
       index.works = data.works;index.byKey = new Map(data.works.map(work => [work.key, work]));
-      index.byExecution = new Map(data.works.flatMap(item => item.executions.map(link => [link.key, item.key])));
     }
     const work = index.byKey.get(key);
     if (!work) throw Object.assign(new Error(`없는 업무: ${key}`), {status: 404});
@@ -537,8 +553,8 @@ export function createDashboardTodayReader(home, {
     }
     const view = workView(work, index.cards, item => effectiveWorkOwnership(item, inputs.entries).owner);
     const notes = notesFor(work);
-    const waiting = waitingOf(work, userAnswers(data.decisions, index.byExecution),
-      work.executions.map(link => index.cards.get(link.key)).filter(Boolean));
+    const waiting = waitingOf(work, answerForDecisions(data.decisions),
+      () => work.executions.map(link => index.cards.get(link.key)).filter(Boolean));
     return {collectedAt: new Date(time).toISOString(), ...workBody(work, view, waiting),
       notes: notes.slice(-MAX_TODAY_NOTES), notesTotal: notes.length};
   };

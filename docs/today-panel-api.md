@@ -149,11 +149,11 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 - **적는 값** `merge` · `deploy` · `verify` · `external`: 감독이 `kadan work update <키> --revision N --waiting <kind>:<한 줄 120자까지> --note …`로 적는다.
   `--waiting none`으로 비운다. `since`는 적은 시각이고, 수정 기록(revision)에 남으며 `work show`로 읽힌다.
   업무당 한 칸이다. 업무가 `open`을 벗어나는 수정, `work complete`·`cancel`·`reopen`은 칸을 비운다(`--wait-until`과 같다).
-  `user-answer`·`user-turn`은 적을 수 없고, 빈 글·120자 초과·줄바꿈은 거절한다(기록도 revision도 그대로).
+  `user-answer`·`user-turn`은 적을 수 없고, 빈 글·120자 초과·줄바꿈(`\r`·`\n`·U+2028·U+2029, 앞뒤 포함)은 거절한다(기록도 revision도 그대로).
 - **겹칠 때 우선순위**: `user-answer` > 감독이 적은 값 > `user-turn`. 열린 결정이 가장 구체적인 막힘이고,
   적은 값(`PR #30 머지`)은 `내 차례`보다 많은 정보를 주기 때문이다. 한 업무에는 하나만 나간다.
 - **결정 기록을 못 읽을 때**(`mine.decisions.count`가 `null`인 경우): `user-answer`만 건너뛰고 다음 순위로 간다. 응답은 오류 없이 성공이다.
-- 값은 업무·결정 기록이 바뀔 때만 바뀐다. 시각이 지나는 것만으로는 바뀌지 않으므로 ETag/304가 그대로 유지된다.
+- 값은 업무·결정 기록이 바뀔 때, 그리고 `user-turn`은 그 업무에 연결된 실행 카드가 바뀔 때만 바뀐다(차례 뒤 하위 실행이 움직였는지 보기 때문). 시각이 지나는 것만으로는 바뀌지 않으므로 ETag/304가 그대로 유지된다.
 - 칸이 생기기 전의 옛 업무 기록, 모양이 틀린 기록은 `null`이다(오류 없음). 모르는 `kind`가 오면 받는 쪽은 그 글을 그대로 보이면 된다(코드 칸에는 새 값이 더해질 수 있다).
 
 ## 1. 목록 창구 — `GET /api/dashboard/today`
