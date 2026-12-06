@@ -38,6 +38,9 @@ import {
   accumulateMachineMemory,
 } from "./watch-cycle.mjs";
 import { USER_RECIPIENT } from "./hierarchy.mjs";
+import {
+  SuperHandoffs, handOffSuperFirst, observedAlerts, isTopRole, SUPER_FIRST_BASIS, SUPER_HANDOFF_BASIS,
+} from "./watch-super-first.mjs";
 import { applyWingmanRoute, WINGMAN_BASIS } from "./autopilot-wingman.mjs";
 import { runDailyHierarchyPrune } from "./watch-prune.mjs";
 import { createOcxRefresher, codexBasis, ocxAlertLine } from "./ocx-refresh.mjs";
@@ -224,27 +227,40 @@ export async function runWatch({
   const userPosts = new Map();
   // 그 글 장부 id로 올린 디코 글이 있는가. 장부를 못 읽으면 없는 것으로 본다(새 글 길의 중복 막기 키가 다시 막는다).
   const hasUserPost = post => { try { return Boolean(readUserPosts(ledgerHome())[post]); } catch { return false; } };
-  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles) => {
+  // postId: 넘김 글처럼 호출하는 쪽이 글 장부 id를 정할 때(재시작 뒤에도 같은 id로 글을 찾는다). 사용자 알림이면 notifyUser 결과를 돌려준다.
+  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles, postId,
+    copyOnlyIfSent) => {
     if (role !== USER_RECIPIENT) return sendToRole(role, message);
     // 프로세스·메모리 경보는 한 사고(경보가 열린 시각)가 글 하나다. 키가 곧 글 장부 id라서 재시작 뒤에도 같은 글을 찾는다.
     const episode = alertKind === "프로세스";
-    const post = alertId ? (episode ? key : `alert:${alertId}:${now()}`) : undefined;
+    const post = postId ?? (alertId ? (episode ? key : `alert:${alertId}:${now()}`) : undefined);
     if (episode && hasUserPost(post)) {
       // 이 사고의 글이 이미 있다: 등급·기준이 바뀌어도 그 글만 고친다(새 글·멘션·맥 알림 없음).
       notifyUser(message, spawn, {kind: "alert-update", tagRepo: repo, systemFallback: false, decision: {id: post, edit: message}});
       return;
     }
     // 사고 키는 한 번뿐이라 시간 창 없이 막는다. 다른 경보는 같은 id가 풀렸다 다시 뜰 수 있어 10분 창만 본다.
-    const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind, holdCode, level, targetRoles,
+    // 최상위 감독의 놀고 있음은 비서 사본이 없다(kyle이 바로 보는 것). 그 밖의 놀고 있음은 사본을 남긴다.
+    const topSupervisor = alertKind === "놀고 있음" && Array.isArray(targetRoles) && targetRoles.length > 0
+      && targetRoles.every(target => isTopRole(parents, target));
+    const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind,
+      holdCode, level, targetRoles, topSupervisor, ...(copyOnlyIfSent ? {copyOnlyIfSent: true} : {}),
       dedupWindowMs: episode ? undefined : ALERT_DEDUP_WINDOW_MS, ...(post ? {decision: {id: post}} : {})});
     const errorText = sent.error;
     // 이번에 실제로 올린 메시지만 연결한다. 중복·정책 안 보냄 반환은 기존 연결(처음 올린 글)을 덮어쓰지 않는다.
-    if (!errorText && post && sent.posted === true) userPosts.set(alertId, {post, work, repo});
+    if (!errorText && post && sent.posted === true) {
+      // 같은 경보로 글이 또 올라가면(묶음이 커짐 등) 앞 글도 기억해 해소 때 모두 고친다.
+      const before = userPosts.get(alertId);
+      const earlier = [...(before?.earlier ?? [])];
+      if (before && before.post !== post) earlier.push({post: before.post, work: before.work, repo: before.repo});
+      userPosts.set(alertId, {post, work, repo, earlier});
+    }
     if (errorText) {
       const error = new Error(`사용자 알림 실패: ${errorText}`);
       error.delivery = "not-sent";
       throw error;
     }
+    return sent;
   };
   const ocxRefresh = createOcxRefresher({record});
   // 새로고침을 하고 감시 출력에 한 줄 남긴다. 경보를 보낼지와는 별개다. 대상은 'openai를 쓰는 codex'뿐이다(codexBasis).
@@ -292,8 +308,11 @@ export async function runWatch({
   let processState = { processAlert: null, normalCycles: 0 };
   let lastProcessAt = -Infinity;
   const alertRecipients = new Map();
+  // 슈퍼에게 보낸 열린 경보와 15분 넘김 여부(watch-super-first.mjs). 열린 경보 수만큼만 두고 풀리면 지운다.
+  const superHandoffs = new SuperHandoffs();
   const deliveryFailures = new Map();
   const pendingAlerts = new Map();
+  const userRetries = new Map();
   const workerChecks = new Map();
   const judgeFailures = new Map();
   // 점검 도구 전체 장애 경보(여러 대상이 잇달아 실패). 세션이 없는 경보라 대상별 경보와 따로 둔다. 성공한 점검이 하나라도 오면 닫는다.
@@ -362,6 +381,8 @@ export async function runWatch({
       activeAlerts = seeded.active.filter(a => a.id !== 'machine:memory');
       processState = {processAlert: activeAlerts.find(a => a.id === 'process:memory') ?? null, normalCycles: 0};
       for (const [id, recipient] of seeded.recipients) if (id !== 'machine:memory') alertRecipients.set(id, recipient);
+      // 재시작 전에 슈퍼에게 보낸 경보의 15분 시계와 넘김 여부를 이어받는다(위 seedAlertState 결과만 쓴다. 새 원장 읽기 없음).
+      superHandoffs.seed(seeded.superFirst, cycleAt);
       // 재시작 전에 발송한 결정 목록 경보가 해소 없이 남아 있으면 그 장애를 이어받는다: 실패 횟수를 문턱으로 시작해
       // 실패가 이어지는 동안 경보가 후보에서 빠져 거짓 해소되거나 3주기 뒤 다시 발송되지 않게 한다.
       // 해소는 결정 목록을 실제로 읽은 주기에서만 난다. 새 원장 읽기는 없다(위 seedAlertState 결과만 쓴다).
@@ -1060,6 +1081,8 @@ export async function runWatch({
       const entry = candidateEntry(alert);
       return Boolean(entry?.awaitsConfirmation) && supervisorWaits(entry);
     };
+    // 원장·카드를 못 읽은 주기에 열려 있던 것으로 이월한 경보. 이번 주기에 관찰한 것이 아니다.
+    const carriedOver = observationError ? activeAlerts.filter(a=>a.session||a.kind===CHOICE_DIALOG_KIND) : [];
     const nextAlerts = [
       ...processAlerts,
       ...(observationError ? [] : stopHookAlerts),
@@ -1100,11 +1123,17 @@ export async function runWatch({
         && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)))
         // 감독의 세션 부재·화면 없음은 감독 점검이 이미 알린다. 같은 세션에 '모름'을 겹쳐 올리지 않는다.
         && !supervisorCheck.alerts.some(s=>s.session===a.session)),
-      ...(observationError ? activeAlerts.filter(a=>a.session||a.kind===CHOICE_DIALOG_KIND) : []),
+      ...carriedOver,
     ];
     const sourceIds = new Set(nextAlerts.map(alert => alert.id));
     nextAlerts.push(...[...deliveryFailures.values()].filter(alert => sourceIds.has(alert.sourceAlertId)));
     const changes = dedupAlerts(activeAlerts, nextAlerts);
+    // 열려 있지 않은 경보는 슈퍼 장부에서 뺀다(감시 제외 등 해소 경로 밖으로 사라진 것). 다시 열리면 새 수명이다.
+    // 직전까지 열려 있던 경보(activeAlerts)는 뺀다: 재시작 직후 아직 다시 관찰되지 않은 경보의 복원한 장부를 지우지 않는다.
+    // 풀린 경보는 아래 해소 순회가 지운다.
+    if (!observationError && superHandoffs.open.size > 0) {
+      superHandoffs.prune(new Set([...sourceIds, ...activeAlerts.map(alert => alert.id)]));
+    }
     const deliveredRecipients = aiRecipients;
     // 놀고 있음 1단은 상위가 아니라 감독 본인에게 간다(2026-10-05 [kyle]). 사람이 그 창에서 입력 중이면 미루고 다음 주기에 다시.
     const sendIdleNudge = (alert, retry = false) => {
@@ -1151,6 +1180,8 @@ export async function runWatch({
     }
     // 이전 주기에 보류된 1단 알림. 이번 주기의 새 보류는 다음 주기에 다시 본다.
     const heldNudges = new Map(pendingNudges);
+    // 슈퍼 먼저 전송이 막혀 kyle 대체 알림을 보냈는데 그것도 실패한 경보(다음 주기에 같은 글로 다시 시도). 이번 주기의 새 실패는 다음 주기에 본다.
+    const heldFallbacks = new Map(userRetries);
     const retryAlerts = [...pendingAlerts.values()].filter(a => !observationError && sourceIds.has(a.id)
       && !changes.notify.some(n => n.id === a.id)).map(a => nextAlerts.find(n => n.id === a.id));
     // 받는 창이 선택 창에 멈춰 있으면 그 창에 경보를 넣지 않는다: 살아 있지 않은 수신자처럼 건너뛰어 다음 상위(끝은 사용자)로 올린다.
@@ -1175,7 +1206,9 @@ export async function runWatch({
         // 조회 실패(observationError)는 사망이 아니라 모름이다 — 생존 검사를 건너뛴다.
         routeLive,
         superRole,
-        parents
+        parents,
+        // 이미 kyle에게 넘긴 경보를 다시 슈퍼에게 돌리지 않는다.
+        !superHandoffs.handedOff(alert.id)
       );
       // Autopilot Wingman 경로(PR F): 사용자로 갈 놀고 있음 2단·정체만 Wingman으로 돌린다. 스냅샷은 필요한 첫 경보에서 주기당 한 번만 만든다.
       const route = baseRoute.recipient === USER_RECIPIENT && readAutopilotWingman && (alert.kind === "정체" || (alert.kind === "놀고 있음" && alert.stage === 2))
@@ -1189,8 +1222,11 @@ export async function runWatch({
       const recipient=route.recipient;
       let target = "stdout";
       // Wingman은 사용자 대신 받는 자리다: Wingman 전달이 확실히 실패하면 상신 대상은 원래 수신자(사용자)다. 관계표에 Wingman이 없어도 같다.
-      const failureRecipient = route.basis === WINGMAN_BASIS ? USER_RECIPIENT : failureEscalation(recipient, routes, routeLive, superRole, parents);
-      let delivered = false, held = false;
+      // 슈퍼 먼저 전달이 확실히 실패해도 같다: 비서를 거치지 않고 사용자에게 올린다(슈퍼 먼저가 없던 때 사용자가 받던 경보다).
+      const toUserOnFailure = route.basis === WINGMAN_BASIS || route.basis === SUPER_FIRST_BASIS;
+      const failureRecipient = toUserOnFailure ? USER_RECIPIENT
+        : failureEscalation(recipient, routes, routeLive, superRole, parents);
+      let delivered = false, held = false, escalatedToUser = false;
       if (recipient) {
         if (retry && !recordAlert(record, {...alert,route,held:false}, recipient, false)) {
           pendingAlerts.set(alert.id, alert);
@@ -1203,6 +1239,10 @@ export async function runWatch({
             alert.dialogRoles ?? (alert.role ? [alert.role] : undefined));
           delivered = true;
           target = recipient;
+          userRetries.delete(alert.id);
+          if (route.basis === SUPER_FIRST_BASIS) superHandoffs.sent(alert.id, recipient, cycleAt);
+          // 어떤 길로든 사용자에게 간 경보는 더 넘기지 않는다(슈퍼 시계가 남아 두 번째 글이 나가는 것을 막는다).
+          else if (recipient === USER_RECIPIENT) superHandoffs.markHandedOff(alert.id);
           if (!alertRecipients.has(alert.id)) {
             alertRecipients.set(alert.id, recipient);
           }
@@ -1216,7 +1256,13 @@ export async function runWatch({
           } else if (error.delivery === "sent") {
             alertRecipients.set(alert.id, recipient);
             deliveredRecipients.add(recipient);
-          } else if (error.delivery === "not-sent" && failureRecipient && recipient !== failureRecipient && recipient !== USER_RECIPIENT) {
+            // 슈퍼 화면에는 들어갔고 영수증만 실패했다: 전달로 본다. 15분 시계를 걸고 장부 행도 전달로 남겨 재시작 때 첫 시각을 복원한다.
+            if (route.basis === SUPER_FIRST_BASIS) {
+              superHandoffs.sent(alert.id, recipient, cycleAt);
+              delivered = true;
+            }
+          } else if ((error.delivery === "not-sent" || (route.basis === SUPER_FIRST_BASIS && error.delivery !== "sent"))
+            && failureRecipient && recipient !== failureRecipient && recipient !== USER_RECIPIENT) {
             const escalation = {
               id: `delivery-failed:${alert.id}:${recipient}`,
               kind: "전달실패",
@@ -1233,20 +1279,37 @@ export async function runWatch({
             try {
               // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게). 키·창은 기존대로 없다.
               sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-                alert.dialogRoles ?? (alert.role ? [alert.role] : undefined));
+                alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), undefined,
+                route.basis === SUPER_FIRST_BASIS && failureRecipient === USER_RECIPIENT);
               escalationDelivered = true;
               alertRecipients.set(alert.id, failureRecipient);
               deliveryFailures.set(alert.id, escalation);
               deliveredRecipients.add(failureRecipient);
+              // 같은 경보가 다른 길로 kyle에게 갔다: 슈퍼 15분 넘김은 끝난 것으로 친다(두 번째 글 방지).
+              if (failureRecipient === USER_RECIPIENT) {
+                superHandoffs.handOffDone(alert.id, cycleAt);
+                escalatedToUser = true;
+              }
             } catch (escalationError) {
               escalationTarget = `${failureRecipient} 전달 실패(${escalationError.message})`;
+              // 슈퍼 먼저였던 경보는 사용자 대체까지 실패해도 사라지지 않게 다음 주기에 같은 글로 다시 시도한다.
+              if (route.basis === SUPER_FIRST_BASIS && failureRecipient === USER_RECIPIENT) {
+                userRetries.set(alert.id, {alert, route, escalation,
+                  message: `${escalationMessage} → ${failureRecipient}`,
+                  targetRoles: alert.dialogRoles ?? (alert.role ? [alert.role] : undefined)});
+              }
             }
             recordAlert(record, escalation, failureRecipient, escalationDelivered);
             print(`${escalationMessage} → ${escalationTarget}`);
           }
         }
       }
-      recordAlert(record, {...alert,route,held}, recipient ?? null, delivered);
+      // 사용자에게 상신한 경보는 원장 행에 표시해 재시작 뒤에도 슈퍼 15분 넘김을 다시 하지 않는다(seedAlertState).
+      // 슈퍼에게 보낸 행에는 사고 시각(since)을 함께 저장한다: 재시작 때 메모리 장부와 같은 값으로 복원한다.
+      const since = route.basis === SUPER_FIRST_BASIS ? superHandoffs.sinceOf(alert.id) : undefined;
+      const rowRoute = {...route, ...(since !== undefined ? {since} : {}),
+        ...(escalatedToUser ? {escalatedTo: USER_RECIPIENT} : {})};
+      recordAlert(record, {...alert, route: rowRoute, held}, recipient ?? null, delivered);
       if (!held && recipient !== USER_RECIPIENT && userNotify && (alert.level === "RED" || alert.kind === "죽음")) {
         const notifyError = notifyUser(message, spawn, {kind: "alert", ring: true, overlap: true, key: `alert:${alert.id}:${alert.level ?? ""}:겹알림`, work: workOfAlert(alert), tagRepo: repoOf(alert), dedupWindowMs: ALERT_DEDUP_WINDOW_MS}).error;
         if (notifyError) target += `; 사용자 알림 실패(${notifyError})`;
@@ -1255,6 +1318,8 @@ export async function runWatch({
     }
     for (const alert of changes.absorbed) {
       alertRecipients.delete(alert.id);
+      superHandoffs.drop(alert.id);
+      userRetries.delete(alert.id);
       deliveryFailures.delete(alert.id);
       pendingNudges.delete(alert.id);
       pendingAlerts.delete(alert.id);
@@ -1265,15 +1330,26 @@ export async function runWatch({
     for (const alert of changes.resolved) {
       if (alert.kind === "전달실패") continue;
       deliveryFailures.delete(alert.id);
+      userRetries.delete(alert.id);
+      const handoffPost = superHandoffs.postOf(alert.id);
+      superHandoffs.drop(alert.id);
       pendingNudges.delete(alert.id);
       pendingAlerts.delete(alert.id);
       if (alert.kind === "감시AI오류") { recordAlert(record,alert,null,false,true); }
       // 사용자에게 새 글로 올라갔던 경보가 풀리면 그 글을 '✅ 해결됨'으로 고친다(새 글 아님). 글을 못 찾으면 아무것도 보내지 않는다.
       // 프로세스 경보의 글은 사고 키로 장부에서 되찾는다(재시작으로 메모리의 연결이 사라져도 고친다).
-      const posted = userPosts.get(alert.id)
-        ?? (alert.kind === "프로세스" && hasUserPost(processPostKey(alert)) ? {post: processPostKey(alert)} : null);
-      if (posted) {
-        userPosts.delete(alert.id);
+      // 슈퍼 먼저 넘김 글도 같다: 원장 넘김 행에 저장한 글 장부 id로 되찾는다(해결 순간 장부를 한 번 읽는다).
+      // 이 경보에 연결된 글은 모두 고친다(넘김 글 뒤에 묶음이 커져 새 글이 올라간 경우의 앞 글 포함). 같은 글은 한 번만.
+      const latest = userPosts.get(alert.id);
+      const linked = latest ? [...(latest.earlier ?? []), latest] : [];
+      if (!latest && alert.kind === "프로세스" && hasUserPost(processPostKey(alert))) {
+        linked.push({post: processPostKey(alert)});
+      }
+      if (handoffPost && !linked.some(item => item.post === handoffPost) && hasUserPost(handoffPost)) {
+        linked.push({post: handoffPost, work: workOfAlert(alert), repo: repoOf(alert)});
+      }
+      userPosts.delete(alert.id);
+      for (const posted of linked) {
         notifyUser(`[감시sh ${clockTime(cycleAt)}] 해결됨 — ${resolvedBody(alert)}`, spawn, {kind: "alert-resolved", work: posted.work, tagRepo: posted.repo, systemFallback: false,
           decision: {id: posted.post, edit: `[감시sh ${clockTime(cycleAt)}] ✅ 해결됨 — ${resolvedBody(alert)}`}});
       }
@@ -1288,6 +1364,43 @@ export async function runWatch({
       });
       if (recipient) deliveredRecipients.add(recipient);
     }
+    // 슈퍼 먼저 전송이 막혀 사용자에게 대신 보내려다 실패한 경보는 다음 주기부터 같은 글로 다시 보낸다. 실패하는 동안 원장 기록은 늘리지 않는다.
+    for (const [id, held] of heldFallbacks) {
+      if (!sourceIds.has(id)) userRetries.delete(id);
+      if (!sourceIds.has(id) || userRetries.get(id) !== held) continue;
+      try {
+        sendAlert(USER_RECIPIENT, held.message, undefined, undefined, undefined, undefined, undefined, undefined,
+          undefined, held.targetRoles, undefined, true);
+      } catch { continue; }
+      userRetries.delete(id);
+      alertRecipients.set(id, USER_RECIPIENT);
+      deliveryFailures.set(id, held.escalation);
+      deliveredRecipients.add(USER_RECIPIENT);
+      superHandoffs.handOffDone(id, cycleAt);
+      recordAlert(record, held.escalation, USER_RECIPIENT, true);
+      recordAlert(record, {...held.alert, route: {...held.route, escalatedTo: USER_RECIPIENT}}, USER_RECIPIENT, true);
+      print(`${held.message} → ${USER_RECIPIENT}(재시도)`);
+    }
+    // 슈퍼에게 간 경보가 15분 안에 풀리지 않았거나 슈퍼 세션이 없어졌으면 kyle(+비서 사본)에게 경보당 한 번 넘긴다.
+    // 원장을 못 읽은 주기에도 메모리 장부와 이번 주기에 관찰한 경보로 판정한다. 이월한 경보와 관찰 자체가 없는 주기는 넘기지 않는다.
+    handOffSuperFirst({handoffs: superHandoffs, now: cycleAt, print,
+      openAlerts: () => observedAlerts(nextAlerts, carriedOver),
+      aliveSuper: name => (routeLive == null ? null : routeLive.has(`kadan-${name}`)),
+      send: (alert, note, post) => {
+        const sent = sendAlert(USER_RECIPIENT,
+          `[감시sh ${clockTime(cycleAt)}] ${formatAlertBody(alert, cycleAt)}\n${note}`,
+          post, workOfAlert(alert), repoOf(alert), alert.kind, alert.id,
+          alert.holdCode, alert.level, alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), post, true);
+        // kyle이 이미 받았다(던지지 않고 돌아옴): 같은 경보의 대체 재시도는 끝낸다. 경보 수명당 kyle 1통.
+        userRetries.delete(alert.id);
+        return sent;
+      },
+      record: (alert, state, {basis, post}) => {
+        alertRecipients.set(alert.id, USER_RECIPIENT);
+        const why = basis === SUPER_HANDOFF_BASIS ? "15분 넘김" : "슈퍼 부재 넘김";
+        const route = {recipient: USER_RECIPIENT, basis, skipped: [`${state.superRole}(${why})`], post};
+        recordAlert(record, {...alert, route}, USER_RECIPIENT, true);
+      }});
     // 보류됐던 1단 알림 재시도: 경보가 아직 열려 있는 동안만. 전달되면 그때 기록한다.
     for (const [id, alert] of heldNudges) {
       if (observationError || !sourceIds.has(id)) { pendingNudges.delete(id); continue; }

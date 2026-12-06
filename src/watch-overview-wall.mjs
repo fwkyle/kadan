@@ -1,7 +1,13 @@
 const e=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const recipient=x=>x==='@user'?'사용자 · OS 알림':x||'모름';
 const time=x=>x?new Date(x).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'모름';
-const routeText=r=>!r?'경로 근거 모름':({hierarchy:'명시한 직속 관계','board-route':'판별 지정 경로','role-name':'역할 이름 규칙',supervisor:'최상위 감독',explicit:'지정 수신자','hierarchy-unreadable':'관계 파일 오류 · 사용자',none:'수신자 없음'}[r.basis]||'근거 모름')+(r.skipped?.length?' · 생존 세션 없어 건너뜀: '+r.skipped.join(' → '):'');
+const ROUTE_BASIS_TEXT={
+  hierarchy:'명시한 직속 관계','board-route':'판별 지정 경로','role-name':'역할 이름 규칙',supervisor:'최상위 감독',
+  explicit:'지정 수신자','hierarchy-unreadable':'관계 파일 오류 · 사용자','super-first':'슈퍼 먼저',
+  'super-handoff':'슈퍼가 15분 안에 못 풀어 사용자로 넘김','super-gone':'슈퍼 세션이 없어 사용자로 넘김',none:'수신자 없음',
+};
+const routeText=r=>!r?'경로 근거 모름':(ROUTE_BASIS_TEXT[r.basis]||'근거 모름')
+  +(r.skipped?.length?' · 생존 세션 없어 건너뜀: '+r.skipped.join(' → '):'');
 const timingText=t=>!t?'소요 시간 기록 없음':`순회 ${Math.round(t.totalMs)}ms · 원장 ${Math.round(t.ledgerMs)}ms · 준비 ${Math.round(t.prepareMs)}ms · 화면 ${Math.round(t.screenMs)}ms · 후속 ${Math.round(t.otherMs)}ms · 화면 조회 대상 ${t.observedSessions}개`;
 const cycleLabel=c=>!c?'모름':({ok:'정상',stale:'지연',error:'마지막 주기 관측 오류',starting:'첫 주기 대기',absent:'감시기 없음',unknown:'기록 없음'})[c.state]||c.state;
 // 감시기는 기계당 하나다. 전역 상태 한 줄은 이 함수로 한 번만 그리고, 판 안에는 그 판의 대상·경로만 둔다.
