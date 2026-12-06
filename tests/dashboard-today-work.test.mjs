@@ -262,7 +262,8 @@ test('today-work 문서 2절 예시: 같은 자료의 전체 응답이 문서의
   assert.deepEqual(JSON.parse(JSON.stringify(body)), docJson());
   assert.deepEqual(Object.keys(body), ['collectedAt', 'work', 'showNotes', 'rounds', 'notes', 'notesTotal']);
   assert.deepEqual(Object.keys(body.work),
-    ['key', 'title', 'state', 'owner', 'openedAt', 'closedAt', 'round', 'stage', 'executionCount', 'roles']);
+    ['key', 'title', 'state', 'owner', 'openedAt', 'closedAt', 'round', 'stage', 'executionCount', 'roles',
+     'waiting']);
   assert.deepEqual(Object.keys(body.rounds[0].steps[0]), ['executionKey', 'phase', 'phaseLabel', 'role', 'state',
     'result', 'outcome', 'registeredAt', 'endedAt', 'durationMs']);
 });
