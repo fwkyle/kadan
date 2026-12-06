@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {explainAlertRoute, failureEscalation} from '../src/watch.mjs';
 import {
-  chainSuper, bundleSuper, lastKnownSuper, SuperHandoffs, handOffSuperFirst, SUPER_HANDOFF_MS,
+  chainSuper, bundleSuper, lastKnownSuper, SuperHandoffs, handOffSuperFirst, SUPER_HANDOFF_MS, isTopRole, handoffPostId,
 } from '../src/watch-super-first.mjs';
 import {seedAlertState, recordAlert} from '../src/watch-alert-body.mjs';
 import {shouldCopyToSecretary} from '../src/secretary-copy.mjs';
@@ -152,8 +152,12 @@ test('T14 프로세스·기기 메모리·최상위 놀고 있음은 kyle 알림
   assert.equal(copy('프로세스'), false);
   assert.equal(copy('자원'), false);
   assert.equal(copy('기기메모리'), false);
-  assert.equal(copy('놀고 있음'), false);
-  assert.deepEqual([...NO_SECRETARY_COPY_KINDS].sort(), ['기기메모리', '놀고 있음', '자원', '프로세스'].sort());
+  assert.deepEqual([...NO_SECRETARY_COPY_KINDS].sort(), ['기기메모리', '자원', '프로세스'].sort());
+  // 놀고 있음은 최상위 감독일 때만 사본이 없다(R7). 상위가 없어 kyle까지 간 일반 감독은 사본이 그대로다.
+  const idle = extra => shouldCopyToSecretary({kind: 'alert', alertKind: '놀고 있음', key: 'alert:idle:x', ...extra}, {});
+  assert.equal(idle({topSupervisor: true}), false);
+  assert.equal(idle({}), true);
+  assert.equal(idle({topSupervisor: false}), true);
   // 다른 종류는 사본이 그대로다.
   for (const kind of ['알림밀림', '훅신뢰', '선택창', '감시AI오류', '모름']) assert.equal(copy(kind), true, kind);
   // 프로세스 AMBER의 정책(새 글 아님)·겹알림 규칙은 별개로 그대로다.
@@ -245,4 +249,84 @@ test('원장 기록: 넘김 행은 route.basis super-handoff로 남는다', () =
   recordAlert(e => rows.push(e), {id: 'a', kind: '선택창', route}, '@user', true);
   assert.equal(rows[0].route.basis, 'super-handoff');
   assert.equal(rows[0].recipient, '@user');
+});
+
+// ---- 1라운드 수정(감독 카드 exec-801541a8) ----
+test('넘김 글 id는 경보 id와 슈퍼에게 처음 간 시각으로 정해 사고마다 다르다', () => {
+  assert.equal(handoffPostId('a', 10), 'alert:a:handoff:10');
+  assert.notEqual(handoffPostId('a', 10), handoffPostId('a', 20));
+});
+
+test('넘김 근거는 15분 경과와 슈퍼 부재 둘로 나뉜다', () => {
+  const g = new SuperHandoffs();
+  g.sent('a', SUP, 0);
+  g.sent('b', SUP, 0);
+  const alive = name => name !== SUP;
+  assert.deepEqual(g.due(60_000, alive).map(d => [d.id, d.basis]), [['a', 'super-gone'], ['b', 'super-gone']]);
+  const elapsed = g.due(SUPER_HANDOFF_MS, () => true).map(d => [d.id, d.basis]);
+  assert.deepEqual(elapsed, [['a', 'super-handoff'], ['b', 'super-handoff']]);
+});
+
+test('새 글이 나가지 않았으면(duplicate·skipped) 넘김 성공으로 기록하지 않고 다시 시도하지도 않는다', () => {
+  for (const result of [{duplicate: true}, {skipped: true}]) {
+    const g = new SuperHandoffs();
+    g.sent('a', SUP, 0);
+    const recorded = [], printed = [];
+    handOffSuperFirst({handoffs: g, now: SUPER_HANDOFF_MS, openAlerts: [{id: 'a'}], aliveSuper: () => true,
+      send: () => result, record: row => recorded.push(row), print: line => printed.push(line)});
+    assert.deepEqual(recorded, [], JSON.stringify(result));
+    assert.equal(g.handedOff('a'), true, '더 시도하지 않는다');
+    assert.equal(printed.length, 1);
+  }
+  // 새 글이 나갔으면 기록하고 글 장부 id를 장부에 남긴다.
+  const g = new SuperHandoffs();
+  g.sent('a', SUP, 5);
+  const recorded = [];
+  handOffSuperFirst({handoffs: g, now: 5 + SUPER_HANDOFF_MS, openAlerts: [{id: 'a'}], aliveSuper: () => true,
+    send: (alert, note, post) => ({posted: true, post}), print: () => {},
+    record: (alert, state, extra) => recorded.push(extra)});
+  assert.deepEqual(recorded, [{basis: 'super-handoff', post: 'alert:a:handoff:5'}]);
+  assert.equal(g.postOf('a'), 'alert:a:handoff:5');
+});
+
+test('이번 주기에 관찰하지 않은 경보(열린 목록에 없음)는 시간이 지나도 넘기지 않는다', () => {
+  const g = new SuperHandoffs();
+  g.sent('a', SUP, 0);
+  const sent = [];
+  handOffSuperFirst({handoffs: g, now: SUPER_HANDOFF_MS * 2, openAlerts: [], aliveSuper: () => null,
+    send: alert => sent.push(alert.id), record: () => {}, print: () => {}});
+  assert.deepEqual(sent, []);
+  assert.equal(g.handedOff('a'), false);
+});
+
+test('다른 길로 kyle에게 갔으면 장부 없이도 넘김 끝으로 남긴다', () => {
+  const g = new SuperHandoffs();
+  g.handOffDone('a', 7);
+  assert.equal(g.handedOff('a'), true);
+  assert.deepEqual(g.due(SUPER_HANDOFF_MS * 3, () => false), []);
+  g.sent('a', SUP, 99);
+  assert.equal(g.handedOff('a'), true, '다시 슈퍼에게 가도 되돌리지 않는다');
+});
+
+test('최상위 판정: 관계표 상위가 비서·@user인 역할만', () => {
+  assert.equal(isTopRole(parents, SUP), true);
+  assert.equal(isTopRole(parents, OSUP), true);
+  assert.equal(isTopRole(parents, BOSS), false);
+  assert.equal(isTopRole(parents, 'unregistered'), false);
+  assert.equal(isTopRole(null, SUP), false);
+});
+
+test('복원: 슈퍼 부재 넘김 행도 넘김으로 읽고 글 장부 id를 이어받는다', () => {
+  const base = {kind: 'alert', id: 'a', alertKind: '선택창', level: 'AMBER', by: 'watch'};
+  const entries = [
+    {...base, recipient: SUP, delivered: true, t: '2026-12-06T04:00:00.000Z',
+      route: {recipient: SUP, basis: 'super-first'}},
+    {...base, recipient: '@user', delivered: true, t: '2026-12-06T04:02:00.000Z',
+      route: {recipient: '@user', basis: 'super-gone', post: 'alert:a:handoff:1'}},
+  ];
+  const seeded = seedAlertState(entries);
+  const state = seeded.superFirst.get('a');
+  assert.equal(state.handedOff, true);
+  assert.equal(state.post, 'alert:a:handoff:1');
+  assert.equal(state.since, Date.parse('2026-12-06T04:00:00.000Z'));
 });

@@ -70,9 +70,12 @@ async function world() {
 }
 
 // stuck(minute): 그 분에 계정 창에 멈춘 역할들. dead(minute): 그 분에 세션이 없는 역할들. generic(minute): 일반 선택 창에 멈춘 역할들.
+// failSuper: 슈퍼 창에 글을 못 넣음(true거나 분을 받는 함수). receiptFail: 슈퍼 창에는 들어갔고 영수증만 실패. preSendThrow: 전송 전 검사가 던짐.
+// ledgerFail(minute): 그 분에 원장을 못 읽음.
 async function run(w, opts) {
   const {from = 0, until, hierarchy = null, tree = parents} = opts;
-  const {stuck = () => [], dead = () => [], generic = () => [], failSuper = false} = opts;
+  const {stuck = () => [], dead = () => [], generic = () => [], failSuper = false, receiptFail = false} = opts;
+  const {preSendThrow = () => false, ledgerFail = () => false} = opts;
   let minute = from;
   const records = [], sent = [];
   const controller = new AbortController();
@@ -88,12 +91,20 @@ async function run(w, opts) {
         if (generic(minute).includes(role)) return S.genericDialog();
         return IDLE;
       }, alive: session => alive(minute).some(s => s.session === session)},
-    readEntries: () => w.entries, readCards: () => [], readWorks: () => [],
+    readEntries: () => {
+      if (ledgerFail(minute)) throw new Error('원장 읽기 실패(시험)');
+      return w.entries;
+    },
+    readCards: () => [], readWorks: () => [],
     resume429: () => {}, sendQueueEnter: () => {}, sendNudge: () => {},
     sendAlert: (role, message) => {
       // failSuper: 슈퍼 창에 글을 넣지 못하는 상황(받는 쪽이 확실히 못 받음).
-      if (failSuper && role === SUP) throw Object.assign(new Error('전달 실패(시험)'), {delivery: 'not-sent'});
+      if (role === SUP && preSendThrow(minute)) throw new Error('전송 전 원장 조회 실패(시험)');
+      if (role === SUP && (typeof failSuper === 'function' ? failSuper(minute, message) : failSuper)) {
+        throw Object.assign(new Error('전달 실패(시험)'), {delivery: 'not-sent'});
+      }
       sent.push({role, message, minute});
+      if (role === SUP && receiptFail) throw Object.assign(new Error('영수증 실패(시험)'), {delivery: 'sent'});
     },
     holdTracker: {beginCycle() {}, endCycle() {}, isHeld: () => false, alerts: () => []},
     record: e => { records.push({...e, minute}); w.entries.push({...e, t: stamp(minute)}); },
@@ -168,8 +179,9 @@ test('T8·T9 15분 넘게 남으면 kyle + 비서 사본 1회·본문 한 줄, �
 test('T10 넘기기 전에 슈퍼가 죽으면 다음 주기에 kyle + 비서 사본으로 넘긴다', async () => {
   const w = await world();
   const r = await run(w, {until: 12, stuck: () => [W, BOSS], dead: m => (m >= 5 ? [SUP] : [])});
-  const handoff = r.records.filter(e => e.route?.basis === 'super-handoff');
+  const handoff = r.records.filter(e => e.route?.basis === 'super-gone');
   assert.equal(handoff.length, 1);
+  assert.deepEqual(r.records.filter(e => e.route?.basis === 'super-handoff'), [], '15분 경과로 적히지 않는다');
   assert.ok(handoff[0].minute >= 5 && handoff[0].minute <= 6, `넘김 시각 ${handoff[0].minute}분`);
   const posts = bundlePosts(w);
   assert.equal(posts.length, 1);
@@ -241,16 +253,145 @@ test('슈퍼에게 가 있던 경보가 다른 길로 kyle에게 이미 갔으�
   assert.deepEqual(r.records.filter(e => e.route?.basis === 'super-handoff'), []);
 });
 
-test('T14 비서 사본: 프로세스·자원·놀고 있음은 kyle 알림 그대로 사본 0, 그 밖의 경보는 사본 1(실제 notifyUser 길)', async () => {
+test('T14 비서 사본: 프로세스·자원·기기 메모리·최상위 놀고 있음은 kyle 알림 그대로 사본 0, 그 밖은 사본 1(실제 notifyUser 길)', async () => {
   const w = await world();
   const fake = () => ({status: 0, stdout: ''});
   const send = (alertKind, key, extra = {}) => notifyUser(`[감시sh] ${alertKind}`, fake,
     {kind: 'alert', alertKind, level: 'RED', ring: true, key, home: process.env.KADAN_HOME, ...extra});
-  for (const kind of ['프로세스', '자원', '기기메모리', '놀고 있음']) send(kind, `alert:${kind}:1`);
+  for (const kind of ['프로세스', '자원', '기기메모리']) send(kind, `alert:${kind}:1`);
+  send('놀고 있음', 'alert:idle:top', {targetRoles: [SUP], topSupervisor: true});
   assert.equal(w.posts().length, 4, 'kyle 알림은 그대로 나간다');
   assert.equal(w.copies().length, 0);
   send('훅신뢰', 'alert:stop-hook:1');
   send('선택창', 'alert:choice:1', {targetRoles: [W]});
-  assert.equal(w.posts().length, 6);
+  send('놀고 있음', 'alert:idle:general', {targetRoles: [BOSS]});
+  assert.equal(w.posts().length, 7);
+  assert.equal(w.copies().length, 3);
+});
+
+// ---- 1라운드 수정(감독 카드 exec-801541a8): 검수 둘이 재현한 넘김 누락·중복·지연, 해결 표시, 사본 범위 ----
+const handoffRows = r => r.records.filter(e => e.route?.basis === 'super-handoff' || e.route?.basis === 'super-gone');
+const hierPosts = w => w.posts().filter(text => /관계표 읽기 실패/u.test(text));
+
+test('R1 슈퍼 화면에 들어간 뒤 영수증만 실패해도 전달로 보고 15분에 kyle + 사본 1회, 재시작해도 이어 센다', async () => {
+  const w = await world();
+  const first = await run(w, {until: 10, stuck: () => [W, BOSS], receiptFail: true});
+  assert.equal(first.toSuper.length, 1);
+  const rows = first.bundle.filter(e => !e.resolved).map(e => [e.recipient, e.route.basis, e.delivered]);
+  assert.deepEqual(rows, [[SUP, 'super-first', true]], '영수증 실패도 전달 행으로 남긴다(재시작 복원 재료)');
+  assert.deepEqual(bundlePosts(w), []);
+  // 재시작: 원장의 첫 전달 시각으로 15분을 이어 센다.
+  const second = await run(w, {from: 10, until: 22, stuck: () => [W, BOSS], receiptFail: true});
+  assert.deepEqual(handoffRows(second).map(e => [e.minute, e.recipient]), [[15, '@user']]);
+  assert.equal(bundlePosts(w).length, 1);
+  assert.ok(bundlePosts(w)[0].includes(HANDOFF));
+  assert.equal(w.copies().length, 1);
+});
+
+test('R2 관계표·원장이 같은 주기에 실패하고 다음 주기에 원장만 회복해도 경보가 사라지지 않는다', async () => {
+  const w = await world();
+  // 3분: 관계표와 원장 둘 다 못 읽음 + 슈퍼 쪽 전송 전 검사가 던진다. 4분부터 원장 회복.
+  const r = await run(w, {until: 25, hierarchy: unreadable(parents), ledgerFail: m => m === 3,
+    preSendThrow: m => m === 3});
+  const toSuper = r.sent.filter(m => m.role === SUP && /관계표 읽기 실패/u.test(m.message)).length;
+  const toKyle = w.posts().filter(text => /전달실패/u.test(text) || /관계표 읽기 실패/u.test(text)).length;
+  assert.equal(toSuper + toKyle, 1, `슈퍼 ${toSuper}통 · kyle ${toKyle}통`);
+  assert.equal(w.copies().length, toKyle);
+});
+
+test('R2b 슈퍼 먼저 전송이 전송 전에 던지면 kyle + 비서 사본으로 올리고 15분 넘김은 더 없다', async () => {
+  const w = await world();
+  const r = await run(w, {until: 25, stuck: () => [W, BOSS], preSendThrow: () => true});
+  assert.deepEqual(r.toSuper, []);
+  assert.equal(w.posts().filter(text => /전달실패/u.test(text)).length, 1);
+  assert.equal(w.copies().length, 1);
+  assert.deepEqual(handoffRows(r), []);
+});
+
+test('R3 15분 시점에 원장을 못 읽어도 관찰한 경보는 제때 넘기고, 이월한 경보는 넘기지 않는다', async () => {
+  // 관계표 못 읽음 경보: 3분에 슈퍼에게, 원장은 17~21분 실패. 관계표 경보는 매 주기 관찰되므로 18분에 넘긴다.
+  const w = await world();
+  const r = await run(w, {until: 24, hierarchy: unreadable(parents), ledgerFail: m => m >= 17 && m <= 21});
+  assert.deepEqual(handoffRows(r).map(e => [e.minute, e.recipient]), [[18, '@user']]);
+  assert.equal(hierPosts(w).length, 1);
+  assert.ok(hierPosts(w)[0].includes(HANDOFF));
+  assert.equal(w.copies().length, 1);
+  // 계정 창 묶음은 원장을 못 읽는 동안 이월한 것이라 관찰이 아니다: 그동안은 넘기지 않고 읽히는 첫 주기에 넘긴다.
+  const carried = await world();
+  const c = await run(carried, {until: 24, stuck: () => [W, BOSS], ledgerFail: m => m >= 14 && m <= 17});
+  assert.deepEqual(handoffRows(c).map(e => [e.minute, e.recipient]), [[18, '@user']]);
+  assert.equal(bundlePosts(carried).length, 1);
+});
+
+test('R4 슈퍼 재전송이 실패해 kyle에게 이미 올렸으면 15분 넘김은 0, kyle 글·사본은 1개', async () => {
+  const w = await world();
+  // 0분 묶음 [W]가 슈퍼에게 간다. 3분에 [W, BOSS]로 커져 다시 슈퍼에게 보내려는데 실패해 kyle에게 상신한다.
+  const r = await run(w, {until: 25, stuck: m => (m < 3 ? [W] : [W, BOSS]),
+    failSuper: (m, message) => m >= 3 && /계정 창에서 멈춘 역할/u.test(message)});
+  assert.equal(r.toSuper.length, 1, '첫 전달 하나');
+  assert.equal(w.posts().length, 1, w.posts().join('\n---\n'));
+  assert.equal(w.copies().length, 1);
+  assert.deepEqual(handoffRows(r), []);
+});
+
+test('R5 사고 1이 풀린 뒤 10분 안에 같은 구성의 사고 2가 열려 슈퍼가 다시 없어져도 사고마다 kyle 글 1개, 원장과 글 수가 같다', async () => {
+  const w = await world();
+  const incident = m => (m < 4 || (m >= 6 && m < 12) ? [W, BOSS] : []);
+  const r = await run(w, {until: 14, stuck: incident, dead: m => ([2, 3, 8, 9].includes(m) ? [SUP] : [])});
+  const rows = handoffRows(r);
+  assert.equal(rows.length, 2, JSON.stringify(rows.map(e => [e.minute, e.route.basis])));
+  assert.equal(bundlePosts(w).length, 2, w.posts().join('\n---\n'));
   assert.equal(w.copies().length, 2);
+  assert.equal(rows.length, bundlePosts(w).length, '원장 넘김 행과 실제 글 수가 같다');
+});
+
+test('R6 넘김 뒤 감시기를 재시작해도 경보가 풀리면 kyle 글이 해결됨으로 고쳐진다', async () => {
+  const w = await world();
+  const first = await run(w, {until: 17, stuck: () => [W, BOSS]});
+  assert.equal(handoffRows(first).length, 1);
+  assert.ok(handoffRows(first)[0].route.post.startsWith(`alert:${ACCOUNT_USER_ALERT_ID}:handoff:`));
+  assert.deepEqual(w.edits(), []);
+  // 재시작(메모리의 글 연결이 없다) 뒤 20분에 풀린다.
+  const second = await run(w, {from: 17, until: 24, stuck: m => (m < 20 ? [W, BOSS] : [])});
+  assert.deepEqual(handoffRows(second), [], '재시작 뒤 다시 넘기지 않는다');
+  assert.ok(w.edits().some(text => /✅ 해결됨/u.test(text)), w.edits().join('\n'));
+  assert.equal(bundlePosts(w).length, 1);
+});
+
+// 놀고 있음 2단(상위로 올리는 단)이 kyle까지 가는 두 모양. 일반 감독은 상위가 죽어 건너뛰어 kyle까지 가고, 최상위 감독은 상위가 kyle이다.
+async function runIdle(w, {tree, worker, list}) {
+  const epochIdle = Date.parse('2026-09-09T00:00:00Z');
+  let minute = 0;
+  const controller = new AbortController();
+  const at = m => new Date(epochIdle + m * 60_000).toISOString();
+  const entries = list.map((r, i) => ({kind: 'start', role: r, session: `kadan-${r}`, panePid: i + 1, t: at(0)}));
+  entries.push({kind: 'send', role: worker, taskId: 't1', t: at(0)});
+  entries.push({kind: 'plan', board: 'p', taskId: 't1', t: at(0)});
+  const card = {id: 't1', key: 'repo/t1', role: worker, board: 'p', status: 'assigned', activity: 'running',
+    workType: 'execution'};
+  await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000, idleMs: 15 * 60_000,
+    parents: tree, routes: new Map(), superRole: 'p-슈퍼감독', now: () => epochIdle + minute * 60_000,
+    floor: {list: () => list.map((r, i) => ({session: `kadan-${r}`, pid: i + 1})), read: () => 'frozen screen',
+      alive: session => list.includes(session.slice(6))},
+    readEntries: () => entries, readCards: () => [card], readWorks: () => [], readDecisions: () => [],
+    sendAlert: () => {}, sendNudge: () => {}, record: e => entries.push({...e, t: at(minute)}),
+    print: () => {}, spawn: () => ({status: 0, stdout: ''}),
+    sleep: async () => { if (++minute >= 40) controller.abort(); }});
+}
+
+test('R7 상위 부재로 kyle까지 간 일반 감독의 놀고 있음은 사본 1, 최상위 감독의 놀고 있음은 사본 0', async () => {
+  const w = await world();
+  const idlePosts = () => w.posts().filter(text => /놀고 있음/u.test(text));
+  // 일반 감독 p-감독: 상위 p-슈퍼감독의 세션이 없어 건너뛰고 kyle까지 간다. 관계표 상위가 비서·@user가 아니므로 사본이 있다.
+  const general = new Map([['p-작업자', 'p-감독'], ['p-감독', 'p-슈퍼감독'], ['p-슈퍼감독', '@user']]);
+  await runIdle(w, {tree: general, worker: 'p-작업자', list: ['p-작업자', 'p-감독']});
+  assert.equal(idlePosts().length, 1, w.posts().join('\n---\n'));
+  const generalCopies = w.copies().filter(c => /놀고 있음/u.test(w.mailbox.read(c.mailId).body));
+  assert.equal(generalCopies.length, 1);
+  // 최상위 감독 p-감독: 관계표 상위가 @user. kyle 알림은 그대로 나가고 사본만 없다.
+  const top = new Map([['q-작업자', 'q-감독'], ['q-감독', '@user']]);
+  await runIdle(w, {tree: top, worker: 'q-작업자', list: ['q-작업자', 'q-감독']});
+  assert.equal(idlePosts().length, 2, 'kyle 알림은 그대로');
+  const copies = w.copies().filter(c => /놀고 있음/u.test(w.mailbox.read(c.mailId).body));
+  assert.equal(copies.length, 1, '최상위 감독의 놀고 있음은 사본이 늘지 않는다');
 });

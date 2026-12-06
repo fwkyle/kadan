@@ -8,12 +8,20 @@ import {USER_RECIPIENT} from './hierarchy.mjs';
 export const SUPER_FIRST_PREFIX = 'kadan-';
 export const SUPER_FIRST_BASIS = 'super-first';
 export const SUPER_HANDOFF_BASIS = 'super-handoff';
+// 15분이 아니라 슈퍼 세션이 없어져 일찍 넘긴 경우의 근거(화면에서 15분 경과와 구분한다).
+export const SUPER_GONE_BASIS = 'super-gone';
 // 슈퍼에게 간 경보가 이 시간 안에 풀리지 않으면 kyle과 비서에게 한 번 넘긴다. 읽음 확인은 없다(2026-10-05 기록용 알림 결정 유지).
 export const SUPER_HANDOFF_MS = 15 * 60_000;
 export const SUPER_HANDOFF_NOTE = '슈퍼가 15분 안에 풀지 못해 넘김';
 export const SUPER_GONE_NOTE = '슈퍼 세션이 없어 넘김';
 
 const isTop = (parents, role) => parents.get(role) === USER_RECIPIENT || parents.get(role) === SECRETARY;
+// 관계표 상위가 비서·@user인 최상위 역할인가(관계표에 없거나 상위가 다른 역할이면 아니다).
+export const isTopRole = (parents, role) => parents instanceof Map && isTop(parents, role);
+
+// 넘김 글의 장부 id. 슈퍼에게 처음 간 시각이 사고 수명을 구분해(풀렸다 다시 열린 새 사고는 새 글) 중복 키에 막히지 않는다.
+// 원장의 넘김 행(route.post)에 저장해 두므로 재시작 뒤에도 같은 글을 찾아 '해결됨'으로 고친다.
+export const handoffPostId = (id, since) => `alert:${id}:handoff:${since}`;
 
 // 대상 역할의 S. 관계표에 없거나, 이름이 kadan-가 아니거나, 대상이 S 자신이면 null(지금 경로 그대로).
 export function chainSuper(role, parents) {
@@ -55,7 +63,16 @@ export class SuperHandoffs {
     for (const [id, state] of superFirst ?? []) this.open.set(id, {...state, since: state.since ?? at});
   }
   handedOff(id) { return this.open.get(id)?.handedOff === true; }
-  markHandedOff(id) { const state = this.open.get(id); if (state) state.handedOff = true; }
+  postOf(id) { return this.open.get(id)?.post; }
+  markHandedOff(id, post) {
+    const state = this.open.get(id);
+    if (state) { state.handedOff = true; if (post) state.post = post; }
+  }
+  // 슈퍼 먼저 전달이 장부 없이 kyle로 올라간 경보도 넘김 끝으로 남긴다(뒤에 슈퍼에게 다시 갔다 두 번째 글이 나가지 않게).
+  handOffDone(id, at) {
+    if (!this.open.has(id)) this.open.set(id, {since: at, superRole: null, handedOff: true});
+    else this.markHandedOff(id);
+  }
   drop(id) { this.open.delete(id); }
   // 이번 주기에 열려 있는 경보 id 집합에 없는 항목을 지운다(열린 경보 수만큼만 유지).
   prune(openIds) { for (const id of [...this.open.keys()]) if (!openIds.has(id)) this.open.delete(id); }
@@ -64,29 +81,41 @@ export class SuperHandoffs {
     const out = [];
     for (const [id, state] of this.open) {
       if (state.handedOff) continue;
-      if (now - state.since >= SUPER_HANDOFF_MS) out.push({id, note: SUPER_HANDOFF_NOTE});
-      else if (aliveSuper(state.superRole) === false) out.push({id, note: SUPER_GONE_NOTE});
+      if (now - state.since >= SUPER_HANDOFF_MS) out.push({id, note: SUPER_HANDOFF_NOTE, basis: SUPER_HANDOFF_BASIS});
+      else if (state.superRole && aliveSuper(state.superRole) === false) {
+        out.push({id, note: SUPER_GONE_NOTE, basis: SUPER_GONE_BASIS});
+      }
     }
     return out;
   }
 }
 
 // 주기마다 한 번: 넘길 때가 된 경보를 kyle에게 보낸다. 보내기에 실패하면 장부를 그대로 두어 다음 주기에 다시 시도한다.
-// send(alert, note)는 사용자에게 가는 경보 한 통(본문 끝에 note 한 줄)을 보내고 실패하면 던진다.
-// record(alert, state)는 원장 기록이다.
+// openAlerts는 이번 주기에 실제로 관찰한 경보만이다(원장 읽기 실패 주기에 이월한 것은 제외 — 모름을 열림으로 보지 않는다).
+// send(alert, note, post)는 사용자에게 가는 경보 한 통(본문 끝에 note 한 줄)을 보내고 notifyUser 결과를 돌려주며 실패하면 던진다.
+// 결과가 duplicate·skipped면 새 글이 나가지 않은 것이라 넘김 성공으로 기록하지 않는다(장부는 닫아 다시 시도하지 않는다).
+// record(alert, state, {basis, post})는 원장 기록이다.
 export function handOffSuperFirst({handoffs, now, openAlerts, aliveSuper, send, record, print}) {
+  if (handoffs.open.size === 0) return;
   const byId = new Map(openAlerts.map(alert => [alert.id, alert]));
-  for (const {id, note} of handoffs.due(now, aliveSuper)) {
+  for (const {id, note, basis} of handoffs.due(now, aliveSuper)) {
     const alert = byId.get(id);
     if (!alert) continue;
     const state = {...handoffs.open.get(id)};
+    const post = handoffPostId(id, state.since);
+    let sent;
     try {
-      send(alert, note);
+      sent = send(alert, note, post);
     } catch (error) {
       print(`[감시sh] 슈퍼 먼저 넘김 실패(다음 주기에 다시 한다): ${id} ${error.message}`);
       continue;
     }
-    handoffs.markHandedOff(id);
-    record(alert, state);
+    if (sent?.duplicate || sent?.skipped) {
+      handoffs.markHandedOff(id);
+      print(`[감시sh] 슈퍼 먼저 넘김 글이 나가지 않았다(${sent.duplicate ? '같은 키로 이미 보냄' : '알림 정책 비대상'}): ${id}`);
+      continue;
+    }
+    handoffs.markHandedOff(id, post);
+    record(alert, state, {basis, post});
   }
 }

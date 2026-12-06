@@ -1,7 +1,7 @@
 // kyle에게 새 경보 알림이 나갈 때 비서 우편함에 남기는 짧은 사본(로티 비서 탭에서 보이게). 규칙·표는 docs/user-notify.md "비서 우편함 사본".
 // 기준: 사본 수 = 이번 notifyUser 호출이 kyle에게 실제로 새 경보 알림(디코·맥 대체·시스템 알림)을 낸 횟수. 결과가 duplicate/skipped(정책 비대상)면 0통, 그 밖에는 호출 1번에 1통이다. 중복 억제는 원 알림의 것을 그대로 따르고 사본 쪽에 따로 두지 않는다. 원 경보의 결과·기록은 건드리지 않는다.
 import {Mailbox, SECRETARY} from './mailbox.mjs';
-import {postPolicy, NO_SECRETARY_COPY_KINDS} from './notify-policy.mjs';
+import {postPolicy, NO_SECRETARY_COPY_KINDS, NO_SECRETARY_COPY_TOP_KIND} from './notify-policy.mjs';
 
 export const SECRETARY_COPY_NOTE = 'kyle에게 간 경보의 사본입니다. kyle이 물으면 요약해 답하고, 다른 역할을 깨우거나 고치지 마세요.';
 // opts.targetRoles: 경보가 가리키는 역할들(계정 창 묶음은 여럿). 비서만 가리키면 사본이 없다 — kyle이 비서 탭에서 이미 본다.
@@ -9,6 +9,7 @@ export function shouldCopyToSecretary(opts, result) {
   if (opts.kind !== 'alert' || result.duplicate || result.skipped) return false;
   if (!postPolicy(opts).post) return false;
   if (NO_SECRETARY_COPY_KINDS.has(opts.alertKind)) return false;
+  if (opts.alertKind === NO_SECRETARY_COPY_TOP_KIND && opts.topSupervisor === true) return false;
   const roles = opts.targetRoles;
   return !(Array.isArray(roles) && roles.length > 0 && roles.every(role => role === SECRETARY));
 }

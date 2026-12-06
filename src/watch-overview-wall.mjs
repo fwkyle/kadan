@@ -4,7 +4,7 @@ const time=x=>x?new Date(x).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12
 const ROUTE_BASIS_TEXT={
   hierarchy:'명시한 직속 관계','board-route':'판별 지정 경로','role-name':'역할 이름 규칙',supervisor:'최상위 감독',
   explicit:'지정 수신자','hierarchy-unreadable':'관계 파일 오류 · 사용자','super-first':'슈퍼 먼저',
-  'super-handoff':'슈퍼가 15분 안에 못 풀어 사용자로 넘김',none:'수신자 없음',
+  'super-handoff':'슈퍼가 15분 안에 못 풀어 사용자로 넘김','super-gone':'슈퍼 세션이 없어 사용자로 넘김',none:'수신자 없음',
 };
 const routeText=r=>!r?'경로 근거 모름':(ROUTE_BASIS_TEXT[r.basis]||'근거 모름')
   +(r.skipped?.length?' · 생존 세션 없어 건너뜀: '+r.skipped.join(' → '):'');

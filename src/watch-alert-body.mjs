@@ -345,9 +345,9 @@ export function seedAlertState(entries) {
     latest.set(e.id, e);
     const basis = e.route?.basis, at = Date.parse(e.t);
     if (e.resolved) superFirst.delete(e.id);
-    else if (basis === 'super-handoff') {
+    else if (basis === 'super-handoff' || basis === 'super-gone') {
       const state = superFirst.get(e.id) ?? {superRole: null, since: Number.isFinite(at) ? at : null};
-      superFirst.set(e.id, {...state, handedOff: true});
+      superFirst.set(e.id, {...state, handedOff: true, ...(e.route?.post ? {post: e.route.post} : {})});
     } else if (basis === 'super-first') {
       const state = {superRole: e.recipient, since: Number.isFinite(at) ? at : null, handedOff: false};
       if (e.delivered && !superFirst.has(e.id)) superFirst.set(e.id, state);
