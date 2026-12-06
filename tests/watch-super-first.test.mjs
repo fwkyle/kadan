@@ -316,6 +316,17 @@ test('최상위 판정: 관계표 상위가 비서·@user인 역할만', () => {
   assert.equal(isTopRole(null, SUP), false);
 });
 
+test('복원: 슈퍼 먼저 전달 실패로 사용자에게 상신한 행은 넘김 끝으로 읽는다', () => {
+  const base = {kind: 'alert', id: 'a', alertKind: '선택창', level: 'AMBER', by: 'watch', recipient: SUP};
+  const delivered = {...base, delivered: true, t: '2026-12-06T04:00:00.000Z',
+    route: {recipient: SUP, basis: 'super-first'}};
+  const failed = {...base, delivered: false, t: '2026-12-06T04:03:00.000Z',
+    route: {recipient: SUP, basis: 'super-first', escalatedTo: '@user'}};
+  assert.equal(seedAlertState([delivered, failed]).superFirst.get('a').handedOff, true);
+  assert.equal(seedAlertState([failed]).superFirst.get('a').handedOff, true, '장부 없이 바로 상신한 경우도');
+  assert.equal(seedAlertState([delivered]).superFirst.get('a').handedOff, false);
+});
+
 test('복원: 슈퍼 부재 넘김 행도 넘김으로 읽고 글 장부 id를 이어받는다', () => {
   const base = {kind: 'alert', id: 'a', alertKind: '선택창', level: 'AMBER', by: 'watch'};
   const entries = [

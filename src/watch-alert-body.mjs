@@ -350,7 +350,10 @@ export function seedAlertState(entries) {
       superFirst.set(e.id, {...state, handedOff: true, ...(e.route?.post ? {post: e.route.post} : {})});
     } else if (basis === 'super-first') {
       const state = {superRole: e.recipient, since: Number.isFinite(at) ? at : null, handedOff: false};
-      if (e.delivered && !superFirst.has(e.id)) superFirst.set(e.id, state);
+      // 슈퍼 먼저 전달이 실패해 사용자에게 상신한 행: 넘김은 끝난 것이다(상신 글이 따로 나갔다).
+      if (e.route?.escalatedTo === '@user') {
+        superFirst.set(e.id, {...(superFirst.get(e.id) ?? state), handedOff: true});
+      } else if (e.delivered && !superFirst.has(e.id)) superFirst.set(e.id, state);
     } else if (basis !== undefined && superFirst.has(e.id)) {
       // 다른 길로 다시 알렸다. 사용자에게 간 경보는 넘긴 것으로 치고(두 번째 글 방지), 그 밖의 수신자면 슈퍼 시계에서 뺀다.
       if (e.delivered && e.recipient === '@user') superFirst.get(e.id).handedOff = true;

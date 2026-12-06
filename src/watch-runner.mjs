@@ -242,8 +242,8 @@ export async function runWatch({
     // 최상위 감독의 놀고 있음은 비서 사본이 없다(kyle이 바로 보는 것). 그 밖의 놀고 있음은 사본을 남긴다.
     const topSupervisor = alertKind === "놀고 있음" && Array.isArray(targetRoles) && targetRoles.length > 0
       && targetRoles.every(target => isTopRole(parents, target));
-    const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind, holdCode, level,
-      targetRoles, topSupervisor,
+    const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind,
+      holdCode, level, targetRoles, topSupervisor,
       dedupWindowMs: episode ? undefined : ALERT_DEDUP_WINDOW_MS, ...(post ? {decision: {id: post}} : {})});
     const errorText = sent.error;
     // 이번에 실제로 올린 메시지만 연결한다. 중복·정책 안 보냄 반환은 기존 연결(처음 올린 글)을 덮어쓰지 않는다.
@@ -1214,7 +1214,7 @@ export async function runWatch({
       const toUserOnFailure = route.basis === WINGMAN_BASIS || route.basis === SUPER_FIRST_BASIS;
       const failureRecipient = toUserOnFailure ? USER_RECIPIENT
         : failureEscalation(recipient, routes, routeLive, superRole, parents);
-      let delivered = false, held = false;
+      let delivered = false, held = false, escalatedToUser = false;
       if (recipient) {
         if (retry && !recordAlert(record, {...alert,route,held:false}, recipient, false)) {
           pendingAlerts.set(alert.id, alert);
@@ -1272,7 +1272,10 @@ export async function runWatch({
               deliveryFailures.set(alert.id, escalation);
               deliveredRecipients.add(failureRecipient);
               // 같은 경보가 다른 길로 kyle에게 갔다: 슈퍼 15분 넘김은 끝난 것으로 친다(두 번째 글 방지).
-              if (failureRecipient === USER_RECIPIENT) superHandoffs.handOffDone(alert.id, cycleAt);
+              if (failureRecipient === USER_RECIPIENT) {
+                superHandoffs.handOffDone(alert.id, cycleAt);
+                escalatedToUser = true;
+              }
             } catch (escalationError) {
               escalationTarget = `${failureRecipient} 전달 실패(${escalationError.message})`;
             }
@@ -1281,7 +1284,9 @@ export async function runWatch({
           }
         }
       }
-      recordAlert(record, {...alert,route,held}, recipient ?? null, delivered);
+      // 사용자에게 상신한 경보는 원장 행에 표시해 재시작 뒤에도 슈퍼 15분 넘김을 다시 하지 않는다(seedAlertState).
+      recordAlert(record, {...alert, route: escalatedToUser ? {...route, escalatedTo: USER_RECIPIENT} : route, held},
+        recipient ?? null, delivered);
       if (!held && recipient !== USER_RECIPIENT && userNotify && (alert.level === "RED" || alert.kind === "죽음")) {
         const notifyError = notifyUser(message, spawn, {kind: "alert", ring: true, overlap: true, key: `alert:${alert.id}:${alert.level ?? ""}:겹알림`, work: workOfAlert(alert), tagRepo: repoOf(alert), dedupWindowMs: ALERT_DEDUP_WINDOW_MS}).error;
         if (notifyError) target += `; 사용자 알림 실패(${notifyError})`;

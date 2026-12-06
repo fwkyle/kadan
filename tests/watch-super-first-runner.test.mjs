@@ -332,6 +332,12 @@ test('R4 슈퍼 재전송이 실패해 kyle에게 이미 올렸으면 15분 넘�
   assert.equal(w.posts().length, 1, w.posts().join('\n---\n'));
   assert.equal(w.copies().length, 1);
   assert.deepEqual(handoffRows(r), []);
+  // 재시작해도 원장 행의 상신 표시로 15분 넘김을 다시 하지 않는다.
+  const second = await run(w, {from: 25, until: 45, stuck: () => [W, BOSS],
+    failSuper: (m, message) => /계정 창에서 멈춘 역할/u.test(message)});
+  assert.deepEqual(handoffRows(second), []);
+  assert.equal(w.posts().length, 1);
+  assert.equal(w.copies().length, 1);
 });
 
 test('R5 사고 1이 풀린 뒤 10분 안에 같은 구성의 사고 2가 열려 슈퍼가 다시 없어져도 사고마다 kyle 글 1개, 원장과 글 수가 같다', async () => {
