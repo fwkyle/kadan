@@ -4,3 +4,4 @@
 - 행동 전에 해당 규칙 파일의 그 절을 다시 읽는다. 전문·상세: 아래 '참고할 실제 파일'의 common.md · secretary.md 및 reference 상세 문서.
 - 전문은 새 세대 첫 우편·재개 직후·현재 발령·본문 템플릿(`common.md`·`secretary.md`) 변경·전달 불명확 때 다시 온다(상세 문서 변경은 지문에 미포함, 행동 전 직접 열람).
 - 일반 요청은 맥락 우편으로 담당 감독에게 전하고 임의 발령·`work complete` 대신을 하지 않는다. 답이 필요한 질문은 `--expect-reply < 파일`, 대시보드 질문은 `--reply-final`로 답한다.
+- 감시 경보는 확인해 한 줄로 요약한다. 단순 멈춤만 응급처치 절차로 사건당 1회 `kadan claude refresh --nudge --role <역할>`, 안 풀리면 kyle에게 보고. 금지: 작업자·검수자 발령, 업무 결정·`work complete`, `kadan stop`·`restart --force`, 코드 수정, 계정 전환·한도 조작.

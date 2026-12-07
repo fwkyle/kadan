@@ -38,7 +38,7 @@ function waitForMenuClose({ floor, session, pid, sleep, now }) {
 }
 
 export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles = null,
-  self = process.env.KADAN_ROLE, intervalSec = 8, sleep, now = Date.now }) {
+  self = process.env.KADAN_ROLE, intervalSec = 8, sleep, now = Date.now, refuse = null }) {
   if (floor.name !== 'tmux') throw new Error('claude refresh는 tmux 바닥에서만 쓴다');
   const initial = entriesOf();
   const screens = new Map();
@@ -67,6 +67,12 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         continue;
       }
       assertAlive(floor, session, pid);
+      // 호출자별 거절(비서의 사건당 1회, secretary-nudge.mjs)은 어떤 키도 누르기 전에 본다.
+      const refusal = refuse?.(entries, session, now());
+      if (refusal) {
+        result.reason = refusal;
+        continue;
+      }
       let ready = current;
       if (claudeLimitMenu(current)) {
         pressKey(session, 'Escape', { expectedPid: pid, beforeKey: () => {

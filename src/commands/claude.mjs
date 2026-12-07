@@ -14,6 +14,7 @@ import { guardedSend } from '../cli-guarded-send.mjs';
 import { appendLedger } from '../ledger.mjs';
 import { humanIdleMsFor } from '../notification-guard.mjs';
 import { runNudge, formatNudgeResult } from '../claude-nudge.mjs';
+import { isSecretaryCaller, priorResumeRefusal } from '../secretary-nudge.mjs';
 import {
   buildPreview, formatPreview, previewJson, readAccounts, runRefresh, formatRefreshResult, parseRoleList, roleOfSession, HUMAN_ONLY_MESSAGE,
 } from "../claude-refresh.mjs";
@@ -72,6 +73,7 @@ export function cmdClaude(argv, flags) {
   if (nudge) {
     const results = runNudge({ entriesOf: () => readLedger(home), floor, pendingCards, roles: chosen,
       intervalSec, sleep: sleepMs,
+      refuse: isSecretaryCaller(entries, process.env.KADAN_ROLE) ? priorResumeRefusal : null,
       pressKey: (session, key, options) => sendTmuxKey(session, key, { ...options,
         humanIdleMs: humanIdleMsFor(entries.findLast(e => e.kind === 'start' && e.session === session)) }),
       send: ({ escaped, ...options }) => guardedSend({ ...options,
