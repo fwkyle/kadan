@@ -9,7 +9,7 @@ const mailWork=flags=>{if(typeof flags.work==="string")return flags.work.replace
 // 편지에 레포 근거가 있을 때만(--execution 키 앞부분) 첫머리에 [레포]를 붙인다. 업무 키는 notifyUser가 알아서 쓴다.
 const mailRepo=flags=>typeof flags.execution==="string"&&flags.execution.includes("/")?flags.execution.split("/")[0]:undefined;
 import { isUserActor } from "../actors.mjs";
-import { Mailbox, SECRETARY } from "../mailbox.mjs";
+import { Mailbox, SECRETARY, watchPath } from "../mailbox.mjs";
 import { CardStore } from "../card-store.mjs";
 import { resolveWorkMail, inferDispatchTask } from "../work-mail.mjs";
 import { planTurnReturn, claimTurnReturn, turnReturnTail, turnReturnReceipt, revertTurnReturn } from "../mail-turn-return.mjs";
@@ -105,11 +105,11 @@ function deliverMessage(argv, flags, command) {
     const by=resolveLedgerBy({env:process.env});
     // 세션 확인은 저장 전에 한다(저장 뒤 실패로 보이면 다시 보내 중복 우편이 된다).
     // 사용자 앞은 세션이 없는 게 정상이라 확인하지 않는다.
-    const sessionMissing=role===SECRETARY&&isSessionMissing(floor,sessionName(role));
+    const state=role===SECRETARY?sessionState(floor,sessionName(role)):undefined;
     const receipt=new Mailbox(ledgerHome(),role).send({
       by,message,category:flags['mail-kind']||'report',replyTo:flags['reply-to'],workKey:flags.work,
       executionKey:flags.execution,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true,
-      sessionMissing
+      sessionState:state
     });
     // 사용자 우편함에 온 편지(대시보드 질문의 답 등)는 OS 알림으로도 알린다(2026-10-07 [kyle]). 알림 실패는 저장을 막지 않는다.
     // 시험은 KADAN_NOTIFY=off로 끈다(시험을 돌릴 때마다 진짜 알림이 뜨지 않게).
@@ -166,16 +166,16 @@ function deliverMessage(argv, flags, command) {
     const peer = taskId == null && isPeerSuperMail(entries, readActiveHierarchy(entries), by, recipient);
     if (peer && flags.raw) throw new Error('슈퍼 간 우편은 입력 보호를 거쳐 전달하거나 보관해 안전하게 알립니다. --raw 없이 보내세요');
     const store = reason => {
-      const sessionMissing = isSessionMissing(floor, session);
+      const state = sessionState(floor, session);
       // 보류 사유가 이미 '세션 없음'을 말하면 덧붙이지 않는다.
-      const missingTail = sessionMissing && !reason.includes('세션 없음') ? ' — 받는 역할 세션 없음' : '';
+      const missingTail = state === 'missing' && !reason.includes('세션 없음') ? ' — 받는 역할 세션 없음' : '';
       console.error(`바로 넣지 못해 보관했습니다: ${reason}${missingTail}`);
       const stored = new Mailbox(ledgerHome(), recipient).send({
-        by, message, category:flags['mail-kind'] || 'report', ...mailContext, sessionMissing,
+        by, message, category:flags['mail-kind'] || 'report', ...mailContext, sessionState: state,
       });
-      console.log(JSON.stringify({...stored, wake:'watch-required',
-        note: sessionMissing ? stored.note
-          : '우편 보관됨. 감시기가 안전한 입력 대기 때 알립니다. 저장은 착수·완료가 아닙니다.'}));
+      const note = state === 'missing' || state === 'unknown' ? stored.note
+        : `우편 보관됨. ${watchPath(recipient)} 저장은 착수·완료가 아닙니다.`;
+      console.log(JSON.stringify({...stored, wake:'watch-required', note}));
       loadHint();
       reopenHint({stored: true});
     };
@@ -247,18 +247,21 @@ function deliverMessage(argv, flags, command) {
   loadHint(receipt.roleProfile);
 }
 
-// 받는 역할의 세션이 바닥에 실제로 없을 때만 true. 조회가 실패하면 모름이라 '세션 없음'이라 쓰지 않는다.
-// tmux는 서버가 아예 없으면 목록 조회가 실패하므로 그 경우만 따로 '없음'으로 본다.
-// herdr의 목록은 원장 전체를 다시 읽으므로 조회하지 않는다. 시간 상한은 응답 없는 tmux가 우편 저장을 붙잡지 않게 한다.
+// 받는 역할의 세션을 바닥에서 한 번만 본다: 'present'(같은 이름이 있음) | 'missing' | 'unknown'(조회 실패·시간 초과).
+// herdr의 목록은 원장 전체를 다시 읽으므로 확인하지 않는다(undefined). 시간 상한은 응답 없는 tmux가 저장을 붙잡지 않게 한다.
 const SESSION_PROBE_MS = 3_000;
 const probeTmux = args => tmux(args, undefined, {timeout: SESSION_PROBE_MS});
-export function isSessionMissing(target, session, {noServer = () => serverAbsent(probeTmux)} = {}) {
-  if (target.name !== 'tmux') return false;
+export function sessionState(target, session, {run = probeTmux} = {}) {
+  if (target.name !== 'tmux') return undefined;
+  let answer = null;
+  const once = args => (answer = run(args));
   try {
-    return !target.list({strict: true, run: probeTmux})
+    const found = target.list({strict: true, run: once})
       .some(item => item.session === session && item.alive !== false);
+    return found ? 'present' : 'missing';
   } catch {
-    try { return noServer(); } catch { return false; }
+    // 서버 없음은 같은 답에서 가린다(재조회하지 않는다). 시간 초과·실행 실패는 그 문구가 없어 'unknown'이다.
+    return answer && serverAbsent(() => answer) ? 'missing' : 'unknown';
   }
 }
 
