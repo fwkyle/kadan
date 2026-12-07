@@ -97,3 +97,9 @@ test('P19 공백 뒤 막힌 창이 사라진 것을 보고 그 C가 T+60분 이�
   const r = await replay({plan: ['clear', 'window', 'clear', 'window'], cycles: [0, 70, 71, 72], priorMinutes: 1});
   assert.deepEqual(outcomeOf(r), PRESSED);
 });
+
+test('P23 창 없음 C가 T+60분이면 그 뒤 70분 공백이 있어도 같은 쌍을 다시 누른다', async () => {
+  const r = await replay({plan: ['clear', 'window'], cycles: [0, 70], priorMinutes: 60});
+  assert.deepEqual(r.readAt, [0, 70]);
+  assert.deepEqual(outcomeOf(r), PRESSED);
+});

@@ -267,3 +267,28 @@ test('4번째에서 시작한 첫 위 화살표가 버려져 바닥 줄이 바�
     assert.deepEqual(pane.entered, [COPY, 'Continue']);
   }
 });
+
+// 확인 창을 키마다 다시 읽을 때 본문의 계정 쌍도 대조한다. 같은 도착 계정으로 가는 다른 방향을 영구 승인하지 않는다.
+for (const [id, changeAt, sent] of [['Q7b', 'Up', ['Enter']], ['Q7c', 'Enter', ['Enter', 'Up']]]) {
+  test(`${id} remember 확인 창의 본문 계정이 ${changeAt} 직전에 바뀌면 그 키부터 보내지 않는다`, async () => {
+    for (const side of ['from', 'to']) {
+      const confirm = {};
+      const pane = claude({confirm});
+      const key = (name, verify) => {
+        if (pane.stage === 'confirm' && name === changeAt) confirm[side] = '<계정C>';
+        verify();
+        pane.press(name);
+      };
+      const result = await run(pane, {choice: 'remember', key});
+      assert.deepEqual([result.result, result.reason, result.keys], ['failed', 'screen-changed', sent], side);
+      assert.deepEqual(pane.entered, [REMEMBER], side);
+    }
+  });
+}
+
+test('Q7d 계정 쌍이 그대로인 remember는 accepted다', async () => {
+  const pane = claude();
+  const result = await run(pane, {choice: 'remember'});
+  assert.deepEqual([result.result, result.reason, result.keys],
+    ['accepted', 'remember-continue', ['Enter', 'Up', 'Enter']]);
+});

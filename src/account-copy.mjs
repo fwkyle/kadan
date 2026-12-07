@@ -168,10 +168,14 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
     && (confirm.approval.from !== flat(dialog.started) || confirm.approval.to !== flat(dialog.now));
   if (confirm.account !== dialog.now || approvalDiffers) return outcome("failed", "confirm-account-mismatch");
   const target = confirm.options.indexOf("Continue");
-  // 같은 확인 창이고 ❯가 at 줄에 있는가.
+  // 같은 확인 창이고 ❯가 at 줄에 있는가. 처음 읽을 때 대조한 것을 키마다 모두 다시 본다: 창 종류(strictConfirm), 제목의 계정,
+  // 본문의 처음·지금 계정 쌍(remember 창 — 제목이 같아도 처음 계정이 바뀌면 다른 방향의 영구 승인이다. 복사 창 본문에는 계정이 없다),
+  // 선택지, 커서.
   const confirmAtLine = (text, at) => {
     const next = strictConfirm(text);
-    return Boolean(next && next.account === confirm.account && next.options.join() === confirm.options.join() && next.marked === at);
+    return Boolean(next && next.account === confirm.account
+      && next.approval?.from === confirm.approval?.from && next.approval?.to === confirm.approval?.to
+      && next.options.join() === confirm.options.join() && next.marked === at);
   };
   if (confirm.marked !== target) {
     const failed = await arrow(confirm.marked > target ? "Up" : "Down", (text) => confirmAtLine(text, confirm.marked),
