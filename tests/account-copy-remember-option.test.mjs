@@ -1,7 +1,9 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ACCOUNT_CHOICE, autoCopyAccount} from '../src/account-copy.mjs';
+import {mkdtempSync, renameSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {ACCOUNT_CHOICE, ACCOUNT_COPY_OFF, autoCopyAccount} from '../src/account-copy.mjs';
 import {accountCopyConfirm, accountSwitchDialog, choiceDialog, dialogSample, noDialogTrace, normalPromptAtEnd}
   from '../src/choice-dialog.mjs';
 import {ChoiceDialogWatch, SAME_PAIR_GAP_MS} from '../src/watch-choice-dialog.mjs';
@@ -360,4 +362,79 @@ test('R7 확인 단계의 사유 문구는 어느 선택지에도 맞고 계정 
     assert.ok(body.includes(text), reason);
     assert.doesNotMatch(body, /복사|Copy|@\S+\.\S+/u, reason);
   }
+});
+
+// 끄기 파일은 키마다 다시 본다. 홈은 시험마다 따로 만들어 다른 시험에 파일이 남지 않게 한다.
+const offHome = () => mkdtempSync(join(HOME, 'off-'));
+const turnOff = home => writeFileSync(join(home, ACCOUNT_COPY_OFF), '');
+
+test('R8 1단계 Enter 직후 끄기 파일이 생기면 확인 창 키 0개, failed(switch-off-midway)', async () => {
+  for (const [choice, line] of [[undefined, REMEMBER], ['copy', COPY]]) {
+    const home = offHome();
+    const pane = claude({onKey: (p, name) => { if (name === 'Enter' && p.entered.length === 1) turnOff(home); }});
+    const result = await run(pane, {home, ...(choice ? {choice} : {})});
+    assert.deepEqual([result.result, result.reason], ['failed', 'switch-off-midway'], line);
+    assert.deepEqual(pane.entered, [line], line);
+    assert.equal(result.keys.at(-1), 'Enter', line);
+    assert.equal(pane.stage, 'confirm', line);
+  }
+});
+
+test('R8 확인 창의 마지막 Enter 직전에 생겨도 그 Enter를 보내지 않는다', async () => {
+  const home = offHome();
+  const pane = claude({onKey: (p, name) => { if (name === 'Up' && p.stage === 'confirm') turnOff(home); }});
+  const result = await run(pane, {home});
+  assert.deepEqual([result.result, result.reason, result.keys], ['failed', 'switch-off-midway', ['Enter', 'Up']]);
+  assert.deepEqual(pane.entered, [REMEMBER]);
+});
+
+test('R9 1단계 화살표 사이에 끄기 파일이 생기면 그 키부터 보내지 않는다', async () => {
+  const home = offHome();
+  const pane = claude({marked: 0, onKey: () => turnOff(home)});
+  const result = await run(pane, {home});
+  assert.deepEqual([result.result, result.reason, result.keys], ['failed', 'switch-off-midway', ['Down']]);
+  assert.deepEqual([pane.keys, pane.entered], [['Down'], []]);
+});
+
+test('R10 시도 전에 끄기 파일이 있으면 skipped(switch-off)이고 키·시도 기록이 없다', async () => {
+  const home = offHome();
+  turnOff(home);
+  const pane = claude();
+  let attempts = 0;
+  const result = await run(pane, {home, attempt: () => { attempts += 1; }});
+  assert.deepEqual([result.result, result.reason, result.keys], ['skipped', 'switch-off', []]);
+  assert.deepEqual([pane.keys, attempts], [[], 0]);
+});
+
+test('R10 첫 키 직전에 생기면 보낸 키가 없으므로 skipped(switch-off)다', async () => {
+  const home = offHome();
+  const pane = claude();
+  const result = await run(pane, {home, attempt: () => turnOff(home)});
+  assert.deepEqual([result.result, result.reason, result.keys, pane.keys], ['skipped', 'switch-off', [], []]);
+});
+
+// 홈 자리를 보통 파일로 바꾸면 끄기 파일 확인이 ENOTDIR로 던진다(권한 오류처럼 "있는지 모름").
+const breakHome = home => {
+  renameSync(home, `${home}-moved`);
+  writeFileSync(home, '');
+};
+
+test('R11 끄기 파일 확인이 던지면 그 키를 보내지 않고 accepted가 아니다', async () => {
+  const before = offHome();
+  breakHome(before);
+  const untouched = claude();
+  const first = await run(untouched, {home: before});
+  assert.deepEqual([first.result, first.reason, untouched.keys], ['skipped', 'switch-off', []]);
+  const during = offHome();
+  const pane = claude({onKey: (p, name) => { if (name === 'Enter' && p.entered.length === 1) breakHome(during); }});
+  const second = await run(pane, {home: during});
+  assert.deepEqual([second.result, second.reason, second.keys], ['failed', 'switch-off-midway', ['Enter']]);
+  assert.deepEqual(pane.entered, [REMEMBER]);
+});
+
+test('도중에 꺼진 사유 문구는 끄기 파일을 말하고 계정 주소가 없다', () => {
+  const body = formatAlertBody({kind: '선택창', dialog: 'account', role: 'qa-worker',
+    copy: {result: 'failed', reason: 'switch-off-midway'}});
+  assert.ok(body.includes('누르는 도중 자동 선택이 꺼져 멈춤(account-copy.off)'));
+  assert.doesNotMatch(body, /@\S+\.\S+/u);
 });

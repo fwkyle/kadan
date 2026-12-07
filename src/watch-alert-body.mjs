@@ -118,6 +118,7 @@ function waitingCapBasis(alert) {
 // 계정 창 자동 선택(account-copy.mjs)을 왜 안 했는지·왜 실패했는지 한 줄. 계정 주소는 싣지 않는다.
 const ACCOUNT_COPY_REASONS = {
   "switch-off": "자동 선택 꺼짐(account-copy.off)",
+  "switch-off-midway": "누르는 도중 자동 선택이 꺼져 멈춤(account-copy.off)",
   "not-account-login": "계정 로그인 창이 아님(조직·API 키)",
   "footer-unknown": "창에 모르는 줄이 있거나 선택지가 다름(아는 계정 창 모양이 아님)",
   "screen-unreadable": "누르기 전에 화면을 다시 읽지 못함",

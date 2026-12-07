@@ -32,6 +32,8 @@
 // 사람 입력 검사를 모두 통과한 **뒤, 키를 보내기 바로 앞**에서 verify()를 부른다. verify는 화면을 다시 읽어 그 키가 눌릴 줄이 기대한 줄일 때만
 // 통과시키고, 아니면 던져서 그 키를 막는다(검사하는 사이에 ❯ 줄이나 창이 바뀐 경우). 화살표를 다시 보낼 때도 같은 확인을 거친다.
 // 받아들인 한계: 그 마지막 읽기와 실제 키 전달 사이(tmux 명령 두 번, 수 ms)에 화면이 바뀌는 것은 막지 못한다.
+// 끄기 파일도 시작할 때뿐 아니라 verify에서 화면 확인 뒤에 다시 본다(2026-12-07 검수: 4번째의 마지막 Enter는 되돌릴 수 없는 저장이라
+// 진행 중에 둔 파일이 다음 키부터 막아야 한다). 보낸 키가 없으면 skipped(switch-off), 있으면 failed(switch-off-midway)다.
 // 키가 먹지 않은 것(❯가 안 움직임)은 한 번만 기다렸다 다시 보낸다 — 이 창은 밀려 들어온 키를 잠깐 버린다(`Not answered yet · wait a second`).
 // 화살표는 Enter 없이 선택을 바꾸지 않으므로 다시 보내도 안전하다. Enter는 다시 보내지 않는다.
 import fs from "node:fs";
@@ -51,6 +53,15 @@ export const CONFIRM_ARM_MS = 800;
 // 짧으면 성공한 선택을 실패로 알리고(역할마다 헛경보 1통) 길면 순회가 그만큼 늦어진다. 역할별로 함께 기다리므로 순회는 역할 수만큼 길어지지 않는다.
 export const DONE_TRIES = 20, DONE_INTERVAL_MS = 500;
 const SCREEN_CHANGED = "KADAN_ACCOUNT_SCREEN_CHANGED";
+const SWITCHED_OFF = "KADAN_ACCOUNT_SWITCHED_OFF";
+
+// 끄기 파일이 있는가. 없다고 확인된 때(ENOENT)만 거짓이다 — 권한 등으로 확인하지 못하면 꺼진 것으로 쳐서 누르지 않는다.
+// existsSync는 확인 실패도 "없음"으로 답해 쓰지 않는다.
+function switchedOff(home) {
+  const flag = path.join(home, ACCOUNT_COPY_OFF);
+  try { fs.lstatSync(flag); } catch (error) { return error?.code !== "ENOENT"; }
+  return true;
+}
 
 // 반환: 창이 사라졌으면(창의 흔적이 없고 정상 입력창이 돌아옴) null(원장에 남기지 않는다). 화면을 읽지 못했으면 { result: 'unreadable' },
 // 읽었지만 계정 창으로도 사라진 화면으로도 볼 수 없으면 { result: 'unrecognized' } — 둘 다 키 없이 그 주기에 알리는 쪽이다.
@@ -82,7 +93,7 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
   }
   const keys = [], screens = { account: dialogSample(screen) };
   const outcome = (result, reason) => ({ result, reason, keys, from: dialog.started, to: dialog.now, screens });
-  if (fs.existsSync(path.join(home, ACCOUNT_COPY_OFF))) return outcome("skipped", "switch-off");
+  if (switchedOff(home)) return outcome("skipped", "switch-off");
   if (dialog.differsBy !== "account" || dialog.nowLabel !== "Logged in as") return outcome("skipped", "not-account-login");
   // 덩어리에 모르는 줄이 하나라도 있거나 선택지가 Exit·Change login·Copy(+4번째)가 아닌 창은 알리기만 하고 누르지 않는다.
   // 4번째 줄의 계정이 계정 줄과 다른 창도 어느 줄도 누르지 않는다(고를 줄이 copy여도).
@@ -104,9 +115,13 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
       key(name, () => {
         verified = true;
         if (!expect(reread())) throw Object.assign(new Error("키를 보내기 직전 화면이 기대와 다르다"), { code: SCREEN_CHANGED });
+        if (switchedOff(home)) throw Object.assign(new Error("자동 선택이 꺼졌다"), { code: SWITCHED_OFF });
       });
     } catch (error) {
       if (error?.code === SCREEN_CHANGED) return outcome("failed", "screen-changed");
+      if (error?.code === SWITCHED_OFF) {
+        return keys.length === 0 ? outcome("skipped", "switch-off") : outcome("failed", "switch-off-midway");
+      }
       const human = error?.code === "KADAN_HUMAN_ACTIVE" || error?.code === "KADAN_HUMAN_ACTIVITY_UNKNOWN";
       return outcome(keys.length === 0 && human ? "skipped" : "failed", human ? "human-active" : "key-refused");
     }
