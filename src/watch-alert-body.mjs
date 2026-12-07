@@ -151,6 +151,26 @@ function choiceDialogBasis(alert) {
 }
 const DIALOG_ROLE_LIST = 12;
 
+// 사용자 묶음 문구의 역할 목록. dialogReasons(역할 → reason)가 있으면 같은 사유끼리 묶어 `a, b(사유) · c(사유)`로 쓴다.
+// 칸이 없거나(옛 행·복원 경보) 객체가 아니면 사유 없이 역할만 쓴다 — 던지지 않는다. 반환: { text, reasoned }.
+function dialogRoleList(alert) {
+  const roles = Array.isArray(alert.dialogRoles) ? alert.dialogRoles : [];
+  const more = roles.length > DIALOG_ROLE_LIST ? ` 외 ${roles.length - DIALOG_ROLE_LIST}개` : "";
+  const shown = roles.slice(0, DIALOG_ROLE_LIST);
+  const reasons = alert.dialogReasons;
+  if (!reasons || typeof reasons !== "object" || Array.isArray(reasons)) {
+    return { roles, text: shown.join(", ") + more, reasoned: false };
+  }
+  const groups = new Map();
+  for (const role of shown) {
+    const reason = Object.hasOwn(reasons, role) && typeof reasons[role] === "string" ? reasons[role] : null;
+    const why = reason === null ? "자동 선택 안 함" : (ACCOUNT_COPY_REASONS[reason] ?? reason);
+    groups.set(why, [...(groups.get(why) ?? []), role]);
+  }
+  const text = [...groups].map(([why, names]) => `${names.join(", ")}(${why})`).join(" · ") + more;
+  return { roles, text, reasoned: true };
+}
+
 // 멈춤 경보에 붙는 백그라운드 셸 표시 시간. 표시가 상한을 넘겨 이어진 경우에만 값이 있다(끝나지 않는 서버를 띄워 둔 것일 수 있다).
 const backgroundNote = (alert) => Number.isFinite(alert.backgroundMs)
   ? `, 백그라운드 셸 표시 ${Math.floor(alert.backgroundMs / 60_000)}분째(${alert.backgroundCount ?? "?"}개 — 끝나지 않는 백그라운드일 수 있음)` : "";
@@ -191,9 +211,9 @@ export function formatAlertBody(alert, now = null) {
   }
   if (alert.kind === "선택창") {
     if (alert.dialog === "account-user") {
-      const roles = alert.dialogRoles ?? [];
-      const shown = roles.slice(0, DIALOG_ROLE_LIST).join(", ") + (roles.length > DIALOG_ROLE_LIST ? ` 외 ${roles.length - DIALOG_ROLE_LIST}개` : "");
-      return `Claude 계정 창에서 멈춘 역할 ${roles.length}개: ${shown} — 자동 선택이 꺼져 있거나 되지 않았다. 각 창에서 직접 고른다(kadan attach <역할>)`;
+      const { roles, text, reasoned } = dialogRoleList(alert);
+      const unknownWhy = reasoned ? "" : "자동 선택이 꺼져 있거나 되지 않았다. ";
+      return `Claude 계정 창에서 멈춘 역할 ${roles.length}개: ${text} — ${unknownWhy}각 창에서 직접 고른다(kadan attach <역할>)`;
     }
     if (alert.dialog === "account") {
       return `Claude 계정 창에서 멈춤 ${alert.session} (${choiceDialogBasis(alert)}) · 사람이 창에서 직접 고른다(kadan attach ${alertRole(alert)}) · 이 창에 우편·지시를 보내지 말 것(기본 선택이 Exit Claude Code)`;
@@ -317,6 +337,7 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
       ...(alert.kind === "훅신뢰" ? {hookTrustState:alert.state,hookTrustText:alert.text} : {}),
       ...(alert.holdCount !== undefined ? {holdCount:alert.holdCount,holdCode:alert.holdCode,heldSince:alert.heldSince} : {}),
       ...(alert.dialogRoles ? {dialogRoles:alert.dialogRoles} : {}),
+      ...(alert.dialogReasons ? {dialogReasons:alert.dialogReasons} : {}),
       ...(alert.copy ? {copyResult:alert.copy.result,copyReason:alert.copy.reason} : {}),
       recipient,
       ...(alert.route?{route:alert.route}:{}),
@@ -373,6 +394,7 @@ export function seedAlertState(entries) {
       ...(e.signals !== undefined ? {signals:e.signals,text:e.text,...(e.since!==undefined?{since:e.since}:{})} : {}),
       ...(e.holdCode !== undefined ? {holdCode:e.holdCode} : {}),   // 알림밀림 사유(재시작 뒤에도 사유 변화 판정이 같도록)
       ...(e.dialogRoles ? {dialogRoles:e.dialogRoles} : {}),         // 계정 창 사용자 묶음(재시작 뒤 같은 역할로 다시 알리지 않게)
+      ...(e.dialogReasons ? {dialogReasons:e.dialogReasons} : {}),   // 역할별 사유(옛 행에는 없다 — 없으면 옛 문구)
     });
     if (e.delivered && e.recipient) recipients.set(e.id, e.recipient);
   }

@@ -52,6 +52,7 @@ const SCREEN_CHANGED = "KADAN_ACCOUNT_SCREEN_CHANGED";
 //   paneLive()         같은 세션·같은 pane PID·살아 있는 pane이면 true.
 //   attempt()          첫 키 직전에 한 번 부른다(원장에 시도를 남긴다). 던지면 키를 보내지 않는다 — 세대당 1회를 기록 없이 넘기지 않는다.
 //   previousAccepted   같은 세대의 직전 accepted(또는 result-unconfirmed) 기록의 { from, to } 또는 null. 다시 읽은 화면의 (from, to)가 이와 같으면 키를 보내지 않고 already-attempted.
+//                      부르는 쪽(watch-choice-dialog.mjs)이 "accepted 뒤 60분 넘어 새로 뜬 같은 쌍 창"을 다시 허용할 때는 null로 넘겨 이 차단도 같이 연다.
 //   sleep(ms)          기다림(Promise). now() 지금 시각(ms).
 export async function autoCopyAccount({ home, read, key, paneLive, attempt = () => {}, sleep, now = Date.now,
   previousAccepted = null,

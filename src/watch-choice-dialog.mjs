@@ -15,7 +15,7 @@
 // 비용: 주기당 역할 수 × 화면 한 장 훑기. 원장·역할이 10배여도 역할당 일정하다.
 import fs from "node:fs";
 import path from "node:path";
-import { choiceDialog } from "./choice-dialog.mjs";
+import { choiceDialog, noDialogTrace } from "./choice-dialog.mjs";
 import { autoCopyAccount } from "./account-copy.mjs";
 import { superProfiles, isSuperRole } from "./super-role.mjs";
 import { SECRETARY } from "./mailbox.mjs";
@@ -34,16 +34,24 @@ const generationOf = (seen) => `${seen.startedAt ?? ""}:${seen.pid ?? ""}`;
 const pairOf = (from, to) => (typeof from === "string" && from && typeof to === "string" && to ? { from, to } : { from: null, to: null });
 
 // 안 A(2026-12-02 슈퍼감독 정책): 같은 세대라도 직전 결과가 accepted이고, 새로 뜬 계정 창의 (from, to)가
-// 직전 accepted 기록의 (from, to)와 다를 때만 1회 자동 선택을 다시 허용한다.
+// 직전 accepted 기록의 (from, to)와 다를 때 1회 자동 선택을 다시 허용한다.
 // 12-03 보강: `failed`·`result-unconfirmed`("누른 뒤 입력창이 돌아온 것을 확인 못 함")는 실패가 아니라 "모름"이라 accepted와 같이 본다
 // (키는 끝까지 갔고, 화면이 곧바로 일로 넘어가 확인만 못 했을 수 있다). 원장 모양은 그대로이고 reason으로만 연다.
-// 그 밖의 failed(enter-ignored·prompt-remains 등)·skipped·interrupted(시도 줄만 남음)·from/to 없는 옛 기록·같은 (from, to) 재발생은 차단한다.
+// 그 밖의 failed(enter-ignored·prompt-remains 등)·skipped·interrupted(시도 줄만 남음)·from/to 없는 옛 기록은 차단한다.
+// 12-07 보강(같은 쌍 재허용): 같은 (from, to)도 직전이 accepted이고, 그 뒤 이 감시기가 "계정 창 없음"을 본 다음 새로 뜬 창(처음 보인 시각 A)이
+// accepted 시각 T보다 SAME_PAIR_GAP_MS 이상 늦을 때만 1회 허용한다(중간 전환이 그 세션 기록에 안 남아 며칠 뒤 같은 쌍이 다시 뜬 경우).
+// 복사가 먹지 않아 창이 곧바로 다시 뜨는 고리는 A − T가 짧아 그대로 막힌다. T·A 중 하나라도 모르면 막는다.
+export const SAME_PAIR_GAP_MS = 60 * 60_000;
 const pressedOrUnknown = (outcome) => outcome?.result === "accepted"
   || (outcome?.result === "failed" && outcome.reason === "result-unconfirmed");
-function canRetryAccountPair(outcome, account) {
-  if (!pressedOrUnknown(outcome) || !outcome.from || !outcome.to) return false;
+// 반환: null(차단) · "other"(다른 쌍 재허용) · "same"(같은 쌍 재허용). openedAt: 이 창을 처음 본 시각(모르면 null).
+function accountPairGate(outcome, account, openedAt) {
+  if (!pressedOrUnknown(outcome) || !outcome.from || !outcome.to) return null;
   const next = pairOf(account?.started, account?.now);
-  return Boolean(next.from && (outcome.from !== next.from || outcome.to !== next.to));
+  if (!next.from) return null;
+  if (outcome.from !== next.from || outcome.to !== next.to) return "other";
+  const gap = Number.isFinite(openedAt) && Number.isFinite(outcome.at) ? openedAt - outcome.at : NaN;
+  return outcome.result === "accepted" && gap >= SAME_PAIR_GAP_MS ? "same" : null;
 }
 
 // 판정 대상에서 빼는 역할(슈퍼감독·비서)인지 답하는 함수를 만든다. 슈퍼감독 프로필 표(start 기록의 roleProfile)는 원장 배열을 한 번 훑어 만들고,
@@ -80,6 +88,7 @@ export class ChoiceDialogWatch {
     this.states = new Map();   // session → { fingerprint, cycles }
     this.attempts = new Map(); // session → { generation, outcome }
     this.scanned = new Map();  // session → 원장에서 그 세대의 기록을 이미 찾아본 세대(없었다)
+    this.windows = new Map();  // session → { generation, shown, openedAt }: 계정 창을 이 감시기가 새로 뜬 것으로 봤는지(세션당 작은 값)
   }
 
   // 감시기 재시작: 열려 있던 일반 선택 창 경보는 이미 CHOICE_DIALOG_CYCLES 주기를 채운 것이다. 이어 두지 않으면 첫 주기에 해소로 닫히고
@@ -91,9 +100,10 @@ export class ChoiceDialogWatch {
     }
   }
 
-  // 세대당 1회(단, 직전 accepted·result-unconfirmed 뒤 다른 (from, to) 전환은 1회 재허용; 그 밖의 failed·skipped·interrupted·같은 (from, to) 재발생은 차단).
+  // 세대당 1회(단, 직전 accepted·result-unconfirmed 뒤 다른 (from, to) 전환은 1회 재허용, 직전 accepted와 같은 (from, to)는 새로 뜬 창이
+  // accepted 뒤 SAME_PAIR_GAP_MS 이상일 때만 재허용; 그 밖의 failed·skipped·interrupted는 차단).
   // 결과를 돌려준다: null(자동 선택 대상이 아님·이번 주기에 못 함 — 세대를 쓰지 않는다) 또는 { result, reason }.
-  async copyOnce(session, seen, { entries, autoAllowed, dialog = null }) {
+  async copyOnce(session, seen, { entries, autoAllowed, dialog = null, openedAt = null }) {
     const generation = generationOf(seen);
     // 알림·경보에는 계정 주소(from/to)를 싣지 않으므로 result·reason만 돌려준다.
     const again = (outcome) => (outcome.result === "accepted"
@@ -112,18 +122,21 @@ export class ChoiceDialogWatch {
           && e.startedAt === (seen.startedAt ?? null) && String(e.pid) === String(seen.pid));
         if (prior) {
           const outcome = prior.result
-            ? { result: prior.result, reason: prior.reason, ...pairOf(prior.from, prior.to) }
+            ? { result: prior.result, reason: prior.reason, ...pairOf(prior.from, prior.to), at: Date.parse(prior.t) }
             : { result: "failed", reason: "interrupted", from: null, to: null };
           prev = { generation, outcome };
           this.attempts.set(session, prev);
         }
       }
     }
-    if (prev && !canRetryAccountPair(prev.outcome, dialog?.account)) return again(prev.outcome);
+    const gate = prev ? accountPairGate(prev.outcome, dialog?.account, openedAt) : null;
+    if (prev && !gate) return again(prev.outcome);
     if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;
     if (!autoAllowed) return null;
     // 누르기 직전 다시 읽은 화면이 직전 기록과 같은 (from, to)면 누르지 않는다(accepted와 result-unconfirmed 둘 다 — 이름은 옛 그대로).
-    const previousAccepted = pressedOrUnknown(prev?.outcome) ? pairOf(prev.outcome.from, prev.outcome.to) : null;
+    // 같은 쌍 재허용(gate "same")이면 이 비교도 같은 조건으로 연다 — 한쪽만 열면 실제로는 누르지 않는다.
+    const previousAccepted = pressedOrUnknown(prev?.outcome) && gate !== "same"
+      ? pairOf(prev.outcome.from, prev.outcome.to) : null;
     const base = { kind: "account-copy", by: "watch", role: seen.role, session, pid: seen.pid, startedAt: seen.startedAt ?? null };
     let outcome, home = null;
     try {
@@ -147,7 +160,9 @@ export class ChoiceDialogWatch {
     // 계정 창으로 관찰했는데 누르는 쪽에서 화면을 다시 읽지 못했다: 창이 사라진 것이 아니다. 누르지 않고 이번 주기에 알린다.
     // 세대는 쓰지 않고 원장에도 남기지 않는다(주기마다 같은 줄을 쌓지 않는다) — 다시 읽히면 그때 누른다.
     if (outcome.result === "unreadable") return { result: "skipped", reason: "screen-unreadable" };
-    this.attempts.set(session, { generation, outcome: { result: outcome.result, reason: outcome.reason, ...pairOf(outcome.from, outcome.to) } });
+    this.attempts.set(session, { generation,
+      outcome: { result: outcome.result, reason: outcome.reason,
+        ...pairOf(outcome.from, outcome.to), at: this.now() } });
     // 표본은 키를 실제로 보낸 시도만 남긴다(1·2단계 선택 창 덩어리). 계정 주소는 원장의 from/to에만 있다.
     const screenLog = outcome.keys.length > 0 && home ? this.writeSample(home, { session, at: this.now(), outcome }) : null;
     try {
@@ -156,6 +171,21 @@ export class ChoiceDialogWatch {
     } catch (error) { this.print(`[watch] 계정 창 자동 선택 기록 실패: ${error.message}`); }
     this.print(`[감시sh] 계정 창 자동 선택 ${session}: ${outcome.result}(${outcome.reason}) 키 ${outcome.keys.length}개`);
     return { result: outcome.result, reason: outcome.reason };
+  }
+
+  // 계정 창이 "새로 떴는지" 가리는 메모리 상태. 이 감시기가 그 세션을 살아 있고·화면을 읽었고·계정 창 흔적이 전혀 없는 상태로 본 다음에
+  // 창이 처음 보인 시각만 openedAt이다. 세션이 관찰에서 빠진 주기·화면을 못 읽은 주기·PID가 다른 주기·다른 선택 창은 "없음"이 아니다 —
+  // 상태를 지워 그 뒤 처음 보인 창의 시각은 모름(null)이 된다(감시기 재시작 전부터 떠 있던 창일 수 있어 막는다).
+  trackWindow(session, seen, dialog) {
+    const generation = generationOf(seen);
+    if (dialog?.kind === "account") {
+      const before = this.windows.get(session);
+      if (before?.generation === generation && before.shown) return;
+      const sameGeneration = before?.generation === generation;
+      this.windows.set(session, { generation, shown: true, openedAt: sameGeneration ? this.now() : null });
+    } else if (!dialog && noDialogTrace(seen.screen)) {
+      this.windows.set(session, { generation, shown: false, openedAt: null });
+    } else this.windows.delete(session);
   }
 
   // observations: 이번 순회에 읽은 화면(collectRoles). excluded(role): 계정 창만 다루고 감독 경보를 만들지 않는 역할(슈퍼감독·비서)
@@ -168,9 +198,11 @@ export class ChoiceDialogWatch {
     const states = new Map();
     const slept = intervalMs > 0 && elapsedMs > intervalMs * 3;
     for (const [session, seen] of observations) {
-      if (seen?.alive !== true || typeof seen.screen !== "string") continue;
-      if (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid)) continue;
+      const unreadable = seen?.alive !== true || typeof seen.screen !== "string" || seen.screen.trim() === "";
+      const otherPid = seen?.expectedPid != null && String(seen.pid) !== String(seen.expectedPid);
+      if (unreadable || otherPid) { this.windows.delete(session); continue; }
       const dialog = choiceDialog(seen.screen);
+      this.trackWindow(session, seen, dialog);
       if (!dialog) continue;
       sessions.add(session);
       const userOnly = excluded(seen.role);
@@ -186,21 +218,29 @@ export class ChoiceDialogWatch {
         dialog: "generic", line: dialog.line, cycles });
     }
     this.states = states;
-    for (const memo of [this.attempts, this.scanned]) for (const session of memo.keys()) if (!observations.has(session)) memo.delete(session);
+    for (const memo of [this.attempts, this.scanned, this.windows]) {
+      for (const session of memo.keys()) if (!observations.has(session)) memo.delete(session);
+    }
     // 계정 창: 역할마다 따로 누른다(창이 서로 달라 함께 기다려도 된다 — 한 주기가 역할 수만큼 길어지지 않는다).
-    const outcomes = await Promise.all(accounts.map(({ session, seen, dialog }) => this.copyOnce(session, seen, { entries, autoAllowed, dialog })));
-    const stuck = [];
+    const outcomes = await Promise.all(accounts.map(({ session, seen, dialog }) => this.copyOnce(session, seen,
+      { entries, autoAllowed, dialog, openedAt: this.windows.get(session)?.openedAt ?? null })));
+    const stuck = [], reasons = [];
     accounts.forEach(({ session, seen, dialog, userOnly }, i) => {
       const copy = outcomes[i];
       handled.add(session);
       if (copy?.result === "accepted" || copy?.result === "vanished") return;
       stuck.push(seen.role);
+      if (copy) reasons.push([seen.role, copy.reason]);
       // 슈퍼감독·비서는 세션 달린 역할별 경보를 만들지 않는다: 알림은 세션 없는 사용자 묶음 한 통뿐이다.
       if (userOnly) return;
       alerts.push({ id: alertId(session, "account", dialog.fingerprint), kind: "선택창", level: "AMBER", role: seen.role, session,
         dialog: "account", line: dialog.line, ...(copy ? { copy } : {}) });
     });
-    if (stuck.length > 0) alerts.push({ id: ACCOUNT_USER_ALERT_ID, kind: "선택창", level: "AMBER", dialog: "account-user", dialogRoles: stuck.sort() });
+    // dialogReasons: 역할 → copyOnce가 돌려준 reason(자동 선택 대상이 아니거나 보류 중이면 칸이 없다). 계정 주소는 싣지 않는다.
+    if (stuck.length > 0) {
+      alerts.push({ id: ACCOUNT_USER_ALERT_ID, kind: "선택창", level: "AMBER", dialog: "account-user",
+        dialogRoles: stuck.sort(), dialogReasons: Object.fromEntries(reasons) });
+    }
     return { alerts, sessions, handled };
   }
 }
