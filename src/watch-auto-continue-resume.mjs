@@ -128,7 +128,7 @@ export function enterSafe(screen, fingerprint) {
 }
 
 export const rowAt = (row) => (Number.isFinite(row?.at) ? row.at : Date.parse(row?.t));
-// afterFingerprint: 비서가 한도 메뉴를 Escape로 닫은 뒤의 화면. 같은 멈춤의 다른 모습이다.
+// afterFingerprint: 비서의 시도가 남긴 화면(한도 메뉴를 Escape로 닫은 뒤, 보낸 뒤에도 그대로 한도). 같은 멈춤의 다른 모습이다.
 export const sameStop = (row, base) => row.session === base.session && String(row.pid) === base.pid
   && (row.startedAt ?? null) === base.startedAt
   && (row.fingerprint === base.fingerprint || row.afterFingerprint === base.fingerprint);
@@ -160,9 +160,14 @@ export class AutoContinueResume {
 
   // 처음에는 원장의 이 종류 줄을 모두 모으고, 그 뒤로는 새로 붙은 구간에서 남(비서)이 쓴 줄만 덧붙인다.
   load(entries) {
-    if (this.rows === null || entries.length < this.scanned) {
+    if (this.rows === null) {
       this.rows = entries.filter((entry) => entry?.kind === AUTO_CONTINUE_RESUME_KIND);
     } else {
+      // 배열이 줄었으면(다시 읽음) 내가 쓴 줄은 지키고 남의 줄만 처음부터 다시 줍는다.
+      if (entries.length < this.scanned) {
+        this.rows = this.rows.filter((row) => row.by === "watch");
+        this.scanned = 0;
+      }
       for (let at = this.scanned; at < entries.length; at++) {
         const entry = entries[at];
         if (entry?.kind === AUTO_CONTINUE_RESUME_KIND && entry.by !== "watch") this.rows.push(entry);

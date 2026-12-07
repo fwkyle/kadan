@@ -61,6 +61,7 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
     let claim = null;
     let failure = null;
     let ready = null;
+    let leftScreen = null; // 이번 시도가 남긴 같은 멈춤의 다른 화면(Escape 뒤, 보낸 뒤에도 그대로 한도)
     try {
       const entries = entriesOf();
       const fresh = previewRow({ entries, floor: reader, pendingCards, session, self, select: 'limit' });
@@ -86,6 +87,7 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         } });
         result.escaped = true;
         ready = waitForMenuClose({ floor, session, pid, sleep, now });
+        leftScreen = ready;
         if (claudeLimitMenu(ready) || hasLimitMenuText(ready)) {
           result.outcome = 'limited';
           result.reason = 'Escape 뒤에도 한도 메뉴가 남음 — 우편 안 보냄';
@@ -113,6 +115,7 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
       result.screenEnd = screenEnd(after);
       const remaining = claudeLimitMatch(after);
       if (remaining || hasLimitMenuText(after)) {
+        leftScreen = after;
         result.outcome = 'limited';
         result.reason = remaining?.resumeStop ? '재확인 화면에 같은 멈춤 줄이 남음 — 다시 보내지 않음(로그인이 끝났을 수 있음)' : '재확인 화면에 한도가 남음';
       } else if (readStatusLine(after).kind !== 'unknown') {
@@ -128,8 +131,7 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
       // 전달 불명확도 재시도하지 않는다.
       else if (error.delivery === 'unknown' || error.delivery === 'sent') result.outcome = 'failed';
     } finally {
-      claim?.finish({ sent: result.sent, error: result.sent ? null : failure, reason: result.reason,
-        escapedScreen: result.escaped ? ready : null });
+      claim?.finish({ sent: result.sent, error: result.sent ? null : failure, reason: result.reason, leftScreen });
     }
   }
   return results;

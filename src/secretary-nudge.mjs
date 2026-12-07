@@ -39,8 +39,8 @@ const REPORT = ' — 비서는 보내지 않음. 안 풀렸으면 kyle에게 보
 function priorRefusal(entries, base) {
   const mine = entries.filter(entry => entry?.session === base.session);
   const attempts = mine.filter(entry => entry.kind === KIND && entry.phase === 'attempt');
-  const escaped = mine.filter(entry => entry.kind === KIND && entry.afterFingerprint);
-  if ([...attempts, ...escaped].some(row => sameStop(row, base))) {
+  const left = mine.filter(entry => entry.kind === KIND && entry.afterFingerprint);
+  if ([...attempts, ...left].some(row => sameStop(row, base))) {
     return `이번 멈춤에 이미 재개 시도 있음(감시기 또는 비서)${REPORT}`;
   }
   // 시각을 못 읽는 줄은 최근으로 본다(실패 닫힘).
@@ -66,17 +66,19 @@ export function secretaryGuard({ by, readRows, record }) {
       if (prior) return { refusal: prior };
       try { record({ ...base, phase: 'attempt' }); }
       catch (error) { return { refusal: `재개 시도 기록 실패 — 보내지 않음: ${error.message}` }; }
-      // 내 시도 줄 하나 말고 같은 멈춤의 시도 줄이 더 있으면 누가 그새 맡은 것이다.
-      const taken = () => readRows()
-        .filter(row => row.kind === KIND && row.phase === 'attempt' && sameStop(row, base)).length > 1;
+      // 같은 멈춤의 시도 줄이 내 것 하나만 보여야 통과한다. 더 있으면 누가 그새 맡았고, 없으면 못 읽은 것이다(실패 닫힘).
+      const seen = () => readRows()
+        .filter(row => row.kind === KIND && row.phase === 'attempt' && sameStop(row, base)).length;
       const claim = {
         assert(latest) {
-          const reason = loginExpired(latest) ? LOGIN_REFUSAL
-            : taken() ? `그새 같은 멈춤에 다른 재개 시도가 기록됨${REPORT}` : null;
+          const count = loginExpired(latest) ? null : seen();
+          const reason = count === null ? LOGIN_REFUSAL
+            : count > 1 ? `그새 같은 멈춤에 다른 재개 시도가 기록됨${REPORT}`
+            : count < 1 ? `내 재개 시도 줄을 원장에서 다시 읽지 못함${REPORT}` : null;
           if (reason) throw Object.assign(new Error(reason), { delivery: 'not-sent' });
         },
-        finish({ sent, error, reason, escapedScreen }) {
-          const after = escapedScreen == null ? null : screenFingerprint(escapedScreen);
+        finish({ sent, error, reason, leftScreen }) {
+          const after = leftScreen == null ? null : screenFingerprint(leftScreen);
           const outcome = sent ? { result: 'sent' }
             : error?.delivery === 'sent' ? { result: 'sent', reason: 'receipt-failed' }
             : { result: error ? 'failed' : 'skipped', reason: String(reason).slice(0, 120),

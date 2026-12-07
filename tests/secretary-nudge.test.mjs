@@ -7,9 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { runNudge } from '../src/claude-nudge.mjs';
+import { NUDGE_MESSAGE, runNudge } from '../src/claude-nudge.mjs';
 import { guardedSend } from '../src/cli-guarded-send.mjs';
-import { appendLedger, readLedger } from '../src/ledger.mjs';
+import { appendLedger, readLedger, readRecoveryLedger } from '../src/ledger.mjs';
 import { generationStartedAt, isSecretaryCaller, secretaryGuard } from '../src/secretary-nudge.mjs';
 import { AutoContinueResume, autoContinueStop, screenFingerprint } from '../src/watch-auto-continue-resume.mjs';
 import { collectRoles } from '../src/watch-roles.mjs';
@@ -45,7 +45,7 @@ const guardFor = (entries, record = row => entries.push(row)) =>
   secretaryGuard({ by: 'fixture-sec', readRows: () => entries, record });
 
 // afterEscape: Escape 뒤 화면. push: 밀어넣기 함수를 바꾼다(전달 불명확 등).
-function world(entries, screen = STOPPED, { afterEscape = LIMIT, push = null, guard } = {}) {
+function world(entries, screen = STOPPED, { afterEscape = LIMIT, afterSend = '❯ ', push = null, guard } = {}) {
   const keys = [], sends = [];
   // 메뉴가 안 닫히는 경우의 대기(2초)가 끝나도록 sleep만큼 시계가 간다.
   let current = screen, clock = NOW;
@@ -53,7 +53,7 @@ function world(entries, screen = STOPPED, { afterEscape = LIMIT, push = null, gu
     alive: () => true, pid: () => '101', read: () => current,
     send: (session, message) => {
       if (push) return push();
-      sends.push({ session, message }); current = '❯ ';
+      sends.push({ session, message }); current = afterSend;
       return { keyDelivery: 'sent', inputAcceptance: 'unconfirmed' };
     } };
   const args = { entriesOf: () => entries, floor, self: 'fixture-sec', pendingCards: () => [],
@@ -191,6 +191,25 @@ test('전달 불명확과 영수증 저장 실패도 시도로 남아 다음 호
   }
 });
 
+// 안 풀리면 재개 문구 아래 같은 멈춤 줄이 다시 뜬다. 글이 늘어 지문이 달라져도 같은 멈춤이다.
+test('보낸 뒤에도 그대로 멈춘 화면은 비서도 감시기도 다시 보내지 않는다', () => {
+  const stuck = `❯ ${NUDGE_MESSAGE}\n\n${STOPPED}`;
+  assert.notEqual(screenFingerprint(stuck), screenFingerprint(STOPPED));
+  assert.ok(autoContinueStop(stuck));
+  const entries = [start()];
+  assert.equal(runNudge(world(entries, STOPPED, { afterSend: stuck }).args)[0].outcome, 'limited');
+  assert.equal(resultsIn(entries)[0].afterFingerprint, screenFingerprint(stuck));
+  const second = world(entries, stuck);
+  assert.match(runNudge(second.args)[0].reason, /이번 멈춤에 이미 재개 시도/u);
+  assert.equal(second.sends.length, 0);
+  const sent = [];
+  const watcher = new AutoContinueResume({ record: row => entries.push(row),
+    sender: { hold: () => null, send: () => sent.push('watch') } });
+  watcher.tick({ entries: [...entries], now: NOW, observations: new Map([[SESSION, { alive: true, role: 'aid-test',
+    pid: '101', expectedPid: '101', startedAt: at(600), harness: 'claude', screen: stuck }]]) });
+  assert.equal(sent.length, 0);
+});
+
 // ee73824c-2 = 05ea52ba-2: 로그인 만료는 사람이 /login 해야 한다.
 test('로그인 만료 화면은 비서가 처음 판정과 Escape 뒤 모두 보내지 않고, 비서 아닌 호출은 그대로다', () => {
   const entries = [start()];
@@ -231,6 +250,8 @@ test('감시기와 비서는 서로의 시도 줄을 같은 멈춤으로 읽는�
   assert.equal(runNudge(w.args)[0].outcome, 'nudged');
   watcher.tick({ observations: observe(entries), entries: [...entries], now: NOW });
   assert.equal(sent.length, 1);
+  // 상한이 아니라 같은 멈춤으로 걸렸다(상한이면 session-hourly-cap 건너뜀 줄이 남는다).
+  assert.ok(!entries.some(row => row.reason === 'session-hourly-cap'));
 
   // 감시기가 먼저: 비서가 거절한다.
   const other = [...reopened];
@@ -240,6 +261,29 @@ test('감시기와 비서는 서로의 시도 줄을 같은 멈춤으로 읽는�
   const later = world(other);
   assert.match(runNudge(later.args)[0].reason, /이번 멈춤에 이미 재개 시도/u);
   assert.equal(later.sends.length, 0);
+});
+
+// 실제 원장 판독기(readRecoveryLedger)로 키 직전 재확인을 본다.
+test('키 직전 재확인: 실제 원장에 감시기 줄이 끼면 거절하고, 내 줄을 못 읽어도 보내지 않는다', () => {
+  const read = home => readRecoveryLedger(home, ['auto-continue-resume']);
+  const run = (readRows, between = () => {}) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-claim-'));
+    const w = world([start()], STOPPED, { guard: secretaryGuard({ by: 'fixture-sec',
+      readRows: () => readRows(home),
+      record: row => {
+        appendLedger(row, home);
+        if (row.phase === 'attempt') between(home);
+      } }) });
+    return [runNudge(w.args)[0], w.sends.length];
+  };
+  const [ok, sent] = run(read);
+  assert.deepEqual([ok.outcome, sent], ['nudged', 1]);
+  const [raced, racedSends] = run(read, home => appendLedger(watched(0), home));
+  assert.match(raced.reason, /다른 재개 시도/u);
+  assert.equal(racedSends, 0);
+  const [blind, blindSends] = run(() => []);
+  assert.match(blind.reason, /다시 읽지 못함/u);
+  assert.equal(blindSends, 0);
 });
 
 // ee73824c-6 = 05ea52ba-5
