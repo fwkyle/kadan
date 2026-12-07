@@ -133,11 +133,12 @@ test('업무에 연결한 비서 우편만 보류·종료 업무의 안내 생�
 
 test('세션 없음 판정: 목록에 없을 때와 tmux 서버가 없을 때만 true, 모르면 false', () => {
   const listing = items => ({name: 'tmux', list: () => items});
-  const broken = name => ({name, list: () => { throw new Error('조회 실패'); }});
+  const broken = {name: 'tmux', list: () => { throw new Error('조회 실패'); }};
   assert.equal(isSessionMissing(listing([{session: 'kadan-a', alive: true}]), 'kadan-a'), false);
   assert.equal(isSessionMissing(listing([{session: 'kadan-b', alive: true}]), 'kadan-a'), true);
-  assert.equal(isSessionMissing(broken('tmux'), 'kadan-a', {noServer: () => true}), true);
-  assert.equal(isSessionMissing(broken('tmux'), 'kadan-a', {noServer: () => false}), false);
-  assert.equal(isSessionMissing(broken('tmux'), 'kadan-a', {noServer: () => { throw new Error('거절'); }}), false);
-  assert.equal(isSessionMissing(broken('herdr'), 'kadan-a', {noServer: () => true}), false);
+  assert.equal(isSessionMissing(broken, 'kadan-a', {noServer: () => true}), true);
+  assert.equal(isSessionMissing(broken, 'kadan-a', {noServer: () => false}), false);
+  assert.equal(isSessionMissing(broken, 'kadan-a', {noServer: () => { throw new Error('거절'); }}), false);
+  const herdr = {name: 'herdr', list: () => assert.fail('원장을 다시 읽는 목록은 부르지 않는다')};
+  assert.equal(isSessionMissing(herdr, 'kadan-a'), false);
 });

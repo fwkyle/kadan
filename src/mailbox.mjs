@@ -17,7 +17,8 @@ const views=new Set(['received','sent','to-reply','waiting']);
 const canAct=(by,role)=>by===role||isUserActor(by);
 // 우편함 계산에 필요한 줄만 읽는다(결과는 readMailboxLedger와 같다. src/ledger.mjs 좁은 읽기).
 export const readMailboxEntries=home=>ledger.readMailboxLedgerNarrow(home);
-// 저장 영수증의 쉬운 말 설명. wake: not-connected가 '받는 쪽 끊김'으로 읽혀 잘못 보고됐다(2026-12-07). 원장에는 쓰지 않는다.
+// 저장 영수증의 쉬운 말 설명. wake: not-connected가 '받는 쪽 끊김'으로 읽혀 잘못 보고됐다(2026-12-07).
+// 영수증에만 싣고 원장에는 쓰지 않는다.
 // 이 모듈은 바닥을 보지 않는다. sessionMissing은 부르는 CLI가 바닥에서 '없음'을 확인했을 때만 true다.
 // 감시기의 창 안내 조건(watch-mail.mjs): 사용자 앞은 안내 없음, 비서 앞은 연결 업무가 open이 아니면 생략.
 export function storedNote(role,{linked=false,sessionMissing=false}={}){

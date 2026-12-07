@@ -103,7 +103,8 @@ function deliverMessage(argv, flags, command) {
   if(storeOnly){
     if (flags.raw) throw new Error('저장 우편함은 --raw 대상이 아닙니다. 원문은 항상 보존됩니다');
     const by=resolveLedgerBy({env:process.env});
-    // 세션 확인은 저장 전에 한다(저장 뒤 실패로 보이면 다시 보내 중복 우편이 된다). 사용자 앞은 세션이 없는 게 정상이다.
+    // 세션 확인은 저장 전에 한다(저장 뒤 실패로 보이면 다시 보내 중복 우편이 된다).
+    // 사용자 앞은 세션이 없는 게 정상이라 확인하지 않는다.
     const sessionMissing=role===SECRETARY&&isSessionMissing(floor,sessionName(role));
     const receipt=new Mailbox(ledgerHome(),role).send({
       by,message,category:flags['mail-kind']||'report',replyTo:flags['reply-to'],workKey:flags.work,
@@ -173,7 +174,8 @@ function deliverMessage(argv, flags, command) {
         by, message, category:flags['mail-kind'] || 'report', ...mailContext, sessionMissing,
       });
       console.log(JSON.stringify({...stored, wake:'watch-required',
-        note: sessionMissing ? stored.note : '우편 보관됨. 감시기가 안전한 입력 대기 때 알립니다. 저장은 착수·완료가 아닙니다.'}));
+        note: sessionMissing ? stored.note
+          : '우편 보관됨. 감시기가 안전한 입력 대기 때 알립니다. 저장은 착수·완료가 아닙니다.'}));
       loadHint();
       reopenHint({stored: true});
     };
@@ -247,11 +249,16 @@ function deliverMessage(argv, flags, command) {
 
 // 받는 역할의 세션이 바닥에 실제로 없을 때만 true. 조회가 실패하면 모름이라 '세션 없음'이라 쓰지 않는다.
 // tmux는 서버가 아예 없으면 목록 조회가 실패하므로 그 경우만 따로 '없음'으로 본다.
-export function isSessionMissing(target, session, {noServer = serverAbsent} = {}) {
+// herdr의 목록은 원장 전체를 다시 읽으므로 조회하지 않는다. 시간 상한은 응답 없는 tmux가 우편 저장을 붙잡지 않게 한다.
+const SESSION_PROBE_MS = 3_000;
+const probeTmux = args => tmux(args, undefined, {timeout: SESSION_PROBE_MS});
+export function isSessionMissing(target, session, {noServer = () => serverAbsent(probeTmux)} = {}) {
+  if (target.name !== 'tmux') return false;
   try {
-    return !target.list({strict: true}).some(item => item.session === session && item.alive !== false);
+    return !target.list({strict: true, run: probeTmux})
+      .some(item => item.session === session && item.alive !== false);
   } catch {
-    try { return target.name === 'tmux' && noServer(); } catch { return false; }
+    try { return noServer(); } catch { return false; }
   }
 }
 
