@@ -123,6 +123,7 @@ const ACCOUNT_COPY_REASONS = {
   "screen-unreadable": "누르기 전에 화면을 다시 읽지 못함",
   "shape-unknown": "계정 창이 보이지만 모양을 확인하지 못함(덜 그려졌거나 아는 모양이 아님)",
   "copy-account-mismatch": "Copy 줄의 계정이 지금 로그인 계정과 다름",
+  "continue-account-mismatch": "네 번째 선택지(다시 묻지 않기)의 계정이 창의 계정 줄과 다름",
   "human-active": "사람이 그 창에서 최근 입력함",
   "ledger-unavailable": "시도 기록을 남기지 못함",
   "already-attempted": "이 세션에서 이미 한 번 자동 선택함",
