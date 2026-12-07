@@ -242,3 +242,28 @@ test('Q9 4개 창에서도 같은 쌍 재허용·고리 차단이 그대로다',
   assert.deepEqual(pane.keys.slice(4), ['Up', 'Enter', 'Up', 'Enter']);
   assert.deepEqual(done().map(e => e.result), ['accepted', 'accepted']);
 });
+
+test('4번째에서 시작한 첫 위 화살표가 버려져 바닥 줄이 바뀌어도 한 번 다시 보내 이어 간다', async () => {
+  // 2.1.337의 버린 키 표시는 두 꼴이다(`↓ after a second` — 위 화살표여도 같은 기호 — 와 `wait a second, then press again`).
+  const dropped = ['Not answered yet · ↓ after a second', 'Not answered yet · wait a second, then press again'];
+  for (const hint of dropped) {
+    const pane = claude();
+    let footer = 'Enter to confirm · Esc to exit', drops = 1;
+    const read = () => (pane.stage === 'account'
+      ? S.accountDialog({options: FOUR, marked: pane.marked, footer: ['', ` ${footer}`]}) : pane.screen());
+    const key = (name, verify) => {
+      verify();
+      if (drops > 0) {
+        drops -= 1;
+        footer = hint;
+        pane.keys.push(name);
+        return;
+      }
+      pane.press(name);
+    };
+    const result = await run(pane, {read, key});
+    assert.deepEqual([result.result, result.reason], ['accepted', 'copy-continue'], hint);
+    assert.deepEqual(result.keys, ['Up', 'Up', 'Enter', 'Up', 'Enter'], hint);
+    assert.deepEqual(pane.entered, [COPY, 'Continue']);
+  }
+});
