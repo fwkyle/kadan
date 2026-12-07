@@ -1,9 +1,11 @@
 // 사람 선택 창 감시(kadan/work-watch-choice-dialog). 감시기가 이미 읽은 화면에 결정식 판정(src/choice-dialog.mjs)을 한 번 돌린다.
 // 화면을 새로 읽지 않고 AI를 부르지 않는다. 계정 창 자동 선택(아래)을 빼면 키도 보내지 않는다.
 //
-//  - Claude 계정 창(`This session belongs to another account`): 처음 본 주기에 바로 다룬다. 조건이 맞으면 `Copy to <지금 계정> and continue`를
-//    자동 선택하고(src/account-copy.mjs, 세대당 1회) 성공이면 원장 기록만 남긴다. 자동 선택을 안 했거나 실패했으면 직속 감독에게 알리고,
-//    사용자에게는 그 주기의 역할을 묶어 한 통으로 알린다.
+//  - Claude 계정 창(`This session belongs to another account`): 처음 본 주기에 바로 다룬다. 조건이 맞으면 4번째
+//    `Continue, and don't ask again for …`가 있으면 4번째(복사 없이 이어 가고 그 방향을 영구 저장 — 저장된 방향은
+//    account-copy.off로 되돌릴 수 없다), 없으면 `Copy to <지금 계정> and continue`를 자동 선택하고(src/account-copy.mjs,
+//    기본 세대당 1회, 다시 누르는 조건은 accountPairGate) 성공이면 원장 기록만 남긴다. 자동 선택을 안 했거나 실패했으면
+//    직속 감독에게 알리고, 사용자에게는 그 주기의 역할을 묶어 한 통으로 알린다.
 //  - 그 밖의 선택 창(❯ 목록 + 바닥 줄): 같은 창 지문이 CHOICE_DIALOG_CYCLES 주기 이어질 때만 직속 감독에게 알린다
 //    (사람이 `/model`·`/resume` 목록을 잠깐 연 것과 구분). 키는 보내지 않는다.
 //
