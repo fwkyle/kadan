@@ -17,8 +17,10 @@
 // (바닥글의 남은 시간·ctx%는 빠지고, 창 너비가 바뀌어 줄이 다르게 접혀도 같다).
 // 중복 막기·상한은 원장의 `auto-continue-resume` 줄로 센다: 보내기 전에 시도 줄을 먼저 쓰고(못 쓰면 보내지 않는다) 결과 줄을 뒤에 쓴다.
 // 결과 줄 없는 시도 줄은 "이미 시도"로 센다. 감시기를 다시 켜도 같은 원장이면 다시 보내지 않는다.
+// 비서의 깨움(secretary-nudge.mjs)도 같은 줄(by=비서 역할)을 써서, 그 시도도 같은 멈춤·상한에 함께 센다.
 // 비용: 주기당 역할 수 × 화면 한 장 훑기. 원장은 새로 읽지 않고 이번 주기가 이미 읽은 배열만 쓴다. 그 배열을 훑는 것은 두 경우뿐이다:
-// (1) 멈춤을 처음 본 주기에 이 종류의 줄을 모으는 한 번(감시기 수명당 1회, 그 뒤로는 이 감시기가 쓴 줄을 메모리에 덧붙인다),
+// (1) 멈춤을 처음 본 주기에 이 종류의 줄을 모으는 한 번(감시기 수명당 1회, 그 뒤로는 이 감시기가 쓴 줄을 메모리에 덧붙이고
+// 남이 쓴 줄은 지난번 본 길이 뒤의 새 줄에서만 줍는다),
 // (2) 멈춤 화면을 처음 보인 세션 세대가 있는 주기에 비서 프로필 표를 만드는 한 번(주기당 최대 1회, 세대마다 결과를 기억한다).
 // 같은 멈춤이 몇 시간 남아 있어도(보류가 이어져도) 주기마다 훑지 않는다. 전송 묶음(commands/watch.mjs)도 시작 기록을 세대마다 한 번만
 // 배열 전체에서 찾고 그 뒤로는 새로 붙은 줄만 본다. 원장이 10배면 그 한 번씩의 훑기와 실제 전송 때 guardedSend의 훑기만 10배다.
@@ -58,6 +60,15 @@ function composerAt(lines) {
 function fingerprintAbove(lines, composer) {
   const text = lines.slice(0, composer).filter((line) => !isRule(line)).join("").replace(/\s+/gu, "");
   return createHash("sha256").update(text.slice(-FINGERPRINT_CHARS)).digest("hex").slice(0, 16);
+}
+
+// 재개 기록의 화면 열쇠. 멈춤 화면에서는 autoContinueStop의 지문과 같다. 가로선 없는 화면은 마지막 `❯` 줄 위,
+// 그 줄도 없으면 화면 전체를 쓴다(한도 문구·한도 메뉴 화면을 기록하는 비서용).
+export function screenFingerprint(screen) {
+  const lines = String(screen ?? "").split("\n");
+  let composer = composerAt(lines);
+  if (composer < 0) composer = lines.findLastIndex((line) => /^\s*[❯>]/u.test(line));
+  return fingerprintAbove(lines, composer < 0 ? lines.length : composer);
 }
 
 export const isAutoContinueStopLine = (line) => CLAUDE_AUTO_CONTINUE_STOPPED.test(String(line ?? ""));
@@ -116,9 +127,11 @@ export function enterSafe(screen, fingerprint) {
   return !claudeLimitFooter(screen) && !claudeLimitFooter(withEmptyComposer(lines, composer));
 }
 
-const rowAt = (row) => (Number.isFinite(row?.at) ? row.at : Date.parse(row?.t));
-const sameStop = (row, base) => row.session === base.session && String(row.pid) === base.pid
-  && (row.startedAt ?? null) === base.startedAt && row.fingerprint === base.fingerprint;
+export const rowAt = (row) => (Number.isFinite(row?.at) ? row.at : Date.parse(row?.t));
+// afterFingerprint: 비서가 한도 메뉴를 Escape로 닫은 뒤의 화면. 같은 멈춤의 다른 모습이다.
+export const sameStop = (row, base) => row.session === base.session && String(row.pid) === base.pid
+  && (row.startedAt ?? null) === base.startedAt
+  && (row.fingerprint === base.fingerprint || row.afterFingerprint === base.fingerprint);
 const reasonOf = (error) => String(error?.code ?? error?.message ?? error).split("\n")[0].slice(0, 120);
 
 export class AutoContinueResume {
@@ -129,6 +142,7 @@ export class AutoContinueResume {
   constructor({ record = () => {}, sender = null, home = null, print = () => {}, exists = fs.existsSync } = {}) {
     Object.assign(this, { record, sender, home, print, exists });
     this.rows = null;              // 원장의 auto-continue-resume 줄(처음 대상을 본 주기에 한 번 채운다)
+    this.scanned = 0;              // 원장 배열에서 여기까지 훑었다
     this.secretaries = new Map();  // 세션 세대(세션:PID:시작 시각) → 비서 프로필인가(세대마다 한 번 정한다)
     this.drafts = new Map();       // 이번 주기에 재개 문구가 입력창에 남은 세션 → 입력창을 비운 화면(경보 판정용)
   }
@@ -144,12 +158,25 @@ export class AutoContinueResume {
     this.rows.push(row);
   }
 
+  // 처음에는 원장의 이 종류 줄을 모두 모으고, 그 뒤로는 새로 붙은 구간에서 남(비서)이 쓴 줄만 덧붙인다.
+  load(entries) {
+    if (this.rows === null || entries.length < this.scanned) {
+      this.rows = entries.filter((entry) => entry?.kind === AUTO_CONTINUE_RESUME_KIND);
+    } else {
+      for (let at = this.scanned; at < entries.length; at++) {
+        const entry = entries[at];
+        if (entry?.kind === AUTO_CONTINUE_RESUME_KIND && entry.by !== "watch") this.rows.push(entry);
+      }
+    }
+    this.scanned = entries.length;
+  }
+
   // 보냈거나 붙여넣은 뒤 실패한 멈춤 화면 그대로인데 입력창에 글자가 남았다(Enter가 먹지 않았거나 Enter를 보류함). 화면만 보면 멈춤 줄이
   // 입력창 글에 가려 같은 멈춤 경보가 닫히므로, 입력창을 비운 화면을 경보 판정용으로 내준다(this.drafts — 호출자가 사본에만 쓴다).
   // 결과를 sent로 적었던 멈춤이면 failed(draft-left) 줄을 한 번 덧붙인다. 사람이 그 멈춤 화면에서 직접 치기 시작한 글과는
   // 구분하지 못한다(둘 다 아직 멈춘 화면이라 경보를 열어 두는 쪽으로 둔다).
   noteDraft(session, seen, draft, entries, now) {
-    this.rows ??= entries.filter((entry) => entry?.kind === AUTO_CONTINUE_RESUME_KIND);
+    this.load(entries);
     const base = this.baseRow(session, seen, draft.fingerprint, now);
     const last = this.rows.findLast((row) => sameStop(row, base));
     // 글이 화면에 들어갔을 수 있는 시도만 본다: 보냄, 붙여넣은 뒤 실패(Enter 보류 등), 결과 줄 없이 끊긴 시도.
@@ -197,7 +224,7 @@ export class AutoContinueResume {
       if (draft) this.noteDraft(session, seen, draft, entries, now);
     }
     if (!this.sender || targets.length === 0 || !autoAllowed) return sent;
-    this.rows ??= entries.filter((entry) => entry?.kind === AUTO_CONTINUE_RESUME_KIND);
+    this.load(entries);
     for (const { session, seen, stop } of targets) {
       const base = this.baseRow(session, seen, stop.fingerprint, now);
       // 같은 멈춤은 한 번만 판정한다(보냄·실패·건너뜀·끊긴 시도 모두). 남아 있으면 경보는 지금처럼 난다.

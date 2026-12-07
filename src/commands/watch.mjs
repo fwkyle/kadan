@@ -38,7 +38,8 @@ import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { HUMAN_IDLE_MS, forcedIdleMsFor, humanIdleMsFor } from "../notification-guard.mjs";
 import { NotifyHoldTracker } from "../watch-notify-hold.mjs";
-import { WATCH_ALERT_FOOTER } from "../watch-notice-format.mjs";
+import { WATCH_ALERT_FOOTER, watchAlertText } from "../watch-notice-format.mjs";
+import { SECRETARY } from "../mailbox.mjs";
 import { choiceDialog } from "../choice-dialog.mjs";
 import { readText } from "../watch-roles.mjs";
 import { tmux, sendTmuxAccountKey, readTrustScreen } from "../floor-tmux.mjs";
@@ -96,7 +97,7 @@ export function sendWatchMessage(role,message,{selectedFloor=floor,readStart=las
   // 감시 경보 우편은 기록용이다: 경보는 상태 변화로 닫히지 수신자 ack로 닫히지 않으므로 읽음 확인 안내를 붙이지 않고
   // 미확인 우편 재알림 대상에서도 뺀다(2026-10-05 [kyle] 소음 줄이기). 해소 우편도 없으므로 받는 쪽이 행동 전에
   // 지금 상태를 확인한다(감독 템플릿의 현황 확인 절차).
-  return guardedWatchSend(tracker,{send,floor:selectedFloor,session,role,message:/^할 일:/mu.test(message)?message:`${message}\n할 일: ${WATCH_ALERT_FOOTER}`,
+  return guardedWatchSend(tracker,{send,floor:selectedFloor,session,role,message:watchAlertText(message,{secretary:role===SECRETARY||start?.roleProfile==='secretary'}),
     source:'watch',recordedPid:recordedPid(start),notificationOnly:true,omitInstructions:true},role,{humanIdleMs:humanIdleMsFor(start)});
 }
 

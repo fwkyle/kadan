@@ -3,9 +3,12 @@
 import {Mailbox, SECRETARY} from './mailbox.mjs';
 import {postPolicy, NO_SECRETARY_COPY_KINDS, NO_SECRETARY_COPY_TOP_KIND} from './notify-policy.mjs';
 
-export const SECRETARY_COPY_NOTE = 'kyle에게 간 경보의 사본입니다. 상태를 확인해 한 줄로 요약하세요. ' +
-  '단순 멈춤이면 비서 지침의 응급처치 절차(사건당 1회 `KADAN_ROLE=비서 kadan claude refresh --nudge --role <역할>`)만 하고, ' +
+// 비서가 읽는 경보(kyle 알림 사본·비서에게 직접 온 감시 경보)에 같이 붙는 경계 문장.
+export const SECRETARY_AID_BOUNDARY = '단순 멈춤이면 비서 지침의 응급처치 절차' +
+  '(사건당 1회 `KADAN_ROLE=비서 kadan claude refresh --nudge --role <역할>`)만 하고, ' +
   '그 밖의 복구·발령은 하지 마세요.';
+export const SECRETARY_COPY_NOTE = 'kyle에게 간 경보의 사본입니다. 상태를 확인해 한 줄로 요약하세요. ' +
+  SECRETARY_AID_BOUNDARY;
 // opts.targetRoles: 경보가 가리키는 역할들(계정 창 묶음은 여럿). 비서만 가리키면 사본이 없다 — kyle이 비서 탭에서 이미 본다.
 export function shouldCopyToSecretary(opts, result) {
   if (opts.kind !== 'alert' || result.duplicate || result.skipped) return false;

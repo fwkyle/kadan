@@ -38,7 +38,7 @@ function waitForMenuClose({ floor, session, pid, sleep, now }) {
 }
 
 export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles = null,
-  self = process.env.KADAN_ROLE, intervalSec = 8, sleep, now = Date.now, refuse = null }) {
+  self = process.env.KADAN_ROLE, intervalSec = 8, sleep, now = Date.now, guard = null }) {
   if (floor.name !== 'tmux') throw new Error('claude refresh는 tmux 바닥에서만 쓴다');
   const initial = entriesOf();
   const screens = new Map();
@@ -58,6 +58,9 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
     const { session, role } = row;
     const pid = identity(initial, session);
     const before = screens.get(session);
+    let claim = null;
+    let failure = null;
+    let ready = null;
     try {
       const entries = entriesOf();
       const fresh = previewRow({ entries, floor: reader, pendingCards, session, self, select: 'limit' });
@@ -67,17 +70,19 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         continue;
       }
       assertAlive(floor, session, pid);
-      // 호출자별 거절(비서의 사건당 1회, secretary-nudge.mjs)은 어떤 키도 누르기 전에 본다.
-      const refusal = refuse?.(entries, session, now());
-      if (refusal) {
-        result.reason = refusal;
+      // 호출자별 보호(비서의 사건당 1회, secretary-nudge.mjs): 어떤 키보다 먼저 거절·시도 기록을 끝낸다.
+      claim = guard?.claim({ entries, session, role, pid, screen: current, at: now() }) ?? null;
+      if (claim?.refusal) {
+        result.reason = claim.refusal;
+        claim = null;
         continue;
       }
-      let ready = current;
+      ready = current;
       if (claudeLimitMenu(current)) {
         pressKey(session, 'Escape', { expectedPid: pid, beforeKey: () => {
           const latest = floor.read(session);
           if (latest !== current || !claudeLimitMenu(latest)) throw new Error('Escape 직전 화면 변경');
+          claim?.assert(latest);
         } });
         result.escaped = true;
         ready = waitForMenuClose({ floor, session, pid, sleep, now });
@@ -96,6 +101,7 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         const latest = floor.read(session);
         if (latest !== ready || !inputReady(latest)) throw new Error('전송 직전 화면 변경');
         assertAlive(floor, session, pid);
+        claim?.assert(latest);
         return floor.send(...args);
       } };
       send({ floor: guardedFloor, session, role, message: NUDGE_MESSAGE,
@@ -116,10 +122,14 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         result.reason = '우편 전송 뒤 화면 판정 불가';
       }
     } catch (error) {
+      failure = error;
       result.reason = scrubText(String(error?.message ?? error)).slice(0, 300);
       if (result.sent) result.outcome = 'sent-unconfirmed';
       // 전달 불명확도 재시도하지 않는다.
       else if (error.delivery === 'unknown' || error.delivery === 'sent') result.outcome = 'failed';
+    } finally {
+      claim?.finish({ sent: result.sent, error: result.sent ? null : failure, reason: result.reason,
+        escapedScreen: result.escaped ? ready : null });
     }
   }
   return results;

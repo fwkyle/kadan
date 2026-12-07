@@ -1,32 +1,98 @@
-// 비서의 1차 응급처치(`kadan claude refresh --nudge`)를 사건당 1회로 묶는다(kadan/work-secretary-first-aid, 2026-12-07 kyle 승인).
-// Why: 감시기 자동 재개나 다른 역할의 깨움이 이미 간 멈춤에 비서가 재개 문구를 또 넣지 않게 한다. 안 풀렸으면 사람이 본다.
-// 사건 = 그 세션의 마지막 start 뒤(같은 세대) + 최근 60분(감시기 상한과 같은 창). 그 안에 감시기의 `auto-continue-resume`
-// 시도 줄이나 `nudge` 표시가 붙은 send 영수증(보낸이 무관)이 있으면 보내지 않는다. 시각을 모르는 기록은 이번 사건으로 센다.
-// 원장은 새로 읽지 않는다: 깨움이 대상마다 직전에 다시 읽은 배열을 한 번 훑는다. 비서가 아닌 호출자에게는 쓰지 않는다.
+// 비서 1차 응급처치(kadan/work-secretary-first-aid, 2026-12-07 kyle 승인)의 재개 보호.
+// Why: 단순 멈춤은 비서가 한 번만 깨운다. 감시기와 비서가 서로의 시도를 못 보면 같은 멈춤에 두 번 보내므로,
+// 비서의 `claude refresh --nudge`도 감시기와 같은 `auto-continue-resume` 줄(by=비서 역할)을 쓰고 읽는다.
+// 같은 멈춤 = 세션 + 시작 세대(PID·세대 첫 start 시각) + 입력창 위 글의 지문. 같은 멈춤은 시간과 무관하게 1회다.
+// 새 멈춤은 보내되 같은 세션의 시도가 최근 60분에 SESSION_RESUMES_PER_WINDOW번이면 재발로 보고 멈춘다(감시기와 합산).
+// 시도 줄을 쓰지 않는 보낸이(슈퍼·사람)의 깨움 영수증은 화면을 모르므로 같은 세대 60분 동안 막는다.
+// 원장이 10배면: 처음 판정은 runNudge가 이미 읽은 배열을 훑고, 키 직전 재확인 최대 3번은 이 종류의 줄만 읽는다
+// (readRecoveryLedger — 시스템 영역 행 수에 비례).
+import { CLAUDE_LOGIN_TIMEOUT, claudeLimitLine } from './claude-limit-line.mjs';
 import { SECRETARY } from './mailbox.mjs';
 import { superProfiles } from './super-role.mjs';
-import { AUTO_CONTINUE_RESUME_KIND, RESUME_WINDOW_MS } from './watch-auto-continue-resume.mjs';
+import {
+  AUTO_CONTINUE_RESUME_KIND as KIND, RESUME_WINDOW_MS, SESSION_RESUMES_PER_WINDOW, rowAt, sameStop,
+  screenFingerprint,
+} from './watch-auto-continue-resume.mjs';
 
-// 비서 = 이름이 비서이거나 시작 프로필이 secretary(깨움 대상 제외·감시기와 같은 기준). 사람 셸(역할 없음)은 아니다.
 export function isSecretaryCaller(entries, role) {
   return Boolean(role) && (role === SECRETARY || superProfiles(entries).get(role) === 'secretary');
 }
 
-// 이번 사건에 이미 재개 기록이 있으면 거절 이유 글, 없으면 null.
-export function priorResumeRefusal(entries, session, now) {
-  const startAt = entries.findLastIndex(entry => entry.kind === 'start' && entry.session === session);
-  const pid = String(entries[startAt]?.panePid);
-  for (let at = entries.length - 1; at > startAt; at--) {
-    const entry = entries[at];
-    if (entry.session !== session) continue;
-    const watched = entry.kind === AUTO_CONTINUE_RESUME_KIND && entry.phase === 'attempt' && String(entry.pid) === pid;
-    if (!watched && !(entry.kind === 'send' && entry.nudge === true)) continue;
-    const sentAt = Number.isFinite(entry.at) ? entry.at : Date.parse(entry.t);
-    const age = now - sentAt;
-    if (age >= RESUME_WINDOW_MS) continue;
-    const when = Number.isFinite(age) ? `${Math.max(0, Math.floor(age / 60_000))}분 전` : '시각 모름';
-    return `이번 사건에 이미 재개 기록 있음(${watched ? '감시기 자동 재개' : '앞선 깨움'}, ${when}) — ` +
-      '비서는 다시 보내지 않음. 안 풀렸으면 kyle에게 보고';
+// 감시기(watch-roles.mjs)의 startedAt과 같은 값: 살아 있는 세션을 다시 연 start(같은 PID·역할·바닥)는 세대를 새로 열지 않는다.
+export function generationStartedAt(entries, session) {
+  let first = null;
+  for (const entry of entries) {
+    if (entry?.session !== session) continue;
+    if (entry.kind === 'stop') first = null;
+    if (entry.kind !== 'start') continue;
+    const reused = first && String(entry.panePid ?? '') !== '' && String(entry.panePid) === String(first.panePid)
+      && first.role === entry.role && (first.floor ?? 'tmux') === (entry.floor ?? 'tmux');
+    if (!reused) first = entry;
   }
-  return null;
+  return first?.t ?? null;
+}
+
+const LOGIN_REFUSAL = '로그인 만료(/login 필요) — 비서는 보내지 않음. kyle에게 보고';
+const loginExpired = screen => CLAUDE_LOGIN_TIMEOUT.test(claudeLimitLine(screen)?.line ?? '');
+const REPORT = ' — 비서는 보내지 않음. 안 풀렸으면 kyle에게 보고';
+
+function priorRefusal(entries, base) {
+  const mine = entries.filter(entry => entry?.session === base.session);
+  const attempts = mine.filter(entry => entry.kind === KIND && entry.phase === 'attempt');
+  const escaped = mine.filter(entry => entry.kind === KIND && entry.afterFingerprint);
+  if ([...attempts, ...escaped].some(row => sameStop(row, base))) {
+    return `이번 멈춤에 이미 재개 시도 있음(감시기 또는 비서)${REPORT}`;
+  }
+  // 시각을 못 읽는 줄은 최근으로 본다(실패 닫힘).
+  const recent = row => !(base.at - rowAt(row) >= RESUME_WINDOW_MS);
+  if (attempts.filter(recent).length >= SESSION_RESUMES_PER_WINDOW) {
+    return `최근 60분에 이 세션 재개 시도 ${SESSION_RESUMES_PER_WINDOW}번(재발)${REPORT}`;
+  }
+  const startAt = entries.findLastIndex(entry => entry?.kind === 'start' && entry.session === base.session);
+  const nudged = entries.slice(startAt + 1).some(entry => entry.session === base.session && entry.kind === 'send'
+    && entry.nudge === true && entry.by !== base.by && !isSecretaryCaller(entries, entry.by) && recent(entry));
+  return nudged ? `이번 사건에 이미 앞선 깨움 있음(최근 60분)${REPORT}` : null;
+}
+
+// runNudge의 보호. claim은 어떤 키보다 먼저 시도 줄을 쓰고(못 쓰면 보내지 않는다), assert는 키 직전에 다시 보고,
+// finish는 결과 줄을 남긴다. readRows는 이 종류의 줄을 새로 읽는다.
+export function secretaryGuard({ by, readRows, record }) {
+  return {
+    claim({ entries, session, role, pid, screen, at }) {
+      if (loginExpired(screen)) return { refusal: LOGIN_REFUSAL };
+      const base = { kind: KIND, by, role, session, pid: String(pid),
+        startedAt: generationStartedAt(entries, session), fingerprint: screenFingerprint(screen), at };
+      const prior = priorRefusal(entries, base);
+      if (prior) return { refusal: prior };
+      try { record({ ...base, phase: 'attempt' }); }
+      catch (error) { return { refusal: `재개 시도 기록 실패 — 보내지 않음: ${error.message}` }; }
+      // 내 시도 줄 하나 말고 같은 멈춤의 시도 줄이 더 있으면 누가 그새 맡은 것이다.
+      const taken = () => readRows()
+        .filter(row => row.kind === KIND && row.phase === 'attempt' && sameStop(row, base)).length > 1;
+      const claim = {
+        assert(latest) {
+          const reason = loginExpired(latest) ? LOGIN_REFUSAL
+            : taken() ? `그새 같은 멈춤에 다른 재개 시도가 기록됨${REPORT}` : null;
+          if (reason) throw Object.assign(new Error(reason), { delivery: 'not-sent' });
+        },
+        finish({ sent, error, reason, escapedScreen }) {
+          const after = escapedScreen == null ? null : screenFingerprint(escapedScreen);
+          const outcome = sent ? { result: 'sent' }
+            : error?.delivery === 'sent' ? { result: 'sent', reason: 'receipt-failed' }
+            : { result: error ? 'failed' : 'skipped', reason: String(reason).slice(0, 120),
+              ...(error ? { delivery: error.delivery ?? 'not-sent' } : {}) };
+          // 결과 줄을 못 써도 시도 줄이 남아 "이미 시도"로 센다.
+          const extra = after && after !== base.fingerprint ? { afterFingerprint: after } : {};
+          try { record({ ...base, ...outcome, ...extra }); }
+          catch { /* 위 주석 */ }
+        },
+      };
+      try { claim.assert(screen); }
+      catch (error) {
+        claim.finish({ reason: error.message });
+        return { refusal: error.message };
+      }
+      return claim;
+    },
+  };
 }
