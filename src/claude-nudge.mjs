@@ -88,6 +88,7 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         result.escaped = true;
         ready = waitForMenuClose({ floor, session, pid, sleep, now });
         leftScreen = ready;
+        claim?.escaped(ready);
         if (claudeLimitMenu(ready) || hasLimitMenuText(ready)) {
           result.outcome = 'limited';
           result.reason = 'Escape 뒤에도 한도 메뉴가 남음 — 우편 안 보냄';
@@ -99,12 +100,14 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         continue;
       }
       // guardedSend가 지침을 붙이는 동안 화면이 바뀌어도 실제 밀어넣기 바로 앞에서 막는다.
-      const guardedFloor = { ...floor, send: (...args) => {
+      const guardedFloor = { ...floor, send: (target, body, options) => {
         const latest = floor.read(session);
         if (latest !== ready || !inputReady(latest)) throw new Error('전송 직전 화면 변경');
         assertAlive(floor, session, pid);
         claim?.assert(latest);
-        return floor.send(...args);
+        // 보호 호출자(비서)만 붙여넣기 뒤 Enter 직전에 화면을 한 번 더 본다.
+        return floor.send(target, body, claim
+          ? { ...options, beforeEnter: () => claim.beforeEnter(floor.read(session), ready) } : options);
       } };
       send({ floor: guardedFloor, session, role, message: NUDGE_MESSAGE,
         recordedPid: pid, escaped: result.escaped });

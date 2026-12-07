@@ -14,6 +14,9 @@ import { generationStartedAt, isSecretaryCaller, secretaryGuard } from '../src/s
 import { AutoContinueResume, autoContinueStop, screenFingerprint } from '../src/watch-auto-continue-resume.mjs';
 import { collectRoles } from '../src/watch-roles.mjs';
 import { sendWatchMessage } from '../src/commands/watch.mjs';
+import { sendTmux } from '../src/floor-tmux.mjs';
+import { claudeLimitFooter } from '../src/claude-limit-line.mjs';
+import { genericDialog } from './fixtures/choice-dialog-screens.mjs';
 import { WATCH_ALERT_FOOTER } from '../src/watch-notice-format.mjs';
 import { SECRETARY_AID_BOUNDARY, SECRETARY_COPY_NOTE } from '../src/secretary-copy.mjs';
 
@@ -43,6 +46,17 @@ const resultsIn = entries => entries.filter(row => row.kind === 'auto-continue-r
 
 const guardFor = (entries, record = row => entries.push(row)) =>
   secretaryGuard({ by: 'fixture-sec', readRows: () => entries, record });
+
+// 실제 감시기 순회를 이 원장 위에서 돌린다. sent는 감시기가 보낸 횟수다.
+function watcherOn(entries) {
+  const sent = [];
+  const watcher = new AutoContinueResume({ record: row => entries.push(row),
+    sender: { hold: () => null, send: () => sent.push('watch') } });
+  const tick = screen => watcher.tick({ entries: [...entries], now: NOW, observations: new Map([[SESSION,
+    { alive: true, role: 'aid-test', pid: '101', expectedPid: '101', startedAt: at(600), harness: 'claude',
+      screen }]]) });
+  return { sent, tick };
+}
 
 // afterEscape: Escape 뒤 화면. push: 밀어넣기 함수를 바꾼다(전달 불명확 등).
 function world(entries, screen = STOPPED, { afterEscape = LIMIT, afterSend = '❯ ', push = null, guard } = {}) {
@@ -163,7 +177,8 @@ test('Escape만 누른 시도는 메뉴 화면과 Escape 뒤 화면 모두에서
     const first = world(entries, LIMIT_MENU, { afterEscape });
     runNudge(first.args);
     assert.deepEqual([first.keys.length, first.sends.length], [1, 0]);
-    assert.deepEqual(entries.slice(1).map(row => row.phase ?? row.result), ['attempt', 'skipped']);
+    assert.deepEqual(entries.slice(1).map(row => row.phase ?? row.result),
+      afterEscape === draft ? ['attempt', 'escaped', 'skipped'] : ['attempt', 'skipped']);
     // 메뉴가 닫힌 화면에 사람이 남긴 글을 지운 뒤에도, 메뉴가 그대로여도 같은 멈춤이다.
     const next = afterEscape === draft ? draft.replace('남은 글', '') : LIMIT_MENU;
     const again = world(entries, next);
@@ -202,12 +217,101 @@ test('보낸 뒤에도 그대로 멈춘 화면은 비서도 감시기도 다시 
   const second = world(entries, stuck);
   assert.match(runNudge(second.args)[0].reason, /이번 멈춤에 이미 재개 시도/u);
   assert.equal(second.sends.length, 0);
-  const sent = [];
-  const watcher = new AutoContinueResume({ record: row => entries.push(row),
-    sender: { hold: () => null, send: () => sent.push('watch') } });
-  watcher.tick({ entries: [...entries], now: NOW, observations: new Map([[SESSION, { alive: true, role: 'aid-test',
-    pid: '101', expectedPid: '101', startedAt: at(600), harness: 'claude', screen: stuck }]]) });
-  assert.equal(sent.length, 0);
+  const watcher = watcherOn(entries);
+  watcher.tick(stuck);
+  assert.equal(watcher.sent.length, 0);
+});
+
+// 1720b83d-1 = 79cfea67-1: Escape로 드러난 멈춤은 메뉴와 지문이 다르지만 같은 멈춤이다.
+test('한도 메뉴를 닫아 지문이 바뀌어도 비서와 감시기를 합쳐 한 번만 보낸다', () => {
+  assert.notEqual(screenFingerprint(STOPPED), screenFingerprint(LIMIT_MENU));
+  // 감시기가 Escape 직후에 먼저 보내면 비서가 물러난다.
+  const early = [start()];
+  const first = watcherOn(early);
+  const w = world(early, LIMIT_MENU, { afterEscape: STOPPED });
+  const press = w.args.pressKey;
+  const [result] = runNudge({ ...w.args, pressKey: (...args) => { press(...args); first.tick(STOPPED); } });
+  assert.deepEqual([first.sent.length, w.sends.length], [1, 0]);
+  assert.match(result.reason, /다른 재개 시도/u);
+  // 비서가 Escape 뒤 지문을 남긴 다음에 감시기가 보면 감시기가 보내지 않는다.
+  const late = [start()];
+  const second = watcherOn(late);
+  const v = world(late, LIMIT_MENU, { afterEscape: STOPPED });
+  const send = v.args.send;
+  runNudge({ ...v.args, send: options => { second.tick(STOPPED); return send(options); } });
+  assert.deepEqual([second.sent.length, v.sends.length], [0, 1]);
+  assert.deepEqual(late.filter(row => row.kind === 'auto-continue-resume').map(row => row.phase ?? row.result),
+    ['attempt', 'escaped', 'sent']);
+  // 이미 시도한 멈춤이 메뉴 뒤에서 다시 드러나도 보내지 않는다.
+  const x = world([start(), watched(61)], LIMIT_MENU, { afterEscape: STOPPED });
+  assert.match(runNudge(x.args)[0].reason, /다른 재개 시도/u);
+  assert.deepEqual([x.keys.length, x.sends.length], [1, 0]);
+  // Escape 뒤 지문을 못 남기면 보내지 않는다.
+  const broken = [start()];
+  const y = world(broken, LIMIT_MENU, { afterEscape: STOPPED, guard: guardFor(broken, row => {
+    if (row.phase === 'escaped') throw new Error('disk full');
+    broken.push(row);
+  }) });
+  assert.match(runNudge(y.args)[0].reason, /disk full/u);
+  assert.deepEqual([y.keys.length, y.sends.length], [1, 0]);
+});
+
+// 1720b83d-2 = 79cfea67-3
+test('슈퍼감독·사람의 깨움 영수증은 같은 세대를 다시 연 뒤에도 60분 막고, 새 세대에는 걸리지 않는다', () => {
+  const reopened = world([start(), nudged(10), start({ t: at(5) })]);
+  assert.match(runNudge(reopened.args)[0].reason, /앞선 깨움/u);
+  assert.equal(reopened.sends.length, 0);
+  const restarted = world([start(), nudged(10), { kind: 'stop', session: SESSION }, start({ t: at(5) })]);
+  assert.equal(runNudge(restarted.args)[0].outcome, 'nudged');
+});
+
+// 79cfea67-2: 실제 tmux 전송 함수(sendTmux)에 가짜 tmux·가짜 1초 대기를 꽂는다. during은 그 1초에 바뀐 화면이다.
+function pasting({ screen = STOPPED, during = null, guard } = {}) {
+  const entries = [start()];
+  const ops = [], given = [];
+  let current = screen;
+  const w = world(entries, screen, guard === null ? { guard } : {});
+  const run = ([op, ...args]) => {
+    ops.push(op === 'send-keys' ? `key:${args.at(-1)}` : op);
+    if (op === 'capture-pane') return current;
+    if (op === 'display-message') return args.at(-1) === '#{pane_in_mode}' ? '0' : '101|0';
+    if (op === 'paste-buffer') current = current.replace('❯ ', `❯ ${NUDGE_MESSAGE}`);
+    return '';
+  };
+  w.args.floor.read = () => current;
+  w.args.floor.send = (session, body, options) => {
+    given.push(options);
+    return sendTmux(session, body, { ...options, run, spawn: () => { if (during !== null) current = during; } });
+  };
+  w.args.pressKey = (session, key, { beforeKey }) => { beforeKey(); current = STOPPED; };
+  const [result] = runNudge(w.args);
+  return { result, ops, given, entries };
+}
+
+test('붙여넣은 뒤 Enter 전에 선택 창·로그인 만료·한도 메뉴가 뜨면 비서는 Enter를 누르지 않는다', () => {
+  const changed = { 선택창: genericDialog(), 로그인: EXPIRED, '로그인+글': EXPIRED.replace('❯ ', `❯ ${NUDGE_MESSAGE}`),
+    한도메뉴: LIMIT_MENU, 작업중: `✻ Cogitating… (3s · esc to interrupt)\n${STOPPED}`, 못읽음: '' };
+  for (const [name, during] of Object.entries(changed)) {
+    const r = pasting({ during });
+    assert.ok(r.ops.includes('paste-buffer'), name);
+    assert.ok(!r.ops.includes('key:Enter'), name);
+    assert.equal(r.result.outcome, 'failed', name);
+    assert.deepEqual([resultsIn(r.entries)[0].result, resultsIn(r.entries)[0].delivery], ['failed', 'unknown'], name);
+  }
+});
+
+test('화면이 그대로면 Enter 한 번, 비서 아닌 호출에는 Enter 직전 확인을 넘기지 않는다', () => {
+  const ruled = "⎿ You've hit your session limit · resets 3pm\n\n────────────\n❯ \n────────────";
+  // 보내기 전부터 있던 한도 바닥글은 Enter를 막지 않는다.
+  const footer = `${ruled}\n  ⚠ Usage limit reached · limit resets 3pm\n  Continuing automatically at 3pm · Esc to cancel`;
+  assert.ok(claudeLimitFooter(footer));
+  for (const screen of [STOPPED, ruled, footer, LIMIT, LIMIT_MENU]) {
+    const r = pasting({ screen });
+    assert.deepEqual(r.ops.filter(op => op === 'key:Enter'), ['key:Enter'], screen);
+  }
+  const plain = pasting({ during: genericDialog(), guard: null });
+  assert.ok(plain.ops.includes('key:Enter'));
+  assert.equal(plain.given[0].beforeEnter, undefined);
 });
 
 // ee73824c-2 = 05ea52ba-2: 로그인 만료는 사람이 /login 해야 한다.
