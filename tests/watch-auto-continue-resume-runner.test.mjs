@@ -28,7 +28,7 @@ const dispatch = {kind: 'send', role: W1, session: `kadan-${W1}`, taskId: `task-
 // screens: 역할 → (분, 보낸 횟수) → 화면. resume: 'on'이면 가짜 전송 묶음을 준다(보낸 것은 sends에 쌓인다).
 // entries를 넘기면 그 원장을 이어 쓴다(감시기 재시작 흉내).
 async function simulate({screens = {}, until = 4, resume = 'on', entries = null, cards = null, hold = () => null, fromMinute = 0, judge = false,
-  readFails = () => false} = {}) {
+  readFails = () => false, send = () => {}} = {}) {
   let minute = fromMinute;
   const ledger = entries ?? [...starts, dispatch];
   const records = [], sent = [], sends = [], keys = [], aiCalls = [];
@@ -46,7 +46,7 @@ async function simulate({screens = {}, until = 4, resume = 'on', entries = null,
     sendNudge: (role, message) => keys.push(['nudge', role, message]),
     autoContinueResume: resume === 'on' ? {
       hold: (role, pid) => hold({role, pid, minute}),
-      send: (role, message, pid) => sends.push({minute, role, message, pid: String(pid)}),
+      send: (role, message, pid) => { sends.push({minute, role, message, pid: String(pid)}); return send(); },
     } : null,
     ...(judge ? {judgeCmd: 'fake', judgeCooldownMs: 60_000,
       ai: {reports: {retire: () => {}}, run: args => { aiCalls.push([minute, args.source, args.role]); return {ok: true}; }}} : {}),
@@ -190,4 +190,43 @@ test('보낸 주기에는 그 역할을 감시AI로 다시 보지 않는다', as
   const r = await simulate({screens: {[W1]: () => A.WORKER_STOP}, until: 1, judge: true});
   assert.equal(r.sends.length, 1);
   assert.deepEqual(r.aiCalls.filter(([minute, , role]) => minute === 0 && role === W1), []);
+});
+
+// --- 수정 2라운드(판정표) 재현 시험 ---
+const DRAFT = A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', A.composer(` ${NUDGE_MESSAGE}`));
+
+test('입력창 잔류(18fe48ff-2 = b9d44758-4): 보낸 뒤 재개 문구가 입력창에 남으면 failed(draft-left)를 남기고 지금과 같은 경보를 열어 둔다', async () => {
+  const before = await simulate({screens: {[W1]: () => A.WORKER_STOP}, resume: 'off', until: 6});
+  const r = await simulate({screens: {[W1]: (minute, sentCount) => (sentCount ? DRAFT : A.WORKER_STOP)}, until: 6});
+  assert.equal(r.sends.length, 1);
+  assert.deepEqual(r.resumes.map(row => [row.minute, row.phase ?? row.result, row.reason ?? null]),
+    [[0, 'attempt', null], [0, 'sent', null], [1, 'failed', 'draft-left']]);
+  // 경보는 보낸 다음 주기에 1통 열리고(종류·수신자·id는 재개 없는 지금과 같다) 닫히지 않는다.
+  assert.deepEqual(r.opened(W1).map(a => [a.alertKind, a.recipient, a.minute]), [['끊김', BOSS, 1]]);
+  assert.deepEqual(r.opened(W1).map(a => a.id), before.opened(W1).map(a => a.id));
+  assert.deepEqual(r.resolved(W1), []);
+  assert.deepEqual(r.sent.map(m => [m.role, body(m.message)]), before.sent.map(m => [m.role, body(m.message)]));
+});
+
+test('입력창 잔류: Enter를 보류해 실패한 전송도 본문이 입력창에 남은 동안 그 주기에 연 경보가 닫히지 않는다', async () => {
+  const r = await simulate({screens: {[W1]: (minute, sentCount) => (sentCount ? DRAFT : A.WORKER_STOP)}, until: 6,
+    send: () => { throw Object.assign(new Error('본문은 붙었고 Enter는 보내지 않음'), {delivery: 'unknown', code: 'screen-changed-before-enter'}); }});
+  assert.deepEqual(r.resumes.map(row => [row.minute, row.phase ?? row.result, row.reason ?? null]),
+    [[0, 'attempt', null], [0, 'failed', 'screen-changed-before-enter']]);
+  assert.deepEqual(r.opened(W1).map(a => [a.alertKind, a.recipient, a.minute]), [['끊김', BOSS, 0]]);
+  assert.deepEqual(r.resolved(W1), []);
+});
+
+test('일시정지(b9d44758-1): 일시정지(hold) 카드만 맡은 역할에는 보내지 않고, 진행 중 카드가 섞여 있으면 보낸다', async () => {
+  const screens = {[W1]: () => A.WORKER_STOP};
+  const held = await simulate({screens, cards: [card({status: 'hold'})], until: 4});
+  assert.deepEqual([held.sends, held.resumes], [[], []]);
+  const mixed = await simulate({screens, cards: [card({status: 'hold'}), card({id: 'task-2', key: 'qa/task-2'})], until: 4});
+  assert.deepEqual(mixed.sends.map(s => [s.minute, s.role]), [[0, W1]]);
+  // 일시정지가 풀리면(카드가 다시 진행 중) 그때 1회 보낸다.
+  let minute = -1;
+  const cards = [card({status: 'hold'})];
+  const resumed = await simulate({screens: {[W1]: now => { if (now !== minute) { minute = now; if (now >= 2) cards[0] = card(); } return A.WORKER_STOP; }},
+    cards, until: 5});
+  assert.deepEqual(resumed.sends.map(s => [s.minute, s.role]), [[2, W1]]);
 });

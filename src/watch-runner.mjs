@@ -59,7 +59,7 @@ import {
 } from "./watch.mjs";
 import { eligibleStallAlerts } from "./watch-judge.mjs";
 import { assessIdleStop, IDLE_STOP_AFTER_MS, hasOpenQuestion } from "./watch-status-line.mjs";
-import { assessHoldWorking } from "./watch-hold-working.mjs";
+import { assessHoldWorking, holdOnlyRoles } from "./watch-hold-working.mjs";
 import { assessWaitingStops, assessWaitingCap } from "./watch-waiting-stop.mjs";
 import { assessSupervisorIdle, buildIdleNudge, waitingExcluder } from "./watch-supervisor.mjs";
 import { superProfiles } from "./super-role.mjs";
@@ -557,9 +557,15 @@ export async function runWatch({
     // 같은 멈춤당 1회 재개 문구를 보낸다. 한 주기에 한 세션에는 재개 신호 하나만: 선택 창·429 재개·입력 큐가 걸린 세션은 뺀다.
     // 보낸 세션(resumedSessions)은 이번 주기에 같은 멈춤 경보를 새로 열지 않고 정체·멈춤·감시AI 판정에서도 뺀다.
     // 원장은 이미 읽은 배열(mailEntries)만 쓴다(새 원장 읽기 없음).
+    // 일시정지(hold) 카드만 맡은 역할은 사람이 세워 둔 것이라 보내지 않는다(일시정지 중 작업 감지와 같은 분류 holdOnlyRoles).
+    const holdSessions = [...holdOnlyRoles(cards, new Set(parents.values())).keys()].map(role => `kadan-${role}`);
     const resumedSessions = observationError ? new Set() : autoResume.tick({
       observations:roles.observations, entries:mailEntries, now:cycleAt, autoAllowed:!sweepState.holding,
-      blocked:new Set([...choice.sessions, ...retrySessions, ...queueSessions])});
+      blocked:new Set([...choice.sessions, ...retrySessions, ...queueSessions, ...holdSessions])});
+    // 재개 문구가 입력창에 남은 세션은 입력창을 비운 화면으로 경보 판정만 한다(같은 멈춤 경보가 닫히지 않게). 관찰 원본은 그대로 둔다.
+    const draftScreens = observationError ? new Map() : autoResume.drafts;
+    const withoutDrafts = map => draftScreens.size === 0 ? map
+      : new Map([...map].map(([s, o]) => draftScreens.has(s) ? [s, {...o, screen:draftScreens.get(s)}] : [s, o]));
     const openAlertIds = new Set(activeAlerts.map(a => a.id));
     // 이미 열려 있던 경보는 그대로 이어 둔다: 빼면 중복 막기가 해소로 읽어 '해소됨' 뒤 다시 울린다.
     const resumedQuiet = a => resumedSessions.has(a.session) && !openAlertIds.has(a.id);
@@ -567,7 +573,7 @@ export async function runWatch({
       ? { states: roleStates, alerts: [] }
       : assessRoles(
           roleStates,
-          workerObservations,
+          withoutDrafts(workerObservations),
           cycleAt - lastCycleAt,
           intervalMs,
           stallN
@@ -796,7 +802,7 @@ export async function runWatch({
     // 새 화면 읽기·AI 호출·키 전송이 없고, 자동 재개·큐 재개·정체 판정은 지금처럼 scope.sessions만 본다.
     // 원장도 읽지 않고 상태도 두지 않는다. 받는 쪽은 다른 경보와 같은 경로(아래 explainAlertRoute)가 고른다.
     // 관찰 실패 주기에는 판정하지 않는다(열린 경보는 아래 observationError 이월이 그대로 둔다).
-    const waitingStops=observationError||!scope ? [] : assessWaitingStops(scope.waitingSessions,roles.observations);
+    const waitingStops=observationError||!scope ? [] : assessWaitingStops(scope.waitingSessions,withoutDrafts(roles.observations));
     // 백그라운드 셸 표시로 멈춤을 늦추는 중인 세션(held)도 화면이 그대로라서 나는 정체 후보(경보·정체 판정 AI)에서 뺀다.
     // 멈춤이 4분에 먼저 나가 5분의 정체를 대신하던 자리라, 멈춤만 늦추면 정체가 그 자리를 채운다. 상한이 지나면 멈춤이 나가고
     // 정체는 지금처럼 멈춤 세션에서 빠진다. 죽음·끊김·한도·완료후보는 이 집합과 무관하다.

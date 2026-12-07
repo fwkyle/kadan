@@ -10,17 +10,23 @@
 // 보내지 않는 경우: 같은 멈춤을 이미 판정함, 끔 파일, 세션당·전체 시간당 상한, 사람이 최근 입력함, 같은 주기에 다른 재개 신호(429·입력 큐)가
 // 같은 세션에 걸림, 정기 대조 보류. 보내지 않았으면 경보는 지금과 같다(이 모듈은 경보를 만들지 않는다).
 //
-// 같은 멈춤 = 세션 + 시작 세대(시작 시각·PID) + 멈춤 화면 지문. 지문은 멈춤 줄과 그 위 글줄만 쓴다(바닥글의 남은 시간·ctx%는 빠진다).
+// 실제 한도 바닥글(활성 한도·자동 계속 예약)이 같이 보이거나 멈춤 줄과 입력창 사이에 턴 끝 줄(`✻ … for Ns`)이 있으면 보내지 않는다
+// (앞은 한도가 아직 걸린 화면, 뒤는 AI가 응답 글에 그 문구를 옮겨 적고 턴을 끝낸 화면이다). 일시정지(hold) 카드만 맡은 역할은 호출자가 뺀다.
+//
+// 같은 멈춤 = 세션 + 시작 세대(시작 시각·PID) + 멈춤 화면 지문. 지문은 입력창 위 글에서 가로선·공백을 빼고 이어 붙인 끝 글자들이다
+// (바닥글의 남은 시간·ctx%는 빠지고, 창 너비가 바뀌어 줄이 다르게 접혀도 같다).
 // 중복 막기·상한은 원장의 `auto-continue-resume` 줄로 센다: 보내기 전에 시도 줄을 먼저 쓰고(못 쓰면 보내지 않는다) 결과 줄을 뒤에 쓴다.
 // 결과 줄 없는 시도 줄은 "이미 시도"로 센다. 감시기를 다시 켜도 같은 원장이면 다시 보내지 않는다.
 // 비용: 주기당 역할 수 × 화면 한 장 훑기. 원장은 새로 읽지 않고 이번 주기가 이미 읽은 배열만 쓴다. 그 배열을 훑는 것은 두 경우뿐이다:
 // (1) 멈춤을 처음 본 주기에 이 종류의 줄을 모으는 한 번(감시기 수명당 1회, 그 뒤로는 이 감시기가 쓴 줄을 메모리에 덧붙인다),
 // (2) 멈춤 화면을 처음 보인 세션 세대가 있는 주기에 비서 프로필 표를 만드는 한 번(주기당 최대 1회, 세대마다 결과를 기억한다).
-// 같은 멈춤이 몇 시간 남아 있어도 주기마다 훑지 않는다. 원장이 10배면 그 훑기들만 10배다.
+// 같은 멈춤이 몇 시간 남아 있어도(보류가 이어져도) 주기마다 훑지 않는다. 전송 묶음(commands/watch.mjs)도 시작 기록을 세대마다 한 번만
+// 배열 전체에서 찾고 그 뒤로는 새로 붙은 줄만 본다. 원장이 10배면 그 한 번씩의 훑기와 실제 전송 때 guardedSend의 훑기만 10배다.
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { claudeLimitLine, CLAUDE_AUTO_CONTINUE_STOPPED } from "./claude-limit-line.mjs";
+import { claudeLimitLine, claudeLimitFooter, CLAUDE_AUTO_CONTINUE_STOPPED, isClaudeTitleRule } from "./claude-limit-line.mjs";
+import { claudeLimitMenu, hasLimitMenuText } from "./claude-limit-menu.mjs";
 import { inputReady, NUDGE_MESSAGE } from "./claude-nudge.mjs";
 import { choiceDialog } from "./choice-dialog.mjs";
 import { readStatusLine } from "./watch-status-line.mjs";
@@ -33,8 +39,26 @@ export const RESUME_WINDOW_MS = 60 * 60_000;
 export const SESSION_RESUMES_PER_WINDOW = 2;
 export const TOTAL_RESUMES_PER_WINDOW = 30;
 const CLAUDE = /^(?:kadan-)?claude$/iu;
-// 지문에 쓰는 글줄 수(멈춤 줄 포함). 화면 맨 위 줄은 스크롤로 밀릴 수 있어 멈춤 줄 가까운 줄만 쓴다.
-const FINGERPRINT_LINES = 12;
+// 지문에 쓰는 글자 수(공백 뺀 것). 화면 맨 위 줄은 스크롤로 밀릴 수 있어 입력창 가까운 글자만 쓴다.
+const FINGERPRINT_CHARS = 400;
+const RULE = /^\s*[─━]{8,}\s*$/u;
+const TURN_DONE = /^✻\s+\S+\s+for\s+\d/u;
+const EMPTY_COMPOSER = /^\s*[❯>]\s*$/u;
+const isRule = (line) => RULE.test(line) || isClaudeTitleRule(line);
+
+// 입력창: 가로선(제목 가로선) 바로 아래의 마지막 `❯` 줄. 없으면 -1.
+function composerAt(lines) {
+  for (let at = lines.length - 1; at > 0; at--) {
+    if (/^\s*[❯>]/u.test(lines[at]) && isRule(lines[at - 1])) return at;
+  }
+  return -1;
+}
+
+// 입력창 위 글의 지문. 줄 단위로 견주지 않는다: 같은 글이 창 너비에 따라 다르게 접히기 때문이다.
+function fingerprintAbove(lines, composer) {
+  const text = lines.slice(0, composer).filter((line) => !isRule(line)).join("").replace(/\s+/gu, "");
+  return createHash("sha256").update(text.slice(-FINGERPRINT_CHARS)).digest("hex").slice(0, 16);
+}
 
 export const isAutoContinueStopLine = (line) => CLAUDE_AUTO_CONTINUE_STOPPED.test(String(line ?? ""));
 
@@ -44,28 +68,60 @@ export function autoContinueStop(screen) {
   const found = claudeLimitLine(screen);
   if (!found || !isAutoContinueStopLine(found.line)) return null;
   if (!inputReady(screen) || choiceDialog(screen)) return null;
+  // 실제 한도 바닥글 2줄 짝(활성 한도 + 자동 계속 예약)이 보이면 한도가 아직 걸려 있다. 옛 멈춤 줄이 남아 있어도 보내지 않는다.
+  if (claudeLimitFooter(screen)) return null;
   const lines = screen.split("\n");
   // 응답 줄은 첫 칸에서 시작한다. 들여쓴 `⏺` 줄은 사람 입력·우편 본문(`❯ 보낸이 → 받는이` 아래 두 칸 들여쓴 미리보기)에
   // 인용된 글일 수 있어 보내지 않는다(claudeLimitLine은 머리표가 있으면 들여쓴 줄도 받는다 — 경보 판정은 그대로 둔다).
   if (!/^⏺\s/u.test(lines[found.at] ?? "")) return null;
   // 멈춤 줄 아래에 일하는 표시가 있으면 지난 멈춤이다(경보 쪽 withoutWorkingResumeStops와 같은 기준).
   if (readStatusLine(lines.slice(found.at + 1).join("\n")).kind === "working") return null;
-  const above = lines.slice(0, found.at + 1).map((line) => line.trimEnd()).filter((line) => line.trim() !== "");
-  const fingerprint = createHash("sha256").update(above.slice(-FINGERPRINT_LINES).join("\n")).digest("hex").slice(0, 16);
-  return { line: found.line, fingerprint };
+  const composer = composerAt(lines);
+  if (composer <= found.at) return null;
+  // 실측 멈춤(2026-12-07)은 멈춤 줄 → 가로선 → 빈 입력창이다. 그 사이에 턴 끝 줄이 있으면 AI가 응답 글에 그 문구를 적고
+  // 턴을 끝낸 화면이라 보내지 않는다(턴 끝 줄이 멈춤 줄 위에 있는 것은 실측 꼴이라 그대로 대상이다).
+  if (lines.slice(found.at + 1, composer).some((line) => TURN_DONE.test(line))) return null;
+  return { line: found.line, fingerprint: fingerprintAbove(lines, composer) };
+}
+
+// 입력창에 글자가 남은 화면: 입력창만 비워 보면 재개 대상 멈춤인가. 맞으면 { line, fingerprint, cleared(입력창을 비운 화면) }.
+export function stopUnderDraft(screen) {
+  if (typeof screen !== "string") return null;
+  const lines = screen.split("\n");
+  const composer = composerAt(lines);
+  if (composer < 0 || EMPTY_COMPOSER.test(lines[composer])) return null;
+  let end = composer + 1;
+  while (end < lines.length && !isRule(lines[end])) end++;
+  if (end === lines.length) end = composer + 1; // 아래 가로선을 못 찾으면 `❯` 줄만 입력창으로 본다
+  const cleared = [...lines.slice(0, composer), "❯ ", ...lines.slice(end)].join("\n");
+  const stop = autoContinueStop(cleared);
+  return stop ? { ...stop, cleared } : null;
+}
+
+// Enter 직전 확인(이 자동 경로만): 붙여넣은 뒤 화면에 선택 창·한도 메뉴가 없고 입력창 위 글이 보낸 그 멈춤 그대로인가.
+// 붙여넣은 글이 입력창에 어떻게 그려지는지(한 줄·여러 줄·자리표)에는 기대지 않는다. 못 읽은 화면·입력창 없음은 거짓이다.
+export function enterSafe(screen, fingerprint) {
+  if (typeof screen !== "string" || choiceDialog(screen) || claudeLimitMenu(screen) || hasLimitMenuText(screen)) return false;
+  const lines = screen.split("\n");
+  const composer = composerAt(lines);
+  return composer >= 0 && fingerprintAbove(lines, composer) === fingerprint;
 }
 
 const rowAt = (row) => (Number.isFinite(row?.at) ? row.at : Date.parse(row?.t));
+const sameStop = (row, base) => row.session === base.session && String(row.pid) === base.pid
+  && (row.startedAt ?? null) === base.startedAt && row.fingerprint === base.fingerprint;
 const reasonOf = (error) => String(error?.code ?? error?.message ?? error).split("\n")[0].slice(0, 120);
 
 export class AutoContinueResume {
-  // sender: { hold(role, pid, verify) → 보류 이유 글자 또는 null, send(role, message, pid, verify) } 또는 null(보내지 않는다).
+  // sender: { hold(role, pid, verify, cycle) → 보류 이유 글자 또는 null, send(role, message, pid, verify, cycle) } 또는 null(안 보낸다).
   //   verify(screen): 보내기 직전 다시 읽은 화면이 같은 멈춤인지. hold는 기록 전에 보는 일시 보류(사람 입력·화면 변경·세대 변경)다.
+  //   cycle: { generation(세대 열쇠), snapshot(이번 순회가 관찰에 쓴 원장 길이), verifyEnter(screen)(Enter 직전 화면 확인) }.
   // home: 원장 홈 경로 또는 그것을 주는 함수(끔 파일 자리). 대상이 있는 주기에만 읽는다.
   constructor({ record = () => {}, sender = null, home = null, print = () => {}, exists = fs.existsSync } = {}) {
     Object.assign(this, { record, sender, home, print, exists });
     this.rows = null;              // 원장의 auto-continue-resume 줄(처음 대상을 본 주기에 한 번 채운다)
     this.secretaries = new Map();  // 세션 세대(세션:PID:시작 시각) → 비서 프로필인가(세대마다 한 번 정한다)
+    this.drafts = new Map();       // 이번 주기에 재개 문구가 입력창에 남은 세션 → 입력창을 비운 화면(경보 판정용)
   }
 
   switchedOff() {
@@ -79,12 +135,33 @@ export class AutoContinueResume {
     this.rows.push(row);
   }
 
+  // 보냈거나 보내려던 멈춤 화면 그대로인데 입력창에 글자가 남았다(Enter가 먹지 않았거나 Enter를 보류함). 화면만 보면 멈춤 줄이
+  // 입력창 글에 가려 같은 멈춤 경보가 닫히므로, 입력창을 비운 화면을 경보 판정용으로 내준다(this.drafts — 호출자가 사본에만 쓴다).
+  // 결과를 sent로 적었던 멈춤이면 failed(draft-left) 줄을 한 번 덧붙인다. 사람이 그 멈춤 화면에서 직접 치기 시작한 글과는
+  // 구분하지 못한다(둘 다 아직 멈춘 화면이라 경보를 열어 두는 쪽으로 둔다).
+  noteDraft(session, seen, draft, entries, now) {
+    this.rows ??= entries.filter((entry) => entry?.kind === AUTO_CONTINUE_RESUME_KIND);
+    const base = this.baseRow(session, seen, draft.fingerprint, now);
+    const mine = this.rows.filter((row) => sameStop(row, base));
+    if (!mine.some((row) => row.phase === "attempt")) return;
+    this.drafts.set(session, draft.cleared);
+    if (mine.at(-1).result !== "sent") return;
+    try { this.write({ ...base, result: "failed", reason: "draft-left" }); }
+    catch (error) { this.print(`[watch] 자동 계속 멈춤 재개 기록 실패: ${error.message}`); }
+    this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: failed(draft-left) — 재개 문구가 입력창에 남음`);
+  }
+
+  baseRow(session, seen, fingerprint, now) {
+    return { kind: AUTO_CONTINUE_RESUME_KIND, by: "watch", role: seen.role, session, pid: String(seen.pid),
+      startedAt: seen.startedAt ?? null, fingerprint, at: now };
+  }
+
   // observations: 이번 순회에 읽은 화면(collectRoles). entries: 이번 순회가 이미 읽은 원장 배열(거르지 않은 것).
-  // blocked: 이번 주기에 다른 재개 신호·선택 창이 걸린 세션. autoAllowed: 정기 대조 보류 중이면 false.
-  // 반환: 이번 주기에 재개 문구를 보낸 세션 집합.
+  // blocked: 이번 주기에 다른 재개 신호·선택 창이 걸린 세션과 일시정지(hold) 카드만 맡은 역할의 세션. autoAllowed: 정기 대조 보류 중이면 false.
+  // 반환: 이번 주기에 재개 문구를 보낸 세션 집합. this.drafts에는 재개 문구가 입력창에 남은 세션의 경보 판정용 화면이 남는다.
   tick({ observations, entries = [], now, blocked = new Set(), autoAllowed = true }) {
     const sent = new Set();
-    if (!this.sender) return sent;
+    this.drafts = new Map();
     // 비서(이름 또는 시작 프로필)는 대상이 아니다. 프로필 표는 처음 보는 세대가 있을 때만, 주기당 한 번 만든다.
     let profiles = null;
     const isSecretary = (session, seen) => {
@@ -103,19 +180,18 @@ export class AutoContinueResume {
       if (!CLAUDE.test(String(seen.harness ?? ""))) continue;
       const stop = autoContinueStop(seen.screen);
       if (stop && !isSecretary(session, seen)) targets.push({ session, seen, stop });
+      // 입력창에 남은 글 확인은 보류·끔·상한과 무관하게 매 주기 본다(경보를 열어 두는 판정이라 전송 조건과 별개다).
+      const draft = stop ? null : stopUnderDraft(seen.screen);
+      if (draft) this.noteDraft(session, seen, draft, entries, now);
     }
-    if (targets.length === 0 || !autoAllowed) return sent;
+    if (!this.sender || targets.length === 0 || !autoAllowed) return sent;
     this.rows ??= entries.filter((entry) => entry?.kind === AUTO_CONTINUE_RESUME_KIND);
     for (const { session, seen, stop } of targets) {
-      const generation = { pid: String(seen.pid), startedAt: seen.startedAt ?? null };
-      const sameStop = (row) => row.session === session && String(row.pid) === generation.pid
-        && (row.startedAt ?? null) === generation.startedAt && row.fingerprint === stop.fingerprint;
+      const base = this.baseRow(session, seen, stop.fingerprint, now);
       // 같은 멈춤은 한 번만 판정한다(보냄·실패·건너뜀·끊긴 시도 모두). 남아 있으면 경보는 지금처럼 난다.
-      if (this.rows.some(sameStop)) continue;
-      // 한 주기에 한 세션에는 재개 신호 하나만. 기록 없이 넘기고 다음 주기에 다시 본다.
+      if (this.rows.some((row) => sameStop(row, base))) continue;
+      // 한 주기에 한 세션에는 재개 신호 하나만(일시정지 카드만 맡은 역할도 여기로 온다). 기록 없이 넘기고 다음 주기에 다시 본다.
       if (blocked.has(session)) continue;
-      const base = { kind: AUTO_CONTINUE_RESUME_KIND, by: "watch", role: seen.role, session, ...generation,
-        fingerprint: stop.fingerprint, at: now };
       const attempts = this.rows.filter((row) => row.phase === "attempt" && now - rowAt(row) < RESUME_WINDOW_MS);
       const skip = this.switchedOff() ? "switch-off"
         : attempts.filter((row) => row.session === session).length >= SESSION_RESUMES_PER_WINDOW ? "session-hourly-cap"
@@ -127,15 +203,18 @@ export class AutoContinueResume {
         continue;
       }
       const verify = (screen) => autoContinueStop(screen)?.fingerprint === stop.fingerprint;
+      // 전송 묶음이 관찰 뒤 세대 변경(같은 PID로 다시 시작)을 잡도록 이번 순회의 원장 길이를 넘긴다.
+      const cycle = { generation: `${base.pid}:${base.startedAt ?? ""}`, snapshot: entries.length,
+        verifyEnter: (screen) => enterSafe(screen, stop.fingerprint) };
       let held;
-      try { held = this.sender.hold(seen.role, seen.pid, verify); } catch (error) { held = reasonOf(error); }
+      try { held = this.sender.hold(seen.role, seen.pid, verify, cycle); } catch (error) { held = reasonOf(error); }
       // 사람이 입력 중이거나 화면이 그새 바뀌었다: 원장 기록 없이 넘기고 다음 주기에 다시 본다(감시 출력에만 이유를 남긴다).
       if (held) { this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: 이번 주기 보류(${held})`); continue; }
       // 시도 줄을 먼저 쓴다. 못 쓰면 보내지 않는다(기록 없는 전송은 다음 주기·재시작 뒤 중복 전송이 된다).
       try { this.write({ ...base, phase: "attempt" }); }
       catch (error) { this.print(`[watch] 자동 계속 멈춤 재개 기록 실패(보내지 않음): ${error.message}`); continue; }
       let result = "sent", reason = null, delivery = null;
-      try { this.sender.send(seen.role, NUDGE_MESSAGE, seen.pid, verify); }
+      try { this.sender.send(seen.role, NUDGE_MESSAGE, seen.pid, verify, cycle); }
       catch (error) {
         delivery = error?.delivery ?? "unknown";
         // 화면에는 들어갔고 영수증 기록만 실패한 경우는 보낸 것이다.

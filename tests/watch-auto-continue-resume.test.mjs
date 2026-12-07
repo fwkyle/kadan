@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  AutoContinueResume, autoContinueStop, isAutoContinueStopLine, AUTO_CONTINUE_RESUME_KIND, AUTO_CONTINUE_RESUME_OFF,
+  AutoContinueResume, autoContinueStop, stopUnderDraft, enterSafe, isAutoContinueStopLine, AUTO_CONTINUE_RESUME_KIND, AUTO_CONTINUE_RESUME_OFF,
   SESSION_RESUMES_PER_WINDOW, TOTAL_RESUMES_PER_WINDOW, RESUME_WINDOW_MS,
 } from '../src/watch-auto-continue-resume.mjs';
 import {NUDGE_MESSAGE} from '../src/claude-nudge.mjs';
@@ -36,8 +36,8 @@ function rig({seed = [], hold = () => null, send = () => {}, home = null, exists
   const entries = [...seed], sends = [], holds = [], prints = [];
   let now = EPOCH;
   const sender = {
-    hold: (role, pid, verify) => { holds.push({role, pid}); return hold({role, pid, verify}); },
-    send: (role, message, pid, verify) => { sends.push({role, message, pid, at: now}); return send({role, message, pid, verify}); },
+    hold: (role, pid, verify, cycle) => { holds.push({role, pid}); return hold({role, pid, verify, cycle}); },
+    send: (role, message, pid, verify, cycle) => { sends.push({role, message, pid, at: now}); return send({role, message, pid, verify, cycle}); },
   };
   const record = row => { if (failRecord(row)) throw new Error('원장 쓰기 실패'); entries.push({...row, t: stamp(now)}); };
   const make = (options = {}) => new AutoContinueResume({record, sender, home, print: line => prints.push(line),
@@ -326,16 +326,18 @@ function senderRig({text = A.WORKER_STOP, profile = 'worker', notificationHold =
     send: args => guardedSendForTest({...args, record: row => records.push(row)})});
   const stop = autoContinueStop(A.WORKER_STOP);
   const verify = screen => autoContinueStop(screen)?.fingerprint === stop.fingerprint;
-  return {home, role, session, entries, state, floor, records, verify, bundle: senders.autoContinueResume};
+  // 감시 순회가 넘기는 값: 세대 열쇠·관찰 때의 원장 길이·Enter 직전 화면 확인.
+  const cycle = () => ({generation: `${PID}:${stamp(EPOCH)}`, snapshot: entries.length, verifyEnter: screen => enterSafe(screen, stop.fingerprint)});
+  return {home, role, session, entries, state, floor, records, verify, cycle, bundle: senders.autoContinueResume};
 }
 const {guardedSend: guardedSendForTest} = await import('../src/cli-guarded-send.mjs');
 
 test('전송 묶음: tmux 바닥에서만 주고, 보내기 직전 화면·생존·PID를 다시 확인한 뒤 알림 전용으로 재개 문구를 넣는다', () => {
   assert.equal(createWatchSenders(() => [], {selectedFloor: {name: 'fake', read: () => ''}, send: () => {}}).autoContinueResume, null);
   const r = senderRig();
-  assert.equal(r.bundle.hold(r.role, PID, r.verify), null);
+  assert.equal(r.bundle.hold(r.role, PID, r.verify, r.cycle()), null);
   assert.deepEqual(r.state.holds.map(h => [h.name, h.guard.humanIdleMs]), [[r.session, 30_000]]);
-  r.bundle.send(r.role, NUDGE_MESSAGE, PID, r.verify);
+  r.bundle.send(r.role, NUDGE_MESSAGE, PID, r.verify, r.cycle());
   assert.equal(r.state.pasted.length, 1);
   const [paste] = r.state.pasted;
   assert.equal(paste.name, r.session);
@@ -350,25 +352,25 @@ test('전송 묶음: tmux 바닥에서만 주고, 보내기 직전 화면·생�
 
 test('전송 묶음: 슈퍼감독 창은 사람 입력 보호 2분으로 본다', () => {
   const r = senderRig({profile: 'super'});
-  assert.equal(r.bundle.hold(r.role, PID, r.verify), null);
+  assert.equal(r.bundle.hold(r.role, PID, r.verify, r.cycle()), null);
   assert.equal(r.state.holds[0].guard.humanIdleMs, 120_000);
-  r.bundle.send(r.role, NUDGE_MESSAGE, PID, r.verify);
+  r.bundle.send(r.role, NUDGE_MESSAGE, PID, r.verify, r.cycle());
   assert.equal(r.state.pasted[0].options.notificationGuard.humanIdleMs, 120_000);
 });
 
 test('전송 묶음 보류: 세대 변경·화면 변경(입력창 글자·선택 창·못 읽음)·사람 입력이면 이유를 돌려주고 아무것도 넣지 않는다', () => {
   const changed = senderRig();
-  assert.equal(changed.bundle.hold(changed.role, '9999', changed.verify), 'generation-changed');
+  assert.equal(changed.bundle.hold(changed.role, '9999', changed.verify, changed.cycle()), 'generation-changed');
   const typed = A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', A.composer(' 사람이 치는 중'));
   for (const [name, text] of Object.entries({글자: typed, 계정창: `${A.WORKER_STOP}\n${S.ACCOUNT_A}`, 빈화면: '', 다른멈춤: A.WORKER_STOP_AGAIN})) {
     const r = senderRig({text});
-    assert.equal(r.bundle.hold(r.role, PID, r.verify), 'screen-changed', name);
+    assert.equal(r.bundle.hold(r.role, PID, r.verify, r.cycle()), 'screen-changed', name);
     assert.deepEqual(r.state.pasted, [], name);
   }
   const unreadable = senderRig({text: () => { throw new Error('화면 조회 실패'); }});
-  assert.equal(unreadable.bundle.hold(unreadable.role, PID, unreadable.verify), 'screen-changed');
+  assert.equal(unreadable.bundle.hold(unreadable.role, PID, unreadable.verify, unreadable.cycle()), 'screen-changed');
   const human = senderRig({notificationHold: () => ({code: 'KADAN_HUMAN_ACTIVE', message: '사람이 최근 입력함'})});
-  assert.equal(human.bundle.hold(human.role, PID, human.verify), 'KADAN_HUMAN_ACTIVE');
+  assert.equal(human.bundle.hold(human.role, PID, human.verify, human.cycle()), 'KADAN_HUMAN_ACTIVE');
   assert.deepEqual(human.state.pasted, []);
 });
 
@@ -384,8 +386,8 @@ test('전송 묶음 전송: 붙여넣기 바로 앞에서 화면이 바뀌었거
   for (const [name, {rigOptions, pid, match}] of Object.entries(cases)) {
     const r = senderRig(rigOptions);
     // 순회가 본 화면(첫 읽기)은 멈춤 화면이었고, 붙여넣기 바로 앞의 다시 읽기에서 달라진다.
-    if (pid === PID) assert.equal(r.bundle.hold(r.role, PID, r.verify), null, name);
-    assert.throws(() => r.bundle.send(r.role, NUDGE_MESSAGE, pid, r.verify), error => {
+    if (pid === PID) assert.equal(r.bundle.hold(r.role, PID, r.verify, r.cycle()), null, name);
+    assert.throws(() => r.bundle.send(r.role, NUDGE_MESSAGE, pid, r.verify, r.cycle()), error => {
       assert.match(error.message, match, name);
       assert.notEqual(error.delivery, 'sent', name);
       return true;
@@ -436,4 +438,78 @@ test('읽는 쪽: 새 종류의 줄을 기록 표·kadan log·판 트리·대시
   const start = {kind: 'start', role: ROLE, session: SESSION, panePid: '11', harness: 'claude', t: stamp(EPOCH)};
   assert.equal(typeof renderTree(buildTree([start, ...rows], {[SESSION]: true})), 'string');
   assert.match(renderActivity({entries: [start, ...rows], ledgerLines: rows.length + 1}, new URL('http://localhost/')), /자동 계속 멈춤 재개/u);
+});
+
+// --- 수정 2라운드(판정표) 재현 시험 ---
+test('판정(18fe48ff-3): 멈춤 줄과 입력창 사이에 턴 끝 줄이 있으면 대상이 아니고, 턴 끝 줄이 멈춤 줄 위에 있는 실측 꼴은 대상이다', () => {
+  const copied = A.NOT_TARGETS['응답 글에 옮겨 적은 문구(턴 끝 줄이 멈춤 줄 아래)'];
+  assert.equal(autoContinueStop(copied), null);
+  // 같은 화면에서 턴 끝 줄만 빼면 대상이다(막은 이유가 턴 끝 줄뿐임을 고정한다).
+  assert.ok(autoContinueStop(A.screen('❯ 오류가 뭐였지?', '', A.STOP_AUTO, '', A.composer())));
+  assert.ok(autoContinueStop(A.WORKER_STOP), '턴 끝 줄 → 멈춤 줄 → 빈 입력창');
+});
+
+test('판정(b9d44758-3): 실제 한도 바닥글 2줄 짝이 같이 보이면 대상이 아니고, 한 줄짜리 안내 바닥글 실측 꼴은 대상이다', async () => {
+  const {claudeLimitFooter} = await import('../src/claude-limit-line.mjs');
+  const limited = A.NOT_TARGETS['실제 한도 바닥글(자동 계속 예약)이 같이 보임'];
+  assert.ok(claudeLimitFooter(limited));
+  assert.equal(autoContinueStop(limited), null);
+  assert.equal(claudeLimitFooter(A.WORKER_STOP), null);
+  assert.ok(autoContinueStop(A.WORKER_STOP));
+  const r = rig(), watch = r.make();
+  r.tick(watch, observe(limited));
+  assert.deepEqual([r.sends, r.rows()], [[], []]);
+});
+
+test('지문(18fe48ff-4 = b9d44758-2): 창 너비가 바뀌어 줄이 다르게 접혀도 같은 멈춤이라 1회만 보낸다', () => {
+  const wide = A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', A.composer());
+  const narrow = A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_WRAPPED, '', A.composer());
+  const reflowed = A.screen('⏺ Bash(npm test)', '  ⎿  12', '     passed', '', A.BANNER.replace(' · set', '\n  · set'), '', A.DONE, '',
+    A.STOP_WRAPPED, '', `${A.WIDE_RULE}\n❯ \n${A.WIDE_RULE}\n${A.footer()}`);
+  const prints = [wide, narrow, reflowed].map(text => autoContinueStop(text)?.fingerprint);
+  assert.ok(prints[0]);
+  assert.deepEqual(prints, [prints[0], prints[0], prints[0]]);
+  const r = rig(), watch = r.make();
+  [wide, narrow, wide, reflowed].forEach((text, i) => { r.at(EPOCH + i * MINUTE); r.tick(watch, observe(text)); });
+  assert.equal(r.sends.length, 1);
+  assert.deepEqual(r.rows().map(row => row.phase ?? row.result), ['attempt', 'sent']);
+});
+
+test('입력창 잔류(18fe48ff-2 = b9d44758-4): 보낸 뒤 입력창에 글자가 남으면 failed(draft-left)를 1회 남기고 입력창을 비운 화면을 경보용으로 내준다', () => {
+  const draft = A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', A.composer(' 아무 글자'));
+  const multi = A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', A.composer(' 첫 줄\n  둘째 줄'));
+  const stop = autoContinueStop(A.WORKER_STOP);
+  for (const text of [draft, multi]) {
+    assert.equal(autoContinueStop(text), null);
+    assert.equal(stopUnderDraft(text).fingerprint, stop.fingerprint);
+    assert.equal(autoContinueStop(stopUnderDraft(text).cleared).fingerprint, stop.fingerprint);
+  }
+  assert.equal(stopUnderDraft(A.WORKER_STOP), null, '빈 입력창은 평소 판정');
+  assert.equal(stopUnderDraft(A.NOT_TARGETS['입력창에 글자 있음'].replace(A.STOP_AUTO, '⏺ 다른 응답')), null);
+  const r = rig(), watch = r.make();
+  r.tick(watch, observe(A.WORKER_STOP));
+  assert.equal(watch.drafts.size, 0);
+  r.at(EPOCH + MINUTE); r.tick(watch, observe(draft));
+  assert.deepEqual(r.rows().map(row => [row.phase ?? row.result, row.reason ?? null]),
+    [['attempt', null], ['sent', null], ['failed', 'draft-left']]);
+  assert.equal(autoContinueStop(watch.drafts.get(SESSION)).fingerprint, stop.fingerprint);
+  // 그 뒤 주기: 줄은 더 늘지 않고, 정기 대조 보류·다른 재개 신호·감시기 재시작과 무관하게 경보용 화면은 계속 내준다.
+  r.at(EPOCH + 2 * MINUTE); r.tick(watch, observe(draft), {autoAllowed: false, blocked: new Set([SESSION])});
+  const restarted = r.make();
+  r.at(EPOCH + 3 * MINUTE); r.tick(restarted, observe(draft));
+  assert.equal(r.rows().length, 3);
+  assert.ok(watch.drafts.has(SESSION) && restarted.drafts.has(SESSION));
+  assert.equal(r.sends.length, 1);
+  // 입력창이 비워져 같은 멈춤으로 돌아오면 평소 판정이다(다시 보내지 않고 경보용 화면도 없다).
+  r.at(EPOCH + 4 * MINUTE); r.tick(watch, observe(A.WORKER_STOP));
+  assert.deepEqual([watch.drafts.size, r.sends.length, r.rows().length], [0, 1, 3]);
+  // Enter를 보류해 실패로 적은 멈춤도 경보용 화면은 내주되 줄은 더 쓰지 않는다. 시도한 적 없는 멈춤의 사람 글은 건드리지 않는다.
+  const withheld = rig({send: () => { throw Object.assign(new Error('Enter 보류'), {delivery: 'unknown'}); }}), second = withheld.make();
+  withheld.tick(second, observe(A.WORKER_STOP));
+  withheld.at(EPOCH + MINUTE); withheld.tick(second, observe(draft));
+  assert.deepEqual(withheld.rows().map(row => row.phase ?? row.result), ['attempt', 'failed']);
+  assert.ok(second.drafts.has(SESSION));
+  const untouched = rig(), third = untouched.make();
+  untouched.tick(third, observe(draft));
+  assert.deepEqual([third.drafts.size, untouched.rows().length, untouched.sends.length], [0, 0, 0]);
 });

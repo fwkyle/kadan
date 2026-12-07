@@ -9,6 +9,10 @@ export const STOP_LOGIN = '⏺ Login reached its time limit · Please run /login
 export const BANNER = '⏺ Usage limit reached · set to continue automatically at 2:30pm';
 export const DONE = '✻ Cogitated for 25m 25s · done 11:37 AM';
 export const TOOL = '⏺ Bash(npm test)\n  ⎿  12 passed\n';
+// 실제 한도 바닥글 2줄 짝(활성 한도 + 자동 계속 예약). 이 짝이 보이면 한도가 아직 걸려 있다.
+export const LIMIT_FOOTER = '  ⚠ Usage limit reached · limit resets 2:30pm\n  Continuing automatically at 2:30pm · Esc to cancel';
+// 창이 좁아져 멈춤 줄이 접힌 꼴(같은 글, 줄바꿈만 다르다).
+export const STOP_WRAPPED = STOP_AUTO.replace(' · send', '\n  · send');
 export const WORKING_LINE = '✻ Cogitating… (32s · ↓ 1.7k tokens · esc to interrupt)';
 
 export const footer = ({left = '3h 6m left', ctx = 25} = {}) => [
@@ -57,4 +61,6 @@ export const NOT_TARGETS = {
   '응답 표시 없는 줄': screen(TOOL, 'Automatic continue stopped · your login changed or ended · send a prompt to continue', '', composer()),
   '입력창 없음': screen(TOOL, STOP_AUTO, ''),
   '들여쓴 멈춤 줄': screen(TOOL, DONE, '', `  ${STOP_AUTO}`, '', composer()),
+  '응답 글에 옮겨 적은 문구(턴 끝 줄이 멈춤 줄 아래)': screen('❯ 오류가 뭐였지?', '', STOP_AUTO, '', DONE, '', composer()),
+  '실제 한도 바닥글(자동 계속 예약)이 같이 보임': screen(TOOL, BANNER, '', DONE, '', STOP_AUTO, '', composer(' ', LIMIT_FOOTER)),
 };
