@@ -558,9 +558,12 @@ export async function runWatch({
     // 보낸 세션(resumedSessions)은 이번 주기에 같은 멈춤 경보를 새로 열지 않고 정체·멈춤·감시AI 판정에서도 뺀다.
     // 원장은 이미 읽은 배열(mailEntries)만 쓴다(새 원장 읽기 없음).
     // 일시정지(hold) 카드만 맡은 역할은 사람이 세워 둔 것이라 보내지 않는다(일시정지 중 작업 감지와 같은 분류 holdOnlyRoles).
-    const holdSessions = [...holdOnlyRoles(cards, new Set(parents.values())).keys()].map(role => `kadan-${role}`);
+    // 이 경로는 하위 역할을 둔 감독도 같이 본다(감독 집합을 비워 넘긴다 — 일시정지 중 작업 감지의 감독 제외는 그대로다).
+    const holdSessions = [...holdOnlyRoles(cards, new Set()).keys()].map(role => `kadan-${role}`);
     const resumedSessions = observationError ? new Set() : autoResume.tick({
       observations:roles.observations, entries:mailEntries, now:cycleAt, autoAllowed:!sweepState.holding,
+      // 관찰 뒤 걸린 hold: 실제로 보내기로 정한 세션에만 카드 요약을 한 번 다시 읽는다(전송 주기에만, 429 재개의 재확인과 같은 읽기).
+      pausedNow:readCards ? role => holdOnlyRoles(readCards(), new Set()).has(role) : null,
       blocked:new Set([...choice.sessions, ...retrySessions, ...queueSessions, ...holdSessions])});
     // 재개 문구가 입력창에 남은 세션은 입력창을 비운 화면으로 경보 판정만 한다(같은 멈춤 경보가 닫히지 않게). 관찰 원본은 그대로 둔다.
     const draftScreens = observationError ? new Map() : autoResume.drafts;

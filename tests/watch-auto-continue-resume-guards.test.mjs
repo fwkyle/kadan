@@ -25,8 +25,9 @@ const draftScreen = typed => A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_A
 
 // afterPaste: 붙여넣은 직후의 화면. beforeEnter: 붙여넣기와 Enter 사이 1초(sleep) 동안 바뀐 화면. human(): 사람이 최근 입력했는가.
 // ledger를 넘기면 그 배열(Proxy 포함)을 원장으로 쓴다. read·write를 넘기면 그 읽기·쓰기(실제 판독기)를 원장으로 쓴다.
+// onSleep(ledger): 붙여넣기와 Enter 사이 1초에 원장에 일어난 일을 흉내 낸다.
 function rig({afterPaste = draftScreen(` ${NUDGE_MESSAGE}`), beforeEnter = null, human = () => false, ledger = [START], onRecord = () => {},
-  read = () => ledger, write = null} = {}) {
+  read = () => ledger, write = null, onSleep = () => {}} = {}) {
   let text = A.WORKER_STOP;
   const ops = [];
   const run = ([op, ...args]) => {
@@ -39,7 +40,7 @@ function rig({afterPaste = draftScreen(` ${NUDGE_MESSAGE}`), beforeEnter = null,
   };
   const floor = {name: 'tmux', list: () => [{session: SESSION, pid: PID}], alive: () => true, pid: () => PID, read: () => text,
     notificationHold: (session, guard) => notificationHold(session, guard, {run}),
-    send: (session, body, options) => sendTmux(session, body, {...options, run, spawn: () => { if (beforeEnter !== null) text = beforeEnter; }})};
+    send: (session, body, options) => sendTmux(session, body, {...options, run, spawn: () => { if (beforeEnter !== null) text = beforeEnter; onSleep(ledger); }})};
   const record = write ?? (row => { ledger.push({...row, t: stamp(EPOCH)}); onRecord(row, ledger); });
   const sender = createWatchSenders(read, {selectedFloor: floor,
     send: args => guardedSend({...args, saveBody: () => {}, record})}).autoContinueResume;
@@ -50,13 +51,17 @@ function rig({afterPaste = draftScreen(` ${NUDGE_MESSAGE}`), beforeEnter = null,
     tick: (minute = 0) => watch.tick({observations: seen(), entries: read(), now: EPOCH + minute * 60_000})};
 }
 
-test('Enter 직전 확인(18fe48ff-1): 붙여넣은 뒤 1초 사이 선택 창·계정 창·한도 메뉴가 뜨거나 입력창 위 글이 바뀌면 Enter를 누르지 않고 failed로 남긴다', () => {
+test('Enter 직전 확인(18fe48ff-1, db7fb573-1 = 8e462554-1): 붙여넣은 뒤 1초 사이 선택 창·계정 창·한도 메뉴가 뜨거나 입력창 위 글이 바뀌면 Enter를 누르지 않고 failed로 남긴다', () => {
   const cases = {
     '사람 선택 창': S.genericDialog(),
     '계정 창': `${draftScreen(` ${NUDGE_MESSAGE}`)}\n${S.ACCOUNT_A}`,
     '한도 메뉴': A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', S.LIMIT_MENU),
     '입력창 위 글이 바뀜': A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', '⏺ 다른 응답이 찍혔다.', '', A.composer(` ${NUDGE_MESSAGE}`)),
     '화면을 못 읽음': '',
+    // 3라운드(db7fb573-1 = 8e462554-1): 처음 판정이 막는 활성 한도 바닥글·일하는 표시가 붙여넣은 뒤 새로 보인 경우.
+    '활성 한도 바닥글(입력창이 비워짐)': A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', A.composer(' ', A.LIMIT_FOOTER)),
+    '활성 한도 바닥글(붙여넣은 글이 남음)': A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', A.composer(` ${NUDGE_MESSAGE}`, A.LIMIT_FOOTER)),
+    '일하는 표시': A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', A.composer(` ${NUDGE_MESSAGE}`, A.WORKING_LINE)),
   };
   for (const [name, beforeEnter] of Object.entries(cases)) {
     const r = rig({beforeEnter});
@@ -130,6 +135,9 @@ test('비용(18fe48ff-6 = b9d44758-5): 보류가 이어지는 주기에는 원�
     visitsBySize[size] = {held: counts.slice(1), firstSeen: counts[0], send: visits};
   }
   assert.deepEqual(visitsBySize[200].held, visitsBySize[2000].held);
+  // 전송 주기는 기존 보호 전송의 훑기 한 번(행 수 + 고정 몇 행)뿐이다: Enter 직전 세대 재대조가 전체 훑기를 더하지 않는다.
+  assert.equal(visitsBySize[200].send - 200, visitsBySize[2000].send - 2000);
+  assert.ok(visitsBySize[200].send < 2 * 200, `전송 주기 방문 ${visitsBySize[200].send}`);
   console.log('ledger visits', JSON.stringify(visitsBySize));
 });
 
@@ -156,4 +164,19 @@ test('실제 감시 판독기(createWatchMailReader)의 원장으로도 세대 �
   appendLedger({kind: 'stop', role: ROLE, session: SESSION}, home);
   appendLedger({...START, t: stamp(EPOCH + 5000)}, home);
   assert.equal(r.sender.hold(ROLE, PID, verify, {generation: `${PID}:${START.t}`, snapshot, verifyEnter: () => true}), 'generation-changed');
+});
+
+test('Enter 직전 세대 대조(db7fb573-2 = 8e462554-2): 붙여넣은 뒤 1초 사이 같은 PID로 새 세대가 시작되면 Enter를 누르지 않는다', () => {
+  const later = stamp(EPOCH + 1500);
+  const r = rig({onSleep: ledger => ledger.push({kind: 'stop', role: ROLE, session: SESSION, t: stamp(EPOCH + 1000)}, {...START, t: later})});
+  const sent = r.tick();
+  assert.ok(r.ops.includes('paste-buffer'), '화면은 그대로라 붙여넣기까지는 간다');
+  assert.deepEqual(r.keys(), [], 'Enter를 누르지 않는다');
+  const last = r.rows().at(-1);
+  assert.deepEqual([last.result, last.reason, last.delivery, last.startedAt], ['failed', 'generation-changed-before-enter', 'unknown', START.t]);
+  assert.equal(sent.size, 0);
+  // 그 사이 다른 세션의 줄만 붙으면 지금처럼 Enter 1회.
+  const other = rig({onSleep: ledger => ledger.push({...START, role: 'qa-other', session: 'kadan-qa-other', panePid: '900', t: later})});
+  other.tick();
+  assert.deepEqual(other.keys(), ['key:Enter']);
 });

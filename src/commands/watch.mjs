@@ -150,8 +150,9 @@ export function watchMailHold(role,{selectedFloor=floor,readStart=lastStartFor,t
 // verify(screen): 지금 화면이 감시 순회가 본 그 멈춤(빈 입력창 바로 위 멈춤 줄·선택 창 아님·일하는 중 아님)인지. 못 읽은 화면은 거짓이다.
 // cycle: {generation(세대 열쇠), snapshot(감시 순회가 화면을 관찰할 때 쓴 원장 길이), verifyEnter(screen)}.
 // hold는 원장에 시도 줄을 쓰기 전에 보는 일시 보류다: 세대 변경·화면 변경·사람 입력(슈퍼감독 2분, 그 밖 30초).
-// send는 붙여넣기 바로 앞에서 세대·생존·PID와 화면을 다시 확인하고, 붙여넣은 뒤 Enter 직전에 화면을 한 번 더 본다(verifyEnter):
-// 그 1초 사이 선택 창·한도 메뉴가 떴거나 입력창 위 글이 바뀌었으면 Enter를 누르지 않고 실패로 끝낸다(본문은 입력창에 남는다).
+// send는 붙여넣기 바로 앞에서 세대·생존·PID와 화면을 다시 확인하고, 붙여넣은 뒤 Enter 직전에 세대와 화면을 한 번 더 본다(verifyEnter):
+// 그 1초 사이 세대가 바뀌었거나 선택 창·한도 메뉴·활성 한도 바닥글·일하는 표시가 떴거나 입력창 위 글이 바뀌었으면 Enter를 누르지 않고
+// 실패로 끝낸다(본문은 입력창에 남는다).
 // 입력 보호는 강제 차례 없이 늘 지킨다(밀림 횟수도 세지 않는다). 재개 문구는 읽음 확인이 필요 없는 알림으로 보낸다.
 // 비용: 시작 기록은 세대마다 한 번만 원장 배열 전체에서 찾고(known), 그 뒤로는 새로 붙은 줄만 본다. 보류가 몇 시간 이어져도
 // 주기마다 배열 전체를 훑지 않는다. 원장이 10배면 세대당 그 한 번과 실제 전송 때 guardedSend의 훑기만 10배다.
@@ -199,6 +200,10 @@ function autoContinueResumeSender(selectedFloor, readEntries, sendFresh) {
         if (!verify(screenOf(session))) refuse('전송 직전 화면 변경');
         try { assertAlive(selectedFloor, session, expectedPid); } catch (error) { refuse(error.message); }
         return selectedFloor.send(target, body, {...options, beforeEnter: () => {
+          // 붙여넣은 뒤 1초 사이에도 세대가 바뀔 수 있다. 이미 기억한 세대 기준으로 새로 붙은 줄만 본다(못 읽으면 던져 Enter를 보류한다).
+          if (!sameGeneration(startFor(session, cycle), expectedPid)) {
+            throw Object.assign(new Error('Enter 직전 세대 변경'), {code: 'generation-changed-before-enter'});
+          }
           if (cycle.verifyEnter(screenOf(session))) return;
           throw Object.assign(new Error('Enter 직전 화면 변경'), {code: 'screen-changed-before-enter'});
         }});

@@ -9,6 +9,7 @@ import path from 'node:path';
 import {runWatch} from '../src/watch-runner.mjs';
 import {AUTO_CONTINUE_RESUME_KIND, AUTO_CONTINUE_RESUME_OFF, autoContinueStop} from '../src/watch-auto-continue-resume.mjs';
 import {NUDGE_MESSAGE} from '../src/claude-nudge.mjs';
+import {cycleReads} from '../src/watch-reads.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
 import * as A from './fixtures/auto-continue-screens.mjs';
 
@@ -39,7 +40,7 @@ async function simulate({screens = {}, until = 4, resume = 'on', entries = null,
     floor: {name: 'fake', list: () => starts.map(s => ({session: s.session, pid: s.panePid})),
       read: session => (screens[session.slice(6)] ?? (() => IDLE))(minute, sentCount(session.slice(6))), alive: () => true},
     readEntries: () => { if (readFails(minute)) throw new Error('원장 읽기 실패'); return ledger; },
-    readCards: () => cards ?? [card()], readWorks: () => [],
+    readCards: typeof cards === 'function' ? cards : () => cards ?? [card()], readWorks: () => [],
     resume429: (role, text) => keys.push(['resume429', role, text]),
     sendQueueEnter: role => keys.push(['queue-enter', role]),
     sendAlert: (role, message) => sent.push({minute, role, message}),
@@ -242,4 +243,35 @@ test('입력창 잔류: 대기 표시(waiting) 실행도 재개 문구가 입력
   assert.deepEqual(kinds(r.alerts), kinds(before.alerts));
   assert.deepEqual(r.alerts.filter(a => !a.resolved).map(a => a.minute), before.alerts.filter(a => !a.resolved).map(a => a.minute + 1));
   assert.deepEqual(r.resolved(W1), []);
+});
+
+// --- 수정 3라운드(판정표) 재현 시험 ---
+test('일시정지(db7fb573-3 가): 하위 역할을 둔 감독도 맡은 미완료 실행이 모두 hold면 보내지 않는다', async () => {
+  const screens = {[BOSS]: () => A.SUPERVISOR_STOP};
+  const bossCard = extra => card({id: 'task-boss', key: 'qa/task-boss', role: BOSS, activityRole: BOSS, ...extra});
+  const held = await simulate({screens, cards: [card(), bossCard({status: 'hold'})], until: 4});
+  assert.deepEqual([held.sends, held.resumes], [[], []]);
+  // 대조: 같은 감독이 진행 중 실행을 맡았거나 맡은 실행 카드가 없으면 지금처럼 1통.
+  const running = await simulate({screens, cards: [card(), bossCard()], until: 4});
+  const none = await simulate({screens, cards: [card()], until: 4});
+  assert.deepEqual([running.sends.map(s => [s.minute, s.role]), none.sends.map(s => [s.minute, s.role])], [[[0, BOSS]], [[0, BOSS]]]);
+});
+
+test('일시정지(db7fb573-3 나): 주기 앞 카드 읽기 뒤(화면 관찰 때) hold가 걸리면 전송 직전 재확인으로 보내지 않고, 풀리면 1회 보낸다', async () => {
+  // 운영처럼 주기 읽기 묶음(cycleReads)을 끼운다: 카드가 바뀌면 원장 번호가 올라 재확인이 새로 읽는다.
+  let version = 1, status = 'assigned', flipped = false;
+  const reads = cycleReads({readEntries: () => [], readCards: () => [card({status})], version: () => version});
+  const setStatus = next => { status = next; version += 1; };
+  const r = await simulate({cards: reads.readCards, until: 6, screens: {[W1]: minute => {
+    if (!flipped) { flipped = true; setStatus('hold'); }       // 첫 주기: 카드 읽기 뒤, 화면 관찰 시점에 hold
+    if (minute === 3 && status === 'hold') setStatus('assigned');   // 3분 주기의 관찰 때 풀린다 → 그 주기 요약은 아직 hold
+    return A.WORKER_STOP;
+  }}});
+  assert.deepEqual(r.sends.map(s => [s.minute, s.role]), [[4, W1]]);
+  assert.deepEqual(r.resumes.map(row => [row.minute, row.phase ?? row.result]), [[4, 'attempt'], [4, 'sent']]);
+  // 카드 요약을 못 읽으면 보내지 않는다(기록 없음).
+  let calls = 0;
+  const unreadable = await simulate({until: 1, screens: {[W1]: () => A.WORKER_STOP},
+    cards: () => { calls += 1; if (calls > 1) throw new Error('카드 읽기 실패'); return [card()]; }});
+  assert.deepEqual([unreadable.sends, unreadable.resumes], [[], []]);
 });

@@ -84,27 +84,36 @@ export function autoContinueStop(screen) {
   return { line: found.line, fingerprint: fingerprintAbove(lines, composer) };
 }
 
+// 입력창 덩어리(`❯` 줄부터 아래 가로선 앞까지)를 빈 입력창 한 줄로 바꾼 화면.
+function withEmptyComposer(lines, composer) {
+  let end = composer + 1;
+  while (end < lines.length && !isRule(lines[end])) end++;
+  if (end === lines.length) end = composer + 1; // 아래 가로선을 못 찾으면 `❯` 줄만 입력창으로 본다
+  return [...lines.slice(0, composer), "❯ ", ...lines.slice(end)].join("\n");
+}
+
 // 입력창에 글자가 남은 화면: 입력창만 비워 보면 재개 대상 멈춤인가. 맞으면 { line, fingerprint, cleared(입력창을 비운 화면) }.
 export function stopUnderDraft(screen) {
   if (typeof screen !== "string") return null;
   const lines = screen.split("\n");
   const composer = composerAt(lines);
   if (composer < 0 || EMPTY_COMPOSER.test(lines[composer])) return null;
-  let end = composer + 1;
-  while (end < lines.length && !isRule(lines[end])) end++;
-  if (end === lines.length) end = composer + 1; // 아래 가로선을 못 찾으면 `❯` 줄만 입력창으로 본다
-  const cleared = [...lines.slice(0, composer), "❯ ", ...lines.slice(end)].join("\n");
+  const cleared = withEmptyComposer(lines, composer);
   const stop = autoContinueStop(cleared);
   return stop ? { ...stop, cleared } : null;
 }
 
 // Enter 직전 확인(이 자동 경로만): 붙여넣은 뒤 화면에 선택 창·한도 메뉴가 없고 입력창 위 글이 보낸 그 멈춤 그대로인가.
 // 붙여넣은 글이 입력창에 어떻게 그려지는지(한 줄·여러 줄·자리표)에는 기대지 않는다. 못 읽은 화면·입력창 없음은 거짓이다.
+// 처음 판정이 막는 두 상태도 그 사이 새로 보이면 거짓이다: 일하는 표시, 실제 한도 바닥글 2줄 짝(바닥글 판독기는 빈 입력창만
+// 읽으므로 붙여넣은 글을 비운 화면으로도 본다). 처음 판정 전체를 다시 요구하지는 않는다(붙여넣은 글의 꼴에 기대지 않기 위해서다).
 export function enterSafe(screen, fingerprint) {
   if (typeof screen !== "string" || choiceDialog(screen) || claudeLimitMenu(screen) || hasLimitMenuText(screen)) return false;
+  if (readStatusLine(screen).kind === "working") return false;
   const lines = screen.split("\n");
   const composer = composerAt(lines);
-  return composer >= 0 && fingerprintAbove(lines, composer) === fingerprint;
+  if (composer < 0 || fingerprintAbove(lines, composer) !== fingerprint) return false;
+  return !claudeLimitFooter(screen) && !claudeLimitFooter(withEmptyComposer(lines, composer));
 }
 
 const rowAt = (row) => (Number.isFinite(row?.at) ? row.at : Date.parse(row?.t));
@@ -160,8 +169,9 @@ export class AutoContinueResume {
 
   // observations: 이번 순회에 읽은 화면(collectRoles). entries: 이번 순회가 이미 읽은 원장 배열(거르지 않은 것).
   // blocked: 이번 주기에 다른 재개 신호·선택 창이 걸린 세션과 일시정지(hold) 카드만 맡은 역할의 세션. autoAllowed: 정기 대조 보류 중이면 false.
+  // pausedNow(role): 보내기로 정한 세션만, 시도 줄을 쓰기 직전에 그 역할이 지금 일시정지인지 다시 묻는다(관찰 뒤 걸린 hold).
   // 반환: 이번 주기에 재개 문구를 보낸 세션 집합. this.drafts에는 재개 문구가 입력창에 남은 세션의 경보 판정용 화면이 남는다.
-  tick({ observations, entries = [], now, blocked = new Set(), autoAllowed = true }) {
+  tick({ observations, entries = [], now, blocked = new Set(), autoAllowed = true, pausedNow = null }) {
     const sent = new Set();
     this.drafts = new Map();
     // 비서(이름 또는 시작 프로필)는 대상이 아니다. 프로필 표는 처음 보는 세대가 있을 때만, 주기당 한 번 만든다.
@@ -212,6 +222,10 @@ export class AutoContinueResume {
       try { held = this.sender.hold(seen.role, seen.pid, verify, cycle); } catch (error) { held = reasonOf(error); }
       // 사람이 입력 중이거나 화면이 그새 바뀌었다: 원장 기록 없이 넘기고 다음 주기에 다시 본다(감시 출력에만 이유를 남긴다).
       if (held) { this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: 이번 주기 보류(${held})`); continue; }
+      // 관찰 뒤 사람이 이 역할을 일시정지했을 수 있다. 확인하지 못해도 보내지 않는다. 기록 없이 넘겨, 풀린 주기에 다시 본다.
+      let paused = false;
+      try { paused = pausedNow ? pausedNow(seen.role) : false; } catch { paused = true; }
+      if (paused) { this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: 이번 주기 보류(hold)`); continue; }
       // 시도 줄을 먼저 쓴다. 못 쓰면 보내지 않는다(기록 없는 전송은 다음 주기·재시작 뒤 중복 전송이 된다).
       try { this.write({ ...base, phase: "attempt" }); }
       catch (error) { this.print(`[watch] 자동 계속 멈춤 재개 기록 실패(보내지 않음): ${error.message}`); continue; }
