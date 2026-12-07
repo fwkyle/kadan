@@ -17,6 +17,34 @@ const views=new Set(['received','sent','to-reply','waiting']);
 const canAct=(by,role)=>by===role||isUserActor(by);
 // 우편함 계산에 필요한 줄만 읽는다(결과는 readMailboxLedger와 같다. src/ledger.mjs 좁은 읽기).
 export const readMailboxEntries=home=>ledger.readMailboxLedgerNarrow(home);
+// 감시기의 창 안내는 약속이 아니라 조건이다(watch-mail.mjs): 시작 기록과 같은 PID의 세션, 입력 보호,
+// 비서 앞은 이전 세대가 아닌 우편만. 사용자 앞은 안내가 없다.
+export const watchPath=role=>`감시기는 ${role}의 현재 세션(시작 기록과 같은 프로세스)이 확인되고 `+
+ `입력이 안전할 때 ${role===SECRETARY?'이전 세대가 아닌 ':''}미확인 우편을 안내합니다.`;
+// 저장 영수증의 쉬운 말 설명. wake: not-connected가 '받는 쪽 끊김'으로 읽혀 잘못 보고됐다(2026-12-07).
+// 영수증에만 싣고 원장에는 쓰지 않는다. 이 모듈은 바닥을 보지 않는다.
+// sessionState는 부르는 CLI가 바닥에서 확인한 값('present'|'missing'|'unknown')이고, 확인하지 않았으면 없다.
+export function storedNote(role,{linked=false,sessionState}={}){
+ if(isUserActor(role)){
+  return `${role} 우편함에 저장됨. 사용자 앞 우편은 원래 저장만 합니다(끊김 아님). `+
+   `창 안내는 없고 대시보드 우편함이나 kadan inbox --role ${role}에서 읽습니다.`;
+ }
+ const secretary=role===SECRETARY;
+ const closed=linked&&secretary?' 연결 업무가 보류·종료면 창 안내는 생략됩니다.':'';
+ const meaning=' wake: not-connected는 창에 바로 넣지 않았다는 뜻일 뿐 받는 쪽이 끊겼다는 뜻이 아닙니다.';
+ if(sessionState==='missing'&&secretary){
+  return `받는 역할 세션 없음(${role}) — 우편함에 저장만 됨. 같은 대화를 잇는 시작·--inherit-mail·이 이름의 `+
+   `첫 시작이면 기본 목록에, 그 밖의 새 대화면 이전 세대 목록(kadan inbox --role ${role} --previous-generations)에 `+
+   `보입니다. ${watchPath(role)}${closed}`;
+ }
+ if(sessionState==='missing'){
+  return `받는 역할 세션 없음(${role}) — 우편함에 보관됨. ${watchPath(role)} 저장은 착수·완료가 아닙니다.`;
+ }
+ if(sessionState==='unknown'){
+  return `세션 상태 확인 못 함(${role}) — 우편함에 저장은 됨. ${watchPath(role)}${secretary?meaning:''}${closed}`;
+ }
+ return `${role} 우편함에 저장됨. ${watchPath(role)}${meaning}${closed}`;
+}
 export {mailboxLetters} from './mailbox-state.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 
@@ -26,13 +54,18 @@ export class Mailbox {
   this.home=home;this.role=role;
  }
  send(options){
-  const {by,message,category='report',replyTo,workKey,executionKey,expectReply=false,replyFinal=false,sourceKey}=options;
+  const {by,message,category='report',replyTo,workKey,executionKey,expectReply=false,replyFinal=false,sourceKey,
+   sessionState}=options;
   assertWritable(this.home);
   // 같은 sourceKey(예: 디코 글 id)의 우편이 이미 이 수신자에게 있으면 새로 만들지 않고 그 우편을 돌려준다(저장 뒤 죽음→재시작 중복 방지).
   if(sourceKey!==undefined){
    if(typeof sourceKey!=='string'||!sourceKey.trim())throw new Error('sourceKey는 비어 있지 않은 문자열이어야 합니다');
    const hit=ledger.findMailBySourceKey(this.home,this.role,sourceKey);
-   if(hit)return {mailId:hit.mailId,recipient:this.role,currentRecipient:this.role,status:'stored',wake:'not-connected',duplicate:true};
+   if(hit){
+    const note=storedNote(this.role,{linked:Boolean(hit.workKey||hit.executionKey),sessionState});
+    return {mailId:hit.mailId,recipient:this.role,currentRecipient:this.role,
+     status:'stored',wake:'not-connected',note,duplicate:true};
+   }
   }
   if(!categories.has(category))throw new Error('공식 우편 종류는 request/decision/report만 지원합니다');
   if(typeof by!=='string'||!by.trim())throw new Error('보낸 역할 필요');
@@ -58,7 +91,7 @@ export class Mailbox {
   assertWritable(this.home);
   return storageTransaction(this.home,()=>this.#store({by,message,category},{}));
  }
- #store({by,message:body,category='report',sourceKey,workKey},context){
+ #store({by,message:body,category='report',sourceKey,workKey,sessionState},context){
   assertWritable(this.home);
   const message=mailHeaderLine({by,role:this.role,workKey:context.workKey??workKey})+body;
   const digest=createHash('sha256').update(message).digest('hex'),mailId=randomUUID(),dir=path.join(this.home,'mail');
@@ -68,7 +101,9 @@ export class Mailbox {
   else fs.writeFileSync(file,message,{mode:0o600,flag:'wx'});
   const {currentRecipient,...connection}=context;
   ledger.appendLedger({kind:'send',transport:'mailbox',role:this.role,by,mailId,mailKind:category,header:true,digest,bytes:Buffer.byteLength(body),...mailRuleField(),...(sourceKey!==undefined?{sourceKey}:{}),...connection},this.home);
-  return {mailId,recipient:currentRecipient||this.role,currentRecipient:currentRecipient||this.role,status:'stored',wake:'not-connected'};
+  const recipient=currentRecipient||this.role;
+  const note=storedNote(recipient,{linked:Boolean(connection.workKey||connection.executionKey),sessionState});
+  return {mailId,recipient,currentRecipient:recipient,status:'stored',wake:'not-connected',note};
  }
  // 기본 받은 편지 목록은 이전 세대 미확인을 빼고, previousGenerations=true면 그것만 보인다(읽음 기록은 가능).
  // entries: 이미 읽은 우편함 조회를 다시 쓸 때만 준다(read가 받은·보낸 목록을 한 번의 읽기로 만든다).
