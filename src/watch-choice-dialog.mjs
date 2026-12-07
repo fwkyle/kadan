@@ -31,6 +31,8 @@ const CLAUDE = /^(?:kadan-)?claude$/iu;
 
 const alertId = (session, kind, fingerprint) => `choice-dialog:${session}:${kind}:${fingerprint}`;
 const generationOf = (seen) => `${seen.startedAt ?? ""}:${seen.pid ?? ""}`;
+// 원장 줄의 시각: 문자열이고 읽히는 것만 쓴다(숫자·객체·null·빈 글·못 읽는 글은 NaN = 모름이라 같은 쌍을 막는다).
+const ledgerTime = (t) => (typeof t === "string" ? Date.parse(t) : NaN);
 const pairOf = (from, to) => (typeof from === "string" && from && typeof to === "string" && to ? { from, to } : { from: null, to: null });
 
 // 안 A(2026-12-02 슈퍼감독 정책): 같은 세대라도 직전 결과가 accepted이고, 새로 뜬 계정 창의 (from, to)가
@@ -38,19 +40,20 @@ const pairOf = (from, to) => (typeof from === "string" && from && typeof to === 
 // 12-03 보강: `failed`·`result-unconfirmed`("누른 뒤 입력창이 돌아온 것을 확인 못 함")는 실패가 아니라 "모름"이라 accepted와 같이 본다
 // (키는 끝까지 갔고, 화면이 곧바로 일로 넘어가 확인만 못 했을 수 있다). 원장 모양은 그대로이고 reason으로만 연다.
 // 그 밖의 failed(enter-ignored·prompt-remains 등)·skipped·interrupted(시도 줄만 남음)·from/to 없는 옛 기록은 차단한다.
-// 12-07 보강(같은 쌍 재허용): 같은 (from, to)도 직전이 accepted이고, 그 뒤 이 감시기가 "계정 창 없음"을 본 다음 새로 뜬 창(처음 보인 시각 A)이
-// accepted 시각 T보다 SAME_PAIR_GAP_MS 이상 늦을 때만 1회 허용한다(중간 전환이 그 세션 기록에 안 남아 며칠 뒤 같은 쌍이 다시 뜬 경우).
-// 복사가 먹지 않아 창이 곧바로 다시 뜨는 고리는 A − T가 짧아 그대로 막힌다. T·A 중 하나라도 모르면 막는다.
+// 12-07 보강(같은 쌍 재허용): 같은 (from, to)도 직전이 accepted(시각 T)이고, 이 등장 직전에 이 감시기가 "계정 창 없음"을 마지막으로 본
+// 시각 C가 T보다 SAME_PAIR_GAP_MS 이상 늦을 때만 1회 허용한다(중간 전환이 그 세션 기록에 안 남아 며칠 뒤 같은 쌍이 다시 뜬 경우).
+// 창은 C와 처음 읽은 시각 사이 어느 때든 떴을 수 있어(잠든 공백·원장/카드 조회 실패로 건너뛴 순회) 가장 이른 가능 시각 C로 비교한다.
+// 복사가 먹지 않아 창이 곧바로 다시 뜨는 고리는 C − T가 짧아 그대로 막힌다. T·C 중 하나라도 모르면 막는다.
 export const SAME_PAIR_GAP_MS = 60 * 60_000;
 const pressedOrUnknown = (outcome) => outcome?.result === "accepted"
   || (outcome?.result === "failed" && outcome.reason === "result-unconfirmed");
-// 반환: null(차단) · "other"(다른 쌍 재허용) · "same"(같은 쌍 재허용). openedAt: 이 창을 처음 본 시각(모르면 null).
-function accountPairGate(outcome, account, openedAt) {
+// 반환: null(차단) · "other"(다른 쌍 재허용) · "same"(같은 쌍 재허용). clearedAt: 이 등장 직전 "창 없음"을 마지막으로 본 시각(모르면 null).
+function accountPairGate(outcome, account, clearedAt) {
   if (!pressedOrUnknown(outcome) || !outcome.from || !outcome.to) return null;
   const next = pairOf(account?.started, account?.now);
   if (!next.from) return null;
   if (outcome.from !== next.from || outcome.to !== next.to) return "other";
-  const gap = Number.isFinite(openedAt) && Number.isFinite(outcome.at) ? openedAt - outcome.at : NaN;
+  const gap = Number.isFinite(clearedAt) && Number.isFinite(outcome.at) ? clearedAt - outcome.at : NaN;
   return outcome.result === "accepted" && gap >= SAME_PAIR_GAP_MS ? "same" : null;
 }
 
@@ -88,7 +91,7 @@ export class ChoiceDialogWatch {
     this.states = new Map();   // session → { fingerprint, cycles }
     this.attempts = new Map(); // session → { generation, outcome }
     this.scanned = new Map();  // session → 원장에서 그 세대의 기록을 이미 찾아본 세대(없었다)
-    this.windows = new Map();  // session → { generation, shown, openedAt }: 계정 창을 이 감시기가 새로 뜬 것으로 봤는지(세션당 작은 값)
+    this.windows = new Map();  // session → { generation, shown, clearedAt }: 마지막 "계정 창 없음" 관찰 시각(세션당 작은 값)
   }
 
   // 감시기 재시작: 열려 있던 일반 선택 창 경보는 이미 CHOICE_DIALOG_CYCLES 주기를 채운 것이다. 이어 두지 않으면 첫 주기에 해소로 닫히고
@@ -103,7 +106,7 @@ export class ChoiceDialogWatch {
   // 세대당 1회(단, 직전 accepted·result-unconfirmed 뒤 다른 (from, to) 전환은 1회 재허용, 직전 accepted와 같은 (from, to)는 새로 뜬 창이
   // accepted 뒤 SAME_PAIR_GAP_MS 이상일 때만 재허용; 그 밖의 failed·skipped·interrupted는 차단).
   // 결과를 돌려준다: null(자동 선택 대상이 아님·이번 주기에 못 함 — 세대를 쓰지 않는다) 또는 { result, reason }.
-  async copyOnce(session, seen, { entries, autoAllowed, dialog = null, openedAt = null }) {
+  async copyOnce(session, seen, { entries, autoAllowed, dialog = null, clearedAt = null }) {
     const generation = generationOf(seen);
     // 알림·경보에는 계정 주소(from/to)를 싣지 않으므로 result·reason만 돌려준다.
     const again = (outcome) => (outcome.result === "accepted"
@@ -122,14 +125,14 @@ export class ChoiceDialogWatch {
           && e.startedAt === (seen.startedAt ?? null) && String(e.pid) === String(seen.pid));
         if (prior) {
           const outcome = prior.result
-            ? { result: prior.result, reason: prior.reason, ...pairOf(prior.from, prior.to), at: Date.parse(prior.t) }
+            ? { result: prior.result, reason: prior.reason, ...pairOf(prior.from, prior.to), at: ledgerTime(prior.t) }
             : { result: "failed", reason: "interrupted", from: null, to: null };
           prev = { generation, outcome };
           this.attempts.set(session, prev);
         }
       }
     }
-    const gate = prev ? accountPairGate(prev.outcome, dialog?.account, openedAt) : null;
+    const gate = prev ? accountPairGate(prev.outcome, dialog?.account, clearedAt) : null;
     if (prev && !gate) return again(prev.outcome);
     if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;
     if (!autoAllowed) return null;
@@ -173,18 +176,17 @@ export class ChoiceDialogWatch {
     return { result: outcome.result, reason: outcome.reason };
   }
 
-  // 계정 창이 "새로 떴는지" 가리는 메모리 상태. 이 감시기가 그 세션을 살아 있고·화면을 읽었고·계정 창 흔적이 전혀 없는 상태로 본 다음에
-  // 창이 처음 보인 시각만 openedAt이다. 세션이 관찰에서 빠진 주기·화면을 못 읽은 주기·PID가 다른 주기·다른 선택 창은 "없음"이 아니다 —
-  // 상태를 지워 그 뒤 처음 보인 창의 시각은 모름(null)이 된다(감시기 재시작 전부터 떠 있던 창일 수 있어 막는다).
+  // 계정 창이 "새로 떴는지" 가리는 메모리 상태. 이 감시기가 그 세션을 살아 있고·화면을 읽었고·계정 창 흔적이 전혀 없는 상태로 본
+  // 마지막 시각 clearedAt만 둔다. 창은 그 시각과 처음 읽은 시각 사이 어느 때든 떴을 수 있으므로 비교는 clearedAt으로 한다.
+  // 세션이 관찰에서 빠진 주기·화면을 못 읽은 주기·PID가 다른 주기·다른 선택 창은 상태를 지워 clearedAt이 모름(null)이 된다.
+  // 순회 자체를 건너뛴 경우(잠든 공백·원장/카드 조회 실패)는 tick이 불리지 않아 상태가 그대로이고, clearedAt은 공백 앞의 시각으로 남는다.
   trackWindow(session, seen, dialog) {
     const generation = generationOf(seen);
+    const before = this.windows.get(session)?.generation === generation ? this.windows.get(session) : null;
     if (dialog?.kind === "account") {
-      const before = this.windows.get(session);
-      if (before?.generation === generation && before.shown) return;
-      const sameGeneration = before?.generation === generation;
-      this.windows.set(session, { generation, shown: true, openedAt: sameGeneration ? this.now() : null });
+      if (!before?.shown) this.windows.set(session, { generation, shown: true, clearedAt: before?.clearedAt ?? null });
     } else if (!dialog && noDialogTrace(seen.screen)) {
-      this.windows.set(session, { generation, shown: false, openedAt: null });
+      this.windows.set(session, { generation, shown: false, clearedAt: this.now() });
     } else this.windows.delete(session);
   }
 
@@ -223,7 +225,7 @@ export class ChoiceDialogWatch {
     }
     // 계정 창: 역할마다 따로 누른다(창이 서로 달라 함께 기다려도 된다 — 한 주기가 역할 수만큼 길어지지 않는다).
     const outcomes = await Promise.all(accounts.map(({ session, seen, dialog }) => this.copyOnce(session, seen,
-      { entries, autoAllowed, dialog, openedAt: this.windows.get(session)?.openedAt ?? null })));
+      { entries, autoAllowed, dialog, clearedAt: this.windows.get(session)?.clearedAt ?? null })));
     const stuck = [], reasons = [];
     accounts.forEach(({ session, seen, dialog, userOnly }, i) => {
       const copy = outcomes[i];

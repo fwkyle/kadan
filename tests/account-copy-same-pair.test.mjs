@@ -98,34 +98,44 @@ test('P2·P3 accepted(T) 뒤 5분에 같은 쌍이 다시 뜨면 막고, 그 창
   assert.equal(r.done().length, 1);
 });
 
-test('P4·P5 accepted(T) 뒤 창 없음을 보고 T+61분에 같은 쌍이 뜨면 다시 누르고, 곧바로 다시 뜬 같은 쌍은 막는다', async () => {
+test('P4·P5 accepted(T) 뒤 T+61분까지 창 없음을 보고 다음 주기에 같은 쌍이 뜨면 다시 누르고, 곧바로 다시 뜬 같은 쌍은 막는다', async () => {
   const r = rig();
   await r.tickAt(0);
   await r.tickAt(1, 'idle');
+  await r.tickAt(61, 'idle');
   r.claude.show();
-  assert.deepEqual((await r.tickAt(61)).alerts, []);
+  assert.deepEqual((await r.tickAt(62)).alerts, []);
   assert.equal(r.claude.keys.length, 10);
   assert.deepEqual(r.done().map(e => e.result), ['accepted', 'accepted']);
-  // P5: T2=61분. 창 없음 뒤 5분 만에 같은 쌍이 다시 뜬다(복사가 먹지 않는 고리).
-  await r.tickAt(62, 'idle');
+  // P5: T2=62분. 창 없음 뒤 4분 만에 같은 쌍이 다시 뜬다(복사가 먹지 않는 고리).
+  await r.tickAt(63, 'idle');
   r.claude.show();
-  assert.equal(reasonOf(await r.tickAt(66)), 'already-attempted');
+  assert.equal(reasonOf(await r.tickAt(67)), 'already-attempted');
   assert.equal(r.claude.keys.length, 10);
-  // T2 기준으로 다시 간격이 차면 또 1회 다시 허용된다("조건에 맞는 등장 하나에 한 번").
-  await r.tickAt(67, 'idle');
+  // T2 기준으로 창 없음(C)이 60분 이상 늦으면 또 1회 다시 허용된다("조건에 맞는 등장 하나에 한 번").
+  await r.tickAt(62 + 60, 'idle');
   r.claude.show();
-  assert.deepEqual((await r.tickAt(61 + 60)).alerts, []);
+  assert.deepEqual((await r.tickAt(62 + 61)).alerts, []);
   assert.equal(r.claude.keys.length, 15);
 });
 
-test('간격 경계: 정확히 GAP이면 허용하고 1ms 모자라면 막는다', async () => {
-  for (const [offset, keys] of [[GAP, 10], [GAP - 1, 5]]) {
+test('P4b accepted(T) 뒤 창 없음이 T+59분이 마지막이면 T+61분에 뜬 같은 쌍도 막는다', async () => {
+  const r = rig();
+  await r.tickAt(0);
+  await r.tickAt(59, 'idle');
+  r.claude.show();
+  assert.equal(reasonOf(await r.tickAt(61)), 'already-attempted');
+  assert.equal(r.claude.keys.length, 5);
+});
+
+test('간격 경계: 창 없음(C)이 T로부터 정확히 GAP이면 허용하고 1ms 모자라면 막는다', async () => {
+  for (const [cleared, keys] of [[GAP, 10], [GAP - 1, 5]]) {
     const r = rig();
     await r.tickAt(0);
-    await r.tickAt(1, 'idle');
+    await r.tickMs(cleared, 'idle');
     r.claude.show();
-    await r.tickMs(offset);
-    assert.equal(r.claude.keys.length, keys, `offset ${offset}`);
+    await r.tickMs(cleared + 1);
+    assert.equal(r.claude.keys.length, keys, `C = T + ${cleared}ms`);
   }
 });
 
@@ -247,4 +257,53 @@ test('P15 슈퍼감독·비서(userOnly) 역할: 묶음에 사유가 붙고 역�
   assert.deepEqual(out.alerts[0].dialogReasons, {[ROLE]: 'already-attempted'});
   assert.match(formatAlertBody(out.alerts[0]), /qa-worker\(이 세션에서 이미 한 번 자동 선택함\)/u);
   assert.deepEqual(r.claude.keys, []);
+});
+
+test('P20 원장 복원 시각(t)이 문자열이 아니거나 못 읽히면 모름이라 막고, 던지지 않고 순회를 계속한다', async () => {
+  const old = stamp(epoch - FOUR_DAYS);
+  const bad = [['숫자 0', 0], ['객체', {toString: null}], ['null', null], ['빈 문자열', ''],
+    ['못 읽는 문자열', '어제'], ['없음', undefined]];
+  for (const [name, t] of bad) {
+    const seed = accepted(epoch - FOUR_DAYS).map(e => ({...e, t}));
+    const r = rig({seed});
+    await r.tickAt(0, 'idle');
+    r.claude.show();
+    const out = await r.tickAt(1);
+    assert.equal(reasonOf(out), 'already-attempted', name);
+    assert.deepEqual(r.claude.keys, [], name);
+    await r.tickAt(2);
+  }
+  // 대조: 읽히는 문자열이면 같은 흐름에서 누른다.
+  const ok = rig({seed: accepted(epoch - FOUR_DAYS).map(e => ({...e, t: old}))});
+  await ok.tickAt(0, 'idle');
+  ok.claude.show();
+  await ok.tickAt(1);
+  assert.equal(ok.claude.keys.length, 5);
+});
+
+test('P21 복원한 묶음 경보를 바로 서식 함수에 넣어도 묶음 문구가 나온다(새 행은 사유 묶음, 옛 행은 옛 문구)', () => {
+  const row = {kind: 'alert', id: ACCOUNT_USER_ALERT_ID, alertKind: '선택창', level: 'AMBER',
+    dialogRoles: ['b', 'a'], recipient: '@user', delivered: true, t: stamp(epoch)};
+  const oldText = formatAlertBody(seedAlertState([row]).active[0]);
+  assert.equal(oldText, 'Claude 계정 창에서 멈춘 역할 2개: b, a — 자동 선택이 꺼져 있거나 되지 않았다. '
+    + '각 창에서 직접 고른다(kadan attach <역할>)');
+  const newText = formatAlertBody(seedAlertState([{...row, dialogReasons: {a: 'switch-off'}}]).active[0]);
+  assert.match(newText, /^Claude 계정 창에서 멈춘 역할 2개: b\(자동 선택 안 함\) · a\(자동 선택 꺼짐\(account-copy\.off\)\) — /u);
+  assert.doesNotMatch(`${oldText}${newText}`, /선택 창에서 사람 선택 대기/u);
+});
+
+test('P22 사유 칸·역할별 경보의 사유가 표에 없는 글이면 원문(가짜 주소 포함)을 싣지 않고 고정 글을 쓴다', () => {
+  const address = 'qa-person@example.invalid';
+  const bundle = {id: ACCOUNT_USER_ALERT_ID, kind: '선택창', level: 'AMBER', dialog: 'account-user',
+    dialogRoles: ['a', 'b', 'c'],
+    dialogReasons: {a: address, b: 'constructor', c: '__proto__'}};
+  const text = formatAlertBody(bundle);
+  assert.equal(text, 'Claude 계정 창에서 멈춘 역할 3개: a, b, c(알 수 없는 사유) — 각 창에서 직접 고른다(kadan attach <역할>)');
+  assert.doesNotMatch(text, /qa-person|example/u);
+  const perRole = {id: 'choice-dialog:kadan-a:account:x', kind: '선택창', level: 'AMBER', role: 'a', session: 'kadan-a',
+    dialog: 'account',
+    line: 'This session belongs to another account', copy: {result: 'skipped', reason: address}};
+  const own = formatAlertBody(perRole);
+  assert.match(own, /자동 선택 안 함: 알 수 없는 사유/u);
+  assert.doesNotMatch(own, /qa-person|example/u);
 });

@@ -6,6 +6,7 @@ import { phraseAction, phraseOfLine, parseResetInMs, resumeHint } from "./watch-
 import { idleCountsText, idleOwnText, idleRegisterHint, idleTurnHint, buildIdleNudge } from "./watch-supervisor.mjs";
 import { ocxAlertLine } from "./ocx-refresh.mjs";
 import { WATCH_ALERT_FOOTER } from "./watch-notice-format.mjs";
+import { ACCOUNT_USER_ALERT_ID } from "./watch-choice-dialog.mjs";
 
 export function clockTime(at) {
   const date = new Date(at);
@@ -138,9 +139,12 @@ const ACCOUNT_COPY_REASONS = {
   "unverified-key": "키 전송이 화면 확인을 거치지 않음",
   "pane-dead": "누른 뒤 세션이 끝남",
 };
+// 표에 있는 사유만 그 문구로 싣는다. 표에 없는 글(원장에 잘못 저장된 사유 등)은 원문을 싣지 않고 고정 글로 바꾼다 — 계정 주소가 섞여 있어도 본문에 안 나온다.
+const accountCopyWhy = (reason) => (typeof reason === "string" && Object.hasOwn(ACCOUNT_COPY_REASONS, reason)
+  ? ACCOUNT_COPY_REASONS[reason] : "알 수 없는 사유");
 function accountCopyNote(copy) {
   if (!copy) return "자동 선택 안 함";
-  const why = ACCOUNT_COPY_REASONS[copy.reason] ?? copy.reason;
+  const why = accountCopyWhy(copy.reason);
   return copy.result === "failed" ? `자동 선택 실패: ${why} — 더 누르지 않음` : `자동 선택 안 함: ${why}`;
 }
 // 선택 창 경보의 근거 한 줄(formatAlertBody·itemizedAlert 공용).
@@ -164,7 +168,7 @@ function dialogRoleList(alert) {
   const groups = new Map();
   for (const role of shown) {
     const reason = Object.hasOwn(reasons, role) && typeof reasons[role] === "string" ? reasons[role] : null;
-    const why = reason === null ? "자동 선택 안 함" : (ACCOUNT_COPY_REASONS[reason] ?? reason);
+    const why = reason === null ? "자동 선택 안 함" : accountCopyWhy(reason);
     groups.set(why, [...(groups.get(why) ?? []), role]);
   }
   const text = [...groups].map(([why, names]) => `${names.join(", ")}(${why})`).join(" · ") + more;
@@ -393,7 +397,9 @@ export function seedAlertState(entries) {
       ...(e.judgeNotify ? {judgeNotify:true} : {}),
       ...(e.signals !== undefined ? {signals:e.signals,text:e.text,...(e.since!==undefined?{since:e.since}:{})} : {}),
       ...(e.holdCode !== undefined ? {holdCode:e.holdCode} : {}),   // 알림밀림 사유(재시작 뒤에도 사유 변화 판정이 같도록)
-      ...(e.dialogRoles ? {dialogRoles:e.dialogRoles} : {}),         // 계정 창 사용자 묶음(재시작 뒤 같은 역할로 다시 알리지 않게)
+      // 계정 창 사용자 묶음(재시작 뒤 같은 역할로 다시 알리지 않게). 종류는 저장 칸이 아니라 id로 채운다 — 옛 행에서도 묶음 문구가 나온다.
+      ...(e.id === ACCOUNT_USER_ALERT_ID ? {dialog:"account-user"} : {}),
+      ...(e.dialogRoles ? {dialogRoles:e.dialogRoles} : {}),
       ...(e.dialogReasons ? {dialogReasons:e.dialogReasons} : {}),   // 역할별 사유(옛 행에는 없다 — 없으면 옛 문구)
     });
     if (e.delivered && e.recipient) recipients.set(e.id, e.recipient);
