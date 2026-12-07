@@ -3,20 +3,25 @@
 // 감시기가 이 창 하나에 한해 그 선택을 대신 누른다. 폴더 신뢰 창 자동 통과(src/trust-accept.mjs, #418)와 같은 모양이다:
 // 조건이 하나라도 어긋나면 키를 더 보내지 않고 멈추며, 결과는 원장 `account-copy` 사건으로 남는다.
 //
-// 이 선택은 대화 기록과 Claude가 읽은 파일을 새 계정에 공유한다(2단계 확인 창의 문구). 끄기: `$KADAN_HOME/account-copy.off`.
+// 고르는 줄(kyle 결정 2026-12-07 "방향 전환을 영구 저장 -> 이걸로해"): 4번째 `Continue, and don't ask again for <처음> → <지금>`이
+// 있으면 4번째(대화를 복사하지 않고 원래 대화를 새 계정으로 이어 가며 그 방향을 저장 — 그 방향의 창은 다시 뜨지 않는다),
+// 없으면 `Copy to <지금> and continue`(새 계정에 사본, 원본은 처음 계정에 남는다).
+// 어느 쪽이든 대화 기록과 Claude가 읽은 파일이 새 계정에 공유된다(2단계 확인 창의 문구). 끄기: `$KADAN_HOME/account-copy.off`.
+// 이미 저장된 방향은 창이 뜨지 않으므로 끄기 파일의 영향 밖이다.
 // 다른 선택 창(승인·권한·일반 선택)에는 쓰지 않는다 — 그쪽은 알림만이다(src/watch-choice-dialog.mjs).
 //
 // 절차(창 모양 근거는 src/choice-dialog.mjs):
 //  1단계 계정 창: 선택 목록에서 `Copy to <X> and continue` 줄이 정확히 하나이고 X가 같은 창의 `Logged in as <Y>`의 Y와 같을 때만.
-//    고를 줄은 ACCOUNT_CHOICE(지금 `copy`)다. 지금 ❯ 줄과 그 줄의 차이만큼 필요한 쪽(위·아래) 화살표를 한 번씩 보내고,
+//    고를 줄은 ACCOUNT_CHOICE(지금 `remember`, 4번째가 없는 창이면 Copy)다. 지금 ❯ 줄과 그 줄의 차이만큼 필요한 쪽(위·아래) 화살표를 한 번씩 보내고,
 //    보낼 때마다 화면을 다시 읽어 ❯가 한 줄 옮겨 갔는지 본다.
 //    ❯가 그 줄에 있는 것을 다시 읽어 확인한 뒤에만 Enter. `Exit Claude Code`·`Change login` 줄에서는 Enter를 보내지 않는다.
-//  2단계 복사 확인 창 `Copy this session to <Y>?`: 제목의 계정이 1단계의 Y와 같고 선택지가 `Continue`·`Go Back` 둘뿐일 때만.
+//  2단계 확인 창 — 4번째를 골랐으면 `Continue this session as <Y>?`(본문에 처음·지금 계정 쌍), Copy면 `Copy this session to <Y>?`:
+//    고른 선택지의 창이고 제목(과 4번째 창 본문)의 계정이 1단계와 같고 선택지가 `Continue`·`Go Back` 둘뿐일 때만.
 //    기본 선택은 `Go Back`이라 ❯를 `Continue`로 옮긴다(위/아래 중 필요한 쪽 1번). `Continue`는 창이 뜬 뒤 0.5초 동안 눌리지 않으므로
 //    (실행 파일의 armAfterMs 500) 창을 처음 본 뒤 그보다 오래 기다리고, ❯가 `Continue`에 있는 것을 다시 읽어 확인한 뒤에만 Enter.
 //    확인 창을 알아보지 못하면(다른 모양·다른 판, 모르는 줄이 낀 창) 넘어간 것으로 치지 않고 failed다 — 그 화면의 모양을 표본으로 남겨 사람이 본다.
 //  끝 확인: 화면 끝에 계정 창·확인 창 제목이 없고(choiceDialog) 화면에 창의 흔적이 한 줄도 없으며, (1) 화면 끝이 정상 입력창(가로선 사이의 ❯)이거나
-//    (2) 화면 끝에 일하는 표시(응답 생성 중, src/watch-status-line.mjs의 readStatusLine)가 있을 때 accepted다 — 복사한 세션이 곧바로 일을 이어 가는 경우.
+//    (2) 화면 끝에 일하는 표시(응답 생성 중, src/watch-status-line.mjs의 readStatusLine)가 있을 때 accepted다 — 넘어간 세션이 곧바로 일을 이어 가는 경우.
 //    (2)는 그 진행 줄이 화면의 마지막 출력 줄(입력창 위, 빈 줄·가로선·제목 줄 제외)일 때만이다 — 아래에 더 새 출력이 있으면 지나간 줄이다.
 //    (2)도 창 제목 검사와 흔적 검사를 먼저 통과해야 한다: 창이 남아 있으면 위쪽 기록에 일하는 표시가 있어도 성공이 아니다. 그 밖의 일부만 남은 화면·모르는 화면은
 //    기다렸다가 끝까지 그대로면 failed다(성공으로 닫지 않는다).
@@ -39,11 +44,11 @@ export const ACCOUNT_COPY_OFF = "account-copy.off";
 // 계정 창에서 고를 선택지: "copy"(`Copy to <X> and continue`) 또는 "remember"(2.1.337의 4번째 `Continue, and don't ask again for …`,
 // 4번째가 없는 창이면 copy). "remember"는 copy에 저장을 더한 것이 아니다(2.1.337 코드): 대화를 복사하지 않고 원래 대화를 새 계정으로
 // 이어 가며, 전역 설정 `approvedAccountMoves`에 그 방향을 저장해 앞으로 그 방향의 창이 아예 뜨지 않는다. 바꾸는 것은 사용자 결정이다.
-export const ACCOUNT_CHOICE = "copy";
+export const ACCOUNT_CHOICE = "remember";
 // 2단계 창의 Continue가 눌리기 시작하는 시간(실행 파일 값 500ms)에 여유를 더한 값. 창을 처음 본 뒤 이만큼 지나야 Enter를 보낸다.
 export const CONFIRM_ARM_MS = 800;
-// 끝 확인에서 입력창·일하는 표시가 돌아오기를 기다리는 횟수와 간격(합 10초). 실제 복사에 걸리는 시간은 재 보지 못했다:
-// 짧으면 성공한 복사를 실패로 알리고(역할마다 헛경보 1통) 길면 순회가 그만큼 늦어진다. 역할별로 함께 기다리므로 순회는 역할 수만큼 길어지지 않는다.
+// 끝 확인에서 입력창·일하는 표시가 돌아오기를 기다리는 횟수와 간격(합 10초). 실제로 넘어가는 데 걸리는 시간은 재 보지 못했다:
+// 짧으면 성공한 선택을 실패로 알리고(역할마다 헛경보 1통) 길면 순회가 그만큼 늦어진다. 역할별로 함께 기다리므로 순회는 역할 수만큼 길어지지 않는다.
 export const DONE_TRIES = 20, DONE_INTERVAL_MS = 500;
 const SCREEN_CHANGED = "KADAN_ACCOUNT_SCREEN_CHANGED";
 
@@ -205,7 +210,7 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
       screens.after = "(입력창이 돌아옴 — 화면 글은 저장하지 않음)";
       return outcome("accepted", acceptedReason);
     }
-    // 복사한 세션이 곧바로 일을 이어 가면 화면은 입력창이 아니라 응답 생성 줄로 넘어간다. 창 제목이 화면 끝에 없음(위 두 검사)과 창의 흔적이
+    // 넘어간 세션이 곧바로 일을 이어 가면 화면은 입력창이 아니라 응답 생성 줄로 넘어간다. 창 제목이 화면 끝에 없음(위 두 검사)과 창의 흔적이
     // 화면 어디에도 없음(noDialogTrace — 입력창 성공과 같은 조건)을 본 뒤에, 화면 끝의 일하는 표시(readStatusLine, 감시가 쓰는 같은 판정)가
     // 있으면 창이 닫히고 일이 이어진 것이다(reason은 입력창 성공과 같다). 그 진행 줄이 화면의 마지막 출력 줄일 때만이다 —
     // readStatusLine은 끝 14줄 안의 아무 진행 줄이나 집으므로, 그 아래에 정지·오류 문구 같은 더 새 출력이 있으면 지나간 줄이다(성공 아님).

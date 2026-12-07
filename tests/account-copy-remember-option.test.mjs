@@ -53,8 +53,9 @@ function claude({options = FOUR, marked = 3, started = S.STARTED, now = S.NOW, a
 }
 const run = (pane, extra = {}) => autoCopyAccount({...pane.deps, ...extra});
 
-test('고를 줄의 기본값은 copy다(4번째는 복사 없이 이어 가고 그 방향을 저장하는 다른 동작)', () => {
-  assert.equal(ACCOUNT_CHOICE, 'copy');
+// kyle 결정(2026-12-07 "방향 전환을 영구 저장")으로 기본값이 copy에서 remember로 바뀌었다.
+test('고를 줄의 기본값은 remember다(4번째: 복사 없이 이어 가고 그 방향을 저장)', () => {
+  assert.equal(ACCOUNT_CHOICE, 'remember');
 });
 
 test('판독: 선택지 3개 옛 창과 4개 새 창 모두 strict, 4번째 줄 번호를 알려 준다', () => {
@@ -85,9 +86,9 @@ test('Q2 4개 창, 커서 4번째, 고를 값 remember: 화살표 없이 Enter �
   assert.deepEqual(pane.entered, [REMEMBER, 'Continue']);
 });
 
-test('Q3 4개 창, 커서 4번째, 기본값(copy): 위 1번으로 Copy → Enter → 복사 확인 창 → Continue → accepted', async () => {
+test('Q3 4개 창, 커서 4번째, 고를 값 copy: 위 1번으로 Copy → Enter → 복사 확인 창 → Continue → accepted', async () => {
   const pane = claude({marked: 3});
-  const result = await run(pane);
+  const result = await run(pane, {choice: 'copy'});
   assert.deepEqual([result.result, result.reason], ['accepted', 'copy-continue']);
   assert.deepEqual(result.keys, ['Up', 'Enter', 'Up', 'Enter']);
   assert.deepEqual(pane.entered, [COPY, 'Continue']);
@@ -149,11 +150,11 @@ test('Q6 선택지 5개·순서 다름·4번째 문구 다름·접힌 4번째 �
 test('Q7 키를 보낸 뒤나 보내기 직전의 화면이 기대와 다르면 screen-changed failed', async () => {
   // 위 화살표 뒤 ❯가 두 줄 올라감.
   const jumped = claude({onKey: (p, name) => { if (name === 'Up' && p.stage === 'account') p.marked = 1; }});
-  const first = await run(jumped);
+  const first = await run(jumped, {choice: 'copy'});
   assert.deepEqual([first.result, first.reason, first.keys], ['failed', 'screen-changed', ['Up']]);
   // 위 화살표 뒤 4번째 줄의 계정이 바뀜(다른 창).
   const swapped = claude({onKey: (p, name) => { if (name === 'Up') p.options = S.accountOptions4({to: '<계정C>'}); }});
-  const second = await run(swapped);
+  const second = await run(swapped, {choice: 'copy'});
   assert.deepEqual([second.result, second.reason, swapped.entered], ['failed', 'screen-changed', []]);
   // 4번째에서 Enter를 보내기 직전에 ❯가 옮겨 감.
   const moved = claude();
@@ -229,17 +230,17 @@ test('Q9 4개 창에서도 같은 쌍 재허용·고리 차단이 그대로다',
     return watch.tick({observations: new Map([['kadan-qa-worker', view]]), entries});
   };
   await tick(0);
-  assert.deepEqual(pane.keys, ['Up', 'Enter', 'Up', 'Enter']);
+  assert.deepEqual(pane.keys, ['Enter', 'Up', 'Enter']);
   await tick(minute, IDLE);
   show();
   const blocked = await tick(5 * minute);
   assert.equal(blocked.alerts.find(a => a.dialog === 'account')?.copy?.reason, 'already-attempted');
-  assert.equal(pane.keys.length, 4);
+  assert.equal(pane.keys.length, 3);
   Object.assign(pane, {stage: 'done'});
   await tick(SAME_PAIR_GAP_MS + minute, IDLE);
   show();
   assert.deepEqual((await tick(SAME_PAIR_GAP_MS + 2 * minute)).alerts, []);
-  assert.deepEqual(pane.keys.slice(4), ['Up', 'Enter', 'Up', 'Enter']);
+  assert.deepEqual(pane.keys.slice(3), ['Enter', 'Up', 'Enter']);
   assert.deepEqual(done().map(e => e.result), ['accepted', 'accepted']);
 });
 
@@ -261,7 +262,7 @@ test('4번째에서 시작한 첫 위 화살표가 버려져 바닥 줄이 바�
       }
       pane.press(name);
     };
-    const result = await run(pane, {read, key});
+    const result = await run(pane, {choice: 'copy', read, key});
     assert.deepEqual([result.result, result.reason], ['accepted', 'copy-continue'], hint);
     assert.deepEqual(result.keys, ['Up', 'Up', 'Enter', 'Up', 'Enter'], hint);
     assert.deepEqual(pane.entered, [COPY, 'Continue']);
@@ -291,4 +292,72 @@ test('Q7d 계정 쌍이 그대로인 remember는 accepted다', async () => {
   const result = await run(pane, {choice: 'remember'});
   assert.deepEqual([result.result, result.reason, result.keys],
     ['accepted', 'remember-continue', ['Enter', 'Up', 'Enter']]);
+});
+
+// 아래 R 시험은 choice를 넘기지 않는다 — 기본값이 실제로 하는 일을 본다. 3개 옛 창의 기본값(R3)은 Q1이 본다.
+test('R1 4개 창, 커서 4번째, 기본값: 4번째 Enter → 확인 창 Continue → accepted(remember-continue)', async () => {
+  const pane = claude({marked: 3});
+  const result = await run(pane);
+  assert.deepEqual([result.result, result.reason], ['accepted', 'remember-continue']);
+  assert.deepEqual(result.keys, ['Enter', 'Up', 'Enter']);
+  assert.deepEqual(pane.entered, [REMEMBER, 'Continue']);
+});
+
+test('R2 4개 창, 커서 Exit, 기본값: 아래 3번으로 4번째를 고른다', async () => {
+  const pane = claude({marked: 0});
+  const result = await run(pane);
+  assert.deepEqual([result.result, result.reason], ['accepted', 'remember-continue']);
+  assert.deepEqual(result.keys, ['Down', 'Down', 'Down', 'Enter', 'Up', 'Enter']);
+  assert.deepEqual(pane.entered, [REMEMBER, 'Continue']);
+});
+
+test('R4 4번째 줄의 계정이 다르면 기본값에서도 키를 하나도 보내지 않는다', async () => {
+  for (const accounts of [{from: '<계정C>'}, {to: '<계정C>'}]) {
+    const pane = claude({options: S.accountOptions4(accounts)});
+    const result = await run(pane);
+    assert.deepEqual([result.result, result.reason], ['skipped', 'continue-account-mismatch']);
+    assert.deepEqual([result.keys, pane.keys], [[], []]);
+  }
+});
+
+test('R5 4번째를 고른 뒤 Copy 확인 창이 뜨면 failed(confirm-unrecognized)이고 더 누르지 않는다', async () => {
+  const pane = claude({onKey: (p, name) => { if (name === 'Enter' && p.entered.length === 1) p.kind = 'copy'; }});
+  const result = await run(pane);
+  assert.deepEqual([result.result, result.reason, result.keys], ['failed', 'confirm-unrecognized', ['Enter']]);
+  assert.deepEqual(pane.entered, [REMEMBER]);
+  assert.match(pane.screen(), /Copy this session to /u);
+});
+
+test('R6 원장 결과 행의 reason이 고른 선택지를 남기고 행의 칸은 두 창이 같다', async () => {
+  const fields = ['by', 'from', 'keys', 'kind', 'pid', 'reason', 'result', 'role', 'screenLog', 'session',
+    'startedAt', 'to'];
+  const cases = [[FOUR, 'remember-continue'], [['Exit Claude Code', 'Change login', COPY], 'copy-continue']];
+  for (const [index, [options, reason]] of cases.entries()) {
+    const pane = claude({options, marked: 0});
+    const entries = [];
+    const watch = new ChoiceDialogWatch({home: HOME, sleep: async () => {}, record: e => entries.push(e),
+      copy: {sleep: async () => {}, read: () => pane.screen(), paneLive: () => true,
+        key: (role, name, pid, verify) => { verify(); pane.press(name); }}});
+    const role = `qa-ledger-${index}`;
+    const view = {role, alive: true, pid: 1, expectedPid: 1, harness: 'claude', screen: pane.screen(),
+      startedAt: '2026-12-07T04:00:00.000Z'};
+    await watch.tick({observations: new Map([[`kadan-${role}`, view]]), entries});
+    const rows = entries.filter(e => e.kind === 'account-copy' && e.result);
+    assert.deepEqual(rows.map(row => [row.result, row.reason]), [['accepted', reason]]);
+    assert.deepEqual(Object.keys(rows[0]).sort(), fields);
+  }
+});
+
+test('R7 확인 단계의 사유 문구는 어느 선택지에도 맞고 계정 주소가 없다', () => {
+  const texts = {
+    'confirm-account-mismatch': '확인 창의 계정이 다름',
+    'confirm-unrecognized': '선택지를 고른 뒤 확인 창을 알아보지 못함',
+    'returned-to-account-dialog': '확인 뒤 계정 창으로 돌아옴',
+  };
+  for (const [reason, text] of Object.entries(texts)) {
+    const body = formatAlertBody({kind: '선택창', dialog: 'account', role: 'qa-worker',
+      copy: {result: 'failed', reason}});
+    assert.ok(body.includes(text), reason);
+    assert.doesNotMatch(body, /복사|Copy|@\S+\.\S+/u, reason);
+  }
 });
