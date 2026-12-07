@@ -10,13 +10,14 @@ function identity(entries, session) {
   return entries.findLast(entry => entry.kind === 'start' && entry.session === session)?.panePid;
 }
 
-function assertAlive(floor, session, pid) {
+// 감시기의 자동 계속 멈춤 재개(watch-auto-continue-resume.mjs)도 아래 두 검사를 그대로 쓴다.
+export function assertAlive(floor, session, pid) {
   if (!pid || !floor.alive(session) || String(floor.pid(session)) !== String(pid)) {
     throw new Error('생존 확인 실패: 세션 없음 또는 pane PID 불일치');
   }
 }
 
-function inputReady(screen) {
+export function inputReady(screen) {
   if (typeof screen !== 'string') return false;
   const composer = screen.split('\n').findLast(line => /^\s*[❯>]/u.test(line));
   if (!composer || !/^\s*[❯>]\s*$/u.test(composer)) return false;

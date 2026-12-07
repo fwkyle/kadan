@@ -42,6 +42,7 @@ import { WATCH_ALERT_FOOTER } from "../watch-notice-format.mjs";
 import { choiceDialog } from "../choice-dialog.mjs";
 import { readText } from "../watch-roles.mjs";
 import { tmux, sendTmuxAccountKey, readTrustScreen } from "../floor-tmux.mjs";
+import { assertAlive } from "../claude-nudge.mjs";
 
 export { WATCH_ALERT_FOOTER };
 // 감시기는 사람 선택 창(Claude 계정 창·일반 선택 목록, src/choice-dialog.mjs)에 멈춘 화면에 글·Enter를 넣지 않는다.
@@ -172,6 +173,38 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
       }
       assertNoChoiceDialog(selectedFloor, session);
       return selectedFloor.sendEnter(session);
+    } : null,
+    // 자동 계속 멈춤 1회 재개(src/watch-auto-continue-resume.mjs)의 전송 묶음. 깨움(claude-nudge.mjs)과 같이 tmux 바닥에서만 준다.
+    // verify(screen): 지금 화면이 감시 순회가 본 그 멈춤(빈 입력창 바로 위 멈춤 줄·선택 창 아님·일하는 중 아님)인지. 못 읽은 화면은 거짓이다.
+    // hold는 원장에 시도 줄을 쓰기 전에 보는 일시 보류다: 세대 변경·화면 변경·사람 입력(슈퍼감독 2분, 그 밖 30초).
+    // send는 붙여넣기 바로 앞에서 생존·PID와 화면을 다시 확인한다. 입력 보호는 강제 차례 없이 늘 지킨다(밀림 횟수도 세지 않는다).
+    // 재개 문구는 읽음 확인이 필요 없는 알림으로 보낸다(역할 지침·ack 안내 없음, 미확인 우편 재알림 대상 아님).
+    autoContinueResume: selectedFloor.name === 'tmux' ? {
+      hold: (role, expectedPid, verify) => {
+        const session = sessionName(role);
+        const start = readStart(session);
+        if (String(recordedPid(start)) !== String(expectedPid)) return 'generation-changed';
+        let screen = null;
+        try { screen = readText(selectedFloor.read(session)); } catch { screen = null; }
+        if (!verify(screen)) return 'screen-changed';
+        const held = selectedFloor.notificationHold?.(session, {humanIdleMs: humanIdleMsFor(start)}) ?? null;
+        return held ? held.code ?? 'held' : null;
+      },
+      send: (role, message, expectedPid, verify) => {
+        const session = sessionName(role);
+        const start = readStart(session);
+        const refuse = text => { throw Object.assign(new Error(text), {delivery: 'not-sent'}); };
+        if (String(recordedPid(start)) !== String(expectedPid)) refuse('자동 계속 재개 세대 변경');
+        const guardedFloor = {...selectedFloor, send: (...args) => {
+          let screen = null;
+          try { screen = readText(selectedFloor.read(session)); } catch { screen = null; }
+          if (!verify(screen)) refuse('전송 직전 화면 변경');
+          try { assertAlive(selectedFloor, session, expectedPid); } catch (error) { refuse(error.message); }
+          return selectedFloor.send(...args);
+        }};
+        return sendFresh({floor: guardedFloor, session, role, message, source: 'watch', recordedPid: expectedPid,
+          notificationOnly: true, omitInstructions: true, notificationGuard: {humanIdleMs: humanIdleMsFor(start)}});
+      },
     } : null,
     // Claude 계정 창 자동 선택(src/account-copy.mjs)의 키 전송 묶음. tmux 바닥에서만 준다(다른 바닥은 알림만).
     // 원장을 읽지 않는다: 세대는 감시 순회가 관찰한 pane PID(expectedPid)를 바닥이 지금 pane PID와 대조해 확인한다(다시 띄운 세션은 PID가 다르다).

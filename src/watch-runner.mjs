@@ -66,6 +66,7 @@ import { superProfiles } from "./super-role.mjs";
 import {
   ChoiceDialogWatch, CHOICE_DIALOG_KIND, ACCOUNT_USER_ALERT_ID, dialogExclusion,
 } from "./watch-choice-dialog.mjs";
+import { AutoContinueResume, isAutoContinueStopLine } from "./watch-auto-continue-resume.mjs";
 import { assessProcesses, collectProcesses, processThresholds } from "./process-watch.mjs";
 import { readSettings } from "./runner-settings.mjs";
 import { limitFallbackLine } from "./watch-limit-fallback.mjs";
@@ -177,6 +178,8 @@ export async function runWatch({
   sendQueueEnter = null,
   // 계정 창 자동 선택용 키 전송 묶음(watch-choice-dialog.mjs). 없으면(tmux가 아닌 바닥·시험) 누르지 않고 알림만 한다.
   accountCopy = null,
+  // 자동 계속 멈춤 1회 재개용 전송 묶음(watch-auto-continue-resume.mjs). 없으면(tmux가 아닌 바닥·시험) 보내지 않고 경보는 지금과 같다.
+  autoContinueResume = null,
   record = () => {},
   intervalMs,
   stallN,
@@ -288,6 +291,7 @@ export async function runWatch({
     readScreen: session => { try { return readText(floor.read(session)); } catch { return null; } }});
   const choiceWatch = new ChoiceDialogWatch({record, copy:accountCopy, home:()=>ledgerHome(), now, print, sleep:ms=>sleep(ms,signal)});
   const dialogExcluded = dialogExclusion();
+  const autoResume = new AutoContinueResume({record, sender:autoContinueResume, home:()=>ledgerHome(), print});
   const restoredChecked = collections.set();
   let roleStates = new Map();
   // 감독 세션의 화면 지문·생존 추적. 작업자 상태와 분리해 둔다 — 같은 맵에 넣으면 감독이 정체 AI·완료후보
@@ -549,6 +553,16 @@ export async function runWatch({
     // 명시 큐 배너가 결정식으로 처리 중인 세션(Enter를 보냈거나 '입력큐' 경보를 낸 세션)은 같은 화면을 두고
     // 정체 AI 판정·'큐대기'를 겹쳐 올리지 않는다. 한 배너에 경보 셋(입력큐·큐대기·정체)이 나가던 중복(2026-10-05).
     const queueSessions = new Set([...queueHandled, ...(queueResume.alerts ?? []).map(a => a.session)]);
+    // 자동 계속 멈춤 1회 재개(watch-auto-continue-resume.mjs): 읽은 모든 역할 화면(감독·슈퍼감독·대기 표시 포함)에 결정식 판정을 돌려
+    // 같은 멈춤당 1회 재개 문구를 보낸다. 한 주기에 한 세션에는 재개 신호 하나만: 선택 창·429 재개·입력 큐가 걸린 세션은 뺀다.
+    // 보낸 세션(resumedSessions)은 이번 주기에 같은 멈춤 경보를 새로 열지 않고 정체·멈춤·감시AI 판정에서도 뺀다.
+    // 원장은 이미 읽은 배열(mailEntries)만 쓴다(새 원장 읽기 없음).
+    const resumedSessions = observationError ? new Set() : autoResume.tick({
+      observations:roles.observations, entries:mailEntries, now:cycleAt, autoAllowed:!sweepState.holding,
+      blocked:new Set([...choice.sessions, ...retrySessions, ...queueSessions])});
+    const openAlertIds = new Set(activeAlerts.map(a => a.id));
+    // 이미 열려 있던 경보는 그대로 이어 둔다: 빼면 중복 막기가 해소로 읽어 '해소됨' 뒤 다시 울린다.
+    const resumedQuiet = a => resumedSessions.has(a.session) && !openAlertIds.has(a.id);
     const roleAssessment = observationError
       ? { states: roleStates, alerts: [] }
       : assessRoles(
@@ -764,7 +778,7 @@ export async function runWatch({
     // 순서: 죽음 → 끊김·한도 → 완료후보 → 멈춤(상태 줄, AI 없음) → 정체. 앞 단계가 걸린 세션과 재개·큐 배너 처리 중인 세션은 멈춤에서 뺀다.
     // 알림이 밀리는 창(입력 보호·복사 모드 등 holdCode 무엇이든)도 정당한 대기라 멈춤에서 뺀다.
     const heldSessions=new Set([...workerObservations].filter(([,seen])=>holdTracker?.isHeld(seen.role)).map(([session])=>session));
-    const earlierSessions=new Set([...roleAssessment.alerts.filter(a=>a.kind!=='정체').map(a=>a.session),...retrySessions,...queueSessions,...heldSessions]);
+    const earlierSessions=new Set([...roleAssessment.alerts.filter(a=>a.kind!=='정체').map(a=>a.session),...retrySessions,...queueSessions,...heldSessions,...resumedSessions]);
     const idleStopAssessment=observationError||!scope
       ? {states:idleStopStates,alerts:[]}
       : assessIdleStop(idleStopStates,workerObservations,{
@@ -788,7 +802,7 @@ export async function runWatch({
     // 정체는 지금처럼 멈춤 세션에서 빠진다. 죽음·끊김·한도·완료후보는 이 집합과 무관하다.
     const backgroundHeld=idleStopAssessment.held??new Set();
     const idleStopSessions=new Set([...idleStopAssessment.alerts.map(a=>a.session),...backgroundHeld]);
-    let stallAlerts=eligibleStallAlerts(roleAssessment.alerts,roleStates,stallAfterMs).filter(a=>!retrySessions.has(a.session)&&!queueSessions.has(a.session)&&!(a.id.startsWith('stall:')&&(idleStopSessions.has(a.session)||choice.handled.has(a.session))));
+    let stallAlerts=eligibleStallAlerts(roleAssessment.alerts,roleStates,stallAfterMs).filter(a=>!retrySessions.has(a.session)&&!queueSessions.has(a.session)&&!(a.id.startsWith('stall:')&&resumedSessions.has(a.session))&&!(a.id.startsWith('stall:')&&(idleStopSessions.has(a.session)||choice.handled.has(a.session))));
     let reportAlerts=[];
     const workerCheck=(candidate,seen)=>{
       const responsibility=watchResponsibility(candidate.role,cards??[],entries,parents,candidate.source,works);
@@ -804,6 +818,8 @@ export async function runWatch({
     const invokeAI=candidate=>{
       // 선택 창·감독 사용 한도로 잡힌 역할은 같은 화면을 감시AI(정체·진행·감독 점검)로 다시 보지 않는다.
       if(retrySessions.has(candidate.session)||queueSessions.has(candidate.session)||choice.handled.has(candidate.session)||supervisorLimitSessions.has(candidate.session))return;
+      // 이번 주기에 자동 계속 멈춤 재개 문구를 보낸 역할은 같은 화면을 감시AI로 다시 보지 않는다(다음 주기에 평소대로 본다).
+      if(resumedSessions.has(candidate.session))return;
       const seen=roles.observations.get(candidate.session);
       if(candidate.source!=='supervisor-health'&&!workerCheck(candidate,seen).due)return;
       const previous=latestWatchReports(entries).find(e=>e.role===candidate.role&&e.source===candidate.source&&e.taskId===(candidate.taskId??null));
@@ -1095,13 +1111,15 @@ export async function runWatch({
       ...(aiStoreError ? [aiStoreError] : []),
       // 429 재개가 예약된 세션의 '한도' 경보는 새로 알리지 않는다. 다만 이미 알린 경보는 화면에 429가 남아 있는 동안
       // 통지 없이 그대로 이월한다 — 숨기면 dedup이 해소로 보고 '한도 → 해소됨'이 깜빡였다(2026-10-05 점검 보고서 2-M2).
-      ...roleAlerts.filter(a=>!(a.kind==='한도'&&(retrySessions.has(a.session)||rateLimitRetry.alerts?.some(r=>r.session===a.session)))&&!confirmationDeferred(a)),
+      // 자동 계속 멈춤에 재개 문구를 보낸 주기에는 그 멈춤 줄의 경보를 새로 열지 않는다(다음 주기에도 같은 멈춤이면 그때 난다).
+      ...roleAlerts.filter(a=>!(a.kind==='한도'&&(retrySessions.has(a.session)||rateLimitRetry.alerts?.some(r=>r.session===a.session)))&&!confirmationDeferred(a)
+        &&!(isAutoContinueStopLine(a.line)&&resumedQuiet(a))),
       ...activeAlerts.filter(a=>a.kind==='한도'&&retrySessions.has(a.session)&&roleAssessment.alerts.some(r=>r.id===a.id)),
       // 큐대기 상태 추적은 그대로 두고 경보만 거른다 — 배너 경로가 조용해지면 쌓인 시간으로 큐대기가 이어받는다.
       ...queuedAssessment.alerts.filter(a=>!queueSessions.has(a.session)),
       ...idleStopAssessment.alerts.filter(a=>!confirmationDeferred(a)),
       ...holdWorking.alerts,
-      ...waitingStops,
+      ...waitingStops.filter(a=>!(isAutoContinueStopLine(a.line)&&resumedQuiet(a))),
       ...waitingCap.alerts,
       ...(!observationError ? rateLimitRetry.alerts ?? [] : []),
       ...(!observationError ? (queueResume.alerts ?? []).filter(a=>!choice.handled.has(a.session)) : []),
@@ -1120,7 +1138,7 @@ export async function runWatch({
       // 사용 한도 중인 감독(일시 화면 읽기 실패 이월 포함)은 놀고 있음·화면 모름 경보를 겹쳐 올리지 않는다.
       ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session)) && (!cardError || a.id === 'ledger:unreadable')
         && !supervisorLimitSessions.has(a.session)
-        && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)))
+        && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)||resumedQuiet(a)))
         // 감독의 세션 부재·화면 없음은 감독 점검이 이미 알린다. 같은 세션에 '모름'을 겹쳐 올리지 않는다.
         && !supervisorCheck.alerts.some(s=>s.session===a.session)),
       ...carriedOver,
