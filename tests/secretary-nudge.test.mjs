@@ -157,7 +157,7 @@ if (command === 'send-keys') fs.writeFileSync(path.join(home, 'screen'), '❯ ')
 });
 
 test('사본 안내 문구: 진단·요약 + 사건당 1회 응급처치만, 그 밖의 복구·발령은 하지 않는다', () => {
-  for (const text of ['한 줄로 요약', '응급처치', '사건당 1회', '`kadan claude refresh --nudge --role <역할>`',
+  for (const text of ['한 줄로 요약', '응급처치', '사건당 1회', '`KADAN_ROLE=비서 kadan claude refresh --nudge --role <역할>`',
     '그 밖의 복구·발령은 하지 마세요']) assert.ok(SECRETARY_COPY_NOTE.includes(text), text);
   assert.ok(!SECRETARY_COPY_NOTE.includes('깨우거나 고치지'));
 });
@@ -172,5 +172,16 @@ test('금지 목록: 원본(secretary-details)과 지침 본문·요약이 같�
   for (const file of ['secretary.md', 'secretary-summary.md']) {
     const body = read(file);
     assert.ok(body.includes(items.join(', ')), `${file}의 금지 목록이 원본과 다름`);
+  }
+});
+
+// 호출자 판정은 KADAN_ROLE로 한다. 비서가 베껴 치는 명령에 그 값이 빠지면 사건당 1회 거절이 걸리지 않는다.
+test('비서 지침의 깨움 명령은 모두 KADAN_ROLE=비서를 붙여 적는다', () => {
+  for (const file of ['secretary.md', 'secretary-summary.md', 'reference/secretary-details.md']) {
+    const body = fs.readFileSync(new URL(`../skills/kadan-conductor/references/role-templates/${file}`,
+      import.meta.url), 'utf8');
+    const commands = body.match(/`[^`\n]*kadan claude refresh --nudge --role[^`\n]*`/gu) ?? [];
+    assert.ok(commands.length > 0, file);
+    for (const command of commands) assert.ok(command.startsWith('`KADAN_ROLE=비서 '), `${file}: ${command}`);
   }
 });
