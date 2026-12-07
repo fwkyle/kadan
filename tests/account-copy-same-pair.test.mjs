@@ -307,3 +307,18 @@ test('P22 사유 칸·역할별 경보의 사유가 표에 없는 글이면 원�
   assert.match(own, /자동 선택 안 함: 알 수 없는 사유/u);
   assert.doesNotMatch(own, /qa-person|example/u);
 });
+
+test('순회 시각(at)을 받으면 "창 없음" 관찰에 시계를 따로 부르지 않고, 그 시각이 C가 된다', async () => {
+  const claude = pane();
+  let clockCalls = 0;
+  const watch = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {}, record: () => {},
+    now: () => { clockCalls += 1; return epoch; }});
+  const ledger = accepted(epoch - FOUR_DAYS);
+  const seen = screen => new Map([[SESSION, {role: ROLE, alive: true, pid: 1, expectedPid: 1, harness: 'claude', screen,
+    startedAt: stamp(epoch)}]]);
+  await watch.tick({observations: seen(IDLE), entries: ledger, at: epoch - 5 * MIN});
+  assert.equal(clockCalls, 0);
+  assert.equal(watch.windows.get(SESSION).clearedAt, epoch - 5 * MIN);
+  await watch.tick({observations: seen(claude.screen()), entries: ledger, at: epoch});
+  assert.equal(claude.keys.length, 5);
+});

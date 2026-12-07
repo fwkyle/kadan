@@ -509,7 +509,7 @@ export async function runWatch({
     // 원장 길이가 그대로면 다시 만들지 않는다(dialogExclusion — 거르지 않은 원장 배열 mailEntries의 길이가 기준이다).
     const choice = observationError ? {alerts:[], sessions:new Set(), handled:new Set()} : await choiceWatch.tick({
       observations:roles.observations, entries, elapsedMs:cycleAt-lastCycleAt, intervalMs, autoAllowed:!sweepState.holding,
-      excluded:role=>dialogExcluded(role,mailEntries,parents)});
+      at:cycleAt, excluded:role=>dialogExcluded(role,mailEntries,parents)});
     // 선택 창이 보인 화면에는 재개 우편·큐 Enter를 넣지 않는다(전송 쪽 검사와 별개로 판정 대상에서도 뺀다).
     const actionable = choice.sessions.size ? new Map([...workerObservations].filter(([s])=>!choice.sessions.has(s))) : workerObservations;
     const retrySessions = observationError || !scope || sweepState.holding ? new Set() : rateLimitRetry.tick({

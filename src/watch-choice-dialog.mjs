@@ -180,22 +180,24 @@ export class ChoiceDialogWatch {
   // 마지막 시각 clearedAt만 둔다. 창은 그 시각과 처음 읽은 시각 사이 어느 때든 떴을 수 있으므로 비교는 clearedAt으로 한다.
   // 세션이 관찰에서 빠진 주기·화면을 못 읽은 주기·PID가 다른 주기·다른 선택 창은 상태를 지워 clearedAt이 모름(null)이 된다.
   // 순회 자체를 건너뛴 경우(잠든 공백·원장/카드 조회 실패)는 tick이 불리지 않아 상태가 그대로이고, clearedAt은 공백 앞의 시각으로 남는다.
-  trackWindow(session, seen, dialog) {
+  trackWindow(session, seen, dialog, at = null) {
     const generation = generationOf(seen);
     const before = this.windows.get(session)?.generation === generation ? this.windows.get(session) : null;
     if (dialog?.kind === "account") {
       if (!before?.shown) this.windows.set(session, { generation, shown: true, clearedAt: before?.clearedAt ?? null });
     } else if (!dialog && noDialogTrace(seen.screen)) {
-      this.windows.set(session, { generation, shown: false, clearedAt: this.now() });
+      this.windows.set(session, { generation, shown: false, clearedAt: at ?? this.now() });
     } else this.windows.delete(session);
   }
 
   // observations: 이번 순회에 읽은 화면(collectRoles). excluded(role): 계정 창만 다루고 감독 경보를 만들지 않는 역할(슈퍼감독·비서)
   // — 창을 본 세션에만 부른다.
+  // at: 이번 순회의 시각(ms). 주면 "창 없음" 관찰 시각에 그대로 쓰고 시계를 따로 부르지 않는다(순회당 시계 호출 수를 늘리지 않는다).
   // autoAllowed: 자동 행동 보류(정기 대조) 중이면 false — 누르지 않고 알림으로 간다(세대를 쓰지 않아 보류가 풀리면 누른다).
   // 반환: alerts(이번 주기에 열려 있는 경보), sessions(선택 창이 보인 모든 세션 — 감시기가 글을 넣지 않을 창),
   //       handled(경보를 냈거나 자동 선택한 세션 — 같은 화면의 정체·멈춤·감시AI 경로에서 뺀다).
-  async tick({ observations, entries = [], elapsedMs = 0, intervalMs = 0, excluded = () => false, autoAllowed = true }) {
+  async tick({ observations, entries = [], elapsedMs = 0, intervalMs = 0, excluded = () => false, autoAllowed = true,
+    at = null }) {
     const sessions = new Set(), handled = new Set(), alerts = [], accounts = [];
     const states = new Map();
     const slept = intervalMs > 0 && elapsedMs > intervalMs * 3;
@@ -204,7 +206,7 @@ export class ChoiceDialogWatch {
       const otherPid = seen?.expectedPid != null && String(seen.pid) !== String(seen.expectedPid);
       if (unreadable || otherPid) { this.windows.delete(session); continue; }
       const dialog = choiceDialog(seen.screen);
-      this.trackWindow(session, seen, dialog);
+      this.trackWindow(session, seen, dialog, at);
       if (!dialog) continue;
       sessions.add(session);
       const userOnly = excluded(seen.role);
