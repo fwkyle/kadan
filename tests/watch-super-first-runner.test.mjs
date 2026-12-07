@@ -11,6 +11,7 @@ import {runWatch} from '../src/watch-runner.mjs';
 import {ACCOUNT_USER_ALERT_ID} from '../src/watch-choice-dialog.mjs';
 import {notifyUser, resetDiscordBlock} from '../src/user-notify.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
+import {SECRETARY_COPY_NOTE} from '../src/secretary-copy.mjs';
 
 // 슈퍼 먼저(T1·T2·T4·T6~T10·T16, 감독 카드 exec-edd05caa의 기대값 표). 감시기 한 판을 가짜 시계·가짜 화면으로 돌린다.
 // 역할 이름은 가짜다(`kadan-x-…`는 슈퍼 먼저가 걸리는 접두어를 맞춘 것이고, `other-x-…`는 다른 레포 사슬). 디코는 루프백 가짜 웹훅이다.
@@ -196,6 +197,8 @@ test('T8·T9 15분 넘게 남으면 kyle + 비서 사본 1회·본문 한 줄, �
   assert.deepEqual(handoff.map(e => [e.minute, e.recipient]), [[15, '@user']]);
   assert.equal(w.copies().length, 1);
   assert.match(w.mailbox.read(w.copies()[0].mailId).body, new RegExp(HANDOFF, 'u'));
+  // 넘김 글도 kyle 경보 사본과 같은 길이라 비서 응급처치 경계가 붙는다.
+  assert.ok(w.mailbox.read(w.copies()[0].mailId).body.endsWith(SECRETARY_COPY_NOTE));
   assert.ok(w.edits().some(text => /✅ 해결됨/u.test(text)), w.edits().join('\n'));
 });
 
@@ -210,6 +213,7 @@ test('T10 넘기기 전에 슈퍼가 죽으면 다음 주기에 kyle + 비서 �
   assert.equal(posts.length, 1);
   assert.ok(posts[0].includes(GONE) && !posts[0].includes(HANDOFF), posts[0]);
   assert.equal(w.copies().length, 1);
+  assert.ok(w.mailbox.read(w.copies()[0].mailId).body.endsWith(SECRETARY_COPY_NOTE));
 });
 
 test('T16 재시작: 넘김 전이면 원장의 첫 전달 시각으로 15분을 이어 세고, 넘김 뒤면 다시 넘기지 않는다', async () => {
