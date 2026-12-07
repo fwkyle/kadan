@@ -118,6 +118,7 @@ function waitingCapBasis(alert) {
 // 계정 창 자동 선택(account-copy.mjs)을 왜 안 했는지·왜 실패했는지 한 줄. 계정 주소는 싣지 않는다.
 const ACCOUNT_COPY_REASONS = {
   "switch-off": "자동 선택 꺼짐(account-copy.off)",
+  "switch-off-midway": "누르는 도중 자동 선택이 꺼져 멈춤(account-copy.off)",
   "not-account-login": "계정 로그인 창이 아님(조직·API 키)",
   "footer-unknown": "창에 모르는 줄이 있거나 선택지가 다름(아는 계정 창 모양이 아님)",
   "screen-unreadable": "누르기 전에 화면을 다시 읽지 못함",
@@ -132,9 +133,9 @@ const ACCOUNT_COPY_REASONS = {
   "key-ignored": "화살표가 먹지 않음",
   "enter-ignored": "Enter 뒤에도 계정 창이 그대로임",
   "screen-changed": "누르는 도중 화면이 바뀜",
-  "confirm-account-mismatch": "복사 확인 창의 계정이 다름",
-  "confirm-unrecognized": "Copy를 고른 뒤 복사 확인 창을 알아보지 못함",
-  "returned-to-account-dialog": "복사 확인 뒤 계정 창으로 돌아옴",
+  "confirm-account-mismatch": "확인 창의 계정이 다름",
+  "confirm-unrecognized": "선택지를 고른 뒤 확인 창을 알아보지 못함",
+  "returned-to-account-dialog": "확인 뒤 계정 창으로 돌아옴",
   "prompt-remains": "누른 뒤에도 창이 남음",
   "result-unconfirmed": "누른 뒤 입력창이 돌아온 것을 확인하지 못함",
   "unverified-key": "키 전송이 화면 확인을 거치지 않음",
