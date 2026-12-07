@@ -9,7 +9,7 @@ const mailWork=flags=>{if(typeof flags.work==="string")return flags.work.replace
 // 편지에 레포 근거가 있을 때만(--execution 키 앞부분) 첫머리에 [레포]를 붙인다. 업무 키는 notifyUser가 알아서 쓴다.
 const mailRepo=flags=>typeof flags.execution==="string"&&flags.execution.includes("/")?flags.execution.split("/")[0]:undefined;
 import { isUserActor } from "../actors.mjs";
-import { Mailbox } from "../mailbox.mjs";
+import { Mailbox, SECRETARY } from "../mailbox.mjs";
 import { CardStore } from "../card-store.mjs";
 import { resolveWorkMail, inferDispatchTask } from "../work-mail.mjs";
 import { planTurnReturn, claimTurnReturn, turnReturnTail, turnReturnReceipt, revertTurnReturn } from "../mail-turn-return.mjs";
@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { floor } from "../floor.mjs";
 import { ledgerHome, readSendLedgerNarrow, readHandoverLedger, resolveLedgerBy } from "../ledger.mjs";
-import { tmux } from "../floor-tmux.mjs";
+import { tmux, serverAbsent } from "../floor-tmux.mjs";
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
@@ -103,14 +103,18 @@ function deliverMessage(argv, flags, command) {
   if(storeOnly){
     if (flags.raw) throw new Error('저장 우편함은 --raw 대상이 아닙니다. 원문은 항상 보존됩니다');
     const by=resolveLedgerBy({env:process.env});
+    // 세션 확인은 저장 전에 한다(저장 뒤 실패로 보이면 다시 보내 중복 우편이 된다). 사용자 앞은 세션이 없는 게 정상이다.
+    const sessionMissing=role===SECRETARY&&isSessionMissing(floor,sessionName(role));
     const receipt=new Mailbox(ledgerHome(),role).send({
       by,message,category:flags['mail-kind']||'report',replyTo:flags['reply-to'],workKey:flags.work,
-      executionKey:flags.execution,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true
+      executionKey:flags.execution,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true,
+      sessionMissing
     });
     // 사용자 우편함에 온 편지(대시보드 질문의 답 등)는 OS 알림으로도 알린다(2026-10-07 [kyle]). 알림 실패는 저장을 막지 않는다.
     // 시험은 KADAN_NOTIFY=off로 끈다(시험을 돌릴 때마다 진짜 알림이 뜨지 않게).
     if(isUserActor(role)&&!isUserActor(by)&&process.env.KADAN_NOTIFY!=='off')
       notifyUser(`카단 · ${by}의 ${flags['reply-final']?'답':'편지'}: ${message.split('\n').find(line=>line.trim())?.trim().slice(0,120)??''}`,spawnSync,{kind:'mail',work:mailWork(flags),tagRepo:mailRepo(flags),key:receipt?.mailId?`mail:${receipt.mailId}`:undefined});
+    console.error(receipt.note);
     console.log(JSON.stringify(receipt));return;
   }
 
@@ -161,12 +165,15 @@ function deliverMessage(argv, flags, command) {
     const peer = taskId == null && isPeerSuperMail(entries, readActiveHierarchy(entries), by, recipient);
     if (peer && flags.raw) throw new Error('슈퍼 간 우편은 입력 보호를 거쳐 전달하거나 보관해 안전하게 알립니다. --raw 없이 보내세요');
     const store = reason => {
-      console.error(`바로 넣지 못해 보관했습니다: ${reason}`);
+      const sessionMissing = isSessionMissing(floor, session);
+      // 보류 사유가 이미 '세션 없음'을 말하면 덧붙이지 않는다.
+      const missingTail = sessionMissing && !reason.includes('세션 없음') ? ' — 받는 역할 세션 없음' : '';
+      console.error(`바로 넣지 못해 보관했습니다: ${reason}${missingTail}`);
       const stored = new Mailbox(ledgerHome(), recipient).send({
-        by, message, category:flags['mail-kind'] || 'report', ...mailContext,
+        by, message, category:flags['mail-kind'] || 'report', ...mailContext, sessionMissing,
       });
       console.log(JSON.stringify({...stored, wake:'watch-required',
-        note:'우편 보관됨. 감시기가 안전한 입력 대기 때 알립니다. 저장은 착수·완료가 아닙니다.'}));
+        note: sessionMissing ? stored.note : '우편 보관됨. 감시기가 안전한 입력 대기 때 알립니다. 저장은 착수·완료가 아닙니다.'}));
       loadHint();
       reopenHint({stored: true});
     };
@@ -238,7 +245,17 @@ function deliverMessage(argv, flags, command) {
   loadHint(receipt.roleProfile);
 }
 
-// 비서와 사람 앞 우편은 지금처럼 저장 전용이다(받는 세션이 없다).
+// 받는 역할의 세션이 바닥에 실제로 없을 때만 true. 조회가 실패하면 모름이라 '세션 없음'이라 쓰지 않는다.
+// tmux는 서버가 아예 없으면 목록 조회가 실패하므로 그 경우만 따로 '없음'으로 본다.
+export function isSessionMissing(target, session, {noServer = serverAbsent} = {}) {
+  try {
+    return !target.list({strict: true}).some(item => item.session === session && item.alive !== false);
+  } catch {
+    try { return target.name === 'tmux' && noServer(); } catch { return false; }
+  }
+}
+
+// 비서와 사람 앞 우편은 지금처럼 저장 전용이다(바로 넣기를 하지 않는다).
 export const isStoreOnlyRecipient = role => role === '비서' || isUserActor(role);
 
 // 예전 --mailbox(보내는 쪽이 고르는 저장)는 더 이상 쓰지 않는다. 거절하면 옛 지침을 가진 에이전트의 보내기가 깨지므로

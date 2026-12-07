@@ -17,6 +17,25 @@ const views=new Set(['received','sent','to-reply','waiting']);
 const canAct=(by,role)=>by===role||isUserActor(by);
 // 우편함 계산에 필요한 줄만 읽는다(결과는 readMailboxLedger와 같다. src/ledger.mjs 좁은 읽기).
 export const readMailboxEntries=home=>ledger.readMailboxLedgerNarrow(home);
+// 저장 영수증의 쉬운 말 설명. wake: not-connected가 '받는 쪽 끊김'으로 읽혀 잘못 보고됐다(2026-12-07). 원장에는 쓰지 않는다.
+// 이 모듈은 바닥을 보지 않는다. sessionMissing은 부르는 CLI가 바닥에서 '없음'을 확인했을 때만 true다.
+// 감시기의 창 안내 조건(watch-mail.mjs): 사용자 앞은 안내 없음, 비서 앞은 연결 업무가 open이 아니면 생략.
+export function storedNote(role,{linked=false,sessionMissing=false}={}){
+ if(isUserActor(role)){
+  return `${role} 우편함에 저장됨. 사용자 앞 우편은 원래 저장만 합니다(끊김 아님). `+
+   `창 안내는 없고 대시보드 우편함이나 kadan inbox --role ${role}에서 읽습니다.`;
+ }
+ const closed=linked&&role===SECRETARY?' 연결 업무가 보류·종료면 창 안내는 생략됩니다.':'';
+ if(sessionMissing&&role===SECRETARY){
+  return `받는 역할 세션 없음(${role}) — 우편함에 저장만 됨. 같은 대화로 다시 열면 감시기가 알리고, `+
+   `새 대화로 다시 시작하면 이전 세대 우편이 됩니다(kadan inbox --role ${role} --previous-generations).${closed}`;
+ }
+ if(sessionMissing){
+  return `받는 역할 세션 없음(${role}) — 우편함에 보관됨. 다음에 켜지면 감시기가 알립니다. 저장은 착수·완료가 아닙니다.`;
+ }
+ return `${role} 우편함에 저장됨. ${role} 창에는 감시기가 미확인 우편 안내로 알립니다. `+
+  `wake: not-connected는 창에 바로 넣지 않았다는 뜻이며 받는 쪽 끊김이 아닙니다.${closed}`;
+}
 export {mailboxLetters} from './mailbox-state.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 
@@ -26,13 +45,18 @@ export class Mailbox {
   this.home=home;this.role=role;
  }
  send(options){
-  const {by,message,category='report',replyTo,workKey,executionKey,expectReply=false,replyFinal=false,sourceKey}=options;
+  const {by,message,category='report',replyTo,workKey,executionKey,expectReply=false,replyFinal=false,sourceKey,
+   sessionMissing=false}=options;
   assertWritable(this.home);
   // 같은 sourceKey(예: 디코 글 id)의 우편이 이미 이 수신자에게 있으면 새로 만들지 않고 그 우편을 돌려준다(저장 뒤 죽음→재시작 중복 방지).
   if(sourceKey!==undefined){
    if(typeof sourceKey!=='string'||!sourceKey.trim())throw new Error('sourceKey는 비어 있지 않은 문자열이어야 합니다');
    const hit=ledger.findMailBySourceKey(this.home,this.role,sourceKey);
-   if(hit)return {mailId:hit.mailId,recipient:this.role,currentRecipient:this.role,status:'stored',wake:'not-connected',duplicate:true};
+   if(hit){
+    const note=storedNote(this.role,{linked:Boolean(hit.workKey||hit.executionKey),sessionMissing});
+    return {mailId:hit.mailId,recipient:this.role,currentRecipient:this.role,
+     status:'stored',wake:'not-connected',note,duplicate:true};
+   }
   }
   if(!categories.has(category))throw new Error('공식 우편 종류는 request/decision/report만 지원합니다');
   if(typeof by!=='string'||!by.trim())throw new Error('보낸 역할 필요');
@@ -58,7 +82,7 @@ export class Mailbox {
   assertWritable(this.home);
   return storageTransaction(this.home,()=>this.#store({by,message,category},{}));
  }
- #store({by,message:body,category='report',sourceKey,workKey},context){
+ #store({by,message:body,category='report',sourceKey,workKey,sessionMissing=false},context){
   assertWritable(this.home);
   const message=mailHeaderLine({by,role:this.role,workKey:context.workKey??workKey})+body;
   const digest=createHash('sha256').update(message).digest('hex'),mailId=randomUUID(),dir=path.join(this.home,'mail');
@@ -68,7 +92,9 @@ export class Mailbox {
   else fs.writeFileSync(file,message,{mode:0o600,flag:'wx'});
   const {currentRecipient,...connection}=context;
   ledger.appendLedger({kind:'send',transport:'mailbox',role:this.role,by,mailId,mailKind:category,header:true,digest,bytes:Buffer.byteLength(body),...mailRuleField(),...(sourceKey!==undefined?{sourceKey}:{}),...connection},this.home);
-  return {mailId,recipient:currentRecipient||this.role,currentRecipient:currentRecipient||this.role,status:'stored',wake:'not-connected'};
+  const recipient=currentRecipient||this.role;
+  const note=storedNote(recipient,{linked:Boolean(connection.workKey||connection.executionKey),sessionMissing});
+  return {mailId,recipient,currentRecipient:recipient,status:'stored',wake:'not-connected',note};
  }
  // 기본 받은 편지 목록은 이전 세대 미확인을 빼고, previousGenerations=true면 그것만 보인다(읽음 기록은 가능).
  // entries: 이미 읽은 우편함 조회를 다시 쓸 때만 준다(read가 받은·보낸 목록을 한 번의 읽기로 만든다).
