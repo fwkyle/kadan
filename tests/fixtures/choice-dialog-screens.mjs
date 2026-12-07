@@ -42,6 +42,24 @@ export function copyConfirm({ marked = 1, account = NOW, options = ["Continue", 
     ...options.map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`), ...footer].join("\n");
 }
 
+// 2.1.337의 4번째 선택지. 2026-12-07 13:17 작업자 두 곳의 창(선택지 넷, ❯가 4번째)을 옮긴 것이다. 원본 화면 글은 남지 않아
+// 슈퍼감독 우편의 예 + 실행 파일 코드로 옮겼고 주소는 자리표시자다.
+export const rememberOption = (from = STARTED, to = NOW) => `Continue, and don't ask again for ${from} → ${to}`;
+export const accountOptions4 = ({ from = STARTED, to = NOW } = {}) =>
+  ["Exit Claude Code", "Change login", `Copy to ${to} and continue`, rememberOption(from, to)];
+// 4번째 선택지의 확인 창(실행 파일 코드로 재구성 — 실측 화면 없음). 기본 선택은 Go Back.
+// admins: 지금 로그인이 개인 구독이 아닐 때 붙는 문장.
+export function rememberConfirm({ marked = 1, account = NOW, from = STARTED, to = NOW, admins = false } = {}) {
+  const shares = "  Continuing this conversation in a new account shares its history, "
+    + "including the files that Claude read, with that account.";
+  const body = [shares,
+    ...(admins ? ["  Its organization's admins may be able to read it."] : []),
+    `  You won't be asked again about sessions started as ${from} while you're logged in as ${to}.`];
+  const options = ["Continue", "Go Back"].map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`);
+  return [RULE, `  Continue this session as ${account}?`, "", ...body, "", ...options, "",
+    "  Enter to confirm · Esc to cancel"].join("\n");
+}
+
 // 일반 선택 창(시험용): 모델 고르기 꼴.
 export function genericDialog({ marked = 0, footer = "  Enter to confirm · Esc to exit" } = {}) {
   const labels = ["1. Default (recommended)", "2. Fable", "3. Haiku"];
