@@ -13,8 +13,10 @@
 // 같은 멈춤 = 세션 + 시작 세대(시작 시각·PID) + 멈춤 화면 지문. 지문은 멈춤 줄과 그 위 글줄만 쓴다(바닥글의 남은 시간·ctx%는 빠진다).
 // 중복 막기·상한은 원장의 `auto-continue-resume` 줄로 센다: 보내기 전에 시도 줄을 먼저 쓰고(못 쓰면 보내지 않는다) 결과 줄을 뒤에 쓴다.
 // 결과 줄 없는 시도 줄은 "이미 시도"로 센다. 감시기를 다시 켜도 같은 원장이면 다시 보내지 않는다.
-// 비용: 주기당 역할 수 × 화면 한 장 훑기. 원장은 멈춤을 처음 본 주기에 이번 주기가 이미 읽은 배열을 한 번 훑고(감시기 수명당 1회),
-// 그 뒤로는 이 감시기가 쓴 줄을 메모리에 덧붙인다. 원장이 10배면 그 한 번의 훑기만 10배다(새 원장 읽기 없음).
+// 비용: 주기당 역할 수 × 화면 한 장 훑기. 원장은 새로 읽지 않고 이번 주기가 이미 읽은 배열만 쓴다. 그 배열을 훑는 것은 두 경우뿐이다:
+// (1) 멈춤을 처음 본 주기에 이 종류의 줄을 모으는 한 번(감시기 수명당 1회, 그 뒤로는 이 감시기가 쓴 줄을 메모리에 덧붙인다),
+// (2) 멈춤 화면을 처음 보인 세션 세대가 있는 주기에 비서 프로필 표를 만드는 한 번(주기당 최대 1회, 세대마다 결과를 기억한다).
+// 같은 멈춤이 몇 시간 남아 있어도 주기마다 훑지 않는다. 원장이 10배면 그 훑기들만 10배다.
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -62,16 +64,8 @@ export class AutoContinueResume {
   // home: 원장 홈 경로 또는 그것을 주는 함수(끔 파일 자리). 대상이 있는 주기에만 읽는다.
   constructor({ record = () => {}, sender = null, home = null, print = () => {}, exists = fs.existsSync } = {}) {
     Object.assign(this, { record, sender, home, print, exists });
-    this.rows = null;     // 원장의 auto-continue-resume 줄(처음 대상을 본 주기에 한 번 채운다)
-    this.profiles = null; // 비서 프로필 판정용 { length, table }
-  }
-
-  isSecretary(role, entries) {
-    if (role === SECRETARY) return true;
-    if (!this.profiles || this.profiles.length !== entries.length) {
-      this.profiles = { length: entries.length, table: superProfiles(entries) };
-    }
-    return this.profiles.table.get(role) === "secretary";
+    this.rows = null;              // 원장의 auto-continue-resume 줄(처음 대상을 본 주기에 한 번 채운다)
+    this.secretaries = new Map();  // 세션 세대(세션:PID:시작 시각) → 비서 프로필인가(세대마다 한 번 정한다)
   }
 
   switchedOff() {
@@ -91,13 +85,24 @@ export class AutoContinueResume {
   tick({ observations, entries = [], now, blocked = new Set(), autoAllowed = true }) {
     const sent = new Set();
     if (!this.sender) return sent;
+    // 비서(이름 또는 시작 프로필)는 대상이 아니다. 프로필 표는 처음 보는 세대가 있을 때만, 주기당 한 번 만든다.
+    let profiles = null;
+    const isSecretary = (session, seen) => {
+      if (seen.role === SECRETARY) return true;
+      const key = `${session}:${seen.pid}:${seen.startedAt ?? ""}`;
+      if (!this.secretaries.has(key)) {
+        profiles ??= superProfiles(entries);
+        this.secretaries.set(key, profiles.get(seen.role) === "secretary");
+      }
+      return this.secretaries.get(key);
+    };
     const targets = [];
     for (const [session, seen] of observations) {
       if (seen?.alive !== true || typeof seen.screen !== "string") continue;
       if (seen.pid == null || seen.expectedPid == null || String(seen.pid) !== String(seen.expectedPid)) continue;
       if (!CLAUDE.test(String(seen.harness ?? ""))) continue;
       const stop = autoContinueStop(seen.screen);
-      if (stop && !this.isSecretary(seen.role, entries)) targets.push({ session, seen, stop });
+      if (stop && !isSecretary(session, seen)) targets.push({ session, seen, stop });
     }
     if (targets.length === 0 || !autoAllowed) return sent;
     this.rows ??= entries.filter((entry) => entry?.kind === AUTO_CONTINUE_RESUME_KIND);
@@ -124,8 +129,8 @@ export class AutoContinueResume {
       const verify = (screen) => autoContinueStop(screen)?.fingerprint === stop.fingerprint;
       let held;
       try { held = this.sender.hold(seen.role, seen.pid, verify); } catch (error) { held = reasonOf(error); }
-      // 사람이 입력 중이거나 화면이 그새 바뀌었다: 기록 없이 넘기고 다음 주기에 다시 본다.
-      if (held) continue;
+      // 사람이 입력 중이거나 화면이 그새 바뀌었다: 원장 기록 없이 넘기고 다음 주기에 다시 본다(감시 출력에만 이유를 남긴다).
+      if (held) { this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: 이번 주기 보류(${held})`); continue; }
       // 시도 줄을 먼저 쓴다. 못 쓰면 보내지 않는다(기록 없는 전송은 다음 주기·재시작 뒤 중복 전송이 된다).
       try { this.write({ ...base, phase: "attempt" }); }
       catch (error) { this.print(`[watch] 자동 계속 멈춤 재개 기록 실패(보내지 않음): ${error.message}`); continue; }

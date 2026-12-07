@@ -235,6 +235,7 @@ test('사람이 입력 중(전송 묶음의 보류)이면 원장에 쓰지 않�
   r.at(EPOCH + MINUTE);
   assert.deepEqual([...r.tick(watch, observe(A.SUPERVISOR_STOP))], []);
   assert.deepEqual([r.sends, r.rows()], [[], []]);
+  assert.match(r.prints.at(-1), /보류\(KADAN_HUMAN_ACTIVE\)/u);
   held = null;
   r.at(EPOCH + 2 * MINUTE);
   assert.deepEqual([...r.tick(watch, observe(A.SUPERVISOR_STOP))], [SESSION]);
@@ -275,21 +276,37 @@ test('시도 줄을 원장에 못 쓰면 보내지 않는다. 결과 줄만 못 
   assert.equal(noResult.sends.length, 1);
 });
 
-test('비용: 원장 훑기는 멈춤을 처음 본 주기 한 번이고, 멈춤이 없는 주기에는 원장을 보지 않는다', () => {
+test('비용: 원장이 주기마다 자라도 훑기는 멈춤을 처음 본 주기뿐이고, 같은 멈춤이 남은 주기와 멈춤 없는 주기에는 훑지 않는다', () => {
+  // 원장 배열을 통째로 훑는 길(filter·for…of·findLast 등)을 모두 센다. 길이·색인 읽기는 세지 않는다.
   let scans = 0;
-  const big = Array.from({length: 5000}, (_, i) => ({kind: 'watch-cycle', by: 'watch', cycle: i}));
-  const counted = new Proxy(big, {get(target, key, receiver) {
-    if (key === 'filter') scans += 1;
+  const ledger = Array.from({length: 5000}, (_, i) => ({kind: 'watch-cycle', by: 'watch', cycle: i}));
+  const WALKS = new Set(['filter', 'find', 'findLast', 'some', 'every', 'map', 'forEach', 'reduce', 'slice', 'entries', 'values', Symbol.iterator]);
+  const counted = new Proxy(ledger, {get(target, key, receiver) {
+    if (WALKS.has(key)) scans += 1;
     return Reflect.get(target, key, receiver);
   }});
   const sends = [];
-  const watch = new AutoContinueResume({record: () => {}, home: null,
+  const watch = new AutoContinueResume({record: row => ledger.push(row), home: null,
     sender: {hold: () => null, send: role => sends.push(role)}});
-  for (let i = 0; i < 5; i += 1) watch.tick({observations: observe('⏺ 일하는 중이다.\n\n' + A.composer()), entries: counted, now: EPOCH + i * MINUTE});
-  assert.equal(scans, 0);
-  for (let i = 5; i < 10; i += 1) watch.tick({observations: observe(A.WORKER_STOP), entries: counted, now: EPOCH + i * MINUTE});
-  assert.equal(scans, 1);
-  assert.deepEqual(sends, [ROLE]);
+  let minute = 0;
+  const cycle = observations => {
+    ledger.push({kind: 'watch-cycle', by: 'watch', cycle: ledger.length});   // 운영처럼 주기마다 원장이 자란다
+    watch.tick({observations, entries: counted, now: EPOCH + (minute += 1) * MINUTE});
+  };
+  for (let i = 0; i < 5; i += 1) cycle(observe('⏺ 일하는 중이다.\n\n' + A.composer()));
+  assert.equal(scans, 0, '멈춤 없는 주기');
+  cycle(observe(A.WORKER_STOP));
+  const first = scans;
+  assert.ok(first >= 1 && first <= 2, `처음 본 주기의 훑기 ${first}회(줄 모으기 1 + 프로필 표 1 이하)`);
+  for (let i = 0; i < 30; i += 1) cycle(observe(A.WORKER_STOP));
+  assert.equal(scans, first, '같은 멈춤이 남은 30주기');
+  // 다른 세션이 새로 멈추면 프로필 표를 한 번 더 만든다(줄 모으기는 다시 하지 않는다).
+  const other = new Map([[SESSION, seenOf(A.WORKER_STOP)], ['kadan-qa-other', seenOf(A.WORKER_STOP, {role: 'qa-other', pid: '21', expectedPid: '21'})]]);
+  cycle(other);
+  assert.equal(scans, first + 1);
+  for (let i = 0; i < 10; i += 1) cycle(other);
+  assert.equal(scans, first + 1);
+  assert.deepEqual(sends, [ROLE, 'qa-other']);
 });
 
 // --- 전송 묶음(src/commands/watch.mjs createWatchSenders) ---

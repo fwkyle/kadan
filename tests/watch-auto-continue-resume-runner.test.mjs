@@ -27,7 +27,8 @@ const dispatch = {kind: 'send', role: W1, session: `kadan-${W1}`, taskId: `task-
 
 // screens: 역할 → (분, 보낸 횟수) → 화면. resume: 'on'이면 가짜 전송 묶음을 준다(보낸 것은 sends에 쌓인다).
 // entries를 넘기면 그 원장을 이어 쓴다(감시기 재시작 흉내).
-async function simulate({screens = {}, until = 4, resume = 'on', entries = null, cards = null, hold = () => null, fromMinute = 0, judge = false} = {}) {
+async function simulate({screens = {}, until = 4, resume = 'on', entries = null, cards = null, hold = () => null, fromMinute = 0, judge = false,
+  readFails = () => false} = {}) {
   let minute = fromMinute;
   const ledger = entries ?? [...starts, dispatch];
   const records = [], sent = [], sends = [], keys = [], aiCalls = [];
@@ -37,7 +38,8 @@ async function simulate({screens = {}, until = 4, resume = 'on', entries = null,
     parents, routes: new Map(), superRole: TOP, now: () => epoch + minute * 60_000, userNotify: true,
     floor: {name: 'fake', list: () => starts.map(s => ({session: s.session, pid: s.panePid})),
       read: session => (screens[session.slice(6)] ?? (() => IDLE))(minute, sentCount(session.slice(6))), alive: () => true},
-    readEntries: () => ledger, readCards: () => cards ?? [card()], readWorks: () => [],
+    readEntries: () => { if (readFails(minute)) throw new Error('원장 읽기 실패'); return ledger; },
+    readCards: () => cards ?? [card()], readWorks: () => [],
     resume429: (role, text) => keys.push(['resume429', role, text]),
     sendQueueEnter: role => keys.push(['queue-enter', role]),
     sendAlert: (role, message) => sent.push({minute, role, message}),
@@ -116,6 +118,15 @@ test('감시기를 다시 켜도(새 순회, 같은 원장) 같은 멈춤에는 
   assert.deepEqual(second.sends, []);
   assert.deepEqual(second.resumes, []);
   assert.deepEqual(second.opened(W1).map(a => [a.alertKind, a.recipient, a.minute]), [['끊김', BOSS, 1]]);
+});
+
+test('재시작 직후 원장을 못 읽은 주기에는 판정하지 않고(빈 원장으로 중복 막기를 채우지 않는다), 읽힌 뒤에도 같은 멈춤에 다시 보내지 않는다', async () => {
+  const screens = {[W1]: () => A.WORKER_STOP};
+  const first = await simulate({screens, until: 1});
+  assert.equal(first.sends.length, 1);
+  const second = await simulate({screens, until: 5, fromMinute: 1, entries: first.entries, readFails: minute => minute < 3});
+  assert.deepEqual(second.sends, []);
+  assert.deepEqual(second.resumes, []);
 });
 
 test('보내지 않는 화면: 입력창 글자·일하는 중·선택 창·한도 메뉴·인용·도구 출력·우편 미리보기·로그인 시간 초과 — 재개 0통, 원장 줄 0개, 경보는 지금과 같다', async () => {
