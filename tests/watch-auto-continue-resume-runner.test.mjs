@@ -230,3 +230,16 @@ test('일시정지(b9d44758-1): 일시정지(hold) 카드만 맡은 역할에는
     cards, until: 5});
   assert.deepEqual(resumed.sends.map(s => [s.minute, s.role]), [[2, W1]]);
 });
+
+test('입력창 잔류: 대기 표시(waiting) 실행도 재개 문구가 입력창에 남으면 지금과 같은 대기 중 정지 경보를 열어 둔다', async () => {
+  const waiting = card({activity: 'waiting', activityAt: stamp(0), noteKind: 'progress', note: '한도 풀리기 대기', by: W1});
+  const before = await simulate({screens: {[W1]: () => A.WORKER_STOP}, resume: 'off', cards: [waiting], until: 6});
+  const r = await simulate({screens: {[W1]: (minute, sentCount) => (sentCount ? DRAFT : A.WORKER_STOP)}, cards: [waiting], until: 6});
+  assert.deepEqual(r.resumes.map(row => [row.minute, row.phase ?? row.result, row.reason ?? null]),
+    [[0, 'attempt', null], [0, 'sent', null], [1, 'failed', 'draft-left']]);
+  const kinds = list => list.filter(a => !a.resolved).map(a => [a.id, a.alertKind, a.recipient]);
+  assert.ok(kinds(before.alerts).some(([, kind]) => kind === '대기중정지'), '지금도 대기 중 정지 경보가 나는 화면');
+  assert.deepEqual(kinds(r.alerts), kinds(before.alerts));
+  assert.deepEqual(r.alerts.filter(a => !a.resolved).map(a => a.minute), before.alerts.filter(a => !a.resolved).map(a => a.minute + 1));
+  assert.deepEqual(r.resolved(W1), []);
+});

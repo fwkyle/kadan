@@ -512,4 +512,13 @@ test('입력창 잔류(18fe48ff-2 = b9d44758-4): 보낸 뒤 입력창에 글자�
   const untouched = rig(), third = untouched.make();
   untouched.tick(third, observe(draft));
   assert.deepEqual([third.drafts.size, untouched.rows().length, untouched.sends.length], [0, 0, 0]);
+  // 붙여넣기 전에 거절한 실패(not-sent)와 건너뜀은 글이 들어간 적이 없다: 그 뒤 입력창 글은 사람 글이라 경보를 지금처럼 둔다.
+  const refused = rig({send: () => { throw Object.assign(new Error('전송 직전 화면 변경'), {delivery: 'not-sent'}); }}), fourth = refused.make();
+  refused.tick(fourth, observe(A.WORKER_STOP));
+  refused.at(EPOCH + MINUTE); refused.tick(fourth, observe(draft));
+  assert.deepEqual([refused.rows().map(row => row.phase ?? row.result), fourth.drafts.size], [['attempt', 'failed'], 0]);
+  const off = rig({home: '/qa-home', exists: () => true}), fifth = off.make();
+  off.tick(fifth, observe(A.WORKER_STOP));
+  off.at(EPOCH + MINUTE); off.tick(fifth, observe(draft));
+  assert.deepEqual([off.rows().map(row => row.result), fifth.drafts.size], [['skipped'], 0]);
 });

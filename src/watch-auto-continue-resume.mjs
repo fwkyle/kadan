@@ -135,17 +135,19 @@ export class AutoContinueResume {
     this.rows.push(row);
   }
 
-  // 보냈거나 보내려던 멈춤 화면 그대로인데 입력창에 글자가 남았다(Enter가 먹지 않았거나 Enter를 보류함). 화면만 보면 멈춤 줄이
+  // 보냈거나 붙여넣은 뒤 실패한 멈춤 화면 그대로인데 입력창에 글자가 남았다(Enter가 먹지 않았거나 Enter를 보류함). 화면만 보면 멈춤 줄이
   // 입력창 글에 가려 같은 멈춤 경보가 닫히므로, 입력창을 비운 화면을 경보 판정용으로 내준다(this.drafts — 호출자가 사본에만 쓴다).
   // 결과를 sent로 적었던 멈춤이면 failed(draft-left) 줄을 한 번 덧붙인다. 사람이 그 멈춤 화면에서 직접 치기 시작한 글과는
   // 구분하지 못한다(둘 다 아직 멈춘 화면이라 경보를 열어 두는 쪽으로 둔다).
   noteDraft(session, seen, draft, entries, now) {
     this.rows ??= entries.filter((entry) => entry?.kind === AUTO_CONTINUE_RESUME_KIND);
     const base = this.baseRow(session, seen, draft.fingerprint, now);
-    const mine = this.rows.filter((row) => sameStop(row, base));
-    if (!mine.some((row) => row.phase === "attempt")) return;
+    const last = this.rows.findLast((row) => sameStop(row, base));
+    // 글이 화면에 들어갔을 수 있는 시도만 본다: 보냄, 붙여넣은 뒤 실패(Enter 보류 등), 결과 줄 없이 끊긴 시도.
+    // 건너뜀과 붙여넣기 전에 거절한 실패(not-sent — 사람이 치기 시작해 화면이 바뀐 경우가 흔하다)는 지금처럼 둔다.
+    if (!last || last.result === "skipped" || (last.result === "failed" && last.delivery === "not-sent")) return;
     this.drafts.set(session, draft.cleared);
-    if (mine.at(-1).result !== "sent") return;
+    if (last.result !== "sent") return;
     try { this.write({ ...base, result: "failed", reason: "draft-left" }); }
     catch (error) { this.print(`[watch] 자동 계속 멈춤 재개 기록 실패: ${error.message}`); }
     this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: failed(draft-left) — 재개 문구가 입력창에 남음`);

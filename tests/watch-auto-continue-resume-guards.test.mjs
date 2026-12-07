@@ -8,6 +8,12 @@ import {createWatchSenders} from '../src/commands/watch.mjs';
 import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {sendTmux, notificationHold} from '../src/floor-tmux.mjs';
 import {NUDGE_MESSAGE} from '../src/claude-nudge.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {appendLedger} from '../src/ledger.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
 import * as A from './fixtures/auto-continue-screens.mjs';
 
@@ -18,8 +24,9 @@ const START = {kind: 'start', floor: 'tmux', role: ROLE, session: SESSION, paneP
 const draftScreen = typed => A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', A.composer(typed));
 
 // afterPaste: 붙여넣은 직후의 화면. beforeEnter: 붙여넣기와 Enter 사이 1초(sleep) 동안 바뀐 화면. human(): 사람이 최근 입력했는가.
-// ledger를 넘기면 그 배열(Proxy 포함)을 원장으로 쓴다.
-function rig({afterPaste = draftScreen(` ${NUDGE_MESSAGE}`), beforeEnter = null, human = () => false, ledger = [START], onRecord = () => {}} = {}) {
+// ledger를 넘기면 그 배열(Proxy 포함)을 원장으로 쓴다. read·write를 넘기면 그 읽기·쓰기(실제 판독기)를 원장으로 쓴다.
+function rig({afterPaste = draftScreen(` ${NUDGE_MESSAGE}`), beforeEnter = null, human = () => false, ledger = [START], onRecord = () => {},
+  read = () => ledger, write = null} = {}) {
   let text = A.WORKER_STOP;
   const ops = [];
   const run = ([op, ...args]) => {
@@ -33,20 +40,21 @@ function rig({afterPaste = draftScreen(` ${NUDGE_MESSAGE}`), beforeEnter = null,
   const floor = {name: 'tmux', list: () => [{session: SESSION, pid: PID}], alive: () => true, pid: () => PID, read: () => text,
     notificationHold: (session, guard) => notificationHold(session, guard, {run}),
     send: (session, body, options) => sendTmux(session, body, {...options, run, spawn: () => { if (beforeEnter !== null) text = beforeEnter; }})};
-  const record = row => { ledger.push({...row, t: stamp(EPOCH)}); onRecord(row, ledger); };
-  const sender = createWatchSenders(() => ledger, {selectedFloor: floor,
+  const record = write ?? (row => { ledger.push({...row, t: stamp(EPOCH)}); onRecord(row, ledger); });
+  const sender = createWatchSenders(read, {selectedFloor: floor,
     send: args => guardedSend({...args, saveBody: () => {}, record})}).autoContinueResume;
   const watch = new AutoContinueResume({sender, record});
   const seen = () => new Map([[SESSION, {role: ROLE, pid: PID, expectedPid: PID, startedAt: START.t, alive: true, harness: 'claude', screen: text}]]);
-  const rows = () => ledger.filter(e => e.kind === AUTO_CONTINUE_RESUME_KIND);
+  const rows = () => read().filter(e => e.kind === AUTO_CONTINUE_RESUME_KIND);
   return {ops, ledger, sender, watch, rows, keys: () => ops.filter(op => op.startsWith('key:')),
-    tick: (minute = 0) => watch.tick({observations: seen(), entries: ledger, now: EPOCH + minute * 60_000})};
+    tick: (minute = 0) => watch.tick({observations: seen(), entries: read(), now: EPOCH + minute * 60_000})};
 }
 
-test('Enter 직전 확인(18fe48ff-1): 붙여넣은 뒤 1초 사이 선택 창·계정 창이 뜨거나 입력창 위 글이 바뀌면 Enter를 누르지 않고 failed로 남긴다', () => {
+test('Enter 직전 확인(18fe48ff-1): 붙여넣은 뒤 1초 사이 선택 창·계정 창·한도 메뉴가 뜨거나 입력창 위 글이 바뀌면 Enter를 누르지 않고 failed로 남긴다', () => {
   const cases = {
     '사람 선택 창': S.genericDialog(),
     '계정 창': `${draftScreen(` ${NUDGE_MESSAGE}`)}\n${S.ACCOUNT_A}`,
+    '한도 메뉴': A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', S.LIMIT_MENU),
     '입력창 위 글이 바뀜': A.screen(A.TOOL, A.BANNER, '', A.DONE, '', A.STOP_AUTO, '', '⏺ 다른 응답이 찍혔다.', '', A.composer(` ${NUDGE_MESSAGE}`)),
     '화면을 못 읽음': '',
   };
@@ -123,4 +131,29 @@ test('비용(18fe48ff-6 = b9d44758-5): 보류가 이어지는 주기에는 원�
   }
   assert.deepEqual(visitsBySize[200].held, visitsBySize[2000].held);
   console.log('ledger visits', JSON.stringify(visitsBySize));
+});
+
+test('실제 감시 판독기(createWatchMailReader)의 원장으로도 세대 대조가 헛보류하지 않는다: 보류 1주기 → 줄이 붙은 뒤 1통', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-auto-continue-guards-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  appendLedger(START, home);
+  const reader = createWatchMailReader(home);
+  let held = true;
+  const r = rig({read: () => reader.readEntries(), write: row => appendLedger(row, home), human: () => held});
+  r.tick(0);
+  assert.deepEqual([r.rows(), r.keys()], [[], []], '사람 입력 보류');
+  // 다음 주기 전에 다른 줄이 붙는다(감시 주기 줄·다른 역할의 시작 줄). 이 세션의 세대는 그대로다.
+  appendLedger({kind: 'watch-cycle', by: 'watch', cycle: 1}, home);
+  appendLedger({...START, role: 'qa-other', session: 'kadan-qa-other', panePid: '900'}, home);
+  held = false;
+  r.tick(1);
+  assert.deepEqual(r.keys(), ['key:Enter']);
+  assert.deepEqual(r.rows().map(row => row.phase ?? row.result), ['attempt', 'sent']);
+  // 같은 판독기에서 이 세션이 같은 PID로 다시 시작되면(stop → start) 그 뒤 호출은 세대 변경으로 본다.
+  const stop = autoContinueStop(A.WORKER_STOP);
+  const verify = screen => autoContinueStop(screen)?.fingerprint === stop.fingerprint;
+  const snapshot = reader.readEntries().length;
+  appendLedger({kind: 'stop', role: ROLE, session: SESSION}, home);
+  appendLedger({...START, t: stamp(EPOCH + 5000)}, home);
+  assert.equal(r.sender.hold(ROLE, PID, verify, {generation: `${PID}:${START.t}`, snapshot, verifyEnter: () => true}), 'generation-changed');
 });
