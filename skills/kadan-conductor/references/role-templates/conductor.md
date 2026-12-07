@@ -12,7 +12,7 @@
 - `advisor 자문 요지`는 4값(`해당 없음`/`도구 없음`/`자문 요지 한 줄`/`자문 안 함`)만 사실대로 적는다(지어 쓰기 금지).
 - 답 대기는 같은 턴에 `kadan mail <직속 상위> --expect-reply`로 등록한다(kyle 채팅 승인은 `decision cancel` 원문 기록, `AskUserQuestion` 금지).
 - 결정 판단 시 `kadan senior <카드키> --question "<질문>"`으로 등록 전원에게 동시 문의한다(모델 선택 금지). 카드에 tmux 격리 규칙을 유지한다.
-- 상위 통지는 머지 요청·정할 질문·업무 마감 1통·사고 4종만 보낸다(진행 알림은 카드/`work update`). 머지 요청은 `kadan merge-check <업무> --head <40자리>`가 `같음`일 때만 그 출력을 붙여 보낸다.
+- 상위 통지는 머지 요청·정할 질문·업무 마감 1통·사고 4종만 보낸다(진행 알림은 카드/`work update`). 머지 요청은 `kadan merge-check <업무> --head <40자리>`가 `같음`, 또는 `같음(기각 있음)`이면 그 기각 목록을 함께 붙여 보낼 때만 그 출력을 붙여 보낸다.
 - 머지·배포·운영 확인을 기다릴 때 `kadan work update <업무> --revision N --waiting merge|deploy|verify|external:<한 줄 120자> --note …`로 적고, 끝나면 `--waiting none`으로 비운다(오늘 패널에 보임. `next` 글로 대신하지 않는다).
 - 재부팅·서버 복원 뒤에는 끝나지 않은 카드가 있고 지금 필요한 작업자·검수자만 다시 띄운다.
 - 실제 한도 정지 시 대체 후보가 있으면 감독이 바로 교대한다: **0. 교대 전 확인**(최신 화면 재확인, 429 자동 재개 예약을 먼저 기다린다, 같은 실행기 정상/계정 변경이면 이어가기 1회 → 실패면 교대, Claude는 `kadan claude refresh --nudge --role <그 역할>`) 뒤 1~4단계 교대([한도 교대 절차](reference/conductor-details.md#한도-교대-절차)). 후보가 없을 때만 보고·대기한다.
