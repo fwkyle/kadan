@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createDatabase, writeStorageMarker, openDatabase} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {
@@ -420,4 +420,47 @@ test('N15: 보내기 전 거절(not-sent·표시 없음)은 "아직 일을 받�
     assert.match(error.message, /card update\/send --task로 이어가거나/);
     assert.match(error.message.split('\n').at(-1), /^오류: 전달 안 됨 — .*다시 보내기: kadan dispatch '검수자-시험'/);
   }
+});
+
+// 격리 원장에 SQL 트리거를 걸어 특정 쓰기 하나만 실패시키고 실제 CLI로 발령한다. 전송 전에 실패하므로 세션은 필요 없다.
+function failingWriteDispatch(when) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-not-sent-write-'));
+  createDatabase(home);
+  writeStorageMarker(home, 'sqlite');
+  const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: path.basename(home), KADAN_WINDOW: 'none',
+    KADAN_FLOOR: 'tmux', KADAN_ROLE: '감독-시험', KADAN_NOTIFY: 'off'};
+  delete env.TMUX; delete env.TMUX_PANE;
+  const w = new WorkStore(home).create({key: 'repo/write', title: '쓰기 실패', goal: '목표', scope: '범위',
+    acceptance: '기준', owner: '감독-시험', repoPath: home, board: '시험판', by: '감독-시험'});
+  const body = path.join(home, 'body.md');
+  fs.writeFileSync(body, '# 지시\n\n## 읽고 시작할 것\n- /abs/AGENTS.md — 규칙\n');
+  const db = openDatabase(home);
+  db.exec(`CREATE TRIGGER fail_write BEFORE INSERT ON events WHEN ${when} BEGIN SELECT RAISE(ABORT, '가짜 쓰기 실패'); END`);
+  db.close();
+  const argv = [cli, 'work', 'execute', w.key, '--revision', String(w.revision), '--phase', 'review', '--round', '1',
+    '--title', '검수', '--body-file', body, '--note', '시험', '--assign', '검수자-없음', '--dispatch', '검수하라'];
+  const run = spawnSync(process.execPath, argv, {env, cwd: os.tmpdir(), encoding: 'utf8', input: '', timeout: 15000});
+  const card = new CardStore(home).get(new WorkStore(home).get(w.key).executions.at(-1).key);
+  return {home, env, run, card, last: run.stderr.trimEnd().split('\n').at(-1)};
+}
+
+test('N17: assigned 뒤 plan 기록이 실패해도 마지막 줄을 내고, plan부터 다시 남기는 명령을 안내한다', () => {
+  const f = failingWriteDispatch(
+    "NEW.stream='tasks/events.jsonl' AND json_extract(NEW.payload,'$.kind')='plan'");
+  assert.notEqual(f.run.status, 0, f.run.stdout);
+  assert.equal(f.card.status, 'assigned');
+  const key = f.card.key;
+  assert.equal(f.last, `오류: 전달 안 됨 — 카드 ${key}는 assigned로 남음(검수자-없음 일을 받지 못함). 다시 보내기: ` +
+    `kadan plan '시험판' '${key}' && kadan dispatch '검수자-없음' --task '${key}' --work 'repo/write' '<지시>'`);
+  assert.match(f.run.stderr, /^오류: 발령 전달 실패\(.*가짜 쓰기 실패/m);
+});
+
+test('N18: 배정(assigned 쓰기) 자체가 실패하면 카드는 draft이고 전달 안 됨 줄을 쓰지 않는다', () => {
+  const f = failingWriteDispatch(
+    "NEW.stream GLOB 'cards/*/events.jsonl' AND json_extract(NEW.payload,'$.status')='assigned'");
+  assert.notEqual(f.run.status, 0, f.run.stdout);
+  assert.equal(f.card.status, 'draft');
+  assert.match(f.run.stderr, /가짜 쓰기 실패/);
+  assert.doesNotMatch(f.run.stderr, /전달 안 됨|발령 전달 실패|다시 보내기:/);
+  assert.match(f.last, /새 실행 .*는 이미 등록됐다\(상태 draft\)/);
 });

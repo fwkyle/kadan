@@ -8,6 +8,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readLedger} from '../src/ledger.mjs';
+import {openDatabase} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {workCommand} from '../src/work-command.mjs';
@@ -171,7 +172,7 @@ test('workCommand: execute 도움말에 --allow-old-runner가 표시된다', () 
   assert.match(help, /--allow-old-runner "<이유>"/);
 });
 
-test('실제 CLI+격리 tmux: work execute --allow-old-runner 통과·거절 및 원장 기록(N16 거절 마지막 줄·재전송)', {skip: !hasTmux}, () => {
+test('실제 CLI+격리 tmux: work execute --allow-old-runner 통과·거절 및 원장 기록(N16·N17 거절 마지막 줄·재전송)', {skip: !hasTmux}, () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-work-allow-cli-'));
   const auxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-work-allow-aux-'));
   const socket = path.basename(home);
@@ -376,6 +377,30 @@ test('실제 CLI+격리 tmux: work execute --allow-old-runner 통과·거절 및
     const resent = spawnSync('sh', ['-c', filled], {env, cwd: os.tmpdir(), encoding: 'utf8', timeout: 15000});
     assert.equal(resent.status, 0, resent.stderr);
     assert.equal(readLedger(home).filter(e => e.kind === 'send' && e.executionKey === left.key).length, 1);
+
+    // N17 재전송: plan 기록이 실패했던 발령은 안내한 명령 그대로 plan과 send가 모두 남는다. 원래 준 예외 옵션도 따라간다.
+    const trigger = openDatabase(home);
+    trigger.exec(`CREATE TRIGGER fail_plan BEFORE INSERT ON events WHEN NEW.stream='tasks/events.jsonl'
+      AND json_extract(NEW.payload,'$.kind')='plan' BEGIN SELECT RAISE(ABORT, '가짜 plan 실패'); END`);
+    const before17 = new Set(new CardStore(home).list().map(c => c.key));
+    const noPlan = call(
+      'work', 'execute', KEY, '--revision', String(new WorkStore(home).get(KEY).revision), '--phase', 'review',
+      '--round', '3', '--title', '검수 3라운드', '--body-file', bodyFile, '--note', 'plan 실패',
+      '--assign', 'rev-alt', '--dispatch', '검수 지시', '--allow-old-runner', '의도한 자리',
+    );
+    trigger.exec('DROP TRIGGER fail_plan');
+    trigger.close();
+    assert.notEqual(noPlan.status, 0);
+    const stuck = new CardStore(home).list().find(c => !before17.has(c.key));
+    const rows = kind => readLedger(home).filter(e => e.kind === kind && e.executionKey === stuck.key).length;
+    assert.deepEqual([stuck.status, rows('plan'), rows('send')], ['assigned', 0, 0]);
+    const again = noPlan.stderr.trimEnd().split('\n').at(-1).split('다시 보내기: ')[1];
+    assert.match(again, /^kadan plan '시험판' .* && kadan dispatch .* --allow-old-runner "<이유>" '<지시>'$/);
+    const redo = again.replace('"<이유>"', "'의도한 자리'").replace("'<지시>'", "'검수 지시'")
+      .replaceAll('kadan ', `'${process.execPath}' '${cli}' `);
+    const redone = spawnSync('sh', ['-c', redo], {env, cwd: os.tmpdir(), encoding: 'utf8', timeout: 15000});
+    assert.equal(redone.status, 0, redone.stderr);
+    assert.deepEqual([rows('plan'), rows('send')], [1, 1]);
   } finally {
     for (const s of started) tmux('kill-session', '-t', s);
   }
