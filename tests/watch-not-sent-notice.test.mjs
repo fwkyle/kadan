@@ -183,3 +183,111 @@ test('N10: 발령(--dispatch) 전달이 거절되면 종료 코드 1과 거른 �
   const left = new CardStore(home).list().find(c => c.status === 'assigned');
   assert.ok(left, '카드는 assigned로 남는다(이 모양이 감시 경보 대상이 된다)');
 });
+
+// 진짜 저장소 길: 가짜 모양이 아니라 CardStore.listWatch·WorkStore·진짜 원장·러너가 쓰는 taskIdentity 투영으로 판정한다.
+async function realFixture() {
+  const {appendLedger, readLedger} = await import('../src/ledger.mjs');
+  const {taskIdentity} = await import('../src/task-identity.mjs');
+  const {workCommand} = await import('../src/work-command.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-not-sent-real-'));
+  createDatabase(home);
+  writeStorageMarker(home, 'sqlite');
+  const works = new WorkStore(home), cards = new CardStore(home);
+  const w = works.create({key: 'repo/real', title: '실물 업무', goal: '목표', scope: '범위', acceptance: '기준',
+    owner: '감독-시험', repoPath: home, board: '시험판', by: '감독-시험'});
+  const body = path.join(home, 'body.md');
+  fs.writeFileSync(body, '# 지시\n\n## 읽고 시작할 것\n- /abs/AGENTS.md — 규칙\n');
+  const out = workCommand(['execute', w.key], {revision: w.revision, phase: 'implementation', round: '1', title: '구현',
+    'body-file': body, note: '시험', assign: '작업자-시험'}, {home, by: '감독-시험'});
+  const view = () => {
+    const watchCards = cards.listWatch().map(({watchHistorySummary, ...card}) => card);
+    const entries = taskIdentity(watchCards).project(readLedger(home));
+    return {cards: watchCards, entries, works: works.list()};
+  };
+  return {home, out, view, appendLedger, readLedger, taskIdentity, workCommand, works, cards};
+}
+
+test('실물 저장소 길: 진짜 카드 이력·업무·원장으로 31분 뒤 1통, 진짜 send가 있으면 없음, 재시작 뒤 중복 없음', async () => {
+  const f = await realFixture();
+  const {cards, entries, works} = f.view();
+  const card1 = cards.find(c => c.key === f.out.card.key);
+  assert.equal(card1.status, 'assigned');
+  assert.ok(Array.isArray(card1.history) && card1.history.length >= 2, '감시용 카드 요약에 이력이 있다');
+  assert.ok(Number.isFinite(assignedSince(card1)));
+  const t0 = assignedSince(card1);
+  assert.ok(entries.some(e => e.kind === 'plan'), 'plan만 있고 send는 없는 모양(12-04 사고 모양)');
+  assert.deepEqual(planNotSentNotices({cards, entries, works, now: t0 + min(29)}), []);
+  const plans = planNotSentNotices({cards, entries, works, now: t0 + min(31)});
+  assert.equal(plans.length, 1);
+  assert.equal(plans[0].recipient, '감독-시험');
+  // 진짜 원장 기록으로 알림을 남기고(원장이 alert 행을 받아들여야 한다) 재시작처럼 다시 읽어 확인한다
+  const sent = [];
+  const first = runNotSentNotices({cards, entries, works, now: t0 + min(31), record: e => f.appendLedger(e, f.home),
+    send: (role, text) => sent.push([role, text])});
+  assert.deepEqual([first.sent, first.failed], [1, 0]);
+  assert.equal(sent.length, 1);
+  const restarted = f.view();
+  const second = runNotSentNotices({...restarted, now: t0 + min(120), record: e => f.appendLedger(e, f.home),
+    send: () => assert.fail('재시작 뒤 중복 안내 금지')});
+  assert.equal(second.sent, 0);
+  // 진짜 발령 send(taskId·executionKey가 든 행)가 있으면 알림 대상이 아니다(새 업무로 따로 확인)
+  const g = await realFixture();
+  const gv = g.view();
+  const taskId = g.taskIdentity(gv.cards).taskIdFor(gv.cards.find(c => c.key === g.out.card.key));
+  g.appendLedger({kind: 'send', role: '작업자-시험', taskId, executionKey: g.out.card.key, by: '감독-시험', bytes: 1,
+    digest: 'd', session: 'kadan-작업자-시험'}, g.home);
+  const gAfter = g.view();
+  assert.ok(gAfter.entries.some(e => e.kind === 'send' && e.executionKey === g.out.card.key));
+  assert.deepEqual(planNotSentNotices({...gAfter, now: t0 + min(300)}), []);
+});
+
+// 러너 연결: 진짜 runWatch를 가짜 시계(1분 회차)로 돌려, 연결 블록이 던지지 않고 알림이 실제 send 길에 닿으며
+// 5분 주기라도 같은 실행에 1회뿐이고 재시작(새 runWatch, 같은 원장) 뒤에도 다시 안 보내는지 본다.
+test('러너 연결: 31분 뒤 책임 감독에게 1통이 가고, 같은 원장으로 다시 켜도 더 가지 않는다', async () => {
+  const {runWatch} = await import('./helpers/watch-runner.mjs');
+  const {appendLedger, readLedger} = await import('../src/ledger.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-not-sent-runner-'));
+  createDatabase(home);
+  writeStorageMarker(home, 'sqlite');
+  const epoch = Date.parse('2026-12-08T00:00:00Z');
+  const at = n => new Date(epoch + n * 60_000).toISOString();
+  const role = '검수자-시험', owner = '감독-시험';
+  appendLedger({kind: 'plan', board: '시험판', taskId: 'e1', executionKey: 'repo/e1', by: owner, t: at(0)}, home);
+  const cards = () => [{key: 'repo/e1', id: 'e1', repo: 'repo', role, status: 'assigned', workType: 'execution',
+    revision: 2, at: at(0), history: [{status: 'draft', role: null, at: at(-1)}, {status: 'assigned', role, at: at(0)}]}];
+  const works = () => [{key: 'repo/w1', status: 'open', owner, executions: [{key: 'repo/e1'}]}];
+  const messages = [], printed = [];
+  const load = os.loadavg;
+  os.loadavg = () => [0, 0, 0];
+  const cycleRun = async (from, to) => {
+    let cycle = from;
+    const stop = new Error('끝');
+    await assert.rejects(() => runWatch({
+      floor: {list: () => [], read: () => ''},
+      readEntries: () => readLedger(home),
+      readCards: cards, readWorks: works,
+      record: entry => { appendLedger(entry, home); },
+      sendAlert: (to2, message) => messages.push({to: to2, message, cycle}),
+      intervalMs: 60_000, stallN: 100, routes: new Map(), superRole: owner, liveRecipients: [owner],
+      now: () => epoch + cycle * 60_000, print: line => printed.push(line),
+      spawn: cmd => {
+        if (cmd === 'sleep') { cycle++; if (cycle >= to) throw stop; }
+        if (cmd === 'memory_pressure') return {status: 0, stdout: 'System-wide memory free percentage: 80%'};
+        if (cmd === 'sysctl') return {status: 0, stdout: 'used = 0M'};
+        return {status: 0, stdout: ''};
+      },
+    }), e => e === stop);
+  };
+  try {
+    await cycleRun(0, 29);
+    assert.equal(messages.filter(m => m.message.includes('배정만 되고 전달 안 됨')).length, 0, '29분까지는 없음');
+    await cycleRun(29, 70);
+    const hits = messages.filter(m => m.message.includes('배정만 되고 전달 안 됨'));
+    assert.equal(hits.length, 1, printed.filter(l => l.includes('배정미전달')).join('\n'));
+    assert.equal(hits[0].to, owner);
+    assert.ok(hits[0].cycle >= 31 && hits[0].cycle <= 36, `31분 뒤 첫 5분 훑기에 간다: ${hits[0].cycle}`);
+    assert.ok(!printed.some(l => l.includes('배정미전달 재안내 실패')), '연결 블록이 던지지 않는다');
+    await cycleRun(70, 110);
+    assert.equal(messages.filter(m => m.message.includes('배정만 되고 전달 안 됨')).length, 1, '재시작 뒤 중복 없음');
+  } finally { os.loadavg = load; }
+});
