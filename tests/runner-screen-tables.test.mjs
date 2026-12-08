@@ -648,6 +648,35 @@ test('R4 변경안이 있는 동안 2xx 응답으로 확인된 내 이름 바꾸
   assert.deepEqual(fileJson(home).presets['B-review-new'].roles.worker, astra);
 });
 
+test('R8 서버는 이름을 바꿨는데 응답이 끊김: 그 자리에서 다시 읽은 뒤 보기는 실제 설정이고, 그 뒤에 고친 변경안은 버려지지 않는다', async () => {
+  const home = homeWith(opsShaped(), 'kadan-screen-tables-');
+  const e = editor(live(home), {name: 'B-x'});
+  await withWall(home, async post => {
+    assert.equal((await rename(post, home, 'B-x', 'B-review-new')).status, 200);
+  });
+  // 화면에는 응답이 닿지 않았다. 쓰기가 끊기면 화면은 그 자리에서 다시 읽고, 그 읽기가 끝날 때까지 두 표를 잠근다(guardedWrite —
+  // 화면 시험이 본다). 그래서 사용자가 다시 고칠 수 있을 때는 이미 실제 설정을 읽은 뒤다.
+  e.reread();
+  assert.equal(e.view, 'B', '보던 이름은 없어졌다: 활성 프리셋 보기');
+  e.stage('worker', false, astra);
+  assert.deepEqual(e.changed(), ['worker']);
+  // 그 뒤의 조회들에서 변경안이 남는다(이름 바꾸기 사건은 변경안이 확인한 버전보다 앞이다).
+  for (const round of [1, 2]) {
+    e.reread();
+    assert.equal(e.view, 'B', String(round));
+    assert.deepEqual(e.status('preset'), {dirty: true, conflict: false, catching: false}, String(round));
+    assert.equal(e.submit('preset').fields.preset, 'B', String(round));
+  }
+  // 대조: 다시 읽기 전에(옛 설정인 채로) 고쳤다면 그 변경안은 다음 조회에서 버려진다 — 그래서 다시 읽기가 끝날 때까지 잠근다.
+  const second = homeWith(opsShaped(), 'kadan-screen-tables-');
+  const r = editor(live(second), {name: 'B-x'});
+  await withWall(second, async post => { assert.equal((await rename(post, second, 'B-x', 'B-review-new')).status, 200); });
+  r.stage('worker', false, astra);
+  r.reread();
+  assert.equal(r.view, 'B');
+  assert.equal(r.submit('preset'), null);
+});
+
 test('R6 9d780578-1 (마) 한 조회 사이에 보던 프리셋이 지워지고 같은 이름·같은 값으로 다시 생기면: 활성 프리셋 보기로 돌아가고 변경안을 버린다', async () => {
   const home = homeWith(opsShaped(), 'kadan-screen-tables-');
   const e = editor(live(home), {name: 'B-x'});

@@ -629,6 +629,51 @@ test("9d780578-1 (바)·(사) 그 사이의 사건이 다른 프리셋의 것뿐
   assert.match(lowerOf(editorOf(before, { initialEdit: edit, view: { name: "X" } })), /<button class="primary">저장<\/button>/);
 });
 
+// R8(감독 답 942eb5b6): 프리셋 관리의 쓰기가 실패하거나 끊기면(어떤 실패든) 그 자리에서 다시 읽고, 그 다시 읽기가 끝날 때까지
+// 두 표의 잠금을 유지한 뒤 반드시 푼다. 서버가 실제로는 처리했을 수 있어서다(응답만 끊김).
+const { guardedWrite } = req("./src/preset-draft.ts");
+const guardedRun = async (write: () => Promise<unknown>, reread: () => Promise<unknown>) => {
+  const seen: string[] = [];
+  let outcome = "ok";
+  assert.equal(typeof guardedWrite, "function", "guardedWrite");
+  await guardedWrite(async () => { seen.push("쓰기"); return write(); },
+    async () => { seen.push("다시 읽기 시작"); try { return await reread(); } finally { seen.push("다시 읽기 끝"); } },
+    (writing: boolean) => seen.push(writing ? "잠금" : "풀림")).catch((error: Error) => { outcome = error.message; });
+  return { seen, outcome };
+};
+
+test("R8 프리셋 관리의 쓰기가 실패·끊기면 다시 읽기가 끝난 뒤에 잠금을 푼다. 다시 읽기도 실패하면 그래도 푼다. 성공하면 다시 읽기를 따로 걸지 않는다", async () => {
+  const lost = () => Promise.reject(new Error("응답 끊김")), fine = () => Promise.resolve("읽음");
+  // 실패(끊김·409 같은 길): 잠금 → 쓰기 → 다시 읽기 → 풀림. 오류는 그대로 부른 쪽에 간다.
+  assert.deepEqual(await guardedRun(lost, fine),
+    { seen: ["잠금", "쓰기", "다시 읽기 시작", "다시 읽기 끝", "풀림"], outcome: "응답 끊김" });
+  // 다시 읽기도 실패: 잠금은 풀리고, 부른 쪽이 받는 오류는 쓰기의 오류다.
+  assert.deepEqual(await guardedRun(lost, () => Promise.reject(new Error("조회 실패"))),
+    { seen: ["잠금", "쓰기", "다시 읽기 시작", "다시 읽기 끝", "풀림"], outcome: "응답 끊김" });
+  // 성공: 다시 읽기를 걸지 않는다(저장 성공은 이미 다시 읽는다).
+  assert.deepEqual(await guardedRun(() => Promise.resolve("저장됨"), fine), { seen: ["잠금", "쓰기", "풀림"], outcome: "ok" });
+  // 다시 읽기가 끝나기 전에는 풀리지 않는다.
+  const order: string[] = [];
+  let release = () => {};
+  const waiting = guardedWrite(lost, () => new Promise<void>(resolve => { release = resolve; }),
+    (writing: boolean) => order.push(writing ? "잠금" : "풀림")).catch(() => "실패");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(order, ["잠금"], "다시 읽는 동안은 잠긴 채다");
+  release();
+  assert.equal(await waiting, "실패");
+  assert.deepEqual(order, ["잠금", "풀림"]);
+});
+
+test("R8 배선: 프리셋 관리의 쓰기는 guardedWrite 하나로 나가고, 화면은 기존 invalidateResources로 다시 읽은 뒤 그 조회가 끝나기를 기다린다", () => {
+  const source = (name: string) => fs.readFileSync(path.join(root, "src/pages", name), "utf8");
+  const manager = source("PresetManager.tsx"), runners = source("Runners.tsx");
+  assert.match(manager, /guardedWrite\(\s*\(\) => save\(action,/);
+  assert.equal(count(manager, "await save("), 1, "내보내기(쓰기가 아니다)만 직접 부른다");
+  assert.match(manager, /await save\('\/runners\/preset-export'/);
+  assert.match(runners, /invalidateResources\(\);\s*\n\s*(try \{ )?await resource\.refresh\(\)/);
+  assert.match(runners, /<PresetManager[^>]*reread=\{reread\}/);
+});
+
 test("S16 읽기 전용: 같은 배치(요약 줄 + 업무 프리셋 표)이고 저장 줄·바꾸기·전환 단추가 없으며 보기 전환은 된다", () => {
   for (const machine of [true, false]) {
     const settings = settingsOf({ machine });
