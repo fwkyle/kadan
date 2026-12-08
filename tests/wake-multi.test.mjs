@@ -476,7 +476,7 @@ const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
 const kadan = (args, env = {}) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8',
   env: {...process.env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ROLE: '',
     KADAN_SOCKET: `wake-multi-${process.pid}`, ...env}});
-const USAGE = '사용법: kadan reopen <역할> [<역할>...] [--hidden] [--json]';
+const USAGE = '사용법: kadan wake <역할> [<역할>...] [--hidden] [--json] (옛 이름 kadan reopen)';
 // 없는 역할을 깨우는 갈래는 세션이 살아 있는지 tmux에 묻는다. tmux가 없는 기계에서는 건너뛴다.
 const skip = spawnSync('tmux', ['-V']).status !== 0;
 
@@ -488,7 +488,7 @@ test('[W13] 이름이 없으면 usage — --json이면 results 없이 객체 하
   assert.deepEqual(JSON.parse(json.stdout),
     {ok: false, result: 'failed', code: 'usage', message: USAGE, forceable: false});
   const help = kadan(['wake', '--help']);
-  assert.equal(help.stdout, '사용법: kadan wake <역할> [<역할>...] [--hidden] [--json] (= kadan reopen)\n');
+  assert.equal(help.stdout, `${USAGE}\n`);
 });
 
 test('[W3][W4][R6] 실제 CLI: 없는 역할 — --json 없으면 문장 한 줄·종료 1, 있으면 results·종료 2', {skip}, () => {
@@ -512,7 +512,7 @@ test('[W3][W4][R6] 실제 CLI: 없는 역할 — --json 없으면 문장 한 줄
 
 test('[R1][R1-2] 실제 CLI: tmux 바닥이 아니면 --json 없이도 종료 2, 이름이 정확하지 않으면 예전 문장·종료 1', () => {
   const plain = kadan(['wake', 'a', 'b'], {KADAN_FLOOR: 'herdr'});
-  assert.deepEqual([plain.status, plain.stdout, plain.stderr], [2, '', '오류: reopen은 tmux 바닥에서만 쓴다\n']);
+  assert.deepEqual([plain.status, plain.stdout, plain.stderr], [2, '', '오류: wake는 tmux 바닥에서만 쓴다\n']);
   const json = kadan(['wake', 'a', 'b', '--json'], {KADAN_FLOOR: 'herdr'});
   assert.equal(json.status, 2);
   assert.deepEqual(JSON.parse(json.stdout).results.map(item => [item.role, item.result, item.code]),

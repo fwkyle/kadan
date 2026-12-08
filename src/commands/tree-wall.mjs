@@ -250,7 +250,7 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
 
 export function cmdWall(_argv, flags) {
   if (flags.help) {
-    console.log("사용법: kadan wall [--port 8790] [--cache-sec 초]  (모든 판: 주소 뒤에 ?all=1, 카단 판정: ?judge=1)");
+    console.log("사용법: kadan dashboard [--port 8790] [--cache-sec 초]  (모든 판: 주소 뒤에 ?all=1, 카단 판정: ?judge=1)");
     return;
   }
   const rawPort = flags.port ?? "8790";

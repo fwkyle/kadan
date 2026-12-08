@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { main } from "../src/cli.mjs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { COMMANDS, LEGACY_ALIASES, WINDOW_NOTICE_COMMANDS, main } from "../src/cli.mjs";
+import { appendLedger } from "../src/ledger.mjs";
 
 const cliPath = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 
-test("dashboard는 wall의 별명이다 — kadan dashboard로도 관제 화면이 열린다", () => {
+test("wall은 dashboard의 옛 이름이다 — kadan wall로도 관제 화면이 열린다", () => {
   const logs = [];
   const original = console.log;
   console.log = (...parts) => logs.push(parts.join(" "));
@@ -21,7 +22,7 @@ test("dashboard는 wall의 별명이다 — kadan dashboard로도 관제 화면�
   }
   assert.equal(logs.length, 2);
   assert.equal(logs[1], logs[0]);
-  assert.match(logs[0], /사용법: kadan wall/);
+  assert.match(logs[0], /사용법: kadan dashboard/);
 });
 
 test("심볼릭 링크로 불러도 명령이 실행된다 — npm link 뒤 kadan이 조용히 아무것도 안 하면 안 된다(2026-09-06)", () => {
@@ -35,11 +36,141 @@ test("심볼릭 링크로 불러도 명령이 실행된다 — npm link 뒤 kada
       });
       assert.match(
         out,
-        /사용법: kadan wall/,
+        /사용법: kadan dashboard/,
         `${command} --help 출력이 비어 있으면 안 된다`,
       );
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 정식 이름과 옛 이름(2026-12-08 [kyle] 확정). 옛 이름은 main() 입구에서 정식 이름으로 한 번만 바뀐다.
+const RENAMED = { adopt: "promote", handover: "swap", wall: "dashboard", reopen: "wake", advise: "senior" };
+
+function autopilotOn(home) {
+  appendLedger({ kind: "autopilot", phase: "on", by: "사람", text: "시험", viaChat: false, to: [], delivered: [],
+    until: new Date(Date.now() + 3_600_000).toISOString(), t: new Date().toISOString() }, home);
+}
+
+function runIn(home, args, extra = {}) {
+  const env = { ...process.env, KADAN_HOME: home, KADAN_WINDOW: "none", KADAN_NOTIFY: "off" };
+  delete env.KADAN_ROLE;
+  Object.assign(env, extra);
+  const { status, stdout, stderr } = spawnSync(process.execPath, [cliPath, ...args], { env, encoding: "utf8" });
+  return { status, stdout, stderr };
+}
+
+test("옛 이름 표가 확정 표 그대로이고, 창 안내는 정식 이름만 본다", () => {
+  assert.deepEqual(LEGACY_ALIASES, RENAMED);
+  for (const [old, name] of Object.entries(RENAMED)) {
+    assert.ok(COMMANDS[name], name);
+    assert.equal(COMMANDS[old], undefined, old);
+    assert.ok(!WINDOW_NOTICE_COMMANDS.includes(old), old);
+  }
+  for (const name of ["promote", "swap", "wake", "senior"]) assert.ok(WINDOW_NOTICE_COMMANDS.includes(name), name);
+  assert.ok(!WINDOW_NOTICE_COMMANDS.includes("dashboard"));
+});
+
+test("--help·조회 오류가 옛 이름과 정식 이름에서 똑같이 나온다", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-rename-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const [old, name] of Object.entries(RENAMED)) {
+    const help = runIn(home, [name, "--help"]);
+    assert.equal(help.status, 0, help.stderr);
+    assert.ok(help.stdout.includes(`kadan ${name} `), `${name} 사용법: ${help.stdout}`);
+    assert.deepEqual(runIn(home, [old, "--help"]), help, old);
+  }
+  assert.match(runIn(home, ["promote", "--help"]).stdout, /카단으로 승격/);
+  assert.match(runIn(home, ["swap", "--help"]).stdout, /새 세션 토스/);
+  for (const args of [["promote", "status", "없는-id"], ["swap", "status", "없는-id"], ["promote", "--hidden"],
+    ["wake"], ["senior", "하나", "둘"]]) {
+    const [name, ...rest] = args;
+    const old = Object.keys(RENAMED).find((key) => RENAMED[key] === name);
+    const result = runIn(home, args);
+    assert.notEqual(result.status, 0, args.join(" "));
+    assert.deepEqual(runIn(home, [old, ...rest]), result, args.join(" "));
+  }
+});
+
+test("옛 send는 1:1 이름 바꾸기가 아니라 자기 처리기를 쓴다", () => {
+  assert.equal(LEGACY_ALIASES.send, undefined);
+  assert.equal(typeof COMMANDS.send, "function");
+  assert.notEqual(COMMANDS.send, COMMANDS.mail);
+  assert.notEqual(COMMANDS.send, COMMANDS.dispatch);
+});
+
+test("reopen은 wake의 파서를 쓴다 — 이름 앞의 --json이 역할을 값으로 삼키지 않는다", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-alias-parser-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // tmux가 아닌 바닥은 세션을 건드리기 전에 거절하므로, 파서가 넘긴 역할 이름만 확인된다.
+  const env = { KADAN_FLOOR: "herdr" };
+  const canonical = runIn(home, ["wake", "--json", "a"], env);
+  assert.equal(canonical.status, 2, canonical.stderr);
+  assert.deepEqual(JSON.parse(canonical.stdout).results.map((r) => [r.role, r.code]), [["a", "non-tmux"]]);
+  assert.deepEqual(runIn(home, ["reopen", "--json", "a"], env), canonical);
+});
+
+// 지금의 옛 이름에는 Autopilot이 막는 명령이 없어, 시험용 옛 이름 표를 main()에 넘겨 본다(제품 표는 그대로).
+test("Autopilot 거절은 옛 이름을 바꾼 정식 이름으로 판정한다", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-normalize-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  autopilotOn(home);
+  const script = `import {main} from ${JSON.stringify(pathToFileURL(cliPath).href)};`
+    + `main(["oldlimit", "set", "conductor-works", "3"], {aliases: {oldlimit: "limit"}});`;
+  const env = { ...process.env, KADAN_HOME: home, KADAN_WINDOW: "none", KADAN_NOTIFY: "off", KADAN_ROLE: "시험-감독" };
+  const guarded = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env, encoding: "utf8" });
+  assert.equal(guarded.status, 2, guarded.stderr);
+  assert.match(guarded.stderr, /Autopilot이 켜져 있어 .*`kadan limit set`/);
+});
+
+test("저장 전환 중 쓰기 검사: swap은 옛 handover처럼 show·list만 입구 검사를 건너뛴다", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-rename-paused-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(home, "storage-paused.json"), "{}");
+  // 입구 검사는 --help보다 먼저라, --help를 붙이면 명령 안쪽 저장 검사와 섞이지 않고 입구 규칙만 드러난다.
+  for (const args of [["--help"], ["선임", "--help"], ["accept", "--help"], ["abort", "--help"]]) {
+    const result = runIn(home, ["swap", ...args]);
+    assert.match(result.stderr, /저장 전환 중/, args.join(" "));
+    assert.deepEqual(runIn(home, ["handover", ...args]), result, args.join(" "));
+  }
+  for (const args of [["show", "--help"], ["list", "--help"]]) {
+    const result = runIn(home, ["swap", ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(runIn(home, ["handover", ...args]), result, args.join(" "));
+  }
+});
+
+// 별칭 정규화로 옛 이름의 허용·거절이 바뀌면 안 된다. 새 이름과 견주지 않고 값을 고정한다(둘이 함께 바뀌는 것을 잡는다).
+// wall·dashboard는 --help만 부른다: 그 밖의 호출은 대시보드 서버를 띄운다.
+const OLD_HELP = ["adopt", "handover", "advise", "wall", "reopen"];
+
+test("옛 이름 회귀: --help·잘못된 호출·저장 전환 중의 종료 코드가 그대로다", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-old-names-"));
+  const paused = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-old-names-paused-"));
+  t.after(() => [home, paused].forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
+  fs.writeFileSync(path.join(paused, "storage-paused.json"), "{}");
+  for (const old of OLD_HELP) assert.equal(runIn(home, [old, "--help"]).status, 0, old);
+  assert.equal(runIn(home, ["adopt", "status", "없는-id"]).status, 2);
+  assert.equal(runIn(home, ["handover", "status", "없는-id"]).status, 1);
+  assert.equal(runIn(home, ["advise", "하나", "둘"]).status, 1);
+  assert.equal(runIn(home, ["reopen"]).status, 1);
+  const statuses = OLD_HELP.map((old) => [old, runIn(paused, [old, "--help"]).status]);
+  assert.deepEqual(statuses, [["adopt", 0], ["handover", 1], ["advise", 0], ["wall", 0], ["reopen", 0]]);
+});
+
+test("옛 이름 회귀: Autopilot이 켜진 역할 세션에서도 막히지 않는다(막는 명령은 그대로 막힌다)", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-old-names-autopilot-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  autopilotOn(home);
+  const asRole = { KADAN_ROLE: "시험-감독" };
+  // 대조군: Autopilot이 실제로 켜져 있다.
+  const blocked = runIn(home, ["limit", "set", "conductor-works", "3"], asRole);
+  assert.equal(blocked.status, 2, blocked.stderr);
+  assert.match(blocked.stderr, /Autopilot이 켜져 있어/);
+  for (const old of OLD_HELP) {
+    const result = runIn(home, [old, "--help"], asRole);
+    assert.equal(result.status, 0, `${old}: ${result.stderr}`);
+    assert.doesNotMatch(result.stderr, /Autopilot/, old);
   }
 });

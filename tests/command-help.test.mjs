@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { COMMANDS } from "../src/cli.mjs";
-import { ALIASES, ATTACH_NOTE, GROUPS, SHORT_LIST, coverageProblems, displayWidth } from "../src/command-help.mjs";
+import { COMMANDS, LEGACY_ALIASES } from "../src/cli.mjs";
+import { ATTACH_NOTE, GROUPS, HIDDEN_COMMANDS, SHORT_LIST, coverageProblems, displayWidth } from "../src/command-help.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const cliPath = path.join(root, "src", "cli.mjs");
@@ -15,7 +15,7 @@ const commandsDoc = fs.readFileSync(path.join(root, "docs", "commands.md"), "utf
 const keys = Object.keys(COMMANDS);
 const nameOf = row => row.replace(/^kadan /, "").split(/\s/)[0];
 
-test("COMMANDS 키 전부가 help --all 줄이나 별칭 목록 중 정확히 한 곳에 있다", () => {
+test("COMMANDS 키 전부가 help --all 줄이나 숨김 목록 중 정확히 한 곳에 있다", () => {
   assert.deepEqual(coverageProblems(keys), []);
 });
 
@@ -24,7 +24,7 @@ test("명령 하나를 일부러 빼거나 겹치게 하면 위 검사가 실패
   assert.match(coverageProblems(keys, without).join("\n"), /mail: help --all에 없다/);
   const twice = [...GROUPS, ["겹침", [["mail", "또 한 번"]]]];
   assert.match(coverageProblems(keys, twice).join("\n"), /mail: 2곳에 있다/);
-  assert.match(coverageProblems(keys, GROUPS, [...ALIASES, ["mail", "x", "y"]]).join("\n"), /mail: 2곳/);
+  assert.match(coverageProblems(keys, GROUPS, [...HIDDEN_COMMANDS, "mail"]).join("\n"), /mail: 2곳/);
   assert.match(coverageProblems(keys.filter(key => key !== "recovery")).join("\n"), /recovery: COMMANDS에 없는 이름/);
 });
 
@@ -60,9 +60,8 @@ test("5분 시작 블록이 docs/ai-install.md 3·4단계와 같은 순서로 ru
   assert.deepEqual([...at].sort((a, b) => a - b), at);
 });
 
-test("docs/commands.md에 별칭을 뺀 최상위 명령이 모두 나온다", () => {
-  const aliasNames = new Set(ALIASES.map(([name]) => name));
-  for (const key of keys.filter(key => !aliasNames.has(key))) {
+test("docs/commands.md에 최상위 명령이 모두 나온다", () => {
+  for (const key of keys) {
     assert.ok(new RegExp(`\`kadan ${key}[ \`\\[|]`).test(commandsDoc), `commands.md에 없는 명령: ${key}`);
   }
 });
@@ -97,7 +96,10 @@ test("종료 코드와 출력 경로: help·--help·인자 없음은 stdout 0, -
   assert.equal(all.status, 0);
   assert.equal(all.stderr, "");
   for (const [, rows] of GROUPS) for (const [name] of rows) assert.ok(all.stdout.includes(`kadan ${name}`), name);
-  for (const [name] of ALIASES) assert.ok(all.stdout.includes(`kadan ${name}`), name);
+  // 옛 이름은 help에 보이지 않고, 호환 표 안내 한 줄만 남는다.
+  const shown = [...all.stdout.matchAll(/^  kadan (\S+)/gm)].map(m => m[1]);
+  for (const name of [...Object.keys(LEGACY_ALIASES), ...HIDDEN_COMMANDS]) assert.ok(!shown.includes(name), name);
+  assert.match(all.stdout, /구 명령어 호환 표/);
 });
 
 test("종료 코드와 출력 경로: 모르는 명령은 stderr에 안내와 짧은 목록, stdout 비어 있고 1", () => {
@@ -106,4 +108,15 @@ test("종료 코드와 출력 경로: 모르는 명령은 stderr에 안내와 �
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /^모르는 명령: 없는명령\n/);
   for (const [command] of SHORT_LIST) assert.ok(result.stderr.includes(command), command);
+});
+
+test("옛 이름은 COMMANDS·help에 없고 정식 이름을 가리키며, commands.md 호환 표에 모두 있다", () => {
+  for (const [old, name] of Object.entries(LEGACY_ALIASES)) {
+    assert.ok(!keys.includes(old), `${old}: COMMANDS에 옛 이름이 남았다`);
+    assert.ok(keys.includes(name), `${old} → ${name}: 없는 명령`);
+  }
+  const table = commandsDoc.split(/^## 구 명령어 호환 표$/m)[1]?.split(/^## /m)[0] ?? "";
+  for (const [old, name] of Object.entries(LEGACY_ALIASES))
+    assert.ok(table.includes(`| \`kadan ${old}\` | \`kadan ${name}\` |`), `호환 표에 ${old} → ${name} 없음`);
+  assert.ok(table.includes("| `kadan send` |"), "호환 표에 send 없음");
 });

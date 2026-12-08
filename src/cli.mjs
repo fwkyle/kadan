@@ -80,7 +80,7 @@ import { sendWatchMessage, cmdWatch } from "./commands/watch.mjs";
 import { cmdStop, STOP_USAGE } from "./commands/stop.mjs";
 import { cmdRestore } from "./commands/restore.mjs";
 import { cmdRestart, RESTART_USAGE, RESTART_BOOLEANS } from "./commands/restart.mjs";
-import { cmdReopen, REOPEN_USAGE, WAKE_USAGE } from "./commands/reopen.mjs";
+import { cmdReopen, WAKE_USAGE } from "./commands/reopen.mjs";
 import { cmdSleep, SLEEP_USAGE } from "./commands/sleep.mjs";
 import { cmdIdleRoles } from "./commands/idle-roles.mjs";
 import { cmdAgy, AGY_USAGE } from "./commands/agy-accounts.mjs";
@@ -249,15 +249,13 @@ export const COMMANDS = {
     if(rest.evicted?.length)console.log(seniorEvictedLine(rest.evicted));
     for(const a of answers)console.log(`\n--- 시니어 ${a.runner}/${a.model}/${seniorEffortLabel(a)} · ${a.status} ---\n${a.answer??'(답 없음 — 증거 폴더 참고)'}`);
   },
-  // 옛 이름(2026-10-05 advisor→senior 개명). 이미 떠 있는 감독이 옛 지침대로 불러도 같은 명령이 돈다.
-  advise: (argv,flags) => COMMANDS.senior(argv,flags),
   runners: (argv,flags) => {
     const result = runnersCommand(argv,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env}),floor,
       record:entry=>appendLedger({...entry,t:new Date().toISOString()})});
     console.log(argv[0] === 'report' && !flags.json ? result : JSON.stringify(result,null,2));
   },
   card: async (argv,flags) => console.log(JSON.stringify(await cardCommand(argv,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env}),floor}),null,2)),
-  handover: cmdHandover,
+  swap: cmdHandover,
   slot: async (argv,flags) => console.log(JSON.stringify(await slotCommand(argv,flags,{home:ledgerHome(),floor,sessionName}),null,2)),
   'merge-check': (argv,flags) => console.log(flags.help ? '사용: kadan merge-check <저장소/업무ID> --head <PR head 커밋>. 업무의 검수 중 PR head와 같은 커밋을 본 검수를 찾아 나란히 보입니다(같음·같음(기각 있음)·같은 커밋 검수 changes·다름·모호, 표시만, 머지를 막지 않음, GitHub 호출 없음). 입력 형식 오류만 종료 코드 2.' : formatMergeCheck(mergeCheck(argv[0],{head:flags.head},{home:ledgerHome()}))),
   'review-dismiss': (argv,flags) => console.log(reviewDismissCommand(argv,flags,
@@ -276,7 +274,7 @@ export const COMMANDS = {
   plan: cmdPlan,
   init: cmdInit,
   up: cmdUp,
-  adopt: cmdAdopt,
+  promote: cmdAdopt,
   autostart: cmdAutostart,
   doctor: cmdDoctor,
   start: cmdStart,
@@ -290,16 +288,13 @@ export const COMMANDS = {
   stop: cmdStop,
   status: cmdStatus,
   tree: cmdTree,
-  wall: cmdWall,
-  board: cmdBoard,
   dashboard: cmdWall,
+  board: cmdBoard,
   read: cmdRead,
   log: cmdLog,
   attach: cmdAttach,
   restore: cmdRestore,
   restart: cmdRestart,
-  reopen: cmdReopen,
-  // wake는 reopen의 별칭이다(잠든 역할을 깨운다는 말로 부를 수 있게). 동작·인자는 같다.
   wake: cmdReopen,
   sleep: cmdSleep,
   'idle-roles': cmdIdleRoles,
@@ -314,9 +309,14 @@ export const COMMANDS = {
   recovery: recoveryCommand,
 };
 
-// 창을 고르거나 여는 명령(start·attach·restart·reopen·restore·handover·adopt·up·init·senior/advise의 로티 탭). 물려받은 none을 바꿨다는 안내는 여기서만 낸다.
+// 옛 명령 이름 → 정식 이름. main()이 맨 앞에서 한 번만 바꾸므로 그 뒤의 파서·창 안내·Autopilot 거절·도움말·
+// 쓰기 검사는 정식 이름만 본다. 옛 이름은 떠 있는 세션·스크립트가 부르므로 지우지 않는다.
+// 옛 `send`는 mail·dispatch로 갈라지는 처리기라 1:1 이름 바꾸기가 아니어서 COMMANDS에 남는다.
+export const LEGACY_ALIASES = Object.freeze({adopt: 'promote', handover: 'swap', wall: 'dashboard', reopen: 'wake', advise: 'senior'});
+
+// 창을 고르거나 여는 명령(start·super·attach·restart·wake·restore·swap·promote·up·init·senior의 로티 탭). 물려받은 none을 바꿨다는 안내는 여기서만 낸다.
 // 환경을 기계 설정으로 채우는 일 자체는 모든 명령에서 한다(로티를 부르는 하위 경로가 같은 값을 읽는다). 손상 설정 경고도 모든 명령에서 낸다.
-export const WINDOW_NOTICE_COMMANDS = ['start', 'super', 'attach', 'restart', 'reopen', 'wake', 'restore', 'handover', 'adopt', 'up', 'init', 'senior', 'advise'];
+export const WINDOW_NOTICE_COMMANDS = ['start', 'super', 'attach', 'restart', 'wake', 'restore', 'swap', 'promote', 'up', 'init', 'senior'];
 export function adoptWindowForCommand(command, env, home, {socket, warn} = {}) {
   const opts = {socket};
   if (warn) opts.warn = warn;
@@ -324,20 +324,21 @@ export function adoptWindowForCommand(command, env, home, {socket, warn} = {}) {
   return adoptMachineWindow(env, home, opts);
 }
 
-const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,window:WINDOW_USAGE,trash:TRASH_USAGE,stop:STOP_USAGE,restart:RESTART_USAGE,reopen:REOPEN_USAGE,wake:WAKE_USAGE,sleep:SLEEP_USAGE};
+const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,window:WINDOW_USAGE,trash:TRASH_USAGE,stop:STOP_USAGE,restart:RESTART_USAGE,wake:WAKE_USAGE,sleep:SLEEP_USAGE};
 
-export function main(argv) {
-  const [command, ...rest] = argv;
+export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
+  const [typed, ...rest] = argv;
+  const command = Object.hasOwn(aliases, typed) ? aliases[typed] : typed;
   const fn = COMMANDS[command];
   if (!command || command === "--help") {
     console.log(formatShortHelp());
     process.exit(0);
   }
   if (!fn) {
-    console.error(`모르는 명령: ${command}\n\n${formatShortHelp()}`);
+    console.error(`모르는 명령: ${typed}\n\n${formatShortHelp()}`);
     process.exit(1);
   }
-  const { flags, rest: args } = parseFlags(rest, command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : ['reopen', 'wake'].includes(command) ? {booleans: ['json']} : undefined);
+  const { flags, rest: args } = parseFlags(rest, command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : command === 'wake' ? {booleans: ['json']} : undefined);
   try {
     // 환경변수에 없는 창 선택·로티 경로는 기계 설정으로 채운다. window 명령은 둘을 따로 보여 주려고, 도움말은 홈을 읽을 이유가 없어 건너뛴다.
     if (command !== 'window' && command !== 'help' && !flags.help) adoptWindowForCommand(command, process.env, ledgerHome(), {socket: currentSocket()});
@@ -347,7 +348,7 @@ export function main(argv) {
     if(flags.help&&HELP_ONLY[command]){console.log(HELP_ONLY[command]);return;}
     if(
       ['init','up','start','super','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
-      command==='handover'&&!['show','list'].includes(args[0])||
+      command==='swap'&&!['show','list'].includes(args[0])||
       command==='card'&&!['list','show'].includes(args[0])||
       command==='decision'&&!['list','show'].includes(args[0])||
       command==='autopilot'&&(['on','off','deliver'].includes(args[0])||args[0]==='repo'&&![undefined,'list','show'].includes(args[1])||args[0]==='wingman'&&(args[1]!==undefined||flags.clear!==undefined))||

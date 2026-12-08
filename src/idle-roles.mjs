@@ -181,7 +181,7 @@ export function candidateLine(candidate, now) {
 export function bundleMessage({candidates, hours, now}) {
   return [
     `[정리 후보] 화면이 ${hours}시간 넘게 그대로이고 맡은 일이 없는 하위 역할 ${candidates.length}개입니다. 카단은 아무것도 끄지 않습니다.`,
-    '더 쓰지 않을 역할은 아래 명령으로 끄고, 계속 쓸 역할은 그대로 두세요. 끈 역할은 kadan reopen <역할>로 같은 대화를 다시 엽니다(reopen 불가 표시는 다시 열 수 없음).',
+    '더 쓰지 않을 역할은 아래 명령으로 끄고, 계속 쓸 역할은 그대로 두세요. 끈 역할은 kadan wake <역할>로 같은 대화를 다시 엽니다(reopen 불가 표시는 다시 열 수 없음).',
     `같은 역할은 ${hours}시간 뒤에도 그대로면 다시 알립니다. 이 우편에 답장할 필요는 없습니다.`,
     ...candidates.map(candidate => candidateLine(candidate, now)),
   ].join('\n');

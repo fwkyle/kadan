@@ -194,7 +194,7 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   catch (error) {
     // 시작 명령 원문은 싣지 않는다(토큰·프롬프트가 실릴 수 있다). 바닥 오류 문구에서 원문을 뺐고(floor-tmux sessionDiedMessage),
     // stop 기록에 대화 번호가 남았으니 reopen이 같은 대화로 다시 연다.
-    fail(`기존 ${session}은 종료됐고 새 세션을 만들지 못했다: ${error.message} — 다시 열기: kadan reopen ${role}`);
+    fail(`기존 ${session}은 종료됐고 새 세션을 만들지 못했다: ${error.message} — 다시 열기: kadan wake ${role}`);
   }
   const window = deps.openWindow({session, role, cwd: start.cwd, panePid: evidence.panePid ?? evidence.rottiePid}) ?? {};
   deps.record({

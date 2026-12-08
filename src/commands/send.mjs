@@ -150,7 +150,7 @@ function deliverMessage(argv, flags, command) {
           const noticed = stored && flags['expect-reply'] === true ? ' · 답을 기다리는 질문은 kyle에게 한 번 알립니다' : '';
           console.error(asleep
             ? `받는 역할 ${recipient}은(는) 잠들어 있습니다 — 깨우기: kadan wake ${recipient}${noticed}`
-            : `받는 역할 ${recipient}은(는) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan reopen ${recipient}`);
+            : `받는 역할 ${recipient}은(는) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan wake ${recipient}`);
         }
       } catch { /* 안내는 선택이다 */ }
     };

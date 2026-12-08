@@ -98,11 +98,11 @@ kadan doctor        # 막힌 곳이 있으면 한 번에 점검 (읽기 전용)
   먼저 확인하세요([이주](docs/runner-settings.md#이주-kadan-runners-migrate)). 새로 설치하면 처음부터 따로 둡니다.
 - 감시기·대시보드 프로그램을 갱신한 뒤에는 `kadan restart watch`, `kadan restart 대시보드`(끄고 같은 명령 안에서 다시 띄워 확인,
   Autopilot 중 역할 세션도 가능, 화면 버튼에서는 안 됨)나 `kadan stop` 후 `kadan up --hidden`으로 다시 켠다. 그 밖의 `restart <역할>`은 AI 역할의 대화를 이어 여는 명령이다.
-- 끝난 작업자·검수자는 `kadan stop <역할>`로 꺼도 된다. 끌 때 대화 번호가 기록에 남고, 필요하면 `kadan reopen <역할>`로 같은 대화를 다시 연다(세션이 이미 사라진 역할은 대화 번호 없이 꺼짐 기록만 남는다). 업무를 `kadan work complete`로 마감하면 띄운 뒤 한 번도 꺼졌다 켜지지 않은 그 업무의 작업자·검수자가 함께 꺼진다(다시 띄웠거나 이어 열었거나 인계에 관련된 세션은 남고, `--keep-roles`로 모두 남긴다).
-- 안 쓰는 감독·슈퍼감독 탭이 쌓이면 `kadan sleep <역할>`으로 재운다. 끄되 같은 대화로 깨울 수 있게 기록하고(깨울 수 없거나 하던 일이 있으면 거절한다), 잠든 역할은 관계표 정리에서 빠진다. 깨울 때는 `kadan wake <역할>`(`kadan reopen`과 같다). 자세한 규칙 → [명령 표](docs/commands.md)
+- 끝난 작업자·검수자는 `kadan stop <역할>`로 꺼도 된다. 끌 때 대화 번호가 기록에 남고, 필요하면 `kadan wake <역할>`로 같은 대화를 다시 연다(세션이 이미 사라진 역할은 대화 번호 없이 꺼짐 기록만 남는다). 업무를 `kadan work complete`로 마감하면 띄운 뒤 한 번도 꺼졌다 켜지지 않은 그 업무의 작업자·검수자가 함께 꺼진다(다시 띄웠거나 이어 열었거나 인계에 관련된 세션은 남고, `--keep-roles`로 모두 남긴다).
+- 안 쓰는 감독·슈퍼감독 탭이 쌓이면 `kadan sleep <역할>`으로 재운다. 끄되 같은 대화로 깨울 수 있게 기록하고(깨울 수 없거나 하던 일이 있으면 거절한다), 잠든 역할은 관계표 정리에서 빠진다. 깨울 때는 `kadan wake <역할>`(옛 이름 `kadan reopen`도 같다). 자세한 규칙 → [명령 표](docs/commands.md)
 - 자주 쓰는 옵션: `kadan up --cmd 'claude' --port 8800 --no-prompt`
 
-## 하던 대화를 카단으로 옮기기
+## 카단으로 승격 (promote): 하던 대화 옮기기
 
 AI와 평소처럼 이야기하다가, 그 대화를 통째로 카단 감독에게 넘기고 자리를 비울 수 있습니다.
 
@@ -112,8 +112,10 @@ AI와 평소처럼 이야기하다가, 그 대화를 통째로 카단 감독에�
 - **명령 한 줄로**: 대화를 시작한 폴더에서 실행합니다. Claude Code 안에서는 대화 ID를 자동으로 읽습니다.
 
 ```bash
-kadan adopt <이름> --model <모델>
+kadan promote <이름> --model <모델>
 ```
+
+옛 이름 `kadan adopt`도 같은 명령입니다. 이미 카단에 있는 역할의 담당을 기억 없이 새 세션에 넘기는 것은 **새 세션 토스 (swap)** 입니다(`kadan swap`, 옛 이름 `kadan handover`).
 
 - **요약본이 아니라 대화 전체가 넘어갑니다.** 지금까지의 대화를 복제해 새 감독 창으로 엽니다. 다시 설명할 필요가 없고, 권한 설정도 이어받습니다. (agy·omo는 예외입니다: 인수 확인·원본 탭 닫기가 없고, 권한은 omo는 기본값, agy는 실행기 표 resume 틀의 권한입니다. [안내](docs/adopt.md#agyomo-대화))
 - **옮긴 뒤에는 원래 탭에 입력하지 마세요.** 복제한 뒤에 원래 탭에 친 말은 새 감독에게 넘어가지 않습니다.
@@ -162,14 +164,14 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 | `kadan init` | 처음 한 번, 환경 확인하고 준비하기 |
 | `kadan up` | 비서·대시보드 켜기 (매일) |
 | `kadan attach 비서` | 비서 창 열기 (창 설정 시) |
-| `kadan adopt <이름> --model <모델>` | 지금 하던 대화를 감독으로 이어 열기 |
+| `kadan promote <이름> --model <모델>` | 카단으로 승격: 하던 대화를 기억째 감독으로 이어가기 |
 | `kadan status` | 지금 켜진 역할 보기 |
 | `kadan mail <역할> <말>` | 역할에게 메시지 보내기 |
 | `kadan stop <역할>` | 역할 끝내기 |
 | `kadan doctor` | 막힌 곳 한 번에 점검하기 |
 | `kadan help --all` | 전체 명령 목록 보기 |
 | `kadan sleep <역할>` | 역할 재우기 (끄되 같은 대화로 깨울 수 있게). `kadan sleep --list`로 잠든 역할 보기 |
-| `kadan wake <역할>` | 재운 역할을 같은 대화로 깨우기 |
+| `kadan wake <역할>` | 잠들거나 꺼진 역할을 같은 대화로 깨우기 |
 | `kadan start <역할>` | 역할 세션 만들기 |
 | `kadan super` | 지금 폴더 레포의 슈퍼감독 열기 (없으면 띄움. `--as 실행기:모델[:강도]`로 그날만 다른 등록 모델로 띄울 수 있다) |
 | `kadan dispatch <역할> --task <카드ID> <지시>` | 명시한 실행 카드 발령 |
@@ -178,10 +180,12 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 | `kadan read <역할>` | 화면 끝부분 읽기 |
 | `kadan inbox` | 역할별 받은·보낸 우편, 답장 대기 보기 |
 | `kadan watch` | 감시 시작 |
-| `kadan wall` / `kadan dashboard` | 로컬 대시보드 |
+| `kadan dashboard` | 로컬 대시보드 |
 | `kadan work` / `kadan card` | 워크·카드 관리 |
 
 앞 9줄은 `kadan help`와 같습니다. 전체는 `kadan help --all`, 모든 명령과 옵션은 [명령어 사전](docs/commands.md)에 있습니다. 묶음 명령은 `kadan <명령> --help`로도 볼 수 있습니다.
+
+옛 명령 이름(`kadan adopt`·`kadan handover`·`kadan wall`·`kadan reopen` 등)도 그대로 동작합니다. [구 명령어 호환 표](docs/commands.md#구-명령어-호환-표)
 
 ## 데이터와 설정
 
@@ -209,8 +213,8 @@ herdr를 시험할 때는 [실행 방법과 미검증 범위](docs/experiments/h
 | 문서 전체 안내 | [docs/README.md](docs/README.md) |
 | 왜 이렇게 만들었나, 바꾸지 않는 규칙 | [설계 원칙](docs/design.md) |
 | 작업·우편 원장이 어떻게 연결되나 | [구조 기준](docs/architecture.md), [원장 계약](docs/mail-task-ledgers.md) |
-| 하던 대화를 카단 감독으로 옮기기 | [대화 옮기기 안내](docs/adopt.md) |
-| 이미 있는 역할의 담당을 다른 역할로 넘기기 | [인계 안내](docs/handover.md) |
+| 카단으로 승격 (promote): 하던 대화를 카단 감독으로 옮기기 | [대화 옮기기 안내](docs/adopt.md) |
+| 새 세션 토스 (swap): 이미 있는 역할의 담당을 다른 역할로 넘기기 | [인계 안내](docs/handover.md) |
 | 우편 보내기·읽음·답장 | [역할 우편함](docs/secretary-mailbox.md) |
 | 감시가 무엇을 언제 알리나 | [감시 기준](docs/watch-overview.md) |
 | 대시보드 구조와 개발 | [대시보드](docs/dashboard-react.md) |
