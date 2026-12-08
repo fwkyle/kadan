@@ -4,13 +4,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {runnerTemplate, fillTemplate, resumeTail, rebuildResumeCommand, findConversation, checkConversationSpec, conversationStored} from '../src/runner-table.mjs';
+import {runnerTemplate, fillTemplate, resumeTail, rebuildResumeCommand, findConversation, checkConversationSpec,
+  conversationStored, globPaths, existsWithGlob, existsWithGlobStrict} from '../src/runner-table.mjs';
 import {conversationOf} from '../src/conversation-ref.mjs';
 import {launchIdentityOf, commandWords} from '../src/ai-identity.mjs';
 import {restoreCommand} from '../src/server-restore-command.mjs';
 import {adoptCommand} from '../src/adopt.mjs';
 import {readConversationPermissions} from '../src/adopt-permissions.mjs';
 import {TABLE, settingsWith} from './helpers/runner-table.mjs';
+import {chmodDenies} from './helpers/chmod-denied.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const NEW = '0197bbbb-1111-4222-8333-444455556666';
@@ -403,4 +405,48 @@ test('명령 재조립: fork 꼬리 한 벌이 아니면(떨어짐·다른 지�
     ['codex', `codex fork ${ORIGIN} --model m -- hello`],
     ['codex', 'codex fork --model m'],
   ]) assert.throws(() => rebuildResumeCommand(settings, runner, cmd, ID), /대화 지정/, cmd);
+});
+
+// 잠재우기 PR-3 2라운드(exec-1bef2edf) F2: "없음이 확정"과 "확인 못 함"을 가르는 엄격한 찾기. 실제 폴더 권한으로 본다.
+test('[F2] globPaths strict: 없음이 확정일 때만 빈 배열, 권한 오류로 못 본 자리가 있으면 그 오류를 던진다 — 기본은 예전대로', t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-glob-strict-')));
+  const projects = path.join(root, 'projects'), a = path.join(projects, 'a'), b = path.join(projects, 'b');
+  fs.mkdirSync(a, {recursive: true});
+  fs.mkdirSync(b);
+  if (!chmodDenies(a)) return t.skip('권한 000이 막지 않는 환경이다(root)');
+  const ID = '0197aaaa-1111-4222-8333-444455556666', file = path.join(a, `${ID}.jsonl`);
+  fs.writeFileSync(file, '{}\n');
+  fs.writeFileSync(path.join(projects, 'note.txt'), '폴더가 아닌 항목');
+  const pattern = path.join(projects, '*', `${ID}.jsonl`);
+  const spec = {stored: path.join(projects, '*', '{conversation}.jsonl')};
+  const strict = value => globPaths(value, {strict: true});
+  const denied = error => error?.code === 'EACCES';
+  try {
+    assert.deepEqual([globPaths(pattern), strict(pattern)], [[file], [file]]);
+    // 없음이 확정: 다른 번호, 없는 폴더, 폴더가 아닌 항목 아래(ENOTDIR) — 엄격해도 빈 배열이다.
+    for (const absent of [path.join(projects, '*', 'other.jsonl'), path.join(root, 'none', '*', `${ID}.jsonl`),
+      path.join(projects, 'note.txt', `${ID}.jsonl`)]) {
+      assert.deepEqual([globPaths(absent), strict(absent)], [[], []], absent);
+    }
+    assert.equal(conversationStored(spec, 'other'), false);
+    // 파일이 든 폴더에 권한이 없음: 기본은 없음, 엄격은 EACCES. 저장 확인의 기본값은 엄격이다.
+    fs.chmodSync(a, 0);
+    assert.deepEqual([globPaths(pattern), existsWithGlob(pattern)], [[], false]);
+    assert.throws(() => strict(pattern), denied);
+    assert.throws(() => existsWithGlobStrict(pattern), denied);
+    assert.throws(() => conversationStored(spec, ID), denied);
+    assert.equal(conversationStored(spec, ID, {exists: existsWithGlob}), false, '느슨한 확인을 넘기면 예전대로다');
+    fs.chmodSync(a, 0o700);
+    // 못 본 자리가 있어도 다른 자리에서 찾았으면 찾은 것이 이긴다.
+    fs.chmodSync(b, 0);
+    assert.deepEqual(strict(pattern), [file]);
+    assert.equal(conversationStored(spec, ID), true);
+    fs.chmodSync(b, 0o700);
+    // 나열하는 폴더에 권한이 없음.
+    fs.chmodSync(projects, 0);
+    assert.deepEqual(globPaths(pattern), []);
+    assert.throws(() => strict(pattern), denied);
+    fs.chmodSync(projects, 0o700);
+    assert.equal(conversationStored(spec, ID), true, '권한을 되돌리면 다시 찾는다');
+  } finally { for (const dir of [projects, a, b]) fs.chmodSync(dir, 0o700); }
 });

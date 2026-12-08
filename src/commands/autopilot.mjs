@@ -2,6 +2,7 @@
 // 새 권한이 아니다: kyle의 현재 말을 기록하고 슈퍼감독에게 나눠 줄 뿐, 승인·머지·결정 답은 대신하지 않는다.
 import {appendLedger, readLedger} from '../ledger.mjs';
 import {isUserActor, isSupervisorActor} from '../actors.mjs';
+import {superProfiles} from '../super-role.mjs';
 import {WorkStore} from '../work-store.mjs';
 import {
   autopilotState, autopilotTargets, resolveEnd, buildAutopilotMessage, sendAutopilotMail, finishAutopilot, readDecisionEvents, clock, endOf, NO_END_TEXT, AUTO_CHECKLIST, parseDecideAfter, storedDecideAfterMs, decideAfterText,
@@ -100,9 +101,13 @@ function wingmanCommand(args, flags, {home, by, deps}) {
     const cur = readDefaultWingman(home);
     return [`기본 Wingman: ${cur.wingman ?? '없음'}${cur.at ? ` (${cur.at}, ${cur.by})` : ''}`, ...(cur.corrupt ? [`경고: ${cur.corrupt}`] : []), `저장 파일: ${wingmanPath(home)}`].join('\n');
   }
-  const r = setDefaultWingman(home, {wingman: name, by, now});
+  const r = setDefaultWingman(home, {wingman: name, by, now,
+    ...(deps.readEntries ? {profiles: () => superProfiles(deps.readEntries())} : {})});
   return `기본 Wingman 저장: ${r.wingman} (이전 ${r.before ?? '없음'}). 켤 때 --level autopilot 이상이면 이 슈퍼감독이 Wingman이 됩니다`;
 }
+
+// 이미 읽은 원장 entries에서 슈퍼 프로필 표를 만드는 지연 함수(이름 규칙에 걸리지 않는 이름만 부른다).
+const superTable = entries => () => superProfiles(entries);
 
 const flagText = v => (typeof v === 'string' ? v : undefined);
 
@@ -176,12 +181,14 @@ function summaryCommand(flags, {home, deps}) {
 function deliverCommand(args, {home, by, now, entries, state, deps}) {
   const usage = 'kadan autopilot deliver [<슈퍼감독>]';
   if (args.length > 1) throw new Error(`슈퍼감독 이름은 하나만 줄 수 있습니다. ${usage}`);
-  if (!isUserActor(by) && !isSupervisorActor(by)) throw new Error('켜짐 안내 전달은 사람 또는 슈퍼감독만 합니다');
+  if (!isUserActor(by) && !isSupervisorActor(by, superTable(entries)))
+    throw new Error('켜짐 안내 전달은 사람 또는 슈퍼감독만 합니다');
   if (!state.on) throw Object.assign(new Error('Autopilot이 켜져 있을 때만 전달할 수 있습니다'), {exitCode: 2});
   const on = state.start, missing = missingSupers(home, entries, on, deps);
   if (missing === null) throw new Error('관계표나 업무를 읽지 못해 받지 못한 슈퍼감독을 정할 수 없습니다: 보내지 않았습니다');
   const [only] = args;
-  if (only !== undefined && !isSupervisorActor(only)) throw new Error(`슈퍼감독 이름이 아닙니다: ${only}. ${usage}`);
+  if (only !== undefined && !isSupervisorActor(only, superTable(entries)))
+    throw new Error(`슈퍼감독 이름이 아닙니다: ${only}. ${usage}`);
   // 이름을 주면 업무가 없어도 그 슈퍼감독에게 보낸다(이미 받았으면 건너뜀). 안 주면 missing 전체.
   const targets = only !== undefined ? (receivedRoles(entries, on).has(only) ? [] : [only]) : missing;
   const send = deps.sendMail ?? sendAutopilotMail(home, by);
@@ -228,7 +235,7 @@ export function autopilotCommand(args, flags, {home, by, deps = {}}) {
   }
   if (!['on', 'off'].includes(sub)) throw new Error(`알 수 없는 autopilot 명령. ${USAGE}`);
 
-  const actor = isUserActor(by) ? 'human' : isSupervisorActor(by) ? 'super' : null;
+  const actor = isUserActor(by) ? 'human' : isSupervisorActor(by, superTable(entries)) ? 'super' : null;
   if (!actor) throw new Error('Autopilot은 사람 또는 슈퍼감독만 켜고 끕니다');
 
   // on이 받는 옵션. 그 밖(없앤 --only-running 포함)은 모르는 옵션으로 거절한다. 마무리·기록 전에 본다.
@@ -299,7 +306,7 @@ export function autopilotCommand(args, flags, {home, by, deps = {}}) {
     if (saved.corrupt) wingmanNote = `기본 Wingman 파일을 읽지 못함(${saved.corrupt}) — Wingman 없음`;
   }
   if (wingman) {
-    const why = !isSupervisorActor(wingman) ? '슈퍼감독 이름이 아님' : !to.includes(wingman) ? '이번 문구를 받는 슈퍼감독이 아님(열린 업무 없음)' : null;
+    const why = !isSupervisorActor(wingman, superTable(entries)) ? '슈퍼감독 이름이 아님' : !to.includes(wingman) ? '이번 문구를 받는 슈퍼감독이 아님(열린 업무 없음)' : null;
     if (why && explicit) throw new Error(`Wingman ${wingman}을(를) 쓸 수 없습니다(${why}): 켜지 않았습니다`);
     if (why) { wingmanNote = `기본 Wingman ${wingman} 못 씀(${why}) — Wingman 없음`; wingman = null; }
   }

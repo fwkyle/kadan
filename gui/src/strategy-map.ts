@@ -12,7 +12,9 @@ export type UnitKind = "super" | "director" | "worker";
 // 세션이 없는 역할은 둘로 가른다(2026-11-26 [kyle]): stop 기록 없이 사라졌으면 dead(빨강 "세션 사라짐"),
 // 일부러 껐는데 든 일·경보·하위가 남아 지도에 있으면 stopped(회색 "꺼짐 · 인계 필요"). 일부러 껐고 남은 것이 없으면 지도에 올리지 않는다.
 // "일부러 껐다"는 서버가 정한다(status.stopped — 감시와 같은 판정). 화면은 다시 판정하지 않는다.
-export type UnitState = "dead" | "stopped" | "stuck" | "running" | "stale" | "idle" | "unknown" | "off";
+// 잠재움(2026-12-04 [kyle]): `kadan sleep`으로 재운 역할(status.sleeping)은 남보라 "잠재움"이다. 든 일이 없어도 깨우거나 끌 때까지
+// 지도에 남고, 진행 카드가 있어도 꺼짐·세션 사라짐보다 먼저다. 세션이 살아 있으면 잠든 것으로 보지 않는다.
+export type UnitState = "dead" | "stopped" | "sleeping" | "stuck" | "running" | "stale" | "idle" | "unknown" | "off";
 export type Crates = { running: number; stuck: number; stale: number; planned: number; hold: number };
 export type Unit = {
   role: string; kind: UnitKind; parent: string | null; state: UnitState; alive: boolean | null;
@@ -28,7 +30,9 @@ export type MapModel = {
   bases: Base[];
   depot: number; // 담당이 아직 없는 실행(진행 전·일시정지). 어느 유닛에도 못 붙인다.
   depotRows: Row[]; // 창고를 눌렀을 때 옆 칸에 보일 그 실행들
-  totals: { units: number; running: number; stuck: number; stale: number; dead: number; alerts: number };
+  totals: {
+    units: number; running: number; stuck: number; stale: number; dead: number; sleeping: number; alerts: number;
+  };
 };
 export type MapInput = {
   hierarchy: Record<string, string> | null;
@@ -38,13 +42,18 @@ export type MapInput = {
   lastRuns?: Record<string, LastRun>;
   // 일부러 끈 역할 이름(세션이 없는 역할만). 모르면 null — 그때는 아무도 꺼진 것으로 보지 않는다(예전 표시).
   stopped?: string[] | null;
+  // 잠든 역할 이름(세션이 없는 역할만, stopped와 겹칠 수 있다). 없거나 null이면(옛 서버·세션 상태 모름) 아무도 잠든 것으로 보지 않는다.
+  sleeping?: string[] | null;
   // 역할이 든 일의 이유(관계표 정리와 같은 서버 함수). 모르면 null — 그때는 든 일이 있는 것으로 보고 숨기지 않는다.
   held?: Record<string, string> | null;
 };
 
 export const STATE_LABEL: Record<UnitState, string> = {
-  dead: "세션 사라짐", stopped: "꺼짐 · 인계 필요", stuck: "막힘", running: "작업중", stale: "오래된 미확정", idle: "대기", unknown: "세션 모름", off: "쉬는 중",
+  dead: "세션 사라짐", stopped: "꺼짐 · 인계 필요", sleeping: "잠재움", stuck: "막힘", running: "작업중",
+  stale: "오래된 미확정", idle: "대기", unknown: "세션 모름", off: "쉬는 중",
 };
+// 색 안내(범례)에 늘 보이는 상태와 그 순서. 잠재움은 잠든 역할이 없어도 보인다.
+export const LEGEND_STATES = ["running", "stuck", "stale", "dead", "stopped", "sleeping", "idle", "off"] as const;
 export const KIND_LABEL: Record<UnitKind, string> = { super: "슈퍼감독", director: "감독", worker: "작업자·검수자" };
 // 카단 자체 세션(감시기·대시보드)은 역할 유닛이 아니다.
 const SYSTEM_ROLES = new Set(["watch", "대시보드"]);
@@ -55,7 +64,7 @@ function emptyCrates(): Crates {
   return { running: 0, stuck: 0, stale: 0, planned: 0, hold: 0 };
 }
 
-export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, held }: MapInput): MapModel {
+export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, sleeping, held }: MapInput): MapModel {
   const parents = new Map(Object.entries(hierarchy ?? {}));
   const children = new Map<string, string[]>();
   for (const [role, parent] of parents) {
@@ -89,6 +98,9 @@ export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, hel
   const stoppedSet = new Set(live === null ? [] : stopped ?? []);
   const isStopped = (role: string) => stoppedSet.has(role) && !liveByRole.has(role);
   const holds = (role: string) => held == null || role in held;
+  // 잠든 역할은 stopped와 따로 본다(관계표에 없는 잠든 역할은 stopped에 실리지 않는다). 살아 있는 세션이 있으면 그쪽을 따른다.
+  const sleepSet = new Set(live === null ? [] : sleeping ?? []);
+  const isSleeping = (role: string) => sleepSet.has(role) && !liveByRole.has(role);
   const shown = new Set<string>();
   const addChain = (role: string) => {
     let r: string | undefined = role;
@@ -100,7 +112,9 @@ export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, hel
     }
   };
   for (const [role, parent] of parents) if (parent === USER && !(isStopped(role) && !holds(role))) shown.add(role);
-  for (const role of [...liveByRole.keys(), ...rowsByRole.keys(), ...alertsByRole.keys()]) addChain(role);
+  // 잠든 역할도 세션이 열린 역할처럼 상위 사슬과 함께 올린다. 관계표에 줄이 없으면 다른 끊긴 역할처럼 '관계표 밖'에 놓인다.
+  const asleep = [...sleepSet].filter(isSleeping);
+  for (const role of [...liveByRole.keys(), ...rowsByRole.keys(), ...alertsByRole.keys(), ...asleep]) addChain(role);
 
   const unitOf = (role: string): Unit => {
     const parent = parents.get(role);
@@ -114,7 +128,8 @@ export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, hel
     // 예전처럼 오래된 미확정으로 둔다(나무의 "오래된 미확정 N" 묶음, 2026-11-23). 최상위는 세션 사라짐과 같은 자리라 회색이 먼저다.
     const gone = alive === false && isStopped(role);
     const state: UnitState =
-      gone ? (active === 0 && crates.stale > 0 && kind !== "super" ? "stale" : "stopped")
+      alive === false && isSleeping(role) ? "sleeping"
+      : gone ? (active === 0 && crates.stale > 0 && kind !== "super" ? "stale" : "stopped")
       : alive === false && (active > 0 || kind === "super") ? "dead"
       : crates.stuck > 0 ? "stuck"
       : crates.running > 0 ? "running"
@@ -139,7 +154,11 @@ export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, hel
     .sort(([a, ua], [b, ub]) => (a === OUTSIDE ? 1 : b === OUTSIDE ? -1 : ub.length - ua.length || a.localeCompare(b, "ko")))
     .map(([id, units]) => ({
       id, label: id, super: id === OUTSIDE ? null : id,
-      units: units.sort((x, y) => order[x.kind] - order[y.kind] || (x.parent ?? "").localeCompare(y.parent ?? "", "ko") || x.role.localeCompare(y.role, "ko")),
+      // 형제끼리는 이름순, 잠든 역할은 형제 맨 끝이다 — 넘침("+N 더 보기")에서 깨어 있는 칸이 먼저 보인다(2026-12-04 [kyle]).
+      units: units.sort((x, y) => order[x.kind] - order[y.kind]
+        || (x.parent ?? "").localeCompare(y.parent ?? "", "ko")
+        || Number(x.state === "sleeping") - Number(y.state === "sleeping")
+        || x.role.localeCompare(y.role, "ko")),
     }));
   const all = bases.flatMap((b) => b.units);
   return {
@@ -150,6 +169,7 @@ export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, hel
       stuck: all.reduce((n, u) => n + u.crates.stuck, 0),
       stale: all.reduce((n, u) => n + u.crates.stale, 0),
       dead: all.filter((u) => u.state === "dead").length,
+      sleeping: all.filter((u) => u.state === "sleeping").length,
       alerts: alerts?.count ?? 0,
     },
   };
@@ -175,7 +195,8 @@ export function runLabel(unit: Pick<Unit, "alive" | "session" | "lastRun" | "sta
   const last = unit.lastRun && [unit.lastRun.harness, unit.lastRun.model].filter(Boolean).join(" · ");
   if (last) return "마지막 실행: " + last;
   // 기록이 없으면 세션이 왜 없는지만 지도와 같은 말로 적는다.
-  return unit.alive === false ? STATE_LABEL[unit.state === "stopped" ? "stopped" : "dead"] : "모름";
+  const why = unit.state === "stopped" || unit.state === "sleeping" ? unit.state : "dead";
+  return unit.alive === false ? STATE_LABEL[why] : "모름";
 }
 // '슈퍼감독에게 묻기'의 받는 사람은 서버가 정해 현황 응답의 askTo로 준다(/ask와 같은 계산). 화면은 다시 계산하지 않는다.
 // 값이 없으면(관계표를 모르거나 서버가 싣지 않은 이름) null — 그때는 받는 사람을 모르는 것이라 막지 않는다.

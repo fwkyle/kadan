@@ -60,8 +60,16 @@ function defaultParentOf(pid) {
 // 요청이 그 값을 쓴다 — 설정(quickstart.json)을 다시 읽지 않는다. 그 사이 설정의 포트가 빠지거나 바뀌어도 두 시점의 값을 섞지 않는다.
 // 넘겨받지 못한 호출(시험이 이 묶음만 따로 쓰는 경우)은 처음 쓰일 때 한 번 풀어 끝까지 쓴다.
 // env·fetchFn·alive·pid는 시험이 넣는 것(포트 풀기의 환경과 연결, 세션 유무). 기본은 실제 환경·fetch·바닥이다.
-export function infraDeps(home, { port = null, env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session) } = {}) {
+// 감시기 재시작은 kadan up·자동 되살리기와 같은 띄우기를 그대로 쓴다: 같은 이름의 프로세스가 하나라도 보이면(kadan-watch 세션
+// 소속이든 아니든 가리지 않는다) 새 감시기를 띄우지 않는다. 감시기 둘은 하나 비는 것보다 나쁘다. 그때 남은 PID를 leftovers()로
+// 알려, 재시작 본체가 실패 글·알림·원장 기록에 "확인 뒤 끄고 다시"와 함께 싣게 한다. 그 프로세스에 신호는 보내지 않는다.
+// watchProcesses·stopSession·startWatch도 시험이 넣는 것(같은 이름 프로세스 목록, 세션 끄기, 감시기 세션 띄우기).
+export function infraDeps(home, { port = null, env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session),
+  watchProcesses = () => readWatchProcesses(spawnSync, watchProcessName(home)),
+  stopSession = (session) => floor.stop(session), startWatch = () => startWatchSession(home) } = {}) {
   const ops = reviveOps(home);
+  // 이번 재시작에서 감시기를 띄우지 못하게 막은 같은 이름 프로세스의 PID.
+  let watchLeftPids = [];
   const flags = {};
   let fixedPort = port;
   const requestPort = () => fixedPort ??= dashboardRequestPort({ home, flags, env });
@@ -72,25 +80,32 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     launchCmd,
     stop: (target) => {
       const session = sessionName(target);
-      if (!floor.alive(session)) return;
-      floor.stop(session);
+      if (!alive(session)) return;
+      stopSession(session);
       // 대시보드는 start 기록이 있는 세션이라 stop 기록을 남긴다(감시기는 원래 기록이 없다). 멈춤 표시는 남기지 않는다.
       if (target === DASHBOARD_ROLE) appendLedger({ ...buildStopLedgerEntry({ role: target, session }), restart: true, reason: "infra-restart" }, home);
     },
     start: (target) => {
       normalizeForRevive();
-      if (target === "watch") return startWatchSession(home);
+      if (target === "watch") {
+        watchLeftPids = [];
+        const result = startWatch();
+        // 'reused' = 같은 이름 프로세스가 남아 띄우지 않았다. 지금 남아 있는 PID를 적어 둔다(그 사이에 죽었으면 빈 목록 → 지금 글 그대로).
+        if (result === "reused") { try { watchLeftPids = watchProcesses().map((p) => p.pid); } catch { /* 목록을 못 읽으면 PID 없이 지금 글 그대로 */ } }
+        return result;
+      }
       const cmd = launchCmd();
       setCleanInfraDashboard(true);   // 재시작이 만드는 대시보드만 자식 쪽 환경 고정(사람의 up 경로는 안 건드림)
       callWithoutExit(() => cmdStart([DASHBOARD_ROLE], { cmd, hidden: true }));
       return "started";
     },
     insideTarget: (target) => insideSession(target),
+    leftovers: (target) => target === "watch" ? [...watchLeftPids] : [],
     // 살아 있으면 프로세스 표식(같은 표식이 안정 구간 뒤에도 보여야 성공), 아니면 null.
     verify: async (target) => {
       const session = sessionName(target);
       if (!alive(session)) return null;
-      if (target === "watch") { const procs = readWatchProcesses(spawnSync, watchProcessName(home)); return procs.length ? procs.map((p) => p.pid).sort().join(",") : null; }
+      if (target === "watch") { const procs = watchProcesses(); return procs.length ? procs.map((p) => p.pid).sort().join(",") : null; }
       // 이 재시작의 포트(명령 시작에서 푼 값)로 확인한다. 넘겨받지 못했고 풀 수도 없으면(시험 실행 중 포트 미지정) 여기서 던지고
       // 요청을 보내지 않는다.
       const port = requestPort();

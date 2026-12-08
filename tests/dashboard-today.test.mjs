@@ -413,7 +413,9 @@ test('today §6-5 원장에 손상 줄이 있으면 503, project 0개는 그 상
     const day = 24 * 3_600_000, shift = 9 * 3_600_000;
     const midnight = Math.floor((Date.parse(JSON.parse(none.text).collectedAt) + shift) / day) * day - shift;
     assert.deepEqual(bodyOf(JSON.parse(none.text)), {scope: {projects: []},
-      mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null}},
+      mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null},
+        // 잠재우기 PR-2: 칸 하나가 더해졌다(P3). 기존 칸의 기대값은 그대로다.
+        sleepingQuestions: {count: 0, items: []}},
       attention: {alerts: {count: 0}, stuck: {count: 0}}, open: {count: 0, items: []}, paused: {count: 0},
       done: {timeZone: 'Asia/Seoul',
         today: {since: new Date(midnight).toISOString(), count: 0, items: []},
@@ -489,7 +491,7 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
     assert.deepEqual(body.open.items.map(item => item.key), ['demo/work-empty', 'demo/work-search', 'demo/work-login']);
     const item = byKey[login];
     assert.deepEqual(Object.keys(item),
-      ['key', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'next', 'note', 'roles']);
+      ['key', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'next', 'waiting', 'note', 'roles']);
     assert.deepEqual([item.round, item.stage, item.state, item.owner, item.next],
       [4, {verdict: 'pending', label: '수정 진행 중'}, 'running', SUP, '수정 완료 통지 뒤 재검수 연결']);
     assert.deepEqual([item.note.text, item.note.by], ['수정 발령, 범위는 판정표 3건', SUP]);
@@ -500,8 +502,8 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
     assert.deepEqual([byKey[search].round, byKey[search].stage, byKey[search].note],
       [1, {verdict: 'pass', label: '최종 검수 통과'}, null]);
     assert.deepEqual(byKey['demo/work-empty'], {key: 'demo/work-empty', title: '업무 work-empty', state: 'running',
-      owner: SUP, openedAt: byKey['demo/work-empty'].openedAt, round: null, stage: null, next: '', note: null,
-      roles: [{role: SUP, session: `kadan-${SUP}`}]});
+      owner: SUP, openedAt: byKey['demo/work-empty'].openedAt, round: null, stage: null, next: '', waiting: null,
+      note: null, roles: [{role: SUP, session: `kadan-${SUP}`}]});
     assert.deepEqual(body.mine.turnWaits.items.map(wait => Object.keys(wait)), [['workKey', 'title', 'since']]);
     assert.equal(body.mine.turnWaits.items[0].workKey, search);
     assert.deepEqual(body.mine.merges, {count: null});
@@ -779,4 +781,207 @@ test('today 30dda702-2 merge 표시는 사용자에게 보이는 결정 글 전�
     assert.deepEqual(cases.map(([name], i) => [name, isMergeRequest(stored.get(ids[i]))]),
       cases.map(([name, , , kanban]) => [name, kanban]));
   } finally { server.close(); }
+});
+
+// 잠재우기 PR-2 (마): mine.sleepingQuestions — 잠든 역할 앞으로 답을 기다리는 질문.
+// 번호([P…])는 설계 문서 "PR-2 기대값 표"의 줄이다. 계약: docs/today-panel-api.md.
+const T0 = Date.parse('2026-12-02T00:00:00.000Z');
+const minute = n => new Date(T0 + n * 60_000).toISOString();
+function nap(home, role, cwd, {repoRoot = cwd, at = 0} = {}) {
+  const session = `kadan-${role}`;
+  appendLedger({kind: 'start', floor: 'tmux', role, session, panePid: 1, cmd: 'claude --model m', cwd, by: '사람',
+    t: minute(at)}, home);
+  appendLedger({kind: 'stop', role, session, by: '사람', sleep: true, conversation: 'c',
+    ...(repoRoot ? {repoRoot} : {}), t: minute(at + 1)}, home);
+}
+const question = (home, mailId, to, at, more = {}) => appendLedger(
+  {kind: 'send', mailId, role: to, by: SUP, expectReply: true, t: minute(at), ...more}, home);
+const mineOf = (read, ...projects) => read(urlOf(...projects)).mine;
+
+test('today [P1][P4] sleepingQuestions: 잠든 역할이 없거나 질문이 없으면 0, 있으면 통 수 합과 역할별 칸(오래 기다린 순)', () => {
+  const home = makeHome(), repo = tmp('repo'), other = tmp('other'), plain = tmp('plain');
+  seed(home, repo, 1);
+  const {read} = counting(home);
+  assert.deepEqual(mineOf(read, repo).sleepingQuestions, {count: 0, items: []}, 'P1: 잠든 역할 없음');
+  nap(home, 'demo-잠든A', repo);
+  assert.deepEqual(mineOf(read, repo).sleepingQuestions, {count: 0, items: []}, 'P1: 잠들었지만 질문 없음');
+  nap(home, 'demo-잠든B', repo);
+  nap(home, 'other-잠든', other);
+  // repoRoot가 없는 잠재움 줄(git 저장소 밖): 그 세대를 띄운 작업 폴더가 기준이다.
+  nap(home, 'plain-잠든', plain, {repoRoot: null});
+  question(home, 'q-a1', 'demo-잠든A', 30);
+  question(home, 'q-a2', 'demo-잠든A', 10);
+  question(home, 'q-b1', 'demo-잠든B', 5);
+  question(home, 'q-o1', 'other-잠든', 1);
+  question(home, 'q-p1', 'plain-잠든', 2);
+  // 답 대기 질문만 센다: 일반 우편·살아 있는 역할 앞 질문은 세지 않는다.
+  question(home, 'm-a3', 'demo-잠든A', 3, {expectReply: false});
+  question(home, 'q-live', WORKER, 4);
+  const body = mineOf(read, repo);
+  assert.deepEqual(body.sleepingQuestions, {count: 3, items: [
+    {role: 'demo-잠든B', count: 1, oldestAt: minute(5)}, {role: 'demo-잠든A', count: 2, oldestAt: minute(10)}]});
+  assert.deepEqual(body.sleepingQuestions.items.map(item => Object.keys(item)),
+    Array(2).fill(['role', 'count', 'oldestAt']));
+  assert.deepEqual(Object.keys(body), ['decisions', 'turnWaits', 'merges', 'sleepingQuestions'], '칸 추가만');
+  // 범위: 다른 저장소의 잠든 역할은 그 프로젝트를 보낼 때만, repoRoot 없는 역할은 작업 폴더로 맞춘다.
+  assert.deepEqual(mineOf(read, other).sleepingQuestions,
+    {count: 1, items: [{role: 'other-잠든', count: 1, oldestAt: minute(1)}]});
+  assert.deepEqual(mineOf(read, plain).sleepingQuestions,
+    {count: 1, items: [{role: 'plain-잠든', count: 1, oldestAt: minute(2)}]});
+  assert.equal(mineOf(read, repo, other, plain).sleepingQuestions.count, 5);
+  assert.deepEqual(mineOf(read, repo, other, plain).sleepingQuestions.items.map(item => item.role),
+    ['other-잠든', 'plain-잠든', 'demo-잠든B', 'demo-잠든A'], 'oldestAt 오름차순');
+});
+
+test('today [P5] sleepingQuestions: 잠든 역할이 20개를 넘으면 count는 전체 합이고 items는 앞 20개, 같은 시각은 역할 이름 순', () => {
+  const home = makeHome(), repo = tmp('repo');
+  seed(home, repo, 1);
+  const names = Array.from({length: 22}, (_, i) => `demo-잠${String(21 - i).padStart(2, '0')}`);
+  for (const [index, role] of names.entries()) {
+    nap(home, role, repo);
+    question(home, `q-${index}`, role, 5);
+    question(home, `r-${index}`, role, 5);
+  }
+  const {sleepingQuestions} = mineOf(counting(home).read, repo);
+  assert.equal(sleepingQuestions.count, 44, '통 수의 합이다(역할 수가 아니다)');
+  assert.equal(sleepingQuestions.items.length, TODAY_LIMITS.sleepingQuestions);
+  assert.deepEqual(sleepingQuestions.items.map(item => item.role), [...names].sort().slice(0, 20));
+});
+
+test('today [P6][P7] sleepingQuestions: 깨우거나 종료로 바꾸거나 답하면 다음 조회부터 빠지고, 알림 기록 줄은 값을 바꾸지 않는다', () => {
+  const home = makeHome(), repo = tmp('repo');
+  seed(home, repo, 1);
+  nap(home, 'demo-잠든A', repo);
+  nap(home, 'demo-잠든B', repo);
+  nap(home, 'demo-잠든C', repo);
+  question(home, 'q-a', 'demo-잠든A', 5);
+  question(home, 'q-b', 'demo-잠든B', 6);
+  question(home, 'q-c', 'demo-잠든C', 7);
+  const {read, measure} = counting(home), url = urlOf(repo);
+  const roles = () => read(url).mine.sleepingQuestions.items.map(item => item.role);
+  assert.deepEqual(roles(), ['demo-잠든A', 'demo-잠든B', 'demo-잠든C']);
+  // P7: 맥 알림을 했든 못 했든(알림 기록 줄) 값은 같다. 알림 성공 여부를 보지 않는다.
+  const before = JSON.stringify(read(url).mine);
+  appendLedger({kind: 'sleeping-question-notice', by: 'watch', role: 'demo-잠든A', session: 'kadan-demo-잠든A', count: 1,
+    mailIds: ['q-a'], newMailIds: ['q-a'], delivered: false, error: '시스템 알림 시간 초과', t: minute(8)}, home);
+  assert.equal(JSON.stringify(read(url).mine), before);
+  // 잠든 역할과 질문이 있어도, 감시 주기 줄만 붙은 조회는 범위 집계를 다시 계산하지 않는다(값이 바뀔 때만 버전이 오른다).
+  appendLedger({kind: 'watch-cycle', by: 'watch', t: minute(9)}, home);
+  const after = measure(url);
+  assert.equal(JSON.stringify(after.value.mine), before);
+  assert.deepEqual([after.delta.stats.aggregates, after.delta.stats.centers], [0, 0]);
+  // P6: 깨움(start) · 종료 전환(sleep 없는 stop) · 답이 달림.
+  appendLedger({kind: 'start', floor: 'tmux', role: 'demo-잠든A', session: 'kadan-demo-잠든A', panePid: 2,
+    cmd: 'claude --model m --resume c', cwd: repo, by: '사람', t: minute(10)}, home);
+  assert.deepEqual(roles(), ['demo-잠든B', 'demo-잠든C']);
+  appendLedger({kind: 'stop', role: 'demo-잠든B', session: 'kadan-demo-잠든B', by: '사람', sessionGone: true,
+    sleepEnded: true, t: minute(11)}, home);
+  assert.deepEqual(roles(), ['demo-잠든C']);
+  appendLedger({kind: 'send', mailId: 'a-c', role: SUP, by: 'demo-잠든C', replyTo: 'q-c', replyFinal: true,
+    t: minute(12)}, home);
+  assert.deepEqual(read(url).mine.sleepingQuestions, {count: 0, items: []});
+});
+
+test('today [P8] sleepingQuestions: 이 칸의 값이 바뀌면 ETag가 바뀌고, 그대로면 304다', async () => {
+  const home = makeHome(), repo = tmp('repo');
+  seed(home, repo, 1);
+  nap(home, 'demo-잠든A', repo);
+  const server = await serve(home, withSessions(home));
+  try {
+    const first = await server.call(pathOf(repo));
+    assert.deepEqual(JSON.parse(first.text).mine.sleepingQuestions, {count: 0, items: []});
+    question(home, 'q-a', 'demo-잠든A', 5);
+    const second = await server.call(pathOf(repo), {headers: {'if-none-match': first.headers.etag}});
+    assert.equal(second.status, 200);
+    assert.notEqual(second.headers.etag, first.headers.etag);
+    assert.deepEqual(JSON.parse(second.text).mine.sleepingQuestions,
+      {count: 1, items: [{role: 'demo-잠든A', count: 1, oldestAt: minute(5)}]});
+    const third = await server.call(pathOf(repo), {headers: {'if-none-match': second.headers.etag}});
+    assert.equal(third.status, 304);
+  } finally { server.close(); }
+});
+
+test('today [감독 수정-4] 같은 우편 ID가 두 번 있는 원장: 이 칸만 모름(null)이고 200, 기존 칸은 그대로다', async () => {
+  const home = makeHome(), repo = tmp('repo');
+  seed(home, repo, 2);
+  nap(home, 'demo-잠든A', repo);
+  question(home, 'q-a', 'demo-잠든A', 5);
+  const twice = {kind: 'send', mailId: 'q-a', role: 'demo-잠든A', by: SUP, expectReply: true, t: minute(6)};
+  const strip = ({sleepingQuestions, ...rest}) => rest;
+  const clean = counting(home).read(urlOf(repo));
+  const dirty = counting(home, {readEntries: () => [...readLedgerIncremental(home), twice]}).read(urlOf(repo));
+  assert.deepEqual(clean.mine.sleepingQuestions,
+    {count: 1, items: [{role: 'demo-잠든A', count: 1, oldestAt: minute(5)}]});
+  assert.deepEqual(dirty.mine.sleepingQuestions, {count: null, items: []}, 'null은 모름이다(0이 아니다)');
+  assert.deepEqual(strip(dirty.mine), strip(clean.mine), '기존 mine 칸은 같은 값이다');
+  for (const key of ['scope', 'attention', 'open', 'paused', 'done']) assert.deepEqual(dirty[key], clean[key], key);
+  // 실제 서버 응답도 503이 아니라 200이다.
+  const server = await serve(home, withSessions(home, {readEntries: () => [...readLedgerIncremental(home), twice]}));
+  try {
+    const response = await server.call(pathOf(repo));
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.text).mine.sleepingQuestions, {count: null, items: []});
+  } finally { server.close(); }
+  // 잠든 역할이 없으면 우편 상태를 보지 않으므로 같은 원장이어도 0이다.
+  const awake = makeHome();
+  seed(awake, repo, 1);
+  const noNap = counting(awake, {readEntries: () => [...readLedgerIncremental(awake), twice, twice]}).read(urlOf(repo));
+  assert.deepEqual(noNap.mine.sleepingQuestions, {count: 0, items: []});
+});
+
+// ── 잠재우기 PR-2 2라운드(검수 exec-12ae6ec4) ─────────────────────────────────────────────────
+test('today [12ae6ec4-2] 업무 라운드 창구(today-work)는 우편 상태를 만들지 않는다 — 원장이 10배여도 추가 순회 0', () => {
+  const repo = tmp('repo'), at = minute(0);
+  const work = {key: 'probe/work', title: 'probe', status: 'open', owner: 'higher', repoPath: repo, executions: [],
+    revision: 1, at};
+  const probe = history => {
+    const entries = Array.from({length: history}, () => ({kind: 'watch-cycle', t: at}));
+    entries.push({kind: 'start', floor: 'tmux', role: 'nap', session: 'kadan-nap', panePid: 1, cmd: 'claude --model m',
+      cwd: repo, t: at}, {kind: 'stop', role: 'nap', session: 'kadan-nap', sleep: true, repoRoot: repo, t: at},
+    {kind: 'send', mailId: 'q', role: 'nap', by: SUP, expectReply: true, t: at});
+    // 우편 상태를 만드는 함수(mailboxLetters)가 이 원장 배열을 훑은 줄 수를 센다.
+    let mailboxRows = 0;
+    entries.some = function (predicate) {
+      const mailbox = new Error().stack.includes('mailboxLetters');
+      return Array.prototype.some.call(this, (entry, index, array) => {
+        if (mailbox) mailboxRows++;
+        return predicate(entry, index, array);
+      });
+    };
+    const read = createDashboardTodayReader(tmp('nostore'), {readEntries: () => entries, readWorks: () => [work],
+      readCards: () => [], readDecisions: () => [], readHistory: () => [], listSessions: () => [], now: () => T0});
+    const body = read.work(new URL('http://localhost/api/dashboard/today-work?work=probe/work'));
+    const afterWork = mailboxRows;
+    const list = read(urlOf(repo));
+    return {afterWork, afterList: mailboxRows, key: body.work.key, count: list.mine.sleepingQuestions.count};
+  };
+  const small = probe(10), large = probe(100);
+  assert.deepEqual([small.afterWork, large.afterWork], [0, 0], '새 칸이 없는 창구는 우편 상태를 만들지 않는다');
+  assert.deepEqual([small.key, large.key], ['probe/work', 'probe/work']);
+  // 대조: 새 칸을 돌려주는 목록 창구만 계산한다(같은 판독기, 같은 원장).
+  assert.deepEqual([small.count, large.count], [1, 1]);
+  assert.ok(small.afterList > 0 && large.afterList > small.afterList);
+});
+
+test('today [12ae6ec4-3][12ae6ec4-4] sleepingQuestions: 답을 요청한 발령은 세지 않고, 범위 경로를 모르는 역할도 세지 않는다', () => {
+  const home = makeHome(), repo = tmp('repo');
+  seed(home, repo, 1);
+  // (3) 잠든 역할 앞의 발령(taskId)은 답을 요청했어도 질문이 아니다. 일반 질문만 센다.
+  nap(home, 'demo-잠든A', repo);
+  question(home, 'd-a', 'demo-잠든A', 5, {taskId: 'demo/exec-000', dispatchId: 'd-a'});
+  const {read} = counting(home);
+  assert.deepEqual(mineOf(read, repo).sleepingQuestions, {count: 0, items: []});
+  question(home, 'q-a', 'demo-잠든A', 6);
+  assert.deepEqual(mineOf(read, repo).sleepingQuestions,
+    {count: 1, items: [{role: 'demo-잠든A', count: 1, oldestAt: minute(6)}]});
+  // (4) 과거 세대는 이 저장소에서 떴지만, 지금 세대의 작업 폴더를 모르고 저장소 뿌리도 없으면 어느 프로젝트에도 세지 않는다.
+  const session = 'kadan-demo-잠든B';
+  appendLedger({kind: 'start', floor: 'tmux', role: 'demo-잠든B', session, panePid: 1, cmd: 'claude --model m',
+    cwd: repo, by: '사람', t: minute(1)}, home);
+  appendLedger({kind: 'stop', role: 'demo-잠든B', session, by: '사람', t: minute(2)}, home);
+  appendLedger({kind: 'start', floor: 'tmux', role: 'demo-잠든B', session, panePid: 2, cmd: 'claude --model m',
+    by: '사람', t: minute(3)}, home);
+  appendLedger({kind: 'stop', role: 'demo-잠든B', session, by: '사람', sleep: true, conversation: 'c', t: minute(4)}, home);
+  question(home, 'q-b', 'demo-잠든B', 7);
+  assert.deepEqual(mineOf(read, repo).sleepingQuestions.items.map(item => item.role), ['demo-잠든A']);
 });

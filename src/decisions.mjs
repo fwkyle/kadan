@@ -11,6 +11,7 @@ import {buildAutopilotNote} from './autopilot-note.mjs';
 import {proceedEligibility,mayProceed,gatedDecisionText,holdBlocks,holdReason,PROHIBITED_SUMMARY,WORD_HINT} from './decision-proceed.mjs';
 import {effectiveCardRole} from './handover-state.mjs';
 import {isUserActor,isSupervisorActor} from './actors.mjs';
+import {homeSuperProfiles,superProfiles} from './super-role.mjs';
 import {notifyUser,fitDiscord} from './user-notify.mjs';
 import {DEFAULT_PORT} from './quickstart.mjs';
 import {readDecisions} from './notify-threads.mjs';
@@ -55,10 +56,16 @@ export function withoutAuditFields(d){
  if(!d?.answer||!('remote' in d.answer))return d;
  const {remote,...answer}=d.answer;return {...d,answer};
 }
+// 요청자 검사: 슈퍼감독 이름이거나, 요청 때 프로필 super로 인정받아 requestedProfile이 남은 행만 맞다. 그 밖은 손상이다.
+// requestedProfile·cancelledProfile은 값이 'super'이고 짝이 되는 이름(requestedBy·cancelledBy)이 비지 않은 문자열일 때만 맞다.
+const namedBy=v=>typeof v==='string'&&v.length>0;
+const badStamp=(stamp,by)=>stamp!==undefined&&(stamp!=='super'||!namedBy(by));
+const badRequester=e=>badStamp(e.requestedProfile,e.requestedBy)||badStamp(e.cancelledProfile,e.cancelledBy)
+  ||!(supervisor(e.requestedBy)||e.requestedProfile==='super');
 // 저장된 줄에서 결정마다 마지막 상태를 고른다. 형식이나 순번이 어긋난 줄이 하나라도 있으면 '결정 이력 손상'이다.
 function latestDecisions(rows){
  const latest=new Map();for(const e of rows){
-  const old=latest.get(e.id);if(!Array.isArray(e.options)||e.options.length<2||!e.options.every(x=>typeof x==='string')||typeof e.question!=='string'||typeof e.reason!=='string'||(e.chat!==undefined&&e.chat!==true)||(e.chat===true?(e.card!==null||typeof e.work!=='string'):typeof e.card!=='string')||(e.work!==undefined&&typeof e.work!=='string')||(e.reversible!==undefined&&(typeof e.reversible!=='string'||!e.reversible.trim()))||(e.notProhibited!==undefined&&(!e.notProhibited||typeof e.notProhibited.by!=='string'||typeof e.notProhibited.at!=='string'))||(e.proceeded!==undefined&&(!e.proceeded||typeof e.proceeded.by!=='string'||typeof e.proceeded.at!=='string'||typeof e.proceeded.recommendation!=='string'||typeof e.proceeded.reversible!=='string'))||!supervisor(e.requestedBy)||(e.status==='answered'&&typeof e.answer?.text!=='string')||(e.answer?.source!==undefined&&e.answer.source!=='discord')||(e.answer?.messageId!==undefined&&typeof e.answer.messageId!=='string')||!e.id||e.to!=='@user'||e.revision!==(old?.revision??0)+1||!['open','answered','cancelled'].includes(e.status))throw new Error('결정 이력 손상');latest.set(e.id,e);
+  const old=latest.get(e.id);if(!Array.isArray(e.options)||e.options.length<2||!e.options.every(x=>typeof x==='string')||typeof e.question!=='string'||typeof e.reason!=='string'||(e.chat!==undefined&&e.chat!==true)||(e.chat===true?(e.card!==null||typeof e.work!=='string'):typeof e.card!=='string')||(e.work!==undefined&&typeof e.work!=='string')||(e.reversible!==undefined&&(typeof e.reversible!=='string'||!e.reversible.trim()))||(e.notProhibited!==undefined&&(!e.notProhibited||typeof e.notProhibited.by!=='string'||typeof e.notProhibited.at!=='string'))||(e.proceeded!==undefined&&(!e.proceeded||typeof e.proceeded.by!=='string'||typeof e.proceeded.at!=='string'||typeof e.proceeded.recommendation!=='string'||typeof e.proceeded.reversible!=='string'))||badRequester(e)||(e.status==='answered'&&typeof e.answer?.text!=='string')||(e.answer?.source!==undefined&&e.answer.source!=='discord')||(e.answer?.messageId!==undefined&&typeof e.answer.messageId!=='string')||!e.id||e.to!=='@user'||e.revision!==(old?.revision??0)+1||!['open','answered','cancelled'].includes(e.status))throw new Error('결정 이력 손상');latest.set(e.id,e);
  }return [...latest.values()];}
 // 대시보드 읽기 전용 목록(list({dashboard:true})). 결정 기록이 바뀌지 않았으면 DB를 다시 읽지 않고 직전 목록(같은 배열, 얼려 있음)을 돌려준다.
 const dashboardLists=new WeakMap();
@@ -89,7 +96,9 @@ export class DecisionStore {
   question,options,recommendation,reason,work,chat,reversible,notProhibited,bodyFile,replyTo,
  },by){
  let created=false;const saved=this.locked(()=>{
-  if(!supervisor(by))throw new Error('사용자 결정 요청은 슈퍼감독만 작성');
+  // 슈퍼감독 = 이름 규칙 또는 최신 start 프로필 super. 프로필로만 인정된 요청자는 행에 requestedProfile을 남겨, 뒤에 프로필이 바뀌어도 이력 검사가 깨지지 않게 한다.
+  const byName=supervisor(by);
+  if(!byName&&!isSupervisorActor(by,()=>homeSuperProfiles(this.home)))throw new Error('사용자 결정 요청은 슈퍼감독만 작성');
   const body=bodyFile===undefined?undefined:loadDecisionBodyFile(bodyFile);
   if(replyTo!==undefined){
    replyTo=required(replyTo,'원 질문 감독');
@@ -150,7 +159,8 @@ export class DecisionStore {
   const d=this.write({
    id:randomUUID(),revision:1,card:chat?null:card,...(chat?{chat:true,work}:{}),...(!chat&&work?{work}:{}),
    ...(reversible?{reversible,notProhibited:{by,at:new Date().toISOString()}}:{}),
-   to:'@user',requestedBy:by,question,options,recommendation,reason,status:'open',at:new Date().toISOString(),
+   to:'@user',requestedBy:by,...(byName?{}:{requestedProfile:'super'}),
+   question,options,recommendation,reason,status:'open',at:new Date().toISOString(),
    ...(body?{body:{bytes:body.bytes,sha256:body.sha256}}:{}),...(replyTo?{replyTo}:{}),
   });
   if(body)writeDecisionBody(this.home,d,body);
@@ -236,7 +246,13 @@ export class DecisionStore {
  // 기록은 고치지 않고 취소 사건을 뒤에 쌓는다. 선택지 답과 디코 밖의 답은 지금처럼 취소하지 못한다. 취소하면 그 스레드에 조용한 글을 단다.
  cancel(id,{revision,reason,via},by){let freeAnswer=false;const cancelled=this.locked(()=>{const d=this.get(id);if(!human(by)&&by!==d.requestedBy&&!(by===AUTO_BY&&d.chat===true))throw new Error('요청자 또는 사용자만 취소');
   freeAnswer=d.status==='answered'&&d.answer.source==='discord'&&!d.answer.choice&&by===d.requestedBy;
-  if((d.status!=='open'&&!freeAnswer)||Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경');return this.write({...d,status:'cancelled',revision:d.revision+1,cancelReason:required(reason,'취소 이유'),cancelledBy:by,cancelledAt:new Date().toISOString(),...(via?{cancelledVia:via}:{}),...(freeAnswer?{cancelledAnswer:true}:{})});});this.announce('cancel',cancelled);
+  if((d.status!=='open'&&!freeAnswer)||Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경');
+  // 취소한 쪽이 프로필로만 슈퍼감독이면 그 사실을 행에 남긴다: 요약이 끝난 구간을 나중의 start로 다시 세지 않게 한다(이름 규칙이면 필요 없다).
+  const asSuper=!human(by)&&!supervisor(by)&&isSupervisorActor(by,()=>homeSuperProfiles(this.home));
+  return this.write({...d,status:'cancelled',revision:d.revision+1,cancelReason:required(reason,'취소 이유'),cancelledBy:by,
+   ...(asSuper?{cancelledProfile:'super'}:{}),cancelledAt:new Date().toISOString(),
+   ...(via?{cancelledVia:via}:{}),...(freeAnswer?{cancelledAnswer:true}:{})});});
+  this.announce('cancel',cancelled);
   if(freeAnswer)this.threadNote(cancelled,'기타 답 기록 취소됨');return cancelled;}
  // 완전자율: 답 없는 결정을 추천대로 진행했다는 기록을 덧붙인다. 자격은 proceedEligibility 한 곳에서 검사하고(통과 못 하면 이유를 모두 모아 종료 코드 2, 아무것도 쓰지 않음),
  // 결정은 닫지 않는다: 상태는 그대로 열려 있고 kyle의 늦은 답이 정상 답으로 기록된다. 이미 진행했으면 기록 없이 already를 돌려준다.
@@ -252,7 +268,8 @@ export class DecisionStore {
   const reasons=rows?[...proceedEligibility(d,ap,at).reasons]:['원장을 읽지 못해 Autopilot 상태를 확인할 수 없습니다(진행하지 않음)'];
   if(ap?.on&&expectStartedAt!==undefined&&ap.startedAt!==expectStartedAt)reasons.push('명령을 받은 뒤 Autopilot 켜짐 구간이 바뀌었습니다(꺼졌다 다시 켜짐)');
   const held=holdReason(holdBlocks(rows,d.work));if(held)reasons.push(held);
-  if(!mayProceed(by,d,rows?readActiveHierarchy(rows):null))reasons.push(`요청한 역할(${d.requestedBy}) 또는 그 가장 가까운 슈퍼감독만 진행할 수 있습니다(부른 쪽: ${by})`);
+  const parents=rows?readActiveHierarchy(rows):null,profiles=rows?superProfiles(rows):null;
+  if(!mayProceed(by,d,parents,profiles))reasons.push(`요청한 역할(${d.requestedBy}) 또는 그 가장 가까운 슈퍼감독만 진행할 수 있습니다(부른 쪽: ${by})`);
   if(reasons.length)throw Object.assign(new Error(`추천대로 진행할 수 없습니다: ${reasons.join('; ')}`),{exitCode:2});
   if(Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경: 다시 확인');
   return this.write({...d,revision:d.revision+1,proceeded:{by,at:new Date(at).toISOString(),recommendation:d.recommendation,reversible:d.reversible,notProhibited:d.notProhibited}});

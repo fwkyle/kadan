@@ -506,9 +506,10 @@ test('F12 프리셋 내보내기·복제(machine 있는 파일): 네 자리와 �
   assert.deepEqual(Object.keys(active.after.presets['복제'].fallback).sort(), ['reviewer', 'worker-hard']);
 });
 
-test('F13 시작 커밋 묶음의 runnerSlots 단계는 2다(이 코드는 machine에 쓰고 옛 화면의 다섯 자리 저장을 거절한다)', () => {
-  assert.equal(RUNNER_SLOTS_LEVEL, 2);
-  assert.equal(captureRuntimeVersion().runnerSlots, 2);
+// PR 3b(S17): 화면에 기계 공통 저장 줄이 붙어 단계가 3이 됐다(machine에 쓰고 옛 화면의 다섯 자리 저장을 거절하는 것은 2부터 그대로다).
+test('F13 시작 커밋 묶음의 runnerSlots 단계는 3이다(화면에 기계 공통 저장 줄이 있는 단계)', () => {
+  assert.equal(RUNNER_SLOTS_LEVEL, 3);
+  assert.equal(captureRuntimeVersion().runnerSlots, 3);
 });
 
 // ── PR 2 1라운드 수정(기대값 표 G2): 다섯 자리의 키가 값이 빈 목록·null·빈 객체로라도 있으면, 값이 있는 키와 같은 결과다.

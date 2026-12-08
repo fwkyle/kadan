@@ -27,6 +27,7 @@ import { pruneHierarchy } from "../hierarchy-prune.mjs";
 import { watchAutopilotExpiry, autopilotWingmanSnapshot } from "../autopilot.mjs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { systemNotify } from "../user-notify.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { floor } from "../floor.mjs";
@@ -37,10 +38,12 @@ import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { HUMAN_IDLE_MS, forcedIdleMsFor, humanIdleMsFor } from "../notification-guard.mjs";
 import { NotifyHoldTracker } from "../watch-notify-hold.mjs";
-import { WATCH_ALERT_FOOTER } from "../watch-notice-format.mjs";
+import { WATCH_ALERT_FOOTER, watchAlertText } from "../watch-notice-format.mjs";
+import { SECRETARY } from "../mailbox.mjs";
 import { choiceDialog } from "../choice-dialog.mjs";
 import { readText } from "../watch-roles.mjs";
 import { tmux, sendTmuxAccountKey, readTrustScreen } from "../floor-tmux.mjs";
+import { assertAlive } from "../claude-nudge.mjs";
 
 export { WATCH_ALERT_FOOTER };
 // 감시기는 사람 선택 창(Claude 계정 창·일반 선택 목록, src/choice-dialog.mjs)에 멈춘 화면에 글·Enter를 넣지 않는다.
@@ -94,7 +97,7 @@ export function sendWatchMessage(role,message,{selectedFloor=floor,readStart=las
   // 감시 경보 우편은 기록용이다: 경보는 상태 변화로 닫히지 수신자 ack로 닫히지 않으므로 읽음 확인 안내를 붙이지 않고
   // 미확인 우편 재알림 대상에서도 뺀다(2026-10-05 [kyle] 소음 줄이기). 해소 우편도 없으므로 받는 쪽이 행동 전에
   // 지금 상태를 확인한다(감독 템플릿의 현황 확인 절차).
-  return guardedWatchSend(tracker,{send,floor:selectedFloor,session,role,message:/^할 일:/mu.test(message)?message:`${message}\n할 일: ${WATCH_ALERT_FOOTER}`,
+  return guardedWatchSend(tracker,{send,floor:selectedFloor,session,role,message:watchAlertText(message,{secretary:role===SECRETARY||start?.roleProfile==='secretary'}),
     source:'watch',recordedPid:recordedPid(start),notificationOnly:true,omitInstructions:true},role,{humanIdleMs:humanIdleMsFor(start)});
 }
 
@@ -144,6 +147,74 @@ export function watchMailHold(role,{selectedFloor=floor,readStart=lastStartFor,t
   return held;
 }
 
+// 자동 계속 멈춤 1회 재개(src/watch-auto-continue-resume.mjs)의 전송 묶음. 깨움(claude-nudge.mjs)과 같이 tmux 바닥에서만 준다.
+// verify(screen): 지금 화면이 감시 순회가 본 그 멈춤(빈 입력창 바로 위 멈춤 줄·선택 창 아님·일하는 중 아님)인지. 못 읽은 화면은 거짓이다.
+// cycle: {generation(세대 열쇠), snapshot(감시 순회가 화면을 관찰할 때 쓴 원장 길이), verifyEnter(screen)}.
+// hold는 원장에 시도 줄을 쓰기 전에 보는 일시 보류다: 세대 변경·화면 변경·사람 입력(슈퍼감독 2분, 그 밖 30초).
+// send는 붙여넣기 바로 앞에서 세대·생존·PID와 화면을 다시 확인하고, 붙여넣은 뒤 Enter 직전에 세대와 화면을 한 번 더 본다(verifyEnter):
+// 그 1초 사이 세대가 바뀌었거나 선택 창·한도 메뉴·활성 한도 바닥글·일하는 표시가 떴거나 입력창 위 글이 바뀌었으면 Enter를 누르지 않고
+// 실패로 끝낸다(본문은 입력창에 남는다).
+// 입력 보호는 강제 차례 없이 늘 지킨다(밀림 횟수도 세지 않는다). 재개 문구는 읽음 확인이 필요 없는 알림으로 보낸다.
+// 비용: 시작 기록은 세대마다 한 번만 원장 배열 전체에서 찾고(known), 그 뒤로는 새로 붙은 줄만 본다. 보류가 몇 시간 이어져도
+// 주기마다 배열 전체를 훑지 않는다. 원장이 10배면 세대당 그 한 번과 실제 전송 때 guardedSend의 훑기만 10배다.
+function autoContinueResumeSender(selectedFloor, readEntries, sendFresh) {
+  const known = new Map(); // 세션 → {generation, start, length(여기까지 본 원장 길이)}
+  // 지금 세대의 시작 기록. snapshot 뒤에 이 세션의 start·stop이 붙었으면 PID가 같아도 다른 세대라 null이다
+  // (관찰과 전송 사이에 같은 PID로 다시 시작한 세션에 보내고 옛 세대로 기록하지 않게 한다). 기준이 없거나 배열이 줄었어도 null.
+  const startFor = (session, cycle) => {
+    const entries = readEntries();
+    if (!Number.isInteger(cycle?.snapshot) || entries.length < cycle.snapshot) return null;
+    let seen = known.get(session);
+    if (seen?.generation !== cycle.generation || seen.length > entries.length) {
+      seen = {generation: cycle.generation, start: lastStartFor(session, entries), length: entries.length};
+      known.set(session, seen);
+    }
+    for (let at = Math.min(seen.length, cycle.snapshot); at < entries.length; at++) {
+      const entry = entries[at];
+      if (entry?.session !== session || (entry.kind !== 'start' && entry.kind !== 'stop')) continue;
+      if (at >= cycle.snapshot) return null;
+      if (entry.kind === 'start') seen.start = entry; // 같은 세대를 다시 연 기록(reused)
+    }
+    seen.length = entries.length;
+    return seen.start;
+  };
+  const sameGeneration = (start, expectedPid) => start != null && String(recordedPid(start)) === String(expectedPid);
+  const screenOf = session => {
+    try { return readText(selectedFloor.read(session)); } catch { return null; }
+  };
+  return {
+    hold: (role, expectedPid, verify, cycle) => {
+      const session = sessionName(role);
+      const start = startFor(session, cycle);
+      if (!sameGeneration(start, expectedPid)) return 'generation-changed';
+      if (!verify(screenOf(session))) return 'screen-changed';
+      const held = selectedFloor.notificationHold?.(session, {humanIdleMs: humanIdleMsFor(start)}) ?? null;
+      return held ? held.code ?? 'held' : null;
+    },
+    send: (role, message, expectedPid, verify, cycle) => {
+      const session = sessionName(role);
+      const start = startFor(session, cycle);
+      const refuse = text => { throw Object.assign(new Error(text), {delivery: 'not-sent'}); };
+      if (!sameGeneration(start, expectedPid)) refuse('자동 계속 재개 세대 변경');
+      const guardedFloor = {...selectedFloor, send: (target, body, options) => {
+        if (!sameGeneration(startFor(session, cycle), expectedPid)) refuse('자동 계속 재개 세대 변경');
+        if (!verify(screenOf(session))) refuse('전송 직전 화면 변경');
+        try { assertAlive(selectedFloor, session, expectedPid); } catch (error) { refuse(error.message); }
+        return selectedFloor.send(target, body, {...options, beforeEnter: () => {
+          // 붙여넣은 뒤 1초 사이에도 세대가 바뀔 수 있다. 이미 기억한 세대 기준으로 새로 붙은 줄만 본다(못 읽으면 던져 Enter를 보류한다).
+          if (!sameGeneration(startFor(session, cycle), expectedPid)) {
+            throw Object.assign(new Error('Enter 직전 세대 변경'), {code: 'generation-changed-before-enter'});
+          }
+          if (cycle.verifyEnter(screenOf(session))) return;
+          throw Object.assign(new Error('Enter 직전 화면 변경'), {code: 'screen-changed-before-enter'});
+        }});
+      }};
+      return sendFresh({floor: guardedFloor, session, role, message, source: 'watch', recordedPid: expectedPid,
+        notificationOnly: true, omitInstructions: true, notificationGuard: {humanIdleMs: humanIdleMsFor(start)}});
+    },
+  };
+}
+
 // 주기 시작의 배열을 고정하지 않는다. 매 호출에서 새 사건을 따라잡고, guardedSend도 전송 직전에 다시 확인한다.
 // 전체 읽기를 추가하지 않지만, 기존 감시 배열의 보관·새 사건 때 참조 복사는 여전히 과거 크기에 비례한다.
 export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=null, send=guardedSend}={}) {
@@ -172,6 +243,7 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
       assertNoChoiceDialog(selectedFloor, session);
       return selectedFloor.sendEnter(session);
     } : null,
+    autoContinueResume: selectedFloor.name === 'tmux' ? autoContinueResumeSender(selectedFloor, readEntries, sendFresh) : null,
     // Claude 계정 창 자동 선택(src/account-copy.mjs)의 키 전송 묶음. tmux 바닥에서만 준다(다른 바닥은 알림만).
     // 원장을 읽지 않는다: 세대는 감시 순회가 관찰한 pane PID(expectedPid)를 바닥이 지금 pane PID와 대조해 확인한다(다시 띄운 세션은 PID가 다르다).
     // 바닥은 키마다 세션 생존·pane PID·기록보기·사람 입력(30초)을 확인하고, 그 뒤 보내기 바로 앞에서 beforeKey(화면 재확인)를 부른다.
@@ -331,6 +403,7 @@ export function cmdWatch(argv, flags) {
   const collections = createProcessCollections();
   if(processName!=='kadan-watch')console.log(`감시 프로세스 이름: ${processName}`);
   return runWatch({
+    home: ledgerHome(),
     metrics,
     machineMemory: createMachineMemoryWatch(),
     collections,
@@ -350,6 +423,8 @@ export function cmdWatch(argv, flags) {
     record,
     holdTracker,
     sweepTick: () => sweepRunner.tick(),
+    // 잠든 역할 앞 질문은 맥 알림으로 직접 낸다. spawnSync를 그대로 넘긴다(시험 관문 KADAN_NOTIFY=off가 그 함수로 알아본다).
+    sleepingNotify: message => systemNotify(message, spawnSync),
     ...senders,
     ai: flags['judge-cmd'] ? new WatchAI({home:ledgerHome(),floor,send:senders.sendAlert,readEntries:reads.readEntries,readCards:reads.readCards,readWorks:reads.readWorks}) : null,
     explain: new ExplainAI({home:ledgerHome(),print:console.log,collections}),

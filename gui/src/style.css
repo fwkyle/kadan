@@ -397,7 +397,10 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 .sm-view .sm-totals .sm-t-running b { color: #814600; }
 .sm-view .sm-totals .sm-t-stuck b { color: #794e00; }
 .sm-view .sm-totals .sm-t-dead b { color: #b3261e; }
+.sm-view .sm-totals .sm-t-sleeping b { color: #444c9e; }
 .st-sup-row.st-sup-stopped { border-left-color: #8a948e; } .st-sup-row.st-sup-stopped .st-sup-life { color: #5f6a70; }
+/* 잠재움(2026-12-04 [kyle]): 남보라. 색은 여기 한 곳에만 적는다 — 어두운·우주 테마 값은 빌드의 색 변환(theme.mjs)이 만든다. */
+.st-sup-row.st-sup-sleeping { border-left-color: #6a72c1; } .st-sup-row.st-sup-sleeping .st-sup-life { color: #444c9e; }
 .sm-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 14px; padding: 0; font-size: 12px; color: #536159; }
 .sm-legend li { display: inline-flex; align-items: center; gap: 6px; }
 .sm-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #cbd2cd; flex-shrink: 0; margin-right: 6px; vertical-align: middle; }
@@ -406,6 +409,7 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 .sm-dot.sm-s-stale, .sm-dot.sm-c-stale { background: #a58a5c; }
 .sm-dot.sm-s-dead { background: #b3261e; }
 .sm-dot.sm-s-stopped { background: #a9b0b6; box-shadow: inset 0 0 0 1.2px #5f6a70; }
+.sm-dot.sm-s-sleeping { background: #6a72c1; }
 .sm-dot.sm-s-idle { background: #536159; }
 .sm-dot.sm-s-unknown { background: #8a948e; }
 .sm-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -464,12 +468,15 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 .smt-shape.sm-s-stale { fill: #a58a5c; }
 .smt-shape.sm-s-dead { fill: #b3261e; }
 .smt-shape.sm-s-stopped { fill: #a9b0b6; stroke: #5f6a70; stroke-width: 1.2; }
+.smt-shape.sm-s-sleeping { fill: #6a72c1; }
+.smt-t2.smt-sleep-word { fill: #444c9e; font-weight: 600; }
 .smt-shape.sm-s-idle { fill: #536159; }
 .smt-shape.sm-s-unknown { fill: #8a948e; }
 .smt-shape.sm-s-off { fill: #eef2ef; stroke: #9aa59d; stroke-width: 1.2; }
 .smt-shape.smt-nohar { fill: #fff; stroke: #536159; stroke-width: 1.4; stroke-dasharray: 2 2; }
 .smt-nohar.sm-s-running { stroke: #e68a27; } .smt-nohar.sm-s-stuck { stroke: #b68625; } .smt-nohar.sm-s-stale { stroke: #a58a5c; }
 .smt-nohar.sm-s-dead { stroke: #b3261e; } .smt-nohar.sm-s-stopped { stroke: #5f6a70; } .smt-nohar.sm-s-unknown { stroke: #8a948e; } .smt-nohar.sm-s-off { stroke: #9aa59d; }
+.smt-nohar.sm-s-sleeping { stroke: #6a72c1; }
 .smt-x { fill: none; stroke: #fff; stroke-width: 1.6; stroke-linecap: round; }
 .smt-icon { flex: none; vertical-align: middle; }
 .smt-legend-run { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -784,3 +791,23 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 }
 /* 위쪽 메뉴가 아홉 개가 되어 800~900px 폭에서 이름이 글자 단위로 접혔다. 이름은 한 줄로 두고 메뉴 줄을 넘긴다. */
 @media (min-width: 800px) { .dw-top > nav { flex-wrap: wrap; min-width: 0; row-gap: 0; } .dw-top > nav a { white-space: nowrap; } }
+/* 실행 모델 화면의 두 구역(2026-12-04): 위 기계 공통은 접힌 요약 줄(펼치면 다섯 자리 표와 그 저장 줄), 아래는 업무 프리셋 표. */
+.machine-fold { margin: 10px 0 18px; min-width: 0; word-break: keep-all; overflow-wrap: break-word; }
+/* 접힌 요약 줄은 한 줄이다: 넘치면 끝(다섯 자리 값)부터 말줄임으로 자르고, 전체 값은 펼친 표에서 본다. 제목·배지는 값보다 앞이다. */
+.machine-fold > summary { cursor: pointer; line-height: 1.7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.machine-fold .fold-title { font-size: 16px; }
+.machine-fold .fold-values { margin-left: 8px; font-size: 13px; color: var(--ds-color-muted); }
+.machine-fold[open] > summary .fold-values { display: none; }
+.machine-fold[open] > summary { margin-bottom: 4px; }
+.slot-badge { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 10px; background: #e8eeea; font-size: 12px; font-weight: 400; line-height: 20px; white-space: nowrap; }
+.fold-notice { margin: 6px 0 10px; padding: 8px 12px; border: 1px solid #c5d4ca; border-radius: 8px; background: #edf5ef; font-size: 13px; text-wrap: pretty; }
+.preset-section { margin: 0 0 14px; min-width: 0; word-break: keep-all; overflow-wrap: break-word; }
+.preset-head h3 { margin: 0 0 6px; font-size: 16px; }
+.preset-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
+.preset-pick .preset-view { max-width: 100%; }
+.preset-activate { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.preset-activate label { flex-direction: row; align-items: center; gap: 6px; margin: 0; font-size: 13px; white-space: nowrap; }
+.preset-activate input { width: 240px; }
+.preset-activate .error { flex-basis: 100%; margin: 4px 0 0; padding: 8px 10px; }
+.preset-view-lock { margin: 0 0 8px; font-size: 13px; }
+.preset-section > .warning, .machine-fold > .warning { display: inline-block; margin: 0 0 8px; padding: 4px 10px; }

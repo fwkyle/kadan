@@ -61,7 +61,11 @@ export const STOP_PHRASES = [
   // Claude 화면: 한도로 멈췄다 자동 계속하려던 것이 로그인 변경으로 멈췄거나(`⏺ Automatic continue stopped · your login changed or ended
   // · send a prompt to continue`), 로그인 시간이 초과된 줄(`⏺ Login reached its time limit · Please run /login`) 뒤에 빈 입력창만 남는다
   // (2026-11-23 대기 표시를 남긴 작업자가 이 화면에서 1시간 반 넘게 멈춘 사고). 교대가 아니라 입력 한 번이면 이어가는 상태라 한도(usage-limit)가
-  // 아니다 — 교대 안내 없이 직속 감독에게 알리고, 경보에 `kadan claude refresh --nudge` 안내를 붙인다(감시기는 보내지 않는다).
+  // 아니다 — 교대 안내 없이 직속 감독에게 알리고, 경보에 `kadan claude refresh --nudge` 안내를 붙인다.
+  // 자동 계속 멈춤 줄(`claude-auto-continue-stopped`)에는 감시기가 재개 문구를 같은 멈춤당 1회 보낸다(2026-12-07 승인,
+  // watch-auto-continue-resume.mjs: 감독·슈퍼감독 화면 포함, 보낸 주기에는 이 경보를 새로 내지 않는다). 보내지 않았거나 다음 주기에도
+  // 같은 멈춤이 남으면 이 경보가 그대로 난다. 로그인 시간 초과 줄은 `/login`이 필요해 감시기가 보내지 않는다(경보만).
+  // 아래 `resume` 표시는 경보 안내 줄과 일하는 중 거름에만 쓴다. 자동 재개 대상은 이 표시가 아니라 줄 식 하나로 정한다.
   // 읽는 자리는 응답 줄(`⏺ …`)이 빈 입력창 바로 위(빈 줄·가로선·턴 끝 줄만 사이에)일 때뿐이다(claudeLimitLine, currentStopPhrases).
   // 일하는 중 거부(WORKER_SIGNATURES)와 감독 화면(SUPERVISOR_ERROR_PATTERN)에는 넣지 않는다: 감독이 이 문구를 인용한 우편·카드를
   // 화면에 띄워도 오류로 읽히지 않고, 도구 timeout 억제(#463)가 꺼지지 않는다.
@@ -160,7 +164,8 @@ function claudeLimitShape(screen, found) {
   return above >= 0 && TURN_DONE.test(lines[above]);
 }
 
-// 입력 한 번이면 이어가는 멈춤 줄(`resume`)이면 경보에 붙일 안내 한 줄. 아니면 null. 감시기는 보내지 않고 사람이 실행할 명령만 알린다.
+// 입력 한 번이면 이어가는 멈춤 줄(`resume`)이면 경보에 붙일 안내 한 줄. 아니면 null. 이 함수는 사람이 실행할 명령만 알린다
+// (자동 계속 멈춤 줄의 1회 자동 재개는 watch-auto-continue-resume.mjs가 따로 한다 — 이 경보는 그것이 안 됐을 때 난다).
 export function resumeHint(line, role) {
   const phrase = phraseOfLine(line);
   return phrase?.resume ? `입력 한 번 보내면 이어감: kadan claude refresh --nudge --role ${role}` : null;

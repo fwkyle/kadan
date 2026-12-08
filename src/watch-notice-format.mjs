@@ -2,9 +2,19 @@
 // 미확인 우편의 '보낸이'는 원래 우편을 보낸 역할이다(감시기가 아니다). 값은 호출한 쪽이 원장에서 가져온다(2026-10-21 [kyle]).
 import { shellQuote } from "./mail-instructions.mjs";
 import { scrubForAI } from "./explain-input.mjs";
+import { SECRETARY_AID_BOUNDARY } from "./secretary-copy.mjs";
 
 // 해소 우편이 없으므로(2026-10-05 [kyle]) 경보를 받은 감독은 행동 전에 지금 상태를 스스로 확인한다.
 export const WATCH_ALERT_FOOTER='행동 전 지금 상태를 확인하라(감독 템플릿의 현황 확인 절차). 풀렸으면 따로 알리지 않는다.';
+// 감시 경보 우편의 끝 줄. 비서가 직접 받으면 감독용 안내 대신(본문에 이미 `할 일:`이 있으면 뒤에) 비서 경계를 붙인다.
+export function watchAlertText(message, {secretary=false}={}) {
+  const hasTodo = /^할 일:/mu.test(message);
+  if (secretary) {
+    const label = hasTodo ? '비서 경계' : '할 일';
+    return `${message}\n${label}: 행동 전 지금 상태를 확인하라. ${SECRETARY_AID_BOUNDARY}`;
+  }
+  return hasTodo ? message : `${message}\n할 일: ${WATCH_ALERT_FOOTER}`;
+}
 export const MAIL_NOTICE_MAX = 5;
 export const FIRST_LINE_MAX = 80;
 const INSTRUCTIONS_BLOCK = /<!-- kadan:receiver-instructions -->[\s\S]*?(?:<!-- \/kadan:receiver-instructions -->|$)/u;

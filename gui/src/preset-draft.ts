@@ -94,3 +94,29 @@ export const followSettings = (draft: Settings, settings: Settings): Settings =>
   ({...draft, revision: Math.max(draft.revision, settings.revision)});
 export const adoptSettings = (draft: Settings, settings: Settings): Settings =>
   settings.revision < draft.revision ? {...settings, revision: draft.revision} : settings;
+
+// 프리셋 관리에서 이 프리셋의 이름 바꾸기를 막는 이유(없으면 null). draftOn: 아래 표에 저장 전 변경이 있는 프리셋의 이름
+// (machine-draft의 renameLockName). 변경안이 있는 채로 이름이 바뀌면 그 변경안이 어느 프리셋의 것인지 화면이 추측해야 한다 —
+// 추측하지 않도록 먼저 저장하거나 되돌리게 한다(2026-12-08 감독 결정, 보기 전환 잠금과 같은 꼴의 문구).
+export const RENAME_DRAFT_NOTE = '저장 전 변경이 있어 이 프리셋의 이름을 바꿀 수 없습니다 — 먼저 저장하거나 되돌리세요';
+export const renameBlock = (name: string, draftOn: string | null): string | null =>
+  (draftOn !== null && draftOn === name ? RENAME_DRAFT_NOTE : null);
+
+// 프리셋 관리의 쓰기 한 번(이름 바꾸기·만들기·삭제·가져오기)을 감싼다(2026-12-08 감독 결정 — 4라운드 R7·R8).
+// 쓰기가 나가 있는 동안 같은 화면의 두 표를 잠근다(onWriting). 쓰기가 실패하거나 끊기면 — 어떤 실패든 같은 길이다 — 서버가
+// 실제로는 처리했을 수 있으므로(응답만 끊김) 그 자리에서 다시 읽고(reread), 그 다시 읽기가 끝난 뒤에 푼다. 풀린 화면은 실제
+// 설정을 읽은 뒤라, 옛 설정인 채로 고친 변경안이 다음 조회에서 버려지는 일이 없다. 다시 읽기가 실패해도 잠금은 반드시 푼다.
+// 성공하면 다시 읽기를 따로 걸지 않는다(저장 성공은 이미 다시 읽는다). 참/거짓만 알리고 무엇을 보냈는지는 기억하지 않는다.
+export async function guardedWrite<T>(
+  write: () => Promise<T>, reread: () => Promise<unknown>, onWriting: (writing: boolean) => void,
+): Promise<T> {
+  onWriting(true);
+  try {
+    return await write();
+  } catch (error) {
+    try { await reread(); } catch { /* 다시 읽기가 실패해도 잠금은 푼다. 부른 쪽이 받는 오류는 쓰기의 오류다. */ }
+    throw error;
+  } finally {
+    onWriting(false);
+  }
+}

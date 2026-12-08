@@ -7,7 +7,10 @@ import type { LastRun } from "../strategy-map";
 import type { LiveSession, OpenAlerts } from "../status-band";
 import AskSuper from "../AskSuper";
 import { RestartRole } from "./RestartRole";
-import { askTarget, buildMap, KIND_LABEL, lifeLabel, restartGeneration, runLabel, systemSessions, STATE_LABEL, visibleUnits } from "../strategy-map";
+import {
+  askTarget, buildMap, KIND_LABEL, LEGEND_STATES, lifeLabel, restartGeneration, runLabel, systemSessions, STATE_LABEL,
+  visibleUnits,
+} from "../strategy-map";
 import { buildForest } from "../strategy-tree";
 import StrategyTree, { TreeLegend } from "./StrategyTree";
 
@@ -17,6 +20,7 @@ type StatusData = Stamp & {
   rows: Row[]; live: LiveSession[] | null; alerts: OpenAlerts | null; hierarchy: Record<string, string> | null;
   activity?: Record<string, number[]>; lastRuns?: Record<string, LastRun>;
   stopped?: string[] | null; held?: Record<string, string> | null; askTo?: Record<string, string> | null;
+  sleeping?: string[] | null; // 잠든 역할 이름. 옛 서버는 이 칸이 없다
 };
 const DEPOT = "\u0000창고"; // 선택 상태에서 창고를 역할 이름과 구분하는 키
 // 묶음 이름은 서버 bucketGroups와 같다(2026-10-05 [kyle]).
@@ -47,7 +51,10 @@ export default function StrategyMap({ url }: { url: URL }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [showResting, setShowResting] = useState(false);
   const pick = (key: string) => setSelected((now) => (now === key ? null : key));
-  const map = data ? buildMap({ hierarchy: data.hierarchy ?? null, rows: data.rows, live: data.live, alerts: data.alerts, lastRuns: data.lastRuns, stopped: data.stopped, held: data.held }) : null;
+  const map = data ? buildMap({
+    hierarchy: data.hierarchy ?? null, rows: data.rows, live: data.live, alerts: data.alerts, lastRuns: data.lastRuns,
+    stopped: data.stopped, sleeping: data.sleeping, held: data.held,
+  }) : null;
   const unit = map?.bases.flatMap((b) => b.units).find((u) => u.role === selected) ?? null;
   const unitBase = unit ? map?.bases.find((b) => b.units.includes(unit)) ?? null : null;
   const resting = map ? map.bases.reduce((n, b) => n + b.units.length - visibleUnits(b.units, false).length, 0) : 0;
@@ -68,12 +75,14 @@ export default function StrategyMap({ url }: { url: URL }) {
         <span className={tone(map.totals.stuck, "sm-t-stuck")}><Roll value={map.totals.stuck} /> 막힌 상자</span>
         <span><Roll value={map.totals.stale} /> 오래된 미확정 상자</span>
         <span className={tone(map.totals.dead, "sm-t-dead")}><Roll value={map.totals.dead} /> {STATE_LABEL.dead}</span>
+        <span className={tone(map.totals.sleeping, "sm-t-sleeping")}>
+          <Roll value={map.totals.sleeping} /> {STATE_LABEL.sleeping}</span>
         <span><Roll value={map.totals.alerts} /> 열린 경보</span>
         {data.live === null && <span>세션 상태를 지금 알 수 없습니다.</span>}
         {!data.hierarchy && <span>관계표가 없어 모든 역할을 한 기지에 모았습니다.</span>}
       </p>
       <ul className="sm-legend" aria-label="색 안내">
-        {(["running", "stuck", "stale", "dead", "stopped", "idle", "off"] as const).map((s) => <li key={s}><i className={"sm-dot sm-s-" + s} />{STATE_LABEL[s]}</li>)}
+        {LEGEND_STATES.map((s) => <li key={s}><i className={"sm-dot sm-s-" + s} />{STATE_LABEL[s]}</li>)}
         <TreeLegend forest={forest} />
         {resting > 0 && <li><label className="sm-toggle"><input type="checkbox" checked={showResting} onChange={(e) => setShowResting(e.target.checked)} />쉬는 역할도 보기({resting})</label></li>}
       </ul>

@@ -24,9 +24,10 @@ import {launchIdentityOf} from './ai-identity.mjs';
 import {runnerTemplate, rebuildResumeCommand, conversationStored} from './runner-table.mjs';
 import {reopenSource} from './reopen.mjs';
 import {assertAsRelaunchAllowed} from './start-as.mjs';
-import {taskIdentity} from './task-identity.mjs';
+import {taskIdentity, taskConnectionError} from './task-identity.mjs';
 import {pendingCardsFor} from './cli-start-support.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
+import {isAnswerWaiting} from './sleeping-questions.mjs';
 import {isDescendant} from './hierarchy.mjs';
 import {readStatusLine} from './watch-status-line.mjs';
 
@@ -73,8 +74,39 @@ function asProblem(settings, start, role) {
 
 // 5번·5-2번 묶음: 이 대화 번호로 나중에 다시 열 수 있겠는가. reopen이 거절하는 것 가운데 지금 볼 수 있는 것을 본다.
 // "없음이 확정"(ENOENT·폴더 아님·저장 파일 없음)만 확정 거절로, 그 밖의 오류는 "확인 필요"(wake-check-failed)로 가른다.
+// 이 역할이 맡은 발령 가운데 카드 판독이 모호하거나 실패한 것(짧은 ID가 저장소 사이에서 겹침 등)의 ID.
+// 공용 셈(handover-state.mjs openTaskIds·workEntries)이 빼거나 옮기지 않는 줄만 여기서 따로 본다:
+//  - 같은 ID의 완료 표시가 뒤에 있어도 빼지 않는다. 그 완료 표시도 판독이 모호해 어느 카드의 것인지 모른다.
+//  - 확정된 인계(phase: transferred)가 그 ID를 담았으면 후임도 맡은 것으로 센다(이어진 인계도 따라간다).
+//    원래 역할에서도 뺄 수 없다 — 판독이 모호해 누구의 일인지 확정할 수 없으니 양쪽에서 센다(2026-12-04 검수 849e11a1-1).
+function unreadableDispatches(projected, role) {
+  // 원장 순서에 기대지 않는다(인계가 발령보다 먼저 적혀 있을 수 있다, 2026-12-04 검수 9a187939-1):
+  // 먼저 판독 오류가 있는 발령을 모두 모으고, 그다음 확정 인계를 더할 것이 없을 때까지 따라간다.
+  const holders = new Map(); // 발령 ID → 그 발령을 맡은(또는 인계받은) 역할들
+  const transfers = [];
+  for (const entry of projected) {
+    if (entry?.kind === 'send' && entry.role && entry.taskId && taskConnectionError(entry)) {
+      if (!holders.has(entry.taskId)) holders.set(entry.taskId, new Set());
+      holders.get(entry.taskId).add(entry.role);
+    } else if (entry?.kind === 'handover' && entry.phase === 'transferred' && Array.isArray(entry.taskIds)) {
+      transfers.push(entry);
+    }
+  }
+  for (let grew = holders.size > 0; grew;) {
+    grew = false;
+    for (const {from, to, taskIds} of transfers) {
+      for (const id of taskIds) {
+        const roles = holders.get(id);
+        if (roles?.has(from) && !roles.has(to)) { roles.add(to); grew = true; }
+      }
+    }
+  }
+  return [...holders].filter(([, roles]) => roles.has(role)).map(([id]) => id).sort();
+}
+
 // 반환: {confirmed: [거절], unsure: [거절], warnings: [경고]}. conversation이 없으면 unsure·stored 확인은 건너뛴다.
-function wakeChecks({role, start, conversation, settings, settingsError = null, deps}) {
+// 잠재움 목록(dashboard-sleeping.mjs)도 이 함수로 "지금 깨울 수 있는가"를 본다(낱말만 깨우기 이름으로 옮긴다).
+export function wakeChecks({role, start, conversation, settings, settingsError = null, deps}) {
   const confirmed = [], unsure = [], warnings = [];
   const identity = start ? launchIdentityOf(start.cmd) : {ok: false};
   const failed = (check, what, error) => unsure.push(refusal('wake-check-failed',
@@ -156,7 +188,7 @@ function wakeChecks({role, start, conversation, settings, settingsError = null, 
 
 // 5번 묶음 안에서의 순서: runner-no-resume → no-conversation → cwd-missing.
 const ORDER5 = ['runner-no-resume', 'no-conversation', 'cwd-missing'];
-const sort5 = list => [...list].sort((a, b) => ORDER5.indexOf(a.code) - ORDER5.indexOf(b.code));
+export const sort5 = list => [...list].sort((a, b) => ORDER5.indexOf(a.code) - ORDER5.indexOf(b.code));
 
 // 세션이 이미 없는 역할: 마지막 stop의 대화 번호로 다시 열 수 있으면 잠재움으로 기록만 할 수 있다.
 // 판정은 reopen과 같은 함수(reopenSource)다 — 인계로 끝난 stop·다른 세대의 번호를 잠재움으로 옮겨 적지 않는다.
@@ -228,6 +260,66 @@ function liveChildrenRefusal({role, entries, parents, liveSessions, floor, deps,
     {children, liveChildren: rows, allIdle: rows.every(row => row.idle === true), roles, command});
 }
 
+// 6번 묶음(든 일, --force 가능): busy → pending-cards → owned-open-works → waiting-questions → live-children.
+// 판정(checkLiveSleep)과 끄기 직전 재판정(commands/sleep.mjs)이 같은 함수를 쓴다 — 판정과 끄기 사이에 새 카드가
+// 발령되는 것처럼 든 일이 생기면 끄지 않으려는 것이다(2026-12-04 검수 0cce9d72-1).
+// 반환: {refusals, ownedWorks: [업무], waiting: [답 대기 우편]}
+export function busyChecks({role, session, floor, entries, self = false, callerRole = null, prior = new Map(), deps}) {
+  const refusals = [];
+  if (!self) {
+    let kind = null;
+    try { kind = readStatusLine(floor.read(session)).kind; } catch { /* 화면을 못 읽으면 응답 중이라고 단정하지 않는다 */ }
+    if (kind === 'working') refusals.push(refusal('busy', '화면이 응답 생성 중이다 — 끝난 뒤 다시 시도하거나 --force', true));
+  }
+  // 받았지만 끝내지 않은 카드. 공용 셈(pendingCardsFor)은 카드 판독이 모호하거나 실패한 발령을 뺀다(다른 곳은 그
+  // 뜻으로 쓴다). 재우기는 실패 닫힘이라 그런 발령도 끝나지 않은 것으로 센다: 끝났는지 확인할 수 없기 때문이다
+  // (2026-12-04 검수 02924b33-1 — 짧은 ID가 저장소 사이에서 겹친 일반 발령만 남은 역할이 --force 없이 재워졌다).
+  const projected = taskIdentity(deps.cardSummaries()).project(entries);
+  const ambiguous = unreadableDispatches(projected, role);
+  const pending = [...new Set([...pendingCardsFor(projected, role), ...ambiguous])].sort();
+  if (pending.length) {
+    const unsure = ambiguous.length ? ` · 카드 판독이 모호해 끝났는지 확인하지 못한 것: ${ambiguous.join(', ')}` : '';
+    refusals.push(refusal('pending-cards',
+      `받았지만 끝내지 않은 카드 ${pending.length}건(${pending.join(', ')}) — 끝낸 뒤 다시 시도하거나 --force${unsure}`,
+      true, {cards: pending, ...(ambiguous.length ? {ambiguous} : {})}));
+  }
+  const ownedWorks = deps.ownedWorks(role, entries);
+  if (ownedWorks.length) {
+    const keys = ownedWorks.map(work => work.key);
+    refusals.push(refusal('owned-open-works',
+      `이 역할이 owner인 열린 업무 ${keys.length}개(${keys.join(', ')}) — 넘기거나 --force(보류로 돌린다)`, true, {works: keys}));
+  }
+  // 답을 기다리는 질문(감시기·쉬는 역할 판정과 같은 범위: 기록용 알림·자동 생성 우편은 뺀다).
+  const waiting = mailboxLetters(entries, undefined, {view: 'waiting'})
+    .filter(letter => !letter.notificationOnly && !letter.systemGenerated);
+  // 답할 질문의 셈은 감시기 알림·오늘 패널과 같은 조건이다(sleeping-questions.mjs). 다른 것은 하나뿐이다:
+  // 답을 요청한 발령(taskId가 있는 우편)을 알림·패널은 빼지만 재우기는 센다. 재우기는 실패 닫힘이 우선이다 —
+  // 발령의 짧은 ID가 저장소 사이에서 겹쳐 카드 판독이 모호하면 위 pending-cards가 그 카드를 세지 못하므로,
+  // 여기서도 빼면 든 일이 있는 역할이 --force 없이 재워진다(2026-12-04 검수 1836ce39-1).
+  const owes = waiting.filter(letter => letter.currentRecipient === role && isAnswerWaiting(letter));
+  if (owes.length) {
+    refusals.push(refusal('waiting-questions',
+      `이 역할이 답할 질문 ${owes.length}통이 열려 있다 — 답한 뒤 다시 시도하거나 --force`, true, {count: owes.length}));
+  }
+  // 관계표: 등록된 적이 없으면 하위 없음(null)이고, 등록된 파일을 못 읽으면 하위가 없다고 보지 않는다(검수 d18167ed-4).
+  let parents = null, hierarchyError = null;
+  try {
+    const table = deps.hierarchy(entries);
+    parents = table ? new Map(Object.entries(table)) : null;
+  } catch (error) { hierarchyError = error; }
+  if (hierarchyError) {
+    refusals.push(refusal('hierarchy-unreadable',
+      `관계표를 읽지 못해 살아 있는 하위가 있는지 확인하지 못했다(${hierarchyError?.message ?? hierarchyError}) — ` +
+      '관계표를 확인한 뒤 다시 시도하거나, 이 역할만 재우려면 --force', true,
+      {error: String(hierarchyError?.message ?? hierarchyError)}));
+  } else {
+    const children = liveChildrenRefusal({role, entries, parents, liveSessions: deps.liveSessions(), floor, deps,
+      prior, callerRole});
+    if (children) refusals.push(children);
+  }
+  return {refusals, ownedWorks, waiting};
+}
+
 // 살아 있는 역할의 4~7번 묶음.
 // ctx: {home, role, session, floor, entries, owner, settings(못 읽었으면 null), settingsError,
 //       self(자기 세션인가), callerRole, prior(Map 역할→{code, forceable}),
@@ -267,47 +359,9 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
     settingsError, deps});
   refusals.push(...sort5([...five, ...checks.confirmed]), ...checks.unsure);
   // 6 든 일
-  if (!self) {
-    let kind = null;
-    try { kind = readStatusLine(floor.read(session)).kind; } catch { /* 화면을 못 읽으면 응답 중이라고 단정하지 않는다 */ }
-    if (kind === 'working') refusals.push(refusal('busy', '화면이 응답 생성 중이다 — 끝난 뒤 다시 시도하거나 --force', true));
-  }
-  const pending = pendingCardsFor(taskIdentity(deps.cardSummaries()).project(entries), role);
-  if (pending.length) {
-    refusals.push(refusal('pending-cards',
-      `받았지만 끝내지 않은 카드 ${pending.length}건(${pending.join(', ')}) — 끝낸 뒤 다시 시도하거나 --force`,
-      true, {cards: pending}));
-  }
-  const ownedWorks = deps.ownedWorks(role, entries);
-  if (ownedWorks.length) {
-    const keys = ownedWorks.map(work => work.key);
-    refusals.push(refusal('owned-open-works',
-      `이 역할이 owner인 열린 업무 ${keys.length}개(${keys.join(', ')}) — 넘기거나 --force(보류로 돌린다)`, true, {works: keys}));
-  }
-  // 답을 기다리는 질문(감시기·쉬는 역할 판정과 같은 범위: 기록용 알림·자동 생성 우편은 뺀다).
-  const waiting = mailboxLetters(entries, undefined, {view: 'waiting'})
-    .filter(letter => !letter.notificationOnly && !letter.systemGenerated);
-  const owes = waiting.filter(letter => letter.currentRecipient === role);
-  if (owes.length) {
-    refusals.push(refusal('waiting-questions',
-      `이 역할이 답할 질문 ${owes.length}통이 열려 있다 — 답한 뒤 다시 시도하거나 --force`, true, {count: owes.length}));
-  }
-  // 관계표: 등록된 적이 없으면 하위 없음(null)이고, 등록된 파일을 못 읽으면 하위가 없다고 보지 않는다(검수 d18167ed-4).
-  let parents = null, hierarchyError = null;
-  try {
-    const table = deps.hierarchy(entries);
-    parents = table ? new Map(Object.entries(table)) : null;
-  } catch (error) { hierarchyError = error; }
-  if (hierarchyError) {
-    refusals.push(refusal('hierarchy-unreadable',
-      `관계표를 읽지 못해 살아 있는 하위가 있는지 확인하지 못했다(${hierarchyError?.message ?? hierarchyError}) — ` +
-      '관계표를 확인한 뒤 다시 시도하거나, 이 역할만 재우려면 --force', true,
-      {error: String(hierarchyError?.message ?? hierarchyError)}));
-  } else {
-    const children = liveChildrenRefusal({role, entries, parents, liveSessions: deps.liveSessions(), floor, deps,
-      prior, callerRole});
-    if (children) refusals.push(children);
-  }
+  const busy = busyChecks({role, session, floor, entries, self, callerRole, prior, deps});
+  refusals.push(...busy.refusals);
+  const {ownedWorks, waiting} = busy;
   // 7 경고
   const asked = waiting.filter(letter => letter.currentSender === role);
   if (asked.length) {

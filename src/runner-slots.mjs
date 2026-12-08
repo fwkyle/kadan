@@ -16,14 +16,14 @@ export const MACHINE_ROLES = ['super', 'watch', 'senior', 'explain', 'secretary'
 export const MACHINE_FALLBACK_ROLES = ['super', 'watch', 'explain'];
 
 // 이 코드가 machine 칸을 어디까지 다루는가(숫자 단계). 1 = 읽는다. 2 = machine에 쓰고, 옛 화면이 다섯 자리를 실어 보낸 프리셋 저장을
-// 거절한다(서버 쪽). 화면 저장이 붙는 PR이 3으로 올리고,
+// 거절한다(서버 쪽). 3 = 화면에 기계 공통 저장 줄이 있는 단계(이주 명령 `runners migrate`의 대시보드 조건).
 // 이주 명령은 떠 있는 감시기·대시보드의 단계가 필요한 값 이상일 때만 machine을 만든다. 참/거짓이 아닌 이유: 읽기만 아는
 // 코드로 떠 있는 대시보드가 "안다"로 통과하면 그 화면의 저장이 프리셋 한 벌을 통째로 바꾼다.
 // 시작 커밋 묶음(runtime-version.mjs)에 실려 감시기 주기 기록과 대시보드 요약 응답에 같은 칸(runnerSlots)으로 나간다.
-export const RUNNER_SLOTS_LEVEL = 2;
+export const RUNNER_SLOTS_LEVEL = 3;
 // 이주 명령(runner-migrate.mjs)이 떠 있는 프로세스에 요구하는 단계. 감시기는 machine을 읽기만 하면 되고(1), 대시보드는 화면이
-// 다섯 자리를 machine에 저장할 줄 알아야 한다(3 — 화면 저장이 붙는 PR이 RUNNER_SLOTS_LEVEL을 3으로 올린다. 그 전의 대시보드는
-// 이주 뒤 다섯 자리를 저장하지 못하므로 이주 명령이 스스로 거절한다).
+// 다섯 자리를 machine에 저장할 줄 알아야 한다(3 — 단계 3 미만으로 떠 있는 대시보드는 이주 뒤 다섯 자리를 machine에 저장하지
+// 못하므로 이주 명령이 거절한다).
 export const MIGRATE_WATCH_LEVEL = 1;
 export const MIGRATE_DASHBOARD_LEVEL = 3;
 // 주기 기록·요약 응답의 runtime에서 단계를 읽는다. 옛 코드가 남긴 기록(칸 없음)과 숫자 단계가 아닌 값은 0(표시 없음)이다.

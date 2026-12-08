@@ -170,7 +170,7 @@ test('사본은 감시기의 미확인 우편 재안내 대상이다(기존 일�
 });
 
 // ---------- 세 경로 ----------
-test('기기 메모리 경보(역할 없음)는 새 경보 1통, 같은 사고의 같은 키 재발은 없다', async () => {
+test('기기 메모리 경보는 kyle 알림 1통만 나가고 비서 사본은 없다(2026-12-06 scope 결정), 같은 사고의 같은 키 재발은 없다', async () => {
   const w = await world('webhook');
   const sample = {known: true, segmentPct: 95, pagePct: 10, pressure: 1, swapUsedMb: 100, recoveryAllowed: true};
   const records = [];
@@ -180,9 +180,9 @@ test('기기 메모리 경보(역할 없음)는 새 경보 1통, 같은 사고�
   const copiesAtRecord = [];
   watch.tick({now: 1000, record: e => { records.push(e); copiesAtRecord.push(w.copies().length); }});
   assert.deepEqual(copiesAtRecord, [0], '원 경보 기록이 사본 저장보다 먼저다');
-  assert.equal(w.copies().length, 1);
+  assert.equal(w.copies().length, 0, '기기 메모리는 비서 사본 제외 종류');
   watch.tick({now: 2000, record: e => records.push(e)});
-  assert.equal(w.copies().length, 1, '같은 단계는 다시 울리지 않는다');
+  assert.equal(w.copies().length, 0);
 });
 
 test('감시 AI 직행(@user)은 보고 대상 역할을 넘겨 일반 역할이면 1통, 비서면 없다', async () => {

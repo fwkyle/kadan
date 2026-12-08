@@ -9,6 +9,10 @@
 //  - 업무·카드 흐름이 바뀐 조회: 그 종류의 판독기가 마지막 줄 전체(업무 수 또는 카드 수)를 대조하고 바뀐 흐름의 새 사건만 적용한다.
 //    그 뒤 카드 상태(카드 수 + 관련 사건 수)와 범위 집계(업무 수 + 카드 수)를 메모리에서 다시 계산한다. 이 구간은 자료에 비례한다.
 //  - 처음·DB 파일 교체·10분 안전망: 전체를 읽는다.
+//  - 잠든 역할 앞 답 대기 질문(mine.sleepingQuestions): 원장이 바뀐 조회에서 새로 붙은 줄만 훑어 잠든 역할을 가린다.
+//    잠든 역할이 하나도 없거나 감시 주기 줄(순회·범위)만 붙었으면 거기서 끝난다(우편을 보지 않는다). 그 밖에는 답 대기
+//    우편 목록을 한 번 만든다 — 우편 투영은 원장 길이에 비례한다(가짜 원장 실측 2026-12-04: 7만 줄 약 29ms,
+//    70만 줄 약 330ms. 새 줄 훑기는 0.03ms 아래). 같은 원장 배열이면 투영을 다시 쓴다(mailbox-state.mjs).
 import path from 'node:path';
 import {databaseIdentity, readStream, storageMode, storageSnapshot} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
@@ -34,14 +38,20 @@ import {PR_URL} from './dashboard-kanban.mjs';
 import {createProjectScope} from './today-project-scope.mjs';
 import {compareText, executionEndedAt, executionFacts, stageOf} from './today-stage.mjs';
 import {workPhases} from './work-store.mjs';
+import {writtenWaiting} from './work-waiting.mjs';
+import {answerWaitingLetters, emptySleepScan, scanSleeping, sleepingQuestions,
+  sleepingRolesOf} from './sleeping-questions.mjs';
 
 export const MAX_TODAY_PROJECTS = 64;
-export const TODAY_LIMITS = {decisions: 20, turnWaits: 20, open: 100, done: 50, roles: 16, title: 120, text: 220};
+export const TODAY_LIMITS = {decisions: 20, turnWaits: 20, sleepingQuestions: 20, open: 100, done: 50, roles: 16,
+  title: 120, text: 220};
 export const MAX_TODAY_NOTES = 100;
 const MAX_SCOPES = 8, MAX_HISTORIES = 8;
 const KST_MS = 9 * 3_600_000, DAY_MS = 24 * 3_600_000;
-const LEDGER_STREAMS = new Set(['ledger.jsonl', ...Object.values(ledgerStreams)]);
+export const LEDGER_STREAMS = new Set(['ledger.jsonl', ...Object.values(ledgerStreams)]);
 const DECISION_STREAM = 'decisions/events.jsonl';
+// 감시기가 주기마다 남기는 일상 줄. 우편 상태·역할 수명과 무관해, 이 줄만 붙은 조회는 잠든 역할 질문을 다시 세지 않는다.
+export const WATCH_ROUTINE = new Set(['watch-cycle', 'watch-scope']);
 // sessionName은 남는 글자가 없으면 프로세스를 끝낸다. 그런 역할 이름은 규칙을 거치지 않고 머리말만 붙인다.
 const NAME_CHAR = /[\p{L}\p{N}\p{Extended_Pictographic}_]/u;
 
@@ -149,8 +159,45 @@ export function durationOf(registeredAt, endedAt) {
   const length = Date.parse(endedAt) - Date.parse(registeredAt);
   return length >= 0 ? length : null;
 }
-// 라운드 창구의 본문(collectedAt·notes 제외). view는 workView의 결과다.
-function workBody(work, view) {
+// 열린 업무가 기다리는 것 한 칸 {kind, label, since} | null. 우선순위: 열린 결정(user-answer) > 감독이 적은 값 > 내 차례(user-turn).
+// 새 원장·결정 읽기는 없다: 이미 읽은 업무·카드·결정만 쓴다. 열린 업무가 아니면 null이다.
+export const TURN_LABEL = '내 차례';
+// mine.turnWaits와 같은 조건(열린 업무, 차례 칸이 사용자, 기록이 현재)이다. 두 곳이 같은 함수를 쓴다.
+const isUserTurn = (work, cards) => work.status === 'open' && isUserActor(work.turnOwner)
+  && turnState(work, cards) === 'current';
+// 열린 결정 색인: 결정 목록을 한 번 훑어 업무 키·카드 키별 묶음을 만든다. 결정이 어느 업무에 걸리는지는 mine.decisions와 같다
+// (업무 칸이 먼저, 없으면 카드의 실행 연결). 돌려주는 함수는 업무 하나의 가장 오래된 열린 결정을 user-answer 값으로 준다.
+// 그 업무의 후보(업무에 건 결정 + 그 업무의 실행 카드에 건 결정)만 훑는다: 비용은 그 업무의 결정 수에 비례하고 결정 총수와 무관하다.
+// 목록을 못 읽었으면(decisions null) 늘 null이다. 프로젝트 거르기는 하지 않는다: 업무가 보이는 곳에서 그 업무의 결정은 늘 센다.
+// scan(n): 후보를 n건 훑었다는 계측 호출이다.
+export function answerIndex(decisions, scan = () => {}) {
+  const byWork = new Map(), byCard = new Map();
+  for (const decision of decisions ?? []) {
+    if (decision.status !== 'open') continue;
+    const map = decision.work ? byWork : byCard, key = decision.work || decision.card;
+    if (!key) continue;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(decision);
+  }
+  return work => {
+    const found = [...(byWork.get(work.key) ?? []), ...work.executions.flatMap(link => byCard.get(link.key) ?? [])];
+    scan(found.length);
+    if (!found.length) return null;
+    const [oldest] = sortBy(found.map(decision => ({id: decision.id, since: iso(decision.at),
+      label: cut(splitQuestion(decision.question)[0], TODAY_LIMITS.title)})),
+    item => (item.since ? Date.parse(item.since) : null), item => item.id, 1);
+    return {kind: 'user-answer', label: oldest.label, since: oldest.since};
+  };
+}
+// answerFor: answerIndex가 돌려준 함수. 열린 업무가 아니면 부르지 않는다.
+function waitingOf(work, answerFor, cardsOf) {
+  if (work.status !== 'open') return null;
+  const written = writtenWaiting(work);
+  return answerFor(work) ?? (written && {...written, label: cut(written.label, TODAY_LIMITS.title)})
+    ?? (isUserTurn(work, cardsOf()) ? {kind: 'user-turn', label: TURN_LABEL, since: iso(work.turnAt)} : null);
+}
+// 라운드 창구의 본문(collectedAt·notes 제외). view는 workView의 결과, waiting은 waitingOf의 값이다.
+function workBody(work, view, waiting) {
   const rounds = new Map();
   for (const step of view.steps) {
     const ended = executionEndedAt(step.card);
@@ -164,7 +211,7 @@ function workBody(work, view) {
   return {
     work: {key: work.key, title: work.title, state: WORK_STATE[work.status] ?? work.status, owner: view.owner,
       openedAt: view.openedAt, closedAt: ['done', 'cancelled'].includes(work.status) ? iso(view.facts.ended?.at) : null,
-      round: view.round, stage: view.stage, executionCount: work.executions.length, roles: view.roles},
+      round: view.round, stage: view.stage, executionCount: work.executions.length, roles: view.roles, waiting},
     showNotes: view.showNotes,
     rounds: [...rounds.keys()].sort((a, b) => a - b).map(number => ({number,
       steps: sortBy(rounds.get(number), step => (step.registeredAt ? Date.parse(step.registeredAt) : null),
@@ -174,7 +221,8 @@ function workBody(work, view) {
 
 const emptyBody = (collectedAt, time) => ({
   collectedAt, scope: {projects: []},
-  mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null}},
+  mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null},
+    sleepingQuestions: {count: 0, items: []}},
   attention: {alerts: {count: 0}, stuck: {count: 0}},
   open: {count: 0, items: []}, paused: {count: 0},
   done: doneSection(time, [], []),
@@ -187,7 +235,8 @@ function doneSection(time, today, previous) {
 }
 
 // 범위(본 저장소 뿌리의 집합) 하나의 집계. 요청 순서·중복과 무관한 값만 든다.
-function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roots, scope, time}) {
+// sleeping: 잠든 역할 앞 답 대기 질문 [{role, count, oldestAt, basis}]. 우편 상태를 읽지 못했으면 null(모름).
+function aggregate({works, center, alerts, decisions, answerFor, entries, runtimeKnown, roots, scope, time, sleeping}) {
   const inScope = text => typeof text === 'string' && roots.has(scope.record(text));
   const cardByKey = new Map(center.cards.map(card => [card.key, card]));
   const ownerOf = work => effectiveWorkOwnership(work, entries).owner;
@@ -208,14 +257,13 @@ function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roo
     const progress = typeof work.progress === 'string' ? work.progress : '';
     const noteAt = iso(facts.progressChange?.at) ?? iso(work.at);
     return {key: work.key, title: work.title, state: 'running', owner, openedAt, round, stage,
-      next: cut(work.nextAction, TODAY_LIMITS.text),
+      next: cut(work.nextAction, TODAY_LIMITS.text), waiting: waitingOf(work, answerFor, () => linkedCards(work)),
       note: showNotes && progress.trim() && noteAt
         ? {text: cut(progress, TODAY_LIMITS.text), at: noteAt, by: facts.progressChange?.by ?? work.by ?? ''} : null,
       roles};
   }), item => (item.openedAt ? Date.parse(item.openedAt) : null), item => item.key, -1);
 
-  const waits = sortBy(scoped.filter(work => work.status === 'open' && isUserActor(work.turnOwner)
-    && turnState(work, linkedCards(work)) === 'current')
+  const waits = sortBy(scoped.filter(work => isUserTurn(work, linkedCards(work)))
     .map(work => ({workKey: work.key, title: work.title, since: iso(work.turnAt)})),
   item => Date.parse(item.since), item => item.workKey, 1);
 
@@ -260,10 +308,22 @@ function aggregate({works, center, alerts, decisions, entries, runtimeKnown, roo
   const stuck = runtimeKnown
     ? live.filter(card => ['stuck', 'stale'].includes(executionBucket(card, time))).length : null;
 
+  // 잠든 역할 앞 답 대기 질문: 그 역할의 경로(잠재움 줄의 저장소 뿌리, 없으면 띄운 작업 폴더)가 범위 안일 때만 센다.
+  // count는 통 수의 합(역할 수가 아니다)이고 items는 역할마다 한 칸이다.
+  let sleepingQuestions = {count: null, items: []};
+  if (sleeping) {
+    const rows = sortBy(sleeping.filter(item => inScope(item.basis)),
+      item => (item.oldestAt ? Date.parse(item.oldestAt) : null), item => item.role, 1)
+      .map(({role, count, oldestAt}) => ({role, count, oldestAt}));
+    sleepingQuestions = {count: rows.reduce((sum, item) => sum + item.count, 0),
+      items: rows.slice(0, TODAY_LIMITS.sleepingQuestions)};
+  }
+
   return {matchedRoots,
     sections: {
       mine: {decisions: mineDecisions,
-        turnWaits: {count: waits.length, items: waits.slice(0, TODAY_LIMITS.turnWaits)}, merges: {count: null}},
+        turnWaits: {count: waits.length, items: waits.slice(0, TODAY_LIMITS.turnWaits)}, merges: {count: null},
+        sleepingQuestions},
       attention: {alerts: {count: alertCount}, stuck: {count: stuck}},
       open: {count: open.length, items: open.slice(0, TODAY_LIMITS.open)},
       paused: {count: scoped.filter(work => work.status === 'hold').length},
@@ -285,15 +345,16 @@ export function createDashboardTodayReader(home, {
   treeInputs = createTreeInputCache(), scope = createProjectScope(), now = Date.now,
 } = {}) {
   // base: 저장소에서 읽은 재료와 그것을 읽은 사건 번호. 읽기에 실패하면 버린다.
-  let base = null, center = null, alertState = null;
-  const versions = {works: 0, center: 0, alerts: 0, decisions: 0};
+  let base = null, center = null, alertState = null, sleepState = null;
+  const versions = {works: 0, center: 0, alerts: 0, decisions: 0, sleeping: 0};
   const scopes = new Map(), refs = {works: undefined, decisions: undefined};
   // histories: 업무 키 → 그 업무의 감독 기록(최근 본 업무 몇 개). index: 업무·카드를 키로 찾는 표(재료가 바뀔 때만 다시 만든다).
   const histories = new Map(), index = {works: null, byKey: null, center: null, cards: null};
   // gate: 사건 번호 확인 횟수, events: 새 사건을 찾으며 읽은 줄, works·cards·ledger·decisions: 그 판독기를 부른 횟수,
-  // centers: 카드 상태를 계산한 횟수, aggregates: 범위 집계를 계산한 횟수. 응답에는 싣지 않는다.
+  // centers: 카드 상태를 계산한 횟수, aggregates: 범위 집계를 계산한 횟수, decisionIndexes: 열린 결정 색인을 만든 횟수,
+  // decisionScans: 업무 하나의 waiting을 정하며 훑은 결정 수. 응답에는 싣지 않는다.
   const stats = {gate: 0, events: 0, full: 0, works: 0, cards: 0, ledger: 0, decisions: 0, centers: 0, aggregates: 0,
-    histories: 0};
+    decisionIndexes: 0, decisionScans: 0, histories: 0};
 
   const tryDecisions = () => {
     stats.decisions++;
@@ -355,6 +416,35 @@ export function createDashboardTodayReader(home, {
     alertState.length = entries.length;alertState.last = entries.at(-1);
     if (alertState.broken) throw new Error('원장 손상: 손상된 줄이 있어 현황을 계산할 수 없습니다');
   }
+  // 잠든 역할 앞 답 대기 질문을 원장에서 이어 센다(경보와 같은 방식: 이어 붙은 줄만 훑는다).
+  // 값이 실제로 바뀔 때만 버전을 올려, 감시 주기 사건 같은 무관한 줄로는 범위 집계를 다시 계산하지 않는다.
+  // 우편 상태를 만들다 던지면(같은 우편 ID가 두 번 있는 원장 등) 이 칸만 모름(null)이고 다른 칸은 그대로 답한다.
+  function syncSleeping(entries) {
+    const appended = sleepState && entries.length >= sleepState.length
+      && (!sleepState.length || entries[sleepState.length - 1] === sleepState.last);
+    if (!appended) {
+      sleepState = {scan: emptySleepScan(), length: 0, last: undefined, key: null, value: []};
+      versions.sleeping++;
+    } else if (entries.length === sleepState.length) return;
+    // 감시기가 주기마다 남기는 줄(순회·범위)만 붙었으면 우편도 수명도 바뀌지 않았다: 앞 값을 그대로 둔다.
+    let changed = !appended;
+    for (let i = sleepState.length; i < entries.length && !changed; i++) changed = !WATCH_ROUTINE.has(entries[i]?.kind);
+    scanSleeping(entries, sleepState.scan);
+    sleepState.length = entries.length;sleepState.last = entries.at(-1);
+    if (!changed) return;
+    let value = [];
+    if (sleepingRolesOf(sleepState.scan).length) {
+      try {
+        value = sleepingQuestions(sleepState.scan, answerWaitingLetters(entries))
+          .map(({role, count, oldestAt, basis}) => ({role, count, oldestAt, basis}));
+      } catch { value = null; }
+    }
+    const key = JSON.stringify(value);
+    if (key !== sleepState.key) {
+      if (sleepState.key !== null) versions.sleeping++;
+      sleepState.key = key;sleepState.value = value;
+    }
+  }
   // 카드 사실의 "앞날 시각" 목록은 사건을 적용하던 시계 기준이다. 시계가 그 최고점보다 뒤에 있는 동안에는
   // 다음 시각 경계를 믿을 수 없으므로 기억을 쓰지 않고 매번 계산한다(dashboard/shared.mjs의 조각 기억과 같은 규칙).
   const rewound = time => time < listFactsClockHigh();
@@ -388,10 +478,21 @@ export function createDashboardTodayReader(home, {
       const inputs = treeInputs(data.entries);
       return {data, inputs, live: syncCenter(data.cards, inputs, time)};
     } catch (error) {
-      base = null;center = null;alertState = null;scopes.clear();refs.works = refs.decisions = undefined;
+      base = null;center = null;alertState = null;sleepState = null;scopes.clear();
+      refs.works = refs.decisions = undefined;
       histories.clear();
       throw error;
     }
+  }
+  // 열린 결정 색인은 결정 판독 결과 하나만 붙든다: 같은 결과(참조)이면 그대로 쓰고, 바뀌면 갈아 끼운다(쌓지 않는다).
+  // 데이터가 10배면? 색인은 결정 목록이 바뀔 때만 결정 수에 비례해 다시 만든다. 조회 한 번(304 포함)은 그 업무의 결정 수만 훑는다.
+  let answers = null;
+  function answerForDecisions(decisions) {
+    if (answers === null || answers.ref !== decisions) {
+      stats.decisionIndexes++;
+      answers = {ref: decisions, answerFor: answerIndex(decisions, count => { stats.decisionScans += count; })};
+    }
+    return answers.answerFor;
   }
   // 업무 하나의 감독 기록. 그 업무의 이력 흐름 하나만 읽고, 업무가 바뀌지 않았으면(같은 revision) 다시 읽지 않는다.
   // 데이터가 10배면? 읽는 줄 수는 그 업무의 이력 길이에 비례하고 업무·카드 수와는 무관하다.
@@ -416,16 +517,19 @@ export function createDashboardTodayReader(home, {
     const requestRoots = requested.map(text => scope.request(text));
     const roots = new Set(requestRoots.filter(root => root !== null));
     const {data, live, inputs} = load(time);
+    // 잠든 역할 앞 질문은 이 창구만 돌려준다. 업무 라운드 창구(read.work)는 세지 않는다(우편 상태를 만들지 않는다).
+    syncSleeping(data.entries);
     // 범위 집계는 사건 번호가 아니라 파생 버전 조합이 같으면 다시 계산하지 않는다(감시 주기 사건 한 줄로는 바뀌지 않는다).
     const setKey = JSON.stringify([...roots].sort(compareText));
-    const key = [versions.works, versions.center, versions.alerts, versions.decisions, kstDayStart(time),
-      scope.epoch(), setKey].join('|');
+    const key = [versions.works, versions.center, versions.alerts, versions.decisions, versions.sleeping,
+      kstDayStart(time), scope.epoch(), setKey].join('|');
     let hit = scopes.get(setKey);
     // 시계가 이 집계를 계산한 시각보다 뒤로 갔을 때도 다시 계산한다.
     if (hit?.key !== key || time < hit.at || rewound(time)) {
       stats.aggregates++;
       hit = {key, at: time, ...aggregate({works: data.works, center: live.value, alerts: alertState.latest,
-        decisions: data.decisions, entries: inputs.entries, runtimeKnown: live.runtimeKnown, roots, scope, time})};
+        decisions: data.decisions, answerFor: answerForDecisions(data.decisions), entries: inputs.entries,
+        runtimeKnown: live.runtimeKnown, roots, scope, time, sleeping: sleepState.value})};
     }
     scopes.delete(setKey);scopes.set(setKey, hit);
     for (const old of [...scopes.keys()].slice(0, Math.max(0, scopes.size - MAX_SCOPES))) scopes.delete(old);
@@ -449,7 +553,10 @@ export function createDashboardTodayReader(home, {
     }
     const view = workView(work, index.cards, item => effectiveWorkOwnership(item, inputs.entries).owner);
     const notes = notesFor(work);
-    return {collectedAt: new Date(time).toISOString(), ...workBody(work, view),
+    // 열린 업무가 아니면 waitingOf가 바로 null을 주므로 색인을 만들거나 바꾸지 않는다(결정 전체를 훑지 않는다).
+    const waiting = waitingOf(work, item => answerForDecisions(data.decisions)(item),
+      () => work.executions.map(link => index.cards.get(link.key)).filter(Boolean));
+    return {collectedAt: new Date(time).toISOString(), ...workBody(work, view, waiting),
       notes: notes.slice(-MAX_TODAY_NOTES), notesTotal: notes.length};
   };
   read.info = () => ({...stats, scopes: scopes.size, paths: scope.info()});

@@ -13,7 +13,7 @@ import { buildCardCenter } from "../src/card-center.mjs";
 import { buildTree } from "../src/cli-tree.mjs";
 import { appendLedger, readLedger } from "../src/ledger.mjs";
 import { createDatabase, writeStorageMarker } from "../src/storage.mjs";
-import { dashboardData } from "../src/dashboard-api.mjs";
+import { dashboardData, visibleSessionRoles } from "../src/dashboard-api.mjs";
 import { stoppedRoles } from "../src/dashboard/status.mjs";
 import { planHierarchyPrune, PRUNE_GRACE_MS } from "../src/hierarchy-prune.mjs";
 import { intendedStop } from "../src/lifecycle-tail.mjs";
@@ -176,4 +176,81 @@ test("잠재움 줄(stop + sleep: true)은 현황에서 꺼진 역할이다 — 
   const plan = planHierarchyPrune({ table, entries: snapshot.entries, cards: f.cards.listSummaries(), works: f.works.list(), now: now + 3 * PRUNE_GRACE_MS,
     sessions: ALIVE.map((role) => ({ session: `kadan-${role}`, alive: true, pid: pidOf(role) })) });
   assert.equal(plan.retain.find((r) => r.role === "사라짐")?.reason, "잠재움");
+});
+
+// 잠재우기 PR-3 기대값 표 (라): 현황 응답의 sleeping과 슈퍼감독 줄의 sleeping. [T…]가 표의 줄이다.
+const CONVERSATION = "0197aaaa-1111-4222-8333-444455556666";
+const nap = (f, role, hours = 1) => appendLedger({ kind: "stop", role, session: `kadan-${role}`, by: "사람", sleep: true,
+  conversation: CONVERSATION, t: at(hours) }, f.home);
+
+test("[T5][T6][T8] 현황 sleeping은 잠든 역할 이름이고, stopped는 그대로다 — 잠든 역할은 두 칸에 같이 나온다", () => {
+  const f = fixture(), before = status(snapshotOf(f));
+  assert.deepEqual(before.sleeping, [], "T8: 잠든 역할이 없으면 빈 배열");
+  nap(f, "사라짐");
+  nap(f, "꺼짐-빈손", 2);
+  // 지도 역할(관계표·열린 실행 담당·경보 대상)이 아닌 잠든 역할도 sleeping에는 싣는다.
+  appendLedger({ kind: "start", role: "표밖-잠든", session: "kadan-표밖-잠든", panePid: "900", cmd: "claude --model sonnet", by: "사람", t: at(5) }, f.home);
+  nap(f, "표밖-잠든", 3);
+  // 잠재움 줄 뒤에 그 이름의 세션이 살아 있으면(카단 밖에서 뜸) sleeping에 없다.
+  nap(f, "살아있음", 4);
+  const after = status(snapshotOf(f));
+  assert.deepEqual(after.sleeping, ["꺼짐-빈손", "사라짐", "표밖-잠든"].sort((a, b) => a.localeCompare(b, "ko")));
+  assert.deepEqual(after.stopped, [...before.stopped, "사라짐"].sort((a, b) => a.localeCompare(b, "ko")),
+    "T5: stopped는 지금 규칙 그대로(잠든 역할을 빼지 않고, 지도 밖 역할을 더하지 않는다)");
+  assert.equal(after.stopped.includes("꺼짐-빈손"), true);
+  assert.deepEqual(Object.keys(after), Object.keys(before), "칸은 잠든 역할이 없을 때도 있다");
+  const index = Object.keys(after).indexOf("sleeping");
+  assert.equal(Object.keys(after)[index - 1], "stopped", "sleeping은 stopped 옆에 더한 칸이다");
+  // 잠재움 칸을 모르는 원장(sleep 칸을 뗀 같은 줄)과 견주면 sleeping 말고는 같은 값이다 — 기존 칸의 뜻·값 불변.
+  const { sleeping, collectedAt, ...rest } = after;
+  const plainEntries = readLedger(f.home).map(({ sleep, ...entry }) => entry);
+  const alive = Object.fromEntries(ALIVE.map((role) => [`kadan-${role}`, { session: `kadan-${role}`, alive: true, pid: pidOf(role) }]));
+  const tree = buildTree(plainEntries, alive, f.cards.listSummaries());
+  const { sleeping: none, collectedAt: stamp, ...old } = status({ ...snapshotOf(f), entries: plainEntries, tree,
+    center: buildCardCenter({ cards: f.cards.list(), entries: plainEntries, tree, runtimeKnown: true, now }) });
+  assert.deepEqual(none, []);
+  // 슈퍼감독 줄의 sleeping도 새 칸이다. 그 칸을 떼고 견준다.
+  const bare = (data) => ({ ...data, supervisors: { ...data.supervisors,
+    items: data.supervisors.items.map(({ sleeping: flag, ...item }) => item) } });
+  assert.deepEqual(bare(rest), bare(old));
+});
+
+test("[T7] 세션 상태를 모르면 sleeping은 null이다(stopped와 같은 규칙)", () => {
+  const f = fixture();
+  nap(f, "사라짐");
+  const data = status(snapshotOf(f, { runtimeKnown: false }));
+  assert.deepEqual([data.sleeping, data.stopped], [null, null]);
+});
+
+test("[T9][T10] 슈퍼감독 줄: 잠든 슈퍼감독은 sleeping true이고 stopped 등 기존 칸은 그대로다", () => {
+  const f = fixture();
+  const row = (data, role) => data.supervisors.items.find((item) => item.super === role);
+  const before = status(snapshotOf(f));
+  nap(f, "사라짐");
+  nap(f, "살아있음", 2);
+  const data = status(snapshotOf(f));
+  assert.deepEqual([row(data, "사라짐").sleeping, row(data, "사라짐").stopped, row(data, "사라짐").alive], [true, true, false]);
+  assert.deepEqual([row(data, "꺼짐-빈손").sleeping, row(data, "꺼짐-빈손").stopped], [false, true], "T10: 일반 종료");
+  assert.deepEqual([row(data, "살아있음").sleeping, row(data, "살아있음").alive], [false, true], "T10: 세션이 살아 있음");
+  for (const role of ["꺼짐-빈손", "살아있음", "재시작중"]) {
+    const { sleeping, ...rest } = row(data, role), { sleeping: was, ...old } = row(before, role);
+    assert.deepEqual(rest, old, `${role}: 기존 칸 불변`);
+  }
+  // 세션 상태를 모르면 false다(stopped와 같은 꼴).
+  const unknown = status({ ...snapshotOf(f, { runtimeKnown: false }) });
+  for (const item of unknown.supervisors.items) assert.deepEqual([item.sleeping, item.stopped], [false, false], item.super);
+});
+
+test("[X6][T15] 잠재움을 끝내면 sleeping에서 빠지고 stopped에는 남는다 — 세션 응답의 역할 칸은 그대로다", () => {
+  const f = fixture();
+  nap(f, "사라짐");
+  const napping = snapshotOf(f);
+  assert.deepEqual(visibleSessionRoles({ ...napping.center, runtimeKnown: false }).find((r) => r.role === "사라짐").sleep,
+    { at: at(1), by: "사람", hasConversation: true }, "T15: 역할 항목을 통째로 쓰는 안쪽 목록에는 sleep이 더해진다");
+  const sessions = dashboardData(napping, new URL("http://local/api/dashboard/sessions"));
+  for (const item of sessions.roles) assert.deepEqual(Object.keys(item), ["role", "harness", "model", "life"], item.role);
+  appendLedger({ kind: "stop", role: "사라짐", session: "kadan-사라짐", by: "사람", sessionGone: true, sleepEnded: true,
+    t: at(0.5) }, f.home);
+  const data = status(snapshotOf(f));
+  assert.deepEqual([data.sleeping.includes("사라짐"), data.stopped.includes("사라짐")], [false, true]);
 });

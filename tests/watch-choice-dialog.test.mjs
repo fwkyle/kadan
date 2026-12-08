@@ -424,7 +424,7 @@ test('2단계 확인 창이 모르는 모양이면: 더 누르지 않고 직속 
   // 계정 창은 사라졌지만(모르는 창이 남음) 실패는 그 주기에 알린다: 직속 감독 1통 + 사용자 묶음 1통.
   assert.deepEqual(r.opened(accountId(W1)).map(a => [a.recipient, a.copyReason, a.minute]), [[BOSS, 'confirm-unrecognized', 0]]);
   assert.equal(r.notices.length, 1);
-  assert.match(r.sent[0].message, /자동 선택 실패: Copy를 고른 뒤 복사 확인 창을 알아보지 못함 — 더 누르지 않음/u);
+  assert.match(r.sent[0].message, /자동 선택 실패: 선택지를 고른 뒤 확인 창을 알아보지 못함 — 더 누르지 않음/u);
 });
 
 test('원장 배열은 세대마다 한 번만 훑는다: 보류 중인 주기마다 다시 훑지 않고, 자동 선택 대상이 아닌 역할은 훑지 않는다', async () => {

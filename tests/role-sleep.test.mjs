@@ -7,7 +7,10 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
-import {sleepRoles, sleepOne, sleepDeps, sleepOrder} from '../src/commands/sleep.mjs';
+import {sleepRoles, sleepOne, sleepDeps, sleepOrder, sleepingListBody, describeSleeping,
+  SLEEP_USAGE} from '../src/commands/sleep.mjs';
+import {createDashboardSleepingReader} from '../src/dashboard-sleeping.mjs';
+import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.mjs';
 import {stopRole} from '../src/role-stop.mjs';
 import {intendedStop, sleepStop, isIntendedStop} from '../src/lifecycle-tail.mjs';
 import {canReopen} from '../src/reopen.mjs';
@@ -15,7 +18,10 @@ import {startDigest, recoveryLockPath} from '../src/secretary-resume.mjs';
 import {holdWorksForSleep, holdNote} from '../src/sleep-hold.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {taskIdentity} from '../src/task-identity.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
+import {chmodDenies} from './helpers/chmod-denied.mjs';
 
 // kadan sleep의 PR-1 기대값 표(exec-daec9dd4 evidence/pr1-expected-table.md)를 줄 번호대로 단언한다. 시험 이름 앞의 [N]이 표의 줄이다.
 // 가짜 바닥(세션 목록·화면·끄기)과 가짜 대화 조회를 쓰고, 원장·업무 저장소·우편함·끄기 본체(stopRole)·보류(sleep-hold)는 진짜다.
@@ -571,7 +577,9 @@ test('--json이면 stdout은 {"results": […]} 한 덩어리뿐이고 사람용
   assert.match(plain.stdout, /거절\(unknown-role\)/);
   const help = cli(['--help']);
   assert.equal(help.status, 0);
-  assert.equal(help.stdout.trim(), '사용법: kadan sleep <역할> [<역할>...] [--force] [--json]');
+  assert.equal(help.stdout.trim(),
+    '사용법: kadan sleep <역할> [<역할>...] [--force] [--json] · kadan sleep --list [--json]');
+  assert.equal(help.stdout.trim(), SLEEP_USAGE, '[K7] 사용법에 --list가 있다');
 });
 
 test('[31·수정-1] 역할이 자기 세션을 재우면 판정 뒤 분리된 프로세스로 넘긴다 — 응답 중이어도(busy 안 봄) handed-off, 원장은 쓰지 않는다', () => {
@@ -840,4 +848,415 @@ test('[31] 자기 세션 넘김: 잠재우기는 `kadan sleep <역할> --self-st
     ['sleep', role, '--self-stop-tail', body],
     ['stop', role, '--self-stop-tail', body]]);
   assert.equal(calls.every(args => args[0] === CLI), true);
+});
+
+// PR-2 3라운드(검수 1836ce39-1, 감독 수정-5): 재우기는 답을 요청한 발령도 "답할 질문"으로 센다.
+// 맥 알림·오늘 패널은 그 발령을 빼지만(N13) 재우기는 실패 닫힘이 우선이다 — 카드 판독이 실패해 pending-cards에서
+// 빠지더라도 거절에 남아야 한다. (2라운드의 감독 결정 B "재우기에서도 뺀다"는 철회됐다.)
+test('[1836ce39-1] 답을 요청한 발령만 남은 역할: pending-cards가 먼저이고 also에 waiting-questions도 실린다', () => {
+  const w = world(), role = w.add(), asker = w.add();
+  appendLedger({kind: 'send', mailId: 'd-1', dispatchId: 'd-1', role, session: `kadan-${role}`, taskId: 'card-a',
+    by: 'boss', expectReply: true}, w.home);
+  const result = w.run([role]);
+  const refused = one(result);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual([refused.result, refused.code, ...refused.also.map(other => other.code)],
+    ['refused', 'pending-cards', 'waiting-questions']);
+  assert.deepEqual([refused.details, refused.also[0].details], [{cards: ['card-a']}, {count: 1}]);
+  assert.deepEqual([w.stopped, w.stops(role)], [[], []], '--force 없이 재워지지 않는다');
+  // 일반 질문(mail --expect-reply)은 지금처럼 센다: 발령 한 통 + 질문 한 통.
+  new Mailbox(w.home, role).send({by: asker, message: '이 값이 맞나요?', expectReply: true, category: 'request'});
+  const both = one(w.run([role]));
+  assert.deepEqual([both.code, ...both.also.map(other => other.code)], ['pending-cards', 'waiting-questions']);
+  assert.deepEqual(both.also[0].details, {count: 2});
+});
+
+test('[1836ce39-1] 발령의 짧은 ID가 저장소 사이에서 겹쳐 카드 판독이 모호해도 waiting-questions로 거절된다', () => {
+  // 검수 재현: 정식 주소 없이 기록한 발령의 짧은 ID가 뒤에 두 저장소에서 겹치면 pending-cards가 그 카드를 세지 못한다.
+  const w = world(), role = w.add(), id = name('amb-');
+  const mail = {kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role, session: `kadan-${role}`, taskId: id,
+    by: 'boss', expectReply: true};
+  appendLedger(mail, w.home);
+  const cards = new CardStore(w.home);
+  for (const repo of ['repo1', 'repo2']) {
+    const card = cards.create({repo, id, repoPath: w.home, body: '# test'});
+    if (repo === 'repo1') {
+      cards.update(card.key, {status: 'assigned', role, board: 'test', scope: 'test', rallyId: 'test',
+        rallyTitle: 'test', rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, note: 'fixture'});
+    }
+  }
+  assert.equal(taskIdentity(cards.listSummaries()).projectEntry(mail).taskConnection.state, 'ambiguous', '전제');
+  const result = w.run([role]);
+  const refused = one(result);
+  assert.equal(result.exitCode, 2);
+  // 4라운드(02924b33-1)부터는 판독이 모호한 발령도 pending-cards가 세므로 순서대로 그것이 먼저 온다.
+  assert.deepEqual([refused.result, refused.code, refused.forceable, ...refused.also.map(other => other.code)],
+    ['refused', 'pending-cards', true, 'waiting-questions']);
+  assert.deepEqual([refused.details, refused.also[0].details], [{cards: [id], ambiguous: [id]}, {count: 1}]);
+  assert.deepEqual([w.stopped, w.stops(role)], [[], []], '--force 없이 재워지지 않는다');
+});
+
+// PR-2 4라운드(검수 02924b33-1): 재우기는 실패 닫힘이다. 카드 판독이 모호한 발령은 끝났는지 확인할 수 없으므로
+// 끝나지 않은 것으로 센다(pending-cards). 공용 카드 판독기는 그대로이고 재우기 판정만 그 결과를 받아 처리한다.
+function ambiguousDispatch(w, role, more = {}) {
+  const id = name('amb-');
+  const mail = {kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role, session: `kadan-${role}`, taskId: id,
+    by: 'boss', ...more};
+  appendLedger(mail, w.home);
+  const cards = new CardStore(w.home);
+  for (const repo of ['repo1', 'repo2']) {
+    const card = cards.create({repo, id, repoPath: w.home, body: '# test'});
+    if (repo === 'repo1') {
+      cards.update(card.key, {status: 'assigned', role, board: 'test', scope: 'test', rallyId: 'test',
+        rallyTitle: 'test', rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, note: 'fixture'});
+    }
+  }
+  assert.equal(taskIdentity(cards.listSummaries()).projectEntry(mail).taskConnection.state, 'ambiguous', '전제');
+  return id;
+}
+
+test('[02924b33-1] 일반 발령의 짧은 ID가 저장소 사이에서 겹쳐 카드 판독이 모호해도 pending-cards로 거절된다', () => {
+  const w = world(), role = w.add(), id = ambiguousDispatch(w, role);
+  const before = readLedger(w.home).length;
+  const result = w.run([role]);
+  const refused = one(result);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual([refused.result, refused.code, refused.forceable, refused.also],
+    ['refused', 'pending-cards', true, []]);
+  assert.deepEqual(refused.details, {cards: [id], ambiguous: [id]}, 'details가 판독이 모호한 발령을 구분한다');
+  assert.match(w.out.at(-1), new RegExp(`^거절\\(pending-cards\\): .*${id}.*카드 판독이 모호`));
+  assert.deepEqual([w.stopped, w.stops(role), readLedger(w.home).length], [[], [], before], '정지 0·원장 무변화');
+  // --force면 지금의 규칙대로 재운다(넘긴 코드가 잠재움 줄에 남는다).
+  const forced = w.run([role], {force: true});
+  assert.deepEqual([forced.exitCode, one(forced).result], [0, 'slept']);
+  assert.deepEqual(w.stops(role).at(-1).sleepForced, ['pending-cards']);
+});
+
+test('[02924b33-1] 판독이 정상인 발령은 지금과 같고(모호 칸 없음), 판독이 끝난 카드의 완료만 세지 않는다', () => {
+  // 카드가 한 저장소에만 있어 판독이 정상이면 pending-cards 거절이고 details에 ambiguous 칸이 없다.
+  const w = world(), role = w.add(), id = name('one-');
+  const cards = new CardStore(w.home);
+  const card = cards.create({repo: 'repo1', id, repoPath: w.home, body: '# test'});
+  cards.update(card.key, {status: 'assigned', role, board: 'test', scope: 'test', rallyId: 'test', rallyTitle: 'test',
+    rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, note: 'fixture'});
+  appendLedger({kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role, session: `kadan-${role}`, taskId: id,
+    by: 'boss'}, w.home);
+  const refused = one(w.run([role]));
+  assert.deepEqual([refused.code, refused.details.cards.length, 'ambiguous' in refused.details],
+    ['pending-cards', 1, false]);
+  // 완료 표시가 붙으면 세지 않는다 — 재워진다.
+  appendLedger({kind: 'done', role, session: `kadan-${role}`, taskId: id, result: 'ok', by: role}, w.home);
+  assert.deepEqual([one(w.run([role])).result, w.stops(role).length], ['slept', 1]);
+  // 판독이 모호한 발령은 같은 ID의 완료 표시가 뒤에 있어도 센다: 그 완료 표시도 어느 카드의 것인지 모른다.
+  // (같은 짧은 ID로 온 발령이 둘이면 완료 표시 하나로는 둘 다 끝났다고 할 수 없다.)
+  const other = w.add(), amb = ambiguousDispatch(w, other);
+  appendLedger({kind: 'send', mailId: `m2-${amb}`, dispatchId: `m2-${amb}`, role: other, session: `kadan-${other}`,
+    taskId: amb, by: 'boss'}, w.home);
+  appendLedger({kind: 'done', role: other, session: `kadan-${other}`, taskId: amb, result: 'ok', by: other}, w.home);
+  const still = one(w.run([other]));
+  assert.deepEqual([still.result, still.code, still.details],
+    ['refused', 'pending-cards', {cards: [amb], ambiguous: [amb]}]);
+  assert.deepEqual([w.stopped.includes(`kadan-${other}`), w.stops(other)], [false, []]);
+});
+
+// PR-2 5라운드(검수 849e11a1-1): 판독이 모호한 발령은 인계로 넘어간 후임에게서도 센다.
+// 공용 셈(workEntries)은 판독이 모호한 발령을 인계로 옮기지 않으므로 재우기 판정이 인계를 따로 따라간다.
+const handover = (w, from, to, taskIds, more = {}) => appendLedger({kind: 'handover', phase: 'transferred',
+  handoverId: name('h-'), from, to, taskIds, by: 'boss', ...more}, w.home);
+const pendingOf = (w, role) => {
+  const item = one(w.run([role]));
+  return [item.result, item.code ?? null, item.details?.ambiguous ?? null];
+};
+
+test('[849e11a1-1] 옛 역할 앞 모호 발령을 확정 인계로 넘기면 새 역할의 재우기도 pending-cards로 거절된다', () => {
+  const w = world(), old = w.add(), next = w.add(), third = w.add(), outsider = w.add();
+  const id = ambiguousDispatch(w, old);
+  handover(w, old, next, [id]);
+  const result = w.run([next]);
+  const refused = one(result);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual([refused.result, refused.code, refused.forceable, refused.details],
+    ['refused', 'pending-cards', true, {cards: [id], ambiguous: [id]}]);
+  assert.deepEqual([w.stopped, w.stops(next)], [[], []], '--force 없이 재워지지 않는다');
+  // 옛 역할도 거절된다(실패 닫힘: 판독이 모호해 누구의 일인지 확정할 수 없으니 양쪽에서 센다).
+  assert.deepEqual(pendingOf(w, old), ['refused', 'pending-cards', [id]]);
+  // 인계가 이어지면(새 역할 → 그다음 역할) 그 후임에게서도 센다. 인계와 무관한 역할은 세지 않는다.
+  handover(w, next, third, [id]);
+  assert.deepEqual(pendingOf(w, third), ['refused', 'pending-cards', [id]]);
+  assert.deepEqual(pendingOf(w, outsider), ['slept', null, null]);
+});
+
+test('[849e11a1-1] 인계가 확정되지 않았거나 그 발령을 담지 않았으면 후임에게 세지 않고, 원래 역할에는 남는다', () => {
+  const w = world(), old = w.add(), requested = w.add(), unrelated = w.add();
+  const id = ambiguousDispatch(w, old);
+  handover(w, old, requested, [id], {phase: 'requested'});
+  handover(w, old, unrelated, ['다른-카드']);
+  assert.deepEqual(pendingOf(w, requested), ['slept', null, null], '진행 중인 인계');
+  assert.deepEqual(pendingOf(w, unrelated), ['slept', null, null], '그 발령을 담지 않은 인계');
+  assert.deepEqual(pendingOf(w, old), ['refused', 'pending-cards', [id]]);
+});
+
+test('[849e11a1-1] 판독이 정상인 발령의 인계는 지금과 같다: 후임만 거절되고(모호 칸 없음) 원래 역할은 재워진다', () => {
+  const w = world(), old = w.add(), next = w.add(), id = name('one-');
+  const cards = new CardStore(w.home);
+  const card = cards.create({repo: 'repo1', id, repoPath: w.home, body: '# test'});
+  cards.update(card.key, {status: 'assigned', role: old, board: 'test', scope: 'test', rallyId: 'test',
+    rallyTitle: 'test', rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, note: 'fixture'});
+  appendLedger({kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role: old, session: `kadan-${old}`, taskId: id,
+    by: 'boss'}, w.home);
+  handover(w, old, next, [id]);
+  const refused = one(w.run([next]));
+  assert.deepEqual([refused.code, refused.details.cards.length, 'ambiguous' in refused.details],
+    ['pending-cards', 1, false]);
+  assert.deepEqual(pendingOf(w, old), ['slept', null, null]);
+});
+
+test('[02924b33-1] 판독 실패의 다른 꼴(없는 정식 주소)도 끝나지 않은 카드로 센다', () => {
+  const w = world(), role = w.add(), id = `repo-none/${name('gone-')}`;
+  appendLedger({kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role, session: `kadan-${role}`, taskId: id,
+    by: 'boss'}, w.home);
+  const mail = readLedger(w.home).find(entry => entry.mailId === `m-${id}`);
+  const state = taskIdentity(new CardStore(w.home).listSummaries()).projectEntry(mail).taskConnection.state;
+  assert.equal(state, 'missing-address', '전제');
+  assert.deepEqual(pendingOf(w, role), ['refused', 'pending-cards', [id]]);
+});
+
+// PR-2 6라운드. (A) 0cce9d72-1: 판정과 끄기 사이에 든 일이 생기면 끄지 않는다(끄기 직전 든 일 재판정).
+// (B) 9a187939-1: 판독이 모호한 발령의 인계 따라가기는 원장 순서에 기대지 않는다.
+// 대화 번호 조회(판정 안의 느린 단계)가 도는 사이에 같은 역할로 새 카드가 발령되는 경합을 만든다.
+function lateDispatch(w, role) {
+  const lookup = w.deps.lookup, id = name('late-');
+  let done = false;
+  w.deps.lookup = input => {
+    if (!done && input.session === `kadan-${role}`) {
+      done = true;
+      appendLedger({kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role, session: `kadan-${role}`, taskId: id,
+        by: 'boss'}, w.home);
+    }
+    return lookup(input);
+  };
+  return id;
+}
+
+test('[0cce9d72-1] 판정 뒤·끄기 전에 같은 역할로 새 카드가 발령되면 끄지 않고 pending-cards로 거절한다', () => {
+  const w = world(), role = w.add(), id = lateDispatch(w, role);
+  const result = w.run([role]);
+  const refused = one(result);
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual([refused.result, refused.code, refused.forceable, refused.details],
+    ['refused', 'pending-cards', true, {cards: [id]}]);
+  assert.deepEqual([w.stopped, w.stops(role), w.alive.has(`kadan-${role}`)], [[], [], true], '원장에 stop 없음·세션 살아 있음');
+  // 그 뒤 다시 치면 처음 판정에서 같은 거절이다. --force면 지금의 규칙대로 재운다.
+  assert.equal(one(w.run([role])).code, 'pending-cards');
+  const other = world(), forcedRole = other.add();
+  lateDispatch(other, forcedRole);
+  const forced = other.run([forcedRole], {force: true});
+  assert.deepEqual([forced.exitCode, one(forced).result, other.stops(forcedRole).length], [0, 'slept', 1]);
+});
+
+test('[0cce9d72-1] 자기 세션 재우기를 넘겨받은 쪽도 끄기 직전 재판정으로 거절한다', () => {
+  const w = world(), role = w.add(), id = lateDispatch(w, role);
+  const item = sleepOne({home: w.home, role, floor: w.floor, deps: w.deps, tail: true, log: () => {}, warn: () => {}});
+  assert.deepEqual([item.result, item.code, item.details], ['refused', 'pending-cards', {cards: [id]}]);
+  assert.deepEqual([w.stopped, w.stops(role)], [[], []]);
+});
+
+test('[9a187939-1] 확정 인계가 발령보다 원장에서 먼저 와도 판독이 모호한 발령은 후임에게서 센다(이어진 인계 포함)', () => {
+  const w = world(), old = w.add(), next = w.add(), third = w.add(), id = name('amb-');
+  // 인계 두 건(이어진 것이 먼저)이 발령보다 앞에 적힌 원장.
+  handover(w, next, third, [id]);
+  handover(w, old, next, [id]);
+  const mail = {kind: 'send', mailId: `m-${id}`, dispatchId: `m-${id}`, role: old, session: `kadan-${old}`, taskId: id,
+    by: 'boss'};
+  appendLedger(mail, w.home);
+  const cards = new CardStore(w.home);
+  for (const repo of ['repo1', 'repo2']) cards.create({repo, id, repoPath: w.home, body: '# test'});
+  assert.equal(taskIdentity(cards.listSummaries()).projectEntry(mail).taskConnection.state, 'ambiguous', '전제');
+  for (const role of [next, third, old]) assert.deepEqual(pendingOf(w, role), ['refused', 'pending-cards', [id]], role);
+});
+
+// 잠재우기 PR-3 기대값 표 (다): `kadan sleep --list [--json]`. [K…]가 표의 줄이다.
+// 명령을 실제로 띄우는 시험은 빈 격리 홈이거나(잠든 역할 없음) 실행 모델 설정이 없는 격리 홈이라 사용자 홈의 파일을 보지 않는다.
+const listDeps = (w, more = {}) => ({listSessions: () => [...w.alive].map(session => ({session, alive: true})),
+  settings: () => settingsWith(), modelChoices: () => new Map([['gpt-6-sol', ['low']]]),
+  statCwd: () => ({isDirectory: () => true}), ...more});
+function freshHome() {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-sleep-list-')));
+  createDatabase(home);writeStorageMarker(home, 'sqlite');
+  return home;
+}
+const napLine = (home, role, minute, more = {}) => {
+  const session = `kadan-${role}`, t = n => `2026-12-02T00:${String(n).padStart(2, '0')}:00.000Z`;
+  appendLedger({kind: 'start', floor: 'tmux', role, session, panePid: '100', cmd: CODEX, cwd: '/gone/app-example',
+    roleProfile: 'worker', by: 'boss', t: t(minute)}, home);
+  appendLedger({kind: 'stop', role, session, by: '사람', sleep: true, conversation: ID, t: t(minute + 1), ...more}, home);
+};
+
+test('[K1][K3][K8] 잠든 역할이 없으면 --json은 빈 목록 본문, 사람용은 "잠든 역할 없음" — 서버 없이 종료 코드 0', () => {
+  const home = freshHome();
+  const json = cli(['--list', '--json'], {KADAN_HOME: home});
+  assert.deepEqual([json.status, json.stderr], [0, '']);
+  const body = JSON.parse(json.stdout);
+  assert.deepEqual(Object.keys(body), ['collectedAt', 'sleeping']);
+  assert.deepEqual(body.sleeping, []);
+  assert.equal(Number.isFinite(Date.parse(body.collectedAt)), true);
+  assert.equal(json.stdout.endsWith('}\n'), true, '한 덩어리와 줄바꿈');
+  const plain = cli(['--list'], {KADAN_HOME: home});
+  assert.deepEqual([plain.status, plain.stdout, plain.stderr], [0, '잠든 역할 없음\n', '']);
+  assert.deepEqual(describeSleeping({sleeping: []}), ['잠든 역할 없음']);
+});
+
+test('[K2][K8][K9] 깨울 수 없는 항목이 있어도 종료 코드 0 — Autopilot 중 역할 세션에서도 읽고 원장에 쓰지 않는다', async () => {
+  const home = freshHome();
+  napLine(home, 'app-작업자', 1);
+  appendLedger({kind: 'autopilot', phase: 'on', by: '사람', t: '2026-12-02T00:05:00.000Z'}, home);
+  const {autopilotState} = await import('../src/autopilot.mjs');
+  assert.equal(autopilotState(readLedger(home), Date.now()).on, true, 'Autopilot이 켜진 원장이다');
+  const before = readLedger(home).length;
+  const json = cli(['--list', '--json'], {KADAN_HOME: home, KADAN_ROLE: 'app-감독'});
+  assert.equal(json.status, 0, json.stderr);
+  const [item] = JSON.parse(json.stdout).sleeping;
+  assert.deepEqual([item.role, item.wakeable, item.wakeBlock.code, item.sleptAt],
+    ['app-작업자', false, 'cwd-missing', '2026-12-02T00:02:00.000Z']);
+  assert.equal(Object.keys(item).length, 20);
+  const plain = cli(['--list'], {KADAN_HOME: home});
+  assert.equal(plain.status, 0);
+  assert.match(plain.stdout, /^잠든 역할 1개\n {2}app-작업자 · \d\d-\d\d \d\d:\d\d · codex · 깨우기 불가\(cwd-missing\)\n깨우기: kadan wake <역할>\n$/);
+  assert.equal(readLedger(home).length, before, '원장에 아무것도 쓰지 않는다');
+});
+
+test('[K2] --json 본문은 GET /api/dashboard/sleeping과 같은 함수가 만든다 — 같은 원장·같은 바깥 값이면 같은 본문', () => {
+  const w = world(), parent = w.add('sup', {profile: 'conductor'}), child = w.add('w', {parent});
+  w.parents[parent] = '@user';
+  assert.equal(w.run([child, parent]).exitCode, 0);
+  const now = () => Date.parse('2026-12-03T00:00:00.000Z');
+  const deps = listDeps(w, {now, findPaths: () => assert.fail('codex는 대화 파일 확인 수단이 없다')});
+  const mine = body => ({...body, sleeping: body.sleeping.filter(item => [child, parent].includes(item.role))});
+  const listed = mine(sleepingListBody(w.home, deps));
+  const served = mine(createDashboardSleepingReader(w.home, {...deps, readEntries: () => readLedger(w.home)})());
+  assert.deepEqual(listed, served);
+  assert.deepEqual(listed.sleeping.map(item => [item.role, item.wakeable, item.storedChecked, item.profile]),
+    [[parent, true, false, 'conductor'], [child, true, false, 'worker']], '최신 먼저: 상위가 나중에 잠들었다');
+  assert.equal(listed.collectedAt, '2026-12-03T00:00:00.000Z');
+});
+
+test('[K4] 사람용 줄: 역할마다 한 줄(이름·잠든 시각·실행기·깨우기), 0이 아닌 수만 붙이고 모르는 수는 ?로 적는다', () => {
+  const item = (role, more = {}) => ({role, sleptAt: '2026-12-02T03:04:00.000Z', runner: 'claude', wakeable: true,
+    wakeBlock: null, unreadMail: 0, waitingQuestions: 0, heldWorks: [], leftoverTab: null, ...more});
+  const stamp = new Date('2026-12-02T03:04:00.000Z');
+  const local = [stamp.getMonth() + 1, stamp.getDate()].map(n => String(n).padStart(2, '0')).join('-') + ' ' +
+    [stamp.getHours(), stamp.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+  const lines = describeSleeping({sleeping: [
+    item('app-가'),
+    item('app-나', {wakeable: false, wakeBlock: {code: 'cwd-missing'}, unreadMail: 2, waitingQuestions: 1,
+      heldWorks: [{key: 'app/work-example', revision: 3}], leftoverTab: {rottieTerminalId: 'tab-7'}}),
+    item('app-다', {wakeable: null, wakeBlock: {code: 'unknown'}, runner: null, sleptAt: null, unreadMail: null,
+      waitingQuestions: null}),
+  ]});
+  assert.deepEqual(lines, ['잠든 역할 3개',
+    `  app-가 · ${local} · claude · 깨우기 가능`,
+    `  app-나 · ${local} · claude · 깨우기 불가(cwd-missing) · 안 읽은 우편 2 · 답할 질문 1 · 보류 업무 1 · 남은 탭 tab-7`,
+    '  app-다 · 시각 모름 · 실행기 모름 · 깨우기 확인 필요 · 안 읽은 우편 ? · 답할 질문 ?',
+    '깨우기: kadan wake <역할>']);
+});
+
+test('[K5] 원장을 읽지 못하면 빈 목록이 아니라 실패다 — --json은 internal 객체 하나, 종료 코드 1', () => {
+  const w = world();
+  assert.throws(() => sleepingListBody(w.home, listDeps(w, {readEntries: () => { throw new Error('원장 읽기 실패'); }})),
+    /원장 읽기 실패/);
+  assert.throws(() => sleepingListBody(w.home, listDeps(w, {readEntries: () => [{broken: true, line: 1}]})), /원장 손상/);
+  // 명령으로: 본 파일 없이 -wal만 남은 홈은 저장소 확인 오류다(tests/storage-init-race.test.mjs와 같은 꼴).
+  const file = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-sleep-bad-'));
+  fs.writeFileSync(path.join(file, 'kadan.sqlite-wal'), '');
+  const json = cli(['--list', '--json'], {KADAN_HOME: file});
+  assert.equal(json.status, 1);
+  const body = JSON.parse(json.stdout);
+  assert.deepEqual({ok: body.ok, result: body.result, code: body.code, forceable: body.forceable, sleeping: body.sleeping},
+    {ok: false, result: 'failed', code: 'internal', forceable: false, sleeping: undefined});
+  const plain = cli(['--list'], {KADAN_HOME: file});
+  assert.deepEqual([plain.status, plain.stdout], [1, '']);
+  assert.match(plain.stderr, /^오류: /);
+});
+
+test('[K6] --list에 역할 이름이나 --force를 같이 주면 usage — 아무도 재우지 않는다(이름을 --list의 값으로 삼키지 않는다)', () => {
+  const w = world(), role = w.add();
+  for (const args of [['--list', role], [role, '--list'], ['--list', '--force'], ['--list', role, '--force']]) {
+    const json = cli([...args, '--json']);
+    assert.equal(json.status, 1, args.join(' '));
+    assert.deepEqual({code: JSON.parse(json.stdout).code, results: JSON.parse(json.stdout).results},
+      {code: 'usage', results: undefined}, args.join(' '));
+  }
+  const plain = cli(['--list', role]);
+  assert.deepEqual([plain.status, plain.stdout, plain.stderr.trim()], [1, '', SLEEP_USAGE]);
+  assert.equal(w.stops(role).length, 0, '재우지 않았다');
+});
+
+test('[K10] 세션 목록을 읽지 못해도 본문은 같고 children.live만 null이다', () => {
+  const w = world(), parent = w.add('sup', {profile: 'conductor'}), child = w.add('w', {parent});
+  w.parents[parent] = '@user';
+  assert.equal(w.run([parent], {force: true}).exitCode, 0);
+  const file = path.join(w.home, `hierarchy-${parent}.json`);
+  fs.writeFileSync(file, JSON.stringify({[parent]: '@user', [child]: parent}));
+  appendLedger({kind: 'hierarchy-loaded', path: file, by: 'watch'}, w.home);
+  const of = deps => sleepingListBody(w.home, deps).sleeping.find(item => item.role === parent);
+  const known = of(listDeps(w));
+  assert.deepEqual(known.children, {total: 1, live: 1, sleeping: 0});
+  const unknown = of(listDeps(w, {listSessions: () => { throw new Error('tmux 응답 없음'); }}));
+  assert.deepEqual(unknown, {...known, children: {total: 1, live: null, sleeping: 0}});
+});
+
+// 2라운드 수정(exec-1bef2edf) 기대값 표 F1·F3의 명령 쪽. 실제 명령을 격리 홈으로 띄운다.
+test('[F1][F1-2][F1-3] 명령으로: 대화 파일이 든 폴더에 권한이 없으면 깨우기 확인 필요(unknown·stored)다', t => {
+  const home = freshHome();
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-sleep-list-store-')));
+  const project = path.join(root, 'projects', 'app-example'), cwd = path.join(root, 'work');
+  fs.mkdirSync(project, {recursive: true});
+  fs.mkdirSync(cwd);
+  if (!chmodDenies(project)) return t.skip('권한 000이 막지 않는 환경이다(root)');
+  const file = path.join(project, `${ID}.jsonl`);
+  fs.writeFileSync(file, '{}\n');
+  const settings = settingsWith();
+  settings.runners.claude.models = [{model: 'opus-x', efforts: ['high']}];
+  settings.runners.claude.conversation.stored = path.join(root, 'projects', '*', '{conversation}.jsonl');
+  fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify(settings));
+  const role = 'app-작업자', session = `kadan-${role}`;
+  appendLedger({kind: 'start', floor: 'tmux', role, session, panePid: '100', roleProfile: 'worker', by: 'boss',
+    cmd: 'claude --model opus-x --effort high --dangerously-skip-permissions', cwd,
+    t: '2026-12-02T00:01:00.000Z'}, home);
+  appendLedger({kind: 'stop', role, session, by: '사람', sleep: true, conversation: ID,
+    t: '2026-12-02T00:02:00.000Z'}, home);
+  const wake = () => {
+    const run = cli(['--list', '--json'], {KADAN_HOME: home});
+    assert.equal(run.status, 0, run.stderr);
+    const [item] = JSON.parse(run.stdout).sleeping;
+    return [item.wakeable, item.storedChecked, item.wakeBlock?.code ?? null, item.wakeBlock?.details ?? null];
+  };
+  try {
+    assert.deepEqual(wake(), [true, true, null, null], '권한이 있을 때');
+    fs.chmodSync(project, 0);
+    assert.deepEqual(wake(), [null, false, 'unknown', {check: 'stored', error: 'EACCES'}], 'F1');
+    assert.match(cli(['--list'], {KADAN_HOME: home}).stdout, /app-작업자 · .* · claude · 깨우기 확인 필요\n/);
+    fs.chmodSync(project, 0o700);
+    assert.deepEqual(wake(), [true, true, null, null], 'F1-2: 권한을 되돌리면 깨울 수 있다');
+    fs.renameSync(file, path.join(root, 'moved.jsonl'));
+    assert.deepEqual(wake(), [false, true, 'conversation-file-missing', {reason: 'file-missing'}], 'F1-3');
+  } finally { fs.chmodSync(project, 0o700); }
+});
+
+test('[F3] 명령으로: 옛 원장 영역에 종류(kind) 없는 줄이 있으면 목록이 아니라 실패다 — internal, 종료 코드 1', () => {
+  for (const row of [{t: '2026-12-01T00:06:00Z'}, {broken: true, line: 7}]) {
+    const home = freshHome();
+    napLine(home, 'app-작업자', 1);
+    assert.equal(cli(['--list', '--json'], {KADAN_HOME: home}).status, 0);
+    appendStream(home, 'ledger.jsonl', row);
+    const json = cli(['--list', '--json'], {KADAN_HOME: home});
+    assert.equal(json.status, 1, JSON.stringify(row));
+    const body = JSON.parse(json.stdout);
+    assert.deepEqual({ok: body.ok, result: body.result, code: body.code, forceable: body.forceable,
+      sleeping: body.sleeping}, {ok: false, result: 'failed', code: 'internal', forceable: false, sleeping: undefined});
+    assert.match(body.message, /^원장 손상/);
+    const plain = cli(['--list'], {KADAN_HOME: home});
+    assert.deepEqual([plain.status, plain.stdout], [1, '']);
+    assert.match(plain.stderr, /^오류: 원장 손상/);
+  }
 });

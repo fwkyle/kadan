@@ -27,7 +27,22 @@ import {launchStart} from './role-conversation.mjs';
 import {generationDistinct} from './watch-role-state.mjs';
 import {TARGETS} from './revive.mjs';
 
-const fail = message => { throw new Error(message); };
+// 거절·실패는 문장과 함께 분류 칸(wake)을 싣는다: {result: 'refused'|'failed', code, details}.
+// `kadan wake --json`의 코드는 이 칸에서만 나온다(문장을 대조하지 않는다 — 문장은 바뀔 수 있다).
+// 낱말은 재우기(sleep-check.mjs)와 같은 것을 쓰고, 목록은 docs/commands.md의 `kadan wake` 줄에 있다.
+const tagged = (error, code, details = {}, result = 'refused') =>
+  Object.assign(error instanceof Error ? error : new Error(String(error)), {wake: {result, code, details}});
+const fail = (message, code = 'internal', details = {}, result = 'refused') => {
+  throw tagged(new Error(message), code, details, result);
+};
+// 역할별 잠금을 못 잡은 것(다른 깨우기·재우기·복원이 도는 중)만 in-progress로 가른다.
+const locked = (home, session, run) => {
+  try { return withRecoveryLock(home, session, run); }
+  catch (error) {
+    if (error?.lockBusy === true) throw tagged(error, 'in-progress', {retryAfterMs: 2000});
+    throw error;
+  }
+};
 
 // 원장에 번호가 없을 때(옛 기록·못 찾음) 사람이 직접 찾는 길. 실행기마다 고르기 화면이 다르므로 흔한 둘만 예로 든다.
 function pickerGuide(start, role) {
@@ -41,23 +56,31 @@ function pickerGuide(start, role) {
 export function reopenSource(entries, session, role) {
   const events = entries.filter(e => e.session === session);
   const lastStart = events.findLastIndex(e => e.kind === 'start');
-  if (lastStart < 0) fail(`${session}의 시작 기록이 없다`);
+  if (lastStart < 0) fail(`${session}의 시작 기록이 없다`, 'unknown-role');
   const stopAt = events.findLastIndex(e => e.kind === 'stop');
   if (stopAt < lastStart) {
-    fail(`${session}의 마지막 기록이 stop이 아니다(카단이 끈 기록 없이 사라진 세션) — 원장에 대화 번호가 없다. ${pickerGuide(events[lastStart], role)}`);
+    fail(`${session}의 마지막 기록이 stop이 아니다(카단이 끈 기록 없이 사라진 세션) — 원장에 대화 번호가 없다. ${pickerGuide(events[lastStart], role)}`,
+      'not-stopped');
   }
   const stop = events[stopAt];
   const start = launchStart(events.slice(0, stopAt));
   if (stop.handoverId) {
     fail(`${session}은 인계로 종료된 역할이다 — 맡은 일은 후임이 이어받았으므로 다시 열지 않는다` +
-      (stop.conversation ? `(대화 번호 ${stop.conversation}는 stop 기록에 있다)` : ''));
+      (stop.conversation ? `(대화 번호 ${stop.conversation}는 stop 기록에 있다)` : ''), 'handover-ended');
   }
   if (!stop.conversation) {
     const why = stop.conversationSkipped ? '기반 프로세스' : stop.conversationMissing ? `끌 때 못 찾음: ${stop.conversationMissing}` : '이 기능 이전의 기록';
-    fail(`${session}의 stop 기록에 대화 번호가 없다(${why}). ${pickerGuide(start ?? events[lastStart], role)}`);
+    const reason = stop.conversationSkipped ? 'infrastructure' : stop.conversationMissing ? 'stop-missing' : 'legacy';
+    fail(`${session}의 stop 기록에 대화 번호가 없다(${why}). ${pickerGuide(start ?? events[lastStart], role)}`,
+      'no-conversation', {reason, ...(reason === 'stop-missing' ? {missing: stop.conversationMissing} : {})});
   }
-  if (!start) fail(`${session}을 실제로 띄운 시작 기록(실행 명령)을 찾지 못했다`);
-  if (stop.conversationStart !== startDigest(start)) fail(`${session}의 stop 기록에 적힌 대화가 마지막 시작 세대의 것이 아니다 — 다른 세대의 번호로 열지 않는다`);
+  if (!start) {
+    fail(`${session}을 실제로 띄운 시작 기록(실행 명령)을 찾지 못했다`, 'no-conversation', {reason: 'start-missing'});
+  }
+  if (stop.conversationStart !== startDigest(start)) {
+    fail(`${session}의 stop 기록에 적힌 대화가 마지막 시작 세대의 것이 아니다 — 다른 세대의 번호로 열지 않는다`,
+      'no-conversation', {reason: 'generation-mismatch'});
+  }
   // lastStart: stop 직전의 마지막 start 사건(start와 같거나, 같은 pane을 다시 연 start). 감시기가 대조하는 사건이다.
   return {stop, start, lastStart: events[lastStart], conversation: stop.conversation};
 }
@@ -80,63 +103,107 @@ function sameSource(latest, session, role, {start, stop}) {
 // openWindow({session, role, cwd, panePid}), register({role, cmd, roleProfile}) 관계표 등록, modelChoices(settings, 실행기) 모델 목록,
 // exists(패턴)·homeDir 대화 파일 확인(시험 주입).
 export function reopenRole({home, role, session, floor, settings, deps, hidden = false}) {
-  if (floor.name !== 'tmux') fail('reopen은 tmux 바닥에서만 쓴다');
-  if (TARGETS.includes(role)) fail(`${role}는 기반 프로세스다 — reopen 대상이 아니다. kadan up으로 띄운다`);
-  return withRecoveryLock(home, session, () => {
+  if (floor.name !== 'tmux') fail('reopen은 tmux 바닥에서만 쓴다', 'non-tmux');
+  if (TARGETS.includes(role)) {
+    fail(`${role}는 기반 프로세스다 — reopen 대상이 아니다. kadan up으로 띄운다`, 'infrastructure');
+  }
+  return locked(home, session, () => {
     const entries = deps.read();
     // 다른 역할의 주소를 정규화 충돌로 여는 일을 막는다(start와 같은 검사).
-    sessionOwner(entries, session, role);
-    if (floor.alive(session)) fail(`이미 살아 있다: ${session} — 살아 있는 역할은 kadan attach로 열고, 프로그램만 다시 띄우려면 kadan restart를 쓴다`);
+    try { sessionOwner(entries, session, role); }
+    catch (error) { throw tagged(error, 'pid-mismatch', {reason: 'role-collision'}); }
+    if (floor.alive(session)) {
+      fail(`이미 살아 있다: ${session} — 살아 있는 역할은 kadan attach로 열고, 프로그램만 다시 띄우려면 kadan restart를 쓴다`,
+        'already-alive');
+    }
     const {stop, start, lastStart, conversation} = reopenSource(entries, session, role);
-    if (start.floor && start.floor !== 'tmux') fail('tmux 역할 시작 기록이 아니다');
+    if (start.floor && start.floor !== 'tmux') fail('tmux 역할 시작 기록이 아니다', 'non-tmux', {reason: 'start-floor'});
 
     const identity = launchIdentityOf(start.cmd);
-    if (!identity.ok) fail(`마지막 시작 명령에서 등록 실행기·모델을 읽지 못했다(${identity.reason})`);
+    if (!identity.ok) {
+      fail(`마지막 시작 명령에서 등록 실행기·모델을 읽지 못했다(${identity.reason})`,
+        'runner-unregistered', {reason: 'identity-unreadable'});
+    }
     const {harness, model} = identity;
-    if (!settings) fail('실행 모델 설정이 없다 — kadan runners init 먼저');
-    if (!settings.runners?.[harness]) fail(`이 실행기(${harness})는 runner-settings.json에 등록되지 않았다`);
-    runnerTemplate(settings, harness, 'resume');
+    if (!settings) {
+      fail('실행 모델 설정이 없다 — kadan runners init 먼저', 'runner-unregistered', {reason: 'settings-missing'});
+    }
+    if (!settings.runners?.[harness]) {
+      fail(`이 실행기(${harness})는 runner-settings.json에 등록되지 않았다`, 'runner-unregistered', {runner: harness});
+    }
+    try { runnerTemplate(settings, harness, 'resume'); }
+    catch (error) { throw tagged(error, 'runner-no-resume', {runner: harness}); }
     let models;
     try { models = deps.modelChoices(settings, harness); }
-    catch (error) { fail(`${harness}의 모델 목록을 읽지 못해 다시 열지 않는다: ${error.message}`); }
-    if (!models.has(model)) fail(`이 모델(${model})은 지금 설정의 ${harness} 모델 목록에 없다 — 같은 모델로 다시 열 수 없다`);
+    catch (error) {
+      fail(`${harness}의 모델 목록을 읽지 못해 다시 열지 않는다: ${error.message}`,
+        'wake-check-failed', {check: 'runner', error: String(error?.message ?? error)});
+    }
+    if (!models.has(model)) {
+      fail(`이 모델(${model})은 지금 설정의 ${harness} 모델 목록에 없다 — 같은 모델로 다시 열 수 없다`,
+        'model-unregistered', {runner: harness, model, reason: 'model-missing'});
+    }
     // 직접 지정(--as) 세션은 그 값을 지금 설정으로 다시 검사한다(차단 포함). 막힌 모델로는 다시 열지 않는다.
     try {
       assertAsRelaunchAllowed(settings, start, () => settingsFallbackHint(settings, start,
         `막힌 모델로는 다시 열지 않는다. kadan start ${role} --profile ${start.roleProfile ?? '<프로필>'}로 설정값으로 새로 띄우세요`));
-    } catch (error) { fail(error.message); }
+    } catch (error) { fail(error.message, 'runner-no-resume', {runner: harness, reason: 'as-not-allowed'}); }
 
     let isDirectory = false;
     try { isDirectory = fs.statSync(start.cwd).isDirectory(); } catch { /* 없으면 아래에서 거절 */ }
-    if (!isDirectory) fail(`역할 작업 폴더가 없다: ${start.cwd} — 머지 뒤 지운 worktree일 수 있다. 같은 폴더가 있어야 같은 대화를 이어 연다`);
+    if (!isDirectory) {
+      fail(`역할 작업 폴더가 없다: ${start.cwd} — 머지 뒤 지운 worktree일 수 있다. 같은 폴더가 있어야 같은 대화를 이어 연다`,
+        'cwd-missing', {cwd: start.cwd});
+    }
     const insideHome = workdirInsideHome(start.cwd, home);
-    if (insideHome) fail(workdirInsideHomeMessage(insideHome));
+    if (insideHome) fail(workdirInsideHomeMessage(insideHome), 'cwd-missing', {cwd: start.cwd, reason: 'inside-home'});
 
     // 대화 파일이 남아 있는지: 표의 stored 칸이 있는 실행기만 확인할 수 있다. 없으면 확인 못 함(null)으로 알린다.
-    const stored = conversationStored(settings.runners[harness].conversation, conversation,
-      {...(deps.homeDir ? {homeDir: deps.homeDir} : {}), ...(deps.exists ? {exists: deps.exists} : {})});
-    if (stored === false) fail(`대화 ${conversation}의 저장 파일이 없다 — 실행기의 보존 기간이 지났을 수 있다. 다시 열 수 없다`);
+    let stored;
+    try {
+      stored = conversationStored(settings.runners[harness].conversation, conversation,
+        {...(deps.homeDir ? {homeDir: deps.homeDir} : {}), ...(deps.exists ? {exists: deps.exists} : {})});
+    } catch (error) {
+      throw tagged(error, 'wake-check-failed', {check: 'stored', error: String(error?.message ?? error)});
+    }
+    if (stored === false) {
+      fail(`대화 ${conversation}의 저장 파일이 없다 — 실행기의 보존 기간이 지났을 수 있다. 다시 열 수 없다`,
+        'conversation-file-missing', {reason: 'file-missing'});
+    }
 
     // 마지막 시작 명령에서 대화 인자만 바꾼다. 실행기·모델이 그대로이고 같은 대화(resume)로 읽혀야 한다.
-    const command = withStopHook(withInlineScreen(rebuildResumeCommand(settings, harness, start.cmd, conversation)));
+    const unbuildable = {runner: harness, reason: 'resume-unbuildable'};
+    let resume;
+    try { resume = rebuildResumeCommand(settings, harness, start.cmd, conversation); }
+    catch (error) { throw tagged(error, 'runner-no-resume', unbuildable); }
+    const command = withStopHook(withInlineScreen(resume));
     const again = launchIdentityOf(command), mode = conversationOf(command);
-    if (!again.ok || again.harness !== harness || again.model !== model) fail('다시 만든 명령의 실행기·모델이 원본과 다르다');
-    if (mode.conversationMode !== 'resume' || mode.conversationRef !== conversation) fail('다시 만든 명령이 같은 대화 resume으로 읽히지 않는다');
+    if (!again.ok || again.harness !== harness || again.model !== model) {
+      fail('다시 만든 명령의 실행기·모델이 원본과 다르다', 'runner-no-resume', unbuildable);
+    }
+    if (mode.conversationMode !== 'resume' || mode.conversationRef !== conversation) {
+      fail('다시 만든 명령이 같은 대화 resume으로 읽히지 않는다', 'runner-no-resume', unbuildable);
+    }
 
     // 창 설정(KADAN_WINDOW·로티 숨김 금지)은 kadan start와 같은 규칙이다. 거절이면 여기서 던진다.
-    const windowFields = deps.windowPolicy({roleProfile: start.roleProfile ?? null, hidden}) ?? {};
+    let windowFields;
+    try { windowFields = deps.windowPolicy({roleProfile: start.roleProfile ?? null, hidden}) ?? {}; }
+    catch (error) { throw tagged(error, 'window-refused'); }
     // 여기까지의 확인(설정·대화 파일·창 점검)은 시간이 걸린다. 그사이 일반 start·stop으로 새 세대가 떴다 꺼졌으면
     // 처음 고른 번호는 옛 세대의 것이다. 원장을 다시 읽어 같은 start·같은 stop이 여전히 마지막인지 확인한다.
     // 원장 읽기는 느릴 수 있어 생존 확인 *앞*에 두고, 생존 확인과 세션 만들기 사이에는 아무 단계도 두지 않는다.
     const latest = deps.read();
     if (!sameSource(latest, session, role, {start, stop}))
-      fail(`확인하는 사이 ${session}의 역할 세대가 바뀌었다 — 다른 세대의 대화로 열지 않는다. 지금 상태를 확인하고 다시 시도하라`);
+      fail(`확인하는 사이 ${session}의 역할 세대가 바뀌었다 — 다른 세대의 대화로 열지 않는다. 지금 상태를 확인하고 다시 시도하라`,
+        'pid-mismatch', {reason: 'generation-changed', retryable: true});
     let pending = [];
     try { pending = deps.pendingCards?.(latest, role) ?? []; } catch { /* 안내용이다. 못 세어도 다시 열기를 막지 않는다 */ }
-    if (floor.alive(session)) fail(`이미 살아 있다: ${session}`);
+    if (floor.alive(session)) fail(`이미 살아 있다: ${session}`, 'already-alive');
     let evidence;
     try { evidence = floor.create({session, role, cwd: start.cwd, cmd: command}); }
-    catch (error) { fail(`새 세션을 만들지 못했다: ${error.message}`); }
+    catch (error) {
+      fail(`새 세션을 만들지 못했다: ${error.message}`, 'start-failed', {error: String(error?.message ?? error)}, 'failed');
+    }
     const window = hidden ? {method: 'hidden'}
       : deps.openWindow({session, role, cwd: start.cwd, panePid: evidence.panePid ?? evidence.rottiePid}) ?? {};
     try {
@@ -165,15 +232,18 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
       const createdPid = evidence.panePid ?? evidence.rottiePid;
       let currentPid, known = true;
       try { currentPid = floor.pid(session); } catch { known = false; }
-      let outcome;
+      // sessionClosed: true 닫음 · false 닫지 않음(닫지 못했거나 이번에 만든 것이 아님) · null 확인하지 못함.
+      let outcome, sessionClosed = false;
+      if (!known) sessionClosed = null;
       if (!known) outcome = `방금 만든 ${session}인지 확인하지 못해 닫지 않았다(직접 확인: kadan read ${role})`;
       else if (createdPid == null || currentPid == null || String(currentPid) !== String(createdPid)) {
         outcome = `${session}은 이번 호출이 만든 프로세스(pane PID ${createdPid ?? '?'})가 아니라서(지금 ${currentPid ?? '없음'}) 닫지 않았다(직접 확인)`;
       } else {
-        try { floor.stop(session); outcome = `방금 만든 ${session}을 닫았다`; }
+        try { floor.stop(session); outcome = `방금 만든 ${session}을 닫았다`; sessionClosed = true; }
         catch { outcome = `방금 만든 ${session}을 닫지 못했다(직접 확인)`; }
       }
-      fail(`시작 기록 실패 — ${outcome}: ${error.message}`);
+      fail(`시작 기록 실패 — ${outcome}: ${error.message}`, 'record-failed',
+        {sessionClosed, error: String(error?.message ?? error)}, 'failed');
     }
     let registration = null;
     try { registration = deps.register({role, cmd: command, roleProfile: start.roleProfile ?? null}); } catch { /* 등록 실패는 다시 열기를 막지 않는다 */ }
@@ -188,6 +258,9 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
     }
     return {role, session, conversation, command, harness, model, cwd: start.cwd, roleProfile: start.roleProfile ?? null,
       panePid: evidence.panePid ?? null, window: window.method ?? 'hidden', storedChecked: stored !== null, registration, pending, unhold,
+      // 이번에 열린 로티 탭 번호와, 없을 때의 이유(창을 연 쪽이 정한다. --hidden이면 hidden).
+      rottieTerminalId: window.rottieTerminalId ?? null,
+      rottieTerminalIdReason: window.rottieTerminalId ? null : window.rottieTerminalIdReason ?? (hidden ? 'hidden' : null),
       // 감시기가 이 start로 발령을 이을 수 있는가(감시기와 같은 함수). 아니면 명령이 "감시가 이어진다"고 말하지 않는다.
       watchContinues: generationDistinct(lastStart)};
   });

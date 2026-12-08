@@ -5,11 +5,16 @@ const RULE = "─".repeat(80);
 export const STARTED = "<계정A>", NOW = "<계정B>";
 
 // 계정 창 본체. marked: ❯가 있는 선택지 번호. footer: 바닥 줄(줄 배열). copyTo: Copy 줄에 적힌 계정.
+// folds: { 선택지 번호: [줄, …] } — 좁은 창에서 접힌 선택지(2026-12-08 실측, 폭 80). 첫 줄에만 ❯가 오고 다음 줄은 foldIndent로 들여 쓴다.
 export function accountDialog({ marked = 0, footer = ["", " Not answered yet · ↓ after a second"], started = STARTED, now = NOW,
-  copyTo = now, options = null, title = "This session belongs to another account", nowLine = `  Logged in as  ${now}` } = {}) {
+  copyTo = now, options = null, title = "This session belongs to another account", nowLine = `  Logged in as  ${now}`,
+  folds = {}, foldIndent = "    " } = {}) {
   const labels = options ?? ["Exit Claude Code", "Change login", `Copy to ${copyTo} and continue`];
-  return [RULE, `  ${title}`, "", `  Started as    ${started}`, nowLine, "",
-    ...labels.map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`), "", ...footer].join("\n");
+  const optionLines = labels.flatMap((label, i) => {
+    const [head, ...rest] = folds[i] ?? [label];
+    return [`  ${i === marked ? "❯" : " "} ${head}`, ...rest.map((part) => `${foldIndent}${part}`)];
+  });
+  return [RULE, `  ${title}`, "", `  Started as    ${started}`, nowLine, "", ...optionLines, "", ...footer].join("\n");
 }
 
 // 변형 A: 입력창 위에 nudge 우편이 들어간 채(입력 에코) 그 아래 선택 창. 바닥 줄은 글을 버린 뒤의 `Not answered yet`.
@@ -40,6 +45,24 @@ export function copyConfirm({ marked = 1, account = NOW, options = ["Continue", 
   return [RULE, `  Copy this session to ${account}?`, "",
     "  Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.", "",
     ...options.map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`), ...footer].join("\n");
+}
+
+// 2.1.337의 4번째 선택지. 2026-12-07 13:17 작업자 두 곳의 창(선택지 넷, ❯가 4번째)을 옮긴 것이다. 원본 화면 글은 남지 않아
+// 슈퍼감독 우편의 예 + 실행 파일 코드로 옮겼고 주소는 자리표시자다.
+export const rememberOption = (from = STARTED, to = NOW) => `Continue, and don't ask again for ${from} → ${to}`;
+export const accountOptions4 = ({ from = STARTED, to = NOW } = {}) =>
+  ["Exit Claude Code", "Change login", `Copy to ${to} and continue`, rememberOption(from, to)];
+// 4번째 선택지의 확인 창(실행 파일 코드로 재구성 — 실측 화면 없음). 기본 선택은 Go Back.
+// admins: 지금 로그인이 개인 구독이 아닐 때 붙는 문장.
+export function rememberConfirm({ marked = 1, account = NOW, from = STARTED, to = NOW, admins = false } = {}) {
+  const shares = "  Continuing this conversation in a new account shares its history, "
+    + "including the files that Claude read, with that account.";
+  const body = [shares,
+    ...(admins ? ["  Its organization's admins may be able to read it."] : []),
+    `  You won't be asked again about sessions started as ${from} while you're logged in as ${to}.`];
+  const options = ["Continue", "Go Back"].map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`);
+  return [RULE, `  Continue this session as ${account}?`, "", ...body, "", ...options, "",
+    "  Enter to confirm · Esc to cancel"].join("\n");
 }
 
 // 일반 선택 창(시험용): 모델 고르기 꼴.
