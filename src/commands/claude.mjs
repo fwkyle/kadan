@@ -3,7 +3,7 @@
 import { taskIdentity } from "../task-identity.mjs";
 import { CardStore } from "../card-store.mjs";
 import { floor } from "../floor.mjs";
-import { ledgerHome, readLedger } from "../ledger.mjs";
+import { ledgerHome, readLedger, readRecoveryLedger } from "../ledger.mjs";
 import { die } from "../cli-basics.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
 import { readSettings } from "../runner-settings.mjs";
@@ -14,6 +14,8 @@ import { guardedSend } from '../cli-guarded-send.mjs';
 import { appendLedger } from '../ledger.mjs';
 import { humanIdleMsFor } from '../notification-guard.mjs';
 import { runNudge, formatNudgeResult } from '../claude-nudge.mjs';
+import { isSecretaryCaller, secretaryGuard } from '../secretary-nudge.mjs';
+import { AUTO_CONTINUE_RESUME_KIND } from '../watch-auto-continue-resume.mjs';
 import {
   buildPreview, formatPreview, previewJson, readAccounts, runRefresh, formatRefreshResult, parseRoleList, roleOfSession, HUMAN_ONLY_MESSAGE,
 } from "../claude-refresh.mjs";
@@ -72,6 +74,9 @@ export function cmdClaude(argv, flags) {
   if (nudge) {
     const results = runNudge({ entriesOf: () => readLedger(home), floor, pendingCards, roles: chosen,
       intervalSec, sleep: sleepMs,
+      guard: isSecretaryCaller(entries, process.env.KADAN_ROLE) ? secretaryGuard({ by: process.env.KADAN_ROLE,
+        readRows: () => readRecoveryLedger(home, [AUTO_CONTINUE_RESUME_KIND]),
+        record: row => appendLedger(row, home) }) : null,
       pressKey: (session, key, options) => sendTmuxKey(session, key, { ...options,
         humanIdleMs: humanIdleMsFor(entries.findLast(e => e.kind === 'start' && e.session === session)) }),
       send: ({ escaped, ...options }) => guardedSend({ ...options,

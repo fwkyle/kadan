@@ -34,8 +34,10 @@ function countDecisions(events, startMs, endMs) {
     if (e?.status === 'cancelled' && inWindow(e.cancelledAt) && !cancelled.has(e.id)) cancelled.set(e.id, e);
   }
   const merge = e => PR_URL.test([e.question, e.reason, e.recommendation, ...(e.options ?? [])].join('\n'));
-  const byHuman = [...cancelled.values()].filter(e => !isSupervisorActor(e.cancelledBy));
-  const bySuper = [...cancelled.values()].filter(e => isSupervisorActor(e.cancelledBy));
+  // 취소한 쪽이 슈퍼인지: 이름 규칙, 또는 취소 때 행에 남은 cancelledProfile(프로필 super). 요약을 보는 시점의 start는 보지 않는다.
+  const isSuper = e => isSupervisorActor(e.cancelledBy) || e.cancelledProfile === 'super';
+  const byHuman = [...cancelled.values()].filter(e => !isSuper(e));
+  const bySuper = [...cancelled.values()].filter(isSuper);
   return {
     answered: answered.size,
     proceeded: proceeded.size,

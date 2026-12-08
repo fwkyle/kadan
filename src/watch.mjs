@@ -7,6 +7,7 @@ import { boardFromRole, supervisorForBoard } from "./board.mjs";
 import { holdPosts } from "./notify-policy.mjs";
 import { statusProgress, withoutWorkingResumeStops } from "./watch-status-line.mjs";
 import { ACCOUNT_USER_ALERT_ID } from "./watch-choice-dialog.mjs";
+import { chainSuper, bundleSuper, lastKnownSuper, SUPER_FIRST_BASIS } from "./watch-super-first.mjs";
 
 const JUDGE_INPUT_PREFIX = [
   "너는 터미널 화면 조각을 보고 에이전트 상태를 판정한다.",
@@ -462,11 +463,17 @@ function routeKeyFor(role, routes) {
 const isUserAddress = recipient => typeof recipient === 'string' && recipient.startsWith('@');
 
 // liveSessions가 null이면 생존을 '모름'으로 본다(바닥·원장 조회 실패). 생존 검사를 건너뛰고 적힌 이름으로 보낸다.
-export function explainAlertRoute(alert, routes, liveSessions, superRole, parents = new Map()) {
+// superFirst=false는 이미 kyle에게 넘긴 경보(15분 넘김 뒤)를 다시 슈퍼에게 돌리지 않으려는 스위치다(watch-super-first.mjs).
+export function explainAlertRoute(alert, routes, liveSessions, superRole, parents = new Map(), superFirst = true) {
   const skipped=[];
   const chosen=(recipient,basis)=>({recipient:recipient||null,basis,skipped});
+  // 슈퍼 먼저: 사람 손이 필요해 보이는 kadan 사슬 경보 중 kyle 직행이던 셋(계정 창 묶음·관계표 못 읽음·역할 있는 감시AI오류)만
+  // 슈퍼(S)가 살아 있을 때 S에게 간다. S 판정은 감시기 superRole이 아니라 관계표 사슬이다. 죽었거나 선택창에 멈췄으면 지금처럼 kyle.
+  const superAlive=name=>liveSessions==null||new Set(liveSessions).has(`kadan-${name}`);
+  const toSuperFirst=(name,fallback)=>
+    superFirst&&name&&superAlive(name)?chosen(name,SUPER_FIRST_BASIS):chosen('@user',fallback);
   if (alert.kind === '자원' && Object.hasOwn(alert,'recipient')) return chosen(alert.recipient,'explicit');
-  if (alert.id === 'hierarchy:unreadable') return chosen('@user','hierarchy-unreadable');
+  if (alert.id === 'hierarchy:unreadable') return toSuperFirst(lastKnownSuper(parents),'hierarchy-unreadable');
   // 정기 대조 차이가 반복된 경보(watch-sweep-policy)는 사용자에게만 간다. 새 알림 경로가 아니라 이 라우터의 명시 규칙이다.
   if (alert.id.startsWith('sweep-repeat:')) return chosen('@user','sweep-repeat');
   // 밀리고 있는 그 창이나 상위로 보내면 같은 입력 보호에 또 걸린다. 사용자에게만 간다(2026-10-13 [kyle]).
@@ -476,10 +483,10 @@ export function explainAlertRoute(alert, routes, liveSessions, superRole, parent
   // codex가 카단 Stop 훅을 신뢰하지 않은 상태는 kyle만 풀 수 있다(codex 화면에서 승인). 작업자의 감독에게 보내도 할 일이 없다.
   if (alert.kind === '훅신뢰') return chosen('@user','stop-hook-trust');
   // 계정 창에서 멈춘 역할 묶음(watch-choice-dialog.mjs)은 사용자만 풀 수 있다. 역할별 경보는 아래 일반 경로로 직속 감독에게 간다.
-  if (alert.id === ACCOUNT_USER_ALERT_ID) return chosen('@user','account-dialog');
+  if (alert.id === ACCOUNT_USER_ALERT_ID) return toSuperFirst(bundleSuper(alert.dialogRoles,parents),'account-dialog');
   // 감시AI 호출 장애(timeout·call-failed·report-missing…)는 판정 CLI·모델의 문제라 운영자 몫이다.
   // 작업자의 감독에게 보내면 받아도 할 수 있는 일이 없다(2026-10-05 점검 보고서 2-M5).
-  if (alert.kind === '감시AI오류') return chosen('@user','judge-failure');
+  if (alert.kind === '감시AI오류') return toSuperFirst(alert.role?chainSuper(alert.role,parents):null,'judge-failure');
   const known = liveSessions != null;
   const sessions = liveSessions ?? [];
   const hierarchy=hierarchyRoute(alert.role,parents,sessions);
@@ -493,7 +500,9 @@ export function explainAlertRoute(alert, routes, liveSessions, superRole, parent
     skipped.push(`${superRole}(super 세션 없음)`);
     return chosen('@user','user-fallback');
   };
-  if(alert.id.startsWith('idle:')||alert.id==='ledger:unreadable')return toSuper('supervisor');
+  // 원장·결정 목록을 못 읽은 경보는 같은 받는 쪽(최상위 슈퍼감독)이다.
+  const unreadable=['ledger:unreadable','decisions:unreadable'].includes(alert.id);
+  if(alert.id.startsWith('idle:')||unreadable)return toSuper('supervisor');
   if(alert.role){
     const key=routeKeyFor(alert.role,routes);
     if(key){

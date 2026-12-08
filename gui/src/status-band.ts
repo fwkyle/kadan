@@ -39,6 +39,8 @@ export type SupervisorSummary = {
   decisions: number | null; alerts: number | null; lastSignal: string | null; alive: boolean | null; model: string | null;
   // 일부러 끈 역할인가(서버 판정). 세션이 없을 때만 참이다.
   stopped?: boolean;
+  // 잠든 역할인가(kadan sleep, 서버 판정). 세션이 없을 때만 참이고 stopped와 함께 참일 수 있다. 옛 서버는 이 칸이 없다.
+  sleeping?: boolean;
 };
 export type Supervisors = { items: SupervisorSummary[]; unassigned: number; unowned?: number };
 
@@ -54,10 +56,17 @@ export function supervisorLine(s: SupervisorSummary): string {
 
 // 생존 칸: 세션이 열려 있으면 모델까지, 세션 상태를 모르면 '세션 모름'. 세션이 없으면 전략 맵과 같은 말로 가른다 —
 // 일부러 껐으면 '꺼짐 · 인계 필요', stop 기록 없이 사라졌으면 '세션 사라짐'(2026-11-26 [kyle]).
+// 재운 역할은 '잠재움'이 먼저다(2026-12-04 [kyle]). 세션이 살아 있으면 sleeping 칸이 참이어도 살아 있는 쪽을 따른다.
 export function supervisorLife(s: SupervisorSummary): string {
   if (s.alive === null) return "세션 모름";
-  if (!s.alive) return s.stopped ? "꺼짐 · 인계 필요" : "세션 사라짐";
+  if (!s.alive) return s.sleeping ? "잠재움" : s.stopped ? "꺼짐 · 인계 필요" : "세션 사라짐";
   return s.model ? `살아 있음 · ${s.model}` : "살아 있음";
+}
+// 줄의 class: 막힘·경보가 있으면 주황 띠, 세션이 없으면 잠재움(남보라)·꺼짐(회색)·세션 사라짐(빨강).
+// 세션이 있거나 세션 상태를 모르면 색을 더하지 않는다. 잠든 줄도 흐리게 하거나 옮기지 않는다.
+export function supervisorRowClass(s: SupervisorSummary): string {
+  const gone = s.alive !== false ? "" : s.sleeping ? "st-sup-sleeping" : s.stopped ? "st-sup-stopped" : "st-sup-dead";
+  return ["st-sup-row", s.stuck || (s.alerts ?? 0) ? "st-sup-attn" : "", gone].filter(Boolean).join(" ");
 }
 // 저장소·열린 워크·작업중·막힘·결정·경보가 모두 0인 슈퍼감독 줄. 현황 화면이 "일 없는 슈퍼감독" 한 줄로 합친다.
 export const isIdleSuper = (s: SupervisorSummary) =>

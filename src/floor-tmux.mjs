@@ -916,7 +916,7 @@ function checkTrustPrompt(session, run) {
 }
 
 export function sendTmux(session, text, {run = tmuxOut, spawn = spawnSync, pid = process.pid,
-  hrtime = process.hrtime.bigint, cardIdentity, expectedPid, notificationGuard, humanIdleMs} = {}) {
+  hrtime = process.hrtime.bigint, cardIdentity, expectedPid, notificationGuard, humanIdleMs, beforeEnter} = {}) {
   const buffer = `kadan-send-${pid}-${hrtime().toString(36)}`;
   let stage = "not-started";
   let loaded = false;
@@ -970,6 +970,9 @@ export function sendTmux(session, text, {run = tmuxOut, spawn = spawnSync, pid =
       if (cardIdentity || !notificationGuard) checkHumanIdle(session, run, {humanIdleMs});
       else checkNotificationPane(session, notificationGuard, run);
       checkOwner();
+      // 호출자가 준 Enter 직전 확인(감시기의 자동 계속 멈춤 재개와 비서의 깨움만 쓴다): 1초 사이 선택 창이 뜨면 Enter가 그 창의 기본 선택을 누른다.
+      // 던지면 위 검사들과 같이 본문은 붙은 채 Enter만 보내지 않는다. 다른 전송은 이 값을 주지 않으므로 지금과 같다.
+      beforeEnter?.();
     } catch (error) { error.enterWithheld = true; throw error; }
     stage = "enter-attempted";
     run(["send-keys", "-t", `=${session}:`, "Enter"]);

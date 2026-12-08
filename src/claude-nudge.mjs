@@ -10,13 +10,14 @@ function identity(entries, session) {
   return entries.findLast(entry => entry.kind === 'start' && entry.session === session)?.panePid;
 }
 
-function assertAlive(floor, session, pid) {
+// 감시기의 자동 계속 멈춤 재개(watch-auto-continue-resume.mjs)도 아래 두 검사를 그대로 쓴다.
+export function assertAlive(floor, session, pid) {
   if (!pid || !floor.alive(session) || String(floor.pid(session)) !== String(pid)) {
     throw new Error('생존 확인 실패: 세션 없음 또는 pane PID 불일치');
   }
 }
 
-function inputReady(screen) {
+export function inputReady(screen) {
   if (typeof screen !== 'string') return false;
   const composer = screen.split('\n').findLast(line => /^\s*[❯>]/u.test(line));
   if (!composer || !/^\s*[❯>]\s*$/u.test(composer)) return false;
@@ -37,7 +38,7 @@ function waitForMenuClose({ floor, session, pid, sleep, now }) {
 }
 
 export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles = null,
-  self = process.env.KADAN_ROLE, intervalSec = 8, sleep, now = Date.now }) {
+  self = process.env.KADAN_ROLE, intervalSec = 8, sleep, now = Date.now, guard = null }) {
   if (floor.name !== 'tmux') throw new Error('claude refresh는 tmux 바닥에서만 쓴다');
   const initial = entriesOf();
   const screens = new Map();
@@ -57,6 +58,10 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
     const { session, role } = row;
     const pid = identity(initial, session);
     const before = screens.get(session);
+    let claim = null;
+    let failure = null;
+    let ready = null;
+    let leftScreen = null; // 이번 시도가 남긴 같은 멈춤의 다른 화면(Escape 뒤, 보낸 뒤에도 그대로 한도)
     try {
       const entries = entriesOf();
       const fresh = previewRow({ entries, floor: reader, pendingCards, session, self, select: 'limit' });
@@ -66,14 +71,24 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         continue;
       }
       assertAlive(floor, session, pid);
-      let ready = current;
+      // 호출자별 보호(비서의 사건당 1회, secretary-nudge.mjs): 어떤 키보다 먼저 거절·시도 기록을 끝낸다.
+      claim = guard?.claim({ entries, session, role, pid, screen: current, at: now() }) ?? null;
+      if (claim?.refusal) {
+        result.reason = claim.refusal;
+        claim = null;
+        continue;
+      }
+      ready = current;
       if (claudeLimitMenu(current)) {
         pressKey(session, 'Escape', { expectedPid: pid, beforeKey: () => {
           const latest = floor.read(session);
           if (latest !== current || !claudeLimitMenu(latest)) throw new Error('Escape 직전 화면 변경');
+          claim?.assert(latest);
         } });
         result.escaped = true;
         ready = waitForMenuClose({ floor, session, pid, sleep, now });
+        leftScreen = ready;
+        claim?.escaped(ready);
         if (claudeLimitMenu(ready) || hasLimitMenuText(ready)) {
           result.outcome = 'limited';
           result.reason = 'Escape 뒤에도 한도 메뉴가 남음 — 우편 안 보냄';
@@ -85,11 +100,14 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         continue;
       }
       // guardedSend가 지침을 붙이는 동안 화면이 바뀌어도 실제 밀어넣기 바로 앞에서 막는다.
-      const guardedFloor = { ...floor, send: (...args) => {
+      const guardedFloor = { ...floor, send: (target, body, options) => {
         const latest = floor.read(session);
         if (latest !== ready || !inputReady(latest)) throw new Error('전송 직전 화면 변경');
         assertAlive(floor, session, pid);
-        return floor.send(...args);
+        claim?.assert(latest);
+        // 보호 호출자(비서)만 붙여넣기 뒤 Enter 직전에 화면을 한 번 더 본다.
+        return floor.send(target, body, claim
+          ? { ...options, beforeEnter: () => claim.beforeEnter(floor.read(session), ready) } : options);
       } };
       send({ floor: guardedFloor, session, role, message: NUDGE_MESSAGE,
         recordedPid: pid, escaped: result.escaped });
@@ -100,6 +118,7 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
       result.screenEnd = screenEnd(after);
       const remaining = claudeLimitMatch(after);
       if (remaining || hasLimitMenuText(after)) {
+        leftScreen = after;
         result.outcome = 'limited';
         result.reason = remaining?.resumeStop ? '재확인 화면에 같은 멈춤 줄이 남음 — 다시 보내지 않음(로그인이 끝났을 수 있음)' : '재확인 화면에 한도가 남음';
       } else if (readStatusLine(after).kind !== 'unknown') {
@@ -109,10 +128,13 @@ export function runNudge({ entriesOf, floor, pendingCards, send, pressKey, roles
         result.reason = '우편 전송 뒤 화면 판정 불가';
       }
     } catch (error) {
+      failure = error;
       result.reason = scrubText(String(error?.message ?? error)).slice(0, 300);
       if (result.sent) result.outcome = 'sent-unconfirmed';
       // 전달 불명확도 재시도하지 않는다.
       else if (error.delivery === 'unknown' || error.delivery === 'sent') result.outcome = 'failed';
+    } finally {
+      claim?.finish({ sent: result.sent, error: result.sent ? null : failure, reason: result.reason, leftScreen });
     }
   }
   return results;

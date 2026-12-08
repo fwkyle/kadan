@@ -8,7 +8,7 @@
 
 - 실행 코어는 이 저장소다. 이전 카단 구현(2026-08-30 동결)은 설명서 참고 원본일 뿐이다.
 - 비서는 공통 지휘 공간, 슈퍼감독과 일반감독은 담당 레포, 작업자·검수자는 해당 기능 worktree를 기본으로 한다. cwd 자체는 권한이나 상하관계를 증명하지 않는다.
-- 비서는 사용자 요청과 확인 결과를 전달한다. 일반감독은 카드 발령·결과 검수와 승인 범위 안의 방법 선택·진단·장애 복구·재개를 결정한다. 슈퍼감독은 판 간 충돌·우선순위·일반감독이 풀지 못한 판단을 조정하고, 작업자는 구현, 검수자는 독립 검증을 소유한다. 구체적인 위임과 기존 방법 제한 정정은 [공통 운영 기준](../skills/kadan-conductor/references/operating-contract.md#일반감독의-결정-범위)을 따른다.
+- 비서는 사용자 요청과 확인 결과를 전달한다. 감시 경보는 진단·요약하고 명백한 단순 멈춤에만 사건당 1회 재개 신호를 보낸다([1차 응급처치](../skills/kadan-conductor/references/role-templates/reference/secretary-details.md#1차-응급처치-2026-12-07) — 발령·업무 결정·종료·코드 수정·계정 조작 권한은 없다). 일반감독은 카드 발령·결과 검수와 승인 범위 안의 방법 선택·진단·장애 복구·재개를 결정한다. 슈퍼감독은 판 간 충돌·우선순위·일반감독이 풀지 못한 판단을 조정하고, 작업자는 구현, 검수자는 독립 검증을 소유한다. 구체적인 위임과 기존 방법 제한 정정은 [공통 운영 기준](../skills/kadan-conductor/references/operating-contract.md#일반감독의-결정-범위)을 따른다.
 - 기존 세션의 cwd를 이 규칙 때문에 강제 재시작하지 않는다. 다음 정상 인계에서 맞춘다.
 
 ## 레포별 슈퍼감독
@@ -27,6 +27,10 @@
 ### 슈퍼감독은 시작 프로필로 알아본다 (2026-10-14)
 
 "슈퍼감독이 누구인가"는 관계표의 위치가 아니라 **start 사건에 기록한 `roleProfile`** 로 판정한다(`src/super-role.mjs`). 그 역할의 start 중 `roleProfile`을 기록한 가장 최근 것이 `super`이면 슈퍼감독이다. 프로필을 기록한 start가 하나도 없는 옛 역할만 예전 기준(상위가 `@user`)으로 본다. 원장을 못 읽어 프로필을 모르면 모두 예전 기준으로 돌아간다. 그래서 비서가 세운 `kadan-슈퍼감독`(상위 `비서`)도 슈퍼감독이고, 상위가 `@user`여도 `conductor`·`secretary`로 시작한 역할(예: 비서, adopt한 감독)은 슈퍼감독이 아니다. 총괄 → 레포 슈퍼감독 → 일반감독 사슬도 같은 판정으로 동작한다.
+
+**행위자 판정(결정 요청 작성·Autopilot 명령, 2026-12-04).** `kadan decision request`와 `kadan autopilot`(on·off·deliver·wingman)이 묻는 "이 행위자가 슈퍼감독인가"(`isSupervisorActor`, `src/actors.mjs`)도 같은 기준이다: **이름 규칙(`…슈퍼감독`, `…슈퍼감독-N`) 또는 그 이름의 최신 프로필 기록 start가 `super`**. 그래서 `--profile super`로 시작한 `<레포>-슈퍼`도 결정 요청을 쓰고 Autopilot을 켜고 끈다. 이름 규칙은 그대로 인정하므로 기존 `…슈퍼감독(-N)`은 달라지지 않는다. 새 길은 "프로필 super" 하나뿐이다: conductor·worker·reviewer·secretary 프로필이나 프로필 기록이 없는 역할은 이름에 `슈퍼`가 있어도 인정하지 않고, 위 `isSuperRole`의 "상위가 `@user`" 폴백도 쓰지 않는다(옛 일반감독에게 새 길이 생기므로). 원장을 못 읽거나 원장이 없는 호출처는 이름 규칙만 쓴다. 사용자 행위자(`사람`·`사용자`·`@user`·`KADAN_USER_NAMES`)는 프로필 기록이 있어도 슈퍼감독이 아니다. 단 사용자 별칭(`KADAN_USER_NAMES`)이 `…슈퍼감독` 꼴이면 이름 규칙이 먼저 이긴다(기준 커밋과 같다): 사용자 제외는 프로필로 인정하는 길에만 적용되고, 사용자를 먼저 보는 호출처(Autopilot on/off의 사람·슈퍼 구분)는 사용자가 먼저다. 인증이 아니라 스스로 밝힌 이름이라는 점은 그대로다. 프로필로만 인정된 결정 요청은 행에 `requestedProfile: "super"`를 남겨, 뒤에 프로필이 바뀌어도 결정 이력 검사가 깨지지 않게 한다. 프로필로만 슈퍼가 된 쪽의 취소는 행에 `cancelledProfile: "super"`를 남긴다: Autopilot 요약이 "취소한 쪽이 사람인가 슈퍼인가"를 요약을 보는 시점의 start가 아니라 취소 때 기준으로 세게 해, 끝난 구간 숫자가 뒤에 온 재시작으로 바뀌지 않는다(칸이 없는 옛 행은 이름 규칙). 두 칸은 값이 `super`이고 짝 이름(`requestedBy`·`cancelledBy`)이 비지 않은 문자열이어야 하며 아니면 결정 이력 손상이다.
+
+**`kadan senior`(자문·세션 정리) 허용 행위자(2026-12-04).** 같은 공용 함수(`src/actors.mjs`)로 판정한다: **이름 규칙(`…감독`·`…슈퍼감독`, 뒤에 `-N` 가능) 또는 최신 프로필 기록 start가 `super`·`conductor`, 또는 사용자 행위자**. 새 길은 프로필 super·conductor뿐이고, worker·reviewer·secretary 프로필과 프로필 기록 없는 역할은 이름에 `슈퍼`가 있어도 거절한다. 원장을 못 읽으면 이름 규칙만 쓴다.
 
 **"슈퍼감독인가"와 "최상위인가"는 다르다.** 상위가 `@user`인지를 묻는 곳은 위치를 뜻하므로 그대로다: 경보를 위로 올리는 사슬(`hierarchyRoute`), 감독 점검 범위가 `@user`까지 거슬러 오르는 길, 자원 알림 등 `@user` 수신. 바꾼 곳은 "누가 슈퍼감독인가"를 묻는 곳뿐이다: 대시보드 슈퍼감독별 현황, `status?super=`, 슈퍼 간 우편(`peer-mail`), 대시보드 질문 수신자(`askRecipient`), `start --profile super`의 상위 기본값.
 
@@ -65,7 +69,7 @@
 - 새 세대의 미확인 수, `kadan inbox` 기본 목록, 5분 묶음 재알림, 대시보드 미확인 수에 들어가지 않는다. 우편은 지우지도 읽음으로 바꾸지도 않는다(원장은 추가만 한다. 계산에서만 거른다).
 - `kadan inbox --previous-generations`와 대시보드 우편함의 '읽음 상태: 이전 세대 미확인'에서 따로 보고 `ack`할 수 있다. `--all` 기록 조회에는 그대로 남는다.
 - 같은 정체를 잇는 start는 새 세대가 아니다: 같은 대화를 다시 여는 start(`--resume <id>`만 있고 `--fork-session`이 없는 claude, `codex resume <id>`, `agy --conversation <id>`, `devin --resume <id>`), `kadan restart`가 남기는 `restartOf`, `kadan reopen`이 꺼진 역할을 다시 연 start(stop 기록의 대화 번호로 만든 같은 대화 resume 명령이라 위 규칙으로 이어지고, `reopenOf`·`reopenStopAt`·`reopenConversation`으로 출처를 남긴다. 감시 발령은 그 세션이 꺼져 있고 `reopenOf`가 그 세션의 마지막 start 기록의 지문과 같으며 그 기록에 세대를 구분하는 값(세대별 출력 기록 경로 `outputLog` 또는 `reuseOf`)이 있을 때 `restartOf`처럼 이어받는다), 살아 있는 세션을 다시 연 start(같은 pane PID, 사이에 stop 없음), `recovery restore`(`restoredFrom`), 비서 복원(`secretaryResumeSource`). 우편을 그대로 이어받는다. 새 대화를 여는 start(`claude --resume <id> --fork-session`=`adopt`가 쓰는 형태, `codex fork <id>`, 대화 지정이 없는 새 명령, 알아볼 수 없는 명령)는 새 세대다. 방식은 start 사건의 `conversationMode`(new·resume·fork)·`conversationRef`에 남기며, 이 필드가 없는 옛 start는 `cmd` 원문에 같은 파싱을 적용한다(원장은 고치지 않는다). 명령은 셸 인자 경계를 지켜 읽고 옵션 자리의 낱말만 본다(따옴표 안 입력의 `--resume` 낱말은 옵션이 아니다). claude는 `--resume|-r <id>`·`--resume=<id>`·`--continue|-c`와 `--fork-session`을 읽되 값이 꼭 있는 옵션(`--model`·`--append-system-prompt`·`--system-prompt` 등, claude 2.1.296 `--help` 기준)의 값은 건너뛰고(값이 선택인 옵션과 목록 밖 옵션은 값 없는 옵션으로 보므로 그 다음 낱말이 값이면 잘못 읽을 수 있다), codex는 값을 받는 전역 옵션(`-p -m -c -s -C -a` 등, codex 0.155.0 `--help` 기준)을 건너뛴 뒤 첫 하위 명령 `resume|fork <id>`를 읽는다. codex에서 목록에 없는 옵션이 있거나 어느 실행기든 셸 연산이 있으면 판단하지 않고 new로 본다(이때 같은 대화를 resume한 우편이 이전 세대로 숨을 수 있다). 시간 차·자유 문장(`overrideReason` 등)·대화 파일은 보지 않는다. 한계: `--cmd "claude --resume <무관한 id>"`로 죽은 이름을 다시 쓰면 이어감으로 판정된다. 인계(`handover`)의 승계 규칙은 그대로다. 확정된 인계는 받는 이름의 현재 세대 책임으로 옮기므로 인계 뒤에 새 세대가 시작되면 그때부터 이전 세대다.
-- 세션이 없는 동안 저장된 우편(`wake: not-connected`)은 직전 세대 몫이다. 다음 start가 복원이면 이어받고, 새 세대면 이전 세대 미확인으로 남는다. 한 이름의 첫 start 이전에 쌓인 우편은 첫 세대 몫이다.
+- 세션이 없는 동안 저장 전용으로 보낸 우편(비서 앞)은 직전 세대 몫이다. 다음 start가 복원이면 이어받고, 새 세대면 이전 세대 미확인으로 남는다. 한 이름의 첫 start 이전에 쌓인 우편은 첫 세대 몫이다.
 - 이어받기를 원하면 `kadan start <이름> --inherit-mail` 또는 `kadan adopt <이름> --inherit-mail`. start 사건에 `inheritMail`·`inheritedUnread`가 남고 **바로 앞 세대 하나만** 이어받는다(그 앞 세대의 우편은 끊긴 채 남는다).
 - 과거에 쓴 이름으로 새 세션을 만들면 표준 오류에 한 번 알린다: 끊은 경우 "이전 세대 미확인 N건은 넘겨받지 않았다", 이어간 경우(resume 또는 `--inherit-mail`) "이전 세대 N건 이어감". 출력은 stdout 한 줄(`시작됨: …`) + 표준 오류 안내이고 JSON은 출력하지 않는다. 관계표의 옛 줄은 아래 "책임자와 관계표도 세대로 가른다"를 따른다.
 

@@ -20,6 +20,13 @@ const SELF_RESOLVING_HOLDS = new Set([
 // 알림밀림 경보가 새 글 대상인지. 감시기가 사유 변화를 새 경보로 볼지 정할 때도 같은 판단을 쓴다.
 export const holdPosts = alert => postPolicy({kind: 'alert', alertKind: '알림밀림', holdCode: alert?.holdCode}).post;
 
+// kyle에게 새 경보 알림이 나가도 비서 우편함 사본을 만들지 않는 경보 종류(alertKind). 기계 수치(프로세스·자원·기기 메모리)는
+// 비서가 kyle에게 설명할 거리가 아니라 kyle이 바로 보는 것이다. 알림 자체는 그대로 나간다.
+export const NO_SECRETARY_COPY_KINDS = new Set(['프로세스', '자원', '기기메모리']);
+// 놀고 있음은 최상위 감독(관계표 상위가 비서·@user)일 때만 사본이 없다. 호출하는 쪽이 opts.topSupervisor로 알린다.
+// 상위가 없어 kyle까지 올라온 일반 감독의 놀고 있음은 지금처럼 사본을 남긴다.
+export const NO_SECRETARY_COPY_TOP_KIND = '놀고 있음';
+
 // notifyUser를 부르는 모든 종류(kind). 새 종류를 쓰면 여기와 docs/user-notify.md 표에 올려야 한다(tests/notify-policy.test.mjs가 소스와 대조한다).
 export const KNOWN_KINDS = ['alert', 'alert-update', 'alert-resolved', 'decision-request', 'decision-answer', 'decision-cancel', 'decision-proceed', 'revive', 'mail', 'handover', 'autopilot-summary'];
 
