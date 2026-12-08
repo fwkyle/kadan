@@ -5,7 +5,8 @@ export type LaunchOrigin = {
   source: 'settings' | 'fallback' | 'override' | 'review-for' | 'resume' | 'unknown';
   fallbackIndex?: number;
   hard?: boolean;
-  // 덮어쓰기 가운데 `--as 실행기:모델`로 등록 모델을 직접 고른 것(서버 launchOrigin). 받아 두기만 하고 이름표 글자는 '덮어쓰기' 그대로다.
+  // 덮어쓰기 가운데 `--as 실행기:모델`로 등록 모델을 직접 고른 것(서버 launchOrigin). '덮어쓰기'와 따로 '직접 지정'으로 센다
+  // (2026-12-04 [kyle] 4B: --cmd는 검사 없이 명령 통째, --as는 등록 모델을 검사받고 고른 것이라 살펴볼 필요가 다르다).
   as?: boolean;
 };
 export type OriginSession = {
@@ -19,7 +20,7 @@ const PROFILE_OF: Record<string, string> = {worker: 'worker', 'worker-hard': 'wo
 const LABEL: Record<Exclude<LaunchOrigin['source'], 'fallback'>, string> = {
   settings: '설정', 'review-for': '검수 지정', override: '덮어쓰기', resume: '다시 띄움', unknown: '기록 없음',
 };
-const ORDER = ['settings', 'fallback', 'review-for', 'override', 'resume', 'unknown'];
+const ORDER = ['settings', 'fallback', 'review-for', 'as', 'override', 'resume', 'unknown'];
 
 // 세션 하나가 센 칸. 떠 있는 프로세스가 start 기록과 달라졌을 수 있으면(pidState가 match가 아님) 출처를 믿지 않고 '기록 없음'이다.
 function bucket(session: OriginSession): {key: string; label: string; index: number} {
@@ -29,6 +30,7 @@ function bucket(session: OriginSession): {key: string; label: string; index: num
   if (launch.source === 'fallback' && launch.fallbackIndex)
     return {key: `fallback:${launch.fallbackIndex}`, label: `대체 ${launch.fallbackIndex}번`, index: launch.fallbackIndex};
   if (launch.source === 'fallback') return {key: 'unknown', label: LABEL.unknown, index: 0};
+  if (launch.source === 'override' && launch.as === true) return {key: 'as', label: '직접 지정', index: 0};
   return {key: launch.source, label: LABEL[launch.source], index: 0};
 }
 

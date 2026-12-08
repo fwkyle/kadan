@@ -95,17 +95,26 @@ export const COMPARE_LOCK_NOTE = '비교 모드 중 — 먼저 끄기';
 
 // 이 변경을 지금 되돌릴 수 있는가. saved는 서버가 준 저장된 설정, draft는 지금 변경안이다.
 // 비교 모드의 잠금: machine 칸이 없는 설정에서는 화면(편집기)이 비교 중 모든 줄을 한꺼번에 끈다 — 여기서는 보지 않는다(지금과 같다).
-// machine 칸이 있는 설정에서는 줄마다 갈리므로 여기서 본다: 기계 공통 쪽 칸만 바꾼 사건은 막지 않고, 그 밖은 같은 글로 막는다.
+// machine 칸이 있는 설정에서는 줄마다 갈리므로 여기서 본다: 기계 공통 사건만 막지 않고, 프리셋 사건은 같은 글로 모두 막는다.
 export function planRevert(event: SettingsEvent, saved: Settings, draft: Settings, data: Pick<RunnersData, 'catalog' | 'roles'>): RevertPlan {
   if (hasMachine(saved) && compareBlocksRevert(event, saved)) return {state: 'blocked', reason: COMPARE_LOCK_NOTE};
+  // 기계 공통 쪽 사건인데 지금 설정에 machine 칸이 없다(이주를 되돌린 뒤): 되돌리지 않는다. 기계 전체에서 바꾼 값을
+  // 지금 고른 프리셋 하나에만 되돌리는 변경안을 만들지 않는다. 사건을 칸으로 풀기 **전에** 본다: 앞뒤 다섯 자리가 같은
+  // 나누기·나누기 되돌리기 사건도(칸으로는 풀리지 않는다) 이 글로 거절한다.
+  if (isMachineEvent(event) && !hasMachine(saved)) return {state: 'blocked', reason: NO_MACHINE_NOTE};
   const found = eventSlots(event, saved);
   if ('reason' in found) return {state: 'blocked', reason: found.reason};
-  // 기계 공통 쪽 사건인데 지금 설정에 machine 칸이 없다(이주를 되돌린 뒤): 되돌리지 않는다. 기계 전체에서 바꾼 값을
-  // 지금 고른 프리셋 하나에만 되돌리는 변경안을 만들지 않는다.
-  if (isMachineEvent(event) && !hasMachine(saved)) return {state: 'blocked', reason: NO_MACHINE_NOTE};
   const {slots} = found, name = (role: string) => data.roles[role] ?? role;
-  if (event.preset !== undefined && event.preset !== saved.activePreset)
-    return {state: 'blocked', reason: `다른 프리셋(${event.preset})의 변경입니다. 지금 쓰는 프리셋은 ${saved.activePreset}입니다`};
+  // 프리셋 사건은 그 칸이 지금 사는 프리셋의 것일 때만 되돌린다: 네 자리는 보고 있는 프리셋, 다섯 자리(machine 없는 설정)는 활성 프리셋.
+  // 활성 프리셋을 보는 동안은 지금까지와 같다(사건의 프리셋이 활성 프리셋과 다르면 막는다).
+  const view = saved.viewPreset ?? saved.activePreset;
+  if (event.preset !== undefined) {
+    const off = view === saved.activePreset ? (event.preset !== view ? slots[0] : undefined)
+      : slots.find(slot => event.preset !== (MACHINE_ROLES.includes(slot.role) ? saved.activePreset : view));
+    if (off && (view === saved.activePreset || MACHINE_ROLES.includes(off.role)))
+      return {state: 'blocked', reason: `다른 프리셋(${event.preset})의 변경입니다. 지금 쓰는 프리셋은 ${saved.activePreset}입니다`};
+    if (off) return {state: 'blocked', reason: `다른 프리셋(${event.preset})의 변경입니다. 지금 보는 프리셋은 ${view}입니다`};
+  }
   const roles = [...new Set(slots.map(slot => slot.role))];
   // 이미 채웠다: 저장된 값은 그 변경 직후 그대로이고 변경안이 이전 값이다.
   if (slots.every(slot => sameValue(current(saved, slot), slot.after) && sameValue(current(draft, slot), slot.before)))
@@ -142,8 +151,8 @@ export function planRevert(event: SettingsEvent, saved: Settings, draft: Setting
     }
     return next;
   };
-  const after = apply(draft), preset = after.presets[after.activePreset];
-  if (preset.fallback?.[HARD_ROLE]?.length && !(preset.roles[HARD_ROLE] as Choice | undefined)?.model)
+  const after = apply(draft), preset = slotHome(after, HARD_ROLE);
+  if (preset?.fallback?.[HARD_ROLE]?.length && !(preset.roles[HARD_ROLE] as Choice | undefined)?.model)
     return {state: 'blocked', reason: '어려운 일 작업자 자리가 비어 있어 대체 후보를 둘 수 없습니다'};
   const problem = effortProblems(after, roles, data.catalog)[0];
   if (problem) return {state: 'blocked', reason: `${name(problem.role)}의 이전 값은 지금 이 모델의 강도 목록으로 저장할 수 없습니다`};
@@ -157,17 +166,22 @@ export const REVERT_COMPARE_NOTE =
   '비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요';
 const slotStillReverted = (slot: Slot, saved: Settings, draft: Settings) =>
   sameValue(current(saved, slot), slot.after) && sameValue(current(draft, slot), slot.before) && !sameValue(slot.before, slot.after);
-// 기계 공통 쪽 칸은 세지 않는다: 비교 모드는 프리셋의 값을 잠글 뿐이고 기계 공통 쓰기는 잠그지 않는다(machine 칸이 있을 때만 갈린다).
+// 기계 공통 사건이 기계 공통 쪽에 채운 칸은 세지 않는다: 비교 모드는 기계 공통 쓰기를 잠그지 않는다(machine 칸이 있을 때만 갈린다).
+// 프리셋 사건이 채운 칸은 그 칸이 지금 기계 공통에 살아도 센다(아래 compareBlocksRevert와 같은 판정 — 사건의 출처).
 export const revertSaveBlock = (events: SettingsEvent[], saved: Settings, draft: Settings, compareOn: boolean): string | null =>
   compareOn && events.some(event => {
-    const found = eventSlots(event, saved);
-    return 'slots' in found && found.slots.some(slot => !isMachineRole(saved, slot.role) && slotStillReverted(slot, saved, draft));
+    const found = eventSlots(event, saved), free = isMachineEvent(event);
+    return 'slots' in found
+      && found.slots.some(slot => !(free && isMachineRole(saved, slot.role)) && slotStillReverted(slot, saved, draft));
   }) ? REVERT_COMPARE_NOTE : null;
 
-// 비교 모드가 이 사건의 되돌리기를 막는가(줄 단위 판단). 비교가 꺼져 있으면 막지 않는다. 켜져 있으면 지금처럼 막되,
-// 바꾼 칸이 모두 기계 공통 쪽인 사건은 막지 않는다. 칸으로 풀 수 없는 사건은 지금처럼 막는다(어차피 되돌리지 않는다).
+// 비교 모드가 이 사건의 되돌리기를 막는가(줄 단위 판단). 비교가 꺼져 있으면 막지 않는다. 켜져 있으면 프리셋 사건은 모두 막는다.
+// 판정은 사건이 **어디서 왔는지**(프리셋 사건인가 기계 공통 사건인가)로 한다. 채운 값이 지금 저장될 곳으로 하지 않는다: 나누기 전의
+// 프리셋 사건이 다섯 자리를 바꿨으면 나눈 뒤에는 그 칸이 기계 공통에 살지만, 그래도 프리셋 사건이라 막는다(2026-12-04 검수 197fe363-2).
+// 열리는 것은 기계 공통 사건뿐이고, 그중에서도 칸으로 풀 수 없거나 프리셋에 사는 칸이 섞인 사건은 지금처럼 막는다.
 export function compareBlocksRevert(event: SettingsEvent, saved: Settings): boolean {
   if (!saved.compare?.enabled) return false;
+  if (!isMachineEvent(event)) return true;
   const found = eventSlots(event, saved);
   return !('slots' in found) || found.slots.some(slot => !isMachineRole(saved, slot.role));
 }
@@ -179,6 +193,8 @@ const ACTION_LABEL: Record<string, string> = {
   init: '처음 설정', set: '역할 값', fallback: '대체 후보', favorite: '즐겨찾기', preset: '프리셋 전환', 'preset-add': '프리셋 추가',
   'preset-rename': '프리셋 이름 바꾸기', 'preset-remove': '프리셋 삭제', 'preset-import': '프리셋 저장', block: '차단 모델',
   compare: '비교 모드', runner: '실행기 표', 'model-add': '모델 등록', 'model-remove': '모델 삭제',
+  // 기계 공통 쪽 동작(2026-12-04 [kyle] 승인 문구)
+  'machine-save': '기계 공통 저장', migrate: '기계 공통으로 나누기', 'migrate-undo': '나누기 되돌리기',
 };
 const choiceText = (c: Choice) => [c.runner, c.model, c.effort].filter(Boolean).join(' / ');
 const valueText = (value: Value, empty: string) => Array.isArray(value)
@@ -186,12 +202,13 @@ const valueText = (value: Value, empty: string) => Array.isArray(value)
   : value ? choiceText(value) : empty;
 
 // 표 한 줄의 글: 무엇을(프리셋 · 바뀐 칸) · 전 → 후. 역할 값·대체 후보가 아닌 변경은 종류 이름만 보이고 원문은 줄의 '원문'에서 본다.
+// 기계 공통 사건은 프리셋 이름 자리에 "기계 공통 ·"이 붙는다(바뀐 칸을 적을 때만 — 칸으로 풀지 못한 사건은 동작 이름이 이미 말한다).
 // settings는 지금 설정이다(최근 변경 표가 넘긴다): 되돌리기 판단(planRevert)과 같은 설정으로 칸을 세어 요약과 되돌리는 범위가 같다.
 export function describeEvent(event: SettingsEvent, roles: Record<string, string>, settings?: Settings | null) {
   const kind = ACTION_LABEL[event.action ?? ''] ?? event.action ?? '변경';
   const found = eventSlots(event, settings ?? undefined);
-  const prefix = event.preset ? `프리셋 ${event.preset} · ` : '';
-  if (!('slots' in found)) return {what: `${prefix}${kind}`, change: ''};
+  if (!('slots' in found)) return {what: `${event.preset ? `프리셋 ${event.preset} · ` : ''}${kind}`, change: ''};
+  const prefix = event.preset ? `프리셋 ${event.preset} · ` : isMachineEvent(event) ? '기계 공통 · ' : '';
   const label = (slot: Slot) => `${roles[slot.role] ?? slot.role}${slot.list ? (slot.role === 'senior' ? ' 목록' : ' 대체 후보') : ''}`;
   return {
     what: prefix + found.slots.map(label).join(', '),

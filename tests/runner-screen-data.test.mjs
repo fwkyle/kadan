@@ -98,7 +98,8 @@ test('H4 기계 공통 저장 요청을 만드는 함수: 만든 본문을 실�
   assert.equal(second.status, 200, JSON.stringify(second.body));
 });
 
-test('H8 화면에 연결하지 않았다: 편집기·화면 파일에 machine-save 주소가 없고, as any·@ts-ignore가 없다', () => {
+// PR 3b: 저장 줄이 붙었다. 화면 파일은 주소 글자를 직접 쓰지 않고 요청을 만드는 순수 함수(tableSave)로 보낸다(tests/runner-screen-tables.test.mjs S18).
+test('H8 편집기·화면 파일에 machine-save 주소 글자가 없고(요청은 순수 함수 파일이 만든다), as any·@ts-ignore가 없다', () => {
   const read = name => fs.readFileSync(gui(name), 'utf8');
   for (const file of ['pages/PresetEditor.tsx', 'pages/Runners.tsx', 'pages/RunnerSummary.tsx', 'pages/RunnerForm.tsx', 'pages/RecentChanges.tsx'])
     assert.doesNotMatch(read(file), /machine-save/, file);
@@ -129,8 +130,9 @@ test('J3 기계 공통 변경안이 있는 동안 서버의 machine이 바뀌면
   assert.equal(response.status, 409);
   assert.match(response.body, /설정이 바뀌었다\(현재 revision 122\)/);
   assert.deepEqual(fileJson(home).machine.roles.explain, c('agy', 'gem-t-high'));
-  // 편집기의 다시 읽기 처리가 이 판단을 쓴다.
-  assert.match(fs.readFileSync(gui('pages/PresetEditor.tsx'), 'utf8'), /else if \(mayFollow\(settings, presetStamp\(settings\) === base, machineBase, machineDirty\)\)/);
+  // PR 3b: 편집기는 표마다 자기 자리의 지문만 견준다(tableStatus) — 위 표를 고치는 중에 서버의 위 자리가 바뀌면 그 표만 충돌이다
+  // (tests/runner-screen-tables.test.mjs S5).
+  assert.match(fs.readFileSync(gui('pages/PresetEditor.tsx'), 'utf8'), /tableStatus\(/);
 });
 
 test('J3 프리셋 쪽만 고치는 중에는 서버의 machine이 바뀌어도 지금처럼 버전을 이어 쓰고, 그 프리셋 저장을 서버가 받는다', async () => {

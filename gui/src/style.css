@@ -791,3 +791,23 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 }
 /* 위쪽 메뉴가 아홉 개가 되어 800~900px 폭에서 이름이 글자 단위로 접혔다. 이름은 한 줄로 두고 메뉴 줄을 넘긴다. */
 @media (min-width: 800px) { .dw-top > nav { flex-wrap: wrap; min-width: 0; row-gap: 0; } .dw-top > nav a { white-space: nowrap; } }
+/* 실행 모델 화면의 두 구역(2026-12-04): 위 기계 공통은 접힌 요약 줄(펼치면 다섯 자리 표와 그 저장 줄), 아래는 업무 프리셋 표. */
+.machine-fold { margin: 10px 0 18px; min-width: 0; word-break: keep-all; overflow-wrap: break-word; }
+/* 접힌 요약 줄은 한 줄이다: 넘치면 끝(다섯 자리 값)부터 말줄임으로 자르고, 전체 값은 펼친 표에서 본다. 제목·배지는 값보다 앞이다. */
+.machine-fold > summary { cursor: pointer; line-height: 1.7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.machine-fold .fold-title { font-size: 16px; }
+.machine-fold .fold-values { margin-left: 8px; font-size: 13px; color: var(--ds-color-muted); }
+.machine-fold[open] > summary .fold-values { display: none; }
+.machine-fold[open] > summary { margin-bottom: 4px; }
+.slot-badge { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 10px; background: #e8eeea; font-size: 12px; font-weight: 400; line-height: 20px; white-space: nowrap; }
+.fold-notice { margin: 6px 0 10px; padding: 8px 12px; border: 1px solid #c5d4ca; border-radius: 8px; background: #edf5ef; font-size: 13px; text-wrap: pretty; }
+.preset-section { margin: 0 0 14px; min-width: 0; word-break: keep-all; overflow-wrap: break-word; }
+.preset-head h3 { margin: 0 0 6px; font-size: 16px; }
+.preset-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
+.preset-pick .preset-view { max-width: 100%; }
+.preset-activate { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.preset-activate label { flex-direction: row; align-items: center; gap: 6px; margin: 0; font-size: 13px; white-space: nowrap; }
+.preset-activate input { width: 240px; }
+.preset-activate .error { flex-basis: 100%; margin: 4px 0 0; padding: 8px 10px; }
+.preset-view-lock { margin: 0 0 8px; font-size: 13px; }
+.preset-section > .warning, .machine-fold > .warning { display: inline-block; margin: 0 0 8px; padding: 4px 10px; }
