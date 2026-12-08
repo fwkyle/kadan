@@ -509,24 +509,81 @@ const CONFLICT_NOTE = "다른 곳에서 이 프리셋이 바뀌어 저장되지 
 const settingEvent = (revision: number, action: string, more: Record<string, unknown>) =>
   ({ t: "2026-12-08T01:00:00Z", by: "다른 탭", kind: "runner-settings", action, revision, reason: "시험", ...more });
 
-test("9d780578-2 (가) 이름 바꾸기 요청을 보낸 뒤 응답 전에 읽은 설정에 새 이름만 있으면: 새 이름을 보고 변경안·저장 줄이 남는다", () => {
+// ── 4라운드(exec-dcb1d467) 기대값 표의 화면 시험.
+const RENAME_DRAFT_NOTE = "저장 전 변경이 있어 이 프리셋의 이름을 바꿀 수 없습니다 — 먼저 저장하거나 되돌리세요";
+const { PresetManager } = req("./src/pages/PresetManager.tsx");
+// 프리셋 관리 목록의 줄: 이름 → 그 줄의 글.
+const managerRows = (html: string) => Object.fromEntries([...html.matchAll(/<li><strong>([^<]+)<\/strong>([\s\S]*?)<\/li>/g)].map(m => [m[1], m[2]]));
+const buttonOff = (row: string, text: string) => new RegExp(`<button type="button" disabled=""[^>]*>${text}</button>`).test(row);
+
+test("R1 프리셋 관리: 아래 표에 저장 전 변경이 있는 프리셋은 이름 바꾸기 단추가 꺼지고 그 자리에 카드의 문구가 뜬다. 다른 프리셋과 지우기·내보내기는 그대로다", () => {
+  const settings = settingsOf();
+  const plain = managerRows(render(React.createElement(PresetManager, { settings })));
+  assert.deepEqual(Object.keys(plain), ["B", "X"]);
+  for (const name of ["B", "X"]) {
+    assert.equal(buttonOff(plain[name], "이름 바꾸기"), false, name);
+    assert.ok(!plain[name].includes(RENAME_DRAFT_NOTE), name);
+  }
+  const locked = managerRows(render(React.createElement(PresetManager, { settings, renameLock: "X" })));
+  assert.equal(buttonOff(locked.X, "이름 바꾸기"), true);
+  assert.equal(count(locked.X, RENAME_DRAFT_NOTE), 1);
+  // 문구는 이름 바꾸기 단추 바로 앞(비교 모드 잠금 안내와 같은 자리)이다.
+  assert.match(locked.X, new RegExp(`${RENAME_DRAFT_NOTE} ?</span><button type="button" disabled="">이름 바꾸기</button>`));
+  assert.equal(buttonOff(locked.X, "삭제"), false, "지우기는 바꾸지 않는다");
+  assert.equal(buttonOff(locked.X, "내보내기"), false);
+  // 보지 않는 프리셋(B)은 그대로다: 이름 바꾸기가 켜져 있고(활성 프리셋이라 삭제만 지금처럼 꺼져 있다) 문구가 없다.
+  assert.equal(buttonOff(locked.B, "이름 바꾸기"), false);
+  assert.ok(!locked.B.includes(RENAME_DRAFT_NOTE));
+  assert.equal(locked.B, plain.B);
+  // 문구는 화면에 이 한 곳뿐이다.
+  assert.equal(count(render(React.createElement(PresetManager, { settings, renameLock: "X" })), RENAME_DRAFT_NOTE), 1);
+});
+
+test("R4 변경안이 있는 동안 보던 이름이 이름 바꾸기로 떠나면 남의 것이다: 활성 프리셋을 보고 변경안·저장 줄이 없다(2xx 응답으로 확인된 내 이름 바꾸기만 따라간다)", () => {
   const before = settingsOf();
   const edit = edited(before, "X", [["worker", c("codex", "astra", "medium")]]);
-  // 서버가 처리한 뒤의 설정(버전 10): X가 X2가 됐다. 응답은 아직 화면에 닿지 않았다(보기는 요청을 보낸 것만 안다).
+  // 다른 화면이 X를 X2로 바꿨다(버전 10).
   const after = { ...before, revision: 10, presets: { B: presetB(), X2: presetX() } };
-  const history = [settingEvent(10, "preset-rename", { before: "X", after: "X2", preset: "X2", by: "사람" })];
-  for (const view of [{ name: "X", to: "X2" }, { name: "X2", was: "X", at: 10 }]) {
+  const history = [settingEvent(10, "preset-rename", { before: "X", after: "X2", preset: "X2" })];
+  // 3라운드의 "요청 전 기억" 표시(to)가 보기에 있어도 같다.
+  for (const view of [{ name: "X" }, { name: "X", to: "X2" }]) {
     const lower = lowerOf(editorOf(after as unknown as S, { initialEdit: edit, view }, history));
-    assert.match(lower, /<option value="X2" selected="">/, JSON.stringify(view));
-    assert.ok(lower.includes("프리셋 <strong>X2</strong>에 저장됩니다"), JSON.stringify(view));
-    assert.match(lower, /<button class="primary">저장<\/button>/, JSON.stringify(view));
-    assert.match(rowsOf(lower)["작업자"], /codex \/ m2 \/ low → <strong>codex \/ astra \/ medium<\/strong>/);
-    assert.ok(!lower.includes(CONFLICT_NOTE));
+    assert.match(lower, /<option value="B" selected="">/, JSON.stringify(view));
+    assert.doesNotMatch(lower, /아직 저장 전|runner-save-bar|pending-mark|에 저장됩니다/, JSON.stringify(view));
+    assert.doesNotMatch(lower, /<button class="primary"/, JSON.stringify(view));
   }
-  // 요청을 보내기만 했고 설정이 아직 그대로면(버전 9) 옛 이름으로 본다.
-  const waiting = lowerOf(editorOf(before, { initialEdit: edit, view: { name: "X", to: "X2" } }));
-  assert.match(waiting, /<option value="X" selected="">/);
-  assert.ok(waiting.includes("프리셋 <strong>X</strong>에 저장됩니다"));
+  // 이 화면의 이름 바꾸기가 2xx로 끝났고(응답의 버전 10) 옛 설정인 채로 고친 변경안은 새 이름을 따라간다.
+  const mine = lowerOf(editorOf(after as unknown as S, { initialEdit: edit, view: { name: "X2", was: "X", at: 10 } }, history));
+  assert.match(mine, /<option value="X2" selected="">/);
+  assert.ok(mine.includes("프리셋 <strong>X2</strong>에 저장됩니다"));
+  assert.match(mine, /<button class="primary">저장<\/button>/);
+  // 응답의 버전이 사건의 버전과 다르면 내 것이 아니다.
+  const other = lowerOf(editorOf(after as unknown as S, { initialEdit: edit, view: { name: "X2", was: "X", at: 11 } }, history));
+  assert.match(other, /<option value="B" selected="">/);
+  assert.doesNotMatch(other, /runner-save-bar/);
+});
+
+test("R7 프리셋 관리의 쓰기가 나가 있는 동안 두 표의 바꾸기와 저장이 꺼진다(최근 변경의 되돌리기도 기존 '저장 중입니다'로 꺼진다). 끝나면 다시 켜진다", () => {
+  for (const machine of [true, false]) {
+    const settings = settingsOf({ machine });
+    const edits = (html: string) => [...html.matchAll(/<button type="button" class="row-edit"[^>]*>/g)].map(m => / disabled=""/.test(m[0]));
+    const idle = editorOf(settings, {}, machineHistory);
+    assert.deepEqual(edits(idle), Array.from({ length: 9 }, () => false), String(machine));
+    const paused = editorOf(settings, { paused: true }, machineHistory);
+    assert.deepEqual(edits(paused), Array.from({ length: 9 }, () => true), String(machine));
+    assert.ok(changes(paused).every(row => row.disabled && row.why === "저장 중입니다"), String(machine));
+    // 이미 있는 변경안의 저장도 꺼진다. 변경안은 그대로 보인다.
+    let edit = edited(settings, "B", [["worker", c("claude", "opus", "low")]]);
+    edit = T.takeScreen(settings, "B", edit, stagePreset(T.screenSettings(settings, "B", edit), "watch", false, c("codex", "luna", "low"), "add")).edit;
+    for (const [props, off] of [[{ paused: true }, true], [{ paused: false }, false], [{}, false]] as [Record<string, unknown>, boolean][]) {
+      const html = editorOf(settings, { initialEdit: edit, ...props });
+      for (const part of [upperOf(html), lowerOf(html)]) {
+        assert.equal(/<button class="primary" disabled="">저장<\/button>/.test(part), off, JSON.stringify([machine, props]));
+        assert.equal(/<button class="primary">저장<\/button>/.test(part), !off, JSON.stringify([machine, props]));
+        assert.match(part, /pending-mark/);
+      }
+    }
+  }
 });
 
 test("9d780578-1 (마) 최근 변경에 보던 프리셋의 삭제가 있으면 같은 이름·같은 값으로 다시 생겼어도: 활성 프리셋을 보고 아래 표에 변경안·저장 줄이 없다", () => {
