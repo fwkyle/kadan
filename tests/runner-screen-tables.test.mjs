@@ -65,7 +65,11 @@ function editor(read, view = null) {
     settle() {
       const now = seen();
       if (now.lost) { wanted = null; edit = T.dropDraft(edit, 'preset'); }
-      else if (!now.unsure) edit = seeUpTo(edit, server.revision);
+      else if (!now.unsure) {
+        edit = seeUpTo(edit, server.revision);
+        // 응답을 기다리던 이름 바꾸기를 최근 변경에서 봤으면 응답을 받은 것과 똑같이 보기를 확정한다.
+        if (now.moved !== undefined && wanted?.to !== undefined) wanted = renameDone(wanted, wanted.name, wanted.to, now.moved);
+      }
     },
     look(next) { wanted = next; },
     // 같은 화면의 프리셋 관리에서 이름을 바꾼다: 요청을 보내기 전(renaming) → 응답(renamed, 설정 버전과 함께) 또는 실패(renameFailed).
@@ -396,8 +400,8 @@ test('S7 보기 이름: 고르지 않았으면 활성 프리셋, 이름이 바�
   const view = () => T.resolveView(current, wanted).name;
   edit = T.takeScreen(current, view(), edit, D.stagePreset(T.screenSettings(current, view(), edit), 'worker', false, opus, 'add')).edit;
   wanted = moved; current = renamed;
-  assert.deepEqual(T.tableStatus(current, view(), edit, 'preset'), {dirty: true, conflict: false, catching: false});
-  assert.equal(T.tableSave(current, view(), edit, 'preset', '이유', 3).fields.preset, 'B-새');
+  assert.deepEqual(T.tableStatus(current, view(), edit, 'preset', false), {dirty: true, conflict: false, catching: false});
+  assert.equal(T.tableSave(current, view(), edit, 'preset', '이유', 3, false).fields.preset, 'B-새');
   // 지워졌다: 활성 프리셋 보기로 돌아가고 잃었다고 알린다(화면이 그 프리셋의 변경안을 버린다).
   const {['B-x']: _gone, ...rest} = server.presets;
   assert.deepEqual(T.resolveView({...server, presets: rest}, {name: 'B-x'}), {name: 'B', lost: true});

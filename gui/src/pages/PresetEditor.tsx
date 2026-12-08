@@ -4,7 +4,8 @@ import {AppContext, ErrorMessage} from '../ui';
 import {HARD_ROLE, SECRETARY_ROLE, clearPreset, reasonFor, stagePreset} from '../preset-draft';
 import {changedRoles, effortProblems, emptyModelRoles} from '../runner-draft';
 import {
-  NO_EDIT, compareLocksTable, dropDraft, flatView, hasMachine, raiseFloor, resolveView, savedEdit, screenSettings,
+  NO_EDIT, compareLocksTable, dropDraft, flatView, followView, hasMachine, raiseFloor, renameDone, savedEdit, screenSettings,
+  seeUpTo,
   slotHome, slotValue, tableOf, tableSave, tableStatus, takeScreen, type Edit, type TableKind, type View,
 } from '../machine-draft';
 import {EMPTY_EFFORT_NOTE} from '../effort-keep';
@@ -114,10 +115,14 @@ export function PresetEditor({
   const context = useContext(AppContext), id = useId();
   const [held, setEdit] = useState<Edit>(initialEdit);
   const ui = {machine: useTableUi(initialOpen), preset: useTableUi(initialOpen)};
-  const resolved = resolveView(settings, view), name = resolved.name;
-  // 보던 프리셋이 목록에서 사라졌다: 이 그리기부터 활성 프리셋을 보고, 사라진 프리셋의 변경안(되돌리기 이력 포함)은 쓰지 않는다.
+  // 볼 프리셋의 판정(이름·사라짐·모름). 설정과 함께 받은 최근 변경으로, 조회 사이에 지워졌다 같은 이름으로 다시 생긴 것도 가려낸다.
+  const seen = useMemo(
+    () => followView(settings, view, held, (data.history ?? []) as SettingsEvent[]), [settings, view, held, data.history],
+  );
+  const name = seen.name;
+  // 보던 프리셋이 사라졌다: 이 그리기부터 활성 프리셋을 보고, 사라진 프리셋의 변경안(되돌리기 이력 포함)은 쓰지 않는다.
   // 들고 있던 상태는 아래 effect가 정리한다 — 그 전의 한 번의 그리기에서도 그 변경안이 활성 프리셋 위에 얹히지 않는다.
-  const edit = useMemo(() => (resolved.lost ? dropDraft(held, 'preset') : held), [resolved.lost, held]);
+  const edit = useMemo(() => (seen.lost ? dropDraft(held, 'preset') : held), [seen.lost, held]);
   const split = hasMachine(settings), compareOn = Boolean(settings.compare?.enabled);
   // 저장된 값(변경안 없는 한 벌)과 화면이 쓰는 한 벌(변경안을 얹은 것). 값이 바뀔 때만 새로 만든다: 편집 칸은 받은 설정 객체가
   // 바뀌면 고르던 값을 다시 맞추므로, 그릴 때마다 새 객체를 주면 안 된다.
@@ -126,7 +131,8 @@ export function PresetEditor({
   // 편집 칸에 넘기는 한 벌(아홉 자리가 활성 프리셋 하나에 풀린 모양).
   const formView = useMemo(() => flatView(screen), [screen]);
   const status = {
-    machine: tableStatus(settings, name, edit, 'machine'), preset: tableStatus(settings, name, edit, 'preset'),
+    machine: tableStatus(settings, name, edit, 'machine', seen.unsure),
+    preset: tableStatus(settings, name, edit, 'preset', seen.unsure),
   };
   const anyBusy = ui.machine.busy || ui.preset.busy, anyDirty = status.machine.dirty || status.preset.dirty;
   useEffect(() => {
@@ -136,11 +142,18 @@ export function PresetEditor({
   // 보던 프리셋이 사라졌다: 활성 프리셋 보기로 돌아가고 그 프리셋의 변경안·되돌리기 이력·저장 줄 상태를 버린다.
   // (보기는 화면(Runners)도 같은 판정으로 되돌린다 — 읽기 전용 화면과 같은 길이다.)
   useEffect(() => {
-    if (!resolved.lost) return;
+    if (!seen.lost) return;
     setEdit(old => dropDraft(old, 'preset'));
     ui.preset.clear(); ui.preset.setRefused(null);
     onView?.(null);
-  }, [resolved.lost, onView]);
+  }, [seen.lost, onView]);
+  // 그대로라고 판정한 조회마다 아래 표 변경안의 확인한 버전을 올린다(모르면 올리지 않는다). 응답을 기다리던 이 화면의 이름 바꾸기를
+  // 최근 변경에서 봤으면 같은 때에 보기도 확정한다(응답이 늦게 와도 같은 값이다).
+  useEffect(() => {
+    if (seen.lost || seen.unsure) return;
+    setEdit(old => seeUpTo(old, settings.revision));
+    if (seen.moved !== undefined && view?.to !== undefined) onView?.(renameDone(view, view.name, view.to, seen.moved));
+  }, [seen.lost, seen.unsure, seen.moved, settings.revision, view, onView]);
   // 거절 뒤 최신 설정을 읽었다. 그 표의 자리가 그대로면 변경안은 새 버전으로 이어 쓰므로 저장을 다시 누르면 된다.
   // 자리가 바뀌었으면 그 표의 저장 줄이 충돌 안내와 '다시 읽기'를 보인다.
   useEffect(() => {
@@ -148,9 +161,10 @@ export function PresetEditor({
       const refused = ui[kind].refused;
       if (refused === null || settings.revision <= refused) continue;
       ui[kind].setRefused(null);
-      if (!tableStatus(settings, name, edit, kind).conflict) context.notice('최신 값을 읽었습니다. 바꾼 것은 그대로입니다 — 저장을 다시 누르세요.');
+      const settled = !tableStatus(settings, name, edit, kind, seen.unsure).conflict;
+      if (settled) context.notice('최신 값을 읽었습니다. 바꾼 것은 그대로입니다 — 저장을 다시 누르세요.');
     }
-  }, [settings, name, edit, ui.machine.refused, ui.preset.refused, context.notice]);
+  }, [settings, name, edit, seen.unsure, ui.machine.refused, ui.preset.refused, context.notice]);
   // 화면 한 벌에 조작을 건 결과에서 표별 변경안을 받는다. 아래 표를 처음 고치면 보던 프리셋을 고정한다(활성 프리셋이 다른 곳에서
   // 바뀌어도 고치던 프리셋을 계속 보고 그 프리셋에 저장한다).
   const take = (after: Settings, event?: SettingsEvent) => {
@@ -205,7 +219,7 @@ export function PresetEditor({
     const autoReason = reverts.length ? revertReason(reverts) : reasonFor('', changed.map(label));
     const reasonText = t.reason?.trim() ? t.reason : autoReason;
     // 저장 요청을 만들 수 없는 이유(요청을 보내지 않는다): 대시보드 단계가 낮거나 모름, 비울 수 없는 자리.
-    const made = dirty ? tableSave(settings, name, edit, kind, reasonText, runnerSlots) : null;
+    const made = dirty ? tableSave(settings, name, edit, kind, reasonText, runnerSlots, seen.unsure) : null;
     const refusal = !made || made.ok ? null : made.code === 'server-too-old' ? OLD_SERVER_NOTE
       : made.code === 'cannot-clear' ? `${made.roles.map(label).join('·')} 자리는 비울 수 없습니다` : null;
     const blocked = frozen || catching || unpicked.length > 0 || problems.length > 0 || revertBlock !== null

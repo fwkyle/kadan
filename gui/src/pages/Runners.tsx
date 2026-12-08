@@ -8,7 +8,7 @@ import { RunnerTables } from "./RunnerTables";
 import { RunnerSummary } from "./RunnerSummary";
 import { RecentChanges } from "./RecentChanges";
 import type { OriginSession } from "../launch-origin";
-import { resolveView, type View } from "../machine-draft";
+import { renameDone, renameFailed, renameSent, resolveView, type View } from "../machine-draft";
 import {
   ActionForm,
   AppContext,
@@ -190,9 +190,12 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
                   exec 틀이 없으면 아무것도 하지 않고, 칸을 채운 시점 이후의 사건만 다룹니다.
                 </p>
               </details>
-              {/* 보던 프리셋의 이름을 여기서 바꾸면 아래 표가 새 이름을 따라간다(옛 이름은 그 응답의 버전보다 옛 설정에서만 쓴다). */}
-              <PresetManager settings={data.settings} onRenamed={(from, to, revision) =>
-                setView((old) => (old?.name === from ? { name: to, was: from, at: revision } : old))} />
+              {/* 보던 프리셋의 이름을 여기서 바꾸면 아래 표가 새 이름을 따라간다. 요청을 보내기 전에 적어 두고(응답보다 조회가 먼저 와도
+                  따라간다) 응답의 버전으로 확정한다(옛 이름은 그 버전보다 옛 설정에서만 쓴다). 실패하면 옛 이름 보기 그대로다. */}
+              <PresetManager settings={data.settings}
+                onRenaming={(from, to) => setView((old) => renameSent(old, from, to))}
+                onRenamed={(from, to, revision) => setView((old) => renameDone(old, from, to, revision))}
+                onRenameFailed={(from, to) => setView((old) => renameFailed(old, from, to))} />
               <Favorites settings={data.settings} />
               <RunnerTables catalog={data.catalog} revision={data.settings.revision} />
               {data.idleRoles && (

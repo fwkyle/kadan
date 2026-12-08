@@ -151,13 +151,15 @@ export type TableKind = 'machine' | 'preset';
 // home: 이 표의 자리를 고친 한 벌(다른 자리는 쓰지 않는다). base: 고치기 시작할 때 서버의 자기 자리 지문.
 // held: 방금 저장한 응답의 버전 — 설정을 그 버전까지 다시 읽기 전에는 저장한 값을 계속 보인다. on: home을 꺼낸 곳(프리셋 이름).
 // reverts: '최근 변경'의 되돌리기로 이 표에 채운 사건(저장 이유의 기본 문구, 비교 중 저장 막기).
-export type TableDraft = { home: Home; base: string; held?: number; on: string; reverts: SettingsEvent[] };
+// since: 이 변경안이 보던 프리셋이 그대로라고 확인한 마지막 설정 버전(처음에는 고치기 시작할 때 읽은 버전 — 아래 followView).
+export type TableDraft = { home: Home; base: string; held?: number; on: string; since: number; reverts: SettingsEvent[] };
 // floor: 이 화면이 한 쓰기(저장·모델 등록)의 응답으로 아는 가장 높은 설정 버전.
 export type Edit = { machine: TableDraft | null; preset: TableDraft | null; floor: number };
 export const NO_EDIT: Edit = { machine: null, preset: null, floor: 0 };
 // 아래 표가 보려는 프리셋. null이면 활성 프리셋을 따라간다.
+// to: 이 화면이 보낸 이름 바꾸기의 새 이름 — 요청을 보내기 전에 적고 응답이 오면 지운다(아래 renameSent).
 // was·at: 같은 화면에서 이름을 바꾸기 전의 이름과, 그 이름 바꾸기 응답의 설정 버전(아래 resolveView).
-export type View = { name: string; was?: string; at?: number } | null;
+export type View = { name: string; to?: string; was?: string; at?: number } | null;
 export const PRESET_SAVE_PATH = '/runners/preset-save';
 const KINDS: TableKind[] = ['machine', 'preset'];
 
@@ -169,14 +171,74 @@ const owns = (kind: TableKind) => (role: string) => tableOf(role) === kind;
 // 옛 이름은 이름 바꾸기 응답의 버전(at)보다 **옛 설정에서만** 쓴다. 그 버전부터의 설정에 새 이름이 없으면 이름을 바꾼 프리셋이
 // 지워진 것이고, 그때 설정에 있는 옛 이름은 그 뒤에 새로 만든 다른 프리셋이다 — 그 프리셋으로 돌아가면 지워진 프리셋의 변경안이
 // 값이 같다는 이유로 충돌 없이 남의 프리셋에 저장된다(2026-12-04 검수 197fe363-1). 버전을 모르는 옛 이름은 쓰지 않는다.
+// 이름 바꾸기 요청을 보냈고 응답이 아직이면(to): 옛 이름이 있으면 옛 이름을, 옛 이름이 없고 새 이름이 있으면 새 이름을 본다 —
+// 응답보다 조회가 먼저 새 설정을 읽은 것이지 사라진 것이 아니다(2026-12-08 검수 9d780578-2).
 // 브라우저를 새로 고치면 null(활성 프리셋)부터 시작한다.
+// 이 함수는 이름의 유무만 본다. 아래 표에 변경안이 있을 때의 판정은 최근 변경까지 보는 followView가 한다.
 export function resolveView(settings: Settings, view: View): { name: string; lost: boolean } {
   if (!view) return { name: settings.activePreset, lost: false };
   if (settings.presets[view.name]) return { name: view.name, lost: false };
+  if (view.to && settings.presets[view.to]) return { name: view.to, lost: false };
   const stale = settings.revision < (view.at ?? 0);
   if (view.was && stale && settings.presets[view.was]) return { name: view.was, lost: false };
   return { name: settings.activePreset, lost: true };
 }
+
+// 같은 화면의 프리셋 관리에서 보던 프리셋의 이름을 바꾼다. 요청을 **보내기 전에** 적어 둔다(renameSent): 서버가 처리한 뒤 응답보다
+// 주기 조회가 먼저 새 이름을 읽어도 새 이름을 따라간다. 응답이 오면 그 버전과 함께 확정하고(renameDone), 실패하면 옛 이름 보기로
+// 되돌린다(renameFailed). 그 사이 보기가 다른 것으로 바뀌었으면(사라져 활성 프리셋으로 돌아감 등) 건드리지 않는다 — 늦게 온 응답이
+// 버린 보기를 되살리지 않는다.
+export const renameSent = (view: View, from: string, to: string): View => (view?.name === from ? { name: from, to } : view);
+const sent = (view: View, from: string, to: string) => view !== null && view.name === from && view.to === to;
+export const renameDone = (view: View, from: string, to: string, revision: number): View =>
+  (sent(view, from, to) ? { name: to, was: from, at: revision } : view);
+export const renameFailed = (view: View, from: string, to: string): View => (sent(view, from, to) ? { name: from } : view);
+
+// 볼 프리셋의 판정 한 번: 이름(name), 사라졌는가(lost), 모르는가(unsure). 편집기가 그릴 때마다 부른다.
+// 아래 표에 변경안이 있으면 이름의 유무만으로는 모자란다. 조회 사이에 보던 프리셋이 지워지고 같은 이름·같은 값으로 다시 생기면
+// 이름도 지문도 그대로라, 지워진 프리셋의 변경안이 새 프리셋에 저장된다(2026-12-08 검수 9d780578-1). 그래서 설정과 함께 받는
+// 최근 변경(history — 사건마다 revision·action·preset)을, 변경안이 확인한 버전(since) 다음부터 지금 읽은 버전까지 버전 순으로
+// 걸으며 보던 프리셋의 이름을 따라간다.
+//  - 그 이름의 삭제(preset-remove)나, 이 화면이 보내지 않은 이름 바꾸기(preset-rename)로 이름이 떠났으면 사라진 것이다(lost):
+//    화면은 지워졌을 때와 똑같이 활성 프리셋 보기로 돌아가고 그 변경안·되돌리기 이력을 버린다.
+//  - 이 화면이 보낸 이름 바꾸기(응답 전: 새 이름이 to와 같다 / 응답 뒤: 버전이 at과 같다)를 만나면 새 이름으로 넘어가 계속 걷는다.
+//    볼 이름은 이렇게 따라간 이름이다 — 옛 이름이 그 뒤에 다른 프리셋으로 다시 생겨도 그쪽을 보지 않는다(197fe363-1).
+//  - 최근 변경이 그 구간의 버전을 다 덮지 못하면(최근 10건 밖이거나 사건이 아직 안 적힘) 삭제 여부를 모른다(unsure): 버리지 않고
+//    그 표의 저장을 충돌과 같은 길로 막는다(tableStatus). 볼 이름은 이름의 유무로 정한다.
+// 사건의 순서는 가정하지 않는다(버전으로 줄 세운다). 정수 버전이 없는 사건은 세지 않는다.
+// 보기를 고르지 않았거나(null — 활성 프리셋을 따라간다) 아래 표에 변경안이 없으면 이름의 유무만 본다.
+// moved: 응답을 기다리던 이 화면의 이름 바꾸기를 최근 변경에서 봤다(그 사건의 버전). 화면은 응답을 받은 것과 똑같이 보기를 확정한다
+// (renameDone). 확정하지 않으면 확인한 버전을 올린 뒤에는 이름의 유무만 보게 되어, 그 뒤에 다시 생긴 옛 이름을 볼 수 있다.
+export type Seen = { name: string; lost: boolean; unsure: boolean; moved?: number };
+export function followView(settings: Settings, view: View, edit: Edit, history: SettingsEvent[]): Seen {
+  const plain = resolveView(settings, view), draft = edit.preset;
+  if (!view || !draft || settings.revision <= draft.since) return { ...plain, unsure: false };
+  const gone: Seen = { name: settings.activePreset, lost: true, unsure: false };
+  const span = new Map<number, SettingsEvent>();
+  for (const event of history) {
+    const at = event.revision;
+    if (typeof at === 'number' && Number.isInteger(at) && at > draft.since && at <= settings.revision) span.set(at, event);
+  }
+  let name = view.was !== undefined && view.at !== undefined && view.at > draft.since ? view.was : view.name;
+  let moved: number | undefined;
+  for (const at of [...span.keys()].sort((a, b) => a - b)) {
+    const event = span.get(at) as SettingsEvent;
+    if (event.action === 'preset-remove' && event.preset === name) return gone;
+    if (event.action !== 'preset-rename' || event.before !== name) continue;
+    const next = typeof event.after === 'string' ? event.after : null;
+    const mine = view.to !== undefined ? name === view.name && next === view.to : at === view.at && next === view.name;
+    if (next === null || !mine) return gone;
+    name = next;
+    if (view.to !== undefined) moved = at;
+  }
+  if (span.size !== settings.revision - draft.since) return { ...plain, unsure: !plain.lost };
+  if (!settings.presets[name]) return gone;
+  return { name, lost: false, unsure: false, ...(moved === undefined ? {} : { moved }) };
+}
+// 그대로라고 판정한 조회에서 변경안의 확인한 버전을 올린다(모름·사라짐에서는 올리지 않는다 — 한 주기짜리 틈은 다음 조회에서 풀린다).
+// 주기마다 올리므로 변경이 여러 주기에 걸쳐 10건을 넘어도 막히지 않는다. 바뀔 것이 없으면 받은 객체를 그대로 돌려준다.
+export const seeUpTo = (edit: Edit, revision: number): Edit =>
+  (edit.preset && edit.preset.since < revision ? { ...edit, preset: { ...edit.preset, since: revision } } : edit);
 
 // 표가 사는 한 벌과 그곳의 이름표(기계 공통은 빈 글).
 const homeName = (settings: Settings, kind: TableKind, view: string) =>
@@ -248,11 +310,12 @@ export function screenSettings(settings: Settings, view: string, edit: Edit): Se
 
 // 표의 상태. dirty: 저장 전 변경이 있다. conflict: 고치던 자기 자리가 서버에서 바뀌었다(그 표만 — 변경안은 지우지 않는다).
 // catching: 이 화면이 한 쓰기의 응답보다 옛 설정을 들고 있다(다시 읽는 중). 이 동안에는 저장 본문을 만들지 않는다.
-export function tableStatus(settings: Settings, view: string, edit: Edit, kind: TableKind) {
+// unsure(followView): 보던 프리셋이 그 사이 지워졌다 다시 생겼는지 모른다 — 아래 표의 변경안을 충돌과 같은 길로 막는다.
+export function tableStatus(settings: Settings, view: string, edit: Edit, kind: TableKind, unsure: boolean) {
   const draft = edit[kind], dirty = draft !== null && dirtyOf(draft, kind);
-  const conflict = draft !== null && dirty && !pendingOf(settings, kind, view, draft)
+  const changed = draft !== null && dirty && !pendingOf(settings, kind, view, draft)
     && tableStamp(homeIn(settings, kind, view), kind) !== draft.base;
-  return { dirty, conflict, catching: settings.revision < edit.floor };
+  return { dirty, conflict: changed || (kind === 'preset' && dirty && unsure), catching: settings.revision < edit.floor };
 }
 
 // 변경안 조작(stagePreset·clearPreset)이나 되돌리기 채우기를 화면 한 벌에 건 결과(after)에서, 자기 자리가 달라진 표의 한 벌을
@@ -267,6 +330,7 @@ export function takeScreen(
     const old = liveDraft(settings, view, edit, kind);
     next[kind] = {
       home, base: old?.base ?? tableStamp(homeIn(settings, kind, view), kind), on: homeName(settings, kind, view),
+      since: old?.since ?? settings.revision,
       ...(old?.held ? { held: old.held } : {}), reverts: [...(old?.reverts ?? []), ...(event ? [event] : [])],
     };
     touched.push(kind);
@@ -277,7 +341,9 @@ export function takeScreen(
 export function savedEdit(edit: Edit, kind: TableKind, revision: number): Edit {
   const draft = edit[kind];
   return { ...edit, floor: Math.max(edit.floor, revision),
-    [kind]: draft && { ...draft, base: tableStamp(draft.home, kind), held: revision, reverts: [] } };
+    [kind]: draft && {
+      ...draft, base: tableStamp(draft.home, kind), held: revision, since: Math.max(draft.since, revision), reverts: [],
+    } };
 }
 // 바꾸기 창에서 새 모델을 등록했다: 설정 버전만 올랐다.
 export const raiseFloor = (edit: Edit, revision: number): Edit => ({ ...edit, floor: Math.max(edit.floor, revision) });
@@ -296,11 +362,11 @@ export type TableSave =
 //   그 프리셋에 저장된 값 그대로다(활성 프리셋 값도, 위 표의 변경안도 아니다).
 // 버전은 지금 읽은 설정의 버전이다. 이 화면이 방금 한 쓰기를 아직 다시 읽지 못했으면(catching-up) 만들지 않는다: 옛 설정으로 만든
 // 본문은 서버가 새 버전으로 받아 주면서 방금 저장한 다른 표의 값을 옛 값으로 되돌린다(machine 없는 설정 — 두 표가 한 프리셋에 쓴다).
-// 고치던 자기 자리가 서버에서 바뀌었으면(conflict) 만들지 않는다.
+// 고치던 자기 자리가 서버에서 바뀌었거나 보던 프리셋이 그대로인지 모르면(conflict) 만들지 않는다.
 export function tableSave(
-  settings: Settings, view: string, edit: Edit, kind: TableKind, reason: string, runnerSlots: unknown,
+  settings: Settings, view: string, edit: Edit, kind: TableKind, reason: string, runnerSlots: unknown, unsure: boolean,
 ): TableSave {
-  const status = tableStatus(settings, view, edit, kind);
+  const status = tableStatus(settings, view, edit, kind, unsure);
   if (status.catching) return { ok: false, code: 'catching-up' };
   if (status.conflict) return { ok: false, code: 'conflict' };
   const home = tableHome(settings, view, edit, kind);
