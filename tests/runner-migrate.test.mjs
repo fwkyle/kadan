@@ -159,7 +159,7 @@ test('M3 감시기 확인: 지금 살아 있는 감시기(PID·시작 시각)의
 test('M4 대시보드 확인: 살아 있는 대시보드의 요약 응답 runtime.runnerSlots가 이주에 필요한 단계(3) 이상이어야 통과한다', async () => {
   const {MIGRATE_DASHBOARD_LEVEL, RUNNER_SLOTS_LEVEL} = await import('../src/runner-slots.mjs');
   assert.equal(MIGRATE_DASHBOARD_LEVEL, 3);
-  assert.equal(RUNNER_SLOTS_LEVEL, 2, '이 PR은 지금 코드의 단계를 올리지 않는다(화면 저장 PR이 3으로 올린다)');
+  assert.ok(RUNNER_SLOTS_LEVEL >= MIGRATE_DASHBOARD_LEVEL, '지금 코드의 단계가 이주 조건 이상이다(지금 코드로 띄운 대시보드는 이주를 통과한다)');
   const check = read => {
     const home = homeWith(opsShaped(), 'kadan-migrate-');
     let reads = 0;
@@ -173,7 +173,7 @@ test('M4 대시보드 확인: 살아 있는 대시보드의 요약 응답 runtim
     assert.equal(pass.write.error, undefined);
     assert.equal(fileJson(pass.home).revision, REVISION + 1);
   }
-  // (나) 단계 미달·칸 없음·숫자 단계가 아닌 값 → 거절. 지금 main(단계 2)으로 뜬 대시보드는 거절되는 것이 맞다.
+  // (나) 단계 미달·칸 없음·숫자 단계가 아닌 값 → 거절. 단계 2(3b 이전 코드) 대시보드는 거절되는 것이 맞다.
   for (const runtime of [{runnerSlots: 2}, {runnerSlots: 1}, {}, {runnerSlots: '3'}, {runnerSlots: true}, null]) {
     const low = check(() => ({runtime}));
     assert.equal(low.dry.ok, false, JSON.stringify(runtime));
@@ -568,7 +568,7 @@ test('N1 대시보드 확인은 카단 세션 유무와 무관하게 설정 포�
   const servers = [];
   const up = async mode => { const server = await fakeDashboard(mode); servers.push(server); return server; };
   try {
-    // (가) 세션은 없는데 설정 포트에 단계 2 대시보드가 떠 있다(카단 세션 밖에서 단독으로 띄운 옛 대시보드) → 거절.
+    // (가) 세션은 없는데 설정 포트에 단계 2(3b 이전 코드) 대시보드가 떠 있다(카단 세션 밖에서 단독으로 띄운 옛 대시보드) → 거절.
     for (const session of [false, true]) {
       const low = at((await up(2)).port, session);
       assert.equal(low.dry.ok, false, `세션 ${session}`);
