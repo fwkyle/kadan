@@ -312,7 +312,7 @@ export const COMMANDS = {
 // 옛 명령 이름 → 정식 이름. main()이 맨 앞에서 한 번만 바꾸므로 그 뒤의 파서·창 안내·Autopilot 거절·도움말·
 // 쓰기 검사는 정식 이름만 본다. 옛 이름은 떠 있는 세션·스크립트가 부르므로 지우지 않는다.
 // 옛 `send`는 mail·dispatch로 갈라지는 처리기라 1:1 이름 바꾸기가 아니어서 COMMANDS에 남는다.
-export const LEGACY_ALIASES = {adopt: 'promote', handover: 'swap', wall: 'dashboard', reopen: 'wake', advise: 'senior'};
+export const LEGACY_ALIASES = Object.freeze({adopt: 'promote', handover: 'swap', wall: 'dashboard', reopen: 'wake', advise: 'senior'});
 
 // 창을 고르거나 여는 명령(start·super·attach·restart·wake·restore·swap·promote·up·init·senior의 로티 탭). 물려받은 none을 바꿨다는 안내는 여기서만 낸다.
 // 환경을 기계 설정으로 채우는 일 자체는 모든 명령에서 한다(로티를 부르는 하위 경로가 같은 값을 읽는다). 손상 설정 경고도 모든 명령에서 낸다.
@@ -326,9 +326,9 @@ export function adoptWindowForCommand(command, env, home, {socket, warn} = {}) {
 
 const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,window:WINDOW_USAGE,trash:TRASH_USAGE,stop:STOP_USAGE,restart:RESTART_USAGE,wake:WAKE_USAGE,sleep:SLEEP_USAGE};
 
-export function main(argv) {
+export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
   const [typed, ...rest] = argv;
-  const command = Object.hasOwn(LEGACY_ALIASES, typed) ? LEGACY_ALIASES[typed] : typed;
+  const command = Object.hasOwn(aliases, typed) ? aliases[typed] : typed;
   const fn = COMMANDS[command];
   if (!command || command === "--help") {
     console.log(formatShortHelp());

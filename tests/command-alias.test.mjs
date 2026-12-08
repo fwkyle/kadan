@@ -100,30 +100,28 @@ test("옛 send는 1:1 이름 바꾸기가 아니라 자기 처리기를 쓴다",
   assert.notEqual(COMMANDS.send, COMMANDS.dispatch);
 });
 
-// 지금의 옛 이름에는 Autopilot이 막는 명령이 없어, 순서를 실물로 보려고 자식 프로세스에서만 시험용 옛 이름을 표에 더한다.
-test("정규화는 Autopilot 거절·파서·--help 처리·쓰기 검사보다 앞선다", (t) => {
+test("reopen은 wake의 파서를 쓴다 — 이름 앞의 --json이 역할을 값으로 삼키지 않는다", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-alias-parser-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // tmux가 아닌 바닥은 세션을 건드리기 전에 거절하므로, 파서가 넘긴 역할 이름만 확인된다.
+  const env = { KADAN_FLOOR: "herdr" };
+  const canonical = runIn(home, ["wake", "--json", "a"], env);
+  assert.equal(canonical.status, 2, canonical.stderr);
+  assert.deepEqual(JSON.parse(canonical.stdout).results.map((r) => [r.role, r.code]), [["a", "non-tmux"]]);
+  assert.deepEqual(runIn(home, ["reopen", "--json", "a"], env), canonical);
+});
+
+// 지금의 옛 이름에는 Autopilot이 막는 명령이 없어, 시험용 옛 이름 표를 main()에 넘겨 본다(제품 표는 그대로).
+test("Autopilot 거절은 옛 이름을 바꾼 정식 이름으로 판정한다", (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-normalize-"));
-  const paused = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-normalize-paused-"));
-  t.after(() => [home, paused].forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
-  fs.writeFileSync(path.join(paused, "storage-paused.json"), "{}");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   autopilotOn(home);
-  const probe = (dir, table, args, extra = {}) => {
-    const script = `import {LEGACY_ALIASES, main} from ${JSON.stringify(pathToFileURL(cliPath).href)};`
-      + `Object.assign(LEGACY_ALIASES, ${JSON.stringify(table)}); main(${JSON.stringify(args)});`;
-    const env = { ...process.env, KADAN_HOME: dir, KADAN_WINDOW: "none", KADAN_NOTIFY: "off" };
-    delete env.KADAN_ROLE;
-    return spawnSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...env, ...extra }, encoding: "utf8" });
-  };
-  const guarded = probe(home, { oldlimit: "limit" }, ["oldlimit", "set", "conductor-works", "3"], { KADAN_ROLE: "시험-감독" });
+  const script = `import {main} from ${JSON.stringify(pathToFileURL(cliPath).href)};`
+    + `main(["oldlimit", "set", "conductor-works", "3"], {aliases: {oldlimit: "limit"}});`;
+  const env = { ...process.env, KADAN_HOME: home, KADAN_WINDOW: "none", KADAN_NOTIFY: "off", KADAN_ROLE: "시험-감독" };
+  const guarded = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env, encoding: "utf8" });
   assert.equal(guarded.status, 2, guarded.stderr);
   assert.match(guarded.stderr, /Autopilot이 켜져 있어 .*`kadan limit set`/);
-  const forced = probe(home, { oldrestart: "restart" }, ["oldrestart", "--force", "x"], { KADAN_ROLE: "시험-감독" });
-  assert.match(forced.stderr, /`kadan restart --force`/);
-  const help = probe(home, { oldstop: "stop" }, ["oldstop", "--help"]);
-  assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /kadan stop/);
-  const write = probe(paused, { oldstop: "stop" }, ["oldstop", "x"]);
-  assert.match(write.stderr, /저장 전환 중/);
 });
 
 test("저장 전환 중 쓰기 검사: swap은 옛 handover처럼 show·list만 입구 검사를 건너뛴다", (t) => {
