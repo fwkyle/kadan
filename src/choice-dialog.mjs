@@ -58,10 +58,40 @@ const optionColumn = (line) => { const mark = MARK.exec(line); return mark && ma
 const PROMPT_LINE = /^\s*[❯›>]/u;
 // 선택 창 바닥 줄 바로 아래에 붙은 Claude 세션 제목 가로선(최대 1줄)만 떼어 낸다.
 const stripTrailingTitleRule = (rows) => (rows.length > 0 && isClaudeTitleRule(rows.at(-1)) ? rows.slice(0, -1) : rows);
+// 좁은 창에서는 계정 창의 `Copy to …`·4번째 줄이 다음 줄로 접힌다(2026-12-08 실측, 폭 80). 접힌 줄을 앞 선택지에 공백 하나로 이어 붙여 읽는다.
+// 이어 붙이기는 아주 좁다: 세 번째 선택지부터(Exit·Change login은 짧아 접히지 않는다), ❯가 없고, 새 선택지 머리말(WRAP_START)로
+// 시작하지 않는 줄이어야 하고, 한 선택지에 최대 2줄까지다. 이은 글이 이 창의 두 계정으로 쓴 줄과 줄 전체로 같을 때만 인정하고
+// 아니면 줄을 그대로 둔다(모르는 줄 — 누르지 않는다). pair가 null이면(확인 창) 이어 붙이지 않는다.
+// 반환: { options: 선택지 글자(선택지 단위), marked: ❯가 있는 선택지 번호, wrapped: 이어 붙인 선택지가 있는가 }.
+const WRAP_START = /^(?:Copy to|Continue, and don't ask again for)(?:\s|$)/u;
+const WRAP_MAX_APPENDED = 2;
+function joinWrapped(optionRows, pair) {
+  const groups = [];
+  for (const line of optionRows) {
+    const text = optionText(line), mark = /^\s*❯\s/u.test(line), last = groups.at(-1);
+    const wraps = pair && last && groups.length >= 3 && !mark && !WRAP_START.test(text)
+      && last.parts.length <= WRAP_MAX_APPENDED;
+    if (wraps) last.parts.push(text);
+    else groups.push({ parts: [text], mark });
+  }
+  const options = [];
+  let marked = -1, wrapped = false;
+  for (const { parts, mark } of groups) {
+    const joined = parts.join(" ");
+    const known = parts.length > 1
+      && (joined === rememberLine(pair.from, pair.to) || joined === `Copy to ${pair.to} and continue`);
+    if (mark) marked = options.length;
+    options.push(...(parts.length > 1 && !known ? parts : [joined]));
+    wrapped ||= known;
+  }
+  return { options, marked, wrapped };
+}
+
 // rows[first]에서 시작해 글자 칸이 같은 줄까지가 선택 목록이고 그 아래가 바닥 줄이다. ❯ 표시가 정확히 하나가 아니거나
 // 바닥 줄이 2줄을 넘거나 바닥 줄 자리에 ❯ 줄(다시 나온 입력창·입력 에코)이 있으면 null이다.
 // 이 읽기는 알리고 막는 쪽(넓은 판정)의 것이다. 키를 누르는 쪽은 아래 wholeBlockKnown(덩어리 전체 일치)이 따로 정한다.
-function optionBlock(rows, first) {
+// pair({ from, to })가 있으면(계정 창) 접힌 선택지를 joinWrapped로 이어 선택지 단위로 돌려준다(options·marked가 선택지 번호다).
+function optionBlock(rows, first, pair = null) {
   const start = optionColumn(rows[first]);
   let end = first;
   while (end + 1 < rows.length && !isClaudeTitleRule(rows[end + 1]) && optionColumn(rows[end + 1]) === start) end++;
@@ -69,7 +99,8 @@ function optionBlock(rows, first) {
   if (footer.length > DIALOG_FOOTER_LINES || footer.some((line) => PROMPT_LINE.test(line))) return null;
   const marks = optionRows.map((line, i) => (/^\s*❯\s/u.test(line) ? i : -1)).filter((i) => i >= 0);
   if (marks.length !== 1) return null;
-  return { options: optionRows.map(optionText), marked: marks[0] };
+  if (pair) return joinWrapped(optionRows, pair);
+  return { options: optionRows.map(optionText), marked: marks[0], wrapped: false };
 }
 const DIALOG_FOOTER_LINES = 2;
 
@@ -98,31 +129,40 @@ function rememberBody(text) {
   return hit ? { from: hit[1], to: hit[2] } : null;
 }
 const flatText = (rows) => rows.map((line) => line.trim()).join(" ").replace(/[‘’]/gu, "'").replace(/\s+/gu, " ").trim();
-function wholeBlockKnown(lines, title, kind, knownBody) {
+// titleRows: 제목이 접혀 둘째 줄까지 차지하면 2(확인 창만, accountCopyConfirm이 정한다).
+function wholeBlockKnown(lines, title, kind, knownBody, titleRows = 1) {
   if (!dialogHead(lines, title)) return false;
-  const rows = lines.slice(title + 1).filter((line) => line.trim() !== "" && !HRULE.test(line));
-  let at = 0;
+  const rows = lines.slice(title + titleRows).filter((line) => line.trim() !== "" && !HRULE.test(line));
+  let at = 0, pair = null;
   if (kind === "account") {
-    if (!ACCOUNT_STARTED.test(rows[0]?.trim() ?? "") || !ACCOUNT_NOW.test(rows[1]?.trim() ?? "")) return false;
+    const started = ACCOUNT_STARTED.exec(rows[0]?.trim() ?? ""), now = ACCOUNT_NOW.exec(rows[1]?.trim() ?? "");
+    if (!started || !now) return false;
+    pair = { from: started[1].trim(), to: now[2].trim() };
     at = 2;
   }
+  // 계정 창은 접힐 수 있는 선택지의 첫 줄(`Copy to`·`Continue, and don't ask again for` 머리말)도 선택지 줄로 모은다. 글자가
+  // 정확한지는 아래 joinWrapped 결과로 본다.
   const isOption = (line) => {
     const text = optionText(line);
     return kind === "account"
-      ? text === ACCOUNT_EXIT || text === ACCOUNT_CHANGE || ACCOUNT_COPY.test(text) || ACCOUNT_REMEMBER.test(text)
+      ? text === ACCOUNT_EXIT || text === ACCOUNT_CHANGE || WRAP_START.test(text)
       : COPY_CONFIRM_OPTIONS.includes(text);
   };
   const body = [];
   while (at < rows.length && !isOption(rows[at])) body.push(rows[at++]);
   if (kind === "account" ? body.length > 0 : !knownBody(flatText(body))) return false;
   const options = [];
-  while (at < rows.length && isOption(rows[at])) options.push(rows[at++]);
+  // 접힌 줄: 첫 선택지와 같은 칸에서 시작하고 ❯·바닥 줄·세션 제목 가로선이 아닌 줄(이어 붙여도 되는지는 joinWrapped가 정한다).
+  const column = at < rows.length ? optionColumn(rows[at]) : -1;
+  const folded = (line) => kind === "account" && options.length >= 3 && optionColumn(line) === column
+    && !/^\s*❯\s/u.test(line) && !isClaudeTitleRule(line) && !knownFooter(line);
+  while (at < rows.length && (isOption(rows[at]) || folded(rows[at]))) options.push(rows[at++]);
   // 선택 창 맨 아래 바닥 줄(1줄 이상) 뒤에 붙는 Claude 세션 제목 가로선(1줄)만 아는 크롬 줄로 허용한다.
   // 바닥 줄 없이 제목 가로선만 단독으로 붙은 비정상 화면은 거절한다.
   const tail = rows.slice(at);
   const footer = tail.length >= 2 && isClaudeTitleRule(tail.at(-1)) ? tail.slice(0, -1) : tail;
   if (footer.length > DIALOG_FOOTER_LINES || !footer.every(knownFooter)) return false;
-  const texts = options.map(optionText);
+  const texts = kind === "account" ? joinWrapped(options, pair).options : options.map(optionText);
   if (kind === "account") {
     if (texts.length !== 3 && !(texts.length === 4 && ACCOUNT_REMEMBER.test(texts[3]))) return false;
     if (texts[0] !== ACCOUNT_EXIT || texts[1] !== ACCOUNT_CHANGE || !ACCOUNT_COPY.test(texts[2])) return false;
@@ -175,18 +215,18 @@ export function accountSwitchDialog(screen) {
   const started = ACCOUNT_STARTED.exec(rows[0]?.trim() ?? "");
   const now = ACCOUNT_NOW.exec(rows[1]?.trim() ?? "");
   if (!started || !now) return null;
+  const from = started[1].trim(), to = now[2].trim();
   const first = rows.findIndex((line, i) => i > 1 && optionText(line) === ACCOUNT_EXIT);
-  const block = first < 0 ? null : optionBlock(rows, first);
+  const block = first < 0 ? null : optionBlock(rows, first, { from, to });
   if (!block || block.options.length > ACCOUNT_OPTION_LINES) return null;
   const { options, marked } = block;
   const copies = options.map((text, index) => ({ index, account: ACCOUNT_COPY.exec(text)?.[1] ?? null })).filter((c) => c.account);
-  const from = started[1].trim(), to = now[2].trim();
   const rememberAt = options.findIndex((text) => ACCOUNT_REMEMBER.test(text));
   const shape = wholeBlockKnown(lines, title, "account");
   const rememberMismatch = shape && rememberAt >= 0 && options[rememberAt] !== rememberLine(from, to);
   return {
     differsBy: ACCOUNT_TITLE.exec(lines[title].trim())[1], started: from, nowLabel: now[1], now: to,
-    options, marked, copy: copies.length === 1 ? copies[0] : null,
+    options, marked, wrapped: block.wrapped, copy: copies.length === 1 ? copies[0] : null,
     remember: rememberAt < 0 ? null : { index: rememberAt }, rememberMismatch, strict: shape && !rememberMismatch,
     fingerprint: digest([lines[title].trim(), started[1].trim(), now[1], now[2].trim(), ...options].join("\n")),
   };
@@ -206,22 +246,34 @@ export function accountSwitchDialog(screen) {
 const COPY_CONFIRM_TITLE = /^Copy this session to (\S.*)\?$/u;
 const REMEMBER_CONFIRM_TITLE = /^Continue this session as (\S.*)\?$/u;
 const isConfirmTitle = (line) => COPY_CONFIRM_TITLE.test(line.trim()) || REMEMBER_CONFIRM_TITLE.test(line.trim());
+// 제목이 폭 때문에 둘째 줄로 접힐 수 있다: 첫 줄은 제목 머리말(`Copy this session to`·`Continue this session as`)로 시작하고,
+// 바로 아래 줄(빈 줄 아님)이 같은 들여쓰기이며, 둘을 공백 하나로 이은 글이 제목 꼴과 줄 전체로 맞을 때만 제목이다. 반환: 제목 글 또는 null.
+const CONFIRM_TITLE_HEADS = ["Copy this session to", "Continue this session as"];
+function foldedConfirmTitle(lines, at) {
+  const first = lines[at]?.trim() ?? "", next = lines[at + 1];
+  if (!CONFIRM_TITLE_HEADS.some((head) => first.startsWith(head)) || isConfirmTitle(first)) return null;
+  if (next === undefined || next.trim() === "" || indentOf(next) !== indentOf(lines[at])) return null;
+  const joined = `${first} ${next.trim()}`;
+  return isConfirmTitle(joined) ? joined : null;
+}
 const COPY_CONFIRM_OPTIONS = ["Continue", "Go Back"];
 export function accountCopyConfirm(screen) {
   const lines = screenLines(screen);
-  const title = lines.findLastIndex(isConfirmTitle);
+  const title = lines.findLastIndex((line, at) => isConfirmTitle(line) || foldedConfirmTitle(lines, at) !== null);
   if (title < 0 || insideFence(lines, title)) return null;
-  const rows = stripTrailingTitleRule(lines.slice(title + 1).filter((line) => line.trim() !== ""));
+  const folded = foldedConfirmTitle(lines, title);
+  const titleText = folded ?? lines[title].trim(), titleRows = folded === null ? 1 : 2;
+  const rows = stripTrailingTitleRule(lines.slice(title + titleRows).filter((line) => line.trim() !== ""));
   if (rows.some((line) => FENCE.test(line) || WORKING.test(line) || TRANSCRIPT_HEAD.test(line))) return null;
   const first = rows.findIndex((line) => COPY_CONFIRM_OPTIONS.includes(optionText(line)));
   const block = first < 0 ? null : optionBlock(rows, first);
   if (!block || block.options.length !== 2 || !COPY_CONFIRM_OPTIONS.every((text) => block.options.includes(text))) return null;
-  const copyTitle = COPY_CONFIRM_TITLE.exec(lines[title].trim());
+  const copyTitle = COPY_CONFIRM_TITLE.exec(titleText);
   let approval = null;
   const knownBody = copyTitle ? (text) => COPY_BODIES.includes(text) : (text) => Boolean(approval = rememberBody(text));
-  const strict = wholeBlockKnown(lines, title, "confirm", knownBody);
-  const account = (copyTitle ?? REMEMBER_CONFIRM_TITLE.exec(lines[title].trim()))[1].trim();
-  return { account, options: block.options, marked: block.marked, strict,
+  const strict = wholeBlockKnown(lines, title, "confirm", knownBody, titleRows);
+  const account = (copyTitle ?? REMEMBER_CONFIRM_TITLE.exec(titleText))[1].trim();
+  return { account, options: block.options, marked: block.marked, strict, ...(titleRows === 2 ? { wrapped: true } : {}),
     ...(copyTitle ? {} : { kind: "remember", approval: strict ? approval : null }) };
 }
 export const confirmKind = (confirm) => confirm.kind ?? "copy";
@@ -261,8 +313,11 @@ function shapeOf(line) {
 export function dialogSample(screen) {
   const lines = screenLines(screen);
   // 4번째 선택지의 확인 창은 본문 문장에 계정이 적혀 있어(줄이 접히면 가릴 수 없다) 글자를 남기지 않는 쪽으로 보낸다.
-  const confirm = accountCopyConfirm(screen);
-  if (accountSwitchDialog(screen)?.strict || (confirm?.strict && confirmKind(confirm) === "copy")) {
+  // 접힌 줄이 이어 붙은 창(wrapped)은 접힌 조각에 계정 글자가 나뉘어 있어 고정 문구로 못 바꾼다 — 글자를 지운 모양만 남긴다.
+  const confirm = accountCopyConfirm(screen), account = accountSwitchDialog(screen);
+  const plainStrict = (account?.strict && !account.wrapped)
+    || (confirm?.strict && !confirm.wrapped && confirmKind(confirm) === "copy");
+  if (plainStrict) {
     // strict 덩어리의 줄은 모두 아는 종류다. 아는 문구는 고정 글자로 그리고(계정·값 자리는 `<계정>` — 메일 주소 꼴이 아닌 계정 이름도 남기지 않는다),
     // 그 밖의 줄은 화이트리스트로 대조한 본문 문장의 조각뿐이라 그대로 둔다.
     const title = lines.findLastIndex((line) => ACCOUNT_TITLE.test(line.trim()) || COPY_CONFIRM_TITLE.test(line.trim()));

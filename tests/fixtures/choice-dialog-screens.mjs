@@ -5,11 +5,16 @@ const RULE = "─".repeat(80);
 export const STARTED = "<계정A>", NOW = "<계정B>";
 
 // 계정 창 본체. marked: ❯가 있는 선택지 번호. footer: 바닥 줄(줄 배열). copyTo: Copy 줄에 적힌 계정.
+// folds: { 선택지 번호: [줄, …] } — 좁은 창에서 접힌 선택지(2026-12-08 실측, 폭 80). 첫 줄에만 ❯가 오고 다음 줄은 foldIndent로 들여 쓴다.
 export function accountDialog({ marked = 0, footer = ["", " Not answered yet · ↓ after a second"], started = STARTED, now = NOW,
-  copyTo = now, options = null, title = "This session belongs to another account", nowLine = `  Logged in as  ${now}` } = {}) {
+  copyTo = now, options = null, title = "This session belongs to another account", nowLine = `  Logged in as  ${now}`,
+  folds = {}, foldIndent = "    " } = {}) {
   const labels = options ?? ["Exit Claude Code", "Change login", `Copy to ${copyTo} and continue`];
-  return [RULE, `  ${title}`, "", `  Started as    ${started}`, nowLine, "",
-    ...labels.map((label, i) => `  ${i === marked ? "❯" : " "} ${label}`), "", ...footer].join("\n");
+  const optionLines = labels.flatMap((label, i) => {
+    const [head, ...rest] = folds[i] ?? [label];
+    return [`  ${i === marked ? "❯" : " "} ${head}`, ...rest.map((part) => `${foldIndent}${part}`)];
+  });
+  return [RULE, `  ${title}`, "", `  Started as    ${started}`, nowLine, "", ...optionLines, "", ...footer].join("\n");
 }
 
 // 변형 A: 입력창 위에 nudge 우편이 들어간 채(입력 에코) 그 아래 선택 창. 바닥 줄은 글을 버린 뒤의 `Not answered yet`.

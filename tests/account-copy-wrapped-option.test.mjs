@@ -1,0 +1,283 @@
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {autoCopyAccount} from '../src/account-copy.mjs';
+import {accountCopyConfirm, accountSwitchDialog, choiceDialog, dialogSample} from '../src/choice-dialog.mjs';
+import * as S from './fixtures/choice-dialog-screens.mjs';
+
+// 좁은 창(폭 80)에서 계정 창의 `Copy to …`·4번째 줄이 다음 줄로 접힌 화면 (2026-12-08 실측). 계정은 가짜다.
+// 접힌 줄은 이어 붙여 읽되, 이은 글이 창의 두 계정으로 쓴 줄과 줄 전체로 같을 때만 누른다. 기대값 W1~W12는 카드 표의 ID.
+const HOME = process.env.KADAN_HOME;
+const COPY = `Copy to ${S.NOW} and continue`;
+const REMEMBER = S.rememberOption();
+const FOUR = S.accountOptions4();
+const HEAD = "Continue, and don't ask again for";
+const REMEMBER_FOLD = [`${HEAD} ${S.STARTED} →`, S.NOW];
+const COPY_FOLD = ['Copy to', `${S.NOW} and continue`];
+const IDLE = '⏺ 이어서 진행합니다.\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on';
+
+// 확인 창을 좁은 폭으로 접는다: title 제목을 둘째 줄로, body 본문 문장을 여러 줄로.
+const foldConfirm = (text, {title = false, body = false} = {}) => {
+  let out = text;
+  if (title) out = out.replace(/^(  (?:Continue this session as|Copy this session to)) (.*\?)$/mu, '$1\n  $2');
+  if (body) {
+    out = out.replace('shares its history, including', 'shares its history,\n  including');
+    out = out.replace('read, with', 'read,\n  with');
+  }
+  return out;
+};
+
+// 가짜 Claude: 계정 창(접힌 선택지) → 선택지에서 Enter → 그 선택의 확인 창 → Continue에서 Enter → 입력창.
+function claude({options = FOUR, marked = 3, folds = {3: REMEMBER_FOLD}, foldIndent, started = S.STARTED, now = S.NOW,
+  confirmFold = {}, confirm = {}, onKey = null, render = null} = {}) {
+  const p = {stage: 'account', options, marked, confirmMarked: 1, kind: null, keys: [], entered: [], started, now};
+  const screen = () => {
+    if (p.stage === 'account') {
+      const text = S.accountDialog({options: p.options, marked: p.marked, started: p.started, now: p.now,
+        folds, foldIndent});
+      return render ? render(text) : text;
+    }
+    if (p.stage === 'confirm') {
+      const text = p.kind === 'remember'
+        ? S.rememberConfirm({marked: p.confirmMarked, account: p.now, from: p.started, to: p.now, ...confirm})
+        : S.copyConfirm({marked: p.confirmMarked, account: p.now});
+      return foldConfirm(text, confirmFold);
+    }
+    return IDLE;
+  };
+  const press = name => {
+    p.keys.push(name);
+    const list = p.stage === 'account' ? p.options : ['Continue', 'Go Back'];
+    const at = p.stage === 'account' ? 'marked' : 'confirmMarked';
+    if (name === 'Down') p[at] = Math.min(list.length - 1, p[at] + 1);
+    else if (name === 'Up') p[at] = Math.max(0, p[at] - 1);
+    else {
+      p.entered.push(list[p[at]]);
+      if (p.stage === 'account') {
+        p.kind = list[p[at]].startsWith('Continue, ') ? 'remember' : 'copy';
+        p.stage = 'confirm';
+      } else p.stage = 'done';
+    }
+    onKey?.(p, name);
+  };
+  const deps = {home: HOME, read: () => screen(), sleep: async () => {}, now: () => 0, armMs: 0, settleMs: 0,
+    paneLive: () => true, key: (name, verify) => { verify(); press(name); }};
+  return Object.assign(p, {screen, deps});
+}
+const run = (pane, extra = {}) => autoCopyAccount({...pane.deps, ...extra});
+const blocked = async (pane, reason = 'footer-unknown', choice = 'remember') => {
+  const result = await run(pane, {choice});
+  assert.deepEqual([result.result, result.reason, result.keys, pane.keys], ['skipped', reason, [], []]);
+};
+// 선택지 줄 수·들여쓰기가 어긋나 계정 창 모양 자체가 안 읽히는 화면: 누르지 않고(키 0개) 그 주기에 알린다(원칙 E의 shape-unknown).
+const notRead = async (pane, choice = 'remember') => {
+  const result = await run(pane, {choice});
+  assert.equal(result.result === 'accepted', false);
+  assert.deepEqual([result.keys, pane.keys], [[], []]);
+  assert.ok(['footer-unknown', 'shape-unknown'].includes(result.reason), result.reason);
+};
+
+test('판독: 접힌 4번째·Copy 줄을 선택지 한 개로 읽는다 — 넓은 폭 화면과 같은 선택지·지문, 번호는 선택지 단위', () => {
+  const wide = accountSwitchDialog(S.accountDialog({options: FOUR, marked: 3}));
+  for (const marked of [0, 1, 2, 3]) {
+    const folds = {2: COPY_FOLD, 3: REMEMBER_FOLD};
+    const folded = accountSwitchDialog(S.accountDialog({options: FOUR, marked, folds}));
+    assert.deepEqual([folded.strict, folded.wrapped, folded.marked, folded.options, folded.remember, folded.copy.index],
+      [true, true, marked, FOUR, {index: 3}, 2]);
+    assert.equal(folded.fingerprint, accountSwitchDialog(S.accountDialog({options: FOUR, marked})).fingerprint);
+  }
+  assert.equal(wide.wrapped, false);
+});
+
+test('W1 실측 80칸: 4번째가 `… →` / `<to>`로 접힘, 커서 4번째 → strict, Enter만으로 accepted/remember-continue', async () => {
+  const pane = claude();
+  assert.equal(accountSwitchDialog(pane.screen()).strict, true);
+  const result = await run(pane);
+  assert.deepEqual([result.result, result.reason, result.keys],
+    ['accepted', 'remember-continue', ['Enter', 'Up', 'Enter']]);
+  assert.deepEqual(pane.entered, [REMEMBER, 'Continue']);
+});
+
+test('W2 W1과 같되 커서 Exit → 화면 줄이 아니라 선택지 단위로 아래 3번 → 4번째', async () => {
+  const pane = claude({marked: 0});
+  assert.equal(pane.screen().split('\n').filter(line => /^ {4}\S|^ {2}[❯ ] \S/u.test(line)).length, 5);
+  const result = await run(pane);
+  assert.deepEqual([result.result, result.keys], ['accepted', ['Down', 'Down', 'Down', 'Enter', 'Up', 'Enter']]);
+  assert.deepEqual(pane.entered, [REMEMBER, 'Continue']);
+});
+
+test('W3 Copy 줄이 `Copy to` / `<주소> and continue`로 접힘 → 선택지 3개 창과 4개 창 모두 Copy를 고른다', async () => {
+  const three = claude({options: ['Exit Claude Code', 'Change login', COPY], marked: 0, folds: {2: COPY_FOLD}});
+  const first = await run(three);
+  assert.deepEqual([first.result, first.reason, first.keys],
+    ['accepted', 'copy-continue', ['Down', 'Down', 'Enter', 'Up', 'Enter']]);
+  assert.deepEqual(three.entered, [COPY, 'Continue']);
+  for (const marked of [0, 3]) {
+    const four = claude({marked, folds: {2: COPY_FOLD, 3: REMEMBER_FOLD}});
+    const second = await run(four, {choice: 'copy'});
+    assert.deepEqual([second.result, second.reason], ['accepted', 'copy-continue'], String(marked));
+    assert.deepEqual(four.entered, [COPY, 'Continue']);
+  }
+});
+
+test('W4 이어 붙인 줄의 계정(from·to·Copy 계정)이 창과 다르면 키 0개 — 4번째는 footer-unknown, 안 접힌 줄은 기존 이유', async () => {
+  const folds = [
+    {options: S.accountOptions4({from: '<계정C>'}), folds: {3: [`${HEAD} <계정C> →`, S.NOW]}},
+    {options: S.accountOptions4({to: '<계정C>'}), folds: {3: [`${HEAD} ${S.STARTED} →`, '<계정C>']}},
+    {options: S.accountOptions4({from: S.NOW, to: S.STARTED}), folds: {3: [`${HEAD} ${S.NOW} →`, S.STARTED]}},
+    {options: ['Exit Claude Code', 'Change login', 'Copy to <계정C> and continue'], marked: 0,
+      folds: {2: ['Copy to', '<계정C> and continue']}},
+  ];
+  for (const [i, spec] of folds.entries()) {
+    for (const choice of ['copy', 'remember']) {
+      const pane = claude({marked: 0, ...spec});
+      const dialog = accountSwitchDialog(pane.screen());
+      assert.equal(dialog.strict, false, `${i} ${choice}`);
+      await blocked(pane, 'footer-unknown', choice);
+    }
+  }
+  // 같은 어긋남이 한 줄이면 지금처럼 continue-account-mismatch(안 접힌 줄은 이 변경 밖).
+  await blocked(claude({options: S.accountOptions4({to: '<계정C>'}), folds: {}}), 'continue-account-mismatch');
+});
+
+test('W5 연속 줄의 들여쓰기가 한 칸 더·덜이면 차단(footer-unknown)', async () => {
+  for (const foldIndent of ['   ', '     ', '  ', '      ']) {
+    for (const folds of [{3: REMEMBER_FOLD}, {2: COPY_FOLD}]) {
+      for (const marked of [0, 3]) {
+        const pane = claude({marked, folds, foldIndent});
+        assert.equal(accountSwitchDialog(pane.screen())?.strict ?? false, false, `${foldIndent.length} ${marked}`);
+        await notRead(pane);
+      }
+    }
+  }
+});
+
+test('W6 연속 줄이 아는 꼴이 아닌 글이면 차단 — 접힌 줄에 글이 더 붙거나, 이미 끝난 줄 뒤에 글이 오거나, 모르는 글뿐일 때', async () => {
+  const cases = {
+    '4번째 to 뒤에 글': {3: [`${HEAD} ${S.STARTED} →`, `${S.NOW} extra words`]},
+    '4번째 끝난 줄 뒤에 글': {3: [REMEMBER, 'extra words']},
+    '4번째 모르는 글': {3: [`${HEAD} ${S.STARTED} →`, 'extra words']},
+    'Copy 끝난 줄 뒤에 글': {2: [COPY, 'extra words']},
+    'Copy 뒤에 모르는 글': {2: ['Copy to', 'extra words']},
+    '4번째 머리말이 다름': {3: ['Continue, and always allow', `${S.STARTED} → ${S.NOW}`]},
+  };
+  for (const [name, folds] of Object.entries(cases)) {
+    for (const marked of [0, 3]) {
+      const pane = claude({marked, folds});
+      assert.equal(accountSwitchDialog(pane.screen()).strict, false, name);
+      await blocked(pane, 'footer-unknown');
+    }
+  }
+});
+
+test('W7 접힌 줄에 ❯ 표시가 있으면 차단 — 4번째 첫 줄에도 ❯가 있든 없든', async () => {
+  const onContinuation = text => text.replace(`    ${S.NOW}`, `  ❯ ${S.NOW}`);
+  for (const marked of [0, 3]) {
+    const pane = claude({marked, render: onContinuation});
+    assert.notEqual(pane.screen().indexOf(`❯ ${S.NOW}`), -1);
+    assert.notEqual(accountSwitchDialog(pane.screen())?.strict, true);
+    const result = await run(pane, {choice: 'remember'});
+    assert.notEqual(result.result, 'accepted', String(marked));
+    assert.deepEqual([result.keys, pane.keys], [[], []], String(marked));
+  }
+  // Copy 줄의 접힌 줄에 ❯.
+  const markCopy = text => text.replace(`    ${S.NOW} and`, `  ❯ ${S.NOW} and`);
+  const copyMark = claude({marked: 0, folds: {2: COPY_FOLD}, render: markCopy});
+  const result = await run(copyMark, {choice: 'copy'});
+  assert.notEqual(result.result, 'accepted');
+  assert.deepEqual(copyMark.keys, []);
+});
+
+test('W8 Exit·Change login 뒤에 연속 줄이 오면 차단 — 이 줄들은 이어 붙이지 않는다', async () => {
+  const cases = {
+    'Exit 뒤': {0: ['Exit Claude Code', 'more']},
+    'Change login 뒤': {1: ['Change login', 'more']},
+    'Exit 뒤 Change login 글': {0: ['Exit Claude Code', 'Change login']},
+    '4번째 접힘과 함께 Exit 뒤': {0: ['Exit Claude Code', 'more'], 3: REMEMBER_FOLD},
+  };
+  for (const [name, folds] of Object.entries(cases)) {
+    const pane = claude({marked: 3, folds});
+    assert.equal(accountSwitchDialog(pane.screen())?.strict ?? false, false, name);
+    await blocked(pane);
+  }
+});
+
+test('W9 한 선택지에 이어 붙이는 줄은 최대 2줄 — 둘은 누르고, 셋(화면 4줄)은 차단', async () => {
+  const two = claude({folds: {3: [`${HEAD} ${S.STARTED}`, '→', S.NOW]}});
+  assert.equal(accountSwitchDialog(two.screen()).strict, true);
+  assert.equal((await run(two)).result, 'accepted');
+  const threeParts = [`${HEAD} ${S.STARTED}`, '→', S.NOW.slice(0, 2), S.NOW.slice(2)];
+  const three = claude({folds: {3: threeParts}});
+  assert.equal(accountSwitchDialog(three.screen())?.strict ?? false, false);
+  await notRead(three);
+  const copyThree = claude({marked: 0, folds: {2: ['Copy to', S.NOW, 'and', 'continue']}});
+  assert.equal(accountSwitchDialog(copyThree.screen())?.strict ?? false, false);
+  await notRead(copyThree, 'copy');
+});
+
+test('W10 확인 창 제목·본문이 접혀도 같은 규칙: 아는 꼴이면 누르고 아니면 차단 — 복사 창·4번째 창 모두', async () => {
+  const specs = [['copy', 0, {2: COPY_FOLD, 3: REMEMBER_FOLD}], ['remember', 3, {3: REMEMBER_FOLD}]];
+  for (const [choice, marked, folds] of specs) {
+    for (const confirmFold of [{title: true}, {body: true}, {title: true, body: true}]) {
+      const pane = claude({marked, folds, confirmFold});
+      const result = await run(pane, {choice});
+      assert.deepEqual([result.result, result.reason], ['accepted', `${choice}-continue`],
+        `${choice} ${JSON.stringify(confirmFold)}`);
+      assert.deepEqual(pane.entered.at(-1), 'Continue');
+    }
+  }
+  // 접힌 제목은 strict이고 감시 전송도 막는다. 표본에 계정 글자가 남지 않는다.
+  const folded = foldConfirm(S.copyConfirm(), {title: true});
+  assert.deepEqual([accountCopyConfirm(folded).strict, accountCopyConfirm(folded).account], [true, S.NOW]);
+  assert.equal(choiceDialog(folded).kind, 'account');
+  assert.equal(dialogSample(folded).includes(S.NOW), false);
+  // 제목 둘째 줄 들여쓰기가 다르거나 제목 꼴이 아니면 강하지 않다(누르지 않는다).
+  assert.equal(accountCopyConfirm(folded.replace(`\n  ${S.NOW}?`, `\n     ${S.NOW}?`)), null);
+  // 둘째 줄에 글이 더 붙으면 제목의 계정이 달라진다 — 1단계의 지금 계정과 같지 않아 Continue를 누르지 않는다(아래).
+  assert.notEqual(accountCopyConfirm(folded.replace(`\n  ${S.NOW}?`, `\n  ${S.NOW} extra?`)).account, S.NOW);
+  const extraOption = folded.replace('Go Back', 'Go Back\n  Other');
+  assert.equal(accountCopyConfirm(extraOption)?.strict ?? false, false);
+  // 접힌 제목의 계정이 1단계와 다르면 Continue를 누르지 않는다.
+  const wrong = claude({marked: 0, folds: {2: COPY_FOLD, 3: REMEMBER_FOLD}, confirmFold: {title: true},
+    onKey: (p, name) => { if (name === 'Enter' && p.stage === 'confirm') p.now = '<계정C>'; }});
+  const other = await run(wrong, {choice: 'copy'});
+  assert.notEqual(other.result, 'accepted');
+  assert.equal(wrong.entered.includes('Continue'), false);
+});
+
+test('W11 키마다 다시 읽은 화면이 접힌 모양이고 그 사이 계정이 바뀌면 screen-changed — 키를 더 보내지 않는다', async () => {
+  const swapTo = claude({marked: 0, onKey: (p, name) => { if (name === 'Down') p.now = '<계정C>'; }});
+  const first = await run(swapTo);
+  assert.deepEqual([first.result, first.reason, first.keys], ['failed', 'screen-changed', ['Down']]);
+  const swapFrom = claude({marked: 0, onKey: (p, name) => { if (name === 'Down') p.started = '<계정C>'; }});
+  const second = await run(swapFrom);
+  assert.deepEqual([second.result, second.reason, second.keys, swapFrom.entered],
+    ['failed', 'screen-changed', ['Down'], []]);
+  // Enter 직전에 접힌 줄이 안 접힌 모양으로 풀려도 같은 창이다(같은 선택지·계정)이므로 누를 수 있다.
+  let width = 'narrow';
+  const unfold = text => (width === 'narrow' ? text : S.accountDialog({options: FOUR, marked: 3}));
+  const resized = claude({marked: 3, render: unfold});
+  const third = await run(resized, {sleep: async () => { width = 'wide'; }});
+  assert.equal(third.result, 'accepted');
+});
+
+test('W12 넓은 폭 기존 화면은 그대로: 같은 선택지·지문·번호, wrapped는 거짓', () => {
+  const wide = accountSwitchDialog(S.accountDialog({options: FOUR, marked: 3}));
+  assert.deepEqual([wide.strict, wide.wrapped, wide.options, wide.marked], [true, false, FOUR, 3]);
+  const three = accountSwitchDialog(S.accountDialog());
+  assert.deepEqual([three.strict, three.wrapped, three.options.length], [true, false, 3]);
+});
+
+test('표본: 접힌 줄이 이어 붙은 창은 접힌 조각에 나뉜 계정 글자를 남기지 않는다(글자를 지운 모양만)', async () => {
+  const [from, to] = ['old org', 'new org'];
+  const screen = S.accountDialog({started: from, now: to, options: S.accountOptions4({from, to}),
+    folds: {3: [`${HEAD} old org →`, 'new org']}, marked: 3});
+  const dialog = accountSwitchDialog(screen);
+  assert.equal(dialog.strict, true);
+  for (const text of [from, to, 'old', 'new']) assert.equal(dialogSample(screen).includes(text), false, text);
+  const pane = claude({started: from, now: to, options: S.accountOptions4({from, to}),
+    folds: {3: [`${HEAD} old org →`, 'new org']}});
+  const result = await run(pane);
+  assert.equal(result.result, 'accepted');
+  for (const sample of Object.values(result.screens)) assert.equal(/old|new/u.test(sample), false, sample);
+});
