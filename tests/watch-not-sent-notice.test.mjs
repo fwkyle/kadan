@@ -9,7 +9,7 @@ import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {
-  planNotSentNotices, runNotSentNotices, NOT_SENT_NOTICE_KIND, NOT_SENT_MS, assignedSince,
+  planNotSentNotices, runNotSentNotices, notSentNoticedKeys, NOT_SENT_NOTICE_KIND, NOT_SENT_MS, assignedSince,
 } from '../src/watch-not-sent-notice.mjs';
 
 const T0 = Date.parse('2026-12-08T00:00:00Z');
@@ -320,4 +320,100 @@ test('받는 감독의 세션이 꺼져 있으면 1회를 쓰지 않고, 켜진 
   const on = runNotSentNotices({...args, entries: l.entries, now: T0 + min(36),
     liveSessions: new Set(['kadan-감독-A'])});
   assert.deepEqual([on.offline, on.sent, sent.length], [0, 1, 1]);
+});
+
+test('N11: 실행을 참조만 하는 일반 우편(taskId 없음)은 발령이 아니라 경보를 가리지 않는다', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T0});
+  const {Mailbox} = await import('../src/mailbox.mjs');
+  const f = await realFixture();
+  const receipt = new Mailbox(f.home, '감독-시험').send({by: '동료-시험', message: '참고 우편', executionKey: f.out.card.key});
+  const view = f.view();
+  const mail = view.entries.find(e => e.mailId === receipt.mailId);
+  assert.deepEqual([mail.kind, mail.executionKey, mail.taskId], ['send', f.out.card.key, undefined]);
+  assert.equal(planNotSentNotices({...view, now: T0 + min(31)}).length, 1);
+  // 완료 통지·시스템 우편처럼 taskId가 있어도 발령이 아닌 send는 가리지 않고, 진짜 dispatch 행은 가린다
+  const args = {cards: [card('e1')], works: W1(), now: T0 + min(31)};
+  assert.equal(planNotSentNotices({...args, entries: [send('e1', {transport: 'mailbox'})]}).length, 1);
+  assert.equal(planNotSentNotices({...args, entries: [send('e1', {completion: true})]}).length, 1);
+  assert.equal(planNotSentNotices({...args, entries: [{kind: 'dispatch', executionKey: 'repo/e1'}]}).length, 1);
+  assert.equal(planNotSentNotices({...args, entries: [{kind: 'dispatch', taskId: 'e1'}]}).length, 0);
+});
+
+test('N12: 목록에는 살아 있으나 전송 순간 세션이 없으면 1회를 쓰지 않고, 살아난 다음 훑기에 1건', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T0});
+  const {createWatchSenders} = await import('../src/commands/watch.mjs');
+  const {guardedSend} = await import('../src/cli-guarded-send.mjs');
+  const f = await realFixture();
+  const owner = '감독-시험', session = `kadan-${owner}`;
+  f.appendLedger({kind: 'start', role: owner, session, panePid: 42, floor: 'probe'}, f.home);
+  let alive = false, pastes = 0;
+  // 실제 전송 함수(createWatchSenders → guardedSend)에 가짜 바닥을 붙인다
+  const selectedFloor = {name: 'probe', alive: () => alive, read: () => alive ? '시험 화면' : '', pid: () => 42,
+    send: () => { pastes++; return {keyDelivery: 'sent'}; }};
+  const send1 = options => guardedSend({...options, env: {...process.env, KADAN_HOME: f.home},
+    record: e => f.appendLedger(e, f.home), saveBody: () => {}, readEntries: () => f.view().entries});
+  const nudge = createWatchSenders(() => f.view().entries, {selectedFloor, send: send1}).sendNudge;
+  const sweep = at => runNotSentNotices({...f.view(), now: T0 + min(at), send: nudge,
+    liveSessions: new Set([session]), record: e => f.appendLedger(e, f.home)});
+  const gone = sweep(31);
+  assert.deepEqual([gone.sent, gone.held, gone.failed, pastes], [0, 1, 0, 0]);
+  const counted = () => notSentNoticedKeys(f.view().entries).size;
+  assert.equal(counted(), 0, '안내한 것으로 남지 않는다');
+  alive = true;
+  const back = sweep(36);
+  assert.deepEqual([back.sent, pastes, counted()], [1, 1, 1]);
+  assert.equal(sweep(41).sent, 0);
+  assert.equal(pastes, 1);
+});
+
+test('N13: 전달 불명확·전송 뒤 기록 실패는 1회로 치고 다시 보내지 않는다', () => {
+  for (const [delivery, expected] of [['unknown', [0, 1]], [undefined, [0, 1]], ['sent', [1, 0]]]) {
+    const l = ledger();
+    let calls = 0;
+    const fail = () => { calls++; throw Object.assign(new Error('가짜 실패'), delivery ? {delivery} : {}); };
+    const args = {cards: [card('e1')], works: W1(), record: l.record, send: fail};
+    const first = runNotSentNotices({...args, entries: l.entries, now: T0 + min(31)});
+    assert.deepEqual([first.sent, first.failed], expected, String(delivery));
+    runNotSentNotices({...args, entries: [...l.entries], now: T0 + min(36)});
+    assert.equal(calls, 1, String(delivery));
+    assert.equal(l.entries.at(-1).delivered, delivery === 'sent');
+  }
+});
+
+async function dispatchError(delivery) {
+  const {workCommand} = await import('../src/work-command.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-not-sent-msg-'));
+  createDatabase(home);
+  writeStorageMarker(home, 'sqlite');
+  const w = new WorkStore(home).create({key: 'repo/msg', title: '문구', goal: '목표', scope: '범위', acceptance: '기준',
+    owner: '감독-시험', repoPath: home, board: '시험판', by: '감독-시험'});
+  const body = path.join(home, 'body.md');
+  fs.writeFileSync(body, '# 지시\n\n## 읽고 시작할 것\n- /abs/AGENTS.md — 규칙\n');
+  const flags = {revision: w.revision, phase: 'review', round: '1', title: '검수', 'body-file': body, note: '시험',
+    assign: '검수자-시험', dispatch: '검수하라'};
+  const fail = () => { throw Object.assign(new Error('가짜 실패'), delivery ? {delivery} : {}); };
+  try { workCommand(['execute', w.key], flags, {home, by: '감독-시험', send: fail}); }
+  catch (error) { return error; }
+  return assert.fail('예외가 그대로 올라와야 한다(CLI가 `오류:` 줄과 0 아닌 종료 코드로 바꾼다)');
+}
+
+test('N14: 창에 들어간 뒤의 실패(sent·unknown)는 다시 보내라 하지 않고 kadan read를 안내한다', async () => {
+  const sent = await dispatchError('sent');
+  assert.match(sent.message, /^발령 기록 실패\(화면에는 검수자-시험에게 전달됐고 원장 기록만 실패\): 가짜 실패/);
+  const unknown = await dispatchError('unknown');
+  assert.match(unknown.message, /^발령 전달 불명확\(검수자-시험 화면에 들어갔는지 모름\)/);
+  for (const error of [sent, unknown]) {
+    assert.match(error.message, /kadan read 검수자-시험/);
+    assert.doesNotMatch(error.message, /send --task|아직 일을 받지 못함/);
+    assert.match(error.message, /같은 명령을 다시 치면 실행이 하나 더 생긴다/);
+    assert.notEqual(error.exitCode, 0);
+  }
+});
+
+test('N15: 보내기 전 거절(not-sent·표시 없음)은 "아직 일을 받지 못함"과 다시 보내기 안내', async () => {
+  for (const delivery of ['not-sent', undefined]) {
+    const error = await dispatchError(delivery);
+    assert.match(error.message, /^발령 전달 실패\(카드는 assigned, send 없음 — 검수자-시험 아직 일을 받지 못함\): 가짜 실패/);
+    assert.match(error.message, /card update\/send --task로 이어가거나/);
+  }
 });

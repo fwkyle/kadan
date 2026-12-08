@@ -52,6 +52,14 @@ function rejectUnknownFlags(action,flags){
 // 수동 발령 1명령화(2026-10-05 점검 보고서 1-H2): 자동 경로의 prepare가 하던 "실행 생성 → 배정·묶음 → plan"을
 // 감독이 손으로 4명령에 나눠 치던 것을 `work execute … --assign <역할> [--dispatch "<지시>"]` 하나로 묶는다.
 // 전송은 자동 경로의 deliver와 같이 기존 send 검사(생존·PID·배정·범위·실행기)를 그대로 거친다.
+// 전송 오류의 delivery: sent(창에 들어감, 기록만 실패) · unknown(들어갔는지 모름) · not-sent 또는 없음(보내기 전 거절).
+const mayHaveArrived=delivery=>delivery==='sent'||delivery==='unknown';
+function dispatchFailure(delivery,role){
+ if(delivery==='sent')return `발령 기록 실패(화면에는 ${role}에게 전달됐고 원장 기록만 실패)`;
+ if(delivery==='unknown')return `발령 전달 불명확(${role} 화면에 들어갔는지 모름)`;
+ return `발령 전달 실패(카드는 assigned, send 없음 — ${role} 아직 일을 받지 못함)`;
+}
+
 function assignAndDispatch(store,work,before,flags,{home,by,send}){
  const role=typeof flags.assign==='string'?flags.assign.trim():'';
  if(!role)throw Object.assign(new Error('--dispatch는 --assign <역할>과 함께 쓴다'),{exitCode:2});
@@ -77,9 +85,10 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
     ...(flags['allow-old-runner']!==undefined?{allowOldRunner:flags['allow-old-runner']}:{}),
     transmit:fn=>fn()});
   }catch(error){
-   // 카드는 이미 assigned이고 plan도 남았는데 send는 없다(2026-12-04 kadan/work-preset-split 검수자-2). 전달 거절은 원장에
-   // 흔적이 없어 이 한 줄이 유일한 알림이다. 오류 줄 맨 앞에 "발령 전달 실패"를 박아 거른 출력에서도 눈에 띄게 한다.
-   error.message=`발령 전달 실패(카드는 assigned, send 없음 — ${role} 아직 일을 받지 못함): ${error.message}`;
+   // 카드는 이미 assigned이고 plan도 남았다(2026-12-04 kadan/work-preset-split 검수자-2). 오류 줄 맨 앞에 무슨 일인지
+   // 박아 거른 출력에서도 눈에 띄게 한다. 화면에 들어간 뒤의 실패를 "못 받음"이라 하면 같은 일을 두 번 시키게 된다.
+   error.message=`${dispatchFailure(error.delivery,role)}: ${error.message}`;
+   error.dispatchRole=role;
    throw error;
   }
  }
@@ -217,7 +226,10 @@ function workCommandInner(args,flags,context){
    const created=work.executions.find(x=>!before.has(x.key));
    if(created){
     const card=new CardStore(home).get(created.key);
-    error.message+=` — 새 실행 ${created.key}는 이미 등록됐다(상태 ${card?.status??'모름'}). 같은 명령을 다시 치면 실행이 하나 더 생긴다. 이 실행을 card update/send --task로 이어가거나 card update --status cancelled로 정리하라.`;
+    const next=mayHaveArrived(error.delivery)
+     ?`지시를 다시 보내지 말고 kadan read ${error.dispatchRole}로 창을 먼저 확인하라.`
+     :'이 실행을 card update/send --task로 이어가거나 card update --status cancelled로 정리하라.';
+    error.message+=` — 새 실행 ${created.key}는 이미 등록됐다(상태 ${card?.status??'모름'}). 같은 명령을 다시 치면 실행이 하나 더 생긴다. ${next}`;
    }
    throw error;
   }

@@ -1,5 +1,5 @@
 import {taskIdentity} from './task-identity.mjs';
-import {isNotificationHold} from './notification-guard.mjs';
+import {taskSend} from './ledger-domains.mjs';
 
 // 배정만 되고 전달(send)이 없는 실행 재안내(2026-12-08, kadan/work-assigned-not-sent-alert).
 // 12-04 kadan/work-preset-split 검수자-2 발령은 카드가 assigned가 되고 plan만 남은 채 send가 없었다.
@@ -56,6 +56,10 @@ function candidates(cards, works, now) {
   return out;
 }
 
+// 작업 발령인가. 원장이 send를 발령(tasks)과 우편으로 가를 때 쓰는 taskSend를 그대로 쓴다. 실행을 참조만 하는
+// 일반 우편(taskId 없음, transport mailbox)·완료 통지는 발령이 아니다. 짝 dispatch 행은 taskId가 있을 때만 센다.
+const isDispatch = e => e?.kind === 'dispatch' ? e.taskId != null : e != null && taskSend(e);
+
 export function planNotSentNotices({cards, entries, works = [], now = Date.now()}) {
   const found = candidates(cards, works, now);
   if (!found.length) return [];
@@ -67,7 +71,7 @@ export function planNotSentNotices({cards, entries, works = [], now = Date.now()
   const taskIds = new Set(wanted.values());
   const sent = new Set();
   for (const e of entries || []) {
-    if (e?.kind !== 'send' && e?.kind !== 'dispatch') continue;
+    if (!isDispatch(e)) continue;
     if (wanted.has(e.executionKey)) sent.add(e.executionKey);
     else if (taskIds.has(e.taskId)) for (const [key, id] of wanted) if (id === e.taskId) sent.add(key);
   }
@@ -103,7 +107,9 @@ export function noticeMessage(list, now = Date.now()) {
 }
 
 // 한 번 훑는다. 보내기 전에 시도를 원장에 남기고(남기지 못하면 보내지 않는다), 보낸 뒤 결과를 덧붙인다.
-// 사람 입력 때문에 미룬 것은 held 기록으로 시도를 거둬 다음 훑기에 다시 보낸다(오래된미확정과 같은 규칙).
+// 전달되지 않은 것이 확실하면(delivery not-sent: 입력 보류·세션 없음·PID 다름 같은 전송 전 거절) held 기록으로
+// 시도를 거둬 다음 훑기에 다시 보낸다. 전달됐거나(sent) 모르면(unknown·표시 없음) 1회로 친다 — 창에 이미 들어갔을
+// 수 있는 글을 5분마다 다시 넣는 것보다 한 번 놓치는 편이 덜 나쁘다.
 // 받는 감독의 세션이 꺼져 있으면(잠재움 포함) 보내지도 적지도 않고 다음 훑기에 다시 본다 — 1회를 헛되이 쓰지 않는다.
 export function runNotSentNotices({cards, entries, works, now = Date.now(), send, record, liveSessions = null,
   pendingHeld = []}) {
@@ -127,14 +133,17 @@ export function runNotSentNotices({cards, entries, works, now = Date.now(), send
     catch { result.failed++; continue; }
     try { send(plan.recipient, plan.message); result.sent++; }
     catch (error) {
-      if (isNotificationHold(error)) {
-        const rec = {...base, delivered: false, held: true, reason: '알림 보류'};
+      if (error?.delivery === 'not-sent') {
+        const rec = {...base, delivered: false, held: true, reason: `보내지 못함(${error.message})`};
         try { record(rec); result.held++; }
         catch { pendingHeld.push(rec); result.failed++; }
         continue;
       }
-      result.failed++;
-      try { record({...base, delivered: false, reason: `전달 실패(${error.message})`}); } catch {}
+      // 붙여넣기는 됐고 원장 기록만 실패한 경우(delivery sent)는 전달이다.
+      const pasted = error?.delivery === 'sent';
+      if (pasted) result.sent++; else result.failed++;
+      const reason = pasted ? '전달됨(전송 기록 실패)' : `전달 불명확(${error.message})`;
+      try { record({...base, delivered: pasted, reason}); } catch {}
       continue;
     }
     try { record({...base, delivered: true}); } catch {}
