@@ -2,15 +2,17 @@ import {useContext, useState} from 'react';
 import {save} from '../resource';
 import {AppContext, ErrorMessage} from '../ui';
 import {downloadText} from '../download';
-import {pickCopySource} from '../preset-draft';
+import {pickCopySource, renameBlock} from '../preset-draft';
 import type {Settings} from './Runners';
 
 // 프리셋 만들기(복사)·이름 바꾸기·삭제·내보내기·가져오기. 판정은 모두 서버(CLI와 같은 함수)가 한다.
-// 이름 바꾸기를 같은 화면의 표가 따라가게 알린다: onRenaming(요청을 보내기 전 — 옛 이름, 새 이름) → onRenamed(저장됨 — 그 응답의
-// 설정 버전과 함께) 또는 onRenameFailed(보내지 않았거나 실패). 보내기 전에 알려야 응답보다 조회가 먼저 와도 새 이름을 따라간다.
-export function PresetManager({settings, onRenaming, onRenamed, onRenameFailed}: {
-  settings: Settings; onRenaming?: (from: string, to: string) => void;
-  onRenamed?: (from: string, to: string, revision: number) => void; onRenameFailed?: (from: string, to: string) => void;
+// viewing: 같은 화면의 아래 표가 보고 있는 프리셋(따로 고르지 않았으면 null). renameLock: 아래 표에 저장 전 변경이 있어 이름 바꾸기를
+// 막을 프리셋(없으면 null). onRenamed: 이름 바꾸기가 2xx로 저장됐다(옛 이름, 새 이름, 그 응답의 설정 버전, 보낼 때 그 프리셋을
+// 보고 있었는가) — 표가 새 이름을 따라가는 유일한 근거다. onWriting: 이 관리의 쓰기가 나가 있는가(참/거짓).
+export function PresetManager({settings, viewing = null, renameLock = null, onRenamed, onWriting}: {
+  settings: Settings; viewing?: string | null; renameLock?: string | null;
+  onRenamed?: (from: string, to: string, revision: number, followed: boolean) => void;
+  onWriting?: (writing: boolean) => void;
 }) {
   const context = useContext(AppContext);
   const names = Object.keys(settings.presets);
@@ -32,16 +34,20 @@ export function PresetManager({settings, onRenaming, onRenamed, onRenameFailed}:
     }
   } catch { /* 파일 형식의 최종 검사는 서버가 한다. */ }
   const importLocked = locked(importAs.trim() || filePreset);
+  // 아래 표에 저장 전 변경이 있는 프리셋은 이름을 바꾸지 않는다(이유 글 또는 null).
+  const draftBlock = (name: string) => renameBlock(name, renameLock);
   const run = async (action: string, fields: Record<string, string>, done: string, needReason = true) => {
     if (busy) return false;
     if (needReason && !reason.trim()) { setError('바꾸는 이유를 먼저 적어 주세요.'); return false; }
     setBusy(true); setError(null);
+    // 쓰기가 나가 있는 동안 같은 화면의 두 표를 잠근다. 실패하거나 응답이 끊겨도 반드시 푼다.
+    onWriting?.(true);
     try {
       const saved = await save(action, {...fields, revision: String(settings.revision), reason}, context.token);
       context.notice(done.replace('{imported}', saved.result.imported ?? ''));
       return saved;
     } catch (e) { setError(e instanceof Error ? e.message : '저장 실패'); return false; }
-    finally { setBusy(false); }
+    finally { setBusy(false); onWriting?.(false); }
   };
   const exportOne = async (name: string) => {
     if (busy) return;
@@ -65,7 +71,8 @@ export function PresetManager({settings, onRenaming, onRenamed, onRenameFailed}:
         {settings.presets[name].label && settings.presets[name].label !== name && ` — ${settings.presets[name].label}`}{' '}
         <button type="button" disabled={busy} onClick={() => exportOne(name)}>내보내기</button>{' '}
         {locked(name) && <span className="warning">비교 모드 중 — 먼저 끄기 </span>}
-        <button type="button" disabled={busy || locked(name)} onClick={() => {
+        {draftBlock(name) && <span className="muted">{draftBlock(name)} </span>}
+        <button type="button" disabled={busy || locked(name) || draftBlock(name) !== null} onClick={() => {
           setRenaming(renaming === name ? null : name); setRenameTo('');
         }}>
           이름 바꾸기</button>{' '}
@@ -77,19 +84,21 @@ export function PresetManager({settings, onRenaming, onRenamed, onRenameFailed}:
           }}>삭제</button>
         {renaming === name && <form className="action-form" onSubmit={async e => {
           e.preventDefault();
-          if (locked(name)) return;
-          onRenaming?.(name, renameTo);
+          // 칸을 열어 둔 뒤에 변경안이 생겼어도(Enter·직접 제출) 보내지 않는다.
+          if (locked(name) || draftBlock(name) !== null) return;
+          // 보낼 때 그 프리셋을 보고 있었는가. 이 제출 처리 안의 지역 값이고 2xx 응답에서만 쓴다.
+          const followed = viewing === name;
           const saved = await run(
             '/runners/preset-rename', {from: name, preset: renameTo}, `이름을 바꿨습니다: ${name} → ${renameTo}`,
           );
-          if (saved) {
-            // 응답에 버전이 없으면 보낸 버전의 다음이다(서버는 쓰기마다 1씩 올린다).
-            onRenamed?.(name, renameTo, saved.result.revision ?? settings.revision + 1);
-            setRenaming(null);
-          } else onRenameFailed?.(name, renameTo);
+          if (!saved) return;
+          // 내 이름 바꾸기의 성공은 이 2xx 응답과 그 버전뿐이다. 버전이 실리지 않은 응답으로는 표를 옮기지 않는다.
+          const revision = saved.result.revision;
+          if (typeof revision === 'number') onRenamed?.(name, renameTo, revision, followed);
+          setRenaming(null);
         }}>
           <label>새 이름<input required value={renameTo} disabled={busy} onChange={e => setRenameTo(e.target.value)} /></label>
-          <button disabled={busy || locked(name) || !renameTo}>이름 바꾸기 저장</button>
+          <button disabled={busy || locked(name) || draftBlock(name) !== null || !renameTo}>이름 바꾸기 저장</button>
         </form>}
       </li>)}
     </ul>

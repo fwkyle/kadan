@@ -8,7 +8,7 @@ import { RunnerTables } from "./RunnerTables";
 import { RunnerSummary } from "./RunnerSummary";
 import { RecentChanges } from "./RecentChanges";
 import type { OriginSession } from "../launch-origin";
-import { renameDone, renameFailed, renameSent, resolveView, type View } from "../machine-draft";
+import { renameDone, resolveView, type View } from "../machine-draft";
 import {
   ActionForm,
   AppContext,
@@ -109,6 +109,13 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
   // 생겨도 그 프리셋으로 돌아가지 않는다 — 다른 프리셋일 수 있다. 그 프리셋의 변경안은 편집기가 버린다.
   const lost = Boolean(data?.settings && resolveView(data.settings, view).lost);
   useEffect(() => { if (lost) setView(null); }, [lost]);
+  // 프리셋 관리와 편집기 사이의 두 가지 잠금(둘 다 이름·요청 내용을 기억하지 않는다):
+  // renameLock — 아래 표에 저장 전 변경이 있어 이름 바꾸기를 막을 프리셋(편집기가 알린다).
+  // managerWriting — 프리셋 관리의 쓰기가 나가 있다(그동안 두 표의 바꾸기·저장을 잠근다).
+  const [renameLock, setRenameLock] = useState<string | null>(null),
+    [managerWriting, setManagerWriting] = useState(false);
+  // 아래 표가 따로 골라 보고 있는 프리셋의 이름(활성 프리셋을 따라가는 중이면 null).
+  const viewing = view && data?.settings && !lost ? resolveView(data.settings, view).name : null;
   return (
     <section>
       <h1>실행 모델 설정</h1>
@@ -151,7 +158,7 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
             <RunnerSummary data={data} live={live} view={view} onView={setView} />
           ) : (
             <PresetEditor data={data} settings={data.settings} live={live} view={view} onView={setView}
-              runnerSlots={summary.data?.runtime?.runnerSlots} />
+              runnerSlots={summary.data?.runtime?.runnerSlots} paused={managerWriting} onRenameLock={setRenameLock} />
           )}
           {/* 비교 모드는 따로 조회(/runners/compare)를 보낸다. 표를 먼저 그리고, 최신 설정과 session을 읽은 뒤에 붙인다. */}
           {ready && !resource.stored && <CompareMode settings={data.settings} />}
@@ -190,12 +197,12 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
                   exec 틀이 없으면 아무것도 하지 않고, 칸을 채운 시점 이후의 사건만 다룹니다.
                 </p>
               </details>
-              {/* 보던 프리셋의 이름을 여기서 바꾸면 아래 표가 새 이름을 따라간다. 요청을 보내기 전에 적어 두고(응답보다 조회가 먼저 와도
-                  따라간다) 응답의 버전으로 확정한다(옛 이름은 그 버전보다 옛 설정에서만 쓴다). 실패하면 옛 이름 보기 그대로다. */}
-              <PresetManager settings={data.settings}
-                onRenaming={(from, to) => setView((old) => renameSent(old, from, to))}
-                onRenamed={(from, to, revision) => setView((old) => renameDone(old, from, to, revision))}
-                onRenameFailed={(from, to) => setView((old) => renameFailed(old, from, to))} />
+              {/* 보던 프리셋의 이름을 여기서 바꾸면 아래 표가 새 이름을 따라간다. 근거는 그 요청의 2xx 응답과 그 버전뿐이다
+                  (조회·최근 변경으로 추측하지 않는다). 옛 이름은 그 버전보다 옛 설정에서만 쓴다. */}
+              <PresetManager settings={data.settings} viewing={viewing} renameLock={renameLock}
+                onWriting={setManagerWriting}
+                onRenamed={(from, to, revision, followed) =>
+                  setView((old) => renameDone(old, from, to, revision, followed))} />
               <Favorites settings={data.settings} />
               <RunnerTables catalog={data.catalog} revision={data.settings.revision} />
               {data.idleRoles && (

@@ -4,7 +4,7 @@ import {AppContext, ErrorMessage} from '../ui';
 import {HARD_ROLE, SECRETARY_ROLE, clearPreset, reasonFor, stagePreset} from '../preset-draft';
 import {changedRoles, effortProblems, emptyModelRoles} from '../runner-draft';
 import {
-  NO_EDIT, compareLocksTable, dropDraft, flatView, followView, hasMachine, raiseFloor, renameDone, savedEdit,
+  NO_EDIT, compareLocksTable, dropDraft, flatView, followView, hasMachine, raiseFloor, renameLockName, savedEdit,
   screenSettings, seeUpTo, slotHome, slotValue, tableOf, tableSave, tableStatus, takeScreen,
   type Edit, type TableKind, type View,
 } from '../machine-draft';
@@ -105,10 +105,16 @@ function ActivateForm({name, revision}: {name: string; revision: number}) {
 // 설정에 machine 칸이 없으면(아직 나누지 않음) 위 표가 사는 곳은 활성 프리셋의 다섯 자리다. 새 서버 경로는 없다.
 // view: 아래 표가 보려는 프리셋(null이면 활성 프리셋). 화면(Runners)이 들고 있어 주기 새로고침·저장 뒤에도 유지된다.
 export function PresetEditor({
-  data, settings, initialOpen = [], initialEdit = NO_EDIT, live, view = null, onView, runnerSlots,
+  data, settings, initialOpen = [], initialEdit = NO_EDIT, live, view = null, onView, runnerSlots, paused = false,
+  onRenameLock,
 }: {
   data: RunnersData; settings: Settings; initialOpen?: string[]; initialEdit?: Edit; live?: OriginSession[] | null;
   view?: View; onView?: (view: View) => void;
+  // 같은 화면의 프리셋 관리가 쓰기(이름 바꾸기·만들기·삭제·가져오기)를 보내고 응답을 기다리는 중이다: 그동안 두 표의 바꾸기와
+  // 저장을 잠근다(표 자기 저장 중과 같은 길). 참/거짓 하나뿐이고 무엇을 보냈는지는 받지 않는다.
+  paused?: boolean;
+  // 프리셋 관리가 이름 바꾸기를 막을 프리셋을 알린다(아래 표에 저장 전 변경이 있으면 보고 있는 프리셋, 없으면 null).
+  onRenameLock?: (name: string | null) => void;
   // 대시보드 요약 응답의 runtime.runnerSlots(서버 단계). 옛 코드로 떠 있는 대시보드에는 기계 공통 저장을 보내지 않는다.
   runnerSlots?: unknown;
 }) {
@@ -148,13 +154,16 @@ export function PresetEditor({
     ui.preset.clear(); ui.preset.setRefused(null);
     onView?.(null);
   }, [seen.lost, onView]);
-  // 그대로라고 판정한 조회마다 아래 표 변경안의 확인한 버전을 올린다(모르면 올리지 않는다). 응답을 기다리던 이 화면의 이름 바꾸기를
-  // 최근 변경에서 봤으면 같은 때에 보기도 확정한다(응답이 늦게 와도 같은 값이다).
+  // 그대로라고 판정한 조회마다 아래 표 변경안의 확인한 버전과 그때 본 이름을 올린다(모르면 올리지 않는다).
   useEffect(() => {
-    if (seen.lost || seen.unsure) return;
-    setEdit(old => seeUpTo(old, settings.revision, seen.name));
-    if (seen.moved !== undefined && view?.to !== undefined) onView?.(renameDone(view, view.name, view.to, seen.moved));
-  }, [seen.lost, seen.unsure, seen.moved, seen.name, settings.revision, view, onView]);
+    if (!seen.lost && !seen.unsure) setEdit(old => seeUpTo(old, settings.revision, seen.name));
+  }, [seen.lost, seen.unsure, seen.name, settings.revision]);
+  // 아래 표에 저장 전 변경이 있는 동안 프리셋 관리가 보는 프리셋의 이름 바꾸기를 막게 알린다. 편집기가 내려가면 푼다.
+  const renameLock = renameLockName(settings, name, edit, seen.unsure);
+  useEffect(() => {
+    onRenameLock?.(renameLock);
+    return () => onRenameLock?.(null);
+  }, [renameLock, onRenameLock]);
   // 거절 뒤 최신 설정을 읽었다. 그 표의 자리가 그대로면 변경안은 새 버전으로 이어 쓰므로 저장을 다시 누르면 된다.
   // 자리가 바뀌었으면 그 표의 저장 줄이 충돌 안내와 '다시 읽기'를 보인다.
   useEffect(() => {
@@ -198,7 +207,7 @@ export function PresetEditor({
   const anyStuck = KINDS.some(kind => status[kind].conflict || ui[kind].refused !== null);
   // 최근 변경의 되돌리기 잠금. machine 칸이 없으면 비교 모드가 켜져 있는 동안 모두 끈다(보고 있는 프리셋이 비교 목록 안이든 밖이든).
   // machine 칸이 있으면 비교 잠금은 사건마다 갈린다(기계 공통 사건은 끄지 않는다): 되돌리기 판단(planRevert)이 프리셋 쪽 사건만 끈다.
-  const lockReason = anyBusy ? '저장 중입니다' : !split && compareOn ? COMPARE_LOCK_NOTE
+  const lockReason = anyBusy || paused ? '저장 중입니다' : !split && compareOn ? COMPARE_LOCK_NOTE
     : anyStuck ? '다른 곳에서 설정이 바뀌었습니다 — 최신 값을 읽은 뒤 되돌릴 수 있습니다' : null;
 
   const table = (kind: TableKind) => {
@@ -206,7 +215,7 @@ export function PresetEditor({
     const rows = tableRoles(data, kind), roleNames = rows.map(([role]) => role);
     const label = (role: string) => data.roles[role] ?? role;
     const locked = compareLocksTable(settings, kind, name), waiting = t.refused !== null;
-    const frozen = t.busy || conflict || waiting || locked;
+    const frozen = t.busy || paused || conflict || waiting || locked;
     const changed = dirty ? changedRoles(saved, screen, roleNames) : [];
     // 모델을 안 고른 변경안은 서버까지 보내지 않고 저장 줄에서 알린다.
     const unpicked = emptyModelRoles(screen, roleNames).map(label);
