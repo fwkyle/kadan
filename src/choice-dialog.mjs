@@ -67,7 +67,14 @@ const stripTrailingTitleRule = (rows) => (rows.length > 0 && isClaudeTitleRule(r
 const WRAP_START = /^(?:Copy to|Continue, and don't ask again for)(?:\s|$)/u;
 const WRAP_MAX_APPENDED = 2;
 const SPACES_LINE = /^( *)(❯ +)?(\S.*)$/u;
+// 2라운드 기준 고정(2026-12-08 재검수 2장 — 계정 표시명을 가로선·바닥 안내·❯ 같은 화면 장식과 같게 만든 가짜 창이 줄 전체 일치를 통과했다):
+// 실측(80칸)과 4번째 선택지(구독 로그인끼리에서만 뜸)는 모두 계정이 이메일 꼴이다. 그래서 이어 붙이기는 창의 두 계정이 모두
+// 이메일 꼴일 때만 하고, 접힌 조각은 이메일 글자·`→`·공백뿐인 줄이어야 한다(가로선·❯·`·` 줄은 조각이 될 수 없다).
+// 이메일이 아닌 표시명이 접힌 창은 받아들인 한계다: 누르지 않고 알린다(main과 같음).
+const EMAIL_FULL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/u;
+const FOLD_FRAGMENT = /^[A-Za-z0-9._%+@→ -]+$/u;
 function foldedLines(lines, from, pair) {
+  if (!EMAIL_FULL.test(pair.from) || !EMAIL_FULL.test(pair.to)) return lines;
   const known = [rememberLine(pair.from, pair.to), `Copy to ${pair.to} and continue`];
   const out = lines.slice(0, from);
   for (let at = from; at < lines.length; at++) {
@@ -78,8 +85,8 @@ function foldedLines(lines, from, pair) {
       let text = headText;
       for (let n = 1; n <= WRAP_MAX_APPENDED && at + n < lines.length && merged === null; n++) {
         const next = /^( *)(\S.*)$/u.exec(lines[at + n]);
-        if (!next || next[1].length !== column || /^(?:❯|Exit Claude Code$|Change login$)/u.test(next[2])
-          || WRAP_START.test(next[2])) break;
+        if (!next || next[1].length !== column || !FOLD_FRAGMENT.test(next[2])
+          || /^(?:Exit Claude Code|Change login)$/u.test(next[2]) || WRAP_START.test(next[2])) break;
         text = `${text} ${next[2]}`;
         if (known.includes(text)) merged = { text, lines: n };
       }
@@ -255,6 +262,8 @@ function foldedConfirmTitle(lines, at) {
   if (!CONFIRM_TITLE_HEADS.some((head) => first.startsWith(head)) || isConfirmTitle(first)) return null;
   if (next === undefined || next.trim() === "" || !/^ *\S/u.test(next) || !/^ *\S/u.test(lines[at])
     || indentOf(next) !== indentOf(lines[at])) return null;
+  // 제목의 계정 조각은 이메일 글자뿐이다(`❯`로 시작하는 줄 등 장식은 제목 조각이 될 수 없다).
+  if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\?$/u.test(next.trim())) return null;
   const joined = `${first} ${next.trim()}`;
   return isConfirmTitle(joined) ? joined : null;
 }
@@ -273,7 +282,9 @@ export function accountCopyConfirm(screen) {
   const copyTitle = COPY_CONFIRM_TITLE.exec(titleText);
   let approval = null;
   const knownBody = copyTitle ? (text) => COPY_BODIES.includes(text) : (text) => Boolean(approval = rememberBody(text));
-  const strict = wholeBlockKnown(lines, title, "confirm", knownBody, titleRows);
+  // 확인 창 전체에서 ❯는 제목 줄을 포함해 정확히 하나여야 한다.
+  const cursors = lines.slice(title).filter((line) => /^\s*❯/u.test(line)).length;
+  const strict = wholeBlockKnown(lines, title, "confirm", knownBody, titleRows) && cursors === 1;
   const account = (copyTitle ?? REMEMBER_CONFIRM_TITLE.exec(titleText))[1].trim();
   return { account, options: block.options, marked: block.marked, strict, ...(titleRows === 2 ? { wrapped: true } : {}),
     ...(copyTitle ? {} : { kind: "remember", approval: strict ? approval : null }) };
