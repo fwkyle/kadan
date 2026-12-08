@@ -4,9 +4,9 @@ import {AppContext, ErrorMessage} from '../ui';
 import {HARD_ROLE, SECRETARY_ROLE, clearPreset, reasonFor, stagePreset} from '../preset-draft';
 import {changedRoles, effortProblems, emptyModelRoles} from '../runner-draft';
 import {
-  NO_EDIT, compareLocksTable, dropDraft, flatView, followView, hasMachine, raiseFloor, renameDone, savedEdit, screenSettings,
-  seeUpTo,
-  slotHome, slotValue, tableOf, tableSave, tableStatus, takeScreen, type Edit, type TableKind, type View,
+  NO_EDIT, compareLocksTable, dropDraft, flatView, followView, hasMachine, raiseFloor, renameDone, savedEdit,
+  screenSettings, seeUpTo, slotHome, slotValue, tableOf, tableSave, tableStatus, takeScreen,
+  type Edit, type TableKind, type View,
 } from '../machine-draft';
 import {EMPTY_EFFORT_NOTE} from '../effort-keep';
 import {RunnerForm} from './RunnerForm';
@@ -117,7 +117,8 @@ export function PresetEditor({
   const ui = {machine: useTableUi(initialOpen), preset: useTableUi(initialOpen)};
   // 볼 프리셋의 판정(이름·사라짐·모름). 설정과 함께 받은 최근 변경으로, 조회 사이에 지워졌다 같은 이름으로 다시 생긴 것도 가려낸다.
   const seen = useMemo(
-    () => followView(settings, view, held, (data.history ?? []) as SettingsEvent[]), [settings, view, held, data.history],
+    () => followView(settings, view, held, (data.history ?? []) as SettingsEvent[]),
+    [settings, view, held, data.history],
   );
   const name = seen.name;
   // 보던 프리셋이 사라졌다: 이 그리기부터 활성 프리셋을 보고, 사라진 프리셋의 변경안(되돌리기 이력 포함)은 쓰지 않는다.

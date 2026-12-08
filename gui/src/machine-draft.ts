@@ -152,7 +152,9 @@ export type TableKind = 'machine' | 'preset';
 // held: 방금 저장한 응답의 버전 — 설정을 그 버전까지 다시 읽기 전에는 저장한 값을 계속 보인다. on: home을 꺼낸 곳(프리셋 이름).
 // reverts: '최근 변경'의 되돌리기로 이 표에 채운 사건(저장 이유의 기본 문구, 비교 중 저장 막기).
 // since: 이 변경안이 보던 프리셋이 그대로라고 확인한 마지막 설정 버전(처음에는 고치기 시작할 때 읽은 버전 — 아래 followView).
-export type TableDraft = { home: Home; base: string; held?: number; on: string; since: number; reverts: SettingsEvent[] };
+export type TableDraft = {
+  home: Home; base: string; held?: number; on: string; since: number; reverts: SettingsEvent[];
+};
 // floor: 이 화면이 한 쓰기(저장·모델 등록)의 응답으로 아는 가장 높은 설정 버전.
 export type Edit = { machine: TableDraft | null; preset: TableDraft | null; floor: number };
 export const NO_EDIT: Edit = { machine: null, preset: null, floor: 0 };
@@ -188,11 +190,13 @@ export function resolveView(settings: Settings, view: View): { name: string; los
 // 주기 조회가 먼저 새 이름을 읽어도 새 이름을 따라간다. 응답이 오면 그 버전과 함께 확정하고(renameDone), 실패하면 옛 이름 보기로
 // 되돌린다(renameFailed). 그 사이 보기가 다른 것으로 바뀌었으면(사라져 활성 프리셋으로 돌아감 등) 건드리지 않는다 — 늦게 온 응답이
 // 버린 보기를 되살리지 않는다.
-export const renameSent = (view: View, from: string, to: string): View => (view?.name === from ? { name: from, to } : view);
+export const renameSent = (view: View, from: string, to: string): View =>
+  (view?.name === from ? { name: from, to } : view);
 const sent = (view: View, from: string, to: string) => view !== null && view.name === from && view.to === to;
 export const renameDone = (view: View, from: string, to: string, revision: number): View =>
   (sent(view, from, to) ? { name: to, was: from, at: revision } : view);
-export const renameFailed = (view: View, from: string, to: string): View => (sent(view, from, to) ? { name: from } : view);
+export const renameFailed = (view: View, from: string, to: string): View =>
+  (sent(view, from, to) ? { name: from } : view);
 
 // 볼 프리셋의 판정 한 번: 이름(name), 사라졌는가(lost), 모르는가(unsure). 편집기가 그릴 때마다 부른다.
 // 아래 표에 변경안이 있으면 이름의 유무만으로는 모자란다. 조회 사이에 보던 프리셋이 지워지고 같은 이름·같은 값으로 다시 생기면
@@ -217,7 +221,8 @@ export function followView(settings: Settings, view: View, edit: Edit, history: 
   const span = new Map<number, SettingsEvent>();
   for (const event of history) {
     const at = event.revision;
-    if (typeof at === 'number' && Number.isInteger(at) && at > draft.since && at <= settings.revision) span.set(at, event);
+    const inSpan = typeof at === 'number' && Number.isInteger(at) && at > draft.since && at <= settings.revision;
+    if (inSpan) span.set(at, event);
   }
   let name = view.was !== undefined && view.at !== undefined && view.at > draft.since ? view.was : view.name;
   let moved: number | undefined;
@@ -315,7 +320,8 @@ export function tableStatus(settings: Settings, view: string, edit: Edit, kind: 
   const draft = edit[kind], dirty = draft !== null && dirtyOf(draft, kind);
   const changed = draft !== null && dirty && !pendingOf(settings, kind, view, draft)
     && tableStamp(homeIn(settings, kind, view), kind) !== draft.base;
-  return { dirty, conflict: changed || (kind === 'preset' && dirty && unsure), catching: settings.revision < edit.floor };
+  const conflict = changed || (kind === 'preset' && dirty && unsure);
+  return { dirty, conflict, catching: settings.revision < edit.floor };
 }
 
 // 변경안 조작(stagePreset·clearPreset)이나 되돌리기 채우기를 화면 한 벌에 건 결과(after)에서, 자기 자리가 달라진 표의 한 벌을
