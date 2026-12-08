@@ -71,10 +71,17 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
   const message=flags.dispatch;
   if(typeof send!=='function')throw new Error('이 환경에서는 --dispatch 전송을 할 수 없다');
   const session=`kadan-${role}`,start=readLedger(home).filter(e=>e.kind==='start'&&e.session===session).at(-1);
-  dispatch=send({role,pid:start?.panePid??start?.rottiePid??null,message,taskId:identity.taskIdFor(card),workKey:work.key,executionKey:card.key,
-   roleProfile:flags.phase==='review'?'reviewer':'worker',
-   ...(flags['allow-old-runner']!==undefined?{allowOldRunner:flags['allow-old-runner']}:{}),
-   transmit:fn=>fn()});
+  try{
+   dispatch=send({role,pid:start?.panePid??start?.rottiePid??null,message,taskId:identity.taskIdFor(card),workKey:work.key,executionKey:card.key,
+    roleProfile:flags.phase==='review'?'reviewer':'worker',
+    ...(flags['allow-old-runner']!==undefined?{allowOldRunner:flags['allow-old-runner']}:{}),
+    transmit:fn=>fn()});
+  }catch(error){
+   // 카드는 이미 assigned이고 plan도 남았는데 send는 없다(2026-12-04 kadan/work-preset-split 검수자-2). 전달 거절은 원장에
+   // 흔적이 없어 이 한 줄이 유일한 알림이다. 오류 줄 맨 앞에 "발령 전달 실패"를 박아 거른 출력에서도 눈에 띄게 한다.
+   error.message=`발령 전달 실패(카드는 assigned, send 없음 — ${role} 아직 일을 받지 못함): ${error.message}`;
+   throw error;
+  }
  }
  return {work:store.get(work.key),card,plan:{board:work.board,taskId:identity.taskIdFor(card)},dispatch};
 }
