@@ -173,7 +173,8 @@ const owns = (kind: TableKind) => (role: string) => tableOf(role) === kind;
 export function resolveView(settings: Settings, view: View): { name: string; lost: boolean } {
   if (!view) return { name: settings.activePreset, lost: false };
   if (settings.presets[view.name]) return { name: view.name, lost: false };
-  if (view.was && settings.revision < (view.at ?? 0) && settings.presets[view.was]) return { name: view.was, lost: false };
+  const stale = settings.revision < (view.at ?? 0);
+  if (view.was && stale && settings.presets[view.was]) return { name: view.was, lost: false };
   return { name: settings.activePreset, lost: true };
 }
 

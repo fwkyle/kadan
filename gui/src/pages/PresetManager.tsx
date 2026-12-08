@@ -76,7 +76,9 @@ export function PresetManager({settings, onRenamed}: {
         {renaming === name && <form className="action-form" onSubmit={async e => {
           e.preventDefault();
           if (locked(name)) return;
-          const saved = await run('/runners/preset-rename', {from: name, preset: renameTo}, `이름을 바꿨습니다: ${name} → ${renameTo}`);
+          const saved = await run(
+            '/runners/preset-rename', {from: name, preset: renameTo}, `이름을 바꿨습니다: ${name} → ${renameTo}`,
+          );
           if (saved) {
             // 응답에 버전이 없으면 보낸 버전의 다음이다(서버는 쓰기마다 1씩 올린다).
             onRenamed?.(name, renameTo, saved.result.revision ?? settings.revision + 1);
