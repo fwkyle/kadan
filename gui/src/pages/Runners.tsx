@@ -1,5 +1,5 @@
-import { useContext, useEffect, useState } from "react";
-import { save, useResource } from "../resource";
+import { useCallback, useContext, useEffect, useState } from "react";
+import { invalidateResources, save, useResource } from "../resource";
 import type { Stamp } from "../types";
 import { PresetEditor } from "./PresetEditor";
 import { PresetManager } from "./PresetManager";
@@ -114,6 +114,11 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
   // managerWriting — 프리셋 관리의 쓰기가 나가 있다(그동안 두 표의 바꾸기·저장을 잠근다).
   const [renameLock, setRenameLock] = useState<string | null>(null),
     [managerWriting, setManagerWriting] = useState(false);
+  // 프리셋 관리의 쓰기가 실패·끊겼을 때 부른다: 기존 다시 읽기를 걸고, 실행 모델 설정의 그 조회가 끝나면 풀린다(성공·실패 모두).
+  const reread = useCallback(async () => {
+    invalidateResources();
+    try { await resource.refresh(); } catch { /* 조회 실패는 화면의 오류 표시가 맡는다. */ }
+  }, [resource.refresh]);
   // 아래 표가 따로 골라 보고 있는 프리셋의 이름(활성 프리셋을 따라가는 중이면 null).
   const viewing = view && data?.settings && !lost ? resolveView(data.settings, view).name : null;
   return (
@@ -200,7 +205,7 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
               {/* 보던 프리셋의 이름을 여기서 바꾸면 아래 표가 새 이름을 따라간다. 근거는 그 요청의 2xx 응답과 그 버전뿐이다
                   (조회·최근 변경으로 추측하지 않는다). 옛 이름은 그 버전보다 옛 설정에서만 쓴다. */}
               <PresetManager settings={data.settings} viewing={viewing} renameLock={renameLock}
-                onWriting={setManagerWriting}
+                onWriting={setManagerWriting} reread={reread}
                 onRenamed={(from, to, revision, followed) =>
                   setView((old) => renameDone(old, from, to, revision, followed))} />
               <Favorites settings={data.settings} />

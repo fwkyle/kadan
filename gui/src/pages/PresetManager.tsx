@@ -2,17 +2,18 @@ import {useContext, useState} from 'react';
 import {save} from '../resource';
 import {AppContext, ErrorMessage} from '../ui';
 import {downloadText} from '../download';
-import {pickCopySource, renameBlock} from '../preset-draft';
+import {guardedWrite, pickCopySource, renameBlock} from '../preset-draft';
 import type {Settings} from './Runners';
 
 // 프리셋 만들기(복사)·이름 바꾸기·삭제·내보내기·가져오기. 판정은 모두 서버(CLI와 같은 함수)가 한다.
 // viewing: 같은 화면의 아래 표가 보고 있는 프리셋(따로 고르지 않았으면 null). renameLock: 아래 표에 저장 전 변경이 있어 이름 바꾸기를
 // 막을 프리셋(없으면 null). onRenamed: 이름 바꾸기가 2xx로 저장됐다(옛 이름, 새 이름, 그 응답의 설정 버전, 보낼 때 그 프리셋을
 // 보고 있었는가) — 표가 새 이름을 따라가는 유일한 근거다. onWriting: 이 관리의 쓰기가 나가 있는가(참/거짓).
-export function PresetManager({settings, viewing = null, renameLock = null, onRenamed, onWriting}: {
+// reread: 설정을 다시 읽고 그 조회가 끝나면 풀리는 약속. 쓰기가 실패·끊기면 부르고, 끝날 때까지 onWriting(true)를 유지한다.
+export function PresetManager({settings, viewing = null, renameLock = null, onRenamed, onWriting, reread}: {
   settings: Settings; viewing?: string | null; renameLock?: string | null;
   onRenamed?: (from: string, to: string, revision: number, followed: boolean) => void;
-  onWriting?: (writing: boolean) => void;
+  onWriting?: (writing: boolean) => void; reread?: () => Promise<unknown>;
 }) {
   const context = useContext(AppContext);
   const names = Object.keys(settings.presets);
@@ -40,14 +41,16 @@ export function PresetManager({settings, viewing = null, renameLock = null, onRe
     if (busy) return false;
     if (needReason && !reason.trim()) { setError('바꾸는 이유를 먼저 적어 주세요.'); return false; }
     setBusy(true); setError(null);
-    // 쓰기가 나가 있는 동안 같은 화면의 두 표를 잠근다. 실패하거나 응답이 끊겨도 반드시 푼다.
-    onWriting?.(true);
+    // 쓰기가 나가 있는 동안 같은 화면의 두 표를 잠근다. 실패하거나 응답이 끊기면 다시 읽기가 끝난 뒤에 푼다(guardedWrite).
     try {
-      const saved = await save(action, {...fields, revision: String(settings.revision), reason}, context.token);
+      const saved = await guardedWrite(
+        () => save(action, {...fields, revision: String(settings.revision), reason}, context.token),
+        () => reread?.() ?? Promise.resolve(), writing => onWriting?.(writing),
+      );
       context.notice(done.replace('{imported}', saved.result.imported ?? ''));
       return saved;
     } catch (e) { setError(e instanceof Error ? e.message : '저장 실패'); return false; }
-    finally { setBusy(false); onWriting?.(false); }
+    finally { setBusy(false); }
   };
   const exportOne = async (name: string) => {
     if (busy) return;
