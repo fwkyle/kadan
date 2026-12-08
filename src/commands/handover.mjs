@@ -1,4 +1,4 @@
-// kadan handover와 인계 실행기 (HW-3-impl: cli.mjs에서 옮김)
+// kadan swap(옛 이름 handover)과 인계 실행기 (HW-3-impl: cli.mjs에서 옮김)
 import { notifyUser } from "../watch-system.mjs";
 import { SecretaryMailbox } from "../secretary-mailbox.mjs";
 import { Handover } from "../handover.mjs";
@@ -52,22 +52,23 @@ export function createHandoverRunner() {
 }
 
 export function cmdHandover(argv, flags) {
-  const usage = "kadan handover <선임> --to <후임> --at-boundary --hierarchy <절대JSON> --context <절대문서> [--source-ended] [--existing | [--cmd 명령] [--cwd 절대경로]] " +
+  const usage = "kadan swap <선임> --to <후임> --at-boundary --hierarchy <절대JSON> --context <절대문서> [--source-ended] [--existing | [--cmd 명령] [--cwd 절대경로]] " +
     "[--manual | --wait-timeout 1800 --notify 수신자] | accept <id> --receipt <절대JSON> | finish <id> [--timeout 90] | status <id> | abort <id>";
   // 공용 옵션 해석기는 건드리지 않고 --manual의 위치만 여기서 처리한다.
   if (typeof flags.manual === "string") { argv = [flags.manual,...argv]; flags = {...flags,manual:true}; }
-  if (flags.help) { console.log(usage); return; }
+  const help = "새 세션 토스 (swap): 기억은 비우고 문서·카드만 새 세션에. 옛 이름 `kadan handover`도 같다.\n" + usage;
+  if (flags.help) { console.log(help); return; }
   // --existing은 값 없는 옵션이라 true 하나일 때만 받는다. 공용 해석기는 반복을 배열로, 뒤에 온 낱말을 값으로 만든다.
   // 그대로 두면 "기존 세션 후임이 아님"으로 읽혀 새 세션 인계로 흘러 없는 후임을 띄운다(검수 exec-5a2e4b67). 아무것도 하기 전에 거절한다.
   if (Object.hasOwn(flags, "existing") && flags.existing !== true) {
     throw Object.assign(new Error("--existing은 값 없는 옵션이다: 한 번만 적고 뒤에 값을 붙이지 않는다" +
       "(바로 뒤에는 다른 옵션이 오거나 맨 끝에 둔다). 사용법: " + usage), {exitCode: 2});
   }
-  if (!argv.length) { console.log(usage); return; }
+  if (!argv.length) { console.log(help); return; }
   const [first,id] = argv;
   const subcommands = {accept:["receipt"],finish:["timeout"],status:[],abort:[]};
   const allowed = new Set(Object.hasOwn(subcommands,first) ? subcommands[first] : ["to","at-boundary","source-ended","existing","hierarchy","context","cmd","cwd","manual","wait-timeout","notify"]);
-  for (const key of Object.keys(flags)) if (!allowed.has(key)) throw new Error(`handover ${first}에서 사용할 수 없는 옵션: ${key}; 자동 대기는 --wait-timeout, finish 대기는 --timeout`);
+  for (const key of Object.keys(flags)) if (!allowed.has(key)) throw new Error(`swap ${first}에서 사용할 수 없는 옵션: ${key}; 자동 대기는 --wait-timeout, finish 대기는 --timeout`);
   const runner = createHandoverRunner(), operation = runner.h;
   let result;
   if (["accept","finish","status","abort"].includes(first)) {

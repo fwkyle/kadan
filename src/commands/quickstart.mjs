@@ -289,9 +289,10 @@ function startBridgeSession(home) {
 // 앱·터미널에서 이야기하던 AI 대화를 복제해 카단 감독 세션으로 이어 연다(2026-10-06 [kyle]).
 export function cmdAdopt(argv, flags) {
   if (flags.help) {
-    console.log('kadan adopt <감독> --model <모델> [--resume <대화ID> --harness claude|codex|agy|omo]');
-    console.log('kadan adopt accept <인수ID> --summary <이어받은 목표·승인 범위와 다음 행동>');
-    console.log('kadan adopt status <인수ID>');
+    console.log('카단으로 이어가기 (bring): 하던 대화를 기억째 감독으로. 옛 이름 `kadan adopt`도 같다.');
+    console.log('kadan bring <감독> --model <모델> [--resume <대화ID> --harness claude|codex|agy|omo]');
+    console.log('kadan bring accept <인수ID> --summary <이어받은 목표·승인 범위와 다음 행동>');
+    console.log('kadan bring status <인수ID>');
     return;
   }
   const home = ledgerHome();

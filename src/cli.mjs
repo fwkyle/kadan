@@ -257,6 +257,8 @@ export const COMMANDS = {
     console.log(argv[0] === 'report' && !flags.json ? result : JSON.stringify(result,null,2));
   },
   card: async (argv,flags) => console.log(JSON.stringify(await cardCommand(argv,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env}),floor}),null,2)),
+  swap: cmdHandover,
+  // 옛 이름. 같은 함수라 동작·인자가 같다.
   handover: cmdHandover,
   slot: async (argv,flags) => console.log(JSON.stringify(await slotCommand(argv,flags,{home:ledgerHome(),floor,sessionName}),null,2)),
   'merge-check': (argv,flags) => console.log(flags.help ? '사용: kadan merge-check <저장소/업무ID> --head <PR head 커밋>. 업무의 검수 중 PR head와 같은 커밋을 본 검수를 찾아 나란히 보입니다(같음·같음(기각 있음)·같은 커밋 검수 changes·다름·모호, 표시만, 머지를 막지 않음, GitHub 호출 없음). 입력 형식 오류만 종료 코드 2.' : formatMergeCheck(mergeCheck(argv[0],{head:flags.head},{home:ledgerHome()}))),
@@ -276,6 +278,8 @@ export const COMMANDS = {
   plan: cmdPlan,
   init: cmdInit,
   up: cmdUp,
+  bring: cmdAdopt,
+  // 옛 이름. 같은 함수라 동작·인자가 같다.
   adopt: cmdAdopt,
   autostart: cmdAutostart,
   doctor: cmdDoctor,
@@ -314,9 +318,9 @@ export const COMMANDS = {
   recovery: recoveryCommand,
 };
 
-// 창을 고르거나 여는 명령(start·attach·restart·reopen·restore·handover·adopt·up·init·senior/advise의 로티 탭). 물려받은 none을 바꿨다는 안내는 여기서만 낸다.
+// 창을 고르거나 여는 명령(start·attach·restart·reopen·restore·swap(handover)·bring(adopt)·up·init·senior/advise의 로티 탭). 물려받은 none을 바꿨다는 안내는 여기서만 낸다.
 // 환경을 기계 설정으로 채우는 일 자체는 모든 명령에서 한다(로티를 부르는 하위 경로가 같은 값을 읽는다). 손상 설정 경고도 모든 명령에서 낸다.
-export const WINDOW_NOTICE_COMMANDS = ['start', 'super', 'attach', 'restart', 'reopen', 'wake', 'restore', 'handover', 'adopt', 'up', 'init', 'senior', 'advise'];
+export const WINDOW_NOTICE_COMMANDS = ['start', 'super', 'attach', 'restart', 'reopen', 'wake', 'restore', 'swap', 'handover', 'bring', 'adopt', 'up', 'init', 'senior', 'advise'];
 export function adoptWindowForCommand(command, env, home, {socket, warn} = {}) {
   const opts = {socket};
   if (warn) opts.warn = warn;
@@ -347,7 +351,7 @@ export function main(argv) {
     if(flags.help&&HELP_ONLY[command]){console.log(HELP_ONLY[command]);return;}
     if(
       ['init','up','start','super','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
-      command==='handover'&&!['show','list'].includes(args[0])||
+      ['swap','handover'].includes(command)&&!['show','list'].includes(args[0])||
       command==='card'&&!['list','show'].includes(args[0])||
       command==='decision'&&!['list','show'].includes(args[0])||
       command==='autopilot'&&(['on','off','deliver'].includes(args[0])||args[0]==='repo'&&![undefined,'list','show'].includes(args[1])||args[0]==='wingman'&&(args[1]!==undefined||flags.clear!==undefined))||

@@ -102,7 +102,7 @@ kadan doctor        # 막힌 곳이 있으면 한 번에 점검 (읽기 전용)
 - 안 쓰는 감독·슈퍼감독 탭이 쌓이면 `kadan sleep <역할>`으로 재운다. 끄되 같은 대화로 깨울 수 있게 기록하고(깨울 수 없거나 하던 일이 있으면 거절한다), 잠든 역할은 관계표 정리에서 빠진다. 깨울 때는 `kadan wake <역할>`(`kadan reopen`과 같다). 자세한 규칙 → [명령 표](docs/commands.md)
 - 자주 쓰는 옵션: `kadan up --cmd 'claude' --port 8800 --no-prompt`
 
-## 하던 대화를 카단으로 옮기기
+## 카단으로 이어가기 (bring): 하던 대화 옮기기
 
 AI와 평소처럼 이야기하다가, 그 대화를 통째로 카단 감독에게 넘기고 자리를 비울 수 있습니다.
 
@@ -112,8 +112,10 @@ AI와 평소처럼 이야기하다가, 그 대화를 통째로 카단 감독에�
 - **명령 한 줄로**: 대화를 시작한 폴더에서 실행합니다. Claude Code 안에서는 대화 ID를 자동으로 읽습니다.
 
 ```bash
-kadan adopt <이름> --model <모델>
+kadan bring <이름> --model <모델>
 ```
+
+옛 이름 `kadan adopt`도 같은 명령입니다. 이미 카단에 있는 역할의 담당을 기억 없이 새 세션에 넘기는 것은 **새 세션 토스 (swap)** 입니다(`kadan swap`, 옛 이름 `kadan handover`).
 
 - **요약본이 아니라 대화 전체가 넘어갑니다.** 지금까지의 대화를 복제해 새 감독 창으로 엽니다. 다시 설명할 필요가 없고, 권한 설정도 이어받습니다. (agy·omo는 예외입니다: 인수 확인·원본 탭 닫기가 없고, 권한은 omo는 기본값, agy는 실행기 표 resume 틀의 권한입니다. [안내](docs/adopt.md#agyomo-대화))
 - **옮긴 뒤에는 원래 탭에 입력하지 마세요.** 복제한 뒤에 원래 탭에 친 말은 새 감독에게 넘어가지 않습니다.
@@ -162,7 +164,7 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 | `kadan init` | 처음 한 번, 환경 확인하고 준비하기 |
 | `kadan up` | 비서·대시보드 켜기 (매일) |
 | `kadan attach 비서` | 비서 창 열기 (창 설정 시) |
-| `kadan adopt <이름> --model <모델>` | 지금 하던 대화를 감독으로 이어 열기 |
+| `kadan bring <이름> --model <모델>` | 카단으로 이어가기: 하던 대화를 기억째 감독으로 |
 | `kadan status` | 지금 켜진 역할 보기 |
 | `kadan mail <역할> <말>` | 역할에게 메시지 보내기 |
 | `kadan stop <역할>` | 역할 끝내기 |
@@ -209,8 +211,8 @@ herdr를 시험할 때는 [실행 방법과 미검증 범위](docs/experiments/h
 | 문서 전체 안내 | [docs/README.md](docs/README.md) |
 | 왜 이렇게 만들었나, 바꾸지 않는 규칙 | [설계 원칙](docs/design.md) |
 | 작업·우편 원장이 어떻게 연결되나 | [구조 기준](docs/architecture.md), [원장 계약](docs/mail-task-ledgers.md) |
-| 하던 대화를 카단 감독으로 옮기기 | [대화 옮기기 안내](docs/adopt.md) |
-| 이미 있는 역할의 담당을 다른 역할로 넘기기 | [인계 안내](docs/handover.md) |
+| 카단으로 이어가기 (bring): 하던 대화를 카단 감독으로 옮기기 | [대화 옮기기 안내](docs/adopt.md) |
+| 새 세션 토스 (swap): 이미 있는 역할의 담당을 다른 역할로 넘기기 | [인계 안내](docs/handover.md) |
 | 우편 보내기·읽음·답장 | [역할 우편함](docs/secretary-mailbox.md) |
 | 감시가 무엇을 언제 알리나 | [감시 기준](docs/watch-overview.md) |
 | 대시보드 구조와 개발 | [대시보드](docs/dashboard-react.md) |

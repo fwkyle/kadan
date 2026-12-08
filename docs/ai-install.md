@@ -96,15 +96,15 @@ kadan doctor
 **묻기:** "지금 하던 대화를 카단 감독으로 옮길 수 있습니다(위 효과). 옮길까요?" 자동으로 실행하지 않는다.
 
 - 아니오 → 6단계로.
-- 예 → 이 대화를 시작한 폴더에서 한다.
-  - Claude Code: `kadan adopt <저장소>-감독 --model <지금 모델>`
-  - Codex: `kadan adopt <저장소>-감독 --model <지금 모델> --resume <대화ID> --harness codex` (Codex 대화 ID는 자동으로 읽지 못하므로 사용자에게 받는다)
+- 예 → 이 대화를 시작한 폴더에서 **카단으로 이어가기**(`kadan bring`, 옛 이름 `kadan adopt`)를 한다.
+  - Claude Code: `kadan bring <저장소>-감독 --model <지금 모델>`
+  - Codex: `kadan bring <저장소>-감독 --model <지금 모델> --resume <대화ID> --harness codex` (Codex 대화 ID는 자동으로 읽지 못하므로 사용자에게 받는다)
 - 역할 이름은 `<저장소>-<역할>` 모양으로 짓는다.
 - 옮긴 뒤 이 대화는 더 지시하지 않는다. 진행은 대시보드나 `kadan attach <저장소>-감독`으로 본다.
 
 상세한 규칙은 [인수 절차](adopt.md)를 따른다.
 
-**성공하면:** `kadan adopt status <인수ID>`에 새 감독의 인수 확인이 보인다.
+**성공하면:** `kadan bring status <인수ID>`에 새 감독의 인수 확인이 보인다.
 
 ## 6. 사용자에게 보고할 것
 

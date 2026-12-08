@@ -52,7 +52,7 @@ test("길잡이 문서: 항목 아홉 개가 같은 순서의 네 줄이고, 표
   }
   // 1번 항목은 세 길을 표로 나눈다(대화 옮기기 안내의 세 길과 같은 명령).
   const ways = list[0].lines.filter((line) => line.startsWith("| `"));
-  assert.deepEqual(ways.map((line) => line.match(/^\| `kadan (\w+)/)[1]), ["adopt", "start", "handover"]);
+  assert.deepEqual(ways.map((line) => line.match(/^\| `kadan (\w+)/)[1]), ["bring", "start", "swap"]);
   assert.doesNotMatch(doc, /장치 PR|자리만 둔다/, "작업 중 문장");
   // 옛 명령 이름을 되살리지 않는다(Autopilot으로 바뀜).
   assert.doesNotMatch(doc, /kadan night/);

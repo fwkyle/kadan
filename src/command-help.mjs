@@ -11,7 +11,7 @@ export const SHORT_LIST = [
   ["kadan init", "처음 한 번, 환경 확인하고 준비하기"],
   ["kadan up", "비서·대시보드 켜기 (매일)"],
   ["kadan attach 비서", "비서 창 열기 (창 설정 시)"],
-  ["kadan adopt <이름> --model <모델>", "지금 하던 대화를 감독으로 이어 열기"],
+  ["kadan bring <이름> --model <모델>", "카단으로 이어가기: 하던 대화를 기억째 감독으로"],
   ["kadan status", "지금 켜진 역할 보기"],
   ["kadan mail <역할> <말>", "역할에게 메시지 보내기"],
   ["kadan stop <역할>", "역할 끝내기"],
@@ -31,7 +31,7 @@ export const GROUPS = [
   ["역할 다루기", [
     ["start", "역할 세션 만들기"],
     ["super", "지금 폴더 레포의 슈퍼감독 열기 (없으면 띄움)"],
-    ["adopt", "하던 AI 대화를 감독으로 이어 열기"],
+    ["bring", "카단으로 이어가기: 하던 대화를 기억째 감독으로"],
     ["attach", "역할 창 열기 (창 설정 시)"],
     ["read", "역할 화면 끝부분 읽기"],
     ["wait", "완료나 조용함 기다리기"],
@@ -44,7 +44,7 @@ export const GROUPS = [
     ["idle-roles", "오래 쉬는 역할을 정리 후보로 알리기 (끄지 않음)"],
     ["claude", "한도 걸린 Claude 세션 골라 보기 (미리보기만)"],
     ["stop", "역할 끝내기"],
-    ["handover", "맡은 일을 후임에게 넘기기"],
+    ["swap", "새 세션 토스: 기억은 비우고 문서·카드만 새 세션에"],
     ["hierarchy", "끝난 역할의 관계 정리하기"],
   ]],
   ["판과 현황", [
@@ -97,6 +97,8 @@ export const GROUPS = [
 
 // 다른 이름이나 옛 이름. COMMANDS 키가 GROUPS 줄이나 여기 중 정확히 한 곳에 있어야 한다.
 export const ALIASES = [
+  ["adopt", "bring", "옛 이름"],
+  ["handover", "swap", "옛 이름"],
   ["advise", "senior", "옛 이름"],
   ["dashboard", "wall", "다른 이름"],
   ["send", "mail·dispatch", "옛 호출 호환"],
