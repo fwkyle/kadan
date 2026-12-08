@@ -504,6 +504,74 @@ test("197fe363-4 접힌 요약은 한 줄이다: 요약 줄에 줄바꿈 없음�
   }
 });
 
+// ── 검수자 1 2라운드(exec-9d780578) 지적의 화면 시험. 편집기는 설정과 함께 받은 최근 변경(data.history)으로 보던 프리셋을 따라간다.
+const CONFLICT_NOTE = "다른 곳에서 이 프리셋이 바뀌어 저장되지 않습니다. 최신 값을 불러온 뒤 다시 고르세요.";
+const settingEvent = (revision: number, action: string, more: Record<string, unknown>) =>
+  ({ t: "2026-12-08T01:00:00Z", by: "다른 탭", kind: "runner-settings", action, revision, reason: "시험", ...more });
+
+test("9d780578-2 (가) 이름 바꾸기 요청을 보낸 뒤 응답 전에 읽은 설정에 새 이름만 있으면: 새 이름을 보고 변경안·저장 줄이 남는다", () => {
+  const before = settingsOf();
+  const edit = edited(before, "X", [["worker", c("codex", "astra", "medium")]]);
+  // 서버가 처리한 뒤의 설정(버전 10): X가 X2가 됐다. 응답은 아직 화면에 닿지 않았다(보기는 요청을 보낸 것만 안다).
+  const after = { ...before, revision: 10, presets: { B: presetB(), X2: presetX() } };
+  const history = [settingEvent(10, "preset-rename", { before: "X", after: "X2", preset: "X2", by: "사람" })];
+  for (const view of [{ name: "X", to: "X2" }, { name: "X2", was: "X", at: 10 }]) {
+    const lower = lowerOf(editorOf(after as unknown as S, { initialEdit: edit, view }, history));
+    assert.match(lower, /<option value="X2" selected="">/, JSON.stringify(view));
+    assert.ok(lower.includes("프리셋 <strong>X2</strong>에 저장됩니다"), JSON.stringify(view));
+    assert.match(lower, /<button class="primary">저장<\/button>/, JSON.stringify(view));
+    assert.match(rowsOf(lower)["작업자"], /codex \/ m2 \/ low → <strong>codex \/ astra \/ medium<\/strong>/);
+    assert.ok(!lower.includes(CONFLICT_NOTE));
+  }
+  // 요청을 보내기만 했고 설정이 아직 그대로면(버전 9) 옛 이름으로 본다.
+  const waiting = lowerOf(editorOf(before, { initialEdit: edit, view: { name: "X", to: "X2" } }));
+  assert.match(waiting, /<option value="X" selected="">/);
+  assert.ok(waiting.includes("프리셋 <strong>X</strong>에 저장됩니다"));
+});
+
+test("9d780578-1 (마) 최근 변경에 보던 프리셋의 삭제가 있으면 같은 이름·같은 값으로 다시 생겼어도: 활성 프리셋을 보고 아래 표에 변경안·저장 줄이 없다", () => {
+  const before = settingsOf();
+  const edit = edited(before, "X", [["worker", c("codex", "astra", "medium")]]);
+  // 한 조회 사이에: X를 복제(10) → X 삭제(11) → 복제본에서 X를 다시 만듦(12). 네 자리 값은 처음과 같다.
+  const after = { ...before, revision: 12, presets: { B: presetB(), "X-copy": presetX(), X: presetX() } };
+  const removed = [settingEvent(10, "preset-add", { preset: "X-copy", from: "X" }),
+    settingEvent(11, "preset-remove", { preset: "X", after: null }), settingEvent(12, "preset-add", { preset: "X", from: "X-copy" })];
+  const renamedAway = [settingEvent(10, "preset-rename", { before: "X", after: "X-copy", preset: "X-copy" }),
+    settingEvent(11, "set", { preset: "B", role: "worker" }), settingEvent(12, "preset-add", { preset: "X", from: "X-copy" })];
+  // 최근 변경은 화면 표에서 최신부터 올 수도 있다: 순서를 가정하지 않는다.
+  for (const history of [removed, [...removed].reverse(), renamedAway]) {
+    const lower = lowerOf(editorOf(after as unknown as S, { initialEdit: edit, view: { name: "X" } }, history));
+    assert.match(lower, /<option value="B" selected="">/);
+    assert.doesNotMatch(lower, /아직 저장 전|runner-save-bar|pending-mark|에 저장됩니다/);
+    assert.doesNotMatch(lower, /<button class="primary"/);
+    assert.match(rowsOf(lower)["작업자"], /claude \/ sonnet \/ high/);
+  }
+});
+
+test("9d780578-1 (바)·(사) 그 사이의 사건이 다른 프리셋의 것뿐이면 저장 단추가 켜져 있고, 최근 변경이 구간을 덮지 못하면 기존 충돌 문구로 꺼지며 변경안은 남는다", () => {
+  const before = settingsOf();
+  const edit = edited(before, "X", [["worker", c("codex", "astra", "medium")]]);
+  const after = { ...before, revision: 12 };
+  const elsewhere = [settingEvent(10, "preset-add", { preset: "딴", from: "B" }), settingEvent(11, "preset-remove", { preset: "딴", after: null }),
+    settingEvent(12, "favorite", {})];
+  const kept = lowerOf(editorOf(after, { initialEdit: edit, view: { name: "X" } }, elsewhere));
+  assert.match(kept, /<option value="X" selected="">/);
+  assert.match(kept, /<button class="primary">저장<\/button>/);
+  assert.ok(!kept.includes(CONFLICT_NOTE));
+  // 버전 10·11의 사건이 보이지 않는다(최근 10건 밖이거나 아직 적히지 않음): 삭제 여부를 모른다.
+  for (const history of [[elsewhere[2]], [], [settingEvent(10, "favorite", {}), settingEvent(12, "favorite", {})]]) {
+    const html = editorOf(after, { initialEdit: edit, view: { name: "X" } }, history), lower = lowerOf(html);
+    assert.match(lower, /<option value="X" selected="">/, "버리지 않는다");
+    assert.match(lower, /<button class="primary" disabled="">저장<\/button>/);
+    assert.ok(lower.includes(CONFLICT_NOTE));
+    assert.match(lower, /<button type="button">다시 읽기<\/button>/);
+    assert.match(rowsOf(lower)["작업자"], /codex \/ m2 \/ low → <strong>codex \/ astra \/ medium<\/strong>/, "변경안은 남는다");
+    assert.ok(!upperOf(html).includes("다른 곳에서"), "위 표는 막히지 않는다");
+  }
+  // 설정이 그대로면(읽은 버전 = 변경안의 기준 버전) 최근 변경이 비어 있어도 막히지 않는다.
+  assert.match(lowerOf(editorOf(before, { initialEdit: edit, view: { name: "X" } })), /<button class="primary">저장<\/button>/);
+});
+
 test("S16 읽기 전용: 같은 배치(요약 줄 + 업무 프리셋 표)이고 저장 줄·바꾸기·전환 단추가 없으며 보기 전환은 된다", () => {
   for (const machine of [true, false]) {
     const settings = settingsOf({ machine });
