@@ -22,8 +22,11 @@ export function notSentNoticedKeys(entries) {
   return keys;
 }
 
-// 지금 배정(같은 역할로 assigned가 이어진 구간)이 시작된 시각. 이력이 없으면 카드의 마지막 수정 시각으로 늦춰 본다.
+// 지금 배정(같은 역할로 assigned가 이어진 구간)이 시작된 시각. 운영 감시기의 카드(watch-store-cache)는 이력 대신
+// watchHistorySummary.changedAt(마지막 상태·담당 변경 시각)을 싣는다. 이력만 있으면 거기서 찾고, 둘 다 없으면 마지막 수정 시각.
 export function assignedSince(card) {
+  const changedAt = card.watchHistorySummary?.changedAt;
+  if (changedAt > 0) return changedAt;
   const history = Array.isArray(card.history) ? card.history : [];
   let since = null;
   for (let i = history.length - 1; i >= 0; i--) {
@@ -101,8 +104,10 @@ export function noticeMessage(list, now = Date.now()) {
 
 // 한 번 훑는다. 보내기 전에 시도를 원장에 남기고(남기지 못하면 보내지 않는다), 보낸 뒤 결과를 덧붙인다.
 // 사람 입력 때문에 미룬 것은 held 기록으로 시도를 거둬 다음 훑기에 다시 보낸다(오래된미확정과 같은 규칙).
-export function runNotSentNotices({cards, entries, works, now = Date.now(), send, record, pendingHeld = []}) {
-  const result = {sent: 0, unknownRecipient: 0, failed: 0, held: 0};
+// 받는 감독의 세션이 꺼져 있으면(잠재움 포함) 보내지도 적지도 않고 다음 훑기에 다시 본다 — 1회를 헛되이 쓰지 않는다.
+export function runNotSentNotices({cards, entries, works, now = Date.now(), send, record, liveSessions = null,
+  pendingHeld = []}) {
+  const result = {sent: 0, unknownRecipient: 0, failed: 0, held: 0, offline: 0};
   let current = entries;
   for (const rec of pendingHeld.splice(0)) {
     try { record(rec); current = [...current, rec]; } catch { pendingHeld.push(rec); }
@@ -117,6 +122,7 @@ export function runNotSentNotices({cards, entries, works, now = Date.now(), send
       record({...base, delivered: false, reason: '받는 쪽 모름'});
       continue;
     }
+    if (liveSessions && !liveSessions.has(`kadan-${plan.recipient}`)) { result.offline++; continue; }
     try { record({...base, delivered: false, attempt: true, reason: '전달 시도'}); }
     catch { result.failed++; continue; }
     try { send(plan.recipient, plan.message); result.sent++; }

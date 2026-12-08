@@ -199,10 +199,16 @@ async function realFixture() {
   fs.writeFileSync(body, '# 지시\n\n## 읽고 시작할 것\n- /abs/AGENTS.md — 규칙\n');
   const out = workCommand(['execute', w.key], {revision: w.revision, phase: 'implementation', round: '1', title: '구현',
     'body-file': body, note: '시험', assign: '작업자-시험'}, {home, by: '감독-시험'});
+  // 운영 감시기(commands/watch.mjs)와 같은 읽기 함수를 쓴다. CardStore.listWatch와 달리 카드에 history가 없다.
+  const {createWatchStoreReaders} = await import('../src/watch-store-cache.mjs');
+  const {createWatchMailReader} = await import('../src/watch-mail-reader.mjs');
   const view = () => {
-    const watchCards = cards.listWatch().map(({watchHistorySummary, ...card}) => card);
-    const entries = taskIdentity(watchCards).project(readLedger(home));
-    return {cards: watchCards, entries, works: works.list()};
+    const stores = createWatchStoreReaders(home);
+    const reader = createWatchMailReader(home, null,
+      {readCards: stores.cards.read, readWorks: stores.works.read, readRoles: () => []});
+    const watchCards = stores.cards.read();
+    const entries = reader.project(reader.readEntries(), watchCards);
+    return {cards: watchCards, entries, works: stores.works.read()};
   };
   return {home, out, view, appendLedger, readLedger, taskIdentity, workCommand, works, cards};
 }
@@ -212,8 +218,8 @@ test('실물 저장소 길: 진짜 카드 이력·업무·원장으로 31분 뒤
   const {cards, entries, works} = f.view();
   const card1 = cards.find(c => c.key === f.out.card.key);
   assert.equal(card1.status, 'assigned');
-  assert.ok(Array.isArray(card1.history) && card1.history.length >= 2, '감시용 카드 요약에 이력이 있다');
-  assert.ok(Number.isFinite(assignedSince(card1)));
+  assert.equal(card1.history, undefined, '운영 감시기의 카드에는 이력이 없다');
+  assert.ok(card1.watchHistorySummary?.changedAt > 0, '대신 마지막 상태·담당 변경 시각이 있다');
   const t0 = assignedSince(card1);
   assert.ok(entries.some(e => e.kind === 'plan'), 'plan만 있고 send는 없는 모양(12-04 사고 모양)');
   assert.deepEqual(planNotSentNotices({cards, entries, works, now: t0 + min(29)}), []);
@@ -254,7 +260,7 @@ test('러너 연결: 31분 뒤 책임 감독에게 1통이 가고, 같은 원장
   const role = '검수자-시험', owner = '감독-시험';
   appendLedger({kind: 'plan', board: '시험판', taskId: 'e1', executionKey: 'repo/e1', by: owner, t: at(0)}, home);
   const cards = () => [{key: 'repo/e1', id: 'e1', repo: 'repo', role, status: 'assigned', workType: 'execution',
-    revision: 2, at: at(0), history: [{status: 'draft', role: null, at: at(-1)}, {status: 'assigned', role, at: at(0)}]}];
+    revision: 2, at: at(0), watchHistorySummary: {changedAt: Date.parse(at(0))}}];
   const works = () => [{key: 'repo/w1', status: 'open', owner, executions: [{key: 'repo/e1'}]}];
   const messages = [], printed = [];
   const load = os.loadavg;
@@ -290,4 +296,28 @@ test('러너 연결: 31분 뒤 책임 감독에게 1통이 가고, 같은 원장
     await cycleRun(70, 110);
     assert.equal(messages.filter(m => m.message.includes('배정만 되고 전달 안 됨')).length, 1, '재시작 뒤 중복 없음');
   } finally { os.loadavg = load; }
+});
+
+test('운영 읽기 길: 배정 뒤 카드 메모가 늘어도 시계는 배정 시각부터 센다', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T0});
+  const f = await realFixture();
+  t.mock.timers.setTime(T0 + min(25));
+  const before = f.cards.get(f.out.card.key);
+  f.cards.update(before.key, {}, {revision: before.revision, by: '감독-시험', note: '배정 뒤 메모'});
+  const view = f.view();
+  const noted = view.cards.find(c => c.key === before.key);
+  assert.equal(noted.at, iso(T0 + min(25)), '카드의 마지막 수정 시각은 메모 때다');
+  assert.equal(assignedSince(noted), T0);
+  assert.equal(planNotSentNotices({...view, now: T0 + min(31)}).length, 1);
+});
+
+test('받는 감독의 세션이 꺼져 있으면 1회를 쓰지 않고, 켜진 뒤 훑기에 보낸다', () => {
+  const l = ledger();
+  const sent = [];
+  const args = {cards: [card('e1')], works: W1(), record: l.record, send: (r, text) => sent.push([r, text])};
+  const off = runNotSentNotices({...args, entries: l.entries, now: T0 + min(31), liveSessions: new Set()});
+  assert.deepEqual([off.offline, off.sent, l.entries.length], [1, 0, 0]);
+  const on = runNotSentNotices({...args, entries: l.entries, now: T0 + min(36),
+    liveSessions: new Set(['kadan-감독-A'])});
+  assert.deepEqual([on.offline, on.sent, sent.length], [0, 1, 1]);
 });

@@ -1202,7 +1202,8 @@ export async function runWatch({
     if (cards && !observationError && !cardError && cycleAt - lastNotSentNoticeAt >= NOT_SENT_EVERY_MS) {
       lastNotSentNoticeAt = cycleAt;
       try {
-        const out = runNotSentNotices({cards, entries, works, now: cycleAt, record, pendingHeld: pendingNotSentHeld,
+        const out = runNotSentNotices({cards, entries, works, now: cycleAt, record, liveSessions: roles.liveSessions,
+          pendingHeld: pendingNotSentHeld,
           send: (role, message) => (sendNudge ?? sendAlert)(role, message)});
         if (out.sent || out.held || out.failed || out.unknownRecipient) {
           print(`[감시sh ${clockTime(cycleAt)}] 배정미전달 재안내: 보냄 ${out.sent} · 미룸 ${out.held} · 실패 ${out.failed} · 받는 쪽 모름 ${out.unknownRecipient}`);
