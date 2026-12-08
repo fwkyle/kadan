@@ -123,7 +123,7 @@ test('Q5 4번째 줄의 처음·지금 계정이 계정 줄과 다르면 어느 
   assert.match(body, /네 번째 선택지\(다시 묻지 않기\)의 계정이 창의 계정 줄과 다름/u);
 });
 
-test('Q6 선택지 5개·순서 다름·4번째 문구 다름·접힌 4번째 줄은 footer-unknown으로 막는다', async () => {
+test('Q6 선택지 5개·순서 다름·4번째 문구 다름·낱말 한가운데서 접힌 4번째 줄은 footer-unknown으로 막는다', async () => {
   const cases = {
     '5개': [...FOUR, 'Open settings'],
     '순서': ['Exit Claude Code', 'Change login', REMEMBER, COPY],

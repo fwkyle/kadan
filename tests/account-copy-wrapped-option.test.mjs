@@ -34,7 +34,7 @@ function claude({options = FOUR, marked = 3, folds = {3: REMEMBER_FOLD}, foldInd
   const screen = () => {
     if (p.stage === 'account') {
       const text = S.accountDialog({options: p.options, marked: p.marked, started: p.started, now: p.now,
-        folds, foldIndent});
+        folds: typeof folds === 'function' ? folds(p) : folds, foldIndent});
       return render ? render(text) : text;
     }
     if (p.stage === 'confirm') {
@@ -140,14 +140,19 @@ test('W4 이어 붙인 줄의 계정(from·to·Copy 계정)이 창과 다르면 
   await blocked(claude({options: S.accountOptions4({to: '<계정C>'}), folds: {}}), 'continue-account-mismatch');
 });
 
-test('W5 연속 줄의 들여쓰기가 한 칸 더·덜이면 차단(footer-unknown)', async () => {
+// 이유는 main(이 변경 전)과 같다: 4번째 접힘은 계정 창으로 읽혀 footer-unknown, Copy 접힘은 선택지 목록이 끊겨
+// 바닥 줄이 3줄이 되어 계정 창 모양 자체가 안 읽힌다(unrecognized/shape-unknown). 둘 다 키 0개.
+test('W5 연속 줄의 들여쓰기가 한 칸 더·덜이면 차단 — 4번째 접힘은 footer-unknown, Copy 접힘은 shape-unknown(main과 같음)', async () => {
   for (const foldIndent of ['   ', '     ', '  ', '      ']) {
-    for (const folds of [{3: REMEMBER_FOLD}, {2: COPY_FOLD}]) {
-      for (const marked of [0, 3]) {
-        const pane = claude({marked, folds, foldIndent});
-        assert.equal(accountSwitchDialog(pane.screen())?.strict ?? false, false, `${foldIndent.length} ${marked}`);
-        await notRead(pane);
-      }
+    for (const marked of [0, 3]) {
+      const label = `${foldIndent.length} ${marked}`;
+      const remember = claude({marked, folds: {3: REMEMBER_FOLD}, foldIndent});
+      assert.equal(accountSwitchDialog(remember.screen()).strict, false, label);
+      await blocked(remember, 'footer-unknown');
+      const copy = claude({marked, folds: {2: COPY_FOLD}, foldIndent});
+      assert.equal(accountSwitchDialog(copy.screen()), null, label);
+      const result = await run(copy, {choice: 'copy'});
+      assert.deepEqual([result.result, result.reason, result.keys, copy.keys], ['unrecognized', 'shape-unknown', [], []], label);
     }
   }
 });
@@ -180,12 +185,21 @@ test('W7 접힌 줄에 ❯ 표시가 있으면 차단 — 4번째 첫 줄에도 
     assert.notEqual(result.result, 'accepted', String(marked));
     assert.deepEqual([result.keys, pane.keys], [[], []], String(marked));
   }
-  // Copy 줄의 접힌 줄에 ❯.
+  // 창 안의 ❯가 접힌 줄 하나뿐이다(첫 줄에는 ❯가 없다): 한 선택지의 일부에 커서가 있는 모양은 인정하지 않는다.
+  const lone = claude({marked: -1, render: onContinuation});
+  assert.equal((lone.screen().match(/❯/gu) ?? []).length, 1);
+  assert.equal(accountSwitchDialog(lone.screen()).strict, false);
+  await blocked(lone);
+  // Copy 줄의 접힌 줄에 ❯: 다른 ❯가 있을 때와 접힌 줄에만 있을 때.
   const markCopy = text => text.replace(`    ${S.NOW} and`, `  ❯ ${S.NOW} and`);
   const copyMark = claude({marked: 0, folds: {2: COPY_FOLD}, render: markCopy});
   const result = await run(copyMark, {choice: 'copy'});
   assert.notEqual(result.result, 'accepted');
   assert.deepEqual(copyMark.keys, []);
+  const copyLone = claude({marked: -1, folds: {2: COPY_FOLD}, render: markCopy});
+  assert.equal((copyLone.screen().match(/❯/gu) ?? []).length, 1);
+  assert.equal(accountSwitchDialog(copyLone.screen()).strict, false);
+  await blocked(copyLone, 'footer-unknown', 'copy');
 });
 
 test('W8 Exit·Change login 뒤에 연속 줄이 오면 차단 — 이 줄들은 이어 붙이지 않는다', async () => {
@@ -246,11 +260,21 @@ test('W10 확인 창 제목·본문이 접혀도 같은 규칙: 아는 꼴이면
 });
 
 test('W11 키마다 다시 읽은 화면이 접힌 모양이고 그 사이 계정이 바뀌면 screen-changed — 키를 더 보내지 않는다', async () => {
-  const swapTo = claude({marked: 0, onKey: (p, name) => { if (name === 'Down') p.now = '<계정C>'; }});
+  // 다시 읽은 화면은 다른 계정 쌍의 올바른 접힌 창이다(접힌 줄도 새 쌍으로 다시 그린다) — strict이지만 지문이 달라 막힌다.
+  const swap = (pair) => (p, name) => {
+    if (name !== 'Down') return;
+    Object.assign(p, pair);
+    p.options = S.accountOptions4({from: p.started, to: p.now});
+  };
+  const foldsOf = p => ({3: [`${HEAD} ${p.started} →`, p.now]});
+  const swapTo = claude({marked: 0, folds: foldsOf, onKey: swap({now: '<계정C>'})});
   const first = await run(swapTo);
   assert.deepEqual([first.result, first.reason, first.keys], ['failed', 'screen-changed', ['Down']]);
-  const swapFrom = claude({marked: 0, onKey: (p, name) => { if (name === 'Down') p.started = '<계정C>'; }});
+  const changed = accountSwitchDialog(swapTo.screen());
+  assert.deepEqual([changed.strict, changed.wrapped, changed.now], [true, true, '<계정C>']);
+  const swapFrom = claude({marked: 0, folds: foldsOf, onKey: swap({started: '<계정C>'})});
   const second = await run(swapFrom);
+  assert.equal(accountSwitchDialog(swapFrom.screen()).strict, true);
   assert.deepEqual([second.result, second.reason, second.keys, swapFrom.entered],
     ['failed', 'screen-changed', ['Down'], []]);
   // Enter 직전에 접힌 줄이 안 접힌 모양으로 풀려도 같은 창이다(같은 선택지·계정)이므로 누를 수 있다.
