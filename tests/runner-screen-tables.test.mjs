@@ -66,7 +66,7 @@ function editor(read, view = null) {
       const now = seen();
       if (now.lost) { wanted = null; edit = T.dropDraft(edit, 'preset'); }
       else if (!now.unsure) {
-        edit = seeUpTo(edit, server.revision);
+        edit = seeUpTo(edit, server.revision, now.name);
         // 응답을 기다리던 이름 바꾸기를 최근 변경에서 봤으면 응답을 받은 것과 똑같이 보기를 확정한다.
         if (now.moved !== undefined && wanted?.to !== undefined) wanted = renameDone(wanted, wanted.name, wanted.to, now.moved);
       }
@@ -587,6 +587,56 @@ for (const [until, expected] of [['옛 이름 재생성까지(옛·새 이름이
     assert.deepEqual(fileJson(home).presets['B-x'], reused, '다시 생긴 B-x의 값은 그대로다');
   });
 }
+
+// 응답이 보류된 사이에 화면이 이미 새 이름을 읽은 경우. 그 뒤에 옛 이름이 다른 프리셋으로 다시 생겨도 그쪽을 보지 않는다.
+test('9d780578-2 (라) 응답 보류 중 새 이름을 읽은 뒤에 고친 변경안: 그 뒤 옛 이름이 다시 생겨도 새 이름에 남고 저장도 새 이름으로 간다', async () => {
+  const home = homeWith(opsShaped(), 'kadan-screen-tables-');
+  const e = editor(live(home), {name: 'B-x'});
+  await withWall(home, async post => {
+    e.renaming('B-x', 'B-review-new');
+    const revision = (await rename(post, home, 'B-x', 'B-review-new')).body.result.revision;
+    e.reread();
+    assert.equal(e.view, 'B-review-new');
+    // 응답은 아직이다. 새 이름을 보는 채로 고친다(변경안은 이름이 바뀐 뒤의 설정에서 시작한다).
+    e.stage('worker', false, astra);
+    others(home, 'other', ['preset', 'add', 'B-x'], {from: 'B-review-new', revision: fileJson(home).revision});
+    const reused = fileJson(home).presets['B-x'];
+    for (const round of [1, 2]) {
+      e.reread();
+      assert.equal(e.view, 'B-review-new', `다시 생긴 B-x를 보지 않는다(조회 ${round})`);
+      assert.equal(e.submit('preset').fields.preset, 'B-review-new');
+    }
+    e.renamed('B-x', 'B-review-new', revision);
+    assert.equal(e.view, 'B-review-new');
+    const request = e.submit('preset');
+    assert.equal(request.fields.preset, 'B-review-new');
+    assert.equal((await post(request.path, request.fields)).status, 200);
+    assert.deepEqual(fileJson(home).presets['B-review-new'].roles.worker, astra);
+    assert.deepEqual(fileJson(home).presets['B-x'], reused, '다시 생긴 B-x의 값은 그대로다');
+  });
+});
+
+test('9d780578-2 (라) 변경안 없이 응답 보류 중 옛 이름이 다시 생긴 조회: 최근 변경의 자기 이름 바꾸기를 따라 새 이름을 본다', async () => {
+  const home = homeWith(opsShaped(), 'kadan-screen-tables-');
+  const e = editor(live(home), {name: 'B-x'});
+  let revision, reused;
+  await withWall(home, async post => {
+    e.renaming('B-x', 'B-review-new');
+    revision = (await rename(post, home, 'B-x', 'B-review-new')).body.result.revision;
+    others(home, 'other', ['preset', 'add', 'B-x'], {from: 'B-review-new', revision: fileJson(home).revision});
+    reused = fileJson(home).presets['B-x'];
+  });
+  // 화면은 이름 바꾸기의 응답도, 그 사이의 조회도 받지 못했다. 처음 읽는 설정에 옛 이름(다른 프리셋)과 새 이름이 둘 다 있다.
+  e.reread();
+  assert.equal(e.view, 'B-review-new', '이름을 바꾼 프리셋을 본다(다시 생긴 B-x가 아니다)');
+  e.stage('worker', false, astra);
+  assert.equal(e.submit('preset').fields.preset, 'B-review-new');
+  e.renamed('B-x', 'B-review-new', revision);
+  e.reread();
+  assert.equal(e.view, 'B-review-new');
+  assert.equal(e.submit('preset').fields.preset, 'B-review-new');
+  assert.deepEqual(fileJson(home).presets['B-x'], reused);
+});
 
 test('9d780578-1 (마) 한 조회 사이에 보던 프리셋이 지워지고 같은 이름·같은 값으로 다시 생기면: 활성 프리셋 보기로 돌아가고 변경안을 버린다', async () => {
   const home = homeWith(opsShaped(), 'kadan-screen-tables-');
