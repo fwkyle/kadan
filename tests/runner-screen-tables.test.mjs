@@ -42,8 +42,16 @@ function editor(read, view = null) {
     // 대시보드 단계를 안 주면 지금 코드의 단계다(undefined를 일부러 넘기는 시험이 있어 기본 인자를 쓰지 않는다).
     request: (kind, ...level) => T.tableSave(server, name(), edit, kind, '이유', level.length ? level[0] : RUNNER_SLOTS_LEVEL),
     saved(kind, revision) { edit = T.savedEdit(edit, kind, revision); },
-    reread() { server = read(); },
+    // 설정을 다시 읽었다. 보던 프리셋이 목록에서 사라졌으면 화면은 활성 프리셋 보기로 돌아가고 아래 표의 변경안을 버린다.
+    reread() {
+      server = read();
+      if (T.resolveView(server, wanted).lost) { wanted = null; edit = T.dropDraft(edit, 'preset'); }
+    },
     look(next) { wanted = next; },
+    // 같은 화면의 프리셋 관리에서 이름을 바꿨다(응답의 설정 버전과 함께): 보던 프리셋이면 새 이름을 따라간다.
+    renamed(from, to, revision) { if (wanted?.name === from) wanted = {name: to, was: from, at: revision}; },
+    // 저장 줄은 저장 전 변경이 있을 때만 있다: 없으면 요청도 없다(null).
+    submit: kind => (api.status(kind).dirty ? api.request(kind) : null),
     // 줄의 "(저장 전)" 표시: 저장된 값(변경안 없는 화면 한 벌)과 지금 화면 한 벌이 다른 줄.
     changed: () => changedRoles(T.screenSettings(server, name(), T.NO_EDIT), api.screen(), ALL),
     value: role => T.slotValue(api.screen(), role),
@@ -355,20 +363,95 @@ test('S7 보기 이름: 고르지 않았으면 활성 프리셋, 이름이 바�
   assert.deepEqual(T.resolveView(server, null), {name: 'B', lost: false});
   assert.deepEqual(T.resolveView(server, {name: 'B-x'}), {name: 'B-x', lost: false});
   // 이름 바꾸기 직후(아직 옛 설정): 옛 이름을 그대로 본다. 새 설정을 읽으면 새 이름이다.
-  assert.deepEqual(T.resolveView(server, {name: 'B-새', was: 'B-x'}), {name: 'B-x', lost: false});
-  const renamed = {...server, presets: Object.fromEntries(Object.entries(server.presets).map(([name, value]) => [name === 'B-x' ? 'B-새' : name, value]))};
-  assert.deepEqual(T.resolveView(renamed, {name: 'B-새', was: 'B-x'}), {name: 'B-새', lost: false});
+  const at = server.revision + 1, moved = {name: 'B-새', was: 'B-x', at};
+  assert.deepEqual(T.resolveView(server, moved), {name: 'B-x', lost: false});
+  const renamed = {...server, revision: at,
+    presets: Object.fromEntries(Object.entries(server.presets).map(([name, value]) => [name === 'B-x' ? 'B-새' : name, value]))};
+  assert.deepEqual(T.resolveView(renamed, moved), {name: 'B-새', lost: false});
   // 이름이 바뀌어도 아래 표의 변경안은 남는다(지문에 프리셋 이름이 없다).
   let wanted = {name: 'B-x'}, current = server, edit = T.NO_EDIT;
   const view = () => T.resolveView(current, wanted).name;
   edit = T.takeScreen(current, view(), edit, D.stagePreset(T.screenSettings(current, view(), edit), 'worker', false, opus, 'add')).edit;
-  wanted = {name: 'B-새', was: 'B-x'}; current = renamed;
+  wanted = moved; current = renamed;
   assert.deepEqual(T.tableStatus(current, view(), edit, 'preset'), {dirty: true, conflict: false, catching: false});
   assert.equal(T.tableSave(current, view(), edit, 'preset', '이유', 3).fields.preset, 'B-새');
   // 지워졌다: 활성 프리셋 보기로 돌아가고 잃었다고 알린다(화면이 그 프리셋의 변경안을 버린다).
   const {['B-x']: _gone, ...rest} = server.presets;
   assert.deepEqual(T.resolveView({...server, presets: rest}, {name: 'B-x'}), {name: 'B', lost: true});
   assert.deepEqual(T.dropDraft(edit, 'preset').preset, null);
+});
+
+// 검수자 1(exec-197fe363) 지적 1의 재현 순서: B-x를 보며 작업자 변경 → B-review-new로 이름 바꿈 → B-x 새로 만듦 → B-review-new 삭제.
+// reads: 화면이 그 사이 어느 때 설정을 다시 읽었는가(걸음마다 / 마지막에만 / 이름 바꾸기도 못 읽고 마지막에만).
+for (const reads of ['걸음마다', '이름 바꾸기 뒤와 마지막', '마지막에만']) {
+  test(`197fe363-1 이름을 바꾼 프리셋을 지운 뒤 옛 이름이 다른 프리셋으로 다시 생겨도 그 프리셋으로 돌아가지 않고 변경안을 버린다 — 다시 읽기: ${reads}`, async () => {
+    const home = homeWith(opsShaped(), 'kadan-screen-tables-');
+    const e = editor(() => fileJson(home), {name: 'B-x'});
+    e.stage('worker', false, astra);
+    assert.deepEqual(e.changed(), ['worker']);
+    const each = reads === '걸음마다', afterRename = reads !== '마지막에만';
+    let reused;
+    await withWall(home, async post => {
+      const write = async (pathname, fields) => {
+        const response = await post(pathname, {...fields, revision: String(fileJson(home).revision), reason: '검수자 재현 순서'});
+        assert.equal(response.status, 200, JSON.stringify(response.body));
+        return response.body.result.revision;
+      };
+      e.renamed('B-x', 'B-review-new', await write('/runners/preset-rename', {from: 'B-x', preset: 'B-review-new'}));
+      // 이름 바꾸기 직후(아직 옛 설정): 옛 이름으로 계속 보고 변경안은 남는다.
+      assert.equal(e.view, 'B-x');
+      assert.equal(e.status('preset').dirty, true);
+      if (afterRename) {
+        e.reread();
+        assert.equal(e.view, 'B-review-new');
+        assert.equal(e.submit('preset').fields.preset, 'B-review-new');
+      }
+      // 옛 이름 B-x를 다른 프리셋으로 다시 만든다(복제라 네 자리 값이 같다 — 지문만으로는 충돌이 나지 않는다).
+      await write('/runners/preset-add', {preset: 'B-x', from: 'B-review-new'});
+      if (each) e.reread();
+      reused = fileJson(home).presets['B-x'];
+      await write('/runners/preset-remove', {preset: 'B-review-new'});
+    });
+    e.reread();
+    assert.equal(e.server.activePreset, 'B');
+    assert.equal(e.view, 'B', '보기는 활성 프리셋으로 돌아간다(다시 생긴 B-x가 아니다)');
+    assert.deepEqual(e.status('preset'), {dirty: false, conflict: false, catching: false});
+    assert.deepEqual(e.changed(), [], '아래 표에 변경안이 없다');
+    assert.equal(e.submit('preset'), null, '저장 줄이 없어 preset-save 요청이 0건이다');
+    assert.deepEqual(e.value('worker'), fileJson(home).presets.B.roles.worker);
+    assert.deepEqual(fileJson(home).presets['B-x'], reused, '새 B-x의 값은 그대로다');
+    assert.notDeepEqual(reused.roles.worker, astra);
+    // 한 번 더 읽어도 같다.
+    e.reread();
+    assert.equal(e.view, 'B');
+    assert.equal(e.submit('preset'), null);
+  });
+}
+
+test('197fe363-1 옛 이름은 이름 바꾸기 응답의 버전보다 옛 설정에서만 쓴다: 그 버전부터는 새 이름이 없으면 사라진 것이다', () => {
+  const server = opsShaped(), at = server.revision + 1, moved = {name: 'B-review-new', was: 'B-x', at};
+  assert.deepEqual(T.resolveView(server, moved), {name: 'B-x', lost: false}, '아직 옛 설정');
+  // 새 이름이 지워지고 옛 이름이 다시 생긴 설정(이름 바꾸기 뒤의 버전): 옛 이름으로 돌아가지 않는다.
+  for (const revision of [at, at + 1, at + 2])
+    assert.deepEqual(T.resolveView({...server, revision}, moved), {name: 'B', lost: true}, String(revision));
+  // 버전을 모르는 옛 이름은 쓰지 않는다.
+  assert.deepEqual(T.resolveView(server, {name: 'B-review-new', was: 'B-x'}), {name: 'B', lost: true});
+});
+
+test('197fe363-1 보던 프리셋이 지워진 뒤 같은 이름이 다시 생겨도 그 프리셋으로 돌아가지 않는다(이름 바꾸기 없이)', () => {
+  const home = homeWith(opsShaped(), 'kadan-screen-tables-');
+  const e = editor(() => fileJson(home), {name: 'B-x'});
+  e.stage('worker', false, astra);
+  others(home, 'other', ['preset', 'remove', 'B-x'], {revision: fileJson(home).revision});
+  e.reread();
+  assert.equal(e.view, 'B');
+  assert.equal(e.submit('preset'), null);
+  others(home, 'other', ['preset', 'add', 'B-x'], {from: 'B', revision: fileJson(home).revision});
+  const again = fileJson(home).presets['B-x'];
+  e.reread();
+  assert.equal(e.view, 'B');
+  assert.equal(e.submit('preset'), null);
+  assert.deepEqual(fileJson(home).presets['B-x'], again);
 });
 
 test('S9 비교 모드의 표 잠금: 아래 표는 보고 있는 프리셋이 비교 목록에 있을 때만, 위 표는 machine이 없고 활성 프리셋이 목록에 있을 때만 잠긴다', () => {

@@ -32,7 +32,7 @@ const { RecentChanges } = req("./src/pages/RecentChanges.tsx");
 const { AppContext } = req("./src/ui.tsx");
 const T = req("./src/machine-draft.ts");
 const { stagePreset } = req("./src/preset-draft.ts");
-const { describeEvent, planRevert, revertReason, NO_MACHINE_NOTE } = req("./src/revert.ts");
+const { describeEvent, planRevert, revertReason, revertSaveBlock, NO_MACHINE_NOTE, COMPARE_LOCK_NOTE, REVERT_COMPARE_NOTE } = req("./src/revert.ts");
 const { originLine } = req("./src/launch-origin.ts");
 
 const c = (runner: string, model: string, effort?: string) => ({ runner, model, ...(effort ? { effort } : {}) });
@@ -393,13 +393,14 @@ test("S7·S11 프리셋 사건의 되돌리기는 보고 있는 프리셋 기준
   assert.deepEqual(planRevert(watchX, oldX, oldX, dataOf(old)), { state: "blocked", reason: "다른 프리셋(X)의 변경입니다. 지금 쓰는 프리셋은 B입니다" });
 });
 
-test("S15 옛 대시보드·비울 수 없는 자리: 위 표의 저장 단추가 꺼지고 이유가 저장 줄에 보인다", () => {
+test("S15(197fe363-5) 대시보드 단계가 2 미만이거나 단계를 못 읽었을 때·비울 수 없는 자리: 위 표의 저장 단추가 꺼지고 이유가 저장 줄에 보인다", () => {
   const settings = settingsOf({ machine: true });
   const edit = edited(settings, "B", [["watch", c("codex", "luna", "low")]]);
   for (const level of [undefined, 1]) {
     const upper = upperOf(editorOf(settings, { initialEdit: edit, runnerSlots: level }));
     assert.match(upper, /<button class="primary" disabled="">저장<\/button>/, String(level));
-    assert.ok(upper.includes("떠 있는 대시보드가 옛 코드라 기계 공통을 저장할 수 없습니다 — 대시보드를 다시 띄운 뒤 저장하세요"), String(level));
+    assert.ok(upper.includes("떠 있는 대시보드에서 기계 공통 저장을 확인하지 못했습니다 — 대시보드를 다시 띄운 뒤 저장하세요"), String(level));
+    assert.doesNotMatch(upper, /옛 코드/, String(level));
   }
   assert.match(upperOf(editorOf(settings, { initialEdit: edit, runnerSlots: 2 })), /<button class="primary">저장<\/button>/);
   // 시니어를 0명으로 지운 변경안.
@@ -409,6 +410,98 @@ test("S15 옛 대시보드·비울 수 없는 자리: 위 표의 저장 단추�
   const upper = upperOf(editorOf(settings, { initialEdit: cleared }));
   assert.match(upper, /<button class="primary" disabled="">저장<\/button>/);
   assert.ok(upper.includes("시니어 자리는 비울 수 없습니다"));
+});
+
+// ── 검수자 1(exec-197fe363) 지적 1~4의 시험.
+test("197fe363-1 보던 프리셋이 목록에서 사라지면 그 그리기부터 활성 프리셋을 보고 아래 표에 변경안·저장 줄이 없다(옛 이름이 다른 프리셋으로 다시 생겨도 같다)", () => {
+  const settings = settingsOf();
+  const edit = edited(settings, "X", [["worker", c("codex", "astra", "medium")]]);
+  // 같은 화면에서 X를 X2로 바꿨다(응답의 설정 버전 10).
+  const moved = { name: "X2", was: "X", at: 10 };
+  const select = (lower: string) => /<select[^>]*class="preset-view"[^>]*>/.exec(lower)?.[0] ?? "";
+  // 이름 바꾸기 직후(아직 옛 설정, 버전 9): 옛 이름으로 계속 보고 변경안이 남는다.
+  const before = lowerOf(editorOf(settings, { initialEdit: edit, view: moved }));
+  assert.match(before, /<option value="X" selected="">/);
+  assert.ok(before.includes("프리셋 <strong>X</strong>에 저장됩니다"));
+  const cases: [string, unknown, unknown][] = [
+    // X2가 지워지고 X가 다른 프리셋으로 다시 생겼다(버전 12, 네 자리 값은 같다 — 지문만으로는 충돌이 아니다).
+    ["옛 이름이 다시 생김", { ...settings, revision: 12 }, moved],
+    ["이름 바꾸기 없이 지워짐", { ...settings, revision: 12, presets: { B: presetB() } }, { name: "X" }],
+  ];
+  for (const [label, now, view] of cases) {
+    const lower = lowerOf(editorOf(now as S, { initialEdit: edit, view }));
+    assert.match(lower, /<option value="B" selected="">/, label);
+    assert.doesNotMatch(lower, /<option value="X" selected="">/, label);
+    assert.doesNotMatch(lower, /아직 저장 전|runner-save-bar|pending-mark|에 저장됩니다/, label);
+    assert.doesNotMatch(lower, /<button class="primary"/, label);
+    assert.doesNotMatch(select(lower), /disabled/, label);
+    assert.match(rowsOf(lower)["작업자"], /claude \/ sonnet \/ high/, label);
+    // 읽기 전용 화면도 같은 프리셋을 본다.
+    const readOnly = lowerOf(render(React.createElement(RunnerSummary, { data: dataOf(now as S), view })));
+    assert.match(readOnly, /<option value="B" selected="">/, label);
+  }
+});
+
+test("197fe363-2 비교 모드 중에는 프리셋 사건의 되돌리기가 모두 잠긴다: 나누기 전의 프리셋 사건이 다섯 자리를 바꿨어도 기계 공통에 채우거나 저장하지 못한다", () => {
+  // 나누기 전에 프리셋 B의 감시 AI를 바꾼 사건. 지금 기계 공통의 감시 AI 값이 그 사건의 뒤 값과 같다.
+  const legacy = { t: "2026-12-02T05:00:00Z", by: "사람", kind: "runner-settings", action: "set", preset: "B", role: "watch", revision: 4,
+    reason: "나누기 전 변경", before: c("codex", "luna", "low"), after: MACHINE.roles.watch };
+  const on = settingsOf({ machine: true, compare: ["B"] }), off = settingsOf({ machine: true });
+  const history = [machineHistory[0], legacy];
+  // 기계 공통 사건의 되돌리기는 비교 중에도 켜져 있고, 프리셋 사건은 잠긴다.
+  assert.deepEqual(changes(editorOf(on, {}, history)), [
+    { disabled: false, what: "기계 공통 · 감시 AI", why: null },
+    { disabled: true, what: "프리셋 B · 감시 AI", why: "비교 모드 중 — 먼저 끄기" },
+  ]);
+  const screenOn = T.screenSettings(on, "B", T.NO_EDIT);
+  assert.deepEqual(planRevert(legacy, screenOn, screenOn, dataOf(on)), { state: "blocked", reason: COMPARE_LOCK_NOTE });
+  assert.equal(planRevert(machineHistory[0], screenOn, screenOn, dataOf(on)).state, "ready");
+  // 비교를 켜기 전에 채워 둔 변경안: 켠 뒤에는 위 표의 저장 단추가 꺼진다(/runners/machine-save 요청 0건).
+  const screenOff = T.screenSettings(off, "B", T.NO_EDIT), plan = planRevert(legacy, screenOff, screenOff, dataOf(off));
+  assert.equal(plan.state, "ready", JSON.stringify(plan));
+  const taken = T.takeScreen(off, "B", T.NO_EDIT, plan.apply(screenOff), legacy);
+  assert.deepEqual(taken.touched, ["machine"]);
+  assert.equal(revertSaveBlock(taken.edit.machine.reverts, screenOn, T.screenSettings(on, "B", taken.edit), true), REVERT_COMPARE_NOTE);
+  const filled = upperOf(editorOf(on, { initialEdit: taken.edit }, history));
+  assert.match(filled, /<button class="primary" disabled="">저장<\/button>/);
+  assert.ok(filled.includes(REVERT_COMPARE_NOTE));
+  // 비교가 꺼져 있으면 지금처럼 저장할 수 있다.
+  const free = upperOf(editorOf(off, { initialEdit: taken.edit }, history));
+  assert.match(free, /<button class="primary">저장<\/button>/);
+  assert.ok(!free.includes(REVERT_COMPARE_NOTE));
+});
+
+test("197fe363-3 machine 없는 설정: 앞뒤 다섯 자리가 같은 기계 공통 계열 사건도 칸으로 풀기 전에 승인된 문구로 거절한다", () => {
+  const old = settingsOf(), screen = T.screenSettings(old, "B", T.NO_EDIT);
+  const five = { roles: MACHINE.roles, fallback: MACHINE.fallback };
+  // 나누기 되돌리기 사건의 모양(PR 4 063ac459 src/runner-migrate.mjs 354–370행): scope machine, 앞뒤가 같은 다섯 자리 한 벌, 프리셋 이름 목록.
+  const same = ["migrate-undo", "migrate", "machine-save"].map((action, index) => ({ t: "2026-12-04T02:00:00Z", by: "사람",
+    kind: "runner-settings", action, scope: "machine", revision: 8 - index, reason: "시험", before: five, after: five, presets: ["B", "X"] }));
+  for (const event of same)
+    assert.deepEqual(planRevert(event, screen, screen, dataOf(old)), { state: "blocked", reason: NO_MACHINE_NOTE }, event.action);
+  // 앞뒤 한 벌이 실리지 않은 사건(machineHistory의 나누기·나누기 되돌리기)도 같은 문구다.
+  const rows = changes(editorOf(old, {}, [...same, ...machineHistory.slice(2, 4)]));
+  assert.deepEqual(rows.map(row => [row.disabled, row.why]), Array.from({ length: 5 }, () => [true, NO_MACHINE_NOTE]));
+  // machine 있는 설정에서는 지금과 같다(되돌릴 칸이 없는 사건의 일반 문구).
+  const split = settingsOf({ machine: true }), splitScreen = T.screenSettings(split, "B", T.NO_EDIT);
+  assert.deepEqual(planRevert(same[0], splitScreen, splitScreen, dataOf(split)),
+    { state: "blocked", reason: "역할 값·대체 후보가 아닌 변경은 되돌리지 않습니다" });
+});
+
+test("197fe363-4 접힌 요약은 한 줄이다: 요약 줄에 줄바꿈 없음·말줄임 규칙이 걸리고, 값은 제목·배지 뒤 맨 끝이라 넘치면 값부터 잘린다", () => {
+  const css = fs.readFileSync(path.join(root, "src/style.css"), "utf8");
+  const rule = (selector: string) => css.split("\n").find(line => line.startsWith(selector + " {")) ?? "";
+  const line = rule(".machine-fold > summary");
+  for (const part of ["white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"]) assert.ok(line.includes(part), part);
+  assert.doesNotMatch(line, /text-wrap|display: *flex/, "기본 세모 표시가 사라지지 않게 줄 자체는 그대로 둔다");
+  // 배지는 한 덩어리라 중간에서 잘리지 않고, 펼치면 값은 표에 있어 줄에서 숨긴다.
+  assert.ok(rule(".slot-badge").includes("white-space: nowrap") && rule(".slot-badge").includes("display: inline-block"));
+  assert.ok(rule(".machine-fold[open] > summary .fold-values").includes("display: none"));
+  for (const machine of [true, false]) {
+    const summary = /<summary>[\s\S]*?<\/summary>/.exec(upperOf(editorOf(settingsOf({ machine }))))?.[0] ?? "";
+    assert.match(summary, /^<summary><strong class="fold-title">기계 공통<\/strong>(<span class="slot-badge">[^<]+<\/span>)+<span class="fold-values">[^<]+<\/span><\/summary>$/,
+      String(machine));
+  }
 });
 
 test("S16 읽기 전용: 같은 배치(요약 줄 + 업무 프리셋 표)이고 저장 줄·바꾸기·전환 단추가 없으며 보기 전환은 된다", () => {
