@@ -72,9 +72,10 @@ const SPACES_LINE = /^( *)(❯ +)?(\S.*)$/u;
 // 이메일 꼴일 때만 하고, 접힌 조각은 이메일 글자·`→`·공백뿐인 줄이어야 한다(가로선·❯·`·` 줄은 조각이 될 수 없다).
 // 이메일이 아닌 표시명이 접힌 창은 받아들인 한계다: 누르지 않고 알린다(main과 같음).
 const EMAIL_FULL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/u;
+export const emailPair = (from, to) => EMAIL_FULL.test(from) && EMAIL_FULL.test(to);
 const FOLD_FRAGMENT = /^[A-Za-z0-9._%+@→ -]+$/u;
 function foldedLines(lines, from, pair) {
-  if (!EMAIL_FULL.test(pair.from) || !EMAIL_FULL.test(pair.to)) return lines;
+  if (!emailPair(pair.from, pair.to)) return lines;
   const known = [rememberLine(pair.from, pair.to), `Copy to ${pair.to} and continue`];
   const out = lines.slice(0, from);
   for (let at = from; at < lines.length; at++) {
@@ -259,13 +260,13 @@ const isConfirmTitle = (line) => COPY_CONFIRM_TITLE.test(line.trim()) || REMEMBE
 const CONFIRM_TITLE_HEADS = ["Copy this session to", "Continue this session as"];
 function foldedConfirmTitle(lines, at) {
   const first = lines[at]?.trim() ?? "", next = lines[at + 1];
-  if (!CONFIRM_TITLE_HEADS.some((head) => first.startsWith(head)) || isConfirmTitle(first)) return null;
+  // 첫 줄은 머리말뿐이어야 한다. 첫 줄에 계정 글자가 있으면 공백으로 이은 계정 전체가 이메일 꼴일 수 없다(표시명이다).
+  if (!CONFIRM_TITLE_HEADS.includes(first)) return null;
   if (next === undefined || next.trim() === "" || !/^ *\S/u.test(next) || !/^ *\S/u.test(lines[at])
     || indentOf(next) !== indentOf(lines[at])) return null;
-  // 제목의 계정 조각은 이메일 글자뿐이다(`❯`로 시작하는 줄 등 장식은 제목 조각이 될 수 없다).
-  if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\?$/u.test(next.trim())) return null;
-  const joined = `${first} ${next.trim()}`;
-  return isConfirmTitle(joined) ? joined : null;
+  // 그래서 계정 전체가 둘째 줄의 `<이메일>?`이다(`❯`로 시작하는 줄 등 장식은 제목 조각이 될 수 없다).
+  const account = /^(.+)\?$/u.exec(next.trim())?.[1] ?? "";
+  return EMAIL_FULL.test(account) ? `${first} ${next.trim()}` : null;
 }
 const COPY_CONFIRM_OPTIONS = ["Continue", "Go Back"];
 export function accountCopyConfirm(screen) {

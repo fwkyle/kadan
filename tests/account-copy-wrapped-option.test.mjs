@@ -514,3 +514,64 @@ test('W24 이메일 꼴(점·플러스·하이픈·하위 도메인)의 실측 �
     assert.deepEqual([result.result, result.reason], ['accepted', `${choice}-continue`], `${choice} ${marked}`);
   }
 });
+
+// ---- 3라운드(2차 재검수 2장 공통 중요): 접힌 확인 제목은 계정 전체를 본다 — 둘째 줄만 보지 않는다 ----
+const TITLE_HEAD = {copy: 'Copy this session to', remember: 'Continue this session as'};
+// 한 줄 확인 제목을 `머리말 + 첫 줄에 남길 계정 글자` / `나머지?` 두 줄로 접는다.
+const splitAfter = (kind, kept) => text => {
+  const out = text.replace(`${TITLE_HEAD[kind]} ${kept} `, `${TITLE_HEAD[kind]} ${kept}\n  `);
+  assert.notEqual(out, text);
+  return out;
+};
+const stoppedAtConfirm = async (pane, choice, label) => {
+  const result = await run(pane, {choice});
+  assert.deepEqual([result.result, result.reason, result.keys.filter(key => key === 'Enter').length],
+    ['failed', 'confirm-unrecognized', 1], label);
+  assert.equal(pane.entered.includes('Continue'), false, label);
+  assert.equal(choiceDialog(pane.screen()).kind, 'account', label);
+};
+
+test('W25 넓은 1단계의 비이메일 표시명, 확인 제목이 `… Review Group` / `<이메일>?`로 접힘 → 확인 창에서 멈춘다', async () => {
+  for (const name of ['Review Group Target-user@example.test', 'Review Team Second-User%tag@example.test']) {
+    const kept = name.slice(0, name.lastIndexOf(' '));
+    for (const [choice, marked] of [['copy', 2], ['remember', 3]]) {
+      const pane = claude({now: name, options: S.accountOptions4({from: STARTED, to: name}), folds: {}, marked,
+        confirmRender: splitAfter(choice, kept)});
+      assert.equal(accountSwitchDialog(pane.screen()).strict, true);
+      await stoppedAtConfirm(pane, choice, `${choice} ${name}`);
+      assert.equal(accountCopyConfirm(pane.screen()), null, name);
+    }
+  }
+});
+
+test('W26 1단계 계정이 둘 다 이메일이어도 확인 제목 첫 줄에 계정 글자(표시명 조각)가 있으면 이어 붙이지 않는다', async () => {
+  for (const [choice, marked] of [['copy', 2], ['remember', 3]]) {
+    const heading = TITLE_HEAD[choice];
+    for (const split of [`${heading} Review Group\n  ${NOW}?`, `${heading} second-user@\n  example.test?`]) {
+      const pane = claude({marked, folds: {},
+        confirmRender: text => text.replace(`${heading} ${NOW}?`, split)});
+      await stoppedAtConfirm(pane, choice, split);
+    }
+  }
+});
+
+test('1단계 두 계정 중 하나라도 이메일이 아니면 잘 접힌 이메일 제목도 읽지 않는다(계정 창과 같은 조건)', async () => {
+  for (const [choice, marked] of [['copy', 2], ['remember', 3]]) {
+    const from = 'Review First Group';
+    const spec = {started: from, options: S.accountOptions4({from, to: NOW}), folds: {}, marked};
+    const folded = claude({...spec, confirmFold: {title: true}});
+    await stoppedAtConfirm(folded, choice, choice);
+    assert.equal(accountCopyConfirm(folded.screen()).wrapped, true);
+    // 안 접힌 확인 제목이면 main처럼 누른다(이 변경 밖).
+    assert.equal((await run(claude(spec), {choice})).result, 'accepted', choice);
+  }
+});
+
+test('W27 정상 이메일 확인 제목이 머리말 / `<이메일>?`로 접히면 그대로 누른다', async () => {
+  for (const [choice, marked] of [['copy', 2], ['remember', 3]]) {
+    const pane = claude({marked, folds: {}, confirmFold: {title: true}});
+    const result = await run(pane, {choice});
+    assert.deepEqual([result.result, result.reason], ['accepted', `${choice}-continue`]);
+    assert.deepEqual(pane.entered.at(-1), 'Continue');
+  }
+});
