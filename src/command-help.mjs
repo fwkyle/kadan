@@ -11,7 +11,7 @@ export const SHORT_LIST = [
   ["kadan init", "처음 한 번, 환경 확인하고 준비하기"],
   ["kadan up", "비서·대시보드 켜기 (매일)"],
   ["kadan attach 비서", "비서 창 열기 (창 설정 시)"],
-  ["kadan bring <이름> --model <모델>", "카단으로 이어가기: 하던 대화를 기억째 감독으로"],
+  ["kadan promote <이름> --model <모델>", "카단으로 승격: 하던 대화를 기억째 감독으로 이어가기"],
   ["kadan status", "지금 켜진 역할 보기"],
   ["kadan mail <역할> <말>", "역할에게 메시지 보내기"],
   ["kadan stop <역할>", "역할 끝내기"],
@@ -31,16 +31,15 @@ export const GROUPS = [
   ["역할 다루기", [
     ["start", "역할 세션 만들기"],
     ["super", "지금 폴더 레포의 슈퍼감독 열기 (없으면 띄움)"],
-    ["bring", "카단으로 이어가기: 하던 대화를 기억째 감독으로"],
+    ["promote", "카단으로 승격: 하던 대화를 기억째 감독으로 이어가기"],
     ["attach", "역할 창 열기 (창 설정 시)"],
     ["read", "역할 화면 끝부분 읽기"],
     ["wait", "완료나 조용함 기다리기"],
     ["done", "확인한 완료를 원장에 적기"],
-    ["restore", "끊어진 로티 탭 다시 붙이기"],
+    ["restore", "끊긴 로티 탭 다시 붙이기"],
     ["restart", "역할 프로그램만 다시 띄우기"],
-    ["reopen", "꺼진 역할을 같은 대화로 다시 열기"],
     ["sleep", "역할 재우기 (끄되 같은 대화로 깨울 수 있게)"],
-    ["wake", "잠든 역할 깨우기 (reopen과 같음)"],
+    ["wake", "잠들거나 꺼진 역할을 같은 대화로 깨우기"],
     ["idle-roles", "오래 쉬는 역할을 정리 후보로 알리기 (끄지 않음)"],
     ["claude", "한도 걸린 Claude 세션 골라 보기 (미리보기만)"],
     ["stop", "역할 끝내기"],
@@ -51,8 +50,8 @@ export const GROUPS = [
     ["status", "지금 켜진 역할 보기"],
     ["tree", "판·카드·역할 요약 보기 (JSON)"],
     ["log", "원장 최근 기록 보기"],
-    ["wall", "관제 화면 열기 (대시보드)"],
-    ["board", "터미널 한 화면 세 칸: 슈퍼감독 보기·입력"],
+    ["dashboard", "관제 화면 열기 (대시보드)"],
+    ["board", "터미널 3칸 화면: 슈퍼감독 보기·입력"],
     ["plan", "판을 열고 카드 목록 적기"],
   ]],
   ["감시", [
@@ -95,14 +94,9 @@ export const GROUPS = [
   ]],
 ];
 
-// 다른 이름이나 옛 이름. COMMANDS 키가 GROUPS 줄이나 여기 중 정확히 한 곳에 있어야 한다.
-export const ALIASES = [
-  ["adopt", "bring", "옛 이름"],
-  ["handover", "swap", "옛 이름"],
-  ["advise", "senior", "옛 이름"],
-  ["dashboard", "wall", "다른 이름"],
-  ["send", "mail·dispatch", "옛 호출 호환"],
-];
+// help에 보이지 않는 COMMANDS 키. 옛 호출 호환 처리기라 docs/commands.md의 구 명령어 호환 표에만 적는다.
+// 이름만 바뀐 옛 명령은 cli.mjs의 LEGACY_ALIASES에 있고 COMMANDS에 없다.
+export const HIDDEN_COMMANDS = ["send"];
 
 // 터미널 칸 수. 한글·전각은 2칸으로 센다.
 export function displayWidth(text) {
@@ -145,18 +139,17 @@ export function formatFullHelp() {
     for (const [name, text] of rows) lines.push(`  ${pad(`kadan ${name}`, width + 3)}${text}`);
     lines.push("");
   }
-  lines.push("다른 이름");
-  for (const [name, target, note] of ALIASES) lines.push(`  ${pad(`kadan ${name}`, width + 3)}${target}의 ${note}`);
-  lines.push("", "옵션은 `kadan <명령> --help`나 명령어 사전(docs/commands.md)에 있습니다.");
+  lines.push("옵션은 `kadan <명령> --help`나 명령어 사전(docs/commands.md)에 있습니다.");
+  lines.push("옛 명령 이름은 docs/commands.md의 '구 명령어 호환 표'에 있습니다.");
   return lines.join("\n");
 }
 
-// COMMANDS 키 전부가 묶음 줄이나 별칭 목록 중 정확히 한 곳에 있는지 본다. 어긋난 이름을 문장으로 돌려준다(시험이 쓴다).
-export function coverageProblems(keys, groups = GROUPS, aliases = ALIASES) {
+// COMMANDS 키 전부가 묶음 줄이나 숨김 목록 중 정확히 한 곳에 있는지 본다. 어긋난 이름을 문장으로 돌려준다(시험이 쓴다).
+export function coverageProblems(keys, groups = GROUPS, hidden = HIDDEN_COMMANDS) {
   const places = new Map();
   const put = (name, place) => places.set(name, [...(places.get(name) ?? []), place]);
   for (const [title, rows] of groups) for (const [name] of rows) put(name, title);
-  for (const [name] of aliases) put(name, "다른 이름");
+  for (const name of hidden) put(name, "숨김");
   const problems = [];
   for (const key of keys) {
     const found = places.get(key) ?? [];

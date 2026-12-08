@@ -164,7 +164,7 @@ test('표 1: 실행 명령 없이 시작한 후임은 거절하고 고칠 방법
   });
   rejectedCleanly(f, before);
   assert.match(fs.readFileSync(new URL('../docs/handover.md', import.meta.url), 'utf8'),
-    /실행 명령이 기록된 세션\(`kadan bring` 또는 `kadan start --cmd`로 띄운 세션\)만/);
+    /실행 명령이 기록된 세션\(`kadan promote` 또는 `kadan start --cmd`로 띄운 세션\)만/);
 });
 
 // 후임 줄이 이미 있어도(상위가 사용자·다른 역할·선임 자신) 받고, 줄이 없어도 받는다.

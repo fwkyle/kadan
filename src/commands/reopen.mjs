@@ -1,4 +1,4 @@
-// kadan reopen — 꺼진 역할을 stop 기록의 대화 번호로 같은 대화·작업 폴더·실행기·모델로 다시 연다. 본체는 ../reopen.mjs.
+// kadan wake(옛 이름 reopen) — 꺼진 역할을 stop 기록의 대화 번호로 같은 대화·작업 폴더·실행기·모델로 다시 연다. 본체는 ../reopen.mjs.
 // restart는 살아 있는 창의 프로그램만 다시 띄우고, restore는 끊어진 로티 탭을 다시 붙인다. reopen은 카단이 끈 역할을 다시 연다.
 // kadan wake는 같은 명령의 별칭이다(잠든 역할을 깨운다는 말로 부른다).
 // - 이름을 여러 개 받는다. 처리 순서는 적은 순서가 아니라 관계표의 상위 → 하위다(하위가 먼저 뜨면 그 경보·우편이
@@ -25,10 +25,9 @@ import {
   unpinnedWindowWarning, inheritedWindowWarning, pendingCardsFor,
 } from "../cli-start-support.mjs";
 
-export const REOPEN_USAGE = "사용법: kadan reopen <역할> [<역할>...] [--hidden] [--json]";
-// wake는 reopen의 별칭이다(kadan sleep의 짝).
-export const WAKE_USAGE = "사용법: kadan wake <역할> [<역할>...] [--hidden] [--json] (= kadan reopen)";
-const NON_TMUX = "reopen은 tmux 바닥에서만 쓴다";
+// kadan sleep의 짝이다.
+export const WAKE_USAGE = "사용법: kadan wake <역할> [<역할>...] [--hidden] [--json] (옛 이름 kadan reopen)";
+const NON_TMUX = "wake는 tmux 바닥에서만 쓴다";
 
 // 깨어났는데 로티 탭 번호가 없는 이유. 번호가 있으면 null이다. 창 선택과 창을 연 결과를 같이 본다
 // (여는 쪽의 반환만으로는 창 없음·연결 실패·만들기 실패가 모두 manual이라 구분되지 않는다).
@@ -209,8 +208,8 @@ export function cmdReopen(argv, flags = {}) {
   // 공백뿐인 이름은 버리지 않는다: 그 자리의 부적합한 이름으로 답한다(빈 글자만 예전처럼 이름이 아니다).
   const roles = argv.filter(arg => typeof arg === "string" && arg !== "");
   if (!roles.length) {
-    if (!json) die(REOPEN_USAGE);
-    return emit({ ok: false, result: "failed", code: "usage", message: REOPEN_USAGE, forceable: false }, 1);
+    if (!json) die(WAKE_USAGE);
+    return emit({ ok: false, result: "failed", code: "usage", message: WAKE_USAGE, forceable: false }, 1);
   }
   const names = [...new Set(roles)];
   // 명령 전체의 거절: 적은 이름마다 같은 항목이 온다. --json이 없으면 예전처럼 그 문장과 종료 코드 2로 끝낸다.

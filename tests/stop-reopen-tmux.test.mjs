@@ -106,7 +106,7 @@ test('실제 CLI: 시작 → stop(원장에 번호) → reopen(같은 번호·�
   // 꺼진 역할에 우편: 보관(종료 0)은 그대로이고, 다시 여는 명령 안내는 stderr에만 나온다.
   const mail = kadan('mail', 'roundcase', '끝난 뒤 질문');
   assert.equal(mail.status, 0, mail.stdout + mail.stderr);
-  assert.match(mail.stderr, /받는 역할 roundcase은\(는\) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan reopen roundcase/);
+  assert.match(mail.stderr, /받는 역할 roundcase은\(는\) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan wake roundcase/);
   assert.doesNotMatch(mail.stdout, /reopen/);
   assert.equal(JSON.parse(mail.stdout.trim().split('\n').at(-1)).wake, 'watch-required', 'stdout 마지막 줄은 예전처럼 보관 영수증 JSON이다');
 
@@ -306,10 +306,10 @@ test('실제 CLI: 없는 세션의 stop과 실행기가 아닌 세션의 stop은
   assert.equal(tmuxFloor.alive('kadan-shellcase'), false);
   const usage = kadan('reopen');
   assert.notEqual(usage.status, 0);
-  assert.match(usage.stderr, /사용법: kadan reopen <역할> \[<역할>\.\.\.\] \[--hidden\] \[--json\]/);
+  assert.match(usage.stderr, /사용법: kadan wake <역할> \[<역할>\.\.\.\] \[--hidden\] \[--json\]/);
   const help = kadan('reopen', 'shellcase', '--help');
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /사용법: kadan reopen/);
+  assert.match(help.stdout, /사용법: kadan wake/);
   assert.equal(tmuxFloor.alive('kadan-shellcase'), false, '--help는 아무것도 열지 않는다');
 });
 

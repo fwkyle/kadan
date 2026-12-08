@@ -91,7 +91,7 @@ test('9. 창과 무관한 명령(decision·inbox·log)은 알림 줄 없이 환�
   }
 });
 
-test('10. 창을 고르는 명령(start·attach·restart·restore·handover·adopt·up·init·senior)은 알림 한 줄', async () => {
+test('10. 창을 고르는 명령(start·attach·restart·restore·swap·promote·up·init·senior)은 알림 한 줄', async () => {
   const {WINDOW_NOTICE_COMMANDS} = await import('../src/cli.mjs');
   for (const command of WINDOW_NOTICE_COMMANDS) {
     const {env, warns} = await runCmd(command, {TMUX: pane, KADAN_WINDOW: 'none'}, home('rottie'));

@@ -103,9 +103,9 @@ function sameSource(latest, session, role, {start, stop}) {
 // openWindow({session, role, cwd, panePid}), register({role, cmd, roleProfile}) 관계표 등록, modelChoices(settings, 실행기) 모델 목록,
 // exists(패턴)·homeDir 대화 파일 확인(시험 주입).
 export function reopenRole({home, role, session, floor, settings, deps, hidden = false}) {
-  if (floor.name !== 'tmux') fail('reopen은 tmux 바닥에서만 쓴다', 'non-tmux');
+  if (floor.name !== 'tmux') fail('wake는 tmux 바닥에서만 쓴다', 'non-tmux');
   if (TARGETS.includes(role)) {
-    fail(`${role}는 기반 프로세스다 — reopen 대상이 아니다. kadan up으로 띄운다`, 'infrastructure');
+    fail(`${role}는 기반 프로세스다 — wake 대상이 아니다. kadan up으로 띄운다`, 'infrastructure');
   }
   return locked(home, session, () => {
     const entries = deps.read();

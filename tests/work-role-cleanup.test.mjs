@@ -56,7 +56,7 @@ test('마감 뒤 대상 작업자·검수자를 끄고 대화 번호와 다시 �
   const out = run(w);
   assert.deepEqual(w.stopCalls.sort(), ['검수B', '작업A']);
   assert.equal(out.closed.length, 2);
-  assert.match(out.lines.join('\n'), /끈 역할 2개: .*작업A\(대화 conv-작업A — 다시 열기: kadan reopen 작업A\)/);
+  assert.match(out.lines.join('\n'), /끈 역할 2개: .*작업A\(대화 conv-작업A — 다시 열기: kadan wake 작업A\)/);
 });
 
 test('끄지 않음: 프로필이 감독이거나 기록이 없으면 끄지 않고 이유와 kadan stop 안내를 낸다', () => {

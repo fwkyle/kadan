@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {COMMANDS, LEGACY_ALIASES} from '../src/cli.mjs';
 
 // docs/ai-install.md는 AI가 그대로 따르는 설치 절차다. README가 주소를 잃거나 문서의 명령 이름이 코드와 어긋나면
 // 설치가 조용히 깨진다. 명령 이름의 존재만 대조하고 문장은 대조하지 않는다.
 const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const doc = read('docs/ai-install.md');
-const cli = read('src/cli.mjs');
 
 test('README가 AI용 설치 안내 주소(보기·raw)를 갖는다', () => {
   const readme = read('README.md');
@@ -16,10 +16,10 @@ test('README가 AI용 설치 안내 주소(보기·raw)를 갖는다', () => {
 });
 
 test('ai-install.md의 kadan 명령이 모두 COMMANDS에 있다', () => {
-  const commands = new Set([...cli.slice(cli.indexOf('const COMMANDS')).matchAll(/^\s{2}['"]?([\w-]+)['"]?\s*:/gm)].map(m => m[1]));
+  const commands = new Set([...Object.keys(COMMANDS), ...Object.keys(LEGACY_ALIASES)]);
   assert.ok(commands.has('doctor') && commands.has('adopt'), 'COMMANDS 읽기 실패');
   const used = new Set([...doc.matchAll(/`?kadan ([a-z][\w-]*)/g)].map(m => m[1]));
-  for (const name of ['init', 'runners', 'up', 'doctor', 'adopt', 'attach', 'stop']) assert.ok(used.has(name), `문서에 kadan ${name} 없음`);
+  for (const name of ['init', 'runners', 'up', 'doctor', 'promote', 'attach', 'stop']) assert.ok(used.has(name), `문서에 kadan ${name} 없음`);
   const missing = [...used].filter(name => !commands.has(name));
   assert.deepEqual(missing, [], 'COMMANDS에 없는 명령이 문서에 있음');
 });

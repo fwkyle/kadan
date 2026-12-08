@@ -127,7 +127,7 @@ function failingFloor() {
   return {home, homeDir, role, session, entries, log, floor, deps, setAlive: v => { alive = v; }};
 }
 
-test('restart 실패(끈 뒤 새 세션 실패): 명령 원문 0건, kadan reopen 안내 — 안내대로 치면 같은 대화로 열린다', () => {
+test('restart 실패(끈 뒤 새 세션 실패): 명령 원문 0건, kadan wake 안내 — 안내대로 치면 같은 대화로 열린다', () => {
   const f = failingFloor();
   let error;
   try { restartRole({home: f.home, role: f.role, session: f.session, flags: {}, floor: f.floor, settings: settingsWith(), deps: f.deps}); }
@@ -135,9 +135,9 @@ test('restart 실패(끈 뒤 새 세션 실패): 명령 원문 0건, kadan reope
   assert.ok(error, 'restart가 실패해야 한다');
   noSecrets(error.message, 'restart 실패 문구');
   assert.match(error.message, /기존 kadan-w은 종료됐고 새 세션을 만들지 못했다/);
-  assert.match(error.message, /다시 열기: kadan reopen w$/);
+  assert.match(error.message, /다시 열기: kadan wake w$/);
   assert.doesNotMatch(error.message, /직접 복구|cd /);
-  // 안내대로 reopen: 같은 대화 번호로 같은 작업 폴더에 연다(바닥은 이번엔 성공한다).
+  // 안내대로 wake: 같은 대화 번호로 같은 작업 폴더에 연다(바닥은 이번엔 성공한다).
   f.log.length = 0; f.setAlive(false);
   const deps = {read: () => f.entries, record: e => f.entries.push({t: '2026-10-14T02:00:00Z', ...e}),
     modelChoices: () => new Map([[MODEL, ['low']]]), windowPolicy: () => ({}), openWindow: () => ({method: 'manual'}),
@@ -210,7 +210,7 @@ function workerFixture() {
 }
 const capture = fn => { try { fn(); } catch (error) { return error.message; } return assert.fail('실패를 주입했는데 성공했다'); };
 
-test('2라운드: restart 실패 뒤 안내한 kadan reopen이 다시 실패해도 가짜 값 0건, 같은 대화·실행기·모델 표시', () => {
+test('2라운드: restart 실패 뒤 안내한 kadan wake가 다시 실패해도 가짜 값 0건, 같은 대화·실행기·모델 표시', () => {
   const f = workerFixture();
   const restartError = capture(() => restartRole(f));
   gone(restartError, 'restart');
@@ -221,7 +221,7 @@ test('2라운드: restart 실패 뒤 안내한 kadan reopen이 다시 실패해�
   assert.equal(f.created[0].command, f.created[1].command); // 같은 명령으로 다시 열려 한다
   gone(reopenError, 'reopen');
   assert.match(reopenError, /실행기 codex · 모델 codex-fixture · 강도 high/);
-  assert.match(restartError, /다시 열기: kadan reopen fixture-worker$/);
+  assert.match(restartError, /다시 열기: kadan wake fixture-worker$/);
 });
 
 test('2라운드: 새 설정을 적용한 비서 restart가 실패해도 가짜 값 0건, kadan up 안내 유지', () => {
