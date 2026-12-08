@@ -95,6 +95,8 @@ description: "카단 판·역할에 대한 질문, 현황 확인, 지시 전달�
    실행기는 사용자에게 확인한 값이고 모르면 짧게 묻는다. 예전에 쓴 이름을 새 대화로 쓰면 이전 세대 우편은 넘겨받지 않으며, 바로 앞 세대(우편·업무·카드 책임)를 이어받으려면 `--inherit-mail`이다(같은 대화 `--resume`은 자동으로 이어감). 이름을 다시 쓰면 관계표의 그 역할 상위 줄이 이번 상위로 바뀌고, 옛 하위가 남아 있으면 알려 주니 끝난 역할은 `kadan hierarchy prune`으로 정리한다.
 5. `kadan read <역할> --lines 30`으로 화면이 떴는지 보고 "무엇을 어디에 세웠다"를 보고한다.
 
+슈퍼감독 교대 신호 관찰·사용자 승인 뒤 `kadan swap` 실행과 완료 검증은 [슈퍼감독 교대 기준](../../docs/super-swap-guide.md)을 따른다. 승인 없는 자동 교대는 금지.
+
 ## 대화를 감독으로 옮기기 (2026-10-06 [kyle])
 
 사용자가 앱·터미널에서 하던 AI 대화를 "감독으로 올려 달라"고 하면 비서가 대신 실행할 수 있다.
@@ -180,6 +182,7 @@ description: "카단 판·역할에 대한 질문, 현황 확인, 지시 전달�
 | `references/relay.md` | 사용자의 요청을 판에 발송하기 전 |
 | `../kadan-conductor/references/card-template.md` | 명시적으로 카드 작성을 맡았을 때 |
 | `../kadan-super/references/handover.md` | 교대 판단(실제 압축·응답 장애) |
+| `../../docs/super-swap-guide.md` | 슈퍼감독 교대 신호를 봤거나 사용자가 교대를 승인했을 때 |
 | `../kadan-super/references/scars.md` | `(사고 MM-DD)` 꼬리표의 사연 |
 
 옛 사고 원문은 관리자 개인 스킬 저장소에 있고 요약은 `../kadan-super/references/scars.md`다. 이 스킬로 복사하지 않는다.

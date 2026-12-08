@@ -12,6 +12,8 @@
 
 승인 범위 안에서 실제 응답 장애가 확인된 작업자·검수자의 단일 교대는 소유 일반감독이 결정한다. 감독 자신의 교대는 직속 상위가 맡는다. 정상 입력 대기·문맥 사용률만으로 교대하지 않으며, 기존 업무·실행·결과와 모델·작업공간을 보존한다. 권한·중지 조건은 [공통 운영 기준](../skills/kadan-conductor/references/operating-contract.md#일반감독의-결정-범위)을 따른다.
 
+슈퍼감독을 교대할 때의 판단 기준·`--context` 항목·체크리스트는 [슈퍼감독 새 세션 토스 운영 기준](super-swap-guide.md)에서 먼저 확인한다.
+
 ```sh
 KADAN_ROLE=프로젝트-슈퍼감독 kadan swap 프로젝트-감독 --to 프로젝트-감독-2 --at-boundary \
   --hierarchy /절대경로/역할관계.json --context /절대경로/현재승인과카드.md \
