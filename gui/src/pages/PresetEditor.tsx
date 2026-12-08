@@ -152,9 +152,9 @@ export function PresetEditor({
   // 최근 변경에서 봤으면 같은 때에 보기도 확정한다(응답이 늦게 와도 같은 값이다).
   useEffect(() => {
     if (seen.lost || seen.unsure) return;
-    setEdit(old => seeUpTo(old, settings.revision));
+    setEdit(old => seeUpTo(old, settings.revision, seen.name));
     if (seen.moved !== undefined && view?.to !== undefined) onView?.(renameDone(view, view.name, view.to, seen.moved));
-  }, [seen.lost, seen.unsure, seen.moved, settings.revision, view, onView]);
+  }, [seen.lost, seen.unsure, seen.moved, seen.name, settings.revision, view, onView]);
   // 거절 뒤 최신 설정을 읽었다. 그 표의 자리가 그대로면 변경안은 새 버전으로 이어 쓰므로 저장을 다시 누르면 된다.
   // 자리가 바뀌었으면 그 표의 저장 줄이 충돌 안내와 '다시 읽기'를 보인다.
   useEffect(() => {

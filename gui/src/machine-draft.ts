@@ -149,7 +149,8 @@ export function machineSaveFields(draft: Settings, saved: Settings, reason: stri
 type Home = Settings['presets'][string];
 export type TableKind = 'machine' | 'preset';
 // home: 이 표의 자리를 고친 한 벌(다른 자리는 쓰지 않는다). base: 고치기 시작할 때 서버의 자기 자리 지문.
-// held: 방금 저장한 응답의 버전 — 설정을 그 버전까지 다시 읽기 전에는 저장한 값을 계속 보인다. on: home을 꺼낸 곳(프리셋 이름).
+// held: 방금 저장한 응답의 버전 — 설정을 그 버전까지 다시 읽기 전에는 저장한 값을 계속 보인다. on: home을 꺼낸 곳(프리셋 이름 —
+// 아래 표는 since 버전에서 그 프리셋의 이름이다. 이 화면이 이름을 바꾸면 since와 함께 새 이름으로 옮긴다).
 // reverts: '최근 변경'의 되돌리기로 이 표에 채운 사건(저장 이유의 기본 문구, 비교 중 저장 막기).
 // since: 이 변경안이 보던 프리셋이 그대로라고 확인한 마지막 설정 버전(처음에는 고치기 시작할 때 읽은 버전 — 아래 followView).
 export type TableDraft = {
@@ -202,21 +203,34 @@ export const renameFailed = (view: View, from: string, to: string): View =>
 // 아래 표에 변경안이 있으면 이름의 유무만으로는 모자란다. 조회 사이에 보던 프리셋이 지워지고 같은 이름·같은 값으로 다시 생기면
 // 이름도 지문도 그대로라, 지워진 프리셋의 변경안이 새 프리셋에 저장된다(2026-12-08 검수 9d780578-1). 그래서 설정과 함께 받는
 // 최근 변경(history — 사건마다 revision·action·preset)을, 변경안이 확인한 버전(since) 다음부터 지금 읽은 버전까지 버전 순으로
-// 걸으며 보던 프리셋의 이름을 따라간다.
+// 걸으며 보던 프리셋의 이름을 따라간다. 걷기는 변경안이 그 버전에서 보던 이름(on)에서 시작한다 — 보기 상태가 아니라 변경안이
+// 자기 프리셋의 이름을 든다. 그래서 응답을 기다리는 사이에 새 이름을 읽고 나서 고친 변경안도 새 이름에서 시작한다.
 //  - 그 이름의 삭제(preset-remove)나, 이 화면이 보내지 않은 이름 바꾸기(preset-rename)로 이름이 떠났으면 사라진 것이다(lost):
 //    화면은 지워졌을 때와 똑같이 활성 프리셋 보기로 돌아가고 그 변경안·되돌리기 이력을 버린다.
 //  - 이 화면이 보낸 이름 바꾸기(응답 전: 새 이름이 to와 같다 / 응답 뒤: 버전이 at과 같다)를 만나면 새 이름으로 넘어가 계속 걷는다.
 //    볼 이름은 이렇게 따라간 이름이다 — 옛 이름이 그 뒤에 다른 프리셋으로 다시 생겨도 그쪽을 보지 않는다(197fe363-1).
 //  - 최근 변경이 그 구간의 버전을 다 덮지 못하면(최근 10건 밖이거나 사건이 아직 안 적힘) 삭제 여부를 모른다(unsure): 버리지 않고
-//    그 표의 저장을 충돌과 같은 길로 막는다(tableStatus). 볼 이름은 이름의 유무로 정한다.
+//    그 표의 저장을 충돌과 같은 길로 막는다(tableStatus). 이름의 유무로 이미 사라진 것이면 사라진 것이다.
 // 사건의 순서는 가정하지 않는다(버전으로 줄 세운다). 정수 버전이 없는 사건은 세지 않는다.
-// 보기를 고르지 않았거나(null — 활성 프리셋을 따라간다) 아래 표에 변경안이 없으면 이름의 유무만 본다.
+// 보기를 고르지 않았으면(null — 활성 프리셋을 따라간다) 이름의 유무만 본다. 아래 표에 변경안이 없을 때도 그렇지만, 응답을 기다리는
+// 이 화면의 이름 바꾸기가 최근 변경에 있고 새 이름이 설정에 있으면 새 이름을 본다(옛 이름이 다른 프리셋으로 다시 생겼어도).
 // moved: 응답을 기다리던 이 화면의 이름 바꾸기를 최근 변경에서 봤다(그 사건의 버전). 화면은 응답을 받은 것과 똑같이 보기를 확정한다
-// (renameDone). 확정하지 않으면 확인한 버전을 올린 뒤에는 이름의 유무만 보게 되어, 그 뒤에 다시 생긴 옛 이름을 볼 수 있다.
+// (renameDone) — 변경안이 없어진 뒤에도 보기 상태가 새 이름을 가리키게 한다.
 export type Seen = { name: string; lost: boolean; unsure: boolean; moved?: number };
 export function followView(settings: Settings, view: View, edit: Edit, history: SettingsEvent[]): Seen {
   const plain = resolveView(settings, view), draft = edit.preset;
-  if (!view || !draft || settings.revision <= draft.since) return { ...plain, unsure: false };
+  if (!view) return { ...plain, unsure: false };
+  if (!draft) {
+    if (view.to === undefined || !settings.presets[view.to]) return { ...plain, unsure: false };
+    let done: number | undefined;
+    for (const event of history) {
+      const at = event.revision;
+      const sentHere = event.action === 'preset-rename' && event.before === view.name && event.after === view.to;
+      if (sentHere && typeof at === 'number' && at <= settings.revision && at > (done ?? 0)) done = at;
+    }
+    if (done === undefined) return { ...plain, unsure: false };
+    return { name: view.to, lost: false, unsure: false, moved: done };
+  }
   const gone: Seen = { name: settings.activePreset, lost: true, unsure: false };
   const span = new Map<number, SettingsEvent>();
   for (const event of history) {
@@ -224,8 +238,7 @@ export function followView(settings: Settings, view: View, edit: Edit, history: 
     const inSpan = typeof at === 'number' && Number.isInteger(at) && at > draft.since && at <= settings.revision;
     if (inSpan) span.set(at, event);
   }
-  let name = view.was !== undefined && view.at !== undefined && view.at > draft.since ? view.was : view.name;
-  let moved: number | undefined;
+  let name = draft.on, moved: number | undefined;
   for (const at of [...span.keys()].sort((a, b) => a - b)) {
     const event = span.get(at) as SettingsEvent;
     if (event.action === 'preset-remove' && event.preset === name) return gone;
@@ -236,14 +249,21 @@ export function followView(settings: Settings, view: View, edit: Edit, history: 
     name = next;
     if (view.to !== undefined) moved = at;
   }
-  if (span.size !== settings.revision - draft.since) return { ...plain, unsure: !plain.lost };
+  if (span.size !== Math.max(0, settings.revision - draft.since)) {
+    if (plain.lost) return gone;
+    return settings.presets[name] ? { name, lost: false, unsure: true } : { ...plain, unsure: true };
+  }
   if (!settings.presets[name]) return gone;
   return { name, lost: false, unsure: false, ...(moved === undefined ? {} : { moved }) };
 }
-// 그대로라고 판정한 조회에서 변경안의 확인한 버전을 올린다(모름·사라짐에서는 올리지 않는다 — 한 주기짜리 틈은 다음 조회에서 풀린다).
-// 주기마다 올리므로 변경이 여러 주기에 걸쳐 10건을 넘어도 막히지 않는다. 바뀔 것이 없으면 받은 객체를 그대로 돌려준다.
-export const seeUpTo = (edit: Edit, revision: number): Edit =>
-  (edit.preset && edit.preset.since < revision ? { ...edit, preset: { ...edit.preset, since: revision } } : edit);
+// 그대로라고 판정한 조회에서 변경안의 확인한 버전을 올리고 그때 본 이름을 함께 적는다(모름·사라짐에서는 올리지 않는다 — 한 주기짜리
+// 틈은 다음 조회에서 풀린다). 주기마다 올리므로 변경이 여러 주기에 걸쳐 10건을 넘어도 막히지 않는다. 바뀔 것이 없으면 받은 객체를
+// 그대로 돌려준다.
+export function seeUpTo(edit: Edit, revision: number, name: string): Edit {
+  const draft = edit.preset;
+  if (!draft || (draft.since >= revision && draft.on === name)) return edit;
+  return { ...edit, preset: { ...draft, since: Math.max(draft.since, revision), on: name } };
+}
 
 // 표가 사는 한 벌과 그곳의 이름표(기계 공통은 빈 글).
 const homeName = (settings: Settings, kind: TableKind, view: string) =>
@@ -335,8 +355,9 @@ export function takeScreen(
     if (tableStamp(home, kind) === tableStamp(homeIn(before, kind, view), kind)) continue;
     const old = liveDraft(settings, view, edit, kind);
     next[kind] = {
-      home, base: old?.base ?? tableStamp(homeIn(settings, kind, view), kind), on: homeName(settings, kind, view),
-      since: old?.since ?? settings.revision,
+      home, base: old?.base ?? tableStamp(homeIn(settings, kind, view), kind),
+      // 아래 표의 변경안은 확인한 버전(since)과 그 버전에서의 이름(on)을 함께 든다 — 고치는 동안에는 둘 다 그대로 둔다.
+      on: kind === 'preset' && old ? old.on : homeName(settings, kind, view), since: old?.since ?? settings.revision,
       ...(old?.held ? { held: old.held } : {}), reverts: [...(old?.reverts ?? []), ...(event ? [event] : [])],
     };
     touched.push(kind);
