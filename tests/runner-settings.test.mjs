@@ -168,3 +168,42 @@ test('정책 차단은 기록으로 추가하고 역할을 비우면 모든 역�
   assert.throws(() => setRole(f.home, {role:'reviewer', runner:'codex', model:'gpt-6-astra', effort:'medium', revision:2, by:'kyle', reason:'시험', record:f.record, ...f.options}), /정책으로 막은/);
   assert.equal(f.records.at(-1).action, 'block');
 });
+
+// 프리셋 분리 PR 4(기대값 표 M11): 새로 만드는 설정 파일은 기계 공통 다섯 자리를 machine 칸에 둔다(프리셋에는 네 자리만).
+test('M11 새 설치: 감지로 채우는 슈퍼감독 값은 machine에, 작업자·일반감독 값은 프리셋에 들어간다', () => {
+  const f = fixture();
+  const models = [{slug: 'gpt-6-sol', supported_reasoning_levels: [{effort: 'low'}, {effort: 'high'}], default_reasoning_level: 'high'}];
+  const notes = [];
+  const value = initSettings(f.home, {by: 'kyle', reason: '새 설치', record: f.record, detect: {installed: ['codex'], readCodexModels: () => ({models}), notes}});
+  const picked = {runner: 'codex', model: 'gpt-6-sol', effort: 'high'};
+  assert.deepEqual(value.machine, {roles: {super: picked}});
+  assert.deepEqual(value.presets['기본'].roles, {worker: picked, conductor: picked});
+  // 파일에 그대로 쓰이고, 읽는 쪽(겸용 읽기)이 슈퍼감독을 machine에서 읽는다.
+  const saved = readSettings(f.home);
+  assert.deepEqual(saved.machine, {roles: {super: picked}});
+  assert.equal(launchFor(saved, 'super').scope, 'machine');
+  assert.equal(launchFor(saved, 'super').model, 'gpt-6-sol');
+  assert.equal(launchFor(saved, 'worker').preset, '기본');
+  assert.deepEqual(f.records.at(-1).after.machine, {roles: {super: picked}});
+  // 그 뒤의 다섯 자리 쓰기는 machine으로 간다(새 설치부터 기계 공통).
+  setRole(f.home, {role: 'watch', runner: 'codex', model: 'gpt-6-sol', effort: 'low', revision: 1, by: 'kyle', reason: '감시 AI', record: f.record,
+    readCodexModels: () => ({models})});
+  assert.deepEqual(readSettings(f.home).machine.roles.watch, {runner: 'codex', model: 'gpt-6-sol', effort: 'low'});
+  assert.equal(Object.hasOwn(readSettings(f.home).presets['기본'].roles, 'watch'), false);
+});
+
+test('M11 새 설치: 역할 값을 채우지 않는 처음 만들기도 빈 machine 칸을 두고, 이미 있는 파일은 지금처럼 새 설치 경로를 타지 않는다', () => {
+  const f = fixture();
+  const value = initialize(f);
+  assert.deepEqual(value.machine, {roles: {}});
+  assert.deepEqual(value.presets['기본'].roles, {});
+  const text = fs.readFileSync(path.join(f.home, 'runner-settings.json'), 'utf8');
+  assert.throws(() => initialize(f), /이미 있다/);
+  assert.equal(fs.readFileSync(path.join(f.home, 'runner-settings.json'), 'utf8'), text);
+  // machine 칸이 없는 기존 파일은 그대로다: 새 설치 경로가 machine을 만들어 넣지 않는다.
+  const old = fixture();
+  fs.writeFileSync(path.join(old.home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 5, activePreset: 'A', presets: {A: {roles: {}}},
+    runners: {codex: {spawn: 'codex --model {model}', catalog: 'codex-models-cache'}}, families: {}, blocked: []}));
+  assert.throws(() => initialize(old), /이미 있다/);
+  assert.equal(readSettings(old.home).machine, undefined);
+});
