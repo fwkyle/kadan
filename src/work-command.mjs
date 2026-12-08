@@ -13,6 +13,7 @@ import {closeWorkRoles} from './work-role-cleanup.mjs';
 import {cardCloseLines} from './work-card-close.mjs';
 import {backfillCloseCards,backfillLines} from './work-card-backfill.mjs';
 import {relaunchPreview,relaunchLines} from './relaunch-preview.mjs';
+import {shellQuote} from './mail-instructions.mjs';
 
 const RALLY_STEPS=new Set(['implementation','fix','review','research']);
 
@@ -60,6 +61,14 @@ function dispatchFailure(delivery,role){
  return `발령 전달 실패(카드는 assigned, send 없음 — ${role} 아직 일을 받지 못함)`;
 }
 
+// 보내기 전에 거절된 것이 확실할 때 출력의 마지막 줄: 지금 상태와 다시 보낼 명령. 카드는 되돌리지 않는다(이력·plan과
+// 엇갈린다). 실행기 검사 거절(2026-12-04 사고의 경로)은 예외 이유 옵션까지 넣어 준다.
+function notSentLine({role,workKey},key,code){
+ const command=['kadan dispatch',shellQuote(role),'--task',shellQuote(key),'--work',shellQuote(workKey),
+  ...(code==='KADAN_STALE_RUNNER'?['--allow-old-runner','"<이유>"']:[]),"'<지시>'"].join(' ');
+ return `오류: 전달 안 됨 — 카드 ${key}는 assigned로 남음(${role} 일을 받지 못함). 다시 보내기: ${command}`;
+}
+
 function assignAndDispatch(store,work,before,flags,{home,by,send}){
  const role=typeof flags.assign==='string'?flags.assign.trim():'';
  if(!role)throw Object.assign(new Error('--dispatch는 --assign <역할>과 함께 쓴다'),{exitCode:2});
@@ -88,7 +97,7 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
    // 카드는 이미 assigned이고 plan도 남았다(2026-12-04 kadan/work-preset-split 검수자-2). 오류 줄 맨 앞에 무슨 일인지
    // 박아 거른 출력에서도 눈에 띄게 한다. 화면에 들어간 뒤의 실패를 "못 받음"이라 하면 같은 일을 두 번 시키게 된다.
    error.message=`${dispatchFailure(error.delivery,role)}: ${error.message}`;
-   error.dispatchRole=role;
+   error.dispatchTarget={role,workKey:work.key};
    throw error;
   }
  }
@@ -227,9 +236,12 @@ function workCommandInner(args,flags,context){
    if(created){
     const card=new CardStore(home).get(created.key);
     const next=mayHaveArrived(error.delivery)
-     ?`지시를 다시 보내지 말고 kadan read ${error.dispatchRole}로 창을 먼저 확인하라.`
+     ?`지시를 다시 보내지 말고 kadan read ${error.dispatchTarget?.role}로 창을 먼저 확인하라.`
      :'이 실행을 card update/send --task로 이어가거나 card update --status cancelled로 정리하라.';
     error.message+=` — 새 실행 ${created.key}는 이미 등록됐다(상태 ${card?.status??'모름'}). 같은 명령을 다시 치면 실행이 하나 더 생긴다. ${next}`;
+    if(error.dispatchTarget&&!mayHaveArrived(error.delivery)){
+     error.message+=`\n${notSentLine(error.dispatchTarget,created.key,error.code)}`;
+    }
    }
    throw error;
   }

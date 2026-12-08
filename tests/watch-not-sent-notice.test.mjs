@@ -180,6 +180,9 @@ test('N10: 발령(--dispatch) 전달이 거절되면 종료 코드 1과 거른 �
   const filtered = run.stderr.split('\n').filter(line => /error|오류|preview/.test(line));
   assert.ok(filtered.some(line => line.includes('발령 전달 실패')), '감독이 쓰는 거름(rg error|오류|preview)에 걸려야 한다');
   assert.match(run.stderr, /send 없음/);
+  const last = run.stderr.trimEnd().split('\n').at(-1);
+  assert.match(last, /^오류: 전달 안 됨 — 카드 repo\/\S+는 assigned로 남음\(검수자-없음 일을 받지 못함\)\. 다시 보내기: /);
+  assert.doesNotMatch(last, /--allow-old-runner/, '실행기 검사 거절이 아니면 예외 옵션을 권하지 않는다');
   const left = new CardStore(home).list().find(c => c.status === 'assigned');
   assert.ok(left, '카드는 assigned로 남는다(이 모양이 감시 경보 대상이 된다)');
 });
@@ -404,7 +407,7 @@ test('N14: 창에 들어간 뒤의 실패(sent·unknown)는 다시 보내라 하
   assert.match(unknown.message, /^발령 전달 불명확\(검수자-시험 화면에 들어갔는지 모름\)/);
   for (const error of [sent, unknown]) {
     assert.match(error.message, /kadan read 검수자-시험/);
-    assert.doesNotMatch(error.message, /send --task|아직 일을 받지 못함/);
+    assert.doesNotMatch(error.message, /send --task|아직 일을 받지 못함|전달 안 됨|kadan dispatch/);
     assert.match(error.message, /같은 명령을 다시 치면 실행이 하나 더 생긴다/);
     assert.notEqual(error.exitCode, 0);
   }
@@ -415,5 +418,6 @@ test('N15: 보내기 전 거절(not-sent·표시 없음)은 "아직 일을 받�
     const error = await dispatchError(delivery);
     assert.match(error.message, /^발령 전달 실패\(카드는 assigned, send 없음 — 검수자-시험 아직 일을 받지 못함\): 가짜 실패/);
     assert.match(error.message, /card update\/send --task로 이어가거나/);
+    assert.match(error.message.split('\n').at(-1), /^오류: 전달 안 됨 — .*다시 보내기: kadan dispatch '검수자-시험'/);
   }
 });
