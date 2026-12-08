@@ -125,6 +125,12 @@ export function modelFamily(model, families = DEFAULT_FAMILIES) {
 export function readSettings(home) {
   const file = settingsPath(home);
   if (!fs.existsSync(file)) return null;
+  return readSettingsFile(file);
+}
+
+// 설정 파일 한 개를 읽어 검사·정규화한다(옛 이름·옛 모양을 지금 모양으로). readSettings가 쓰는 그 읽기다 — 이주 직전 설정을 담은
+// 백업 파일도 같은 규칙으로 읽으려고 경로를 받는 꼴로 나눴다(runner-migrate.mjs).
+export function readSettingsFile(file) {
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   assertCompareShape(value.compare);
   if (value?.version !== 1 || !Number.isInteger(value.revision) || !value.presets?.[value.activePreset]?.roles || typeof value.runners !== 'object')
@@ -355,9 +361,11 @@ export function editFallback(list, {op, index, item}) {
   return next;
 }
 
+// 설정 파일에 쓰는 글. write와 change의 beforeWrite가 같은 글을 쓴다(교체 뒤 파일 내용의 지문을 교체 전에 알 수 있게).
+const fileText = value => JSON.stringify(value, null, 2) + '\n';
 function write(home, value) {
   const file = settingsPath(home), tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', {mode: 0o600});
+  fs.writeFileSync(tmp, fileText(value), {mode: 0o600});
   fs.renameSync(tmp, file);
 }
 
@@ -427,13 +435,16 @@ export function initSettings(home, {runnersFile = path.join(home, 'agent-runners
     if (detect && !detect.installed.length)
       throw new Error(`설치된 실행기(${RUNNER_CANDIDATES.join('·')})를 PATH에서 찾지 못했다 — 하나를 설치한 뒤 다시 kadan runners init`);
     if (!detect && !runners.codex) throw new Error('agent-runners.json에 codex 실행기 틀이 없다');
+    // 새로 만드는 파일은 처음부터 기계 공통 자리(슈퍼감독·감시 AI·시니어·설명 AI·비서)를 machine 칸에 둔다: 프리셋에는 네 자리만.
+    // 이미 있는 파일은 이 길을 타지 않는다(위에서 거절) — 옛 모양 파일을 나누는 것은 이주 명령(kadan runners migrate)이다.
     const value = {
-      version: 1, revision: 1, activePreset: '기본', presets: {'기본': {label: '처음 시작용', roles: {}}},
+      version: 1, revision: 1, activePreset: '기본', machine: {roles: {}}, presets: {'기본': {label: '처음 시작용', roles: {}}},
       runners, families: DEFAULT_FAMILIES, blocked: [],
     };
     if (detect) {
       const readCodexModels = detect.readCodexModels ?? (() => JSON.parse(fs.readFileSync(codexModelsCachePath(), 'utf8')));
-      value.presets['기본'].roles = defaultRoles(value, detect.installed, readCodexModels, detect.notes ?? []);
+      for (const [role, choice] of Object.entries(defaultRoles(value, detect.installed, readCodexModels, detect.notes ?? [])))
+        (MACHINE_ROLES.includes(role) ? value.machine : value.presets['기본']).roles[role] = choice;
     }
     write(home, value);
     record({kind: 'runner-settings', action: 'init', by, reason: reason.trim(), revision: 1, after: value});
@@ -474,7 +485,9 @@ function writeKeepingOpenWorkPresets(home, current, next) {
 }
 
 // 설정 한 곳을 고치는 공통 경로: revision 대조 → 변경 → 계열 확인 → (이름이 사라지면 열린 업무 참조 확인과 함께) 저장 → 원장 사건.
-export function change(home, {revision, by, reason, record, action}, apply) {
+// beforeWrite(선택): 모든 검사가 끝나고 설정 파일을 바꾸기 바로 앞에, 원장에 적을 사건과 교체 뒤 설정 파일의 글(text)을 받아 부른다.
+// 던지면 설정을 바꾸지 않는다(이주 명령이 "아직 원장에 적지 못한 사건"과 교체 뒤 파일의 지문을 교체 전에 남기는 데 쓴다).
+export function change(home, {revision, by, reason, record, action, beforeWrite}, apply) {
   if (!reason?.trim()) throw new Error('이유가 필요하다 (--reason)');
   return lockedSettings(home, () => {
     const current = readSettings(home);
@@ -488,9 +501,11 @@ export function change(home, {revision, by, reason, record, action}, apply) {
     const warnings = detail?.preset && next.presets[detail.preset]
       ? checkPresetFamilies(next.presets[detail.preset], next.families) : [];
     next.revision = current.revision + 1;
+    const entry = {kind: 'runner-settings', action, by, reason: reason.trim(), revision: next.revision,
+      ...detail, ...(warnings.length ? {warnings} : {})};
+    beforeWrite?.(entry, {text: fileText(next)});
     writeKeepingOpenWorkPresets(home, current, next);
-    record({kind: 'runner-settings', action, by, reason: reason.trim(), revision: next.revision,
-      ...detail, ...(warnings.length ? {warnings} : {})});
+    record(entry);
     return warnings.length ? {...next, warnings} : next;
   });
 }

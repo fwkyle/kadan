@@ -22,6 +22,14 @@ const BOUND = 'agy --agent kadan-noexec --model {model} --print-timeout 90s --ou
 const ASTRA = {runner: 'codex', model: 'gpt-6-astra', effort: 'high'}, SOL = {runner: 'codex', model: 'gpt-6-sol', effort: 'low'};
 const ARGON = {runner: 'agy', model: 'gemini-4-argon-medium'};
 
+// 이 파일의 주제는 설정 파일의 모양이 아니다. 새 설치(initSettings)는 처음부터 machine 칸(기계 공통 자리)을 만들므로, 준비 단계에서
+// 그 칸을 걷어 옛 모양(다섯 자리가 프리셋 안)으로 되돌려 쓴다. machine 칸이 있는 파일의 동작은 runner-slots·runner-machine-write·
+// runner-migrate 시험이 본다.
+function oldShape(home) {
+  const file = path.join(home, 'runner-settings.json'), {machine, ...old} = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(old.presets[old.activePreset].roles, machine?.roles);
+  fs.writeFileSync(file, JSON.stringify(old, null, 2) + '\n');
+}
 function fixture({seniors = [ASTRA, SOL]} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-senior-two-'));
   fs.writeFileSync(path.join(home, 'senior-mode'), 'headless\n');
@@ -30,6 +38,7 @@ function fixture({seniors = [ASTRA, SOL]} = {}) {
   const records = [];
   const meta = revision => ({revision, by: 'kyle', reason: '시험', record: e => records.push(e), readCodexModels});
   initSettings(home, {by: 'kyle', reason: '시작', record: () => {}});
+  oldShape(home);
   setRunner(home, {runner: 'agy', spawn: 'agy --model {model}', table: {execField: 'response'}, ...meta(1)});
   setRunnerModel(home, {runner: 'agy', model: ARGON.model, efforts: '', ...meta(2)});
   setRunnerModel(home, {runner: 'agy', model: 'gemini-3.8-flash-high', efforts: '', ...meta(3)});

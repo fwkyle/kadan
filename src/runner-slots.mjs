@@ -5,7 +5,8 @@
 // 규칙 하나: machine 칸이 **있으면** 다섯 자리와 그 대체 후보(super·watch·explain)는 machine에서 읽고, **없으면** 지금처럼 프리셋에서 읽는다.
 // - 가르는 기준은 "그 자리에 값이 있는가"가 아니라 "machine 칸이 있는가"다. 값으로 가르면 machine에서 꺼 둔(비워 둔) 설명 AI가
 //   프리셋에 남은 옛 값으로 되살아난다.
-// - machine 칸을 만드는 코드는 아직 없다(이주 명령·새 설치는 뒤 PR). 운영 파일에는 machine이 없으므로 동작은 바뀌지 않는다.
+// - machine 칸은 이주 명령(`runners migrate`)과 새 설치(`runners init`)가 만든다. 이주 전의 파일에는 machine이 없으므로 그 파일에서는
+//   동작이 바뀌지 않는다.
 // - 쓰기도 같은 기준이다(PR 2): machine 칸이 있으면 다섯 자리 쓰기는 machine으로 가고 프리셋 저장·가져오기·내보내기·복제는 네 자리만
 //   다룬다. 없으면 모든 쓰기가 지금과 같다. 이 파일에는 그 판정(어디에 쓰는가, 프리셋 한 벌에서 무엇을 빼는가)만 둔다.
 // - 감독·작업자·어려운 일 작업자·검수자 네 자리는 늘 프리셋에서 읽는다.
@@ -21,6 +22,11 @@ export const MACHINE_FALLBACK_ROLES = ['super', 'watch', 'explain'];
 // 코드로 떠 있는 대시보드가 "안다"로 통과하면 그 화면의 저장이 프리셋 한 벌을 통째로 바꾼다.
 // 시작 커밋 묶음(runtime-version.mjs)에 실려 감시기 주기 기록과 대시보드 요약 응답에 같은 칸(runnerSlots)으로 나간다.
 export const RUNNER_SLOTS_LEVEL = 3;
+// 이주 명령(runner-migrate.mjs)이 떠 있는 프로세스에 요구하는 단계. 감시기는 machine을 읽기만 하면 되고(1), 대시보드는 화면이
+// 다섯 자리를 machine에 저장할 줄 알아야 한다(3 — 단계 3 미만으로 떠 있는 대시보드는 이주 뒤 다섯 자리를 machine에 저장하지
+// 못하므로 이주 명령이 거절한다).
+export const MIGRATE_WATCH_LEVEL = 1;
+export const MIGRATE_DASHBOARD_LEVEL = 3;
 // 주기 기록·요약 응답의 runtime에서 단계를 읽는다. 옛 코드가 남긴 기록(칸 없음)과 숫자 단계가 아닌 값은 0(표시 없음)이다.
 export const slotsLevelOf = runtime =>
   Number.isInteger(runtime?.runnerSlots) && runtime.runnerSlots > 0 ? runtime.runnerSlots : 0;
