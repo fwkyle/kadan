@@ -38,8 +38,8 @@
 // 화살표는 Enter 없이 선택을 바꾸지 않으므로 다시 보내도 안전하다. Enter는 다시 보내지 않는다.
 import fs from "node:fs";
 import path from "node:path";
-import { accountSwitchDialog, accountCopyConfirm, choiceDialog, confirmKind, dialogSample, lastOutputLine,
-  noDialogTrace, normalPromptAtEnd, rememberLine } from "./choice-dialog.mjs";
+import { accountSwitchDialog, accountCopyConfirm, choiceDialog, confirmKind, dialogSample, emailPair,
+  lastOutputLine, noDialogTrace, normalPromptAtEnd, rememberLine } from "./choice-dialog.mjs";
 import { readStatusLine } from "./watch-status-line.mjs";
 
 export const ACCOUNT_COPY_OFF = "account-copy.off";
@@ -169,6 +169,8 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
   // 확인 창을 거치므로, 누를 수 있는 모양(strict)이면서 고른 선택지의 창으로 알아보지 못한 화면은 "넘어갔다"가 아니라 실패다: 마지막 화면의 모양을 표본으로 남기고 더 누르지 않는다.
   const strictConfirm = (text) => {
     const next = text && accountCopyConfirm(text);
+    // 접힌 확인 제목은 계정 창과 같은 조건이다: 1단계의 두 계정이 모두 이메일 꼴일 때만 읽는다.
+    if (next?.wrapped && !emailPair(dialog.started, dialog.now)) return null;
     return next?.strict && confirmKind(next) === pick.kind ? next : null;
   };
   let confirm = null, confirmAt = null, last = null;
