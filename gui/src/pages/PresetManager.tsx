@@ -6,9 +6,9 @@ import {pickCopySource} from '../preset-draft';
 import type {Settings} from './Runners';
 
 // 프리셋 만들기(복사)·이름 바꾸기·삭제·내보내기·가져오기. 판정은 모두 서버(CLI와 같은 함수)가 한다.
-// onRenamed: 이름 바꾸기가 저장됐다(옛 이름, 새 이름). 같은 화면의 표가 보던 프리셋의 새 이름을 따라가는 데 쓴다.
+// onRenamed: 이름 바꾸기가 저장됐다(옛 이름, 새 이름, 그 응답의 설정 버전). 같은 화면의 표가 보던 프리셋의 새 이름을 따라가는 데 쓴다.
 export function PresetManager({settings, onRenamed}: {
-  settings: Settings; onRenamed?: (from: string, to: string) => void;
+  settings: Settings; onRenamed?: (from: string, to: string, revision: number) => void;
 }) {
   const context = useContext(AppContext);
   const names = Object.keys(settings.presets);
@@ -76,8 +76,10 @@ export function PresetManager({settings, onRenamed}: {
         {renaming === name && <form className="action-form" onSubmit={async e => {
           e.preventDefault();
           if (locked(name)) return;
-          if (await run('/runners/preset-rename', {from: name, preset: renameTo}, `이름을 바꿨습니다: ${name} → ${renameTo}`)) {
-            onRenamed?.(name, renameTo);
+          const saved = await run('/runners/preset-rename', {from: name, preset: renameTo}, `이름을 바꿨습니다: ${name} → ${renameTo}`);
+          if (saved) {
+            // 응답에 버전이 없으면 보낸 버전의 다음이다(서버는 쓰기마다 1씩 올린다).
+            onRenamed?.(name, renameTo, saved.result.revision ?? settings.revision + 1);
             setRenaming(null);
           }
         }}>

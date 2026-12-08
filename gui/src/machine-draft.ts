@@ -155,20 +155,25 @@ export type TableDraft = { home: Home; base: string; held?: number; on: string; 
 // floor: 이 화면이 한 쓰기(저장·모델 등록)의 응답으로 아는 가장 높은 설정 버전.
 export type Edit = { machine: TableDraft | null; preset: TableDraft | null; floor: number };
 export const NO_EDIT: Edit = { machine: null, preset: null, floor: 0 };
-// 아래 표가 보려는 프리셋. null이면 활성 프리셋을 따라간다. was: 같은 화면에서 이름을 바꾸기 전의 이름.
-export type View = { name: string; was?: string } | null;
+// 아래 표가 보려는 프리셋. null이면 활성 프리셋을 따라간다.
+// was·at: 같은 화면에서 이름을 바꾸기 전의 이름과, 그 이름 바꾸기 응답의 설정 버전(아래 resolveView).
+export type View = { name: string; was?: string; at?: number } | null;
 export const PRESET_SAVE_PATH = '/runners/preset-save';
 const KINDS: TableKind[] = ['machine', 'preset'];
 
 export const tableOf = (role: string): TableKind => (MACHINE_ROLES.includes(role) ? 'machine' : 'preset');
 const owns = (kind: TableKind) => (role: string) => tableOf(role) === kind;
 
-// 볼 프리셋의 이름을 정한다. 고른 이름이 설정에 없으면: 이름 바꾸기 직후(아직 옛 설정)는 옛 이름을, 지워졌으면 활성 프리셋을
-// 보고 lost로 알린다(화면이 그 프리셋의 변경안을 버린다). 브라우저를 새로 고치면 null(활성 프리셋)부터 시작한다.
+// 볼 프리셋의 이름을 정한다. 고른 이름이 설정에 없으면: 이름 바꾸기 직후(아직 옛 설정)는 옛 이름을, 그 밖에는 사라진 것이라
+// 활성 프리셋을 보고 lost로 알린다(화면이 활성 프리셋 보기로 돌아가고 그 프리셋의 변경안을 버린다).
+// 옛 이름은 이름 바꾸기 응답의 버전(at)보다 **옛 설정에서만** 쓴다. 그 버전부터의 설정에 새 이름이 없으면 이름을 바꾼 프리셋이
+// 지워진 것이고, 그때 설정에 있는 옛 이름은 그 뒤에 새로 만든 다른 프리셋이다 — 그 프리셋으로 돌아가면 지워진 프리셋의 변경안이
+// 값이 같다는 이유로 충돌 없이 남의 프리셋에 저장된다(2026-12-04 검수 197fe363-1). 버전을 모르는 옛 이름은 쓰지 않는다.
+// 브라우저를 새로 고치면 null(활성 프리셋)부터 시작한다.
 export function resolveView(settings: Settings, view: View): { name: string; lost: boolean } {
   if (!view) return { name: settings.activePreset, lost: false };
   if (settings.presets[view.name]) return { name: view.name, lost: false };
-  if (view.was && settings.presets[view.was]) return { name: view.was, lost: false };
+  if (view.was && settings.revision < (view.at ?? 0) && settings.presets[view.was]) return { name: view.was, lost: false };
   return { name: settings.activePreset, lost: true };
 }
 

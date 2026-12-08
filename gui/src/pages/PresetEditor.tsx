@@ -58,7 +58,8 @@ export function SecretarySlot({draft, clear}: {draft: Settings; clear: () => voi
 const sameList = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b);
 const KINDS: TableKind[] = ['machine', 'preset'];
 const VIEW_LOCK_NOTE = '저장 전 변경이 있어 다른 프리셋을 볼 수 없습니다 — 먼저 저장하거나 되돌리세요';
-const OLD_SERVER_NOTE = '떠 있는 대시보드가 옛 코드라 기계 공통을 저장할 수 없습니다 — 대시보드를 다시 띄운 뒤 저장하세요';
+// 대시보드 단계가 2 미만으로 확인된 경우와 단계를 못 읽은 경우에 같이 쓰는 글(2026-12-08 [kyle] 문구).
+const OLD_SERVER_NOTE = '떠 있는 대시보드에서 기계 공통 저장을 확인하지 못했습니다 — 대시보드를 다시 띄운 뒤 저장하세요';
 
 // 표 하나의 화면 상태(저장 이유·저장 중·거절·오류·경고·열린 줄). 변경안 자체는 편집기가 표 둘을 한 벌(Edit)로 든다.
 function useTableUi(initialOpen: string[]) {
@@ -111,9 +112,12 @@ export function PresetEditor({
   runnerSlots?: unknown;
 }) {
   const context = useContext(AppContext), id = useId();
-  const [edit, setEdit] = useState<Edit>(initialEdit);
+  const [held, setEdit] = useState<Edit>(initialEdit);
   const ui = {machine: useTableUi(initialOpen), preset: useTableUi(initialOpen)};
   const resolved = resolveView(settings, view), name = resolved.name;
+  // 보던 프리셋이 목록에서 사라졌다: 이 그리기부터 활성 프리셋을 보고, 사라진 프리셋의 변경안(되돌리기 이력 포함)은 쓰지 않는다.
+  // 들고 있던 상태는 아래 effect가 정리한다 — 그 전의 한 번의 그리기에서도 그 변경안이 활성 프리셋 위에 얹히지 않는다.
+  const edit = useMemo(() => (resolved.lost ? dropDraft(held, 'preset') : held), [resolved.lost, held]);
   const split = hasMachine(settings), compareOn = Boolean(settings.compare?.enabled);
   // 저장된 값(변경안 없는 한 벌)과 화면이 쓰는 한 벌(변경안을 얹은 것). 값이 바뀔 때만 새로 만든다: 편집 칸은 받은 설정 객체가
   // 바뀌면 고르던 값을 다시 맞추므로, 그릴 때마다 새 객체를 주면 안 된다.
@@ -129,10 +133,12 @@ export function PresetEditor({
     context.draft(id, anyDirty || anyBusy);
     return () => context.draft(id, false);
   }, [context.draft, id, anyDirty, anyBusy]);
-  // 보던 프리셋이 지워졌다: 활성 프리셋 보기로 돌아가고 그 프리셋의 변경안은 버린다.
+  // 보던 프리셋이 사라졌다: 활성 프리셋 보기로 돌아가고 그 프리셋의 변경안·되돌리기 이력·저장 줄 상태를 버린다.
+  // (보기는 화면(Runners)도 같은 판정으로 되돌린다 — 읽기 전용 화면과 같은 길이다.)
   useEffect(() => {
     if (!resolved.lost) return;
     setEdit(old => dropDraft(old, 'preset'));
+    ui.preset.clear(); ui.preset.setRefused(null);
     onView?.(null);
   }, [resolved.lost, onView]);
   // 거절 뒤 최신 설정을 읽었다. 그 표의 자리가 그대로면 변경안은 새 버전으로 이어 쓰므로 저장을 다시 누르면 된다.
@@ -198,7 +204,7 @@ export function PresetEditor({
     const revertBlock = revertSaveBlock(reverts, saved, screen, compareOn);
     const autoReason = reverts.length ? revertReason(reverts) : reasonFor('', changed.map(label));
     const reasonText = t.reason?.trim() ? t.reason : autoReason;
-    // 저장 요청을 만들 수 없는 이유(요청을 보내지 않는다): 옛 코드로 떠 있는 대시보드, 비울 수 없는 자리.
+    // 저장 요청을 만들 수 없는 이유(요청을 보내지 않는다): 대시보드 단계가 낮거나 모름, 비울 수 없는 자리.
     const made = dirty ? tableSave(settings, name, edit, kind, reasonText, runnerSlots) : null;
     const refusal = !made || made.ok ? null : made.code === 'server-too-old' ? OLD_SERVER_NOTE
       : made.code === 'cannot-clear' ? `${made.roles.map(label).join('·')} 자리는 비울 수 없습니다` : null;

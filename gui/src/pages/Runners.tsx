@@ -8,7 +8,7 @@ import { RunnerTables } from "./RunnerTables";
 import { RunnerSummary } from "./RunnerSummary";
 import { RecentChanges } from "./RecentChanges";
 import type { OriginSession } from "../launch-origin";
-import type { View } from "../machine-draft";
+import { resolveView, type View } from "../machine-draft";
 import {
   ActionForm,
   AppContext,
@@ -105,6 +105,10 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
     summary = useResource<{ runtime?: { runnerSlots?: unknown } | null }>("summary"),
     // 역할 줄의 '값의 출처'가 세는 살아 있는 세션 목록. 표를 그린 뒤에 따로 읽고(OriginFeed), 모르면 줄에 아무것도 보이지 않는다.
     [live, setLive] = useState<OriginSession[] | null>(null);
+  // 보던 프리셋이 목록에서 사라졌으면 활성 프리셋 보기로 돌아간다(편집 화면·읽기 전용 화면 모두). 한번 돌아가면 같은 이름이 다시
+  // 생겨도 그 프리셋으로 돌아가지 않는다 — 다른 프리셋일 수 있다. 그 프리셋의 변경안은 편집기가 버린다.
+  const lost = Boolean(data?.settings && resolveView(data.settings, view).lost);
+  useEffect(() => { if (lost) setView(null); }, [lost]);
   return (
     <section>
       <h1>실행 모델 설정</h1>
@@ -186,9 +190,9 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
                   exec 틀이 없으면 아무것도 하지 않고, 칸을 채운 시점 이후의 사건만 다룹니다.
                 </p>
               </details>
-              {/* 보던 프리셋의 이름을 여기서 바꾸면 아래 표가 새 이름을 따라간다. */}
-              <PresetManager settings={data.settings}
-                onRenamed={(from, to) => setView((old) => (old?.name === from ? { name: to, was: from } : old))} />
+              {/* 보던 프리셋의 이름을 여기서 바꾸면 아래 표가 새 이름을 따라간다(옛 이름은 그 응답의 버전보다 옛 설정에서만 쓴다). */}
+              <PresetManager settings={data.settings} onRenamed={(from, to, revision) =>
+                setView((old) => (old?.name === from ? { name: to, was: from, at: revision } : old))} />
               <Favorites settings={data.settings} />
               <RunnerTables catalog={data.catalog} revision={data.settings.revision} />
               {data.idleRoles && (

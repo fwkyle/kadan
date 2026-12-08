@@ -95,14 +95,15 @@ export const COMPARE_LOCK_NOTE = '비교 모드 중 — 먼저 끄기';
 
 // 이 변경을 지금 되돌릴 수 있는가. saved는 서버가 준 저장된 설정, draft는 지금 변경안이다.
 // 비교 모드의 잠금: machine 칸이 없는 설정에서는 화면(편집기)이 비교 중 모든 줄을 한꺼번에 끈다 — 여기서는 보지 않는다(지금과 같다).
-// machine 칸이 있는 설정에서는 줄마다 갈리므로 여기서 본다: 기계 공통 쪽 칸만 바꾼 사건은 막지 않고, 그 밖은 같은 글로 막는다.
+// machine 칸이 있는 설정에서는 줄마다 갈리므로 여기서 본다: 기계 공통 사건만 막지 않고, 프리셋 사건은 같은 글로 모두 막는다.
 export function planRevert(event: SettingsEvent, saved: Settings, draft: Settings, data: Pick<RunnersData, 'catalog' | 'roles'>): RevertPlan {
   if (hasMachine(saved) && compareBlocksRevert(event, saved)) return {state: 'blocked', reason: COMPARE_LOCK_NOTE};
+  // 기계 공통 쪽 사건인데 지금 설정에 machine 칸이 없다(이주를 되돌린 뒤): 되돌리지 않는다. 기계 전체에서 바꾼 값을
+  // 지금 고른 프리셋 하나에만 되돌리는 변경안을 만들지 않는다. 사건을 칸으로 풀기 **전에** 본다: 앞뒤 다섯 자리가 같은
+  // 나누기·나누기 되돌리기 사건도(칸으로는 풀리지 않는다) 이 글로 거절한다.
+  if (isMachineEvent(event) && !hasMachine(saved)) return {state: 'blocked', reason: NO_MACHINE_NOTE};
   const found = eventSlots(event, saved);
   if ('reason' in found) return {state: 'blocked', reason: found.reason};
-  // 기계 공통 쪽 사건인데 지금 설정에 machine 칸이 없다(이주를 되돌린 뒤): 되돌리지 않는다. 기계 전체에서 바꾼 값을
-  // 지금 고른 프리셋 하나에만 되돌리는 변경안을 만들지 않는다.
-  if (isMachineEvent(event) && !hasMachine(saved)) return {state: 'blocked', reason: NO_MACHINE_NOTE};
   const {slots} = found, name = (role: string) => data.roles[role] ?? role;
   // 프리셋 사건은 그 칸이 지금 사는 프리셋의 것일 때만 되돌린다: 네 자리는 보고 있는 프리셋, 다섯 자리(machine 없는 설정)는 활성 프리셋.
   // 활성 프리셋을 보는 동안은 지금까지와 같다(사건의 프리셋이 활성 프리셋과 다르면 막는다).
@@ -165,17 +166,22 @@ export const REVERT_COMPARE_NOTE =
   '비교 모드 중에는 되돌리기로 채운 변경을 저장할 수 없습니다 — 저장 줄의 되돌리기로 변경안을 버리거나 비교 모드를 끄세요';
 const slotStillReverted = (slot: Slot, saved: Settings, draft: Settings) =>
   sameValue(current(saved, slot), slot.after) && sameValue(current(draft, slot), slot.before) && !sameValue(slot.before, slot.after);
-// 기계 공통 쪽 칸은 세지 않는다: 비교 모드는 프리셋의 값을 잠글 뿐이고 기계 공통 쓰기는 잠그지 않는다(machine 칸이 있을 때만 갈린다).
+// 기계 공통 사건이 기계 공통 쪽에 채운 칸은 세지 않는다: 비교 모드는 기계 공통 쓰기를 잠그지 않는다(machine 칸이 있을 때만 갈린다).
+// 프리셋 사건이 채운 칸은 그 칸이 지금 기계 공통에 살아도 센다(아래 compareBlocksRevert와 같은 판정 — 사건의 출처).
 export const revertSaveBlock = (events: SettingsEvent[], saved: Settings, draft: Settings, compareOn: boolean): string | null =>
   compareOn && events.some(event => {
-    const found = eventSlots(event, saved);
-    return 'slots' in found && found.slots.some(slot => !isMachineRole(saved, slot.role) && slotStillReverted(slot, saved, draft));
+    const found = eventSlots(event, saved), free = isMachineEvent(event);
+    return 'slots' in found
+      && found.slots.some(slot => !(free && isMachineRole(saved, slot.role)) && slotStillReverted(slot, saved, draft));
   }) ? REVERT_COMPARE_NOTE : null;
 
-// 비교 모드가 이 사건의 되돌리기를 막는가(줄 단위 판단). 비교가 꺼져 있으면 막지 않는다. 켜져 있으면 지금처럼 막되,
-// 바꾼 칸이 모두 기계 공통 쪽인 사건은 막지 않는다. 칸으로 풀 수 없는 사건은 지금처럼 막는다(어차피 되돌리지 않는다).
+// 비교 모드가 이 사건의 되돌리기를 막는가(줄 단위 판단). 비교가 꺼져 있으면 막지 않는다. 켜져 있으면 프리셋 사건은 모두 막는다.
+// 판정은 사건이 **어디서 왔는지**(프리셋 사건인가 기계 공통 사건인가)로 한다. 채운 값이 지금 저장될 곳으로 하지 않는다: 나누기 전의
+// 프리셋 사건이 다섯 자리를 바꿨으면 나눈 뒤에는 그 칸이 기계 공통에 살지만, 그래도 프리셋 사건이라 막는다(2026-12-04 검수 197fe363-2).
+// 열리는 것은 기계 공통 사건뿐이고, 그중에서도 칸으로 풀 수 없거나 프리셋에 사는 칸이 섞인 사건은 지금처럼 막는다.
 export function compareBlocksRevert(event: SettingsEvent, saved: Settings): boolean {
   if (!saved.compare?.enabled) return false;
+  if (!isMachineEvent(event)) return true;
   const found = eventSlots(event, saved);
   return !('slots' in found) || found.slots.some(slot => !isMachineRole(saved, slot.role));
 }

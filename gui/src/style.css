@@ -793,7 +793,8 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 @media (min-width: 800px) { .dw-top > nav { flex-wrap: wrap; min-width: 0; row-gap: 0; } .dw-top > nav a { white-space: nowrap; } }
 /* 실행 모델 화면의 두 구역(2026-12-04): 위 기계 공통은 접힌 요약 줄(펼치면 다섯 자리 표와 그 저장 줄), 아래는 업무 프리셋 표. */
 .machine-fold { margin: 10px 0 18px; min-width: 0; word-break: keep-all; overflow-wrap: break-word; }
-.machine-fold > summary { cursor: pointer; line-height: 1.7; text-wrap: pretty; }
+/* 접힌 요약 줄은 한 줄이다: 넘치면 끝(다섯 자리 값)부터 말줄임으로 자르고, 전체 값은 펼친 표에서 본다. 제목·배지는 값보다 앞이다. */
+.machine-fold > summary { cursor: pointer; line-height: 1.7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .machine-fold .fold-title { font-size: 16px; }
 .machine-fold .fold-values { margin-left: 8px; font-size: 13px; color: var(--ds-color-muted); }
 .machine-fold[open] > summary .fold-values { display: none; }
