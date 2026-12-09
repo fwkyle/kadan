@@ -9,6 +9,7 @@ import {sendVersionedJson} from './versioned-response.mjs';
 import {createDashboardPresetsReader} from './dashboard-presets-reader.mjs';
 import {createDashboardTodayReader} from './dashboard-today.mjs';
 import {createDashboardSleepingReader} from './dashboard-sleeping.mjs';
+import {createDashboardRolesReader} from './dashboard-roles.mjs';
 import {serveDashboard} from './dashboard-static.mjs';
 import {howToData} from './dashboard-how-to.mjs';
 import {handleOperationsFlow} from './operations-flow.mjs';
@@ -471,7 +472,7 @@ export function needsDecisions(url){
 
 export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date.now,warmAfterMs=12_000,runtime=null,
   gui=false,guiRoot,startSecretary,ask,hierarchy,restart,sessionAlive,remote,remoteOptions,loadSummary,loadListSnapshot,
-  loadLedger,loadMail,howToFile,loadPresets,loadToday,loadTodayWork,loadTodayDecision,loadSleeping} = {}) {
+  loadLedger,loadMail,howToFile,loadPresets,loadToday,loadTodayWork,loadTodayDecision,loadSleeping,loadRoles} = {}) {
   const presetsLoader=loadPresets??(home?createDashboardPresetsReader(home,{now}):null);
   // 넘겨받지 않은 서버(시험·옛 호출자)의 기본 판독기는 세션 목록을 조회하지 않는다(막힌 것 수는 모름으로 나간다).
   const todayLoader=loadToday??(home?createDashboardTodayReader(home,{now}):null);
@@ -480,6 +481,8 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
   const todayDecisionLoader=loadTodayDecision??todayLoader?.decision??(home?createDashboardTodayReader(home,{now}).decision:null);
   // 잠재움 목록 창구(docs/role-sleep-api.md). 넘겨받지 않은 서버의 기본 판독기는 세션 목록을 조회하지 않는다(children.live가 모름).
   const sleepingLoader=loadSleeping??(home?createDashboardSleepingReader(home,{now}):null);
+  // 역할 트리 경량 창구(스냅숏 없이 살아 있는 역할·계층·메모리·잠든 역할 조회).
+  const rolesLoader=loadRoles??(home?createDashboardRolesReader(home,{now,loadSleeping:sleepingLoader}):null);
   const centerHandler=home?createCenterHandler(home,{notify,...(startSecretary?{startSecretary}:{}),...(ask?{ask}:{}),...(hierarchy?{hierarchy}:{}),...(restart?{restart}:{}),...(sessionAlive?{sessionAlive}:{})}):null;
  // 같은 주소를 15초마다 다시 읽는 화면에서 원장 읽기와 렌더를 줄인다(2026-09-18). 수집 시각은 페이지에 그대로 남는다.
  // 원격 접속 설정(KADAN_HOME/remote-access.json)이 있을 때만 게이트를 만든다. 없으면 열쇠 조회도 타이머도 없다(2026-10-18).
@@ -573,7 +576,8 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       // 오늘 패널의 두 창구(목록·업무 라운드, docs/today-panel-api.md)와 잠재움 목록 창구(docs/role-sleep-api.md):
       // 이 기계에서 온 요청만 받는다. 화면 수집(스냅숏)·미리 수집·응답 캐시보다 앞에서 끝낸다.
       const localOnly={'/api/dashboard/today':todayLoader,'/api/dashboard/today-work':todayWorkLoader,
-        '/api/dashboard/today-decision':todayDecisionLoader,'/api/dashboard/sleeping':sleepingLoader};
+        '/api/dashboard/today-decision':todayDecisionLoader,'/api/dashboard/sleeping':sleepingLoader,
+        '/api/dashboard/roles':rolesLoader};
       if(Object.hasOwn(localOnly,url.pathname)){
         const plain={'content-type':'text/plain; charset=utf-8','cache-control':'no-store',
           'x-content-type-options':'nosniff'};

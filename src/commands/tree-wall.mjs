@@ -37,6 +37,7 @@ import {createDashboardMailReader} from '../dashboard-mail-reader.mjs';
 import {createDashboardPresetsReader} from '../dashboard-presets-reader.mjs';
 import {createDashboardTodayReader} from '../dashboard-today.mjs';
 import {createDashboardSleepingReader} from '../dashboard-sleeping.mjs';
+import {createDashboardRolesReader} from '../dashboard-roles.mjs';
 import {strictSessions} from '../strict-sessions.mjs';
 
 export function cmdTree(_argv, flags = {}) {
@@ -248,6 +249,12 @@ const defaultSessions = () => floor.list();
 export function createDashboardReaders(home, {runtime = null, listSessions = defaultSessions, now = Date.now} = {}) {
   const readCards = () => dashboardStores(home).summaryCards.readRows();
   const readWorks = () => dashboardStores(home).works.readRows();
+  const loadSleeping = createDashboardSleepingReader(home, {now,
+    listSessions: listSessions === defaultSessions ? strictSessions : listSessions});
+  const loadRoles = createDashboardRolesReader(home, {now,
+    listSessions: listSessions === defaultSessions ? strictSessions : listSessions,
+    readProcesses: processSnapshot,
+    loadSleeping});
   return {readCards, readWorks, treeInputs,
     loadSummary: createDashboardSummaryReader(home, {runtime, listSessions, now, readCards, readWorks, treeInputs}),
     loadMail: createDashboardMailReader(home, {runtime, now, readCards}),
@@ -256,8 +263,8 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
     loadToday: createDashboardTodayReader(home, {readCards, readWorks, treeInputs, now,
       listSessions: listSessions === defaultSessions ? strictSessions : listSessions}),
     // 잠재움 목록 창구: 원장은 같은 증분 읽기(같은 배열이라 우편 상태를 오늘 패널과 같이 쓴다), 세션 목록은 엄격 조회다.
-    loadSleeping: createDashboardSleepingReader(home, {now,
-      listSessions: listSessions === defaultSessions ? strictSessions : listSessions})};
+    loadSleeping,
+    loadRoles};
 }
 
 export function cmdWall(_argv, flags) {
@@ -278,10 +285,10 @@ export function cmdWall(_argv, flags) {
   if(!Number.isInteger(cacheSec)||cacheSec<0)die('--cache-sec는 0 이상의 정수여야 한다');
   const runtime=captureRuntimeVersion();
   const home = ledgerHome();
-  const {loadSummary, loadMail, loadPresets, loadToday, loadSleeping} = createDashboardReaders(home, {runtime});
+  const {loadSummary, loadMail, loadPresets, loadToday, loadSleeping, loadRoles} = createDashboardReaders(home, {runtime});
   // 업무 라운드 창구(today-work)는 loadToday.work로 같은 기억을 쓴다(wall.mjs가 꺼내 쓴다).
   const server = createWallServer(createWallSnapshotLoader(runtime, {summaryBodies:true}),
-    {home,cacheSec,gui:true,loadSummary,loadPresets,loadToday,loadSleeping,runtime,
+    {home,cacheSec,gui:true,loadSummary,loadPresets,loadToday,loadSleeping,loadRoles,runtime,
     loadLedger:createDashboardLedgerReader(home, {runtime}),
     loadMail,
     loadListSnapshot: createWallSnapshotLoader(runtime, {listOnly:true,summaryBodies:true})});
