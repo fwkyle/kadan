@@ -471,12 +471,13 @@ export function needsDecisions(url){
 
 export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date.now,warmAfterMs=12_000,runtime=null,
   gui=false,guiRoot,startSecretary,ask,hierarchy,restart,sessionAlive,remote,remoteOptions,loadSummary,loadListSnapshot,
-  loadLedger,loadMail,howToFile,loadPresets,loadToday,loadTodayWork,loadSleeping} = {}) {
+  loadLedger,loadMail,howToFile,loadPresets,loadToday,loadTodayWork,loadTodayDecision,loadSleeping} = {}) {
   const presetsLoader=loadPresets??(home?createDashboardPresetsReader(home,{now}):null);
   // 넘겨받지 않은 서버(시험·옛 호출자)의 기본 판독기는 세션 목록을 조회하지 않는다(막힌 것 수는 모름으로 나간다).
   const todayLoader=loadToday??(home?createDashboardTodayReader(home,{now}):null);
-  // 업무 라운드 창구는 목록 판독기와 기억을 같이 쓴다(판독기의 work). 따로 넘기면 그것을 쓴다.
+  // 업무 라운드·결정 원문 창구는 목록 판독기와 기억을 같이 쓴다. 따로 넘기면 그것을 쓴다.
   const todayWorkLoader=loadTodayWork??todayLoader?.work??(home?createDashboardTodayReader(home,{now}).work:null);
+  const todayDecisionLoader=loadTodayDecision??todayLoader?.decision??(home?createDashboardTodayReader(home,{now}).decision:null);
   // 잠재움 목록 창구(docs/role-sleep-api.md). 넘겨받지 않은 서버의 기본 판독기는 세션 목록을 조회하지 않는다(children.live가 모름).
   const sleepingLoader=loadSleeping??(home?createDashboardSleepingReader(home,{now}):null);
   const centerHandler=home?createCenterHandler(home,{notify,...(startSecretary?{startSecretary}:{}),...(ask?{ask}:{}),...(hierarchy?{hierarchy}:{}),...(restart?{restart}:{}),...(sessionAlive?{sessionAlive}:{})}):null;
@@ -572,7 +573,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       // 오늘 패널의 두 창구(목록·업무 라운드, docs/today-panel-api.md)와 잠재움 목록 창구(docs/role-sleep-api.md):
       // 이 기계에서 온 요청만 받는다. 화면 수집(스냅숏)·미리 수집·응답 캐시보다 앞에서 끝낸다.
       const localOnly={'/api/dashboard/today':todayLoader,'/api/dashboard/today-work':todayWorkLoader,
-        '/api/dashboard/sleeping':sleepingLoader};
+        '/api/dashboard/today-decision':todayDecisionLoader,'/api/dashboard/sleeping':sleepingLoader};
       if(Object.hasOwn(localOnly,url.pathname)){
         const plain={'content-type':'text/plain; charset=utf-8','cache-control':'no-store',
           'x-content-type-options':'nosniff'};
