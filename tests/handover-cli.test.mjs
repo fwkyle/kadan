@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { appendLedger, readLedger, readMailBody } from '../src/ledger.mjs';
 import { createDatabase, writeStorageMarker } from '../src/storage.mjs';
+import { MailWatch } from '../src/watch-mail.mjs';
 
 for (const profileSource of ['start','roles']) test(`09-07 실제 CLI 인계: ${profileSource} 프로필 승계와 이름 접두사가 겹치는 후임 보존`, {skip:spawnSync('tmux',['-V']).status!==0}, ()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-handover-cli-test-'));
@@ -200,6 +201,68 @@ test('CLI 수신자 세대 변경과 명시 notify: 새 PID로 자동 우회 없
   assert.equal(readLedger(f.home).filter(e=>e.kind==='send'&&e.role==='qa-상위').length,0);
   t.diagnostic(`home=${f.home}; recipient-generation-mismatch=not-sent; fallback=0`);
  } finally {f.cleanup();}
+});
+
+// CLI가 띄우는 runner는 detached라 종료 코드를 볼 수 없다. 예약까지만 하고 runner 파일은 시험의 자식으로 띄운다.
+function beginWithOwnRunner(f,waitTimeout) {
+ const helper=path.join(f.home,'begin-fixture.mjs');
+ fs.writeFileSync(helper,`
+import {createHandoverRunner} from ${JSON.stringify(new URL('../src/cli.mjs',import.meta.url).href)};
+const runner=createHandoverRunner();
+runner.spawnProcess=()=>({pid:process.pid,once(){},unref(){}});
+const config=runner.prepare('qa-감독',{waitTimeout:${waitTimeout}});
+const state=runner.h.begin('qa-감독',{to:'qa-감독-2',cmd:'cat',cwd:${JSON.stringify(os.tmpdir())},
+ hierarchy:${JSON.stringify(f.graph)},context:${JSON.stringify(f.context)},atBoundary:true});
+console.log(JSON.stringify(runner.start(state.id,config)));
+`);
+ const r=spawnSync(process.execPath,[helper],{env:f.env,cwd:os.tmpdir(),encoding:'utf8',timeout:8000});
+ assert.equal(r.status,0,r.stderr+r.stdout);f.s=JSON.parse(r.stdout);
+ f.runnerChild=spawn(process.execPath,[runnerFile,f.s.id],{env:f.env,cwd:f.home,stdio:'ignore'});
+ return new Promise(resolve=>f.runnerChild.once('exit',resolve));
+}
+
+for(const [ending,expectedExit] of [['complete',0],['timed-out',1]])
+test(`CLI 수신자 창에 사람이 입력 중이면 ${ending} 통지를 우편함에 보관하고 runner는 ${expectedExit}로 끝난다`,
+ {skip:!hasTmux,timeout:30000},async t=>{
+ const f=backgroundFixture();
+ try {
+  for(const role of f.roles)f.run(['start',role,'--cmd','cat']);
+  const recipientPid=f.pid('qa-상위');
+  // 중계(Rottie 탭)가 남기는 사람 입력 표시. 판정은 60초 앞선 값까지 받으므로 느린 CI에서도 보호 시간 안이다.
+  const typed=spawnSync('tmux',['-L',f.env.KADAN_SOCKET,'set-option','-t','=kadan-qa-상위:','@kadan_human_input',
+   String(Math.floor(Date.now()/1000)+55)],{encoding:'utf8'});
+  assert.equal(typed.status,0,typed.stderr);
+  const exited=beginWithOwnRunner(f,ending==='complete'?20:3);
+  if(ending==='complete'){
+   await until(()=>f.result().status==='waiting-accept');f.accept();
+   await until(()=>JSON.parse(fs.readFileSync(f.s.statePath)).phase==='routes-pending');
+   startIsolatedWatch(f);
+  }
+  assert.equal(await exited,expectedExit);
+  const result=f.result();assert.equal(result.status,ending);
+  assert.equal(result.notification.status,'stored');assert.equal(result.notification.delivery,'sent');
+  assert.equal(result.notification.pid,recipientPid);
+  const rows=readLedger(f.home),stored=rows.filter(e=>e.kind==='send'&&e.role==='qa-상위');
+  assert.equal(stored.length,1);assert.equal(stored[0].transport,'mailbox');
+  assert.equal(stored[0].mailId,result.notification.mailId);assert.ok(stored[0].mailRule);
+  const listed=JSON.parse(f.run(['inbox','list','--role','qa-상위','--unread']));
+  assert.deepEqual(listed.map(m=>m.mailId),[result.notification.mailId]);
+  assert.match(JSON.parse(f.run(['inbox','read',result.notification.mailId,'--role','qa-상위'])).body,
+   /인계 프로그램 종결/);
+  // 기존 감시기의 미확인 우편 안내가 이 보관 우편을 그대로 집는다(감시 코드 변경 없음).
+  const nudges=[],watch=new MailWatch({record:()=>{},send:(...args)=>nudges.push(args)});
+  const read=()=>readLedger(f.home);
+  watch.tick({entries:read(),cards:[],works:[],now:Date.now(),readEntries:read,readCards:()=>[],readWorks:()=>[],
+   floor:{list:()=>[{session:'kadan-qa-상위',pid:recipientPid,alive:true}]}});
+  watch.close();
+  assert.equal(nudges.length,1);assert.equal(nudges[0][0],'qa-상위');
+  assert.ok(nudges[0][1].includes(result.notification.mailId));
+  t.diagnostic(`home=${f.home}; ${ending}=stored; exit=${expectedExit}; watch-nudge=1`);
+ } finally {
+  if(f.runnerChild?.exitCode===null)f.runnerChild.kill('SIGTERM');
+  if(f.s)f.s.runner={}; // cleanup의 PID 종료 대상은 CLI가 띄운 runner뿐이다.
+  f.cleanup();
+ }
 });
 
 test('CLI runner 중단은 status에 드러나며 자동 재실행 없이 수동 abort를 유지한다', {skip:!hasTmux,timeout:30000},async t=>{

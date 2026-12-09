@@ -1,6 +1,8 @@
 // kadan swap(옛 이름 handover)과 인계 실행기 (HW-3-impl: cli.mjs에서 옮김)
 import { notifyUser } from "../watch-system.mjs";
 import { SecretaryMailbox } from "../secretary-mailbox.mjs";
+import { Mailbox } from "../mailbox.mjs";
+import { isNotificationHold } from "../notification-guard.mjs";
 import { Handover } from "../handover.mjs";
 import { HandoverRunner } from "../handover-runner.mjs";
 import { spawnSync } from "node:child_process";
@@ -46,9 +48,26 @@ export function createHandoverRunner() {
       }
       return {status:"sent"};
     }
-    guardedSend({floor,session:sessionName(target.role),role:target.role,message,recordedPid:target.pid,env:operation.env});
-    return {status:"sent"};
+    return notifySession(target,message,{env:operation.env});
   }});
+}
+
+// 인계 종결 통지를 받는 역할 창에 넣는다. 붙이기 전에 입력 보호·창 보류로 멈추면 일반 우편처럼 우편함에 보관해
+// 감시기의 미확인 우편 안내에 맡긴다. 세션 없음·PID 변경(세대 교체)·전달 불명확은 보관으로 우회하지 않는다.
+export function notifySession(target, message, {env, home = ledgerHome(), send = guardedSend}) {
+  try {
+    send({floor,session:sessionName(target.role),role:target.role,message,recordedPid:target.pid,env});
+    return {status:"sent"};
+  } catch (error) {
+    if (!isNotificationHold(error)) throw error;
+    try {
+      return new Mailbox(home,target.role).send({by:resolveLedgerBy({env}),message,category:"report"});
+    } catch (storeError) {
+      // 보관하지 못했으면 원래 보류(not-sent)를 그대로 알리고 보관 실패 사유만 덧붙인다.
+      error.message += ` — 우편함 보관도 실패: ${storeError.message}`;
+      throw error;
+    }
+  }
 }
 
 export function cmdHandover(argv, flags) {
