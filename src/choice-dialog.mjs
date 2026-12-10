@@ -31,7 +31,16 @@ function screenLines(screen) {
   return lines;
 }
 
-const insideFence = (lines, at) => lines.slice(0, at).filter((line) => FENCE.test(line)).length % 2 === 1;
+// 새 응답·도구 호출은 줄 맨 앞의 `⏺`로 시작한다. 응답 안의 코드 울타리 안 글은 들여 쓰이므로 맨 앞 `⏺`는 울타리 밖이다.
+// 그래서 마지막 맨 앞 `⏺` 위의 울타리는 세지 않는다: 위쪽 우편 본문의 여는 울타리를 Claude가 `… +N lines`로 접어 닫는 울타리가
+// 화면에 없어도, 그 뒤 새 응답이 이어졌으면 화면 끝의 창을 인용으로 오판하지 않는다(2026-12-10 실측, 6시간 무경보).
+// 울타리 뒤 새 응답 없이 창이 바로 이어지면(응답이 그리는 중) 예전처럼 홀짝으로 거절한다.
+const RESPONSE_HEAD = /^⏺\s/u;
+function insideFence(lines, at) {
+  const above = lines.slice(0, at);
+  return above.slice(above.findLastIndex((line) => RESPONSE_HEAD.test(line)) + 1)
+    .filter((line) => FENCE.test(line)).length % 2 === 1;
+}
 
 // Claude 선택 창의 바닥 줄로 아는 문구(실행 파일의 안내 문구와 실측 2장): 확인 안내, 그리고 밀려 들어온 글·키를 버린 뒤의 표시.
 const CLAUDE_FOOTERS = [

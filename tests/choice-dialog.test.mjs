@@ -103,3 +103,40 @@ test('계정을 모르는 제목의 계정 창은 일반 선택 창으로 읽히
   assert.doesNotMatch(dialog.line, /@/u);
   assert.equal(scrubAccount('Copy to a.b@example.test and continue'), 'Copy to <계정> and continue');
 });
+
+// 2026-12-10 실측: 위쪽 우편 본문의 열린 코드 울타리를 Claude가 `… +N lines`로 접어 닫는 울타리가 화면에 없다. 그 뒤 새 응답
+// (`⏺`, 줄 맨 앞)이 이어졌으면 그 울타리는 이미 지난 글이다 — 화면 끝의 실제 창을 인용으로 보지 않는다.
+test('접힌 열린 울타리 뒤 새 응답이 이어진 화면 끝의 창은 실제 창이다(계정 창·확인 창·일반 창·제목만)', () => {
+  const account = accountSwitchDialog(S.ACCOUNT_AFTER_FOLDED_FENCE);
+  assert.ok(account, '계정 창');
+  assert.equal(account.strict, true);
+  assert.equal(choiceDialog(S.ACCOUNT_AFTER_FOLDED_FENCE)?.kind, 'account');
+  const copy = accountCopyConfirm(S.foldedFenceAbove(S.copyConfirm()));
+  assert.ok(copy && copy.strict, '복사 확인 창');
+  const remember = accountCopyConfirm(S.foldedFenceAbove(S.rememberConfirm()));
+  assert.ok(remember && remember.strict, '4번째 선택지 확인 창');
+  assert.ok(genericChoiceDialog(S.foldedFenceAbove(S.genericDialog())), '일반 선택 창');
+  assert.equal(choiceDialog(S.foldedFenceAbove(S.genericDialog()))?.kind, 'generic');
+  const titleOnly = S.foldedFenceAbove(S.accountDialog().replace(/^ {2}Started as.*\n/mu, ''));
+  assert.equal(accountSwitchDialog(titleOnly), null);
+  assert.match(choiceDialog(titleOnly)?.line ?? '', /모양 확인 안 됨/u);
+});
+
+test('진짜 코드 울타리 안의 창은 위에 접힘 표시가 있어도 여전히 거절한다', () => {
+  const dialog = S.accountDialog();
+  const rejected = {
+    '새 응답이 울타리 앞에 있음': ['⏺ 이렇게 보입니다:', '', '  ```', '  … +20 lines', '', dialog],
+    '울타리 바로 뒤': ['⏺ 이렇게 보입니다:', '', '```', dialog],
+    '들여쓴 ⏺는 응답 줄이 아니라 울타리 안 글': ['⏺ 이렇게 보입니다:', '```', '  ⏺ 인용한 줄', dialog],
+    '도구 줄(⎿)은 새 응답이 아님': ['⏺ Bash(x)', '  ```', '  ⎿  … +20 lines', dialog],
+  };
+  for (const [name, lines] of Object.entries(rejected)) {
+    const screen = lines.join('\n');
+    assert.equal(accountSwitchDialog(screen), null, name);
+    assert.equal(choiceDialog(screen), null, name);
+    assert.equal(accountCopyConfirm(lines.slice(0, -1).concat(S.copyConfirm()).join('\n')), null, `${name} 확인 창`);
+  }
+  assert.equal(genericChoiceDialog(S.FENCED_GENERIC), null);
+  // 울타리 뒤 새 응답이 이어져도 그 아래에 입력창이 다시 나온 화면은 창이 아니다.
+  assert.equal(accountSwitchDialog(`${S.ACCOUNT_AFTER_FOLDED_FENCE}\n\n❯ \n${'─'.repeat(80)}`), null);
+});

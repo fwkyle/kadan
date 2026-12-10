@@ -97,6 +97,28 @@ export const QUOTED_IN_SUPERVISOR = [
 ].join("\n");
 // 코드 인용 안의 창이 화면 끝까지 이어진 화면(응답이 그리는 중).
 export const FENCED = ["⏺ 화면은 이렇게 보입니다:", "", "```", ...ACCOUNT_B.split("\n")].join("\n");
+// 2026-12-10 실측(감독 화면, 6시간 무경보): 위쪽 우편 본문이 코드 울타리를 열었는데 Claude가 `… +N lines`로 접어 닫는 울타리가
+// 화면에 없고, 그 아래 새 응답(`⏺`, 줄 맨 앞)이 이어진 뒤 화면 끝에 실제 계정 창이 떴다. 본문·주소는 자리표시자로 바꿨다.
+export const foldedFenceAbove = (dialog = accountDialog()) => [
+  "⏺ Bash(kadan read qa-감독 --lines 15 2>&1 | tail -15)",
+  "  ⎿  ● Explored 1 file (result.md)",
+  "     … +12 lines (ctrl+o to expand)",
+  "",
+  "✻ Cooked for 9s · done 7:55 PM",
+  "",
+  "❯ qa-감독 → qa-슈퍼 · qa/work-keys",
+  "",
+  "  [머지 요청 — PR #4]",
+  "",
+  "  ## merge-check 출력",
+  "  ```",
+  "  결과: 같음",
+  "  … +106 lines",
+  "⏺ Artifacts unavailable for this login. Try a restart.",
+  "",
+  dialog,
+].join("\n");
+export const ACCOUNT_AFTER_FOLDED_FENCE = foldedFenceAbove();
 export const FENCED_GENERIC = ["⏺ 목록은 이렇게 보입니다:", "", "```", "  ❯ 1. Default", "    2. Fable", "", "  Enter to confirm · Esc to exit"].join("\n");
 // 일하는 중: 창 문구가 위에 보이지만 화면 끝은 일하는 줄과 입력창이다.
 export const WORKING = [...ACCOUNT_B.split("\n"), "", "✻ Cogitating… (32s · ↓ 1.7k tokens · esc to interrupt)", "", ...COMPOSER].join("\n");
