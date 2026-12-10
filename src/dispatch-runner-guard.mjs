@@ -28,11 +28,16 @@
 //
 // 추가 검수자 목록 — 2026-12-10 [kyle]. 검수자는 기본값·폴백 말고 설정의 추가 검수자 목록(extraReviewers) 항목과도 대조한다.
 // `kadan start <판>-검수자-2 --profile reviewer --for <작업자>`가 목록에서 고른 세션을 옛 세션으로 거절하지 않게 한다.
-// 기본값과 같으면 그대로 통과하고, 다르거나 프리셋에 검수자 값이 없으면 목록을 먼저 보고(그다음 폴백), 비교 모드 세션은 보지 않는다.
-//   실행기·모델이 목록 항목과 같고 그 항목이 지금도 유효(등록·강도·차단)하며 명령을 다시 읽은 값도 같음 → 통과(code "extra-reviewer")
-//   검수 대상(reviewFor)이 시작 기록에 있으면 작업자와 다른 계열인지 다시 본다 — 같거나 모르면 거절(extra-reviewer-family)
-//   강도·실행 인자만 다름 → 통과 + 경고 한 줄(effort-or-args)
-//   목록에서 빠졌거나 막혔으면 기존 폴백 대조 → 거절
+// 시작 기록에 목록 번호(extraReviewerIndex)가 있는 검수자 세션만 이 갈래를 탄다(직접 지정 세션처럼 프리셋 값과 대조하지 않는다).
+// 번호가 없는 검수자(프리셋 1순위·--fallback·--cmd·프리셋 전환 전 옛 검수자 1)는 목록과 절대 대조하지 않는다.
+//   실행기·모델이 목록 항목과 같고 그 항목이 지금도 유효(등록·강도·차단)하며 명령을 다시 읽은 값도 같음 → 계열 대조로 간다
+//   목록에서 빠졌거나 막혔거나 명령이 다르면 → 폴백으로 넘기지 않고 바로 거절(extra-reviewer-invalid)
+//   작업자와 다른 계열인지 항상 다시 본다(프리셋 검수자 값이 이 모델과 같아졌어도 건너뛰지 않는다). 검수 대상(reviewFor) 기록이
+//   없거나 계열이 같거나 모르면 거절(extra-reviewer-family)
+//   강도·실행 인자만 다름 → 통과 + 경고 한 줄(effort-or-args), 명령까지 같으면 통과(code "extra-reviewer")
+//   프리셋의 검수자 값이 비어 있어도 거절하지 않는다. 설정 파일이 없으면 거절(다시 검사할 수 없다)
+// 프리셋 검수자 값이 비어 있고 고정 프리셋(업무·단독 지정)이며 그 프리셋에 검수자 대체 후보가 있으면, 검수자 값 없음으로 바로 거절하지 않고
+// 대체 후보와 대조해 맞으면 통과 + 경고(fallback)로 낸다(번호 없이 --fallback으로 뜬 검수자가 거절되던 문제).
 // 직접 지정(--as) 세션 — 2026-12-03 [kyle]. `kadan start … --as 실행기:모델[:강도]`로 띄운 세션(시작 기록 overrideKind: "as")은
 // 프리셋 값과 대조하지 않는다: 그 일만 다른 모델을 쓰려고 띄운 것이다. 카드 단계 대조 뒤에 따로 본다.
 //   (1) 시작 기록의 runnerChoice를 지금 설정으로 다시 검사(등록·강도·차단 — 자리 저장과 같은 checkChoice)
@@ -91,6 +96,8 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
   const pinnedPreset = pinnedKind === "work" || pinnedKind === "session";
   const command = `kadan stop ${role} 뒤 kadan start ${role} --profile ${target}${hardSession ? " --difficulty hard" : ""}${pinnedPreset && resolvedPreset ? ` --preset ${resolvedPreset}` : ""}로 새로 띄워 보내라`;
   const asSession = identity.launch?.overrideKind === "as";
+  // 추가 검수자 목록에서 뜬 세션: 시작 기록의 목록 번호로만 알아본다(모델이 목록 항목과 같다는 것만으로는 아니다).
+  const extraSession = !asSession && target === "reviewer" && Number.isInteger(identity.launch?.extraReviewerIndex);
   let expected, settings, expectedPreset = null, slotName = `${profile} 기본값`, missingRole = null;
   const unreadable = why => stop("settings-unreadable", [
     `카드 발령 거절: 실행 모델 설정을 읽을 수 없다 — ${why}`,
@@ -101,14 +108,15 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     settings = readSettingsFn(home);
     if (!settings) {
       if (asSession) throw new Error("직접 지정(--as) 세션의 값을 다시 검사할 설정 파일 없음");
+      if (extraSession) throw new Error("추가 검수자 세션의 값을 다시 검사할 설정 파일 없음");
       if (pinnedKind === "compare") throw new Error("비교 세션의 설정 파일 없음");
       if (pinnedKind === "work") throw new Error(`업무 지정 프리셋 ${resolvedPreset}의 설정 파일 없음`);
       if (pinnedKind === "session") throw new Error(`지정 프리셋 ${resolvedPreset}의 설정 파일 없음`);
       return { result: "skip", reason: "no-settings" };
     }
     expectedPreset = pinnedKind ? resolvedPreset : settings.activePreset;
-    // 직접 지정 세션은 프리셋 값과 대조하지 않는다. 프리셋 값은 아래 카드 단계 어긋남 글에만 쓰므로 못 읽어도 거절하지 않는다.
-    if (asSession) {
+    // 직접 지정·추가 검수자 세션은 프리셋 값과 대조하지 않는다. 프리셋 값은 아래 카드 단계 어긋남 글에만 쓰므로 못 읽어도 거절하지 않는다.
+    if (asSession || extraSession) {
       try { expected = launchFor(settings, target, expectedPreset); } catch { expected = null; }
     } else {
       expected = hardSession ? launchForHard(settings, expectedPreset) : null;
@@ -116,8 +124,11 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
       else expected = launchFor(settings, target, expectedPreset);
       if (pinnedKind && !expected) {
         const missing = pinnedKind === "compare" ? `비교 프리셋 ${expectedPreset}의 역할 값 없음` : `프리셋 ${expectedPreset}의 ${target} 역할 값 없음`;
-        // 추가 검수자 목록에서 뜬 검수자는 프리셋의 검수자 값이 비어 있어도 된다 — 아래에서 목록과 먼저 대조하고, 맞는 항목이 없을 때 이 이유로 거절한다.
-        if (!(target === "reviewer" && !identity.launch?.compareMode && settings.extraReviewers?.length > 0)) throw new Error(missing);
+        // 고정 프리셋의 검수자 값이 비어 있어도 그 프리셋에 검수자 대체 후보가 있으면 아래에서 대체 후보와 먼저 대조하고,
+        // 맞는 것이 없을 때 이 이유로 거절한다.
+        const hasFallback = target === "reviewer" && !identity.launch?.compareMode
+          && settings.presets?.[expectedPreset]?.fallback?.reviewer?.length > 0;
+        if (!hasFallback) throw new Error(missing);
         missingRole = missing;
       }
     }
@@ -134,11 +145,19 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     ], expected?.revision);
   }
   if (asSession) return inspectAsChoice({ settings, identity, session, role, profile, have, startInfo, stop, reviewWorker, currentWorker });
+  if (extraSession) return inspectExtraReviewer({ settings, identity, session, role, have, startInfo, stop, reviewWorker, currentWorker });
   if (!expected) {
-    // 프리셋에 검수자 값이 없어도 추가 검수자 목록의 항목이면 통과한다. 맞는 항목이 없으면 지정 프리셋은 거절, 활성 프리셋은 건너뛴다.
-    const extra = target === "reviewer" ? inspectExtraReviewer({ settings, identity, session, have, startInfo, stop, reviewWorker, currentWorker }) : null;
-    if (extra) return extra;
-    if (missingRole) return unreadable(missingRole);
+    // 고정 프리셋의 검수자 값이 비었으면: 그 프리셋의 검수자 대체 후보와 맞는 세션은 경고로 통과, 아니면 지정 프리셋은 거절한다.
+    // 활성 프리셋은 건너뛴다.
+    if (missingRole) {
+      const fallback = matchingFallback(settings, target, identity, expectedPreset);
+      if (!fallback) return unreadable(missingRole);
+      return {
+        result: "warn", code: "fallback",
+        warning: `경고: ${session}은(는) ${presetTag}${target} 폴백 ${fallback.fallbackIndex}번(${shownValue(fallback)})으로 떠 있다 — 기본값 없음(프리셋 ${expectedPreset}의 ${target} 값이 비어 있다)`,
+        ledger: { result: "warn", code: "fallback", fallbackIndex: fallback.fallbackIndex, settingsRevision: settings.revision },
+      };
+    }
     return { result: "skip", reason: "no-role-value" };
   }
 
@@ -158,8 +177,6 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     };
   }
   if (want.harness !== identity.harness || want.model !== identity.model) {
-    const extra = target === "reviewer" ? inspectExtraReviewer({ settings, identity, session, have, startInfo, stop, reviewWorker, currentWorker }) : null;
-    if (extra) return extra;
     // 어려운 일 세션은 어려운 일 자리가 채워져 있을 때만 그 자리의 대체 후보 목록과 대조한다(작업자 목록과 섞지 않는다).
     // 자리가 비어 기대값이 작업자 값이면 예전처럼 폴백 대조를 하지 않는다. 보통 세션은 작업자·검수자 목록만 본다.
     const hardSlot = hardSession && slotName === "어려운 일 작업자 자리";
@@ -194,20 +211,23 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
   return { result: "pass" };
 }
 
-// 추가 검수자 목록(extraReviewers) 항목과 같은 검수자 세션의 발령 검사. 맞는 항목이 없으면(또는 비교 모드 세션이면) null이라
-// 호출부가 기존 폴백 대조·거절로 이어 간다. 머리말의 "추가 검수자 목록" 표 그대로다.
-function inspectExtraReviewer({ settings, identity, session, have, startInfo, stop, reviewWorker, currentWorker }) {
-  if (identity.launch?.compareMode) return null;
+// 추가 검수자 목록(extraReviewers)에서 뜬 검수자 세션(시작 기록에 목록 번호가 있음)의 발령 검사. 머리말의 "추가 검수자 목록" 그대로다.
+function inspectExtraReviewer({ settings, identity, session, role, have, startInfo, stop, reviewWorker, currentWorker }) {
+  const forRole = identity.launch.reviewFor?.role ?? "<작업자>";
+  const start = `kadan start ${role} --profile reviewer --for ${forRole}`;
   const match = matchingExtraReviewer(settings, identity);
-  if (!match) return null;
-  if (identity.launch?.reviewFor) {
-    const problem = reviewFamilyProblem({ settings, identity, reviewWorker, currentWorker });
-    if (problem) return stop("extra-reviewer-family", [
-      `카드 발령 거절: 추가 검수자 목록에서 뜬 검수자가 검수 대상 작업자와 다른 계열인지 확인하지 못했다 — ${problem}`,
-      `이 세션(${session}) 값 = ${have}${startInfo}`,
-      `조치: 작업자와 다른 계열의 검수자를 새로 띄워 보내라 — kadan start <새 검수자> --profile reviewer --for ${identity.launch.reviewFor.role ?? "<작업자>"} (의도한 예외면 --allow-old-runner "<이유>")`,
-    ], settings.revision);
-  }
+  if (!match) return stop("extra-reviewer-invalid", [
+    `카드 발령 거절: 추가 검수자 목록에서 뜬 검수자인데 지금 목록의 유효한 항목이 아니다 — 목록에서 빠졌거나 막은 모델·등록 해제·명령 불일치다`,
+    `이 세션(${session}) 값 = ${have}${startInfo}`,
+    `조치: kadan stop ${role} 뒤 ${start}로 새로 띄워 보내라 (의도한 예외면 --allow-old-runner "<이유>")`,
+  ], settings.revision);
+  // 작업자와 다른 계열인지는 항상 다시 본다 — 검수 대상 기록이 없어도, 프리셋 검수자 값이 이 모델과 같아졌어도 건너뛰지 않는다.
+  const problem = reviewFamilyProblem({ settings, identity, reviewWorker, currentWorker });
+  if (problem) return stop("extra-reviewer-family", [
+    `카드 발령 거절: 추가 검수자 목록에서 뜬 검수자가 검수 대상 작업자와 다른 계열인지 확인하지 못했다 — ${problem}`,
+    `이 세션(${session}) 값 = ${have}${startInfo}`,
+    `조치: 작업자와 다른 계열의 검수자를 새로 띄워 보내라 — ${start} (의도한 예외면 --allow-old-runner "<이유>")`,
+  ], settings.revision);
   if (withoutInlineScreen(identity.launch.cmd.trim()) !== withoutInlineScreen(match.cmd.trim())) {
     return {
       result: "warn", code: "effort-or-args",

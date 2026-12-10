@@ -81,10 +81,23 @@ export function reviewerLaunch({settings, entries, workerRole, workerSession, cu
 const EXTRA_REVIEWER_ROLE = /(?:^|-)(?:검수자|reviewer)-(?:[2-9]|[1-9]\d+)$/iu;
 export const isExtraReviewerRole = role => typeof role === 'string' && EXTRA_REVIEWER_ROLE.test(role);
 
+// 판 이름: 한글 직무어(감독·작업자·검수자·비서)가 있으면 boardFromRole 그대로, 영문 `-reviewer`·`-worker`(+`-N`) 꼬리면 그 앞이다.
+// boardFromRole은 영문 `q-reviewer-2`를 `q-reviewer`로 잘라 `q-reviewer`(`q`)와 판이 갈린다 — src/board.mjs는 건드리지 않고 여기서 맞춘다.
+const EN_DUTY_TAIL = /^(.+)-(?:reviewer|worker)(?:-\d+)?$/iu;
+export function reviewerBoard(role) {
+  if (typeof role !== 'string') return null;
+  if (!/감독|작업자|검수자|비서/u.test(role)) {
+    const tail = EN_DUTY_TAIL.exec(role);
+    if (tail) return tail[1];
+  }
+  return boardFromRole(role);
+}
+
 // 같은 판(또는 같은 작업자를 검수하는) 활성 검수자가 쓰는 모델: Map(모델 → 역할).
 // entries의 start·stop만 세션별로 묶어 마지막 stop 뒤 세대를 본다 — 마지막 수명 사건이 start인 세션만 활성이다. 새 읽기는 없다.
 // identityOf(session, 그 세대의 start 목록) → {model, launch} | null 이 세션의 지금 실제 모델을 정한다(호출부가 생존·PID 확인 방식을 고른다).
 // 자기 자신(selfRole)·검수자가 아닌 세션(프로필 reviewer 또는 직무 '검수자'가 아닌 것)·다른 판이면서 다른 작업자의 검수자는 뺀다.
+// 다른 판이고 이 작업자를 검수한 기록도 없는 세션은 identityOf(바닥 PID 조회)를 부르기 전에 건너뛴다 — 다른 판 검수자가 많아도 바닥 호출은 없다.
 export function activeReviewerModels({entries, selfRole, board, workerRole, identityOf}) {
   const generations = new Map();
   for (const entry of entries ?? []) {
@@ -97,9 +110,10 @@ export function activeReviewerModels({entries, selfRole, board, workerRole, iden
     const role = generation.findLast(entry => typeof entry.role === 'string')?.role ?? session.replace(/^kadan-/u, '');
     if (role === selfRole) continue;
     if (!generation.some(entry => entry.roleProfile === 'reviewer') && dutyHead(role) !== '검수자') continue;
+    const sameBoard = Boolean(board) && reviewerBoard(role) === board;
+    if (!sameBoard && !(Boolean(workerRole) && generation.some(entry => entry.reviewFor?.role === workerRole))) continue;
     const identity = identityOf(session, generation);
     if (!identity?.model) continue;
-    const sameBoard = Boolean(board) && boardFromRole(role) === board;
     if (sameBoard || identity.launch?.reviewFor?.role === workerRole) used.set(identity.model, used.get(identity.model) ?? role);
   }
   return used;

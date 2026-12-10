@@ -39,6 +39,7 @@ function dispatchBasis(settings) {
     spawn: Object.entries(settings.runners ?? {}).map(([name, spec]) => [name, spec?.spawn ?? null]),
     compare: settings.compare?.enabled === true ? settings.compare.presets : null,
     extraReviewers: settings.extraReviewers ?? [],
+    blocked: settings.blocked ?? [],
   });
 }
 
