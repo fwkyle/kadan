@@ -31,7 +31,38 @@ function screenLines(screen) {
   return lines;
 }
 
-const insideFence = (lines, at) => lines.slice(0, at).filter((line) => FENCE.test(line)).length % 2 === 1;
+// 열린 코드 울타리 추적(insideFence와 아래 insideOpenExplicitFence가 같은 규칙을 쓴다). 화면 위에서 아래로 한 번 훑는다.
+// 대화 덩어리는 줄 맨 앞 머리표로 시작한다: 응답·도구 `⏺`, 작업 결과 `✻`, 사용자 입력·우편 `❯ 글`. 응답·사용자 입력 안의 울타리 줄은
+// 들여 쓰이므로, 들여쓴 울타리(indent > 0)는 다음 맨 앞 머리표에서 이미 지난 글이 된다. 줄 맨 앞(0칸) 울타리는 Codex 코드 블록처럼
+// 다른 실행기의 글이거나 인용이라 머리표로 깨지 않고 닫는 울타리로만 닫는다. 또 사용자 입력 덩어리(`❯ 글`) 안의 들여쓴 울타리는
+// Claude가 긴 본문을 `… +N lines`로 접으면 닫는 울타리가 화면에서 사라지므로 그 접힘 줄에서 닫힌 것으로 본다(2026-12-10 실측:
+// 우편 본문의 열린 울타리 때문에 화면 끝 계정 창이 6시간 무경보). `⏺` 응답·도구 덩어리 안의 `  ```` + 접힘 줄은 닫지 않는다.
+// explicit: 정보 문자열이 붙은 시작 울타리(```text)만 열린 것으로 본다(아래 insideOpenExplicitFence의 이유). 아니면 모든 울타리 줄이 홀짝으로 여닫는다.
+const TRANSCRIPT_BOUNDARY = /^(?:[⏺✻]\s|❯\s+\S)/u;
+const USER_INPUT_HEAD = /^❯\s+\S/u;
+const FOLD_LINE = /^\s*… \+\d+ lines?\b/u;
+function openFenceAt(lines, end, explicit) {
+  let open = null, inUserInput = false;
+  for (let i = 0; i < end; i++) {
+    const line = lines[i];
+    if (TRANSCRIPT_BOUNDARY.test(line)) {
+      inUserInput = USER_INPUT_HEAD.test(line);
+      if (open && open.indent > 0) open = null;
+      continue;
+    }
+    if (open && open.indent > 0 && inUserInput && FOLD_LINE.test(line)) { open = null; continue; }
+    const m = FENCE_LINE.exec(line);
+    if (!m) continue;
+    const ch = m[1][0], len = m[1].length, info = m[2].trim();
+    if (open) {
+      if (!explicit || (ch === open.ch && len >= open.len && info === "")) open = null;
+    } else if (!explicit || (info !== "" && !(ch === "`" && info.includes("`")))) {
+      open = { ch, len, indent: line.length - line.trimStart().length };
+    }
+  }
+  return open;
+}
+const insideFence = (lines, at) => openFenceAt(lines, at, false) !== null;
 
 // Claude 선택 창의 바닥 줄로 아는 문구(실행 파일의 안내 문구와 실측 2장): 확인 안내, 그리고 밀려 들어온 글·키를 버린 뒤의 표시.
 const CLAUDE_FOOTERS = [
@@ -392,20 +423,7 @@ export function genericChoiceDialog(screen) {
 // 닫힌 코드 블록(맨 울타리·언어 울타리 모두) 안 인용 입력창은 아래쪽 composerBoxAt의 바닥글 FENCE 검사로 거절한다.
 // 받아들인 경계: 시작 울타리가 정보 문자열 없는 맨 ```이고 닫는 울타리도 아직 그려지지 않은 경우는
 // 스크롤로 잘린 닫는 맨 울타리와 보이는 화면만으로 구별할 수 없어, 닫는 맨 울타리 오탐(result-unconfirmed) 방지를 우선한다.
-function insideOpenExplicitFence(lines, end) {
-  let open = null;
-  for (let i = 0; i < end; i++) {
-    const m = FENCE_LINE.exec(lines[i]);
-    if (!m) continue;
-    const ch = m[1][0], len = m[1].length, info = m[2].trim();
-    if (open) {
-      if (ch === open.ch && len >= open.len && info === "") open = null;
-    } else if (info !== "" && !(ch === "`" && info.includes("`"))) {
-      open = { ch, len };
-    }
-  }
-  return open !== null;
-}
+const insideOpenExplicitFence = (lines, end) => openFenceAt(lines, end, true) !== null;
 
 const COMPOSER_FOOTER_LINES = 8;
 // 세션 제목이 길어 폭을 채우면 Claude는 제목 가로선을 앞 가로선 1칸(`─ 제목 ─`)으로 그린다(2026-12-03 실측: 계정 창 자동 선택의 오판 원인).

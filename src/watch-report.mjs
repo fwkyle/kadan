@@ -29,11 +29,13 @@ export function watchResponsibility(role, cards, entries, parents, source='stall
   if (!scope.sessions.has(session)) return null;
   const start = entries.findLast(e => e.kind === 'start' && e.session === session);
   if (!start) return null;
+  // 정렬 언어를 'en-US'로 못박는다. 기본 언어는 실행 환경(LANG)마다 달라, 요청을 만든 감시기와 보고를 받는 watch-report가
+  // 같은 원장에서 다른 지문을 내 매번 responsibility-changed로 버려졌다(2026-12-10 실측). en-US는 감시기가 쓰던 순서 그대로다.
   const tasks = scope.entries.filter(e => {
     const owner = e.role || `${e.board}-감독`;
     return owner === role || isDescendant(owner, role, parents)
       || (!parents.has(owner) && owner.startsWith(role.replace(/-감독$/u,'')+'-'));
-  }).map(e => [e.role || e.board,e.taskId,e.t ?? null]).sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  }).map(e => [e.role || e.board,e.taskId,e.t ?? null]).sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b),'en-US'));
   return hash([start.t, start.panePid ?? start.rottiePid, tasks]);
 }
 
