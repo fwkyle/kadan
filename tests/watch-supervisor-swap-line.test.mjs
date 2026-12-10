@@ -257,3 +257,34 @@ test('2R-5 손편집으로 model·runner가 빠졌거나 모양이 틀린 후보
   }
   assert.equal(conductorLine([start('boss', OPUS, mark)], settings({fallback: {conductor: [{runner: 'claude', effort: 'high'}]}})), null);
 });
+
+// ── 3라운드: 요약 재노출·비활성 프리셋 조회 안내 ──
+test('3R-1 모델 이름 자체가 개인 경로·토큰 꼴이면 원문뿐 아니라 요약에도 그 값이 실리지 않는다', () => {
+  const token = 'sk-' + 'a1b2c3d4e5f6g7h8i9j0k1l2';
+  const home = ['', 'Users', 'someone', 'model-1'].join('/');
+  for (const model of [home, token]) {
+    const s = settings({fallback: {conductor: [item('claude', model, 'high'), SONNET]}});
+    const line = conductorLine([start('boss', OPUS, {roleProfile: 'conductor'})], s);
+    assert.match(line ?? '(없음)', /^대체 후보 1번 있음 .*--cmd '<kadan runners show로 확인한 conductor 대체 후보 1번 명령>'$/u, model);
+    assert.ok(!line.includes('someone') && !line.includes(token) && !line.includes(model), `${model}: 노출`);
+    assert.match(line, /명령 원문에 환경변수·추가 값·개인 경로 꼴이 있어 싣지 않는다/u);
+  }
+});
+
+test('3R-2 비활성 고정 프리셋의 일반감독은 kadan runners show 대신 그 프리셋 조회 안내, 활성 프리셋·슈퍼감독은 기존 안내', () => {
+  const spawn = 'API_KEY=hidden-value-1 claude --model {model} --effort {effort}';
+  const base = withRunners({fresh: {spawn}}, {});
+  const list = [item('fresh', 'claude-sonnet-5-5', 'high')];
+  const s = {...base, presets: {main: {roles: {conductor: OPUS}, fallback: {conductor: list, super: list}},
+    B: {roles: {conductor: OPUS}, fallback: {conductor: list}}}};
+  const pinnedB = {roleProfile: 'conductor', presetSource: 'preset', settingsPreset: 'B'};
+  const inactive = limitFallbackLine({alert: alertOf('boss'), entries: [start('boss', OPUS, pinnedB)], settings: s, ocx: null});
+  assert.match(inactive, /--cmd '<프리셋 B 설정\(대시보드 '실행 모델' 또는 runner-settings\.json\)에서 확인한 conductor 대체 후보 1번 명령>'$/u);
+  assert.ok(!inactive.includes('kadan runners show') && !inactive.includes('hidden-value-1'));
+  const active = limitFallbackLine({alert: alertOf('boss'), entries: [start('boss', OPUS, {...pinnedB, settingsPreset: 'main'})], settings: s, ocx: null});
+  assert.match(active, /--cmd '<kadan runners show로 확인한 conductor 대체 후보 1번 명령>'$/u);
+  const unpinned = limitFallbackLine({alert: alertOf('boss'), entries: [start('boss', OPUS, {roleProfile: 'conductor'})], settings: s, ocx: null});
+  assert.match(unpinned, /kadan runners show로 확인한 conductor/u);
+  const top = limitFallbackLine({alert: alertOf('top'), entries: [start('top', OPUS, {roleProfile: 'super', presetSource: 'preset', settingsPreset: 'B'})], settings: s, ocx: null});
+  assert.match(top, /--cmd '<kadan runners show로 확인한 super 대체 후보 1번 명령>'$/u);
+});

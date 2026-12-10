@@ -162,8 +162,13 @@ function supervisorSwapLine({ alert, entries, settings, ocx, start, profile }) {
     if (!known(sum) || sameModel(sum) || findBlocked(settings, slot, sum.model)) continue;
     const raw = raws[n - 1];
     const plain = sum.others.length === 0 && findPrivate(raw).length === 0;
-    const cmd = plain ? shellQuote(raw) : `'<kadan runners show로 확인한 ${slot} 대체 후보 ${n}번 명령>'`;
-    const note = plain ? "" : ` (${describeCommand(raw)} — 명령 원문에 환경변수·추가 값·개인 경로 꼴이 있어 싣지 않는다)`;
+    // 비활성 고정 프리셋(활성 프리셋과 다른 감독 고정값)은 `kadan runners show`(활성 프리셋만 보여 줌)로 못 찾으므로 그 프리셋을 가리킨다.
+    const inactive = profile === "conductor" && preset !== settings.activePreset;
+    const where = inactive ? `프리셋 ${/^[\p{L}\p{N}_.[\]-]+$/u.test(preset) ? preset : "고정"} 설정(대시보드 '실행 모델' 또는 runner-settings.json)에서` : "kadan runners show로";
+    const cmd = plain ? shellQuote(raw) : `'<${where} 확인한 ${slot} 대체 후보 ${n}번 명령>'`;
+    // 요약에도 모델 이름이 그대로 실리므로, 요약에 개인 경로·토큰 꼴이 남으면 요약을 빼고 사유만 낸다.
+    const summary = describeCommand(raw);
+    const note = plain ? "" : ` (${findPrivate(summary).length === 0 ? `${summary} — ` : ""}명령 원문에 환경변수·추가 값·개인 경로 꼴이 있어 싣지 않는다)`;
     return `대체 후보 ${n}번 있음${note} — 감독 지침 한도 교대 절차대로(실제 멈춤·화면 재확인, 계정 전환 뒤면 원래 세션에 이어가기 1회 먼저 → 맥락 이어받는 교대): `
       + `kadan swap ${word(alert.role)} --to <새 이름> --at-boundary --hierarchy <관계표 절대경로> --context <인계 기준 문서 절대경로> `
       + `--cmd ${cmd}`;
