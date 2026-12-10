@@ -43,7 +43,12 @@ Why: 2026-10-18 검수자 셋이 codex 429로 14시간 멈췄다. 진짜 원인�
 
 ## 사용 한도 교대 안내
 
-실제 멈춤의 뜻(한도 오류 뒤 보낸 입력이 실제로 처리되지 않을 때, 화면의 %·경고·429 글자만으로는 멈춤이 아님)의 원문은 [감독 지침의 실제 멈춤의 뜻](../skills/kadan-conductor/references/role-templates/reference/conductor-details.md#실제-멈춤의-뜻) 한 곳이다. 아래 경보는 그 기준을 화면 끝 모양(빈 입력창 바로 위 한도 줄, 그 뒤 새 출력·일하는 표시 없음)으로 읽는다.
+실제 멈춤의 뜻(한도 오류 뒤 보낸 입력이 실제로 처리되지 않을 때, 화면의 %·경고·429 글자만으로는 멈춤이 아님)의 원문은 [감독 지침의 실제 멈춤의 뜻](../skills/kadan-conductor/references/role-templates/reference/conductor-details.md#실제-멈춤의-뜻) 한 곳이다. 감시기는 이 기준을 직접 시험하지 않는다. 입력을 보내 처리되는지는 보지 않고 화면 끝 모양(빈 입력창 바로 위 한도 줄, 그 뒤 새 출력·일하는 표시 없음)만 읽으므로 아래 경보·교대 안내는 추정이다. 교대 전에 실제 멈춤을 확인하는 일은 감독이 한다(감독 지침 "0. 교대 전 확인"). 감시기가 화면 모양만으로 한도 경보를 내는 알려진 경우(`src/`는 이번 범위 밖이라 그대로 둠):
+  - **경고 줄**: 오류 머리표(`■` 등)로 시작하는 현재 줄에 `rate limit`이 있으면(예: `■ Rate limit warning: weekly usage 100%, continuing with credits`) 크레딧으로 계속 도는 경고여도 `rate-limit-text`(`src/watch-stop-phrases.mjs:24`)로 한도 경보가 난다. 이 경로에는 교대 명령이 붙지 않는다. 같은 경고를 머리표 없는 보통 문장으로 쓰거나 숫자만 있으면 경보가 없다.
+  - **지난 429**: `terminal429`(`src/watch-rate-limit.mjs:15-37`)는 429 줄과 빈 입력창 사이의 일반 응답(`• …`)을 거르지 않는다. 429 뒤에 새 응답이 나왔어도 재개를 예약하고, 그 오류에 `insufficient_quota` 같은 명시 한도(`hardLimit`, `:4`)가 있으면 재개 없이 `rate-limit:` 한도 경보를 내며(`:65`) 조건이 맞으면 교대 명령도 붙는다(`src/watch-limit-fallback.mjs:26,33`). 429 바로 뒤에 `Working` 표시가 있으면 경보·예약이 없다(`:24`).
+  - **해석 못 하는 `Retry-After`**: 값을 읽지 못하면 `blocked`로 처리해(`:32`) 같은 경보와 교대 명령이 난다.
+  - **재개 전달 실패**: 재개 입력을 보내지 못한 `delivery-failed`(`:86`)와 재개 3회 소진(`:91-93`)도 `rate-limit:` 경보 사유다.
+  - 교대 명령은 그 세션의 시작 기록·남은 후보가 있고, codex는 새로 받은 ocx 사용량이 90% 이상일 때만 붙는다.
 
 Why: 어려운 일 작업자가 `You've hit your … limit · resets …`(Claude)·`■ You've hit your usage limit. Try again at …`(codex) 화면으로 멈춰도 감시는 이것을 한도로 알아보지 못해, 감독이 그 자리에 대체 후보가 있는지도 칠 명령도 경보에서 받지 못했다(kadan/work-limit-fallback).
 
