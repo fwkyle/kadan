@@ -3,13 +3,18 @@
 // 감시기는 세션을 끄거나 띄우지 않는다(잠긴 규칙 3) — 안내 문장만 만든다. 이 모듈은 읽기 함수를 갖지 않는다:
 // 감시가 순회마다 이미 읽은 원장 항목(entries)과 설정(settings)을 받아서만 계산한다(새 원장 읽기 없음).
 // 경보 중복 판정 키(alert.id)에는 넣지 않는다 — 호출부가 경보 객체의 별도 칸으로만 붙인다.
+// 감독·슈퍼감독의 한도 경보(`supervisor-limit:`)에는 시작 명령이 아니라 맥락을 이어받는 `kadan swap` 한 줄을 붙인다(아래 supervisorSwapLine).
 import { launchIdentityOf } from "./ai-identity.mjs";
 import { HARD_ROLE, PROFILE_ROLES, findBlocked, launchForFallback, modelFamily } from "./runner-settings.mjs";
+import { runnerTemplate } from "./runner-table.mjs";
+import { slotHome } from "./runner-slots.mjs";
+import { shellQuote } from "./mail-instructions.mjs";
 import { activeReviewerModels, ledgerIdentityOf, reviewerBoard } from "./reviewer-launch.mjs";
 import { codexBasis, generationStart, ocxStillLimited } from "./ocx-refresh.mjs";
 import { phraseOfLine } from "./watch-stop-phrases.mjs";
 
 const SLOT_PROFILES = new Set(["worker", "reviewer"]);
+const SUPERVISOR_PROFILES = new Set(["conductor", "super"]);
 const MAX_REASON = 80;
 
 // 명령에 그대로 붙여 넣는 글이라 따옴표·셸 기호·이메일 꼴을 지우고 짧게 줄인다.
@@ -28,7 +33,9 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
   // 지금 세대를 띄운 start(재사용 기록 제외) — ocx 대상 판단(codexBasis)과 같은 기록이다. 명령이 없으면 대조할 수 없어 줄을 붙이지 않는다.
   const start = generationStart(entries, alert.role);
   const profile = start?.roleProfile;
-  // 감독·슈퍼감독·비서 세션, 프로필 기록이 없는 옛 세션에는 붙이지 않는다.
+  // 감독·슈퍼감독은 시작 명령 대신 맥락을 이어받는 swap 한 줄이다(감시기는 교대하지 않고 안내만 한다).
+  if (SUPERVISOR_PROFILES.has(profile)) return supervisorSwapLine({ alert, entries, settings, ocx, start, profile });
+  // 비서 세션, 프로필 기록이 없는 옛 세션에는 붙이지 않는다.
   if (!SLOT_PROFILES.has(profile)) return null;
   // codex(openai 경유)는 사용량을 새로 받은 결과가 '아직 한도'일 때만 — 가짜 한도·확인 실패·대상 아님이면 붙이지 않는다.
   if (codexBasis(entries, alert.role).reason !== "not-codex" && !ocxStillLimited(ocx)) return null;
@@ -77,4 +84,49 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
   // 순서의 원문은 감독 지침 상세(skills/kadan-conductor/references/role-templates/reference/conductor-details.md#한도-교대-절차) 한 곳이다 —
   // 후임을 먼저 띄우고 폴더·브랜치를 확인한 뒤 선임을 끈다(후임 시작이 실패하면 선임을 보존). 여기서는 그 순서를 가리키고 명령 줄만 구체적으로 둔다.
   return `대체 후보 ${found.n}번 있음 — 감독 지침 한도 교대 절차대로(교대 전 화면 재확인, 계정 전환 뒤면 원래 세션에 이어가기 1회 먼저 → 후임 시작 → 폴더·브랜치 확인 → 선임 stop): ${command}${note}`;
+}
+
+// 감독·슈퍼감독 한도 경보의 교대 한 줄. 받는 쪽이 이 줄을 그대로 쳐서 맥락을 이어받는 후임으로 바꾼다.
+// - 실제 사용 한도 결정식 경보(`supervisor-limit:`)에만 붙는다. 후보는 conductor는 프리셋의 fallback.conductor,
+//   super는 기계 공통(machine 칸이 있으면) 또는 프리셋의 fallback.super 목록이다(slotHome이 갈래를 정한다).
+// - 시작 번호: 폴백 번호로 띄운 세션(fallbackIndex)이면 그다음 번호, 아니면 지금 세션의 실행기·모델과 같은 후보가 목록에 있으면
+//   그 다음 번호(이미 swap --cmd로 후보로 바뀐 감독이 다시 걸려도 되돌아가지 않는다), 없으면 1번부터다.
+// - 지금 세션과 같은 실행기·모델, 이 자리에서 차단한 모델, 명령을 못 읽는 후보는 건너뛰고 다음을 본다. 쓸 후보가 없으면 null(문구만).
+// - 지금 세션의 시작 명령에서 실행기·모델을 못 읽으면 같은 후보인지 가릴 수 없어 줄을 붙이지 않는다(실패 닫힘).
+// - --cmd는 설정의 spawn 틀을 채운 원본이다. stop 훅·인라인 화면 옵션은 `kadan swap`→`kadan start --cmd`가 직접 붙이므로 넣지 않는다
+//   (훅 명령은 이 기계의 홈 경로를 품어 경보·디스코드에 새어 나간다).
+const SAFE_WORD = /^[\p{L}\p{N}_.-]+$/u;
+const word = (value) => SAFE_WORD.test(value) ? value : shellQuote(value);
+
+function supervisorSwapLine({ alert, entries, settings, ocx, start, profile }) {
+  if (!String(alert.id ?? "").startsWith("supervisor-limit:")) return null;
+  // ocx 결과가 실제로 왔을 때만 '아직 한도'를 따진다. 감독 한도는 감시기가 ocx를 새로 받지 않으므로 보통 null이고, null이면 막지 않는다.
+  if (ocx != null && codexBasis(entries, alert.role).reason !== "not-codex" && !ocxStillLimited(ocx)) return null;
+  const mine = identityOf(start.cmd);
+  if (!mine) return null;
+  const slot = PROFILE_ROLES[profile];
+  const preset = start.presetSource && start.settingsPreset ? start.settingsPreset : settings.activePreset;
+  let list;
+  try { list = slotHome(settings, slot, preset).fallback[slot]; } catch { return null; }
+  if (!Array.isArray(list) || !list.length) return null;
+  const raws = list.map((value) => {
+    try { return runnerTemplate(settings, value.runner, "spawn").replaceAll("{model}", value.model).replaceAll("{effort}", value.effort ?? ""); }
+    catch { return null; }
+  });
+  const ids = raws.map((raw) => (raw ? identityOf(raw) : null));
+  const same = (got) => got.harness === mine.harness && got.model === mine.model;
+  let first = 1;
+  if (Number.isInteger(start.fallbackIndex) && start.fallbackIndex >= 1) first = start.fallbackIndex + 1;
+  else {
+    const at = ids.findIndex((got) => got && same(got));
+    if (at >= 0) first = at + 2;
+  }
+  for (let n = first; n <= list.length; n++) {
+    const got = ids[n - 1];
+    if (!got || same(got) || findBlocked(settings, slot, got.model)) continue;
+    return `대체 후보 ${n}번 있음 — 감독 지침 한도 교대 절차대로(실제 멈춤·화면 재확인, 계정 전환 뒤면 원래 세션에 이어가기 1회 먼저 → 맥락 이어받는 교대): `
+      + `kadan swap ${word(alert.role)} --to <새 이름> --at-boundary --hierarchy <관계표 절대경로> --context <인계 기준 문서 절대경로> `
+      + `--cmd ${shellQuote(raws[n - 1])}`;
+  }
+  return null;
 }

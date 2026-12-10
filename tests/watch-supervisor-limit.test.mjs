@@ -301,8 +301,9 @@ const SETTINGS = {
 async function runSupervisorWatch({
   screens, until = 70, seed = [], extraEntries = [], judge = true,
   bossHarness = 'claude', topHarness = 'claude', copy = null, onAI = null, list = null, reports = null,
+  settings = SETTINGS, onSend = null,
 } = {}) {
-  fs.writeFileSync(settingsPath(ledgerHome()), JSON.stringify(SETTINGS));
+  fs.writeFileSync(settingsPath(ledgerHome()), JSON.stringify(settings));
   const W = 'qa-worker', BOSS = 'qa-boss', TOP = 'qa-top';
   const parents = new Map([[W, BOSS], [BOSS, TOP], [TOP, '@user']]);
   const cmdOf = h => (h === 'codex' ? 'codex --model gpt-6.1-sol' : h === 'agy' ? 'agy --model google/gemini-4-neon' : 'claude --model claude-opus-5-5 --effort high');
@@ -335,7 +336,7 @@ async function runSupervisorWatch({
     readCards: () => [card],
     readWorks: () => [work],
     resume429: (r, msg) => resumes.push([minute, r, msg]),
-    sendAlert: (r, msg) => sent.push({minute, role: r, message: msg}),
+    sendAlert: (r, msg) => { onSend?.(r, msg, minute); sent.push({minute, role: r, message: msg}); },
     sendNudge: (r, msg) => nudges.push({minute, role: r, message: msg}),
     accountCopy: copy,
     ...(judge ? {
@@ -438,6 +439,57 @@ test('runWatch Codex·agy 감독 한도: 각 1회 경보(agy는 대략 해제 �
       assert.ok(toTop[0].message.includes(`풀리는 시각(대략) ${expectedClock}`), toTop[0].message);
     }
   }
+});
+
+// 감독·슈퍼감독 교대 명령 한 줄(kadan/work-conductor-fallback): 후보 목록이 있으면 한도 경보에 `kadan swap` 한 줄이 붙고, 감시기는 자동 교대·ocx 새로고침을 하지 않는다.
+const SWAP_SETTINGS = {
+  ...SETTINGS, revision: 7,
+  presets: {main: {
+    roles: {worker: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'}},
+    fallback: {conductor: [{runner: 'codex', model: 'gpt-6-astra'}]},
+  }},
+  machine: {roles: {super: {runner: 'claude', model: 'claude-opus-5-5', effort: 'high'}}, fallback: {super: [{runner: 'agy', model: 'google/gemini-4-neon'}]}},
+};
+
+test('runWatch 감독·슈퍼감독 한도: 후보 목록이 있으면 경보에 kadan swap 한 줄, 자동 교대·ocx 새로고침·자동 재개 없음', async () => {
+  const r = await runSupervisorWatch({
+    until: 5, judge: false, settings: SWAP_SETTINGS,
+    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => SAMPLE_CONDUCTOR_TITLED, 'qa-top': () => SAMPLE_SUPER_TOP},
+  });
+  const toTop = r.sent.filter(s => s.role === 'qa-top' && /한도 kadan-qa-boss/u.test(s.message));
+  assert.equal(toTop.length, 1);
+  assert.match(toTop[0].message, /대체 후보 1번 있음 .*kadan swap qa-boss --to <새 이름> --at-boundary --hierarchy <관계표 절대경로> --context <인계 기준 문서 절대경로> --cmd 'codex --model gpt-6-astra'/u);
+  const toUser = r.userNotices.filter(n => /한도 kadan-qa-top/u.test(n.text));
+  assert.equal(toUser.length, 1);
+  assert.match(toUser[0].text, /kadan swap qa-top --to <새 이름> .* --cmd 'agy --model google\/gemini-4-neon'/u);
+  assert.deepEqual(r.resumes, []);
+  assert.deepEqual(r.records.filter(e => e.kind === 'ocx-refresh' || e.kind === 'start' || e.kind === 'stop'), [], '감시기는 세션을 바꾸지 않는다');
+});
+
+test('runWatch 감독 한도: 입력 보호로 보류됐다가 다음 순회에 다시 보내도 swap 한 줄이 유지되고 한 번만 전달된다', async () => {
+  let held = 0;
+  const hold = Object.assign(new Error('사람이 입력 중'), {delivery: 'not-sent', code: 'KADAN_HUMAN_ACTIVE'});
+  const r = await runSupervisorWatch({
+    until: 6, judge: false, settings: SWAP_SETTINGS,
+    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => SAMPLE_CONDUCTOR_TITLED, 'qa-top': () => NORMAL_IDLE},
+    onSend: (recipient, message) => { if (recipient === 'qa-top' && /한도 kadan-qa-boss/u.test(message) && held++ === 0) throw hold; },
+  });
+  assert.ok(held >= 2, `보류 뒤 재전송이 있어야 한다(전송 시도 ${held}회)`);
+  const delivered = r.sent.filter(s => s.role === 'qa-top' && /한도 kadan-qa-boss/u.test(s.message));
+  // 첫 시도는 던져서 sent에 쌓이지 않고, 재전송 한 번만 쌓인다.
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0].message, /kadan swap qa-boss --to /u, '재전송에도 교대 줄 유지');
+  assert.deepEqual(r.records.filter(e => e.kind === 'ocx-refresh'), []);
+});
+
+test('runWatch 감독 한도: 후보 목록이 없으면 지금처럼 한도 문구만 나간다', async () => {
+  const r = await runSupervisorWatch({
+    until: 3, judge: false,
+    screens: {'qa-worker': () => NORMAL_IDLE, 'qa-boss': () => SAMPLE_CONDUCTOR_TITLED, 'qa-top': () => NORMAL_IDLE},
+  });
+  const toTop = r.sent.filter(s => s.role === 'qa-top' && /한도 kadan-qa-boss/u.test(s.message));
+  assert.equal(toTop.length, 1);
+  assert.doesNotMatch(toTop[0].message, /kadan swap|대체 후보/u);
 });
 
 test('runWatch 재시작 복원(seedAlertState): 감시기 재시작 뒤에도 감독·슈퍼감독 한도 경보가 중복 발송되지 않는다', async () => {
