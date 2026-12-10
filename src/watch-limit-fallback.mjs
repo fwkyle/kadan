@@ -6,7 +6,9 @@
 // 감독·슈퍼감독의 한도 경보(`supervisor-limit:`)에는 시작 명령이 아니라 맥락을 이어받는 `kadan swap` 한 줄을 붙인다(아래 supervisorSwapLine).
 import { launchIdentityOf } from "./ai-identity.mjs";
 import { HARD_ROLE, PROFILE_ROLES, findBlocked, launchForFallback, modelFamily } from "./runner-settings.mjs";
-import { runnerTemplate } from "./runner-table.mjs";
+import { fillTemplate, runnerTemplate } from "./runner-table.mjs";
+import { describeCommand, summarizeCommand } from "./command-summary.mjs";
+import { findPrivate } from "./runner-export.mjs";
 import { slotHome } from "./runner-slots.mjs";
 import { shellQuote } from "./mail-instructions.mjs";
 import { activeReviewerModels, ledgerIdentityOf, reviewerBoard } from "./reviewer-launch.mjs";
@@ -88,45 +90,83 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
 
 // 감독·슈퍼감독 한도 경보의 교대 한 줄. 받는 쪽이 이 줄을 그대로 쳐서 맥락을 이어받는 후임으로 바꾼다.
 // - 실제 사용 한도 결정식 경보(`supervisor-limit:`)에만 붙는다. 후보는 conductor는 프리셋의 fallback.conductor,
-//   super는 기계 공통(machine 칸이 있으면) 또는 프리셋의 fallback.super 목록이다(slotHome이 갈래를 정한다).
-// - 시작 번호: 폴백 번호로 띄운 세션(fallbackIndex)이면 그다음 번호, 아니면 지금 세션의 실행기·모델과 같은 후보가 목록에 있으면
-//   그 다음 번호(이미 swap --cmd로 후보로 바뀐 감독이 다시 걸려도 되돌아가지 않는다), 없으면 1번부터다.
-// - 지금 세션과 같은 실행기·모델, 이 자리에서 차단한 모델, 명령을 못 읽는 후보는 건너뛰고 다음을 본다. 쓸 후보가 없으면 null(문구만).
+//   super는 기계 공통(machine 칸이 있으면) 또는 활성 프리셋의 fallback.super 목록이다(slotHome이 갈래를 정한다).
+// - 프리셋: 일반감독은 시작 기록에 고정 프리셋이 있으면 그것, 없으면 인계(swap)로 이어받은 선임의 고정 프리셋, 없으면 활성 프리셋이다.
+//   슈퍼감독은 시작 때 프리셋에 묶이지 않고 늘 활성 프리셋(machine 칸이 있으면 machine)이다.
+// - 시작 번호: 폴백 번호로 띄운 세션(fallbackIndex)이면 그다음 번호. 아니면 지금 세션의 (실행기, 모델, 강도)와 정확히 같은 마지막 후보
+//   다음 번호, 그런 후보가 없으면 같은 (실행기, 모델)의 마지막 후보 다음 번호(이미 swap --cmd로 후보로 바뀐 감독이 다시 걸려도 되돌아가지
+//   않는다), 둘 다 없으면 1번부터다.
+// - 지금 세션과 같은 실행기·모델, 이 자리에서 차단한 모델, 명령을 못 읽는 후보(값이 빠진 손편집 항목 포함)는 건너뛰고 다음을 본다.
+//   쓸 후보가 없으면 null(문구만).
 // - 지금 세션의 시작 명령에서 실행기·모델을 못 읽으면 같은 후보인지 가릴 수 없어 줄을 붙이지 않는다(실패 닫힘).
 // - --cmd는 설정의 spawn 틀을 채운 원본이다. stop 훅·인라인 화면 옵션은 `kadan swap`→`kadan start --cmd`가 직접 붙이므로 넣지 않는다
-//   (훅 명령은 이 기계의 홈 경로를 품어 경보·디스코드에 새어 나간다).
+//   (훅 명령은 이 기계의 홈 경로를 품어 경보·디스코드에 새어 나간다). 단 허용 목록 요약(summarizeCommand)이 실행기·모델·강도 말고는
+//   아무것도 못 찾고 개인 경로·토큰 꼴(findPrivate)도 없을 때만 원문을 싣는다. 환경변수 대입·추가 값이 있으면 원문 대신
+//   후보 번호·요약과 로컬 조회 안내만 낸다(경보는 디스코드까지 간다).
 const SAFE_WORD = /^[\p{L}\p{N}_.-]+$/u;
 const word = (value) => SAFE_WORD.test(value) ? value : shellQuote(value);
+
+// 인계(swap)로 이어받은 세션이 고정 프리셋을 잃지 않게, 선임의 고정 프리셋을 거슬러 찾는다. start 기록을 건드리지 않고 원장 항목만 본다.
+// 현재 세대 start 뒤의 완료·전환 인계(to가 이 역할)만 보고, 인계 시점 이전의 선임 세대 start로 올라간다(같은 이름 새 세대는 옛 인계를 잇지 않는다).
+function pinnedPresetOf(entries, role, start) {
+  const seen = new Set();
+  let current = role, currentStart = start, upto = entries.length;
+  while (currentStart && !seen.has(current)) {
+    seen.add(current);
+    if (currentStart.presetSource && currentStart.settingsPreset) return currentStart.settingsPreset;
+    const after = entries.lastIndexOf(currentStart);
+    let at = -1;
+    for (let i = upto - 1; i > after && at < 0; i--) {
+      const e = entries[i];
+      if (e?.kind === "handover" && (e.phase === "complete" || e.phase === "transferred") && e.to === current) at = i;
+    }
+    if (at < 0 || typeof entries[at].from !== "string") return null;
+    current = entries[at].from;
+    upto = at;
+    currentStart = generationStart(entries.slice(0, at), current);
+  }
+  return null;
+}
+
+const validItem = (value) => value !== null && typeof value === "object"
+  && typeof value.runner === "string" && value.runner !== "" && typeof value.model === "string" && value.model !== ""
+  && (value.effort == null || typeof value.effort === "string");
 
 function supervisorSwapLine({ alert, entries, settings, ocx, start, profile }) {
   if (!String(alert.id ?? "").startsWith("supervisor-limit:")) return null;
   // ocx 결과가 실제로 왔을 때만 '아직 한도'를 따진다. 감독 한도는 감시기가 ocx를 새로 받지 않으므로 보통 null이고, null이면 막지 않는다.
   if (ocx != null && codexBasis(entries, alert.role).reason !== "not-codex" && !ocxStillLimited(ocx)) return null;
-  const mine = identityOf(start.cmd);
-  if (!mine) return null;
+  const mine = summarizeCommand(start.cmd ?? "");
+  if (!mine.ok) return null;
   const slot = PROFILE_ROLES[profile];
-  const preset = start.presetSource && start.settingsPreset ? start.settingsPreset : settings.activePreset;
+  const preset = profile === "conductor" ? pinnedPresetOf(entries, alert.role, start) ?? settings.activePreset : settings.activePreset;
   let list;
   try { list = slotHome(settings, slot, preset).fallback[slot]; } catch { return null; }
   if (!Array.isArray(list) || !list.length) return null;
   const raws = list.map((value) => {
-    try { return runnerTemplate(settings, value.runner, "spawn").replaceAll("{model}", value.model).replaceAll("{effort}", value.effort ?? ""); }
+    try { return validItem(value) ? fillTemplate(runnerTemplate(settings, value.runner, "spawn"), value) : null; }
     catch { return null; }
   });
-  const ids = raws.map((raw) => (raw ? identityOf(raw) : null));
-  const same = (got) => got.harness === mine.harness && got.model === mine.model;
+  const sums = raws.map((raw) => (raw ? summarizeCommand(raw) : null));
+  const known = (sum) => sum?.ok === true;
+  const sameModel = (sum) => sum.harness === mine.harness && sum.model === mine.model;
   let first = 1;
   if (Number.isInteger(start.fallbackIndex) && start.fallbackIndex >= 1) first = start.fallbackIndex + 1;
   else {
-    const at = ids.findIndex((got) => got && same(got));
+    let at = sums.findLastIndex((sum) => known(sum) && sameModel(sum) && sum.effort === mine.effort);
+    if (at < 0) at = sums.findLastIndex((sum) => known(sum) && sameModel(sum));
     if (at >= 0) first = at + 2;
   }
   for (let n = first; n <= list.length; n++) {
-    const got = ids[n - 1];
-    if (!got || same(got) || findBlocked(settings, slot, got.model)) continue;
-    return `대체 후보 ${n}번 있음 — 감독 지침 한도 교대 절차대로(실제 멈춤·화면 재확인, 계정 전환 뒤면 원래 세션에 이어가기 1회 먼저 → 맥락 이어받는 교대): `
+    const sum = sums[n - 1];
+    if (!known(sum) || sameModel(sum) || findBlocked(settings, slot, sum.model)) continue;
+    const raw = raws[n - 1];
+    const plain = sum.others.length === 0 && findPrivate(raw).length === 0;
+    const cmd = plain ? shellQuote(raw) : `'<kadan runners show로 확인한 ${slot} 대체 후보 ${n}번 명령>'`;
+    const note = plain ? "" : ` (${describeCommand(raw)} — 명령 원문에 환경변수·추가 값·개인 경로 꼴이 있어 싣지 않는다)`;
+    return `대체 후보 ${n}번 있음${note} — 감독 지침 한도 교대 절차대로(실제 멈춤·화면 재확인, 계정 전환 뒤면 원래 세션에 이어가기 1회 먼저 → 맥락 이어받는 교대): `
       + `kadan swap ${word(alert.role)} --to <새 이름> --at-boundary --hierarchy <관계표 절대경로> --context <인계 기준 문서 절대경로> `
-      + `--cmd ${shellQuote(raws[n - 1])}`;
+      + `--cmd ${cmd}`;
   }
   return null;
 }

@@ -1080,14 +1080,12 @@ export async function runWatch({
         // 경보 id에는 넣지 않는다 — 설정만 바뀌어 같은 경보가 다시 울리지 않는다. 읽기·계산 실패는 줄을 빼기만 한다.
         try{a.fallbackLine=limitFallbackLine({alert:a,entries,settings:readSettings(ledgerHome()),ocx:a.ocx})??undefined;}catch{}
       }
-    }
-    // 감독·슈퍼감독 한도 경보의 교대 명령 한 줄(`kadan swap`, watch-limit-fallback.mjs). 새 경보와 입력 보호로 보류돼 다시 보내는 경보에만 계산한다 —
-    // 보류 재전송은 이번 순회의 새 경보 객체로 보내므로 줄을 다시 붙여야 유지된다. 설정은 순회당 최대 1번만 읽고(읽기 실패도 한 번), 경보가 없으면 읽지 않는다.
-    // 감시기는 세션을 바꾸지 않고(ocx 새로고침도 부르지 않는다) 안내 문장만 만든다. 읽기·계산 실패는 줄을 빼기만 한다.
-    if(!ledgerError){
+      // 감독·슈퍼감독 한도 경보의 교대 명령 한 줄(`kadan swap`, watch-limit-fallback.mjs). 새 경보와 입력 보호로 보류돼 다시 보내는 경보에만 계산한다 —
+      // 보류 재전송은 이번 순회의 새 경보 객체로 보내므로 줄을 다시 붙여야 유지된다. 설정은 순회당 최대 1번만 읽고(읽기 실패도 한 번), 경보가 없으면 읽지 않는다.
+      // 감시기는 세션을 바꾸지 않고(ocx 새로고침도 부르지 않는다) 안내 문장만 만든다. 읽기·계산 실패는 줄을 빼기만 한다.
       let supSettings;
       for(const a of supervisorLimitAlerts){
-        if(activeAlerts.some(active=>active.id===a.id)&&!pendingAlerts.has(a.id))continue;
+        if(known.has(a.id)&&!pendingAlerts.has(a.id))continue;
         try{
           if(supSettings===undefined){try{supSettings=readSettings(ledgerHome());}catch{supSettings=null;}}
           a.fallbackLine=limitFallbackLine({alert:a,entries,settings:supSettings,ocx:null})??undefined;

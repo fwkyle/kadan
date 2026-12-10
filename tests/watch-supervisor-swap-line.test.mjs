@@ -166,3 +166,94 @@ test('같은 입력에는 같은 답을 주고, 경보 본문은 한도 줄 뒤�
   const body = formatAlertBody({...alertOf('boss'), fallbackLine: a});
   assert.equal(body, `한도 kadan-boss (${LIMIT}) · ${a}`);
 });
+
+// ── 2라운드: 독립검수 지적 반영 ──
+const withRunners = (runners, rest) => ({...settings(rest), runners: {...RUNNERS, ...runners}});
+
+test('2R-1 --cmd 원문: 환경변수 대입·비공개 인자·추가 인자가 있는 틀은 원문을 싣지 않고 번호·요약·조회 안내만 낸다', () => {
+  const mark = {roleProfile: 'conductor'};
+  const secret = 'sk-' + 'a1b2c3d4e5f6g7h8i9j0k1l2';
+  for (const [name, spawn, leaks] of [
+    ['환경변수 대입', `API_KEY=${secret} claude --model {model} --effort {effort}`, [secret, 'API_KEY']],
+    ['비공개 인자', 'claude --model {model} --effort {effort} --token=abc123secretvalue', ['abc123secretvalue']],
+    ['개인 경로 인자', `claude --model {model} --effort {effort} --settings ${['', 'Users', 'someone', 'x.json'].join('/')}`, ['someone']],
+    ['추가 값 인자', 'codex -p lite --model {model} -c model_reasoning_effort="{effort}"', ['lite']],
+  ]) {
+    const s = withRunners({fresh: {spawn}}, {fallback: {conductor: [item('fresh', 'claude-sonnet-5-5', 'high')]}});
+    const line = conductorLine([start('boss', OPUS, mark)], s);
+    assert.ok(line, name);
+    assert.match(line, /^대체 후보 1번 있음 /u, name);
+    assert.match(line, /--cmd '<kadan runners show로 확인한 conductor 대체 후보 1번 명령>'$/u, name);
+    for (const leak of leaks) assert.ok(!line.includes(leak), `${name}: ${leak} 노출`);
+    assert.match(line, /모델 claude-sonnet-5-5/u, `${name}: 요약`);
+  }
+  // 일반 claude·codex 틀은 기존처럼 원문을 싣는다.
+  const plain = settings({fallback: {conductor: [SONNET, GPT2]}});
+  assert.match(conductorLine([start('boss', OPUS, mark)], plain), /--cmd 'claude --model claude-sonnet-5-5 --effort high'$/u);
+  assert.match(conductorLine([start('boss', SONNET, mark)], plain), /--cmd 'codex --model gpt-6-astra -c model_reasoning_effort="high"'$/u);
+});
+
+test('2R-2 같은 모델을 강도만 달리한 후보: 1→2→3→줄 없음으로 진행하고 역순환하지 않는다', () => {
+  const mark = {roleProfile: 'conductor'};
+  const A = (effort) => item('claude', 'claude-opus-5-5', effort);
+  const B = item('codex', 'gpt-6-astra', 'low');
+  // [alpha/low, beta/low, alpha/high] — 지금 세션은 목록 밖 모델.
+  const list = [A('low'), B, A('high')];
+  const s = settings({fallback: {conductor: list}});
+  assert.match(conductorLine([start('boss', SONNET, mark)], s), /^대체 후보 1번 있음 .*--effort low'$/u);
+  // 1번(alpha/low)으로 교대한 세션 → 같은 모델은 건너뛰고 2번.
+  assert.match(conductorLine([start('boss', A('low'), mark)], s), /^대체 후보 2번 있음 .*gpt-6-astra/u);
+  // 2번(beta)으로 교대한 세션 → 3번은 alpha인데 지금 모델이 beta라 3번.
+  assert.match(conductorLine([start('boss', B, mark)], s), /^대체 후보 3번 있음 .*--effort high'$/u);
+  // 3번(alpha/high)으로 교대한 세션 → 정확히 같은 마지막 위치 다음이라 줄 없음(2번으로 되돌아가지 않는다).
+  assert.equal(conductorLine([start('boss', A('high'), mark)], s), null);
+  // 강도가 목록에 없는 같은 모델이면 같은 모델의 마지막 위치 다음.
+  assert.equal(conductorLine([start('boss', A('medium'), mark)], s), null);
+  assert.match(conductorLine([start('boss', A('medium'), mark)], settings({fallback: {conductor: [A('low'), A('high'), B]}})), /^대체 후보 3번 있음 /u);
+});
+
+test('2R-3 고정 프리셋 감독이 인계(swap)로 이어진 뒤에도 그 프리셋의 다음 후보를 안내하고, 같은 이름 새 세대는 잇지 않는다', () => {
+  const s = {...settings({fallback: {conductor: [DEEP]}}),
+    presets: {main: {roles: {conductor: OPUS}, fallback: {conductor: [DEEP]}},
+      B: {roles: {conductor: OPUS}, fallback: {conductor: [SONNET, GPT2]}}}};
+  const pinned = {roleProfile: 'conductor', presetSource: 'preset', settingsPreset: 'B'};
+  const handover = (phase, from = 'boss', to = 'boss-2') => ({kind: 'handover', phase, handoverId: 'h1', from, to});
+  // boss(B, 1번 후보 SONNET로 시작) → swap --cmd로 boss-2(SONNET) → 2차 한도: 활성 main이 아니라 B의 2번.
+  for (const phase of ['complete', 'transferred']) {
+    const entries = [start('boss', OPUS, pinned), start('boss-2', SONNET, {roleProfile: 'conductor'}), handover(phase)];
+    const line = limitFallbackLine({alert: alertOf('boss-2'), entries, settings: s, ocx: null});
+    assert.match(line ?? '(없음)', /^대체 후보 2번 있음 .*codex --model gpt-6-astra/u, phase);
+  }
+  // 인계가 아직 준비 단계(prepared)면 잇지 않는다 → 활성 프리셋 main.
+  const prepared = [start('boss', OPUS, pinned), start('boss-2', SONNET, {roleProfile: 'conductor'}), handover('prepared')];
+  assert.match(limitFallbackLine({alert: alertOf('boss-2'), entries: prepared, settings: s, ocx: null}) ?? '(없음)', /^대체 후보 1번 있음 .*omo --model/u);
+  // 두 번 인계(boss → boss-2 → boss-3)도 거슬러 올라간다. 순환(from/to 되돌림)에도 멈춘다.
+  const chain = [start('boss', OPUS, pinned), start('boss-2', SONNET, {roleProfile: 'conductor'}), handover('complete'),
+    start('boss-3', GPT2, {roleProfile: 'conductor'}), handover('complete', 'boss-2', 'boss-3')];
+  // boss-3은 B 목록의 2번(GPT2)이라 B를 이었으면 줄 없음, 못 이었으면 활성 main 목록의 1번(omo)을 안내한다.
+  assert.equal(limitFallbackLine({alert: alertOf('boss-3'), entries: chain, settings: s, ocx: null}), null);
+  const loop = [start('x', OPUS, {roleProfile: 'conductor'}), handover('complete', 'y', 'x'), start('y', OPUS, {roleProfile: 'conductor'}), handover('complete', 'x', 'y')];
+  assert.doesNotThrow(() => limitFallbackLine({alert: alertOf('y'), entries: loop, settings: s, ocx: null}));
+  // 인계 뒤에 같은 이름이 새로 시작되면(새 세대) 옛 인계를 잇지 않는다.
+  const reborn = [start('boss', OPUS, pinned), start('boss-2', SONNET, {roleProfile: 'conductor'}), handover('complete'),
+    start('boss-2', SONNET, {roleProfile: 'conductor'})];
+  assert.match(limitFallbackLine({alert: alertOf('boss-2'), entries: reborn, settings: s, ocx: null}) ?? '(없음)', /^대체 후보 1번 있음 .*omo --model/u, '새 세대는 활성 프리셋');
+});
+
+test('2R-4 machine 칸이 없는 옛 설정의 슈퍼감독은 시작 때 고정한 프리셋이 아니라 활성 프리셋의 fallback.super를 읽는다', () => {
+  const s = {...settings(),
+    presets: {main: {roles: {}, fallback: {super: [SONNET]}}, B: {roles: {}, fallback: {super: [GPT2]}}}};
+  const entries = [start('top', OPUS, {roleProfile: 'super', presetSource: 'preset', settingsPreset: 'B'})];
+  assert.match(limitFallbackLine({alert: alertOf('top'), entries, settings: s, ocx: null}) ?? '(없음)', /^대체 후보 1번 있음 .*claude --model claude-sonnet-5-5/u);
+  assert.match(limitFallbackLine({alert: alertOf('top'), entries, settings: {...s, activePreset: 'B'}, ocx: null}) ?? '(없음)', /codex --model gpt-6-astra/u);
+});
+
+test('2R-5 손편집으로 model·runner가 빠졌거나 모양이 틀린 후보는 undefined 명령을 안내하지 않고 건너뛴다', () => {
+  const mark = {roleProfile: 'conductor'};
+  for (const broken of [{runner: 'claude', effort: 'high'}, {runner: 'claude', model: '', effort: 'high'}, {model: 'x'}, null, 'text', {runner: 'claude', model: 'm', effort: 5}]) {
+    const line = conductorLine([start('boss', OPUS, mark)], settings({fallback: {conductor: [broken, SONNET]}}));
+    assert.match(line ?? '(없음)', /^대체 후보 2번 있음 .*--model claude-sonnet-5-5/u, JSON.stringify(broken));
+    assert.ok(!line.includes('undefined'), JSON.stringify(broken));
+  }
+  assert.equal(conductorLine([start('boss', OPUS, mark)], settings({fallback: {conductor: [{runner: 'claude', effort: 'high'}]}})), null);
+});

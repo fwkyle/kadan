@@ -799,7 +799,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/presets?session=kadan-<역할>&session
 - 항목마다 1순위와 같은 검사를 한다: 목록 안의 실행기·모델, 모델이 지원하는 강도(강도를 받지 않는 실행기는 강도 없음), 그 역할에 대한 정책 차단. 같은 항목을 두 번 넣거나 바뀐 것이 없는 저장은 거부한다.
 - 계열 규칙: 작업자·검수자 **1순위끼리** 같은 계열이면 저장을 거절한다. 폴백이 상대 1순위와 같은 계열이어도 저장한다. 작업자 후보마다 다른 계열의 검수자 후보가 하나라도 있는지 보고, 없거나 계열을 모르면 `작업자 후보 …에 맞는 다른 계열 검수자 없음`을 경고한다. 경고는 저장 결과와 원장에 남는다. 실제 선택은 아래 `start --for`가 맡는다.
 - `kadan runners show`는 활성 프리셋의 폴백 목록과 번호별로 채워질 실행 명령(`fallback.<역할>[].cmd`)을 보여 준다.
-- 감독 자리의 목록(`fallback.conductor`)은 검수자(`fallback.reviewer`)와 같은 모양이다: `kadan runners fallback conductor --set "실행기:모델[:강도],…" --revision N --reason 이유`. 새 설치·`runners init`은 빈 목록이고 프리셋 복제·내보내기·가져오기를 따라간다. 일반감독·슈퍼감독(`machine.fallback.super`)이 실제 사용 한도로 멈추면 감시기 경보에 `kadan swap … --cmd '<후보 실행 명령>'` 한 줄이 붙는다. 감시기는 세션을 바꾸지 않고 안내만 하며, 번호 규칙은 [사용 한도 교대 안내](rate-limit-retry.md#사용-한도-교대-안내)가 맡는다.
+- 감독 자리의 목록(`fallback.conductor`)은 검수자(`fallback.reviewer`)와 같은 모양이다: `kadan runners fallback conductor --set "실행기:모델[:강도],…" --revision N --reason 이유`. 새 설치·`runners init`은 빈 목록이고 프리셋 복제·내보내기·가져오기를 따라간다. 일반감독·슈퍼감독(`machine.fallback.super`, `machine` 칸이 없는 옛 파일은 활성 프리셋의 `fallback.super`)이 실제 사용 한도로 멈추면 감시기 경보에 `kadan swap … --cmd '<후보 실행 명령>'` 한 줄이 붙는다(실행 틀에 환경변수·추가 값·개인 경로 꼴이 있으면 명령 원문 대신 `kadan runners show` 조회 안내만 붙는다). 감시기는 세션을 바꾸지 않고 안내만 하며, 번호·프리셋 규칙은 [사용 한도 교대 안내](rate-limit-retry.md#사용-한도-교대-안내)가 맡는다.
 
 ### 폴백으로 띄우기
 
