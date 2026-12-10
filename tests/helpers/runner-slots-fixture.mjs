@@ -118,7 +118,7 @@ const attempt = fn => { try { return fn(); } catch (error) { return {error: erro
 // 새로 생긴 칸(show의 scope·warnings, 화면 응답의 machine)은 여기서 빼고 해당 행의 시험이 따로 본다.
 export function collect(home) {
   const settings = readSettings(home);
-  const {path: _path, scope: _scope, warnings: _warnings, ...show} = runnersCommand(['show'], {}, {home});
+  const {path: _path, scope: _scope, warnings: _warnings, extraReviewers: _extra, ...show} = runnersCommand(['show'], {}, {home});
   const screen = runnersData({home, entries: []}, new URL('http://127.0.0.1/'), {});
   const secretary = secretaryCommandFromSettings({home, command: SECRETARY_CMD});
   const out = {

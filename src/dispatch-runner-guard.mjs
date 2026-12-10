@@ -26,6 +26,13 @@
 // 폴백 — 2026-10-02 [kyle]. 기본값과 실행기·모델이 달라도 지금 설정의 그 프로필 폴백 목록 중 하나와 같으면
 // 통과 + 경고 한 줄(폴백 번호), send 기록에 fallbackIndex를 남긴다. 어느 것과도 다르면 기존처럼 거절.
 //
+// 추가 검수자 목록 — 2026-12-10 [kyle]. 검수자는 기본값·폴백 말고 설정의 추가 검수자 목록(extraReviewers) 항목과도 대조한다.
+// `kadan start <판>-검수자-2 --profile reviewer --for <작업자>`가 목록에서 고른 세션을 옛 세션으로 거절하지 않게 한다.
+// 기본값과 같으면 그대로 통과하고, 다르거나 프리셋에 검수자 값이 없으면 목록을 먼저 보고(그다음 폴백), 비교 모드 세션은 보지 않는다.
+//   실행기·모델이 목록 항목과 같고 그 항목이 지금도 유효(등록·강도·차단)하며 명령을 다시 읽은 값도 같음 → 통과(code "extra-reviewer")
+//   검수 대상(reviewFor)이 시작 기록에 있으면 작업자와 다른 계열인지 다시 본다 — 같거나 모르면 거절(extra-reviewer-family)
+//   강도·실행 인자만 다름 → 통과 + 경고 한 줄(effort-or-args)
+//   목록에서 빠졌거나 막혔으면 기존 폴백 대조 → 거절
 // 직접 지정(--as) 세션 — 2026-12-03 [kyle]. `kadan start … --as 실행기:모델[:강도]`로 띄운 세션(시작 기록 overrideKind: "as")은
 // 프리셋 값과 대조하지 않는다: 그 일만 다른 모델을 쓰려고 띄운 것이다. 카드 단계 대조 뒤에 따로 본다.
 //   (1) 시작 기록의 runnerChoice를 지금 설정으로 다시 검사(등록·강도·차단 — 자리 저장과 같은 checkChoice)
@@ -39,7 +46,7 @@
 //   하나라도 안 맞음 → 거절(as-choice-invalid). --allow-old-runner 예외 규칙은 같다
 //   설정 파일을 못 읽거나 없음 → 거절(다시 검사할 수 없다)
 // 프리셋 대조로 넘기지 않는 이유: 그 대조는 막은 모델인지 보지 않고, 프리셋에 역할 값이 없으면 검사 없이 건너뛴다.
-import { readSettings, launchFor, launchForFallback, launchForHard, checkChoice, modelFamily, HARD_ROLE, PROFILE_ROLES } from "./runner-settings.mjs";
+import { readSettings, launchFor, launchForFallback, launchForHard, checkChoice, fillLaunchCommand, modelFamily, HARD_ROLE, PROFILE_ROLES } from "./runner-settings.mjs";
 import { withoutInlineScreen } from "./inline-screen.mjs";
 import { launchIdentityOf } from "./ai-identity.mjs";
 import { describeCommandDiff } from "./command-summary.mjs";
@@ -84,7 +91,12 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
   const pinnedPreset = pinnedKind === "work" || pinnedKind === "session";
   const command = `kadan stop ${role} 뒤 kadan start ${role} --profile ${target}${hardSession ? " --difficulty hard" : ""}${pinnedPreset && resolvedPreset ? ` --preset ${resolvedPreset}` : ""}로 새로 띄워 보내라`;
   const asSession = identity.launch?.overrideKind === "as";
-  let expected, settings, expectedPreset = null, slotName = `${profile} 기본값`;
+  let expected, settings, expectedPreset = null, slotName = `${profile} 기본값`, missingRole = null;
+  const unreadable = why => stop("settings-unreadable", [
+    `카드 발령 거절: 실행 모델 설정을 읽을 수 없다 — ${why}`,
+    `이 세션(${session}) 값 = ${have}${startInfo} — 기본값과 대조할 수 없다`,
+    `조치: 설정 파일을 고친 뒤 다시 발령하거나, 의도한 예외면 --allow-old-runner "<이유>"`,
+  ]);
   try {
     settings = readSettingsFn(home);
     if (!settings) {
@@ -103,16 +115,14 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
       if (expected) slotName = "어려운 일 작업자 자리";
       else expected = launchFor(settings, target, expectedPreset);
       if (pinnedKind && !expected) {
-        if (pinnedKind === "compare") throw new Error(`비교 프리셋 ${expectedPreset}의 역할 값 없음`);
-        throw new Error(`프리셋 ${expectedPreset}의 ${target} 역할 값 없음`);
+        const missing = pinnedKind === "compare" ? `비교 프리셋 ${expectedPreset}의 역할 값 없음` : `프리셋 ${expectedPreset}의 ${target} 역할 값 없음`;
+        // 추가 검수자 목록에서 뜬 검수자는 프리셋의 검수자 값이 비어 있어도 된다 — 아래에서 목록과 먼저 대조하고, 맞는 항목이 없을 때 이 이유로 거절한다.
+        if (!(target === "reviewer" && !identity.launch?.compareMode && settings.extraReviewers?.length > 0)) throw new Error(missing);
+        missingRole = missing;
       }
     }
   } catch (error) {
-    return stop("settings-unreadable", [
-      `카드 발령 거절: 실행 모델 설정을 읽을 수 없다 — ${error.message}`,
-      `이 세션(${session}) 값 = ${have}${startInfo} — 기본값과 대조할 수 없다`,
-      `조치: 설정 파일을 고친 뒤 다시 발령하거나, 의도한 예외면 --allow-old-runner "<이유>"`,
-    ]);
+    return unreadable(error.message);
   }
   const presetTag = pinnedPreset ? `프리셋 ${expectedPreset} ` : "";
   if (mismatch) {
@@ -124,7 +134,13 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     ], expected?.revision);
   }
   if (asSession) return inspectAsChoice({ settings, identity, session, role, profile, have, startInfo, stop, reviewWorker, currentWorker });
-  if (!expected) return { result: "skip", reason: "no-role-value" };
+  if (!expected) {
+    // 프리셋에 검수자 값이 없어도 추가 검수자 목록의 항목이면 통과한다. 맞는 항목이 없으면 지정 프리셋은 거절, 활성 프리셋은 건너뛴다.
+    const extra = target === "reviewer" ? inspectExtraReviewer({ settings, identity, session, have, startInfo, stop, reviewWorker, currentWorker }) : null;
+    if (extra) return extra;
+    if (missingRole) return unreadable(missingRole);
+    return { result: "skip", reason: "no-role-value" };
+  }
 
   const want = launchIdentityOf(expected.cmd);
   if (!want.ok) {
@@ -142,6 +158,8 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     };
   }
   if (want.harness !== identity.harness || want.model !== identity.model) {
+    const extra = target === "reviewer" ? inspectExtraReviewer({ settings, identity, session, have, startInfo, stop, reviewWorker, currentWorker }) : null;
+    if (extra) return extra;
     // 어려운 일 세션은 어려운 일 자리가 채워져 있을 때만 그 자리의 대체 후보 목록과 대조한다(작업자 목록과 섞지 않는다).
     // 자리가 비어 기대값이 작업자 값이면 예전처럼 폴백 대조를 하지 않는다. 보통 세션은 작업자·검수자 목록만 본다.
     const hardSlot = hardSession && slotName === "어려운 일 작업자 자리";
@@ -174,6 +192,45 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     };
   }
   return { result: "pass" };
+}
+
+// 추가 검수자 목록(extraReviewers) 항목과 같은 검수자 세션의 발령 검사. 맞는 항목이 없으면(또는 비교 모드 세션이면) null이라
+// 호출부가 기존 폴백 대조·거절로 이어 간다. 머리말의 "추가 검수자 목록" 표 그대로다.
+function inspectExtraReviewer({ settings, identity, session, have, startInfo, stop, reviewWorker, currentWorker }) {
+  if (identity.launch?.compareMode) return null;
+  const match = matchingExtraReviewer(settings, identity);
+  if (!match) return null;
+  if (identity.launch?.reviewFor) {
+    const problem = reviewFamilyProblem({ settings, identity, reviewWorker, currentWorker });
+    if (problem) return stop("extra-reviewer-family", [
+      `카드 발령 거절: 추가 검수자 목록에서 뜬 검수자가 검수 대상 작업자와 다른 계열인지 확인하지 못했다 — ${problem}`,
+      `이 세션(${session}) 값 = ${have}${startInfo}`,
+      `조치: 작업자와 다른 계열의 검수자를 새로 띄워 보내라 — kadan start <새 검수자> --profile reviewer --for ${identity.launch.reviewFor.role ?? "<작업자>"} (의도한 예외면 --allow-old-runner "<이유>")`,
+    ], settings.revision);
+  }
+  if (withoutInlineScreen(identity.launch.cmd.trim()) !== withoutInlineScreen(match.cmd.trim())) {
+    return {
+      result: "warn", code: "effort-or-args",
+      warning: `경고: ${session}의 강도·실행 인자가 지금 추가 검수자 ${match.index}번과 다르다 — 다른 점: ${describeCommandDiff(identity.launch.cmd, match.cmd)} (명령 원문은 표시하지 않는다)`,
+      ledger: { result: "warn", code: "effort-or-args", extraReviewerIndex: match.index, settingsRevision: settings.revision },
+    };
+  }
+  return { result: "pass", ledger: { result: "pass", code: "extra-reviewer", extraReviewerIndex: match.index, settingsRevision: settings.revision } };
+}
+
+// 세션과 실행기·모델이 같은 목록 항목(번호 1부터). 항목은 지금도 유효해야 하고(등록·강도·차단 — 자리 저장과 같은 checkChoice),
+// 그 항목으로 만든 명령을 다시 읽은 실행기·모델도 세션과 같아야 한다. 맞는 것이 없으면 null.
+function matchingExtraReviewer(settings, identity) {
+  for (const [i, item] of (settings.extraReviewers ?? []).entries()) {
+    if (item.runner !== identity.harness || item.model !== identity.model) continue;
+    try {
+      checkChoice(settings, "reviewer", item);
+      const cmd = fillLaunchCommand(settings, item);
+      const got = launchIdentityOf(cmd);
+      if (got.ok && got.harness === identity.harness && got.model === identity.model) return { item, index: i + 1, cmd };
+    } catch { /* 읽지 못하는 항목은 건너뛴다 — 맞는 항목이 없으면 기존처럼 거절이다 */ }
+  }
+  return null;
 }
 
 // 직접 지정(--as) 세션의 발령 검사. 머리말의 "직접 지정(--as) 세션" 표 그대로다.

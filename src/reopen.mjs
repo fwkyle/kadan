@@ -14,6 +14,7 @@
 // 원장이 10배면 이 읽기들이 각각 10배가 된다. 일반 start·stop은 이 명령의 잠금을 쓰지 않으므로, 잠금이 아니라
 // 다시 읽기로 "확인하는 사이 다른 세대가 떴다 꺼진" 경우를 막는다.
 import {asCarryCells, assertAsRelaunchAllowed, settingsFallbackHint} from './start-as.mjs';
+import {extraReviewerCarryCells} from './reviewer-launch.mjs';
 import fs from 'node:fs';
 import {startDigest, withRecoveryLock} from './secretary-resume.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -221,6 +222,8 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
         } : {}),
         // `--as`(직접 지정)로 뜬 세션은 직접 지정 표시와 프리셋 출처 칸을 잇는다(start-as.mjs).
         ...asCarryCells(start, command),
+        // 추가 검수자 목록에서 뜬 검수자: 같은 모델로 다시 열 때 목록 번호·검수 대상을 잇는다(reviewer-launch.mjs).
+        ...extraReviewerCarryCells(start, command),
         ...windowFields,
         // 무엇으로 열었는지: reopen, 어느 세대(그 세대의 마지막 start 사건 지문)·어느 stop(시각)의 번호인지.
         reopenOf: startDigest(lastStart), reopenStopAt: stop.t ?? null, reopenConversation: conversation,

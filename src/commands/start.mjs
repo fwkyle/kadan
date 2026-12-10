@@ -1,6 +1,7 @@
 // kadan start (HW-3-impl: cli.mjs에서 옮김)
 import { startRoleProfile } from "../role-instructions.mjs";
-import { reviewerLaunch, reviewerLaunchAs } from "../reviewer-launch.mjs";
+import { activeReviewerModels, floorIdentityOf, isExtraReviewerRole, reviewerLaunch, reviewerLaunchAs, reviewerLaunchExtra } from "../reviewer-launch.mjs";
+import { boardFromRole } from "../board.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
 import { launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
@@ -171,6 +172,12 @@ export function cmdStart(argv, flags) {
         workerRole: flags.for, workerSession, currentPid: floor.pid(workerSession)};
       // --as와 함께면 프리셋의 검수자 후보를 훑지 않고 지정한 값 하나만 본다(프리셋에 검수자 값이 없어도 된다).
       if (asChoice) asLaunch = reviewerLaunchAs({...picking, choice: asChoice});
+      // --as 없이 둘째 이상 검수자(<판>-검수자-2…)를 띄우고 추가 검수자 목록이 있으면 그 목록에서 고른다(비면 지금처럼 프리셋 후보).
+      else if (isExtraReviewerRole(role) && picking.settings?.extraReviewers?.length > 0) {
+        const usedModels = activeReviewerModels({entries: picking.entries, selfRole: role, board: boardFromRole(role),
+          workerRole: flags.for, identityOf: floorIdentityOf(floor)});
+        reviewSelection = reviewerLaunchExtra({...picking, preset: explicitPreset, usedModels});
+      }
       else reviewSelection = reviewerLaunch({...picking, preset: explicitPreset});
     } catch (error) { die(error.message, 2); }
   }
@@ -276,6 +283,7 @@ export function cmdStart(argv, flags) {
   if (reviewSelection) {
     launchRecord.reviewFor = reviewSelection.reviewFor;
     launchRecord.launchSource = 'review-for';
+    if (reviewSelection.extraReviewerIndex) launchRecord.extraReviewerIndex = reviewSelection.extraReviewerIndex;
     if (reviewSelection.fallbackIndex) {
       launchRecord.fallbackIndex = reviewSelection.fallbackIndex;
       launchRecord.fallbackReason = reviewSelection.reviewFor.reason;

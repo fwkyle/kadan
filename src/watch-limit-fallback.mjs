@@ -4,7 +4,9 @@
 // 감시가 순회마다 이미 읽은 원장 항목(entries)과 설정(settings)을 받아서만 계산한다(새 원장 읽기 없음).
 // 경보 중복 판정 키(alert.id)에는 넣지 않는다 — 호출부가 경보 객체의 별도 칸으로만 붙인다.
 import { launchIdentityOf } from "./ai-identity.mjs";
-import { HARD_ROLE, PROFILE_ROLES, launchForFallback, modelFamily } from "./runner-settings.mjs";
+import { HARD_ROLE, PROFILE_ROLES, findBlocked, launchForFallback, modelFamily } from "./runner-settings.mjs";
+import { boardFromRole } from "./board.mjs";
+import { activeReviewerModels, ledgerIdentityOf } from "./reviewer-launch.mjs";
 import { codexBasis, generationStart, ocxStillLimited } from "./ocx-refresh.mjs";
 import { phraseOfLine } from "./watch-stop-phrases.mjs";
 
@@ -50,10 +52,14 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
   const same = (got) => got.harness === mine.harness && got.model === mine.model;
   let found = null;
   if (reviewFor) {
-    // 검수 대상 작업자와 같은 계열·계열을 모르는 후보, 지금 세션과 같은 모델은 건너뛰고 다음 후보를 본다.
+    // 검수 대상 작업자와 같은 계열·계열을 모르는 후보, 지금 세션과 같은 모델, 같은 판의 다른 활성 검수자가 쓰는 모델,
+    // 검수자 자리에서 막은 모델은 건너뛰고 다음 후보를 본다. 새 읽기 없이 이미 받은 entries만 한 번 훑는다.
+    const usedModels = activeReviewerModels({ entries, selfRole: alert.role, board: boardFromRole(alert.role),
+      workerRole: reviewFor.role, identityOf: ledgerIdentityOf });
     for (let n = first; n <= count && !found; n++) {
       const item = pick(n);
-      if (item && !same(item.got) && item.family && item.family !== reviewFor.family) found = item;
+      if (item && !same(item.got) && item.family && item.family !== reviewFor.family
+        && !usedModels.has(item.got.model) && !findBlocked(settings, "reviewer", item.got.model)) found = item;
     }
   } else if (first <= count) {
     // 그다음 번호 후보 하나만 본다. 지금 세션과 같은 실행기·모델이면 붙이지 않는다.
