@@ -27,7 +27,7 @@ export const STOP_PHRASES = [
   { id: "rate-limit-terminal", kind: "한도", action: "auto-resume", scope: ["worker"],
     detect: terminal429, sample: "codex 0.163 429 방치 사고 화면" },
   // 실제 사용 한도로 멈춘 화면(일일·주간·세션·사용·agy 개인 한도). 자동 재개 대상이 아니다(재개해도 같은 한도에 걸린다) — 보고만.
-  // 작업자·검수자 경보에는 대체 후보 교대 명령이 붙고, 감독·슈퍼감독은 결정식 한도 경보(교대 명령 없음)로 놀고 있음·감독 관찰AI를 억제한다.
+  // 작업자·검수자 경보에는 대체 후보 교대 명령이 붙고, 감독·슈퍼감독은 결정식 한도 경보로 놀고 있음·감독 관찰AI를 억제한다(후보 목록이 있으면 `kadan swap` 안내 한 줄만 붙고 자동 교대는 없다).
   // 줄 맨 앞(표시 기호 하나 허용)이 문구일 때만 읽는다: 문장 중간의 인용·설명은 걸리지 않는다. 읽는 자리는 아래 currentStopPhrases:
   // codex는 현재 오류 덩어리(`■ …`), Claude는 claudeLimitLine(빈 입력창 바로 위 한도 줄)·claudeLimitFooter(바닥글 2줄 짝), agy는 agyQuotaLine.
   // 429 자동 재개 판정(terminal429)은 이 줄을 집지 않으며, 감독 5분 오류 낱말 검사(SUPERVISOR_ERROR_PATTERN)에도 섞지 않는다(인용 오탐 방지).

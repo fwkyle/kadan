@@ -74,7 +74,8 @@ test('codex는 ocx 새로고침이 아직 한도일 때만: 가짜 한도·실�
   assert.equal(ocxStillLimited({outcome: 'ok', usage: {fiveHour: 89, weekly: 10}}), false);
 });
 
-test('감독·슈퍼감독·비서·프로필 기록 없는 세션에는 붙이지 않는다', () => {
+// 감독·슈퍼감독의 swap 줄은 tests/watch-supervisor-swap-line.test.mjs가 맡는다(여기 설정에는 감독 후보 목록이 없다).
+test('비서·프로필 기록 없는 세션, 감독 후보 목록이 없는 감독·슈퍼감독에는 붙이지 않는다', () => {
   const s = settings({fallback: {worker: [OPUS]}});
   for (const profile of ['conductor', 'super', 'secretary', undefined])
     assert.equal(limitFallbackLine({alert: alertOf('c'), entries: [start('c', SONNET, profile ? {roleProfile: profile} : {})], settings: s, ocx: null}), null, String(profile));
