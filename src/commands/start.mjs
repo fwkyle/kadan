@@ -1,6 +1,7 @@
 // kadan start (HW-3-impl: cli.mjs에서 옮김)
 import { startRoleProfile } from "../role-instructions.mjs";
-import { reviewerLaunch, reviewerLaunchAs } from "../reviewer-launch.mjs";
+import { activeReviewerModels, floorIdentityOf, isExtraReviewerRole, reviewerBoard, reviewerLaunch, reviewerLaunchAs, reviewerLaunchExtra } from "../reviewer-launch.mjs";
+import { releaseExtraReviewerPicks, reserveExtraReviewerPick } from "../extra-reviewer-picks.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
 import { launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
@@ -167,10 +168,25 @@ export function cmdStart(argv, flags) {
     const workerSession = sessionName(flags.for);
     if (!floor.alive(workerSession)) die(`작업자가 살아 있지 않다: ${flags.for}`, 2);
     try {
-      const picking = {settings: readSettings(ledgerHome()), entries: readLedger(ledgerHome()),
+      const pickSettings = readSettings(ledgerHome());
+      // 목록 길은 원장을 짧은 예약 잠금 안에서 다시 읽는다(동시에 뜨는 다른 검수자의 예약을 함께 본다).
+      const extraPath = !asChoice && isExtraReviewerRole(role) && pickSettings?.extraReviewers?.length > 0;
+      const picking = {settings: pickSettings, entries: extraPath ? null : readLedger(ledgerHome()),
         workerRole: flags.for, workerSession, currentPid: floor.pid(workerSession)};
       // --as와 함께면 프리셋의 검수자 후보를 훑지 않고 지정한 값 하나만 본다(프리셋에 검수자 값이 없어도 된다).
       if (asChoice) asLaunch = reviewerLaunchAs({...picking, choice: asChoice});
+      // --as 없이 둘째 이상 검수자(<판>-검수자-2…)를 띄우고 추가 검수자 목록이 있으면 그 목록에서 고른다(비면 지금처럼 프리셋 후보).
+      else if (extraPath) {
+        // 짧은 예약 잠금 안에서: 원장 읽기 → 쓰는 모델 모으기(예약 포함) → 고르기 → 예약 기록. 창·로티를 띄우는 동안은 잠금을 쥐지 않는다.
+        reviewSelection = reserveExtraReviewerPick({home: ledgerHome(), role, workerRole: flags.for, board: reviewerBoard(role),
+          pick: reservedModels => {
+            const entries = readLedger(ledgerHome());
+            const usedModels = activeReviewerModels({entries, selfRole: role, board: reviewerBoard(role), workerRole: flags.for,
+              identityOf: floorIdentityOf(floor)});
+            for (const [model, by] of reservedModels) if (!usedModels.has(model)) usedModels.set(model, by);
+            return reviewerLaunchExtra({...picking, entries, preset: explicitPreset, usedModels});
+          }});
+      }
       else reviewSelection = reviewerLaunch({...picking, preset: explicitPreset});
     } catch (error) { die(error.message, 2); }
   }
@@ -276,6 +292,7 @@ export function cmdStart(argv, flags) {
   if (reviewSelection) {
     launchRecord.reviewFor = reviewSelection.reviewFor;
     launchRecord.launchSource = 'review-for';
+    if (reviewSelection.extraReviewerIndex) launchRecord.extraReviewerIndex = reviewSelection.extraReviewerIndex;
     if (reviewSelection.fallbackIndex) {
       launchRecord.fallbackIndex = reviewSelection.fallbackIndex;
       launchRecord.fallbackReason = reviewSelection.reviewFor.reason;
@@ -411,6 +428,8 @@ export function cmdStart(argv, flags) {
     try { floor.stop(session); } catch { closed = false; }
     die(`시작 기록 실패 — ${closed ? `방금 만든 ${session}을 닫았다` : `방금 만든 ${session}을 닫지 못했다(직접 확인)`}: ${error.message}`);
   }
+  // 시작 기록이 원장에 남았으니 추가 검수자 예약은 더 필요 없다(실패로 끝나면 프로세스 종료 때 지운다).
+  releaseExtraReviewerPicks();
   console.log(
     `시작됨: ${session} (pane PID ${pid ?? "?"}, 창: ${method}${
       method === "manual" ? ` — 직접: ${floor.attach(session)}` : ""

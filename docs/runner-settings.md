@@ -26,6 +26,7 @@
 | `families` | 모델 이름 앞머리로 계열을 읽는 규칙 |
 | `blocked` | 정책으로 막은 모델과 적용 역할 |
 | `favorites` | 화면에서 한 번에 고르는 조합 목록 `[{runner, model, effort}]`. 발령은 읽지 않는다 |
+| `extraReviewers` | 선택 칸. 프리셋 밖 공용 추가 검수자 목록 `[{runner, model, effort?}]`(순서가 우선순위, 비면 칸 없음). 둘째 이상 검수자를 `--as` 없이 띄울 때 읽는다 → [추가 검수자 목록](#추가-검수자-목록-extrareviewers) |
 | `machine.roles`, `machine.fallback` | 선택 칸. 기계 공통 자리(`super`·`watch`·`senior`·`explain`·`secretary`)의 값과 대체 후보(`super`·`watch`·`explain`). 이 칸이 있으면 다섯 자리는 프리셋이 아니라 여기서 읽는다 → [기계 공통 자리](#기계-공통-자리-machine-칸) |
 | `idleRoleHours` | 선택 칸. 쉬는 역할을 정리 후보로 보는 기준 시간(1~168, 없으면 12). 실행 모델과 무관하지만 같은 revision·이유 기록 방식을 쓰려고 이 파일에 둔다. `kadan idle-roles set`·대시보드로 바꾼다 → [쉬는 역할 정리 후보](idle-roles.md) |
 
@@ -199,7 +200,7 @@ kadan runners set worker --runner codex --model <모델> --effort <강도> --rev
 kadan runners show                          # 역할별 값과 채워질 실행 명령
 kadan runners runner claude --spawn '<명령 틀>' --revision N --reason <이유>      # 실행기 명령 틀(래퍼 포함)
 kadan runners model claude <모델> --efforts <강도,…> --revision N --reason <이유>  # 목록 파일이 없는 실행기의 실측 모델
-kadan runners model claude <모델> --remove --revision N --reason <이유>  # 등록 모델 빼기(역할 값·대체 후보·즐겨찾기가 쓰는 모델은 거절하고 쓰는 곳을 모두 적는다. codex는 목록 파일이라 거절)
+kadan runners model claude <모델> --remove --revision N --reason <이유>  # 등록 모델 빼기(역할 값·대체 후보·추가 검수자·즐겨찾기가 쓰는 모델은 거절하고 쓰는 곳을 모두 적는다. codex는 목록 파일이라 거절)
 kadan runners block <모델> --roles reviewer --revision N --reason <이유>      # 정책 차단(역할 생략 시 모든 역할)
 kadan runners preset A --revision N --reason <이유>          # 활성 프리셋 전환(있는 프리셋만)
 kadan runners preset add fast [--from A] --revision N --reason <이유>   # 프리셋 만들기: 원본(기본은 활성 프리셋)의 roles·fallback 복사
@@ -211,6 +212,7 @@ kadan runners fallback worker --set '<실행기>:<모델>[:<강도>],…' --revi
 kadan runners fallback worker-hard --set '<실행기>:<모델>[:<강도>],…' --revision N --reason <이유>  # 어려운 일 작업자 자리의 대체 후보(자리가 차 있을 때만)
 kadan runners set secretary --runner codex --model <모델> --effort <강도> --revision N --reason <이유>  # 비서 자리([비서 자리](#비서-자리)). 비우기는 --clear
 kadan runners favorite --set '<실행기>:<모델>[:<강도>],…' --revision N --reason <이유>  # 즐겨찾기 전체(빈 글이면 비움)
+kadan runners extra-reviewers --set '<실행기>:<모델>[:<강도>],…' --revision N --reason <이유>  # 추가 검수자 목록 전체(순서=우선순위, 빈 글이면 비움)
 kadan runners migrate --dry-run             # 다섯 자리를 기계 공통(machine)으로 나누기 전 미리 보기([이주](#이주-kadan-runners-migrate)). 이주는 --revision N --reason, 되돌리기는 --undo
 kadan start <역할> --profile worker          # --cmd 없이: 설정의 명령으로 띄운다
 kadan start <역할> --profile worker --cmd '<명령>' --reason <이유>   # 설정과 다른 명령
@@ -550,7 +552,7 @@ kadan doctor
 
 기본 프리셋·프리셋 안의 값·업무 프리셋을 바꾸면, 바꾼 그 명령이 **바뀐 뒤 기준으로 다시 띄워야 할 살아 있는 작업자·검수자**를 보여 준다. 막지 않고 보여 주기만 한다.
 
-- **나오는 명령**: `runners preset <이름>`(기본 전환), `runners set`, `runners fallback`, `runners import … --replace`, `work update --preset`. 대시보드의 실행 모델 저장(`/runners/…`) 응답 데이터에도 같은 목록이 `relaunchPreview`로 실린다(화면 표시는 아직 없다). 발령 검사가 읽는 값(기본 프리셋 이름, 프리셋의 작업자·검수자·어려운 일 값과 대체 후보, 실행기 틀, 비교 모드)이 그대로면 아무것도 붙지 않는다(예: 즐겨찾기·감독 값만 바꿈).
+- **나오는 명령**: `runners preset <이름>`(기본 전환), `runners set`, `runners fallback`, `runners extra-reviewers`, `runners import … --replace`, `work update --preset`. 대시보드의 실행 모델 저장(`/runners/…`) 응답 데이터에도 같은 목록이 `relaunchPreview`로 실린다(화면 표시는 아직 없다). 발령 검사가 읽는 값(기본 프리셋 이름, 프리셋의 작업자·검수자·어려운 일 값과 대체 후보, 추가 검수자 목록, 실행기 틀, 비교 모드)이 그대로면 아무것도 붙지 않는다(예: 즐겨찾기·감독 값만 바꿈).
 - **판정은 실제 발령 거절과 같은 함수다**(`inspectCardSendIdentity` + `inspectDispatchRunnerGuard`). 여기서 "다시 띄워야 함"이면 지금 그 업무 카드를 보내도 거절된다. 카드 한 장을 정하지 않고 보므로 카드 단계 대조(작업 카드를 검수자 세션에 보냄)는 보지 않는다.
 - **보는 짝**: (살아 있는 작업자·검수자 세션, 그 세션이 붙은 열린 업무). 붙었다는 것은 그 업무 실행 카드의 **현재 담당**이거나 `start --work <업무>`로 띄운 것이다. 현재 담당은 발령 확인과 같은 계산(확정 인계 반영)으로 구한다: 인계가 있으면 카드에 적힌 선임이 아니라 넘겨받은 후임이 그 업무에 붙고, 넘겨준 선임은 그 카드 때문에 목록에 나오지 않는다. 열린 업무가 하나도 없는 세션은 "업무 밖 카드" 기준으로 한 번 본다. `work update --preset`은 그 업무에 붙은 세션만 본다.
 - **출력**: 사람이 읽는 줄은 stderr, 같은 내용이 결과 JSON의 `relaunchPreview` 칸에 실린다.
@@ -604,6 +606,34 @@ kadan start <검수자> --profile reviewer --for <작업자역할>
 - 작업자가 어려운 일 대체 후보로 떠 있어도 `--for`는 그 작업자의 실제 시작 기록(모델·계열)만 읽으므로 설정의 자리 값과 무관하게 같은 방식으로 다른 계열 검수자를 고른다.
 - 발령 입구의 기존 검사와 수동 `--fallback` 경로는 그대로다. 원장 조회는 한 번 실행되는
   start 명령에서 전체 사건을 읽는다(상주 감시 경로가 아니다).
+
+## 추가 검수자 목록 (`extraReviewers`)
+
+검수자를 둘 이상 붙일 때 둘째·셋째(`<판>-검수자-2`, `<판>-검수자-3`…)는 프리셋에 칸이 없어 매번 `--as`로 모델을 골라야 했다. 프리셋 밖 공용 목록을 두고 코드가 순서대로 고르게 한다(2026-12-10 [kyle]).
+
+```sh
+kadan runners extra-reviewers --set '<실행기>:<모델>[:<강도>],…' --revision N --reason <이유>   # 목록 전체(순서=우선순위, 빈 글이면 비움)
+kadan start <판>-검수자-2 --profile reviewer --for <판>-작업자                                   # --as 없이: 목록에서 고른다
+```
+
+- **어디에 사나**: 설정 파일 최상위 `extraReviewers`(프리셋·`machine` 칸과 나란히). 모든 프리셋이 같이 쓴다. 목록이 비면 칸 자체가 없고, 기본값·`kadan runners init`도 빈 목록이다. 값은 `kadan runners show`의 `extraReviewers`(발령 때 채워질 명령 포함)로 본다.
+- **저장 검사**: 항목마다 검수자 자리와 같은 검사(등록된 모델·그 모델이 받는 강도·정책 차단)를 하고, 계열을 모르는 모델·같은 실행기·모델 중복·바뀐 것 없음은 거절한다. `kadan runners model … --remove`는 목록에 든 모델을 지우지 못한다(`추가 검수자 N번`). 손으로 고친 파일의 칸 모양이 깨졌으면 설정 읽기를 거절한다(`실행 모델 설정 손상(extraReviewers 칸 모양)`). Autopilot 중 역할 세션은 다른 설정 쓰기와 같이 `--quote`가 필요하다.
+- **누가 읽나**: 새 검수자를 `--for <작업자>`로 띄울 때, 역할 이름이 `<판>-검수자-N`(N은 2 이상, `-reviewer-N`도 같다)이고 `--as`가 없고 목록이 비어 있지 않을 때만이다. `<판>-검수자`·`<판>-검수자-1`은 지금처럼 프리셋의 검수자 값을 쓴다. `--as`가 있으면 `--as`가 우선이고, 목록이 비면 종전 동작 그대로다.
+- **고르는 순서**: 목록 앞에서부터, 아래 조건을 모두 통과하는 첫 항목. 모두 걸러지면 작업자가 고정한(또는 `--preset`으로 지정한) 프리셋, 없으면 활성 프리셋의 `fallback.reviewer`를 같은 기준으로 이어서 본다. 이 길에서는 프리셋의 검수자 1순위 값이 비어 있어도 거절하지 않는다. 다 걸러지면 종료 2로 거절하고 세션·원장 기록을 만들지 않는다.
+  - 명령을 만들 수 있고, 만든 명령에서 다시 읽은 모델이 설정 모델과 같다(`명령·설정 모델 다름`)
+  - 계열을 알고(`명령·계열 확인 불가`) 작업자와 다른 계열이다(`작업자와 같은 계열`)
+  - 등록·강도·차단 검사를 지금도 통과한다
+  - 같은 판의 다른 활성 검수자(검수자 1 포함, 자기 자신 제외)가 아직 쓰지 않는 모델이다(`같은 판 검수자(<역할>)가 이미 사용 중`). 판은 이름으로 가르고(한글 직무어는 `boardFromRole`, 영문 `-reviewer`·`-worker`(+`-N`) 꼬리는 그 앞이라 `q-reviewer`와 `q-reviewer-2`는 같은 판 `q`), 판 이름이 달라도 같은 작업자를 검수하는 검수자는 같은 판처럼 센다. 종료(`stop`)했거나 다른 판의 다른 작업자를 검수하는 검수자는 세지 않는다.
+  - 동시에 띄우는 검수자끼리는 짧은 예약으로 겹치지 않게 한다: 고르는 동안만 쥐는 폴더 잠금 안에서 원장을 다시 읽고 살아 있는 예약(같은 판·같은 작업자)까지 쓰는 모델로 보며, 고른 모델을 `$KADAN_HOME/.extra-reviewer-picks.json`에 예약한다(30초가 지나거나 예약한 프로세스가 없으면 무시). 시작 기록을 남기면 예약을 지우고, 그 전에 실패해도 프로세스가 끝날 때 지운다. 창·로티를 띄우는 동안은 잠금을 쥐지 않는다.
+- **기록**: start 기록에 `launchSource: "review-for"`, `reviewFor`(건너뛴 후보 포함), `runnerChoice`, `settingsRevision`과 목록에서 고른 항목의 `extraReviewerIndex`(1부터)를 남긴다. 작업자가 고정 프리셋으로 떴으면 프리셋 출처 칸(`presetSource: "review-for"`, `settingsPreset`, `presetWorkKey`)도 잇는다. 대체 후보에서 고르면 종전처럼 `fallbackIndex`·`fallbackReason`이다. 같은 모델로 다시 뜨는 재시작·다시 열기는 `extraReviewerIndex`·`reviewFor`를 이어 적는다.
+- **발령 검사**: start 기록에 목록 번호(`extraReviewerIndex`)가 있는 검수자 세션만 이 목록과 대조한다(번호가 없는 프리셋 1순위·`--fallback`·`--cmd` 검수자는 목록과 대조하지 않고 종전 규칙이다). 프리셋의 검수자 값과는 대조하지 않으며 값이 비어 있어도 거절하지 않는다.
+  - 실행기·모델이 지금 목록 항목과 같고 그 항목이 지금도 유효(등록·강도·차단)해야 한다. 목록에서 빠졌거나 막은 모델·등록 해제·명령 불일치는 대체 후보로 넘기지 않고 바로 거절한다(`extra-reviewer-invalid`, 조치는 `kadan start <역할> --profile reviewer --for <작업자>`).
+  - 작업자의 지금 계열과 검수자 계열이 다른지 항상 다시 본다. 같거나 모르거나 검수 대상(`reviewFor`)이 시작 기록에 없으면 거절한다(`extra-reviewer-family`). 프리셋의 검수자 값이 같은 모델이 되어도 건너뛰지 않는다.
+  - 통과하면 `--allow-old-runner` 없이 지나가고 send 기록에 `runnerGuard: {code: "extra-reviewer", extraReviewerIndex}`가 남는다. 강도·실행 인자만 다르면 경고(`effort-or-args`)다.
+  - 별개로, 업무·단독 카드가 고정한 프리셋의 검수자 값이 비어 있고 그 프리셋에 검수자 대체 후보가 있으면, 번호 없는 검수자는 대체 후보와 대조해 맞으면 경고(`fallback`, 기본값 없음)로 통과하고 아니면 검수자 값 없음으로 거절한다.
+- **한도 교대 안내**: 한도로 멈춘 검수자에게 붙는 `--fallback N` 안내도 같은 판의 다른 활성 검수자가 쓰는 모델과 검수자 자리에서 막은 모델은 건너뛴다. 검수 대상(`reviewFor`) 기록이 있으면 작업자와 같은 계열·계열 모름도 건너뛰고, 1차 교대 후임이나 `--for` 없이 뜬 검수자처럼 기록이 없으면 계열은 보지 않고(안내 문구가 확인을 당부한다) 같은 판 활성·차단만 건너뛴다. 감시기가 이미 읽은 원장 항목만 한 번 훑으며 새 읽기는 없다.
+- **범위 밖**: 대시보드 실행 모델 화면에는 아직 편집 칸이 없다(명령으로만 바꾼다). 자동 전달(`kadan work auto-run`)은 검수자 1 고정이라 이 목록을 읽지 않는다.
+- **데이터가 10배일 때**: `start`는 단발 명령이라 원장 읽기와 바닥 세션 목록 1회가 전부이고(목록 길은 그 읽기를 예약 잠금 안에서 하므로 동시 추가 검수자 시작은 줄을 선다 — 격리 합성 원장 측정에서 원장 1천 줄당 약 2.3ms, 7만 줄이면 약 0.2초라 잠금 대기 한도 10초 안이다. 예약 파일은 살아 있는 동시 시작 몇 건이 전부라 작다), 한도 안내는 감시기가 이미 읽은 사건을 한 번 훑으므로 원장이 10배면 그 훑는 시간만 비례해 늘어난다. 쓰는 모델을 모을 때 다른 판이고 이 작업자를 검수한 기록이 없는 세션은 바닥 PID 조회 전에 건너뛰므로, 다른 판 검수자가 10배 늘어도 바닥 호출은 늘지 않는다.
 
 ## 띄울 때 모델 바로 고르기 (`--as`)
 

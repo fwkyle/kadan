@@ -149,7 +149,20 @@ export function readSettingsFile(file) {
     const roles = value.machine.roles;
     if (roles.senior && !Array.isArray(roles.senior)) roles.senior = [roles.senior];
   }
+  // 추가 검수자 공용 목록(프리셋 밖): 칸이 있으면 모양을 검사한다(말없이 비우지 않는다). 칸이 없는 파일은 이 줄을 지나지 않는다.
+  if (Object.hasOwn(value, 'extraReviewers')) assertExtraReviewersShape(value.extraReviewers, file);
   return value;
+}
+
+// 추가 검수자 목록의 모양: [{runner, model, effort?}, …]. 등록·차단·계열은 저장(setExtraReviewers)과 선택(reviewer-launch)이 따로 본다.
+function assertExtraReviewersShape(list, file) {
+  const broken = () => new Error(`실행 모델 설정 손상(extraReviewers 칸 모양): ${file}`);
+  if (!Array.isArray(list)) throw broken();
+  for (const item of list) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) throw broken();
+    if (![item.runner, item.model].every(v => typeof v === 'string' && VALUE.test(v))) throw broken();
+    if (item.effort !== undefined && !(typeof item.effort === 'string' && VALUE.test(item.effort))) throw broken();
+  }
 }
 
 // 실행기별 고를 수 있는 모델과 강도. codex는 모델 목록 파일, 그 밖은 설정에 적은 실측 목록만 쓴다.
@@ -591,6 +604,7 @@ function modelUsage(settings, runner, model) {
     for (const [role, list] of Object.entries(settings.machine.fallback ?? {}))
       [].concat(list).forEach((item, i) => { if (hit(item)) found.push(`기계 공통 ${role} 대체 후보 ${i + 1}번`); });
   }
+  (settings.extraReviewers ?? []).forEach((item, i) => { if (hit(item)) found.push(`추가 검수자 ${i + 1}번`); });
   (settings.favorites ?? []).forEach((item, i) => { if (hit(item)) found.push(`즐겨찾기 ${i + 1}번`); });
   return found;
 }
@@ -787,6 +801,34 @@ export function setFallback(home, {role, items, preset, ...meta}) {
     return {...(machine ? {scope: 'machine'} : {preset: name}), role, before, after: list};
   });
 }
+
+// 추가 검수자 목록(2026-12-10 [kyle]): 프리셋 밖 공용. 둘째·셋째 검수자(`<판>-검수자-N`)를 `--as` 없이 띄울 때 앞에서부터 고른다.
+// 순서가 우선순위다. 항목마다 검수자 자리와 같은 검사(등록·강도·정책 차단)를 하고, 계열을 모르는 모델은 작업자와 다른 계열인지
+// 대조할 수 없으므로 저장 때 거절한다. 같은 실행기·모델 중복과 무변경도 거절한다. 빈 목록은 칸을 지운다.
+export function setExtraReviewers(home, {items, ...meta}) {
+  if (!Array.isArray(items)) throw new Error('추가 검수자 목록 필요');
+  const {readCodexModels, ...rest} = meta;
+  return change(home, {...rest, action: 'extra-reviewers'}, next => {
+    const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
+    list.forEach((item, i) => {
+      try {
+        checkChoice(next, 'reviewer', item, readCodexModels ? {readCodexModels} : {});
+        if (!modelFamily(item.model, next.families)) throw new Error(`${item.model}의 계열을 모른다 — 작업자와 다른 계열인지 확인할 수 없다(설정의 families 규칙에 없는 이름)`);
+      } catch (error) { throw new Error(`추가 검수자 ${i + 1}번: ${error.message}`); }
+    });
+    if (new Set(list.map(item => `${item.runner}:${item.model}`)).size !== list.length) throw new Error('같은 실행기·모델 추가 검수자가 두 번 있다');
+    const before = next.extraReviewers ?? [];
+    if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
+    next.extraReviewers = list;
+    if (!list.length) delete next.extraReviewers;
+    return {before, after: list};
+  });
+}
+
+// `runners show`용: 추가 검수자마다 발령 때 채워질 명령 글. 틀이 깨진 항목은 그 줄만 '모름'으로 보인다.
+export const extraReviewerCommands = settings => (settings.extraReviewers ?? []).map(item => {
+  try { return {...item, cmd: fill(settings, item)}; } catch (error) { return {...item, cmd: `모름: ${error.message}`}; }
+});
 
 // 즐겨찾기: 자주 고르는 실행기·모델·강도 조합 목록(2026-09-27 [kyle]). 발령에는 쓰지 않고, 화면에서 세 칸을 한 번에 채우는 데만 쓴다.
 // 역할과 무관한 목록이라 정책 차단은 여기서 보지 않는다 — 역할 값·폴백으로 저장할 때 그 역할 기준으로 다시 검사한다.

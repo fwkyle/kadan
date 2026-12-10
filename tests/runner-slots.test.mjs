@@ -199,7 +199,7 @@ test('E10 machine 없는 파일의 runners show: 값·명령 글은 지금과 �
   const shown = show(homeWith(opsShaped('B')));
   assert.deepEqual(shown.scope, Object.fromEntries(SETTINGS_ROLES.map(role => [role, 'preset'])));
   assert.equal(shown.warnings, undefined);
-  const {path: _path, scope: _scope, ...rest} = shown;
+  const {path: _path, scope: _scope, extraReviewers: _extra, ...rest} = shown;
   assert.deepEqual(JSON.parse(JSON.stringify(rest)), BASELINE.B.show);
 });
 

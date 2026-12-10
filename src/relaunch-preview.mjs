@@ -38,6 +38,8 @@ function dispatchBasis(settings) {
     presets: Object.entries(settings.presets).map(([name, preset]) => [name, pick(preset.roles), pick(preset.fallback)]),
     spawn: Object.entries(settings.runners ?? {}).map(([name, spec]) => [name, spec?.spawn ?? null]),
     compare: settings.compare?.enabled === true ? settings.compare.presets : null,
+    extraReviewers: settings.extraReviewers ?? [],
+    blocked: settings.blocked ?? [],
   });
 }
 
