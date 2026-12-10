@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {accountSwitchDialog, accountCopyConfirm, genericChoiceDialog, choiceDialog, scrubAccount} from '../src/choice-dialog.mjs';
+import {accountSwitchDialog, accountCopyConfirm, genericChoiceDialog, choiceDialog, normalPromptAtEnd, scrubAccount} from '../src/choice-dialog.mjs';
 import {claudeLimitMenu} from '../src/claude-limit-menu.mjs';
 import {hasTrustPrompt} from '../src/floor-tmux.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
@@ -139,4 +139,52 @@ test('진짜 코드 울타리 안의 창은 위에 접힘 표시가 있어도 �
   assert.equal(genericChoiceDialog(S.FENCED_GENERIC), null);
   // 울타리 뒤 새 응답이 이어져도 그 아래에 입력창이 다시 나온 화면은 창이 아니다.
   assert.equal(accountSwitchDialog(`${S.ACCOUNT_AFTER_FOLDED_FENCE}\n\n❯ \n${'─'.repeat(80)}`), null);
+});
+
+// ---- 2라운드(검수 지적 a4167e9e-1·2, 70ca4782-1·2·3): 울타리 판정 일관화 ----
+const realWindow = screen => {
+  const account = accountSwitchDialog(screen);
+  return Boolean(account?.strict) && choiceDialog(screen)?.kind === 'account';
+};
+
+test('a4167e9e-1·70ca4782-1: 접힌 우편 뒤 새 응답 없이 바로 뜬 창, 스크롤로 잘려 닫는 울타리만 남은 창도 실제 창이다', () => {
+  const screens = {
+    '실측 모양에서 ⏺ 줄 없음': S.foldedFenceAbove(S.accountDialog(), {response: false}),
+    '언어 지정 울타리 + ⏺ 줄 없음': S.foldedFenceAbove(S.accountDialog(), {response: false, fence: '  ```text'}),
+    '틸데 울타리 + ⏺ 줄 없음': S.foldedFenceAbove(S.accountDialog(), {response: false, fence: '  ~~~'}),
+    '언어 지정 울타리 + ⏺ 줄 있음': S.foldedFenceAbove(S.accountDialog(), {fence: '  ```text'}),
+    'ACCOUNT_A 접힘 앞 여는 울타리': S.ACCOUNT_A.replace('  … +95 lines', '  ```\n  … +95 lines'),
+    'ACCOUNT_A 접힘 앞 언어 지정 울타리': S.ACCOUNT_A.replace('  … +95 lines', '  ```text\n  … +95 lines'),
+    '스크롤로 여는 울타리가 잘린 뒤 ✻ 줄': ['  const x = 1;', '  ```', '', '✻ Cooked for 9s · done 7:55 PM', '', S.accountDialog()].join('\n'),
+  };
+  for (const [name, screen] of Object.entries(screens)) assert.equal(realWindow(screen), true, name);
+  for (const [name, dialog] of Object.entries({복사확인: S.copyConfirm(), 기억확인: S.rememberConfirm()})) {
+    const confirm = accountCopyConfirm(S.foldedFenceAbove(dialog, {response: false}));
+    assert.ok(confirm?.strict, name);
+  }
+  assert.ok(genericChoiceDialog(S.foldedFenceAbove(S.genericDialog(), {response: false})), '일반 선택 창');
+  const titleOnly = S.foldedFenceAbove(S.accountDialog().replace(/^ {2}Started as.*\n/mu, ''), {response: false});
+  assert.match(choiceDialog(titleOnly)?.line ?? '', /모양 확인 안 됨/u);
+});
+
+test('a4167e9e-2·70ca4782-2: 줄 맨 앞 열린 울타리 안에 맨 앞 ⏺ 줄이 든 인용은 거절하고, 정상 닫힌 뒤의 실제 창은 잡는다', () => {
+  for (const info of ['', 'text']) {
+    const open = screen => S.quotedWithResponseHead(screen, {info});
+    assert.equal(accountSwitchDialog(open(S.accountDialog())), null, `계정 창 ${info}`);
+    assert.equal(choiceDialog(open(S.accountDialog())), null, `계정 창 choice ${info}`);
+    assert.equal(accountCopyConfirm(open(S.copyConfirm())), null, `확인 창 ${info}`);
+    assert.equal(choiceDialog(open(S.genericDialog())), null, `일반 창 ${info}`);
+    assert.equal(realWindow(S.quotedWithResponseHead(S.accountDialog(), {info, closed: true})), true, `닫힌 뒤 ${info}`);
+  }
+  // 기존 대조군은 그대로 거절한다.
+  for (const [name, screen] of Object.entries({FENCED: S.FENCED, 작업자인용: S.QUOTED_IN_WORKER, 감독인용: S.QUOTED_IN_SUPERVISOR,
+    일하는중: S.WORKING, 고른뒤: S.ACCOUNT_THEN_COMPOSER})) assert.equal(choiceDialog(screen), null, name);
+  assert.equal(genericChoiceDialog(S.FENCED_GENERIC), null);
+});
+
+test('70ca4782-3: 접힌 우편의 언어 지정 울타리 아래 정상 입력창은 입력창이고, 창 제목을 인용한 응답은 창이 아니다', () => {
+  for (const info of ['text', 'bash', '']) {
+    assert.equal(normalPromptAtEnd(S.foldedFenceThenComposer({info})), true, `normalPromptAtEnd ${info}`);
+    assert.equal(choiceDialog(S.foldedFenceThenComposer({info, quoteTitle: true})), null, `제목 인용 ${info}`);
+  }
 });
