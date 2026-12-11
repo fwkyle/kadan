@@ -16,7 +16,20 @@ import { readSettings } from "../runner-settings.mjs";
 import { stopConversationFields, lookupDeps } from "../role-conversation.mjs";
 import { paneInfo } from "./restart.mjs";
 
-export function createHandoverRunner() {
+// 후임을 띄우는 kadan start 인자. asSpec이 없으면 선임 실행 명령을 그대로 쓴다(옛 동작과 글자까지 같다).
+// asSpec이 있으면 --cmd 대신 `--as 실행기:모델[:강도]`로 띄워 원장 시작 기록에 overrideKind 'as'·runnerChoice·overrideReason이 남는다
+// (start는 --as와 --cmd를 함께 받지 않고, --as에는 --profile이 꼭 필요하다).
+export function handoverStartArgs({ role, command, roleProfile, asSpec, reason }) {
+  const profile = roleProfile ? ['--profile', roleProfile] : [];
+  if (asSpec === undefined) return ['start', role, '--cmd', command, ...profile, '--reason', '인계: 선임 실행 명령 유지'];
+  return ['start', role, '--as', asSpec, ...profile, '--reason', reason];
+}
+
+// asSpec·reason: 후임을 그날만 다른 등록 모델로 띄우기(교대 앞단 refresh-plan.mjs가 검사한 값). 없으면 기존 동작 그대로다.
+export function createHandoverRunner({ asSpec, reason } = {}) {
+  const filled = value => typeof value === 'string' && value.trim() !== '';
+  if (asSpec !== undefined && (!filled(asSpec) || !filled(reason)))
+    throw new Error('후임을 --as로 띄우려면 실행기:모델[:강도]와 --reason <이유>가 함께 필요하다');
   const operation = new Handover({ home: ledgerHome(), floor, readEntries: readLedger,
     record: entry => appendLedger({ ...entry, by: resolveLedgerBy({env:operation.env}) }),
     start: (role, command, cwd, roleProfile) => {
@@ -26,8 +39,8 @@ export function createHandoverRunner() {
       let window = process.env.KADAN_WINDOW;
       if (!window) window = process.env.KADAN_ROTTIE_BIN ? "rottie" : "none";
       const result = spawnSync(process.execPath, [
-        new URL("../cli.mjs", import.meta.url).pathname, "start", role, "--cmd", command,
-        ...(roleProfile?['--profile',roleProfile]:[]),"--reason","인계: 선임 실행 명령 유지"
+        new URL("../cli.mjs", import.meta.url).pathname,
+        ...handoverStartArgs({role, command, roleProfile, asSpec, reason})
       ],
         {cwd, env:{...process.env,KADAN_WINDOW:window},encoding:"utf8"});
       if (result.status !== 0) throw new Error(`후임 생성 실패: ${result.stderr || result.stdout}`);

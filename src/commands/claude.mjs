@@ -19,6 +19,7 @@ import { AUTO_CONTINUE_RESUME_KIND } from '../watch-auto-continue-resume.mjs';
 import {
   buildPreview, formatPreview, previewJson, readAccounts, runRefresh, formatRefreshResult, parseRoleList, roleOfSession, HUMAN_ONLY_MESSAGE,
 } from "../claude-refresh.mjs";
+import { formatRefreshCompare } from "../command-help.mjs";
 
 const KNOWN_FLAGS = new Set(["select", "json", "no-accounts", "yes", "switch", "role", "reason", "interval", "nudge"]);
 const DEFAULT_INTERVAL_SEC = 8;
@@ -30,6 +31,8 @@ const USAGE = '사용법: kadan claude refresh [--select limit|all] [--json] [--
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 export function cmdClaude(argv, flags) {
+  // --help는 사용법과 두 refresh의 차이만 보이고 끝낸다(다른 옵션 검사보다 먼저).
+  if (flags.help === true) { console.log(`${USAGE}\n${formatRefreshCompare()}`); return; }
   const unknown = Object.keys(flags).find((name) => !KNOWN_FLAGS.has(name));
   if (unknown) die(`알 수 없는 옵션: --${unknown}`, 2);
   if (argv[0] !== "refresh" || argv.length > 1) die(USAGE, 2);

@@ -23,10 +23,10 @@ import { tmux, currentSocket, sendTmuxTrustKey, readTrustScreen } from "../floor
 import { autoAcceptTrust } from "../trust-accept.mjs";
 import { normalizeAiCommand } from "../ai-identity.mjs";
 import { startConversationCertainty } from "../conversation-ref.mjs";
-import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
+import { die, sessionName, lastStartFor } from "../cli-basics.mjs";
 import {sessionOwner} from '../session-ownership.mjs';
 import { guardedSend } from "../cli-guarded-send.mjs";
-import { briefStartedRole } from "../start-brief.mjs";
+import { briefStartedRole, briefRetryOptions, latestStartOf, sameGenerationCheck } from "../start-brief.mjs";
 import { autopilotState } from "../autopilot.mjs";
 import { lateMessage, receivedRoles, finishDelivery, failedResult } from "../autopilot-late.mjs";
 import { reuseOfFor } from "../role-conversation.mjs";
@@ -56,6 +56,30 @@ function readAlternateOn(session) {
     if (Date.now() >= until) return value === "0" ? 0 : null;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
+}
+
+// 늦게 뜬 슈퍼감독 첫 안내에 Autopilot 켜짐 지시를 붙일지: 지금도 켜져 있고, 처음 본 그 켜짐 사건(lateOn.t)이며, 이 역할이 아직 받지 않았을 때만.
+export function lateAutopilotWanted(entries, lateOn, role, now) {
+  const state = autopilotState(entries, now);
+  return state.on === true && state.start?.t === lateOn?.t && !receivedRoles(entries, lateOn).has(role);
+}
+
+// 슈퍼감독이 Autopilot이 켜진 동안 새로 뜨면(start·promote) 켜짐 우편 본문을 첫 안내에 붙이고, 나간 뒤 전달 사건을 남겨 status의 missing에서 뺀다(autopilot-late.mjs).
+// 원장을 못 읽거나 꺼져 있으면 null(안내만 보낸다, 시작·승격은 막지 않는다).
+// wanted: 보내기 직전·보류 재시도 직전에 원장을 다시 봐서 꺼짐·만료·새 켜짐·이미 받음이면 붙이지 않는다. onSent·onFailed: 실제 결과(보내기 오류의 delivery 포함)를 적는다.
+export function lateAutopilotFor({ role, roleProfile, via = "start", home = ledgerHome(), env = process.env, read = readLedger,
+  record = appendLedger, now = Date.now } = {}) {
+  if (roleProfile !== "super") return null;
+  let lateOn = null;
+  try { const state = autopilotState(read(home), now()); if (state.on) lateOn = state.start; } catch { return null; }
+  if (!lateOn) return null;
+  const finish = result => finishDelivery({ on: lateOn, role, via, by: resolveLedgerBy({ env }), result, record: entry => record(entry, home) });
+  return {
+    autopilot: lateMessage(lateOn, role),
+    wanted: () => lateAutopilotWanted(read(home), lateOn, role, now()),
+    onSent: receipt => finish({ ok: true, mailId: receipt.mailId }),
+    onFailed: error => finish(failedResult(error)),
+  };
 }
 
 export function cmdStart(argv, flags) {
@@ -502,29 +526,13 @@ export function cmdStart(argv, flags) {
   // 이번 start가 만든 세대(PID·로티 터미널)를 대기 전에 고정하고, 보내기 직전 현재 세대와 비교한다.
   const env = process.env;
   const pinnedPid = pid == null ? null : String(pid), pinnedTerminal = rottieTerminalId ?? evidence.rottieTerminalId ?? null;
-  // 슈퍼감독이 Autopilot이 켜진 동안 새로 뜨면 켜짐 우편 본문을 첫 안내에 붙이고, 나간 뒤 전달 사건을 남겨 status의 missing에서 뺀다(autopilot-late.mjs).
-  // 원장을 못 읽으면 안내만 보낸다(start는 막지 않는다).
-  let lateOn = null;
-  if (roleProfile === "super") {
-    try { const state = autopilotState(readLedger(ledgerHome()), Date.now()); if (state.on) lateOn = state.start; } catch { /* 켜짐을 모르면 붙이지 않는다 */ }
-  }
   briefStartedRole({
     role, session, roleProfile, reusing, cmd: startedCmd, noPrompt: flags["no-prompt"] === true, floor,
-    ...(lateOn ? {
-      autopilot: lateMessage(lateOn, role),
-      // 보내기 직전에 원장을 한 번 봐서 같은 켜짐·같은 역할에 이미 받았으면 붙이지 않고, 보낸 뒤 실제 결과(보내기 오류의 delivery 포함)를 적는다.
-      wanted: () => !receivedRoles(readLedger(ledgerHome()), lateOn).has(role),
-      onSent: receipt => finishDelivery({ on: lateOn, role, via: "start", by: resolveLedgerBy({ env: process.env }),
-        result: { ok: true, mailId: receipt.mailId }, record: entry => appendLedger(entry) }),
-      onFailed: error => finishDelivery({ on: lateOn, role, via: "start", by: resolveLedgerBy({ env: process.env }),
-        result: failedResult(error), record: entry => appendLedger(entry) }),
-    } : {}),
+    ...(lateAutopilotFor({ role, roleProfile }) ?? {}),
     tries: Number(env.KADAN_START_BRIEF_TRIES) || undefined, intervalMs: Number(env.KADAN_START_BRIEF_INTERVAL_MS) || undefined,
-    isCurrent: () => {
-      if (pinnedPid === null || !floor.alive(session) || String(floor.pid(session)) !== pinnedPid) return false;
-      const latest = lastStartFor(session);
-      return String(recordedPid(latest)) === pinnedPid && (pinnedTerminal === null || latest?.rottieTerminalId === pinnedTerminal);
-    },
+    // 사람 최근 입력 보류면 보호 시간 뒤 같은 세대에만 제한 재시도한다(start-brief.mjs sendBriefWithHoldRetry).
+    ...briefRetryOptions(env),
+    isCurrent: sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal, lastStart: latestStartOf }),
     send: ({ role: to, session: target, message, roleProfile: profile }) =>
       guardedSend({ floor, session: target, role: to, message, roleProfile: profile, recordedPid: pinnedPid }),
   });
