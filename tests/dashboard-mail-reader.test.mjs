@@ -2,6 +2,8 @@ import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 import {appendLedger, saveMailBody} from '../src/ledger.mjs';
@@ -129,4 +131,119 @@ test('본문 검색 중 상태가 바뀌면 서로 다른 시점의 결과를 �
   try {assert.throws(() => f.read(urlOf('mailQ=beta')), /검색 중 우편 상태가 바뀌었습니다/);}
   finally {fs.readFileSync = original;}
   assert.equal(changed, true);
+});
+
+// 편지 종류(mailKind)·사람 별칭 조회. 종류가 있는 편지는 미리보기를 둬서 목록이 본문 파일을 열 이유가 없게 한다.
+const kindOf = i => i % 7 === 0 ? 'request' : i % 7 === 3 ? 'decision' : i % 7 === 5 ? 1 : i % 7 === 6 ? true
+  : i % 11 === 0 ? undefined : 'report';
+const humans = ['사람', '사용자', '@user', '시험-사람'];
+function kindFixture() {
+  const saved = process.env.KADAN_USER_NAMES;process.env.KADAN_USER_NAMES = '시험-사람';
+  const f = fixture();
+  const quick = spawnSync(process.execPath, ['-e', "const s=require('node:net').createServer();"
+    + "s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>console.log(p));});"], {encoding:'utf8'});
+  const closed = Number(quick.stdout);
+  assert.ok(closed > 0 && closed !== 8790, `닫힌 포트: ${closed}`);
+  fs.writeFileSync(path.join(f.home, 'quickstart.json'), JSON.stringify({port:closed}));
+  transaction(f.home, () => {
+    for (let i = 0; i < 140; i++) {
+      const human = humans[i % 4], ai = `fixture-${i % 3}`, toHuman = i % 2 === 0, kind = kindOf(i);
+      appendLedger({kind:'send', mailId:`kind-${i}`, t:'2026-01-02T00:00:00Z',
+        role:toHuman ? human : ai, by:toHuman ? ai : human, preview:`종류 미리보기 ${i}`, digest:'body-a',
+        expectReply:i % 5 === 0, ...(kind === undefined ? {} : {mailKind:kind})}, f.home);
+    }
+  });
+  return {...f, closed, restore() {
+    if (saved === undefined) delete process.env.KADAN_USER_NAMES;else process.env.KADAN_USER_NAMES = saved;
+  }};
+}
+
+test('mailKind 노출·거름과 사람 별칭 통합 조회가 SQL과 기존 화면에서 같다', () => {
+  const f = kindFixture();
+  try {
+    const snapshot = f.snapshot(), cases = ['mailKind=report', 'mailKind=request', 'mailKind=decision',
+      'mailKind=', 'mailKind=%20', 'mailKind=none', 'mailKind=1', 'mailKind=true', "mailKind=' OR 1=1 --",
+      'mailKind=report&mailPage=2', 'mailKind=report&mailPage=999', 'mailKind=report&hideWatch=1',
+      'mailKind=report&mailQ=beta', 'mailKind=request&mailQ=종류', 'mailRole=@user&mailQ=beta',
+      'mailRole=@user&mailView=received&mailKind=report'];
+    for (const role of [...humans, 'fixture-0'])
+      for (const view of ['all', 'received', 'sent', 'to-reply', 'waiting'])
+        cases.push(`mailRole=${encodeURIComponent(role)}&mailView=${view}`);
+    for (const query of cases) assert.deepEqual(content(f.read(urlOf(query))),
+      content(dashboardData(snapshot, urlOf(query))), query);
+    const reports = [], all = [];
+    for (let url = urlOf('mailKind=report'); ;) {
+      const page = f.read(url);reports.push(...page.items);if (!page.nextCursor) break;
+      url = urlOf('mailKind=report');url.searchParams.set('mailCursor', page.nextCursor);
+    }
+    const expected = Array.from({length:140}, (_, i) => i).filter(i => kindOf(i) === 'report');
+    assert.equal(reports.length, expected.length);
+    assert.ok(reports.every(m => m.mailKind === 'report'));
+    for (let url = urlOf(); ;) {
+      const page = f.read(url);all.push(...page.items);if (!page.nextCursor) break;
+      url = urlOf();url.searchParams.set('mailCursor', page.nextCursor);
+    }
+    assert.ok(all.some(m => m.mailKind === null) && all.every(m => 'mailKind' in m));
+    for (const query of ['mailKind=none', 'mailKind=1', 'mailKind=true', "mailKind=' OR 1=1 --"])
+      assert.equal(f.read(urlOf(query)).total, 0, query);
+    const body = new URL('http://local/api/dashboard/mail-body?id=kind-1');
+    assert.equal(f.read(body).mail.mailKind, 'report');
+    assert.deepEqual(content(f.read(body)), content(dashboardData(snapshot, body)));
+    for (const role of humans) {
+      const page = f.read(urlOf(`mailRole=${encodeURIComponent(role)}&mailView=received`));
+      assert.equal(page.total, 70, role);
+      assert.ok(page.items.every(m => humans.includes(m.currentRecipient || m.role)), role);
+    }
+    const combo = f.read(urlOf('mailRole=@user&mailView=received&mailKind=report'));
+    assert.equal(combo.total, expected.filter(i => i % 2 === 0).length);
+    assert.equal(f.read(urlOf('mailRole=fixture-0&mailView=received')).items
+      .some(m => humans.includes(m.currentRecipient || m.role)), false);
+    const changed = urlOf('mailKind=request');
+    changed.searchParams.set('mailCursor', f.read(urlOf('mailKind=report')).nextCursor);
+    const reset = f.read(changed);assert.equal(reset.cursorReset, true);assert.equal(reset.page, 1);
+  } finally {f.restore();}
+});
+
+test('종류 거름 단독 조회는 본문 파일을 열지 않고 선택한 한 쪽만 해석한다', () => {
+  const f = kindFixture();
+  try {
+    f.read(urlOf('mailKind=report'));
+    const parse = JSON.parse, read = fs.readFileSync;
+    let decoded = 0, bodies = 0;
+    JSON.parse = function(value, ...rest) {
+      if (typeof value === 'string' && /"mailId":"(kind|mail)-/.test(value)) decoded++;
+      return parse(value, ...rest);
+    };
+    fs.readFileSync = function(file, ...rest) {
+      if (String(file).includes('/mail/')) bodies++;
+      return read.call(this, file, ...rest);
+    };
+    let page;
+    try {page = f.read(urlOf('mailKind=report'));} finally {JSON.parse = parse;fs.readFileSync = read;}
+    assert.equal(page.items.length, 50);
+    assert.equal(bodies, 0);
+    assert.ok(decoded <= 52, `선택한 50건과 끝 지문만 읽어야 한다: ${decoded}`);
+    console.log(`# mailKind=report 단독: total=${page.total} decoded=${decoded} bodies=${bodies}`);
+  } finally {f.restore();}
+});
+
+test('실물 HTTP 우편 목록이 mailKind·종류 거름·사람 별칭을 싣는다(운영 8790 아님)', async () => {
+  const f = kindFixture();
+  const server = createWallServer(() => {throw new Error('전체 수집 금지');}, {home:f.home, loadMail:f.read});
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const {port, address} = server.address();
+    assert.equal(address, '127.0.0.1');assert.notEqual(port, 8790);assert.notEqual(port, f.closed);
+    const get = async query => {
+      const response = await fetch(`http://127.0.0.1:${port}/api/dashboard/mail?${query}`);
+      assert.equal(response.status, 200);return response.json();
+    };
+    const report = await get('mailKind=report');
+    assert.ok(report.items.length > 0 && report.items.every(m => m.mailKind === 'report'));
+    const human = await get('mailRole=%40user&mailView=received&mailKind=report');
+    assert.ok(human.items.every(m => humans.includes(m.currentRecipient || m.role) && m.mailKind === 'report'));
+    assert.ok(new Set(human.items.map(m => m.currentRecipient || m.role)).size > 1);
+    console.log(`# HTTP 127.0.0.1:${port} pid=${process.pid} report=${report.total} human=${human.total}`);
+  } finally {await new Promise(resolve => server.close(resolve));f.restore();}
+  assert.equal(server.listening, false);
 });

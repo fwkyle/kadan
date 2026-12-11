@@ -267,6 +267,7 @@ export function mailRow(m, identity) {
       "executionKey",
       "taskId",
       "completionTaskId",
+      "mailKind",
     ]),
     status: mailStatus(m),
     card: target.state === "resolved"
