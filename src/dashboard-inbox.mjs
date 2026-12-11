@@ -42,7 +42,11 @@ export function filterMail(letters,url,{bodyOf}={}){
   if(kind&&m.mailKind!==kind)return false;
   if(!mailMatchesCard(m,card)||!mailMatchesText(m,q,bodyOf))return false;
   const recipient=m.currentRecipient||m.role,sender=m.currentSender||m.by;
-  if(role&&(view==='received'||view==='to-reply'?!isRole(recipient):view==='sent'||view==='waiting'?!isRole(sender):!isRole(recipient)&&!isRole(sender)))return false;
+  if(role){
+   const matched=view==='received'||view==='to-reply'?isRole(recipient)
+    :view==='sent'||view==='waiting'?isRole(sender):isRole(recipient)||isRole(sender);
+   if(!matched)return false;
+  }
   if(['to-reply','waiting'].includes(view)&&m.replyStatus!=='waiting')return false;
   return (!reply||m.replyStatus===reply)&&(url.searchParams.get('mailUnread')==='previous'?isPreviousGenerationUnread(m):url.searchParams.get('mailUnread')!=='1'||isUnreadLetter(m))&&(url.searchParams.get('hideWatch')!=='1'||m.by!=='watch');
  });
@@ -51,7 +55,8 @@ const short=at=>Number.isFinite(Date.parse(at))?new Intl.DateTimeFormat('ko-KR',
 
 // 상세의 인박스는 기본으로 최근 몇 통만(거르기 양식 없이) 보이고 '모두 보기'로 전체·거르기로 바꾼다.
 // 2026-09-24 UX 검토: 업무 상세에서 편지 100통이 업무 내용보다 먼저 화면을 차지했다.
-const mailFilterKeys=['mailRole','mailView','mailReply','mailUnread','hideWatch','mailCard','mailQ','mailKind','mailPage'];
+const mailFilterKeys=['mailRole','mailView','mailReply','mailUnread','hideWatch','mailCard','mailQ','mailKind',
+ 'mailPage'];
 export function renderInbox(w,home,url=new URL('http://localhost'),{limit=null}={}){
  const letters=filterMail(w.letters,url);
  const full=!limit||url.searchParams.get('mailAll')==='1'||mailFilterKeys.some(key=>url.searchParams.has(key));

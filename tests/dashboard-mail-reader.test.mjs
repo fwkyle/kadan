@@ -152,6 +152,11 @@ function kindFixture() {
         role:toHuman ? human : ai, by:toHuman ? ai : human, preview:`종류 미리보기 ${i}`, digest:'body-a',
         expectReply:i % 5 === 0, ...(kind === undefined ? {} : {mailKind:kind})}, f.home);
     }
+    // 완료 사건이 만드는 자동 결과 통지(mailKind:'report')도 같은 SQL 거름에 잡혀야 한다.
+    appendLedger({kind:'send', mailId:'kind-order', role:'fixture-worker', by:'fixture-lead',
+      taskId:'kind-task', executionKey:'demo/kind-task', expectReply:true, preview:'발령'}, f.home);
+    appendLedger({kind:'done', role:'fixture-worker', taskId:'kind-task', executionKey:'demo/kind-task',
+      result:'ok'}, f.home);
   });
   return {...f, closed, restore() {
     if (saved === undefined) delete process.env.KADAN_USER_NAMES;else process.env.KADAN_USER_NAMES = saved;
@@ -177,8 +182,9 @@ test('mailKind 노출·거름과 사람 별칭 통합 조회가 SQL과 기존 �
       url = urlOf('mailKind=report');url.searchParams.set('mailCursor', page.nextCursor);
     }
     const expected = Array.from({length:140}, (_, i) => i).filter(i => kindOf(i) === 'report');
-    assert.equal(reports.length, expected.length);
+    assert.equal(reports.length, expected.length + 1);
     assert.ok(reports.every(m => m.mailKind === 'report'));
+    assert.equal(reports.filter(m => m.completionTaskId === 'kind-task').length, 1, '자동 결과 통지');
     for (let url = urlOf(); ;) {
       const page = f.read(url);all.push(...page.items);if (!page.nextCursor) break;
       url = urlOf();url.searchParams.set('mailCursor', page.nextCursor);
@@ -221,10 +227,35 @@ test('종류 거름 단독 조회는 본문 파일을 열지 않고 선택한 �
     let page;
     try {page = f.read(urlOf('mailKind=report'));} finally {JSON.parse = parse;fs.readFileSync = read;}
     assert.equal(page.items.length, 50);
-    assert.equal(bodies, 0);
+    // 미리보기 없는 자동 결과 통지 1통만 선택 쪽 미리보기용으로 본문을 연다(거름 자체는 본문을 열지 않음).
+    assert.equal(bodies, page.items.filter(m => m.completionTaskId === 'kind-task').length);
+    assert.ok(bodies <= 1);
+    assert.equal(page.total, Array.from({length:140}, (_, i) => kindOf(i)).filter(k => k === 'report').length + 1);
     assert.ok(decoded <= 52, `선택한 50건과 끝 지문만 읽어야 한다: ${decoded}`);
     console.log(`# mailKind=report 단독: total=${page.total} decoded=${decoded} bodies=${bodies}`);
   } finally {f.restore();}
+});
+
+test('종류·사람 별칭과 본문 검색을 함께 써도 본문 파일은 DB snapshot 밖에서 읽는다', () => {
+  const f = kindFixture();
+  const original = fs.readFileSync, prepare = DatabaseSync.prototype.prepare, databases = new Set();
+  let bodies = 0;
+  try {
+    f.read(urlOf());
+    DatabaseSync.prototype.prepare = function(sql) {databases.add(this);return prepare.call(this, sql);};
+    fs.readFileSync = function(file, ...rest) {
+      if (String(file).endsWith('/mail/body-a.txt')) {
+        bodies++;
+        for (const db of databases) if (db.isOpen) assert.equal(db.isTransaction, false, '본문 검색 때 열린 DB snapshot');
+      }
+      return original.call(this, file, ...rest);
+    };
+    for (const query of ['mailKind=report&mailQ=beta', 'mailRole=@user&mailQ=beta',
+      'mailRole=%40user&mailView=received&mailKind=report&mailQ=beta']) {
+      assert.ok(f.read(urlOf(query)).total > 0, query);
+    }
+  } finally {fs.readFileSync = original;DatabaseSync.prototype.prepare = prepare;f.restore();}
+  assert.ok(bodies > 0);
 });
 
 test('실물 HTTP 우편 목록이 mailKind·종류 거름·사람 별칭을 싣는다(운영 8790 아님)', async () => {
