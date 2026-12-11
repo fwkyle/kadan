@@ -41,7 +41,10 @@ import {strictSessions} from '../strict-sessions.mjs';
 
 export function cmdTree(_argv, flags = {}) {
   if (!flags.legacy) {
-    const snapshot=loadWallSnapshot();
+    // 요약(centerSummary)에 쓰는 것만 읽는다: 카드 본문·지문·설명 입력·결정·업무 흐름·자원·프로세스·대기 출력은 건너뛴다.
+    // 데이터가 10배면? 일회성 CLI라 기억이 없어 원장·카드·업무 사건 전체를 한 번 읽는다(사건 수에 비례, 2026-12-11 사본
+    // 31만 줄에서 SQLite 읽기가 대부분). 10배면 시간·메모리도 대략 10배라 근본 해법은 떠 있는 서버의 /api/cards 재사용이다.
+    const snapshot=loadWallSnapshot(null,{centerOnly:true});
     if (snapshot.centerError) die(snapshot.centerError);
     const c=snapshot.center;
     console.log(JSON.stringify(centerSummary(c),null,2)); return;
@@ -72,12 +75,13 @@ function dashboardStores(home) {
 }
 // 원장/카드/업무 버전을 나눠 바뀐 입력만 다시 읽는다. 사건 분류는 새 부분만 이어서 한다.
 // 생존 여부·자원·감시 프로세스는 원장에 없는 값이라 매번 새로 읽는다.
-function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots) {
+// centerOnly(`kadan tree`): 카드 상태 요약만 만든다. 한 번 쓰고 끝나는 프로세스라 기억 재사용 키(버전)를 읽지 않고,
+// 카드는 본문 없이 사건 행만(readRows) 읽으며, 설명 입력·결정·업무 흐름 입력은 읽지 않는다.
+function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, centerOnly) {
   const collectedAt = new Date();
   const home = ledgerHome();
-  let versions;
-  try { versions = dashboardDataVersions(home); }
-  catch { versions = {all: null, cards: null, works: null}; }
+  let versions = {all: null, cards: null, works: null};
+  if (!centerOnly) try { versions = dashboardDataVersions(home); } catch { /* 버전 없음: 이번 수집은 재사용하지 않는다 */ }
   const version = versions.all;
   const file = ledgerPath();
   let entries = [];
@@ -98,18 +102,23 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots) {
   }
 
   let cards=[],cardError=null,registeredWorks=null,workError=null;
-  const cardReader = summaryBodies ? 'summaryCards' : 'cards';
-  try {cards=wallCache.memo(cardReader, versions.cards, () => dashboardStores(home)[cardReader].read());}
+  const cardReader = summaryBodies || centerOnly ? 'summaryCards' : 'cards';
+  const readCards = () => centerOnly ? dashboardStores(home).summaryCards.readRows()
+    : dashboardStores(home)[cardReader].read();
+  try {cards=wallCache.memo(cardReader, versions.cards, readCards);}
   catch(error){cardError=error;}
   try {registeredWorks=wallCache.memo("works", versions.works, () => dashboardStores(home).works.read());}
   catch(error){workError=error;}
-  const briefInputs=readHumanBriefInputs(home,cards.map(c=>c.key));
   let operationsInputs=null,operationsInputsError=null,decisions=[],decisionError=null;
+  if (centerOnly) return {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,
+    version,file,entries,ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,briefInputs:null,
+    operationsInputs,operationsInputsError,decisions,decisionError};
+  const briefInputs=readHumanBriefInputs(home,cards.map(c=>c.key));
   try{decisions=new DecisionStore(home).list({dashboard:true});}catch(error){decisionError=error.message;}
   if(registeredWorks)try{
     operationsInputs=readOperationsFlowInputs(home,registeredWorks,{cards,ledgerState,decisions,decisionError});
   }catch(error){operationsInputsError=error.message;}
-  return {runtime,listOnly,summaryBodies,includeWaitSnapshots,collectedAt,home,versions,version,file,entries,
+  return {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,version,file,entries,
     ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
     operationsInputsError,decisions,decisionError};
 }
@@ -135,11 +144,12 @@ function tmuxServerMissing() {
 }
 
 function buildWallData(data) {
-  const {runtime,listOnly,summaryBodies,includeWaitSnapshots,collectedAt,home,versions,version,file,entries,
+  const {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,version,file,entries,
     ledgerLines,ledgerState,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
     operationsInputsError,decisions,decisionError}=data;
   const errors=[...data.errors];
-  const resourceSnapshot = listOnly ? {} : buildWallSnapshot({ collect: () => collectResources(spawnSync) });
+  const resourceSnapshot = listOnly || centerOnly ? {}
+    : buildWallSnapshot({ collect: () => collectResources(spawnSync) });
   let sessions = [];
   try {
     // 엄격 모드: 목록 조회 실패를 빈 목록(= 모두 죽음)으로 읽지 않고 모름으로 넘긴다. 실패하면 아래 runtimeKnown이 거짓이 되어
@@ -196,13 +206,13 @@ function buildWallData(data) {
     registeredWorkError:workError?.message??null,
     briefInputs,operationsInputs,operationsInputsError,decisions,decisionError,
     ...resourceSnapshot,
-    processes: listOnly ? null : processSnapshot(),
+    processes: listOnly || centerOnly ? null : processSnapshot(),
     entries,
     centerKey,
     // 업무 후속 판정에는 우편/흐름 등 더 넓은 입력이 필요하므로 기존 전체 버전을 유지한다.
     workModelKey: version && JSON.stringify([version, centerKey]),
     version: fs.existsSync(new URL("../../package.json", import.meta.url)) ? JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version : "",
-    mailbox: ledgerLines === null ? null : recentSends(entries),
+    mailbox: ledgerLines === null || centerOnly ? null : recentSends(entries),
     // 옛 HTML 카드 본문을 펼칠 때만 쓴다. 새 대시보드 API는 과거 첨부 파일을 읽지 않는다.
     get cardFiles() {
       cardFiles ??= ledgerLines === null ? {} : collectCardFiles(entries,
@@ -219,9 +229,10 @@ function buildWallData(data) {
 // 서버는 read만 DB snapshot으로 묶고 build·렌더는 닫힌 뒤 실행한다.
 // 10배 이력에서 원본 배열 보관은 여전히 늘지만 OS 조회와 상태 계산은 DB를 붙잡지 않는다.
 // includeWaitSnapshots: 대기 출력 꼬리를 tree에 붙일지. 기본은 옛 호출자와 같게 요약 본문 모드(대시보드 서버)만 끈다.
+// centerOnly: `kadan tree` 전용(위 readWallData 참고). 대기 출력 꼬리도 붙이지 않는다(요약에 없는 칸).
 export function createWallSnapshotLoader(runtime=null,
-  {listOnly=false,summaryBodies=false,includeWaitSnapshots=!summaryBodies}={}) {
-  return {read:()=>readWallData(runtime,listOnly,summaryBodies,includeWaitSnapshots),build:buildWallData};
+  {listOnly=false,summaryBodies=false,centerOnly=false,includeWaitSnapshots=!summaryBodies&&!centerOnly}={}) {
+  return {read:()=>readWallData(runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly),build:buildWallData};
 }
 export function loadWallSnapshot(runtime=null,options={}) {
   const loader=createWallSnapshotLoader(runtime,options);
