@@ -335,26 +335,46 @@ test('roles 판독기: 비동기 조회가 거절되면 기존과 같이 실패 
 // 실제 배선: 기본 세션 조회면 격리 tmux 소켓을 비동기(execFile)로 읽는다. tests/run.mjs가 만든 격리 소켓에서만 돈다.
 const isolatedSocket = process.env.KADAN_SOCKET && process.env.KADAN_SOCKET !== 'kadan'
   ? process.env.KADAN_SOCKET : null;
+// 시험마다 전용 tmux 소켓을 쓴다. tests/run.mjs의 KADAN_SOCKET은 병렬로 도는 시험 파일 전체가 같이 써서
+// 남의 세션이 목록에 섞였다(579파일 npm test, kadan-ctl-* 세션). 이름은 짧게 둔다(유닉스 소켓 경로 약 104자 한도).
+// 끝나면 이 전용 소켓의 서버만 끄고 환경 변수를 되돌린다(운영 소켓 kadan은 쓰지 않는다).
+async function withPrivateSocket(suffix, fn) {
+  const socket = `kr${process.pid}${suffix}`;
+  assert.notEqual(socket, 'kadan');
+  const saved = {socket: process.env.KADAN_SOCKET, lite: process.env.KADAN_LITE_SOCKET};
+  process.env.KADAN_SOCKET = socket;
+  process.env.KADAN_LITE_SOCKET = socket;
+  try {
+    return await fn(socket);
+  } finally {
+    spawnSync('tmux', ['-L', socket, 'kill-server']);
+    if (saved.socket === undefined) delete process.env.KADAN_SOCKET;
+    else process.env.KADAN_SOCKET = saved.socket;
+    if (saved.lite === undefined) delete process.env.KADAN_LITE_SOCKET;
+    else process.env.KADAN_LITE_SOCKET = saved.lite;
+  }
+}
 test('createDashboardReaders 역할 창구: 격리 tmux 세션 목록을 비동기로 읽고, 서버 없음은 빈 목록이다',
-  {skip: isolatedSocket ? false : '격리 KADAN_SOCKET 없음(node tests/run.mjs로 실행)'}, async () => {
-    const home = makeDbHome();
-    const session = 'kadan-app-격리역할';
-    try {
-      const {loadRoles} = createDashboardReaders(home);
-      const pending = loadRoles();
-      assert.equal(typeof pending.then, 'function', '실제 OS 조회는 Promise로 기다린다');
-      const none = await pending;
-      assert.deepEqual([none.sessionsOk, none.live], [true, []], 'tmux 서버 없음은 세션 없음으로 확인된 것이다');
-      const made = spawnSync('tmux', ['-L', isolatedSocket, 'new-session', '-d', '-s', session, 'sleep 30']);
-      assert.equal(made.status, 0, String(made.stderr));
-      const out = await loadRoles();
-      assert.equal(out.sessionsOk, true);
-      assert.deepEqual(out.live.map(r => r.session), [session]);
-    } finally {
-      spawnSync('tmux', ['-L', isolatedSocket, 'kill-session', '-t', `=${session}`]);
-      fs.rmSync(home, {recursive: true, force: true});
-    }
-  });
+  {skip: isolatedSocket ? false : '격리 KADAN_SOCKET 없음(node tests/run.mjs로 실행)'}, () => withPrivateSocket('a',
+    async socket => {
+      const home = makeDbHome();
+      const session = 'kadan-app-격리역할';
+      try {
+        const {loadRoles} = createDashboardReaders(home);
+        const pending = loadRoles();
+        assert.equal(typeof pending.then, 'function', '실제 OS 조회는 Promise로 기다린다');
+        const none = await pending;
+        assert.deepEqual([none.sessionsOk, none.live], [true, []], 'tmux 서버 없음은 세션 없음으로 확인된 것이다');
+        const made = spawnSync('tmux', ['-L', socket, 'new-session', '-d', '-s', session, 'sleep 30']);
+        assert.equal(made.status, 0, String(made.stderr));
+        const out = await loadRoles();
+        assert.equal(out.sessionsOk, true);
+        assert.deepEqual(out.live.map(r => r.session), [session]);
+      } finally {
+        spawnSync('tmux', ['-L', socket, 'kill-session', '-t', `=${session}`]);
+        fs.rmSync(home, {recursive: true, force: true});
+      }
+    }));
 
 // 1라운드 검수 2584bffe-3: 앞 요청이 비동기 세션 조회를 기다리는 동안 다음 요청이 같은 세션의 새 start를 반영해도
 // 앞 요청은 자기가 붙잡은 시작 기록으로 조립한다(PID 불일치 오판 금지).
@@ -422,7 +442,8 @@ test('roles 판독기: loadSleeping(sessionsResult)는 비동기 세션 결과�
   }
 });
 
-// 실제 배선(2584bffe-1): PATH 앞에 tmux 기록용 대리 실행 파일을 두고 tmux 호출을 센다. 첫 list-sessions만 250ms 늦춘다.
+// 실제 배선(2584bffe-1): PATH 앞에 tmux 기록용 대리 실행 파일을 두고 tmux 호출을 센다. 첫 list-sessions만 350ms 늦춘다.
+// 늦추기 시작할 때 표지 파일 delayed를 먼저 만든다(시험이 고정 대기 대신 이 표지를 기다린다).
 function tmuxShim() {
   const real = spawnSync('sh', ['-c', 'command -v tmux'], {encoding: 'utf8'}).stdout.trim();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-roles-shim-'));
@@ -430,14 +451,15 @@ function tmuxShim() {
   fs.writeFileSync(path.join(dir, 'tmux'), [
     '#!/bin/sh',
     `echo "$*" >> '${log}'`,
-    `case "$*" in *list-sessions*) if [ ! -e '${delayed}' ]; then : > '${delayed}'; sleep 0.25; fi;; esac`,
+    `case "$*" in *list-sessions*) if [ ! -e '${delayed}' ]; then : > '${delayed}'; sleep 0.35; fi;; esac`,
     `exec '${real}' "$@"`, ''].join('\n'), {mode: 0o755});
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : []);
   return {dir, real, calls};
 }
 
 test('createDashboardReaders 역할 창구: 잠든 역할이 있어도 동기 세션 조회 없이 비동기 결과를 쓰고, 겹친 요청은 1회 공유',
-  {skip: isolatedSocket ? false : '격리 KADAN_SOCKET 없음(node tests/run.mjs로 실행)'}, async () => {
+  {skip: isolatedSocket ? false : '격리 KADAN_SOCKET 없음(node tests/run.mjs로 실행)'},
+  () => withPrivateSocket('b', async () => {
     const home = makeDbHome();
     const shim = tmuxShim();
     const oldPath = process.env.PATH;
@@ -454,11 +476,16 @@ test('createDashboardReaders 역할 창구: 잠든 역할이 있어도 동기 �
         assert.deepEqual([a.sleeping.map(i => i.role), b.sleeping.map(i => i.role)], [['app-잠든역할'], ['app-잠든역할']]);
         const sessionsCalls = () => shim.calls().filter(line => line.includes('list-sessions')).length;
         assert.equal(sessionsCalls(), 1, '잠든 역할 조립이 동기 strictSessions를 다시 부르지 않고, 겹친 요청은 1회 공유');
-        // 역할 요청의 비동기 세션 조회를 250ms 늦춘 동안 같은 서버의 잠재움 목록은 막히지 않는다.
-        fs.rmSync(path.join(shim.dir, 'delayed'));
+        // 역할 요청의 비동기 세션 조회를 350ms 늦춘 동안 같은 서버의 잠재움 목록은 막히지 않는다.
+        const delayed = path.join(shim.dir, 'delayed');
+        fs.rmSync(delayed);
         let rolesDone = false;
         const roles = get(port, '/api/dashboard/roles?fresh').then(res => { rolesDone = true;return res; });
-        await new Promise(resolve => setTimeout(resolve, 50));
+        // 고정 대기 대신 역할 요청의 list-sessions가 늦추기에 들어간 표지를 기다린다(10ms 간격, 2초 상한).
+        for (let waited = 0; !fs.existsSync(delayed) && waited < 2000; waited += 10) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.ok(fs.existsSync(delayed), '역할 요청의 세션 조회가 늦추기에 들어갔다');
         const sleeping = await get(port, '/api/dashboard/sleeping?fresh');
         assert.equal(sleeping.status, 200);
         assert.equal(rolesDone, false, '역할 요청이 기다리는 동안 잠재움 목록이 먼저 끝난다');
@@ -472,7 +499,7 @@ test('createDashboardReaders 역할 창구: 잠든 역할이 있어도 동기 �
       fs.rmSync(shim.dir, {recursive: true, force: true});
       fs.rmSync(home, {recursive: true, force: true});
     }
-  });
+  }));
 
 // 1라운드 검수 628de87e-1: 프로세스 조회의 tmux도 운영 바닥 보호를 거친다(격리 홈 + 기본 소켓이면 거절).
 test('collectProcessesAsync: 격리 홈에서 소켓이 기본값이면 운영 tmux를 읽지 않고 KADAN_LIVE_FLOOR_DENIED로 막힌다', async () => {
