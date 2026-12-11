@@ -14,6 +14,8 @@ import {COMMANDS, LEGACY_ALIASES, WINDOW_NOTICE_COMMANDS} from '../src/cli.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {watchProcessName} from '../src/watch-system.mjs';
 import {WorkStore} from '../src/work-store.mjs';
+import {adoptCommand} from '../src/adopt.mjs';
+import {commandWords} from '../src/ai-identity.mjs';
 import {CONTEXT_CANDIDATE_LIMIT, REFRESH_USAGE, collectCandidateContextDocs, createRefreshCommand, freshSessionCommand,
   liveRefreshDeps, pickUnusedSuccessorRole, planRefresh, refreshCommandLine, resolveFrom, resolveLiveWatchHierarchy, resolveRefreshAs} from '../src/refresh-plan.mjs';
 import {asHome, asSettings} from './helpers/start-as-fixture.mjs';
@@ -338,6 +340,28 @@ test('[2ba5e991-1] 대화 지정 명령(take 출신)은 대화 낱말만 떼고 
   assert.equal(freshSessionCommand('cd /w && claude --model m-1'), null); // 대화 지정 낱말이 없으면 예전처럼 그대로 쓴다
 });
 
+test('[2ba5e991-1] take가 실제로 조립한 명령(권한 옵션 포함)도 대화 ID만 떼고 권한·모델 낱말은 그대로', () => {
+  const ID = 'conv-1234';
+  const codexArgs = ['-c', 'approval_policy="on-request"', '-c', 'sandbox_mode="workspace-write"',
+    '-c', 'sandbox_workspace_write.writable_roots=["/w/my repo"]', '-c', 'sandbox_workspace_write.network_access=false'];
+  const built = [
+    adoptCommand({harness: 'claude', id: ID, model: 'claude-t-opus', effort: 'high', permissionArgs: ['--permission-mode', 'plan']}),
+    adoptCommand({harness: 'codex', id: ID, model: 'gpt-t-sol', effort: 'high', permissionArgs: codexArgs}),
+    adoptCommand({harness: 'agy', id: ID, model: 'gem-t-high'}),
+    adoptCommand({harness: 'omo', id: ID, model: 'openai/gpt-t:high'}),
+  ];
+  for (const before of built) {
+    const fresh = freshSessionCommand(before);
+    assert.ok(fresh, `대화 지정을 찾아야 한다: ${before}`);
+    const words = commandWords(fresh.cmd);
+    assert.ok(!words.includes(ID), fresh.cmd);
+    const kept = commandWords(before).filter(word => !fresh.dropped.includes(word));
+    assert.deepEqual(words, kept, before);
+  }
+  assert.ok(commandWords(freshSessionCommand(built[0]).cmd).join(' ').includes('--permission-mode plan'));
+  assert.ok(commandWords(freshSessionCommand(built[1]).cmd).includes('sandbox_workspace_write.writable_roots=["/w/my repo"]'));
+});
+
 test('[2ba5e991-1] 기본 refresh: 미리보기에 뗀 낱말·새 명령을 보이고 begin에 그 명령을 넘긴다(--as면 --as 명령)', (t) => {
   t.after(() => { process.exitCode = 0; });
   const takeCmd = 'agy --conversation sample-conversation --model test-model';
@@ -395,15 +419,20 @@ test('[2ba5e991-5] 실제 업무 저장소: 인계 뒤 진행 갱신이 쌓여�
   const repoPath = tmp();
   const store = new WorkStore(home);
   store.create({key: 'r/w', title: '업무', goal: '결과', scope: '범위', acceptance: '조건', owner: '옛-감독', repoPath});
-  const t1 = new Date(Date.now() + 1000).toISOString();
-  appendLedger({kind: 'handover', phase: 'transferred', from: '옛-감독', to: SUPER, t: t1}, home);
+  // 검수자 재현 순서: 1) 업무 등록 2) 책임 인계 3) 진행 갱신. 인계 시각은 등록과 갱신 사이다.
+  const created = Date.parse(store.get('r/w').at);
+  const t1 = new Date(created + 1).toISOString();
+  const entries = [{kind: 'handover', phase: 'transferred', from: '옛-감독', to: SUPER, t: t1}];
+  while (Date.now() <= created + 5) { /* 갱신 시각이 인계 뒤가 되게 몇 ms 기다린다 */ }
   store.change('r/w', 'update', {progress: '인계 뒤 진행'}, {revision: 1, note: '진행 갱신'});
+  assert.ok(Date.parse(store.get('r/w').at) > Date.parse(t1));
+  const cards = [{key: 'r/a', status: 'assigned', path: '/cards/r/a/card.md'}];
+  const withRun = list => list.map(work => ({...work, executions: [{key: 'r/a'}]}));
+  const candidates = works => collectCandidateContextDocs({from: SUPER, works: withRun(works), cards, entries}).map(d => d.key);
+  assert.deepEqual(candidates(store.listLatest()), [], '이력을 뗀 조회는 인계를 놓친다(1라운드 결함 재현)');
   const works = liveRefreshDeps(home).works();
   assert.ok(Array.isArray(works[0].history), '업무 이력이 있어야 인계를 따라간다');
-  const cards = [{key: 'r/a', status: 'assigned', path: '/cards/r/a/card.md'}];
-  const entries = [{kind: 'handover', phase: 'transferred', from: '옛-감독', to: SUPER, t: t1}];
-  works[0].executions = [{key: 'r/a'}];
-  assert.deepEqual(collectCandidateContextDocs({from: SUPER, works, cards, entries}).map(d => d.key), ['r/a']);
+  assert.deepEqual(candidates(works), ['r/a']);
 });
 
 test('[21f9466a-3] 역할 이름: `-` 하나·앞뒤 하이픈은 선임·--to 모두 종료 2로 거절', () => {
@@ -454,4 +483,13 @@ test('[2ba5e991-6] CLI 저장 전환 중: 쓰는 조합에 --help를 붙이면 �
   }
   const blocked = runCli(box, ['refresh', 'accept', 'x']);
   assert.match(blocked.stderr, /저장 전환 중/);
+});
+
+test('[21f9466a-3] 실물 CLI: refresh - 는 강제 종료(1)가 아니라 사용법 오류(2)', () => {
+  const box = sandbox();
+  for (const args of [['-'], ['-감독-', '--source-ended']]) {
+    const run = runCli(box, ['refresh', ...args]);
+    assert.equal(run.status, 2, `${args.join(' ')}\n${run.stderr}`);
+    assert.match(run.stderr, /쓸 수 없는 선임 이름/);
+  }
 });

@@ -148,9 +148,9 @@ test('CLI: take가 정식 이름이고 promote·adopt는 옛 이름(창 안내�
 
 // 실물 CLI: 가짜 레포 폴더(sample-repo)·격리 홈·창 없음·Claude 대화 환경 없음. 모두 시작 전에 멈춰야 한다.
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
-function runCli(args, {settings = null} = {}) {
+function runCli(args, {settings = null, repoName = 'sample-repo'} = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-take-cli-')));
-  const repo = path.join(base, 'sample-repo');
+  const repo = path.join(base, repoName);
   fs.mkdirSync(repo);
   spawnSync('git', ['-C', repo, 'init', '-q']);
   const home = path.join(base, 'home');
@@ -219,4 +219,21 @@ test('[21f9466a-6] 이름·--parent·폴더 이름 경계: `-`·앞뒤 하이픈
   const spacedAttach = {action: 'attach', root: '/w/my repo', role: 'my repo-슈퍼감독', target: superStart('내-슈퍼')};
   usage(() => planTake({plan: spacedAttach}), /my repo-감독.*kadan take <이름>/);
   assert.equal(planTake({argv: ['정상-감독'], plan: spacedAttach}).role, '정상-감독');
+});
+
+test('[21f9466a-6·2ba5e991-2·2ba5e991-3] 실물 CLI: 이름 `-`·값 없는 --resume·--dry-run·빈칸 폴더는 take 문구로 종료 2', () => {
+  const model = ['--harness', 'claude', '--model', 'claude-t-opus'];
+  for (const [args, pattern, repoName] of [
+    [['take', '-', '--resume', 'abc', ...model], /쓸 수 없는 이름: -/],
+    [['take', '--resume', ...model], /--resume에는 대화 ID 하나/],
+    [['take', '--dry-run', '--resume', 'abc', ...model], /take에서 쓸 수 없는 옵션: --dry-run/],
+    [['take', '--resume', 'abc', ...model], /역할 이름\(my repo-슈퍼감독\)을 쓸 수 없다 — kadan take <이름>/, 'my repo'],
+  ]) {
+    const {run, letters, starts} = runCli(args, repoName ? {repoName} : {});
+    assert.equal(run.status, 2, `${args.join(' ')}\n${run.stderr}`);
+    assert.match(run.stderr, pattern, args.join(' '));
+    assert.doesNotMatch(run.stderr, /kadan promote/);
+    assert.equal(letters.length, 0);
+    assert.deepEqual(starts, []);
+  }
 });
