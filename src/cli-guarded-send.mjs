@@ -253,7 +253,9 @@ export function guardedSend({
     const attempted = composed.metadata.status === "applied" && composed.metadata.instructionsMode === "full";
     if (attempted) {
       try {
-        record({kind: "send-failed", role, session, keyDelivery: error.delivery, floor: selectedFloor.name,
+        // 보류 이유는 구조화된 오류 코드만 남긴다(원인 집계용, 2026-12-11). 자유 문장(message)은 넣지 않는다.
+        const reason = typeof error?.code === "string" && error.code ? {reason: error.code} : {};
+        record({kind: "send-failed", role, session, keyDelivery: error.delivery, ...reason, floor: selectedFloor.name,
           instructions: {mode: "full", reason: composed.metadata.instructionsReason, profile: composed.metadata.profile,
             templateDigest: composed.metadata.templateDigest, generation: composed.metadata.generation}});
       } catch { /* 원래 오류를 던진다 */ }

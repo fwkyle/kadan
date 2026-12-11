@@ -265,6 +265,20 @@ test('19 소비자 감사: send-failed는 우편함·발령·중복 방지·메�
   assert.equal(findMailBySourceKeyAny(t.h, 'x'), null);
 });
 
+test('19b send-failed는 구조화된 오류 코드가 있을 때만 reason에 남기고 오류 문장은 넣지 않는다', () => {
+  const t = throwingFixture();
+  const coded = {name: 'fake', alive: () => true, pid: () => '100', send: () => {
+    const e = new Error('전송 보류: 사람이 이 창에서 최근 입력함'); e.code = 'KADAN_HUMAN_ACTIVE'; e.delivery = 'not-sent'; throw e; }};
+  assert.throws(() => t.send({floor: coded}), e => e.code === 'KADAN_HUMAN_ACTIVE');
+  t.state.fail = 'unknown';
+  assert.throws(() => t.send(), e => e.delivery === 'unknown' && e.code === undefined);
+  const [withCode, withoutCode] = readLedger(t.h).filter(e => e.kind === 'send-failed');
+  assert.equal(withCode.reason, 'KADAN_HUMAN_ACTIVE');
+  assert.equal(withCode.keyDelivery, 'not-sent');
+  assert.ok(!JSON.stringify(withCode).includes('최근 입력함'), '오류 문장은 남기지 않는다');
+  assert.equal(Object.hasOwn(withoutCode, 'reason'), false, '코드가 없으면 칸을 만들지 않는다');
+});
+
 const RESUME_KINDS = {restartOf: {restartOf: 'x', panePid: '200'}, resume: {conversationMode: 'resume', panePid: '200'},
   inheritMail: {inheritMail: true, panePid: '200'}, restoredFrom: {restoredFrom: 'x', panePid: '200'}, secretaryResumeSource: {secretaryResumeSource: 'x', panePid: '200'}};
 const generationOfRole = (entries, role) => { const g = createMailGenerations(); entries.forEach((e, i) => g.apply(e, i)); return g.generationOf(role); };

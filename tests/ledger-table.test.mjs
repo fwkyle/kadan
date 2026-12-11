@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {renderActivity} from '../src/decision-wall.mjs';
-import {renderLedgerTable,isIncident,filterLedgerRows} from '../src/ledger-table.mjs';
+import {renderLedgerTable,isIncident,filterLedgerRows,eventSummary} from '../src/ledger-table.mjs';
 import {renderLogEntry} from '../src/cli.mjs';
 
 const decode=s=>s.replaceAll('&quot;','"').replaceAll('&#39;',"'").replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
@@ -81,4 +81,12 @@ test('send-failed 기록은 전송 실패로 보이고 사고만 거르기에 �
  assert.match(renderLedgerTable([failed]),/전송 실패/);
  assert.equal(isIncident(failed),true);assert.equal(isIncident(ok),false);
  assert.deepEqual(filterLedgerRows([failed,ok],{kind:'incident'}),[failed]);
+});
+
+test('send-failed 보류 코드(reason)는 내용 칸에 보이고 사고 판정은 그대로다',()=>{
+ const held={kind:'send-failed',t:'2026-12-11T03:53:59Z',by:'사람',role:'recipient',keyDelivery:'not-sent',reason:'KADAN_HUMAN_ACTIVE'};
+ assert.equal(eventSummary(held),'KADAN_HUMAN_ACTIVE');
+ assert.match(renderLedgerTable([held]),/<td title="KADAN_HUMAN_ACTIVE">KADAN_HUMAN_ACTIVE<\/td>/);
+ assert.equal(isIncident(held),true);
+ assert.deepEqual(filterLedgerRows([held],{kind:'incident'}),[held]);
 });
