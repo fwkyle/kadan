@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.mjs';
+import {createDatabase, writeStorageMarker, appendStream, storagePath, databaseIdentity} from '../src/storage.mjs';
+import {DatabaseSync} from 'node:sqlite';
 import {appendLedger} from '../src/ledger.mjs';
 import {readLedgerIncremental} from '../src/ledger-incremental.mjs';
 import {createWallServer} from '../src/wall.mjs';
@@ -466,18 +467,164 @@ test('[C4] 원장이 10배여도 변화 없는 조회의 셈은 같고, 역할�
   assert.deepEqual([b.stats.scanned, b.stats.mail, b.stats.ledger], [0, 0, 0]);
 });
 
-// 10분 안전망이 다시 하는 것은 "받은 원장 배열을 처음부터 다시 훑기"와 우편 상태 만들기다(2라운드 F5).
-// 여기서 세는 full·ledger는 원장 판독기를 부른 횟수다. 대시보드 서버의 판독기는 증분(readLedgerIncremental)이라
-// 그 안에서 SQLite를 처음부터 다시 읽지 않고, 기억한 대화 파일 경로도 버리지 않는다(경로는 요청마다 다시 확인한다 — C7).
-test('[C8-2] 10분 안전망이 지나면 원장 배열 전체를 다시 훑고 우편 상태를 1번 만든다 — 증분 판독기·경로 기억은 이어 쓴다', () => {
+// 2026-12-11(작업 kadan/work-sidebar-latency): 10분 안전망을 뺐다. 원장 배열은 사건 추가·저장소 파일 교체로만 바뀌고
+// 둘 다 사건 번호·파일 식별값으로 잡으므로, 그대로면 시간이 지나도 다시 훑지도 우편 상태를 다시 만들지도 않는다.
+test('[C8-2] 사건 번호·파일이 그대로면 10분·하루가 지나도 다시 훑지 않고, 저장소 파일이 바뀌면 전체를 다시 훑는다', () => {
   const w = world();
   nap(w, 'app-작업자');
+  kept(w, 'k-1', 'app-작업자', 3);
   w.measure();
+  const zero = m => [m.stats.full, m.stats.ledger, m.stats.mail, m.stats.scanned];
   w.state.now += 10 * 60_000;
-  const full = w.measure();
-  assert.deepEqual([full.stats.full, full.stats.ledger, full.stats.mail, full.stats.scanned], [1, 1, 1, 2]);
-  assert.deepEqual([full.calls.exists, full.calls.globs], [1, 0], '기억한 경로를 그대로 쓴다(글롭으로 다시 찾지 않는다)');
-  assert.deepEqual([w.measure().stats.full, w.measure().stats.scanned], [0, 0]);
+  assert.deepEqual(zero(w.measure()), [0, 0, 0, 0]);
+  w.state.now += 24 * 3_600_000;
+  const day = w.measure();
+  assert.deepEqual(zero(day), [0, 0, 0, 0]);
+  assert.equal(day.value.sleeping[0].unreadMail, 1);
+  // 파일 교체(새 식별값): 쓰기 연결로 WAL을 비운 뒤 옮기고 사본을 제자리에 둔다.
+  const file = storagePath(w.home), db = new DatabaseSync(file);
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close();
+  fs.renameSync(file, path.join(w.home, 'previous.sqlite'));
+  fs.copyFileSync(path.join(w.home, 'previous.sqlite'), file);
+  const replaced = w.measure();
+  assert.deepEqual([replaced.stats.full, replaced.stats.mail], [1, 1]);
+  assert.deepEqual(replaced.value.sleeping.map(i => [i.role, i.unreadMail]), [['app-작업자', 1]]);
+});
+
+// 같은 파일에 같은 끝 사건 번호인 채 다른 내용을 덮어쓴다(sqlite3 .restore와 같은 제자리 복원). 파일 식별값은 그대로다.
+function restoreInPlace(home, from) {
+  for (const dir of [home, from]) {
+    const db = new DatabaseSync(storagePath(dir));db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close();
+  }
+  const state = () => {
+    const db = new DatabaseSync(storagePath(home), {readOnly: true});
+    try { return [databaseIdentity(home), db.prepare('SELECT max(rowid) AS v FROM events').get().v]; }
+    finally { db.close(); }
+  };
+  const before = state();
+  fs.writeFileSync(storagePath(home), fs.readFileSync(storagePath(from)));
+  assert.deepEqual(state(), before, '파일 식별값·끝 사건 번호가 같은 제자리 복원이다');
+}
+
+// 2026-12-11 검수 exec-595b9e30 지적 1: 사건 번호·파일 식별값만 보면 제자리 복원을 놓친다. 끝 사건·원장 머리 줄 지문으로 바로 잡는다.
+test('[C8-3] 같은 파일·같은 끝 사건 번호로 제자리 복원하면 시간이 지나지 않아도 바로 다시 읽고, 손상이면 503이다', async () => {
+  const w = world();
+  nap(w, 'app-작업자');
+  const sleeping = (role, n) => home => {
+    appendLedger({kind: 'start', floor: 'tmux', role, session: `kadan-${role}`, panePid: 1, cmd: CLAUDE,
+      cwd: '/work/app-example', by: SUP, t: minute(0)}, home);
+    appendLedger({kind: 'stop', role, session: `kadan-${role}`, by: '사람', sleep: true, conversation: conv(n),
+      t: minute(1)}, home);
+  };
+  const copy = fill => { const home = makeHome();fill(home);return home; };
+  const server = await serve(w.home, {loadSleeping: w.read});
+  try {
+    const first = await server.call(`${TARGET}?fresh`);
+    assert.equal(first.status, 200);
+    assert.deepEqual(JSON.parse(first.text).sleeping.map(i => i.role), ['app-작업자']);
+    const quiet = w.measure();
+    assert.deepEqual([quiet.stats.full, quiet.stats.ledger], [0, 0], '바뀐 것이 없으면 다시 읽지 않는다');
+    // 정상 내용으로 바뀐 제자리 복원: 다른 역할이 잠든 원장. 시계를 넘기지 않아도 바로 새 값이다.
+    restoreInPlace(w.home, copy(sleeping('app-검수자', 2)));
+    w.files.add(storedFile(2));
+    const swapped = w.measure();
+    assert.deepEqual([swapped.stats.full, swapped.stats.ledger], [1, 1]);
+    assert.deepEqual(swapped.value.sleeping.map(i => i.role), ['app-검수자']);
+    // 끝 줄이 손상된 사본으로 제자리 복원: 판독기는 던지고 창구는 503이다.
+    restoreInPlace(w.home, copy(home => {
+      appendLedger({kind: 'start', floor: 'tmux', role: 'app-검수자', session: 'kadan-app-검수자', panePid: 1,
+        cmd: CLAUDE, cwd: '/work/app-example', by: SUP, t: minute(0)}, home);
+      appendStream(home, 'ledger.jsonl', {broken: true});
+    }));
+    assert.throws(() => w.read(), /원장 손상/);
+    const broken = await server.call(`${TARGET}?fresh`);
+    assert.equal(broken.status, 503);
+  } finally { server.close(); }
+});
+
+// 같은 원장을 처음부터 읽는 판독기의 우편 두 수. 우편 상태 기억을 이어 쓴 판독기와 같아야 한다.
+const coldCounts = home => createDashboardSleepingReader(home, {
+  listSessions: () => [], settings: () => settingsWith(), modelChoices: () => new Map(), readHierarchy: () => ({}),
+  statCwd: () => ({isDirectory: () => true}), exists: () => true, findPaths: () => [], homeDir: HOME_DIR,
+  now: () => T0 + 3_600_000})().sleeping.map(i => [i.role, i.unreadMail, i.waitingQuestions]);
+
+test('[C10] 우편과 무관한 사건만 붙으면 우편 상태를 다시 만들지 않고, 우편·답장·읽음·취소·인계·수명·처음 보는 사건은 바로 다시 센다', () => {
+  const w = world();
+  nap(w, 'app-작업자');
+  nap(w, 'app-검수자', {at: 2, n: 2});
+  kept(w, 'k-1', 'app-작업자', 5);
+  question(w, 'q-1', 'app-작업자', 6);
+  question(w, 'q-2', 'app-작업자', 7);
+  w.measure();
+  const step = (entry, mail) => {
+    appendLedger({by: 'watch', t: minute(20), ...entry}, w.home);
+    const m = w.measure();
+    const counts = m.value.sleeping.map(i => [i.role, i.unreadMail, i.waitingQuestions]);
+    assert.equal(m.stats.mail, mail, `${entry.kind}: 우편 상태 ${mail}번`);
+    assert.deepEqual(counts, coldCounts(w.home), `${entry.kind}: 처음부터 읽은 값과 같다`);
+    return counts;
+  };
+  // 무관한 종류: 우편 상태를 다시 만들지 않는다.
+  step({kind: 'watch-ai-call', role: 'app-작업자'}, 0);
+  step({kind: 'alert', role: 'app-작업자', level: 'warn'}, 0);
+  step({kind: 'plan', taskId: 'card-9', board: '판', title: '계획'}, 0);
+  step({kind: 'hierarchy-loaded', path: TABLE_FILE}, 0);
+  // 우편 관련 종류: 바로 다시 세고 값이 바뀐다.
+  assert.deepEqual(step({kind: 'send', transport: 'mailbox', mailId: 'k-2', role: 'app-작업자', by: SUP}, 1)[1],
+    ['app-작업자', 2, 2]);
+  assert.deepEqual(step({kind: 'mail-read', mailId: 'k-1', role: 'app-작업자', by: 'app-작업자'}, 1)[1],
+    ['app-작업자', 1, 2]);
+  const answer = {kind: 'send', mailId: 'a-1', role: SUP, by: 'app-작업자', replyTo: 'q-1', replyFinal: true};
+  assert.deepEqual(step(answer, 1)[1], ['app-작업자', 1, 1]);
+  assert.deepEqual(step({kind: 'mail-cancel', mailId: 'q-2', role: 'app-작업자', by: SUP}, 1)[1], ['app-작업자', 1, 0]);
+  question(w, 'q-3', 'app-작업자', 21);
+  w.measure();
+  const moved = step({kind: 'handover', phase: 'transferred', from: 'app-작업자', to: 'app-검수자', handoverId: 'h-1'}, 1);
+  assert.deepEqual(moved, [['app-검수자', 1, 1], ['app-작업자', 0, 0]]);
+  step({kind: 'done', role: 'app-검수자', taskId: 'card-9', result: 'ok'}, 1);
+  step({kind: 'watch-mail-reminder', action: 'result', delivery: 'sent', mailId: 'k-2', role: 'app-검수자'}, 1);
+  step({kind: 'note', text: '처음 보는 종류는 다시 센다'}, 1);
+  step({kind: 'start', floor: 'tmux', role: 'app-새', session: 'kadan-app-새', panePid: 1, cmd: CLAUDE,
+    cwd: '/work/app-example', by: SUP}, 1);
+  // 잠든 역할이 모두 깨면 우편 상태를 들지 않고, 다시 잠들면(수명 사건) 처음부터 센다.
+  step({kind: 'start', floor: 'tmux', role: 'app-검수자', session: 'kadan-app-검수자', panePid: 2, cmd: CLAUDE,
+    cwd: '/work/app-example', by: SUP}, 1);
+});
+
+test('[C11] 관계표 파일은 지문이 같으면 다시 읽지 않고, 고치면(같은 크기 포함) 바로 새 parent·children을 낸다', t => {
+  const home = makeHome();
+  const file = path.join(home, 'hierarchy.json');
+  const write = (value, bump) => {
+    fs.writeFileSync(file, JSON.stringify(value));
+    if (bump) fs.utimesSync(file, new Date(T0 + bump), new Date(T0 + bump));
+  };
+  write({'app-감독': '@user', 'app-팀장': '@user', 'app-작업자': 'app-감독'});
+  appendLedger({kind: 'hierarchy-loaded', path: file, by: 'watch', t: minute(0)}, home);
+  appendLedger({kind: 'start', floor: 'tmux', role: 'app-작업자', session: 'kadan-app-작업자', panePid: 1, cmd: 'bash',
+    cwd: home, by: SUP, t: minute(1)}, home);
+  appendLedger({kind: 'stop', role: 'app-작업자', session: 'kadan-app-작업자', by: '사람', sleep: true,
+    conversation: conv(1), t: minute(2)}, home);
+  let reads = 0;
+  const original = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (target, ...rest) => {
+    if (String(target) === file) reads++;
+    return original(target, ...rest);
+  });
+  const read = createDashboardSleepingReader(home, {listSessions: () => [], now: () => T0 + 3_600_000});
+  const parent = () => read().sleeping[0].parent;
+  assert.equal(parent(), 'app-감독');
+  assert.equal(parent(), 'app-감독');
+  assert.equal(reads, 1, '지문이 같으면 다시 읽지 않는다');
+  assert.equal(read.info().hierarchy, 2, '요청마다 관계표 확인은 한다');
+  // 같은 크기(감독↔팀장은 UTF-8 바이트 수가 같다)로 고쳐도 수정 시각이 바뀌면 새 값이다.
+  write({'app-감독': '@user', 'app-팀장': '@user', 'app-작업자': 'app-팀장'}, 5_000);
+  assert.equal(parent(), 'app-팀장');
+  assert.equal(reads, 2);
+  // 못 읽으면 기억하지 않는다: 그동안 null이고, 고치면 바로 다시 읽는다.
+  fs.writeFileSync(file, '{망가짐');
+  assert.deepEqual([parent(), read().sleeping[0].children], [null, {total: null, live: null, sleeping: null}]);
+  write({'app-감독': '@user', 'app-작업자': 'app-감독', 'app-하위': 'app-작업자'}, 10_000);
+  assert.deepEqual([parent(), read().sleeping[0].children], ['app-감독', {total: 1, live: 0, sleeping: 0}]);
 });
 
 test('[X1][X2][X4][X5][X6][X7] 재우면 나타나고, 깨우거나 종료로 바꾸거나 새로 시작하면 다음 조회부터 빠진다', () => {
