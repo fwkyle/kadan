@@ -1,0 +1,215 @@
+// 감독 교대 앞단(refresh-plan.mjs)과 인계 실행기 --as 지원. 레포·역할·모델 이름은 모두 가짜다.
+// 바닥·감시기·원장은 주입한 값만 쓴다(실제 세션·감시기·운영 홈을 읽지 않는다). 인계 본체(handover.mjs)는 부르지 않는다.
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {isSupervisorActor} from '../src/actors.mjs';
+import {readSettings} from '../src/runner-settings.mjs';
+import {createHandoverRunner, handoverStartArgs} from '../src/commands/handover.mjs';
+import {COMMANDS, LEGACY_ALIASES} from '../src/cli.mjs';
+import {CONTEXT_CANDIDATE_LIMIT, REFRESH_USAGE, collectCandidateContextDocs, createRefreshCommand, pickUnusedSuccessorRole,
+  planRefresh, resolveFrom, resolveLiveWatchHierarchy, resolveRefreshAs} from '../src/refresh-plan.mjs';
+import {asHome, asSettings} from './helpers/start-as-fixture.mjs';
+
+const refused = (fn, pattern) => assert.throws(fn, error => error.code === REFRESH_USAGE && error.exitCode === 2 && pattern.test(error.message));
+const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-refresh-')));
+const HOME = '/nonexistent-kadan-home';
+const ROOT = '/w/sample-repo';
+const fakeRoot = dir => (dir ? dir.replace(/\/sub$/, '') : null);
+const SUPER = 'sample-repo-슈퍼감독';
+const superStart = (role = SUPER, extra = {}) => ({kind: 'start', role, session: `kadan-${role}`, cwd: ROOT, roleProfile: 'super', cmd: 'claude --model m-1', panePid: 100, ...extra});
+
+// ---- 1. 선임 ----
+test('선임 자동: 이 레포의 살아 있는 슈퍼감독 하나(planSuper attach)', () => {
+  const r = resolveFrom({cwd: ROOT, home: HOME, entries: [superStart()], alive: s => s === `kadan-${SUPER}`, livePid: () => 100, rootOf: fakeRoot});
+  assert.deepEqual([r.from, r.roleProfile], [SUPER, 'super']);
+});
+
+test('선임 자동 실패 닫힘: 슈퍼감독 없음·여럿·충돌·기록 폴더 안', () => {
+  const base = {cwd: ROOT, home: HOME, livePid: () => 100, rootOf: fakeRoot};
+  refused(() => resolveFrom({...base, entries: [], alive: () => false}), /살아 있는 슈퍼감독이 없다/);
+  const two = [superStart('a-슈퍼'), superStart('b-슈퍼')];
+  refused(() => resolveFrom({...base, entries: two, alive: s => ['kadan-a-슈퍼', 'kadan-b-슈퍼'].includes(s)}), /2개 살아 있다.*a-슈퍼, b-슈퍼/);
+  refused(() => resolveFrom({...base, entries: [superStart(SUPER, {cwd: '/w/other'})], alive: s => s === `kadan-${SUPER}`}), /확인되지 않는다\(other-root\)/);
+  const home = tmp();
+  refused(() => resolveFrom({cwd: path.join(home, 'x'), home, entries: [], alive: () => false}), /카단 기록 폴더/);
+});
+
+test('선임 명시: 살아 있어야 하고(--source-ended 제외) start 기록이 있어야 한다', () => {
+  const entries = [superStart('윗-감독', {roleProfile: 'conductor'})];
+  refused(() => resolveFrom({argv: ['윗-감독'], entries, alive: () => false}), /살아 있지 않다.*--source-ended/);
+  assert.equal(resolveFrom({argv: ['윗-감독'], sourceEnded: true, home: tmp(), entries, alive: () => false}).roleProfile, 'conductor');
+  refused(() => resolveFrom({argv: ['없는-감독'], entries, alive: () => true}), /start 기록이 없다/);
+  refused(() => resolveFrom({argv: ['a', 'b']}), /하나만/);
+  refused(() => resolveFrom({argv: ['a b'], alive: () => true}), /쓸 수 없는 선임 이름/);
+});
+
+// ---- 2. 후임 이름 ----
+test('후임 자동: 끝 -N(2 이상)을 떼고 -2부터, 살아 있음·start 기록·관계표 줄·인계 기록을 건너뛴다', () => {
+  const pick = (from, extra = {}) => pickUnusedSuccessorRole({from, ...extra});
+  assert.equal(pick('sample-repo-감독'), 'sample-repo-감독-2');
+  assert.equal(pick('sample-repo-감독-2'), 'sample-repo-감독-3');
+  assert.equal(pick('sample-repo-감독-7'), 'sample-repo-감독-2');
+  assert.equal(pick('v-1'), 'v-1-2'); // -1은 세대 번호로 보지 않는다
+  assert.equal(pick('sample-repo-감독', {
+    alive: s => s === 'kadan-sample-repo-감독-2', entries: [{kind: 'start', role: 'sample-repo-감독-3'}],
+    table: {'sample-repo-감독-4': '@user'}, handovers: [{from: 'x', to: 'sample-repo-감독-5'}],
+  }), 'sample-repo-감독-6');
+});
+
+test('후임: 슈퍼감독 자리는 이름 꼴(…슈퍼감독-N)을 지키고, 명시 --to도 그 꼴이어야 한다', () => {
+  for (const from of [SUPER, `${SUPER}-2`, `${SUPER}-9`]) {
+    const to = pickUnusedSuccessorRole({from, roleProfile: 'super', entries: [{kind: 'start', role: `${SUPER}-2`}]});
+    assert.ok(isSupervisorActor(to) && to !== from, to);
+  }
+  assert.equal(pickUnusedSuccessorRole({from: SUPER, to: '새-슈퍼감독', roleProfile: 'super'}), '새-슈퍼감독');
+  refused(() => pickUnusedSuccessorRole({from: SUPER, to: '새-감독', roleProfile: 'super'}), /…슈퍼감독 또는 …슈퍼감독-숫자/);
+  refused(() => pickUnusedSuccessorRole({from: '총괄', roleProfile: 'super'}), /--to <후임>으로 직접/);
+  assert.equal(pickUnusedSuccessorRole({from: 'a', to: 'b'}), 'b');
+  refused(() => pickUnusedSuccessorRole({from: 'a', to: 'b c'}), /--to에는/);
+});
+
+// ---- 3. 관계표 ----
+function hierarchyFile(table = {[SUPER]: '@user', 'w-1': SUPER}) {
+  const file = path.join(tmp(), 'hierarchy.json');
+  fs.writeFileSync(file, JSON.stringify(table));
+  return file;
+}
+const loaded = (file, pid = 4242) => ({kind: 'hierarchy-loaded', path: file, pid, by: 'watch'});
+
+test('관계표: 살아 있는 감시기가 마지막으로 읽은 표이고 선임 줄이 있어야 한다', () => {
+  const file = hierarchyFile();
+  const ok = {from: SUPER, watchAlive: () => true, watchPids: () => [4242]};
+  const r = resolveLiveWatchHierarchy({...ok, entries: [loaded('/old.json', 1), loaded(file)]});
+  assert.deepEqual([r.path, r.pid, r.table['w-1']], [file, 4242, SUPER]);
+  refused(() => resolveLiveWatchHierarchy({...ok, entries: []}), /hierarchy-loaded\)이 없다/);
+  refused(() => resolveLiveWatchHierarchy({...ok, entries: [loaded('rel.json')]}), /절대경로가 아니다/);
+  refused(() => resolveLiveWatchHierarchy({...ok, entries: [loaded(file)], watchAlive: () => false}), /살아 있지 않다/);
+  refused(() => resolveLiveWatchHierarchy({...ok, entries: [loaded(file)], watchPids: () => [1]}), /감시기 프로세스가 아니다/);
+  refused(() => resolveLiveWatchHierarchy({...ok, entries: [loaded(file)], watchPids: () => { throw new Error('ps 실패'); }}), /ps 실패/);
+  refused(() => resolveLiveWatchHierarchy({...ok, entries: [loaded(file)], readFile: () => '{깨짐'}), /관계표를 읽지 못했다/);
+  refused(() => resolveLiveWatchHierarchy({...ok, from: '없는-역할', entries: [loaded(file)]}), /선임 없는-역할 줄이 없다/);
+});
+
+// ---- 4. --as ----
+const settings = () => readSettings(asHome(asSettings(), 'kadan-refresh-as-'));
+
+test('--as: start --as와 같은 문법·검사, --reason 필수, --reason 단독 거절', () => {
+  assert.equal(resolveRefreshAs({flags: {}}), null);
+  refused(() => resolveRefreshAs({flags: {reason: '이유'}}), /--reason은 --as와 함께만/);
+  refused(() => resolveRefreshAs({flags: {as: 'claude:claude-t-fable:high'}, roleProfile: 'super'}), /--reason <이유>가 꼭/);
+  refused(() => resolveRefreshAs({flags: {as: 'claude:claude-t-fable:high', reason: '  '}, roleProfile: 'super'}), /--reason/);
+  const r = resolveRefreshAs({flags: {as: 'claude:claude-t-fable:high', reason: ' 새 모델 '}, roleProfile: 'super', readSettings: settings});
+  assert.deepEqual([r.asSpec, r.reason, r.choice.model], ['claude:claude-t-fable:high', '새 모델', 'claude-t-fable']);
+  refused(() => resolveRefreshAs({flags: {as: 'claude:claude-t-fable:high,codex:gpt-t-sol', reason: 'r'}, roleProfile: 'super', readSettings: settings}), /--as 거절.*쉼표/);
+  refused(() => resolveRefreshAs({flags: {as: 'codex:gpt-t-blocked:high', reason: 'r'}, roleProfile: 'super', readSettings: settings}), /정책으로 막은 모델/);
+  refused(() => resolveRefreshAs({flags: {as: 'claude:claude-t-fable:high', reason: 'r'}, roleProfile: undefined, readSettings: settings}), /--profile worker/);
+  refused(() => resolveRefreshAs({flags: {as: 'claude:claude-t-fable:high', reason: 'r'}, roleProfile: 'super', readSettings: () => null}), /설정이 없다/);
+});
+
+// ---- 5. 사람 확인 두 가지는 채우지 않는다 ----
+test('참고 문서 후보: 선임 업무의 미완료 카드·선임 카드만, 닫힌 카드 빼고 최대 5건', () => {
+  const card = (key, extra = {}) => ({key, title: key, status: 'assigned', path: `/cards/${key}/card.md`, ...extra});
+  const cards = [card('r/a'), card('r/b', {status: 'done'}), card('r/c'), ...Array.from({length: 6}, (_, i) => card(`r/m${i}`, {role: SUPER}))];
+  const works = [{key: 'r/w', owner: SUPER, status: 'open', executions: [{key: 'r/a'}, {key: 'r/b'}, {key: 'r/없음'}]},
+    {key: 'r/x', owner: '남', status: 'open', executions: [{key: 'r/c'}]}, {key: 'r/y', owner: SUPER, status: 'done', executions: [{key: 'r/c'}]}];
+  const docs = collectCandidateContextDocs({from: SUPER, works, cards});
+  assert.equal(docs.length, CONTEXT_CANDIDATE_LIMIT);
+  assert.deepEqual(docs.map(d => d.key), ['r/a', 'r/m0', 'r/m1', 'r/m2', 'r/m3']);
+  assert.equal(docs[0].why, '업무 r/w');
+});
+
+function deps(extra = {}) {
+  const file = hierarchyFile();
+  return {cwd: ROOT, home: tmp(), entries: [superStart(), loaded(file)], alive: s => s === `kadan-${SUPER}`, livePid: () => 100, rootOf: fakeRoot,
+    watchAlive: () => true, watchPids: () => [4242], readSettings: settings,
+    cards: () => [{key: 'r/a', status: 'assigned', role: SUPER, path: '/cards/r/a/card.md'}], openTasks: () => 3, ...extra, file};
+}
+
+test('--at-boundary·--context가 빠지면 인계하지 않고 미리보기만 — 후보가 있어도 문서를 고르지 않는다', () => {
+  const d = deps();
+  const r = planRefresh({flags: {as: 'claude:claude-t-fable:high', reason: '새 모델'}, commandName: 'refresh', deps: d});
+  assert.equal(r.ready, false);
+  assert.deepEqual(r.missing, ['--at-boundary', '--context']);
+  assert.equal(r.plan.context, undefined);
+  assert.deepEqual([r.plan.from, r.plan.to, r.plan.hierarchy.path, r.plan.openTasks], [SUPER, `${SUPER}-2`, d.file, 3]);
+  for (const text of [`선임: ${SUPER}`, `후임: ${SUPER}-2`, `관계표: ${d.file}`, 'claude · claude-t-fable · high', '미완료 카드: 3건',
+    '/cards/r/a/card.md', `kadan refresh '${SUPER}' --to '${SUPER}-2' --as 'claude:claude-t-fable:high' --reason '새 모델' --at-boundary --context <확인한`])
+    assert.ok(r.preview.includes(text), `${text}\n${r.preview}`);
+  // 이름은 넘겨받은 commandName을 쓴다(결정 전 이름 독립).
+  assert.match(planRefresh({flags: {'at-boundary': true}, commandName: 'renew', deps: deps()}).preview, /빠진 것: --context[\s\S]*kadan renew /);
+  const context = path.join(tmp(), 'context.md');
+  fs.writeFileSync(context, '# 승인');
+  assert.deepEqual(planRefresh({flags: {context}, deps: deps()}).missing, ['--at-boundary']);
+});
+
+test('둘 다 사람이 주면 ready — --context는 있는 절대 파일이어야 하고 --at-boundary는 값이 없어야 한다', () => {
+  const context = path.join(tmp(), 'context.md');
+  fs.writeFileSync(context, '# 승인');
+  const r = planRefresh({flags: {'at-boundary': true, context}, deps: deps()});
+  assert.equal(r.ready, true);
+  assert.equal(r.plan.context, context);
+  assert.equal(r.plan.as, null);
+  refused(() => planRefresh({flags: {'at-boundary': true, context: 'context.md'}, deps: deps()}), /있는 파일의 절대경로/);
+  refused(() => planRefresh({flags: {'at-boundary': true, context: path.join(tmp(), '없음.md')}, deps: deps()}), /있는 파일의 절대경로/);
+  refused(() => planRefresh({flags: {'at-boundary': 'yes', context}, deps: deps()}), /--at-boundary는 값 없는 옵션/);
+  refused(() => planRefresh({flags: {'source-ended': 'x'}, deps: deps()}), /--source-ended는 값 없는/);
+  for (const name of ['hierarchy', 'cmd', 'cwd', 'existing'])
+    refused(() => planRefresh({flags: {[name]: '/x'}, deps: deps()}), new RegExp(`쓸 수 없는 옵션: --${name}`));
+});
+
+// ---- 6. 명령 팩토리(CLI 미연결) ----
+test('createRefreshCommand: 미리보기면 종료 코드 2로 인계를 만들지 않고, ready면 정한 값으로 begin을 부른다', (t) => {
+  t.after(() => { process.exitCode = 0; });
+  const logs = [], calls = [];
+  const fakeRunner = opts => {
+    calls.push(['runner', opts]);
+    return {h: {begin: (from, options) => { calls.push(['begin', from, options]); return {id: 'h-1'}; }},
+      prepare: () => { throw new Error('수동 시험에서는 부르지 않는다'); }, status: id => ({id, phase: 'prepared'})};
+  };
+  const d = deps();
+  const command = createRefreshCommand({commandName: 'refresh', deps: () => d, createRunner: fakeRunner, log: line => logs.push(line),
+    handover: (argv, flags) => calls.push(['swap', argv, flags])});
+  command([], {});
+  assert.equal(process.exitCode, 2);
+  assert.equal(calls.length, 0);
+  assert.match(logs[0], /인계 시작 안 함/);
+  process.exitCode = 0;
+  const context = path.join(tmp(), 'context.md');
+  fs.writeFileSync(context, '# 승인');
+  command([], {manual: true, 'at-boundary': true, context, as: 'claude:claude-t-fable:high', reason: '새 모델'});
+  assert.deepEqual(calls[0], ['runner', {asSpec: 'claude:claude-t-fable:high', reason: '새 모델'}]);
+  assert.deepEqual(calls[1], ['begin', SUPER, {to: `${SUPER}-2`, hierarchy: d.file, context, atBoundary: true, sourceEnded: false}]);
+  assert.deepEqual(JSON.parse(logs.at(-1)), {id: 'h-1', phase: 'prepared'});
+  for (const sub of ['accept', 'finish', 'status', 'abort']) command([sub, 'id-1'], {});
+  assert.deepEqual(calls.slice(2).map(call => call[1][0]), ['accept', 'finish', 'status', 'abort']);
+  assert.throws(() => createRefreshCommand({}), /이름이 필요하다/);
+});
+
+test('이번 라운드에는 CLI에 교대 새 이름을 잇지 않는다(결정 ca85a4c9 대기)', () => {
+  for (const name of ['refresh', 'renew']) {
+    assert.equal(COMMANDS[name], undefined, name);
+    assert.equal(LEGACY_ALIASES[name], undefined, name);
+  }
+});
+
+// ---- createHandoverRunner --as ----
+test('handoverStartArgs: --as가 없으면 옛 인자와 글자까지 같고, 있으면 --cmd 대신 --as·--profile·--reason', () => {
+  assert.deepEqual(handoverStartArgs({role: 'r-2', command: 'claude --model m', roleProfile: 'super'}),
+    ['start', 'r-2', '--cmd', 'claude --model m', '--profile', 'super', '--reason', '인계: 선임 실행 명령 유지']);
+  assert.deepEqual(handoverStartArgs({role: 'r-2', command: 'claude --model m'}),
+    ['start', 'r-2', '--cmd', 'claude --model m', '--reason', '인계: 선임 실행 명령 유지']);
+  assert.deepEqual(handoverStartArgs({role: 'r-2', command: 'claude --model m', roleProfile: 'super', asSpec: 'claude:claude-t-fable:high', reason: '새 모델'}),
+    ['start', 'r-2', '--as', 'claude:claude-t-fable:high', '--profile', 'super', '--reason', '새 모델']);
+});
+
+test('createHandoverRunner: 인자 없으면 그대로 만들어지고, --as에 이유가 없으면 거절', () => {
+  assert.equal(typeof createHandoverRunner().h.begin, 'function');
+  assert.equal(typeof createHandoverRunner({}).h.begin, 'function');
+  assert.throws(() => createHandoverRunner({asSpec: 'claude:m'}), /--reason/);
+  assert.throws(() => createHandoverRunner({asSpec: ' ', reason: 'r'}), /실행기:모델/);
+  assert.equal(typeof createHandoverRunner({asSpec: 'claude:m', reason: 'r'}).h.begin, 'function');
+});
