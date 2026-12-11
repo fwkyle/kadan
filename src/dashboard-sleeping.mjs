@@ -5,22 +5,31 @@
 // 읽기만 한다. 원장에 아무것도 쓰지 않고, 재우기·깨우기의 판정과 출력을 바꾸지 않는다.
 // 본문에는 "지금"에 따라 변하는 칸이 없다(collectedAt만 예외이고 ETag에서 빠진다) — 같은 상태면 304가 난다.
 //
-// 데이터가 10배면? 요청 길은 원장 길이와 무관하다.
-//  - 바뀐 것이 없으면: 사건 번호 확인(SQL 1번)뿐이고 원장을 읽지도 훑지도 않는다.
+// 데이터가 10배면? 변화 없는 요청은 원장 길이와 무관하다. 원장 길이에 비례하는 것은 아래 "배열 복사"·"우편 상태"뿐이다.
+//  - 바뀐 것이 없으면: 사건 번호 확인과 지문 확인(기본키 조회 SQL 몇 번 — 끝 사건 1줄 + 원장 흐름 머리 줄)뿐이고
+//    원장을 읽지도 훑지도 않는다.
 //  - 감시 주기 줄만 붙었으면: 증분 읽기 1번 + 붙은 줄만 훑는다(우편 상태는 다시 만들지 않는다).
+//  - 우편 수와 무관한 줄(감시 AI 호출·경보·계획 등, MAIL_NEUTRAL)만 붙었으면: 붙은 줄만 훑고 우편 상태는 그대로 쓴다.
 //  - 그 밖의 줄이 붙었고 잠든 역할이 있으면: 우편 상태 1번(원장 길이에 비례 — 요청마다가 아니라 그 줄이 붙은 뒤 첫 요청에).
-//  - 처음·저장소 파일 교체·10분 안전망: 전체 훑기 1번.
-// 요청마다 하는 일(잠든 역할이 있을 때만): 실행 모델 설정 읽기 1번, 관계표 파일 읽기 1번, 세션 목록 조회 1번,
+//  - 증분 읽기가 새 원장 줄을 처음 반영할 때는 공용 판독기(ledger-incremental.mjs)가 기존 사건 참조를 새 배열에 복사한다
+//    (concat, 원장 길이에 비례하는 시간·임시 배열). 위 두 줄의 "붙은 줄만"은 훑기·우편 셈이고 이 복사는 남는다.
+//  - 처음·저장소 파일 교체·사건 번호 감소·지문 변화(같은 파일·같은 끝 번호로 다른 내용을 제자리에 덮어씀): 전체 훑기 1번.
+//    사건 번호와 지문이 그대로면 시간이 지나도 다시 훑지 않는다(2026-12-11: 10분 안전망을 뺐다).
+//  - 2026-12-11 사본(원장 19.6만 줄, 잠든 역할 2개) 실측: 무관한 줄 뒤 첫 요청 601ms→3ms(배열 복사 포함), 10분 뒤 88ms→1ms,
+//    우편 줄 뒤 첫 요청은 그대로 약 0.3초(우편 투영 1번 — 원장 배열마다 기억해 두 수가 함께 쓴다). 10배면 우편 줄 뒤 첫 요청이
+//    약 3초·투영 메모리도 약 10배, 무관한 줄 뒤 첫 요청은 배열 복사만큼(사본 3ms → 약 30ms) [추정], 변화 없는 요청은 그대로다.
+// 요청마다 하는 일(잠든 역할이 있을 때만): 실행 모델 설정 읽기 1번, 관계표 파일 확인 1번(지문이 같으면 다시 해석하지 않는다),
+// 세션 목록 조회 1번,
 // 잠든 역할의 실행기마다 모델 목록 1번, 역할마다 작업 폴더 확인 1번 + 대화 파일 확인 1번.
 // 대화 파일 확인은 찾은 경로를 기억해 그 경로만 다시 본다. 기억이 없거나 그 파일이 사라졌을 때만 글롭으로 다시 찾는다
 // (claude의 저장 틀은 `~/.claude/projects/*/<대화>.jsonl`이라 글롭 1번이 프로젝트 폴더 수만큼의 파일 확인이다).
 import fs from 'node:fs';
 import os from 'node:os';
+import {createHash} from 'node:crypto';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {ledgerBy} from './ledger.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
-import {DERIVED_MAX_AGE_MS} from './wall-snapshot-cache.mjs';
 import {LEDGER_STREAMS, WATCH_ROUTINE} from './dashboard-today.mjs';
 import {emptySleepScan, scanSleeping, sleepingRolesOf, answerWaitingLetters} from './sleeping-questions.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
@@ -35,6 +44,46 @@ const SESSION_PREFIX = 'kadan-';
 const byText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 // 대화 파일 찾기: "없음이 확정"일 때만 빈 배열이고, 권한 오류처럼 확인하지 못했으면 던진다.
 const findStrict = pattern => globPaths(pattern, {strict: true});
+
+// 안 읽은 보관 우편·답할 질문 수를 바꾸지 않는 사건 종류. 여기 없는 종류(처음 보는 종류 포함)·손상 줄은 다시 센다(실패 닫힘).
+// 우편 투영(mailbox-state.mjs projectLetters)이 읽는 종류는 send·mail-read·mail-cancel·handover(인계)·start/stop(세대)·
+// watch-mail-reminder(세대 면제)·done(완료 우편 검사)이고, 완료 우편 검사의 작업 주소는 그 done 앞의 줄만 본다.
+// 그래서 아래 종류가 붙어도 이미 있는 우편의 셈은 같다. 뒤에 우편 관련 줄이 붙으면 그때 전체를 다시 센다.
+const MAIL_NEUTRAL = new Set([...WATCH_ROUTINE,
+  'watch-ai-request', 'watch-ai-call', 'watch-ai-report', 'watch-ai-retired', 'watch-ai-context', 'watch-ai-delivery',
+  'alert', 'plan', 'hierarchy-loaded', 'autopilot-note', 'advice', 'runner-settings', 'account-copy', 'hierarchy-prune',
+  'compare-pick', 'progress-judgment', 'watch-judgment']);
+const mailNeutral = entry => MAIL_NEUTRAL.has(entry?.kind) && !entry.broken;
+
+// 제자리 복원(같은 파일·같은 끝 사건 번호인 채 다른 내용으로 덮어씀)을 잡는 지문: 끝 사건 1줄과 원장 흐름마다 머리 줄 1줄.
+// 모두 기본키 조회라 원장 길이와 무관하다. 사건 번호·파일 식별값만 보면 이 경우를 놓친다(2026-12-11 검수 exec-595b9e30 지적 1).
+// heads는 따로 돌려준다: 사건이 붙은 조회에서 원장 흐름 사건이 안 붙었는데 머리 줄이 바뀌었으면 그것도 제자리 덮어쓰기다.
+function ledgerPrint(db, rowid) {
+  const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const last = rowid ? db.prepare('SELECT stream,seq,payload FROM events WHERE rowid=?').get(rowid) : null;
+  const head = db.prepare('SELECT seq,payload FROM heads WHERE stream=?');
+  const heads = [...LEDGER_STREAMS].map(stream => {
+    const row = head.get(stream);
+    return row ? [stream, row.seq, row.payload] : [stream];
+  });
+  return {last: sha(last ? [last.stream, last.seq, last.payload] : null), heads: sha(heads)};
+}
+const samePrint = (a, b) => a?.last === b?.last && a?.heads === b?.heads;
+
+// 관계표 파일은 감시기가 가끔 다시 쓴다. 파일 지문(장치·inode·크기·수정·변경 시각)이 같으면 앞서 해석한 표를 그대로 쓴다.
+// 실패는 기억하지 않는다(다음 요청이 다시 읽는다). 판독기마다 하나다.
+function cachedHierarchyReader() {
+  let memo = null;
+  return file => {
+    const stat = fs.statSync(file);
+    const signature = [file, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+    if (memo?.signature === signature) return memo.value;
+    memo = null;
+    const value = Object.fromEntries(parseHierarchy(JSON.parse(fs.readFileSync(file, 'utf8'))));
+    memo = {signature, value};
+    return value;
+  };
+}
 
 // 그 역할에 기록된 로티 탭과 정리 결과(재우기 응답의 tab과 같은 칸). 탭 기록이 없던 역할이면 null.
 export function sleepTabOf(entry) {
@@ -97,7 +146,7 @@ export function createDashboardSleepingReader(home, {
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
   settings = () => readSettings(home),
   modelChoices = (value, runner) => runnerChoices(value, runner),
-  readHierarchy = file => Object.fromEntries(parseHierarchy(JSON.parse(fs.readFileSync(file, 'utf8')))),
+  readHierarchy = cachedHierarchyReader(),
   statCwd = defaultStatCwd, exists = fs.existsSync, findPaths = findStrict, homeDir = os.homedir(), now = Date.now,
 } = {}) {
   // base: 원장 배열과 그것을 읽은 사건 번호. scan: 그 배열을 어디까지 훑었는지와 훑어 얻은 값. 읽기에 실패하면 둘 다 버린다.
@@ -113,19 +162,21 @@ export function createDashboardSleepingReader(home, {
 
   // 반환: {next, full}. full이면 훑은 기억을 버리고 처음부터 다시 훑는다.
   function sync() {
-    const all = (identity, rowid) => {
+    const all = (identity, rowid, print = null) => {
       stats.full++;stats.ledger++;
-      return {next: {identity, rowid, fullAt: now(), entries: readEntries()}, full: true};
+      return {next: {identity, rowid, print, entries: readEntries()}, full: true};
     };
     if (storageMode(home) === 'none') return all('none', 0);
     return storageSnapshot(home, db => {
       const identity = databaseIdentity(home);
       stats.gate++;
       const rowid = db.prepare('SELECT max(rowid) AS v FROM events').get().v ?? 0;
-      const age = base ? now() - base.fullAt : 0;
+      const print = ledgerPrint(db, rowid);
       let out;
-      if (!base || base.identity !== identity || rowid < base.rowid || age < 0 || age >= DERIVED_MAX_AGE_MS) {
-        out = all(identity, rowid);
+      const rewritten = base && rowid === base.rowid && !samePrint(print, base.print);
+      if (!base || base.identity !== identity || rowid < base.rowid || rewritten) {
+        // 지문이 바뀐 제자리 복원은 원장 판독기도 끝 줄 지문으로 어긋남을 알아채 처음부터 다시 읽는다(ledger-incremental advance).
+        out = all(identity, rowid, print);
       } else if (rowid === base.rowid) out = {next: base, full: false};
       else {
         // 새 사건이 원장 흐름의 것일 때만 원장을 읽는다(카드·업무 사건만 붙었으면 읽지 않는다).
@@ -134,7 +185,9 @@ export function createDashboardSleepingReader(home, {
           stats.events++;
           if (LEDGER_STREAMS.has(row.stream)) touched = true;
         }
-        out = {next: {...base, rowid}, full: false};
+        // 원장 흐름 사건이 안 붙었는데 머리 줄이 바뀌었으면 제자리 덮어쓰기다: 원장 판독기가 어긋남을 확인하게 읽는다.
+        if (print.heads !== base.print?.heads) touched = true;
+        out = {next: {...base, rowid, print}, full: false};
         if (touched) { stats.ledger++;out.next.entries = readEntries(); }
       }
       if (databaseIdentity(home) !== identity) throw new Error('조회 중 저장소 파일 교체: 다시 읽어야 합니다');
@@ -168,7 +221,7 @@ export function createDashboardSleepingReader(home, {
       scan = {state: emptySleepScan(), length: 0, last: undefined, broken: false, hierarchyPath: null,
         sleepers: [], mail: null};
     }
-    let changed = !appended;
+    let changed = !appended, mailTouched = !appended;
     for (let i = scan.length; i < entries.length; i++) {
       const entry = entries[i];
       stats.scanned++;
@@ -180,14 +233,17 @@ export function createDashboardSleepingReader(home, {
       }
       // 감시기가 주기마다 남기는 줄만 붙었으면 우편도 수명도 바뀌지 않았다: 앞 값을 그대로 둔다.
       if (!WATCH_ROUTINE.has(entry?.kind)) changed = true;
+      if (!mailNeutral(entry)) mailTouched = true;
     }
     scanSleeping(entries, scan.state);
     scan.length = entries.length;scan.last = entries.at(-1);
     if (scan.broken) throw new Error('원장 손상: 손상된 줄이 있어 잠든 역할을 계산할 수 없습니다');
     if (!changed) return;
     scan.sleepers = sleepingRolesOf(scan.state).map(({entry}) => entry);
-    // 잠든 역할이 없으면 우편 상태를 만들지 않는다.
-    scan.mail = scan.sleepers.length ? mailCounts(entries) : null;
+    // 잠든 역할이 없으면 우편 상태를 만들지 않는다. 우편과 무관한 줄만 붙었으면 앞 값을 그대로 쓴다
+    // (셈은 모든 받는 역할 몫이라 새로 잠든 역할도 맞다. 앞 값이 없거나 실패(null)였으면 다시 센다).
+    if (!scan.sleepers.length) scan.mail = null;
+    else if (mailTouched || !scan.mail) scan.mail = mailCounts(entries);
   }
 
   // 대화 저장 파일이 남아 있는가. 확인할 수단이 없는 실행기(표에 stored 칸 없음)는 null.
