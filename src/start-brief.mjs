@@ -5,6 +5,9 @@ import { normalizeAiCommand, AI_HARNESS_NAMES } from "./ai-identity.mjs";
 import { startConversationCertainty } from "./conversation-ref.mjs";
 import { waitForSettled } from "./quickstart.mjs";
 import { readAgyComposer } from "./senior-agy-screen.mjs";
+import { humanIdleMsFor } from "./notification-guard.mjs";
+import { recordedPid, lastStartFor } from "./cli-basics.mjs";
+import { readSessionLatestLifecycle } from "./ledger.mjs";
 
 // kadan up이 비서에게 쓰던 본문 그대로다(quickstart.mjs에서 옮김).
 export const SECRETARY_BRIEF = "당신은 카단 비서입니다. 설치된 kadan-secretary 스킬을 읽고(/kadan-secretary), kadan status와 kadan tree로 현재 판을 확인한 뒤, 사용자에게 지금 무엇을 도울지 한 문장으로 물어보고 기다리세요. 사용자가 시키기 전에는 아무것도 발송하지 마세요.";
@@ -64,7 +67,8 @@ export function briefSkipReason({ reusing, roleProfile, noPrompt, cmd, known }) 
 // autopilot: 켜진 Autopilot 안내 본문(슈퍼감독일 때만 start가 준다). wanted(): 보내기 직전에 부르고 false면 안내를 붙이지 않는다(같은 켜짐·같은 역할에 이미 받음).
 // onSent(receipt)·onFailed(error): 붙여 보낸 결과를 한 번 부른다(전달 기록용, 던져도 start는 성공). onFailed는 보내기 오류를 그대로 받는다.
 export function briefStartedRole({ role, session, roleProfile, noPrompt, cmd, reusing, floor, send,
-  tries, intervalMs, sleep, known, isCurrent, autopilot, wanted, onSent, onFailed, log = console.log, warn = console.error } = {}) {
+  tries, intervalMs, sleep, known, isCurrent, autopilot, wanted, onSent, onFailed, log = console.log, warn = console.error,
+  now, retryBudgetMs, retryPollMs, maxSendRetries } = {}) {
   const skip = briefSkipReason({ reusing, roleProfile, noPrompt, cmd, known });
   if (skip) return `skipped:${skip}`;
   const skill = briefSkill(roleProfile);
@@ -86,17 +90,189 @@ export function briefStartedRole({ role, session, roleProfile, noPrompt, cmd, re
   }
   // 켜짐 안내는 아직 받지 않았을 때만 붙인다. 이미 받았거나 확인하지 못하면(원장 읽기 오류) 안내 없이 첫 안내만 보낸다(deliver로 채울 수 있다).
   let attach = autopilot;
-  if (attach && wanted) { try { if (!wanted()) attach = undefined; } catch (error) { attach = undefined; warn(`Autopilot 안내 확인 실패(${error.message}) — 첫 안내만 보냄`); } }
+  // 보류 뒤 다시 보낼 때도 이 확인을 다시 한다(그 사이 deliver가 채웠으면 붙이지 않는다).
+  const recheckWanted = () => {
+    if (!attach || !wanted) return;
+    try { if (!wanted()) attach = undefined; } catch (error) { attach = undefined; warn(`Autopilot 안내 확인 실패(${error.message}) — 첫 안내만 보냄`); }
+  };
+  recheckWanted();
   try {
-    const receipt = send({ role, session, message: briefMessage({ role, profile: roleProfile, autopilot: attach }), roleProfile });
+    const receipt = sendBriefWithHoldRetry({
+      session, floor, roleProfile, isCurrent, sleep, now, retryBudgetMs, retryPollMs, maxSendRetries, warn,
+      beforeRetry: recheckWanted,
+      send: () => send({ role, session, message: briefMessage({ role, profile: roleProfile, autopilot: attach }), roleProfile }),
+    });
     log(`첫 안내 전송됨: ${session} (${receipt.bytes}B, 우편ID ${receipt.mailId}) — 입력 접수·AI 실행 미확인`);
     if (attach && onSent) {
       try { onSent(receipt); log(`Autopilot 켜짐 안내 포함: ${role}`); } catch (error) { warn(`Autopilot 안내 전달 기록 실패(${error.message}) — kadan autopilot deliver로 다시 확인`); }
     }
     return "sent";
   } catch (error) {
-    warn(`첫 안내 못 보냄(${error.message}) — ${hint}`);
+    // onFailed는 마지막 실패 때 한 번만 부른다(보류 뒤 재시도 중간 실패는 여기까지 오지 않는다).
     if (attach && onFailed) { try { onFailed(error); } catch { /* 기록 실패여도 start는 성공이다(deliver로 채움) */ } }
+    if (error?.code === BRIEF_GENERATION_CHANGED) { warn("첫 안내 건너뜀 — 보류를 기다리는 동안 세대가 바뀜"); return "skipped:generation-changed"; }
+    if (error?.code === BRIEF_GENERATION_UNKNOWN) { warn("첫 안내 건너뜀 — 보류를 기다리는 동안 세대 확인 실패"); return "skipped:generation-unknown"; }
+    warn(`첫 안내 못 보냄(${error.message}) — ${hint}`);
     return "failed";
   }
+}
+
+// ---- 첫 안내가 '사람 최근 입력'(KADAN_HUMAN_ACTIVE)으로 보류됐을 때의 제한 재시도 (2026-12-11) ----
+// Why: 로티 창이 붙은 직후 터미널 응답 바이트가 다음 초에 들어오면 client_activity가 client_created보다 뒤가 돼
+// 사람 입력으로 세진다(floor-tmux.mjs clientTypingState 주석의 "받아들인 손해"). 그러면 첫 안내가 한 번 보류되고
+// 끝나 kyle이 새 창에 직접 "진행해"를 쳐야 했다(12/8~12/11 운영 원장 send-failed generation-first 12건).
+// 사람 보호 규칙(2026-10-17 [kyle])은 그대로 둔다: 같은 보호 시간(일반 30초·슈퍼 2분)이 지날 때까지 기다렸다가
+// 같은 세대에만 상한 있게 다시 보낸다. 진짜 사람 입력이 이어지면 끝까지 보류로 끝낸다(강제 전송 없음).
+export const BRIEF_RETRY_POLL_MS = 2_000;
+export const BRIEF_MAX_SEND_RETRIES = 2;
+const BRIEF_RETRY_MARGIN_MS = 5_000;
+export const BRIEF_GENERATION_CHANGED = "KADAN_BRIEF_GENERATION_CHANGED";
+export const BRIEF_GENERATION_UNKNOWN = "KADAN_BRIEF_GENERATION_UNKNOWN";
+const pause = ms => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+// 다시 보내도 되는 보류인가: 본문을 넣기 전에 사람 입력으로 멈춘 것만이다. 본문이 붙었을 수 있는 것(unknown·Enter 보류)과
+// 다른 이유(입력 시각 미확인·신뢰 창·선택 창·복사 모드·PID 불일치 등)는 다시 보내지 않는다.
+export function isRetryableHumanHold(error) {
+  return error?.code === "KADAN_HUMAN_ACTIVE" && error?.delivery === "not-sent" && error?.enterWithheld !== true;
+}
+
+// 시험·운영 조정용 환경변수. 비었거나 숫자가 아니면 기본값(보호 시간 + 5초, 2초 간격)이다. 보호 시간 자체는 바꾸지 못한다.
+export function briefRetryOptions(env = process.env) {
+  const read = name => {
+    const raw = env?.[name];
+    if (raw === undefined || raw === "") return undefined;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value : undefined;
+  };
+  return { retryBudgetMs: read("KADAN_START_BRIEF_RETRY_BUDGET_MS"), retryPollMs: read("KADAN_START_BRIEF_RETRY_POLL_MS") };
+}
+
+function generationStop(code, message, held) {
+  const error = new Error(message);
+  Object.assign(error, { code, delivery: "not-sent", heldBy: held?.code });
+  return error;
+}
+
+function assertSameGeneration(isCurrent, held) {
+  if (!isCurrent) return;
+  let current;
+  try { current = isCurrent(); } catch { current = undefined; }
+  if (current === true) return;
+  throw current === false
+    ? generationStop(BRIEF_GENERATION_CHANGED, "첫 안내 재시도 중단: 기다리는 동안 세대(PID·창)가 바뀜", held)
+    : generationStop(BRIEF_GENERATION_UNKNOWN, "첫 안내 재시도 중단: 세대 확인 실패", held);
+}
+
+// send()를 한 번 부르고, 보류(isRetryableHumanHold)면 보호 시간이 지날 때까지 기다렸다가 다시 보낸다. 영수증을 돌려주거나 던진다.
+// 바닥에 assertHumanIdle이 있으면 retryPollMs마다 그것만 확인한다(send를 매번 불러 send-failed를 쌓지 않는다).
+// 없으면(herdr·모의 바닥) 상한을 재시도 횟수로 나눈 간격만큼 기다렸다 보낸다. 매 대기 뒤와 send 직전에 같은 세대인지 본다.
+// 상한: 전체 대기 retryBudgetMs(기본 보호 시간 + 5초), 실제 재전송 maxSendRetries(기본 2번). 넘으면 마지막 보류 오류를 그대로 던진다.
+export function sendBriefWithHoldRetry({ send, session, floor, roleProfile, isCurrent, beforeRetry,
+  humanIdleMs, retryBudgetMs, retryPollMs, maxSendRetries, sleep = pause, now = Date.now, warn = () => {} } = {}) {
+  let held;
+  try { return send(); } catch (error) { if (!isRetryableHumanHold(error)) throw error; held = error; }
+  // 직접 주입한 값이 NaN·무한·음수여도 반복이 끝나도록 고른다. 예산·횟수가 이상하면 재시도 없이 보류 그대로 끝낸다.
+  const finite = value => Number.isFinite(value);
+  const idleMs = finite(humanIdleMs) && humanIdleMs >= 0 ? humanIdleMs : humanIdleMsFor({ roleProfile });
+  const budget = retryBudgetMs === undefined ? idleMs + BRIEF_RETRY_MARGIN_MS : (finite(retryBudgetMs) && retryBudgetMs > 0 ? retryBudgetMs : 0);
+  const maxRetries = maxSendRetries === undefined ? BRIEF_MAX_SEND_RETRIES
+    : (finite(maxSendRetries) && maxSendRetries > 0 ? Math.floor(maxSendRetries) : 0);
+  const pollMs = finite(retryPollMs) && retryPollMs > 0 ? retryPollMs : BRIEF_RETRY_POLL_MS;
+  const deadline = now() + budget;
+  // 잠자기·지연으로 마감을 넘겼거나 시계가 NaN이면 오래된 첫 안내를 보내지 않는다(정확히 마감 시각은 허용).
+  const late = () => !(now() <= deadline);
+  const canCheck = typeof floor?.assertHumanIdle === "function";
+  const step = Math.max(1, canCheck ? pollMs : Math.ceil(budget / Math.max(1, maxRetries)));
+  if (maxRetries > 0 && budget > 0) {
+    warn(`첫 안내 보류(사람 최근 입력) — 보호 시간 ${Math.round(idleMs / 1000)}초가 지나면 다시 보낸다(최대 ${Math.ceil(budget / 1000)}초·${maxRetries}번)`);
+  }
+  for (let retries = 0; retries < maxRetries;) {
+    const left = deadline - now();
+    if (!(left > 0)) break;
+    sleep(Math.min(step, left));
+    if (late()) break;
+    assertSameGeneration(isCurrent, held);
+    if (canCheck) {
+      try { floor.assertHumanIdle(session, { humanIdleMs: idleMs }); } catch (error) {
+        if (error?.code === "KADAN_HUMAN_ACTIVE") continue;
+        // 입력 시각 미확인 등은 실패 닫힘. 본문은 넣지 않았으므로 전달 결과는 not-sent다(autopilot-late failedResult).
+        if (error && typeof error === "object" && error.delivery == null) error.delivery = "not-sent";
+        throw error;
+      }
+    }
+    beforeRetry?.();
+    assertSameGeneration(isCurrent, held);
+    // 세대 확인(원장·바닥 조회) 중 마감을 넘겼어도 보내지 않는다. send 바로 앞의 마지막 검사다.
+    if (late()) break;
+    retries += 1;
+    try { return send(); } catch (error) { if (!isRetryableHumanHold(error)) throw error; held = error; }
+  }
+  throw held;
+}
+
+// 그 세션의 마지막 start 한 줄. 보류 재시도는 2초마다 세대를 확인하므로 원장 전체(readLedger)가 아니라
+// 그 세션의 마지막 start 이후 수명 사건만 좁게 읽는다(원장이 10배여도 비용은 마지막 start 이후 구간에만 비례).
+// 좁은 읽기가 판단하지 못하면(null·start 없음) 예전처럼 전체 읽기로 넘어간다.
+export function latestStartOf(session, { narrow = s => readSessionLatestLifecycle(undefined, s), full = s => lastStartFor(s) } = {}) {
+  const rows = narrow(session);
+  const start = Array.isArray(rows) ? rows.find(entry => entry?.kind === "start") : undefined;
+  return start ?? full(session);
+}
+
+// 이번 start가 만든 세대(PID·로티 터미널)를 고정해 두고, 지금도 그 세대인지(true|false) 돌려주는 확인 함수를 만든다.
+export function sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal = null, lastStart }) {
+  const pid = pinnedPid == null ? null : String(pinnedPid);
+  return () => {
+    if (pid === null || !floor.alive(session) || String(floor.pid(session)) !== pid) return false;
+    const latest = lastStart(session);
+    return String(recordedPid(latest)) === pid && (pinnedTerminal === null || latest?.rottieTerminalId === pinnedTerminal);
+  };
+}
+
+// promote(승격) 첫 안내. pin(session)은 cmdStart 직후 부르고, send는 그 세대에만 보낸다(같은 보류 재시도).
+// 최종 보류·세대 변경은 던진다 — runAdopt가 인수 ID를 붙여 다시 던지므로 성공으로 오보하지 않는다.
+// lateAutopilot({role, roleProfile}): 늦게 뜬 슈퍼감독 Autopilot 첨부(start.mjs lateAutopilotFor). 없거나 null이면 붙이지 않는다.
+export function promoteBriefSender({ floor, sendGuarded, lastStart, retry = {}, lateAutopilot, log = console.log, warn = console.error }) {
+  let pinned;
+  return {
+    pin(session) { pinned = lastStart(session) ?? null; },
+    // cmdAdopt의 start 콜백. cmdStart 안의 일반 첫 안내는 끈다(no-prompt) — 승격 첫 안내는 아래 send 하나뿐이고,
+    // 그래야 cmdStart의 보류 대기가 겹치지 않고 pin이 cmdStart 직후 그 세대를 고정한다.
+    startWith(start, sessionOf) {
+      return (argv, flags) => {
+        const result = start(argv, { ...flags, "no-prompt": true });
+        this.pin(sessionOf(argv[0]));
+        return result;
+      };
+    },
+    send({ role, session, message, roleProfile, awaitingAcceptance }) {
+      if (pinned === undefined) pinned = lastStart(session) ?? null;
+      const pinnedPid = recordedPid(pinned);
+      const isCurrent = sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal: pinned?.rottieTerminalId ?? null, lastStart });
+      // 화면 안정 대기 중 창이 바뀌었거나 고정 PID가 없으면 첫 전송부터 하지 않는다.
+      assertSameGeneration(isCurrent, null);
+      // cmdStart의 일반 첫 안내를 껐으므로(no-prompt) 그 안내가 붙이던 Autopilot 켜짐 본문·전달 기록을 여기서 같은 규칙으로 한다.
+      const late = lateAutopilot?.({ role, roleProfile }) ?? null;
+      let attach = late?.autopilot;
+      const recheckWanted = () => {
+        if (!attach || !late.wanted) return;
+        try { if (!late.wanted()) attach = undefined; } catch (error) { attach = undefined; warn(`Autopilot 안내 확인 실패(${error.message}) — 첫 안내만 보냄`); }
+      };
+      recheckWanted();
+      let receipt;
+      try {
+        receipt = sendBriefWithHoldRetry({ session, floor, roleProfile, warn, ...retry, isCurrent, beforeRetry: recheckWanted,
+          send: () => sendGuarded({ floor, session, role, roleProfile, recordedPid: pinnedPid,
+            message: attach ? `${message}\n\n${attach}` : message }) });
+      } catch (error) {
+        if (attach && late.onFailed) { try { late.onFailed(error); } catch { /* 기록 실패가 승격 오류를 가리지 않는다 */ } }
+        throw error;
+      }
+      log(`첫 안내 전송됨: ${session} (${receipt.bytes}B, 우편ID ${receipt.mailId})${awaitingAcceptance ? " — 인수 확인 대기" : ""}`);
+      if (attach && late.onSent) {
+        try { late.onSent(receipt); log(`Autopilot 켜짐 안내 포함: ${role}`); } catch (error) { warn(`Autopilot 안내 전달 기록 실패(${error.message}) — kadan autopilot deliver로 다시 확인`); }
+      }
+      return receipt;
+    },
+  };
 }

@@ -27,10 +27,11 @@ import { runServerRestoreCycle } from "../server-restore-cycle.mjs";
 import { claimIdleRolesGate, runIdleRolesGate } from "./idle-roles.mjs";
 import { launchServerRole, sendRestoreNotice, systemBootTime } from "../server-restore-runtime.mjs";
 import { tmux, paneState, captureTail, wrapNoTmux, wrapInfraEnv, setCleanInfraDashboard, paneSocketEnv } from "../floor-tmux.mjs";
-import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
+import { die, sessionName } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
+import { briefRetryOptions, latestStartOf, promoteBriefSender } from "../start-brief.mjs";
 import { requireWindowChoice } from "../cli-start-support.mjs";
-import { cmdStart } from "./start.mjs";
+import { cmdStart, lateAutopilotFor } from "./start.mjs";
 import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
 import { secretaryAutoRestoreGuard } from "../agy-login.mjs";
 import { conversationLookup } from "./restart.mjs";
@@ -314,6 +315,8 @@ export function cmdAdopt(argv, flags) {
       return;
     }
     if (floor.name === "tmux" && !flags.hidden) requireWindowChoice();
+    const brief = promoteBriefSender({floor, sendGuarded: guardedSend, lastStart: session => latestStartOf(session),
+      retry: briefRetryOptions(), lateAutopilot: ({role, roleProfile}) => lateAutopilotFor({role, roleProfile, via: 'promote'})});
     runAdopt({
       role: argv[0], flags, floor, sessionName,
             detect: (env, harness) => detectForAdopt(env, harness, findAgyConversation),
@@ -340,12 +343,9 @@ export function cmdAdopt(argv, flags) {
       prepare: options => (ADOPT_UNCHECKED_HARNESSES.includes(options.conversation.harness) ? null : prepareTransfer({home, floor, ...options})),
       notice,
       monitor: id => startAdoptMonitor(home, id),
-      start: (startArgv, startFlags) => cmdStart(startArgv, startFlags),
-      send: ({ role, session, message, roleProfile, awaitingAcceptance }) => {
-        const receipt = guardedSend({floor, session, role, message, roleProfile,
-          recordedPid: recordedPid(lastStartFor(session))});
-        console.log(`첫 안내 전송됨: ${session} (${receipt.bytes}B, 우편ID ${receipt.mailId})${awaitingAcceptance ? ' — 인수 확인 대기' : ''}`);
-      },
+      // 첫 안내는 cmdStart 직후 고정한 세대에만 보내고, 사람 최근 입력 보류면 보호 시간 뒤 제한 재시도한다(start-brief.mjs).
+      start: brief.startWith(cmdStart, sessionName),
+      send: brief.send,
     });
   } catch (error) {
     if (argv[0] !== 'status' && error.code !== ADOPT_USAGE) notice({id: error.adoptionId || (argv[0] === 'accept' ? argv[1] : undefined),
