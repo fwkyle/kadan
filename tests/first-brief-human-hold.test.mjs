@@ -9,9 +9,9 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {attachHuman} from './helpers/human-client.mjs';
 import {checkHumanIdle, sendTmux} from '../src/floor-tmux.mjs';
-import {briefStartedRole} from '../src/start-brief.mjs';
+import {briefStartedRole, latestStartOf, sameGenerationCheck} from '../src/start-brief.mjs';
 import {guardedSend} from '../src/cli.mjs';
-import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger, readSendLedger, readSendLedgerNarrow} from '../src/ledger.mjs';
 
 const socket = process.env.KADAN_SOCKET ?? '';
 const skip = !socket.startsWith('kadan-test-');
@@ -44,7 +44,8 @@ function world(tag) {
     recordedPid: panePid, env: {KADAN_HOME: home}, readEntries: () => readLedger(home), record: e => appendLedger(e, home), saveBody: () => {}});
   const rows = kind => readLedger(home).filter(e => e.kind === kind && e.role === role);
   const brief = extra => briefStartedRole({role, session, roleProfile: 'worker', cmd: 'claude', reusing: false, floor, send,
-    isCurrent: () => floor.alive() && floor.pid() === panePid, tries: 3, intervalMs: 50, retryBudgetMs: 8_000, retryPollMs: 500,
+    // 운영 start와 같은 세대 확인(마지막 start를 좁게 읽음)을 이 격리 원장에서 그대로 쓴다.
+    isCurrent: sameGenerationCheck({floor, session, pinnedPid: panePid, lastStart: latestStartOf}), tries: 3, intervalMs: 50, retryBudgetMs: 8_000, retryPollMs: 500,
     log: () => {}, warn: () => {}, ...extra});
   return {role, session, floor, rows, brief, end: () => tmux('kill-session', '-t', `=${session}`)};
 }
@@ -99,4 +100,26 @@ test('진짜 사람 입력이 이어지면 상한까지 보류하고 보내지 �
     assert.equal(w.rows('send-failed').length, 1);
     assert.equal(w.rows('send').length, 0, '보내지 않았다');
   } finally { human?.kill(); w.end(); }
+});
+
+test('중계 경로: 제어 client만 붙고 @kadan_human_input이 방금 찍혀도 같은 보류가 나고, 보호 시간 뒤 재시도로 닿는다', {skip}, () => {
+  const w = world('relay');
+  try {
+    // 로티 연동 탭은 제어 client라 client_activity가 안 바뀌고, 사람 바이트는 세션 옵션 @kadan_human_input(epoch 초)로 남는다.
+    run(['set-option', '-t', `=${w.session}:`, '@kadan_human_input', String(Math.floor(Date.now() / 1000))]);
+    assert.throws(() => checkHumanIdle(w.session, run), e => e.code === 'KADAN_HUMAN_ACTIVE');
+    assert.equal(w.brief(), 'sent');
+    assert.deepEqual(w.rows('send-failed').map(e => e.reason), ['KADAN_HUMAN_ACTIVE']);
+    assert.equal(w.rows('send').length, 1);
+  } finally { w.end(); }
+});
+
+test('send-failed의 reason 칸은 전송 길 좁은 읽기와 전체 읽기에서 같다', () => {
+  const role = `fbh-narrow-${process.pid}`;
+  appendLedger({kind: 'send-failed', role, session: `kadan-${role}`, keyDelivery: 'not-sent', reason: 'KADAN_HUMAN_ACTIVE', floor: 'tmux'}, home);
+  const pick = rows => rows.filter(e => e.kind === 'send-failed' && e.role === role);
+  const narrow = pick(readSendLedgerNarrow(home)), full = pick(readSendLedger(home));
+  assert.equal(narrow.length, 1);
+  assert.deepEqual(narrow, full);
+  assert.equal(narrow[0].reason, 'KADAN_HUMAN_ACTIVE');
 });

@@ -26,7 +26,7 @@ import { startConversationCertainty } from "../conversation-ref.mjs";
 import { die, sessionName, lastStartFor } from "../cli-basics.mjs";
 import {sessionOwner} from '../session-ownership.mjs';
 import { guardedSend } from "../cli-guarded-send.mjs";
-import { briefStartedRole, briefRetryOptions, sameGenerationCheck } from "../start-brief.mjs";
+import { briefStartedRole, briefRetryOptions, latestStartOf, sameGenerationCheck } from "../start-brief.mjs";
 import { autopilotState } from "../autopilot.mjs";
 import { lateMessage, receivedRoles, finishDelivery, failedResult } from "../autopilot-late.mjs";
 import { reuseOfFor } from "../role-conversation.mjs";
@@ -522,7 +522,7 @@ export function cmdStart(argv, flags) {
     tries: Number(env.KADAN_START_BRIEF_TRIES) || undefined, intervalMs: Number(env.KADAN_START_BRIEF_INTERVAL_MS) || undefined,
     // 사람 최근 입력 보류면 보호 시간 뒤 같은 세대에만 제한 재시도한다(start-brief.mjs sendBriefWithHoldRetry).
     ...briefRetryOptions(env),
-    isCurrent: sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal, lastStart: lastStartFor }),
+    isCurrent: sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal, lastStart: latestStartOf }),
     send: ({ role: to, session: target, message, roleProfile: profile }) =>
       guardedSend({ floor, session: target, role: to, message, roleProfile: profile, recordedPid: pinnedPid }),
   });

@@ -6,7 +6,8 @@ import { startConversationCertainty } from "./conversation-ref.mjs";
 import { waitForSettled } from "./quickstart.mjs";
 import { readAgyComposer } from "./senior-agy-screen.mjs";
 import { humanIdleMsFor } from "./notification-guard.mjs";
-import { recordedPid } from "./cli-basics.mjs";
+import { recordedPid, lastStartFor } from "./cli-basics.mjs";
+import { readSessionLatestLifecycle } from "./ledger.mjs";
 
 // kadan up이 비서에게 쓰던 본문 그대로다(quickstart.mjs에서 옮김).
 export const SECRETARY_BRIEF = "당신은 카단 비서입니다. 설치된 kadan-secretary 스킬을 읽고(/kadan-secretary), kadan status와 kadan tree로 현재 판을 확인한 뒤, 사용자에게 지금 무엇을 도울지 한 문장으로 물어보고 기다리세요. 사용자가 시키기 전에는 아무것도 발송하지 마세요.";
@@ -195,6 +196,15 @@ export function sendBriefWithHoldRetry({ send, session, floor, roleProfile, isCu
     try { return send(); } catch (error) { if (!isRetryableHumanHold(error)) throw error; held = error; }
   }
   throw held;
+}
+
+// 그 세션의 마지막 start 한 줄. 보류 재시도는 2초마다 세대를 확인하므로 원장 전체(readLedger)가 아니라
+// 그 세션의 마지막 start 이후 수명 사건만 좁게 읽는다(원장이 10배여도 비용은 마지막 start 이후 구간에만 비례).
+// 좁은 읽기가 판단하지 못하면(null·start 없음) 예전처럼 전체 읽기로 넘어간다.
+export function latestStartOf(session, { narrow = s => readSessionLatestLifecycle(undefined, s), full = s => lastStartFor(s) } = {}) {
+  const rows = narrow(session);
+  const start = Array.isArray(rows) ? rows.find(entry => entry?.kind === "start") : undefined;
+  return start ?? full(session);
 }
 
 // 이번 start가 만든 세대(PID·로티 터미널)를 고정해 두고, 지금도 그 세대인지(true|false) 돌려주는 확인 함수를 만든다.

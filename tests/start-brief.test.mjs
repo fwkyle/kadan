@@ -9,7 +9,7 @@ import net from 'node:net';
 import {spawn, spawnSync} from 'node:child_process';
 import {readLedger} from '../src/ledger.mjs';
 import {briefMessage, briefSkipReason, briefStartedRole, hasAgyInputLine, isAiRunnerCommand, SECRETARY_BRIEF,
-  sendBriefWithHoldRetry, briefRetryOptions, promoteBriefSender, BRIEF_GENERATION_CHANGED, BRIEF_GENERATION_UNKNOWN} from '../src/start-brief.mjs';
+  sendBriefWithHoldRetry, briefRetryOptions, promoteBriefSender, latestStartOf, BRIEF_GENERATION_CHANGED, BRIEF_GENERATION_UNKNOWN} from '../src/start-brief.mjs';
 
 const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
 
@@ -427,4 +427,12 @@ test('promoteBriefSender(promote 경로): cmdStart 직후 고정한 세대에만
   tab.pin('kadan-p');
   assert.throws(() => tab.send({role: 'p', session: 'kadan-p', message: '안내', roleProfile: 'conductor'}), e => e.code === BRIEF_GENERATION_CHANGED);
   assert.equal(calls.length, 1);
+});
+
+test('latestStartOf: 세션 수명 구간만 좁게 읽어 마지막 start를 고르고, 판단 못 하면 전체 읽기로 넘어간다', () => {
+  const start = {kind: 'start', session: 's', panePid: '7'};
+  const full = () => ({kind: 'start', session: 's', panePid: 'full'});
+  assert.equal(latestStartOf('s', {narrow: () => [start, {kind: 'window', session: 's'}], full: () => assert.fail('전체 읽기 안 함')}), start);
+  assert.equal(latestStartOf('s', {narrow: () => null, full}).panePid, 'full');
+  assert.equal(latestStartOf('s', {narrow: () => [{kind: 'stop', session: 's'}], full}).panePid, 'full');
 });

@@ -27,9 +27,9 @@ import { runServerRestoreCycle } from "../server-restore-cycle.mjs";
 import { claimIdleRolesGate, runIdleRolesGate } from "./idle-roles.mjs";
 import { launchServerRole, sendRestoreNotice, systemBootTime } from "../server-restore-runtime.mjs";
 import { tmux, paneState, captureTail, wrapNoTmux, wrapInfraEnv, setCleanInfraDashboard, paneSocketEnv } from "../floor-tmux.mjs";
-import { die, sessionName, lastStartFor } from "../cli-basics.mjs";
+import { die, sessionName } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
-import { briefRetryOptions, promoteBriefSender } from "../start-brief.mjs";
+import { briefRetryOptions, latestStartOf, promoteBriefSender } from "../start-brief.mjs";
 import { requireWindowChoice } from "../cli-start-support.mjs";
 import { cmdStart } from "./start.mjs";
 import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
@@ -315,7 +315,7 @@ export function cmdAdopt(argv, flags) {
       return;
     }
     if (floor.name === "tmux" && !flags.hidden) requireWindowChoice();
-    const brief = promoteBriefSender({floor, sendGuarded: guardedSend, lastStart: session => lastStartFor(session),
+    const brief = promoteBriefSender({floor, sendGuarded: guardedSend, lastStart: session => latestStartOf(session),
       retry: briefRetryOptions()});
     runAdopt({
       role: argv[0], flags, floor, sessionName,
