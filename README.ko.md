@@ -93,7 +93,7 @@ kadan --help
 ## 5분 시작하기
 
 ```bash
-kadan init          # 처음 한 번: node·tmux 확인, 스킬 연결, 기본 실행기 선택
+kadan init          # 처음 한 번: node·tmux 확인, 스킬 연결
 kadan runners init --reason "처음 시작용 기본 프리셋"   # 역할별 실행기 기본 틀
 kadan up            # 매일: 대시보드와 뒤에서 도는 서비스를 띄움 (이미 있으면 그대로 사용)
 kadan doctor        # 막힌 곳이 있으면 한 번에 점검 (읽기 전용)

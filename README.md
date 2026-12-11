@@ -122,7 +122,7 @@ Without `npm link`, run `node <repo>/src/cli.mjs <command>` instead.
 ## Quick start
 
 ```bash
-kadan init          # first time: check node and tmux, link skills, pick the default runner
+kadan init          # first time: check node and tmux, link skills
 kadan runners init --reason "starter preset"   # default runner per role
 kadan up            # every day: start the dashboard and the background services
 kadan doctor        # read-only check; prints the fix command for anything blocked
