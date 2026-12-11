@@ -4,22 +4,28 @@ import {mailMatchesText} from './dashboard-inbox.mjs';
 import {storedMailLetter, mailStateSelect, mailStateFrom, mailStateJoins, previousMailExpression,
   decodeMailValue} from './mail-view-store.mjs';
 import {pageQueryKey, decodePageCursor, encodePageCursor, invalidPageCursor} from './dashboard-page-cursor.mjs';
+import {isUserActor, userActorNames} from './actors.mjs';
 
 const SIZE = 50;
 function filtersOf(url) {
   const p = url.searchParams;
   return {role:p.get('mailRole') || '', view:p.get('mailView') || 'all', reply:p.get('mailReply') || '',
     card:(p.get('mailCard') || '').trim(), text:(p.get('mailQ') || '').trim(),
-    unread:p.get('mailUnread') || '', hideWatch:p.get('hideWatch') === '1'};
+    unread:p.get('mailUnread') || '', hideWatch:p.get('hideWatch') === '1',
+    kind:(p.get('mailKind') || '').trim()};
 }
 function whereOf(store, filters) {
-  const {role, view, reply, card, unread, hideWatch} = filters;
+  const {role, view, reply, card, unread, hideWatch, kind} = filters;
   const clauses = ['m.domain=?'], params = [store.scope];
   if (role) {
-    const key = store.key(role);
-    if (view === 'received' || view === 'to-reply') {clauses.push('m.recipient_key=?');params.push(key);}
-    else if (view === 'sent' || view === 'waiting') {clauses.push('m.sender_key=?');params.push(key);}
-    else {clauses.push('(m.recipient_key=? OR m.sender_key=?)');params.push(key, key);}
+    // 사람 별칭(사람·사용자·@user·KADAN_USER_NAMES) 중 하나면 등록된 별칭 전체를 함께 조회한다.
+    const keys = (isUserActor(role) ? [...new Set(userActorNames())] : [role]).map(name => store.key(name));
+    const match = column => keys.length === 1 ? `${column}=?` : `${column} IN (${keys.map(() => '?').join(',')})`;
+    if (view === 'received' || view === 'to-reply') {clauses.push(match('m.recipient_key'));params.push(...keys);}
+    else if (view === 'sent' || view === 'waiting') {clauses.push(match('m.sender_key'));params.push(...keys);}
+    else {
+      clauses.push(`(${match('m.recipient_key')} OR ${match('m.sender_key')})`);params.push(...keys, ...keys);
+    }
   }
   if (view === 'to-reply' || view === 'waiting') clauses.push("m.reply_status='waiting'");
   if (reply) {clauses.push('m.reply_status=?');params.push(reply);}
@@ -27,6 +33,12 @@ function whereOf(store, filters) {
     clauses.push('m.read=0 AND m.notification=0', `(${previousMailExpression})=${unread === '1' ? 0 : 1}`);
   }
   if (hideWatch) clauses.push('m.by_watch=0');
+  // 편지 종류는 send 사건 원문(source_rows.payload)에서 SQL로만 대조한다. 문자열이 아닌 값은 거른다.
+  if (kind) {
+    clauses.push(`EXISTS (SELECT 1 FROM source_rows r WHERE r.position=m.position
+      AND json_type(r.payload,'$.mailKind')='text' AND json_extract(r.payload,'$.mailKind')=?)`);
+    params.push(kind);
+  }
   if (card) {
     clauses.push(`EXISTS (SELECT 1 FROM mail_cards c WHERE c.domain=m.domain AND c.position=m.position
       AND ${card.includes('/') ? 'c.card IN (?,?)' : 'c.short_id=?'})`);

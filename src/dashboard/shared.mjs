@@ -268,6 +268,8 @@ export function mailRow(m, identity) {
       "taskId",
       "completionTaskId",
     ]),
+    // 응답 계약은 string | null. 원장의 숫자·불리언 값은 거름(json_type='text')과 같이 null로 본다.
+    mailKind: typeof m.mailKind === "string" ? m.mailKind : null,
     status: mailStatus(m),
     card: target.state === "resolved"
       ? { key: target.key, title: target.card.title || target.key }
