@@ -10,8 +10,9 @@ import {spawn, spawnSync} from 'node:child_process';
 import {readLedger} from '../src/ledger.mjs';
 import {briefMessage, briefSkipReason, briefStartedRole, hasAgyInputLine, isAiRunnerCommand, SECRETARY_BRIEF,
   sendBriefWithHoldRetry, briefRetryOptions, promoteBriefSender, latestStartOf, BRIEF_GENERATION_CHANGED, BRIEF_GENERATION_UNKNOWN} from '../src/start-brief.mjs';
-import {lateAutopilotWanted} from '../src/commands/start.mjs';
-import {failedResult} from '../src/autopilot-late.mjs';
+import {lateAutopilotWanted, lateAutopilotFor} from '../src/commands/start.mjs';
+import {failedResult, lateMessage} from '../src/autopilot-late.mjs';
+import {runAdopt} from '../src/adopt.mjs';
 
 const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
 
@@ -576,4 +577,97 @@ test('475b7aad-2: 대기 중 사람 입력 확인이 delivery 없는 다른 오�
   const c2 = clock();
   assert.throws(() => sendBriefWithHoldRetry({send: () => { throw held(); }, session: 'x', roleProfile: 'worker', isCurrent: () => true,
     floor: {assertHumanIdle: () => { throw tagged; }}, now: c2.now, sleep: c2.sleep}), e => e === tagged && e.delivery === 'unknown');
+});
+
+// ---- 2라운드 검수 지적 반영 (exec-b8e25dd7) ----
+test('ac590f63-1: 보내기 직전 세대 확인 중 마감을 넘기면 보내지 않고, 정확히 마감 시각이면 보낸다', () => {
+  const run = jump => {
+    let t = 0, sends = 0, checks = 0;
+    let result;
+    try {
+      result = sendBriefWithHoldRetry({send: () => { sends += 1; if (sends === 1) throw held(); return {bytes: 1, mailId: 'm'}; },
+        session: 'x', floor: {assertHumanIdle: () => {}}, roleProfile: 'worker', retryBudgetMs: 100, retryPollMs: 100,
+        // 대기 뒤 확인(1번째)은 그대로, 보내기 직전 확인(2번째)이 원장·바닥 조회로 시간을 쓴다.
+        isCurrent: () => { checks += 1; if (checks === 2) t += jump; return true; }, now: () => t, sleep: ms => { t += ms; }});
+    } catch (error) { result = error; }
+    return {result, sends};
+  };
+  const slow = run(60_000);
+  assert.equal(slow.result.code, 'KADAN_HUMAN_ACTIVE');
+  assert.equal(slow.sends, 1, '세대 조회 중 마감을 넘긴 오래된 첫 안내는 보내지 않는다');
+  const exact = run(0);
+  assert.equal(exact.result.mailId, 'm', '정확히 마감(100ms)이면 보낸다');
+  assert.equal(exact.sends, 2);
+});
+
+const AUTOPILOT_ON = {kind: 'autopilot', phase: 'on', t: '2026-12-11T00:00:00.000Z', text: '밤새 진행', by: 'kyle'};
+const AUTOPILOT_NOW = Date.parse('2026-12-11T01:00:00Z');
+// 실제 runAdopt + startWith + promoteBriefSender + lateAutopilotFor를 모의 바닥·원장으로 잇는다.
+function promoteWorld({entries = [AUTOPILOT_ON], profile = 'super', flags = {}, failSends = 0, afterFirst, pid = '41'} = {}) {
+  let started = false, ledger = entries;
+  const records = [], messages = [], startFlags = [], c = clock();
+  const floor = {alive: () => started, pid: () => pid, read: () => '› ', assertHumanIdle: () => {}};
+  const starts = {'kadan-p': {kind: 'start', session: 'kadan-p', panePid: '41'}};
+  const brief = promoteBriefSender({floor, lastStart: s => starts[s] ?? null, log: () => {}, warn: () => {}, retry: {now: c.now, sleep: c.sleep},
+    lateAutopilot: ({role, roleProfile}) => lateAutopilotFor({role, roleProfile, via: 'promote', home: '/격리-없음', env: {},
+      read: () => ledger, record: e => records.push(e), now: () => AUTOPILOT_NOW}),
+    sendGuarded: args => {
+      messages.push(args.message);
+      if (messages.length <= failSends) { if (afterFirst) ledger = afterFirst; throw held(); }
+      return {bytes: 1, mailId: 'm-promote'};
+    }});
+  const run = () => runAdopt({role: 'p', flags: {model: 'gpt-6-astra', resume: '019a', harness: 'codex', profile, ...flags}, env: {},
+    floor, sessionName: r => `kadan-${r}`, log: () => {}, sleep: () => {}, findTranscript: () => ({ok: true}), send: brief.send,
+    start: brief.startWith((argv, startFlagsSeen) => { startFlags.push(startFlagsSeen); started = true; }, r => `kadan-${r}`)});
+  return {run, records, messages, startFlags};
+}
+
+test('ac590f63-2: Autopilot 켜짐 중 promote --profile super는 승격 안내 한 통에 켜짐 본문을 붙이고 전달을 1번 기록한다', () => {
+  const w = promoteWorld();
+  const out = w.run();
+  assert.equal(out.prompt, 'sent');
+  assert.equal(w.startFlags[0]['no-prompt'], true, 'cmdStart의 일반 첫 안내는 그대로 꺼져 있다');
+  assert.equal(w.messages.length, 1, '승격 안내 한 통');
+  assert.ok(w.messages[0].includes(lateMessage(AUTOPILOT_ON, 'p')), '켜짐 본문(단계·지시·금지 목록)이 붙는다');
+  assert.deepEqual(w.records.map(e => [e.kind, e.onAt, e.role, e.via, e.delivery, e.mailId]),
+    [['autopilot-delivery', AUTOPILOT_ON.t, 'p', 'promote', 'ok', 'm-promote']]);
+});
+
+test('ac590f63-2: conductor 승격·--no-prompt 승격·Autopilot 꺼짐·대기 중 꺼짐은 본문을 붙이지 않고 기록하지 않는다', () => {
+  const cases = {
+    conductor: promoteWorld({profile: 'conductor'}),
+    noPrompt: promoteWorld({flags: {'no-prompt': true}}),
+    off: promoteWorld({entries: [AUTOPILOT_ON, {kind: 'autopilot', phase: 'off', t: '2026-12-11T00:30:00.000Z'}]}),
+    none: promoteWorld({entries: []}),
+    offWhileHeld: promoteWorld({failSends: 1, afterFirst: [AUTOPILOT_ON, {kind: 'autopilot', phase: 'off', t: '2026-12-11T00:30:00.000Z'}]}),
+  };
+  for (const [name, w] of Object.entries(cases)) {
+    w.run();
+    assert.deepEqual(w.records, [], `${name}: 전달 기록 없음`);
+    if (name === 'noPrompt') { assert.equal(w.messages.length, 0, 'no-prompt 승격은 보내지 않는다'); continue; }
+    const last = w.messages.at(-1);
+    assert.ok(!last.includes(AUTOPILOT_ON.text), `${name}: 마지막으로 보낸 안내에 켜짐 본문 없음`);
+  }
+  assert.ok(cases.offWhileHeld.messages[0].includes(AUTOPILOT_ON.text), '처음엔 붙였다가 대기 중 꺼져 재전송에서 뺐다');
+});
+
+test('ac590f63-2: 보류가 끝까지 안 풀리면 onFailed 1번(not-sent), 첫 전송 전 세대가 바뀌면 보내지도 기록하지도 않는다', () => {
+  const held_ = promoteWorld({failSends: 99});
+  assert.throws(() => held_.run(), e => e.code === 'KADAN_HUMAN_ACTIVE');
+  assert.equal(held_.messages.length, 3, '처음 1번 + 재전송 상한 2번(모의 바닥의 입력 확인은 통과하지만 전송이 계속 보류)');
+  assert.deepEqual(held_.records.map(e => [e.via, e.delivery]), [['promote', 'not-sent']]);
+  const swapped = promoteWorld({pid: '99'});
+  assert.throws(() => swapped.run(), e => e.code === BRIEF_GENERATION_CHANGED);
+  assert.equal(swapped.messages.length, 0, 'sendGuarded 0번');
+  assert.deepEqual(swapped.records, [], 'onFailed 0번');
+});
+
+test('ac590f63-2: lateAutopilotFor는 슈퍼감독·켜짐일 때만 만들고 원장을 못 읽으면 null이다', () => {
+  const base = {role: 'r', home: '/격리-없음', env: {}, record: () => {}, now: () => AUTOPILOT_NOW};
+  assert.equal(lateAutopilotFor({...base, roleProfile: 'conductor', read: () => [AUTOPILOT_ON]}), null);
+  assert.equal(lateAutopilotFor({...base, roleProfile: 'super', read: () => []}), null);
+  assert.equal(lateAutopilotFor({...base, roleProfile: 'super', read: () => { throw new Error('원장 잠김'); }}), null);
+  const late = lateAutopilotFor({...base, roleProfile: 'super', read: () => [AUTOPILOT_ON]});
+  assert.equal(late.autopilot, lateMessage(AUTOPILOT_ON, 'r'));
+  assert.equal(late.wanted(), true);
 });

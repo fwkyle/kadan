@@ -201,8 +201,9 @@ export function sendBriefWithHoldRetry({ send, session, floor, roleProfile, isCu
       }
     }
     beforeRetry?.();
-    if (late()) break;
     assertSameGeneration(isCurrent, held);
+    // 세대 확인(원장·바닥 조회) 중 마감을 넘겼어도 보내지 않는다. send 바로 앞의 마지막 검사다.
+    if (late()) break;
     retries += 1;
     try { return send(); } catch (error) { if (!isRetryableHumanHold(error)) throw error; held = error; }
   }
@@ -230,7 +231,8 @@ export function sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal 
 
 // promote(승격) 첫 안내. pin(session)은 cmdStart 직후 부르고, send는 그 세대에만 보낸다(같은 보류 재시도).
 // 최종 보류·세대 변경은 던진다 — runAdopt가 인수 ID를 붙여 다시 던지므로 성공으로 오보하지 않는다.
-export function promoteBriefSender({ floor, sendGuarded, lastStart, retry = {}, log = console.log, warn = console.error }) {
+// lateAutopilot({role, roleProfile}): 늦게 뜬 슈퍼감독 Autopilot 첨부(start.mjs lateAutopilotFor). 없거나 null이면 붙이지 않는다.
+export function promoteBriefSender({ floor, sendGuarded, lastStart, retry = {}, lateAutopilot, log = console.log, warn = console.error }) {
   let pinned;
   return {
     pin(session) { pinned = lastStart(session) ?? null; },
@@ -249,9 +251,27 @@ export function promoteBriefSender({ floor, sendGuarded, lastStart, retry = {}, 
       const isCurrent = sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal: pinned?.rottieTerminalId ?? null, lastStart });
       // 화면 안정 대기 중 창이 바뀌었거나 고정 PID가 없으면 첫 전송부터 하지 않는다.
       assertSameGeneration(isCurrent, null);
-      const receipt = sendBriefWithHoldRetry({ session, floor, roleProfile, warn, ...retry, isCurrent,
-        send: () => sendGuarded({ floor, session, role, message, roleProfile, recordedPid: pinnedPid }) });
+      // cmdStart의 일반 첫 안내를 껐으므로(no-prompt) 그 안내가 붙이던 Autopilot 켜짐 본문·전달 기록을 여기서 같은 규칙으로 한다.
+      const late = lateAutopilot?.({ role, roleProfile }) ?? null;
+      let attach = late?.autopilot;
+      const recheckWanted = () => {
+        if (!attach || !late.wanted) return;
+        try { if (!late.wanted()) attach = undefined; } catch (error) { attach = undefined; warn(`Autopilot 안내 확인 실패(${error.message}) — 첫 안내만 보냄`); }
+      };
+      recheckWanted();
+      let receipt;
+      try {
+        receipt = sendBriefWithHoldRetry({ session, floor, roleProfile, warn, ...retry, isCurrent, beforeRetry: recheckWanted,
+          send: () => sendGuarded({ floor, session, role, roleProfile, recordedPid: pinnedPid,
+            message: attach ? `${message}\n\n${attach}` : message }) });
+      } catch (error) {
+        if (attach && late.onFailed) { try { late.onFailed(error); } catch { /* 기록 실패가 승격 오류를 가리지 않는다 */ } }
+        throw error;
+      }
       log(`첫 안내 전송됨: ${session} (${receipt.bytes}B, 우편ID ${receipt.mailId})${awaitingAcceptance ? " — 인수 확인 대기" : ""}`);
+      if (attach && late.onSent) {
+        try { late.onSent(receipt); log(`Autopilot 켜짐 안내 포함: ${role}`); } catch (error) { warn(`Autopilot 안내 전달 기록 실패(${error.message}) — kadan autopilot deliver로 다시 확인`); }
+      }
       return receipt;
     },
   };

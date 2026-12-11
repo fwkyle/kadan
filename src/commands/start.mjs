@@ -64,6 +64,24 @@ export function lateAutopilotWanted(entries, lateOn, role, now) {
   return state.on === true && state.start?.t === lateOn?.t && !receivedRoles(entries, lateOn).has(role);
 }
 
+// 슈퍼감독이 Autopilot이 켜진 동안 새로 뜨면(start·promote) 켜짐 우편 본문을 첫 안내에 붙이고, 나간 뒤 전달 사건을 남겨 status의 missing에서 뺀다(autopilot-late.mjs).
+// 원장을 못 읽거나 꺼져 있으면 null(안내만 보낸다, 시작·승격은 막지 않는다).
+// wanted: 보내기 직전·보류 재시도 직전에 원장을 다시 봐서 꺼짐·만료·새 켜짐·이미 받음이면 붙이지 않는다. onSent·onFailed: 실제 결과(보내기 오류의 delivery 포함)를 적는다.
+export function lateAutopilotFor({ role, roleProfile, via = "start", home = ledgerHome(), env = process.env, read = readLedger,
+  record = appendLedger, now = Date.now } = {}) {
+  if (roleProfile !== "super") return null;
+  let lateOn = null;
+  try { const state = autopilotState(read(home), now()); if (state.on) lateOn = state.start; } catch { return null; }
+  if (!lateOn) return null;
+  const finish = result => finishDelivery({ on: lateOn, role, via, by: resolveLedgerBy({ env }), result, record: entry => record(entry, home) });
+  return {
+    autopilot: lateMessage(lateOn, role),
+    wanted: () => lateAutopilotWanted(read(home), lateOn, role, now()),
+    onSent: receipt => finish({ ok: true, mailId: receipt.mailId }),
+    onFailed: error => finish(failedResult(error)),
+  };
+}
+
 export function cmdStart(argv, flags) {
   const role = argv[0];
   if (!role) die("사용법: kadan start <역할> [--hidden] [--cmd <명령> [--reason 이유] | --fallback N --reason 이유 | --as 실행기:모델[:강도] [--reason 이유]] [--profile secretary|super|conductor|worker|reviewer] [--preset 프리셋 | --work 업무키] [--difficulty normal|hard (hard도 --fallback N 가능: 어려운 일 작업자 자리의 대체 후보)] [--for 작업자역할] [--no-prompt]");
@@ -508,24 +526,9 @@ export function cmdStart(argv, flags) {
   // 이번 start가 만든 세대(PID·로티 터미널)를 대기 전에 고정하고, 보내기 직전 현재 세대와 비교한다.
   const env = process.env;
   const pinnedPid = pid == null ? null : String(pid), pinnedTerminal = rottieTerminalId ?? evidence.rottieTerminalId ?? null;
-  // 슈퍼감독이 Autopilot이 켜진 동안 새로 뜨면 켜짐 우편 본문을 첫 안내에 붙이고, 나간 뒤 전달 사건을 남겨 status의 missing에서 뺀다(autopilot-late.mjs).
-  // 원장을 못 읽으면 안내만 보낸다(start는 막지 않는다).
-  let lateOn = null;
-  if (roleProfile === "super") {
-    try { const state = autopilotState(readLedger(ledgerHome()), Date.now()); if (state.on) lateOn = state.start; } catch { /* 켜짐을 모르면 붙이지 않는다 */ }
-  }
   briefStartedRole({
     role, session, roleProfile, reusing, cmd: startedCmd, noPrompt: flags["no-prompt"] === true, floor,
-    ...(lateOn ? {
-      autopilot: lateMessage(lateOn, role),
-      // 보내기 직전에 원장을 한 번 봐서 같은 켜짐·같은 역할에 이미 받았으면 붙이지 않고, 보낸 뒤 실제 결과(보내기 오류의 delivery 포함)를 적는다.
-      // 보류 재시도 직전에도 다시 부른다: 그 사이 꺼졌거나·만료됐거나·새로 켜졌으면 옛 켜짐 지시를 붙이지 않는다.
-      wanted: () => lateAutopilotWanted(readLedger(ledgerHome()), lateOn, role, Date.now()),
-      onSent: receipt => finishDelivery({ on: lateOn, role, via: "start", by: resolveLedgerBy({ env: process.env }),
-        result: { ok: true, mailId: receipt.mailId }, record: entry => appendLedger(entry) }),
-      onFailed: error => finishDelivery({ on: lateOn, role, via: "start", by: resolveLedgerBy({ env: process.env }),
-        result: failedResult(error), record: entry => appendLedger(entry) }),
-    } : {}),
+    ...(lateAutopilotFor({ role, roleProfile }) ?? {}),
     tries: Number(env.KADAN_START_BRIEF_TRIES) || undefined, intervalMs: Number(env.KADAN_START_BRIEF_INTERVAL_MS) || undefined,
     // 사람 최근 입력 보류면 보호 시간 뒤 같은 세대에만 제한 재시도한다(start-brief.mjs sendBriefWithHoldRetry).
     ...briefRetryOptions(env),

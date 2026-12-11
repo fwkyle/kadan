@@ -31,7 +31,7 @@ import { die, sessionName } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { briefRetryOptions, latestStartOf, promoteBriefSender } from "../start-brief.mjs";
 import { requireWindowChoice } from "../cli-start-support.mjs";
-import { cmdStart } from "./start.mjs";
+import { cmdStart, lateAutopilotFor } from "./start.mjs";
 import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
 import { secretaryAutoRestoreGuard } from "../agy-login.mjs";
 import { conversationLookup } from "./restart.mjs";
@@ -316,7 +316,7 @@ export function cmdAdopt(argv, flags) {
     }
     if (floor.name === "tmux" && !flags.hidden) requireWindowChoice();
     const brief = promoteBriefSender({floor, sendGuarded: guardedSend, lastStart: session => latestStartOf(session),
-      retry: briefRetryOptions()});
+      retry: briefRetryOptions(), lateAutopilot: ({role, roleProfile}) => lateAutopilotFor({role, roleProfile, via: 'promote'})});
     runAdopt({
       role: argv[0], flags, floor, sessionName,
             detect: (env, harness) => detectForAdopt(env, harness, findAgyConversation),
