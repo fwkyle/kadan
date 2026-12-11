@@ -103,7 +103,7 @@ test('연속 변경은 디바운스로 1회, 같은 내용 재교체는 기록 �
   const w = start(t);
   assert.ok(await until(() => w.loaded().length === 1 && w.sleeps() === 1));
   let last;
-  for (let i = 0; i < 5; i++) { last = replace(w.file, {boss: '@user', [`w${i}`]: 'boss'}); await wait(20); }
+  for (let i = 0; i < 5; i++) last = replace(w.file, {boss: '@user', [`w${i}`]: 'boss'}); // 잇달아(기다림 없이) 바꾼다
   assert.ok(await until(() => w.loaded().length >= 2, 1000));
   await wait(DEBOUNCE_MS * 3);
   assert.equal(w.loaded().length, 2, '여러 명이 잇달아 등록해도 한 번만 남긴다');

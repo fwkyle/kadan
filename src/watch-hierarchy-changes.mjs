@@ -8,6 +8,8 @@ import path from "node:path";
 // 핸들과 타이머는 이벤트 루프를 붙잡지 않는다(persistent:false·unref). close()로 바로 닫힌다.
 // 10배 데이터: 관계표 줄·역할이 10배여도 이 감시는 이름 비교뿐이고, 읽기·해시는 바뀐 뒤 한 번(수십 KiB JSON, 1ms 안팎)이다.
 // 같은 폴더의 원장 쓰기 사건도 이름 비교 한 번으로 버린다(사건 수에 비례하는 문자열 비교, 메모리 증가 없음).
+// macOS는 폴더 감시가 FSEvents라 하위 폴더(cards·mail 등) 사건도 커널에서 오지만, 재귀가 아닌 감시는 libuv가
+// JS 콜백 전에 걸러낸다(2026-12-11 실측: 하위 폴더 쓰기 5번에 콜백 0번). 그 거름 비용도 사건 수에 비례할 뿐이다.
 export function watchHierarchyChanges(file, {
   debounceMs = 200,
   watch = fs.watch,
