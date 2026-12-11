@@ -318,6 +318,9 @@ export function cmdTake(argv, flags) {
       if (['close-failed', 'remove-failed'].includes(result.source)) process.exitCode = 1;
       return;
     }
+    // 창 설정 확인은 이름·모델을 정하기 전에 한다(origin/main과 같은 자리): 손상 설정은 다른 오류보다 먼저 WINDOW_SETTING_CORRUPT로 멈춘다.
+    // 값이 붙은 잘못된 --hidden(뒤에서 사용법 오류)은 숨김으로 보지 않아 이 확인을 건너뛰지 않는다.
+    if (floor.name === "tmux" && flags.hidden !== true) requireWindowChoice();
     const detect = (env, harness) => detectForAdopt(env, harness, findAgyConversation);
     const readSettingsOnce = () => readRunnerSettings(home);
     let entries;
@@ -328,7 +331,6 @@ export function cmdTake(argv, flags) {
     const resolved = resolveTake({argv, flags, plan, entries, alive, sessionName, env: process.env, detect, readSettings: readSettingsOnce});
     role = resolved.role;
     flags = resolved.flags;
-    if (floor.name === "tmux" && !flags.hidden) requireWindowChoice();
     runAdopt({
       role, flags, floor, sessionName,
       // 대화는 resolveTake가 이미 정했다. 같은 대화를 다시 감지하지 않고 그대로 넘긴다.
