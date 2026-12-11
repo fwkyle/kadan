@@ -36,7 +36,7 @@ test("짧은 목록 9개의 명령 이름이 모두 COMMANDS에 있다", () => {
 
 test("README의 표와 5분 시작 블록에 적힌 kadan 명령은 모두 COMMANDS에 있다", () => {
   const start = readme.indexOf("## 5분 시작하기");
-  const end = readme.indexOf("## 데이터와 설정");
+  const end = readme.indexOf("### 데이터와 설정");
   const lines = readme.slice(start, end).split("\n").filter(line => /^(\||kadan )/.test(line));
   const found = new Set();
   for (const line of lines) for (const m of line.matchAll(/kadan ([a-z][a-z-]*)/g)) found.add(m[1]);
@@ -58,26 +58,34 @@ test("영문 README의 코드 표기 안 kadan 명령은 모두 COMMANDS나 옛 
   for (const name of used) assert.ok(known.has(name), `영문 README의 죽은 명령: kadan ${name}`);
 });
 
-test("영문 README의 5분 시작 블록이 init, runners init, up, doctor 순서이고 한국어 판과 같은 순서를 지킨다", () => {
-  const block = readmeEn.slice(readmeEn.indexOf("## Quick start"), readmeEn.indexOf("## Drive roles by hand"));
-  const order = ["kadan init", "kadan runners init --reason", "kadan up", "kadan doctor"];
+test("영문 README의 5분 시작 블록이 init, runners init, up, doctor, super 순서이고 한국어 판과 같은 순서를 지킨다", () => {
+  const block = readmeEn.slice(readmeEn.indexOf("## Quick start"), readmeEn.indexOf("## Honest rough edges"));
+  const order = ["kadan init", "kadan runners init --reason", "kadan up", "kadan doctor", "kadan super"];
   const at = order.map(piece => block.indexOf(piece));
   assert.ok(at.every(i => i >= 0), at.join());
   assert.deepEqual([...at].sort((a, b) => a - b), at);
 });
 
-test("영문 README의 필수 구성: 3요소 제목, 역할 예시, 한국어 출력 안내, 하단 Advanced", () => {
-  for (const text of ["### 1. `kadan super`", "### 2. `kadan take`", "### 3. `kadan refresh`", "### 4. Independent review", "### 5. Design bets",
-    "## Scaling to multiple repositories", "`supervisor`", "`worker`", "`reviewer`",
-    "Language note", "## Advanced", "KADAN_HERDR_SOCKET"])
+test("영문 README의 필수 구성: 3명령, 비교표, 역할 예시, 한국어 UI 안내, 하단 고급 접기", () => {
+  for (const text of [
+    "### 1. `kadan super`", "### 2. `kadan take`", "### 3. `kadan refresh`",
+    "## Independent cross-model review & human merge gate",
+    "## Why fail-closed tmux + SQLite?",
+    "## How Kadan compares",
+    "## Honest rough edges",
+    "## Scaling to multiple repositories",
+    "`supervisor`", "`worker`", "`reviewer`",
+    "Korean UI today", "Advanced:", "KADAN_HERDR_SOCKET"
+  ])
     assert.ok(readmeEn.includes(text), `영문 README에 "${text}" 없음`);
-  // 5계층 설명과 내부 환경변수는 첫 화면(What you get)보다 아래에 있다.
-  assert.ok(readmeEn.indexOf("## Advanced") > readmeEn.indexOf("### 5. Design bets"));
-  // 비서는 첫 화면(What you get·Quick start)에 없고 하단 Scaling 절에서만 나온다.
+  // 고급 구조도·내부 환경변수는 첫 화면(비교표)보다 아래에 있다.
+  assert.ok(readmeEn.indexOf("Advanced:") > readmeEn.indexOf("## How Kadan compares"));
+  // 비서는 첫 화면에 없고 하단 Scaling 절에서만 나온다.
   const firstScreen = readmeEn.slice(0, readmeEn.indexOf("## Scaling to multiple repositories"));
-  assert.ok(!firstScreen.includes("secretary") || firstScreen.indexOf("secretary") > readmeEn.indexOf("## Roles"), "첫 화면에 비서");
+  assert.ok(!firstScreen.includes("secretary"), "첫 화면에 비서");
   assert.ok(!/kadan run\b/.test(readmeEn), "아직 없는 명령(run)을 README가 소개한다");
-  assert.ok(readmeEn.indexOf("KADAN_HERDR_SOCKET") > readmeEn.indexOf("## Advanced"));
+  assert.ok(!/\bamnesic\b/i.test(readmeEn), "사실과 다른 amnesic 표현이 남아 있다");
+  assert.ok(readmeEn.indexOf("KADAN_HERDR_SOCKET") > readmeEn.indexOf("Advanced:"));
   for (const bad of ["/" + "Users/", "docs/" + "daily/"]) assert.ok(!readmeEn.includes(bad), `영문 README에 공개 금지 문자열 ${bad}`);
 });
 
@@ -95,7 +103,7 @@ test("영문 README의 take 예시는 Claude Code와 Codex(--resume --harness co
 });
 
 test("두 README가 kadan refresh와 kadan claude refresh를 한 줄씩 나란히 구분한다", () => {
-  assert.ok(readmeEn.includes("- `kadan refresh`: keep the ledger") && readmeEn.includes("- `kadan claude refresh`: restart the same"), "영문 README 구분 줄 없음");
+  assert.ok(readmeEn.includes("- `kadan refresh` — Keep the ledger") && readmeEn.includes("- `kadan claude refresh` — Restart the same"), "영문 README 구분 줄 없음");
   assert.ok(readme.includes("- `kadan refresh`: 원장 유지") && readme.includes("- `kadan claude refresh`: 같은 대화 유지"), "한국어 README 구분 줄 없음");
 });
 
@@ -109,7 +117,7 @@ test("기본 창 설정의 접속 안내가 짧은 도움말과 README에 같은
 });
 
 test("5분 시작 블록이 docs/ai-install.md 3·4단계와 같은 순서로 runners init과 doctor를 두고, 저장소의 kadan super로 이어진다", () => {
-  const block = readme.slice(readme.indexOf("## 5분 시작하기"), readme.indexOf("## 핵심 개념"));
+  const block = readme.slice(readme.indexOf("## 5분 시작하기"), readme.indexOf("## 자주 쓰는 명령"));
   // 비서 접속은 첫 흐름이 아니라 하단 '여러 저장소로 넓히기' 절에 있다(영문판 Scaling 절과 같은 구조).
   assert.ok(!block.includes("kadan attach 비서"), "5분 시작에 비서 접속");
   const order = ["kadan init", "kadan runners init --reason", "kadan up", "kadan doctor", "kadan super"];

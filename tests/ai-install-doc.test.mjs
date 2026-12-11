@@ -23,7 +23,7 @@ test('영문 README 첫 줄은 언어 전환이고 두 README가 서로를 가�
   assert.equal(en.split('\n')[0], 'English | [한국어](README.ko.md)');
   assert.equal(ko.split('\n')[0], '[English](README.md) | 한국어');
   assert.ok(en.includes('(docs/flows.md)'), '영문 README에 흐름 지도 링크 없음');
-  assert.ok(en.indexOf('docs/ai-install.md') < en.indexOf('## What you get'), 'AI 설치 안내가 첫 절보다 앞에 없다');
+  assert.ok(en.indexOf('docs/ai-install.md') < en.indexOf('## Why Kadan?'), 'AI 설치 안내가 첫 절보다 앞에 없다');
   assert.ok(en.includes('<!-- Demo GIF/video slot: 45s walkthrough -->'), '데모 자리표시자 없음');
 });
 
