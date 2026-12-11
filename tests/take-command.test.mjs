@@ -14,6 +14,9 @@ import {COMMANDS, LEGACY_ALIASES, WINDOW_NOTICE_COMMANDS} from '../src/cli.mjs';
 import {SUPER_EXISTS_REFRESH_HINT, TAKE_USAGE, nextUnusedConductorRole, planTake, resolveTake, takeModel}
   from '../src/take-plan.mjs';
 import {asHome, asSettings, c} from './helpers/start-as-fixture.mjs';
+import {promoteBriefSender} from '../src/start-brief.mjs';
+import {lateAutopilotFor} from '../src/commands/start.mjs';
+import {lateMessage} from '../src/autopilot-late.mjs';
 
 const ROOT = '/w/sample-repo';
 const superStart = (role = 'sample-repo-슈퍼감독') => ({kind: 'start', role, session: `kadan-${role}`, cwd: ROOT, roleProfile: 'super'});
@@ -236,4 +239,64 @@ test('[21f9466a-6·2ba5e991-2·2ba5e991-3] 실물 CLI: 이름 `-`·값 없는 --
     assert.equal(letters.length, 0);
     assert.deepEqual(starts, []);
   }
+});
+
+// ---- #561 합류: take도 승격 첫 안내 경로(promoteBriefSender)를 그대로 탄다 ----
+const AUTOPILOT_ON = {kind: 'autopilot', phase: 'on', t: '2026-12-11T00:00:00.000Z', text: '밤새 진행', by: 'kyle'};
+const AUTOPILOT_NOW = Date.parse('2026-12-11T01:00:00Z');
+const humanHeld = () => Object.assign(new Error('전송 보류: 사람이 이 창에서 최근 입력함'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent'});
+// resolveTake가 정한 이름·프로필 → cmdTake와 같은 배선(startWith·send·via promote)의 runAdopt. 바닥·원장·시계는 모의 값이다.
+function takeWorld(planName, {failSends = 0} = {}) {
+  const resolved = resolveTake({argv: [], flags: {resume: '019a', harness: 'codex', model: 'gpt-t-sol'}, plan: PLAN[planName],
+    entries: [], alive: () => false, env: {}, detect: () => assert.fail('--resume이 있어 감지하지 않는다')});
+  const session = `kadan-${resolved.role}`;
+  let started = false, t = 0;
+  const order = [], records = [], messages = [], startFlags = [];
+  const floor = {alive: () => started, pid: () => '41', read: () => '› ', assertHumanIdle: () => {}};
+  const lastStart = name => { order.push(`pin:${name}`); return name === session ? {kind: 'start', session, panePid: '41'} : null; };
+  const brief = promoteBriefSender({floor, lastStart, log: () => {}, warn: () => {}, retry: {now: () => t, sleep: ms => { t += ms; }},
+    lateAutopilot: ({role, roleProfile}) => lateAutopilotFor({role, roleProfile, via: 'promote', home: '/격리-없음', env: {},
+      read: () => [AUTOPILOT_ON], record: e => records.push(e), now: () => AUTOPILOT_NOW}),
+    sendGuarded: args => {
+      messages.push(args);
+      if (messages.length <= failSends) throw humanHeld();
+      return {bytes: 1, mailId: 'm-take'};
+    }});
+  const out = runAdopt({role: resolved.role, flags: resolved.flags, env: {}, floor, sessionName: r => `kadan-${r}`, log: () => {},
+    sleep: () => {}, findTranscript: () => ({ok: true}), send: brief.send,
+    start: brief.startWith((argv, seen) => { order.push(`start:${argv[0]}`); startFlags.push(seen); started = true; }, r => `kadan-${r}`)});
+  return {resolved, session, out, order, records, messages, startFlags, waited: t};
+}
+
+test('#561 합류: take 자동 슈퍼감독은 no-prompt 시작 직후 세대 고정, 보류 뒤 재시도, Autopilot 본문(via promote) 1통', () => {
+  const w = takeWorld('start', {failSends: 1});
+  assert.deepEqual([w.resolved.role, w.resolved.flags.profile], ['sample-repo-슈퍼감독', 'super']);
+  assert.equal(w.out.prompt, 'sent');
+  assert.equal(w.startFlags[0]['no-prompt'], true, 'cmdStart의 일반 첫 안내는 끈다');
+  assert.deepEqual(w.order.slice(0, 2), ['start:sample-repo-슈퍼감독', `pin:${w.session}`], '시작 직후 그 세대를 고정');
+  assert.equal(w.messages.length, 2, '보류 1번 뒤 보호 시간 지나 다시 보냄');
+  assert.ok(w.waited > 0, '재시도 전에 기다렸다');
+  assert.ok(w.messages.every(m => m.recordedPid === '41' && m.roleProfile === 'super'));
+  assert.ok(w.messages.at(-1).message.includes(lateMessage(AUTOPILOT_ON, 'sample-repo-슈퍼감독')));
+  assert.deepEqual(w.records.map(e => [e.kind, e.role, e.via, e.delivery, e.mailId]),
+    [['autopilot-delivery', 'sample-repo-슈퍼감독', 'promote', 'ok', 'm-take']]);
+});
+
+test('#561 합류: take 자동 감독(슈퍼감독 1명)은 Autopilot 본문을 붙이지 않고 기록도 없다', () => {
+  const w = takeWorld('attach');
+  assert.deepEqual([w.resolved.role, w.resolved.flags.profile, w.resolved.flags.parent], ['sample-repo-감독', 'conductor', '내-슈퍼']);
+  assert.equal(w.messages.length, 1);
+  assert.ok(!w.messages[0].message.includes(AUTOPILOT_ON.text));
+  assert.deepEqual(w.records, []);
+});
+
+test('#561 합류: 실제 cmdTake 배선이 promoteBriefSender·startWith(cmdStart)·brief.send·via promote를 쓴다', () => {
+  const source = fs.readFileSync(new URL('../src/commands/quickstart.mjs', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('export function cmdTake('), source.indexOf('export function cmdAutostart('));
+  assert.ok(body.length > 0);
+  for (const pattern of [/const brief = promoteBriefSender\(\{floor, sendGuarded: guardedSend/, /lateAutopilotFor\(\{role, roleProfile, via: 'promote'\}\)/,
+    /start: brief\.startWith\(cmdStart, sessionName\)/, /send: brief\.send/, /role: process\.env\.KADAN_ROLE \|\| role/])
+    assert.match(body, pattern);
+  // 창 설정 확인은 이름·모델 결정(resolveTake)보다 앞이다.
+  assert.ok(body.indexOf('requireWindowChoice()') < body.indexOf('resolveTake('));
 });
