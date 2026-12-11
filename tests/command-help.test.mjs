@@ -53,7 +53,7 @@ test("영문 README의 코드 표기 안 kadan 명령은 모두 COMMANDS나 옛 
   for (const block of readmeEn.matchAll(/```[a-z]*\n([\s\S]*?)```/g)) {
     for (const m of block[1].matchAll(/^kadan ([a-z][a-z-]*)/gm)) used.add(m[1]);
   }
-  for (const name of ["init", "runners", "up", "doctor", "attach", "promote", "adopt", "super", "swap", "status", "mail", "stop", "sleep", "wake", "work"])
+  for (const name of ["init", "runners", "up", "doctor", "attach", "take", "promote", "adopt", "super", "refresh", "claude", "swap", "status", "mail", "stop", "sleep", "wake", "work"])
     assert.ok(used.has(name), `영문 README에 kadan ${name} 없음`);
   for (const name of used) assert.ok(known.has(name), `영문 README의 죽은 명령: kadan ${name}`);
 });
@@ -67,7 +67,7 @@ test("영문 README의 5분 시작 블록이 init, runners init, up, doctor 순�
 });
 
 test("영문 README의 필수 구성: 3요소 제목, 역할 예시, 한국어 출력 안내, 하단 Advanced", () => {
-  for (const text of ["### 1. `kadan super`", "### 2. `kadan promote`", "### 3. `kadan swap`", "### 4. Independent review", "### 5. Design bets",
+  for (const text of ["### 1. `kadan super`", "### 2. `kadan take`", "### 3. `kadan refresh`", "### 4. Independent review", "### 5. Design bets",
     "## Scaling to multiple repositories", "`supervisor`", "`worker`", "`reviewer`",
     "Language note", "## Advanced", "KADAN_HERDR_SOCKET"])
     assert.ok(readmeEn.includes(text), `영문 README에 "${text}" 없음`);
@@ -76,7 +76,7 @@ test("영문 README의 필수 구성: 3요소 제목, 역할 예시, 한국어 �
   // 비서는 첫 화면(What you get·Quick start)에 없고 하단 Scaling 절에서만 나온다.
   const firstScreen = readmeEn.slice(0, readmeEn.indexOf("## Scaling to multiple repositories"));
   assert.ok(!firstScreen.includes("secretary") || firstScreen.indexOf("secretary") > readmeEn.indexOf("## Roles"), "첫 화면에 비서");
-  assert.ok(!/kadan (take|refresh|run)\b/.test(readmeEn), "아직 없는 명령(take·refresh·run)을 README가 소개한다");
+  assert.ok(!/kadan run\b/.test(readmeEn), "아직 없는 명령(run)을 README가 소개한다");
   assert.ok(readmeEn.indexOf("KADAN_HERDR_SOCKET") > readmeEn.indexOf("## Advanced"));
   for (const bad of ["/" + "Users/", "docs/" + "daily/"]) assert.ok(!readmeEn.includes(bad), `영문 README에 공개 금지 문자열 ${bad}`);
 });
@@ -89,9 +89,14 @@ test("두 README의 수동 예시는 카드 발령에 필요한 모델 지정(--
   }
 });
 
-test("영문 README의 promote 예시는 Claude Code와 Codex(--resume --harness codex)를 나란히 둔다", () => {
-  assert.match(readmeEn, /^kadan promote \S+ --model <model>$/m);
-  assert.match(readmeEn, /^kadan promote \S+ --model <model> --resume <conversation-id> --harness codex$/m);
+test("영문 README의 take 예시는 Claude Code와 Codex(--resume --harness codex)를 나란히 둔다", () => {
+  assert.match(readmeEn, /^kadan take$/m);
+  assert.match(readmeEn, /^kadan take --model <model> --resume <conversation-id> --harness codex$/m);
+});
+
+test("두 README가 kadan refresh와 kadan claude refresh를 한 줄씩 나란히 구분한다", () => {
+  assert.ok(readmeEn.includes("- `kadan refresh`: keep the ledger") && readmeEn.includes("- `kadan claude refresh`: restart the same"), "영문 README 구분 줄 없음");
+  assert.ok(readme.includes("- `kadan refresh`: 원장 유지") && readme.includes("- `kadan claude refresh`: 같은 대화 유지"), "한국어 README 구분 줄 없음");
 });
 
 test("짧은 목록 9개의 명령과 문구가 README에 그대로 있다", () => {

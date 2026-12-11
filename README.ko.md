@@ -14,8 +14,8 @@
 - **`kadan super`.** 저장소 폴더에서 치면 그 저장소의 전담 감독(테크리드)을 띄웁니다. 이미 떠 있으면 그것을 찾습니다. 기본 설정에서는 창이 열리지 않으므로 `kadan super`가 알려 주는 세션 이름으로 `tmux -L kadan attach -t <세션>`을 실행해 들어갑니다(새로 만든 기본 이름은 `kadan-<폴더이름>-슈퍼감독`). 카드·원장·우편이 카단에 남아 있어서 채팅이 끝나도 일이 사라지지 않습니다.
 
 - **라이트 흐름.** 작업자 1명과 다른 모델 계열의 독립 검수자 1명을 세우면, 감독이 설정한 업무는 합격·예외·3라운드 경계까지 구현과 검수가 자동으로 오갑니다. main에 합치는 일은 기본적으로 사람이 승인합니다. → [자동 전달](docs/automatic-review.md)
-- **`kadan promote`.** 평소 쓰던 Claude Code·Codex 대화를 요약이 아니라 대화 전체째 백그라운드 감독으로 넘기고 자리를 비웁니다. 옛 이름 `kadan adopt`도 같은 명령입니다. → [대화 옮기기 안내](docs/adopt.md)
-- **`kadan swap`.** 감독의 대화가 차거나 다른 모델·CLI로 바꾸고 싶을 때, 카드·원장·하위 역할은 그대로 두고 감독 세션만 새로 교대합니다. 후임이 인수를 확인하기 전에는 선임을 끄지 않습니다. 옛 이름 `kadan handover`도 같은 명령입니다. → [새 세션 토스](docs/handover.md)
+- **`kadan take`.** 평소 쓰던 Claude Code·Codex 대화를 요약이 아니라 대화 전체째 백그라운드로 넘기고 자리를 비웁니다. 저장소에 슈퍼감독이 없으면 슈퍼감독으로, 하나 있으면 그 아래 감독으로 알아서 옮깁니다. 옛 이름 `kadan promote`·`kadan adopt`도 같은 명령입니다. → [대화 옮기기 안내](docs/adopt.md)
+- **`kadan refresh`.** 감독의 대화가 차거나 다른 모델·CLI로 바꾸고 싶을 때, 카드·원장·하위 역할은 그대로 두고 감독 세션만 새로 교대합니다. 선임·후임 이름·관계표는 알아서 채우고, 사람이 계획을 확인한 뒤에 시작합니다. 후임이 인수를 확인하기 전에는 선임을 끄지 않습니다. 모든 값을 직접 적는 `kadan swap`(옛 이름 `kadan handover`)도 그대로 씁니다. → [인계 안내](docs/handover.md)
 - **설계 선택.** 본체는 런타임 의존성이 0개이고(Node 내장 SQLite와 tmux), AI별 어댑터가 없고, 대화형 화면을 그대로 띄우며(`kadan attach`로 언제든 입장, 기본 설정에서는 `tmux -L kadan attach -t <세션>`), 원장은 뒤에만 덧붙고, 메시지를 넣기 직전에 세션 PID를 대조하고, 사람이 키를 치는 중이면 보류합니다. → [설계 원칙](docs/design.md)
 
 ## 한눈에 보는 구조
@@ -112,7 +112,7 @@ kadan doctor        # 막힌 곳이 있으면 한 번에 점검 (읽기 전용)
 - 안 쓰는 감독·슈퍼감독 탭이 쌓이면 `kadan sleep <역할>`으로 재운다. 끄되 같은 대화로 깨울 수 있게 기록하고(깨울 수 없거나 하던 일이 있으면 거절한다), 잠든 역할은 관계표 정리에서 빠진다. 깨울 때는 `kadan wake <역할>`(옛 이름 `kadan reopen`도 같다). 자세한 규칙 → [명령 표](docs/commands.md)
 - 자주 쓰는 옵션: `kadan up --cmd 'claude' --port 8800 --no-prompt`
 
-## 카단으로 승격 (promote): 하던 대화 옮기기
+## 카단으로 승격 (take): 하던 대화 옮기기
 
 AI와 평소처럼 이야기하다가, 그 대화를 통째로 카단 감독에게 넘기고 자리를 비울 수 있습니다.
 
@@ -122,14 +122,18 @@ AI와 평소처럼 이야기하다가, 그 대화를 통째로 카단 감독에�
 - **명령 한 줄로**: 대화를 시작한 폴더에서 실행합니다. Claude Code 안에서는 대화 ID를 자동으로 읽습니다.
 
 ```bash
-kadan promote <이름> --model <모델>
+kadan take
 ```
 
-옛 이름 `kadan adopt`도 같은 명령입니다. 이미 카단에 있는 역할의 담당을 기억 없이 새 세션에 넘기는 것은 **새 세션 토스 (swap)** 입니다(`kadan swap`, 옛 이름 `kadan handover`).
+이 저장소에 슈퍼감독이 없으면 `<폴더이름>-슈퍼감독`으로, 하나 있으면 그 아래 `<폴더이름>-감독`으로 옮깁니다. 이름은 `kadan take <이름>`으로 직접 줄 수 있고, 모델은 실행 모델 설정의 기본값을 씁니다(설정 기본값이 지금 대화와 다른 AI면 멈추니 `--model <모델>`로 적습니다). 슈퍼감독이 여럿이거나 확인되지 않으면 추측하지 않고 멈춥니다. Codex 대화는 대화 ID를 자동으로 읽지 못하므로 `kadan take --model <모델> --resume <대화ID> --harness codex`로 줍니다.
+옛 이름 `kadan promote`·`kadan adopt`도 같은 명령입니다. 이미 카단에 있는 감독을 기억 없이 새 세션으로 교대하는 것은 `kadan refresh`입니다. 이름이 비슷한 두 명령은 이렇게 다릅니다.
+
+- `kadan refresh`: 원장 유지, 새 세션으로 감독 교대 (`--as`로 실행기·모델 변경)
+- `kadan claude refresh`: 같은 대화 유지 재시작·한도 화면 깨움
 
 - **요약본이 아니라 대화 전체가 넘어갑니다.** 지금까지의 대화를 복제해 새 감독 창으로 엽니다. 다시 설명할 필요가 없고, 권한 설정도 이어받습니다. (agy·omo는 예외입니다: 인수 확인·원본 탭 닫기가 없고, 권한은 omo는 기본값, agy는 실행기 표 resume 틀의 권한입니다. [안내](docs/adopt.md#agyomo-대화))
 - **옮긴 뒤에는 원래 탭에 입력하지 마세요.** 복제한 뒤에 원래 탭에 친 말은 새 감독에게 넘어가지 않습니다.
-  새 감독이 인수 확인을 마치기 전에 입력하면 그 확인이 거절되어 옮기기가 끝나지 않습니다. 이어서 할 말은 `kadan attach <이름>`으로 감독 창에서 합니다. 기본 설정(`KADAN_WINDOW=none`)과 Linux에서는 창이 열리지 않으므로 출력된 `tmux -L kadan attach -t kadan-<이름>` 명령으로 직접 붙습니다.
+  새 감독이 인수 확인을 마치기 전에 입력하면 그 확인이 거절되어 옮기기가 끝나지 않습니다. 이어서 할 말은 `kadan attach <이름>`으로 새 창에서 합니다. 기본 설정(`KADAN_WINDOW=none`)과 Linux에서는 창이 열리지 않으므로 `kadan take`가 출력한 세션 이름으로 `tmux -L kadan attach -t <세션>`을 실행해 직접 붙습니다.
 
 다른 방법과의 차이, 넘어가는 것과 넘어가지 않는 것은 [대화 옮기기 안내](docs/adopt.md)에 있습니다.
 
@@ -174,7 +178,7 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 | `kadan init` | 처음 한 번, 환경 확인하고 준비하기 |
 | `kadan up` | 비서·대시보드 켜기 (매일) |
 | `kadan attach 비서` | 비서 창 열기 (창 설정 시) |
-| `kadan promote <이름> --model <모델>` | 카단으로 승격: 하던 대화를 기억째 감독으로 이어가기 |
+| `kadan take [이름]` | 카단으로 승격: 하던 대화를 기억째 카단으로 이어가기 |
 | `kadan status` | 지금 켜진 역할 보기 |
 | `kadan mail <역할> <말>` | 역할에게 메시지 보내기 |
 | `kadan stop <역할>` | 역할 끝내기 |
@@ -182,6 +186,8 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 | `kadan help --all` | 전체 명령 목록 보기 |
 | `kadan sleep <역할>` | 역할 재우기 (끄되 같은 대화로 깨울 수 있게). `kadan sleep --list`로 잠든 역할 보기 |
 | `kadan wake <역할>` | 잠들거나 꺼진 역할을 같은 대화로 깨우기 |
+| `kadan refresh` | 감독 교대: 원장 유지, 새 세션으로 (`--as`로 실행기·모델 변경) |
+| `kadan claude refresh` | 같은 대화 유지 재시작·한도 화면 깨움 |
 | `kadan start <역할>` | 역할 세션 만들기 |
 | `kadan super` | 지금 폴더 저장소의 슈퍼감독 열기 (없으면 띄움. `--as 실행기:모델[:강도]`로 그날만 다른 등록 모델로 띄울 수 있다) |
 | `kadan dispatch <역할> --task <카드ID> <지시>` | 명시한 실행 카드 발령 |
@@ -195,7 +201,7 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 
 앞 9줄은 `kadan help`와 같습니다. 전체는 `kadan help --all`, 모든 명령과 옵션은 [명령어 사전](docs/commands.md)에 있습니다. 묶음 명령은 `kadan <명령> --help`로도 볼 수 있습니다.
 
-옛 명령 이름(`kadan adopt`·`kadan handover`·`kadan wall`·`kadan reopen` 등)도 그대로 동작합니다. [구 명령어 호환 표](docs/commands.md#구-명령어-호환-표)
+옛 명령 이름(`kadan promote`·`kadan adopt`·`kadan handover`·`kadan wall`·`kadan reopen` 등)도 그대로 동작합니다. [구 명령어 호환 표](docs/commands.md#구-명령어-호환-표)
 
 ## 데이터와 설정
 
@@ -223,8 +229,8 @@ herdr를 시험할 때는 [실행 방법과 미검증 범위](docs/experiments/h
 | 문서 전체 안내 | [docs/README.md](docs/README.md) |
 | 왜 이렇게 만들었나, 바꾸지 않는 규칙 | [설계 원칙](docs/design.md) |
 | 작업·우편 원장이 어떻게 연결되나 | [구조 기준](docs/architecture.md), [원장 계약](docs/mail-task-ledgers.md) |
-| 카단으로 승격 (promote): 하던 대화를 카단 감독으로 옮기기 | [대화 옮기기 안내](docs/adopt.md) |
-| 새 세션 토스 (swap): 이미 있는 역할의 담당을 다른 역할로 넘기기 | [인계 안내](docs/handover.md) |
+| 카단으로 승격 (take): 하던 대화를 카단 감독으로 옮기기 | [대화 옮기기 안내](docs/adopt.md) |
+| 감독 교대 (refresh)·새 세션 토스 (swap): 이미 있는 역할의 담당을 다른 역할로 넘기기 | [인계 안내](docs/handover.md) |
 | 우편 보내기·읽음·답장 | [역할 우편함](docs/secretary-mailbox.md) |
 | 감시가 무엇을 언제 알리나 | [감시 기준](docs/watch-overview.md) |
 | 대시보드 구조와 개발 | [대시보드](docs/dashboard-react.md) |

@@ -31,7 +31,7 @@ test('ai-install.md의 kadan 명령이 모두 COMMANDS에 있다', () => {
   const commands = new Set([...Object.keys(COMMANDS), ...Object.keys(LEGACY_ALIASES)]);
   assert.ok(commands.has('doctor') && commands.has('adopt'), 'COMMANDS 읽기 실패');
   const used = new Set([...doc.matchAll(/`?kadan ([a-z][\w-]*)/g)].map(m => m[1]));
-  for (const name of ['init', 'runners', 'up', 'doctor', 'promote', 'attach', 'stop']) assert.ok(used.has(name), `문서에 kadan ${name} 없음`);
+  for (const name of ['init', 'runners', 'up', 'doctor', 'take', 'attach', 'stop']) assert.ok(used.has(name), `문서에 kadan ${name} 없음`);
   const missing = [...used].filter(name => !commands.has(name));
   assert.deepEqual(missing, [], 'COMMANDS에 없는 명령이 문서에 있음');
 });

@@ -28,33 +28,40 @@ kadan super --as codex:<model> --reason "<why>"
 
 The supervisor is a normal AI CLI session with a role. It writes cards, dispatches workers and reviewers, and reports to you. The cards, the ledger and the mail between roles are stored by Kadan, so the work does not disappear when the chat does. If a supervisor already runs for this repository, `kadan super` never replaces it; it attaches instead.
 
-### 2. `kadan promote`: bring the conversation you are already in
+### 2. `kadan take`: bring the conversation you are already in
 
 You are halfway through a task in Claude Code or Codex and want to leave. Run this from the folder where the conversation started:
 
 ```bash
 # Claude Code (the conversation ID is read automatically)
-kadan promote my-app-supervisor --model <model>
+kadan take
 
 # Codex (the ID cannot be read automatically, so pass it)
-kadan promote my-app-supervisor --model <model> --resume <conversation-id> --harness codex
+kadan take --model <model> --resume <conversation-id> --harness codex
 ```
 
-Kadan forks the whole conversation, not a summary, into a new background supervisor and carries over the permission mode (Claude Code) or the approval policy and sandbox (Codex). Tools pre-allowed with `--allowed-tools` are not copied, and options it cannot preserve safely, such as restricted tool lists, make it stop and ask instead of dropping them. You do not explain the task again. The old name `kadan adopt` still works. Do not type into the original tab afterwards; step into the new supervisor with `tmux -L kadan attach -t kadan-my-app-supervisor` (or `kadan attach my-app-supervisor` when a window app is configured).
+Kadan picks the role for you. If this repository has no tech lead running, the conversation becomes the tech lead (`<folder>-슈퍼감독`). If exactly one is running, it becomes a supervisor under it (`<folder>-감독`). If it cannot tell, for example when two tech leads are running, it stops before doing anything. You can name the role yourself with `kadan take <name>`. Without `--model`, it uses the default model in your runner settings, and it stops if that default belongs to a different AI CLI than this conversation; then pass `--model <model>`.
 
-Details and limits: [promote guide](docs/adopt.md).
+Kadan forks the whole conversation, not a summary, into a new background session and carries over the permission mode (Claude Code) or the approval policy and sandbox (Codex). Tools pre-allowed with `--allowed-tools` are not copied, and options it cannot preserve safely, such as restricted tool lists, make it stop and ask instead of dropping them. You do not explain the task again. The old names `kadan promote` and `kadan adopt` still work. Do not type into the original tab afterwards; step into the new session with `tmux -L kadan attach -t <session>` using the session name that `kadan take` prints (or `kadan attach <role>` when a window app is configured).
 
-### 3. `kadan swap`: change the brain, keep the work
+Details and limits: [take guide](docs/adopt.md).
 
-A supervisor's chat fills up, or you want a different model or CLI to lead. Because the cards, the ledger, mail and the roles under it stay where they are, only the supervisor session is replaced:
+### 3. `kadan refresh`: change the brain, keep the work
+
+A tech lead's chat fills up, or you want a different model or CLI to lead. Because the cards, the ledger, mail and the roles under it stay where they are, only the session is replaced:
 
 ```bash
-kadan swap <old-role> --to <new-role> --at-boundary \
-  --hierarchy /absolute/path/roles.json --context /absolute/path/approvals-and-cards.md \
-  --cmd 'codex --model <model>'
+kadan refresh                                   # shows the plan: who hands over to whom, and what is still open
+kadan refresh --at-boundary --context /absolute/path/approvals-and-cards.md \
+  --as codex:<model> --reason "<why>"           # after you check the plan, start the handover
 ```
 
-The successor starts with the old session's command unless you pass `--cmd`, which starts it on another model or CLI. It reads the cards, the ledger and the results, and confirms the takeover. Until it does, the old session is not ended. `swap` hands over documents and cards, not memory, and it does not widen any approval. The old name is `kadan handover`. Details: [swap guide](docs/handover.md).
+Run it from the repository folder. Kadan fills in the rest: the outgoing role (this repository's running tech lead), the successor's name (`…-2`, `-3` …) and the role map that the running watcher loaded (it stops if no watcher is running). It never fills in `--at-boundary` (your confirmation that the old session has stopped taking new work) or `--context` (the document with the current approvals and cards); without them it only prints the plan and the command to run. Leave out `--as` to start the successor on the same command as before. The successor reads the cards, the ledger and the results, and confirms the takeover. Until it does, the old session is not ended. It hands over documents and cards, not memory, and it does not widen any approval. For full control, `kadan swap` (old name `kadan handover`) still works with every option spelled out. Details: [refresh and swap guide](docs/handover.md).
+
+Two commands share the name, so here is the difference:
+
+- `kadan refresh`: keep the ledger, hand the role over to a new session (`--as` changes the runner or model).
+- `kadan claude refresh`: restart the same Claude conversation, or wake a session stuck on a usage-limit screen.
 
 ### 4. Independent review: one worker, one reviewer, no relay work by you
 
@@ -154,8 +161,9 @@ If your settings tie a role name to a profile and you start it with a different 
 | `kadan init` | First-time setup |
 | `kadan up` | Start the dashboard, the watcher and a secretary session |
 | `kadan super` | Start or find this repository's tech lead |
-| `kadan promote <name> --model <model>` | Hand the current conversation to a background supervisor |
-| `kadan swap <old-role> --to <new-role> ...` | Replace a supervisor's session and keep the work |
+| `kadan take [name]` | Hand the current conversation to Kadan as a tech lead or supervisor |
+| `kadan refresh` | Hand a tech lead's role to a new session; the ledger stays (`--as` changes the model) |
+| `kadan claude refresh` | Restart the same conversation, or wake a session stuck on a usage-limit screen |
 | `kadan attach <role>` | Open a role's terminal |
 | `kadan status` | Show live roles |
 | `kadan mail <role> <message>` | Send a message to a role |
@@ -175,8 +183,8 @@ The full list with options is in the [command reference](docs/commands.md). The 
 | One page on roles, messages and what the watcher catches | [flow map](docs/flows.md) |
 | Every document | [docs/README.md](docs/README.md) |
 | Why it is built this way, and the locked rules | [design principles](docs/design.md) |
-| Taking over a conversation you already have | [promote guide](docs/adopt.md) |
-| Handing a role's duties to a fresh session (`kadan swap`) | [swap guide](docs/handover.md) |
+| Taking over a conversation you already have (`kadan take`) | [take guide](docs/adopt.md) |
+| Handing a role's duties to a fresh session (`kadan refresh`, `kadan swap`) | [refresh and swap guide](docs/handover.md) |
 | Every command and option | [command reference](docs/commands.md) |
 | Install steps written for AI agents | [AI install guide](docs/ai-install.md) |
 

@@ -102,7 +102,7 @@ Do this **only if there is work to continue in this conversation besides the ins
 
 Before asking, state the effects.
 
-- The current conversation is cloned and opened as a new supervisor.
+- The current conversation is cloned and opened as a new background session. If this repository has no tech lead running, it becomes the tech lead (`<folder>-슈퍼감독`); if one is running, it becomes a supervisor under it (`<folder>-감독`). If Kadan cannot tell, it stops before doing anything.
 - The permission mode (Claude Code) or the approval policy and sandbox (Codex) carry over. Tools pre-allowed with `--allowed-tools` are not copied, and restriction options that cannot be preserved make the move stop and ask.
 - When the new supervisor confirms the takeover, the original Rottie tab may close.
 - You need to decide the goal and scope to hand to the supervisor.
@@ -111,15 +111,15 @@ Before asking, state the effects.
 **Ask:** "I can move the conversation you are in now to a Kadan supervisor (effects above). Should I?" Never run it automatically.
 
 - No → go to step 6. If the user only wants a tech lead for this repository without moving a conversation, `kadan super` from the repository folder starts it, or finds the one that already runs. No window opens by default, so give the person the command `tmux -L kadan attach -t <session>` with the session name that `kadan super` prints (a newly created one is named `kadan-<folder>-슈퍼감독`).
-- Yes → from the folder where this conversation started, run **promote to Kadan** (`kadan promote`, old name `kadan adopt`).
-  - Claude Code: `kadan promote <repo>-supervisor --model <current model>`
-  - Codex: `kadan promote <repo>-supervisor --model <current model> --resume <conversation ID> --harness codex` (Codex conversation IDs cannot be read automatically, so get it from the user)
-- Name roles in the shape `<repo>-<role>`.
-- After the move, give this conversation no more instructions. Follow progress on the dashboard or with `kadan attach <repo>-supervisor`; with the default window setting (`none`) and on Linux nothing opens, so run the printed `tmux -L kadan attach -t kadan-<repo>-supervisor` command instead.
+- Yes → from the folder where this conversation started, run **take to Kadan** (`kadan take`; the old names `kadan promote` and `kadan adopt` still work). Kadan picks the role name.
+  - Claude Code: `kadan take --model <current model>`
+  - Codex: `kadan take --model <current model> --resume <conversation ID> --harness codex` (Codex conversation IDs cannot be read automatically, so get it from the user)
+  - Pass `--model` with the model this conversation runs on. Without it Kadan uses the default in the runner settings and stops if that default belongs to a different AI CLI.
+- After the move, give this conversation no more instructions. Follow progress on the dashboard or with `kadan attach <role>` using the role name that `kadan take` prints; with the default window setting (`none`) and on Linux nothing opens, so run the printed `tmux -L kadan attach -t <session>` command instead.
 
-Follow the detailed rules in the [promote guide](adopt.md).
+Follow the detailed rules in the [take guide](adopt.md).
 
-**Success looks like:** `kadan promote status <promotion ID>` shows the new supervisor's takeover confirmation.
+**Success looks like:** `kadan take status <takeover ID>` shows the new session's takeover confirmation.
 
 ## 6. What to report to the user
 
