@@ -10,7 +10,8 @@ import { ATTACH_NOTE, GROUPS, HIDDEN_COMMANDS, SHORT_LIST, coverageProblems, dis
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const cliPath = path.join(root, "src", "cli.mjs");
-const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
+const readme = fs.readFileSync(path.join(root, "README.ko.md"), "utf8");
+const readmeEn = fs.readFileSync(path.join(root, "README.md"), "utf8");
 const commandsDoc = fs.readFileSync(path.join(root, "docs", "commands.md"), "utf8");
 const keys = Object.keys(COMMANDS);
 const nameOf = row => row.replace(/^kadan /, "").split(/\s/)[0];
@@ -35,12 +36,75 @@ test("짧은 목록 9개의 명령 이름이 모두 COMMANDS에 있다", () => {
 
 test("README의 표와 5분 시작 블록에 적힌 kadan 명령은 모두 COMMANDS에 있다", () => {
   const start = readme.indexOf("## 5분 시작하기");
-  const end = readme.indexOf("## 데이터와 설정");
+  const end = readme.indexOf("### 데이터와 설정");
   const lines = readme.slice(start, end).split("\n").filter(line => /^(\||kadan )/.test(line));
   const found = new Set();
   for (const line of lines) for (const m of line.matchAll(/kadan ([a-z][a-z-]*)/g)) found.add(m[1]);
   assert.ok(found.size >= 9);
   for (const name of found) assert.ok(keys.includes(name), `README의 죽은 명령: kadan ${name}`);
+});
+
+test("영문 README의 코드 표기 안 kadan 명령은 모두 COMMANDS나 옛 이름에 있고, 핵심 명령이 빠지지 않는다", () => {
+  const known = new Set([...keys, ...Object.keys(LEGACY_ALIASES)]);
+  const used = new Set();
+  for (const code of readmeEn.matchAll(/`([^`\n]*kadan [a-z][^`\n]*)`/g)) {
+    for (const m of code[1].matchAll(/kadan ([a-z][a-z-]*)/g)) used.add(m[1]);
+  }
+  for (const block of readmeEn.matchAll(/```[a-z]*\n([\s\S]*?)```/g)) {
+    for (const m of block[1].matchAll(/^kadan ([a-z][a-z-]*)/gm)) used.add(m[1]);
+  }
+  for (const name of ["init", "runners", "up", "doctor", "attach", "take", "promote", "adopt", "super", "refresh", "claude", "swap", "status", "mail", "stop", "sleep", "wake", "work"])
+    assert.ok(used.has(name), `영문 README에 kadan ${name} 없음`);
+  for (const name of used) assert.ok(known.has(name), `영문 README의 죽은 명령: kadan ${name}`);
+});
+
+test("영문 README의 5분 시작 블록이 init, runners init, up, doctor, super 순서이고 한국어 판과 같은 순서를 지킨다", () => {
+  const block = readmeEn.slice(readmeEn.indexOf("## Quick start"), readmeEn.indexOf("## Honest rough edges"));
+  const order = ["kadan init", "kadan runners init --reason", "kadan up", "kadan doctor", "kadan super"];
+  const at = order.map(piece => block.indexOf(piece));
+  assert.ok(at.every(i => i >= 0), at.join());
+  assert.deepEqual([...at].sort((a, b) => a - b), at);
+});
+
+test("영문 README의 필수 구성: 3명령, 비교표, 역할 예시, 한국어 UI 안내, 하단 고급 접기", () => {
+  for (const text of [
+    "### 1. `kadan super`", "### 2. `kadan take`", "### 3. `kadan refresh`",
+    "## Independent cross-model review & human merge gate",
+    "## Why fail-closed tmux + SQLite?",
+    "## How Kadan compares",
+    "## Honest rough edges",
+    "## Scaling to multiple repositories",
+    "`supervisor`", "`worker`", "`reviewer`",
+    "Korean UI today", "Advanced:", "KADAN_HERDR_SOCKET"
+  ])
+    assert.ok(readmeEn.includes(text), `영문 README에 "${text}" 없음`);
+  // 고급 구조도·내부 환경변수는 첫 화면(비교표)보다 아래에 있다.
+  assert.ok(readmeEn.indexOf("Advanced:") > readmeEn.indexOf("## How Kadan compares"));
+  // 비서는 첫 화면에 없고 하단 Scaling 절에서만 나온다.
+  const firstScreen = readmeEn.slice(0, readmeEn.indexOf("## Scaling to multiple repositories"));
+  assert.ok(!firstScreen.includes("secretary"), "첫 화면에 비서");
+  assert.ok(!/kadan run\b/.test(readmeEn), "아직 없는 명령(run)을 README가 소개한다");
+  assert.ok(!/\bamnesic\b/i.test(readmeEn), "사실과 다른 amnesic 표현이 남아 있다");
+  assert.ok(readmeEn.indexOf("KADAN_HERDR_SOCKET") > readmeEn.indexOf("Advanced:"));
+  for (const bad of ["/" + "Users/", "docs/" + "daily/"]) assert.ok(!readmeEn.includes(bad), `영문 README에 공개 금지 문자열 ${bad}`);
+});
+
+test("두 README의 수동 예시는 카드 발령에 필요한 모델 지정(--model)을 가진 실행기 명령을 쓴다", () => {
+  for (const [name, text] of [["README.md", readmeEn], ["README.ko.md", readme]]) {
+    const starts = [...text.matchAll(/^kadan start \S+ --cmd '([^']*)'/gm)].map(m => m[1]);
+    assert.ok(starts.length >= 1, `${name}에 수동 start 예시 없음`);
+    for (const cmd of starts) assert.match(cmd, /(^|\s)(--model|-m)(\s|=)/, `${name}: 모델 지정 없는 실행기 명령 '${cmd}'`);
+  }
+});
+
+test("영문 README의 take 예시는 Claude Code와 Codex(--resume --harness codex)를 나란히 둔다", () => {
+  assert.match(readmeEn, /^kadan take$/m);
+  assert.match(readmeEn, /^kadan take --model <model> --resume <conversation-id> --harness codex$/m);
+});
+
+test("두 README가 kadan refresh와 kadan claude refresh를 한 줄씩 나란히 구분한다", () => {
+  assert.ok(readmeEn.includes("- `kadan refresh` — Keep the ledger") && readmeEn.includes("- `kadan claude refresh` — Restart the same"), "영문 README 구분 줄 없음");
+  assert.ok(readme.includes("- `kadan refresh`: 원장 유지") && readme.includes("- `kadan claude refresh`: 같은 대화 유지"), "한국어 README 구분 줄 없음");
 });
 
 test("짧은 목록 9개의 명령과 문구가 README에 그대로 있다", () => {
@@ -52,9 +116,11 @@ test("기본 창 설정의 접속 안내가 짧은 도움말과 README에 같은
   assert.ok(run(["help"]).stdout.includes(ATTACH_NOTE));
 });
 
-test("5분 시작 블록이 docs/ai-install.md 3·4단계와 같은 순서로 runners init과 doctor를 둔다", () => {
-  const block = readme.slice(readme.indexOf("## 5분 시작하기"), readme.indexOf("## 핵심 개념"));
-  const order = ["kadan init", "kadan runners init --reason", "kadan up", "kadan attach 비서", "kadan doctor"];
+test("5분 시작 블록이 docs/ai-install.md 3·4단계와 같은 순서로 runners init과 doctor를 두고, 저장소의 kadan super로 이어진다", () => {
+  const block = readme.slice(readme.indexOf("## 5분 시작하기"), readme.indexOf("## 자주 쓰는 명령"));
+  // 비서 접속은 첫 흐름이 아니라 하단 '여러 저장소로 넓히기' 절에 있다(영문판 Scaling 절과 같은 구조).
+  assert.ok(!block.includes("kadan attach 비서"), "5분 시작에 비서 접속");
+  const order = ["kadan init", "kadan runners init --reason", "kadan up", "kadan doctor", "kadan super"];
   const at = order.map(piece => block.indexOf(piece));
   assert.ok(at.every(i => i >= 0), at.join());
   assert.deepEqual([...at].sort((a, b) => a - b), at);

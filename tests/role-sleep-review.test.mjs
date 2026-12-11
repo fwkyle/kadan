@@ -388,9 +388,12 @@ test('[d18167ed-9·dbf44dde-7] 문서: 명령 표의 sleep·wake 줄은 3열이�
   for (const row of rows) {
     assert.equal(row.split(/(?<!\\)\|/).length, 5, `3열이어야 한다: ${row.slice(0, 40)}…`);
   }
-  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  const readme = fs.readFileSync(path.join(root, 'README.ko.md'), 'utf8');
   assert.match(readme, /`kadan sleep <역할>/);
   assert.match(readme, /`kadan wake <역할>`/);
+  const english = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  assert.match(english, /`kadan sleep <role>`/);
+  assert.match(english, /`kadan wake <role>`/);
 });
 
 // ── 2라운드 재검수(exec-43a1617b·exec-54c77c4b) ──────────────────────────────────────────────
@@ -501,7 +504,7 @@ test('[54c77c4b-1] 시작 기록은 그대로인데 pane PID만 바뀌면 두 �
 
 test('[54c77c4b-2] README 명령 표의 앞 9줄은 kadan help의 짧은 목록과 같은 순서다 — sleep·wake는 그 아래', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
-  const lines = fs.readFileSync(path.join(root, 'README.md'), 'utf8').split('\n');
+  const lines = fs.readFileSync(path.join(root, 'README.ko.md'), 'utf8').split('\n');
   const from = lines.findIndex(line => line.startsWith(`| \`${SHORT_LIST[0][0]}\` |`));
   assert.ok(from >= 0);
   const until = lines.findIndex((line, i) => i > from && !line.startsWith('| `'));
