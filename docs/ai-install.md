@@ -110,12 +110,12 @@ Before asking, state the effects.
 
 **Ask:** "I can move the conversation you are in now to a Kadan supervisor (effects above). Should I?" Never run it automatically.
 
-- No → go to step 6. If the user only wants a tech lead for this repository without moving a conversation, `kadan super` from the repository folder starts it, or finds the one that already runs. No window opens by default, so give the person `tmux -L kadan attach -t kadan-<folder>-슈퍼감독` (the session is named after the folder).
+- No → go to step 6. If the user only wants a tech lead for this repository without moving a conversation, `kadan super` from the repository folder starts it, or finds the one that already runs. No window opens by default, so give the person the command `tmux -L kadan attach -t <session>` with the session name that `kadan super` prints (a newly created one is named `kadan-<folder>-슈퍼감독`).
 - Yes → from the folder where this conversation started, run **promote to Kadan** (`kadan promote`, old name `kadan adopt`).
   - Claude Code: `kadan promote <repo>-supervisor --model <current model>`
   - Codex: `kadan promote <repo>-supervisor --model <current model> --resume <conversation ID> --harness codex` (Codex conversation IDs cannot be read automatically, so get it from the user)
 - Name roles in the shape `<repo>-<role>`.
-- After the move, give this conversation no more instructions. Follow progress on the dashboard or with `kadan attach <repo>-supervisor`.
+- After the move, give this conversation no more instructions. Follow progress on the dashboard or with `kadan attach <repo>-supervisor`; with the default window setting (`none`) and on Linux nothing opens, so run the printed `tmux -L kadan attach -t kadan-<repo>-supervisor` command instead.
 
 Follow the detailed rules in the [promote guide](adopt.md).
 

@@ -16,12 +16,14 @@ Kadan runs Claude Code, Codex and other AI CLIs as named roles in tmux: a tech l
 
 ### 1. `kadan super`: a tech lead that stays with the repository
 
-Run it from a repository folder. Kadan starts the tech lead for that repository, or finds the one that is already running. By default no window opens: step in with `tmux -L kadan attach -t kadan-<folder>-슈퍼감독` (the session is named after the folder; `kadan attach <role>` does the same when a window app is configured).
+Run it from a repository folder. Kadan starts the tech lead for that repository, or finds the one that is already running. By default no window opens: run `tmux -L kadan attach -t <session>` with the session name that `kadan super` prints (a newly created one is named `kadan-<folder>-슈퍼감독`; `kadan attach <role>` does the same when a window app is configured).
 
 ```bash
 cd ~/work/my-app
 kadan super                       # starts (or finds) the supervisor for this repository
-kadan super --as codex:<model> --reason "<why>"   # start it on another model for the day
+
+# Or, only when none is running yet, start a fresh one on another model for the day:
+kadan super --as codex:<model> --reason "<why>"
 ```
 
 The supervisor is a normal AI CLI session with a role. It writes cards, dispatches workers and reviewers, and reports to you. The cards, the ledger and the mail between roles are stored by Kadan, so the work does not disappear when the chat does. If a supervisor already runs for this repository, `kadan super` never replaces it; it attaches instead.
