@@ -43,7 +43,7 @@ import {
   workdirInsideHomeMessage,
 } from "../cli-start-support.mjs";
 
-// 창을 띄운 뒤 잠깐 기다렸다가 tmux #{alternate_on}(0/1)을 읽는다. 기다림은 KADAN_ALT_CHECK_MS(기본 2000, 0이면 건너뜀).
+// 세션을 만든 뒤(창을 열기 전) 잠깐 기다렸다가 tmux #{alternate_on}(0/1)을 읽는다. 기다림은 KADAN_ALT_CHECK_MS(기본 2000, 0이면 건너뜀).
 // 1이 보이면 바로 끝낸다. 읽지 못하면 null — 시작을 막지 않는다.
 function readAlternateOn(session) {
   const wait = Number(process.env.KADAN_ALT_CHECK_MS ?? 2000);
@@ -405,6 +405,12 @@ export function cmdStart(argv, flags) {
   let orcaTerminalHandle;
   let reused;
   let rottieConnection = {};
+  // 풀스크린(alternate screen)으로 떴는지 한 번 읽어 적는다. 1이면 DONE 마커·마지막 줄 보존이 약해진다.
+  // 창(로티 탭)을 열기 전에 읽는다: 로티는 탭을 만들자마자 kadan tree를 부르므로, 최대 2초 기다림이 탭과 시작 기록·
+  // 관계표 등록 사이에 끼면 그동안 새 역할이 원장·관계표에 없어 세션바에 늦게 붙는다(2026-12-11 세션바 지연).
+  // 10배 데이터: 이 기다림은 tmux 한 칸 읽기 반복이라 원장·관계표 크기와 무관하다(시간·메모리 그대로).
+  const alternateOn = !reusing && floor.name === "tmux" && startedCmd ? readAlternateOn(session) : null;
+  if (alternateOn === 1) console.error(`경고: ${session}이 풀스크린(alternate screen)으로 떴다 — 스크롤백·출력 기록이 약하다. 실행 명령의 화면 옵션을 확인하라.`);
   if (!flags.hidden && floor.name === "tmux") {
     if (process.platform === "darwin") {
       const window = openStartedWindow(session, process.platform, {
@@ -426,10 +432,6 @@ export function cmdStart(argv, flags) {
       method = "manual";
     }
   }
-
-  // 풀스크린(alternate screen)으로 떴는지 한 번 읽어 적는다. 1이면 DONE 마커·마지막 줄 보존이 약해진다.
-  const alternateOn = !reusing && floor.name === "tmux" && startedCmd ? readAlternateOn(session) : null;
-  if (alternateOn === 1) console.error(`경고: ${session}이 풀스크린(alternate screen)으로 떴다 — 스크롤백·출력 기록이 약하다. 실행 명령의 화면 옵션을 확인하라.`);
 
   try {
     appendLedger({ ...buildStartLedgerEntry({

@@ -188,6 +188,9 @@ export async function runWatch({
   superRole,
   parents = new Map(),
   loadHierarchy = null,
+  // 관계표 파일 바뀜 신호를 만드는 함수(watch-hierarchy-changes.mjs). (file) => 신호 또는 null. 주기 사이 쉬는 동안
+  // 바뀌면 다음 주기를 기다리지 않고 관계표만 다시 읽는다. 없으면(시험·--hierarchy 없음) 지금처럼 주기마다만 읽는다.
+  watchHierarchy = null,
   // 하루 한 번 관계표 정리. ({file, now}) => 정리 결과. 없으면(--hierarchy 없음·끔) 정리도 기록도 하지 않는다.
   pruneHierarchy = null,
   // Autopilot 끝 시각 확인. ({entries, now}) => 끝 사건 또는 null. 켠 적이 없으면 아무것도 읽지 않는다. 없으면 하지 않는다.
@@ -343,6 +346,41 @@ export async function runWatch({
   const pendingNotSentHeld = [];
   const proceedNoticeState = {seeded: false, keys: new Set()}, pendingProceedHeld = [];
   let hierarchyHash = null;
+  // 관계표를 읽어 해시가 바뀌었을 때만 hierarchy-loaded를 남기고 parents를 바꾼다. 주기 안과 주기 사이 즉시 읽기가 같이 쓴다.
+  // 즉시 읽기는 주기 사이(대기 중)에만 불러 한 주기 안에서 parents가 바뀌지 않는다. parents는 새 Map으로 바꿔 끼우므로
+  // 대기 중에 도는 AI 작업이 붙잡은 옛 Map은 그대로다.
+  const applyHierarchy = () => {
+    const loaded = loadHierarchy();
+    if (loaded.hash !== hierarchyHash) {
+      record({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"});
+      parents = loaded.parents;
+      hierarchyHash = loaded.hash;
+    }
+  };
+  const hierarchyChanges = loadHierarchy && hierarchyPath && watchHierarchy ? watchHierarchy(hierarchyPath) : null;
+  // 주기 사이 대기. 관계표가 바뀌면 관계표만 다시 읽고 남은 시간을 마저 쉰다(화면 순회·AI 판정·주기 기록 없음).
+  // 깨진 관계표는 기록하지 않고 옛 관계를 둔다 — 다음 주기의 읽기가 지금처럼 hierarchy:unreadable로 알린다.
+  const pause = async () => {
+    if (!hierarchyChanges) return sleep(intervalMs,signal);
+    const pausedAt = measure();
+    for (;;) {
+      if (hierarchyChanges.take()) {
+        try { applyHierarchy(); }
+        catch (error) { print(`[watch] 관계표 즉시 읽기 실패(다음 주기에 다시 본다): ${error.message}`); }
+      }
+      const left = intervalMs - (measure() - pausedAt);
+      if (left <= 0 || signal?.aborted) return;
+      const wake = new AbortController();
+      const stop = () => wake.abort();
+      signal?.addEventListener("abort", stop, {once:true});
+      const off = hierarchyChanges.onChange(stop);
+      try { await sleep(left,wake.signal); }
+      catch (error) { if (!wake.signal.aborted) throw error; }
+      finally { off(); signal?.removeEventListener("abort", stop); }
+      if (signal?.aborted) return;
+      if (!wake.signal.aborted) return;
+    }
+  };
   let scopeSignature = null;
   const queuedAI = new Map();
   const completedAI = [];
@@ -422,12 +460,7 @@ export async function runWatch({
     }
     if (loadHierarchy) {
       try {
-        const loaded = loadHierarchy();
-        if (loaded.hash !== hierarchyHash) {
-          record({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"});
-          parents = loaded.parents;
-          hierarchyHash = loaded.hash;
-        }
+        applyHierarchy();
       } catch (error) { hierarchyError = { id:"hierarchy:unreadable",kind:"모름",level:"AMBER",message:error.message }; }
     }
     let cards = null;
@@ -1533,9 +1566,10 @@ export async function runWatch({
     }
     // 재사용 자료를 대기 동안 붙잡아 두지 않는다(기존처럼 주기가 끝나면 버릴 수 있게).
     reads?.begin();
-    try {await sleep(intervalMs,signal);}
+    try {await pause();}
     catch(error) {if(!signal?.aborted)throw error;}
   }} finally {
+    hierarchyChanges?.close();
     watchMetric(metrics, 'stop');
     queuedAI.clear();
     try {

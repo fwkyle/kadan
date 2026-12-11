@@ -24,6 +24,7 @@ import { createSweepDiagnostics, createSweepPolicy } from "../watch-sweep-policy
 import { createLedgerArraySweep, resetWatchSweep } from "../watch-sweep.mjs";
 import { createSweepRunner } from "../watch-sweep-run.mjs";
 import { pruneHierarchy } from "../hierarchy-prune.mjs";
+import { watchHierarchyChanges } from "../watch-hierarchy-changes.mjs";
 import { watchAutopilotExpiry, autopilotWingmanSnapshot } from "../autopilot.mjs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -440,6 +441,8 @@ export function cmdWatch(argv, flags) {
       parents = parseHierarchy(JSON.parse(text));
       return { parents, path: path.resolve(flags.hierarchy), hash: createHash("sha256").update(text).digest("hex") };
     } : null,
+    // 관계표가 바뀌면(새 역할 등록 등) 60초 주기를 기다리지 않고 관계표만 다시 읽는다(2026-12-11 세션바 지연).
+    watchHierarchy: flags.hierarchy ? file => watchHierarchyChanges(file) : null,
     pruneHierarchy: flags.hierarchy && prune !== "off"
       ? createWatchPruner(reads)
       : null,
