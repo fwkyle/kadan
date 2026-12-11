@@ -58,6 +58,12 @@ function readAlternateOn(session) {
   }
 }
 
+// 늦게 뜬 슈퍼감독 첫 안내에 Autopilot 켜짐 지시를 붙일지: 지금도 켜져 있고, 처음 본 그 켜짐 사건(lateOn.t)이며, 이 역할이 아직 받지 않았을 때만.
+export function lateAutopilotWanted(entries, lateOn, role, now) {
+  const state = autopilotState(entries, now);
+  return state.on === true && state.start?.t === lateOn?.t && !receivedRoles(entries, lateOn).has(role);
+}
+
 export function cmdStart(argv, flags) {
   const role = argv[0];
   if (!role) die("사용법: kadan start <역할> [--hidden] [--cmd <명령> [--reason 이유] | --fallback N --reason 이유 | --as 실행기:모델[:강도] [--reason 이유]] [--profile secretary|super|conductor|worker|reviewer] [--preset 프리셋 | --work 업무키] [--difficulty normal|hard (hard도 --fallback N 가능: 어려운 일 작업자 자리의 대체 후보)] [--for 작업자역할] [--no-prompt]");
@@ -513,7 +519,8 @@ export function cmdStart(argv, flags) {
     ...(lateOn ? {
       autopilot: lateMessage(lateOn, role),
       // 보내기 직전에 원장을 한 번 봐서 같은 켜짐·같은 역할에 이미 받았으면 붙이지 않고, 보낸 뒤 실제 결과(보내기 오류의 delivery 포함)를 적는다.
-      wanted: () => !receivedRoles(readLedger(ledgerHome()), lateOn).has(role),
+      // 보류 재시도 직전에도 다시 부른다: 그 사이 꺼졌거나·만료됐거나·새로 켜졌으면 옛 켜짐 지시를 붙이지 않는다.
+      wanted: () => lateAutopilotWanted(readLedger(ledgerHome()), lateOn, role, Date.now()),
       onSent: receipt => finishDelivery({ on: lateOn, role, via: "start", by: resolveLedgerBy({ env: process.env }),
         result: { ok: true, mailId: receipt.mailId }, record: entry => appendLedger(entry) }),
       onFailed: error => finishDelivery({ on: lateOn, role, via: "start", by: resolveLedgerBy({ env: process.env }),

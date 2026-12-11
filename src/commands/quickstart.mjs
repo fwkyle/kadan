@@ -344,11 +344,7 @@ export function cmdAdopt(argv, flags) {
       notice,
       monitor: id => startAdoptMonitor(home, id),
       // 첫 안내는 cmdStart 직후 고정한 세대에만 보내고, 사람 최근 입력 보류면 보호 시간 뒤 제한 재시도한다(start-brief.mjs).
-      start: (startArgv, startFlags) => {
-        const result = cmdStart(startArgv, startFlags);
-        brief.pin(sessionName(startArgv[0]));
-        return result;
-      },
+      start: brief.startWith(cmdStart, sessionName),
       send: brief.send,
     });
   } catch (error) {

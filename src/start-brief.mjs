@@ -168,29 +168,40 @@ function assertSameGeneration(isCurrent, held) {
 // 없으면(herdr·모의 바닥) 상한을 재시도 횟수로 나눈 간격만큼 기다렸다 보낸다. 매 대기 뒤와 send 직전에 같은 세대인지 본다.
 // 상한: 전체 대기 retryBudgetMs(기본 보호 시간 + 5초), 실제 재전송 maxSendRetries(기본 2번). 넘으면 마지막 보류 오류를 그대로 던진다.
 export function sendBriefWithHoldRetry({ send, session, floor, roleProfile, isCurrent, beforeRetry,
-  humanIdleMs = humanIdleMsFor({ roleProfile }), retryBudgetMs, retryPollMs = BRIEF_RETRY_POLL_MS,
-  maxSendRetries = BRIEF_MAX_SEND_RETRIES, sleep = pause, now = Date.now, warn = () => {} } = {}) {
+  humanIdleMs, retryBudgetMs, retryPollMs, maxSendRetries, sleep = pause, now = Date.now, warn = () => {} } = {}) {
   let held;
   try { return send(); } catch (error) { if (!isRetryableHumanHold(error)) throw error; held = error; }
-  const budget = retryBudgetMs ?? humanIdleMs + BRIEF_RETRY_MARGIN_MS;
+  // 직접 주입한 값이 NaN·무한·음수여도 반복이 끝나도록 고른다. 예산·횟수가 이상하면 재시도 없이 보류 그대로 끝낸다.
+  const finite = value => Number.isFinite(value);
+  const idleMs = finite(humanIdleMs) && humanIdleMs >= 0 ? humanIdleMs : humanIdleMsFor({ roleProfile });
+  const budget = retryBudgetMs === undefined ? idleMs + BRIEF_RETRY_MARGIN_MS : (finite(retryBudgetMs) && retryBudgetMs > 0 ? retryBudgetMs : 0);
+  const maxRetries = maxSendRetries === undefined ? BRIEF_MAX_SEND_RETRIES
+    : (finite(maxSendRetries) && maxSendRetries > 0 ? Math.floor(maxSendRetries) : 0);
+  const pollMs = finite(retryPollMs) && retryPollMs > 0 ? retryPollMs : BRIEF_RETRY_POLL_MS;
   const deadline = now() + budget;
+  // 잠자기·지연으로 마감을 넘겼거나 시계가 NaN이면 오래된 첫 안내를 보내지 않는다(정확히 마감 시각은 허용).
+  const late = () => !(now() <= deadline);
   const canCheck = typeof floor?.assertHumanIdle === "function";
-  const step = Math.max(1, canCheck ? retryPollMs : Math.ceil(budget / Math.max(1, maxSendRetries)));
-  if (maxSendRetries > 0 && budget > 0) {
-    warn(`첫 안내 보류(사람 최근 입력) — 보호 시간 ${Math.round(humanIdleMs / 1000)}초가 지나면 다시 보낸다(최대 ${Math.ceil(budget / 1000)}초·${maxSendRetries}번)`);
+  const step = Math.max(1, canCheck ? pollMs : Math.ceil(budget / Math.max(1, maxRetries)));
+  if (maxRetries > 0 && budget > 0) {
+    warn(`첫 안내 보류(사람 최근 입력) — 보호 시간 ${Math.round(idleMs / 1000)}초가 지나면 다시 보낸다(최대 ${Math.ceil(budget / 1000)}초·${maxRetries}번)`);
   }
-  for (let retries = 0; retries < maxSendRetries;) {
+  for (let retries = 0; retries < maxRetries;) {
     const left = deadline - now();
-    if (left <= 0) break;
+    if (!(left > 0)) break;
     sleep(Math.min(step, left));
+    if (late()) break;
     assertSameGeneration(isCurrent, held);
     if (canCheck) {
-      try { floor.assertHumanIdle(session, { humanIdleMs }); } catch (error) {
+      try { floor.assertHumanIdle(session, { humanIdleMs: idleMs }); } catch (error) {
         if (error?.code === "KADAN_HUMAN_ACTIVE") continue;
-        throw error; // 입력 시각 미확인 등은 실패 닫힘
+        // 입력 시각 미확인 등은 실패 닫힘. 본문은 넣지 않았으므로 전달 결과는 not-sent다(autopilot-late failedResult).
+        if (error && typeof error === "object" && error.delivery == null) error.delivery = "not-sent";
+        throw error;
       }
     }
     beforeRetry?.();
+    if (late()) break;
     assertSameGeneration(isCurrent, held);
     retries += 1;
     try { return send(); } catch (error) { if (!isRetryableHumanHold(error)) throw error; held = error; }
@@ -223,11 +234,22 @@ export function promoteBriefSender({ floor, sendGuarded, lastStart, retry = {}, 
   let pinned;
   return {
     pin(session) { pinned = lastStart(session) ?? null; },
+    // cmdAdopt의 start 콜백. cmdStart 안의 일반 첫 안내는 끈다(no-prompt) — 승격 첫 안내는 아래 send 하나뿐이고,
+    // 그래야 cmdStart의 보류 대기가 겹치지 않고 pin이 cmdStart 직후 그 세대를 고정한다.
+    startWith(start, sessionOf) {
+      return (argv, flags) => {
+        const result = start(argv, { ...flags, "no-prompt": true });
+        this.pin(sessionOf(argv[0]));
+        return result;
+      };
+    },
     send({ role, session, message, roleProfile, awaitingAcceptance }) {
       if (pinned === undefined) pinned = lastStart(session) ?? null;
       const pinnedPid = recordedPid(pinned);
-      const receipt = sendBriefWithHoldRetry({ session, floor, roleProfile, warn, ...retry,
-        isCurrent: sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal: pinned?.rottieTerminalId ?? null, lastStart }),
+      const isCurrent = sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal: pinned?.rottieTerminalId ?? null, lastStart });
+      // 화면 안정 대기 중 창이 바뀌었거나 고정 PID가 없으면 첫 전송부터 하지 않는다.
+      assertSameGeneration(isCurrent, null);
+      const receipt = sendBriefWithHoldRetry({ session, floor, roleProfile, warn, ...retry, isCurrent,
         send: () => sendGuarded({ floor, session, role, message, roleProfile, recordedPid: pinnedPid }) });
       log(`첫 안내 전송됨: ${session} (${receipt.bytes}B, 우편ID ${receipt.mailId})${awaitingAcceptance ? " — 인수 확인 대기" : ""}`);
       return receipt;
