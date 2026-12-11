@@ -134,12 +134,13 @@ test('본문 검색 중 상태가 바뀌면 서로 다른 시점의 결과를 �
 });
 
 // 편지 종류(mailKind)·사람 별칭 조회. 종류가 있는 편지는 미리보기를 둬서 목록이 본문 파일을 열 이유가 없게 한다.
-const kindOf = i => i % 7 === 0 ? 'request' : i % 7 === 3 ? 'decision' : i % 7 === 5 ? 1 : i % 7 === 6 ? true
-  : i % 11 === 0 ? undefined : 'report';
+const kindOf = i => i % 7 === 0 ? 'request' : i % 7 === 3 ? 'decision' : i % 7 === 5 ? 1
+  : i % 7 === 6 ? i % 2 === 1 : i % 11 === 0 ? undefined : 'report';
 const humans = ['사람', '사용자', '@user', '시험-사람'];
 function kindFixture() {
   const saved = process.env.KADAN_USER_NAMES;process.env.KADAN_USER_NAMES = '시험-사람';
   const f = fixture();
+  saveMailBody('body-filtered-out', '거름에서 빠지는 편지 본문', f.home);
   const quick = spawnSync(process.execPath, ['-e', "const s=require('node:net').createServer();"
     + "s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>console.log(p));});"], {encoding:'utf8'});
   const closed = Number(quick.stdout);
@@ -152,6 +153,9 @@ function kindFixture() {
         role:toHuman ? human : ai, by:toHuman ? ai : human, preview:`종류 미리보기 ${i}`, digest:'body-a',
         expectReply:i % 5 === 0, ...(kind === undefined ? {} : {mailKind:kind})}, f.home);
     }
+    // 종류 거름에서 빠지는 미리보기 없는 편지. mailKind=report 조회 중 이 본문은 열리면 안 된다.
+    appendLedger({kind:'send', mailId:'kind-filtered-out', role:'fixture-0', by:'fixture-lead',
+      preview:'', digest:'body-filtered-out', mailKind:'request'}, f.home);
     // 완료 사건이 만드는 자동 결과 통지(mailKind:'report')도 같은 SQL 거름에 잡혀야 한다.
     appendLedger({kind:'send', mailId:'kind-order', role:'fixture-worker', by:'fixture-lead',
       taskId:'kind-task', executionKey:'demo/kind-task', expectReply:true, preview:'발령'}, f.home);
@@ -195,6 +199,21 @@ test('mailKind 노출·거름과 사람 별칭 통합 조회가 SQL과 기존 �
     const body = new URL('http://local/api/dashboard/mail-body?id=kind-1');
     assert.equal(f.read(body).mail.mailKind, 'report');
     assert.deepEqual(content(f.read(body)), content(dashboardData(snapshot, body)));
+    // 원장의 비문자열 mailKind(숫자 1·true·false)는 목록·단건, SQL·폴백 모두 null로 나간다.
+    const fallback = [];
+    for (let n = 1, pages = 1; n <= pages; n++) {
+      const page = dashboardData(snapshot, urlOf(`mailPage=${n}`));fallback.push(...page.items);pages = page.pages;
+    }
+    assert.equal(fallback.length, all.length);
+    for (const [id, raw] of [['kind-5', 1], ['kind-6', false], ['kind-13', true]]) {
+      assert.equal(kindOf(Number(id.slice(5))), raw, id);
+      const single = new URL(`http://local/api/dashboard/mail-body?id=${id}`);
+      assert.equal(f.read(single).mail.mailKind, null, id);
+      assert.equal(dashboardData(snapshot, single).mail.mailKind, null, id);
+      assert.equal(all.find(m => m.mailId === id).mailKind, null, id);
+      assert.equal(fallback.find(m => m.mailId === id).mailKind, null, id);
+    }
+    assert.ok([...all, ...fallback].every(m => m.mailKind === null || typeof m.mailKind === 'string'));
     for (const role of humans) {
       const page = f.read(urlOf(`mailRole=${encodeURIComponent(role)}&mailView=received`));
       assert.equal(page.total, 70, role);
@@ -210,29 +229,38 @@ test('mailKind 노출·거름과 사람 별칭 통합 조회가 SQL과 기존 �
   } finally {f.restore();}
 });
 
-test('종류 거름 단독 조회는 본문 파일을 열지 않고 선택한 한 쪽만 해석한다', () => {
+test('종류 거름 단계는 본문을 열지 않고 한 쪽만 해석하며 선택 쪽 미리보기 채우기만 기존대로 연다', () => {
   const f = kindFixture();
   try {
     f.read(urlOf('mailKind=report'));
-    const parse = JSON.parse, read = fs.readFileSync;
-    let decoded = 0, bodies = 0;
+    const parse = JSON.parse, read = fs.readFileSync, prepare = DatabaseSync.prototype.prepare;
+    const databases = new Set(), opened = [];
+    let decoded = 0;
+    // 특정 mailId 접두가 아니라 모든 send 원문 해석을 센다(UUID 자동 결과 통지 포함).
     JSON.parse = function(value, ...rest) {
-      if (typeof value === 'string' && /"mailId":"(kind|mail)-/.test(value)) decoded++;
+      if (typeof value === 'string' && /"kind":"send"/.test(value)) decoded++;
       return parse(value, ...rest);
     };
+    DatabaseSync.prototype.prepare = function(sql) {databases.add(this);return prepare.call(this, sql);};
     fs.readFileSync = function(file, ...rest) {
-      if (String(file).includes('/mail/')) bodies++;
+      if (String(file).includes('/mail/')) {
+        opened.push(path.basename(String(file)));
+        for (const db of databases) if (db.isOpen) assert.equal(db.isTransaction, false, '미리보기 때 열린 DB snapshot');
+      }
       return read.call(this, file, ...rest);
     };
     let page;
-    try {page = f.read(urlOf('mailKind=report'));} finally {JSON.parse = parse;fs.readFileSync = read;}
+    try {page = f.read(urlOf('mailKind=report'));}
+    finally {JSON.parse = parse;fs.readFileSync = read;DatabaseSync.prototype.prepare = prepare;}
     assert.equal(page.items.length, 50);
-    // 미리보기 없는 자동 결과 통지 1통만 선택 쪽 미리보기용으로 본문을 연다(거름 자체는 본문을 열지 않음).
-    assert.equal(bodies, page.items.filter(m => m.completionTaskId === 'kind-task').length);
-    assert.ok(bodies <= 1);
     assert.equal(page.total, Array.from({length:140}, (_, i) => kindOf(i)).filter(k => k === 'report').length + 1);
-    assert.ok(decoded <= 52, `선택한 50건과 끝 지문만 읽어야 한다: ${decoded}`);
-    console.log(`# mailKind=report 단독: total=${page.total} decoded=${decoded} bodies=${bodies}`);
+    // 거름에서 빠진 편지 본문은 0회. 선택 쪽의 미리보기 없는 자동 결과 통지 1통만 DB를 닫은 뒤 연다.
+    assert.equal(opened.filter(name => name === 'body-filtered-out.txt').length, 0);
+    const notice = page.items.find(m => m.completionTaskId === 'kind-task');
+    assert.ok(notice, '자동 결과 통지가 첫 쪽에 있어야 한다');
+    assert.deepEqual(opened, [`${notice.digest}.txt`]);
+    assert.ok(decoded >= page.items.length && decoded <= 52, `선택한 한 쪽과 끝 지문만 읽어야 한다: ${decoded}`);
+    console.log(`# mailKind=report 단독: total=${page.total} decoded=${decoded} bodies=${opened.length}`);
   } finally {f.restore();}
 });
 
