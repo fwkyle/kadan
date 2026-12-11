@@ -112,9 +112,9 @@ test('연속 변경은 디바운스로 1회, 같은 내용 재교체는 기록 �
   await wait(DEBOUNCE_MS * 4);
   assert.equal(w.loaded().length, 2, '같은 해시면 다시 남기지 않는다');
   replace(w.file, '{"boss": ');
-  await wait(DEBOUNCE_MS * 4);
+  // 고정 시간 대신 실패 줄이 찍힐 때까지 기다린다(부하 큰 CI에서도 흔들리지 않게).
+  assert.ok(await until(() => w.printed.some(line => /관계표 즉시 읽기 실패/.test(line)), 2000));
   assert.equal(w.loaded().length, 2, '깨진 관계표는 기록하지 않는다');
-  assert.ok(w.printed.some(line => /관계표 즉시 읽기 실패/.test(line)));
   const fixed = replace(w.file, {boss: '@user', fixed: 'boss'});
   assert.ok(await until(() => w.loaded().length === 3, 1000), '고친 뒤에는 다시 반영');
   assert.equal(w.loaded().at(-1).hash, sha(fixed));
@@ -172,4 +172,156 @@ test('watchHierarchyChanges: 폴더가 없으면 null(주기 읽기만), 다른 
   callback('rename', 'hierarchy.json');
   await wait(30);
   assert.equal(fake.take(), false, '닫힌 뒤에는 쌓지 않는다');
+});
+
+// 순회 중 await(입력 큐 Enter 뒤 800ms 확인 세 번) 사이에 관계표가 바뀌는 경우(검수 d2789567-2·-4).
+// 작업자 화면에 입력 큐 배너를 두고, Enter를 보낼 때 관계표를 바꾼다. 검수 실행 evidence의 watch-contract를 옮겨 왔다.
+function busyCycle(t, {onEnter, intervalMs = 1500, maxCycles = 2}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-hier-cycle-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'hierarchy.json');
+  const live = ['worker', 'boss', 'boss2'];
+  replace(file, {worker: 'boss', boss: '@user', boss2: '@user'});
+  const rows = [], sent = [];
+  const controller = new AbortController();
+  const guard = setTimeout(() => controller.abort(), 15_000);
+  t.after(() => { clearTimeout(guard); controller.abort(); });
+  const at = new Date().toISOString();
+  const entries = [...live.map(role => ({kind: 'start', role, session: `kadan-${role}`, panePid: 1, t: at})),
+    {kind: 'send', role: 'worker', taskId: 'task', t: at}];
+  const card = {id: 'task', key: 'repo/task', role: 'worker', status: 'assigned', activity: 'running',
+    workType: 'execution'};
+  const state = {cycle: 0, changedAt: null, loadedAt: [], abortedAt: null};
+  const done = runWatch({
+    floor: {list: () => live.map(role => ({session: `kadan-${role}`, pid: 1, alive: true})),
+      read: s => s === 'kadan-worker' ? 'Press Enter to send queued messages now' : 'healthy'},
+    readCards: () => [card], readEntries: () => [...entries, ...rows],
+    record: e => {
+      rows.push({...e, cycle: state.cycle, t: new Date().toISOString()});
+      if (e.kind === 'hierarchy-loaded') state.loadedAt.push(Date.now());
+    },
+    sendAlert: (role, message) => {
+      sent.push({cycle: state.cycle, role, message: String(message)});
+      return {ok: true};
+    },
+    sendQueueEnter: () => { onEnter?.({state, file, controller}); return {keyDelivery: 'sent'}; },
+    hierarchyPath: file, watchHierarchy: f => watchHierarchyChanges(f, {debounceMs: DEBOUNCE_MS}),
+    loadHierarchy: () => {
+      const text = fs.readFileSync(file, 'utf8');
+      return {parents: parseHierarchy(JSON.parse(text)), path: file, hash: sha(text)};
+    },
+    intervalMs, stallN: 100, routes: new Map(), superRole: null,
+    spawn: () => ({status: 0, stdout: ''}), signal: controller.signal, print: () => {},
+    sleep: (ms, signal) => {
+      if (ms !== 800 && ++state.cycle >= maxCycles) controller.abort();
+      return wait(ms, undefined, {signal});
+    },
+  });
+  const loaded = () => rows.filter(e => e.kind === 'hierarchy-loaded');
+  return {done, rows, sent, state, loaded};
+}
+
+test('순회 중 await 사이에 바뀌면 1초 안에 기록하고, 진행 중 주기는 옛 관계·다음 주기부터 새 관계', async t => {
+  const w = busyCycle(t, {onEnter: ({state, file}) => {
+    if (state.cycle !== 0 || state.changedAt) return;
+    state.changedAt = Date.now();
+    replace(file, {worker: 'boss2', boss: '@user', boss2: '@user'});
+  }});
+  await w.done;
+  assert.equal(w.loaded().length, 2);
+  const latency = w.state.loadedAt[1] - w.state.changedAt;
+  t.diagnostic(`순회 중 변경 → hierarchy-loaded ${latency}ms`);
+  assert.ok(latency < 1000, `순회 중 반영 ${latency}ms`);
+  assert.equal(w.loaded()[1].cycle, 0, '그 주기 안에서 기록했다(대기까지 미루지 않음)');
+  const queueAlert = w.sent.find(m => m.cycle === 0 && /입력 큐 대기/.test(m.message));
+  assert.equal(queueAlert?.role, 'boss', '진행 중 주기의 경보는 그 주기 시작 때 관계(옛 상위)로 간다');
+  const scopes = w.rows.filter(e => e.kind === 'watch-scope');
+  assert.deepEqual(scopes.map(e => [e.cycle, e.supervisorSessions]),
+    [[0, ['kadan-boss']], [1, ['kadan-boss2']]], '다음 주기부터 새 관계');
+});
+
+test('순회 중 바뀐 뒤 디바운스 전에 끝내면 hierarchy-loaded를 더 남기지 않는다', async t => {
+  const w = busyCycle(t, {onEnter: ({state, file, controller}) => {
+    if (state.changedAt) return;
+    state.changedAt = Date.now();
+    replace(file, {worker: 'boss2', boss: '@user', boss2: '@user'});
+    setTimeout(() => controller.abort(), 30);
+  }});
+  await w.done;
+  await wait(DEBOUNCE_MS * 3);
+  assert.equal(w.loaded().length, 1, '끝내라는 신호 뒤에는 기록하지 않는다');
+});
+
+test('hierarchy-loaded 기록이 원장 잠금(SQLITE_BUSY)이면 관계표 경보 없이 이 주기만 건너뛰고 다음 주기에 기록', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-hier-busy-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'hierarchy.json');
+  const first = replace(file, {boss: '@user'});
+  const rows = [], printed = [];
+  let attempts = 0, sleeps = 0, changed;
+  const controller = new AbortController();
+  await runWatch({
+    floor: {list: () => [], read: () => ''}, readEntries: () => [...rows], readCards: () => [],
+    intervalMs: 50, stallN: 100, parents: new Map(), routes: new Map(), superRole: null,
+    hierarchyPath: file,
+    loadHierarchy: () => {
+      const text = fs.readFileSync(file, 'utf8');
+      return {parents: parseHierarchy(JSON.parse(text)), path: file, hash: sha(text)};
+    },
+    record: e => {
+      if (e.kind === 'hierarchy-loaded' && ++attempts === 2) {
+        throw Object.assign(new Error('database is locked'), {code: 'SQLITE_BUSY'});
+      }
+      rows.push({...e, t: new Date().toISOString()});
+    },
+    sendAlert: () => ({ok: true}), print: line => printed.push(line),
+    spawn: () => ({status: 0, stdout: ''}), signal: controller.signal,
+    sleep: (ms, signal) => {
+      if (++sleeps === 1) changed = replace(file, {boss: '@user', added: 'boss'});
+      if (sleeps >= 4) controller.abort();
+      return wait(ms, undefined, {signal});
+    },
+  });
+  assert.equal(attempts, 3);
+  assert.deepEqual(rows.filter(e => e.kind === 'hierarchy-loaded').map(e => e.hash), [sha(first), sha(changed)],
+    '잠금으로 못 남긴 지문은 앞서 바꾸지 않고 다음 주기에 한 번 남긴다');
+  assert.equal(rows.filter(e => e.id === 'hierarchy:unreadable').length, 0, '관계표 읽기 실패 경보가 없다');
+  assert.ok(printed.some(line => /원장 잠금으로 이번 주기를 건너뜀 \(1\/3\)/.test(line)));
+});
+
+test('관계표가 정말 깨지면 hierarchy:unreadable 원장 줄 reason과 보낸 본문에 실패 이유가 남는다', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-hier-bad-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'hierarchy.json');
+  const top = 'kadan-t-super';
+  replace(file, {[top]: '@user', 'kadan-t-boss': top});
+  const rows = [], sent = [];
+  let sleeps = 0;
+  const controller = new AbortController();
+  const at = new Date().toISOString();
+  await runWatch({
+    floor: {list: () => [{session: `kadan-${top}`, pid: 1, alive: true}], read: () => 'healthy'},
+    readEntries: () => [{kind: 'start', role: top, session: `kadan-${top}`, panePid: 1, t: at}, ...rows],
+    readCards: () => [],
+    intervalMs: 50, stallN: 100, parents: new Map(), routes: new Map(), superRole: null,
+    hierarchyPath: file,
+    loadHierarchy: () => {
+      const text = fs.readFileSync(file, 'utf8');
+      return {parents: parseHierarchy(JSON.parse(text)), path: file, hash: sha(text)};
+    },
+    record: e => rows.push({...e, t: new Date().toISOString()}),
+    sendAlert: (role, message) => { sent.push({role, message: String(message)}); return {ok: true}; },
+    print: () => {}, spawn: () => ({status: 0, stdout: ''}), signal: controller.signal,
+    sleep: (ms, signal) => {
+      if (++sleeps === 1) replace(file, '{"kadan-t-super": ');
+      if (sleeps >= 3) controller.abort();
+      return wait(ms, undefined, {signal});
+    },
+  });
+  const alert = rows.find(e => e.kind === 'alert' && e.id === 'hierarchy:unreadable');
+  assert.ok(alert, '경보 줄이 남는다');
+  assert.match(alert.reason, /JSON/, `reason: ${alert.reason}`);
+  const body = sent.find(m => /관계표 읽기 실패/.test(m.message));
+  assert.equal(body?.role, top);
+  assert.ok(body.message.includes(`관계표 읽기 실패(${alert.reason})`), body.message);
 });

@@ -227,6 +227,7 @@ export async function runWatch({
   // 기록 쓰기·알림 전송은 여러 단계에서 불리고 원장 잠금이나 바닥 전송을 기다릴 수 있다.
   // 단계 구간과 별도로 호출 수·총시간·최대시간을 모은다.
   const io = {record:ioCounter(), send:ioCounter()};
+  const rawRecord = record;
   record = timedCall(io.record, record, measure);
   sendAlert = timedCall(io.send, sendAlert, measure);
   const sendToRole = sendAlert;
@@ -346,41 +347,26 @@ export async function runWatch({
   const pendingNotSentHeld = [];
   const proceedNoticeState = {seeded: false, keys: new Set()}, pendingProceedHeld = [];
   let hierarchyHash = null;
-  // 관계표를 읽어 해시가 바뀌었을 때만 hierarchy-loaded를 남기고 parents를 바꾼다. 주기 안과 주기 사이 즉시 읽기가 같이 쓴다.
-  // 즉시 읽기는 주기 사이(대기 중)에만 불러 한 주기 안에서 parents가 바뀌지 않는다. parents는 새 Map으로 바꿔 끼우므로
-  // 대기 중에 도는 AI 작업이 붙잡은 옛 Map은 그대로다.
-  const applyHierarchy = () => {
-    const loaded = loadHierarchy();
-    if (loaded.hash !== hierarchyHash) {
-      record({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"});
-      parents = loaded.parents;
-      hierarchyHash = loaded.hash;
-    }
-  };
+  // 다음 주기가 쓸 최신 관계. 즉시 읽기는 이것만 바꾸고, 주기마다 관계표를 읽기 직전에 parents로 옮긴다.
+  // 그래서 진행 중 주기의 parents는 그 주기 동안 바뀌지 않는다(새 Map으로 바꿔 끼우므로 붙잡힌 옛 Map도 그대로다).
+  let latestParents = parents;
   const hierarchyChanges = loadHierarchy && hierarchyPath && watchHierarchy ? watchHierarchy(hierarchyPath) : null;
-  // 주기 사이 대기. 관계표가 바뀌면 관계표만 다시 읽고 남은 시간을 마저 쉰다(화면 순회·AI 판정·주기 기록 없음).
-  // 깨진 관계표는 기록하지 않고 옛 관계를 둔다 — 다음 주기의 읽기가 지금처럼 hierarchy:unreadable로 알린다.
-  const pause = async () => {
-    if (!hierarchyChanges) return sleep(intervalMs,signal);
-    const pausedAt = measure();
-    for (;;) {
-      if (hierarchyChanges.take()) {
-        try { applyHierarchy(); }
-        catch (error) { print(`[watch] 관계표 즉시 읽기 실패(다음 주기에 다시 본다): ${error.message}`); }
-      }
-      const left = intervalMs - (measure() - pausedAt);
-      if (left <= 0 || signal?.aborted) return;
-      const wake = new AbortController();
-      const stop = () => wake.abort();
-      signal?.addEventListener("abort", stop, {once:true});
-      const off = hierarchyChanges.onChange(stop);
-      try { await sleep(left,wake.signal); }
-      catch (error) { if (!wake.signal.aborted) throw error; }
-      finally { off(); signal?.removeEventListener("abort", stop); }
-      if (signal?.aborted) return;
-      if (!wake.signal.aborted) return;
-    }
-  };
+  // 끝내라는 신호가 오면 감시 핸들·디바운스 타이머를 바로 닫는다(끝난 뒤 쌓인 변경을 기록하지 않는다).
+  const closeHierarchyChanges = () => hierarchyChanges?.close();
+  signal?.addEventListener("abort", closeHierarchyChanges, {once:true});
+  // 관계표가 바뀌면(디바운스 뒤) 주기를 기다리지 않고 관계표만 다시 읽는다. 대기 중이든 순회 중 await 사이든 같다.
+  // 화면 순회·감시AI·주기 기록은 하지 않는다. 기록 통계(io.record)를 섞지 않으려고 넘겨받은 record를 그대로 쓴다.
+  // 실패(깨진 표·원장 잠금)는 한 줄만 남기고 지문·관계를 바꾸지 않는다 — 다음 주기 읽기가 판정·경보한다.
+  hierarchyChanges?.onChange(() => {
+    if (signal?.aborted || !hierarchyChanges.take()) return;
+    try {
+      const loaded = loadHierarchy();
+      if (loaded.hash === hierarchyHash) return;
+      rawRecord({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"});
+      latestParents = loaded.parents;
+      hierarchyHash = loaded.hash;
+    } catch (error) { print(`[watch] 관계표 즉시 읽기 실패(다음 주기에 다시 본다): ${error.message}`); }
+  });
   let scopeSignature = null;
   const queuedAI = new Map();
   const completedAI = [];
@@ -458,10 +444,29 @@ export async function runWatch({
     if (checkAutopilotExpiry && !ledgerError) {
       try { checkAutopilotExpiry({entries, now:cycleAt}); } catch (error) { console.error(`Autopilot 끝 시각 확인 실패(다음 주기에 다시 본다): ${error.message}`); }
     }
+    // 즉시 읽기가 주기 사이에 바꾼 관계를 이번 주기의 관계로 가져온다.
+    parents = latestParents;
     if (loadHierarchy) {
-      try {
-        applyHierarchy();
-      } catch (error) { hierarchyError = { id:"hierarchy:unreadable",kind:"모름",level:"AMBER",message:error.message }; }
+      let loaded = null;
+      try { loaded = loadHierarchy(); }
+      catch (error) {
+        hierarchyError = {id:"hierarchy:unreadable",kind:"모름",level:"AMBER",message:error.message,reason:error.message};
+      }
+      // 기록은 읽기와 따로 둔다. 원장 잠금(SQLITE_BUSY)은 관계표 탓이 아니므로 바깥 잠금 경로가 이 주기를 건너뛰고
+      // 다음 주기에 다시 기록한다(2026-12-11 hierarchy:unreadable 오분류). 기록하기 전에는 지문·관계를 바꾸지 않는다.
+      if (loaded && loaded.hash !== hierarchyHash) {
+        let recorded = true;
+        try { record({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"}); }
+        catch (error) {
+          if (isDatabaseBusy(error)) throw error;
+          recorded = false;
+          print(`[watch] hierarchy-loaded 기록 실패(다음 주기에 다시 본다): ${error.message}`);
+        }
+        if (recorded) {
+          parents = latestParents = loaded.parents;
+          hierarchyHash = loaded.hash;
+        }
+      }
     }
     let cards = null;
     let cardError = null;
@@ -1566,9 +1571,10 @@ export async function runWatch({
     }
     // 재사용 자료를 대기 동안 붙잡아 두지 않는다(기존처럼 주기가 끝나면 버릴 수 있게).
     reads?.begin();
-    try {await pause();}
+    try {await sleep(intervalMs,signal);}
     catch(error) {if(!signal?.aborted)throw error;}
   }} finally {
+    signal?.removeEventListener("abort", closeHierarchyChanges);
     hierarchyChanges?.close();
     watchMetric(metrics, 'stop');
     queuedAI.clear();

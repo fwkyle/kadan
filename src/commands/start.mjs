@@ -45,13 +45,18 @@ import {
 
 // 세션을 만든 뒤(창을 열기 전) 잠깐 기다렸다가 tmux #{alternate_on}(0/1)을 읽는다. 기다림은 KADAN_ALT_CHECK_MS(기본 2000, 0이면 건너뜀).
 // 1이 보이면 바로 끝낸다. 읽지 못하면 null — 시작을 막지 않는다.
+const altCheckMs = () => Number(process.env.KADAN_ALT_CHECK_MS ?? 2000);
+// tmux #{alternate_on}을 한 번 읽는다. "1"·"0"·""(못 읽음) 중 하나.
+function readAlternateOnce(session) {
+  const result = tmux(["display-message", "-p", "-t", `=${session}:`, "#{alternate_on}"]);
+  return result.status === 0 ? result.stdout.trim() : "";
+}
 function readAlternateOn(session) {
-  const wait = Number(process.env.KADAN_ALT_CHECK_MS ?? 2000);
+  const wait = altCheckMs();
   if (!(wait > 0)) return null;
   const until = Date.now() + wait;
   for (;;) {
-    const result = tmux(["display-message", "-p", "-t", `=${session}:`, "#{alternate_on}"]);
-    const value = result.status === 0 ? result.stdout.trim() : "";
+    const value = readAlternateOnce(session);
     if (value === "1") return 1;
     if (Date.now() >= until) return value === "0" ? 0 : null;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
@@ -409,8 +414,9 @@ export function cmdStart(argv, flags) {
   // 창(로티 탭)을 열기 전에 읽는다: 로티는 탭을 만들자마자 kadan tree를 부르므로, 최대 2초 기다림이 탭과 시작 기록·
   // 관계표 등록 사이에 끼면 그동안 새 역할이 원장·관계표에 없어 세션바에 늦게 붙는다(2026-12-11 세션바 지연).
   // 10배 데이터: 이 기다림은 tmux 한 칸 읽기 반복이라 원장·관계표 크기와 무관하다(시간·메모리 그대로).
-  const alternateOn = !reusing && floor.name === "tmux" && startedCmd ? readAlternateOn(session) : null;
-  if (alternateOn === 1) console.error(`경고: ${session}이 풀스크린(alternate screen)으로 떴다 — 스크롤백·출력 기록이 약하다. 실행 명령의 화면 옵션을 확인하라.`);
+  let alternateOn = !reusing && floor.name === "tmux" && startedCmd ? readAlternateOn(session) : null;
+  const alternateWarning = () => console.error(`경고: ${session}이 풀스크린(alternate screen)으로 떴다`
+    + " — 스크롤백·출력 기록이 약하다. 실행 명령의 화면 옵션을 확인하라.");
   if (!flags.hidden && floor.name === "tmux") {
     if (process.platform === "darwin") {
       const window = openStartedWindow(session, process.platform, {
@@ -432,6 +438,12 @@ export function cmdStart(argv, flags) {
       method = "manual";
     }
   }
+  // 창(탭)이 붙은 뒤에야 풀스크린으로 바꾸는 실행기가 있다. 창을 실제로 열었으면 기다림 없이 한 번만 더 읽는다
+  // (2026-12-11 검수 d2789567-1: 탭 연결 뒤 전환하면 실제 1인데 0으로 적혔다). 경고는 기록 직전에 한 번만 낸다.
+  const windowOpened = method !== "manual" && method !== "hidden";
+  if (!reusing && floor.name === "tmux" && startedCmd && windowOpened && alternateOn !== 1 && altCheckMs() > 0
+    && readAlternateOnce(session) === "1") alternateOn = 1;
+  if (alternateOn === 1) alternateWarning();
 
   try {
     appendLedger({ ...buildStartLedgerEntry({

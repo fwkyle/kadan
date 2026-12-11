@@ -191,7 +191,11 @@ export function formatAlertBody(alert, now = null) {
   if (alert.kind === "전달실패") {
     return `전달실패 ${alert.sourceBody} (수신자 ${alert.failedRecipient} 없음: ${alert.deliveryError})`;
   }
-  if (alert.id === "hierarchy:unreadable") return "관계표 읽기 실패: 마지막 정상 관계 유지, 원본 설정 확인 필요";
+  if (alert.id === "hierarchy:unreadable") {
+    // 실패 이유(예: JSON 오류·파일 없음)를 함께 보인다. 복원한 옛 경보처럼 이유가 없으면 예전 문구 그대로다.
+    const detail = alert.reason ?? alert.message;
+    return `관계표 읽기 실패${detail ? `(${detail})` : ""}: 마지막 정상 관계 유지, 원본 설정 확인 필요`;
+  }
   if (alert.id === "decisions:unreadable") {
     return `모름 결정 목록 (연속 읽기 실패: ${alert.decisionError || "이유 모름"}) — `
       + "열린 결정의 답 대기를 못 세는 중이라 놀고 있음 오탐이 날 수 있음";
