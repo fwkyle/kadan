@@ -2,7 +2,8 @@
 // 사람이 확인해야 하는 두 가지(--at-boundary: 카드 경계에서 멈췄는가, --context: 이어받을 승인·기준 문서)는 절대 채우지 않는다.
 // 둘 중 하나라도 빠지면 인계를 시작하지 않고 미리보기(정한 값·참고 문서 후보·바로 칠 명령 한 줄)만 보인다.
 // 인계 본체(src/handover.mjs)는 고치지 않는다: 여기서 정한 값으로 그 begin을 부를 뿐이다.
-// 최종 명령 이름(refresh/renew/swap)은 kyle 결정(ca85a4c9) 대기라 이름은 createRefreshCommand({commandName})로 받고 CLI에는 아직 잇지 않는다.
+// 명령 이름은 kyle 결정(ca85a4c9)으로 최상위 `kadan refresh`로 확정됐다(cli.mjs가 createRefreshCommand({commandName: 'refresh'})로 잇는다).
+// 같은 대화를 유지하며 다시 켜는 `kadan claude refresh`와 다르다: 이 명령은 원장을 유지한 채 새 세션으로 교대한다.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -17,10 +18,11 @@ import { launchAs, parseAsSpec } from './start-as.mjs';
 import { readWatchProcesses } from './watch-overview.mjs';
 import { watchProcessName } from './watch-system.mjs';
 import { WorkStore } from './work-store.mjs';
+import { formatRefreshCompare } from './command-help.mjs';
 import { floor } from './floor.mjs';
 import { ledgerHome, readLedger } from './ledger.mjs';
 import { readSettings } from './runner-settings.mjs';
-import { openTaskIds } from './handover-state.mjs';
+import { effectiveWorkOwner, openTaskIds } from './handover-state.mjs';
 import { taskIdentity } from './task-identity.mjs';
 import { sessionName } from './cli-basics.mjs';
 import { cmdHandover, createHandoverRunner } from './commands/handover.mjs';
@@ -117,7 +119,8 @@ export function resolveRefreshAs({ flags = {}, roleProfile, readSettings = () =>
 }
 
 // 5. 참고 문서 후보: 선임이 책임진 열린 업무의 미완료 카드와 선임에게 간 미완료 카드(card.md)를 읽기 전용으로 최대 5건. 고르지 않는다.
-export function collectCandidateContextDocs({ from, works = [], cards = [], limit = CONTEXT_CANDIDATE_LIMIT }) {
+// 책임 감독은 업무의 owner 원문이 아니라 확정된 인계를 따라간 현재 책임자다(이미 한 번 교대받은 선임의 업무도 잡는다).
+export function collectCandidateContextDocs({ from, works = [], cards = [], entries = [], limit = CONTEXT_CANDIDATE_LIMIT }) {
   const byKey = new Map(cards.map(card => [card.key, card]));
   const docs = [];
   const add = (card, why) => {
@@ -126,7 +129,7 @@ export function collectCandidateContextDocs({ from, works = [], cards = [], limi
     docs.push({ key: card.key, title: card.title ?? '', status: card.status, path: card.path, why });
   };
   for (const work of works) {
-    if (work?.owner !== from || work.status !== 'open') continue;
+    if (!work || work.status !== 'open' || effectiveWorkOwner(work, entries) !== from) continue;
     for (const run of work.executions ?? []) add(byKey.get(run?.key), `업무 ${work.key}`);
   }
   for (const card of cards) if (card?.role === from) add(card, '선임에게 간 카드');
@@ -180,7 +183,7 @@ export function planRefresh({ argv = [], flags = {}, commandName = 'swap', deps 
   const to = pickUnusedSuccessorRole({ from, to: flags.to, roleProfile, entries, table: hierarchy.table,
     handovers: handovers(), alive, sessionName });
   let candidates;
-  try { candidates = collectCandidateContextDocs({ from, works: works(), cards: cards() }); }
+  try { candidates = collectCandidateContextDocs({ from, works: works(), cards: cards(), entries }); }
   catch (error) { throw fail(`참고 문서 후보를 읽지 못했다(${error.message})`); }
   const plan = { from, to, roleProfile, previousCmd: previous.cmd, sourceEnded, as,
     hierarchy: { path: hierarchy.path, pid: hierarchy.pid }, candidates, openTasks: openTasks(from) };
@@ -227,8 +230,7 @@ export function liveRefreshDeps(home) {
     } };
 }
 
-// 교대 명령 하나. accept·finish·status·abort는 swap에 그대로 맡긴다. 이름은 결정(ca85a4c9) 뒤 cli.mjs에서 정해 넘긴다.
-// 이번 라운드에는 cli.mjs에 잇지 않는다(이름 독립 팩토리만).
+// 교대 명령 하나. accept·finish·status·abort는 swap에 그대로 맡긴다. 이름은 cli.mjs가 넘긴다(결정 ca85a4c9: refresh).
 export function createRefreshCommand({ commandName, deps = liveRefreshDeps, handover = cmdHandover,
   createRunner = createHandoverRunner, log = console.log } = {}) {
   if (typeof commandName !== 'string' || !commandName) throw new Error('교대 명령 이름이 필요하다');
@@ -239,6 +241,7 @@ export function createRefreshCommand({ commandName, deps = liveRefreshDeps, hand
     if (flags.help) {
       log(`kadan ${commandName} [선임] [--to <후임>] [--as 실행기:모델[:강도] --reason <이유>] --at-boundary --context <절대문서> `
         + '[--source-ended] [--manual | --wait-timeout 1800 --notify 수신자] | accept|finish|status|abort <id>');
+      log(formatRefreshCompare());
       return;
     }
     if (flags.manual && (flags['wait-timeout'] != null || flags.notify != null))
@@ -252,8 +255,10 @@ export function createRefreshCommand({ commandName, deps = liveRefreshDeps, hand
     const config = flags.manual ? null
       : runner.prepare(plan.from, {
         waitTimeout: flags['wait-timeout'] == null ? 1800 : Number(flags['wait-timeout']), notify: flags.notify });
+    // --as면 그 명령을 begin에 넘긴다: 인계 상태의 command가 새 명령으로 남고, 실행 명령 기록이 없는 선임도 교대할 수 있다
+    // (후임은 createHandoverRunner가 `kadan start --as`로 띄운다).
     const state = operation.begin(plan.from, { to: plan.to, hierarchy: plan.hierarchy.path, context: plan.context,
-      atBoundary: true, sourceEnded: plan.sourceEnded });
+      atBoundary: true, sourceEnded: plan.sourceEnded, ...(plan.as ? { cmd: plan.as.launch.cmd } : {}) });
     log(JSON.stringify(config ? runner.start(state.id, config) : runner.status(state.id), null, 2));
   };
 }

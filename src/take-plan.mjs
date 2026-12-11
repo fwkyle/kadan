@@ -12,8 +12,7 @@ const usageError = message => Object.assign(new Error(message), { code: ADOPT_US
 export const TAKE_USAGE = '사용법: kadan take [이름] [--model <모델>] [--profile conductor|super] [--parent @user|<역할>] '
   + '[--resume <대화ID> --harness claude|codex|agy|omo] [--effort high] [--hidden] [--no-prompt] [--inherit-mail]';
 
-// 살아 있는 슈퍼감독이 있는데 --profile super로 또 옮기려 할 때의 안내. 교대 명령의 최종 이름은 kyle 결정(ca85a4c9) 대기 중이라
-// 문구를 한 곳에 두고, 이름이 정해지면 이 한 줄만 바꾼다.
+// 살아 있는 슈퍼감독이 있는데 --profile super로 또 옮기려 할 때의 안내. 교대 명령 이름은 kyle 결정(ca85a4c9)으로 `kadan refresh`로 확정됐다.
 export const SUPER_EXISTS_REFRESH_HINT = role =>
   `이 레포의 슈퍼감독 ${role}이(가) 이미 살아 있다 — 덮어쓰지 않고 멈춘다. `
   + `슈퍼감독을 새 세션으로 바꾸려면 \`kadan refresh\` 교대를 쓰고, 이 대화를 그 아래 감독으로 옮기려면 --profile 없이 \`kadan take\`를 친다`;

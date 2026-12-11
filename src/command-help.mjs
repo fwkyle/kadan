@@ -41,7 +41,8 @@ export const GROUPS = [
     ["sleep", "역할 재우기 (끄되 같은 대화로 깨울 수 있게)"],
     ["wake", "잠들거나 꺼진 역할을 같은 대화로 깨우기"],
     ["idle-roles", "오래 쉬는 역할을 정리 후보로 알리기 (끄지 않음)"],
-    ["claude", "한도 걸린 Claude 세션 골라 보기 (미리보기만)"],
+    ["claude", "claude refresh: 같은 대화 유지 재시작·한도 화면 깨움 (감독 교대는 refresh)"],
+    ["refresh", "감독 교대: 원장 유지, 새 세션으로 (--as로 모델 변경, 같은 대화 재시작은 claude refresh)"],
     ["stop", "역할 끝내기"],
     ["swap", "새 세션 토스: 기억은 비우고 문서·카드만 새 세션에"],
     ["hierarchy", "끝난 역할의 관계 정리하기"],
@@ -93,6 +94,13 @@ export const GROUPS = [
     ["recovery", "재부팅 뒤 역할과 AI 대화 다시 맞추기"],
   ]],
 ];
+
+// 이름이 같은 두 refresh를 나란히 한 줄씩(2026-12-11 [kyle] 결정 ca85a4c9). refresh·claude 도움말과 문서가 같은 뜻을 쓴다.
+export const REFRESH_COMPARE = [
+  ["kadan refresh", "원장 유지, 새 세션으로 감독 교대 (--as로 실행기·모델 변경)"],
+  ["kadan claude refresh", "같은 대화 유지 재시작·한도 화면 깨움"],
+];
+export const formatRefreshCompare = () => ["두 refresh의 차이:", ...table(REFRESH_COMPARE)].join("\n");
 
 // help에 보이지 않는 COMMANDS 키. 옛 호출 호환 처리기라 docs/commands.md의 구 명령어 호환 표에만 적는다.
 // 이름만 바뀐 옛 명령은 cli.mjs의 LEGACY_ALIASES에 있고 COMMANDS에 없다.

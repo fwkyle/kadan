@@ -9,7 +9,10 @@ import path from 'node:path';
 import {isSupervisorActor} from '../src/actors.mjs';
 import {readSettings} from '../src/runner-settings.mjs';
 import {createHandoverRunner, handoverStartArgs} from '../src/commands/handover.mjs';
-import {COMMANDS, LEGACY_ALIASES} from '../src/cli.mjs';
+import {spawn, spawnSync} from 'node:child_process';
+import {COMMANDS, LEGACY_ALIASES, WINDOW_NOTICE_COMMANDS} from '../src/cli.mjs';
+import {appendLedger} from '../src/ledger.mjs';
+import {watchProcessName} from '../src/watch-system.mjs';
 import {CONTEXT_CANDIDATE_LIMIT, REFRESH_USAGE, collectCandidateContextDocs, createRefreshCommand, pickUnusedSuccessorRole,
   planRefresh, resolveFrom, resolveLiveWatchHierarchy, resolveRefreshAs} from '../src/refresh-plan.mjs';
 import {asHome, asSettings} from './helpers/start-as-fixture.mjs';
@@ -122,6 +125,15 @@ test('참고 문서 후보: 선임 업무의 미완료 카드·선임 카드만,
   assert.equal(docs[0].why, '업무 r/w');
 });
 
+test('참고 문서 후보: 확정된 인계(handover/transferred)로 owner가 선임에게 넘어온 열린 업무도 잡는다', () => {
+  const cards = [{key: 'r/a', status: 'assigned', path: '/cards/r/a/card.md'}];
+  const works = [{key: 'r/w', owner: '옛-슈퍼감독', status: 'open', at: '2026-12-01T00:00:00.000Z', executions: [{key: 'r/a'}]}];
+  const entries = [{kind: 'handover', phase: 'transferred', from: '옛-슈퍼감독', to: SUPER, t: '2026-12-02T00:00:00.000Z'}];
+  assert.deepEqual(collectCandidateContextDocs({from: SUPER, works, cards}), []);
+  assert.deepEqual(collectCandidateContextDocs({from: SUPER, works, cards, entries}).map(d => d.key), ['r/a']);
+  assert.deepEqual(collectCandidateContextDocs({from: '옛-슈퍼감독', works, cards, entries}), []);
+});
+
 function deps(extra = {}) {
   const file = hierarchyFile();
   return {cwd: ROOT, home: tmp(), entries: [superStart(), loaded(file)], alive: s => s === `kadan-${SUPER}`, livePid: () => 100, rootOf: fakeRoot,
@@ -182,18 +194,107 @@ test('createRefreshCommand: 미리보기면 종료 코드 2로 인계를 만들�
   fs.writeFileSync(context, '# 승인');
   command([], {manual: true, 'at-boundary': true, context, as: 'claude:claude-t-fable:high', reason: '새 모델'});
   assert.deepEqual(calls[0], ['runner', {asSpec: 'claude:claude-t-fable:high', reason: '새 모델'}]);
-  assert.deepEqual(calls[1], ['begin', SUPER, {to: `${SUPER}-2`, hierarchy: d.file, context, atBoundary: true, sourceEnded: false}]);
+  const asCmd = calls[1][2].cmd;
+  assert.match(asCmd, /claude-t-fable/);
+  assert.deepEqual(calls[1], ['begin', SUPER, {to: `${SUPER}-2`, hierarchy: d.file, context, atBoundary: true, sourceEnded: false, cmd: asCmd}]);
   assert.deepEqual(JSON.parse(logs.at(-1)), {id: 'h-1', phase: 'prepared'});
+  // --as가 없으면 begin에 cmd를 넘기지 않는다(선임 실행 명령을 그대로 쓴다).
+  command([], {manual: true, 'at-boundary': true, context});
+  assert.deepEqual(calls.slice(2, 4), [['runner', {}], ['begin', SUPER, {to: `${SUPER}-2`, hierarchy: d.file, context, atBoundary: true, sourceEnded: false}]]);
   for (const sub of ['accept', 'finish', 'status', 'abort']) command([sub, 'id-1'], {});
-  assert.deepEqual(calls.slice(2).map(call => call[1][0]), ['accept', 'finish', 'status', 'abort']);
+  assert.deepEqual(calls.slice(4).map(call => call[1][0]), ['accept', 'finish', 'status', 'abort']);
   assert.throws(() => createRefreshCommand({}), /이름이 필요하다/);
 });
 
-test('이번 라운드에는 CLI에 교대 새 이름을 잇지 않는다(결정 ca85a4c9 대기)', () => {
-  for (const name of ['refresh', 'renew']) {
-    assert.equal(COMMANDS[name], undefined, name);
-    assert.equal(LEGACY_ALIASES[name], undefined, name);
+test('CLI: refresh는 정식 최상위 명령, swap·handover는 그대로', () => {
+  assert.equal(typeof COMMANDS.refresh, 'function');
+  assert.equal(LEGACY_ALIASES.refresh, undefined);
+  assert.ok(WINDOW_NOTICE_COMMANDS.includes('refresh'));
+  assert.equal(typeof COMMANDS.swap, 'function');
+  assert.equal(LEGACY_ALIASES.handover, 'swap');
+  assert.equal(COMMANDS.renew, undefined);
+});
+
+// ---- 실물 CLI(격리 홈·가짜 레포·창 없음). 인계는 시작하지 않는다 ----
+const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+function sandbox() {
+  const base = tmp();
+  const repo = path.join(base, 'sample-repo');
+  fs.mkdirSync(repo);
+  spawnSync('git', ['-C', repo, 'init', '-q']);
+  const home = path.join(base, 'home');
+  fs.mkdirSync(home);
+  return {repo, home};
+}
+function runCli({repo, home}, args) {
+  const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: `t-refresh-${process.pid}-${Math.random().toString(36).slice(2)}`,
+    KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off'};
+  for (const key of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_EFFORT', 'TMUX', 'TMUX_PANE']) delete env[key];
+  return spawnSync(process.execPath, [cli, ...args], {cwd: repo, env, encoding: 'utf8', timeout: 20000});
+}
+const COMPARE = [/kadan refresh\s+원장 유지, 새 세션으로 감독 교대/, /kadan claude refresh\s+같은 대화 유지 재시작·한도 화면 깨움/];
+
+test('CLI: refresh --help·claude --help는 종료 0이고 두 refresh를 나란히 한 줄씩 보인다', () => {
+  const box = sandbox();
+  for (const args of [['refresh', '--help'], ['claude', '--help'], ['claude', 'refresh', '--help']]) {
+    const run = runCli(box, args);
+    assert.equal(run.status, 0, `${args.join(' ')}: ${run.stderr}`);
+    for (const line of COMPARE) assert.match(run.stdout, line, args.join(' '));
   }
+  assert.match(runCli(box, ['refresh', '--help']).stdout, /^kadan refresh \[선임\]/);
+  assert.match(runCli(box, ['claude', '--help']).stdout, /^사용법: kadan claude refresh/);
+});
+
+// 감시기 흉내: 이 홈의 감시기 프로세스 이름(watchProcessName)으로 잠깐 떠 있는 node. 시험 끝에 끈다.
+function fakeWatch(t, home) {
+  const child = spawn(process.execPath, ['-e', `process.title=${JSON.stringify(watchProcessName(home))};setInterval(()=>{},1000)`], {stdio: 'ignore'});
+  t.after(() => child.kill());
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const ps = spawnSync('ps', ['-o', 'command=', '-p', String(child.pid)], {encoding: 'utf8'});
+    if (ps.stdout.trim() === watchProcessName(home)) return child.pid;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  throw new Error('가짜 감시기 이름이 ps에 안 보인다');
+}
+function seedLeader(t, box) {
+  const pid = fakeWatch(t, box.home);
+  const file = path.join(box.home, 'hierarchy.json');
+  fs.writeFileSync(file, JSON.stringify({[SUPER]: '@user'}));
+  appendLedger({kind: 'start', role: SUPER, session: `kadan-${SUPER}`, cwd: box.repo, roleProfile: 'super', cmd: 'claude --model m-1', panePid: 1, t: new Date().toISOString()}, box.home);
+  appendLedger({kind: 'hierarchy-loaded', path: file, pid, by: 'watch', t: new Date().toISOString()}, box.home);
+  return file;
+}
+
+test('CLI 미리보기: 선임 없음은 멈추고, 선임 있음(살아 있는 감시기)은 인계 없이 미리보기·종료 2', (t) => {
+  const box = sandbox();
+  const none = runCli(box, ['refresh']);
+  assert.equal(none.status, 2, none.stderr);
+  assert.match(none.stderr, /살아 있는 슈퍼감독이 없다/);
+  const file = seedLeader(t, box);
+  const preview = runCli(box, ['refresh', SUPER, '--source-ended']);
+  assert.equal(preview.status, 2, preview.stderr);
+  for (const text of ['인계 시작 안 함', `후임: ${SUPER}-2`, `관계표: ${file}`, `kadan refresh '${SUPER}' --to '${SUPER}-2' --source-ended --at-boundary --context <`])
+    assert.ok(preview.stdout.includes(text), `${text}\n${preview.stdout}`);
+  assert.equal(fs.existsSync(path.join(box.home, 'handovers')), false);
+});
+
+test('CLI 저장 전환 중: --help·status·미리보기는 막지 않고 인계·accept·finish·abort는 막는다', (t) => {
+  const box = sandbox();
+  seedLeader(t, box);
+  fs.writeFileSync(path.join(box.home, 'storage-paused.json'), '{}');
+  const context = path.join(box.home, 'context.md');
+  fs.writeFileSync(context, '# 승인');
+  for (const args of [['--help'], ['status', '00000000-0000-0000-0000-000000000000'], [SUPER, '--source-ended']]) {
+    const run = runCli(box, ['refresh', ...args]);
+    assert.doesNotMatch(run.stderr, /저장 전환 중/, args.join(' '));
+  }
+  for (const args of [['accept', 'x'], ['finish', 'x'], ['abort', 'x'], [SUPER, '--source-ended', '--at-boundary', '--context', context]]) {
+    const run = runCli(box, ['refresh', ...args]);
+    assert.notEqual(run.status, 0, args.join(' '));
+    assert.match(run.stderr, /저장 전환 중/, args.join(' '));
+  }
+  assert.equal(fs.existsSync(path.join(box.home, 'handovers')), false);
 });
 
 // ---- createHandoverRunner --as ----
