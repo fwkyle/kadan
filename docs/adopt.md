@@ -55,9 +55,11 @@
 대화를 시작한 폴더에서 평소처럼 실행한다.
 
 ```sh
-kadan take 프로젝트-감독 --model opus
+kadan take
+# 이름·프로필·모델을 직접 줄 수도 있다(--profile을 빼면 위 자동 결정 표를 따른다: 슈퍼감독이 없는 레포면 슈퍼감독이 된다).
+kadan take 프로젝트-감독 --profile conductor --model opus
 # 대화 밖에서 비서가 실행할 때는 원본 대화 주소도 지정한다.
-kadan take 프로젝트-감독 --model opus --resume <대화ID> --harness claude
+kadan take 프로젝트-감독 --profile conductor --model opus --resume <대화ID> --harness claude
 ```
 
 실행기는 `--harness claude|codex|agy|omo` 중 하나다. `--harness`를 주면 그 실행기만 쓴다(이름이 틀리거나 `codex`·`omo`인데 `--resume`이 없으면 시작 전에 거절하고, 다른 실행기의 대화로 바꿔 열지 않는다). 주지 않으면 Claude Code 안인지 보고, 아니면 agy 안인지 본다. [agy·omo](#agyomo-대화)는 아래 표의 제한이 있다.

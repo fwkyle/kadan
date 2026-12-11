@@ -176,7 +176,8 @@ for (const [name, args, pattern, settings] of [
   ['이름 둘', ['take', 'a', 'b'], /이름은 하나만/],
   ['잘못된 --profile', ['take', '--profile', 'worker'], /--profile은 conductor/],
   ['잘못된 --harness', ['take', '--harness', 'gemini'], /--harness는/],
-  ['대화 모름', ['take'], /옮길 대화를 모른다/],
+  // --harness claude: agy 안에서 시험을 돌려도 프로세스 계보로 agy 대화를 찾지 않게 한다(Claude 변수는 뺐다).
+  ['대화 모름', ['take', '--harness', 'claude'], /옮길 대화를 모른다/],
   ['설정 없음(--model 생략)', ['take', '--resume', 'abc', '--harness', 'codex'], /설정이 없어 super 기본 모델/],
   ['다른 실행기 기본값', ['take', '--resume', 'abc', '--harness', 'codex'], /claude · claude-t-opus인데 지금 대화는 codex/, asSettings()],
   ['옛 이름 promote도 같다', ['promote', '--resume', 'abc', '--harness', 'codex'], /설정이 없어 super 기본 모델/],
