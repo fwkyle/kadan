@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {createDatabase, writeStorageMarker, appendStream, storagePath} from '../src/storage.mjs';
+import {createDatabase, writeStorageMarker, appendStream, storagePath, databaseIdentity} from '../src/storage.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {appendLedger} from '../src/ledger.mjs';
 import {readLedgerIncremental} from '../src/ledger-incremental.mjs';
@@ -489,6 +489,57 @@ test('[C8-2] 사건 번호·파일이 그대로면 10분·하루가 지나도 �
   const replaced = w.measure();
   assert.deepEqual([replaced.stats.full, replaced.stats.mail], [1, 1]);
   assert.deepEqual(replaced.value.sleeping.map(i => [i.role, i.unreadMail]), [['app-작업자', 1]]);
+});
+
+// 같은 파일에 같은 끝 사건 번호인 채 다른 내용을 덮어쓴다(sqlite3 .restore와 같은 제자리 복원). 파일 식별값은 그대로다.
+function restoreInPlace(home, from) {
+  for (const dir of [home, from]) {
+    const db = new DatabaseSync(storagePath(dir));db.exec('PRAGMA wal_checkpoint(TRUNCATE)');db.close();
+  }
+  const state = () => {
+    const db = new DatabaseSync(storagePath(home), {readOnly: true});
+    try { return [databaseIdentity(home), db.prepare('SELECT max(rowid) AS v FROM events').get().v]; }
+    finally { db.close(); }
+  };
+  const before = state();
+  fs.writeFileSync(storagePath(home), fs.readFileSync(storagePath(from)));
+  assert.deepEqual(state(), before, '파일 식별값·끝 사건 번호가 같은 제자리 복원이다');
+}
+
+// 2026-12-11 검수 exec-595b9e30 지적 1: 사건 번호·파일 식별값만 보면 제자리 복원을 놓친다. 끝 사건·원장 머리 줄 지문으로 바로 잡는다.
+test('[C8-3] 같은 파일·같은 끝 사건 번호로 제자리 복원하면 시간이 지나지 않아도 바로 다시 읽고, 손상이면 503이다', async () => {
+  const w = world();
+  nap(w, 'app-작업자');
+  const sleeping = (role, n) => home => {
+    appendLedger({kind: 'start', floor: 'tmux', role, session: `kadan-${role}`, panePid: 1, cmd: CLAUDE,
+      cwd: '/work/app-example', by: SUP, t: minute(0)}, home);
+    appendLedger({kind: 'stop', role, session: `kadan-${role}`, by: '사람', sleep: true, conversation: conv(n),
+      t: minute(1)}, home);
+  };
+  const copy = fill => { const home = makeHome();fill(home);return home; };
+  const server = await serve(w.home, {loadSleeping: w.read});
+  try {
+    const first = await server.call(`${TARGET}?fresh`);
+    assert.equal(first.status, 200);
+    assert.deepEqual(JSON.parse(first.text).sleeping.map(i => i.role), ['app-작업자']);
+    const quiet = w.measure();
+    assert.deepEqual([quiet.stats.full, quiet.stats.ledger], [0, 0], '바뀐 것이 없으면 다시 읽지 않는다');
+    // 정상 내용으로 바뀐 제자리 복원: 다른 역할이 잠든 원장. 시계를 넘기지 않아도 바로 새 값이다.
+    restoreInPlace(w.home, copy(sleeping('app-검수자', 2)));
+    w.files.add(storedFile(2));
+    const swapped = w.measure();
+    assert.deepEqual([swapped.stats.full, swapped.stats.ledger], [1, 1]);
+    assert.deepEqual(swapped.value.sleeping.map(i => i.role), ['app-검수자']);
+    // 끝 줄이 손상된 사본으로 제자리 복원: 판독기는 던지고 창구는 503이다.
+    restoreInPlace(w.home, copy(home => {
+      appendLedger({kind: 'start', floor: 'tmux', role: 'app-검수자', session: 'kadan-app-검수자', panePid: 1,
+        cmd: CLAUDE, cwd: '/work/app-example', by: SUP, t: minute(0)}, home);
+      appendStream(home, 'ledger.jsonl', {broken: true});
+    }));
+    assert.throws(() => w.read(), /원장 손상/);
+    const broken = await server.call(`${TARGET}?fresh`);
+    assert.equal(broken.status, 503);
+  } finally { server.close(); }
 });
 
 // 같은 원장을 처음부터 읽는 판독기의 우편 두 수. 우편 상태 기억을 이어 쓴 판독기와 같아야 한다.
