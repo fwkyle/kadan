@@ -24,6 +24,8 @@ function replace(file, table) {
   return text;
 }
 
+const PROBE = 'watch-ready-probe';
+
 async function until(check, ms = 3000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (check()) return true; await wait(20); }
@@ -53,6 +55,7 @@ function start(t, {debounceMs = DEBOUNCE_MS} = {}) {
         const handle = fs.watch(...args);
         const close = handle.close.bind(handle);
         handle.close = () => { handle.closedBySpy = true; close(); };
+        handle.on('change', (_type, name) => { if (String(name) === PROBE) handle.sawProbe = true; });
         handles.push(handle);
         return handle;
       }});
@@ -70,9 +73,22 @@ function start(t, {debounceMs = DEBOUNCE_MS} = {}) {
   return {dir, file, ledger, printed, handles, controller, done, loaded, startedAt, sleeps: () => sleeps};
 }
 
+// 첫 주기가 관계표를 읽고 대기에 들어간 뒤, 폴더 감시가 사건을 실제로 받기 시작했는지까지 확인한다.
+// macOS FSEvents는 감시를 건 직후(병렬 시험 부하에서 특히) 사건을 놓칠 수 있다. 관계표 이름이 아닌 표시 파일을
+// 써서(감시기는 이름으로 걸러 무시한다) 같은 핸들이 그 사건을 받을 때까지 기다린다.
+async function ready(w) {
+  if (!await until(() => w.loaded().length === 1 && w.sleeps() === 1)) return false;
+  const probe = path.join(w.dir, PROBE);
+  return until(() => {
+    if (w.handles[0]?.sawProbe) return true;
+    fs.writeFileSync(probe, String(Date.now()));
+    return false;
+  });
+}
+
 test('주기가 60초여도 관계표를 바꿔 끼우면 1초 안에 새 해시로 hierarchy-loaded 1회, 감시 개요는 matched', async t => {
   const w = start(t);
-  assert.ok(await until(() => w.loaded().length === 1 && w.sleeps() === 1), '첫 주기가 관계표를 읽고 대기에 들어간다');
+  assert.ok(await ready(w), '첫 주기가 관계표를 읽고 대기에 들어가고, 폴더 감시가 사건을 받는다');
   const before = watchOverview({center: {runtimeKnown: true, roles: [], boards: []}, entries: w.ledger,
     processes: [{pid: process.pid, startedAt: w.startedAt}]});
   assert.equal(before.configuration.state, 'matched');
@@ -101,7 +117,7 @@ test('주기가 60초여도 관계표를 바꿔 끼우면 1초 안에 새 해시
 
 test('연속 변경은 디바운스로 1회, 같은 내용 재교체는 기록 없음, 깨진 JSON은 기록 없이 옛 관계 유지', async t => {
   const w = start(t);
-  assert.ok(await until(() => w.loaded().length === 1 && w.sleeps() === 1));
+  assert.ok(await ready(w));
   let last;
   for (let i = 0; i < 5; i++) last = replace(w.file, {boss: '@user', [`w${i}`]: 'boss'}); // 잇달아(기다림 없이) 바꾼다
   assert.ok(await until(() => w.loaded().length >= 2, 1000));
@@ -126,7 +142,7 @@ test('연속 변경은 디바운스로 1회, 같은 내용 재교체는 기록 �
 
 test('signal.abort()로 끝내면 감시 핸들이 닫히고 runWatch가 바로 끝난다', async t => {
   const w = start(t);
-  assert.ok(await until(() => w.loaded().length === 1 && w.sleeps() === 1));
+  assert.ok(await ready(w));
   replace(w.file, {boss: '@user', pending: 'boss'}); // 디바운스 타이머가 걸린 채로 끊는다
   const began = Date.now();
   w.controller.abort();
@@ -175,8 +191,11 @@ test('watchHierarchyChanges: 폴더가 없으면 null(주기 읽기만), 다른 
 });
 
 // 순회 중 await(입력 큐 Enter 뒤 800ms 확인 세 번) 사이에 관계표가 바뀌는 경우(검수 d2789567-2·-4).
-// 작업자 화면에 입력 큐 배너를 두고, Enter를 보낼 때 관계표를 바꾼다. 검수 실행 evidence의 watch-contract를 옮겨 왔다.
-function busyCycle(t, {onEnter, intervalMs = 1500, maxCycles = 2}) {
+// 작업자 화면에 입력 큐 배너를 두고, Enter 뒤 800ms 확인 세 번 중 0주기 두 번째 확인에 들어갈 때 관계표를 바꾼다.
+// Enter를 보내는 순간(감시를 건 직후 이벤트 루프를 한 번도 돌지 않은 t≈0)에 바꾸면 병렬 부하 아래 macOS FSEvents가
+// 그 사건을 놓쳐 다음 주기에야 읽힌다(전체 npm test 3,915ms 실패). 두 번째 확인 시점은 약 800ms 뒤이고 0주기에
+// 아직 1,600ms가 남아 디바운스 뒤 같은 주기 안에서 기록되어야 한다. 검수 실행 evidence의 watch-contract를 옮겨 왔다.
+function busyCycle(t, {midCycle, intervalMs = 1500, maxCycles = 2}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-hier-cycle-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   const file = path.join(dir, 'hierarchy.json');
@@ -191,7 +210,7 @@ function busyCycle(t, {onEnter, intervalMs = 1500, maxCycles = 2}) {
     {kind: 'send', role: 'worker', taskId: 'task', t: at}];
   const card = {id: 'task', key: 'repo/task', role: 'worker', status: 'assigned', activity: 'running',
     workType: 'execution'};
-  const state = {cycle: 0, changedAt: null, loadedAt: [], abortedAt: null};
+  const state = {cycle: 0, probes: 0, changedAt: null, loadedAt: [], abortedAt: null};
   const done = runWatch({
     floor: {list: () => live.map(role => ({session: `kadan-${role}`, pid: 1, alive: true})),
       read: s => s === 'kadan-worker' ? 'Press Enter to send queued messages now' : 'healthy'},
@@ -204,7 +223,7 @@ function busyCycle(t, {onEnter, intervalMs = 1500, maxCycles = 2}) {
       sent.push({cycle: state.cycle, role, message: String(message)});
       return {ok: true};
     },
-    sendQueueEnter: () => { onEnter?.({state, file, controller}); return {keyDelivery: 'sent'}; },
+    sendQueueEnter: () => ({keyDelivery: 'sent'}),
     hierarchyPath: file, watchHierarchy: f => watchHierarchyChanges(f, {debounceMs: DEBOUNCE_MS}),
     loadHierarchy: () => {
       const text = fs.readFileSync(file, 'utf8');
@@ -214,6 +233,7 @@ function busyCycle(t, {onEnter, intervalMs = 1500, maxCycles = 2}) {
     spawn: () => ({status: 0, stdout: ''}), signal: controller.signal, print: () => {},
     sleep: (ms, signal) => {
       if (ms !== 800 && ++state.cycle >= maxCycles) controller.abort();
+      if (ms === 800 && state.cycle === 0 && ++state.probes === 2) midCycle?.({state, file, controller});
       return wait(ms, undefined, {signal});
     },
   });
@@ -222,8 +242,7 @@ function busyCycle(t, {onEnter, intervalMs = 1500, maxCycles = 2}) {
 }
 
 test('순회 중 await 사이에 바뀌면 1초 안에 기록하고, 진행 중 주기는 옛 관계·다음 주기부터 새 관계', async t => {
-  const w = busyCycle(t, {onEnter: ({state, file}) => {
-    if (state.cycle !== 0 || state.changedAt) return;
+  const w = busyCycle(t, {midCycle: ({state, file}) => {
     state.changedAt = Date.now();
     replace(file, {worker: 'boss2', boss: '@user', boss2: '@user'});
   }});
@@ -241,8 +260,7 @@ test('순회 중 await 사이에 바뀌면 1초 안에 기록하고, 진행 중 
 });
 
 test('순회 중 바뀐 뒤 디바운스 전에 끝내면 hierarchy-loaded를 더 남기지 않는다', async t => {
-  const w = busyCycle(t, {onEnter: ({state, file, controller}) => {
-    if (state.changedAt) return;
+  const w = busyCycle(t, {midCycle: ({state, file, controller}) => {
     state.changedAt = Date.now();
     replace(file, {worker: 'boss2', boss: '@user', boss2: '@user'});
     setTimeout(() => controller.abort(), 30);
