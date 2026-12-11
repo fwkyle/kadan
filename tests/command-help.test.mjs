@@ -53,7 +53,7 @@ test("영문 README의 코드 표기 안 kadan 명령은 모두 COMMANDS나 옛 
   for (const block of readmeEn.matchAll(/```[a-z]*\n([\s\S]*?)```/g)) {
     for (const m of block[1].matchAll(/^kadan ([a-z][a-z-]*)/gm)) used.add(m[1]);
   }
-  for (const name of ["init", "runners", "up", "doctor", "attach", "promote", "adopt", "status", "mail", "stop", "sleep", "wake", "work"])
+  for (const name of ["init", "runners", "up", "doctor", "attach", "promote", "adopt", "super", "swap", "status", "mail", "stop", "sleep", "wake", "work"])
     assert.ok(used.has(name), `영문 README에 kadan ${name} 없음`);
   for (const name of used) assert.ok(known.has(name), `영문 README의 죽은 명령: kadan ${name}`);
 });
@@ -67,11 +67,16 @@ test("영문 README의 5분 시작 블록이 init, runners init, up, doctor 순�
 });
 
 test("영문 README의 필수 구성: 3요소 제목, 역할 예시, 한국어 출력 안내, 하단 Advanced", () => {
-  for (const text of ["### 1. Lite flow", "### 2. `kadan promote`", "### 3. Design bets", "`supervisor`", "`worker`", "`reviewer`",
+  for (const text of ["### 1. `kadan super`", "### 2. `kadan promote`", "### 3. `kadan swap`", "### 4. Independent review", "### 5. Design bets",
+    "## Scaling to multiple repositories", "`supervisor`", "`worker`", "`reviewer`",
     "Language note", "## Advanced", "KADAN_HERDR_SOCKET"])
     assert.ok(readmeEn.includes(text), `영문 README에 "${text}" 없음`);
   // 5계층 설명과 내부 환경변수는 첫 화면(What you get)보다 아래에 있다.
-  assert.ok(readmeEn.indexOf("## Advanced") > readmeEn.indexOf("### 3. Design bets"));
+  assert.ok(readmeEn.indexOf("## Advanced") > readmeEn.indexOf("### 5. Design bets"));
+  // 비서는 첫 화면(What you get·Quick start)에 없고 하단 Scaling 절에서만 나온다.
+  const firstScreen = readmeEn.slice(0, readmeEn.indexOf("## Scaling to multiple repositories"));
+  assert.ok(!firstScreen.includes("secretary") || firstScreen.indexOf("secretary") > readmeEn.indexOf("## Roles"), "첫 화면에 비서");
+  assert.ok(!/kadan (take|refresh|run)\b/.test(readmeEn), "아직 없는 명령(take·refresh·run)을 README가 소개한다");
   assert.ok(readmeEn.indexOf("KADAN_HERDR_SOCKET") > readmeEn.indexOf("## Advanced"));
   for (const bad of ["/" + "Users/", "docs/" + "daily/"]) assert.ok(!readmeEn.includes(bad), `영문 README에 공개 금지 문자열 ${bad}`);
 });

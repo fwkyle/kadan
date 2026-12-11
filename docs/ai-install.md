@@ -110,7 +110,7 @@ Before asking, state the effects.
 
 **Ask:** "I can move the conversation you are in now to a Kadan supervisor (effects above). Should I?" Never run it automatically.
 
-- No → go to step 6.
+- No → go to step 6. If the user only wants a tech lead for this repository without moving a conversation, `kadan super` from the repository folder opens it, or re-enters the one that already runs.
 - Yes → from the folder where this conversation started, run **promote to Kadan** (`kadan promote`, old name `kadan adopt`).
   - Claude Code: `kadan promote <repo>-supervisor --model <current model>`
   - Codex: `kadan promote <repo>-supervisor --model <current model> --resume <conversation ID> --harness codex` (Codex conversation IDs cannot be read automatically, so get it from the user)

@@ -2,9 +2,9 @@ English | [한국어](README.ko.md)
 
 # kadan
 
-**Run Claude Code, Codex and other AI CLIs as named roles in tmux. Hand a running conversation to a background supervisor, let a second model review the work, and step into any terminal when you want to.**
+**Other tools give you an amnesic coding agent per chat. Kadan gives every repository a persistent tech lead (`kadan super`). Its state lives in a SQLite ledger, not in a chat window, so you can swap the session, the model or the CLI behind it without losing the work items.**
 
-Kadan has no runtime dependencies in its core (Node built-ins and tmux), no per-CLI adapters, and no headless black box: every role is the normal interactive CLI in its own tmux session, and you can step into it whenever you want (`kadan attach <role>`, or plain `tmux -L kadan attach -t kadan-<role>`).
+Kadan runs Claude Code, Codex and other AI CLIs as named roles in tmux: a tech lead per repository, workers that implement, and reviewers from a different model family. The core has no runtime dependencies (Node built-ins and tmux) and no per-CLI adapters. Nothing is a headless black box: every role is the normal interactive CLI in its own tmux session, and you can open it and type whenever you want.
 
 > **Install with your AI agent.** Give it this link and ask it to install kadan:
 > [`docs/ai-install.md`](https://github.com/fwkyle/kadan/blob/main/docs/ai-install.md)
@@ -14,15 +14,19 @@ Kadan has no runtime dependencies in its core (Node built-ins and tmux), no per-
 
 ## What you get
 
-### 1. Lite flow: one worker, one independent reviewer, no relay work by you
+### 1. `kadan super`: a tech lead that stays with the repository
 
-Start one worker and one reviewer from a different model family (say, Codex writes and Claude reviews). A supervisor sets up the work item once with `kadan work auto-configure` and `kadan work auto-run`. After that, implementation and review hand off to each other automatically. The loop stops on a pass, an exception, or round 3 so that the supervisor can decide.
+Run it from a repository folder. Kadan opens the tech lead for that repository, or takes you back into the one that is already running.
 
-Merging to `main` is a human decision by default. If you turn on Autopilot while you are away, the top supervisor merges pull requests that pass the merge gate. Only on the highest level (`full`) can an unanswered decision go ahead on its own after a wait, and only if it was filed as reversible and does not touch the prohibited list (merges, the merge gate, policy, deploys, deletion, secrets).
+```bash
+cd ~/work/my-app
+kadan super                       # opens (or re-enters) the supervisor for this repository
+kadan super --as codex:<model> --reason "<why>"   # start it on another model for the day
+```
 
-Details: [automatic review](docs/automatic-review.md), [rounds](docs/rallies.md).
+The supervisor is a normal AI CLI session with a role. It writes cards, dispatches workers and reviewers, and reports to you. The cards, the ledger and the mail between roles are stored by Kadan, so the work does not disappear when the chat does. If a supervisor already runs for this repository, `kadan super` never replaces it; it attaches instead.
 
-### 2. `kadan promote`: take the conversation you are already in
+### 2. `kadan promote`: bring the conversation you are already in
 
 You are halfway through a task in Claude Code or Codex and want to leave. Run this from the folder where the conversation started:
 
@@ -34,15 +38,35 @@ kadan promote my-app-supervisor --model <model>
 kadan promote my-app-supervisor --model <model> --resume <conversation-id> --harness codex
 ```
 
-Kadan forks the whole conversation, not a summary, into a new background supervisor and carries over the permission mode (Claude Code) or the approval policy and sandbox (Codex). Tools pre-allowed with `--allowed-tools` are not copied, and options it cannot preserve safely, such as restricted tool lists, make it stop and ask instead of dropping them. You do not explain the task again. The old name `kadan adopt` still works. Do not type into the original tab afterwards; continue with `kadan attach my-app-supervisor`.
+Kadan forks the whole conversation, not a summary, into a new background supervisor and carries over the permission mode (Claude Code) or the approval policy and sandbox (Codex). Tools pre-allowed with `--allowed-tools` are not copied, and options it cannot preserve safely, such as restricted tool lists, make it stop and ask instead of dropping them. You do not explain the task again. The old name `kadan adopt` still works. Do not type into the original tab afterwards; open the new supervisor with `kadan attach my-app-supervisor`.
 
 Details and limits: [promote guide](docs/adopt.md).
 
-### 3. Design bets
+### 3. `kadan swap`: change the brain, keep the work
+
+A supervisor's chat fills up, or you want a different model or CLI to lead. Because the cards, the ledger, mail and the roles under it stay where they are, only the supervisor session is replaced:
+
+```bash
+kadan swap <old-role> --to <new-role> --at-boundary \
+  --hierarchy /absolute/path/roles.json --context /absolute/path/approvals-and-cards.md \
+  --cmd 'codex --model <model>'
+```
+
+The successor reads the cards, the ledger and the results, and confirms the takeover. Until it does, the old session is not ended. `swap` hands over documents and cards, not memory, and it does not widen any approval. The old name is `kadan handover`. Details: [swap guide](docs/handover.md).
+
+### 4. Independent review: one worker, one reviewer, no relay work by you
+
+Start one worker and one reviewer from a different model family (say, Codex writes and Claude reviews). A supervisor sets up the work item once with `kadan work auto-configure` and `kadan work auto-run`. After that, implementation and review hand off to each other automatically. The loop stops on a pass, an exception, or round 3 so that the supervisor can decide.
+
+Merging to `main` is a human decision by default. If you turn on Autopilot while you are away, the top supervisor merges pull requests that pass the merge gate. Only on the highest level (`full`) can an unanswered decision go ahead on its own after a wait, and only if it was filed as reversible and does not touch the prohibited list (merges, the merge gate, policy, deploys, deletion, secrets).
+
+Details: [automatic review](docs/automatic-review.md), [rounds](docs/rallies.md).
+
+### 5. Design bets
 
 - **Core has zero runtime dependencies.** Node 24 with its built-in `node:sqlite`, plus tmux. The dashboard is a static React bundle you build once with `npm run build:gui`.
 - **No per-CLI adapters.** If a terminal CLI runs inside tmux, kadan can run it. Card dispatch does check that the registered runner and an explicit model are present.
-- **Interactive TUI, not headless.** No `claude -p` black box. You can watch and type into any role through tmux (`kadan attach <role>` opens it when a window app is configured; otherwise run the tmux command yourself).
+- **Interactive TUI, not headless, and you can look.** No `claude -p` black box. Every role is a real tmux session, so you can watch it and type into it (`kadan attach <role>` opens it when a window app is configured; otherwise run `tmux -L kadan attach -t kadan-<role>` yourself). You rarely need to; it is there so that you can trust what the roles do.
 - **Append-only ledger, fail closed.** Events are only appended (SQLite). Before any message is pushed into a terminal, kadan checks that the session exists and the pane PID matches. If a person typed in that window in the last 30 seconds, the message waits. Unknown failures are reported, not retried.
 
 ## Roles
@@ -55,7 +79,7 @@ Examples in this README use three role names:
 | `worker` | Implements |
 | `reviewer` | Checks the result independently |
 
-Around them are a secretary that takes your requests, a top-level supervisor that coordinates the supervisors, and a watcher that alerts the right superior when a role stalls. The full five-layer map is under [Advanced](#advanced).
+Around them are the top-level supervisor of each repository (`kadan super`) and a watcher that alerts the right superior when a role stalls. If you run many repositories, a secretary and a Discord bridge sit on top; see [Scaling to multiple repositories](#scaling-to-multiple-repositories). The full five-layer map is under [Advanced](#advanced).
 
 > **Language note.** Kadan was built in Korean first. Some command output, the dashboard text, and the default secretary role name (`비서`, "secretary") are still Korean. Commands and options are English. The labels in `docs/architecture.svg` and most documents other than [`docs/ai-install.md`](docs/ai-install.md) are Korean too; that guide lists the exact Korean strings an agent will see. Role names such as `supervisor` work as examples, but a few watcher checks still recognise supervisors by the Korean suffix `…감독` (for example, screen-read alerts are exempted only for names ending that way), so an English-named supervisor is treated slightly differently until role kinds are decided by profile instead of name. Translation contributions are welcome.
 
@@ -65,7 +89,7 @@ Around them are a secretary that takes your requests, a top-level supervisor tha
 |---|---|---|
 | Node.js | 24 or newer | Uses the built-in `node:sqlite` |
 | tmux | 3.x | The default session backend (`floor`) that roles live in |
-| An AI CLI | n/a | `claude` or `codex` for the secretary role |
+| An AI CLI | n/a | `claude` or `codex`, for the roles you start |
 | OS | macOS or Linux | On Linux kadan prints the tmux attach command instead of opening a window |
 
 ```bash
@@ -89,15 +113,19 @@ Without `npm link`, run `node <repo>/src/cli.mjs <command>` instead.
 ## Quick start
 
 ```bash
-kadan init          # first time: check node and tmux, link skills, pick the secretary CLI
+kadan init          # first time: check node and tmux, link skills, pick the default runner
 kadan runners init --reason "starter preset"   # default runner per role
-kadan up            # every day: start the secretary and the dashboard
+kadan up            # every day: start the dashboard and the background services
 kadan doctor        # read-only check; prints the fix command for anything blocked
 ```
 
-`kadan up` prints the dashboard address (default `http://127.0.0.1:8790`) and the tmux command that attaches to the secretary, normally `tmux -L kadan attach -t kadan-비서`. If you configured a window app, `kadan attach 비서` opens it.
+Then, from the folder of the repository you want to work on:
 
-Stop with `kadan stop 비서` and `kadan stop 대시보드`.
+```bash
+kadan super         # open this repository's tech lead
+```
+
+`kadan up` prints the dashboard address (default `http://127.0.0.1:8790`). Stop a role with `kadan stop <role>`.
 
 ## Drive roles by hand
 
@@ -122,9 +150,11 @@ If your settings tie a role name to a profile and you start it with a different 
 | Command | What it does |
 |---|---|
 | `kadan init` | First-time setup |
-| `kadan up` | Start the secretary and the dashboard |
-| `kadan attach <role>` | Open a role's terminal |
+| `kadan up` | Start the dashboard and the background services |
+| `kadan super` | Open or re-enter this repository's tech lead |
 | `kadan promote <name> --model <model>` | Hand the current conversation to a background supervisor |
+| `kadan swap <old-role> --to <new-role> ...` | Replace a supervisor's session and keep the work |
+| `kadan attach <role>` | Open a role's terminal |
 | `kadan status` | Show live roles |
 | `kadan mail <role> <message>` | Send a message to a role |
 | `kadan stop <role>` | Stop a role |
@@ -144,9 +174,21 @@ The full list with options is in the [command reference](docs/commands.md). The 
 | Every document | [docs/README.md](docs/README.md) |
 | Why it is built this way, and the locked rules | [design principles](docs/design.md) |
 | Taking over a conversation you already have | [promote guide](docs/adopt.md) |
-| Handing a role's duties to a fresh session | [handover guide](docs/handover.md) |
+| Handing a role's duties to a fresh session (`kadan swap`) | [swap guide](docs/handover.md) |
 | Every command and option | [command reference](docs/commands.md) |
 | Install steps written for AI agents | [AI install guide](docs/ai-install.md) |
+
+## Scaling to multiple repositories
+
+One repository needs `kadan super` and nothing else. When you run several repositories at once, add the secretary: a role that takes your requests, answers questions about the other roles, and passes your instructions on. `kadan up` starts it together with the dashboard.
+
+```bash
+kadan up            # prints the tmux command for the secretary, normally: tmux -L kadan attach -t kadan-비서
+kadan attach 비서    # opens it when a window app is configured
+kadan stop 비서      # stop the secretary; `kadan stop 대시보드` stops the dashboard
+```
+
+You can also reach the secretary from Discord, and you can turn on Autopilot (see [Advanced](#autopilot)) while you are away.
 
 ## Advanced
 
