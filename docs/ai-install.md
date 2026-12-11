@@ -103,7 +103,7 @@ Do this **only if there is work to continue in this conversation besides the ins
 Before asking, state the effects.
 
 - The current conversation is cloned and opened as a new supervisor.
-- Current permissions carry over as they are.
+- The permission mode (Claude Code) or the approval policy and sandbox (Codex) carry over. Tools pre-allowed with `--allowed-tools` are not copied, and restriction options that cannot be preserved make the move stop and ask.
 - When the new supervisor confirms the takeover, the original Rottie tab may close.
 - You need to decide the goal and scope to hand to the supervisor.
 - The computer and the tmux and AI processes must stay on for it to continue.

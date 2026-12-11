@@ -340,7 +340,7 @@ test('M3. repo가 없거나 칸 타입이 틀리면 사용 오류(종료 코드 
 test('M4. src/·docs/·README.md에 --squash 고정 문구가 남지 않는다(고르는 방식 설명은 예외)', () => {
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
   const walk = d => fs.readdirSync(d, {withFileTypes: true}).flatMap(e => e.isDirectory() ? (e.name === 'daily' || e.name === 'node_modules' ? [] : walk(path.join(d, e.name))) : [path.join(d, e.name)]);
-  const files = [...walk(path.join(root, 'src')), ...walk(path.join(root, 'docs')), path.join(root, 'README.md')].filter(p => fs.existsSync(p) && /\.(mjs|md)$/.test(p));
+  const files = [...walk(path.join(root, 'src')), ...walk(path.join(root, 'docs')), path.join(root, 'README.md'), path.join(root, 'README.ko.md')].filter(p => fs.existsSync(p) && /\.(mjs|md)$/.test(p));
   const hits = files.flatMap(p => fs.readFileSync(p, 'utf8').split('\n').map((l, i) => [p, i + 1, l]).filter(([, , l]) => /gh pr merge[^`\n]*--squash/.test(l)));
   assert.deepEqual(hits.map(([p, i]) => `${p}:${i}`), []);
 });

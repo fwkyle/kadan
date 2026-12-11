@@ -76,6 +76,19 @@ test("영문 README의 필수 구성: 3요소 제목, 역할 예시, 한국어 �
   for (const bad of ["/" + "Users/", "docs/" + "daily/"]) assert.ok(!readmeEn.includes(bad), `영문 README에 공개 금지 문자열 ${bad}`);
 });
 
+test("두 README의 수동 예시는 카드 발령에 필요한 모델 지정(--model)을 가진 실행기 명령을 쓴다", () => {
+  for (const [name, text] of [["README.md", readmeEn], ["README.ko.md", readme]]) {
+    const starts = [...text.matchAll(/^kadan start \S+ --cmd '([^']*)'/gm)].map(m => m[1]);
+    assert.ok(starts.length >= 1, `${name}에 수동 start 예시 없음`);
+    for (const cmd of starts) assert.match(cmd, /(^|\s)(--model|-m)(\s|=)/, `${name}: 모델 지정 없는 실행기 명령 '${cmd}'`);
+  }
+});
+
+test("영문 README의 promote 예시는 Claude Code와 Codex(--resume --harness codex)를 나란히 둔다", () => {
+  assert.match(readmeEn, /^kadan promote \S+ --model <model>$/m);
+  assert.match(readmeEn, /^kadan promote \S+ --model <model> --resume <conversation-id> --harness codex$/m);
+});
+
 test("짧은 목록 9개의 명령과 문구가 README에 그대로 있다", () => {
   for (const [command, text] of SHORT_LIST) assert.ok(readme.includes(`| \`${command}\` | ${text} |`), command);
 });

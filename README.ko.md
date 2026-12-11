@@ -151,11 +151,11 @@ kadan promote <이름> --model <모델>
 비서 없이 역할을 손으로 띄우고 일을 맡기는 흐름입니다.
 
 ```bash
-kadan start worker-a --cmd 'codex'      # tmux 세션 kadan-worker-a를 만들고 원장에 기록
+kadan start worker-a --cmd 'codex --model <모델>'      # tmux 세션 kadan-worker-a를 만들고 원장에 기록 (카드 발령에는 모델 지정이 필요)
 kadan dispatch worker-a --task card-1 \
   "card-1을 해 주세요. 끝나면 마지막 줄에 KADAN:DONE <카드id> <ok|failed> 형식으로 출력하세요. 카드id는 card-1입니다."
 kadan wait worker-a                      # 완료 마커나 조용함을 알려 줌 (대신 판정하지 않음)
-kadan attach worker-a                    # 실제 터미널에 들어가기
+kadan attach worker-a                    # 실제 터미널에 들어가기 (창 설정이 없으면 tmux -L kadan attach -t kadan-worker-a를 직접 입력)
 kadan status                             # 살아 있는 세션 목록
 kadan stop worker-a                      # 카단이 만든 세션만 끌 수 있음
 ```
