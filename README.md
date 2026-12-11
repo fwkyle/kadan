@@ -16,11 +16,11 @@ Kadan runs Claude Code, Codex and other AI CLIs as named roles in tmux: a tech l
 
 ### 1. `kadan super`: a tech lead that stays with the repository
 
-Run it from a repository folder. Kadan opens the tech lead for that repository, or takes you back into the one that is already running.
+Run it from a repository folder. Kadan starts the tech lead for that repository, or finds the one that is already running. By default no window opens: step in with `tmux -L kadan attach -t kadan-<folder>-슈퍼감독` (the session is named after the folder; `kadan attach <role>` does the same when a window app is configured).
 
 ```bash
 cd ~/work/my-app
-kadan super                       # opens (or re-enters) the supervisor for this repository
+kadan super                       # starts (or finds) the supervisor for this repository
 kadan super --as codex:<model> --reason "<why>"   # start it on another model for the day
 ```
 
@@ -38,7 +38,7 @@ kadan promote my-app-supervisor --model <model>
 kadan promote my-app-supervisor --model <model> --resume <conversation-id> --harness codex
 ```
 
-Kadan forks the whole conversation, not a summary, into a new background supervisor and carries over the permission mode (Claude Code) or the approval policy and sandbox (Codex). Tools pre-allowed with `--allowed-tools` are not copied, and options it cannot preserve safely, such as restricted tool lists, make it stop and ask instead of dropping them. You do not explain the task again. The old name `kadan adopt` still works. Do not type into the original tab afterwards; open the new supervisor with `kadan attach my-app-supervisor`.
+Kadan forks the whole conversation, not a summary, into a new background supervisor and carries over the permission mode (Claude Code) or the approval policy and sandbox (Codex). Tools pre-allowed with `--allowed-tools` are not copied, and options it cannot preserve safely, such as restricted tool lists, make it stop and ask instead of dropping them. You do not explain the task again. The old name `kadan adopt` still works. Do not type into the original tab afterwards; step into the new supervisor with `tmux -L kadan attach -t kadan-my-app-supervisor` (or `kadan attach my-app-supervisor` when a window app is configured).
 
 Details and limits: [promote guide](docs/adopt.md).
 
@@ -52,7 +52,7 @@ kadan swap <old-role> --to <new-role> --at-boundary \
   --cmd 'codex --model <model>'
 ```
 
-The successor reads the cards, the ledger and the results, and confirms the takeover. Until it does, the old session is not ended. `swap` hands over documents and cards, not memory, and it does not widen any approval. The old name is `kadan handover`. Details: [swap guide](docs/handover.md).
+The successor starts with the old session's command unless you pass `--cmd`, which starts it on another model or CLI. It reads the cards, the ledger and the results, and confirms the takeover. Until it does, the old session is not ended. `swap` hands over documents and cards, not memory, and it does not widen any approval. The old name is `kadan handover`. Details: [swap guide](docs/handover.md).
 
 ### 4. Independent review: one worker, one reviewer, no relay work by you
 
@@ -122,10 +122,10 @@ kadan doctor        # read-only check; prints the fix command for anything block
 Then, from the folder of the repository you want to work on:
 
 ```bash
-kadan super         # open this repository's tech lead
+kadan super         # start this repository's tech lead; prints how to step into it
 ```
 
-`kadan up` prints the dashboard address (default `http://127.0.0.1:8790`). Stop a role with `kadan stop <role>`.
+`kadan up` prints the dashboard address (default `http://127.0.0.1:8790`). It also starts a secretary session in the background, an AI CLI that takes your requests; you can ignore it until you run several repositories (see [Scaling to multiple repositories](#scaling-to-multiple-repositories)). Stop a role with `kadan stop <role>`.
 
 ## Drive roles by hand
 
@@ -150,8 +150,8 @@ If your settings tie a role name to a profile and you start it with a different 
 | Command | What it does |
 |---|---|
 | `kadan init` | First-time setup |
-| `kadan up` | Start the dashboard and the background services |
-| `kadan super` | Open or re-enter this repository's tech lead |
+| `kadan up` | Start the dashboard, the watcher and a secretary session |
+| `kadan super` | Start or find this repository's tech lead |
 | `kadan promote <name> --model <model>` | Hand the current conversation to a background supervisor |
 | `kadan swap <old-role> --to <new-role> ...` | Replace a supervisor's session and keep the work |
 | `kadan attach <role>` | Open a role's terminal |
