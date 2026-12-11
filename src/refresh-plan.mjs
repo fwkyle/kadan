@@ -24,7 +24,9 @@ import { ledgerHome, readLedger } from './ledger.mjs';
 import { readSettings } from './runner-settings.mjs';
 import { effectiveWorkOwner, openTaskIds } from './handover-state.mjs';
 import { taskIdentity } from './task-identity.mjs';
-import { sessionName } from './cli-basics.mjs';
+import { canonicalRoleName, sessionName } from './cli-basics.mjs';
+import { commandWords, launchIdentityOf, normalizeAiCommand } from './ai-identity.mjs';
+import { conversationDesignations, conversationOf } from './conversation-ref.mjs';
 import { cmdHandover, createHandoverRunner } from './commands/handover.mjs';
 
 export const REFRESH_USAGE = 'KADAN_REFRESH_USAGE';
@@ -38,7 +40,13 @@ export const CONTEXT_CANDIDATE_LIMIT = 5;
 
 const roleOfStart = start => start.role ?? String(start.session).replace(/^kadan-/, '');
 const defaultSession = role => `kadan-${role}`;
-const pidAlive = pid => { try { process.kill(Number(pid), 0); return true; } catch { return false; } };
+const pidAlive = pid => {
+  if (!Number.isInteger(Number(pid)) || Number(pid) <= 0) return false; // 0·-1은 프로세스 묶음을 가리켜 살아 있다고 잘못 읽는다
+  try { process.kill(Number(pid), 0); return true; } catch { return false; }
+};
+// 역할 이름은 세션 이름(kadan-<이름>)으로 바뀌어도 같은 글자여야 한다: `-` 하나는 비고, 앞뒤 하이픈은 다른 이름이 된다.
+const canonicalRole = name => typeof name === 'string' && name !== '' && canonicalRoleName(name) === name;
+const FINISHED_HANDOVER = new Set(['complete', 'aborted']);
 
 // 1. 선임: 위치 인자가 없으면 이 레포의 살아 있는 슈퍼감독(planSuper attach) 하나. 있으면 그 이름의 살아 있는 세션 + 마지막 start.
 export function resolveFrom({ argv = [], sourceEnded = false, cwd, home, entries = [], alive = () => false,
@@ -54,8 +62,10 @@ export function resolveFrom({ argv = [], sourceEnded = false, cwd, home, entries
     if (plan.action === 'conflict') throw fail(`같은 이름 ${plan.session}이 이 레포의 슈퍼감독으로 확인되지 않는다(${plan.reason}) — 선임 이름을 직접 적어라`);
     from = roleOfStart(plan.target);
   }
-  if (typeof from !== 'string' || !/^[\p{L}\p{N}_-]+$/u.test(from)) throw fail(`쓸 수 없는 선임 이름: ${from}`);
-  if (!sourceEnded && !alive(sessionName(from))) throw fail(`선임 ${from}이(가) 살아 있지 않다 — 이미 끝난 선임이면 --source-ended를 붙여라`);
+  if (!canonicalRole(from)) throw fail(`쓸 수 없는 선임 이름: ${from} — 글자·숫자·_·-만 쓰고 -로 시작하거나 끝나지 않는다`);
+  const fromAlive = alive(sessionName(from));
+  if (!sourceEnded && !fromAlive) throw fail(`선임 ${from}이(가) 살아 있지 않다 — 이미 끝난 선임이면 --source-ended를 붙여라`);
+  if (sourceEnded && fromAlive) throw fail(`선임 ${from}이(가) 아직 살아 있다 — --source-ended는 이미 끝난 선임에만 쓴다`);
   const previous = entries.filter(e => e?.kind === 'start' && e.role === from).at(-1);
   if (!previous) throw fail(`선임 ${from}의 start 기록이 없다`);
   const roleProfile = startRoleProfile({ home, role: from, profile: previous.roleProfile ?? undefined });
@@ -68,16 +78,25 @@ export function resolveFrom({ argv = [], sourceEnded = false, cwd, home, entries
 export function pickUnusedSuccessorRole({ from, to, roleProfile, entries = [], table = {}, handovers = [],
   alive = () => false, sessionName = defaultSession }) {
   const needsSuperName = roleProfile === 'super' || isSupervisorActor(from);
+  const started = new Set(entries.filter(e => e?.kind === 'start' && typeof e.role === 'string').map(e => e.role));
   if (to !== undefined) {
-    if (typeof to !== 'string' || !/^[\p{L}\p{N}_-]+$/u.test(to)) throw fail('--to에는 쓸 수 있는 역할 이름이 필요하다');
+    if (!canonicalRole(to))
+      throw fail(`--to에는 쓸 수 있는 역할 이름이 필요하다(글자·숫자·_·-, 앞뒤 - 없이): ${to}`);
     if (needsSuperName && !isSupervisorActor(to)) throw fail(`슈퍼감독 자리의 후임 이름은 …슈퍼감독 또는 …슈퍼감독-숫자 꼴이어야 한다: ${to}`);
+    // 인계 본체가 시작 단계에서 거절할 이름은 미리보기 전에 멈춘다(실행할 수 없는 명령 줄을 안내하지 않는다).
+    if (to === from) throw fail('--to가 선임과 같다 — 다른 후임 이름을 적어라');
+    if (alive(sessionName(to))) throw fail(`후임 ${to}이(가) 이미 살아 있다 — 새 이름을 적어라`);
+    if (started.has(to)) throw fail(`후임 ${to}은(는) 원장에 start 기록이 있는 이름이다 — 새 이름을 적어라`);
+    if (Object.hasOwn(table, to)) throw fail(`후임 ${to}은(는) 이미 관계표에 있다 — 새 이름을 적어라`);
+    const busy = handovers.find(h => (h?.from === to || h?.to === to) && !FINISHED_HANDOVER.has(h?.phase));
+    if (busy) throw fail(`후임 ${to}이(가) 진행 중인 인계(${busy.from} → ${busy.to}, ${busy.phase ?? '단계 모름'})에 있다`);
     return to;
   }
   const base = from.replace(/-(\d+)$/, (whole, n) => (Number(n) >= 2 ? '' : whole));
-  const started = new Set(entries.filter(e => e?.kind === 'start' && typeof e.role === 'string').map(e => e.role));
   const inHandover = new Set(handovers.flatMap(h => [h?.from, h?.to]).filter(Boolean));
   for (let n = 2; n <= SUCCESSOR_LIMIT; n++) {
     const candidate = `${base}-${n}`;
+    if (!canonicalRole(candidate)) break;
     if (candidate === from || alive(sessionName(candidate)) || started.has(candidate)) continue;
     if (Object.hasOwn(table, candidate) || inHandover.has(candidate)) continue;
     if (needsSuperName && !isSupervisorActor(candidate)) break;
@@ -109,6 +128,10 @@ export function resolveRefreshAs({ flags = {}, roleProfile, readSettings = () =>
     if (flags.reason !== undefined) throw fail('--reason은 --as와 함께만 쓴다');
     return null;
   }
+  // 후임은 `kadan start <후임> --as … --profile <선임 프로필>`로 뜬다. 검수자는 --for <작업자>가 있어야 떠서 인계 중간에 멈춘다.
+  if (roleProfile !== 'super' && roleProfile !== 'conductor')
+    throw fail(`--as 교대는 감독·슈퍼감독만 된다(선임 프로필 ${roleProfile ?? '없음'}). 검수자는 `
+      + '`kadan start <새 검수자> --profile reviewer --for <작업자> --as <실행기:모델> --reason <이유>`로 새로 띄운다');
   if (typeof flags.reason !== 'string' || !flags.reason.trim()) throw fail('--as에는 --reason <이유>가 꼭 필요하다(사람이 칠 때도)');
   let choice, launch;
   try {
@@ -136,19 +159,86 @@ export function collectCandidateContextDocs({ from, works = [], cards = [], entr
   return docs;
 }
 
-export function refreshCommandLine(commandName, plan, { atBoundary = true, context } = {}) {
+// 사용자가 이미 준 진행 방식(--manual·--notify·--wait-timeout)과 확인한 --context는 그대로 다시 적는다.
+export function refreshCommandLine(commandName, plan, { atBoundary = true, context = plan.context } = {}) {
+  const run = plan.run ?? {};
   return [`kadan ${commandName}`, shellArg(plan.from), '--to', shellArg(plan.to),
     ...(plan.as ? ['--as', shellArg(plan.as.asSpec), '--reason', shellArg(plan.as.reason)] : []),
     ...(plan.sourceEnded ? ['--source-ended'] : []),
+    ...(run.manual ? ['--manual'] : []),
+    ...(run.waitTimeout !== undefined ? ['--wait-timeout', shellArg(run.waitTimeout)] : []),
+    ...(run.notify !== undefined ? ['--notify', shellArg(run.notify)] : []),
     ...(atBoundary ? ['--at-boundary'] : []),
     '--context', context ? shellArg(context) : '<확인한 승인·기준 문서 절대경로>'].join(' ');
+}
+
+// 1. 기본 교대(--as 없음)의 후임 명령. 선임이 대화를 이어 열거나 복제한 명령(take로 옮긴 세션)이면 그 대화 지정 낱말만 떼고
+// 나머지(모델·강도·권한 모드·샌드박스 등)는 그대로 둔다 — 실행기 표의 틀로 바꾸면 권한이 넓어질 수 있어 쓰지 않는다.
+// 떼고 나서 대화 지정이 없고, 남은 낱말이 그대로이고, 실행기·모델이 같은지 다시 확인한다. 하나라도 확인 못 하면 멈춘다.
+// 돌려주는 값: null(대화 지정 없음 → 선임 명령 그대로) | {cmd, dropped}(새 세션 명령).
+const CONVERSATION_WORD =
+  /(^|[\s'"])(--resume|--conversation|--fork|--fork-session|--continue|-r|-c|resume|fork)([\s'"=]|$)/;
+const SAFE_WORD = /^[\w@%+=:,./-]+$/;
+const quoteWord = word => {
+  if (SAFE_WORD.test(word)) return word;
+  const assign = word.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s); // 앞쪽 VAR=값은 값만 감싸야 셸이 환경 변수로 읽는다
+  return assign ? `${assign[1]}=${shellArg(assign[2])}` : shellArg(word);
+};
+const omoDesignations = (words, offset) => {
+  const items = [];
+  for (let i = offset; i < words.length; i++) {
+    const word = words[i], name = word.split('=')[0];
+    if (name !== '--fork' && name !== '--resume') continue;
+    if (word.includes('=')) items.push({ at: i, length: 1 });
+    else if (words[i + 1] && !words[i + 1].startsWith('-')) { items.push({ at: i, length: 2 }); i++; }
+    else return null; // 값 없는 --fork/--resume은 뜻을 모른다
+  }
+  return items;
+};
+const freshStop = (why) => fail(`선임 실행 명령의 대화 지정을 떼지 못했다(${why}) — 후임이 선임 대화를 이어 열 수 있어 멈춘다. `
+  + '`--as <실행기:모델[:강도]> --reason <이유>`로 새 명령을 정하거나 `kadan swap --cmd <명령>`을 써라');
+export function freshSessionCommand(previousCmd) {
+  if (typeof previousCmd !== 'string' || !previousCmd.trim()) return null;
+  const words = commandWords(previousCmd.trim());
+  if (!words) {
+    if (CONVERSATION_WORD.test(previousCmd)) throw freshStop('셸 연산이 섞인 명령');
+    return null;
+  }
+  const normalized = normalizeAiCommand(previousCmd);
+  if (!normalized) return null;
+  const offset = words.length - normalized.args.length;
+  let items;
+  if (normalized.harness === 'omo') {
+    items = omoDesignations(words, offset);
+    if (!items) throw freshStop('값 없는 omo --fork/--resume');
+  } else {
+    const found = conversationDesignations(previousCmd);
+    items = found.items.map(item => ({ at: found.offset + item.at, length: item.length }));
+    if (!items.length && conversationOf(previousCmd).conversationMode !== 'new') throw freshStop('대화 지정 자리를 모름');
+  }
+  if (!items.length) return null;
+  const drop = new Set(items.flatMap(item => Array.from({ length: item.length }, (_, k) => item.at + k)));
+  const kept = words.filter((_, i) => !drop.has(i));
+  const cmd = kept.map(quoteWord).join(' ');
+  const reread = commandWords(cmd);
+  if (!reread || reread.length !== kept.length || reread.some((word, i) => word !== kept[i]))
+    throw freshStop('인자가 달라짐');
+  const left = normalized.harness === 'omo' ? omoDesignations(reread, offset) : conversationDesignations(cmd).items;
+  if (conversationOf(cmd).conversationMode !== 'new' || !left || left.length) throw freshStop('떼고도 대화 지정이 남음');
+  const before = launchIdentityOf(previousCmd);
+  const after = launchIdentityOf(cmd);
+  if (before.ok && (!after.ok || after.harness !== before.harness || after.model !== before.model))
+    throw freshStop('실행기·모델이 달라짐');
+  return { cmd, dropped: [...drop].sort((a, b) => a - b).map(i => words[i]) };
 }
 
 export function formatRefreshPreview(commandName, { missing, plan }) {
   const choice = plan.as?.choice;
   const model = choice
     ? `${choice.runner} · ${choice.model}${choice.effort ? ` · ${choice.effort}` : ''} (--as, 이유: ${plan.as.reason})`
-    : '선임 실행 명령 그대로';
+    : plan.freshCmd
+      ? `선임 실행 명령에서 대화 지정(${plan.freshDropped.join(' ')})만 떼고 새 세션으로: ${plan.freshCmd}`
+      : '선임 실행 명령 그대로';
   const lines = [
     `교대 준비만 했다(인계 시작 안 함) — 빠진 것: ${missing.join(', ')}`,
     `  선임: ${plan.from}${plan.roleProfile ? ` (프로필 ${plan.roleProfile})` : ''}`,
@@ -175,9 +265,24 @@ export function planRefresh({ argv = [], flags = {}, commandName = 'swap', deps 
     throw fail('--at-boundary는 값 없는 옵션이다(선임이 새 발령을 멈춘 카드 경계임을 사람이 확인했다는 표시)');
   if (flags['source-ended'] !== undefined && flags['source-ended'] !== true) throw fail('--source-ended는 값 없는 옵션이다');
   const sourceEnded = flags['source-ended'] === true;
+  if (flags.context !== undefined && (typeof flags.context !== 'string' || !flags.context.trim()))
+    throw fail('--context에는 문서 절대경로 하나가 필요하다(값을 빠뜨리거나 두 번 적지 않는다)');
+  if (flags.manual !== undefined && flags.manual !== true) throw fail('--manual은 값 없는 옵션이다');
+  if (flags.notify !== undefined && (typeof flags.notify !== 'string' || !flags.notify.trim()))
+    throw fail('--notify에는 수신자 하나가 필요하다');
+  const wait = flags['wait-timeout'];
+  const waitOk = typeof wait === 'string' && /^\d+(\.\d+)?$/.test(wait.trim()) && Number.isFinite(Number(wait));
+  if (wait !== undefined && !waitOk)
+    throw fail('--wait-timeout에는 0 이상의 초(숫자)가 필요하다');
+  if (flags.manual === true && (wait !== undefined || flags.notify !== undefined))
+    throw fail('--manual은 --wait-timeout/--notify와 함께 사용할 수 없음');
+  const run = { ...(flags.manual === true ? { manual: true } : {}),
+    ...(wait !== undefined ? { waitTimeout: wait.trim() } : {}),
+    ...(flags.notify !== undefined ? { notify: flags.notify.trim() } : {}) };
   const { from, previous, roleProfile } = resolveFrom({ argv, sourceEnded, cwd, home, entries, alive, livePid, rootOf,
     sessionName });
   const as = resolveRefreshAs({ flags, roleProfile, readSettings });
+  const fresh = as ? null : freshSessionCommand(previous.cmd);
   const hierarchy = resolveLiveWatchHierarchy({ entries, from, ...(watchAlive ? { watchAlive } : {}),
     ...(watchPids ? { watchPids } : {}), ...(readFile ? { readFile } : {}) });
   const to = pickUnusedSuccessorRole({ from, to: flags.to, roleProfile, entries, table: hierarchy.table,
@@ -185,16 +290,18 @@ export function planRefresh({ argv = [], flags = {}, commandName = 'swap', deps 
   let candidates;
   try { candidates = collectCandidateContextDocs({ from, works: works(), cards: cards(), entries }); }
   catch (error) { throw fail(`참고 문서 후보를 읽지 못했다(${error.message})`); }
-  const plan = { from, to, roleProfile, previousCmd: previous.cmd, sourceEnded, as,
+  const plan = { from, to, roleProfile, previousCmd: previous.cmd, sourceEnded, as, run,
+    ...(fresh ? { freshCmd: fresh.cmd, freshDropped: fresh.dropped } : {}),
     hierarchy: { path: hierarchy.path, pid: hierarchy.pid }, candidates, openTasks: openTasks(from) };
   const missing = [];
   if (flags['at-boundary'] !== true) missing.push('--at-boundary');
   const context = typeof flags.context === 'string' ? flags.context.trim() : '';
   if (!context) missing.push('--context');
   else if (!path.isAbsolute(context) || !fileExists(context)) throw fail(`--context에는 있는 파일의 절대경로가 필요하다: ${context}`);
+  if (context) plan.context = context;
   if (missing.length)
     return { ready: false, missing, plan, preview: formatRefreshPreview(commandName, { missing, plan }) };
-  return { ready: true, plan: { ...plan, context } };
+  return { ready: true, plan };
 }
 
 function isFile(file) { try { return fs.statSync(file).isFile(); } catch { return false; } }
@@ -209,7 +316,7 @@ function readHandoverPairs(home) {
   return names.map(name => {
     try {
       const state = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
-      return { from: state.from, to: state.to };
+      return { from: state.from, to: state.to, phase: state.phase };
     }
     catch (error) { throw fail(`인계 기록을 읽지 못했다(${name}: ${error.message}) — 후임 이름이 겹치는지 확인할 수 없다`); }
   });
@@ -224,7 +331,8 @@ export function liveRefreshDeps(home) {
     readSettings: () => readSettings(home),
     watchPids: () => readWatchProcesses(spawnSync, watchProcessName(home)).map(item => item.pid),
     handovers: () => readHandoverPairs(home),
-    works: () => new WorkStore(home).listLatest(), cards: cardsOnce,
+    // 인계(owner 이동)를 따라가려면 업무 이력이 필요하다: listLatest는 history를 떼어 인계 뒤 갱신된 업무를 놓친다.
+    works: () => new WorkStore(home).list(), cards: cardsOnce,
     openTasks: role => {
       try { return openTaskIds(taskIdentity(cardsOnce()).project(entries), role).length; } catch { return null; }
     } };
@@ -244,21 +352,20 @@ export function createRefreshCommand({ commandName, deps = liveRefreshDeps, hand
       log(formatRefreshCompare());
       return;
     }
-    if (flags.manual && (flags['wait-timeout'] != null || flags.notify != null))
-      throw fail('--manual은 --wait-timeout/--notify와 함께 사용할 수 없음');
-    if (flags['wait-timeout'] != null && typeof flags['wait-timeout'] !== 'string') throw fail('--wait-timeout 초 필요');
     const result = planRefresh({ argv, flags, commandName, deps: deps(ledgerHome()) });
     if (!result.ready) { log(result.preview); process.exitCode = 2; return; }
     const { plan } = result;
     const runner = createRunner(plan.as ? { asSpec: plan.as.asSpec, reason: plan.as.reason } : {});
     const operation = runner.h;
-    const config = flags.manual ? null
+    const config = plan.run.manual ? null
       : runner.prepare(plan.from, {
-        waitTimeout: flags['wait-timeout'] == null ? 1800 : Number(flags['wait-timeout']), notify: flags.notify });
+        waitTimeout: plan.run.waitTimeout === undefined ? 1800 : Number(plan.run.waitTimeout),
+        notify: plan.run.notify });
     // --as면 그 명령을 begin에 넘긴다: 인계 상태의 command가 새 명령으로 남고, 실행 명령 기록이 없는 선임도 교대할 수 있다
     // (후임은 createHandoverRunner가 `kadan start --as`로 띄운다).
     const state = operation.begin(plan.from, { to: plan.to, hierarchy: plan.hierarchy.path, context: plan.context,
-      atBoundary: true, sourceEnded: plan.sourceEnded, ...(plan.as ? { cmd: plan.as.launch.cmd } : {}) });
+      atBoundary: true, sourceEnded: plan.sourceEnded,
+      ...(plan.as ? { cmd: plan.as.launch.cmd } : plan.freshCmd ? { cmd: plan.freshCmd } : {}) });
     log(JSON.stringify(config ? runner.start(state.id, config) : runner.status(state.id), null, 2));
   };
 }

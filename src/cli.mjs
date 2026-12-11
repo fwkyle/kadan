@@ -351,8 +351,9 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     if(
       ['init','up','start','super','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
       command==='swap'&&!['show','list'].includes(args[0])||
-      // refresh는 실제로 쓰는 호출(인계 시작·accept·finish·abort)만 막는다. --help·status·확인 미리보기는 읽기만 한다.
-      command==='refresh'&&(['accept','finish','abort'].includes(args[0])||flags['at-boundary']===true&&typeof flags.context==='string'&&Boolean(flags.context.trim()))||
+      // refresh는 실제로 쓰는 호출(인계 시작·accept·finish·abort)만 막는다. --help(어느 조합이든)·status·확인 미리보기는 읽기만 한다.
+      command==='refresh'&&!flags.help&&(['accept','finish','abort'].includes(args[0])||
+        flags['at-boundary']===true&&typeof flags.context==='string'&&Boolean(flags.context.trim()))||
       command==='card'&&!['list','show'].includes(args[0])||
       command==='decision'&&!['list','show'].includes(args[0])||
       command==='autopilot'&&(['on','off','deliver'].includes(args[0])||args[0]==='repo'&&![undefined,'list','show'].includes(args[1])||args[0]==='wingman'&&(args[1]!==undefined||flags.clear!==undefined))||

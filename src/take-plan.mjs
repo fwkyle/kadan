@@ -5,9 +5,18 @@
 import path from 'node:path';
 import { ADOPT_HARNESSES, ADOPT_PROFILES, ADOPT_USAGE } from './adopt.mjs';
 import { REASON_TEXT } from './commands/super.mjs';
+import { canonicalRoleName } from './cli-basics.mjs';
 import { PROFILE_ROLES, findBlocked, launchFor } from './runner-settings.mjs';
 
 const usageError = message => Object.assign(new Error(message), { code: ADOPT_USAGE });
+
+// take가 받는 옵션. 이 밖의 옵션(오타·--dry-run·--as 등)은 조용히 무시하지 않고 시작 전에 거절한다.
+// accept·status 하위 명령의 옵션(--summary)은 cmdTake가 이 검사 전에 처리한다.
+export const TAKE_FLAGS = ['model', 'profile', 'parent', 'resume', 'harness', 'effort',
+  'hidden', 'no-prompt', 'inherit-mail', 'help'];
+const TAKE_SWITCHES = ['hidden', 'no-prompt', 'inherit-mail', 'help'];
+// 역할 이름은 세션 이름(kadan-<이름>)으로 바뀌어도 같은 글자여야 한다: 빈칸·앞뒤 하이픈·`-` 하나는 다른 이름이 되거나 비어 버린다.
+const canonicalRole = name => typeof name === 'string' && name !== '' && canonicalRoleName(name) === name;
 
 export const TAKE_USAGE = '사용법: kadan take [이름] [--model <모델>] [--profile conductor|super] [--parent @user|<역할>] '
   + '[--resume <대화ID> --harness claude|codex|agy|omo] [--effort high] [--hidden] [--no-prompt] [--inherit-mail]';
@@ -45,10 +54,19 @@ function stopForPlan(plan, extra = '') {
 
 // 사용자 입력과 planSuper 결과로 옮길 이름·프로필·상위를 정한다. 부작용 없음. 실패는 모두 ADOPT_USAGE.
 export function planTake({ argv = [], flags = {}, plan, entries = [], alive = () => false, sessionName = defaultSession }) {
+  const unknown = Object.keys(flags).filter(name => !TAKE_FLAGS.includes(name));
+  if (unknown.length)
+    throw usageError(`take에서 쓸 수 없는 옵션: ${unknown.map(name => `--${name}`).join(', ')}. ${TAKE_USAGE}`);
+  for (const name of TAKE_SWITCHES)
+    if (flags[name] !== undefined && flags[name] !== true) throw usageError(`--${name}는 값 없는 옵션이다(한 번만, 값 없이)`);
   if (argv.length > 1) throw usageError(`이름은 하나만 준다. ${TAKE_USAGE}`);
   const named = argv[0];
   if (named !== undefined && (typeof named !== 'string' || !named || /\s/.test(named)))
     throw usageError(`이름에 빈칸을 쓸 수 없다. ${TAKE_USAGE}`);
+  if (named !== undefined && !canonicalRole(named))
+    throw usageError(`쓸 수 없는 이름: ${named} — 글자·숫자·_·-만 쓰고 -로 시작하거나 끝나지 않는다(예: 프로젝트-감독)`);
+  if (typeof flags.parent === 'string' && /\s/.test(flags.parent))
+    throw usageError(`--parent에 빈칸을 쓸 수 없다: ${JSON.stringify(flags.parent)}`);
   if (flags.profile !== undefined && (typeof flags.profile !== 'string' || !ADOPT_PROFILES.includes(flags.profile)))
     throw usageError('--profile은 conductor(감독) 또는 super(슈퍼감독)다');
   if (flags.harness !== undefined && (typeof flags.harness !== 'string' || !ADOPT_HARNESSES.includes(flags.harness)))
@@ -61,6 +79,14 @@ export function planTake({ argv = [], flags = {}, plan, entries = [], alive = ()
     throw usageError('--model에는 값이 필요하다');
   if (!plan) throw usageError('이 폴더의 슈퍼감독 상태를 확인하지 못했다');
   if (plan.action === 'inside-home') throw usageError(plan.message);
+  const target = chooseTakeTarget({ named, flags, plan, entries, alive, sessionName });
+  // 자동으로 만든 이름(폴더 이름에서 온 <레포>-슈퍼감독·<레포>-감독)도 같은 규칙을 지켜야 한다.
+  if (!canonicalRole(target.role))
+    throw usageError(`이 폴더 이름으로 만든 역할 이름(${target.role})을 쓸 수 없다 — kadan take <이름>으로 이름을 직접 적어라`);
+  return target;
+}
+
+function chooseTakeTarget({ named, flags, plan, entries, alive, sessionName }) {
   const conductorName = () => named ?? nextUnusedConductorRole({ repo: repoOf(plan), entries, alive, sessionName });
   const superStart = () => ({ role: named ?? plan.role, profile: 'super', parent: flags.parent ?? '@user' });
 
@@ -86,6 +112,9 @@ export function planTake({ argv = [], flags = {}, plan, entries = [], alive = ()
 // 옮길 대화를 정한다(runAdopt와 같은 규칙). 지정한 실행기와 다른 대화는 자동 감지로도 열지 않는다.
 export function takeConversation({ flags = {}, env = process.env, detect }) {
   const harness = flags.harness;
+  // 값을 빠뜨렸거나(true) 두 번 적은(배열) --resume을 생략으로 읽으면 지금 대화를 대신 옮긴다. 감지 전에 거절한다.
+  if (flags.resume !== undefined && (typeof flags.resume !== 'string' || !flags.resume.trim()))
+    throw usageError('--resume에는 대화 ID 하나가 필요하다(값을 빠뜨리거나 두 번 적지 않는다)');
   let conversation = typeof flags.resume === 'string'
     ? { harness: harness ?? 'claude', id: flags.resume }
     : detect(env, harness);

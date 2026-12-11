@@ -191,3 +191,32 @@ for (const [name, args, pattern, settings] of [
     assert.deepEqual(starts, []);
   });
 }
+
+// ---- 2라운드 지적 회귀(exec-2ba5e991·exec-21f9466a) ----
+test('[2ba5e991-3·21f9466a-2] 허용 목록 밖 옵션·값 붙은 스위치는 시작 전 ADOPT_USAGE(조용히 무시하지 않는다)', () => {
+  for (const flags of [{'dry-run': true}, {as: 'claude:claude-t-fable:high', reason: 'r'}, {profle: 'conductor'}, {reason: 'r'}])
+    usage(() => take('start', [], flags), /take에서 쓸 수 없는 옵션: --/);
+  for (const name of ['hidden', 'no-prompt', 'inherit-mail'])
+    for (const value of ['x', ['a', 'b']]) usage(() => take('start', [], {[name]: value}), new RegExp(`--${name}는 값 없는 옵션`));
+  assert.deepEqual(take('start', [], {hidden: true, 'no-prompt': true, 'inherit-mail': true, help: true}).role, 'sample-repo-슈퍼감독');
+  const detect = () => { throw new Error('감지까지 가면 안 됨'); };
+  usage(() => resolveTake({argv: [], flags: {'dry-run': true}, plan: PLAN.start, entries: [], alive: () => false, env: {}, detect}),
+    /--dry-run/);
+});
+
+test('[2ba5e991-2·21f9466a-1] --resume이 값 없음·두 번·빈 값이면 지금 대화를 감지하지 않고 거절', () => {
+  const detect = () => { throw new Error('감지까지 가면 안 됨'); };
+  for (const resume of [true, ['alpha', 'bravo'], '', '  '])
+    usage(() => resolveTake({argv: [], flags: {resume}, plan: PLAN.start, entries: [], alive: () => false, env: {}, detect}),
+      /--resume에는 대화 ID 하나가 필요하다/);
+});
+
+test('[21f9466a-6] 이름·--parent·폴더 이름 경계: `-`·앞뒤 하이픈·빈칸은 take 문구로 시작 전 거절', () => {
+  for (const name of ['-', '-감독', '감독-', '-sample-repo-감독-']) usage(() => take('start', [name]), /쓸 수 없는 이름/);
+  for (const parent of ['  @user  ', 'a b', '@user\t']) usage(() => take('start', [], {parent}), /--parent에 빈칸/);
+  const spaced = {action: 'start', root: '/w/my repo', role: 'my repo-슈퍼감독'};
+  usage(() => planTake({plan: spaced}), /역할 이름\(my repo-슈퍼감독\)을 쓸 수 없다 — kadan take <이름>/);
+  const spacedAttach = {action: 'attach', root: '/w/my repo', role: 'my repo-슈퍼감독', target: superStart('내-슈퍼')};
+  usage(() => planTake({plan: spacedAttach}), /my repo-감독.*kadan take <이름>/);
+  assert.equal(planTake({argv: ['정상-감독'], plan: spacedAttach}).role, '정상-감독');
+});
