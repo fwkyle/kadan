@@ -42,8 +42,9 @@ import {strictSessions} from '../strict-sessions.mjs';
 export function cmdTree(_argv, flags = {}) {
   if (!flags.legacy) {
     // 요약(centerSummary)에 쓰는 것만 읽는다: 카드 본문·지문·설명 입력·결정·업무 흐름·자원·프로세스·대기 출력은 건너뛴다.
-    // 데이터가 10배면? 일회성 CLI라 기억이 없어 원장·카드·업무 사건 전체를 한 번 읽는다(사건 수에 비례, 2026-12-11 사본
-    // 31만 줄에서 SQLite 읽기가 대부분). 10배면 시간·메모리도 대략 10배라 근본 해법은 떠 있는 서버의 /api/cards 재사용이다.
+    // 데이터가 10배면? 일회성 CLI라 기억이 없어 원장·카드·업무 사건 전체를 한 번 읽는다(사건 수에 비례). 2026-12-11 사본
+    // (원장 19.6만 줄)에서 원장 읽기 약 6초·최대 메모리 약 0.8GB였으니 10배면 약 60초·약 8GB [추정]라 버티지 못한다.
+    // 근본 해법은 떠 있는 서버의 /api/cards 기억 재사용이다.
     const snapshot=loadWallSnapshot(null,{centerOnly:true});
     if (snapshot.centerError) die(snapshot.centerError);
     const c=snapshot.center;
