@@ -450,7 +450,9 @@ export async function runWatch({
       let loaded = null;
       try { loaded = loadHierarchy(); }
       catch (error) {
-        hierarchyError = {id:"hierarchy:unreadable",kind:"모름",level:"AMBER",message:error.message,reason:error.message};
+        // JSON 오류 문구는 파일 일부를 줄바꿈째 싣기도 한다. 원장·본문에는 한 줄 200자로 줄여 둔다.
+        const why = String(error?.message ?? error).replace(/\s+/g, " ").trim().slice(0, 200);
+        hierarchyError = {id:"hierarchy:unreadable",kind:"모름",level:"AMBER",message:why,reason:why};
       }
       // 기록은 읽기와 따로 둔다. 원장 잠금(SQLITE_BUSY)은 관계표 탓이 아니므로 바깥 잠금 경로가 이 주기를 건너뛰고
       // 다음 주기에 다시 기록한다(2026-12-11 hierarchy:unreadable 오분류). 기록하기 전에는 지문·관계를 바꾸지 않는다.

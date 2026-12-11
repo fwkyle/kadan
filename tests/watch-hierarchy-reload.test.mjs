@@ -313,7 +313,8 @@ test('관계표가 정말 깨지면 hierarchy:unreadable 원장 줄 reason과 �
     sendAlert: (role, message) => { sent.push({role, message: String(message)}); return {ok: true}; },
     print: () => {}, spawn: () => ({status: 0, stdout: ''}), signal: controller.signal,
     sleep: (ms, signal) => {
-      if (++sleeps === 1) replace(file, '{"kadan-t-super": ');
+      // 실제 관계표처럼 여러 줄로 깨뜨린다. V8 JSON 오류는 파일 일부를 줄바꿈째 싣는다.
+      if (++sleeps === 1) replace(file, '{\n  "kadan-t-super": tru\n}\n');
       if (sleeps >= 3) controller.abort();
       return wait(ms, undefined, {signal});
     },
@@ -321,7 +322,42 @@ test('관계표가 정말 깨지면 hierarchy:unreadable 원장 줄 reason과 �
   const alert = rows.find(e => e.kind === 'alert' && e.id === 'hierarchy:unreadable');
   assert.ok(alert, '경보 줄이 남는다');
   assert.match(alert.reason, /JSON/, `reason: ${alert.reason}`);
+  assert.doesNotMatch(alert.reason, /\n/, '원장 reason은 한 줄로 줄인다');
   const body = sent.find(m => /관계표 읽기 실패/.test(m.message));
   assert.equal(body?.role, top);
   assert.ok(body.message.includes(`관계표 읽기 실패(${alert.reason})`), body.message);
+});
+
+test('hierarchy-loaded 기록이 잠금 아닌 오류면 감시기는 죽지 않고 한 줄만 남긴 뒤 다음 주기에 기록', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-hier-recfail-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'hierarchy.json');
+  const first = replace(file, {boss: '@user'});
+  const rows = [], printed = [];
+  let attempts = 0, sleeps = 0, changed;
+  const controller = new AbortController();
+  await runWatch({
+    floor: {list: () => [], read: () => ''}, readEntries: () => [...rows], readCards: () => [],
+    intervalMs: 50, stallN: 100, parents: new Map(), routes: new Map(), superRole: null,
+    hierarchyPath: file,
+    loadHierarchy: () => {
+      const text = fs.readFileSync(file, 'utf8');
+      return {parents: parseHierarchy(JSON.parse(text)), path: file, hash: sha(text)};
+    },
+    record: e => {
+      if (e.kind === 'hierarchy-loaded' && ++attempts === 2) throw new Error('disk I/O error');
+      rows.push({...e, t: new Date().toISOString()});
+    },
+    sendAlert: () => ({ok: true}), print: line => printed.push(line),
+    spawn: () => ({status: 0, stdout: ''}), signal: controller.signal,
+    sleep: (ms, signal) => {
+      if (++sleeps === 1) changed = replace(file, {boss: '@user', added: 'boss'});
+      if (sleeps >= 4) controller.abort();
+      return wait(ms, undefined, {signal});
+    },
+  });
+  assert.equal(attempts, 3);
+  assert.deepEqual(rows.filter(e => e.kind === 'hierarchy-loaded').map(e => e.hash), [sha(first), sha(changed)]);
+  assert.equal(rows.filter(e => e.id === 'hierarchy:unreadable').length, 0);
+  assert.ok(printed.some(line => /hierarchy-loaded 기록 실패\(다음 주기에 다시 본다\): disk I\/O error/.test(line)));
 });

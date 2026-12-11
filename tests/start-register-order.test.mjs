@@ -44,6 +44,16 @@ if(args[0]==='terminal'&&args[1]==='create'){
   // 진짜 로티 탭처럼 터미널 종류를 정해 붙인다. TERM이 없거나 dumb이면 tmux attach가 곧바로 끝난다(CI 비대화형 셸).
   const env={...process.env,TERM:'xterm-256color'};
   spawn('/usr/bin/script',['-q','/dev/null','/bin/sh','-c',command],{detached:true,stdio:'ignore',env}).unref();
+  // 풀스크린 전환 시험: 탭을 만든 뒤에야 pane에 신호(표시 파일)를 주고, 실제로 풀스크린이 될 때까지(최대 3초) 기다린 뒤 답한다.
+  // 그래서 창 열기 전 확인은 늘 0을 보고, 창을 연 직후 다시 읽으면 늘 1을 본다(시간 경쟁 없음).
+  const marker=process.env.KADAN_TEST_ALT_MARKER;
+  if(marker){
+    fs.writeFileSync(marker,'go');
+    const {spawnSync}=require('child_process'),target='='+process.env.KADAN_TEST_ALT_SESSION+':';
+    const read=()=>spawnSync('tmux',['-S',process.env.KADAN_TEST_ALT_SOCK,'display-message','-p','-t',target,
+      '#{alternate_on}'],{encoding:'utf8'}).stdout.trim();
+    for(let i=0;i<150&&read()!=='1';i++)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);
+  }
   fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({args,at:Date.now()})+'\\n');
   const terminal={id:'tab-1',state:'running'};
   console.log(JSON.stringify({ok:true,runtime:{bundleId:'example.rottie'},result:{terminal}}));
@@ -54,9 +64,9 @@ if(args[0]==='terminal'&&args[1]==='create'){
     KADAN_ROTTIE_AUTO_ATTACH: 'off', KADAN_NOTIFY: 'off', KADAN_ROLE: 'boss', KADAN_ALT_CHECK_MS: String(altMs)};
   delete env.KADAN_LITE_HOME;
   delete env.KADAN_LITE_SOCKET;
-  const start = (role, extra = [], cmd = 'sleep 30') =>
+  const start = (role, extra = [], cmd = 'sleep 30', extraEnv = {}) =>
     spawnSync(process.execPath, [cli, 'start', role, '--cmd', cmd, ...extra],
-      {env, cwd: base, encoding: 'utf8', timeout: 30_000});
+      {env: {...env, ...extraEnv}, cwd: base, encoding: 'utf8', timeout: 30_000});
   const tabs = () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse) : [];
   const table = () => JSON.parse(fs.readFileSync(hierarchy, 'utf8'));
   return {base, home, hierarchy, start, tabs, table, sockDir, socket};
@@ -105,22 +115,23 @@ test('--parent는 탭 뒤 바로 지정한 상위로 등록된다', {skip}, t =>
 });
 
 // 탭(클라이언트)이 붙은 뒤에야 풀스크린으로 바꾸는 실행기: 창을 연 직후 한 번 더 읽어 1로 적고 경고한다(검수 d2789567-1).
-// 소켓 경로·세션 이름을 직접 넣는다(pane이 물려받은 TMUX에 기대지 않는다). 붙은 클라이언트가 1 이상일 때까지 기다린다.
+// pane은 가짜 로티가 탭을 만들며 쓰는 표시 파일을 기다렸다가 풀스크린으로 바꾼다. 가짜 로티는 그것을 확인한 뒤 답한다.
 function altAfterAttach(s, role) {
   const script = path.join(s.base, `alt-after-attach-${role}.sh`);
-  const sock = path.join(s.sockDir, `tmux-${process.getuid()}`, s.socket);
+  const marker = path.join(s.base, `alt-go-${role}`);
   fs.writeFileSync(script, [
-    `until [ "$(tmux -S '${sock}' display-message -p -t '=kadan-${role}:' '#{session_attached}')" = 1 ]`,
-    'do sleep 0.02; done',
+    `until [ -e '${marker}' ]; do sleep 0.02; done`,
     "printf '\\033[?1049h'",
     'sleep 30', ''].join('\n'));
-  return `/bin/sh ${script}`;
+  const env = {KADAN_TEST_ALT_MARKER: marker, KADAN_TEST_ALT_SESSION: `kadan-${role}`,
+    KADAN_TEST_ALT_SOCK: path.join(s.sockDir, `tmux-${process.getuid()}`, s.socket)};
+  return [`/bin/sh ${script}`, env];
 }
 const startOf = (s, role) => readLedger(s.home).findLast(e => e.kind === 'start' && e.role === role);
 
 test('탭이 붙은 뒤 풀스크린으로 바꾸면 alternateOn 1·경고 1번, 탭 뒤 기록은 1초 안', {skip}, t => {
   const s = setup(t, 'alt', {altMs: 1000});
-  const run = s.start('worker3', [], altAfterAttach(s, 'worker3'));
+  const run = s.start('worker3', [], ...altAfterAttach(s, 'worker3'));
   assert.equal(run.status, 0, run.stderr);
   const start = startOf(s, 'worker3');
   assert.equal(start.alternateOn, 1, run.stderr);
@@ -132,7 +143,7 @@ test('탭이 붙은 뒤 풀스크린으로 바꾸면 alternateOn 1·경고 1번,
 
 test('KADAN_ALT_CHECK_MS=0이면 창을 연 뒤에도 다시 읽지 않는다(alternateOn 없음·경고 없음)', {skip}, t => {
   const s = setup(t, 'noalt', {altMs: 0});
-  const run = s.start('worker4', [], altAfterAttach(s, 'worker4'));
+  const run = s.start('worker4', [], ...altAfterAttach(s, 'worker4'));
   assert.equal(run.status, 0, run.stderr);
   assert.equal(startOf(s, 'worker4').alternateOn, undefined);
   assert.doesNotMatch(run.stderr, /풀스크린/);
