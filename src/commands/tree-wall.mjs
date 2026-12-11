@@ -141,12 +141,15 @@ function processSnapshot() {
 // 역할 창구(/api/dashboard/roles)의 OS 조회는 비동기로 병렬 실행한다: 동기 spawnSync가 이벤트 루프를 막아
 // 같은 서버의 잠재움 목록 요청까지 2초 제한을 넘겼다(2026-12-11, 38역할 2.57초). 해석은 기존 동기 함수에 결과만 넘긴다.
 // execFile 결과를 spawnSync 결과 모양으로 맞춘다: 시간 초과·실행 실패는 status null(serverState가 모름으로 읽는다).
-function runAsync(cmd, args, options = {}) {
+// 시간 초과로 보낸 SIGTERM을 자식이 가로채 숫자 코드로 끝나도(killed) 시간 초과다.
+export function runAsync(cmd, args, options = {}) {
   return new Promise(resolve => {
     execFile(cmd, args, {encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 * 1024, ...options},
       (error, stdout, stderr) => {
         if (!error) return resolve({status: 0, stdout, stderr});
-        if (typeof error.code === "number" && !error.signal) return resolve({status: error.code, stdout, stderr});
+        if (typeof error.code === "number" && !error.signal && !error.killed) {
+          return resolve({status: error.code, stdout, stderr});
+        }
         resolve({status: null, stdout, stderr, error, signal: error.signal ?? null});
       });
   });
@@ -161,7 +164,13 @@ function tmuxAsync(args) {
 }
 
 // strict-sessions.mjs strictSessions의 비동기판. 목록 형식은 floor.list가 고르는 인자를 먼저 받아 적어 그대로 쓴다.
-async function strictSessionsAsync() {
+// 겹친 요청은 진행 중인 한 번을 같이 기다린다(TTL 없음: 끝나면 다음 요청은 새로 조회해 새 역할이 늦게 보이지 않는다).
+let inflightSessions = null;
+function strictSessionsAsync() {
+  inflightSessions ??= listSessionsOnce().finally(() => { inflightSessions = null; });
+  return inflightSessions;
+}
+async function listSessionsOnce() {
   let args = null;
   try { floor.list({strict: true, run: given => { args = given; return {status: 1}; }}); } catch { /* 인자만 받는다 */ }
   if (!args) throw new Error("tmux 세션 목록 인자를 만들지 못함");
@@ -171,13 +180,13 @@ async function strictSessionsAsync() {
 }
 
 // process-watch.mjs collectProcesses와 같은 두 명령을 병렬로 돌리고, 해석은 collectProcesses에 결과만 넘겨 맡긴다.
-async function collectProcessesAsync() {
-  const socket = currentSocket();
+// tmux 쪽은 tmuxAsync를 거친다(운영 바닥 보호·설정 파일·창 선택 값을 뺀 환경).
+export async function collectProcessesAsync() {
   const [panes, ps] = await Promise.all([
-    runAsync("tmux", ["-u", "-L", socket, "list-panes", "-a", "-F", "#{pid} #{session_name} #{pane_pid}"]),
+    tmuxAsync(["list-panes", "-a", "-F", "#{pid} #{session_name} #{pane_pid}"]),
     runAsync("ps", ["-axo", "pid=,ppid=,rss=,etime=,comm="]),
   ]);
-  return collectProcesses(cmd => (cmd === "tmux" ? panes : ps), {socket});
+  return collectProcesses(cmd => (cmd === "tmux" ? panes : ps), {socket: currentSocket()});
 }
 
 // createProcessCache의 비동기판: 15초 재사용(실패도 그 동안 재사용), 동시 요청은 진행 중인 한 번을 같이 기다린다.
@@ -310,14 +319,28 @@ const defaultSessions = () => floor.list();
 export function createDashboardReaders(home, {runtime = null, listSessions = defaultSessions, now = Date.now} = {}) {
   const readCards = () => dashboardStores(home).summaryCards.readRows();
   const readWorks = () => dashboardStores(home).works.readRows();
-  const loadSleeping = createDashboardSleepingReader(home, {now,
-    listSessions: listSessions === defaultSessions ? strictSessions : listSessions});
-  // 역할 창구: 기본 세션 조회면 세션 목록·프로세스를 비동기 병렬로 읽는다(시험이 넘긴 listSessions는 그대로).
   const defaultOs = listSessions === defaultSessions;
+  // 역할 창구가 이미 받은 세션 결과({ok, value, error}). 잠재움 판독기를 부르는 동기 구간 안에서만 채운다.
+  let suppliedSessions = null;
+  const sleepingSessions = () => {
+    if (!suppliedSessions) return strictSessions();
+    if (!suppliedSessions.ok) throw suppliedSessions.error ?? new Error("tmux 세션 목록 조회 실패: 생존 상태 모름");
+    return suppliedSessions.value;
+  };
+  // 잠재움 목록 창구와 역할 창구가 판독기 하나(원장 훑기·우편 상태 기억 하나)를 같이 쓴다.
+  const loadSleeping = createDashboardSleepingReader(home, {now,
+    listSessions: defaultOs ? sleepingSessions : listSessions});
+  // 역할 창구용: 비동기로 받은 세션 결과를 넘겨 잠재움 판독기가 동기 strictSessions(spawnSync)를 부르지 않게 한다.
+  // 판독기는 동기라 suppliedSessions는 같은 동기 턴 안에서 읽히고 finally로 비워진다(동시 요청끼리 섞이지 않는다).
+  const rolesSleeping = sessionsResult => {
+    suppliedSessions = sessionsResult;
+    try { return loadSleeping(); } finally { suppliedSessions = null; }
+  };
+  // 역할 창구: 기본 세션 조회면 세션 목록·프로세스를 비동기 병렬로 읽는다(시험이 넘긴 listSessions는 그대로).
   const loadRoles = createDashboardRolesReader(home, {now,
     listSessions: defaultOs ? rolesSessions : listSessions,
     readProcesses: defaultOs ? rolesProcesses : processSnapshot,
-    loadSleeping});
+    loadSleeping: defaultOs ? rolesSleeping : loadSleeping});
   return {readCards, readWorks, treeInputs,
     loadSummary: createDashboardSummaryReader(home, {runtime, listSessions, now, readCards, readWorks, treeInputs}),
     loadMail: createDashboardMailReader(home, {runtime, now, readCards}),

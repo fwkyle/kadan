@@ -11,7 +11,7 @@ import {createDatabase, writeStorageMarker, appendStream, storagePath, databaseI
 import {readLedgerIncremental} from '../src/ledger-incremental.mjs';
 import {createDashboardRolesReader} from '../src/dashboard-roles.mjs';
 import {createWallServer} from '../src/wall.mjs';
-import {createDashboardReaders} from '../src/commands/tree-wall.mjs';
+import {createDashboardReaders, collectProcessesAsync, runAsync} from '../src/commands/tree-wall.mjs';
 import {spawnSync} from 'node:child_process';
 
 function makeHome() {
@@ -293,7 +293,10 @@ test('roles 판독기: 비동기 세션·프로세스 조회를 병렬로 시작
   const {server, port} = await serve(home, {loadRoles: reader, loadSleeping: () => ({sleeping: []})});
   try {
     const pending = get(port, '/api/dashboard/roles');
-    while (started.length < 2) await new Promise(resolve => setTimeout(resolve, 5));
+    // 두 조회가 시작되기를 길어야 2초만 기다린다(실패하면 매달리지 않고 바로 실패).
+    for (const until = Date.now() + 2000; started.length < 2 && Date.now() < until;) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
     assert.deepEqual(started, ['sessions', 'procs'], '둘 다 어느 쪽도 끝나기 전에 시작했다');
     const sleeping = await get(port, '/api/dashboard/sleeping');
     assert.equal(sleeping.status, 200, '역할 창구가 기다리는 동안 잠재움 목록이 막히지 않는다');
@@ -305,6 +308,9 @@ test('roles 판독기: 비동기 세션·프로세스 조회를 병렬로 시작
     assert.deepEqual([body.sessionsOk, body.processesOk, body.totals.live, body.totals.rssMb], [true, true, 1, 90]);
     assert.equal(body.live[0].rssMb, 90);
   } finally {
+    // 단언이 먼저 실패해도 보류한 조회를 풀어 열린 요청이 시험 파일을 매달지 않게 한다.
+    procs?.release();
+    sessions?.release();
     server.close();
     fs.rmSync(home, {recursive: true, force: true});
   }
@@ -349,6 +355,147 @@ test('createDashboardReaders 역할 창구: 격리 tmux 세션 목록을 비동�
       fs.rmSync(home, {recursive: true, force: true});
     }
   });
+
+// 1라운드 검수 2584bffe-3: 앞 요청이 비동기 세션 조회를 기다리는 동안 다음 요청이 같은 세션의 새 start를 반영해도
+// 앞 요청은 자기가 붙잡은 시작 기록으로 조립한다(PID 불일치 오판 금지).
+test('roles 판독기: 비동기 대기 중 다음 요청이 start를 반영해도 앞 요청은 붙잡은 시작 기록으로 조립한다', async () => {
+  const home = makeHome();
+  try {
+    appendLedger(startOf('app-작업자', 1), home);
+    const gates = [];
+    const reader = createDashboardRolesReader(home, {
+      listSessions: () => {
+        const pid = gates.length + 1;
+        const door = gate([{session: 'kadan-app-작업자', alive: true, pid}]);
+        gates.push(door);
+        return door.promise;
+      },
+    });
+    const pidOf = out => {
+      const row = out.live[0];
+      return [row.pid, row.livePid, row.pidState];
+    };
+    const first = reader();
+    appendLedger(startOf('app-작업자', 2), home);
+    const second = reader();
+    gates[1].release();
+    assert.deepEqual(pidOf(await second), ['2', '2', 'match']);
+    gates[0].release();
+    assert.deepEqual(pidOf(await first), ['1', '1', 'match'], '앞 요청의 시작 기록이 뒤 요청에 덮이지 않는다');
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// 1라운드 검수 2584bffe-1(판독기 쪽): 잠든 역할 조립이 세션 결과를 받는 함수면 세션 조회가 끝난 뒤 그 결과를 넘긴다.
+test('roles 판독기: loadSleeping(sessionsResult)는 비동기 세션 결과를 받고, 그동안 /sleeping은 바로 200이다', async () => {
+  const home = makeHome();
+  const door = gate([{session: 'kadan-app-작업자', alive: true, pid: 1}]);
+  const received = [];
+  const reader = createDashboardRolesReader(home, {
+    listSessions: () => door.promise,
+    loadSleeping: sessionsResult => {
+      received.push(sessionsResult);
+      return {sleeping: []};
+    },
+  });
+  const {server, port} = await serve(home, {loadRoles: reader, loadSleeping: () => ({sleeping: []})});
+  try {
+    const pending = get(port, '/api/dashboard/roles');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(received.length, 0, '세션 결과가 오기 전에는 잠든 역할 조립을 부르지 않는다');
+    assert.equal((await get(port, '/api/dashboard/sleeping')).status, 200);
+    door.release();
+    assert.equal((await pending).status, 200);
+    assert.deepEqual(received, [{ok: true, value: [{session: 'kadan-app-작업자', alive: true, pid: 1}]}]);
+    // 세션 조회 실패는 원래 오류와 함께 넘긴다(잠재움 판독기가 그대로 던져 live=null 실패 닫힘을 유지한다).
+    const failing = createDashboardRolesReader(home, {
+      listSessions: () => Promise.reject(new Error('tmux down')),
+      loadSleeping: sessionsResult => { received.push(sessionsResult);return {sleeping: []}; },
+    });
+    await failing();
+    assert.deepEqual([received[1].ok, received[1].error?.message], [false, 'tmux down']);
+  } finally {
+    door.release();
+    server.close();
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// 실제 배선(2584bffe-1): PATH 앞에 tmux 기록용 대리 실행 파일을 두고 tmux 호출을 센다. 첫 list-sessions만 250ms 늦춘다.
+function tmuxShim() {
+  const real = spawnSync('sh', ['-c', 'command -v tmux'], {encoding: 'utf8'}).stdout.trim();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-roles-shim-'));
+  const log = path.join(dir, 'calls.log'), delayed = path.join(dir, 'delayed');
+  fs.writeFileSync(path.join(dir, 'tmux'), [
+    '#!/bin/sh',
+    `echo "$*" >> '${log}'`,
+    `case "$*" in *list-sessions*) if [ ! -e '${delayed}' ]; then : > '${delayed}'; sleep 0.25; fi;; esac`,
+    `exec '${real}' "$@"`, ''].join('\n'), {mode: 0o755});
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : []);
+  return {dir, real, calls};
+}
+
+test('createDashboardReaders 역할 창구: 잠든 역할이 있어도 동기 세션 조회 없이 비동기 결과를 쓰고, 겹친 요청은 1회 공유',
+  {skip: isolatedSocket ? false : '격리 KADAN_SOCKET 없음(node tests/run.mjs로 실행)'}, async () => {
+    const home = makeDbHome();
+    const shim = tmuxShim();
+    const oldPath = process.env.PATH;
+    assert.ok(shim.real, 'tmux 실행 파일');
+    try {
+      appendLedger(startOf('app-잠든역할', 9), home);
+      appendLedger({kind: 'stop', role: 'app-잠든역할', session: 'kadan-app-잠든역할', by: '사람', sleep: true}, home);
+      process.env.PATH = `${shim.dir}:${oldPath}`;
+      const {loadRoles, loadSleeping} = createDashboardReaders(home);
+      const {server, port} = await serve(home, {loadRoles, loadSleeping});
+      try {
+        // 겹친 역할 요청 2건: 진행 중인 세션 조회 1번을 같이 기다린다.
+        const [a, b] = await Promise.all([loadRoles(), loadRoles()]);
+        assert.deepEqual([a.sleeping.map(i => i.role), b.sleeping.map(i => i.role)], [['app-잠든역할'], ['app-잠든역할']]);
+        const sessionsCalls = () => shim.calls().filter(line => line.includes('list-sessions')).length;
+        assert.equal(sessionsCalls(), 1, '잠든 역할 조립이 동기 strictSessions를 다시 부르지 않고, 겹친 요청은 1회 공유');
+        // 역할 요청의 비동기 세션 조회를 250ms 늦춘 동안 같은 서버의 잠재움 목록은 막히지 않는다.
+        fs.rmSync(path.join(shim.dir, 'delayed'));
+        let rolesDone = false;
+        const roles = get(port, '/api/dashboard/roles?fresh').then(res => { rolesDone = true;return res; });
+        await new Promise(resolve => setTimeout(resolve, 50));
+        const sleeping = await get(port, '/api/dashboard/sleeping?fresh');
+        assert.equal(sleeping.status, 200);
+        assert.equal(rolesDone, false, '역할 요청이 기다리는 동안 잠재움 목록이 먼저 끝난다');
+        assert.equal((await roles).status, 200);
+        assert.equal(sessionsCalls(), 3, '역할 1회(비동기) + 잠재움 목록 1회(자기 창구의 동기 조회)');
+      } finally {
+        server.close();
+      }
+    } finally {
+      process.env.PATH = oldPath;
+      fs.rmSync(shim.dir, {recursive: true, force: true});
+      fs.rmSync(home, {recursive: true, force: true});
+    }
+  });
+
+// 1라운드 검수 628de87e-1: 프로세스 조회의 tmux도 운영 바닥 보호를 거친다(격리 홈 + 기본 소켓이면 거절).
+test('collectProcessesAsync: 격리 홈에서 소켓이 기본값이면 운영 tmux를 읽지 않고 KADAN_LIVE_FLOOR_DENIED로 막힌다', async () => {
+  const saved = {socket: process.env.KADAN_SOCKET, lite: process.env.KADAN_LITE_SOCKET};
+  try {
+    delete process.env.KADAN_SOCKET;
+    delete process.env.KADAN_LITE_SOCKET;
+    await assert.rejects(collectProcessesAsync(), error => error.code === 'KADAN_LIVE_FLOOR_DENIED');
+  } finally {
+    if (saved.socket === undefined) delete process.env.KADAN_SOCKET;
+    else process.env.KADAN_SOCKET = saved.socket;
+    if (saved.lite !== undefined) process.env.KADAN_LITE_SOCKET = saved.lite;
+  }
+});
+
+// 1라운드 검수 628de87e-2: 시간 초과 SIGTERM을 가로채 숫자 코드로 끝난 자식도 시간 초과(status null)다.
+test('runAsync: 시간 초과 신호를 가로채 코드 1로 끝난 자식은 status null(모름)이다', async () => {
+  const script = "process.on('SIGTERM', () => process.exit(1)); setInterval(() => {}, 1000);";
+  const result = await runAsync(process.execPath, ['-e', script], {timeout: 200});
+  assert.equal(result.status, null);
+  const plain = await runAsync(process.execPath, ['-e', 'process.exit(3)']);
+  assert.equal(plain.status, 3, '시간 초과가 아닌 숫자 종료 코드는 그대로');
+});
 
 test('wall /api/dashboard/roles: loadSnapshot 미호출, ETag 304, cross-site 403', async () => {
   const home = makeHome();
