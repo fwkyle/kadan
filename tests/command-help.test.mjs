@@ -108,9 +108,11 @@ test("기본 창 설정의 접속 안내가 짧은 도움말과 README에 같은
   assert.ok(run(["help"]).stdout.includes(ATTACH_NOTE));
 });
 
-test("5분 시작 블록이 docs/ai-install.md 3·4단계와 같은 순서로 runners init과 doctor를 둔다", () => {
+test("5분 시작 블록이 docs/ai-install.md 3·4단계와 같은 순서로 runners init과 doctor를 두고, 저장소의 kadan super로 이어진다", () => {
   const block = readme.slice(readme.indexOf("## 5분 시작하기"), readme.indexOf("## 핵심 개념"));
-  const order = ["kadan init", "kadan runners init --reason", "kadan up", "kadan attach 비서", "kadan doctor"];
+  // 비서 접속은 첫 흐름이 아니라 하단 '여러 저장소로 넓히기' 절에 있다(영문판 Scaling 절과 같은 구조).
+  assert.ok(!block.includes("kadan attach 비서"), "5분 시작에 비서 접속");
+  const order = ["kadan init", "kadan runners init --reason", "kadan up", "kadan doctor", "kadan super"];
   const at = order.map(piece => block.indexOf(piece));
   assert.ok(at.every(i => i >= 0), at.join());
   assert.deepEqual([...at].sort((a, b) => a - b), at);

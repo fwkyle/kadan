@@ -4,7 +4,7 @@
 
 **다른 도구는 채팅마다 기억을 잃는 코딩 에이전트를 줍니다. 카단은 저장소마다 상주하는 전담 테크리드(`kadan super`)를 줍니다. 진행 상태가 채팅창이 아니라 SQLite 원장에 있어서, 일을 끊지 않고 감독의 세션·모델·CLI를 갈아끼울 수 있습니다.**
 
-영어 입구는 [README.md](README.md)입니다. 지금은 명령 출력과 기본 비서 이름(`비서`)이 한국어입니다. 어느 언어로 기여해도 좋습니다.
+영어 입구는 [README.md](README.md)입니다. 명령 출력과 대시보드는 한국어로 나옵니다. 어느 언어로 기여해도 좋습니다.
 
 > **AI에게 설치를 맡기려면 이 주소를 주세요:** [`docs/ai-install.md`](https://github.com/fwkyle/kadan/blob/main/docs/ai-install.md)
 > (원문 그대로 읽게 하려면 [raw 주소](https://raw.githubusercontent.com/fwkyle/kadan/main/docs/ai-install.md)). 설치 안내는 영어로 쓰여 있고, 사용자에게는 쓰는 언어로 보고하게 되어 있습니다.
@@ -67,7 +67,7 @@ main에 합치는 일은 사용자가 승인해야 진행됩니다.
 |---|---|---|
 | Node.js | **24 이상** | 저장소가 Node 내장 SQLite(`node:sqlite`)입니다 |
 | tmux | 3.x | 기본 실행 바닥 |
-| AI CLI | — | 비서로 쓸 `claude` 또는 `codex` 등 |
+| AI CLI | — | 역할로 띄울 `claude` 또는 `codex` 등 |
 | OS | macOS / Linux | Linux에서는 창을 자동으로 열지 않고 붙는 명령을 알려 줍니다 |
 
 설치 확인:
@@ -93,17 +93,20 @@ kadan --help
 ## 5분 시작하기
 
 ```bash
-kadan init          # 처음 한 번: node·tmux 확인, 스킬 연결, 비서용 AI CLI 선택
+kadan init          # 처음 한 번: node·tmux 확인, 스킬 연결, 기본 실행기 선택
 kadan runners init --reason "처음 시작용 기본 프리셋"   # 역할별 실행기 기본 틀
-kadan up            # 매일: 비서 세션 + 대시보드 세션을 띄움 (이미 있으면 그대로 사용, 감시 프로필이 있으면 감시기도)
-kadan attach 비서   # 비서 터미널에 들어가 대화 시작
+kadan up            # 매일: 대시보드와 뒤에서 도는 서비스를 띄움 (이미 있으면 그대로 사용)
 kadan doctor        # 막힌 곳이 있으면 한 번에 점검 (읽기 전용)
 ```
 
-- 기본 설정에서는 `kadan up`이 출력한 tmux 명령으로 비서에 접속하세요. 창을 설정했다면 `kadan attach 비서`로 엽니다.
-- `kadan up`이 대시보드 주소를 알려 줍니다. 기본은 http://127.0.0.1:8790 입니다.
-- 비서는 카단 스킬을 알고 있어서, 원하는 일을 말하면 감독·작업자를 대신 꾸려 줍니다.
-- 끝낼 때는 `kadan stop 비서`, `kadan stop 대시보드`.
+그다음 작업할 저장소 폴더에서:
+
+```bash
+kadan super         # 이 저장소의 전담 감독을 띄우고, 들어가는 방법을 알려 줌
+```
+
+- `kadan up`이 대시보드 주소를 알려 줍니다. 기본은 http://127.0.0.1:8790 입니다. 비서 세션도 뒤에서 함께 뜨지만, 저장소를 여러 개 돌리기 전까지는 신경 쓰지 않아도 됩니다([여러 저장소로 넓히기](#여러-저장소로-넓히기)).
+- 역할은 `kadan stop <역할>`로 끕니다.
 - 예전에 만든 실행 모델 설정은 그대로 동작합니다. 슈퍼감독·감시 AI·시니어·설명 AI·비서를 프리셋과 따로 두려면 `kadan runners migrate --dry-run`으로
   먼저 확인하세요([이주](docs/runner-settings.md#이주-kadan-runners-migrate)). 새로 설치하면 처음부터 따로 둡니다.
 - 감시기·대시보드 프로그램을 갱신한 뒤에는 `kadan restart watch`, `kadan restart 대시보드`(끄고 같은 명령 안에서 다시 띄워 확인,
@@ -125,7 +128,7 @@ AI와 평소처럼 이야기하다가, 그 대화를 통째로 카단 감독에�
 kadan take
 ```
 
-이 저장소에 슈퍼감독이 없으면 `<폴더이름>-슈퍼감독`으로, 하나 있으면 그 아래 `<폴더이름>-감독`으로 옮깁니다. 이름은 `kadan take <이름>`으로 직접 줄 수 있고, 모델은 실행 모델 설정의 기본값을 씁니다(설정 기본값이 지금 대화와 다른 AI면 멈추니 `--model <모델>`로 적습니다). 슈퍼감독이 여럿이거나 확인되지 않으면 추측하지 않고 멈춥니다. Codex 대화는 대화 ID를 자동으로 읽지 못하므로 `kadan take --model <모델> --resume <대화ID> --harness codex`로 줍니다.
+이 저장소에 슈퍼감독이 없으면 `<폴더이름>-슈퍼감독`으로, 하나 있으면 그 아래 `<폴더이름>-감독`(전에 쓴 이름이면 `-2`, `-3` … 을 붙임)으로 옮깁니다. 이름은 `kadan take <이름>`으로 직접 줄 수 있고, 모델은 실행 모델 설정의 기본값을 씁니다(설정 기본값이 지금 대화와 다른 AI면 멈추니 `--model <모델>`로 적습니다). 슈퍼감독이 여럿이거나 확인되지 않으면 추측하지 않고 멈춥니다. Codex 대화는 대화 ID를 자동으로 읽지 못하므로 `kadan take --model <모델> --resume <대화ID> --harness codex`로 줍니다.
 옛 이름 `kadan promote`·`kadan adopt`도 같은 명령입니다. 이미 카단에 있는 감독을 기억 없이 새 세션으로 교대하는 것은 `kadan refresh`입니다. 이름이 비슷한 두 명령은 이렇게 다릅니다.
 
 - `kadan refresh`: 원장 유지, 새 세션으로 감독 교대 (`--as`로 실행기·모델 변경)
@@ -202,6 +205,14 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 앞 9줄은 `kadan help`와 같습니다. 전체는 `kadan help --all`, 모든 명령과 옵션은 [명령어 사전](docs/commands.md)에 있습니다. 묶음 명령은 `kadan <명령> --help`로도 볼 수 있습니다.
 
 옛 명령 이름(`kadan promote`·`kadan adopt`·`kadan handover`·`kadan wall`·`kadan reopen` 등)도 그대로 동작합니다. [구 명령어 호환 표](docs/commands.md#구-명령어-호환-표)
+
+## 여러 저장소로 넓히기
+
+저장소 하나면 `kadan super`만 있으면 됩니다. 여러 저장소를 함께 돌릴 때는 비서를 씁니다. 요청을 받고, 다른 역할에 대해 묻는 말에 답하고, 지시를 전달하는 역할입니다. `kadan up`이 대시보드와 함께 띄웁니다.
+
+- 기본 설정에서는 `kadan up`이 출력한 tmux 명령으로 비서에 접속하세요. 창을 설정했다면 `kadan attach 비서`로 엽니다.
+- 비서는 카단 스킬을 알고 있어서, 원하는 일을 말하면 감독·작업자를 대신 꾸려 줍니다.
+- 끝낼 때는 `kadan stop 비서`, `kadan stop 대시보드`.
 
 ## 데이터와 설정
 
