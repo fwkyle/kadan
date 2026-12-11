@@ -97,10 +97,11 @@ import { formatFullHelp, formatShortHelp } from "./command-help.mjs";
 import { cmdStatus } from "./commands/status.mjs";
 import { cmdTree, cmdWall } from "./commands/tree-wall.mjs";
 import { cmdBoard } from "./commands/board.mjs";
-import { cmdInit, cmdUp, cmdAdopt, cmdAutostart } from "./commands/quickstart.mjs";
+import { cmdInit, cmdUp, cmdTake, cmdAutostart } from "./commands/quickstart.mjs";
 import { cmdDoctor } from "./commands/doctor.mjs";
 import { cmdRead, cmdLog, cmdAttach } from "./commands/inspect.mjs";
 import { cmdHandover } from "./commands/handover.mjs";
+import { createRefreshCommand } from "./refresh-plan.mjs";
 
 export {findDoneMarkers,diffDoneMarkers} from './done-marker.mjs';
 // kadan 코어 — 원장 + DONE 마커 감시. 바닥 호출은 floor 객체만 통한다.
@@ -256,6 +257,7 @@ export const COMMANDS = {
   },
   card: async (argv,flags) => console.log(JSON.stringify(await cardCommand(argv,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env}),floor}),null,2)),
   swap: cmdHandover,
+  refresh: createRefreshCommand({ commandName: "refresh" }),
   slot: async (argv,flags) => console.log(JSON.stringify(await slotCommand(argv,flags,{home:ledgerHome(),floor,sessionName}),null,2)),
   'merge-check': (argv,flags) => console.log(flags.help ? '사용: kadan merge-check <저장소/업무ID> --head <PR head 커밋>. 업무의 검수 중 PR head와 같은 커밋을 본 검수를 찾아 나란히 보입니다(같음·같음(기각 있음)·같은 커밋 검수 changes·다름·모호, 표시만, 머지를 막지 않음, GitHub 호출 없음). 입력 형식 오류만 종료 코드 2.' : formatMergeCheck(mergeCheck(argv[0],{head:flags.head},{home:ledgerHome()}))),
   'review-dismiss': (argv,flags) => console.log(reviewDismissCommand(argv,flags,
@@ -274,7 +276,7 @@ export const COMMANDS = {
   plan: cmdPlan,
   init: cmdInit,
   up: cmdUp,
-  promote: cmdAdopt,
+  take: cmdTake,
   autostart: cmdAutostart,
   doctor: cmdDoctor,
   start: cmdStart,
@@ -312,11 +314,11 @@ export const COMMANDS = {
 // 옛 명령 이름 → 정식 이름. main()이 맨 앞에서 한 번만 바꾸므로 그 뒤의 파서·창 안내·Autopilot 거절·도움말·
 // 쓰기 검사는 정식 이름만 본다. 옛 이름은 떠 있는 세션·스크립트가 부르므로 지우지 않는다.
 // 옛 `send`는 mail·dispatch로 갈라지는 처리기라 1:1 이름 바꾸기가 아니어서 COMMANDS에 남는다.
-export const LEGACY_ALIASES = Object.freeze({adopt: 'promote', handover: 'swap', wall: 'dashboard', reopen: 'wake', advise: 'senior'});
+export const LEGACY_ALIASES = Object.freeze({adopt: 'take', promote: 'take', handover: 'swap', wall: 'dashboard', reopen: 'wake', advise: 'senior'});
 
-// 창을 고르거나 여는 명령(start·super·attach·restart·wake·restore·swap·promote·up·init·senior의 로티 탭). 물려받은 none을 바꿨다는 안내는 여기서만 낸다.
+// 창을 고르거나 여는 명령(start·super·attach·restart·wake·restore·swap·refresh·take·up·init·senior의 로티 탭). 물려받은 none을 바꿨다는 안내는 여기서만 낸다.
 // 환경을 기계 설정으로 채우는 일 자체는 모든 명령에서 한다(로티를 부르는 하위 경로가 같은 값을 읽는다). 손상 설정 경고도 모든 명령에서 낸다.
-export const WINDOW_NOTICE_COMMANDS = ['start', 'super', 'attach', 'restart', 'wake', 'restore', 'swap', 'promote', 'up', 'init', 'senior'];
+export const WINDOW_NOTICE_COMMANDS = ['start', 'super', 'attach', 'restart', 'wake', 'restore', 'swap', 'refresh', 'take', 'up', 'init', 'senior'];
 export function adoptWindowForCommand(command, env, home, {socket, warn} = {}) {
   const opts = {socket};
   if (warn) opts.warn = warn;
@@ -349,6 +351,9 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     if(
       ['init','up','start','super','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
       command==='swap'&&!['show','list'].includes(args[0])||
+      // refresh는 실제로 쓰는 호출(인계 시작·accept·finish·abort)만 막는다. --help(어느 조합이든)·status·확인 미리보기는 읽기만 한다.
+      command==='refresh'&&!flags.help&&(['accept','finish','abort'].includes(args[0])||
+        flags['at-boundary']===true&&typeof flags.context==='string'&&Boolean(flags.context.trim()))||
       command==='card'&&!['list','show'].includes(args[0])||
       command==='decision'&&!['list','show'].includes(args[0])||
       command==='autopilot'&&(['on','off','deliver'].includes(args[0])||args[0]==='repo'&&![undefined,'list','show'].includes(args[1])||args[0]==='wingman'&&(args[1]!==undefined||flags.clear!==undefined))||

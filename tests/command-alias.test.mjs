@@ -45,8 +45,9 @@ test("심볼릭 링크로 불러도 명령이 실행된다 — npm link 뒤 kada
   }
 });
 
-// 정식 이름과 옛 이름(2026-12-08 [kyle] 확정). 옛 이름은 main() 입구에서 정식 이름으로 한 번만 바뀐다.
-const RENAMED = { adopt: "promote", handover: "swap", wall: "dashboard", reopen: "wake", advise: "senior" };
+// 정식 이름과 옛 이름(2026-12-08 [kyle] 확정, 2026-12-11 promote → take). 옛 이름은 main() 입구에서 정식 이름으로 한 번만 바뀐다.
+// 한 정식 이름에 옛 이름이 둘일 수 있다(adopt·promote → take).
+const RENAMED = { adopt: "take", promote: "take", handover: "swap", wall: "dashboard", reopen: "wake", advise: "senior" };
 
 function autopilotOn(home) {
   appendLedger({ kind: "autopilot", phase: "on", by: "사람", text: "시험", viaChat: false, to: [], delivered: [],
@@ -56,6 +57,9 @@ function autopilotOn(home) {
 function runIn(home, args, extra = {}) {
   const env = { ...process.env, KADAN_HOME: home, KADAN_WINDOW: "none", KADAN_NOTIFY: "off" };
   delete env.KADAN_ROLE;
+  // take가 이 시험을 돌리는 Claude 대화를 옮길 대화로 읽지 않게 한다(어차피 설정이 없어 시작 전에 멈추지만 입력부터 뺀다).
+  delete env.CLAUDE_CODE_SESSION_ID;
+  delete env.CLAUDE_EFFORT;
   Object.assign(env, extra);
   const { status, stdout, stderr } = spawnSync(process.execPath, [cliPath, ...args], { env, encoding: "utf8" });
   return { status, stdout, stderr };
@@ -68,7 +72,7 @@ test("옛 이름 표가 확정 표 그대로이고, 창 안내는 정식 이름�
     assert.equal(COMMANDS[old], undefined, old);
     assert.ok(!WINDOW_NOTICE_COMMANDS.includes(old), old);
   }
-  for (const name of ["promote", "swap", "wake", "senior"]) assert.ok(WINDOW_NOTICE_COMMANDS.includes(name), name);
+  for (const name of ["take", "swap", "wake", "senior"]) assert.ok(WINDOW_NOTICE_COMMANDS.includes(name), name);
   assert.ok(!WINDOW_NOTICE_COMMANDS.includes("dashboard"));
 });
 
@@ -81,15 +85,16 @@ test("--help·조회 오류가 옛 이름과 정식 이름에서 똑같이 나�
     assert.ok(help.stdout.includes(`kadan ${name} `), `${name} 사용법: ${help.stdout}`);
     assert.deepEqual(runIn(home, [old, "--help"]), help, old);
   }
-  assert.match(runIn(home, ["promote", "--help"]).stdout, /카단으로 승격/);
+  assert.match(runIn(home, ["take", "--help"]).stdout, /카단으로 승격/);
   assert.match(runIn(home, ["swap", "--help"]).stdout, /새 세션 토스/);
-  for (const args of [["promote", "status", "없는-id"], ["swap", "status", "없는-id"], ["promote", "--hidden"],
+  for (const args of [["take", "status", "없는-id"], ["swap", "status", "없는-id"], ["take", "--hidden"],
     ["wake"], ["senior", "하나", "둘"]]) {
     const [name, ...rest] = args;
-    const old = Object.keys(RENAMED).find((key) => RENAMED[key] === name);
+    const olds = Object.keys(RENAMED).filter((key) => RENAMED[key] === name);
+    assert.ok(olds.length > 0, name);
     const result = runIn(home, args);
     assert.notEqual(result.status, 0, args.join(" "));
-    assert.deepEqual(runIn(home, [old, ...rest]), result, args.join(" "));
+    for (const old of olds) assert.deepEqual(runIn(home, [old, ...rest]), result, `${old}: ${args.join(" ")}`);
   }
 });
 

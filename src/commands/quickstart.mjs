@@ -1,5 +1,7 @@
-// kadan init·up·adopt·autostart (HW-3-impl: cli.mjs에서 옮김)
+// kadan init·up·take(옛 promote·adopt)·autostart (HW-3-impl: cli.mjs에서 옮김)
 import { ADOPT_UNCHECKED_HARNESSES, ADOPT_USAGE, detectForAdopt, runAdopt } from "../adopt.mjs";
+import { resolveTake } from "../take-plan.mjs";
+import { planSuper } from "./super.mjs";
 import { runInit, runUp, ensureWatch, ensureBridge, bridgeStatus, BRIDGE_ROLE } from "../quickstart.mjs";
 import { loadSecret } from "../secrets.mjs";
 import { loadChatConfig, watchLockInfo } from "../discord-chat.mjs";
@@ -21,7 +23,7 @@ import { floor } from "../floor.mjs";
 import { notifyUser } from "../user-notify.mjs";
 import { readBridgeExit } from "../discord-bridge-exit.mjs";
 import { acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, changedOutput, clearForUp, finishRevive, prepareRevive } from "../revive.mjs";
-import { appendLedger, ledgerHome, readSystemLedger, readSessionLatestLifecycle } from "../ledger.mjs";
+import { appendLedger, ledgerHome, readLedger, readSystemLedger, readSessionLatestLifecycle } from "../ledger.mjs";
 import { readActiveHierarchy } from "../hierarchy-register.mjs";
 import { runServerRestoreCycle } from "../server-restore-cycle.mjs";
 import { claimIdleRolesGate, runIdleRolesGate } from "./idle-roles.mjs";
@@ -288,12 +290,14 @@ function startBridgeSession(home) {
 }
 
 // 앱·터미널에서 이야기하던 AI 대화를 복제해 카단 감독 세션으로 이어 연다(2026-10-06 [kyle]).
-export function cmdAdopt(argv, flags) {
+// kadan take(옛 이름 promote·adopt): 이름·프로필·상위·모델을 take-plan.mjs가 정한 뒤 같은 옮기기 본체(runAdopt)를 부른다(2026-12-11).
+export function cmdTake(argv, flags) {
   if (flags.help) {
-    console.log('카단으로 승격 (promote): 하던 대화를 기억째 감독으로 이어가기. 옛 이름 `kadan adopt`도 같다.');
-    console.log('kadan promote <감독> --model <모델> [--resume <대화ID> --harness claude|codex|agy|omo]');
-    console.log('kadan promote accept <인수ID> --summary <이어받은 목표·승인 범위와 다음 행동>');
-    console.log('kadan promote status <인수ID>');
+    console.log('카단으로 승격 (take): 하던 대화를 기억째 카단으로 이어가기. 옛 이름 `kadan promote`·`kadan adopt`도 같다.');
+    console.log('kadan take [이름] [--model <모델>] [--profile conductor|super] [--parent @user|<역할>] [--resume <대화ID> --harness claude|codex|agy|omo]');
+    console.log('  이 레포 슈퍼감독이 없으면 <레포>-슈퍼감독으로, 하나 있으면 그 아래 <레포>-감독으로 옮긴다. --model을 빼면 실행 모델 설정의 기본값(같은 실행기일 때만)');
+    console.log('kadan take accept <인수ID> --summary <이어받은 목표·승인 범위와 다음 행동>');
+    console.log('kadan take status <인수ID>');
     return;
   }
   const home = ledgerHome();
@@ -303,6 +307,7 @@ export function cmdAdopt(argv, flags) {
       console.log(`비서 우편함에 확인 요청 저장: ${receipt.mailId}`);
     } catch { console.error('비서 확인 요청 저장 실패. 원본 탭을 보존하고 직접 상태를 확인하세요.'); }
   };
+  let role = argv[0];
   try {
     if (argv[0] === 'status') {
       console.log(JSON.stringify(transferStatus(home, argv[1]), null, 2));
@@ -314,13 +319,26 @@ export function cmdAdopt(argv, flags) {
       if (['close-failed', 'remove-failed'].includes(result.source)) process.exitCode = 1;
       return;
     }
-    if (floor.name === "tmux" && !flags.hidden) requireWindowChoice();
+    // 창 설정 확인은 이름·모델을 정하기 전에 한다(origin/main과 같은 자리): 손상 설정은 다른 오류보다 먼저 WINDOW_SETTING_CORRUPT로 멈춘다.
+    // 값이 붙은 잘못된 --hidden(뒤에서 사용법 오류)은 숨김으로 보지 않아 이 확인을 건너뛰지 않는다.
+    if (floor.name === "tmux" && flags.hidden !== true) requireWindowChoice();
+    const detect = (env, harness) => detectForAdopt(env, harness, findAgyConversation);
+    const readSettingsOnce = () => readRunnerSettings(home);
+    let entries;
+    try { entries = readLedger(home); }
+    catch (error) { throw Object.assign(new Error(`원장을 읽지 못했다: ${error.message}`), {code: ADOPT_USAGE}); }
+    const alive = name => floor.alive(name);
+    const plan = planSuper({cwd: process.cwd(), home, entries, alive, livePid: name => floor.pid(name)});
+    const resolved = resolveTake({argv, flags, plan, entries, alive, sessionName, env: process.env, detect, readSettings: readSettingsOnce});
+    role = resolved.role;
+    flags = resolved.flags;
     const brief = promoteBriefSender({floor, sendGuarded: guardedSend, lastStart: session => latestStartOf(session),
       retry: briefRetryOptions(), lateAutopilot: ({role, roleProfile}) => lateAutopilotFor({role, roleProfile, via: 'promote'})});
     runAdopt({
-      role: argv[0], flags, floor, sessionName,
-            detect: (env, harness) => detectForAdopt(env, harness, findAgyConversation),
-      readRunnerSettings: () => readRunnerSettings(home),
+      role, flags, floor, sessionName,
+      // 대화는 resolveTake가 이미 정했다. 같은 대화를 다시 감지하지 않고 그대로 넘긴다.
+      detect: () => resolved.conversation,
+      readRunnerSettings: readSettingsOnce,
       inherit: conversation => {
         const cwd = process.cwd();
         // agy·omo는 새 창의 대화 ID·권한을 확인할 길이 없어 권한은 기본값으로 열고 원본 탭은 닫지 않는다.
@@ -349,7 +367,7 @@ export function cmdAdopt(argv, flags) {
     });
   } catch (error) {
     if (argv[0] !== 'status' && error.code !== ADOPT_USAGE) notice({id: error.adoptionId || (argv[0] === 'accept' ? argv[1] : undefined),
-      role: process.env.KADAN_ROLE || argv[0], reason: error.message});
+      role: process.env.KADAN_ROLE || role, reason: error.message});
     die(error.message, 2);
   }
 }

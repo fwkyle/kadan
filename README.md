@@ -102,7 +102,7 @@ kadan doctor        # 막힌 곳이 있으면 한 번에 점검 (읽기 전용)
 - 안 쓰는 감독·슈퍼감독 탭이 쌓이면 `kadan sleep <역할>`으로 재운다. 끄되 같은 대화로 깨울 수 있게 기록하고(깨울 수 없거나 하던 일이 있으면 거절한다), 잠든 역할은 관계표 정리에서 빠진다. 깨울 때는 `kadan wake <역할>`(옛 이름 `kadan reopen`도 같다). 자세한 규칙 → [명령 표](docs/commands.md)
 - 자주 쓰는 옵션: `kadan up --cmd 'claude' --port 8800 --no-prompt`
 
-## 카단으로 승격 (promote): 하던 대화 옮기기
+## 카단으로 승격 (take): 하던 대화 옮기기
 
 AI와 평소처럼 이야기하다가, 그 대화를 통째로 카단 감독에게 넘기고 자리를 비울 수 있습니다.
 
@@ -112,10 +112,11 @@ AI와 평소처럼 이야기하다가, 그 대화를 통째로 카단 감독에�
 - **명령 한 줄로**: 대화를 시작한 폴더에서 실행합니다. Claude Code 안에서는 대화 ID를 자동으로 읽습니다.
 
 ```bash
-kadan promote <이름> --model <모델>
+kadan take
 ```
 
-옛 이름 `kadan adopt`도 같은 명령입니다. 이미 카단에 있는 역할의 담당을 기억 없이 새 세션에 넘기는 것은 **새 세션 토스 (swap)** 입니다(`kadan swap`, 옛 이름 `kadan handover`).
+이 레포에 슈퍼감독이 없으면 `<레포>-슈퍼감독`으로, 하나 있으면 그 아래 `<레포>-감독`으로 옮깁니다. 이름은 `kadan take <이름>`으로 직접 줄 수 있고, 모델은 실행 모델 설정의 기본값을 씁니다(설정 기본값이 지금 대화와 다른 AI면 멈추니 `--model <모델>`로 적습니다). 슈퍼감독이 여럿이거나 확인되지 않으면 추측하지 않고 멈춥니다.
+옛 이름 `kadan promote`·`kadan adopt`도 같은 명령입니다. 이미 카단에 있는 역할의 담당을 기억 없이 새 세션에 넘기는 것은 **새 세션 토스 (swap)** 입니다(`kadan swap`, 옛 이름 `kadan handover`). 감독 교대는 선임·후임·관계표를 정해 주는 `kadan refresh`로 하면 됩니다(같은 대화를 다시 켜는 `kadan claude refresh`와 다릅니다).
 
 - **요약본이 아니라 대화 전체가 넘어갑니다.** 지금까지의 대화를 복제해 새 감독 창으로 엽니다. 다시 설명할 필요가 없고, 권한 설정도 이어받습니다. (agy·omo는 예외입니다: 인수 확인·원본 탭 닫기가 없고, 권한은 omo는 기본값, agy는 실행기 표 resume 틀의 권한입니다. [안내](docs/adopt.md#agyomo-대화))
 - **옮긴 뒤에는 원래 탭에 입력하지 마세요.** 복제한 뒤에 원래 탭에 친 말은 새 감독에게 넘어가지 않습니다.
@@ -164,7 +165,7 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 | `kadan init` | 처음 한 번, 환경 확인하고 준비하기 |
 | `kadan up` | 비서·대시보드 켜기 (매일) |
 | `kadan attach 비서` | 비서 창 열기 (창 설정 시) |
-| `kadan promote <이름> --model <모델>` | 카단으로 승격: 하던 대화를 기억째 감독으로 이어가기 |
+| `kadan take [이름]` | 카단으로 승격: 하던 대화를 기억째 카단으로 이어가기 |
 | `kadan status` | 지금 켜진 역할 보기 |
 | `kadan mail <역할> <말>` | 역할에게 메시지 보내기 |
 | `kadan stop <역할>` | 역할 끝내기 |
@@ -172,6 +173,8 @@ kadan stop worker-a                      # 카단이 만든 세션만 끌 수 �
 | `kadan help --all` | 전체 명령 목록 보기 |
 | `kadan sleep <역할>` | 역할 재우기 (끄되 같은 대화로 깨울 수 있게). `kadan sleep --list`로 잠든 역할 보기 |
 | `kadan wake <역할>` | 잠들거나 꺼진 역할을 같은 대화로 깨우기 |
+| `kadan refresh` | 감독 교대: 원장 유지, 새 세션으로 (`--as`로 실행기·모델 변경) |
+| `kadan claude refresh` | 같은 대화 유지 재시작·한도 화면 깨움 |
 | `kadan start <역할>` | 역할 세션 만들기 |
 | `kadan super` | 지금 폴더 레포의 슈퍼감독 열기 (없으면 띄움. `--as 실행기:모델[:강도]`로 그날만 다른 등록 모델로 띄울 수 있다) |
 | `kadan dispatch <역할> --task <카드ID> <지시>` | 명시한 실행 카드 발령 |
@@ -213,7 +216,7 @@ herdr를 시험할 때는 [실행 방법과 미검증 범위](docs/experiments/h
 | 문서 전체 안내 | [docs/README.md](docs/README.md) |
 | 왜 이렇게 만들었나, 바꾸지 않는 규칙 | [설계 원칙](docs/design.md) |
 | 작업·우편 원장이 어떻게 연결되나 | [구조 기준](docs/architecture.md), [원장 계약](docs/mail-task-ledgers.md) |
-| 카단으로 승격 (promote): 하던 대화를 카단 감독으로 옮기기 | [대화 옮기기 안내](docs/adopt.md) |
+| 카단으로 승격 (take): 하던 대화를 카단 감독으로 옮기기 | [대화 옮기기 안내](docs/adopt.md) |
 | 새 세션 토스 (swap): 이미 있는 역할의 담당을 다른 역할로 넘기기 | [인계 안내](docs/handover.md) |
 | 우편 보내기·읽음·답장 | [역할 우편함](docs/secretary-mailbox.md) |
 | 감시가 무엇을 언제 알리나 | [감시 기준](docs/watch-overview.md) |
