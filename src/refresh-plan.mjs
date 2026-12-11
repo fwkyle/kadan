@@ -26,7 +26,8 @@ import { effectiveWorkOwner, openTaskIds } from './handover-state.mjs';
 import { taskIdentity } from './task-identity.mjs';
 import { canonicalRoleName, sessionName } from './cli-basics.mjs';
 import { commandWords, launchIdentityOf, normalizeAiCommand } from './ai-identity.mjs';
-import { conversationDesignations, conversationOf } from './conversation-ref.mjs';
+import { conversationDesignations, conversationOf, walkKnownOptions } from './conversation-ref.mjs';
+import { describeCommand } from './command-summary.mjs';
 import { cmdHandover, createHandoverRunner } from './commands/handover.mjs';
 
 export const REFRESH_USAGE = 'KADAN_REFRESH_USAGE';
@@ -45,7 +46,9 @@ const pidAlive = pid => {
   try { process.kill(Number(pid), 0); return true; } catch { return false; }
 };
 // 역할 이름은 세션 이름(kadan-<이름>)으로 바뀌어도 같은 글자여야 한다: `-` 하나는 비고, 앞뒤 하이픈은 다른 이름이 된다.
-const canonicalRole = name => typeof name === 'string' && name !== '' && canonicalRoleName(name) === name;
+// 글자 집합은 인계 본체(handover.mjs validRole)와 같다: 이모지 등은 미리보기에서 통과해도 begin이 거절한다.
+const canonicalRole = name => typeof name === 'string' && /^[\p{L}\p{N}_-]+$/u.test(name)
+  && canonicalRoleName(name) === name;
 const FINISHED_HANDOVER = new Set(['complete', 'aborted']);
 
 // 1. 선임: 위치 인자가 없으면 이 레포의 살아 있는 슈퍼감독(planSuper attach) 하나. 있으면 그 이름의 살아 있는 세션 + 마지막 start.
@@ -189,7 +192,10 @@ const omoDesignations = (words, offset) => {
   for (let i = offset; i < words.length; i++) {
     const word = words[i], name = word.split('=')[0];
     if (name !== '--fork' && name !== '--resume') continue;
-    if (word.includes('=')) items.push({ at: i, length: 1 });
+    if (word.includes('=')) {
+      if (!word.slice(word.indexOf('=') + 1)) return null; // `--fork=`처럼 값이 빈 꼴도 값 없는 꼴과 같다
+      items.push({ at: i, length: 1 });
+    }
     else if (words[i + 1] && !words[i + 1].startsWith('-')) { items.push({ at: i, length: 2 }); i++; }
     else return null; // 값 없는 --fork/--resume은 뜻을 모른다
   }
@@ -215,6 +221,11 @@ export function freshSessionCommand(previousCmd) {
     const found = conversationDesignations(previousCmd);
     items = found.items.map(item => ({ at: found.offset + item.at, length: item.length }));
     if (!items.length && conversationOf(previousCmd).conversationMode !== 'new') throw freshStop('대화 지정 자리를 모름');
+    // codex 해석기는 모르는 꼴(-cfoo=bar 같은 붙여쓰기)에서 읽기를 멈춰 0건을 돌려준다. 그 뒤의 fork·resume은 추측하지 않는다.
+    const dash = normalized.args.indexOf('--');
+    const head = dash >= 0 ? normalized.args.slice(0, dash) : normalized.args;
+    if (normalized.harness === 'codex' && !items.length && head.some(word => word === 'fork' || word === 'resume'))
+      throw freshStop('codex 대화 지정 위치를 안전하게 확인할 수 없음');
   }
   if (!items.length) return null;
   const drop = new Set(items.flatMap(item => Array.from({ length: item.length }, (_, k) => item.at + k)));
@@ -225,6 +236,8 @@ export function freshSessionCommand(previousCmd) {
     throw freshStop('인자가 달라짐');
   const left = normalized.harness === 'omo' ? omoDesignations(reread, offset) : conversationDesignations(cmd).items;
   if (conversationOf(cmd).conversationMode !== 'new' || !left || left.length) throw freshStop('떼고도 대화 지정이 남음');
+  // codex resume·fork의 하위 옵션(--last·--all 등)이 최상위에 남으면 실행이 실패한다: 남은 낱말이 모두 아는 최상위 옵션이어야 한다.
+  if (normalized.harness === 'codex' && !walkKnownOptions(cmd).ok) throw freshStop('codex 대화 하위 옵션이 남음');
   const before = launchIdentityOf(previousCmd);
   const after = launchIdentityOf(cmd);
   if (before.ok && (!after.ok || after.harness !== before.harness || after.model !== before.model))
@@ -237,7 +250,8 @@ export function formatRefreshPreview(commandName, { missing, plan }) {
   const model = choice
     ? `${choice.runner} · ${choice.model}${choice.effort ? ` · ${choice.effort}` : ''} (--as, 이유: ${plan.as.reason})`
     : plan.freshCmd
-      ? `선임 실행 명령에서 대화 지정(${plan.freshDropped.join(' ')})만 떼고 새 세션으로: ${plan.freshCmd}`
+      // 대화 ID·환경 변수·프롬프트가 든 원문은 보이지 않는다(요약만). 원문은 begin에만 넘긴다.
+      ? `선임 실행 명령에서 대화 지정을 떼고 새 세션으로 (${describeCommand(plan.freshCmd)})`
       : '선임 실행 명령 그대로';
   const lines = [
     `교대 준비만 했다(인계 시작 안 함) — 빠진 것: ${missing.join(', ')}`,
@@ -271,9 +285,10 @@ export function planRefresh({ argv = [], flags = {}, commandName = 'swap', deps 
   if (flags.notify !== undefined && (typeof flags.notify !== 'string' || !flags.notify.trim()))
     throw fail('--notify에는 수신자 하나가 필요하다');
   const wait = flags['wait-timeout'];
-  const waitOk = typeof wait === 'string' && /^\d+(\.\d+)?$/.test(wait.trim()) && Number.isFinite(Number(wait));
+  const waitOk = typeof wait === 'string' && /^\d+(\.\d+)?$/.test(wait.trim()) && Number.isFinite(Number(wait))
+    && Number(wait) > 0; // 인계 실행기(prepare)도 0 이하는 거절한다
   if (wait !== undefined && !waitOk)
-    throw fail('--wait-timeout에는 0 이상의 초(숫자)가 필요하다');
+    throw fail('--wait-timeout에는 0보다 큰 초(숫자)가 필요하다');
   if (flags.manual === true && (wait !== undefined || flags.notify !== undefined))
     throw fail('--manual은 --wait-timeout/--notify와 함께 사용할 수 없음');
   const run = { ...(flags.manual === true ? { manual: true } : {}),
@@ -291,7 +306,7 @@ export function planRefresh({ argv = [], flags = {}, commandName = 'swap', deps 
   try { candidates = collectCandidateContextDocs({ from, works: works(), cards: cards(), entries }); }
   catch (error) { throw fail(`참고 문서 후보를 읽지 못했다(${error.message})`); }
   const plan = { from, to, roleProfile, previousCmd: previous.cmd, sourceEnded, as, run,
-    ...(fresh ? { freshCmd: fresh.cmd, freshDropped: fresh.dropped } : {}),
+    ...(fresh ? { freshCmd: fresh.cmd } : {}),
     hierarchy: { path: hierarchy.path, pid: hierarchy.pid }, candidates, openTasks: openTasks(from) };
   const missing = [];
   if (flags['at-boundary'] !== true) missing.push('--at-boundary');

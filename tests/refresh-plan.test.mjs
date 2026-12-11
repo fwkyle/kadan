@@ -362,13 +362,14 @@ test('[2ba5e991-1] take가 실제로 조립한 명령(권한 옵션 포함)도 �
   assert.ok(commandWords(freshSessionCommand(built[1]).cmd).includes('sandbox_workspace_write.writable_roots=["/w/my repo"]'));
 });
 
-test('[2ba5e991-1] 기본 refresh: 미리보기에 뗀 낱말·새 명령을 보이고 begin에 그 명령을 넘긴다(--as면 --as 명령)', (t) => {
+test('[2ba5e991-1] 기본 refresh: 미리보기는 요약만, begin에는 대화 지정을 뗀 명령을 넘긴다(--as면 --as 명령)', (t) => {
   t.after(() => { process.exitCode = 0; });
   const takeCmd = 'agy --conversation sample-conversation --model test-model';
   const d = deps({entries: [superStart(SUPER, {cmd: takeCmd}), loaded(hierarchyFile())]});
   const preview = planRefresh({flags: {}, commandName: 'refresh', deps: d});
   assert.equal(preview.plan.freshCmd, 'agy --model test-model');
-  assert.match(preview.preview, /대화 지정\(--conversation sample-conversation\)만 떼고 새 세션으로: agy --model test-model/);
+  assert.match(preview.preview, /대화 지정을 떼고 새 세션으로 \(실행기 agy · 모델 test-model/);
+  assert.doesNotMatch(preview.preview, /sample-conversation|--model test-model/);
   const calls = [];
   const fakeRunner = () => ({h: {begin: (from, options) => { calls.push(options); return {id: 'h-1'}; }},
     status: id => ({id, phase: 'prepared'})});
@@ -492,4 +493,52 @@ test('[21f9466a-3] 실물 CLI: refresh - 는 강제 종료(1)가 아니라 사�
     assert.equal(run.status, 2, `${args.join(' ')}\n${run.stderr}`);
     assert.match(run.stderr, /쓸 수 없는 선임 이름/);
   }
+});
+
+// ---- 3라운드 지적 회귀(exec-ea1d8725) ----
+test('[ea1d8725-1] codex 붙여쓰기 짧은 옵션 뒤의 fork·resume은 추측하지 않고 멈춘다', () => {
+  for (const cmd of ['codex -cfoo=bar fork demo --model m-1', 'codex -cfoo=bar resume demo --model m-1'])
+    refused(() => freshSessionCommand(cmd), /codex 대화 지정 위치를 안전하게 확인할 수 없음/);
+  assert.equal(freshSessionCommand('codex --model m-1 -- fork'), null); // -- 뒤는 프롬프트라 대화 지정이 아니다
+});
+
+test('[ea1d8725-2] codex resume --last처럼 하위 옵션이 최상위에 남으면 멈춘다', () => {
+  for (const cmd of ['codex resume --last --model m-1', 'codex resume --all demo --model m-1'])
+    refused(() => freshSessionCommand(cmd), /codex 대화 하위 옵션이 남음|대화 지정/);
+  refused(() => freshSessionCommand('codex resume --last --model m-1'), /codex 대화 하위 옵션이 남음/);
+});
+
+test('[ea1d8725-3] omo --fork=·--resume= 빈 인라인 값은 값 없는 꼴과 같이 멈춘다', () => {
+  for (const cmd of ['omo --fork= --model p/m-1', 'omo --resume= --model p/m-1'])
+    refused(() => freshSessionCommand(cmd), /값 없는 omo/);
+  assert.deepEqual(freshSessionCommand('omo --fork=conv-1 --model p/m-1'), {cmd: 'omo --model p/m-1', dropped: ['--fork=conv-1']});
+});
+
+test('[ea1d8725-4] 미리보기에 대화 ID·환경 변수·프롬프트 원문이 나오지 않고 begin에는 원문을 넘긴다', (t) => {
+  t.after(() => { process.exitCode = 0; });
+  const secretCmd = "env SAMPLE_TOKEN=fake-secret-123 claude --resume conv-secret-9 --model claude-t-opus -- '비밀 프롬프트'";
+  const d = deps({entries: [superStart(SUPER, {cmd: secretCmd}), loaded(hierarchyFile())]});
+  const r = planRefresh({flags: {}, commandName: 'refresh', deps: d});
+  for (const secret of ['conv-secret-9', 'fake-secret-123', 'SAMPLE_TOKEN', '비밀 프롬프트'])
+    assert.ok(!r.preview.includes(secret), `${secret}\n${r.preview}`);
+  assert.match(r.preview, /대화 지정을 떼고 새 세션으로 \(실행기 claude · 모델 claude-t-opus/);
+  assert.equal(r.plan.freshDropped, undefined);
+  const calls = [];
+  const context = path.join(tmp(), 'context.md');
+  fs.writeFileSync(context, '# 승인');
+  const command = createRefreshCommand({commandName: 'refresh', deps: () => d, log: () => {},
+    createRunner: () => ({h: {begin: (from, options) => { calls.push(options); return {id: 'h-1'}; }}, status: id => ({id})})});
+  command([], {manual: true, 'at-boundary': true, context});
+  assert.equal(calls[0].cmd, "env SAMPLE_TOKEN=fake-secret-123 claude --model claude-t-opus -- '비밀 프롬프트'");
+});
+
+test('[ea1d8725-5] --wait-timeout 0은 인계 실행기처럼 거절(0보다 큰 초)', () => {
+  for (const wait of ['0', '0.0']) refused(() => planRefresh({flags: {'wait-timeout': wait}, deps: deps()}), /0보다 큰 초/);
+  assert.equal(planRefresh({flags: {'wait-timeout': '0.5'}, deps: deps()}).plan.run.waitTimeout, '0.5');
+});
+
+test('[ea1d8725-6] 이모지 등 인계 본체가 거절할 글자는 선임·--to 모두 미리보기 전에 종료 2', () => {
+  refused(() => resolveFrom({argv: ['sample-🐾'], entries: [superStart('sample-🐾')], alive: () => true}), /쓸 수 없는 선임 이름/);
+  refused(() => pickUnusedSuccessorRole({from: 'sample-repo-감독', to: 'sample-🐾', roleProfile: 'conductor'}),
+    /--to에는 쓸 수 있는 역할 이름/);
 });
