@@ -584,7 +584,11 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
         if(remoteView){response.writeHead(403,plain);response.end('이 창구는 이 기계에서만 조회할 수 있습니다');return;}
         // 원격 판정이 지우지 않은 fresh만 여기 온다(이 창구는 원격을 받지 않는다).
         const load=localOnly[url.pathname];
-        try{sendVersionedJson(request,response,load(url),{fresh:url.searchParams.has('fresh')});}
+        // 로더는 동기 값이나 Promise를 돌려준다(roles는 OS 조회를 병렬로 기다려 이벤트 루프를 막지 않는다).
+        try{
+          const value=await load(url);
+          sendVersionedJson(request,response,value,{fresh:url.searchParams.has('fresh')});
+        }
         catch(error){
           const status=error.status||503;
           response.writeHead(status,plain);

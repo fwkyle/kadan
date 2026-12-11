@@ -2,21 +2,39 @@
 // 살아 있는 역할·계층·메모리·잠든 역할만 100ms 안에 ETag/304로 읽는다.
 //
 // 데이터가 10배면?
-//  - 원장 변동 없음: SQLite 사건 번호 확인 1번으로 0줄 스캔, 이전 start 맵·관계표 캐시 재사용.
-//  - 새 사건 추가: 새로 붙은 줄만 증분 스캔(start/stop/hierarchy 외 사건은 O(1) 건너뜀).
-//  - 프로세스 메모리: 15초 캐시(cachedProcesses) 재사용, 실패 시 processesOk=false(0으로 위장 금지).
-//  - 세션 목록 조회 실패 시 live=null(0명으로 위장 금지).
+//  - 원장 변동 없음: 사건 번호 확인 + 기본키 지문 확인(끝 사건 1줄 + 원장 흐름 머리 줄)뿐, 0줄 스캔.
+//    사건 번호·지문이 그대로면 시간이 지나도 다시 훑지 않는다(2026-12-11: 10분 전체 재스캔을 뺐다).
+//  - 새 사건 추가: 새로 붙은 줄만 훑으며 손상 줄(종류 없음·broken)도 그 줄만 본다. 요청마다 원장 전체를 훑지 않는다.
+//    단 증분 판독기(ledger-incremental.mjs)가 새 원장 줄을 처음 반영할 때 배열을 concat으로 복사한다(원장 길이 비례).
+//  - 처음·저장소 파일 교체·사건 번호 감소·지문 변화(제자리 복원): 전체 훑기 1번. 손상 줄이 있으면 503.
+//  - OS 조회(세션 목록·프로세스): 비동기 로더면 병렬로 기다리고 이벤트 루프를 막지 않는다. 프로세스는 15초 캐시.
+//  - 세션 목록 조회 실패 시 live=null, 프로세스 실패 시 processesOk=false(0으로 위장 금지).
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
-import {DERIVED_MAX_AGE_MS} from './wall-snapshot-cache.mjs';
 import {LEDGER_STREAMS} from './dashboard-today.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {parseHierarchy} from './hierarchy.mjs';
 
 const SESSION_PREFIX = 'kadan-';
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const isThenable = value => value != null && typeof value.then === 'function';
+
+// 제자리 복원(같은 파일·같은 끝 사건 번호로 다른 내용을 덮어씀)을 잡는 지문. 모두 기본키 조회라 원장 길이와 무관하다.
+// dashboard-sleeping.mjs ledgerPrint와 같은 식이다(그 파일은 origin/main 공용이라 내보내지 않고 옮겨 적었다).
+function ledgerPrint(db, rowid) {
+  const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const last = rowid ? db.prepare('SELECT stream,seq,payload FROM events WHERE rowid=?').get(rowid) : null;
+  const head = db.prepare('SELECT seq,payload FROM heads WHERE stream=?');
+  const heads = [...LEDGER_STREAMS].map(stream => {
+    const row = head.get(stream);
+    return row ? [stream, row.seq, row.payload] : [stream];
+  });
+  return {last: sha(last ? [last.stream, last.seq, last.payload] : null), heads: sha(heads)};
+}
+const samePrint = (a, b) => a?.last === b?.last && a?.heads === b?.heads;
 
 function identityOfStart(start) {
   if (!start) return {harness: null, model: null, effort: null};
@@ -33,24 +51,45 @@ function identityOfStart(start) {
   return {harness, model, effort};
 }
 
+// 관계표 파일 지문(장치·inode·크기·수정·변경 시각)이 같으면 앞서 해석한 표를 쓴다. renameSync 교체도 inode로 잡는다.
+// 읽기·해석 실패는 기억하지 않는다(다음 요청이 다시 읽는다).
 function readHierarchyCached(cache, filePath) {
   if (!filePath) return null;
   try {
     const stat = fs.statSync(filePath);
-    if (cache.path === filePath && cache.mtimeMs === stat.mtimeMs && cache.size === stat.size) {
-      return cache.map;
-    }
+    const signature = [filePath, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+    if (cache.signature === signature) return cache.map;
+    cache.signature = null;
+    cache.map = null;
     const map = Object.fromEntries(parseHierarchy(JSON.parse(fs.readFileSync(filePath, 'utf8'))));
-    cache.path = filePath;
-    cache.mtimeMs = stat.mtimeMs;
-    cache.size = stat.size;
+    cache.signature = signature;
     cache.map = map;
     return map;
   } catch {
+    cache.signature = null;
+    cache.map = null;
     return null;
   }
 }
 
+function sleepingRows(res) {
+  if (!Array.isArray(res?.sleeping)) return null;
+  return res.sleeping.map(item => ({
+    role: item.role,
+    session: item.session,
+    profile: item.profile ?? null,
+    parent: item.parent ?? null,
+    sleptAt: item.sleptAt ?? null,
+    runner: item.runner ?? null,
+    model: item.model ?? null,
+    wakeable: item.wakeable ?? null,
+    blockMessage: item.wakeBlock?.message ?? null,
+    waitingQuestions: item.waitingQuestions ?? null,
+  }));
+}
+
+// listSessions·readProcesses·loadSleeping은 동기 값이나 Promise를 돌려줄 수 있다.
+// 모두 동기면 응답 객체를, 하나라도 Promise면 셋을 병렬로 기다리는 Promise를 돌려준다.
 export function createDashboardRolesReader(home, {
   readEntries = () => readLedgerIncremental(home),
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
@@ -60,22 +99,23 @@ export function createDashboardRolesReader(home, {
 } = {}) {
   let base = null;
   let scan = null;
-  const hierarchyCache = {path: null, mtimeMs: -1, size: -1, map: null};
+  const hierarchyCache = {signature: null, map: null};
   const stats = {full: 0, scanned: 0};
 
   function sync() {
-    const full = (identity, rowid) => {
+    const full = (identity, rowid, print = null) => {
       stats.full++;
-      return {next: {identity, rowid, fullAt: now(), entries: readEntries()}, reset: true};
+      return {next: {identity, rowid, print, entries: readEntries()}, reset: true};
     };
     if (storageMode(home) === 'none') return full('none', 0);
     return storageSnapshot(home, db => {
       const identity = databaseIdentity(home);
       const rowid = db.prepare('SELECT max(rowid) AS v FROM events').get().v ?? 0;
-      const age = base ? now() - base.fullAt : 0;
+      const print = ledgerPrint(db, rowid);
+      const rewritten = base && rowid === base.rowid && !samePrint(print, base.print);
       let out;
-      if (!base || base.identity !== identity || rowid < base.rowid || age < 0 || age >= DERIVED_MAX_AGE_MS) {
-        out = full(identity, rowid);
+      if (!base || base.identity !== identity || rowid < base.rowid || rewritten) {
+        out = full(identity, rowid, print);
       } else if (rowid === base.rowid) {
         out = {next: base, reset: false};
       } else {
@@ -83,7 +123,9 @@ export function createDashboardRolesReader(home, {
         for (const row of db.prepare('SELECT stream FROM events WHERE rowid>?').iterate(base.rowid)) {
           if (LEDGER_STREAMS.has(row.stream)) touched = true;
         }
-        out = {next: {...base, rowid}, reset: false};
+        // 원장 흐름 사건이 안 붙었는데 머리 줄이 바뀌었으면 제자리 덮어쓰기다: 원장 판독기가 어긋남을 확인하게 읽는다.
+        if (print.heads !== base.print?.heads) touched = true;
+        out = {next: {...base, rowid, print}, reset: false};
         if (touched) out.next.entries = readEntries();
       }
       if (databaseIdentity(home) !== identity) throw new Error('조회 중 저장소 파일 교체: 다시 읽어야 합니다');
@@ -91,51 +133,36 @@ export function createDashboardRolesReader(home, {
     });
   }
 
+  // 원장 배열에 이어 붙은 줄만 훑는다. 이어 붙은 것이 아니면(교체·복구·전체 읽기) 처음부터 다시 훑는다.
   function advance(entries, reset) {
-    if (reset || !scan || entries.length < scan.index) {
-      scan = {index: 0, starts: new Map(), hierarchyPath: null};
+    const appended = !reset && scan && entries.length >= scan.index
+      && (!scan.index || entries[scan.index - 1] === scan.last);
+    if (!appended) {
+      scan = {index: 0, last: undefined, corrupt: false, starts: new Map(), hierarchyPath: null};
     }
     for (let i = scan.index; i < entries.length; i++) {
       stats.scanned++;
       const e = entries[i];
-      if (!e || typeof e !== 'object') continue;
+      // 손상 판정은 도메인 조회와 같은 기준(ledger-domains.mjs legacyCorrupt): 종류(kind) 없는 줄·broken 줄.
+      if (legacyCorrupt([e])) {
+        scan.corrupt = true;
+        continue;
+      }
       if (e.kind === 'start' && typeof e.session === 'string' && e.session) {
         scan.starts.set(e.session, e);
-      } else if (e.kind === 'hierarchy' && typeof e.path === 'string' && e.path) {
+      } else if (e.kind === 'hierarchy-loaded' && typeof e.path === 'string' && e.path) {
         scan.hierarchyPath = e.path;
       }
     }
     scan.index = entries.length;
+    scan.last = entries.at(-1);
     return scan;
   }
 
-  function read() {
-    const {next, reset} = sync();
-    base = next;
-    if (base.entries.some(e => e?.broken) || legacyCorrupt(base.entries)) {
-      const error = new Error('원장 손상 줄이 있어 역할 목록을 확인할 수 없습니다');
-      error.status = 503;
-      throw error;
-    }
-    const state = advance(base.entries, reset);
-    const hierarchy = readHierarchyCached(hierarchyCache, state.hierarchyPath);
-
-    let sessions = null;
-    let sessionsOk = true;
-    try {
-      sessions = listSessions();
-    } catch {
-      sessionsOk = false;
-    }
-
-    let procs = null;
-    if (typeof readProcesses === 'function') {
-      try {
-        procs = readProcesses();
-      } catch {
-        procs = null;
-      }
-    }
+  function assemble(state, hierarchy, sessionsResult, procsResult, sleepingResult) {
+    const sessionsOk = sessionsResult.ok;
+    const sessions = sessionsResult.value;
+    const procs = procsResult.ok ? procsResult.value : null;
     const procBySession = new Map();
     if (procs?.ok && Array.isArray(procs.sessions)) {
       for (const s of procs.sessions) {
@@ -146,10 +173,12 @@ export function createDashboardRolesReader(home, {
     let live = null;
     if (sessionsOk && Array.isArray(sessions)) {
       live = sessions
-        .filter(item => item && item.alive !== false && typeof item.session === 'string' && item.session.startsWith(SESSION_PREFIX))
+        .filter(item => item && item.alive !== false && typeof item.session === 'string'
+          && item.session.startsWith(SESSION_PREFIX))
         .map(item => {
           const start = state.starts.get(item.session) ?? null;
-          const role = (typeof start?.role === 'string' && start.role) ? start.role : item.session.slice(SESSION_PREFIX.length);
+          const role = (typeof start?.role === 'string' && start.role)
+            ? start.role : item.session.slice(SESSION_PREFIX.length);
           const {harness, model, effort} = identityOfStart(start);
           const recordedPid = start?.panePid != null ? String(start.panePid) : null;
           const livePid = item.pid != null ? String(item.pid) : null;
@@ -176,23 +205,9 @@ export function createDashboardRolesReader(home, {
     }
 
     let sleeping = null;
-    if (typeof loadSleeping === 'function') {
+    if (sleepingResult.ok) {
       try {
-        const res = loadSleeping();
-        if (Array.isArray(res?.sleeping)) {
-          sleeping = res.sleeping.map(item => ({
-            role: item.role,
-            session: item.session,
-            profile: item.profile ?? null,
-            parent: item.parent ?? null,
-            sleptAt: item.sleptAt ?? null,
-            runner: item.runner ?? null,
-            model: item.model ?? null,
-            wakeable: item.wakeable ?? null,
-            blockMessage: item.wakeBlock?.message ?? null,
-            waitingQuestions: item.waitingQuestions ?? null,
-          }));
-        }
+        sleeping = sleepingRows(sleepingResult.value);
       } catch {
         sleeping = null;
       }
@@ -211,6 +226,45 @@ export function createDashboardRolesReader(home, {
       live,
       sleeping,
     };
+  }
+
+  // 호출 하나를 시작만 한다. 동기 던짐은 실패 값, Promise면 그대로 둔다(아래에서 병렬로 기다린다).
+  const start = fn => {
+    if (typeof fn !== 'function') return {ok: false, value: null};
+    try {
+      const value = fn();
+      return isThenable(value) ? value : {ok: true, value};
+    } catch {
+      return {ok: false, value: null};
+    }
+  };
+  const settle = pending => (isThenable(pending)
+    ? Promise.resolve(pending).then(value => ({ok: true, value}), () => ({ok: false, value: null}))
+    : pending);
+
+  function read() {
+    let state;
+    try {
+      const {next, reset} = sync();
+      base = next;
+      state = advance(base.entries, reset);
+    } catch (error) {
+      base = null;
+      scan = null;
+      throw error;
+    }
+    // 손상 줄은 다음 전체 읽기 전까지 기억한다(변화 없는 재조회도 503). OS 조회보다 먼저 판정한다.
+    if (state.corrupt) {
+      const error = new Error('원장 손상 줄이 있어 역할 목록을 확인할 수 없습니다');
+      error.status = 503;
+      throw error;
+    }
+    const hierarchy = readHierarchyCached(hierarchyCache, state.hierarchyPath);
+
+    // 셋 다 먼저 시작해 놓고 기다린다(직렬 대기 금지).
+    const pending = [start(listSessions), start(readProcesses), start(loadSleeping)];
+    if (!pending.some(isThenable)) return assemble(state, hierarchy, ...pending);
+    return Promise.all(pending.map(settle)).then(results => assemble(state, hierarchy, ...results));
   }
 
   return Object.assign(read, {stats});

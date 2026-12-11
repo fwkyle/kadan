@@ -8,14 +8,15 @@ import { watchProcessName } from "../watch-system.mjs";
 import { defaultProfilePath } from "../watch-profile.mjs";
 import { CardStore } from "../card-store.mjs";
 import { buildCardCenter } from "../card-center.mjs";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { floor } from "../floor.mjs";
 import { ledgerHome, ledgerPath, readLedger, readMailBody } from "../ledger.mjs";
 import { buildWallSnapshot, createWallServer, withWaitSnapshots } from "../wall.mjs";
 import { collectResources } from "../watch-resource.mjs";
 import { collectProcesses, createProcessCache, exceededSignals, processThresholds } from "../process-watch.mjs";
-import { currentSocket, tmux } from "../floor-tmux.mjs";
+import { currentSocket, tmux, tmuxClientEnv, tmuxConfPath } from "../floor-tmux.mjs";
+import { assertNotLiveFloor } from "../live-floor-guard.mjs";
 import { serverState } from "../server-restore.mjs";
 import { readSettings } from "../runner-settings.mjs";
 import { recentSends, die } from "../cli-basics.mjs";
@@ -137,6 +138,66 @@ function processSnapshot() {
   return result.ok ? { ...result, thresholds, exceeded: exceededSignals(result, thresholds) } : result;
 }
 
+// 역할 창구(/api/dashboard/roles)의 OS 조회는 비동기로 병렬 실행한다: 동기 spawnSync가 이벤트 루프를 막아
+// 같은 서버의 잠재움 목록 요청까지 2초 제한을 넘겼다(2026-12-11, 38역할 2.57초). 해석은 기존 동기 함수에 결과만 넘긴다.
+// execFile 결과를 spawnSync 결과 모양으로 맞춘다: 시간 초과·실행 실패는 status null(serverState가 모름으로 읽는다).
+function runAsync(cmd, args, options = {}) {
+  return new Promise(resolve => {
+    execFile(cmd, args, {encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 * 1024, ...options},
+      (error, stdout, stderr) => {
+        if (!error) return resolve({status: 0, stdout, stderr});
+        if (typeof error.code === "number" && !error.signal) return resolve({status: error.code, stdout, stderr});
+        resolve({status: null, stdout, stderr, error, signal: error.signal ?? null});
+      });
+  });
+}
+
+// floor-tmux.mjs tmux()와 같은 규칙: 운영 바닥 보호 확인, -u -L 소켓, 설정 파일, 창 선택 값을 뺀 환경, 5초 제한.
+function tmuxAsync(args) {
+  assertNotLiveFloor();
+  const conf = tmuxConfPath();
+  const prefixArgs = fs.existsSync(conf) ? ["-f", conf] : [];
+  return runAsync("tmux", ["-u", "-L", currentSocket(), ...prefixArgs, ...args], {env: tmuxClientEnv()});
+}
+
+// strict-sessions.mjs strictSessions의 비동기판. 목록 형식은 floor.list가 고르는 인자를 먼저 받아 적어 그대로 쓴다.
+async function strictSessionsAsync() {
+  let args = null;
+  try { floor.list({strict: true, run: given => { args = given; return {status: 1}; }}); } catch { /* 인자만 받는다 */ }
+  if (!args) throw new Error("tmux 세션 목록 인자를 만들지 못함");
+  const result = await tmuxAsync(args);
+  try { return floor.list({strict: true, run: () => result}); }
+  catch (error) { if (serverState(result) === "missing") return []; throw error; }
+}
+
+// process-watch.mjs collectProcesses와 같은 두 명령을 병렬로 돌리고, 해석은 collectProcesses에 결과만 넘겨 맡긴다.
+async function collectProcessesAsync() {
+  const socket = currentSocket();
+  const [panes, ps] = await Promise.all([
+    runAsync("tmux", ["-u", "-L", socket, "list-panes", "-a", "-F", "#{pid} #{session_name} #{pane_pid}"]),
+    runAsync("ps", ["-axo", "pid=,ppid=,rss=,etime=,comm="]),
+  ]);
+  return collectProcesses(cmd => (cmd === "tmux" ? panes : ps), {socket});
+}
+
+// createProcessCache의 비동기판: 15초 재사용(실패도 그 동안 재사용), 동시 요청은 진행 중인 한 번을 같이 기다린다.
+function createAsyncProcessCache(collect, {ttlMs = 15_000, now = Date.now} = {}) {
+  let at = -Infinity, value = null, inflight = null;
+  return () => {
+    if (inflight) return inflight;
+    if (now() - at < ttlMs) return value;
+    at = now();
+    inflight = Promise.resolve()
+      .then(collect)
+      .catch(error => ({ok: false, reason: error.message}))
+      .then(result => { value = result;inflight = null;return result; });
+    return inflight;
+  };
+}
+const cachedProcessesAsync = createAsyncProcessCache(collectProcessesAsync);
+const rolesSessions = () => (floor.name === "tmux" ? strictSessionsAsync() : strictSessions());
+const rolesProcesses = () => (floor.name === "tmux" ? cachedProcessesAsync() : processSnapshot());
+
 // 세션 목록 조회가 실패했을 때만 부른다(추가 tmux 호출 1번). 판정은 up --auto의 서버 손실 판정과 같은 함수(serverState)다:
 // "no server running"·소켓 파일 없음만 '없음'이고, 그 밖의 실패·시간 초과는 모름이다. tmux가 아닌 바닥은 판정하지 않는다.
 function tmuxServerMissing() {
@@ -251,9 +312,11 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
   const readWorks = () => dashboardStores(home).works.readRows();
   const loadSleeping = createDashboardSleepingReader(home, {now,
     listSessions: listSessions === defaultSessions ? strictSessions : listSessions});
+  // 역할 창구: 기본 세션 조회면 세션 목록·프로세스를 비동기 병렬로 읽는다(시험이 넘긴 listSessions는 그대로).
+  const defaultOs = listSessions === defaultSessions;
   const loadRoles = createDashboardRolesReader(home, {now,
-    listSessions: listSessions === defaultSessions ? strictSessions : listSessions,
-    readProcesses: processSnapshot,
+    listSessions: defaultOs ? rolesSessions : listSessions,
+    readProcesses: defaultOs ? rolesProcesses : processSnapshot,
     loadSleeping});
   return {readCards, readWorks, treeInputs,
     loadSummary: createDashboardSummaryReader(home, {runtime, listSessions, now, readCards, readWorks, treeInputs}),
