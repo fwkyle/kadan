@@ -10,7 +10,8 @@ import { ATTACH_NOTE, GROUPS, HIDDEN_COMMANDS, SHORT_LIST, coverageProblems, dis
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const cliPath = path.join(root, "src", "cli.mjs");
-const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
+const readme = fs.readFileSync(path.join(root, "README.ko.md"), "utf8");
+const readmeEn = fs.readFileSync(path.join(root, "README.md"), "utf8");
 const commandsDoc = fs.readFileSync(path.join(root, "docs", "commands.md"), "utf8");
 const keys = Object.keys(COMMANDS);
 const nameOf = row => row.replace(/^kadan /, "").split(/\s/)[0];
@@ -41,6 +42,38 @@ test("README의 표와 5분 시작 블록에 적힌 kadan 명령은 모두 COMMA
   for (const line of lines) for (const m of line.matchAll(/kadan ([a-z][a-z-]*)/g)) found.add(m[1]);
   assert.ok(found.size >= 9);
   for (const name of found) assert.ok(keys.includes(name), `README의 죽은 명령: kadan ${name}`);
+});
+
+test("영문 README의 코드 표기 안 kadan 명령은 모두 COMMANDS나 옛 이름에 있고, 핵심 명령이 빠지지 않는다", () => {
+  const known = new Set([...keys, ...Object.keys(LEGACY_ALIASES)]);
+  const used = new Set();
+  for (const code of readmeEn.matchAll(/`([^`\n]*kadan [a-z][^`\n]*)`/g)) {
+    for (const m of code[1].matchAll(/kadan ([a-z][a-z-]*)/g)) used.add(m[1]);
+  }
+  for (const block of readmeEn.matchAll(/```[a-z]*\n([\s\S]*?)```/g)) {
+    for (const m of block[1].matchAll(/^kadan ([a-z][a-z-]*)/gm)) used.add(m[1]);
+  }
+  for (const name of ["init", "runners", "up", "doctor", "attach", "promote", "adopt", "status", "mail", "stop", "sleep", "wake", "work"])
+    assert.ok(used.has(name), `영문 README에 kadan ${name} 없음`);
+  for (const name of used) assert.ok(known.has(name), `영문 README의 죽은 명령: kadan ${name}`);
+});
+
+test("영문 README의 5분 시작 블록이 init, runners init, up, doctor 순서이고 한국어 판과 같은 순서를 지킨다", () => {
+  const block = readmeEn.slice(readmeEn.indexOf("## Quick start"), readmeEn.indexOf("## Drive roles by hand"));
+  const order = ["kadan init", "kadan runners init --reason", "kadan up", "kadan doctor"];
+  const at = order.map(piece => block.indexOf(piece));
+  assert.ok(at.every(i => i >= 0), at.join());
+  assert.deepEqual([...at].sort((a, b) => a - b), at);
+});
+
+test("영문 README의 필수 구성: 3요소 제목, 역할 예시, 한국어 출력 안내, 하단 Advanced", () => {
+  for (const text of ["### 1. Lite flow", "### 2. `kadan promote`", "### 3. Design bets", "`supervisor`", "`worker`", "`reviewer`",
+    "Language note", "## Advanced", "KADAN_HERDR_SOCKET"])
+    assert.ok(readmeEn.includes(text), `영문 README에 "${text}" 없음`);
+  // 5계층 설명과 내부 환경변수는 첫 화면(What you get)보다 아래에 있다.
+  assert.ok(readmeEn.indexOf("## Advanced") > readmeEn.indexOf("### 3. Design bets"));
+  assert.ok(readmeEn.indexOf("KADAN_HERDR_SOCKET") > readmeEn.indexOf("## Advanced"));
+  for (const bad of ["/" + "Users/", "docs/" + "daily/"]) assert.ok(!readmeEn.includes(bad), `영문 README에 공개 금지 문자열 ${bad}`);
 });
 
 test("짧은 목록 9개의 명령과 문구가 README에 그대로 있다", () => {

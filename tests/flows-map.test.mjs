@@ -55,6 +55,7 @@ test('기억 유지 재시작 줄에 화면 진입점(다시 띄우기 버튼)�
 
 test('흐름 지도가 문서 입구와 감독 지침에서 이어진다', () => {
   assert.match(read('README.md'), /\(docs\/flows\.md\)/);
+  assert.match(read('README.ko.md'), /\(docs\/flows\.md\)/);
   assert.match(read('docs/README.md'), /\(flows\.md\)/);
   assert.match(read('src/role-instructions.mjs'), /docs\/flows\.md/);
 });

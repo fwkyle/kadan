@@ -1,119 +1,134 @@
-# 카단 설치 — AI 에이전트용 절차
+# Installing Kadan: steps for AI agents
 
-> **For AI agents (Claude Code, Codex, …):** the user pointed you here to install kadan. Read this whole file (do not summarize it), then follow steps 0–6 in order.
+> **For AI agents (Claude Code, Codex, …):** the user pointed you here to install Kadan. Read this whole file (do not summarize it), then follow steps 0 to 6 in order.
 > Needs Node.js 24+, tmux 3.x and one AI CLI (`claude` or `codex`). Never run sudo or enable login autostart unprompted, and never ask for or write down tokens or keys.
-> The steps are in Korean; report to the user in the language they use, in 5 lines or fewer.
+> The steps are written in English. Some of Kadan's command output is still Korean, so the exact Korean strings you will see are quoted below. Report to the user in the language they use, in 5 lines or fewer.
 
 ## Why
 
-처음 쓰는 사람은 "카단 깔아 줘"를 AI에게 맡긴다. AI가 긴 README를 요약하며 읽다가 대시보드 화면 빌드를 빠뜨리면
-주소가 503을 내는데도 설치가 끝난 것처럼 보인다. 그래서 AI가 처음부터 끝까지 그대로 따르는 한 장을 따로 둔다.
-사람이 직접 설치할 때는 [README](../README.md)의 '설치'를 보면 된다.
+People hand "install Kadan" to an AI. If the AI skims a long README and skips the dashboard build, the dashboard address returns 503 while the install looks finished. This page is a single sequence the AI follows from start to finish.
+A person installing by hand can use the "Install" section of the [README](../README.md).
 
-## 읽는 법
+## How to read this
 
-- 사용자가 이 문서 주소를 주고 "카단을 설치해 줘"라고 했다면 아래를 순서대로 따른다.
-- 원문 전체를 읽는다. 요약 도구로 읽지 않는다.
-- 사용자에게 물어야 하는 곳은 **묻기**로 표시했다. 나머지는 묻지 않고 진행한다.
-- 각 단계 끝의 **성공하면**이 보이지 않으면 다음 단계로 넘어가지 않는다.
+- If the user gave you this address and asked you to install Kadan, follow the steps below in order.
+- Read the whole original text. Do not read it through a summarizer.
+- Places where you must ask the user are marked **Ask**. Everywhere else, proceed without asking.
+- Do not move to the next step until the **Success looks like** line of the current step is visible.
 
-## 0. 하지 않는 것
+## Korean strings you will see
 
-- `sudo`, 시스템 설정 변경, 로그인 자동 시작(`kadan autostart install`)은 사용자가 따로 요청하기 전에 하지 않는다.
-- 실제 AI 모델을 호출하는 시험을 돌리지 않는다.
-- 이미 `~/.kadan`이 있으면 지우거나 덮지 않는다. `kadan init`도 돌리지 않고 4단계의 `kadan doctor`만 돌려 결과를 사용자에게 알린다.
-- 비밀값(토큰·키)을 묻거나 대화에 적지 않는다. 디스코드 연결처럼 비밀이 필요한 선택 기능은 6단계에서 "나중에 사람이 직접 한다"고만 안내한다.
+The CLI is not translated yet. These strings appear in real output and mean the following:
 
-## 1. 확인
+| Output | Meaning |
+|---|---|
+| `정상` | OK |
+| `해당 없음` | Not applicable (an optional feature that is not installed, which is fine) |
+| `주의` | Warning (tell the user, but it is not an install failure) |
+| `막힘` | Blocked |
+| `확인 불가` | Could not be checked (the lookup itself failed) |
+| `풀려면:` | "To fix:" followed by the command to run |
+| `비서` | The secretary role, the default AI session |
+| `대시보드` | The dashboard |
+| `창 열림(manual)` | "Window: manual", meaning no window was opened for you |
+
+## 0. What not to do
+
+- Do not run `sudo`, change system settings, or enable login autostart (`kadan autostart install`) before the user separately asks for it.
+- Do not run tests that call a real AI model.
+- If `~/.kadan` already exists, do not delete or overwrite it. Do not run `kadan init` either. Run only `kadan doctor` in step 4 and tell the user the result.
+- Do not ask for secrets (tokens, keys) or write them into the conversation. For optional features that need a secret, such as the Discord connection, only say in step 6 that a person can set them up later by hand.
+
+## 1. Check
 
 ```bash
-node -v              # v24 이상
+node -v              # v24 or newer
 tmux -V              # tmux 3.x
-which claude codex   # 둘 중 하나는 있어야 비서를 띄울 수 있다
+which claude codex   # at least one must exist to start the secretary
 ```
 
-없는 것이 있으면 설치 방법만 알려 주고 멈춘다. 예: `brew install tmux`, `nvm install 24`.
+If anything is missing, only tell the user how to install it and stop. Examples: `brew install tmux`, `nvm install 24`.
 
-**성공하면:** Node 24 이상, tmux 3.x, `claude` 또는 `codex` 경로가 출력된다. 둘 중 하나의 경로가 나오면 통과한다. 종료 코드만으로 판단하지 않는다.
+**Success looks like:** Node 24 or newer, tmux 3.x, and a path for `claude` or `codex` are printed. One of the two paths is enough. Do not judge by the exit code alone.
 
-## 2. 설치
+## 2. Install
 
 ```bash
-git clone https://github.com/fwkyle/kadan.git ~/Dev/kadan   # 묻기: 놓을 위치
+git clone https://github.com/fwkyle/kadan.git ~/Dev/kadan   # Ask: where to put it
 cd ~/Dev/kadan
-npm --prefix gui ci    # 대시보드 화면 빌드에 필요한 패키지
-npm run build:gui      # 대시보드 화면 빌드. 빠뜨리면 대시보드 주소가 503이 된다
-npm link               # 묻기: 컴퓨터 전체 npm 설정을 바꾸므로 사용자에게 알린 뒤 한다
+npm --prefix gui ci    # packages needed to build the dashboard
+npm run build:gui      # build the dashboard. If you skip this, the dashboard address returns 503
+npm link               # Ask: this changes the machine-wide npm setup, so tell the user first
 kadan --help
 ```
 
-`npm link`가 싫다는 사용자에게는 `node ~/Dev/kadan/src/cli.mjs <명령>`으로 같은 명령을 쓴다고 알린다.
-이 문서의 `kadan <명령>`을 모두 그렇게 바꿔 실행한다.
-위치를 바꿨다면 위의 `cd`와 대체 실행 경로도 같은 위치로 바꾼다.
+For a user who does not want `npm link`, run the same commands as `node ~/Dev/kadan/src/cli.mjs <command>`.
+Replace every `kadan <command>` in this file that way.
+If you chose another location, change the `cd` above and the fallback path to the same place.
 
-**성공하면:** `kadan --help`가 짧은 명령 목록(9줄)을 출력한다. `npm run build:gui`가 오류 없이 끝난다.
+**Success looks like:** `kadan --help` prints the short command list (9 lines). `npm run build:gui` finishes without errors.
 
-## 3. 처음 설정
+## 3. First-time setup
 
 ```bash
-kadan init                                              # 환경 확인 · 스킬 연결 · 비서 실행기 선택
-kadan runners init --reason "처음 시작용 기본 프리셋"       # 역할별 실행기 기본 틀
-kadan up                                                # 비서와 대시보드를 띄운다
+kadan init                                              # check the environment, link skills, choose the secretary runner
+kadan runners init --reason "starter preset"            # default runner per role
+kadan up                                                # start the secretary and the dashboard
 ```
 
-- `kadan init`은 `codex`와 `claude`가 둘 다 있으면 `codex`를 비서로 고른다. 사용자가 다른 쪽을 원하면 `kadan init --runner claude` 또는 `--runner codex`로 다시 한다.
-- Codex는 읽을 수 있는 모델 목록이 있을 때 작업자·감독 기본값을 채운다. 모델 목록이 없거나 Claude만 있으면 역할 값이 비어 있을 수 있다. 실행 결과의 안내를 사용자에게 전하고 모델을 임의로 고르지 않는다. 검수자 역할은 늘 비어 있다. 비어 있는 역할은 나중에 [실행 모델 설정](runner-settings.md)대로 채운다.
-- macOS에서 `kadan up`은 기본 설정(`none`)이면 창을 자동으로 열지 않는다. `kadan attach 비서`도 같아서 `창 열림(manual)` 한 줄만 나온다. 사람이 터미널에서 `kadan up`이 출력한 `tmux -L kadan attach -t kadan-비서`로 비서에 붙는다. 소켓 이름을 바꿨다면(`KADAN_SOCKET`) 출력된 값을 쓴다. macOS에서 로티 창을 쓰려면 `kadan window set rottie --rottie-bin <절대경로>`로 설정한다([명령어 사전](commands.md)). Linux에서는 창을 자동으로 열지 않으므로 출력된 tmux 명령으로 붙는다. 막히면 4단계로 간다.
+- If both `codex` and `claude` exist, `kadan init` picks `codex` for the secretary. If the user wants the other one, redo it with `kadan init --runner claude` or `--runner codex`.
+- With Codex, when a readable model list exists, worker and supervisor defaults are filled in. If there is no model list, or only Claude is installed, some role values may stay empty. Pass the message from the command output to the user and do not pick a model on your own. The reviewer role is always empty. Fill empty roles later as described in [runner settings](runner-settings.md).
+- On macOS, with the default window setting (`none`), `kadan up` does not open a window by itself. `kadan attach 비서` behaves the same and prints only a `창 열림(manual)` line. The person attaches to the secretary from a terminal with the command `kadan up` printed: `tmux -L kadan attach -t kadan-비서`. If the socket name was changed (`KADAN_SOCKET`), use the printed value. To use the Rottie window app on macOS, set it with `kadan window set rottie --rottie-bin <absolute path>` ([command reference](commands.md)). On Linux no window is opened automatically either, so attach with the printed tmux command. If something is blocked, go to step 4.
 
-**성공하면:** `kadan up`이 `대시보드: http://127.0.0.1:8790` 같은 주소를 출력한다.
+**Success looks like:** `kadan up` prints an address such as `대시보드: http://127.0.0.1:8790`.
 
-## 4. 확인
+## 4. Verify
 
 ```bash
 kadan doctor
 ```
 
-- 읽기 전용 점검이다. 막힌 곳이 있으면 그 줄의 `풀려면:` 명령을 보여 준다.
-- 막힘이 있으면 **풀려면 한 줄만** 사용자에게 알리고, 사용자가 확인한 뒤에 실행한다. 한 번 풀고 `kadan doctor`를 다시 돌려 본다.
-- 원인을 모르는 실패는 다시 시도하지 않고 멈춰서 상태를 그대로 알린다.
-- 상태는 다섯 가지다: `정상`, `해당 없음`(안 깐 선택 기능이라 정상), `주의`(알리되 설치 실패로 보지 않는다), `막힘`, `확인 불가`(조회하지 못함).
-- `확인 불가`가 있으면 확인하지 못한 항목을 사용자에게 알리고 설치 확인을 보류한다. 종료 코드 0만으로 성공을 단정하지 않는다(`확인 불가`는 종료 코드에 잡히지 않는다).
+- It is a read-only check. For anything blocked it shows a `풀려면:` line with the fix command.
+- If something is blocked (`막힘`), tell the user **only that one `풀려면:` line**, and run it after the user confirms. After fixing it once, run `kadan doctor` again.
+- If a failure has an unknown cause, do not retry. Stop and report the state as it is.
+- There are five states: `정상` (OK), `해당 없음` (an optional feature that is not installed, which is fine), `주의` (tell the user, but do not treat it as an install failure), `막힘` (blocked), and `확인 불가` (could not be checked).
+- If there is any `확인 불가`, tell the user which items could not be checked and hold off on confirming the install. Do not assume success from exit code 0 alone (`확인 불가` is not reflected in the exit code).
 
-**성공하면:** `kadan doctor`에 `막힘`과 `확인 불가`가 모두 0개이고 종료 코드가 0이다.
+**Success looks like:** `kadan doctor` shows 0 blocked (`막힘`) and 0 undetermined (`확인 불가`), and the exit code is 0.
 
-## 5. 이 대화를 카단에 붙일지 제안 (조건부)
+## 5. Offer to move this conversation into Kadan (conditional)
 
-**설치 말고도 이 대화에 이어갈 일이 있을 때만** 한다. 없으면 건너뛰고 6단계로 간다.
+Do this **only if there is work to continue in this conversation besides the install.** If there is none, skip it and go to step 6.
 
-묻기 전에 효과부터 말한다.
+Before asking, state the effects.
 
-- 지금 대화를 복제해서 새 감독으로 연다.
-- 지금 권한이 그대로 이어진다.
-- 새 감독이 인수를 확인하면 원래 Rottie 탭이 닫힐 수 있다.
-- 감독에게 맡길 목표와 범위를 정해야 한다.
-- 컴퓨터와 tmux·AI 프로세스가 켜져 있어야 이어진다.
+- The current conversation is cloned and opened as a new supervisor.
+- Current permissions carry over as they are.
+- When the new supervisor confirms the takeover, the original Rottie tab may close.
+- You need to decide the goal and scope to hand to the supervisor.
+- The computer and the tmux and AI processes must stay on for it to continue.
 
-**묻기:** "지금 하던 대화를 카단 감독으로 옮길 수 있습니다(위 효과). 옮길까요?" 자동으로 실행하지 않는다.
+**Ask:** "I can move the conversation you are in now to a Kadan supervisor (effects above). Should I?" Never run it automatically.
 
-- 아니오 → 6단계로.
-- 예 → 이 대화를 시작한 폴더에서 **카단으로 승격**(`kadan promote`, 옛 이름 `kadan adopt`)를 한다.
-  - Claude Code: `kadan promote <저장소>-감독 --model <지금 모델>`
-  - Codex: `kadan promote <저장소>-감독 --model <지금 모델> --resume <대화ID> --harness codex` (Codex 대화 ID는 자동으로 읽지 못하므로 사용자에게 받는다)
-- 역할 이름은 `<저장소>-<역할>` 모양으로 짓는다.
-- 옮긴 뒤 이 대화는 더 지시하지 않는다. 진행은 대시보드나 `kadan attach <저장소>-감독`으로 본다.
+- No → go to step 6.
+- Yes → from the folder where this conversation started, run **promote to Kadan** (`kadan promote`, old name `kadan adopt`).
+  - Claude Code: `kadan promote <repo>-supervisor --model <current model>`
+  - Codex: `kadan promote <repo>-supervisor --model <current model> --resume <conversation ID> --harness codex` (Codex conversation IDs cannot be read automatically, so get it from the user)
+- Name roles in the shape `<repo>-<role>`.
+- After the move, give this conversation no more instructions. Follow progress on the dashboard or with `kadan attach <repo>-supervisor`.
 
-상세한 규칙은 [인수 절차](adopt.md)를 따른다.
+Follow the detailed rules in the [promote guide](adopt.md).
 
-**성공하면:** `kadan promote status <인수ID>`에 새 감독의 인수 확인이 보인다.
+**Success looks like:** `kadan promote status <promotion ID>` shows the new supervisor's takeover confirmation.
 
-## 6. 사용자에게 보고할 것
+## 6. What to report to the user
 
-사용자가 쓰는 언어로 5줄 이내로 보고한다.
+Report in the user's language, in 5 lines or fewer.
 
-- 설치 위치
-- 대시보드 주소
-- 비서에 붙는 법: 터미널에서 `tmux -L kadan attach -t kadan-비서`(기본 소켓일 때. `kadan up` 출력 참고). macOS에서 창을 자동으로 열려면 `kadan window`로 설정한다
-- 끄는 법: `kadan stop 비서`, `kadan stop 대시보드`
-- 막힌 것이 있었다면 무엇이었는지, 디스코드 연결처럼 사람이 나중에 직접 해야 하는 선택 기능이 있다는 것
+- Install location
+- Dashboard address
+- How to attach to the secretary: in a terminal, `tmux -L kadan attach -t kadan-비서` (with the default socket; see the `kadan up` output). To have a window opened automatically on macOS, configure it with `kadan window`
+- How to stop it: `kadan stop 비서`, `kadan stop 대시보드`
+- If anything was blocked, what it was; and that optional features such as the Discord connection need a person to set them up by hand later
 
-더 알아보려면 [명령어 사전](commands.md)과 [흐름 지도](flows.md)를 보라고 안내한다.
+For more, point the user to the [command reference](commands.md) and the [flow map](flows.md).
