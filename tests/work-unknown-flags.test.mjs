@@ -185,7 +185,7 @@ test('auto-report의 --execution·--outcome·--result-file은 고정 기대값�
 test('docs·skills·src·gui·scripts에 적힌 kadan work 플래그는 모두 허용 목록에 있다', () => {
   const files = ['docs', 'skills', 'src', 'gui', 'scripts'].filter(d => fs.existsSync(path.join(root, d)))
     .flatMap(d => sources(path.join(root, d)));
-  files.push(path.join(root, 'README.md'));
+  files.push(path.join(root, 'README.md'), path.join(root, 'README.ko.md'));
   let seen = 0;
   const missing = [];
   for (const file of files) {
