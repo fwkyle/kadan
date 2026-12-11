@@ -1064,8 +1064,9 @@ export const tmuxFloor = {
   readView: capturePaneView,
   stop,
   list,
-  // 사람 입력 보호를 바닥 밖에서 한 번 확인한다(계정 전환 재시작의 끄기 직전 재확인). 최근 입력이면 던진다.
-  assertHumanIdle: session => checkHumanIdle(session, tmuxOut),
+  // 사람 입력 보호를 바닥 밖에서 한 번 확인한다(계정 전환 재시작의 끄기 직전 재확인·첫 안내 보류 재시도). 최근 입력이면 던진다.
+  // options.humanIdleMs로 받는 역할의 보호 시간을 넘긴다(안 넘기면 기본 30초).
+  assertHumanIdle: (session, options) => checkHumanIdle(session, tmuxOut, options),
   waitForChange,
   attach(session) {
     return `tmux -L ${currentSocket()} attach -t ${session}`;

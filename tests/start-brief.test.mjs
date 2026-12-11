@@ -8,7 +8,8 @@ import path from 'node:path';
 import net from 'node:net';
 import {spawn, spawnSync} from 'node:child_process';
 import {readLedger} from '../src/ledger.mjs';
-import {briefMessage, briefSkipReason, briefStartedRole, hasAgyInputLine, isAiRunnerCommand, SECRETARY_BRIEF} from '../src/start-brief.mjs';
+import {briefMessage, briefSkipReason, briefStartedRole, hasAgyInputLine, isAiRunnerCommand, SECRETARY_BRIEF,
+  sendBriefWithHoldRetry, briefRetryOptions, promoteBriefSender, BRIEF_GENERATION_CHANGED, BRIEF_GENERATION_UNKNOWN} from '../src/start-brief.mjs';
 
 const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
 
@@ -255,4 +256,175 @@ test('격리 tmux: 화면을 기다리는 동안 세션이 다른 세대로 바�
   assert.match(stderr, /첫 안내 건너뜀 — 세대가 바뀜/);
   assert.equal(w.sends().length, 0, '바뀐 세대에 안내가 들어가면 안 된다');
   assert.equal(w.tmux('has-session', '-t', '=kadan-swap').status, 0);
+});
+
+// ---- 첫 안내 '사람 최근 입력' 보류 → 보호 시간 뒤 제한 재시도 (2026-12-11) ----
+// 가짜 시계: sleep이 시계를 앞으로 민다. 실제로 기다리지 않는다.
+function clock() { let t = 0; return {now: () => t, sleep: ms => { t += ms; }, at: () => t}; }
+const held = (extra = {}) => Object.assign(new Error('전송 보류: 사람이 이 창에서 최근 입력함'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent', ...extra});
+const holdThen = (failures, receipt = {bytes: 1, mailId: 'm'}) => {
+  const calls = [];
+  return {calls, send: () => { calls.push(1); if (calls.length <= failures) throw held(); return receipt; }};
+};
+
+test('보류 재시도: 바닥 확인이 풀릴 때까지 send를 다시 부르지 않고, 풀린 뒤 1번 보낸다', () => {
+  const c = clock(), s = holdThen(1), idleCalls = [];
+  let activeUntil = 9_000; // 9초까지 사람 입력이 남아 있다
+  const floor = {assertHumanIdle: (session, options) => { idleCalls.push([session, options, c.at()]); if (c.at() < activeUntil) throw held(); }};
+  const receipt = sendBriefWithHoldRetry({send: s.send, session: 'kadan-r', floor, roleProfile: 'worker', isCurrent: () => true, now: c.now, sleep: c.sleep});
+  assert.equal(receipt.mailId, 'm');
+  assert.equal(s.calls.length, 2, '처음 1번 + 풀린 뒤 1번(기다리는 동안 send-failed를 쌓지 않는다)');
+  assert.deepEqual(idleCalls[0].slice(0, 2), ['kadan-r', {humanIdleMs: 30_000}], '받는 역할의 보호 시간(일반 30초)을 그대로 넘긴다');
+  assert.equal(idleCalls.at(-1)[2], 10_000, '2초 간격으로 확인해 풀린 첫 확인에서 보낸다');
+});
+
+test('보류 재시도: 진짜 사람 입력이 계속되면 상한(보호 시간 + 5초)까지 기다린 뒤 보류 오류 그대로 끝낸다(강제 전송 없음)', () => {
+  for (const [profile, idle] of [['worker', 30_000], ['conductor', 30_000], ['super', 120_000]]) {
+    const c = clock(), s = holdThen(99), seen = new Set();
+    const floor = {assertHumanIdle: (_s, options) => { seen.add(options.humanIdleMs); throw held(); }};
+    assert.throws(() => sendBriefWithHoldRetry({send: s.send, session: 'x', floor, roleProfile: profile, isCurrent: () => true, now: c.now, sleep: c.sleep}),
+      e => e.code === 'KADAN_HUMAN_ACTIVE' && e.delivery === 'not-sent', profile);
+    assert.equal(s.calls.length, 1, `${profile}: 처음 1번만 보낸다`);
+    assert.deepEqual([...seen], [idle], `${profile}: 보호 시간 ${idle}`);
+    assert.equal(c.at(), idle + 5_000, `${profile}: 상한까지만 기다린다`);
+  }
+});
+
+test('보류 재시도: 슈퍼감독은 2분 보호가 지나기 전에는 보내지 않는다', () => {
+  const c = clock(), s = holdThen(1);
+  const floor = {assertHumanIdle: (_s, {humanIdleMs}) => { if (c.at() < humanIdleMs) throw held(); }};
+  sendBriefWithHoldRetry({send: s.send, session: 'x', floor, roleProfile: 'super', isCurrent: () => true, now: c.now, sleep: c.sleep});
+  assert.equal(s.calls.length, 2);
+  assert.equal(c.at(), 120_000, '2분이 지난 뒤에야 다시 보냈다');
+});
+
+test('보류 재시도: 다시 보내지 않는 오류 — 본문이 붙었을 수 있음(unknown·Enter 보류)과 보류 외 코드', () => {
+  const cases = [held({delivery: 'unknown'}), held({delivery: 'unknown', enterWithheld: true}), held({enterWithheld: true}), held({delivery: undefined}),
+    ...['KADAN_HUMAN_ACTIVITY_UNKNOWN', 'KADAN_TRUST_PROMPT', 'KADAN_QUESTION_DIALOG', 'KADAN_PANE_IN_MODE', 'KADAN_PID_MISMATCH']
+      .map(code => held({code})), new Error('코드 없음')];
+  for (const error of cases) {
+    const c = clock(); let calls = 0;
+    const floor = {assertHumanIdle: () => assert.fail('기다리면 안 된다')};
+    assert.throws(() => sendBriefWithHoldRetry({send: () => { calls += 1; throw error; }, session: 'x', floor, roleProfile: 'worker',
+      isCurrent: () => true, now: c.now, sleep: c.sleep}), e => e === error, `${error.code}/${error.delivery}`);
+    assert.equal(calls, 1, `${error.code}/${error.delivery}: 다시 보내지 않는다`);
+    assert.equal(c.at(), 0);
+  }
+});
+
+test('보류 재시도: 기다리는 동안 입력 시각 미확인이면 실패 닫힘으로 바로 멈춘다', () => {
+  const c = clock(), s = holdThen(1);
+  const unknown = Object.assign(new Error('사람 입력 시각 미확인'), {code: 'KADAN_HUMAN_ACTIVITY_UNKNOWN'});
+  const floor = {assertHumanIdle: () => { throw unknown; }};
+  assert.throws(() => sendBriefWithHoldRetry({send: s.send, session: 'x', floor, roleProfile: 'worker', isCurrent: () => true, now: c.now, sleep: c.sleep}), e => e === unknown);
+  assert.equal(s.calls.length, 1);
+});
+
+test('보류 재시도: 기다리는 동안·보내기 직전 세대가 바뀌거나 확인할 수 없으면 새 세대에 보내지 않는다', () => {
+  for (const [isCurrentAt, code] of [
+    [() => false, BRIEF_GENERATION_CHANGED], [() => null, BRIEF_GENERATION_UNKNOWN], [() => { throw new Error('조회 실패'); }, BRIEF_GENERATION_UNKNOWN]]) {
+    const c = clock(), s = holdThen(1);
+    assert.throws(() => sendBriefWithHoldRetry({send: s.send, session: 'x', floor: {assertHumanIdle: () => {}}, roleProfile: 'worker',
+      isCurrent: isCurrentAt, now: c.now, sleep: c.sleep}), e => e.code === code && e.delivery === 'not-sent' && e.heldBy === 'KADAN_HUMAN_ACTIVE');
+    assert.equal(s.calls.length, 1, code);
+  }
+  // 대기 뒤 확인은 통과했지만 보내기 직전(beforeRetry 뒤) 바뀐 경우도 보내지 않는다.
+  const c = clock(), s = holdThen(1); let checks = 0;
+  assert.throws(() => sendBriefWithHoldRetry({send: s.send, session: 'x', floor: {assertHumanIdle: () => {}}, roleProfile: 'worker',
+    isCurrent: () => ++checks < 2, now: c.now, sleep: c.sleep}), e => e.code === BRIEF_GENERATION_CHANGED);
+  assert.equal(s.calls.length, 1);
+});
+
+test('보류 재시도: 사람 입력 확인이 없는 바닥(herdr·모의)은 상한을 나눈 간격으로 최대 2번 다시 보낸다', () => {
+  const c = clock(), stamps = [];
+  const always = () => { stamps.push(c.at()); throw held(); };
+  assert.throws(() => sendBriefWithHoldRetry({send: always, session: 'x', floor: {}, roleProfile: 'worker', isCurrent: () => true, now: c.now, sleep: c.sleep}),
+    e => e.code === 'KADAN_HUMAN_ACTIVE');
+  assert.deepEqual(stamps, [0, 17_500, 35_000], '처음 + 2번, 상한 35초 안');
+  const c2 = clock(), s = holdThen(1);
+  assert.equal(sendBriefWithHoldRetry({send: s.send, session: 'x', floor: {}, roleProfile: 'worker', isCurrent: () => true, now: c2.now, sleep: c2.sleep}).mailId, 'm');
+  assert.equal(s.calls.length, 2);
+});
+
+test('보류 재시도: 환경변수는 대기 상한·간격만 바꾸고 비었거나 숫자가 아니면 기본값이다', () => {
+  assert.deepEqual(briefRetryOptions({}), {retryBudgetMs: undefined, retryPollMs: undefined});
+  assert.deepEqual(briefRetryOptions({KADAN_START_BRIEF_RETRY_BUDGET_MS: '', KADAN_START_BRIEF_RETRY_POLL_MS: 'x'}), {retryBudgetMs: undefined, retryPollMs: undefined});
+  assert.deepEqual(briefRetryOptions({KADAN_START_BRIEF_RETRY_BUDGET_MS: '0', KADAN_START_BRIEF_RETRY_POLL_MS: '200'}), {retryBudgetMs: 0, retryPollMs: 200});
+  // 상한 0이면 다시 보내지 않는다(끄기).
+  const c = clock(), s = holdThen(1);
+  assert.throws(() => sendBriefWithHoldRetry({send: s.send, session: 'x', floor: {assertHumanIdle: () => {}}, roleProfile: 'worker', isCurrent: () => true,
+    now: c.now, sleep: c.sleep, retryBudgetMs: 0}), e => e.code === 'KADAN_HUMAN_ACTIVE');
+  assert.equal(s.calls.length, 1);
+});
+
+test('briefStartedRole(start 경로): 보류 → 풀린 뒤 sent, Autopilot wanted는 다시 보기 직전 재확인·onSent 1번', () => {
+  const c = clock(), base = {role: 'r', session: 'kadan-r', roleProfile: 'super', cmd: 'claude', reusing: false, sleep: c.sleep, now: c.now,
+    floor: {read: () => 'ready', assertHumanIdle: () => {}}, isCurrent: () => true, log: () => {}, warn: () => {}};
+  const messages = [], sent = [], failed = [];
+  let wantedCalls = 0;
+  const send = ({message}) => { messages.push(message); if (messages.length === 1) throw held(); return {bytes: 1, mailId: 'm2'}; };
+  const r = briefStartedRole({...base, send, autopilot: '켜짐 안내', wanted: () => ++wantedCalls === 1,
+    onSent: receipt => sent.push(receipt), onFailed: error => failed.push(error)});
+  assert.equal(r, 'sent');
+  assert.equal(wantedCalls, 2, '처음 + 다시 보내기 직전');
+  assert.match(messages[0], /켜짐 안내/);
+  assert.doesNotMatch(messages[1], /켜짐 안내/, '그 사이 이미 받았으면 다시 붙이지 않는다');
+  assert.deepEqual([sent.length, failed.length], [0, 0], '붙이지 않은 안내는 전달 기록도 하지 않는다');
+  // 계속 붙일 때는 성공 뒤 onSent 1번.
+  const c2 = clock(), sent2 = [];
+  let n = 0;
+  assert.equal(briefStartedRole({...base, now: c2.now, sleep: c2.sleep, autopilot: '켜짐 안내', wanted: () => true, onSent: x => sent2.push(x),
+    onFailed: () => assert.fail('실패 아님'), send: () => { if (++n === 1) throw held(); return {bytes: 1, mailId: 'm3'}; }}), 'sent');
+  assert.deepEqual(sent2.map(x => x.mailId), ['m3']);
+});
+
+test('briefStartedRole(start 경로): 끝까지 보류면 failed·onFailed 1번, 대기 중 세대가 바뀌면 skipped:generation-changed', () => {
+  const c = clock(), failed = [], warns = [];
+  let sends = 0;
+  const base = {role: 'r', session: 'kadan-r', roleProfile: 'worker', cmd: 'claude', reusing: false, sleep: c.sleep, now: c.now,
+    log: () => {}, warn: l => warns.push(l), autopilot: 'a', wanted: () => true, onSent: () => assert.fail('보내지 않았다'), onFailed: e => failed.push(e)};
+  assert.equal(briefStartedRole({...base, floor: {read: () => 'ready', assertHumanIdle: () => { throw held(); }}, isCurrent: () => true,
+    send: () => { sends += 1; throw held(); }}), 'failed');
+  assert.equal(sends, 1);
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].code, 'KADAN_HUMAN_ACTIVE');
+  assert.ok(warns.some(l => /첫 안내 보류\(사람 최근 입력\)/.test(l)));
+  assert.ok(warns.some(l => /첫 안내 못 보냄/.test(l)));
+  const c2 = clock(), failed2 = []; let checks = 0, sends2 = 0;
+  assert.equal(briefStartedRole({...base, now: c2.now, sleep: c2.sleep, onFailed: e => failed2.push(e),
+    floor: {read: () => 'ready', assertHumanIdle: () => {}}, isCurrent: () => ++checks === 1,
+    send: () => { sends2 += 1; throw held(); }}), 'skipped:generation-changed');
+  assert.equal(sends2, 1, '바뀐 세대에는 보내지 않는다');
+  assert.equal(failed2.length, 1);
+});
+
+test('promoteBriefSender(promote 경로): cmdStart 직후 고정한 세대에만 보류 뒤 다시 보내고, 끝까지 보류·세대 변경은 던진다', () => {
+  const starts = {'kadan-p': {kind: 'start', session: 'kadan-p', panePid: '41', rottieTerminalId: 'T1'}};
+  let pid = '41';
+  const floor = {alive: () => true, pid: () => pid, assertHumanIdle: () => {}};
+  const calls = [];
+  const make = (fail, clockSet = clock()) => promoteBriefSender({floor, lastStart: s => starts[s] ?? null, log: () => {}, warn: () => {},
+    retry: {now: clockSet.now, sleep: clockSet.sleep},
+    sendGuarded: args => { calls.push(args); if (fail(calls.length)) throw held(); return {bytes: 2, mailId: 'p1'}; }});
+  const ok = make(n => n === 1);
+  ok.pin('kadan-p');
+  assert.equal(ok.send({role: 'p', session: 'kadan-p', message: '안내', roleProfile: 'conductor'}).mailId, 'p1');
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(a => a.recordedPid === '41' && a.roleProfile === 'conductor'));
+  calls.length = 0;
+  assert.throws(() => make(() => true).send({role: 'p', session: 'kadan-p', message: '안내', roleProfile: 'conductor'}),
+    e => e.code === 'KADAN_HUMAN_ACTIVE', '끝까지 보류면 오류 그대로(성공으로 오보하지 않음)');
+  calls.length = 0;
+  const swap = make(n => { if (n === 1) { pid = '99'; return true; } return false; });
+  swap.pin('kadan-p');
+  assert.throws(() => swap.send({role: 'p', session: 'kadan-p', message: '안내', roleProfile: 'conductor'}), e => e.code === BRIEF_GENERATION_CHANGED);
+  assert.equal(calls.length, 1, '새 세대(PID 99)에는 보내지 않는다');
+  pid = '41';
+  // 로티 터미널이 바뀐 start가 원장에 새로 잡혀도 옛 세대로 본다.
+  calls.length = 0;
+  const tab = make(n => { if (n === 1) { starts['kadan-p'] = {...starts['kadan-p'], rottieTerminalId: 'T2'}; return true; } return false; });
+  starts['kadan-p'] = {kind: 'start', session: 'kadan-p', panePid: '41', rottieTerminalId: 'T1'};
+  tab.pin('kadan-p');
+  assert.throws(() => tab.send({role: 'p', session: 'kadan-p', message: '안내', roleProfile: 'conductor'}), e => e.code === BRIEF_GENERATION_CHANGED);
+  assert.equal(calls.length, 1);
 });

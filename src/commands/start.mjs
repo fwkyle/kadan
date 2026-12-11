@@ -23,10 +23,10 @@ import { tmux, currentSocket, sendTmuxTrustKey, readTrustScreen } from "../floor
 import { autoAcceptTrust } from "../trust-accept.mjs";
 import { normalizeAiCommand } from "../ai-identity.mjs";
 import { startConversationCertainty } from "../conversation-ref.mjs";
-import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
+import { die, sessionName, lastStartFor } from "../cli-basics.mjs";
 import {sessionOwner} from '../session-ownership.mjs';
 import { guardedSend } from "../cli-guarded-send.mjs";
-import { briefStartedRole } from "../start-brief.mjs";
+import { briefStartedRole, briefRetryOptions, sameGenerationCheck } from "../start-brief.mjs";
 import { autopilotState } from "../autopilot.mjs";
 import { lateMessage, receivedRoles, finishDelivery, failedResult } from "../autopilot-late.mjs";
 import { reuseOfFor } from "../role-conversation.mjs";
@@ -520,11 +520,9 @@ export function cmdStart(argv, flags) {
         result: failedResult(error), record: entry => appendLedger(entry) }),
     } : {}),
     tries: Number(env.KADAN_START_BRIEF_TRIES) || undefined, intervalMs: Number(env.KADAN_START_BRIEF_INTERVAL_MS) || undefined,
-    isCurrent: () => {
-      if (pinnedPid === null || !floor.alive(session) || String(floor.pid(session)) !== pinnedPid) return false;
-      const latest = lastStartFor(session);
-      return String(recordedPid(latest)) === pinnedPid && (pinnedTerminal === null || latest?.rottieTerminalId === pinnedTerminal);
-    },
+    // 사람 최근 입력 보류면 보호 시간 뒤 같은 세대에만 제한 재시도한다(start-brief.mjs sendBriefWithHoldRetry).
+    ...briefRetryOptions(env),
+    isCurrent: sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal, lastStart: lastStartFor }),
     send: ({ role: to, session: target, message, roleProfile: profile }) =>
       guardedSend({ floor, session: target, role: to, message, roleProfile: profile, recordedPid: pinnedPid }),
   });
