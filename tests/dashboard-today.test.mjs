@@ -412,14 +412,20 @@ test('today §6-5 원장에 손상 줄이 있으면 503, project 0개는 그 상
     // 5767797f-4: done도 명시값과 대조한다. 기준 시각은 응답의 collectedAt에서 이 시험이 따로 계산한 KST 자정이다.
     const day = 24 * 3_600_000, shift = 9 * 3_600_000;
     const midnight = Math.floor((Date.parse(JSON.parse(none.text).collectedAt) + shift) / day) * day - shift;
-    assert.deepEqual(bodyOf(JSON.parse(none.text)), {scope: {projects: []},
-      mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null},
-        // 잠재우기 PR-2: 칸 하나가 더해졌다(P3). 기존 칸의 기대값은 그대로다.
+    assert.deepEqual(bodyOf(JSON.parse(none.text)), {
+      scope: {mode: 'projects', projects: []},
+      repos: [],
+      system: null,
+      mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: 0},
+        // 잠재우기 PR-2 + 1단계 확장: 새 칸이 더해졌다. 기존 칸의 기대값은 그대로다.
         sleepingQuestions: {count: 0, items: []}},
-      attention: {alerts: {count: 0}, stuck: {count: 0}}, open: {count: 0, items: []}, paused: {count: 0},
+      attention: {alerts: {count: 0, items: []}, stuck: {count: 0, items: []}},
+      open: {count: 0, items: []},
+      paused: {count: 0, items: []},
       done: {timeZone: 'Asia/Seoul',
         today: {since: new Date(midnight).toISOString(), count: 0, items: []},
-        previous: {since: new Date(midnight - day).toISOString(), count: 0, items: []}}});
+        previous: {since: new Date(midnight - day).toISOString(), count: 0, items: []}},
+    });
     const before = sessionCalls;
     await server.call('/api/dashboard/today');
     assert.equal(sessionCalls, before, 'project 0개는 세션 목록도 읽지 않는다');
@@ -485,13 +491,14 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
   try {
     const response = await server.call(pathOf(repo)), body = JSON.parse(response.text);
     assert.equal(response.status, 200);
-    assert.deepEqual(Object.keys(body), ['collectedAt', 'scope', 'mine', 'attention', 'open', 'paused', 'done']);
+    assert.deepEqual(Object.keys(body),
+      ['collectedAt', 'scope', 'system', 'repos', 'mine', 'attention', 'open', 'paused', 'done']);
     assert.match(body.collectedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
     const byKey = Object.fromEntries(body.open.items.map(item => [item.key, item]));
     assert.deepEqual(body.open.items.map(item => item.key), ['demo/work-empty', 'demo/work-search', 'demo/work-login']);
     const item = byKey[login];
     assert.deepEqual(Object.keys(item),
-      ['key', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'next', 'waiting', 'note', 'roles']);
+      ['key', 'repo', 'title', 'state', 'owner', 'openedAt', 'round', 'stage', 'next', 'waiting', 'note', 'roles']);
     assert.deepEqual([item.round, item.stage, item.state, item.owner, item.next],
       [4, {verdict: 'pending', label: '수정 진행 중'}, 'running', SUP, '수정 완료 통지 뒤 재검수 연결']);
     assert.deepEqual([item.note.text, item.note.by], ['수정 발령, 범위는 판정표 3건', SUP]);
@@ -501,19 +508,27 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
     // 검수 통과: 1라운드라 '왜'는 싣지 않는다.
     assert.deepEqual([byKey[search].round, byKey[search].stage, byKey[search].note],
       [1, {verdict: 'pass', label: '최종 검수 통과'}, null]);
-    assert.deepEqual(byKey['demo/work-empty'], {key: 'demo/work-empty', title: '업무 work-empty', state: 'running',
-      owner: SUP, openedAt: byKey['demo/work-empty'].openedAt, round: null, stage: null, next: '', waiting: null,
-      note: null, roles: [{role: SUP, session: `kadan-${SUP}`}]});
+    assert.deepEqual(byKey['demo/work-empty'], {key: 'demo/work-empty', repo: 'demo', title: '업무 work-empty',
+      state: 'running', owner: SUP, openedAt: byKey['demo/work-empty'].openedAt, round: null, stage: null, next: '',
+      waiting: null, note: null, roles: [{role: SUP, session: `kadan-${SUP}`}]});
     assert.deepEqual(body.mine.turnWaits.items.map(wait => Object.keys(wait)), [['workKey', 'title', 'since']]);
     assert.equal(body.mine.turnWaits.items[0].workKey, search);
-    assert.deepEqual(body.mine.merges, {count: null});
+    assert.deepEqual(body.mine.merges, {count: 0});
     const [decision] = body.mine.decisions.items;
-    assert.deepEqual(Object.keys(decision), ['id', 'title', 'workKey', 'requestedBy', 'at', 'merge']);
+    assert.deepEqual(Object.keys(decision), [
+      'id', 'title', 'workKey', 'requestedBy', 'at', 'merge',
+      'revision', 'repo', 'chat', 'options', 'recommendation', 'reason', 'hasBody', 'proceeded', 'mergeInfo',
+    ]);
     assert.deepEqual(
       [decision.title, decision.workKey, decision.requestedBy, decision.merge, body.mine.decisions.count],
       ['로그인 문구 A/B?', login, 'demo-슈퍼감독', false, 1]);
-    assert.deepEqual(body.attention, {alerts: {count: 1}, stuck: {count: 1}});
-    assert.deepEqual(body.paused, {count: 1});
+    assert.equal(body.attention.alerts.count, 1);
+    assert.equal(body.attention.alerts.items.length, 1);
+    assert.equal(body.attention.stuck.count, 1);
+    assert.equal(body.attention.stuck.items.length, 1);
+    assert.equal(body.paused.count, 1);
+    assert.equal(body.paused.items.length, 1);
+    assert.equal(body.paused.items[0].key, held);
     assert.deepEqual([body.open.count, body.done.today.count, body.done.previous.count], [3, 1, 0]);
     assert.deepEqual(Object.keys(body.done.today.items[0]), ['key', 'title', 'closedAt']);
     assert.equal(body.done.today.items[0].key, docs);

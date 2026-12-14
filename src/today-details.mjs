@@ -1,0 +1,348 @@
+// Why: 오늘 패널 1단계 확장(scope=all, 결정 선택지·머지 검수·원문 단건, 막힘/경보/보류 목록, 저장소 요약, 시스템 상태)의
+// 순수 계산과 쿼리 검증을 모아 dashboard-today.mjs 길이를 적정선으로 유지한다.
+import path from 'node:path';
+import {autopilotState, storedDecideAfterMs} from './autopilot.mjs';
+import {ciLineOf, prHeadOf} from './dashboard/autopilot-view.mjs';
+import {HOLD_REASONS} from './dashboard-band.mjs';
+import {executionBucket, executionHealth} from './dashboard-execution.mjs';
+import {prNumbers} from './dashboard-kanban.mjs';
+import {decisionBodyContent} from './decision-body.mjs';
+import {indexCardsByKey, judgeReviews, reviewsFromCenter} from './merge-check.mjs';
+import {compareText} from './today-stage.mjs';
+import {CYCLE_STALE_MS} from './watch-cycle.mjs';
+
+export const PHASE1_LIMITS = {
+  alerts: 30,
+  stuck: 30,
+  paused: 50,
+  repos: 64,
+  options: 8,
+  optionText: 200,
+  summary: 180,
+  reason: 220,
+  shortReason: 160,
+};
+
+const bad = message => Object.assign(new Error(message), {status: 400});
+const DECISION_ID = /^[^\s\p{Cc}]{1,128}$/u;
+
+export function parseTodayQuery(url, maxProjects = 64) {
+  const scopes = url.searchParams.getAll('scope');
+  const projects = url.searchParams.getAll('project');
+  if (scopes.length > 1) throw bad('scope는 하나만 줄 수 있습니다');
+  const scopeParam = scopes[0] ?? null;
+  if (scopeParam !== null && scopeParam !== 'all') throw bad('scope는 all만 지원합니다');
+  if (scopeParam === 'all' && projects.length > 0) throw bad('scope=all과 project는 함께 쓸 수 없습니다');
+  if (projects.length > maxProjects) {
+    throw bad(`project는 최대 ${maxProjects}개까지 줄 수 있습니다: ${projects.length}개`);
+  }
+  if (projects.some(text => !text || !path.isAbsolute(text))) throw bad('project는 절대경로여야 합니다');
+  return {mode: scopeParam === 'all' ? 'all' : 'projects', projects};
+}
+
+export function parseTodayDecisionQuery(url) {
+  const ids = url.searchParams.getAll('id');
+  if (ids.length !== 1 || !DECISION_ID.test(ids[0]) || ids[0].startsWith('-')) {
+    throw bad('id는 결정 ID 하나여야 합니다');
+  }
+  return ids[0];
+}
+
+// 업무·카드 키의 첫 마디(저장소 이름). 없으면 null.
+export function repoNameOf(key) {
+  const text = String(key ?? '').replace(/^work:/, '');
+  if (!text.includes('/')) return null;
+  const head = text.split('/')[0].trim();
+  return head || null;
+}
+
+function matchCode(result) {
+  if (result === '같음' || result === '같음(기각 있음)') return 'same';
+  if (result === '다름') return 'different';
+  return null;
+}
+
+// 머지 요청 결정 하나의 검수·CI 요약(GitHub 호출 없음).
+export function createMergeInfoBuilder(center, workByKey) {
+  let cardsByKey = null;
+  return (decision, workKey) => {
+    const work = workKey ? workByKey.get(String(workKey).replace(/^work:/, '')) : null;
+    const head = prHeadOf(decision);
+    const base = {
+      prs: prNumbers(decision).map(Number).filter(Number.isFinite),
+      head,
+      ci: ciLineOf(decision),
+      ciAt: typeof decision.at === 'string' ? decision.at : null,
+    };
+    if (!work || !center) {
+      return {...base, reviewSha: null, review: 'unknown', match: null};
+    }
+    cardsByKey ??= indexCardsByKey(center.cards);
+    const reviews = reviewsFromCenter(center, work, cardsByKey);
+    const pass = reviews.find(item => item.outcome === 'pass') ?? null;
+    const reviewSha = pass?.sha ?? null;
+    const review = !pass ? 'no-pass' : reviewSha ? 'pass' : 'no-sha';
+    return {
+      ...base,
+      reviewSha,
+      review,
+      match: head ? matchCode(judgeReviews(reviews, head).result) : null,
+    };
+  };
+}
+
+export function buildDecisionItem(decision, {workKey, repo, merge, mergeInfo, title, at, cut, iso}) {
+  const options = Array.isArray(decision.options)
+    ? decision.options.filter(item => typeof item === 'string' && item.trim())
+      .slice(0, PHASE1_LIMITS.options)
+      .map(item => cut(item, PHASE1_LIMITS.optionText))
+    : [];
+  const recommendation = typeof decision.recommendation === 'string' && decision.recommendation.trim()
+    ? cut(decision.recommendation, PHASE1_LIMITS.optionText)
+    : null;
+  const reason = typeof decision.reason === 'string' && decision.reason.trim()
+    ? cut(decision.reason.trim(), PHASE1_LIMITS.reason)
+    : null;
+  const proceeded = decision.proceeded && typeof decision.proceeded === 'object'
+    ? {
+      at: iso(decision.proceeded.at),
+      by: typeof decision.proceeded.by === 'string' ? decision.proceeded.by : '',
+      reversible: typeof decision.reversible === 'string' ? cut(decision.reversible, PHASE1_LIMITS.shortReason) : null,
+    }
+    : null;
+  return {
+    id: decision.id,
+    title,
+    workKey,
+    requestedBy: decision.requestedBy ?? null,
+    at,
+    merge,
+    revision: Number.isInteger(decision.revision) ? decision.revision : 1,
+    repo,
+    chat: decision.chat === true,
+    options,
+    recommendation,
+    reason,
+    hasBody: Boolean(decision.body),
+    proceeded,
+    mergeInfo: merge ? mergeInfo : null,
+  };
+}
+
+function alertSummaryText(alert, cut) {
+  const kind = alert.alertKind || '경보';
+  if (kind === '훅신뢰') return cut(alert.hookTrustText || 'Stop 훅 신뢰 확인 필요', PHASE1_LIMITS.summary);
+  if (kind === '알림밀림') {
+    const why = HOLD_REASONS[alert.holdCode] || alert.holdCode || '전달 보류';
+    const count = Number.isFinite(alert.holdCount) ? ` ${alert.holdCount}번` : '';
+    return cut(`알림 밀림${count} · ${why}`, PHASE1_LIMITS.summary);
+  }
+  const actor = alert.role || alert.session || '';
+  const to = alert.recipient ? ` → ${alert.recipient}` : '';
+  return cut(actor ? `${kind} · ${actor}${to}` : `${kind}${to}`, PHASE1_LIMITS.summary);
+}
+
+export function buildAlertItem(alert, {workKey, repo, sessionOf, iso, cut}) {
+  const role = typeof alert.role === 'string' && alert.role ? alert.role : null;
+  const session = typeof alert.session === 'string' && alert.session
+    ? alert.session
+    : role ? sessionOf(role) : null;
+  return {
+    id: alert.id,
+    kind: alert.alertKind || '',
+    role,
+    session,
+    recipient: typeof alert.recipient === 'string' && alert.recipient ? alert.recipient : null,
+    workKey: workKey ?? null,
+    repo: repo ?? null,
+    summary: alertSummaryText(alert, cut),
+    at: iso(alert.t),
+  };
+}
+
+export function buildStuckItems(liveCards, {workOfExecution, sessionOf, time, iso, cut, sortBy}) {
+  const rows = [];
+  for (const card of liveCards) {
+    const bucket = executionBucket(card, time);
+    if (bucket !== 'stuck' && bucket !== 'stale') continue;
+    const health = executionHealth(card, time);
+    const workKey = workOfExecution.get(card.key) ?? null;
+    const role = typeof card.role === 'string' && card.role ? card.role : null;
+    rows.push({
+      executionKey: card.key,
+      workKey,
+      repo: repoNameOf(workKey ?? card.key),
+      title: cut(card.title || card.key, 120),
+      role,
+      session: role ? sessionOf(role) : null,
+      bucket,
+      reason: cut(health.healthReason || health.healthLabel || '확인 필요', PHASE1_LIMITS.shortReason),
+      since: iso(health.signalAt) ?? iso(card.at),
+    });
+  }
+  const sorted = sortBy(
+    rows,
+    item => (item.since ? Date.parse(item.since) : null),
+    item => item.executionKey,
+    1,
+  );
+  return {count: sorted.length, items: sorted.slice(0, PHASE1_LIMITS.stuck)};
+}
+
+export function buildPausedItems(heldWorks, {workViewOf, iso, cut, sortBy}) {
+  const rows = heldWorks.map(work => {
+    const view = workViewOf(work);
+    const reasonText = (typeof work.statusReason === 'string' && work.statusReason.trim())
+      || (typeof work.nextAction === 'string' && work.nextAction.trim())
+      || '';
+    return {
+      key: work.key,
+      repo: repoNameOf(work.key),
+      title: work.title,
+      owner: view.owner,
+      pausedAt: iso(work.at),
+      reason: cut(reasonText, PHASE1_LIMITS.shortReason),
+      round: view.round,
+      stage: view.stage,
+    };
+  });
+  const sorted = sortBy(
+    rows,
+    item => (item.pausedAt ? Date.parse(item.pausedAt) : null),
+    item => item.key,
+    -1,
+  );
+  return {count: sorted.length, items: sorted.slice(0, PHASE1_LIMITS.paused)};
+}
+
+export function buildReposSummary({decisions, alerts, stuck, open, paused}) {
+  const map = new Map();
+  const touch = repo => {
+    const key = repo ?? '';
+    if (!map.has(key)) {
+      map.set(key, {
+        repo: repo ?? null,
+        decisions: decisions === null ? null : 0,
+        merges: decisions === null ? null : 0,
+        alerts: 0,
+        stuck: stuck === null ? null : 0,
+        open: 0,
+        paused: 0,
+      });
+    }
+    return map.get(key);
+  };
+  for (const item of decisions ?? []) {
+    const slot = touch(item.repo);
+    slot.decisions += 1;
+    if (item.merge) slot.merges += 1;
+  }
+  for (const item of alerts) touch(item.repo).alerts += 1;
+  for (const item of stuck ?? []) touch(item.repo).stuck += 1;
+  for (const item of open) touch(item.repo).open += 1;
+  for (const item of paused) touch(item.repo).paused += 1;
+
+  const urgency = item => (item.decisions ?? 0) + item.alerts + (item.stuck ?? 0);
+  return [...map.values()]
+    .sort((a, b) => {
+      if (a.repo === null && b.repo !== null) return 1;
+      if (a.repo !== null && b.repo === null) return -1;
+      const diff = urgency(b) - urgency(a) || b.open - a.open;
+      return diff !== 0 ? diff : compareText(a.repo ?? '', b.repo ?? '');
+    })
+    .slice(0, PHASE1_LIMITS.repos);
+}
+
+// 시스템 상태(Autopilot · 비서 · 감시기)의 증분 추적 상태. 원장 끝의 새 줄만 훑는다.
+export function createSystemScan() {
+  return {length: 0, last: undefined, lastAutopilot: null, lastWatchCycle: null};
+}
+
+export function advanceSystemScan(scan, entries) {
+  const appended = entries.length >= scan.length
+    && (!scan.length || entries[scan.length - 1] === scan.last);
+  const start = appended ? scan.length : 0;
+  if (!appended) {
+    scan.lastAutopilot = null;
+    scan.lastWatchCycle = null;
+  }
+  for (let i = start; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry?.kind === 'autopilot') scan.lastAutopilot = entry;
+    else if (entry?.kind === 'watch-cycle') scan.lastWatchCycle = entry;
+  }
+  scan.length = entries.length;
+  scan.last = entries.at(-1);
+  return scan;
+}
+
+const WATCH_LABELS = {
+  ok: '감시기 정상',
+  stale: '감시기 지연',
+  absent: '감시기 꺼짐',
+  starting: '감시기 시작 중',
+  error: '감시기 오류',
+  unknown: '감시기 모름',
+};
+
+export function buildSystemStatus({scan, aliveBySession, runtimeKnown, time}) {
+  const ap = autopilotState(scan.lastAutopilot ? [scan.lastAutopilot] : [], time);
+  const autopilot = ap.on
+    ? {
+      on: true,
+      level: ap.start?.level ?? null,
+      since: ap.start?.t ?? null,
+      until: ap.start?.until ?? null,
+      ...(ap.start?.level === 'full' ? {decideAfterMs: storedDecideAfterMs(ap.start)} : {}),
+    }
+    : {on: false, level: null, since: null, until: null};
+
+  const secretary = {
+    alive: runtimeKnown ? Boolean(aliveBySession['kadan-비서']) : null,
+    session: 'kadan-비서',
+  };
+
+  const watchSession = runtimeKnown ? Boolean(aliveBySession['kadan-watch']) : null;
+  const cycle = scan.lastWatchCycle;
+  const cycleMs = cycle && typeof cycle.t === 'string' ? Date.parse(cycle.t) : NaN;
+  let watchState = 'unknown';
+  if (watchSession === false) {
+    watchState = 'absent';
+  } else if (cycle && Number.isFinite(cycleMs)) {
+    if (cycle.ok === false) watchState = 'error';
+    else if (time - cycleMs > CYCLE_STALE_MS) watchState = 'stale';
+    else watchState = 'ok';
+  } else if (watchSession === true) {
+    watchState = 'starting';
+  }
+  return {
+    autopilot,
+    secretary,
+    watch: {state: watchState, label: WATCH_LABELS[watchState]},
+  };
+}
+
+export function buildTodayDecisionBody(home, decision, collectedAt, iso) {
+  const body = decisionBodyContent(home, decision);
+  return {
+    collectedAt,
+    decision: {
+      id: decision.id,
+      revision: Number.isInteger(decision.revision) ? decision.revision : 1,
+      status: decision.status,
+      workKey: decision.work || null,
+      cardKey: decision.card || null,
+      repo: repoNameOf(decision.work || decision.card),
+      chat: decision.chat === true,
+      requestedBy: decision.requestedBy ?? null,
+      at: iso(decision.at),
+      question: typeof decision.question === 'string' ? decision.question : '',
+      reason: typeof decision.reason === 'string' ? decision.reason : '',
+      options: Array.isArray(decision.options) ? decision.options : [],
+      recommendation: typeof decision.recommendation === 'string' ? decision.recommendation : null,
+      replyTo: typeof decision.replyTo === 'string' && decision.replyTo ? decision.replyTo : null,
+      bodyText: typeof body.bodyText === 'string' ? body.bodyText : null,
+      bodyError: typeof body.bodyError === 'string' ? body.bodyError : null,
+    },
+  };
+}
