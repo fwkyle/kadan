@@ -13,7 +13,6 @@
 //    잠든 역할이 하나도 없거나 감시 주기 줄(순회·범위)만 붙었으면 거기서 끝난다(우편을 보지 않는다). 그 밖에는 답 대기
 //    우편 목록을 한 번 만든다 — 우편 투영은 원장 길이에 비례한다(가짜 원장 실측 2026-12-04: 7만 줄 약 29ms,
 //    70만 줄 약 330ms. 새 줄 훑기는 0.03ms 아래). 같은 원장 배열이면 투영을 다시 쓴다(mailbox-state.mjs).
-import path from 'node:path';
 import {databaseIdentity, readStream, storageMode, storageSnapshot} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {ledgerStreams} from './ledger-domains.mjs';
@@ -37,6 +36,22 @@ import {splitQuestion} from './decision-wall.mjs';
 import {PR_URL} from './dashboard-kanban.mjs';
 import {createProjectScope} from './today-project-scope.mjs';
 import {compareText, executionEndedAt, executionFacts, stageOf} from './today-stage.mjs';
+import {
+  advanceSystemScan,
+  buildAlertItem,
+  buildDecisionItem,
+  buildPausedItems,
+  buildReposSummary,
+  buildStuckItems,
+  buildSystemStatus,
+  buildTodayDecisionBody,
+  createMergeInfoBuilder,
+  createSystemScan,
+  parseTodayDecisionQuery,
+  parseTodayQuery,
+  PHASE1_LIMITS,
+  repoNameOf,
+} from './today-details.mjs';
 import {workPhases} from './work-store.mjs';
 import {writtenWaiting} from './work-waiting.mjs';
 import {answerWaitingLetters, emptySleepScan, scanSleeping, sleepingQuestions,
@@ -90,14 +105,7 @@ const sessionOf = role => (NAME_CHAR.test(role) ? sessionName(role) : `kadan-${r
 // KST 달력으로 오늘이 시작한 시각(UTC ms). 서버 기계의 시간대를 쓰지 않는다.
 export const kstDayStart = time => Math.floor((time + KST_MS) / DAY_MS) * DAY_MS - KST_MS;
 
-export function parseTodayQuery(url) {
-  const projects = url.searchParams.getAll('project');
-  if (projects.length > MAX_TODAY_PROJECTS) {
-    throw bad(`project는 최대 ${MAX_TODAY_PROJECTS}개까지 줄 수 있습니다: ${projects.length}개`);
-  }
-  if (projects.some(text => !text || !path.isAbsolute(text))) throw bad('project는 절대경로여야 합니다');
-  return projects;
-}
+export {parseTodayDecisionQuery, parseTodayQuery};
 
 export function parseTodayWorkQuery(url) {
   const keys = url.searchParams.getAll('work');
@@ -220,11 +228,19 @@ function workBody(work, view, waiting) {
 }
 
 const emptyBody = (collectedAt, time) => ({
-  collectedAt, scope: {projects: []},
-  mine: {decisions: {count: 0, items: []}, turnWaits: {count: 0, items: []}, merges: {count: null},
-    sleepingQuestions: {count: 0, items: []}},
-  attention: {alerts: {count: 0}, stuck: {count: 0}},
-  open: {count: 0, items: []}, paused: {count: 0},
+  collectedAt,
+  scope: {mode: 'projects', projects: []},
+  repos: [],
+  system: null,
+  mine: {
+    decisions: {count: 0, items: []},
+    turnWaits: {count: 0, items: []},
+    merges: {count: 0},
+    sleepingQuestions: {count: 0, items: []},
+  },
+  attention: {alerts: {count: 0, items: []}, stuck: {count: 0, items: []}},
+  open: {count: 0, items: []},
+  paused: {count: 0, items: []},
   done: doneSection(time, [], []),
 });
 function doneSection(time, today, previous) {
@@ -234,34 +250,39 @@ function doneSection(time, today, previous) {
   return {timeZone: 'Asia/Seoul', today: part(since, today), previous: part(since - DAY_MS, previous)};
 }
 
-// 범위(본 저장소 뿌리의 집합) 하나의 집계. 요청 순서·중복과 무관한 값만 든다.
+// 범위(본 저장소 뿌리의 집합 또는 전체) 하나의 집계. 요청 순서·중복과 무관한 값만 든다.
 // sleeping: 잠든 역할 앞 답 대기 질문 [{role, count, oldestAt, basis}]. 우편 상태를 읽지 못했으면 null(모름).
-function aggregate({works, center, alerts, decisions, answerFor, entries, runtimeKnown, roots, scope, time, sleeping}) {
-  const inScope = text => typeof text === 'string' && roots.has(scope.record(text));
+function aggregate({works, center, alerts, decisions, answerFor, entries, runtimeKnown, roots, allScope, scope, time,
+  sleeping}) {
+  const inScope = text => allScope || (typeof text === 'string' && roots.has(scope.record(text)));
   const cardByKey = new Map(center.cards.map(card => [card.key, card]));
   const ownerOf = work => effectiveWorkOwnership(work, entries).owner;
+  const workViewOf = work => workView(work, cardByKey, ownerOf);
   const workByKey = new Map(), workOfExecution = new Map(), matchedRoots = new Set();
   for (const work of works) {
     workByKey.set(work.key, work);
     for (const link of work.executions) workOfExecution.set(link.key, work.key);
-    if (typeof work.repoPath === 'string') {
+    if (!allScope && typeof work.repoPath === 'string') {
       const root = scope.record(work.repoPath);
       if (roots.has(root)) matchedRoots.add(root);
     }
   }
-  const scoped = works.filter(work => inScope(work.repoPath));
+  const scoped = allScope ? works : works.filter(work => inScope(work.repoPath));
   const linkedCards = work => work.executions.map(link => cardByKey.get(link.key)).filter(Boolean);
 
   const open = sortBy(scoped.filter(work => work.status === 'open').map(work => {
-    const {facts, owner, openedAt, round, stage, showNotes, roles} = workView(work, cardByKey, ownerOf);
+    const {facts, owner, openedAt, round, stage, showNotes, roles} = workViewOf(work);
     const progress = typeof work.progress === 'string' ? work.progress : '';
     const noteAt = iso(facts.progressChange?.at) ?? iso(work.at);
-    return {key: work.key, title: work.title, state: 'running', owner, openedAt, round, stage,
-      next: cut(work.nextAction, TODAY_LIMITS.text), waiting: waitingOf(work, answerFor, () => linkedCards(work)),
+    return {key: work.key, repo: repoNameOf(work.key), title: work.title, state: 'running', owner, openedAt, round,
+      stage, next: cut(work.nextAction, TODAY_LIMITS.text),
+      waiting: waitingOf(work, answerFor, () => linkedCards(work)),
       note: showNotes && progress.trim() && noteAt
         ? {text: cut(progress, TODAY_LIMITS.text), at: noteAt, by: facts.progressChange?.by ?? work.by ?? ''} : null,
       roles};
   }), item => (item.openedAt ? Date.parse(item.openedAt) : null), item => item.key, -1);
+
+  const paused = buildPausedItems(scoped.filter(work => work.status === 'hold'), {workViewOf, iso, cut, sortBy});
 
   const waits = sortBy(scoped.filter(work => isUserTurn(work, linkedCards(work)))
     .map(work => ({workKey: work.key, title: work.title, since: iso(work.turnAt)})),
@@ -273,9 +294,11 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
     .filter(item => item.closedAt && Date.parse(item.closedAt) >= since - DAY_MS),
   item => Date.parse(item.closedAt), item => item.key, -1);
 
-  // 결정: 결정이 막고 있는 업무가 먼저, 없으면 카드. 둘 다 없거나 찾지 못하면 세지 않는다.
-  let mineDecisions = {count: null, items: []};
+  // 결정: project 모드에서는 결정이 막고 있는 업무→카드 순으로 경로를 맞춘다.
+  // scope=all에서는 업무·카드 없는 채팅 결정도 포함한다.
+  let mineDecisions = {count: null, items: []}, mineMerges = {count: null}, allDecisionRows = null;
   if (decisions) {
+    const mergeInfoOf = createMergeInfoBuilder(center, workByKey);
     const items = [];
     for (const decision of decisions) {
       if (decision.status !== 'open') continue;
@@ -285,34 +308,64 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
       } else if (decision.card) {
         basis = cardByKey.get(decision.card)?.repoPath ?? null;workKey = workOfExecution.get(decision.card) ?? null;
       }
-      if (basis === null || !inScope(basis)) continue;
-      items.push({id: decision.id, title: cut(splitQuestion(decision.question)[0], TODAY_LIMITS.title), workKey,
-        requestedBy: decision.requestedBy ?? null, at: iso(decision.at),
-        merge: decision.to === '@user' && mentionsPr(decision)});
+      if (!allScope && (basis === null || !inScope(basis))) continue;
+      const repo = repoNameOf(workKey ?? decision.card);
+      const merge = decision.to === '@user' && mentionsPr(decision);
+      const mergeInfo = merge ? mergeInfoOf(decision, workKey) : null;
+      items.push(buildDecisionItem(decision, {
+        workKey, repo, merge, mergeInfo,
+        title: cut(splitQuestion(decision.question)[0], TODAY_LIMITS.title),
+        at: iso(decision.at), cut, iso,
+      }));
     }
-    const sorted = sortBy(items, item => (item.at ? Date.parse(item.at) : null), item => item.id, 1);
-    mineDecisions = {count: sorted.length, items: sorted.slice(0, TODAY_LIMITS.decisions)};
+    allDecisionRows = sortBy(items, item => (item.at ? Date.parse(item.at) : null), item => item.id, 1);
+    mineDecisions = {count: allDecisionRows.length, items: allDecisionRows.slice(0, TODAY_LIMITS.decisions)};
+    mineMerges = {count: allDecisionRows.filter(item => item.merge).length};
   }
 
-  // 경보에는 저장소가 없다: 범위 안의 끝나지 않은 업무의 책임 감독과 끝나지 않은 실행의 담당 역할이 대상이면 센다.
-  // 끝나지 않은 실행: 조율 카드는 실행이 아니라 뺀다(막힌 것 수와 경보의 역할 집합이 같은 카드를 본다).
+  // 경보에는 저장소가 없다: 범위 안의 끝나지 않은 업무의 책임 감독과 끝나지 않은 실행의 담당 역할로 거른다(scope=all은 전체).
   const live = center.cards.filter(card => card.workType !== 'coordination' && inScope(card.repoPath)
     && !isEnded(card.displayState));
-  const roles = new Set([...scoped.filter(work => ['open', 'hold'].includes(work.status)).map(ownerOf),
-    ...live.map(card => card.role).filter(Boolean)]);
-  let alertCount = 0;
-  for (const alert of alerts.values()) {
-    if (alert.resolved !== true && !SILENTLY_CLOSED.has(alert.alertKind)
-        && (roles.has(alert.role) || roles.has(alert.recipient))) alertCount++;
+  const roleContext = new Map();
+  for (const work of scoped) {
+    if (!['open', 'hold'].includes(work.status)) continue;
+    const owner = ownerOf(work);
+    if (owner && !roleContext.has(owner)) roleContext.set(owner, {workKey: work.key, repo: repoNameOf(work.key)});
   }
-  const stuck = runtimeKnown
-    ? live.filter(card => ['stuck', 'stale'].includes(executionBucket(card, time))).length : null;
+  for (const card of live) {
+    if (!card.role) continue;
+    const wk = workOfExecution.get(card.key) ?? null;
+    if (!roleContext.has(card.role)) roleContext.set(card.role, {workKey: wk, repo: repoNameOf(wk ?? card.key)});
+  }
+  const alertRowsRaw = [];
+  for (const alert of alerts.values()) {
+    if (alert.resolved === true || SILENTLY_CLOSED.has(alert.alertKind)) continue;
+    if (!allScope && !roleContext.has(alert.role) && !roleContext.has(alert.recipient)) continue;
+    const ctx = roleContext.get(alert.role) ?? roleContext.get(alert.recipient) ?? {workKey: null, repo: null};
+    alertRowsRaw.push(buildAlertItem(alert, {workKey: ctx.workKey, repo: ctx.repo, sessionOf, iso, cut}));
+  }
+  const alertRows = sortBy(alertRowsRaw, item => (item.at ? Date.parse(item.at) : null), item => item.id, -1);
+  const stuckResult = runtimeKnown
+    ? buildStuckItems(live, {workOfExecution, sessionOf, time, iso, cut, sortBy})
+    : {count: null, items: []};
+  // repos 요약에는 잘리지 않은 전체 보류·막힘을 센다.
+  const stuckForRepos = runtimeKnown
+    ? live.filter(card => ['stuck', 'stale'].includes(executionBucket(card, time)))
+      .map(card => ({repo: repoNameOf(workOfExecution.get(card.key) ?? card.key)}))
+    : null;
+  const pausedForRepos = scoped.filter(work => work.status === 'hold').map(work => ({repo: repoNameOf(work.key)}));
+  const repos = buildReposSummary({
+    decisions: allDecisionRows,
+    alerts: alertRows,
+    stuck: stuckForRepos,
+    open,
+    paused: pausedForRepos,
+  });
 
-  // 잠든 역할 앞 답 대기 질문: 그 역할의 경로(잠재움 줄의 저장소 뿌리, 없으면 띄운 작업 폴더)가 범위 안일 때만 센다.
-  // count는 통 수의 합(역할 수가 아니다)이고 items는 역할마다 한 칸이다.
+  // 잠든 역할 앞 답 대기 질문: 그 역할의 경로가 범위 안일 때만 센다(scope=all은 전체).
   let sleepingQuestions = {count: null, items: []};
   if (sleeping) {
-    const rows = sortBy(sleeping.filter(item => inScope(item.basis)),
+    const rows = sortBy(allScope ? sleeping : sleeping.filter(item => inScope(item.basis)),
       item => (item.oldestAt ? Date.parse(item.oldestAt) : null), item => item.role, 1)
       .map(({role, count, oldestAt}) => ({role, count, oldestAt}));
     sleepingQuestions = {count: rows.reduce((sum, item) => sum + item.count, 0),
@@ -321,12 +374,14 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
 
   return {matchedRoots,
     sections: {
+      repos,
       mine: {decisions: mineDecisions,
-        turnWaits: {count: waits.length, items: waits.slice(0, TODAY_LIMITS.turnWaits)}, merges: {count: null},
+        turnWaits: {count: waits.length, items: waits.slice(0, TODAY_LIMITS.turnWaits)}, merges: mineMerges,
         sleepingQuestions},
-      attention: {alerts: {count: alertCount}, stuck: {count: stuck}},
+      attention: {alerts: {count: alertRows.length, items: alertRows.slice(0, PHASE1_LIMITS.alerts)},
+        stuck: stuckResult},
       open: {count: open.length, items: open.slice(0, TODAY_LIMITS.open)},
-      paused: {count: scoped.filter(work => work.status === 'hold').length},
+      paused,
       done: doneSection(time, closed.filter(item => Date.parse(item.closedAt) >= since),
         closed.filter(item => Date.parse(item.closedAt) < since)),
     }};
@@ -346,6 +401,7 @@ export function createDashboardTodayReader(home, {
 } = {}) {
   // base: 저장소에서 읽은 재료와 그것을 읽은 사건 번호. 읽기에 실패하면 버린다.
   let base = null, center = null, alertState = null, sleepState = null;
+  let systemScan = createSystemScan();
   const versions = {works: 0, center: 0, alerts: 0, decisions: 0, sleeping: 0};
   const scopes = new Map(), refs = {works: undefined, decisions: undefined};
   // histories: 업무 키 → 그 업무의 감독 기록(최근 본 업무 몇 개). index: 업무·카드를 키로 찾는 표(재료가 바뀔 때만 다시 만든다).
@@ -465,7 +521,7 @@ export function createDashboardTodayReader(home, {
       center = {cards, revision: inputs.revision, runtimeKnown, aliveKey, value, at: time,
         boundary: nextTimeBoundary(value.cards, time) ?? Infinity};
     }
-    return {value: center.value, runtimeKnown};
+    return {value: center.value, runtimeKnown, aliveBySession};
   }
 
   // 두 창구가 같이 쓰는 읽기 앞단: 저장소 재료·경보·카드 상태를 맞춘다. 실패하면 기억을 버리고 던진다.
@@ -475,10 +531,11 @@ export function createDashboardTodayReader(home, {
       if (base.works !== refs.works) { refs.works = base.works;versions.works++; }
       if (base.decisions !== refs.decisions) { refs.decisions = base.decisions;versions.decisions++; }
       syncAlerts(data.entries);
+      advanceSystemScan(systemScan, data.entries);
       const inputs = treeInputs(data.entries);
       return {data, inputs, live: syncCenter(data.cards, inputs, time)};
     } catch (error) {
-      base = null;center = null;alertState = null;sleepState = null;scopes.clear();
+      base = null;center = null;alertState = null;sleepState = null;systemScan = createSystemScan();scopes.clear();
       refs.works = refs.decisions = undefined;
       histories.clear();
       throw error;
@@ -510,34 +567,60 @@ export function createDashboardTodayReader(home, {
   }
 
   const read = url => {
-    const requested = parseTodayQuery(url), time = now(), collectedAt = new Date(time).toISOString();
-    // project가 0개면 저장소를 읽지 않는다. 읽기 실패·원장 손상보다 먼저다.
-    if (!requested.length) return emptyBody(collectedAt, time);
-    scope.refresh();
-    const requestRoots = requested.map(text => scope.request(text));
-    const roots = new Set(requestRoots.filter(root => root !== null));
+    const {mode, projects: requested} = parseTodayQuery(url, MAX_TODAY_PROJECTS);
+    const time = now(), collectedAt = new Date(time).toISOString();
+    const allScope = mode === 'all';
+    // project 모드에서 project가 0개면 저장소를 읽지 않는다. 읽기 실패·원장 손상보다 먼저다.
+    if (!allScope && !requested.length) return emptyBody(collectedAt, time);
+    if (!allScope) scope.refresh();
+    const requestRoots = allScope ? [] : requested.map(text => scope.request(text));
+    const roots = allScope ? null : new Set(requestRoots.filter(root => root !== null));
     const {data, live, inputs} = load(time);
     // 잠든 역할 앞 질문은 이 창구만 돌려준다. 업무 라운드 창구(read.work)는 세지 않는다(우편 상태를 만들지 않는다).
     syncSleeping(data.entries);
     // 범위 집계는 사건 번호가 아니라 파생 버전 조합이 같으면 다시 계산하지 않는다(감시 주기 사건 한 줄로는 바뀌지 않는다).
-    const setKey = JSON.stringify([...roots].sort(compareText));
+    const setKey = allScope ? '__all__' : JSON.stringify([...roots].sort(compareText));
     const key = [versions.works, versions.center, versions.alerts, versions.decisions, versions.sleeping,
-      kstDayStart(time), scope.epoch(), setKey].join('|');
+      kstDayStart(time), allScope ? 0 : scope.epoch(), setKey].join('|');
     let hit = scopes.get(setKey);
     // 시계가 이 집계를 계산한 시각보다 뒤로 갔을 때도 다시 계산한다.
     if (hit?.key !== key || time < hit.at || rewound(time)) {
       stats.aggregates++;
       hit = {key, at: time, ...aggregate({works: data.works, center: live.value, alerts: alertState.latest,
         decisions: data.decisions, answerFor: answerForDecisions(data.decisions), entries: inputs.entries,
-        runtimeKnown: live.runtimeKnown, roots, scope, time, sleeping: sleepState.value})};
+        runtimeKnown: live.runtimeKnown, roots, allScope, scope, time, sleeping: sleepState.value})};
     }
     scopes.delete(setKey);scopes.set(setKey, hit);
     for (const old of [...scopes.keys()].slice(0, Math.max(0, scopes.size - MAX_SCOPES))) scopes.delete(old);
+    const system = buildSystemStatus({
+      scan: systemScan,
+      aliveBySession: live.aliveBySession,
+      runtimeKnown: live.runtimeKnown,
+      time,
+    });
     // scope.projects는 요청마다 보낸 순서·중복 그대로 만든다.
-    return {collectedAt,
-      scope: {projects: requestRoots.map(root => ({
-        status: root === null ? 'unresolved' : hit.matchedRoots.has(root) ? 'matched' : 'empty'}))},
-      ...hit.sections};
+    return {
+      collectedAt,
+      scope: {
+        mode,
+        projects: requestRoots.map(root => ({
+          status: root === null ? 'unresolved' : hit.matchedRoots.has(root) ? 'matched' : 'empty',
+        })),
+      },
+      system,
+      ...hit.sections,
+    };
+  };
+  // 결정 원문 단건 조회: 결정 목록 판독기만 써서 세션·업무·카드를 읽지 않는다.
+  read.decision = url => {
+    const id = parseTodayDecisionQuery(url), time = now(), collectedAt = new Date(time).toISOString();
+    const resolve = () => {
+      const list = readDecisions();
+      const found = (list ?? []).find(item => item.id === id);
+      if (!found) throw Object.assign(new Error(`없는 결정: ${id}`), {status: 404});
+      return buildTodayDecisionBody(home, found, collectedAt, iso);
+    };
+    return storageMode(home) === 'none' ? resolve() : storageSnapshot(home, resolve);
   };
   // 라운드 창구: 누른 업무 하나. 프로젝트로 거르지 않고 끝난 업무도 답한다.
   read.work = url => {

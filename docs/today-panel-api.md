@@ -488,11 +488,33 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 3라운드 검수 두 장이 통과·수정 필요 판정 없이 끝났으므로 `stage`는 `pending` · `검수 판정 미기록`, `showNotes`는 `false`,
 목록의 `note`는 `null`이다.
 
+## 3. 결정 원문 단건 창구 — `GET /api/dashboard/today-decision` (2026-12-09)
+
+목록에서 `hasBody: true`이거나 긴 질문/이유를 펼쳐 볼 때 누른 결정 하나만 읽는다. 로컬 전용·GET 전용·`ETag`/`304` 규칙은 앞의 두 창구와 같다. 세션 목록·업무·카드를 읽지 않고 결정 판독기와 원문 파일만 읽는다.
+
+| 쿼리 | 값 | 규칙 |
+| --- | --- | --- |
+| `id` | 결정 ID | 정확히 한 번. 공백·제어문자·`-` 시작 불가, 최대 128자(어긋나면 400, 없으면 404) |
+| `fresh` | 값 없음 | 304를 내지 않는다 |
+
+응답은 `{collectedAt, decision: {id, revision, status, workKey, cardKey, repo, chat, requestedBy, at, question, reason, options, recommendation, replyTo, bodyText, bodyError}}`이다.
+
+## 1단계 확장 칸 (`GET /api/dashboard/today`, 2026-12-09)
+
+기존 칸을 깨지 않고 아래 쿼리와 칸을 더했다.
+
+- **전체 저장소 조회(`scope=all`)**: `project` 없이 `?scope=all`로 요청하면 모든 저장소(업무·카드에 묶이지 않은 `--chat` 결정 포함)를 집계한다. `scope=all`과 `project`를 함께 주면 400이다. `scope.mode`는 `"all"` 또는 `"projects"`다.
+- **`repos[]`**: 범위 안 저장소별 요약(`{repo, decisions, merges, alerts, stuck, open, paused}`, 최대 64개). 긴급도(`decisions + alerts + stuck`) 내림차순 → `open` 내림차순 → `repo` 오름차순이며 `repo: null`(채팅 결정 등)은 맨 뒤다.
+- **`system`**: `{autopilot: {on, level, since, until}, secretary: {alive, session}, watch: {state, label}}`. `project` 0개 빈 응답에서는 `null`이다. `watch.state`는 `ok`·`stale`·`absent`·`starting`·`error`·`unknown`이며, 정상 주기(`ok` → `ok`)가 이어지는 동안 본문과 `ETag`가 바뀌지 않는다.
+- **`mine.merges.count`**: 범위 안 `merge === true`인 열린 결정 수(결정 읽기 실패 시 `null`, `project` 0개는 `0`).
+- **`mine.decisions.items[]` 추가 칸**: `revision`, `repo`, `chat`, `options`(최대 8개), `recommendation`, `reason`(220자), `hasBody`, `proceeded`, `mergeInfo`(`merge: true`일 때 `{prs, head, reviewSha, review, match, ci, ciAt}`, 아니면 `null`).
+- **`attention.alerts.items[]` / `attention.stuck.items[]`**: 각 최대 30개. 경보(`{id, kind, role, session, recipient, workKey, repo, summary, at}`)와 막힘(`{executionKey, workKey, repo, title, role, session, bucket, reason, since}`). `stuck.count === null`이면 `stuck.items`는 `[]`다.
+- **`open.items[].repo`** 및 **`paused.items[]`**: 열린 업무마다 `repo` 추가, 보류 업무 목록(`{key, repo, title, owner, pausedAt, reason, round, stage}`, 최대 50개) 추가.
+
 ## 미룬 칸 — 지금 모양을 확정한다
 
 | 칸 | 지금 | 나중 | 바뀌지 않는 것 |
 | --- | --- | --- | --- |
-| `mine.merges.count` | 칸은 있고 값은 늘 `null`(모름). 받는 쪽은 이 칸을 그리지 않는다 | 사용자가 머지해야 할 PR 수(범위 안). GitHub 조회가 필요해 따로 붙인다 | 칸 이름·타입(`수 \| null`). `mine.decisions.count`의 뜻도 그대로다: 머지 요청이 결정으로 올라온 것은 지금도 나중에도 결정 수에 들어 있고 `items[].merge`로 가려낸다. 두 수는 겹칠 수 있으므로 더하지 않는다 |
 | `notes[].link` = `recorded` | 진행 기록에 실행 키를 같이 적는 칸이 아직 없어 `matched`·`none`만 나온다 | 그 칸이 생기면 새로 적는 기록부터 `recorded`가 나온다. 옛 기록은 그대로 `matched`·`none`이다 | `notes[]`의 칸 이름·타입. `executionKey`·`round`는 처음부터 `값 \| null`이다 |
 
 ## 상시 조회 (60초)
