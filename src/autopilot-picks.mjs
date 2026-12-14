@@ -147,8 +147,11 @@ export function picksCommand(flags, {home, deps = {}}, rest = []) {
     throw Object.assign(new Error(`--todo가 필요합니다(TODO 파일 절대경로). ${usage}`), {exitCode: 2});
   }
   const raw = [...given, ...rest];
+  // 빈 글자도 절대경로가 아니다(나열 인자 `""`가 "읽지 못함"으로 새지 않게).
   const relative = raw.find(v => !path.isAbsolute(v));
-  if (relative) throw Object.assign(new Error(`--todo는 절대경로여야 합니다: ${relative}. ${usage}`), {exitCode: 2});
+  if (relative !== undefined) {
+    throw Object.assign(new Error(`--todo는 절대경로여야 합니다: ${relative}. ${usage}`), {exitCode: 2});
+  }
   const result = collectPicks({todos: raw, home, readFile: deps.readFile});
   return flags.json === true ? result : formatPicks(result);
 }

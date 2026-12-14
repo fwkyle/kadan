@@ -333,5 +333,6 @@ test('14. CLI: --todo 뒤 나열·--todo 반복 모두 두 파일을 읽고, --t
   assert.equal(count(cli(['--json', '--todo', f.todo, second])), 4);
   assert.equal(cli(['--todo', f.todo, 'TODO-backlog.md']).status, 2);
   assert.equal(cli([f.todo, second]).status, 2);
+  assert.equal(cli(['--todo', f.todo, '']).status, 2); // 빈 나열 인자도 절대경로 아님
   assert.deepEqual(f.run({todo: f.todo, json: true}).picks.length, 1); // rest 없이 부르는 옛 경로
 });
