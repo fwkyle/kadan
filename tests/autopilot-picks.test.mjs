@@ -336,3 +336,20 @@ test('14. CLI: --todo 뒤 나열·--todo 반복 모두 두 파일을 읽고, --t
   assert.equal(cli(['--todo', f.todo, '']).status, 2); // 빈 나열 인자도 절대경로 아님
   assert.deepEqual(f.run({todo: f.todo, json: true}).picks.length, 1); // rest 없이 부르는 옛 경로
 });
+
+test('15. 태그 칸의 인라인 코드 스팬 안 표지는 예시라서 세지 않는다(양방향·긴 백틱·짝 없는 백틱)', () => {
+  const item = tag => ['### XYZ-TODO-030 - 태그 칸 시험', '- 상태: TODO', `- 태그: ${tag}`,
+    '- 배경: Why: 이유', '- 다음 액션: 확인: 끝'].join('\n');
+  const where = tag => {
+    const r = headedRun(item(tag));
+    return r.picks.length ? '가' : r.candidates.length ? '다' : r.skipped.length ? '나' : '제외';
+  };
+  assert.equal(where('`예시 [밤 허용] 표시`'), '제외');
+  assert.equal(where('[밤 허용] · `예시 [밤 허용 후보] 표시`'), '가');
+  assert.equal(where('`[밤 허용]`'), '제외');
+  assert.equal(where('[밤 허용] [밤 허용 후보]'), '다');
+  assert.equal(where('``예시 `[밤 허용]` 표시``'), '제외'); // 두 백틱 스팬 안의 한 백틱도 스팬 안
+  assert.equal(where('``예시 [밤 허용 후보]`` [밤 허용]'), '가');
+  assert.equal(where('`짝 없는 백틱 [밤 허용]'), '가'); // 닫히지 않은 백틱은 뒤 실제 표지를 삼키지 않는다
+  assert.equal(where('`a` [밤 허용 후보] `b`'), '다'); // 스팬 사이의 실제 표지
+});

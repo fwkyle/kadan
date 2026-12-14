@@ -12,6 +12,9 @@ const STATUS_LINE = /^- 상태:\s*(.*)$/;
 const TAG_LINE = /^- 태그:(.*)$/;
 // 태그 칸의 표지는 구분자(공백·쉼표·가운뎃점·줄 끝) 사이에 있을 때만 센다(백틱 예시는 아님).
 const FIELD_TAG = /(?:^|[\s,·])\[(밤 허용 후보|밤 허용)\](?=$|[\s,·])/g;
+// 짝이 맞는 인라인 코드 스팬(같은 길이 백틱으로 열고 닫음)은 예시라서 표지 판정 전에 공백으로 지운다.
+// 짝 없는 백틱은 그대로 두어 뒤쪽 실제 표지를 삼키지 않는다.
+const CODE_SPAN = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
 // 흐림 검사 본문에서 빼는 칸: 상태·태그는 따로 읽고, 옛 위치의 구역 이름은 판정 재료가 아니다.
 const NOT_BODY = /^- (?:상태|태그|옛 위치):/;
 // CommonMark 울타리: 여는 줄은 들여쓰기 3칸 이하, 백틱·물결 3개 이상(백틱 울타리의 안내 글에는 백틱이 없어야 한다).
@@ -44,7 +47,7 @@ function skipReasons(item) {
 function headingItem(block) {
   const statuses = block.statuses.map(s => /^([A-Z_]+)(?:\s|$|\()/.exec(s.trim())?.[1]);
   if (!statuses.length || statuses.some(s => s !== 'TODO')) return null;
-  const tags = block.tagText.flatMap(t => [...t.matchAll(FIELD_TAG)].map(m => m[1]));
+  const tags = block.tagText.flatMap(t => [...t.replace(CODE_SPAN, ' ').matchAll(FIELD_TAG)].map(m => m[1]));
   if (!tags.length) return null;
   const tag = tags.includes('밤 허용 후보') ? '밤 허용 후보' : '밤 허용';
   const m = HEADING_ID.exec(block.heading);
