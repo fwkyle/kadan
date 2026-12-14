@@ -180,3 +180,158 @@ test('CLI: 꺼진 상태에서도 동작하고 --json은 네 묶음 키를 낸�
   const bad = spawnSync(process.execPath, [CLI, 'autopilot', 'picks'], {env, encoding: 'utf8'});
   assert.equal(bad.status, 2);
 });
+
+// 제목+상태줄형(### <ID> - 제목 + - 상태: + - 태그:). 줄 번호는 주석, ID 접두는 중립 값.
+const HEADED = [
+  '# TODO', // 1
+  '', // 2
+  '## 열린 항목', // 3
+  '### XYZ-TODO-001 - 좋은 새 일감', // 4
+  '- 상태: TODO', // 5
+  '- 태그: [밤 허용]', // 6
+  '- 배경: **좋은 새 일감** — Why: 불편을 줄인다', // 7
+  '- 다음 액션: 확인: `npm test` 통과', // 8
+  '- 옛 위치: `TODO.md:1` · 구역: 나중에 검토', // 9
+  '### MY-APP-TODO-12 – 괄호 메모 상태', // 10
+  '- 상태: TODO (kyle 답 뒤 바로)', // 11
+  '- 태그: [밤 허용]', // 12
+  '- 배경: Why: 이유', // 13
+  '- 다음 액션: 확인 방법: 파일 존재', // 14
+  '### XYZ-TODO-002 - Why 없음', // 15
+  '- 상태: TODO', // 16
+  '- 태그: [밤 허용]', // 17
+  '- 다음 액션: 확인: 끝', // 18
+  '### XYZ-TODO-003 - 시작 조건', // 19
+  '- 상태: TODO', // 20
+  '- 태그: [밤 허용]', // 21
+  '- 배경: Why: 이유', // 22
+  '- 다음 액션: 확인: 끝', // 23
+  '- 세부: 시작 조건: 앞 PR 머지 뒤', // 24
+  '### XYZ-TODO-004 - 새 후보', // 25
+  '- 상태: TODO', // 26
+  '- 태그: [밤 허용 후보]', // 27
+  '- 배경: Why: 이유', // 28
+  '### XYZ-TODO-005 - 두 표지면 후보', // 29
+  '- 상태: TODO', // 30
+  '- 태그: [밤 허용], [밤 허용 후보]', // 31
+  '- 배경: Why: 이유', // 32
+  '- 다음 액션: 확인: 끝', // 33
+  '### 아이디 없는 제목', // 34
+  '- 상태: TODO', // 35
+  '- 태그: [밤 허용]', // 36
+  '- 배경: Why: 이유', // 37
+  '- 다음 액션: 확인: 끝', // 38
+  '### XYZ-TODO-006 - 끝난 것', // 39
+  '- 상태: DONE', // 40
+  '- 태그: [밤 허용]', // 41
+  '- 배경: Why: 이유', // 42
+  '- 다음 액션: 확인: 끝', // 43
+  '### XYZ-TODO-007 - 막힌 것', // 44
+  '- 상태: BLOCKED (사정)', // 45
+  '- 태그: [밤 허용]', // 46
+  '- 배경: Why: 이유 · 확인: 끝', // 47
+  '### XYZ-TODO-008 - 진행 중', // 48
+  '- 상태: IN_PROGRESS', // 49
+  '- 태그: [밤 허용]', // 50
+  '- 배경: Why: 이유 · 확인: 끝', // 51
+  '### XYZ-TODO-009 - 상태 없음', // 52
+  '- 태그: [밤 허용]', // 53
+  '- 배경: Why: 이유 · 확인: 끝', // 54
+  '### XYZ-TODO-010 - 모르는 상태', // 55
+  '- 상태: TODOS', // 56
+  '- 태그: [밤 허용]', // 57
+  '- 배경: Why: 이유 · 확인: 끝', // 58
+  '### XYZ-TODO-011 - 본문 중간 [밤 허용] 글자', // 59
+  '- 상태: TODO', // 60
+  '- 배경: [밤 허용] Why: 이유 · 확인: 끝', // 61
+  '### XYZ-TODO-012 - 백틱 예시', // 62
+  '- 상태: TODO', // 63
+  '- 태그: `[밤 허용]`', // 64
+  '- 배경: Why: 이유 · 확인: 끝', // 65
+  '### XYZ-TODO-013 - 들여쓴 상태는 칸이 아님', // 66
+  '  - 상태: TODO', // 67
+  '  - 태그: [밤 허용]', // 68
+  '', // 69
+  '## 나중에 검토 · 카드 아님', // 70
+  '### XYZ-TODO-014 - 구역 제외', // 71
+  '- 상태: TODO', // 72
+  '- 태그: [밤 허용]', // 73
+  '- 배경: Why: 이유', // 74
+  '- 다음 액션: 확인: 끝', // 75
+].join('\n');
+
+function headedRun(text) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'picks-headed-'));
+  return collectPicks({todos: ['/f.md'], home, readFile: () => text});
+}
+
+test('11. 제목+상태줄형: 상태 TODO + 태그 칸 표지만 읽고 ID를 싣는다', () => {
+  const r = headedRun(HEADED);
+  assert.deepEqual(r.picks, [
+    {file: '/f.md', line: 4, id: 'XYZ-TODO-001', title: '좋은 새 일감'},
+    {file: '/f.md', line: 10, id: 'MY-APP-TODO-12', title: '괄호 메모 상태'},
+    {file: '/f.md', line: 34, title: '아이디 없는 제목'},
+  ]);
+  assert.ok(!('id' in r.picks[2])); // ID 없는 제목은 옛 모양 {file, line, title}
+  const by = t => r.skipped.find(s => s.title === t);
+  assert.match(by('Why 없음').reasons.join(), /Why: 없음/);
+  assert.equal(by('Why 없음').id, 'XYZ-TODO-002');
+  assert.match(by('시작 조건').reasons.join(), /시작 조건 있음/);
+  assert.match(by('구역 제외').reasons.join(), /일감 구역이 아님/);
+  assert.equal(r.skipped.length, 3);
+  assert.deepEqual(r.candidates.map(x => x.id), ['XYZ-TODO-004', 'XYZ-TODO-005']);
+  const all = [...r.picks, ...r.skipped, ...r.candidates].map(x => x.title);
+  for (const t of ['끝난 것', '막힌 것', '진행 중', '상태 없음', '모르는 상태', '본문 중간 [밤 허용] 글자', '백틱 예시', '들여쓴 상태는 칸이 아님']) {
+    assert.ok(!all.includes(t), t);
+  }
+});
+
+test('12. 제목+상태줄형 텍스트 출력은 file:line ID 제목, ID 없으면 옛 모양', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'picks-headed-cli-'));
+  const todo = path.join(home, 'TODO.md');
+  fs.writeFileSync(todo, HEADED);
+  const text = autopilotCommand(['picks'], {todo}, {home, by: '사람', deps: {}});
+  assert.match(text, new RegExp(`^  ${todo}:4 XYZ-TODO-001 좋은 새 일감$`, 'm'));
+  assert.match(text, new RegExp(`^  ${todo}:34 아이디 없는 제목$`, 'm'));
+  assert.match(text, new RegExp(`^  ${todo}:25 XYZ-TODO-004 새 후보$`, 'm'));
+  assert.match(text, /\(가\) 일감 후보 3건/);
+});
+
+test('13. 두 형식 섞임: ### 소제목 아래 체크박스·묶음 안 울타리·CRLF', () => {
+  const good = name => `- [ ] **${name}** [밤 허용] — Why: 이유\n  - 확인: 끝`;
+  // 옛 꼴: ### 소제목 아래 0칸 체크박스는 그대로 읽는다(소제목은 상태 줄이 없어 항목 아님).
+  assert.deepEqual(headedRun(['## 지금', '### 소제목', good('옛 항목'), '### 다른 소제목', '', good('옛 항목2')].join('\n')).picks,
+    [{file: '/f.md', line: 3, title: '옛 항목'}, {file: '/f.md', line: 7, title: '옛 항목2'}]);
+  // 묶음 안 울타리: 안쪽 상태·태그는 무시하고, 닫힌 뒤의 칸은 같은 묶음으로 읽는다.
+  const fenced = ['### XYZ-TODO-020 - 울타리 묶음', '```', '- 상태: DONE', '- 태그: [밤 허용 후보]', '```',
+    '- 상태: TODO', '- 태그: [밤 허용]', '- 배경: Why: 이유', '- 다음 액션: 확인: 끝'];
+  assert.deepEqual(headedRun(fenced.join('\n')).picks.map(x => x.id), ['XYZ-TODO-020']);
+  // 울타리 밖 예시 묶음 전체는 항목이 아니다.
+  assert.deepEqual(headedRun(['```', ...fenced, '```'].join('\n')).picks, []);
+  // 여러 상태 줄 중 하나라도 TODO가 아니면 뺀다.
+  assert.deepEqual(headedRun([...fenced, '- 상태: DONE'].join('\n')).picks, []);
+  for (const eol of ['\r\n', '\r']) {
+    const r = headedRun(HEADED.split('\n').join(eol));
+    assert.deepEqual(r.picks.map(x => x.line), [4, 10, 34], JSON.stringify(eol));
+    assert.equal(r.candidates.length, 2);
+  }
+  // 옛 시험 글과 새 글을 한 파일에 이어도 각각 그대로다.
+  const both = headedRun(TODO + '\n' + HEADED.replace('## 열린 항목', '## 지금 할 일'));
+  assert.deepEqual(both.picks.map(x => x.id ?? x.title), ['좋은 일감', 'XYZ-TODO-001', 'MY-APP-TODO-12', '아이디 없는 제목']);
+});
+
+test('14. CLI: --todo 뒤 나열·--todo 반복 모두 두 파일을 읽고, --todo 없음·상대경로는 종료 2', () => {
+  const f = fixture();
+  const second = path.join(f.home, 'TODO-backlog.md');
+  fs.writeFileSync(second, HEADED);
+  const env = {...process.env, KADAN_HOME: f.home, KADAN_WINDOW: 'none'};
+  delete env.TMUX;
+  const cli = args => spawnSync(process.execPath, [CLI, 'autopilot', 'picks', ...args], {env, encoding: 'utf8'});
+  const count = res => { assert.equal(res.status, 0, res.stderr); return JSON.parse(res.stdout).picks.length; };
+  assert.equal(count(cli(['--todo', f.todo, second, '--json'])), 4);
+  assert.equal(count(cli(['--todo', f.todo, '--todo', second, '--json'])), 4);
+  assert.equal(count(cli(['--json', '--todo', f.todo, second])), 4);
+  assert.equal(cli(['--todo', f.todo, 'TODO-backlog.md']).status, 2);
+  assert.equal(cli([f.todo, second]).status, 2);
+  assert.deepEqual(f.run({todo: f.todo, json: true}).picks.length, 1); // rest 없이 부르는 옛 경로
+});

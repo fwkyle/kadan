@@ -214,7 +214,7 @@ export function autopilotCommand(args, flags, {home, by, deps = {}}) {
   if (flags.help || !sub) return USAGE;
   if (sub === 'repo') return repoCommand(rest, flags, {home, by, deps});
   if (sub === 'wingman') return wingmanCommand(rest, flags, {home, by, deps});
-  if (sub === 'picks') return picksCommand(flags, {home, deps});
+  if (sub === 'picks') return picksCommand(flags, {home, deps}, rest);
   if (sub === 'summary') return summaryCommand(flags, {home, deps});
   const now = (deps.now ?? Date.now)();
   const entries = (deps.readEntries ?? (() => readLedger(home)))();
