@@ -991,3 +991,80 @@ test('잠금 경쟁: 되찾는 쪽이 감시기의 새 잠금을 옮긴 사이 �
     assert.equal(waits, 0, order);
   }
 });
+
+// 해제 순서: A가 해제 중 statSync를 마친 직후(지우기 직전) B가 잡으려 한다. 이때 잠금 내용은 아직 산 A의 주인 정보라
+// B는 되찾지 못하고 기다려야 하고, A는 자기 잠금만 지우며, B가 그 뒤 잡은 새 잠금은 B가 쥐고 있는 동안 그대로 있어야 한다.
+const RELEASE_CHILD = `
+import fs from 'node:fs';
+import {finishAutopilot} from ${JSON.stringify(new URL('../src/autopilot.mjs', import.meta.url).href)};
+const home = process.env.KADAN_HOME, lock = home + '/autopilot.lock';
+const has = name => fs.existsSync(home + '/' + name);
+const signal = name => fs.writeFileSync(home + '/' + name, '1');
+const wait = name => {
+  for (let i = 0; i < 2000; i++) {
+    if (has(name)) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  throw new Error('기다림 초과: ' + name);
+};
+wait('a-stat');
+const seen = fs.readFileSync(lock, 'utf8');
+const {openSync} = fs;
+let held = null;
+fs.openSync = (file, flags, ...rest) => {
+  const fd = openSync(file, flags, ...rest);
+  if (file === lock && flags === 'wx' && held === null) {
+    signal('b-acquired');
+    wait('a-done');
+    held = fs.existsSync(lock);
+  }
+  return fd;
+};
+let waits = 0;
+const result = finishAutopilot({home, by: '사람', phase: 'off', deps: {
+  sleep() { waits++; if (!has('b-waiting')) { signal('b-waiting'); wait('a-done'); } },
+  notify() {}, sendMail() { return {ok: true}; },
+}});
+process.stdout.write(JSON.stringify({seen, held, waits, result}));
+`;
+
+test('잠금 해제 순서: 지우기 직전에 들어온 다른 호출은 산 주인을 보고 기다리고, 그 뒤 잡은 새 잠금은 지워지지 않는다', async () => {
+  const f = lockFixture();
+  const lock = lockFile(f.home);
+  const mark = name => fs.writeFileSync(path.join(f.home, name), '1');
+  const child = spawn(process.execPath, ['--input-type=module', '-e', RELEASE_CHILD],
+    {env: {...process.env, KADAN_HOME: f.home}, stdio: ['ignore', 'pipe', 'pipe']});
+  let out = '', err = '';
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { err += d; });
+  const exited = once(child, 'exit');
+  let armed = false, paused = false;
+  const {statSync} = fs;
+  fs.statSync = (file, ...rest) => {
+    const st = statSync(file, ...rest);
+    if (armed && !paused && file === lock) {
+      paused = true;
+      mark('a-stat');
+      for (let i = 0; i < 2000 && !['b-waiting', 'b-acquired'].some(n => fs.existsSync(path.join(f.home, n))); i++) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+    return st;
+  };
+  const record = entry => { appendLedger(entry, f.home); armed = true; };
+  let done;
+  try { done = finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: {...f.deps, record}}); }
+  finally { fs.statSync = statSync; mark('a-done'); }
+  const [code] = await exited;
+  assert.equal(code, 0, err);
+  assert.equal(done.phase, 'off');
+  assert.ok(paused);
+  const b = JSON.parse(out);
+  assert.equal(JSON.parse(b.seen).pid, process.pid, `B가 본 잠금은 산 A의 주인 정보여야 한다: ${out}`);
+  assert.ok(b.waits >= 1, 'B는 되찾지 않고 기다린다');
+  assert.equal(b.held, true, 'B가 쥔 새 잠금이 A에게 지워졌다');
+  assert.equal(b.result, null);
+  assert.ok(!fs.existsSync(lock));
+  assert.deepEqual(strayFiles(f.home), []);
+  assert.deepEqual(f.entries().map(e => e.phase), ['on', 'off']);
+});

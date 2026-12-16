@@ -239,7 +239,8 @@ function writeAll(fd, text) {
 }
 // 끝 사건을 쓰는 순간만 잡는 짧은 잠금. 감시기·off·결정 답이 동시에 끝내도 끝 사건과 요약은 한 번만 쓰인다.
 // 잠금 파일에 주인({pid, startedAt, token})을 적고, 주인 pid가 죽었거나 주인 정보 없는 잠금이 오래됐으면 되찾는다.
-// 해제: 열린 파일에 해제 표시를 덮어쓴 뒤, 잠금 자리가 아직 우리 파일(같은 dev·ino)일 때만 지우고 닫는다.
+// 해제: 잠금 자리가 아직 우리 파일(같은 dev·ino)이면 먼저 지우고, 그 뒤 열린 파일에 해제 표시를 덮어쓰고 닫는다
+// (표시를 먼저 쓰면 지우기 전에 남이 그 표시를 보고 되찾아 새로 잡은 잠금을 우리가 지운다).
 // 닫기 전이라 inode가 재사용되지 않으므로 되찾기로 치워진 뒤 남이 새로 잡은 잠금을 지우지 않고,
 // 주인 정보 쓰기가 실패해도 빈 잠금을 남기지 않는다.
 // 끝내 못 얻으면 LOCK_BUSY를 돌려준다(던질지는 부른 쪽이 원장을 다시 보고 정한다).
@@ -266,11 +267,11 @@ function withAutopilotLock(home, run, deps) {
     writeAll(handle, owner);
     return run();
   } finally {
-    try { fs.ftruncateSync(handle, 0); writeAll(handle, RELEASED); } catch { /* 표시 실패여도 해제는 계속한다 */ }
     try {
       const st = fs.statSync(lock);
       if (mine && st.dev === mine.dev && st.ino === mine.ino) fs.unlinkSync(lock);
     } catch { /* 이미 없음 */ }
+    try { fs.ftruncateSync(handle, 0); writeAll(handle, RELEASED); } catch { /* 표시 실패여도 해제는 계속한다 */ }
     fs.closeSync(handle);
   }
 }
