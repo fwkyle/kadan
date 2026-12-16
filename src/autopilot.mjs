@@ -189,36 +189,59 @@ const LOCK_FAILED = 'Autopilot 끝 처리 잠금을 얻지 못함';
 const LOCK_BUSY = Symbol('autopilot-lock-busy');
 // 주인 정보가 없거나 깨진 잠금(옛 빈 잠금 포함)은 이만큼 지나야 되찾는다. 새 잠금은 만든 직후 주인을 적기 전 잠깐 비어 있다.
 export const STALE_LOCK_MS = 60_000;
-// 잠금 자리의 지금 상태({ino, mtimeMs, text}). 그 사이 풀렸으면 null.
+// 잠금 자리의 지금 상태({dev, ino, mtimeMs, text}). 한 FD에서 메타와 내용을 함께 읽어 교체 중에도 섞이지 않는다.
+// 그 사이 풀렸으면 null.
 function peekLock(file) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   try {
-    const st = fs.statSync(file);
-    return {ino: st.ino, mtimeMs: st.mtimeMs, text: fs.readFileSync(file, 'utf8')};
-  } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    const st = fs.fstatSync(fd);
+    return {dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, text: fs.readFileSync(fd, 'utf8')};
+  } finally { fs.closeSync(fd); }
 }
-// 되찾아도 되는 잠금인가: 적힌 주인 pid가 죽었거나, 주인 정보가 없거나 깨졌고 오래됐다.
+const MAX_PID = 2147483647; // pid_t(부호 있는 32비트) 상한
+const RELEASED = JSON.stringify({released: true});
+// 되찾아도 되는 잠금인가: 해제 표시({"released":true})이거나, 적힌 주인 pid가 죽었거나,
+// 주인 정보가 없거나 깨졌고 오래됐다. pid는 강제 변환하지 않는다(true·배열·문자열·범위 밖 정수는 깨진 잠금).
 // 경과는 벽시계(lockNow)로 잰다: 시험이 deps.now에 넣는 과거 가짜 시각과 섞지 않는다.
 function staleLock(seen, {isAlive, lockNow, staleLockMs}) {
-  let pid = NaN;
-  try { pid = Number(JSON.parse(seen.text).pid); } catch { /* 빈 잠금·깨진 주인 정보 */ }
-  if (Number.isInteger(pid) && pid > 0) return !isAlive(pid);
+  let info = null;
+  try { info = JSON.parse(seen.text); } catch { /* 빈 잠금·깨진 주인 정보 */ }
+  if (info && typeof info === 'object' && !Array.isArray(info)) {
+    if (info.released === true) return true;
+    const {pid} = info;
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && pid <= MAX_PID) return !isAlive(pid);
+  }
   return lockNow() - seen.mtimeMs >= staleLockMs;
 }
 // 되찾기는 rename 하나로 한다(src/revive.mjs와 같은 원칙): 두 쪽이 같이 시도해도 한 쪽만 옮긴다.
-// 옮긴 것이 우리가 본 그 잠금(같은 inode·같은 내용)이면 지우고, 그 사이 다른 쪽이 새로 잡은 잠금이면 link로 되돌려 놓는다
-// (link는 자리가 비었을 때만 만든다. 되돌리지 못하면 이미 또 다른 잠금이 있으니 그대로 둔다).
-function reclaimLock(lock, seen) {
+// 옮긴 것이 우리가 본 그 잠금(같은 inode·같은 내용)이면 지운다. 그 사이 다른 쪽이 새로 잡은 잠금이면 link로 되돌려 놓되,
+// 옮긴 사이 그 주인이 이미 해제했으면(해제 표시) 되돌리지 않는다. 되돌린 뒤 주인이 해제해도 주인이 같은 inode에
+// 해제 표시를 써 두므로 다음 호출이 바로 되찾는다. link는 자리가 비었을 때만 만든다(실패하면 또 다른 잠금이 있다).
+function reclaimLock(lock, seen, deps) {
   const moved = `${lock}.stale-${process.pid}-${Math.random().toString(36).slice(2)}`;
   try { fs.renameSync(lock, moved); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
   const now = peekLock(moved);
-  if (now && (now.ino !== seen.ino || now.text !== seen.text)) {
+  const same = now && now.dev === seen.dev && now.ino === seen.ino && now.text === seen.text;
+  if (now && !same && !staleLock(now, deps)) {
     try { fs.linkSync(moved, lock); } catch { /* 이미 다른 잠금이 자리를 잡았다 */ }
   }
   try { fs.unlinkSync(moved); } catch { /* 이미 없음 */ }
 }
+// 버퍼 전체가 쓰일 때까지 쓴다(writeSync는 일부만 쓸 수 있다).
+function writeAll(fd, text) {
+  const bytes = Buffer.from(text, 'utf8');
+  for (let at = 0; at < bytes.length;) {
+    const n = fs.writeSync(fd, bytes, at, bytes.length - at, at);
+    if (!(n > 0)) throw new Error('Autopilot 끝 처리 잠금에 주인 정보를 쓰지 못함');
+    at += n;
+  }
+}
 // 끝 사건을 쓰는 순간만 잡는 짧은 잠금. 감시기·off·결정 답이 동시에 끝내도 끝 사건과 요약은 한 번만 쓰인다.
 // 잠금 파일에 주인({pid, startedAt, token})을 적고, 주인 pid가 죽었거나 주인 정보 없는 잠금이 오래됐으면 되찾는다.
-// 해제는 잠금 내용이 우리 것일 때만 한다(되찾기로 치워진 뒤 남이 새로 잡은 잠금을 지우지 않는다).
+// 해제: 열린 파일에 해제 표시를 덮어쓴 뒤, 잠금 자리가 아직 우리 파일(같은 dev·ino)일 때만 지우고 닫는다.
+// 닫기 전이라 inode가 재사용되지 않으므로 되찾기로 치워진 뒤 남이 새로 잡은 잠금을 지우지 않고,
+// 주인 정보 쓰기가 실패해도 빈 잠금을 남기지 않는다.
 // 끝내 못 얻으면 LOCK_BUSY를 돌려준다(던질지는 부른 쪽이 원장을 다시 보고 정한다).
 function withAutopilotLock(home, run, deps) {
   const lock = lockPath(home);
@@ -231,17 +254,24 @@ function withAutopilotLock(home, run, deps) {
     try { handle = fs.openSync(lock, 'wx'); break; } catch (error) { if (error.code !== 'EEXIST') throw error; }
     const seen = peekLock(lock);
     if (!seen) continue;
-    if (staleLock(seen, deps)) { reclaimLock(lock, seen); continue; }
+    if (staleLock(seen, deps)) { reclaimLock(lock, seen, deps); continue; }
     deps.sleep(100);
     waits++;
   }
   if (handle === null) return LOCK_BUSY;
+  let mine = null;
   try {
-    fs.writeSync(handle, owner);
+    const st = fs.fstatSync(handle);
+    mine = {dev: st.dev, ino: st.ino};
+    writeAll(handle, owner);
     return run();
   } finally {
+    try { fs.ftruncateSync(handle, 0); writeAll(handle, RELEASED); } catch { /* 표시 실패여도 해제는 계속한다 */ }
+    try {
+      const st = fs.statSync(lock);
+      if (mine && st.dev === mine.dev && st.ino === mine.ino) fs.unlinkSync(lock);
+    } catch { /* 이미 없음 */ }
     fs.closeSync(handle);
-    try { if (fs.readFileSync(lock, 'utf8') === owner) fs.unlinkSync(lock); } catch { /* 이미 없음 */ }
   }
 }
 
@@ -296,15 +326,21 @@ export function finishAutopilot({home, by, phase = null, reason = null, deps: gi
   const {entries, start, end, event} = written, warnings = [];
   let summary;
   try {
-    summary = summarizeAutopilot({start, phase: end.phase, endedAt: end.endedAt, entries, decisionEvents: deps.readDecisions(), readBody: deps.readBody});
+    summary = summarizeAutopilot({
+      start, phase: end.phase, endedAt: end.endedAt, entries,
+      decisionEvents: deps.readDecisions(), readBody: deps.readBody,
+    });
   } catch (error) {
     warnings.push(`요약을 만들지 못했습니다: ${String(error?.message ?? error).slice(0, 200)}${SEE_AGAIN}`);
-    summary = {counts: {}, text: `${MODE} 요약을 만들지 못했습니다(끝 사건은 기록했습니다): ${String(error?.message ?? error).slice(0, 200)}`};
+    const reason = String(error?.message ?? error).slice(0, 200);
+    summary = {counts: {}, text: `${MODE} 요약을 만들지 못했습니다(끝 사건은 기록했습니다): ${reason}`};
   }
   try {
     const notice = deps.notify(summary.text, {kind: 'autopilot-summary', key: `autopilot-summary:${start.t}`});
     // notifyUser는 최종 전달 실패를 던지지 않고 `error` 칸으로 돌려준다(디코 실패 뒤 시스템 알림이 전달되면 error는 비어 있다).
-    if (notice && typeof notice === 'object' && notice.error) warnings.push(`요약 알림을 보내지 못했습니다: ${String(notice.error).slice(0, 200)}${SEE_AGAIN}`);
+    if (notice && typeof notice === 'object' && notice.error) {
+      warnings.push(`요약 알림을 보내지 못했습니다: ${String(notice.error).slice(0, 200)}${SEE_AGAIN}`);
+    }
   } catch (error) { warnings.push(`요약 알림을 보내지 못했습니다: ${String(error?.message ?? error).slice(0, 200)}${SEE_AGAIN}`); }
   // 이미 쓰인 문구를 근거로 슈퍼가 계속 움직이지 않게 같은 우편 경로로 종료를 알린다. 읽음은 요구하지 않는다. 실패는 끝 사건을 되돌리지 않고 warnings로 드러낸다.
   const send = deps.sendMail ?? sendAutopilotMail(home, by);
