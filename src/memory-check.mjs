@@ -7,13 +7,13 @@
 // 판정 자체는 memory-verdict.mjs의 judgeMemory 하나가 한다(2026-12-02). 여기는 그 값을 관문이 쓰던 모양으로 돌려준다.
 import fs from 'node:fs';
 import path from 'node:path';
-import {MEMORY_PRESSURE_CRITICAL, MEMORY_START_MAX_PCT, MEMORY_STOP_PCT, judgeMemory,
+import {MEMORY_PRESSURE_CRITICAL, MEMORY_START_MAX_PCT, MEMORY_STOP_CRITICAL_PCT, MEMORY_STOP_PCT, judgeMemory,
   memoryEvidence} from './memory-verdict.mjs';
 
 // 시작 관문: 압축 공간이 MEMORY_START_MAX_PCT 이상이거나 압박 단계가 위급이면 시작하지 않고 기다린다.
-// 실행 중 보호: 기준 둘을 따로 센다. (가) 압축 공간이 MEMORY_STOP_PCT 이상, (나) 압박 위급이면서 MEMORY_START_MAX_PCT 이상.
+// 실행 중 보호: 기준 둘을 따로 센다. (가) 압축 공간이 MEMORY_STOP_PCT 이상, (나) 압박 위급이면서 MEMORY_STOP_CRITICAL_PCT 이상.
 // 어느 한쪽이 연속 MEMORY_STOP_STREAK번이면 끊는다. 두 기준을 한 번씩 번갈아 만족한 것은 끊는 근거가 아니다.
-export {MEMORY_PRESSURE_CRITICAL, MEMORY_START_MAX_PCT, MEMORY_STOP_PCT};
+export {MEMORY_PRESSURE_CRITICAL, MEMORY_START_MAX_PCT, MEMORY_STOP_CRITICAL_PCT, MEMORY_STOP_PCT};
 export const MEMORY_STOP_STREAK = 2;
 // 시작 전 다시 재는 간격이자 실행 중 읽는 간격.
 export const MEMORY_POLL_MS = 5000;
@@ -52,7 +52,7 @@ export function judgeStart(sample) {
 }
 
 // 도는 중의 읽기 한 번이 두 기준을 각각 만족하는가. 못 읽은 값은 read false이고 끊는 근거로 쓰지 않는다.
-// over는 (가) 압축 공간 MEMORY_STOP_PCT 이상, critical은 (나) 압박 위급이면서 MEMORY_START_MAX_PCT 이상이다.
+// over는 (가) 압축 공간 MEMORY_STOP_PCT 이상, critical은 (나) 압박 위급이면서 MEMORY_STOP_CRITICAL_PCT 이상이다.
 export function judgeRunning(sample) {
   return {...judgeMemory(sample).running, line: describeMemory(sample)};
 }
@@ -67,7 +67,9 @@ export function nextStopStreak(streak, verdict) {
 // 끊을 때가 됐으면 어느 기준인지 한 줄, 아니면 null.
 export function stopReason(streak) {
   if (streak.over >= MEMORY_STOP_STREAK) return `압축 공간 ${MEMORY_STOP_PCT}% 이상이 ${MEMORY_STOP_STREAK}번 연속`;
-  if (streak.critical >= MEMORY_STOP_STREAK) return `압박 위급이면서 압축 공간 ${MEMORY_START_MAX_PCT}% 이상이 ${MEMORY_STOP_STREAK}번 연속`;
+  if (streak.critical >= MEMORY_STOP_STREAK) {
+    return `압박 위급이면서 압축 공간 ${MEMORY_STOP_CRITICAL_PCT}% 이상이 ${MEMORY_STOP_STREAK}번 연속`;
+  }
   return null;
 }
 
