@@ -9,7 +9,7 @@ import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {autopilotCommand} from '../src/commands/autopilot.mjs';
-import {autopilotState, resolveEnd, watchAutopilotExpiry} from '../src/autopilot.mjs';
+import {autopilotState, resolveEnd, watchAutopilotExpiry, finishAutopilot} from '../src/autopilot.mjs';
 import {summarizeAutopilot, NOTICE_LIMIT} from '../src/autopilot-summary.mjs';
 import {MAX_TEXT, autopilotOriginalText} from '../src/commands/autopilot.mjs';
 import {readLedgerIncremental} from '../src/ledger-incremental.mjs';
@@ -694,4 +694,128 @@ test('autopilot summary는 켜진 동안 역할 세션에서도 쓸 수 있다(�
   f.deps.notify = () => ({via: 'system', error: '시험 알림 실패'});
   const r = f.run(['off']);
   assert.ok(r.warnings.some(w => w.includes('kadan autopilot summary')), JSON.stringify(r.warnings));
+});
+
+// 끝 처리 잠금(autopilot.lock): 죽은 주인 회수·자기 잠금만 해제·잠금 밖 후속 처리. 기다림(sleep)은 가짜로 세기만 한다.
+const lockFile = home => path.join(home, 'autopilot.lock');
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid; // 이미 끝나 거둬진 자식
+const strayFiles = home => fs.readdirSync(home).filter(name => name.includes('.stale-'));
+function lockFixture() {
+  const f = fixture();
+  f.run(['on', '문구'], {});
+  f.sent.length = 0;
+  f.waits = 0;
+  f.deps.sleep = () => { f.waits++; };
+  f.setNow(T0 + HOUR);
+  return f;
+}
+
+test('잠금: 죽은 pid가 적힌 잠금은 되찾고 off가 끝 사건·요약·알림·종료 우편을 한 번씩 남긴다', () => {
+  const f = lockFixture();
+  fs.writeFileSync(lockFile(f.home), JSON.stringify({pid: deadPid(), startedAt: iso(T0), token: 'dead'}));
+  const r = f.run(['off']);
+  assert.equal(r.phase, 'off');
+  assert.deepEqual(f.entries().map(e => e.phase), ['on', 'off']);
+  assert.equal(f.notes.length, 1);
+  assert.deepEqual(f.sent.map(s => s.role), ['a-슈퍼감독', 'b-슈퍼감독']);
+  assert.equal(f.waits, 0, '죽은 주인은 기다리지 않는다');
+  assert.ok(!fs.existsSync(lockFile(f.home)));
+  assert.deepEqual(strayFiles(f.home), []);
+});
+
+test('잠금: 빈·깨진 잠금은 1분 미만이면 기다리다 실패 닫힘, 1분 이상 지나면 되찾는다', () => {
+  for (const text of ['', '{깨짐']) {
+    const f = lockFixture();
+    fs.writeFileSync(lockFile(f.home), text);
+    const old = (Date.now() - 30_000) / 1000;
+    fs.utimesSync(lockFile(f.home), old, old);
+    assert.throws(() => f.run(['off']), /Autopilot 끝 처리 잠금을 얻지 못함/);
+    assert.equal(f.waits, 25);
+    assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), text, '새 잠금(빈 상태)은 지우지 않는다');
+    assert.equal(f.run(['status']).on, true);
+    const stale = (Date.now() - 61_000) / 1000;
+    fs.utimesSync(lockFile(f.home), stale, stale);
+    f.waits = 0;
+    assert.equal(f.run(['off']).phase, 'off', JSON.stringify(text));
+    assert.equal(f.waits, 0);
+    assert.deepEqual(f.entries().map(e => e.phase), ['on', 'off']);
+    assert.ok(!fs.existsSync(lockFile(f.home)));
+  }
+});
+
+test('잠금: 되찾기 경쟁 중 남이 새로 잡은 잠금은 지우지 않고 되돌려 둔다(그 뒤 산 주인을 기다리다 실패 닫힘)', () => {
+  const f = lockFixture();
+  const dead = deadPid(), other = JSON.stringify({pid: 424242, startedAt: iso(T0), token: 'other'});
+  fs.writeFileSync(lockFile(f.home), JSON.stringify({pid: dead, startedAt: iso(T0), token: 'dead'}));
+  f.deps.isAlive = pid => {
+    if (pid !== dead) return true;
+    // 우리가 죽었다고 판정한 직후 다른 프로세스가 먼저 되찾고 새 잠금을 잡았다
+    fs.unlinkSync(lockFile(f.home));
+    fs.writeFileSync(lockFile(f.home), other);
+    return false;
+  };
+  assert.throws(() => f.run(['off']), /Autopilot 끝 처리 잠금을 얻지 못함/);
+  assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), other);
+  assert.deepEqual(strayFiles(f.home), []);
+  assert.deepEqual(f.entries().map(e => e.phase), ['on']);
+});
+
+test('잠금: 해제는 자기 잠금일 때만 한다(잡은 사이 남의 잠금으로 바뀌었으면 남겨 둔다)', () => {
+  const f = lockFixture();
+  const other = JSON.stringify({pid: 424242, startedAt: iso(T0), token: 'other'});
+  f.deps.record = entry => {
+    fs.unlinkSync(lockFile(f.home));
+    fs.writeFileSync(lockFile(f.home), other);
+    appendLedger(entry, f.home);
+  };
+  assert.equal(f.run(['off']).phase, 'off');
+  assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), other);
+});
+
+test('잠금 범위: 요약·알림·우편 때는 잠금이 풀려 있고, 감시기 후속 처리 중 off는 기다리지 않고 이미 꺼짐이다', () => {
+  for (const how of ['off', 'expired']) {
+    const f = fixture();
+    f.run(['on', '문구'], how === 'off' ? {} : {for: '1h'});
+    appendLedger({kind: 'send', role: '사람', digest: 'dg', mailId: 'm1', t: iso(T0 + 1000)}, f.home);
+    f.sent.length = 0;
+    let waits = 0;
+    f.deps.sleep = () => { waits++; };
+    const held = [], inner = [];
+    const probe = label => held.push([label, fs.existsSync(lockFile(f.home))]);
+    f.deps.readDecisions = () => { probe('decisions'); return []; };
+    f.deps.readBody = () => { probe('body'); return null; };
+    f.deps.notify = () => {
+      probe('notify');
+      // 느린 후속 처리 도중 사람이 off를 친다: 잠금 오류가 아니라 이미 꺼짐
+      assert.throws(() => f.run(['off']), error => /이미 꺼져 있습니다/.test(error.message) && !/잠금/.test(error.message));
+      inner.push(finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: f.deps}));
+    };
+    f.deps.sendMail = role => { probe('mail'); f.sent.push({role}); return {ok: true}; };
+    f.setNow(T0 + 2 * HOUR);
+    if (how === 'off') f.run(['off']); else watchAutopilotExpiry({entries: readLedger(f.home), now: T0 + 2 * HOUR, home: f.home, deps: f.deps});
+    assert.deepEqual(held.map(x => x[0]), ['decisions', 'body', 'notify', 'mail', 'mail'], how);
+    assert.ok(held.every(([, locked]) => locked === false), `${how}: ${JSON.stringify(held)}`);
+    assert.deepEqual(inner, [null]);
+    assert.equal(waits, 0);
+    assert.deepEqual(f.entries().map(e => e.phase), ['on', how]);
+    assert.equal(f.sent.length, 2, '종료 우편은 끝 사건을 쓴 쪽에서만 슈퍼마다 한 번');
+  }
+});
+
+test('잠금: 산 주인이 끝내 안 놓으면 원장을 다시 보고, 이미 꺼졌으면 null(이미 꺼짐), 아직 켜짐이면 잠금 실패를 던진다', () => {
+  const f = lockFixture();
+  const live = JSON.stringify({pid: process.pid, startedAt: iso(T0), token: 'other'});
+  fs.writeFileSync(lockFile(f.home), live);
+  assert.throws(() => finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: f.deps}), /Autopilot 끝 처리 잠금을 얻지 못함/);
+  assert.equal(f.waits, 25);
+  assert.equal(f.run(['status']).on, true);
+  // 기다리는 사이 잠금 주인이 끝 사건을 썼다
+  f.waits = 0;
+  f.deps.sleep = () => {
+    if (f.waits++ === 0) appendLedger({kind: 'autopilot', phase: 'off', by: '다른 쪽', startedAt: iso(T0), endedAt: iso(T0 + HOUR), t: iso(T0 + HOUR)}, f.home);
+  };
+  assert.equal(finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: f.deps}), null);
+  assert.equal(f.notes.length, 0, '끝 사건을 쓰지 않은 쪽은 요약·알림을 보내지 않는다');
+  assert.equal(f.sent.length, 0);
+  assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), live, '산 주인의 잠금은 건드리지 않는다');
 });
