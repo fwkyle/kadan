@@ -4,9 +4,12 @@
 // 문턱 숫자는 여기 한 곳에만 둔다. 실측으로 정한 값이 아니라 시작값이며, 등급은 이 숫자에서만 나온다(새 숫자 없음).
 
 // limit 시작 관문: 압축 공간이 이 값 이상이거나 압박 단계가 위급이면 시작하지 않는다.
-export const MEMORY_START_MAX_PCT = 75;
-// limit 실행 중 보호: (가) 압축 공간이 이 값 이상, (나) 압박 위급이면서 MEMORY_START_MAX_PCT 이상.
+// 2026-12-16 [kyle] 75→80: 75%는 실제 사고 3건(모두 75% 미만 출발)을 막지 못하고 평소 표본 절반을 막았다.
+export const MEMORY_START_MAX_PCT = 80;
+// limit 실행 중 보호: (가) 압축 공간이 MEMORY_STOP_PCT 이상, (나) 압박 위급이면서 MEMORY_STOP_CRITICAL_PCT 이상.
+// (나)는 시작 문턱을 80으로 올릴 때 75에 그대로 두려고 따로 뺐다(2026-12-16).
 export const MEMORY_STOP_PCT = 85;
+export const MEMORY_STOP_CRITICAL_PCT = 75;
 export const MEMORY_PRESSURE_CRITICAL = 4;
 // 기기 메모리 경보. XNU vm_compressor.c의 공간 부족선은 약 98%. 90/97/80은 실측으로 최적화한 값이 아니다.
 // 공개 근거: apple-oss-distributions/xnu f6217f8, vm_compressor.c:903,918.
@@ -17,7 +20,7 @@ const PRESSURE_NAME = {1: '정상', 2: '경고', 4: '위급'};
 export const pressureName = pressure => PRESSURE_NAME[pressure] ?? '모름';
 
 // 보이는 숫자의 서식은 여기 하나다. 한 줄·`--json`·대시보드·limit status가 모두 이 값을 쓴다(따로 반올림하지 않는다).
-// 퍼센트는 소수 첫째 자리에서 내린다: 74.99%가 "75.0%"로 보이면 문턱을 넘지 않은 값이 넘은 것처럼 읽힌다.
+// 퍼센트는 소수 첫째 자리에서 내린다: 79.99%가 "80.0%"로 보이면 문턱을 넘지 않은 값이 넘은 것처럼 읽힌다.
 // 그래서 보이는 값은 실제 값을 넘지 않고, 보이는 값이 문턱 이상이면 실제 값도 문턱 이상이다.
 export function shownPercent(value) {
   if (!Number.isFinite(value)) return null;
@@ -65,7 +68,7 @@ function describe(sample, {level, compressorPct, readMaxPct, alarmStage, platfor
 // sample은 readMachineMemory()의 측정 1회(null·못 읽음도 받는다). extra는 참고 숫자와 표시용 값이다:
 // freeBytes(여유 메모리, readMemoryBreakdown. 넘기지 않으면 한 줄에서 빼고, null이면 모름), platform(맥이 아닐 때 한 줄에 적을 이름).
 // 등급(위에서부터 처음 맞는 것): 위급 = 읽힌 축 중 큰 값 90% 이상 / 모름 = 두 축을 다 읽지 못함 /
-// 주의 = 75% 이상 또는 압박 위급 / 여유 = 그 밖. 그래서 startOk === (level === '여유'), alarmStage >= 1 ⇔ level === '위급'이다.
+// 주의 = 80% 이상 또는 압박 위급 / 여유 = 그 밖. 그래서 startOk === (level === '여유'), alarmStage >= 1 ⇔ level === '위급'이다.
 // startOk·running·alarmStage는 관문과 경보가 쓰던 판정 그대로다(85%·연속 2번·회복 80%는 등급이 아니라 그쪽 상태다).
 // compressorPct·readMaxPct 등은 판정에 쓴 원래 값이고, shown은 사람·AI에게 보이는 값이다(서식은 위 함수 하나).
 export function judgeMemory(sample, {freeBytes, platform = null} = {}) {
@@ -78,7 +81,7 @@ export function judgeMemory(sample, {freeBytes, platform = null} = {}) {
   const critical = pressure === MEMORY_PRESSURE_CRITICAL;
   const startOk = compressorPct !== null && compressorPct < MEMORY_START_MAX_PCT && !critical;
   const running = {read: compressorPct !== null, over: compressorPct !== null && compressorPct >= MEMORY_STOP_PCT,
-    critical: compressorPct !== null && critical && compressorPct >= MEMORY_START_MAX_PCT};
+    critical: compressorPct !== null && critical && compressorPct >= MEMORY_STOP_CRITICAL_PCT};
   const alarmStage = readMaxPct === null ? 0 : readMaxPct >= MACHINE_MEMORY_LIMITS.imminent ? 2
     : readMaxPct >= MACHINE_MEMORY_LIMITS.critical ? 1 : 0;
   const level = alarmStage >= 1 ? MEMORY_LEVELS.critical : compressorPct === null ? MEMORY_LEVELS.unknown

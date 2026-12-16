@@ -1,5 +1,6 @@
 // 맥 메모리 판정을 함수 하나로 모으기 전에 지금 동작을 격자로 고정한다(2026-12-02).
-// 기대값은 구현을 부르지 않고 이 파일 안의 산수로만 만든다: 관문 75·85·압박 위급(4), 경보 90·97.
+// 기대값은 구현을 부르지 않고 이 파일 안의 산수로만 만든다: 관문 80·85·압박 위급(4)+75, 경보 90·97.
+// 2026-12-16 시작 문턱만 75→80으로 올렸다(실행 중 (나) 압박 위급+75%는 그대로).
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +22,7 @@ import {MEMORY_USAGE, memoryCommand, memoryReport} from '../src/commands/memory.
 import {VM_STAT_FREE_BYTES, VM_STAT_TOTAL_BYTES, memorySpawn, sysctlText,
   vmStatText} from './helpers/machine-memory-fixture.mjs';
 
-const PCTS = [0, 40, 60, 74.9, 75, 75.1, 80, 84.9, 85, 85.1, 89.9, 90, 96.9, 97, 100, null];
+const PCTS = [0, 40, 60, 74.9, 75, 75.1, 79.9, 80, 80.1, 84.9, 85, 85.1, 89.9, 90, 96.9, 97, 100, null];
 const PRESSURES = [1, 2, 4, null];
 const sampleOf = (segmentPct, pagePct, pressure = 1) => ({
   known: segmentPct !== null && pagePct !== null, segmentPct, pagePct, pressure, swapUsedMb: 1024, recoveryAllowed: true,
@@ -35,7 +36,7 @@ function expected({segmentPct, pagePct, pressure}) {
   const readMax = read.length ? Math.max(...read) : null;
   const used = read.length === 2 ? readMax : null;
   return {
-    startOk: used !== null && used < 75 && pressure !== 4,
+    startOk: used !== null && used < 80 && pressure !== 4,
     running: {read: used !== null, over: used !== null && used >= 85,
       critical: used !== null && pressure === 4 && used >= 75},
     alarmStage: readMax === null ? 0 : readMax >= 97 ? 2 : readMax >= 90 ? 1 : 0,
@@ -44,7 +45,7 @@ function expected({segmentPct, pagePct, pressure}) {
 const label = sample => `세그먼트 ${sample.segmentPct}·보관 페이지 ${sample.pagePct}·압박 ${sample.pressure}`;
 const flags = ({read, over, critical}) => ({read, over, critical});
 
-test('기준 고정: 시작 관문은 격자 전체에서 두 축 읽음·75% 미만·압박 위급 아님일 때만 연다', () => {
+test('기준 고정: 시작 관문은 격자 전체에서 두 축 읽음·80% 미만·압박 위급 아님일 때만 연다', () => {
   assert.equal(GRID.length, PCTS.length ** 2 * PRESSURES.length);
   for (const sample of GRID) assert.equal(judgeStart(sample).ok, expected(sample).startOk, label(sample));
 });
@@ -92,8 +93,8 @@ const partial = (segmentPct, extra = {}) => ({...sampleOf(segmentPct, null), ...
 const TABLE = [
   ['S1 40%·정상', sampleOf(40, 10, 1), '여유', true, false, 0, 'GREEN'],
   ['S2 60.6%·경고(2026-12-02 이 맥)', sampleOf(60.6, 27.1, 2), '여유', true, false, 0, 'GREEN'],
-  ['S3 74.9%·정상', sampleOf(74.9, 10, 1), '여유', true, false, 0, 'GREEN'],
-  ['S4 75.0%·정상', sampleOf(75, 10, 1), '주의', false, false, 0, 'AMBER'],
+  ['S3 79.9%·정상', sampleOf(79.9, 10, 1), '여유', true, false, 0, 'GREEN'],
+  ['S4 80.0%·정상', sampleOf(80, 10, 1), '주의', false, false, 0, 'AMBER'],
   ['S5 85.0%·정상', sampleOf(85, 10, 1), '주의', false, true, 0, 'AMBER'],
   ['S6 60%·위급', sampleOf(60, 10, 4), '주의', false, false, 0, 'AMBER'],
   ['S7 80%·위급', sampleOf(80, 10, 4), '주의', false, true, 0, 'AMBER'],
@@ -105,11 +106,17 @@ const TABLE = [
   ['S13 세그먼트 70%·마지막 줄 잘림', partial(70, {recoveryAllowed: false}), '모름', false, false, 0, 'AMBER'],
   ['S14 40%·정상(옛 여유율 20%)', sampleOf(40, 10, 1), '여유', true, false, 0, 'GREEN'],
   ['S15 40%·정상(옛 여유율 12%)', sampleOf(40, 10, 1), '여유', true, false, 0, 'GREEN'],
+  // 2026-12-16 시작 문턱 80%: 75~79.9%는 정상·경고면 바로 시작, 압박 위급이면 막고 실행 중 (나)로 끊는다.
+  ['S16 75.0%·경고', sampleOf(75, 10, 2), '여유', true, false, 0, 'GREEN'],
+  ['S17 80.1%·경고', sampleOf(80.1, 10, 2), '주의', false, false, 0, 'AMBER'],
+  ['S18 75.0%·위급', sampleOf(75, 10, 4), '주의', false, true, 0, 'AMBER'],
+  ['S19 79.9%·위급', sampleOf(79.9, 10, 4), '주의', false, true, 0, 'AMBER'],
+  ['S20 74.9%·위급', sampleOf(74.9, 10, 4), '주의', false, false, 0, 'AMBER'],
 ];
 const MEMORY_WORD = {여유: 'normal', 주의: 'warning', 위급: 'critical', 모름: 'unknown'};
 
-test('기대 결과 표 15행: 새 등급과 limit 시작 관문·실행 중 끊기·기기 메모리 경보가 표와 같다', () => {
-  assert.equal(TABLE.length, 15);
+test('기대 결과 표 20행: 새 등급과 limit 시작 관문·실행 중 끊기·기기 메모리 경보가 표와 같다', () => {
+  assert.equal(TABLE.length, 20);
   for (const [name, sample, level, startOk, stops, stage, color] of TABLE) {
     assert.equal(judgeMemory(sample).level, level, name);
     assert.equal(judgeStart(sample).ok, startOk, `${name}: 시작 관문`);
@@ -131,9 +138,11 @@ test('한 줄: 판정 근거와 참고 숫자를 나누고, 스왑은 used만 �
   assert.equal(judgeMemory(now, {freeBytes: VM_STAT_FREE_BYTES}).line,
     '맥 메모리 판정: 여유 — 압축 공간 60.6%(세그먼트 60.6%·보관 페이지 27.1%)·압박 경고 | 참고: 여유 메모리 5.6GB·스왑 사용 16.6GB');
   assert.equal(judgeMemory(sampleOf(80, 41, 1), {freeBytes: 3.1 * 2 ** 30}).line,
-    '맥 메모리 판정: 주의 — 압축 공간 80.0%(세그먼트 80.0%·보관 페이지 41.0%)·압박 정상. 새 무거운 작업은 시작되지 않는다(75% 이상)'
+    '맥 메모리 판정: 주의 — 압축 공간 80.0%(세그먼트 80.0%·보관 페이지 41.0%)·압박 정상. 새 무거운 작업은 시작되지 않는다(80% 이상)'
     + ' | 참고: 여유 메모리 3.1GB·스왑 사용 1.0GB');
   assert.match(judgeMemory(sampleOf(60, 10, 4)).line, /압박 위급\. 새 무거운 작업은 시작되지 않는다\(압박 위급\) \| 참고: 스왑 사용 1\.0GB$/);
+  // 시작 문턱(80%) 아래 75~79.9%에서 압박 위급이면 이유는 문턱이 아니라 압박 위급이다(2026-12-16).
+  assert.match(judgeMemory(sampleOf(79.9, 10, 4)).line, /압축 공간 79\.9%.*압박 위급\. 새 무거운 작업은 시작되지 않는다\(압박 위급\)/);
   assert.match(judgeMemory(sampleOf(92, 55, 4)).line, /^맥 메모리 판정: 위급 — 압축 공간 92\.0%.*압박 위급\. kyle 경보 구간\(90% 이상\), 앱을 닫아야 한다/);
   assert.match(judgeMemory(sampleOf(97, 55, 4)).line, /고갈 임박\(97% 이상\), 앱을 닫아야 한다/);
   assert.match(judgeMemory(partial(97)).line, /^맥 메모리 판정: 위급 — 세그먼트 97\.0%\(다른 축 못 읽음\)·압박 정상\. 고갈 임박/);
@@ -188,7 +197,8 @@ test('여유 메모리: vm_stat 한 번으로 물리 − (앱 + 와이어드 + �
 test('대시보드 자원 수집(맥): 등급을 옛 낱말로 옮기고 같은 표본의 판정을 verdict로 싣는다', () => {
   const collect = sysctl => collectResources(memorySpawn({sysctl}), {platform: 'darwin', loadavg: () => [0, 1, 0],
     cpus: () => Array.from({length: 8}), totalmem: () => VM_STAT_TOTAL_BYTES}).current;
-  const cases = [[sysctlText({segments: 400}), '여유', 'normal'], [sysctlText({segments: 750}), '주의', 'warning'],
+  const cases = [[sysctlText({segments: 400}), '여유', 'normal'], [sysctlText({segments: 750}), '여유', 'normal'],
+    [sysctlText({segments: 800}), '주의', 'warning'],
     [sysctlText({segments: 400, pressure: 4}), '주의', 'warning'], [sysctlText({segments: 900}), '위급', 'critical'],
     ['garbage\n', '모름', 'unknown']];
   for (const [sysctl, level, memory] of cases) {
@@ -214,7 +224,7 @@ test('kadan memory: 한 줄과 JSON 필드가 계획의 형식이고 스왑 free
   assert.deepEqual(report(), {
     level: '여유', compressorPct: 60.6, segmentPct: 60.6, pagePct: 27.1, pressure: 2, pressureName: '경고',
     freeGb: 5.6, usedGb: 30.4, totalGb: 36, swapUsedGb: 16.6, startOk: true,
-    limits: {start: 75, stop: 85, alarm: 90, imminent: 97}, platform: 'darwin',
+    limits: {start: 80, stop: 85, alarm: 90, imminent: 97}, platform: 'darwin',
     checkedAt: '2026-12-02T06:36:02.000Z', line,
   });
   assert.equal(memoryCommand([], {}, {home: '/없는/홈', env: {}, report}), line);
@@ -279,7 +289,7 @@ test('표시 서식: 경계 표본에서 한 줄·JSON·대시보드 칸·limit 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-memory-shown-'));
   const parts = {totalBytes: 36 * 2 ** 30, usedBytes: 33.45 * 2 ** 30, freeBytes: 2.55 * 2 ** 30};
   // [세그먼트, 보관 페이지, 보이는 글, 등급]. 89.99는 한 축만 읽힌 표본이다.
-  const cases = [[74.99, 10, '74.9', '여유'], [75, 10, '75.0', '주의'], [84.99, 10, '84.9', '주의'],
+  const cases = [[79.99, 10, '79.9', '여유'], [80, 10, '80.0', '주의'], [84.99, 10, '84.9', '주의'],
     [89.99, null, '89.9', '모름'], [96.99, 10, '96.9', '위급'], [60.55, 25, '60.5', '여유']];
   for (const [segmentPct, pagePct, want, level] of cases) {
     const sample = {...sampleOf(segmentPct, pagePct), swapUsedMb: 2.55 * 1024};

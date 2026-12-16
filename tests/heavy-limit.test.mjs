@@ -8,7 +8,8 @@ import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createExclusive, limitEnv, limitHolders, lockOwnerState, ORPHAN_LOCK_MS, processStartToken, runLimited, runLimitedResult,
   tryAcquireLimit} from '../src/heavy-limit.mjs';
-import {MEMORY_GROUP_GONE_MS, MEMORY_KILL_GRACE_MS, MEMORY_OFF_ENV, MEMORY_POLL_MS, MEMORY_START_MAX_PCT, MEMORY_STOP_EXIT, MEMORY_STOP_PCT,
+import {MEMORY_GROUP_GONE_MS, MEMORY_KILL_GRACE_MS, MEMORY_OFF_ENV, MEMORY_POLL_MS, MEMORY_START_MAX_PCT, MEMORY_STOP_CRITICAL_PCT,
+  MEMORY_STOP_EXIT, MEMORY_STOP_PCT,
   MEMORY_STOP_STREAK, MEMORY_WAIT_EXIT, MEMORY_WAIT_MS, NO_STOP_STREAK, compressorPct, judgeRunning, judgeStart, memoryCheckEnabled,
   nextStopStreak, stopReason} from '../src/memory-check.mjs';
 import {readMachineMemory} from '../src/machine-memory.mjs';
@@ -478,17 +479,19 @@ const residue = () => JSON.stringify({
   listeners: ['SIGINT', 'SIGTERM', 'SIGHUP', 'exit'].map(name => process.listenerCount(name)),
 });
 
-test('시작 판정: 압축 공간(세그먼트·보관 페이지 중 큰 값) 74.99%는 시작, 75%는 대기; 압박 위급은 낮아도 대기; 압박 모름은 위급 아님; 못 읽으면 대기 [표 2·3]', () => {
+test('시작 판정: 압축 공간(세그먼트·보관 페이지 중 큰 값) 79.99%는 시작, 80%는 대기; 압박 위급은 낮아도 대기; 압박 모름은 위급 아님; 못 읽으면 대기 [표 2·3]', () => {
   assert.equal(compressorPct(sample(40, {pagePct: 62.5})), 62.5);
   assert.equal(compressorPct(UNREAD), null);
   assert.equal(compressorPct({...sample(40), known: false, pagePct: null}), null); // 한 축만 읽은 값은 읽음이 아니다
-  assert.equal(judgeStart(sample(74.99)).ok, true);
-  assert.equal(judgeStart(sample(75)).ok, false);
-  assert.equal(judgeStart(sample(10, {pagePct: 74.99})).ok, true);
-  assert.equal(judgeStart(sample(10, {pagePct: 75})).ok, false);
+  assert.equal(judgeStart(sample(79.99)).ok, true);
+  assert.equal(judgeStart(sample(80)).ok, false);
+  assert.equal(judgeStart(sample(10, {pagePct: 79.99})).ok, true);
+  assert.equal(judgeStart(sample(10, {pagePct: 80})).ok, false);
+  assert.equal(judgeStart(sample(75)).ok, true); // 2026-12-16 전 시작 문턱(75%)은 이제 바로 시작한다
   assert.equal(judgeStart(sample(20, {pressure: 4})).ok, false);
-  assert.equal(judgeStart(sample(74, {pressure: 2})).ok, true);
-  assert.equal(judgeStart(sample(74, {pressure: null})).ok, true);
+  assert.equal(judgeStart(sample(75, {pressure: 4})).ok, false);
+  assert.equal(judgeStart(sample(79, {pressure: 2})).ok, true);
+  assert.equal(judgeStart(sample(79, {pressure: null})).ok, true);
   // 스왑은 판정에 쓰지 않는다: 평소 스왑 16.7GiB에서도 시작한다.
   assert.equal(judgeStart(sample(30, {swapUsedMb: 17100})).ok, true);
   for (const unread of [UNREAD, {known: false, reason: 'timeout'}, null, undefined, {}]) {
@@ -497,13 +500,13 @@ test('시작 판정: 압축 공간(세그먼트·보관 페이지 중 큰 값) 7
   assert.equal(judgeStart(sample(80.04, {pagePct: 33.3, pressure: 2, swapUsedMb: 7065.6})).line,
     '압축 공간 80.0%(세그먼트 80.0%·보관 페이지 33.3%)·압박 경고·스왑 6.9G(참고)');
   // 가짜 sysctl 출력으로도 같다: 읽기는 감시기와 같은 readMachineMemory()다.
-  assert.equal(judgeStart(fromSysctl({segments: 74})).ok, true);
-  assert.equal(judgeStart(fromSysctl({segments: 75})).ok, false);
-  assert.equal(judgeStart(fromSysctl({segments: 20, pages: 750})).ok, false);
+  assert.equal(judgeStart(fromSysctl({segments: 79})).ok, true);
+  assert.equal(judgeStart(fromSysctl({segments: 80})).ok, false);
+  assert.equal(judgeStart(fromSysctl({segments: 20, pages: 800})).ok, false);
   assert.equal(judgeStart(fromSysctl({segments: 20, pressure: 4})).ok, false);
   assert.equal(judgeStart(readMachineMemory(() => ({status: 0, stdout: 'garbage\n'}), 'darwin')).ok, false);
   assert.equal(judgeStart(readMachineMemory(() => { throw new Error('boom'); }, 'darwin')).ok, false);
-  assert.deepEqual([MEMORY_START_MAX_PCT, MEMORY_WAIT_MS, MEMORY_POLL_MS, MEMORY_WAIT_EXIT], [75, 90_000, 5000, 75]);
+  assert.deepEqual([MEMORY_START_MAX_PCT, MEMORY_WAIT_MS, MEMORY_POLL_MS, MEMORY_WAIT_EXIT], [80, 90_000, 5000, 75]);
 });
 
 test('실행 중 판정과 연속 셈: 기준 둘(85% 이상 / 위급이면서 75% 이상)을 따로 세고, 내려오거나 못 읽으면 그 셈이 0으로 돌아간다 [표 5·6·7·8]', () => {
@@ -514,6 +517,7 @@ test('실행 중 판정과 연속 셈: 기준 둘(85% 이상 / 위급이면서 7
   assert.deepEqual(marks(sample(84.99, {pressure: 2})), {read: true, over: false, critical: false});
   assert.deepEqual(marks(sample(75, {pressure: 4})), {read: true, over: false, critical: true});
   assert.deepEqual(marks(sample(74.99, {pressure: 4})), {read: true, over: false, critical: false});
+  assert.deepEqual(marks(sample(79.9, {pressure: 4})), {read: true, over: false, critical: true}); // 시작 문턱(80) 아래도 (나)
   assert.deepEqual(marks(sample(85, {pressure: 4})), {read: true, over: true, critical: true}); // 한 값이 둘 다 만족
   assert.deepEqual(marks(sample(80, {pressure: null})), {read: true, over: false, critical: false});
   assert.deepEqual(judgeRunning(UNREAD), {read: false, over: false, critical: false, line: '못 읽음'});
@@ -536,7 +540,8 @@ test('실행 중 판정과 연속 셈: 기준 둘(85% 이상 / 위급이면서 7
   assert.deepEqual(streaks([UNREAD, UNREAD, UNREAD]), [[0, 0, false], [0, 0, false], [0, 0, false]]); // 못 읽음은 끊는 근거가 아니다
   assert.equal(stopReason({over: 2, critical: 0}), '압축 공간 85% 이상이 2번 연속');
   assert.equal(stopReason({over: 0, critical: 2}), '압박 위급이면서 압축 공간 75% 이상이 2번 연속');
-  assert.deepEqual([MEMORY_STOP_PCT, MEMORY_STOP_STREAK, MEMORY_KILL_GRACE_MS, MEMORY_STOP_EXIT], [85, 2, 10_000, 76]);
+  assert.deepEqual([MEMORY_STOP_PCT, MEMORY_STOP_CRITICAL_PCT, MEMORY_STOP_STREAK, MEMORY_KILL_GRACE_MS, MEMORY_STOP_EXIT],
+    [85, 75, 2, 10_000, 76]);
 });
 
 test('맥이 아니면 건너뜀 한 줄만 남기고 시작하고, 실행 중에도 재지 않는다 [표 1]', async () => {
@@ -552,18 +557,18 @@ test('맥이 아니면 건너뜀 한 줄만 남기고 시작하고, 실행 중�
   assert.equal(lockCount(home), 0);
 });
 
-test('압축 공간 75% 미만이고 압박 위급이 아니면 기다리지 않고 바로 시작한다 [표 2]', async () => {
+test('압축 공간 80% 미만이고 압박 위급이 아니면 기다리지 않고 바로 시작한다 [표 2]', async () => {
   const {home, mark, command} = memoryHome(), logs = [];
   let calls = 0;
   const outcome = await runLimitedResult(home, 'build', command, {...quiet, log: m => logs.push(m),
-    memory: {...MAC, sleepFn: () => assert.fail('기다리지 않는다'), measure: () => { calls += 1; return sample(74.9, {pressure: 2, swapUsedMb: 17000}); }}});
+    memory: {...MAC, sleepFn: () => assert.fail('기다리지 않는다'), measure: () => { calls += 1; return sample(79.9, {pressure: 2, swapUsedMb: 17000}); }}});
   assert.deepEqual(outcome, {code: 0, started: true});
   assert.deepEqual(logs, []);
   assert.ok(calls >= 1);
   assert.ok(fs.existsSync(mark));
 });
 
-test('75% 이상·압박 위급·못 읽음이면 자리를 쥔 채 5초마다 다시 재다가 풀리면 시작한다; 같은 값은 대기 줄을 다시 내지 않는다 [표 3]', async () => {
+test('80% 이상·압박 위급·못 읽음이면 자리를 쥔 채 5초마다 다시 재다가 풀리면 시작한다; 같은 값은 대기 줄을 다시 내지 않는다 [표 3]', async () => {
   const {home, mark, command} = memoryHome(), logs = [], seen = [], slept = [];
   const readings = [sample(80), sample(80), sample(40, {pressure: 4}), UNREAD, sample(60)];
   const c = clock();
@@ -578,7 +583,7 @@ test('75% 이상·압박 위급·못 읽음이면 자리를 쥔 채 5초마다 �
   assert.ok(fs.existsSync(mark));
   const waits = logs.filter(m => /^대기: 메모리/.test(m));
   assert.equal(waits.length, 3, logs.join('\n')); // 80%(같은 값 한 번 생략)·압박 위급·못 읽음
-  assert.match(waits[0], /^대기: 메모리 — 압축 공간 80\.0%\(세그먼트 80\.0%·보관 페이지 10\.0%\)·압박 정상·스왑 0\.0G\(참고\)\. 압축 공간 75% 미만·압박 위급 아님이어야 시작한다\. 자리는 쥔 채 기다림\(최대 90초\)$/);
+  assert.match(waits[0], /^대기: 메모리 — 압축 공간 80\.0%\(세그먼트 80\.0%·보관 페이지 10\.0%\)·압박 정상·스왑 0\.0G\(참고\)\. 압축 공간 80% 미만·압박 위급 아님이어야 시작한다\. 자리는 쥔 채 기다림\(최대 90초\)$/);
   assert.match(waits[1], /압축 공간 40\.0%.*압박 위급/);
   assert.match(waits[2], /^대기: 메모리 — 못 읽음\./);
   assert.equal(lockCount(home), 0);
@@ -612,11 +617,11 @@ test('90초 경계: 89,999ms에 통과한 측정은 시작하고, 90,000ms부터
     let now = 0;
     const logs = [];
     assert.deepEqual(await runLimitedResult(first.home, 'build', first.command, {...quiet, log: m => logs.push(m),
-      memory: {...MAC, now: () => now, sleepFn: async () => { now = at; }, measure: () => sample(now === 0 ? 75 : 74)}}),
+      memory: {...MAC, now: () => now, sleepFn: async () => { now = at; }, measure: () => sample(now === 0 ? 80 : 79)}}),
       {code, started: code === 0}, `대기 뒤 ${at}ms`);
     assert.equal(fs.existsSync(first.mark), code === 0);
     assert.equal(lockCount(first.home), 0);
-    if (code === 75) assert.match(logs.at(-1), /압축 공간 75\.0%.*90초 기다렸지만/); // 마지막으로 걸린 값을 보인다
+    if (code === 75) assert.match(logs.at(-1), /압축 공간 80\.0%.*90초 기다렸지만/); // 마지막으로 걸린 값을 보인다
     // 두 번째 측정이 끝난 시각이 at이다(측정 중에 시계가 넘어감).
     const second = memoryHome();
     let clockMs = 0, calls = 0;
@@ -1314,7 +1319,7 @@ test('status: 관문이 보는 것과 같은 메모리 판정 한 줄을 memory�
     assert.equal(/^맥 메모리 판정: 여유 — /.test(memory), judgeStart(measured).ok, memory);
   }
   assert.equal((await status(busy)).memory,
-    '맥 메모리 판정: 주의 — 압축 공간 80.0%(세그먼트 80.0%·보관 페이지 33.3%)·압박 경고. 새 무거운 작업은 시작되지 않는다(75% 이상) | 참고: 스왑 사용 6.9GB');
+    '맥 메모리 판정: 주의 — 압축 공간 80.0%(세그먼트 80.0%·보관 페이지 33.3%)·압박 경고. 새 무거운 작업은 시작되지 않는다(80% 이상) | 참고: 스왑 사용 6.9GB');
   assert.equal((await limitCommand(['status'], {home, platform: 'linux'})).memory,
     '맥 메모리 판정: 모름 — 맥이 아니라 재지 않는다(linux)');
   // 실제 명령도 같은 꼴의 한 줄을 싣는다(값은 이 기계의 측정이라 꼴만 본다).
