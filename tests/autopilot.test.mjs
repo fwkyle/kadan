@@ -792,7 +792,8 @@ test('잠금 범위: 요약·알림·우편 때는 잠금이 풀려 있고, 감�
     };
     f.deps.sendMail = role => { probe('mail'); f.sent.push({role}); return {ok: true}; };
     f.setNow(T0 + 2 * HOUR);
-    if (how === 'off') f.run(['off']); else watchAutopilotExpiry({entries: readLedger(f.home), now: T0 + 2 * HOUR, home: f.home, deps: f.deps});
+    if (how === 'off') f.run(['off']);
+    else watchAutopilotExpiry({entries: readLedger(f.home), now: T0 + 2 * HOUR, home: f.home, deps: f.deps});
     assert.deepEqual(held.map(x => x[0]), ['decisions', 'body', 'notify', 'mail', 'mail'], how);
     assert.ok(held.every(([, locked]) => locked === false), `${how}: ${JSON.stringify(held)}`);
     assert.deepEqual(inner, [null]);
@@ -806,15 +807,15 @@ test('잠금: 산 주인이 끝내 안 놓으면 원장을 다시 보고, 이미
   const f = lockFixture();
   const live = JSON.stringify({pid: process.pid, startedAt: iso(T0), token: 'other'});
   fs.writeFileSync(lockFile(f.home), live);
-  assert.throws(() => finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: f.deps}), /Autopilot 끝 처리 잠금을 얻지 못함/);
+  const offNow = () => finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: f.deps});
+  assert.throws(offNow, /Autopilot 끝 처리 잠금을 얻지 못함/);
   assert.equal(f.waits, 25);
   assert.equal(f.run(['status']).on, true);
   // 기다리는 사이 잠금 주인이 끝 사건을 썼다
   f.waits = 0;
-  f.deps.sleep = () => {
-    if (f.waits++ === 0) appendLedger({kind: 'autopilot', phase: 'off', by: '다른 쪽', startedAt: iso(T0), endedAt: iso(T0 + HOUR), t: iso(T0 + HOUR)}, f.home);
-  };
-  assert.equal(finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: f.deps}), null);
+  const otherEnd = {kind: 'autopilot', phase: 'off', by: '다른 쪽', startedAt: iso(T0), endedAt: iso(T0 + HOUR), t: iso(T0 + HOUR)};
+  f.deps.sleep = () => { if (f.waits++ === 0) appendLedger(otherEnd, f.home); };
+  assert.equal(offNow(), null);
   assert.equal(f.notes.length, 0, '끝 사건을 쓰지 않은 쪽은 요약·알림을 보내지 않는다');
   assert.equal(f.sent.length, 0);
   assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), live, '산 주인의 잠금은 건드리지 않는다');

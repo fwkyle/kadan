@@ -222,7 +222,9 @@ function reclaimLock(lock, seen) {
 // 끝내 못 얻으면 LOCK_BUSY를 돌려준다(던질지는 부른 쪽이 원장을 다시 보고 정한다).
 function withAutopilotLock(home, run, deps) {
   const lock = lockPath(home);
-  const owner = JSON.stringify({pid: process.pid, startedAt: new Date(deps.lockNow()).toISOString(), token: Math.random().toString(36).slice(2)});
+  const owner = JSON.stringify({
+    pid: process.pid, startedAt: new Date(deps.lockNow()).toISOString(), token: Math.random().toString(36).slice(2),
+  });
   let handle = null;
   // 기다림은 100ms×25회(2.5초). 되찾기·풀림 직후 재시도는 기다림으로 세지 않되 전체 횟수는 막는다.
   for (let waits = 0, tries = 0; handle === null && waits < 25 && tries < 100; tries++) {
