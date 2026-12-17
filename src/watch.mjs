@@ -500,8 +500,8 @@ export function explainAlertRoute(alert, routes, liveSessions, superRole, parent
     skipped.push(`${superRole}(super 세션 없음)`);
     return chosen('@user','user-fallback');
   };
-  // 원장·결정 목록을 못 읽은 경보는 같은 받는 쪽(최상위 슈퍼감독)이다.
-  const unreadable=['ledger:unreadable','decisions:unreadable'].includes(alert.id);
+  // 원장·결정 목록(일부 줄 포함)을 못 읽은 경보는 같은 받는 쪽(최상위 슈퍼감독)이다.
+  const unreadable=['ledger:unreadable','decisions:unreadable','decisions:skipped'].includes(alert.id);
   if(alert.id.startsWith('idle:')||unreadable)return toSuper('supervisor');
   if(alert.role){
     const key=routeKeyFor(alert.role,routes);
@@ -526,6 +526,8 @@ export function routeAlert(...args) {return explainAlertRoute(...args).recipient
 export function failureEscalation(recipient, routes, liveSessions, superRole, parents = new Map()) {
   if (parents.has(recipient)) return routeAlert({id:'delivery',role:recipient},routes,liveSessions,superRole,parents);
   if (!superRole) return null;
+  // 관계표 밖 최상위 감독 자신에게 못 보냈으면 자기에게 되돌리지 않고 사람에게 올린다. 생존을 모르는 주기(원장 장애)도 같다.
+  if (recipient === superRole) return '@user';
   if (liveSessions == null || superRole.startsWith('@')) return superRole;
   return new Set(liveSessions).has(`kadan-${superRole}`) ? superRole : '@user';
 }

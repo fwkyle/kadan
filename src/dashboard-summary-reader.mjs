@@ -3,7 +3,7 @@
 import {createWatchStoreReaders} from './watch-store-cache.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {databaseIdentity, storageMode, storageSnapshot, streamHeads} from './storage.mjs';
-import {DecisionStore} from './decisions.mjs';
+import {DecisionStore, decisionSkipWarning} from './decisions.mjs';
 import {withMailboxView, mailboxWaitingCount} from './mail-view.mjs';
 import {buildTree} from './cli-tree.mjs';
 import {createTreeInputCache} from './dashboard-tree-inputs.mjs';
@@ -29,8 +29,10 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
       const key = JSON.stringify([identity, heads.get('decisions/events.jsonl') ?? null]);
       let decisions = null;
       try {
-        if (decisionCache?.key !== key) decisionCache = {key, rows: new DecisionStore(home).list()};
-        decisions = decisionCache.rows;
+        if (decisionCache?.key !== key) decisionCache = {key, ...new DecisionStore(home).readList()};
+        decisions = decisionCache.decisions;
+        const warning = decisionSkipWarning(decisionCache.skipped);
+        if (warning) errors.push(warning);
       } catch (error) { decisionCache = null; errors.push(error.message); }
       return {entries, waiting, cards, works, decisions};
     }), {domain:'mailbox'});

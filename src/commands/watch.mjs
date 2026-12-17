@@ -94,7 +94,9 @@ export function sendWatchMessage(role,message,{selectedFloor=floor,readStart=las
     return;
   }
   const session=sessionName(role);
-  const start=readStart(session);
+  let start;
+  // 시작 기록(원장)을 못 읽으면 창에 아무것도 넣기 전이다. '보내지 않음'을 밝혀 감시기가 사람에게 올리게 한다(원장 장애 경보 0건 방지).
+  try { start=readStart(session); } catch (error) { throw Object.assign(error,{delivery:'not-sent'}); }
   // 감시 경보 우편은 기록용이다: 경보는 상태 변화로 닫히지 수신자 ack로 닫히지 않으므로 읽음 확인 안내를 붙이지 않고
   // 미확인 우편 재알림 대상에서도 뺀다(2026-10-05 [kyle] 소음 줄이기). 해소 우편도 없으므로 받는 쪽이 행동 전에
   // 지금 상태를 확인한다(감독 템플릿의 현황 확인 절차).
@@ -416,7 +418,7 @@ export function cmdWatch(argv, flags) {
     rememberObservedRoles: roles => { mailRoles = roles; },
     readCards: reads.readCards,
     readWorks: reads.readWorks,
-    readDecisions: () => new DecisionStore(ledgerHome()).list(),
+    readDecisions: () => new DecisionStore(ledgerHome()).readList(),
     reads,
     startReportGraceMs: startReportMinutes*60_000,
     completionGraceMs: completionGraceMinutes*60_000,

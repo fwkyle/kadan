@@ -39,6 +39,8 @@ export function createData(snapshot, url, stamp) {
 export function decisionsData(snapshot, url, stamp) {
   if (snapshot.decisionError) throw new Error(snapshot.decisionError);
   const all = snapshot.decisions || [];
+  // 읽지 못해 건너뛴 결정이 있으면 그 사실을 함께 싣는다(없으면 칸도 없다).
+  const base = snapshot.decisionWarning ? { ...stamp, warning: snapshot.decisionWarning } : stamp;
   // 원격 답변의 감사 필드(이메일·sub·IP)는 기록에만 두고 화면 응답에는 싣지 않는다.
   const withContent = (d) => {
     return { ...withoutAuditFields(d), ...decisionContent(d) };
@@ -46,16 +48,16 @@ export function decisionsData(snapshot, url, stamp) {
   // ?id=<결정 ID>: 알림 링크가 연 결정 하나의 상태. 없으면 item이 null이다.
   if (url.searchParams.has("id")) {
     const found = all.find((d) => d.id === url.searchParams.get("id"));
-    return { ...stamp, item: found ? {...withContent(found), ...decisionBodyContent(snapshot.home, found)} : null };
+    return { ...base, item: found ? {...withContent(found), ...decisionBodyContent(snapshot.home, found)} : null };
   }
   if (url.searchParams.get("past") === "1") {
     const sign = url.searchParams.get("sort") === "newest" ? -1 : 1, at = (d) => Date.parse(d.at);
     const past = all.filter((d) => d.status !== "open").sort((x, y) => (at(x) - at(y)) * sign);
     const selected = page(past, url);
-    return { ...stamp, ...selected, items: selected.items.map(withContent) };
+    return { ...base, ...selected, items: selected.items.map(withContent) };
   }
   return {
-    ...stamp,
+    ...base,
     items: all.filter((d) => d.status === "open").map(withContent),
     answered: all.filter((d) => d.status === "answered").length,
     past: all.filter((d) => d.status !== "open").length,

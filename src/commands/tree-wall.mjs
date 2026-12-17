@@ -32,7 +32,7 @@ import {createDashboardStoreReader} from '../dashboard-store-reader.mjs';
 import { createDashboardSummaryReader } from "../dashboard-summary-reader.mjs";
 import {readHumanBriefInputs} from '../human-brief.mjs';
 import {readOperationsFlowInputs} from '../operations-flow.mjs';
-import {DecisionStore} from '../decisions.mjs';
+import {DecisionStore,decisionSkipWarning} from '../decisions.mjs';
 import {createDashboardLedgerReader} from '../dashboard-ledger-reader.mjs';
 import {createDashboardMailReader} from '../dashboard-mail-reader.mjs';
 import {createDashboardPresetsReader} from '../dashboard-presets-reader.mjs';
@@ -112,18 +112,21 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, ce
   catch(error){cardError=error;}
   try {registeredWorks=wallCache.memo("works", versions.works, () => dashboardStores(home).works.read());}
   catch(error){workError=error;}
-  let operationsInputs=null,operationsInputsError=null,decisions=[],decisionError=null;
+  let operationsInputs=null,operationsInputsError=null,decisions=[],decisionError=null,decisionWarning=null;
   if (centerOnly) return {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,
     version,file,entries,ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,briefInputs:null,
     operationsInputs,operationsInputsError,decisions,decisionError};
   const briefInputs=readHumanBriefInputs(home,cards.map(c=>c.key));
-  try{decisions=new DecisionStore(home).list({dashboard:true});}catch(error){decisionError=error.message;}
+  try{
+    const read=new DecisionStore(home).readList({dashboard:true});
+    decisions=read.decisions;decisionWarning=decisionSkipWarning(read.skipped);
+  }catch(error){decisionError=error.message;}
   if(registeredWorks)try{
     operationsInputs=readOperationsFlowInputs(home,registeredWorks,{cards,ledgerState,decisions,decisionError});
   }catch(error){operationsInputsError=error.message;}
   return {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,version,file,entries,
     ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
-    operationsInputsError,decisions,decisionError};
+    operationsInputsError,decisions,decisionError,decisionWarning};
 }
 
 // 감시 프로세스 목록도 ps라 같은 15초로 재사용한다(실패는 저장하지 않는다).
@@ -218,7 +221,7 @@ function tmuxServerMissing() {
 function buildWallData(data) {
   const {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,version,file,entries,
     ledgerLines,ledgerState,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
-    operationsInputsError,decisions,decisionError}=data;
+    operationsInputsError,decisions,decisionError,decisionWarning=null}=data;
   const errors=[...data.errors];
   const resourceSnapshot = listOnly || centerOnly ? {}
     : buildWallSnapshot({ collect: () => collectResources(spawnSync) });
@@ -276,7 +279,7 @@ function buildWallData(data) {
   return {
     center,centerError,tree,waitSnapshotsApplied:includeWaitSnapshots,ledgerState,registeredWorks,runtime,
     registeredWorkError:workError?.message??null,
-    briefInputs,operationsInputs,operationsInputsError,decisions,decisionError,
+    briefInputs,operationsInputs,operationsInputsError,decisions,decisionError,decisionWarning,
     ...resourceSnapshot,
     processes: listOnly || centerOnly ? null : processSnapshot(),
     entries,

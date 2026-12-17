@@ -19,7 +19,7 @@ import {ledgerStreams} from './ledger-domains.mjs';
 import {createDashboardStoreReader} from './dashboard-store-reader.mjs';
 import {createTreeInputCache} from './dashboard-tree-inputs.mjs';
 import {DERIVED_MAX_AGE_MS, nextTimeBoundary} from './wall-snapshot-cache.mjs';
-import {DecisionStore} from './decisions.mjs';
+import {DecisionStore, decisionSkipWarning} from './decisions.mjs';
 import {buildTree} from './cli-tree.mjs';
 import {buildCardCenter} from './card-center.mjs';
 import {executionBucket} from './dashboard-execution.mjs';
@@ -393,7 +393,8 @@ export function createDashboardTodayReader(home, {
   readCards = createDashboardStoreReader(home, 'cards', {facts: true}).readRows,
   readWorks = createDashboardStoreReader(home, 'works', {facts: true}).readRows,
   readEntries = () => readLedgerIncremental(home),
-  readDecisions = () => new DecisionStore(home).list({dashboard: true}),
+  // 배열(전부 읽힘) 또는 {decisions, skipped}(못 읽은 결정만 건너뜀).
+  readDecisions = () => new DecisionStore(home).readList({dashboard: true}),
   // readHistory: 업무 하나의 이력 흐름(줄마다 그 revision의 업무 기록). 라운드 창구의 감독 기록이 쓴다.
   readHistory = key => readStream(home, `works/${key}/events.jsonl`),
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
@@ -414,15 +415,20 @@ export function createDashboardTodayReader(home, {
 
   const tryDecisions = () => {
     stats.decisions++;
-    try { return readDecisions(); } catch { return null; }
+    try {
+      const read = readDecisions();
+      if (read === null || Array.isArray(read)) return {decisions: read, decisionWarning: null};
+      return {decisions: read.decisions, decisionWarning: decisionSkipWarning(read.skipped)};
+    } catch { return {decisions: null, decisionWarning: null}; }
   };
+  const warningsOf = data => (data.decisionWarning ? {warnings: [data.decisionWarning]} : {});
   function readAll(identity, rowid) {
     stats.full++;stats.works++;stats.cards++;stats.ledger++;
     // 전체를 다시 읽는 때(처음·DB 파일 교체·사건 번호 감소·시계 역행·10분 안전망)에는 감독 기록 기억도 버린다.
     // 업무 키와 revision이 같아도 다른 원장의 이력일 수 있다.
     histories.clear();
     return {identity, rowid, fullAt: now(), works: readWorks(), cards: readCards(), entries: readEntries(),
-      decisions: tryDecisions()};
+      ...tryDecisions()};
   }
   function sync() {
     if (storageMode(home) === 'none') return readAll('none', 0);
@@ -437,7 +443,7 @@ export function createDashboardTodayReader(home, {
         next = readAll(identity, rowid);
       } else if (rowid === base.rowid) {
         // 결정 기록을 읽지 못했던 조회 뒤에는 바뀐 것이 없어도 다시 읽어 본다.
-        next = base.decisions === null ? {...base, decisions: tryDecisions()} : base;
+        next = base.decisions === null ? {...base, ...tryDecisions()} : base;
       } else {
         // 새 사건이 가리킨 흐름 이름만 모아, 그 종류의 판독기만 부른다.
         const names = new Set();
@@ -449,7 +455,7 @@ export function createDashboardTodayReader(home, {
         if (touched('works')) { stats.works++;next.works = readWorks(); }
         if (touched('cards')) { stats.cards++;next.cards = readCards(); }
         if ([...names].some(name => LEDGER_STREAMS.has(name))) { stats.ledger++;next.entries = readEntries(); }
-        if (names.has(DECISION_STREAM) || base.decisions === null) next.decisions = tryDecisions();
+        if (names.has(DECISION_STREAM) || base.decisions === null) Object.assign(next, tryDecisions());
       }
       if (databaseIdentity(home) !== identity) throw new Error('조회 중 저장소 파일 교체: 다시 읽어야 합니다');
       return next;
@@ -609,14 +615,19 @@ export function createDashboardTodayReader(home, {
       },
       system,
       ...hit.sections,
+      ...warningsOf(data),
     };
   };
   // 결정 원문 단건 조회: 결정 목록 판독기만 써서 세션·업무·카드를 읽지 않는다.
   read.decision = url => {
     const id = parseTodayDecisionQuery(url), time = now(), collectedAt = new Date(time).toISOString();
     const resolve = () => {
-      const list = readDecisions();
+      const raw = readDecisions(), list = Array.isArray(raw) ? raw : raw?.decisions;
       const found = (list ?? []).find(item => item.id === id);
+      // 건너뛴 결정은 없는 것이 아니라 못 읽은 것이다.
+      if (!found && raw?.skipped?.some(item => item.id === id)) {
+        throw Object.assign(new Error(`결정 기록을 읽지 못함: ${id}`), {status: 503});
+      }
       if (!found) throw Object.assign(new Error(`없는 결정: ${id}`), {status: 404});
       return buildTodayDecisionBody(home, found, collectedAt, iso);
     };
@@ -640,7 +651,7 @@ export function createDashboardTodayReader(home, {
     const waiting = waitingOf(work, item => answerForDecisions(data.decisions)(item),
       () => work.executions.map(link => index.cards.get(link.key)).filter(Boolean));
     return {collectedAt: new Date(time).toISOString(), ...workBody(work, view, waiting),
-      notes: notes.slice(-MAX_TODAY_NOTES), notesTotal: notes.length};
+      notes: notes.slice(-MAX_TODAY_NOTES), notesTotal: notes.length, ...warningsOf(data)};
   };
   read.info = () => ({...stats, scopes: scopes.size, paths: scope.info()});
   return read;

@@ -332,6 +332,9 @@ export async function runWatch({
   // 결정 목록을 못 읽은 연속 주기 수와 첫 실패 이유. 1~2주기는 조용하고 3주기째부터 '모름' 경보 1회(읽히면 해소).
   // 못 읽는 동안에도 답 대기 판정은 아무것도 빼지 않는다(2026-12-04: 옛 상주 감시기가 새 결정 행을 손상으로 버려 8시간 조용히 오탐).
   let decisionFailures = 0, decisionFailureWhy = "";
+  // 목록은 읽었지만 일부 줄을 건너뛴 연속 주기 수와 마지막 건수·사유. 규칙은 위와 같다(3주기째 1회, 건너뜀이 없어지면 해소).
+  // 목록을 통째로 못 읽은 주기는 건너뜀 여부를 모르므로 세지도 지우지도 않는다(거짓 해소 방지).
+  let decisionSkips = 0, decisionSkipInfo = {};
   // 감시 AI가 인터넷 없음으로 실패한 연속 횟수(호출 대상별). 깨어 있는 동안 3번 이어질 때만 알린다(잠긴 규칙 3, 2026-10-07).
   const offlineFailures = new Map();
   const progressWatch = new ProgressWatch();
@@ -409,7 +412,10 @@ export async function runWatch({
     if (!alertsSeeded && !ledgerError) {
       // 기기 경보는 위의 전용 경로만 맡는다. 일반 경보의 승급·AI·해소 경로에는 넣지 않는다.
       const seeded = seedAlertState(entries);
-      activeAlerts = seeded.active.filter(a => a.id !== 'machine:memory');
+      // 원장이 실제로 깨진 채 시작했으면 그동안 보낸 원장 경보는 원장에 남지 못했다. 메모리의 것을 이어야 이 주기에 해소되고,
+      // 전달 실패 표시(deliveryFailures)도 지워져 다음 원장 장애를 다시 알린다.
+      const unsaved = activeAlerts.filter(a => a.id === "ledger:unreadable" && !seeded.active.some(s => s.id === a.id));
+      activeAlerts = [...seeded.active.filter(a => a.id !== 'machine:memory'), ...unsaved];
       processState = {processAlert: activeAlerts.find(a => a.id === 'process:memory') ?? null, normalCycles: 0};
       for (const [id, recipient] of seeded.recipients) if (id !== 'machine:memory') alertRecipients.set(id, recipient);
       // 재시작 전에 슈퍼에게 보낸 경보의 15분 시계와 넘김 여부를 이어받는다(위 seedAlertState 결과만 쓴다. 새 원장 읽기 없음).
@@ -419,6 +425,9 @@ export async function runWatch({
       // 해소는 결정 목록을 실제로 읽은 주기에서만 난다. 새 원장 읽기는 없다(위 seedAlertState 결과만 쓴다).
       if (activeAlerts.some(a => a.id === "decisions:unreadable")) {
         decisionFailures = Math.max(decisionFailures, DECISION_UNREADABLE_CYCLES);
+      }
+      if (activeAlerts.some(a => a.id === "decisions:skipped")) {
+        decisionSkips = Math.max(decisionSkips, DECISION_UNREADABLE_CYCLES);
       }
       for (const a of activeAlerts) {
         if (a.held) pendingAlerts.set(a.id, a);
@@ -782,7 +791,18 @@ export async function runWatch({
     // 결정 목록은 순회마다 한 번만 읽는다. 설명 AI·답 대기 계산·감시AI 입력이 같은 결과를 쓴다. 못 읽으면 null(없음 []과 구분).
     let decisionsNow = null;
     let decisionReadError = null;
-    try { decisionsNow = decisionList(readDecisions()); } catch (error) { decisionReadError = error; }
+    // 배열(전부 읽힘) 또는 {decisions, skipped}(못 읽은 결정만 건너뜀, DecisionStore.readList)를 받는다.
+    let decisionsSkipped = [];
+    try {
+      const read = readDecisions();
+      decisionsNow = decisionList(Array.isArray(read) ? read : read?.decisions);
+      decisionsSkipped = read?.skipped ?? [];
+    } catch (error) { decisionReadError = error; }
+    if (decisionsNow !== null) decisionSkips = decisionsSkipped.length ? decisionSkips + 1 : 0;
+    if (decisionsSkipped.length) {
+      decisionSkipInfo = {skippedCount: decisionsSkipped.length,
+        skippedWhy: [...new Set(decisionsSkipped.map(s => s.reason))].join("·").slice(0, 120)};
+    }
     decisionFailures = decisionsNow === null ? decisionFailures + 1 : 0;
     if (decisionsNow !== null) decisionFailureWhy = "";
     else if (!decisionFailureWhy) {
@@ -1171,6 +1191,8 @@ export async function runWatch({
       // 그동안은 ledger:unreadable이 상황을 알리고, 실패 횟수는 계속 센다(복원이 끝난 첫 주기에 문턱 이상이면 그 주기에 판정).
       ...(alertsSeeded && decisionFailures >= DECISION_UNREADABLE_CYCLES
         ? [{ id: "decisions:unreadable", kind: "모름", level: "AMBER", decisionError: decisionFailureWhy }] : []),
+      ...(alertsSeeded && decisionSkips >= DECISION_UNREADABLE_CYCLES
+        ? [{ id: "decisions:skipped", kind: "모름", level: "AMBER", ...decisionSkipInfo }] : []),
       ...sweepState.alerts,
       ...(aiStoreError ? [aiStoreError] : []),
       // 429 재개가 예약된 세션의 '한도' 경보는 새로 알리지 않는다. 다만 이미 알린 경보는 화면에 429가 남아 있는 동안
