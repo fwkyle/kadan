@@ -127,8 +127,10 @@ test('업무의 새 후속 판단을 표시하고 전체 완료는 별도 기록
  f.change('complete',{result:'전체 결과 확인'});assert.equal(f.detail().followup.state,'closed');assert.equal(f.detail().timing.pending,false);
 });
 
-test('근거 읽기 실패는 다음 행동 미지정으로 축소하지 않는다',()=>{
- const f=fixture();appendStream(f.home,'decisions/events.jsonl','{broken');
+test('근거 읽기 실패는 다음 행동 미지정으로 축소하지 않는다',t=>{
+ const f=fixture();
+ // 줄 하나가 깨진 것은 건너뛴다(decision-partial-read.test.mjs). 여기서는 결정 기록을 통째로 못 읽는 경우다.
+ t.mock.method(DecisionStore.prototype,'readList',()=>{throw new Error('통째로 실패');});
  assert.equal(f.detail().followup.state,'unknown');
 });
 

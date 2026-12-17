@@ -7,7 +7,7 @@ import {statusLabel,isEnded} from './status-labels.mjs';
 import {EXPLAIN_BY} from './actors.mjs';
 import {BRIEF_STAGES,buildExplainInput,explainInputHash,decisionsByCard} from './explain-input.mjs';
 import {createDashboardBriefReader} from './dashboard-brief-reader.mjs';
-import {dashboardDecisionRows} from './dashboard-decisions.mjs';
+import {readDecisionList} from './decision-reader.mjs';
 import {listFactsOf,progressQuery} from './card-list-facts.mjs';
 
 export const isExecution=c=>c.workType!=='coordination';
@@ -118,7 +118,9 @@ export function readHumanBriefInputs(home,keys){
  }
  // 결정 기록은 설명 AI 줄의 신선도 판단에만 쓴다. 못 읽으면 결정 없는 입력으로 보고, 설명 AI 줄은 낡은 것으로 숨는다.
  // 결정 흐름은 바뀌었을 때만 DB에서 다시 읽는다(dashboard-decisions.mjs).
- let decisions=new Map();if(home)try{decisions=decisionsByCard(dashboardDecisionRows(home));}catch{}
+ // 설명 AI와 같은 판독기를 써야 못 읽는 결정이 있어도 지문이 같다.
+ let decisions=new Map();
+ if(home)try{decisions=decisionsByCard(readDecisionList(home,{dashboard:true}).decisions);}catch{}
  return {stored,readError,decisions};
 }
 export function buildHumanBrief(center,home,inputs){

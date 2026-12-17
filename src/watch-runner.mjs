@@ -333,7 +333,8 @@ export async function runWatch({
   // 못 읽는 동안에도 답 대기 판정은 아무것도 빼지 않는다(2026-12-04: 옛 상주 감시기가 새 결정 행을 손상으로 버려 8시간 조용히 오탐).
   let decisionFailures = 0, decisionFailureWhy = "";
   // 목록은 읽었지만 일부 줄을 건너뛴 연속 주기 수와 마지막 건수·사유. 규칙은 위와 같다(3주기째 1회, 건너뜀이 없어지면 해소).
-  // 목록을 통째로 못 읽은 주기는 건너뜀 여부를 모르므로 세지도 지우지도 않는다(거짓 해소 방지).
+  // 목록을 통째로 못 읽은 주기는 건너뜀 여부를 모른다: 이미 연 경보는 그대로 두고(거짓 해소 방지),
+  // 아직 열지 않았으면 연속이 끊긴 것으로 보고 처음부터 센다.
   let decisionSkips = 0, decisionSkipInfo = {};
   // 감시 AI가 인터넷 없음으로 실패한 연속 횟수(호출 대상별). 깨어 있는 동안 3번 이어질 때만 알린다(잠긴 규칙 3, 2026-10-07).
   const offlineFailures = new Map();
@@ -799,6 +800,7 @@ export async function runWatch({
       decisionsSkipped = read?.skipped ?? [];
     } catch (error) { decisionReadError = error; }
     if (decisionsNow !== null) decisionSkips = decisionsSkipped.length ? decisionSkips + 1 : 0;
+    else if (!activeAlerts.some(a => a.id === "decisions:skipped")) decisionSkips = 0;
     if (decisionsSkipped.length) {
       decisionSkipInfo = {skippedCount: decisionsSkipped.length,
         skippedWhy: [...new Set(decisionsSkipped.map(s => s.reason))].join("·").slice(0, 120)};
@@ -1298,7 +1300,9 @@ export async function runWatch({
     const heldNudges = new Map(pendingNudges);
     // 슈퍼 먼저 전송이 막혀 kyle 대체 알림을 보냈는데 그것도 실패한 경보(다음 주기에 같은 글로 다시 시도). 이번 주기의 새 실패는 다음 주기에 본다.
     const heldFallbacks = new Map(userRetries);
+    // 결정 목록을 통째로 못 읽은 주기에는 건너뜀 건수·사유를 모르므로, 미룬 건너뜀 경보를 다음 부분 읽기까지 더 미룬다.
     const retryAlerts = [...pendingAlerts.values()].filter(a => !observationError && sourceIds.has(a.id)
+      && !(a.id === "decisions:skipped" && decisionsNow === null)
       && !changes.notify.some(n => n.id === a.id)).map(a => nextAlerts.find(n => n.id === a.id));
     // 받는 창이 선택 창에 멈춰 있으면 그 창에 경보를 넣지 않는다: 살아 있지 않은 수신자처럼 건너뛰어 다음 상위(끝은 사용자)로 올린다.
     const routeLive = observationError ? null

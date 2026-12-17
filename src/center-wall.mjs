@@ -79,7 +79,8 @@ export function prepareCenterWall(snapshot){
  const value={works,workError};worksBySnapshot.set(snapshot,value);return value;
 }
 export function renderCenterWall(snapshot, {token='',url=new URL('http://localhost')}={}) {
- let {center,centerError,collectedAt,error,resources,decisions=[],decisionError=null,entries=[],ledgerLines=0,home,runtime}=snapshot;
+ let {center,centerError,collectedAt,error,resources,decisions=[],decisionError=null,
+  decisionWarning=null,entries=[],ledgerLines=0,home,runtime}=snapshot;
  if(centerError)center=null;
  const briefs=buildHumanBrief(center,home,snapshot.briefInputs);
  // 위 메뉴의 우편함 배지: 답을 기다리는 질문 수(모든 역할). 원장을 못 읽으면 0이 아니라 모름.
@@ -134,7 +135,7 @@ ${dashboardWorkspaceStyle}
  ${renderDoneButOpen(center)}
  ${renderOperationsFlow()}
  ${renderWorkCreate(token)}
- ${renderDecisions(decisions,decisionError,token,url.searchParams.get('decisionAnswered'))}
+ ${renderDecisions(decisions,decisionError,token,url.searchParams.get('decisionAnswered'),decisionWarning)}
  ${renderRunnerSettings({home,entries,token,saved:url.searchParams.get('runnersSaved')})}
  <section class="panel" id="create" data-view="create"><h2>새 카드 만들기</h2><form method="post" action="/cards/create" class="edit"><input type="hidden" name="token" value="${e(token)}"><label>저장소 이름<input name="repo" required placeholder="my-repo"></label><label>저장소 절대경로<input name="repoPath" required></label><label>카드 ID<input name="id" required placeholder="card-product-search"></label><label>제목<input name="title" required></label><label>작업 내용<textarea name="body" rows="5" required></textarea></label><button>초안으로 저장</button></form></section>
  <section class="panel" id="sessions" data-view="sessions"><h2>담당자 세션</h2>${activityGuide('sessions')}${center&&!center.runtimeKnown?'<p role="alert">현재 세션 상태 모름</p>':''}<p class="muted">생존 여부와 카드 완료 여부는 별개입니다.</p><div class="scroll"><table><thead><tr><th>역할</th><th>생존</th><th>실행 도구 / 모델</th></tr></thead><tbody>${(center?.roles??[]).filter(r=>r.life.state==='alive').map(r=>`<tr><td>${e(r.role)}</td><td>${!center.runtimeKnown?'모름':r.life.pidState==='match'?'열려 있음':'PID 변경 — 확인 필요'}</td><td>${e([r.harness,r.model].filter(Boolean).join(' / ')||'모름')}</td></tr>`).join('')}</tbody></table></div></section>

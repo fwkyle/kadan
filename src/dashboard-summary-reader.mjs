@@ -2,7 +2,7 @@
 // 10배 이력에서 정상 조회는 현재 heads와 새 사건만 읽는다. 원장 상시 보관은 별도 개선 대상이다.
 import {createWatchStoreReaders} from './watch-store-cache.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
-import {databaseIdentity, storageMode, storageSnapshot, streamHeads} from './storage.mjs';
+import {storageSnapshot} from './storage.mjs';
 import {DecisionStore, decisionSkipWarning} from './decisions.mjs';
 import {withMailboxView, mailboxWaitingCount} from './mail-view.mjs';
 import {buildTree} from './cli-tree.mjs';
@@ -16,7 +16,7 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
   readCards, readWorks, treeInputs = createTreeInputCache()}) {
   const own = readCards && readWorks ? null : createWatchStoreReaders(home);
   const cardsOf = readCards ?? (() => own.cards.read()), worksOf = readWorks ?? (() => own.works.read());
-  let decisionCache, countCache, treeCache, sidebarCache;
+  let countCache, treeCache, sidebarCache;
   return () => {
     const errors = [];
     // 조회 DB 잠금 뒤 원본 snapshot을 연다. OS 조회·트리 계산 전에 둘 다 닫는다.
@@ -24,16 +24,14 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
       const entries = readLedgerIncremental(home);
       const waiting = mailboxWaitingCount(store);
       const cards = cardsOf(), works = worksOf();
-      const heads = streamHeads(home, ['decisions/events.jsonl']);
-      const identity = storageMode(home) === 'none' ? 'none' : databaseIdentity(home);
-      const key = JSON.stringify([identity, heads.get('decisions/events.jsonl') ?? null]);
       let decisions = null;
       try {
-        if (decisionCache?.key !== key) decisionCache = {key, ...new DecisionStore(home).readList()};
-        decisions = decisionCache.decisions;
-        const warning = decisionSkipWarning(decisionCache.skipped);
+        // 결정이 바뀌지 않았으면 대시보드 공용 기억에서 같은 배열을 받는다(dashboard-decisions.mjs).
+        const read = new DecisionStore(home).readList({dashboard: true});
+        decisions = read.decisions;
+        const warning = decisionSkipWarning(read.skipped);
         if (warning) errors.push(warning);
-      } catch (error) { decisionCache = null; errors.push(error.message); }
+      } catch (error) { errors.push(error.message); }
       return {entries, waiting, cards, works, decisions};
     }), {domain:'mailbox'});
     const {cards, works, entries, waiting, decisions} = data;

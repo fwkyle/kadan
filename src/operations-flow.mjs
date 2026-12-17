@@ -1,6 +1,6 @@
 import {workFollowup,elapsed} from './work-followup.mjs';
 import {sameOrigin} from './remote-access.mjs';
-import {DecisionStore} from './decisions.mjs';
+import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
 import {readLedgerState} from './ledger-domains.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
 import {taskIdentity} from './task-identity.mjs';
@@ -72,7 +72,7 @@ function readFollowupSources(home,snapshot){
   sources.cards=snapshot.cards??heads(home,'cards');
   sources.ledgerState=snapshot.ledgerState??readLedgerState(home);
   if(snapshot.decisionError)throw new Error(snapshot.decisionError);
-  sources.decisions=snapshot.decisions??new DecisionStore(home).list();
+  sources.decisions=snapshot.decisions??new DecisionStore(home).readList({dashboard:true}).decisions;
  }catch{sources.error='후속 근거 조회 실패: 실행·결정 기록을 확인하세요.';}
  return sources;
 }
@@ -325,7 +325,11 @@ export function operationsFlowDetail(home,key,{page=1}={}){
   const total=records?records.letters.length:null,pages=total===null?null:Math.max(1,Math.ceil(total/listPageSize));
   const selectedPage=Math.min(pages||1,Math.max(1,Number.parseInt(page,10)||1));
   const context={cards,watchCalls:records?.watchCalls,decisions:[],error:records?null:'연결 기록 조회 실패'};
-  try{context.decisions=new DecisionStore(home).list();}catch{context.error='결정 기록 조회 실패';}
+  try{
+   const read=new DecisionStore(home).readList({dashboard:true}),warning=decisionSkipWarning(read.skipped);
+   context.decisions=read.decisions;
+   if(warning)errors.push(warning);
+  }catch{context.error='결정 기록 조회 실패';}
   const followup=followupFor(home,work,executions,context);
   return {collectedAt:stamp(),...followup,work:fields(work,['key','title','goal','scope','acceptance','owner','status','progress','nextAction','result','revision','at','by']),executions,
    handovers:records?handoverModels(home,records.handovers,executions,cards):null,
