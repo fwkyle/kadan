@@ -200,6 +200,10 @@ export function formatAlertBody(alert, now = null) {
     return `모름 결정 목록 (연속 읽기 실패: ${alert.decisionError || "이유 모름"}) — `
       + "열린 결정의 답 대기를 못 세는 중이라 놀고 있음 오탐이 날 수 있음";
   }
+  if (alert.id === "decisions:skipped") {
+    return `모름 결정 기록 (${alert.skippedCount ?? "몇"}줄을 읽지 못해 건너뜀: ${alert.skippedWhy || "이유 모름"}) — `
+      + "나머지 결정은 정상으로 셈. 감시기·대시보드를 최신 코드로 재시작하고, 그래도 남으면 결정 이력을 확인";
+  }
   if (alert.id === "ledger:unreadable") {
     return `모름 원장 (읽기 실패: ${alert.ledgerError})`;
   }
@@ -317,6 +321,7 @@ export function resolvedBody(alert) {
     return `시작 보고 누락 - 해소됨 ${alert.role} / ${alert.taskId}`;
   }
   if (alert.id === "decisions:unreadable") return "모름 결정 목록 - 해소됨(다시 읽힘)";
+  if (alert.id === "decisions:skipped") return "모름 결정 기록 - 해소됨(건너뛴 줄 없음)";
   if (alert.kind === "모름") {
     return `상태 확인 필요 - 해소됨${alert.session ? ` ${alert.session}` : ''} (작업 완료를 뜻하지 않음)`;
   }

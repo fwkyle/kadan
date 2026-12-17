@@ -91,6 +91,7 @@ export function summaryData(snapshot, url, stamp) {
       snapshot.resourceError,
       workError,
       snapshot.decisionError,
+      snapshot.decisionWarning,
     ].filter(Boolean),
   };
 }

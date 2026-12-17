@@ -114,8 +114,8 @@ test('tree 요약(centerOnly)은 card.md·대기 출력·결정·설명 입력·
     });
   }
   let decisions = 0;
-  const list = DecisionStore.prototype.list;
-  t.mock.method(DecisionStore.prototype, 'list', function (...args) { decisions++;return list.apply(this, args); });
+  const list = DecisionStore.prototype.readList;
+  t.mock.method(DecisionStore.prototype, 'readList', function (...args) { decisions++;return list.apply(this, args); });
   wallCache.clear();
   const lean = loadWallSnapshot(null, {centerOnly: true});
   assert.equal(lean.centerError, null);

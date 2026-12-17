@@ -65,14 +65,14 @@ test("결정 목록을 쓰지 않는 주소는 결정 저장소를 읽지 않는
   const f = dashboardFixture({ count: 2 });
   t.after(() => f.server.close());
   const base = await listen(f);
-  const original = DecisionStore.prototype.list;
+  const original = DecisionStore.prototype.readList;
   let wallReads = 0;
-  DecisionStore.prototype.list = function () {
+  DecisionStore.prototype.readList = function () {
     // 호출한 쪽이 wall.mjs일 때만 센다(시험 자료의 loadSnapshot도 목록을 읽는다).
     if (new Error().stack.split("\n")[2].includes("/src/wall.mjs")) wallReads++;
-    return original.call(this);
+    return original.apply(this, arguments);
   };
-  t.after(() => { DecisionStore.prototype.list = original; });
+  t.after(() => { DecisionStore.prototype.readList = original; });
   const reads = async (path) => {
     wallReads = 0;
     assert.equal((await fetch(base + path)).status, 200, path);

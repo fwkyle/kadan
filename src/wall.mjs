@@ -13,7 +13,7 @@ import {createDashboardRolesReader} from './dashboard-roles.mjs';
 import {serveDashboard} from './dashboard-static.mjs';
 import {howToData} from './dashboard-how-to.mjs';
 import {handleOperationsFlow} from './operations-flow.mjs';
-import {DecisionStore} from './decisions.mjs';
+import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
 import {createRunnerSettingsHistory} from './runner-settings-history.mjs';
 import {loadRemoteConfig, createRemoteGate, judgeRequest, sameOrigin, decisionToken, remoteOriginOk, remoteAudit} from './remote-access.mjs';
 import {centerSummary} from './center-summary.mjs';
@@ -470,6 +470,14 @@ export function needsDecisions(url){
   return !url.pathname.startsWith('/api/')&&url.searchParams.get('legacy')!=='1';
 }
 
+// 응답에 붙이는 결정 칸. 못 읽는 줄이 있는 결정만 빼고 싣고, 뺀 사실은 decisionWarning으로 알린다. 통째로 못 읽으면 decisionError다.
+function decisionFields(home){
+  try{
+    const {decisions,skipped}=new DecisionStore(home).readList({dashboard:true});
+    return {decisions,decisionError:null,decisionWarning:decisionSkipWarning(skipped)};
+  }catch(error){return {decisions:[],decisionError:error.message,decisionWarning:null};}
+}
+
 export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date.now,warmAfterMs=12_000,runtime=null,
   gui=false,guiRoot,startSecretary,ask,hierarchy,restart,sessionAlive,remote,remoteOptions,loadSummary,loadListSnapshot,
   loadLedger,loadMail,howToFile,loadPresets,loadToday,loadTodayWork,loadTodayDecision,loadSleeping,loadRoles} = {}) {
@@ -606,8 +614,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
           const small={home,collectedAt:new Date(now()),runtime,error:null,centerError:null};
           if(route==='runners')small.entries=runnerHistory();
           if(route==='decisions'){
-            try{small.decisions=new DecisionStore(home).list({dashboard:true});small.decisionError=null;}
-            catch(error){small.decisionError=error.message;small.decisions=[];}
+            Object.assign(small,decisionFields(home));
           }
           sendDashboardData(small,url,response);
         }catch(error){
@@ -683,8 +690,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       snapshot.home=home;
       // 결정 목록은 쓰는 응답에서만 읽는다(2026-10-14: 모든 요청이 매번 읽고 있었다).
       if(needsDecisions(url)&&(reused||typeof readSnapshot==='function')){
-        try{snapshot.decisions=new DecisionStore(home).list({dashboard:true});snapshot.decisionError=null;}
-        catch(error){snapshot.decisionError=error.message;snapshot.decisions=[];}
+        Object.assign(snapshot,decisionFields(home));
       }
     }
     if (url.pathname === '/api/cards') {

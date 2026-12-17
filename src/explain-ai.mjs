@@ -13,6 +13,7 @@ import path from 'node:path';
 import {CardStore} from './card-store.mjs';
 import {buildCardCenter} from './card-center.mjs';
 import {BriefStore, briefInput} from './human-brief.mjs';
+import {readDecisionList} from './decision-reader.mjs';
 import {readStream, appendStream} from './storage.mjs';
 import {cardEvents, UNCONFIRMED_GRACE_MS} from './explain-events.mjs';
 import {explainChain, readSettings} from './runner-settings.mjs';
@@ -256,7 +257,7 @@ export class ExplainAI {
   freshQueuedJob(job) {
     try {
       const now = this.now(), [card] = this.center([job.key], now);
-      const decisions = decisionsByCard(readStream(this.home, 'decisions/events.jsonl', {optional: true}));
+      const decisions = decisionsByCard(readDecisionList(this.home).decisions);
       if (!card) return null;
       const {input, hash} = briefInput(card, decisions.get(job.key) ?? [], now);
       if (hash !== job.hash) return null;
@@ -344,7 +345,7 @@ export class ExplainAI {
     }
     try {
       const [card] = this.center([job.key], this.now());
-      const decisions = decisionsByCard(readStream(this.home, 'decisions/events.jsonl', {optional: true})).get(job.key) ?? [];
+      const decisions = decisionsByCard(readDecisionList(this.home).decisions).get(job.key) ?? [];
       if (card && briefInput(card, decisions, this.now()).hash === job.hash) { attempt(card.revision); return {outcome: 'written', reason: 'rewrote-at-new-revision'}; }
     } catch { /* 다시 읽기 실패도 버림으로 둔다 */ }
     return {outcome: 'stale', reason: 'revision-changed'};

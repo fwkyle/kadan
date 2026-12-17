@@ -132,7 +132,7 @@ export function dashboardFixture({ mode = "sqlite", count = 55, howToFile } = {}
       resources: null,
       resourceError: "격리 시험: 자원 미수집",
       tree: [],
-      decisions: decisions.list(),
+      decisions: decisions.readList().decisions,
     };
   };
   const server = createWallServer(snapshot, {
