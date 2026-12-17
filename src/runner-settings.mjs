@@ -387,7 +387,12 @@ export function lockedSettings(home, apply) {
   const lock = path.join(home, '.runner-settings-lock');
   if (!acquireDirLock(lock)) throw new Error('실행 모델 설정 저장 중: 잠시 뒤 상태를 다시 확인');
   try { return apply(); }
-  finally { fs.renameSync(lock, `${lock}.released-${randomUUID()}`); }
+  finally {
+    // 이름을 바꾸는 순간 풀린다. 남은 빈 폴더는 지우고, 못 지워도 해제는 성공이다.
+    const released = `${lock}.released-${randomUUID()}`;
+    fs.renameSync(lock, released);
+    try { fs.rmdirSync(released); } catch { /* 빈 폴더가 남을 뿐이다 */ }
+  }
 }
 
 // 설치 감지로 기본 프리셋 역할을 채우는 대상. 작업자·검수자는 다른 계열이어야 하므로 검수자는 늘 비워 둔다.

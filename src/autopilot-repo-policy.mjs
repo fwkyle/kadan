@@ -108,7 +108,12 @@ function updatePolicy(home, mutate, {record}) {
     fs.renameSync(tmp, file);
     record?.(next.event);
     return next.result;
-  } finally { fs.renameSync(lock, `${lock}.released-${randomUUID()}`); }
+  } finally {
+    // 이름을 바꾸는 순간 풀린다. 남은 빈 폴더는 지우고, 못 지워도 해제는 성공이다.
+    const released = `${lock}.released-${randomUUID()}`;
+    fs.renameSync(lock, released);
+    try { fs.rmdirSync(released); } catch { /* 빈 폴더가 남을 뿐이다 */ }
+  }
 }
 
 const pick = e => ({deployBranch: e?.deployBranch ?? null, nightMerge: e?.nightMerge ?? null});
@@ -149,7 +154,8 @@ const LOOSE_LINE = /^\s*["']?\s*(night[_-]merge|deploy[_-]branch|remote|deploy)\
 function frontmatter(text) {
   const lines = text.split(/\r?\n/);
   if (lines[0]?.trim() !== '---') return {none: true};
-  const end = lines.indexOf('---', 1);
+  // 줄 끝 공백·탭만 봐준다. 들여쓴 `---`까지 닫는 줄로 보면 그 뒤의 `night_merge: 금지`가 잘려 머지가 허용된다.
+  const end = lines.findIndex((line, i) => i > 0 && line.trimEnd() === '---');
   if (end < 0) return null;
   const fields = {}, exact = {}, badForm = {};
   const typeExact = [], typeLoose = [];

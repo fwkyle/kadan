@@ -820,3 +820,53 @@ test('못 읽는 remote 주소 + night_merge 금지 카드: 설정에 값 없는
     assert.deepEqual(verdictOf(h, 'acme/other', 'main'), ['merge', 'allowed'], front);
   }
 });
+
+test('잠금 해제: 정상·오류 경로 모두 .released-* 빈 폴더를 남기지 않고, 폴더를 못 지워도 저장은 성공한다', t => {
+  const home = home0();
+  const left = () => fs.readdirSync(home).filter(name => name.includes('-lock'));
+  const record = () => { throw new Error('기록 실패'); };
+  const failing = () => setRepoPolicy(home, {repo: 'acme/app', nightMerge: '허용', by: '사람', record});
+  set(home, 'acme/app', {nightMerge: '금지'});
+  assert.deepEqual(left(), []);
+  assert.throws(failing, /기록 실패/);
+  assert.deepEqual(left(), []);
+  const rmdir = t.mock.method(fs, 'rmdirSync', () => { throw Object.assign(new Error('못 지움'), {code: 'EACCES'}); });
+  assert.equal(set(home, 'acme/app', {nightMerge: '금지'}).nightMerge, '금지');
+  assert.throws(failing, /기록 실패/);
+  assert.equal(rmdir.mock.callCount(), 2);
+  rmdir.mock.restore();
+  // 이름은 바뀌었으므로 잠금은 풀려 있다: 다음 저장이 기다리지 않고 된다
+  assert.ok(!fs.existsSync(path.join(home, '.autopilot-repo-policy-lock')));
+  assert.equal(set(home, 'acme/app', {deployBranch: 'main'}).deployBranch, 'main');
+});
+
+test('앞머리 닫는 --- 뒤의 공백·탭은 허용하고, 닫는 줄 누락과 판정 칸 엄격 검증은 그대로다', () => {
+  for (const close of ['---', '--- ', '---\t', '--- \t ', '--- \r']) {
+    const home = home0(), name = JSON.stringify(close);
+    write(onto(home), 'app.md', `---\ntype: project\nremote: acme/app\nnight_merge: 금지\n${close}\n\n본문\n`);
+    assert.deepEqual(loadOntology(home).unreadableList, [], name);
+    assert.deepEqual(verdictOf(home, 'acme/app', 'dev'), ['hold', 'night-merge-forbidden'], name);
+    // 판정 칸 형식 틀림·중복과 type 문제는 닫는 줄 모양과 상관없이 여전히 못 읽음이다
+    for (const front of [
+      'type: project\nremote: acme/app\nnight_merge : 금지',
+      'type: project\nremote: acme/app\nremote: acme/b',
+      'type: Project\nremote: acme/app',
+    ]) {
+      write(onto(home), 'app.md', `---\n${front}\n${close}\n`);
+      assert.deepEqual(verdictOf(home, 'acme/app', 'dev'), ['hold', 'setup-needed'], `${name} ${front}`);
+    }
+  }
+  for (const body of ['', '-- -\n', '----\n', '--- 끝\n']) {
+    const home = home0();
+    write(onto(home), 'app.md', `---\ntype: project\nremote: acme/app\nnight_merge: 금지\n${body}`);
+    assert.deepEqual(loadOntology(home).unreadableList.map(u => u.path), ['app.md'], JSON.stringify(body));
+  }
+});
+
+test('앞머리 안의 들여쓴 ---는 닫는 줄이 아니다: 그 뒤의 night_merge: 금지가 그대로 지켜진다', () => {
+  for (const inner of ['  ---', '\t---', '  --- ']) {
+    const home = home0();
+    write(onto(home), 'app.md', `---\ntype: project\nremote: acme/app\nnotes: |\n${inner}\nnight_merge: 금지\n---\n`);
+    assert.deepEqual(verdictOf(home, 'acme/app', 'dev'), ['hold', 'night-merge-forbidden'], JSON.stringify(inner));
+  }
+});

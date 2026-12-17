@@ -118,8 +118,11 @@ export class Handover {
     }
     try { return fn(); }
     finally {
-      // 실패 증거를 지우지 않고 빈 잠금도 보관한다. stale lock 자동 회수는 없다.
-      fs.renameSync(lock, path.join(this.dir, `.released-${randomUUID()}`));
+      // 이름을 바꾸는 순간 풀린다. 남은 빈 폴더는 지우고, 못 지워도 해제는 성공이다(안에 뭔가 있으면 그대로 남는다).
+      // stale lock 자동 회수는 없다.
+      const released = path.join(this.dir, `.released-${randomUUID()}`);
+      fs.renameSync(lock, released);
+      try { fs.rmdirSync(released); } catch { /* 빈 폴더가 남을 뿐이다 */ }
     }
   }
   identity(role, expected) {
