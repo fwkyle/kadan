@@ -359,3 +359,20 @@ test('종료 선임 옵션은 살아있는 선임이나 다시 나타난 세션�
  f.live.delete('kadan-p-감독');const s=f.h.begin('p-감독',opts);f.accept(s);f.env.KADAN_ROLE='비서';
  f.live.set('kadan-p-감독',99);assert.throws(()=>f.h.finish(s.id,{timeout:0}),/다시 나타남/);assert.equal(f.stops.length,0);
 });
+
+test('인계 잠금 해제: 정상·오류 경로 모두 .released-* 빈 폴더를 남기지 않고, 폴더를 못 지워도 해제는 성공한다',t=>{
+ const f=fixture();const dir=path.join(f.home,'handovers');
+ const left=()=>fs.readdirSync(dir).filter(name=>name.startsWith('.'));
+ const boom=()=>{throw new Error('안쪽 오류')};
+ assert.equal(f.h.locked(()=>'됨'),'됨');assert.deepEqual(left(),[]);
+ assert.throws(()=>f.h.locked(boom),/안쪽 오류/);assert.deepEqual(left(),[]);
+ const rmdir=t.mock.method(fs,'rmdirSync',()=>{throw Object.assign(new Error('못 지움'),{code:'EACCES'})});
+ assert.equal(f.h.locked(()=>'됨'),'됨');
+ assert.throws(()=>f.h.locked(boom),/안쪽 오류/);
+ assert.equal(rmdir.mock.callCount(),2);rmdir.mock.restore();
+ assert.ok(!fs.existsSync(path.join(dir,'.lock')));
+ assert.equal(f.h.locked(()=>'다시 됨'),'다시 됨');
+ // 안에 파일이 있는 잠금은 지우지 않고 이름만 바꿔 남긴다
+ f.h.locked(()=>fs.writeFileSync(path.join(dir,'.lock','note'),'증거'));
+ assert.equal(left().filter(name=>fs.existsSync(path.join(dir,name,'note'))).length,1);
+});

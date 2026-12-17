@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {blockModel, checkFamilies, initSettings, launchFor, modelFamily, readSettings, setRole, setRunner, setRunnerModel} from '../src/runner-settings.mjs';
+import {blockModel, checkFamilies, initSettings, launchFor, lockedSettings, modelFamily, readSettings, setRole,
+  setRunner, setRunnerModel} from '../src/runner-settings.mjs';
 import {readLedger} from '../src/ledger.mjs';
 
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
@@ -206,4 +207,21 @@ test('M11 새 설치: 역할 값을 채우지 않는 처음 만들기도 빈 mac
     runners: {codex: {spawn: 'codex --model {model}', catalog: 'codex-models-cache'}}, families: {}, blocked: []}));
   assert.throws(() => initialize(old), /이미 있다/);
   assert.equal(readSettings(old.home).machine, undefined);
+});
+
+test('잠금 해제: 정상·오류 경로 모두 .released-* 빈 폴더를 남기지 않고, 폴더를 못 지워도 결과와 원래 오류를 그대로 낸다', t => {
+  const f = fixture();
+  const left = () => fs.readdirSync(f.home).filter(name => name.includes('-lock'));
+  const boom = () => { throw new Error('안쪽 오류'); };
+  initialize(f);
+  assert.deepEqual(left(), []);
+  assert.throws(() => lockedSettings(f.home, boom), /안쪽 오류/);
+  assert.deepEqual(left(), []);
+  const rmdir = t.mock.method(fs, 'rmdirSync', () => { throw Object.assign(new Error('못 지움'), {code: 'EACCES'}); });
+  assert.equal(lockedSettings(f.home, () => '됨'), '됨');
+  assert.throws(() => lockedSettings(f.home, boom), /안쪽 오류/);
+  assert.equal(rmdir.mock.callCount(), 2);
+  rmdir.mock.restore();
+  assert.ok(!fs.existsSync(path.join(f.home, '.runner-settings-lock')));
+  assert.equal(lockedSettings(f.home, () => '다시 됨'), '다시 됨');
 });
