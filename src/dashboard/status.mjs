@@ -28,6 +28,7 @@ import { heldRoles } from "../hierarchy-prune.mjs";
 import { taskIdentity } from "../task-identity.mjs";
 import { nextTimeBoundary } from "../wall-snapshot-cache.mjs";
 import { letters, pick, compact, page, piece, earlier, staleBoundary } from "./shared.mjs";
+import { countWaitingReplies } from "../mailbox-state.mjs";
 import { frontStrip } from "./front.mjs";
 import { idleRolesSummary } from "../idle-roles-setting.mjs";
 import { autopilotStrip, mergeLineInfo, mergeContext } from "./autopilot-view.mjs";
@@ -235,7 +236,7 @@ export function statusData(snapshot, url, stamp, m) {
     waitingQuestions: (() => {
       try {
         return piece("waiting-questions", [snapshot.entries, snapshot.entries?.length, snapshot.ledgerLines === null],
-          () => letters(snapshot).filter(letter => letter.replyStatus === "waiting").length);
+          () => countWaitingReplies(letters(snapshot)));
       }
       catch { return null; }
     })(),

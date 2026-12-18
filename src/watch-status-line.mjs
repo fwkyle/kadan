@@ -4,6 +4,7 @@
 // 표본 근거: 감시AI 관찰 자료(codex 0.163 일하는 중·입력 대기·끊김, claude 입력 대기)와 claude 2.1.302 일하는 중 실제 화면 2장.
 // claude 일하는 중 모양은 감독이 자기 세션에서 뜬 실제 화면 두 장으로 맞췄다.
 import {waitingLetters} from './mailbox-queries.mjs';
+import {isAnswerWaiting} from './mailbox-state.mjs';
 import { anyStopWordInBottom, phraseOfLine } from "./watch-stop-phrases.mjs";
 
 // (b) 멈춤 경보의 코드 기본값. 감시 주기 60초, 정체 기본 5분보다 짧게 둔다. 프로필 키는 더하지 않는다.
@@ -167,9 +168,7 @@ export function hasOpenQuestion(entries, role, sinceIso) {
   try {
     return waitingLetters(entries, role).some(
       (letter) =>
-        letter.replyStatus === "waiting" &&
-        !letter.notificationOnly &&
-        !letter.systemGenerated &&
+        isAnswerWaiting(letter) &&
         (!Number.isFinite(since) || Date.parse(letter.t) >= since)
     );
   } catch {

@@ -37,7 +37,7 @@ KADAN_ROLE=제품-감독 kadan send 제품-작업자 --reply-to '<우편ID>' --r
 ```
 
 - `send --expect-reply`는 답변이 필요한 질문이다. `--reply-to <우편ID>`로 원본을 연결한다. 같은 본문 지문이 여러 통에 겹치면 고유한 우편 ID를 사용한다.
-- 읽음 확인과 중간 답장은 답변 대기를 유지한다. 현재 수신 책임자의 `--reply-final` 답장 또는 현재 발신 책임자의 `inbox cancel <우편ID> --role <기준역할>`로 끝낸다. 사용자 권한의 확인·취소도 공통 우편함 검증을 따른다.
+- 읽음 확인과 중간 답장은 답변 대기를 유지한다. 현재 수신 책임자의 `--reply-final` 답장, 현재 발신 책임자의 `inbox cancel <우편ID> --role <기준역할>`, 또는 받는 쪽의 `inbox resolve <우편ID> --reason "<이유>" --role <기준역할>`(답장 없이 '답 없이 닫힘')로 끝낸다. 업무를 `work complete`·`work cancel`하면 그 업무가 직접 소유한 답 대기(업무 주소가 그 업무이거나 작업 주소가 그 업무의 실행인 질문)는 자동으로 답 없이 닫힌다. `work mail`로 참조만 건 외부 요청은 남는다. 사용자 권한의 확인·취소도 공통 우편함 검증을 따른다.
 - `--mail-kind`는 request/decision/report이며 기본 report다. 이 분류나 질문 최종 답장이 별도의 사용자 승인 권한을 만들지 않는다. 정식 사용자 결정은 기존 decision CLI를 사용한다.
 - `--work 저장소/업무ID`, `--execution 저장소/실행ID`는 [업무·실행](business-work.md) 연결 주소다. 답장은 원본의 연결을 이어받는다. `send 비서 --task`는 계속 거절한다.
 

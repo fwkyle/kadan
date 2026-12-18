@@ -26,6 +26,9 @@ function fixture() {
       expectReply:i % 3 === 0, deliveredRead:i % 4 === 0}, f.home);
     appendLedger({kind:'mail-read', mailId:'mail-3', role:'fixture-0', by:'fixture-0'}, f.home);
     appendLedger({kind:'mail-cancel', mailId:'mail-6', role:'fixture-0', by:'fixture-lead'}, f.home);
+    appendLedger({kind:'mail-resolve', mailId:'mail-9', role:'fixture-0', by:'fixture-0', mode:'manual', reason:'정리'}, f.home);
+    appendLedger({kind:'mail-resolve', mailId:'mail-12', role:'fixture-0', by:'fixture-lead', mode:'work-close',
+      workKey:'demo/dashboard', workAction:'complete', reason:'업무 완료로 자동 닫힘'}, f.home);
     appendLedger({kind:'handover', phase:'transferred', from:'fixture-2', to:'fixture-next', handoverId:'h'}, f.home);
     appendLedger({kind:'start', role:'fixture-0', session:'kadan-fixture-0', panePid:1}, f.home);
     appendLedger({kind:'start', role:'fixture-0', session:'kadan-fixture-0', panePid:2}, f.home);
@@ -37,7 +40,7 @@ test('조건·숫자 쪽·통계·역할·원문/대소문자 검색이 기존 �
   const f = fixture(), snapshot = f.snapshot();
   const cases = ['', 'mailPage=2', 'mailPage=999', 'mailView=waiting', 'mailView=to-reply',
     'mailRole=fixture-next', 'mailRole=fixture-0&mailView=received', 'mailRole=fixture-lead&mailView=sent',
-    'mailReply=cancelled', 'mailUnread=1', 'mailUnread=previous', 'hideWatch=1',
+    'mailReply=cancelled', 'mailReply=resolved', 'mailUnread=1', 'mailUnread=previous', 'hideWatch=1',
     'mailCard=card-1', 'mailCard=demo/card-1', 'mailCard=demo/dashboard', 'mailCard=other/card-1',
     'mailQ=beta', 'mailQ=미리보기', 'mailQ=fixture', 'mailQ=fixture&mailPage=999',
     'mailQ=beta&mailUnread=1', 'mailView=unknown', "mailRole=' OR 1=1 --"];

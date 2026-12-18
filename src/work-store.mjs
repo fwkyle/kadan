@@ -11,6 +11,7 @@ import {readWatchWorkSummaries} from './work-watch-summary.mjs';
 import {parseWaitUntil,WAIT_UNTIL_FORMAT} from './wait-until.mjs';
 import {hasLineBreak,parseWaiting,WAITING_FORMAT} from './work-waiting.mjs';
 import {planCardClose,closeWorkCards} from './work-card-close.mjs';
+import {planReplyWaitClose,closeReplyWaits} from './work-reply-wait-close.mjs';
 import {readSettings} from './runner-settings.mjs';
 
 function validatePreset(home,value){
@@ -99,9 +100,10 @@ export class WorkStore {
  }
  // 마감(complete·cancel)은 업무 기록이 저장된 뒤, 잠금 밖에서 그 업무의 열린 실행 카드를 닫고 결과를 cardClose로 더한다.
  // CLI와 대시보드 마감이 같은 길이다. 카드 닫기가 실패해도 마감은 되돌리지 않는다(cardClose.failed).
+ // 같은 경계에서 그 업무가 직접 소유한 답 대기 우편도 '답 없이 닫힘'으로 닫는다(replyWaitClose, work-reply-wait-close.mjs).
  change(key,action,fields,opts={}){
   let close=null;
-  const onClosePlan=(plan,version)=>{close={plan,version};};
+  const onClosePlan=(plan,version,reply)=>{close={plan,version,reply};};
   let presetWarning=null;
   const saved=this.locked(()=>{
    const work=this.#change(this.get(key),action,fields,{...opts,onClosePlan});
@@ -113,7 +115,11 @@ export class WorkStore {
   if(presetWarning)return {...saved,presetWarning};
   if(!close)return saved;
   const cardClose=closeWorkCards(this.home,close.plan,{workKey:key,action,by:opts.by??'사람',version:close.version});
-  return {...saved,cardClose};
+  // 답 대기 후보 고르기(우편 투영)는 쓰기 잠금이 풀린 뒤에 한다. 재료는 마감 관문이 이미 읽은 원장·카드다.
+  const {work,entries,cards,closedRevision}=close.reply;
+  const replyWaitClose=closeReplyWaits(this.home,planReplyWaitClose(work,entries,cards),
+   {workKey:key,action,by:opts.by??'사람',closedRevision});
+  return {...saved,cardClose,replyWaitClose};
  }
  // 우편 차례 반환 전용: 잠금 안에서 읽은 최신 업무로 decide가 {turnOwner,by,note}를 정하면 그 revision을 명시해 turnOwner만 쓴다.
  // 던지면 쓰지 않는다. revision 검사를 건너뛰는 길이 아니라, 잠금 안에서 읽은 값으로 검사하는 꼴이다(공개 change를 잠금 안에 다시 부르면 이중 잠금).
@@ -130,7 +136,7 @@ export class WorkStore {
    note=required(note,'변경 이유');
    const next={...old,executions:old.executions.map(x=>({...x})),mailRefs:[...old.mailRefs],revision:old.revision+1,at:new Date().toISOString(),by,note,action};
    if(['done','cancelled'].includes(old.status)&&action!=='reopen')throw new Error('종료한 업무입니다. 이유를 남기고 다시 열어주세요');
-   let closePlan=null;
+   let closePlan=null,replyInput=null;
    if(action==='update'){
     const {waitUntil,preset,waiting,...plain}=fields;
     for(const [field,value] of Object.entries(plain)){
@@ -216,11 +222,12 @@ export class WorkStore {
      if(unresolved.length)throw new Error(`끝나지 않은 실행 ${unresolved.length}건: ${unresolved.slice(0,3).map(x=>remainingText(x,center.cards.find(c=>c.key===x.key))).join(', ')}${unresolved.length>3?` 외 ${unresolved.length-3}건`:''}. 실행을 마치거나 취소하고, 담당을 바꿨다면 명시 인계 또는 완료 확정(kadan done)을 한 뒤 업무 결과를 확인하세요`);
      next.result=required(fields.result,'최종 결과와 확인 근거');next.status=action==='complete'?'done':'cancelled';next.turnOwner='';delete next.waitUntil;delete next.waitUntilSetAt;delete next.waiting;
      closePlan=planCardClose(old.executions,center.cards);
+     replyInput={work:old,entries,cards};
     }
    }else throw new Error('알 수 없는 업무 변경');
    appendStream(this.home,keyStream(key),next);
    // 버전은 업무 기록을 쓴 뒤 같은 트랜잭션 안에서 적는다: 커밋 전에는 끼어들 수 없고, 그 뒤에 붙는 줄은 모두 버전을 올린다.
-   if(closePlan)onClosePlan?.(closePlan,storageVersion(this.home));
+   if(closePlan)onClosePlan?.(closePlan,storageVersion(this.home),{...replyInput,closedRevision:next.revision});
    return this.get(key);
   }
  }

@@ -10,6 +10,7 @@ import {CardStore} from './card-store.mjs';
 import {WorkStore} from './work-store.mjs';
 import {buildWatchScope,buildSupervisorScope} from './watch-scope.mjs';
 import {waitingLetters} from './mailbox-queries.mjs';
+import {isAnswerWaiting} from './mailbox-state.mjs';
 import {effectiveCardRole,openTaskIds,workEntries,withEffectiveOwner} from './handover-state.mjs';
 import {isDescendant, parseHierarchy} from './hierarchy.mjs';
 import {explainAlertRoute,failureEscalation} from './watch.mjs';
@@ -74,8 +75,7 @@ export function waitingWithoutAsking(entries, {role, taskId}, cards = []) {
   if (index < 0) return false;
   const afterDispatch = new Set(projected.slice(index + 1).filter(e => e.kind === 'send' && e.mailId).map(e => e.mailId));
   const questions = waitingLetters(entries, role);
-  return !questions.some(e => e.expectReply && e.replyStatus === 'waiting'
-    && !e.replyFinal && !e.notificationOnly && !e.systemGenerated && execution(e) === task
+  return !questions.some(e => isAnswerWaiting(e) && execution(e) === task
     && afterDispatch.has(e.mailId));
 }
 

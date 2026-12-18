@@ -57,7 +57,7 @@ flowchart TB
 | 영역 | 저장 스트림 | 범위 |
 | --- | --- | --- |
 | 작업 | `works/.../events.jsonl`, `cards/.../events.jsonl`, `tasks/events.jsonl` | 기존 업무·카드 상태와 공통 실행 사건 |
-| 우편 | `mail/events.jsonl` | send·mail-read·mail-cancel. 질문과 답장은 send의 연결 정보 |
+| 우편 | `mail/events.jsonl` | send·mail-read·mail-cancel·mail-resolve(답 없이 닫힘). 질문과 답장은 send의 연결 정보 |
 | 시스템 | `system/events.jsonl` | start·stop·alert·watch 등 공통 운영 사건 |
 | 기존 전용 상태 | decision·brief·automatic-review 등의 기존 저장 경로 | 원장 분리만으로 합치거나 옮기지 않음 |
 
@@ -86,7 +86,7 @@ flowchart TB
 | 실행 종료(done) | 마커를 확인한 wait/자동 전달 또는 확인한 감독의 CLI | 검수 합격·전체 업무 완료 |
 | 업무 완료(work complete) | 전체 결과와 근거를 확인한 책임 감독 | 개별 DONE만으로 자동 종료 |
 
-`read`, 웹 본문 펼치기, 전송 성공, 답장, DONE에서 읽음을 추정하지 않는다. 읽음은 별도 `mail-read` 사건이다. 질문의 답변 대기는 `waiting → answered` 또는 `waiting → cancelled`이며 ack·중간 답장으로 닫지 않는다.
+`read`, 웹 본문 펼치기, 전송 성공, 답장, DONE에서 읽음을 추정하지 않는다. 읽음은 별도 `mail-read` 사건이다. 질문의 답변 대기는 `waiting → answered`, `waiting → cancelled` 또는 `waiting → resolved`(답 없이 닫힘: 수신자의 `inbox resolve`, 업무 마감 자동 닫기 — `work mail`로 참조만 건 우편(본문 지문·여러 업무 공유·다른 업무 실행·동료 슈퍼·비서의 외부 요청)은 제외)이며 ack·중간 답장으로 닫지 않는다.
 
 현재 CLI는 수신자 또는 사용자의 명시적 ack를 허용한다. **에이전트 운영의 기본은 각 수신자가 자기 우편을 확인하는 것**이며, 감시·발신자가 대리 ack하지 않는다. 사용자 수동 처리 예외는 기존 기능이다. `by`·`KADAN_ROLE`은 스스로 밝힌 역할이므로 인증된 신분으로 확대 해석하지 않는다.
 
@@ -128,7 +128,7 @@ flowchart LR
 - **agy 폴더 신뢰 창 자동 통과(2026-11-24 kyle, `src/trust-accept.mjs`의 `readAgyTrustSelection`):** 위 claude 절차와 같은 범위·같은 조건(이번 start가 새로 만든 tmux 세션, 새 대화로 확실한 명령, 경로 한 줄이 작업 폴더와 `realpath`로 정확히 같음, `auto-trust.off` 없음, 같은 원장 `trust` 사건)을 agy(Antigravity CLI)에도 적용한다. 다른 점 둘: (1) 창 모양이 다르다 — `Accessing workspace:` + 경로 한 줄 + `Do you trust the contents of this project?` + 설명 + `> Yes, I trust this folder` / `No, exit` + 맨 끝 안내 `↑/↓ Navigate · enter Confirm`(2026-11-24 실측 화면). 안내가 비지 않은 마지막 줄이고 바로 위 두 줄이 Yes·No일 때만 창으로 본다(인용은 아래에 입력창이 이어져 아니다). (2) 기본 선택이 이미 Yes라 **화살표를 보내지 않는다** — 선택 표시(`>`)가 Yes 줄에 정확히 하나일 때만 Enter 1회, No이면 `skipped`(`selection-not-yes`)·표시가 없거나 여럿이면 `skipped`(`selection-unknown`)로 키 0개. 그 뒤 재확인(창 사라짐·같은 세션·PID·`pane_dead=0`)은 같다. **우편 보호도 agy 창에서 멈춘다(2026-11-24 검수):** `sendTmux`의 `checkTrustPrompt`가 claude 판정(`hasTrustPrompt`)에 더해 같은 화면 한 번으로 agy 창 판정(`floor-tmux.mjs`의 `hasAgyTrustPrompt`)도 본다. agy 창은 기본 선택이 Yes라, 자동 통과가 보류된 세션에 우편이 들어가면 본문 뒤 Enter가 신뢰를 승인하기 때문이다. 키를 한 번도 보내지 않고 `KADAN_TRUST_PROMPT`(`not-sent`)로 멈추며 키를 보내 통과시키지는 않는다(claude와 같은 코드·같은 보류 규칙). 보통 입력창·창 문구를 인용한 화면(아래에 입력창이 이어짐)은 그대로 보낸다. **접힌 경로:** 화면 폭 때문에 경로가 접혀도 `capture-pane -J`가 접힌 줄을 합치므로(실제 줄바꿈은 합치지 않는다) 합친 값이 작업 폴더의 realpath와 정확히 같으면 통과하고 다르면 `path-mismatch`로 멈춘다(claude 경로도 같은 `readTrustScreen`). **omo:** 빈 폴더에서 대화형 omo를 격리 소켓에 한 번 띄워 첫 화면을 본 결과 신뢰 창 없이 바로 입력창이 떴다. omo는 프로젝트 자원(`.pi/` 등)이 있는 폴더에서만 신뢰를 묻는다고 changelog에 적혀 있으나(senpi#2375) 그 화면은 실측하지 못해 omo는 자동 통과 대상이 아니다(지금처럼 멈춤). **한계:** agy 화면 판정은 위 한 장의 실측 화면(고정 입력)으로만 검증했고 실제 agy는 띄우지 않았다.
 - **Claude 계정 창 자동 선택(2026-12-01 kyle, `src/account-copy.mjs`):** kyle이 Claude 로그인 계정을 바꾼 뒤 claude 역할에 뜨는 `This session belongs to another account` 창에 한해, 감시기가 4번째 선택지 `Continue, and don't ask again for …`(없는 창은 `Copy to <지금 계정> and continue`)와 이어 뜨는 확인 창의 `Continue`를 기본 세대당 1회 누른다(kyle 결정 2026-12-07 "방향 전환을 영구 저장": 4번째는 복사 없이 원래 대화를 새 계정으로 이어 가고 그 방향을 전역 설정에 저장해 그 방향의 창이 다시 뜨지 않는다. 같은 세대라도 직전 `accepted`(또는 "모름"인 `failed`/`result-unconfirmed`) 뒤 다른 `(from, to)` 전환이 새로 뜰 때마다 그 전환에 대해 1회 허용(`A→B→A` 왕복 포함); 같은 `(from, to)`는 직전이 `accepted`이고 이 등장 직전에 감시기가 "계정 창 없음"을 마지막으로 본 시각(창이 뜬 시각은 그 뒤 어느 때든일 수 있어 가장 이른 시각으로 비교 — 잠든 공백·조회 실패로 건너뛴 순회 뒤에도 그 공백 앞의 시각으로 허용·차단을 정한다)이 `accepted`로부터 60분 이상 늦을 때만 1회 허용(복사가 먹지 않아 창이 곧바로 다시 뜨는 고리는 차단); 그 밖의 `failed`·`skipped`·`interrupted`는 차단. 글자로 확인한 줄로만 화살표 이동, 전용 키 `sendTmuxAccountKey`는 `Up`·`Down`·`Enter`뿐이고 키마다 생존·PID·사람 입력 검사를 마친 뒤 보내기 바로 앞에서 화면을 다시 읽어 `❯` 줄이 기대와 같을 때만 보낸다). 결과는 원장 `account-copy` 사건(`accepted`·`skipped`·`failed`). 어느 선택지든 대화 기록·읽은 파일이 새 계정에 공유되므로 `$KADAN_HOME/account-copy.off`로 끌 수 있다(이미 저장된 방향은 창이 안 떠서 이 파일의 영향 밖이다). 감시기는 그 밖의 사람 선택 창에는 키를 보내지 않고, 선택 창이 보이는 창에는 경보·재알림·재개 우편도 넣지 않는다(`KADAN_CHOICE_DIALOG`, 감시기 전송 한정 — 일반 `sendTmux`는 그대로다). 조건·한계: [감시 안내](watch-overview.md#사람-선택-창-선택창-2026-12-01).
 - **재귀 제외:** 확인 알림 자체와 기록 전용 자동 완료 우편은 `notificationOnly: true`로 추가 미확인 알림에서 제외한다. 이 필드가 없던 과거 `systemGenerated: task-completion`도 제외한다. 읽음 기록은 자동으로 만들지 않고 원장에 그대로 두되, `inbox --unread`와 화면의 미확인 건수·필터에서는 뺀다(2026-09-27 [kyle]). 전체 목록에서는 **기록용 · 추가 알림 없음**으로 함께 표시한다.
-- **질문 대기:** 읽음·중간 답장으로 답변 대기를 끝내지 않는다. 현재 수신 책임자의 최종 답변 또는 현재 발신 책임자의 취소로 종료한다. 새로운 답변 지연 자동 상신은 없다.
+- **질문 대기:** 읽음·중간 답장으로 답변 대기를 끝내지 않는다. 현재 수신 책임자의 최종 답변, 현재 발신 책임자의 취소, 또는 답 없이 닫힘(수신 책임자의 `inbox resolve`, 그 질문을 직접 소유한 업무의 완료·취소)으로 종료한다. 새로운 답변 지연 자동 상신은 없다.
 
 예약·결과는 알림 시도 기록이지 수신자의 열람 증명이 아니다. `ack`는 읽음 사건만 남기며 발신자에게 확인 편지를 보내거나 AI를 추가로 깨우지 않는다.
 
@@ -159,7 +159,7 @@ SQLite에서 done 사건과 자동 결과 우편은 같은 트랜잭션으로 �
 | 429 재개 직전 검사 | 저장 전용 mailbox를 터미널 입력 변경에서 제외 |
 | 감시AI 문맥 | 최근 우편의 저장/전달·읽음·답변 상태와 현재 책임자를 포함 |
 | 감독 멈춤 2단 | 할 일이 있는데 멈춘 감독에게 15분이면 본인, 15분 더면 상위(사람이 입력 중이면 본인 알림을 미룸). 해소 우편 없음. 미확인 우편 묶음 알림과 구별. 타이머식 `--wake` 자가점검은 2026-10-05에 없앰 |
-| 읽었지만 미답인 질문 | 질문 대기 유지. 읽음 알림·DONE·업무 완료로 대체하지 않음 |
+| 읽었지만 미답인 질문 | 질문 대기 유지. 읽음 알림·DONE으로 대체하지 않음. 그 질문을 직접 소유한 업무의 완료·취소나 수신자의 `inbox resolve`만 답 없이 닫음(`work mail` 참조 전용 외부 요청 제외) |
 
 원장 오류는 대상 0명으로 처리하지 않는다. 새 배달 확인 서비스·별도 우편 감시AI·자동 읽음을 만들지 않는다. 코드와 격리 시험은 운영 반영 증거와 구분한다.
 

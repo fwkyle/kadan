@@ -2,6 +2,11 @@
 import {randomUUID} from 'node:crypto';
 import {domainProjector, completionTaskShortId} from './ledger-domains.mjs';
 import {sourceViewValues} from './ledger-view.mjs';
+import {resolvedFields} from './mailbox-state.mjs';
+
+// 저장 상태 판. 2: mail-resolve(답 없이 닫힘) 반영. 판이 바뀌면 mail-view.mjs가 저장된 상태를 버리고 다시 만든다
+// (restart watch·대시보드 뒤 한 번). 표의 열 구조는 판 1과 같다(옛 판독기와 같은 파일을 써도 열이 부딪치지 않는다).
+export const MAIL_VIEW_VERSION = 2;
 
 const tables = ['mail_current', 'mail_refs', 'mail_ids', 'mail_sender_roles', 'mail_transfers',
   'mail_reminders', 'mail_done_refs', 'mail_generation', 'mail_cards', 'mail_role_counts'];
@@ -114,7 +119,7 @@ export function createMailViewStore(db, source, domain,
     },
     reset(generation, actors) {
       for (const table of tables) prepare(`DELETE FROM ${table} WHERE domain=?`).run(scope);
-      return {version:1, generation, actors, revision:randomUUID(), position:0, count:0, stateVersion:0};
+      return {version:MAIL_VIEW_VERSION, generation, actors, revision:randomUUID(), position:0, count:0, stateVersion:0};
     },
     lookup:{
       positions:{get:entry => positions.get(entry)},
@@ -146,6 +151,7 @@ export function storedMailLetter(store, row) {
     expectReply:entry.expectReply === true, replyFinal:entry.replyFinal === true,
     replyStatus:row.reply_status, cancelled:row.reply_status === 'cancelled',
     ...(row.reply_status === 'answered' ? {finalReplyId:store.load(row.final_reply).mailId} : {}),
+    ...(row.reply_status === 'resolved' ? resolvedFields(store.load(row.final_reply)) : {}),
   };
 }
 

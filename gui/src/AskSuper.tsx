@@ -12,7 +12,7 @@ import type { LiveSession } from "./status-band";
 // 기준은 고른 유닛이 아니라 실제 받는 사람이다. 세션 상태를 모르면 막지 않는다. 서버(/ask)도 같은 경우 거절한다.
 type MailItem = { mailId: string; t: string; role: string; currentRecipient?: string; preview?: string; replyStatus: string };
 const KIND = { super: "슈퍼감독", director: "감독", worker: "작업자·검수자" } as const;
-const REPLY: Record<string, string> = { waiting: "답 기다리는 중", answered: "답 도착", cancelled: "질문 취소" };
+const REPLY: Record<string, string> = { waiting: "답 기다리는 중", answered: "답 도착", cancelled: "질문 취소", resolved: "답 없이 닫힘" };
 
 export function unitContext(unit: Unit) {
   const cards = unit.rows.slice(0, 8).map((row: Row) =>
