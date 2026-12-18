@@ -46,7 +46,7 @@ export function storedNote(role,{linked=false,sessionState}={}){
  return `${role} 우편함에 저장됨. ${watchPath(role)}${meaning}${closed}`;
 }
 export {mailboxLetters} from './mailbox-state.mjs';
-import {mailboxLetters} from './mailbox-state.mjs';
+import {mailboxLetters,readableReason} from './mailbox-state.mjs';
 
 export class Mailbox {
  constructor(home,role=SECRETARY){
@@ -177,10 +177,19 @@ export class Mailbox {
 }
 
 const REASON_MAX=500;
+// 줄바꿈·제어문자는 빈칸으로 바꿔 저장한다. 제어문자만 든 이유는 거절한다.
 function resolveReason(value){
- if(typeof value!=='string'||!value.trim())throw new Error('--reason "<이유>"가 필요합니다(답 대기를 닫는 이유)');
- if(value.trim().length>REASON_MAX)throw new Error(`이유는 ${REASON_MAX}자 이내로 적으세요`);
- return value.trim();
+ const cleaned=readableReason(value);
+ if(!cleaned)throw new Error('--reason "<이유>"가 필요합니다(답 대기를 닫는 이유)');
+ if(cleaned.length>REASON_MAX)throw new Error(`이유는 ${REASON_MAX}자 이내로 적으세요`);
+ return cleaned;
+}
+// resolve는 원장에 쓰는 명령이라 모르는 옵션(--dry-run 등)·여분 인자를 무시하지 않고 쓰기 전에 거절한다(검수 96404b6d-4).
+const RESOLVE_FLAGS=new Set(['role','reason','help']);
+function checkResolveArgs(args,flags){
+ if(args.length>2)throw new Error(`inbox resolve는 우편 ID 하나만 받습니다(여분 인자: ${args.slice(2).join(' ')})`);
+ const unknown=Object.keys(flags).filter(key=>!RESOLVE_FLAGS.has(key));
+ if(unknown.length)throw new Error(`inbox resolve가 받지 않는 옵션: ${unknown.map(key=>'--'+key).join(', ')} (--role·--reason만 받습니다)`);
 }
 
 export function inboxCommand(args,flags,{home,by,env=process.env}){
@@ -190,6 +199,6 @@ export function inboxCommand(args,flags,{home,by,env=process.env}){
  if(op==='read')return m.read(id);
  if(op==='ack')return m.acknowledge(id,by);
  if(op==='cancel')return m.cancel(id,by);
- if(op==='resolve')return m.resolve(id,by,flags.reason);
+ if(op==='resolve'){checkResolveArgs(args,flags);return m.resolve(id,by,flags.reason);}
  throw new Error('알 수 없는 inbox 명령');
 }

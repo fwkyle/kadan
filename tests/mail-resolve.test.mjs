@@ -16,6 +16,9 @@ import {hasOpenQuestion} from '../src/watch-status-line.mjs';
 import {answerWaitingLetters} from '../src/sleeping-questions.mjs';
 import {mailStateSelect, storedMailLetter} from '../src/mail-view-store.mjs';
 import {taskIdentity, taskConnectionError} from '../src/task-identity.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {parseHierarchy} from '../src/hierarchy.mjs';
+import {peerResponsibilities} from '../src/peer-mail.mjs';
 
 // Why: 끝난 업무의 답 대기 표시가 우편함·감시·sleep·대시보드에 계속 쌓였다(2026-12-18, TODO:KDN-TODO-729).
 // 받는 쪽의 수동 닫기(inbox resolve)와 업무 마감의 자동 닫기가 '답 없이 닫힘'으로 같은 결과를 내는지,
@@ -189,13 +192,13 @@ test('마감 뒤 다시 열린 업무는 닫지 않고 실패로 드러낸다(�
   const late = ask('b', 'a', {workKey:'r/w'});
   assert.equal(letter(id).replyStatus, 'resolved');
   change('r/w', 'reopen', {});
-  const result = closeReplyWaits(home, {mailIds:[late]}, {workKey:'r/w', action:'complete', by:BOSS});
+  const result = closeReplyWaits(home, {items:[{mailId:late, execution:null}]}, {workKey:'r/w', action:'complete', by:BOSS});
   assert.equal(result.closed.length, 0);
   assert.match(result.failed[0].reason, /다시 열려/);
   assert.equal(letter(late).replyStatus, 'waiting');
   assert.ok(replyWaitCloseLines(result).some(line => line.includes('inbox resolve')));
   // 고르기 실패도 던지지 않고 실패로 돌려준다.
-  assert.match(closeReplyWaits(home, {mailIds:[], error:'원장 손상'}, {workKey:'r/w', action:'complete', by:BOSS})
+  assert.match(closeReplyWaits(home, {items:[], error:'원장 손상'}, {workKey:'r/w', action:'complete', by:BOSS})
     .failed[0].reason, /원장 손상/);
 });
 
@@ -259,4 +262,111 @@ test('감시 영역(주소 해석 뒤) 조회 캐시도 수동·업무 마감 �
   assert.deepEqual(after.letters, expected());
   assert.deepEqual(after.letters.map(m => [m.mailId, m.replyStatus, m.resolvedMode]),
     [[Q1, 'resolved', 'manual'], [Q2, 'resolved', 'work-close']]);
+});
+
+// 1라운드 검수(96404b6d-1~3·915a1ace-1): work mail로 참조만 건 우편은 그 업무의 소유가 아니다.
+test('work mail 참조만 건 질문(본문 지문·두 업무 공유·다른 업무 실행·동료 슈퍼 요청)은 마감해도 닫지 않는다', () => {
+  const {home, makeWork, change, ask, letter, works} = fixture();
+  for (const key of ['r/digest', 'r/a', 'r/b', 'r/c', 'r/d', 'k/w2']) makeWork(key);
+  // 본문 지문으로 연결한 뒤 같은 본문의 미연결 질문이 하나 더 온다.
+  const message = '한 번 더 확인';
+  const first = new Mailbox(home, 'b').send({by:'a', message, expectReply:true}).mailId;
+  change('r/digest', 'mail', {mail:letter(first).digest});
+  const second = new Mailbox(home, 'b').send({by:'a', message, expectReply:true}).mailId;
+  // 한 질문을 두 업무에 공유한다(한쪽은 보류).
+  const shared = ask('b', 'a');
+  for (const key of ['r/a', 'r/b']) change(key, 'mail', {mail:shared});
+  change('r/b', 'update', {status:'hold'});
+  // 실행 주소만 있는 질문의 실행은 r/d 소속인데 질문 ID는 r/c에 참조로 건다.
+  const card = new CardStore(home).create({repo:'r', id:'item', repoPath:home, title:'실행', body:'확인', by:BOSS});
+  const foreign = ask('b', 'a', {executionKey:card.key});
+  change('r/d', 'link', {execution:card.key, phase:'implementation', round:1});
+  change('r/c', 'mail', {mail:foreign});
+  // 동료 슈퍼·비서의 외부 요청(업무 주소 없음)을 받는 쪽 업무에 참조로 건다.
+  const peerParents = parseHierarchy({'r-super':'@user', 'k-super':'@user', 'k-boss':'k-super'});
+  const peer = ask('k-super', 'r-super'), secretary = ask('k-super', '비서');
+  for (const id of [peer, secretary]) change('k/w2', 'mail', {mail:id});
+  const peerBefore = peerResponsibilities(readLedger(home), peerParents).length;
+  const before = readMailLedger(home).length;
+  for (const [key, action] of [['r/digest', 'complete'], ['r/a', 'cancel'], ['r/c', 'complete'], ['k/w2', 'complete']]) {
+    assert.deepEqual(change(key, action, {result:'끝'}).replyWaitClose, {closed:[], failed:[]}, key);
+  }
+  assert.equal(readMailLedger(home).length, before, '닫기 줄을 쓰지 않는다');
+  for (const id of [first, second, shared, foreign, peer, secretary]) assert.equal(letter(id).replyStatus, 'waiting', id);
+  assert.equal(works.get('r/b').status, 'hold');
+  assert.equal(peerResponsibilities(readLedger(home), peerParents).length, peerBefore);
+  assert.ok(peerBefore >= 1);
+  // 받는 쪽은 여전히 최종 답장으로 끝낼 수 있다.
+  new Mailbox(home, 'r-super').send({by:'k-super', message:'결과', replyTo:peer, replyFinal:true});
+  assert.equal(letter(peer).replyStatus, 'answered');
+  sameProjection(home);
+});
+
+test('업무 실행의 우편(업무 주소 없이 작업 주소만)은 그 업무 마감 때 닫고, 업무 주소가 같아도 다른 업무 실행이면 두다', () => {
+  const {home, makeWork, change, ask, letter} = fixture();
+  makeWork('r/own'); makeWork('r/other');
+  const cards = new CardStore(home);
+  const mine = cards.create({repo:'r', id:'mine', repoPath:home, title:'실행', body:'확인', by:BOSS});
+  const theirs = cards.create({repo:'r', id:'theirs', repoPath:home, title:'실행', body:'확인', by:BOSS});
+  change('r/own', 'link', {execution:mine.key, phase:'implementation', round:1});
+  change('r/other', 'link', {execution:theirs.key, phase:'implementation', round:1});
+  const byExecution = ask('b', 'a', {executionKey:mine.key});
+  // 실행 주소 없이 짧은 작업 주소만 적힌 옛 꼴.
+  const byTask = '33333333-3333-4333-8333-333333333333';
+  appendLedger({kind:'send', mailId:byTask, role:'b', by:'a', taskId:'mine', expectReply:true}, home);
+  const mixed = '44444444-4444-4444-8444-444444444444';
+  appendLedger({kind:'send', mailId:mixed, role:'b', by:'a', workKey:'r/own', executionKey:theirs.key, expectReply:true}, home);
+  for (const key of [mine.key, theirs.key]) cards.update(key, {status:'done'}, {revision:cards.get(key).revision, by:BOSS, note:'끝'});
+  const result = change('r/own', 'complete', {result:'끝'});
+  assert.deepEqual(result.replyWaitClose.closed.map(c => c.mailId), [byExecution, byTask]);
+  assert.equal(letter(mixed).replyStatus, 'waiting');
+  sameProjection(home);
+});
+
+test('마감 뒤 다시 열고 다시 마감하면 첫 마감의 닫기는 판이 달라 닫지 않는다', () => {
+  const {home, makeWork, change, ask, letter, works} = fixture();
+  makeWork('r/w');
+  const firstClose = change('r/w', 'complete', {result:'끝'}).revision;
+  change('r/w', 'reopen', {});
+  change('r/w', 'complete', {result:'다시 끝'});
+  const late = ask('b', 'a', {workKey:'r/w'});
+  const plan = {items:[{mailId:late, execution:null}]};
+  const stale = closeReplyWaits(home, plan, {workKey:'r/w', action:'complete', by:BOSS, closedRevision:firstClose});
+  assert.equal(stale.closed.length, 0);
+  assert.match(stale.failed[0].reason, /기록이 바뀌어/);
+  assert.equal(letter(late).replyStatus, 'waiting');
+  const fresh = closeReplyWaits(home, plan, {workKey:'r/w', action:'complete', by:BOSS,
+    closedRevision:works.get('r/w').revision});
+  assert.deepEqual(fresh.closed, [{mailId:late, role:'b'}]);
+});
+
+test('답 대기 후보 고르기는 업무 기록 쓰기 잠금(this.locked) 밖에서 부른다', () => {
+  const source = fs.readFileSync(new URL('../src/work-store.mjs', import.meta.url), 'utf8');
+  const change = source.slice(source.indexOf(' change(key,action,fields,opts={}){'), source.indexOf(' #change('));
+  const locked = change.indexOf('this.locked('), lockEnd = change.indexOf('});', locked);
+  assert.ok(locked > 0 && lockEnd > locked);
+  assert.ok(change.indexOf('planReplyWaitClose(') > lockEnd, '잠금이 끝난 뒤에 부른다');
+  const inner = source.slice(source.indexOf(' #change('));
+  assert.ok(!inner.includes('planReplyWaitClose('), '#change(잠금 안)에서는 부르지 않는다');
+});
+
+test('inbox resolve는 모르는 옵션·여분 인자·제어문자만 든 이유를 쓰기 전에 거절하고, 위조 줄도 무시한다', () => {
+  const {home, ask, letter} = fixture();
+  const id = ask('b', 'a');
+  const before = readMailLedger(home).length;
+  assert.throws(() => inboxCommand(['resolve', id], {role:'b', reason:'미리보기', 'dry-run':true}, {home, by:'b'}),
+    /받지 않는 옵션: --dry-run/);
+  assert.throws(() => inboxCommand(['resolve', id, 'oops'], {role:'b', reason:'이유'}, {home, by:'b'}), /여분 인자: oops/);
+  for (const reason of ['\u0007', ' \u0007\t\n ', '\x7f']) {
+    assert.throws(() => inboxCommand(['resolve', id], {role:'b', reason}, {home, by:'b'}), /--reason/);
+  }
+  assert.equal(readMailLedger(home).length, before, '원장에 쓰지 않았다');
+  appendLedger({kind:'mail-resolve', role:'b', mailId:id, by:'b', mode:'manual', reason:'\u0007\u0007'}, home);
+  assert.equal(letter(id).replyStatus, 'waiting');
+  sameProjection(home);
+  // 줄바꿈 같은 제어문자는 빈칸으로 바꿔 저장한다.
+  const ok = inboxCommand(['resolve', id], {role:'b', reason:'첫 줄\n둘째 줄'}, {home, by:'b'});
+  assert.equal(ok.reason, '첫 줄 둘째 줄');
+  assert.equal(letter(id).resolvedReason, '첫 줄 둘째 줄');
+  sameProjection(home);
 });

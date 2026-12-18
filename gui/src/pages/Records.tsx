@@ -27,7 +27,8 @@ export function MailItem({ mail }: { mail: Mail }) {
       {open && <MailBody mail={mail} />}
       <small>
         {mail.mailId || mail.digest}
-        {mail.replyTo && " · 원본 " + mail.replyTo} · 열람해도 읽음 처리는 하지
+        {mail.replyTo && " · 원본 " + mail.replyTo}
+        {mail.resolvedReason && " · 닫힌 이유: " + mail.resolvedReason} · 열람해도 읽음 처리는 하지
         않습니다.
       </small>
     </details>

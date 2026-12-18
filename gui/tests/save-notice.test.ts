@@ -35,3 +35,16 @@ test("저장 폼은 이 문구를 알리고, 알림 창은 닫기 실패 안내�
   assert.ok(read("ui.tsx").includes("context.notice(saveNotice(result.result));"));
   assert.ok(read("App.tsx").includes("if (!notice || keepsNotice(notice)) return;"));
 });
+
+test("답 대기 닫기 실패도 알리고(카드 실패와 함께면 둘 다) 시간 제한으로 지우지 않는다", () => {
+  const reply = { closed: 1, failed: [{ mailId: "m-1", reason: "마감 뒤 업무가 다시 열려 닫지 않음" },
+    { mailId: null, reason: "답 대기 고르기 실패: 원장 손상" }] };
+  const only = saveNotice({ replyWaitClose: reply });
+  assert.equal(only, "업무는 저장했습니다. 답 대기 닫기 실패 2건: m-1 (마감 뒤 업무가 다시 열려 닫지 않음) / "
+    + "- (답 대기 고르기 실패: 원장 손상). 필요하면 받는 쪽이 kadan inbox resolve <우편ID> --reason <이유>로 닫으세요.");
+  assert.equal(keepsNotice(only), true);
+  const both = saveNotice({ cardClose: { closed: 0, failed: failed(1) }, replyWaitClose: reply });
+  assert.match(both, /실행 카드 닫기 실패 1장: .* 답 대기 닫기 실패 2건: /);
+  assert.equal(keepsNotice(both), true);
+  assert.equal(saveNotice({ replyWaitClose: { closed: 2, failed: [] } }), "저장했습니다.");
+});

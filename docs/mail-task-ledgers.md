@@ -81,7 +81,8 @@ SQLite에서는 같은 `kadan.sqlite` 안의 스트림을 구분한다. 별도 D
 답 대기 닫기(2026-12-18)는 답장 우편 없이 표시만 닫는 append-only 사건이다. 두 갈래가 있다.
 
 - 수동: 현재 수신 책임자 또는 사용자가 `kadan inbox resolve <우편ID> --reason "<이유>"`(이유 필수·500자 이내). 사건은 `{kind:'mail-resolve', role:<현재 수신 책임자>, mailId, by, mode:'manual', reason}`. 읽음(`mail-read`)·답장은 기록하지 않고, 이미 닫힌 질문은 새 줄 없이 `already: true`로 돌려준다. 질문이 아니거나 이미 답변·취소된 질문은 거절한다.
-- 업무 마감: `work complete`·`work cancel`(대시보드 포함)이 저장된 뒤 그 업무에 연결된 답 대기 질문에 `{kind:'mail-resolve', mode:'work-close', workKey, workAction:'complete'|'cancel', reason}`을 붙인다. 쓰기 직전 업무가 아직 끝나 있는지와 질문이 아직 대기인지 다시 본다.
+- 업무 마감: `work complete`·`work cancel`(대시보드 포함)이 저장된 뒤 그 업무가 직접 소유한 답 대기 질문에 `{kind:'mail-resolve', mode:'work-close', workKey, workAction:'complete'|'cancel', reason}`을 붙인다. 소유는 (a) 우편의 `workKey`가 이 업무이고 `executionKey`가 없거나 이 업무의 실행인 것, (b) `workKey`가 없고 작업 주소가 이 업무의 실행으로 풀리는 것이다. `work mail`로 참조만 건 우편(본문 지문·여러 업무 공유·다른 업무 실행·동료 슈퍼·비서의 외부 요청)은 제외한다. 그 질문의 답할 책임은 이 업무 마감으로 끝나지 않는다. 후보는 업무 기록의 쓰기 잠금이 풀린 뒤에 고르고, 쓰기 직전 업무 기록이 마감한 그 판(revision) 그대로인지(중간 reopen·실행 이동·재마감이면 닫지 않음), 질문이 아직 대기이고 최신 업무의 실행에 속하는지 다시 본다.
+- 이유: 저장 전 줄바꿈·제어문자를 빈칸으로 바꾸고, 제어문자만 든 이유는 명령도 투영도 받지 않는다. `inbox resolve`는 `--role`·`--reason` 밖의 옵션(`--dry-run` 등)과 여분 인자를 쓰기 전에 거절한다.
 
 우편함 투영(`mailbox-state.mjs`)과 조회 캐시(`mail-view.mjs`)는 같은 검증(`validMailResolve`)을 쓰고, 맞지 않는 줄(다른 role·빈 이유·권한 없는 manual·다른 업무의 work-close)은 무시한다. 닫힌 질문에는 `resolvedBy`·`resolvedMode`·`resolvedReason`·`resolvedAt`(work-close면 `resolvedWorkKey`·`resolvedWorkAction`)이 붙고 `finalReplyId`는 없다. 닫힌 뒤의 최종 답장·취소는 거절한다. 조회 캐시는 판 2부터 이 사건을 반영하며 열 구조는 판 1과 같다. 판이 바뀐 뒤 처음 읽을 때 한 번 다시 만든다(감시기·대시보드 재시작 필요, 옛 판독기와 새 판독기가 같은 파일을 함께 쓰면 번갈아 다시 만든다). 사용자 권한에 의한 처리도 공통 우편함의 검증을 따른다. 읽음·답변·실행 DONE·업무 완료의 의미는 [상태 구분](architecture.md#서로-대신할-수-없는-상태)을 따른다.
 

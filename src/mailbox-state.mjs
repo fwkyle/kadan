@@ -27,9 +27,11 @@ export const isAnswerWaiting=letter=>letter?.expectReply===true&&letter.replySta
 // 이 검증을 함께 써서 같은 결과를 낸다. canAct는 부르는 쪽의 사용자 판정(환경 포함)을 넘긴다. 맞지 않는 줄은 무시한다(실패 닫힘).
 export const RESOLVE_WORK_ACTIONS=Object.freeze(['complete','cancel']);
 const filled=value=>typeof value==='string'&&value.trim()!=='';
+// 사람이 읽을 이유: 제어문자를 빈칸으로 바꾼 뒤 남는 글. 제어문자만 든 이유는 없는 것으로 본다(검수 96404b6d-5).
+export const readableReason=value=>typeof value==='string'?value.replace(/[\x00-\x1f\x7f]/g,' ').trim():'';
 export function validMailResolve(e,{parent,currentRecipient,waiting,canAct:allowed}){
  if(!parent||parent.expectReply!==true||!waiting||e.role!==currentRecipient)return false;
- if(!filled(e.by)||!filled(e.reason))return false;
+ if(!filled(e.by)||!readableReason(e.reason))return false;
  if(e.mode==='manual')return allowed(e.by,currentRecipient);
  if(e.mode==='work-close')return filled(e.workKey)&&RESOLVE_WORK_ACTIONS.includes(e.workAction)&&(!parent.workKey||parent.workKey===e.workKey);
  return false;
