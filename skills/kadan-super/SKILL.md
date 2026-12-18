@@ -1,6 +1,6 @@
 ---
 name: kadan-super
-description: "카단 여러 판의 부하·충돌·우선순위와 역할 폭주를 조정하는 슈퍼감독 절차. 카단 전체 관제 또는 /kadan-super 요청에 사용하며 일반 Mac 느려짐 점검에는 적용하지 않는다."
+description: "카단 여러 판의 부하·충돌·우선순위와 역할 폭주를 조정하는 슈퍼감독 절차. 카단 전체 관제, 슈퍼감독 창에서 '리프레시하자'·'새 세션으로 교대해' 같은 교대 요청, /kadan-super 요청에 사용하며 일반 Mac 느려짐 점검에는 적용하지 않는다."
 ---
 
 # Kadan Super
@@ -142,7 +142,8 @@ wait/sleep/도구 poll 반복과 “대기 중” 중간 보고를 하지 않는
 
 작업자·검수자는 결과·DONE을 확정하고 남은 담당 일이 없으면 판 종료 전에도 정리한다. 구체적인 연속 작업이 있는 세션만 유지하며, 진행 중인 판 감독은 조용하다는 이유로 닫지 않는다.
 다만 맡은 업무가 모두 끝나(머지·정리·`work complete`) owner인 열린 업무·하위 역할·답할 질문이 없는 판 감독은 `kadan stop`으로 끄고,
-다음 일은 새 감독에게 맡긴다([슈퍼감독 상세](../kadan-conductor/references/role-templates/reference/super-details.md)). 유지 예외·사용자 보존 지시·다른 업무 책임과 판 종료 순서는 [종료·정리 기준](../kadan-conductor/references/cleanup.md)을 따른다.
+다음 일은 새 감독에게 맡긴다(`hold` 업무만 남았으면 `kadan sleep`,
+[슈퍼감독 상세](../kadan-conductor/references/role-templates/reference/super-details.md)). 유지 예외·사용자 보존 지시·다른 업무 책임과 판 종료 순서는 [종료·정리 기준](../kadan-conductor/references/cleanup.md)을 따른다.
 
 1. **접는 사람은 세운 사람이다.** 작업자·검수자는 그 판의 감독이 접는다. 슈퍼감독이 접는
    것은 **자기가 세운 판 감독**이고, 판 감독이 자기 판을 다 접었는지 `kadan tree`로 본 뒤에
@@ -219,7 +220,9 @@ GREEN·AMBER·RED 판정, RED 해제(AMBER로 내려 focused 검증 하나만 �
 ## 교대
 
 문맥이 찼을 때의 기준·순서·무상태 인계는 `references/handover.md` 하나다. 감독 교대는 앞단 `kadan refresh`로
-시작한다(선임·후임·관계표를 카단이 정함). 버틸 수
+시작한다(선임·후임·관계표를 카단이 정함). 사용자가 이 창에서 "리프레시하자"·"새 세션으로 교대해"·"맥락 길어졌으니
+갈아타자"라고 하면 [슈퍼감독 창에서 교대](references/handover.md#사용자가-슈퍼감독-창에서-교대를-말했을-때)를 따른다
+(선임은 자동 시작과 `finish`를 못 하니 비서·사용자에게 맡긴다). 버틸 수
 있으면 압축이 싸고, 한 번 읽은 %는 근거가 아니다. 대화 용량 %는 교대·작업 보류의 사유가 아니다.
 
 ## 참조 파일 지도
