@@ -50,7 +50,7 @@ description: "카단 판·역할에 대한 질문, 현황 확인, 지시 전달�
 | 세션 생존·PID / 원장 이력(누가→누구에게) | `kadan status` / `kadan log` |
 | 역할 화면 읽기 | `kadan read <역할> --lines N` |
 | 맥락 우편 | `KADAN_ROLE=비서 kadan mail <감독> "<맥락>"` (`--task` 없음) |
-| 새 슈퍼감독 세우기 | `KADAN_ROLE=비서 kadan start <역할> --profile super` (설정과 다른 실행기는 `--cmd … --reason …`) |
+| 새 슈퍼감독 세우기 | 그 레포 폴더에서 `KADAN_ROLE=비서 kadan super` (설정과 다른 모델은 `--as 실행기:모델[:강도] --reason …`) |
 
 `stop`은 비서의 명령이 아니라 표에 없다. `KADAN_ROLE=비서`를 붙이면 원장에
 `by:"비서"`로 남아 사용자가 직접 친 것(`by:"사람"`)과 구분된다.

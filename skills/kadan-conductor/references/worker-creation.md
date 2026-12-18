@@ -116,7 +116,7 @@
 그냥 `kadan start`를 치면 맥락 없는 새 에이전트가 설 뿐이다.
 
 먼저 `kadan status`로 확인한다. `카단 구획(kadan)에 세션 없음`이면 바닥이 통째로 죽은 것이다.
-이때 `kadan mail`·`dispatch`(옛 `send`)는 전달되지 않는다. `guardedSend`가 세션 생존을 먼저 검사해
+이때 `kadan send`는 전달되지 않는다. `guardedSend`가 세션 생존을 먼저 검사해
 `KADAN_SESSION_MISSING`을 던지고 **원장에도 남기지 않는다.** 작업자의 완료 통지도,
 watch 알림도 조용히 사라진다.
 

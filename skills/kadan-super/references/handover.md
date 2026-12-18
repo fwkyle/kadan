@@ -62,9 +62,12 @@
    4. 선임 이름과 조회 명령(`kadan inbox to-reply --role <선임>`, `kadan inbox waiting --role <선임>`).
    5. 선임이 맡은 열린 업무 키(`work show`·`list`는 옛 owner 이름을 보인다).
    6. 옛 이름이 적힌 설정 위치(`watch --super`/`--route`, 감시 프로필, 비서 지시 등).
-4. **시작은 남에게 맡긴다.** 기본은 비서(꺼져 있으면 사용자)에게 `kadan mail 비서`로 이름을 넣은 명령 한 줄을 넘긴다:
-   `KADAN_ROLE=비서 kadan refresh <선임> --at-boundary --context <절대경로>`. 대기 프로그램이 후임의 인수와 `watch`
-   반영을 기다려 `finish`까지 하고, 시작한 쪽(비서)에게 완료·문제를 한 번 알린다.
+4. **시작은 남에게 맡긴다.** 비서는 비서 창의 직접 지시나 결정의 답으로만 승인을 확인한다. 그래서 사용자의 말을
+   먼저 결정으로 남긴다: `kadan decision request --chat --question "<교대 질문>"` 뒤
+   `kadan decision cancel <ID> --revision N --reason "<사용자 원문>"`. 그다음 `kadan mail 비서`로 그 결정 ID와 명령 한 줄
+   `KADAN_ROLE=비서 kadan refresh <선임> --at-boundary --context <절대경로>`를 넘긴다. 비서가 꺼져 있으면 사용자에게
+   같은 줄(`KADAN_ROLE=` 없이)을 터미널에서 치게 안내한다. 대기 프로그램이 후임의 인수와 `watch` 반영을 기다려
+   `finish`까지 하고, 시작한 쪽에게 완료·문제를 한 번 알린다(역할 없이 사람이 치면 비서 우편함).
    선임이 직접 시작하려면 `kadan refresh --at-boundary --context <절대경로> --manual`로 하고, 후임 `accept` 뒤의
    `kadan refresh finish <인계ID> --timeout 90`은 비서나 사용자에게 맡긴다.
 5. **인수(`accept`).** 후임이 스스로 카드·원장·결과를 읽고 `accept <인계ID> --receipt <절대JSON>`을 한다(후임 역할에서만 된다.
