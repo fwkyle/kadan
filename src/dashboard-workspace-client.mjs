@@ -167,7 +167,9 @@ function workspaceClient() {
  async function refreshData(){
   refreshing=true;
   try{
-   const response=await fetch(location.href,{credentials:'same-origin',cache:'no-store'});
+   // 목록만 받는다. 상세를 연 주소를 그대로 받으면 서버가 쓰지 않을 상세를 15초마다 다시 그렸다(2026-12-18).
+   const listUrl=new URL(location.href);listUrl.searchParams.set('listOnly','1');listUrl.hash='';
+   const response=await fetch(listUrl.href,{credentials:'same-origin',cache:'no-store'});
    if(!response.ok)throw new Error('HTTP '+response.status);
    const parsed=new DOMParser().parseFromString(await response.text(),'text/html'),next=JSON.parse(parsed.querySelector('#dw-data')?.textContent||'null');
    if(!next)throw new Error('목록 자료 없음');

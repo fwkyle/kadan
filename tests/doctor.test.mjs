@@ -81,7 +81,7 @@ test('정상: 막힘이 없으면 종료 코드 0이고 정상·해당 없음만
   const report = runDoctor(w.deps);
   assert.equal(report.exitCode, 0);
   assert.deepEqual(report.checks.filter(c => !['ok', 'na'].includes(c.state)), []);
-  assert.equal(report.checks.length, 11, '기본이 아닌 홈이라 11개가 모두 보인다');
+  assert.equal(report.checks.length, 12, '기본이 아닌 홈이라 12개가 모두 보인다');
   assert.equal(byId(report, 'dashboard-build').state, 'ok');
   assert.equal(byId(report, 'secretary-checkpoint').state, 'na');
   assert.match(renderDoctor(report), /대시보드 화면 \| 정상 \| .+ \| -/);
@@ -119,6 +119,28 @@ test('복원 잠금이 남아 있으면 주의로 경로만 보이고 지우지 
   assert.ok(row.reason.includes(lock), '경로를 보인다');
   assert.equal(report.exitCode, 0, '주의는 종료 코드를 바꾸지 않는다');
   assert.ok(fs.existsSync(lock), 'doctor는 잠금을 지우지 않는다');
+});
+
+test('관계표 등록 잠금 파일이 남아 있으면 주의로 경로를 보이고 지우지 않으며, 없으면 정상·관계표 모르면 해당 없음', () => {
+  const w = world();
+  assert.equal(byId(runDoctor(w.deps), 'hierarchy-lock').state, 'na', '관계표가 아직 등록되지 않았다');
+  const tableDir = path.join(w.root, 'table');
+  fs.mkdirSync(tableDir);
+  const hierarchyPath = path.join(tableDir, 'hierarchy.json');
+  fs.writeFileSync(hierarchyPath, '{}');
+  appendLedger({kind: 'hierarchy-loaded', by: 'watch', path: hierarchyPath, t: new Date().toISOString()}, w.home);
+  assert.equal(byId(runDoctor(w.deps), 'hierarchy-lock').state, 'ok');
+  const lock = path.join(tableDir, 'hierarchy-register.lock');
+  fs.writeFileSync(lock, '');
+  const before = snapshot(w.root);
+  const report = runDoctor(w.deps);
+  const row = byId(report, 'hierarchy-lock');
+  assert.equal(row.state, 'warn');
+  assert.ok(row.reason.includes(lock), '경로를 보인다');
+  assert.match(row.fix, /잠금 파일을 직접 지운다/);
+  assert.equal(report.exitCode, 0, '주의는 종료 코드를 바꾸지 않는다');
+  assert.ok(fs.existsSync(lock), 'doctor는 잠금을 지우지 않는다');
+  assert.deepEqual(snapshot(w.root), before, '읽기 전용');
 });
 
 test('비서가 claude면 체크포인트는 해당 없음, codex인데 파일이 없으면 상태에 따라 주의/막힘', () => {
@@ -389,7 +411,7 @@ test('CLI: kadan doctor --json은 격리 홈에서 JSON을 내고, 막힘이 있
   const before = snapshot(root);
   const run = spawnSync(process.execPath, [cli, 'doctor', '--json'], {env, encoding: 'utf8', timeout: 30000});
   const json = JSON.parse(run.stdout);
-  assert.equal(json.checks.length, 11);
+  assert.equal(json.checks.length, 12);
   assert.equal(json.checks.find(c => c.id === 'base').state, 'blocked', '세션이 하나도 없다');
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.deepEqual(snapshot(root), before, '홈과 사용자 폴더의 데이터·상태가 같다');

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {getEventListeners} from 'node:events';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {startFakeDiscord, FAKE} from './helpers/fake-discord-api.mjs';
 import {splitDiscord, apiBase, discordRequest, DiscordError} from '../src/discord-bot.mjs';
@@ -749,4 +750,36 @@ test('30 N3 실제 CLI: 소비자가 끝까지 안 읽어도 SIGTERM으로 제�
   } finally {
     try { await stopChild(child); } finally { await fake.close(); }
   }
+});
+
+test('31 중단 신호의 abort 리스너가 조회·기본 대기마다 쌓이지 않고, 끝나거나 던져도 남지 않는다', async () => {
+  const fake = await startFakeDiscord();
+  try {
+    const {chat} = chatOf(fake);
+    await watchOnce(chat);
+    const listeners = signal => getEventListeners(signal, 'abort').length;
+    const state = () => ({...JSON.parse(fs.readFileSync(path.join(chat.home, STATE_FILE), 'utf8'))});
+    // pollOnce를 여러 번 불러도 끝나면 0이다.
+    const direct = new AbortController();
+    for (let i = 0; i < 5; i++) await pollOnce(chat, state(), {out() {}, signal: direct.signal});
+    assert.equal(listeners(direct.signal), 0);
+    // 조회가 던져도 남지 않는다.
+    fake.inject({match: /GET \/channels\/\d+\/messages/, status: 403, body: {code: 50001, message: 'Missing Access'}});
+    await assert.rejects(pollOnce(chat, state(), {out() {}, signal: direct.signal}));
+    assert.equal(listeners(direct.signal), 0, '던져도 뗀다');
+    // runWatch 기본 대기(sleep 미지정): 조회·대기가 여러 바퀴 도는 동안 리스너는 많아야 1개이고, 중단 뒤 예외 없이 끝나며 0이다.
+    const controller = new AbortController();
+    const polls = () => fake.count(/GET \/channels\/\d+\/messages/);
+    const from = polls();
+    let most = 0;
+    const watching = runWatch(chat, {intervalS: 0.005, out() {}, err() {}, signal: controller.signal});
+    while (polls() - from < 6) {
+      most = Math.max(most, listeners(controller.signal));
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    controller.abort();
+    assert.equal(await watching, 'done');
+    assert.ok(most <= 1, `바퀴마다 쌓이지 않는다(최대 ${most}개)`);
+    assert.equal(listeners(controller.signal), 0);
+  } finally { await fake.close(); }
 });

@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { activeHierarchyPath, isKadanToolCommand, registerRoleManually, registerStartedRole } from "../src/hierarchy-register.mjs";
+import { activeHierarchyPath, isKadanToolCommand, registerRoleManually, registerStartedRole, reparentStartedRole } from "../src/hierarchy-register.mjs";
+import { describeWoken } from "../src/commands/reopen.mjs";
 
 function makeHome(table) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-register-"));
@@ -71,6 +72,17 @@ test("다른 등록이 진행 중이면 건드리지 않는다", () => {
   const result = registerStartedRole({ role: "판-작업자", creator: "판-감독", home, entries, lockWaitMs: 200 });
   assert.equal(result.registered, false);
   assert.equal(result.reason, "다른 등록이 진행 중");
+  // 관계표를 찾았는데 못 적었으므로 hierarchyPath가 있어야 start·reopen이 경고한다(2026-12-18).
+  assert.equal(result.hierarchyPath, hierarchyPath);
+  const manual = registerRoleManually({ role: "판-수동", parent: "판-감독", home, entries, lockWaitMs: 50 });
+  assert.deepEqual(manual, { registered: false, reason: "다른 등록이 진행 중", hierarchyPath });
+  const moved = reparentStartedRole({ role: "판-감독", parent: "@user", home, entries, lockWaitMs: 50 });
+  assert.deepEqual(moved, { changed: false, reason: "다른 등록이 진행 중", hierarchyPath });
+  const errors = [];
+  describeWoken("판-작업자", { session: "kadan-판-작업자", harness: "claude", model: "m", conversation: "c",
+    window: "none", storedChecked: true, pending: [], registration: result },
+  { out: () => {}, err: line => errors.push(line) });
+  assert.deepEqual(errors, ["감시 등록 안 됨(다른 등록이 진행 중) — 알림 수신자를 직접 확인하라"]);
   assert.deepEqual(JSON.parse(fs.readFileSync(hierarchyPath, "utf8")), 기본표);
   fs.unlinkSync(lockPath);
   assert.equal(registerStartedRole({ role: "판-작업자", creator: "판-감독", home, entries }).registered, true);

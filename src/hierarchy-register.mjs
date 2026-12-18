@@ -53,14 +53,16 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function withLock(hierarchyPath, run, waitMs = LOCK_WAIT_MS) {
+// 시간 초과 결과에도 hierarchyPath를 넣는다. 빠지면 start·reopen이 "관계표 없음"으로 보고
+// 경고 없이 역할을 관계표에서 빠뜨린다(2026-12-18). busy는 호출 쪽 결과 모양(registered/changed)이다.
+function withLock(hierarchyPath, run, waitMs = LOCK_WAIT_MS, busy = { registered: false }) {
   const deadline = Date.now() + waitMs;
   for (;;) {
     try { return withHierarchyLock(hierarchyPath, run); }
     catch (error) {
       if (error.code !== 'HIERARCHY_LOCKED') throw error;
       const left = deadline - Date.now();
-      if (left <= 0) return { registered: false, reason: "다른 등록이 진행 중" };
+      if (left <= 0) return { ...busy, reason: "다른 등록이 진행 중", hierarchyPath };
       sleepSync(Math.min(LOCK_POLL_MS, left));
     }
   }
@@ -194,5 +196,5 @@ export function reparentStartedRole({ role, parent, home = ledgerHome(), entries
       return { changed: false, reason: `관계표를 쓰지 못함: ${error.message}`, from, ...kids, hierarchyPath };
     }
     return { changed: true, from, to: parent, ...kids, hierarchyPath };
-  }, lockWaitMs);
+  }, lockWaitMs, { changed: false });
 }

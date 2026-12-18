@@ -80,7 +80,7 @@ test('기록 탭은 변경 이유를 한 번 표시하고 실행 사건을 같�
 function browserHarness({conflict=false,deferred=false,filterCards=null,refresh=null}={}) {
  const cards=filterCards||['a','b','c'].map(id=>card({key:'repo/card-'+id,id:'card-'+id}));
  const search=refresh?'?card=repo%2Fcard-a&layout=table&state=all':'?card=repo%2Fcard-a&layout=table&state=all&refresh=0';
- const initial=readData(render(cards,search));let tick=null,gets=0;
+ const initial=readData(render(cards,search));let tick=null,gets=0;const refreshUrls=[];
  const nodes=new Map(),events=new Map(),windowEvents=new Map(),requests=[];let posts=0,reloads=0,intervals=0,renderedArticle=null,focused='';
  const make=key=>{if(!nodes.has(key))nodes.set(key,{textContent:'',innerHTML:'',hidden:false,value:'',scrollTop:0,scrollLeft:0,dataset:{},classList:{toggle(){}},getClientRects(){return this.hidden?[]:[{}]},setAttribute(){},focus(){focused=key;},matches(){return false},querySelectorAll(){return []},addEventListener(type,fn){events.set(key+':'+type,fn);}});return nodes.get(key);};
  const options=['running','waiting','unconfirmed','orphaned','failed','hold','draft','ready','assigned','done','cancelled','superseded','archived'].map(value=>({value,checked:true}));
@@ -98,7 +98,7 @@ function browserHarness({conflict=false,deferred=false,filterCards=null,refresh=
  const context={URL,URLSearchParams,AbortController,structuredClone,Date,Promise,FormData:class extends Map {constructor(f){super(Object.entries(f.fields))}},
   document:{hidden:false,activeElement:null,querySelector:s=>s==='article#detail'?currentArticle:s==='details[open]'||s==='.dw-management[open]'||s==='#dw-card-heading'&&!currentArticle?null:make(s),querySelectorAll:s=>s==='[data-view]'?views:s==='[data-state-option]'?options:[],addEventListener:(type,fn)=>events.set(type,fn),importNode:x=>x},
   window:{getSelection:()=>null,addEventListener:(type,fn)=>windowEvents.set(type,fn)},matchMedia:()=>({matches:false}),requestAnimationFrame:fn=>fn(),setInterval:fn=>{intervals++;tick=fn;},confirm:()=>true,location,history,
-  fetch:async(url,opts)=>{if(opts.method==='POST')posts++;if(refresh&&opts.method!=='POST'&&!String(url).includes('partial=detail')){gets++;return {ok:true,status:200,text:async()=>JSON.stringify({refresh:true,...refresh(initial)})};}if(deferred)return new Promise((resolve,reject)=>requests.push({url:String(url),...opts,resolve,reject}));return conflict?{ok:false,status:409,text:async()=>'카드가 변경됨: 새로 읽고 다시 저장'}:response();},
+  fetch:async(url,opts)=>{if(opts.method==='POST')posts++;if(refresh&&opts.method!=='POST'&&!String(url).includes('partial=detail')){gets++;refreshUrls.push(String(url));return {ok:true,status:200,text:async()=>JSON.stringify({refresh:true,...refresh(initial)})};}if(deferred)return new Promise((resolve,reject)=>requests.push({url:String(url),...opts,resolve,reject}));return conflict?{ok:false,status:409,text:async()=>'카드가 변경됨: 새로 읽고 다시 저장'}:response();},
   DOMParser:class{parseFromString(html){const parsed=JSON.parse(html);if(parsed.refresh)return {querySelector:s=>s==='#dw-data'?{textContent:JSON.stringify(parsed)}:null};const {key,revision,title}=parsed;return {querySelector:s=>s==='article#detail'?{dataset:{key,revision:String(revision)}}:s==='#dw-data'?{textContent:JSON.stringify({rows:[{...initial.rows.find(c=>c.key===key),revision,title}]})}:null};}}
  };
  runInNewContext(dashboardWorkspaceScript,context);
@@ -122,7 +122,7 @@ function browserHarness({conflict=false,deferred=false,filterCards=null,refresh=
   async respond(index,key,revision=2){requests[index].resolve(response(key,revision));await flush();},
   async reject(index){requests[index].reject(new Error('늦은 조회 실패'));await flush();},
   fire:(type,event)=>events.get(type)(event),leave:()=>{let prevented=false;windowEvents.get('beforeunload')({preventDefault(){prevented=true;}});return prevented;},
-  requests,snapshot,flush,nodes,form,tick:async()=>{tick();await flush();await flush();return {gets,...snapshot()};}
+  requests,snapshot,flush,nodes,form,tick:async()=>{tick();await flush();await flush();return {gets,refreshUrls,...snapshot()};}
  };
 }
 for(const [view,title,shown] of [['decisions','내 결정'],['overview','현황','status'],['boards','현황','status'],['ledger','기록']])test('선택한 카드 URL에서도 #'+view+' 메뉴로 이동한다',()=>{
@@ -438,6 +438,28 @@ test('자동 갱신은 작업 화면에서 페이지를 다시 불러오지 않�
  assert.ok(after.body.includes('새로 받은 제목'));
  assert.equal(h.nodes.get('#dw-scroll').scrollTop,300);
  assert.equal(h.nodes.get('#dw-refresh-status').textContent,'목록을 15초마다 이어서 받습니다.');
+});
+test('자동 갱신은 상세를 뺀 목록만 요청하고(listOnly=1), 열린 카드의 revision이 바뀌면 알린다',async()=>{
+ const h=browserHarness({refresh:initial=>({rows:initial.rows.map(c=>c.key==='repo/card-a'?{...c,revision:5}:c),columns:initial.columns,workError:null,hierarchy:null})});
+ const after=await h.tick();
+ assert.equal(after.gets,1);
+ const asked=new URL(after.refreshUrls[0]);
+ assert.equal(asked.searchParams.get('listOnly'),'1');
+ assert.equal(asked.searchParams.get('card'),'repo/card-a','다른 조건은 그대로 보낸다');
+ assert.equal(asked.hash,'');
+ assert.ok(!after.url.includes('listOnly'),'화면 주소에는 남기지 않는다');
+ assert.match(after.status,/이 카드 내용이 바뀌었습니다/);
+});
+test('listOnly=1 요청은 연 카드·목록·상세 보기에서도 상세를 그리지 않고, 같은 주소의 새로고침은 그대로 상세를 그린다',()=>{
+ const cards=['a','b'].map(id=>card({key:'repo/card-'+id,id:'card-'+id,body:'상세본문-'+id}));
+ for(const query of ['?card=repo%2Fcard-a&detail=1','?card=repo%2Fcard-a&layout=split&detail=0','?layout=split']){
+  const full=render(cards,query),list=render(cards,query+'&listOnly=1');
+  assert.ok(full.includes('상세본문-a'),query+' 새로고침은 상세를 그린다');
+  assert.ok(!list.includes('상세본문-a'),query+' 갱신 요청은 상세를 그리지 않는다');
+  assert.equal(list.match(/<article class="card-detail dw-reader"/g),null);
+  const [a,b]=[readData(full),readData(list)];
+  assert.deepEqual([b.rows,b.columns,b.workError,b.hierarchy],[a.rows,a.columns,a.workError,a.hierarchy],'목록 자료는 같다');
+ }
 });
 test('자동 갱신은 작성 중이면 받지 않고, 표 열 구성이 바뀐 자료는 그리지 않고 페이지를 다시 불러온다',async()=>{
  const h=browserHarness({refresh:initial=>({rows:initial.rows.map(c=>({...c,title:'그리면 안 됨'})),columns:initial.columns.slice(1),workError:null,hierarchy:null})});

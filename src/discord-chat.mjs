@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {pidAlive} from './pid-alive.mjs';
 import {loadSecret} from './secrets.mjs';
 import {DiscordError, createApi, apiBase, splitDiscord, DISCORD_LIMIT, CONNECT_CODES} from './discord-bot.mjs';
@@ -236,13 +237,26 @@ async function react(chat, channelId, messageId) {
 }
 
 // 한 번 조회(한 바퀴). 새 줄을 out(line)으로 낸다. 반환: {emitted, skipped, reactFailed, empty}
-export async function pollOnce(chat, state, {out, err = () => {}, initial, signal}) {
+// 출력 대기를 중단 신호로 끝낼 수 있게 한다. 신호가 이기면 그 줄은 출력된 것으로 보지 않는다(다음 실행에서 다시 나옴).
+// 조회가 끝나거나 던지면 붙인 abort 리스너를 뗀다. 안 떼면 오래 도는 받기에서 조회마다 쌓인다(2026-12-18).
+export async function pollOnce(chat, state, options) {
+  const {signal} = options;
+  let onAbort = null;
+  const aborted = new Promise(resolve => {
+    if (!signal) return;
+    if (signal.aborted) { resolve('aborted'); return; }
+    onAbort = () => resolve('aborted');
+    signal.addEventListener('abort', onAbort, {once: true});
+  });
+  try { return await pollRound(chat, state, options, aborted); }
+  finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
+}
+
+async function pollRound(chat, state, {out, err = () => {}, initial, signal}, aborted) {
   const {userId} = chat.cfg, channelId = await chat.channelIdOf();
   const result = {emitted: 0, reactFailed: 0, empty: 0};
   const hide = text => scrubSecrets(text, [chat.cfg.token, ...chat.cfg.secrets]);
   const halted = () => signal?.aborted === true;
-  // 출력 대기를 중단 신호로 끝낼 수 있게 한다. 신호가 이기면 그 줄은 출력된 것으로 보지 않는다(다음 실행에서 다시 나옴).
-  const aborted = new Promise(resolve => { if (signal) { if (signal.aborted) resolve('aborted'); else signal.addEventListener('abort', () => resolve('aborted'), {once: true}); } });
   const emit = async line => (signal ? (await Promise.race([Promise.resolve(out(line)).then(() => 'sent'), aborted])) === 'sent' : (await out(line), true));
   const handle = async (messages, where, threadId, meta = {}) => {
     let last = null;
@@ -401,7 +415,8 @@ const isConnectFailure = error => error instanceof DiscordError && error.kind ==
 // 반복 조회. 같은 지점 3회 소진(exhausted)·4xx·설정 오류는 멈추고 던진다. 반환은 종료 사유.
 // 예외: 연결 단계 실패가 이어지는 동안(CONNECT_OUTAGE_MS 안)은 기다렸다(조회 주기부터 최대 60초까지 두 배씩) 다시 시도한다. 한 번 성공하면 다시 센다.
 export async function runWatch(chat, {once = false, intervalS = DEFAULT_INTERVAL_S, out, err = () => {}, signal, sleep, lockInfo}) {
-  const wait = sleep ?? (ms => new Promise(resolve => { const t = setTimeout(resolve, ms); signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, {once: true}); }));
+  // 중단되면 예외 없이 곧 끝난다. timers/promises는 끝나면 abort 리스너를 떼므로 기다릴 때마다 쌓이지 않는다(2026-12-18).
+  const wait = sleep ?? (ms => delay(ms, undefined, {signal}).catch(error => { if (error?.name !== 'AbortError') throw error; }));
   const clock = () => (chat.now ?? Date.now)();
   let outageSince = null, failures = 0;
   // 반환: {value} 또는 {aborted:true}. once 모드는 기다리지 않고 그대로 던진다(짧게 끝나는 실행의 동작을 바꾸지 않는다).
