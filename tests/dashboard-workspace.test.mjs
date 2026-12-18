@@ -457,6 +457,7 @@ test('listOnly=1 요청은 연 카드·목록·상세 보기에서도 상세를 
   assert.ok(full.includes('상세본문-a'),query+' 새로고침은 상세를 그린다');
   assert.ok(!list.includes('상세본문-a'),query+' 갱신 요청은 상세를 그리지 않는다');
   assert.equal(list.match(/<article class="card-detail dw-reader"/g),null);
+  assert.ok(!list.includes('listOnly=1'),query+' 갱신 표시가 링크·숨은 입력으로 새지 않는다');
   const [a,b]=[readData(full),readData(list)];
   assert.deepEqual([b.rows,b.columns,b.workError,b.hierarchy],[a.rows,a.columns,a.workError,a.hierarchy],'목록 자료는 같다');
  }

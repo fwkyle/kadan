@@ -771,12 +771,15 @@ test('31 중단 신호의 abort 리스너가 조회·기본 대기마다 쌓이�
     const controller = new AbortController();
     const polls = () => fake.count(/GET \/channels\/\d+\/messages/);
     const from = polls();
-    let most = 0;
+    let most = 0, settled = false;
     const watching = runWatch(chat, {intervalS: 0.005, out() {}, err() {}, signal: controller.signal});
-    while (polls() - from < 6) {
+    watching.finally(() => { settled = true; }).catch(() => {});
+    const deadline = Date.now() + 5000;
+    while (polls() - from < 6 && !settled && Date.now() < deadline) {
       most = Math.max(most, listeners(controller.signal));
       await new Promise(resolve => setTimeout(resolve, 1));
     }
+    assert.ok(polls() - from >= 6, '기본 대기로 여러 바퀴 돌았다');
     controller.abort();
     assert.equal(await watching, 'done');
     assert.ok(most <= 1, `바퀴마다 쌓이지 않는다(최대 ${most}개)`);
