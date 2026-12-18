@@ -11,7 +11,7 @@
 | 작은 수정해 줘 | 직접 수정·필요 검증·결과 보고. 카드·역할 없음 |
 | 카드 만들어 | [카드 양식](card-template.md)에 작업 고유 값 작성 → [중앙 등록](central-cards.md) |
 | 역할 / 판 / 업무 보여줘 | `kadan status` / `kadan tree` / `kadan work show <업무키>` |
-| 관제 화면 열어줘 | `kadan wall` |
+| 관제 화면 열어줘 | `kadan dashboard` |
 | 작업 내용 봐줘 | `kadan read <역할> --lines 30` 이상. 상태 판정은 원장 사용 |
 | 원장 보여줘 | `kadan log` |
 | 새 작업자 띄워 | `kadan start <판>-작업자 --profile worker` (설정과 다른 명령은 `--cmd … --reason …`) |
