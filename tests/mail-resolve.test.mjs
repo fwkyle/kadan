@@ -24,6 +24,7 @@ import {peerResponsibilities} from '../src/peer-mail.mjs';
 // 받는 쪽의 수동 닫기(inbox resolve)와 업무 마감의 자동 닫기가 '답 없이 닫힘'으로 같은 결과를 내는지,
 // 두 계산(우편함 투영·조회 캐시)이 같은 값을 내는지 본다.
 const BOSS = '시험감독';
+const tick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
 function fixture() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-mail-resolve-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
@@ -323,6 +324,34 @@ test('업무 실행의 우편(업무 주소 없이 작업 주소만)은 그 업�
   sameProjection(home);
 });
 
+// 실제 마감의 흔한 꼴: 같은 마감이 실행 카드를 닫고(closeWorkCards) 그 실행의 질문도 닫는다. 카드 닫기가 업무 기록 판을
+// 바꾸면 판 재확인이 늘 거절하게 되므로 둘 다 실제로 닫히는지 본다.
+test('한 번의 마감이 실행 카드 닫기와 그 실행의 답 대기 닫기를 함께 한다', () => {
+  const {home, works, makeWork, change, letter} = fixture();
+  makeWork('r/w');
+  const cards = new CardStore(home);
+  change('r/w', 'execute', {title:'실행', body:'본문', phase:'implementation', round:'1'});
+  const key = works.get('r/w').executions[0].key, id = key.split('/')[1];
+  cards.update(key, {status:'assigned', scope:'범위', board:'시험판', role:'A', rallyId:'r', rallyTitle:'묶음',
+    rallyRound:'1', rallyStep:'implementation'}, {revision:cards.get(key).revision, by:BOSS, note:'배정'});
+  const viaWork = new Mailbox(home, BOSS).send({by:'A', message:'실행 질문', expectReply:true, executionKey:key}).mailId;
+  const viaTask = '55555555-5555-4555-8555-555555555555';
+  // 작업 주소가 든 send는 카드 센터가 그 역할의 실행으로 센다. 감독 → A 질문이면 뒤의 발령·완료로 A 실행이 끝난다.
+  appendLedger({kind:'send', mailId:viaTask, role:'A', by:BOSS, taskId:id, expectReply:true}, home);
+  // 원장 시각은 실제 순서(질문 → 발령 → 완료)대로 벌린다(work-close-cards 시험과 같은 이유).
+  tick();
+  appendLedger({kind:'send', by:BOSS, role:'A', taskId:id, executionKey:key, digest:`A-${id}`}, home);
+  tick();
+  appendLedger({kind:'done', by:'A', role:'A', taskId:id, executionKey:key, result:'ok'}, home);
+  tick();
+  const done = change('r/w', 'complete', {result:'근거'});
+  assert.equal(cards.get(key).status, 'done');
+  assert.deepEqual(done.cardClose.closed.map(c => c.key), [key]);
+  assert.deepEqual(done.replyWaitClose, {closed:[{mailId:viaWork, role:BOSS}, {mailId:viaTask, role:'A'}], failed:[]});
+  assert.equal(letter(viaWork).workKey, 'r/w');
+  sameProjection(home);
+});
+
 test('마감 뒤 다시 열고 다시 마감하면 첫 마감의 닫기는 판이 달라 닫지 않는다', () => {
   const {home, makeWork, change, ask, letter, works} = fixture();
   makeWork('r/w');
@@ -343,7 +372,7 @@ test('마감 뒤 다시 열고 다시 마감하면 첫 마감의 닫기는 판�
 test('답 대기 후보 고르기는 업무 기록 쓰기 잠금(this.locked) 밖에서 부른다', () => {
   const source = fs.readFileSync(new URL('../src/work-store.mjs', import.meta.url), 'utf8');
   const change = source.slice(source.indexOf(' change(key,action,fields,opts={}){'), source.indexOf(' #change('));
-  const locked = change.indexOf('this.locked('), lockEnd = change.indexOf('});', locked);
+  const locked = change.indexOf('this.locked('), lockEnd = change.indexOf('if(!close)return saved;', locked);
   assert.ok(locked > 0 && lockEnd > locked);
   assert.ok(change.indexOf('planReplyWaitClose(') > lockEnd, '잠금이 끝난 뒤에 부른다');
   const inner = source.slice(source.indexOf(' #change('));
