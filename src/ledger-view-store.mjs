@@ -10,12 +10,14 @@ import {enableWal} from './storage.mjs';
 
 const APP_ID = 1262767154;
 const checked = new Map();
-export const ledgerViewPath = home => path.join(home, '.cache', 'ledger-view-v1.sqlite');
+// v2: 접두 체크포인트 표가 생겼다. 파일 이름을 바꿔 v1 파일(옛 코드의 감시기가 쓰는 중일 수 있음)은 건드리지 않는다.
+export const LEDGER_VIEW_VERSION = 2;
+export const ledgerViewPath = home => path.join(home, '.cache', `ledger-view-v${LEDGER_VIEW_VERSION}.sqlite`);
 export const viewDomains = [null, 'tasks', 'mail', 'mailbox', 'system'];
 const schema = `
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
   CREATE TABLE cursors (stream TEXT PRIMARY KEY, seq INTEGER NOT NULL, hash TEXT,
-    prefix_hash TEXT NOT NULL) WITHOUT ROWID;
+    prefix_hash TEXT NOT NULL, rowid_sum INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
   CREATE TABLE source_rows (
     position INTEGER PRIMARY KEY, stream TEXT NOT NULL, seq INTEGER NOT NULL,
     payload TEXT CHECK(payload IS NULL OR json_valid(payload)), short_task TEXT, transfer INTEGER NOT NULL,
@@ -39,8 +41,10 @@ const schema = `
   CREATE TABLE card_refs (card TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(card, position)) WITHOUT ROWID;
   CREATE TABLE short_refs (card TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(card, position)) WITHOUT ROWID;
   CREATE TABLE transfers (key TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL) WITHOUT ROWID;
+  CREATE TABLE prefix_checkpoints (stream TEXT NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL,
+    prefix_hash TEXT NOT NULL, rowid_sum INTEGER NOT NULL, PRIMARY KEY(stream, seq)) WITHOUT ROWID;
   PRAGMA application_id=${APP_ID};
-  PRAGMA user_version=1;
+  PRAGMA user_version=${LEDGER_VIEW_VERSION};
 `;
 
 export const metaGet = (db, key) => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value;
@@ -84,7 +88,7 @@ export function openLedgerView(home, {afterFirstRead} = {}) {
       db.exec(schema);
     } else if (mark !== APP_ID) throw new Error('다른 종류의 조회 캐시입니다');
     if (db.prepare('PRAGMA application_id').get().application_id !== APP_ID ||
-      db.prepare('PRAGMA user_version').get().user_version !== 1) throw new Error('조회 캐시 버전 확인 필요');
+      db.prepare('PRAGMA user_version').get().user_version !== LEDGER_VIEW_VERSION) throw new Error('조회 캐시 버전 확인 필요');
     const stat = fs.statSync(file), identity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
     if (checked.get(file) !== identity) {
       if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') throw new Error('조회 캐시 손상');
@@ -103,7 +107,7 @@ export function resetLedgerView(db, identity) {
   // 원본 events와 무관한 재생용 표만 초기화한다. 세대·상태·cursor는 같은 commit에 속한다.
   for (const table of ['meta', 'cursors', 'source_rows', 'mail_index', 'seen_mail',
     'completions', 'last_orders', 'done_seen', 'views', 'filters', 'roles', 'card_refs',
-    'short_refs', 'transfers']) db.exec(`DELETE FROM ${table}`);
+    'short_refs', 'transfers', 'prefix_checkpoints']) db.exec(`DELETE FROM ${table}`);
   metaSet(db, 'identity', identity);
   metaSet(db, 'generation', randomUUID());
   metaSet(db, 'expected', 1);
