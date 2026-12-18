@@ -13,10 +13,9 @@ import {waitingLetters} from './mailbox-queries.mjs';
 
 export const SLEEPING_NOTICE_KIND = 'sleeping-question-notice';
 
-// 답을 기다리는 질문 우편: 답을 요청했고 답·취소가 아직 없으며, 그 자체가 마지막 답이 아니고,
-// 기록용 알림·자동 생성 우편이 아니고, 답할 사람이 정해진 것. 감시기의 답 대기 목록과 같은 조건이다.
-export const isAnswerWaiting = letter => letter?.expectReply === true && letter.replyStatus === 'waiting' &&
-  !letter.replyFinal && !letter.notificationOnly && !letter.systemGenerated && Boolean(letter.currentRecipient);
+// 답을 기다리는 질문 우편의 조건은 mailbox-state.mjs 한 곳에 있다(감시기·sleep·idle-roles가 같은 것을 쓴다).
+import {isAnswerWaiting} from './mailbox-state.mjs';
+export {isAnswerWaiting};
 
 // 잠든 역할 앞 "질문"에는 발령을 넣지 않는다: 답을 요청한 발령(send --task --expect-reply, taskId가 있는 우편)도
 // 카드 발령이다. 알림과 오늘 패널이 이 조건을 쓴다. 재우기 판정(waiting-questions)과 감시기의 답 대기 목록은

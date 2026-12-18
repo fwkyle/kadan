@@ -15,7 +15,7 @@ import {STREAMS, LEGACY, freshHome, build, label, READERS, VALIDATOR_KEYS, rowVa
 // 우편 영역의 그 밖의 종류(ledgerDomain이 mail로 보내는 reply-*·cancel-*)는 제품이 쓰지 않지만 저장 함수가 받으므로 하나 넣는다.
 export const PRODUCT_KINDS = ['account-copy', 'adopt', 'advice', 'alert', 'alert-resolved', 'alert-update', 'auto-continue-resume', 'autopilot', 'autopilot-delivery', 'autopilot-note',
   'autopilot-repo-policy', 'autopilot-summary', 'compare-pick', 'decision-proceed', 'dispatch', 'done', 'handover', 'hierarchy-loaded',
-  'hierarchy-prune', 'mail-cancel', 'mail-read', 'ocx-refresh', 'plan', 'progress-judgment', 'queue-resume', 'rate-limit-retry', 'revive',
+  'hierarchy-prune', 'mail-cancel', 'mail-read', 'mail-resolve', 'ocx-refresh', 'plan', 'progress-judgment', 'queue-resume', 'rate-limit-retry', 'revive',
   'runner-settings', 'send', 'send-failed', 'start', 'stop', 'trust', 'watch-ai-call', 'watch-ai-delivery', 'watch-ai-report', 'watch-ai-request',
   'watch-ai-retired', 'watch-cycle', 'watch-judgment', 'watch-mail-held', 'watch-mail-reminder', 'watch-notify-forced', 'watch-scope', 'window'];
 
@@ -79,6 +79,7 @@ export function fieldFixtureRows() {
   add({kind: 'decision-proceed', by: 'a', role: 'a'});
   add({kind: 'reply-note', by: 'a', role: 'b', mailId: asked.mailId});
   new Mailbox(home, 'b').acknowledge(asked.mailId, 'b');
+  new Mailbox(home, 'b').resolve(asked.mailId, 'b', '답 없이 정리'); // 답 대기 닫기(mail-resolve)
   new Mailbox(home, 'c').cancel(second.mailId, 'c'); // 보낸 쪽 a의 책임은 위 확정 인계로 c에게 갔다
   add({kind: 'done', role: 'w2', taskId: 'L1', result: 'ok', by: 'a'}, T2);
   add({kind: 'done', role: 'w', taskId: 'short', executionKey: 'fixture/short', result: 'ok', by: 'a'}, T2);

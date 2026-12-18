@@ -261,6 +261,7 @@ export function mailRow(m, identity) {
       "currentRecipient",
       "preview",
       "replyStatus",
+      "resolvedReason",
       "read",
       "replyTo",
       "workKey",

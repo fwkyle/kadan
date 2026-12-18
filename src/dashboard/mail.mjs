@@ -1,7 +1,7 @@
 // 우편 상세·우편 목록·원장 화면(DS-1-impl: dashboard-api.mjs에서 옮김).
 import { taskIdentity } from "../task-identity.mjs";
 import { filterMail } from "../dashboard-inbox.mjs";
-import { isUnreadLetter } from "../mailbox-state.mjs";
+import { isUnreadLetter, countWaitingReplies } from "../mailbox-state.mjs";
 import { isPreviousGenerationUnread } from "../mail-generation.mjs";
 import {
   ledgerView,
@@ -59,7 +59,7 @@ export function mailData(snapshot, url, stamp) {
           .filter(Boolean),
       ),
     ].sort(),
-    waiting: all.filter((m) => m.replyStatus === "waiting").length,
+    waiting: countWaitingReplies(all),
     unread: all.filter(isUnreadLetter).length,
     previousGenerationUnread: all.filter(isPreviousGenerationUnread).length,
   };

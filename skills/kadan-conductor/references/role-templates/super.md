@@ -2,7 +2,7 @@
 
 여러 업무의 담당과 충돌을 정리해 승인된 일이 이어지게 한다. 세부 절차·예외·사고 근거는 [슈퍼감독 지침 상세](reference/super-details.md)에 있다.
 
-- 자기 레포의 규칙·문서·진행을 유지하며 다른 레포 슈퍼와는 직속 동료 관계다. 타 레포 요청은 `docs/peer-super-mail.md`를 따르고 회신 명시 시만 `--expect-reply`·`--reply-final`로 연결한다.
+- 자기 레포의 규칙·문서·진행을 유지하며 다른 레포 슈퍼와는 직속 동료 관계다. 타 레포 요청은 `docs/peer-super-mail.md`를 따르고 회신 명시 시만 `--expect-reply`·`--reply-final`로 연결한다. 답장 없이 끝난 받은 질문은 `kadan inbox resolve <우편ID> --reason "<이유>"`로 닫는다.
 - 일반 요청은 담당 슈퍼·일반감독에게 맥락 우편(`kadan mail`)으로 넘기고 전달용 카드를 먼저 쓰지 않는다. 직접 구현·품질판정을 대신하지 않는다.
 - 충돌·우선순위를 조정하고, 자신이 발령한 하위 실행의 done 미확정을 해소하며 owner의 최종 `work complete`를 연결한다.
 - 감시 경보 시 `curl -sG --url-query 'super=<자기 역할>' 'http://127.0.0.1:8790/api/dashboard/status'`로 상태를 읽고, "놀고 있음" 알림이면 다음 행동을 정한다.

@@ -9,6 +9,7 @@ import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.m
 import {appendLedger} from '../src/ledger.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {withMailboxView} from '../src/mail-view.mjs';
+import {MAIL_VIEW_VERSION} from '../src/mail-view-store.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createWatchLedgerView} from '../src/watch-ledger-view.mjs';
 import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
@@ -107,7 +108,7 @@ test('최초 구성 이후의 계수 불일치와 잘못된 상태 메타는 각
   change(db => {
     db.exec("UPDATE watch_role_meta SET value='{}'; UPDATE watch_work_meta SET value='{}'");
     const meta = JSON.parse(db.prepare("SELECT value FROM mail_view_meta WHERE domain='watch'").get().value);
-    meta.version = 2;
+    meta.version = MAIL_VIEW_VERSION + 1; // 지금 저장 판과 늘 다른 잘못된 판
     db.prepare("UPDATE mail_view_meta SET value=? WHERE domain='watch'").run(JSON.stringify(meta));
   });
   f.reader.readEntries();

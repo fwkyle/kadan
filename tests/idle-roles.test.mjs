@@ -159,6 +159,16 @@ test('빼는 조건: 답 대기 — 질문을 보낸 쪽과 답할 쪽 모두', 
   assert.deepEqual(roles(report), []);
 });
 
+test('답 없이 닫은 질문(inbox resolve)은 답 대기로 빼지 않는다', () => {
+  const w = world(); w.settle();
+  const {mailId} = new Mailbox(w.home, '검수B').send({by: '작업A', message: '이 값이 맞나요?', expectReply: true, category: 'request'});
+  new Mailbox(w.home, '검수B').resolve(mailId, '검수B', '정리');
+  const report = w.run(Date.now());
+  assert.doesNotMatch(skipOf(report, '작업A') ?? '', /답 대기/);
+  assert.doesNotMatch(skipOf(report, '검수B') ?? '', /답할 질문/);
+  assert.ok(roles(report).includes('작업A'));
+});
+
 test('빼는 조건: 안 읽은 보관 우편이 있는 역할', () => {
   const w = world(); w.settle();
   new Mailbox(w.home, '작업A').send({by: '감독', message: '나중에 읽을 편지'});
