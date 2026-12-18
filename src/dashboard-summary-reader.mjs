@@ -1,5 +1,6 @@
 // Why: 상단 숫자를 읽으려고 본문·자원·카드 판정·화면 모델까지 계산하지 않는다.
-// 원장은 전체를 올리지 않는다: 마지막 autopilot 사건과 비서 판정 예외 여부만 SQL 커서로 읽는다(dashboard-summary-ledger.mjs).
+// 원장은 전체를 올리지 않는다: 마지막 autopilot 사건과 비서 판정 예외 여부는 조회 캐시가 새 행을 적용할 때 meta에
+// 적어 둔 값을 읽는다(ledger-view-summary.mjs). 원장을 따로 훑지 않는다.
 // 2026-12-18 격리 실측(원장 사본 21.6만 건): 원장 전체 적재가 새 프로세스 첫 요약 5.1초·GC 뒤 힙 약 340MB 상주를 만들었다.
 // 저장소가 없는 홈이거나 비서 판정에 예외 사건이 있을 때만 옛 경로(원장 전체 + buildTree)로 정확히 계산한다.
 import {createWatchStoreReaders} from './watch-store-cache.mjs';
@@ -11,7 +12,7 @@ import {buildTree, roleFromSession} from './cli-tree.mjs';
 import {createTreeInputCache} from './dashboard-tree-inputs.mjs';
 import {sidebarRepos} from './dashboard/repo-view.mjs';
 import {autopilotStrip} from './dashboard/autopilot-view.mjs';
-import {createSummaryLedgerReader} from './dashboard-summary-ledger.mjs';
+import {summaryFacts} from './ledger-view-summary.mjs';
 
 // readCards·readWorks·treeInputs: 호출한 쪽이 이미 가진 읽기를 같이 쓴다(대시보드 서버는 카드·업무 기억을 한 벌만 둔다).
 // 없으면 감시 읽기 도우미와 자기 트리 입력 기억을 쓴다(시험·옛 호출자). treeInputs는 옛 경로(예외)에서만 쓴다.
@@ -19,13 +20,12 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
   readCards, readWorks, treeInputs = createTreeInputCache()}) {
   const own = readCards && readWorks ? null : createWatchStoreReaders(home);
   const cardsOf = readCards ?? (() => own.cards.read()), worksOf = readWorks ?? (() => own.works.read());
-  const ledger = createSummaryLedgerReader(home);
   let countCache, treeCache, sidebarCache;
   return () => {
     const errors = [];
     // 조회 DB 잠금 뒤 원본 snapshot을 연다. OS 조회·트리 계산 전에 둘 다 닫는다.
     const data = withMailboxView(home, store => storageSnapshot(home, () => {
-      const facts = ledger.read();
+      const facts = summaryFacts(store?.db ?? null);
       // 옛 경로: 저장소 없음(null) 또는 비서 판정 예외. 그 밖에는 원장 사건 배열을 만들지 않는다.
       const entries = facts === null || facts.exception ? readLedgerIncremental(home) : null;
       const waiting = mailboxWaitingCount(store);

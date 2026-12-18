@@ -9,6 +9,7 @@ import {isMailTransfer} from './mail-routing.mjs';
 import {openLedgerView, resetLedgerView, storedValidatorState, storeSourceRow,
   metaGet, metaSet, viewDomains} from './ledger-view-store.mjs';
 import {storeLedgerFilters} from './ledger-view-filters.mjs';
+import {rememberSummaryFacts} from './ledger-view-summary.mjs';
 
 const LEGACY = 'ledger.jsonl';
 const streams = [LEGACY, ...Object.values(ledgerStreams)];
@@ -16,6 +17,15 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const BATCH_SIZE = 256;
 const projectors = new Map(viewDomains.map(domain => [domain, domainProjector(domain)]));
 const verified = new Map();
+// 영역마다 이 간격의 순번에서 누적 지문을 남긴다. 프로세스 첫 조회는 마지막 체크포인트 뒤만 이어서 대조한다.
+export const CHECKPOINT_EVERY = 1000;
+// 원본의 append-only 보호(storage.mjs). 이것이 있어야 체크포인트 앞 구간을 다시 계산하지 않아도 된다.
+const APPEND_ONLY = new Map([
+  ['events_no_update', 'CREATE TRIGGER events_no_update BEFORE UPDATE ON events '
+    + "BEGIN SELECT RAISE(ABORT,'이력 수정 금지'); END"],
+  ['events_no_delete', 'CREATE TRIGGER events_no_delete BEFORE DELETE ON events '
+    + "BEGIN SELECT RAISE(ABORT,'이력 삭제 금지'); END"],
+]);
 
 function headsOf(db) {
   return new Map(db.prepare(`SELECT stream,seq,payload FROM heads
@@ -28,20 +38,66 @@ function cacheStamp(cache) {
     cache.prepare('SELECT * FROM cursors ORDER BY stream').all(),
     cache.prepare('SELECT * FROM last_orders ORDER BY key').all(),
     cache.prepare('SELECT max(position) AS position FROM source_rows').get(),
+    cache.prepare('SELECT * FROM prefix_checkpoints ORDER BY stream,seq').all(),
   ]));
 }
 
-function verifyPrefixes(source, cursors) {
-  const query = source.prepare('SELECT seq,payload FROM events WHERE stream=? AND seq<=? ORDER BY seq');
-  for (const stream of streams) {
-    const cursor = cursors.get(stream);
-    let hash = sha(''), last = 0;
-    for (const row of query.iterate(stream, cursor.seq)) {
-      hash = sha(hash + '\n' + row.payload);last = row.seq;
-    }
-    if (last !== cursor.seq || hash !== cursor.prefix_hash) return false;
+function verifyPrefix(source, cursor, after = 0, start = sha('')) {
+  let hash = start, last = after;
+  for (const row of source.prepare('SELECT seq,payload FROM events WHERE stream=? AND seq>? AND seq<=? ORDER BY seq')
+    .iterate(cursor.stream, after, cursor.seq)) {
+    hash = sha(hash + '\n' + row.payload);last = row.seq;
   }
-  return true;
+  return last === cursor.seq && hash === cursor.prefix_hash;
+}
+
+function verifyPrefixes(source, cursors) {
+  return streams.every(stream => verifyPrefix(source, cursors.get(stream)));
+}
+
+const schemaVersion = source => String(source.prepare('PRAGMA schema_version').get().schema_version);
+
+// 보호 트리거가 그대로 있고, 지난 확정 뒤 원본 스키마가 한 번도 바뀌지 않았는가.
+// 트리거를 지웠다가 다시 만들어도 schema_version이 올라가므로 전체 대조로 떨어진다.
+function appendOnly(source, cache) {
+  if (metaGet(cache, 'sourceSchema') !== schemaVersion(source)) return false;
+  const rows = source.prepare(`SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='events'`).all();
+  return [...APPEND_ONLY].every(([name, sql]) => rows.some(row => row.name === name && row.sql === sql));
+}
+
+// 체크포인트가 있는 영역의 첫 조회 대조. 'ok' | 'full'(전체 대조로 확인) | 'rebuild'(재생).
+// 체크포인트 표는 cacheStamp에 들어 있어 조회 캐시 안의 변조는 signature에서 먼저 걸린다.
+function verifyCheckpoints(source, cache, cursor, protectedSource) {
+  const points = cache.prepare('SELECT seq,hash,prefix_hash FROM prefix_checkpoints WHERE stream=? ORDER BY seq')
+    .all(cursor.stream);
+  const expected = Math.floor(cursor.seq / CHECKPOINT_EVERY);
+  // 구조: 간격마다 하나씩, 끝 위치 앞까지만. 어긋나면(원본 순번에 빈칸이 있던 옛 이력 포함) 전체 대조로 떨어진다.
+  if (points.length !== expected || points.some((point, i) => point.seq !== (i + 1) * CHECKPOINT_EVERY)) {
+    return 'full';
+  }
+  if (!expected) return verifyPrefix(source, cursor) ? 'ok' : 'rebuild';
+  // 보호 트리거가 없으면 체크포인트 앞 구간이 바뀌었을 수 있다. 전체 대조로 떨어진다.
+  if (!protectedSource) return 'full';
+  const last = points.at(-1), payload = source.prepare('SELECT payload FROM events WHERE stream=? AND seq=?');
+  for (const point of points) {
+    const row = payload.get(cursor.stream, point.seq);
+    if (!row || sha(row.payload) !== point.hash) return 'rebuild';
+  }
+  // 순번은 영역 안에서 유일하고 1 이상이다. 마지막 체크포인트까지 행 수가 같으면 그 앞에 빠진 행이 없다.
+  if (source.prepare('SELECT count(*) AS n FROM events WHERE stream=? AND seq<=?')
+    .get(cursor.stream, last.seq).n !== last.seq) return 'full';
+  return verifyPrefix(source, cursor, last.seq, last.prefix_hash) ? 'ok' : 'rebuild';
+}
+
+function verifyFirstOpen(source, cache, cursors) {
+  const protectedSource = appendOnly(source, cache);
+  let full = false;
+  for (const stream of streams) {
+    const result = verifyCheckpoints(source, cache, cursors.get(stream), protectedSource);
+    if (result === 'rebuild') return false;
+    if (result === 'full') full = true;
+  }
+  return !full || verifyPrefixes(source, cursors);
 }
 
 function validCachedCounts(cache) {
@@ -72,11 +128,12 @@ function needsRebuild(source, cache, identity, heads, cold) {
     ).get(stream, cursor.seq)?.payload;
     if (!payload || sha(payload) !== cursor.hash) return true;
   }
-  // 프로세스 첫 조회에는 저장된 prefix 전체를 대조한다. 정상 반복에서는 끝 지문과 새 사건만 본다.
-  return cold && (!validCachedCounts(cache) || !verifyPrefixes(source, cursors));
+  // 프로세스 첫 조회에는 저장된 prefix를 대조한다: 체크포인트 경계·행 수와 마지막 체크포인트 뒤 전체.
+  // 원본 보호 트리거가 없거나 지난 대조 뒤 원본 스키마가 바뀌었으면 전체를 대조한다. 정상 반복은 끝 지문과 새 사건만 본다.
+  return cold && (!validCachedCounts(cache) || !verifyFirstOpen(source, cache, cursors));
 }
 
-function* readRows(db, stream, after, prefixes) {
+function* readRows(db, stream, after, prefixes, checkpoint) {
   // 큰 감시 관계표는 기존 readLedgerState와 똑같이 SQL에서 제외한다.
   const payload = stream === ledgerStreams.system
     ? `CASE WHEN json_extract(payload,'$.kind')='watch-ai-request'
@@ -84,15 +141,16 @@ function* readRows(db, stream, after, prefixes) {
   for (const row of db.prepare(`SELECT seq,payload AS raw,${payload} AS payload FROM events
     WHERE stream=? AND seq>? ORDER BY seq`).iterate(stream, after)) {
     prefixes.set(stream, sha(prefixes.get(stream) + '\n' + row.raw));
+    if (row.seq % CHECKPOINT_EVERY === 0) checkpoint(stream, row.seq, row.raw, prefixes.get(stream));
     const value = JSON.parse(row.payload);
     if (stream !== LEGACY) validateDomainEvent(stream, value);
     yield {stream, seq:row.seq, value};
   }
 }
 
-function* domainBatches(source, cursors, prefixes) {
+function* domainBatches(source, cursors, prefixes, checkpoint) {
   const readers = Object.values(ledgerStreams).map(stream =>
-    readRows(source, stream, cursors.get(stream) ?? 0, prefixes));
+    readRows(source, stream, cursors.get(stream) ?? 0, prefixes, checkpoint));
   try {
     const next = readers.map(reader => reader.next());
     let batch = [], completionNext = false;
@@ -169,27 +227,35 @@ function applySource(source, cache, identity, cold) {
   const state = storedValidatorState(cache), validator = createDomainValidator([], state);
   const counts = JSON.parse(metaGet(cache, 'counts') ?? '{}');
   let position = Number(metaGet(cache, 'position')), applied = 0;
+  const point = cache.prepare('INSERT INTO prefix_checkpoints VALUES(?,?,?,?)');
+  const checkpoint = (stream, seq, raw, prefix) => point.run(stream, seq, sha(raw), prefix);
   if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(validator.expected) ||
     validator.expected < 1) throw new Error('조회 캐시 검증 위치 손상');
-  for (const row of readRows(source, LEGACY, cursors.get(LEGACY) ?? 0, prefixes)) {
+  for (const row of readRows(source, LEGACY, cursors.get(LEGACY) ?? 0, prefixes, checkpoint)) {
     storeSourceRow(cache, state, ++position, row);
     mailboxIntegrity(cache, state, row.value, true);
+    rememberSummaryFacts(cache, row.value, true);
     validator.addLegacy([row.value]);
     projectRow(state, counts, row.value, position, true);
     state.clearObjects();applied++;
   }
-  for (const batch of domainBatches(source, cursors, prefixes)) {
+  for (const batch of domainBatches(source, cursors, prefixes, checkpoint)) {
     const fresh = new Map(Object.values(ledgerStreams).map(stream => [stream, []]));
     for (const row of batch) {
       storeSourceRow(cache, state, ++position, row);
       fresh.get(row.stream).push(row.value);
       mailboxIntegrity(cache, state, row.value, false);
+      rememberSummaryFacts(cache, row.value, false);
       projectRow(state, counts, row.value, position, false);
     }
     validator.add(fresh);
     state.clearObjects();applied += batch.length;
   }
-  if (applied || rebuilt) {
+  // 스키마 확인값은 방금 첫 조회 대조를 했거나 재생한 프로세스만 새로 적는다. 이미 떠 있는 프로세스가 적으면
+  // 트리거를 지웠다 다시 만든 변경을 다음 첫 조회가 빠른 길로 놓친다(그 변경은 기존처럼 정기 전체 대조가 잡는다).
+  const schema = schemaVersion(source), checked = cold || rebuilt;
+  if (applied || rebuilt || checked && metaGet(cache, 'sourceSchema') !== schema) {
+    if (checked) metaSet(cache, 'sourceSchema', schema);
     for (const stream of streams) {
       const head = heads.get(stream);
       cache.prepare(`INSERT INTO cursors VALUES(?,?,?,?) ON CONFLICT(stream)
