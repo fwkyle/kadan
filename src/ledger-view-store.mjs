@@ -17,7 +17,7 @@ export const viewDomains = [null, 'tasks', 'mail', 'mailbox', 'system'];
 const schema = `
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
   CREATE TABLE cursors (stream TEXT PRIMARY KEY, seq INTEGER NOT NULL, hash TEXT,
-    prefix_hash TEXT NOT NULL) WITHOUT ROWID;
+    prefix_hash TEXT NOT NULL, rowid_sum INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
   CREATE TABLE source_rows (
     position INTEGER PRIMARY KEY, stream TEXT NOT NULL, seq INTEGER NOT NULL,
     payload TEXT CHECK(payload IS NULL OR json_valid(payload)), short_task TEXT, transfer INTEGER NOT NULL,
@@ -42,7 +42,7 @@ const schema = `
   CREATE TABLE short_refs (card TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(card, position)) WITHOUT ROWID;
   CREATE TABLE transfers (key TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL) WITHOUT ROWID;
   CREATE TABLE prefix_checkpoints (stream TEXT NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL,
-    prefix_hash TEXT NOT NULL, max_rowid INTEGER NOT NULL, PRIMARY KEY(stream, seq)) WITHOUT ROWID;
+    prefix_hash TEXT NOT NULL, rowid_sum INTEGER NOT NULL, PRIMARY KEY(stream, seq)) WITHOUT ROWID;
   PRAGMA application_id=${APP_ID};
   PRAGMA user_version=${LEDGER_VIEW_VERSION};
 `;

@@ -7,10 +7,11 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {appendLedger} from '../src/ledger.mjs';
-import {createDatabase, writeStorageMarker, transaction} from '../src/storage.mjs';
+import {appendRow, createDatabase, writeStorageMarker, transaction} from '../src/storage.mjs';
 import {ledgerStreams} from '../src/ledger-domains.mjs';
 import {CHECKPOINT_EVERY, readLedgerViewPage} from '../src/ledger-view.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
+import {createDashboardSummaryReader} from '../src/dashboard-summary-reader.mjs';
 
 // 2026-12-18(A+): 조회 캐시 v2는 영역마다 CHECKPOINT_EVERY 순번마다 누적 지문을 남긴다. 새 프로세스의 첫 조회는
 // 체크포인트 경계·행 수·최대 rowid·마지막 체크포인트 뒤만 대조하고, 보호 트리거·스키마가 달라졌으면 전체 대조로 떨어진다.
@@ -88,7 +89,7 @@ test('여러 체크포인트가 있으면 새 프로세스 첫 조회는 마지�
   assert.equal(checkpoints(home).length, 2);
 });
 
-test('같은 키 교체(트리거·스키마 그대로)는 꼬리·경계는 빠른 길이, 체크포인트 앞은 최대 rowid가 잡아 재생한다', () => {
+test('같은 키 교체(트리거·스키마 그대로)는 꼬리·경계는 빠른 길이, 체크포인트 앞은 구간 rowid 합이 잡아 재생한다', () => {
   // 꼬리: 마지막 체크포인트 뒤 대조가 잡는다. 빠른 길 그대로다.
   const tail = filledHome();
   const one = readLedgerViewPage(tail, {domain:'system'});
@@ -108,7 +109,7 @@ test('같은 키 교체(트리거·스키마 그대로)는 꼬리·경계는 빠
   assert.notEqual(afterBoundary.generation, two.generation);
   assert.ok(afterBoundary.hashes < ROWS + CHECKPOINT_EVERY, `빠른 길 ${afterBoundary.hashes}회`);
 
-  // 체크포인트 앞 가운데 행: 경계·행 수는 같지만 새 rowid로 최대 rowid가 달라 그 영역을 전체 대조해 잡는다.
+  // 체크포인트 앞 가운데 행: 경계·행 수는 같지만 새 rowid로 그 구간의 rowid 합이 달라 그 영역을 전체 대조해 잡는다.
   const middle = filledHome();
   const three = readLedgerViewPage(middle, {domain:'system'});
   replace(middle, 500, 'middle-replaced');
@@ -117,6 +118,53 @@ test('같은 키 교체(트리거·스키마 그대로)는 꼬리·경계는 빠
   assert.notEqual(afterMiddle.generation, three.generation);
   assert.ok(afterMiddle.hashes >= ROWS * 2, `전체 대조 ${afterMiddle.hashes}회`);
 });
+
+// 2026-12-18 3라운드(검수 exec-a5218b5c 반례): 1,998행에서 autopilot 사건을 같은 키로 바꾼 뒤, 이미 떠 있는 프로세스가
+// 새 사건 2건을 적용하며 2,000번째 경계를 넘긴다. 다음 새 프로세스의 첫 조회가 잡아 재생하고 요약이 바뀐 값을 낸다.
+function autopilotHome(at) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-view-warm-replace-'));
+  createDatabase(home);writeStorageMarker(home, 'sqlite');
+  transaction(home, db => {
+    for (let i = 1; i <= CHECKPOINT_EVERY * 2 - 2; i++) {
+      const row = i === at ? {kind:'autopilot', phase:'off'} : {kind:'watch-cycle'};
+      appendRow(db, SYSTEM, {...row, _ledgerOrder:i});
+    }
+  });
+  return home;
+}
+
+function reopenSummary(home) {
+  const script = `import {withLedgerView} from './src/ledger-view.mjs';
+    import {createDashboardSummaryReader} from './src/dashboard-summary-reader.mjs';
+    const home = process.argv[1], info = withLedgerView(home, (_, info) => info);
+    const value = createDashboardSummaryReader(home, {listSessions:() => []})();
+    console.log(JSON.stringify({rebuilt:info.rebuilt, on:value.autopilot.on}));`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, home], {cwd:root, encoding:'utf8'});
+  assert.equal(child.status, 0, child.stderr);
+  return JSON.parse(child.stdout);
+}
+
+for (const [label, at] of [['앞 구간 500번', 500], ['꼬리 1,500번', CHECKPOINT_EVERY + 500]]) {
+  test(`떠 있는 프로세스가 2,000번째 경계를 넘기 전에 ${label} 행이 같은 키로 바뀌면 다음 첫 조회가 잡는다`, () => {
+    const home = autopilotHome(at);
+    const read = createDashboardSummaryReader(home, {listSessions:() => []});
+    assert.equal(read().autopilot.on, false);
+    transaction(home, db => {
+      const result = db.prepare("INSERT OR REPLACE INTO events(stream,seq,payload) SELECT stream,seq,"
+        + "json_set(payload,'$.phase','on','$.until','2099-01-01T00:00:00Z') FROM events WHERE stream=? AND seq=?")
+        .run(SYSTEM, at);
+      assert.equal(result.changes, 1);
+      for (let i = CHECKPOINT_EVERY * 2 - 1; i <= CHECKPOINT_EVERY * 2; i++) {
+        appendRow(db, SYSTEM, {kind:'watch-cycle', _ledgerOrder:i});
+      }
+    });
+    const warm = readLedgerViewPage(home, {domain:'system', limit:1});
+    assert.equal(warm.rebuilt, false, '떠 있는 프로세스는 새 사건만 적용한다');
+    assert.equal(warm.applied, 2);
+    assert.equal(checkpoints(home).length, 2, '떠 있는 프로세스가 2,000번째 체크포인트를 남겼다');
+    assert.deepEqual(reopenSummary(home), {rebuilt:true, on:true});
+  });
+}
 
 test('체크포인트 표·보호 트리거를 거친 과거 행 변경은 모두 잡아 재생한다', () => {
   // 체크포인트 표 변조: 첫 조회가 표를 다시 이어 만든 지문이 meta checkpointsDigest와 맞지 않는다.

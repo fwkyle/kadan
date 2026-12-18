@@ -44,7 +44,7 @@ function cacheStamp(cache) {
 // 체크포인트 표는 서명에 표 전체 대신 영역별 누적 지문(meta checkpointsDigest)으로 들어간다. 체크포인트는 영역 안에서
 // 순번이 오르는 순서로만 붙으므로 한 행씩 이어 갈 수 있다. 표 전체와의 대조는 프로세스 첫 조회 때만 한다.
 const checkpointLink = (digest, row) =>
-  sha(digest + '\n' + JSON.stringify([row.seq, row.hash, row.prefix_hash, row.max_rowid]));
+  sha(digest + '\n' + JSON.stringify([row.seq, row.hash, row.prefix_hash, row.rowid_sum]));
 const checkpointDigests = cache => JSON.parse(metaGet(cache, 'checkpointsDigest') ?? '{}');
 
 function checkpointTableMatches(cache) {
@@ -78,7 +78,7 @@ function appendOnly(source, cache) {
 
 // 한 영역의 첫 조회 대조. 체크포인트로 확인할 수 없으면 그 영역만 전체 구간을 대조한다. false면 재생한다.
 function verifyCheckpoints(source, cache, cursor, protectedSource) {
-  const points = cache.prepare(`SELECT seq,hash,prefix_hash,max_rowid FROM prefix_checkpoints
+  const points = cache.prepare(`SELECT seq,hash,prefix_hash,rowid_sum FROM prefix_checkpoints
     WHERE stream=? ORDER BY seq`).all(cursor.stream);
   const expected = Math.floor(cursor.seq / CHECKPOINT_EVERY);
   // 짧은 영역, 보호 트리거·스키마가 다름, 간격·개수가 어긋남(순번 빈칸이 있던 옛 이력 포함): 전체 대조.
@@ -89,11 +89,16 @@ function verifyCheckpoints(source, cache, cursor, protectedSource) {
     const row = payload.get(cursor.stream, point.seq);
     if (!row || sha(row.payload) !== point.hash) return false;
   }
-  // 순번은 영역 안에서 유일하고 1 이상이다. 마지막 체크포인트까지 행 수가 같으면 빠진 행이 없다. 같은 키 교체
-  // (INSERT OR REPLACE, 트리거를 거치지 않음)는 새 rowid를 받아 최대 rowid가 달라진다. 어긋나면 전체 대조.
-  const rows = source.prepare('SELECT count(*) AS n, max(rowid) AS m FROM events WHERE stream=? AND seq<=?')
-    .get(cursor.stream, last.seq);
-  if (rows.n !== last.seq || rows.m !== last.max_rowid) return verifyPrefix(source, cursor);
+  // 순번은 영역 안에서 유일하고 1 이상이다. 1,000행 구간마다 행 수가 1,000이면 빠진 행이 없다. 같은 키 교체
+  // (INSERT OR REPLACE, 트리거를 거치지 않음)는 새 rowid를 받아 그 구간의 rowid 합이 달라진다. 체크포인트의 합은
+  // 지문을 이을 때 실제로 읽은 행의 rowid로 만들었으므로, 떠 있는 프로세스가 경계를 넘기 전에 바뀐 행도 잡는다.
+  // 구간마다 커버링 색인 범위 검색 한 번으로 센다. 한 번의 GROUP BY는 임시 B-tree를 써 760MB 사본에서 약 4배
+  // 느렸다(2026-12-18 실측: 97구간 17ms 대 4.5ms, 결과 같음). 어긋나면 그 영역 전체 대조.
+  const span = source.prepare('SELECT count(*) AS n, sum(rowid) AS s FROM events WHERE stream=? AND seq>? AND seq<=?');
+  if (points.some(point => {
+    const rows = span.get(cursor.stream, point.seq - CHECKPOINT_EVERY, point.seq);
+    return rows.n !== CHECKPOINT_EVERY || !Number.isSafeInteger(rows.s) || rows.s !== point.rowid_sum;
+  })) return verifyPrefix(source, cursor);
   return verifyPrefix(source, cursor, last.seq, last.prefix_hash);
 }
 
@@ -130,31 +135,36 @@ function needsRebuild(source, cache, identity, heads, cold) {
     ).get(stream, cursor.seq)?.payload;
     if (!payload || sha(payload) !== cursor.hash) return true;
   }
-  // 프로세스 첫 조회에는 체크포인트 표를 meta 지문과 맞춰 본 뒤 저장된 prefix를 대조한다: 경계·행 수·최대 rowid와
+  // 프로세스 첫 조회에는 체크포인트 표를 meta 지문과 맞춰 본 뒤 저장된 prefix를 대조한다: 경계·구간별 행 수·rowid 합과
   // 마지막 체크포인트 뒤 전체. 보호 트리거가 없거나 지난 첫 조회 대조 뒤 원본 스키마가 바뀌었으면 영역 전체를 대조한다.
   // 정상 반복은 끝 지문과 새 사건만 본다.
   return cold && (!validCachedCounts(cache) || !checkpointTableMatches(cache) ||
     !verifyFirstOpen(source, cache, cursors));
 }
 
-function* readRows(db, stream, after, prefixes, checkpoint) {
+function* readRows(db, stream, after, prefixes, sums, checkpoint) {
   // 큰 감시 관계표는 기존 readLedgerState와 똑같이 SQL에서 제외한다.
   const payload = stream === ledgerStreams.system
     ? `CASE WHEN json_extract(payload,'$.kind')='watch-ai-request'
       THEN json_remove(payload,'$.parents','$.routes') ELSE payload END` : 'payload';
-  for (const row of db.prepare(`SELECT seq,payload AS raw,${payload} AS payload FROM events
+  for (const row of db.prepare(`SELECT rowid,seq,payload AS raw,${payload} AS payload FROM events
     WHERE stream=? AND seq>? ORDER BY seq`).iterate(stream, after)) {
     prefixes.set(stream, sha(prefixes.get(stream) + '\n' + row.raw));
-    if (row.seq % CHECKPOINT_EVERY === 0) checkpoint(stream, row.seq, row.raw, prefixes.get(stream));
+    // 지금 구간(마지막 체크포인트 뒤)에서 실제로 읽어 지문에 넣은 행의 rowid 합. 경계에서 체크포인트로 넘기고 비운다.
+    sums.set(stream, (sums.get(stream) ?? 0) + row.rowid);
+    if (row.seq % CHECKPOINT_EVERY === 0) {
+      checkpoint(stream, row.seq, row.raw, prefixes.get(stream), sums.get(stream));
+      sums.set(stream, 0);
+    }
     const value = JSON.parse(row.payload);
     if (stream !== LEGACY) validateDomainEvent(stream, value);
     yield {stream, seq:row.seq, value};
   }
 }
 
-function* domainBatches(source, cursors, prefixes, checkpoint) {
+function* domainBatches(source, cursors, prefixes, sums, checkpoint) {
   const readers = Object.values(ledgerStreams).map(stream =>
-    readRows(source, stream, cursors.get(stream) ?? 0, prefixes, checkpoint));
+    readRows(source, stream, cursors.get(stream) ?? 0, prefixes, sums, checkpoint));
   try {
     const next = readers.map(reader => reader.next());
     let batch = [], completionNext = false;
@@ -228,29 +238,24 @@ function applySource(source, cache, identity, cold) {
   const prefixes = new Map(cache.prepare('SELECT stream,prefix_hash FROM cursors').all()
     .map(row => [row.stream, row.prefix_hash]));
   for (const stream of streams) if (!prefixes.has(stream)) prefixes.set(stream, sha(''));
+  const sums = new Map(cache.prepare('SELECT stream,rowid_sum FROM cursors').all()
+    .map(row => [row.stream, row.rowid_sum]));
   const state = storedValidatorState(cache), validator = createDomainValidator([], state);
   const counts = JSON.parse(metaGet(cache, 'counts') ?? '{}');
   let position = Number(metaGet(cache, 'position')), applied = 0;
   // 체크포인트 문장은 1,000행 경계를 지날 때만 준비한다(변경 없는 조회는 체크포인트 표를 건드리지 않는다).
-  let point, previous, span, digests;
-  const checkpoint = (stream, seq, raw, prefix) => {
+  let point, digests;
+  const checkpoint = (stream, seq, raw, prefix, rowidSum) => {
     point ??= cache.prepare('INSERT INTO prefix_checkpoints VALUES(?,?,?,?,?)');
-    previous ??= cache.prepare('SELECT max_rowid FROM prefix_checkpoints WHERE stream=? AND seq=?');
-    span ??= source.prepare('SELECT max(rowid) AS m FROM events WHERE stream=? AND seq>? AND seq<=?');
     digests ??= checkpointDigests(cache);
-    // 최대 rowid는 앞 체크포인트 값과 그 뒤 1,000행 구간의 최댓값으로 이어 간다(구간 밖을 다시 읽지 않는다).
-    // 앞 체크포인트가 없으면(순번 빈칸이 있던 옛 이력) 처음부터 센다. 그런 영역은 첫 조회에서 어차피 전체 대조다.
-    const before = seq - CHECKPOINT_EVERY, prior = before ? previous.get(stream, before)?.max_rowid : 0;
-    const from = prior === undefined ? 0 : before;
-    const row = {seq, hash:sha(raw), prefix_hash:prefix,
-      max_rowid:Math.max(prior ?? 0, span.get(stream, from, seq).m)};
-    point.run(stream, seq, row.hash, row.prefix_hash, row.max_rowid);
+    const row = {seq, hash:sha(raw), prefix_hash:prefix, rowid_sum:rowidSum};
+    point.run(stream, seq, row.hash, row.prefix_hash, row.rowid_sum);
     digests[stream] = checkpointLink(digests[stream] ?? sha(''), row);
     metaSet(cache, 'checkpointsDigest', JSON.stringify(digests));
   };
   if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(validator.expected) ||
     validator.expected < 1) throw new Error('조회 캐시 검증 위치 손상');
-  for (const row of readRows(source, LEGACY, cursors.get(LEGACY) ?? 0, prefixes, checkpoint)) {
+  for (const row of readRows(source, LEGACY, cursors.get(LEGACY) ?? 0, prefixes, sums, checkpoint)) {
     storeSourceRow(cache, state, ++position, row);
     mailboxIntegrity(cache, state, row.value, true);
     rememberSummaryFacts(cache, row.value, true);
@@ -258,7 +263,7 @@ function applySource(source, cache, identity, cold) {
     projectRow(state, counts, row.value, position, true);
     state.clearObjects();applied++;
   }
-  for (const batch of domainBatches(source, cursors, prefixes, checkpoint)) {
+  for (const batch of domainBatches(source, cursors, prefixes, sums, checkpoint)) {
     const fresh = new Map(Object.values(ledgerStreams).map(stream => [stream, []]));
     for (const row of batch) {
       storeSourceRow(cache, state, ++position, row);
@@ -277,9 +282,9 @@ function applySource(source, cache, identity, cold) {
     if (checked) metaSet(cache, 'sourceSchema', schema);
     for (const stream of streams) {
       const head = heads.get(stream);
-      cache.prepare(`INSERT INTO cursors VALUES(?,?,?,?) ON CONFLICT(stream)
-        DO UPDATE SET seq=excluded.seq,hash=excluded.hash,prefix_hash=excluded.prefix_hash`)
-        .run(stream, head?.seq ?? 0, head ? sha(head.payload) : null, prefixes.get(stream));
+      cache.prepare(`INSERT INTO cursors VALUES(?,?,?,?,?) ON CONFLICT(stream) DO UPDATE SET
+        seq=excluded.seq,hash=excluded.hash,prefix_hash=excluded.prefix_hash,rowid_sum=excluded.rowid_sum`)
+        .run(stream, head?.seq ?? 0, head ? sha(head.payload) : null, prefixes.get(stream), sums.get(stream) ?? 0);
     }
     metaSet(cache, 'expected', validator.expected);
     metaSet(cache, 'position', position);
