@@ -1,11 +1,13 @@
 // Why: 상단 숫자를 읽으려고 본문·자원·카드 판정·화면 모델까지 계산하지 않는다.
-// 원장은 전체를 올리지 않는다: 마지막 autopilot 사건과 비서 판정 예외 여부는 조회 캐시가 새 행을 적용할 때 meta에
+// 원장은 전체를 올리지 않는다: 마지막 autopilot 사건과 비서 판정 예외 세션은 조회 캐시가 새 행을 적용할 때 meta에
 // 적어 둔 값을 읽는다(ledger-view-summary.mjs). 원장을 따로 훑지 않는다.
 // 2026-12-18 격리 실측(원장 사본 21.6만 건): 원장 전체 적재가 새 프로세스 첫 요약 5.1초·GC 뒤 힙 약 340MB 상주를 만들었다.
-// 저장소가 없는 홈이거나 비서 판정에 예외 사건이 있을 때만 옛 경로(원장 전체 + buildTree)로 정확히 계산한다.
+// 비서 예외 세션이 지금 살아 있을 때만 원장을 한 번 읽어(전역 상주 없음) buildTree로 정확히 계산한다.
+// 저장소가 없는 홈만 옛 경로(readLedgerIncremental + buildTree)를 그대로 쓴다.
 import {createWatchStoreReaders} from './watch-store-cache.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {storageSnapshot} from './storage.mjs';
+import {readLedger} from './ledger.mjs';
 import {DecisionStore, decisionSkipWarning} from './decisions.mjs';
 import {withMailboxView, mailboxWaitingCount} from './mail-view.mjs';
 import {buildTree, roleFromSession} from './cli-tree.mjs';
@@ -26,8 +28,8 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
     // 조회 DB 잠금 뒤 원본 snapshot을 연다. OS 조회·트리 계산 전에 둘 다 닫는다.
     const data = withMailboxView(home, store => storageSnapshot(home, () => {
       const facts = summaryFacts(store?.db ?? null);
-      // 옛 경로: 저장소 없음(null) 또는 비서 판정 예외. 그 밖에는 원장 사건 배열을 만들지 않는다.
-      const entries = facts === null || facts.exception ? readLedgerIncremental(home) : null;
+      // 옛 경로는 저장소 없음(null)뿐이다. 그 밖에는 원장 사건 배열을 만들지 않는다.
+      const entries = facts === null ? readLedgerIncremental(home) : null;
       const waiting = mailboxWaitingCount(store);
       const cards = cardsOf(), works = worksOf();
       let decisions = null;
@@ -63,14 +65,19 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
             secretary: tree.some(b => b.roles.some(r => r.role === '비서' && r.life.state === 'alive'))};
         }
         secretary = treeCache.secretary;
+      } else if (facts.secretarySessions.some(session => Object.hasOwn(alive, session))) {
+        // 비서 예외에 걸린 세션이 살아 있다: 원장을 한 번 읽어 정확히 판정하고 들고 있지 않는다(ledger-view-summary.mjs).
+        treeCache = null;
+        const tree = buildTree(createTreeInputCache()(readLedger(home)).entries, alive, cards);
+        secretary = tree.some(b => b.roles.some(r => r.role === '비서' && r.life.state === 'alive'));
       } else {
-        // 비서에 걸린 어긋난 사건이 없으면 살아 있는 세션의 트리 칸 역할은 세션 이름에서 나온 역할이다(dashboard-summary-ledger.mjs).
+        // 예외 세션이 살아 있지 않으면 살아 있는 세션의 트리 칸 역할은 세션 이름에서 나온 역할이다(ledger-view-summary.mjs).
         // buildTree처럼 객체 열쇠(문자열)로 본다.
         treeCache = null;
         secretary = Object.keys(alive).some(session => roleFromSession(session) === '비서');
       }
     } catch (error) { errors.push(`생존 못 읽음(죽음이 아니라 모름): ${error.message}`); }
-    // autopilotStrip은 마지막 autopilot 사건 하나만 쓴다. 옛 경로면 원장 배열, 아니면 커서가 찾은 그 사건 하나를 넘긴다.
+    // autopilotStrip은 마지막 autopilot 사건 하나만 쓴다. 옛 경로면 원장 배열, 아니면 meta에 적힌 그 사건 하나를 넘긴다.
     const autopilotEntries = entries ?? (facts.autopilot ? [facts.autopilot] : []);
     return {collectedAt: new Date(now()), runtime, secretary,
       decisions: decisions?.filter(d => d.status === 'open').length ?? null,

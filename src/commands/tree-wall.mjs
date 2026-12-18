@@ -28,6 +28,8 @@ import { buildLineage, lineageFor } from "../role-lineage.mjs";
 import { nextTimeBoundary, wallCache } from "../wall-snapshot-cache.mjs";
 import {dashboardDataVersions} from '../dashboard-data-versions.mjs';
 import {createTreeInputCache} from '../dashboard-tree-inputs.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {ledgerViewPath} from '../ledger-view-store.mjs';
 import {createDashboardStoreReader} from '../dashboard-store-reader.mjs';
 import { createDashboardSummaryReader } from "../dashboard-summary-reader.mjs";
 import {readHumanBriefInputs} from '../human-brief.mjs';
@@ -356,10 +358,8 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
     loadRoles};
 }
 
-// 시작 예열: 요청을 받기 전에 요약을 한 번 읽어, 프로세스 첫 조회 비용(조회 캐시 첫 열기의 전체 대조, 카드·업무 사실 첫 구성)을
-// 첫 화면 요청이 떠안지 않게 한다. 2026-12-18 격리 실측: 새 프로세스 첫 요약이 11.9초 걸리며 그동안 404까지 11.4초 막혔다.
-// listen 전에 부른다: 예열 동안 포트가 아직 닫혀 있어 들어온 연결이 막힌 채 기다리지 않고 바로 거절된다(kadan restart 대시보드의
-// 확인은 30초 동안 0.5초마다 다시 찌른다). 실패해도 서버는 뜨고, 첫 요청에서 기존 오류 처리(503)가 그대로 돈다.
+// 시작 예열: 요약을 한 번 읽어 프로세스 첫 조회 비용(조회 캐시 열기·첫 열기 대조, 카드·업무 사실 첫 구성)을 첫 화면 요청이
+// 떠안지 않게 한다. 실패해도 서버는 그대로이고, 첫 요청에서 기존 오류 처리(503)가 돈다.
 export function prewarmDashboard(loadSummary, {log = console.error, clock = () => performance.now()} = {}) {
   const started = clock();
   try {
@@ -368,6 +368,25 @@ export function prewarmDashboard(loadSummary, {log = console.error, clock = () =
   } catch (error) {
     log(`관제 화면 예열 실패(첫 요청에서 다시 읽음): ${error.message}`);
     return {ok: false, ms: Math.round(clock() - started), error: error.message};
+  }
+}
+
+// 예열해도 되는가: 조회 캐시 v2 파일과 대시보드 우편함 상태가 이미 있고, 지금 다른 프로세스가 쓰기 잠금을 잡고 있지 않을 때만.
+// 아니면(배포 직후 첫 생성 25~76초, 감시기 첫 생성 중) 예열하지 않고 첫 요청이 만든다. 확인은 잠금을 0.2초만 기다린다.
+// 읽기 전용 연결은 WAL에서 쓰는 중인 프로세스를 못 본다(BEGIN IMMEDIATE도 통과, 격리 실측). 그래서 보통 연결로 쓰기 잠금만
+// 잡았다 놓는다. 아무것도 쓰지 않는다.
+export function canPrewarmSummary(home) {
+  const file = ledgerViewPath(home);
+  if (!fs.existsSync(file)) return false;
+  let db;
+  try {
+    db = new DatabaseSync(file);
+    db.exec('PRAGMA busy_timeout=200; BEGIN IMMEDIATE');
+    return Boolean(db.prepare("SELECT 1 FROM mail_view_meta WHERE domain='mailbox'").get());
+  } catch { return false; }
+  finally {
+    if (db?.isTransaction) db.exec('ROLLBACK');
+    db?.close();
   }
 }
 
@@ -400,13 +419,23 @@ export function cmdWall(_argv, flags) {
     console.error(`오류: 관제 화면 서버 시작 실패: ${error.message}`);
     process.exitCode = 1;
   });
-  const warm = prewarmDashboard(loadSummary);
-  if (warm.ok) console.log(`관제 화면 예열: ${warm.ms}ms`);
+  // 포트를 먼저 연다(재시작 확인이 바로 닿고, 쓰는 중인 포트는 예열 전에 실패한다). 예열은 listen 뒤 한 번, 준비된 캐시에서만
+  // 돈다. 예열은 동기라 그동안(일반 재시작 3~14초 실측) 들어온 요청은 기다린다.
   server.listen(Number(rawPort), "127.0.0.1", () => {
     const address = server.address();
     console.log(
       `관제 화면: http://127.0.0.1:${address.port} (Ctrl+C로 종료)`
     );
+    if (!canPrewarmSummary(home)) {
+      console.log('관제 화면 예열 건너뜀: 조회 캐시가 아직 준비되지 않았거나 다른 프로세스가 쓰는 중(첫 요청에서 만든다)');
+      return;
+    }
+    const timer = setTimeout(() => {
+      const warm = prewarmDashboard(loadSummary);
+      if (warm.ok) console.log(`관제 화면 예열: ${warm.ms}ms`);
+    }, 0);
+    timer.unref?.();
+    server.once('close', () => clearTimeout(timer));
   });
   return server;
 }

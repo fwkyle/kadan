@@ -42,7 +42,7 @@ const schema = `
   CREATE TABLE short_refs (card TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(card, position)) WITHOUT ROWID;
   CREATE TABLE transfers (key TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL) WITHOUT ROWID;
   CREATE TABLE prefix_checkpoints (stream TEXT NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL,
-    prefix_hash TEXT NOT NULL, PRIMARY KEY(stream, seq)) WITHOUT ROWID;
+    prefix_hash TEXT NOT NULL, max_rowid INTEGER NOT NULL, PRIMARY KEY(stream, seq)) WITHOUT ROWID;
   PRAGMA application_id=${APP_ID};
   PRAGMA user_version=${LEDGER_VIEW_VERSION};
 `;

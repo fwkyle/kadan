@@ -13,7 +13,8 @@ import {CHECKPOINT_EVERY, readLedgerViewPage} from '../src/ledger-view.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 
 // 2026-12-18(A+): 조회 캐시 v2는 영역마다 CHECKPOINT_EVERY 순번마다 누적 지문을 남긴다. 새 프로세스의 첫 조회는
-// 체크포인트 경계·행 수·마지막 체크포인트 뒤만 대조하고, 보호 트리거·스키마가 달라졌으면 전체 대조로 떨어진다.
+// 체크포인트 경계·행 수·최대 rowid·마지막 체크포인트 뒤만 대조하고, 보호 트리거·스키마가 달라졌으면 전체 대조로 떨어진다.
+// 재생하는 경우 SHA 수 = 대조 몫 + 재생 몫(약 ROWS). 빠른 길로 잡으면 ROWS + CHECKPOINT_EVERY 미만, 전체 대조면 2×ROWS 이상이다.
 const root = path.resolve(import.meta.dirname, '..');
 const SYSTEM = ledgerStreams.system;
 const ROWS = CHECKPOINT_EVERY * 2 + 500;
@@ -53,6 +54,19 @@ function rewrite(home, seq, n, {restore = true} = {}) {
   });
 }
 
+// 보호 트리거와 원본 schema_version을 그대로 둔 채 같은 키 행을 바꾼다(INSERT OR REPLACE는 UPDATE·DELETE 트리거를 거치지 않는다).
+function replace(home, seq, n) {
+  transaction(home, db => {
+    const schema = () => db.prepare('PRAGMA schema_version').get().schema_version, before = schema();
+    const result = db.prepare("INSERT OR REPLACE INTO events(stream,seq,payload) SELECT stream,seq,"
+      + "json_set(payload,'$.n',?) FROM events WHERE stream=? AND seq=?").run(n, SYSTEM, seq);
+    assert.equal(result.changes, 1);
+    assert.equal(schema(), before);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND tbl_name='events'")
+      .get().n, 2);
+  });
+}
+
 function checkpoints(home) {
   const db = new DatabaseSync(ledgerViewPath(home), {readOnly:true});
   try {return db.prepare('SELECT stream,seq FROM prefix_checkpoints ORDER BY stream,seq').all();} finally {db.close();}
@@ -74,26 +88,38 @@ test('여러 체크포인트가 있으면 새 프로세스 첫 조회는 마지�
   assert.equal(checkpoints(home).length, 2);
 });
 
-test('체크포인트 뒤 행이 바뀌면 첫 조회가 잡아 새 세대로 재생한다', () => {
-  const home = filledHome();
-  const built = readLedgerViewPage(home, {domain:'system'});
-  rewrite(home, ROWS - 10, 'tail-changed');
-  const first = firstOpen(home);
-  assert.equal(first.rebuilt, true);
-  assert.notEqual(first.generation, built.generation);
-  assert.ok(first.items.includes('tail-changed'));
-});
+test('같은 키 교체(트리거·스키마 그대로)는 꼬리·경계는 빠른 길이, 체크포인트 앞은 최대 rowid가 잡아 재생한다', () => {
+  // 꼬리: 마지막 체크포인트 뒤 대조가 잡는다. 빠른 길 그대로다.
+  const tail = filledHome();
+  const one = readLedgerViewPage(tail, {domain:'system'});
+  replace(tail, ROWS - 10, 'tail-changed');
+  const afterTail = firstOpen(tail);
+  assert.equal(afterTail.rebuilt, true);
+  assert.notEqual(afterTail.generation, one.generation);
+  assert.ok(afterTail.items.includes('tail-changed'));
+  assert.ok(afterTail.hashes < ROWS + CHECKPOINT_EVERY, `빠른 길 ${afterTail.hashes}회`);
 
-test('경계 행·체크포인트 표·보호 트리거를 거친 과거 행 변경은 모두 잡아 재생한다', () => {
-  // 경계 행 변경: 트리거를 다시 만들어도 경계 지문이 다르다.
+  // 경계 행: 경계 지문이 바로 잡는다(최대 rowid 확인·전체 대조까지 가지 않는다).
   const boundary = filledHome();
-  const one = readLedgerViewPage(boundary, {domain:'system'});
-  rewrite(boundary, CHECKPOINT_EVERY * 2, 'boundary-changed');
+  const two = readLedgerViewPage(boundary, {domain:'system'});
+  replace(boundary, CHECKPOINT_EVERY, 'boundary-changed');
   const afterBoundary = firstOpen(boundary);
   assert.equal(afterBoundary.rebuilt, true);
-  assert.notEqual(afterBoundary.generation, one.generation);
+  assert.notEqual(afterBoundary.generation, two.generation);
+  assert.ok(afterBoundary.hashes < ROWS + CHECKPOINT_EVERY, `빠른 길 ${afterBoundary.hashes}회`);
 
-  // 체크포인트 표 변조: 조회 캐시 signature가 맞지 않는다.
+  // 체크포인트 앞 가운데 행: 경계·행 수는 같지만 새 rowid로 최대 rowid가 달라 그 영역을 전체 대조해 잡는다.
+  const middle = filledHome();
+  const three = readLedgerViewPage(middle, {domain:'system'});
+  replace(middle, 500, 'middle-replaced');
+  const afterMiddle = firstOpen(middle);
+  assert.equal(afterMiddle.rebuilt, true);
+  assert.notEqual(afterMiddle.generation, three.generation);
+  assert.ok(afterMiddle.hashes >= ROWS * 2, `전체 대조 ${afterMiddle.hashes}회`);
+});
+
+test('체크포인트 표·보호 트리거를 거친 과거 행 변경은 모두 잡아 재생한다', () => {
+  // 체크포인트 표 변조: 첫 조회가 표를 다시 이어 만든 지문이 meta checkpointsDigest와 맞지 않는다.
   const table = filledHome();
   const two = readLedgerViewPage(table, {domain:'system'});
   const cache = new DatabaseSync(ledgerViewPath(table));
@@ -112,7 +138,7 @@ test('경계 행·체크포인트 표·보호 트리거를 거친 과거 행 변
   const afterDrop = firstOpen(dropped);
   assert.equal(afterDrop.rebuilt, true);
   assert.notEqual(afterDrop.generation, three.generation);
-  assert.ok(afterDrop.hashes >= ROWS, `전체 대조 ${afterDrop.hashes}회`);
+  assert.ok(afterDrop.hashes >= ROWS * 2, `전체 대조 ${afterDrop.hashes}회`);
 
   // 트리거를 지웠다가 똑같이 다시 만든 뒤 체크포인트 사이 행을 바꿈: 원본 schema_version이 달라 전체 대조로 잡는다.
   const restored = filledHome();
@@ -134,17 +160,25 @@ test('경계 행·체크포인트 표·보호 트리거를 거친 과거 행 변
   const afterWarm = firstOpen(warm);
   assert.equal(afterWarm.rebuilt, true);
   assert.notEqual(afterWarm.generation, five.generation);
-  assert.ok(afterWarm.hashes >= ROWS, `전체 대조 ${afterWarm.hashes}회`);
+  assert.ok(afterWarm.hashes >= ROWS * 2, `전체 대조 ${afterWarm.hashes}회`);
 });
 
-test('트리거가 없어도 원본이 그대로면 전체 대조 뒤 재생하지 않고, 스키마 확인값을 새로 적는다', () => {
+test('트리거가 없어도 원본이 그대로면 전체 대조 뒤 재생하지 않고, 트리거를 되살리면 한 번 더 대조한 뒤 꼬리만 본다', () => {
   const home = filledHome();
   const built = readLedgerViewPage(home, {domain:'system'});
-  transaction(home, db => {db.exec('DROP TRIGGER events_no_update');db.exec(UPDATE_TRIGGER);});
-  const full = firstOpen(home);
-  assert.equal(full.rebuilt, false);
-  assert.equal(full.generation, built.generation);
-  assert.ok(full.hashes >= ROWS, `전체 대조 ${full.hashes}회`);
+  // 트리거가 없는 동안의 첫 조회: 보호가 없으니 전체 대조(재생 없음).
+  transaction(home, db => db.exec('DROP TRIGGER events_no_update'));
+  const absent = firstOpen(home);
+  assert.equal(absent.rebuilt, false);
+  assert.equal(absent.generation, built.generation);
+  assert.ok(absent.hashes >= ROWS, `전체 대조 ${absent.hashes}회`);
+  const stillAbsent = firstOpen(home);
+  assert.ok(stillAbsent.hashes >= ROWS, `트리거가 없으면 계속 전체 대조: ${stillAbsent.hashes}회`);
+  // 트리거를 되살리면 스키마 번호가 바뀌어 한 번 더 전체 대조하고, 그 뒤 첫 조회는 다시 꼬리만 본다.
+  transaction(home, db => db.exec(UPDATE_TRIGGER));
+  const restored = firstOpen(home);
+  assert.equal(restored.rebuilt, false);
+  assert.ok(restored.hashes >= ROWS, `되살린 뒤 첫 대조 ${restored.hashes}회`);
   const next = firstOpen(home);
   assert.equal(next.rebuilt, false);
   assert.ok(next.hashes < CHECKPOINT_EVERY, `다음 첫 조회는 다시 꼬리만: ${next.hashes}회`);
