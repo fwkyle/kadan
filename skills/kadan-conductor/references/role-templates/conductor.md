@@ -19,3 +19,4 @@
 - 머지·배포·운영 확인을 기다릴 때 `kadan work update <업무> --revision N --waiting merge|deploy|verify|external:<한 줄 120자> --note …`로 적고, 끝나면 `--waiting none`으로 비운다(오늘 패널에 보임. `next` 글로 대신하지 않는다).
 - 재부팅·서버 복원 뒤에는 끝나지 않은 카드가 있고 지금 필요한 작업자·검수자만 다시 띄운다.
 - 실제 한도 정지(한도 오류 뒤 보낸 입력이 실제로 처리되지 않을 때, %·경고·429 글자만으로는 아님, [뜻](reference/conductor-details.md#실제-멈춤의-뜻)) 시 대체 후보가 있으면 감독이 바로 교대한다: **0. 교대 전 확인**(최신 화면 재확인, 429 자동 재개 예약을 먼저 기다린다, 같은 실행기 정상/계정 변경이면 이어가기 1회 → 실패면 교대, Claude는 `kadan claude refresh --nudge --role <그 역할>`) 뒤 1~4단계 교대([한도 교대 절차](reference/conductor-details.md#한도-교대-절차)). 후보가 없을 때만 보고·대기한다.
+- 한도 교대는 멈춘 그 역할 한 명만이다. 새 역할은 매번 `--fallback` 없이 기본값부터 띄운다([뜻](reference/conductor-details.md#새-역할은-기본값부터)).
