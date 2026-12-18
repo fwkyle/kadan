@@ -14,6 +14,8 @@ import {closeReplyWaits, replyWaitCloseLines} from '../src/work-reply-wait-close
 import {mailboxAwaitingReply} from '../src/dashboard-home.mjs';
 import {hasOpenQuestion} from '../src/watch-status-line.mjs';
 import {answerWaitingLetters} from '../src/sleeping-questions.mjs';
+import {mailStateSelect, storedMailLetter} from '../src/mail-view-store.mjs';
+import {taskIdentity, taskConnectionError} from '../src/task-identity.mjs';
 
 // Why: 끝난 업무의 답 대기 표시가 우편함·감시·sleep·대시보드에 계속 쌓였다(2026-12-18, TODO:KDN-TODO-729).
 // 받는 쪽의 수동 닫기(inbox resolve)와 업무 마감의 자동 닫기가 '답 없이 닫힘'으로 같은 결과를 내는지,
@@ -232,4 +234,29 @@ test('조회 캐시는 판 1에서 판 2로 한 번 다시 만들고, 그 뒤에
   const next = readMailboxViewPage(home);
   assert.equal(next.mailRebuilt, false);
   sameProjection(home);
+});
+
+test('감시 영역(주소 해석 뒤) 조회 캐시도 수동·업무 마감 닫기를 같은 값으로 반영한다', () => {
+  const {home, makeWork, change} = fixture();
+  makeWork('fixture/work');
+  const Q1 = '11111111-1111-4111-8111-111111111111', Q2 = '22222222-2222-4222-8222-222222222222';
+  const cards = [{key:'fixture/task', id:'task', repo:'fixture'}];
+  // 감시가 실제로 쓰는 꼴: 짧은 작업 주소(taskId)로 묻는 질문 두 통.
+  for (const mailId of [Q1, Q2]) appendLedger({kind:'send', mailId, role:'fixture-worker',
+    by:'fixture-supervisor', taskId:'task', workKey:'fixture/work', expectReply:true}, home);
+  const read = () => withMailboxView(home, store => ({
+    letters:store.prepare(`${mailStateSelect} WHERE m.domain=? ORDER BY m.position`).all(store.scope)
+      .map(row => storedMailLetter(store, row)), waiting:mailWaitingLetters(store).map(m => m.mailId)}),
+  {domain:'watch', cards});
+  const expected = () => mailboxLetters(taskIdentity(cards).project(readLedger(home))
+    .filter(entry => !taskConnectionError(entry)));
+  assert.deepEqual(read().waiting, [Q1, Q2]);
+  new Mailbox(home, 'fixture-worker').resolve(Q1, 'fixture-worker', '정리');
+  assert.deepEqual(read().waiting, [Q2]);
+  change('fixture/work', 'complete', {result:'끝'});
+  const after = read();
+  assert.deepEqual(after.waiting, []);
+  assert.deepEqual(after.letters, expected());
+  assert.deepEqual(after.letters.map(m => [m.mailId, m.replyStatus, m.resolvedMode]),
+    [[Q1, 'resolved', 'manual'], [Q2, 'resolved', 'work-close']]);
 });
