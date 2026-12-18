@@ -21,7 +21,7 @@ import {renderDashboardStatus,dashboardStatusStyle} from './dashboard-status.mjs
 import {statusPaletteCss} from './board-progress.mjs';
 import {decisionCommand,DecisionStore,withoutAuditFields} from './decisions.mjs';
 import {tokenEquals} from './remote-access.mjs';
-import {mailboxLetters} from './mailbox-state.mjs';
+import {mailboxLetters,countWaitingReplies} from './mailbox-state.mjs';
 import {applyTheme,themeToggleHtml,themeToggleStyle,themeToggleScript} from './theme.mjs';
 import {renderDecisions,renderActivity,decisionStyle,decisionScript} from './decision-wall.mjs';
 import { randomBytes } from 'node:crypto';
@@ -85,7 +85,7 @@ export function renderCenterWall(snapshot, {token='',url=new URL('http://localho
  const briefs=buildHumanBrief(center,home,snapshot.briefInputs);
  // 위 메뉴의 우편함 배지: 답을 기다리는 질문 수(모든 역할). 원장을 못 읽으면 0이 아니라 모름.
  let waitingQuestions=null;
- try{if(ledgerLines!==null)waitingQuestions=mailboxLetters(entries).filter(m=>m.replyStatus==='waiting').length;}catch{waitingQuestions=null;}
+ try{if(ledgerLines!==null)waitingQuestions=countWaitingReplies(mailboxLetters(entries));}catch{waitingQuestions=null;}
  const {works,workError}=prepareCenterWall(snapshot);
  const workDetail=w=>renderWorkDetail(w,{token,center,models:works||[],home,url});
  // 관계도에 쓰는 직속 상위. 읽기 실패는 모름(null)으로 두고 화면이 담당별 묶음으로 내려간다.
@@ -443,6 +443,7 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     const close=work.cardClose;
     saved(`/?collection=work&card=${encodeURIComponent('work:'+work.key)}&detail=1${cardCloseQuery(close?.failed)}#detail`,
      {key:'work:'+work.key,revision:work.revision,...(close?{cardClose:{closed:close.closed.length,failed:close.failed}}:{}),
+      ...(work.replyWaitClose?{replyWaitClose:{closed:work.replyWaitClose.closed.length,failed:work.replyWaitClose.failed}}:{}),
       ...(work.presetWarning?{presetWarning:work.presetWarning}:{})});return true;
    }
    const card=url.pathname.endsWith('create')?store.create({...f,by:'사람'}):store.update(f.key,{...(f.turnOwner?.trim()?{turnOwner:f.turnOwner.trim()}:{}),...(f.status==='superseded'&&f.replacedBy?{replacedBy:f.replacedBy}:{}),...(f.status==='superseded'&&f.replacedByText?{replacedByText:f.replacedByText}:{}),...(f.rallyId!==undefined?{rallyId:f.rallyId,rallyTitle:f.rallyTitle,rallyRound:f.rallyRound,rallyStep:f.rallyStep}:{}),title:f.title,status:f.status,scope:f.scope,...(f.statusReason?{statusReason:f.statusReason}:{}),...(f.resolutionOwner!==undefined?{resolutionOwner:f.resolutionOwner||null}:{}),...(f.nextAction!==undefined?{nextAction:f.nextAction||null}:{}),...(f.workType?{workType:f.workType}:{}),board:f.board||null,role:f.role||null},{revision:f.revision,by:'사람',noteKind:f.noteKind,note:f.note});

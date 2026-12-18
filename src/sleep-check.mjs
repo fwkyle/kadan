@@ -26,8 +26,7 @@ import {reopenSource} from './reopen.mjs';
 import {assertAsRelaunchAllowed} from './start-as.mjs';
 import {taskIdentity, taskConnectionError} from './task-identity.mjs';
 import {pendingCardsFor} from './cli-start-support.mjs';
-import {mailboxLetters} from './mailbox-state.mjs';
-import {isAnswerWaiting} from './sleeping-questions.mjs';
+import {mailboxLetters, isAnswerWaiting} from './mailbox-state.mjs';
 import {isDescendant} from './hierarchy.mjs';
 import {readStatusLine} from './watch-status-line.mjs';
 
@@ -289,14 +288,14 @@ export function busyChecks({role, session, floor, entries, self = false, callerR
     refusals.push(refusal('owned-open-works',
       `이 역할이 owner인 열린 업무 ${keys.length}개(${keys.join(', ')}) — 넘기거나 --force(보류로 돌린다)`, true, {works: keys}));
   }
-  // 답을 기다리는 질문(감시기·쉬는 역할 판정과 같은 범위: 기록용 알림·자동 생성 우편은 뺀다).
-  const waiting = mailboxLetters(entries, undefined, {view: 'waiting'})
-    .filter(letter => !letter.notificationOnly && !letter.systemGenerated);
+  // 답을 기다리는 질문(감시기·쉬는 역할 판정과 같은 조건 isAnswerWaiting: 기록용 알림·자동 생성 우편, 답 없이 닫힌 질문은 뺀다).
+  // waiting-questions(답할 질문)와 asked-waiting(보낸 질문)이 이 목록 하나를 같이 쓴다.
+  const waiting = mailboxLetters(entries, undefined, {view: 'waiting'}).filter(isAnswerWaiting);
   // 답할 질문의 셈은 감시기 알림·오늘 패널과 같은 조건이다(sleeping-questions.mjs). 다른 것은 하나뿐이다:
   // 답을 요청한 발령(taskId가 있는 우편)을 알림·패널은 빼지만 재우기는 센다. 재우기는 실패 닫힘이 우선이다 —
   // 발령의 짧은 ID가 저장소 사이에서 겹쳐 카드 판독이 모호하면 위 pending-cards가 그 카드를 세지 못하므로,
   // 여기서도 빼면 든 일이 있는 역할이 --force 없이 재워진다(2026-12-04 검수 1836ce39-1).
-  const owes = waiting.filter(letter => letter.currentRecipient === role && isAnswerWaiting(letter));
+  const owes = waiting.filter(letter => letter.currentRecipient === role);
   if (owes.length) {
     refusals.push(refusal('waiting-questions',
       `이 역할이 답할 질문 ${owes.length}통이 열려 있다 — 답한 뒤 다시 시도하거나 --force`, true, {count: owes.length}));

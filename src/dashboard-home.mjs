@@ -1,7 +1,7 @@
 import {executionHealth,renderExecutionHealth} from './dashboard-execution.mjs';
 import {buildRallies,renderRallies} from './rallies.mjs';
 import {mailboxLetters} from './mailbox.mjs';
-import {isUnreadLetter} from './mailbox-state.mjs';
+import {isUnreadLetter,countWaitingReplies} from './mailbox-state.mjs';
 import {renderWatchOverview} from './watch-overview-wall.mjs';
 import {renderBoardProgress} from './board-progress.mjs';
 import {stateText,finished,isExecution,executionUnknown,progressLabel} from './human-brief.mjs';
@@ -17,7 +17,7 @@ export function mailboxUnread(entries=[],ledgerLines=0){
 // 답을 기다리는 질문 수(모든 역할). 읽음 확인은 에이전트가 잘 하지 않아 미확인 수는 행동 근거가 약하다(2026-09-25 UX).
 export function mailboxAwaitingReply(entries=[],ledgerLines=0){
  if(ledgerLines===null||!Array.isArray(entries)||entries.some(e=>e?.broken))return null;
- return mailboxLetters(entries).filter(e=>e.replyStatus==='waiting').length;
+ return countWaitingReplies(mailboxLetters(entries));
 }
 const taskTableFor=(briefs)=>{
  const explain=c=>briefs?.get(c.key)||{title:c.title||c.id,workstream:'',summary:''};

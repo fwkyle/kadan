@@ -46,7 +46,7 @@ const byText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 const findStrict = pattern => globPaths(pattern, {strict: true});
 
 // 안 읽은 보관 우편·답할 질문 수를 바꾸지 않는 사건 종류. 여기 없는 종류(처음 보는 종류 포함)·손상 줄은 다시 센다(실패 닫힘).
-// 우편 투영(mailbox-state.mjs projectLetters)이 읽는 종류는 send·mail-read·mail-cancel·handover(인계)·start/stop(세대)·
+// 우편 투영(mailbox-state.mjs projectLetters)이 읽는 종류는 send·mail-read·mail-cancel·mail-resolve·handover(인계)·start/stop(세대)·
 // watch-mail-reminder(세대 면제)·done(완료 우편 검사)이고, 완료 우편 검사의 작업 주소는 그 done 앞의 줄만 본다.
 // 그래서 아래 종류가 붙어도 이미 있는 우편의 셈은 같다. 뒤에 우편 관련 줄이 붙으면 그때 전체를 다시 센다.
 const MAIL_NEUTRAL = new Set([...WATCH_ROUTINE,

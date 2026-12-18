@@ -240,7 +240,7 @@ function linkedRecords(home,work,cardHeads,read=eventReader(home)){
   const safeRefs=mailRefs.filter(id=>entries.filter(e=>e.kind==='send'&&(e.mailId===id||e.digest===id)).length===1);
   letters=workLetters({...work,mailRefs:safeRefs},entries,cardHeads).filter(connected);
   const refs=[...new Set(letters.flatMap(e=>[e.mailId,e.digest]).filter(Boolean))];
-  const extra=refs.length?read(e=>e.kind==='send'&&(refs.includes(e.replyTo)||refs.includes(e.mailId)||refs.includes(e.digest))||['mail-read','mail-cancel'].includes(e.kind)&&refs.includes(e.mailId)):[];
+  const extra=refs.length?read(e=>e.kind==='send'&&(refs.includes(e.replyTo)||refs.includes(e.mailId)||refs.includes(e.digest))||['mail-read','mail-cancel','mail-resolve'].includes(e.kind)&&refs.includes(e.mailId)):[];
   const before=candidates.size;for(const e of extra)candidates.set(e.seq,e);
   if(candidates.size===before)break;
  }

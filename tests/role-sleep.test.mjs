@@ -371,6 +371,18 @@ test('[20] 이 역할이 답할 차례인 질문이 열려 있으면 waiting-que
   assert.match(w.out[0], /^거절\(waiting-questions\): .*답할 질문 1통/);
 });
 
+test('[20-resolve] 답 없이 닫은 질문(inbox resolve)은 waiting-questions·asked-waiting 어느 쪽도 막거나 경고하지 않는다', () => {
+  const w = world(), role = w.add(), asker = w.add();
+  const {mailId} = new Mailbox(w.home, role).send({by: asker, message: '이 값이 맞나요?', expectReply: true, category: 'request'});
+  new Mailbox(w.home, role).resolve(mailId, role, '회의에서 답함');
+  const answerer = w.run([role]);
+  assert.equal(answerer.exitCode, 0);
+  assert.equal(one(answerer).result, 'slept');
+  const asked = w.run([asker]);
+  assert.equal(one(asked).result, 'slept');
+  assert.ok(!(one(asked).warnings ?? []).some(warning => warning.code === 'asked-waiting'));
+});
+
 test('[21] owner인 열린 업무가 있으면 owned-open-works(forceable) — 거절이면 보류하지 않는다', () => {
   const w = world(), role = w.add('sup', {profile: 'supervisor'});
   const key = w.work(role);

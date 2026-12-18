@@ -81,6 +81,7 @@ export type Mail = {
   preview?: string;
   status: string;
   replyStatus?: string;
+  resolvedReason?: string;
   read?: boolean;
   executionKey?: string;
   workKey?: string;

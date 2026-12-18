@@ -106,3 +106,15 @@ test('대기 표시 실행의 시간 상한이 흐름 지도와 감시 문서에
   for (const text of ['WAITING_CAP_MS', '재시작 직후 1시간은 새 경보가 늦게 울린다', '대기 세션 수'])
     assert.ok(overview.includes(text), `watch-overview.md에 ${text} 없음`);
 });
+
+test('답 대기 닫기(수동 inbox resolve·업무 마감 자동)가 흐름 지도 3절에 있다', () => {
+  const rows = section('3\\. 어떻게 주고받나').split('\n');
+  const ask = rows.find(line => line.startsWith('| 질문(답 대기)'));
+  assert.ok(ask, '3절에 질문(답 대기) 행이 없음');
+  for (const text of ['kadan inbox resolve', '--reason', '답 없이 닫힘', 'work complete'])
+    assert.ok(ask.includes(text), `질문(답 대기) 행에 "${text}" 없음`);
+  assert.ok(rows.find(line => line.startsWith('| 질문(비서 → 감독)'))?.includes('kadan inbox resolve'),
+    '질문(비서 → 감독) 행에 kadan inbox resolve 없음');
+  const close = rows.find(line => line.startsWith('| 합류·마감'));
+  assert.ok(close?.includes('replyWaitClose') && close.includes('mail-resolve'), '합류·마감 행에 답 대기 자동 닫기 없음');
+});

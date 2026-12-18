@@ -1,4 +1,5 @@
 import {waitingLetters} from './mailbox-queries.mjs';
+import {isAnswerWaiting} from './mailbox-state.mjs';
 import { effectiveCardRole, effectiveWorkOwner } from './handover-state.mjs';
 import { isDescendant } from './hierarchy.mjs';
 import { isSuperRole, superProfiles } from './super-role.mjs';
@@ -37,7 +38,7 @@ export function peerResponsibilities(entries, parents, works = [], cards = []) {
   // 과거가10배여도 한 호출 안에서는 프로필을 한 번만 읽는다. 호출 사이의 입력 변경은 다시 읽는다.
   const isPeer = peerClassifier(entries, parents);
   const isSecretaryAsk = secretaryAskClassifier(entries);
-  return questions.filter(q => !q.notificationOnly && !q.systemGenerated && q.mailId
+  return questions.filter(q => isAnswerWaiting(q) && q.mailId
     && (isPeer(q.currentSender, q.currentRecipient) || isSecretaryAsk(q.currentSender, q.currentRecipient))
     && parents.has(q.currentRecipient)).flatMap(q => {
     const original = works.find(w => w.key === q.workKey
