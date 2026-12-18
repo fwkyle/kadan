@@ -22,6 +22,6 @@
 
 ## 완료·DONE·근거 폴더
 
-- 수동은 결과 완성 → `resultPath`가 있는 새 카드는 `card report` 등록 → 지정 직속 감독에게 자기 역할로 `send` 통지 한 번 → 자기 화면의 현재 실행 DONE이다. 통지에는 `--task`나 완성된 마커를 넣지 않는다.
+- 수동은 결과 완성 → `resultPath`가 있는 새 카드는 `card report` 등록 → 지정 직속 감독에게 자기 역할로 `mail` 통지 한 번 → 자기 화면의 현재 실행 DONE이다. 통지에는 `--task`나 완성된 마커를 넣지 않는다.
 - 명시된 자동 경로는 결과 완성 → 현재 실행의 `work auto-report` → DONE이다. 수동 편지는 중복하지 않는다. 마커는 `KADAN:DONE <현재실행ID> <ok|failed>` 형식으로 종료 때 조립한다. 수동 원장 확정은 감독, 명시 자동 경로는 마커를 확인한 프로그램이 처리한다.
 - `evidence`에는 작은 검증 자료만 두고 원장·`KADAN_HOME` 사본·큰 sqlite·`.env`·`.git`·`node_modules`·venv는 두지 않는다. 사본은 카드 밖 임시 폴더에 만든다(상세: `card-template`의 근거 폴더 절).

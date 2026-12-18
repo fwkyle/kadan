@@ -35,7 +35,7 @@
    ```
 
 4. Rottie 패널 또는 열린 터미널에서 TUI 프롬프트와 실제 실행 명령을 확인한 뒤
-   `kadan send`한다.
+   `kadan dispatch`한다.
 
 ## 새 역할의 프로필
 
@@ -55,7 +55,7 @@
 
 어려움 카드를 맡길 작업자는 `kadan start <판>-작업자 --profile worker --difficulty hard`로 띄운다. 어려운 일 자리가 비어 있으면 보통 작업자와 같게 뜨고, 어느 모델인지는 각자의 실행 모델 설정이 정한다. 어려움 카드를 보통 작업자에게 보내면 막지 않고 경고만 한다. 어려운 일 자리의 모델이 429·한도로 막혔으면 `--cmd`로 우회하지 말고 어려운 일 자리의 대체 후보로 띄운다: `kadan start <판>-작업자 --profile worker --difficulty hard --fallback N --reason "<이유>"`(`--cmd`와는 함께 못 쓴다). 근거: [어려운 일 작업자 자리](../../../docs/runner-settings.md#어려운-일-작업자-자리).
 
-검수 카드(review)는 `--profile reviewer` 세션에만, 구현·수정 카드는 `--profile worker` 세션에만 발령된다 — 다르면 `kadan send --task`가 거절한다(2026-10-02). 설정된 폴백(`--fallback N`)으로 띄운 세션은 경고와 함께 통과한다.
+검수 카드(review)는 `--profile reviewer` 세션에만, 구현·수정 카드는 `--profile worker` 세션에만 발령된다 — 다르면 `kadan dispatch --task`(옛 `send --task`)가 거절한다(2026-10-02). 설정된 폴백(`--fallback N`)으로 띄운 세션은 경고와 함께 통과한다.
 
 기존 세션은 현재 역할과 작업을 보존한다. 프로필을 넣으려고 재시작하거나 `start --profile`로 소급 변경하지 않는다.
 이름만으로 프로필을 추측하지 않는다. 프로필 없는 기존 세션에 안내가 필요하면 확인된 업무·실행·관계 또는
@@ -116,9 +116,10 @@
 그냥 `kadan start`를 치면 맥락 없는 새 에이전트가 설 뿐이다.
 
 먼저 `kadan status`로 확인한다. `카단 구획(kadan)에 세션 없음`이면 바닥이 통째로 죽은 것이다.
-이때 `kadan send`는 전달되지 않는다. `guardedSend`가 세션 생존을 먼저 검사해
-`KADAN_SESSION_MISSING`을 던지고 **원장에도 남기지 않는다.** 작업자의 완료 통지도,
-watch 알림도 조용히 사라진다.
+이때 화면 전달(`guardedSend`)은 세션 생존을 먼저 검사해 `KADAN_SESSION_MISSING`으로 넣지 못한다.
+일반 우편(`kadan mail`, 옛 `send`)은 받는 쪽이 알려진 역할이면 우편함에 **보관**된다(`stored` 영수증, 원장 `send` 사건).
+발령(`dispatch --task`)·`--raw`·모르는 역할·전달 불명확은 보관하지 않고 실패한다. 그러니 영수증과 원장을 보고
+"보관됐는지·실패했는지"를 구분한다. 보관은 화면 전달이 아니므로 되살린 뒤 그 역할이 우편함을 읽어야 이어진다.
 
 ### 되살리는 법
 
