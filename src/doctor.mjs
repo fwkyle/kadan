@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {legacyTrace, storageMode, storageSnapshot} from './storage.mjs';
 import {readSystemLedger} from './ledger.mjs';
+import {activeHierarchyPath} from './hierarchy-register.mjs';
 import {dashboardBuild, DASHBOARD_BUILD_COMMAND} from './dashboard-static.mjs';
 import {readReviveState, TARGETS, REVIVE_LABELS} from './revive.mjs';
 import {describeTrash} from './trash-dir.mjs';
@@ -224,6 +225,24 @@ function checkRecoveryLocks({home}) {
     `진행 중인 kadan up·restart가 없는지 확인한 뒤 직접 지운다: rmdir '${first}'`);
 }
 
+// 관계표 등록 잠금은 감시기가 읽는 관계표 옆에 fs.openSync(lock, 'wx')로 만드는 파일이다(src/hierarchy-lock.mjs).
+// 남아 있으면 새 역할 등록·정리·인계가 약 2초 기다린 뒤 건너뛰거나 실패한다. doctor는 지우지 않는다.
+function checkHierarchyLock({home}) {
+  if (!fs.existsSync(home)) return result('na', '데이터 폴더가 없다');
+  const hierarchyPath = activeHierarchyPath(readSystemLedger(home));
+  if (!hierarchyPath) return result('na', '감시기가 읽는 관계표가 아직 없다');
+  const lock = path.join(path.dirname(hierarchyPath), 'hierarchy-register.lock');
+  let stat;
+  try { stat = fs.lstatSync(lock); } catch (error) {
+    if (error.code === 'ENOENT') return result('ok', '남은 관계표 등록 잠금이 없다');
+    throw error;
+  }
+  const age = Math.max(0, Math.round((Date.now() - stat.mtimeMs) / 1000));
+  return result('warn', `관계표 등록 잠금 파일이 ${age}초째 남아 있다: ${lock} — 그동안 새 역할의 관계표 등록·정리·인계가 `
+    + '건너뛰거나 실패한다 (doctor는 지우지 않는다)',
+    `진행 중인 kadan start·reopen·hierarchy·인계가 없는지 확인한 뒤 잠금 파일을 직접 지운다: rm '${lock}'`);
+}
+
 const CHECKS = [
   ['runtime', 'node·tmux', checkRuntime],
   ['dashboard-build', '대시보드 화면', checkDashboardBuild],
@@ -236,6 +255,7 @@ const CHECKS = [
   ['live-floor', '운영 바닥 거절 장치', checkLiveFloor],
   ['skills', '스킬 링크', checkSkills],
   ['recovery-locks', '복원 잠금', checkRecoveryLocks],
+  ['hierarchy-lock', '관계표 등록 잠금', checkHierarchyLock],
 ];
 
 // deps: home · env · repoRoot · cli · userHome · platform · nodeVersion · floorName · run(spawnSync 꼴)
