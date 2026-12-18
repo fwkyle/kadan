@@ -40,6 +40,7 @@ export function resolveWorkMail(home,{workKey,executionKey,replyTo,taskId,by,rol
   if(replyFinal&&parent.expectReply!==true)throw new Error('답변을 요청한 원본 우편이 아닙니다');
   if(replyFinal&&parent.replyStatus==='cancelled')throw new Error('답변 대기가 취소된 우편입니다');
   if(replyFinal&&parent.replyStatus==='answered')throw new Error('이미 최종 답변이 도착한 우편입니다');
+  if(replyFinal&&parent.replyStatus==='resolved')throw new Error('답 대기가 이미 닫힌 우편입니다(답 없이 닫힘)');
   workKey??=parent.workKey;executionKey??=parent.executionKey;
  }
  if(executionKey){

@@ -57,7 +57,7 @@ flowchart TB
 | 영역 | 저장 스트림 | 범위 |
 | --- | --- | --- |
 | 작업 | `works/.../events.jsonl`, `cards/.../events.jsonl`, `tasks/events.jsonl` | 기존 업무·카드 상태와 공통 실행 사건 |
-| 우편 | `mail/events.jsonl` | send·mail-read·mail-cancel. 질문과 답장은 send의 연결 정보 |
+| 우편 | `mail/events.jsonl` | send·mail-read·mail-cancel·mail-resolve(답 없이 닫힘). 질문과 답장은 send의 연결 정보 |
 | 시스템 | `system/events.jsonl` | start·stop·alert·watch 등 공통 운영 사건 |
 | 기존 전용 상태 | decision·brief·automatic-review 등의 기존 저장 경로 | 원장 분리만으로 합치거나 옮기지 않음 |
 

@@ -29,7 +29,7 @@ import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
 import {pendingCardsFor} from './cli-start-support.mjs';
 import {withEffectiveOwner} from './handover-state.mjs';
 import {TARGETS} from './revive.mjs';
-import {mailboxLetters} from './mailbox-state.mjs';
+import {mailboxLetters, isAnswerWaiting} from './mailbox-state.mjs';
 import {readActiveHierarchy} from './hierarchy-register.mjs';
 import {hierarchyRoute, isDescendant, USER_RECIPIENT} from './hierarchy.mjs';
 import {confirmIdleScreen, paneInfo} from './commands/restart.mjs';
@@ -97,7 +97,7 @@ function gather({home, deps, live}) {
     parents: hierarchy ? new Map(Object.entries(hierarchy)) : null,
     liveSessions: live.map(item => item.session),
     // 답을 기다리는 질문(감시기와 같은 범위: 기록용 알림·자동 생성 우편은 뺀다).
-    waiting: mailboxLetters(entries, undefined, {view: 'waiting'}).filter(letter => !letter.notificationOnly && !letter.systemGenerated),
+    waiting: mailboxLetters(entries, undefined, {view: 'waiting'}).filter(isAnswerWaiting),
   };
 }
 

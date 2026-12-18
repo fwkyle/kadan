@@ -1,5 +1,5 @@
 // Why: 우편 조건과 한 쪽만 SQL로 고르고, 본문 검색 파일은 DB snapshot 밖에서 읽는다.
-import {withMailboxView} from './mail-view.mjs';
+import {withMailboxView, mailboxWaitingCount} from './mail-view.mjs';
 import {mailMatchesText} from './dashboard-inbox.mjs';
 import {storedMailLetter, mailStateSelect, mailStateFrom, mailStateJoins, previousMailExpression,
   decodeMailValue} from './mail-view-store.mjs';
@@ -48,8 +48,7 @@ function whereOf(store, filters) {
 }
 
 function statistics(store) {
-  const waiting = store.prepare(`SELECT count(*) AS n FROM mail_current
-    WHERE domain=? AND reply_status='waiting'`).get(store.scope).n;
+  const waiting = mailboxWaitingCount(store);
   // 통계가 없는 새 캐시에서도 전체 우편 대신 미확인 우편의 색인만 순회한다.
   const unread = store.prepare(`SELECT count(*) AS n,sum(${previousMailExpression}) AS previous
     FROM mail_current m INDEXED BY mail_read ${mailStateJoins}

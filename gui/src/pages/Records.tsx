@@ -143,6 +143,7 @@ export function Mailbox({ url }: { url: URL }) {
               ["waiting", "답변 대기"],
               ["answered", "답변 완료"],
               ["cancelled", "질문 취소"],
+              ["resolved", "답 없이 닫힘"],
             ],
           },
           { name: "mailCard", label: "카드 주소" },

@@ -11,7 +11,7 @@
 | 영역 | 기록하는 것 | 저장 스트림 |
 | --- | --- | --- |
 | 작업 | 업무·실행 카드의 상태 이력, 계획·발령·완료 사건 | 기존 `works/.../events.jsonl`, `cards/.../events.jsonl` 및 `tasks/events.jsonl` |
-| 우편 | 보낸 편지, 읽음 확인, 질문 취소 | `mail/events.jsonl` |
+| 우편 | 보낸 편지, 읽음 확인, 질문 취소, 답 대기 닫기 | `mail/events.jsonl` |
 | 시스템 | 세션 시작·종료, 감시 등 운영 사건 | `system/events.jsonl` |
 
 비교 모드의 `compare-pick`(회차·프리셋 선택 예약)과 Autopilot의 `autopilot-note`(대신 정한 것·보류·관문·머지·시작 기록)도 시스템 사건이다.
@@ -76,7 +76,14 @@ SQLite에서는 같은 `kadan.sqlite` 안의 스트림을 구분한다. 별도 D
 
 공통 `Mailbox(home, role)`과 `mailboxLetters(entries, role)`을 사용한다. `mailboxLetters`의 역할을 생략하면 모든 역할의 편지를 보여준다. 역할 선택·조회·질문·답장 명령은 [역할 우편함 안내](secretary-mailbox.md)를 따른다.
 
-질문 상태는 `waiting`·`answered`·`cancelled`이며, 질문이 아닌 편지는 `not-requested`다. 읽음과 중간 답장은 `waiting`을 유지한다. 현재 수신 책임자의 최종 답변 또는 현재 발신 책임자의 취소로 대기를 끝낸다. 사용자 권한에 의한 처리도 공통 우편함의 검증을 따른다. 읽음·답변·실행 DONE·업무 완료의 의미는 [상태 구분](architecture.md#서로-대신할-수-없는-상태)을 따른다.
+질문 상태는 `waiting`·`answered`·`cancelled`·`resolved`(답 없이 닫힘)이며, 질문이 아닌 편지는 `not-requested`다. 읽음과 중간 답장은 `waiting`을 유지한다. 현재 수신 책임자의 최종 답변, 현재 발신 책임자의 취소, 또는 답 대기 닫기(`mail-resolve`)로 대기를 끝내며 먼저 확정된 것만 인정한다.
+
+답 대기 닫기(2026-12-18)는 답장 우편 없이 표시만 닫는 append-only 사건이다. 두 갈래가 있다.
+
+- 수동: 현재 수신 책임자 또는 사용자가 `kadan inbox resolve <우편ID> --reason "<이유>"`(이유 필수·500자 이내). 사건은 `{kind:'mail-resolve', role:<현재 수신 책임자>, mailId, by, mode:'manual', reason}`. 읽음(`mail-read`)·답장은 기록하지 않고, 이미 닫힌 질문은 새 줄 없이 `already: true`로 돌려준다. 질문이 아니거나 이미 답변·취소된 질문은 거절한다.
+- 업무 마감: `work complete`·`work cancel`(대시보드 포함)이 저장된 뒤 그 업무에 연결된 답 대기 질문에 `{kind:'mail-resolve', mode:'work-close', workKey, workAction:'complete'|'cancel', reason}`을 붙인다. 쓰기 직전 업무가 아직 끝나 있는지와 질문이 아직 대기인지 다시 본다.
+
+우편함 투영(`mailbox-state.mjs`)과 조회 캐시(`mail-view.mjs`)는 같은 검증(`validMailResolve`)을 쓰고, 맞지 않는 줄(다른 role·빈 이유·권한 없는 manual·다른 업무의 work-close)은 무시한다. 닫힌 질문에는 `resolvedBy`·`resolvedMode`·`resolvedReason`·`resolvedAt`(work-close면 `resolvedWorkKey`·`resolvedWorkAction`)이 붙고 `finalReplyId`는 없다. 닫힌 뒤의 최종 답장·취소는 거절한다. 조회 캐시는 판 2부터 이 사건을 반영하며 열 구조는 판 1과 같다. 판이 바뀐 뒤 처음 읽을 때 한 번 다시 만든다(감시기·대시보드 재시작 필요, 옛 판독기와 새 판독기가 같은 파일을 함께 쓰면 번갈아 다시 만든다). 사용자 권한에 의한 처리도 공통 우편함의 검증을 따른다. 읽음·답변·실행 DONE·업무 완료의 의미는 [상태 구분](architecture.md#서로-대신할-수-없는-상태)을 따른다.
 
 터미널 전달 뒤 최종 답변·취소가 경합하면 실제 전달 사실은 보존하지만 그 답장이 질문을 끝내지 못할 수 있다. `replyFinalRejected: true`를 남기고 먼저 확정된 질문 상태를 유지한다.
 

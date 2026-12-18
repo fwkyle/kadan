@@ -150,17 +150,46 @@ export class Mailbox {
   if(letter.currentSender!==this.role||!canAct(by,letter.currentSender))throw new Error('보낸 역할 또는 사용자만 답변 대기 취소 가능');
   if(letter.expectReply!==true)throw new Error('답변을 요청한 우편이 아닙니다');
   if(letter.replyStatus==='answered')throw new Error('이미 최종 답변이 도착한 우편입니다');
+  if(letter.replyStatus==='resolved')throw new Error('이미 답 없이 닫힌 우편입니다');
   if(!letter.cancelled)ledger.appendLedger({kind:'mail-cancel',role:letter.currentRecipient,mailId:id,by},this.home);
   return {mailId:id,replyStatus:'cancelled'};
  }
+ // 답 대기 닫기(답 없이 닫힘): 받는 쪽(현재 수신 책임자) 또는 사용자가 답장 우편·읽음 기록 없이 표시만 닫는다.
+ // 본문 파일이 없는 오래된 질문도 닫을 수 있게 본문은 보지 않는다(읽음·취소의 본문 검사는 그대로다).
+ resolve(id,by,reason){
+  if(!idPattern.test(id))throw new Error('올바른 우편 ID 필요');
+  const text=resolveReason(reason);
+  return preparedTransaction(this.home,()=>{
+   const letter=mailboxLetters(readMailboxEntries(this.home)).find(e=>e.mailId===id&&(e.currentRecipient===this.role||e.currentSender===this.role));
+   if(!letter)throw new Error(`${this.role} 우편 없음`);
+   return letter;
+  },letter=>this.#recordResolve(id,by,text,letter));
+ }
+ #recordResolve(id,by,reason,letter){
+  if(letter.currentRecipient!==this.role||!canAct(by,letter.currentRecipient))throw new Error('받는 역할(현재 수신 책임자) 또는 사용자만 답 대기를 닫을 수 있습니다');
+  if(letter.expectReply!==true)throw new Error('답변을 요청한 우편이 아닙니다');
+  if(letter.replyStatus==='answered')throw new Error('이미 최종 답변이 도착한 우편입니다');
+  if(letter.replyStatus==='cancelled')throw new Error('보낸 쪽이 답변 대기를 취소한 우편입니다');
+  if(letter.replyStatus==='resolved')return {mailId:id,replyStatus:'resolved',already:true,resolvedBy:letter.resolvedBy,reason:letter.resolvedReason};
+  ledger.appendLedger({kind:'mail-resolve',role:letter.currentRecipient,mailId:id,by,mode:'manual',reason},this.home);
+  return {mailId:id,replyStatus:'resolved',resolvedBy:by,reason};
+ }
+}
+
+const REASON_MAX=500;
+function resolveReason(value){
+ if(typeof value!=='string'||!value.trim())throw new Error('--reason "<이유>"가 필요합니다(답 대기를 닫는 이유)');
+ if(value.trim().length>REASON_MAX)throw new Error(`이유는 ${REASON_MAX}자 이내로 적으세요`);
+ return value.trim();
 }
 
 export function inboxCommand(args,flags,{home,by,env=process.env}){
  const [op='list',id]=args,role=flags.role||env.KADAN_ROLE||by||'사람',m=new Mailbox(home,role);
- if(flags.help)return 'kadan inbox [list|received|sent|to-reply|waiting] [--role 역할] [--all] [--view 보기] [--previous-generations] | read <우편ID> | ack <우편ID> | cancel <우편ID>. 기본 역할은 --role, KADAN_ROLE, 현재 발신자, 사람 순서. 비서는 --role 비서로 조회합니다. 조회는 읽음 처리하지 않습니다. 같은 이름을 새 세션이 다시 쓰기 전에 온 미확인은 기본 목록에서 빠지고 --previous-generations로 따로 봅니다. ack는 읽음만, cancel은 자신이 보낸 질문의 답변 대기만 취소합니다.';
+ if(flags.help)return 'kadan inbox [list|received|sent|to-reply|waiting] [--role 역할] [--all] [--view 보기] [--previous-generations] | read <우편ID> | ack <우편ID> | cancel <우편ID> | resolve <우편ID> --reason <이유>. 기본 역할은 --role, KADAN_ROLE, 현재 발신자, 사람 순서. 비서는 --role 비서로 조회합니다. 조회는 읽음 처리하지 않습니다. 같은 이름을 새 세션이 다시 쓰기 전에 온 미확인은 기본 목록에서 빠지고 --previous-generations로 따로 봅니다. ack는 읽음만, cancel은 자신이 보낸 질문의 답변 대기만 취소합니다. resolve는 받은 질문의 답 대기를 답장 없이 닫습니다(답 없이 닫힘, 읽음·답장은 기록하지 않음).';
  if(op==='list'||views.has(op))return m.list({all:flags.all===true||flags.all==='1',unread:flags.unread===true,previousGenerations:flags['previous-generations']===true,view:op==='list'?(flags.view||'received'):op});
  if(op==='read')return m.read(id);
  if(op==='ack')return m.acknowledge(id,by);
  if(op==='cancel')return m.cancel(id,by);
+ if(op==='resolve')return m.resolve(id,by,flags.reason);
  throw new Error('알 수 없는 inbox 명령');
 }
