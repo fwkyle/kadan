@@ -26,7 +26,7 @@
 | 5. 최종 교정 / 5'. 재검수 | 결정 반영, 메타(제목·요약·태그) / 메타·링크 재확인 | `fix` / `review` | 3 | 3 |
 | 6. 발행 | 사용자 승인 후 게시. 카드는 관리·조율 카드(묶음 없음) | 업무 `release` | 4 | — |
 
-2~3'단계는 `kadan work auto-configure <업무> --implementation <초고 원본> --review <검수 원본> --worker … --reviewer …` → `auto-run`으로 자동 전달할 수 있다([자동 전달](../../../docs/automatic-review.md)). 3라운드 경계·PASS에서 멈춘다. 작업자와 검수자는 **다른 모델 계열**로 둔다(자기 글을 자기가 교정하지 않게, `runner-settings`의 계열 검사와 같은 원칙).
+2~3'단계는 `kadan work auto-configure <업무> --revision <최신값> --implementation <초고 원본> --review <검수 원본> --worker … --reviewer …` → `auto-run`으로 자동 전달할 수 있다([자동 전달](../../../docs/automatic-review.md)). 3라운드 경계·PASS에서 멈춘다. 작업자와 검수자는 **다른 모델 계열**로 둔다(자기 글을 자기가 교정하지 않게, `runner-settings`의 계열 검사와 같은 원칙).
 
 ## 검수 기준 (이 흐름 고유)
 
@@ -51,5 +51,5 @@ HEAVY 조건: 외부 발행, 수치·인용이 많은 글, 의료·법률·금�
 
 - 출처 없는 수치·인용을 "확인됨"으로 적지 않는다. 확인 못 한 것은 원고에 표시하고 검수에서 치명으로 본다.
 - 검수자가 문장을 고치지 않는다.
-- 제목·톤 같은 취향 결정을 판 감독이 사용자에게 직접 올리지 않는다. 슈퍼감독에게 우편(`kadan send <슈퍼감독> --execution <실행키> --expect-reply "질문: …"`)으로 묻고, 슈퍼감독의 `decision request`를 거친다. 카드 메모는 질문 경로가 아니다.
+- 제목·톤 같은 취향 결정을 판 감독이 사용자에게 직접 올리지 않는다. 슈퍼감독에게 우편(`kadan mail <슈퍼감독> --execution <실행키> --expect-reply "질문: …"`)으로 묻고, 슈퍼감독의 `decision request`를 거친다. 카드 메모는 질문 경로가 아니다.
 - 발행을 검수 합격으로 대신하지 않는다.

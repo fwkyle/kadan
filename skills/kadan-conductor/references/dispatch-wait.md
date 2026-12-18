@@ -21,11 +21,12 @@
 회신 우편을 보내지 않는다. `--raw`는 본문을 보존하므로 영수증 또는 자기 inbox에서 ID를 확인한다.
 미확인 우편을 다시 알리는 메시지와 감시 경보에는 ack 안내를 붙이지 않는다.
 카드 발령(`dispatch --task`, 호환 `send --task`)에도 붙지 않는다(2026-10-05): 착수 보고(`card progress --activity running`)가
-읽음의 자리를 대신하고, 5분 안에 없으면 시작보고누락 경보가 감독에게 간다. 답을 기다리는 발령(`--expect-reply`)은 질문이라 예외다.
+읽음의 자리를 대신하고, 5분 안에 없으면 시작보고누락 경보가 감독에게 간다. 옛 호환 `send --task`에 `--expect-reply`를 붙인 경우만 질문이라 예외다
+(`dispatch`는 `--expect-reply`를 거절하니 질문은 `mail --expect-reply`로 따로 보낸다).
 
 ## 전달 후 확인의 범위
 
-`send`가 확인한 생존·입력 전달을 AI가 같은 목적의 `read/status/log`로 다시 확인하지 않는다.
+`mail`·`dispatch`가 확인한 생존·입력 전달을 AI가 같은 목적의 `read/status/log`로 다시 확인하지 않는다.
 성공은 입력 전달까지만 뜻한다. 정상 발령 뒤 착수 화면이나 첫 도구 출력을 기다리지 않고
 기존 완료/질문 경로로 돌아간다. 새 세션 준비·전달 불명확·실제 오류·사용자 실착수 확인 요청은
 필요한 화면 확인을 한다. 아래 수동 절차의 도착 확인도 이 기준을 따른다.
@@ -65,9 +66,11 @@
 
 실행 done을 기록하면 코어가 원본 발령자의 우편함에 결과 통지를 한 번 저장한다. 이 통지는 `notificationOnly: true`인 기록용 결과이며, 작업 발령·터미널 입력·미확인 우편 깨움 대상이 아니다. 실제 알림은 아래 직속 감독 완료 편지 또는 자동 왕복의 최종 통지가 맡으며 DONE 확인 절차를 유지한다. 결과 우편의 `executionKey`·`workKey`·`replyTo` 또는 과거 실행의 `completionTaskId`로 대상을 확인한다. 저장·읽음·최종 답변과 실행 완료·검수 합격·업무 최종 완료는 구분한다.
 
-질문은 `send --expect-reply`, 최종 답장은 `send --reply-to <우편ID> --reply-final`로 연결한다. `inbox to-reply --role <자기 역할>`은 내가 답할 질문, `inbox waiting --role <자기 역할>`은 내가 답을 기다리는 질문이다. 읽음과 중간 답장은 대기를 끝내지 않는다. [공통 원장 계약](../../../docs/mail-task-ledgers.md)을 따른다.
+질문은 `mail --expect-reply`, 최종 답장은 `mail --reply-to <우편ID> --reply-final`로 연결한다. `inbox to-reply --role <자기 역할>`은 내가 답할 질문, `inbox waiting --role <자기 역할>`은 내가 답을 기다리는 질문이다. 읽음과 중간 답장은 대기를 끝내지 않는다. [공통 원장 계약](../../../docs/mail-task-ledgers.md)을 따른다.
+답장 없이 끝난 받은 질문은 `kadan inbox resolve <우편ID> --reason "<이유>"`로 닫는다
+(그 업무가 직접 소유한 질문은 `work complete`·`work cancel` 때 자동으로 닫힌다). 내가 보낸 질문을 거두는 것은 `inbox cancel <우편ID>`다.
 
-현재 실행에 관한 답변을 기다리는 질문은 `send <직속 상위> --execution <현재 카드의 전체 키> --expect-reply <질문>`으로 정확히 연결한다. 카드 없는 일반 대화까지 실행에 묶거나 여러 실행 중 하나를 추정하지 않는다. 인계 뒤 회신 주소는 `inbox read <우편ID>`의 현재 안내로 확인한다.
+현재 실행에 관한 답변을 기다리는 질문은 `mail <직속 상위> --execution <현재 카드의 전체 키> --expect-reply <질문>`으로 정확히 연결한다. 카드 없는 일반 대화까지 실행에 묶거나 여러 실행 중 하나를 추정하지 않는다. 인계 뒤 회신 주소는 `inbox read <우편ID>`의 현재 안내로 확인한다.
 
 수동 작업자·검수자의 결과 등록·완료 편지·DONE 순서는 [실행 공통 계약](card-template.md#결과-등록과-완료)을 따른다. 카드에 실제 직속 감독과 전달 방식을 적고 자동 경로에 수동 편지를 추가하지 않는다.
 
