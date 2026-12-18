@@ -356,6 +356,21 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
     loadRoles};
 }
 
+// 시작 예열: 요청을 받기 전에 요약을 한 번 읽어, 프로세스 첫 조회 비용(조회 캐시 첫 열기의 전체 대조, 카드·업무 사실 첫 구성)을
+// 첫 화면 요청이 떠안지 않게 한다. 2026-12-18 격리 실측: 새 프로세스 첫 요약이 11.9초 걸리며 그동안 404까지 11.4초 막혔다.
+// listen 전에 부른다: 예열 동안 포트가 아직 닫혀 있어 들어온 연결이 막힌 채 기다리지 않고 바로 거절된다(kadan restart 대시보드의
+// 확인은 30초 동안 0.5초마다 다시 찌른다). 실패해도 서버는 뜨고, 첫 요청에서 기존 오류 처리(503)가 그대로 돈다.
+export function prewarmDashboard(loadSummary, {log = console.error, clock = () => performance.now()} = {}) {
+  const started = clock();
+  try {
+    loadSummary();
+    return {ok: true, ms: Math.round(clock() - started)};
+  } catch (error) {
+    log(`관제 화면 예열 실패(첫 요청에서 다시 읽음): ${error.message}`);
+    return {ok: false, ms: Math.round(clock() - started), error: error.message};
+  }
+}
+
 export function cmdWall(_argv, flags) {
   if (flags.help) {
     console.log("사용법: kadan dashboard [--port 8790] [--cache-sec 초]  (모든 판: 주소 뒤에 ?all=1, 카단 판정: ?judge=1)");
@@ -385,10 +400,13 @@ export function cmdWall(_argv, flags) {
     console.error(`오류: 관제 화면 서버 시작 실패: ${error.message}`);
     process.exitCode = 1;
   });
+  const warm = prewarmDashboard(loadSummary);
+  if (warm.ok) console.log(`관제 화면 예열: ${warm.ms}ms`);
   server.listen(Number(rawPort), "127.0.0.1", () => {
     const address = server.address();
     console.log(
       `관제 화면: http://127.0.0.1:${address.port} (Ctrl+C로 종료)`
     );
   });
+  return server;
 }
