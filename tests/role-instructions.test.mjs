@@ -181,6 +181,8 @@ test('conductor 지침: 정상 발령 후 AI 반복 폴링·문맥 유입 금지
   assert.match(r.instructions,/이어가기 1회 → 실패면 교대/);
   assert.match(r.instructions,/kadan claude refresh --nudge --role <그 역할>/);
   assert.match(r.instructions,/예약을 먼저 기다린다/);
+  // 한도 교대는 그 역할 한 명 — 새 역할은 기본값부터(2026-12-18)
+  assert.match(r.instructions,/새 역할은 매번 `--fallback` 없이 기본값부터/);
   assert.doesNotMatch(f.compose({profile:'worker'}).instructions,/0\. 교대 전 확인/);
   // conductor 템플릿 전용 규칙 — 템플릿에서 문장이 빠지면 위 매칭이 실패한다
   assert.doesNotMatch(f.compose({profile:'worker'}).instructions,/대화 문맥으로 가져오지 않는다/);
