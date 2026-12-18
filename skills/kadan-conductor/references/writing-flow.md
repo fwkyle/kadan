@@ -26,7 +26,7 @@
 | 5. 최종 교정 / 5'. 재검수 | 결정 반영, 메타(제목·요약·태그) / 메타·링크 재확인 | `fix` / `review` | 3 | 3 |
 | 6. 발행 | 사용자 승인 후 게시. 카드는 관리·조율 카드(묶음 없음) | 업무 `release` | 4 | — |
 
-2~3'단계는 `kadan work auto-configure <업무> --implementation <초고 원본> --review <검수 원본> --worker … --reviewer …` → `auto-run`으로 자동 전달할 수 있다([자동 전달](../../../docs/automatic-review.md)). 3라운드 경계·PASS에서 멈춘다. 작업자와 검수자는 **다른 모델 계열**로 둔다(자기 글을 자기가 교정하지 않게, `runner-settings`의 계열 검사와 같은 원칙).
+2~3'단계는 `kadan work auto-configure <업무> --revision <최신값> --implementation <초고 원본> --review <검수 원본> --worker … --reviewer …` → `auto-run`으로 자동 전달할 수 있다([자동 전달](../../../docs/automatic-review.md)). 3라운드 경계·PASS에서 멈춘다. 작업자와 검수자는 **다른 모델 계열**로 둔다(자기 글을 자기가 교정하지 않게, `runner-settings`의 계열 검사와 같은 원칙).
 
 ## 검수 기준 (이 흐름 고유)
 

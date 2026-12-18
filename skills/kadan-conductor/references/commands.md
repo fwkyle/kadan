@@ -21,7 +21,7 @@
 | 카드를 어려움으로 올려 | `kadan card update <키> --revision N --difficulty hard\|normal --note <이유>` (다음 발령부터 반영) |
 | 카드 보내 | 중앙 배정·plan 후 `kadan dispatch <역할> --task <현재실행키> "<카드 경로와 지시>"` |
 | 반복 구현·검수 이어줘 | [자동 전달 설정](../../../docs/automatic-review.md). 명시 설정한 업무만 auto-run |
-| 수동 검수 붙여 | 원본 기준을 참조하는 검수 실행·독립 reviewer 역할 → send → 응답 종료 |
+| 수동 검수 붙여 | 원본 기준을 참조하는 검수 실행·독립 reviewer 역할 → `kadan dispatch --task` → 응답 종료 |
 | 수정 다시 시켜 | 같은 업무의 기준과 발견 원문 참조. 진행 중 실행은 추가 입력, 완료 뒤는 새 실행 ID |
 | 끝날 때까지 봐 | 완료 통지 경로 확보 후 응답 종료. `kadan wait`는 한정 진단·복구용 |
 | 창에서 직접 볼게 | `kadan attach <역할>` |
