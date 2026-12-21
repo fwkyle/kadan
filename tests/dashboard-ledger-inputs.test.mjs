@@ -8,7 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
-import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.mjs';
+import {createDatabase, writeStorageMarker, appendStream, databaseIdentity, storagePath, storageVersion}
+  from '../src/storage.mjs';
 import {incrementalCounts, incrementalInfo, readLedgerIncremental, resetIncremental}
   from '../src/ledger-incremental.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
@@ -295,7 +296,7 @@ test('[1b-1] 우편 흐름 순번 손상은 옛 경로와 같은 오류다', () 
   assert.ok(outcome(() => now(url)).error);
 });
 
-test('[1b-1] 판 2 상태표 파일은 판 3 표를 더해 다시 만들고, 옛 감시기가 판 2로 덮어도 같은 답이다(혼합 판)', () => {
+test('[1b-1] 판 2 상태표 파일은 판 3 표를 더해 다시 만들고, 옛 판 2 대시보드가 판 2로 덮어도 같은 답이다(혼합 판)', () => {
   resetSlimInputs();
   const home = makeHome();
   const {work} = fill(home);
@@ -638,4 +639,90 @@ test('[R2 775ee668-2] 예열은 stop이 참이면 다음 청크 전에 멈춘다
   const slim = await prewarmSlimInputs(home, {chunk: 1, pause: async () => { open = false; }, stop: () => !open});
   assert.deepEqual([slim.stopped, slim.chunks], [true, 1]);
   sameTree(home);
+});
+
+// ── 3라운드: 2라운드 직전 수정 회귀(exec-03c024ac O·P·T·U·V)를 상시 회귀 시험으로 ──
+const decisionOnce = () => {
+  let calls = 0;
+  return () => {
+    if (++calls === 1) throw new Error('temporary failure');
+    return [{id: 'd1', work: 'probe/work', question: 'Pick', status: 'open', at: R2, to: '@user'}];
+  };
+};
+
+test('[R3 O·P·V] 결정 읽기 실패 뒤 같은 사건 번호의 목록은 잠든 칸을 채우면서 결정도 다시 읽는다', () => {
+  resetSlimInputs();
+  const home = makeHome();
+  appendLedger(sleepy, home);
+  appendLedger(letter, home);
+  // (1) 업무 상세에서 결정 읽기 1회 실패 → 다음 목록이 잠든 질문과 결정(사용자 답 대기)을 함께 복구한다.
+  const read = probeReader(home, {readDecisions: decisionOnce()});
+  read.work(one);
+  const got = read(url);
+  assert.deepEqual([got.mine.sleepingQuestions.count, got.mine.decisions.count], [1, 1]);
+  assert.equal(got.open.items[0].waiting?.kind, 'user-answer');
+  // (2) 옛 원문 흐름 중복 우편으로 잠든 칸이 계속 null이어도 결정 재시도는 건너뛰지 않는다.
+  const dup = makeHome();
+  for (const row of [sleepy, letter, letter]) appendStream(dup, 'ledger.jsonl', row);
+  let calls = 0;
+  const again = probeReader(dup, {readDecisions: () => (++calls === 1 ? null : [])});
+  const counts = Array.from({length: 3}, () => {
+    const {decisions, sleepingQuestions} = again(url).mine;
+    return [decisions.count, sleepingQuestions.count];
+  });
+  assert.deepEqual(counts, [[null, null], [0, null], [0, null]]);
+});
+
+test('[R3 T] 같은 사건 번호에서 잠든 칸 때문에 원장 몫을 다시 만들면 stats.ledger가 1 오른다', () => {
+  resetSlimInputs();
+  const home = makeHome();
+  appendLedger(sleepy, home);
+  appendLedger(letter, home);
+  const read = probeReader(home);
+  read.work(one);
+  const before = read.info().ledger;
+  assert.equal(sleepingCount(read), 1);
+  assert.equal(read.info().ledger - before, 1);
+});
+
+test('[R3 U] 캐시 커밋 직후 같은 끝 번호로 제자리 복원해도 새 흐름을 다시 훑어 보류 업무·경보가 보인다', t => {
+  resetSlimInputs();
+  const [a, b] = [makeHome(), makeHome()];
+  const flush = home => {
+    const db = new DatabaseSync(storagePath(home));
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    db.close();
+  };
+  new WorkStore(a).create({key: 'probe/work', title: 'shared', goal: 'fixture', scope: 'local', acceptance: 'qa',
+    owner: 'qa', repoPath: a});
+  const tick = {kind: 'watch-cycle', by: 'watch', t: R2};
+  appendLedger(tick, a);
+  flush(a);
+  fs.writeFileSync(storagePath(b), fs.readFileSync(storagePath(a)));
+  const counts = read => { const x = read(url);return [x.open.count, x.paused.count, x.attention.alerts.count]; };
+  const mk = home => createDashboardTodayReader(home, {listSessions: () => [], log: () => {}});
+  const read = mk(a);
+  assert.deepEqual(counts(read), [1, 0, 0]);
+  new WorkStore(b).change('probe/work', 'update', {status: 'hold', nextAction: 'test'},
+    {revision: 1, by: 'qa', note: 'fixture'});
+  appendLedger({kind: 'alert', id: 'a', alertKind: 'warn', role: probeRole, t: R2}, b);
+  while (storageVersion(a) < storageVersion(b)) appendLedger(tick, a);
+  assert.equal(storageVersion(a), storageVersion(b));
+  flush(a);
+  flush(b);
+  const identity = databaseIdentity(a);
+  const exec = DatabaseSync.prototype.exec;
+  let injected = false;
+  const hook = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    const result = exec.call(this, sql);
+    if (this.location() === ledgerViewPath(a) && sql === 'COMMIT' && !injected) {
+      injected = true;
+      fs.writeFileSync(storagePath(a), fs.readFileSync(storagePath(b)));
+    }
+    return result;
+  });
+  const during = counts(read);
+  hook.mock.restore();
+  assert.deepEqual([injected, databaseIdentity(a)], [true, identity]);
+  assert.deepEqual([during, counts(read), counts(mk(a))], [[0, 1, 1], [0, 1, 1], [0, 1, 1]]);
 });

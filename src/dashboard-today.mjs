@@ -458,27 +458,30 @@ export function createDashboardTodayReader(home, {
       if (!part) return null;
       next = readAll(identity, rowid, part);
     } else if (rowid === base.rowid) {
+      next = base;
       if (sleepMissing(ctx, base.ledger)) {
         const part = ledgerOf(db);
         if (!part) return null;
+        stats.ledger++;
         next = {...base, ...part};
-      } else {
-        // 결정 기록을 읽지 못했던 조회 뒤에는 바뀐 것이 없어도 다시 읽어 본다.
-        next = base.decisions === null ? {...base, ...tryDecisions()} : base;
       }
+      // 결정 기록을 읽지 못했던 조회 뒤에는 바뀐 것이 없어도 다시 읽어 본다(잠든 칸을 채웠든 아니든, 03c024ac-1).
+      if (base.decisions === null) next = {...next, ...tryDecisions()};
     } else {
       // 새 사건이 가리킨 흐름 이름만 모아, 그 종류의 판독기만 부른다.
-      if (ctx.scan?.from !== base.rowid || ctx.scan.to !== rowid) {
+      // 양 끝 번호가 같아도 원본 표식이 바뀌었으면(같은 번호 제자리 복원) 다시 훑는다(03c024ac-2).
+      const mark = readEntries ? null : sourceMark(home, db);
+      if (ctx.scan?.from !== base.rowid || ctx.scan.to !== rowid || ctx.scan.mark !== mark) {
         const names = new Set();
         for (const row of db.prepare('SELECT stream FROM events WHERE rowid>?').iterate(base.rowid)) {
           stats.events++;names.add(row.stream);
         }
-        ctx.scan = {from: base.rowid, to: rowid, names};
+        ctx.scan = {from: base.rowid, to: rowid, mark, names};
       }
       const names = ctx.scan.names;
       let part = null;
       if ([...names].some(name => LEDGER_STREAMS.has(name)) || sleepMissing(ctx, base.ledger)) {
-        part = ledgerOf(db);
+        part = ledgerOf(db, mark);
         if (!part) return null;
       }
       const touched = kind => [...names].some(name => name.startsWith(`${kind}/`) && name.endsWith('/events.jsonl'));
@@ -507,7 +510,7 @@ export function createDashboardTodayReader(home, {
     if (readEntries) return storageSnapshot(home, db => step(db, arrayPart, ctx));
     let pre = null;
     for (let attempt = 0; attempt < 4; attempt++) {
-      const next = storageSnapshot(home, db => step(db, source => ledgerPart(source, pre, ctx), ctx));
+      const next = storageSnapshot(home, db => step(db, (source, mark) => ledgerPart(source, pre, ctx, mark), ctx));
       if (next) return next;
       if (attempt < 3) pre = prepare(ctx);
     }
@@ -526,10 +529,10 @@ export function createDashboardTodayReader(home, {
     if (out) return out.next;
     return storageSnapshot(home, db => step(db, () => ({ledger: transientFacts(needSleeping)}), ctx));
   }
-  function ledgerPart(db, pre, ctx) {
+  function ledgerPart(db, pre, ctx, mark = sourceMark(home, db)) {
     if (!pre) return null;
     if (pre.transient) return {ledger: transientFacts(ctx.needSleeping)};
-    return sourceMark(home, db) === pre.mark ? {ledger: pre.ledger} : null;
+    return mark === pre.mark ? {ledger: pre.ledger} : null;
   }
   function prepare(ctx) {
     try {
