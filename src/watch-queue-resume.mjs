@@ -1,3 +1,4 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 import {DONE_LINE} from './done-marker.mjs';
 
@@ -25,6 +26,7 @@ export function queuedInputBanner(screen) {
 
 // 안전 조건이 모두 맞을 때 같은 세션에 빈 Enter를 지문당 1회만 보낸다.
 // 실패·불안전은 재시도하지 않고 이유를 구분해 감독 경보를 1회 만든다.
+// 원장이 10배여도 세션별 마지막 전송을 바로 읽고, 배너가 있을 때만 그 세션의 지문을 확인한다.
 export class QueueResume {
   constructor({record, sendEnter = null, readScreen = null, probeCount = 3, probeIntervalMs = 800, sleep = ms => new Promise(r => setTimeout(r, ms))}) {
     this.record = record; this.sendEnter = sendEnter; this.readScreen = readScreen;
@@ -36,20 +38,24 @@ export class QueueResume {
     this.alerts = [];
     const handled = new Set();
     if (!this.sendEnter) return handled;
+    const handle = watchLedgerHandle(entries), queues = handle?.fold('queue');
     for (const [session, seen] of observations) {
       const banner = queuedInputBanner(seen.screen);
       const assigned = tasks.filter(t => t.role === seen.role);
       const key = `${session}:${seen.startedAt}:${seen.pid}:${assigned.map(t => t.taskId).join(',') || '-'}`;
-      const history = entries.filter(e => e.kind === 'queue-resume' && e.key === key);
-      const last = history.at(-1);
+      const history = queues ? null : entries.filter(e => e.kind === 'queue-resume' && e.key === key);
+      const last = queues ? queues.get(key)?.last : history.at(-1);
       const emit = (action, more = {}) => this.record({kind:'queue-resume', by:'watch', key, role:seen.role, session, pid:seen.pid, at:now, action, ...more});
       // 배너가 떠 있는 동안은 경보 하나다. 지문을 id에 넣으면 배너가 남은 채 화면만 바뀌어도 새 경보 + 옛 경보 해소가
       // 주기마다 나갔다(2026-10-05 실측: 40초에 경보·해소 4쌍). 배너가 실제로 사라질 때 한 번 해소된다.
       const alertOnce = reason => this.alerts.push({id:`queue-resume:${key}`, kind:'입력큐', level:'AMBER', role:seen.role, session, line:reason});
       // Enter를 보낸 뒤 배너가 사라지거나 진행으로 바뀐 적이 없으면 그 Enter는 아직 해소되지 않았다.
-      const lastSent = history.findLastIndex(e => e.action === 'sent');
-      const pendingSent = lastSent >= 0 && !history.slice(lastSent + 1).some(e => e.action === 'transition' && ['cleared', 'progress'].includes(e.transition))
-        ? history[lastSent] : null;
+      let pendingSent = queues?.get(key)?.pending;
+      if (history) {
+        const lastSent = history.findLastIndex(e => e.action === 'sent');
+        if (lastSent >= 0 && !history.slice(lastSent + 1).some(e => e.action === 'transition' &&
+            ['cleared','progress'].includes(e.transition))) pendingSent = history[lastSent];
+      }
       if (!banner) {
         // 직전 Enter 뒤 배너가 사라졌으면 관찰 전환을 별도로 남긴다. 이후 새로 뜬 배너는 새 사건이다.
         if (pendingSent) emit('transition', {fingerprint:pendingSent.fingerprint, transition:'cleared'});
@@ -62,7 +68,7 @@ export class QueueResume {
         alertOnce('Enter 전달 뒤 큐 배너 유지 — 자동 재시도하지 않음');
         continue;
       }
-      const handledFingerprint = history.findLast(e => e.fingerprint === banner.fingerprint && ['sent','not-sent','delivery-failed'].includes(e.action));
+      const handledFingerprint = (history ?? handle.kind(['queue-resume'], {key})).findLast(e => e.fingerprint === banner.fingerprint && ['sent','not-sent','delivery-failed'].includes(e.action));
       if (handledFingerprint) {
         // 같은 배너가 떠 있는 동안은 같은 id의 경보를 계속 올린다(dedup이 중복 발송을 막는다). 보내지 않은 경우만 빼면
         // 다음 주기에 경보가 사라져 '입력 큐 대기 - 해소됨'이 1분 만에 헛되이 나갔다(2026-10-05 점검 보고서 시뮬레이션 2).

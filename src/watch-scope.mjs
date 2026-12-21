@@ -1,3 +1,4 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {taskIdentity,taskConnectionError} from './task-identity.mjs';
 import {effectiveCardRole, workEntries, responsibilityTargets} from './handover-state.mjs';
 import {peerResponsibilities} from './peer-mail.mjs';
@@ -27,8 +28,9 @@ export function resultOfDispatch(card, role, sent) {
 
 // previous를 주면 이전 세대 소속이라 거른 발령을 거기 담는다(대시보드 "이전 세대 업무" 건수, owner-generation.mjs).
 // held를 주면 대기 표시라서 뺀 실행을 거기 담는다(같은 한 번의 훑기. 정지 화면 검사 전용: watch-waiting-stop.mjs).
+// 원장이 10배여도 정상 수집은 읽을 때 확인한 손상 여부와 배정 카드의 상태를 쓴다.
 function activeExecutions(cards, entries, parents, works, excludeWaiting, previous = null, held = null) {
-  if (entries.some(entry => entry?.broken)) throw new Error('감시 대상 원장 읽기 실패');
+  if (!watchLedgerHandle(entries)?.brokenChecked && entries.some(entry => entry?.broken)) throw new Error('감시 대상 원장 읽기 실패');
   const identity=taskIdentity(cards);
   const facts = watchScopeFacts(entries, cards);
   const projected = facts ? [] : workEntries(entries,identity);

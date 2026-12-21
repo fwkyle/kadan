@@ -1,3 +1,4 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {isNotificationHold} from './notification-guard.mjs';
 import {proceedHint} from './decision-proceed.mjs';
 
@@ -11,9 +12,10 @@ export const proceedNoticeKey = (decision, ap) => `${decision.id}@${ap?.startedA
 
 // 이미 안내한 키. 원장에 남은 안내 기록이 원본이라 감시기를 다시 켜도 다시 보내지 않는다.
 // 보내기 전에 시도(attempt)를 먼저 남기므로 전송 뒤 기록이 실패해도 다시 보내지 않는다. 사람 입력으로 미룬 것(held)만 시도를 거둔다.
+// 원장이 10배면 복원 때 색인에서 읽는 경보 건수에만 비례한다.
 export function proceedNoticedKeys(entries) {
   const keys = new Set();
-  for (const e of entries || []) {
+  for (const e of watchLedgerHandle(entries)?.kind(['alert']) ?? entries ?? []) {
     if (e?.kind === 'alert' && e.alertKind === PROCEED_NOTICE_KIND && Array.isArray(e.noticeKeys)) {
       for (const key of e.noticeKeys) e.held ? keys.delete(key) : keys.add(key);
     }

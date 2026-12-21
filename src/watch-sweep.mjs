@@ -14,15 +14,17 @@ import {applyWatchRoleState} from './watch-role-state.mjs';
 import {applyWatchWorkState} from './watch-work-state.mjs';
 import {userActorNames} from './actors.mjs';
 
+import {applyWatchKindState, watchKindMeta} from './watch-kind-state.mjs';
+
 const yieldLoop = () => new Promise(resolve => setImmediate(resolve));
 export const ARRAY_KEY = 'ledger-array';
 export const ROLE_STATE_KEY = 'role-state';
-export const WATCH_STATE_KEYS = ['projection-state', 'completion-state', 'mail-state', ROLE_STATE_KEY, 'work-state'];
+export const WATCH_STATE_KEYS = ['projection-state', 'completion-state', 'mail-state', ROLE_STATE_KEY, 'work-state', 'kind-index', 'watch-folds'];
 
 export function resetWatchSweep(reader, keys) {
-  if (keys.includes(ARRAY_KEY)) reader.resetIncremental();
-  if (keys.some(key => WATCH_STATE_KEYS.includes(key) && key !== ROLE_STATE_KEY)) {
-    reader.sweepAccess.states.reset();
+  if (keys.includes(ARRAY_KEY) || keys.includes('watch-folds') || keys.includes('kind-index')) reader.resetIncremental();
+  if (keys.some(key => WATCH_STATE_KEYS.includes(key) && key !== ROLE_STATE_KEY && key !== 'watch-folds')) {
+    reader.sweepAccess.states.reset(keys);
   } else if (keys.includes(ROLE_STATE_KEY)) reader.sweepAccess.roleState.reset();
 }
 
@@ -86,7 +88,9 @@ export function openWatchStateSnapshot(home, file, readCards) {
   } catch (error) { close();throw error; }
 }
 
+// 원장이 10배가 되면 전체 대조의 종류 색인 재생량도 증가한다. 가벼운 대조는 행 수만 읽는다.
 const stateGroups = [
+  {key:'kind-index', tables:['watch_kind_rows'], meta:'watch_kind_meta', fields:['version','count','position']},
   {key: 'projection-state', tables: ["views WHERE domain='watch'"],
     meta: 'watch_mail_projection', fields: ['version', 'signature', 'position', 'count']},
   {key: 'completion-state', tables: ['watch_mail_completions'],
@@ -153,6 +157,7 @@ export async function replayWatchStates(snapshot, chunkRows, yieldNow) {
       position = rows.at(-1)?.position ?? snapshot.info.position;
       const info = {...snapshot.info, position};
       // 모든 reducer는 새 DB의 원본 기반 views만 읽는다. 운영의 projected.store는 넘기지 않는다.
+      applyWatchKindState(db, snapshot.source, info);
       const projected = mailboxView(home, db, info, snapshot.source, 'watch', snapshot.cards,
         undefined, snapshot.actors.names);
       applyWatchRoleState(home, projected.store, projected.info, snapshot.cards);
@@ -253,7 +258,10 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
     const snapshot = access.states.open();
     if (!snapshot) return {status: 'match', diffs: [], note: '감시 투영 상태 없음'};
     try {
-      if (!snapshot.actors) return {status: 'moved', position: snapshot.info.position};
+      const kind = watchKindMeta(snapshot.db);
+      if (!snapshot.actors || (kind && (kind.generation !== snapshot.info.generation ||
+          kind.position !== snapshot.info.position))) return {status:'moved', position:snapshot.info.position};
+      const folds = access.foldDiffs?.(snapshot) ?? [];
       const live = await stateDigests(snapshot.db, chunkRows, pause);
       const replayed = await replayWatchStates(snapshot, chunkRows, pause);
       if (!snapshot.current()) return {status: 'moved', position: snapshot.info.position};
@@ -261,6 +269,7 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
         .map(({key}) => ({key, fingerprint: createHash('sha256')
           .update(`${live[key].digest}|${replayed[key].digest}`).digest('hex').slice(0, 12),
         detail: `저장 상태 ${live[key].count}행 / 원본 독립 재생 ${replayed[key].count}행`}));
+      diffs.push(...folds);
       return {status: diffs.length ? 'diff' : 'match', diffs, statePosition: snapshot.info.position,
         stateDigests: {live, replayed}, roleStateDigest: live[ROLE_STATE_KEY].digest,
         roleStateReplayDigest: replayed[ROLE_STATE_KEY].digest};
@@ -291,6 +300,8 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
       const open = access.openCards?.();
       if (open) items.push({name: '열린 카드 수 대 카드 끝 사건 상태 수', incremental: open.incremental, sql: open.sql});
       // 상태 행 유실을 잡는 저렴한 수 대조: 기록된 계수 대 실제 행 수(규칙을 다시 쓰지 않는다).
+      const kinds = access.kindCounts?.();
+      if (kinds) items.push({name:'종류 색인 행 수 대 기록', incremental:kinds.meta, sql:kinds.rows});
       const counts = access.roleState?.counts();
       if (counts) {
         items.push({name: '역할 상태표 세션 수 대 기록', incremental: counts.metaSessions, sql: counts.sessions});

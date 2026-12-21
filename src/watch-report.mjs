@@ -1,3 +1,5 @@
+import {lastStart} from './lifecycle-tail.mjs';
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 import { isNotificationHold } from './notification-guard.mjs';
 import {taskIdentity} from './task-identity.mjs';
 // 감시AI가 호출하는 보고 경계. 판단은 AI, 저장·중복 방지·상신은 이 명령의 책임이다.
@@ -24,11 +26,12 @@ export const normalWatchVerdict = verdict => ['진행중','입력대기','실행
 const normal = normalWatchVerdict;
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+// 원장이 10배여도 정상 수집에서는 세션의 마지막 시작과 현재 감시 대상만 본다.
 export function watchResponsibility(role, cards, entries, parents, source='stall', works=[]) {
   const session = `kadan-${role}`;
   const scope = source === 'supervisor-health' ? buildSupervisorScope(cards,entries,parents,works) : buildWatchScope(cards, entries, parents,works);
   if (!scope.sessions.has(session)) return null;
-  const start = entries.findLast(e => e.kind === 'start' && e.session === session);
+  const start = lastStart(entries, session);
   if (!start) return null;
   // 정렬 언어를 'en-US'로 못박는다. 기본 언어는 실행 환경(LANG)마다 달라, 요청을 만든 감시기와 보고를 받는 watch-report가
   // 같은 원장에서 다른 지문을 내 매번 responsibility-changed로 버려졌다(2026-12-10 실측). en-US는 감시기가 쓰던 순서 그대로다.
@@ -109,7 +112,7 @@ export class WatchReports {
   }
   entries() {
     const entries=this.readEntries();
-    if (entries.some(e=>e.broken)) throw new Error('감시 보고 원장 읽기 실패');
+    if (!watchLedgerHandle(entries)?.brokenChecked && entries.some(e=>e.broken)) throw new Error('감시 보고 원장 읽기 실패');
     return entries;
   }
   locked(fn) {

@@ -1,3 +1,5 @@
+import {watchLedgerFold} from './watch-ledger-handle.mjs';
+import {lastLifecycleOfRole} from './lifecycle-tail.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 import {isUserActor,DISCORD_BY} from './actors.mjs';
 import {taskIdentity} from './task-identity.mjs';
@@ -46,7 +48,10 @@ const failureCode = error => /^[A-Z][A-Z0-9_]*$/.test(String(error?.code ?? ''))
 
 // 새 규칙 우편의 알림 기록: 우편·수신자별로 단계(initial=한 번도 못 넣음, followup=넣은 뒤 5분)의 마지막 사건을 본다.
 // result 없이 reserved만 있으면(재시작 전에 죽음) 예약으로 보지 않고 다시 시도한다. held는 not-sent와 같다.
+// 원장이 10배여도 수집한 우편별 마지막 알림 상태를 바로 찾는다.
 function reminderHistory(entries) {
+  const folded = watchLedgerFold(entries, 'reminders');
+  if (folded) return {get:key => folded.get(key)?.stages};
   const history = new Map();
   for (const e of entries) {
     if (e.kind !== 'watch-mail-reminder' || !e.mailId || !e.role) continue;
@@ -73,7 +78,8 @@ function simplifiedStage(stages, delivered, now, graceMs) {
 function eligibleLetters(entries, cards, works, now, graceMs, parents, letters = mailboxLetters(entries)) {
   const identity = taskIdentity(cards);
   const history = reminderHistory(entries);
-  const firstSent = firstReminderSent(entries);
+  const folded = watchLedgerFold(entries, 'reminders');
+  const firstSent = folded ? {get:key => folded.get(key)?.first} : firstReminderSent(entries);
   const out = [];
   for (const mail of letters) {
     // 발령 우편(taskId, 질문 아님)은 읽음 확인 안내가 없으니 재알림하지 않는다 — 미착수는 시작보고누락 경보가 잡는다(2026-10-05).
@@ -125,8 +131,7 @@ function eligibleLetters(entries, cards, works, now, graceMs, parents, letters =
 
 function currentPid(role, entries, live) {
   const session = `kadan-${role}`;
-  const event = entries.findLast(e => ['start','stop'].includes(e.kind)
-    && (e.session === session || e.role === role));
+  const event = lastLifecycleOfRole(entries, session, role);
   if (event?.kind !== 'start') return null;
   const expected = event.panePid ?? event.rottiePid;
   const seen = live.find(e => e.session === session && e.alive !== false);
@@ -154,7 +159,13 @@ export class MailWatch {
 
   tick({entries, cards, works, now, floor, readEntries, readCards, readWorks, signal, parents}) {
     this.failed = false;
-    for (const e of entries) if (e.kind === 'watch-mail-reminder' && e.mailId && e.role && e.stage !== 'escalate') {
+    const folded = watchLedgerFold(entries, 'reminders');
+    if (folded) {
+      for (const [key, state] of folded) {
+        if (state.reserved === true) this.reserved.add(key);
+        if (state.reserved === false) this.reserved.delete(key);
+      }
+    } else for (const e of entries) if (e.kind === 'watch-mail-reminder' && e.mailId && e.role && e.stage !== 'escalate') {
       if (e.action === 'result' && e.held === true) this.reserved.delete(reminderKey(e.mailId, e.role));
       else this.reserved.add(reminderKey(e.mailId, e.role));
     }

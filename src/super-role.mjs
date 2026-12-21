@@ -2,11 +2,25 @@
 // 레포 슈퍼감독을 놓친다. 시작할 때 기록한 프로필(roleProfile)을 기준으로 삼고, 프로필 기록이 하나도 없는
 // 옛 역할만 예전 기준(상위가 @user)으로 본다. "최상위인가"(위치)를 묻는 곳은 이 함수를 쓰지 않는다.
 import { readRecoveryLedger } from './ledger.mjs';
+import {watchLedgerFold} from './watch-ledger-handle.mjs';
 
 const roleOf = e => e.role ?? String(e.session ?? '').replace(/^kadan-/, '');
 
 // 역할별로 roleProfile을 기록한 가장 최근 start의 프로필. 프로필 기록이 있는 start가 없는 역할은 맵에 없다.
+// 감시 수집 손잡이가 붙은 배열이면 접힌 표를 그대로 돌려준다(읽기 전용으로 쓴다). 없으면 예전처럼 start를 훑는다.
+// 이 데이터가 10배면? 손잡이 길은 역할 수 크기의 표를 한 번 읽을 뿐이다. 배열 길은 start 전체를 훑는다.
+export const profilesFold = {
+  name: 'profiles', view: 'both', kinds: ['start'],
+  init: () => new Map(),
+  clone: state => new Map(state),
+  apply(state, e) {
+    if (typeof e.roleProfile === 'string' && e.roleProfile) state.set(roleOf(e), e.roleProfile);
+  },
+  dump: state => [...state].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+};
 export function superProfiles(entries) {
+  const fold = watchLedgerFold(entries, 'profiles');
+  if (fold) return fold;
   const profiles = new Map();
   for (const e of entries ?? []) {
     if (e?.kind !== 'start' || typeof e.roleProfile !== 'string' || !e.roleProfile) continue;

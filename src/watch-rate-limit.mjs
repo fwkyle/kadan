@@ -1,3 +1,4 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 
 export const RETRY_DELAYS = [60_000, 120_000, 180_000];
@@ -36,6 +37,7 @@ export function terminal429(screen, now) {
   return {blocked: hardLimit.test(error), afterMs: Math.max(0, afterMs), fingerprint};
 }
 
+// 원장이 10배여도 현재 재개 키·역할별 마지막 성공과 입력 시각으로 판정한다.
 export class RateLimitRetry {
   constructor({record, resume, onSchedule}) { this.record = record; this.resume = resume; this.onSchedule = onSchedule; }
 
@@ -43,7 +45,10 @@ export class RateLimitRetry {
     const suppressed = new Set();
     this.alerts = [];
     if (!this.resume) return suppressed;
-    const latest = new Map(entries.filter(e=>e.kind==='rate-limit-retry').map(e=>[e.key,e]));
+    const handle = watchLedgerHandle(entries);
+    const retries = handle?.fold('retry'), successes = handle?.fold('success');
+    const latest = retries ? Array.from(retries.values(), row => row.last)
+      : new Map(entries.filter(e=>e.kind==='rate-limit-retry').map(e=>[e.key,e]));
     for(const last of latest.values()) {
       if(last.action==='scheduled' && (!observations.has(last.session) || !tasks.some(t=>t.role===last.role&&t.taskId===last.taskId)))
         this.record({...last, action:'cancelled', at:now, reason:'no-active-owner'});
@@ -51,11 +56,12 @@ export class RateLimitRetry {
     for (const [session, seen] of observations) {
       const assigned = tasks.filter(task => task.role === seen.role);
       if (!seen.alive || !seen.pid || String(seen.pid) !== String(seen.expectedPid)) continue;
-      const success = entries.findLast(e=>e.kind==='done'&&e.role===seen.role&&e.result==='ok');
+      const success = successes ? successes.get(seen.role)
+        : entries.findLast(e=>e.kind==='done'&&e.role===seen.role&&e.result==='ok');
       const key = `${session}:${seen.startedAt}:${seen.pid}:${success?.t ?? 'no-success'}`;
-      const history = entries.filter(e => e.kind === 'rate-limit-retry' && e.key === key);
-      const last = history.at(-1);
-      const used = history.filter(e => e.action === 'attempt').length;
+      const history = retries ? [] : entries.filter(e => e.kind === 'rate-limit-retry' && e.key === key);
+      const last = retries ? retries.get(key)?.last : history.at(-1);
+      const used = retries ? retries.get(key)?.used ?? 0 : history.filter(e => e.action === 'attempt').length;
       const error = terminal429(seen.screen, now);
       const emit = (action, more = {}) => this.record({kind:'rate-limit-retry', by:'watch', key, role:seen.role,
         session, pid:seen.pid, at:now, action, ...more});
@@ -69,7 +75,8 @@ export class RateLimitRetry {
       }
       const taskId = assigned[0].taskId;
       if (pending) {
-        const newInput = entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > last.at);
+        const newInput = handle?.view === 'projected' ? handle.facts.inputs.get(seen.role) > last.at
+          : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > last.at);
         if (last.taskId !== taskId || error.fingerprint !== last.fingerprint || newInput) {
           emit('cancelled', {reason:'input-changed'}); continue;
         }

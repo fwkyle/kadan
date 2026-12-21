@@ -24,12 +24,13 @@ const slimEntry = entry => {
 };
 
 // 원문 행 [after, upTo]를 감시 배열 규칙(종류 제외·필드 슬림)으로 읽는다. 증분 읽기와 정기 대조가 같은 규칙을 쓴다.
+// 원장이 10배면 최초 위치 배열도 10배다. 이어 읽기는 새 위치에서 시작한다.
 export function readWatchRows(store, projector, after, upTo, limit = 256) {
   const query = store.prepare(`SELECT v.position,r.stream,r.seq FROM views v
     JOIN source_rows r USING(position) WHERE v.domain='' AND v.position>? AND v.position<=?
     ORDER BY v.position LIMIT ?`);
   const rows = query.all(after, upTo, limit);
-  const entries = [];
+  const entries = [], positions = [];
   let skipped = 0;
   if (rows.length) {
     const values = sourceViewValues(store.source, rows);
@@ -37,10 +38,10 @@ export function readWatchRows(store, projector, after, upTo, limit = 256) {
       const entry = (row.stream === 'ledger.jsonl' ? projector.legacy([values[index]])
         : projector.rows([values[index]]))[0];
       if (entry == null || entry.broken) throw new Error('원장 손상: 감시 사건 조회 불가');
-      entries.push(slimEntry(entry));
+      entries.push(slimEntry(entry));positions.push(row.position);
     }
   }
-  return {entries, skipped, rows: rows.length, last: rows.length ? rows.at(-1).position : after};
+  return {entries, positions, skipped, rows: rows.length, last: rows.length ? rows.at(-1).position : after};
 }
 
 export function createWatchLedgerView(metrics = null) {
@@ -56,25 +57,29 @@ export function createWatchLedgerView(metrics = null) {
       state ? state.generation !== info.generation ? 'generation' : 'retreat'
         : resetPending ? 'reset' : 'initial') : null;
     try {
-      const added = [];
+      // positions[i] = entries[i]의 조회 위치. 종류 색인(위치)을 이 배열의 사건 객체로 잇는 데만 쓴다(사건당 숫자 1개).
+      const added = [], addedPositions = [];
       let position = previous?.position ?? 0, skipped = previous?.skipped ?? 0;
       if (store) {
         while (true) {
           const chunk = readWatchRows(store, projector, position, info.position);
           if (!chunk.rows) break;
-          added.push(...chunk.entries);skipped += chunk.skipped;position = chunk.last;
+          added.push(...chunk.entries);addedPositions.push(...chunk.positions);skipped += chunk.skipped;position = chunk.last;
         }
       }
       const entries = previous && !added.length ? previous.entries : (previous?.entries ?? []).concat(added);
+      const positions = previous && !added.length ? previous.positions
+        : (previous?.positions ?? []).concat(addedPositions);
       if (entries.length + skipped !== total) throw new Error('감시 사건 조회 개수 불일치');
       // 바깥 commit이 실패해도 이 배열은 검증된 원본 prefix다. 다음 조회의 세대/끝 위치를 다시 확인한다.
-      state = {generation:info.generation, position:info.position, entries, skipped};
+      state = {generation:info.generation, position:info.position, entries, positions, skipped};
       resetPending = false;
       return entries;
     } finally { finishReplay?.(); }
   };
   // 정기 대조용: 지금 들고 있는 증분 상태(불변 배열)와, 처음부터 다시 만들기 위한 초기화.
-  view.peek = () => state && {generation:state.generation, position:state.position, entries:state.entries, skipped:state.skipped};
+  view.peek = () => state && {generation:state.generation, position:state.position, entries:state.entries, positions:state.positions,
+    skipped:state.skipped};
   // reset 원인은 여기서 보관하고, 실제 다음 전체 읽기를 시작할 때 한 번 센다.
   view.reset = () => { state = null; resetPending = true; };
   view.projector = projector;

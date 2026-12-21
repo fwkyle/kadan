@@ -1,6 +1,7 @@
 import {taskIdentity,taskConnectionError} from './task-identity.mjs';
 import {isUserActor} from './actors.mjs';
 import {workFactsOf} from './work-list-facts.mjs';
+import {watchLedgerFold} from './watch-ledger-handle.mjs';
 // 원장 원문은 보존하고 카드 책임을 계산할 때만 확정된 인계를 반영한다.
 export function workEntries(entries, cards = null) {
   const identity = Array.isArray(cards) ? taskIdentity(cards) : cards;
@@ -41,8 +42,19 @@ export function openTaskIds(entries, role, cards = null) {
 // 길이가 달라지면 다시 만든다(같은 배열에 사건이 덧붙은 경우).
 const transferredCache = new WeakMap();
 const isTransferred = e => e?.kind === 'handover' && e.phase === 'transferred';
+// 감시 수집 손잡이가 붙은 배열이면 접어 둔 확정 인계 목록을 쓴다(새 사건 주기마다 전체를 거르지 않는다).
+// 이 데이터가 10배면? 목록은 확정 인계 건수만큼이고, 새 확정 인계가 있을 때만 한 칸 늘어난다.
+export const transfersFold = {
+  name: 'transfers', view: 'both', kinds: ['handover'],
+  init: () => ({list: []}),
+  clone: state => ({list: state.list.slice()}),
+  apply(state, entry) { if (isTransferred(entry)) state.list.push(entry); },
+  dump: state => state.list,
+};
 function transferredHandovers(entries) {
   if (!Array.isArray(entries)) return [...entries].filter(isTransferred);
+  const fold = watchLedgerFold(entries, 'transfers');
+  if (fold) return fold.list;
   const hit = transferredCache.get(entries);
   if (hit && hit.length === entries.length) return hit.transferred;
   const transferred = entries.filter(isTransferred);
