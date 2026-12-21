@@ -44,9 +44,10 @@ export function saveMailBody(digestValue, message, home = ledgerHome()) {
   if (!digestValue || typeof message !== "string") return null;
   assertTestHome(home);
   const dir = mailDir(home);
-  fs.mkdirSync(dir, { recursive: true });
+  // 새로 만드는 폴더 0700·파일 0600(다른 계정 읽기 차단). 이미 있는 것의 권한은 바꾸지 않는다.
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `${digestValue}.txt`);
-  fs.writeFileSync(file, message);
+  fs.writeFileSync(file, message, { mode: 0o600 });
   return file;
 }
 
