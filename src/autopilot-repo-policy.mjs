@@ -100,11 +100,12 @@ export function readPolicy(home) {
   }
 }
 
-// 등록 검사가 없는 저장소는 requiredChecks 칸을 쓰지 않는다: 이 저장소를 바꿀 때 다른 저장소 항목의 모양까지 바뀌지 않게 모든 항목에 적용한다.
-const toDisk = repos => Object.fromEntries(Object.entries(repos).map(([key, {requiredChecks, ...rest}]) =>
-  [key, requiredChecks ? {...rest, requiredChecks} : rest]));
+// 값이 없는 칸은 파일에 쓰지 않는다: 한 저장소를 바꿀 때 다른 저장소 항목에 `null` 칸이 생기지 않게 모든 항목에 적용한다.
+const toDisk = repos => Object.fromEntries(Object.entries(repos).map(([key, e]) =>
+  [key, Object.fromEntries(Object.entries(e).filter(([name, v]) => !(CLEAR_FIELDS.includes(name) && v == null)))]));
 
-// 쓰기는 한 곳이다: 잠금 → 읽기 → mutate(current) → 임시 파일 + rename. mutate가 {repos, event, result}를 돌려준다.
+// 쓰기는 한 곳이다: 잠금 → 읽기 → mutate(current) → 임시 파일 → 원장 기록 → rename. mutate가 {repos, event, result}를 돌려준다.
+// 원장에 먼저 적는다: 기록이 실패하면 정책도 바뀌지 않는다(원장에 없는 완화된 설정으로 관문이 통과하지 않게).
 function updatePolicy(home, mutate, {record}) {
   fs.mkdirSync(home, {recursive: true, mode: 0o700});
   const lock = path.join(home, '.autopilot-repo-policy-lock');
@@ -117,9 +118,16 @@ function updatePolicy(home, mutate, {record}) {
     }
     const next = mutate(current);
     const file = policyPath(home), tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({version: 2, repos: toDisk(next.repos), legacy: current.legacy, ...(current.rawCards !== undefined ? {cards: current.rawCards} : {})}, null, 2) + '\n', {mode: 0o600});
-    fs.renameSync(tmp, file);
-    record?.(next.event);
+    const cards = current.rawCards !== undefined ? {cards: current.rawCards} : {};
+    const text = JSON.stringify({version: 2, repos: toDisk(next.repos), legacy: current.legacy, ...cards}, null, 2) + '\n';
+    try {
+      fs.writeFileSync(tmp, text, {mode: 0o600});
+      record?.(next.event);
+      fs.renameSync(tmp, file);
+    } catch (error) {
+      try { fs.unlinkSync(tmp); } catch { /* 못 지워도 원래 오류를 알린다. 정책 파일은 그대로다 */ }
+      throw error;
+    }
     return next.result;
   } finally {
     // 이름을 바꾸는 순간 풀린다. 남은 빈 폴더는 지우고, 못 지워도 해제는 성공이다.
@@ -146,7 +154,7 @@ export function setRepoPolicy(home, {repo, deployBranch, nightMerge, requiredChe
     throw new AutopilotRepoPolicyError(`requiredChecks는 검사 이름 1~${count}개여야 합니다(이름마다 1~${length}자, 앞뒤 공백·제어 문자·중복 없음)`);
   }
   if (set(clear) && !CLEAR_FIELDS.includes(clear)) throw new AutopilotRepoPolicyError(`지울 칸은 ${CLEAR_FIELDS.join('|')} 중 하나여야 합니다: ${clear}`);
-  if (!set(deployBranch) && !set(nightMerge) && !setChecks && !set(clear)) throw new AutopilotRepoPolicyError('바꿀 칸이 없습니다: --deploy-branch, --night-merge, --required-checks, --clear 중 하나가 필요합니다');
+  if (!set(deployBranch) && !set(nightMerge) && !setChecks && !set(clear)) throw new AutopilotRepoPolicyError('바꿀 칸이 없습니다: --deploy-branch, --auto-merge, --required-checks, --clear 중 하나가 필요합니다');
   const given = {deployBranch: set(deployBranch), nightMerge: set(nightMerge), requiredChecks: setChecks};
   if (set(clear) && given[clear]) throw new AutopilotRepoPolicyError(`같은 칸을 바꾸면서 지울 수 없습니다: ${clear}`);
   return updatePolicy(home, current => {
@@ -157,7 +165,7 @@ export function setRepoPolicy(home, {repo, deployBranch, nightMerge, requiredChe
     if (set(clear)) after[clear] = null;
     const at = now(), repos = {...current.repos};
     if (after.deployBranch === null && after.nightMerge === null && after.requiredChecks === null) delete repos[key];
-    else repos[key] = {...(after.deployBranch !== null ? {deployBranch: after.deployBranch} : {}), ...(after.nightMerge !== null ? {nightMerge: after.nightMerge} : {}), requiredChecks: after.requiredChecks, at, by};
+    else repos[key] = {...after, at, by};
     return {repos, result: {repo: key, ...after, at, by, before},
       event: {kind: 'autopilot-repo-policy', repo: key, before, after, by, ...(quote ? {quote, viaChat: true} : {}), t: at}};
   }, {record});

@@ -483,6 +483,24 @@ test('등록 검사 3. 다른 커밋·잘린 목록·겹친 id·입력 없음은
   assert.ok(r.reasons.some(x => /PR head에 묶을 수 없음/.test(x)), r.reasons.join(' | '));
 });
 
+test('등록 검사 3-1. 형식이 틀린 head_sha·status·conclusion 원문은 거절 이유·출력·관문 기록에 옮기지 않는다', () => {
+  const f = registered(['test'], {autopilot: {}});
+  const marker = '/mock/path/fixture-marker';
+  for (const [over, why] of [
+    [{head_sha: marker}, /head_sha가 PR head와 다름\(1개\)/],
+    [{status: marker}, /test=\?\/success/],
+    [{conclusion: marker}, /test=completed\/\?/],
+    [{conclusion: 'x'.repeat(33)}, /test=completed\/\?/],
+    [{status: 'in_progress', conclusion: null}, /test=in_progress\/null/]]) {
+    const raw = f.input({requiredChecks: [], checkRuns: [page([run('test', over)])]});
+    const {result, text} = mergeGateCommand(['repo/w'], {}, {home: f.home, by: '슈퍼', stdin: () => raw, deps: {origin: () => GH}});
+    assert.equal(result.verdict, 'reject');
+    assert.ok(result.reasons.some(x => why.test(x)), result.reasons.join(' | '));
+    for (const shown of [text, JSON.stringify(result), JSON.stringify(f.notes())]) assert.ok(!shown.includes('fixture-marker') && !shown.includes('x'.repeat(33)), shown);
+  }
+  assert.equal(f.notes().length, 5);
+});
+
 test('등록 검사 4. checkRuns 모양이 틀리면 사용 오류(종료 코드 2)다', () => {
   const f = registered();
   const without = key => { const r = run('test'); delete r[key]; return [page([r])]; };

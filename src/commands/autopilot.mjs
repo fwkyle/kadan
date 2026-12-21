@@ -22,6 +22,7 @@ export const MAX_TEXT = 4000;
 const AUTO_MERGE_FLAG = 'auto-merge';
 const AUTO_MERGE_FLAG_LEGACY = 'night-merge';
 const CHECKS_FLAG = 'required-checks';
+const REPO_FLAGS = new Set(['help', 'deploy-branch', AUTO_MERGE_FLAG, AUTO_MERGE_FLAG_LEGACY, CHECKS_FLAG, 'clear', 'quote']);
 const ON_FLAGS = new Set(['help', 'until', 'for', 'quote', 'level', 'allow', 'wingman', 'decide-after', 'discord-message']);
 const USAGE = 'kadan autopilot on "<문구>" [--until HH:MM | --for 8h (둘 다 없으면 끝 시각 없음: off로 끌 때까지)] [--quote "<kyle 원문>"] [--level cruise [--allow <소유자/이름>]… | --level autopilot [--allow <소유자/이름>]… [--wingman <슈퍼감독>|없음] | --level full [--allow …] [--wingman …] [--decide-after 2h(기본 2h, 30m~24h)]] [--discord-message <글 id>] | off [--reason 이유] | status | deliver [<슈퍼감독>] (켜진 뒤 못 받은 슈퍼감독에게 켜짐 우편 한 번) | repo [<소유자/이름> --deploy-branch <브랜치|없음> --' + AUTO_MERGE_FLAG + ' 허용|금지 (옛 이름 --' + AUTO_MERGE_FLAG_LEGACY + '도 받음) --' + CHECKS_FLAG + ' <검사 이름>… | --clear deployBranch|nightMerge|requiredChecks] [--quote "<kyle 원문>" (역할 세션이 쓸 때)] | repo list | repo show <소유자/이름> | wingman [<슈퍼감독> | --clear] | picks --todo <절대경로>… [--json] | summary [--json] | note <decision|hold|gate|merge|start> "<한 줄>" [--work 키] [--pr 저장소#번호] [--sha …] [--reason …] [--hold-kind decision|gate|deploy-repo] [--verdict pass|reject]';
 
@@ -139,12 +140,13 @@ function repoCommand(args, flags, {home, by, deps}) {
   if (flags[AUTO_MERGE_FLAG] !== undefined && flags[AUTO_MERGE_FLAG_LEGACY] !== undefined) {
     reject(`--${AUTO_MERGE_FLAG}와 옛 이름 --${AUTO_MERGE_FLAG_LEGACY}는 같은 뜻이라 함께 줄 수 없습니다. 하나만 쓰세요.`);
   }
-  // 공통 해석기는 `--이름=값`을 `이름=값`이라는 다른 키로 만들어 위 검사를 지나친다. 등호 문법은 지원하지 않으므로 이 이름들의 등호 형태는 쓰기 전에 거절한다.
-  const equalsKey = Object.keys(flags).find(key => [AUTO_MERGE_FLAG, AUTO_MERGE_FLAG_LEGACY, CHECKS_FLAG].some(name => key.startsWith(`${name}=`)));
-  if (equalsKey !== undefined) {
-    const flag = equalsKey.split('=')[0];
-    reject(`--${flag}=값 형태는 받지 않습니다. 띄어 쓰세요(${flag === CHECKS_FLAG ? `--${CHECKS_FLAG} <검사 이름>` : `--${AUTO_MERGE_FLAG} 허용|금지`}).`);
+  // 모르는 옵션(오타)은 무시하지 않고 쓰기 전에 거절한다. 공통 해석기는 `--이름=값`을 `이름=값`이라는 키로 만들므로 등호 문법도 모두 여기서 걸린다.
+  const unknown = Object.keys(flags).find(key => !REPO_FLAGS.has(key));
+  if (unknown?.includes('=')) {
+    const flag = unknown.split('=')[0];
+    reject(`--${flag}=값 형태는 받지 않습니다. 띄어 쓰세요(--${flag} <값>).`);
   }
+  if (unknown !== undefined) reject(`autopilot repo가 모르는 옵션: --${unknown}.`);
   if (value !== undefined) throw new Error(`예전 merge|hold 쓰기는 없어졌습니다. ${usage}`);
   const autoMergeKey = flags[AUTO_MERGE_FLAG] !== undefined ? AUTO_MERGE_FLAG : AUTO_MERGE_FLAG_LEGACY;
   const [deployBranch, nightMerge, clear] = [flagText(flags['deploy-branch']), flagText(flags[autoMergeKey]), flagText(flags.clear)];

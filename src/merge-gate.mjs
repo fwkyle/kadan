@@ -86,6 +86,9 @@ function parseCheckRuns(value) {
   return {totals: pages.map(p => p.total_count), runs};
 }
 
+// 출력·원장에 싣는 상태 값: 짧은 낱말만 그대로 보이고, 그 밖의 글(경로 등)은 옮기지 않는다.
+const safeWord = v => (v === null || /^[A-Za-z0-9_-]{1,32}$/.test(v) ? String(v) : '?');
+
 // 등록 검사 판정: 브랜치 보호가 없는 저장소에서 kyle이 등록한 검사 이름이 모두 PR head 커밋에서 통과했는지 본다. 반환: 거절 이유 목록(비면 통과).
 // 다른 커밋의 결과나 일부만 받은 목록으로 통과하지 않게, 목록 전체가 온전하고 모든 항목의 head_sha가 head와 글자 그대로 같을 때만 이름을 본다.
 function registeredCheckProblems(names, checkRuns, head) {
@@ -96,8 +99,8 @@ function registeredCheckProblems(names, checkRuns, head) {
   if (new Set(totals).size > 1) problems.push(`checkRuns 페이지끼리 total_count가 다름(${[...new Set(totals)].join(', ')}) — 다시 받으세요`);
   else if (runs.length !== totals[0]) problems.push(`checkRuns 개수가 맞지 않음(받은 ${runs.length}개, total_count ${totals[0]}개) — 모든 페이지를 다시 받으세요`);
   if (new Set(runs.map(r => r.id)).size !== runs.length) problems.push('checkRuns에 같은 id가 겹침 — 다시 받으세요');
-  const other = runs.filter(r => r.head_sha !== head);
-  if (other.length) problems.push(`checkRuns의 head_sha가 PR head와 다름(${other.length}개, 예: ${JSON.stringify(other[0].head_sha)})`);
+  const other = runs.filter(r => r.head_sha !== head).length;
+  if (other) problems.push(`checkRuns의 head_sha가 PR head와 다름(${other}개)`);
   if (problems.length) return problems;
   const byName = names.map(name => [name, runs.filter(r => r.name === name)]);
   const missing = byName.filter(([, matched]) => !matched.length).map(([name]) => name);
@@ -105,7 +108,7 @@ function registeredCheckProblems(names, checkRuns, head) {
   const failed = byName.flatMap(([, matched]) => matched).filter(r => r.status !== 'completed' || r.conclusion !== 'success');
   if (missing.length) problems.push(`등록 검사 ${missing.length}건이 PR head에 없음: ${missing.slice(0, 5).join(', ')}`);
   if (failed.length) {
-    const shown = failed.slice(0, 5).map(r => `${r.name}=${r.status}/${r.conclusion}`).join(', ');
+    const shown = failed.slice(0, 5).map(r => `${r.name}=${safeWord(r.status)}/${safeWord(r.conclusion)}`).join(', ');
     problems.push(`통과하지 않은 등록 검사 ${failed.length}건: ${shown}`);
   }
   return problems;

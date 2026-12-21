@@ -88,7 +88,7 @@ test('설정 쓰기: 칸 일부만 바꾸고, --clear로 칸을 지우고, 원�
   set(home, 'acme/site', {clear: 'deployBranch'});
   assert.deepEqual(readPolicy(home).repos, {}); // 두 칸 다 비면 줄이 사라진다
   assert.equal((fs.statSync(policyPath(home)).mode & 0o777), 0o600);
-  assert.throws(() => set(home, 'acme/site', {}), /바꿀 칸이 없습니다/);
+  assert.throws(() => set(home, 'acme/site', {}), /바꿀 칸이 없습니다: --deploy-branch, --auto-merge, --required-checks, --clear/);
   assert.throws(() => set(home, 'acme/site', {deployBranch: 'main (설명)'}), /deployBranch는/);
   assert.throws(() => set(home, 'acme/site', {nightMerge: 'merge'}), /허용\|금지/);
   assert.throws(() => set(home, 'acme/site', {clear: 'at'}), /지울 칸/);
@@ -906,6 +906,45 @@ test('등록 검사 2. 등록하지 않은 저장소 항목에는 requiredChecks
   set(home, 'acme/checked', {requiredChecks: ['test']});
   set(home, 'acme/checked', {clear: 'requiredChecks'});
   assert.equal(JSON.stringify(diskOf(home)['acme/plain']), before);
+  // 칸 하나만 정한 저장소도 다른 저장소를 바꿀 때 null 칸이 생기지 않는다(세 칸 모두).
+  const single = {'acme/branch': {deployBranch: 'main'}, 'acme/merge': {nightMerge: '금지'}, 'acme/checks': {requiredChecks: ['test']}};
+  for (const [repo, fields] of Object.entries(single)) set(home, repo, {...fields, now: at});
+  set(home, 'acme/last', {requiredChecks: ['ci']});
+  for (const [repo, fields] of Object.entries(single)) assert.deepEqual(diskOf(home)[repo], {...fields, at: 't1', by: '사람'}, repo);
+});
+
+test('원장 기록이 실패하면 정책 파일도 그대로다(처음 저장·바꾸기·지우기), 임시 파일·잠금이 남지 않고 다음 저장은 된다', () => {
+  const home = home0();
+  const locked = () => { throw new Error('database is locked'); };
+  const files = () => fs.readdirSync(home).sort();
+  assert.throws(() => set(home, 'acme/app', {requiredChecks: ['unit'], record: locked}), /database is locked/);
+  assert.deepEqual(files(), []);
+  set(home, 'acme/app', {requiredChecks: ['unit', 'e2e']});
+  const before = fs.readFileSync(policyPath(home), 'utf8');
+  for (const change of [{requiredChecks: ['unit']}, {clear: 'requiredChecks'}, {nightMerge: '허용'}]) {
+    assert.throws(() => set(home, 'acme/app', {...change, record: locked}), /database is locked/);
+    assert.equal(fs.readFileSync(policyPath(home), 'utf8'), before, JSON.stringify(change));
+    assert.deepEqual(files(), [path.basename(policyPath(home))]);
+  }
+  // 기록하는 순간에는 아직 옛 정책이다(기록 → 교체 순서).
+  set(home, 'acme/app', {requiredChecks: ['unit'], record: () => assert.equal(fs.readFileSync(policyPath(home), 'utf8'), before)});
+  assert.deepEqual(diskOf(home)['acme/app'].requiredChecks, ['unit']);
+});
+
+test('autopilot repo 쓰기는 모르는 옵션과 모든 등호 표기를 종료 2로 거절하고 아무것도 저장하지 않는다', () => {
+  const home = home0();
+  for (const [argv, pattern] of [
+    [['--deploy-branch=main', '--required-checks', 'test'], /--deploy-branch=값 형태는 받지 않습니다/],
+    [['--required-checks', 'test', '--clear=requiredChecks'], /--clear=값 형태는 받지 않습니다/],
+    [['--required-checks', 'test', '--quote=원문'], /--quote=값 형태는 받지 않습니다/],
+    [['--required-check', 'test', '--auto-merge', '허용'], /autopilot repo가 모르는 옵션: --required-check\./],
+    [['--deploy-branch', 'main', '--json'], /autopilot repo가 모르는 옵션: --json\./]]) {
+    const r = cliRun(home, ['acme/app', ...argv]);
+    assert.equal(r.status, 2, argv.join(' ') + r.stderr);
+    assert.match(r.stderr, pattern, argv.join(' '));
+  }
+  assert.ok(!fs.existsSync(policyPath(home)));
+  assert.equal(policyEvents(home).length, 0);
 });
 
 test('등록 검사 3. 빈 목록·잘못된 이름·중복·상한 초과·지우면서 바꾸기는 저장을 거절하고, 파일에 있으면 손상(실패 닫힘)이다', () => {

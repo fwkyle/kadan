@@ -57,7 +57,7 @@ kyle이 자리를 비울 때 켜는 Autopilot을 "켜고 끄는 스위치"로 �
 
 ### 필요한 것
 
-(a) **기준 브랜치에 필수 검사(required status check)가 걸린 브랜치 보호.** 슈퍼감독이 관문에 넘기는 `requiredChecks`는 `gh pr checks N --required --json name,state,bucket`의 출력이다(입력 전체는 [`kadan merge-gate`](commands.md)). 이 목록이 비면 관문은 거절하고, 하나라도 `bucket`이 `pass`가 아니면 거절한다. CI가 있어도 필수 검사로 지정되지 않았으면 이 목록에 들어오지 않는다.
+(a) **기준 브랜치에 필수 검사(required status check)가 걸린 브랜치 보호.** 슈퍼감독이 관문에 넘기는 `requiredChecks`는 `gh pr checks N --required --json name,state,bucket`의 출력이다(입력 전체는 [`kadan merge-gate`](commands.md)). 하나라도 `bucket`이 `pass`가 아니면 거절한다. 이 목록이 비면 아래 등록 검사로 대신 판정하고, 등록 검사도 없으면 거절한다. CI가 있어도 필수 검사로 지정되지 않았으면 이 목록에 들어오지 않는다.
 
 브랜치 보호를 켤 수 없는 저장소(무료 요금제의 비공개 저장소)는 **등록 검사**로 대신한다(2026-12-21 kyle 승인). `kadan autopilot repo <소유자/이름> --required-checks <검사 이름>`으로 이름을 등록하고, 관문 입력에 `checkRuns`(PR head 커밋의 check-runs)를 더 넘기면 등록한 이름이 모두 그 커밋에서 성공했을 때만 통과한다. 역할 세션은 Autopilot이 꺼져 있어도 `--quote "<kyle 원문>"`이 있어야 등록할 수 있다. 지우기는 `--clear requiredChecks`다. 입력 만드는 법과 한계는 [등록 검사](autopilot-repo-cards.md#등록-검사-브랜치-보호를-켤-수-없는-저장소)가 원본이다.
 
@@ -86,10 +86,10 @@ kadan autopilot repo <소유자/이름> --deploy-branch <브랜치|없음> --aut
 ### 누가 하나
 
 - **브랜치 보호·CI 도입·저장소 설정은 저장소 설정 변경이다.** 고정 줄 (2)의 "계정·권한·인증과 시스템 설정 변경"에 걸리는 것으로 다룬다. 슈퍼감독이 스스로 만들지 않고 결정 요청으로 올리며 사용자 결정 뒤에 진행한다(감독이 풀 수 없는 거절은 결정 요청으로도 올린다는 기존 줄, `skills/kadan-super/SKILL.md`의 "Autopilot이 켜진 동안"). CI 파일(`.github/workflows/**`)을 넣는 PR은 금지 경로라서 그 PR 자체는 자동 머지되지 않고 사용자 승인 머지로 간다.
-- **저장소 정책 쓰기는 사용자만 한다.** 켜진 동안 역할 세션에서 치면 코드(`src/autopilot-guard.mjs`)가 거절하고, 읽기(`autopilot repo`·`list`·`show`)만 통한다. 거절 문구는 다음과 같다.
+- **저장소 정책은 사용자가 정한다.** 사용자가 사람 셸에서 치거나, 역할 세션이 kyle이 말한 그대로를 `--quote "<kyle 원문>"`으로 옮겨 친다(원장에 원문과 쓴 역할이 남는다). 켜진 동안 원문이 없거나 비어 있으면 코드(`src/autopilot-guard.mjs`)가 모든 쓰기를 거절하고, 읽기(`autopilot repo`·`list`·`show`)는 통한다. 꺼져 있을 때도 역할 세션의 `--required-checks` 등록은 원문이 없으면 거절한다. 켜진 동안의 거절 문구는 다음과 같다.
 
   ```
-  Autopilot이 켜져 있어 역할 세션에서는 `kadan autopilot repo <소유자/이름>`를 쓸 수 없습니다. kyle이 직접 치거나 Autopilot을 끈 뒤 하세요
+  Autopilot이 켜져 있어 역할 세션에서는 `kadan autopilot repo <소유자/이름>`를 쓸 수 없습니다. kyle이 직접 치거나 Autopilot을 끈 뒤 하세요 — kyle이 말한 그대로 `--quote "<kyle 원문>"`을 붙이면 역할 세션도 저장소 설정을 쓸 수 있습니다
   ```
 - **실행 모델 설정 쓰기도 같다**(2026-11-24 kyle). 켜진 동안 역할 세션의 `kadan runners set·runner·model·block·preset·import·fallback·favorite·init·compare on|off`는 거절되고, 읽기(`show`·`report`·`compare show`·`--out` 없는 `export`)만 통한다. 슈퍼감독이 kyle이 말한 그대로를 `--quote "<kyle 원문>"`으로 옮기면(비어 있지 않은 글) 같은 명령이 통하고, 설정 변경 사건(`runner-settings`)에 원문(`quote`)·`viaChat: true`·쓴 역할(`by`)이 남는다. 빈 값·공백·값 없는 `--quote`는 거절한다. `export --out`은 원장 사건이 없어 `--quote`로도 거절한다. 사람 셸과 꺼진 Autopilot은 그대로다. `window`·`trash`·`limit set`·`autopilot wingman`은 이 길이 없다.
 - **자동 머지에 넣지 않는 것도 정상 끝 상태다.** 필수 검사·등록 검사나 정책이 없는 저장소는 보류 기록과 결정 요청으로 남기고, 사용자 승인 머지로 두면 된다.
