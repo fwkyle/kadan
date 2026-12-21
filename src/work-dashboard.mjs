@@ -26,7 +26,7 @@ export function workDashboardModel(works,center,entries,summaries=new Map(),ledg
  const cards=center?.cards||[];
  const byKey=new Map(cards.map(c=>[c.key,c]));
  const readLetters=works.length&&!ledger?createWorkLettersReader(entries,cards):null;
- return works.map(w=>{
+ const models=works.map(w=>{
   const executions=w.executions.map(link=>({...link,card:byKey.get(link.key)}));
   // 종료 수·차례는 업무 마감 판정(work-store.mjs complete)과 같은 열린 기준이다: 카드 없음·실행 연결 모호·failed 뒤 미완료 실행은 열린 실행.
   const isOpen=x=>!x.card||x.card.ambiguous||!closableExecution(x.card);
@@ -50,19 +50,20 @@ export function workDashboardModel(works,center,entries,summaries=new Map(),ledg
   const mailTimes=(sends??letters).map(x=>Date.parse(x.t)||0);
   const summary=summaries.get(w.key),followup=summary?.followup;
   const waitLabel=waitUntilLabel(w);
-  const model={...w,...workHealth(w,executions),...summary,key:`work:${w.key}`,workKey:w.key,kind:'work',workType:'business',originalTitle:w.title,state:closed?w.status:w.status==='hold'?'hold':'running',stateLabel:workState[w.status],stored:w.status,
+  return {...w,...workHealth(w,executions),...summary,key:`work:${w.key}`,workKey:w.key,kind:'work',workType:'business',originalTitle:w.title,state:closed?w.status:w.status==='hold'?'hold':'running',stateLabel:workState[w.status],stored:w.status,
    purpose:w.goal,flowLabel:round?`${roundLabel} · ${followup?.label||stage}`:stage,flowPhase:`실행 ${ended.length}/${executions.length}건 종료${active.length?' · 남은 실행 '+active.length+'건':''}${!closed?' · 업무는 미완료':''}`,flowTitle:w.title,
    turnLabel:followup?.owner==='@user'?'사용자':followup?.owner||turn,waitLabel,turnReason:(followup?followup.next:explicit?'업무에 명시한 현재 차례':active.length?'각 실행의 차례 기록·전달·진행 보고 기준':'책임 감독이 결과를 확인할 차례')+(waitLabel?` · ${waitLabel}(그때까지 놀고 있음 알림 없음)`:''),turnSource:[followup?'실행·후속 근거':closed?'업무 종료':explicit?'차례 기록':!active.length?'책임 감독':owners.length>1?'병렬 진행':'실행별 근거',waitLabel].filter(Boolean).join(' · '),
    next:followup?.next||w.nextAction||(!active.length&&executions.length?'약속한 결과와 완료 조건을 감독이 확인':'다음 행동 미기록'),summary:w.progress,reportAt:w.at,reportLabel:short(w.at),
-   executions,active,ended,letters,round,at:new Date(Math.max(Date.parse(w.at)||0,lastChild,...mailTimes)).toISOString()};
-  // 사실 경로: letters는 처음 읽을 때 한 번 읽는다. 복사(`{...w}`)하면 그때 읽은 값이 복사본에 든다.
-  if(sends){
-   let loaded=null;
-   Object.defineProperty(model,'letters',{enumerable:true,configurable:true,
-    get:()=>loaded??=ledger.workLetters(w,cards)});
-  }
-  return model;
+   executions,active,ended,letters,round,
+   at:new Date(Math.max(Date.parse(w.at)||0,lastChild,...mailTimes)).toISOString()};
  });
+ // 사실 경로: letters는 처음 읽을 때 한 번 읽는다. 복사(`{...w}`)하면 그때 읽은 값이 복사본에 든다.
+ if(ledger)for(const [index,model] of models.entries()){
+  let loaded=null;
+  Object.defineProperty(model,'letters',{enumerable:true,configurable:true,
+   get:()=>loaded??=ledger.workLetters(works[index],cards)});
+ }
+ return models;
 }
 
 const facts=items=>`<table class="bw-facts"><tbody>${items.map(([label,text])=>`<tr><th scope="row">${e(label)}</th><td>${e(text||'미기록')}</td></tr>`).join('')}</tbody></table>`;

@@ -41,7 +41,7 @@ import {createDashboardTodayReader} from '../dashboard-today.mjs';
 import {createDashboardSleepingReader} from '../dashboard-sleeping.mjs';
 import {createDashboardRolesReader} from '../dashboard-roles.mjs';
 import {strictSessions} from '../strict-sessions.mjs';
-import {prewarmDashState, sourceMark, addressRows} from '../dashboard-state-store.mjs';
+import {prewarmDashState, sourceMark} from '../dashboard-state-store.mjs';
 import {prewarmSlimInputs, slimTree} from '../dashboard-ledger-inputs.mjs';
 import {createWallLedger} from '../dashboard-wall-ledger.mjs';
 
@@ -135,7 +135,7 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, ce
     // 사실 경로: 후속 판정 재료(상태표가 모아 둔 원문 주소)의 본문만 이 snapshot에서 읽는다(운영 흐름 목록과 같은 방식).
     operationsInputs=ledger
       ?readOperationsFlowInputs(home,registeredWorks,{cards,decisions,decisionError},
-        {rows:addressRows(db,pre.refs,pre.legacyCount)})
+        {rows:pre.workRows(db)})
       :readOperationsFlowInputs(home,registeredWorks,{cards,ledgerState,decisions,decisionError});
   }catch(error){operationsInputsError=error.message;}
   return {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,version,file,entries,

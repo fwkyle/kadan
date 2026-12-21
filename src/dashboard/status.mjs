@@ -118,7 +118,8 @@ function askRecipients(hierarchy, profiles, roles) {
 export function statusData(snapshot, url, stamp, m) {
   const recent = recentExecutionEvents(m.cards);
   // 워크 owner는 확정된 역할 인계를 따라 지금 책임 감독으로 센다(옛 감독 이름이면 슈퍼감독별 현황·?super=에서 빠졌다, PR #99 검수 2).
-  const currentOwner = new Map((registeredCenterWorks(snapshot).works ?? []).map((w) => [`work:${w.key}`, effectiveWorkOwner(w, ledgerEntries(snapshot))]));
+  const currentOwner = new Map((registeredCenterWorks(snapshot).works ?? [])
+    .map((w) => [`work:${w.key}`, effectiveWorkOwner(w, ledgerEntries(snapshot))]));
   const statusWorks = m.rows.filter((r) => r.kind === "work").map(compact).map((w) => (currentOwner.has(w.key) ? { ...w, owner: currentOwner.get(w.key) } : w));
   const openDecisions = snapshot.decisionError ? null : (snapshot.decisions || []).filter((d) => d.status === "open");
   // 상단 띠의 나머지 세 질문. 세션 상태·원장을 모르면 null이다(dashboard-band.mjs).

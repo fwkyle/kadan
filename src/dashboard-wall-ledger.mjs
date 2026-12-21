@@ -18,7 +18,7 @@
 //
 // 데이터가 10배면? 프로세스에 남는 것은 슬림 행(작업·수명 사건 수), send 연결 칸(send 수 × 약 200바이트), 며칠 치 감시
 // 주기의 작은 칸, 1시간 활동이다. 감시 주기·감시 요청 원문·우편 본문은 들지 않는다. 평소 갱신은 새 꼬리 행 수에 비례한다.
-import {ROW, withDashState, sourceMark, yieldTurn} from './dashboard-state-store.mjs';
+import {ROW, withDashState, sourceMark, yieldTurn, addressRows} from './dashboard-state-store.mjs';
 import {slimTreeInputs, SLIM_CHUNK, warnFallback} from './dashboard-ledger-inputs.mjs';
 import {withLedgerView} from './ledger-view.mjs';
 import {mailboxView, mailWaitingLetters} from './mail-view.mjs';
@@ -72,7 +72,7 @@ function workLettersOf(home, sends, work, cards, log) {
   }
 }
 
-export function createWallLedger(home, {now = Date.now, log = console.error} = {}) {
+export function createWallLedger(home, {now = () => Date.now(), log = console.error} = {}) {
   let alertMemo = null, sendMemo = null, watchMemo = null, activityMemo = null, mailMemo = null, workMemo = null;
   const stale = (memo, view) => memo?.build !== view.build || view.position < memo.position;
 
@@ -181,7 +181,8 @@ export function createWallLedger(home, {now = Date.now, log = console.error} = {
     }
   }
 
-  // withDashState 안에서 부른다. {more}: 덜 읽었다(잠금을 놓고 다시), {reason}: 이 경로를 쓸 수 없다, {facts}: 다 모았다.
+  // withDashState 안에서 부른다. {more}: 덜 읽었다(잠금을 놓고 다시), {reason}: 이 경로를 쓸 수 없다,
+  // {facts, workRows, mark}: 다 모았다.
   function collect(view, context, {limit = SLIM_CHUNK} = {}) {
     if (view.corrupt || view.activityOdd || view.timeOdd || view.operationsCorrupt) {
       return {reason: view.corrupt ? '원장 손상 줄' : view.operationsCorrupt ? '종류 없는 사건' : '문자열이 아닌 시각'};
@@ -202,22 +203,29 @@ export function createWallLedger(home, {now = Date.now, log = console.error} = {
       rememberMailboxQueries(entries, {waiting: mailMemo.waiting, recent: new Map()});
       watchMemo.key = watchKey;watchMemo.entries = entries;
     }
-    // 운영 흐름 후속 판정 재료의 원문 주소: 그 묶음 표식이 그대로면 다시 모으지 않는다(본문은 부르는 쪽이 snapshot에서 읽는다).
-    const workStamp = view.stamp(ROW.work);
-    if (workMemo?.stamp !== workStamp) workMemo = {stamp: workStamp, refs: view.workRefs()};
+    // 운영 흐름 후속 판정 재료: 그 묶음 표식(상태표 build·마지막 위치·개수)과 옛 원문 줄 수가 그대로면 원문 주소도, 그 주소로
+    // 읽은 본문 행도 다시 읽지 않는다(사건은 덧붙기만 하므로 같은 주소의 본문은 같다). 본문은 부르는 쪽이 표식을 확인한 원본
+    // snapshot(db)을 넘겨 처음 한 번만 읽는다. 2026-12-22 811MB 실측: 수집마다 5.2만 행을 다시 읽어 0.4~1초가 들었다.
+    // 데이터가 10배면? 작업 사건 수에 비례하는 행을 한 벌 든다(현황·목록 수집이 같은 배열을 같이 쓴다).
+    const workStamp = `${view.stamp(ROW.work)}:${view.legacyCount}`;
+    if (workMemo?.stamp !== workStamp) {
+      workMemo = {stamp: workStamp, refs: view.workRefs(), legacyCount: view.legacyCount, rows: null};
+    }
+    const work = workMemo;
     const sends = sendMemo.list;
     return {facts: {slim, slimEntries: slim.entries, watchEntries: watchMemo.entries, alerts: alertMemo.list,
       activity: activityMemo.rows, sends, hierarchyPath: view.lastHierarchyPath(),
       lastAutopilot: view.lastAutopilot(), waitingCount: mailMemo.waiting.length, lines: view.lines(),
       workSends: (work, cards) => createWorkSendSelector(sends, cards)(work),
       workLetters: (work, cards) => workLettersOf(home, sends, work, cards, log)},
-    refs: workMemo.refs, legacyCount: view.legacyCount, mark: sourceMark(home, context.source)};
+    workRows: db => (work.rows ??= addressRows(db, work.refs, work.legacyCount)),
+    mark: sourceMark(home, context.source)};
   }
 
   return {
     collect,
     // 캐시 잠금만 쥐고(원본 snapshot 밖) 사실을 모은다. 처음·예열 중에는 청크마다 잠금을 따로 쥔다.
-    // 반환 {facts, refs, legacyCount, mark} 또는 {transient: true}.
+    // 반환 {facts, workRows, mark} 또는 {transient: true}.
     prepare() {
       try {
         for (;;) {

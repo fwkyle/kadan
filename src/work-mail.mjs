@@ -113,5 +113,8 @@ function selectWorkSends(work,{children,seedRefs,byWork,byExecution,position}){
 }
 function selectWorkLetters(work,context){
  // 부르는 쪽이 고쳐도 다른 호출에 번지지 않게 고른 우편만 새 객체로 돌려준다(mailboxLetters가 하던 복제와 같다).
- return selectWorkSends(work,context).map(x=>{const l=context.byEntry.get(x);return {...l,replyRecipients:[...l.replyRecipients]};});
+ return selectWorkSends(work,context).map(x=>{
+  const l=context.byEntry.get(x);
+  return {...l,replyRecipients:[...l.replyRecipients]};
+ });
 }
