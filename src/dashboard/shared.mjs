@@ -12,6 +12,7 @@ import { nextTimeBoundary } from "../wall-snapshot-cache.mjs";
 import { taskIdentity } from "../task-identity.mjs";
 import { readMailBody } from "../ledger.mjs";
 import { mailboxLetters } from "../mailbox.mjs";
+import { countWaitingReplies } from "../mailbox-state.mjs";
 import { mailStatus, listPageSize } from "../dashboard-inbox.mjs";
 import { buildCardWorktimes, modelUnknownLabel } from "../card-worktime.mjs";
 import { listFactsClockHigh } from "../card-list-facts.mjs";
@@ -55,6 +56,10 @@ export function piece(name, inputs, compute, { until = null, same = null } = {})
   pieces.set(name, { inputs, value, at: now, until: until ? until(now, value) : null });
   return value;
 }
+// 원장 전체를 임시로 읽은 요청은 조각의 입력이나 결과로 그 배열을 보관하지 않는다.
+const computeOnce = (_name, _inputs, compute) => compute();
+export const pieceFor = snapshot => snapshot.transientFallback || snapshot.ledger === null ? computeOnce : piece;
+
 // 시험·측정용: 기억을 끄고 켜거나(끄면 기억을 읽지도 쓰지도 않고 매번 계산한다) 조각별 재사용 횟수를 본다.
 // 운영 설정으로 내보내지 않는다.
 export const dashboardPieces = {
@@ -99,8 +104,12 @@ const sameDecisions = (a, b) => {
 // 관계표. 경로는 원장의 마지막 hierarchy-loaded 사건이 정하고(원장이 같으면 같다), 내용은 원장 밖 파일이라 매번 읽는다.
 // 파일 글이 직전과 같으면 같은 객체를 돌려줘, 관계표를 입력으로 쓰는 조각이 관계표가 바뀐 때만 다시 계산한다.
 // 결과는 readActiveHierarchy와 같다(읽기·해석 실패는 null).
-function activeHierarchy(entries) {
-  const file = piece("hierarchy-path", [entries, entries.length], () => activeHierarchyPath(entries));
+// 상태표 사실로 수집한 snapshot(snapshot.ledger)이면 그 사실이 든 마지막 관계표 경로를 쓴다(원장 배열 없음).
+function activeHierarchy(snapshot) {
+  const piece = pieceFor(snapshot);
+  const entries = snapshot.entries || [];
+  const file = snapshot.ledger ? snapshot.ledger.hierarchyPath
+    : piece("hierarchy-path", [entries, entries.length], () => activeHierarchyPath(entries));
   if (!file) return null;
   let text;
   try { text = fs.readFileSync(file, "utf8"); } catch { return null; }
@@ -108,6 +117,13 @@ function activeHierarchy(entries) {
     try { return Object.freeze(Object.fromEntries(parseHierarchy(JSON.parse(text)))); } catch { return null; }
   });
 }
+// 작업·수명·확정 인계 사건만 읽는 계산(책임 감독·프로필·세대·든 일·작업 시간)의 입력. 상태표 사실로 수집한 snapshot이면
+// 슬림 입력(그 사건들만 든 배열)이고, 아니면 원장 사건 배열이다. 계산 함수는 같다.
+// 데이터가 10배면? 슬림 입력은 작업·수명 사건 수에만 비례한다(감시 주기·우편 본문 없음).
+export const ledgerEntries = (snapshot) => snapshot.ledger?.slimEntries ?? snapshot.entries ?? [];
+// 답을 기다리는 질문 수. 사실 경로는 우편 현재 상태의 답 대기 수이고, 아니면 원장 배열의 우편함 계산이다(같은 값).
+export const waitingReplies = (snapshot) => (snapshot.ledger ? snapshot.ledger.waitingCount
+  : countWaitingReplies(letters(snapshot)));
 export const pick = (value, keys) =>
   Object.fromEntries(keys.map((key) => [key, value[key] ?? null]));
 const rowFields =
@@ -117,9 +133,10 @@ const rowFields =
 // 카드별 작업 시간·실제 모델. 원장 색인을 수집당 한 번만 만든다(요청·화면마다 다시 계산하지 않는다).
 const worktimeCache = new WeakMap();
 export function worktimes(snapshot) {
+  const piece = pieceFor(snapshot);
   let value = worktimeCache.get(snapshot);
   if (!value) {
-    const cards = snapshot.center.cards, entries = snapshot.entries || [];
+    const cards = snapshot.center.cards, entries = ledgerEntries(snapshot);
     value = piece("worktimes", [cards, entries, entries.length], () => buildCardWorktimes(cards, entries));
     worktimeCache.set(snapshot, value);
   }
@@ -138,6 +155,7 @@ function runFields(w) {
   return { ...fields, modelState: "unknown", model: "", effort: "", modelTitle: modelUnknownLabel(m.reason) };
 }
 export function model(snapshot, includeWorks = true) {
+  const piece = pieceFor(snapshot);
   const cache = includeWorks ? modelCache : executionModelCache;
   const cached = modelCache.get(snapshot) || cache.get(snapshot);
   if (cached) return cached;
@@ -207,7 +225,7 @@ export function model(snapshot, includeWorks = true) {
     reviewFlows,
     reviewByCard,
     identity: taskIdentity(cards),
-    hierarchy: activeHierarchy(snapshot.entries || []),
+    hierarchy: activeHierarchy(snapshot),
     builtAt,
   };
   cache.set(snapshot, result);
@@ -237,13 +255,20 @@ export const page = (rows, url, key = "page") => {
     pageSize: listPageSize,
   };
 };
+// 원장 사건 배열을 직접 읽는 화면(우편 목록·원장 표·실행기 설정 이력)에 줄 snapshot. 상태표 사실로 수집한 snapshot에는
+// 원장 배열이 없어, 그때만 원장을 한 번 읽어 얹은 사본을 받는다(withEntries — 응답 뒤 버린다, 상주 없음).
+// 운영 서버는 이 세 화면을 전용 판독기(loadMail·loadLedger·runnerHistory)로 답해 여기까지 오지 않는다.
+// 데이터가 10배면? 여기까지 온 요청 한 번에 원장 전체 읽기 한 번. 전용 판독기 없이 부른 호출자만 치른다.
+export const withLedgerEntries = (snapshot) => (Array.isArray(snapshot.entries) ? snapshot
+  : snapshot.withEntries?.() ?? snapshot);
 export function letters(snapshot) {
+  const page = withLedgerEntries(snapshot);
   if (
-    snapshot.ledgerLines === null ||
-    (snapshot.entries || []).some((e) => e.broken)
+    page.ledgerLines === null ||
+    (page.entries || []).some((e) => e.broken)
   )
     throw new Error("원장 확인 불가 · 우편 상태 모름");
-  return mailboxLetters(snapshot.entries || []);
+  return mailboxLetters(page.entries || []);
 }
 export function mailRow(m, identity) {
   const target = identity.resolve(

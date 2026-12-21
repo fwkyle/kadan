@@ -478,6 +478,21 @@ function decisionFields(home){
   }catch(error){return {decisions:[],decisionError:error.message,decisionWarning:null};}
 }
 
+// 두 단계 loader의 DB 입력 읽기. prepare가 있는 loader(대시보드 화면 수집): 조회 캐시 잠금은 원본 snapshot 밖에서 먼저
+// 쥐었다 놓는다(prepare — 상태표 사실과 원본 상태 표식). snapshot 안의 read는 표식이 같을 때만 그 사실을 쓰고, 그 사이
+// 원본이 바뀌었으면 null을 돌린다. 3번 어긋나면 readLocked가 캐시 잠금 안에서 한 번에 읽는다(느리지만 같은 값).
+// 잠금 순서는 늘 조회 캐시 → 원본이다(원본 snapshot 안에서 캐시 잠금을 잡지 않는다).
+// 데이터가 10배면? 잠금 시간은 새 꼬리 행 수에 비례하고, 원장 배열은 프로세스에 올리지 않는다.
+export function readSnapshotData(loader,home){
+ if(!loader.prepare)return storageSnapshot(home,()=>loader.read());
+ for(let attempt=0;attempt<3;attempt++){
+  const pre=loader.prepare();
+  const data=storageSnapshot(home,db=>loader.read(pre,db));
+  if(data)return data;
+ }
+ return loader.readLocked();
+}
+
 export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date.now,warmAfterMs=12_000,runtime=null,
   gui=false,guiRoot,startSecretary,ask,hierarchy,restart,sessionAlive,remote,remoteOptions,loadSummary,loadListSnapshot,
   loadLedger,loadMail,howToFile,loadPresets,loadToday,loadTodayWork,loadTodayDecision,loadSleeping,loadRoles} = {}) {
@@ -504,9 +519,8 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
  // 두 단계 loader는 DB 입력만 확보하고 닫은 뒤 OS 조회·상태 계산을 한다.
  // 기존 함수 loader는 호출자가 DB 읽기/계산을 나누지 않은 호환 경로다.
  const load=loader=>{
-  const read=typeof loader==='function'?loader:loader.read;
-  const data=home?storageSnapshot(home,read):read();
-  return typeof loader==='function'?data:loader.build(data);
+  if(typeof loader==='function')return home?storageSnapshot(home,loader):loader();
+  return loader.build(home?readSnapshotData(loader,home):loader.read());
  };
  const clear=()=>{cache.clear();sharedSnapshots.clear();};
  // 키 앞의 구분(local/remote)은 서버가 판정 결과로 붙인다. URL 매개변수로는 바꿀 수 없다(2026-10-18 검수: 주소에 표시를 넣어 섞던 결함).
@@ -531,7 +545,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
   warming=null;
   const collect=()=>{
    const value=load(loader);
-   if(value.error||value.centerError)return;
+   if(value.transientFallback||value.error||value.centerError)return;
    if(centerHandler){value.home=home;prepareCenterWall(value);}
    sharedSnapshots.set(loader,{at:now(),value});
   };
@@ -684,7 +698,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     const serve=()=>{
     const reused=snapshotMatches();
     const snapshot=reused?shared().value:load(readSnapshot);
-    if(cacheSec&&!snapshot.error&&!snapshot.centerError)sharedSnapshots.set(readSnapshot,{
+    if(cacheSec&&!snapshot.transientFallback&&!snapshot.error&&!snapshot.centerError)sharedSnapshots.set(readSnapshot,{
       at:shared()?.value===snapshot?shared().at:now(),value:snapshot});
     if(centerHandler) {
       snapshot.home=home;
@@ -695,21 +709,25 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     }
     if (url.pathname === '/api/cards') {
       const body=JSON.stringify({center:snapshot.center&&centerSummary(snapshot.center),error:snapshot.centerError});
-      if(!snapshot.centerError)remember(cacheUrl,body,'application/json; charset=utf-8',shared()?.at);
+      if(!snapshot.transientFallback && !snapshot.centerError)
+        remember(cacheUrl,body,'application/json; charset=utf-8',shared()?.at);
       response.writeHead(snapshot.centerError?503:200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-kadan-cache':'miss'});
       response.end(body); return;
     }
     if(centerHandler&&url.pathname.startsWith('/api/dashboard/')){sendDashboardData(snapshot,url,response);return;}
+    // 서버 렌더 HTML(새 화면 `/`·옛 화면 `?legacy=1`)만 원장 사건 배열을 직접 읽는다. 상태표 사실로 수집한 snapshot이면
+    // 이 요청에서만 원장을 한 번 읽어 얹은 사본으로 그리고 버린다(JSON 창구는 위에서 이미 끝났다).
+    const page=snapshot.withEntries?.()??snapshot;
     if (centerHandler && url.searchParams.get('legacy')!=='1') {
-      const html=renderCenterWall(snapshot,{token:remoteView?'':centerHandler.token,url});
-      remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
+      const html=renderCenterWall(page,{token:remoteView?'':centerHandler.token,url});
+      if(!snapshot.transientFallback) remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
       response.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-kadan-cache':'miss'});response.end(html);return;
     }
     // 대기 출력 꼬리는 옛 화면만 쓴다. 수집이 생략한 경우(waitSnapshotsApplied가 false)에만 여기서 붙인다.
     const legacyTree = home && snapshot.tree && snapshot.waitSnapshotsApplied === false
       ? withWaitSnapshots(snapshot.tree, home) : snapshot.tree;
     let html = renderWallHtml({
-      ...snapshot,
+      ...page,
       tree: legacyTree,
       all: url.searchParams.get("all") === "1",
       judge: url.searchParams.get("judge") === "1",
@@ -725,7 +743,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       kind: url.searchParams.get("kind") ?? "",
     });
     if(url.searchParams.get("legacy")=== "1") html=html.replace("<body>",'<body><div style="padding:16px;background:#fff0d0">참고용 옛 화면: 진행률은 현재 중앙 상태와 다를 수 있습니다. <a href="/">새 화면으로 돌아가기</a></div>');
-    remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
+    if(!snapshot.transientFallback) remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
     response.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",

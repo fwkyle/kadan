@@ -181,7 +181,7 @@ DB snapshot을 닫은 뒤 본문 파일을 읽는다. 선택한 쪽 외에 전�
 사건의 **위치만** 기억하고, 판독기는 그 위치의 원문을 `source_rows`에서 다시 읽어 기존 계산 함수에 그대로 넣는다
 (`src/dashboard-state-store.mjs`).
 
-- `dash_state_meta`: 판(`version`, 지금 3)·조회 캐시 세대·자기 적용 위치·손상 여부(`corrupt`: 행 없음·종류가 문자열
+- `dash_state_meta`: 판(`version`, 지금 4)·조회 캐시 세대·자기 적용 위치·손상 여부(`corrupt`: 행 없음·종류가 문자열
   아님·broken, `kindless`: 빈 종류 — 운영 흐름만 거절)·옛 원문 줄 수·`rolesRev`(세션 start·관계표 등록·손상 때만 오름)·
   묶음별 표식(마지막 위치·개수, O(1)). 조회 캐시가 상태표를 모르는 옛 코드로 먼저 진행돼도 저장 위치 뒤만 따라잡는다.
 - 세대가 바뀌었거나(파일 교체·제자리 복원·되감김) 저장 위치가 캐시 끝보다 앞이거나 판이 다르면 `dash_*` 표만 비우고
@@ -192,7 +192,9 @@ DB snapshot을 닫은 뒤 본문 파일을 읽는다. 선택한 쪽 외에 전�
   `dash_legacy`(옛 원문 행의 원래 순번). 원장 원문은 복사하지 않고 위치만 둔다.
 - 손상 원장(옛 원문 `null` 행 포함)은 dispatch 생략과 구별해 `corrupt`로 남긴다. 판독기는 옛 계산을 비상주 전체 읽기에
   돌려 같은 오류(503·원장 손상)를 낸다.
-- 처음 만들기는 `HOLD_ROWS`(2만 행)마다 커밋해 쓰기 잠금을 나눠 쥔다. 감시기의 잠금 대기 한도(15초)보다 짧게 끊기 위해서다.
+- 처음 만들기는 빈 표와 위치 0을 먼저 커밋한다. 이후 한 번에 최대 4,000행(`HOLD_ROWS`)을 적용하고 쓰기 잠금을 놓는다.
+  원문 조회는 500행씩 한 SQL로 묶는다. 서버 예열은 첫 청크 뒤와 이후 8청크마다 120ms를 비워 대기 중인 쓰기가 들어오게 한다.
+  감시기의 잠금 대기 한도는 15초다.
 - 잠금 순서: 상태표는 `withLedgerView`(캐시 쓰기 잠금 → 원본 snapshot) 안에서 읽는다. 판독기는 그 안에서
   `storageSnapshot`·`mailboxView`를 불러 같은 원본 시점을 쓴다(roles·sleeping·presets·운영 흐름 상세·원문). 반대로 원본
   snapshot 안에서 상태표를 부르지 않는다(바깥의 낡은 원본으로 캐시를 되감김으로 판정한다).
@@ -214,13 +216,76 @@ DB snapshot을 닫은 뒤 본문 파일을 읽는다. 선택한 쪽 외에 전�
   줄·머리 줄이 모두 같고 중간 줄만 바뀐 복원은 놓친다. 조회 캐시를 쓸 수 없으면(잠금 실패·저장 확정 실패·쓰기 불가) 운영
   흐름은 원본만 읽는 옛 경로를 쓴다.
 - 쓰는 곳은 대시보드 서버뿐이다. `readEntries` 주입(`kadan sleep --list`)·저장소 없는 홈·단발 CLI(`kadan work list/show`,
-  `kadan board`의 로컬 슈퍼)·화면 수집(`readOperationsFlowInputs`)은 조회 캐시를 열지 않는 읽기 전용 경로를 쓴다.
+  `kadan board`의 로컬 슈퍼, `kadan tree`)는 조회 캐시를 열지 않는 읽기 전용 경로를 쓴다.
 
 데이터가 10배면? 정상 조회는 새 꼬리 행 수에 비례하고, 다시 읽는 원문은 그 판독기가 쓰는 묶음의 사건 수에 비례한다.
 roles는 rolesRev가 바뀐 조회만 세션 수 비례, sleeping 변화 없는 조회는 O(1) 표식 비교다. 운영 흐름 목록은 실행 주소가 있는
 사건(일반 우편 제외)만, 상세·원문은 그 업무의 주소에 닿는 사건 + 우편 이전·감시 호출만 읽는다. 요청마다 캐시 쓰기 잠금을
-한 번 짧게 잡는다(상세·원문은 감시 호출 약 1만 건을 잠금 안에서 읽는다 — 후속 후보). 상태·작업 공간·상세 화면 판독기(`tree-wall`·`dashboard/*`)는 아직 원장
-증분 판독기를 쓴다(PR 1b).
+한 번 짧게 잡는다(상세·원문은 감시 호출 약 1만 건을 잠금 안에서 읽는다 — 후속 후보). 상태·작업 공간·상세 화면 판독기(`tree-wall`·`dashboard/*`)도
+판 4부터 상태표 사실을 쓴다(아래 절).
+
+## 화면 수집의 상태표 사실 (판 4)
+
+2026-12-22(KDN-TODO-738 PR 1b-2)부터 대시보드 화면 수집(`src/commands/tree-wall.mjs` — 트리·카드 센터·계보·감시 개요·현황·
+작업 공간·상세·칸반)은 원장 배열(`snapshot.entries`)과 원장 증분 판독기(`readLedgerViewIncremental`)를 쓰지 않는다.
+계산 함수는 옛 경로와 같은 것을 그대로 쓰고, 그 함수가 실제로 읽는 사건만 상태표에서 골라 작은 배열로 넘긴다
+(`src/dashboard-wall-ledger.mjs`). 수집 결과에는 `snapshot.ledger`(사실 묶음)가 들고 `snapshot.entries`는 없다.
+
+판 4에서 더한 것:
+
+| 더한 것 | 내용 | 읽는 계산 |
+| --- | --- | --- |
+| `ROW.lineage`(128) | 받아들인 adopt·끝난 인계(handover phase=complete). 트리 입력 묶음에 든다 | 계보(`buildLineage`) |
+| `ROW.watchCycle`(256) | watch-cycle 전부의 위치 | 감시 개요의 최근 며칠 창 |
+| `ROW.watchRequest`(512) | watch-ai-request 위치 | 감시 개요의 24시간 호출 수 |
+| `dash_last`의 `w:` 이름 | `w:cycle-first`(시각이 읽히는 첫 주기)·`w:cycle:<pid>`·`w:hier:<pid>`·`w:report:<역할>` | 감시 개요의 마지막 값 |
+| `dash_watch_alerts(name, position)` | 이름(역할·수신자)별 최근 경보 3건의 위치 | 감시 개요의 판별 경보 |
+| `dash_send(position, link)` | send의 연결 칸 JSON(아래 일곱 칸 가운데 원문에 있는 칸만) | 업무 우편 고르기·업무 최근 시각 |
+| 메타 `timeOdd` | 문자열이 아닌데 시각으로 읽히는 `t`가 있음 | 폴백 판정 |
+
+- 연결 칸: `workKey`·`taskId`·`executionKey`·`mailId`·`digest`·`replyTo`·`t`.
+- 판 3 파일은 새 표를 더한 뒤 판이 달라 `dash_*`만 다시 만든다(조회 캐시 세대·`LEDGER_VIEW_VERSION`·`MAIL_VIEW_VERSION`·
+  `mail_current` 스키마는 그대로).
+- **사실 묶음(`snapshot.ledger`)**: `slim`·`slimEntries`(슬림 트리 입력 — 트리·카드 센터·계보·책임 감독·세대·든 일·작업 시간),
+  `watchEntries`(슬림 입력 뒤에 감시 개요가 더 읽는 사건을 위치 순으로 붙인 배열), `alerts`(경보 id별 마지막 사건),
+  `activity`(최근 65분의 `{t, role, by}`), `sends`(send 연결 칸), `hierarchyPath`, `lastAutopilot`, `waitingCount`, `lines`,
+  `workSends(work, cards)`·`workLetters(work, cards)`. 소비자는 `snapshot.ledger`가 있으면 그것을, 없으면
+  `snapshot.entries`(단위 시험·옛 호출자)를 쓴다.
+- **2단계 잠금**(`src/wall.mjs` `readSnapshotData`): (1) `prepare`가 원본 snapshot **밖**에서 조회 캐시 잠금만 쥐고 사실과 원본
+  표식(`sourceMark`)을 모은다. (2) 원본 snapshot 안의 `read(pre, db)`가 표식을 다시 재서 같을 때만 그 사실로 카드·업무·결정을
+  읽는다. 다르면 `null`을 돌려 3번까지 다시 한다. (3) 그래도 어긋나면 `readLocked`가 캐시 잠금 안에서 한 번에 읽는다.
+  잠금 순서는 늘 조회 캐시 → 원본이고, 원본 snapshot 안에서 상태표를 부르지 않는다. `kadan wall` 서버의 요청·선행 수집·
+  `loadWallSnapshot`이 같은 길을 쓴다. `kadan tree`(`centerOnly`)는 `prepare` 없이 원장을 한 번 읽는다.
+- **감시 개요(`attachWatchOverview`)**: `src/watch-*`는 바꾸지 않았다. 입력 배열만 `watchEntries`로 줄였다. 고정 위치(첫 주기·
+  pid별 마지막 주기·pid별 관계표·역할별 점검 보고·이름별 경보 3건)는 원문 전체를, 창 위치(KST 그제~내일 4일의 주기·
+  호출)는 `kind`·`t`·`pid`(호출은 `role`·`source`·`reason`)만 든다. 답 대기 우편은 우편 현재 상태에서 읽어
+  `rememberMailboxQueries`로 넣는다(우편함 표식이 그대로면 다시 읽지 않는다). 배열은 내용(슬림 revision·감시 위치·우편함
+  표식)이 바뀔 때만 새로 만든다.
+- **업무 우편(`workLetters`)**: 고르기 규칙은 `src/work-mail.mjs`의 공용 `linkContext`를 원장 배열 경로와 함께 쓴다. 상태표
+  경로는 `dash_send` 연결 칸만으로 그 업무의 send 위치를 고르고(`createWorkSendSelector`), 우편 원문은 상세 요청 때 그 위치만
+  우편 현재 상태(`mail_current`, 우편함 영역)에서 `storedMailLetter`로 읽는다(`SAVEPOINT` — 실패하면 되돌리고 그 요청만
+  원장을 한 번 읽어 옛 계산). 업무 목록의 최근 시각(`at`)은 연결 칸의 `t`로 계산해 우편 원문을 읽지 않는다.
+- **역할 활동 그래프(`roleActivity`)**: 통합 조회(`views` 영역 `''`, 감시 정기 기록 제외)에서 KST 어제~내일 사건의 첫 위치
+  부터 읽어 최근 65분만 남기고, 그 뒤로는 새 꼬리만 읽는다.
+- **옛 HTML 화면**(`/`의 서버 렌더·`?legacy=1`): 원장 사건 배열을 직접 읽는 화면이라 요청 때 `snapshot.withEntries()`가
+  비상주 `readLedger(home)`을 한 번 읽어 얹은 사본으로 그리고 버린다(snapshot·기억에 넣지 않는다). JSON 창구는 이 함수를
+  부르지 않는다. 전용 판독기 없이 `dashboardData`를 직접 부른 우편·원장·실행기 이력 화면도 같은 한 번 읽기를 쓴다
+  (운영 서버는 `loadMail`·`loadLedger`·`runnerHistory` 전용 판독기로 답해 여기까지 오지 않는다).
+- **폴백**: 손상 줄·종류 없는 사건·문자열 아닌 시각(`activityOdd`·`timeOdd`)·우편 상태 조회 실패·조회 캐시 잠금 실패·
+  미래이거나 거꾸로 간 감시 주기 시각이면 이유를 한 줄 적고 그 수집만 옛 계산(`readLedgerState` 한 번 읽기 — 증분 판독기
+  아님)으로 내린다. 화면 수집·트리 입력·화면 조각 캐시는 폴백 원장 배열을 보관하지 않는다.
+  감시 개요는 다음 감시 개요 계산 전까지 직전 입력을 보관할 수 있다. 회복 뒤 정상 현황을 읽으면 새 감시 입력으로 교체된다.
+- **혼합 판**: 판 4와 판 3 대시보드가 같은 홈에서 각자 상태표를 요구하면 서로 `dash_*`를 다시 만든다.
+  판 3 요약은 조회 캐시의 `meta`에서 비서 예외 세션을 읽고, 그중 살아 있는 세션이 있을 때만 상태표로 트리를 계산한다.
+  혼합 판 측정은 세션 목록이 비어 있어 판 4 상태표를 그대로 두었다. 감시기·autopilot도 이 상태표를 쓰지 않는다.
+  머지 뒤에는 대시보드만 재시작한다(`kadan restart 대시보드`).
+- **알려진 한계**: (1) 같은 pid의 감시 주기 시각이 이틀 넘게 거꾸로 간 원장은 4일 창 밖이라 폴백 판정에 걸리지 않는다
+  (옛 계산은 가장 늦은 시각의 주기를 고른다). (2) KST 내일 날짜를 넘는 미래 시각의 사건은 활동 그래프 창에 들지 않는다.
+
+데이터가 10배면? 프로세스에 남는 것은 슬림 행(작업·수명 사건 수), send 연결 칸(send 수 × 약 200바이트), 며칠 치 감시
+주기의 작은 칸, 65분 활동과 운영 흐름용 작업 사건 원문 한 벌(`workMemo.rows`)이다.
+811MB 사본에서 작업 원문은 약 5.2만 행이었다. 작업 사건 수와 본문 크기에 따라 이 배열도 커진다. 평소 수집은 새 꼬리를 읽고,
+요청마다 캐시 쓰기 잠금을 한 번 짧게 잡는다. 옛 HTML 요청은 한 번에 원장 전체 읽기 한 번이다(요청 수에 비례).
 
 ## 참고
 

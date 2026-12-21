@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 import {appendLedger, saveMailBody} from '../src/ledger.mjs';
-import {createDatabase, writeStorageMarker, storageSnapshot, storagePath} from '../src/storage.mjs';
+import {createDatabase, writeStorageMarker, storagePath} from '../src/storage.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {floor} from '../src/floor.mjs';
 import {wallCache} from '../src/wall-snapshot-cache.mjs';
@@ -266,8 +266,7 @@ test('대시보드 수집은 데이터와 생존이 같으면 감시 개요의 �
   const list = floor.list;floor.list = () => [{session: 'kadan-worker', pid: 111, alive: true}];
   t.after(() => {floor.list = list;});
   appendLedger({kind: 'start', role: 'worker', t: new Date().toISOString(), panePid: 111, pid: 111, by: 'boss'});
-  const loader = createWallSnapshotLoader(null, {summaryBodies: true});
-  const build = () => loader.build(storageSnapshot(process.env.KADAN_HOME, loader.read));
+  const build = () => loadWallSnapshot(null, {summaryBodies: true});
   const before = watchOverviewMemoInfo();
   const first = build();
   assert.ok(first.center?.monitoring, '감시 개요가 붙는다');
@@ -327,8 +326,7 @@ test('요약·우편 읽기는 한 벌을 공유하고 요약을 읽어도 수�
   process.env.KADAN_HOME = f.home;wallCache.clear();
   const list = floor.list;floor.list = () => [];
   t.after(() => {floor.list = list;});
-  const loader = createWallSnapshotLoader(null, {summaryBodies: true});
-  const build = () => loader.build(storageSnapshot(f.home, loader.read));
+  const build = () => loadWallSnapshot(null, {summaryBodies: true});
   const readers = createDashboardReaders(f.home, {listSessions: () => [], now: () => 1});
   build();
   const cards = readers.readCards(), works = readers.readWorks();

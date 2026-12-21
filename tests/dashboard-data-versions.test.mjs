@@ -8,7 +8,7 @@ import {dashboardDataVersions} from '../src/dashboard-data-versions.mjs';
 import {createTreeInputCache} from '../src/dashboard-tree-inputs.mjs';
 import {buildTree} from '../src/cli-tree.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
-import {appendLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {loadWallSnapshot} from '../src/commands/tree-wall.mjs';
 import {wallCache} from '../src/wall-snapshot-cache.mjs';
 import {floor} from '../src/floor.mjs';
@@ -79,10 +79,11 @@ test('순회 사건만 추가되면 카드·업무·트리·카드 상태 계산
     for (const name of ['cards', 'works', 'tree', 'center']) {
       assert.equal(wallCache.stats()[name].miss, counts[name].miss, name);
     }
-    assert.equal(b.entries.length, a.entries.length + 1);
+    assert.equal(a.entries, undefined, '화면 수집은 원장 배열을 들지 않는다');
+    assert.equal(b.ledgerLines, a.ledgerLines + 1);
     assert.equal(b.centerKey, a.centerKey);assert.notEqual(b.workModelKey, a.workModelKey);
-    const tree = buildTree(b.entries, {}, f.cards.list());
-    const expected = buildCardCenter({cards: f.cards.list(), entries: b.entries, tree});
+    const all = readLedger(f.home), tree = buildTree(all, {}, f.cards.list());
+    const expected = buildCardCenter({cards: f.cards.list(), entries: all, tree});
     assert.deepEqual(b.center.cards, expected.cards);
     appendLedger({kind: 'note', role: 'new-role'}, f.home);
     assert.notEqual(loadWallSnapshot().centerKey, b.centerKey);
@@ -99,7 +100,9 @@ test('옛 카드 첨부 본문은 그 필드를 요청할 때만 읽고 같은 �
     return original.call(this, name, ...args);
   };
   try {
-    const snapshot = loadWallSnapshot();assert.equal(reads, 0);
+    // 옛 카드 첨부는 옛 HTML 화면만 쓴다. 화면 수집에는 없고, HTML 요청 때 원장을 얹은 사본(withEntries)이 든다.
+    const collected = loadWallSnapshot();assert.deepEqual(collected.cardFiles, {});
+    const snapshot = collected.withEntries();assert.equal(reads, 0);
     assert.equal(snapshot.cardFiles['old-card'].text, '# 과거 카드 본문');assert.equal(reads, 1);
     assert.strictEqual(snapshot.cardFiles, snapshot.cardFiles);assert.equal(reads, 1);
   } finally { fs.readFileSync = original; }

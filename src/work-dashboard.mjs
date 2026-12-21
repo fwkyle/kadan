@@ -19,11 +19,14 @@ const anchor=(key,title)=>`<a data-card-key="${e(key)}" href="?card=${encodeURIC
 const option=(value,title,selected)=>`<option value="${e(value)}"${value===selected?' selected':''}>${e(title)}</option>`;
 const actionNames={create:'업무 등록',update:'업무 보고',link:'실행 연결',execute:'실행 등록',unlink:'연결 정정',mail:'우편 연결',complete:'업무 최종 완료',cancel:'업무 취소',reopen:'업무 다시 열기'};
 
-export function workDashboardModel(works,center,entries,summaries=new Map()){
+// ledger: 상태표 사실(dashboard-wall-ledger.mjs). 있으면 업무 우편을 send 연결 칸으로 고르고(같은 고르기 규칙), 시각(at)은
+// 그 칸의 t로 계산한다. 우편 원문(letters)은 읽을 때 그 업무 것만 지금 우편 상태로 읽는다(목록 계산은 우편을 읽지 않는다).
+// 데이터가 10배면? 목록 계산은 send 연결 칸 수에 비례(한 번), 상세는 그 업무의 우편 수에 비례한다.
+export function workDashboardModel(works,center,entries,summaries=new Map(),ledger=null){
  const cards=center?.cards||[];
  const byKey=new Map(cards.map(c=>[c.key,c]));
- const readLetters=works.length?createWorkLettersReader(entries,cards):null;
- return works.map(w=>{
+ const readLetters=works.length&&!ledger?createWorkLettersReader(entries,cards):null;
+ const models=works.map(w=>{
   const executions=w.executions.map(link=>({...link,card:byKey.get(link.key)}));
   // 종료 수·차례는 업무 마감 판정(work-store.mjs complete)과 같은 열린 기준이다: 카드 없음·실행 연결 모호·failed 뒤 미완료 실행은 열린 실행.
   const isOpen=x=>!x.card||x.card.ambiguous||!closableExecution(x.card);
@@ -43,15 +46,24 @@ export function workDashboardModel(works,center,entries,summaries=new Map()){
   const turn=closed?'종료':explicit?w.turnOwner:active.length?(owners.join(' · ')+(unknown?`${owners.length?' · ':''}차례 확인 필요 ${unknown}건`:'')):w.owner;
   const latest=active.filter(x=>x.round===round);
   const stage=closed?(active.length?'종료 후 미종료 실행 · 확인 필요':workState[w.status]):w.status==='hold'?'일시정지':!executions.length?'실행 준비':!active.length?'감독 최종 확인':(latest.length?latest:active).map(x=>workPhases[x.phase]).filter((x,i,a)=>a.indexOf(x)===i).join(' · ');
-  const letters=readLetters(w);
+  const sends=ledger?ledger.workSends(w,cards):null,letters=sends?null:readLetters(w);
+  const mailTimes=(sends??letters).map(x=>Date.parse(x.t)||0);
   const summary=summaries.get(w.key),followup=summary?.followup;
   const waitLabel=waitUntilLabel(w);
   return {...w,...workHealth(w,executions),...summary,key:`work:${w.key}`,workKey:w.key,kind:'work',workType:'business',originalTitle:w.title,state:closed?w.status:w.status==='hold'?'hold':'running',stateLabel:workState[w.status],stored:w.status,
    purpose:w.goal,flowLabel:round?`${roundLabel} · ${followup?.label||stage}`:stage,flowPhase:`실행 ${ended.length}/${executions.length}건 종료${active.length?' · 남은 실행 '+active.length+'건':''}${!closed?' · 업무는 미완료':''}`,flowTitle:w.title,
    turnLabel:followup?.owner==='@user'?'사용자':followup?.owner||turn,waitLabel,turnReason:(followup?followup.next:explicit?'업무에 명시한 현재 차례':active.length?'각 실행의 차례 기록·전달·진행 보고 기준':'책임 감독이 결과를 확인할 차례')+(waitLabel?` · ${waitLabel}(그때까지 놀고 있음 알림 없음)`:''),turnSource:[followup?'실행·후속 근거':closed?'업무 종료':explicit?'차례 기록':!active.length?'책임 감독':owners.length>1?'병렬 진행':'실행별 근거',waitLabel].filter(Boolean).join(' · '),
    next:followup?.next||w.nextAction||(!active.length&&executions.length?'약속한 결과와 완료 조건을 감독이 확인':'다음 행동 미기록'),summary:w.progress,reportAt:w.at,reportLabel:short(w.at),
-   executions,active,ended,letters,round,at:new Date(Math.max(Date.parse(w.at)||0,lastChild,...letters.map(x=>Date.parse(x.t)||0))).toISOString()};
+   executions,active,ended,letters,round,
+   at:new Date(Math.max(Date.parse(w.at)||0,lastChild,...mailTimes)).toISOString()};
  });
+ // 사실 경로: letters는 처음 읽을 때 한 번 읽는다. 복사(`{...w}`)하면 그때 읽은 값이 복사본에 든다.
+ if(ledger)for(const [index,model] of models.entries()){
+  let loaded=null;
+  Object.defineProperty(model,'letters',{enumerable:true,configurable:true,
+   get:()=>loaded??=ledger.workLetters(works[index],cards)});
+ }
+ return models;
 }
 
 const facts=items=>`<table class="bw-facts"><tbody>${items.map(([label,text])=>`<tr><th scope="row">${e(label)}</th><td>${e(text||'미기록')}</td></tr>`).join('')}</tbody></table>`;

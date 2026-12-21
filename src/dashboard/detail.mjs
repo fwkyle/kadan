@@ -70,11 +70,10 @@ export function detailData(snapshot, url, stamp, m) {
         x.rallyStep === "review" &&
         String(x.rallyRound) === String(c.rallyRound),
     );
-  const mail = workLetters(
-    { key: "execution:" + key, executions: [{ key }], mailRefs: [] },
-    snapshot.entries || [],
-    m.cards,
-  );
+  // 사실 경로: 우편 연결 칸으로 고른 위치의 우편만 지금 우편 상태로 읽는다(원장 배열 없음).
+  const pseudoWork = { key: "execution:" + key, executions: [{ key }], mailRefs: [] };
+  const mail = snapshot.ledger ? snapshot.ledger.workLetters(pseudoWork, m.cards)
+    : workLetters(pseudoWork, snapshot.entries || [], m.cards);
   return {
     ...stamp,
     key,

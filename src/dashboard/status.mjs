@@ -27,7 +27,8 @@ import { superProfiles } from "../super-role.mjs";
 import { heldRoles } from "../hierarchy-prune.mjs";
 import { taskIdentity } from "../task-identity.mjs";
 import { nextTimeBoundary } from "../wall-snapshot-cache.mjs";
-import { letters, pick, compact, page, piece, earlier, staleBoundary } from "./shared.mjs";
+import { letters, pick, compact, page, pieceFor, earlier, staleBoundary, ledgerEntries, waitingReplies }
+  from "./shared.mjs";
 import { countWaitingReplies } from "../mailbox-state.mjs";
 import { frontStrip } from "./front.mjs";
 import { idleRolesSummary } from "../idle-roles-setting.mjs";
@@ -45,9 +46,10 @@ export const FLOW_PREVIEW = 20;
 // 관계표나 원장을 모르면 null(모름). 새 세대가 넘겨받으려면 기존 재배정·인계 명령을 쓴다(docs/hierarchy.md).
 // 입력(관계표·원장 사건·등록된 업무·카드)이 직전과 같으면 다시 계산하지 않는다. 시각은 읽지 않는다. 실패한 계산은 기억하지 않는다.
 function previousGenerationItems(snapshot, m) {
+  const piece = pieceFor(snapshot);
   if (!m.hierarchy || snapshot.ledgerLines === null) return null;
   try {
-    const entries = snapshot.entries ?? [], registered = registeredCenterWorks(snapshot).works ?? [];
+    const entries = ledgerEntries(snapshot), registered = registeredCenterWorks(snapshot).works ?? [];
     return piece("previous-generation", [m.hierarchy, entries, entries.length, registered, m.cards], () => {
       const parents = new Map(Object.entries(m.hierarchy));
       const works = registered.map((w) => withEffectiveOwner(w, entries));
@@ -94,6 +96,7 @@ export function sleepingRoles(center) {
 // 지도에서 빠졌다(검수 exec-61aef215 발견 3). 그래서 열린 경보 전체(allAlerts — 이미 계산한 값이라 원장을 다시 훑지 않는다)로 센다.
 // 정리(heldRoles)에는 넣지 않는다: 넣으면 죽음 경보가 열린 죽은 역할을 관계표 정리가 영영 빼지 못한다. 경보를 모르면 null.
 function heldReasons(snapshot, ledger, roles, allAlerts) {
+  const piece = pieceFor(snapshot);
   const works = registeredCenterWorks(snapshot).works, cards = snapshot.center?.cards;
   if (snapshot.ledgerLines === null || !allAlerts || !Array.isArray(works) || !Array.isArray(cards)) return null;
   try {
@@ -115,18 +118,21 @@ function askRecipients(hierarchy, profiles, roles) {
 }
 
 export function statusData(snapshot, url, stamp, m) {
+  const piece = pieceFor(snapshot);
   const recent = recentExecutionEvents(m.cards);
   // 워크 owner는 확정된 역할 인계를 따라 지금 책임 감독으로 센다(옛 감독 이름이면 슈퍼감독별 현황·?super=에서 빠졌다, PR #99 검수 2).
-  const currentOwner = new Map((registeredCenterWorks(snapshot).works ?? []).map((w) => [`work:${w.key}`, effectiveWorkOwner(w, snapshot.entries ?? [])]));
+  const currentOwner = new Map((registeredCenterWorks(snapshot).works ?? [])
+    .map((w) => [`work:${w.key}`, effectiveWorkOwner(w, ledgerEntries(snapshot))]));
   const statusWorks = m.rows.filter((r) => r.kind === "work").map(compact).map((w) => (currentOwner.has(w.key) ? { ...w, owner: currentOwner.get(w.key) } : w));
   const openDecisions = snapshot.decisionError ? null : (snapshot.decisions || []).filter((d) => d.status === "open");
   // 상단 띠의 나머지 세 질문. 세션 상태·원장을 모르면 null이다(dashboard-band.mjs).
   const live = liveSessions(snapshot.center);
   // 화면에는 최근 20건만 보이지만 슈퍼감독별 묶기는 열린 경보 전부로 센다.
   // 열린 경보·슈퍼감독 프로필·답을 기다리는 질문 수는 원장 사건 배열만 읽는다(시각 없음). 배열이 같으면 다시 훑지 않는다.
-  const ledger = snapshot.entries || [];
+  // 상태표 사실로 수집한 snapshot이면 원장 배열 대신 슬림 입력(프로필·든 일)과 경보 id별 마지막 사건 목록을 쓴다.
+  const ledger = ledgerEntries(snapshot), alertEntries = snapshot.ledger?.alerts ?? ledger;
   const allAlerts = snapshot.ledgerLines === null ? null
-    : piece("open-alerts", [ledger, ledger.length], () => openAlerts(ledger, { limit: Infinity }));
+    : piece("open-alerts", [alertEntries, alertEntries.length], () => openAlerts(alertEntries, { limit: Infinity }));
   const alerts = allAlerts && { count: allAlerts.count, items: allAlerts.items.slice(0, 20) };
   const statusRows = m.rows
     .filter(
@@ -235,6 +241,7 @@ export function statusData(snapshot, url, stamp, m) {
     idleCandidates: (() => { try { return idleRolesSummary(snapshot.home).candidates; } catch { return null; } })(),
     waitingQuestions: (() => {
       try {
+        if (snapshot.ledger) return waitingReplies(snapshot);
         return piece("waiting-questions", [snapshot.entries, snapshot.entries?.length, snapshot.ledgerLines === null],
           () => countWaitingReplies(letters(snapshot)));
       }
@@ -268,7 +275,8 @@ export function statusData(snapshot, url, stamp, m) {
     // 전략 맵이 역할을 슈퍼감독 기지로 묶는 데 쓴다(2026-10-05). 관계표를 모르면 null.
     hierarchy: m.hierarchy ?? null,
     // 담당별 최근 1시간 활동(5분 칸 12개). 활동 그래프 재료(2026-10-07).
-    activity: roleActivity(snapshot.entries, { skip: isWatchRoutine }),
+    // 사실 경로: 최근 1시간 남짓의 {t, role, by}만 든 목록(감시 정기 기록은 이미 빠져 있다).
+    activity: roleActivity(snapshot.ledger?.activity ?? snapshot.entries, { skip: isWatchRoutine }),
     recentCounts: Object.fromEntries(["done", "failed", "send"].map(kind => [kind, recent.filter(event => event.kind === kind).length])),
     recent: recent
       .filter((e) => !repo || (e.card?.key && repoOfDecision({ card: e.card.key }) === repo))

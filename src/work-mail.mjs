@@ -59,22 +59,28 @@ export function resolveWorkMail(home,{workKey,executionKey,replyTo,taskId,by,rol
 // 업무마다 전체 우편 투영·카드 주소 해석·답장 연결표를 다시 만들면 업무 수×우편 수가 든다(2026-10-22 실측: 원장 6.9만 건,
 // 업무 목록 계산 CPU 31초 중 대부분). 같은 entries·cards 배열이면 업무와 무관한 부분을 한 번만 만들고 업무별로는 고르기만 한다.
 const lettersContexts=new WeakMap();
-function lettersContext(entries,cards){
- const hit=lettersContexts.get(entries);
- if(hit&&hit.cards===cards&&hit.length===entries.length)return hit;
- const sends=entries.filter(x=>x.kind==='send'),identity=taskIdentity(cards);
+// 고르기 규칙(업무 연결·실행 주소·우편 참조 씨앗 + 유일한 답장 연결)은 send의 연결 칸(workKey·taskId·executionKey·mailId·
+// digest·replyTo)만 읽는다. 원장 사건 배열과 대시보드 상태표의 연결 칸 목록(dash_send)이 이 함수 하나를 같이 쓴다.
+function linkContext(sends,cards){
+ const identity=taskIdentity(cards);
  // 업무 연결이 없는 우편은 실행 주소로 업무를 찾는다. 해석은 우편마다 한 번이면 된다.
  const execKey=sends.map(x=>x.workKey?null:identity.resolve(x.taskId,x.executionKey).key);
  // 답장 연결은 유일한 우편 ID/지문에 대해서만 따른다. 같은 내용 여러 통은 합치지 않는다.
  const byRef=new Map();for(const x of sends)for(const ref of [x.mailId,x.digest].filter(Boolean)){if(!byRef.has(ref))byRef.set(ref,[]);byRef.get(ref).push(x);}
  const children=new Map();for(const x of sends){const parents=byRef.get(x.replyTo);if(parents?.length!==1)continue;const parent=parents[0];if(!children.has(parent))children.set(parent,[]);children.get(parent).push(x);}
- const projected=mailboxLetters(entries),byEntry=new Map(sends.map((entry,index)=>[entry,projected[index]]));
  const byWork=new Map(),byExecution=new Map(),position=new Map(),seedRefs=new Map();
  const add=(map,key,value)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(value);};
  sends.forEach((entry,i)=>{position.set(entry,i);add(byWork,entry.workKey,entry);
   if(!entry.workKey)add(byExecution,execKey[i],entry);
   add(seedRefs,entry.mailId,entry);add(seedRefs,entry.digest,entry);});
- const value={cards,length:entries.length,children,byEntry,seedRefs,byWork,byExecution,position};
+ return {children,seedRefs,byWork,byExecution,position};
+}
+function lettersContext(entries,cards){
+ const hit=lettersContexts.get(entries);
+ if(hit&&hit.cards===cards&&hit.length===entries.length)return hit;
+ const sends=entries.filter(x=>x.kind==='send');
+ const projected=mailboxLetters(entries),byEntry=new Map(sends.map((entry,index)=>[entry,projected[index]]));
+ const value={cards,length:entries.length,byEntry,...linkContext(sends,cards)};
  lettersContexts.set(entries,value);return value;
 }
 
@@ -87,13 +93,28 @@ export function createWorkLettersReader(entries,cards){
  const context=lettersContext(entries,cards);
  return work=>selectWorkLetters(work,context);
 }
-function selectWorkLetters(work,{children,byEntry,seedRefs,byWork,byExecution,position}){
+// 연결 칸 목록(원장 순서)만으로 업무의 우편을 고른다. 돌려주는 것은 그 목록의 원소(최신이 앞)이며 우편 본문은 읽지 않는다.
+// 같은 목록·같은 카드 배열이면 연결표를 한 번만 만든다(목록은 새 send마다 새 배열이다).
+// 데이터가 10배면? 연결표는 send 수에 비례해 한 번, 업무별 고르기는 그 업무의 우편 수에 비례한다.
+const sendContexts=new WeakMap();
+export function createWorkSendSelector(sends,cards){
+ let context=sendContexts.get(sends);
+ if(!context||context.cards!==cards){context={cards,...linkContext(sends,cards)};sendContexts.set(sends,context);}
+ return work=>selectWorkSends(work,context);
+}
+function selectWorkSends(work,{children,seedRefs,byWork,byExecution,position}){
  const seeds=new Set(byWork.get(work.key)??[]);
  for(const {key} of work.executions)for(const entry of byExecution.get(key)??[])seeds.add(entry);
  for(const ref of work.mailRefs??[])for(const entry of seedRefs.get(ref)??[])seeds.add(entry);
  // 원래 전체 filter의 순서와 이후 답장 너비 우선 순서를 유지한다.
  const selected=new Set([...seeds].sort((a,b)=>position.get(a)-position.get(b)));
  const queue=[...selected];for(let i=0;i<queue.length;i++)for(const child of children.get(queue[i])||[]){if(child.workKey&&child.workKey!==work.key)continue;if(!selected.has(child)){selected.add(child);queue.push(child);}}
+ return [...selected].reverse();
+}
+function selectWorkLetters(work,context){
  // 부르는 쪽이 고쳐도 다른 호출에 번지지 않게 고른 우편만 새 객체로 돌려준다(mailboxLetters가 하던 복제와 같다).
- return [...selected].map(x=>{const l=byEntry.get(x);return {...l,replyRecipients:[...l.replyRecipients]};}).reverse();
+ return selectWorkSends(work,context).map(x=>{
+  const l=context.byEntry.get(x);
+  return {...l,replyRecipients:[...l.replyRecipients]};
+ });
 }
