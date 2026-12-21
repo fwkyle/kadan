@@ -21,7 +21,7 @@ import {stateRows, operationsFlowDetail, operationsFlowMail, operationsFlowSumma
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {localSupers} from '../src/board-data.mjs';
-import {storageSnapshot, storageTransaction} from '../src/storage.mjs';
+import {storageSnapshot, storageTransaction, storageVersion} from '../src/storage.mjs';
 import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 import {activeHierarchyPath} from '../src/hierarchy-register.mjs';
 import {superProfiles} from '../src/super-role.mjs';
@@ -422,15 +422,24 @@ for (const mode of ['append', 'rename', 'in-place']) {
     const before = select(operationsFlowIndex(a)), reference = select(operationsFlowIndex(b));
     assert.equal(reference[0][2], 'exception');
     flushWal(a);flushWal(b);
+    const premise = {};
     const state = injectAfterCacheCommit(t, a, () => {
+      if (mode !== 'append') premise.versions = [storageVersion(a), storageVersion(b)];
       if (mode === 'append') finish(a);
       else if (mode === 'rename') {
         fs.renameSync(storagePath(a), path.join(a, 'old.sqlite'));
         fs.renameSync(storagePath(b), storagePath(a));
-      } else fs.writeFileSync(storagePath(a), fs.readFileSync(storagePath(b)));
+      } else {
+        premise.identityBefore = databaseIdentity(a);
+        fs.writeFileSync(storagePath(a), fs.readFileSync(storagePath(b)));
+        premise.identityAfter = databaseIdentity(a);
+      }
     });
     const during = select(operationsFlowIndex(a));
     assert.equal(state.done, true);
+    // 전제(985f99ea-1): 교체·제자리 복원은 끝 사건 번호가 같고, 제자리 복원은 파일 식별값도 그대로다.
+    if (mode !== 'append') assert.equal(premise.versions[0], premise.versions[1]);
+    if (mode === 'in-place') assert.equal(premise.identityAfter, premise.identityBefore);
     assert.ok([before, reference].some(x => JSON.stringify(x) === JSON.stringify(during)), JSON.stringify(during));
     assert.deepEqual(select(operationsFlowIndex(a)), reference);
   });
