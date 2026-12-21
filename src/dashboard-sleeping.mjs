@@ -28,11 +28,15 @@ import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
-import {ledgerBy, readMailboxLedger} from './ledger.mjs';
+import {ledgerBy} from './ledger.mjs';
+import {withMailboxView, mailWaitingLetters} from './mail-view.mjs';
+import {mailStateSelect, storedMailLetter} from './mail-view-store.mjs';
+import {isUnreadLetter} from './mailbox-state.mjs';
 import {withDashState, ROW} from './dashboard-state-store.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS, WATCH_ROUTINE} from './dashboard-today.mjs';
-import {emptySleepScan, scanSleeping, sleepingRolesOf, answerWaitingLetters} from './sleeping-questions.mjs';
+import {emptySleepScan, scanSleeping, sleepingRolesOf, answerWaitingLetters, isSleepingQuestion}
+  from './sleeping-questions.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 import {wakeChecks, sort5, defaultStatCwd} from './sleep-check.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -164,9 +168,9 @@ export function createDashboardSleepingReader(home, {
 
   const entriesOf = readEntries ?? (() => readLedgerIncremental(home));
   // 상태표 경로: 수명 사건(start·stop·질문 알림)만 원장 순서대로 받아 같은 scanSleeping으로 훑는다.
-  // 우편 수는 잠든 역할이 있고 우편함 영역 사건이 바뀌었을 때만 우편함 영역 읽기(readMailboxLedger, 상주 없음)로 다시 센다.
-  // 데이터가 10배면? 수명 사건이 바뀐 조회만 수명 사건 수에 비례(수만 건), 우편 수 재계산은 우편함 영역 크기에 비례하되
-  // 잠든 역할이 있을 때·우편이 바뀌었을 때만이고 결과 숫자만 남긴다. 변화 없는 조회는 상태표 표식 비교뿐이다.
+  // 우편 수는 잠든 역할이 있고 우편함 영역 사건이 바뀌었을 때만 우편 현재 상태 표(mail_current)에서 다시 센다.
+  // 데이터가 10배면? 수명 사건이 바뀐 조회만 수명 사건 수에 비례(수만 건). 우편 수는 안 읽은 우편·답 대기 질문 행만
+  // 색인으로 읽어 그 수에 비례한다(전체 우편 수와 무관). 변화 없는 조회는 상태표 표식 비교뿐이다.
   let dash = null;
   function dashSync() {
     const got = withDashState(home, view => {
@@ -183,7 +187,7 @@ export function createDashboardSleepingReader(home, {
     }
     if (!dash.sleepers.length) { dash.mail = null;dash.mailStamp = null; }
     else if (dash.mailStamp !== got.mail || !dash.mail) {
-      dash.mail = mailCounts(readMailboxLedger(home));dash.mailStamp = got.mail;
+      dash.mail = viewMailCounts();dash.mailStamp = got.mail;
     }
     scan = {state: dash.state, hierarchyPath: got.hierarchyPath, sleepers: dash.sleepers, mail: dash.mail};
   }
@@ -226,6 +230,23 @@ export function createDashboardSleepingReader(home, {
   // 안 읽은 보관 우편 수와 답할 질문 수(역할별). 우편 상태를 만들다 던지면 둘 다 모름(null)이다.
   //  - 안 읽은 보관 우편: 재우기 경고 unread-mail·쉬는 역할 판정과 같은 식(이전 세대 것 제외, 보관만).
   //  - 답할 질문: 오늘 패널·맥 알림과 같은 식(isSleepingQuestion — 답을 요청한 발령은 세지 않는다).
+  // mailCounts와 같은 뜻을 우편 현재 상태 표에서 센다: 안 읽은 보관 우편(이전 세대·알림 전용 제외)과 잠든 역할이 답할 질문.
+  function viewMailCounts() {
+    stats.mail++;
+    const count = letters => {
+      const found = new Map();
+      for (const letter of letters) found.set(letter.currentRecipient, (found.get(letter.currentRecipient) ?? 0) + 1);
+      return found;
+    };
+    try {
+      return withMailboxView(home, store => store && {
+        unread: count(store.prepare(`${mailStateSelect} WHERE m.domain=? AND m.read=0 ORDER BY m.position`)
+          .all(store.scope).map(row => storedMailLetter(store, row))
+          .filter(letter => isUnreadLetter(letter) && letter.transport === 'mailbox')),
+        waiting: count(mailWaitingLetters(store).filter(isSleepingQuestion))}, {domain: 'mailbox'});
+    } catch { return null; }
+  }
+
   function mailCounts(entries) {
     stats.mail++;
     const count = letters => {
