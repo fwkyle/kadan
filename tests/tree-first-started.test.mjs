@@ -9,6 +9,7 @@ import { appendLedger } from '../src/ledger.mjs';
 import { floor } from '../src/floor.mjs';
 import { centerSummary } from '../src/center-summary.mjs';
 import { createWallSnapshotLoader } from '../src/commands/tree-wall.mjs';
+import { readSnapshotData } from '../src/wall.mjs';
 import { wallCache } from '../src/wall-snapshot-cache.mjs';
 import { startDigest } from '../src/secretary-resume.mjs';
 
@@ -60,19 +61,21 @@ test('tree 요약: 처음 시각을 내보내고 기존 프로필·실행 종류
 }));
 
 test('tree 기억: 같은 사건의 두 번째 요약과 무관한 사건 추가는 계보를 다시 만들지 않는다', () => fixture(home => {
+  // 화면 서버와 같은 두 단계 읽기(상태표 사실)로 수집한다. 계보 기억은 계보 입력이 바뀔 때만 다시 만든다.
   const loader = createWallSnapshotLoader(null, { listOnly: true });
+  const collect = () => loader.build(readSnapshotData(loader, home));
   const initialMisses = wallCache.stats().lineage?.miss ?? 0;
-  const firstSummary = centerSummary(loader.build(loader.read()).center);
+  const firstSummary = centerSummary(collect().center);
   const before = wallCache.stats().lineage;
   assert.equal(before.miss, initialMisses + 1);
-  const secondSummary = centerSummary(loader.build(loader.read()).center);
+  const secondSummary = centerSummary(collect().center);
   assert.deepEqual(secondSummary.liveRoles, firstSummary.liveRoles);
   assert.deepEqual(wallCache.stats().lineage, { miss: before.miss, hit: before.hit + 1 });
   appendLedger({ kind: 'note', text: '트리와 무관한 사건', t: '2036-11-02T00:03:00Z' }, home);
-  assert.deepEqual(centerSummary(loader.build(loader.read()).center).liveRoles, firstSummary.liveRoles);
+  assert.deepEqual(centerSummary(collect().center).liveRoles, firstSummary.liveRoles);
   assert.equal(wallCache.stats().lineage.miss, before.miss);
   appendLedger({ ...first, t: '2036-11-02T00:04:00Z', panePid: 102 }, home);
-  const updated = centerSummary(loader.build(loader.read()).center).liveRoles.find(r => r.role === first.role);
+  const updated = centerSummary(collect().center).liveRoles.find(r => r.role === first.role);
   assert.equal(updated.firstStartedAt, first.t);
   assert.equal(wallCache.stats().lineage.miss, before.miss + 1);
 }));

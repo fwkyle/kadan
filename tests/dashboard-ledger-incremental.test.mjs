@@ -8,14 +8,14 @@ import {createHash} from 'node:crypto';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger,readLedger} from '../src/ledger.mjs';
 import {readLedgerState} from '../src/ledger-domains.mjs';
-import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
-import {loadWallSnapshot} from '../src/commands/tree-wall.mjs';
+import {createDatabase,storageSnapshot,writeStorageMarker} from '../src/storage.mjs';
+import {createWallSnapshotLoader,loadWallSnapshot} from '../src/commands/tree-wall.mjs';
 import {wallCache} from '../src/wall-snapshot-cache.mjs';
 import {dashboardData} from '../src/dashboard-api.mjs';
 import {createWallServer} from '../src/wall.mjs';
 import {incrementalCounts,incrementalInfo,resetIncremental} from '../src/ledger-incremental.mjs';
 
-// Why: 대시보드가 원장을 커서 뒤 새 사건만 읽어도 화면 재료는 전체 읽기와 바이트까지 같아야 한다. 합성 원장만 쓴다.
+// Why: 대시보드가 원장 배열을 들지 않고 상태표 사실만 읽어도 화면 재료는 전체 읽기와 바이트까지 같아야 한다. 합성 원장만 쓴다.
 process.env.KADAN_SOCKET=process.env.KADAN_LITE_SOCKET='kadan-test-none-'+process.pid;
 const sqliteHome=()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-dash-incremental-'));
@@ -36,56 +36,87 @@ const batches=[
  key=>appendLedger({kind:'note',t:new Date().toISOString(),role:'x',text:'메모 '+key}),
 ];
 
-test('(a) 투영 같음: 묶음을 덧붙일 때마다 loadWallSnapshot의 entries·ledgerState가 전체 읽기와 같다',()=>{
+// PR 1b-2(KDN-TODO-738)부터 화면 수집은 조회 캐시 상태표의 사실만 읽는다. 원장 배열과 원장 증분 판독기는 올리지 않는다.
+const noIncremental=home=>{
+ assert.ok(Object.values(incrementalCounts()).every(count=>count===0),JSON.stringify(incrementalCounts()));
+ assert.equal(incrementalInfo(home),null,'원장 증분 판독기가 올라가지 않음');
+};
+// 상태표를 쓰지 못할 때의 폴백 수집(준비 단계 없이 읽기): 원장을 한 번 읽어 배열을 든다.
+const fallback=(home,options={})=>{
+ const loader=createWallSnapshotLoader(null,options);
+ return loader.build(storageSnapshot(home,()=>loader.read()));
+};
+
+test('(a) 화면 수집은 원장 배열을 들지 않는다: 묶음을 덧붙일 때마다 줄 수와 옛 HTML용 사본이 전체 읽기와 같다',()=>{
  const home=sqliteHome();
  new CardStore(home).create({repo:'r',id:'a',repoPath:home,body:'# a'});
  for(let round=0;round<4;round++){
   for(const [i,batch] of batches.entries()){
    batch('k'+round+i);
-   const snapshot=loadWallSnapshot();
-   assert.equal(digest(snapshot.entries),digest(readLedger(home)),`entries ${round}/${i}`);
-   assert.equal(digest(snapshot.ledgerState),digest(readLedgerState(home)),`ledgerState ${round}/${i}`);
-   assert.equal(snapshot.ledgerLines,snapshot.entries.length);
+   const snapshot=loadWallSnapshot(),all=readLedger(home);
+   assert.ok(snapshot.ledger,`상태표 사실 ${round}/${i}`);
+   assert.equal(snapshot.entries,undefined,`원장 배열 없음 ${round}/${i}`);
+   assert.equal(snapshot.ledgerState,null);
+   assert.equal(snapshot.ledgerLines,all.length,`줄 수 ${round}/${i}`);
+   const page=snapshot.withEntries();
+   assert.equal(digest(page.entries),digest(all),`옛 HTML용 사본 ${round}/${i}`);
+   assert.equal(page.ledgerLines,all.length);
   }
  }
- const counts=incrementalCounts();
- assert.equal(counts.full,1,'덧붙이는 동안 전체 읽기는 처음 한 번뿐');
- assert.ok(counts.incremental>=10,`증분 갱신 ${counts.incremental}`);
+ noIncremental(home);
 });
 
-test('ledgerState는 readLedgerState와 같은 모양이다 (operations-flow eventReader가 읽는 필드)',()=>{
+test('폴백 수집의 ledgerState는 readLedgerState와 같은 모양이다 (operations-flow eventReader가 읽는 필드)',()=>{
  const home=sqliteHome();
  batches[0]('shape');
- const state=loadWallSnapshot().ledgerState,full=readLedgerState(home);
+ const snapshot=fallback(home),state=snapshot.ledgerState,full=readLedgerState(home);
+ assert.equal(digest(snapshot.entries),digest(readLedger(home)));
  assert.deepEqual(Object.keys(state).sort(),Object.keys(full).sort());
  assert.ok(Array.isArray(state.legacy)&&Array.isArray(state.ordered)&&state.streams instanceof Map);
  assert.ok(state.ordered.every(entry=>Number.isInteger(entry._ledgerOrder)));
+ noIncremental(home);
 });
 
 test('배열 정체: 같은 버전은 같은 배열, 버전이 바뀌면 새 배열이고 이전 배열은 늘어나지 않는다',()=>{
  const home=sqliteHome();
  batches[0]('id');
- const first=loadWallSnapshot(),length=first.entries.length,ordered=first.ledgerState.ordered.length;
- assert.equal(loadWallSnapshot().entries,first.entries);
+ // 상태표 사실: 사건이 없으면 슬림 입력·감시 입력이 같은 배열이다(그 배열을 열쇠로 쓰는 계산 기억이 유지된다).
+ const facts=loadWallSnapshot(),again=loadWallSnapshot();
+ assert.equal(again.ledger.slimEntries,facts.ledger.slimEntries);
+ assert.equal(again.ledger.watchEntries,facts.ledger.watchEntries);
+ // 폴백: 같은 버전은 같은 원장 배열, 버전이 바뀌면 새 배열.
+ const first=fallback(home),length=first.entries.length,ordered=first.ledgerState.ordered.length;
+ assert.equal(fallback(home).entries,first.entries);
  batches[3]('id2');
- const second=loadWallSnapshot();
+ const second=fallback(home);
  assert.notEqual(second.entries,first.entries);
  assert.equal(first.entries.length,length);assert.equal(second.entries.length,length+1);
  assert.equal(first.ledgerState.ordered.length,ordered);
  assert.notEqual(second.ledgerState.ordered,first.ledgerState.ordered);
+ const next=loadWallSnapshot();
+ assert.equal(next.ledgerLines,length+1);
+ assert.notEqual(next.ledger.slimEntries,facts.ledger.slimEntries,'역할 활동이 바뀌면 새 슬림 입력');
+ appendLedger({kind:'watch-cycle',t:new Date().toISOString(),pid:1,timing:{totalMs:1}});
+ const cycled=loadWallSnapshot();
+ assert.equal(cycled.ledgerLines,length+2);
+ assert.equal(cycled.ledger.slimEntries,next.ledger.slimEntries,'감시 주기는 슬림 입력을 바꾸지 않는다');
+ assert.notEqual(cycled.ledger.watchEntries,next.ledger.watchEntries,'감시 입력은 새 배열');
+ noIncremental(home);
 });
 
-test('(b) 화면 응답 같음: 옛 전체 읽기로 만든 스냅샷과 새 스냅샷의 works·kanban 등 응답이 바이트까지 같다',()=>{
+test('(b) 화면 응답 같음: 원장 배열로 만든 스냅샷과 상태표 사실 스냅샷의 works·kanban 등 응답이 바이트까지 같다',()=>{
  const home=sqliteHome(),store=new CardStore(home);
  for(const id of ['a','b','c'])store.create({repo:'r',id,repoPath:home,body:'# '+id});
  store.update('r/b',{status:'hold',resolutionOwner:'감독',nextAction:'검토'},{revision:1,note:'보류'});
  for(let round=0;round<3;round++)for(const [i,batch] of batches.entries())batch('b'+round+i);
  appendLedger({kind:'plan',t:new Date().toISOString(),board:'판',taskId:'r/a',title:'a'});
- const fresh=loadWallSnapshot();
- const old={...fresh,entries:readLedger(home),ledgerState:readLedgerState(home)};
+ const fresh=loadWallSnapshot(null,{listOnly:true}),old=fallback(home,{listOnly:true});
+ fresh.home=old.home=home;
+ assert.ok(fresh.ledger&&fresh.entries===undefined&&Array.isArray(old.entries)&&!old.ledger);
  const [now,before]=[respond(fresh),respond(old)];
  assert.deepEqual(now,before);
- assert.ok(ROUTES.some(route=>!now[route].startsWith('오류:')),'적어도 한 화면은 실제로 답한다');
+ assert.ok(ROUTES.every(route=>!now[route].startsWith('오류:')),JSON.stringify(now).slice(0,300));
+ noIncremental(home);
 });
 
 // PR 1a(KDN-TODO-738)부터 /roles/restart는 조회 캐시 상태표(dash_*)를 읽어 원장 증분 판독기를 올리지 않는다.

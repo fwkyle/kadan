@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {CardStore} from '../src/card-store.mjs';
-import {appendLedger} from '../src/ledger.mjs';
+import {appendLedger,readLedger} from '../src/ledger.mjs';
 import {createDatabase,writeStorageMarker,appendStream} from '../src/storage.mjs';
 import {floor} from '../src/floor.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
@@ -46,7 +46,7 @@ test('데이터 버전이 같으면 원장·카드·카드 상태·업무 계산
  const before=misses();
  const second=loadWallSnapshot();
  assert.deepEqual(misses(),before,'바뀐 게 없으면 무거운 계산은 모두 재사용');
- assert.equal(second.entries,first.entries);assert.equal(second.center.cards,first.center.cards);
+ assert.equal(second.ledger.slimEntries,first.ledger.slimEntries);assert.equal(second.center.cards,first.center.cards);
  assert.deepEqual(strip(second),strip(first));
 });
 
@@ -58,8 +58,8 @@ test('원장에 사건이 추가되면 다음 조회에 반영된다 (놓치는 
   appendLedger({kind:'note',t:new Date(Date.now()+i).toISOString(),role:'x',text:'추가 '+i});
   assert.notEqual(dataVersion(home),version);
   const next=loadWallSnapshot();
-  assert.equal(next.entries.length,first.entries.length+i+1,'추가한 사건을 바로 읽는다');
-  assert.equal(next.ledgerLines,next.entries.length);
+  assert.equal(next.ledgerLines,first.ledgerLines+i+1,'추가한 사건을 바로 읽는다');
+  assert.equal(next.ledgerLines,readLedger(home).length);
  }
 });
 
@@ -152,7 +152,7 @@ test('진행 보고 시각이 지나면 같은 데이터여도 상태가 새 계
   tick(500);assert.equal(loadWallSnapshot().center.cards[0].displayState,'unconfirmed');
   tick(1500);
   const later=loadWallSnapshot();
-  const fresh=buildCardCenter({cards:new CardStore(home).list(),entries:later.entries,tree:later.tree});
+  const fresh=buildCardCenter({cards:new CardStore(home).list(),entries:readLedger(home),tree:later.tree});
   assert.equal(fresh.cards[0].displayState,'running');
   assert.equal(later.center.cards[0].displayState,'running','시각이 지나면 다시 계산');
  }finally{floor.list=list;}

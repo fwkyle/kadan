@@ -248,13 +248,20 @@ export const page = (rows, url, key = "page") => {
     pageSize: listPageSize,
   };
 };
+// 원장 사건 배열을 직접 읽는 화면(우편 목록·원장 표·실행기 설정 이력)에 줄 snapshot. 상태표 사실로 수집한 snapshot에는
+// 원장 배열이 없어, 그때만 원장을 한 번 읽어 얹은 사본을 받는다(withEntries — 응답 뒤 버린다, 상주 없음).
+// 운영 서버는 이 세 화면을 전용 판독기(loadMail·loadLedger·runnerHistory)로 답해 여기까지 오지 않는다.
+// 데이터가 10배면? 여기까지 온 요청 한 번에 원장 전체 읽기 한 번. 전용 판독기 없이 부른 호출자만 치른다.
+export const withLedgerEntries = (snapshot) => (Array.isArray(snapshot.entries) ? snapshot
+  : snapshot.withEntries?.() ?? snapshot);
 export function letters(snapshot) {
+  const page = withLedgerEntries(snapshot);
   if (
-    snapshot.ledgerLines === null ||
-    (snapshot.entries || []).some((e) => e.broken)
+    page.ledgerLines === null ||
+    (page.entries || []).some((e) => e.broken)
   )
     throw new Error("원장 확인 불가 · 우편 상태 모름");
-  return mailboxLetters(snapshot.entries || []);
+  return mailboxLetters(page.entries || []);
 }
 export function mailRow(m, identity) {
   const target = identity.resolve(

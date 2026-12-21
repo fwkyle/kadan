@@ -3,7 +3,7 @@ import { createForm } from "../dashboard-forms.mjs";
 import { decisionContent } from "../decision-wall.mjs";
 import { withoutAuditFields } from "../decisions.mjs";
 import { decisionBodyContent } from "../decision-body.mjs";
-import { page } from "./shared.mjs";
+import { page, withLedgerEntries } from "./shared.mjs";
 import {
   readSettings,
   runnerChoices,
@@ -178,7 +178,7 @@ export function runnersData(snapshot, url, stamp) {
     // runners가 고를 수 있는 목록이다. runner는 옛 화면이 읽던 칸이라 그대로 둔다(늘 codex). 대체 후보는 없다.
     secretary: { runner: SECRETARY_RUNNER, runners: secretaryRunners(settings) },
     roles: RUNNER_ROLE_LABELS,
-    history: (snapshot.entries || [])
+    history: (withLedgerEntries(snapshot).entries || [])
       .filter((e) => e.kind === "runner-settings")
       .slice(-10)
       .reverse(),

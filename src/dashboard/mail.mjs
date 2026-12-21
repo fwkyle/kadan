@@ -11,7 +11,7 @@ import {
   eventLabel,
   eventSummary,
 } from "../ledger-table.mjs";
-import { letters, bodyOf, mailRow, page } from "./shared.mjs";
+import { letters, bodyOf, mailRow, page, withLedgerEntries } from "./shared.mjs";
 import { stripStoredHeader } from "../mail-header.mjs";
 
 export function mailBodyData(snapshot, url, stamp) {
@@ -66,9 +66,10 @@ export function mailData(snapshot, url, stamp) {
 }
 
 export function ledgerData(snapshot, url, stamp) {
-  letters(snapshot); // Fail visibly when the shared ledger could not be read.
+  const full = withLedgerEntries(snapshot);
+  letters(full); // Fail visibly when the shared ledger could not be read.
   const all = ledgerView(
-    snapshot.entries || [],
+    full.entries || [],
     snapshot.home,
     url.searchParams.get("ledgerDomain") || "all",
     snapshot.ledgerState,
