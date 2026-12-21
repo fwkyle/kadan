@@ -176,6 +176,17 @@ function loader(db, source) {
   };
 }
 
+// 주소 붙이기: 위치 목록({position,stream,seq,legacy_seq})의 원문을 source에서 읽어 operations-flow.mjs eventReader와 같은
+// 주소(seq·ledgerRef)를 붙인다. source는 캐시 잠금 안의 원본이거나, 잠금 밖에서 같은 원본 상태임을 확인한 snapshot이다.
+export function addressRows(source, refs, legacyCount) {
+  const values = sourceViewValues(source, refs);
+  return refs.map((ref, index) => {
+    const value = values[index];
+    if (ref.legacy_seq != null) return {...value, seq: ref.legacy_seq, ledgerRef: `ledger:legacy:${ref.legacy_seq}`};
+    return {...value, seq: legacyCount + value._ledgerOrder, ledgerRef: `ledger:new:${value._ledgerOrder}`};
+  });
+}
+
 // 대시보드가 쓰는 작은 사실들. 원장 배열을 만들지 않는다. 손상 줄이 하나라도 있으면 corrupt가 참이다.
 export function dashView(db, source, meta) {
   const load = loader(db, source);
@@ -188,16 +199,11 @@ export function dashView(db, source, meta) {
     const entries = load(rows.map(row => row.position));
     return rows.map((row, index) => [row, entries[index]]);
   };
-  const legacySeq = db.prepare('SELECT legacy_seq FROM dash_legacy WHERE position=?');
-  // operations-flow.mjs eventReader와 같은 주소(seq·ledgerRef)를 붙인 원문 사건(위치 순서).
-  const addressed = positions => {
-    const values = load(positions, {raw: true});
-    return positions.map((position, index) => {
-      const value = values[index], legacy = legacySeq.get(position)?.legacy_seq;
-      if (legacy != null) return {...value, seq: legacy, ledgerRef: `ledger:legacy:${legacy}`};
-      return {...value, seq: meta.legacyCount + value._ledgerOrder, ledgerRef: `ledger:new:${value._ledgerOrder}`};
-    });
-  };
+  // 위치 목록 → 원문 주소(stream·seq)와 옛 순번. SQL 한 번(json_each 조인)으로 모은다(행마다 조회하지 않음).
+  const refsOf = positions => db.prepare(`SELECT s.position,s.stream,s.seq,l.legacy_seq FROM json_each(?) w
+    JOIN source_rows s ON s.position=w.value LEFT JOIN dash_legacy l ON l.position=s.position ORDER BY s.position`)
+    .all(JSON.stringify(positions));
+  const addressed = positions => addressRows(source, refsOf(positions), meta.legacyCount);
   const positionsOf = bit => db.prepare('SELECT position FROM dash_rows WHERE bit=? ORDER BY position').all(bit)
     .map(row => row.position);
   return {
@@ -224,7 +230,11 @@ export function dashView(db, source, meta) {
       if (bit === COUNT_ONLY) throw new Error('개수만 세는 묶음');
       return load(positionsOf(bit));
     },
-    // 운영 흐름 목록: 후속 판정 재료(ROW.work)만 주소를 붙여 읽는다(일반 우편은 읽지 않는다).
+    legacyCount: meta.legacyCount,
+    // 운영 흐름 목록: 후속 판정 재료(ROW.work)의 원문 주소만 SQL 한 번으로 모은다(일반 우편은 고르지 않는다).
+    // 본문은 부르는 쪽이 addressRows로 읽는다(잠금 밖에서 같은 원본 상태를 확인하고 읽을 수 있게).
+    workRefs: () => db.prepare(`SELECT d.position,s.stream,s.seq,d.legacy_seq FROM dash_rows d
+      JOIN source_rows s ON s.position=d.position WHERE d.bit=? ORDER BY d.position`).all(ROW.work),
     workRows: () => addressed(positionsOf(ROW.work)),
     // 운영 흐름 상세·원문: 업무 하나의 주소(업무 키·실행 주소·카드 ID·우편 참조)에서 출발해, 읽은 사건의 우편 ID·
     // 원문 해시·인계 ID로 닿는 사건을 더 읽는다. 우편 이전·감시 호출은 상세가 전부 보므로 함께 넣는다.

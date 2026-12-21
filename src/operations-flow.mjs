@@ -10,12 +10,12 @@ import {workFactsOf} from './work-list-facts.mjs';
 // 운영 흐름은 저장된 관계와 근거만 읽는다. 실행·업무·인수 상태를 쓰거나 추정하지 않는다.
 import fs from 'node:fs';
 import path from 'node:path';
-import {storageMode,storageSnapshot,transaction,readStream} from './storage.mjs';
+import {storageMode,storageSnapshot,transaction,readStream,databaseIdentity} from './storage.mjs';
 import {WorkStore} from './work-store.mjs';
 import {workLetters} from './work-mail.mjs';
 import {listPageSize} from './dashboard-inbox.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
-import {withDashState} from './dashboard-state-store.mjs';
+import {withDashState, addressRows} from './dashboard-state-store.mjs';
 import {Handover} from './handover.mjs';
 
 const validKey=value=>typeof value==='string'&&/^[\p{L}\p{N}_-]+\/[\p{L}\p{N}_-]+$/u.test(value);
@@ -244,13 +244,32 @@ export function operationsFlowSummaries(home,works,snapshot={}){
 // 일반 우편 약 8만 건은 읽지 않는다)를 한 시점에 확보하고, 판정 계산은 잠금을 놓은 뒤 한다.
 // 데이터가 10배면? 업무 연결 사건 수에 비례(일반 우편 수와 무관). 잠금 시간은 그 행 읽기 + 실행 이력 읽기다.
 export function operationsFlowIndex(home){
- const got=withOperationsView(home,view=>{
-  const works=heads(home,'works');
-  return {works,inputs:works.length?readOperationsFlowInputs(home,works,{},{rows:view.workRows()}):null};
- });
- const value=got?.value;
+ const value=storageMode(home)==='none'?null:indexInputs(home);
  return value?indexBody(value.works,operationsFlowSummaries(home,value.works,{inputs:value.inputs}))
   :storageSnapshot(home,()=>{const works=heads(home,'works');return indexBody(works,operationsFlowSummaries(home,works));});
+}
+// 캐시 쓰기 잠금은 따라잡기와 목록 재료의 원문 주소 모으기(SQL 한 번)에만 쓴다. 본문·업무·실행 이력은 잠금을 놓은 뒤
+// 새 원본 snapshot에서 읽되, 그 snapshot의 원본 상태(파일 식별값·마지막 사건 번호)가 잠금 안에서 본 것과 같을 때만 쓴다.
+// 사건은 지우거나 고치지 못하므로(삭제 금지 트리거) 같은 상태면 같은 주소의 원문이 같다 — 한 시점 읽기와 같은 값이다.
+// 그 사이 새 사건이 붙으면 다시 모은다(3번). 그래도 어긋나면 잠금 안에서 한 번에 읽는다(느리지만 같은 값).
+// 데이터가 10배면? 잠금 시간은 따라잡기 + 주소 SQL(목록 재료 행 수 비례, 수십 ms), 본문 읽기는 잠금 밖에서 행 수 비례.
+function indexInputs(home){
+ const mark=db=>[databaseIdentity(home),db.prepare('SELECT max(rowid) AS v FROM events').get().v??0].join(':');
+ for(let attempt=0;attempt<3;attempt++){
+  const plan=withDashState(home,(view,{source})=>view.operationsCorrupt?{corrupt:true}
+   :{refs:view.workRefs(),legacyCount:view.legacyCount,mark:mark(source)});
+  if(!plan||plan.corrupt)return null;
+  const out=storageSnapshot(home,db=>{
+   if(mark(db)!==plan.mark)return null;
+   const works=heads(home,'works');
+   return {works,inputs:works.length?readOperationsFlowInputs(home,works,{},{rows:addressRows(db,plan.refs,plan.legacyCount)}):null};
+  });
+  if(out)return out;
+ }
+ return withOperationsView(home,view=>{
+  const works=heads(home,'works');
+  return {works,inputs:works.length?readOperationsFlowInputs(home,works,{},{rows:view.workRows()}):null};
+ })?.value??null;
 }
 function indexBody(works,summaries){
  {
