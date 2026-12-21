@@ -950,7 +950,8 @@ test('등록 검사 4. CLI: 반복 지정(쉼표 든 이름은 나누지 않음,
   assert.equal(policyEvents(home).length, 1);
   assert.equal(cliRun(home, ['acme/app', '--clear', 'requiredChecks']).status, 0);
   assert.deepEqual(diskOf(home), {});
-  assert.match(cliRun(home, []).stdout, /--required-checks <검사 이름>/);
+  for (const usage of [cliRun(home, []).stdout, autopilotCommand([], {}, {home, by: '사람'})])
+    assert.match(usage, /--required-checks <검사 이름>[\s\S]*--clear deployBranch\|nightMerge\|requiredChecks/);
 });
 
 test('등록 검사 5. 역할 세션은 Autopilot 켜짐·꺼짐 모두 kyle 원문이 있어야 등록하고, 원문·쓴 역할이 원장에 남는다', () => {
