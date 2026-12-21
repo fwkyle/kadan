@@ -13,7 +13,7 @@ import {readLedgerIncremental, incrementalInfo, resetIncremental} from '../src/l
 import {readLedgerState} from '../src/ledger-domains.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {readLedgerViewPage} from '../src/ledger-view.mjs';
-import {withDashState, dashFact, ROW} from '../src/dashboard-state-store.mjs';
+import {withDashState, dashFact, ROW, DASH_STATE_VERSION} from '../src/dashboard-state-store.mjs';
 import {createDashboardRolesReader} from '../src/dashboard-roles.mjs';
 import {createDashboardSleepingReader} from '../src/dashboard-sleeping.mjs';
 import {stateRows, operationsFlowDetail, operationsFlowMail, operationsFlowSummaries, readOperationsFlowInputs,
@@ -244,7 +244,7 @@ test('[R2-1b] 판 1 모양의 상태표 파일은 dash 표만 다시 만들고 �
   sameEverything(home);
   const after = new DatabaseSync(ledgerViewPath(home), {readOnly: true});
   assert.equal(after.prepare("SELECT value FROM meta WHERE key='generation'").get().value, generation);
-  assert.equal(JSON.parse(after.prepare('SELECT value FROM dash_state_meta').get().value).version, 2);
+  assert.equal(JSON.parse(after.prepare('SELECT value FROM dash_state_meta').get().value).version, DASH_STATE_VERSION);
   after.close();
 });
 

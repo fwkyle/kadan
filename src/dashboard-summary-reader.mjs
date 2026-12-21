@@ -2,12 +2,12 @@
 // 원장은 전체를 올리지 않는다: 마지막 autopilot 사건과 비서 판정 예외 세션은 조회 캐시가 새 행을 적용할 때 meta에
 // 적어 둔 값을 읽는다(ledger-view-summary.mjs). 원장을 따로 훑지 않는다.
 // 2026-12-18 격리 실측(원장 사본 21.6만 건): 원장 전체 적재가 새 프로세스 첫 요약 5.1초·GC 뒤 힙 약 340MB 상주를 만들었다.
-// 비서 예외 세션이 지금 살아 있을 때만 원장을 한 번 읽어(전역 상주 없음) buildTree로 정확히 계산한다.
+// 비서 예외 세션이 지금 살아 있을 때만 슬림 트리 입력(대시보드 상태표)으로 buildTree를 정확히 계산한다(원장 배열 상주 없음).
 // 저장소가 없는 홈만 옛 경로(readLedgerIncremental + buildTree)를 그대로 쓴다.
 import {createWatchStoreReaders} from './watch-store-cache.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {storageSnapshot} from './storage.mjs';
-import {readLedger} from './ledger.mjs';
+import {readTreeInputs, slimTree} from './dashboard-ledger-inputs.mjs';
 import {DecisionStore, decisionSkipWarning} from './decisions.mjs';
 import {withMailboxView, mailboxWaitingCount} from './mail-view.mjs';
 import {buildTree, roleFromSession} from './cli-tree.mjs';
@@ -66,9 +66,12 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
         }
         secretary = treeCache.secretary;
       } else if (facts.secretarySessions.some(session => Object.hasOwn(alive, session))) {
-        // 비서 예외에 걸린 세션이 살아 있다: 원장을 한 번 읽어 정확히 판정하고 들고 있지 않는다(ledger-view-summary.mjs).
+        // 비서 예외에 걸린 세션이 살아 있다: 슬림 트리 입력(대시보드 상태표, 오늘 패널과 공용)으로 정확히 판정한다.
+        // 상태표를 쓸 수 없으면 원장을 한 번 읽어 판정하고 들고 있지 않는다(dashboard-ledger-inputs.mjs readTreeInputs).
+        // 캐시 잠금은 위 우편함 잠금·원본 snapshot을 닫은 뒤에 잡는다(잠금 순서 지킴).
+        // 데이터가 10배면? 슬림 입력의 새 꼬리만 이어 읽는다(처음 한 번은 작업·수명 사건 수에 비례).
         treeCache = null;
-        const tree = buildTree(createTreeInputCache()(readLedger(home)).entries, alive, cards);
+        const tree = slimTree(readTreeInputs(home), alive, cards);
         secretary = tree.some(b => b.roles.some(r => r.role === '비서' && r.life.state === 'alive'));
       } else {
         // 예외 세션이 살아 있지 않으면 살아 있는 세션의 트리 칸 역할은 세션 이름에서 나온 역할이다(ledger-view-summary.mjs).
