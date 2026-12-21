@@ -19,7 +19,7 @@
 // 늘지만 원장 전체(감시 주기·감시 요청·우편 본문)는 들지 않는다. 평소 갱신은 새 꼬리 행 + 바뀐 세션 키 수에 비례하고,
 // 배열 복사(슬림 배열 길이)가 한 번 든다. 처음 적재는 슬림 행 수만큼 원문 기본키 조회다.
 import path from 'node:path';
-import {ROW, withDashState} from './dashboard-state-store.mjs';
+import {ROW, withDashState, yieldTurn} from './dashboard-state-store.mjs';
 import {createUniqueDone} from './ledger-domains.mjs';
 import {buildTree} from './cli-tree.mjs';
 import {createTreeInputCache} from './dashboard-tree-inputs.mjs';
@@ -60,8 +60,20 @@ export function slimTreeInputs(home, view, {limit = Infinity} = {}) {
     states.set(id, state);
   }
   if (state.position === view.position) return state;
-  const positions = view.positionsAfter(TREE_BITS, Math.max(state.position, state.loaded));
-  const take = positions.length > limit ? positions.slice(0, limit) : positions;
+  // 중간에 던지면(캐시 조회 실패 등) 이 홈의 기억을 버린다. 버퍼·적재 위치를 반쯤 옮긴 채 남기면 다음 조회가 그 사이 작업·인계
+  // 사건을 영구히 빠뜨린다(2라운드 034409a3-1). 다음 조회는 처음부터 다시 적재한다.
+  try {
+    return advance(id, state, view, limit);
+  } catch (error) {
+    states.delete(id);
+    throw error;
+  }
+}
+function advance(id, state, view, limit) {
+  const bounded = Number.isFinite(limit);
+  // 한 개 더 읽어 남은 행이 있는지 본다(SQL LIMIT, 청크마다 남은 전체를 읽지 않음).
+  const positions = view.positionsAfter(TREE_BITS, Math.max(state.position, state.loaded), bounded ? limit + 1 : -1);
+  const take = bounded && positions.length > limit ? positions.slice(0, limit) : positions;
   // 전체 읽기(projectLedger)의 uniqueDone과 같은 규칙: 같은 (역할, taskId, 실행 주소)의 done은 처음 것만 남긴다.
   for (const [index, entry] of view.load(take).entries()) {
     if (state.unique(entry)) state.buffer.push([take[index], isTask(entry) ? slimTask(entry) : entry, null]);
@@ -75,6 +87,7 @@ export function slimTreeInputs(home, view, {limit = Infinity} = {}) {
     state.position = view.position;
     return state;
   }
+  // 여기부터는 새 배열을 만들 뿐 던질 일이 없다. 확정(states.set)은 끝에서 한 번.
   const entries = state.entries.slice(), slots = new Map(state.slots), untracked = new Map(state.untracked);
   for (const item of changed) {
     const key = JSON.stringify(item.session);
@@ -94,15 +107,18 @@ export function slimTreeInputs(home, view, {limit = Infinity} = {}) {
 
 // 서버 시작 예열: 슬림 트리 입력의 실제 행을 chunk개씩 캐시 잠금을 나눠 쥐고 읽고 청크마다 양보한다(첫 today 요청이
 // 수 초 적재를 떠안지 않게). 데이터가 10배면? 청크 수만 늘고 청크당 잠금 시간은 같다. 손상·이상 시각이면 바로 끝낸다.
-const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
-export async function prewarmSlimInputs(home, {chunk = 3000, pause = yieldTurn} = {}) {
+// stop()이 참이면(서버가 닫힘) 다음 청크 전에 멈춘다. 저장소가 없는 홈은 withDashState가 null이라 바로 끝낸다.
+export const SLIM_CHUNK = 3000;
+const slimChunk = (home, chunk) => withDashState(home, view => view.corrupt || view.activityOdd ||
+  slimTreeInputs(home, view, {limit: chunk}) !== null);
+export async function prewarmSlimInputs(home, {chunk = SLIM_CHUNK, pause = yieldTurn, stop = () => false} = {}) {
   for (let chunks = 1; ; chunks++) {
-    const done = withDashState(home, view => view.corrupt || view.activityOdd ||
-      slimTreeInputs(home, view, {limit: chunk}) !== null);
-    if (done) return {chunks};
+    if (stop()) return {chunks: chunks - 1, stopped: true};
+    if (slimChunk(home, chunk) !== false) return {chunks};
     await pause();
   }
 }
+
 
 // buildTree에 슬림 입력을 넣고, 행으로 늘어놓지 않은 taskId 없는 send 수를 더한다(옛 배열 입력이면 그대로 buildTree).
 export function slimTree(inputs, aliveBySession, cards) {
@@ -128,12 +144,17 @@ export function warnFallback(reason, log = console.error) {
 }
 
 // 한 번에 읽기(요약의 비서 예외 경로 등): 캐시 잠금을 잡고 슬림 입력을 받는다. 쓸 수 없으면 비상주 전체 읽기.
-// 원본 snapshot 안에서 부르지 않는다(캐시 잠금 → 원본 순서).
+// 덜 적재된 처음·예열 중에는 SLIM_CHUNK마다 잠금을 따로 쥐고 커밋한다(긴 쓰기 잠금 하나를 쥐지 않음, 034409a3-4).
+// 원본 snapshot 안에서 부르지 않는다(캐시 잠금 → 원본 순서). 데이터가 10배면? 청크 수만 늘고 청크당 잠금은 같다.
 export function readTreeInputs(home, {log = console.error} = {}) {
   if (storageMode(home) !== 'none') {
     try {
-      const value = withDashState(home, view => slimTreeInputs(home, view) ?? {fallback: view.corrupt
-        ? '원장 손상 줄' : '문자열이 아닌 시각'});
+      let value;
+      do {
+        value = withDashState(home, view => (view.corrupt || view.activityOdd
+          ? {fallback: view.corrupt ? '원장 손상 줄' : '문자열이 아닌 시각'}
+          : slimTreeInputs(home, view, {limit: SLIM_CHUNK}) ?? {more: true}));
+      } while (value?.more);
       if (value && !value.fallback) return value;
       if (value) warnFallback(value.fallback, log);
     } catch (error) { warnFallback(`조회 캐시를 쓸 수 없음: ${error.message}`, log); }

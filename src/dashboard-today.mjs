@@ -4,20 +4,23 @@
 // 데이터가 10배면?
 //  - 변경 없는 조회: 마지막 사건 번호 한 줄 + 세션 목록 한 번. 업무·카드·원장·결정 줄을 읽지 않고 기억한 집계를 쓴다(자료 크기와 무관).
 //  - 감시 주기 사건처럼 업무·카드 흐름이 아닌 사건만 붙은 조회: 새 사건 줄만 읽는다. 업무·카드 판독기를 부르지 않고,
-//    카드 상태와 범위 집계를 다시 계산하지 않는다. 다만 공용 원장 증분 판독기가 새 줄을 잇느라 기존 원장 배열을
-//    새 배열로 복사한다(원장 길이에 비례하는 메모리 복사. docs/dashboard-read-cost.md).
+//    카드 상태와 범위 집계를 다시 계산하지 않는다. SQLite 기본 경로는 대시보드 상태표의 새 꼬리 행·바뀐 묶음만 읽는다.
+//    저장소 없는 홈·readEntries 주입 옛 경로만 공용 원장 증분 판독기가 기존 원장 배열을 새 배열로 복사한다
+//    (원장 길이에 비례하는 메모리 복사. docs/dashboard-read-cost.md).
 //  - 업무·카드 흐름이 바뀐 조회: 그 종류의 판독기가 마지막 줄 전체(업무 수 또는 카드 수)를 대조하고 바뀐 흐름의 새 사건만 적용한다.
 //    그 뒤 카드 상태(카드 수 + 관련 사건 수)와 범위 집계(업무 수 + 카드 수)를 메모리에서 다시 계산한다. 이 구간은 자료에 비례한다.
 //  - 처음·DB 파일 교체·10분 안전망: 전체를 읽는다.
 //  - 잠든 역할 앞 답 대기 질문(mine.sleepingQuestions): 원장이 바뀐 조회에서 새로 붙은 줄만 훑어 잠든 역할을 가린다.
 //    잠든 역할이 하나도 없거나 감시 주기 줄(순회·범위)만 붙었으면 거기서 끝난다(우편을 보지 않는다). 그 밖에는 답 대기
-//    우편 목록을 한 번 만든다 — 우편 투영은 원장 길이에 비례한다(가짜 원장 실측 2026-12-04: 7만 줄 약 29ms,
+//    우편 목록을 한 번 만든다. SQLite 기본 경로는 조회 캐시의 우편함 상태(새 우편 행만 적용)를 쓰고, 목록 창구만 계산한다
+//    (업무 상세는 만들지 않음). 옛 경로의 우편 투영은 원장 길이에 비례한다(가짜 원장 실측 2026-12-04: 7만 줄 약 29ms,
 //    70만 줄 약 330ms. 새 줄 훑기는 0.03ms 아래). 같은 원장 배열이면 투영을 다시 쓴다(mailbox-state.mjs).
 import {databaseIdentity, readStream, storageMode, storageSnapshot} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {readLedger} from './ledger.mjs';
 import {ROW, sourceMark, withDashState} from './dashboard-state-store.mjs';
-import {nextRevision, slimTree, slimTreeInputs, transientTreeInputs, warnFallback} from './dashboard-ledger-inputs.mjs';
+import {nextRevision, SLIM_CHUNK, slimTree, slimTreeInputs, transientTreeInputs, warnFallback}
+  from './dashboard-ledger-inputs.mjs';
 import {mailboxView, mailWaitingLetters} from './mail-view.mjs';
 import {ledgerStreams} from './ledger-domains.mjs';
 import {createDashboardStoreReader} from './dashboard-store-reader.mjs';
@@ -438,7 +441,12 @@ export function createDashboardTodayReader(home, {
   }
   // 원본 snapshot 안의 한 걸음. ledgerOf(db)는 원장 몫({entries} 또는 {ledger})이고, 아직 준비되지 않았으면 null이다.
   // 그러면 저장소를 더 읽지 않고 null을 돌려 부르는 쪽이 캐시 잠금 안에서 준비한 뒤 다시 부른다.
-  function step(db, ledgerOf) {
+  // ctx: 한 번의 sync 동안 같이 쓰는 값. 새 사건 흐름 이름은 같은 구간(앞 사건 번호 → 지금 사건 번호)이면 다시 훑지 않는다
+  // (준비하러 물러났다 다시 와도 실제로 읽은 줄 수 = stats.events, 034409a3-8).
+  // 잠든 역할 칸이 필요한 조회(목록)인데 기억에 그 값이 없거나 모름(null)이면 사건 번호가 같아도 원장 몫을 다시 만든다(034409a3-7).
+  const sleepMissing = (ctx, ledger) => ctx.needSleeping && ledger && (ledger.sleeping === undefined ||
+    ledger.sleeping === null);
+  function step(db, ledgerOf, ctx) {
     const identity = databaseIdentity(home);
     stats.gate++;
     const rowid = db.prepare('SELECT max(rowid) AS v FROM events').get().v ?? 0;
@@ -450,22 +458,29 @@ export function createDashboardTodayReader(home, {
       if (!part) return null;
       next = readAll(identity, rowid, part);
     } else if (rowid === base.rowid) {
-      // 결정 기록을 읽지 못했던 조회 뒤에는 바뀐 것이 없어도 다시 읽어 본다.
-      next = base.decisions === null ? {...base, ...tryDecisions()} : base;
+      if (sleepMissing(ctx, base.ledger)) {
+        const part = ledgerOf(db);
+        if (!part) return null;
+        next = {...base, ...part};
+      } else {
+        // 결정 기록을 읽지 못했던 조회 뒤에는 바뀐 것이 없어도 다시 읽어 본다.
+        next = base.decisions === null ? {...base, ...tryDecisions()} : base;
+      }
     } else {
       // 새 사건이 가리킨 흐름 이름만 모아, 그 종류의 판독기만 부른다.
-      // 원장 몫을 준비하러 물러난 걸음의 줄 수는 세지 않는다(다시 부른 걸음이 같은 줄을 센다).
-      const names = new Set();
-      let read = 0;
-      for (const row of db.prepare('SELECT stream FROM events WHERE rowid>?').iterate(base.rowid)) {
-        read++;names.add(row.stream);
+      if (ctx.scan?.from !== base.rowid || ctx.scan.to !== rowid) {
+        const names = new Set();
+        for (const row of db.prepare('SELECT stream FROM events WHERE rowid>?').iterate(base.rowid)) {
+          stats.events++;names.add(row.stream);
+        }
+        ctx.scan = {from: base.rowid, to: rowid, names};
       }
+      const names = ctx.scan.names;
       let part = null;
-      if ([...names].some(name => LEDGER_STREAMS.has(name))) {
+      if ([...names].some(name => LEDGER_STREAMS.has(name)) || sleepMissing(ctx, base.ledger)) {
         part = ledgerOf(db);
         if (!part) return null;
       }
-      stats.events += read;
       const touched = kind => [...names].some(name => name.startsWith(`${kind}/`) && name.endsWith('/events.jsonl'));
       next = {...base, rowid};
       if (touched('works')) { stats.works++;next.works = readWorks(); }
@@ -479,48 +494,64 @@ export function createDashboardTodayReader(home, {
   // 저장소가 SQLite이고 원장 판독기를 주입하지 않았으면(대시보드 서버 기본) 원장 배열 대신 조회 캐시의 대시보드 상태표를 쓴다.
   // 잠금 순서: 원본 snapshot 안에서 캐시 잠금을 잡지 않는다. 변경 없는 조회와 카드·업무만 바뀐 조회는 원본 사건 번호 확인뿐이고,
   // 원장 흐름이 바뀌었을 때만 snapshot을 닫고 prepare(캐시 잠금 → 같은 원본 시점에서 사실·표식 수집)한 뒤 새 snapshot에서
-  // 표식이 같을 때만 쓴다. 3번 어긋나면 캐시 잠금 안에서 한 번에 읽는다(운영 흐름 목록과 같은 방식).
+  // 표식이 같을 때만 쓴다. 3번 어긋나면 4번째 캐시 잠금 안에서 한 번에 읽는다(운영 흐름 목록과 같은 방식, 커밋 4번).
+  // 그 안에서 난 원본·업무·카드 읽기 오류는 캐시 오류와 구별해 그대로 던진다(비상주 읽기로 두 번 돌지 않음, 775ee668-7).
+  // 손상 원장·문자열 아닌 시각의 비상주 전체 읽기는 캐시 잠금 밖에서 돈다.
+  // needSleeping: 목록(read)만 참. 업무 상세(read.work)는 우편 상태·잠든 질문을 만들지 않는다(034409a3-6).
   // 데이터가 10배면? 변경 없는 조회는 사건 번호 한 줄, 원장이 바뀐 조회는 캐시 잠금 1번 + 새 꼬리 행 + 바뀐 묶음 수에 비례한다.
-  function sync() {
+  // 슬림 입력이 덜 적재된 처음·예열 중 조회는 SLIM_CHUNK마다 잠금을 따로 쥐고 커밋한다(긴 쓰기 잠금 하나를 쥐지 않음).
+  function sync({needSleeping}) {
+    const ctx = {needSleeping, scan: null};
     const arrayPart = () => ({entries: entriesOf()});
     if (storageMode(home) === 'none') return readAll('none', 0, arrayPart());
-    if (readEntries) return storageSnapshot(home, db => step(db, arrayPart));
+    if (readEntries) return storageSnapshot(home, db => step(db, arrayPart, ctx));
     let pre = null;
     for (let attempt = 0; attempt < 4; attempt++) {
-      const next = storageSnapshot(home, db => step(db, source => ledgerPart(source, pre)));
+      const next = storageSnapshot(home, db => step(db, source => ledgerPart(source, pre, ctx), ctx));
       if (next) return next;
-      pre = prepare();
+      if (attempt < 3) pre = prepare(ctx);
     }
+    let readError = null, out = null;
     try {
-      return withDashState(home, (view, context) => {
-        const facts = view.corrupt || view.activityOdd ? null : ledgerFacts(view, context);
-        return storageSnapshot(home, db => step(db, () => ({ledger: facts ?? transientFacts()})));
+      out = withDashState(home, (view, context) => {
+        if (view.corrupt || view.activityOdd) return null;
+        const facts = ledgerFacts(view, context, needSleeping);
+        try { return {next: storageSnapshot(home, db => step(db, () => ({ledger: facts}), ctx))}; }
+        catch (error) { readError = error;throw error; }
       });
     } catch (error) {
+      if (readError) throw readError;
       warnFallback(`조회 캐시를 쓸 수 없음: ${error.message}`, log);
-      return storageSnapshot(home, db => step(db, () => ({ledger: transientFacts()})));
     }
+    if (out) return out.next;
+    return storageSnapshot(home, db => step(db, () => ({ledger: transientFacts(needSleeping)}), ctx));
   }
-  function ledgerPart(db, pre) {
+  function ledgerPart(db, pre, ctx) {
     if (!pre) return null;
-    if (pre.transient) return {ledger: transientFacts()};
+    if (pre.transient) return {ledger: transientFacts(ctx.needSleeping)};
     return sourceMark(home, db) === pre.mark ? {ledger: pre.ledger} : null;
   }
-  function prepare() {
+  function prepare(ctx) {
     try {
-      const got = withDashState(home, (view, context) => (view.corrupt || view.activityOdd
-        ? {reason: view.corrupt ? '원장 손상 줄' : '문자열이 아닌 시각'}
-        : {mark: sourceMark(home, context.source), ledger: ledgerFacts(view, context)}));
-      if (!got.reason) return got;
-      warnFallback(got.reason, log);
+      for (;;) {
+        const got = withDashState(home, (view, context) => {
+          if (view.corrupt || view.activityOdd) return {reason: view.corrupt ? '원장 손상 줄' : '문자열이 아닌 시각'};
+          const tree = slimTreeInputs(home, view, {limit: SLIM_CHUNK});
+          if (!tree) return {more: true};
+          return {mark: sourceMark(home, context.source), ledger: ledgerFacts(view, context, ctx.needSleeping, tree)};
+        });
+        if (got.more) continue;
+        if (!got.reason) return got;
+        warnFallback(got.reason, log);
+        break;
+      }
     } catch (error) { warnFallback(`조회 캐시를 쓸 수 없음: ${error.message}`, log); }
     return {transient: true};
   }
   // 캐시 잠금 안(같은 원본 시점)에서 오늘 패널이 쓰는 원장 사실을 모은다. 경보·잠든 역할 기억은 이 판독기 것이고,
   // 슬림 트리 입력은 같은 프로세스의 다른 판독기(요약 예외 경로)와 공용이다.
   let alertMemo = null, sleepMemo = null;
-  function ledgerFacts(view, {db, info, source}) {
-    const tree = slimTreeInputs(home, view);
+  function ledgerFacts(view, {db, info, source}, needSleeping, tree = slimTreeInputs(home, view)) {
     if (alertMemo?.build !== view.build || view.position < alertMemo.position) {
       alertMemo = {build: view.build, position: -1, map: new Map(), key: nextRevision()};
     }
@@ -531,26 +562,42 @@ export function createDashboardTodayReader(home, {
       alertMemo.position = view.position;
     }
     const life = view.stamp(ROW.lifecycle), mail = view.stamp(ROW.mailbox);
-    if (sleepMemo?.life !== life) {
-      sleepMemo = {life, state: scanSleeping(view.rows(ROW.lifecycle), emptySleepScan()), mail: null, value: []};
-    }
-    if (!sleepingRolesOf(sleepMemo.state).length) sleepMemo = {...sleepMemo, mail: null, value: []};
-    else if (sleepMemo.mail !== mail) {
-      // 우편 상태를 만들다 던지면(같은 우편 ID 두 번 등) 이 칸만 모름(null)이고, 다음 조회에서 다시 해 본다.
-      let value = null, stamp = null;
-      try {
-        const letters = mailWaitingLetters(mailboxView(home, db, info, source, 'mailbox', null, null).store)
-          .filter(isSleepingQuestion);
-        value = pickSleeping(sleepingQuestions(sleepMemo.state, letters));stamp = mail;
-      } catch { value = null; }
-      sleepMemo = {...sleepMemo, mail: stamp, value};
+    // 잠든 역할 칸: 목록 조회만 계산한다. 업무 상세는 기억이 지금 값(수명·우편 표식이 같음)일 때만 옮겨 담고, 아니면 비워 둔다
+    // (undefined — 다음 목록 조회가 계산한다).
+    let sleeping;
+    if (needSleeping || sleepMemo?.life === life) {
+      if (sleepMemo?.life !== life) {
+        sleepMemo = {life, state: scanSleeping(view.rows(ROW.lifecycle), emptySleepScan()), mail: null, value: []};
+      }
+      if (!sleepingRolesOf(sleepMemo.state).length) sleepMemo = {...sleepMemo, mail, value: []};
+      else if (sleepMemo.mail !== mail && needSleeping) {
+        const letters = sleepingLetters(db, info, source);
+        sleepMemo = letters === null ? {...sleepMemo, mail: null, value: null}
+          : {...sleepMemo, mail, value: pickSleeping(sleepingQuestions(sleepMemo.state, letters))};
+      }
+      sleeping = sleepMemo.mail === mail || needSleeping ? sleepMemo.value : undefined;
     }
     return {tree, alerts: alertMemo.map, alertsKey: alertMemo.key, lastAutopilot: view.lastAutopilot(),
-      lastWatchCycle: view.lastWatchCycle(), sleeping: sleepMemo.value, sleepingKey: JSON.stringify(sleepMemo.value)};
+      lastWatchCycle: view.lastWatchCycle(), sleeping, sleepingKey: JSON.stringify(sleeping ?? null)};
+  }
+  // 답 대기 우편. 우편 상태를 만들다 던지면(같은 우편 ID 두 번 등) 이 칸만 모름(null)이고 다음 목록 조회에서 다시 해 본다.
+  // 캐시 쓰기 트랜잭션 안이므로 SAVEPOINT로 감싸 실패한 우편 상태 쓰기를 되돌린다 — 일부만 커밋되면 다른 창구의 우편함 읽기가
+  // 영구히 깨진다(2라운드 034409a3-2·775ee668-1).
+  function sleepingLetters(db, info, source) {
+    db.exec('SAVEPOINT today_mail');
+    try {
+      const letters = mailWaitingLetters(mailboxView(home, db, info, source, 'mailbox', null, null).store)
+        .filter(isSleepingQuestion);
+      db.exec('RELEASE SAVEPOINT today_mail');
+      return letters;
+    } catch {
+      db.exec('ROLLBACK TO SAVEPOINT today_mail');db.exec('RELEASE SAVEPOINT today_mail');
+      return null;
+    }
   }
   // 비상주 폴백(캐시를 못 씀·손상 원장·문자열 아닌 시각): 원장을 한 번 읽어 옛 계산과 같은 함수로 사실을 만들고 배열은 버린다.
   // 이 조회가 끝나면 기억(base)도 버려 다음 조회가 다시 읽는다(전체 배열·트리 입력을 들고 있지 않는다).
-  function transientFacts() {
+  function transientFacts(needSleeping) {
     const entries = readLedger(home);
     const alerts = new Map();
     let broken = false;
@@ -559,15 +606,19 @@ export function createDashboardTodayReader(home, {
       if (entry?.kind === 'alert' && typeof entry.id === 'string' && entry.id) alerts.set(entry.id, entry);
     }
     if (broken) throw new Error('원장 손상: 손상된 줄이 있어 현황을 계산할 수 없습니다');
-    const scan = advanceSystemScan(createSystemScan(), entries), state = scanSleeping(entries, emptySleepScan());
-    let sleeping = [];
-    if (sleepingRolesOf(state).length) {
-      try { sleeping = pickSleeping(sleepingQuestions(state, answerWaitingLetters(entries))); }
-      catch { sleeping = null; }
+    const scan = advanceSystemScan(createSystemScan(), entries);
+    let sleeping;
+    if (needSleeping) {
+      const state = scanSleeping(entries, emptySleepScan());
+      sleeping = [];
+      if (sleepingRolesOf(state).length) {
+        try { sleeping = pickSleeping(sleepingQuestions(state, answerWaitingLetters(entries))); }
+        catch { sleeping = null; }
+      }
     }
     return {transient: true, tree: transientTreeInputs(entries), alerts, alertsKey: nextRevision(),
       lastAutopilot: scan.lastAutopilot, lastWatchCycle: scan.lastWatchCycle, sleeping,
-      sleepingKey: JSON.stringify(sleeping)};
+      sleepingKey: JSON.stringify(sleeping ?? null)};
   }
   // 원장 사실을 오늘 패널 기억에 맞춘다(경보·시스템). 값이 바뀔 때만 버전을 올린다.
   function applyLedger(ledger) {
@@ -651,9 +702,9 @@ export function createDashboardTodayReader(home, {
   }
 
   // 두 창구가 같이 쓰는 읽기 앞단: 저장소 재료·경보·카드 상태를 맞춘다. 실패하면 기억을 버리고 던진다.
-  function load(time) {
+  function load(time, {needSleeping}) {
     try {
-      const data = base = sync();
+      const data = base = sync({needSleeping});
       if (base.works !== refs.works) { refs.works = base.works;versions.works++; }
       if (base.decisions !== refs.decisions) { refs.decisions = base.decisions;versions.decisions++; }
       let inputs;
@@ -705,7 +756,7 @@ export function createDashboardTodayReader(home, {
     if (!allScope) scope.refresh();
     const requestRoots = allScope ? [] : requested.map(text => scope.request(text));
     const roots = allScope ? null : new Set(requestRoots.filter(root => root !== null));
-    const {data, live, inputs} = load(time);
+    const {data, live, inputs} = load(time, {needSleeping: true});
     // 비상주 폴백으로 읽은 조회는 기억을 남기지 않는다(다음 조회가 다시 읽는다).
     if (data.ledger?.transient) base = null;
     // 잠든 역할 앞 질문은 이 창구만 돌려준다. 업무 라운드 창구(read.work)는 세지 않는다(우편 상태를 만들지 않는다).
@@ -763,7 +814,7 @@ export function createDashboardTodayReader(home, {
   // 라운드 창구: 누른 업무 하나. 프로젝트로 거르지 않고 끝난 업무도 답한다.
   read.work = url => {
     const key = parseTodayWorkQuery(url), time = now();
-    const {data, live, inputs} = load(time);
+    const {data, live, inputs} = load(time, {needSleeping: false});
     // 비상주 폴백으로 읽은 조회는 기억을 남기지 않는다(다음 조회가 다시 읽는다).
     if (data.ledger?.transient) base = null;
     if (index.works !== data.works) {

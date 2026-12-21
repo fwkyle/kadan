@@ -437,9 +437,12 @@ export function cmdWall(_argv, flags) {
     const timer = setTimeout(async () => {
       const started = performance.now();
       try {
-        const {chunks} = await prewarmDashState(home);
+        // 서버가 닫히면 청크 사이에서 멈춘다(양보는 unref라 닫힌 서버를 위해 프로세스·쓰기 잠금을 붙잡지 않음).
+        const stop = () => !server.listening;
+        const {chunks} = await prewarmDashState(home, {stop});
         console.log(`대시보드 상태표 예열: ${Math.round(performance.now() - started)}ms, ${chunks}청크`);
-        const slim = await prewarmSlimInputs(home);
+        if (stop()) return;
+        const slim = await prewarmSlimInputs(home, {stop});
         console.log(`슬림 트리 입력 예열: ${Math.round(performance.now() - started)}ms, ${slim.chunks}청크`);
       } catch (error) { console.error(`대시보드 상태표 예열 실패(첫 요청에서 만든다): ${error.message}`); }
       if (!server.listening) return;

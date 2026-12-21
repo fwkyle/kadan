@@ -187,19 +187,16 @@ const roleFromSession = session => (typeof session === 'string' && session.start
 
 // 저장 위치 뒤의 원문 행을 최대 limit개 적용한다. {done}은 캐시 끝(info.position)까지 따라잡았는지다.
 export function applyDashState(db, info, source, limit = HOLD_ROWS) {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='dash_state_meta'").get()) db.exec(schema + schemaV3);
-  else if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='dash_addr'").get()) {
-    // 판 1 파일: 표 모양이 다르다. 상태표만 지우고 판 2로 다시 만든다(조회 캐시의 다른 표는 그대로).
-    for (const table of ['dash_state_meta', 'dash_last', 'dash_session_start', 'dash_role_profile', 'dash_rows']) {
-      db.exec(`DROP TABLE IF EXISTS ${table}`);
-    }
+  // 표가 하나라도 없으면(처음, 판 1·2 파일, 일부 표 손실) 상태표 표를 모두 지우고 판 3 모양으로 다시 만든 뒤 위치 0부터
+  // 다시 적용한다(조회 캐시의 다른 표·세대는 그대로). 표만 빠지고 메타가 남아도 빈 표로 이어 쓰지 않는다(2라운드 034409a3-3).
+  const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
+  const missing = ['dash_state_meta', ...TABLES].some(table => !present.has(table));
+  if (missing) {
+    for (const table of ['dash_state_meta', ...TABLES]) db.exec(`DROP TABLE IF EXISTS ${table}`);
     db.exec(schema + schemaV3);
-  } else if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='dash_alert_last'").get()) {
-    // 판 2 파일: 판 3 표만 더한다. 판이 달라 아래 검사에서 dash 표 전체를 비우고 처음부터 다시 적용한다.
-    db.exec(schemaV3);
   }
   let meta = readMeta(db);
-  const valid = meta && meta.version === DASH_STATE_VERSION && meta.generation === info.generation &&
+  const valid = !missing && meta && meta.version === DASH_STATE_VERSION && meta.generation === info.generation &&
     typeof meta.build === 'string' && typeof meta.corrupt === 'boolean' && typeof meta.kindless === 'boolean' &&
     typeof meta.activityOdd === 'boolean' &&
     Number.isSafeInteger(meta.rolesRev) && meta.bits && typeof meta.bits === 'object' &&
@@ -229,12 +226,34 @@ export function applyDashState(db, info, source, limit = HOLD_ROWS) {
 }
 
 // 위치들의 사건을 원문에서 다시 읽는다. raw면 저장 순번(_ledgerOrder)을 남긴 원문, 아니면 전체 읽기와 같은 모양.
+// 위치 목록 → 전체 읽기와 같은 모양의 사건. 위치→원문 주소와 원문 본문을 LOAD_BATCH개씩 json_each 일괄 조회로 읽는다
+// (행마다 두 번 조회하던 것을 묶음마다 두 번으로). 본문 값은 ledger-view.mjs sourceViewValues와 같다(감시 요청의 큰 칸만 뺌).
+// 데이터가 10배면? 읽는 위치 수에 비례하고 조회 횟수는 위치 수/LOAD_BATCH다.
+const LOAD_BATCH = 2000;
 function loader(db, source) {
-  const at = db.prepare('SELECT stream,seq FROM source_rows WHERE position=?');
+  const refs = db.prepare(`SELECT w.key AS i,s.stream,s.seq FROM json_each(?) w
+    JOIN source_rows s ON s.position=w.value`);
+  const bodies = source.prepare(`SELECT w.key AS i, CASE WHEN e.stream=? AND
+    json_extract(e.payload,'$.kind')='watch-ai-request' THEN json_remove(e.payload,'$.parents','$.routes')
+    ELSE e.payload END AS payload FROM json_each(?) w
+    JOIN events e ON e.stream=json_extract(w.value,'$[0]') AND e.seq=json_extract(w.value,'$[1]')`);
   return (positions, {raw = false} = {}) => {
-    const rows = positions.map(position => ({...at.get(position), position}));
-    const values = sourceViewValues(source, rows);
-    return rows.map((row, index) => (raw ? values[index] : project(row, values[index])));
+    const out = [];
+    for (let from = 0; from < positions.length; from += LOAD_BATCH) {
+      const part = positions.slice(from, from + LOAD_BATCH);
+      const rows = part.map(position => ({position}));
+      for (const ref of refs.all(JSON.stringify(part))) Object.assign(rows[ref.i], {stream: ref.stream, seq: ref.seq});
+      const payloads = new Array(rows.length);
+      for (const body of bodies.all(ledgerStreams.system, JSON.stringify(rows.map(row => [row.stream, row.seq])))) {
+        payloads[body.i] = body.payload;
+      }
+      for (const [index, row] of rows.entries()) {
+        if (payloads[index] === undefined) throw new Error('원장 조회 위치의 사건을 찾을 수 없습니다');
+        const value = JSON.parse(payloads[index]);
+        out.push(raw ? value : project(row, value));
+      }
+    }
+    return out;
   };
 }
 
@@ -283,9 +302,13 @@ export function dashView(db, source, meta) {
     lastAutopilot: () => lastOf('autopilot'),
     lastWatchCycle: () => lastOf('watch-cycle'),
     // 여러 묶음에서 after 뒤 위치만(합쳐 원장 순서). 묶음마다 기본키 범위 조회다.
-    positionsAfter: (bits, after) => [...new Set(bits.flatMap(bit => db.prepare(
-      'SELECT position FROM dash_rows WHERE bit=? AND position>? ORDER BY position').all(bit, after)
-      .map(row => row.position)))].sort((a, b) => a - b),
+    // limit을 주면 묶음마다 SQL LIMIT으로 앞쪽 limit개만 읽는다(청크 예열이 매번 남은 전체를 읽지 않게, 034409a3-5).
+    positionsAfter: (bits, after, limit = -1) => {
+      const merged = [...new Set(bits.flatMap(bit => db.prepare(
+        'SELECT position FROM dash_rows WHERE bit=? AND position>? ORDER BY position LIMIT ?').all(bit, after, limit)
+        .map(row => row.position)))].sort((a, b) => a - b);
+      return limit < 0 ? merged : merged.slice(0, limit);
+    },
     // 위치들의 사건을 전체 읽기와 같은 모양으로 다시 읽는다.
     load: positions => load(positions),
     // after 뒤에 바뀐 세션 활동 접기(처음 위치 순서). 키·역할은 저장한 JSON을 푼 값이다.
@@ -366,10 +389,12 @@ export function withDashState(home, read, {holdRows = HOLD_ROWS} = {}) {
 // 서버 시작 예열: 상태표를 holdRows씩 적용하고 청크마다 이벤트 루프에 양보한다(동시 요청·404가 전체 생성 시간 동안
 // 막히지 않게). 판독기 경로의 withDashState는 같은 저장 위치에서 남은 청크만 이어 만든다(중복 작업 없음).
 // 데이터가 10배면? 청크 수만 10배(청크당 잠금 시간은 같다). 실패는 던진다(부르는 쪽이 한 줄 기록, 첫 요청이 다시 만든다).
-const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
-export async function prewarmDashState(home, {holdRows = HOLD_ROWS, pause = yieldTurn} = {}) {
+// 양보는 unref: 서버가 닫히면 예열 대기만으로 프로세스를 붙잡지 않는다. stop()이 참이면 다음 청크 전에 멈춘다.
+export const yieldTurn = () => new Promise(resolve => setImmediate(resolve).unref?.());
+export async function prewarmDashState(home, {holdRows = HOLD_ROWS, pause = yieldTurn, stop = () => false} = {}) {
   let chunks = 0;
   for (;;) {
+    if (stop()) return {chunks, stopped: true};
     const out = withLedgerView(home, (db, info, source) => (db ? applyDashState(db, info, source, holdRows)
       : {done: true}));
     chunks++;

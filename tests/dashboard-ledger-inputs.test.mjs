@@ -19,6 +19,8 @@ import {ledgerStreams} from '../src/ledger-domains.mjs';
 import {createTreeInputCache} from '../src/dashboard-tree-inputs.mjs';
 import {createDashboardStoreReader} from '../src/dashboard-store-reader.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
+import {createDashboardSummaryReader} from '../src/dashboard-summary-reader.mjs';
+import {mailWaitingLetters, withMailboxView} from '../src/mail-view.mjs';
 import {buildTree} from '../src/cli-tree.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -372,4 +374,268 @@ test('[1b-1] 옛 원문 흐름에 같은 우편 ID가 한 번 더 있으면 옛 
   sameToday(home, {now, old}, work);
   const got = outcome(() => now(url));
   assert.equal(got.error, '도메인 원장 중복 mailId');
+});
+
+// ── 2라운드: 1라운드 두 검수자의 반례를 상시 회귀 시험으로(exec-034409a3 A~N, exec-775ee668 재현) ──
+const R2 = '2026-12-21T01:00:00.000Z';
+const probeRole = 'probe-abc', probeSession = `kadan-${probeRole}`;
+const sleepy = {kind: 'stop', role: probeRole, session: probeSession, sleep: true, t: R2};
+const letter = {kind: 'send', role: probeRole, by: 'probe-owner', mailId: 'q1', expectReply: true, t: R2};
+const one = new URL('http://localhost/api/dashboard/today-work?work=probe/work');
+const probeWorks = [{key: 'probe/work', title: 'demo', status: 'open', owner: probeRole, executions: [], revision: 1,
+  at: R2}];
+const probeReader = (home, options) => createDashboardTodayReader(home, {listSessions: () => [],
+  readWorks: () => probeWorks, readCards: () => [], readHistory: () => [], readDecisions: () => [],
+  now: () => Date.parse(R2), log: () => {}, ...options});
+const sleepingCount = read => read(url).mine.sleepingQuestions.count;
+const probeTask = (id = 'x') => ({kind: 'send', role: probeRole, session: probeSession, taskId: id, t: R2,
+  by: 'probe-owner'});
+// 조회 캐시에서 sql이 맞는 첫 준비 한 번만 던진다.
+function failOnce(t, home, pattern) {
+  const prepare = DatabaseSync.prototype.prepare;
+  let hits = 0;
+  const mock = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (this.location() === ledgerViewPath(home) && pattern.test(sql) && ++hits === 1) throw new Error('one-shot');
+    return prepare.call(this, sql);
+  });
+  return () => { mock.mock.restore();assert.equal(hits, 1); };
+}
+const sameTree = home => assert.deepEqual(slimTree(readTreeInputs(home), {}, []), buildTree(readLedger(home), {}, []));
+const noPause = async () => {};
+
+test('[R2 A·I] 슬림 입력 적재 중 캐시 조회가 한 번 실패해도 다음 조회는 작업·인계를 빠뜨리지 않는다', t => {
+  resetSlimInputs();
+  const home = makeHome();
+  appendLedger(probeTask('a'), home);
+  readTreeInputs(home);
+  appendLedger(probeTask('b'), home);
+  const end = failOnce(t, home, /FROM dash_activity\s+WHERE last_position/);
+  const during = readTreeInputs(home);
+  end();
+  const ids = input => input.entries.map(entry => entry.taskId);
+  assert.deepEqual(ids(during), ['a', 'b'], '이번 조회는 비상주 폴백');
+  assert.deepEqual(ids(readTreeInputs(home)), ['a', 'b']);
+  // 업무 소유(인계)도 같은 경로로 확인한다.
+  const owner = read => read.work(one).work.owner;
+  const read = probeReader(home);
+  assert.equal(owner(read), probeRole);
+  appendLedger({kind: 'handover', phase: 'transferred', from: probeRole, to: 'probe-b', taskIds: ['a'], t: R2}, home);
+  appendLedger({kind: 'handover', phase: 'transferred', from: probeRole, to: 'probe-b', taskIds: ['x'], t: R2}, home);
+  const again = failOnce(t, home, /FROM dash_activity\s+WHERE last_position/);
+  const values = [owner(read)];
+  again();
+  values.push(owner(read));
+  appendLedger({kind: 'watch-cycle', ok: true, t: R2}, home);
+  values.push(owner(read), owner(probeReader(home, {readEntries: () => readLedger(home)})));
+  resetSlimInputs();
+  values.push(owner(probeReader(home)));
+  assert.deepEqual(values, Array(5).fill(owner(probeReader(home, {readEntries: () => readLedger(home)}))));
+});
+
+test('[R2 B·J] 우편 상태 쓰기가 실패하면 되돌린다: 같은 칸만 null, 우편함·요약은 그 뒤에도 정상', t => {
+  const patterns = [/SELECT value FROM mail_view_meta/, /INSERT INTO mail_view_meta/, /INSERT INTO mail_current/];
+  for (const pattern of patterns) {
+    resetSlimInputs();
+    const home = makeHome();
+    appendLedger(sleepy, home);
+    const read = probeReader(home);
+    const summary = createDashboardSummaryReader(home, {listSessions: () => [], readWorks: () => [],
+      readCards: () => []});
+    assert.equal(sleepingCount(read), 0);
+    assert.equal(summary().waiting, 0);
+    appendLedger(letter, home);
+    appendLedger({...letter, mailId: 'q2'}, home);
+    const end = failOnce(t, home, pattern);
+    assert.equal(sleepingCount(read), null, String(pattern));
+    end();
+    assert.equal(withMailboxView(home, store => mailWaitingLetters(store).length, {domain: 'mailbox'}), 2);
+    assert.equal(summary().waiting, 2);
+    assert.equal(sleepingCount(read), 2, '같은 사건 번호에서도 null이면 다시 해 본다');
+  }
+});
+
+test('[R2 C] 업무 상세는 우편 상태를 만들지 않고, 목록은 한 번 만든다', t => {
+  resetSlimInputs();
+  const home = makeHome();
+  appendLedger(sleepy, home);appendLedger(letter, home);
+  const read = probeReader(home);
+  const prepare = DatabaseSync.prototype.prepare;
+  let saves = 0;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (this.location() === ledgerViewPath(home) && sql.includes('INSERT INTO mail_view_meta')) saves++;
+    return prepare.call(this, sql);
+  });
+  assert.equal(read.work(one).work.key, 'probe/work');
+  assert.equal(saves, 0);
+  assert.equal(sleepingCount(read), 1);
+  assert.equal(saves, 1);
+  assert.equal(read.work(one).work.key, 'probe/work');
+  assert.equal(sleepingCount(read), 1);
+  assert.equal(saves, 1);
+});
+
+test('[R2 D] 옛 원문 흐름에만 같은 우편 ID 두 번: SQLite에서도 잠든 역할 칸만 null(옛 경로와 같음)', () => {
+  resetSlimInputs();
+  const home = makeHome();
+  for (const row of [sleepy, letter, letter]) appendStream(home, 'ledger.jsonl', row);
+  const values = [sleepingCount(probeReader(home)),
+    sleepingCount(probeReader(home, {readEntries: () => readLedger(home)}))];
+  assert.deepEqual(values, [null, null]);
+});
+
+test('[R2 E] 새 사건 한 줄: 실제로 훑은 줄 수와 stats.events가 같다(준비하러 물러나도 다시 훑지 않음)', t => {
+  resetSlimInputs();
+  const home = makeHome();
+  appendLedger(probeTask(), home);
+  const read = probeReader(home);
+  read(url);
+  const before = read.info().events;
+  appendLedger({kind: 'watch-cycle', ok: true, by: 'watch', t: R2}, home);
+  const prepare = DatabaseSync.prototype.prepare;
+  let scans = 0, rows = 0;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    const statement = prepare.call(this, sql);
+    if (sql !== 'SELECT stream FROM events WHERE rowid>?') return statement;
+    return {* iterate(...args) { scans++;for (const row of statement.iterate(...args)) { rows++;yield row; } }};
+  });
+  read(url);
+  assert.deepEqual([scans, rows, read.info().events - before], [1, 1, 1]);
+});
+
+test('[R2 F] 저장소 없는 홈의 슬림 예열은 바로 끝난다(무한 반복 없음)', async () => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-slim-empty-')));
+  homes.push(home);
+  let pauses = 0;
+  const out = await prewarmSlimInputs(home, {pause: async () => { if (++pauses >= 3) throw new Error('무한 반복'); }});
+  assert.deepEqual([pauses, out.chunks], [0, 1]);
+});
+
+test('[R2 G·N] 비ASCII·이모지·사용자 영역 시각도 JS 문자열 비교라 옛 트리와 같다(activityOdd 아님)', () => {
+  resetSlimInputs();
+  const home = makeHome();
+  appendLedger({kind: 'ping', role: probeRole, t: '어제'}, home);
+  assert.equal(withDashState(home, view => view.activityOdd), false);
+  sameTree(home);
+  const rows = [{kind: 'ping', session: 'other', t: '어제'}, {kind: 'ping', role: probeRole, t: '\uE000'},
+    {kind: 'ping', session: 'other', role: 'any', t: '오늘'}, {kind: 'ping', role: probeRole, t: '😀'}, letter];
+  for (const row of rows) {
+    appendLedger(row, home);
+    sameTree(home);
+  }
+  assert.equal(incrementalInfo(home), null);
+});
+
+test('[R2 H] 청크 1 예열 사이 늦은 조회·첫 완료·인계 사슬·옛 배열 불변', async () => {
+  resetSlimInputs();
+  const home = makeHome();
+  const rows = [probeTask(), {kind: 'done', role: probeRole, taskId: 'x', result: 'ok', t: R2},
+    {kind: 'done', role: probeRole, taskId: 'x', result: 'failed', t: R2},
+    {kind: 'handover', phase: 'transferred', from: probeRole, to: 'probe-b', taskIds: ['x'], t: R2},
+    {kind: 'handover', phase: 'transferred', from: 'probe-b', to: 'probe-c', taskIds: ['x'], t: R2}];
+  for (const row of rows) appendLedger(row, home);
+  let seen;
+  await prewarmSlimInputs(home, {chunk: 1, pause: async () => { seen = readTreeInputs(home);sameTree(home); }});
+  const read = probeReader(home);
+  assert.equal(read.work(one).work.owner, 'probe-c');
+  const old = structuredClone(seen.entries);
+  appendLedger({kind: 'handover', phase: 'transferred', from: 'probe-c', to: 'probe-d', taskIds: ['x'], t: R2}, home);
+  assert.equal(read.work(one).work.owner, 'probe-d');
+  assert.deepEqual(seen.entries, old);
+  assert.equal(incrementalInfo(home), null);
+});
+
+test('[R2 K] 판 3 메타가 남고 경보 표만 빠지면 상태표를 위치 0부터 다시 만든다', () => {
+  resetSlimInputs();
+  const home = makeHome();
+  appendLedger({kind: 'alert', id: 'a1', role: probeRole, alertKind: 'warn', t: R2}, home);
+  const total = read => read(url).attention.alerts.count;
+  assert.equal(total(probeReader(home)), 1);
+  const db = new DatabaseSync(ledgerViewPath(home));
+  db.exec('ALTER TABLE dash_alert_last RENAME TO isolated_alert_backup');
+  db.close();
+  assert.deepEqual([total(probeReader(home)), total(probeReader(home, {readEntries: () => readLedger(home)}))], [1, 1]);
+});
+
+test('[R2 L] 청크 예열은 SQL LIMIT으로 앞쪽만 읽는다(선형): 200행·청크 20에서 반환 누적 ≤ 250', async t => {
+  resetSlimInputs();
+  for (const [count, chunk, chunks, bound] of [[8, 2, 4, 20], [200, 20, 10, 250]]) {
+    resetSlimInputs();
+    const home = makeHome();
+    for (let i = 0; i < count; i++) appendLedger(probeTask(`x${i}`), home);
+    withDashState(home, () => true);
+    const prepare = DatabaseSync.prototype.prepare;
+    let returned = 0;
+    const mock = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      const statement = prepare.call(this, sql);
+      if (!sql.startsWith('SELECT position FROM dash_rows WHERE bit=? AND position>?')) return statement;
+      return {all: (...args) => { const values = statement.all(...args);returned += values.length;return values; }};
+    });
+    const out = await prewarmSlimInputs(home, {chunk, pause: noPause});
+    mock.mock.restore();
+    assert.equal(out.chunks, chunks);
+    assert.ok(returned <= bound, `반환 ${returned}`);
+    sameTree(home);
+  }
+});
+
+test('[R2 M] 원본 표식 3번 어긋남: 캐시 커밋 4번(4번째 준비 없음)이고 경보는 모두 보인다', t => {
+  resetSlimInputs();
+  const home = makeHome();
+  appendLedger(probeTask(), home);
+  const read = probeReader(home);
+  read(url);
+  const add = i => appendLedger({kind: 'alert', id: `a${i}`, role: probeRole, alertKind: 'warn', t: R2}, home);
+  add(0);
+  const exec = DatabaseSync.prototype.exec;
+  let commits = 0;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    const value = exec.call(this, sql);
+    if (this.location() === ledgerViewPath(home) && sql === 'COMMIT' && ++commits <= 3) add(commits);
+    return value;
+  });
+  assert.equal(read(url).attention.alerts.count, 4);
+  assert.equal(commits, 4);
+});
+
+test('[R2 775ee668-7] 잠금 안 한 번 읽기에서 난 업무 저장소 오류는 그대로 던지고 두 번 읽지 않는다', t => {
+  resetSlimInputs();
+  const home = makeHome();
+  appendLedger(probeTask(), home);
+  let calls = 0, broken = false;
+  const logs = [];
+  const read = probeReader(home, {log: line => logs.push(line),
+    readWorks: () => { calls++;if (broken) throw new Error('WORK_STORE_BROKEN');return probeWorks; }});
+  read(url);
+  appendLedger({kind: 'watch-cycle', ok: true, t: R2}, home);
+  appendLedger({kind: 'cards-touch', role: probeRole, t: R2}, home);
+  // 업무 흐름을 건드리는 사건이 없으므로 업무 판독기는 전체 읽기 때만 불린다. 10분 안전망을 넘겨 전체 읽기로 만든다.
+  const exec = DatabaseSync.prototype.exec;
+  let commits = 0;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    const value = exec.call(this, sql);
+    if (this.location() === ledgerViewPath(home) && sql === 'COMMIT' && ++commits <= 3) {
+      appendLedger({kind: 'watch-cycle', ok: true, t: R2}, home);
+    }
+    return value;
+  });
+  broken = true;calls = 0;
+  const reader2 = probeReader(home, {log: line => logs.push(line),
+    readWorks: () => { calls++;throw new Error('WORK_STORE_BROKEN'); }});
+  assert.throws(() => reader2(url), /WORK_STORE_BROKEN/);
+  assert.equal(calls, 1);
+  assert.ok(!logs.some(line => line.includes('조회 캐시를 쓸 수 없음')), logs.join('\n'));
+});
+
+test('[R2 775ee668-2] 예열은 stop이 참이면 다음 청크 전에 멈춘다(닫힌 서버)', async () => {
+  resetSlimInputs();
+  const home = makeHome();
+  for (let i = 0; i < 6; i++) appendLedger(probeTask(`s${i}`), home);
+  let open = true;
+  const dash = await prewarmDashState(home, {holdRows: 2, pause: async () => { open = false; }, stop: () => !open});
+  assert.equal(dash.stopped, true);
+  open = true;
+  withDashState(home, () => true);
+  const slim = await prewarmSlimInputs(home, {chunk: 1, pause: async () => { open = false; }, stop: () => !open});
+  assert.deepEqual([slim.stopped, slim.chunks], [true, 1]);
+  sameTree(home);
 });
