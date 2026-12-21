@@ -169,8 +169,9 @@ export function createDashboardSleepingReader(home, {
   const entriesOf = readEntries ?? (() => readLedgerIncremental(home));
   // 상태표 경로: 수명 사건(start·stop·질문 알림)만 원장 순서대로 받아 같은 scanSleeping으로 훑는다.
   // 우편 수는 잠든 역할이 있고 우편함 영역 사건이 바뀌었을 때만 우편 현재 상태 표(mail_current)에서 다시 센다.
-  // 데이터가 10배면? 수명 사건이 바뀐 조회만 수명 사건 수에 비례(수만 건). 우편 수는 안 읽은 우편·답 대기 질문 행만
-  // 색인으로 읽어 그 수에 비례한다(전체 우편 수와 무관). 변화 없는 조회는 상태표 표식 비교뿐이다.
+  // 데이터가 10배면? 수명 사건이 바뀐 조회만 수명 사건 수에 비례(수만 건). 우편 수는 read=0·reply_status 조건으로 고른
+  // 안 읽은 우편·답 대기 질문 행 수에 비례한다. 변화 없는 조회도 조회 캐시 쓰기 잠금 1번과 표식 계산(dash_rows를 종류 표식으로
+  // 두 번 훑음, 12만 행에서 조회당 약 15ms)이 들어 dash_rows 행 수에 비례한다(후속 후보: 종류별 개수를 메타에 두기).
   let dash = null;
   function dashSync() {
     const got = withDashState(home, view => {

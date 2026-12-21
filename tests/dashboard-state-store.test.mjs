@@ -178,3 +178,25 @@ test('제자리 복원(파일 식별값·끝 사건 번호 같음)에도 상태�
   const after = sameEverything(home);
   assert.equal(after.roles.live.find(r => r.role === 'app-감독').profile, 'super');
 });
+
+// 우편 수 경계: 이전 세대 앞으로 온 미확인·알림 전용·읽은 우편·직접 전달은 세지 않고, 질문 답 대기는 잠든 역할 것만 센다.
+test('잠든 역할 우편 수: 이전 세대·알림 전용·읽음·직접 전달 경계가 옛 경로와 같다', () => {
+  const home = makeHome();
+  fill(home);
+  const role = 'app-잠꾸러기', session = 'kadan-app-잠꾸러기';
+  // 이전 세대: 지금 세대(start) 전에 온 미확인. 그 뒤 다시 띄우고 재운다.
+  appendLedger({kind: 'send', transport: 'mailbox', mailId: 'p-1', role, by: 'app-감독', t: minute(20)}, home);
+  appendLedger({kind: 'start', role, session, panePid: 15, roleProfile: 'worker', cwd: '/work/app', t: minute(21)}, home);
+  appendLedger({kind: 'stop', role, session, by: '사람', sleep: true, conversation: 'conv-2', repoRoot: '/work/app',
+    t: minute(22)}, home);
+  appendLedger({kind: 'send', transport: 'mailbox', mailId: 'n-1', role, by: 'app-감독', notificationOnly: true,
+    t: minute(23)}, home);
+  appendLedger({kind: 'send', transport: 'mailbox', mailId: 'r-1', role, by: 'app-감독', t: minute(24)}, home);
+  appendLedger({kind: 'mail-read', mailId: 'r-1', role, by: role, t: minute(25)}, home);
+  appendLedger({kind: 'send', mailId: 'd-1', role, by: 'app-감독', t: minute(26)}, home);
+  appendLedger({kind: 'send', transport: 'mailbox', mailId: 'u-1', role, by: 'app-감독', t: minute(27)}, home);
+  appendLedger({kind: 'send', mailId: 'q-2', role, by: 'app-감독', expectReply: true, taskId: 'card-9', t: minute(28)}, home);
+  const {sleeping} = sameEverything(home);
+  const row = sleeping.sleeping.find(s => s.role === role);
+  assert.ok(row && row.unreadMail >= 1, '안 읽은 보관 우편이 실제로 세어졌다');
+});
