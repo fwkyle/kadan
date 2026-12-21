@@ -48,23 +48,28 @@ export const nextRevision = () => ++counter;
 
 // withDashState 안에서 부른다(같은 캐시 잠금·같은 원본 시점). 상태표를 믿을 수 없으면 null(부르는 쪽이 폴백한다).
 // 반환 {entries, revision, untracked}: untracked는 세션 키(JSON) → taskId 없는 send 수.
-export function slimTreeInputs(home, view) {
+// limit: 예열용. 실제 행을 limit개까지만 읽어 버퍼에 쌓고(첫 완료 판정도 그 순서로) 남았으면 null이다. 배열은 마지막
+// 청크(limit 없이 부른 조회 포함)에서 한 번에 만든다 — 중간 상태가 판독기에 보이지 않는다.
+export function slimTreeInputs(home, view, {limit = Infinity} = {}) {
   if (view.corrupt || view.activityOdd) return null;
   const id = path.resolve(home);
   let state = states.get(id);
   if (!state || state.build !== view.build || view.position < state.position) {
     state = {build: view.build, position: -1, entries: [], slots: new Map(), unique: createUniqueDone(),
-      untracked: new Map(), revision: nextRevision()};
+      untracked: new Map(), revision: nextRevision(), loaded: -1, buffer: []};
     states.set(id, state);
   }
   if (state.position === view.position) return state;
-  const positions = view.positionsAfter(TREE_BITS, state.position);
-  const loaded = view.load(positions);
-  const fresh = [];
+  const positions = view.positionsAfter(TREE_BITS, Math.max(state.position, state.loaded));
+  const take = positions.length > limit ? positions.slice(0, limit) : positions;
   // 전체 읽기(projectLedger)의 uniqueDone과 같은 규칙: 같은 (역할, taskId, 실행 주소)의 done은 처음 것만 남긴다.
-  for (const [index, entry] of loaded.entries()) {
-    if (state.unique(entry)) fresh.push([positions[index], isTask(entry) ? slimTask(entry) : entry, null]);
+  for (const [index, entry] of view.load(take).entries()) {
+    if (state.unique(entry)) state.buffer.push([take[index], isTask(entry) ? slimTask(entry) : entry, null]);
   }
+  if (take.length) state.loaded = take.at(-1);
+  if (take.length < positions.length) return null;
+  const fresh = state.buffer;
+  state.buffer = [];
   const changed = view.activityAfter(state.position);
   if (!fresh.length && !changed.length) {
     state.position = view.position;
@@ -85,6 +90,18 @@ export function slimTreeInputs(home, view) {
   const next = {...state, position: view.position, entries, slots, untracked, revision: nextRevision()};
   states.set(id, next);
   return next;
+}
+
+// 서버 시작 예열: 슬림 트리 입력의 실제 행을 chunk개씩 캐시 잠금을 나눠 쥐고 읽고 청크마다 양보한다(첫 today 요청이
+// 수 초 적재를 떠안지 않게). 데이터가 10배면? 청크 수만 늘고 청크당 잠금 시간은 같다. 손상·이상 시각이면 바로 끝낸다.
+const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
+export async function prewarmSlimInputs(home, {chunk = 3000, pause = yieldTurn} = {}) {
+  for (let chunks = 1; ; chunks++) {
+    const done = withDashState(home, view => view.corrupt || view.activityOdd ||
+      slimTreeInputs(home, view, {limit: chunk}) !== null);
+    if (done) return {chunks};
+    await pause();
+  }
 }
 
 // buildTree에 슬림 입력을 넣고, 행으로 늘어놓지 않은 taskId 없는 send 수를 더한다(옛 배열 입력이면 그대로 buildTree).

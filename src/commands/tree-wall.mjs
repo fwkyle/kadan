@@ -43,6 +43,7 @@ import {createDashboardSleepingReader} from '../dashboard-sleeping.mjs';
 import {createDashboardRolesReader} from '../dashboard-roles.mjs';
 import {strictSessions} from '../strict-sessions.mjs';
 import {prewarmDashState} from '../dashboard-state-store.mjs';
+import {prewarmSlimInputs} from '../dashboard-ledger-inputs.mjs';
 
 export function cmdTree(_argv, flags = {}) {
   if (!flags.legacy) {
@@ -438,6 +439,8 @@ export function cmdWall(_argv, flags) {
       try {
         const {chunks} = await prewarmDashState(home);
         console.log(`대시보드 상태표 예열: ${Math.round(performance.now() - started)}ms, ${chunks}청크`);
+        const slim = await prewarmSlimInputs(home);
+        console.log(`슬림 트리 입력 예열: ${Math.round(performance.now() - started)}ms, ${slim.chunks}청크`);
       } catch (error) { console.error(`대시보드 상태표 예열 실패(첫 요청에서 만든다): ${error.message}`); }
       if (!server.listening) return;
       const warm = prewarmDashboard(loadSummary);

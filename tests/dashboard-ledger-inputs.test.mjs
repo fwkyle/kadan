@@ -13,7 +13,8 @@ import {incrementalCounts, incrementalInfo, readLedgerIncremental, resetIncremen
   from '../src/ledger-incremental.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {DASH_STATE_VERSION, prewarmDashState, withDashState} from '../src/dashboard-state-store.mjs';
-import {readTreeInputs, resetSlimInputs, slimInputsInfo, slimTree} from '../src/dashboard-ledger-inputs.mjs';
+import {prewarmSlimInputs, readTreeInputs, resetSlimInputs, slimInputsInfo, slimTree}
+  from '../src/dashboard-ledger-inputs.mjs';
 import {ledgerStreams} from '../src/ledger-domains.mjs';
 import {createTreeInputCache} from '../src/dashboard-tree-inputs.mjs';
 import {createDashboardStoreReader} from '../src/dashboard-store-reader.mjs';
@@ -91,13 +92,15 @@ function fill(home) {
   appendLedger({kind: 'ping', role: 'demo-마', t: at(30)}, home);
   appendLedger({kind: 'ping', role: 'demo-마', t: at(25)}, home);
   // 경보(같은 id 마지막), 시스템, 잠든 역할
-  appendLedger({kind: 'alert', id: 'al-1', level: 'warn', t: at(21)}, home);
-  appendLedger({kind: 'alert', id: 'al-2', level: 'warn', t: at(22)}, home);
-  appendLedger({kind: 'alert', id: 'al-1', level: 'resolved', t: at(23)}, home);
+  const alert = {kind: 'alert', alertKind: '멈춤', by: 'watch', role: 'demo-가'};
+  appendLedger({...alert, id: 'al-1', t: at(21)}, home);
+  appendLedger({...alert, id: 'al-2', t: at(22)}, home);
+  appendLedger({...alert, id: 'al-1', role: 'demo-다', t: at(23)}, home);
   appendLedger({kind: 'autopilot', phase: 'on', by: '사람', t: at(24)}, home);
   appendLedger({kind: 'watch-cycle', by: 'watch', ok: true, t: at(26)}, home);
   appendLedger({kind: 'stop', role: 'demo-나', session: 'kadan-demo-나', by: '사람', sleep: true, conversation: 'c',
     t: at(27)}, home);
+  appendLedger({kind: 'send', mailId: 'q-1', role: 'demo-나', by: SUP, expectReply: true, t: at(28)}, home);
   return {a, b, work};
 }
 const alive = {'kadan-demo-가': {session: 'kadan-demo-가', alive: true, pid: 1}};
@@ -179,6 +182,9 @@ test('[1b-1] 오늘 패널(요약·업무 상세): 상태표 경로가 옛 원�
   const home = makeHome();
   const {work, a} = fill(home);
   const {old, now} = todayPair(home);
+  const before = old(url);
+  assert.ok(before.attention.alerts.count > 0 && before.mine.sleepingQuestions.count > 0, '비교 대상이 비어 있지 않다');
+  assert.ok(before.system !== null, '시스템 칸(autopilot·감시 주기)');
   sameToday(home, {now, old}, work);
   for (let i = 0; i < 20; i++) {
     const kinds = [
@@ -317,4 +323,53 @@ test('[1b-1] 예열은 청크마다 양보하고, 그 뒤 첫 조회는 남은 �
   const {old, now} = todayPair(home);
   sameToday(home, {now, old}, work);
   assert.deepEqual(newWay(home), oldWay(home));
+});
+
+test('[1b-1] 슬림 입력 예열은 작은 청크로 나눠도 한 번에 읽은 것과 같고, 중간 상태는 판독기에 보이지 않는다', async () => {
+  resetSlimInputs();
+  const home = makeHome();
+  fill(home);
+  withDashState(home, () => null);
+  let pauses = 0;
+  const {chunks} = await prewarmSlimInputs(home, {chunk: 2, pause: async () => {
+    pauses++;
+    if (pauses === 2) assert.equal(slimInputsInfo(home).rows, 0, '중간 청크는 배열을 만들지 않는다');
+  }});
+  assert.ok(chunks > 3, `청크 ${chunks}`);
+  assert.deepEqual(newWay(home), oldWay(home));
+  appendLedger({kind: 'ping', role: 'demo-마', t: at(70)}, home);
+  assert.deepEqual(newWay(home), oldWay(home));
+});
+
+test('[1b-1] 조회 캐시 폴더 쓰기 금지(chmod 0500)면 비상주 전체 읽기로 같은 답이다', t => {
+  resetIncremental();resetSlimInputs();
+  const home = makeHome();
+  const {work} = fill(home);
+  newWay(home);
+  resetSlimInputs();
+  appendLedger({kind: 'ping', role: 'demo-마', t: at(71)}, home);
+  const cache = path.join(home, '.cache');
+  fs.chmodSync(cache, 0o500);
+  t.after(() => fs.chmodSync(cache, 0o700));
+  const logs = [];
+  const {old, now} = todayPair(home, {log: line => logs.push(line)});
+  sameToday(home, {now, old}, work);
+  assert.ok(logs.some(line => line.includes('비상주')), logs.join('\n'));
+  resetIncremental();
+  now(url);
+  assert.equal(incrementalInfo(home), null);
+});
+
+// 같은 우편 ID 두 번 → 잠든 역할 칸만 null인 분기는 판독기에 배열을 주입한 옛 시험만 닿는다. 실제 저장소에서는 옛 원문 흐름에
+// 넣어도 원장 읽기 전체가 같은 오류로 멈추고, 새 경로도 그 오류를 그대로 낸다(빈 값으로 덮지 않는다).
+test('[1b-1] 옛 원문 흐름에 같은 우편 ID가 한 번 더 있으면 옛 경로와 같은 오류다', () => {
+  resetIncremental();resetSlimInputs();
+  const home = makeHome();
+  const {work} = fill(home);
+  appendStream(home, 'ledger.jsonl', {kind: 'send', mailId: 'q-1', role: 'demo-나', by: SUP, expectReply: true,
+    t: at(29)});
+  const {old, now} = todayPair(home, {log: () => {}});
+  sameToday(home, {now, old}, work);
+  const got = outcome(() => now(url));
+  assert.equal(got.error, '도메인 원장 중복 mailId');
 });
