@@ -16,10 +16,11 @@ import {readLedgerViewPage} from '../src/ledger-view.mjs';
 import {withDashState, dashFact, ROW} from '../src/dashboard-state-store.mjs';
 import {createDashboardRolesReader} from '../src/dashboard-roles.mjs';
 import {createDashboardSleepingReader} from '../src/dashboard-sleeping.mjs';
-import {stateRows, operationsFlowDetail, operationsFlowMail, operationsFlowSummaries, readOperationsFlowInputs}
-  from '../src/operations-flow.mjs';
+import {stateRows, operationsFlowDetail, operationsFlowMail, operationsFlowSummaries, readOperationsFlowInputs,
+  operationsFlowIndex} from '../src/operations-flow.mjs';
+import {WorkStore} from '../src/work-store.mjs';
 import {localSupers} from '../src/board-data.mjs';
-import {storageSnapshot} from '../src/storage.mjs';
+import {storageSnapshot, storageTransaction} from '../src/storage.mjs';
 import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 import {activeHierarchyPath} from '../src/hierarchy-register.mjs';
 import {superProfiles} from '../src/super-role.mjs';
@@ -305,4 +306,82 @@ test('[R2-5] 상세는 업무 주소로 좁혀 읽어도 전체 행으로 거른
   assert.ok(pick(narrowed).includes(all.find(e => e.mailId === 'r-2').ledgerRef));
   assert.ok(!narrowed.some(e => e.mailId === 'x-1'));
   for (const e of narrowed) assert.deepEqual(e, all.find(x => x.ledgerRef === e.ledgerRef));
+});
+
+// 검수 exec-197cb611 evidence/review.test.mjs·http-lock.test.mjs의 시점·잠금 반례를 상시 시험으로 옮긴 것.
+// 캐시 COMMIT 직후(판독기가 캐시 잠금을 놓는 순간) 원본에 사건·업무 변경을 끼워 넣어도 한 응답은 한 시점이어야 한다.
+const injectAfterCacheCommit = (t, home, inject) => {
+  const exec = DatabaseSync.prototype.exec;
+  const state = {done: false};
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql, ...rest) {
+    const out = exec.call(this, sql, ...rest);
+    if (!state.done && sql === 'COMMIT' && this.location() === ledgerViewPath(home)) { state.done = true;inject(); }
+    return out;
+  });
+  return state;
+};
+const freshSqlite = () => makeHome(); // makeHome이 SQLite 저장소를 만든다
+const sampleWork = home => {
+  const store = new WorkStore(home);
+  store.create({key: 'qa/sample', title: 'test', goal: 'check', scope: 'local', acceptance: 'qa', owner: 'qa', repoPath: home});
+  return store;
+};
+
+test('[R2-6] 상세는 캐시 잠금을 놓는 순간 우편·업무가 함께 전진해도 한 시점 값이다', t => {
+  const home = freshSqlite(), store = sampleWork(home);
+  const read = () => { const d = operationsFlowDetail(home, 'qa/sample');return [d.work.revision, d.mail.total, d.errors.length]; };
+  const before = read();
+  const state = injectAfterCacheCommit(t, home, () => storageTransaction(home, () => {
+    appendLedger({kind: 'send', role: 'qa-r', by: 'qa-b', transport: 'mailbox', mailId: 's1', workKey: 'qa/sample'}, home);
+    store.change('qa/sample', 'update', {progress: 'updated'}, {revision: 1, by: 'qa', note: 'fixture'});
+  }));
+  const during = read(), after = read();
+  assert.equal(state.done, true);
+  assert.deepEqual(before, [1, 0, 0]);
+  assert.ok([JSON.stringify(before), JSON.stringify(after)].includes(JSON.stringify(during)), JSON.stringify(during));
+  assert.deepEqual(after, [2, 1, 0]);
+});
+
+test('[R2-7] 잠든 역할을 깨우는 start와 새 우편이 캐시 잠금 직후 붙어도 잠든 목록은 한 시점 값이다', t => {
+  const home = freshSqlite(), role = 'qa-sleeper', session = `kadan-${role}`;
+  const start = {kind: 'start', role, session, panePid: 1, roleProfile: 'worker'};
+  appendLedger(start, home);
+  appendLedger({kind: 'stop', role, session, sleep: true, by: '사람'}, home);
+  const read = createDashboardSleepingReader(home, {listSessions: () => [], now: () => 0, settings: () => ({}),
+    modelChoices: () => [], statCwd: () => ({ok: true}), exists: () => false, findPaths: () => [], homeDir: '/fixture'});
+  const summary = () => read().sleeping.map(row => row.unreadMail);
+  const before = summary();
+  appendLedger({kind: 'send', by: 'qa-a', role, mailId: 'trigger', deliveredRead: true}, home);
+  const state = injectAfterCacheCommit(t, home, () => storageTransaction(home, () => {
+    appendLedger({...start, panePid: 2}, home);
+    appendLedger({kind: 'send', role, by: 'qa-a', mailId: 'new', transport: 'mailbox'}, home);
+  }));
+  const during = summary(), after = summary();
+  assert.equal(state.done, true);
+  // 깬 역할(목록에서 빠짐)과 그 뒤 우편(미읽음 1)이 섞인 값은 나오지 않는다.
+  assert.ok([JSON.stringify(before), '[]'].includes(JSON.stringify(during)), JSON.stringify(during));
+  assert.deepEqual(after, []);
+});
+
+test('[R2-8] 운영 흐름 목록은 캐시 잠금을 원본 snapshot 안에서 잡지 않고, 캐시를 못 쓰면 원본만 읽어 값을 낸다', t => {
+  const home = freshSqlite();
+  sampleWork(home);
+  const expected = operationsFlowIndex(home).works.map(w => [w.key, w.followup.state]);
+  const exec = DatabaseSync.prototype.exec, attempts = [];
+  let source = false;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql, ...rest) {
+    if (this.location() === storagePath(home)) {
+      if (sql === 'BEGIN') source = true;
+      if (sql === 'COMMIT' || sql === 'ROLLBACK') source = false;
+    }
+    if (sql === 'BEGIN IMMEDIATE' && this.location() === ledgerViewPath(home)) {
+      attempts.push(source);
+      throw new Error('fixture busy');
+    }
+    return exec.call(this, sql, ...rest);
+  });
+  assert.deepEqual(operationsFlowIndex(home).works.map(w => [w.key, w.followup.state]), expected);
+  assert.ok(attempts.length >= 1);
+  assert.deepEqual(attempts.filter(Boolean), [], '원본 snapshot 안에서 캐시 잠금을 시도하지 않는다');
+  assert.equal(operationsFlowDetail(home, 'qa/sample').work.key, 'qa/sample');
 });

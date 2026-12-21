@@ -38,7 +38,9 @@ export const ROW = Object.freeze({
   watchCall: 32, // watch-ai-call. 운영 흐름 상세가 전부 본다
 });
 const COUNT_ONLY = ROW.mailbox;
-const OPERATION_KINDS = new Set(['send', 'done', 'handover', 'watch-ai-call', 'mail-read', 'mail-cancel', 'mail-resolve']);
+const OPERATION_KINDS = new Set([
+  'send', 'done', 'handover', 'watch-ai-call', 'mail-read', 'mail-cancel', 'mail-resolve',
+]);
 // 운영 흐름 상세가 업무 하나로 좁혀 읽을 때 쓰는 주소 칸(linkedRecords의 조건이 보는 칸 전부).
 const ADDRESS_FIELDS = ['workKey', 'executionKey', 'taskId', 'mailId', 'digest', 'replyTo', 'handoverId'];
 const projector = domainProjector(null), mailboxProjector = domainProjector('mailbox');
@@ -99,7 +101,10 @@ function applyRow(sql, meta, row, value) {
   const kind = entry.kind;
   if (kind === 'start') {
     let touched = false;
-    if (typeof entry.session === 'string' && entry.session) { sql.session.run(entry.session, row.position);touched = true; }
+    if (typeof entry.session === 'string' && entry.session) {
+      sql.session.run(entry.session, row.position);
+      touched = true;
+    }
     if (typeof entry.roleProfile === 'string' && entry.roleProfile) {
       sql.profile.run(roleOf(entry), row.position);touched = true;
     }
@@ -117,8 +122,12 @@ function applyRow(sql, meta, row, value) {
   const transfer = isMailTransfer(entry);
   if (transfer) bits.push(ROW.mailTransfer);
   if (kind === 'watch-ai-call') bits.push(ROW.watchCall);
-  if ((legacy ? mailboxProjector.legacy([value]) : mailboxProjector.rows([value])).length) count(meta, ROW.mailbox, row.position);
-  for (const bit of bits) { sql.row.run(bit, row.position, legacy ? meta.legacyCount : null);count(meta, bit, row.position); }
+  const mailbox = legacy ? mailboxProjector.legacy([value]) : mailboxProjector.rows([value]);
+  if (mailbox.length) count(meta, ROW.mailbox, row.position);
+  for (const bit of bits) {
+    sql.row.run(bit, row.position, legacy ? meta.legacyCount : null);
+    count(meta, bit, row.position);
+  }
   if (OPERATION_KINDS.has(kind) || transfer) {
     if (legacy) sql.legacy.run(row.position, meta.legacyCount);
     const values = new Set([...ADDRESS_FIELDS.map(field => entry[field]),
@@ -248,7 +257,9 @@ export function dashView(db, source, meta) {
         const fresh = [];
         for (const addr of queue) {
           seen.add(addr);
-          for (const {position} of byAddr.all(addr)) if (!found.has(position)) { found.add(position);fresh.push(position); }
+          for (const {position} of byAddr.all(addr)) {
+            if (!found.has(position)) { found.add(position);fresh.push(position); }
+          }
         }
         queue = [];
         for (const value of load(fresh, {raw: true})) {

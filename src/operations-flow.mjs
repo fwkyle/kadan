@@ -43,9 +43,21 @@ export function stateRows(state){
 // 예전처럼 원본 snapshot 안의 읽기 전용 전체 읽기(readLedgerState)를 쓴다(조회 캐시를 열거나 쓰지 않는다).
 // read(view)는 캐시 잠금(withDashState) 안에서 같은 원본 시점의 storageSnapshot으로 불린다: 업무·카드·원장 행이 한 시점이다.
 // 손상(broken·종류 없음)이 있거나 저장소가 없는 홈이면 null을 돌려 옛 경로(같은 오류·같은 값)를 쓰게 한다.
+// 조회 캐시를 쓸 수 없으면(잠금 실패·쓰기 불가 .cache) 역시 null — main처럼 원본만 읽는 옛 경로로 값을 낸다.
+// read 안의 오류(400·404·원장 손상)는 그대로 던진다.
 function withOperationsView(home,read){
  if(storageMode(home)==='none')return null;
- return withDashState(home,view=>view.operationsCorrupt?null:{value:storageSnapshot(home,()=>read(view))});
+ let entered=false;
+ try{
+  return withDashState(home,view=>{
+   if(view.operationsCorrupt)return null;
+   entered=true;
+   return {value:storageSnapshot(home,()=>read(view))};
+  });
+ }catch(error){
+  if(entered)throw error;
+  return null;
+ }
 }
 // 상세·원문이 업무 하나로 좁혀 읽을 출발 주소: 업무 키, 실행 주소, 그 실행 카드의 ID, 업무에 붙인 우편 참조.
 function linkedSeeds(work,cards){
@@ -154,7 +166,8 @@ function followupContext(home,snapshot={}){
  // 원장 원본을 못 읽었으면(sources.error) 다시 읽지 않고 모름으로 둔다(바깥 snapshot 안 재조회 금지).
  try{context.cards=sources.cards;
   if(!sources.ledgerState&&!sources.ledgerRows)throw new Error(sources.error??'원장 없음');
-  context.read=eventReader(home,sources.ledgerState,sources.ledgerRows);context.watchCalls=context.read(e=>e.kind==='watch-ai-call');
+  context.read=eventReader(home,sources.ledgerState,sources.ledgerRows);
+  context.watchCalls=context.read(e=>e.kind==='watch-ai-call');
   // 업무마다 원장 전체를 훑지 않게 우편·완료와 인계 사건을 한 번만 골라 둔다(순서는 그대로 유지된다).
   context.sendDone=context.read(e=>['send','done'].includes(e.kind));
   context.transfers=context.read(e=>e.kind==='handover');
@@ -246,7 +259,10 @@ export function operationsFlowSummaries(home,works,snapshot={}){
 export function operationsFlowIndex(home){
  const value=storageMode(home)==='none'?null:indexInputs(home);
  return value?indexBody(value.works,operationsFlowSummaries(home,value.works,{inputs:value.inputs}))
-  :storageSnapshot(home,()=>{const works=heads(home,'works');return indexBody(works,operationsFlowSummaries(home,works));});
+  :storageSnapshot(home,()=>{
+   const works=heads(home,'works');
+   return indexBody(works,operationsFlowSummaries(home,works));
+  });
 }
 // 캐시 쓰기 잠금은 따라잡기와 목록 재료의 원문 주소 모으기(SQL 한 번)에만 쓴다. 본문·업무·실행 이력은 잠금을 놓은 뒤
 // 새 원본 snapshot에서 읽되, 그 snapshot의 원본 상태(파일 식별값·마지막 사건 번호)가 잠금 안에서 본 것과 같을 때만 쓴다.
@@ -256,13 +272,17 @@ export function operationsFlowIndex(home){
 function indexInputs(home){
  const mark=db=>[databaseIdentity(home),db.prepare('SELECT max(rowid) AS v FROM events').get().v??0].join(':');
  for(let attempt=0;attempt<3;attempt++){
-  const plan=withDashState(home,(view,{source})=>view.operationsCorrupt?{corrupt:true}
-   :{refs:view.workRefs(),legacyCount:view.legacyCount,mark:mark(source)});
+  let plan;
+  try{
+   plan=withDashState(home,(view,{source})=>view.operationsCorrupt?{corrupt:true}
+    :{refs:view.workRefs(),legacyCount:view.legacyCount,mark:mark(source)});
+  }catch{return null;} // 조회 캐시를 못 쓰면 옛 경로(원본만 읽기)
   if(!plan||plan.corrupt)return null;
   const out=storageSnapshot(home,db=>{
    if(mark(db)!==plan.mark)return null;
    const works=heads(home,'works');
-   return {works,inputs:works.length?readOperationsFlowInputs(home,works,{},{rows:addressRows(db,plan.refs,plan.legacyCount)}):null};
+   const rows=addressRows(db,plan.refs,plan.legacyCount);
+   return {works,inputs:works.length?readOperationsFlowInputs(home,works,{},{rows}):null};
   });
   if(out)return out;
  }
@@ -381,7 +401,8 @@ function detailBody(home,key,page,readerFor){
  {
   const work=workAt(home,key),errors=[];
   let cards=[],records=null;
-  try{cards=heads(home,'cards');records=linkedRecords(home,work,cards,readerFor(work,cards));}catch{errors.push('연결 기록 조회 실패 · 실행 보고·우편·인수 상태는 모름입니다.');}
+  try{cards=heads(home,'cards');records=linkedRecords(home,work,cards,readerFor(work,cards));}
+  catch{errors.push('연결 기록 조회 실패 · 실행 보고·우편·인수 상태는 모름입니다.');}
   const executions=work.executions.map(link=>executionModel(home,link,cards,records));
   const total=records?records.letters.length:null,pages=total===null?null:Math.max(1,Math.ceil(total/listPageSize));
   const selectedPage=Math.min(pages||1,Math.max(1,Number.parseInt(page,10)||1));
