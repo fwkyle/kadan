@@ -41,7 +41,7 @@ function fixture({policy = {deployBranch: '없음', nightMerge: '허용'}, autop
   const PASS = [{name: 'ci', state: 'SUCCESS', bucket: 'pass'}];
   const F = (...names) => names.map(filename => ({filename, status: 'modified'}));
   const REPO = {mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true};
-  const input = (o = {}) => JSON.stringify({pr: o.pr ?? pr(), repo: Object.hasOwn(o, 'repo') ? o.repo : REPO, files: Object.hasOwn(o, 'files') ? o.files : F('src/a.mjs'), ...(Object.hasOwn(o, 'requiredChecks') ? (o.requiredChecks === undefined ? {} : {requiredChecks: o.requiredChecks}) : {requiredChecks: PASS})});
+  const input = (o = {}) => JSON.stringify({pr: o.pr ?? pr(), repo: Object.hasOwn(o, 'repo') ? o.repo : REPO, files: Object.hasOwn(o, 'files') ? o.files : F('src/a.mjs'), ...(Object.hasOwn(o, 'requiredChecks') ? (o.requiredChecks === undefined ? {} : {requiredChecks: o.requiredChecks}) : {requiredChecks: PASS}), ...(Object.hasOwn(o, 'checkRuns') ? {checkRuns: o.checkRuns} : {})});
   const gate = (raw = input(), deps = {}) => mergeGate('repo/w', raw, {home, by: '슈퍼', deps: {origin: () => GH, ...deps}});
   const notes = () => readLedger(home).filter(e => e.kind === 'autopilot-note');
   return {home, store, review, pr, input, gate, notes, F};
@@ -308,6 +308,7 @@ test('R3. merge-gate --help와 JSON 오류 안내가 {pr, files, requiredChecks}
   assert.equal(help.status, 0);
   assert.match(help.stdout, /"files":<gh api --paginate --slurp/);
   assert.match(help.stdout, /requiredChecks/);
+  assert.match(help.stdout, /"checkRuns":<gh api --paginate --slurp repos\/<소유자>\/<이름>\/commits\/<head>\/check-runs/);
   const f = good(fixture());
   assert.throws(() => f.gate('not json'), e => e.exitCode === 2 && /"files":\[/.test(e.message));
 });
@@ -409,4 +410,125 @@ test('17. PR-A 대입표 1행: 같은 커밋에 검수자 A changes + 검수자 
   // A가 같은 커밋에 재판정 pass를 등록하면 통과한다
   ab.review('pass', H, 'rv-a');
   assert.equal(ab.gate().verdict, 'pass');
+});
+
+// ---- 등록 검사(2026-12-21): 브랜치 보호가 없는 저장소는 카단에 등록한 검사 이름을 PR head의 check-runs로 판정한다 ----
+let runId = 1000;
+const run = (name, over = {}) => ({id: ++runId, name, head_sha: H, status: 'completed', conclusion: 'success', ...over});
+const page = (runs, total = runs.length) => ({total_count: total, check_runs: runs});
+const registered = (names = ['test'], over = {}) => good(fixture({policy: {deployBranch: '없음', nightMerge: '허용', requiredChecks: names}, ...over}));
+const gateRuns = (f, checkRuns, over = {}) => f.gate(f.input({requiredChecks: [], checkRuns, ...over}));
+
+test('등록 검사 1. 등록한 이름이 모두 PR head에서 성공이면 통과하고, 근거가 결과·출력·관문 기록에 남는다', () => {
+  const f = registered(['test', 'build (a, b)'], {autopilot: {}});
+  const runs = () => [run('test'), run('build (a, b)'), run('무관한 검사', {conclusion: 'neutral'})];
+  for (const requiredChecks of [[], null, undefined]) {
+    const r = gateRuns(f, [page(runs())], {requiredChecks});
+    assert.deepEqual([r.verdict, r.reasons, r.checkSource, r.registeredChecks], ['pass', [], 'registered', ['test', 'build (a, b)']]);
+    assert.match(r.mergeCommand, new RegExp('--match-head-commit ' + H));
+  }
+  assert.match(f.notes()[0].reason, /registered-checks/);
+  assert.equal(gateRuns(f, page(runs())).verdict, 'pass', '한 페이지 객체도 받는다');
+  const [a, b, c] = runs();
+  assert.equal(gateRuns(f, [page([a, b], 3), page([c], 3)]).verdict, 'pass', '여러 페이지');
+  const text = mergeGateCommand(['repo/w'], {}, {home: f.home, by: '슈퍼', stdin: () => f.input({requiredChecks: [], checkRuns: [page(runs())]}), deps: {origin: () => GH}}).text;
+  assert.match(text, /관문: 통과[\s\S]*등록 검사: test · build \(a, b\)/);
+});
+
+test('등록 검사 2. 누락·진행 중·실패·skipped·neutral·이름이 같은 여럿 중 하나 실패는 모두 거절한다', () => {
+  const f = registered(['test', 'lint']);
+  const cases = [
+    [[run('test')], /PR head에 없음: lint/],
+    [[], /등록 검사 2건이 PR head에 없음/],
+    [[run('Test'), run('lint')], /PR head에 없음: test/],
+    [[run('test', {status: 'in_progress', conclusion: null}), run('lint')], /test=in_progress\/null/],
+    [[run('test', {status: 'in_progress'}), run('lint')], /test=in_progress\/success/],
+    ...['failure', 'skipped', 'neutral', 'cancelled', 'timed_out'].map(c => [[run('test', {conclusion: c}), run('lint')], new RegExp('test=completed/' + c)]),
+    [[run('test'), run('test', {conclusion: 'failure'}), run('lint')], /통과하지 않은 등록 검사 1건/],
+  ];
+  for (const [runs, why] of cases) {
+    const r = gateRuns(f, [page(runs)]);
+    assert.equal(r.verdict, 'reject', String(why));
+    assert.ok(r.reasons.some(x => why.test(x)), r.reasons.join(' | '));
+    assert.equal(r.mergeCommand, null);
+  }
+  const both = gateRuns(f, [page([run('test', {conclusion: 'failure'})])]);
+  assert.equal(both.reasons.length, 2, '누락과 미통과를 모두 모아 보인다');
+});
+
+test('등록 검사 3. 다른 커밋·잘린 목록·겹친 id·입력 없음은 거절한다(PR head에 묶임)', () => {
+  const f = registered();
+  const dup = run('test');
+  const cases = [
+    [[page([run('test', {head_sha: OTHER})])], /head_sha가 PR head와 다름/],
+    [[page([run('test'), run('무관', {head_sha: OTHER})])], /head_sha가 PR head와 다름/],
+    [[page([run('test', {head_sha: H.toUpperCase()})])], /head_sha가 PR head와 다름/],
+    [[page([run('test', {head_sha: H + ' '})])], /head_sha가 PR head와 다름/],
+    [[page([run('test', {head_sha: H.slice(0, 7)})])], /head_sha가 PR head와 다름/],
+    [[page([run('test')], 2)], /개수가 맞지 않음\(받은 1개, total_count 2개\)/],
+    [[page([run('test')], 0)], /개수가 맞지 않음/],
+    [[page([run('test')], 2), page([run('lint')], 3)], /total_count가 다름/],
+    [[page([dup], 2), page([dup], 2)], /같은 id가 겹침/],
+    [undefined, /checkRuns가 입력에 없음/],
+    [null, /checkRuns가 입력에 없음/],
+  ];
+  for (const [checkRuns, why] of cases) {
+    const r = gateRuns(f, checkRuns);
+    assert.equal(r.verdict, 'reject', String(why));
+    assert.ok(r.reasons.some(x => why.test(x)), r.reasons.join(' | '));
+  }
+  // head 자체가 40자리 소문자가 아니면 같은 글자의 head_sha여도 묶지 않는다.
+  const short = H.slice(0, 12);
+  const r = gateRuns(f, [page([run('test', {head_sha: short})])], {pr: f.pr({headRefOid: short})});
+  assert.ok(r.reasons.some(x => /PR head에 묶을 수 없음/.test(x)), r.reasons.join(' | '));
+});
+
+test('등록 검사 3-1. 형식이 틀린 head_sha·status·conclusion 원문은 거절 이유·출력·관문 기록에 옮기지 않는다', () => {
+  const f = registered(['test'], {autopilot: {}});
+  const marker = '/mock/path/fixture-marker';
+  for (const [over, why] of [
+    [{head_sha: marker}, /head_sha가 PR head와 다름\(1개\)/],
+    [{status: marker}, /test=\?\/success/],
+    [{conclusion: marker}, /test=completed\/\?/],
+    [{conclusion: 'x'.repeat(33)}, /test=completed\/\?/],
+    [{status: 'in_progress', conclusion: null}, /test=in_progress\/null/]]) {
+    const raw = f.input({requiredChecks: [], checkRuns: [page([run('test', over)])]});
+    const {result, text} = mergeGateCommand(['repo/w'], {}, {home: f.home, by: '슈퍼', stdin: () => raw, deps: {origin: () => GH}});
+    assert.equal(result.verdict, 'reject');
+    assert.ok(result.reasons.some(x => why.test(x)), result.reasons.join(' | '));
+    for (const shown of [text, JSON.stringify(result), JSON.stringify(f.notes())]) assert.ok(!shown.includes('fixture-marker') && !shown.includes('x'.repeat(33)), shown);
+  }
+  assert.equal(f.notes().length, 5);
+});
+
+test('등록 검사 4. checkRuns 모양이 틀리면 사용 오류(종료 코드 2)다', () => {
+  const f = registered();
+  const without = key => { const r = run('test'); delete r[key]; return [page([r])]; };
+  const bad = [[], 'x', 3, true, [null], [[]], {}, [{check_runs: []}], [{total_count: -1, check_runs: []}], [{total_count: 1.5, check_runs: []}], [{total_count: '1', check_runs: []}],
+    [{total_count: 0, check_runs: {}}], [page([null])], [page(['test'])],
+    ...['id', 'name', 'head_sha', 'status', 'conclusion'].map(without),
+    ...[{id: 0}, {id: '1'}, {name: ''}, {head_sha: ' '}, {status: null}, {conclusion: ''}, {conclusion: 1}].map(o => [page([run('test', o)])])];
+  for (const checkRuns of bad) assert.throws(() => gateRuns(f, checkRuns), e => e.exitCode === 2, JSON.stringify(checkRuns));
+});
+
+test('등록 검사 5. checkRuns로 기존 판정이 느슨해지지 않는다: 미등록·브랜치 보호·정책 손상·다른 조건', () => {
+  const green = [page([run('test')])];
+  const none = gateRuns(good(fixture()), green);
+  assert.deepEqual([none.verdict, none.checkSource, none.registeredChecks], ['reject', 'none', null]);
+  assert.deepEqual(none.reasons, ['필수 검사 없음(브랜치 보호가 없는 저장소는 머지하지 않고 결정 요청으로 올림)']);
+  const f = registered();
+  const failing = gateRuns(f, green, {requiredChecks: [{name: 'ci', state: 'FAILURE', bucket: 'fail'}]});
+  assert.deepEqual([failing.verdict, failing.checkSource, failing.registeredChecks], ['reject', 'required', null]);
+  const red = [page([run('test', {conclusion: 'failure'})])];
+  assert.equal(gateRuns(f, red, {requiredChecks: [{name: 'ci', state: 'SUCCESS', bucket: 'pass'}]}).verdict, 'pass', '브랜치 보호가 있으면 등록 검사는 보지 않는다');
+  assert.equal(gateRuns(f, green, {files: f.F('package.json')}).verdict, 'reject', '금지 경로는 그대로');
+  assert.equal(gateRuns(f, green, {pr: f.pr({mergeStateStatus: 'UNSTABLE'})}).verdict, 'reject');
+  const unreviewed = fixture({policy: {requiredChecks: ['test']}});
+  assert.equal(gateRuns(unreviewed, green).verdict, 'reject', '검수가 없으면 거절');
+  const held = registered(['test'], {policy: {nightMerge: '금지', requiredChecks: ['test']}});
+  assert.ok(gateRuns(held, green).reasons.some(x => x.includes('night-merge-forbidden')));
+  fs.writeFileSync(path.join(f.home, 'autopilot-repo-policy.json'), '{손상');
+  const broken = gateRuns(f, green);
+  assert.equal(broken.verdict, 'reject');
+  assert.ok(broken.reasons.some(x => x.includes('필수 검사 없음')) && broken.reasons.some(x => x.includes('setup-needed')));
 });

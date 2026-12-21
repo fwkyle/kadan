@@ -1,6 +1,8 @@
 // 저장소별 Autopilot 중 자동 머지 정책(PR C1). Autopilot 단계에서 관문을 통과한 PR을 저장소마다 머지할지 보류할지 정한다.
 // 원본은 카단 자체 설정(KADAN_HOME/autopilot-repo-policy.json)이다: 저장소(GitHub `소유자/이름`, 소문자·끝 `.git`·`/` 제거)마다
 // `deployBranch`(브랜치 이름 또는 `없음`)와 `nightMerge`(`허용`|`금지`)를 따로 둘 수 있다. 허용 저장소 목록은 두지 않는다(2026-11-02 kyle).
+// `requiredChecks`(검사 이름 목록, 2026-12-21 kyle)는 브랜치 보호를 켤 수 없는 저장소의 필수 검사 이름이다. 카단 설정에만 두고 온톨로지에서는 읽지 않는다.
+//   머지 여부 판정(아래 가~라)에는 쓰지 않고, 머지 관문이 필수 검사 목록이 비었을 때만 읽는다(merge-gate.mjs).
 // 문서 원본은 카단 안의 고정 폴더 `$KADAN_HOME/ontology/`다(2026-11-03 kyle): 하위 폴더와 링크를 따라가며 `.md`를 모으고,
 // 앞머리 `type: project`인 문서만 판정에 쓴다. 칸마다 카단 설정 값이 있으면 그것이 이기고, 없으면 온톨로지 문서의 값을 쓴다.
 // 판정(위에서부터 처음 맞는 것): (가) 카드 쪽이 못 읽히는데 그 칸을 설정이 채우지 않았으면 hold(setup-needed)
@@ -20,7 +22,8 @@ import {acquireDirLock} from './dir-lock.mjs';
 export const POLICY_FILE = 'autopilot-repo-policy.json';
 export const NIGHT_MERGE_VALUES = ['허용', '금지'];
 export const NO_BRANCH = '없음';
-export const CLEAR_FIELDS = ['deployBranch', 'nightMerge'];
+export const CLEAR_FIELDS = ['deployBranch', 'nightMerge', 'requiredChecks'];
+export const REQUIRED_CHECKS_LIMITS = {count: 50, length: 200};
 const LEGACY_VALUES = ['merge', 'hold', 'auto'];
 const LEGACY_NAME = /^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u; // 옛 형식 저장 키(맨 이름)
 const BRANCH_WORD = /^(?:없음|[A-Za-z0-9._/-]+)$/;
@@ -49,9 +52,14 @@ export const autopilotRepoHttpMessage = error =>
 
 const validDeployBranch = v => typeof v === 'string' && BRANCH_WORD.test(v);
 const validNightMerge = v => NIGHT_MERGE_VALUES.includes(v);
+const validCheckName = v => typeof v === 'string' && v.length > 0 && v.length <= REQUIRED_CHECKS_LIMITS.length
+  && v.trim() === v && !/[\x00-\x1f\x7f]/.test(v);
+// 빈 목록은 "검사 없이도 머지"로 읽힐 수 있어 저장도 읽기도 거절한다.
+const validRequiredChecks = v => Array.isArray(v) && v.length >= 1 && v.length <= REQUIRED_CHECKS_LIMITS.count
+  && v.every(validCheckName) && new Set(v).size === v.length;
 const fieldOf = (e, name, valid) => (e?.[name] === undefined || e[name] === null ? null : valid(e[name]) ? e[name] : undefined); // undefined = 값이 잘못됨
 
-// 저장 파일(version 2): {version, repos:{<소유자/이름>:{deployBranch?, nightMerge?, at, by}}, legacy:{<키>:{value, at, by}}}.
+// 저장 파일(version 2): {version, repos:{<소유자/이름>:{deployBranch?, nightMerge?, requiredChecks?, at, by}}, legacy:{<키>:{value, at, by}}}.
 // 손상은 "읽지 못함"과 같게 다룬다: 읽기는 hold, 쓰기는 거절. 다른 값으로 넘어가지 않는다.
 // 옛 파일(version 1, merge|hold 값)은 전부 legacy로 읽는다: 판정에 쓰지 않고 지우지도 않는다. 옛 `auto` 값은 버린다.
 const empty = () => ({repos: {}, legacy: {}, rawCards: undefined, corrupt: null});
@@ -75,8 +83,9 @@ export function readPolicy(home) {
     for (const [key, e] of Object.entries(value.repos)) {
       if (key !== normalizeGithub(key) || !isObj(e)) throw new Error('모양이 다름');
       const deployBranch = fieldOf(e, 'deployBranch', validDeployBranch), nightMerge = fieldOf(e, 'nightMerge', validNightMerge);
-      if (deployBranch === undefined || nightMerge === undefined) throw new Error('모양이 다름');
-      repos[key] = {deployBranch, nightMerge, at: e.at ?? null, by: e.by ?? null};
+      const requiredChecks = fieldOf(e, 'requiredChecks', validRequiredChecks);
+      if (deployBranch === undefined || nightMerge === undefined || requiredChecks === undefined) throw new Error('모양이 다름');
+      repos[key] = {deployBranch, nightMerge, requiredChecks: requiredChecks && [...requiredChecks], at: e.at ?? null, by: e.by ?? null};
     }
     if (value.legacy !== undefined) {
       if (!isObj(value.legacy)) throw new Error('모양이 다름');
@@ -91,7 +100,12 @@ export function readPolicy(home) {
   }
 }
 
-// 쓰기는 한 곳이다: 잠금 → 읽기 → mutate(current) → 임시 파일 + rename. mutate가 {repos, event, result}를 돌려준다.
+// 값이 없는 칸은 파일에 쓰지 않는다: 한 저장소를 바꿀 때 다른 저장소 항목에 `null` 칸이 생기지 않게 모든 항목에 적용한다.
+const toDisk = repos => Object.fromEntries(Object.entries(repos).map(([key, e]) =>
+  [key, Object.fromEntries(Object.entries(e).filter(([name, v]) => !(CLEAR_FIELDS.includes(name) && v == null)))]));
+
+// 쓰기는 한 곳이다: 잠금 → 읽기 → mutate(current) → 임시 파일 → 원장 기록 → rename. mutate가 {repos, event, result}를 돌려준다.
+// 원장에 먼저 적는다: 기록이 실패하면 정책도 바뀌지 않는다(원장에 없는 완화된 설정으로 관문이 통과하지 않게).
 function updatePolicy(home, mutate, {record}) {
   fs.mkdirSync(home, {recursive: true, mode: 0o700});
   const lock = path.join(home, '.autopilot-repo-policy-lock');
@@ -104,9 +118,16 @@ function updatePolicy(home, mutate, {record}) {
     }
     const next = mutate(current);
     const file = policyPath(home), tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({version: 2, repos: next.repos, legacy: current.legacy, ...(current.rawCards !== undefined ? {cards: current.rawCards} : {})}, null, 2) + '\n', {mode: 0o600});
-    fs.renameSync(tmp, file);
-    record?.(next.event);
+    const cards = current.rawCards !== undefined ? {cards: current.rawCards} : {};
+    const text = JSON.stringify({version: 2, repos: toDisk(next.repos), legacy: current.legacy, ...cards}, null, 2) + '\n';
+    try {
+      fs.writeFileSync(tmp, text, {mode: 0o600});
+      record?.(next.event);
+      fs.renameSync(tmp, file);
+    } catch (error) {
+      try { fs.unlinkSync(tmp); } catch { /* 못 지워도 원래 오류를 알린다. 정책 파일은 그대로다 */ }
+      throw error;
+    }
     return next.result;
   } finally {
     // 이름을 바꾸는 순간 풀린다. 남은 빈 폴더는 지우고, 못 지워도 해제는 성공이다.
@@ -116,27 +137,35 @@ function updatePolicy(home, mutate, {record}) {
   }
 }
 
-const pick = e => ({deployBranch: e?.deployBranch ?? null, nightMerge: e?.nightMerge ?? null});
+const pick = e => ({deployBranch: e?.deployBranch ?? null, nightMerge: e?.nightMerge ?? null, requiredChecks: e?.requiredChecks ?? null});
 
 // 저장소 하나의 칸을 바꾼다. deployBranch·nightMerge는 비어 있으면(undefined·'') 그대로 두고, clear로 칸을 지운다(한 번에 하나).
+// requiredChecks는 준 목록으로 통째로 바꾼다(더하기가 아니다). 주지 않으면(undefined·null) 그대로 둔다.
 // quote: 역할 세션이 kyle 원문을 근거로 쓸 때 사건에 원문을 남긴다(by가 쓴 역할).
-export function setRepoPolicy(home, {repo, deployBranch, nightMerge, clear, by, quote, now = () => new Date().toISOString(), record}) {
+export function setRepoPolicy(home, {repo, deployBranch, nightMerge, requiredChecks, clear, by, quote, now = () => new Date().toISOString(), record}) {
   const key = normalizeGithub(repo);
   if (!key) throw new AutopilotRepoPolicyError(`저장소 키는 GitHub 소유자/이름이어야 합니다: ${repo ?? '(없음)'}`);
   const set = v => v !== undefined && v !== null && v !== '';
   if (set(deployBranch) && !validDeployBranch(deployBranch)) throw new AutopilotRepoPolicyError(`deployBranch는 브랜치 이름 또는 ${NO_BRANCH}이어야 합니다: ${deployBranch}`);
   if (set(nightMerge) && !validNightMerge(nightMerge)) throw new AutopilotRepoPolicyError(`nightMerge는 ${NIGHT_MERGE_VALUES.join('|')} 중 하나여야 합니다: ${nightMerge}`);
+  const setChecks = requiredChecks !== undefined && requiredChecks !== null; // 빈 문자열·빈 배열도 "준 값"으로 보고 아래에서 거절한다
+  if (setChecks && !validRequiredChecks(requiredChecks)) {
+    const {count, length} = REQUIRED_CHECKS_LIMITS;
+    throw new AutopilotRepoPolicyError(`requiredChecks는 검사 이름 1~${count}개여야 합니다(이름마다 1~${length}자, 앞뒤 공백·제어 문자·중복 없음)`);
+  }
   if (set(clear) && !CLEAR_FIELDS.includes(clear)) throw new AutopilotRepoPolicyError(`지울 칸은 ${CLEAR_FIELDS.join('|')} 중 하나여야 합니다: ${clear}`);
-  if (!set(deployBranch) && !set(nightMerge) && !set(clear)) throw new AutopilotRepoPolicyError('바꿀 칸이 없습니다: --deploy-branch, --night-merge, --clear 중 하나가 필요합니다');
-  if (set(clear) && ((clear === 'deployBranch' && set(deployBranch)) || (clear === 'nightMerge' && set(nightMerge)))) throw new AutopilotRepoPolicyError(`같은 칸을 바꾸면서 지울 수 없습니다: ${clear}`);
+  if (!set(deployBranch) && !set(nightMerge) && !setChecks && !set(clear)) throw new AutopilotRepoPolicyError('바꿀 칸이 없습니다: --deploy-branch, --auto-merge, --required-checks, --clear 중 하나가 필요합니다');
+  const given = {deployBranch: set(deployBranch), nightMerge: set(nightMerge), requiredChecks: setChecks};
+  if (set(clear) && given[clear]) throw new AutopilotRepoPolicyError(`같은 칸을 바꾸면서 지울 수 없습니다: ${clear}`);
   return updatePolicy(home, current => {
     const before = pick(current.repos[key]), after = {...before};
     if (set(deployBranch)) after.deployBranch = deployBranch;
     if (set(nightMerge)) after.nightMerge = nightMerge;
+    if (setChecks) after.requiredChecks = [...requiredChecks];
     if (set(clear)) after[clear] = null;
     const at = now(), repos = {...current.repos};
-    if (after.deployBranch === null && after.nightMerge === null) delete repos[key];
-    else repos[key] = {...(after.deployBranch !== null ? {deployBranch: after.deployBranch} : {}), ...(after.nightMerge !== null ? {nightMerge: after.nightMerge} : {}), at, by};
+    if (after.deployBranch === null && after.nightMerge === null && after.requiredChecks === null) delete repos[key];
+    else repos[key] = {...after, at, by};
     return {repos, result: {repo: key, ...after, at, by, before},
       event: {kind: 'autopilot-repo-policy', repo: key, before, after, by, ...(quote ? {quote, viaChat: true} : {}), t: at}};
   }, {record});
@@ -357,7 +386,7 @@ function merged(setting, fromCard) {
   return {value: null, from: null, unreadable: fromCard.state === 'unreadable' ? fromCard.detail : null};
 }
 
-const settingsOf = e => ({deployBranch: e?.deployBranch ?? null, nightMerge: e?.nightMerge ?? null, at: e?.at ?? null, by: e?.by ?? null});
+const settingsOf = e => ({deployBranch: e?.deployBranch ?? null, nightMerge: e?.nightMerge ?? null, requiredChecks: e?.requiredChecks ?? null, at: e?.at ?? null, by: e?.by ?? null});
 const hold = (reason, detail = null, exceptBranch = null) => ({action: 'hold', reason, detail, exceptBranch});
 export const DEPLOY_WORDS = ['자동', '수동', '없음'];
 // 카드 `deploy: 자동`인데 배포 브랜치가 비어 있을 때 보류하는 기본 브랜치와 사유 문구.
@@ -403,13 +432,15 @@ export function evaluateGithub(home, github, {baseBranch, policy = readPolicy(ho
 
 // C2 머지 관문이 PR마다 부르는 함수. github는 PR 주소의 소유자/이름, baseBranch는 PR 대상 브랜치다.
 // "그 브랜치만 보류"인데 대상 브랜치를 모르면 hold(setup-needed)다.
+// requiredChecks는 등록한 검사 이름 목록(없거나 정책 파일이 손상이면 null: 관문은 "필수 검사 없음"으로 거절한다).
 export function decideNightMerge(home, {github, baseBranch, policy, ontology} = {}) {
   const hasBase = typeof baseBranch === 'string' && baseBranch !== '';
   const info = evaluateGithub(home, github, {baseBranch: hasBase ? baseBranch : undefined, policy, ontology});
   let {action, reason} = info.verdict;
   if (action === 'merge' && info.verdict.exceptBranch && !hasBase) { action = 'hold'; reason = 'setup-needed'; }
   return {action, reason, ...(action === 'hold' && info.verdict.detail ? {detail: info.verdict.detail} : {}), github: info.github, card: info.card?.id ?? null,
-    deployBranch: info.effective.deployBranch.value, nightMerge: info.effective.nightMerge.value};
+    deployBranch: info.effective.deployBranch.value, nightMerge: info.effective.nightMerge.value,
+    requiredChecks: info.settings.requiredChecks ?? null};
 }
 
 // 업무 저장소의 git origin(GitHub 소유자/이름). 읽지 못하면 null. https·ssh 주소를 모두 읽는다.

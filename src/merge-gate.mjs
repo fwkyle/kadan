@@ -58,12 +58,66 @@ export function pickMergeMethod(repo) {
   if (repo.rebaseMergeAllowed) return 'rebase';
   return null;
 }
+const CHECK_RUNS_COMMAND = 'gh api --paginate --slurp repos/<소유자>/<이름>/commits/<head>/check-runs';
 const usageError = message => Object.assign(new Error(message), {exitCode: 2});
+
+// checkRuns(선택): 위 명령의 페이지 배열 또는 한 페이지 객체 {total_count, check_runs}. 모양이 틀리면 사용 오류다.
+// 반환 {totals: 페이지마다의 total_count, runs: 모든 페이지의 검사}. 값이 맞는지(커밋·개수)는 registeredCheckProblems가 본다.
+function parseCheckRuns(value) {
+  if (value === undefined || value === null) return null;
+  const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const filled = v => typeof v === 'string' && v.trim() !== '';
+  const pages = Array.isArray(value) ? value : [value];
+  if (!pages.length) throw usageError(`checkRuns가 빈 배열입니다: ${CHECK_RUNS_COMMAND} 결과를 그대로 넘기세요`);
+  pages.forEach((p, i) => {
+    if (!isObj(p) || !Number.isInteger(p.total_count) || p.total_count < 0 || !Array.isArray(p.check_runs)) {
+      throw usageError(`checkRuns[${i}]는 total_count(0 이상의 정수)와 check_runs(배열)가 있는 객체여야 합니다`);
+    }
+  });
+  const runs = pages.flatMap(p => p.check_runs);
+  runs.forEach((r, i) => {
+    if (!isObj(r) || !Number.isInteger(r.id) || r.id <= 0) throw usageError(`checkRuns의 검사 ${i}번에 id(양의 정수)가 없습니다`);
+    for (const k of ['name', 'head_sha', 'status']) {
+      if (!filled(r[k])) throw usageError(`checkRuns의 검사 ${i}번 ${k}는 비어 있지 않은 문자열이어야 합니다`);
+    }
+    // 진행 중인 검사는 conclusion이 null이다. 칸 자체가 없으면 모양이 틀린 것이다.
+    if (r.conclusion !== null && !filled(r.conclusion)) throw usageError(`checkRuns의 검사 ${i}번 conclusion은 null 또는 비어 있지 않은 문자열이어야 합니다`);
+  });
+  return {totals: pages.map(p => p.total_count), runs};
+}
+
+// 출력·원장에 싣는 상태 값: 짧은 낱말만 그대로 보이고, 그 밖의 글(경로 등)은 옮기지 않는다.
+const safeWord = v => (v === null || /^[A-Za-z0-9_-]{1,32}$/.test(v) ? String(v) : '?');
+
+// 등록 검사 판정: 브랜치 보호가 없는 저장소에서 kyle이 등록한 검사 이름이 모두 PR head 커밋에서 통과했는지 본다. 반환: 거절 이유 목록(비면 통과).
+// 다른 커밋의 결과나 일부만 받은 목록으로 통과하지 않게, 목록 전체가 온전하고 모든 항목의 head_sha가 head와 글자 그대로 같을 때만 이름을 본다.
+function registeredCheckProblems(names, checkRuns, head) {
+  if (!FULL_SHA.test(head)) return ['등록 검사를 PR head에 묶을 수 없음(head가 소문자 40자리 커밋이 아님)'];
+  if (!checkRuns) return [`등록 검사 판정에 필요한 checkRuns가 입력에 없음 — ${CHECK_RUNS_COMMAND} 결과를 넘기세요`];
+  const {totals, runs} = checkRuns;
+  const problems = [];
+  if (new Set(totals).size > 1) problems.push(`checkRuns 페이지끼리 total_count가 다름(${[...new Set(totals)].join(', ')}) — 다시 받으세요`);
+  else if (runs.length !== totals[0]) problems.push(`checkRuns 개수가 맞지 않음(받은 ${runs.length}개, total_count ${totals[0]}개) — 모든 페이지를 다시 받으세요`);
+  if (new Set(runs.map(r => r.id)).size !== runs.length) problems.push('checkRuns에 같은 id가 겹침 — 다시 받으세요');
+  const other = runs.filter(r => r.head_sha !== head).length;
+  if (other) problems.push(`checkRuns의 head_sha가 PR head와 다름(${other}개)`);
+  if (problems.length) return problems;
+  const byName = names.map(name => [name, runs.filter(r => r.name === name)]);
+  const missing = byName.filter(([, matched]) => !matched.length).map(([name]) => name);
+  // 같은 이름이 여럿이면 모두 통과해야 한다.
+  const failed = byName.flatMap(([, matched]) => matched).filter(r => r.status !== 'completed' || r.conclusion !== 'success');
+  if (missing.length) problems.push(`등록 검사 ${missing.length}건이 PR head에 없음: ${missing.slice(0, 5).join(', ')}`);
+  if (failed.length) {
+    const shown = failed.slice(0, 5).map(r => `${r.name}=${safeWord(r.status)}/${safeWord(r.conclusion)}`).join(', ');
+    problems.push(`통과하지 않은 등록 검사 ${failed.length}건: ${shown}`);
+  }
+  return problems;
+}
 
 // stdin JSON의 모양을 검사한다. 틀리면 사용 오류(종료 코드 2). requiredChecks는 없어도 되지만(거절 이유가 된다) 있으면 배열이어야 한다.
 function parseInput(raw) {
   let input;
-  try { input = JSON.parse(raw); } catch { throw usageError('stdin이 JSON이 아닙니다. 사용: {"pr":{…},"files":[REST 페이지 배열],"requiredChecks":[…],"repo":{mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed}} | kadan merge-gate <저장소/업무ID>'); }
+  try { input = JSON.parse(raw); } catch { throw usageError('stdin이 JSON이 아닙니다. 사용: {"pr":{…},"files":[REST 페이지 배열],"requiredChecks":[…],"repo":{mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed},"checkRuns":[선택, 등록 검사가 있는 저장소의 check-runs 페이지 배열]} | kadan merge-gate <저장소/업무ID>'); }
   const pr = input?.pr;
   if (!pr || typeof pr !== 'object' || Array.isArray(pr)) throw usageError('입력에 pr 객체가 필요합니다');
   const strings = ['url', 'state', 'mergeable', 'mergeStateStatus', 'headRefOid', 'baseRefName'];
@@ -96,26 +150,34 @@ function parseInput(raw) {
   const repo = input.repo;
   if (!repo || typeof repo !== 'object' || Array.isArray(repo)) throw usageError('맨 위 repo(gh repo view <소유자/이름> --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed 결과)가 필요합니다');
   for (const k of REPO_FLAGS) if (typeof repo[k] !== 'boolean') throw usageError(`repo.${k}는 true/false여야 합니다`);
-  return {pr, files, requiredChecks: checks ?? null, repo};
+  return {pr, files, requiredChecks: checks ?? null, repo, checkRuns: parseCheckRuns(input.checkRuns)};
 }
 
 // deps(시험용 주입): now, origin(repoPath → 소유자/이름), readEntries, record.
 export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   if (typeof workKey !== 'string' || !workKey.includes('/')) throw usageError('업무 키(저장소/업무ID)가 필요합니다');
-  const {pr, files, requiredChecks, repo} = parseInput(raw);
+  const {pr, files, requiredChecks, repo, checkRuns} = parseInput(raw);
   const now = (deps.now ?? Date.now)();
   let work;
   try { work = new WorkStore(home).get(workKey); } catch (error) { throw usageError(`업무를 찾지 못했습니다: ${workKey} (${error.message})`); }
   const reasons = [];
   const reject = reason => reasons.push(reason);
+  const head = pr.headRefOid; // 원문 그대로: trim·소문자 변환으로 맞춰 주지 않는다.
+  // 저장소 정책은 한 번만 읽어 2번(등록 검사)과 7번(자동 머지 정책)에 같이 쓴다.
+  const match = PR_URL.exec(pr.url);
+  const github = match ? normalizeGithub(match[1]) : null;
+  const policy = github ? decideNightMerge(home, {github, baseBranch: pr.baseRefName}) : null;
 
   // 1. PR 상태
   if (pr.state !== 'OPEN') reject(`PR 상태가 OPEN이 아님(${pr.state})`);
   if (pr.isDraft) reject('초안(draft) PR');
   if (pr.mergeable !== 'MERGEABLE') reject(`합칠 수 있는 상태가 아님(mergeable ${pr.mergeable})`);
   if (!CLEAN_STATES.includes(pr.mergeStateStatus)) reject(`머지 상태가 CLEAN이 아님(${pr.mergeStateStatus}${pr.mergeStateStatus === 'UNKNOWN' ? ' — 잠시 뒤 다시 부르세요' : ''})`);
-  // 2. 필수 검사
-  if (!requiredChecks?.length) reject('필수 검사 없음(브랜치 보호가 없는 저장소는 머지하지 않고 결정 요청으로 올림)');
+  // 2. 필수 검사. 브랜치 보호의 필수 검사가 있으면 그것만 보고, 비었을 때만 카단에 등록한 검사 이름으로 대신 판정한다.
+  const checkSource = requiredChecks?.length ? 'required' : policy?.requiredChecks?.length ? 'registered' : 'none';
+  const registeredChecks = checkSource === 'registered' ? policy.requiredChecks : null;
+  if (checkSource === 'none') reject('필수 검사 없음(브랜치 보호가 없는 저장소는 머지하지 않고 결정 요청으로 올림)');
+  else if (checkSource === 'registered') registeredCheckProblems(registeredChecks, checkRuns, head).forEach(reject);
   else {
     const bad = requiredChecks.filter(c => c.bucket !== 'pass');
     if (bad.length) reject(`통과하지 않은 필수 검사 ${bad.length}건: ${bad.slice(0, 5).map(c => `${c.name ?? '(이름 없음)'}=${c.bucket ?? c.state ?? '?'}`).join(', ')}`);
@@ -129,7 +191,6 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   const forbidden = paths.map(f => [f, forbiddenGroup(f)]).filter(([, g]) => g);
   if (forbidden.length) reject(`금지 경로 ${forbidden.length}개: ${forbidden.slice(0, 5).map(([f, g]) => `${f}(${g})`).join(', ')}`);
   // 5. 검수 대조: merge-check를 그대로 쓰고, 40자리 정확 일치를 더 요구한다(sameCommit의 앞자리 일치는 물려받지 않는다).
-  const head = pr.headRefOid; // 원문 그대로: trim·소문자 변환으로 맞춰 주지 않는다.
   let review = null;
   if (!FULL_SHA.test(head)) reject(`PR head가 소문자 40자리 커밋이 아님(${JSON.stringify(pr.headRefOid)})`);
   else {
@@ -143,9 +204,7 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   }
   // 6. 업무·저장소 연결
   if (work.status !== 'open') reject(`업무가 열려 있지 않음(${work.status})`);
-  const match = PR_URL.exec(pr.url);
   if (match && Number(match[2]) !== pr.number) reject(`PR 주소의 번호(${match[2]})와 pr.number(${pr.number})가 다름`);
-  const github = match ? normalizeGithub(match[1]) : null;
   const origin = work.repoPath ? (deps.origin ?? gitOriginGithub)(work.repoPath) : null;
   if (!github) reject(`PR 주소에서 저장소를 읽지 못함(${pr.url})`);
   else if (!origin || normalizeGithub(origin) !== github) reject(`PR 저장소(${github})가 업무 저장소(${origin ?? '읽지 못함'})와 다름`);
@@ -156,13 +215,10 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   const entries = (deps.readEntries ?? (() => readLedger(home)))();
   const state = autopilotState(entries, now);
   const allow = state.on ? (state.start.allow ?? []) : [];
-  let policy = null, allowApplied = null;
-  if (github) {
-    policy = decideNightMerge(home, {github, baseBranch: pr.baseRefName});
-    if (policy.action !== 'merge') {
-      if (ALLOW_RELEASES.includes(policy.reason) && allow.includes(github)) allowApplied = policy.reason;
-      else reject(`저장소 정책이 Autopilot 중 자동 머지를 안 함(${policy.reason})${policy.detail ? `: ${policy.detail}` : ''}${ALLOW_RELEASES.includes(policy.reason) ? ` — autopilot on --allow ${github}로 풀 수 있음` : ''}`);
-    }
+  let allowApplied = null;
+  if (policy && policy.action !== 'merge') {
+    if (ALLOW_RELEASES.includes(policy.reason) && allow.includes(github)) allowApplied = policy.reason;
+    else reject(`저장소 정책이 Autopilot 중 자동 머지를 안 함(${policy.reason})${policy.detail ? `: ${policy.detail}` : ''}${ALLOW_RELEASES.includes(policy.reason) ? ` — autopilot on --allow ${github}로 풀 수 있음` : ''}`);
   }
 
   const verdict = reasons.length ? 'reject' : 'pass';
@@ -172,7 +228,7 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   const result = {verdict, reasons, work: workKey, pr: prRef, head: pr.headRefOid, reviewSha: review?.reviewSha ?? null,
     review: review?.review?.key ?? null, reviewResult: review?.result ?? null,
     dismissed: review?.dismissed ?? [], mergeMethod: verdict === 'pass' ? mergeMethod : null, mergeCommand,
-    policy, allowApplied, allow, autopilotOn: state.on, recorded: false};
+    checkSource, registeredChecks, policy, allowApplied, allow, autopilotOn: state.on, recorded: false};
   if (state.on) {
     const dismissed = verdict === 'pass' ? result.dismissed : [];
     const who = dismissed.map(d => d.by).join(',');
@@ -184,7 +240,7 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
       : '';
     const allowText = allowApplied ? ` (kyle 허용 --allow로 ${allowApplied} 보류를 풂)` : '';
     const text = verdict === 'pass' ? `관문 통과${dismissText}${allowText}` : `관문 거절: ${reasons[0]}`;
-    const passParts = [allowApplied && `allow:${allowApplied}`, dismissReason].filter(Boolean);
+    const passParts = [allowApplied && `allow:${allowApplied}`, checkSource === 'registered' && 'registered-checks', dismissReason].filter(Boolean);
     const passReason = passParts.join(' / ') || '모든 조건 충족';
     const flags = {verdict, work: workKey, reason: verdict === 'pass' ? passReason : reasons.join(' / '),
       ...(prRef ? {pr: prRef} : {}), ...(normalizeSha(head) ? {sha: head} : {})};
@@ -196,6 +252,7 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
 
 export function formatMergeGate(r) {
   const lines = [r.verdict === 'pass' ? '관문: 통과' : '관문: 거절', `PR: ${r.pr ?? '(저장소 모름)'}`, `PR head: ${r.head}`, `검수 SHA: ${r.reviewSha ?? '-'}${r.review ? ` (${r.review})` : ''}`];
+  if (r.checkSource === 'registered') lines.push(`등록 검사: ${r.registeredChecks.join(' · ')}`);
   if (r.policy) lines.push(`저장소 정책: ${r.policy.action === 'merge' ? 'Autopilot 중 자동 머지' : `보류(${r.policy.reason})`}`);
   if (r.allowApplied) lines.push(`kyle 허용(--allow)으로 ${r.allowApplied} 보류를 풂`);
   for (const d of r.dismissed ?? []) {

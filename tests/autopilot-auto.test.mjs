@@ -60,6 +60,8 @@ test('--level autopilot: on 사건에 level, status, Autopilot 단계 문구, �
   assert.doesNotMatch(msg, /머지가 곧 운영 배포인 저장소의 머지/);
   for (const line of AUTO_CHECKLIST) assert.doesNotMatch(line, /머지를 아침으로 보류합니다/);
   assert.match(AUTO_CHECKLIST.join('\n'), /merge-gate[\s\S]*관문이 내준 머지 명령 그대로/);
+  // 등록 검사가 있는 저장소는 checkRuns를 더 넘겨야 관문이 판정한다.
+  for (const text of [msg, AUTO_CHECKLIST.join('\n')]) assert.match(text, /등록 검사[\s\S]*checkRuns[\s\S]*commits\/<head>\/check-runs/);
   assert.match(msg, /관문이 내준 머지 명령\(`gh pr merge … --match-head-commit … -R …`\)을 그대로 치고/);
   assert.doesNotMatch(msg, /새 일감을 시작하지 않습니다/);
   assert.match(msg, /위 \(1\)~\(6\) 줄/);
