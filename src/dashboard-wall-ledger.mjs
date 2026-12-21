@@ -17,7 +17,7 @@
 // 이유를 한 번 적고 {transient: true}를 돌린다. 부르는 쪽은 옛 계산(원장 한 번 읽기, 증분 판독기 없음)으로 내린다.
 //
 // 데이터가 10배면? 프로세스에 남는 것은 슬림 행(작업·수명 사건 수), send 연결 칸(send 수 × 약 200바이트), 며칠 치 감시
-// 주기의 작은 칸, 1시간 활동이다. 감시 주기·감시 요청 원문·우편 본문은 들지 않는다. 평소 갱신은 새 꼬리 행 수에 비례한다.
+// 주기의 작은 칸, 1시간 활동, 운영 흐름에 쓰는 작업 사건 원문 한 벌이다. 평소 갱신은 새 꼬리를 읽는다.
 import {ROW, withDashState, sourceMark, yieldTurn, addressRows} from './dashboard-state-store.mjs';
 import {slimTreeInputs, SLIM_CHUNK, warnFallback} from './dashboard-ledger-inputs.mjs';
 import {withLedgerView} from './ledger-view.mjs';
@@ -133,7 +133,7 @@ export function createWallLedger(home, {now = () => Date.now(), log = console.er
   function watchStep(view, at) {
     const dates = [-2, -1, 0, 1].map(day => kstDate(at + day * DAY_MS));
     if (watchMemo?.build !== view.build) watchMemo = {build: view.build, rows: new Map(), key: null, entries: null};
-    const {pinned, window, cyclePins} = view.watchPositions(view.firstPositionOf(dates));
+    const {pinned, window, firstCycle, pidCyclePins} = view.watchPositions(view.firstPositionOf(dates));
     const rows = watchMemo.rows, pins = new Set(pinned);
     // 고정 위치는 원문 전체, 창 위치는 작은 칸만 든다. 창에 있다가 고정이 된 위치(작은 칸)는 다시 읽는다.
     const missing = [...pinned.filter(p => !rows.has(p) || !rows.get(p).full), ...window.filter(p => !rows.has(p))];
@@ -151,13 +151,18 @@ export function createWallLedger(home, {now = () => Date.now(), log = console.er
     // 고정한 주기(첫 주기·pid별 마지막)가 지금보다 미래거나, 같은 pid의 창 안 주기보다 이르면(시계가 거꾸로 감) 옛 계산은
     // 다른 주기를 고를 수 있다. 그때는 이 경로를 쓰지 않는다.
     const latest = new Map();
+    if (firstCycle !== null) {
+      const {entry} = rows.get(firstCycle), t = Date.parse(entry.t);
+      if (t > at) return {reason: '미래 시각의 감시 주기'};
+      if (Number.isFinite(t)) latest.set(Number(entry.pid), t);
+    }
     for (const position of window) {
       const {entry} = rows.get(position);
       if (entry.kind !== 'watch-cycle') continue;
       const t = Date.parse(entry.t), pid = Number(entry.pid);
       if (Number.isFinite(t) && t > (latest.get(pid) ?? -Infinity)) latest.set(pid, t);
     }
-    for (const position of cyclePins) {
+    for (const position of pidCyclePins) {
       const {entry} = rows.get(position), t = Date.parse(entry.t);
       if (t > at) return {reason: '미래 시각의 감시 주기'};
       if (t < (latest.get(Number(entry.pid)) ?? -Infinity)) return {reason: '시각이 거꾸로 간 감시 주기'};
@@ -192,9 +197,13 @@ export function createWallLedger(home, {now = () => Date.now(), log = console.er
     const watch = watchStep(view, at);
     if (!watch) return {more: true};
     if (watch.reason) return watch;
+    const firstAlerts = stale(alertMemo, view);
     alertsStep(view);
+    if (firstAlerts) return {more: true};
+    const firstMail = !mailMemo;
     const mailError = mailStep(view, context);
     if (mailError) return {reason: mailError};
+    if (firstMail) return {more: true};
     // 감시 개요 배열은 내용(슬림 revision·감시 사건 위치·우편함 표식)이 바뀔 때만 새로 만든다(같으면 같은 배열 — 감시 범위 기억).
     const sum = watch.positions.reduce((total, position) => total + position, 0);
     const watchKey = [slim.revision, watch.positions.length, sum, mailMemo.stamp].join(':');

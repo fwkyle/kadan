@@ -263,8 +263,8 @@ const {DatabaseSync} = await import('node:sqlite');
 const {ledgerViewPath} = await import('../src/ledger-view-store.mjs');
 const {withLedgerView} = await import('../src/ledger-view.mjs');
 const {storagePath} = await import('../src/storage.mjs');
-const {withDashState, DASH_STATE_VERSION} = await import('../src/dashboard-state-store.mjs');
-const {spawn} = await import('node:child_process');
+const {withDashState, applyDashState, DASH_STATE_VERSION} = await import('../src/dashboard-state-store.mjs');
+const {spawn, execFileSync} = await import('node:child_process');
 const {once} = await import('node:events');
 
 // 수집 시각처럼 수집마다 달라지는 값만 뺀다.
@@ -541,6 +541,7 @@ test('[1b-2] 우편 상태 읽기가 SAVEPOINT 안에서 던지면 되돌리고 
   const recovered = sameScreens(home, keys, {label: '답 대기 우편 회복'});
   assert.equal(recovered.now.summary.waiting, countWaitingReplies(mailboxLetters(readLedger(home))));
   // (2) 업무 우편(상세의 지연 읽기): 그 요청만 원장을 한 번 읽어 같은 답을 낸다.
+  appendLedger({kind: 'send', mailId: 'detail-new', transport: 'mailbox', role: NA, by: SUP, workKey: keys.w1}, home);
   const {fresh, old} = collectBoth(home);
   const detail = `detail?card=${encodeURIComponent(`work:${keys.w1}`)}`;
   failure = failIn('wall_letters');
@@ -604,6 +605,10 @@ test('[1b-2] 판 3 파일 승급·판이 다른 서버와 번갈아 열기·옛 
   // (1) 판 3 파일(새 표 없음) → 판 4로 다시 만든다. (2) 판 3·판 2 서버가 다녀간 파일(표는 남고 판만 다름) → 다시 만든다.
   for (const [version, dropNew] of [[3, true], [3, false], [2, false], [3, true]]) {
     downgrade(version, {dropNew});
+    const chunk = () => withLedgerView(home, (db, info, source) => applyDashState(db, info, source, 10));
+    const init = chunk();
+    assert.deepEqual([init.done, init.applied, metaOf().position], [false, 0, 0]);
+    assert.equal(chunk().applied, 10);
     appendLedger({kind: 'ping', role: `demo-판-${version}`, by: GA, t: new Date().toISOString()}, home);
     sameScreens(home, keys, {label: `판 ${version}${dropNew ? ' 표 없음' : ''}`});
     const meta = metaOf();
@@ -623,6 +628,30 @@ test('[1b-2] 판 3 파일 승급·판이 다른 서버와 번갈아 열기·옛 
   }
   assert.equal(withDashState(home, view => view.build), build);
   noIncremental(home);
+});
+
+test('첫 감시기 PID가 5분 간격으로 5번 보고하면 상태표로 같은 감시 개요를 만든다', () => {
+  const home = makeHome();
+  const cycle = minutes => appendLedger({kind: 'watch-cycle', pid: WATCH_PID, ok: true, t: ago(minutes * MIN)}, home);
+  for (const minutes of [25, 20, 15, 10, 5]) cycle(minutes);
+  const reasons = [];
+  const reader = createWallLedger(home, {now: () => NOW, log: message => reasons.push(message)});
+  const ready = reader.prepare();
+  assert.ok(ready.facts && !ready.transient);
+  const center = buildCardCenter({cards: [], entries: [], tree: [], runtimeKnown: true, now: NOW});
+  const overview = entries => attachWatchOverview(center, entries,
+    {works: [], readProcesses: processes, now: NOW});
+  assert.deepEqual(overview(ready.facts.watchEntries), overview(readLedger(home)));
+  cycle(12);
+  assert.equal(reader.prepare().transient, true);
+  assert.match(reasons.at(-1), /거꾸로/);
+});
+
+test('폴백 현황을 읽고 회복한 뒤에는 원장 배열과 상태가 수거된다', t => {
+  const {home} = stage(t);
+  execFileSync(process.execPath, ['--expose-gc', 'tests/helpers/wall-fallback-gc.mjs'], {
+    env: {...process.env, KADAN_HOME: home}, stdio: 'inherit',
+  });
 });
 
 test('[1b-2] 손상 원장(null·빈 객체·broken·빈 종류)은 옛 계산으로 내려 같은 답·같은 오류다', t => {

@@ -27,7 +27,7 @@ import { superProfiles } from "../super-role.mjs";
 import { heldRoles } from "../hierarchy-prune.mjs";
 import { taskIdentity } from "../task-identity.mjs";
 import { nextTimeBoundary } from "../wall-snapshot-cache.mjs";
-import { letters, pick, compact, page, piece, earlier, staleBoundary, ledgerEntries, waitingReplies }
+import { letters, pick, compact, page, pieceFor, earlier, staleBoundary, ledgerEntries, waitingReplies }
   from "./shared.mjs";
 import { countWaitingReplies } from "../mailbox-state.mjs";
 import { frontStrip } from "./front.mjs";
@@ -46,6 +46,7 @@ export const FLOW_PREVIEW = 20;
 // 관계표나 원장을 모르면 null(모름). 새 세대가 넘겨받으려면 기존 재배정·인계 명령을 쓴다(docs/hierarchy.md).
 // 입력(관계표·원장 사건·등록된 업무·카드)이 직전과 같으면 다시 계산하지 않는다. 시각은 읽지 않는다. 실패한 계산은 기억하지 않는다.
 function previousGenerationItems(snapshot, m) {
+  const piece = pieceFor(snapshot);
   if (!m.hierarchy || snapshot.ledgerLines === null) return null;
   try {
     const entries = ledgerEntries(snapshot), registered = registeredCenterWorks(snapshot).works ?? [];
@@ -95,6 +96,7 @@ export function sleepingRoles(center) {
 // 지도에서 빠졌다(검수 exec-61aef215 발견 3). 그래서 열린 경보 전체(allAlerts — 이미 계산한 값이라 원장을 다시 훑지 않는다)로 센다.
 // 정리(heldRoles)에는 넣지 않는다: 넣으면 죽음 경보가 열린 죽은 역할을 관계표 정리가 영영 빼지 못한다. 경보를 모르면 null.
 function heldReasons(snapshot, ledger, roles, allAlerts) {
+  const piece = pieceFor(snapshot);
   const works = registeredCenterWorks(snapshot).works, cards = snapshot.center?.cards;
   if (snapshot.ledgerLines === null || !allAlerts || !Array.isArray(works) || !Array.isArray(cards)) return null;
   try {
@@ -116,6 +118,7 @@ function askRecipients(hierarchy, profiles, roles) {
 }
 
 export function statusData(snapshot, url, stamp, m) {
+  const piece = pieceFor(snapshot);
   const recent = recentExecutionEvents(m.cards);
   // 워크 owner는 확정된 역할 인계를 따라 지금 책임 감독으로 센다(옛 감독 이름이면 슈퍼감독별 현황·?super=에서 빠졌다, PR #99 검수 2).
   const currentOwner = new Map((registeredCenterWorks(snapshot).works ?? [])

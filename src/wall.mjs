@@ -545,7 +545,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
   warming=null;
   const collect=()=>{
    const value=load(loader);
-   if(value.error||value.centerError)return;
+   if(value.transientFallback||value.error||value.centerError)return;
    if(centerHandler){value.home=home;prepareCenterWall(value);}
    sharedSnapshots.set(loader,{at:now(),value});
   };
@@ -698,7 +698,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     const serve=()=>{
     const reused=snapshotMatches();
     const snapshot=reused?shared().value:load(readSnapshot);
-    if(cacheSec&&!snapshot.error&&!snapshot.centerError)sharedSnapshots.set(readSnapshot,{
+    if(cacheSec&&!snapshot.transientFallback&&!snapshot.error&&!snapshot.centerError)sharedSnapshots.set(readSnapshot,{
       at:shared()?.value===snapshot?shared().at:now(),value:snapshot});
     if(centerHandler) {
       snapshot.home=home;

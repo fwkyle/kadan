@@ -77,16 +77,18 @@ test('폴백 수집의 ledgerState는 readLedgerState와 같은 모양이다 (op
  noIncremental(home);
 });
 
-test('배열 정체: 같은 버전은 같은 배열, 버전이 바뀌면 새 배열이고 이전 배열은 늘어나지 않는다',()=>{
+test('같은 버전의 사실 입력은 재사용하고 폴백 배열은 요청마다 새로 읽는다',()=>{
  const home=sqliteHome();
  batches[0]('id');
  // 상태표 사실: 사건이 없으면 슬림 입력·감시 입력이 같은 배열이다(그 배열을 열쇠로 쓰는 계산 기억이 유지된다).
  const facts=loadWallSnapshot(),again=loadWallSnapshot();
  assert.equal(again.ledger.slimEntries,facts.ledger.slimEntries);
  assert.equal(again.ledger.watchEntries,facts.ledger.watchEntries);
- // 폴백: 같은 버전은 같은 원장 배열, 버전이 바뀌면 새 배열.
+ // 폴백: 같은 버전에서도 원문을 보관하지 않는다.
  const first=fallback(home),length=first.entries.length,ordered=first.ledgerState.ordered.length;
- assert.equal(fallback(home).entries,first.entries);
+ const repeated=fallback(home);
+ assert.notEqual(repeated.entries,first.entries);
+ assert.deepEqual(repeated.entries,first.entries);
  batches[3]('id2');
  const second=fallback(home);
  assert.notEqual(second.entries,first.entries);

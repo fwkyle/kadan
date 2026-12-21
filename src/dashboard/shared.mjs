@@ -56,6 +56,10 @@ export function piece(name, inputs, compute, { until = null, same = null } = {})
   pieces.set(name, { inputs, value, at: now, until: until ? until(now, value) : null });
   return value;
 }
+// 원장 전체를 임시로 읽은 요청은 조각의 입력이나 결과로 그 배열을 보관하지 않는다.
+const computeOnce = (_name, _inputs, compute) => compute();
+export const pieceFor = snapshot => snapshot.transientFallback ? computeOnce : piece;
+
 // 시험·측정용: 기억을 끄고 켜거나(끄면 기억을 읽지도 쓰지도 않고 매번 계산한다) 조각별 재사용 횟수를 본다.
 // 운영 설정으로 내보내지 않는다.
 export const dashboardPieces = {
@@ -102,6 +106,7 @@ const sameDecisions = (a, b) => {
 // 결과는 readActiveHierarchy와 같다(읽기·해석 실패는 null).
 // 상태표 사실로 수집한 snapshot(snapshot.ledger)이면 그 사실이 든 마지막 관계표 경로를 쓴다(원장 배열 없음).
 function activeHierarchy(snapshot) {
+  const piece = pieceFor(snapshot);
   const entries = snapshot.entries || [];
   const file = snapshot.ledger ? snapshot.ledger.hierarchyPath
     : piece("hierarchy-path", [entries, entries.length], () => activeHierarchyPath(entries));
@@ -128,6 +133,7 @@ const rowFields =
 // 카드별 작업 시간·실제 모델. 원장 색인을 수집당 한 번만 만든다(요청·화면마다 다시 계산하지 않는다).
 const worktimeCache = new WeakMap();
 export function worktimes(snapshot) {
+  const piece = pieceFor(snapshot);
   let value = worktimeCache.get(snapshot);
   if (!value) {
     const cards = snapshot.center.cards, entries = ledgerEntries(snapshot);
@@ -149,6 +155,7 @@ function runFields(w) {
   return { ...fields, modelState: "unknown", model: "", effort: "", modelTitle: modelUnknownLabel(m.reason) };
 }
 export function model(snapshot, includeWorks = true) {
+  const piece = pieceFor(snapshot);
   const cache = includeWorks ? modelCache : executionModelCache;
   const cached = modelCache.get(snapshot) || cache.get(snapshot);
   if (cached) return cached;

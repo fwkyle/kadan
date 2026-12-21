@@ -42,7 +42,7 @@ import {createDashboardSleepingReader} from '../dashboard-sleeping.mjs';
 import {createDashboardRolesReader} from '../dashboard-roles.mjs';
 import {strictSessions} from '../strict-sessions.mjs';
 import {prewarmDashState, sourceMark} from '../dashboard-state-store.mjs';
-import {prewarmSlimInputs, slimTree} from '../dashboard-ledger-inputs.mjs';
+import {prewarmSlimInputs, slimTree, transientTreeInputs} from '../dashboard-ledger-inputs.mjs';
 import {createWallLedger} from '../dashboard-wall-ledger.mjs';
 
 export function cmdTree(_argv, flags = {}) {
@@ -95,7 +95,8 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, ce
   if (ledger && pre.mark !== null && sourceMark(home, db) !== pre.mark) return null;
   let versions = {all: null, cards: null, works: null};
   if (!centerOnly) try { versions = dashboardDataVersions(home); } catch { /* 버전 없음: 이번 수집은 재사용하지 않는다 */ }
-  const version = versions.all;
+  const transientFallback = !ledger;
+  const version = transientFallback ? null : versions.all;
   const file = ledgerPath();
   // 사실 경로에서는 entries가 없다(undefined). 원장 사건 배열을 직접 읽는 옛 HTML 화면만 요청 때 따로 읽는다(withEntries).
   let entries = ledger ? undefined : [];
@@ -103,12 +104,8 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, ce
   const errors = [];
   if (ledger) ledgerLines = ledger.lines;
   else try {
-    ({ state: ledgerState, entries } = wallCache.memo("ledger", version, () => {
-      // 상태표를 쓰지 않는 경로(저장소 없는 홈, `kadan tree`, 상태표를 믿을 수 없을 때의 폴백)는 원장을 한 번 읽는다.
-      // 원장 증분 판독기는 올리지 않는다(incrementalInfo(home)는 null 그대로). 버전마다 entries는 새 배열이다.
-      const state = readLedgerState(home);
-      return { state, entries: projectLedger(state) };
-    }));
+    ledgerState = readLedgerState(home);
+    entries = projectLedger(ledgerState);
     ledgerLines = entries.length;
   } catch (error) {
     errors.push(`원장 못 읽음(0개가 아니라 모름): ${error.message}`);
@@ -124,7 +121,8 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, ce
   catch(error){workError=error;}
   let operationsInputs=null,operationsInputsError=null,decisions=[],decisionError=null,decisionWarning=null;
   if (centerOnly) return {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,
-    version,file,entries,ledger,ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,
+    version,file,entries,ledger,transientFallback,ledgerLines,ledgerState,errors,cards,cardError,
+    registeredWorks,workError,
     briefInputs:null,operationsInputs,operationsInputsError,decisions,decisionError};
   const briefInputs=readHumanBriefInputs(home,cards.map(c=>c.key));
   try{
@@ -139,7 +137,8 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, ce
       :readOperationsFlowInputs(home,registeredWorks,{cards,ledgerState,decisions,decisionError});
   }catch(error){operationsInputsError=error.message;}
   return {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,version,file,entries,
-    ledger,ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
+    ledger,transientFallback,ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,
+    briefInputs,operationsInputs,
     operationsInputsError,decisions,decisionError,decisionWarning};
 }
 
@@ -256,7 +255,7 @@ function buildWallData(data) {
   );
   // 사실 경로는 슬림 트리 입력(상태표)을, 아니면 원장 배열에서 거른 트리 입력을 쓴다. 계산 함수는 같다.
   // 두 입력의 revision은 번호 체계가 달라 기억 키에 경로 표시를 붙인다.
-  const inputs = ledger ? ledger.slim : treeInputs(entries);
+  const inputs = ledger ? ledger.slim : transientTreeInputs(entries);
   const revision = `${ledger ? 's' : 'e'}${inputs.revision}`;
   const aliveKey = JSON.stringify(Object.keys(aliveBySession).sort()
     .map(name => [name, aliveBySession[name].pid ?? null]));
@@ -299,7 +298,7 @@ function buildWallData(data) {
   return {
     center,centerError,tree,waitSnapshotsApplied:includeWaitSnapshots,ledgerState,registeredWorks,runtime,
     // 상태표 사실(없으면 entries로 옛 계산). 화면 판독기(dashboard/*.mjs)는 이것이 있으면 원장 배열 없이 계산한다.
-    ledger,
+    ledger, transientFallback: data.transientFallback,
     // 옛 HTML 화면(서버 렌더)은 원장 사건 배열을 직접 읽는다. 사실 경로의 snapshot에는 배열이 없으므로 그 요청에서만
     // 원장을 한 번 읽어 얹은 사본을 준다. 사본은 응답 뒤 버린다(snapshot·기억에 넣지 않는다 — 상주 없음).
     // 데이터가 10배면? 옛 HTML 요청 한 번에 원장 전체 읽기 한 번(요청 수에 비례). JSON 창구는 이 함수를 부르지 않는다.
@@ -339,7 +338,7 @@ function buildWallData(data) {
 // 먼저 쥐었다 놓고 상태표 사실을 모은 뒤, snapshot 안의 read가 원본 상태 표식이 같을 때만 그 사실을 쓴다(wall.mjs load).
 // 잠금 순서는 늘 조회 캐시 → 원본이다. 표식이 거듭 어긋나면 readLocked가 캐시 잠금 안에서 한 번에 읽는다.
 // 상태표 사실은 프로세스에 한 벌만 둔다(현황 loader와 목록 loader가 같이 쓴다).
-// 데이터가 10배면? 프로세스에 남는 것은 슬림 행·send 연결 칸·며칠 치 감시 사건뿐이고(dashboard-wall-ledger.mjs),
+// 데이터가 10배면? 슬림 행·작업 사건 원문·send 연결 칸·최근 감시와 활동이 늘어난다(dashboard-wall-ledger.mjs).
 // OS 조회와 상태 계산은 DB를 붙잡지 않는다.
 let wallLedger = null;
 export function wallLedgerOf(home) {

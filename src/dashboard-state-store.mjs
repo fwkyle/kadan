@@ -33,7 +33,7 @@ import {storageMode, databaseIdentity} from './storage.mjs';
 export const DASH_STATE_VERSION = 4;
 const LEGACY = 'ledger.jsonl';
 const BATCH = 500;
-export const HOLD_ROWS = 20000;
+export const HOLD_ROWS = 4000;
 // 종류 묶음 번호. dash_rows는 (묶음, 위치)를 기본키로 둬 묶음별로 범위 조회한다(dash_rows 전체를 훑지 않는다).
 export const ROW = Object.freeze({
   lifecycle: 1, // start·stop·잠든 역할 질문 알림(잠재움 목록 scanSleeping)
@@ -246,7 +246,7 @@ const roleFromSession = session => (typeof session === 'string' && session.start
 
 // 저장 위치 뒤의 원문 행을 최대 limit개 적용한다. {done}은 캐시 끝(info.position)까지 따라잡았는지다.
 export function applyDashState(db, info, source, limit = HOLD_ROWS) {
-  // 표가 하나라도 없으면(처음, 판 1·2 파일, 일부 표 손실) 상태표 표를 모두 지우고 판 3 모양으로 다시 만든 뒤 위치 0부터
+  // 표가 하나라도 없으면(처음, 판 1~3 파일, 일부 표 손실) 상태표를 판 4 모양으로 다시 만든 뒤 위치 0부터
   // 다시 적용한다(조회 캐시의 다른 표·세대는 그대로). 표만 빠지고 메타가 남아도 빈 표로 이어 쓰지 않는다(2라운드 034409a3-3).
   const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
   const missing = ['dash_state_meta', ...TABLES].some(table => !present.has(table));
@@ -262,25 +262,28 @@ export function applyDashState(db, info, source, limit = HOLD_ROWS) {
     Number.isSafeInteger(meta.legacyCount) && meta.legacyCount >= 0 &&
     Number.isSafeInteger(meta.position) && meta.position >= 0 && meta.position <= info.position;
   if (!valid) {
-    for (const table of TABLES) db.exec(`DELETE FROM ${table}`);
+    if (!missing) for (const table of TABLES) db.exec(`DELETE FROM ${table}`);
     meta = {version: DASH_STATE_VERSION, generation: info.generation, build: randomUUID(), position: 0,
       corrupt: false, kindless: false, activityOdd: false, timeOdd: false, rolesRev: 0, bits: {}, legacyCount: 0};
+    writeMeta(db, meta);
+    return {done: meta.position >= info.position, meta, applied: 0};
   }
   const rowsOf = db.prepare(`SELECT position,stream,seq FROM source_rows
     WHERE position>? AND position<=? ORDER BY position LIMIT ?`);
   const sql = statements(db);
+  const bodies = batchBodies(source);
   let applied = 0;
   while (applied < limit) {
     const rows = rowsOf.all(meta.position, info.position, Math.min(BATCH, limit - applied));
     if (!rows.length) break;
-    const values = sourceViewValues(source, rows);
+    const values = bodies(rows);
     for (const [index, row] of rows.entries()) {
       applyRow(sql, meta, row, values[index]);
       meta.position = row.position;
     }
     applied += rows.length;
   }
-  if (applied || !valid) writeMeta(db, meta);
+  if (applied) writeMeta(db, meta);
   return {done: meta.position >= info.position, meta, applied};
 }
 
@@ -289,28 +292,31 @@ export function applyDashState(db, info, source, limit = HOLD_ROWS) {
 // (행마다 두 번 조회하던 것을 묶음마다 두 번으로). 본문 값은 ledger-view.mjs sourceViewValues와 같다(감시 요청의 큰 칸만 뺌).
 // 데이터가 10배면? 읽는 위치 수에 비례하고 조회 횟수는 위치 수/LOAD_BATCH다.
 const LOAD_BATCH = 2000;
-function loader(db, source) {
-  const refs = db.prepare(`SELECT w.key AS i,s.stream,s.seq FROM json_each(?) w
-    JOIN source_rows s ON s.position=w.value`);
+function batchBodies(source) {
   const bodies = source.prepare(`SELECT w.key AS i, CASE WHEN e.stream=? AND
     json_extract(e.payload,'$.kind')='watch-ai-request' THEN json_remove(e.payload,'$.parents','$.routes')
     ELSE e.payload END AS payload FROM json_each(?) w
     JOIN events e ON e.stream=json_extract(w.value,'$[0]') AND e.seq=json_extract(w.value,'$[1]')`);
+  return rows => {
+    const addresses = JSON.stringify(rows.map(row => [row.stream, row.seq]));
+    const found = bodies.all(ledgerStreams.system, addresses);
+    if (found.length !== rows.length) throw new Error('원장 조회 위치의 사건을 찾을 수 없습니다');
+    const values = new Array(rows.length);
+    for (const row of found) values[row.i] = JSON.parse(row.payload);
+    return values;
+  };
+}
+function loader(db, source) {
+  const refs = db.prepare(`SELECT w.key AS i,s.stream,s.seq FROM json_each(?) w
+    JOIN source_rows s ON s.position=w.value`);
+  const bodies = batchBodies(source);
   return (positions, {raw = false} = {}) => {
     const out = [];
     for (let from = 0; from < positions.length; from += LOAD_BATCH) {
       const part = positions.slice(from, from + LOAD_BATCH);
       const rows = part.map(position => ({position}));
       for (const ref of refs.all(JSON.stringify(part))) Object.assign(rows[ref.i], {stream: ref.stream, seq: ref.seq});
-      const payloads = new Array(rows.length);
-      for (const body of bodies.all(ledgerStreams.system, JSON.stringify(rows.map(row => [row.stream, row.seq])))) {
-        payloads[body.i] = body.payload;
-      }
-      for (const [index, row] of rows.entries()) {
-        if (payloads[index] === undefined) throw new Error('원장 조회 위치의 사건을 찾을 수 없습니다');
-        const value = JSON.parse(payloads[index]);
-        out.push(raw ? value : project(row, value));
-      }
+      for (const [i, value] of bodies(rows).entries()) out.push(raw ? value : project(rows[i], value));
     }
     return out;
   };
@@ -371,7 +377,7 @@ export function dashView(db, source, meta) {
       return found.length ? Math.min(...found) : null;
     },
     // 감시 개요가 읽는 사건 위치. pinned: 마지막 값들(첫 주기·pid별 마지막 주기·pid별 관계표·역할별 점검 보고)과 이름별 최근
-    // 경보 — 원문 전체를 읽는다. cyclePins: 그 가운데 주기 사건(시각 검사용). window: from 위치부터의 주기·호출 — 시각 창
+    // 경보 — 원문 전체를 읽는다. 첫 주기와 pid별 마지막 주기는 따로 검사한다. window: from 위치부터의 주기·호출 — 시각 창
     // 계산에만 쓰므로 읽는 쪽이 작은 칸만 남긴다. from이 null이면 창에 든 사건이 없다.
     // 데이터가 10배면? 마지막 값 수(pid·역할·이름 수) + 창(며칠) 사건 수에 비례한다(이력 길이와 무관).
     watchPositions: from => {
@@ -386,7 +392,8 @@ export function dashView(db, source, meta) {
         }
       }
       return {pinned: [...pinned], window: [...window],
-        cyclePins: named.filter(row => row.name.startsWith('w:cycle')).map(row => row.position)};
+        firstCycle: named.find(row => row.name === 'w:cycle-first')?.position ?? null,
+        pidCyclePins: named.filter(row => row.name.startsWith('w:cycle:')).map(row => row.position)};
     },
     // 통합 조회(전체 읽기와 같은 행: dispatch·중복 done 제외)에서 감시 정기 기록이 아닌 사건 위치를 after 뒤로 limit개.
     visibleAfter: (after, limit) => db.prepare(`SELECT position FROM views
