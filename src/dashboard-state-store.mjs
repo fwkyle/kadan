@@ -26,7 +26,10 @@ import {storageMode, databaseIdentity} from './storage.mjs';
 // 판 2(2026-12-21 2라운드): 손상 구분(SKIP)·종류별 범위 표·주소 색인·O(1) 표식. 판 1 표는 비우고 다시 만든다.
 // 판 3(2026-12-21 PR 1b-1): 오늘 패널·트리 입력용 작업 사건 묶음(task)·세션별 활동 접기(dash_activity)·경보 id별 마지막
 // (dash_alert_last)·마지막 감시 주기. 판이 다르면 dash 표 전체를 비우고 위치 0부터 다시 만든다.
-export const DASH_STATE_VERSION = 3;
+// 판 4(2026-12-22 PR 1b-2): 화면 수집(트리·카드 센터·감시 개요·업무 우편)이 원장 배열 없이 읽는 사실을 더한다 —
+// 계보 사건(lineage), 감시 주기·감시 요청 위치(watchCycle·watchRequest), 감시 개요용 마지막 값(dash_last의 w: 이름),
+// 이름별 최근 경보 3건(dash_watch_alerts), 우편 연결 칸(dash_send), 문자열 아닌 시각 표시(timeOdd).
+export const DASH_STATE_VERSION = 4;
 const LEGACY = 'ledger.jsonl';
 const BATCH = 500;
 export const HOLD_ROWS = 20000;
@@ -39,6 +42,9 @@ export const ROW = Object.freeze({
   mailTransfer: 16, // 우편 이전(isMailTransfer). 운영 흐름 상세가 전부 본다
   watchCall: 32, // watch-ai-call. 운영 흐름 상세가 전부 본다
   task: 64, // taskId가 있는 plan·send·done. 트리·카드 센터·인계 재작성(workEntries)이 읽는 작업 사건
+  lineage: 128, // 계보(buildLineage)가 더 읽는 사건: 받아들인 adopt, 끝난 인계(handover phase=complete)
+  watchCycle: 256, // watch-cycle 전부. 감시 개요가 최근 24시간 창만 범위로 읽는다
+  watchRequest: 512, // watch-ai-request. 감시 개요의 24시간 호출 수(watch-ai-call은 watchCall 묶음)
 });
 const COUNT_ONLY = ROW.mailbox;
 const OPERATION_KINDS = new Set([
@@ -71,12 +77,25 @@ const schemaV3 = `
     position INTEGER NOT NULL) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS dash_alert_changed ON dash_alert_last(position);
 `;
+// 판 4에서 더한 표. dash_watch_alerts: 이름(역할·수신자)마다 마지막 경보 3건의 위치(watch-overview.mjs RECENT_ALERTS).
+// dash_send: send 사건의 연결 칸(SEND_LINK_FIELDS 가운데 원문에 있는 것만)을 JSON 객체 글자로 둔다(자료형·없음 보존).
+// 업무 우편 고르기(work-mail.mjs)가 우편 원문 없이 이 칸만으로 같은 규칙을 돌린다.
+const schemaV4 = `
+  CREATE TABLE IF NOT EXISTS dash_watch_alerts (name TEXT NOT NULL, position INTEGER NOT NULL,
+    PRIMARY KEY(name, position)) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS dash_send (position INTEGER PRIMARY KEY, link TEXT NOT NULL);
+`;
+const WATCH_ALERTS = 3;
+export const SEND_LINK_FIELDS = ['workKey', 'taskId', 'executionKey', 'mailId', 'digest', 'replyTo', 't'];
 const TABLES = ['dash_last', 'dash_session_start', 'dash_role_profile', 'dash_rows', 'dash_addr', 'dash_legacy',
-  'dash_activity', 'dash_alert_last'];
+  'dash_activity', 'dash_alert_last', 'dash_watch_alerts', 'dash_send'];
 // 작업·수명·확정 인계 사건은 슬림 트리 입력에 실제 행으로 들어가므로 활동 접기에서 뺀다(한 사건은 둘 중 하나에만 든다).
 const isTaskEvent = entry => ['plan', 'send', 'done'].includes(entry.kind) && Boolean(entry.taskId);
+const isLineageRow = entry => entry.kind === 'adopt' && entry.phase === 'accepted' ||
+  entry.kind === 'handover' && entry.phase === 'complete';
 const isRealTreeRow = entry => isTaskEvent(entry) || entry.kind === 'start' || entry.kind === 'stop' ||
-  entry.kind === SLEEPING_NOTICE_KIND || entry.kind === 'handover' && entry.phase === 'transferred';
+  entry.kind === SLEEPING_NOTICE_KIND || entry.kind === 'handover' && entry.phase === 'transferred' ||
+  isLineageRow(entry);
 // super-role.mjs roleOf와 같은 규칙(역할이 없으면 세션 이름에서 kadan- 접두를 뗀다).
 const roleOf = e => e.role ?? String(e.session ?? '').replace(/^kadan-/, '');
 
@@ -107,6 +126,11 @@ function statements(db) {
       last_position=excluded.last_position, max_t=excluded.max_t, untracked=untracked+excluded.untracked`),
     alert: db.prepare(`INSERT INTO dash_alert_last VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
       position=excluded.position`),
+    first: db.prepare('INSERT OR IGNORE INTO dash_last VALUES(?,?)'),
+    watchAlert: db.prepare('INSERT OR IGNORE INTO dash_watch_alerts VALUES(?,?)'),
+    watchAlertTrim: db.prepare(`DELETE FROM dash_watch_alerts WHERE name=?1 AND position NOT IN (
+      SELECT position FROM dash_watch_alerts WHERE name=?1 ORDER BY position DESC LIMIT ${WATCH_ALERTS})`),
+    send: db.prepare('INSERT OR IGNORE INTO dash_send VALUES(?,?)'),
   };
 }
 
@@ -143,6 +167,14 @@ function applyRow(sql, meta, row, value) {
   } else if (kind === 'alert' && typeof entry.id === 'string' && entry.id) {
     sql.alert.run(entry.id, row.position, row.position);
   }
+  // 문자열이 아닌데 시각으로 읽히는 t(숫자 2026, 배열 등): 날짜 색인(filters.date)에는 없고 Date.parse로는 읽힌다.
+  // 날짜 창으로 고르는 감시 개요·활동 그래프 재료는 이 표시가 있으면 옛 계산(비상주 전체 읽기)으로 내린다.
+  if (entry.t != null && typeof entry.t !== 'string' && Number.isFinite(Date.parse(entry.t))) meta.timeOdd = true;
+  watchFacts(sql, row, entry);
+  if (kind === 'send') {
+    sql.send.run(row.position, JSON.stringify(Object.fromEntries(SEND_LINK_FIELDS
+      .filter(field => Object.hasOwn(entry, field)).map(field => [field, entry[field]]))));
+  }
   foldActivity(sql, meta, row, entry);
   const bits = [];
   if (kind === 'start' || kind === 'stop' || kind === SLEEPING_NOTICE_KIND) bits.push(ROW.lifecycle);
@@ -153,6 +185,9 @@ function applyRow(sql, meta, row, value) {
   if (transfer) bits.push(ROW.mailTransfer);
   if (kind === 'watch-ai-call') bits.push(ROW.watchCall);
   if (isTaskEvent(entry)) bits.push(ROW.task);
+  if (isLineageRow(entry)) bits.push(ROW.lineage);
+  if (kind === 'watch-cycle') bits.push(ROW.watchCycle);
+  if (kind === 'watch-ai-request') bits.push(ROW.watchRequest);
   const mailbox = legacy ? mailboxProjector.legacy([value]) : mailboxProjector.rows([value]);
   if (mailbox.length) count(meta, ROW.mailbox, row.position);
   for (const bit of bits) {
@@ -164,6 +199,29 @@ function applyRow(sql, meta, row, value) {
     const values = new Set([...ADDRESS_FIELDS.map(field => entry[field]),
       ...(Array.isArray(entry.taskIds) ? entry.taskIds : [])]);
     for (const addr of values) if (typeof addr === 'string' && addr) sql.addr.run(addr, row.position);
+  }
+}
+
+// 감시 개요(watch-overview.mjs buildLedgerIndex·watch-cycle.mjs cycleStatus)가 원장 전체에서 고르는 "마지막 값"들의 위치.
+// 이름은 dash_last의 w: 접두로 둔다. 최근 24시간 창의 주기·호출은 묶음(watchCycle·watchRequest·watchCall) 범위로 읽는다.
+//  - w:cycle-first: 시각이 읽히는 첫 주기(공백 계산의 시작점). w:cycle:<pid>: 그 pid의 마지막(시각이 읽히는) 주기.
+//  - w:hier:<pid>: 그 pid가 마지막으로 읽은 관계표. w:report:<역할 JSON>: 마지막으로 접수된 감독 응답 점검 보고.
+// 데이터가 10배면? 사건마다 기본키 쓰기 1~2번. 표 크기는 감시기 pid 수·역할 수·이름 수×3에 비례한다(이력 길이와 무관).
+function watchFacts(sql, row, entry) {
+  const kind = entry.kind, pid = Number(entry.pid);
+  if (kind === 'watch-cycle' && Number.isFinite(Date.parse(entry.t))) {
+    sql.first.run('w:cycle-first', row.position);
+    if (Number.isFinite(pid)) sql.last.run(`w:cycle:${pid}`, row.position);
+  } else if (kind === 'hierarchy-loaded' && Number.isFinite(pid)) {
+    sql.last.run(`w:hier:${pid}`, row.position);
+  } else if (kind === 'watch-ai-report' && entry.source === 'supervisor-health' && entry.accepted) {
+    sql.last.run(`w:report:${JSON.stringify(entry.role ?? null)}`, row.position);
+  } else if (kind === 'alert') {
+    for (const name of new Set([entry.role, entry.recipient])) {
+      if (typeof name !== 'string') continue;
+      sql.watchAlert.run(name, row.position);
+      sql.watchAlertTrim.run(name);
+    }
   }
 }
 
@@ -193,19 +251,19 @@ export function applyDashState(db, info, source, limit = HOLD_ROWS) {
   const missing = ['dash_state_meta', ...TABLES].some(table => !present.has(table));
   if (missing) {
     for (const table of ['dash_state_meta', ...TABLES]) db.exec(`DROP TABLE IF EXISTS ${table}`);
-    db.exec(schema + schemaV3);
+    db.exec(schema + schemaV3 + schemaV4);
   }
   let meta = readMeta(db);
   const valid = !missing && meta && meta.version === DASH_STATE_VERSION && meta.generation === info.generation &&
     typeof meta.build === 'string' && typeof meta.corrupt === 'boolean' && typeof meta.kindless === 'boolean' &&
-    typeof meta.activityOdd === 'boolean' &&
+    typeof meta.activityOdd === 'boolean' && typeof meta.timeOdd === 'boolean' &&
     Number.isSafeInteger(meta.rolesRev) && meta.bits && typeof meta.bits === 'object' &&
     Number.isSafeInteger(meta.legacyCount) && meta.legacyCount >= 0 &&
     Number.isSafeInteger(meta.position) && meta.position >= 0 && meta.position <= info.position;
   if (!valid) {
     for (const table of TABLES) db.exec(`DELETE FROM ${table}`);
     meta = {version: DASH_STATE_VERSION, generation: info.generation, build: randomUUID(), position: 0,
-      corrupt: false, kindless: false, activityOdd: false, rolesRev: 0, bits: {}, legacyCount: 0};
+      corrupt: false, kindless: false, activityOdd: false, timeOdd: false, rolesRev: 0, bits: {}, legacyCount: 0};
   }
   const rowsOf = db.prepare(`SELECT position,stream,seq FROM source_rows
     WHERE position>? AND position<=? ORDER BY position LIMIT ?`);
@@ -301,6 +359,40 @@ export function dashView(db, source, meta) {
     lastHierarchyPath: () => lastOf('hierarchy')?.path ?? null,
     lastAutopilot: () => lastOf('autopilot'),
     lastWatchCycle: () => lastOf('watch-cycle'),
+    // 문자열이 아닌데 시각으로 읽히는 t가 있다: 날짜 창으로 고르는 재료(감시 개요·활동 그래프)는 옛 계산으로 내린다.
+    timeOdd: meta.timeOdd,
+    // 그 날짜들(KST, filters.date) 사건의 가장 앞 위치. 날짜마다 색인 한 번(O(log n))이다. 없으면 null.
+    firstPositionOf: dates => {
+      const first = db.prepare('SELECT min(position) AS p FROM filters WHERE date=?');
+      const found = dates.map(date => first.get(date).p).filter(p => p != null);
+      return found.length ? Math.min(...found) : null;
+    },
+    // 감시 개요가 읽는 사건 위치. pinned: 마지막 값들(첫 주기·pid별 마지막 주기·pid별 관계표·역할별 점검 보고)과 이름별 최근
+    // 경보 — 원문 전체를 읽는다. cyclePins: 그 가운데 주기 사건(시각 검사용). window: from 위치부터의 주기·호출 — 시각 창
+    // 계산에만 쓰므로 읽는 쪽이 작은 칸만 남긴다. from이 null이면 창에 든 사건이 없다.
+    // 데이터가 10배면? 마지막 값 수(pid·역할·이름 수) + 창(며칠) 사건 수에 비례한다(이력 길이와 무관).
+    watchPositions: from => {
+      const named = db.prepare("SELECT name,position FROM dash_last WHERE name>='w:' AND name<'w;'").all();
+      const pinned = new Set(named.map(row => row.position));
+      for (const row of db.prepare('SELECT position FROM dash_watch_alerts').all()) pinned.add(row.position);
+      const window = new Set();
+      if (from != null) {
+        const ranged = db.prepare('SELECT position FROM dash_rows WHERE bit=? AND position>=?');
+        for (const bit of [ROW.watchCycle, ROW.watchRequest, ROW.watchCall]) {
+          for (const row of ranged.all(bit, from)) if (!pinned.has(row.position)) window.add(row.position);
+        }
+      }
+      return {pinned: [...pinned], window: [...window],
+        cyclePins: named.filter(row => row.name.startsWith('w:cycle')).map(row => row.position)};
+    },
+    // 통합 조회(전체 읽기와 같은 행: dispatch·중복 done 제외)에서 감시 정기 기록이 아닌 사건 위치를 after 뒤로 limit개.
+    visibleAfter: (after, limit) => db.prepare(`SELECT position FROM views
+      WHERE domain='' AND routine=0 AND position>? ORDER BY position LIMIT ?`).all(after, limit)
+      .map(row => row.position),
+    // after 뒤 send의 연결 칸 객체(kind·position을 얹는다). 우편 원문은 읽지 않는다.
+    sendLinksAfter: (after, limit = -1) => db.prepare(`SELECT position,link FROM dash_send WHERE position>?
+      ORDER BY position LIMIT ?`).all(after, limit)
+      .map(row => ({...JSON.parse(row.link), kind: 'send', position: row.position})),
     // 여러 묶음에서 after 뒤 위치만(합쳐 원장 순서). 묶음마다 기본키 범위 조회다.
     // limit을 주면 묶음마다 SQL LIMIT으로 앞쪽 limit개만 읽는다(청크 예열이 매번 남은 전체를 읽지 않게, 034409a3-5).
     positionsAfter: (bits, after, limit = -1) => {

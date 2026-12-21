@@ -3,7 +3,8 @@
 //
 // 배열에 드는 것(원장 순서 그대로):
 //  - 실제 행: taskId가 있는 plan·send·done(ROW.task, 읽는 칸만 남긴 허용 목록), start·stop·잠든 역할 알림(ROW.lifecycle,
-//    원문 그대로 — 계보의 startDigest가 원문 전체 지문이다), 확정 인계(ROW.transferred).
+//    원문 그대로 — 계보의 startDigest가 원문 전체 지문이다), 확정 인계(ROW.transferred), 계보가 더 읽는 사건
+//    (ROW.lineage: 받아들인 adopt·끝난 인계 — role-lineage.mjs buildLineage).
 //  - 합성 활동 행: 위가 아닌 role/session 사건(감시 호출·우편 읽음 등)을 세션 키마다 접은 1행({kind:'dash-activity'}).
 //    그 키의 첫 위치에 끼워 buildTree의 역할 Map 첫 삽입 순서를 지키고, t는 접힌 사건들의 가장 늦은 시각이다.
 //    taskId 없는 send 수(untrackedSends)는 행으로 늘어놓지 않고 slimTree가 결과에 더한다.
@@ -31,7 +32,7 @@ import {storageMode} from './storage.mjs';
 // 새 소비자가 다른 칸을 읽으면 여기에 더하고 동등성 시험(tests/dashboard-ledger-inputs.test.mjs)을 늘린다.
 const TASK_FIELDS = ['kind', 'role', 'session', 'taskId', 'executionKey', 'rawTaskId', 'taskConnection', 't', 'by',
   'result', 'board', 'about', 'title', 'transport', 'inheritedFrom', 'handoverId', 'ownedAt', 'broken'];
-const TREE_BITS = [ROW.task, ROW.lifecycle, ROW.transferred];
+const TREE_BITS = [ROW.task, ROW.lifecycle, ROW.transferred, ROW.lineage];
 const isTask = entry => ['plan', 'send', 'done'].includes(entry?.kind) && Boolean(entry.taskId);
 function slimTask(entry) {
   const out = {};
