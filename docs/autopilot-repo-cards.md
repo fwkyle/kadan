@@ -92,8 +92,22 @@ kadan autopilot repo <소유자/이름> --clear requiredChecks
 
 **기본 검사 이름은 `test`다.** 검사 이름을 따로 정하지 않은 저장소는 이 이름으로 등록한다.
 
-1. 대상 저장소의 PR에 `test`라는 Check Run이 실제로 생기는지 먼저 본다(`gh pr checks <PR 번호> -R <소유자/이름>`). 있으면 3으로 간다.
-2. CI가 없거나 이름이 다르면 [`docs/templates/private-repo-ci.yml`](templates/private-repo-ci.yml)을 대상 저장소의 `.github/workflows/ci.yml`로 그대로 복사해 PR로 넣는다. 기본은 Node(`npm ci` + `npm test`)이고, 다른 언어는 틀 주석대로 언어 설정·설치·시험 실행 줄만 바꾸며 작업 이름 `test`는 그대로 둔다(matrix를 붙이면 이름이 바뀌어 어긋난다). `.github/workflows/**`를 더하는 PR은 관문의 금지 경로라 자동 머지되지 않으므로 사용자 승인 머지로 넣는다. 머지 뒤 다음 PR에서 `test` Check Run이 생기는지 다시 본다.
+1. 대상 저장소 PR의 head 커밋에 `test`라는 Check Run이 실제로 있는지 먼저 본다. 관문과 같은 `check-runs` 목록을 본다(첫 줄의 값 둘만 바꿔 붙여 쓴다). `gh pr checks`는 옛 커밋 상태(Commit Status)도 같은 이름으로 보여 줘 관문 판정과 어긋날 수 있으니 이 확인에 쓰지 않는다. 조회가 실패하면(권한·네트워크 오류) 검사가 없다고 보지 말고 다시 확인한다. 있으면 3으로 간다.
+
+   ```bash
+   repo="소유자/이름"; n="PR 번호"
+   if head="$(gh pr view "$n" -R "$repo" --json headRefOid --jq .headRefOid)" &&
+      names="$(gh api --paginate "repos/$repo/commits/$head/check-runs" --jq '.check_runs[].name')"; then
+     grep -qx test <<<"$names" && echo "test 있음: 3으로" || echo "test 없음: 2로"
+   else
+     echo "조회 실패(권한·네트워크): 없음으로 보지 말고 다시 확인"
+   fi
+   ```
+
+2. `test`가 없으면 [`docs/templates/private-repo-ci.yml`](templates/private-repo-ci.yml)로 검사를 만든다. 기본은 Node(`npm ci` + `npm test`)이고, 다른 언어는 틀 주석대로 언어 설정·설치·시험 실행 줄만 바꾸며 작업 이름 `test`는 그대로 둔다(matrix를 붙이면 이름이 바뀌어 어긋난다).
+   - 대상 저장소에 `.github/workflows/ci.yml`이 없을 때만 그 경로로 그대로 복사해 PR로 넣는다.
+   - 그 파일이 이미 있으면(이름이 다른 기존 CI) 덮어쓰지 않는다. 사용자 결정에 따라 기존 파일에 `test` 작업(이름 `test`, matrix 없음)을 더하거나, 틀을 다른 이름의 새 파일로 넣는다.
+   - `.github/workflows/**`를 바꾸는 PR은 관문의 금지 경로라 자동 머지되지 않으므로 사용자 승인 머지로 넣는다. 머지 뒤 다음 PR에서 1의 확인을 다시 한다.
 3. 등록한다: `kadan autopilot repo <소유자/이름> --required-checks test` (역할 세션은 `--quote "<kyle 원문>"`을 붙인다).
 
 관문의 판정:

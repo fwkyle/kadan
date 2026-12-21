@@ -18,6 +18,8 @@ const TEMPLATE_PATH = 'docs/templates/private-repo-ci.yml';
 const TEMPLATE = read(TEMPLATE_PATH);
 const CARDS = read('docs/autopilot-repo-cards.md');
 const SUPER = read('skills/kadan-super/SKILL.md');
+// 등록 검사 절 1단계의 선확인 셸 블록(목록 안이라 세 칸 들여쓴 ```bash 블록). 들여쓰기를 걷어 낸 본문.
+const PRECHECK = (/\n {3}```bash\n([\s\S]*?)\n {3}```\n/.exec(CARDS)?.[1] ?? '').replace(/^ {3}/gm, '');
 const lines = TEMPLATE.split('\n');
 const code = lines.filter(line => !/^\s*#/.test(line)); // 주석 줄을 뺀 실제 설정
 const comments = lines.filter(line => /^\s*#/.test(line)).join('\n');
@@ -33,7 +35,9 @@ function topBlock(key) {
 test('틀: PR에서 돌고, 권한은 contents: read뿐이며, 중복 실행 취소와 시간 상한이 있다', () => {
   assert.deepEqual(topBlock('on').filter(line => line.trim()), ['  pull_request:']);
   assert.deepEqual(topBlock('permissions').filter(line => line.trim()), ['  contents: read']);
-  assert.doesNotMatch(code.join('\n'), /:\s*write\b/, '쓰기 권한이 없다');
+  // 작업별 권한 재정의(jobs.<id>.permissions)를 막는다: 권한 선언은 최상위 한 곳뿐이다.
+  assert.deepEqual(code.filter(line => /^\s*permissions\s*:/.test(line)), ['permissions:']);
+  assert.doesNotMatch(code.join('\n'), /:\s*['"]?write['"]?\s*$/m, '따옴표 여부와 상관없이 쓰기 권한이 없다');
   assert.ok(topBlock('concurrency').some(line => line.trim() === 'cancel-in-progress: true'));
   assert.match(code.join('\n'), /^ {4}timeout-minutes: \d+$/m);
 });
@@ -44,6 +48,11 @@ test('틀: 작업은 test 하나이고 이름도 test, matrix가 없어 Check Ru
   assert.deepEqual(jobIds, ['test:']);
   assert.deepEqual(jobs.filter(line => /^ {4}name:/.test(line)).map(line => line.trim()), ['name: test']);
   assert.doesNotMatch(code.join('\n'), /\b(matrix|strategy)\b/);
+  // test 작업 본문(다음 작업 전까지)에 비어 있지 않은 실행 환경이 있어야 실제로 돈다.
+  const start = jobs.indexOf('  test:');
+  const end = jobs.findIndex((line, i) => i > start && /^ {2}\S/.test(line));
+  const body = jobs.slice(start + 1, end === -1 ? undefined : end);
+  assert.equal(body.filter(line => /^ {4}runs-on:\s*\S/.test(line)).length, 1, 'jobs.test에 runs-on이 있다');
 });
 
 test('틀: 기본은 Node(checkout 자격 증명 안 남김·setup-node·npm ci·npm test)이고 복사 위치·다른 언어 안내 주석이 있다', () => {
@@ -73,11 +82,34 @@ test('docs/autopilot-repo-cards.md 등록 검사 절 한곳에 기본 이름·�
   assert.match(section, /기본 검사 이름은 `test`다/);
   assert.match(section, /\]\(templates\/private-repo-ci\.yml\)/);
   assert.ok(fs.existsSync(new URL('../docs/templates/private-repo-ci.yml', import.meta.url)), '링크 대상이 있다');
-  assert.match(section, /`\.github\/workflows\/ci\.yml`로 그대로 복사/);
+  // 새 파일 복사는 그 경로가 없을 때만, 기존 CI는 덮어쓰지 않는다.
+  assert.match(section, /`\.github\/workflows\/ci\.yml`이 없을 때만 그 경로로 그대로 복사/);
+  assert.match(section, /이미 있으면\(이름이 다른 기존 CI\) 덮어쓰지 않는다/);
   assert.match(section, /`kadan autopilot repo <소유자\/이름> --required-checks test`/);
   assert.match(section, /--quote "<kyle 원문>"/);
-  assert.match(section, /`test`라는 Check Run이 실제로 생기는지 먼저 본다/);
+  // 선확인은 관문과 같은 check-runs 목록으로 하고, gh pr checks(옛 커밋 상태 섞임)는 쓰지 않으며 조회 실패를 따로 본다.
+  assert.match(section, /head 커밋에 `test`라는 Check Run이 실제로 있는지 먼저 본다/);
+  assert.match(section, /`gh pr checks`는 옛 커밋 상태\(Commit Status\)도 같은 이름으로 보여/);
+  assert.ok(PRECHECK.includes(`gh api --paginate "repos/$repo/commits/$head/check-runs" --jq '.check_runs[].name'`),
+    PRECHECK);
+  assert.doesNotMatch(PRECHECK, /gh pr checks/);
+  assert.match(PRECHECK, /조회 실패/);
   assert.match(section, /사용자 승인 머지/);
+});
+
+test('등록 검사 절의 선확인 블록을 가짜 gh로 그대로 돌리면 있음·없음(비슷한 이름)·조회 실패를 가른다', () => {
+  assert.ok(PRECHECK.startsWith('repo="소유자/이름"; n="PR 번호"\n'), PRECHECK);
+  const bin = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'fake-gh-'));
+  // 가짜 gh: pr view는 head를, api는 GH_NAMES 줄을 낸다. GH_FAIL=1이면 api가 종료 1(권한·네트워크 오류 흉내).
+  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/bash\nif [ "$1" = pr ]; then echo cccc; exit 0; fi\n'
+    + '[ "$GH_FAIL" = 1 ] && { echo "HTTP 404" >&2; exit 1; }\nprintf "%s" "$GH_NAMES"\n', {mode: 0o755});
+  const script = PRECHECK.replace(/^.*\n/, 'repo="owner/repo"; n="7"\n');
+  const run = env => spawnSync('bash', ['-c', script],
+    {env: {...process.env, PATH: `${bin}:${process.env.PATH}`, ...env}, encoding: 'utf8', timeout: 10_000}).stdout.trim();
+  assert.equal(run({GH_NAMES: 'lint\ntest\n'}), 'test 있음: 3으로');
+  assert.equal(run({GH_NAMES: 'lint\ntest (ubuntu-latest, 22)\n'}), 'test 없음: 2로');
+  assert.equal(run({GH_NAMES: ''}), 'test 없음: 2로');
+  assert.equal(run({GH_FAIL: '1'}), '조회 실패(권한·네트워크): 없음으로 보지 말고 다시 확인');
 });
 
 test('kadan-super 지침: 검사 이름이 없으면 test, PR의 test Check Run 선확인, 없으면 틀부터', () => {
