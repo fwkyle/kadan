@@ -93,8 +93,9 @@ test('재사용한 결과는 매번 새로 계산한 결과와 같다 (숫자 �
 test('JSONL 저장소는 버전을 만들지 못해 재사용하지 않는다',()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-snapcache-jsonl-'));process.env.KADAN_HOME=home;wallCache.clear();
  assert.equal(dataVersion(home),null);
- loadWallSnapshot();const before=misses();loadWallSnapshot();
- for(const name of ['ledger','cards'])assert.equal(misses()[name],before[name]+1,name+' 매번 새로 읽는다');
+ const first=loadWallSnapshot(),before=misses(),next=loadWallSnapshot();
+ assert.notEqual(next.entries,first.entries,'전체 원장 배열은 매번 새로 읽는다');
+ assert.equal(misses().cards,before.cards+1,'카드는 매번 새로 읽는다');
 });
 
 const snapshot=()=>({center:null,centerError:null,collectedAt:new Date().toISOString(),entries:[],ledgerLines:0,error:null,resources:null,tree:[]});
@@ -108,6 +109,24 @@ test('같은 시각에 온 요청 여러 개는 수집 한 번을 함께 쓴다'
   const responses=await Promise.all(Array.from({length:6},(_,i)=>fetch(base+'/api/cards?x='+i)));
   assert.ok(responses.every(r=>r.status===200));
   assert.equal(loads,1,'6개가 동시에 와도 수집은 1번');
+ }finally{server.close();}
+});
+
+test('같은 주소에서 폴백 응답 뒤 즉시 정상 상태를 읽고 정상 응답만 재사용한다',async()=>{
+ const home=sqliteHome();
+ let loads=0;
+ const server=createWallServer(()=>({...snapshot(),transientFallback:++loads===1}),{home,cacheSec:10});
+ const base=await start(server);
+ try{
+  const headers=[];
+  for(let i=0;i<3;i++){
+   const response=await fetch(base+'/api/cards');
+   assert.equal(response.status,200);
+   headers.push(response.headers.get('x-kadan-cache'));
+   await response.text();
+  }
+  assert.deepEqual(headers,['miss','miss','hit']);
+  assert.equal(loads,2);
  }finally{server.close();}
 });
 

@@ -493,7 +493,11 @@ export function withDashState(home, read, {holdRows = HOLD_ROWS} = {}) {
 // 데이터가 10배면? 청크 수만 10배(청크당 잠금 시간은 같다). 실패는 던진다(부르는 쪽이 한 줄 기록, 첫 요청이 다시 만든다).
 // 양보는 unref: 서버가 닫히면 예열 대기만으로 프로세스를 붙잡지 않는다. stop()이 참이면 다음 청크 전에 멈춘다.
 export const yieldTurn = () => new Promise(resolve => setImmediate(resolve).unref?.());
-export async function prewarmDashState(home, {holdRows = HOLD_ROWS, pause = yieldTurn, stop = () => false} = {}) {
+// 감시기는 SQLite가 잠금 재시도를 위해 자는 동안 짧은 커밋 사이를 놓칠 수 있다.
+// 첫 청크 뒤와 이후 8청크마다 120ms를 비워, 쓰기를 기다리는 연결이 그 사이 잠금을 잡을 수 있게 한다.
+const yieldToWriter = chunks => chunks === 1 || chunks % 8 === 0
+  ? new Promise(resolve => setTimeout(resolve, 120).unref()) : yieldTurn();
+export async function prewarmDashState(home, {holdRows = HOLD_ROWS, pause = yieldToWriter, stop = () => false} = {}) {
   let chunks = 0;
   for (;;) {
     if (stop()) return {chunks, stopped: true};
@@ -501,7 +505,7 @@ export async function prewarmDashState(home, {holdRows = HOLD_ROWS, pause = yiel
       : {done: true}));
     chunks++;
     if (out.done) return {chunks};
-    await pause();
+    await pause(chunks);
   }
 }
 

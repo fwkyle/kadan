@@ -95,8 +95,8 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, ce
   if (ledger && pre.mark !== null && sourceMark(home, db) !== pre.mark) return null;
   let versions = {all: null, cards: null, works: null};
   if (!centerOnly) try { versions = dashboardDataVersions(home); } catch { /* 버전 없음: 이번 수집은 재사용하지 않는다 */ }
-  const transientFallback = !ledger;
-  const version = transientFallback ? null : versions.all;
+  const transientFallback = !ledger && !centerOnly && storageMode(home) !== 'none';
+  const version = ledger ? versions.all : null;
   const file = ledgerPath();
   // 사실 경로에서는 entries가 없다(undefined). 원장 사건 배열을 직접 읽는 옛 HTML 화면만 요청 때 따로 읽는다(withEntries).
   let entries = ledger ? undefined : [];
@@ -483,7 +483,7 @@ export function cmdWall(_argv, flags) {
       console.log('관제 화면 예열 건너뜀: 조회 캐시가 아직 준비되지 않았거나 다른 프로세스가 쓰는 중(첫 요청에서 만든다)');
       return;
     }
-    // 상태표(판 3)를 청크마다 양보하며 먼저 만든다: 판이 바뀐 뒤 첫 생성(21만 행 수 초)이 이벤트 루프를 막지 않게 한다.
+    // 상태표(판 4)를 청크마다 양보하며 먼저 만든다. 첫 생성 중에도 다른 요청을 처리한다.
     // 실패하면 한 줄 남기고 첫 요청이 만든다. 데이터가 10배면? 청크 수만 늘고 청크마다 양보한다.
     const timer = setTimeout(async () => {
       const started = performance.now();

@@ -709,7 +709,8 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     }
     if (url.pathname === '/api/cards') {
       const body=JSON.stringify({center:snapshot.center&&centerSummary(snapshot.center),error:snapshot.centerError});
-      if(!snapshot.centerError)remember(cacheUrl,body,'application/json; charset=utf-8',shared()?.at);
+      if(!snapshot.transientFallback && !snapshot.centerError)
+        remember(cacheUrl,body,'application/json; charset=utf-8',shared()?.at);
       response.writeHead(snapshot.centerError?503:200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-kadan-cache':'miss'});
       response.end(body); return;
     }
@@ -719,7 +720,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     const page=snapshot.withEntries?.()??snapshot;
     if (centerHandler && url.searchParams.get('legacy')!=='1') {
       const html=renderCenterWall(page,{token:remoteView?'':centerHandler.token,url});
-      remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
+      if(!snapshot.transientFallback) remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
       response.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-kadan-cache':'miss'});response.end(html);return;
     }
     // 대기 출력 꼬리는 옛 화면만 쓴다. 수집이 생략한 경우(waitSnapshotsApplied가 false)에만 여기서 붙인다.
@@ -742,7 +743,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       kind: url.searchParams.get("kind") ?? "",
     });
     if(url.searchParams.get("legacy")=== "1") html=html.replace("<body>",'<body><div style="padding:16px;background:#fff0d0">참고용 옛 화면: 진행률은 현재 중앙 상태와 다를 수 있습니다. <a href="/">새 화면으로 돌아가기</a></div>');
-    remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
+    if(!snapshot.transientFallback) remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
     response.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",

@@ -58,7 +58,7 @@ export function piece(name, inputs, compute, { until = null, same = null } = {})
 }
 // 원장 전체를 임시로 읽은 요청은 조각의 입력이나 결과로 그 배열을 보관하지 않는다.
 const computeOnce = (_name, _inputs, compute) => compute();
-export const pieceFor = snapshot => snapshot.transientFallback ? computeOnce : piece;
+export const pieceFor = snapshot => snapshot.transientFallback || snapshot.ledger === null ? computeOnce : piece;
 
 // 시험·측정용: 기억을 끄고 켜거나(끄면 기억을 읽지도 쓰지도 않고 매번 계산한다) 조각별 재사용 횟수를 본다.
 // 운영 설정으로 내보내지 않는다.
