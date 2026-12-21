@@ -17,7 +17,12 @@ export function activeHierarchyPath(entries) {
 
 // 화면·표시용 읽기. 실패는 모름(null)이며 관계표를 고치지 않는다.
 export function readActiveHierarchy(entries) {
-  const hierarchyPath = activeHierarchyPath(entries ?? []);
+  return readHierarchyAt(activeHierarchyPath(entries ?? []));
+}
+
+// 관계표 경로(마지막 hierarchy-loaded의 path)에서 표를 읽는다. 경로가 없거나 읽지 못하면 null.
+// 대시보드 서버는 원장 배열 대신 상태표가 아는 경로로 이 함수를 부른다(dashboard-state-store.mjs).
+export function readHierarchyAt(hierarchyPath) {
   if (!hierarchyPath) return null;
   try {
     return Object.fromEntries(parseHierarchy(JSON.parse(fs.readFileSync(hierarchyPath, "utf8"))));

@@ -1,7 +1,7 @@
 import {workFollowup,elapsed} from './work-followup.mjs';
 import {sameOrigin} from './remote-access.mjs';
 import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
-import {readLedgerState} from './ledger-domains.mjs';
+import {readLedgerState,ledgerStreams} from './ledger-domains.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {workEntries,effectiveCardRole} from './handover-state.mjs';
@@ -9,12 +9,14 @@ import {listFactsOf,listFactsFromHistory} from './card-list-facts.mjs';
 import {workFactsOf} from './work-list-facts.mjs';
 // 운영 흐름은 저장된 관계와 근거만 읽는다. 실행·업무·인수 상태를 쓰거나 추정하지 않는다.
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {storageMode,storageSnapshot,transaction,readStream} from './storage.mjs';
+import {storageMode,storageSnapshot,transaction,readStream,databaseIdentity} from './storage.mjs';
 import {WorkStore} from './work-store.mjs';
 import {workLetters} from './work-mail.mjs';
 import {listPageSize} from './dashboard-inbox.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
+import {withDashState, addressRows} from './dashboard-state-store.mjs';
 import {Handover} from './handover.mjs';
 
 const validKey=value=>typeof value==='string'&&/^[\p{L}\p{N}_-]+\/[\p{L}\p{N}_-]+$/u.test(value);
@@ -33,10 +35,38 @@ function heads(home,kind){
  });
 }
 
-function eventReader(home,state=readLedgerState(home)){
- // 주소는 출처와 저장 순번을 함께 보존한다. 날짜나 조회 위치를 원장 주소로 쓰지 않는다.
- const rows=[...state.legacy.map((entry,i)=>({...entry,seq:i+1,ledgerRef:`ledger:legacy:${i+1}`})),
+// 주소는 출처와 저장 순번을 함께 보존한다. 날짜나 조회 위치를 원장 주소로 쓰지 않는다.
+export function stateRows(state){
+ return [...state.legacy.map((entry,i)=>({...entry,seq:i+1,ledgerRef:`ledger:legacy:${i+1}`})),
   ...state.ordered.filter(entry=>entry.kind!=='dispatch').map(entry=>({...entry,seq:state.legacy.length+entry._ledgerOrder,ledgerRef:`ledger:new:${entry._ledgerOrder}`}))];
+}
+// 대시보드 HTTP(목록·상세·우편 원문)만 조회 캐시의 대시보드 상태표를 쓴다. 단발 CLI(kadan work list/show)와 화면 수집은
+// 예전처럼 원본 snapshot 안의 읽기 전용 전체 읽기(readLedgerState)를 쓴다(조회 캐시를 열거나 쓰지 않는다).
+// read(view)는 캐시 잠금(withDashState) 안에서 같은 원본 시점의 storageSnapshot으로 불린다: 업무·카드·원장 행이 한 시점이다.
+// 손상(broken·종류 없음)이 있거나 저장소가 없는 홈이면 null을 돌려 옛 경로(같은 오류·같은 값)를 쓰게 한다.
+// 조회 캐시를 쓸 수 없으면(잠금 실패·저장 확정(COMMIT) 실패·쓰기 불가 .cache) 역시 null — main처럼 원본만 읽는 옛 경로로
+// 값을 낸다. read 안의 오류(400·404·원장 손상)만 그대로 던진다.
+function withOperationsView(home,read){
+ if(storageMode(home)==='none')return null;
+ let readError=null;
+ try{
+  return withDashState(home,view=>{
+   if(view.operationsCorrupt)return null;
+   try{return {value:storageSnapshot(home,()=>read(view))};}
+   catch(error){readError=error;throw error;}
+  });
+ }catch(error){
+  if(readError===error)throw error;
+  return null;
+ }
+}
+// 상세·원문이 업무 하나로 좁혀 읽을 출발 주소: 업무 키, 실행 주소, 그 실행 카드의 ID, 업무에 붙인 우편 참조.
+function linkedSeeds(work,cards){
+ const keys=work.executions.map(x=>x.key);
+ return [work.key,...keys,...cards.filter(c=>keys.includes(c.key)).map(c=>c.id),...(work.mailRefs??[])];
+}
+function eventReader(home,state=null,given=null){
+ const rows=given??stateRows(state??readLedgerState(home));
  if(rows.some(entry=>entry.broken||!entry.kind))throw failure('원장 손상: 관련 기록을 확인할 수 없습니다.');
  return predicate=>rows.filter(predicate);
 }
@@ -66,11 +96,13 @@ function workAt(home,key){
  return work;
 }
 
-function readFollowupSources(home,snapshot){
- const sources={cards:[],ledgerState:null,decisions:[],error:null};
+// given: 대시보드 목록이 캐시 잠금 안에서 넘긴 상태표 행({rows}). 없으면 같은 snapshot 안의 전체 읽기(옛 경로).
+function readFollowupSources(home,snapshot,given=null){
+ const sources={cards:[],ledgerState:null,ledgerRows:null,decisions:[],error:null};
  try{
   sources.cards=snapshot.cards??heads(home,'cards');
-  sources.ledgerState=snapshot.ledgerState??readLedgerState(home);
+  if(given)sources.ledgerRows=given.rows;
+  else sources.ledgerState=snapshot.ledgerState??readLedgerState(home);
   if(snapshot.decisionError)throw new Error(snapshot.decisionError);
   sources.decisions=snapshot.decisions??new DecisionStore(home).readList({dashboard:true}).decisions;
  }catch{sources.error='후속 근거 조회 실패: 실행·결정 기록을 확인하세요.';}
@@ -94,8 +126,9 @@ function readAutomaticInputs(home,works){
  return values;
 }
 // 원본 확보만 같은 snapshot 안에서 한다. 관계 색인·상태 판정은 DB를 닫은 다음 계산한다.
-export function readOperationsFlowInputs(home,works,snapshot={}){
- const sources=readFollowupSources(home,snapshot),histories=new Map();
+// given: 대시보드 목록이 캐시 잠금 안에서 넘긴 상태표 행. 화면 수집(tree-wall)은 넘기지 않으며 조회 캐시를 열지 않는다.
+export function readOperationsFlowInputs(home,works,snapshot={},given=null){
+ const sources=readFollowupSources(home,snapshot,given),histories=new Map();
  const known=completeEntries(sources.cards);
  const read=stream=>{try{return executionEntry(readStream(home,stream));}catch(error){return error;}};
  for(const key of new Set(works.flatMap(w=>w.executions.map(e=>e.key)))){
@@ -131,7 +164,11 @@ function readSupervisorFollowups(home,works,automaticByWork){
 function followupContext(home,snapshot={}){
  const sources=snapshot.sources??readFollowupSources(home,snapshot);
  const context={cards:[],read:null,decisions:[],error:null};
- try{context.cards=sources.cards;context.read=eventReader(home,sources.ledgerState);context.watchCalls=context.read(e=>e.kind==='watch-ai-call');
+ // 원장 원본을 못 읽었으면(sources.error) 다시 읽지 않고 모름으로 둔다(바깥 snapshot 안 재조회 금지).
+ try{context.cards=sources.cards;
+  if(!sources.ledgerState&&!sources.ledgerRows)throw new Error(sources.error??'원장 없음');
+  context.read=eventReader(home,sources.ledgerState,sources.ledgerRows);
+  context.watchCalls=context.read(e=>e.kind==='watch-ai-call');
   // 업무마다 원장 전체를 훑지 않게 우편·완료와 인계 사건을 한 번만 골라 둔다(순서는 그대로 유지된다).
   context.sendDone=context.read(e=>['send','done'].includes(e.kind));
   context.transfers=context.read(e=>e.kind==='handover');
@@ -217,11 +254,61 @@ export function operationsFlowSummaries(home,works,snapshot={}){
    return [work.key,followupFor(home,work,executions,context,now)];
  }));
 }
+// 목록: 후속 판정 재료(ROW.work — 실행 주소가 있는 send·done, 인계, 감시 호출; 일반 우편은 읽지 않는다)의 주소만
+// 캐시 잠금 안에서 모으고, 본문·업무·실행 이력은 잠금 밖 원본 snapshot에서 읽는다(indexInputs). 판정 계산도 잠금 밖이다.
+// 데이터가 10배면? 업무 연결 사건 수에 비례(일반 우편 수와 무관). 잠금 시간은 따라잡기 + 주소 SQL이다.
 export function operationsFlowIndex(home){
- return storageSnapshot(home,()=>{
-  const works=heads(home,'works'),summaries=operationsFlowSummaries(home,works);
+ const value=storageMode(home)==='none'?null:indexInputs(home);
+ return value?indexBody(value.works,operationsFlowSummaries(home,value.works,{inputs:value.inputs}))
+  :storageSnapshot(home,()=>{
+   const works=heads(home,'works');
+   return indexBody(works,operationsFlowSummaries(home,works));
+  });
+}
+// 캐시 쓰기 잠금은 따라잡기와 목록 재료의 원문 주소 모으기(SQL 한 번)에만 쓴다. 본문·업무·실행 이력은 잠금을 놓은 뒤
+// 새 원본 snapshot에서 읽되, 그 snapshot의 원본 상태 표식이 잠금 안에서 본 것과 같을 때만 쓴다. 표식은 파일 식별값·
+// 마지막 사건 번호·끝 사건 1줄과 원장 흐름마다 머리 줄의 지문이다(모두 기본키 조회, dashboard-roles.mjs ledgerPrint와 같은 식).
+// 같은 끝 번호로 덮어쓴 제자리 복원도 잡는다. 끝 줄·머리 줄이 모두 같고 중간 줄만 바뀐 복원은 놓친다.
+// 사건은 지우거나 고치지 못하므로(삭제 금지 트리거) 같은 상태면 같은 주소의 원문이 같다 — 한 시점 읽기와 같은 값이다.
+// 그 사이 새 사건이 붙으면 다시 모은다(3번). 그래도 어긋나면 잠금 안에서 한 번에 읽는다(느리지만 같은 값).
+// 데이터가 10배면? 잠금 시간은 따라잡기 + 주소 SQL(목록 재료 행 수 비례, 수십 ms), 본문 읽기는 잠금 밖에서 행 수 비례.
+function indexInputs(home){
+ const mark=db=>{
+  const rowid=db.prepare('SELECT max(rowid) AS v FROM events').get().v??0;
+  const last=rowid?db.prepare('SELECT stream,seq,payload FROM events WHERE rowid=?').get(rowid):null;
+  const head=db.prepare('SELECT seq,payload FROM heads WHERE stream=?');
+  const heads=['ledger.jsonl',...Object.values(ledgerStreams)].map(stream=>{
+   const row=head.get(stream);
+   return row?[stream,row.seq,row.payload]:[stream];
+  });
+  const sample=JSON.stringify([last&&[last.stream,last.seq,last.payload],heads]);
+  const print=createHash('sha256').update(sample).digest('hex');
+  return [databaseIdentity(home),rowid,print].join(':');
+ };
+ for(let attempt=0;attempt<3;attempt++){
+  let plan;
+  try{
+   plan=withDashState(home,(view,{source})=>view.operationsCorrupt?{corrupt:true}
+    :{refs:view.workRefs(),legacyCount:view.legacyCount,mark:mark(source)});
+  }catch{return null;} // 조회 캐시를 못 쓰면 옛 경로(원본만 읽기)
+  if(!plan||plan.corrupt)return null;
+  const out=storageSnapshot(home,db=>{
+   if(mark(db)!==plan.mark)return null;
+   const works=heads(home,'works');
+   const rows=addressRows(db,plan.refs,plan.legacyCount);
+   return {works,inputs:works.length?readOperationsFlowInputs(home,works,{},{rows}):null};
+  });
+  if(out)return out;
+ }
+ return withOperationsView(home,view=>{
+  const works=heads(home,'works');
+  return {works,inputs:works.length?readOperationsFlowInputs(home,works,{},{rows:view.workRows()}):null};
+ })?.value??null;
+}
+function indexBody(works,summaries){
+ {
   return {collectedAt:stamp(),works:works.map(w=>({...fields(w,['key','title','owner','status','at','revision']),followup:fields(summaries.get(w.key).followup,['state','label','owner','next','at'])})).sort((a,b)=>String(b.at).localeCompare(String(a.at)))};
- });
+ }
 }
 
 function linkedRecords(home,work,cardHeads,read=eventReader(home)){
@@ -316,11 +403,20 @@ function handoverModels(home,events,executions,cards){
 
 const mailModel=e=>({ref:ref(e),mailId:e.mailId||null,at:e.t||null,by:e.by||null,to:e.role||null,currentSender:e.currentSender||e.by||null,currentRecipient:e.currentRecipient||e.role||null,executionKey:e.executionKey||null,replyTo:e.replyTo||null,kind:e.mailKind||null,read:e.read,readKind:e.readKind||null,expectReply:e.expectReply,replyStatus:e.replyStatus,replyFinal:e.replyFinal,replyFinalRejected:e.replyFinalRejected===true,completion:e.completion===true,notificationOnly:e.notificationOnly===true,systemGenerated:e.systemGenerated||null,completionTaskId:e.completionTaskId||null,hasBodyRef:Boolean(e.digest)});
 
+// 상세: 400 검증을 먼저 하고, 업무 하나의 주소로 좁힌 원장 행(view.linkedRows)을 업무·카드와 같은 시점에서 읽는다.
+// 데이터가 10배면? 그 업무에 닿는 사건 수 + 우편 이전·감시 호출 수에 비례(전체 우편 수와 무관), 잠금은 그동안만.
 export function operationsFlowDetail(home,key,{page=1}={}){
- return storageSnapshot(home,()=>{
+ if(!validKey(key))throw failure('업무 주소는 저장소/업무ID입니다.',400);
+ const got=withOperationsView(home,view=>detailBody(home,key,page,
+  (work,cards)=>eventReader(home,null,view.linkedRows(linkedSeeds(work,cards)))));
+ return got?got.value:storageSnapshot(home,()=>detailBody(home,key,page,()=>eventReader(home)));
+}
+function detailBody(home,key,page,readerFor){
+ {
   const work=workAt(home,key),errors=[];
   let cards=[],records=null;
-  try{cards=heads(home,'cards');records=linkedRecords(home,work,cards);}catch{errors.push('연결 기록 조회 실패 · 실행 보고·우편·인수 상태는 모름입니다.');}
+  try{cards=heads(home,'cards');records=linkedRecords(home,work,cards,readerFor(work,cards));}
+  catch{errors.push('연결 기록 조회 실패 · 실행 보고·우편·인수 상태는 모름입니다.');}
   const executions=work.executions.map(link=>executionModel(home,link,cards,records));
   const total=records?records.letters.length:null,pages=total===null?null:Math.max(1,Math.ceil(total/listPageSize));
   const selectedPage=Math.min(pages||1,Math.max(1,Number.parseInt(page,10)||1));
@@ -335,13 +431,20 @@ export function operationsFlowDetail(home,key,{page=1}={}){
    handovers:records?handoverModels(home,records.handovers,executions,cards):null,
    mail:{total,page:selectedPage,pages,items:records?records.letters.slice((selectedPage-1)*listPageSize,selectedPage*listPageSize).map(mailModel):[]},errors,
    history:work.history.slice(-30).reverse().map(h=>fields(h,['revision','at','by','action','status','note']))};
- });
+ }
 }
 
+// 우편 원문: 상세와 같이 400 검증 뒤 업무 하나로 좁혀 한 시점에서 읽는다.
 export function operationsFlowMail(home,key,recordRef){
  if(!/^ledger:(?:(?:legacy|new):)?[1-9]\d*$/.test(recordRef||''))throw failure('올바른 기록 주소가 필요합니다.',400);
- return storageSnapshot(home,()=>{
-  const work=workAt(home,key),records=linkedRecords(home,work,heads(home,'cards'));
+ if(!validKey(key))throw failure('업무 주소는 저장소/업무ID입니다.',400);
+ const got=withOperationsView(home,view=>mailBody(home,key,recordRef,
+  (work,cards)=>eventReader(home,null,view.linkedRows(linkedSeeds(work,cards)))));
+ return got?got.value:storageSnapshot(home,()=>mailBody(home,key,recordRef,()=>eventReader(home)));
+}
+function mailBody(home,key,recordRef,readerFor){
+ {
+  const work=workAt(home,key),cards=heads(home,'cards'),records=linkedRecords(home,work,cards,readerFor(work,cards));
   const canonicalRef=/^ledger:[1-9]\d*$/.test(recordRef)?recordRef.replace('ledger:','ledger:legacy:'):recordRef;
   const letter=records.letters.find(e=>ref(e)===canonicalRef);
   if(!letter)throw failure('이 업무에 연결된 원문이 아닙니다.',404);
@@ -356,7 +459,7 @@ export function operationsFlowMail(home,key,recordRef){
    return {collectedAt:stamp(),workKey:key,...mailModel(letter),body};
   }catch(error){throw failure(error.code==='ENOENT'?'원문 파일이 없습니다.':'원문을 읽을 수 없습니다.',error.code==='ENOENT'?404:503);}
   finally{if(fd!==undefined)fs.closeSync(fd);}
- });
+ }
 }
 
 export function handleOperationsFlow(home,request,response,url,cache={}){

@@ -11,7 +11,7 @@ import {activityGuide,activityGuideStyle} from './activity-guide.mjs';
 import {watchOverviewStyle} from './watch-overview-wall.mjs';
 import {buildHumanBrief} from './human-brief.mjs';
 import {renderDashboardWorkspace,renderWorkspaceDetail} from './dashboard-workspace.mjs';
-import {readActiveHierarchy} from './hierarchy-register.mjs';
+import {activeHierarchyPath,readActiveHierarchy,readHierarchyAt} from './hierarchy-register.mjs';
 import {nearestSuper,superProfiles} from './super-role.mjs';
 import {dashboardWorkspaceStyle,dashboardMobileStyle} from './dashboard-workspace-style.mjs';
 import {dashboardWorkspaceScript} from './dashboard-workspace-client.mjs';
@@ -30,7 +30,7 @@ import { promisify } from 'node:util';
 import { CardStore } from './card-store.mjs';
 import {statusLabel} from './status-labels.mjs';
 import {appendLedger} from './ledger.mjs';
-import {readLedgerIncremental} from './ledger-incremental.mjs';
+import {dashFact} from './dashboard-state-store.mjs';
 import {previewAfterSettingsChange,settingsBefore} from './relaunch-preview.mjs';
 import {addPreset,changedRunnerFields,editFallback,readSettings,removePreset,removeRunnerModel,renamePreset,seniorList,setActivePreset,setFallback,setFavorites,setRole,setSeniors,setRunner,setRunnerModel} from './runner-settings.mjs';
 import {listRunnerModels} from './runner-model-list.mjs';
@@ -222,7 +222,11 @@ export function askMessage({unit,text,context}) {
  return `[대시보드 질문 · ${unit}]\n${text}${context?`\n\n${context}`:''}\n\n이 편지는 사용자의 질문이다. 새 발령·승인이 아니다.`;
 }
 
-export function createCenterHandler(home, {notify,startSecretary=startSecretaryDefault,ask=askDefault,restart=restartRoleDefault,hierarchy=()=>readActiveHierarchy(readLedgerIncremental(home)),sessionAlive=recipientAliveDefault}={}) {
+// 데이터가 10배면? 상태표의 관계표 경로 1건을 읽고 그 파일을 파싱한다(원장 크기와 무관, 상주 없음).
+const activeHierarchy=home=>readHierarchyAt(dashFact(home,v=>v.lastHierarchyPath(),activeHierarchyPath));
+const lastAutopilotOf=entries=>[...entries].reverse().find(e=>e?.kind==='autopilot')??null;
+
+export function createCenterHandler(home, {notify,startSecretary=startSecretaryDefault,ask=askDefault,restart=restartRoleDefault,hierarchy=()=>activeHierarchy(home),sessionAlive=recipientAliveDefault}={}) {
  let listing=false;
  const token=randomBytes(24).toString('hex'),store=new CardStore(home),works=new WorkStore(home);
  return {token,async handle(req,res,url,cache={}) {
@@ -278,7 +282,10 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     // 이 경로의 오류 문구는 공통 catch로 넘기지 않고 여기서 정한다(error.message는 내보내지 않음).
     try{
      // Autopilot이 켜진 동안은 거절한다: 역할 세션이 curl로 대시보드를 거쳐 CLI 거절(autopilot-guard)을 우회하는 길을 막는다.
-     if(autopilotState(readLedgerIncremental(home),Date.now()).on)throw new AutopilotRepoPolicyError('Autopilot이 켜진 동안은 바꿀 수 없음');
+     // 데이터가 10배면? 상태표의 마지막 autopilot 1건만 읽는다(원장 크기와 무관). autopilotState는 마지막 autopilot만 본다.
+     const lastAutopilot=dashFact(home,v=>v.lastAutopilot(),lastAutopilotOf);
+     const autopilotNow=autopilotState(lastAutopilot?[lastAutopilot]:[],Date.now());
+     if(autopilotNow.on)throw new AutopilotRepoPolicyError('Autopilot이 켜진 동안은 바꿀 수 없음');
      const saved_=setRepoPolicy(home,{repo:String(f.repo||''),deployBranch:String(f.deployBranch||''),nightMerge:String(f.nightMerge||''),by:'사람',record:entry=>appendLedger(entry,home)});
      saved('/',{repo:saved_.repo,deployBranch:saved_.deployBranch,nightMerge:saved_.nightMerge});
     }catch(error){fail(409,autopilotRepoHttpMessage(error))}
@@ -293,7 +300,10 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     // 감시기·대시보드는 화면에서 다시 띄우지 않는다: 대시보드가 자기 세션을 끄면 이 요청을 처리하던 프로세스도 같이 죽는다(2026-11-11 검수). 터미널의 `kadan restart <대상>`만 쓴다.
     if(role==='watch'||role==='대시보드')throw new Error(`화면에서는 감시기·대시보드를 다시 띄울 수 없습니다 — 대시보드가 자기 자신을 끄게 됩니다. 터미널에서 \`kadan restart ${role}\`를 치세요`);
     // 별칭('-역할'·'역할-' 등)은 같은 세션을 가리켜도 거절한다 — 최근 시작이 기록한 정확한 이름만 받는다(2026-10-15 2라운드).
-    const latest=readLedgerIncremental(home).findLast(x=>x.kind==='start'&&x.session===sessionName(role));
+    // 데이터가 10배면? 상태표의 그 세션 마지막 start 1건만 읽는다.
+    const session=sessionName(role);
+    const latest=dashFact(home,v=>v.sessionStart(session),
+      entries=>entries.findLast(x=>x.kind==='start'&&x.session===session));
     if(!latest||latest.role!==role)throw new Error('역할 이름이 최근 시작 기록과 다르다 — 목록을 새로 읽고 정확한 이름으로 다시 시도하세요');
     saved('/#runner-settings',await restart({role,reason,expectPid}));return true;
    }
@@ -302,7 +312,8 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     if(!/^[\p{L}\p{N}_-]+$/u.test(unit))throw new Error('물을 유닛 이름이 올바르지 않다');
     if(!text)throw new Error('물어볼 내용을 적어 주세요');
     if(text.length>4000||context.length>2000)throw new Error('질문이 너무 길다(본문 4000자·유닛 정보 2000자 이하)');
-    let profiles=null;try{profiles=superProfiles(readLedgerIncremental(home));}catch{}
+    // 데이터가 10배면? 역할 수만큼의 start만 읽는다.
+    let profiles=null;try{profiles=dashFact(home,v=>v.roleProfiles(),superProfiles);}catch{}
     const to=askRecipient(unit,hierarchy(),profiles);
     // 받을 세션이 없다고 확인되면 보내지 않는다 — 꺼진 역할의 우편함에 쌓이기만 하고 답이 오지 않는다(2026-11-26 [kyle]).
     // 세션 상태를 모르면(조회 실패) 막지 않는다. 기준은 고른 유닛이 아니라 실제 받는 사람이다.
@@ -419,7 +430,9 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
       : url.pathname === '/runners/model-remove'
         ? removeRunnerModel(home, {runner: f.runner, model: f.model, ...meta})
         : setActivePreset(home, {preset: f.preset, ...meta});
-    const relaunch = previewAfterSettingsChange(home, settingsWas, {floor, readEntries: readLedgerIncremental});
+    // 미리 보기 기본 판독기(start·stop·handover만 SQL로 좁게 읽음, 상주 없음)를 쓴다. 계산이 보는 종류가 같다.
+    // 데이터가 10배면? 그 세 종류 사건 수에 비례(설정 저장 때만 1번).
+    const relaunch = previewAfterSettingsChange(home, settingsWas, {floor});
     saved('/?runnersSaved='+next.revision+'#runner-settings',{
       revision: next.revision, warnings: next.warnings ?? [], ...(next.imported ? {imported: next.imported, next: next.next} : {}),
       // 가져오기가 걸러 낸 기계 공통 자리(machine 칸이 있는 파일에서만 실린다).

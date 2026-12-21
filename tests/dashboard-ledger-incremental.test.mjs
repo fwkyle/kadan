@@ -13,7 +13,7 @@ import {loadWallSnapshot} from '../src/commands/tree-wall.mjs';
 import {wallCache} from '../src/wall-snapshot-cache.mjs';
 import {dashboardData} from '../src/dashboard-api.mjs';
 import {createWallServer} from '../src/wall.mjs';
-import {incrementalCounts,resetIncremental} from '../src/ledger-incremental.mjs';
+import {incrementalCounts,incrementalInfo,resetIncremental} from '../src/ledger-incremental.mjs';
 
 // Why: 대시보드가 원장을 커서 뒤 새 사건만 읽어도 화면 재료는 전체 읽기와 바이트까지 같아야 한다. 합성 원장만 쓴다.
 process.env.KADAN_SOCKET=process.env.KADAN_LITE_SOCKET='kadan-test-none-'+process.pid;
@@ -88,7 +88,8 @@ test('(b) 화면 응답 같음: 옛 전체 읽기로 만든 스냅샷과 새 스
  assert.ok(ROUTES.some(route=>!now[route].startsWith('오류:')),'적어도 한 화면은 실제로 답한다');
 });
 
-test('요청 경로(center-wall) /roles/restart: 새로 덧붙은 start 사건을 바로 보고, 전체 읽기는 처음 한 번뿐이다',async()=>{
+// PR 1a(KDN-TODO-738)부터 /roles/restart는 조회 캐시 상태표(dash_*)를 읽어 원장 증분 판독기를 올리지 않는다.
+test('요청 경로(center-wall) /roles/restart: 새로 덧붙은 start 사건을 바로 보고, 원장 증분 판독기를 올리지 않는다',async()=>{
  const home=sqliteHome();
  appendLedger({kind:'start',floor:'tmux',role:'w',session:'kadan-w',panePid:'100',cwd:home,cmd:'codex --model m',by:'test'});
  let calls=0;
@@ -105,6 +106,8 @@ test('요청 경로(center-wall) /roles/restart: 새로 덧붙은 start 사건�
   // 같은 세션의 더 새로운 start가 다른 역할 이름으로 덧붙으면 거절해야 한다. 옛 상태를 보면 여기서 갈린다.
   appendLedger({kind:'start',floor:'tmux',role:'w2',session:'kadan-w',panePid:'101',cwd:home,cmd:'codex',by:'test'});
   assert.equal((await post(token)).status,409,'새로 덧붙은 start를 본다');assert.equal(calls,1);
-  assert.equal(incrementalCounts().full,1,'전체 읽기는 처음 한 번뿐');
+  assert.equal(incrementalCounts().full,0,'원장 전체 증분 적재 없음');
+  assert.equal(incrementalCounts().incremental,0,'원장 꼬리 증분 읽기 없음');
+  assert.equal(incrementalInfo(home),null,'원장 증분 판독기가 올라가지 않음');
  }finally{server.close();}
 });

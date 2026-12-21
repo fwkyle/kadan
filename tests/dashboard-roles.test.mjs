@@ -69,7 +69,9 @@ test('roles 판독기: 살아 있는 역할·계층·메모리·잠든 역할을
     }, home);
 
     let clock = Date.parse('2026-12-09T02:00:00.000Z');
+    // 옛 원장 배열 경로(주입)의 증분 계수를 본다. 대시보드 서버 기본 경로(상태표)는 dashboard-state-store.test.mjs.
     const reader = createDashboardRolesReader(home, {
+      readEntries: () => readLedgerIncremental(home),
       now: () => clock,
       listSessions: () => [
         {session: 'kadan-app-슈퍼감독', alive: true, pid: 1001},
@@ -195,7 +197,8 @@ test('roles 판독기: 무변경·10분 경과는 0줄 재스캔이고, 제자�
   let clock = Date.parse('2026-12-11T01:00:00.000Z');
   appendLedger(startOf('app-작업자', 1), home);
   appendLedger(startOf('app-검수자', 2), home);
-  const reader = createDashboardRolesReader(home, {now: () => clock,
+  // 옛 원장 배열 경로(주입)의 재스캔 계수를 본다. 상태표 경로의 제자리 복원·손상은 dashboard-state-store.test.mjs.
+  const reader = createDashboardRolesReader(home, {now: () => clock, readEntries: () => readLedgerIncremental(home),
     listSessions: () => [{session: 'kadan-app-작업자', alive: true, pid: 1},
       {session: 'kadan-app-새역할', alive: true, pid: 3}]});
   const {server, port} = await serve(home, {loadRoles: reader});

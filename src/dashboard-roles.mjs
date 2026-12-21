@@ -2,14 +2,14 @@
 // 살아 있는 역할·계층·메모리·잠든 역할만 100ms 안에 ETag/304로 읽는다.
 //
 // 데이터가 10배면?
-//  - 원장 변동 없음: 사건 번호 확인 + 기본키 지문 확인(끝 사건 1줄 + 원장 흐름 머리 줄)뿐, 0줄 스캔.
-//    사건 번호·지문이 그대로면 시간이 지나도 다시 훑지 않는다(2026-12-11: 10분 전체 재스캔을 뺐다).
-//  - 새 사건 추가: 새로 붙은 줄만 훑으며 손상 줄(종류 없음·broken)도 그 줄만 본다. 요청마다 원장 전체를 훑지 않는다.
-//    단 증분 판독기(ledger-incremental.mjs)가 새 원장 줄을 처음 반영할 때 배열을 concat으로 복사한다(원장 길이 비례).
-//  - 처음·저장소 파일 교체·사건 번호 감소·지문 변화: 전체 훑기 1번. 손상 줄이 있으면 503.
-//    지문은 표본이다: 끝 사건 1줄과 원장 흐름마다 머리 줄만 본다. 같은 파일·같은 끝 번호로 덮어쓴 제자리 복원 가운데
-//    끝 줄과 모든 머리 줄이 같고 중간 줄만 다른 경우는 잡지 못한다(공용 ledger-incremental.mjs와 같은 경계,
-//    main 94d9eac4도 같음). 공용 복원 무효화 신호는 docs/daily/TODO.md 후속(2584bffe-2 보류)이다.
+//  - 대시보드 서버 기본 경로(SQLite): 조회 캐시의 대시보드 상태표(dashboard-state-store.mjs)를 읽는다. 원장 배열을 들지 않는다.
+//    요청마다 새 꼬리 행만 상태표에 적용하고, 세션 start·관계표 등록·손상이 바뀌었을 때(rolesRev)만 세션 수만큼 start를
+//    다시 읽는다(실사본 5,593세션 약 1초 → 10배 약 10초 [추정]). 감시 주기·우편 줄만 붙으면 다시 읽지 않는다.
+//  - 옛 원장 배열 경로(readEntries 주입·저장소 없는 홈): 아래 설명대로 새로 붙은 줄만 훑는다.
+//    원장 변동이 없으면 사건 번호 확인 + 기본키 지문 확인(끝 사건 1줄 + 원장 흐름 머리 줄)뿐, 0줄 스캔.
+//    새 사건은 새로 붙은 줄만 훑으며 손상 줄(종류 없음·broken)도 그 줄만 본다. 증분 판독기가 새 원장 줄을 처음 반영할 때
+//    배열을 concat으로 복사한다(원장 길이 비례). 처음·파일 교체·사건 번호 감소·지문 변화는 전체 훑기 1번, 손상이면 503.
+//    지문은 표본이다(끝 줄과 머리 줄만 본다 — 중간 줄만 다른 제자리 복원은 잡지 못한다, 2584bffe-2 보류).
 //  - OS 조회(세션 목록·프로세스): 비동기 로더면 병렬로 기다리고 이벤트 루프를 막지 않는다. 프로세스는 15초 캐시.
 //    잠든 역할 조립(loadSleeping)이 세션 결과를 받는 함수면 그 결과를 넘겨 세션 목록을 다시 조회하지 않는다.
 //  - 시작 기록 맵은 새 start 줄이 붙은 조회에서만 한 번 복제한다(앞 요청이 붙잡은 맵을 고치지 않기 위해, 역할 수 비례).
@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
+import {withDashState} from './dashboard-state-store.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS} from './dashboard-today.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -97,7 +98,8 @@ function sleepingRows(res) {
 // listSessions·readProcesses·loadSleeping은 동기 값이나 Promise를 돌려줄 수 있다.
 // 모두 동기면 응답 객체를, 하나라도 Promise면 셋을 병렬로 기다리는 Promise를 돌려준다.
 export function createDashboardRolesReader(home, {
-  readEntries = () => readLedgerIncremental(home),
+  // 주입하지 않으면(대시보드 서버 기본) 저장소가 SQLite일 때 원장 배열 대신 조회 캐시의 대시보드 상태표를 읽는다.
+  readEntries = null,
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
   readProcesses = null,
   loadSleeping = null,
@@ -105,13 +107,27 @@ export function createDashboardRolesReader(home, {
 } = {}) {
   let base = null;
   let scan = null;
+  let dash = null;
+  const entriesOf = readEntries ?? (() => readLedgerIncremental(home));
+  // 상태표 경로: 세션별 마지막 start와 마지막 관계표 경로만 읽는다. 세션 start·관계표·손상이 그대로면(rolesRev 같음)
+  // 앞 값을 쓴다. 데이터가 10배면? 감시 주기·우편 줄 뒤에는 새 꼬리 적용뿐이고, rolesRev가 바뀐 조회만 세션 수 비례.
+  function dashScan() {
+    return withDashState(home, view => {
+      if (dash?.rolesRev === view.rolesRev) return dash;
+      stats.dashStarts++;
+      dash = {rolesRev: view.rolesRev, corrupt: view.corrupt,
+        starts: view.corrupt ? new Map() : view.sessionStarts(), hierarchyPath: view.lastHierarchyPath()};
+      return dash;
+    });
+  }
   const hierarchyCache = {signature: null, map: null};
-  const stats = {full: 0, scanned: 0};
+  // dashStarts: 상태표에서 세션별 start를 다시 읽은 횟수(감시 주기 뒤 0이어야 한다).
+  const stats = {full: 0, scanned: 0, dashStarts: 0};
 
   function sync() {
     const full = (identity, rowid, print = null) => {
       stats.full++;
-      return {next: {identity, rowid, print, entries: readEntries()}, reset: true};
+      return {next: {identity, rowid, print, entries: entriesOf()}, reset: true};
     };
     if (storageMode(home) === 'none') return full('none', 0);
     return storageSnapshot(home, db => {
@@ -132,7 +148,7 @@ export function createDashboardRolesReader(home, {
         // 원장 흐름 사건이 안 붙었는데 머리 줄이 바뀌었으면 제자리 덮어쓰기다: 원장 판독기가 어긋남을 확인하게 읽는다.
         if (print.heads !== base.print?.heads) touched = true;
         out = {next: {...base, rowid, print}, reset: false};
-        if (touched) out.next.entries = readEntries();
+        if (touched) out.next.entries = entriesOf();
       }
       if (databaseIdentity(home) !== identity) throw new Error('조회 중 저장소 파일 교체: 다시 읽어야 합니다');
       return out;
@@ -258,12 +274,16 @@ export function createDashboardRolesReader(home, {
   function read() {
     let state;
     try {
-      const {next, reset} = sync();
-      base = next;
-      state = advance(base.entries, reset);
+      if (!readEntries && storageMode(home) !== 'none') state = dashScan();
+      else {
+        const {next, reset} = sync();
+        base = next;
+        state = advance(base.entries, reset);
+      }
     } catch (error) {
       base = null;
       scan = null;
+      dash = null;
       throw error;
     }
     // 손상 줄은 다음 전체 읽기 전까지 기억한다(변화 없는 재조회도 503). OS 조회보다 먼저 판정한다.
