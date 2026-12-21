@@ -1,7 +1,7 @@
 import {workFollowup,elapsed} from './work-followup.mjs';
 import {sameOrigin} from './remote-access.mjs';
 import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
-import {readLedgerState,ledgerStreams} from './ledger-domains.mjs';
+import {readLedgerState} from './ledger-domains.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {workEntries,effectiveCardRole} from './handover-state.mjs';
@@ -9,14 +9,13 @@ import {listFactsOf,listFactsFromHistory} from './card-list-facts.mjs';
 import {workFactsOf} from './work-list-facts.mjs';
 // 운영 흐름은 저장된 관계와 근거만 읽는다. 실행·업무·인수 상태를 쓰거나 추정하지 않는다.
 import fs from 'node:fs';
-import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {storageMode,storageSnapshot,transaction,readStream,databaseIdentity} from './storage.mjs';
+import {storageMode,storageSnapshot,transaction,readStream} from './storage.mjs';
 import {WorkStore} from './work-store.mjs';
 import {workLetters} from './work-mail.mjs';
 import {listPageSize} from './dashboard-inbox.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
-import {withDashState, addressRows} from './dashboard-state-store.mjs';
+import {withDashState, addressRows, sourceMark} from './dashboard-state-store.mjs';
 import {Handover} from './handover.mjs';
 
 const validKey=value=>typeof value==='string'&&/^[\p{L}\p{N}_-]+\/[\p{L}\p{N}_-]+$/u.test(value);
@@ -273,18 +272,7 @@ export function operationsFlowIndex(home){
 // 그 사이 새 사건이 붙으면 다시 모은다(3번). 그래도 어긋나면 잠금 안에서 한 번에 읽는다(느리지만 같은 값).
 // 데이터가 10배면? 잠금 시간은 따라잡기 + 주소 SQL(목록 재료 행 수 비례, 수십 ms), 본문 읽기는 잠금 밖에서 행 수 비례.
 function indexInputs(home){
- const mark=db=>{
-  const rowid=db.prepare('SELECT max(rowid) AS v FROM events').get().v??0;
-  const last=rowid?db.prepare('SELECT stream,seq,payload FROM events WHERE rowid=?').get(rowid):null;
-  const head=db.prepare('SELECT seq,payload FROM heads WHERE stream=?');
-  const heads=['ledger.jsonl',...Object.values(ledgerStreams)].map(stream=>{
-   const row=head.get(stream);
-   return row?[stream,row.seq,row.payload]:[stream];
-  });
-  const sample=JSON.stringify([last&&[last.stream,last.seq,last.payload],heads]);
-  const print=createHash('sha256').update(sample).digest('hex');
-  return [databaseIdentity(home),rowid,print].join(':');
- };
+ const mark=db=>sourceMark(home,db);
  for(let attempt=0;attempt<3;attempt++){
   let plan;
   try{

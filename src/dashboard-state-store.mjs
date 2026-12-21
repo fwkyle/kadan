@@ -15,16 +15,18 @@
 // 적용하고 커밋한 뒤 다시 잠근다.
 // 데이터가 10배면? 처음 만들기는 행 수에 비례(210만 행을 holdRows씩 나눠 커밋), 평소 조회는 새 꼬리 행 수에만 비례한다.
 // 보관하는 것은 위치 숫자뿐이고(세션·역할 수 + 해당 종류 사건 수), 프로세스 힙에 원장 배열을 두지 않는다.
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {withLedgerView, sourceViewValues} from './ledger-view.mjs';
-import {domainProjector, legacyCorrupt} from './ledger-domains.mjs';
+import {domainProjector, legacyCorrupt, ledgerStreams} from './ledger-domains.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
 import {SLEEPING_NOTICE_KIND} from './sleeping-questions.mjs';
 import {readLedger} from './ledger.mjs';
-import {storageMode} from './storage.mjs';
+import {storageMode, databaseIdentity} from './storage.mjs';
 
 // 판 2(2026-12-21 2라운드): 손상 구분(SKIP)·종류별 범위 표·주소 색인·O(1) 표식. 판 1 표는 비우고 다시 만든다.
-export const DASH_STATE_VERSION = 2;
+// 판 3(2026-12-21 PR 1b-1): 오늘 패널·트리 입력용 작업 사건 묶음(task)·세션별 활동 접기(dash_activity)·경보 id별 마지막
+// (dash_alert_last)·마지막 감시 주기. 판이 다르면 dash 표 전체를 비우고 위치 0부터 다시 만든다.
+export const DASH_STATE_VERSION = 3;
 const LEGACY = 'ledger.jsonl';
 const BATCH = 500;
 export const HOLD_ROWS = 20000;
@@ -36,6 +38,7 @@ export const ROW = Object.freeze({
   mailbox: 8, // 우편함 영역 사건. 행은 두지 않고 표식(마지막 위치·개수)만 센다(잠든 역할 우편 수 재계산 판단)
   mailTransfer: 16, // 우편 이전(isMailTransfer). 운영 흐름 상세가 전부 본다
   watchCall: 32, // watch-ai-call. 운영 흐름 상세가 전부 본다
+  task: 64, // taskId가 있는 plan·send·done. 트리·카드 센터·인계 재작성(workEntries)이 읽는 작업 사건
 });
 const COUNT_ONLY = ROW.mailbox;
 const OPERATION_KINDS = new Set([
@@ -56,7 +59,24 @@ const schema = `
   CREATE TABLE dash_addr (addr TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(addr, position)) WITHOUT ROWID;
   CREATE TABLE dash_legacy (position INTEGER PRIMARY KEY, legacy_seq INTEGER NOT NULL);
 `;
-const TABLES = ['dash_last', 'dash_session_start', 'dash_role_profile', 'dash_rows', 'dash_addr', 'dash_legacy'];
+// 판 3에서 더한 표. 판 2 파일에는 없으므로 따로 만든다(IF NOT EXISTS).
+// dash_activity: buildTree가 role/session 사건에서 읽는 것 가운데 작업·수명·확정 인계 사건이 아닌 것(감시 호출·우편 읽음 등)을
+// 세션 키마다 접는다. 키·역할은 JSON 글자로 둬 문자열 아닌 값의 Map 키 구분을 지킨다. 원문은 복사하지 않는다.
+const schemaV3 = `
+  CREATE TABLE IF NOT EXISTS dash_activity (key TEXT PRIMARY KEY, role TEXT NOT NULL,
+    first_position INTEGER NOT NULL, last_position INTEGER NOT NULL, max_t TEXT, untracked INTEGER NOT NULL)
+    WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS dash_activity_changed ON dash_activity(last_position);
+  CREATE TABLE IF NOT EXISTS dash_alert_last (id TEXT PRIMARY KEY, first_position INTEGER NOT NULL,
+    position INTEGER NOT NULL) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS dash_alert_changed ON dash_alert_last(position);
+`;
+const TABLES = ['dash_last', 'dash_session_start', 'dash_role_profile', 'dash_rows', 'dash_addr', 'dash_legacy',
+  'dash_activity', 'dash_alert_last'];
+// 작업·수명·확정 인계 사건은 슬림 트리 입력에 실제 행으로 들어가므로 활동 접기에서 뺀다(한 사건은 둘 중 하나에만 든다).
+const isTaskEvent = entry => ['plan', 'send', 'done'].includes(entry.kind) && Boolean(entry.taskId);
+const isRealTreeRow = entry => isTaskEvent(entry) || entry.kind === 'start' || entry.kind === 'stop' ||
+  entry.kind === SLEEPING_NOTICE_KIND || entry.kind === 'handover' && entry.phase === 'transferred';
 // super-role.mjs roleOf와 같은 규칙(역할이 없으면 세션 이름에서 kadan- 접두를 뗀다).
 const roleOf = e => e.role ?? String(e.session ?? '').replace(/^kadan-/, '');
 
@@ -82,6 +102,11 @@ function statements(db) {
     row: db.prepare('INSERT OR IGNORE INTO dash_rows VALUES(?,?,?)'),
     addr: db.prepare('INSERT OR IGNORE INTO dash_addr VALUES(?,?)'),
     legacy: db.prepare('INSERT OR IGNORE INTO dash_legacy VALUES(?,?)'),
+    activityOf: db.prepare('SELECT max_t FROM dash_activity WHERE key=?'),
+    activity: db.prepare(`INSERT INTO dash_activity VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET
+      last_position=excluded.last_position, max_t=excluded.max_t, untracked=untracked+excluded.untracked`),
+    alert: db.prepare(`INSERT INTO dash_alert_last VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
+      position=excluded.position`),
   };
 }
 
@@ -113,7 +138,12 @@ function applyRow(sql, meta, row, value) {
     sql.last.run('hierarchy', row.position);meta.rolesRev++;
   } else if (kind === 'autopilot') {
     sql.last.run('autopilot', row.position);
+  } else if (kind === 'watch-cycle') {
+    sql.last.run('watch-cycle', row.position);
+  } else if (kind === 'alert' && typeof entry.id === 'string' && entry.id) {
+    sql.alert.run(entry.id, row.position, row.position);
   }
+  foldActivity(sql, meta, row, entry);
   const bits = [];
   if (kind === 'start' || kind === 'stop' || kind === SLEEPING_NOTICE_KIND) bits.push(ROW.lifecycle);
   if (kind === 'handover' && entry.phase === 'transferred') bits.push(ROW.transferred);
@@ -122,6 +152,7 @@ function applyRow(sql, meta, row, value) {
   const transfer = isMailTransfer(entry);
   if (transfer) bits.push(ROW.mailTransfer);
   if (kind === 'watch-ai-call') bits.push(ROW.watchCall);
+  if (isTaskEvent(entry)) bits.push(ROW.task);
   const mailbox = legacy ? mailboxProjector.legacy([value]) : mailboxProjector.rows([value]);
   if (mailbox.length) count(meta, ROW.mailbox, row.position);
   for (const bit of bits) {
@@ -136,26 +167,45 @@ function applyRow(sql, meta, row, value) {
   }
 }
 
+// buildTree(cli-tree.mjs:84-101)의 세션 키·역할·활동 시각·무표 send 규칙을 그대로 접는다. 시각 비교는 같은 JS 문자열 비교다.
+// 문자열이 아닌 시각(숫자 등)은 비교 순서가 사건 순서에 달려 접을 수 없다: activityOdd로 표시하고 읽는 쪽이 옛 계산으로 내린다.
+function foldActivity(sql, meta, row, entry) {
+  if (!entry.role && !entry.session) return;
+  if (entry.t && typeof entry.t !== 'string') meta.activityOdd = true;
+  if (isRealTreeRow(entry) || entry.transport === 'mailbox') return;
+  const role = entry.role || roleFromSession(entry.session);
+  const key = JSON.stringify(entry.session || `kadan-${role}`);
+  const saved = sql.activityOf.get(key);
+  let max = saved?.max_t ?? null;
+  if (typeof entry.t === 'string' && entry.t && (!max || entry.t > max)) max = entry.t;
+  const untracked = entry.kind === 'send' && !entry.taskId ? 1 : 0;
+  sql.activity.run(key, JSON.stringify(role), row.position, row.position, max, untracked);
+}
+// cli-tree.mjs roleFromSession과 같은 규칙(그 모듈을 부르면 순환 import가 된다).
+const roleFromSession = session => (typeof session === 'string' && session.startsWith('kadan-')
+  ? session.slice('kadan-'.length) : session);
+
 // 저장 위치 뒤의 원문 행을 최대 limit개 적용한다. {done}은 캐시 끝(info.position)까지 따라잡았는지다.
 export function applyDashState(db, info, source, limit = HOLD_ROWS) {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='dash_state_meta'").get()) db.exec(schema);
-  else if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='dash_addr'").get()) {
-    // 판 1 파일: 표 모양이 다르다. 상태표만 지우고 판 2로 다시 만든다(조회 캐시의 다른 표는 그대로).
-    for (const table of ['dash_state_meta', 'dash_last', 'dash_session_start', 'dash_role_profile', 'dash_rows']) {
-      db.exec(`DROP TABLE IF EXISTS ${table}`);
-    }
-    db.exec(schema);
+  // 표가 하나라도 없으면(처음, 판 1·2 파일, 일부 표 손실) 상태표 표를 모두 지우고 판 3 모양으로 다시 만든 뒤 위치 0부터
+  // 다시 적용한다(조회 캐시의 다른 표·세대는 그대로). 표만 빠지고 메타가 남아도 빈 표로 이어 쓰지 않는다(2라운드 034409a3-3).
+  const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
+  const missing = ['dash_state_meta', ...TABLES].some(table => !present.has(table));
+  if (missing) {
+    for (const table of ['dash_state_meta', ...TABLES]) db.exec(`DROP TABLE IF EXISTS ${table}`);
+    db.exec(schema + schemaV3);
   }
   let meta = readMeta(db);
-  const valid = meta && meta.version === DASH_STATE_VERSION && meta.generation === info.generation &&
+  const valid = !missing && meta && meta.version === DASH_STATE_VERSION && meta.generation === info.generation &&
     typeof meta.build === 'string' && typeof meta.corrupt === 'boolean' && typeof meta.kindless === 'boolean' &&
+    typeof meta.activityOdd === 'boolean' &&
     Number.isSafeInteger(meta.rolesRev) && meta.bits && typeof meta.bits === 'object' &&
     Number.isSafeInteger(meta.legacyCount) && meta.legacyCount >= 0 &&
     Number.isSafeInteger(meta.position) && meta.position >= 0 && meta.position <= info.position;
   if (!valid) {
     for (const table of TABLES) db.exec(`DELETE FROM ${table}`);
     meta = {version: DASH_STATE_VERSION, generation: info.generation, build: randomUUID(), position: 0,
-      corrupt: false, kindless: false, rolesRev: 0, bits: {}, legacyCount: 0};
+      corrupt: false, kindless: false, activityOdd: false, rolesRev: 0, bits: {}, legacyCount: 0};
   }
   const rowsOf = db.prepare(`SELECT position,stream,seq FROM source_rows
     WHERE position>? AND position<=? ORDER BY position LIMIT ?`);
@@ -176,12 +226,34 @@ export function applyDashState(db, info, source, limit = HOLD_ROWS) {
 }
 
 // 위치들의 사건을 원문에서 다시 읽는다. raw면 저장 순번(_ledgerOrder)을 남긴 원문, 아니면 전체 읽기와 같은 모양.
+// 위치 목록 → 전체 읽기와 같은 모양의 사건. 위치→원문 주소와 원문 본문을 LOAD_BATCH개씩 json_each 일괄 조회로 읽는다
+// (행마다 두 번 조회하던 것을 묶음마다 두 번으로). 본문 값은 ledger-view.mjs sourceViewValues와 같다(감시 요청의 큰 칸만 뺌).
+// 데이터가 10배면? 읽는 위치 수에 비례하고 조회 횟수는 위치 수/LOAD_BATCH다.
+const LOAD_BATCH = 2000;
 function loader(db, source) {
-  const at = db.prepare('SELECT stream,seq FROM source_rows WHERE position=?');
+  const refs = db.prepare(`SELECT w.key AS i,s.stream,s.seq FROM json_each(?) w
+    JOIN source_rows s ON s.position=w.value`);
+  const bodies = source.prepare(`SELECT w.key AS i, CASE WHEN e.stream=? AND
+    json_extract(e.payload,'$.kind')='watch-ai-request' THEN json_remove(e.payload,'$.parents','$.routes')
+    ELSE e.payload END AS payload FROM json_each(?) w
+    JOIN events e ON e.stream=json_extract(w.value,'$[0]') AND e.seq=json_extract(w.value,'$[1]')`);
   return (positions, {raw = false} = {}) => {
-    const rows = positions.map(position => ({...at.get(position), position}));
-    const values = sourceViewValues(source, rows);
-    return rows.map((row, index) => (raw ? values[index] : project(row, values[index])));
+    const out = [];
+    for (let from = 0; from < positions.length; from += LOAD_BATCH) {
+      const part = positions.slice(from, from + LOAD_BATCH);
+      const rows = part.map(position => ({position}));
+      for (const ref of refs.all(JSON.stringify(part))) Object.assign(rows[ref.i], {stream: ref.stream, seq: ref.seq});
+      const payloads = new Array(rows.length);
+      for (const body of bodies.all(ledgerStreams.system, JSON.stringify(rows.map(row => [row.stream, row.seq])))) {
+        payloads[body.i] = body.payload;
+      }
+      for (const [index, row] of rows.entries()) {
+        if (payloads[index] === undefined) throw new Error('원장 조회 위치의 사건을 찾을 수 없습니다');
+        const value = JSON.parse(payloads[index]);
+        out.push(raw ? value : project(row, value));
+      }
+    }
+    return out;
   };
 }
 
@@ -217,6 +289,10 @@ export function dashView(db, source, meta) {
     .map(row => row.position);
   return {
     corrupt: meta.corrupt,
+    // 문자열이 아닌 시각이 role/session 사건에 있다: 활동 접기를 믿을 수 없어 트리 입력은 옛 계산으로 내린다.
+    activityOdd: meta.activityOdd,
+    // 다시 만들기(build)마다 바뀐다. 프로세스 기억(슬림 트리 입력 등)이 이 값과 위치로 무효화를 가른다.
+    build: meta.build,
     // 운영 흐름의 옛 거절 기준(broken·종류 없음): 손상 또는 빈 종류
     operationsCorrupt: meta.corrupt || meta.kindless,
     position: meta.position,
@@ -224,6 +300,28 @@ export function dashView(db, source, meta) {
     rolesRev: `${meta.build}:${meta.rolesRev}`,
     lastHierarchyPath: () => lastOf('hierarchy')?.path ?? null,
     lastAutopilot: () => lastOf('autopilot'),
+    lastWatchCycle: () => lastOf('watch-cycle'),
+    // 여러 묶음에서 after 뒤 위치만(합쳐 원장 순서). 묶음마다 기본키 범위 조회다.
+    // limit을 주면 묶음마다 SQL LIMIT으로 앞쪽 limit개만 읽는다(청크 예열이 매번 남은 전체를 읽지 않게, 034409a3-5).
+    positionsAfter: (bits, after, limit = -1) => {
+      const merged = [...new Set(bits.flatMap(bit => db.prepare(
+        'SELECT position FROM dash_rows WHERE bit=? AND position>? ORDER BY position LIMIT ?').all(bit, after, limit)
+        .map(row => row.position)))].sort((a, b) => a - b);
+      return limit < 0 ? merged : merged.slice(0, limit);
+    },
+    // 위치들의 사건을 전체 읽기와 같은 모양으로 다시 읽는다.
+    load: positions => load(positions),
+    // after 뒤에 바뀐 세션 활동 접기(처음 위치 순서). 키·역할은 저장한 JSON을 푼 값이다.
+    activityAfter: after => db.prepare(`SELECT key,role,first_position,max_t,untracked FROM dash_activity
+      WHERE last_position>? ORDER BY first_position`).all(after).map(row => ({session: JSON.parse(row.key),
+      role: JSON.parse(row.role), firstPosition: row.first_position, maxT: row.max_t, untracked: row.untracked})),
+    // after 뒤에 바뀐 경보 id의 마지막 사건(처음 본 순서 — 옛 Map 삽입 순서와 같다).
+    alertsAfter: after => {
+      const rows = db.prepare(`SELECT id,position FROM dash_alert_last WHERE position>? ORDER BY first_position`)
+        .all(after);
+      const entries = load(rows.map(row => row.position));
+      return rows.map((row, index) => [row.id, entries[index]]);
+    },
     sessionStart: session => {
       const row = db.prepare('SELECT position FROM dash_session_start WHERE session=?').get(session);
       return row ? load([row.position])[0] : null;
@@ -286,6 +384,38 @@ export function withDashState(home, read, {holdRows = HOLD_ROWS} = {}) {
     });
     if (out.done) return out.value;
   }
+}
+
+// 서버 시작 예열: 상태표를 holdRows씩 적용하고 청크마다 이벤트 루프에 양보한다(동시 요청·404가 전체 생성 시간 동안
+// 막히지 않게). 판독기 경로의 withDashState는 같은 저장 위치에서 남은 청크만 이어 만든다(중복 작업 없음).
+// 데이터가 10배면? 청크 수만 10배(청크당 잠금 시간은 같다). 실패는 던진다(부르는 쪽이 한 줄 기록, 첫 요청이 다시 만든다).
+// 양보는 unref: 서버가 닫히면 예열 대기만으로 프로세스를 붙잡지 않는다. stop()이 참이면 다음 청크 전에 멈춘다.
+export const yieldTurn = () => new Promise(resolve => setImmediate(resolve).unref?.());
+export async function prewarmDashState(home, {holdRows = HOLD_ROWS, pause = yieldTurn, stop = () => false} = {}) {
+  let chunks = 0;
+  for (;;) {
+    if (stop()) return {chunks, stopped: true};
+    const out = withLedgerView(home, (db, info, source) => (db ? applyDashState(db, info, source, holdRows)
+      : {done: true}));
+    chunks++;
+    if (out.done) return {chunks};
+    await pause();
+  }
+}
+
+// 원본 상태 표식: 파일 식별값·마지막 사건 번호·끝 사건 1줄과 원장 흐름마다 머리 줄의 지문(모두 기본키 조회, 원장 길이와 무관).
+// 캐시 잠금 안에서 본 표식과 잠금 밖 snapshot의 표식이 같으면 같은 원본 상태로 본다. 같은 끝 번호 제자리 복원도 잡지만,
+// 끝 줄·머리 줄이 모두 같고 중간 줄만 바뀐 복원은 놓친다(운영 흐름 목록·오늘 패널이 같이 쓴다).
+export function sourceMark(home, db) {
+  const rowid = db.prepare('SELECT max(rowid) AS v FROM events').get().v ?? 0;
+  const last = rowid ? db.prepare('SELECT stream,seq,payload FROM events WHERE rowid=?').get(rowid) : null;
+  const head = db.prepare('SELECT seq,payload FROM heads WHERE stream=?');
+  const heads = [LEGACY, ...Object.values(ledgerStreams)].map(stream => {
+    const row = head.get(stream);
+    return row ? [stream, row.seq, row.payload] : [stream];
+  });
+  const sample = JSON.stringify([last && [last.stream, last.seq, last.payload], heads]);
+  return [databaseIdentity(home), rowid, createHash('sha256').update(sample).digest('hex')].join(':');
 }
 
 // 작은 사실 하나를 상태표에서 고른다. 저장소가 없는 홈이거나 손상 줄이 있으면 옛 계산(fromEntries)을

@@ -42,6 +42,8 @@ import {createDashboardTodayReader} from '../dashboard-today.mjs';
 import {createDashboardSleepingReader} from '../dashboard-sleeping.mjs';
 import {createDashboardRolesReader} from '../dashboard-roles.mjs';
 import {strictSessions} from '../strict-sessions.mjs';
+import {prewarmDashState} from '../dashboard-state-store.mjs';
+import {prewarmSlimInputs} from '../dashboard-ledger-inputs.mjs';
 
 export function cmdTree(_argv, flags = {}) {
   if (!flags.legacy) {
@@ -430,7 +432,20 @@ export function cmdWall(_argv, flags) {
       console.log('관제 화면 예열 건너뜀: 조회 캐시가 아직 준비되지 않았거나 다른 프로세스가 쓰는 중(첫 요청에서 만든다)');
       return;
     }
-    const timer = setTimeout(() => {
+    // 상태표(판 3)를 청크마다 양보하며 먼저 만든다: 판이 바뀐 뒤 첫 생성(21만 행 수 초)이 이벤트 루프를 막지 않게 한다.
+    // 실패하면 한 줄 남기고 첫 요청이 만든다. 데이터가 10배면? 청크 수만 늘고 청크마다 양보한다.
+    const timer = setTimeout(async () => {
+      const started = performance.now();
+      try {
+        // 서버가 닫히면 청크 사이에서 멈춘다(양보는 unref라 닫힌 서버를 위해 프로세스·쓰기 잠금을 붙잡지 않음).
+        const stop = () => !server.listening;
+        const {chunks} = await prewarmDashState(home, {stop});
+        console.log(`대시보드 상태표 예열: ${Math.round(performance.now() - started)}ms, ${chunks}청크`);
+        if (stop()) return;
+        const slim = await prewarmSlimInputs(home, {stop});
+        console.log(`슬림 트리 입력 예열: ${Math.round(performance.now() - started)}ms, ${slim.chunks}청크`);
+      } catch (error) { console.error(`대시보드 상태표 예열 실패(첫 요청에서 만든다): ${error.message}`); }
+      if (!server.listening) return;
       const warm = prewarmDashboard(loadSummary);
       if (warm.ok) console.log(`관제 화면 예열: ${warm.ms}ms`);
     }, 0);
