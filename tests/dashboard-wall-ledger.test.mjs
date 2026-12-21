@@ -248,3 +248,63 @@ test('[1b-2] 상태표 사실로 계산한 화면 재료는 옛 전체 배열과
   assert.ok(fresh.facts.watchEntries.length < all.length);
   assert.ok(fresh.facts.watchEntries.every(entry => !('parents' in entry) || entry.kind === 'watch-ai-report'));
 });
+
+// 화면 수집 전체: 같은 홈을 옛 경로(원장 배열을 읽은 snapshot)와 새 경로(상태표 사실 snapshot)로 수집해 화면 창구 응답을 견준다.
+const {createWallSnapshotLoader, loadWallSnapshot} = await import('../src/commands/tree-wall.mjs');
+const {readSnapshotData} = await import('../src/wall.mjs');
+const {dashboardData} = await import('../src/dashboard-api.mjs');
+const {storageSnapshot} = await import('../src/storage.mjs');
+const {wallCache} = await import('../src/wall-snapshot-cache.mjs');
+const {floor} = await import('../src/floor.mjs');
+
+// 수집 시각처럼 수집마다 달라지는 값만 뺀다.
+const VOLATILE = /^(collectedAt|checkedAt|ageMs|generatedAt|runtime)$/;
+const stable = value => JSON.parse(JSON.stringify(value, (key, item) => (VOLATILE.test(key) ? undefined : item)));
+function routesOf(home, {a, c, w1, w2}) {
+  const q = encodeURIComponent;
+  return ['summary', 'status', `status?super=${q(SUPER)}`, 'workspace', 'workspace?collection=work',
+    'workspace?collection=executions', 'kanban', 'worktime', 'sessions', 'runs', 'flow-unconfirmed',
+    `detail?card=${q(`work:${w1}`)}`, `detail?card=${q(`work:${w2}`)}`, `detail?card=${q(a)}`, `detail?card=${q(c)}`];
+}
+const respond = (snapshot, routes) => Object.fromEntries(routes.map(route => {
+  try { return [route, stable(dashboardData(snapshot, new URL(`http://x/api/dashboard/${route}`)))]; }
+  catch (error) { return [route, `오류:${error.message}`]; }
+}));
+function collectBoth(home) {
+  process.env.KADAN_HOME = home;
+  const loader = createWallSnapshotLoader(null, {summaryBodies: true});
+  const fresh = loader.build(readSnapshotData(loader, home));
+  const old = loader.build(storageSnapshot(home, () => loader.read()));
+  fresh.home = old.home = home;
+  // 맥 자원·프로세스 측정은 원장과 무관하고 수집마다 다르다. 같은 측정값으로 맞춘다.
+  for (const key of ['resources', 'resourceError', 'processes']) old[key] = fresh[key];
+  return {fresh, old};
+}
+
+test('[1b-2] 화면 수집: 상태표 사실 snapshot의 전 화면 응답이 원장 배열 snapshot과 같고 원장 배열을 들지 않는다',
+  () => {
+    resetIncremental();resetSlimInputs();wallCache.clear();
+    const home = makeHome(), keys = fill(home);
+    const list = floor.list;
+    floor.list = () => [{session: `kadan-${GA}`, alive: true, pid: 200}];
+    try {
+      const {fresh, old} = collectBoth(home);
+      assert.ok(fresh.ledger, '새 경로는 상태표 사실을 든다');
+      assert.equal(fresh.entries, undefined, '새 경로 snapshot에는 원장 배열이 없다');
+      assert.equal(fresh.ledgerState, null);
+      assert.ok(Array.isArray(old.entries) && !old.ledger, '옛 경로는 원장 배열');
+      assert.equal(fresh.ledgerLines, old.entries.length);
+      const routes = routesOf(home, keys), now = respond(fresh, routes), before = respond(old, routes);
+      for (const route of routes) assert.deepEqual(now[route], before[route], route);
+      assert.deepEqual(routes.filter(route => typeof now[route] === 'string').map(route => [route, now[route]]), [],
+        '모든 창구가 실제로 답한다');
+      // 감시 개요는 지금 시각(24시간 창)에 달려 두 수집의 값이 ms 단위로 다르다. 고정 시각 대조는 위 시험이 한다.
+      const noWatch = value => JSON.parse(JSON.stringify(value, (key, item) => (key === 'monitoring' ? undefined : item)));
+      assert.deepEqual(noWatch(stable(fresh.center)), noWatch(stable(old.center)));
+      assert.deepEqual(fresh.center.monitoring.boards.map(board => [board.name, board.state, board.roles]),
+        old.center.monitoring.boards.map(board => [board.name, board.state, board.roles]));
+      assert.deepEqual(stable(fresh.tree), stable(old.tree));
+      assert.equal(incrementalInfo(home), null);
+      assert.ok(Object.values(incrementalCounts()).every(count => count === 0), JSON.stringify(incrementalCounts()));
+    } finally { floor.list = list; }
+  });

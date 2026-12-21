@@ -5,9 +5,10 @@ import { effectiveWorkOwner } from "../handover-state.mjs";
 import { superProfiles } from "../super-role.mjs";
 import { buildKanban } from "../dashboard-kanban.mjs";
 import { repoOfRow, repoOfDecision } from "./repo-view.mjs";
+import { ledgerEntries } from "./shared.mjs";
 
 export function kanbanData(snapshot, url, stamp, m) {
-  const entries = snapshot.entries ?? [];
+  const entries = ledgerEntries(snapshot);
   const works = (registeredCenterWorks(snapshot).works ?? []).map((w) => ({ ...w, owner: effectiveWorkOwner(w, entries) }));
   const profiles = snapshot.ledgerLines === null ? null : superProfiles(entries);
   const executions = m.rows.filter((r) => r.kind !== "work");

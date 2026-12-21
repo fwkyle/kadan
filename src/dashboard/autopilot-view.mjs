@@ -16,8 +16,11 @@ function lastAutopilotEntry(entries) {
 
 // Autopilot 상태 띠 재료. on: true/false, 모르면 null(원장·결정 기록을 못 읽음).
 export function autopilotStrip(snapshot, now = Date.now()) {
-  if (snapshot.ledgerLines === null || !Array.isArray(snapshot.entries)) return { on: null, reason: "원장을 읽지 못함" };
-  const last = lastAutopilotEntry(snapshot.entries);
+  // 상태표 사실로 수집한 snapshot이면 그 사실이 든 마지막 autopilot 사건 하나를 쓴다(원장 배열 없음).
+  if (snapshot.ledgerLines === null || !(snapshot.ledger || Array.isArray(snapshot.entries))) {
+    return { on: null, reason: "원장을 읽지 못함" };
+  }
+  const last = snapshot.ledger ? snapshot.ledger.lastAutopilot : lastAutopilotEntry(snapshot.entries);
   const state = autopilotState(last ? [last] : [], now);
   if (state.on) {
     const s = state.start;

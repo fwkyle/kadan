@@ -18,7 +18,7 @@
 //
 // 데이터가 10배면? 프로세스에 남는 것은 슬림 행(작업·수명 사건 수), send 연결 칸(send 수 × 약 200바이트), 며칠 치 감시
 // 주기의 작은 칸, 1시간 활동이다. 감시 주기·감시 요청 원문·우편 본문은 들지 않는다. 평소 갱신은 새 꼬리 행 수에 비례한다.
-import {ROW, withDashState, sourceMark} from './dashboard-state-store.mjs';
+import {ROW, withDashState, sourceMark, yieldTurn} from './dashboard-state-store.mjs';
 import {slimTreeInputs, SLIM_CHUNK, warnFallback} from './dashboard-ledger-inputs.mjs';
 import {withLedgerView} from './ledger-view.mjs';
 import {mailboxView, mailWaitingLetters} from './mail-view.mjs';
@@ -73,7 +73,7 @@ function workLettersOf(home, sends, work, cards, log) {
 }
 
 export function createWallLedger(home, {now = Date.now, log = console.error} = {}) {
-  let alertMemo = null, sendMemo = null, watchMemo = null, activityMemo = null, mailMemo = null;
+  let alertMemo = null, sendMemo = null, watchMemo = null, activityMemo = null, mailMemo = null, workMemo = null;
   const stale = (memo, view) => memo?.build !== view.build || view.position < memo.position;
 
   // send 연결 칸: 새 꼬리만 이어 붙인다(새 send가 있으면 새 배열). 처음에는 WALL_CHUNK개씩 나눠 읽는다.
@@ -202,13 +202,16 @@ export function createWallLedger(home, {now = Date.now, log = console.error} = {
       rememberMailboxQueries(entries, {waiting: mailMemo.waiting, recent: new Map()});
       watchMemo.key = watchKey;watchMemo.entries = entries;
     }
+    // 운영 흐름 후속 판정 재료의 원문 주소: 그 묶음 표식이 그대로면 다시 모으지 않는다(본문은 부르는 쪽이 snapshot에서 읽는다).
+    const workStamp = view.stamp(ROW.work);
+    if (workMemo?.stamp !== workStamp) workMemo = {stamp: workStamp, refs: view.workRefs()};
     const sends = sendMemo.list;
     return {facts: {slim, slimEntries: slim.entries, watchEntries: watchMemo.entries, alerts: alertMemo.list,
       activity: activityMemo.rows, sends, hierarchyPath: view.lastHierarchyPath(),
-      lastAutopilot: view.lastAutopilot(), waitingCount: mailMemo.waiting.length,
+      lastAutopilot: view.lastAutopilot(), waitingCount: mailMemo.waiting.length, lines: view.lines(),
       workSends: (work, cards) => createWorkSendSelector(sends, cards)(work),
       workLetters: (work, cards) => workLettersOf(home, sends, work, cards, log)},
-    refs: view.workRefs(), legacyCount: view.legacyCount, mark: sourceMark(home, context.source)};
+    refs: workMemo.refs, legacyCount: view.legacyCount, mark: sourceMark(home, context.source)};
   }
 
   return {
@@ -227,6 +230,35 @@ export function createWallLedger(home, {now = Date.now, log = console.error} = {
         }
       } catch (error) { warnFallback(`조회 캐시를 쓸 수 없음: ${error.message}`, log); }
       return {transient: true};
+    },
+    // 서버 시작 예열: 처음 적재(슬림 행·send 연결 칸·며칠 치 감시 사건·하루 치 활동)를 청크마다 잠금을 따로 쥐고 양보하며 읽는다.
+    // 데이터가 10배면? 청크 수만 늘고 청크당 잠금 시간은 같다. 쓸 수 없는 상태표면 바로 끝낸다(첫 요청이 폴백한다).
+    async prewarm({pause = yieldTurn, stop = () => false} = {}) {
+      for (let chunks = 1; ; chunks++) {
+        if (stop()) return {chunks: chunks - 1, stopped: true};
+        if (!withDashState(home, (view, context) => collect(view, context))?.more) return {chunks};
+        await pause();
+      }
+    },
+    // 표식이 거듭 어긋날 때: 캐시 잠금 안에서 사실을 끝까지 모으고 그 안에서 read(prepared)를 부른다(잠금 순서 캐시 → 원본,
+    // 한 시점 읽기라 표식 대조가 필요 없다 — mark는 null로 넘긴다). read가 던진 오류는 그대로 던지고, 캐시 쪽 실패·
+    // 쓸 수 없는 상태표는 read({transient: true})로 내린다(잠금 밖).
+    locked(read) {
+      let readError = null, out = null;
+      try {
+        out = withDashState(home, (view, context) => {
+          let got;
+          do { got = collect(view, context, {limit: Infinity}); } while (got.more);
+          if (got.reason) return {reason: got.reason};
+          try { return {value: read({...got, mark: null})}; } catch (error) { readError = error;throw error; }
+        });
+      } catch (error) {
+        if (readError) throw readError;
+        warnFallback(`조회 캐시를 쓸 수 없음: ${error.message}`, log);
+      }
+      if (out && !out.reason) return out.value;
+      if (out?.reason) warnFallback(out.reason, log);
+      return read({transient: true});
     },
   };
 }

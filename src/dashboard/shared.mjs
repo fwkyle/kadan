@@ -12,6 +12,7 @@ import { nextTimeBoundary } from "../wall-snapshot-cache.mjs";
 import { taskIdentity } from "../task-identity.mjs";
 import { readMailBody } from "../ledger.mjs";
 import { mailboxLetters } from "../mailbox.mjs";
+import { countWaitingReplies } from "../mailbox-state.mjs";
 import { mailStatus, listPageSize } from "../dashboard-inbox.mjs";
 import { buildCardWorktimes, modelUnknownLabel } from "../card-worktime.mjs";
 import { listFactsClockHigh } from "../card-list-facts.mjs";
@@ -99,8 +100,11 @@ const sameDecisions = (a, b) => {
 // 관계표. 경로는 원장의 마지막 hierarchy-loaded 사건이 정하고(원장이 같으면 같다), 내용은 원장 밖 파일이라 매번 읽는다.
 // 파일 글이 직전과 같으면 같은 객체를 돌려줘, 관계표를 입력으로 쓰는 조각이 관계표가 바뀐 때만 다시 계산한다.
 // 결과는 readActiveHierarchy와 같다(읽기·해석 실패는 null).
-function activeHierarchy(entries) {
-  const file = piece("hierarchy-path", [entries, entries.length], () => activeHierarchyPath(entries));
+// 상태표 사실로 수집한 snapshot(snapshot.ledger)이면 그 사실이 든 마지막 관계표 경로를 쓴다(원장 배열 없음).
+function activeHierarchy(snapshot) {
+  const entries = snapshot.entries || [];
+  const file = snapshot.ledger ? snapshot.ledger.hierarchyPath
+    : piece("hierarchy-path", [entries, entries.length], () => activeHierarchyPath(entries));
   if (!file) return null;
   let text;
   try { text = fs.readFileSync(file, "utf8"); } catch { return null; }
@@ -108,6 +112,13 @@ function activeHierarchy(entries) {
     try { return Object.freeze(Object.fromEntries(parseHierarchy(JSON.parse(text)))); } catch { return null; }
   });
 }
+// 작업·수명·확정 인계 사건만 읽는 계산(책임 감독·프로필·세대·든 일·작업 시간)의 입력. 상태표 사실로 수집한 snapshot이면
+// 슬림 입력(그 사건들만 든 배열)이고, 아니면 원장 사건 배열이다. 계산 함수는 같다.
+// 데이터가 10배면? 슬림 입력은 작업·수명 사건 수에만 비례한다(감시 주기·우편 본문 없음).
+export const ledgerEntries = (snapshot) => snapshot.ledger?.slimEntries ?? snapshot.entries ?? [];
+// 답을 기다리는 질문 수. 사실 경로는 우편 현재 상태의 답 대기 수이고, 아니면 원장 배열의 우편함 계산이다(같은 값).
+export const waitingReplies = (snapshot) => (snapshot.ledger ? snapshot.ledger.waitingCount
+  : countWaitingReplies(letters(snapshot)));
 export const pick = (value, keys) =>
   Object.fromEntries(keys.map((key) => [key, value[key] ?? null]));
 const rowFields =
@@ -119,7 +130,7 @@ const worktimeCache = new WeakMap();
 export function worktimes(snapshot) {
   let value = worktimeCache.get(snapshot);
   if (!value) {
-    const cards = snapshot.center.cards, entries = snapshot.entries || [];
+    const cards = snapshot.center.cards, entries = ledgerEntries(snapshot);
     value = piece("worktimes", [cards, entries, entries.length], () => buildCardWorktimes(cards, entries));
     worktimeCache.set(snapshot, value);
   }
@@ -207,7 +218,7 @@ export function model(snapshot, includeWorks = true) {
     reviewFlows,
     reviewByCard,
     identity: taskIdentity(cards),
-    hierarchy: activeHierarchy(snapshot.entries || []),
+    hierarchy: activeHierarchy(snapshot),
     builtAt,
   };
   cache.set(snapshot, result);

@@ -5,8 +5,7 @@ import {
   WORKTIME_PERIODS,
 } from "../card-worktime.mjs";
 import { liveSessions } from "../dashboard-band.mjs";
-import { letters, pick, worktimes } from "./shared.mjs";
-import { countWaitingReplies } from "../mailbox-state.mjs";
+import { pick, worktimes, waitingReplies } from "./shared.mjs";
 import { sidebarRepos } from "./repo-view.mjs";
 import { autopilotStrip } from "./autopilot-view.mjs";
 
@@ -61,7 +60,7 @@ export function summaryData(snapshot, url, stamp) {
     linked = new Set((works || []).flatMap((work) => work.executions.map((e) => e.key)));
   let waiting = null;
   try {
-    waiting = countWaitingReplies(letters(snapshot));
+    waiting = waitingReplies(snapshot);
   } catch {}
   // 비서가 살아 있는지(2026-10-06 [kyle] 비서 항상 1개). 세션 상태를 모르면 null — 꺼짐으로 꾸미지 않는다.
   const live = liveSessions(snapshot.center);

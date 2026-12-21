@@ -66,14 +66,16 @@ export function registeredCenterWorks(snapshot){
 export function prepareCenterWall(snapshot){
  if(!snapshot||typeof snapshot!=='object')return {works:null,workError:null};
  const hit=worksBySnapshot.get(snapshot);if(hit)return hit;
- const {centerError,entries=[],home,ledgerState}=snapshot,center=centerError?null:snapshot.center;
+ // 상태표 사실로 수집한 snapshot(ledger)이면 업무 우편을 연결 칸으로 고르고 원장 배열·원장 상태를 쓰지 않는다
+ // (운영 흐름 재료는 수집 때 읽어 둔 snapshot.operationsInputs).
+ const {centerError,entries=[],home,ledgerState,ledger=null}=snapshot,center=centerError?null:snapshot.center;
  let {works,workError}=registeredCenterWorks(snapshot);
  // 카드 상태 키(snapshot.centerKey)가 같으면 업무 목록 계산(약 2.3초)도 같다. 키가 없으면(저장소 없는 홈·시험) 매번 계산한다.
  let builtAt=0;
  const compute=()=>{builtAt=Date.now();if(snapshot.operationsInputsError)throw new Error(snapshot.operationsInputsError);
   return workDashboardModel(works,center,entries,
   operationsFlowSummaries(home,works,{ledgerState:ledgerState??undefined,cards:center?.cards,
-   inputs:snapshot.operationsInputs}));};
+   inputs:snapshot.operationsInputs}),ledger);};
  const modelKey = center && snapshot.centerKey ? snapshot.workModelKey ?? snapshot.centerKey : null;
  if(works)try{works=wallCache.memo('works-model',modelKey,compute,{maxAge:TIME_DEPENDENT_MAX_AGE_MS,boundary:()=>nextTimeBoundary(center?.cards,builtAt)})}catch(error){works=null;workError=error.message;}
  const value={works,workError};worksBySnapshot.set(snapshot,value);return value;

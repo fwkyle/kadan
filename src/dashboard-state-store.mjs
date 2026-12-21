@@ -17,6 +17,7 @@
 // 보관하는 것은 위치 숫자뿐이고(세션·역할 수 + 해당 종류 사건 수), 프로세스 힙에 원장 배열을 두지 않는다.
 import {createHash, randomUUID} from 'node:crypto';
 import {withLedgerView, sourceViewValues} from './ledger-view.mjs';
+import {metaGet} from './ledger-view-store.mjs';
 import {domainProjector, legacyCorrupt, ledgerStreams} from './ledger-domains.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
 import {SLEEPING_NOTICE_KIND} from './sleeping-questions.mjs';
@@ -359,6 +360,8 @@ export function dashView(db, source, meta) {
     lastHierarchyPath: () => lastOf('hierarchy')?.path ?? null,
     lastAutopilot: () => lastOf('autopilot'),
     lastWatchCycle: () => lastOf('watch-cycle'),
+    // 전체 읽기(readLedger)가 돌려줄 사건 수. 조회 캐시가 통합 조회 행 수를 메타에 적어 둔 값이다(행을 세지 않는다).
+    lines: () => JSON.parse(metaGet(db, 'counts') ?? '{}')['']?.total ?? 0,
     // 문자열이 아닌데 시각으로 읽히는 t가 있다: 날짜 창으로 고르는 재료(감시 개요·활동 그래프)는 옛 계산으로 내린다.
     timeOdd: meta.timeOdd,
     // 그 날짜들(KST, filters.date) 사건의 가장 앞 위치. 날짜마다 색인 한 번(O(log n))이다. 없으면 null.

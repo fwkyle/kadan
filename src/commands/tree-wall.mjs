@@ -1,6 +1,5 @@
 // kadan tree·wall·dashboard (HW-3-impl: cli.mjs에서 옮김)
 import { readLedgerState, projectLedger } from "../ledger-domains.mjs";
-import { readLedgerViewIncremental } from "../ledger-incremental.mjs";
 import { storageMode, storageSnapshot } from "../storage.mjs";
 import { captureRuntimeVersion } from "../runtime-version.mjs";
 import { attachWatchOverview, createCachedWatchProcesses } from "../watch-overview.mjs";
@@ -12,7 +11,7 @@ import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { floor } from "../floor.mjs";
 import { ledgerHome, ledgerPath, readLedger, readMailBody } from "../ledger.mjs";
-import { buildWallSnapshot, createWallServer, withWaitSnapshots } from "../wall.mjs";
+import { buildWallSnapshot, createWallServer, readSnapshotData, withWaitSnapshots } from "../wall.mjs";
 import { collectResources } from "../watch-resource.mjs";
 import { collectProcesses, createProcessCache, exceededSignals, processThresholds } from "../process-watch.mjs";
 import { currentSocket, tmux, tmuxClientEnv, tmuxConfPath } from "../floor-tmux.mjs";
@@ -42,8 +41,9 @@ import {createDashboardTodayReader} from '../dashboard-today.mjs';
 import {createDashboardSleepingReader} from '../dashboard-sleeping.mjs';
 import {createDashboardRolesReader} from '../dashboard-roles.mjs';
 import {strictSessions} from '../strict-sessions.mjs';
-import {prewarmDashState} from '../dashboard-state-store.mjs';
-import {prewarmSlimInputs} from '../dashboard-ledger-inputs.mjs';
+import {prewarmDashState, sourceMark, addressRows} from '../dashboard-state-store.mjs';
+import {prewarmSlimInputs, slimTree} from '../dashboard-ledger-inputs.mjs';
+import {createWallLedger} from '../dashboard-wall-ledger.mjs';
 
 export function cmdTree(_argv, flags = {}) {
   if (!flags.legacy) {
@@ -84,24 +84,30 @@ function dashboardStores(home) {
 // 생존 여부·자원·감시 프로세스는 원장에 없는 값이라 매번 새로 읽는다.
 // centerOnly(`kadan tree`): 카드 상태 요약만 만든다. 한 번 쓰고 끝나는 프로세스라 기억 재사용 키(버전)를 읽지 않고,
 // 카드는 본문 없이 사건 행만(readRows) 읽으며, 설명 입력·결정·업무 흐름 입력은 읽지 않는다.
-function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, centerOnly) {
+// pre: 조회 캐시 잠금 안에서 미리 모은 상태표 사실(dashboard-wall-ledger.mjs prepare). 있으면 원장 배열을 읽지 않는다.
+// 그 사실은 잠금 안에서 본 원본 상태의 것이라, 이 snapshot(db)의 원본 상태 표식이 다르면 쓰지 않고 null을 돌린다(부르는 쪽이
+// 다시 모은다). 캐시 잠금 안에서 부른 경우(mark null)는 한 시점 읽기라 대조하지 않는다.
+// 데이터가 10배면? 사실 경로는 원장 길이와 무관(새 꼬리만). 사실이 없는 경로만 원장 전체를 한 번 읽는다.
+function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, centerOnly, pre = null, db = null) {
   const collectedAt = new Date();
   const home = ledgerHome();
+  const ledger = pre?.facts ?? null;
+  if (ledger && pre.mark !== null && sourceMark(home, db) !== pre.mark) return null;
   let versions = {all: null, cards: null, works: null};
   if (!centerOnly) try { versions = dashboardDataVersions(home); } catch { /* 버전 없음: 이번 수집은 재사용하지 않는다 */ }
   const version = versions.all;
   const file = ledgerPath();
-  let entries = [];
+  // 사실 경로에서는 entries가 없다(undefined). 원장 사건 배열을 직접 읽는 옛 HTML 화면만 요청 때 따로 읽는다(withEntries).
+  let entries = ledger ? undefined : [];
   let ledgerLines = null,ledgerState=null;
   const errors = [];
-  try {
+  if (ledger) ledgerLines = ledger.lines;
+  else try {
     ({ state: ledgerState, entries } = wallCache.memo("ledger", version, () => {
-      // SQLite는 커서 뒤 새 사건만 읽는다. 버전마다 entries는 새 배열이다. 빈 홈은 전체 읽기 한 번으로 둘 다 만든다.
-      if (storageMode(home) === "none") {
-        const state = readLedgerState(home);
-        return { state, entries: projectLedger(state) };
-      }
-      return readLedgerViewIncremental(home);
+      // 상태표를 쓰지 않는 경로(저장소 없는 홈, `kadan tree`, 상태표를 믿을 수 없을 때의 폴백)는 원장을 한 번 읽는다.
+      // 원장 증분 판독기는 올리지 않는다(incrementalInfo(home)는 null 그대로). 버전마다 entries는 새 배열이다.
+      const state = readLedgerState(home);
+      return { state, entries: projectLedger(state) };
     }));
     ledgerLines = entries.length;
   } catch (error) {
@@ -118,18 +124,22 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, ce
   catch(error){workError=error;}
   let operationsInputs=null,operationsInputsError=null,decisions=[],decisionError=null,decisionWarning=null;
   if (centerOnly) return {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,
-    version,file,entries,ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,briefInputs:null,
-    operationsInputs,operationsInputsError,decisions,decisionError};
+    version,file,entries,ledger,ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,
+    briefInputs:null,operationsInputs,operationsInputsError,decisions,decisionError};
   const briefInputs=readHumanBriefInputs(home,cards.map(c=>c.key));
   try{
     const read=new DecisionStore(home).readList({dashboard:true});
     decisions=read.decisions;decisionWarning=decisionSkipWarning(read.skipped);
   }catch(error){decisionError=error.message;}
   if(registeredWorks)try{
-    operationsInputs=readOperationsFlowInputs(home,registeredWorks,{cards,ledgerState,decisions,decisionError});
+    // 사실 경로: 후속 판정 재료(상태표가 모아 둔 원문 주소)의 본문만 이 snapshot에서 읽는다(운영 흐름 목록과 같은 방식).
+    operationsInputs=ledger
+      ?readOperationsFlowInputs(home,registeredWorks,{cards,decisions,decisionError},
+        {rows:addressRows(db,pre.refs,pre.legacyCount)})
+      :readOperationsFlowInputs(home,registeredWorks,{cards,ledgerState,decisions,decisionError});
   }catch(error){operationsInputsError=error.message;}
   return {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,version,file,entries,
-    ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
+    ledger,ledgerLines,ledgerState,errors,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
     operationsInputsError,decisions,decisionError,decisionWarning};
 }
 
@@ -224,7 +234,7 @@ function tmuxServerMissing() {
 
 function buildWallData(data) {
   const {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,version,file,entries,
-    ledgerLines,ledgerState,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
+    ledger=null,ledgerLines,ledgerState,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
     operationsInputsError,decisions,decisionError,decisionWarning=null}=data;
   const errors=[...data.errors];
   const resourceSnapshot = listOnly || centerOnly ? {}
@@ -244,11 +254,15 @@ function buildWallData(data) {
       .filter((item) => item.alive !== false)
       .map((item) => [item.session, item])
   );
-  const inputs = treeInputs(entries);
+  // 사실 경로는 슬림 트리 입력(상태표)을, 아니면 원장 배열에서 거른 트리 입력을 쓴다. 계산 함수는 같다.
+  // 두 입력의 revision은 번호 체계가 달라 기억 키에 경로 표시를 붙인다.
+  const inputs = ledger ? ledger.slim : treeInputs(entries);
+  const revision = `${ledger ? 's' : 'e'}${inputs.revision}`;
   const aliveKey = JSON.stringify(Object.keys(aliveBySession).sort()
     .map(name => [name, aliveBySession[name].pid ?? null]));
-  const treeKey = version && JSON.stringify([versions.cards, inputs.revision, aliveKey]);
-  const baseTree = wallCache.memo('tree', treeKey, () => buildTree(inputs.entries,aliveBySession,cards));
+  const treeKey = version && JSON.stringify([versions.cards, revision, aliveKey]);
+  const baseTree = wallCache.memo('tree', treeKey, () => (ledger ? slimTree(inputs, aliveBySession, cards)
+    : buildTree(inputs.entries,aliveBySession,cards)));
   // 대기 출력 꼬리(out/*.wait-*.txt)는 옛 HTML 화면만 쓴다. 새 화면 수집은 건너뛰고 옛 화면을 그릴 때 붙인다.
   const tree = includeWaitSnapshots ? withWaitSnapshots(baseTree,home) : baseTree;
   let center=null, centerError=null,centerKey=null;
@@ -257,7 +271,7 @@ function buildWallData(data) {
     if(cardError)throw cardError;
     const runtimeKnown=!errors.some(x=>x.startsWith("생존"));
     // 카드 상태 계산은 원장·카드 파일과 세션 생존 여부(pid 포함)가 같으면 결과가 같다.
-    centerKey = version && JSON.stringify([versions.cards, inputs.revision, runtimeKnown, aliveKey, summaryBodies]);
+    centerKey = version && JSON.stringify([versions.cards, revision, runtimeKnown, aliveKey, summaryBodies]);
     // 상태 판정이 현재 시각을 본다(card-center의 activityAt 비교). 계산한 시각을 쓰고, 카드에 적힌 다음 시각 경계가 지나면 다시 계산한다.
     let builtAt = 0;
     const cached = wallCache.memo("center", centerKey, () => buildCardCenter({cards,entries:inputs.entries,tree,runtimeKnown,now:(builtAt=Date.now())}),
@@ -268,20 +282,36 @@ function buildWallData(data) {
     // 대체한 이전 세대 식별자: tree가 이미 읽은 사건 배열을 한 번 훑어 사슬을 만든다(원장 추가 읽기 없음). 사건이 바뀔 때만 다시 만든다.
     // 현재 살아 있는 세대의 값 빼기는 생존 상태에 따라 달라지므로 매번 싸게 다시 한다.
     const roles = [...new Map(tree.flatMap(b => b.roles).map(r => [r.role, r])).values()];
-    const built = wallCache.memo("lineage", version && String(inputs.revision), () => buildLineage(inputs.entries));
+    const built = wallCache.memo("lineage", version && revision, () => buildLineage(inputs.entries));
     const lineage = lineageFor(built, roles.filter(r => r.life?.state === "alive"));
     center = { ...cached, roles: roles.map(r => ({ ...r, executionKind: kinds.get(r.role) ?? null,
       supersedes: lineage.get(r.role) ?? [], firstStartedAt: built.firstStartedAt.get(r.role) ?? null })) };
     if(workError)throw workError;
     if(!listOnly){
       const watchName=watchProcessName(home),profilePath=defaultProfilePath(home);
-      center=attachWatchOverview(center,entries,{works:registeredWorks,watchName,
+      // 사실 경로: 슬림 입력 + 감시 개요가 더 읽는 사건만 든 배열(답 대기 우편은 그 배열에 미리 넣어 둔 현재 상태).
+      center=attachWatchOverview(center,ledger?ledger.watchEntries:entries,{works:registeredWorks,watchName,
         readProcesses:()=>cachedWatchProcesses(watchName),profilePath:fs.existsSync(profilePath)?profilePath:null});
     }
   } catch(error) { centerError=error.message; }
   let cardFiles = null;
+  const filesOf = list => collectCardFiles(list, {readBody: digest => readMailBody(digest, home)});
   return {
     center,centerError,tree,waitSnapshotsApplied:includeWaitSnapshots,ledgerState,registeredWorks,runtime,
+    // 상태표 사실(없으면 entries로 옛 계산). 화면 판독기(dashboard/*.mjs)는 이것이 있으면 원장 배열 없이 계산한다.
+    ledger,
+    // 옛 HTML 화면(서버 렌더)은 원장 사건 배열을 직접 읽는다. 사실 경로의 snapshot에는 배열이 없으므로 그 요청에서만
+    // 원장을 한 번 읽어 얹은 사본을 준다. 사본은 응답 뒤 버린다(snapshot·기억에 넣지 않는다 — 상주 없음).
+    // 데이터가 10배면? 옛 HTML 요청 한 번에 원장 전체 읽기 한 번(요청 수에 비례). JSON 창구는 이 함수를 부르지 않는다.
+    withEntries() {
+      if (!ledger) return this;
+      let list, lines = null, files = null;
+      try { list = readLedger(home);lines = list.length; } catch { list = []; }
+      return Object.defineProperties({}, {...Object.getOwnPropertyDescriptors(this),
+        entries: {value: list, enumerable: true}, ledgerLines: {value: lines, enumerable: true},
+        mailbox: {value: lines === null ? null : recentSends(list), enumerable: true},
+        cardFiles: {get() { return files ??= lines === null ? {} : filesOf(list); }, enumerable: true}});
+    },
     registeredWorkError:workError?.message??null,
     briefInputs,operationsInputs,operationsInputsError,decisions,decisionError,decisionWarning,
     ...resourceSnapshot,
@@ -291,11 +321,10 @@ function buildWallData(data) {
     // 업무 후속 판정에는 우편/흐름 등 더 넓은 입력이 필요하므로 기존 전체 버전을 유지한다.
     workModelKey: version && JSON.stringify([version, centerKey]),
     version: fs.existsSync(new URL("../../package.json", import.meta.url)) ? JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version : "",
-    mailbox: ledgerLines === null || centerOnly ? null : recentSends(entries),
+    mailbox: ledgerLines === null || centerOnly || !entries ? null : recentSends(entries),
     // 옛 HTML 카드 본문을 펼칠 때만 쓴다. 새 대시보드 API는 과거 첨부 파일을 읽지 않는다.
     get cardFiles() {
-      cardFiles ??= ledgerLines === null ? {} : collectCardFiles(entries,
-        {readBody: digest => readMailBody(digest, home)});
+      cardFiles ??= ledgerLines === null || !entries ? {} : filesOf(entries);
       return cardFiles;
     },
     collectedAt,
@@ -306,16 +335,39 @@ function buildWallData(data) {
 }
 
 // 서버는 read만 DB snapshot으로 묶고 build·렌더는 닫힌 뒤 실행한다.
-// 10배 이력에서 원본 배열 보관은 여전히 늘지만 OS 조회와 상태 계산은 DB를 붙잡지 않는다.
+// 대시보드 서버 경로(prepare가 있는 loader)는 원장 배열을 들지 않는다: 조회 캐시 잠금(prepare)을 원본 snapshot 밖에서
+// 먼저 쥐었다 놓고 상태표 사실을 모은 뒤, snapshot 안의 read가 원본 상태 표식이 같을 때만 그 사실을 쓴다(wall.mjs load).
+// 잠금 순서는 늘 조회 캐시 → 원본이다. 표식이 거듭 어긋나면 readLocked가 캐시 잠금 안에서 한 번에 읽는다.
+// 상태표 사실은 프로세스에 한 벌만 둔다(현황 loader와 목록 loader가 같이 쓴다).
+// 데이터가 10배면? 프로세스에 남는 것은 슬림 행·send 연결 칸·며칠 치 감시 사건뿐이고(dashboard-wall-ledger.mjs),
+// OS 조회와 상태 계산은 DB를 붙잡지 않는다.
+let wallLedger = null;
+export function wallLedgerOf(home) {
+  if (wallLedger?.home !== home) wallLedger = {home, ledger: createWallLedger(home)};
+  return wallLedger.ledger;
+}
 // includeWaitSnapshots: 대기 출력 꼬리를 tree에 붙일지. 기본은 옛 호출자와 같게 요약 본문 모드(대시보드 서버)만 끈다.
 // centerOnly: `kadan tree` 전용(위 readWallData 참고). 대기 출력 꼬리도 붙이지 않는다(요약에 없는 칸).
 export function createWallSnapshotLoader(runtime=null,
   {listOnly=false,summaryBodies=false,centerOnly=false,includeWaitSnapshots=!summaryBodies&&!centerOnly}={}) {
-  return {read:()=>readWallData(runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly),build:buildWallData};
+  const read=(pre=null,db=null)=>readWallData(runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,pre,db);
+  const loader={read,build:buildWallData};
+  // `kadan tree`(centerOnly)는 한 번 쓰고 끝나는 프로세스라 조회 캐시를 열지 않는다(원장 한 번 읽기).
+  if(centerOnly)return loader;
+  loader.prepare=()=>{
+    const home=ledgerHome();
+    return storageMode(home)==='none'?null:wallLedgerOf(home).prepare();
+  };
+  loader.readLocked=()=>{
+    const home=ledgerHome();
+    return wallLedgerOf(home).locked(pre=>storageSnapshot(home,db=>read(pre,db)));
+  };
+  return loader;
 }
+// 한 번 수집. 서버와 같은 두 단계 읽기를 쓴다(`kadan tree`는 prepare가 없어 원장을 한 번 읽는다).
 export function loadWallSnapshot(runtime=null,options={}) {
   const loader=createWallSnapshotLoader(runtime,options);
-  return loader.build(storageSnapshot(ledgerHome(),loader.read));
+  return loader.build(readSnapshotData(loader,ledgerHome()));
 }
 
 // 대시보드 서버의 요약·우편 읽기를 한 벌로 묶는다. 둘이 같은 카드·업무 읽기와 트리 입력을 쓴다.
@@ -444,6 +496,10 @@ export function cmdWall(_argv, flags) {
         if (stop()) return;
         const slim = await prewarmSlimInputs(home, {stop});
         console.log(`슬림 트리 입력 예열: ${Math.round(performance.now() - started)}ms, ${slim.chunks}청크`);
+        if (stop()) return;
+        // 화면 수집용 사실(send 연결 칸·며칠 치 감시 사건·하루 치 활동)도 청크마다 양보하며 미리 읽는다.
+        const wall = await wallLedgerOf(home).prewarm({stop});
+        console.log(`화면 수집 사실 예열: ${Math.round(performance.now() - started)}ms, ${wall.chunks}청크`);
       } catch (error) { console.error(`대시보드 상태표 예열 실패(첫 요청에서 만든다): ${error.message}`); }
       if (!server.listening) return;
       const warm = prewarmDashboard(loadSummary);
