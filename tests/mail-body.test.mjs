@@ -273,3 +273,37 @@ test("우편함은 미리보기를 함께 넘긴다 — 본문이 없으면 본�
   assert.equal(mail[0].preview, "작업 카드: …");
   assert.equal("body" in mail[0], false);
 });
+
+// 우편 본문에는 작업 맥락·경로가 담긴다. 새 폴더 0700·새 파일 0600으로 다른 계정 읽기를 막는다(2026-12-21).
+// umask에 기대지 않는지 보려고 느슨한 umask(000)와 기본 umask(022)를 격리 자식 프로세스에서 각각 건다.
+test('saveMailBody는 umask와 무관하게 새 본문 폴더 0700·새 본문 파일 0600으로 만든다',()=>{
+  const ledgerUrl=JSON.stringify(new URL('../src/ledger.mjs',import.meta.url).href);
+  for (const umask of [0o000,0o022]) {
+    const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-mail-mode-'));
+    const script=`process.umask(${umask});
+const {saveMailBody,mailDir}=await import(${ledgerUrl});
+const fs=await import('node:fs');
+const file=saveMailBody('a1b2','본문',${JSON.stringify(home)});
+const mode=p=>(fs.statSync(p).mode&0o777).toString(8);
+console.log(JSON.stringify({dir:mode(mailDir(${JSON.stringify(home)})),file:mode(file)}));`;
+    const result=spawnSync(process.execPath,['--input-type=module','--eval',script],
+      {encoding:'utf8',env:{...process.env,KADAN_HOME:home},timeout:10000});
+    assert.equal(result.status,0,result.stderr+result.stdout);
+    assert.deepEqual(JSON.parse(result.stdout.trim()),{dir:'700',file:'600'},`umask ${umask.toString(8)}`);
+  }
+});
+
+test('saveMailBody는 이미 있는 본문 폴더·파일의 권한을 바꾸지 않고 같은 지문 덮어쓰기는 그대로다',()=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-mail-mode-old-')),dir=mailDir(home);
+  fs.mkdirSync(dir,{mode:0o755});fs.chmodSync(dir,0o755);
+  const file=path.join(dir,'c3d4.txt');
+  fs.writeFileSync(file,'옛 본문');fs.chmodSync(file,0o644);
+  assert.equal(saveMailBody('c3d4','새 본문',home),file);
+  assert.equal(fs.statSync(dir).mode&0o777,0o755);
+  assert.equal(fs.statSync(file).mode&0o777,0o644);
+  assert.equal(readMailBody('c3d4',home),'새 본문');
+  // 이미 있는 폴더 안에 새로 쓰는 파일은 0600이다.
+  const fresh=saveMailBody('e5f6','다른 본문',home);
+  assert.equal(fs.statSync(fresh).mode&0o777,0o600);
+  assert.equal(fs.statSync(dir).mode&0o777,0o755);
+});
