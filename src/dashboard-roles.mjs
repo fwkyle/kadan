@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
+import {withDashState} from './dashboard-state-store.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS} from './dashboard-today.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -97,7 +98,8 @@ function sleepingRows(res) {
 // listSessions·readProcesses·loadSleeping은 동기 값이나 Promise를 돌려줄 수 있다.
 // 모두 동기면 응답 객체를, 하나라도 Promise면 셋을 병렬로 기다리는 Promise를 돌려준다.
 export function createDashboardRolesReader(home, {
-  readEntries = () => readLedgerIncremental(home),
+  // 주입하지 않으면(대시보드 서버 기본) 저장소가 SQLite일 때 원장 배열 대신 조회 캐시의 대시보드 상태표를 읽는다.
+  readEntries = null,
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
   readProcesses = null,
   loadSleeping = null,
@@ -105,13 +107,25 @@ export function createDashboardRolesReader(home, {
 } = {}) {
   let base = null;
   let scan = null;
+  let dash = null;
+  const entriesOf = readEntries ?? (() => readLedgerIncremental(home));
+  // 상태표 경로: 세션별 마지막 start와 마지막 관계표 경로만 읽는다. 상태표가 그대로면(revision 같음) 앞 값을 쓴다.
+  // 데이터가 10배면? 원장 크기와 무관: 새 꼬리만 상태표에 적용하고, 바뀌었을 때 세션 수만큼 start를 다시 읽는다.
+  function dashScan() {
+    return withDashState(home, view => {
+      if (dash?.revision === view.revision) return dash;
+      dash = {revision: view.revision, corrupt: view.corrupt,
+        starts: view.corrupt ? new Map() : view.sessionStarts(), hierarchyPath: view.lastHierarchyPath()};
+      return dash;
+    });
+  }
   const hierarchyCache = {signature: null, map: null};
   const stats = {full: 0, scanned: 0};
 
   function sync() {
     const full = (identity, rowid, print = null) => {
       stats.full++;
-      return {next: {identity, rowid, print, entries: readEntries()}, reset: true};
+      return {next: {identity, rowid, print, entries: entriesOf()}, reset: true};
     };
     if (storageMode(home) === 'none') return full('none', 0);
     return storageSnapshot(home, db => {
@@ -132,7 +146,7 @@ export function createDashboardRolesReader(home, {
         // 원장 흐름 사건이 안 붙었는데 머리 줄이 바뀌었으면 제자리 덮어쓰기다: 원장 판독기가 어긋남을 확인하게 읽는다.
         if (print.heads !== base.print?.heads) touched = true;
         out = {next: {...base, rowid, print}, reset: false};
-        if (touched) out.next.entries = readEntries();
+        if (touched) out.next.entries = entriesOf();
       }
       if (databaseIdentity(home) !== identity) throw new Error('조회 중 저장소 파일 교체: 다시 읽어야 합니다');
       return out;
@@ -258,12 +272,16 @@ export function createDashboardRolesReader(home, {
   function read() {
     let state;
     try {
-      const {next, reset} = sync();
-      base = next;
-      state = advance(base.entries, reset);
+      if (!readEntries && storageMode(home) !== 'none') state = dashScan();
+      else {
+        const {next, reset} = sync();
+        base = next;
+        state = advance(base.entries, reset);
+      }
     } catch (error) {
       base = null;
       scan = null;
+      dash = null;
       throw error;
     }
     // 손상 줄은 다음 전체 읽기 전까지 기억한다(변화 없는 재조회도 503). OS 조회보다 먼저 판정한다.

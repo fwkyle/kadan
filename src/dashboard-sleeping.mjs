@@ -28,7 +28,8 @@ import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
-import {ledgerBy} from './ledger.mjs';
+import {ledgerBy, readMailboxLedger} from './ledger.mjs';
+import {withDashState, ROW} from './dashboard-state-store.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS, WATCH_ROUTINE} from './dashboard-today.mjs';
 import {emptySleepScan, scanSleeping, sleepingRolesOf, answerWaitingLetters} from './sleeping-questions.mjs';
@@ -142,7 +143,8 @@ function byRecent(left, right) {
 // listSessions: 살아 있는 세션 목록. 읽지 못하면 던져야 한다(빈 목록은 "세션 없음"으로 확인된 것이다).
 // settings·modelChoices·readHierarchy·statCwd·exists·findPaths: 시험이 바꿔 끼우는 바깥 읽기.
 export function createDashboardSleepingReader(home, {
-  readEntries = () => readLedgerIncremental(home),
+  // 주입하지 않으면(대시보드 서버 기본) 저장소가 SQLite일 때 원장 배열 대신 조회 캐시의 대시보드 상태표를 읽는다.
+  readEntries = null,
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
   settings = () => readSettings(home),
   modelChoices = (value, runner) => runnerChoices(value, runner),
@@ -160,11 +162,37 @@ export function createDashboardSleepingReader(home, {
   const stats = {gate: 0, events: 0, full: 0, ledger: 0, scanned: 0, mail: 0, settings: 0, hierarchy: 0, sessions: 0,
     models: 0, cwd: 0, stored: 0, globs: 0};
 
+  const entriesOf = readEntries ?? (() => readLedgerIncremental(home));
+  // 상태표 경로: 수명 사건(start·stop·질문 알림)만 원장 순서대로 받아 같은 scanSleeping으로 훑는다.
+  // 우편 수는 잠든 역할이 있고 우편함 영역 사건이 바뀌었을 때만 우편함 영역 읽기(readMailboxLedger, 상주 없음)로 다시 센다.
+  // 데이터가 10배면? 수명 사건이 바뀐 조회만 수명 사건 수에 비례(수만 건), 우편 수 재계산은 우편함 영역 크기에 비례하되
+  // 잠든 역할이 있을 때·우편이 바뀌었을 때만이고 결과 숫자만 남긴다. 변화 없는 조회는 상태표 표식 비교뿐이다.
+  let dash = null;
+  function dashSync() {
+    const got = withDashState(home, view => {
+      const life = view.stamp(ROW.lifecycle), mail = view.stamp(ROW.mailbox);
+      return {corrupt: view.corrupt, hierarchyPath: view.lastHierarchyPath(), life, mail,
+        rows: view.corrupt || dash?.life === life ? null : view.rows(ROW.lifecycle)};
+    });
+    if (got.corrupt) throw new Error('원장 손상: 손상된 줄이 있어 잠든 역할을 계산할 수 없습니다');
+    stats.gate++;
+    if (dash?.life !== got.life) {
+      stats.full++;stats.scanned += got.rows.length;
+      const state = scanSleeping(got.rows, emptySleepScan());
+      dash = {life: got.life, mailStamp: null, state, sleepers: sleepingRolesOf(state).map(({entry}) => entry), mail: null};
+    }
+    if (!dash.sleepers.length) { dash.mail = null;dash.mailStamp = null; }
+    else if (dash.mailStamp !== got.mail || !dash.mail) {
+      dash.mail = mailCounts(readMailboxLedger(home));dash.mailStamp = got.mail;
+    }
+    scan = {state: dash.state, hierarchyPath: got.hierarchyPath, sleepers: dash.sleepers, mail: dash.mail};
+  }
+
   // 반환: {next, full}. full이면 훑은 기억을 버리고 처음부터 다시 훑는다.
   function sync() {
     const all = (identity, rowid, print = null) => {
       stats.full++;stats.ledger++;
-      return {next: {identity, rowid, print, entries: readEntries()}, full: true};
+      return {next: {identity, rowid, print, entries: entriesOf()}, full: true};
     };
     if (storageMode(home) === 'none') return all('none', 0);
     return storageSnapshot(home, db => {
@@ -188,7 +216,7 @@ export function createDashboardSleepingReader(home, {
         // 원장 흐름 사건이 안 붙었는데 머리 줄이 바뀌었으면 제자리 덮어쓰기다: 원장 판독기가 어긋남을 확인하게 읽는다.
         if (print.heads !== base.print?.heads) touched = true;
         out = {next: {...base, rowid, print}, full: false};
-        if (touched) { stats.ledger++;out.next.entries = readEntries(); }
+        if (touched) { stats.ledger++;out.next.entries = entriesOf(); }
       }
       if (databaseIdentity(home) !== identity) throw new Error('조회 중 저장소 파일 교체: 다시 읽어야 합니다');
       return out;
@@ -307,11 +335,14 @@ export function createDashboardSleepingReader(home, {
   const read = () => {
     const time = now(), collectedAt = new Date(time).toISOString();
     try {
-      const {next, full} = sync();
-      base = next;
-      syncScan(base.entries, full);
+      if (!readEntries && storageMode(home) !== 'none') dashSync();
+      else {
+        const {next, full} = sync();
+        base = next;
+        syncScan(base.entries, full);
+      }
     } catch (error) {
-      base = null;scan = null;
+      base = null;scan = null;dash = null;
       throw error;
     }
     const sleepers = scan.sleepers, sessions = new Set(sleepers.map(stop => stop.session));

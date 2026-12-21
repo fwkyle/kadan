@@ -2,7 +2,7 @@
 // 설정 파일 한 번, 업무 증분 읽기, 원장 증분 읽기만 쓴다. 10배 이력에서도 바뀐 업무·새 사건만 다시 적용한다
 // (업무 head 대조와 열린 업무의 책임자 계산은 업무 수에 비례한다).
 import {readSettings, HARD_ROLE} from './runner-settings.mjs';
-import {readLedgerIncremental} from './ledger-incremental.mjs';
+import {dashFact, ROW} from './dashboard-state-store.mjs';
 import {storageSnapshot} from './storage.mjs';
 import {createDashboardStoreReader} from './dashboard-store-reader.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
@@ -77,9 +77,12 @@ function workView(work, names) {
 
 // 요청한 역할마다 지금 책임자(인계 반영)인 열린 업무를 업무 키 순으로 모은다.
 function openWorksByRole(home, readWorks, roles) {
-  // 업무와 원장은 같은 시점에서 읽는다.
-  const {works, entries} = storageSnapshot(home,
-    () => ({works: readWorks(), entries: readLedgerIncremental(home)}));
+  // 책임자 계산(effectiveWorkOwner)이 원장에서 쓰는 것은 확정 인계(handover phase=transferred)뿐이다.
+  // 원장 배열 대신 상태표가 아는 확정 인계만 읽는다. 업무를 먼저 읽고 인계를 뒤에 읽는다(그 사이 새 인계는 다음 조회에 반영).
+  // 데이터가 10배면? 확정 인계 사건 수에만 비례(수백 건), 원장 크기와 무관하고 상주 없음.
+  const works = storageSnapshot(home, () => readWorks());
+  const entries = dashFact(home, v => v.rows(ROW.transferred),
+    all => all.filter(e => e?.kind === 'handover' && e.phase === 'transferred'));
   const found = new Map(roles.map(role => [role, []]));
   for (const work of works) {
     if (OPEN_STATUSES.has(work.status)) found.get(effectiveWorkOwner(work, entries))?.push(work);

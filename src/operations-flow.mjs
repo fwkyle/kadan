@@ -15,6 +15,7 @@ import {WorkStore} from './work-store.mjs';
 import {workLetters} from './work-mail.mjs';
 import {listPageSize} from './dashboard-inbox.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
+import {withDashState} from './dashboard-state-store.mjs';
 import {Handover} from './handover.mjs';
 
 const validKey=value=>typeof value==='string'&&/^[\p{L}\p{N}_-]+\/[\p{L}\p{N}_-]+$/u.test(value);
@@ -33,10 +34,25 @@ function heads(home,kind){
  });
 }
 
-function eventReader(home,state=readLedgerState(home)){
- // 주소는 출처와 저장 순번을 함께 보존한다. 날짜나 조회 위치를 원장 주소로 쓰지 않는다.
- const rows=[...state.legacy.map((entry,i)=>({...entry,seq:i+1,ledgerRef:`ledger:legacy:${i+1}`})),
+// 주소는 출처와 저장 순번을 함께 보존한다. 날짜나 조회 위치를 원장 주소로 쓰지 않는다.
+export function stateRows(state){
+ return [...state.legacy.map((entry,i)=>({...entry,seq:i+1,ledgerRef:`ledger:legacy:${i+1}`})),
   ...state.ordered.filter(entry=>entry.kind!=='dispatch').map(entry=>({...entry,seq:state.legacy.length+entry._ledgerOrder,ledgerRef:`ledger:new:${entry._ledgerOrder}`}))];
+}
+// 후속 판정이 고르는 사건(send·done·handover·watch-ai-call·우편 읽음/취소/해결·우편 이전)만 조회 캐시의 대시보드 상태표에서
+// 같은 주소(seq·ledgerRef)로 읽는다. 아래 read(predicate)가 고르는 종류는 모두 이 안에 있어 고른 결과가 같다.
+// 손상 줄이 있거나 저장소가 없는 홈이면 옛 전체 읽기로 같은 오류·같은 값을 낸다.
+// 데이터가 10배면? 요청마다 원장 전체(21만 건, 7.7초·일시 740MB)를 읽던 것을 그 종류 사건 수만큼만 읽는다(상주 없음).
+// 그 종류 사건(주로 우편)이 10배면 비례해 는다 — 남는 선형 비용은 후속 후보(우편 색인 조회)다.
+export function ledgerRows(home){
+ if(storageMode(home)!=='none'){
+  const rows=withDashState(home,view=>view.corrupt?null:view.operationRows());
+  if(rows)return rows;
+ }
+ return stateRows(readLedgerState(home));
+}
+function eventReader(home,state=null,given=null){
+ const rows=given??(state?stateRows(state):ledgerRows(home));
  if(rows.some(entry=>entry.broken||!entry.kind))throw failure('원장 손상: 관련 기록을 확인할 수 없습니다.');
  return predicate=>rows.filter(predicate);
 }
@@ -67,10 +83,11 @@ function workAt(home,key){
 }
 
 function readFollowupSources(home,snapshot){
- const sources={cards:[],ledgerState:null,decisions:[],error:null};
+ const sources={cards:[],ledgerState:null,ledgerRows:null,decisions:[],error:null};
  try{
   sources.cards=snapshot.cards??heads(home,'cards');
-  sources.ledgerState=snapshot.ledgerState??readLedgerState(home);
+  sources.ledgerState=snapshot.ledgerState??null;
+  if(!sources.ledgerState)sources.ledgerRows=ledgerRows(home);
   if(snapshot.decisionError)throw new Error(snapshot.decisionError);
   sources.decisions=snapshot.decisions??new DecisionStore(home).readList({dashboard:true}).decisions;
  }catch{sources.error='후속 근거 조회 실패: 실행·결정 기록을 확인하세요.';}
@@ -131,7 +148,7 @@ function readSupervisorFollowups(home,works,automaticByWork){
 function followupContext(home,snapshot={}){
  const sources=snapshot.sources??readFollowupSources(home,snapshot);
  const context={cards:[],read:null,decisions:[],error:null};
- try{context.cards=sources.cards;context.read=eventReader(home,sources.ledgerState);context.watchCalls=context.read(e=>e.kind==='watch-ai-call');
+ try{context.cards=sources.cards;context.read=eventReader(home,sources.ledgerState,sources.ledgerRows);context.watchCalls=context.read(e=>e.kind==='watch-ai-call');
   // 업무마다 원장 전체를 훑지 않게 우편·완료와 인계 사건을 한 번만 골라 둔다(순서는 그대로 유지된다).
   context.sendDone=context.read(e=>['send','done'].includes(e.kind));
   context.transfers=context.read(e=>e.kind==='handover');

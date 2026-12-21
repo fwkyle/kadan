@@ -2,8 +2,8 @@
 // 읽기만 한다. tmux 호출은 capture-pane·display-message 두 가지뿐이다.
 import { tmux } from "./floor-tmux.mjs";
 import { ledgerHome } from "./ledger.mjs";
-import { readLedgerIncremental } from "./ledger-incremental.mjs";
-import { readActiveHierarchy } from "./hierarchy-register.mjs";
+import { activeHierarchyPath, readHierarchyAt } from "./hierarchy-register.mjs";
+import { dashFact } from "./dashboard-state-store.mjs";
 import { isSuperRole, superProfiles } from "./super-role.mjs";
 
 const HTTP_TIMEOUT_MS = 8_000;
@@ -18,10 +18,10 @@ export function httpJson(port, fetchFn = fetch) {
 
 // 대시보드가 꺼졌을 때만: 관계표와 시작 기록의 프로필로 슈퍼감독을 정한다(이름으로 추측하지 않는다). 저장소는 모른다.
 export function localSupers(home = ledgerHome()) {
-  const entries = readLedgerIncremental(home);
-  const parents = readActiveHierarchy(entries);
+  // 데이터가 10배면? 상태표의 관계표 경로 1건·역할별 프로필만 읽는다(원장 크기와 무관, 상주 없음).
+  const parents = readHierarchyAt(dashFact(home, v => v.lastHierarchyPath(), activeHierarchyPath));
   if (!parents) return [];
-  const profiles = superProfiles(entries);
+  const profiles = dashFact(home, v => v.roleProfiles(), superProfiles);
   return Object.keys(parents).filter((role) => isSuperRole(role, parents, profiles))
     .sort((a, b) => a.localeCompare(b, "ko")).map((role) => ({ role, repos: null }));
 }
