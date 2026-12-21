@@ -52,7 +52,7 @@ test('틀: 작업은 test 하나이고 이름도 test, matrix가 없어 Check Ru
   const start = jobs.indexOf('  test:');
   const end = jobs.findIndex((line, i) => i > start && /^ {2}\S/.test(line));
   const body = jobs.slice(start + 1, end === -1 ? undefined : end);
-  assert.equal(body.filter(line => /^ {4}runs-on:\s*\S/.test(line)).length, 1, 'jobs.test에 runs-on이 있다');
+  assert.deepEqual(body.filter(line => /^ {4}runs-on:/.test(line)).map(line => line.trim()), ['runs-on: ubuntu-latest']);
 });
 
 test('틀: 기본은 Node(checkout 자격 증명 안 남김·setup-node·npm ci·npm test)이고 복사 위치·다른 언어 안내 주석이 있다', () => {
