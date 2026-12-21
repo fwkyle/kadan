@@ -5,19 +5,15 @@
 // 읽기만 한다. 원장에 아무것도 쓰지 않고, 재우기·깨우기의 판정과 출력을 바꾸지 않는다.
 // 본문에는 "지금"에 따라 변하는 칸이 없다(collectedAt만 예외이고 ETag에서 빠진다) — 같은 상태면 304가 난다.
 //
-// 데이터가 10배면? 변화 없는 요청은 원장 길이와 무관하다. 원장 길이에 비례하는 것은 아래 "배열 복사"·"우편 상태"뿐이다.
-//  - 바뀐 것이 없으면: 사건 번호 확인과 지문 확인(기본키 조회 SQL 몇 번 — 끝 사건 1줄 + 원장 흐름 머리 줄)뿐이고
-//    원장을 읽지도 훑지도 않는다.
-//  - 감시 주기 줄만 붙었으면: 증분 읽기 1번 + 붙은 줄만 훑는다(우편 상태는 다시 만들지 않는다).
-//  - 우편 수와 무관한 줄(감시 AI 호출·경보·계획 등, MAIL_NEUTRAL)만 붙었으면: 붙은 줄만 훑고 우편 상태는 그대로 쓴다.
-//  - 그 밖의 줄이 붙었고 잠든 역할이 있으면: 우편 상태 1번(원장 길이에 비례 — 요청마다가 아니라 그 줄이 붙은 뒤 첫 요청에).
-//  - 증분 읽기가 새 원장 줄을 처음 반영할 때는 공용 판독기(ledger-incremental.mjs)가 기존 사건 참조를 새 배열에 복사한다
-//    (concat, 원장 길이에 비례하는 시간·임시 배열). 위 두 줄의 "붙은 줄만"은 훑기·우편 셈이고 이 복사는 남는다.
-//  - 처음·저장소 파일 교체·사건 번호 감소·지문 변화(같은 파일·같은 끝 번호로 다른 내용을 제자리에 덮어씀): 전체 훑기 1번.
-//    사건 번호와 지문이 그대로면 시간이 지나도 다시 훑지 않는다(2026-12-11: 10분 안전망을 뺐다).
-//  - 2026-12-11 사본(원장 19.6만 줄, 잠든 역할 2개) 실측: 무관한 줄 뒤 첫 요청 601ms→3ms(배열 복사 포함), 10분 뒤 88ms→1ms,
-//    우편 줄 뒤 첫 요청은 그대로 약 0.3초(우편 투영 1번 — 원장 배열마다 기억해 두 수가 함께 쓴다). 10배면 우편 줄 뒤 첫 요청이
-//    약 3초·투영 메모리도 약 10배, 무관한 줄 뒤 첫 요청은 배열 복사만큼(사본 3ms → 약 30ms) [추정], 변화 없는 요청은 그대로다.
+// 데이터가 10배면? 대시보드 서버 기본 경로(SQLite)는 조회 캐시의 대시보드 상태표를 읽는다(아래 dashRead 주석).
+//  변화 없는 요청은 캐시 잠금 1번 + O(1) 표식 비교, 수명 사건이 바뀐 요청만 수명 사건 수에 비례, 우편 수는 색인으로 고른
+//  안 읽은 우편·답 대기 행 수에 비례한다. 원장 배열을 들지 않는다.
+// 옛 원장 배열 경로(readEntries 주입 — kadan sleep --list, 저장소 없는 홈)는 다음과 같다.
+//  - 바뀐 것이 없으면: 사건 번호 확인과 지문 확인(기본키 조회 SQL 몇 번 — 끝 사건 1줄 + 원장 흐름 머리 줄)뿐이다.
+//  - 감시 주기 줄·우편 수와 무관한 줄(MAIL_NEUTRAL)만 붙었으면: 붙은 줄만 훑고 우편 상태는 그대로 쓴다.
+//  - 그 밖의 줄이 붙었고 잠든 역할이 있으면: 우편 상태 1번(원장 길이에 비례, 그 줄이 붙은 뒤 첫 요청에).
+//  - 증분 읽기가 새 원장 줄을 처음 반영할 때 공용 판독기가 배열을 복사한다(concat, 원장 길이 비례).
+//  - 처음·저장소 파일 교체·사건 번호 감소·지문 변화: 전체 훑기 1번. 그대로면 시간이 지나도 다시 훑지 않는다.
 // 요청마다 하는 일(잠든 역할이 있을 때만): 실행 모델 설정 읽기 1번, 관계표 파일 확인 1번(지문이 같으면 다시 해석하지 않는다),
 // 세션 목록 조회 1번,
 // 잠든 역할의 실행기마다 모델 목록 1번, 역할마다 작업 폴더 확인 1번 + 대화 파일 확인 1번.
@@ -29,9 +25,7 @@ import {createHash} from 'node:crypto';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {ledgerBy} from './ledger.mjs';
-import {withMailboxView, mailWaitingLetters} from './mail-view.mjs';
-import {mailStateSelect, storedMailLetter} from './mail-view-store.mjs';
-import {isUnreadLetter} from './mailbox-state.mjs';
+import {mailboxView, mailReminderCandidates, mailWaitingLetters} from './mail-view.mjs';
 import {withDashState, ROW} from './dashboard-state-store.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS, WATCH_ROUTINE} from './dashboard-today.mjs';
@@ -167,29 +161,41 @@ export function createDashboardSleepingReader(home, {
     models: 0, cwd: 0, stored: 0, globs: 0};
 
   const entriesOf = readEntries ?? (() => readLedgerIncremental(home));
-  // 상태표 경로: 수명 사건(start·stop·질문 알림)만 원장 순서대로 받아 같은 scanSleeping으로 훑는다.
-  // 우편 수는 잠든 역할이 있고 우편함 영역 사건이 바뀌었을 때만 우편 현재 상태 표(mail_current)에서 다시 센다.
-  // 데이터가 10배면? 수명 사건이 바뀐 조회만 수명 사건 수에 비례(수만 건). 우편 수는 read=0·reply_status 조건으로 고른
-  // 안 읽은 우편·답 대기 질문 행 수에 비례한다. 변화 없는 조회도 조회 캐시 쓰기 잠금 1번과 표식 계산(dash_rows를 종류 표식으로
-  // 두 번 훑음, 12만 행에서 조회당 약 15ms)이 들어 dash_rows 행 수에 비례한다(후속 후보: 종류별 개수를 메타에 두기).
+  // 상태표 경로: 수명 사건(start·stop·질문 알림)만 원장 순서대로 받아 같은 scanSleeping으로 훑고, 잠든 역할이 있으면
+  // 우편 수를 같은 캐시 잠금·같은 원본 시점의 우편 현재 상태 표(mail_current)에서 센다(수명과 우편을 한 시점에서 읽음).
+  // 데이터가 10배면? 변화 없는 조회는 캐시 잠금 1번 + O(1) 표식 비교. 수명 사건이 바뀐 조회만 수명 사건 수에 비례(수만 건).
+  // 우편 수는 mail_read·mail_reply 색인으로 고른 안 읽은 우편·답 대기 행 수에 비례하고, 우편함 영역이 바뀐 조회에서만 센다.
   let dash = null;
-  function dashSync() {
-    const got = withDashState(home, view => {
+  function dashRead(withMail) {
+    return withDashState(home, (view, {db, info, source}) => {
+      if (view.corrupt) return {corrupt: true};
       const life = view.stamp(ROW.lifecycle), mail = view.stamp(ROW.mailbox);
-      return {corrupt: view.corrupt, hierarchyPath: view.lastHierarchyPath(), life, mail,
-        rows: view.corrupt || dash?.life === life ? null : view.rows(ROW.lifecycle)};
+      let next = dash;
+      if (next?.life !== life) {
+        const rows = view.rows(ROW.lifecycle);
+        stats.full++;stats.scanned += rows.length;
+        const state = scanSleeping(rows, emptySleepScan());
+        next = {life, mailStamp: null, state, sleepers: sleepingRolesOf(state).map(({entry}) => entry), mail: null};
+      }
+      if (!next.sleepers.length) next = {...next, mail: null, mailStamp: null};
+      else if (next.mailStamp !== mail || !next.mail) {
+        let counted = null;
+        if (withMail) {
+          try { counted = viewMailCounts(mailboxView(home, db, info, source, 'mailbox', null, null).store); }
+          catch (error) { throw Object.assign(error, {mailFailure: true}); }
+        }
+        next = {...next, mail: counted, mailStamp: counted ? mail : null};
+      }
+      return {next, hierarchyPath: view.lastHierarchyPath()};
     });
+  }
+  function dashSync() {
+    let got;
+    // 우편 상태를 만들지 못하면(옛 경로의 mailCounts 실패와 같이) 우편 수만 모름(null)으로 두고 수명은 그대로 쓴다.
+    try { got = dashRead(true); } catch (error) { if (!error?.mailFailure) throw error;got = dashRead(false); }
     if (got.corrupt) throw new Error('원장 손상: 손상된 줄이 있어 잠든 역할을 계산할 수 없습니다');
     stats.gate++;
-    if (dash?.life !== got.life) {
-      stats.full++;stats.scanned += got.rows.length;
-      const state = scanSleeping(got.rows, emptySleepScan());
-      dash = {life: got.life, mailStamp: null, state, sleepers: sleepingRolesOf(state).map(({entry}) => entry), mail: null};
-    }
-    if (!dash.sleepers.length) { dash.mail = null;dash.mailStamp = null; }
-    else if (dash.mailStamp !== got.mail || !dash.mail) {
-      dash.mail = viewMailCounts();dash.mailStamp = got.mail;
-    }
+    dash = got.next;
     scan = {state: dash.state, hierarchyPath: got.hierarchyPath, sleepers: dash.sleepers, mail: dash.mail};
   }
 
@@ -231,21 +237,18 @@ export function createDashboardSleepingReader(home, {
   // 안 읽은 보관 우편 수와 답할 질문 수(역할별). 우편 상태를 만들다 던지면 둘 다 모름(null)이다.
   //  - 안 읽은 보관 우편: 재우기 경고 unread-mail·쉬는 역할 판정과 같은 식(이전 세대 것 제외, 보관만).
   //  - 답할 질문: 오늘 패널·맥 알림과 같은 식(isSleepingQuestion — 답을 요청한 발령은 세지 않는다).
-  // mailCounts와 같은 뜻을 우편 현재 상태 표에서 센다: 안 읽은 보관 우편(이전 세대·알림 전용 제외)과 잠든 역할이 답할 질문.
-  function viewMailCounts() {
+  // mailCounts와 같은 뜻을 우편 현재 상태 표에서 센다: 안 읽은 보관 우편(이전 세대·알림 전용 제외 — 기존
+  // mailReminderCandidates가 mail_read 색인으로 고르는 행)과 잠든 역할이 답할 질문(mailWaitingLetters, mail_reply 색인).
+  function viewMailCounts(store) {
+    if (!store) return null;
     stats.mail++;
     const count = letters => {
       const found = new Map();
       for (const letter of letters) found.set(letter.currentRecipient, (found.get(letter.currentRecipient) ?? 0) + 1);
       return found;
     };
-    try {
-      return withMailboxView(home, store => store && {
-        unread: count(store.prepare(`${mailStateSelect} WHERE m.domain=? AND m.read=0 ORDER BY m.position`)
-          .all(store.scope).map(row => storedMailLetter(store, row))
-          .filter(letter => isUnreadLetter(letter) && letter.transport === 'mailbox')),
-        waiting: count(mailWaitingLetters(store).filter(isSleepingQuestion))}, {domain: 'mailbox'});
-    } catch { return null; }
+    return {unread: count(mailReminderCandidates(store).filter(letter => letter.transport === 'mailbox')),
+      waiting: count(mailWaitingLetters(store).filter(isSleepingQuestion))};
   }
 
   function mailCounts(entries) {

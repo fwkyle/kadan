@@ -16,7 +16,11 @@ import {readLedgerViewPage} from '../src/ledger-view.mjs';
 import {withDashState, dashFact, ROW} from '../src/dashboard-state-store.mjs';
 import {createDashboardRolesReader} from '../src/dashboard-roles.mjs';
 import {createDashboardSleepingReader} from '../src/dashboard-sleeping.mjs';
-import {stateRows, ledgerRows} from '../src/operations-flow.mjs';
+import {stateRows, operationsFlowDetail, operationsFlowMail, operationsFlowSummaries, readOperationsFlowInputs}
+  from '../src/operations-flow.mjs';
+import {localSupers} from '../src/board-data.mjs';
+import {storageSnapshot} from '../src/storage.mjs';
+import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 import {activeHierarchyPath} from '../src/hierarchy-register.mjs';
 import {superProfiles} from '../src/super-role.mjs';
 import {isMailTransfer} from '../src/mail-routing.mjs';
@@ -63,8 +67,10 @@ function fill(home) {
 }
 const sessions = () => [{session: 'kadan-app-감독', alive: true, pid: 10}, {session: 'kadan-app-작업자', alive: true, pid: 12}];
 const noTime = ({collectedAt, ...value}) => value;
-const OPERATION = e => ['send', 'done', 'handover', 'watch-ai-call', 'mail-read', 'mail-cancel', 'mail-resolve']
-  .includes(e.kind) || isMailTransfer(e);
+// 운영 흐름 목록이 쓰는 후속 판정 재료(ROW.work)와 같은 조건.
+const WORK = e => ['send', 'done'].includes(e.kind) && (e.executionKey || e.taskId) || e.kind === 'handover' ||
+  e.kind === 'watch-ai-call';
+const workRows = home => withDashState(home, view => view.workRows());
 const sleepingReader = (home, readEntries) => createDashboardSleepingReader(home, {
   ...(readEntries ? {readEntries} : {}), listSessions: sessions, settings: () => ({}), now: () => Date.parse(minute(30)),
   modelChoices: () => [], statCwd: () => ({ok: true}), exists: () => false, findPaths: () => [], homeDir: '/home/example'});
@@ -80,7 +86,7 @@ function sameEverything(home) {
     profiles: dashFact(home, v => v.roleProfiles(), () => 'x'),
     transferred: dashFact(home, v => v.rows(ROW.transferred), () => 'x'),
   };
-  const operations = ledgerRows(home);
+  const operations = workRows(home);
   assert.equal(incrementalInfo(home), null, '상태표 경로는 원장 증분 판독기를 올리지 않는다');
 
   const entries = readLedger(home);
@@ -94,7 +100,7 @@ function sameEverything(home) {
     profiles: superProfiles(entries),
     transferred: entries.filter(e => e?.kind === 'handover' && e.phase === 'transferred'),
   });
-  assert.deepEqual(operations, stateRows(readLedgerState(home)).filter(OPERATION));
+  assert.deepEqual(operations, stateRows(readLedgerState(home)).filter(WORK));
   return {roles, sleeping, operations};
 }
 
@@ -107,6 +113,7 @@ test('상태표 경로는 옛 원장 배열 경로와 같은 값을 내고 원�
     [['app-감독', 'conductor', '@user', 'match'], ['app-작업자', 'worker-hard', 'app-감독', 'match']]);
   assert.deepEqual(sleeping.sleeping.map(s => [s.role, s.unreadMail, s.waitingQuestions]), [['app-잠꾸러기', 1, 1]]);
   assert.ok(operations.some(e => e.ledgerRef === 'ledger:legacy:2') && operations.some(e => e.kind === 'watch-ai-call'));
+  assert.ok(!operations.some(e => e.mailId === 'm-2'), '일반 우편(실행 주소 없음)은 목록 재료에 없다');
   // 새 사건이 붙으면 꼬리만 따라잡는다(깨운 역할은 잠든 목록에서 빠진다).
   appendLedger({kind: 'start', role: 'app-잠꾸러기', session: 'kadan-app-잠꾸러기', panePid: 14, roleProfile: 'worker',
     cmd: 'claude --model claude-sonnet-5-5', cwd: '/work/app', t: minute(40)}, home);
@@ -155,8 +162,8 @@ test('손상 줄이 있으면 상태표 경로도 옛 경로와 같은 오류(ro
   resetIncremental();
   assert.throws(() => createDashboardRolesReader(home, {listSessions: sessions})(), error => error.status === 503);
   assert.throws(() => sleepingReader(home)(), /원장 손상/);
-  // 운영 흐름 행: 손상이면 옛 전체 읽기 경로로 돌아가 같은 손상 줄을 돌려준다(eventReader가 원장 손상으로 거절).
-  assert.ok(ledgerRows(home).some(e => e.broken));
+  // 운영 흐름: 손상이면 상태표를 쓰지 않고 옛 전체 읽기로 같은 거절을 낸다.
+  assert.equal(withDashState(home, view => view.operationsCorrupt), true);
   assert.equal(incrementalInfo(home), null);
 });
 
@@ -199,4 +206,103 @@ test('잠든 역할 우편 수: 이전 세대·알림 전용·읽음·직접 전
   const {sleeping} = sameEverything(home);
   const row = sleeping.sleeping.find(s => s.role === role);
   assert.ok(row && row.unreadMail >= 1, '안 읽은 보관 우편이 실제로 세어졌다');
+});
+
+// ── 2라운드 회귀(검수 exec-197cb611·exec-c0316db4 반례) ──
+
+// 197cb611-1·c0316db4-4: 옛 원장의 JSON null 행은 dispatch 생략과 다르다 — 손상으로 남아 옛 경로와 같은 거절이다.
+test('[R2-1] 옛 원장 null·빈 객체 행은 손상(roles 503·잠든 목록 실패·운영 흐름 거절)이고 빈 종류는 운영 흐름만 거절한다', () => {
+  for (const bad of [null, {}]) {
+    const home = makeHome();
+    fill(home);
+    appendStream(home, 'ledger.jsonl', bad);
+    resetIncremental();
+    assert.throws(() => createDashboardRolesReader(home, {listSessions: sessions})(), error => error.status === 503);
+    assert.throws(() => sleepingReader(home)(), /원장 손상/);
+    assert.equal(withDashState(home, view => view.corrupt), true, JSON.stringify(bad));
+  }
+  const home = makeHome();
+  fill(home);
+  appendStream(home, 'ledger.jsonl', {kind: '', t: minute(40)});
+  resetIncremental();
+  // 옛 roles 기준(legacyCorrupt)은 빈 문자열 종류를 손상으로 보지 않는다 — 옛 경로와 같은 값.
+  sameEverything(home);
+  assert.deepEqual(withDashState(home, view => [view.corrupt, view.operationsCorrupt]), [false, true]);
+});
+
+// 판 1 파일(표 모양이 다름)을 만나면 상태표만 지우고 판 2로 다시 만든다.
+test('[R2-1b] 판 1 모양의 상태표 파일은 dash 표만 다시 만들고 조회 캐시 세대는 그대로다', () => {
+  const home = makeHome();
+  fill(home);
+  sameEverything(home);
+  const db = new DatabaseSync(ledgerViewPath(home));
+  const generation = db.prepare("SELECT value FROM meta WHERE key='generation'").get().value;
+  db.exec('DROP TABLE dash_addr');db.exec('DROP TABLE dash_legacy');
+  db.prepare('UPDATE dash_state_meta SET value=? WHERE id=1').run(JSON.stringify({version: 1}));db.close();
+  sameEverything(home);
+  const after = new DatabaseSync(ledgerViewPath(home), {readOnly: true});
+  assert.equal(after.prepare("SELECT value FROM meta WHERE key='generation'").get().value, generation);
+  assert.equal(JSON.parse(after.prepare('SELECT value FROM dash_state_meta').get().value).version, 2);
+  after.close();
+});
+
+// 197cb611-5·c0316db4-2: 감시 주기·우편 줄 뒤에는 세션별 start를 다시 읽지 않는다. start가 붙으면 1번 읽는다.
+test('[R2-2] roles는 watch-cycle·send 뒤 sessionStarts를 다시 읽지 않고 start 뒤에만 다시 읽는다', () => {
+  const home = makeHome();
+  fill(home);
+  const reader = createDashboardRolesReader(home, {listSessions: sessions, now: () => 0});
+  reader();
+  const first = reader.stats.dashStarts;
+  appendLedger({kind: 'watch-cycle', by: 'watch', t: minute(41)}, home);
+  appendLedger({kind: 'send', mailId: 'm-9', role: 'app-작업자', by: 'app-감독', t: minute(42)}, home);
+  reader();
+  assert.equal(reader.stats.dashStarts, first, '무관한 줄 뒤 재읽기 0회');
+  appendLedger({kind: 'start', role: 'app-새역할', session: 'kadan-app-새역할', roleProfile: 'worker', t: minute(43)}, home);
+  reader();
+  assert.equal(reader.stats.dashStarts, first + 1);
+  sameEverything(home);
+});
+
+const cacheFile = home => ledgerViewPath(home);
+// c0316db4-7: 잘못된 업무 키는 캐시를 만들거나 잠그기 전에 400이다.
+test('[R2-3] 운영 흐름 상세·원문은 잘못된 키를 조회 캐시를 열기 전에 400으로 거절한다', () => {
+  const f = dashboardFixture({count: 2});
+  homes.push(f.home);
+  assert.equal(fs.existsSync(cacheFile(f.home)), false);
+  assert.throws(() => operationsFlowDetail(f.home, 'bad key'), error => error.status === 400);
+  assert.throws(() => operationsFlowMail(f.home, 'bad key', 'ledger:new:1'), error => error.status === 400);
+  assert.equal(fs.existsSync(cacheFile(f.home)), false, '캐시 파일을 만들지 않았다');
+});
+
+// c0316db4-1·c0316db4-5: 단발 CLI(work list/show, board)와 화면 수집 경로는 조회 캐시를 열지 않는다(.cache 쓰기 불가에도 동작).
+test('[R2-4] work 요약·localSupers·snapshot 안 readOperationsFlowInputs는 조회 캐시를 열거나 만들지 않는다', () => {
+  const f = dashboardFixture({count: 2});
+  homes.push(f.home);
+  const works = f.works.list();
+  fs.mkdirSync(path.join(f.home, '.cache'), {mode: 0o500});
+  try {
+    const summaries = operationsFlowSummaries(f.home, works);
+    for (const value of summaries.values()) assert.doesNotMatch(String(value.followup.next ?? ''), /후속 근거 조회 실패/);
+    assert.deepEqual(localSupers(f.home), []);
+    const inputs = storageSnapshot(f.home, () => readOperationsFlowInputs(f.home, works,
+      {cards: f.cards.list(), ledgerState: null, decisions: [], decisionError: null}));
+    assert.equal(inputs.sources.error, null);
+    assert.equal(fs.existsSync(cacheFile(f.home)), false);
+  } finally { fs.chmodSync(path.join(f.home, '.cache'), 0o700); }
+});
+
+// 197cb611-6: 운영 흐름 목록 재료는 실행 주소가 있는 사건만이고, 상세는 업무 하나의 주소에 닿는 사건만 읽는다.
+test('[R2-5] 상세는 업무 주소로 좁혀 읽어도 전체 행으로 거른 결과와 같은 연결 기록을 고른다', () => {
+  const home = makeHome();
+  fill(home);
+  appendLedger({kind: 'send', mailId: 'r-2', replyTo: 'm-3', role: 'app-감독', by: 'app-작업자', t: minute(44)}, home);
+  appendLedger({kind: 'send', mailId: 'x-1', role: 'app-감독', by: 'app-잠꾸러기', t: minute(45)}, home);
+  const all = stateRows(readLedgerState(home));
+  const narrowed = withDashState(home, view => view.linkedRows(['card-1']));
+  const pick = rows => rows.filter(e => ['send', 'done', 'mail-read', 'handover'].includes(e.kind))
+    .map(e => e.ledgerRef);
+  // card-1 주소 → m-3(발령)·done·인계 → m-3의 답장 r-2·읽음까지 닿고, 무관한 x-1은 읽지 않는다.
+  assert.ok(pick(narrowed).includes(all.find(e => e.mailId === 'r-2').ledgerRef));
+  assert.ok(!narrowed.some(e => e.mailId === 'x-1'));
+  for (const e of narrowed) assert.deepEqual(e, all.find(x => x.ledgerRef === e.ledgerRef));
 });

@@ -1,9 +1,10 @@
 // Why: 늘 켜진 외부 화면이 자주 부르는 프리셋 읽기 창구다. 실행기 표·이력·화면 모델은 계산하지 않고
-// 설정 파일 한 번, 업무 증분 읽기, 원장 증분 읽기만 쓴다. 10배 이력에서도 바뀐 업무·새 사건만 다시 적용한다
-// (업무 head 대조와 열린 업무의 책임자 계산은 업무 수에 비례한다).
+// 설정 파일 한 번, 업무 증분 읽기, 대시보드 상태표의 확정 인계 묶음만 쓴다. 10배 이력에서도 바뀐 업무·새 사건만 다시
+// 적용한다(업무 head 대조와 열린 업무의 책임자 계산은 업무 수에, 인계 읽기는 확정 인계 수에 비례한다).
 import {readSettings, HARD_ROLE} from './runner-settings.mjs';
-import {dashFact, ROW} from './dashboard-state-store.mjs';
-import {storageSnapshot} from './storage.mjs';
+import {withDashState, ROW} from './dashboard-state-store.mjs';
+import {storageMode, storageSnapshot} from './storage.mjs';
+import {readLedger} from './ledger.mjs';
 import {createDashboardStoreReader} from './dashboard-store-reader.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
 import {sessionName} from './cli-basics.mjs';
@@ -78,11 +79,12 @@ function workView(work, names) {
 // 요청한 역할마다 지금 책임자(인계 반영)인 열린 업무를 업무 키 순으로 모은다.
 function openWorksByRole(home, readWorks, roles) {
   // 책임자 계산(effectiveWorkOwner)이 원장에서 쓰는 것은 확정 인계(handover phase=transferred)뿐이다.
-  // 원장 배열 대신 상태표가 아는 확정 인계만 읽는다. 업무를 먼저 읽고 인계를 뒤에 읽는다(그 사이 새 인계는 다음 조회에 반영).
-  // 데이터가 10배면? 확정 인계 사건 수에만 비례(수백 건), 원장 크기와 무관하고 상주 없음.
-  const works = storageSnapshot(home, () => readWorks());
-  const entries = dashFact(home, v => v.rows(ROW.transferred),
-    all => all.filter(e => e?.kind === 'handover' && e.phase === 'transferred'));
+  // 원장 배열 대신 상태표의 확정 인계 묶음만 읽고, 업무와 같은 캐시 잠금·같은 원본 시점에서 읽는다.
+  // 데이터가 10배면? 확정 인계 사건 수에만 비례(수백 건, 묶음 범위 조회), 원장 크기와 무관하고 상주 없음.
+  // 저장소가 없는 홈·손상 원장은 옛 계산(같은 snapshot의 원장 전체 읽기, 상주 없음)을 쓴다.
+  const got = storageMode(home) === 'none' ? null : withDashState(home, view => (view.corrupt ? null
+    : storageSnapshot(home, () => ({works: readWorks(), entries: view.rows(ROW.transferred)}))));
+  const {works, entries} = got ?? storageSnapshot(home, () => ({works: readWorks(), entries: readLedger(home)}));
   const found = new Map(roles.map(role => [role, []]));
   for (const work of works) {
     if (OPEN_STATUSES.has(work.status)) found.get(effectiveWorkOwner(work, entries))?.push(work);

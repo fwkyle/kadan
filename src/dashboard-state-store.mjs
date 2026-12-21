@@ -23,27 +23,38 @@ import {SLEEPING_NOTICE_KIND} from './sleeping-questions.mjs';
 import {readLedger} from './ledger.mjs';
 import {storageMode} from './storage.mjs';
 
-export const DASH_STATE_VERSION = 1;
+// 판 2(2026-12-21 2라운드): 손상 구분(SKIP)·종류별 범위 표·주소 색인·O(1) 표식. 판 1 표는 비우고 다시 만든다.
+export const DASH_STATE_VERSION = 2;
 const LEGACY = 'ledger.jsonl';
 const BATCH = 500;
 export const HOLD_ROWS = 20000;
-// dash_rows.mask 비트: 어느 판독기가 그 사건을 쓰는가.
+// 종류 묶음 번호. dash_rows는 (묶음, 위치)를 기본키로 둬 묶음별로 범위 조회한다(dash_rows 전체를 훑지 않는다).
 export const ROW = Object.freeze({
   lifecycle: 1, // start·stop·잠든 역할 질문 알림(잠재움 목록 scanSleeping)
-  transferred: 2, // 확정 인계(handover phase=transferred, 업무 책임 감독)
-  operations: 4, // 운영 흐름 후속 판정이 고르는 사건(send·done·handover·watch-ai-call·우편 읽음/취소/해결·우편 이전)
-  mailbox: 8, // 우편함 영역(readMailboxLedger)에 드는 사건. 잠든 역할의 우편 수를 다시 셀지 가르는 표식으로만 쓴다
+  transferred: 2, // 확정 인계(handover phase=transferred, 업무 책임 감독). 수백 건 규모의 작은 묶음
+  work: 4, // 운영 흐름 목록의 후속 판정 재료: 실행 주소가 있는 send·done, handover, watch-ai-call
+  mailbox: 8, // 우편함 영역 사건. 행은 두지 않고 표식(마지막 위치·개수)만 센다(잠든 역할 우편 수 재계산 판단)
+  mailTransfer: 16, // 우편 이전(isMailTransfer). 운영 흐름 상세가 전부 본다
+  watchCall: 32, // watch-ai-call. 운영 흐름 상세가 전부 본다
 });
+const COUNT_ONLY = ROW.mailbox;
 const OPERATION_KINDS = new Set(['send', 'done', 'handover', 'watch-ai-call', 'mail-read', 'mail-cancel', 'mail-resolve']);
+// 운영 흐름 상세가 업무 하나로 좁혀 읽을 때 쓰는 주소 칸(linkedRecords의 조건이 보는 칸 전부).
+const ADDRESS_FIELDS = ['workKey', 'executionKey', 'taskId', 'mailId', 'digest', 'replyTo', 'handoverId'];
 const projector = domainProjector(null), mailboxProjector = domainProjector('mailbox');
+// 전체 읽기에서 빠지는 행(dispatch). null·빈 객체·broken 같은 손상과 구별한다(2라운드 197cb611-1).
+const SKIP = Symbol('skip');
 const schema = `
   CREATE TABLE dash_state_meta (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
   CREATE TABLE dash_last (name TEXT PRIMARY KEY, position INTEGER NOT NULL) WITHOUT ROWID;
   CREATE TABLE dash_session_start (session TEXT PRIMARY KEY, position INTEGER NOT NULL) WITHOUT ROWID;
   CREATE TABLE dash_role_profile (role TEXT PRIMARY KEY, position INTEGER NOT NULL) WITHOUT ROWID;
-  CREATE TABLE dash_rows (position INTEGER PRIMARY KEY, mask INTEGER NOT NULL, legacy_seq INTEGER);
+  CREATE TABLE dash_rows (bit INTEGER NOT NULL, position INTEGER NOT NULL, legacy_seq INTEGER,
+    PRIMARY KEY(bit, position)) WITHOUT ROWID;
+  CREATE TABLE dash_addr (addr TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(addr, position)) WITHOUT ROWID;
+  CREATE TABLE dash_legacy (position INTEGER PRIMARY KEY, legacy_seq INTEGER NOT NULL);
 `;
-const TABLES = ['dash_last', 'dash_session_start', 'dash_role_profile', 'dash_rows'];
+const TABLES = ['dash_last', 'dash_session_start', 'dash_role_profile', 'dash_rows', 'dash_addr', 'dash_legacy'];
 // super-role.mjs roleOf와 같은 규칙(역할이 없으면 세션 이름에서 kadan- 접두를 뗀다).
 const roleOf = e => e.role ?? String(e.session ?? '').replace(/^kadan-/, '');
 
@@ -54,64 +65,103 @@ function readMeta(db) {
 const writeMeta = (db, meta) => db.prepare(`INSERT INTO dash_state_meta VALUES(1,?)
   ON CONFLICT(id) DO UPDATE SET value=excluded.value`).run(JSON.stringify(meta));
 
-// 원문 행을 원장 전체 읽기(readLedger)와 같은 모양으로 만든다. dispatch처럼 전체 읽기에서 빠지는 행은 null.
+// 원문 행을 원장 전체 읽기(readLedger)와 같은 모양으로 만든다. 전체 읽기에서 빠지는 행(dispatch)은 SKIP.
 function project(row, value) {
   const out = row.stream === LEGACY ? projector.legacy([value]) : projector.rows([value]);
-  return out.length ? out[0] : null;
+  return out.length ? out[0] : SKIP;
 }
 
-function applyRow(db, meta, row, value) {
+// 문장은 적용 한 번(applyDashState)에 한 번만 준비한다.
+function statements(db) {
+  const upsert = table => db.prepare(`INSERT INTO ${table} VALUES(?,?)
+    ON CONFLICT DO UPDATE SET position=excluded.position`);
+  return {
+    session: upsert('dash_session_start'), profile: upsert('dash_role_profile'), last: upsert('dash_last'),
+    row: db.prepare('INSERT OR IGNORE INTO dash_rows VALUES(?,?,?)'),
+    addr: db.prepare('INSERT OR IGNORE INTO dash_addr VALUES(?,?)'),
+    legacy: db.prepare('INSERT OR IGNORE INTO dash_legacy VALUES(?,?)'),
+  };
+}
+
+function count(meta, bit, position) {
+  const [, n = 0] = meta.bits[bit] ?? [];
+  meta.bits[bit] = [position, n + 1];
+}
+
+function applyRow(sql, meta, row, value) {
   const legacy = row.stream === LEGACY;
   if (legacy) meta.legacyCount++;
   const entry = project(row, value);
-  if (entry === null) return; // 전체 읽기·운영 흐름 둘 다 빼는 dispatch
-  if (entry == null || legacyCorrupt([entry])) { meta.corrupt = true; return; }
-  const upsert = table => db.prepare(`INSERT INTO ${table} VALUES(?,?)
-    ON CONFLICT DO UPDATE SET position=excluded.position`);
+  if (entry === SKIP) return; // 전체 읽기·운영 흐름 둘 다 빼는 dispatch
+  // 손상: 도메인 조회 기준(legacyCorrupt — 행 없음·종류가 문자열 아님·broken). 운영 흐름은 빈 종류도 거절한다.
+  if (legacyCorrupt([entry])) { meta.corrupt = true;meta.rolesRev++;return; }
+  if (!entry.kind) meta.kindless = true;
   const kind = entry.kind;
   if (kind === 'start') {
-    if (typeof entry.session === 'string' && entry.session) upsert('dash_session_start').run(entry.session, row.position);
-    if (typeof entry.roleProfile === 'string' && entry.roleProfile) upsert('dash_role_profile').run(roleOf(entry), row.position);
+    let touched = false;
+    if (typeof entry.session === 'string' && entry.session) { sql.session.run(entry.session, row.position);touched = true; }
+    if (typeof entry.roleProfile === 'string' && entry.roleProfile) {
+      sql.profile.run(roleOf(entry), row.position);touched = true;
+    }
+    if (touched) meta.rolesRev++;
   } else if (kind === 'hierarchy-loaded' && typeof entry.path === 'string' && entry.path) {
-    upsert('dash_last').run('hierarchy', row.position);
+    sql.last.run('hierarchy', row.position);meta.rolesRev++;
   } else if (kind === 'autopilot') {
-    upsert('dash_last').run('autopilot', row.position);
+    sql.last.run('autopilot', row.position);
   }
-  let mask = 0;
-  if (kind === 'start' || kind === 'stop' || kind === SLEEPING_NOTICE_KIND) mask |= ROW.lifecycle;
-  if (kind === 'handover' && entry.phase === 'transferred') mask |= ROW.transferred;
-  if (OPERATION_KINDS.has(kind) || isMailTransfer(entry)) mask |= ROW.operations;
-  if ((legacy ? mailboxProjector.legacy([value]) : mailboxProjector.rows([value])).length) mask |= ROW.mailbox;
-  if (mask) db.prepare('INSERT INTO dash_rows VALUES(?,?,?)').run(row.position, mask, legacy ? meta.legacyCount : null);
+  const bits = [];
+  if (kind === 'start' || kind === 'stop' || kind === SLEEPING_NOTICE_KIND) bits.push(ROW.lifecycle);
+  if (kind === 'handover' && entry.phase === 'transferred') bits.push(ROW.transferred);
+  if ((kind === 'send' || kind === 'done') && (entry.executionKey || entry.taskId) || kind === 'handover' ||
+    kind === 'watch-ai-call') bits.push(ROW.work);
+  const transfer = isMailTransfer(entry);
+  if (transfer) bits.push(ROW.mailTransfer);
+  if (kind === 'watch-ai-call') bits.push(ROW.watchCall);
+  if ((legacy ? mailboxProjector.legacy([value]) : mailboxProjector.rows([value])).length) count(meta, ROW.mailbox, row.position);
+  for (const bit of bits) { sql.row.run(bit, row.position, legacy ? meta.legacyCount : null);count(meta, bit, row.position); }
+  if (OPERATION_KINDS.has(kind) || transfer) {
+    if (legacy) sql.legacy.run(row.position, meta.legacyCount);
+    const values = new Set([...ADDRESS_FIELDS.map(field => entry[field]),
+      ...(Array.isArray(entry.taskIds) ? entry.taskIds : [])]);
+    for (const addr of values) if (typeof addr === 'string' && addr) sql.addr.run(addr, row.position);
+  }
 }
 
 // 저장 위치 뒤의 원문 행을 최대 limit개 적용한다. {done}은 캐시 끝(info.position)까지 따라잡았는지다.
 export function applyDashState(db, info, source, limit = HOLD_ROWS) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='dash_state_meta'").get()) db.exec(schema);
+  else if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='dash_addr'").get()) {
+    // 판 1 파일: 표 모양이 다르다. 상태표만 지우고 판 2로 다시 만든다(조회 캐시의 다른 표는 그대로).
+    for (const table of ['dash_state_meta', 'dash_last', 'dash_session_start', 'dash_role_profile', 'dash_rows']) {
+      db.exec(`DROP TABLE IF EXISTS ${table}`);
+    }
+    db.exec(schema);
+  }
   let meta = readMeta(db);
   const valid = meta && meta.version === DASH_STATE_VERSION && meta.generation === info.generation &&
-    typeof meta.revision === 'string' && typeof meta.build === 'string' && typeof meta.corrupt === 'boolean' &&
+    typeof meta.build === 'string' && typeof meta.corrupt === 'boolean' && typeof meta.kindless === 'boolean' &&
+    Number.isSafeInteger(meta.rolesRev) && meta.bits && typeof meta.bits === 'object' &&
     Number.isSafeInteger(meta.legacyCount) && meta.legacyCount >= 0 &&
     Number.isSafeInteger(meta.position) && meta.position >= 0 && meta.position <= info.position;
   if (!valid) {
     for (const table of TABLES) db.exec(`DELETE FROM ${table}`);
-    meta = {version: DASH_STATE_VERSION, generation: info.generation, revision: randomUUID(), build: randomUUID(),
-      position: 0, corrupt: false, legacyCount: 0};
+    meta = {version: DASH_STATE_VERSION, generation: info.generation, build: randomUUID(), position: 0,
+      corrupt: false, kindless: false, rolesRev: 0, bits: {}, legacyCount: 0};
   }
   const rowsOf = db.prepare(`SELECT position,stream,seq FROM source_rows
     WHERE position>? AND position<=? ORDER BY position LIMIT ?`);
+  const sql = statements(db);
   let applied = 0;
   while (applied < limit) {
     const rows = rowsOf.all(meta.position, info.position, Math.min(BATCH, limit - applied));
     if (!rows.length) break;
     const values = sourceViewValues(source, rows);
     for (const [index, row] of rows.entries()) {
-      applyRow(db, meta, row, values[index]);
+      applyRow(sql, meta, row, values[index]);
       meta.position = row.position;
     }
     applied += rows.length;
   }
-  if (applied) meta.revision = randomUUID();
   if (applied || !valid) writeMeta(db, meta);
   return {done: meta.position >= info.position, meta, applied};
 }
@@ -129,20 +179,34 @@ function loader(db, source) {
 // 대시보드가 쓰는 작은 사실들. 원장 배열을 만들지 않는다. 손상 줄이 하나라도 있으면 corrupt가 참이다.
 export function dashView(db, source, meta) {
   const load = loader(db, source);
-  const positionsOf = (sql, ...args) => db.prepare(sql).all(...args);
   const lastOf = name => {
     const row = db.prepare('SELECT position FROM dash_last WHERE name=?').get(name);
     return row ? load([row.position])[0] : null;
   };
   const keyed = table => {
-    const rows = positionsOf(`SELECT * FROM ${table} ORDER BY position`);
+    const rows = db.prepare(`SELECT * FROM ${table} ORDER BY position`).all();
     const entries = load(rows.map(row => row.position));
     return rows.map((row, index) => [row, entries[index]]);
   };
+  const legacySeq = db.prepare('SELECT legacy_seq FROM dash_legacy WHERE position=?');
+  // operations-flow.mjs eventReader와 같은 주소(seq·ledgerRef)를 붙인 원문 사건(위치 순서).
+  const addressed = positions => {
+    const values = load(positions, {raw: true});
+    return positions.map((position, index) => {
+      const value = values[index], legacy = legacySeq.get(position)?.legacy_seq;
+      if (legacy != null) return {...value, seq: legacy, ledgerRef: `ledger:legacy:${legacy}`};
+      return {...value, seq: meta.legacyCount + value._ledgerOrder, ledgerRef: `ledger:new:${value._ledgerOrder}`};
+    });
+  };
+  const positionsOf = bit => db.prepare('SELECT position FROM dash_rows WHERE bit=? ORDER BY position').all(bit)
+    .map(row => row.position);
   return {
     corrupt: meta.corrupt,
-    revision: meta.revision,
+    // 운영 흐름의 옛 거절 기준(broken·종류 없음): 손상 또는 빈 종류
+    operationsCorrupt: meta.corrupt || meta.kindless,
     position: meta.position,
+    // 세션 start·관계표 등록·손상이 바뀔 때만 바뀐다(감시 주기·우편 줄에는 그대로). 역할 창구가 다시 읽을지 가른다.
+    rolesRev: `${meta.build}:${meta.rolesRev}`,
     lastHierarchyPath: () => lastOf('hierarchy')?.path ?? null,
     lastAutopilot: () => lastOf('autopilot'),
     sessionStart: session => {
@@ -153,36 +217,51 @@ export function dashView(db, source, meta) {
     sessionStarts: () => new Map(keyed('dash_session_start').map(([row, entry]) => [row.session, entry])),
     // super-role.mjs superProfiles와 같은 값: 역할 → 프로필을 기록한 가장 최근 start의 roleProfile.
     roleProfiles: () => new Map(keyed('dash_role_profile').map(([row, entry]) => [row.role, entry.roleProfile])),
-    // 그 종류 사건 묶음의 표식: 다시 만들기(build)·마지막 위치·개수가 같으면 묶음이 그대로다(원장은 덧붙기만 한다).
-    stamp: bit => {
-      const row = db.prepare('SELECT max(position) AS last,count(*) AS n FROM dash_rows WHERE mask&?<>0').get(bit);
-      return `${meta.build}:${row.last ?? 0}:${row.n}`;
+    // 그 종류 묶음의 표식(O(1), 메타에 든 마지막 위치·개수). 다시 만들기(build)가 같고 둘이 같으면 묶음이 그대로다.
+    stamp: bit => `${meta.build}:${(meta.bits[bit] ?? [0, 0]).join(':')}`,
+    // 그 종류의 사건만 원장 순서대로(전체 읽기와 같은 모양). 묶음 범위만 읽는다.
+    rows: bit => {
+      if (bit === COUNT_ONLY) throw new Error('개수만 세는 묶음');
+      return load(positionsOf(bit));
     },
-    // 그 판독기가 쓰는 종류의 사건만 원장 순서대로(전체 읽기와 같은 모양).
-    rows: bit => load(positionsOf('SELECT position FROM dash_rows WHERE mask&?<>0 ORDER BY position', bit)
-      .map(row => row.position)),
-    // 운영 흐름용: operations-flow.mjs eventReader와 같은 주소(seq·ledgerRef)를 붙인 원문 사건.
-    operationRows: () => {
-      const rows = positionsOf('SELECT position,legacy_seq FROM dash_rows WHERE mask&?<>0 ORDER BY position',
-        ROW.operations);
-      const values = load(rows.map(row => row.position), {raw: true});
-      return rows.map((row, index) => {
-        const value = values[index];
-        if (row.legacy_seq != null) return {...value, seq: row.legacy_seq, ledgerRef: `ledger:legacy:${row.legacy_seq}`};
-        return {...value, seq: meta.legacyCount + value._ledgerOrder, ledgerRef: `ledger:new:${value._ledgerOrder}`};
-      });
+    // 운영 흐름 목록: 후속 판정 재료(ROW.work)만 주소를 붙여 읽는다(일반 우편은 읽지 않는다).
+    workRows: () => addressed(positionsOf(ROW.work)),
+    // 운영 흐름 상세·원문: 업무 하나의 주소(업무 키·실행 주소·카드 ID·우편 참조)에서 출발해, 읽은 사건의 우편 ID·
+    // 원문 해시·인계 ID로 닿는 사건을 더 읽는다. 우편 이전·감시 호출은 상세가 전부 보므로 함께 넣는다.
+    // linkedRecords의 조건은 모두 이 주소 칸 가운데 하나가 같을 때만 참이라, 이 묶음으로 거른 결과가 전체로 거른 결과와 같다.
+    linkedRows: seeds => {
+      const byAddr = db.prepare('SELECT position FROM dash_addr WHERE addr=?');
+      const found = new Set([...positionsOf(ROW.mailTransfer), ...positionsOf(ROW.watchCall)]);
+      const seen = new Set();
+      let queue = [...new Set(seeds.filter(addr => typeof addr === 'string' && addr))];
+      while (queue.length) {
+        const fresh = [];
+        for (const addr of queue) {
+          seen.add(addr);
+          for (const {position} of byAddr.all(addr)) if (!found.has(position)) { found.add(position);fresh.push(position); }
+        }
+        queue = [];
+        for (const value of load(fresh, {raw: true})) {
+          for (const addr of [value.mailId, value.digest, value.handoverId]) {
+            if (typeof addr === 'string' && addr && !seen.has(addr)) { seen.add(addr);queue.push(addr); }
+          }
+        }
+      }
+      return addressed([...found].sort((a, b) => a - b));
     },
   };
 }
 
 // 상태표를 따라잡은 뒤 read(view)를 부른다. 저장소가 없는 홈이면 null을 돌려 부르는 쪽이 옛 경로를 쓰게 한다.
 // 처음 만들 때는 holdRows마다 커밋하고 다시 잠근다(감시기 쓰기 잠금 대기를 짧게 유지).
+// read(view, {db, info, source})는 같은 캐시 잠금·같은 원본 시점에서 불린다. 그 안에서 storageSnapshot·mailboxView를 부르면
+// 같은 원본 시점을 다시 쓴다(한 시점 읽기). 원본 snapshot 안에서 이 함수를 부르지 않는다(바깥의 낡은 원본으로 캐시를 판정한다).
 export function withDashState(home, read, {holdRows = HOLD_ROWS} = {}) {
   for (;;) {
     const out = withLedgerView(home, (db, info, source) => {
       if (!db) return {value: null, done: true};
       const {done, meta} = applyDashState(db, info, source, holdRows);
-      return done ? {done, value: read(dashView(db, source, meta))} : {done};
+      return done ? {done, value: read(dashView(db, source, meta), {db, info, source})} : {done};
     });
     if (out.done) return out.value;
   }
