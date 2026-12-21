@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger, saveMailBody} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker, appendStream, storagePath, databaseIdentity} from '../src/storage.mjs';
 import {readLedgerIncremental, incrementalInfo, resetIncremental} from '../src/ledger-incremental.mjs';
 import {readLedgerState} from '../src/ledger-domains.mjs';
@@ -17,8 +17,9 @@ import {withDashState, dashFact, ROW} from '../src/dashboard-state-store.mjs';
 import {createDashboardRolesReader} from '../src/dashboard-roles.mjs';
 import {createDashboardSleepingReader} from '../src/dashboard-sleeping.mjs';
 import {stateRows, operationsFlowDetail, operationsFlowMail, operationsFlowSummaries, readOperationsFlowInputs,
-  operationsFlowIndex} from '../src/operations-flow.mjs';
+  operationsFlowIndex, handleOperationsFlow} from '../src/operations-flow.mjs';
 import {WorkStore} from '../src/work-store.mjs';
+import {CardStore} from '../src/card-store.mjs';
 import {localSupers} from '../src/board-data.mjs';
 import {storageSnapshot, storageTransaction} from '../src/storage.mjs';
 import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
@@ -384,4 +385,105 @@ test('[R2-8] 운영 흐름 목록은 캐시 잠금을 원본 snapshot 안에서 
   assert.ok(attempts.length >= 1);
   assert.deepEqual(attempts.filter(Boolean), [], '원본 snapshot 안에서 캐시 잠금을 시도하지 않는다');
   assert.equal(operationsFlowDetail(home, 'qa/sample').work.key, 'qa/sample');
+});
+
+// 3라운드(검수 exec-a5bb3986 반례 1): 목록이 잠금 밖에서 본문을 읽기 직전 원본이 바뀌는 세 경우.
+// 같은 끝 사건 번호로 덮어쓴 제자리 복원도 원본 표식(끝 줄·흐름 머리 지문)으로 잡아 옛 주소를 버려야 한다.
+const flushWal = home => {
+  const db = new DatabaseSync(storagePath(home));
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  db.close();
+};
+for (const mode of ['append', 'rename', 'in-place']) {
+  test(`[R3-1] 목록 잠금 밖 읽기 직전 원본 변경(${mode})에도 한 시점 값이고 실패 실행을 놓치지 않는다`, t => {
+    const a = makeHome(), b = makeHome(), role = 'qa-r';
+    const store = new WorkStore(a);
+    store.create({key: 'qa/sample', title: 'shared', goal: 'fixture', scope: 'local', acceptance: 'qa', owner: 'qa',
+      repoPath: a});
+    store.change('qa/sample', 'execute', {title: 'test', body: 'local fixture', phase: 'implementation', round: 1},
+      {revision: 1, by: 'qa', note: 'fixture'});
+    const executionKey = store.get('qa/sample').executions[0].key, taskId = executionKey.split('/')[1];
+    new CardStore(a).update(executionKey, {role, status: 'assigned', board: 'fixtures', scope: 'only test',
+      rallyId: 'r1', rallyTitle: 'test', rallyRound: '1', rallyStep: 'implementation'},
+      {revision: 1, by: 'qa', note: 'fixture'});
+    const t0 = Date.now() + 60000;
+    appendLedger({kind: 'send', role, by: 'qa', workKey: 'qa/sample', executionKey, taskId,
+      t: new Date(t0).toISOString()}, a);
+    flushWal(a);flushWal(b);
+    fs.writeFileSync(storagePath(b), fs.readFileSync(storagePath(a)));
+    const finish = home => storageTransaction(home, () => {
+      appendLedger({kind: 'done', role, taskId, result: 'failed', t: new Date(t0 + 1000).toISOString()}, home);
+      new WorkStore(home).change('qa/sample', 'update', {progress: 'after'}, {revision: 2, by: 'qa', note: 'fixture'});
+    });
+    // 제자리 복원·파일 교체는 a의 끝 사건 번호를 b와 같게 맞춘다(번호만으로는 구별 못 하는 경우).
+    if (mode !== 'append') for (let i = 0; i < 3; i++) appendLedger({kind: 'watch-cycle', by: 'watch'}, a);
+    finish(b);
+    const select = data => data.works.map(w => [w.key, w.revision, w.followup.state]);
+    const before = select(operationsFlowIndex(a)), reference = select(operationsFlowIndex(b));
+    assert.equal(reference[0][2], 'exception');
+    flushWal(a);flushWal(b);
+    const state = injectAfterCacheCommit(t, a, () => {
+      if (mode === 'append') finish(a);
+      else if (mode === 'rename') {
+        fs.renameSync(storagePath(a), path.join(a, 'old.sqlite'));
+        fs.renameSync(storagePath(b), storagePath(a));
+      } else fs.writeFileSync(storagePath(a), fs.readFileSync(storagePath(b)));
+    });
+    const during = select(operationsFlowIndex(a));
+    assert.equal(state.done, true);
+    assert.ok([before, reference].some(x => JSON.stringify(x) === JSON.stringify(during)), JSON.stringify(during));
+    assert.deepEqual(select(operationsFlowIndex(a)), reference);
+  });
+}
+
+// 3라운드(검수 exec-a5bb3986 반례 2): 조회 캐시만 실패(잠금 시작·저장 확정)하면 목록·상세·원문 모두 원본만 읽어 같은 값.
+// 읽기 자체의 400(잘못된 키)·404(연결 안 된 원문)·503(없는 업무)은 그대로다.
+const flowRequest = (home, route) => {
+  let code, value;
+  const res = {writeHead(c) { code = c; }, end(body) { value = JSON.parse(body); }};
+  assert.ok(handleOperationsFlow(home, {method: 'GET', headers: {}}, res,
+    new URL(`http://127.0.0.1/api/operations-flow${route}`)));
+  return [code, value?.mail?.total ?? value?.body ?? value?.works?.length ?? value?.error];
+};
+for (const at of ['BEGIN IMMEDIATE', 'COMMIT']) {
+  test(`[R3-2] 조회 캐시 ${at} 실패에도 운영 흐름 목록·상세·원문은 200이고 400·404는 그대로다`, t => {
+    const home = freshSqlite();
+    sampleWork(home);
+    const digest = 'a'.repeat(12);
+    saveMailBody(digest, 'test mail', home);
+    appendLedger({kind: 'send', role: 'qa-r', by: 'qa-b', transport: 'mailbox', mailId: 's1', workKey: 'qa/sample',
+      digest}, home);
+    const routes = ['', '?work=qa/sample', '/mail?work=qa/sample&ref=ledger:new:1', '?work=bad key',
+      '/mail?work=qa/sample&ref=ledger:new:99', '?work=qa/none'];
+    const check = () => routes.map(route => flowRequest(home, route));
+    const before = check();
+    assert.deepEqual(before.map(x => x[0]), [200, 200, 200, 400, 404, 503]);
+    appendLedger({kind: 'watch-cycle', by: 'watch'}, home);
+    const exec = DatabaseSync.prototype.exec;
+    let hits = 0;
+    t.mock.method(DatabaseSync.prototype, 'exec', function (sql, ...rest) {
+      if (this.location() === ledgerViewPath(home) && sql === at) {
+        hits++;
+        throw new Error('fixture cache-only failure');
+      }
+      return exec.call(this, sql, ...rest);
+    });
+    assert.deepEqual(check(), before);
+    assert.ok(hits >= 3, String(hits));
+  });
+}
+
+test('[R3-2b] 조회 캐시 COMMIT 실패에도 원장 손상은 옛 경로와 같은 응답이다', t => {
+  const home = freshSqlite();
+  sampleWork(home);
+  appendStream(home, 'ledger.jsonl', {broken: true});
+  const routes = ['', '?work=qa/sample'];
+  const check = () => routes.map(route => flowRequest(home, route));
+  const before = check();
+  const exec = DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql, ...rest) {
+    if (this.location() === ledgerViewPath(home) && sql === 'COMMIT') throw new Error('fixture cache-only failure');
+    return exec.call(this, sql, ...rest);
+  });
+  assert.deepEqual(check(), before);
 });

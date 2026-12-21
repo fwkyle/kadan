@@ -1,7 +1,7 @@
 import {workFollowup,elapsed} from './work-followup.mjs';
 import {sameOrigin} from './remote-access.mjs';
 import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
-import {readLedgerState} from './ledger-domains.mjs';
+import {readLedgerState,ledgerStreams} from './ledger-domains.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {workEntries,effectiveCardRole} from './handover-state.mjs';
@@ -9,6 +9,7 @@ import {listFactsOf,listFactsFromHistory} from './card-list-facts.mjs';
 import {workFactsOf} from './work-list-facts.mjs';
 // 운영 흐름은 저장된 관계와 근거만 읽는다. 실행·업무·인수 상태를 쓰거나 추정하지 않는다.
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {storageMode,storageSnapshot,transaction,readStream,databaseIdentity} from './storage.mjs';
 import {WorkStore} from './work-store.mjs';
@@ -43,19 +44,19 @@ export function stateRows(state){
 // 예전처럼 원본 snapshot 안의 읽기 전용 전체 읽기(readLedgerState)를 쓴다(조회 캐시를 열거나 쓰지 않는다).
 // read(view)는 캐시 잠금(withDashState) 안에서 같은 원본 시점의 storageSnapshot으로 불린다: 업무·카드·원장 행이 한 시점이다.
 // 손상(broken·종류 없음)이 있거나 저장소가 없는 홈이면 null을 돌려 옛 경로(같은 오류·같은 값)를 쓰게 한다.
-// 조회 캐시를 쓸 수 없으면(잠금 실패·쓰기 불가 .cache) 역시 null — main처럼 원본만 읽는 옛 경로로 값을 낸다.
-// read 안의 오류(400·404·원장 손상)는 그대로 던진다.
+// 조회 캐시를 쓸 수 없으면(잠금 실패·저장 확정(COMMIT) 실패·쓰기 불가 .cache) 역시 null — main처럼 원본만 읽는 옛 경로로
+// 값을 낸다. read 안의 오류(400·404·원장 손상)만 그대로 던진다.
 function withOperationsView(home,read){
  if(storageMode(home)==='none')return null;
- let entered=false;
+ let readError=null;
  try{
   return withDashState(home,view=>{
    if(view.operationsCorrupt)return null;
-   entered=true;
-   return {value:storageSnapshot(home,()=>read(view))};
+   try{return {value:storageSnapshot(home,()=>read(view))};}
+   catch(error){readError=error;throw error;}
   });
  }catch(error){
-  if(entered)throw error;
+  if(readError===error)throw error;
   return null;
  }
 }
@@ -253,9 +254,9 @@ export function operationsFlowSummaries(home,works,snapshot={}){
    return [work.key,followupFor(home,work,executions,context,now)];
  }));
 }
-// 목록: 캐시 잠금 안에서 업무 head·실행 이력·후속 판정 재료(ROW.work — 실행 주소가 있는 send·done, 인계, 감시 호출;
-// 일반 우편 약 8만 건은 읽지 않는다)를 한 시점에 확보하고, 판정 계산은 잠금을 놓은 뒤 한다.
-// 데이터가 10배면? 업무 연결 사건 수에 비례(일반 우편 수와 무관). 잠금 시간은 그 행 읽기 + 실행 이력 읽기다.
+// 목록: 후속 판정 재료(ROW.work — 실행 주소가 있는 send·done, 인계, 감시 호출; 일반 우편은 읽지 않는다)의 주소만
+// 캐시 잠금 안에서 모으고, 본문·업무·실행 이력은 잠금 밖 원본 snapshot에서 읽는다(indexInputs). 판정 계산도 잠금 밖이다.
+// 데이터가 10배면? 업무 연결 사건 수에 비례(일반 우편 수와 무관). 잠금 시간은 따라잡기 + 주소 SQL이다.
 export function operationsFlowIndex(home){
  const value=storageMode(home)==='none'?null:indexInputs(home);
  return value?indexBody(value.works,operationsFlowSummaries(home,value.works,{inputs:value.inputs}))
@@ -265,12 +266,25 @@ export function operationsFlowIndex(home){
   });
 }
 // 캐시 쓰기 잠금은 따라잡기와 목록 재료의 원문 주소 모으기(SQL 한 번)에만 쓴다. 본문·업무·실행 이력은 잠금을 놓은 뒤
-// 새 원본 snapshot에서 읽되, 그 snapshot의 원본 상태(파일 식별값·마지막 사건 번호)가 잠금 안에서 본 것과 같을 때만 쓴다.
+// 새 원본 snapshot에서 읽되, 그 snapshot의 원본 상태 표식이 잠금 안에서 본 것과 같을 때만 쓴다. 표식은 파일 식별값·
+// 마지막 사건 번호·끝 사건 1줄과 원장 흐름마다 머리 줄의 지문이다(모두 기본키 조회, dashboard-roles.mjs ledgerPrint와 같은 식).
+// 같은 끝 번호로 덮어쓴 제자리 복원도 잡는다. 끝 줄·머리 줄이 모두 같고 중간 줄만 바뀐 복원은 놓친다.
 // 사건은 지우거나 고치지 못하므로(삭제 금지 트리거) 같은 상태면 같은 주소의 원문이 같다 — 한 시점 읽기와 같은 값이다.
 // 그 사이 새 사건이 붙으면 다시 모은다(3번). 그래도 어긋나면 잠금 안에서 한 번에 읽는다(느리지만 같은 값).
 // 데이터가 10배면? 잠금 시간은 따라잡기 + 주소 SQL(목록 재료 행 수 비례, 수십 ms), 본문 읽기는 잠금 밖에서 행 수 비례.
 function indexInputs(home){
- const mark=db=>[databaseIdentity(home),db.prepare('SELECT max(rowid) AS v FROM events').get().v??0].join(':');
+ const mark=db=>{
+  const rowid=db.prepare('SELECT max(rowid) AS v FROM events').get().v??0;
+  const last=rowid?db.prepare('SELECT stream,seq,payload FROM events WHERE rowid=?').get(rowid):null;
+  const head=db.prepare('SELECT seq,payload FROM heads WHERE stream=?');
+  const heads=['ledger.jsonl',...Object.values(ledgerStreams)].map(stream=>{
+   const row=head.get(stream);
+   return row?[stream,row.seq,row.payload]:[stream];
+  });
+  const sample=JSON.stringify([last&&[last.stream,last.seq,last.payload],heads]);
+  const print=createHash('sha256').update(sample).digest('hex');
+  return [databaseIdentity(home),rowid,print].join(':');
+ };
  for(let attempt=0;attempt<3;attempt++){
   let plan;
   try{
