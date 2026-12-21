@@ -6,16 +6,18 @@
 
 ## 카단 설정(원본)
 
-저장소(GitHub `소유자/이름`, 소문자, 끝 `.git`·`/` 제거)마다 칸 두 개를 `$KADAN_HOME/autopilot-repo-policy.json`에 둔다. 칸은 따로 둘 수 있다.
+저장소(GitHub `소유자/이름`, 소문자, 끝 `.git`·`/` 제거)마다 칸 세 개를 `$KADAN_HOME/autopilot-repo-policy.json`에 둔다. 칸은 따로 둘 수 있다.
 
 | 칸 | 값 | 뜻 |
 |---|---|---|
 | `deployBranch` | 브랜치 이름 또는 `없음` | 이 브랜치로 가는 PR은 Autopilot 중 자동 머지 안 함. `없음`은 어떤 브랜치도 아니다 |
 | `nightMerge` | `허용` · `금지` | `금지`면 이 저장소는 Autopilot 중 자동 머지 안 함. 비어 있으면 허용으로 본다 |
+| `requiredChecks` | 검사 이름 목록(1~50개, 이름마다 1~200자) | 브랜치 보호를 켤 수 없는 저장소의 필수 검사 이름([등록 검사](#등록-검사-브랜치-보호를-켤-수-없는-저장소)). 카단 설정에만 두고 온톨로지 문서에서는 읽지 않는다. 자동 머지 허용·보류 판정에는 쓰지 않는다 |
 
 ```
 kadan autopilot repo <소유자/이름> --deploy-branch <브랜치|없음> --auto-merge 허용|금지    # 둘 중 하나만 줘도 된다(옛 이름 --night-merge도 받음, 둘을 함께 주면 거절)
-kadan autopilot repo <소유자/이름> --clear deployBranch|nightMerge                       # 칸 하나 지우기
+kadan autopilot repo <소유자/이름> --required-checks <검사 이름> [--required-checks <검사 이름>]…   # 등록 검사(이름마다 반복, 준 목록으로 통째로 바꿈)
+kadan autopilot repo <소유자/이름> --clear deployBranch|nightMerge|requiredChecks        # 칸 하나 지우기
 kadan autopilot repo list | show <소유자/이름>                                            # 읽기
 ```
 
@@ -72,7 +74,51 @@ deploy: 자동 (자동 | 수동 | 없음. 첫 낱말만 읽는다. 칸이 없으
 
 `kadan autopilot on [--level autopilot] --allow <소유자/이름> --quote "<kyle 원문>"`은 이번 켜짐 동안에 한해 2번(`night-merge-forbidden`)과 3번(`deploy-branch`·`deploy-unset`) 보류만 푼다. 0·1번(`setup-needed`)은 풀지 않는다. 정책 파일 자체는 바뀌지 않는다.
 
-관문 입력 예시(세 칸을 `jq`로 합쳐 stdin으로 넘긴다; 파일 목록은 이름을 바꾼 옛 경로까지 받으려고 REST를 쓴다):
+관문 입력 예시(네 칸을 `jq`로 합쳐 stdin으로 넘긴다; 파일 목록은 이름을 바꾼 옛 경로까지 받으려고 REST를 쓴다):
 `jq -n --argjson pr "$(gh pr view N --json url,number,state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,changedFiles)" --argjson files "$(gh api --paginate --slurp repos/<소유자>/<이름>/pulls/N/files)" --argjson requiredChecks "$(gh pr checks N --required --json name,state,bucket)" --argjson repo "$(gh repo view <소유자/이름> --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed)" '{pr:$pr,files:$files,requiredChecks:$requiredChecks,repo:$repo}' | kadan merge-gate <업무>`
+
+## 등록 검사 (브랜치 보호를 켤 수 없는 저장소)
+
+GitHub 무료 요금제의 비공개 저장소는 브랜치 보호를 켤 수 없어 필수 검사 목록이 늘 비고, 관문은 "필수 검사 없음"으로 거절한다. 이런 저장소는 어떤 검사가 통과해야 하는지 이름을 카단에 등록해 두면 관문이 그 이름으로 대신 판정한다(2026-12-21 kyle 승인).
+
+```
+kadan autopilot repo <소유자/이름> --required-checks test --required-checks "build (ubuntu, 22)"
+kadan autopilot repo <소유자/이름> --clear requiredChecks
+```
+
+- 이름은 GitHub 검사 화면에 보이는 이름과 글자 그대로 같아야 한다. 쉼표로 나누지 않고 이름마다 `--required-checks`를 반복한다(매트릭스 이름에 쉼표가 들어간다). `--required-checks=값` 꼴은 종료 코드 2로 거절한다.
+- 역할 세션은 **Autopilot이 꺼져 있어도** `--quote "<kyle 원문>"`이 있어야 등록할 수 있고, 원장 `autopilot-repo-policy` 사건에 원문과 쓴 역할이 남는다. 사람 셸은 원문 없이 쓴다.
+- 빈 목록은 저장하지 않는다. "검사 없이도 머지"라는 설정은 없다.
+
+관문의 판정:
+
+| 필수 검사(`requiredChecks`) | 등록 검사 | 판정 |
+|---|---|---|
+| 있음 | 무관 | 필수 검사만 본다(기존과 같음) |
+| 비어 있음 | 있음 | `checkRuns`에서 등록한 이름이 모두 `completed`·`success`일 때만 통과. 같은 이름이 여럿이면 모두 성공해야 한다. 누락·진행 중·`failure`·`skipped`·`neutral`은 거절 |
+| 비어 있음 | 없음 | "필수 검사 없음"으로 거절(기존과 같음) |
+
+**PR head에 묶는 방법:** `checkRuns`의 모든 항목은 `head_sha`가 PR의 `headRefOid`와 40자리 글자 그대로 같아야 한다. 받은 개수가 `total_count`와 다르거나, 페이지끼리 `total_count`가 다르거나, 같은 `id`가 겹치면 거절한다(일부만 받은 목록으로 통과하지 않게). 통과하면 관문이 내주는 머지 명령의 `--match-head-commit`이 같은 커밋으로 한 번 더 묶는다.
+
+등록 검사가 있는 저장소의 관문 입력(첫 줄의 값 셋만 바꿔 붙여 쓴다. 카단은 GitHub를 부르지 않는다):
+
+```bash
+repo="소유자/이름"; n="PR 번호"; work="저장소/업무ID"
+pr="$(gh pr view "$n" -R "$repo" --json url,number,state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,changedFiles)"
+head="$(jq -r .headRefOid <<<"$pr")"
+files="$(gh api --paginate --slurp "repos/$repo/pulls/$n/files")"
+# 필수 검사가 없는 저장소에서는 gh가 종료 코드 1과 빈 출력을 낼 수 있다: 빈 목록으로 넘긴다
+req="$(gh pr checks "$n" -R "$repo" --required --json name,state,bucket 2>/dev/null || true)"; [ -n "$req" ] || req='[]'
+runs="$(gh api --paginate --slurp "repos/$repo/commits/$head/check-runs")"
+merge="$(gh repo view "$repo" --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed)"
+jq -n --argjson pr "$pr" --argjson files "$files" --argjson requiredChecks "$req" --argjson checkRuns "$runs" --argjson repo "$merge" \
+  '{pr:$pr,files:$files,requiredChecks:$requiredChecks,checkRuns:$checkRuns,repo:$repo}' | kadan merge-gate "$work"
+```
+
+한계:
+
+- GitHub REST `check-runs`(GitHub Actions 등)만 본다. 옛 방식의 커밋 상태(Commit Status)만 남기는 CI는 등록해도 "PR head에 없음"으로 거절된다.
+- 검사는 이름으로만 구분한다. 어느 앱이 올린 검사인지는 보지 않는다.
+- `gh pr checks`가 네트워크 오류로 실패해도 위 예시는 빈 목록으로 넘긴다. 그때도 등록한 저장소의 등록 검사만 대신 쓰이고, `mergeStateStatus`가 `CLEAN`·`HAS_HOOKS`가 아니면 거절된다.
 
 예전 `kadan autopilot source`(외부 폴더 등록)는 없어졌다. 정책 파일에 남은 `cards` 칸은 읽지도 쓰지도 않고 지우지도 않는다.

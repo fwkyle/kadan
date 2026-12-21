@@ -59,6 +59,8 @@ kyle이 자리를 비울 때 켜는 Autopilot을 "켜고 끄는 스위치"로 �
 
 (a) **기준 브랜치에 필수 검사(required status check)가 걸린 브랜치 보호.** 슈퍼감독이 관문에 넘기는 `requiredChecks`는 `gh pr checks N --required --json name,state,bucket`의 출력이다(입력 전체는 [`kadan merge-gate`](commands.md)). 이 목록이 비면 관문은 거절하고, 하나라도 `bucket`이 `pass`가 아니면 거절한다. CI가 있어도 필수 검사로 지정되지 않았으면 이 목록에 들어오지 않는다.
 
+브랜치 보호를 켤 수 없는 저장소(무료 요금제의 비공개 저장소)는 **등록 검사**로 대신한다(2026-12-21 kyle 승인). `kadan autopilot repo <소유자/이름> --required-checks <검사 이름>`으로 이름을 등록하고, 관문 입력에 `checkRuns`(PR head 커밋의 check-runs)를 더 넘기면 등록한 이름이 모두 그 커밋에서 성공했을 때만 통과한다. 역할 세션은 Autopilot이 꺼져 있어도 `--quote "<kyle 원문>"`이 있어야 등록할 수 있다. 지우기는 `--clear requiredChecks`다. 입력 만드는 법과 한계는 [등록 검사](autopilot-repo-cards.md#등록-검사-브랜치-보호를-켤-수-없는-저장소)가 원본이다.
+
 (b) **저장소 정책(선택).** 값이 없어도 자동 머지되므로 막을 저장소만 정한다. 사용자가 사람 셸에서 한 번 치거나, 역할 세션이 kyle 원문을 `--quote`로 옮겨 친다.
 
 ```
@@ -90,7 +92,7 @@ kadan autopilot repo <소유자/이름> --deploy-branch <브랜치|없음> --aut
   Autopilot이 켜져 있어 역할 세션에서는 `kadan autopilot repo <소유자/이름>`를 쓸 수 없습니다. kyle이 직접 치거나 Autopilot을 끈 뒤 하세요
   ```
 - **실행 모델 설정 쓰기도 같다**(2026-11-24 kyle). 켜진 동안 역할 세션의 `kadan runners set·runner·model·block·preset·import·fallback·favorite·init·compare on|off`는 거절되고, 읽기(`show`·`report`·`compare show`·`--out` 없는 `export`)만 통한다. 슈퍼감독이 kyle이 말한 그대로를 `--quote "<kyle 원문>"`으로 옮기면(비어 있지 않은 글) 같은 명령이 통하고, 설정 변경 사건(`runner-settings`)에 원문(`quote`)·`viaChat: true`·쓴 역할(`by`)이 남는다. 빈 값·공백·값 없는 `--quote`는 거절한다. `export --out`은 원장 사건이 없어 `--quote`로도 거절한다. 사람 셸과 꺼진 Autopilot은 그대로다. `window`·`trash`·`limit set`·`autopilot wingman`은 이 길이 없다.
-- **자동 머지에 넣지 않는 것도 정상 끝 상태다.** 필수 검사나 정책이 없는 저장소는 보류 기록과 결정 요청으로 남기고, 사용자 승인 머지로 두면 된다.
+- **자동 머지에 넣지 않는 것도 정상 끝 상태다.** 필수 검사·등록 검사나 정책이 없는 저장소는 보류 기록과 결정 요청으로 남기고, 사용자 승인 머지로 두면 된다.
 
 ### 관문 거절 → 다음 행동
 
@@ -102,7 +104,12 @@ kadan autopilot repo <소유자/이름> --deploy-branch <브랜치|없음> --aut
 | `초안(draft) PR` | 감독이 풀 수 있음 | 초안을 해제하고 다시 요청한다 |
 | `합칠 수 있는 상태가 아님(mergeable …)` | 감독이 풀 수 있음 | 충돌을 풀어 다시 요청한다 |
 | `머지 상태가 CLEAN이 아님(…)` | 감독이 풀 수 있음 | `UNKNOWN`이면 잠시 뒤 다시 부른다. `BEHIND`면 기준 브랜치를 따라잡는다(`update-branch`). `BLOCKED`면 보호 규칙의 남은 조건(검사 진행·승인 등)을 확인하고, 감독이 채울 수 없는 조건이면 결정 요청으로 올린다 |
-| `필수 검사 없음(브랜치 보호가 없는 저장소는 머지하지 않고 결정 요청으로 올림)` | 결정 요청 | 위 "필요한 것" (a)가 없다. 브랜치 보호 도입은 사용자 결정 뒤에만 한다 |
+| `필수 검사 없음(브랜치 보호가 없는 저장소는 머지하지 않고 결정 요청으로 올림)` | 결정 요청 | 위 "필요한 것" (a)가 없다. 브랜치 보호 도입은 사용자 결정 뒤에만 한다. 브랜치 보호를 켤 수 없는 저장소면 검사 이름 등록(`--required-checks`)을 결정 요청의 선택지로 적는다 |
+| `등록 검사 판정에 필요한 checkRuns가 입력에 없음 — …` | 감독이 풀 수 있음 | `gh api --paginate --slurp repos/<소유자>/<이름>/commits/<head>/check-runs` 결과를 `checkRuns`로 넣어 다시 부른다 |
+| `등록 검사 N건이 PR head에 없음: …` | 감독이 풀 수 있음 | 검사가 아직 시작되지 않았으면 기다린다. 끝까지 없으면 등록한 이름이 실제 검사 이름과 글자 그대로 같은지 확인하고, 이름을 바꿔야 하면 결정 요청으로 올린다 |
+| `통과하지 않은 등록 검사 N건: …` | 감독이 풀 수 있음 | 아래 필수 검사와 같다. `skipped`·`neutral`도 통과가 아니다 |
+| `checkRuns의 head_sha가 PR head와 다름(…)` · `checkRuns 개수가 맞지 않음(…)` · `checkRuns 페이지끼리 total_count가 다름(…)` · `checkRuns에 같은 id가 겹침 — …` | 감독이 풀 수 있음 | PR 정보와 `checkRuns`를 모두 새로 받아 다시 부른다. 새 커밋이 올라왔으면 검수도 그 커밋으로 다시 받는다 |
+| `등록 검사를 PR head에 묶을 수 없음(…)` | 감독이 풀 수 있음 | `gh pr view`의 `headRefOid`를 그대로 넘긴다 |
 | `통과하지 않은 필수 검사 N건: …` | 감독이 풀 수 있음 | 검사가 끝나길 기다리거나 실패 원인을 고친다. 새 커밋을 올리면 PR head가 바뀌므로 검수도 그 커밋으로 다시 받는다 |
 | `파일 목록 개수가 맞지 않음(받은 …개, PR …개; REST는 3,000개까지만 줌)` | 결정 요청 | 입력을 다시 받아도 같으면 관문이 PR 전체를 볼 수 없다. 자동 머지하지 않는다 |
 | `이름을 바꾸거나 복사한 파일 …개에 옛 경로(previous_filename)가 없음: …` | 감독이 풀 수 있음 | 파일 목록을 `gh api --paginate --slurp repos/<소유자>/<이름>/pulls/N/files`로 다시 받아 넘긴다 |
@@ -127,6 +134,7 @@ kadan autopilot repo <소유자/이름> --deploy-branch <브랜치|없음> --aut
 kadan autopilot repo <소유자/이름> --deploy-branch <브랜치|없음> --auto-merge 허용
 바뀌는 것: 이 저장소의 배포 브랜치와 자동 머지 허용이 카단 설정에 저장됩니다(다른 저장소와 저장소 설정은 그대로).
 이 저장소에 필수 검사가 걸린 브랜치 보호가 없으면 위 명령만으로는 자동 머지되지 않습니다.
+브랜치 보호를 켤 수 없는 저장소면 통과해야 할 검사 이름도 등록해 주세요: kadan autopilot repo <소유자/이름> --required-checks <검사 이름>
 ```
 
 옛 이름 `--night-merge`도 같은 뜻으로 받는다(저장 칸 `nightMerge`·온톨로지 `night_merge`·보류 이유 `night-merge-forbidden`은 그대로).
