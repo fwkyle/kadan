@@ -109,6 +109,18 @@ export {
 // 결정 목록을 이만큼 연속으로 못 읽으면 '모름' 경보를 낸다(원장 잠금 3주기 규칙과 같은 기준).
 const DECISION_UNREADABLE_CYCLES = 3;
 
+// 원장·카드를 못 읽은 주기에도 실제로 판정하거나 메모리에서 그대로 다시 내는, 세션 없는 경보인가. 이 경보는 그 주기 판정을 따른다.
+// 여기 없는 종류는 판정하지 않은 것으로 보고 이월한다(모르면 닫지 않는 쪽). 새 경보를 읽기 실패 주기에도 판정하게 만들면 여기에 넣는다.
+const JUDGED_ALWAYS = new Set(["process:memory", "hierarchy:unreadable", "decisions:unreadable", "decisions:skipped",
+  "ledger:unreadable"]);
+function judgedWithoutObservation(alert, {ledgerError}) {
+  if (JUDGED_ALWAYS.has(alert.id)) return true;
+  // 전달실패는 원 경보에 딸려 다시 붙고(deliveryFailures), 점검 호출 오류는 메모리(judgeFailures·toolDownAlert)에서 다시 낸다.
+  if (alert.kind === "전달실패" || alert.id.startsWith("ai-call:")) return true;
+  // 정기 대조와 카드 읽기는 원장을 읽은 주기에만 본다. 카드만 못 읽은 주기에는 둘 다 이미 판정했다.
+  return !ledgerError && (alert.id === "cards:unreadable" || alert.id.startsWith("sweep-"));
+}
+
 // 경보의 실행 키가 어느 업무 하나에 속하면 그 업무 키를 돌려준다(그 업무 글로 보내려고). 역할 단위 경보(실행 키 없음)나
 // 못 찾은 경우·여러 업무에 걸친 경우는 undefined → 기본 #브리핑.
 export function workKeyOfAlert(alert, identity, works) {
@@ -600,12 +612,18 @@ export async function runWatch({
     // 명시 큐 배너는 AI 판정 없이 결정식으로 먼저 처리한다. Enter를 보낸 세션은 이번 주기의 정체·AI 판정에서 뺀다.
     const queueHandled = observationError || !scope || sweepState.holding ? new Set() : await queueResume.tick({
       observations:actionable, tasks:scope.entries, cards:cards??[], entries, now:cycleAt,
-      fresh:(session,seen,taskId,fingerprint)=> {
+      fresh:(session,seen,task,fingerprint)=> {
         try {
-          const currentEntries=readEntries();
-          const currentScope=buildWatchScope(readCards(),currentEntries,parents,readWorks().map(w=>withEffectiveOwner(w,currentEntries)));
+          const currentCards=readCards();
+          const currentEntries=projectEntries(readEntries(), currentCards);
+          const currentWorks=readWorks().map(w=>withEffectiveOwner(w,currentEntries));
+          const currentScope=buildWatchScope(currentCards,currentEntries,parents,currentWorks);
           const currentTasks=currentScope.entries.filter(e=>e.role===seen.role);
-          if(currentTasks.length!==1||currentTasks[0].taskId!==taskId)return false;
+          // 실행 키로 대조한다: 그 사이 같은 짧은 ID의 카드가 생기면 같은 실행도 taskId 표기가 정식 키로 바뀐다.
+          const executionOf=e=>e.executionKey??e.taskId;
+          if(currentTasks.length!==1||executionOf(currentTasks[0])!==executionOf(task))return false;
+          // 모름·결과 확인 대기로 바뀐 카드도 감시 범위에는 남으므로 실행 중인지 따로 본다.
+          if(taskIdentity(currentCards).resolve(task.taskId,task.executionKey).card?.activity!=='running')return false;
           const current=collectRoles(floor,currentEntries,new Set([session])).observations.get(session);
           return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
             queuedInputBanner(current.screen)?.fingerprint===fingerprint;
@@ -1197,7 +1215,9 @@ export async function runWatch({
       return Boolean(entry?.awaitsConfirmation) && supervisorWaits(entry);
     };
     // 원장·카드를 못 읽은 주기에 열려 있던 것으로 이월한 경보. 이번 주기에 관찰한 것이 아니다.
-    const carriedOver = observationError ? activeAlerts.filter(a=>a.session||a.kind===CHOICE_DIALOG_KIND) : [];
+    // 세션 없는 경보도 이 주기에 판정하지 않았으면 이월한다(안 하면 해소로 닫혔다가 다음 주기에 다시 울린다).
+    const carriedOver = !observationError ? []
+      : activeAlerts.filter(a=>a.session||!judgedWithoutObservation(a,{ledgerError}));
     const nextAlerts = [
       ...processAlerts,
       ...(observationError ? [] : stopHookAlerts),

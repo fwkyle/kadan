@@ -273,12 +273,16 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
     } finally { snapshot.close(); }
   }
 
-  // 같은 pass 결과 모양으로 합친다: error > moved > diff > match. diff는 키별로 모두 담는다.
+  // 같은 pass 결과 모양으로 합친다: error > diff > moved > match. diff는 키별로 모두 담는다.
+  // 한 검사가 고정 snapshot에서 확정한 차이는 다른 검사가 moved여도 유효하다. 대신 moved:true를 함께 남겨 비교하지 못한 쪽을
+  // 일치로 보지 않게 한다. 근거 필드(위치·지문)는 비교를 마친 검사의 것이 moved 쪽 것을 덮는다.
   function merge(results) {
     const diffs = results.flatMap(result => result.diffs ?? []);
     const first = status => results.find(result => result.status === status);
-    const status = first('error') ? 'error' : first('moved') ? 'moved' : diffs.length ? 'diff' : 'match';
-    return {...Object.assign({}, ...results), status, diffs,
+    const moved = results.filter(result => result.status === 'moved');
+    const status = first('error') ? 'error' : diffs.length ? 'diff' : moved.length ? 'moved' : 'match';
+    return {...Object.assign({}, ...moved, ...results.filter(result => result.status !== 'moved')), status, diffs,
+      ...(moved.length ? {moved: true} : {}),
       ...(status === 'error' ? {error: first('error').error, errorKey: first('error').errorKey} : {})};
   }
 

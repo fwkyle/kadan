@@ -54,6 +54,8 @@ export function bundleOf(report) {
 
 // 감시AI 기록 종류(모두 종류 색인에 있다). 손잡이는 이 종류만 호출 동안 읽는다.
 const AI_KINDS = ['watch-ai-request', 'watch-ai-report', 'watch-ai-retired', 'watch-ai-call', 'watch-ai-delivery'];
+// 보류 재확인이 직접 읽는 종류. 살아 있는 보고는 latestWatchReports가 따로 읽는다.
+const HELD_KINDS = ['watch-ai-request', 'watch-ai-report', 'watch-ai-delivery'];
 // 그 카드를 가리키는 사건과 확정 인계만 추린 목록. 평범한 배열은 그대로다.
 // 이 데이터가 10배면? 손잡이는 그 카드의 사건 수와 인계 건수만큼만 읽는다.
 const cardEntries = (entries, addresses) => {
@@ -106,7 +108,7 @@ function currentRequest(request,cards,entries,parents,works=[]) {
 
 export class WatchReports {
   constructor({home, floor, send, now=Date.now, readEntries, readCards, readWorks, record, readRequest, readAutopilotWingman,
-    projectEntries=null}) {
+    projectEntries=null, alertHold=null}) {
     Object.assign(this,{home:path.resolve(home),floor,send,now});
     // 감시기 안에서는 수집 손잡이의 주소 해석 뒤 조회를 받아 책임 범위를 저장한 사실로 계산한다(원장을 다시 훑지 않는다).
     // 없으면(watch-report 명령·시험) 받은 원장 그대로 예전처럼 계산한다. 두 길의 책임 지문은 같다.
@@ -116,6 +118,8 @@ export class WatchReports {
     this.readRequest = readRequest ?? (id => readWatchRequest(this.home,id));
     this.readCards = readCards ?? (() => new CardStore(this.home).listWatch());
     this.readWorks = readWorks ?? (() => new WorkStore(this.home).list());
+    this.alertHold = alertHold; // role → {code} 또는 null(commands/watch.mjs watchAlertHold). 감시기만 준다.
+    this.heldRetries = new Map(); // 같은 사유로 이어지는 보류: requestId → {recipient, code, count}. 메모리에만 둔다.
     this.record = record ?? (e => appendLedger(e,this.home));
     // Autopilot Wingman 경로용 상태 읽기. 실제 전달은 `kadan watch-report` 프로세스에서 일어나므로 기본값을 여기에 둔다.
     this.readAutopilotWingman = readAutopilotWingman ?? (({entries,now}) => autopilotWingmanSnapshot(entries,now));
@@ -224,18 +228,49 @@ export class WatchReports {
     const message=`[${watchAILabel(request.source)}] ${label} · ${request.role}${request.taskId?` / ${request.taskId}`:''}: ${reason}${report.consecutive>=2?' 반복 조정 판정입니다. 상위 감독과 범위·담당 조정을 검토하세요.':''} 감독이 확인 후 후속 조치를 결정하세요.`;
     return this.deliver(request,report,message,parents,true);
   }
+  routeAmong(request,live,parents) {
+    const alert={id:request.key,role:request.role};
+    return explainAlertRoute(alert,new Map(request.routes),live,request.superRole,parents);
+  }
+  firstRoute(request,report,live,parents) {
+    const route=this.routeAmong(request,live,parents);
+    // Autopilot Wingman 경로: 사용자로 갈 '정체' 보고만 Wingman으로 돌린다(조정·죽음·응답장애·모름·입력 대기는 그대로). 상태를 못 읽으면 사용자 유지.
+    if (route.recipient!=='@user'||report.verdict!=='정체'||report.idleWithoutAsk) return route;
+    let autopilot=null;
+    try { autopilot=this.readAutopilotWingman({entries:this.entries(),now:this.now()}); } catch { autopilot=null; }
+    return applyWingmanRoute({route,alert:{kind:'정체',role:request.role},autopilot,liveSessions:live});
+  }
+  // 받을 사람이 선택 창에 멈춰 있을 때의 다음 상위. 갈 곳이 없거나 같은 사람이면 null. live에서 멈춘 세션을 뺀다.
+  routePastDialog(request,recipient,live,parents) {
+    live.delete(`kadan-${recipient}`);
+    const next=this.routeAmong(request,live,parents);
+    if (!next.recipient||next.recipient===recipient) return null;
+    return {...next,skipped:[...(next.skipped??[]),`${recipient}(선택 창)`]};
+  }
+  // deliver와 같은 길을 붙여넣기 없이 따라가 막힌 수신자와 사유를 돌려준다. 보낼 수 있으면 null.
+  // seen: 한 순회 안에서 다시 쓰는 세션 목록과 수신자별 확인 결과. 실제로 보낸 뒤에는 부르는 쪽이 비운다.
+  heldNow(request,report,parents,seen) {
+    if (!this.alertHold) return null;
+    seen.live??=this.liveSessions();
+    const live=new Set(seen.live);
+    let {recipient}=this.firstRoute(request,report,live,parents);
+    for (let hop=0;recipient&&recipient!=='@user';hop++) {
+      if (!seen.holds.has(recipient)) seen.holds.set(recipient,this.alertHold(recipient));
+      const held=seen.holds.get(recipient);
+      if (!held) return null;
+      const next=held.code==='KADAN_CHOICE_DIALOG'&&hop<8?this.routePastDialog(request,recipient,live,parents):null;
+      if (!next) return {recipient,code:held.code};
+      recipient=next.recipient;
+    }
+    return null;
+  }
+  liveSessions() { return new Set(this.floor.list().filter(x=>x.alive!==false).map(x=>x.session)); }
   // reported: 호출자가 보고를 방금 기록했음을 아는 경우. 전달 기록은 아래에서 직접 남기므로 완료 확인용 원장 읽기를 건너뛴다.
   deliver(request,report,message,parents,reported=false) {
     const {requestId} = request, {verdict} = report;
-    const live=new Set(this.floor.list().filter(x=>x.alive!==false).map(x=>x.session));
+    const live=this.liveSessions();
     const routes=new Map(request.routes);
-    let route=explainAlertRoute({id:request.key,role:request.role},routes,live,request.superRole,parents);
-    // Autopilot Wingman 경로: 사용자로 갈 '정체' 보고만 Wingman으로 돌린다(조정·죽음·응답장애·모름·입력 대기는 그대로). 상태를 못 읽으면 사용자 유지.
-    if (route.recipient==='@user'&&verdict==='정체'&&!report.idleWithoutAsk) {
-      let autopilot=null;
-      try { autopilot=this.readAutopilotWingman({entries:this.entries(),now:this.now()}); } catch { autopilot=null; }
-      route=applyWingmanRoute({route,alert:{kind:'정체',role:request.role},autopilot,liveSessions:live});
-    }
+    let route=this.firstRoute(request,report,live,parents);
     let recipient=route.recipient;
     let delivery='no-recipient',escalation=null,held=false;
     // 받을 감독의 창이 사람 선택 창에 멈춰 있으면(전송 쪽이 KADAN_CHOICE_DIALOG로 보내기 전에 거절) 그 창에 넣지 않고, 살아 있지 않은
@@ -244,16 +279,12 @@ export class WatchReports {
       try { recipient==='@user'?this.send(recipient,message,{targetRoles:[request.role]}):this.send(recipient,message); delivery='sent'; }
       catch(error) {
         if (error.code==='KADAN_CHOICE_DIALOG'&&recipient!=='@user'&&hop<8) {
-          live.delete(`kadan-${recipient}`);
-          const next=explainAlertRoute({id:request.key,role:request.role},routes,live,request.superRole,parents);
-          if (next.recipient&&next.recipient!==recipient) {
-            route={...next,skipped:[...(next.skipped??[]),`${recipient}(선택 창)`]};
-            recipient=next.recipient;
-            continue;
-          }
+          const next=this.routePastDialog(request,recipient,live,parents);
+          if (next) { route=next;recipient=next.recipient;continue; }
         }
         delivery=error.delivery??'unknown';
         held=isNotificationHold(error);
+        if (held) this.heldRetries.set(requestId,{recipient,code:error.code??null,count:0});
         // Wingman 전달이 확실히 실패하면 원래 수신자(사용자)에게 올린다.
         const upper=route.basis===WINGMAN_BASIS?'@user':failureEscalation(recipient,routes,live,request.superRole,parents);
         if (!held&&delivery==='not-sent'&&upper&&upper!==recipient&&recipient!=='@user') {
@@ -277,31 +308,55 @@ export class WatchReports {
       taskId:request.taskId,alertKind:'전달실패',level:report.level,recipient:escalation.recipient,delivered:escalation.delivery==='sent'});
     return this.completed(request,{...report,recipient,delivery,escalation},reported?true:undefined);
   }
+  // 보류된 보고를 지금 보낼 자격이 있는지(읽기만). 이미 보류가 아니면 null.
+  heldState(pending,parents,suppressedSupervisorSessions) {
+    const fresh=this.entries(),ai=watchEntries(fresh,HELD_KINDS);
+    if(!ai.findLast(e=>e.kind==='watch-ai-delivery'&&e.requestId===pending.requestId)?.held)return null;
+    const request=this.fullRequest(ai.find(e=>e.kind==='watch-ai-request'&&e.requestId===pending.requestId));
+    const report=ai.find(e=>e.kind==='watch-ai-report'&&e.requestId===pending.requestId);
+    const current=report&&latestWatchReports(fresh).find(e=>e.key===report.key);
+    // 회복 뒤 재발한 새 알림이 옛 보류 알림을 대체한다. 같은 문제의 notify:false 재확인은 제외한다.
+    const latestNotification=report&&ai.findLast(e=>e.kind==='watch-ai-report'
+      &&e.accepted&&e.notify&&e.key===report.key);
+    // 대상 감독이 이미 한도·선택 창 억제 상태면 보류된 과거 감독 관찰 보고는 재발송하지 않고 취소한다.
+    const suppressed=request?.source==='supervisor-health'&&Boolean(suppressedSupervisorSessions?.has(request.session));
+    // 같은 묶음(bundleOf)으로 바뀐 판정·같은 문제 재확인(notify:false)은 같은 활성 알림 묶음이다. 정상 대기로 바뀌었거나 새 알림이 대체하면 false다.
+    const sameActiveBundle=Boolean(current&&report&&current.level===report.level
+      &&latestNotification?.requestId===report.requestId
+      &&bundleOf(current)===bundleOf(report));
+    const freshCards=this.readCards();
+    const valid=!suppressed&&request&&sameActiveBundle
+      &&currentRequest(request,freshCards,this.scopeEntries(fresh,freshCards),parents,this.readEffectiveWorks(fresh));
+    return {request,report,suppressed,sameActiveBundle,valid};
+  }
+  // 같은 사람·같은 사유로 또 밀리는 재시도면 원장에 쓰지 않고 횟수만 센다(순회마다 3줄씩 쌓이던 것).
+  // 원장에는 사유가 없어, 처음 본 사유(재시작 직후 포함)는 받는 사람만 대조하고 받아들인다.
+  stillHeld(pending,parents,suppressedSupervisorSessions,seen) {
+    if(!this.alertHold)return false;
+    const state=this.heldState(pending,parents,suppressedSupervisorSessions);
+    if(!state?.valid)return false;
+    const held=this.heldNow(state.request,state.report,parents,seen);
+    if(!held)return false;
+    const known=this.heldRetries.get(pending.requestId)??{recipient:pending.recipient,code:held.code,count:0};
+    if(known.recipient!==held.recipient||known.code!==held.code)return false;
+    this.heldRetries.set(pending.requestId,{...held,count:known.count+1});
+    return true;
+  }
   retryHeld(entries,parents,{suppressedSupervisorSessions=null}={}) {
     // 손잡이면 요청별 마지막 전달 기록을 접어 둔 표를 읽는다(보류가 아닌 요청은 빈 칸). 원장이 10배여도 주기마다 훑지 않는다.
     const folded=watchLedgerFold(entries,'deliveries');
     const deliveries=folded??new Map(watchEntries(entries,['watch-ai-delivery']).filter(e=>e.kind==='watch-ai-delivery').map(e=>[e.requestId,e]));
+    let seen={live:null,holds:new Map()};
     for(const pending of deliveries.values()) {
       if(!pending?.held)continue;
+      if(this.stillHeld(pending,parents,suppressedSupervisorSessions,seen))continue;
+      this.heldRetries.delete(pending.requestId);
       let request,report;
       this.locked(()=>{
-        const fresh=this.entries(),ai=watchEntries(fresh,AI_KINDS);
-        if(!ai.findLast(e=>e.kind==='watch-ai-delivery'&&e.requestId===pending.requestId)?.held)return;
-        request=this.fullRequest(ai.find(e=>e.kind==='watch-ai-request'&&e.requestId===pending.requestId));
-        report=ai.find(e=>e.kind==='watch-ai-report'&&e.requestId===pending.requestId);
-        const current=report&&latestWatchReports(fresh).find(e=>e.key===report.key);
-        // 회복 뒤 재발한 새 알림이 옛 보류 알림을 대체한다. 같은 문제의 notify:false 재확인은 제외한다.
-        const latestNotification=report&&ai.findLast(e=>e.kind==='watch-ai-report'
-          &&e.accepted&&e.notify&&e.key===report.key);
-        // 대상 감독이 이미 한도·선택 창 억제 상태면 보류된 과거 감독 관찰 보고는 재발송하지 않고 취소한다.
-        const suppressed=request?.source==='supervisor-health'&&Boolean(suppressedSupervisorSessions?.has(request.session));
-        // 같은 묶음(bundleOf)으로 바뀐 판정·같은 문제 재확인(notify:false)은 같은 활성 알림 묶음이다. 정상 대기로 바뀌었거나 새 알림이 대체하면 false다.
-        const sameActiveBundle=Boolean(current&&report&&current.level===report.level
-          &&latestNotification?.requestId===report.requestId
-          &&bundleOf(current)===bundleOf(report));
-        const freshCards=this.readCards();
-        const valid=!suppressed&&request&&sameActiveBundle
-          &&currentRequest(request,freshCards,this.scopeEntries(fresh,freshCards),parents,this.readEffectiveWorks(fresh));
+        const state=this.heldState(pending,parents,suppressedSupervisorSessions);
+        if(!state)return;
+        const {valid,suppressed,sameActiveBundle}=state;
+        ({request,report}=state);
         const nowIso=new Date(this.now()).toISOString();
         // 전송 전 예약: 여기서 중단되면 전달 불명확이며 다음 순회에 자동 재전송하지 않는다.
         this.record({...pending,by:'watch',held:false,delivery:valid?'unknown':'cancelled',t:nowIso});
@@ -319,8 +374,10 @@ export class WatchReports {
       if(request){
         const message=fs.readFileSync(path.join(request.evidencePath,'notification.txt'),'utf8');
         this.deliver(request,report,message,parents);
+        seen={live:null,holds:new Map()};
       }
     }
+    for(const id of this.heldRetries.keys()) if(!deliveries.get(id)?.held)this.heldRetries.delete(id);
   }
   retire(entries,cards,parents,works=this.readEffectiveWorks(entries)) {
     for (const report of latestWatchReports(entries)) {
