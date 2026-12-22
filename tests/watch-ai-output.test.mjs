@@ -80,3 +80,21 @@ test('부모가 끝까지 읽지 않으면 정해진 시간 뒤 끝나고, 잘�
   assert.ok(result.elapsedMs < 12_000, `${result.elapsedMs}ms`);
   assert.notEqual(result.status, 0);
 });
+
+test('중단·보고 완료·시간 초과·명령 실패의 종료 코드와 표시는 그대로다', async () => {
+  const waiting = 'setInterval(()=>{},1000)';
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 300);
+  const [cancelled, reported, timedOut, failed] = await Promise.all([
+    judge(waiting, {maxBytes: 4096, signal: controller.signal}),
+    judge(waiting, {maxBytes: 4096, reportComplete: () => true}),
+    judge(waiting, {maxBytes: 4096, timeout: 500}),
+    judge('process.exit(7)', {maxBytes: 4096}),
+  ]);
+  assert.equal(cancelled.status, 143);
+  assert.match(cancelled.stderr, /KADAN_JUDGE_CANCELLED=1/);
+  assert.equal(reported.status, 0);
+  assert.equal(timedOut.status, 124);
+  assert.match(timedOut.stderr, /KADAN_JUDGE_TIMEOUT=1/);
+  assert.equal(failed.status, 7);
+});
