@@ -472,6 +472,42 @@ test('18b CLI: --quiet이 앞·뒤·--stdin 어디에 있어도 본문 순서를
   } finally { await fake.close(); }
 });
 
+// 옵션을 버리고 #비서 본문에 새 글을 올리면 안 된다(멘션으로 휴대폰까지 울린다). 값이 없는 옵션은 맨 끝이거나 다른 옵션 앞일 때 true가 된다.
+for (const name of ['thread', 'reply-to', 'edit']) {
+  for (const [label, args] of [
+    ['빈 값', [`--${name}`, '', '본문']],
+    ['공백 값', [`--${name}`, '   ', '본문']],
+    ['값 누락(맨 끝)', ['본문', `--${name}`]],
+    ['값 누락(다른 옵션 앞)', ['본문', `--${name}`, '--quiet']],
+    ['중복', [`--${name}`, '111', `--${name}`, '222', '본문']],
+  ]) {
+    test(`18c CLI: send --${name} ${label}은 사용법 오류(2)로 거절하고 요청을 보내지 않는다`, async () => {
+      const fake = await startFakeDiscord();
+      try {
+        const s = setup(fake);
+        const before = fake.requests.length;
+        const r = await runCli(['discord', 'send', ...args], {...s.env, KADAN_HOME: s.home});
+        const sent = fake.requests.slice(before).map(q => `${q.method} ${q.path.split('/')[1]}`);
+        assert.deepEqual({code: r.code, requests: sent.length}, {code: 2, requests: 0}, `요청 ${JSON.stringify(sent)}`);
+        assert.match(r.stderr, new RegExp(`--${name}`));
+        assert.equal(r.stdout, '');
+        assertNoSecrets(r.stderr, 'cli stderr');
+      } finally { await fake.close(); }
+    });
+  }
+}
+
+test('18d CLI: 대상 옵션이 없으면 지금처럼 #비서 본문에 올린다', async () => {
+  const fake = await startFakeDiscord();
+  try {
+    const s = setup(fake);
+    const r = await runCli(['discord', 'send', '본문', '글'], {...s.env, KADAN_HOME: s.home});
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout.trim()).channelId, FAKE.channelId);
+    assert.ok(posts(fake)[0].content.endsWith(' 본문 글'));
+  } finally { await fake.close(); }
+});
+
 test('19 CLI: 가짜 서버 주소 없이 시험 환경(KADAN_NOTIFY=off)이면 네트워크로 나가지 않는다', async () => {
   const fake = await startFakeDiscord();
   try {
