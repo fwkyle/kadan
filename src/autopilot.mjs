@@ -6,6 +6,7 @@ import {lastWatchEvent} from './watch-folds-core.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger, readMailBody} from './ledger.mjs';
 import {readStream} from './storage.mjs';
 import {superProfiles, nearestSuper} from './super-role.mjs';
@@ -16,10 +17,11 @@ import {notifyUser} from './user-notify.mjs';
 import {summarizeAutopilot, HELD_PREFIX} from './autopilot-summary.mjs';
 import {WINGMAN_LINES} from './autopilot-wingman.mjs';
 import {MAIL_DELIVERY_EXIT_ENV, mailDeliveryOf} from './mail-delivery-exit.mjs';
-import {pidAlive} from './pid-alive.mjs';
+import {pidAlive, pidReused} from './pid-alive.mjs';
+import {processStartedAt} from './process-tree.mjs';
 import {MODE, LEVEL_CRUISE, LEVEL_AUTOPILOT, LEVEL_FULL, LEVEL_LABEL, ALLOW_LABEL, atLeast, DECIDE_AFTER_DEFAULT_MS, DECIDE_AFTER_MIN_MS, DECIDE_AFTER_MAX_MS} from './autopilot-terms.mjs';
 
-const CLI = new URL('./cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 
 const two = n => String(n).padStart(2, '0');
 export const clock = ms => { const d = new Date(ms); return `${two(d.getMonth() + 1)}/${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
@@ -204,15 +206,18 @@ function peekLock(file) {
 const MAX_PID = 2147483647; // pid_t(부호 있는 32비트) 상한
 const RELEASED = JSON.stringify({released: true});
 // 되찾아도 되는 잠금인가: 해제 표시({"released":true})이거나, 적힌 주인 pid가 죽었거나,
+// 그 pid를 다른 프로세스가 다시 받았거나(pidReused — 확실하지 않으면 산 주인으로 둔다. 이 잠금은 ISO 문자열만 쓰므로 숫자는 믿지 않는다),
 // 주인 정보가 없거나 깨졌고 오래됐다. pid는 강제 변환하지 않는다(true·배열·문자열·범위 밖 정수는 깨진 잠금).
 // 경과는 벽시계(lockNow)로 잰다: 시험이 deps.now에 넣는 과거 가짜 시각과 섞지 않는다.
-function staleLock(seen, {isAlive, lockNow, staleLockMs}) {
+function staleLock(seen, {isAlive, startedAtOf, lockNow, staleLockMs}) {
   let info = null;
   try { info = JSON.parse(seen.text); } catch { /* 빈 잠금·깨진 주인 정보 */ }
   if (info && typeof info === 'object' && !Array.isArray(info)) {
     if (info.released === true) return true;
-    const {pid} = info;
-    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && pid <= MAX_PID) return !isAlive(pid);
+    const {pid, startedAt} = info;
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && pid <= MAX_PID) {
+      return !isAlive(pid) || (typeof startedAt === 'string' && pidReused(pid, startedAt, startedAtOf));
+    }
   }
   return lockNow() - seen.mtimeMs >= staleLockMs;
 }
@@ -240,7 +245,7 @@ function writeAll(fd, text) {
   }
 }
 // 끝 사건을 쓰는 순간만 잡는 짧은 잠금. 감시기·off·결정 답이 동시에 끝내도 끝 사건과 요약은 한 번만 쓰인다.
-// 잠금 파일에 주인({pid, startedAt, token})을 적고, 주인 pid가 죽었거나 주인 정보 없는 잠금이 오래됐으면 되찾는다.
+// 잠금 파일에 주인({pid, startedAt, token})을 적고, 주인 pid가 죽었거나 재사용됐거나 주인 정보 없는 잠금이 오래됐으면 되찾는다.
 // 해제: 잠금 자리가 아직 우리 파일(같은 dev·ino)이면 먼저 지우고, 그 뒤 열린 파일에 해제 표시를 덮어쓰고 닫는다
 // (표시를 먼저 쓰면 지우기 전에 남이 그 표시를 보고 되찾아 새로 잡은 잠금을 우리가 지운다).
 // 닫기 전이라 inode가 재사용되지 않으므로 되찾기로 치워진 뒤 남이 새로 잡은 잠금을 지우지 않고,
@@ -287,10 +292,11 @@ function defaultDeps(home, deps = {}) {
     readBody: deps.readBody ?? (digest => readMailBody(digest, home)),
     notify: deps.notify ?? ((message, opts) => notifyUser(message, spawnSync, {home, ...opts})),
     sendMail: deps.sendMail,
-    // 잠금 전용(시험 주입): 잠금 나이는 벽시계, 주인 생존은 pidAlive.
+    // 잠금 전용(시험 주입): 잠금 나이는 벽시계, 주인 생존은 pidAlive, pid 재사용은 processStartedAt.
     lockNow: deps.lockNow ?? Date.now,
     staleLockMs: deps.staleLockMs ?? STALE_LOCK_MS,
     isAlive: deps.isAlive ?? pidAlive,
+    startedAtOf: deps.startedAtOf ?? processStartedAt,
     sleep: deps.sleep ?? sleepSync,
   };
 }
