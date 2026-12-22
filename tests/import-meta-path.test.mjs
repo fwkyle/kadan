@@ -52,7 +52,7 @@ test('공백·한글 폴더: kadan doctor가 gui/dist를 찾는다', t => {
   const {repo, home, user} = copyRepo(t);
   fs.mkdirSync(path.join(repo, 'gui', 'dist'), {recursive: true});
   fs.writeFileSync(path.join(repo, 'gui', 'dist', 'index.html'), '<!doctype html>');
-  const env = {...process.env, HOME: user, KADAN_HOME: home};
+  const env = {...process.env, HOME: user, KADAN_HOME: home, KADAN_FLOOR: 'tmux'};
   const run = spawnSync(process.execPath, [path.join(repo, 'src', 'cli.mjs'), 'doctor', '--json'],
     {env, encoding: 'utf8', timeout: 30000});
   const check = JSON.parse(run.stdout).checks.find(row => row.id === 'dashboard-build');
