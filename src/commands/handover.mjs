@@ -6,6 +6,7 @@ import { isNotificationHold } from "../notification-guard.mjs";
 import { Handover } from "../handover.mjs";
 import { HandoverRunner } from "../handover-runner.mjs";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { floor } from "../floor.mjs";
 import { appendLedger, ledgerHome, readLedger, resolveLedgerBy } from "../ledger.mjs";
 import { sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
@@ -39,7 +40,7 @@ export function createHandoverRunner({ asSpec, reason } = {}) {
       let window = process.env.KADAN_WINDOW;
       if (!window) window = process.env.KADAN_ROTTIE_BIN ? "rottie" : "none";
       const result = spawnSync(process.execPath, [
-        new URL("../cli.mjs", import.meta.url).pathname,
+        fileURLToPath(new URL("../cli.mjs", import.meta.url)),
         ...handoverStartArgs({role, command, roleProfile, asSpec, reason})
       ],
         {cwd, env:{...process.env,KADAN_WINDOW:window},encoding:"utf8"});

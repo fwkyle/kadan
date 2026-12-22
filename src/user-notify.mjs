@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome} from './ledger.mjs';
 import {effectiveNotifyEnvFile, readDiscordSecrets} from './notify-setting.mjs';
 import {setThread, setArchived, setDecision, readDecisions, readThreads, withThreadLock} from './notify-threads.mjs';
@@ -18,7 +19,7 @@ import {copyToSecretary} from './secretary-copy.mjs';
 export const DISCORD_LIMIT = 2000;
 export const SUPPRESS_NOTIFICATIONS = 4096;
 export const NOTIFY_LOG_FILE = 'notify-log.jsonl';
-const SENDER = new URL('./discord-send.mjs', import.meta.url).pathname;
+const SENDER = fileURLToPath(new URL('./discord-send.mjs', import.meta.url));
 // 경보는 같은 id가 해소됐다가 다시 뜰 수 있어 짧은 창 안에서만 중복으로 본다. 결정·우편 id는 한 번뿐이라 창이 없다.
 export const ALERT_DEDUP_WINDOW_MS = 10 * 60 * 1000;
 export const TOTAL_BUDGET_MS = 12000; // 한 알림 전체의 공통 예산

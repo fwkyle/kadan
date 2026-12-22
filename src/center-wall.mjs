@@ -27,6 +27,7 @@ import {renderDecisions,renderActivity,decisionStyle,decisionScript} from './dec
 import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { CardStore } from './card-store.mjs';
 import {statusLabel} from './status-labels.mjs';
 import {appendLedger} from './ledger.mjs';
@@ -163,7 +164,7 @@ export function renderDoneButOpen(center) {
 // 끌어오지 않는다. 카단의 숨김 금지는 로티 창 설정에서 감독이 무심코 숨기는 것을 막는 규칙이고, 이것은 사람이 누른 명시적 선택이다.
 // 서버가 기다리는 동안 다른 화면을 계속 응답하도록 비동기로 실행하고, 화면 저장 대기(30초)보다 먼저 끝낸다.
 // 사람이 누른 것이므로 대시보드 세션의 KADAN_ROLE을 비워 원장에 '사람'으로 남긴다.
-export async function startSecretaryDefault({cli=new URL('./cli.mjs',import.meta.url).pathname,env=process.env,run=promisify(execFile)}={}) {
+export async function startSecretaryDefault({cli=fileURLToPath(new URL('./cli.mjs',import.meta.url)),env=process.env,run=promisify(execFile)}={}) {
  try {
   const {stdout}=await run(process.execPath,[cli,'up','--hidden'],{env:{...env,KADAN_ROLE:'',KADAN_WINDOW:'none',KADAN_WINDOW_FORCE:'1'},encoding:'utf8',timeout:28_000});
   return {output:String(stdout||'').trim().split('\n').slice(0,6).join('\n')};
@@ -183,7 +184,7 @@ export async function startSecretaryDefault({cli=new URL('./cli.mjs',import.meta
 // - 화면 응답 상한(28초)과 자식 종료를 분리한다. 28초에 자식을 끊으면 stop만 남는 반쯤 끝난 상태가 실측됐다.
 //   화면은 28초에 '진행 중'으로 답하고, 자식은 최종 상한 120초까지 돌게 한다. 120초 근거: 실측 왕복 1-2초의 60배
 //   이상이고 검수가 주입한 60초 지연보다 길다. 이 상한은 영구 정지한 자식의 정리 장치이지 화면 응답이 아니다.
-export async function restartRoleDefault({role,reason,expectPid,cli=new URL('./cli.mjs',import.meta.url).pathname,env=process.env,run=promisify(execFile),responseTimeout=28_000}={}) {
+export async function restartRoleDefault({role,reason,expectPid,cli=fileURLToPath(new URL('./cli.mjs',import.meta.url)),env=process.env,run=promisify(execFile),responseTimeout=28_000}={}) {
  const settled=run(process.execPath,[cli,'restart',role],{env:{...env,KADAN_ROLE:'',KADAN_RESTART_REASON:reason,KADAN_RESTART_EXPECT_PID:String(expectPid),KADAN_RESTART_SCREEN_PID:String(process.pid)},encoding:'utf8',timeout:120_000}).then(
   ({stdout})=>({output:String(stdout||'').trim().split('\n').slice(0,6).join('\n')}),
   error=>{throw error.killed&&!error.stderr
@@ -211,7 +212,7 @@ export function recipientAliveDefault(role) {
 }
 // 질문은 사용자 명의(KADAN_ROLE 비움)로 보낸다. 그래야 편지에 붙는 안내가 "사람 우편함으로 최종 답변" 명령을 적어 준다.
 // --raw를 쓰지 않는다 — 그 안내가 답이 돌아오는 길이다.
-export async function askDefault({to,message,cli=new URL('./cli.mjs',import.meta.url).pathname,env=process.env,run=promisify(execFile)}={}) {
+export async function askDefault({to,message,cli=fileURLToPath(new URL('./cli.mjs',import.meta.url)),env=process.env,run=promisify(execFile)}={}) {
  try {
   const {stdout}=await run(process.execPath,[cli,'send',to,'--expect-reply',message],{env:{...env,KADAN_ROLE:''},encoding:'utf8',timeout:28_000});
   const out=String(stdout||'');

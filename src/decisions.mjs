@@ -3,6 +3,7 @@ import {rowsAffect} from './ledger-delta.mjs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {CardStore} from './card-store.mjs';
 import {WorkStore} from './work-store.mjs';
 import {readLedger,appendLedger} from './ledger.mjs';
@@ -44,7 +45,7 @@ function postThreadNote(home,d,text){
  if(process.env.KADAN_NOTIFY==='off')return false;
  try{
   const threadId=readDecisions(home)[d.id]?.threadId;if(!threadId)return false;
-  const r=spawnSync(process.execPath,[new URL('./cli.mjs',import.meta.url).pathname,'discord','send','--thread',threadId,'--quiet',text],{env:{...process.env,KADAN_HOME:home},encoding:'utf8',timeout:15000});
+  const r=spawnSync(process.execPath,[fileURLToPath(new URL('./cli.mjs',import.meta.url)),'discord','send','--thread',threadId,'--quiet',text],{env:{...process.env,KADAN_HOME:home},encoding:'utf8',timeout:15000});
   return r.status===0;
  }catch{return false;}
 }
@@ -60,7 +61,7 @@ export function withoutAuditFields(d){
 }
 export class DecisionStore {
  constructor(home,{notify,userNotify,threadNote}={}){this.home=home;this.threadNote=threadNote??((d,text)=>postThreadNote(home,d,text));this.userNotify=userNotify??((message,opts)=>notifyUser(message,spawnSync,{home,...opts}));this.dir=path.join(home,'decisions');this.notify=notify??((role,message)=>{
-  const r=spawnSync(process.execPath,[new URL('./cli.mjs',import.meta.url).pathname,'send',role,message],{env:{...process.env,KADAN_HOME:home,KADAN_ROLE:'사람'},encoding:'utf8',timeout:15000});
+  const r=spawnSync(process.execPath,[fileURLToPath(new URL('./cli.mjs',import.meta.url)),'send',role,message],{env:{...process.env,KADAN_HOME:home,KADAN_ROLE:'사람'},encoding:'utf8',timeout:15000});
   if(r.status!==0)throw new Error('통지 실패/불확실: 요청자 화면과 우편 원장을 확인하세요');
   // 보관 영수증은 새 replyTo의 결과에만 쓴다. 기존 delivery의 뜻은 바꾸지 않는다.
   try{return JSON.parse(r.stdout.trim().split('\n').at(-1));}catch{return undefined;}
