@@ -91,6 +91,16 @@ test('자동 최종 통지는 owner가 아닌 슈퍼 수신자의 명시 profile
  assert.equal(f.works.get(f.key).status,'open');
 });
 
+test('도는 중에 실행 연결이 끊기면 멈추고, 끊어진 업무·실행 주소로 통지를 보내거나 저장하지 않는다',()=>{
+ const f=fixture();f.configure();const execution=f.auto.step(f.key).current.key;
+ const stored=()=>readMailLedger(f.home).filter(e=>e.kind==='send').length,before=[f.sent.length,stored()];
+ f.works.change(f.key,'unlink',{execution},{revision:f.works.get(f.key).revision,by:'test-super',note:'연결 해제'});
+ const s=f.auto.step(f.key);
+ assert.equal(s.status,'exception');assert.match(s.reason,/실행 연결 변경/);
+ assert.deepEqual([f.sent.length,stored()],before);
+ assert.equal(s.notification.status,'unknown');assert.match(s.notification.error.message,/업무와 실행 연결 불일치/);
+});
+
 test('3라운드 경계는 한번 통지, 4라운드는 새 두 세션 확인 후에만 시작',()=>{
  const f=fixture();f.configure();f.auto.step(f.key);
  for(let i=1;i<=3;i++){f.finish('implemented');const s=f.finish('changes');assert.equal(s.status,i===3?'boundary':'waiting');}

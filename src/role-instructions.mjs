@@ -90,7 +90,7 @@ export function startRoleProfile({home,role,profile,previous,reusing=false}) {
   return profile ?? (Object.hasOwn(config.roles,role) ? config.roles[role] : undefined);
 }
 
-function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCards}) {
+function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCards,historical=false}) {
   const unavailable=[];
   const read=(label,fn,fallback)=>{try{return fn();}catch(error){unavailable.push(`${label}: ${error.message}`);return fallback;}};
   const works=infer?read('업무 조회',()=>new WorkStore(home).listLatest(),[]):[];
@@ -104,8 +104,9 @@ function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCar
   }
   const linked=card ? works.filter(w=>w.executions.some(e=>e.key===card.key)) : [];
   let work=workKey ? read('연결 업무',()=>new WorkStore(home).get(workKey),null) : linked.length===1 ? linked[0] : null;
-  // 발령일 때만 현재 연결을 요구한다. 우편은 보낸 뒤 실행의 연결이 바뀌어도 읽고 답할 수 있어야 한다.
-  if (taskId && work && card && !work.executions.some(e=>e.key===card.key)) throw failure('업무와 실행 연결 불일치');
+  // 이미 저장된 우편 읽기(historical)와 발령이 아닌 답장만 보낼 때의 옛 연결을 잇는다. 새 우편·자동 통지·발령은 현재 연결이어야 한다.
+  const keepsOldLink=historical || (!taskId && Boolean(mailContext.replyTo));
+  if (!keepsOldLink && work && card && !work.executions.some(e=>e.key===card.key)) throw failure('업무와 실행 연결 불일치');
   if (work && !works.some(w=>w.key===work.key)) works.push(work);
   if (card && !cards.some(c=>c.key===card.key)) cards.push(card);
   const hierarchyPath=activeHierarchyPath(entries);
@@ -245,13 +246,14 @@ function decideInstructionsMode({role,profile,templateDigest,entries,current,una
   return {mode:'summary',reason:'same-generation',generation};
 }
 
-export function composeRoleInstructions({home,role,message='',profile,raw=false,taskId,mailContext,entries=readLedger(home),cards,slim=false}) {
+// historical: 이미 저장된 우편을 읽을 때만 true(Mailbox.read). 보내는 쪽은 주지 않는다.
+export function composeRoleInstructions({home,role,message='',profile,raw=false,taskId,mailContext,entries=readLedger(home),cards,slim=false,historical=false}) {
   try {
     const config=readRoleInstructionsConfig(home);
     if (raw) return {message,instructions:null,metadata:{status:'not-applied',reason:'explicit-raw',...(config.configDigest?{configDigest:config.configDigest}: {})}};
     {
       const explicit=explicitProfile({role,profile,entries,config});
-      const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards});
+      const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards,historical});
       const selected=explicit||selectProfile({role,entries,context});
       if (!selected.profile) return {message,instructions:null,metadata:{status:'not-applied',reason:selected.source,...(context.unavailable.length?{unavailable:context.unavailable}: {})}};
       const templates=['common',selected.profile].map(name=>({name,...readFile(config.templates[name]||path.join(templateRoot,`${name}.md`),{template:true})}));

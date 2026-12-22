@@ -9,7 +9,8 @@ import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
 import {resolveWorkMail} from '../src/work-mail.mjs';
-import {readLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger, readMailLedger, saveMailBody} from '../src/ledger.mjs';
+import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {composeRoleInstructions} from '../src/role-instructions.mjs';
 import {runWaitLoop, screenDoneResult} from '../src/cli-wait-done.mjs';
 
@@ -95,8 +96,41 @@ for (const how of ['unlink', 'move']) {
       entries: readLedger(f.home), ...extra});
     const mailContext = {workKey: f.work.key, executionKey: f.exec.key};
     assert.throws(() => compose({mailContext, taskId: f.exec.id}), /업무와 실행 연결 불일치/);
+    assert.throws(() => compose({mailContext: {...mailContext, replyTo: f.q.mailId}, taskId: f.exec.id}), /업무와 실행 연결 불일치/);
     const reply = resolveWorkMail(f.home, {replyTo: f.q.mailId, role: '작업자', by: '감독', replyFinal: true});
     assert.match(compose({mailContext: reply}).message, new RegExp(`연결 실행: ${f.exec.key}`));
+  });
+}
+
+// 주소를 확인한 뒤 화면에 넣기 전에 연결이 바뀌는 순서를 고정 입력으로 만든다(가짜 화면). 던지면 오류 글, 아니면 null을 준다.
+function sendToScreen(f, {role, by, mailContext}) {
+  const session = `kadan-${role}`, before = readMailLedger(f.home).filter(e => e.kind === 'send').length;
+  appendLedger({kind: 'start', role, session, floor: 'fake', panePid: '4321', roleProfile: 'worker'}, f.home);
+  let sends = 0, failure = null;
+  const floor = {name: 'fake', alive: () => true, pid: () => '4321', send: () => { sends++; return {}; }};
+  try {
+    guardedSend({role, session, mailContext, message: '본문', floor, recordedPid: '4321', env: {KADAN_HOME: f.home, KADAN_ROLE: by},
+      readEntries: () => readLedger(f.home), record: e => appendLedger(e, f.home), saveBody: (d, b) => saveMailBody(d, b, f.home)});
+  } catch (error) { failure = error.message; }
+  const rows = readMailLedger(f.home).filter(e => e.kind === 'send');
+  return {sends, stored: rows.length - before, failure, last: rows.at(-1)};
+}
+
+for (const how of ['unlink', 'move']) {
+  test(`새 우편(${how}): 주소 확인 뒤 전송 전에 연결이 바뀌면 보내지도 저장하지도 않는다`, () => {
+    const f = linkedQuestion();
+    const mailContext = resolveWorkMail(f.home, {workKey: f.work.key, executionKey: f.exec.key, role: '작업자', by: '감독'});
+    f[how]();
+    const {sends, stored, failure} = sendToScreen(f, {role: '작업자', by: '감독', mailContext});
+    assert.deepEqual({sends, stored, failure}, {sends: 0, stored: 0, failure: '역할 지침: 업무와 실행 연결 불일치'});
+  });
+  test(`연결 바뀐 질문(${how}): 화면 답장은 전송되고 원본 연결로 저장된다`, () => {
+    const f = linkedQuestion();
+    f[how]();
+    const mailContext = resolveWorkMail(f.home, {replyTo: f.q.mailId, role: '작업자', by: '감독', replyFinal: true});
+    const {sends, stored, failure, last} = sendToScreen(f, {role: '작업자', by: '감독', mailContext});
+    assert.deepEqual({sends, stored, failure}, {sends: 1, stored: 1, failure: null});
+    assert.deepEqual([last.replyTo, last.workKey, last.executionKey, last.taskId], [f.q.mailId, f.work.key, f.exec.key, undefined]);
   });
 }
 
