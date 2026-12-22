@@ -10,7 +10,11 @@ import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {
   planNotSentNotices, runNotSentNotices, notSentNoticedKeys, NOT_SENT_NOTICE_KIND, NOT_SENT_MS, assignedSince,
+  notSentState,
 } from '../src/watch-not-sent-notice.mjs';
+import {watchLedgerHandle} from '../src/watch-ledger-handle.mjs';
+import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
+import {watchScopeFacts, watchSentTasks} from '../src/watch-scope-facts.mjs';
 import {listOf} from './helpers/watch-entries.mjs';
 
 const T0 = Date.parse('2026-12-08T00:00:00Z');
@@ -29,19 +33,23 @@ const W1 = () => [work('w1', '감독-A', ['e1'])];
 const send = (id, extra = {}) =>
   ({kind: 'send', taskId: id, executionKey: `repo/${id}`, role: '검수자-시험', t: iso(T0 + 1000), ...extra});
 
-test('N1: 열린 업무·assigned·send 없음·31분 경과 → 책임 감독에게 1통', () => {
-  const plans = planNotSentNotices({cards: [card('e1')], entries: [], works: W1(), now: T0 + min(31)});
+test('N1: 열린 업무·assigned·send 없음·5분 초과 → 책임 감독에게 1통', () => {
+  const plans = planNotSentNotices({cards: [card('e1')], entries: [], works: W1(), now: T0 + min(5) + 1});
   assert.equal(plans.length, 1);
   assert.equal(plans[0].recipient, '감독-A');
   assert.deepEqual(plans[0].keys, ['repo/e1']);
   assert.match(plans[0].message, /배정만 되고 전달 안 됨: repo\/e1 → 검수자-시험/);
   assert.match(plans[0].message, /send 없음/);
+  assert.ok(plans[0].message.includes(
+    "\n  전달: kadan dispatch '검수자-시험' --task 'repo/e1' --work 'repo/w1' '<지시>'\n"), plans[0].message);
+  assert.match(plans[0].message, /\n  정리: kadan card update repo\/e1 --revision 3 --status cancelled/);
   assert.ok(!/KADAN:DONE\s+\S+\s+(ok|failed)/.test(plans[0].message), '완성된 DONE 마커 금지');
 });
 
-test('N2: 29분이면 알리지 않고, 30분 정각도 넘긴 것이 아니다', () => {
+test('N2: 4분이면 알리지 않고, 5분 정각도 넘긴 것이 아니다', () => {
   const args = {cards: [card('e1')], entries: [], works: [work('w1', '감독-A', ['e1'])]};
-  assert.deepEqual(planNotSentNotices({...args, now: T0 + min(29)}), []);
+  assert.equal(NOT_SENT_MS, min(5));
+  assert.deepEqual(planNotSentNotices({...args, now: T0 + min(4)}), []);
   assert.deepEqual(planNotSentNotices({...args, now: T0 + NOT_SENT_MS}), []);
   assert.equal(planNotSentNotices({...args, now: T0 + NOT_SENT_MS + 1}).length, 1);
 });
@@ -217,7 +225,7 @@ async function realFixture() {
   return {home, out, view, appendLedger, readLedger, taskIdentity, workCommand, works, cards};
 }
 
-test('실물 저장소 길: 진짜 카드 이력·업무·원장으로 31분 뒤 1통, 진짜 send가 있으면 없음, 재시작 뒤 중복 없음', async () => {
+test('실물 저장소 길: 진짜 카드 이력·업무·원장으로 5분 뒤 1통, 진짜 send가 있으면 없음, 재시작 뒤 중복 없음', async () => {
   const f = await realFixture();
   const {cards, entries, works} = f.view();
   const card1 = cards.find(c => c.key === f.out.card.key);
@@ -229,8 +237,8 @@ test('실물 저장소 길: 진짜 카드 이력·업무·원장으로 31분 뒤
   assert.equal(Array.isArray(entries), false);
   assert.deepEqual(listOf(entries).map(e => e.kind).filter(kind => kind === 'plan' || kind === 'send'), ['plan'],
     'plan만 있고 send는 없는 모양(12-04 사고 모양)');
-  assert.deepEqual(planNotSentNotices({cards, entries, works, now: t0 + min(29)}), []);
-  const plans = planNotSentNotices({cards, entries, works, now: t0 + min(31)});
+  assert.deepEqual(planNotSentNotices({cards, entries, works, now: t0 + min(5)}), []);
+  const plans = planNotSentNotices({cards, entries, works, now: t0 + min(5) + 1});
   assert.equal(plans.length, 1);
   assert.equal(plans[0].recipient, '감독-시험');
   // 진짜 원장 기록으로 알림을 남기고(원장이 alert 행을 받아들여야 한다) 재시작처럼 다시 읽어 확인한다
@@ -255,8 +263,8 @@ test('실물 저장소 길: 진짜 카드 이력·업무·원장으로 31분 뒤
 });
 
 // 러너 연결: 진짜 runWatch를 가짜 시계(1분 회차)로 돌려, 연결 블록이 던지지 않고 알림이 실제 send 길에 닿으며
-// 5분 주기라도 같은 실행에 1회뿐이고 재시작(새 runWatch, 같은 원장) 뒤에도 다시 안 보내는지 본다.
-test('러너 연결: 31분 뒤 책임 감독에게 1통이 가고, 같은 원장으로 다시 켜도 더 가지 않는다', async () => {
+// 매 회차 훑어도 같은 실행에 1회뿐이고 재시작(새 runWatch, 같은 원장) 뒤에도 다시 안 보내는지 본다.
+test('러너 연결: 5분을 넘긴 첫 회차에 책임 감독에게 1통이 가고, 같은 원장으로 다시 켜도 더 가지 않는다', async () => {
   const {runWatch} = await import('./helpers/watch-runner.mjs');
   const {appendLedger, readLedger} = await import('../src/ledger.mjs');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-not-sent-runner-'));
@@ -292,15 +300,13 @@ test('러너 연결: 31분 뒤 책임 감독에게 1통이 가고, 같은 원장
     }), e => e === stop);
   };
   try {
-    await cycleRun(0, 29);
-    assert.equal(messages.filter(m => m.message.includes('배정만 되고 전달 안 됨')).length, 0, '29분까지는 없음');
-    await cycleRun(29, 70);
+    await cycleRun(0, 40);
     const hits = messages.filter(m => m.message.includes('배정만 되고 전달 안 됨'));
     assert.equal(hits.length, 1, printed.filter(l => l.includes('배정미전달')).join('\n'));
     assert.equal(hits[0].to, owner);
-    assert.ok(hits[0].cycle >= 31 && hits[0].cycle <= 36, `31분 뒤 첫 5분 훑기에 간다: ${hits[0].cycle}`);
+    assert.equal(hits[0].cycle, 6, '5분 정각(회차 5)은 아니고 바로 다음 1분 회차에 간다');
     assert.ok(!printed.some(l => l.includes('배정미전달 재안내 실패')), '연결 블록이 던지지 않는다');
-    await cycleRun(70, 110);
+    await cycleRun(40, 80);
     assert.equal(messages.filter(m => m.message.includes('배정만 되고 전달 안 됨')).length, 1, '재시작 뒤 중복 없음');
   } finally { os.loadavg = load; }
 });
@@ -308,14 +314,14 @@ test('러너 연결: 31분 뒤 책임 감독에게 1통이 가고, 같은 원장
 test('운영 읽기 길: 배정 뒤 카드 메모가 늘어도 시계는 배정 시각부터 센다', async t => {
   t.mock.timers.enable({apis: ['Date'], now: T0});
   const f = await realFixture();
-  t.mock.timers.setTime(T0 + min(25));
+  t.mock.timers.setTime(T0 + min(4));
   const before = f.cards.get(f.out.card.key);
   f.cards.update(before.key, {}, {revision: before.revision, by: '감독-시험', note: '배정 뒤 메모'});
   const view = f.view();
   const noted = view.cards.find(c => c.key === before.key);
-  assert.equal(noted.at, iso(T0 + min(25)), '카드의 마지막 수정 시각은 메모 때다');
+  assert.equal(noted.at, iso(T0 + min(4)), '카드의 마지막 수정 시각은 메모 때다');
   assert.equal(assignedSince(noted), T0);
-  assert.equal(planNotSentNotices({...view, now: T0 + min(31)}).length, 1);
+  assert.equal(planNotSentNotices({...view, now: T0 + min(6)}).length, 1);
 });
 
 test('받는 감독의 세션이 꺼져 있으면 1회를 쓰지 않고, 켜진 뒤 훑기에 보낸다', () => {
@@ -471,4 +477,203 @@ test('N18: 배정(assigned 쓰기) 자체가 실패하면 카드는 draft이고 
   assert.match(f.run.stderr, /가짜 쓰기 실패/);
   assert.doesNotMatch(f.run.stderr, /전달 안 됨|발령 전달 실패|다시 보내기:/);
   assert.match(f.last, /새 실행 .*는 이미 등록됐다\(상태 draft\)/);
+});
+
+test('N19: 대기 시각(waitUntil)이 살아 있으면 빼고, 끝난 뒤에는 끝난 시각부터 5분을 다시 센다', () => {
+  const at = (waitUntil, waitUntilSetAt, now) => planNotSentNotices({cards: [card('e1')], entries: [], now,
+    works: [{...W1()[0], waitUntil, waitUntilSetAt}]}).length;
+  const set = iso(T0 + min(1)), until = iso(T0 + min(60));
+  assert.equal(at(until, set, T0 + min(30)), 0, '대기 중');
+  assert.equal(at(until, set, T0 + min(60)), 0, '끝난 직후');
+  assert.equal(at(until, set, T0 + min(65)), 0, '끝나고 5분 정각');
+  assert.equal(at(until, set, T0 + min(65) + 1), 1, '끝나고 5분 초과');
+  // 배정 전에 이미 끝난 대기는 시계를 늦추지 않는다
+  assert.equal(at(iso(T0 - min(1)), iso(T0 - min(30)), T0 + min(5) + 1), 1);
+  // 모순(적은 시각이 대기 시각 뒤)·해석 불가·24시간 초과 기록은 대기가 아니다
+  for (const [bad, badSet] of [[until, iso(T0 + min(61))], ['언젠가', set], [until, undefined],
+    [iso(T0 + min(60 * 30)), set]]) assert.equal(at(bad, badSet, T0 + min(5) + 1), 1, String(bad));
+});
+
+test('N20: 진짜 업무의 --wait-until 값이 감시기 읽기 길로 와서 미전달 안내를 미룬다', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T0});
+  const f = await realFixture();
+  const before = f.works.get('repo/real');
+  f.works.change(before.key, 'update', {waitUntil: iso(T0 + min(60))},
+    {revision: before.revision, by: '감독-시험', note: '대기'});
+  const view = f.view();
+  assert.equal(view.works.find(w => w.key === before.key).waitUntil, iso(T0 + min(60)));
+  assert.deepEqual(planNotSentNotices({...view, now: T0 + min(30)}), []);
+  assert.equal(planNotSentNotices({...view, now: T0 + min(65) + 1}).length, 1);
+});
+
+test('N21: 역할·키에 따옴표가 있어도 전달 명령이 한 인자로 남는다', () => {
+  const plans = planNotSentNotices({cards: [card('e1', {role: "검수'자"})], entries: [], works: W1(), now: T0 + min(6)});
+  assert.ok(plans[0].message.includes("kadan dispatch '검수'\\''자' --task 'repo/e1' --work 'repo/w1' '<지시>'"));
+});
+
+// 정상 순회 비용: 감시기의 실물 읽기 길(수집 손잡이 + 발령 사실)에서 훑기 자체가 여는 조회 연결과 원장 쓰기를 센다.
+// 손잡이를 감싸면 객체 신원으로 찾는 발령 사실이 떨어져 나가므로 조회 묶음의 연결 횟수로 센다.
+function sweeper(f, {send: deliver = () => {}, state, pendingHeld = [], record} = {}) {
+  const sent = [];
+  return {sent, sweep(view, at) {
+    const opens = watchLedgerQueryStats.opens;
+    let writes = 0;
+    const out = runNotSentNotices({...view, now: T0 + at, state, pendingHeld,
+      liveSessions: new Set(['kadan-감독-시험']), send: (role, text) => { deliver(role, text); sent.push([role, text]); },
+      record: e => { writes++; (record ?? (row => f.appendLedger(row, f.home)))(e); }});
+    return {out, opens: watchLedgerQueryStats.opens - opens, writes};
+  }};
+}
+const realSend = f => {
+  const view = f.view(), target = view.cards.find(c => c.key === f.out.card.key);
+  f.appendLedger({kind: 'send', role: '작업자-시험', taskId: f.taskIdentity(view.cards).taskIdFor(target),
+    executionKey: target.key, by: '감독-시험', bytes: 1, digest: 'd', session: 'kadan-작업자-시험'}, f.home);
+};
+
+test('N22: 배정 실행에 모두 send가 있는 순회는 원장 조회 0번·쓰기 0번(문턱을 한참 넘겨도)', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T0});
+  const f = await realFixture();
+  realSend(f);
+  const view = f.view();
+  assert.equal(watchLedgerHandle(view.entries).facts.unusualDispatch, false, '보통 발령은 특이 발령이 아니다');
+  assert.ok(watchSentTasks(view.works, watchScopeFacts(view.entries, view.cards))?.has(f.out.card.key),
+    '메모리의 발령 사실을 실제로 쓰는 길이다');
+  const s = sweeper(f, {state: notSentState()});
+  for (const at of [min(6), min(60), min(600)]) {
+    const {opens, writes} = s.sweep(view, at);
+    assert.deepEqual([opens, writes], [0, 0]);
+  }
+  assert.equal(s.sent.length, 0);
+});
+
+test('N23: 이미 안내한 미전달 실행이 남아 있어도 조회 0번·쓰기 0번, 재시작·세대 변경은 한 번 복원하고 다시 안 보낸다', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T0});
+  const f = await realFixture(), state = notSentState(), s = sweeper(f, {state});
+  const first = s.sweep(f.view(), min(6));
+  assert.equal(first.out.sent, 1);
+  assert.ok(first.opens >= 1, '처음 후보가 생기면 안내 기록을 읽는다(세는 방법이 살아 있다는 대조)');
+  assert.equal(first.writes, 2, '시도와 결과');
+  for (const at of [min(7), min(8), min(300)]) {
+    const {opens, writes} = s.sweep(f.view(), at);
+    assert.deepEqual([opens, writes], [0, 0]);
+  }
+  const fresh = sweeper(f, {state: notSentState()}).sweep(f.view(), min(301));
+  assert.deepEqual([fresh.out.sent, fresh.writes], [0, 0], '재시작');
+  assert.ok(fresh.opens >= 1);
+  state.generation = '옛 세대'; state.keys.clear();
+  const reseeded = s.sweep(f.view(), min(302));
+  assert.deepEqual([reseeded.out.sent, reseeded.writes], [0, 0], '세대 변경');
+  assert.ok(reseeded.opens >= 1);
+  assert.equal(s.sweep(f.view(), min(303)).opens, 0);
+  assert.equal(s.sent.length, 1);
+});
+
+test('N24: 전달 보류(not-sent)와 늦게 남긴 보류 기록 뒤에는 다시 보내고, 재시작해도 중복이 없다', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T0});
+  const f = await realFixture(), state = notSentState(), pendingHeld = [];
+  let blocked = true, heldFails = 0;
+  const s = sweeper(f, {state, pendingHeld,
+    send: () => { if (blocked) throw Object.assign(new Error('입력 중'), {delivery: 'not-sent'}); },
+    record: row => {
+      if (row.held && heldFails > 0) { heldFails--; throw new Error('가짜 기록 실패'); }
+      f.appendLedger(row, f.home);
+    }});
+  assert.equal(s.sweep(f.view(), min(6)).out.held, 1);
+  assert.equal(state.keys.size, 0, '보류는 1회로 치지 않는다');
+  heldFails = 2;
+  assert.equal(s.sweep(f.view(), min(7)).out.failed, 1);
+  assert.equal(pendingHeld.length, 1);
+  blocked = false;
+  assert.equal(s.sweep(f.view(), min(8)).out.sent, 0, '보류 기록을 아직 못 남겼으면 다시 보내지 않는다');
+  assert.equal(pendingHeld.length, 1);
+  assert.equal(s.sweep(f.view(), min(9)).out.sent, 1, '보류 기록이 남은 회차에 다시 보낸다');
+  assert.equal(pendingHeld.length, 0);
+  assert.deepEqual([s.sweep(f.view(), min(10)).writes, s.sent.length], [0, 1]);
+  assert.equal(sweeper(f, {state: notSentState()}).sweep(f.view(), min(11)).out.sent, 0, '재시작');
+});
+
+test('N25: 받는 쪽을 모르는 실행은 한 번만 기록하고, 꺼진 감독은 기록도 조회도 늘리지 않는다', () => {
+  const l = ledger(), state = notSentState();
+  const args = {cards: [card('e1')], works: [work('w1', '', ['e1'])], entries: [], record: l.record, state,
+    send: () => assert.fail('보내면 안 됨')};
+  for (const n of [6, 7, 8]) runNotSentNotices({...args, now: T0 + min(n)});
+  assert.equal(l.entries.length, 1, '원장을 다시 읽지 않아도 상태가 기억한다');
+  const off = ledger(), offState = notSentState();
+  for (const n of [6, 7]) {
+    const out = runNotSentNotices({...args, works: W1(), record: off.record, state: offState, now: T0 + min(n),
+      liveSessions: new Set()});
+    assert.equal(out.offline, 1);
+  }
+  assert.deepEqual([off.entries.length, offState.keys.size], [0, 0]);
+});
+
+test('N26: 특이 발령 기록이 있는 원장도 발령을 한 번 확인한 실행은 다음 순회에 다시 조회하지 않는다', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T0});
+  const f = await realFixture();
+  realSend(f);
+  const target = f.view().cards.find(c => c.key === f.out.card.key);
+  f.appendLedger({kind: 'send', role: '감독-시험', taskId: target.id, executionKey: target.key, by: '작업자-시험',
+    completion: true, bytes: 1, digest: 'd', session: 'kadan-감독-시험'}, f.home);
+  assert.equal(watchLedgerHandle(f.view().entries).facts.unusualDispatch, true);
+  const s = sweeper(f, {state: notSentState()});
+  assert.ok(s.sweep(f.view(), min(6)).opens >= 1);
+  assert.deepEqual([s.sweep(f.view(), min(7)).opens, s.sent.length], [0, 0]);
+});
+
+// 2026-12-22 retire_ooo/exec-370e3101 모양: 같은 업무의 앞 실행은 끝났고 새 실행이 assigned만 된 채 11분 34초 멈췄다.
+test('러너 연결: 앞 실행 done 뒤 새 실행이 배정만 되면 11분 전에 1통, 이후 순회는 조회가 늘지 않고 재시작 뒤 중복 없음', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: T0 - min(30)});
+  const {runWatch} = await import('./helpers/watch-runner.mjs');
+  const {createWatchStoreReaders} = await import('../src/watch-store-cache.mjs');
+  const {createWatchMailReader} = await import('../src/watch-mail-reader.mjs');
+  const f = await realFixture(), owner = '감독-시험';
+  f.appendLedger({kind: 'start', role: owner, session: `kadan-${owner}`, panePid: 1, floor: 'probe'}, f.home);
+  realSend(f);
+  const old = f.cards.get(f.out.card.key);
+  f.appendLedger({kind: 'done', role: '작업자-시험', taskId: old.id, executionKey: old.key, result: 'ok',
+    by: owner}, f.home);
+  f.cards.update(old.key, {status: 'done'}, {revision: old.revision, by: owner, note: '끝'});
+  t.mock.timers.setTime(T0);
+  const next = f.workCommand(['execute', 'repo/real'], {revision: f.works.get('repo/real').revision, phase: 'fix',
+    round: '2', title: '수정', 'body-file': path.join(f.home, 'body.md'), note: '시험', assign: '작업자-시험'},
+  {home: f.home, by: owner}).card;
+  assert.deepEqual([f.cards.get(old.key).status, f.cards.get(next.key).status], ['done', 'assigned']);
+  const messages = [], printed = [], opens = new Map(), load = os.loadavg;
+  os.loadavg = () => [0, 0, 0];
+  const run = async (from, to) => {
+    const stores = createWatchStoreReaders(f.home), stop = new Error('끝');
+    const reader = createWatchMailReader(f.home, null,
+      {readCards: stores.cards.read, readWorks: stores.works.read, readRoles: () => []});
+    let cycle = from, mark = watchLedgerQueryStats.opens;
+    await assert.rejects(() => runWatch({
+      floor: {list: () => [{session: `kadan-${owner}`, pid: 1}], read: () => 'healthy'},
+      readEntries: reader.readEntries, projectEntries: reader.project,
+      readCards: stores.cards.read, readWorks: stores.works.read,
+      record: entry => { f.appendLedger(entry, f.home); },
+      sendAlert: (to2, message) => messages.push({to: to2, message, cycle}),
+      intervalMs: 60_000, stallN: 100, routes: new Map(), superRole: owner,
+      now: () => T0 + cycle * 60_000, print: line => printed.push(line),
+      spawn: cmd => {
+        if (cmd === 'sleep') {
+          opens.set(cycle, watchLedgerQueryStats.opens - mark); mark = watchLedgerQueryStats.opens;
+          if (++cycle >= to) throw stop;
+        }
+        if (cmd === 'memory_pressure') return {status: 0, stdout: 'System-wide memory free percentage: 80%'};
+        if (cmd === 'sysctl') return {status: 0, stdout: 'used = 0M'};
+        return {status: 0, stdout: ''};
+      },
+    }), e => e === stop);
+  };
+  const hits = () => messages.filter(m => m.message.includes('배정만 되고 전달 안 됨'));
+  try {
+    await run(0, 20);
+    assert.deepEqual(hits().map(m => [m.to, m.cycle]), [[owner, 6]], printed.join('\n'));
+    assert.ok(hits()[0].message.includes(`${next.key} → 작업자-시험`));
+    assert.ok(!hits()[0].message.includes(old.key), '끝난 앞 실행은 싣지 않는다');
+    const quiet = [7, 8, 9, 11, 12, 13].map(n => opens.get(n)), before = [2, 3, 4].map(n => opens.get(n));
+    assert.equal(Math.max(...quiet), Math.max(...before), `안내 뒤 순회의 조회가 안내 전보다 늘지 않는다: ${[...opens]}`);
+    await run(20, 40);
+    assert.equal(hits().length, 1, '재시작 뒤 중복 없음');
+    assert.ok(!printed.some(l => l.includes('배정미전달 재안내 실패')), printed.join('\n'));
+  } finally { os.loadavg = load; }
 });
