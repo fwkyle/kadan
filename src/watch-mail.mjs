@@ -279,7 +279,8 @@ export class MailWatch {
           : error.delivery === 'sent' ? 'sent' : 'unknown';
         if (delivery === 'sent') delivered.add(target);
         reason = error.message; code = failureCode(error);
-        if (heldHit || !pending.length) pending = ids;
+        // 보낼 대상을 정하기 전의 오류만 묶음 전체에 남긴다. 이미 제외한 우편은 아래에서 state-changed로 남는다.
+        if (!pending.length) pending = ids;
       }
       if (['sent','unknown'].includes(delivery)) for (const id of pending) {
         if (stageOf.get(id) !== 'legacy') this.attempted.add(stageKey(id,roleOf.get(id),stageOf.get(id)));

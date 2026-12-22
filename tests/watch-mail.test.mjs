@@ -659,6 +659,34 @@ for(const mode of RESTORE) {
   });
 }
 
+// ── 묶음의 남은 우편이 보류될 때 이미 제외한 우편을 덮어쓰지 않는다(검수 지적 ade64fcf-1) ──
+const heldError = code => Object.assign(Error('보류'),{code,delivery:'not-sent'});
+for(const role of ['비서','worker']) for(const mode of RESTORE) {
+  test(`옛 규칙 묶음: 예약 중 읽힌 우편은 남은 우편이 보류돼도 state-changed로 남는다 (${role}, ${RESTORE_LABEL(mode)})`,()=>{
+    const f=legacyFixture(role,mode),send=f.send;
+    f.cycle(RACES.hold());
+    f.entries.push({...f.entries.find(e=>e.mailId==='q'),mailId:'second'});
+    f.hook=e=>{if(e.action==='reserved'&&e.mailId==='q'){f.hook=null;f.entries.push(readBy(role));}};
+    failWith(f,heldError('KADAN_HUMAN_ACTIVE'));
+    f.cycle();
+    const last=mailId=>f.records.findLast(e=>e.action==='result'&&e.mailId===mailId);
+    assert.deepEqual([last('q').reason,last('q').held],['state-changed',undefined]);
+    assert.equal(last('second').held,true);
+    f.send=send;f.cycle();f.cycle();
+    assert.equal(f.sent.length,1);assert.match(f.sent[0][1],/1건/);
+  });
+
+  test(`옛 규칙 묶음: state-changed가 되풀이되는 우편은 다른 우편이 보류돼도 두 줄이다 (${role}, ${RESTORE_LABEL(mode)})`,()=>{
+    const f=legacyFixture(role,mode),send=f.send;
+    f.cycle(RACES.hold());
+    f.entries.push({...f.entries.find(e=>e.mailId==='q'),mailId:'second',workKey:undefined});
+    failWith(f,heldError('KADAN_CHOICE_DIALOG'));
+    for(let i=0;i<5;i++) {f.cycle(RACES.hold());assert.deepEqual(linesOf(f,'q'),['reserved','not-sent']);}
+    f.send=send;f.cycle();f.cycle();
+    assert.equal(f.sent.length,1);assert.match(f.sent[0][1],/2건/);
+  });
+}
+
 test('옛 규칙 우편: 묶음에서 일부만 state-changed면 그 우편만 풀리고 보낸 우편은 다시 알리지 않는다',()=>{
   const f=fixture([question('stuck',{workKey:'r/w'}),question('plain')]);
   const watch=f.create(),open=[{key:'r/w',status:'open',executions:[]}],hold=[{key:'r/w',status:'hold',executions:[]}];
