@@ -81,6 +81,48 @@ test('부모가 끝까지 읽지 않으면 정해진 시간 뒤 끝나고, 잘�
   assert.notEqual(result.status, 0);
 });
 
+// 부모가 IPC·stderr는 둔 채 stdout 읽기 끝만 닫는 호출. ready가 stderr에 보이면 닫는다. 읽기 끝을 닫은 뒤 걸린 시간을 잰다.
+async function closeStdout(t, code, {maxBytes, ready}) {
+  const child = spawn(process.execPath, [callProcess, nodeCommand(code), '20000', ...(maxBytes ? [String(maxBytes)] : [])],
+    {stdio: ['pipe', 'pipe', 'pipe', 'ipc']});
+  t.after(() => stopChild(child));
+  child.stdin.end();
+  child.stdout.on('data', () => {}).pause();
+  let stderr = '';
+  await new Promise(resolve => child.stderr.on('data', data => { stderr += data; if (stderr.includes(ready)) resolve(); }));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(child.exitCode, null, '닫기 전에는 끝나지 않았다');
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  const closedAt = Date.now();
+  child.stdout.destroy();
+  return {status: await exited, elapsedMs: Date.now() - closedAt, stderr};
+}
+
+for (const status of [0, 3]) {
+  test(`밀린 출력을 넘기는 중 부모가 stdout만 닫으면 성공으로 알리지 않는다(원래 코드 ${status})`, async t => {
+    const code = `process.exitCode=${status};process.stdout.write("x".repeat(${3 * MB}),()=>process.stderr.write("ready"))`;
+    const result = await closeStdout(t, code, {maxBytes: 8 * MB, ready: 'ready'});
+    assert.equal(result.status, status || 1);
+    assert.ok(result.elapsedMs < 4000, `5초 상한이 아니라 쓰기 실패로 끝난다: ${result.elapsedMs}ms`);
+  });
+}
+
+for (const maxBytes of [0, 8 * MB]) {
+  test(`명령이 도는 중 부모가 stdout만 닫으면 1로 끝나고 명령도 남지 않는다(상한 ${maxBytes || '없음'})`, async t => {
+    // 쓰기 실패를 무시하고 계속 도는 명령. 정리가 빠져도 5초 뒤 스스로 끝난다.
+    const code = `process.stdout.on("error",()=>{});setInterval(()=>process.stdout.write("x"),50);
+      setTimeout(()=>process.exit(0),5000);process.stderr.write("pid="+process.pid+";")`;
+    const result = await closeStdout(t, code, {maxBytes, ready: ';'});
+    assert.equal(result.status, 1);
+    assert.ok(result.elapsedMs < 3000, `${result.elapsedMs}ms`);
+    const pid = Number(result.stderr.match(/pid=(\d+);/)[1]);
+    // 끝난 프로세스가 목록에서 사라지는 데 걸리는 짧은 시간만 기다린다(명령 스스로는 5초 뒤에야 끝난다).
+    const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
+    for (let i = 0; i < 20 && !gone(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(gone(), '안쪽 명령이 남았다');
+  });
+}
+
 test('중단·보고 완료·시간 초과·명령 실패의 종료 코드와 표시는 그대로다', async () => {
   const waiting = 'setInterval(()=>{},1000)';
   const controller = new AbortController();
