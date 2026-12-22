@@ -136,6 +136,41 @@ check('모든 prefix에서 손잡이 조회가 배열 기준과 같고 재시작
   }
 });
 
+check('매 주기 도는 판정(접힌 상태·사실)은 원장 조회를 열지 않는다', async () => {
+  const {watchLedgerQueryStats} = await import('../src/watch-ledger-query.mjs');
+  const {createSleepingScanner} = await import('../src/sleeping-questions.mjs');
+  const {hierarchyPruneDue} = await import('../src/watch-prune.mjs');
+  const {superProfiles} = await import('../src/super-role.mjs');
+  const {intendedStop} = await import('../src/lifecycle-tail.mjs');
+  const {buildWatchScope, buildSupervisorScope} = await import('../src/watch-scope.mjs');
+  const {alertedStartReports} = await import('../src/watch-start-report.mjs');
+  const {waitingLetters} = await import('../src/mailbox-queries.mjs');
+  const home = newHome();
+  for (const [n, event] of history.entries()) appendLedger({...event, t: at(n + 1)}, home);
+  const works = [{key: 'fixture/work', owner: lead, status: 'open', executions: [{key: 'fixture/task'}], at: at(0)}];
+  const reader = createWatchMailReader(home, null, {readCards: () => cards, readWorks: () => works,
+    readRoles: () => [role]});
+  const parents = new Map([[role, lead], [lead, '@user']]), scan = createSleepingScanner();
+  const cycle = () => {
+    const raw = reader.readEntries(), entries = reader.project(raw, cards);
+    reader.letters(raw);
+    scan(raw);hierarchyPruneDue(raw, Date.parse(at(100)));superProfiles(raw);intendedStop(entries, session);
+    buildWatchScope(cards, entries, parents, works, {waiting: true});
+    buildSupervisorScope(cards, entries, parents, works);
+    alertedStartReports(entries);waitingLetters(raw);
+    for (const name of ['lifecycle', 'transfers', 'profiles', 'last', 'sleeping']) assert.ok(raw.fold(name), name);
+    for (const name of ['retry', 'success', 'queue', 'requests', 'startAlerts', 'reports', 'deliveries']) {
+      assert.ok(entries.fold(name), name);
+    }
+  };
+  cycle();
+  const opened = watchLedgerQueryStats.opens;
+  cycle();                                                  // 변화 없는 주기
+  appendLedger({kind: 'watch-cycle', by: 'watch', ok: true, t: at(50)}, home);
+  cycle();                                                  // 주기 기록 한 줄만 붙은 주기
+  assert.equal(watchLedgerQueryStats.opens - opened, 0);
+});
+
 check('앞 수집의 손잡이는 뒤 수집이 붙어도 자기 위치까지만 읽고, 세대가 바뀌면 던진다', () => {
   const home = newHome();
   appendLedger({kind: 'start', role, session, t: at(1)}, home);
