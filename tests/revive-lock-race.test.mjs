@@ -189,6 +189,7 @@ test('6j 산 주인의 시작 시각이 허용 오차 안이거나 판정이 불
     ['시작 시각이 숫자가 아님', {pid, startedAt: at}, () => NaN],
     ['startedAt 없음', {pid}, () => at],
     ['startedAt 비정상', {pid, startedAt: '1'}, () => at],
+    ['달력에 없는 날짜', {pid, startedAt: '2026-02-30T00:00:00.000Z'}, () => at],
   ];
   for (const [name, owner, startedAtOf] of cases) {
     const home = tmp(), lock = lockOf(home), target = JSON.stringify(owner);
@@ -230,5 +231,18 @@ test('pidReused: 숫자 ms와 ISO 문자열 startedAt을 같은 기준으로 읽
   }
   for (const value of [undefined, null, true, [], {}, 0, -1, NaN, '', '1', String(at), '2026-99-99T00:00:00.000Z', iso.slice(0, 10)]) {
     assert.equal(pidReused(4242, value, late), false, `startedAt ${JSON.stringify(value)}`);
+  }
+});
+
+// Date.parse는 2월 30일을 3월 2일로 넘겨 읽는다. 없는 날짜는 비정상 값이므로 재사용의 근거로 쓰지 않는다.
+test('pidReused: 달력에 없는 ISO 날짜·시각은 넘겨 읽지 않고, 있는 날짜는 소수 초와 상관없이 읽는다', () => {
+  const late = () => Date.parse('2030-01-01T00:00:00.000Z');
+  for (const value of ['2026-02-30T00:00:00.000Z', '2026-04-31T00:00:00.000Z', '2025-02-29T00:00:00.000Z',
+    '2026-02-30T00:00:00Z', '2026-03-01T24:00:00.000Z']) {
+    assert.equal(pidReused(4242, value, late), false, value);
+  }
+  for (const value of ['2024-02-29T00:00:00.000Z', '2024-02-29T00:00:00Z', '2026-12-31T23:59:59.9Z', '2026-12-31T23:59:59.123456Z']) {
+    assert.equal(pidReused(4242, value, late), true, value);
+    assert.equal(pidReused(4242, value, () => Date.parse(value) + PID_REUSE_MARGIN_MS), false, `${value}: 오차 안`);
   }
 });

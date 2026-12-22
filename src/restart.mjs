@@ -105,13 +105,16 @@ function confirmBeforeStop(session, deps, accountRefresh) {
 
 // 새 세션을 만든 뒤 start 기록이 실패했을 때. 시작 기록 없는 세션은 감시에 잡히지 않고 다음 start를 막으므로 닫는다.
 // reopen.mjs와 같은 규칙이다: 이름만 보고 끄지 않고, 지금 pane PID가 방금 만든 것과 같을 때만 끈다. 다르거나 모르면 두고 알린다.
+// tmux는 없는 세션의 PID를 물으면 빈 글자를 준다. 양의 정수가 아닌 값은 서로 같아도 '모름'이다.
+const knownPid = value => (/^[1-9]\d*$/.test(String(value)) ? String(value) : null);
 function failUnrecorded({role, session, floor, evidence, error}) {
-  const createdPid = evidence.panePid ?? evidence.rottiePid;
-  let currentPid, known = true, closed = false, outcome;
-  try { currentPid = floor.pid(session); } catch { known = false; }
-  if (!known) outcome = `방금 만든 ${session}인지 확인하지 못해 닫지 않았다`;
-  else if (createdPid == null || currentPid == null || String(currentPid) !== String(createdPid)) {
-    outcome = `${session}은 이번 호출이 만든 프로세스(pane PID ${createdPid ?? '모름'})가 아니라서(지금 ${currentPid ?? '없음'}) 닫지 않았다`;
+  const createdPid = knownPid(evidence.panePid ?? evidence.rottiePid);
+  let currentPid = null, closed = false, outcome;
+  try { currentPid = knownPid(floor.pid(session)); } catch { /* 모름으로 둔다 */ }
+  if (!createdPid || !currentPid) {
+    outcome = `방금 만든 ${session}인지 확인하지 못해 닫지 않았다(만든 pane PID ${createdPid ?? '모름'}, 지금 ${currentPid ?? '모름'})`;
+  } else if (currentPid !== createdPid) {
+    outcome = `${session}은 이번 호출이 만든 프로세스(pane PID ${createdPid})가 아니라서(지금 ${currentPid}) 닫지 않았다`;
   } else {
     try { floor.stop(session); closed = true; outcome = `방금 만든 ${session}을 닫았다`; }
     catch { outcome = `방금 만든 ${session}을 닫지 못했다`; }

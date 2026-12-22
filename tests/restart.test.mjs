@@ -695,7 +695,7 @@ test('start 기록 실패: 방금 만든 세션을 닫고 다시 열기 안내�
 
 for (const [name, change, reason] of [
   ['현재 PID 조회 실패', f => { f.floor.pid = () => { throw new Error('tmux 조회 실패'); }; }, /확인하지 못해 닫지 않았다/],
-  ['현재 PID가 없음', f => { f.floor.pid = () => null; }, /만든 프로세스\(pane PID 200\)가 아니라서\(지금 없음\) 닫지 않았다/],
+  ['현재 PID가 없음', f => { f.floor.pid = () => null; }, /확인하지 못해 닫지 않았다\(만든 pane PID 200, 지금 모름\)/],
   ['같은 이름의 다른 프로세스', f => { f.floor.pid = () => '999'; }, /만든 프로세스\(pane PID 200\)가 아니라서\(지금 999\) 닫지 않았다/],
 ]) {
   test(`start 기록 실패: ${name}이면 끄지 않고 사유를 알린다`, () => {
@@ -714,7 +714,7 @@ test('start 기록 실패: 만든 PID를 모르면 끄지 않는다', () => {
   const f = startRecordFails();
   const create = f.floor.create;
   f.floor.create = o => { create(o); return {}; };
-  assert.throws(() => f.run(), /만든 프로세스\(pane PID 모름\)가 아니라서\(지금 200\) 닫지 않았다.*kadan wake w/s);
+  assert.throws(() => f.run(), /확인하지 못해 닫지 않았다\(만든 pane PID 모름, 지금 200\).*kadan wake w/s);
   assert.deepEqual(kinds(f), ['stop', 'record', 'create']);
 });
 
@@ -722,4 +722,28 @@ test('start 기록 실패: 닫기도 실패하면 닫지 못했다고 알리고 
   const f = startRecordFails(g => { g.floor.stop = s => { g.log.push(['stop', s]); throw new Error('stop 실패'); }; });
   assert.throws(() => f.run(), /방금 만든 kadan-w을 닫지 못했다.*injected ledger failure.*직접 확인.*kadan wake w/s);
   assert.deepEqual(kinds(f), ['stop', 'record', 'create', 'stop']);
+});
+
+// tmux는 없는 세션의 PID를 물으면 종료 0과 빈 글자를 준다. 빈 값끼리 같은 것은 소유의 근거가 아니다.
+test('start 기록 실패: 양의 정수가 아닌 PID는 서로 같아도 소유로 보지 않고 끄지 않는다', () => {
+  for (const bad of ['', ' ', '0', 0, '-1', -1, 'abc', '200 ', '1.5']) {
+    for (const [created, current] of [[bad, bad], [bad, '200'], ['200', bad]]) {
+      const f = startRecordFails(g => { g.floor.pid = () => current; });
+      const create = f.floor.create;
+      f.floor.create = o => { create(o); return {panePid: created}; };
+      const name = JSON.stringify([created, current]);
+      assert.throws(() => f.run(), /확인하지 못해 닫지 않았다.*injected ledger failure.*직접 확인.*kadan wake w/s, name);
+      assert.deepEqual(kinds(f), ['stop', 'record', 'create'], name);
+    }
+  }
+});
+
+test('start 기록 실패: 유효한 PID는 숫자·문자열, panePid·rottiePid 어느 쪽이든 같으면 닫는다', () => {
+  for (const [evidence, current] of [[{panePid: '200'}, 200], [{panePid: 200}, '200'], [{rottiePid: 200}, '200']]) {
+    const f = startRecordFails(g => { g.floor.pid = () => current; });
+    const create = f.floor.create;
+    f.floor.create = o => { create(o); return evidence; };
+    assert.throws(() => f.run(), /방금 만든 kadan-w을 닫았다.*kadan wake w/s);
+    assert.deepEqual(kinds(f), ['stop', 'record', 'create', 'stop']);
+  }
 });

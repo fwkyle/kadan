@@ -15,8 +15,13 @@ export function pidAlive(pid) {
 // 오차는 벽시계 보정 몫이다(Linux의 lstart는 시계를 앞으로 고치면 산 프로세스의 값도 같이 밀린다 — heavy-limit.mjs).
 export const PID_REUSE_MARGIN_MS = 60_000;
 const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
+// Date.parse는 없는 날짜(2월 30일)를 다음 달로 넘겨 읽는다. 다시 글자로 바꿔 초까지 같을 때만 믿는다.
+function isoTime(text) {
+  const at = ISO_TIME.test(text) ? Date.parse(text) : NaN;
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 19) === text.slice(0, 19) ? at : NaN;
+}
 export function pidReused(pid, startedAt, startedAtOf = processStartedAt) {
-  const lockedAt = typeof startedAt === 'string' && ISO_TIME.test(startedAt) ? Date.parse(startedAt) : startedAt;
+  const lockedAt = typeof startedAt === 'string' ? isoTime(startedAt) : startedAt;
   if (!Number.isFinite(lockedAt) || lockedAt <= 0) return false;
   try { return startedAtOf(pid) > lockedAt + PID_REUSE_MARGIN_MS; } catch { return false; }
 }
