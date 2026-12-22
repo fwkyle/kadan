@@ -122,6 +122,8 @@ const unjudgeable = {
     appendStream(f.home, 'cards/r/z z/events.jsonl', {key: 'r/z z', id: 'z z', revision: 1}),
   '실행 목록이 없는 업무 줄': f =>
     appendStream(f.home, 'works/r/zz/events.jsonl', {key: 'r/zz', revision: 1, mailRefs: []}),
+  '실행 목록에 null이 든 업무 줄': f => appendStream(f.home, 'works/r/zz/events.jsonl',
+    {key: 'r/zz', revision: 1, mailRefs: [], executions: [null]}),
   '우편 목록이 없는 업무 줄': f =>
     appendStream(f.home, 'works/r/zz/events.jsonl', {key: 'r/zz', revision: 1, executions: []}),
 };
@@ -449,26 +451,62 @@ test('다른 카드·업무 줄의 모양이 깨졌으면 먼저 들어온 경�
   assert.match(String(mail.error?.message), /업무 이력 손상/); assert.equal(refs.rows('send').length, before);
 });
 
-test('결정 취소: 잠금 밖 프로필 읽기가 한 번 실패해도 잠금 안에서 다시 읽어 슈퍼 표지를 남긴다', t => {
-  for (const [label, fails, stamp] of [['실패 없음', () => false, 'super'], ['잠금 밖만 실패', locked => !locked, 'super'],
-    ['잠금 안도 실패', () => true, undefined]]) {
+test('실행 목록에 객체가 아닌 값이 든 다른 업무 줄은 먼저 들어온 경우와 같은 결과를 낸다', t => {
+  const send = f => new Mailbox(f.home, '비서').send({by: WORKER, message: '보고', executionKey: 'r/solo'});
+  const row = executions => f => appendStream(f.home, 'works/r/zz/events.jsonl',
+    {key: 'r/zz', revision: 1, mailRefs: [], executions});
+  const ready = () => { const f = fixture(); f.card('r', 'solo'); return {f, sent: f.rows('send').length}; };
+  for (const bad of [null, 'r/solo', 7, ['r/solo']]) {
+    const early = ready(), late = ready(), label = JSON.stringify(bad);
+    row([bad])(early.f);
+    let expected = null;
+    try { send(early.f); } catch (error) { expected = error.message; }
+    const out = withGap(t, () => row([bad])(late.f), () => send(late.f));
+    assert.ok(out.fullReads > 0, `${label}: 다시 읽었다`);
+    assert.equal(out.error?.message ?? null, expected, label);
+    const added = [early, late].map(({f, sent}) => f.rows('send').length - sent);
+    assert.equal(added[1], added[0], label);
+    if (bad === null) { assert.ok(expected, '전체 계산이 거절한다'); assert.deepEqual(added, [0, 0]); }
+  }
+  for (const good of [[], [{key: 'r/other', phase: 'implementation', round: 1}]]) {
+    const {f, sent} = ready(), out = withGap(t, () => row(good)(f), () => send(f));
+    assert.equal(out.error, null, out.error?.stack); assert.equal(out.fullReads, 0, JSON.stringify(good));
+    assert.equal(f.rows('send').length, sent + 1);
+  }
+});
+
+test('결정 취소: 잠금 안 프로필 읽기는 많아야 한 번이고, 잠금 밖만 실패하면 슈퍼 표지를 남긴다', t => {
+  const never = () => false, outside = locked => !locked, always = () => true;
+  for (const [label, fails, startBetween, inner, stamp] of [
+    ['정상', never, false, 0, 'super'],
+    ['정상 + 시작이 끼어듦', never, true, 1, 'super'],
+    ['잠금 밖만 실패', outside, false, 1, 'super'],
+    ['잠금 밖만 실패 + 시작이 끼어듦', outside, true, 1, 'super'],
+    ['계속 실패', always, false, 1, undefined],
+    ['계속 실패 + 시작이 끼어듦', always, true, 1, undefined],
+  ]) {
     const f = fixture(), d = f.decisions.request(null, {question: '합칠까요?', chat: true}, CHIEF);
-    const {prepare, exec} = DatabaseSync.prototype;
-    let locked = false, failed = 0;
+    const {prepare, exec} = DatabaseSync.prototype, reads = {outside: 0, inside: 0};
+    let locked = false, pending = startBetween;
     t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
-      if (/^BEGIN IMMEDIATE/.test(sql)) locked = true;
-      return exec.call(this, sql);
+      if (!/^BEGIN IMMEDIATE/.test(sql)) return exec.call(this, sql);
+      if (pending) { pending = false; f.say({kind: 'start', role: 'q', session: 'kadan-q'}); }
+      const out = exec.call(this, sql); locked = true; return out;
     });
     t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
-      if (/^SELECT payload FROM events WHERE stream=\? AND .*kind/s.test(sql) && fails(locked)) {
-        failed++; throw new Error('프로필 읽기 실패');
+      if (/^SELECT payload FROM events WHERE stream=\? AND .*kind/s.test(sql)) {
+        reads[locked ? 'inside' : 'outside']++;
+        if (fails(locked)) throw new Error('프로필 읽기 실패');
       }
       return prepare.call(this, sql, ...rest);
     });
+    // 끼어든 시작도 잠금을 잡으므로 그 뒤에 다시 잠금 밖으로 돌린다.
+    const say = f.say; f.say = entry => { say(entry); locked = false; };
     let done;
     try { done = f.decisions.cancel(d.id, {revision: 1, reason: '취소'}, CHIEF); } finally { t.mock.restoreAll(); }
+    assert.equal(pending, false, label);
+    assert.deepEqual(reads, {outside: 1, inside: inner}, label);
     assert.equal(done.status, 'cancelled', label); assert.equal(done.cancelledProfile, stamp, label);
-    assert.equal(failed > 0, label !== '실패 없음', `${label}: 실패를 실제로 넣었다`);
   }
 });
 

@@ -47,7 +47,8 @@ export function rowsAffect(rows,{db},needs){
   // 카드의 id가 주소와 다르면 짧은 주소로 적은 인계가 다른 카드를 가리키게 된다.
   if(kind==='cards'){if(value.id!==id||cards.includes(key)||newCards&&seq===1)return true;continue;}
   if(!Array.isArray(value.executions)||!Array.isArray(value.mailRefs)||works.includes(key))return true;
-  if(value.executions.some(x=>executions.includes(x?.key)))return true;
+  // 객체가 아닌 원소는 손상이다. 무관하다고 넘기면 전체 계산과 결과가 달라진다.
+  if(value.executions.some(x=>!x||typeof x!=='object'||Array.isArray(x)||executions.includes(x.key)))return true;
  }
  assertChain(db,added);
  return false;
