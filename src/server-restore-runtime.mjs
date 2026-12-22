@@ -2,13 +2,14 @@
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {readSystemLedger} from './ledger.mjs';
 import {readWindowSetting} from './window-setting.mjs';
 import {rottieConnectivity} from './floor-tmux.mjs';
 import {readAsRestoreRefusal} from './start-as.mjs';
 
 export const restoreStartDigest = entry => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
-const cli = new URL('./cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 
 export function systemBootTime({platform = process.platform, run = spawnSync, now = Date.now(),
   uptime = os.uptime} = {}) {
