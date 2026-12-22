@@ -13,6 +13,7 @@
 // /works/complete|cancel 요청) 한 번에만 돌고 감시·대시보드 주기 경로에는 없다. 원장이 10배면 마감 한 번의 투영도 10배다.
 import * as ledger from './ledger.mjs';
 import {preparedTransaction, streamHeads} from './storage.mjs';
+import {rowsAffect} from './ledger-delta.mjs';
 import {mailboxLetters, isAnswerWaiting} from './mailbox-state.mjs';
 import {taskIdentity} from './task-identity.mjs';
 
@@ -73,7 +74,8 @@ export function closeReplyWaits(home, plan, {workKey, action, by, closedRevision
         closed.push({mailId, role:letter.currentRecipient});
       }
       return {closed, failed:[]};
-    });
+    }, {affects:(rows, context) => rowsAffect(rows, context, { // 업무는 위에서 잠금 안에 다시 읽는다
+      mails:[...items.map(item => item.mailId), ...[...context.value.values()].map(letter => letter.digest)]})});
   } catch (error) {
     return {closed:[], failed:items.map(({mailId}) => ({mailId, reason:error.message}))};
   }

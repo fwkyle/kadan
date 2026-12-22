@@ -75,6 +75,10 @@ KADAN_HOME=/SQLite자료 node src/cli.mjs storage resume
 
 SQLite는 짧은 BEGIN IMMEDIATE 트랜잭션, WAL, FULL, foreign_keys, 15초 busy_timeout(기본값, `src/storage.mjs`의 `BUSY_MS`)을 사용한다. 환경변수 `KADAN_BUSY_TIMEOUT_MS`(밀리초)로 덮어쓸 수 있고, Stop 훅은 훅 제한시간 안에 끝나도록 이 값을 800ms로 줄여 읽기 연결을 연다. 요청이 겹치면 카드/결정 revision 검사를 트랜잭션 안에서 수행한다. AI/외부 명령은 DB 잠금 안에서 실행하지 않는다. 잠금 시간 초과는 실패로 반환한다.
 
+카드 기록·우편 저장·읽음·답 대기 취소와 닫기·차례 반환·결정 취소는 원장 전체를 읽는 계산을 쓰기 잠금 **밖에서** 먼저 한다(`prepareOutsideLock`). 잠금 안에서는 그 뒤 `events`에 붙은 줄만 보고(`src/ledger-delta.mjs`), 무관함이 확실하면 미리 한 계산을 쓴다. 확정 인계·같은 카드·업무·우편·결정의 새 줄처럼 결과를 바꾸는 줄이 있거나, 모르는 종류·깨진 줄·DB 교체처럼 판정할 수 없거나, 새 줄이 1,000개(`src/storage.mjs`의 `DELTA_MAX`)를 넘으면 잠금 안에서 전체를 다시 계산한다. 이 계산이 읽는 사건 종류를 늘리면 `ledger-delta.mjs`의 목록(`UNREAD_KINDS`·각 호출의 `ignore`)도 함께 고친다.
+
+무관하다고 본 새 줄은 모양·저장 순번·발령 짝까지만 확인한다. 과거 우편과 ID가 겹치는지는 여기서 보지 않는다. 정상 저장은 `appendLedger`가 겹친 ID를 거절하므로, DB에 직접 넣은 손상만 이 확인을 지나가고 다음 전체 읽기(`readLedger`)가 거절한다. 잠금 안에서 확인하려면 우편 전체를 훑어야 해서 미뤘다(`TODO:KDN-TODO-787`).
+
 사용자 답변은 pending 저장→트랜잭션 밖 통지→sent/failed 저장이다. pending 상태에서 프로세스가 끊긴 뒤 같은 답변을 호출해도 자동 재전송하지 않는다. 일반 send의 실제 전달과 원장 저장 사이 중단 가능성은 기존과 같으며, SQLite가 외부 전송까지 정확히 한 번 보장하지 않는다.
 
 ## 분리 원장의 저장 경계

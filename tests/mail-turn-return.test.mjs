@@ -199,7 +199,7 @@ test('SQLite 전송 중 인계 확정(검수 F2 재현): 판정 뒤 쓰기 전�
   assert.equal(works.get('repo/u1').turnOwner, WORKER); assert.equal(works.get('repo/u1').revision, revision);
 });
 
-test('SQLite claim 창 안에 별도 프로세스가 transferred를 넣으려 하면 쓰기 트랜잭션이 끝날 때까지 못 넣는다(낡은 쓰기 없음)', () => {
+test('SQLite claim: 잠금 안에서는 별도 프로세스가 transferred를 못 넣고, 잠금 밖 읽기 사이에 넣으면 다시 읽어 낡은 owner로 쓰지 않는다', () => {
   const {home, works, plan} = unitHome(true);
   // 홈은 argv[2]다(argv[1]은 자식 파일 경로). 결과는 JSON 한 줄로 내서 잠금 오류와 인자 오류를 구분한다.
   const script = `import {appendLedger} from ${JSON.stringify(new URL('../src/ledger.mjs', import.meta.url).href)};` +
@@ -217,16 +217,29 @@ test('SQLite claim 창 안에 별도 프로세스가 transferred를 넣으려 �
   const control = run(free);
   assert.equal(control.status, 0, control.stderr); assert.equal(control.out.committed, true);
   assert.equal(readLedger(free).filter(e => e.phase === 'transferred').length, 1);
+  // (1) 판정과 쓰기는 잠금 안: decide가 도는 동안 넣으려는 인계는 막힌다.
   let during = null;
-  const claim = claimTurnReturn(home, plan, {warn: l => assert.fail(l), readEntries: h => {
-    during = run(h);
-    return readLedger(h);
-  }});
+  const locking = {changeTurnOwner: (key, decide, prepare) => works.changeTurnOwner(key, (...args) => {
+    during = run(home);
+    return decide(...args);
+  }, prepare)};
+  const claim = claimTurnReturn(home, plan, {store: locking, warn: l => assert.fail(l)});
   assert.equal(during.status, 2, during.stderr); assert.equal(during.out.committed, false);
   assert.match(during.out.error, /database is locked|SQLITE_BUSY/i, '인자 오류가 아니라 실제 잠금 오류여야 한다');
   assert.notEqual(during.out.code, 'EEXIST');
   assert.equal(readLedger(home).filter(e => e.phase === 'transferred').length, 0);
   assert.ok(claim); assert.equal(works.get('repo/u1').turnOwner, OWNER);
+  // (2) 원장 읽기는 잠금 밖: 읽은 뒤 잠그기 전에 들어온 인계는 잠금 안에서 다시 읽어 반영하고, 옛 owner에게 넘기지 않는다.
+  const late = unitHome(true), warnings = [];
+  let reads = 0, between = null;
+  assert.equal(claimTurnReturn(late.home, late.plan, {warn: l => warnings.push(l), readEntries: h => {
+    const entries = readLedger(h);
+    if (++reads === 1) between = run(h);
+    return entries;
+  }}), null);
+  assert.equal(between.status, 0, between.stderr); assert.equal(reads, 2);
+  assert.equal(warnings.length, 1); assert.match(warnings[0], /차례 반환 건너뜀/);
+  assert.equal(late.works.get('repo/u1').turnOwner, WORKER);
 });
 
 test('SQLite 전송 전 다른 변경(revision만 바뀜)이 있어도 최신 상태로 다시 판정해 쓴다. 꼬리용 revision은 실제 새 값이다', () => {
