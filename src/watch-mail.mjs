@@ -214,8 +214,8 @@ export class MailWatch {
         role:roleOf.get(mailId),mailId,expectedPid,action,t:new Date(now).toISOString(),
         ...(stageOf.get(mailId) !== 'legacy' ? {stage: stageOf.get(mailId)} : {}),...(escalate ? {to: target} : {}),...details});
       // 옛 규칙 우편: 예약 실패/중단/전달 불명확은 재전송하지 않는다. 후임 수신자는 별도 예약이다.
-      // 단, 보내지 않은 state-changed 뒤의 재시도(retrying)는 예약을 여기서 쓰지 않고 보내기 직전에 쓴다. 또 못 보내면 아무것도 쓰지
-      // 않으므로 원장 줄이 순회마다 늘지 않고, 보내는 중에 죽으면 결과 없는 예약이 남아 재전송하지 않는다.
+      // 단, 보내지 않은 state-changed 뒤의 재시도(retrying)는 다시 읽어 보낼 수 있을 때만 예약을 쓰고, 쓴 뒤 한 번 더 읽는다.
+      // 다시 읽기에서 걸리면 아무것도 쓰지 않아 원장 줄이 순회마다 늘지 않고, 보내는 중에 죽으면 결과 없는 예약이 남아 재전송하지 않는다.
       // 새 규칙 우편: 못 넣은 결과(not-sent)와 result 없는 예약은 다음 순회에 다시 시도하고, sent·unknown만 영구 예약이다.
       // 새 규칙 우편은 그 단계의 첫 시도 때만 예약을 쓴다. 중간에 죽어 결과가 없으면 다음 순회에 다시 시도한다(알림은 inbox 확인 안내뿐).
       const reserveLegacy = id => { this.reserved.add(reminderKey(id,roleOf.get(id))); emit(id,'reserved'); };
@@ -235,18 +235,32 @@ export class MailWatch {
       let delivery = 'not-sent', reason = STATE_CHANGED, code = STATE_CHANGED, heldHit = false;
       if (parentGone) { pending = ids; reason = code = PARENT_UNAVAILABLE; }
       else try {
-        const currentCards = readCards(), currentWorks = readWorks(), live = floor.list();
         // 마지막 전달 직전 원장을 다시 읽는다. 예약 중 들어온 ack도 여기서 제외한다.
-        const fresh = readEntries();
-        const unreadItems = eligibleLetters(fresh,currentCards,currentWorks,now,this.graceMs,parents,
-          this.readLetters?.(fresh))
-          .filter(({mail, stage, to}) => roleOf.get(mail.mailId) === recipient(mail) && stageOf.get(mail.mailId) === stage && (!escalate || to === target));
-        const unread = new Set(unreadItems.map(({mail}) => mail.mailId));
-        pending = ids.filter(id => unread.has(id));
-        if (!signal?.aborted && String(currentPid(target,fresh,live)) === String(expectedPid) && pending.length) {
+        const reread = () => {
+          const currentCards = readCards(), currentWorks = readWorks(), live = floor.list();
+          const fresh = readEntries();
+          const items = eligibleLetters(fresh,currentCards,currentWorks,now,this.graceMs,parents,
+            this.readLetters?.(fresh))
+            .filter(({mail, stage, to}) => roleOf.get(mail.mailId) === recipient(mail)
+              && stageOf.get(mail.mailId) === stage && (!escalate || to === target));
+          const unread = new Set(items.map(({mail}) => mail.mailId));
+          return {items, ids: ids.filter(id => unread.has(id)),
+            ready: !signal?.aborted && String(currentPid(target,fresh,live)) === String(expectedPid)};
+        };
+        let seen = reread();
+        const reserveNow = seen.ready ? seen.ids.filter(id => retrying.has(id)) : [];
+        if (reserveNow.length) {
           reserving = true;
-          for (const id of pending) if (retrying.has(id)) reserveLegacy(id);
+          // 예약을 쓴 우편은 더는 retrying이 아니다: 아래에서 못 보내게 되면 결과를 반드시 남긴다(결과 없는 예약으로 잠기지 않는다).
+          for (const id of reserveNow) { reserveLegacy(id); retrying.delete(id); }
           reserving = false;
+          // 예약을 쓰는 동안 들어온 읽음·인계·보류·세션 변경을 첫 시도와 같게 제외한다.
+          seen = reread();
+        }
+        // 이 시점의 retrying은 예약하지 않은 우편이다. 그사이 다시 열렸어도 예약 없이 보내지 않고 다음 순회에 본다.
+        const unreadItems = seen.items;
+        pending = seen.ids.filter(id => !retrying.has(id));
+        if (seen.ready && pending.length) {
           attempted = true;
           const pendingIds = new Set(pending);
           this.send(target,escalate ? escalationMessage(unreadItems)

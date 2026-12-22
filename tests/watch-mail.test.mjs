@@ -572,6 +572,93 @@ test('옛 규칙 우편: 재시도의 예약 쓰기가 실패하면 보내지 �
   });
 });
 
+// ── 재시도의 예약 줄을 쓰는 동안 상태가 바뀌는 경우(검수 지적 3cdc5559-1) ──────
+// 예약 뒤에 다시 확인하지 않으면 인계한 선임에게도 보내고, 보류·읽은 우편도 보낸다.
+const RESTORE_LABEL = mode => `${mode.restart?'재시작':'같은 감시기'}, ${mode.folded?'접힘':'폴백'}`;
+const HOLD = [{key:'r/w',status:'hold',executions:[]}], OPEN = [{key:'r/w',status:'open',executions:[]}];
+// 다음 재시도의 첫 예약 줄이 원장에 쓰인 직후 한 번만 사건을 넣는다.
+const onNextReserve = (f,act) => {f.hook=e=>{if(e.action==='reserved'){f.hook=null;act(e);}};};
+const readBy = (role,mailId='q') => ({kind:'mail-read',mailId,role,by:role,t:at(1)});
+const linesOf = (f,mailId,role) => f.records.filter(e=>e.kind==='watch-mail-reminder'&&e.mailId===mailId&&
+  (!role||e.role===role)).map(e=>e.delivery??e.action);
+
+for(const mode of RESTORE) {
+  test(`옛 규칙 재시도: 예약 중 인계되면 선임에게 보내지 않고 후임에게만 한 번 알린다 (${RESTORE_LABEL(mode)})`,()=>{
+    const f=legacyFixture('worker',mode);
+    f.cycle(RACES.hold());
+    onNextReserve(f,()=>{
+      f.entries.push(
+        {kind:'handover',phase:'transferred',handoverId:'h',from:'worker',to:'next',taskIds:[],t:at(f.now)},
+        {kind:'start',role:'next',session:'kadan-next',panePid:2,t:at(f.now+1)});
+      f.live=[...f.live,{session:'kadan-next',alive:true,pid:2}];
+    });
+    f.cycle();assert.equal(f.sent.length,0);
+    assert.deepEqual(linesOf(f,'q','worker'),['reserved','not-sent','reserved','not-sent']);
+    f.cycle();f.cycle();f.cycle();
+    assert.deepEqual(f.sent.map(([to])=>to),['next']);
+  });
+
+  for(const role of ['비서','worker']) {
+    test(`옛 규칙 재시도: 예약 중 업무가 보류되면 보내지 않고, 다시 열리면 한 번 알린다 (${role}, ${RESTORE_LABEL(mode)})`,()=>{
+      const f=legacyFixture(role,mode);
+      f.cycle(RACES.hold());
+      onNextReserve(f,()=>{f.works=HOLD;});
+      f.cycle();assert.equal(f.sent.length,0);
+      assert.deepEqual(linesOf(f,'q'),['reserved','not-sent','reserved','not-sent'],'결과 없는 예약으로 남지 않는다');
+      f.cycle();assert.equal(f.sent.length,0);
+      f.works=OPEN;f.cycle();f.cycle();
+      assert.equal(f.sent.length,1);
+      assert.deepEqual(linesOf(f,'q'),['reserved','not-sent','reserved','not-sent','reserved','sent']);
+    });
+
+    test(`옛 규칙 재시도: 예약 중 읽으면 알리지 않는다 (${role}, ${RESTORE_LABEL(mode)})`,()=>{
+      const f=legacyFixture(role,mode);
+      f.cycle(RACES.hold());
+      onNextReserve(f,()=>f.entries.push(readBy(role)));
+      f.cycle();f.cycle();
+      assert.equal(f.sent.length,0);
+      assert.deepEqual(linesOf(f,'q'),['reserved','not-sent','reserved','not-sent']);
+    });
+
+    test(`옛 규칙 재시도: 신규와 묶인 재시도만 예약 중 읽히면 신규 1건만 알린다 (${role}, ${RESTORE_LABEL(mode)})`,()=>{
+      const f=legacyFixture(role,mode);
+      f.cycle(RACES.hold());
+      f.entries.push({...f.entries.find(e=>e.mailId==='q'),mailId:'second'});
+      // 신규 우편의 예약이 먼저 쓰이므로 재시도 우편의 예약에서 읽는다.
+      f.hook=e=>{if(e.action==='reserved'&&e.mailId==='q'){f.hook=null;f.entries.push(readBy(role));}};
+      f.cycle();f.cycle();
+      assert.equal(f.sent.length,1);assert.match(f.sent[0][1],/1건/);
+      assert.deepEqual(linesOf(f,'q'),['reserved','not-sent','reserved','not-sent']);
+      assert.deepEqual(linesOf(f,'second'),['reserved','sent']);
+    });
+  }
+
+  test(`옛 규칙 재시도: 예약 중 PID가 바뀌면 보내지 않고 돌아오면 한 번 알린다 (${RESTORE_LABEL(mode)})`,()=>{
+    const f=legacyFixture('비서',mode),live=f.live;
+    f.cycle(RACES.hold());
+    onNextReserve(f,()=>{f.live=live.map(e=>({...e,pid:2}));});
+    f.cycle();assert.equal(f.sent.length,0);
+    f.live=live;f.cycle();f.cycle();
+    assert.equal(f.sent.length,1);
+  });
+
+  test(`옛 규칙 재시도: 예약하지 못한 우편은 그 사이 다시 열려도 예약 없이 보내지 않는다 (${RESTORE_LABEL(mode)})`,()=>{
+    const f=legacyFixture('비서',mode);
+    f.entries.push({...f.entries.find(e=>e.mailId==='q'),mailId:'free',workKey:undefined});
+    f.cycle(RACES.aborted());
+    // q는 첫 다시 읽기에서 보류라 예약하지 않는다. free의 예약을 쓰는 동안 q의 업무가 다시 열린다.
+    const race={works:HOLD};
+    onNextReserve(f,()=>{race.works=OPEN;});
+    f.cycle(race);
+    assert.equal(f.sent.length,1);assert.match(f.sent[0][1],/1건/);
+    assert.deepEqual(linesOf(f,'free'),['reserved','not-sent','reserved','sent']);
+    assert.deepEqual(linesOf(f,'q'),['reserved','not-sent']);
+    f.cycle();f.cycle();
+    assert.equal(f.sent.length,2);assert.match(f.sent[1][1],/1건/);
+    assert.deepEqual(linesOf(f,'q'),['reserved','not-sent','reserved','sent']);
+  });
+}
+
 test('옛 규칙 우편: 묶음에서 일부만 state-changed면 그 우편만 풀리고 보낸 우편은 다시 알리지 않는다',()=>{
   const f=fixture([question('stuck',{workKey:'r/w'}),question('plain')]);
   const watch=f.create(),open=[{key:'r/w',status:'open',executions:[]}],hold=[{key:'r/w',status:'hold',executions:[]}];
