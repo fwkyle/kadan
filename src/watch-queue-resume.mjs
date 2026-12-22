@@ -47,24 +47,34 @@ export class QueueResume {
       const assigned = tasks.filter(t => t.role === seen.role);
       // 열쇠는 실행 키로 만든다. taskId는 표시용이라 다른 저장소에 같은 짧은 ID가 생기면 표기가 바뀌고, 그러면 보낸 이력을 놓친다.
       const keyOf = name => `${session}:${seen.startedAt}:${seen.pid}:${assigned.map(name).join(',') || '-'}`;
-      const known = k => Boolean(queues ? queues.get(k)
-        : entries.some(e => e.kind === 'queue-resume' && e.key === k));
+      const historyOf = k => {
+        const history = queues ? null : entries.filter(e => e.kind === 'queue-resume' && e.key === k);
+        const last = queues ? queues.get(k)?.last : history.at(-1);
+        // Enter를 보낸 뒤 배너가 사라지거나 진행으로 바뀐 적이 없으면 그 Enter는 아직 해소되지 않았다.
+        let pendingSent = queues?.get(k)?.pending;
+        if (history) {
+          const lastSent = history.findLastIndex(e => e.action === 'sent');
+          if (lastSent >= 0 && !history.slice(lastSent + 1).some(e => e.action === 'transition' &&
+              ['cleared','progress'].includes(e.transition))) pendingSent = history[lastSent];
+        }
+        // 지금 배너와 같은 지문을 이미 처리한 기록.
+        const handledNow = () => (history ?? handle.kind(['queue-resume'], {key:k})).findLast(e =>
+          e.fingerprint === banner.fingerprint && ['sent','not-sent','delivery-failed'].includes(e.action));
+        return {key:k, last, pendingSent, handledNow};
+      };
       const exact = keyOf(t => t.executionKey ?? t.taskId), legacy = keyOf(t => t.taskId);
-      // 옛 판이 taskId로 남긴 이력만 있으면 그 열쇠를 이어 쓴다(감시기를 바꾼 직후 같은 배너에 Enter를 또 보내지 않게).
-      const key = exact !== legacy && !known(exact) && known(legacy) ? legacy : exact;
-      const history = queues ? null : entries.filter(e => e.kind === 'queue-resume' && e.key === key);
-      const last = queues ? queues.get(key)?.last : history.at(-1);
+      let found = historyOf(exact);
+      // 옛 판이 taskId로 남긴 열쇠는 그 Enter가 아직 열려 있거나 지금 배너를 이미 처리했을 때만 이어 쓴다(감시기를 바꾼 직후
+      // 같은 배너에 Enter를 또 보내지 않게). 끝난 이력까지 이어 쓰면 새 배너도 짧은 ID로 남아 겹칠 때 이력을 놓친다.
+      if (exact !== legacy && !found.pendingSent) {
+        const old = historyOf(legacy);
+        if (old.pendingSent || (banner && old.last && old.handledNow())) found = old;
+      }
+      const {key, last, pendingSent, handledNow} = found;
       const emit = (action, more = {}) => this.record({kind:'queue-resume', by:'watch', key, role:seen.role, session, pid:seen.pid, at:now, action, ...more});
       // 배너가 떠 있는 동안은 경보 하나다. 지문을 id에 넣으면 배너가 남은 채 화면만 바뀌어도 새 경보 + 옛 경보 해소가
       // 주기마다 나갔다(2026-10-05 실측: 40초에 경보·해소 4쌍). 배너가 실제로 사라질 때 한 번 해소된다.
       const alertOnce = reason => this.alerts.push({id:`queue-resume:${key}`, kind:'입력큐', level:'AMBER', role:seen.role, session, line:reason});
-      // Enter를 보낸 뒤 배너가 사라지거나 진행으로 바뀐 적이 없으면 그 Enter는 아직 해소되지 않았다.
-      let pendingSent = queues?.get(key)?.pending;
-      if (history) {
-        const lastSent = history.findLastIndex(e => e.action === 'sent');
-        if (lastSent >= 0 && !history.slice(lastSent + 1).some(e => e.action === 'transition' &&
-            ['cleared','progress'].includes(e.transition))) pendingSent = history[lastSent];
-      }
       if (!banner) {
         // 직전 Enter 뒤 배너가 사라졌으면 관찰 전환을 별도로 남긴다. 이후 새로 뜬 배너는 새 사건이다.
         if (pendingSent) emit('transition', {fingerprint:pendingSent.fingerprint, transition:'cleared'});
@@ -77,7 +87,7 @@ export class QueueResume {
         alertOnce('Enter 전달 뒤 큐 배너 유지 — 자동 재시도하지 않음');
         continue;
       }
-      const handledFingerprint = (history ?? handle.kind(['queue-resume'], {key})).findLast(e => e.fingerprint === banner.fingerprint && ['sent','not-sent','delivery-failed'].includes(e.action));
+      const handledFingerprint = handledNow();
       if (handledFingerprint) {
         // 같은 배너가 떠 있는 동안은 같은 id의 경보를 계속 올린다(dedup이 중복 발송을 막는다). 보내지 않은 경우만 빼면
         // 다음 주기에 경보가 사라져 '입력 큐 대기 - 해소됨'이 1분 만에 헛되이 나갔다(2026-10-05 점검 보고서 시뮬레이션 2).

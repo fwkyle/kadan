@@ -253,6 +253,39 @@ for (const [name, [makeFloor, state]] of Object.entries(freed)) {
   });
 }
 
+// 슈퍼감독 창(사람 입력 보호 2분)은 강제 차례에도 30초 안정을 본다. 순회마다 1분씩 흐르는 가짜 시계로 돌린다.
+function superCycles(makeFloor, state, count) {
+  const f = fixture({makeFloor}), real = Date.now;
+  appendLedger({kind: 'start', role: 'boss', session: 'kadan-boss', panePid: 3, roleProfile: 'super'}, f.home);
+  Object.assign(f, state);
+  let now = real();
+  Date.now = () => now;
+  try {
+    const report = f.submit('정체', '보류될 보고');
+    const added = Array.from({length: count}, () => { now += 60_000;return f.cycle().length; });
+    return {f, report, added};
+  } finally { Date.now = real; }
+}
+
+test('일하는 중인 herdr 슈퍼감독 창도 강제 차례에 화면이 30초 안정되면 전달한다', () => {
+  const {f, report, added} = superCycles(herdrFloor, {status: 'working'}, NOTIFY_FORCE_AT + 4);
+  assert.deepEqual(f.pasted.map(p => p.role), ['boss']);
+  assert.equal(f.delivery(report).delivery, 'sent');
+  // 5번 밀린 뒤 6회차는 화면 안정을 재기 시작하고(사유가 바뀌어 한 번 기록), 7회차에 전달한다. 그 뒤로는 늘지 않는다.
+  assert.deepEqual(added.slice(0, NOTIFY_FORCE_AT), Array(NOTIFY_FORCE_AT).fill(0));
+  assert.deepEqual(added.slice(NOTIFY_FORCE_AT + 2), [0, 0]);
+});
+
+for (const [name, makeFloor, state] of [['tmux 복사 모드 조회 실패', tmuxFloor, {mode: ''}],
+  ['herdr 기록 보기 중', herdrFloor, {scroll: 4}]]) {
+  test(`슈퍼감독 창도 강제로 풀 수 없는 사유면 원장에 쌓이지 않는다: ${name}`, () => {
+    const {f, report, added} = superCycles(makeFloor, state, NOTIFY_FORCE_AT + 3);
+    assert.deepEqual(added, Array(NOTIFY_FORCE_AT + 3).fill(0));
+    assert.equal(f.delivery(report).held, true);
+    assert.equal(f.tracker.streaks.get('boss').count, NOTIFY_FORCE_AT + 3);
+  });
+}
+
 // 같은 수신자(boss)에게 밀린 보고 두 건: 감독 b와 b2를 점검한 보고.
 function twoHeld() {
   const f = fixture();

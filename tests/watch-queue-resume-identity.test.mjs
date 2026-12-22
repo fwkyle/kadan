@@ -85,8 +85,9 @@ test('전송 직전 재확인: 같은 짧은 ID의 다른 저장소 카드가 �
 });
 
 // Enter를 보낸 뒤에도 배너가 그대로인 순회를 여러 번 돌린다. cardsAt(순회, 화면을 읽은 횟수)이 그때의 카드 목록이다.
+// screenAt(순회)을 주면 그 순회의 화면을 바꾼다.
 // sqlite면 운영과 같은 수집 손잡이(증분 조회·접힌 큐 이력)로, 아니면 배열로 읽는다. old: 이미 원장에 있던 큐 재개 기록.
-async function persistent({sqlite, cardsAt, cycles = 3, old = []}) {
+async function persistent({sqlite, cardsAt, cycles = 3, old = [], screenAt = () => banner}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-queue-key-'));
   createDatabase(home);writeStorageMarker(home, 'sqlite');
   const t = '1970-01-01T00:00:00.000Z', controller = new AbortController();
@@ -99,7 +100,8 @@ async function persistent({sqlite, cardsAt, cycles = 3, old = []}) {
   const reader = createWatchMailReader(home, null, {readCards, readWorks});
   const alerts = [];
   await runWatch({
-    floor: {list: () => [{session: 'kadan-worker', pid: 1, alive: true}], read: () => { screens++;return banner; }},
+    floor: {list: () => [{session: 'kadan-worker', pid: 1, alive: true}],
+      read: () => { screens++;return screenAt(cycle); }},
     readEntries: sqlite ? reader.readEntries : () => readLedger(home),
     ...(sqlite ? {projectEntries: reader.project} : {}),
     readCards, readWorks, record: e => { if (e.kind === 'alert') alerts.push(e);appendLedger(e, home); },
@@ -128,6 +130,45 @@ for (const sqlite of [true, false]) {
       ...(row.taskId ? {taskId: 'task'} : {})}));
     assert.ok(old.some(e => e.action === 'sent' && e.key.endsWith(':task')));
     assert.equal((await persistent({sqlite, cardsAt: () => [mine], old})).enters, 0);
+    // 옛 Enter가 열려 있으면 배너가 사라질 때 옛 열쇠로 닫고, 그 뒤 새로 뜬 배너는 실행 키로 한 번만 보낸다.
+    const fresh = `${banner}\n새 배너`;
+    const open = old.filter(e => e.action !== 'transition');
+    const run = await persistent({sqlite, cardsAt: c => (c > 2 ? [mine, other] : [mine]), old: open, cycles: 5,
+      screenAt: c => [banner, '› \n', fresh][Math.min(c, 2)]});
+    assert.equal(run.enters, 1);
+    const added = run.rows.slice(open.length).map(e => [e.key.endsWith(':task'), e.action, e.transition ?? null]);
+    assert.deepEqual(added, [[true, 'transition', 'cleared'], [false, 'attempt', null], [false, 'sent', null],
+      [false, 'transition', 'none']]);
+  });
+
+  test(`${how}: 옛 열쇠의 이력이 이미 끝난 일이면 새 배너는 실행 키로 기록해, 같은 짧은 ID가 생겨도 한 번만 보낸다`, async () => {
+    const past = {kind: 'queue-resume', by: 'watch', role: 'worker', session: 'kadan-worker', pid: 1,
+      key: 'kadan-worker:1970-01-01T00:00:00.000Z:1:task', fingerprint: 'other-screen', t: '1970-01-01T00:00:00.000Z'};
+    const ended = {
+      '배너가 사라짐': [{...past, action: 'sent', taskId: 'task'},
+        {...past, action: 'transition', taskId: 'task', transition: 'cleared'}],
+      '다른 화면에서 보내지 않음': [{...past, action: 'not-sent', reason: '전송 직전 상태 변경'}],
+      '다른 화면에서 전달 실패': [{...past, action: 'delivery-failed', taskId: 'task', reason: 'Enter 전달 실패'}],
+    };
+    for (const [name, old] of Object.entries(ended)) {
+      for (const cardsAt of [() => [mine], c => (c ? [mine, other] : [mine])]) {
+        const run = await persistent({sqlite, cardsAt, old});
+        assert.equal(run.enters, 1, name);
+        assert.ok(run.rows.slice(old.length).every(e => e.key.endsWith(':repo-b/task')), name);
+      }
+    }
+  });
+
+  test(`${how}: 옛 판이 보내지 않기로 한 화면이 다른 배너 뒤에 다시 떠도 보내지 않는다`, async () => {
+    const probe = await persistent({sqlite, cardsAt: () => [mine], cycles: 1});
+    const {key, fingerprint} = probe.rows.find(e => e.action === 'sent');
+    const old = [{kind: 'queue-resume', by: 'watch', role: 'worker', session: 'kadan-worker', pid: 1,
+      action: 'not-sent', key: key.replace('repo-b/task', 'task'), fingerprint,
+      reason: '전송 직전 상태 변경', t: '1970-01-01T00:00:00.000Z'}];
+    const run = await persistent({sqlite, cardsAt: () => [mine], old, cycles: 5,
+      screenAt: c => [banner, `${banner}\n새 배너`, '› \n', banner][Math.min(c, 3)]});
+    assert.equal(run.enters, 1, '새 배너에만 보낸다');
+    assert.deepEqual(run.rows.filter(e => e.action === 'sent').map(e => e.fingerprint === fingerprint), [false]);
   });
 
   test(`${how}: 전송 직전에 카드가 실행 중이 아니게 바뀌었으면 Enter를 보내지 않는다`, async () => {
