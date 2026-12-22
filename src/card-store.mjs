@@ -1,6 +1,7 @@
 import {taskIdentity} from './task-identity.mjs';
 import {assertWritable,storageMode,storageVersion,transaction,readStream,appendStream,listStreams,prepareOutsideLock} from './storage.mjs';
 import {ledgerStreams} from './ledger-domains.mjs';
+import {rowsAffect} from './ledger-delta.mjs';
 import {isEnded} from './status-labels.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -159,7 +160,13 @@ export class CardStore {
   }
   // 담당 역할 계산(원장 전체 + 카드 목록)은 쓰기 잠금 밖에서 먼저 한다. 키·ID만 쓰므로 본문 없는 요약 목록이면 된다
   // (2026-09-24 실측: 잠금 안에서 모든 카드 본문까지 읽어 카드 기록이 잠금을 0.7~1초 쥐었다).
-  #roleOf(key){return prepareOutsideLock(this.home,()=>effectiveCardRole(this.get(key),readLedger(this.home),this.listSummaries()));}
+  // readLedger는 좁은 읽기로 바꾸지 않는다: 완료 사건과 자동 결과 우편의 연결 검사가 빠진다.
+  // 그 사이 붙은 줄 가운데 확정 인계·이 카드의 이력·새 카드 등록만 담당을 바꾼다. 그 밖의 줄에는 다시 읽지 않는다.
+  #roleOf(key){
+    const affects=(rows,context)=>rowsAffect(rows,context,{cards:[key],newCards:true,ignore:['start','stop']});
+    return prepareOutsideLock(this.home,
+      ()=>effectiveCardRole(this.get(key),readLedger(this.home),this.listSummaries()),{affects});
+  }
   // 진행 보고(activity)와 결과 등록은 뒤에 붙는 사건이라 revision 자체보다 "발령 조건"이 그대로인지가 중요하다.
   // 감독이 메모 한 줄만 남겨도 작업자의 시작 기록이 막히던 것(2026-10-05 점검)을 풀되, 범위·담당·상태·묶음이
   // 바뀐 뒤의 옛 보고는 지금처럼 거절한다(옛 범위의 결과가 지문까지 고정돼 붙는 것을 막는다).

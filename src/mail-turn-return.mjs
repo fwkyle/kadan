@@ -37,19 +37,21 @@ export function planTurnReturn(home,{sender,recipient,workKey,taskId,raw=false,k
 
 const manualMove=(plan)=>`kadan work update ${quote(plan.workKey)} --revision <현재 revision> --turn-owner ${quote(plan.owner)} --note '결과 우편 차례 반환'`;
 
-// 업무 잠금 안에서 최신 업무·원장으로 세 조건을 다시 확인하고 차례를 owner로 쓴다. 판정과 쓰기가 한 순간이다.
+// 업무 잠금 안에서 최신 업무·확정 인계로 세 조건을 다시 확인하고 차례를 owner로 쓴다. 판정과 쓰기가 한 순간이다.
+// 원장(readEntries)은 잠금 밖에서 먼저 읽고, 그 뒤 확정 인계가 붙었으면 잠금 안에서 다시 읽는다
+// (예전에는 늘 잠금 안에서 읽어 2.4초 쥐었다).
 // 성공하면 {workKey,sender,owner,revision,undo}(undo는 새 revision 기준, 꼬리·영수증이 같은 명령을 쓴다), 실패·불일치면 null이며
 // 던지지 않고 stderr 한 줄만 낸다 — 이때 호출한 쪽은 꼬리 없이 보통 우편을 보낸다.
 export function claimTurnReturn(home,plan,{store=new WorkStore(home),readEntries=readLedger,warn=line=>console.error(line)}={}){
  if(!plan)return null;
  let undo=null;
  try{
-  const work=store.changeTurnOwner(plan.workKey,current=>{
-   const owner=effectiveWorkOwner(current,readEntries(home));
+  const work=store.changeTurnOwner(plan.workKey,(current,entries)=>{
+   const owner=effectiveWorkOwner(current,entries);
    if(current.status!=='open'||current.turnOwner!==plan.sender||!owner||owner===plan.sender||owner!==plan.owner)throw new TurnReturnSkip('업무·차례·책임자가 보내는 사이 바뀜');
    undo=undoCommand(plan.workKey,current.revision+1,plan.sender);
    return {turnOwner:plan.owner,by:plan.sender,note:`우편으로 owner에게 차례 반환(되돌리기: ${undo})`};
-  });
+  },()=>readEntries(home));
   return {workKey:plan.workKey,sender:plan.sender,owner:plan.owner,revision:work.revision,undo};
  }catch(error){
   warn(error instanceof TurnReturnSkip
