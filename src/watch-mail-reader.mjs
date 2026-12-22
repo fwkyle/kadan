@@ -215,7 +215,8 @@ export function createWatchMailReader(home, readEntries = null,
           }
         }),
       },
-      // 접힌 상태·투영 사실·꼬리 창을 고정 snapshot의 원본에서 처음부터 다시 접어 지금 상태와 비교한다(감시기 RAM의 것은 쓰지 않는다).
+      // 접힌 상태·투영 사실·건수를 고정 snapshot의 원본에서 처음부터 다시 접어 지금 상태와 비교한다(감시기 RAM의 것은 쓰지 않는다).
+      // 꼬리 창 자체는 지문에 넣지 않는다(watchPartDigests). 받은 사건의 대조는 구간 지문(ledger-array)이 맡는다.
       // 원장이 10배면 다시 접는 시간이 10배다. 조각마다 pause로 양보한다.
       foldDiffs: async (snapshot, pause = async () => {}, chunkRows = 500) => {
         const live = ledger.peek();

@@ -248,6 +248,37 @@ async function checkResident() {
   assert.ok(afterReset < 3 * 1048576, `리셋 뒤 남은 힙 ${Math.round(afterReset / 1024)}KB(리셋 전 ${Math.round(held / 1024)}KB)`);
   assert.equal(reader.readEntries().count, total);
 }
+check('새 사건 없이 역할 목록만 바뀐 새 손잡이는 직전 꼬리를 다시 주지 않는다', () => {
+  const home = newHome();
+  let roles = [role];
+  const reader = createWatchMailReader(home, null, {readCards: () => cards, readWorks: () => [],
+    readRoles: () => roles});
+  for (const [n, event] of history.slice(0, 3).entries()) appendLedger({...event, t: at(n + 1)}, home);
+  reader.project(reader.readEntries(), cards);
+  appendLedger({kind: 'stop', role, session, t: at(10)}, home);
+  appendLedger({kind: 'start', role, session, panePid: 2, t: at(11)}, home);
+  const raw = reader.readEntries(), projected = reader.project(raw, cards);
+  assert.deepEqual([raw.tail, projected.tail].map(tail => tail.map(e => e.kind)), [['stop', 'start'], ['stop', 'start']]);
+  // 원장은 그대로 두고 역할 목록만 바꾼다: 수집 위치가 같은 새 손잡이다.
+  roles = [role, lead];
+  const next = reader.readEntries(), shown = reader.project(next, cards);
+  assert.notEqual(next, raw);
+  assert.notEqual(shown, projected);
+  for (const handle of [next, shown]) {
+    assert.equal(handle.from, handle.position);
+    assert.equal(handle.position, raw.position);
+    assert.deepEqual(handle.tail, []);
+    assert.deepEqual(handle.since(handle.from), []);
+  }
+  // 앞 손잡이는 그대로다.
+  assert.deepEqual([raw.tail, projected.tail].map(tail => tail.map(e => e.kind)), [['stop', 'start'], ['stop', 'start']]);
+  // 그 뒤에 붙은 사건은 다음 손잡이의 꼬리에 그 한 건만 나온다.
+  appendLedger({kind: 'stop', role, session, t: at(12)}, home);
+  const after = reader.readEntries(), afterShown = reader.project(after, cards);
+  assert.equal(after.from, next.position);
+  assert.deepEqual([after.tail, afterShown.tail].map(tail => tail.map(e => [e.kind, e.t])),
+    [[['stop', at(12)]], [['stop', at(12)]]]);
+});
 if (child) await checkResident();
 else test('호출 시점 조회·폴백 길의 임시 배열을 GC가 회수하고 리셋 뒤 사건이 남지 않는다', () => {
   const p = spawnSync(process.execPath, ['--expose-gc', import.meta.filename, '--check-resident'], {encoding: 'utf8'});

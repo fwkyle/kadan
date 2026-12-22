@@ -42,5 +42,8 @@ export const cycleFolds = [
     if (e.kind === 'watch-ai-retired') m.delete(e.key);
   }, 'both'),
   // 요청별 마지막 전달 기록 가운데 보류(held)인 것만 사건을 든다. 아닌 요청은 순서를 지키는 빈 칸(null)만 남긴다.
+  // 빈 칸을 지우지(delete) 않는 이유: 보류 재시도(retryHeld)는 같은 요청에 보류 해제(held:false 예약) 뒤 다시 보류를 남긴다.
+  // 지웠다 다시 넣으면 그 요청이 Map 맨 뒤로 가서, 처음 나온 순서를 지키는 배열 계산(new Map(pairs))과 재전송 순서가 달라진다.
+  // 이 데이터가 10배면? 빈 칸은 요청 수만큼(열쇠 문자열 하나씩) 남는다. 사건 본문은 보류 중인 것만 든다.
   mapFold('deliveries', ['watch-ai-delivery'], (m, e) => { m.set(e.requestId, e.held ? e : null); }, 'both'),
 ];

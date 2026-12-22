@@ -127,8 +127,9 @@ export class ChoiceDialogWatch {
       prev = null;
       // 감시기 재시작 대비: 이 세대의 마지막 기록이 원장에 있으면 from·to까지 복원한다. 시도 줄만 있고 결과 줄이 없으면 누르다 끊긴 것이다.
       // 세대마다 한 번만 찾아본다(없었다는 것도 기억한다 — 보류 중인 주기마다 원장 배열을 다시 훑지 않는다).
+      // 찾아본 것으로 적는 것은 조회와 해석이 끝난 뒤다: 손잡이의 조회는 잠금(SQLITE_BUSY)으로 던질 수 있고, 그 주기만 건너뛴
+      // 다음 주기에 이력을 다시 읽어야 한다(먼저 적으면 과거 실패 기록이 있는 세대를 기록 없음으로 보고 다시 누른다).
       if (this.scanned.get(session) !== generation) {
-        this.scanned.set(session, generation);
         // 손잡이면 그 세션의 기록만 종류 색인으로 읽는다(세대마다 한 번). 원장이 10배여도 그 세션의 기록 수만큼이다.
         const prior = (watchLedgerHandle(entries)?.kind(["account-copy"], { key: session }) ?? entries ?? [])
           .findLast((e) => e?.kind === "account-copy" && e.session === session
@@ -140,6 +141,7 @@ export class ChoiceDialogWatch {
           prev = { generation, outcome };
           this.attempts.set(session, prev);
         }
+        this.scanned.set(session, generation);
       }
     }
     const gate = prev ? accountPairGate(prev.outcome, dialog?.account, clearedAt) : null;

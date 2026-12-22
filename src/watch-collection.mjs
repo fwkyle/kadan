@@ -56,13 +56,16 @@ export function advanceWatchPart(part, entries) {
 }
 
 // 수집을 마칠 때: 꼬리 창을 고정 길이로 자르고 손잡이를 만든다. 다음 수집은 이 상태를 shared로 이어 받는다.
+// 꼬리는 (from, position] 사이에 붙은 사건이다. 처음 읽은 수집(from=null)과, 새 사건 없이 카드·업무·역할 사실만 바뀌어
+// 같은 위치에서 다시 만든 수집(from=position)은 빈 꼬리다(조각이 든 직전 증분을 다시 내주지 않는다).
 export function sealWatchPart(part, {generation, position, from, facts = {}, query}) {
   const window = part.window.length > WATCH_WINDOW ? part.window.slice(-WATCH_WINDOW) : part.window;
   const sealed = {...part, window, shared: true, tail: []};
   const extra = part.view === 'projected'
     ? {inputs: part.inputs, mailboxTask: part.mailboxTask, unusualDispatch: part.unusualDispatch} : {};
+  const tail = from === null || from === position ? [] : part.tail;
   const handle = createWatchLedgerHandle({view: part.view, generation, position, count: part.count, from,
-    tail: from === null ? [] : part.tail, window, states: part.states, facts: {...facts, ...extra}, query});
+    tail, window, states: part.states, facts: {...facts, ...extra}, query});
   return {part: sealed, handle};
 }
 
