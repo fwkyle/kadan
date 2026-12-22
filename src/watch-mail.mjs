@@ -1,4 +1,4 @@
-import {watchLedgerFold} from './watch-ledger-handle.mjs';
+import {watchLedgerFold, watchEntries} from './watch-ledger-handle.mjs';
 import {lastLifecycleOfRole} from './lifecycle-tail.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 import {isUserActor,DISCORD_BY} from './actors.mjs';
@@ -53,7 +53,8 @@ function reminderHistory(entries) {
   const folded = watchLedgerFold(entries, 'reminders');
   if (folded) return {get:key => folded.get(key)?.stages};
   const history = new Map();
-  for (const e of entries) {
+  // 접힌 상태가 없는 입력의 폴백: 손잡이면 재알림 기록만 읽는다. 원장이 10배면 그 기록 수가 10배다.
+  for (const e of watchEntries(entries, ['watch-mail-reminder'])) {
     if (e.kind !== 'watch-mail-reminder' || !e.mailId || !e.role) continue;
     const key = reminderKey(e.mailId, e.role);
     const stages = history.get(key) ?? {};
@@ -79,7 +80,8 @@ function eligibleLetters(entries, cards, works, now, graceMs, parents, letters =
   const identity = taskIdentity(cards);
   const history = reminderHistory(entries);
   const folded = watchLedgerFold(entries, 'reminders');
-  const firstSent = folded ? {get:key => folded.get(key)?.first} : firstReminderSent(entries);
+  const firstSent = folded ? {get:key => folded.get(key)?.first}
+    : firstReminderSent(watchEntries(entries, ['watch-mail-reminder']));
   const out = [];
   for (const mail of letters) {
     // 발령 우편(taskId, 질문 아님)은 읽음 확인 안내가 없으니 재알림하지 않는다 — 미착수는 시작보고누락 경보가 잡는다(2026-10-05).
@@ -165,7 +167,8 @@ export class MailWatch {
         if (state.reserved === true) this.reserved.add(key);
         if (state.reserved === false) this.reserved.delete(key);
       }
-    } else for (const e of entries) if (e.kind === 'watch-mail-reminder' && e.mailId && e.role && e.stage !== 'escalate') {
+    } else for (const e of watchEntries(entries, ['watch-mail-reminder'])) if (e.kind === 'watch-mail-reminder' &&
+        e.mailId && e.role && e.stage !== 'escalate') {
       if (e.action === 'result' && e.held === true) this.reserved.delete(reminderKey(e.mailId, e.role));
       else this.reserved.add(reminderKey(e.mailId, e.role));
     }

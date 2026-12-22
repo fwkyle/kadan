@@ -8,6 +8,7 @@ import { holdPosts } from "./notify-policy.mjs";
 import { statusProgress, withoutWorkingResumeStops } from "./watch-status-line.mjs";
 import { ACCOUNT_USER_ALERT_ID } from "./watch-choice-dialog.mjs";
 import { chainSuper, bundleSuper, lastKnownSuper, SUPER_FIRST_BASIS } from "./watch-super-first.mjs";
+import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 
 const JUDGE_INPUT_PREFIX = [
   "너는 터미널 화면 조각을 보고 에이전트 상태를 판정한다.",
@@ -408,6 +409,16 @@ export function assessResources(previousState, current, ncpu) {
 export function filterConfirmedCompletions(alerts, entries, cards = null) {
   if (!alerts.some((alert) => alert.kind === "완료후보")) return alerts;
   const identity=cards?taskIdentity(cards):null;
+  // 감시 수집 손잡이면 완료 후보의 카드를 가리키는 사건과 그 세션의 start만 읽는다(후보가 남아 있는 주기에만).
+  // 아래 판정은 종류별 마지막 값만 읽으므로 두 목록의 앞뒤 순서는 결과를 바꾸지 않는다.
+  // 이 데이터가 10배면? 후보 카드의 사건 수만큼이다.
+  const handle=watchLedgerHandle(entries);
+  if(handle){
+    const candidates=alerts.filter(alert=>alert.kind==="완료후보");
+    const addresses=candidates.flatMap(alert=>{const found=identity?.resolve(alert.taskId);return [alert.taskId,found?.key,found?.taskId];});
+    entries=[...watchCardEntries(handle,addresses.filter(Boolean),[]),
+      ...[...new Set(candidates.map(alert=>alert.session))].flatMap(session=>handle.kind(['start'],{key:session}))];
+  }
   if(identity)entries=identity.project(entries).filter(e=>!taskConnectionError(e));
   const assignedAt = new Map();
   const startedAt = new Map();

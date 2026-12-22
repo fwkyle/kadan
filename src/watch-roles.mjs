@@ -6,6 +6,7 @@ import {readSpool} from './stop-hook-spool.mjs';
 import {ledgerHome} from './ledger.mjs';
 import {watchRoleState} from './watch-role-facts.mjs';
 import {reopenContinues} from './watch-role-state.mjs';
+import {watchEntries} from './watch-ledger-handle.mjs';
 
 export function shortDigest(text) {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -57,7 +58,10 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
   );
   screenCache?.retain(new Set(liveBySession.keys()));
   const captured = watchRoleState(entries, cards);
-  const starts = captured?.starts ?? latestStarts(entries);
+  // 저장한 역할 상태가 없을 때만(카드 없이 부른 재확인·옛 자료) 원장을 읽는다. 손잡이는 호출 동안만 전부 읽고 놓는다.
+  // 이 데이터가 10배면? 이 드문 길의 읽기 시간이 10배다. 정상 주기는 저장한 상태만 쓴다.
+  const list = captured ? [] : watchEntries(entries, null);
+  const starts = captured?.starts ?? latestStarts(list);
   const identity = taskIdentity(cards ?? []);
   const taskKey = (id, key) => {
     const found = identity.resolve(id, key);
@@ -70,7 +74,7 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
   // 세션별 문자 그대로 마지막 start 사건(kadan- 세션만, stop이 지우지 않는다). 저장 상태의 start_position과 같은 값이다.
   // kadan reopen의 start가 바로 앞에 꺼진 세대를 가리키는지 대조하는 데만 쓴다(watch-role-state.mjs reopenContinues).
   const lastStarts = new Map();
-  for (const entry of captured ? [] : entries) {
+  for (const entry of list) {
     if (entry?.kind === 'start') {
       const previous = generations.get(entry.session);
       const pid = entry.panePid ?? entry.rottiePid;

@@ -9,6 +9,7 @@ import {changeDigest} from './watch-roles.mjs';
 import {decisionFields} from './watch-waits.mjs';
 import {resultOfDispatch} from './watch-scope.mjs';
 import {intendedStop} from './lifecycle-tail.mjs';
+import {watchEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 // 감독의 정상 대기는 멈춤이 아니다. 시간·오류 지속 후보만 고르고 판단은 감시ai가 한다.
 export const SUPERVISOR_CHECK_MS = 60 * 60_000;
 export const SUPERVISOR_ERROR_MS = 5 * 60_000;
@@ -48,7 +49,9 @@ export function observationContext(role, observation, entries, cards, tasks, dec
     tasks:cards.filter(c => ids.has(identity.taskIdFor(c))).map(c => ({id:c.id,title:c.title,status:c.status,activity:c.activity,...outsideFields(c),
       ...(currentResult(c)?{resultReportedAt:c.result.at,resultOutcome:c.result.outcome}:{}),scope:c.scope?.slice(0,1000)})),
     responsibilities:tasks.filter(e => e.role === role),
-    recentTaskEvents:workEntries(entries,identity).filter(e => e.kind === 'done' && (e.role === role || e.by === role))
+    // 완료 기록과 확정 인계만 읽는다(인계는 완료의 담당을 옮긴다). 손잡이는 그 두 종류만 호출 동안 읽는다.
+    // 원장이 10배면 그 두 종류의 건수가 10배다(관찰 자료를 만들 때만 불린다).
+    recentTaskEvents:workEntries(watchEntries(entries,['done','handover']),identity).filter(e => e.kind === 'done' && (e.role === role || e.by === role))
       .slice(-12).map(e => ({at:e.t,kind:e.kind,role:e.role,by:e.by,taskId:e.taskId,executionKey:e.executionKey,result:e.result})),
     recentMail:recentLetters(entries, role).map(e => ({at:e.t,kind:e.kind,mailId:e.mailId,from:e.by,to:e.role,
         currentRecipient:e.currentRecipient || e.role,currentSender:e.currentSender || e.by,
@@ -62,9 +65,15 @@ export function observationContext(role, observation, entries, cards, tasks, dec
 // 그 세션의 마지막 감독 관찰AI 요청(원장)과 짝인 보고가 정상 판정이고, 그 요청의 화면 지문이 지금 화면과 같고, 마지막 요청 뒤 SUPERVISOR_REUSE_MS가 안 지났는가.
 // 요청의 observationDigest는 호출 때 화면의 changeDigest다(숫자·회전 표시만 바뀐 화면은 같은 화면으로 본다). 지문이 없는 옛 요청·보고 없음은 재사용하지 않는다.
 function sameAsJudgedNormal(entries, session, screen, now) {
-  const request = entries.findLast(e => e.kind === 'watch-ai-request' && e.source === 'supervisor-health' && e.session === session);
+  // 손잡이면 그 세션의 요청만 종류 색인으로 읽는다. 보고는 같은 세션 것부터 찾고, 세션 칸이 없는 옛 보고는 전체에서 찾는다.
+  // 원장이 10배여도 보통은 그 세션의 요청·보고 건수만큼이다.
+  const handle = watchLedgerHandle(entries);
+  const requests = handle ? handle.kind(['watch-ai-request'], {key:session}) : entries;
+  const request = requests.findLast(e => e.kind === 'watch-ai-request' && e.source === 'supervisor-health' && e.session === session);
   if (!request?.observationDigest || !(now - Date.parse(request.t) < SUPERVISOR_REUSE_MS)) return false;
-  const report = entries.findLast(e => e.kind === 'watch-ai-report' && e.requestId === request.requestId && e.accepted);
+  const answers = e => e.kind === 'watch-ai-report' && e.requestId === request.requestId && e.accepted;
+  const report = handle ? handle.kind(['watch-ai-report'], {key:session}).findLast(answers)
+    ?? handle.kind(['watch-ai-report']).findLast(answers) : entries.findLast(answers);
   return REUSABLE_VERDICTS.has(report?.verdict) && changeDigest(screen) === request.observationDigest;
 }
 
@@ -187,7 +196,9 @@ export class SupervisorHealth {
       }
       let state = this.states.get(session);
       if (!state || String(state.pid) !== String(seen.pid)) {
-        const previous = entries.findLast(e => e.kind === 'watch-ai-request' && e.source === 'supervisor-health' && e.session === session && Date.parse(e.t) >= Date.parse(seen.startedAt));
+        // 그 세션을 처음 본 주기에만 읽는다. 손잡이면 그 세션의 요청만 종류 색인으로 읽는다.
+        const previous = (watchLedgerHandle(entries)?.kind(['watch-ai-request'], {key:session}) ?? entries)
+          .findLast(e => e.kind === 'watch-ai-request' && e.source === 'supervisor-health' && e.session === session && Date.parse(e.t) >= Date.parse(seen.startedAt));
         state = {pid:seen.pid,at:now,screen:seen.screen.slice(-8000),lastCheck:Number.isFinite(Date.parse(previous?.t))?Date.parse(previous.t):now,errorSince:null,errorChecked:false,workClock:null,prevScreen:seen.screen.slice(-8000),tool:null,working:false,stillSince:null};
         this.states.set(session,state);
       }

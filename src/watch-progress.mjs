@@ -1,4 +1,4 @@
-import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {watchScopeFacts} from './watch-scope-facts.mjs';
 import fs from 'node:fs';
 import {taskIdentity} from './task-identity.mjs';
@@ -22,7 +22,10 @@ export class ProgressWatch {
   select({cards,entries,observations,now,enabled,blockedSessions=new Set(),waiting=new Set()}) {
     const identity = taskIdentity(cards);
     const facts = watchLedgerHandle(entries)?.facts.mailboxTask ? null : watchScopeFacts(entries, cards);
-    if (!facts) entries=identity.project(entries);
+    // 저장한 사실을 못 쓰는 경우: 판정 대상(배정·실행 중) 카드를 가리키는 사건과 인계만 읽는다.
+    // 원장이 10배면 인계 건수와 그 카드들의 사건 수만큼 는다(전체 순회가 아니다).
+    if (!facts) entries=identity.project(watchCardEntries(entries,cards.filter(card =>
+      card.status === 'assigned' && card.workType !== 'coordination' && card.activity === 'running')));
     const active=new Set();let selected=null;
     for(const card of cards){
       if (card.status !== 'assigned' || card.workType === 'coordination' || card.activity !== 'running') continue;

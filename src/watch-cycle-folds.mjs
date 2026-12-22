@@ -36,4 +36,11 @@ export const cycleFolds = [
     m.set(key, {stages, first:prev?.first ?? firstReminderSent([e]).get(key),
       reserved:stage === 'escalate' ? prev?.reserved : !(e.action === 'result' && e.held === true)});
   }, 'raw'),
+  // 감시AI의 지금 살아 있는 보고(열쇠별 마지막 수락 보고, 퇴역하면 뺀다). latestWatchReports의 배열 계산과 같은 순서로 같은 연산을 한다.
+  mapFold('reports', ['watch-ai-report', 'watch-ai-retired'], (m, e) => {
+    if (e.kind === 'watch-ai-report' && e.accepted) m.set(e.key, e);
+    if (e.kind === 'watch-ai-retired') m.delete(e.key);
+  }, 'both'),
+  // 요청별 마지막 전달 기록 가운데 보류(held)인 것만 사건을 든다. 아닌 요청은 순서를 지키는 빈 칸(null)만 남긴다.
+  mapFold('deliveries', ['watch-ai-delivery'], (m, e) => { m.set(e.requestId, e.held ? e : null); }, 'both'),
 ];

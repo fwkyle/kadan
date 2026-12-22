@@ -14,6 +14,7 @@ import { shellQuote } from "./mail-instructions.mjs";
 import { activeReviewerModels, ledgerIdentityOf, reviewerBoard } from "./reviewer-launch.mjs";
 import { codexBasis, generationStart, ocxStillLimited } from "./ocx-refresh.mjs";
 import { phraseOfLine } from "./watch-stop-phrases.mjs";
+import { watchEntries } from "./watch-ledger-handle.mjs";
 
 const SLOT_PROFILES = new Set(["worker", "reviewer"]);
 const SUPERVISOR_PROFILES = new Set(["conductor", "super"]);
@@ -32,6 +33,10 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
   // 일시적 429(자동 재개 대상)는 재개 경로가 먼저다 — 교대 안내는 실제 사용 한도 줄과, 재개를 포기한 경보
   // (watch-rate-limit.mjs가 만드는 `rate-limit:` 경보: 명시 한도·재개 3회 소진·재개 전달 실패)에만 붙인다.
   if (phraseOfLine(alert.line)?.id !== "usage-limit" && !String(alert.id ?? "").startsWith("rate-limit:")) return null;
+  // 아래 계산은 start·stop·인계만 읽고, 같은 목록 안의 자리(앞뒤 순서)로 세대를 거슬러 오른다.
+  // 감시 수집 손잡이면 그 종류만 한 번 읽어 같은 목록을 끝까지 쓴다(한도 경보를 만들 때만 불린다).
+  // 원장이 10배면 읽는 start·stop·인계 건수가 10배다.
+  entries = watchEntries(entries, ["start", "stop", "handover"]);
   // 지금 세대를 띄운 start(재사용 기록 제외) — ocx 대상 판단(codexBasis)과 같은 기록이다. 명령이 없으면 대조할 수 없어 줄을 붙이지 않는다.
   const start = generationStart(entries, alert.role);
   const profile = start?.roleProfile;

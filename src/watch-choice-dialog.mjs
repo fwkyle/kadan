@@ -20,6 +20,7 @@ import path from "node:path";
 import { choiceDialog, noDialogTrace } from "./choice-dialog.mjs";
 import { autoCopyAccount } from "./account-copy.mjs";
 import { superProfiles, isSuperRole } from "./super-role.mjs";
+import { watchLedgerHandle } from "./watch-ledger-handle.mjs";
 import { SECRETARY } from "./mailbox.mjs";
 
 export const CHOICE_DIALOG_KIND = "선택창";
@@ -66,6 +67,11 @@ export function dialogExclusion() {
   let cache = null;
   return (role, entries, parents) => {
     if (role === SECRETARY) return true;
+    // 감시 수집 손잡이면 접어 둔 프로필 표를 바로 읽는다(길이로 캐시하지 않는다: 손잡이는 길이가 없다).
+    if (watchLedgerHandle(entries)) {
+      const profiles = superProfiles(entries);
+      return profiles.get(role) === "secretary" || isSuperRole(role, parents, profiles);
+    }
     if (!cache || cache.length !== entries.length) cache = { length: entries.length, profiles: superProfiles(entries) };
     return cache.profiles.get(role) === "secretary" || isSuperRole(role, parents, cache.profiles);
   };
@@ -123,7 +129,9 @@ export class ChoiceDialogWatch {
       // 세대마다 한 번만 찾아본다(없었다는 것도 기억한다 — 보류 중인 주기마다 원장 배열을 다시 훑지 않는다).
       if (this.scanned.get(session) !== generation) {
         this.scanned.set(session, generation);
-        const prior = (entries ?? []).findLast((e) => e?.kind === "account-copy" && e.session === session
+        // 손잡이면 그 세션의 기록만 종류 색인으로 읽는다(세대마다 한 번). 원장이 10배여도 그 세션의 기록 수만큼이다.
+        const prior = (watchLedgerHandle(entries)?.kind(["account-copy"], { key: session }) ?? entries ?? [])
+          .findLast((e) => e?.kind === "account-copy" && e.session === session
           && e.startedAt === (seen.startedAt ?? null) && String(e.pid) === String(seen.pid));
         if (prior) {
           const outcome = prior.result

@@ -1,4 +1,4 @@
-import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 import {DONE_LINE} from './done-marker.mjs';
 
@@ -39,6 +39,8 @@ export class QueueResume {
     const handled = new Set();
     if (!this.sendEnter) return handled;
     const handle = watchLedgerHandle(entries), queues = handle?.fold('queue');
+    // 접힌 상태가 없는 입력의 폴백: 손잡이면 큐 재개 기록만 읽는다. 원장이 10배면 그 기록 수가 10배다.
+    if (!queues) entries = watchEntries(entries, ['queue-resume']);
     for (const [session, seen] of observations) {
       const banner = queuedInputBanner(seen.screen);
       const assigned = tasks.filter(t => t.role === seen.role);

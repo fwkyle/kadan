@@ -1,5 +1,5 @@
 import {watchScopeFacts} from './watch-scope-facts.mjs';
-import {watchLedgerFold, watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchCardEntries, watchLedgerFold, watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {doneEvidence} from './done-evidence.mjs';
 import {taskIdentity,taskConnectionError} from './task-identity.mjs';
 import {workEntries,effectiveCardRole} from './handover-state.mjs';
@@ -11,7 +11,7 @@ export function alertedStartReports(entries){
  const saved = watchLedgerFold(entries, 'startAlerts');
  if (saved) return new Set([...saved].filter(([, resolved]) => resolved).map(([id]) => id));
  const latest=new Map();
- for(const e of entries||[])if(e?.kind==='alert'&&typeof e.id==='string'&&e.id.startsWith('start-report:'))latest.set(e.id,e);
+ for(const e of watchLedgerHandle(entries)?.kind(['alert'])??entries??[])if(e?.kind==='alert'&&typeof e.id==='string'&&e.id.startsWith('start-report:'))latest.set(e.id,e);
  return new Set([...latest.values()].filter(e=>e.resolved===true).map(e=>e.id));
 }
 // states: 감시기가 이번 실행에서 관찰한 세션 상태(unchangedMs). 새 경보는 화면이 유예 시간만큼 멈춰 있을 때만 만든다.
@@ -22,7 +22,9 @@ export function assessMissingStartReports(cards,entries,observations,now,graceMs
  const facts = watchLedgerHandle(entries)?.facts.mailboxTask ? null : watchScopeFacts(entries, cards);
  const pending = new Map();
  if (!facts) {
-   entries = identity.project(entries);
+   // 저장한 사실을 못 쓰는 경우(우편 방식 발령 기록이 있는 원장): 배정된 카드를 가리키는 사건과 인계만 읽는다.
+   // 원장이 10배면 인계 건수와 그 카드들의 사건 수만큼 는다(전체 순회가 아니다).
+   entries = identity.project(watchCardEntries(entries, cards.filter(card => card.status === 'assigned')));
    for (const e of workEntries(entries)) {
      if (!e.role || !e.taskId || taskConnectionError(e)) continue;
      const key = e.role + '\0' + e.taskId;

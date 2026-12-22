@@ -1,4 +1,4 @@
-import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchLedgerFold} from './watch-ledger-handle.mjs';
 // Why: 잠든 역할(kadan sleep) 앞으로 답을 기다리는 질문은 받을 창이 없어 묻는 쪽이 조용히 멈춘다.
 // 감시기의 맥 알림(watch-sleeping-notice.mjs)·오늘 패널의 mine.sleepingQuestions(dashboard-today.mjs)·
 // 재우기 판정의 waiting-questions(sleep-check.mjs)가 같은 통 수를 내도록 셈을 한곳에 둔다.
@@ -35,8 +35,15 @@ const pidOf = entry => entry?.panePid ?? entry?.rottiePid;
 // 위치(index)는 넘겨받은 배열 안의 자리다. 같은 배열에 이어 붙은 줄만 넘길 때 state를 다시 쓴다.
 // seq: 그 세션의 수명 사건 가운데 몇 번째인가. 잠재움 줄의 내용이 같아도(같은 시각 등) 다른 잠을 가른다.
 export function scanSleeping(entries, state = emptySleepScan()) {
-  for (let index = state.scanned; index < entries.length; index++) {
-    const entry = entries[index];
+  // 감시 수집 손잡이는 접어 둔 상태를 그대로 읽는다(읽기 전용으로 쓴다).
+  const folded = watchLedgerFold(entries, 'sleeping');
+  if (folded) return folded;
+  for (let index = state.scanned; index < entries.length; index++) applySleepEntry(state, entries[index], index);
+  state.scanned = entries.length;
+  return state;
+}
+function applySleepEntry(state, entry, index) {
+  {
     if (isLifecycle(entry) && entry.session) {
       const seq = (state.seq.get(entry.session) ?? 0) + 1;
       state.seq.set(entry.session, seq);
@@ -64,25 +71,25 @@ export function scanSleeping(entries, state = emptySleepScan()) {
       state.notices.set(entry.role, list);
     }
   }
-  state.scanned = entries.length;
-  return state;
 }
 
-// 원장이 10배면 처음 한 번만 전체를 읽고 같은 세대의 다음 수집은 새 줄만 읽는다.
+// 감시 수집의 접힌 상태. 같은 판정(applySleepEntry)을 새 사건에만 적용한다. 위치(index)는 이 상태가 받은 사건의 순번이다
+// (배열 자리와 숫자는 다르지만 읽는 곳이 없고 순서는 같다). 내준 상태는 읽기 전용으로 쓴다.
+// 이 데이터가 10배면? 상태는 세션·역할 수에 비례하고, 새 수명 사건이 있을 때만 표를 복사한다.
+export const sleepingFold = {
+  name: 'sleeping', view: 'raw', kinds: ['start', 'stop', SLEEPING_NOTICE_KIND],
+  init: emptySleepScan,
+  clone: state => ({last: new Map(state.last), launchCwd: new Map(state.launchCwd), launchPid: new Map(state.launchPid),
+    ended: new Set(state.ended), launch: new Map(state.launch), seq: new Map(state.seq),
+    notices: new Map([...state.notices].map(([role, list]) => [role, list.slice()])), scanned: state.scanned}),
+  apply(state, entry) { applySleepEntry(state, entry, state.scanned);state.scanned++; },
+  dump: state => [[...state.last].map(([session, row]) => [session, row.seq, row.entry]), [...state.launchCwd],
+    [...state.launchPid], [...state.ended], [...state.launch], [...state.seq], [...state.notices]],
+};
+
+// 손잡이면 접힌 상태를 그대로 읽고(원장을 훑지 않는다), 평범한 배열이면 예전처럼 처음부터 훑는다.
 export function createSleepingScanner() {
-  let generation, position, first, last, state;
-  return entries => {
-    const handle = watchLedgerHandle(entries);
-    if (!handle) return scanSleeping(entries);
-    if (generation !== handle.generation || position > handle.position || !state ||
-        state.scanned > entries.length || (state.scanned &&
-          (entries[0] !== first || entries[state.scanned - 1] !== last))) state = emptySleepScan();
-    generation = handle.generation;
-    position = handle.position;
-    first = entries[0]; last = entries.at(-1);
-    state = scanSleeping(entries, state);
-    return state;
-  };
+  return entries => watchLedgerFold(entries, 'sleeping') ?? scanSleeping(entries);
 }
 
 // 잠든 역할 = 그 세션의 마지막 수명 사건이 잠재움 stop인 역할.

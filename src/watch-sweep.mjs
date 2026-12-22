@@ -1,5 +1,5 @@
 // Why: 감시가 RAM에 이어 붙인 상태가 처음부터 다시 만든 상태와 같은지 가끔 확인한다. 증분 상태의 안전망이다.
-// 원장 배열과 감시 투영·완료·우편·역할·업무 상태를 비교한다. 원본을 고정된 읽기 시점에서 읽고,
+// 감시기가 꼬리로 받은 구간의 지문과 감시 투영·완료·우편·역할·업무·종류 색인·접힌 상태를 비교한다. 원본을 고정된 읽기 시점에서 읽고,
 // 기존 감시 투영을 공유하지 않는 임시 메모리 DB에 정식 reducer를 처음부터 적용한다.
 // 원장 사건만 본다. tmux·PID·화면은 읽지 않는다. 조각 사이에 양보하되 인계 SQL 시간은 과거 우편 수에 비례한다.
 import {createHash} from 'node:crypto';
@@ -186,19 +186,12 @@ export async function replayWatchStates(snapshot, chunkRows, yieldNow) {
 }
 
 export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yieldLoop}) {
-  async function digestArray(entries, pause) {
-    const hash = createHash('sha256');
-    for (let index = 0; index < entries.length; index += chunkRows) {
-      for (const entry of entries.slice(index, index + chunkRows)) hash.update(JSON.stringify(entry)).update('\n');
-      await pause();
-    }
-    return {digest: hash.digest('hex'), count: entries.length};
-  }
-  async function digestSource(upTo, generation, snapshot, pause) {
-    // 처음부터 새 투영기: 증분 읽기가 쌓은 투영기 상태(첫 완료 판정 등)와 독립이다.
+  // 구간 (from, upTo]를 처음부터 새 투영기로 다시 읽은 지문.
+  async function digestSource(from, upTo, generation, snapshot, pause) {
+    // 새 투영기: 증분 읽기가 쌓은 투영기 상태(첫 완료 판정 등)와 독립이다.
     const projector = access.newProjector();
     const hash = createHash('sha256');
-    let after = 0, count = 0, skipped = 0;
+    let after = from, count = 0, skipped = 0;
     while (true) {
       const chunk = snapshot.readChunk(after, upTo, projector, chunkRows);
       if (!chunk.rows) break;
@@ -210,29 +203,33 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
     return {digest: hash.digest('hex'), count, skipped};
   }
 
-  // 원장 배열 대조. 결과: match | diff | moved | error.
+  // 구간 지문 대조(열쇠 이름은 옛 그대로 ledger-array다). 감시기가 직전 대조 뒤로 꼬리로 받은 구간 (P0, P]의 누적 지문을,
+  // 고정 snapshot에서 같은 구간을 다시 읽은 지문과 비교한다. 일치하면 P0를 P로 옮긴다. P0 앞의 사건은 감시기 RAM에 없고
+  // 상태표·접힌 상태로만 남아, 아래 watchStates(독립 재생·다시 접기)가 맡는다.
+  // 이 데이터가 10배면? 첫 대조만 전체(처음 읽은 구간)를 다시 읽고, 그 뒤는 대조 사이에 붙은 사건 수만큼이다.
+  // 결과: match | diff | moved | error.
   async function ledgerArray(pause) {
-    const snapshot = access.peek();
-    if (!snapshot) return {status: 'match', diffs: [], note: '증분 상태 없음'};
-    const array = await digestArray(snapshot.entries, pause);
-    // 원본은 하나의 고정 snapshot에서만 읽는다. 같은 prefix를 보장하지 못하면 교체하지 않는다.
+    const mark = access.segment();
+    if (!mark) return {status: 'match', diffs: [], note: '증분 상태 없음'};
+    // 원본은 하나의 고정 snapshot에서만 읽는다. 같은 구간을 보장하지 못하면 교체하지 않는다.
     const pinned = access.openSnapshot();
     if (pinned === null) return {status: 'match', diffs: [], note: '저장소 없음'};
     let source;
-    try { source = await digestSource(snapshot.position, snapshot.generation, pinned, pause); }
+    try { source = await digestSource(mark.from, mark.position, mark.generation, pinned, pause); }
     finally { pinned.close(); }
-    if (source === null) return {status: 'moved', position: snapshot.position};
+    if (source === null) return {status: 'moved', position: mark.position};
     const after = access.info();
-    if (after.generation !== snapshot.generation) return {status: 'moved', position: after.position};
-    const evidence = {position: snapshot.position, generation: snapshot.generation, arrayDigest: array.digest,
-      sourceDigest: source.digest, arrayCount: array.count, sourceCount: source.count};
-    if (array.digest === source.digest && array.count === source.count && snapshot.skipped === source.skipped) {
-      return {status: 'match', diffs: [], count: array.count, ...evidence};
+    if (after.generation !== mark.generation) return {status: 'moved', position: after.position};
+    const evidence = {position: mark.position, generation: mark.generation, segmentFrom: mark.from,
+      arrayDigest: mark.digest, sourceDigest: source.digest, arrayCount: mark.count, sourceCount: source.count};
+    if (mark.digest === source.digest && mark.count === source.count && source.skipped === 0) {
+      access.confirmSegment(mark);
+      return {status: 'match', diffs: [], count: mark.count, ...evidence};
     }
-    // 비교는 고정 prefix(snapshot.position)와 고정 읽기 snapshot에서 했으므로, 그 사이 새 사건이 붙어도 비교는 유효하다.
-    const fingerprint = createHash('sha256').update(`${array.digest}|${source.digest}`).digest('hex').slice(0, 12);
+    // 비교는 고정 구간과 고정 읽기 snapshot에서 했으므로, 그 사이 새 사건이 붙어도 비교는 유효하다.
+    const fingerprint = createHash('sha256').update(`${mark.digest}|${source.digest}`).digest('hex').slice(0, 12);
     return {status: 'diff', ...evidence, diffs: [{key: ARRAY_KEY, fingerprint,
-      detail: `배열 ${array.count}건(제외 ${snapshot.skipped}) / 처음부터 ${source.count}건(제외 ${source.skipped})`}]};
+      detail: `구간 (${mark.from}, ${mark.position}] 받은 ${mark.count}건 / 다시 읽은 ${source.count}건(제외 ${source.skipped})`}]};
   }
 
   // 역할·발령 상태표 대조(독립검수 F7). 현재 상태표 지문 vs 정식 reducer를 처음부터 적용한 지문, 같은 위치·세대·카드 주소로 비교한다.
@@ -261,7 +258,7 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
       const kind = watchKindMeta(snapshot.db);
       if (!snapshot.actors || (kind && (kind.generation !== snapshot.info.generation ||
           kind.position !== snapshot.info.position))) return {status:'moved', position:snapshot.info.position};
-      const folds = access.foldDiffs?.(snapshot) ?? [];
+      const folds = await access.foldDiffs?.(snapshot, pause, chunkRows) ?? [];
       const live = await stateDigests(snapshot.db, chunkRows, pause);
       const replayed = await replayWatchStates(snapshot, chunkRows, pause);
       if (!snapshot.current()) return {status: 'moved', position: snapshot.info.position};
@@ -291,7 +288,7 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
       const snapshot = access.peek(), info = access.info(), total = access.total();
       const items = [];
       if (snapshot && snapshot.position === info.position) {
-        items.push({name: '배열 건수 대 원본 총건수', incremental: snapshot.entries.length + snapshot.skipped, sql: total});
+        items.push({name: '배열 건수 대 원본 총건수', incremental: snapshot.count + snapshot.skipped, sql: total});
       }
       const streams = access.streamCursors();
       for (const [stream, cursor] of Object.entries(streams.cursor)) {

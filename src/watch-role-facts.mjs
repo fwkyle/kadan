@@ -33,7 +33,7 @@ export function rememberWatchRoleState(entries, cards, facts) {
 
 export function watchRoleState(entries, cards) {
   const value = snapshots.get(entries);
-  if (value?.length !== entries.length || value.cards !== cards || !sameRoleCards(value.facts, cards)) return null;
+  if (!value || value.length !== entries.length || value.cards !== cards || !sameRoleCards(value.facts, cards)) return null;
   return {...value.facts, dispatches:new Map([...value.facts.dispatches].map(([session, items]) =>
     [session, new Map([...items].map(([key, entry]) => [key, {...entry}]))]))};
 }
