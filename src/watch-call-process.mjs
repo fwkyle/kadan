@@ -43,9 +43,18 @@ else{
  child.stdout.on('data',forward(process.stdout));child.stderr.on('data',forward(process.stderr));
 }
 child.on('error',()=>{clearInterval(timer);clearTimeout(hardStop);process.exit(1)});
+// 부모가 읽지 않을 때 밀린 출력을 기다리는 상한. 부모(감시·대시보드)가 수집으로 몇 초 멈췄다 읽는 것은 기다려 준다.
+const FLUSH_WAIT_MS=5000;
 child.on('close',code=>{
  clearInterval(timer);clearTimeout(hardStop);
+ closing=true; // 이미 끝난 호출이다. 아래에서 기다리는 동안 온 중단 요청이 종료 코드를 바꾸지 않게 한다.
  // 부모가 먼저 종료돼도 남아 있는 같은 호출의 자식에게 종료 신호를 보낸다.
  signalGroup('SIGKILL');
- process.exit(exitCode??code??1);
+ // 밀린 출력을 부모에게 다 넘긴 뒤 끝난다. 바로 끝내면 부모가 늦게 읽을 때 뒷부분이 잘린다.
+ const status=exitCode??code??1;
+ let waiting=2;
+ const flushed=()=>{if(--waiting===0)process.exit(status);};
+ for(const stream of [process.stdout,process.stderr]){stream.on('error',()=>{});stream.write('',flushed);}
+ // 다 넘기지 못했으면 출력이 잘린 것이므로 성공(0)으로 알리지 않는다.
+ setTimeout(()=>process.exit(status||1),FLUSH_WAIT_MS);
 });

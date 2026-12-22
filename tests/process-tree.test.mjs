@@ -1,7 +1,13 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {processStartedAt} from '../src/process-tree.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import {once} from 'node:events';
+import {spawn, spawnSync} from 'node:child_process';
+import {openFilesOf, processStartedAt} from '../src/process-tree.mjs';
+import {liveSecretaryTranscript} from '../src/secretary-resume.mjs';
+import {stopChild} from './helpers/child-cleanup.mjs';
 import {restartDeps} from '../src/commands/restart.mjs';
 
 test('시작 시각: ps lstart를 C 로케일로 읽고 Unix 밀리초로 반환한다', () => {
@@ -28,4 +34,49 @@ test('시작 시각: 없는 프로세스·명령 실패·시간 초과·해석 �
   for (const pid of ['0', '-1', '1,2', '']) {
     assert.throws(() => processStartedAt(pid, () => assert.fail('ps 호출 금지')), /시작 시각/);
   }
+});
+
+// 가짜 조회: pane 20 아래에 본체 21과 짧은 자식 22가 있다. lsof와 "빠진 PID 확인" ps의 답만 바꾼다.
+const ROLLOUT = '/fixture/sessions/rollout-exact.jsonl';
+const LIVE = `p20\nfcwd\nn/fixture\np21\nf3\nn${ROLLOUT}\n`;
+const lookup = (lsof, missing = {status: 1, stdout: ''}) => (command, args) => {
+  if (command === 'lsof') return {signal: null, stderr: '', ...lsof};
+  if (args[0] === '-axo') return {status: 0, stdout: '20 1\n21 20\n22 21\n'};
+  assert.deepEqual([command, args.at(-1)], ['ps', '22'], '빠진 PID만 다시 확인한다');
+  return missing;
+};
+
+test('열린 파일: 짧은 자식이 사이에 끝나 lsof가 1로 끝나도 산 프로세스의 대화 파일을 찾는다', () => {
+  const exited = lookup({status: 1, stdout: LIVE});
+  assert.equal(liveSecretaryTranscript('20', exited), ROLLOUT);
+  assert.deepEqual(openFilesOf(['20', '21', '22'], exited), ['/fixture', ROLLOUT]);
+  const zombie = lookup({status: 1, stdout: LIVE}, {status: 0, stdout: 'Z+\n'});
+  assert.equal(liveSecretaryTranscript('20', zombie), ROLLOUT, '끝났지만 거두지 않은 자식(좀비)도 같다');
+});
+
+test('열린 파일: 실제 조회 실패는 계속 거절한다', () => {
+  for (const [label, run] of Object.entries({
+    '실행 오류': lookup({status: null, stdout: '', error: new Error('ENOENT')}),
+    '시간 초과(일부 출력)': lookup({status: null, signal: 'SIGTERM', stdout: LIVE, error: new Error('ETIMEDOUT')}),
+    '종료 1, 출력 없음': lookup({status: 1, stdout: ''}),
+    '다른 종료 코드': lookup({status: 2, stdout: LIVE}),
+    '빠진 PID 없이 종료 1': lookup({status: 1, stdout: `${LIVE}p22\n`}),
+    '살아 있는 자식을 못 읽음': lookup({status: 1, stdout: LIVE}, {status: 0, stdout: 'S+\n'}),
+    '빠진 PID 확인 실패': lookup({status: 1, stdout: LIVE}, {status: null, stdout: '', error: new Error('ETIMEDOUT')}),
+  })) {
+    assert.throws(() => openFilesOf(['20', '21', '22'], run), /열린 파일 조회 실패/, label);
+    assert.throws(() => liveSecretaryTranscript('20', run), /비서 대화 파일 조회 실패/, label);
+  }
+});
+
+test('열린 파일: 실제 lsof로 끝난 PID가 섞인 조회도 산 프로세스의 파일을 돌려준다', async t => {
+  const file = path.join(fs.realpathSync(process.env.KADAN_HOME), 'rollout-live.jsonl');
+  fs.writeFileSync(file, '');
+  const child = spawn(process.execPath, ['-e', 'fs.openSync(process.argv[1]);console.log(1);setInterval(()=>{},1000)', file],
+    {stdio: ['ignore', 'pipe', 'ignore']});
+  t.after(() => stopChild(child));
+  await once(child.stdout, 'data');
+  const exited = spawnSync(process.execPath, ['-e', '0']).pid;
+  assert.ok(openFilesOf([child.pid, exited]).includes(file));
+  assert.throws(() => openFilesOf([exited]), /열린 파일 조회 실패/);
 });

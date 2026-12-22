@@ -31,10 +31,22 @@ export function descendantPids(panePid, run = spawnSync) {
   return [...pids];
 }
 
-// 그 PID들이 열어 둔 파일 경로(중복 없이). lsof 실패는 던진다.
+// lsof는 물은 PID 중 하나만 사이에 끝나도 나머지를 다 읽고 1로 끝난다. 출력에 없는 PID가 모두 실제로 끝났을 때만(좀비 포함)
+// 정상 조회로 본다. 살아 있는데 못 읽은 PID가 있으면 대화 파일을 빠뜨렸을 수 있으므로 실패다.
+function onlyExitedMissing(pids, result, run) {
+  if (result.status !== 1 || result.error) return false;
+  const seen = new Set(result.stdout.split('\n').filter(line => /^p\d+$/.test(line)).map(line => line.slice(1)));
+  const missing = pids.map(String).filter(pid => !seen.has(pid));
+  if (!seen.size || !missing.length) return false;
+  const ps = run('ps', ['-o', 'stat=', '-p', missing.join(',')], {encoding: 'utf8', timeout: 2000});
+  if (ps.error || ![0, 1].includes(ps.status)) return false;
+  return ps.stdout.split('\n').every(line => !line.trim() || line.trim().startsWith('Z'));
+}
+
+// 그 PID들이 열어 둔 파일 경로(중복 없이). lsof 실패는 던진다(사이에 끝난 PID만 빠진 것은 실패가 아니다).
 export function openFilesOf(pids, run = spawnSync) {
   const result = run('lsof', ['-p', pids.join(','), '-Fn'], {encoding: 'utf8', timeout: 3000});
-  if (result.status !== 0) throw new Error('열린 파일 조회 실패');
+  if (result.status !== 0 && !onlyExitedMissing(pids, result, run)) throw new Error('열린 파일 조회 실패');
   return [...new Set(result.stdout.split('\n').filter(line => line.startsWith('n')).map(line => line.slice(1)))];
 }
 
