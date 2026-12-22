@@ -96,15 +96,17 @@ function workAt(home,key){
  return work;
 }
 
-// given: 대시보드 목록이 캐시 잠금 안에서 넘긴 상태표 행({rows}). 호출자가 원장 상태(ledgerState)를 주면 그것을 쓰고,
-// 둘 다 없으면 이 업무들에 연결된 줄만 원본에서 읽는다.
+// given: 대시보드 목록이 캐시 잠금 안에서 넘긴 상태표 행({rows}). 호출자가 원장 상태(ledgerState)를 주면 그것을 쓴다.
+// ledgerState가 null이면 부르는 쪽이 이미 읽기에 실패한 것이다(tree-wall). 다시 읽지 않고 모름으로 닫는다.
+// narrowLedger: 단발 CLI(work list·show)만 켠다. 이 업무들에 연결된 줄만 원본에서 읽는다. 아무것도 없으면 전체 읽기다.
 function readFollowupSources(home,works,snapshot,given=null){
  const sources={cards:[],ledgerState:null,ledgerRows:null,decisions:[],error:null};
  try{
   sources.cards=snapshot.cards??heads(home,'cards');
   if(given)sources.ledgerRows=given.rows;
-  else if(snapshot.ledgerState)sources.ledgerState=snapshot.ledgerState;
-  else sources.ledgerRows=readLinkedLedgerRows(home,works,sources.cards);
+  else if(snapshot.ledgerState===null)throw new Error(corruptLedger);
+  else if(snapshot.narrowLedger)sources.ledgerRows=readLinkedLedgerRows(home,works,sources.cards);
+  else sources.ledgerState=snapshot.ledgerState??readLedgerState(home);
   if(snapshot.decisionError)throw new Error(snapshot.decisionError);
   sources.decisions=snapshot.decisions??new DecisionStore(home).readList({dashboard:true}).decisions;
  }catch{sources.error='후속 근거 조회 실패: 실행·결정 기록을 확인하세요.';}

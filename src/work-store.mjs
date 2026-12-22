@@ -82,19 +82,23 @@ export class WorkStore {
   return listStreams(this.home,'works/').filter(s=>s.endsWith('/events.jsonl')).map(s=>{const {history,...latest}=this.get(s.slice(6,-13));return latest;});
  });}
  // list().filter(match)와 같은 업무를 같은 순서로 준다. 현재값(heads)으로 먼저 거르고, 고른 업무만 이력 전체를 검증해 읽는다.
- // 모든 업무에서 확인하는 것: 현재값의 주소·순번·실행 목록·우편 목록, 이력의 마지막 줄과 같은지(기본키로 한 줄).
- // 확인하지 않는 것: 걸러진 업무의 이력 중간 손상. list()는 다른 업무 하나가 깨져도 멈추지만 여기서는 멈추지 않는다.
+ // 모든 업무에서 확인하는 것: 현재값의 주소·순번·실행 목록·우편 목록, 이력 마지막 줄의 순번·내용과 같은지(기본키로 한 줄).
+ // 확인하지 않는 것은 하나다: 걸러진 업무의 이력 중간 손상. list()는 다른 업무 하나가 깨져도 멈추지만 여기서는 멈추지 않는다.
+ // work list와 work create(열린 업무 수)가 쓴다.
  // 업무가 10배면: 현재값 읽기만 업무 수에 비례하고, 이력 읽기는 고른 업무에만 비례한다.
  listMatching(match){return storageSnapshot(this.home,db=>{
   if(!db)return [];
   const damaged=()=>{throw new Error('업무 이력 손상');};
+  const parse=text=>{try{return JSON.parse(text);}catch{return damaged();}};
   const valid=(head,row)=>head&&typeof head==='object'&&keyStream(head.key)===row.stream&&head.revision===row.seq&&
    Array.isArray(head.executions)&&Array.isArray(head.mailRefs)&&row.current===1;
   // 현재값은 이력의 마지막 줄 사본이다. 어긋나면 옛 상태로 걸러 목록에서 조용히 빠질 수 있으므로 거절한다.
-  return db.prepare(`SELECT h.stream,h.seq,h.payload,h.payload=(SELECT e.payload FROM events e
+  // 대상 이름은 list()와 같다(works/로 시작하고 /events.jsonl로 끝남). 업무 주소가 아닌 이름도 골라 아래에서 거절한다.
+  return db.prepare(`SELECT h.stream,h.seq,h.payload,(SELECT e.seq=h.seq AND e.payload=h.payload FROM events e
     WHERE e.stream=h.stream ORDER BY e.seq DESC LIMIT 1) AS current
-   FROM heads h WHERE h.stream GLOB 'works/*/events.jsonl' ORDER BY h.stream`).all().flatMap(row=>{
-   const head=JSON.parse(row.payload);
+   FROM heads h WHERE h.stream>='works/' AND h.stream<'works0' AND h.stream GLOB '*/events.jsonl'
+   ORDER BY h.stream`).all().flatMap(row=>{
+   const head=parse(row.payload);
    if(!valid(head,row))damaged();
    return match(head)?[this.get(head.key)]:[];
   });

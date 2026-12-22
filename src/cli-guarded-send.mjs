@@ -1,5 +1,5 @@
 // 보내기 직전 점검(guardedSend)과 편지 카드 첨부·미리보기 (HW-3-impl: cli.mjs에서 옮김)
-import { legacyCorrupt } from './ledger-domains.mjs';
+import { hasLegacyCorrupt } from './ledger-domains.mjs';
 import { findDoneMarkers } from "./done-marker.mjs";
 import { taskIdentity } from "./task-identity.mjs";
 import { assertWritable, storageTransaction } from "./storage.mjs";
@@ -70,9 +70,10 @@ export function guardedSend({
   // snapshot(send-snapshot.mjs): 부르는 쪽이 이미 읽은 값. 그 뒤에 붙은 줄을 여기서 확인해, 세대 교체·인계·우편 상태 변경이
   // 끼었으면 전체를 다시 읽는다(#311 F2). 주지 않으면 예전처럼 새로 읽는다.
   let entries;
+  let readFailed = false;
   snapshot?.refresh();
   try { entries = snapshot ? snapshot.entries : readEntries(); }
-  catch (error) { entries = [{broken:`원장 읽기 실패: ${error.message}`}]; }
+  catch (error) { readFailed = true; entries = [{broken:`원장 읽기 실패: ${error.message}`}]; }
   let cards;
   const readCards=()=>snapshot?snapshot.cards:new CardStore(home).listSummaries();
   const readWorks=()=>snapshot?snapshot.works:new WorkStore(home).listLatest();
@@ -87,7 +88,8 @@ export function guardedSend({
   };
   if(mailContext?.replyTo||mailContext?.replyFinal||mailContext?.expectReply){
     cards=readCards();
-    mailContext=resolveReplyContext(snapshot??{cards,entries});
+    // 읽기에 실패했으면 snapshot이 비어 있다. 넘기면 같은 원장을 한 번 더 훑으므로 이미 얻은 값을 준다.
+    mailContext=resolveReplyContext(snapshot&&!readFailed?snapshot:{cards,entries});
   }
   const mailId=randomUUID();
   const originalTaskId=taskId;
@@ -249,7 +251,7 @@ export function guardedSend({
   // 과거 원문이 손상됐으면 넘겨받은 값을 쓰지 않는다. 우편 영역 새 읽기가 예전처럼 거절한다.
   const recheckReply = () => {
     snapshot?.refresh();
-    return resolveReplyContext(snapshot && !legacyCorrupt(snapshot.entries) ? snapshot : undefined);
+    return resolveReplyContext(snapshot && !hasLegacyCorrupt(snapshot.entries) ? snapshot : undefined);
   };
   if (mailContext?.replyTo) { entries = null; recheckReply(); }
 

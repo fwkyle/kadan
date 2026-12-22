@@ -5,7 +5,7 @@ import {isUserActor} from './actors.mjs';
 import * as ledger from './ledger.mjs';
 import {assertWritable,preparedTransaction,storageTransaction} from './storage.mjs';
 import {rowsAffect} from './ledger-delta.mjs';
-import {legacyCorrupt} from './ledger-domains.mjs';
+import {hasLegacyCorrupt} from './ledger-domains.mjs';
 import {resolveWorkMail} from './work-mail.mjs';
 import {composeRoleInstructions,readRoleInstructionsConfig} from './role-instructions.mjs';
 import {composeMailInstructions} from './mail-instructions.mjs';
@@ -81,8 +81,8 @@ export class Mailbox {
   const prepare=(source=null)=>{
    // 연결 확인은 방금 읽은 우편함 조회를 그대로 쓴다(같은 조회를 한 번 더 읽지 않는다).
    // 그 사이 관련된 줄이 붙으면 잠금 안에서 다시 계산한다.
-   // 전송 길 읽기는 과거 원문의 손상 줄도 싣는다. 우편함 조회처럼 거절하도록 넘겨받은 값을 버리고 스스로 읽는다.
-   if(source&&legacyCorrupt(source.entries))throw new Error('과거 원장 손상');
+   // 전송 길 읽기는 과거 원문이 손상돼도 결과를 준다. 우편함 조회처럼 거절하도록 넘겨받은 값을 버리고 스스로 읽는다.
+   if(source&&hasLegacyCorrupt(source.entries))throw new Error('과거 원장 손상');
    const entries=source?source.entries:readMailboxEntries(this.home);mailboxLetters(entries,this.role);
    const context=resolveWorkMail(this.home,{workKey,executionKey,replyTo,by,role:this.role,expectReply,replyFinal},
     source??{entries});

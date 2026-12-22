@@ -10,13 +10,14 @@ import path from 'node:path';
 import {DatabaseSync, StatementSync} from 'node:sqlite';
 import {appendStream, createDatabase, databaseIdentity, eventsSince, storagePath, storageVersion, writeStorageMarker}
   from '../src/storage.mjs';
-import {appendLedger, readSendLedgerNarrow} from '../src/ledger.mjs';
-import {readLedgerState} from '../src/ledger-domains.mjs';
+import {SEND_UNUSED_KINDS, appendLedger, readSendLedgerNarrow} from '../src/ledger.mjs';
+import {hasLegacyCorrupt, readLedgerState} from '../src/ledger-domains.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
 import {workCommand} from '../src/work-command.mjs';
-import {operationsFlowSummaries, stateRows} from '../src/operations-flow.mjs';
+import {operationsFlowDetail, operationsFlowIndex, operationsFlowSummaries, readOperationsFlowInputs, stateRows}
+  from '../src/operations-flow.mjs';
 import {corruptLedger, readLinkedLedgerRows} from '../src/operations-flow-ledger.mjs';
 import {createSendSnapshot} from '../src/send-snapshot.mjs';
 import {guardedSend} from '../src/cli-guarded-send.mjs';
@@ -129,6 +130,24 @@ test('업무 목록: 이력이 현재값보다 앞서 있으면 거절한다', (
   assert.throws(() => store.listMatching(w => w.repo === 'q'), /업무 이력 손상/);
 });
 
+test('업무 목록: 마지막 줄의 내용이 같아도 순번이 현재값과 다르면 거절한다', () => {
+  const {home, store} = worksFixture();
+  rawRow(home, 'works/r/b-open/events.jsonl', JSON.stringify((({history, ...work}) => work)(store.get('r/b-open'))));
+  assert.throws(() => store.list(), /업무 이력 손상/);
+  assert.throws(() => store.listMatching(w => w.repo === 'q'), /업무 이력 손상/);
+});
+test('업무 목록: 업무 주소가 아닌 이름의 영역도 list()처럼 거절한다', () => {
+  const {home, store} = worksFixture();
+  appendStream(home, 'works/events.jsonl', store.get('q/open'));
+  assert.throws(() => store.list());
+  for (const match of [() => true, w => w.repo === 'q']) assert.throws(() => store.listMatching(match), /업무 이력 손상/);
+});
+test('업무 목록: 현재값이 깨진 JSON이면 업무 이력 손상으로 거절한다', () => {
+  const {home, store} = worksFixture();
+  tamper(home, db => db.prepare("UPDATE heads SET payload='{' WHERE stream='works/r/b-open/events.jsonl'").run());
+  assert.throws(() => store.listMatching(w => w.repo === 'q'), /업무 이력 손상/);
+});
+
 // ── 운영 흐름 ──
 function flowFixture() {
   const home = newHome(), cards = new CardStore(home), works = new WorkStore(home);
@@ -168,14 +187,16 @@ function flowFixture() {
 // 지금 시각에 따라 달라지는 칸 하나만 뺀다.
 const plain = summaries => [...summaries].map(([key, {timing: {elapsedMs, ...timing}, ...rest}]) => [key, {...rest, timing}]);
 // 옛 경로: 호출자가 원장 상태를 넘기는 길. 읽기 오류도 예전과 같은 자리에서 나게 접근할 때 읽는다.
+// 단발 CLI(work list·show)의 길. 연결된 줄만 읽는 것은 여기서만 켠다.
+const narrowWay = (home, works) => operationsFlowSummaries(home, works, {narrowLedger: true});
 const oldWay = (home, works) => operationsFlowSummaries(home, works, {get ledgerState() { return readLedgerState(home); }});
 
 test('운영 흐름: 연결된 줄만 읽은 결과가 원장 전체를 읽은 결과와 같다', () => {
   const {home, works} = flowFixture(), all = works.list();
   for (const list of [all, ...all.map(work => [work])]) {
-    assert.deepEqual(plain(operationsFlowSummaries(home, list)), plain(oldWay(home, list)));
+    assert.deepEqual(plain(narrowWay(home, list)), plain(oldWay(home, list)));
   }
-  const summaries = operationsFlowSummaries(home, all);
+  const summaries = narrowWay(home, all);
   assert.equal(summaries.get('r/w1').timing.linkedWatchCalls, 3, '정식 주소·유일한 짧은 ID로 이어진 호출만 센다');
   assert.equal(summaries.get('r/w2').followup.state, 'unknown', '짧은 ID가 여러 저장소에 있으면 모름이다');
   assert.equal(summaries.get('r/w1').followup.executions.length, 2);
@@ -193,6 +214,77 @@ test('운영 흐름: 고른 줄의 순번·주소·순서가 전체 읽기와 �
 });
 
 const system = 'system/events.jsonl', legacy = 'ledger.jsonl';
+// 이미 저장된 줄을 바꾸거나(값을 돌려주면) 뺀다(null). 정상 저장으로는 만들 수 없는 손상이다.
+function rewrite(home, stream, find, change) {
+  tamper(home, db => {
+    db.exec('DROP TRIGGER events_no_update; DROP TRIGGER events_no_delete;');
+    const rows = db.prepare('SELECT seq,payload FROM events WHERE stream=? ORDER BY seq').all(stream);
+    const row = rows.find(item => find(JSON.parse(item.payload)));
+    assert.ok(row, '바꿀 줄이 있다');
+    const next = change(JSON.parse(row.payload));
+    if (next === null) db.prepare('DELETE FROM events WHERE stream=? AND seq=?').run(stream, row.seq);
+    else db.prepare('UPDATE events SET payload=? WHERE stream=? AND seq=?').run(JSON.stringify(next), stream, row.seq);
+  });
+}
+const tasks = 'tasks/events.jsonl', mail = 'mail/events.jsonl';
+const lastOrder = home => readLedgerState(home).ordered.at(-1)._ledgerOrder;
+const add = (stream, make) => home => rawRow(home, stream, JSON.stringify(make(lastOrder(home) + 1, home)));
+// 줄 하나만 봐서는 모르는 손상. 업무에 연결된 줄과 무관한 줄을 섞었다.
+const brokenLinks = {
+  '순번 빠짐': add('system/events.jsonl', next => ({kind: 'watch-cycle', _ledgerOrder: next + 5})),
+  '순번 중복': add(tasks, next => ({kind: 'plan', _ledgerOrder: next - 1})),
+  '영역 안 순번 역전': add('system/events.jsonl', () => ({kind: 'watch-cycle', _ledgerOrder: 1})),
+  '다른 영역의 감시 줄': add(tasks, next => ({kind: 'watch-cycle', _ledgerOrder: next})),
+  '무관한 우편의 우편 ID 없음': add(mail, next => ({kind: 'send', role: 'x', _ledgerOrder: next})),
+  '무관한 우편의 우편 ID가 문자열이 아님': add(mail, next => ({kind: 'send', role: 'x', mailId: 3, _ledgerOrder: next})),
+  '우편 ID 중복': add(mail, (next, home) => ({kind: 'send', role: 'x', _ledgerOrder: next,
+    mailId: readLedgerState(home).ordered.find(e => e.kind === 'send').mailId})),
+  '짝 없는 발령': add(mail, next => ({kind: 'send', role: 'x', taskId: 'z', mailId: 'm', dispatchId: 'm', _ledgerOrder: next})),
+  '없는 완료 우편을 가리키는 무관한 완료': add(tasks, next => ({kind: 'done', role: 'x', taskId: 'z', completionMailId: 'm', _ledgerOrder: next})),
+  '완료 없는 완료 우편': add(mail, next => ({kind: 'send', role: 'x', mailId: 'm', systemGenerated: 'task-completion', _ledgerOrder: next})),
+  '발령 기록 빠짐': home => rewrite(home, tasks, e => e.kind === 'dispatch' && e.taskId === 'one', () => null),
+  '발령 기록의 받는 역할이 다름': home => rewrite(home, tasks, e => e.kind === 'dispatch' && e.taskId === 'two', e => ({...e, role: 'x'})),
+  '발령 기록에만 null 칸이 있음': home => rewrite(home, tasks, e => e.kind === 'dispatch' && e.taskId === 'two', e => ({...e, board: null})),
+  '완료 우편 빠짐': home => rewrite(home, mail, e => e.completion === true, () => null),
+  '완료 우편의 결과가 다름': home => rewrite(home, mail, e => e.completion === true, e => ({...e, result: 'failed'})),
+  '완료 우편이 다른 우편에 답함': home => rewrite(home, mail, e => e.completion === true, (e) => ({...e, replyTo: 'none'})),
+};
+for (const [name, damageHome] of Object.entries(brokenLinks)) {
+  test(`운영 흐름: 줄 사이의 연결이 깨진 원장도 예전처럼 모름으로 닫는다 — ${name}`, () => {
+    const {home, works} = flowFixture(), all = works.list();
+    damageHome(home);
+    assert.throws(() => readLedgerState(home), /도메인 원장/);
+    assert.throws(() => readLinkedLedgerRows(home, all, []), error => error.message === corruptLedger && error.status === 503);
+    assert.deepEqual(plain(narrowWay(home, all)), plain(oldWay(home, all)));
+    for (const work of workCommand(['list'], {}, {home})) assert.equal(work.followup.state, 'unknown', work.key);
+    // show는 이어지는 머지 확인이 원장 전체를 따로 읽어 예전부터 오류로 멈춘다.
+    assert.throws(() => workCommand(['show', 'r/w1'], {}, {home}), /도메인 원장/);
+  });
+}
+
+test('운영 흐름: 대시보드 목록·상세와 화면 수집은 좁은 읽기를 쓰지 않고, 원장이 손상되면 같이 모름이 된다', () => {
+  const {home, works} = flowFixture(), all = works.list();
+  brokenLinks['순번 빠짐'](home);
+  for (const row of operationsFlowIndex(home).works) assert.equal(row.followup.state, 'unknown', row.key);
+  assert.equal(operationsFlowDetail(home, 'r/w1').followup.state, 'unknown');
+  // null: 화면 수집이 이미 읽기에 실패했다는 뜻. 다시 읽지 않는다. 주지 않으면 전체를 읽는다.
+  for (const given of [{ledgerState: null}, {ledgerState: null, narrowLedger: true}, {ledgerState: undefined}, {}]) {
+    const {sources} = readOperationsFlowInputs(home, all, {cards: [], decisions: [], decisionError: null, ...given});
+    assert.match(sources.error, /후속 근거 조회 실패/);
+    assert.equal(sources.ledgerRows, null);
+  }
+});
+test('운영 흐름: 정상 원장에서 ledgerState를 주지 않으면 전체 읽기를 쓴다', () => {
+  const {home, works} = flowFixture(), inputs = readOperationsFlowInputs(home, works.list(), {ledgerState: undefined});
+  assert.equal(inputs.sources.error, null);
+  assert.ok(inputs.sources.ledgerState.ordered.length);
+  assert.equal(inputs.sources.ledgerRows, null);
+  // null이면 원장이 멀쩡해도 다시 읽지 않는다(화면 수집이 이미 실패를 알렸다).
+  const failed = readOperationsFlowInputs(home, works.list(), {ledgerState: null}).sources;
+  assert.match(failed.error, /후속 근거 조회 실패/);
+  assert.equal(failed.ledgerState, null);
+});
+
 const damage = {
   '깨진 JSON': [system, '{"kind":"watch-cycle"'],
   '종류 없음': [system, '{"_ledgerOrder":9999}'],
@@ -209,9 +301,8 @@ for (const [name, [stream, payload]] of Object.entries(damage)) {
   test(`운영 흐름: 업무와 무관한 줄이라도 원장 손상은 예전처럼 거절한다 — ${name}`, () => {
     const {home, works} = flowFixture(), all = works.list();
     rawRow(home, stream, payload);
-    assert.throws(() => readLinkedLedgerRows(home, all, []), stream === legacy && payload === '{' ? SyntaxError
-      : error => error.message === corruptLedger && error.status === 503);
-    const now = plain(operationsFlowSummaries(home, all));
+    assert.throws(() => readLinkedLedgerRows(home, all, []), error => error.message === corruptLedger && error.status === 503);
+    const now = plain(narrowWay(home, all));
     assert.deepEqual(now, plain(oldWay(home, all)));
     assert.ok(now.every(([, value]) => value.followup.state === 'unknown'), '모름으로 보인다');
   });
@@ -322,6 +413,7 @@ const related = {
   '모르는 종류': [f => f.say({kind: 'brand-new'}), {}, o => assert.ok(o.sent)],
   '모르는 영역': [f => appendStream(f.home, 'brand-new/events.jsonl', {kind: 'watch-cycle'}), {}, o => assert.ok(o.sent)],
   '깨진 JSON': [damagedRow('{'), {}, o => assert.equal(o.sent, null)],
+  '깨진 JSON(답장)': [damagedRow('{'), reply, o => assert.equal(o.message, '원장 손상: 우편 연결 확인 불가')],
   '과거 원문의 종류 없는 줄(답장)': [f => rawRow(f.home, legacy, '{"role":"x"}'), reply, o => assert.equal(o.sent, null)],
   '저장 순번이 건너뛴 줄': [damagedRow('{"kind":"watch-cycle","_ledgerOrder":9999}'), {}, o => assert.equal(o.sent, null)],
   '1,001줄': [f => bulk(f.home, 1001), {}, o => assert.ok(o.sent)],
@@ -333,7 +425,7 @@ for (const [name, [gap, context, check]] of Object.entries(related)) {
     const now = sendWithGap(gap, {reuse: true, context}), before = sendWithGap(gap, {reuse: false, context});
     assert.deepEqual(now.outcome, before.outcome);
     check(now.outcome);
-    assert.ok(now.reads > 1, `다시 읽었다(${now.reads}회)`);
+    assert.equal(now.reads, 2, '처음과 다시 읽기, 두 번뿐이다');
   });
 }
 
@@ -344,6 +436,46 @@ test('최종 답장: 화면에 넣는 사이 질문이 취소되면 저장 직�
   assert.match(now.outcome.message, /취소된 우편/);
   assert.equal(now.outcome.delivery, 'sent');
   assert.equal(now.reads, 2);
+});
+
+// 전송 길 조회가 버리는 과거 줄(감시 6종, 접히는 중복 완료)에 붙은 손상. 결과 배열만 봐서는 보이지 않는다.
+const hiddenDamage = [...SEND_UNUSED_KINDS.map(kind => [kind, [{kind, broken: 'bad'}]]),
+  ['중복 완료의 둘째 줄', [{kind: 'done', role: 'x', taskId: 'old', result: 'ok'},
+    {kind: 'done', role: 'x', taskId: 'old', result: 'ok', broken: 'bad'}]]];
+for (const [name, rows] of hiddenDamage) {
+  test(`최종 답장·보관: 조회에서 빠지는 과거 줄의 손상도 거절한다 — ${name}`, () => {
+    const hurt = f => { for (const row of rows) appendStream(f.home, legacy, row); };
+    const now = sendWithGap(hurt, {reuse: true, context: reply}), before = sendWithGap(hurt, {reuse: false, context: reply});
+    assert.deepEqual(now.outcome, before.outcome);
+    assert.equal(now.outcome.sent, null, '창에 넣지 않았다');
+    assert.match(now.outcome.message, /과거 원장 손상/);
+    // 첫 읽기 전부터 손상돼 있던 경우와 읽은 뒤 붙은 경우.
+    for (const early of [true, false]) {
+      const f = sendFixture(), snapshot = createSendSnapshot(f.home);
+      if (early) hurt(f);
+      snapshot.entries;
+      if (!early) hurt(f);
+      assert.throws(() => new Mailbox(f.home, '받는이').send({by: '보낸이', message: '답', replyTo: f.question, replyFinal: true},
+        {snapshot}), /과거 원장 손상/);
+      assert.ok(!readLedgerState(f.home).ordered.some(e => e.replyFinal), '저장되지 않았다');
+    }
+  });
+}
+
+test('읽은 값 묶음: 새 줄이 없으면 업무 목록도 원장 배열도 훑지 않는다', () => {
+  const f = sendFixture(), snapshot = createSendSnapshot(f.home);
+  const refuse = () => { throw new Error('전체를 훑었다'); };
+  for (const list of [snapshot.entries, snapshot.works]) {
+    for (const method of ['map', 'some', 'filter', Symbol.iterator]) Object.defineProperty(list, method, {value: refuse});
+  }
+  assert.notEqual(snapshot.refresh(), null);
+  f.say({kind: 'watch-cycle', by: 'watch'});
+  assert.notEqual(snapshot.refresh(), null);
+  assert.equal(hasLegacyCorrupt(snapshot.entries), false);
+});
+test('과거 손상 표지: 표지가 없는 배열은 배열 자체를 본다', () => {
+  assert.equal(hasLegacyCorrupt([{kind: 'send'}]), false);
+  assert.equal(hasLegacyCorrupt([{kind: 'send', broken: 'x'}]), true);
 });
 
 test('보관: 준비값을 받아도 그 뒤 붙은 줄을 확인하고, 관련된 줄이면 다시 계산한다', () => {

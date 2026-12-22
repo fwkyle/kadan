@@ -48,11 +48,12 @@ export function createSendSnapshot(home,{readEntries=()=>readSendLedgerNarrow(ho
     else cards.version=delta.now;
    }
    if(works){
-    const keys=changed('works',works.version),known=new Set(works.value.map(work=>work.key));
-    if([...keys].some(key=>!known.has(key)))delete pieces.works;
+    const keys=changed('works',works.version),known=keys.size?new Set(works.value.map(work=>work.key)):null;
+    if(!known)works.version=delta.now;
+    else if([...keys].some(key=>!known.has(key)))delete pieces.works;
     else{
      const latest=key=>{const {history,...work}=new WorkStore(home).get(key);return work;};
-     pieces.works={version:delta.now,value:keys.size?works.value.map(w=>keys.has(w.key)?latest(w.key):w):works.value};
+     pieces.works={version:delta.now,value:works.value.map(w=>keys.has(w.key)?latest(w.key):w)};
     }
    }
    // 이번 용도에만 무관하다고 본 줄(ignore)이 있으면 원장 시점은 올리지 않는다. 다음 확인이 그 줄을 다시 본다.
