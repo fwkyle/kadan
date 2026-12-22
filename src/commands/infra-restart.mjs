@@ -1,6 +1,7 @@
 // `kadan restart watch|대시보드`의 실제 연결(본체는 ../infra-restart.mjs). 시작은 `kadan up`·되살리기와 같은 함수를 쓴다.
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { floor } from "../floor.mjs";
 import { setCleanInfraDashboard } from "../floor-tmux.mjs";
 import { appendLedger, ledgerHome } from "../ledger.mjs";
@@ -14,8 +15,8 @@ import { readWatchProcesses } from "../watch-overview.mjs";
 import { watchProcessName } from "../watch-system.mjs";
 import { buildStopLedgerEntry } from "../cli-start-support.mjs";
 
-const CLI = new URL("../cli.mjs", import.meta.url).pathname;
-const CODE_ROOT = new URL("../..", import.meta.url).pathname;
+const CLI = fileURLToPath(new URL("../cli.mjs", import.meta.url));
+const CODE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
 // 새 프로세스가 launchd 되살리기와 같은 바탕에서 뜨게 한다: 부른 역할의 신원·창·tmux 표시·작업 폴더를 넘기지 않는다.
 // 되살리기(`kadan up --hidden --auto`)가 쓰는 값(KADAN_WINDOW=none, KADAN_WINDOW_FORCE=1, plist의 WorkingDirectory)을 그대로 쓴다.
