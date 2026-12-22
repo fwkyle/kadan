@@ -54,6 +54,8 @@ export function bundleOf(report) {
 
 // 감시AI 기록 종류(모두 종류 색인에 있다). 손잡이는 이 종류만 호출 동안 읽는다.
 const AI_KINDS = ['watch-ai-request', 'watch-ai-report', 'watch-ai-retired', 'watch-ai-call', 'watch-ai-delivery'];
+// 보류 재확인이 직접 읽는 종류. 살아 있는 보고는 latestWatchReports가 따로 읽는다.
+const HELD_KINDS = ['watch-ai-request', 'watch-ai-report', 'watch-ai-delivery'];
 // 그 카드를 가리키는 사건과 확정 인계만 추린 목록. 평범한 배열은 그대로다.
 // 이 데이터가 10배면? 손잡이는 그 카드의 사건 수와 인계 건수만큼만 읽는다.
 const cardEntries = (entries, addresses) => {
@@ -246,12 +248,15 @@ export class WatchReports {
     return {...next,skipped:[...(next.skipped??[]),`${recipient}(선택 창)`]};
   }
   // deliver와 같은 길을 붙여넣기 없이 따라가 막힌 수신자와 사유를 돌려준다. 보낼 수 있으면 null.
-  heldNow(request,report,parents) {
+  // seen: 한 순회 안에서 다시 쓰는 세션 목록과 수신자별 확인 결과. 실제로 보낸 뒤에는 부르는 쪽이 비운다.
+  heldNow(request,report,parents,seen) {
     if (!this.alertHold) return null;
-    const live=this.liveSessions();
+    seen.live??=this.liveSessions();
+    const live=new Set(seen.live);
     let {recipient}=this.firstRoute(request,report,live,parents);
     for (let hop=0;recipient&&recipient!=='@user';hop++) {
-      const held=this.alertHold(recipient);
+      if (!seen.holds.has(recipient)) seen.holds.set(recipient,this.alertHold(recipient));
+      const held=seen.holds.get(recipient);
       if (!held) return null;
       const next=held.code==='KADAN_CHOICE_DIALOG'&&hop<8?this.routePastDialog(request,recipient,live,parents):null;
       if (!next) return {recipient,code:held.code};
@@ -279,6 +284,7 @@ export class WatchReports {
         }
         delivery=error.delivery??'unknown';
         held=isNotificationHold(error);
+        if (held) this.heldRetries.set(requestId,{recipient,code:error.code??null,count:0});
         // Wingman 전달이 확실히 실패하면 원래 수신자(사용자)에게 올린다.
         const upper=route.basis===WINGMAN_BASIS?'@user':failureEscalation(recipient,routes,live,request.superRole,parents);
         if (!held&&delivery==='not-sent'&&upper&&upper!==recipient&&recipient!=='@user') {
@@ -304,7 +310,7 @@ export class WatchReports {
   }
   // 보류된 보고를 지금 보낼 자격이 있는지(읽기만). 이미 보류가 아니면 null.
   heldState(pending,parents,suppressedSupervisorSessions) {
-    const fresh=this.entries(),ai=watchEntries(fresh,AI_KINDS);
+    const fresh=this.entries(),ai=watchEntries(fresh,HELD_KINDS);
     if(!ai.findLast(e=>e.kind==='watch-ai-delivery'&&e.requestId===pending.requestId)?.held)return null;
     const request=this.fullRequest(ai.find(e=>e.kind==='watch-ai-request'&&e.requestId===pending.requestId));
     const report=ai.find(e=>e.kind==='watch-ai-report'&&e.requestId===pending.requestId);
@@ -325,11 +331,11 @@ export class WatchReports {
   }
   // 같은 사람·같은 사유로 또 밀리는 재시도면 원장에 쓰지 않고 횟수만 센다(순회마다 3줄씩 쌓이던 것).
   // 원장에는 사유가 없어, 처음 본 사유(재시작 직후 포함)는 받는 사람만 대조하고 받아들인다.
-  stillHeld(pending,parents,suppressedSupervisorSessions) {
+  stillHeld(pending,parents,suppressedSupervisorSessions,seen) {
     if(!this.alertHold)return false;
     const state=this.heldState(pending,parents,suppressedSupervisorSessions);
     if(!state?.valid)return false;
-    const held=this.heldNow(state.request,state.report,parents);
+    const held=this.heldNow(state.request,state.report,parents,seen);
     if(!held)return false;
     const known=this.heldRetries.get(pending.requestId)??{recipient:pending.recipient,code:held.code,count:0};
     if(known.recipient!==held.recipient||known.code!==held.code)return false;
@@ -340,9 +346,10 @@ export class WatchReports {
     // 손잡이면 요청별 마지막 전달 기록을 접어 둔 표를 읽는다(보류가 아닌 요청은 빈 칸). 원장이 10배여도 주기마다 훑지 않는다.
     const folded=watchLedgerFold(entries,'deliveries');
     const deliveries=folded??new Map(watchEntries(entries,['watch-ai-delivery']).filter(e=>e.kind==='watch-ai-delivery').map(e=>[e.requestId,e]));
+    let seen={live:null,holds:new Map()};
     for(const pending of deliveries.values()) {
       if(!pending?.held)continue;
-      if(this.stillHeld(pending,parents,suppressedSupervisorSessions))continue;
+      if(this.stillHeld(pending,parents,suppressedSupervisorSessions,seen))continue;
       this.heldRetries.delete(pending.requestId);
       let request,report;
       this.locked(()=>{
@@ -367,6 +374,7 @@ export class WatchReports {
       if(request){
         const message=fs.readFileSync(path.join(request.evidencePath,'notification.txt'),'utf8');
         this.deliver(request,report,message,parents);
+        seen={live:null,holds:new Map()};
       }
     }
     for(const id of this.heldRetries.keys()) if(!deliveries.get(id)?.held)this.heldRetries.delete(id);

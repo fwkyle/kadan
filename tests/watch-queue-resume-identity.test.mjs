@@ -1,9 +1,15 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {QueueResume, QUEUE_BANNER} from '../src/watch-queue-resume.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {taskConnectionError, taskIdentity} from '../src/task-identity.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 
 // 두 저장소의 카드가 같은 짧은 ID를 쓸 때 큐 재개가 그 실행의 카드를 정확히 찾는가(5번).
 const banner = `이전 출력\n\n  ${QUEUE_BANNER}\n\n› \n`;
@@ -77,3 +83,65 @@ test('전송 직전 재확인: 같은 짧은 ID의 다른 저장소 카드가 �
   const run = await watch({readCards: () => (++reads === 1 ? [mine] : [mine, other])});
   assert.deepEqual(run.enters, [['worker', 1]]);
 });
+
+// Enter를 보낸 뒤에도 배너가 그대로인 순회를 여러 번 돌린다. cardsAt(순회, 화면을 읽은 횟수)이 그때의 카드 목록이다.
+// sqlite면 운영과 같은 수집 손잡이(증분 조회·접힌 큐 이력)로, 아니면 배열로 읽는다. old: 이미 원장에 있던 큐 재개 기록.
+async function persistent({sqlite, cardsAt, cycles = 3, old = []}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-queue-key-'));
+  createDatabase(home);writeStorageMarker(home, 'sqlite');
+  const t = '1970-01-01T00:00:00.000Z', controller = new AbortController();
+  let cycle = 0, screens = 0, enters = 0;
+  const readCards = () => cardsAt(cycle, screens), readWorks = () => [];
+  appendLedger({kind: 'start', role: 'worker', session: 'kadan-worker', panePid: 1, t}, home);
+  appendLedger({kind: 'send', role: 'worker', by: 'boss', mailId: 'm', taskId: 'task', executionKey: 'repo-b/task',
+    t}, home);
+  for (const row of old) appendLedger(row, home);
+  const reader = createWatchMailReader(home, null, {readCards, readWorks});
+  const alerts = [];
+  await runWatch({
+    floor: {list: () => [{session: 'kadan-worker', pid: 1, alive: true}], read: () => { screens++;return banner; }},
+    readEntries: sqlite ? reader.readEntries : () => readLedger(home),
+    ...(sqlite ? {projectEntries: reader.project} : {}),
+    readCards, readWorks, record: e => { if (e.kind === 'alert') alerts.push(e);appendLedger(e, home); },
+    sendQueueEnter: () => { enters++;return {}; }, sendAlert: () => {}, intervalMs: 1000, stallN: 100,
+    routes: new Map(), superRole: null, now: () => cycle * 1000, spawn: () => ({status: 0, stdout: ''}), print: () => {},
+    signal: controller.signal, sleep: async ms => { if (ms === 1000 && ++cycle >= cycles) controller.abort(); },
+  });
+  return {enters, rows: readLedger(home).filter(e => e.kind === 'queue-resume'), alerts};
+}
+const mine = card('repo-b', 'running'), other = card('repo-a', 'waiting', 'other');
+
+for (const sqlite of [true, false]) {
+  const how = sqlite ? '수집 손잡이' : '배열';
+  test(`${how}: 배너가 남은 채 같은 짧은 ID의 다른 저장소 카드가 생기거나 없어져도 Enter는 한 번이다`, async () => {
+    const both = [mine, other];
+    for (const cardsAt of [() => [mine], () => both, c => (c ? both : [mine]), c => (c ? [mine] : both)]) {
+      const run = await persistent({sqlite, cardsAt});
+      assert.equal(run.enters, 1);
+      assert.equal(new Set(run.rows.map(e => e.key)).size, 1, '이력 열쇠가 바뀌지 않는다');
+    }
+  });
+
+  test(`${how}: 옛 판이 짧은 ID 열쇠로 남긴 Enter 이력도 이어 받아 다시 보내지 않는다`, async () => {
+    const before = await persistent({sqlite, cardsAt: () => [mine], cycles: 1});
+    const old = before.rows.map(row => ({...row, key: row.key.replace('repo-b/task', 'task'),
+      ...(row.taskId ? {taskId: 'task'} : {})}));
+    assert.ok(old.some(e => e.action === 'sent' && e.key.endsWith(':task')));
+    assert.equal((await persistent({sqlite, cardsAt: () => [mine], old})).enters, 0);
+  });
+
+  test(`${how}: 전송 직전에 카드가 실행 중이 아니게 바뀌었으면 Enter를 보내지 않는다`, async () => {
+    const at = '1970-01-01T00:00:00.000Z', by = {by: 'worker', activityRole: 'worker', activityAt: at, at};
+    const changes = {
+      '모름': {...mine, activity: 'unknown', ...by},
+      '결과를 등록하고 확인 대기': {...mine, activity: 'waiting', ...by, result: {by: 'worker', at}},
+      '결과 없는 대기': {...mine, activity: 'waiting', ...by},
+    };
+    for (const [name, changed] of Object.entries(changes)) {
+      // 순회가 화면을 읽은 뒤(전송 직전 재확인 때) 카드가 바뀐 것으로 보인다.
+      const run = await persistent({sqlite, cardsAt: (cycle, screens) => [screens ? changed : mine]});
+      assert.equal(run.enters, 0, name);
+      assert.equal(run.rows.some(e => e.action === 'attempt'), false, name);
+    }
+  });
+}

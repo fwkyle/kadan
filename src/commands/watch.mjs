@@ -173,8 +173,21 @@ export function watchAlertHold(role,options={}) {
       return error;
     }
     const held=watchMailHold(role,options);
-    return held&&isNotificationHold({...held,delivery:'not-sent'}) ? held : null;
+    if (held) return isNotificationHold({...held,delivery:'not-sent'}) ? held : null;
+    if (!tracker?.forced(role)) return null;
+    // 강제 차례는 위 확인이 건너뛴다. 강제로도 못 푸는 사유면 보내 봐야 또 밀리므로 강제 없이 한 번 더 본다.
+    const humanIdleMs=humanIdleMsFor((options.readStart??lastStartFor)(session));
+    const stuck=selectedFloor.notificationHold?.(session,{humanIdleMs});
+    if (!stuck||forceFrees(selectedFloor,stuck)||!isNotificationHold({...stuck,delivery:'not-sent'})) return null;
+    tracker.heldIfGuard(role,{...stuck,delivery:'not-sent'});
+    return stuck;
   } catch { return null; }
+}
+// 강제 차례에 실제 전송이 풀고 넣을 수 있는 사유인가: 사람 입력, tmux 복사 모드(해제), herdr의 일하는 중(그대로 받는다).
+function forceFrees(selectedFloor,{code,message}) {
+  if (['KADAN_HUMAN_ACTIVE','KADAN_HUMAN_ACTIVITY_UNKNOWN'].includes(code)) return true;
+  if (code==='KADAN_PANE_IN_MODE') return selectedFloor.name==='tmux';
+  return code==='KADAN_HERDR_NOT_READY'&&/: working$/u.test(message??'');
 }
 
 // 자동 계속 멈춤 1회 재개(src/watch-auto-continue-resume.mjs)의 전송 묶음. 깨움(claude-nudge.mjs)과 같이 tmux 바닥에서만 준다.

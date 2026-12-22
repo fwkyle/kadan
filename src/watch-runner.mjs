@@ -622,6 +622,8 @@ export async function runWatch({
           // 실행 키로 대조한다: 그 사이 같은 짧은 ID의 카드가 생기면 같은 실행도 taskId 표기가 정식 키로 바뀐다.
           const executionOf=e=>e.executionKey??e.taskId;
           if(currentTasks.length!==1||executionOf(currentTasks[0])!==executionOf(task))return false;
+          // 모름·결과 확인 대기로 바뀐 카드도 감시 범위에는 남으므로 실행 중인지 따로 본다.
+          if(taskIdentity(currentCards).resolve(task.taskId,task.executionKey).card?.activity!=='running')return false;
           const current=collectRoles(floor,currentEntries,new Set([session])).observations.get(session);
           return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
             queuedInputBanner(current.screen)?.fingerprint===fingerprint;

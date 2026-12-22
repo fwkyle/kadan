@@ -8,6 +8,10 @@ import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {WatchReports} from '../src/watch-report.mjs';
 import {createWatchSenders} from '../src/commands/watch.mjs';
+import {makeHerdrFloor} from '../src/floor-herdr.mjs';
+import {notificationHold, sendTmux} from '../src/floor-tmux.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {createWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 import {NotifyHoldTracker, NOTIFY_FORCE_AT, NOTIFY_WARN_AT} from '../src/watch-notify-hold.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
 import * as Q from './fixtures/question-dialog-screens.mjs';
@@ -15,24 +19,32 @@ import * as Q from './fixtures/question-dialog-screens.mjs';
 // 보류된 감시AI 보고를 순회마다 다시 시도하면서 같은 사유로 또 밀릴 때 원장에 3줄씩 쌓이던 문제(4번)의 재현 시험.
 // 보내기 묶음은 운영과 같은 createWatchSenders이고, 창 붙여넣기만 가짜다.
 // 작업자 w의 감독 b를 점검한 보고가 상위 boss에게 밀려 있다.
-const parents = new Map([['w', 'b'], ['b', 'boss'], ['boss', 'top'], ['top', '@user']]);
-const ROLES = ['w', 'b', 'boss', 'top'];
+const parents = new Map([['w', 'b'], ['b', 'boss'], ['boss', 'top'], ['top', '@user'],
+  ['w2', 'b2'], ['b2', 'boss']]);
+const ROLES = ['w', 'b', 'boss', 'top', 'w2', 'b2'];
 const DONE = '⏺ 끝\n\n❯ \n';
 
-function fixture() {
+function fixture({makeFloor = null} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-held-quiet-'));
   createDatabase(home);writeStorageMarker(home, 'sqlite');
   ROLES.forEach((role, i) => appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1}, home));
   appendLedger({kind: 'send', role: 'w', by: 'b', taskId: 'c', executionKey: 'r/c'}, home);
   const card = {id: 'c', key: 'r/c', role: 'w', status: 'assigned', workType: 'execution'};
-  const f = {home, card, hold: 'KADAN_HUMAN_ACTIVE', dialogs: [], pasted: [],
+  const cards = [card];
+  const f = {home, card, cards, hold: 'KADAN_HUMAN_ACTIVE', dialogs: [], pasted: [], lists: 0, probes: [],
     tracker: new NotifyHoldTracker(), rows: () => readLedger(home)};
   const floor = {
-    list: () => ROLES.map((role, i) => ({session: `kadan-${role}`, pid: i + 1, alive: true})),
+    list: () => (f.lists++, ROLES).map((role, i) => ({session: `kadan-${role}`, pid: i + 1, alive: true})),
     read: session => (f.dialogs.includes(session.slice(6)) ? S.accountDialog() : DONE), alive: () => true,
     notificationHold: (session, guard) => (f.hold && !guard.force ? {code: f.hold, message: '미룸'} : null),
   };
-  const paste = ({role, message, notificationGuard}) => {
+  const real = makeFloor?.(f);
+  if (real) Object.assign(floor, {name: real.name, notificationHold: real.notificationHold});
+  const paste = real ? ({session, role, message, notificationGuard}) => {
+    const receipt = real.send(session, message, {notificationGuard});
+    f.pasted.push({role, message});
+    return receipt;
+  } : ({role, message, notificationGuard}) => {
     if (f.hold && !notificationGuard?.force) throw Object.assign(new Error('미룸'), {code: f.hold, delivery: 'not-sent'});
     if (f.fail) throw f.fail;
     f.pasted.push({role, message});
@@ -41,12 +53,13 @@ function fixture() {
   f.start = () => {
     const senders = createWatchSenders(f.rows, {selectedFloor: floor, tracker: f.tracker, send: paste,
       readTrust: () => f.trustScreen ?? DONE});
-    f.reports = new WatchReports({home, floor, readCards: () => [card], readWorks: () => [],
-      send: senders.sendAlert, alertHold: senders.alertHold});
+    f.reports = new WatchReports({home, floor, readCards: () => cards, readWorks: () => [],
+      send: senders.sendAlert,
+      alertHold: role => { f.probes.push(role);return senders.alertHold(role); }});
   };
   f.start();
-  f.submit = (verdict, reason) => f.reports.submit(f.reports.request({source: 'supervisor-health', role: 'b', parents}).requestId,
-    verdict, reason);
+  f.submit = (verdict, reason, role = 'b') =>
+    f.reports.submit(f.reports.request({source: 'supervisor-health', role, parents}).requestId, verdict, reason);
   // 감시 순회 한 번: 재시도하고 이번 순회에 원장에 늘어난 줄을 돌려준다.
   f.cycle = options => {
     const before = f.rows().length;
@@ -156,3 +169,132 @@ for (const [code, screen] of [['KADAN_TRUST_PROMPT', S.TRUST_PROMPT], ['KADAN_QU
     assert.deepEqual(f.pasted.map(p => p.role), ['boss']);
   });
 }
+
+test('사유가 바뀔 때마다 한 번씩 기록한다: 사람 입력 → 복사 모드 → 사람 입력', () => {
+  const f = fixture();
+  f.submit('정체', '보류될 보고');
+  const added = ['KADAN_HUMAN_ACTIVE', 'KADAN_PANE_IN_MODE', 'KADAN_HUMAN_ACTIVE', 'KADAN_HUMAN_ACTIVE'].map(code => {
+    f.hold = code;
+    return f.cycle().length;
+  });
+  assert.deepEqual(added, [0, 3, 3, 0]);
+});
+
+// 실제 tmux 바닥의 확인·전송 함수에 가짜 tmux 응답만 준다. mode: pane_in_mode 응답, typed: 마지막 사람 입력이 몇 초 전인가.
+const tmuxFloor = f => {
+  const run = args => {
+    if (args[0] === 'capture-pane') return DONE;
+    if (args.includes('cancel')) { f.mode = '0';return ''; }
+    if (args.at(-1) === '#{pane_in_mode}') return f.mode;
+    if (args.at(-1) === '#{pane_pid}|#{pane_dead}') return '3|0';
+    if (args[0] === 'list-clients') return `1 ${Math.floor(Date.now() / 1000) - f.typed}`;
+    return '';
+  };
+  Object.assign(f, {mode: '0', typed: 3600});
+  return {name: 'tmux', notificationHold: (session, guard) => notificationHold(session, guard, {run}),
+    send: (session, text, {notificationGuard}) =>
+      sendTmux(session, text, {run, spawn: () => ({}), expectedPid: 3, notificationGuard})};
+};
+// 실제 herdr 바닥에 가짜 RPC 응답만 준다. status: AI 상태, scroll: 기록 보기 위치.
+const herdrFloor = f => {
+  const env = {KADAN_HOME: f.home, KADAN_HERDR_SOCKET: path.join(f.home, 'fake.sock')};
+  const start = {kind: 'start', role: 'boss', session: 'kadan-boss', panePid: 3, harness: 'codex', model: 'm',
+    floor: 'herdr', herdrSocket: env.KADAN_HERDR_SOCKET, herdrTerminalId: 'term', herdrWorkspaceId: 'ws'};
+  Object.assign(f, {status: 'idle', scroll: 0});
+  const answers = {
+    'session.snapshot': () => ({snapshot: {panes: [{pane_id: 'p', workspace_id: 'ws', terminal_id: 'term',
+      scroll: {offset_from_bottom: f.scroll}}]}}),
+    'pane.process_info': () => ({process_info: {shell_pid: 3,
+      foreground_processes: [{pid: 3, argv: ['codex', '--model', 'm']}]}}),
+    'agent.get': () => ({agent: {agent_status: f.status, terminal_id: 'term'}}),
+    'pane.read': () => ({read: {text: '› Ask Codex', revision: 2, truncated: false}}),
+    'agent.prompt': () => ({}),
+  };
+  return makeHerdrFloor({env, rpc: (_, method) => answers[method](), entries: () => [start], argsForPid: () => ''});
+};
+
+const stuck = {
+  'tmux 복사 모드 조회 실패': [tmuxFloor, {mode: ''}, 'KADAN_PANE_MODE_UNKNOWN'],
+  'herdr 기록 보기 중': [herdrFloor, {scroll: 4}, 'KADAN_HERDR_SCROLLED'],
+  'herdr 승인 대기': [herdrFloor, {status: 'blocked'}, 'KADAN_HERDR_NOT_READY'],
+};
+for (const [name, [makeFloor, state, code]] of Object.entries(stuck)) {
+  test(`강제 차례에도 풀 수 없는 사유는 6번째부터도 원장에 쌓이지 않고 알림밀림을 유지한다: ${name}`, () => {
+    const f = fixture({makeFloor});
+    Object.assign(f, state);
+    const report = f.submit('정체', '보류될 보고');
+    assert.equal(f.delivery(report).held, true);
+    for (let n = 1; n <= NOTIFY_FORCE_AT + 3; n++) {
+      assert.deepEqual(f.cycle(), [], `순회 ${n}`);
+      assert.deepEqual([f.tracker.streaks.get('boss').code, f.tracker.streaks.get('boss').count], [code, n]);
+    }
+    assert.equal(f.tracker.alerts().length, 1);
+    Object.assign(f, {mode: '0', scroll: 0, status: 'idle'});
+    f.cycle();
+    assert.equal(f.delivery(report).delivery, 'sent', '풀리면 전달한다');
+  });
+}
+
+const freed = {
+  'tmux 사람 입력': [tmuxFloor, {typed: 1}],
+  'tmux 복사 모드': [tmuxFloor, {mode: '1'}],
+  'herdr 화면 안정 확인 중': [herdrFloor, {}],
+  'herdr 일하는 중': [herdrFloor, {status: 'working'}],
+};
+for (const [name, [makeFloor, state]] of Object.entries(freed)) {
+  test(`강제로 넣을 수 있는 사유는 지금처럼 5번 밀린 다음 순회에 전달한다: ${name}`, () => {
+    const f = fixture({makeFloor});
+    Object.assign(f, state);
+    const report = f.submit('정체', '보류될 보고');
+    for (let n = 1; n <= NOTIFY_FORCE_AT; n++) assert.deepEqual(f.cycle(), [], `순회 ${n}`);
+    f.cycle();
+    assert.deepEqual(f.pasted.map(p => p.role), ['boss']);
+    assert.equal(f.delivery(report).delivery, 'sent');
+  });
+}
+
+// 같은 수신자(boss)에게 밀린 보고 두 건: 감독 b와 b2를 점검한 보고.
+function twoHeld() {
+  const f = fixture();
+  f.cards.push({id: 'c2', key: 'r/c2', role: 'w2', status: 'assigned', workType: 'execution'});
+  appendLedger({kind: 'send', role: 'w2', by: 'b2', taskId: 'c2', executionKey: 'r/c2'}, f.home);
+  const reports = [f.submit('정체', '첫 보고'), f.submit('정체', '둘째 보고', 'b2')];
+  assert.deepEqual(reports.map(r => [f.delivery(r).held, f.delivery(r).recipient]), [[true, 'boss'], [true, 'boss']]);
+  return {f, results: () => reports.map(r => f.delivery(r).delivery)};
+}
+
+test('같은 사람에게 밀린 보고가 여럿이어도 한 순회에 세션 목록과 창 확인은 한 번씩만 한다', () => {
+  const {f} = twoHeld();
+  f.lists = 0;f.probes = [];
+  const before = f.rows().length;
+  f.reports.retryHeld(f.rows(), parents);
+  assert.equal(f.rows().length, before);
+  assert.deepEqual([f.lists, f.probes], [1, ['boss']]);
+  assert.deepEqual([...f.reports.heldRetries.values()].map(r => r.count), [1, 1]);
+});
+
+test('앞 보고를 실제로 보낸 뒤에는 옛 확인 결과를 쓰지 않고 창을 다시 본다', () => {
+  const free = twoHeld();
+  free.f.hold = null;
+  assert.equal(free.f.cycle().length, 6);
+  assert.deepEqual(free.results(), ['sent', 'sent']);
+  // 첫 보고를 보내는 사이 사람이 치기 시작하면, 둘째는 새로 확인해 원장에 쓰지 않고 밀린 채 남는다.
+  const {f, results} = twoHeld();
+  const send = f.reports.send;
+  f.hold = null;
+  f.reports.send = (...args) => { send(...args);f.hold = 'KADAN_HUMAN_ACTIVE'; };
+  assert.equal(f.cycle().length, 3);
+  assert.deepEqual(results(), ['sent', 'not-sent']);
+});
+
+test('보류 재확인은 쓰지 않는 감시AI 기록 종류(호출·퇴역)를 읽지 않는다', () => {
+  const f = fixture(), report = f.submit('정체', '보류될 보고');
+  const reader = createWatchMailReader(f.home, null, {readCards: () => [f.card], readWorks: () => []});
+  const real = reader.readEntries(), kinds = [];
+  const handle = createWatchLedgerHandle({...real, states: {get: name => real.fold(name)},
+    query: {...real, scan: list => { kinds.push(...(list ?? []));return real.scan(list); }}});
+  f.reports.readEntries = () => handle;
+  assert.equal(f.reports.heldState({requestId: report.requestId}, parents, null).report.requestId, report.requestId);
+  assert.ok(kinds.includes('watch-ai-delivery'), '읽는 종류를 실제로 셌다');
+  assert.deepEqual(kinds.filter(kind => ['watch-ai-call', 'watch-ai-retired'].includes(kind)), []);
+});

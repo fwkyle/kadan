@@ -45,7 +45,13 @@ export class QueueResume {
     for (const [session, seen] of observations) {
       const banner = queuedInputBanner(seen.screen);
       const assigned = tasks.filter(t => t.role === seen.role);
-      const key = `${session}:${seen.startedAt}:${seen.pid}:${assigned.map(t => t.taskId).join(',') || '-'}`;
+      // 열쇠는 실행 키로 만든다. taskId는 표시용이라 다른 저장소에 같은 짧은 ID가 생기면 표기가 바뀌고, 그러면 보낸 이력을 놓친다.
+      const keyOf = name => `${session}:${seen.startedAt}:${seen.pid}:${assigned.map(name).join(',') || '-'}`;
+      const known = k => Boolean(queues ? queues.get(k)
+        : entries.some(e => e.kind === 'queue-resume' && e.key === k));
+      const exact = keyOf(t => t.executionKey ?? t.taskId), legacy = keyOf(t => t.taskId);
+      // 옛 판이 taskId로 남긴 이력만 있으면 그 열쇠를 이어 쓴다(감시기를 바꾼 직후 같은 배너에 Enter를 또 보내지 않게).
+      const key = exact !== legacy && !known(exact) && known(legacy) ? legacy : exact;
       const history = queues ? null : entries.filter(e => e.kind === 'queue-resume' && e.key === key);
       const last = queues ? queues.get(key)?.last : history.at(-1);
       const emit = (action, more = {}) => this.record({kind:'queue-resume', by:'watch', key, role:seen.role, session, pid:seen.pid, at:now, action, ...more});
@@ -92,17 +98,19 @@ export class QueueResume {
         alertOnce('전송 직전 카드·세션·화면이 바뀜');
         continue;
       }
-      emit('attempt', {taskId:assigned[0].taskId, fingerprint:banner.fingerprint});
+      // 짧은 ID로 남기면 다른 저장소에 같은 ID가 생겼을 때 주소 해석이 이 줄을 모호하다고 빼, 보낸 이력이 사라진다.
+      const taskId = assigned[0].executionKey ?? assigned[0].taskId;
+      emit('attempt', {taskId, fingerprint:banner.fingerprint});
       let receipt;
       try { receipt = this.sendEnter(seen.role, seen.pid) || {}; }
       catch (error) {
         const reason = error.code === 'KADAN_PANE_IN_MODE' ? 'copy mode(기록보기) 중'
           : error.code === 'KADAN_PANE_MODE_UNKNOWN' ? 'pane 모드 조회 실패' : 'Enter 전달 실패';
-        emit('delivery-failed', {taskId:assigned[0].taskId, fingerprint:banner.fingerprint, reason});
+        emit('delivery-failed', {taskId, fingerprint:banner.fingerprint, reason});
         alertOnce(`${reason} — 재시도하지 않음`);
         continue;
       }
-      emit('sent', {taskId:assigned[0].taskId, fingerprint:banner.fingerprint,
+      emit('sent', {taskId, fingerprint:banner.fingerprint,
         keyDelivery:receipt.keyDelivery ?? 'sent', inputAcceptance:receipt.inputAcceptance ?? 'unconfirmed'});
       handled.add(session);
       // Enter 뒤 짧고 제한된 확인: 배너 소거·진행 전환만 기록하고 작업 성공으로 확대하지 않는다.
@@ -116,7 +124,7 @@ export class QueueResume {
         if (!next) { transition = progressMark.test(screen) ? 'progress' : 'cleared'; }
         else if (next.fingerprint !== banner.fingerprint) transition = 'banner-held';
       }
-      emit('transition', {taskId:assigned[0].taskId, fingerprint:banner.fingerprint, transition});
+      emit('transition', {taskId, fingerprint:banner.fingerprint, transition});
       if (transition === 'none' || transition === 'banner-held') alertOnce('Enter 전달 뒤 진행 전환을 확인하지 못함 — 자동 재시도하지 않음');
     }
     return handled;
