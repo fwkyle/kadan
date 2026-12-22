@@ -551,8 +551,11 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
   };
   try{if(home&&typeof loader==='function')storageSnapshot(home,collect);else collect();}catch{}
  };
-  const server=http.createServer(async (request, response) => {
-    const url = new URL(request.url || "/", "http://127.0.0.1");
+  const handleRequest=async (request, response) => {
+    let url;
+    // `//`처럼 주소로 읽을 수 없는 요청. 접근 판정 전이라 고정 문구만 돌려준다.
+    try { url = new URL(request.url || "/", "http://127.0.0.1"); }
+    catch { response.writeHead(400,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}); response.end('잘못된 요청 주소'); return; }
     // 요청 판정 한 곳: 로컬 / 원격(허용 호스트 + 유효한 Access 토큰) / 거부. 원격은 조회만 한다.
     if (centerHandler) {
       const verdict=await judgeRequest(request,remoteGate);
@@ -765,6 +768,16 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
         {'content-type':'text/plain; charset=utf-8','cache-control':'no-store'});
       response.end('저장소 확인 불가: ' + error.message);
     }
+  };
+  // 요청 하나의 예기치 않은 예외가 미처리 거절로 서버 전체를 끝내지 않게 한다. 원인은 서버 기록에만 남긴다.
+  const server=http.createServer((request,response)=>{
+    handleRequest(request,response).catch(error=>{
+      console.error('대시보드 요청 처리 실패:',error);
+      if(response.writableEnded)return;
+      if(response.headersSent){response.destroy();return;}
+      response.writeHead(500,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'});
+      response.end('요청을 처리하지 못했습니다');
+    });
   });
   // 요청을 다 보내고 쓰기 쪽만 닫은 클라이언트도 응답을 받는다(기본값은 상대가 닫으면 이쪽도 닫는다).
   server.httpAllowHalfOpen=true;
