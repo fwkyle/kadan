@@ -227,14 +227,23 @@ test('독립 재생 중 원본 읽기가 실패해도 임시 DB와 두 snapshot 
     return close.call(this);
   };
   try {
-    const access = {...s.reader.sweepAccess, states: {...s.reader.sweepAccess.states, open() {
+    const broken = {...s.reader.sweepAccess, states: {...s.reader.sweepAccess.states, open() {
       snapshot = original();
       return {...snapshot, source: {prepare() { throw new Error('fixture-source-read'); }}};
     }}};
+    // 접힌 상태 다시 접기도 같은 원본 snapshot을 먼저 읽는다. 그 단계를 건너뛰어 독립 재생(임시 DB)에서 실패하게 한다.
+    const access = {...broken, foldDiffs: async () => []};
     const result = await createLedgerArraySweep({access, chunkRows: 2}).full();
     assert.equal(result.status, 'error');
     assert.match(result.error, /fixture-source-read/u);
     assert.equal(closed.length, 3); // 임시 :memory: DB, 원본 snapshot, 현재 상태 snapshot
+    assert.ok(closed.includes(snapshot.db) && closed.includes(snapshot.source));
+    // 접힌 상태를 SQLite에서 다시 접다가 원본 읽기가 실패해도(임시 DB를 열기 전) 두 snapshot 연결을 닫는다.
+    closed.length = 0;snapshot = null;
+    const folded = await createLedgerArraySweep({access: broken, chunkRows: 2}).full();
+    assert.equal(folded.status, 'error');
+    assert.match(folded.error, /fixture-source-read/u);
+    assert.equal(closed.length, 2);
     assert.ok(closed.includes(snapshot.db) && closed.includes(snapshot.source));
   } finally { DatabaseSync.prototype.close = close; }
 });

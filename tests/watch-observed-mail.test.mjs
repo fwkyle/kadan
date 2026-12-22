@@ -10,6 +10,7 @@ import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {recentLetters, waitingLetters} from '../src/mailbox-queries.mjs';
 import {mailboxLetters} from '../src/mailbox-state.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 
 const at = '2026-01-01T00:00:00Z';
 const first = 'fixture-observed-a', second = 'fixture-observed-b', lead = 'fixture-observed-lead';
@@ -47,7 +48,7 @@ test('새 역할·준비 대상 교체·나중에 붙은 우편도 같은 수집
     by:lead, mailId:`old-${i}`, expectReply:true, t:at}, home);
   let roles = [];
   const reader = createWatchMailReader(home, null, {readRoles:() => roles});
-  const expected = (entries, role) => mailboxLetters([...entries]).filter(letter =>
+  const expected = (entries, role) => mailboxLetters(listOf(entries)).filter(letter =>
     letter.currentRecipient === role || letter.currentSender === role).slice(-12);
   const cold = reader.readEntries(), original = recentLetters(cold, first);
   assert.deepEqual(original, expected(cold, first));

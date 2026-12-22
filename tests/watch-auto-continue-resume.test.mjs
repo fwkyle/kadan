@@ -15,6 +15,7 @@ import {createWatchSenders} from '../src/commands/watch.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 import {renderLedgerTable, eventLabel} from '../src/ledger-table.mjs';
 import {ledgerDomain, classifyLedgerEntry} from '../src/ledger-domains.mjs';
 import {renderActivity} from '../src/decision-wall.mjs';
@@ -409,7 +410,7 @@ test('원장 왕복: auto-continue-resume 줄은 감시기 읽기(createWatchMai
   const first = new AutoContinueResume({record, sender, home});
   assert.deepEqual([...first.tick({observations: observe(A.WORKER_STOP), entries: reader.readEntries(), now: clock})], [SESSION]);
   const fingerprint = autoContinueStop(A.WORKER_STOP).fingerprint;
-  for (const entries of [reader.readEntries(), readLedger(home)]) {
+  for (const entries of [listOf(reader.readEntries()), readLedger(home)]) {
     const rows = entries.filter(e => e.kind === AUTO_CONTINUE_RESUME_KIND);
     assert.deepEqual(rows.map(row => row.phase ?? row.result), ['attempt', 'sent']);
     for (const row of rows) {

@@ -8,6 +8,7 @@ import path from 'node:path';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 
 test('카드가 없는 확정 인계도 업무 책임을 바꾸며 리셋 뒤 같은 순서를 따른다', () => {
   const work = {owner:'first', at:'2026-01-01'};
@@ -23,7 +24,9 @@ test('카드가 없는 확정 인계도 업무 책임을 바꾸며 리셋 뒤 �
     if (length) appendLedger(entries[length - 1], home);
     if (length === 2) reader.resetIncremental();
     const raw = reader.readEntries(), projected = reader.project(raw, cards);
-    const expected = withEffectiveOwner(work, [...raw]);
+    // 판독기는 배열 대신 수집 손잡이를 준다. 기준은 그 손잡이로 전부 읽은 평범한 배열이다.
+    const expected = withEffectiveOwner(work, listOf(raw));
+    assert.equal(raw.count, length);
     assert.equal(expected.owner, ['first', 'second', 'second', 'third'][length]);
     assert.deepEqual(withEffectiveOwner(work, raw), expected);
     assert.deepEqual(withEffectiveOwner(work, projected), expected);

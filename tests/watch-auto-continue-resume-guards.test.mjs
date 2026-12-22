@@ -14,6 +14,7 @@ import path from 'node:path';
 import {appendLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
 import * as A from './fixtures/auto-continue-screens.mjs';
 
@@ -46,7 +47,7 @@ function rig({afterPaste = draftScreen(` ${NUDGE_MESSAGE}`), beforeEnter = null,
     send: args => guardedSend({...args, saveBody: () => {}, record})}).autoContinueResume;
   const watch = new AutoContinueResume({sender, record});
   const seen = () => new Map([[SESSION, {role: ROLE, pid: PID, expectedPid: PID, startedAt: START.t, alive: true, harness: 'claude', screen: text}]]);
-  const rows = () => read().filter(e => e.kind === AUTO_CONTINUE_RESUME_KIND);
+  const rows = () => listOf(read()).filter(e => e.kind === AUTO_CONTINUE_RESUME_KIND);
   return {ops, ledger, sender, watch, rows, keys: () => ops.filter(op => op.startsWith('key:')),
     tick: (minute = 0) => watch.tick({observations: seen(), entries: read(), now: EPOCH + minute * 60_000})};
 }
@@ -160,7 +161,9 @@ test('실제 감시 판독기(createWatchMailReader)의 원장으로도 세대 �
   // 같은 판독기에서 이 세션이 같은 PID로 다시 시작되면(stop → start) 그 뒤 호출은 세대 변경으로 본다.
   const stop = autoContinueStop(A.WORKER_STOP);
   const verify = screen => autoContinueStop(screen)?.fingerprint === stop.fingerprint;
-  const snapshot = reader.readEntries().length;
+  // 순회가 본 원장 시점: 판독기의 수집 손잡이는 길이 대신 조회 위치로 표시한다(감시기의 자동 재개와 같은 값).
+  const snapshot = reader.readEntries().position;
+  assert.equal(Number.isInteger(snapshot) && snapshot > 0, true);
   appendLedger({kind: 'stop', role: ROLE, session: SESSION}, home);
   appendLedger({...START, t: stamp(EPOCH + 5000)}, home);
   assert.equal(r.sender.hold(ROLE, PID, verify, {generation: `${PID}:${START.t}`, snapshot, verifyEnter: () => true}), 'generation-changed');

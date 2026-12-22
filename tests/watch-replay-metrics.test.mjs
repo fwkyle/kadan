@@ -11,6 +11,7 @@ import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {withMailboxView} from '../src/mail-view.mjs';
 import {MAIL_VIEW_VERSION} from '../src/mail-view-store.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 import {createWatchLedgerView} from '../src/watch-ledger-view.mjs';
 import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
 import {createSweepRunner} from '../src/watch-sweep-run.mjs';
@@ -163,9 +164,10 @@ test('계측기가 던져도 원장 결과는 같고 failures에 남기며 메�
   const good = createWatchReplayMetrics({memoryUsage});
   const broken = {...good, replay() { throw new Error('fake counter failure'); }};
   const f = fixture(broken);
-  const first = f.reader.readEntries();
+  const first = listOf(f.reader.readEntries());
   f.setCards([...f.cards(), {key: 'fixture/next', id: 'next'}]);
-  assert.deepEqual(f.reader.readEntries(), first);
+  assert.ok(first.length > 0);
+  assert.deepEqual(listOf(f.reader.readEntries()), first);
   assert.ok(good.snapshot().processMemory.failures >= 4);
   let fail = false;
   const metrics = createWatchReplayMetrics({memoryUsage: () => {
@@ -203,7 +205,7 @@ test('고정 필드와 상한 숫자를 모두 직렬화해도 두 칸은 1KiB �
   assert.ok(Buffer.byteLength(JSON.stringify(worst)) <= 1024);
   const f = fixture();
   appendLedger({kind: 'watch-cycle', by: 'watch', timing: worst, t: '2026-01-01T00:01:00Z'}, f.home);
-  const row = f.reader.readEntries().at(-1);
+  const row = listOf(f.reader.readEntries()).at(-1);
   assert.equal(row.kind, 'watch-cycle');
   assert.equal(Object.hasOwn(row, 'timing'), false);
   assert.deepEqual(Object.keys(row).filter(key => key !== '_ledgerOrder').sort(), ['by', 'kind', 't']);

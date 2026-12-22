@@ -17,6 +17,7 @@ import {sleepStop} from '../src/lifecycle-tail.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 
 // Why: 잠든 역할 앞으로 답을 기다리는 질문이 오면 사용자에게 한 번 알린다(맥 알림, 디스코드 아님).
 // 번호([N…])는 설계 문서 "PR-2 기대값 표" (라)의 줄이다. 실제 알림은 내지 않는다(가짜 알림 함수·시험 관문).
@@ -248,8 +249,8 @@ test('[N1][N2] 운영 경로: 감시기의 원장 판독기(저장소의 우편 
     record: entry => appendLedger({...entry, t: new Date().toISOString()}, home)});
   assert.deepEqual(cycle(), [{role: 'nap', delivered: true}]);
   assert.deepEqual(sent, ['잠든 nap 앞으로 답을 기다리는 질문 1통 — 깨우기: kadan wake nap']);
-  // 다음 주기: 같은 판독기로 다시 읽은 배열에 잠재움 칸과 알림 기록 줄이 그대로 남아 있어야 조용하다.
-  const again = reader.readEntries();
+  // 다음 주기: 같은 판독기로 다시 읽은 원장에 잠재움 칸과 알림 기록 줄이 그대로 남아 있어야 조용하다.
+  const again = listOf(reader.readEntries());
   const notice = again.find(entry => entry.kind === SLEEPING_NOTICE_KIND);
   assert.deepEqual([notice.role, notice.mailIds, notice.delivered], ['nap', ['q1'], true]);
   assert.equal(again.find(entry => entry.kind === 'stop' && entry.role === 'nap').sleep, true);

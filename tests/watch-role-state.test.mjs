@@ -15,6 +15,7 @@ import {collectRoles} from '../src/watch-roles.mjs';
 import {watchRoleState} from '../src/watch-role-facts.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {appendSpool} from '../src/stop-hook-spool.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 
 const at = n => new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString();
 const a = 'fixture-role-a', b = 'fixture-role-b';
@@ -40,7 +41,7 @@ function fixture() {
   state.check = () => {
     const raw = state.reader.readEntries(), entries = state.reader.project(raw, state.cards);
     const old = taskIdentity(state.cards).project(readLedgerIncremental(home)).filter(e => !taskConnectionError(e));
-    assert.deepEqual(entries, old);
+    assert.deepEqual(listOf(entries), old);
     assert.ok(watchRoleState(entries, state.cards));
     const value = state.observe(entries);
     assert.deepEqual(value, state.observe(old));
@@ -87,11 +88,11 @@ test('주소 집합 변경·같은 카드 객체 변경·다른 배열·반환 M
   first.value.observations.get(session(b)).completionDispatches.clear();
   // 비교용 저장 결과만 보정한다. 다음 호출은 독립적인 Map을 만들어야 한다.
   state.saved.pop();assert.equal(state.observe(first.entries).observations.get(session(b)).completionDispatches.size, 1);
-  assert.equal(watchRoleState([...first.entries], state.cards), null);
+  assert.equal(watchRoleState(listOf(first.entries), state.cards), null);
   assert.equal(watchRoleState(first.entries, state.cards.map(card => ({...card}))), null);
   state.cards[0].key = 'changed/task';
   assert.equal(watchRoleState(first.entries, state.cards), null);
-  assert.deepEqual(state.observe(first.entries), state.observe([...first.entries]));
+  assert.deepEqual(state.observe(first.entries), state.observe(listOf(first.entries)));
   state.check();
   state.cards = [...state.cards, {id:'task', key:'other/task'}];state.check();
   state.cards = [{id:'task', key:'fixture/task'}];state.check();
@@ -105,7 +106,7 @@ test('잘못된 옛 인계 목록은 기존 계산의 정상/오류 경계를 �
     const outcome = values => {
       try {return {value:state.observe(values)};} catch (error) {return {error:error.name, message:error.message};}
     };
-    assert.deepEqual(outcome(entries), outcome([...entries]));
+    assert.deepEqual(outcome(entries), outcome(listOf(entries)));
   }
 });
 
@@ -165,7 +166,7 @@ test('원장이 같아도 새 훅·화면·PID는 매번 읽고 결과가 반대
   const next = read(entries).observations.get(session(a));
   assert.deepEqual(next.doneMarker, {taskId:'task', result:'failed'});assert.equal(next.doneSource, 'hook');
   pid = 99;text = 'new screen';
-  assert.deepEqual(read(entries), read([...entries]));assert.equal(reads, 5);assert.equal(lists, 5);
+  assert.deepEqual(read(entries), read(listOf(entries)));assert.equal(reads, 5);assert.equal(lists, 5);
 });
 
 test('수집 중 writer는 다음 snapshot부터 반영하고 관련 없는 사건은 역할 상태를 바꾸지 않는다', () => {
@@ -187,7 +188,7 @@ test('수집 중 writer는 다음 snapshot부터 반영하고 관련 없는 사�
   const first = read(), second = read();
   assert.equal(state.observe(first).observations.get(session(a)).completionDispatches.size, 1);
   assert.equal(state.observe(second).observations.get(session(b)).completionDispatches.size, 1);
-  for (const entries of [first, second]) assert.deepEqual(state.observe(entries), state.observe([...entries]));
+  for (const entries of [first, second]) assert.deepEqual(state.observe(entries), state.observe(listOf(entries)));
   const metadata = () => {
     const db = new DatabaseSync(ledgerViewPath(state.home), {readOnly:true});
     try {return JSON.parse(db.prepare('SELECT value FROM watch_role_meta WHERE id=1').get().value);}
