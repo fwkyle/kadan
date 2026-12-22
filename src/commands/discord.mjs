@@ -51,6 +51,10 @@ export async function cmdDiscord(argv, flags, {home = ledgerHome(), env = proces
     if (action === 'send') {
       if (flags.stdin !== undefined && flags.stdin !== true) die(USAGE, 2);
       if (flags.quiet !== undefined && flags.quiet !== true) die(USAGE, 2);
+      // 대상 옵션을 못 읽었는데 버리고 보내면 #비서 본문에 새 글이 올라간다. 보내기 전에 거절한다.
+      for (const name of ['thread', 'reply-to', 'edit']) {
+        if (flags[name] !== undefined && !text(flags[name])?.trim()) die(`--${name}에는 비어 있지 않은 값 하나가 필요하다. ${USAGE}`, 2);
+      }
       const body = flags.stdin === true ? readStdin() : rest[0] === '--' ? rest.slice(1).join(' ') : rest.join(' ');
       const sent = await sendText(chat, body, {thread: text(flags.thread), replyTo: text(flags['reply-to']), edit: text(flags.edit), threadName: text(flags['thread-name']), quiet: flags.quiet === true});
       for (const s of sent) out(JSON.stringify(s));
