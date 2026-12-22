@@ -203,7 +203,8 @@ const DELTA_MAX=1000;
 const identityOrNull=home=>{try{return databaseIdentity(home)}catch{return null}};
 // 판정할 수 없으면 모두 false(전체 재계산)다: DB 교체, 번호 역전·빈 번호, 너무 많은 새 줄, affects가 던진 오류.
 function stillValid(home,{identity,version,affects,value}){
- if(identityOrNull(home)!==identity)return false;
+ // 식별값을 못 읽었으면(null) 두 번 다 못 읽었더라도 같은 파일이라고 보지 않는다.
+ if(!identity||identityOrNull(home)!==identity)return false;
  const now=storageVersion(home);
  if(now===version)return true;
  if(!affects||now<version||now-version>DELTA_MAX)return false;

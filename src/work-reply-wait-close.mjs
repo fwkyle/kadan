@@ -74,7 +74,7 @@ export function closeReplyWaits(home, plan, {workKey, action, by, closedRevision
         closed.push({mailId, role:letter.currentRecipient});
       }
       return {closed, failed:[]};
-    }, {affects:(rows, context) => rowsAffect(rows, context, {works:[workKey],
+    }, {affects:(rows, context) => rowsAffect(rows, context, { // 업무는 위에서 잠금 안에 다시 읽는다
       mails:[...items.map(item => item.mailId), ...[...context.value.values()].map(letter => letter.digest)]})});
   } catch (error) {
     return {closed:[], failed:items.map(({mailId}) => ({mailId, reason:error.message}))};

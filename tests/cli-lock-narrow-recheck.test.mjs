@@ -9,9 +9,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync, StatementSync} from 'node:sqlite';
-import {appendStream, createDatabase, prepareOutsideLock, storagePath, storageTransaction, storageVersion,
-  writeStorageMarker} from '../src/storage.mjs';
+import {appendStream, createDatabase, prepareOutsideLock, readStream, storagePath, storageTransaction,
+  storageVersion, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {ledgerStreams} from '../src/ledger-domains.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
@@ -37,7 +38,7 @@ function withGap(t, gap, fn) {
   };
   t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
     if (/^BEGIN IMMEDIATE/.test(sql)) {
-      if (pending) { const run = pending; pending = null; gaps++; run(); }
+      if (pending) { const run = pending; pending = null; gaps++; run(); fullReads = 0; }
       const out = raw.exec.call(this, sql); locked = true; return out;
     }
     if (/^(COMMIT|ROLLBACK)/.test(sql)) locked = false;
@@ -114,13 +115,26 @@ const unjudgeable = {
   '모르는 종류': f => f.say({kind: 'brand-new-kind'}),
   '모르는 영역': f => appendStream(f.home, 'brand-new/events.jsonl', {kind: 'watch-cycle'}),
   '객체가 아닌 줄': f => appendStream(f.home, 'explain-ai.jsonl', 'text'),
-  '순번이 어긋난 다른 카드 줄': f => appendStream(f.home, 'cards/r/zz/events.jsonl', {key: 'r/zz', revision: 7}),
-  '실행 목록이 없는 업무 줄': f => appendStream(f.home, 'works/r/zz/events.jsonl', {key: 'r/zz', revision: 1}),
+  '순번이 어긋난 다른 카드 줄': f => appendStream(f.home, 'cards/r/zz/events.jsonl', {key: 'r/zz', id: 'zz', revision: 7}),
+  'id가 주소와 다른 다른 카드 줄': f => aliasCard(f, 'a'),
+  'id가 없는 다른 카드 줄': f => aliasCard(f, undefined),
+  '주소 글자가 틀린 카드 줄': f =>
+    appendStream(f.home, 'cards/r/z z/events.jsonl', {key: 'r/z z', id: 'z z', revision: 1}),
+  '실행 목록이 없는 업무 줄': f =>
+    appendStream(f.home, 'works/r/zz/events.jsonl', {key: 'r/zz', revision: 1, mailRefs: []}),
+  '우편 목록이 없는 업무 줄': f =>
+    appendStream(f.home, 'works/r/zz/events.jsonl', {key: 'r/zz', revision: 1, executions: []}),
 };
+// 다른 카드(r/other)의 다음 이력을 id만 바꿔 넣는다.
+function aliasCard(f, id) {
+  const {history, body, path: file, ...last} = f.cards.get('r/other');
+  appendStream(f.home, 'cards/r/other/events.jsonl', {...last, id, revision: last.revision + 1});
+}
 // 원장을 읽는 경로는 다시 계산하면서 원장 손상으로 거절한다(예전과 같다).
 const damaged = {
   '저장 순번이 건너뛴 줄': f => appendStream(f.home, 'system/events.jsonl', {kind: 'watch-cycle', _ledgerOrder: 9999}),
   '저장 순번이 없는 줄': f => appendStream(f.home, 'system/events.jsonl', {kind: 'watch-cycle'}),
+  '저장 순번이 거꾸로 간 줄': f => appendStream(f.home, 'system/events.jsonl', {kind: 'watch-cycle', _ledgerOrder: 1}),
   'broken 표시가 있는 줄': f =>
     appendStream(f.home, 'system/events.jsonl', {kind: 'watch-cycle', broken: true, _ledgerOrder: 9999}),
   '짝 없는 발령': f => {
@@ -164,11 +178,11 @@ const paths = {
     related: {
       '업무에서 실행이 빠짐': [f => f.change('w', 'unlink', {execution: 'r/a'}), isDone(/해당 업무에 연결된 실행이 아닙니다/)],
       '이 카드의 새 이력': [f => f.cards.update('r/a', {}, {revision: 2, note: '메모'}), fine],
-      '새 카드 등록': [f => f.card('r2', 'n'), fine],
       '확정 인계': [f => f.handover(WORKER, HEIR), fine],
       '역할 시작': [f => f.say({kind: 'start', role: 'q', session: 'kadan-q'}), fine],
       '역할 종료': [f => f.say({kind: 'stop', role: 'q', session: 'kadan-q'}), fine],
     },
+    settled: {'다른 저장소의 새 카드 등록': [f => f.card('r2', 'n'), fine]},
   },
   'mail 저장(실행만 연결, 업무는 추론)': {
     prepare: f => { f.card('r', 'solo'); return {}; },
@@ -249,9 +263,15 @@ const paths = {
         out => assert.deepEqual(out.value.closed, [])],
       '최종 답장 도착': [(f, {id}) => finalReply(f, id), out => assert.deepEqual(out.value.closed, [])],
       '수신자의 인계': [f => f.handover(WORKER, HEIR), out => assert.equal(out.value.closed[0].role, HEIR)],
+    },
+    settled: { // 업무는 잠금 안에서 최신을 읽으므로 우편함을 다시 읽지 않고도 거절한다
       '업무 다시 열림': [f => f.works.change('r/w', 'reopen', {},
         {revision: f.works.get('r/w').revision, by: '사람', note: '다시'}),
         out => { assert.deepEqual(out.value.closed, []); assert.match(out.value.failed[0].reason, /다시 열려/); }],
+      '마감 뒤 업무 판이 바뀜': [(f, {revision}) => {
+        const {history, ...last} = f.works.get('r/w');
+        appendStream(f.home, 'works/r/w/events.jsonl', {...last, revision: revision + 1});
+      }, out => { assert.deepEqual(out.value.closed, []); assert.match(out.value.failed[0].reason, /기록이 바뀌어/); }],
     },
   },
   '차례 반환': {
@@ -265,7 +285,13 @@ const paths = {
     related: {
       '책임자의 인계': [f => f.handover(OWNER, HEIR),
         (out, f) => { assert.equal(out.value, null); assert.equal(f.works.get('r/w').turnOwner, WORKER); }],
-      '이 업무의 새 이력': [f => f.change('w', 'update', {turnOwner: HEIR}),
+    },
+    settled: {
+      '이 업무의 진행 메모': [f => f.change('w', 'update', {progress: '진행 메모'}), (out, f) => {
+        assert.ok(out.value); assert.equal(f.works.get('r/w').turnOwner, OWNER);
+        assert.equal(f.works.get('r/w').progress, '진행 메모');
+      }],
+      '이 업무의 차례가 이미 바뀜': [f => f.change('w', 'update', {turnOwner: HEIR}),
         (out, f) => { assert.equal(out.value, null); assert.equal(f.works.get('r/w').turnOwner, HEIR); }],
     },
     // 손상이면 던지지 않고 차례를 그대로 둔다.
@@ -311,6 +337,13 @@ for (const [name, spec] of Object.entries(paths)) {
     for (const [label, [gap, check]] of Object.entries(spec.related)) {
       const {f, context, out} = attempt(t, gap);
       assert.ok(out.fullReads > 0, `${label}: 다시 읽었다`);
+      check(out, f, context);
+    }
+  });
+  if (spec.settled) test(`${name}: 잠금 안에서 최신을 따로 읽는 것의 새 줄에는 원장을 다시 읽지 않는다`, t => {
+    for (const [label, [gap, check]] of Object.entries(spec.settled)) {
+      const {f, context, out} = attempt(t, gap);
+      assert.equal(out.fullReads, 0, label);
       check(out, f, context);
     }
   });
@@ -379,7 +412,125 @@ test('저장소가 바뀌거나 번호가 거꾸로 가거나 판정이 실패�
   assert.equal(storageTransaction(home, () => current()), 2); assert.equal(judged, 0);
 });
 
-test('새 줄 판정은 앞 줄 수와 상관없이 새 줄만 읽는다(색인 없이 rowid 범위)', () => {
+test('파일 식별값을 두 번 다 못 읽으면 번호가 같은 다른 DB로 바뀌었을 수 있으므로 다시 계산한다', t => {
+  for (const failing of [[], [1], [2], [1, 2]]) {
+    const [home, other] = ['A', 'B'].map(name => {
+      const made = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-lock-identity-'));
+      createDatabase(made); writeStorageMarker(made, 'sqlite'); appendStream(made, 'explain-ai.jsonl', {name});
+      return made;
+    });
+    const file = storagePath(home), stat = fs.statSync;
+    let asked = 0, reads = 0;
+    t.mock.method(fs, 'statSync', function (target, ...rest) {
+      if (target === file && failing.includes(++asked)) throw new Error('식별 실패');
+      return stat.call(this, target, ...rest);
+    });
+    const current = prepareOutsideLock(home, () => { reads++; return readStream(home, 'explain-ai.jsonl')[0].name; },
+      {affects: () => false});
+    fs.renameSync(file, `${file}.old`); fs.renameSync(storagePath(other), file);
+    const value = storageTransaction(home, () => current());
+    t.mock.restoreAll();
+    assert.equal(value, 'B', `식별 실패 순서 ${failing}`); assert.equal(reads, 2);
+  }
+});
+
+test('다른 카드·업무 줄의 모양이 깨졌으면 먼저 들어온 경우와 똑같이 거절한다', t => {
+  // 짧은 주소 a로 인계한 뒤 r/other의 id가 a로 바뀌면 a가 모호해져 인계가 r/a에 걸리지 않는다.
+  const alias = fixture();
+  alias.handover(WORKER, HEIR, ['a']);
+  const byHeir = () => alias.cards.update('r/a', {activity: 'running'}, {revision: 2, by: HEIR, note: '시작'});
+  const card = withGap(t, () => aliasCard(alias, 'a'), byHeir);
+  assert.ok(card.fullReads > 0); assert.match(String(card.error?.message), /배정된 역할에서만/);
+  assert.equal(alias.cards.get('r/a').revision, 2);
+  // 연결 업무를 확인하는 우편은 다른 업무의 손상도 전체 읽기와 같이 거절한다.
+  const refs = fixture(), before = refs.rows('send').length;
+  const mail = withGap(t, () => unjudgeable['우편 목록이 없는 업무 줄'](refs),
+    () => new Mailbox(refs.home, '비서').send({by: WORKER, message: '보고', workKey: 'r/w'}));
+  assert.match(String(mail.error?.message), /업무 이력 손상/); assert.equal(refs.rows('send').length, before);
+});
+
+test('결정 취소: 잠금 밖 프로필 읽기가 한 번 실패해도 잠금 안에서 다시 읽어 슈퍼 표지를 남긴다', t => {
+  for (const [label, fails, stamp] of [['실패 없음', () => false, 'super'], ['잠금 밖만 실패', locked => !locked, 'super'],
+    ['잠금 안도 실패', () => true, undefined]]) {
+    const f = fixture(), d = f.decisions.request(null, {question: '합칠까요?', chat: true}, CHIEF);
+    const {prepare, exec} = DatabaseSync.prototype;
+    let locked = false, failed = 0;
+    t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+      if (/^BEGIN IMMEDIATE/.test(sql)) locked = true;
+      return exec.call(this, sql);
+    });
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
+      if (/^SELECT payload FROM events WHERE stream=\? AND .*kind/s.test(sql) && fails(locked)) {
+        failed++; throw new Error('프로필 읽기 실패');
+      }
+      return prepare.call(this, sql, ...rest);
+    });
+    let done;
+    try { done = f.decisions.cancel(d.id, {revision: 1, reason: '취소'}, CHIEF); } finally { t.mock.restoreAll(); }
+    assert.equal(done.status, 'cancelled', label); assert.equal(done.cancelledProfile, stamp, label);
+    assert.equal(failed > 0, label !== '실패 없음', `${label}: 실패를 실제로 넣었다`);
+  }
+});
+
+test('changeTurnOwner를 미리 읽을 것 없이 부르면 새 줄 확인을 하지 않는다', t => {
+  const f = fixture(), {prepare} = DatabaseSync.prototype;
+  let versions = 0;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
+    if (/max\(rowid\)/.test(sql)) versions++;
+    return prepare.call(this, sql, ...rest);
+  });
+  const turn = {turnOwner: WORKER, by: OWNER, note: '넘김'};
+  f.works.changeTurnOwner('r/w', () => turn);
+  assert.equal(versions, 0);
+  f.works.changeTurnOwner('r/w', () => ({...turn, turnOwner: OWNER}), () => []);
+  t.mock.restoreAll();
+  assert.ok(versions > 0, '미리 읽을 것이 있으면 확인한다(계수 대조)');
+});
+
+test('새 줄 판정은 과거에 원장이 아닌 줄이 길게 쌓여 있어도 앞 줄을 훑지 않는다', () => {
+  const schema = fs.readFileSync(new URL('../src/storage.mjs', import.meta.url), 'utf8')
+    .match(/CREATE TABLE IF NOT EXISTS events [^;]+;/)[0];
+  const best = {};
+  for (const past of [10, 400_000]) {
+    const db = new DatabaseSync(':memory:'), asked = [];
+    db.exec(schema);
+    const put = db.prepare('INSERT INTO events(stream,seq,payload) VALUES(?,?,?)');
+    const {tasks, mail, system} = ledgerStreams;
+    const row = (order, value = {kind: 'watch-cycle'}) => JSON.stringify({...value, _ledgerOrder: order});
+    put.run(tasks, 1, row(1, {kind: 'plan'}));
+    put.run(mail, 1, row(2, {kind: 'mail-read', mailId: 'm'}));
+    put.run(system, 1, row(3));
+    db.prepare(`WITH RECURSIVE c(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM c WHERE n<?)
+      INSERT INTO events(stream,seq,payload) SELECT 'explain-ai.jsonl',n,'{}' FROM c`).run(past);
+    const spy = {prepare: sql => { asked.push(sql); return db.prepare(sql); }};
+    const added = (stream, seq, order, value) => ({stream, seq, payload: row(order, value)});
+    const judge = rows => rowsAffect(rows, {db: spy}, {});
+    assert.equal(judge([added(system, 2, 4)]), false);
+    const read = added(mail, 2, 5, {kind: 'mail-read', mailId: 'x'});
+    assert.equal(judge([added(system, 2, 4), read, added(system, 3, 6)]), false);
+    // 순번이 빠지거나 겹치거나 거꾸로 가거나, 저장 번호가 이어지지 않으면 던진다(부르는 쪽이 다시 계산한다).
+    for (const rows of [[added(system, 2, 5)], [added(system, 2, 3)], [added(system, 2, 5), added(system, 3, 4)]]) {
+      assert.throws(() => judge(rows), /순번|순서/);
+    }
+    for (const rows of [[added(system, 3, 4)], [added(system, 3, 4), added(system, 2, 5)]]) {
+      assert.throws(() => judge(rows), /저장 번호 손상/);
+    }
+    assert.throws(() => judge([added(tasks, 2, 4, {kind: 'dispatch', taskId: 't', mailId: 'm', dispatchId: 'm'})]),
+      /send\/dispatch 연결 손상/);
+    const plans = [...new Set(asked)].map(sql => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(system, 2)
+      .map(step => step.detail).join(' '));
+    assert.equal(plans.length, 1);
+    assert.match(plans[0], /^SEARCH events USING INDEX sqlite_autoindex_events_1 \(stream=\? AND seq<\?\)$/);
+    best[past] = Math.min(...Array.from({length: 20}, () => {
+      const start = performance.now(); judge([added(system, 2, 4)]); return performance.now() - start;
+    }));
+    db.close();
+  }
+  // 예전의 역순 rowid 훑기는 40만 줄에서 16ms 안팎이었다. 가장 빠른 값끼리 비교해 부하의 영향을 줄인다.
+  assert.ok(best[400_000] < best[10] + 3, JSON.stringify(best));
+});
+
+test('새 줄 읽기는 rowid 범위만 찾는다', () => {
   const f = fixture(), version = storageVersion(f.home);
   f.say({kind: 'watch-cycle'});
   const db = new DatabaseSync(storagePath(f.home), {readOnly: true});
@@ -388,6 +539,6 @@ test('새 줄 판정은 앞 줄 수와 상관없이 새 줄만 읽는다(색인 
       WHERE rowid>? ORDER BY rowid`).all(version);
     assert.match(plan.map(row => row.detail).join(' '), /SEARCH events USING INTEGER PRIMARY KEY \(rowid>\?\)/);
     const rows = db.prepare('SELECT stream,seq,payload FROM events NOT INDEXED WHERE rowid>?').all(version);
-    assert.equal(rowsAffect(rows, {db, version}, {}), false);
+    assert.equal(rowsAffect(rows, {db}, {}), false);
   } finally { db.close(); }
 });

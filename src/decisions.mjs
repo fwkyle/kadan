@@ -236,13 +236,17 @@ export class DecisionStore {
  // 기록은 고치지 않고 취소 사건을 뒤에 쌓는다. 선택지 답과 디코 밖의 답은 지금처럼 취소하지 못한다. 취소하면 그 스레드에 조용한 글을 단다.
  // 결정 전체와 시작 기록은 잠금 밖에서 먼저 읽고, 그 뒤 결정 기록이나 역할 시작이 붙었으면 잠금 안에서 다시 읽는다.
  cancel(id,{revision,reason,via},by){let freeAnswer=false;
-  const prepared=prepareOutsideLock(this.home,()=>({d:this.get(id),
-   asSuper:!human(by)&&!supervisor(by)&&isSupervisorActor(by,()=>homeSuperProfiles(this.home))}),
+  // 이름만으로 정해지면 프로필은 읽지 않는다.
+  const byProfile=!human(by)&&!supervisor(by);
+  const prepared=prepareOutsideLock(this.home,
+   ()=>({d:this.get(id),profiles:byProfile?homeSuperProfiles(this.home):null}),
    {affects:(rows,context)=>rowsAffect(rows,context,{decisions:true,ignore:['stop']})});
-  const cancelled=this.locked(()=>{const {d,asSuper}=prepared();
+  const cancelled=this.locked(()=>{const {d,profiles}=prepared();
   if(!human(by)&&by!==d.requestedBy&&!(by===AUTO_BY&&d.chat===true))throw new Error('요청자 또는 사용자만 취소');
   freeAnswer=d.status==='answered'&&d.answer.source==='discord'&&!d.answer.choice&&by===d.requestedBy;
   if((d.status!=='open'&&!freeAnswer)||Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경');
+  // 잠금 밖에서 프로필을 못 읽었으면(null) 일반 역할로 굳히지 않고 여기서 한 번 더 읽는다. 또 못 읽으면 이름 규칙만 쓴다.
+  const asSuper=byProfile&&isSupervisorActor(by,profiles??homeSuperProfiles(this.home));
   // 취소한 쪽이 프로필로만 슈퍼감독이면(asSuper) 그 사실을 행에 남긴다:
   // 요약이 끝난 구간을 나중의 start로 다시 세지 않게 한다(이름 규칙이면 필요 없다).
   return this.write({...d,status:'cancelled',revision:d.revision+1,cancelReason:required(reason,'취소 이유'),cancelledBy:by,

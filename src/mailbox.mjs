@@ -86,7 +86,8 @@ export class Mailbox {
    const parents=replyTo?entries.filter(e=>e?.kind==='send'&&(e.mailId===replyTo||e.digest===replyTo)):[];
    return {context,mails:[replyTo,...parents.flatMap(e=>[e.mailId,e.digest])]};
   };
-  const affects=(rows,{value,...at})=>rowsAffect(rows,at,{mails:value.mails,newCards:true,
+  // 짧은 카드 주소를 풀지 않으므로 다른 카드의 등록은 보지 않는다(연결한 실행의 카드는 cards가 본다).
+  const affects=(rows,{value,...at})=>rowsAffect(rows,at,{mails:value.mails,
    works:[workKey,value.context.workKey],executions:[executionKey,value.context.executionKey],
    cards:[executionKey,value.context.executionKey]});
   return preparedTransaction(this.home,prepare,({context})=>this.#store(options,context),{affects});
