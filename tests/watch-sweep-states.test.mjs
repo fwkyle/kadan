@@ -54,6 +54,7 @@ for (const [key, sql] of [
   ['completion-state', 'DELETE FROM watch_mail_completions'],
   ['mail-state', "UPDATE mail_current SET read=1 WHERE domain='watch'"],
   ['role-state', 'UPDATE watch_role_sessions SET dispatch_ready=1-dispatch_ready'],
+  ['kind-index', "UPDATE watch_kind_rows SET key='wrong' WHERE kind='start'"],
   ['work-state', "UPDATE watch_work_last SET kind='send'"],
 ]) {
   test(`${key}: 내용 손상을 잡고 진단 뒤 초기화해 다음 읽기에서 복구한다`, async () => {
@@ -79,6 +80,18 @@ for (const [key, sql] of [
     assert.equal((await s.sweep().full()).status, 'match');
   });
 }
+
+test('접힌 상태 단독 손상을 잡고 리셋 뒤 원본과 다시 일치한다', async () => {
+  const s = setup();
+  const {watchLedgerHandle} = await import('../src/watch-ledger-handle.mjs');
+  watchLedgerHandle(s.reader.readEntries()).fold('lifecycle').session.clear();
+  const found = await s.sweep().full();
+  assert.equal(found.status, 'diff');
+  assert.deepEqual(found.diffs.map(d => d.key), ['watch-folds']);
+  resetWatchSweep(s.reader, ['watch-folds']);
+  s.reader.readEntries();
+  assert.equal((await s.sweep().full()).status, 'match');
+});
 
 test('정상 자료·새 사건·카드 추가로 인한 기존 전체 재생은 거짓 차이를 만들지 않는다', async () => {
   const s = setup([start, send]);
@@ -146,6 +159,16 @@ test('원문 캐시만 앞선 경우 감시 투영의 적용 위치까지 비교
   const s = setup();
   s.append({...send, mailId: 'fixture-ahead'});
   withLedgerView(s.home, () => {});
+  assert.equal((await s.sweep().full()).status, 'match');
+});
+
+test('종류 색인이 다음 수집까지 먼저 전진하면 이전 투영과 비교해 교체하지 않는다', async () => {
+  const s = setup();
+  s.append({...start, panePid:2});
+  const {buildWatchKindState} = await import('../src/watch-kind-state.mjs');
+  buildWatchKindState(s.home);
+  assert.equal((await s.sweep().full()).status, 'moved');
+  s.reader.readEntries();
   assert.equal((await s.sweep().full()).status, 'match');
 });
 

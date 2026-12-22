@@ -1,3 +1,5 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchScopeFacts} from './watch-scope-facts.mjs';
 import fs from 'node:fs';
 import {taskIdentity} from './task-identity.mjs';
 import {effectiveCardRole,openTaskIds} from './handover-state.mjs';
@@ -8,6 +10,7 @@ const superRole=role=>role==='슈퍼감독'||/^[^-]+-슈퍼감독(?:-|$)/u.test(
 // 감시 경로의 카드는 본문이 없는 요약이다. 후보로 고른 카드 한 장만 본문을 읽는다.
 const cardBody=card=>{try{return fs.readFileSync(card.path,'utf8');}catch{return undefined;}};
 // 시간과 대상만 고른다. 판정·기록·상신은 감시AI의 watch-report가 맡는다.
+// 원장이 10배여도 정상 감시 수집은 카드별 현재 미완 발령을 상태표에서 읽는다.
 export class ProgressWatch {
   states=new Map();
   lastJudged=new Map();
@@ -17,11 +20,18 @@ export class ProgressWatch {
   }
   // waiting: 명확히 연결된 답 대기에 걸린 카드 key. 판정 후보에서만 빼고 시간 상태는 그대로 둔다(답이 온 뒤 바로 다시 판정한다).
   select({cards,entries,observations,now,enabled,blockedSessions=new Set(),waiting=new Set()}) {
-    const identity=taskIdentity(cards);entries=identity.project(entries);
+    const identity = taskIdentity(cards);
+    const facts = watchLedgerHandle(entries)?.facts.mailboxTask ? null : watchScopeFacts(entries, cards);
+    if (!facts) entries=identity.project(entries);
     const active=new Set();let selected=null;
     for(const card of cards){
-      const role=effectiveCardRole(card,entries,identity),session='kadan-'+role,seen=observations.get(session);
-      if(card.status!=='assigned'||card.workType==='coordination'||card.activity!=='running'||!role||superRole(role)||!seen?.alive||!seen.screen||seen.expectedPid!=null&&String(seen.pid)!==String(seen.expectedPid)||!openTaskIds(entries,role).includes(identity.taskIdFor(card)))continue;
+      if (card.status !== 'assigned' || card.workType === 'coordination' || card.activity !== 'running') continue;
+      const fact = facts?.cards.get(card);
+      const role = fact ? fact.role : effectiveCardRole(card, entries, identity);
+      const session = 'kadan-' + role, seen = observations.get(session);
+      if (!role || superRole(role) || !seen?.alive || !seen.screen ||
+          (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid))) continue;
+      if (!(fact ? fact.sent : openTaskIds(entries,role).includes(identity.taskIdFor(card)))) continue;
       const key=card.key+'\0'+role+'\0'+seen.pid;active.add(key);
       let s=this.states.get(key);
       if(!s){s={at:now,screen:seen.screen.slice(-8000),session};this.states.set(key,s);}

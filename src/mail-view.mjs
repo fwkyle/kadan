@@ -198,8 +198,10 @@ export function withMailboxView(home, read, {domain = null, cards = null, metric
 }
 
 // 원문과 주소 해석 후의 상태를 같은 원본 snapshot/조회 DB transaction에서 얻는다.
-export function withWatchMailboxViews(home, read, readCards = null, metrics = null) {
+export function withWatchMailboxViews(home, read, readCards = null, metrics = null, ready = null) {
   return withLedgerView(home, (db, info, source) => {
+    // 원장이 10배여서 색인 생성이 여러 커밋을 써도, 카드는 완성된 수집의 snapshot에서 한 번만 읽는다.
+    if (ready && !ready(db, info, source)) return null;
     const raw = mailboxView(home, db, info, source, null, null, metrics);
     let cards = null;
     // 카드 읽기 실패는 기존 감시의 readCards 경계에서 보고한다. 원장 실패로 바꾸지 않는다.

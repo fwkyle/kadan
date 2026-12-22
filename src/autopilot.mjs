@@ -1,3 +1,4 @@
+import {lastWatchEvent} from './watch-folds-core.mjs';
 // Autopilot: kyle의 자리 비움 위임 말을 기록하고 슈퍼감독에게 한 번에 나눠 주는 장치.
 // 새 권한이 아니다. 승인·머지·결정 답은 대신하지 않고, 켜짐 여부와 요약만 계산한다.
 // 켜짐은 원장의 마지막 `autopilot` 사건과 끝 시각(있을 때만)으로 계산한다(상태 파일 없음).
@@ -77,8 +78,9 @@ export function endOf(on) {
 // 마지막 autopilot 사건이 `on`이면 켠 사건 하나로 상태를 가른다. 결정 저장소는 보지 않는다(결정 답은 Autopilot을 끄지 않는다).
 // on:true = 켜짐. pending = 이미 끝났는데 아직 원장에 끝 사건이 없는 것({phase, endedAt(ms)}).
 // 꺼짐 조건은 둘뿐이다: off, 명시한 끝 시각. 끝 시각 칸 판정은 endOf 한 곳이다(칸 없음 = 끝 없음, 칸이 있는데 ISO가 아니면 꺼짐).
+// 원장이 10배여도 감시는 종류별 마지막 기록 한 건으로 상태를 구한다.
 export function autopilotState(entries, now) {
-  const last = [...entries].reverse().find(e => e?.kind === 'autopilot') ?? null;
+  const last = lastWatchEvent(entries, 'autopilot');
   if (last?.phase !== 'on') return {on: false, start: null, pending: null, last};
   const end = endOf(last);
   if (end.kind === 'none') return {on: true, start: last, pending: null, last};
@@ -357,13 +359,9 @@ export function finishAutopilot({home, by, phase = null, reason = null, deps: gi
 // 켜짐이 아니거나 끝 시각이 없거나(직접 끌 때까지) 끝 시각 전이면 바로 끝낸다. 끝 시각이 지났거나 해석할 수 없을 때만
 // finishAutopilot가 잠금 안에서 다시 확인해 마무리한다.
 export function watchAutopilotExpiry({entries, now, home, deps}) {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i];
-    if (e?.kind !== 'autopilot') continue;
-    if (e.phase !== 'on') return null;
-    const end = endOf(e);
-    if (end.kind === 'none' || (end.kind === 'at' && now < end.ms)) return null;
-    return finishAutopilot({home, by: 'watch', deps: {...deps, now: () => now}});
-  }
-  return null;
+  const event = lastWatchEvent(entries, 'autopilot');
+  if (event?.phase !== 'on') return null;
+  const end = endOf(event);
+  if (end.kind === 'none' || (end.kind === 'at' && now < end.ms)) return null;
+  return finishAutopilot({home, by:'watch', deps:{...deps, now:() => now}});
 }

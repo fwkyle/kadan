@@ -1,3 +1,4 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import {createWatchReplayMetrics, watchMetric} from './watch-replay-metrics.mjs';
@@ -25,7 +26,7 @@ import { buildWatchScope, buildSupervisorScope } from "./watch-scope.mjs";
 import { SupervisorHealth, observationContext, assessSupervisorLimits } from "./watch-supervisor-health.mjs";
 import { intendedStop } from "./lifecycle-tail.mjs";
 import { sleepingNoticeTick } from "./watch-sleeping-notice.mjs";
-import { isAnswerWaiting, scanSleeping, sleepingRolesOf } from "./sleeping-questions.mjs";
+import { isAnswerWaiting, createSleepingScanner, sleepingRolesOf } from "./sleeping-questions.mjs";
 import { ProgressWatch, WORKER_RECHECK_MS } from "./watch-progress.mjs";
 import { decisionList, decisionFields, waitFields, waitingCardKeys, waitsOfCard, waitOfExecution } from "./watch-waits.mjs";
 import { assessMissingStartReports, alertedStartReports } from "./watch-start-report.mjs";
@@ -323,6 +324,7 @@ export async function runWatch({
   const pendingAlerts = new Map();
   const userRetries = new Map();
   const workerChecks = new Map();
+  const scanSleeping = createSleepingScanner();
   const judgeFailures = new Map();
   // 점검 도구 전체 장애 경보(여러 대상이 잇달아 실패). 세션이 없는 경보라 대상별 경보와 따로 둔다. 성공한 점검이 하나라도 오면 닫는다.
   const TOOL_DOWN_ID = "ai-call:all";
@@ -526,7 +528,11 @@ export async function runWatch({
       for (const session of supervisorStates.keys()) if (!supervisorScope.sessions.has(session)) supervisorStates.delete(session);
       for (const session of supervisorLimitCarry.keys()) if (!supervisorScope.sessions.has(session)) supervisorLimitCarry.delete(session);
       // 재시작 뒤에도 실제 호출 시각을 재사용한다. 예전 지문 없는 기록은 추측하지 않는다.
-      for(const request of entries)if(request.kind==='watch-ai-request'&&request.source!=='supervisor-health'&&request.evidenceDigest){
+      const handle = watchLedgerHandle(entries), savedRequests = handle?.fold('requests');
+      // 원장이 10배여도 세션별 마지막 요청을 읽는다. 미래 시각 기록만 같은 세션 이력에서 다시 고른다.
+      const requests = savedRequests ? [...savedRequests].flatMap(([session, max]) =>
+        Date.parse(max.t) <= cycleAt ? [max] : handle.kind(['watch-ai-request'], {key:session})) : entries;
+      for(const request of requests)if(request.kind==='watch-ai-request'&&request.source!=='supervisor-health'&&request.evidenceDigest){
         const at=Date.parse(request.t),previous=workerChecks.get(request.session);
         if(Number.isFinite(at)&&at<=cycleAt&&(!previous||at>previous.at))workerChecks.set(request.session,
           {at,responsibility:request.responsibility,evidenceDigest:request.evidenceDigest});

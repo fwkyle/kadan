@@ -1,3 +1,4 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 // 감시 경보 본문·해소 알림·경보 기록 (HW-3-impl: watch-runner.mjs에서 옮김)
 import { proceedHint } from "./decision-proceed.mjs";
 import { normalWatchVerdict } from "./watch-report.mjs";
@@ -372,11 +373,12 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
 
 // 재시작 뒤 첫 순회의 재전송을 막는다. 원장의 경보 기록에서 배달됐지만 아직 해소되지 않은 경보를 직전 상태로 복원한다.
 // id가 없는 옛 기록(2026-09-12 이전)은 복원 재료가 없어 건너뛰며, 그 경보는 마지막으로 한 번만 더 울릴 수 있다.
+// 원장이 10배면 복원 비용은 색인에서 고른 경보 건수에 비례한다.
 export function seedAlertState(entries) {
   const latest = new Map();
   // 슈퍼 먼저(watch-super-first.mjs): 슈퍼에게 전달된 열린 경보의 첫 시각과 15분 넘김 여부. 같은 순회에서 함께 모은다.
   const superFirst = new Map();
-  for (const e of entries || []) {
+  for (const e of watchLedgerHandle(entries)?.kind(['alert']) ?? entries ?? []) {
     if (e?.kind !== 'alert' || typeof e.id !== 'string' || !e.id) continue;
     latest.set(e.id, e);
     const basis = e.route?.basis, at = Date.parse(e.t);

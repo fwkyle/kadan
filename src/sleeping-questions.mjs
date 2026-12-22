@@ -1,3 +1,4 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 // Why: 잠든 역할(kadan sleep) 앞으로 답을 기다리는 질문은 받을 창이 없어 묻는 쪽이 조용히 멈춘다.
 // 감시기의 맥 알림(watch-sleeping-notice.mjs)·오늘 패널의 mine.sleepingQuestions(dashboard-today.mjs)·
 // 재우기 판정의 waiting-questions(sleep-check.mjs)가 같은 통 수를 내도록 셈을 한곳에 둔다.
@@ -5,7 +6,7 @@
 //
 // 원장을 읽지 않는다. 넘겨받은 원장 배열만 본다.
 // 데이터가 10배면? scanSleeping은 넘겨받은 구간의 줄 수에 비례한다(줄마다 종류 비교 한두 번).
-//  - 감시기: 주기마다 배열 전체를 한 번 훑는다(감시가 넘기는 배열은 주기마다 다시 만든 것일 수 있어 위치를 기억하지 않는다).
+//  - 감시기: 세대와 앞부분이 같으면 직전 위치 뒤만 훑는다.
 //  - 오늘 패널: 앞 조회에 이어 붙은 줄만 훑는다(dashboard-today.mjs가 이어 붙었는지 확인한다).
 //  - 답 대기 우편 목록은 잠든 역할이 하나라도 있을 때만 부르는 쪽이 만들어 넘긴다(우편 투영은 원장 길이에 비례한다).
 import {isLifecycle, isSleepStop} from './lifecycle-tail.mjs';
@@ -65,6 +66,23 @@ export function scanSleeping(entries, state = emptySleepScan()) {
   }
   state.scanned = entries.length;
   return state;
+}
+
+// 원장이 10배면 처음 한 번만 전체를 읽고 같은 세대의 다음 수집은 새 줄만 읽는다.
+export function createSleepingScanner() {
+  let generation, position, first, last, state;
+  return entries => {
+    const handle = watchLedgerHandle(entries);
+    if (!handle) return scanSleeping(entries);
+    if (generation !== handle.generation || position > handle.position || !state ||
+        state.scanned > entries.length || (state.scanned &&
+          (entries[0] !== first || entries[state.scanned - 1] !== last))) state = emptySleepScan();
+    generation = handle.generation;
+    position = handle.position;
+    first = entries[0]; last = entries.at(-1);
+    state = scanSleeping(entries, state);
+    return state;
+  };
 }
 
 // 잠든 역할 = 그 세션의 마지막 수명 사건이 잠재움 stop인 역할.

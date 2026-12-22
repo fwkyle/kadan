@@ -1,3 +1,5 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchScopeFacts, watchSentTasks} from './watch-scope-facts.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {taskSend} from './ledger-domains.mjs';
 
@@ -12,11 +14,14 @@ export const NOT_SENT_EVERY_MS = 5 * 60_000;
 export const NOT_SENT_LIMIT = 20;
 
 // 이미 안내한 실행 키. 원장에 남은 안내 기록이 원본이라 감시기를 다시 켜도 다시 보내지 않는다(오래된미확정과 같은 규칙).
-export function notSentNoticedKeys(entries) {
+export function notSentNoticedKeys(entries, extra = []) {
   const keys = new Set();
-  for (const e of entries || []) {
-    if (e?.kind === 'alert' && e.alertKind === NOT_SENT_NOTICE_KIND && Array.isArray(e.executionKeys)) {
-      for (const key of e.executionKeys) e.held ? keys.delete(key) : keys.add(key);
+  const alerts = watchLedgerHandle(entries)?.kind(['alert']) ?? entries ?? [];
+  for (const group of [alerts, extra]) {
+    for (const e of group) {
+      if (e?.kind === 'alert' && e.alertKind === NOT_SENT_NOTICE_KIND && Array.isArray(e.executionKeys)) {
+        for (const key of e.executionKeys) e.held ? keys.delete(key) : keys.add(key);
+      }
     }
   }
   return keys;
@@ -60,17 +65,20 @@ function candidates(cards, works, now) {
 // 일반 우편(taskId 없음, transport mailbox)·완료 통지는 발령이 아니다. 짝 dispatch 행은 taskId가 있을 때만 센다.
 const isDispatch = e => e?.kind === 'dispatch' ? e.taskId != null : e != null && taskSend(e);
 
-export function planNotSentNotices({cards, entries, works = [], now = Date.now()}) {
+// 원장이 10배여도 정상 경로에서는 열린 업무의 발령 상태와 종류 색인의 경보만 읽는다.
+export function planNotSentNotices({cards, entries, works = [], now = Date.now(), extra = []}) {
   const found = candidates(cards, works, now);
   if (!found.length) return [];
-  const noticed = notSentNoticedKeys(entries);
+  const noticed = notSentNoticedKeys(entries, extra);
   const fresh = found.filter(f => !noticed.has(f.card.key));
   if (!fresh.length) return [];
   const identity = taskIdentity(cards);
   const wanted = new Map(fresh.map(f => [f.card.key, identity.taskIdFor(f.card)]));
   const taskIds = new Set(wanted.values());
-  const sent = new Set();
-  for (const e of entries || []) {
+  const stored = watchLedgerHandle(entries)?.facts.unusualDispatch ? null
+    : watchSentTasks(works, watchScopeFacts(entries, cards));
+  const sent = stored ?? new Set();
+  if (!stored) for (const e of entries || []) {
     if (!isDispatch(e)) continue;
     if (wanted.has(e.executionKey)) sent.add(e.executionKey);
     else if (taskIds.has(e.taskId)) for (const [key, id] of wanted) if (id === e.taskId) sent.add(key);
@@ -114,11 +122,11 @@ export function noticeMessage(list, now = Date.now()) {
 export function runNotSentNotices({cards, entries, works, now = Date.now(), send, record, liveSessions = null,
   pendingHeld = []}) {
   const result = {sent: 0, unknownRecipient: 0, failed: 0, held: 0, offline: 0};
-  let current = entries;
+  const extra = [];
   for (const rec of pendingHeld.splice(0)) {
-    try { record(rec); current = [...current, rec]; } catch { pendingHeld.push(rec); }
+    try { record(rec); extra.push(rec); } catch { pendingHeld.push(rec); }
   }
-  for (const plan of planNotSentNotices({cards, entries: current, works, now})) {
+  for (const plan of planNotSentNotices({cards, entries, works, now, extra})) {
     const base = {
       kind: 'alert', by: 'watch', source: 'not-sent-notice', alertKind: NOT_SENT_NOTICE_KIND, level: 'AMBER',
       recipient: plan.recipient, executionKeys: plan.keys, resolved: true,

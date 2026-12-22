@@ -1,3 +1,4 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 import { workEntries, currentResponsibility, turnState } from "./handover-state.mjs";
 import { expiredWaitUntil } from "./wait-until.mjs";
 import { isUserActor } from "./actors.mjs";
@@ -260,7 +261,8 @@ export function assessSupervisorIdle(
   waiting.questions = (id, role) => [id, ...(requests.find(r => r.taskId === id)?.linkedWorkIds ?? [])]
     .flatMap(key => excluded.questions(key, role));
   // 이전 세대 소속의 책임은 할 일에서 뺀다(owner-generation.mjs). 답 대기 요청(peerRequest)은 우편 세대 규칙을 따른다.
-  const generations = ownerGenerations(peerEntries);
+  // 원장이 10배여도 역할의 마지막 세대 경계 시각은 수집한 표에서 읽는다.
+  const generations = watchLedgerHandle(peerEntries)?.facts.bounds ?? ownerGenerations(peerEntries);
   const current = entry => entry.peerRequest || entry.kind !== "send" || !parents.has(entry.role)
     || !isPreviousOwner(generations, entry.role, Object.hasOwn(entry, "ownedAt") ? entry.ownedAt : entry.t);
   // 발령 이력이 있는가는 세대 필터 전 원본 기준이다. 이전 세대 발령을 뺐다고 그 plan을 미발령 할 일로 되살리지 않는다.

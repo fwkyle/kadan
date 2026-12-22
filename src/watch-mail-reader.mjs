@@ -17,6 +17,27 @@ import {applyWatchRoleState} from './watch-role-state.mjs';
 import {captureWatchRoleState, rememberWatchRoleState, sameRoleCards} from './watch-role-facts.mjs';
 import {openWatchStateSnapshot, replayWatchStates} from './watch-sweep.mjs';
 
+import {buildWatchKindState, applyWatchKindState, watchKindMeta, validWatchKindMeta,
+  WATCH_KIND_HOLD_ROWS, watchKindCounts} from './watch-kind-state.mjs';
+import {createCollection, rawKindPositions, watchFolds} from './watch-collection.mjs';
+import {decodeMailValue} from './mail-view-store.mjs';
+import {attachWatchLedgerHandle} from './watch-ledger-handle.mjs';
+
+function capturedBounds(view, previous, oldKey) {
+  const key = stateKey(view?.info);
+  if (previous && oldKey === key) return previous;
+  const bounds = new Map();
+  if (view?.store) {
+    const rows = view.store.prepare("SELECT key,value FROM mail_generation WHERE domain=? AND name='bounds'");
+    for (const row of rows.iterate(view.store.scope)) bounds.set(row.key, decodeMailValue(row.value)?.time);
+  }
+  return {isPreviousAt(role, at) {
+    const time = bounds.get(typeof role + ':' + JSON.stringify(role));
+    const ms = typeof at === 'number' ? at : Date.parse(at);
+    return time != null && Number.isFinite(ms) && time > ms;
+  }};
+}
+
 const stateKey = info => info && JSON.stringify([
   info.mailGeneration, info.mailStateVersion, info.mailCount,
 ]);
@@ -30,32 +51,36 @@ function createProjectionMemo() {
   const extends_ = (previous, entries) => entries.length >= previous.raw.length &&
     (previous.raw.length === 0 || (entries[0] === previous.raw[0] &&
       entries[previous.raw.length - 1] === previous.raw[previous.raw.length - 1]));
-  return (entries, cards, generation) => {
+  return (entries, cards, generation, positions) => {
     if (memo && memo.generation === generation && extends_(memo, entries)) {
-      if (entries.length === memo.raw.length) return memo.out.slice(); // 이미 내준 배열에 상태표가 붙어 있으므로 새 배열을 준다
-      const added = [], identity = taskIdentity(cards);
+      if (entries.length === memo.raw.length) {
+        // 앞 배열에 붙인 상태표는 그 수집에서만 유효하다.
+        return {out:memo.out.slice(), positions:memo.positions};
+      }
+      const added = [], addedPositions = [], identity = taskIdentity(cards);
       for (let index = memo.raw.length; index < entries.length; index++) {
         const entry = identity.projectEntry(entries[index]), key = projectedCompletionKey(entry);
         if (key !== null) {
           if (memo.seen.has(key)) continue;
           memo.seen.add(key);
         }
-        if (!taskConnectionError(entry)) added.push(entry);
+        if (!taskConnectionError(entry)) { added.push(entry); addedPositions.push(positions[index]); }
       }
-      memo = {generation, raw:entries, seen:memo.seen, out:memo.out.concat(added)};
-      return memo.out;
+      memo = {generation, raw:entries, seen:memo.seen, out:memo.out.concat(added),
+        positions:memo.positions.concat(addedPositions)};
+      return memo;
     }
-    const identity = taskIdentity(cards), seen = new Set(), out = [];
-    for (const raw of entries) {
+    const identity = taskIdentity(cards), seen = new Set(), out = [], kept = [];
+    for (const [index, raw] of entries.entries()) {
       const entry = identity.projectEntry(raw), key = projectedCompletionKey(entry);
       if (key !== null) {
         if (seen.has(key)) continue;
         seen.add(key);
       }
-      if (!taskConnectionError(entry)) out.push(entry);
+      if (!taskConnectionError(entry)) { out.push(entry); kept.push(positions[index]); }
     }
-    memo = {generation, raw:entries, seen, out};
-    return out;
+    memo = {generation, raw:entries, seen, out, positions:kept};
+    return memo;
   };
 }
 
@@ -81,7 +106,7 @@ export function createWatchMailReader(home, readEntries = null,
   {readCards = null, readWorks = null, readRoles = () => [], metrics = null} = {}) {
   const snapshots = new WeakMap();
   const ledger = createWatchLedgerView(metrics);
-  const projectMemo = createProjectionMemo();
+  let projectMemo = createProjectionMemo(), latestProjected = null;
   let last = null, firstRead = true;
   return {
     readEntries() {
@@ -90,10 +115,23 @@ export function createWatchMailReader(home, readEntries = null,
       try {
         const roles = [...new Set(readRoles())].sort(), roleKey = JSON.stringify(roles);
         // 조회 DB 잠금 다음 원본 snapshot. 실제 전송/OS 조회 전에 두 트랜잭션을 닫는다.
-        const value = withWatchMailboxViews(home, ({raw, projected, cards}) => {
+        const indexReady = (db, info, source) => {
+          if (!db || readEntries) return true;
+          const meta = watchKindMeta(db);
+          if (!validWatchKindMeta(meta, info) || info.position - meta.position > WATCH_KIND_HOLD_ROWS) return false;
+          return applyWatchKindState(db, source, info, {limit:WATCH_KIND_HOLD_ROWS}).done;
+        };
+        const collect = () => withWatchMailboxViews(home, ({raw, projected, cards}) => {
           let works = null;
           try { works = readWorks?.() ?? null; } catch { /* 기존 readWorks 오류 경계에서 보고한다. */ }
           const entries = readEntries ? readEntries() : ledger(raw.store, raw.info);
+          const snapshot = !readEntries && ledger.peek();
+          const index = snapshot && rawKindPositions(raw.store?.db, snapshot, last?.index);
+          const rawBounds = snapshot && capturedBounds(raw, last?.rawBounds, last?.key);
+          const projectedBounds = snapshot && projected &&
+            capturedBounds(projected, last?.projectedBounds, last?.projectedKey);
+          const rawCollection = snapshot && createCollection('raw', entries, snapshot.positions, index,
+            snapshot.generation, last?.rawCollection, {bounds:rawBounds});
           const roleState = !readEntries && projected &&
             applyWatchRoleState(home, projected.store, projected.info, cards, metrics);
           const roleStateKey = roleState &&
@@ -106,7 +144,8 @@ export function createWatchMailReader(home, readEntries = null,
           const factsKey = state && JSON.stringify([state.generation, state.revision, state.stateVersion]);
           const scopeFacts = factsKey && last?.factsKey === factsKey &&
             last.cards === cards && last.works === works && sameWatchCards(last.scopeFacts, cards) ? last.scopeFacts :
-            state && !state.legacyRequired ? captureWatchScopeFacts(projected.store, cards, works, entries) : null;
+            state && !state.legacyRequired ? captureWatchScopeFacts(projected.store, cards, works,
+              rawCollection.states.get('transfers').list) : null;
           const key = stateKey(raw.info), projectedKey = stateKey(projected?.info);
           const sameRaw = last?.key === key, sameRoles = last?.roleKey === roleKey;
           const queries = (view, previous, same, withRecent = false) =>
@@ -114,21 +153,25 @@ export function createWatchMailReader(home, readEntries = null,
             waiting:same ? previous.waiting : mailWaitingLetters(view.store),
             recent:new Map(withRecent ? roles.map(role => [role, mailRecentLetters(view.store, role)]) : []),
           };
-          return {raw:entries, key, projectedKey, cards, works, factsKey, scopeFacts, roleKey, roleStateKey, roleFacts,
+          return {raw:entries, index, rawBounds, projectedBounds, rawCollection, positions:snapshot?.positions,
+            key, projectedKey, cards, works, factsKey, scopeFacts, roleKey, roleStateKey, roleFacts,
             projectionGeneration:projected?.info.generation,
             addresses:cards?.map(card => [card.key, card.id]),
             letters:sameRaw ? last.letters : mailReminderCandidates(raw.store),
             rawQueries:queries(raw, last?.rawQueries, sameRaw, true),
             projectedQueries:projected ? queries(projected, last?.projectedQueries,
               last?.projectedKey === projectedKey && Boolean(last?.projectedQueries)) : null};
-        }, readCards, metrics);
+        }, readCards, metrics, indexReady);
+        let value = collect();
+        while (!value) { buildWatchKindState(home); value = collect(); }
         // commit 실패 때는 이전 정상 후보로 대체하지 않는다.
-        if (last?.raw === value.raw && last.key === value.key && last.projectedKey === value.projectedKey &&
+        if (last?.raw === value.raw && last.index === value.index && last.key === value.key && last.projectedKey === value.projectedKey &&
             last.cards === value.cards && last.works === value.works && last.factsKey === value.factsKey &&
             last.scopeFacts === value.scopeFacts && last.roleKey === roleKey &&
             last.roleFacts === value.roleFacts && last.roleStateKey === value.roleStateKey) return last.entries;
         // 이미 내준 수집의 판정은 뒤의 설정·카드 주소 변화로 바꾸지 않는다.
         const entries = snapshots.has(value.raw) ? value.raw.slice() : value.raw;
+        attachWatchLedgerHandle(entries, value.rawCollection?.handle);
         rememberMailboxQueries(entries, value.rawQueries);
         last = {...value, entries};snapshots.set(entries, last);
         return entries;
@@ -140,10 +183,39 @@ export function createWatchMailReader(home, readEntries = null,
       states: {
         open: () => !readCards || storageMode(home) === 'none' ? null :
           openWatchStateSnapshot(home, ledgerViewPath(home), readCards),
-        reset: () => withLedgerView(home, db => {
-          db?.exec('DELETE FROM watch_mail_projection');
+        reset: (keys = []) => withLedgerView(home, db => {
+          if (!keys.length || keys.some(key => !['kind-index', 'watch-folds', 'ledger-array'].includes(key))) {
+            db?.exec('DELETE FROM watch_mail_projection');
+          }
+          if (keys.includes('kind-index') && db && watchKindMeta(db)) db.exec('DELETE FROM watch_kind_meta');
         }),
       },
+      foldDiffs: snapshot => {
+        if (!last?.rawCollection || last.rawCollection.generation !== snapshot.info.generation ||
+            last.rawCollection.position !== snapshot.info.position) return [];
+        const info = {...snapshot.info, entries:last.raw, positions:last.positions};
+        const index = rawKindPositions(snapshot.db, info, null);
+        const compare = (view, entries, positions, live) => {
+          const rebuilt = createCollection(view, entries, positions, index, live.generation, null, {});
+          const left = watchFolds.digests(view, live.states), right = watchFolds.digests(view, rebuilt.states);
+          if (view === 'projected') {
+            const inputDigest = state => createHash('sha256').update(JSON.stringify(
+              [[...state.inputs], state.mailboxTask, state.unusualDispatch])).digest('hex');
+            left.inputs = inputDigest(live); right.inputs = inputDigest(rebuilt);
+          }
+          return Object.keys(left).filter(key => left[key] !== right[key]).map(key => ({
+            name:view + '/' + key, live:left[key], replayed:right[key],
+          }));
+        };
+        const diffs = compare('raw', last.raw, last.positions, last.rawCollection);
+        if (last.projected && latestProjected) {
+          diffs.push(...compare('projected', last.projected, last.projectedPositions, latestProjected));
+        }
+        if (!diffs.length) return [];
+        const fingerprint = createHash('sha256').update(JSON.stringify(diffs)).digest('hex').slice(0,12);
+        return [{key:'watch-folds', fingerprint, detail:diffs.map(d => d.name).join(', ')}];
+      },
+      kindCounts: () => withLedgerView(home, db => db && watchKindCounts(db)),
       peek: () => ledger.peek(),
       newProjector: () => domainProjector(null),
       info: () => withLedgerView(home, (cache, info) => ({generation:info.generation, position:info.position})),
@@ -222,7 +294,12 @@ export function createWatchMailReader(home, readEntries = null,
       }),
     },
     // 교체: 증분 상태를 버려 다음 읽기가 원본에서 처음부터 다시 만들게 한다.
-    resetIncremental() { ledger.reset();last = null; },
+    resetIncremental() {
+      projectMemo = createProjectionMemo();
+      latestProjected = null;
+      last = null;
+      ledger.reset();
+    },
     letters(entries) {
       const value = snapshots.get(entries);
       if (!value) throw new Error('감시 우편과 원장 수집 버전이 다릅니다');
@@ -238,7 +315,16 @@ export function createWatchMailReader(home, readEntries = null,
         return project(entries, cards);
       }
       if (!value.projected) {
-        value.projected = projectMemo(entries, cards, value.projectionGeneration);
+        const current = value === last;
+        const memo = current ? projectMemo : createProjectionMemo();
+        const projection = memo(entries, cards, value.projectionGeneration, value.positions);
+        value.projected = projection.out;
+        value.projectedPositions = projection.positions;
+        const collection = createCollection('projected', projection.out, projection.positions, value.index,
+          value.projectionGeneration, current ? latestProjected : null,
+          {scope:value.scopeFacts, bounds:value.projectedBounds});
+        attachWatchLedgerHandle(value.projected, collection.handle);
+        if (current) latestProjected = collection;
         rememberMailboxQueries(value.projected, value.projectedQueries);
         rememberWatchScopeFacts(value.projected, cards, value.scopeFacts);
         rememberWatchRoleState(value.projected, cards, value.roleFacts);
