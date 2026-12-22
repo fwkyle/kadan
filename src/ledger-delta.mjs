@@ -26,9 +26,10 @@ const HISTORY_STREAM=/^(cards|works)\/([\p{L}\p{N}_-]+\/([\p{L}\p{N}_-]+))\/even
 //  works 업무 키 · executions 실행 키(다른 업무에 새로 연결될 수 있다)
 //  mails 우편 ID와 본문 지문(답장은 둘 다로 가리킬 수 있다) · decisions 결정 기록
 //  ignore 이 계산이 읽지 않는 종류(start·stop)
+//  only 원장 줄은 여기 적은 종류만 무관하다고 본다(위의 원장 규칙 대신). 전송 길처럼 읽는 종류가 많은 계산이 쓴다
 // 확정 인계(handover)와 start·stop은 UNREAD_KINDS에 없으므로 ignore에 적지 않는 한 늘 영향 있음이다.
 export function rowsAffect(rows,{db},needs){
- const {newCards=false,decisions=false,ignore=[]}=needs;
+ const {newCards=false,decisions=false,ignore=[],only=null}=needs;
  const [cards,works,executions,mails]=['cards','works','executions','mails']
   .map(name=>(needs[name]??[]).filter(Boolean));
  const added=new Map(LEDGER.map(stream=>[stream,[]]));
@@ -37,7 +38,7 @@ export function rowsAffect(rows,{db},needs){
   if(!value||typeof value!=='object'||Array.isArray(value))return true;
   if(added.has(stream)){
    validateDomainEvent(stream,value);
-   if(ledgerRowAffects(value,mails,ignore))return true;
+   if(only?!only.includes(value.kind):ledgerRowAffects(value,mails,ignore))return true;
    added.get(stream).push({seq,value});continue;
   }
   if(UNREAD_STREAMS.test(stream))continue;

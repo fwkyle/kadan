@@ -90,11 +90,14 @@ export function startRoleProfile({home,role,profile,previous,reusing=false}) {
   return profile ?? (Object.hasOwn(config.roles,role) ? config.roles[role] : undefined);
 }
 
-function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCards,historical=false}) {
+// snapshot: 전송 길이 이미 읽은 카드·업무 목록(send-snapshot.mjs). 없으면 새로 읽는다.
+function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCards,snapshot,historical=false}) {
   const unavailable=[];
   const read=(label,fn,fallback)=>{try{return fn();}catch(error){unavailable.push(`${label}: ${error.message}`);return fallback;}};
-  const works=infer?read('업무 조회',()=>new WorkStore(home).listLatest(),[]):[];
-  const cards=providedCards?[...providedCards]:read('카드 조회',()=>new CardStore(home).listSummaries(),[]),identity=taskIdentity(cards);
+  const works=infer?read('업무 조회',()=>snapshot?[...snapshot.works]:new WorkStore(home).listLatest(),[]):[];
+  const cards=providedCards?[...providedCards]
+    :read('카드 조회',()=>snapshot?[...snapshot.cards]:new CardStore(home).listSummaries(),[]);
+  const identity=taskIdentity(cards);
   const {workKey,executionKey}=mailContext;
   let card=executionKey ? read('연결 실행',()=>new CardStore(home).get(executionKey),null) : null;
   if (taskId) {
@@ -195,10 +198,10 @@ function referencePaths(profile) {
 
 // --raw는 역할 지침을 붙이지 않을 뿐 받는 역할의 프로필까지 없애지 않는다. 옛 세션 발령 막기(dispatch-runner-guard)가
 // raw 발령에서도 작업자·검수자를 알아보도록, 지침 없이 프로필 판정만 composeRoleInstructions와 같은 규칙으로 한다.
-export function inferDispatchProfile({home,role,profile,taskId,mailContext,entries=readLedger(home),cards}) {
+export function inferDispatchProfile({home,role,profile,taskId,mailContext,entries=readLedger(home),cards,snapshot}) {
   try {
     const explicit=explicitProfile({role,profile,entries,config:readRoleInstructionsConfig(home)});
-    const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards});
+    const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards,snapshot});
     return explicit||selectProfile({role,entries,context});
   } catch (error) {
     if (!error.delivery) error.delivery='not-sent';
@@ -209,9 +212,9 @@ export function inferDispatchProfile({home,role,profile,taskId,mailContext,entri
 // 발령하는 카드 자체가 요구하는 프로필(review→reviewer, 구현·수정 등→worker). 세션 시작 프로필과 상관없이
 // 카드 단계만 본다 — 작업자로 띄운 세션에 검수 카드가 가는 일을 발령 막기가 알아보게 한다(2026-10-02 [kyle]).
 // 판정이 안 되거나 자료가 어긋나면 null — 호출부는 기존 동작을 그대로 둔다.
-export function inferCardPhaseProfile({home,role,taskId,mailContext,entries=readLedger(home),cards}) {
+export function inferCardPhaseProfile({home,role,taskId,mailContext,entries=readLedger(home),cards,snapshot}) {
   try {
-    const context=facts(home,entries,{taskId,mailContext,infer:true,cards});
+    const context=facts(home,entries,{taskId,mailContext,infer:true,cards,snapshot});
     // 이 카드를 못 찾으면 그 역할의 다른 카드 단계로 대신 정하지 않는다
     if (!context.card) return null;
     const phase=phaseProfile({role,entries,context});
@@ -247,13 +250,14 @@ function decideInstructionsMode({role,profile,templateDigest,entries,current,una
 }
 
 // historical: 이미 저장된 우편을 읽을 때만 true(Mailbox.read). 보내는 쪽은 주지 않는다.
-export function composeRoleInstructions({home,role,message='',profile,raw=false,taskId,mailContext,entries=readLedger(home),cards,slim=false,historical=false}) {
+export function composeRoleInstructions({home,role,message='',profile,raw=false,taskId,mailContext,
+  entries=readLedger(home),cards,snapshot,slim=false,historical=false}) {
   try {
     const config=readRoleInstructionsConfig(home);
     if (raw) return {message,instructions:null,metadata:{status:'not-applied',reason:'explicit-raw',...(config.configDigest?{configDigest:config.configDigest}: {})}};
     {
       const explicit=explicitProfile({role,profile,entries,config});
-      const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards,historical});
+      const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards,snapshot,historical});
       const selected=explicit||selectProfile({role,entries,context});
       if (!selected.profile) return {message,instructions:null,metadata:{status:'not-applied',reason:selected.source,...(context.unavailable.length?{unavailable:context.unavailable}: {})}};
       const templates=['common',selected.profile].map(name=>({name,...readFile(config.templates[name]||path.join(templateRoot,`${name}.md`),{template:true})}));

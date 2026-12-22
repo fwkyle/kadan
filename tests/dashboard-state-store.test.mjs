@@ -287,7 +287,7 @@ test('[R2-4] work 요약·localSupers·snapshot 안 readOperationsFlowInputs는 
     for (const value of summaries.values()) assert.doesNotMatch(String(value.followup.next ?? ''), /후속 근거 조회 실패/);
     assert.deepEqual(localSupers(f.home), []);
     const inputs = storageSnapshot(f.home, () => readOperationsFlowInputs(f.home, works,
-      {cards: f.cards.list(), ledgerState: null, decisions: [], decisionError: null}));
+      {cards: f.cards.list(), decisions: [], decisionError: null}));
     assert.equal(inputs.sources.error, null);
     assert.equal(fs.existsSync(cacheFile(f.home)), false);
   } finally { fs.chmodSync(path.join(f.home, '.cache'), 0o700); }

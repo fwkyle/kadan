@@ -190,7 +190,10 @@ export function storageVersion(home){return storageMode(home)==='none'?null:tran
 // 잠금을 2.6초, send가 1.5초 쥐어 부하가 높을 때 다른 쓰기(감시 포함)가 busy_timeout을 넘겨 실패했다.
 // affects(rows,{db,version,value}): 미리 계산한 뒤 붙은 줄 [{stream,seq,payload}]이 value에 영향을 주는가(ledger-delta.mjs).
 // 정확히 false를 돌려줄 때만 미리 한 계산을 쓴다. 주지 않으면 무엇이든 붙었을 때 다시 계산한다.
-export function prepareOutsideLock(home,compute,{affects=null}={}){
+// initial: 부르는 쪽이 이미 한 계산 {identity,version,value}. 있으면 잠금 밖 계산을 건너뛴다(send-snapshot.mjs).
+//  identity·version은 value가 기대는 읽기보다 먼저 얻은 값이어야 한다. 늦게 얻으면 그 사이 붙은 줄이 보이지 않는다.
+export function prepareOutsideLock(home,compute,{affects=null,initial=null}={}){
+ if(initial)return ()=>stillValid(home,{...initial,affects})?initial.value:compute();
  // 식별값을 번호보다 먼저 읽는다: 그 사이나 뒤에 파일이 교체되면 잠금 안의 식별값과 어긋난다.
  const identity=identityOrNull(home),version=storageVersion(home);
  let early=null;
@@ -201,18 +204,29 @@ export function prepareOutsideLock(home,compute,{affects=null}={}){
 // 이보다 많이 붙었으면 하나씩 가리지 않고 다시 계산한다(평소에는 10초에 한 줄쯤 붙는다).
 const DELTA_MAX=1000;
 const identityOrNull=home=>{try{return databaseIdentity(home)}catch{return null}};
-// 판정할 수 없으면 모두 false(전체 재계산)다: DB 교체, 번호 역전·빈 번호, 너무 많은 새 줄, affects가 던진 오류.
-function stillValid(home,{identity,version,affects,value}){
+// 그 시점(identity·version) 뒤에 붙은 줄 {now,rows:[{rowid,stream,seq,payload}]}. now는 지금의 마지막 번호다.
+// 판정할 수 없으면 null: DB 교체, 번호 역전·빈 번호, 너무 많은 새 줄.
+export function eventsSince(home,{identity,version}){
  // 식별값을 못 읽었으면(null) 두 번 다 못 읽었더라도 같은 파일이라고 보지 않는다.
- if(!identity||identityOrNull(home)!==identity)return false;
- const now=storageVersion(home);
- if(now===version)return true;
- if(!affects||now<version||now-version>DELTA_MAX)return false;
+ if(!identity||identityOrNull(home)!==identity)return null;
  return transaction(home,db=>{
+  const now=storageVersion(home);
+  if(now===version)return {now,rows:[]};
+  if(now<version||now-version>DELTA_MAX)return null;
   // NOT INDEXED: rowid 범위로만 찾아 새 줄 수만큼만 읽는다.
-  const rows=db.prepare('SELECT stream,seq,payload FROM events NOT INDEXED WHERE rowid>? ORDER BY rowid').all(version);
-  if(rows.length!==now-version)return false;
-  try{return affects(rows,{db,version,value})===false}catch{return false}
+  const rows=db.prepare('SELECT rowid,stream,seq,payload FROM events NOT INDEXED WHERE rowid>? ORDER BY rowid')
+   .all(version);
+  return rows.length===now-version?{now,rows}:null;
+ },{readOnly:true});
+}
+// 판정할 수 없거나 affects가 던지면 모두 false(전체 재계산)다.
+function stillValid(home,{identity,version,affects,value}){
+ const delta=eventsSince(home,{identity,version});
+ if(!delta)return false;
+ if(!delta.rows.length)return true;
+ if(!affects)return false;
+ return transaction(home,db=>{
+  try{return affects(delta.rows,{db,version,value})===false}catch{return false}
  },{readOnly:true});
 }
 export function preparedTransaction(home,compute,apply,options){
