@@ -68,7 +68,8 @@ export function rememberWatchScopeFacts(entries, cards, facts) {
 
 export function watchScopeFacts(entries, cards) {
   const found = snapshots.get(entries);
-  return found?.length === entries.length && found.cards === cards && sameWatchCards(found.facts, cards)
+  // 손잡이는 길이가 없다(둘 다 undefined로 같다). 기억한 수집이 없는 경우를 먼저 가른다.
+  return found && found.length === entries.length && found.cards === cards && sameWatchCards(found.facts, cards)
     ? found.facts : null;
 }
 

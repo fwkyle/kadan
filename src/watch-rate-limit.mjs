@@ -1,4 +1,4 @@
-import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 
 export const RETRY_DELAYS = [60_000, 120_000, 180_000];
@@ -47,6 +47,9 @@ export class RateLimitRetry {
     if (!this.resume) return suppressed;
     const handle = watchLedgerHandle(entries);
     const retries = handle?.fold('retry'), successes = handle?.fold('success');
+    // 접힌 상태가 없는 조회(원문 손잡이)·평범한 배열은 예전 배열 계산이다. 손잡이는 읽는 종류만 호출 동안 읽는다.
+    // 원장이 10배면 이 폴백이 읽는 발령·완료·재시도 건수가 10배다(감시기 주기는 접힌 상태를 쓴다).
+    if (!retries) entries = watchEntries(entries, ['rate-limit-retry', 'done', 'send']);
     const latest = retries ? Array.from(retries.values(), row => row.last)
       : new Map(entries.filter(e=>e.kind==='rate-limit-retry').map(e=>[e.key,e]));
     for(const last of latest.values()) {

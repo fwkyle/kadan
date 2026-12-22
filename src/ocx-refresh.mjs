@@ -3,6 +3,7 @@
 // `ocx account refresh openai`를 한 번 불러 숫자를 새로 받고, 결과를 경보에 붙인다. 멈춘 창을 푸는 일은 하지 않는다(감독 몫).
 // 지키는 것: 명령은 이 하나뿐, 전 역할 통틀어 30분에 1번, 시간 상한 30초, ocx 원래 출력(stdout·stderr)은 어디에도 저장하지 않는다.
 import { spawnSync } from "node:child_process";
+import { watchEntries, watchLedgerHandle } from "./watch-ledger-handle.mjs";
 
 export const OCX_REFRESH_INTERVAL_MS = 30 * 60_000;
 export const OCX_REFRESH_TIMEOUT_MS = 30_000;
@@ -34,7 +35,8 @@ export const OPENAI_MODEL_NAME = /^(?:gpt-|o[134](?:-|$)|codex-)/iu;
 // 지금 세대를 띄운 start 기록: 그 역할의 마지막 start 중 재사용 기록을 뺀 것. 살아 있는 세션을 `kadan start`로 다시 부르면 명령 없는 start
 // (`reuseOf`가 그 세대를 띄운 기록을 가리킴)가 붙는데, 이 기록은 세대를 바꾸지 않는다 — ocx 대상 판단(codexBasis)과 교대 안내
 // (watch-limit-fallback.mjs)가 같은 기록을 읽도록 읽는 법을 여기 한 곳에 둔다.
-export const generationStart = (entries, role) => (entries ?? []).findLast(
+// 감시 수집 손잡이면 start 기록만 호출 동안 읽는다(한도 경보가 있을 때만 불린다). 원장이 10배면 그 start 건수가 10배다.
+export const generationStart = (entries, role) => (watchEntries(entries, ["start"]) ?? []).findLast(
   (e) => e?.kind === "start" && e.role === role && !e.reuseOf && !e.reused);
 
 // 반환: {target:true, basis} | {target:false, reason:'not-codex'} | {target:false, reason:'other-provider'|'unknown-provider', basis}
@@ -62,7 +64,8 @@ export function createOcxRefresher({ record = () => {}, env = process.env, run =
   // 같은 순회 안에서 원장 읽기가 낡아도 두 번 부르지 않게 마지막 결과를 메모리에도 둔다.
   let memo = null;
   return function refresh({ entries, now, trigger }) {
-    const ledger = (entries ?? []).findLast((e) => e?.kind === "ocx-refresh");
+    const handle = watchLedgerHandle(entries);
+    const ledger = handle ? handle.lastOf("ocx-refresh") : (entries ?? []).findLast((e) => e?.kind === "ocx-refresh");
     const last = [ledger, memo].filter(Boolean).sort((a, b) => entryAt(b) - entryAt(a))[0];
     if (last && now - entryAt(last) < OCX_REFRESH_INTERVAL_MS) {
       return { ...summary(last), cached: true, ageMs: Math.max(0, now - entryAt(last)) };

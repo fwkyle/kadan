@@ -1,5 +1,5 @@
 import {lastStart} from './lifecycle-tail.mjs';
-import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchLedgerHandle, watchLedgerFold, watchEntries} from './watch-ledger-handle.mjs';
 import { isNotificationHold } from './notification-guard.mjs';
 import {taskIdentity} from './task-identity.mjs';
 // 감시AI가 호출하는 보고 경계. 판단은 AI, 저장·중복 방지·상신은 이 명령의 책임이다.
@@ -52,9 +52,21 @@ export function bundleOf(report) {
   return `${report.verdict}${idle?':idle':''}`;
 }
 
+// 감시AI 기록 종류(모두 종류 색인에 있다). 손잡이는 이 종류만 호출 동안 읽는다.
+const AI_KINDS = ['watch-ai-request', 'watch-ai-report', 'watch-ai-retired', 'watch-ai-call', 'watch-ai-delivery'];
+// 그 카드를 가리키는 사건과 확정 인계만 추린 목록. 평범한 배열은 그대로다.
+// 이 데이터가 10배면? 손잡이는 그 카드의 사건 수와 인계 건수만큼만 읽는다.
+const cardEntries = (entries, addresses) => {
+  const handle = watchLedgerHandle(entries);
+  return handle ? handle.refs(addresses.filter(Boolean), ['handover']) : entries;
+};
+
+// 원장이 10배여도 감시 수집 손잡이는 접어 둔 "살아 있는 보고" 표를 그대로 읽는다.
 export function latestWatchReports(entries) {
+  const folded = watchLedgerFold(entries, 'reports');
+  if (folded) return [...folded.values()];
   const states = new Map();
-  for (const e of entries) {
+  for (const e of watchEntries(entries, ['watch-ai-report', 'watch-ai-retired'])) {
     if (e.kind === 'watch-ai-report' && e.accepted) states.set(e.key,e);
     if (e.kind === 'watch-ai-retired') states.delete(e.key);
   }
@@ -65,8 +77,8 @@ export function latestWatchReports(entries) {
 export function waitingWithoutAsking(entries, {role, taskId}, cards = []) {
   if (!role || !taskId) return false;
   const identity = taskIdentity(cards);
-  const projected = identity.project(entries);
   const address = identity.resolve(taskId);
+  const projected = identity.project(cardEntries(entries, [taskId, address.key, address.taskId]));
   const task = address.key || address.taskId;
   const execution = e => {
     const found = identity.resolve(e.taskId, e.executionKey);
@@ -85,15 +97,20 @@ export function waitingWithoutAsking(entries, {role, taskId}, cards = []) {
 function currentRequest(request,cards,entries,parents,works=[]) {
   if(watchResponsibility(request.role,cards,entries,parents,request.source,works)!==request.responsibility)return false;
   if(request.source!=='progress')return true;
-  const identity=taskIdentity(cards);entries=identity.project(entries);
+  const identity=taskIdentity(cards),address=identity.resolve(request.taskId);
+  entries=identity.project(cardEntries(entries,[request.taskId,address.key,address.taskId]));
   return cards.some(card=>identity.resolve(request.taskId).key===card.key&&card.status==='assigned'&&card.activity==='running'
     &&card.workType!=='coordination'&&effectiveCardRole(card,entries,identity)===request.role)
     &&openTaskIds(entries,request.role).includes(identity.resolve(request.taskId).taskId);
 }
 
 export class WatchReports {
-  constructor({home, floor, send, now=Date.now, readEntries, readCards, readWorks, record, readRequest, readAutopilotWingman}) {
+  constructor({home, floor, send, now=Date.now, readEntries, readCards, readWorks, record, readRequest, readAutopilotWingman,
+    projectEntries=null}) {
     Object.assign(this,{home:path.resolve(home),floor,send,now});
+    // 감시기 안에서는 수집 손잡이의 주소 해석 뒤 조회를 받아 책임 범위를 저장한 사실로 계산한다(원장을 다시 훑지 않는다).
+    // 없으면(watch-report 명령·시험) 받은 원장 그대로 예전처럼 계산한다. 두 길의 책임 지문은 같다.
+    this.scopeEntries = (entries, cards) => projectEntries && watchLedgerHandle(entries) ? projectEntries(entries, cards) : entries;
     this.readEntries = readEntries ?? (() => readLedger(this.home));
     // 일반 읽기는 호출 기록의 큰 필드(parents·routes)를 뺀다. 읽기를 주입해도 원본 단건 조회는 항상 저장소에서 한다. 저장소에 없으면 받은 기록을 그대로 쓴다.
     this.readRequest = readRequest ?? (id => readWatchRequest(this.home,id));
@@ -122,7 +139,8 @@ export class WatchReports {
   request({source,role,taskId=null,parents=new Map(),routes=new Map(),superRole=null,hierarchyPath=null,userNotify=false,timeoutMs=WATCH_AI_TIMEOUT_MS,observationDigest=null,evidenceDigest=null}) {
     const entries=this.entries();
     const works=this.readEffectiveWorks(entries);
-    const responsibility=watchResponsibility(role,this.readCards(),entries,parents,source,works);
+    const cards=this.readCards();
+    const responsibility=watchResponsibility(role,cards,this.scopeEntries(entries,cards),parents,source,works);
     if (!responsibility) return null;
     const requestId=randomUUID(),at=this.now();
     const dir=path.join(this.home,'watch-ai',requestId);
@@ -135,7 +153,7 @@ export class WatchReports {
     return request;
   }
   receipt(requestId) {
-    const entries=this.entries();
+    const entries=watchEntries(this.entries(),['watch-ai-report','watch-ai-delivery']);
     const report=entries.find(e=>e.kind==='watch-ai-report'&&e.requestId===requestId);
     if (!report) return null;
     const delivery=entries.findLast(e=>e.kind==='watch-ai-delivery'&&e.requestId===requestId);
@@ -154,25 +172,25 @@ export class WatchReports {
     reason=reason.replace(/[\x00-\x1f\x7f]/g,' ').trim();
     let request,parents,report,duplicate=false,complete=false;
     this.locked(()=>{
-      const entries=this.entries();
-      request=entries.find(e=>e.kind==='watch-ai-request'&&e.requestId===requestId);
+      const entries=this.entries(),ai=watchEntries(entries,AI_KINDS);
+      request=ai.find(e=>e.kind==='watch-ai-request'&&e.requestId===requestId);
       if (!request) throw new Error('감시AI 호출 기록 없음');
       request=this.fullRequest(request);
       if (request.protocol === 2 && verdict === '죽음') throw new Error('새 감시AI 보고는 죽음을 쓰지 않습니다. 완료 후 대기는 실행완료, 연결·압축 실패는 응답장애, 근거 부족은 모름으로 보고하세요.');
-      const old=entries.find(e=>e.kind==='watch-ai-report'&&e.requestId===requestId);
+      const old=ai.find(e=>e.kind==='watch-ai-report'&&e.requestId===requestId);
       if (old) {
         duplicate=true; report=old;
-        complete=!old.notify||Boolean(entries.findLast(e=>e.kind==='watch-ai-delivery'&&e.requestId===requestId));
+        complete=!old.notify||Boolean(ai.findLast(e=>e.kind==='watch-ai-delivery'&&e.requestId===requestId));
         return;
       }
       parents=request.hierarchyPath ? parseHierarchy(JSON.parse(fs.readFileSync(request.hierarchyPath,'utf8'))) : new Map(request.parents);
       const cards=this.readCards(),identity=taskIdentity(cards);
-      const current=currentRequest(request,cards,entries,parents,this.readEffectiveWorks(entries));
+      const current=currentRequest(request,cards,this.scopeEntries(entries,cards),parents,this.readEffectiveWorks(entries));
       // 거절 원인은 첫 번째로 맞는 고정 코드 하나만 남긴다(진단용).
       const staleReason=this.now()>request.expiresAt?'expired'
-        :entries.some(e=>e.kind==='watch-ai-call'&&e.requestId===requestId)?'call-recorded'
+        :ai.some(e=>e.kind==='watch-ai-call'&&e.requestId===requestId)?'call-recorded'
         :!current?'responsibility-changed'
-        :entries.findLast(e=>e.kind==='watch-ai-request'&&e.key===request.key)?.requestId!==requestId
+        :ai.findLast(e=>e.kind==='watch-ai-request'&&e.key===request.key)?.requestId!==requestId
           ?'superseded-request':null;
       const stale=staleReason!==null;
       const previous=latestWatchReports(entries).find(e=>e.key===request.key);
@@ -260,18 +278,20 @@ export class WatchReports {
     return this.completed(request,{...report,recipient,delivery,escalation},reported?true:undefined);
   }
   retryHeld(entries,parents,{suppressedSupervisorSessions=null}={}) {
-    const deliveries=new Map(entries.filter(e=>e.kind==='watch-ai-delivery').map(e=>[e.requestId,e]));
+    // 손잡이면 요청별 마지막 전달 기록을 접어 둔 표를 읽는다(보류가 아닌 요청은 빈 칸). 원장이 10배여도 주기마다 훑지 않는다.
+    const folded=watchLedgerFold(entries,'deliveries');
+    const deliveries=folded??new Map(watchEntries(entries,['watch-ai-delivery']).filter(e=>e.kind==='watch-ai-delivery').map(e=>[e.requestId,e]));
     for(const pending of deliveries.values()) {
-      if(!pending.held)continue;
+      if(!pending?.held)continue;
       let request,report;
       this.locked(()=>{
-        const fresh=this.entries();
-        if(!fresh.findLast(e=>e.kind==='watch-ai-delivery'&&e.requestId===pending.requestId)?.held)return;
-        request=this.fullRequest(fresh.find(e=>e.kind==='watch-ai-request'&&e.requestId===pending.requestId));
-        report=fresh.find(e=>e.kind==='watch-ai-report'&&e.requestId===pending.requestId);
+        const fresh=this.entries(),ai=watchEntries(fresh,AI_KINDS);
+        if(!ai.findLast(e=>e.kind==='watch-ai-delivery'&&e.requestId===pending.requestId)?.held)return;
+        request=this.fullRequest(ai.find(e=>e.kind==='watch-ai-request'&&e.requestId===pending.requestId));
+        report=ai.find(e=>e.kind==='watch-ai-report'&&e.requestId===pending.requestId);
         const current=report&&latestWatchReports(fresh).find(e=>e.key===report.key);
         // 회복 뒤 재발한 새 알림이 옛 보류 알림을 대체한다. 같은 문제의 notify:false 재확인은 제외한다.
-        const latestNotification=report&&fresh.findLast(e=>e.kind==='watch-ai-report'
+        const latestNotification=report&&ai.findLast(e=>e.kind==='watch-ai-report'
           &&e.accepted&&e.notify&&e.key===report.key);
         // 대상 감독이 이미 한도·선택 창 억제 상태면 보류된 과거 감독 관찰 보고는 재발송하지 않고 취소한다.
         const suppressed=request?.source==='supervisor-health'&&Boolean(suppressedSupervisorSessions?.has(request.session));
@@ -279,8 +299,9 @@ export class WatchReports {
         const sameActiveBundle=Boolean(current&&report&&current.level===report.level
           &&latestNotification?.requestId===report.requestId
           &&bundleOf(current)===bundleOf(report));
+        const freshCards=this.readCards();
         const valid=!suppressed&&request&&sameActiveBundle
-          &&currentRequest(request,this.readCards(),fresh,parents,this.readEffectiveWorks(fresh));
+          &&currentRequest(request,freshCards,this.scopeEntries(fresh,freshCards),parents,this.readEffectiveWorks(fresh));
         const nowIso=new Date(this.now()).toISOString();
         // 전송 전 예약: 여기서 중단되면 전달 불명확이며 다음 순회에 자동 재전송하지 않는다.
         this.record({...pending,by:'watch',held:false,delivery:valid?'unknown':'cancelled',t:nowIso});

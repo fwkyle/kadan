@@ -1,4 +1,4 @@
-import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import {createWatchReplayMetrics, watchMetric} from './watch-replay-metrics.mjs';
@@ -152,7 +152,10 @@ export async function runWatch({
   readEntries,
   readMailLetters = null,
   rememberObservedRoles = null,
-  projectEntries = (entries, cards) => taskIdentity(cards).project(entries).filter(e => !taskConnectionError(e)),
+  // 판독기의 해석 함수를 안 넘긴 호출(시험·부분 조립)의 기본값. 수집 손잡이가 오면 그 주기 동안만 전부 읽어 해석한다
+  // (원장이 10배면 이 기본값의 주기 비용도 10배다. kadan watch는 판독기의 project를 넘겨 이 길을 타지 않는다).
+  projectEntries = (entries, cards) => taskIdentity(cards).project(watchEntries(entries, null))
+    .filter(e => !taskConnectionError(e)),
   readCards = null,
   readWorks = () => [],
   // 사용자 결정 요청 목록. 열린 결정을 올린 감독은 노는 게 아니라 답을 기다리는 것이다(2026-10-05 [kyle]).
@@ -584,7 +587,9 @@ export async function runWatch({
           const currentScope=buildWatchScope(currentCards,currentEntries,parents,readWorks().map(w=>withEffectiveOwner(w,currentEntries)));
           const currentTasks=currentScope.entries.filter(e=>e.role===seen.role);
           if(currentTasks.length!==1||currentTasks[0].taskId!==taskId)return false;
-          const lastInput=list=>list.findLast(e=>e.kind==='send'&&e.transport!=='mailbox'&&e.role===seen.role);
+          // 손잡이면 재개를 실제로 확인하는 이 순간에만 발령 기록을 읽는다(주기마다 읽지 않는다).
+          // 원장이 10배면 이 확인 한 번이 읽는 발령 건수가 10배다.
+          const lastInput=list=>watchEntries(list,['send']).findLast(e=>e.kind==='send'&&e.transport!=='mailbox'&&e.role===seen.role);
           if(JSON.stringify(lastInput(entries))!==JSON.stringify(lastInput(currentEntries)))return false;
           const current=collectRoles(floor,currentEntries,new Set([session])).observations.get(session);
           return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
@@ -1135,8 +1140,11 @@ export async function runWatch({
           const screen=roles.observations.get(a.session)?.screen;
           if(typeof screen!=='string'||![...screenDisconnects(screen).values()].some(l=>disconnectKind(l)==='한도'))continue;
           restoredChecked.add(a.id);
-          const shownAt=sinceMs(entries.findLast(e=>e?.kind==='alert'&&e.id===a.id));
-          if(entries.some(e=>e?.kind==='ocx-refresh'&&sinceMs(e)>=shownAt))continue;
+          // 감시 수집 손잡이면 그 경보와 ocx 새로고침 기록만 종류 색인으로 읽는다(복원한 한도 경보마다 한 번).
+          // 원장이 10배여도 그 경보 한 건과 새로고침 기록 수만큼이다.
+          const ledgerHandle=watchLedgerHandle(entries);
+          const shownAt=sinceMs(ledgerHandle?ledgerHandle.lastOf('alert',a.id):entries.findLast(e=>e?.kind==='alert'&&e.id===a.id));
+          if((ledgerHandle?ledgerHandle.kind(['ocx-refresh']):entries).some(e=>e?.kind==='ocx-refresh'&&sinceMs(e)>=shownAt))continue;
           refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});
         }catch{}
       }

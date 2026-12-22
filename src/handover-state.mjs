@@ -52,9 +52,9 @@ export const transfersFold = {
   dump: state => state.list,
 };
 function transferredHandovers(entries) {
-  if (!Array.isArray(entries)) return [...entries].filter(isTransferred);
   const fold = watchLedgerFold(entries, 'transfers');
   if (fold) return fold.list;
+  if (!Array.isArray(entries)) return [...entries].filter(isTransferred);
   const hit = transferredCache.get(entries);
   if (hit && hit.length === entries.length) return hit.transferred;
   const transferred = entries.filter(isTransferred);

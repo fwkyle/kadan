@@ -427,6 +427,38 @@ test('2단계 확인 창이 모르는 모양이면: 더 누르지 않고 직속 
   assert.match(r.sent[0].message, /자동 선택 실패: 선택지를 고른 뒤 확인 창을 알아보지 못함 — 더 누르지 않음/u);
 });
 
+test('이력 조회가 잠금으로 실패한 주기는 확인한 것으로 남기지 않는다: 다음 주기에 다시 읽어 같은 세대를 다시 누르지 않는다', async () => {
+  const {createWatchLedgerHandle} = await import('../src/watch-ledger-handle.mjs');
+  const claude = fakeClaude([W1]);
+  const session = `kadan-${W1}`;
+  // 누르다 끊긴 기록(시도 줄만 있음)이 같은 PID·시작 시각에 남아 있다.
+  const prior = {kind: 'account-copy', by: 'watch', role: W1, session, pid: 1, startedAt: stamp(0), t: stamp(0),
+    phase: 'attempt'};
+  let reads = 0;
+  const handle = createWatchLedgerHandle({view: 'raw', generation: 1, position: 1, count: 1, states: new Map(), query: {
+    kind: (names, range) => {
+      reads += 1;
+      assert.deepEqual([names, range.key], [['account-copy'], session]);
+      if (reads === 1) throw Object.assign(new Error('database is locked'), {code: 'ERR_SQLITE_ERROR', errcode: 5});
+      return [prior];
+    }}});
+  const recorded = [];
+  const watch = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {},
+    record: e => recorded.push(e)});
+  const seen = () => new Map([[session, {role: W1, alive: true, pid: 1, expectedPid: 1, harness: 'claude',
+    screen: claude.screens[W1](0), startedAt: stamp(0)}]]);
+  await assert.rejects(watch.tick({observations: seen(), entries: handle, autoAllowed: true}), /database is locked/);
+  const out = await watch.tick({observations: seen(), entries: handle, autoAllowed: true});
+  assert.deepEqual(claude.panes.get(W1).keys, [], '과거 실패 기록이 있는 세대에 키를 보내지 않는다');
+  assert.equal(reads, 2, '실패한 조회 다음 주기에 이력을 다시 읽는다');
+  assert.deepEqual(recorded.filter(e => e.kind === 'account-copy'), []);
+  assert.deepEqual(out.alerts.filter(a => a.copy).map(a => [a.role, a.copy]),
+    [[W1, {result: 'failed', reason: 'interrupted'}]]);
+  // 성공한 조회는 세대마다 한 번이다(없었다는 것도 기억한다).
+  await watch.tick({observations: seen(), entries: handle, autoAllowed: true});
+  assert.equal(reads, 2);
+});
+
 test('원장 배열은 세대마다 한 번만 훑는다: 보류 중인 주기마다 다시 훑지 않고, 자동 선택 대상이 아닌 역할은 훑지 않는다', async () => {
   const claude = fakeClaude([W1]);
   let scans = 0;

@@ -25,6 +25,7 @@ import {watchResponsibility} from '../src/watch-report.mjs';
 import {planNotSentNotices} from '../src/watch-not-sent-notice.mjs';
 import {proceedNoticedKeys} from '../src/watch-proceed-notice.mjs';
 import {MailWatch} from '../src/watch-mail.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 
 const role = 'fixture-worker', session = 'kadan-' + role, lead = 'fixture-lead';
 const at = n => new Date(n * 1000).toISOString();
@@ -89,20 +90,31 @@ test('모든 prefix의 감시 판정이 배열 기준과 같고 중간 재시작
     const raw = reader.readEntries(), entries = reader.project(raw,cards);
     const handle = watchLedgerHandle(raw), projected = watchLedgerHandle(entries);
     assert.ok(handle.brokenChecked && projected.brokenChecked);
-    const tail = previous ? raw.slice(previous.count) : raw;
+    // 판독기는 배열 대신 손잡이를 준다. 배열 기준은 그 손잡이로 원장을 전부 읽은 평범한 배열이다.
+    const rawList = listOf(raw), list = listOf(entries);
+    assert.equal(handle, raw);assert.equal(projected, entries);
+    assert.equal(handle.count,rawList.length);assert.equal(projected.count,list.length);
+    // 이어 읽은 수집의 꼬리는 앞 수집 뒤에 붙은 사건이다. 처음부터 읽은 수집(첫 읽기·재시작·리셋)은 꼬리가 없다.
+    const tail = previous ? rawList.slice(previous.count) : [];
     assert.deepEqual(handle.tail,tail);
-    assert.deepEqual(handle.since(previous?.position ?? 0),tail);
-    assert.deepEqual(handle.kind(['start','stop']),raw.filter(e=>['start','stop'].includes(e.kind)));
-    assert.deepEqual(scan(raw),scanSleeping([...raw]));
+    assert.equal(handle.from,previous ? previous.position : null);
+    assert.deepEqual(handle.since(previous?.position ?? 0),previous ? tail : rawList);
+    assert.deepEqual(handle.kind(['start','stop']),rawList.filter(e=>['start','stop'].includes(e.kind)));
+    // 접힌 상태의 자리 번호(scanned·last의 index)는 수명 사건만 센 순번이라 배열 자리와 숫자가 다르다(읽는 곳 없음).
+    // 그 둘만 빼고 세션별 마지막 수명 사건·순번(seq)·띄운 줄·알림 기록은 Map 순서까지 배열 기준과 같아야 한다.
+    const sleepState = ({scanned, last, ...state}) => ({...state,
+      last:new Map([...last].map(([key, {index, ...row}]) => [key, row]))});
+    assert.deepEqual(sleepState(scan(raw)),sleepState(scanSleeping(listOf(raw))));
+    assert.equal(scanSleeping(raw),scan(raw));
     const requests = new Map();
-    for (const e of entries) {
+    for (const e of list) {
       if (e.kind !== 'watch-ai-request' || !e.evidenceDigest || e.source === 'supervisor-health') continue;
       const previous = requests.get(e.session);
       if (!previous || Date.parse(e.t) > Date.parse(previous.t)) requests.set(e.session,e);
     }
     assert.deepEqual(projected.fold('requests'),requests);
-    assert.equal(handle.facts.bounds.isPreviousAt(role,at(1)), ownerGenerations([...raw]).isPreviousAt(role,at(1)));
-    const plain = entries.slice(), plainRaw = raw.slice(), letters = reader.letters(raw);
+    assert.equal(handle.facts.bounds.isPreviousAt(role,at(1)), ownerGenerations(rawList).isPreviousAt(role,at(1)));
+    const plain = listOf(entries), plainRaw = listOf(raw), letters = reader.letters(raw);
     assert.deepEqual(await decisions(entries,raw,letters),await decisions(plain,plainRaw,letters),'prefix '+n);
     previous = handle;
   }

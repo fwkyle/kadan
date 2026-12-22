@@ -1,4 +1,4 @@
-import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {watchScopeFacts, watchSentTasks} from './watch-scope-facts.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {taskSend} from './ledger-domains.mjs';
@@ -78,7 +78,9 @@ export function planNotSentNotices({cards, entries, works = [], now = Date.now()
   const stored = watchLedgerHandle(entries)?.facts.unusualDispatch ? null
     : watchSentTasks(works, watchScopeFacts(entries, cards));
   const sent = stored ?? new Set();
-  if (!stored) for (const e of entries || []) {
+  // 저장한 발령 상태를 못 쓰는 경우(특이 발령 기록이 있는 원장): 후보 카드를 가리키는 사건만 읽는다.
+  // 원장이 10배여도 그 카드들을 가리키는 사건 수만큼이다.
+  if (!stored) for (const e of watchCardEntries(entries, fresh.map(f => f.card), []) || []) {
     if (!isDispatch(e)) continue;
     if (wanted.has(e.executionKey)) sent.add(e.executionKey);
     else if (taskIds.has(e.taskId)) for (const [key, id] of wanted) if (id === e.taskId) sent.add(key);

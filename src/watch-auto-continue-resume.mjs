@@ -34,6 +34,7 @@ import { choiceDialog } from "./choice-dialog.mjs";
 import { readStatusLine } from "./watch-status-line.mjs";
 import { superProfiles } from "./super-role.mjs";
 import { SECRETARY } from "./mailbox.mjs";
+import { watchLedgerHandle } from "./watch-ledger-handle.mjs";
 
 export const AUTO_CONTINUE_RESUME_KIND = "auto-continue-resume";
 export const AUTO_CONTINUE_RESUME_OFF = "auto-continue-resume.off";
@@ -160,6 +161,8 @@ export class AutoContinueResume {
 
   // 처음에는 원장의 이 종류 줄을 모두 모으고, 그 뒤로는 새로 붙은 구간에서 남(비서)이 쓴 줄만 덧붙인다.
   load(entries) {
+    const handle = watchLedgerHandle(entries);
+    if (handle) return this.loadHandle(handle);
     if (this.rows === null) {
       this.rows = entries.filter((entry) => entry?.kind === AUTO_CONTINUE_RESUME_KIND);
     } else {
@@ -174,6 +177,31 @@ export class AutoContinueResume {
       }
     }
     this.scanned = entries.length;
+  }
+
+  // 감시 수집 손잡이: 배열 길과 같은 규칙을 원장 위치로 센다(scanned = 여기까지 본 위치).
+  // 앞 수집에서 바로 이어진 손잡이면 메모리의 새 꼬리만 보고, 아니면 그 위치 뒤의 이 종류만 종류 색인으로 읽는다.
+  // 이 데이터가 10배면? 처음 한 번 이 종류 전체, 그 뒤로는 새로 붙은 이 종류 줄 수만큼이다.
+  loadHandle(handle) {
+    if (this.rows === null) {
+      this.rows = handle.kind([AUTO_CONTINUE_RESUME_KIND]);
+    } else {
+      let after = this.scanned;
+      // 다른 세대이거나 위치가 줄었으면(다시 읽음) 내가 쓴 줄은 지키고 남의 줄만 처음부터 다시 줍는다.
+      if (this.generation !== handle.generation || handle.position < this.scanned) {
+        this.rows = this.rows.filter((row) => row.by === "watch");
+        after = 0;
+      }
+      if (handle.position > after) {
+        const added = handle.from !== null && handle.from === after ? handle.tail
+          : handle.kind([AUTO_CONTINUE_RESUME_KIND], { after });
+        for (const entry of added) {
+          if (entry?.kind === AUTO_CONTINUE_RESUME_KIND && entry.by !== "watch") this.rows.push(entry);
+        }
+      }
+    }
+    this.scanned = handle.position;
+    this.generation = handle.generation;
   }
 
   // 보냈거나 붙여넣은 뒤 실패한 멈춤 화면 그대로인데 입력창에 글자가 남았다(Enter가 먹지 않았거나 Enter를 보류함). 화면만 보면 멈춤 줄이
@@ -248,7 +276,9 @@ export class AutoContinueResume {
       }
       const verify = (screen) => autoContinueStop(screen)?.fingerprint === stop.fingerprint;
       // 전송 묶음이 관찰 뒤 세대 변경(같은 PID로 다시 시작)을 잡도록 이번 순회의 원장 길이를 넘긴다.
-      const cycle = { generation: `${base.pid}:${base.startedAt ?? ""}`, snapshot: entries.length,
+      // 손잡이면 원장 길이 대신 이번 수집의 원장 위치다(전송 묶음이 그 뒤에 붙은 수명 사건을 찾는다).
+      const cycle = { generation: `${base.pid}:${base.startedAt ?? ""}`,
+        snapshot: watchLedgerHandle(entries)?.position ?? entries.length,
         verifyEnter: (screen) => enterSafe(screen, stop.fingerprint) };
       let held;
       try { held = this.sender.hold(seen.role, seen.pid, verify, cycle); } catch (error) { held = reasonOf(error); }

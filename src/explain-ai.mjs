@@ -23,6 +23,10 @@ import {runJudgeProcess} from './watch-ai-process.mjs';
 import {EXPLAIN_BY} from './actors.mjs';
 import {answerText, buildExplainPrompt, decisionsByCard, envelopeState, parseBriefOutput} from './explain-input.mjs';
 import {ATTEMPT_RESULTS, buildDiag, errnoOf, pick} from './explain-diag.mjs';
+import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
+
+// 한 주기에 훑는 최근 사건 수. 감시 수집 손잡이의 꼬리 창 길이(watch-collection.mjs WATCH_WINDOW)와 같다.
+const EXPLAIN_WINDOW = 5000;
 
 export const EXPLAIN_FILE = 'explain-ai.jsonl';
 export const EXPLAIN_TIMEOUT_MS = 75_000;
@@ -126,7 +130,11 @@ export class ExplainAI {
       cardByKey.set(card.key, card);
       if (at(card.at) >= this.enabledAt) keys.add(card.key);
     }
-    const recentEntries = entries.slice(-5000);
+    // 마지막 5,000건 창. 감시 수집 손잡이(주소 해석 뒤 조회)는 고정 길이 꼬리 창을 들고 있어 원장을 읽지 않는다.
+    // 이 데이터가 10배면? 창 길이는 그대로다.
+    const ledgerHandle = watchLedgerHandle(entries);
+    const recentEntries = !ledgerHandle ? entries.slice(-EXPLAIN_WINDOW)
+      : ledgerHandle.view === 'projected' ? ledgerHandle.window : ledgerHandle.scan(null).slice(-EXPLAIN_WINDOW);
     const entrySummary = new Map();
     const handoverByTask = new Map();
     for (const e of recentEntries) {
@@ -222,7 +230,8 @@ export class ExplainAI {
     try {
       // 본문은 후보만 읽지만 짧은 ID 충돌 판정은 전체 카드 요약 기준이다(후보만 넘기면 충돌을 유일하다고 오판한다).
       const identity = identityCards ?? new CardStore(this.home).listSummaries();
-      return buildCardCenter({cards: full, identityCards: identity, entries: readEntries(), tree,
+      // 손잡이면 후보 카드를 가리키는 사건과 인계만 읽는다(원장 전체를 훑지 않는다).
+      return buildCardCenter({cards: full, identityCards: identity, entries: watchCardEntries(readEntries(), full), tree,
         runtimeKnown: Boolean(liveSessions), now}).cards;
     }
     catch { return []; }

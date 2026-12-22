@@ -6,34 +6,14 @@
 import {domainProjector} from './ledger-domains.mjs';
 import {readWatchRows} from './watch-ledger-view.mjs';
 import {withLedgerView} from './ledger-view.mjs';
+import {watchKindKey} from './watch-kinds.mjs';
 
 export const WATCH_KIND_VERSION = 1;
 // 한 쓰기 잠금에서 적용하는 최대 원문 행 수와 원문 묶음 크기(dashboard-state-store.mjs의 HOLD_ROWS·BATCH와 같은 값).
 export const WATCH_KIND_HOLD_ROWS = 4000;
 const BATCH = 500;
 
-const text = value => typeof value === 'string' ? value : '';
-const bySession = entry => text(entry.session);
-const none = () => '';
-// 종류 → 대표 열쇠 하나. 감시 소비자가 종류로 찾는 사건만 적는다(send·mail-read·plan·watch-cycle·watch-scope는 넣지 않는다).
-const KEYS = new Map([
-  ['start', bySession], ['stop', bySession], ['revive', entry => text(entry.session ?? entry.target)],
-  ['alert', entry => text(entry.id)],
-  ['handover', entry => text(entry.handoverId)],
-  ['done', entry => text(entry.role)],
-  ['rate-limit-retry', entry => text(entry.key)],
-  ['queue-resume', entry => text(entry.key)],
-  ['auto-continue-resume', bySession],
-  ['account-copy', bySession],
-  ['watch-mail-reminder', entry => text(entry.mailId)],
-  ['watch-mail-held', entry => text(entry.role)],
-  ['watch-ai-request', bySession], ['watch-ai-report', bySession], ['watch-ai-retired', bySession],
-  ['watch-ai-call', bySession], ['watch-ai-delivery', entry => text(entry.requestId)],
-  ['sleeping-question-notice', entry => text(entry.role)],
-  ['hierarchy-prune', none], ['autopilot', none], ['ocx-refresh', none],
-]);
-export const WATCH_KINDS = new Set(KEYS.keys());
-export const watchKindKey = entry => KEYS.get(entry?.kind)?.(entry) ?? null;
+export {WATCH_KINDS, watchKindKey} from './watch-kinds.mjs';
 
 const schema = `
   CREATE TABLE watch_kind_meta (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
@@ -43,6 +23,7 @@ const schema = `
   ) WITHOUT ROWID;
   CREATE INDEX watch_kind_position ON watch_kind_rows(kind,position);
 `;
+export const hasWatchKindTable = db => hasTable(db);
 const hasTable = db => Boolean(db.prepare(
   "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_kind_meta'"
 ).get());
@@ -57,10 +38,13 @@ export const validWatchKindMeta = (meta, info) => Boolean(meta) && meta.version 
 
 // 정식 reducer. db는 조회 캐시(또는 정기 대조의 임시 DB), info는 {generation, position}.
 // limit 행을 적용하면 멈추고 done:false를 돌려준다(부르는 쪽이 커밋하고 다시 부른다). 덜 만든 표는 done이 참이 될 때까지 읽지 않는다.
-export function applyWatchKindState(db, source, info, {limit = Infinity} = {}) {
+// cold: 프로세스가 이 세대의 표를 처음 볼 때 부르는 쪽이 한 번만 켠다. 다른 감시 상태표처럼 실제 행 수가 기록과 다르면
+// (밖에서 행이 지워짐) 처음부터 다시 만든다. 이 데이터가 10배면? 행 수 세기 한 번(색인 순회)이 10배고, 주기마다 하지 않는다.
+export function applyWatchKindState(db, source, info, {limit = Infinity, cold = false} = {}) {
   if (!hasTable(db)) db.exec(schema);
   let meta = watchKindMeta(db);
-  const rebuilt = !validWatchKindMeta(meta, info);
+  const rebuilt = !validWatchKindMeta(meta, info) ||
+    (cold && db.prepare('SELECT count(*) AS n FROM watch_kind_rows').get().n !== meta.count);
   if (!rebuilt && meta.position === info.position) return {...meta, applied:0, rebuilt, done:true};
   if (rebuilt) {
     // 판·세대가 바뀐 큰 표를 비우는 동안에도 같은 쓰기 잠금 상한을 지킨다.

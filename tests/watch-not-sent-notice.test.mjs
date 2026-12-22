@@ -11,6 +11,7 @@ import {WorkStore} from '../src/work-store.mjs';
 import {
   planNotSentNotices, runNotSentNotices, notSentNoticedKeys, NOT_SENT_NOTICE_KIND, NOT_SENT_MS, assignedSince,
 } from '../src/watch-not-sent-notice.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 
 const T0 = Date.parse('2026-12-08T00:00:00Z');
 const iso = ms => new Date(ms).toISOString();
@@ -224,7 +225,10 @@ test('실물 저장소 길: 진짜 카드 이력·업무·원장으로 31분 뒤
   assert.equal(card1.history, undefined, '운영 감시기의 카드에는 이력이 없다');
   assert.ok(card1.watchHistorySummary?.changedAt > 0, '대신 마지막 상태·담당 변경 시각이 있다');
   const t0 = assignedSince(card1);
-  assert.ok(entries.some(e => e.kind === 'plan'), 'plan만 있고 send는 없는 모양(12-04 사고 모양)');
+  // 운영 판독기는 배열 대신 수집 손잡이를 준다. 판정 함수에는 손잡이를 그대로 넘기고, 모양 확인만 전부 읽어 본다.
+  assert.equal(Array.isArray(entries), false);
+  assert.deepEqual(listOf(entries).map(e => e.kind).filter(kind => kind === 'plan' || kind === 'send'), ['plan'],
+    'plan만 있고 send는 없는 모양(12-04 사고 모양)');
   assert.deepEqual(planNotSentNotices({cards, entries, works, now: t0 + min(29)}), []);
   const plans = planNotSentNotices({cards, entries, works, now: t0 + min(31)});
   assert.equal(plans.length, 1);
@@ -246,7 +250,7 @@ test('실물 저장소 길: 진짜 카드 이력·업무·원장으로 31분 뒤
   g.appendLedger({kind: 'send', role: '작업자-시험', taskId, executionKey: g.out.card.key, by: '감독-시험', bytes: 1,
     digest: 'd', session: 'kadan-작업자-시험'}, g.home);
   const gAfter = g.view();
-  assert.ok(gAfter.entries.some(e => e.kind === 'send' && e.executionKey === g.out.card.key));
+  assert.ok(listOf(gAfter.entries).some(e => e.kind === 'send' && e.executionKey === g.out.card.key));
   assert.deepEqual(planNotSentNotices({...gAfter, now: t0 + min(300)}), []);
 });
 
@@ -331,7 +335,7 @@ test('N11: 실행을 참조만 하는 일반 우편(taskId 없음)은 발령이 
   const f = await realFixture();
   const receipt = new Mailbox(f.home, '감독-시험').send({by: '동료-시험', message: '참고 우편', executionKey: f.out.card.key});
   const view = f.view();
-  const mail = view.entries.find(e => e.mailId === receipt.mailId);
+  const mail = listOf(view.entries).find(e => e.mailId === receipt.mailId);
   assert.deepEqual([mail.kind, mail.executionKey, mail.taskId], ['send', f.out.card.key, undefined]);
   assert.equal(planNotSentNotices({...view, now: T0 + min(31)}).length, 1);
   // 완료 통지·시스템 우편처럼 taskId가 있어도 발령이 아닌 send는 가리지 않고, 진짜 dispatch 행은 가린다
@@ -353,8 +357,12 @@ test('N12: 목록에는 살아 있으나 전송 순간 세션이 없으면 1회�
   // 실제 전송 함수(createWatchSenders → guardedSend)에 가짜 바닥을 붙인다
   const selectedFloor = {name: 'probe', alive: () => alive, read: () => alive ? '시험 화면' : '', pid: () => 42,
     send: () => { pastes++; return {keyDelivery: 'sent'}; }};
-  const send1 = options => guardedSend({...options, env: {...process.env, KADAN_HOME: f.home},
-    record: e => f.appendLedger(e, f.home), saveBody: () => {}, readEntries: () => f.view().entries});
+  // 원장은 전송 묶음이 넘긴 읽기 함수를 그대로 쓴다(운영처럼 수집 손잡이를 전송 순간의 원장 배열로 읽는다).
+  const send1 = options => {
+    assert.equal(Array.isArray(options.readEntries()), true, '보호 전송은 평범한 원장 배열을 받는다');
+    return guardedSend({...options, env: {...process.env, KADAN_HOME: f.home},
+      record: e => f.appendLedger(e, f.home), saveBody: () => {}});
+  };
   const nudge = createWatchSenders(() => f.view().entries, {selectedFloor, send: send1}).sendNudge;
   const sweep = at => runNotSentNotices({...f.view(), now: T0 + min(at), send: nudge,
     liveSessions: new Set([session]), record: e => f.appendLedger(e, f.home)});

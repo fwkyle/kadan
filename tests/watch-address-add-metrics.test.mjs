@@ -12,7 +12,7 @@ test('건너뜀 계수 오류로 주소 판정·우편 결과가 바뀌지 않�
   const first = reader.readEntries();reader.project(first, s.cards);metrics.clear();
   s.cards = [...s.cards, card('two')];
   const raw = reader.readEntries();
-  assert.deepEqual(reader.project(raw, s.cards), s.first.projected);
+  assert.deepEqual(reader.project(raw, s.cards).scan(null), s.first.projected);
   assert.equal(metrics.snapshot().processMemory.failures, 1);
   assert.equal(metrics.snapshot().replay.projection.full, 0);
   fullEquivalent(s);

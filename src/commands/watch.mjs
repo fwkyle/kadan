@@ -45,6 +45,7 @@ import { choiceDialog } from "../choice-dialog.mjs";
 import { readText } from "../watch-roles.mjs";
 import { tmux, sendTmuxAccountKey, readTrustScreen } from "../floor-tmux.mjs";
 import { assertAlive } from "../claude-nudge.mjs";
+import { watchEntries, watchLedgerFold, watchLedgerHandle } from "../watch-ledger-handle.mjs";
 
 export { WATCH_ALERT_FOOTER };
 // 감시기는 사람 선택 창(Claude 계정 창·일반 선택 목록, src/choice-dialog.mjs)에 멈춘 화면에 글·Enter를 넣지 않는다.
@@ -166,6 +167,15 @@ function autoContinueResumeSender(selectedFloor, readEntries, sendFresh) {
   // (관찰과 전송 사이에 같은 PID로 다시 시작한 세션에 보내고 옛 세대로 기록하지 않게 한다). 기준이 없거나 배열이 줄었어도 null.
   const startFor = (session, cycle) => {
     const entries = readEntries();
+    // 감시 수집 손잡이: snapshot은 관찰 때의 원장 위치다. 그 뒤에 이 세션의 start·stop이 붙었으면 다른 세대(null),
+    // 아니면 접어 둔 마지막 start다(배열 길과 같은 답). 새 사건이 붙었을 때만 그 세션의 수명 사건을 종류 색인으로 읽는다.
+    const handle = watchLedgerHandle(entries);
+    if (handle) {
+      if (!Number.isInteger(cycle?.snapshot) || handle.position < cycle.snapshot) return null;
+      if (handle.position > cycle.snapshot &&
+          handle.kind(['start', 'stop'], {after: cycle.snapshot, key: session}).length) return null;
+      return handle.fold('lifecycle').start.get(session) ?? null;
+    }
     if (!Number.isInteger(cycle?.snapshot) || entries.length < cycle.snapshot) return null;
     let seen = known.get(session);
     if (seen?.generation !== cycle.generation || seen.length > entries.length) {
@@ -218,11 +228,30 @@ function autoContinueResumeSender(selectedFloor, readEntries, sendFresh) {
   };
 }
 
-// 주기 시작의 배열을 고정하지 않는다. 매 호출에서 새 사건을 따라잡고, guardedSend도 전송 직전에 다시 확인한다.
-// 전체 읽기를 추가하지 않지만, 기존 감시 배열의 보관·새 사건 때 참조 복사는 여전히 과거 크기에 비례한다.
+// 주기 시작의 수집을 고정하지 않는다. 매 호출에서 새 사건을 따라잡고, guardedSend도 전송 직전에 다시 확인한다.
+// 세대 확인(readStart)은 접어 둔 마지막 start를 읽는다. 실제 전송(guardedSend)은 원장 배열을 받는 공용 경로라,
+// 감시 수집 손잡이면 전송하는 동안만 그 판정이 읽는 종류만 모은 임시 배열을 넘긴다(원장 전체 배열을 만들지 않고, 전송이 끝나면 놓인다).
+//  - 알림(경보·놀고 있음·우편 재알림·자동 재개 — 지침을 붙이지 않는다): 세션 소유·PID 대조(session-ownership.mjs)와
+//    시작 폴더·계열 겹침(cli-guarded-send.mjs·cli-family.mjs)이 읽는 수명 3종.
+//  - 지침을 붙이는 전송(429 재개): 위에 더해 역할 지침(role-instructions.mjs)이 읽는 종류 — 지침 세대·전문 판정의
+//    send·send-failed, 담당·완료 판정의 send·done·handover(handover-state.mjs),
+//    관계표 경로의 hierarchy-loaded(hierarchy-register.mjs).
+// 감시 전송은 발령(taskId)·답장 연결(mailContext)을 싣지 않는다. 실으면 카드 판정이 다른 종류를 읽으므로 보내지 않고 던진다.
+// 이 데이터가 10배면? 알림은 종류 색인으로 그 3종의 건수만큼만 읽는다. 지침 전송은 색인에 없는 종류(send 등)가 있어
+// 원장을 한 번 흘려 읽는 시간이 10배다(남기는 것은 그 종류뿐이다). 전송이 없는 주기는 읽지 않는다.
+const SEND_NOTICE_KINDS = ['start', 'stop', 'revive'];
+const SEND_INSTRUCTION_KINDS = [...SEND_NOTICE_KINDS, 'send', 'send-failed', 'done', 'handover', 'hierarchy-loaded'];
+const startOf = (session, entries) => {
+  const life = watchLedgerFold(entries, 'lifecycle');
+  return life ? life.start.get(session) ?? null : lastStartFor(session, entries);
+};
 export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=null, send=guardedSend}={}) {
-  const readStart = session => lastStartFor(session, readEntries());
-  const sendFresh = args => send({...args, readEntries});
+  const readStart = session => startOf(session, readEntries());
+  const sendFresh = args => {
+    if (args.taskId != null || args.mailContext) throw new Error('감시 전송은 발령·답장 연결을 싣지 않는다');
+    const kinds = args.omitInstructions ? SEND_NOTICE_KINDS : SEND_INSTRUCTION_KINDS;
+    return send({...args, readEntries: () => watchEntries(readEntries(), kinds)});
+  };
   const options = {selectedFloor, tracker, readStart, send:sendFresh};
   return {
     sendAlert: (role, message, extra) => sendWatchMessage(role, message, {...options, ...extra}),
@@ -262,13 +291,18 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
   };
 }
 
-// 10배 원장도 추가 전체 읽기는 0이다. 기존 배열 보관과 정리 판정 순회는 과거 건수에 비례한다.
+// 정리 판정은 원장 배열을 받는 공용 경로다. 감시 수집 손잡이면 하루 한 번 정리하는 동안만, 그 판정이 읽는 종류만 모은
+// 임시 배열을 넘긴다(원장 전체 배열을 만들지 않는다). 읽는 종류: 수명·죽음 판정(hierarchy-prune.mjs)의 start·stop·alert·send·done,
+// 카드 표시 상태(card-center.mjs)의 plan·send·done·start·handover, 든 일 판정(handover-state.mjs)의 send·done·handover.
+// 감시 정리는 관계표 파일을 받아 부르므로 관계표 경로 기록(hierarchy-loaded)은 읽지 않는다.
+// 이 데이터가 10배면? 색인에 없는 종류(send·plan)가 있어 그 하루 한 번 원장을 흘려 읽는 시간이 10배다(남기는 것은 그 종류뿐이다).
+const PRUNE_KINDS = ['start', 'stop', 'alert', 'send', 'done', 'plan', 'handover'];
 export function createWatchPruner(reads, {home = ledgerHome(), selectedFloor = floor} = {}) {
   return ({file, now, onFullRead}) => pruneHierarchy({home, floor:selectedFloor, file,
     apply:true, now:() => now, onFullRead,
     // 두 잠금을 잡은 뒤 호출된다. 세 목록과 version을 같은 읽기 시점에서 맞춘다.
     readCurrentSnapshot:() => storageSnapshot(home, () => ({
-      entries:reads.readEntries(),
+      entries:watchEntries(reads.readEntries(), PRUNE_KINDS),
       // 기존 listSummaries에는 파생된 카드 이력이 없다. 정리의 표시 상태 판정을 보존한다.
       cards:reads.readCards().map(({watchHistorySummary, ...card}) => card),
       works:reads.readWorks(), version:storageVersion(home),
@@ -429,7 +463,11 @@ export function cmdWatch(argv, flags) {
     // 잠든 역할 앞 질문은 맥 알림으로 직접 낸다. spawnSync를 그대로 넘긴다(시험 관문 KADAN_NOTIFY=off가 그 함수로 알아본다).
     sleepingNotify: message => systemNotify(message, spawnSync),
     ...senders,
-    ai: flags['judge-cmd'] ? new WatchAI({home:ledgerHome(),floor,send:senders.sendAlert,readEntries:reads.readEntries,readCards:reads.readCards,readWorks:reads.readWorks}) : null,
+    // 감시AI는 수집 손잡이를 받는다. 책임 판정에는 판독기의 주소 해석(손잡이 그대로)을 쓴다.
+    ai: flags['judge-cmd']
+      ? new WatchAI({home:ledgerHome(), floor, send:senders.sendAlert, readEntries:reads.readEntries,
+        readCards:reads.readCards, readWorks:reads.readWorks, projectEntries:mailReader.project})
+      : null,
     explain: new ExplainAI({home:ledgerHome(),print:console.log,collections}),
     hierarchyPath: flags.hierarchy ? path.resolve(flags.hierarchy) : null,
     profilePath: profileFile,

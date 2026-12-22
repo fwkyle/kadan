@@ -8,6 +8,7 @@ import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {taskIdentity, taskConnectionError} from '../src/task-identity.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 
 const at = '2026-01-01T00:00:00Z';
 const old = (entries, cards) => taskIdentity(cards).project(entries).filter(e => !taskConnectionError(e));
@@ -30,16 +31,19 @@ test('증분 해석은 모든 prefix에서 전체 재해석과 같다(별칭 뒤
   for (const [index, event] of events.entries()) {
     appendLedger(event, home);
     const raw = reader.readEntries();
-    assert.deepEqual(reader.project(raw, cards), old(raw, cards), `prefix ${index + 1}`);
+    assert.deepEqual(listOf(reader.project(raw, cards)), old(listOf(raw), cards), `prefix ${index + 1}`);
     if (index === 3) cards = [...cards, {key:'a/t2', id:'t2', role:'w', status:'assigned', revision:1, at}];
   }
   // 새 카드 주소로 앞 해석이 바뀌어도(미등록 → 등록) 같다.
   const raw = reader.readEntries();
-  assert.deepEqual(reader.project(raw, cards), old(raw, cards));
-  // 같은 수집을 다시 받아도 이미 내준 배열을 재사용하지 않는다.
+  assert.deepEqual(listOf(reader.project(raw, cards)), old(listOf(raw), cards));
+  // 같은 수집은 같은 손잡이를 주고, 평범한 배열을 넣으면 판독기에 남지 않는 새 배열을 준다.
   const first = reader.project(raw, cards);
-  assert.notStrictEqual(reader.project(raw.slice(), cards), first);
-  assert.deepEqual(reader.project(raw.slice(), cards), first);
+  assert.equal(reader.project(raw, cards), first);
+  const plain = reader.project(listOf(raw), cards);
+  assert.equal(Array.isArray(plain), true);
+  assert.notStrictEqual(reader.project(listOf(raw), cards), plain);
+  assert.deepEqual(plain, listOf(first));
 });
 
 test('같은 배열·같은 길이에서 카드 주소가 바뀌면 reader도 옛 연결을 남기지 않는다(독립검수 F6)', () => {
@@ -49,11 +53,12 @@ test('같은 배열·같은 길이에서 카드 주소가 바뀌면 reader도 �
   const reader = createWatchMailReader(home, null, {readCards: () => cards, readRoles: () => ['w']});
   appendLedger({kind: 'send', role: 'w', by: 'lead', mailId: 'm1', taskId: 'c', executionKey: 'r/c', t: at}, home);
   let raw = reader.readEntries();
-  assert.equal(reader.project(raw, cards).length, 1);            // r/c로 연결됨
+  assert.equal(reader.project(raw, cards).count, 1);             // r/c로 연결됨
   cards[0] = {...cards[0], key: 's/c'};                           // 같은 배열·같은 길이, 주소만 바뀜
   appendLedger({kind: 'send', role: 'w', by: 'lead', mailId: 'm2', taskId: 'c', executionKey: 's/c', t: at}, home);
   raw = reader.readEntries();
-  const independent = taskIdentity(cards.map(card => ({...card}))).project(raw).filter(e => !taskConnectionError(e));
-  assert.deepEqual(reader.project(raw, cards), independent);     // 독립 해석(새 배열)과 같다: r/c의 옛 send는 연결 오류로 빠진다
+  const independent = taskIdentity(cards.map(card => ({...card}))).project(listOf(raw))
+    .filter(e => !taskConnectionError(e));
+  assert.deepEqual(listOf(reader.project(raw, cards)), independent);     // 독립 해석(새 배열)과 같다: r/c의 옛 send는 연결 오류로 빠진다
   assert.deepEqual(independent.map(e => e.mailId), ['m2']);
 });

@@ -1,4 +1,5 @@
 // Why: OS를 읽기 전에 확정한 현재 역할 상태만 보관하고 다음 수집의 SQL 값과 섞지 않는다.
+// 이 데이터가 10배면? 보관하는 것은 역할 세션 수 × (start·세대·발령 사건 몇 건)이고 원장 길이와 무관하다. 역할이 10배면 10배다.
 import {decodeMailValue} from './mail-view-store.mjs';
 import {loadRoleDispatch} from './watch-role-state.mjs';
 
@@ -33,7 +34,7 @@ export function rememberWatchRoleState(entries, cards, facts) {
 
 export function watchRoleState(entries, cards) {
   const value = snapshots.get(entries);
-  if (value?.length !== entries.length || value.cards !== cards || !sameRoleCards(value.facts, cards)) return null;
+  if (!value || value.length !== entries.length || value.cards !== cards || !sameRoleCards(value.facts, cards)) return null;
   return {...value.facts, dispatches:new Map([...value.facts.dispatches].map(([session, items]) =>
     [session, new Map([...items].map(([key, entry]) => [key, {...entry}]))]))};
 }

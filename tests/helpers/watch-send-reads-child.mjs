@@ -12,12 +12,15 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-send-reads-'));
 process.env.KADAN_HOME = home;
 process.env.KADAN_ROLE = 'fixture-sender';
 process.env.KADAN_NOTIFY = 'off';
-const calls = [], records = [], bodies = [], notifications = [], deliveries = [];
+const calls = [], records = [], bodies = [], notifications = [], deliveries = [], scans = [], seen = [];
 globalThis.__watchSendRecord = entry => records.push(entry);
 globalThis.__watchSendBody = (digest, message) => bodies.push(message);
 globalThis.__watchSendNotify = message => { notifications.push(message); return {}; };
 globalThis.__watchSendCapture = options => { globalThis.__watchSendOptions = options; };
 globalThis.__watchSendCount = domain => calls.push(domain ?? 'full');
+// 손잡이의 호출 시점 조회가 받은 종류 목록(null이면 전체 원장 배열)과, 전송 판정이 실제로 받은 사건의 종류.
+globalThis.__watchSendScan = kinds => { scans.push(kinds ? [...kinds] : null); };
+globalThis.__watchSendSeen = entries => seen.push(...new Set(entries.map(e => e.kind ?? 'broken')));
 let found = false;
 registerHooks({load(url, context, next) {
   const result = next(url, context);
@@ -37,6 +40,10 @@ registerHooks({load(url, context, next) {
     replace('record = appendLedger,', 'record = globalThis.__watchSendRecord,');
     replace('saveBody = saveMailBody,', 'saveBody = globalThis.__watchSendBody,');
     replace('  let entries;', '  globalThis.__watchBeforeGuard?.();\n  let entries;');
+    replace('  const mailId=randomUUID();', '  globalThis.__watchSendSeen(entries);\n  const mailId=randomUUID();');
+  }
+  if (url.endsWith('/watch-ledger-query.mjs')) {
+    replace('    scan: kinds => use(', '    scan: kinds => (globalThis.__watchSendScan(kinds), false) || use(');
   }
   if (url.endsWith('/role-instructions.mjs') && process.env.WATCH_SEND_TEMPLATE_ROOT) {
     replace("const root = fileURLToPath(new URL('..',import.meta.url));",
@@ -75,6 +82,21 @@ appendLedger({kind:'watch-scope', by:'watch', scope:{huge:'unused'}}, home);
 appendLedger({kind:'send', role, session, message:'old',
   roleInstructions:{status:'applied', profile:'reviewer', templateDigest:'old'},
   instructions:{mode:'full', profile:'reviewer', templateDigest:'old'}}, home);
+// 지침 판정이 읽는 종류가 빠지면 결과가 달라지게 둔다(종류를 하나씩 빼 보고 확인한 것은 send·send-failed·hierarchy-loaded다).
+//  - send: 전달된 전문이 마지막 전문이면 이유가 template-changed다. send를 못 읽으면 generation-first가 된다.
+//  - send-failed(plain에만 둔다): 그 뒤의 실패한 전문은 이유를 delivery-unclear로 바꾼다.
+//  - hierarchy-loaded: 관계표 기록은 직속 회신 대상 줄을 만든다.
+// 무관한 감시AI 기록은 어느 전송도 읽지 않는다.
+appendLedger({kind:'send', role, session, message:'delivered', keyDelivery:'sent',
+  instructions:{mode:'full', profile:'reviewer', templateDigest:'old'}}, home);
+if (scenario === 'plain') {
+  appendLedger({kind:'send-failed', role, session, message:'failed',
+    instructions:{mode:'full', profile:'reviewer', templateDigest:'old'}}, home);
+}
+const parentsFile = path.join(home, 'fixture-parents.json');
+fs.writeFileSync(parentsFile, JSON.stringify({[role]:'fixture-감독', 'fixture-감독':'@user'}));
+appendLedger({kind:'hierarchy-loaded', path:parentsFile}, home);
+appendLedger({kind:'watch-ai-request', by:'watch', role, session, requestId:'fixture-request'}, home);
 if (['reuse', 'reopen', 'restart'].includes(scenario)) {
   const original = readLedger(home).findLast(e => e.kind === 'start' && e.role === role);
   const link = startDigest(original);
@@ -176,6 +198,7 @@ const output = {};
 const kinds = ['sendAlert','sendMailReminder','resume429','sendQueueEnter','sendNudge','mailHold','user'];
 for (const kind of kinds) {
   calls.length = records.length = bodies.length = notifications.length = deliveries.length = logs.length = 0;
+  scans.length = seen.length = 0;
   let error = null;
   const target = scenario === 'no-start' ? 'absent' : scenario === 'old' ? 'legacy' : role;
   const expected = ['fresh','pid-mismatch'].includes(scenario) ? '11' : pid;
@@ -187,7 +210,8 @@ for (const kind of kinds) {
       senders[kind](target, 'fixture alert', withPid ? expected : undefined);
     }
   } catch (e) { error = {code:e.code ?? null, delivery:e.delivery ?? null, message:e.message}; }
-  output[kind] = normalize({calls:[...calls], records:[...records], bodies:[...bodies],
+  output[kind] = normalize({calls:[...calls], scans:[...scans], seen:[...new Set(seen)].sort(),
+    records:[...records], bodies:[...bodies],
     notifications:[...notifications], deliveries:[...deliveries], error, logs:[...logs]});
 }
 console.log = print; console.error = warn;

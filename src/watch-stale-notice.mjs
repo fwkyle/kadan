@@ -1,5 +1,6 @@
 import {buildCardCenter, liveSessionTree} from './card-center.mjs';
 import {isNotificationHold} from './notification-guard.mjs';
+import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 
 // 오래된 미확정 재안내(2026-10-19). 역할이 다음 일로 넘어갔거나 같은 업무에 뒤 라운드가 생겼는데
 // 결과가 확정되지 않은 실행을, 발령한 감독에게 실행당 평생 1회 알려 판정을 받는다.
@@ -14,9 +15,9 @@ const PENDING = new Set(['unconfirmed', 'orphaned', 'failed']);
 // 이미 안내한 실행 키. 원장에 남은 안내 기록이 원본이라 감시기를 다시 켜도 다시 보내지 않는다.
 // 보내기 전에 시도(attempt)를 먼저 남기므로, 전송 뒤 기록이 실패해도 다시 보내지 않는다.
 // 사람 입력 때문에 아예 안 보낸 것만 held 기록으로 시도를 거둬 다음 훑기에 다시 시도한다.
-export function noticedKeys(entries) {
+export function noticedKeys(entries, extra = []) {
   const keys = new Set();
-  for (const e of entries || []) {
+  for (const e of [...(watchLedgerHandle(entries)?.kind(['alert']) ?? entries ?? []), ...extra]) {
     if (e?.kind === 'alert' && e.alertKind === STALE_NOTICE_KIND && Array.isArray(e.executionKeys)) {
       for (const key of e.executionKeys) e.held ? keys.delete(key) : keys.add(key);
     }
@@ -35,13 +36,17 @@ export function noticeRecipient(card, works) {
 
 // liveSessions: 감시기가 이번 훑기에 관찰한 살아 있는 역할 세션(kadan-<역할>). 대시보드와 같은 생존 근거다.
 // null이면 생존을 모르는 것으로 보고 세션 소실(orphaned)은 판정하지 않는다(확실하지 않으면 보내지 않는다).
-export function planStaleNotices({cards, entries, works = [], now = Date.now(), liveSessions = null}) {
+// extra: 이번 훑기에서 방금 기록해 아직 entries에 없는 안내 기록.
+// 감시 수집 손잡이면 카드들을 가리키는 사건과 인계만 읽어 표시 상태를 계산한다(10분에 한 번).
+// 이 데이터가 10배면? 카드가 가리키는 사건 수만큼 읽는다(주기 기록 같은 나머지는 읽지 않는다).
+export function planStaleNotices({cards, entries, works = [], now = Date.now(), liveSessions = null, extra = []}) {
   const known = liveSessions != null;
   const tree = liveSessionTree(cards, liveSessions);
   const center = buildCardCenter({
-    cards: cards.map(c => ({...c, history: c.history ?? []})), entries, tree, runtimeKnown: known, now,
+    cards: cards.map(c => ({...c, history: c.history ?? []})), entries: watchCardEntries(entries, cards),
+    tree, runtimeKnown: known, now,
   }).cards;
-  const done = noticedKeys(entries);
+  const done = noticedKeys(entries, extra);
   const groups = new Map();
   for (const card of center) {
     if (card.workType === 'coordination' || !card.movedOn || !PENDING.has(card.displayState) || done.has(card.key)) continue;
@@ -83,11 +88,11 @@ export function noticeMessage(list, now = Date.now()) {
 // 감시기를 다시 켜면 pendingHeld가 사라진다(한계). 그 경우 그 실행은 평생 제외로 남는다.
 export function runStaleNotices({cards, entries, works, now = Date.now(), send, record, liveSessions = null, pendingHeld = []}) {
   const result = {sent: 0, unknownRecipient: 0, failed: 0, held: 0};
-  let current = entries;
+  const added = [];
   for (const rec of pendingHeld.splice(0)) {
-    try { record(rec); current = [...current, rec]; } catch { pendingHeld.push(rec); }
+    try { record(rec); added.push(rec); } catch { pendingHeld.push(rec); }
   }
-  for (const plan of planStaleNotices({cards, entries: current, works, now, liveSessions})) {
+  for (const plan of planStaleNotices({cards, entries, works, now, liveSessions, extra: added})) {
     const base = {
       kind: 'alert', by: 'watch', source: 'stale-notice', alertKind: STALE_NOTICE_KIND, level: 'INFO',
       recipient: plan.recipient, executionKeys: plan.keys, resolved: true,

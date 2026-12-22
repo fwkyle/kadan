@@ -1,4 +1,4 @@
-import {watchLedgerHandle} from './watch-ledger-handle.mjs';
+import { watchEntries, watchLedgerHandle } from "./watch-ledger-handle.mjs";
 import { workEntries, currentResponsibility, turnState } from "./handover-state.mjs";
 import { expiredWaitUntil } from "./wait-until.mjs";
 import { isUserActor } from "./actors.mjs";
@@ -74,7 +74,9 @@ function filterExecutionEntries(entries, cards) {
     if (card.id) ids.add(card.id);
   }
   const relevant = [];
-  for (const entry of entries) {
+  // 감시 수집 손잡이면 그 카드들을 가리키는 사건과 확정 인계만 읽는다. 원장이 10배여도 대상 카드의 사건 수만큼이다.
+  const handle = watchLedgerHandle(entries);
+  for (const entry of handle ? handle.refs([...keys, ...ids], ['handover']) : entries) {
     if (entry?.broken) return null;
     if (entry?.kind === "handover" && entry.phase === "transferred") {
       relevant.push(entry);
@@ -186,7 +188,8 @@ export function assessSupervisorIdle(
     ];
   }
 
-  entries = workEntries(entries);
+  // 감시 범위를 못 만든 주기에는 원장 전체가 온다. 손잡이면 호출 동안만 전부 읽는다(이 드문 길의 읽기 시간이 원장 크기에 비례한다).
+  entries = workEntries(watchEntries(entries, null));
   // 명시한 역할은 이름 기반의 옛 판정과 중복하지 않는다.
   const mappedBoards = new Set([...parents.keys()].map(boardFromRole).filter(Boolean));
   const mappedTasks = new Set(entries.filter(entry => parents.has(entry?.role) && entry.taskId).map(entry => entry.taskId));
