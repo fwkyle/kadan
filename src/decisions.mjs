@@ -1,4 +1,5 @@
-import {assertWritable,transaction,appendStream} from './storage.mjs';
+import {assertWritable,transaction,appendStream,prepareOutsideLock} from './storage.mjs';
+import {rowsAffect} from './ledger-delta.mjs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
@@ -233,11 +234,17 @@ export class DecisionStore {
  }
  // 디코 자유 답(choice 없음)은 관계없는 말이 답으로 굳을 수 있어 그 결정의 요청자만 answered 상태에서도 취소할 수 있다(2026-10-16 PR #173 검수).
  // 기록은 고치지 않고 취소 사건을 뒤에 쌓는다. 선택지 답과 디코 밖의 답은 지금처럼 취소하지 못한다. 취소하면 그 스레드에 조용한 글을 단다.
- cancel(id,{revision,reason,via},by){let freeAnswer=false;const cancelled=this.locked(()=>{const d=this.get(id);if(!human(by)&&by!==d.requestedBy&&!(by===AUTO_BY&&d.chat===true))throw new Error('요청자 또는 사용자만 취소');
+ // 결정 전체와 시작 기록은 잠금 밖에서 먼저 읽고, 그 뒤 결정 기록이나 역할 시작이 붙었으면 잠금 안에서 다시 읽는다.
+ cancel(id,{revision,reason,via},by){let freeAnswer=false;
+  const prepared=prepareOutsideLock(this.home,()=>({d:this.get(id),
+   asSuper:!human(by)&&!supervisor(by)&&isSupervisorActor(by,()=>homeSuperProfiles(this.home))}),
+   {affects:(rows,context)=>rowsAffect(rows,context,{decisions:true,ignore:['stop']})});
+  const cancelled=this.locked(()=>{const {d,asSuper}=prepared();
+  if(!human(by)&&by!==d.requestedBy&&!(by===AUTO_BY&&d.chat===true))throw new Error('요청자 또는 사용자만 취소');
   freeAnswer=d.status==='answered'&&d.answer.source==='discord'&&!d.answer.choice&&by===d.requestedBy;
   if((d.status!=='open'&&!freeAnswer)||Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경');
-  // 취소한 쪽이 프로필로만 슈퍼감독이면 그 사실을 행에 남긴다: 요약이 끝난 구간을 나중의 start로 다시 세지 않게 한다(이름 규칙이면 필요 없다).
-  const asSuper=!human(by)&&!supervisor(by)&&isSupervisorActor(by,()=>homeSuperProfiles(this.home));
+  // 취소한 쪽이 프로필로만 슈퍼감독이면(asSuper) 그 사실을 행에 남긴다:
+  // 요약이 끝난 구간을 나중의 start로 다시 세지 않게 한다(이름 규칙이면 필요 없다).
   return this.write({...d,status:'cancelled',revision:d.revision+1,cancelReason:required(reason,'취소 이유'),cancelledBy:by,
    ...(asSuper?{cancelledProfile:'super'}:{}),cancelledAt:new Date().toISOString(),
    ...(via?{cancelledVia:via}:{}),...(freeAnswer?{cancelledAnswer:true}:{})});});

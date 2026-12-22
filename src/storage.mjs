@@ -185,18 +185,37 @@ export function storageTransaction(home,fn){return transaction(home,fn);}
 // 원장 전체의 마지막 사건 번호. 사건은 지우지 못하므로(삭제 금지 트리거) 무엇이든 추가되면 커진다.
 // 잠금 밖에서 미리 계산한 결과가 잠금 안에서도 유효한지 확인하는 데 쓴다. 'none'(저장소 없음)은 null이라 미리 계산하지 않는다.
 export function storageVersion(home){return storageMode(home)==='none'?null:transaction(home,db=>db.prepare('SELECT max(rowid) AS v FROM events').get().v??0,{readOnly:true});}
-// 무거운 계산은 쓰기 잠금 밖에서 먼저 하고, 잠금 안에서는 그 사이 원장이 바뀌지 않았는지만 확인한다.
-// 바뀌었거나 미리 계산이 실패했으면 잠금 안에서 다시 계산한다(예전과 같은 결과). 2026-09-24 실측: 우편 ack가
+// 무거운 계산은 쓰기 잠금 밖에서 먼저 하고, 잠금 안에서는 그 사이 이 계산에 영향을 주는 줄이 붙었는지만 확인한다.
+// 붙었거나 미리 계산이 실패했으면 잠금 안에서 다시 계산한다(예전과 같은 결과). 2026-09-24 실측: 우편 ack가
 // 잠금을 2.6초, send가 1.5초 쥐어 부하가 높을 때 다른 쓰기(감시 포함)가 busy_timeout을 넘겨 실패했다.
-export function prepareOutsideLock(home,compute){
- const version=storageVersion(home);
+// affects(rows,{db,version,value}): 미리 계산한 뒤 붙은 줄 [{stream,seq,payload}]이 value에 영향을 주는가(ledger-delta.mjs).
+// 정확히 false를 돌려줄 때만 미리 한 계산을 쓴다. 주지 않으면 무엇이든 붙었을 때 다시 계산한다.
+export function prepareOutsideLock(home,compute,{affects=null}={}){
+ // 식별값을 번호보다 먼저 읽는다: 그 사이나 뒤에 파일이 교체되면 잠금 안의 식별값과 어긋난다.
+ const identity=identityOrNull(home),version=storageVersion(home);
  let early=null;
  if(version!==null){try{early={value:compute()};}catch{early=null;}}
- // 잠금 안에서 부른다: 그 사이 바뀐 게 없으면 미리 계산한 값, 아니면 다시 계산.
- return ()=>early&&storageVersion(home)===version?early.value:compute();
+ // 잠금 안에서 부른다: 미리 계산한 값이 아직 맞으면 그 값, 아니면 다시 계산.
+ return ()=>early&&stillValid(home,{identity,version,affects,value:early.value})?early.value:compute();
 }
-export function preparedTransaction(home,compute,apply){
- const current=prepareOutsideLock(home,compute);
+// 이보다 많이 붙었으면 하나씩 가리지 않고 다시 계산한다(평소에는 10초에 한 줄쯤 붙는다).
+const DELTA_MAX=1000;
+const identityOrNull=home=>{try{return databaseIdentity(home)}catch{return null}};
+// 판정할 수 없으면 모두 false(전체 재계산)다: DB 교체, 번호 역전·빈 번호, 너무 많은 새 줄, affects가 던진 오류.
+function stillValid(home,{identity,version,affects,value}){
+ if(identityOrNull(home)!==identity)return false;
+ const now=storageVersion(home);
+ if(now===version)return true;
+ if(!affects||now<version||now-version>DELTA_MAX)return false;
+ return transaction(home,db=>{
+  // NOT INDEXED: rowid 범위로만 찾아 새 줄 수만큼만 읽는다.
+  const rows=db.prepare('SELECT stream,seq,payload FROM events NOT INDEXED WHERE rowid>? ORDER BY rowid').all(version);
+  if(rows.length!==now-version)return false;
+  try{return affects(rows,{db,version,value})===false}catch{return false}
+ },{readOnly:true});
+}
+export function preparedTransaction(home,compute,apply,options){
+ const current=prepareOutsideLock(home,compute,options);
  return storageTransaction(home,()=>apply(current()));
 }
 // 'none'(저장소 없음)이면 DB를 열지 않고 fn()만 부른다(db 인자 없음): 읽는 쪽은 빈 결과를 만든다.

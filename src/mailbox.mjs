@@ -4,6 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {isUserActor} from './actors.mjs';
 import * as ledger from './ledger.mjs';
 import {assertWritable,preparedTransaction,storageTransaction} from './storage.mjs';
+import {rowsAffect} from './ledger-delta.mjs';
 import {resolveWorkMail} from './work-mail.mjs';
 import {composeRoleInstructions,readRoleInstructionsConfig} from './role-instructions.mjs';
 import {composeMailInstructions} from './mail-instructions.mjs';
@@ -15,6 +16,9 @@ const idPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const categories=new Set(['request','decision','report']);
 const views=new Set(['received','sent','to-reply','waiting']);
 const canAct=(by,role)=>by===role||isUserActor(by);
+// 우편 하나의 상태(#letter)를 미리 읽은 뒤 그 우편을 가리키는 줄이나 인계·역할 시작·종료가 붙었으면 다시 읽는다.
+const letterAffected={affects:(rows,context)=>
+ rowsAffect(rows,context,{mails:[context.value.mailId,context.value.digest]})};
 // 우편함 계산에 필요한 줄만 읽는다(결과는 readMailboxLedger와 같다. src/ledger.mjs 좁은 읽기).
 export const readMailboxEntries=home=>ledger.readMailboxLedgerNarrow(home);
 // 감시기의 창 안내는 약속이 아니라 조건이다(watch-mail.mjs): 시작 기록과 같은 PID의 세션, 입력 보호,
@@ -73,13 +77,19 @@ export class Mailbox {
   if(Buffer.byteLength(message)>64*1024)throw new Error('우편은 64KiB 이내로 작성하세요');
   // 원장 읽기·연결 확인은 잠금 밖에서 먼저 하고, 잠금 안에서는 기록만 한다.
   const prepare=()=>{
-   // 연결 확인은 방금 읽은 우편함 조회를 그대로 쓴다(같은 조회를 한 번 더 읽지 않는다). 그 사이 원장이 바뀌면 잠금 안에서 다시 계산한다.
+   // 연결 확인은 방금 읽은 우편함 조회를 그대로 쓴다(같은 조회를 한 번 더 읽지 않는다).
+   // 그 사이 관련된 줄이 붙으면 잠금 안에서 다시 계산한다.
    const entries=readMailboxEntries(this.home);mailboxLetters(entries,this.role);
    const context=resolveWorkMail(this.home,{workKey,executionKey,replyTo,by,role:this.role,expectReply,replyFinal},{entries});
    readRoleInstructionsConfig(this.home);
-   return context;
+   // 답장이면 원본 우편을 가리키는 두 주소(우편 ID·본문 지문)를 함께 넘긴다. 그 뒤 읽음·취소·닫힘·최종 답장이 붙었는지 본다.
+   const parents=replyTo?entries.filter(e=>e?.kind==='send'&&(e.mailId===replyTo||e.digest===replyTo)):[];
+   return {context,mails:[replyTo,...parents.flatMap(e=>[e.mailId,e.digest])]};
   };
-  return preparedTransaction(this.home,prepare,context=>this.#store(options,context));
+  const affects=(rows,{value,...at})=>rowsAffect(rows,at,{mails:value.mails,newCards:true,
+   works:[workKey,value.context.workKey],executions:[executionKey,value.context.executionKey],
+   cards:[executionKey,value.context.executionKey]});
+  return preparedTransaction(this.home,prepare,({context})=>this.#store(options,context),{affects});
  }
  // 업무·답장 연결이 없는 단순 우편(감시 경보 사본)의 좁은 저장: 우편함·원장 전건 읽기와 연결 계산 없이 한 건만 붙인다.
  // send와 같은 우편 모양(원장 send·transport mailbox·표지)이고 본문 검사도 같다. appendLedger는 끝 줄(heads)만 읽는다.
@@ -138,14 +148,16 @@ export class Mailbox {
  }
  acknowledge(id,by){
   if(!canAct(by,this.role))throw new Error(`${this.role} 또는 사용자만 읽음 기록 가능`);
-  return preparedTransaction(this.home,()=>this.#letter(id),letter=>this.#recordRead(id,by,letter));
+  return preparedTransaction(this.home,()=>this.#letter(id),letter=>this.#recordRead(id,by,letter),letterAffected);
  }
  #recordRead(id,by,letter){
   if(letter.currentRecipient!==this.role)throw new Error('수신한 우편만 읽음 기록 가능');
   if(!letter.read)ledger.appendLedger({kind:'mail-read',role:this.role,transport:letter.transport,mailId:id,by},this.home);
   return {mailId:id,read:true};
  }
- cancel(id,by){return preparedTransaction(this.home,()=>this.#letter(id),letter=>this.#recordCancel(id,by,letter));}
+ cancel(id,by){
+  return preparedTransaction(this.home,()=>this.#letter(id),letter=>this.#recordCancel(id,by,letter),letterAffected);
+ }
  #recordCancel(id,by,letter){
   if(letter.currentSender!==this.role||!canAct(by,letter.currentSender))throw new Error('보낸 역할 또는 사용자만 답변 대기 취소 가능');
   if(letter.expectReply!==true)throw new Error('답변을 요청한 우편이 아닙니다');
@@ -163,7 +175,7 @@ export class Mailbox {
    const letter=mailboxLetters(readMailboxEntries(this.home)).find(e=>e.mailId===id&&(e.currentRecipient===this.role||e.currentSender===this.role));
    if(!letter)throw new Error(`${this.role} 우편 없음`);
    return letter;
-  },letter=>this.#recordResolve(id,by,text,letter));
+  },letter=>this.#recordResolve(id,by,text,letter),letterAffected);
  }
  #recordResolve(id,by,reason,letter){
   if(letter.currentRecipient!==this.role||!canAct(by,letter.currentRecipient))throw new Error('받는 역할(현재 수신 책임자) 또는 사용자만 답 대기를 닫을 수 있습니다');

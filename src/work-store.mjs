@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isUserActor} from './actors.mjs';
 import {randomUUID} from 'node:crypto';
-import {assertWritable,storageMode,storageSnapshot,storageVersion,transaction,readStream,appendStream,listStreams} from './storage.mjs';
+import {assertWritable,storageMode,storageSnapshot,storageVersion,transaction,readStream,appendStream,listStreams,
+ prepareOutsideLock} from './storage.mjs';
+import {rowsAffect} from './ledger-delta.mjs';
 import {CardStore, checkDifficulty} from './card-store.mjs';
 import {buildCardCenter} from './card-center.mjs';
 import {readLedger} from './ledger.mjs';
@@ -122,10 +124,14 @@ export class WorkStore {
   return {...saved,cardClose,replyWaitClose};
  }
  // 우편 차례 반환 전용: 잠금 안에서 읽은 최신 업무로 decide가 {turnOwner,by,note}를 정하면 그 revision을 명시해 turnOwner만 쓴다.
+ // prepare는 decide가 쓸 무거운 읽기(확정 인계)다. 잠금 밖에서 먼저 하고,
+ // 인계나 이 업무의 새 이력이 붙었을 때만 잠금 안에서 다시 한다.
  // 던지면 쓰지 않는다. revision 검사를 건너뛰는 길이 아니라, 잠금 안에서 읽은 값으로 검사하는 꼴이다(공개 change를 잠금 안에 다시 부르면 이중 잠금).
- changeTurnOwner(key,decide){
+ changeTurnOwner(key,decide,prepare=()=>undefined){
+  const prepared=prepareOutsideLock(this.home,prepare,
+   {affects:(rows,context)=>rowsAffect(rows,context,{works:[key],ignore:['start','stop']})});
   return this.locked(()=>{
-   const current=this.get(key),{turnOwner,by,note}=decide(current);
+   const current=this.get(key),{turnOwner,by,note}=decide(current,prepared());
    return this.#change(current,'update',{turnOwner},{revision:current.revision,by,note});
   });
  }
