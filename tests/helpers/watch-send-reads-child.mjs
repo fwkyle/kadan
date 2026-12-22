@@ -82,12 +82,17 @@ appendLedger({kind:'watch-scope', by:'watch', scope:{huge:'unused'}}, home);
 appendLedger({kind:'send', role, session, message:'old',
   roleInstructions:{status:'applied', profile:'reviewer', templateDigest:'old'},
   instructions:{mode:'full', profile:'reviewer', templateDigest:'old'}}, home);
-// 지침 판정이 읽는 종류를 하나라도 빼면 결과가 달라지게 둔다: 전달된 전문 뒤의 실패한 전문(send-failed)은 이유를 바꾸고,
-// 관계표 기록(hierarchy-loaded)은 직속 회신 대상 줄을 만든다. 무관한 감시AI 기록은 어느 전송도 읽지 않는다.
+// 지침 판정이 읽는 종류가 빠지면 결과가 달라지게 둔다(종류를 하나씩 빼 보고 확인한 것은 send·send-failed·hierarchy-loaded다).
+//  - send: 전달된 전문이 마지막 전문이면 이유가 template-changed다. send를 못 읽으면 generation-first가 된다.
+//  - send-failed(plain에만 둔다): 그 뒤의 실패한 전문은 이유를 delivery-unclear로 바꾼다.
+//  - hierarchy-loaded: 관계표 기록은 직속 회신 대상 줄을 만든다.
+// 무관한 감시AI 기록은 어느 전송도 읽지 않는다.
 appendLedger({kind:'send', role, session, message:'delivered', keyDelivery:'sent',
   instructions:{mode:'full', profile:'reviewer', templateDigest:'old'}}, home);
-appendLedger({kind:'send-failed', role, session, message:'failed',
-  instructions:{mode:'full', profile:'reviewer', templateDigest:'old'}}, home);
+if (scenario === 'plain') {
+  appendLedger({kind:'send-failed', role, session, message:'failed',
+    instructions:{mode:'full', profile:'reviewer', templateDigest:'old'}}, home);
+}
 const parentsFile = path.join(home, 'fixture-parents.json');
 fs.writeFileSync(parentsFile, JSON.stringify({[role]:'fixture-감독', 'fixture-감독':'@user'}));
 appendLedger({kind:'hierarchy-loaded', path:parentsFile}, home);

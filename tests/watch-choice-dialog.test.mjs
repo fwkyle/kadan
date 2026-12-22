@@ -432,7 +432,8 @@ test('이력 조회가 잠금으로 실패한 주기는 확인한 것으로 남�
   const claude = fakeClaude([W1]);
   const session = `kadan-${W1}`;
   // 누르다 끊긴 기록(시도 줄만 있음)이 같은 PID·시작 시각에 남아 있다.
-  const prior = {kind: 'account-copy', by: 'watch', role: W1, session, pid: 1, startedAt: stamp(0), t: stamp(0), phase: 'attempt'};
+  const prior = {kind: 'account-copy', by: 'watch', role: W1, session, pid: 1, startedAt: stamp(0), t: stamp(0),
+    phase: 'attempt'};
   let reads = 0;
   const handle = createWatchLedgerHandle({view: 'raw', generation: 1, position: 1, count: 1, states: new Map(), query: {
     kind: (names, range) => {
@@ -442,7 +443,8 @@ test('이력 조회가 잠금으로 실패한 주기는 확인한 것으로 남�
       return [prior];
     }}});
   const recorded = [];
-  const watch = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {}, record: e => recorded.push(e)});
+  const watch = new ChoiceDialogWatch({copy: claude.copy, home: HOME, sleep: async () => {},
+    record: e => recorded.push(e)});
   const seen = () => new Map([[session, {role: W1, alive: true, pid: 1, expectedPid: 1, harness: 'claude',
     screen: claude.screens[W1](0), startedAt: stamp(0)}]]);
   await assert.rejects(watch.tick({observations: seen(), entries: handle, autoAllowed: true}), /database is locked/);

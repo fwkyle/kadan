@@ -189,8 +189,11 @@ if (scenario === 'connection') {
       // 검수 지적(라운드 14): 감시 정리는 종류를 주지 않는 조회로 원장 전체 배열을 만들지 않는다. 정리 판정이 읽는 종류만 읽는다.
       const kinds = ['start', 'stop', 'alert', 'send', 'done', 'plan', 'handover'];
       assert.deepEqual(current.scans, [kinds], `prune scan kinds: ${scenario}`);
-      assert.ok(current.seen.length > 0 && current.seen.every(name => kinds.includes(name)), `prune seen: ${current.seen}`);
-      for (const name of ['watch-cycle', 'watch-scope', 'watch-ai-request']) assert.ok(legacy.seen.includes(name), name);
+      assert.ok(current.seen.length > 0 && current.seen.every(name => kinds.includes(name)),
+        `prune seen: ${current.seen}`);
+      for (const name of ['watch-cycle', 'watch-scope', 'watch-ai-request']) {
+        assert.ok(legacy.seen.includes(name), name);
+      }
     }
   }
   console.log(JSON.stringify({scenario, legacyReads:legacy.reads, currentReads:current.reads,

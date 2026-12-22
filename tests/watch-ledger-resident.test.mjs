@@ -258,7 +258,8 @@ check('새 사건 없이 역할 목록만 바뀐 새 손잡이는 직전 꼬리�
   appendLedger({kind: 'stop', role, session, t: at(10)}, home);
   appendLedger({kind: 'start', role, session, panePid: 2, t: at(11)}, home);
   const raw = reader.readEntries(), projected = reader.project(raw, cards);
-  assert.deepEqual([raw.tail, projected.tail].map(tail => tail.map(e => e.kind)), [['stop', 'start'], ['stop', 'start']]);
+  const kindsOf = (...handles) => handles.map(handle => handle.tail.map(e => e.kind));
+  assert.deepEqual(kindsOf(raw, projected), [['stop', 'start'], ['stop', 'start']]);
   // 원장은 그대로 두고 역할 목록만 바꾼다: 수집 위치가 같은 새 손잡이다.
   roles = [role, lead];
   const next = reader.readEntries(), shown = reader.project(next, cards);
@@ -271,7 +272,7 @@ check('새 사건 없이 역할 목록만 바뀐 새 손잡이는 직전 꼬리�
     assert.deepEqual(handle.since(handle.from), []);
   }
   // 앞 손잡이는 그대로다.
-  assert.deepEqual([raw.tail, projected.tail].map(tail => tail.map(e => e.kind)), [['stop', 'start'], ['stop', 'start']]);
+  assert.deepEqual(kindsOf(raw, projected), [['stop', 'start'], ['stop', 'start']]);
   // 그 뒤에 붙은 사건은 다음 손잡이의 꼬리에 그 한 건만 나온다.
   appendLedger({kind: 'stop', role, session, t: at(12)}, home);
   const after = reader.readEntries(), afterShown = reader.project(after, cards);
