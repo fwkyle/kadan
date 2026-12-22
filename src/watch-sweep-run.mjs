@@ -17,7 +17,8 @@ export function createSweepRunner({engine, policy, reset, now = Date.now, interv
     const finishReplay = beginWatchReplay(metrics, 'sweep', 'full');
     running = engine.full({onSlice: ms => watchMetric(metrics, 'sweepSlice', ms)}).then(result => {
       const outcome = policy.record(result);
-      if (['moved', 'error'].includes(result.status)) watchMetric(metrics, 'count', 'sweep', result.status);
+      if (result.status === 'error') watchMetric(metrics, 'count', 'sweep', 'error');
+      if (result.status === 'moved' || result.moved) watchMetric(metrics, 'count', 'sweep', 'moved');
       // 교체: 같은 고정 snapshot에서 원본이 검증됐고 비교 중 위치가 바뀌지 않은 diff만, 진단 기록이 된 뒤에 증분 상태를 버려 다시 만든다.
       if (outcome.replace) {
         watchMetric(metrics, 'count', 'sweep', 'replace');
@@ -51,7 +52,7 @@ export function createSweepRunner({engine, policy, reset, now = Date.now, interv
             policy.record({status: 'error', error: error?.message ?? String(error), errorKey: 'sweep-light', diffs: []});
           }
         }
-        reason ??= schedule.due({now: now()});
+        reason ??= schedule.due({now: now(), holding: policy.holding()});
         if (reason) startFull(reason);
       }
       return {holding: policy.holding(), alerts: policy.alerts()};

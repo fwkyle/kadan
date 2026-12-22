@@ -59,6 +59,8 @@ export function createSweepDiagnostics(dir, {maxBytes = DIAGNOSTICS_MAX_BYTES} =
 //  - diff: 같은 고정 snapshot에서 원본이 검증됐고 위치가 바뀌지 않았다. 증분 상태를 처음 계산한 값으로 바꿔도 된다(replace).
 //  - error·구분 불가: 교체하지 않는다. 해당 자동 행동은 보류하고 경보한다.
 //  - moved: 비교 중 적용 위치나 세대가 바뀌었다. 차이로 세지 않고 다음 기회에 다시 본다.
+//  - moved:true가 붙은 diff·error: 다른 검사 하나는 비교하지 못했다. 확정된 차이는 그대로 처리하되, 이번에 안 나온 키가
+//    일치했다는 뜻이 아니므로 그 키들의 연속 횟수를 지우지 않는다. pass 행에도 남겨 재시작 복원이 같은 결과를 낸다.
 export function createSweepPolicy({diagnostics, now = Date.now, repeatPasses = REPEAT_PASSES}) {
   const holds = new Map(), notified = new Set(), streaks = new Map(), episodes = new Map();
   for (const row of diagnostics.rows()) {
@@ -76,7 +78,7 @@ export function createSweepPolicy({diagnostics, now = Date.now, repeatPasses = R
         // 끝난 반복 경보가 사용자에게 다시 살아난다(재검수 F8-R1). 이어지는 notified 행이 새 지문의 에피소드를 다시 연다.
         if (episodes.has(diff.key) && episodes.get(diff.key) !== diff.fingerprint) episodes.delete(diff.key);
       }
-      for (const key of [...streaks.keys()]) if (!seen.has(key)) streaks.delete(key);
+      if (!row.moved) for (const key of [...streaks.keys()]) if (!seen.has(key)) streaks.delete(key);
     }
   }
   const at = () => new Date(now()).toISOString();
@@ -134,7 +136,8 @@ export function createSweepPolicy({diagnostics, now = Date.now, repeatPasses = R
       }
       write({kind: 'pass', at: at(), status: result.status, position: result.position ?? null,
         generation: result.generation ?? null, arrayDigest: result.arrayDigest ?? null, sourceDigest: result.sourceDigest ?? null,
-        arrayCount: result.arrayCount ?? null, sourceCount: result.sourceCount ?? null, diffs, error: result.error ?? null});
+        arrayCount: result.arrayCount ?? null, sourceCount: result.sourceCount ?? null, diffs, error: result.error ?? null,
+        ...(result.moved ? {moved: true} : {})});
       const seen = new Set();
       for (const diff of diffs) {
         seen.add(diff.key);
@@ -149,7 +152,7 @@ export function createSweepPolicy({diagnostics, now = Date.now, repeatPasses = R
           write({kind: 'notified', at: at(), key: diff.key, fingerprint: diff.fingerprint});
         }
       }
-      for (const key of [...streaks.keys()]) if (!seen.has(key)) streaks.delete(key);
+      if (!result.moved) for (const key of [...streaks.keys()]) if (!seen.has(key)) streaks.delete(key);
       if (result.status === 'error') {
         hold(result.errorKey ?? 'sweep-error', result.error ?? null, 'error');
         return {escalate, replace: false};
@@ -170,14 +173,17 @@ export function createSweepPolicy({diagnostics, now = Date.now, repeatPasses = R
 }
 
 // 전체 대조를 돌려도 되는지: 시작 1번, 정기 간격, 가벼운 대조 불일치(쿨다운 안에서는 전체 대조만 다시 돌리지 않는다).
-// 쿨다운은 재대조 빈도만 정한다. 자동 행동 허용 여부는 보류(holdLight)가 따로 정한다.
+// 보류 중(holding)이면 정기 간격을 기다리지 않고 쿨다운마다 다시 돌린다: 보류는 전체 대조 일치로만 풀리므로, 6시간을 기다리면
+// 이미 고쳐진 차이 때문에 자동 행동이 그동안 멈춘다. 쿨다운은 재대조 빈도만 정한다. 자동 행동 허용 여부는 보류(holdLight)가 따로 정한다.
+// 원장이 10배면 대조 한 번이 10배다. 차이가 안 풀리는 동안에는 그 비용이 6시간이 아니라 10분마다 든다(보류가 없으면 그대로다).
 export function createFullSchedule({intervalMs, cooldownMs = FULL_COOLDOWN_MS}) {
   let lastAt = null, started = false;
   return {
-    due({now, reason = 'periodic'}) {
+    due({now, reason = 'periodic', holding = false}) {
       if (!started) return 'start';
       if (reason === 'light-mismatch') return lastAt != null && now - lastAt < cooldownMs ? null : 'light-mismatch';
-      return lastAt == null || now - lastAt >= intervalMs ? 'periodic' : null;
+      if (lastAt == null || now - lastAt >= intervalMs) return 'periodic';
+      return holding && now - lastAt >= cooldownMs ? 'held' : null;
     },
     ran(now) { started = true;lastAt = now; },
   };

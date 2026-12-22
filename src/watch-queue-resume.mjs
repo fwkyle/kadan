@@ -1,6 +1,7 @@
 import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 import {DONE_LINE} from './done-marker.mjs';
+import {taskIdentity} from './task-identity.mjs';
 
 // 실행기 입력 큐의 명시 배너만 감지한다. 일반 프롬프트·승인 질문·진행 중·완료 마커 뒤 화면은 대상이 아니다.
 export const QUEUE_BANNER = 'Press Enter to send queued messages now';
@@ -81,11 +82,12 @@ export class QueueResume {
       if (banner.unsafe) { emit('not-sent', {reason:banner.unsafe, fingerprint:banner.fingerprint}); alertOnce(banner.unsafe); continue; }
       if (assigned.length === 0) { emit('not-sent', {reason:'카드 완료 또는 미발령', fingerprint:banner.fingerprint}); alertOnce('큐 배너가 보이지만 미완료 발령 카드가 없음'); continue; }
       if (assigned.length > 1) { emit('not-sent', {reason:'실행 대상 불명확', fingerprint:banner.fingerprint}); alertOnce('담당 실행이 여러 개라 자동 Enter를 보내지 않음'); continue; }
-      const card = cards.find(c => c.id === assigned[0].taskId);
+      // 짧은 ID는 저장소끼리 겹칠 수 있다. 실행 키(없으면 정식 키·유일한 짧은 ID)로 그 실행의 카드만 찾는다.
+      const card = taskIdentity(cards).resolve(assigned[0].taskId, assigned[0].executionKey).card;
       if (card?.activity !== 'running') continue; // 보고 대기·미보고 상태는 조용히 둔다
       if (!seen.alive) { emit('not-sent', {reason:'죽은 pane', fingerprint:banner.fingerprint}); alertOnce('세션 없음 또는 죽은 pane'); continue; }
       if (String(seen.pid) !== String(seen.expectedPid)) { emit('not-sent', {reason:'PID 불일치', fingerprint:banner.fingerprint}); alertOnce('PID 불일치 — 사람 확인 필요'); continue; }
-      if (fresh && !fresh(session, seen, assigned[0].taskId, banner.fingerprint)) {
+      if (fresh && !fresh(session, seen, assigned[0], banner.fingerprint)) {
         emit('not-sent', {reason:'전송 직전 상태 변경', fingerprint:banner.fingerprint});
         alertOnce('전송 직전 카드·세션·화면이 바뀜');
         continue;
