@@ -2,6 +2,7 @@ import {workFollowup,elapsed} from './work-followup.mjs';
 import {sameOrigin} from './remote-access.mjs';
 import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
 import {readLedgerState} from './ledger-domains.mjs';
+import {corruptLedger,readLinkedLedgerRows} from './operations-flow-ledger.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {workEntries,effectiveCardRole} from './handover-state.mjs';
@@ -39,8 +40,8 @@ export function stateRows(state){
  return [...state.legacy.map((entry,i)=>({...entry,seq:i+1,ledgerRef:`ledger:legacy:${i+1}`})),
   ...state.ordered.filter(entry=>entry.kind!=='dispatch').map(entry=>({...entry,seq:state.legacy.length+entry._ledgerOrder,ledgerRef:`ledger:new:${entry._ledgerOrder}`}))];
 }
-// 대시보드 HTTP(목록·상세·우편 원문)만 조회 캐시의 대시보드 상태표를 쓴다. 단발 CLI(kadan work list/show)와 화면 수집은
-// 예전처럼 원본 snapshot 안의 읽기 전용 전체 읽기(readLedgerState)를 쓴다(조회 캐시를 열거나 쓰지 않는다).
+// 대시보드 HTTP(목록·상세·우편 원문)만 조회 캐시의 대시보드 상태표를 쓴다. 단발 CLI(kadan work list/show)는 원본에서
+// 연결된 줄만 읽고(operations-flow-ledger.mjs), 화면 수집은 이미 읽은 원장 상태를 넘긴다(둘 다 조회 캐시를 열지 않는다).
 // read(view)는 캐시 잠금(withDashState) 안에서 같은 원본 시점의 storageSnapshot으로 불린다: 업무·카드·원장 행이 한 시점이다.
 // 손상(broken·종류 없음)이 있거나 저장소가 없는 홈이면 null을 돌려 옛 경로(같은 오류·같은 값)를 쓰게 한다.
 // 조회 캐시를 쓸 수 없으면(잠금 실패·저장 확정(COMMIT) 실패·쓰기 불가 .cache) 역시 null — main처럼 원본만 읽는 옛 경로로
@@ -66,7 +67,7 @@ function linkedSeeds(work,cards){
 }
 function eventReader(home,state=null,given=null){
  const rows=given??stateRows(state??readLedgerState(home));
- if(rows.some(entry=>entry.broken||!entry.kind))throw failure('원장 손상: 관련 기록을 확인할 수 없습니다.');
+ if(rows.some(entry=>entry.broken||!entry.kind))throw failure(corruptLedger);
  return predicate=>rows.filter(predicate);
 }
 
@@ -95,13 +96,15 @@ function workAt(home,key){
  return work;
 }
 
-// given: 대시보드 목록이 캐시 잠금 안에서 넘긴 상태표 행({rows}). 없으면 같은 snapshot 안의 전체 읽기(옛 경로).
-function readFollowupSources(home,snapshot,given=null){
+// given: 대시보드 목록이 캐시 잠금 안에서 넘긴 상태표 행({rows}). 호출자가 원장 상태(ledgerState)를 주면 그것을 쓰고,
+// 둘 다 없으면 이 업무들에 연결된 줄만 원본에서 읽는다.
+function readFollowupSources(home,works,snapshot,given=null){
  const sources={cards:[],ledgerState:null,ledgerRows:null,decisions:[],error:null};
  try{
   sources.cards=snapshot.cards??heads(home,'cards');
   if(given)sources.ledgerRows=given.rows;
-  else sources.ledgerState=snapshot.ledgerState??readLedgerState(home);
+  else if(snapshot.ledgerState)sources.ledgerState=snapshot.ledgerState;
+  else sources.ledgerRows=readLinkedLedgerRows(home,works,sources.cards);
   if(snapshot.decisionError)throw new Error(snapshot.decisionError);
   sources.decisions=snapshot.decisions??new DecisionStore(home).readList({dashboard:true}).decisions;
  }catch{sources.error='후속 근거 조회 실패: 실행·결정 기록을 확인하세요.';}
@@ -127,7 +130,7 @@ function readAutomaticInputs(home,works){
 // 원본 확보만 같은 snapshot 안에서 한다. 관계 색인·상태 판정은 DB를 닫은 다음 계산한다.
 // given: 대시보드 목록이 캐시 잠금 안에서 넘긴 상태표 행. 화면 수집(tree-wall)은 넘기지 않으며 조회 캐시를 열지 않는다.
 export function readOperationsFlowInputs(home,works,snapshot={},given=null){
- const sources=readFollowupSources(home,snapshot,given),histories=new Map();
+ const sources=readFollowupSources(home,works,snapshot,given),histories=new Map();
  const known=completeEntries(sources.cards);
  const read=stream=>{try{return executionEntry(readStream(home,stream));}catch(error){return error;}};
  for(const key of new Set(works.flatMap(w=>w.executions.map(e=>e.key)))){
@@ -160,8 +163,7 @@ function readSupervisorFollowups(home,works,automaticByWork){
  }
  return found;
 }
-function followupContext(home,snapshot={}){
- const sources=snapshot.sources??readFollowupSources(home,snapshot);
+function followupContext(home,{sources}){
  const context={cards:[],read:null,decisions:[],error:null};
  // 원장 원본을 못 읽었으면(sources.error) 다시 읽지 않고 모름으로 둔다(바깥 snapshot 안 재조회 금지).
  try{context.cards=sources.cards;

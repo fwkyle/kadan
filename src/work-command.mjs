@@ -183,7 +183,9 @@ const UNFINISHED=new Set(['open','hold']);
 function listWorks(store,flags){
  if(flags.open!==undefined&&flags.open!==true)throw Object.assign(new Error('--open은 값 없이 씁니다(끝나지 않은 업무 = open·hold)'),{exitCode:2});
  if(flags.open&&flags.status!==undefined)throw Object.assign(new Error('--open과 --status는 함께 쓸 수 없습니다(--open = open·hold, 한 상태만 보려면 --status)'),{exitCode:2});
- return store.list().filter(w=>(!flags.repo||w.repo===flags.repo)&&(!flags.status||w.status===flags.status)&&(!flags.open||UNFINISHED.has(w.status)));
+ // 거르는 칸(repo·status)은 현재값에 있으므로 고른 업무만 이력을 읽는다. 조건이 없으면 모든 업무를 읽는다.
+ return store.listMatching(w=>(!flags.repo||w.repo===flags.repo)&&(!flags.status||w.status===flags.status)&&
+  (!flags.open||UNFINISHED.has(w.status)));
 }
 
 // 되돌릴 수 없는 줄을 한꺼번에 쓰는 명령이라 인자를 엄격히 받는다. --apply는 값 없는 옵션이라 `--apply false`는
@@ -207,7 +209,7 @@ function workCommandInner(args,flags,context){
  if(action==='create'){
   const work=store.create({key,title:flags.title,goal:flags.goal,scope:flags.scope,acceptance:flags.acceptance,owner:flags.owner,repoPath:flags['repo-path'],board:flags.board,preset:flags.preset,by});
   // 책임 감독에게 쌓인 열린 업무 수(방금 만든 업무 포함). 새 업무를 이 감독에게 줄지 고를 때 본다. JSON은 필드만 더한다.
-  return {...work,ownerOpenWorks:store.list().filter(w=>w.status==='open'&&w.owner===work.owner).length};
+  return {...work,ownerOpenWorks:store.listMatching(w=>w.status==='open'&&w.owner===work.owner).length};
  }
  const fields={};
  for(const [flag,field] of [['title','title'],['goal','goal'],['scope','scope'],['acceptance','acceptance'],['owner','owner'],['board','board'],['preset','preset'],['progress','progress'],['next-action','nextAction'],['turn-owner','turnOwner'],['status','status'],['wait-until','waitUntil'],['waiting','waiting'],['execution','execution'],['phase','phase'],['round','round'],['mail','mail'],['result','result'],['difficulty','difficulty']])if(flags[flag]!==undefined)fields[field]=flags[flag];

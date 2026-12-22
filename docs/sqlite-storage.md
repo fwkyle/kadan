@@ -79,6 +79,8 @@ SQLite는 짧은 BEGIN IMMEDIATE 트랜잭션, WAL, FULL, foreign_keys, 15초 bu
 
 무관하다고 본 새 줄은 모양·저장 순번·발령 짝까지만 확인한다. 과거 우편과 ID가 겹치는지는 여기서 보지 않는다. 정상 저장은 `appendLedger`가 겹친 ID를 거절하므로, DB에 직접 넣은 손상만 이 확인을 지나가고 다음 전체 읽기(`readLedger`)가 거절한다. 잠금 안에서 확인하려면 우편 전체를 훑어야 해서 미뤘다(`TODO:KDN-TODO-787`).
 
+`kadan work list`는 업무의 현재값(`heads`)으로 먼저 거르고 고른 업무의 이력만 검증해 읽는다. 걸러진 업무의 이력 중간 손상은 이 명령에서 드러나지 않고, 그 업무를 `kadan work show`로 열면 드러난다. 단발 `work list`·`work show`의 후속 상태는 그 업무의 실행에 연결된 원장 줄과 인계만 원본에서 읽는다(`src/operations-flow-ledger.mjs`). `kadan send`·`mail`은 원장을 한 번 읽어 끝까지 쓰고, 안전 판정 직전마다 그 뒤에 붙은 줄을 확인해 관련된 줄이 있으면 전체를 다시 읽는다(`src/send-snapshot.mjs`).
+
 사용자 답변은 pending 저장→트랜잭션 밖 통지→sent/failed 저장이다. pending 상태에서 프로세스가 끊긴 뒤 같은 답변을 호출해도 자동 재전송하지 않는다. 일반 send의 실제 전달과 원장 저장 사이 중단 가능성은 기존과 같으며, SQLite가 외부 전송까지 정확히 한 번 보장하지 않는다.
 
 ## 분리 원장의 저장 경계

@@ -42,7 +42,9 @@ const manualMove=(plan)=>`kadan work update ${quote(plan.workKey)} --revision <�
 // (예전에는 늘 잠금 안에서 읽어 2.4초 쥐었다).
 // 성공하면 {workKey,sender,owner,revision,undo}(undo는 새 revision 기준, 꼬리·영수증이 같은 명령을 쓴다), 실패·불일치면 null이며
 // 던지지 않고 stderr 한 줄만 낸다 — 이때 호출한 쪽은 꼬리 없이 보통 우편을 보낸다.
-export function claimTurnReturn(home,plan,{store=new WorkStore(home),readEntries=readLedger,warn=line=>console.error(line)}={}){
+// initial: 전송 길이 이미 읽은 원장({identity,version,value}). 있으면 잠금 밖 읽기를 건너뛰고, 그 뒤 붙은 줄만 확인한다.
+export function claimTurnReturn(home,plan,{store=new WorkStore(home),readEntries=readLedger,initial=null,
+ warn=line=>console.error(line)}={}){
  if(!plan)return null;
  let undo=null;
  try{
@@ -51,7 +53,7 @@ export function claimTurnReturn(home,plan,{store=new WorkStore(home),readEntries
    if(current.status!=='open'||current.turnOwner!==plan.sender||!owner||owner===plan.sender||owner!==plan.owner)throw new TurnReturnSkip('업무·차례·책임자가 보내는 사이 바뀜');
    undo=undoCommand(plan.workKey,current.revision+1,plan.sender);
    return {turnOwner:plan.owner,by:plan.sender,note:`우편으로 owner에게 차례 반환(되돌리기: ${undo})`};
-  },()=>readEntries(home));
+  },()=>readEntries(home),{initial});
   return {workKey:plan.workKey,sender:plan.sender,owner:plan.owner,revision:work.revision,undo};
  }catch(error){
   warn(error instanceof TurnReturnSkip

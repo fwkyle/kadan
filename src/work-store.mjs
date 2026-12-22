@@ -81,6 +81,24 @@ export class WorkStore {
   if(storageMode(this.home)==='none')return [];
   return listStreams(this.home,'works/').filter(s=>s.endsWith('/events.jsonl')).map(s=>{const {history,...latest}=this.get(s.slice(6,-13));return latest;});
  });}
+ // list().filter(match)와 같은 업무를 같은 순서로 준다. 현재값(heads)으로 먼저 거르고, 고른 업무만 이력 전체를 검증해 읽는다.
+ // 모든 업무에서 확인하는 것: 현재값의 주소·순번·실행 목록·우편 목록, 이력의 마지막 줄과 같은지(기본키로 한 줄).
+ // 확인하지 않는 것: 걸러진 업무의 이력 중간 손상. list()는 다른 업무 하나가 깨져도 멈추지만 여기서는 멈추지 않는다.
+ // 업무가 10배면: 현재값 읽기만 업무 수에 비례하고, 이력 읽기는 고른 업무에만 비례한다.
+ listMatching(match){return storageSnapshot(this.home,db=>{
+  if(!db)return [];
+  const damaged=()=>{throw new Error('업무 이력 손상');};
+  const valid=(head,row)=>head&&typeof head==='object'&&keyStream(head.key)===row.stream&&head.revision===row.seq&&
+   Array.isArray(head.executions)&&Array.isArray(head.mailRefs)&&row.current===1;
+  // 현재값은 이력의 마지막 줄 사본이다. 어긋나면 옛 상태로 걸러 목록에서 조용히 빠질 수 있으므로 거절한다.
+  return db.prepare(`SELECT h.stream,h.seq,h.payload,h.payload=(SELECT e.payload FROM events e
+    WHERE e.stream=h.stream ORDER BY e.seq DESC LIMIT 1) AS current
+   FROM heads h WHERE h.stream GLOB 'works/*/events.jsonl' ORDER BY h.stream`).all().flatMap(row=>{
+   const head=JSON.parse(row.payload);
+   if(!valid(head,row))damaged();
+   return match(head)?[this.get(head.key)]:[];
+  });
+ });}
  // 감시 전용 요약: 판정에 필요한 이력만 남긴다. 상세 화면·변경 기록은 기존 list/get을 쓴다.
  listWatch(){
   return storageMode(this.home)==='none'?this.list():readWatchWorkSummaries(this.home,keyStream);
@@ -127,9 +145,10 @@ export class WorkStore {
  // prepare는 decide가 쓸 무거운 읽기(확정 인계)다. 잠금 밖에서 먼저 하고,
  // 인계가 붙었을 때만 잠금 안에서 다시 한다(업무는 어차피 잠금 안에서 최신을 읽는다). 없으면 미리 할 일이 없다.
  // 던지면 쓰지 않는다. revision 검사를 건너뛰는 길이 아니라, 잠금 안에서 읽은 값으로 검사하는 꼴이다(공개 change를 잠금 안에 다시 부르면 이중 잠금).
- changeTurnOwner(key,decide,prepare=null){
+ // initial: 부르는 쪽이 이미 읽어 둔 prepare 결과(prepareOutsideLock의 initial과 같다).
+ changeTurnOwner(key,decide,prepare=null,{initial=null}={}){
   const affects=(rows,context)=>rowsAffect(rows,context,{ignore:['start','stop']});
-  const prepared=prepare?prepareOutsideLock(this.home,prepare,{affects}):()=>undefined;
+  const prepared=prepare?prepareOutsideLock(this.home,prepare,{affects,initial}):()=>undefined;
   return this.locked(()=>{
    const current=this.get(key),{turnOwner,by,note}=decide(current,prepared());
    return this.#change(current,'update',{turnOwner},{revision:current.revision,by,note});
