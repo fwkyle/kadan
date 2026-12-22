@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {acquireReviveLock} from '../src/revive.mjs';
+import {pidReused, PID_REUSE_MARGIN_MS} from '../src/pid-alive.mjs';
 
 // revive 잠금은 symlink 하나다: 만들기와 주인 기록이 한 번에 되므로 '주인 없는 잠금' 틈이 없다. 가짜 값만 쓴다.
 // 옛 폴더+pid 구조의 6d(쓰기 전 빼앗김)·6e(다시 읽기 불일치)·6g(어린 빈 폴더)는 그 순서가 더는 없다:
@@ -99,7 +100,8 @@ test('6d 되찾는 중 새 주인이 생기면 그 링크를 돌려놓고 둘 �
     return origRename(from, to);
   };
   const reasons = []; let release;
-  try { release = acquireReviveLock(home, {isAlive: pid => pid === process.pid + 1 || pid === process.pid, onReclaim: r => reasons.push(r), sleep: () => {}}); }
+  try { release = acquireReviveLock(home, {isAlive: pid => pid === process.pid + 1 || pid === process.pid, startedAtOf: () => 7,
+    onReclaim: r => reasons.push(r), sleep: () => {}}); }
   finally { fs.renameSync = origRename; }
   assert.equal(swapped, 1);
   assert.equal(release, null, '새 주인이 쥐고 있으니 얻지 못한다');
@@ -146,11 +148,11 @@ test('6f 링크가 읽기 전에 매번 사라져도 마감을 지키고 null로
 });
 
 test('6g 산 주인의 잠금은 마감까지 쉬었다가 null로 끝난다', () => {
-  const home = tmp();
-  fs.symlinkSync(ownerOf(process.pid), lockOf(home));
+  const home = tmp(), owner = ownerOf(process.pid, Date.now());
+  fs.symlinkSync(owner, lockOf(home));
   let sleeps = 0;
   assert.equal(acquireReviveLock(home, {waitMs: 1, sleep: () => { sleeps++; }}), null);
-  assert.equal(fs.readlinkSync(lockOf(home)), ownerOf(process.pid), '산 주인의 링크는 건드리지 않는다');
+  assert.equal(fs.readlinkSync(lockOf(home)), owner, '산 주인의 링크는 건드리지 않는다');
 });
 
 test('6h 옛 revive.lock 폴더가 있는 홈: 새 잠금이 정상이고 옛 폴더는 그대로 남으며 알림만 한 번 부른다', () => {
@@ -162,4 +164,71 @@ test('6h 옛 revive.lock 폴더가 있는 홈: 새 잠금이 정상이고 옛 �
   assert.deepEqual(seen, [legacy]);
   release();
   assert.ok(fs.existsSync(path.join(legacy, 'pid')), '옛 폴더와 그 안은 지우지 않는다');
+});
+
+// 항목 6i: 잠금을 쥔 kadan up이 강제 종료되고 그 PID를 다른 프로세스가 받은 상황. 실제 ps로 이 시험 프로세스의 시작 시각을 읽는다.
+test('6i 주인 PID가 살아 있어도 잠금보다 뒤에 시작한 프로세스면(PID 재사용) 기다리지 않고 되찾는다', () => {
+  const home = tmp(), lock = lockOf(home), reasons = [];
+  fs.symlinkSync(ownerOf(process.pid, Date.now() - 24 * 60 * 60 * 1000), lock);
+  const release = acquireReviveLock(home, {onReclaim: r => reasons.push(r), sleep: () => assert.fail('기다리지 않는다')});
+  assert.equal(typeof release, 'function', 'waitMs=0(up --auto)에서도 되찾는다');
+  assert.equal(reasons.length, 1);
+  assert.match(reasons[0], new RegExp(`pid ${process.pid}.*재사용`));
+  assert.ok(Date.now() - JSON.parse(fs.readlinkSync(lock)).startedAt < 60_000, '새 잠금의 주인은 우리다');
+  release();
+  assert.deepEqual(fs.readdirSync(home).filter(n => n.startsWith('revive.lock')), []);
+});
+
+test('6j 산 주인의 시작 시각이 허용 오차 안이거나 판정이 불명확하면 빼앗지 않는다', () => {
+  const at = 1_800_000_000_000, pid = 4242;
+  const boom = () => { throw new Error('프로세스 시작 시각 조회 실패'); };
+  const cases = [
+    ['잠금보다 먼저 시작', {pid, startedAt: at}, () => at - 5000],
+    ['허용 오차 끝', {pid, startedAt: at}, () => at + PID_REUSE_MARGIN_MS],
+    ['조회 실패', {pid, startedAt: at}, boom],
+    ['시작 시각이 숫자가 아님', {pid, startedAt: at}, () => NaN],
+    ['startedAt 없음', {pid}, () => at],
+    ['startedAt 비정상', {pid, startedAt: '1'}, () => at],
+  ];
+  for (const [name, owner, startedAtOf] of cases) {
+    const home = tmp(), lock = lockOf(home), target = JSON.stringify(owner);
+    fs.symlinkSync(target, lock);
+    const got = acquireReviveLock(home, {isAlive: () => true, startedAtOf, onReclaim: () => assert.fail(`${name}: 되찾지 않는다`)});
+    assert.equal(got, null, name);
+    assert.equal(fs.readlinkSync(lock), target, `${name}: 링크를 건드리지 않는다`);
+  }
+});
+
+// 6d와 같은 순서 주입: PID 재사용으로 판정한 뒤 옮기기 직전에 새 주인이 잡아도 새 주인의 잠금은 남는다.
+test('6k PID 재사용 잠금을 되찾는 중 새 주인이 생기면 그 링크를 돌려놓는다', () => {
+  const home = tmp(), lock = lockOf(home), at = 1_800_000_000_000, later = at + 3_600_000;
+  fs.symlinkSync(ownerOf(4242, at), lock);
+  const live = ownerOf(4243, later);
+  const origRename = fs.renameSync; let swapped = 0;
+  fs.renameSync = (from, to) => {
+    if (!swapped++ && String(from) === lock) { fs.unlinkSync(lock); fs.symlinkSync(live, lock); }
+    return origRename(from, to);
+  };
+  let release;
+  try {
+    release = acquireReviveLock(home, {isAlive: () => true, startedAtOf: () => later, sleep: () => {},
+      onReclaim: () => assert.fail('새 주인의 잠금을 되찾지 않는다')});
+  } finally { fs.renameSync = origRename; }
+  assert.equal(swapped, 1);
+  assert.equal(release, null);
+  assert.equal(fs.readlinkSync(lock), live);
+  assert.deepEqual(fs.readdirSync(home).filter(n => n.includes('stale')), []);
+});
+
+test('pidReused: 숫자 ms와 ISO 문자열 startedAt을 같은 기준으로 읽고, 다른 모양은 재사용으로 보지 않는다', () => {
+  const at = 1_800_000_000_000, iso = new Date(at).toISOString();
+  const late = () => at + PID_REUSE_MARGIN_MS + 1;
+  for (const value of [at, iso]) {
+    assert.equal(pidReused(4242, value, late), true);
+    assert.equal(pidReused(4242, value, () => at + PID_REUSE_MARGIN_MS), false);
+    assert.equal(pidReused(4242, value, () => { throw new Error('ps 실패'); }), false);
+  }
+  for (const value of [undefined, null, true, [], {}, 0, -1, NaN, '', '1', String(at), '2026-99-99T00:00:00.000Z', iso.slice(0, 10)]) {
+    assert.equal(pidReused(4242, value, late), false, `startedAt ${JSON.stringify(value)}`);
+  }
 });
