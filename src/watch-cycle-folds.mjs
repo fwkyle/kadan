@@ -5,6 +5,14 @@ function mapFold(name, kinds, apply, view = 'projected') {
   return {name, kinds, view, init:() => new Map(), clone:m => new Map(m), apply, dump:m => [...m]};
 }
 
+// 고른 뒤 전송 직전 다시 읽기에서 대상이 아니게 되어(업무 hold·PID 변경·중단·읽음) 보내지 않은 결과의 고정 사유.
+export const STATE_CHANGED = 'state-changed';
+
+// 옛 규칙 우편의 예약을 푸는 결과인가: 입력 보호 보류(held)와 보내지 않은 state-changed뿐이다.
+// sent·unknown·그 밖의 오류와 결과 없는 reserved는 영구 예약이다. 접힌 상태와 watch-mail의 폴백·메모리가 이 판정 하나를 쓴다.
+export const releasesReservation = e => e.action === 'result'
+  && (e.held === true || (e.delivery === 'not-sent' && e.reason === STATE_CHANGED));
+
 export const cycleFolds = [
   mapFold('retry', ['rate-limit-retry'], (m, e) => {
     m.set(e.key, {last:e, used:(m.get(e.key)?.used ?? 0) + Number(e.action === 'attempt')});
@@ -34,7 +42,7 @@ export const cycleFolds = [
     else if (e.action === 'result') stages[stage] = {result:e.held === true ? 'not-sent' : e.delivery,
       t:e.t, reason:e.reason, held:e.held === true};
     m.set(key, {stages, first:prev?.first ?? firstReminderSent([e]).get(key),
-      reserved:stage === 'escalate' ? prev?.reserved : !(e.action === 'result' && e.held === true)});
+      reserved:stage === 'escalate' ? prev?.reserved : !releasesReservation(e)});
   }, 'raw'),
   // 감시AI의 지금 살아 있는 보고(열쇠별 마지막 수락 보고, 퇴역하면 뺀다). latestWatchReports의 배열 계산과 같은 순서로 같은 연산을 한다.
   mapFold('reports', ['watch-ai-report', 'watch-ai-retired'], (m, e) => {
