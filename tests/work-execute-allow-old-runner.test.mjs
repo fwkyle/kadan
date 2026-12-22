@@ -361,7 +361,7 @@ test('실제 CLI+격리 tmux: work execute --allow-old-runner 통과·거절 및
     assert.equal(suggested,
       `kadan dispatch 'rev-alt' --task '${left.key}' --work '${KEY}' --allow-old-runner "<이유>" '<지시>'`);
     assert.match(rejected.stderr, /옛 실행기·모델 세션이다/, '앞 줄의 상세 오류는 그대로 둔다');
-    // 감시 경보도 이 카드를 30분 뒤 잡는다
+    // 감시 경보도 이 카드를 5분 뒤 잡는다
     const stores = createWatchStoreReaders(home);
     const watchCards = stores.cards.read();
     const plans = planNotSentNotices({cards: watchCards, entries: readLedger(home), works: stores.works.read(),
