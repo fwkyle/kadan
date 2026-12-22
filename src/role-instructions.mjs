@@ -104,7 +104,8 @@ function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCar
   }
   const linked=card ? works.filter(w=>w.executions.some(e=>e.key===card.key)) : [];
   let work=workKey ? read('연결 업무',()=>new WorkStore(home).get(workKey),null) : linked.length===1 ? linked[0] : null;
-  if (work && card && !work.executions.some(e=>e.key===card.key)) throw failure('업무와 실행 연결 불일치');
+  // 발령일 때만 현재 연결을 요구한다. 우편은 보낸 뒤 실행의 연결이 바뀌어도 읽고 답할 수 있어야 한다.
+  if (taskId && work && card && !work.executions.some(e=>e.key===card.key)) throw failure('업무와 실행 연결 불일치');
   if (work && !works.some(w=>w.key===work.key)) works.push(work);
   if (card && !cards.some(c=>c.key===card.key)) cards.push(card);
   const hierarchyPath=activeHierarchyPath(entries);

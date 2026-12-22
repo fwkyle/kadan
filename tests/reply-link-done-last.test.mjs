@@ -9,6 +9,8 @@ import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
 import {resolveWorkMail} from '../src/work-mail.mjs';
+import {readLedger} from '../src/ledger.mjs';
+import {composeRoleInstructions} from '../src/role-instructions.mjs';
 import {runWaitLoop, screenDoneResult} from '../src/cli-wait-done.mjs';
 
 // --- V9: 질문을 보낸 뒤 그 실행을 업무에 연결해도 최종 답장이 거절되지 않는다 ---
@@ -46,6 +48,72 @@ test('V9: 다른 실행을 붙인 답장은 여전히 거절하고, 원본에 �
   assert.throws(() => resolveWorkMail(home, {replyTo: q.mailId, executionKey: 'repo/other', role: '작업자', by: '감독', replyFinal: true}), /다릅니다/);
   assert.throws(() => resolveWorkMail(home, {replyTo: q.mailId, workKey: work.key, role: '작업자', by: '감독', replyFinal: true}),
     /원본 질문에는 업무가 없|--work를 빼/);
+});
+
+// 질문(업무+실행)을 보낸 뒤 실행의 연결이 바뀌어도 답장은 질문 시점의 연결을 잇는다. 막으면 답 대기가 영영 남는다.
+function linkedQuestion() {
+  const f = mailFixture(), works = new WorkStore(f.home);
+  f.link();
+  const change = (key, action, fields) => works.change(key, action, fields, {revision: works.get(key).revision, by: '감독', note: '연결 변경'});
+  const unlink = () => change(f.work.key, 'unlink', {execution: f.exec.key});
+  const move = () => {
+    unlink();
+    const other = works.create({key: 'repo/w2', title: '다른 업무', goal: '결과', scope: '전체', acceptance: '확인', owner: '감독', repoPath: f.home});
+    change(other.key, 'link', {execution: f.exec.key, phase: 'implementation', round: 1});
+    return other;
+  };
+  const q = new Mailbox(f.home, '감독').send({by: '작업자', message: '질문', workKey: f.work.key, executionKey: f.exec.key, expectReply: true});
+  return {...f, q, unlink, move};
+}
+
+for (const how of ['unlink', 'move']) {
+  test(`연결 바뀐 질문(${how}): 답장은 원본의 업무·실행을 이어받고 답 대기를 닫는다`, () => {
+    const f = linkedQuestion();
+    f[how]();
+    const expected = {workKey: f.work.key, executionKey: f.exec.key};
+    const reply = {replyTo: f.q.mailId, role: '작업자', by: '감독'};
+    assert.deepEqual(resolveWorkMail(f.home, reply), {...expected, replyTo: f.q.mailId, currentRecipient: '작업자'});
+    assert.equal(resolveWorkMail(f.home, {...reply, ...expected, replyFinal: true}).workKey, f.work.key);
+    const sent = new Mailbox(f.home, '작업자').send({by: '감독', message: '답', replyTo: f.q.mailId, replyFinal: true});
+    const stored = new Mailbox(f.home, '작업자').read(sent.mailId);
+    assert.deepEqual([stored.workKey, stored.executionKey], [f.work.key, f.exec.key]);
+    assert.equal(new Mailbox(f.home, '감독').read(f.q.mailId).replyStatus, 'answered');
+  });
+}
+
+for (const how of ['unlink', 'move']) {
+  test(`연결 바뀐 질문(${how}): 받은 쪽이 질문을 읽을 수 있다`, () => {
+    const f = linkedQuestion();
+    f[how]();
+    const letter = new Mailbox(f.home, '감독').read(f.q.mailId);
+    assert.deepEqual([letter.workKey, letter.executionKey], [f.work.key, f.exec.key]);
+  });
+  test(`연결 바뀐 질문(${how}): 답장의 지침 조립은 통과하고 발령의 연결 불일치는 거절한다`, () => {
+    const f = linkedQuestion();
+    f[how]();
+    const compose = extra => composeRoleInstructions({home: f.home, role: '작업자', message: '답', profile: 'worker',
+      entries: readLedger(f.home), ...extra});
+    const mailContext = {workKey: f.work.key, executionKey: f.exec.key};
+    assert.throws(() => compose({mailContext, taskId: f.exec.id}), /업무와 실행 연결 불일치/);
+    const reply = resolveWorkMail(f.home, {replyTo: f.q.mailId, role: '작업자', by: '감독', replyFinal: true});
+    assert.match(compose({mailContext: reply}).message, new RegExp(`연결 실행: ${f.exec.key}`));
+  });
+}
+
+test('연결 바뀐 실행: 새 우편·원본과 다른 답장·없는 대상·발령은 그대로 거절한다', () => {
+  const f = linkedQuestion(), linked = {workKey: f.work.key, executionKey: f.exec.key};
+  const reply = {replyTo: f.q.mailId, role: '작업자', by: '감독'};
+  f.unlink();
+  assert.throws(() => resolveWorkMail(f.home, linked), /연결된 실행이 아닙니다/);
+  const g = linkedQuestion(), other = g.move();
+  assert.throws(() => resolveWorkMail(g.home, {workKey: g.work.key, executionKey: g.exec.key}), /연결된 실행이 아닙니다/);
+  assert.equal(resolveWorkMail(g.home, {executionKey: g.exec.key}).workKey, other.key, '새 우편은 옮겨 간 업무를 추론한다');
+  assert.throws(() => resolveWorkMail(g.home, {replyTo: g.q.mailId, role: '작업자', by: '감독', workKey: other.key}), /업무가 다릅니다/);
+  assert.throws(() => resolveWorkMail(f.home, {...reply, executionKey: 'repo/other'}), /실행이 다릅니다/);
+  assert.throws(() => resolveWorkMail(f.home, {executionKey: 'repo/none'}), /연결할 실행 없음/);
+  assert.throws(() => resolveWorkMail(f.home, {workKey: 'repo/none'}), /연결할 업무 없음/);
+  // 답장을 겸한 발령(--task)은 우편 연결이 아니라 실행이라 현재 연결을 계속 확인한다.
+  assert.throws(() => resolveWorkMail(g.home, {replyTo: g.q.mailId, role: '작업자', by: '감독', taskId: g.exec.key}), /연결된 실행이 아닙니다/);
 });
 
 // --- V3: 같은 카드에 ok·failed 마커가 둘 있으면 wait와 from-screen이 같은 결과를 확정한다 ---
