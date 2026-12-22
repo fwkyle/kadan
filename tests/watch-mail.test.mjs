@@ -10,6 +10,9 @@ import {runWatch} from '../src/watch-runner.mjs';
 import {waitingWithoutAsking} from '../src/watch-report.mjs';
 import {observationContext} from '../src/watch-supervisor-health.mjs';
 import {createProcessCollections} from '../src/process-collections.mjs';
+import {attachWatchLedgerHandle,createWatchLedgerHandle,watchLedgerFold} from '../src/watch-ledger-handle.mjs';
+import {watchFolds} from '../src/watch-collection.mjs';
+import {MAIL_RULE} from '../src/mail-rule.mjs';
 
 const at = n => new Date(n).toISOString();
 const question = (mailId, more={}) => ({kind:'send',mailId,role:'worker',by:'boss',t:at(0),expectReply:true,...more});
@@ -432,4 +435,154 @@ test('닫힌 업무에 걸린 슈퍼끼리 peer 저장 우편은 계속 제외�
       readEntries:()=>[...f.entries],readCards:()=>f.cards,readWorks:()=>f.works,parents});
     assert.equal(f.sent.length,0,status);
   }
+});
+
+// ── 옛 규칙 우편의 state-changed 예약 풀기(TODO-755) ─────────────────────────
+// 복원 경로 네 가지: 같은 감시기·재시작을 배열 계산(폴백)과 접힌 상태(reminders)로 각각 본다.
+const RESTORE = [];
+for (const restart of [false,true]) for (const folded of [false,true]) RESTORE.push({restart,folded});
+function legacyFixture(role, {restart,folded}) {
+  const mail=question('q',{role,workKey:'r/w',...(role==='비서'?{transport:'mailbox',mailRule:MAIL_RULE}:{})});
+  const f=fixture([mail]);
+  if(role!=='worker') {
+    f.entries.unshift({kind:'start',role,session:`kadan-${role}`,panePid:1,t:at(0)});
+    f.live=[{session:`kadan-${role}`,alive:true,pid:1}];
+  }
+  f.works=[{key:'r/w',status:'open',executions:[]}];
+  const collect=()=>{
+    const entries=[...f.entries];
+    if(folded) {
+      attachWatchLedgerHandle(entries,createWatchLedgerHandle({view:'raw',generation:1,position:entries.length,
+        count:entries.length,states:watchFolds.seed('raw',entries)}));
+      assert(watchLedgerFold(entries,'reminders'));
+    }
+    return entries;
+  };
+  let watch=f.create();
+  // race: 고른 뒤 전송 직전 다시 읽기에서만 보이는 상태를 만든다.
+  f.cycle=(race=null)=>{
+    if(restart)watch=f.create();
+    let lists=0;
+    const floor={...f.floor,list:()=>++lists>1&&race?.live?race.live:f.live};
+    watch.tick({entries:collect(),cards:f.cards,works:f.works,now:f.now,floor,readEntries:collect,
+      readCards:()=>f.cards,readWorks:()=>race?.works??f.works,signal:race?.signal});
+    f.now+=60_000;
+    return watch;
+  };
+  f.reminders=()=>f.records.filter(e=>e.kind==='watch-mail-reminder').map(e=>e.action==='result'?e.delivery:e.action);
+  return f;
+}
+const RACES = {
+  hold:()=>({works:[{key:'r/w',status:'hold',executions:[]}]}),
+  pid:f=>({live:f.live.map(e=>({...e,pid:2}))}),
+  // 묶음 시작 검사(첫 읽기)는 지나고 전송 직전 검사(두 번째 읽기)에서 멈춘다.
+  aborted:()=>{let reads=0;return {signal:{get aborted(){return ++reads>1;}}};},
+};
+for(const role of ['비서','worker']) for(const mode of RESTORE) for(const [name,race] of Object.entries(RACES))
+  test(`옛 규칙 우편: ${name}로 state-changed면 상태가 돌아온 다음 주기에 한 번 알린다 (${role}, `+
+    `${mode.restart?'재시작':'같은 감시기'}, ${mode.folded?'접힘':'폴백'})`,()=>{
+    const f=legacyFixture(role,mode);
+    f.cycle(race(f));
+    assert.equal(f.sent.length,0);
+    assert.deepEqual(f.records.filter(e=>e.action==='result').map(e=>[e.delivery,e.reason]),
+      [['not-sent','state-changed']]);
+    if(name==='hold') {
+      f.works=RACES.hold().works;f.cycle();assert.equal(f.sent.length,0,'보류 중에는 조용하다');
+      f.works=[{key:'r/w',status:'open',executions:[]}];
+    }
+    f.cycle();assert.equal(f.sent.length,1);
+    f.cycle();f.cycle();assert.equal(f.sent.length,1,'보낸 뒤에는 다시 알리지 않는다');
+    assert.deepEqual(f.reminders(),['reserved','not-sent','reserved','sent']);
+  });
+
+const eachLegacy = run => {
+  for(const role of ['비서','worker']) for(const mode of RESTORE) run(role,mode,`${role} ${JSON.stringify(mode)}`);
+};
+const failWith = (f,error) => {let attempts=0;f.send=()=>{attempts++;throw error;};return ()=>attempts;};
+
+test('옛 규칙 우편: state-changed가 순회마다 되풀이돼도 원장은 두 줄이고 풀리면 한 번만 보낸다',()=>{
+  eachLegacy((role,mode,label)=>{
+    for(const [name,race] of Object.entries(RACES)) {
+      const f=legacyFixture(role,mode),why=`${label} ${name}`;
+      for(let i=0;i<20;i++)f.cycle(race(f));
+      assert.deepEqual(f.reminders(),['reserved','not-sent'],why);
+      f.cycle();f.cycle();
+      assert.equal(f.sent.length,1,why);
+      assert.deepEqual(f.reminders(),['reserved','not-sent','reserved','sent'],why);
+    }
+  });
+});
+
+test('옛 규칙 우편: 재시도 중 죽어 결과 없는 예약이 남으면 다시 보내지 않는다',()=>{
+  eachLegacy((role,mode,label)=>{
+    const f=legacyFixture(role,mode);
+    f.cycle(RACES.hold());
+    // 보내기 직전의 예약 줄이 원장에 있는 채로 전송 도중 죽은 모습: 예약 기록 뒤의 결과 기록을 막는다.
+    const record=f.record;let reservedBeforeSend=null;
+    f.record=e=>{if(e.action==='result')throw Error('killed');record(e);};
+    f.send=(...args)=>{reservedBeforeSend=f.reminders().at(-1);f.sent.push(args);};
+    assert.throws(()=>f.cycle(),/killed/,label);
+    assert.equal(reservedBeforeSend,'reserved',`${label}: 예약은 전송보다 먼저 기록된다`);
+    f.record=record;
+    for(let i=0;i<3;i++)f.cycle();
+    assert.equal(f.sent.length,1,label);
+    assert.deepEqual(f.reminders(),['reserved','not-sent','reserved'],label);
+  });
+});
+
+test('옛 규칙 우편: 전달 불명확과 state-changed가 아닌 오류는 첫 시도든 재시도든 영구 예약이다',()=>{
+  const errors=[Object.assign(Error('응답 유실'),{delivery:'unknown'}),
+    Object.assign(Error('state-changed'),{delivery:'unknown'}),
+    Object.assign(Error('입력 거절'),{delivery:'not-sent'})];
+  eachLegacy((role,mode,label)=>{
+    for(const error of errors) for(const retry of [false,true]) {
+      const f=legacyFixture(role,mode),why=`${label} ${error.message}/${error.delivery} retry=${retry}`;
+      if(retry)f.cycle(RACES.hold());
+      const attempts=failWith(f,error);
+      for(let i=0;i<4;i++)f.cycle();
+      assert.equal(attempts(),1,why);
+      assert.equal(f.reminders().at(-1),error.delivery,why);
+      assert.equal(f.reminders().length,retry?4:2,why);
+    }
+  });
+});
+
+test('옛 규칙 우편: 재시도에서 입력 보호 보류를 만나면 기록하고 풀린 뒤 한 번 보낸다',()=>{
+  eachLegacy((role,mode,label)=>{
+    const f=legacyFixture(role,mode),send=f.send;
+    f.cycle(RACES.hold());
+    failWith(f,Object.assign(Error('사람 입력 중'),{code:'KADAN_HUMAN_ACTIVE',delivery:'not-sent'}));
+    f.cycle();
+    assert.equal(f.records.at(-1).held,true,label);
+    f.send=send;f.cycle();f.cycle();
+    assert.equal(f.sent.length,1,label);
+  });
+});
+
+test('옛 규칙 우편: 재시도의 예약 쓰기가 실패하면 보내지 않고 던지며, 저장이 돌아오면 한 번 보낸다',()=>{
+  eachLegacy((role,mode,label)=>{
+    const f=legacyFixture(role,mode),record=f.record;
+    f.cycle(RACES.hold());
+    f.record=e=>{if(e.action==='reserved')throw Error('record unavailable');record(e);};
+    assert.throws(()=>f.cycle(),/record unavailable/,label);
+    assert.equal(f.sent.length,0,label);
+    assert.deepEqual(f.reminders(),['reserved','not-sent'],label);
+    f.record=record;f.cycle();f.cycle();
+    assert.equal(f.sent.length,1,label);
+  });
+});
+
+test('옛 규칙 우편: 묶음에서 일부만 state-changed면 그 우편만 풀리고 보낸 우편은 다시 알리지 않는다',()=>{
+  const f=fixture([question('stuck',{workKey:'r/w'}),question('plain')]);
+  const watch=f.create(),open=[{key:'r/w',status:'open',executions:[]}],hold=[{key:'r/w',status:'hold',executions:[]}];
+  const cycle=fresh=>watch.tick({entries:[...f.entries],cards:[],works:open,now:f.now,floor:f.floor,
+    readEntries:()=>[...f.entries],readCards:()=>[],readWorks:()=>fresh});
+  cycle(hold);
+  assert.equal(f.sent.length,1);assert.match(f.sent[0][1],/1건/);
+  cycle(hold);assert.equal(f.sent.length,1);
+  cycle(open);cycle(open);
+  assert.equal(f.sent.length,2);assert.match(f.sent[1][1],/1건/);
+  assert.deepEqual(f.records.filter(e=>e.mailId==='plain').map(e=>e.delivery??e.action),['reserved','sent']);
+  assert.deepEqual(f.records.filter(e=>e.mailId==='stuck').map(e=>e.delivery??e.action),
+    ['reserved','not-sent','reserved','sent']);
 });
