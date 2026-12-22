@@ -37,13 +37,15 @@ import { runWatch } from "../watch-runner.mjs";
 import {createMachineMemoryWatch} from '../watch-machine-memory.mjs';
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
-import { HUMAN_IDLE_MS, forcedIdleMsFor, humanIdleMsFor } from "../notification-guard.mjs";
+import { HUMAN_IDLE_MS, forcedIdleMsFor, humanIdleMsFor, isNotificationHold } from "../notification-guard.mjs";
 import { NotifyHoldTracker } from "../watch-notify-hold.mjs";
 import { WATCH_ALERT_FOOTER, watchAlertText } from "../watch-notice-format.mjs";
 import { SECRETARY } from "../mailbox.mjs";
 import { choiceDialog } from "../choice-dialog.mjs";
 import { readText } from "../watch-roles.mjs";
-import { tmux, sendTmuxAccountKey, readTrustScreen } from "../floor-tmux.mjs";
+import {
+  tmux, sendTmuxAccountKey, readTrustScreen, hasQuestionDialog, hasTrustPrompt, hasAgyTrustPrompt,
+} from "../floor-tmux.mjs";
 import { assertAlive } from "../claude-nudge.mjs";
 import { watchEntries, watchLedgerFold, watchLedgerHandle } from "../watch-ledger-handle.mjs";
 
@@ -151,6 +153,46 @@ export function watchMailHold(role,{selectedFloor=floor,readStart=lastStartFor,t
   return held;
 }
 
+// 보류된 감시AI 보고의 재시도가 예약을 원장에 쓰기 전에, 지금 보내면 또 밀리는지 붙여넣지 않고 본다(밀리면 사유, 아니면 null).
+// 밀림 횟수는 실제 전송과 똑같이 센다. 확인하지 못하면 null이다: 평소처럼 보내 보고 그 결과를 기록한다.
+export function watchAlertHold(role,options={}) {
+  const {selectedFloor=floor,tracker=null}=options;
+  // 신뢰 창·질문 창은 tmux 바닥이 붙여넣기 직전에만 거절한다(checkTrustPrompt). 같은 읽기와 같은 판정으로 먼저 본다.
+  const readTrust=options.readTrust??(selectedFloor.name==='tmux'?readTrustScreen:null);
+  const session=sessionName(role);
+  try {
+    try {
+      assertNoChoiceDialog(selectedFloor,session);
+      const screen=readTrust?.(session)??'';
+      const trust=hasAgyTrustPrompt(screen)||hasTrustPrompt(screen);
+      const code=hasQuestionDialog(screen)?'KADAN_QUESTION_DIALOG':trust?'KADAN_TRUST_PROMPT':null;
+      if (code) throw Object.assign(new Error('전송 보류: 받는 창이 사람의 답을 기다린다'),{code,delivery:'not-sent'});
+    } catch (error) {
+      if (!isNotificationHold(error)) return null;
+      tracker?.heldIfGuard(role,error);
+      return error;
+    }
+    const held=watchMailHold(role,options);
+    if (held) return isNotificationHold({...held,delivery:'not-sent'}) ? held : null;
+    if (!tracker?.forced(role)) return null;
+    // 강제 차례는 위 확인이 건너뛴다. 강제로도 못 푸는 사유면 보내 봐야 또 밀리므로 강제 없이 한 번 더 본다.
+    const humanIdleMs=humanIdleMsFor((options.readStart??lastStartFor)(session));
+    // 슈퍼감독 창은 위에서 이미 강제 기준으로 확인했다. herdr는 그 확인이 기록 보기·신뢰 창까지 보므로 끝이다. 강제 없이
+    // 또 보면 일하는 중이라는 이유로 화면 안정 기록이 지워져 전달이 끝없이 밀린다. tmux는 복사 모드 확인이 빠져 더 본다.
+    if (selectedFloor.name!=='tmux'&&forcedIdleMsFor(humanIdleMs)!==null) return null;
+    const stuck=selectedFloor.notificationHold?.(session,{humanIdleMs});
+    if (!stuck||forceFrees(selectedFloor,stuck)||!isNotificationHold({...stuck,delivery:'not-sent'})) return null;
+    tracker.heldIfGuard(role,{...stuck,delivery:'not-sent'});
+    return stuck;
+  } catch { return null; }
+}
+// 강제 차례에 실제 전송이 풀고 넣을 수 있는 사유인가: 사람 입력, tmux 복사 모드(해제), herdr의 일하는 중(그대로 받는다).
+function forceFrees(selectedFloor,{code,message}) {
+  if (['KADAN_HUMAN_ACTIVE','KADAN_HUMAN_ACTIVITY_UNKNOWN'].includes(code)) return true;
+  if (code==='KADAN_PANE_IN_MODE') return selectedFloor.name==='tmux';
+  return code==='KADAN_HERDR_NOT_READY'&&/: working$/u.test(message??'');
+}
+
 // 자동 계속 멈춤 1회 재개(src/watch-auto-continue-resume.mjs)의 전송 묶음. 깨움(claude-nudge.mjs)과 같이 tmux 바닥에서만 준다.
 // verify(screen): 지금 화면이 감시 순회가 본 그 멈춤(빈 입력창 바로 위 멈춤 줄·선택 창 아님·일하는 중 아님)인지. 못 읽은 화면은 거짓이다.
 // cycle: {generation(세대 열쇠), snapshot(감시 순회가 화면을 관찰할 때 쓴 원장 길이), verifyEnter(screen)}.
@@ -245,7 +287,7 @@ const startOf = (session, entries) => {
   const life = watchLedgerFold(entries, 'lifecycle');
   return life ? life.start.get(session) ?? null : lastStartFor(session, entries);
 };
-export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=null, send=guardedSend}={}) {
+export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=null, send=guardedSend, readTrust}={}) {
   const readStart = session => startOf(session, readEntries());
   const sendFresh = args => {
     if (args.taskId != null || args.mailContext) throw new Error('감시 전송은 발령·답장 연결을 싣지 않는다');
@@ -259,6 +301,7 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
     sendMailReminder: (role, message, expectedPid) =>
       sendWatchMailReminder(role, message, expectedPid, options),
     mailHold: role => watchMailHold(role, options),
+    alertHold: role => watchAlertHold(role, {...options, readTrust}),
     resume429: (role, message, expectedPid) => {
       const session = sessionName(role);
       if (String(recordedPid(readStart(session))) !== String(expectedPid)) {
@@ -465,7 +508,8 @@ export function cmdWatch(argv, flags) {
     ...senders,
     // 감시AI는 수집 손잡이를 받는다. 책임 판정에는 판독기의 주소 해석(손잡이 그대로)을 쓴다.
     ai: flags['judge-cmd']
-      ? new WatchAI({home:ledgerHome(), floor, send:senders.sendAlert, readEntries:reads.readEntries,
+      ? new WatchAI({home:ledgerHome(), floor, send:senders.sendAlert, alertHold:senders.alertHold,
+        readEntries:reads.readEntries,
         readCards:reads.readCards, readWorks:reads.readWorks, projectEntries:mailReader.project})
       : null,
     explain: new ExplainAI({home:ledgerHome(),print:console.log,collections}),

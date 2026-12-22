@@ -1,6 +1,7 @@
 import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 import {DONE_LINE} from './done-marker.mjs';
+import {taskIdentity} from './task-identity.mjs';
 
 // 실행기 입력 큐의 명시 배너만 감지한다. 일반 프롬프트·승인 질문·진행 중·완료 마커 뒤 화면은 대상이 아니다.
 export const QUEUE_BANNER = 'Press Enter to send queued messages now';
@@ -44,20 +45,36 @@ export class QueueResume {
     for (const [session, seen] of observations) {
       const banner = queuedInputBanner(seen.screen);
       const assigned = tasks.filter(t => t.role === seen.role);
-      const key = `${session}:${seen.startedAt}:${seen.pid}:${assigned.map(t => t.taskId).join(',') || '-'}`;
-      const history = queues ? null : entries.filter(e => e.kind === 'queue-resume' && e.key === key);
-      const last = queues ? queues.get(key)?.last : history.at(-1);
+      // 열쇠는 실행 키로 만든다. taskId는 표시용이라 다른 저장소에 같은 짧은 ID가 생기면 표기가 바뀌고, 그러면 보낸 이력을 놓친다.
+      const keyOf = name => `${session}:${seen.startedAt}:${seen.pid}:${assigned.map(name).join(',') || '-'}`;
+      const historyOf = k => {
+        const history = queues ? null : entries.filter(e => e.kind === 'queue-resume' && e.key === k);
+        const last = queues ? queues.get(k)?.last : history.at(-1);
+        // Enter를 보낸 뒤 배너가 사라지거나 진행으로 바뀐 적이 없으면 그 Enter는 아직 해소되지 않았다.
+        let pendingSent = queues?.get(k)?.pending;
+        if (history) {
+          const lastSent = history.findLastIndex(e => e.action === 'sent');
+          if (lastSent >= 0 && !history.slice(lastSent + 1).some(e => e.action === 'transition' &&
+              ['cleared','progress'].includes(e.transition))) pendingSent = history[lastSent];
+        }
+        // 지금 배너와 같은 지문을 이미 처리한 기록.
+        const handledNow = () => (history ?? handle.kind(['queue-resume'], {key:k})).findLast(e =>
+          e.fingerprint === banner.fingerprint && ['sent','not-sent','delivery-failed'].includes(e.action));
+        return {key:k, last, pendingSent, handledNow};
+      };
+      const exact = keyOf(t => t.executionKey ?? t.taskId), legacy = keyOf(t => t.taskId);
+      let found = historyOf(exact);
+      // 옛 판이 taskId로 남긴 열쇠는 그 Enter가 아직 열려 있거나 지금 배너를 이미 처리했을 때만 이어 쓴다(감시기를 바꾼 직후
+      // 같은 배너에 Enter를 또 보내지 않게). 끝난 이력까지 이어 쓰면 새 배너도 짧은 ID로 남아 겹칠 때 이력을 놓친다.
+      if (exact !== legacy && !found.pendingSent) {
+        const old = historyOf(legacy);
+        if (old.pendingSent || (banner && old.last && old.handledNow())) found = old;
+      }
+      const {key, last, pendingSent, handledNow} = found;
       const emit = (action, more = {}) => this.record({kind:'queue-resume', by:'watch', key, role:seen.role, session, pid:seen.pid, at:now, action, ...more});
       // 배너가 떠 있는 동안은 경보 하나다. 지문을 id에 넣으면 배너가 남은 채 화면만 바뀌어도 새 경보 + 옛 경보 해소가
       // 주기마다 나갔다(2026-10-05 실측: 40초에 경보·해소 4쌍). 배너가 실제로 사라질 때 한 번 해소된다.
       const alertOnce = reason => this.alerts.push({id:`queue-resume:${key}`, kind:'입력큐', level:'AMBER', role:seen.role, session, line:reason});
-      // Enter를 보낸 뒤 배너가 사라지거나 진행으로 바뀐 적이 없으면 그 Enter는 아직 해소되지 않았다.
-      let pendingSent = queues?.get(key)?.pending;
-      if (history) {
-        const lastSent = history.findLastIndex(e => e.action === 'sent');
-        if (lastSent >= 0 && !history.slice(lastSent + 1).some(e => e.action === 'transition' &&
-            ['cleared','progress'].includes(e.transition))) pendingSent = history[lastSent];
-      }
       if (!banner) {
         // 직전 Enter 뒤 배너가 사라졌으면 관찰 전환을 별도로 남긴다. 이후 새로 뜬 배너는 새 사건이다.
         if (pendingSent) emit('transition', {fingerprint:pendingSent.fingerprint, transition:'cleared'});
@@ -70,7 +87,7 @@ export class QueueResume {
         alertOnce('Enter 전달 뒤 큐 배너 유지 — 자동 재시도하지 않음');
         continue;
       }
-      const handledFingerprint = (history ?? handle.kind(['queue-resume'], {key})).findLast(e => e.fingerprint === banner.fingerprint && ['sent','not-sent','delivery-failed'].includes(e.action));
+      const handledFingerprint = handledNow();
       if (handledFingerprint) {
         // 같은 배너가 떠 있는 동안은 같은 id의 경보를 계속 올린다(dedup이 중복 발송을 막는다). 보내지 않은 경우만 빼면
         // 다음 주기에 경보가 사라져 '입력 큐 대기 - 해소됨'이 1분 만에 헛되이 나갔다(2026-10-05 점검 보고서 시뮬레이션 2).
@@ -81,26 +98,29 @@ export class QueueResume {
       if (banner.unsafe) { emit('not-sent', {reason:banner.unsafe, fingerprint:banner.fingerprint}); alertOnce(banner.unsafe); continue; }
       if (assigned.length === 0) { emit('not-sent', {reason:'카드 완료 또는 미발령', fingerprint:banner.fingerprint}); alertOnce('큐 배너가 보이지만 미완료 발령 카드가 없음'); continue; }
       if (assigned.length > 1) { emit('not-sent', {reason:'실행 대상 불명확', fingerprint:banner.fingerprint}); alertOnce('담당 실행이 여러 개라 자동 Enter를 보내지 않음'); continue; }
-      const card = cards.find(c => c.id === assigned[0].taskId);
+      // 짧은 ID는 저장소끼리 겹칠 수 있다. 실행 키(없으면 정식 키·유일한 짧은 ID)로 그 실행의 카드만 찾는다.
+      const card = taskIdentity(cards).resolve(assigned[0].taskId, assigned[0].executionKey).card;
       if (card?.activity !== 'running') continue; // 보고 대기·미보고 상태는 조용히 둔다
       if (!seen.alive) { emit('not-sent', {reason:'죽은 pane', fingerprint:banner.fingerprint}); alertOnce('세션 없음 또는 죽은 pane'); continue; }
       if (String(seen.pid) !== String(seen.expectedPid)) { emit('not-sent', {reason:'PID 불일치', fingerprint:banner.fingerprint}); alertOnce('PID 불일치 — 사람 확인 필요'); continue; }
-      if (fresh && !fresh(session, seen, assigned[0].taskId, banner.fingerprint)) {
+      if (fresh && !fresh(session, seen, assigned[0], banner.fingerprint)) {
         emit('not-sent', {reason:'전송 직전 상태 변경', fingerprint:banner.fingerprint});
         alertOnce('전송 직전 카드·세션·화면이 바뀜');
         continue;
       }
-      emit('attempt', {taskId:assigned[0].taskId, fingerprint:banner.fingerprint});
+      // 짧은 ID로 남기면 다른 저장소에 같은 ID가 생겼을 때 주소 해석이 이 줄을 모호하다고 빼, 보낸 이력이 사라진다.
+      const taskId = assigned[0].executionKey ?? assigned[0].taskId;
+      emit('attempt', {taskId, fingerprint:banner.fingerprint});
       let receipt;
       try { receipt = this.sendEnter(seen.role, seen.pid) || {}; }
       catch (error) {
         const reason = error.code === 'KADAN_PANE_IN_MODE' ? 'copy mode(기록보기) 중'
           : error.code === 'KADAN_PANE_MODE_UNKNOWN' ? 'pane 모드 조회 실패' : 'Enter 전달 실패';
-        emit('delivery-failed', {taskId:assigned[0].taskId, fingerprint:banner.fingerprint, reason});
+        emit('delivery-failed', {taskId, fingerprint:banner.fingerprint, reason});
         alertOnce(`${reason} — 재시도하지 않음`);
         continue;
       }
-      emit('sent', {taskId:assigned[0].taskId, fingerprint:banner.fingerprint,
+      emit('sent', {taskId, fingerprint:banner.fingerprint,
         keyDelivery:receipt.keyDelivery ?? 'sent', inputAcceptance:receipt.inputAcceptance ?? 'unconfirmed'});
       handled.add(session);
       // Enter 뒤 짧고 제한된 확인: 배너 소거·진행 전환만 기록하고 작업 성공으로 확대하지 않는다.
@@ -114,7 +134,7 @@ export class QueueResume {
         if (!next) { transition = progressMark.test(screen) ? 'progress' : 'cleared'; }
         else if (next.fingerprint !== banner.fingerprint) transition = 'banner-held';
       }
-      emit('transition', {taskId:assigned[0].taskId, fingerprint:banner.fingerprint, transition});
+      emit('transition', {taskId, fingerprint:banner.fingerprint, transition});
       if (transition === 'none' || transition === 'banner-held') alertOnce('Enter 전달 뒤 진행 전환을 확인하지 못함 — 자동 재시도하지 않음');
     }
     return handled;
