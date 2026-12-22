@@ -103,6 +103,26 @@ function confirmBeforeStop(session, deps, accountRefresh) {
   }
 }
 
+// 새 세션을 만든 뒤 start 기록이 실패했을 때. 시작 기록 없는 세션은 감시에 잡히지 않고 다음 start를 막으므로 닫는다.
+// reopen.mjs와 같은 규칙이다: 이름만 보고 끄지 않고, 지금 pane PID가 방금 만든 것과 같을 때만 끈다. 다르거나 모르면 두고 알린다.
+// tmux는 없는 세션의 PID를 물으면 빈 글자를 준다. 양의 정수가 아닌 값은 서로 같아도 '모름'이다.
+const knownPid = value => (/^[1-9]\d*$/.test(String(value)) ? String(value) : null);
+function failUnrecorded({role, session, floor, evidence, error}) {
+  const createdPid = knownPid(evidence.panePid ?? evidence.rottiePid);
+  let currentPid = null, closed = false, outcome;
+  try { currentPid = knownPid(floor.pid(session)); } catch { /* 모름으로 둔다 */ }
+  if (!createdPid || !currentPid) {
+    outcome = `방금 만든 ${session}인지 확인하지 못해 닫지 않았다(만든 pane PID ${createdPid ?? '모름'}, 지금 ${currentPid ?? '모름'})`;
+  } else if (currentPid !== createdPid) {
+    outcome = `${session}은 이번 호출이 만든 프로세스(pane PID ${createdPid})가 아니라서(지금 ${currentPid}) 닫지 않았다`;
+  } else {
+    try { floor.stop(session); closed = true; outcome = `방금 만든 ${session}을 닫았다`; }
+    catch { outcome = `방금 만든 ${session}을 닫지 못했다`; }
+  }
+  fail(`기존 ${session}은 종료됐고 새 세션의 시작 기록 실패 — ${outcome}: ${error.message} — `
+    + `${closed ? '' : `남은 세션을 직접 확인해 정리한 뒤(kadan read ${role}) `}다시 열기: kadan wake ${role}`);
+}
+
 export function restartRole({home, role, session, flags = {}, floor, settings, deps}) {
   // 비서는 resumeSecretary가 같은 잠금을 스스로 잡으므로 겹쳐 잡지 않는다.
   // 이유(--reason)는 stop·start 두 사건에 같은 값으로 남긴다. 세대 표시(--expect-pid)는 화면의 두 번 재시작 방지다.
@@ -198,37 +218,39 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
     fail(`기존 ${session}은 종료됐고 새 세션을 만들지 못했다: ${error.message} — 다시 열기: kadan wake ${role}`);
   }
   const window = deps.openWindow({session, role, cwd: start.cwd, panePid: evidence.panePid ?? evidence.rottiePid}) ?? {};
-  deps.record({
-    ...buildStartLedgerEntry({floorName: floor.name, role, session, evidence, window: window.method ?? 'hidden',
-      rottieTerminalId: window.rottieTerminalId, orcaTerminalHandle: window.orcaTerminalHandle, reused: window.reused,
-      cmd: command, cwd: start.cwd}),
-    ...(window.rottieBundleId ? {rottieBundleId: window.rottieBundleId, rottieConnect: window.rottieConnect, rottieConnectError: window.rottieConnectError} : {}),
-    ...(start.roleProfile ? {roleProfile: start.roleProfile} : {}),
-    ...(start.difficulty ? {difficulty: start.difficulty} : {}),
-    // 기계 공통(machine 칸)에서 값을 읽은 재시작은 옛 프리셋 출처 칸을 잇지 않는다: 그 자리는 더는 프리셋을 보지 않는다.
-    ...(start.presetSource && !(swap && launch.scope === 'machine') ? {
-      presetSource: start.presetSource,
-      ...(start.settingsPreset ? {settingsPreset: start.settingsPreset} : {}),
-      ...(start.presetWorkKey ? {presetWorkKey: start.presetWorkKey} : {}),
-    } : {}),
-    // `--as`(직접 지정)로 뜬 세션: 모델을 바꾸지 않는 재시작은 직접 지정 표시와 프리셋 출처 칸을 잇는다(start-as.mjs).
-    // 설정값으로 바꾸는 재시작(--model-from-settings)은 잇지 않는다 — 그 세션은 설정값 세션이 된다.
-    ...(swap ? {} : asCarryCells(start, command)),
-    // 추가 검수자 목록에서 뜬 검수자: 같은 모델로 다시 뜰 때 목록 번호·검수 대상을 잇는다(reviewer-launch.mjs).
-    ...(swap ? {} : extraReviewerCarryCells(start, command)),
-    // 설정에서 값을 가져온 재시작: 설정 칸은 kadan start --profile과 같은 이름으로 남긴다. launchSource는 적지 않는다 —
-    // 명령이 설정 틀 그대로가 아니라 옛 명령에서 모델·강도 값만 바꾼 것이기 때문이다.
-    ...(swap ? {
-      modelFromSettings: true, settingsRevision: launch.revision, ...settingsCells(launch),
-      runnerChoice: {runner: launch.runner, model: launch.model, ...(launch.effort ? {effort: launch.effort} : {})},
-      ...(swap.previousModel ? {previousModel: swap.previousModel} : {}),
-      ...(swap.previousEffort ? {previousEffort: swap.previousEffort} : {}),
-    } : {}),
-    restartOf: startDigest(start), restartConversation: conversation,
-    ...(reason ? {reason} : {}),
-    ...(force ? {forced: true, forcedTasks: pending} : {}),
-    ...(refresh ? {accountRefresh: true, pendingTasks: pending, ...(reasonNote ? {reasonNote} : {})} : pending.length ? {pendingTasks: pending} : {}),
-  });
+  try {
+    deps.record({
+      ...buildStartLedgerEntry({floorName: floor.name, role, session, evidence, window: window.method ?? 'hidden',
+        rottieTerminalId: window.rottieTerminalId, orcaTerminalHandle: window.orcaTerminalHandle, reused: window.reused,
+        cmd: command, cwd: start.cwd}),
+      ...(window.rottieBundleId ? {rottieBundleId: window.rottieBundleId, rottieConnect: window.rottieConnect, rottieConnectError: window.rottieConnectError} : {}),
+      ...(start.roleProfile ? {roleProfile: start.roleProfile} : {}),
+      ...(start.difficulty ? {difficulty: start.difficulty} : {}),
+      // 기계 공통(machine 칸)에서 값을 읽은 재시작은 옛 프리셋 출처 칸을 잇지 않는다: 그 자리는 더는 프리셋을 보지 않는다.
+      ...(start.presetSource && !(swap && launch.scope === 'machine') ? {
+        presetSource: start.presetSource,
+        ...(start.settingsPreset ? {settingsPreset: start.settingsPreset} : {}),
+        ...(start.presetWorkKey ? {presetWorkKey: start.presetWorkKey} : {}),
+      } : {}),
+      // `--as`(직접 지정)로 뜬 세션: 모델을 바꾸지 않는 재시작은 직접 지정 표시와 프리셋 출처 칸을 잇는다(start-as.mjs).
+      // 설정값으로 바꾸는 재시작(--model-from-settings)은 잇지 않는다 — 그 세션은 설정값 세션이 된다.
+      ...(swap ? {} : asCarryCells(start, command)),
+      // 추가 검수자 목록에서 뜬 검수자: 같은 모델로 다시 뜰 때 목록 번호·검수 대상을 잇는다(reviewer-launch.mjs).
+      ...(swap ? {} : extraReviewerCarryCells(start, command)),
+      // 설정에서 값을 가져온 재시작: 설정 칸은 kadan start --profile과 같은 이름으로 남긴다. launchSource는 적지 않는다 —
+      // 명령이 설정 틀 그대로가 아니라 옛 명령에서 모델·강도 값만 바꾼 것이기 때문이다.
+      ...(swap ? {
+        modelFromSettings: true, settingsRevision: launch.revision, ...settingsCells(launch),
+        runnerChoice: {runner: launch.runner, model: launch.model, ...(launch.effort ? {effort: launch.effort} : {})},
+        ...(swap.previousModel ? {previousModel: swap.previousModel} : {}),
+        ...(swap.previousEffort ? {previousEffort: swap.previousEffort} : {}),
+      } : {}),
+      restartOf: startDigest(start), restartConversation: conversation,
+      ...(reason ? {reason} : {}),
+      ...(force ? {forced: true, forcedTasks: pending} : {}),
+      ...(refresh ? {accountRefresh: true, pendingTasks: pending, ...(reasonNote ? {reasonNote} : {})} : pending.length ? {pendingTasks: pending} : {}),
+    });
+  } catch (error) { failUnrecorded({role, session, floor, evidence, error}); }
   return {role, session, conversation, command, harness, model: expectedModel, panePid: evidence.panePid ?? null,
     forced: force, accountRefresh, pending, window: window.method ?? 'hidden',
     ...(swap ? {modelFromSettings: {changed: swap.changed, model: launch.model, effort: launch.effort ?? null,

@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { scrubSecrets } from './user-notify.mjs';
-import { pidAlive } from './pid-alive.mjs';
+import { pidAlive, pidReused } from './pid-alive.mjs';
 import { moveToTrash, describeTrash } from './trash-dir.mjs';
 
 export const TARGETS = ['비서', '대시보드', '디코', 'watch'];
@@ -94,6 +94,7 @@ export function clearForUp(home) {
 // 동시 실행 잠금: symlink 하나. 링크의 대상 문자열에 주인({pid, startedAt})을 담아 만들기와 주인 기록을 한 번에 한다.
 // 만들면 곧 주인이 적혀 있으므로 '주인 없는 잠금'이라는 중간 상태가 없다. 이미 있으면 EEXIST, 주인은 readlink 한 번으로 읽는다.
 // 1분마다 도는 일이라 멈춘 잠금이 영원히 남으면 안 되므로 주인(pid)이 죽은 잠금은 되찾는다. 되찾으면 onReclaim(이유)을 부른다.
+// 주인이 강제 종료된 뒤 그 pid를 다른 프로세스가 받은 잠금도 되찾는다(pidReused — 확실하지 않으면 산 주인으로 둔다).
 // 옛 방식(revive.lock 폴더)은 무시하고 지우지 않는다. 있으면 onLegacy(경로)로 알리기만 한다.
 // 사람이 친 명령이 잠금을 기다리는 시간(시험이 줄일 수 있다).
 export const lockWaitMs = (fallback = 15000) => {
@@ -105,7 +106,7 @@ export const legacyLog = (file) => console.log(`[${new Date().toISOString()}] �
 export const REVIVE_LOCK_NAME = 'revive.lock2';
 const RETRY_MAX = 3, RETRY_SLEEP_MS = 25;
 export function acquireReviveLock(home, { waitMs = 0, sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
-  isAlive = pidAlive, onReclaim = () => {}, onLegacy = () => {} } = {}) {
+  isAlive = pidAlive, startedAtOf, onReclaim = () => {}, onLegacy = () => {} } = {}) {
   const lock = path.join(home, REVIVE_LOCK_NAME);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const legacy = path.join(home, 'revive.lock');
@@ -139,10 +140,12 @@ export function acquireReviveLock(home, { waitMs = 0, sleep = (ms) => Atomics.wa
       if (error.code === 'EINVAL') return null; // 링크가 아닌 것이 자리를 차지했다. 건드리지 않는다.
       throw error;
     }
-    let pid = NaN;
-    try { pid = Number(JSON.parse(seen).pid); } catch { /* 깨진 주인 정보 */ }
+    let pid = NaN, startedAt;
+    try { const info = JSON.parse(seen); pid = Number(info.pid); startedAt = info.startedAt; } catch { /* 깨진 주인 정보 */ }
     const known = Number.isInteger(pid) && pid > 0;
-    if (known && isAlive(pid)) {
+    const alive = known && isAlive(pid);
+    const reused = alive && pidReused(pid, startedAt, startedAtOf);
+    if (alive && !reused) {
       if (Date.now() >= deadline) return null;
       sleep(200);
       continue;
@@ -154,7 +157,8 @@ export function acquireReviveLock(home, { waitMs = 0, sleep = (ms) => Atomics.wa
     try { moved = fs.readlinkSync(stale); } catch { /* 읽지 못함 */ }
     if (moved === seen) {
       try { fs.unlinkSync(stale); } catch { /* 이미 없음 */ }
-      onReclaim(known ? `주인(pid ${pid})이 죽었다` : '주인 정보가 깨졌다');
+      onReclaim(reused ? `주인(pid ${pid})이 죽고 그 번호를 다른 프로세스가 재사용한다`
+        : known ? `주인(pid ${pid})이 죽었다` : '주인 정보가 깨졌다');
       continue;
     }
     // 우리가 본 죽은 주인이 아니라, 그 사이 생긴 새 주인의 링크를 옮겨 버렸다. 같은 대상 문자열로 링크를 다시 만들어
