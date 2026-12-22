@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {conversationFile, readConversationPermissions, shellArg} from './adopt-permissions.mjs';
 import {ancestors, processIdentity, verifySource} from './adopt-process.mjs';
 import {closeRottieWindow, removeRottieWindow} from './floor-tmux.mjs';
@@ -18,7 +19,7 @@ function directory(home, id) {
 }
 
 export function prepareTransfer({home, role, session, conversation, permissions, source, floor,
-  inspect = processIdentity, cli = new URL('./cli.mjs', import.meta.url).pathname}) {
+  inspect = processIdentity, cli = fileURLToPath(new URL('./cli.mjs', import.meta.url))}) {
   if (!floor.alive(session)) throw new Error('새 감독 세션이 살아 있지 않습니다.');
   const target = inspect(floor.pid(session));
   if (source && ancestors(target.pid, inspect).some(row => row.pid === source.shell.pid)) {

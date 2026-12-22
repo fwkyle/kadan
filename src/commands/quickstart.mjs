@@ -15,6 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { defaultProfilePath } from "../watch-profile.mjs";
 import { readWatchProcesses } from "../watch-overview.mjs";
 import { watchProcessName } from "../watch-system.mjs";
@@ -48,7 +49,7 @@ export function cmdInit(_argv, flags) {
   }
   runInit({
     home: ledgerHome(),
-    repoRoot: new URL("../..", import.meta.url).pathname,
+    repoRoot: fileURLToPath(new URL("../..", import.meta.url)),
     flags,
     floorName: floor.name,
   });
@@ -146,7 +147,7 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
     flags,
     floor,
     sessionName,
-    cliPath: new URL("../cli.mjs", import.meta.url).pathname,
+    cliPath: fileURLToPath(new URL("../cli.mjs", import.meta.url)),
     start: (argv, startFlags) => cmdStart(argv, startFlags),
     skip: prepared.skip,
     log,
@@ -232,14 +233,14 @@ const KEEP_DEAD_PANE = (session) => [";", "set-option", "-t", `=${session}:`, "r
 // 감시기는 역할이 아니라 원장 기록 없이 tmux 세션 kadan-watch에서 돈다(사람이 띄우던 방식 그대로).
 export function startWatchSession(home) {
   const session = sessionName("watch");
-  const node = process.execPath, cli = new URL("../cli.mjs", import.meta.url).pathname;
+  const node = process.execPath, cli = fileURLToPath(new URL("../cli.mjs", import.meta.url));
   const env = ["-e", `KADAN_HOME=${home}`, "-e", paneSocketEnv(), ...(process.env.KADAN_SOCKET ? ["-e", `KADAN_SOCKET=${process.env.KADAN_SOCKET}`] : [])];
   return ensureWatch({
     profileExists: () => fs.existsSync(defaultProfilePath(home)),
     running: () => readWatchProcesses(spawnSync, watchProcessName(home)),
     alive: () => floor.alive(session),
     create: () => {
-      const result = tmux(["new-session", "-d", "-s", session, "-c", new URL("../..", import.meta.url).pathname, ...env, wrapInfraEnv(`'${node}' '${cli}' watch`), ...KEEP_DEAD_PANE(session)]);
+      const result = tmux(["new-session", "-d", "-s", session, "-c", fileURLToPath(new URL("../..", import.meta.url)), ...env, wrapInfraEnv(`'${node}' '${cli}' watch`), ...KEEP_DEAD_PANE(session)]);
       if (result.status !== 0) throw new Error((result.stderr || "tmux new-session 실패").trim());
     },
   });
@@ -277,12 +278,12 @@ export function readBridgeStatus(home) { return bridgeStatus(bridgeDeps(home)); 
 
 function startBridgeSession(home) {
   const session = sessionName(BRIDGE_ROLE);
-  const node = process.execPath, cli = new URL("../cli.mjs", import.meta.url).pathname;
+  const node = process.execPath, cli = fileURLToPath(new URL("../cli.mjs", import.meta.url));
   const env = ["-e", `KADAN_HOME=${home}`, "-e", paneSocketEnv(), ...BRIDGE_ENV.filter((k) => process.env[k]).flatMap((k) => ["-e", `${k}=${process.env[k]}`])];
   return ensureBridge({
     ...bridgeDeps(home),
     create: () => {
-      const result = tmux(["new-session", "-d", "-s", session, "-c", new URL("../..", import.meta.url).pathname, ...env,
+      const result = tmux(["new-session", "-d", "-s", session, "-c", fileURLToPath(new URL("../..", import.meta.url)), ...env,
         wrapNoTmux(`'${node}' '${cli}' discord watch --to-mail`), ...KEEP_DEAD_PANE(session)]);
       if (result.status !== 0) throw new Error((result.stderr || "tmux new-session 실패").trim());
     },
@@ -376,7 +377,7 @@ export function cmdTake(argv, flags) {
 export function cmdAutostart(argv) {
   if (process.platform !== "darwin") die("autostart는 macOS LaunchAgent용이다");
   try {
-    const result = autostartCommand(argv[0], { home: ledgerHome(), cli: new URL("../cli.mjs", import.meta.url).pathname });
+    const result = autostartCommand(argv[0], { home: ledgerHome(), cli: fileURLToPath(new URL("../cli.mjs", import.meta.url)) });
     if (argv[0] === "show") { console.log(`# ${result.file} (${result.installed ? "설치돼 있음" : "아직 없음"})`); console.log(result.content); return; }
     console.log(JSON.stringify(result, null, 2));
     if (argv[0] === "status" && result.stale?.length) {
