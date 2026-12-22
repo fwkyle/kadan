@@ -175,3 +175,25 @@ test('outgoing history ignores unchanged published legacy content but still chec
   git(root, 'push', remote, 'HEAD:refs/heads/continued-work');
   assert.equal(git(remote, 'rev-parse', 'refs/heads/continued-work'), git(root, 'rev-parse', 'HEAD'));
 });
+
+test('default check skips tracked files deleted from the working tree but still checks everything else', () => {
+  const root = fixture();
+  write(root, 'gone.md', 'safe');
+  write(root, 'folder/inner.md', 'safe');
+  git(root, 'add', 'gone.md', 'folder/inner.md');
+  git(root, 'commit', '-m', 'files to delete later');
+  fs.unlinkSync(path.join(root, 'gone.md'));
+  let result = check(root);
+  assert.equal(result.status, 0, result.stderr);
+  // A deleted folder replaced by a file fails with ENOTDIR instead of ENOENT.
+  fs.renameSync(path.join(root, 'folder'), path.join(root, '.git', 'moved-folder'));
+  write(root, 'folder', 'safe');
+  result = check(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(check(root, '--staged').status, 0);
+  write(root, 'zz-later.md', personal);
+  result = check(root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /zz-later\.md/);
+  assert.ok(!result.stderr.includes(personal));
+});

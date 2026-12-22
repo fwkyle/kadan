@@ -97,7 +97,13 @@ function prePush(remote) {
 function workingFiles() {
   const files = new Set(git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean));
   for (const file of files) {
-    const stat = fs.lstatSync(file);
+    let stat;
+    try { stat = fs.lstatSync(file); }
+    catch (error) {
+      // Tracked but deleted from the working tree: nothing to read. --staged still checks the index version.
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) continue;
+      throw error;
+    }
     const mode = stat.isSymbolicLink() ? '120000' : stat.isDirectory() ? '160000' : '100644';
     inspect(file, mode, () => stat.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file, 'utf8'), 'working');
   }
