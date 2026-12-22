@@ -46,7 +46,8 @@ export function resolveWorkMail(home,{workKey,executionKey,replyTo,taskId,by,rol
  if(executionKey){
   if(!cards.some(c=>c.key===executionKey))throw new Error('연결할 실행 없음');
   const linked=works.find(w=>w.executions.some(x=>x.key===executionKey));
-  if(workKey&&(!linked||linked.key!==workKey))throw new Error('해당 업무에 연결된 실행이 아닙니다');
+  // 답장은 질문 뒤 실행이 업무에서 빠지거나 옮겨 가도 막지 않는다(막으면 답 대기가 남는다). 새 우편과 발령은 현재 연결을 확인한다.
+  if((!parent||taskId)&&workKey&&(!linked||linked.key!==workKey))throw new Error('해당 업무에 연결된 실행이 아닙니다');
   // 답장은 질문 시점의 연결을 그대로 잇는다. 그 뒤에 실행이 업무에 연결돼도 업무를 새로 붙이지 않는다(새 우편만 추론).
   if(!parent)workKey??=linked?.key;
  }

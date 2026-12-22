@@ -120,7 +120,7 @@ export class Mailbox {
   const body=ledger.readMailBody(letter.digest,this.home);if(body===null)throw new Error('본문 없음 또는 읽기 실패: 읽음 처리하지 않습니다');
   const recipient=letter.currentRecipient||letter.role;
   // 역할 지침 조립은 전송 길과 같은 좁은 읽기를 쓴다(전송 길이 읽지 않는 감시 사건 여섯 종류만 빠진다).
-  const receiver=composeRoleInstructions({home:this.home,role:recipient,...(recipient===SECRETARY?{profile:'secretary'}:{}),mailContext:letter,
+  const receiver=composeRoleInstructions({home:this.home,role:recipient,...(recipient===SECRETARY?{profile:'secretary'}:{}),mailContext:letter,historical:true,
    entries:ledger.readSendLedgerNarrow(this.home)});
   const instructions=composeMailInstructions({mailId:letter.mailId,recipient,sender:letter.currentSender||letter.by,dispatch:letter.taskId!=null,
    expectReply:letter.replyStatus==='waiting',notificationOnly:letter.notificationOnly===true||letter.systemGenerated==='task-completion'});
