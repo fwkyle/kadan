@@ -214,7 +214,7 @@ export class WorkStore {
     if(!(isUserActor(by)||by===effectiveWorkOwner(current,ledgerOnce())))throw new Error('책임 감독 또는 사용자가 업무의 최종 결과를 확인해야 합니다');
     if(action==='reopen'){
      if(!['done','cancelled'].includes(old.status))throw new Error('종료한 업무만 다시 열 수 있습니다');
-     next.status='open';next.result='';next.turnOwner=old.owner;delete next.waitUntil;delete next.waitUntilSetAt;delete next.waiting;next.turnAt=next.at;next.turnBy=by;
+     next.status='open';next.result='';next.turnOwner=effectiveWorkOwner(current,ledgerOnce());delete next.waitUntil;delete next.waitUntilSetAt;delete next.waiting;next.turnAt=next.at;next.turnBy=by;
     }else{
      const cards=new CardStore(this.home).list(),entries=ledgerOnce();
      const center=buildCardCenter({cards,entries,tree:[],runtimeKnown:false});
