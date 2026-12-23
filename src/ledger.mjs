@@ -134,6 +134,8 @@ const RECOVERY_KIND = (() => {
 })();
 // 종류마다 색인을 한 번씩 찾아 순번으로 합친다. 한 문장의 IN (…)은 종류가 셋이면 SQLite가 색인 대신 영역 전체를
 // 훑는다(2026-12-23 실측). 색인이 없는 홈에서도 결과는 같다. 인자는 갈래마다 (영역, 종류, …more의 인자)다.
+// 단, 색인이 없고 DB에 직접 넣은 깨진 JSON 줄이 있으면 고르지 않는 종류(watch-cycle 등)의 줄이라도 malformed JSON으로
+// 던진다. 줄마다 JSON을 풀어 종류를 보기 때문이며, 앞머리만 보고 건너뛰던 예전보다 일부러 좁다(실패 닫힘).
 const kindRows = (count, more = '') => Array.from({length: count}, () => `SELECT seq,payload FROM events`
   + ` WHERE ${SYSTEM_ROWS} AND stream=? AND json_extract(payload,'$.kind')=?${more}`).join(' UNION ALL ');
 // kinds: 읽을 사건 종류. 기본은 복원 조회의 start·stop·window다. 다시 띄울 세션 미리 보기는 start·stop·handover를 읽는다.
@@ -369,6 +371,7 @@ const LIFECYCLE_KINDS = new Set(['start', 'stop', 'window']);
 // 로티 탭 판정(currentRottieWindow·inheritsOnlyOldTab)은 그 세션의 마지막 start 이후 사건에만 달려 있어 결과가 전체 읽기와 같다.
 // 이 읽기는 원장 전체를 검증하지 않는다. 판단할 수 없으면(저장소 없음·start 없음·해석 실패·broken) null을 돌려
 // 호출한 쪽이 readSystemLedger 전체 검증으로 넘어가게 한다. 탭을 열거나 기록하기 전에는 반드시 그 전체 검증을 거친다.
+// 색인이 없는 홈에서 마지막 start 뒤에 깨진 JSON 줄이 있으면 다른 종류의 줄이라도 해석 실패로 보고 null이다(kindRows 참고).
 // 마지막 start를 먼저 찾고 그 순번부터의 수명 사건만 읽는다(둘 다 종류 색인).
 // 원장이 10배면: SQL은 마지막 start 이후 구간의 start·stop·window 행 수에 비례하고,
 // JS 파싱·힙은 그 구간의 이 세션 수명 사건 수에만 비례한다.

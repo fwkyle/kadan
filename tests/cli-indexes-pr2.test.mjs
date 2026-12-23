@@ -16,6 +16,7 @@ import {appendRow, appendStream, createDatabase, storagePath, storageSnapshot, s
 import {appendLedger, readLedger, readRecoveryLedger, readSendLedgerNarrow, readSessionLatestLifecycle,
   readSystemLedger} from '../src/ledger.mjs';
 import {rowsAffect} from '../src/ledger-delta.mjs';
+import {mailIdExists} from '../src/ledger-domains.mjs';
 import {verifyStorage} from '../src/storage-migration.mjs';
 import {withDashState} from '../src/dashboard-state-store.mjs';
 import {readMailboxViewPage} from '../src/mail-view.mjs';
@@ -102,7 +103,7 @@ function eventReads(t, fn) {
 const planOf = (home, {sql, args}) => raw(home, db =>
   db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => row.detail));
 const touching = plan => plan.filter(line => /\b(SEARCH|SCAN) events\b/.test(line));
-const isMailLookup = ({sql}) => /'\$\.mailId'\)=\?/.test(sql);
+const isMailLookup = ({sql}) => /'\$\.mailId'\)=json_extract\(\?,'\$'\)/.test(sql);
 // 새 줄 전부를 판정에 넘긴다(잠금 안 확인과 같은 인자).
 const judge = (home, version, needs = {}) => storageSnapshot(home, db => rowsAffect(
   db.prepare('SELECT rowid,stream,seq,payload FROM events WHERE rowid>? ORDER BY rowid').all(version), {db, version}, needs));
@@ -225,6 +226,33 @@ test('깨진 JSON 행이 이미 있는 홈: 색인을 만들 수 없어 쓰기�
   assert.throws(() => readLedger(home), /JSON/);
 });
 
+for (const stream of [LEGACY, SYSTEM]) {
+  test(`색인이 없는 홈의 ${stream}: 찾지 않는 종류의 깨진 JSON 줄도 건너뛰지 않고 실패로 닫는다`, () => {
+    const start = {t: '2026-01-01T00:00:00.000Z', kind: 'start', role: WORKER, session: SESSION};
+    // 앞머리는 정상이고 끝만 잘린 감시 순회 줄. 앞머리만 보던 예전 조회는 건너뛰었다.
+    const broken = JSON.stringify({t: '2026-01-01T00:00:01.000Z', kind: 'watch-cycle', by: 'watch'}).slice(0, -1);
+    const homeWith = payloads => {
+      const home = newHome(); dropIndexes(home);
+      raw(home, db => {
+        db.exec('PRAGMA ignore_check_constraints=1');
+        const insert = db.prepare('INSERT INTO events(stream,seq,payload) VALUES(?,?,?)');
+        payloads.forEach((payload, i) => insert.run(stream, i + 1, payload));
+      }, false);
+      return home;
+    };
+    const line = JSON.stringify(start), sound = homeWith([line]);
+    assert.deepEqual([readRecoveryLedger(sound).length, readSessionLatestLifecycle(sound, SESSION).length], [1, 1]);
+    const after = homeWith([line, broken]), before = homeWith([broken, line]);
+    for (const home of [after, before]) {
+      for (const kinds of [['start'], undefined]) assert.throws(() => readRecoveryLedger(home, kinds), /malformed JSON/);
+      assert.deepEqual(indexNames(home), []);
+    }
+    assert.equal(readSessionLatestLifecycle(after, SESSION), null, '호출한 쪽이 전체 검증으로 넘어간다');
+    assert.throws(() => readSystemLedger(after), /JSON/, '그 전체 검증도 거절한다');
+    assert.equal(readSessionLatestLifecycle(before, SESSION).length, 1, '마지막 시작보다 앞은 읽지 않는다');
+  });
+}
+
 test('색인이 없는 기존 홈: 읽기 전용 명령은 색인을 만들지 않고 정상으로 답한다', t => {
   const {home} = filledHome();
   new WorkStore(home).create({key: 'r/w', title: 'w', goal: 'g', scope: 's', acceptance: 'a', owner: OWNER, repoPath: home});
@@ -342,6 +370,47 @@ for (const [name, run] of Object.entries(writers)) {
     ]) {
       const f = filledHome(), out = withGap(t, () => gap(f.home), () => run(f));
       assert.equal(out.error, null, out.error?.stack); assert.equal(out.lookups, lookups);
+    }
+  });
+}
+
+// 짝 없는 서로게이트는 문자열 그대로 SQLite에 넘기면 U+FFFD로 바뀐다. 저장값과 맞고 U+FFFD와는 갈려야 한다.
+const ODD_IDS = ['\uD800', '\uDC00x', '\uFFFD', '한글', '🔥'];
+test('우편 저장은 특이한 글자의 ID도 정확히 구분해 겹친 것만 거절하고, 조회는 우편 색인을 탄다', t => {
+  const {home} = filledHome(), save = mailId => appendLedger({kind: 'send', role: 'q', by: 'q2', mailId, digest: 'd', bytes: 1}, home);
+  for (const id of ODD_IDS) {
+    const {reads} = eventReads(t, () => save(id)), found = reads.filter(isMailLookup);
+    assert.equal(found.length, 1);
+    assert.deepEqual(touching(planOf(home, found[0])), [`SEARCH events USING INDEX ${MAIL_INDEX} (<expr>=?)`]);
+  }
+  const version = storageVersion(home);
+  for (const id of ODD_IDS) assert.throws(() => save(id), /도메인 원장 중복 mailId/, JSON.stringify(id));
+  assert.equal(storageVersion(home), version);
+  assert.deepEqual(readLedger(home).filter(entry => ODD_IDS.includes(entry.mailId)).map(entry => entry.mailId), ODD_IDS);
+  const check = () => raw(home, db => {
+    for (const id of ODD_IDS) assert.equal(mailIdExists(db, id), true, JSON.stringify(id));
+    for (const id of ['\uD801', '\uDC00', '한', '🔥🔥']) assert.equal(mailIdExists(db, id), false, JSON.stringify(id));
+  });
+  check(); dropIndexes(home); check();
+});
+for (const [name, run] of Object.entries(writers)) {
+  test(`${name}: 짝 없는 서로게이트 우편 ID가 겹쳐 끼면 거절하고, U+FFFD와는 구분한다(색인이 없어도 같다)`, t => {
+    for (const [past, added, same] of [['\uD800', '\uD800', true], ['\uFFFD', '\uFFFD', true], ['\uD800', '\uFFFD', false],
+      ['\uFFFD', '\uD800', false]]) {
+      for (const indexed of [true, false]) {
+        const f = filledHome(), where = `${JSON.stringify([past, added])}, 색인 ${indexed ? '있음' : '없음'}`;
+        injectMail(f.home, past);
+        let version;
+        const out = withGap(t, () => {
+          injectMail(f.home, added);
+          if (!indexed) dropIndexes(f.home);
+          version = storageVersion(f.home);
+        }, () => run(f));
+        assert.equal(out.lookups, 1, where);
+        if (same) assert.match(String(out.error?.message), /도메인 원장 중복 mailId/, where);
+        else assert.equal(out.error, null, `${where}: ${out.error?.stack}`);
+        assert.equal(storageVersion(f.home) > version, !same, where);
+      }
     }
   });
 }

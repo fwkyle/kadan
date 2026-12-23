@@ -17,7 +17,7 @@ export function cmdStatus() {
     return;
   }
   // 원장은 세션 수와 상관없이 한 번만, start·stop·window만 읽는다(세션마다 전체를 두 번 읽어 38개에 76번이었다).
-  // 원장이 10배면: 읽기는 여전히 1회지만 색인이 없어 시스템 영역의 모든 행을 한 번씩 본다(시간이 행 수에 비례).
+  // 원장이 10배면: 읽기는 여전히 1회이고, 종류 색인(idx_events_system_kind)으로 고른 start·stop·window 행 수에 비례한다.
   // 좁은 읽기라 전체 읽기가 잡던 원장 손상(순번·연결)은 여기서 보고하지 않는다.
   const entries = readRecoveryLedger();
   for (const item of sessions) {
