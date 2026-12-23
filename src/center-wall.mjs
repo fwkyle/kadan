@@ -384,10 +384,13 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
      return setRunnerModel(home,{runner:f.runner,model:f.model,efforts:f.efforts,newOnly:f.newOnly==='1',...meta});
     };
     // 표 편집: 화면이 보낸 칸 중 지금 값과 같은 것은 버리고, 바뀐 칸만 공통 함수(setRunner)로 저장한다.
+    // newOnly=1(새 실행기 추가)은 비교 없이 넘겨, 같은 값이어도 setRunner가 설정 잠금 안에서 이미 있는 이름을 거절하게 한다.
     const runnerEdit=()=>{
+     if(f.newOnly!==undefined&&f.newOnly!==''&&f.newOnly!=='1')throw new Error('새 이름만 값이 올바르지 않다');
      const current=readSettings(home);
      if(!current)throw new Error('실행 모델 설정이 없다 — kadan runners init 먼저');
      let table;if(f.table){try{table=JSON.parse(f.table);}catch{throw new Error('--table은 JSON 글이어야 한다');}}
+     if(f.newOnly==='1')return setRunner(home,{runner:f.runner,spawn:f.spawn,table,newOnly:true,...meta});
      const changed=changedRunnerFields(current.runners[f.runner],{spawn:f.spawn,table});
      if(!changed)throw new Error('바뀐 것이 없다');
      return setRunner(home,{runner:f.runner,...changed,...meta});
