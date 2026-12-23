@@ -5,8 +5,8 @@ import path from "node:path";
 import Module, { createRequire } from "node:module";
 
 // 현황 위쪽 칩을 다시 눌렀을 때의 이동 기록·접힘 열기·스크롤을 실제 Status.tsx와 navigation.ts로 확인한다.
-// DOM이 없어 React 훅 셋만 가짜다: 구독(useSyncExternalStore)은 값이 바뀌었는지, 효과(useEffect)는 의존값이 바뀌었는지를
-// React와 같은 규칙으로 보고 다시 그린다. 실제 브라우저의 스크롤 위치는 이 시험의 대상이 아니다.
+// DOM이 없어 React 훅 셋만 가짜다: 구독(useSyncExternalStore)은 진짜 구독 함수에 등록해 알림을 받고 값이 바뀐 때만 다시 그리고,
+// 효과(useEffect)는 의존값이 바뀐 때만 돌린다(React와 같은 규칙). 실제 브라우저의 스크롤 위치는 이 시험의 대상이 아니다.
 const root = path.resolve(import.meta.dirname, "..");
 const req = createRequire(path.join(root, "package.json"));
 const ts = req("typescript"), React = req("react"), { renderToStaticMarkup } = req("react-dom/server");
@@ -31,9 +31,13 @@ Object.defineProperties(globalThis, {
 
 let data: object | null = null;
 const refs: { current: unknown }[] = [], effects: { run: () => void; deps: unknown[] }[] = [];
-let seen: [() => unknown, unknown][] = [], refAt = 0, pending: typeof effects = [];
+let subscriptions: (() => void)[] = [], notified = 0, stale = false, refAt = 0, pending: typeof effects = [];
 const hooks = {
-  useSyncExternalStore: (_subscribe: unknown, get: () => unknown) => { const value = get(); seen.push([get, value]); return value; },
+  useSyncExternalStore: (subscribe: (listener: () => void) => () => void, get: () => unknown) => {
+    const value = get();
+    subscriptions.push(subscribe(() => { notified++; if (!Object.is(get(), value)) stale = true; }));
+    return value;
+  },
 };
 const statusHooks = {
   useRef: (initial: unknown) => (refs[refAt++] ??= { current: initial }),
@@ -57,8 +61,9 @@ for (const ext of [".ts", ".tsx"]) M._extensions[ext] = (module, filename) => {
 const nav = req("./src/navigation.ts");
 const Status = req("./src/pages/Status.tsx").default;
 const App = () => React.createElement(Status, { url: new URL(nav.useLocation()) });
+const unmount = () => { for (const off of subscriptions.splice(0)) off(); stale = false; };
 function render() {
-  seen = []; refAt = 0; pending = [];
+  unmount(); refAt = 0; pending = [];
   renderToStaticMarkup(React.createElement(App));
   pending.forEach((effect, i) => {
     const before = effects[i];
@@ -66,8 +71,8 @@ function render() {
     if (!before || effect.deps.some((value, n) => !Object.is(value, before.deps[n]))) effect.run();
   });
 }
-// 구독한 값이 하나라도 바뀌었을 때만 다시 그린다(React가 하는 일).
-const settle = () => { if (seen.some(([get, value]) => !Object.is(get(), value))) render(); };
+// 바뀌었다는 알림을 받은 때만 다시 그린다. 알림 없이 값만 바뀌면 React도 다시 그리지 않는다.
+const settle = () => { if (stale) render(); };
 const sample = () => ({
   collectedAt: new Date().toISOString(), rows: [], works: [], boards: [], decisions: [], live: [], alerts: { count: 0, items: [] },
   supervisors: null, flow: { unconfirmedCount: 0, unconfirmed: [] }, recent: [], recentCounts: {}, watchHtml: "", cleanupRequest: "",
@@ -90,7 +95,8 @@ test("같은 주소로 다시 이동하면 방문 기록을 쌓지 않고, 다�
   assert.deepEqual([calls.splice(0), index()], [["push"], start + 2]);
 });
 
-test("칩: 자료가 온 뒤 한 번 열고 스크롤하고, 자동 갱신에는 다시 하지 않으며, 같은 칩을 다시 누르면 다시 한다", () => {
+test("칩: 자료가 온 뒤 한 번 열고 스크롤하고, 자동 갱신에는 다시 하지 않으며, 같은 칩을 다시 누르면 다시 한다", (t) => {
+  t.after(unmount);
   nav.navigate("#status-executing");
   render();
   assert.deepEqual(scrolls, [], "자료가 오기 전");
@@ -105,4 +111,11 @@ test("칩: 자료가 온 뒤 한 번 열고 스크롤하고, 자동 갱신에는
   assert.deepEqual(scrolls.splice(0), [], "다시 누른 뒤의 자동 갱신");
   nav.navigate("#status-flow"); settle();
   assert.deepEqual(scrolls.splice(0), ["status-flow"], "다른 칩");
+  // 여러 번 다시 그린 뒤에도 지금 구독만 한 번씩 알림을 받고, 화면을 닫으면 아무도 받지 않는다.
+  const active = subscriptions.length;
+  assert.ok(active >= 2, "주소와 이동 순번을 구독한다");
+  notified = 0; nav.navigate("#status-flow");
+  assert.equal(notified, active, "앞 그리기의 구독은 해제됐다");
+  unmount(); notified = 0; nav.navigate("#status-flow");
+  assert.equal(notified, 0, "닫은 뒤에는 알림을 받지 않는다");
 });
