@@ -138,8 +138,9 @@ export function readLedgerState(home,{domain=null,slimWatch=false}={}) {
   });
 }
 
-const validTask = value => typeof value.taskId === 'string' && value.taskId &&
-  (!value.executionKey || (typeof value.executionKey === 'string' &&
+// 널 문자가 든 주소는 작업 주소로 세지 않는다: SQLite substr은 널에서 끊고 JS는 끝까지 봐 저장과 읽기의 후보가 갈린다.
+const validTask = value => typeof value.taskId === 'string' && value.taskId && !value.taskId.includes('\0') &&
+  (!value.executionKey || (typeof value.executionKey === 'string' && !value.executionKey.includes('\0') &&
     (value.taskId === value.executionKey || value.taskId === value.executionKey.split('/').at(-1))));
 export const completionTaskShortId = value => validTask(value || {}) ? value.taskId.split('/').at(-1) : null;
 const explicitTaskKey = value => value.executionKey || (value.taskId?.includes('/') ? value.taskId : null);

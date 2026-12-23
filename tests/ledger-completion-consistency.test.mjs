@@ -57,6 +57,7 @@ function assertReadable(home, where) {
   assert.deepEqual(linked.legacy, state.legacy, `${where}: 연결 줄의 과거 원문`);
   assert.deepEqual(linked.kept.map(({order, entry}) => ({...entry, _ledgerOrder: order})), state.ordered.filter(linkedKinds), `${where}: 연결 줄`);
   // 답장 판정은 저장된 사건 전부로 본다. 중복 완료를 접은 조회에서는 완료 줄 자체가 빠질 수 있다(이 시험이 보는 것과 다른 규칙).
+  // 원본 사건 기준이라, 완료 우편 없는 완료를 뺀 우편함 조회의 답장 판정은 여기서 보장하지 않는다(TODO:KDN-TODO-847).
   const stored = [...state.legacy, ...state.ordered], accepts = createTaskCompletionChecker(stored);
   const byId = new Map(stored.filter(entry => entry?.mailId && entry.kind === 'send').map(entry => [entry.mailId, entry]));
   for (const mail of completionsOf(stored)) assert.equal(accepts(mail, byId.get(mail.replyTo)), true, `${where}: 완료 답장 판정`);
@@ -89,6 +90,29 @@ for (const [name, noise] of Object.entries(NOISE)) {
     });
   }
 }
+
+// SQLite의 length·substr은 널 문자에서 글자가 끝난 것으로 보고 JS는 끝까지 본다. 그런 주소는 저장·읽기 모두 작업 주소로 세지 않는다.
+test('널 문자가 든 작업 주소의 줄은 저장도 읽기도 세지 않는다: 저장이 받은 완료를 모든 읽기가 받는다', () => {
+  const note = {t: T, kind: 'send', transport: 'mailbox', role: 'fixture-other', by: 'fixture-lead', mailId: 'note'};
+  const rows = {
+    '작업 ID': {...note, taskId: 's\u0000/x'},
+    '실행 주소': {...note, taskId: 'x', executionKey: 's\u0000/x'},
+    '다른 역할의 완료': {t: T, kind: 'done', role: 'fixture-other', taskId: 's\u0000/x', result: 'ok'},
+  };
+  for (const [name, row] of Object.entries(rows)) {
+    for (const place of ['새 영역', '과거 원문']) {
+      const home = freshHome(), where = `${name} ${place}`;
+      if (place === '과거 원문') appendStream(home, LEGACY, row);
+      appendLedger(request, home);
+      if (place === '새 영역') appendLedger(row, home);
+      viewRows(home); readLedgerStateIncremental(home, {log: quiet});
+      appendLedger(finish, home);
+      assert.equal(completionsOf(readStream(home, MAIL))[0]?.replyTo, 'request', where);
+      assertReadable(home, where);
+      drop(home); resetIncremental();
+    }
+  }
+});
 
 test('저장이 세는 줄(우편의 작업 주소·다른 역할의 완료·확정 인계)은 읽기도 계속 센다: 주소가 모호하면 완료 우편이 없다', () => {
   const evidence = {
