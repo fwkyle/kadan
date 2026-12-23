@@ -239,7 +239,9 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
   let hold = { held: [], skipped: [] };
   try {
     if (sleep?.hold) hold = sleep.hold() ?? hold;
-    const windowFields = floor.name === "tmux" ? closeStartedWindow(currentRottieWindow(readLedger(home), session), { print: warn }) : {};
+    // 로티 탭은 끄기 전에 세대를 확인한 원장(entries)에서 찾는다. 끈 직후 원장을 다시 읽으면, 그 사이 같은 이름으로 뜬 새 세대의
+    // 탭을 닫을 수 있다(2026-12-23 검수 8d076e4e-4).
+    const windowFields = floor.name === "tmux" ? closeStartedWindow(currentRottieWindow(entries, session), { print: warn }) : {};
     const entry = { ...buildStopLedgerEntry({ role, session }),
       // 잠재움 줄은 시각을 여기서 정한다: 응답의 sleptAt과 원장의 t가 같은 값이어야 한다(원장 쓰기는 넘긴 t를 그대로 쓴다).
       ...(sleep ? { t: new Date().toISOString(), sleep: true, ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),

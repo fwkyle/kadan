@@ -1,6 +1,6 @@
 // kadan init·up·take(옛 promote·adopt)·autostart (HW-3-impl: cli.mjs에서 옮김)
 import { ADOPT_UNCHECKED_HARNESSES, ADOPT_USAGE, detectForAdopt, runAdopt } from "../adopt.mjs";
-import { resolveTake } from "../take-plan.mjs";
+import { resolveTake, takeNoticeRole } from "../take-plan.mjs";
 import { planSuper } from "./super.mjs";
 import { runInit, runUp, ensureWatch, ensureBridge, bridgeStatus, BRIDGE_ROLE } from "../quickstart.mjs";
 import { loadSecret } from "../secrets.mjs";
@@ -393,7 +393,7 @@ export function cmdTake(argv, flags, {stopRole = null} = {}) {
     });
   } catch (error) {
     if (argv[0] !== 'status' && error.code !== ADOPT_USAGE) notice({id: error.adoptionId || (argv[0] === 'accept' ? argv[1] : undefined),
-      role: process.env.KADAN_ROLE || role, reason: error.message});
+      role: takeNoticeRole({sub: argv[0], role, caller: process.env.KADAN_ROLE}), reason: error.message});
     die(error.message, 2);
   }
 }

@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import {ADOPT_USAGE} from './adopt.mjs';
 import {conversationFile, readConversationPermissions} from './adopt-permissions.mjs';
 import {checkLaunchPermissions} from './adopt-process.mjs';
-import {commandWords, launchIdentityOf, matchesAiProcess, normalizeAiCommand} from './ai-identity.mjs';
+import {commandWords, identityOfWords, matchesAiProcess, normalizeAiCommand} from './ai-identity.mjs';
 import {canonicalRoleName} from './cli-basics.mjs';
 import {readLedger} from './ledger.mjs';
 import {unreadForRole} from './mail-generation.mjs';
@@ -22,12 +22,11 @@ import {confirmPaneConversation, launchStart, paneConversationTrace} from './rol
 import {PROFILE_ROLES, checkChoice, findBlocked, readSettings as readRunnerSettings, runnerChoices} from './runner-settings.mjs';
 import {startDigest} from './secretary-resume.mjs';
 import {SOLO_PROFILE, isSoloRole} from './solo-guard.mjs';
-import {backgroundMarker} from './watch-status-line.mjs';
+import {backgroundMarker, lastInputLine} from './watch-status-line.mjs';
 
 // 1차 자동 승격은 대화를 복제할 수 있는 실행기만이다. agy는 복제가 없어 "실패해도 원래 창이 남는다"를 지킬 수 없다.
 export const PROMOTE_HARNESSES = ['claude', 'codex'];
 const usage = message => Object.assign(new Error(message), {code: ADOPT_USAGE});
-const pidOf = entry => entry?.panePid ?? entry?.rottiePid;
 const envConversation = (env, harness) => harness === 'claude' ? env.CLAUDE_CODE_SESSION_ID : env.CODEX_THREAD_ID;
 
 // 이 세션의 지금 세대를 실제로 띄운 start. 마지막 start 뒤에 stop이 적혀 있으면 원장상 꺼진 세대라 null이다.
@@ -71,22 +70,38 @@ function effortOfCommand(cmd) {
   return effort;
 }
 
+// 원본 명령의 모델. 실행기 판독(normalizeAiCommand)과 같은 정규화 결과에서 읽는다 — `env A=B`·`env -u X A=B`·`A=B` 앞붙임이 있어도
+// 실행기와 모델이 갈리지 않는다. 그 실행기의 명령이 아니거나 모델이 없으면 undefined.
+function commandModel(cmd, harness) {
+  const normalized = normalizeAiCommand(cmd);
+  const identity = normalized ? identityOfWords([normalized.harness, ...normalized.args]) : null;
+  return identity?.ok && identity.harness === harness ? identity.model : undefined;
+}
+
+// 좁은 창에서 여러 줄로 접힌 백그라운드 작업 표시. 줄 단위 판독(backgroundMarker)은 접힌 표시를 놓치므로, 입력 줄 위의 글에서
+// 빈칸·줄바꿈을 모두 뺀 뒤 표시의 고정 글자만 찾는다(tmux가 낱말 중간에서 접어도, 실행기가 낱말 단위로 접어도 같다).
+// 답 본문에 같은 글이 있어도 걸린다 — 끄는 쪽이 아니라 남기는 쪽으로만 틀린다.
+const FOLDED_BACKGROUND = /\d+backgroundterminals?running|\d+shells?stillrunning/iu;
+const foldedBackground = lines => FOLDED_BACKGROUND.test(lines.join('').replace(/\s+/gu, ''));
+
 // 1단계 원본 고정. 하나라도 다르거나 확인하지 못하면 시작 전에 거절한다(ADOPT_USAGE: 종료 2, 아무것도 바뀌지 않는다).
-// 돌려주는 값: {soloSource(요청 기록에 적을 다섯 값), executorPid(권한 옵션 검사용 본체 PID), model?, effort?(원본 명령의 값)}
+// 돌려주는 값: {soloSource(요청 기록에 적을 다섯 값), executorPid?(claude만: 권한 옵션 검사용 본체 PID), model?, effort?(원본 명령의 값)}
 // lookup: commands/restart.mjs conversationLookup()의 조회 묶음. realpath: 기준 폴더 대조용(시험 주입).
 export function fixSoloSource({role, inside = false, entries, floor, sessionName, readSettings, lookup,
   cwd = process.cwd(), env = process.env, realpath = fs.realpathSync}) {
   const session = sessionName(role);
   const hadStart = entries.some(entry => entry.kind === 'start' && entry.session === session);
   if (!hadStart) throw usage(`${role}은(는) 카단이 띄운 역할이 아니다 — --from에는 살아 있는 자유 세션(solo) 이름을 준다`);
+  const notSolo = () => usage(`${role}은(는) 자유 세션(solo)이 아니다 — 승격은 자유 세션만 받는다. 감독 교대는 kadan refresh·kadan swap을 쓰세요`);
+  // 살아 있는지보다 먼저 본다: 꺼진 감독·작업자를 "깨운 뒤 다시 쳐라"로 안내하지 않는다(깨워도 자유 세션이 아니라 거절된다).
+  if (!isSoloRole(entries, role)) throw notSolo();
   if (!floor.alive(session)) throw usage(`자유 세션 ${role}이(가) 살아 있지 않다(${session}) — 꺼진 창은 승격하지 않는다. kadan wake ${role}로 깨운 뒤 다시 쳐라`);
   const start = liveLaunchStart(entries, session);
   if (!start) throw usage(`${role}의 지금 세대를 띄운 시작 기록을 확인하지 못했다 — 승격하지 않는다`);
-  if (start.roleProfile !== SOLO_PROFILE)
-    throw usage(`${role}은(는) 자유 세션(solo)이 아니다 — 승격은 자유 세션만 받는다. 감독 교대는 kadan refresh·kadan swap을 쓰세요`);
+  if (start.roleProfile !== SOLO_PROFILE) throw notSolo();
   if (floor.name !== 'tmux') throw usage('자유 세션 승격은 tmux 바닥에서만 된다(원본 창이 연 대화를 확인할 길이 없다)');
   const panePid = String(floor.pid(session));
-  if (pidOf(start) == null || panePid !== String(pidOf(start)))
+  if (start.panePid == null || panePid !== String(start.panePid))
     throw usage(`${role}의 pane PID가 시작 기록과 다르다 — 어느 세대인지 확인할 수 없어 승격하지 않는다`);
   const harness = normalizeAiCommand(start.cmd)?.harness;
   if (harness === 'agy')
@@ -101,8 +116,7 @@ export function fixSoloSource({role, inside = false, entries, floor, sessionName
   let spec;
   try { spec = readSettings()?.runners?.[harness]?.conversation; }
   catch (error) { throw usage(`실행 모델 설정을 읽지 못해 ${role}의 대화를 확인할 수 없다(${error.message})`); }
-  const identity = launchIdentityOf(start.cmd);
-  const model = identity.ok && identity.harness === harness ? identity.model : undefined;
+  const model = commandModel(start.cmd, harness);
   // 대화가 하나로 확정되기 전에는 승격하지 않는다(--from으로 와도 같다).
   const trace = paneConversationTrace({session, start, harness, model, spec, deps: lookup});
   if (trace.state !== 'confirmed')
@@ -111,14 +125,19 @@ export function fixSoloSource({role, inside = false, entries, floor, sessionName
   const own = inside ? envConversation(env, harness) : undefined;
   if (own && own !== trace.id)
     throw usage(`이 창이 밝힌 대화(${own})와 ${role}의 pane이 연 대화(${trace.id})가 다르다 — 어느 대화인지 확인할 수 없어 승격하지 않는다`);
-  // 실행 권한 옵션 검사(adopt-process.mjs checkLaunchPermissions)에 넘길 본체 프로세스. 못 정하면 통과가 아니라 거절이다.
-  const chain = executorChain(lookup.processTree(start.panePid), args => matchesAiProcess(args, harness, model));
-  if (!chain) throw usage(`자유 세션 ${role}의 실행기 프로세스를 하나로 정하지 못했다 — 실행 권한 옵션을 확인할 수 없어 승격하지 않는다`);
+  // 실행 권한 옵션 검사(adopt-process.mjs checkLaunchPermissions)에 넘길 본체 프로세스. 그 검사는 claude에만 있으므로 claude일 때만
+  // 찾는다(codex는 프로세스 조회를 한 번 더 하지 않는다). 못 정하면 통과가 아니라 거절이다.
+  let executorPid;
+  if (harness === 'claude') {
+    const chain = executorChain(lookup.processTree(start.panePid), args => matchesAiProcess(args, harness, model));
+    if (!chain) throw usage(`자유 세션 ${role}의 실행기 프로세스를 하나로 정하지 못했다 — 실행 권한 옵션을 확인할 수 없어 승격하지 않는다`);
+    executorPid = String(chain.root);
+  }
+  const effort = effortOfCommand(start.cmd);
   return {
     soloSource: {role, session, startDigest: startDigest(start), panePid, roleProfile: SOLO_PROFILE,
       conversation: {harness, id: trace.id}},
-    executorPid: String(chain.root), ...(model ? {model} : {}),
-    ...(effortOfCommand(start.cmd) ? {effort: effortOfCommand(start.cmd)} : {}),
+    ...(executorPid ? {executorPid} : {}), ...(model ? {model} : {}), ...(effort ? {effort} : {}),
   };
 }
 
@@ -158,14 +177,18 @@ export function promoteInherit({conversation, source, cwd = process.cwd(), locat
     const permissions = readPermissions(file, conversation.harness);
     if (conversation.harness === 'claude' && permissions.sessionId !== conversation.id)
       throw new Error('원본 대화의 현재 권한 기록을 확인하지 못했습니다.');
-    if (conversation.harness === 'claude') checkLaunch({pid: source.executorPid});
+    if (conversation.harness === 'claude') {
+      if (!source.executorPid) throw new Error('원본 실행 권한 옵션을 확인하지 못했습니다.');
+      checkLaunch({pid: source.executorPid});
+    }
     return {conversation: {...conversation, cwd, file}, permissions, source: null, soloSource: source.soloSource};
   } catch (error) { throw Object.assign(error, {code: ADOPT_USAGE}); }
 }
 
 // 옛 solo 이름 앞에 남은 미확인 우편 건수. 새 감독으로 옮기지 않고 건수만 알린다. 읽지 못하면 0(안내만 빠진다).
+// 지금 세대 몫만 센다: 안내하는 `kadan inbox --role <solo>`의 기본 목록이 같은 이름의 이전 세대 우편을 빼기 때문이다.
 export function soloUnreadCount(entries, role) {
-  try { return unreadForRole(mailboxLetters(entries), role); } catch { return 0; }
+  try { return unreadForRole(mailboxLetters(entries), role, {current: true}); } catch { return 0; }
 }
 
 // 7단계 끄기 직전 재대조(stopRole의 beforeStop). 요청 때 적어 둔 다섯 값과 지금을 맞춰 보고, 하나라도 다르거나
@@ -181,8 +204,7 @@ export function soloSourceRecheck({soloSource, floor, read, readSettings, lookup
     // (3) pane PID가 요청 때와 같은가
     if (String(floor.pid(session)) !== String(soloSource.panePid)) throw new Error('pane PID가 요청 때와 다름');
     // (4) 그 pane이 연 대화가 요청 때와 같은가
-    const identity = launchIdentityOf(start.cmd);
-    const model = identity.ok && identity.harness === conversation.harness ? identity.model : undefined;
+    const model = commandModel(start.cmd, conversation.harness);
     let current;
     try {
       current = confirmPaneConversation({session, start, harness: conversation.harness, model,
@@ -193,7 +215,11 @@ export function soloSourceRecheck({soloSource, floor, read, readSettings, lookup
     // 순서가 중요하다: 백그라운드 표시 판독은 입력 줄이 없어도 "표시 없음"을 돌려주므로, 입력 대기 화면임을 먼저 확정한다.
     const screen = floor.read(session);
     confirmIdle(screen, session, floor);
-    if (backgroundMarker(screen) !== null) throw new Error('백그라운드 작업 표시가 있음');
+    // 감시·재시작의 판독은 "끝 14줄 어딘가에 빈 입력 줄이 있다"까지만 본다. 끄는 길은 더 좁게 본다: 가장 아래 입력 기호 줄이
+    // 빈 입력창이어야 한다(그 줄에 초안·선택지가 있으면, 위쪽 본문의 빈 `>` 인용 줄이 있어도 남긴다).
+    const input = lastInputLine(screen);
+    if (!input?.empty) throw new Error('판정 불가: 맨 아래 입력칸이 비어 있지 않음(초안·선택지)');
+    if (backgroundMarker(screen) !== null || foldedBackground(input.above)) throw new Error('백그라운드 작업 표시가 있음');
   };
 }
 

@@ -2,10 +2,12 @@
 // 원본 고정 다섯 값, 인수 뒤 끄기 직전 재대조, 쉬는지 확인(claude·codex 화면 표본), 결과 셋, 시작 전 거절을 본다.
 // 실행기·모델·역할 이름은 모두 가짜다. 프로세스 조회와 화면은 주입한 값만 쓴다(실제 대화를 복제해 띄우지 않는다).
 import './helpers/isolated-home.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ADOPT_USAGE, adoptPrompt, runAdopt} from '../src/adopt.mjs';
-import {TAKE_FLAGS, TAKE_USAGE, planTake, resolveTake} from '../src/take-plan.mjs';
+import {TAKE_FLAGS, TAKE_USAGE, planTake, resolveTake, takeNoticeRole} from '../src/take-plan.mjs';
 import {PROMOTE_HARNESSES, fixSoloSource, promoteInherit, promoteModel, promoteRequest, soloSourceRecheck, soloUnreadCount, stopPromotedSolo}
   from '../src/solo-promote.mjs';
 import {checkLaunchPermissions} from '../src/adopt-process.mjs';
@@ -14,11 +16,13 @@ import {stopRole} from '../src/role-stop.mjs';
 import {confirmIdleScreen} from '../src/commands/restart.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {appendLedger, ledgerHome, readLedger} from '../src/ledger.mjs';
+import {backgroundMarker, readStatusLine} from '../src/watch-status-line.mjs';
 import {asSettings} from './helpers/start-as-fixture.mjs';
 
 const SOLO = 'memo-free', OTHER = 'memo-free-2', LEAD = 'sample-repo-감독', CWD = '/w/sample-repo';
 const A = '0197aaaa-1111-4222-8333-444455556666', B = '0197bbbb-1111-4222-8333-444455556666';
 const CODEX = 'codex -p lite --model gpt-t-sol -c model_reasoning_effort="high"';
+const CLAUDE = 'claude --model claude-t-opus --effort high --dangerously-skip-permissions';
 const rollout = id => `/h/.codex/sessions/2026/11/10/rollout-2026-11-10T01-02-03-${id}.jsonl`;
 const lock = id => `/h/.codex/thread-writer-locks/${id}.lock`;
 const sessionName = role => `kadan-${role}`;
@@ -48,18 +52,18 @@ const codexBackground = ['─ Worked for 17m 42s ──────────�
 
 // 살아 있는 solo 하나의 세계: pane PID 100, 그 아래 codex 본체 150이 held 파일을 열고 있다.
 function world({held = [rollout(A), lock(A)], entries = [soloStart()], alive = true, pid = '100', paneOk = true, floorName = 'tmux',
-  processArgs = CODEX, screen = codexIdle, humanIdle = true, settings = asSettings()} = {}) {
-  const calls = [];
+  processArgs = CODEX, screen = codexIdle, humanIdle = true, settings = asSettings(), json = {}, lookupExtra = {}} = {}) {
+  const calls = [], trees = [];
   const lookup = {
     paneInfo: () => ({panePid: paneOk ? '100' : '999', location: 'kadan-x:@1.%1'}),
-    processTree: () => [{pid: '100', ppid: '1', args: '-zsh'}, {pid: '150', ppid: '100', args: processArgs}],
-    openFiles: () => held, processStartedAt: () => 1000, readJson: () => ({}),
+    processTree: pid => { trees.push(pid); return [{pid: '100', ppid: '1', args: '-zsh'}, {pid: '150', ppid: '100', args: processArgs}]; },
+    openFiles: () => held, processStartedAt: () => 1000, readJson: () => json, ...lookupExtra,
   };
   const floor = {name: floorName, alive: () => alive, pid: () => pid, read: () => screen, stop: session => calls.push(`stop:${session}`),
     assertHumanIdle: () => { if (!humanIdle) throw Object.assign(new Error('최근 입력'), {code: 'KADAN_HUMAN_ACTIVE'}); }};
   const fix = (extra = {}) => fixSoloSource({role: SOLO, entries, floor, sessionName, readSettings: () => settings, lookup,
     cwd: CWD, env: {}, realpath: p => p, ...extra});
-  return {calls, lookup, floor, fix, entries, settings};
+  return {calls, trees, lookup, floor, fix, entries, settings};
 }
 
 test('옵션: --from을 받고, 원본을 두 가지로 가리키거나 solo 안에서 남을 가리키면 시작 전 거절', () => {
@@ -89,7 +93,8 @@ test('원본 고정: 다섯 값(역할·세션, 시작 기록 지문, pane PID, 
   const fixed = w.fix();
   assert.deepEqual(fixed.soloSource, {role: SOLO, session: sessionName(SOLO), startDigest: startDigest(soloStart()), panePid: '100',
     roleProfile: 'solo', conversation: {harness: 'codex', id: A}});
-  assert.deepEqual([fixed.model, fixed.effort, fixed.executorPid], ['gpt-t-sol', 'high', '150']);
+  assert.deepEqual([fixed.model, fixed.effort, fixed.executorPid], ['gpt-t-sol', 'high', undefined]);
+  assert.equal(w.trees.length, 1, 'codex는 프로세스 조회를 한 번만 한다(대화 확인). 권한 옵션 검사용 본체 PID는 claude에서만 구한다');
   assert.deepEqual(PROMOTE_HARNESSES, ['claude', 'codex']);
   // 살아 있는 세션을 다시 연 기록(명령 없음, 같은 PID)이 뒤에 있어도 그 세대를 띄운 시작 기록의 지문을 쓴다.
   const reopened = world({entries: [soloStart(), {kind: 'start', role: SOLO, session: sessionName(SOLO), panePid: '100', cwd: '/elsewhere', roleProfile: 'solo'}]});
@@ -103,6 +108,12 @@ test('원본 고정: 다섯 값(역할·세션, 시작 기록 지문, pane PID, 
 test('원본 고정 거절: 카단 역할 아님·꺼짐·solo 아님·바닥·PID·실행기(agy·omo·devin·셸)·기준 폴더·대화 미확정', () => {
   usage(() => world({entries: []}).fix(), /카단이 띄운 역할이 아니다/u);
   usage(() => world({alive: false}).fix(), /살아 있지 않다.*kadan wake memo-free/u);
+  // 꺼진 감독·작업자를 가리키면 "깨운 뒤 다시 쳐라"가 아니라 자유 세션이 아니라고 거절한다(2026-12-23 검수 ba544c54-3).
+  for (const profile of ['conductor', 'worker', undefined]) {
+    const dead = () => world({alive: false, entries: [soloStart({roleProfile: profile}), {kind: 'stop', role: SOLO, session: sessionName(SOLO)}]}).fix();
+    usage(dead, /자유 세션\(solo\)이 아니다.*감독 교대는 kadan refresh·kadan swap을 쓰세요/u);
+    assert.throws(dead, error => !/kadan wake/u.test(error.message));
+  }
   usage(() => world({entries: [soloStart(), {kind: 'stop', role: SOLO, session: sessionName(SOLO)}]}).fix(), /시작 기록을 확인하지 못했다/u);
   for (const profile of ['conductor', 'worker', 'super', undefined])
     usage(() => world({entries: [soloStart({roleProfile: profile})]}).fix(), /자유 세션\(solo\)이 아니다.*감독 교대는 kadan refresh·kadan swap을 쓰세요/u);
@@ -195,8 +206,62 @@ test('첫 안내·출력: 원래 창이 언제 꺼지는지 한 줄, 옛 이름 
   assert.equal(soloUnreadCount([{broken: true}], SOLO), 0, '읽지 못하면 안내만 빠진다');
 });
 
+test('미확인 우편 건수: 같은 이름의 이전 세대 우편은 세지 않는다(kadan inbox --role의 기본 목록과 같은 범위)', () => {
+  // 1세대 solo 앞으로 우편 1통 → 끔 → 같은 이름으로 2세대 solo를 새 대화로 띄움(2026-12-23 검수 ba544c54-2).
+  const home = ledgerHome();
+  const role = 'gen-solo', session = sessionName(role);
+  appendLedger(soloStart({role, session}), home);
+  appendLedger({kind: 'send', role, by: '사람', mailId: 'gen-1-letter', message: '1세대 앞 우편'}, home);
+  appendLedger({kind: 'stop', role, session}, home);
+  appendLedger(soloStart({role, session, panePid: '200', outputLog: '/h/out/gen-2/output.log'}), home);
+  assert.equal(soloUnreadCount(readLedger(home), role), 0, '이전 세대 우편은 건수에서 빠진다');
+  appendLedger({kind: 'send', role, by: '사람', mailId: 'gen-2-letter', message: '2세대 앞 우편'}, home);
+  assert.equal(soloUnreadCount(readLedger(home), role), 1, '지금 세대 앞 우편만 센다');
+});
+
+test('실패 통지의 새 감독 칸: 역할 창 안에서 승격을 시작해도 부른 쪽이 아니라 새 감독 이름을 적는다', () => {
+  // 2026-12-23 검수 ba544c54-4. accept만 부른 쪽이 새 감독이다(argv[0]은 하위 명령 이름).
+  assert.equal(takeNoticeRole({sub: undefined, role: LEAD, caller: SOLO}), LEAD, 'solo 창 안의 kadan take');
+  assert.equal(takeNoticeRole({sub: LEAD, role: LEAD, caller: '비서'}), LEAD, '비서 창의 kadan take <이름> --from');
+  assert.equal(takeNoticeRole({sub: undefined, role: undefined, caller: SOLO}), SOLO, '이름을 정하기 전에 실패하면 부른 쪽');
+  assert.equal(takeNoticeRole({sub: undefined, role: LEAD, caller: undefined}), LEAD);
+  assert.equal(takeNoticeRole({sub: 'accept', role: 'accept', caller: LEAD}), LEAD, 'accept는 부른 쪽이 새 감독');
+  assert.equal(takeNoticeRole({sub: 'accept', role: 'accept', caller: undefined}), 'accept', '부른 쪽을 모르면 지금처럼');
+});
+
+test('env 앞붙임이 있는 원본 명령: 실행기와 같은 기준으로 모델·강도를 읽는다(2026-12-23 검수 8d076e4e-3)', () => {
+  const plain = 'codex --model gpt-t-sol -c model_reasoning_effort=high';
+  for (const prefix of ['', 'MODE=qa ', 'env MODE=qa ', 'env -u X MODE=qa ', '/usr/bin/env -u X ']) {
+    const w = world({entries: [soloStart({cmd: prefix + plain})], processArgs: plain});
+    const fixed = w.fix();
+    assert.deepEqual([fixed.soloSource.conversation.harness, fixed.model, fixed.effort], ['codex', 'gpt-t-sol', 'high'], JSON.stringify(prefix));
+    // 도착 자리 모델도 설정 기본값으로 바뀌지 않는다.
+    assert.deepEqual(promoteModel({flags: {}, source: fixed, profile: 'conductor', readSettings: () => w.settings,
+      fallback: () => ({model: 'gpt-t-astra', effort: 'medium'})}), {model: 'gpt-t-sol', effort: 'high'}, JSON.stringify(prefix));
+    // 끄기 직전 재대조도 같은 모델로 본체 프로세스를 찾는다.
+    assert.doesNotThrow(() => soloSourceRecheck({soloSource: fixed.soloSource, floor: w.floor, read: () => w.entries,
+      readSettings: () => w.settings, lookup: w.lookup, confirmIdle: confirmIdleScreen})(), JSON.stringify(prefix));
+    // 모델이 다른 프로세스는 본체로 보지 않는다(모델을 잃으면 이 대조가 헐거워진다).
+    const other = world({entries: [soloStart({cmd: prefix + plain})], processArgs: plain.replace('gpt-t-sol', 'gpt-t-astra')});
+    usage(() => other.fix(), /하나로 확정하지 못했다/u);
+  }
+});
+
 test('권한 물려받기: 원본 대화 기록의 권한을 잇고, 사람이 넣은 --settings·도구 제한 옵션이 있는 solo는 --from으로 와도 거절', () => {
-  const source = world().fix();
+  // claude는 본체 PID의 대화 정보 파일(~/.claude/sessions/<pid>.json)로 대화를 찾는다. 가짜 홈에 그 파일만 둔다.
+  const homeDir = path.join(ledgerHome(), 'claude-home');
+  fs.mkdirSync(path.join(homeDir, '.claude/sessions'), {recursive: true});
+  fs.writeFileSync(path.join(homeDir, '.claude/sessions/150.json'), '{}');
+  const claudeWorld = () => world({entries: [soloStart({cmd: CLAUDE})], processArgs: CLAUDE, held: [],
+    json: {sessionId: A, tmux: 'kadan-x:@1.%1'}, lookupExtra: {homeDir, exists: () => true}});
+  assert.equal(claudeWorld().trees.length, 0);
+  const source = claudeWorld().fix();
+  assert.deepEqual([source.soloSource.conversation, source.model, source.effort, source.executorPid],
+    [{harness: 'claude', id: A}, 'claude-t-opus', 'high', '150'], 'claude는 권한 옵션 검사용 본체 PID(150)를 고정한다');
+  // 본체 PID 없이 claude 권한 검사로 가는 길은 없다.
+  usage(() => promoteInherit({conversation: {harness: 'claude', id: 'c-1'}, source: {soloSource: source.soloSource}, cwd: CWD,
+    locate: () => '/c-1.jsonl', readPermissions: () => ({args: [], sessionId: 'c-1'}), checkLaunch: () => {}}),
+    /원본 실행 권한 옵션을 확인하지 못했습니다/u);
   const claude = {harness: 'claude', id: 'c-1'};
   const permissions = {args: ['--permission-mode', 'bypassPermissions'], sessionId: 'c-1', lastUser: 'u'};
   const inherit = (extra = {}) => promoteInherit({conversation: claude, source, cwd: CWD, locate: () => '/c-1.jsonl',
@@ -255,6 +320,32 @@ test('쉬는지 확인: claude·codex 화면 표본 — 쉬는 화면만 통과,
     assert.throws(recheck({screen}), /백그라운드 작업 표시가 있음/u, `${name} 백그라운드 작업 표시`);
   for (const [name, screen] of [['화면 읽기 실패', null], ['화면 객체', {text: codexIdle}], ['빈 화면', ''], ['입력 줄 없는 글', '그냥 글\n한 줄 더']])
     assert.throws(recheck({screen}), /판정 불가/u, name);
+  // 좁은 창(48칸)에서 접힌 백그라운드 표시: 줄 단위 판독은 놓치지만(표시 없음·쉬는 화면으로 읽힘) 끄지 않는다(2026-12-23 검수 8d076e4e-1).
+  const tail = '\n\n›\n\n  gpt-t-sol high · ~/qa';
+  const folded = [
+    ['codex 48칸', '  2 background terminals running · /ps to view ·\n /stop to close' + tail],
+    ['codex 낱말 중간', '  2 background termi\nnals running · /ps to view · /stop to close' + tail],
+    ['codex 머리줄', '• Waiting for background terminal (5m 12s • esc to\ninterrupt) · 1 background terminal\n  running · /ps to view' + tail],
+    ['claude 낱말 중간', claudeBackground.replace('shells', 'she\nlls')],
+    ['claude 들여 접힘', claudeBackground.replace(' · 2 shells still running', ' · 2 shells\n  still running')],
+  ];
+  for (const [name, screen] of folded) {
+    assert.deepEqual([readStatusLine(screen).kind, backgroundMarker(screen)], ['idle', null], `${name}: 줄 단위 판독은 놓친다(전제)`);
+    assert.throws(recheck({screen}), /백그라운드 작업 표시가 있음/u, name);
+  }
+  // 맨 아래 입력칸에 초안·선택지가 있으면, 위쪽 본문에 빈 `>` 인용 줄이 있어도 끄지 않는다(2026-12-23 검수 8d076e4e-2).
+  const drafts = [
+    ['codex 초안 위 인용', '>\n\n› draft\n\n  gpt-t-sol high · ~/qa'],
+    ['claude 초안 위 인용', claudeIdle.replace('❯ ', '❯ 쓰던 글').replace('✻ Cogitated', '>\n\n✻ Cogitated')],
+    ['claude 선택지 위 인용', '>\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No'],
+  ];
+  for (const [name, screen] of drafts) {
+    assert.equal(readStatusLine(screen).kind, 'idle', `${name}: 감시 판독은 쉬는 화면으로 읽는다(전제)`);
+    assert.throws(recheck({screen}), /판정 불가: 맨 아래 입력칸이 비어 있지 않음/u, name);
+  }
+  // 지나치게 막지 않는다: 인용 줄이 위에 있어도 맨 아래 입력칸이 비었으면 통과한다. 백그라운드 낱말이 입력 줄 아래(바닥 줄)에만 있으면 표시가 아니다.
+  assert.doesNotThrow(recheck({screen: '> 인용한 글\n>\n\n›\n\n  gpt-t-sol high · ~/qa'}), '빈 입력칸 위의 인용');
+  assert.doesNotThrow(recheck({screen: claudeIdle.replace('✻ Cogitated', '> 인용\n\n✻ Cogitated')}), 'claude 빈 입력칸 위의 인용');
   // 사람 입력 확인을 할 수 없는 바닥도 판정 불가다.
   const noCheck = world();
   delete noCheck.floor.assertHumanIdle;
@@ -348,4 +439,26 @@ test('실제 끄기 함수(stopRole)와 이어서: 요청 때의 세대만 끄�
   assert.equal(stopped.source, 'solo-stopped', JSON.stringify(stopped));
   assert.deepEqual(live.calls, [`stop:${first.session}`]);
   assert.equal(readLedger(home).filter(entry => entry.kind === 'stop' && entry.session === first.session).length, 2);
+});
+
+test('끈 직후 같은 이름으로 새 세대가 떠도 로티 탭은 끄기 전에 확인한 세대의 것만 정리한다(2026-12-23 검수 8d076e4e-4)', () => {
+  const home = ledgerHome();
+  const role = 'promo-tab', session = sessionName(role);
+  appendLedger(soloStart({role, session, rottieTerminalId: 'old-tab'}), home);
+  const live = world({entries: readLedger(home).filter(entry => entry.session === session)});
+  const soloSource = {role, session, startDigest: startDigest(live.entries.at(-1)), panePid: '100', roleProfile: 'solo',
+    conversation: {harness: 'codex', id: A}};
+  // 끄는 순간 같은 이름의 새 세대가 새 탭으로 뜬다(원장에 새 시작 기록이 먼저 남는 순서).
+  const floor = {...live.floor, stop: name => {
+    live.floor.stop(name);
+    appendLedger(soloStart({role, session, panePid: '444', rottieTerminalId: 'new-tab', outputLog: '/h/out/gen-2/output.log'}), home);
+  }};
+  const result = stopPromotedSolo({home, request: {role: LEAD, soloSource}, floor, stop: stopRole,
+    confirmIdle: confirmIdleScreen, readSettings: () => live.settings, lookup: live.lookup});
+  assert.deepEqual(live.calls, [`stop:${session}`]);
+  const stop = readLedger(home).filter(entry => entry.kind === 'stop' && entry.session === session).at(-1);
+  assert.equal(stop.rottieTerminalId, 'old-tab', '새 세대의 탭(new-tab)을 정리 대상으로 잡지 않는다');
+  // 로티 실행 파일이 없는 시험 환경이라 옛 탭 정리는 미완료로 남는다(세션은 꺼졌다).
+  assert.equal(result.source, 'solo-window-incomplete', JSON.stringify(result));
+  assert.equal(result.rottieTerminalId, 'old-tab');
 });

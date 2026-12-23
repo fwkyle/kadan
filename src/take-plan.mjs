@@ -151,6 +151,11 @@ export function takeModel({ flags = {}, conversation, profile, readSettings }) {
 }
 
 // 위 셋을 이어 runAdopt에 넘길 이름·옵션을 만든다. 실패는 모두 ADOPT_USAGE(시작 전).
+// take가 실패해 비서에게 확인을 부탁할 때 "새 감독" 칸에 적을 이름. accept는 부른 쪽이 새 감독이다(argv[0]은 하위 명령 이름이라
+// role에 뜻이 없다). 그 밖에는 이번 take가 정한 새 감독 이름이 먼저다 — 역할 창 안에서 승격을 시작해도(자유 세션 안의 kadan take,
+// 비서·감독 창의 --from) 부른 쪽을 새 감독으로 적지 않는다.
+export const takeNoticeRole = ({ sub, role, caller }) => (sub === 'accept' ? caller || role : role || caller);
+
 // promote(자유 세션 승격일 때만): 이름·프로필을 정한 뒤 부르는 함수 묶음 {fix(), model({source, profile, fallback})}.
 //   대화는 감지·--resume이 아니라 원본 solo의 pane이 연 대화로 정하고, 모델은 원본 명령의 값을 기본으로 한다(solo-promote.mjs).
 export function resolveTake({ argv, flags = {}, plan, entries, alive, sessionName, env, detect, readSettings, promote = null }) {
