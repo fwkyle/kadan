@@ -258,8 +258,8 @@ test('감시 순회: 전송 직전 stop 뒤 같은 PID로 새로 뜬 세션에�
       if (added || read.minute !== 1 || read.nth !== 2) return;
       added = true;
       read.add({kind: 'stop', role, session: `kadan-${role}`});
-      read.add(start(role, profile, pid, {...OTHER, t: iso(60_000)}));
-      // PID·화면·프로필은 그대로다. 다른 것은 시작 시각뿐이다.
+      // PID·화면·프로필은 그대로다. 작업자는 재시작(restartOf)이라 맡은 카드까지 이어진다. 다른 것은 시작 시각뿐이다.
+      read.add(start(role, profile, pid, {...OTHER, t: iso(60_000), ...(role === WORKER ? {restartOf: iso(0)} : {})}));
     }});
     assert.ok(added);
     assert.deepEqual([result.resumes, actions(result)], [[], ['scheduled', 'cancelled:pre-send-changed']], role);
