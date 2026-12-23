@@ -14,7 +14,7 @@ import {effectiveCardRole,workEntries} from './handover-state.mjs';
 import {shellQuote} from './mail-instructions.mjs';
 import {createMailGenerations} from './mail-generation.mjs';
 import {isRoleName as roleName} from './role-name.mjs';
-import {SOLO_PROFILE} from './solo-guard.mjs';
+import {SOLO_PROFILE} from './solo-profile.mjs';
 
 export const ROLE_PROFILES = ['secretary','super','conductor','worker','reviewer'];
 // 자유 세션(solo): 시작 기록에는 적지만 지침 틀·요약·설정 roles에는 없는 프로필이다(docs/role-instructions.md "자유 세션").

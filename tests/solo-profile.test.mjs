@@ -29,6 +29,9 @@ import {workCommand} from '../src/work-command.mjs';
 import {cardCommand} from '../src/card-command.mjs';
 import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
+import {runWatch} from './helpers/watch-runner.mjs';
+import {reopenDeps} from '../src/commands/reopen.mjs';
+import {createHash} from 'node:crypto';
 
 const tmp = name => fs.mkdtempSync(path.join(os.tmpdir(), `kadan-solo-${name}-`));
 const SOLO = 'memo-free', ORG = 'qa-team-w';
@@ -143,6 +146,21 @@ test('거울 규칙: 마지막 시작 기록이 solo인 이름은 다른 프로�
   assert.equal(soloNameReuseRefusal({role: ORG, entries, profile: 'worker'}), null);
 });
 
+test('깨우기(wake)의 관계표 등록: solo는 올리지 않고, 작업자는 지금처럼 만든 쪽 아래로 올린다', () => {
+  const home = tmp('wake');
+  const hierarchy = path.join(home, 'parents.json');
+  fs.writeFileSync(hierarchy, JSON.stringify({'p-lead': '@user'}));
+  appendLedger({kind: 'hierarchy-loaded', path: hierarchy, hash: createHash('sha256').update(fs.readFileSync(hierarchy)).digest('hex'), pid: 100}, home);
+  const deps = reopenDeps(home, {env: {KADAN_HOME: home, KADAN_ROLE: 'p-lead', KADAN_WINDOW: 'none'}, hidden: true});
+  const solo = deps.register({role: SOLO, cmd: 'claude --model m', roleProfile: 'solo'});
+  assert.equal(solo.registered, false);
+  assert.match(solo.reason, /자유 세션\(solo\)은 관계표에 올리지 않음/u);
+  assert.deepEqual(JSON.parse(fs.readFileSync(hierarchy, 'utf8')), {'p-lead': '@user'});
+  const worker = deps.register({role: ORG, cmd: 'claude --model m', roleProfile: 'worker'});
+  assert.equal(worker.registered, true, JSON.stringify(worker));
+  assert.equal(JSON.parse(fs.readFileSync(hierarchy, 'utf8'))[ORG], 'p-lead');
+});
+
 // ---- Stop 훅 제외와 프로필 환경값 ----
 const CLAUDE = 'claude --model claude-haiku-5-5 --effort low';
 
@@ -218,6 +236,34 @@ test('전역 Stop 훅: solo면 완료 기록 0건·압축 재안내 없음·원�
   assert.ok(await compactReminder(stop, {KADAN_ROLE: ORG, KADAN_HOME: home, KADAN_ROLE_PROFILE: 'worker'}, {lookup, owns: () => true}),
     '대조: 작업자는 재안내한다');
   assert.equal(lookups, 1);
+});
+
+// ---- 감시: 그대로 남는 것 ----
+test('감시: solo에게도 미확인 질문 우편 재알림은 작업자와 똑같이 간다', async () => {
+  const reminders = async profile => {
+    const session = 'kadan-mail-target';
+    const entry = {kind: 'start', role: 'mail-target', session, panePid: 1, t: '2026-09-05T00:00:00.000Z', ...(profile ? {roleProfile: profile} : {})};
+    const unread = {kind: 'send', mailId: 'q1', role: 'mail-target', by: 'boss', expectReply: true, t: '2026-09-04T23:50:00.000Z'};
+    const stop = new Error('test cycle boundary'), records = [], sent = [], alerts = [];
+    let cycle = 0;
+    await assert.rejects(() => runWatch({
+      floor: {list: () => [{session, pid: 1, alive: true}], read: () => 'healthy', alive: () => true},
+      readEntries: () => [entry, unread, ...records], sendAlert: (...args) => alerts.push(args),
+      sendMailReminder: (...args) => sent.push(args), record: e => records.push(e),
+      intervalMs: 1000, stallN: 100, routes: {}, superRole: null,
+      now: () => Date.parse(entry.t) + cycle * 1000, print: () => {},
+      spawn: command => {
+        if (command === 'sleep') { if (++cycle === 4) throw stop; }
+        if (command === 'memory_pressure') return {status: 0, stdout: 'System-wide memory free percentage: 80%'};
+        if (command === 'sysctl') return {status: 0, stdout: 'total = 0.00M used = 0.00M free = 0.00M'};
+        return {status: 0, stdout: ''};
+      },
+    }), error => error === stop);
+    return sent.map(([role]) => role);
+  };
+  const worker = await reminders('worker');
+  assert.deepEqual(worker, ['mail-target'], '대조: 작업자는 재알림 1건');
+  assert.deepEqual(await reminders('solo'), worker);
 });
 
 // ---- 조직 경계 ----

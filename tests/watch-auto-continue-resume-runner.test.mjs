@@ -89,6 +89,16 @@ test('작업자 화면: 본 주기에 재개 문구 1통 + 원장 줄, 그 주�
   assert.deepEqual(after.keys, []);
 });
 
+test('자유 세션(solo) 화면: 자동 계속 멈춤 재개는 작업자와 똑같이 1통 보낸다', async () => {
+  const screens = {[W1]: () => A.WORKER_STOP};
+  const soloLedger = () => [...starts.map(s => (s.role === W1 ? {...s, roleProfile: 'solo'} : s)), dispatch];
+  const worker = await simulate({screens, until: 3});
+  const solo = await simulate({screens, until: 3, entries: soloLedger()});
+  assert.deepEqual(solo.sends, [{minute: 0, role: W1, message: NUDGE_MESSAGE, pid: '1'}]);
+  assert.deepEqual(solo.sends, worker.sends);
+  assert.deepEqual(solo.resumes.map(r => [r.minute, r.phase ?? r.result, r.role]), worker.resumes.map(r => [r.minute, r.phase ?? r.result, r.role]));
+});
+
 test('작업자 화면: 재개 문구로 화면이 풀리면 경보도 해소 알림도 없다', async () => {
   const r = await simulate({screens: {[W1]: (minute, sentCount) => (sentCount ? IDLE : A.WORKER_STOP)}, until: 4});
   assert.equal(r.sends.length, 1);

@@ -122,6 +122,11 @@ process.stdin.on('data',b=>fs.appendFileSync(base+'.received',b));
   until(() => fs.existsSync(path.join(home, `${SOLO}.received`))
     && fs.readFileSync(path.join(home, `${SOLO}.received`), 'utf8').includes('SOLO_PLAIN_MAIL'), '연결 없는 우편 전달');
 
+  // 연결 없는 단건 질문(--expect-reply)도 그대로 간다.
+  const question = call(['mail', SOLO, '--expect-reply', 'SOLO_QUESTION_MAIL']);
+  assert.equal(question.status, 0, question.stderr);
+  until(() => fs.readFileSync(path.join(home, `${SOLO}.received`), 'utf8').includes('SOLO_QUESTION_MAIL'), '연결 없는 질문 우편 전달');
+
   // solo 창 안의 승격 세 이름은 거절(비서 확인 요청을 남기지 않는다). take accept는 이 검사를 거치지 않는다.
   for (const name of ['take', 'adopt', 'promote']) {
     const r = call([name], {KADAN_ROLE: SOLO});

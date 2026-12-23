@@ -49,6 +49,8 @@ export class AutomaticReview {
    if(!old&&nextBlock)throw new Error('이전 블록 없음');
    const identities={worker:this.identity(worker),reviewer:this.identity(reviewer),notify:this.identity(notify||w.owner)};
    if(new Set(Object.values(identities).map(x=>x.role)).size!==3||identities.worker.pid===identities.reviewer.pid)throw new Error('작업자·독립검수자·감독은 서로 다른 세션이어야 합니다');
+   // 자유 세션(solo)은 자동 전달의 작업자·검수자로 받지 않는다. 설정을 저장하기 전에 거절한다(solo-guard.mjs).
+   for(const kind of ['worker','reviewer'])assertNotSoloAssignee({home:this.home,role:identities[kind].role,what:'자동 전달 담당을 맡길'});
    // 실제로 띄운 모델의 계열이 같으면 자기 검수다. 모르는 계열끼리는 막지 않는다.
    const startedModel=role=>this.entries().filter(e=>e.kind==='start'&&e.role===role).at(-1)?.model;
    checkFamilies({worker:{model:startedModel(worker)},reviewer:{model:startedModel(reviewer)}},readSettings(this.home)?.families);

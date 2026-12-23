@@ -6,8 +6,9 @@
 import {readRecoveryLedger} from './ledger.mjs';
 import {isUserActor} from './actors.mjs';
 import {TARGETS} from './revive.mjs';
+import {SOLO_PROFILE} from './solo-profile.mjs';
 
-export const SOLO_PROFILE = 'solo';
+export {SOLO_PROFILE};
 export const SOLO_REFUSED = 'KADAN_SOLO_REFUSED';
 
 const roleOf = e => e.role ?? String(e.session ?? '').replace(/^kadan-/, '');
