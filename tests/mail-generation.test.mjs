@@ -14,6 +14,7 @@ import {filterMail,mailStatus} from '../src/dashboard-inbox.mjs';
 import {repoNameFor,roleNameWarning} from '../src/role-name.mjs';
 import {conversationOf} from '../src/conversation-ref.mjs';
 import {adoptCommand} from '../src/adopt.mjs';
+import {buildStartLedgerEntry} from '../src/cli-start-support.mjs';
 
 const at = n => new Date(n).toISOString();
 const start = (pid, more = {}) => ({kind:'start',role:'R',session:'kadan-R',panePid:pid,t:at(0),...more});
@@ -251,4 +252,36 @@ test('시작 안내용 판정(resumesSameConversation)은 세대 판정과 같�
   assert.equal(resumesSameConversation(base, 'R', 'codex resume conv-a'), false);
   assert.equal(resumesSameConversation(base, 'R', 'claude --model opus'), false, '재개가 아니다');
   assert.equal(resumesSameConversation([start(1, {cmd: 'claude --model opus'}), stop], 'R', convB), true, '앞선 번호를 모른다');
+});
+
+// 4라운드(0b2a3d73-1·2): 실제 start 기록(kadan start가 남기는 기록용 harness 칸 포함)으로 실행기 판정을 고정한다.
+const launched = (pid, cmd) => ({...buildStartLedgerEntry({floorName: 'tmux', role: 'R', session: 'kadan-R',
+  evidence: {panePid: pid}, window: 'hidden', cmd, cwd: '/tmp', env: {}}), t: at(0)});
+
+test('실행기는 명령에서 정규화해 읽는다 — env 앞붙임·kadan- 래퍼로 기록용 harness 칸이 달라도 판정이 같다', () => {
+  // 기록용 칸은 껍데기 이름을 그대로 적는다. 이것을 믿으면 env로 감싼 서로 다른 실행기가 같아진다.
+  assert.equal(launched(1, 'env FOO=1 codex resume conv-a').harness, 'env');
+  assert.equal(launched(1, 'kadan-codex resume conv-a').harness, 'kadan-codex');
+  const pair = (first, second) => {
+    const base = [launched(1, first), letter('m'), stop], unread = unreadFor([...base, launched(2, second)]);
+    assert.equal(resumesSameConversation(base, 'R', second), unread.length === 1, `시작 안내와 세대 판정이 같다: ${second}`);
+    return unread;
+  };
+  assert.deepEqual(pair('env FOO=1 codex resume conv-a', 'env FOO=1 claude --resume conv-a'), [], 'env 교차');
+  assert.deepEqual(pair('codex resume conv-a', 'env FOO=1 codex resume conv-a'), ['m'], 'env 추가');
+  assert.deepEqual(pair('env FOO=1 codex resume conv-a', 'env BAR=2 codex resume conv-a'), ['m'], '양쪽 env');
+  assert.deepEqual(pair('kadan-codex resume conv-a', 'codex resume conv-a'), ['m'], 'kadan- 래퍼');
+  assert.deepEqual(pair('kadan-codex resume conv-a', 'claude --resume conv-a'), [], '래퍼 교차');
+});
+
+test('같은 PID로 다시 붙은 start(명령 없음)는 실행기를 앞 기록에서 넘겨받는다 — 끌 때 찾은 번호를 다른 실행기로 재개하면 새 세대다', () => {
+  const again = launched(1, undefined);
+  assert.equal(again.harness ?? again.cmd ?? null, null, '다시 붙은 start에는 명령도 실행기도 없다');
+  for (const reuse of [[], [again], [again, again]]) {
+    const base = [launched(1, 'codex --model x'), letter('m'), ...reuse, stopWith('conv-a')];
+    assert.deepEqual(unreadFor([...base, launched(2, 'claude --resume conv-a')]), [], `다른 실행기 · 재사용 ${reuse.length}번`);
+    assert.equal(resumesSameConversation(base, 'R', 'claude --resume conv-a'), false);
+    assert.deepEqual(unreadFor([...base, launched(2, 'codex resume conv-a')]), ['m'], `같은 실행기 · 재사용 ${reuse.length}번`);
+    assert.equal(resumesSameConversation(base, 'R', 'codex resume conv-a'), true);
+  }
 });

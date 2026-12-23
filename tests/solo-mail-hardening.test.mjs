@@ -233,3 +233,32 @@ test('보관한 일괄 우편: 같은 대화 번호로 재개했거나 명시적
   assert.deepEqual(resumeAfterStore({cmd: 'claude --resume conv-b', inheritMail: true}), kept, '--inherit-mail');
   assert.deepEqual(resumeAfterStore({cmd: 'claude --resume conv-b', restartOf: 'x'}), kept, 'restartOf');
 });
+
+// 4라운드(0b2a3d73-1·2): kadan start가 남기는 기록용 harness 칸(env 앞붙임이면 'env')이 있어도 실행기는 명령에서 읽는다.
+test('보관한 일괄 우편: 실행기를 env로 감싸거나 같은 PID로 다시 붙었어도 다른 실행기 재개는 0건, 같은 실행기 재개는 그대로 받는다', () => {
+  const none = {current: 0, previous: 1, candidates: 0, alerts: 0}, kept = {current: 1, previous: 0, candidates: 1, alerts: 1};
+  const wrapped = (first, second) => {
+    const f = fixture();
+    f.start(first);
+    storeBatch(f);
+    f.stop();
+    f.start({panePid: '456', cwd: tmp('other-repo'), ...second});
+    return seen(f, '456');
+  };
+  const envCodex = {cmd: 'env FOO=1 codex resume conv-a', harness: 'env'};
+  assert.deepEqual(wrapped(envCodex, {cmd: 'env FOO=1 claude --resume conv-a', harness: 'env'}), none, 'env 교차');
+  assert.deepEqual(wrapped({cmd: 'codex resume conv-a', harness: 'codex'}, envCodex), kept, 'env 추가');
+  // 새 대화(codex) → 보관 → 같은 PID로 다시 붙기(명령 없음) → 끌 때 대화 번호를 찾음 → 다른 실행기가 그 번호로 재개.
+  const reused = second => {
+    const f = fixture();
+    f.start({cmd: 'codex --model x', harness: 'codex'});
+    storeBatch(f);
+    f.start({cmd: undefined});
+    assert.equal(withMailboxView(f.home, store => mailReminderCandidates(store)).length, 1);
+    f.add({kind: 'stop', role, session, conversation: 'conv-a'});
+    f.start({panePid: '456', cwd: tmp('other-repo'), ...second});
+    return seen(f, '456');
+  };
+  assert.deepEqual(reused({cmd: 'claude --resume conv-a', harness: 'claude'}), none, '다시 붙은 뒤 다른 실행기');
+  assert.deepEqual(reused({cmd: 'codex resume conv-a', harness: 'codex'}), kept, '다시 붙은 뒤 같은 실행기');
+});

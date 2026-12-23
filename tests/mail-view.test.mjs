@@ -14,6 +14,7 @@ import {readMailboxViewPage, withMailboxView, mailboxWaitingCount,
   mailReminderCandidates, mailWaitingLetters} from '../src/mail-view.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {MAIL_VIEW_VERSION} from '../src/mail-view-store.mjs';
+import {buildStartLedgerEntry} from '../src/cli-start-support.mjs';
 
 const homeOf = () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-mail-view-'));
@@ -275,4 +276,35 @@ test('다른 대화 번호로 재개하면 저장된 보기도 새 세대로 가
   // 끌 때 찾은 번호(stop)가 처음 친 번호와 달라도 두 번호 모두 같은 대화다. 둘 다 아닌 번호만 가른다.
   const moved = {conversation:'conv-b'};
   assert.deepEqual(['conv-a', 'conv-b', 'conv-c'].map(id => scenario(`claude --resume ${id}`, moved)), [1, 1, 0]);
+});
+
+test('저장된 보기도 실행기를 명령에서 정규화해 읽고, 다시 붙은 start의 실행기를 저장된 live에서 이어받는다', () => {
+  const role = 'fixture-solo', session = 'kadan-fixture-solo';
+  const launch = (home, pid, cmd) => add(home, buildStartLedgerEntry({floorName:'tmux', role, session,
+    evidence:{panePid:pid}, window:'hidden', cmd, cwd:'/tmp', env:{}}));
+  // 읽을 때마다 저장하고 메모리 계산과 대조한다.
+  const candidates = home => { equal(home); return withMailboxView(home, store => mailReminderCandidates(store).length); };
+  const letter = {kind:'send', mailId:'kept', role, by:'lead', mailRule:1, keyDelivery:'sent'};
+  const wrapped = (first, second) => {
+    const home = homeOf();
+    launch(home, '1', first);add(home, letter);add(home, {kind:'stop', role, session});
+    assert.equal(candidates(home), 1);
+    launch(home, '2', second);
+    return candidates(home);
+  };
+  assert.equal(wrapped('env FOO=1 codex resume conv-a', 'env FOO=1 claude --resume conv-a'), 0, 'env 교차');
+  assert.equal(wrapped('codex resume conv-a', 'env FOO=1 codex resume conv-a'), 1, 'env 추가');
+  const reused = second => {
+    const home = homeOf();
+    launch(home, '1', 'codex --model x');add(home, letter);launch(home, '1', undefined);
+    // 다시 붙은 뒤·끄기 전에 저장한다. stop은 저장됐다 다시 읽힌 live의 실행기로 대화 정체를 남겨야 한다.
+    assert.equal(candidates(home), 1);
+    add(home, {kind:'stop', role, session, conversation:'conv-a'});
+    assert.equal(candidates(home), 1);
+    assert.deepEqual(withMailboxView(home, store => store.map('conversations').get(role)), {harness:'codex', ref:'conv-a'});
+    launch(home, '2', second);
+    return candidates(home);
+  };
+  assert.equal(reused('claude --resume conv-a'), 0, '다른 실행기');
+  assert.equal(reused('codex resume conv-a'), 1, '같은 실행기');
 });

@@ -3,13 +3,19 @@
 // 세대는 원장의 start 사건으로 시작한다. 같은 정체로 이어가는 start(복원·살아 있는 세션 재사용·--inherit-mail)는
 // 새 세대가 아니다. 한 역할의 첫 start는 이전 세대가 없으므로 경계가 아니다(그 전에 쌓인 우편은 첫 세대 몫).
 import {conversationOf} from './conversation-ref.mjs';
-import {normalizeAiCommand} from './ai-identity.mjs';
+import {AI_HARNESS_NAMES, normalizeAiCommand} from './ai-identity.mjs';
 const roleOf = e => e.role ?? String(e.session ?? '').replace(/^kadan-/, '');
 const pidOf = e => e.panePid ?? e.rottiePid;
 // 기록 필드가 없는 옛 start는 cmd 원문에 같은 파싱을 적용한다. 원장은 고치지 않는다.
 export const conversationModeOf = e => e.conversationMode ?? conversationOf(e.cmd).conversationMode;
 
-const harnessOf = e => e?.harness ?? normalizeAiCommand(e?.cmd)?.harness ?? null;
+// 실행기 이름. 명령에서 정규화한 이름(env 앞붙임·경로·kadan- 래퍼를 벗김)이 먼저고, 명령을 읽을 수 없을 때만 기록된
+// harness 칸을 같은 정규화로 읽는다 — 기록용 칸은 `env A=B codex …`에 'env', `kadan-codex …`에 'kadan-codex'를 적는다.
+// 아는 AI 실행기만 인정한다. env·node 같은 껍데기 이름끼리 같다고 보지 않고, 모르면 비교하지 않는다(null).
+const harnessOf = e => {
+  const name = normalizeAiCommand(e?.cmd)?.harness ?? normalizeAiCommand(e?.harness)?.harness;
+  return AI_HARNESS_NAMES.has(name) ? name : null;
+};
 // 명시된 대화 번호. fork의 번호는 부모 대화 것이라 그 세션 자신의 대화로 치지 않는다(부르는 쪽이 resume일 때만 쓴다).
 const conversationRefOf = e => e.conversationRef ?? conversationOf(e.cmd).conversationRef ?? null;
 
@@ -42,10 +48,12 @@ export function createMailGenerations(saved = null) {
     }
     if (e?.kind !== 'start') return;
     const role = roleOf(e), previous = live.get(e.session), pid = pidOf(e);
-    live.set(e.session, e);
     // 같은 pane PID로 다시 기록된 start는 살아 있는 세션 재사용이다(watch-roles.mjs 세대 판정과 같은 기준).
     const sameProcess = previous && pid != null && String(pid).trim() !== '' && String(pid) === String(pidOf(previous))
       && previous.role === e.role;
+    // 다시 붙은 start에는 명령이 없다. 앞 기록의 실행기를 넘겨받아 둬야 뒤의 stop이 대화 번호와 함께 실행기를 남긴다.
+    const carried = sameProcess && !harnessOf(e) ? harnessOf(previous) : null;
+    live.set(e.session, carried ? {...e, harness:carried} : e);
     // resume은 바로 앞 세대를 이어가고, --inherit-mail은 바로 앞 세대 하나만 이어받는다(둘 다 경계를 새로 만들지 않는다).
     // 그 앞 세대의 경계는 그대로라 두 세대 이전 우편은 끊긴 채 남는다. new·fork는 새 대화라 경계다.
     // 재개(resume)는 같은 대화를 이어 열 때만 이어감이다. 앞선 대화와 이번 대화의 번호가 둘 다 명시돼 있는데 서로 다르거나
