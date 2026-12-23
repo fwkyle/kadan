@@ -49,8 +49,11 @@ export function assertNotSoloDispatch(entries, role) {
 
 // 업무·실행에 연결한 우편(--work·--execution)은 solo에게 보내지 않는다. 연결 없는 단건 우편과 --expect-reply는 그대로다.
 // work·execution은 최종 연결 값이다: 답장(--reply-to)이 원래 우편에서 물려받은 연결도 같은 검사를 받는다. 없는 값은 undefined·null·''.
-export function assertNotSoloLinkedMail(entries, role, {work, execution} = {}) {
+// by: 보내는 역할. solo가 보내는 연결 우편도 거절한다 — 받은 쪽의 답장은 그 연결을 물려받아 위 규칙에 걸리므로,
+// 보내게 두면 solo의 연결 질문은 답을 받을 수 없어 답 대기에 갇힌다.
+export function assertNotSoloLinkedMail(entries, role, {work, execution, by} = {}) {
   if ((work == null || work === '') && (execution == null || execution === '')) return;
+  if (isSoloRole(entries, by)) throw refusal(`자유 세션(solo) ${by}는 업무·실행에 연결한 우편(--work·--execution)을 보낼 수 없다 — 연결 없이 kadan mail ${role} <본문>으로 보내라`);
   if (isSoloRole(entries, role)) throw refusal(`자유 세션(solo) ${role}에게는 업무·실행에 연결한 우편(--work·--execution)을 보낼 수 없다 — 연결 없이 kadan mail ${role} <본문>으로 보내라`);
 }
 
@@ -77,10 +80,11 @@ export function soloNameRefusal({role, entries = [], hierarchy = null, cards = [
     return no('관계표에 상위나 하위로 올라 있는 이름이다(관계표는 고치지 않았다)');
   if (startsOf(entries, role).some(e => e.roleProfile !== SOLO_PROFILE))
     return no('자유 세션이 아닌 프로필로 쓴 적이 있는 이름이다');
-  const card = cards.find(c => c?.role === role && !FINISHED_CARD.includes(c.status));
-  if (card) return no(`끝나지 않은 카드 ${card.key}의 담당자로 적힌 이름이다`);
-  const work = works.find(w => w?.owner === role && ['open', 'hold'].includes(w.status));
-  if (work) return no(`열린 업무 ${work.key}의 책임자로 적힌 이름이다`);
+  // 차례(turnOwner)로 먼저 적힌 이름도 같다: 그 이름으로 solo를 띄우면 조직의 현재 차례를 떠맡는다. 같은 목록만 본다(추가 읽기 없음).
+  const card = cards.find(c => (c?.role === role || c?.turnOwner === role) && !FINISHED_CARD.includes(c.status));
+  if (card) return no(`끝나지 않은 카드 ${card.key}의 ${card.role === role ? '담당자' : '차례(turnOwner)'}로 적힌 이름이다`);
+  const work = works.find(w => (w?.owner === role || w?.turnOwner === role) && ['open', 'hold'].includes(w.status));
+  if (work) return no(`열린 업무 ${work.key}의 ${work.owner === role ? '책임자' : '차례(turnOwner)'}로 적힌 이름이다`);
   return null;
 }
 

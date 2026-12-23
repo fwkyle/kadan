@@ -99,7 +99,8 @@ export function guardedSend({
   if (taskId != null) assertNotSoloDispatch(entries, role);
   // 발령이 아닌 우편도 최종 연결 값으로 본다: 답장(--reply-to)이 물려받은 업무·실행 연결, 자동 전달의 감독 통지처럼
   // 부르는 쪽이 실어 준 연결이 solo에게 가지 않게 한다. 같은 원장 배열만 본다(추가 읽기 없음).
-  else assertNotSoloLinkedMail(entries, role, {work: mailContext?.workKey, execution: mailContext?.executionKey});
+  // 보내는 쪽(by)이 solo인 연결 우편도 같은 자리에서 거절한다.
+  else assertNotSoloLinkedMail(entries, role, {work: mailContext?.workKey, execution: mailContext?.executionKey, by});
   if (taskId != null) {
     const store=new CardStore(home);cards??=readCards();
     const card = store.checkSend(mailContext?.executionKey||taskId,role,cards,entries);

@@ -141,6 +141,15 @@ test('이름 검사 여섯 가지와 카단 기반 세션 이름', () => {
   assert.equal(soloNameRefusal({...ok, cards: [{key: 'r/c1', role: SOLO, status: 'done'}]}), null);
   no({works: [{key: 'r/w1', owner: SOLO, status: 'open'}]}, /열린 업무 r\/w1의 책임자/u);
   assert.equal(soloNameRefusal({...ok, works: [{key: 'r/w1', owner: SOLO, status: 'done'}]}), null);
+  // 6-2. 차례(turnOwner)로 먼저 적힌 이름도 같다(담당자·책임자가 다른 사람이어도).
+  no({cards: [{key: 'r/c2', role: ORG, turnOwner: SOLO, status: 'assigned'}]}, /끝나지 않은 카드 r\/c2의 차례\(turnOwner\)로 적힌 이름이다/u);
+  no({cards: [{key: 'r/c2', turnOwner: SOLO, status: 'draft'}]}, /끝나지 않은 카드 r\/c2의 차례\(turnOwner\)/u);
+  assert.equal(soloNameRefusal({...ok, cards: [{key: 'r/c2', role: ORG, turnOwner: SOLO, status: 'cancelled'}]}), null);
+  no({works: [{key: 'r/w2', owner: ORG, turnOwner: SOLO, status: 'open'}]}, /열린 업무 r\/w2의 차례\(turnOwner\)로 적힌 이름이다/u);
+  no({works: [{key: 'r/w2', owner: ORG, turnOwner: SOLO, status: 'hold'}]}, /열린 업무 r\/w2의 차례\(turnOwner\)/u);
+  assert.equal(soloNameRefusal({...ok, works: [{key: 'r/w2', owner: ORG, turnOwner: SOLO, status: 'done'}]}), null);
+  assert.equal(soloNameRefusal({...ok, cards: [{key: 'r/c3', role: ORG, turnOwner: ORG, status: 'assigned'}],
+    works: [{key: 'r/w3', owner: ORG, turnOwner: ORG, status: 'open'}]}), null, '남의 차례는 걸지 않는다');
   assert.equal(soloNameRefusal({...ok, hierarchy: null}), null, '관계표가 없으면 4번은 걸 것이 없다');
 });
 
@@ -341,6 +350,13 @@ test('업무·실행 연결 우편은 solo에게 보내지 않고, 연결 없는
   assert.throws(() => assertNotSoloLinkedMail(entries, SOLO, {execution: 'r/exec-1'}), refused(/연결 없이 kadan mail memo-free <본문>/u));
   assert.doesNotThrow(() => assertNotSoloLinkedMail(entries, SOLO, {}));
   assert.doesNotThrow(() => assertNotSoloLinkedMail(entries, ORG, {work: 'r/work-a', execution: 'r/exec-1'}));
+  // 보내는 쪽이 solo인 연결 우편도 거절한다(받는 쪽이 조직 역할이어도). 연결이 없으면 그대로다.
+  assert.throws(() => assertNotSoloLinkedMail(entries, ORG, {work: 'r/work-a', by: SOLO}),
+    refused(/^자유 세션\(solo\) memo-free는 업무·실행에 연결한 우편\(--work·--execution\)을 보낼 수 없다 — 연결 없이 kadan mail .+ <본문>으로 보내라$/u));
+  assert.throws(() => assertNotSoloLinkedMail(entries, ORG, {execution: 'r/exec-1', by: SOLO}), refused(/memo-free는 업무·실행에 연결한 우편/u));
+  assert.doesNotThrow(() => assertNotSoloLinkedMail(entries, ORG, {by: SOLO}));
+  assert.doesNotThrow(() => assertNotSoloLinkedMail(entries, ORG, {work: 'r/work-a', by: ORG}));
+  assert.doesNotThrow(() => assertNotSoloLinkedMail(entries, ORG, {work: 'r/work-a', by: '사람'}));
   assert.doesNotThrow(() => assertNotSoloAssignee({entries, role: ORG, what: '카드를 배정할'}));
   assert.doesNotThrow(() => assertNotSoloAssignee({entries, role: undefined, what: '카드를 배정할'}));
 });

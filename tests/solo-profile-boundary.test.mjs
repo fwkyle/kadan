@@ -143,15 +143,19 @@ test('전송 직전: 발령이 아닌 우편도 부르는 쪽이 실은 업무 �
   assert.equal(sent.length, 1);
 });
 
-test('답장이 물려받은 업무 연결: solo의 연결 질문에 --reply-to로 답해도 solo 앞으로 연결 우편을 저장하지 않는다', () => {
-  const home = tmp('reply');
+const cliAt = home => (by, ...args) => spawnSync(process.execPath, [cliPath, ...args], {
+  env: {...process.env, HOME: home, KADAN_ROLE: by, KADAN_HOME: home, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_WINDOW_FORCE: '1',
+    KADAN_NOTIFY: 'off'}, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe']});
+const sends = home => readLedger(home).filter(e => e.kind === 'send');
+
+test('답장이 물려받은 업무 연결: 그 이름이 solo가 되기 전에 남은 연결 질문에 --reply-to로 답해도 solo 앞으로 저장하지 않는다', () => {
+  const home = tmp('reply'), cli = cliAt(home);
   workCommand(['create', KEY], {...WORK, owner: LEAD, 'repo-path': home}, {home, by: '사람'});
-  for (const event of [start(SOLO, 'solo'), stop(SOLO), start(LEAD, 'conductor'), stop(LEAD)]) appendLedger(event, home);
-  const cli = (by, ...args) => spawnSync(process.execPath, [cliPath, ...args], {
-    env: {...process.env, HOME: home, KADAN_ROLE: by, KADAN_HOME: home, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_WINDOW_FORCE: '1',
-      KADAN_NOTIFY: 'off'}, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe']});
+  for (const event of [start(LEAD, 'conductor'), stop(LEAD)]) appendLedger(event, home);
+  // solo가 보내는 연결 질문은 이제 거절된다(아래 시험). 물려받는 길은 그 이름의 시작 기록이 생기기 전에 남은 질문으로 만든다.
   const ask = cli(SOLO, 'mail', LEAD, '--work', KEY, '--expect-reply', '질문');
   assert.equal(ask.status, 0, ask.stderr);
+  for (const event of [start(SOLO, 'solo'), stop(SOLO)]) appendLedger(event, home);
   const question = readLedger(home).find(e => e.kind === 'send');
   assert.equal(question.workKey, KEY);
   const before = readLedger(home).length;
@@ -160,6 +164,60 @@ test('답장이 물려받은 업무 연결: solo의 연결 질문에 --reply-to�
   assert.match(answer.stderr, /자유 세션\(solo\) memo-free에게는 업무·실행에 연결한 우편\(--work·--execution\)을 보낼 수 없다/u);
   assert.equal(readLedger(home).length, before, '답장을 저장하지 않는다');
   assert.equal(readLedger(home).some(e => e.replyTo === question.mailId), false);
+});
+
+test('solo가 보내는 업무·실행 연결 우편: 일반 역할·사용자·비서 어디로든 거절하고 저장도 답 대기도 남기지 않는다', () => {
+  const home = tmp('solo-sends'), cli = cliAt(home);
+  workCommand(['create', KEY], {...WORK, owner: LEAD, 'repo-path': home}, {home, by: '사람'});
+  for (const event of [start(SOLO, 'solo'), stop(SOLO), start(LEAD, 'conductor'), stop(LEAD)]) appendLedger(event, home);
+  const before = readLedger(home).length;
+  for (const args of [[LEAD, '--work', KEY, '--expect-reply', '질문'], [LEAD, '--work', KEY, '보고'], [LEAD, '--execution', 'r/exec-1', '보고'],
+    ['@user', '--work', KEY, '--expect-reply', '질문'], ['@user', '--work', KEY, '보고'], ['비서', '--work', KEY, '--expect-reply', '질문']]) {
+    const result = cli(SOLO, 'mail', ...args);
+    assert.equal(result.status, 2, `${args.join(' ')}: ${result.stderr}`);
+    assert.match(result.stderr, /자유 세션\(solo\) memo-free는 업무·실행에 연결한 우편\(--work·--execution\)을 보낼 수 없다 — 연결 없이 kadan mail /u, args.join(' '));
+  }
+  assert.equal(readLedger(home).length, before, '원장에 아무것도 더하지 않는다');
+  assert.deepEqual(sends(home), []);
+  for (const role of [SOLO, LEAD, '@user', '비서']) assert.equal(new Mailbox(home, role).list({view: 'waiting'}).length, 0, role);
+  // 저장소 직접 호출(대시보드·다른 명령이 쓰는 길)도 같다.
+  assert.throws(() => new Mailbox(home, '@user').send({by: SOLO, message: '질문', workKey: KEY, expectReply: true}), refused(/memo-free는 업무·실행에 연결한 우편/u));
+  assert.deepEqual(sends(home), []);
+  // 대조: 조직 역할이 보내는 연결 우편은 지금처럼 저장된다.
+  assert.equal(cli(LEAD, 'mail', '@user', '--work', KEY, '보고').status, 0);
+  assert.equal(sends(home).length, 1);
+});
+
+test('solo의 연결 없는 질문 → 최종 답장 왕복은 그대로 된다(답 대기가 answered로 끝난다)', () => {
+  const home = tmp('solo-roundtrip'), cli = cliAt(home);
+  for (const event of [start(SOLO, 'solo'), stop(SOLO), start(LEAD, 'conductor'), stop(LEAD)]) appendLedger(event, home);
+  const ask = cli(SOLO, 'mail', LEAD, '--expect-reply', '질문');
+  assert.equal(ask.status, 0, ask.stderr);
+  const question = sends(home)[0];
+  assert.equal(new Mailbox(home, SOLO).list({view: 'waiting'}).length, 1);
+  const answer = cli(LEAD, 'mail', SOLO, '--reply-to', question.mailId, '--reply-final', '답');
+  assert.equal(answer.status, 0, answer.stderr);
+  assert.equal(new Mailbox(home, LEAD).read(question.mailId).replyStatus, 'answered');
+  assert.equal(new Mailbox(home, SOLO).list({view: 'waiting'}).length, 0);
+  // 사용자·비서 앞 연결 없는 우편도 그대로 저장된다.
+  assert.equal(cli(SOLO, 'mail', '@user', '메모').status, 0);
+});
+
+test('차례(turnOwner)로 먼저 적힌 이름: 열린 업무·끝나지 않은 카드의 차례 이름으로는 solo를 시작하지 못한다', () => {
+  const home = tmp('turn-first'), cli = cliAt(home), ctx = {home, by: '사람'};
+  workCommand(['create', KEY], {...WORK, owner: LEAD, 'repo-path': home}, ctx);
+  new WorkStore(home).change(KEY, 'update', {turnOwner: SOLO}, {revision: 1, by: '사람', note: '차례 먼저 지정'});
+  const begin = name => cli('사람', 'start', name, '--hidden', '--profile', 'solo', '--cmd', 'codex --model fixture');
+  const byWork = begin(SOLO);
+  assert.equal(byWork.status, 2, byWork.stderr);
+  assert.match(byWork.stderr, /자유 세션\(solo\) 이름으로 쓸 수 없다: 'memo-free' — 열린 업무 r\/work-demo의 차례\(turnOwner\)로 적힌 이름이다/u);
+  const cards = new CardStore(home), card = cards.create({repo: 'r', id: 'card-t', repoPath: home, body: cardBody(home)});
+  cardCommand(['update', card.key], {revision: '1', note: '배정', board: 'qa', scope: '범위', role: LEAD, status: 'assigned', 'turn-owner': 'note-free', ...RALLY}, ctx);
+  assert.equal(cards.get(card.key).turnOwner, 'note-free');
+  const byCard = begin('note-free');
+  assert.equal(byCard.status, 2, byCard.stderr);
+  assert.match(byCard.stderr, /'note-free' — 끝나지 않은 카드 r\/card-t의 차례\(turnOwner\)로 적힌 이름이다/u);
+  assert.equal(readLedger(home).some(e => e.kind === 'start'), false, '시작 기록을 남기지 않는다');
 });
 
 test('끈 뒤 저장 우편 읽기: 설정 roles에 같은 이름이 있어도 solo에는 역할 지침을 붙이지 않고, 읽음 확인 안내는 그대로다', () => {
