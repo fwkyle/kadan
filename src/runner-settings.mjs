@@ -630,14 +630,21 @@ export function removeRunnerModel(home, {runner, model, ...meta}) {
 }
 
 // 정책으로 막은 모델. roles를 비우면 모든 역할에서 막는다.
+// 이미 막은 모델을 또 막으면 역할을 합친다(2026-12-23 [kyle]). 한쪽이라도 전체(roles 없음)면 전체다.
+// 막는 명령이 앞의 차단을 말없이 풀거나 좁히지 않게 한다.
 export function blockModel(home, {model, roles, ...meta}) {
   if (typeof model !== 'string' || !VALUE.test(model)) throw new Error('모델 이름 필요');
   const list = String(roles ?? '').split(',').map(v => v.trim()).filter(Boolean);
   if (list.some(r => !SETTINGS_ROLES.includes(r))) throw new Error(`역할은 ${SETTINGS_ROLES.join('|')}`);
   return change(home, {...meta, action: 'block'}, next => {
-    const entry = {model, ...(list.length ? {roles: list} : {}), reason: meta.reason.trim()};
+    const prior = (next.blocked ?? []).filter(b => b.model === model), before = prior[0] ?? null;
+    const everyRole = !list.length || prior.some(b => !b.roles);
+    const roleSet = everyRole ? {} : {roles: [...new Set([...prior.flatMap(b => b.roles), ...list])]};
+    const entry = {model, ...roleSet, reason: meta.reason.trim()};
+    const content = b => JSON.stringify([b.roles, b.reason]);
+    if (before && content(before) === content(entry)) throw new Error('바뀐 것이 없다');
     next.blocked = [...(next.blocked ?? []).filter(b => b.model !== model), entry];
-    return {after: entry};
+    return {before, after: entry};
   });
 }
 
