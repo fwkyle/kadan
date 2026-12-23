@@ -89,6 +89,15 @@ export class CardStore {
     if(storageMode(this.home)==='none')return [];
     return transaction(this.home,()=>listStreams(this.home,'cards/').filter(s=>s.endsWith('/events.jsonl')).map(s=>this.get(s.slice(6,-13))),{readOnly:true});
   }
+  // 모든 카드의 주소만 낸다(본문·이력·현재값을 읽지 않는다). 카드 몇 장만 읽을 때 짧은 ID가 겹치는지 가리는 주소표다.
+  // GLOB의 *는 슬래시와 빈 칸도 받으므로 list()처럼 dir()로 주소 모양을 확인하고 잘못된 주소는 거절한다.
+  // 카드가 10배면 주소 줄 수만 10배다(스트림 이름은 heads의 기본키라 그 색인만 훑는다).
+  listAddresses() {
+    if(storageMode(this.home)==='none')return [];
+    return transaction(this.home,db=>db.prepare(
+      "SELECT stream FROM heads WHERE stream GLOB 'cards/*/events.jsonl' ORDER BY stream").all()
+      .map(({stream})=>{const key=stream.slice(6,-13);this.dir(key);return {key,id:shortId(key)};}),{readOnly:true});
+  }
   // 목록/주소 확인에는 본문이 필요 없다. SQLite는 이력의 주소·순번을 SQL로 검증한다.
   listSummaries() {
     if(storageMode(this.home)==='none')return [];

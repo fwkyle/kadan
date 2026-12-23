@@ -1,9 +1,10 @@
 // Autopilot 중 자동 머지 관문: 슈퍼감독이 넘긴 gh JSON(stdin)으로 PR 하나의 통과/거절을 판정한다.
 // 카단은 GitHub를 부르지 않는다. 판정만 하고 머지는 하지 않는다 — 머지는 슈퍼감독이 통과를 보고 직접 한다.
 // 거절 이유는 모두 모아 보인다. Autopilot이 켜져 있으면 `autopilot-note gate` 한 줄만 남긴다(새 사건 종류 없음).
-// 10배 점검: 명령 한 번에 카드 목록·원장·온톨로지를 한 번 읽는다. 상주 경로가 아니다.
+// 10배 점검: 명령 한 번에 업무·연결된 카드·원장·온톨로지를 한 번씩 읽는다(merge-check.mjs의 읽기).
+// Autopilot 상태는 종류 색인의 마지막 한 줄이라 원장이 10배여도 그대로다. 상주 경로가 아니다.
 import {WorkStore} from './work-store.mjs';
-import {appendLedger, readLedger} from './ledger.mjs';
+import {appendLedger, readLastAutopilotEvent} from './ledger.mjs';
 import {mergeCheck} from './merge-check.mjs';
 import {normalizeSha} from './review-sha.mjs';
 import {DISMISSED_RESULT} from './review-dismissal.mjs';
@@ -189,8 +190,6 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   if (typeof workKey !== 'string' || !workKey.includes('/')) throw usageError('업무 키(저장소/업무ID)가 필요합니다');
   const {pr, files, requiredChecks, repo, checkRuns} = parseInput(raw);
   const now = (deps.now ?? Date.now)();
-  let work;
-  try { work = new WorkStore(home).get(workKey); } catch (error) { throw usageError(`업무를 찾지 못했습니다: ${workKey} (${error.message})`); }
   const reasons = [];
   const reject = reason => reasons.push(reason);
   const head = pr.headRefOid; // 원문 그대로: trim·소문자 변환으로 맞춰 주지 않는다.
@@ -230,10 +229,18 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   const forbidden = paths.map(f => [f, forbiddenGroup(f)]).filter(([, g]) => g);
   if (forbidden.length) reject(`금지 경로 ${forbidden.length}개: ${forbidden.slice(0, 5).map(([f, g]) => `${f}(${g})`).join(', ')}`);
   // 5. 검수 대조: merge-check를 그대로 쓰고, 40자리 정확 일치를 더 요구한다(sameCommit의 앞자리 일치는 물려받지 않는다).
-  let review = null;
+  // 업무는 검수 자료와 같은 스냅샷에서 한 번만 읽는다. 업무를 읽지 못한 실패만 입력 오류(종료 2)다.
+  let work, review = null;
+  const readWork = () => (work = new WorkStore(home).get(workKey));
+  try {
+    if (FULL_SHA.test(head)) review = mergeCheck(workKey, {head}, {home, readWork});
+    else readWork();
+  } catch (error) {
+    if (work) throw error;
+    throw usageError(`업무를 찾지 못했습니다: ${workKey} (${error.message})`);
+  }
   if (!FULL_SHA.test(head)) reject(`PR head가 소문자 40자리 커밋이 아님(${JSON.stringify(pr.headRefOid)})`);
   else {
-    review = mergeCheck(workKey, {head}, {home});
     // `같음(기각 있음)`은 검수자 한 명의 changes를 근거와 함께 기각한 기록이 조건을 모두 채운 경우뿐이다(review-dismissal.mjs).
     if (review.result !== '같음' && review.result !== DISMISSED_RESULT) reject(`검수 대조: ${review.result}`);
     else if (!FULL_SHA.test(review.reviewSha ?? '') || review.reviewSha !== head) reject(`검수 SHA가 PR head와 40자리로 정확히 같지 않음(${review.reviewSha})`);
@@ -251,7 +258,8 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   const mergeMethod = pickMergeMethod(repo);
   if (!mergeMethod) reject('허용된 머지 방식 없음(mergeCommitAllowed·squashMergeAllowed·rebaseMergeAllowed 모두 false)');
   // 7. 저장소 정책 (+ --allow)
-  const entries = (deps.readEntries ?? (() => readLedger(home)))();
+  // 5번 뒤에 끈 Autopilot의 --allow를 쓰지 않게, 정책을 적용하는 지금 마지막 autopilot 한 건을 읽는다.
+  const entries = deps.readEntries ? deps.readEntries() : [readLastAutopilotEvent(home)];
   const state = autopilotState(entries, now);
   const allow = state.on ? (state.start.allow ?? []) : [];
   let allowApplied = null;
