@@ -152,10 +152,12 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
   // 응답 중인 실행기는 Claude·Codex 모두 들어온 입력을 자기 대기열에 쌓았다가 현재 작업 뒤에 처리한다(2026-10-12 실측).
   // 기본은 거절, 명시 허용: 호출부가 사람·역할 우편(send 명령)임을 busyMail로 표시할 때만 working을 허용한다.
   // 카드 발령·자동 경보·표시 없는 호출은 입력 대기(idle/done)만 허용한다.
-  const checkAgent = (session, identity, { allowWorking = false } = {}) => {
+  // expectedPid: 보내는 쪽이 전송 전에 확인해 고정한 pane PID. 주면 시작 기록의 PID보다 먼저 이것과 맞춘다(tmux 바닥과 같은 순서).
+  // 주소를 여기서 새로 읽으므로, 그 사이 같은 이름으로 새 창이 떴다면 새 시작 기록끼리는 맞아도 고정 PID와는 다르다.
+  const checkAgent = (session, identity, { allowWorking = false, expectedPid } = {}) => {
     const { record, pane } = requirePane(session);
     const info = processInfo(pane);
-    if (String(info?.shell_pid) !== String(identity?.currentPid ?? record.panePid)) deny("KADAN_PID_MISMATCH", "현재 프로세스 세대가 시작 기록과 다르다");
+    if (String(info?.shell_pid) !== String(expectedPid ?? identity?.currentPid ?? record.panePid)) deny("KADAN_PID_MISMATCH", "현재 프로세스 세대가 시작 기록과 다르다");
     const harness = identity?.harness ?? record.harness;
     const model = identity?.model ?? record.model;
     if (!harness || !model || !info.foreground_processes?.some(p =>
@@ -180,7 +182,7 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
   };
   // 강제 차례(guard.force)는 응답 중(working)이어도 관측한다. 같은 안정 기록을 쓰도록 한 검사기에서 가른다.
   const checkNotification = herdrNotificationGuard((session, guard) =>
-    checkAgent(session, undefined, { allowWorking: guard?.force === true }));
+    checkAgent(session, undefined, { allowWorking: guard?.force === true, expectedPid: guard?.expectedPid }));
   // 시작 직후 몇 초 동안만 본다. 신뢰 화면이면 사람에게 알리고, 입력 대기가 되거나 시간이 지나면 조용히 끝낸다.
   // 실행기가 식별되기 전에는 agent.get이 agent_not_found를 주므로 그동안은 기다린다. 어떤 실패도 시작을 막지 않는다.
   const warnIfTrustPrompt = pane => {
@@ -245,14 +247,16 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
     pid(session) { const record = address(session); const pane = record && paneFor(record);
       const pid = pane && processInfo(pane)?.shell_pid; return pid ? String(pid) : null; },
     read(session) { return readPane(requirePane(session).pane); },
-    send(session, text, { cardIdentity, notificationGuard, busyMail } = {}) {
+    send(session, text, { cardIdentity, expectedPid, notificationGuard, busyMail } = {}) {
       const allowWorking = busyMail === true && !cardIdentity;
       const forced = notificationGuard?.force === true && !cardIdentity;
       // 강제 차례: 보호가 30초인 창은 화면 검사를 건너뛰고, 슈퍼감독 창은 같은 화면 안정 검사를 30초로 돌린다(2026-10-22 [kyle] 결정 B).
       const forcedIdle = forced ? forcedIdleMsFor(notificationGuard.humanIdleMs) : null;
-      const check = () => forced && forcedIdle === null ? checkAgent(session, undefined, { allowWorking: true })
-        : forced ? checkNotification(session, { ...notificationGuard, humanIdleMs: forcedIdle })
-        : notificationGuard ? checkNotification(session, notificationGuard) : checkAgent(session, cardIdentity, { allowWorking });
+      // 세 갈래 모두 보내는 쪽이 고정한 PID(expectedPid)를 같은 검사기에 넘긴다.
+      const check = () => forced && forcedIdle === null ? checkAgent(session, undefined, { allowWorking: true, expectedPid })
+        : forced ? checkNotification(session, { ...notificationGuard, humanIdleMs: forcedIdle, expectedPid })
+        : notificationGuard ? checkNotification(session, { ...notificationGuard, expectedPid })
+        : checkAgent(session, cardIdentity, { allowWorking, expectedPid });
       const { pane, visible } = check();
       // 알림에는 완료 마커 기준점이 필요 없다. 긴 과거 출력 때문에 깨움까지 막지 않는다.
       const baseline = notificationGuard ? { text: visible.text } : readPane(pane);

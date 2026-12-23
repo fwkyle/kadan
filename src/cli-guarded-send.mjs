@@ -57,6 +57,11 @@ export function guardedSend({
   readEntries = readLedger,
   snapshot = null,
   saveBody = saveMailBody,
+  // 묶음 전송(kadan solo mail)만 준다. 주지 않으면 원장 줄·판정·출력이 예전과 같다.
+  // batchId: 같은 묶음의 send 줄에 적는 선택 칸. targetCheck(entries, owner): 이 함수가 읽은 원장으로 받는 세대를 다시 맞춰 보고,
+  // 달라졌으면 던진다(바닥 PID 대조 바로 앞).
+  batchId,
+  targetCheck,
 }) {
   assertWritable(env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome());
   if (typeof notificationOnly !== 'boolean') throw new Error('notificationOnly는 boolean이어야 합니다');
@@ -141,6 +146,7 @@ export function guardedSend({
   }
   const currentPid = selectedFloor.pid(session);
   const owner = sessionOwner(entries, session, role);
+  targetCheck?.(entries, owner);
   const ownedPid = assertSessionOwner(owner, currentPid);
   if (expectedPid != null) assertSessionPid(expectedPid, currentPid, session);
   // 카드 연결 전송은 현재 세대의 AI 신원(등록 실행기+모델)이 확인될 때만 전달한다.
@@ -292,6 +298,7 @@ export function guardedSend({
   const entry = {
     kind: "send",
     mailId,
+    ...(batchId != null ? {batchId} : {}),
     ...mailRuleField(),
     ...(notificationOnly?{notificationOnly:true}:{}),
     ...(deliveredRead?{deliveredRead:true}:{}),
@@ -351,7 +358,7 @@ export function guardedSend({
     console.error(`편지 본문 저장 실패(전달은 됨): ${error.message}`);
   }
   try {
-    const rejection=storageTransaction(home,()=>{
+    const write=()=>storageTransaction(home,()=>{
       if(entry.replyFinal){
         try { recheckReply(); }
         catch(error){
@@ -363,6 +370,8 @@ export function guardedSend({
       record(entry);
       return null;
     });
+    // 묶음 전송은 방금 쓴 줄의 행 번호를 스냅샷에 적어 다음 수신자가 원장을 처음부터 다시 읽지 않게 한다(send-snapshot.mjs own).
+    const rejection=batchId!=null&&snapshot?snapshot.own(write):write();
     if(rejection)throw rejection;
   } catch (error) {
     error.delivery = "sent";

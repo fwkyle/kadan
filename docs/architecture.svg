@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 800" width="1300" height="800" role="img" aria-labelledby="t d">
   <title id="t">카단 구조: 누가 누구와 무엇을 주고받나</title>
-  <desc id="d">주된 길은 사용자와 저장소별 슈퍼감독의 직접 대화다. 대시보드로 상태를 보고 슈퍼감독에게 묻는다. 비서와 디스코드는 보조 창구이고 디스코드 저장소 포럼 글은 그 저장소 슈퍼감독에게 간다. 슈퍼감독은 일반감독에게, 일반감독은 작업자와 검수자에게 발령하고 보고를 받으며, 감독은 시니어에게 의견을 한 번 묻는다. 감시기가 경보를 보내고, 모든 사건은 원장에 덧붙고, 역할은 tmux 바닥에서 산다. 사용자는 kadan attach로 어느 역할이든 직접 들어가 입력할 수 있다.</desc>
+  <desc id="d">주된 길은 사용자와 저장소별 슈퍼감독의 직접 대화다. 대시보드로 상태를 보고 슈퍼감독에게 묻는다. 비서와 디스코드는 보조 창구이고 디스코드 저장소 포럼 글은 그 저장소 슈퍼감독에게 간다. 슈퍼감독은 일반감독에게, 일반감독은 작업자와 검수자에게 발령하고 보고를 받으며, 감독은 시니어에게 의견을 한 번 묻는다. 감시기가 경보를 보내고, 모든 사건은 원장에 덧붙고, 역할은 tmux 바닥에서 산다. 사용자는 kadan attach로 어느 역할이든 직접 들어가 입력할 수 있다. 자유 세션(solo)은 조직 밖에서 규칙 없이 여는 세션이라 카드·발령·관계표에 들지 않는다. 사용자는 kadan solo mail로 여러 자유 세션에 한 번에 우편을 보내고, kadan take로 자유 세션을 감독으로 승격한다.</desc>
   <style>
     text { font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; word-break: keep-all; fill: #0f172a; }
     .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
@@ -101,6 +101,12 @@
   <text class="note" x="1080" y="468" text-anchor="middle">모든 사건을 뒤에만 덧붙인다</text>
   <text class="note" x="1080" y="485" text-anchor="middle">고치거나 지우지 않는다</text>
 
+  <!-- 자유 세션 (solo): 조직 밖 -->
+  <rect class="aux" x="900" y="547" width="250" height="76" rx="10"/>
+  <text class="name" x="1025" y="571" text-anchor="middle">자유 세션 (solo)</text>
+  <text class="note" x="1025" y="591" text-anchor="middle">조직 밖에서 규칙 없이 여는 세션</text>
+  <text class="note" x="1025" y="608" text-anchor="middle">카드 · 발령 · 관계표 없음</text>
+
   <!-- 바닥 / 로티 창 -->
   <rect class="floor" x="40" y="650" width="1220" height="110" rx="12"/>
   <text class="name" x="62" y="680">바닥: tmux</text>
@@ -170,6 +176,16 @@
   <text class="lbl" x="24" y="598" text-anchor="start" style="fill:#b45309">사람 직접 개입</text>
   <text class="lbl" x="24" y="615" text-anchor="start" style="fill:#b45309">kadan attach &lt;역할&gt;</text>
   <text class="lbl" x="24" y="632" text-anchor="start" style="fill:#b45309">(어느 역할이든)</text>
+
+  <!-- 사용자 → 자유 세션: 일괄 우편 (kadan solo mail) -->
+  <path class="arrow" d="M760 64 V52 H1280 V585 H1150"/>
+  <text class="lbl" x="1020" y="27" text-anchor="middle">일괄 우편: kadan solo mail</text>
+  <text class="lbl" x="1020" y="44" text-anchor="middle">(여러 자유 세션에 한 번에 · 입력 중이면 보관)</text>
+
+  <!-- 자유 세션 → 일반감독: 승격 (kadan take) -->
+  <path class="arrow" d="M900 585 H620 V402"/>
+  <text class="lbl" x="760" y="577" text-anchor="middle">승격: kadan take</text>
+  <text class="lbl" x="760" y="603" text-anchor="middle">(대화를 들고 새 감독 창으로)</text>
 
   <!-- 감시기 경보 -->
   <path class="alert" d="M930 160 H900 Q880 160 880 180 V222 Q880 232 870 232 H800"/>
