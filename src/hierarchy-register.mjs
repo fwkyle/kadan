@@ -6,6 +6,7 @@ import { ledgerHome, readLedger } from "./ledger.mjs";
 import { parseHierarchy, USER_RECIPIENT } from "./hierarchy.mjs";
 import { commandWords } from "./ai-identity.mjs";
 import { withHierarchyLock } from './hierarchy-lock.mjs';
+import { isSoloRole, soloHierarchyRefusal, soloStartEntries } from './solo-guard.mjs';
 
 // 감시기가 실제로 읽고 있는 관계표 경로. 원장의 마지막 hierarchy-loaded가 원본이다.
 export function activeHierarchyPath(entries) {
@@ -147,6 +148,8 @@ export function registerStartedRole({ role, creator, cmd, home = ledgerHome(), e
     return { registered: false, reason: "만든 사람의 역할을 모름" };
   }
   if (creator === role) return { registered: false, reason: "자기 자신은 상위가 될 수 없음" };
+  // 자유 세션(solo) 창 안에서 띄운 역할을 그 solo 아래로 적지 않는다(solo는 관계표의 상위 자리에도 오르지 않는다).
+  if (isSoloRole(entries ?? soloStartEntries(home), creator)) return { registered: false, reason: soloHierarchyRefusal(creator) };
   const found = hierarchyPathFor(home, entries);
   if (found.error) return { registered: false, reason: found.error };
   return addLine(found.hierarchyPath, role, creator, lockWaitMs);
@@ -161,6 +164,11 @@ export function registerRoleManually({ role, parent, home = ledgerHome(), entrie
   if (typeof parent !== "string" || !parent || /\s/.test(parent)) {
     return { registered: false, reason: "상위 이름이 올바르지 않음" };
   }
+  // 자유 세션(solo)은 역할 자리에도 상위 자리에도 올리지 않는다(start·wake의 자동 등록과 같은 규칙). 표는 고치지 않는다.
+  // 받은 원장이 있으면 그것을, 없으면 시작 기록만 좁게 한 번 읽는다.
+  const starts = entries ?? soloStartEntries(home);
+  const solo = [role, parent].find(name => isSoloRole(starts, name));
+  if (solo) return { registered: false, reason: soloHierarchyRefusal(solo) };
   const found = hierarchyPathFor(home, entries);
   if (found.error) return { registered: false, reason: found.error };
   return addLine(found.hierarchyPath, role, parent, lockWaitMs);
@@ -172,6 +180,8 @@ export function registerRoleManually({ role, parent, home = ledgerHome(), entrie
 // parent가 null이면(만든 쪽을 모름) 바꾸지 않는다. isAlive(role)는 하위 중 살아 있는 수를 세는 데만 쓴다.
 export function reparentStartedRole({ role, parent, home = ledgerHome(), entries = null, isAlive = () => false, lockWaitMs } = {}) {
   if (!role) return { changed: false, reason: "역할 없음" };
+  // 새 상위가 자유 세션(solo)이면 바꾸지 않는다(등록과 같은 규칙).
+  if (parent != null && isSoloRole(entries ?? soloStartEntries(home), parent)) return { changed: false, reason: soloHierarchyRefusal(parent) };
   const found = hierarchyPathFor(home, entries);
   if (found.error) return { changed: false, reason: found.error };
   const { hierarchyPath } = found;

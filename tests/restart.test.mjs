@@ -10,6 +10,7 @@ import {ownerGenerations, isPreviousOwner} from '../src/owner-generation.mjs';
 import {createMailGenerations} from '../src/mail-generation.mjs';
 import {collectRoles} from '../src/watch-roles.mjs';
 import {TABLE, settingsWith} from './helpers/runner-table.mjs';
+import {writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const CLAUDE = 'claude --model claude-haiku-5-5 --effort low --dangerously-skip-permissions';
@@ -746,4 +747,19 @@ test('start 기록 실패: 유효한 PID는 숫자·문자열, panePid·rottiePi
     assert.throws(() => f.run(), /방금 만든 kadan-w을 닫았다.*kadan wake w/s);
     assert.deepEqual(kinds(f), ['stop', 'record', 'create', 'stop']);
   }
+});
+
+test('자유 세션(solo)을 재시작하면 Stop 훅을 붙이지 않고, 프로필은 세션 환경값으로 넘긴다', t => {
+  const {path: file} = writeClaudeSettings(process.env.KADAN_HOME);
+  t.after(() => fs.rmSync(file, {force: true}));
+  const created = f => f.log.find(([kind]) => kind === 'create')[1];
+  const worker = fixture({files: claudeFiles});
+  worker.run();
+  assert.match(created(worker).cmd, /^claude --settings /, '대조: 작업자는 붙는다');
+  assert.equal(created(worker).roleProfile, 'worker');
+  const solo = fixture({files: claudeFiles, profile: 'solo'});
+  solo.run();
+  assert.equal(created(solo).cmd, `${CLAUDE} --resume ${ID}`);
+  assert.equal(created(solo).roleProfile, 'solo');
+  assert.equal(solo.entries.at(-1).roleProfile, 'solo');
 });

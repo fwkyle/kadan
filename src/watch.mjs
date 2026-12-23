@@ -317,12 +317,15 @@ export function assessQueuedInput(
   currentObservations,
   elapsedMs,
   intervalMs,
-  queuedAfterMs
+  queuedAfterMs,
+  // excluded(role): 큐 대기 경보에서 빼는 역할. 자유 세션(solo)은 사람이 직접 쓰는 창이라 뺀다(감시기가 접어 둔 프로필 표로 판정한다).
+  excluded = () => false
 ) {
   const states = new Map();
   const alerts = [];
   const slept = elapsedMs > intervalMs * 3;
   for (const [session, current] of currentObservations) {
+    if (excluded(current?.role)) continue;
     const line =
       current?.alive === true && current.screen != null
         ? queuedInputLine(current.screen)

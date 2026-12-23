@@ -455,3 +455,13 @@ test('실제 CLI(표 2): --existing이 반복되거나 값이 붙으면 사용�
     for (const role of [from, to]) call(['stop', role]);
   }
 });
+
+test('자유 세션(solo)은 --existing 후임으로 받지 않는다: 시작 전 거절, 선임·후임·관계표 그대로', () => {
+  const f = fixture({ toProfile: 'solo' });
+  const before = fs.readFileSync(f.hierarchy, 'utf8'), rows = f.rows.length;
+  assert.throws(() => f.begin(), /--existing 후임이 자유 세션\(solo\)이다: p-슈퍼감독-2/u);
+  assert.equal(fs.readFileSync(f.hierarchy, 'utf8'), before);
+  assert.equal(f.rows.length, rows, '원장에 아무것도 더하지 않는다');
+  assert.deepEqual([f.stops, f.sends, f.starts], [[], [], []]);
+  assert.deepEqual([...f.live], f.liveBefore);
+});

@@ -15,6 +15,7 @@ import {collectRoles} from '../src/watch-roles.mjs';
 import {settingsWith, TABLE} from './helpers/runner-table.mjs';
 import {inspectDispatchRunnerGuard} from '../src/dispatch-runner-guard.mjs';
 import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
+import {writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 
 // 가짜 바닥으로 reopen 본체의 순서와 거절을 시험한다. 실제 tmux·CLI 왕복은 stop-reopen-tmux.test.mjs.
 const ID = '0197aaaa-1111-4222-8333-444455556666', OTHER = '0197bbbb-1111-4222-8333-444455556666';
@@ -50,7 +51,7 @@ test('reopen은 마지막 stop의 번호로 같은 대화·작업 폴더·실행
   const f = fixture();
   const result = f.run();
   assert.deepEqual(f.log.map(([kind]) => kind), ['create', 'window', 'record', 'register']);
-  assert.deepEqual(f.log[0][1], {session: 'kadan-w', role: 'w', cwd: f.cwd, cmd: `${CLAUDE} --resume ${ID}`});
+  assert.deepEqual(f.log[0][1], {session: 'kadan-w', role: 'w', cwd: f.cwd, cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'worker'});
   const started = f.entries.at(-1);
   assert.equal(started.kind, 'start');
   assert.equal(started.cmd, `${CLAUDE} --resume ${ID}`);
@@ -456,4 +457,18 @@ test('B2 reopen: --as 세션의 모델이 막혔으면 세션을 만들기 전�
   const plain = fixture({startExtra: {compareMode: undefined, pickId: undefined}});
   plain.run({settings});
   assert.equal(plain.created(), true);
+});
+
+test('자유 세션(solo)을 다시 열면 Stop 훅을 붙이지 않고, 프로필은 세션 환경값으로 넘긴다', t => {
+  const {path: file} = writeClaudeSettings(process.env.KADAN_HOME);
+  t.after(() => fs.rmSync(file, {force: true}));
+  const worker = fixture();
+  worker.run();
+  assert.match(worker.log[0][1].cmd, /^claude --settings /, '대조: 작업자는 붙는다');
+  assert.equal(worker.log[0][1].roleProfile, 'worker');
+  const solo = fixture({role: 'memo-free', profile: 'solo'});
+  solo.run();
+  assert.deepEqual(solo.log[0][1], {session: 'kadan-memo-free', role: 'memo-free', cwd: solo.cwd, cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'solo'});
+  assert.equal(solo.entries.at(-1).roleProfile, 'solo');
+  assert.equal(solo.entries.at(-1).cmd, `${CLAUDE} --resume ${ID}`);
 });

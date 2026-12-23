@@ -63,17 +63,18 @@ function accountPairGate(outcome, account, clearedAt) {
 // 판정 대상에서 빼는 역할(슈퍼감독·비서)인지 답하는 함수를 만든다. 슈퍼감독 프로필 표(start 기록의 roleProfile)는 원장 배열을 한 번 훑어 만들고,
 // 원장 길이가 그대로인 동안 다시 만들지 않는다(원장은 뒤에만 붙는다) — 선택 창이 여러 순회 남아 있어도 순회마다 원장을 훑지 않는다.
 // entries는 순회가 이미 읽은 원장 배열(거르지 않은 것)이다.
+// 자유 세션(solo)도 뺀다: 사람이 직접 쓰는 창이라 일반 선택 창 경보를 만들지 않는다. 계정 창 자동 선택과 자동 선택 실패의
+// 사용자 묶음 알림은 빼지 않은 역할과 똑같이 남는다(tick의 userOnly 갈래).
 export function dialogExclusion() {
   let cache = null;
+  const excluded = (role, parents, profiles) =>
+    ["secretary", "solo"].includes(profiles.get(role)) || isSuperRole(role, parents, profiles);
   return (role, entries, parents) => {
     if (role === SECRETARY) return true;
     // 감시 수집 손잡이면 접어 둔 프로필 표를 바로 읽는다(길이로 캐시하지 않는다: 손잡이는 길이가 없다).
-    if (watchLedgerHandle(entries)) {
-      const profiles = superProfiles(entries);
-      return profiles.get(role) === "secretary" || isSuperRole(role, parents, profiles);
-    }
+    if (watchLedgerHandle(entries)) return excluded(role, parents, superProfiles(entries));
     if (!cache || cache.length !== entries.length) cache = { length: entries.length, profiles: superProfiles(entries) };
-    return cache.profiles.get(role) === "secretary" || isSuperRole(role, parents, cache.profiles);
+    return excluded(role, parents, cache.profiles);
   };
 }
 

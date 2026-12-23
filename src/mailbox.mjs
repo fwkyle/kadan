@@ -11,6 +11,7 @@ import {composeRoleInstructions,readRoleInstructionsConfig} from './role-instruc
 import {composeMailInstructions} from './mail-instructions.mjs';
 import {mailRuleField} from './mail-rule.mjs';
 import {mailHeaderLine} from './mail-header.mjs';
+import {assertNotSoloLinkedMail,soloStartEntries} from './solo-guard.mjs';
 
 export const SECRETARY='비서';
 const idPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -86,6 +87,12 @@ export class Mailbox {
    const entries=source?source.entries:readMailboxEntries(this.home);mailboxLetters(entries,this.role);
    const context=resolveWorkMail(this.home,{workKey,executionKey,replyTo,by,role:this.role,expectReply,replyFinal},
     source??{entries});
+   // 자유 세션(solo)은 업무·실행에 연결한 우편을 받지도 보내지도 않는다(사용자·비서 저장 전용 길 포함, solo-guard.mjs).
+   // 연결이 없으면 아무것도 읽지 않는다. 넘겨받은 원장에 시작 기록이 있으면 그대로 쓰고, 우편함 조회(시작 기록 없음)면 시작 기록만 좁게 읽는다.
+   if(context.workKey||context.executionKey){
+    const starts=entries.some(e=>e?.kind==='start')?entries:soloStartEntries(this.home);
+    assertNotSoloLinkedMail(starts,context.currentRecipient||this.role,{work:context.workKey,execution:context.executionKey,by});
+   }
    readRoleInstructionsConfig(this.home);
    // 답장이면 원본 우편을 가리키는 두 주소(우편 ID·본문 지문)를 함께 넘긴다. 그 뒤 읽음·취소·닫힘·최종 답장이 붙었는지 본다.
    const parents=replyTo?entries.filter(e=>e?.kind==='send'&&(e.mailId===replyTo||e.digest===replyTo)):[];

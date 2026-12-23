@@ -13,6 +13,7 @@ import { appendLedger, ledgerHome, readLedger, resolveLedgerBy } from "../ledger
 import { currentSocket } from "../floor-tmux.mjs";
 import { readSettings, runnerChoices } from "../runner-settings.mjs";
 import { registerRoleManually, registerStartedRole } from "../hierarchy-register.mjs";
+import { SOLO_PROFILE, SOLO_UNREGISTERED } from "../solo-guard.mjs";
 import { reopenRole } from "../reopen.mjs";
 import { unholdWorksAfterWake } from "../sleep-hold.mjs";
 import { taskIdentity } from "../task-identity.mjs";
@@ -63,7 +64,9 @@ export function reopenDeps(home, { env = process.env, hidden = false, windowDeps
     // 관계표: 이미 있으면 그대로 두고, 정리(prune)로 빠졌으면 start와 같은 규칙으로 다시 넣는다(슈퍼감독은 @user 직속).
     // 잠재울 때 보류로 돌린 업무만 다시 연다(sleep-hold.mjs). 던지지 않는다.
     unhold: input => unholdWorksAfterWake({ home, ...input }),
-    register: ({ role, cmd, roleProfile }) => roleProfile === "super"
+    // 자유 세션(solo)은 깨워도 관계표에 올리지 않는다.
+    register: ({ role, cmd, roleProfile }) => roleProfile === SOLO_PROFILE ? { registered: false, reason: SOLO_UNREGISTERED }
+      : roleProfile === "super"
       ? registerRoleManually({ role, parent: "@user", home })
       : registerStartedRole({ role, cmd, creator: resolveLedgerBy({ env }), home }),
   };

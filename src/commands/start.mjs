@@ -7,7 +7,9 @@ import { launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, P
 import { settingsCells, slotHome } from "../runner-slots.mjs";
 import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, asRestoreRefusalLine, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec, settingsFallbackHint } from "../start-as.mjs";
 import { WorkStore } from "../work-store.mjs";
-import { registerRoleManually, registerStartedRole, reparentStartedRole, isKadanToolCommand } from "../hierarchy-register.mjs";
+import { registerRoleManually, registerStartedRole, reparentStartedRole, isKadanToolCommand, readActiveHierarchyStrict } from "../hierarchy-register.mjs";
+import { CardStore } from "../card-store.mjs";
+import { SOLO_PROFILE, SOLO_UNREGISTERED, soloNameRefusal, soloNameReuseRefusal, soloParentMessage, soloCmdMessage } from "../solo-guard.mjs";
 import { inspectStartCmdPolicy } from "../ai-identity.mjs";
 import { describeCommand } from "../command-summary.mjs";
 import { floor } from "../floor.mjs";
@@ -89,7 +91,7 @@ export function lateAutopilotFor({ role, roleProfile, via = "start", home = ledg
 
 export function cmdStart(argv, flags) {
   const role = argv[0];
-  if (!role) die("사용법: kadan start <역할> [--hidden] [--cmd <명령> [--reason 이유] | --fallback N --reason 이유 | --as 실행기:모델[:강도] [--reason 이유]] [--profile secretary|super|conductor|worker|reviewer] [--preset 프리셋 | --work 업무키] [--difficulty normal|hard (hard도 --fallback N 가능: 어려운 일 작업자 자리의 대체 후보)] [--for 작업자역할] [--no-prompt]");
+  if (!role) die("사용법: kadan start <역할> [--hidden] [--cmd <명령> [--reason 이유] | --fallback N --reason 이유 | --as 실행기:모델[:강도] [--reason 이유]] [--profile secretary|super|conductor|worker|reviewer|solo (solo는 자유 세션: --cmd 필수, 관계표·지침·발령 없음)] [--preset 프리셋 | --work 업무키] [--difficulty normal|hard (hard도 --fallback N 가능: 어려운 일 작업자 자리의 대체 후보)] [--for 작업자역할] [--no-prompt]");
   const insideHome = workdirInsideHome(process.cwd(), ledgerHome());
   if (insideHome) die(workdirInsideHomeMessage(insideHome), 2);
   const windowChoice = floor.name === "tmux" ? requireWindowChoice() : null;
@@ -117,6 +119,20 @@ export function cmdStart(argv, flags) {
   catch (error) { die(error.message, 2); }
   const reusing = floor.alive(session);
   const roleProfile = startRoleProfile({home:ledgerHome(),role,profile:flags.profile,previous:reusing?lastStartFor(session):null,reusing});
+  // 자유 세션(solo)의 경계는 세션을 만들기 전에 모두 거절로 끝낸다(종료 2). 관계표는 읽기만 하고 고치지 않는다(solo-guard.mjs).
+  if (roleProfile === SOLO_PROFILE && flags.parent !== undefined) die(soloParentMessage, 2);
+  if (roleProfile === SOLO_PROFILE && !reusing && !(typeof flags.cmd === "string" && flags.cmd.trim())) die(soloCmdMessage, 2);
+  if (!reusing) {
+    let refused = soloNameReuseRefusal({ role, entries: startEntries, profile: roleProfile });
+    if (!refused && roleProfile === SOLO_PROFILE) {
+      // 이름 검사 6번(일이 이미 배정된 이름)만 카드 요약·업무 목록을 한 번씩 읽는다. solo를 새로 띄울 때만이다.
+      try {
+        refused = soloNameRefusal({ role, entries: startEntries, hierarchy: readActiveHierarchyStrict(startEntries),
+          cards: new CardStore(ledgerHome()).listSummaries(), works: new WorkStore(ledgerHome()).listLatest() });
+      } catch (error) { die(`자유 세션(solo) 이름을 확인하지 못했다(${error.message}) — 관계표·카드·업무를 읽을 수 있을 때 다시 시작하라`, 2); }
+    }
+    if (refused) die(refused, 2);
+  }
   const hiddenPolicy = inspectHiddenStartPolicy({ floorName: floor.name, hidden: Boolean(flags.hidden), roleProfile, reusing });
   if (!hiddenPolicy.ok) die(hiddenPolicy.message, 2);
   // --as 실행기:모델[:강도]: 설정값 대신 등록된 모델 하나를 골라 띄운다(start-as.mjs, 2026-12-03 [kyle]). 거절은 모두 세션을 만들기 전이다(종료 2).
@@ -250,7 +266,7 @@ export function cmdStart(argv, flags) {
     }
   }
   // 사람이 직접 준 --cmd(adopt·handover 포함)도 대화형 codex면 인라인 화면 플래그를 붙인다. 설정값과의 비교도 같은 꼴로 한다.
-  if (typeof flags.cmd === "string" && flags.cmd.trim()) flags.cmd = withStopHook(withInlineScreen(flags.cmd.trim()), ledgerHome(), message => console.error(message));
+  if (typeof flags.cmd === "string" && flags.cmd.trim()) flags.cmd = withStopHook(withInlineScreen(flags.cmd.trim()), ledgerHome(), message => console.error(message), { roleProfile });
   if (launch && typeof flags.cmd === "string" && flags.cmd.trim() && flags.cmd.trim() !== launch.cmd) {
     if (typeof flags.reason !== "string" || !flags.reason.trim())
       die(`실행 모델 설정과 다른 명령이다 — --reason <이유>를 함께 줘라. 설정값: ${describeCommand(launch.cmd)}`, 2);
@@ -376,7 +392,8 @@ export function cmdStart(argv, flags) {
         ? `이전 세대 ${kept ?? "?"}건 이어감(${resumed ? "같은 대화 resume" : "--inherit-mail, 바로 앞 세대만"}).`
         : `이전 세대 미확인 ${previousUnread ?? "?"}건은 넘겨받지 않았다(원장에는 그대로 있고 inbox --previous-generations로 본다). 바로 앞 세대를 이어받으려면 --inherit-mail.`}`);
     } else {
-      const warning = roleNameWarning({ role, profile: roleProfile, cwd: process.cwd() });
+      // 이름 규칙 안내의 예시(…-감독·…-작업자)는 자유 세션(solo)이 쓸 수 없는 이름이라 solo에는 내지 않는다.
+      const warning = roleProfile === SOLO_PROFILE ? null : roleNameWarning({ role, profile: roleProfile, cwd: process.cwd() });
       if (warning) { nameCheck = { nameWarning: warning }; console.error(warning); }
     }
   }
@@ -396,6 +413,7 @@ export function cmdStart(argv, flags) {
         role,
         cwd: process.cwd(),
         cmd: startedCmd,
+        ...(roleProfile ? { roleProfile } : {}),
       });
     } catch (error) {
       die(error.message);
@@ -478,7 +496,9 @@ export function cmdStart(argv, flags) {
   // --profile super는 --parent가 없으면 만든 쪽이 아니라 @user가 상위다(슈퍼감독은 사용자 직속 동료, 2026-10-14).
   const explicitParent = typeof flags.parent === "string" ? flags.parent : roleProfile === "super" ? "@user" : null;
   const creator = resolveLedgerBy({ env: process.env });
-  const registration = explicitParent !== null ? registerRoleManually({ role, parent: explicitParent, home: ledgerHome() }) : registerStartedRole({
+  // 자유 세션(solo)은 관계표에 올리지 않는다(역할 세션 안에서 띄워도, 살아 있는 solo에 다시 붙어도).
+  const registration = roleProfile === SOLO_PROFILE ? { registered: false, reason: SOLO_UNREGISTERED }
+    : explicitParent !== null ? registerRoleManually({ role, parent: explicitParent, home: ledgerHome() }) : registerStartedRole({
     role,
     cmd: startedCmd,
     creator,
