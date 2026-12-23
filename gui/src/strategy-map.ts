@@ -3,9 +3,10 @@
 // 이 결과를 그대로 그린다 — 데이터 해석을 화면마다 다시 만들지 않기 위해서다.
 // 2D 등각·3D 배치와 2D 모션 계산은 2026-11-23 [kyle] 결정으로 뺐다(나무 보기만 남김).
 import type { Row } from "./types";
-import { liveLabel, type LiveSession, type OpenAlerts } from "./status-band.ts";
+import { isSolo, liveLabel, SOLO_LABEL, type LiveSession, type OpenAlerts } from "./status-band.ts";
 
-export type UnitKind = "super" | "director" | "worker";
+// solo = 자유 세션(kadan solo). 조직 밖이라 자리는 작업자·검수자와 같은 잎 칸이고 종류 글자만 다르다(2026-12-23 [kyle] K5 A).
+export type UnitKind = "super" | "director" | "worker" | "solo";
 // 우선순위 순서: 세션 사라짐 > 꺼짐 > 막힘 > 작업중 > 오래된 미확정 > 대기(세션만 있음). 결과 대기는 #102부터 작업중에 합쳐 센다.
 // 세션 상태를 모르면 unknown, 세션도 일도 없으면 off. 오래된 미확정(stale)는 현황판처럼 막힘과 따로 둔다 — 2026-10-05 실데이터에서
 // 막힘 16건이 전부 오래된 미확정이었고, 막힘으로 세면 세션이 닫힌 옛 작업자 11명이 빨강으로 떠 과장됐다.
@@ -24,7 +25,7 @@ export type Unit = {
   // 창이 닫혔거나 세션 상태를 모를 때 마지막 start 줄의 실행 도구·모델(status.lastRuns). 없으면 null.
   lastRun: LastRun | null;
 };
-export type LastRun = { harness: string | null; model: string | null };
+export type LastRun = { harness: string | null; model: string | null; profile?: string | null };
 export type Base = { id: string; label: string; super: string | null; units: Unit[] };
 export type MapModel = {
   bases: Base[];
@@ -54,7 +55,11 @@ export const STATE_LABEL: Record<UnitState, string> = {
 };
 // 색 안내(범례)에 늘 보이는 상태와 그 순서. 잠재움은 잠든 역할이 없어도 보인다.
 export const LEGEND_STATES = ["running", "stuck", "stale", "dead", "stopped", "sleeping", "idle", "off"] as const;
-export const KIND_LABEL: Record<UnitKind, string> = { super: "슈퍼감독", director: "감독", worker: "작업자·검수자" };
+export const KIND_LABEL: Record<UnitKind, string> = {
+  super: "슈퍼감독", director: "감독", worker: "작업자·검수자", solo: SOLO_LABEL,
+};
+// 하위 없이 칸 하나로 그리는 종류. 종류가 늘어도 자리·숨김 규칙이 갈리지 않게 여기 한 곳에서 정한다.
+export const isLeafKind = (kind: UnitKind) => kind === "worker" || kind === "solo";
 // 카단 자체 세션(감시기·대시보드)은 역할 유닛이 아니다.
 const SYSTEM_ROLES = new Set(["watch", "대시보드"]);
 const OUTSIDE = "관계표 밖";
@@ -118,7 +123,9 @@ export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, sle
 
   const unitOf = (role: string): Unit => {
     const parent = parents.get(role);
-    const kind: UnitKind = parent === USER ? "super" : children.has(role) ? "director" : "worker";
+    // 살아 있는 세션이 있으면 그 프로필만 본다. 없으면(잠듦·사라짐) 마지막 start의 프로필이다. 둘 다 모르면 예전처럼 작업자·검수자다.
+    const solo = isSolo(liveByRole.get(role) ?? lastRuns?.[role]);
+    const kind: UnitKind = parent === USER ? "super" : children.has(role) ? "director" : solo ? "solo" : "worker";
     const own = rowsByRole.get(role) ?? [];
     const crates = emptyCrates();
     for (const row of own) if (row.bucket && row.bucket in crates) crates[row.bucket as keyof Crates]++;
@@ -143,7 +150,8 @@ export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, sle
       rows: own.filter((r) => r.bucket === "running" || r.bucket === "stuck" || r.bucket === "stale"),
     };
   };
-  const order: Record<UnitKind, number> = { super: 0, director: 1, worker: 2 };
+  // solo는 worker와 같은 순위다 — 종류 글자만 바뀌고 자리는 그대로여야 한다.
+  const order: Record<UnitKind, number> = { super: 0, director: 1, worker: 2, solo: 2 };
   const byBase = new Map<string, Unit[]>();
   for (const role of shown) {
     const base = topOf(role) ?? OUTSIDE;
@@ -213,5 +221,5 @@ export function systemSessions(live: LiveSession[] | null) {
 }
 
 export function visibleUnits(units: Unit[], showResting: boolean) {
-  return showResting ? units : units.filter((u) => u.kind !== "worker" || u.state !== "off");
+  return showResting ? units : units.filter((u) => !isLeafKind(u.kind) || u.state !== "off");
 }

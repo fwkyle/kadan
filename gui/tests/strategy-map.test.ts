@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { askTarget, buildMap, lifeLabel, recipientGone, restartGeneration, runLabel, STATE_LABEL, systemSessions, visibleUnits } from "../src/strategy-map.ts";
+import { askTarget, buildMap, KIND_LABEL, lifeLabel, recipientGone, restartGeneration, runLabel, STATE_LABEL, systemSessions, visibleUnits } from "../src/strategy-map.ts";
 import type { Row } from "../src/types.ts";
 
 const row = (key: string, owner: string, bucket: string) => ({ key, owner, bucket, title: key }) as unknown as Row;
@@ -201,4 +201,53 @@ test("질문 칸: 받는 사람은 서버가 준 값(askTo)이고, 그 세션이
   assert.equal(askTarget(null, "살아있음"), null);
   assert.equal(askTarget(askTo, "없는-이름"), null);
   assert.equal(recipientGone(null, goneInput.live), false);
+});
+
+// 자유 세션(solo) 표시(2026-12-23 [kyle] K5 A): 자리·순서·상태는 그대로, 종류 글자만 바뀐다.
+const at = (role: string, profile?: string | null) =>
+  ({ role, harness: "claude", model: "m", effort: null, pidState: "match", ...(profile === undefined ? {} : { profile }) });
+const placed = (map: ReturnType<typeof buildMap>) =>
+  map.bases.map((b) => [b.id, b.units.map((u) => [u.role, u.parent, u.state])]);
+
+test("자유 세션: 살아 있는 solo는 '관계표 밖' 같은 자리에 '자유 세션'으로 선다. 프로필이 없거나 다르면 작업자·검수자", () => {
+  const input = (profile?: string | null) => ({
+    hierarchy, rows: [], alerts: null, live: [...live, at("가-일반"), at("나-메모", profile), at("다-일반", null), at("라-일반", "worker")],
+  });
+  const map = buildMap(input("solo")), outside = map.bases.at(-1)!;
+  assert.equal(outside.id, "관계표 밖");
+  assert.deepEqual(outside.units.map((u) => [u.role, KIND_LABEL[u.kind]]), [
+    ["가-일반", "작업자·검수자"], ["나-메모", "자유 세션"], ["다-일반", "작업자·검수자"], ["떠돌이", "작업자·검수자"], ["라-일반", "작업자·검수자"],
+  ]);
+  assert.equal(outside.units[1].parent, null, "직속 상위는 '관계표에 없음'");
+  // 옛 서버(칸 없음)·null과 자리·순서·상태가 완전히 같다.
+  for (const old of [undefined, null]) {
+    assert.deepEqual(placed(map), placed(buildMap(input(old))));
+    assert.equal(buildMap(input(old)).bases.at(-1)!.units[1].kind, "worker");
+  }
+});
+
+test("자유 세션: 잠든 solo는 lastRuns의 프로필로 알아본다. 실행 도구 기록이 없어도, 살아나면 세션 쪽 프로필만 본다", () => {
+  const input = { hierarchy, rows: [], alerts: null, live, sleeping: ["잠든-메모", "잠든-빈기록", "잠든-일반"], lastRuns: {
+    "잠든-메모": { harness: "claude", model: "opus", profile: "solo" }, "잠든-빈기록": { harness: null, model: null, profile: "solo" },
+    "잠든-일반": { harness: "claude", model: "opus" },
+  } };
+  const unit = (map: ReturnType<typeof buildMap>, role: string) => map.bases.flatMap((b) => b.units).find((u) => u.role === role)!;
+  const map = buildMap(input);
+  for (const [role, kind] of [["잠든-메모", "solo"], ["잠든-빈기록", "solo"], ["잠든-일반", "worker"]])
+    assert.deepEqual([unit(map, role).kind, unit(map, role).state], [kind, "sleeping"], role);
+  assert.equal(runLabel(unit(map, "잠든-메모")), "마지막 실행: claude · opus");
+  assert.equal(runLabel(unit(map, "잠든-빈기록")), "잠재움");
+  const awake = buildMap({ ...input, live: [...live, at("잠든-메모", null)] });
+  assert.equal(unit(awake, "잠든-메모").kind, "worker", "다른 방식으로 다시 띄운 세션에 옛 프로필을 붙이지 않는다");
+});
+
+test("자유 세션: 슈퍼감독·감독 판정이 먼저이고, 쉬는 solo는 쉬는 작업자처럼 숨는다", () => {
+  const map = buildMap({ hierarchy, rows: [row("r/9", "쉬는-메모", "planned")], alerts: null,
+    live: [at("m-슈퍼감독", "solo"), at("m-감독", "solo"), at("m-작업자", "worker")],
+    lastRuns: { "쉬는-메모": { harness: null, model: null, profile: "solo" } } });
+  assert.deepEqual(map.bases[0].units.map((u) => u.kind), ["super", "director", "worker"]);
+  const outside = map.bases.at(-1)!.units;
+  assert.deepEqual(outside.map((u) => [u.role, u.kind, u.state]), [["쉬는-메모", "solo", "off"]]);
+  assert.deepEqual(visibleUnits(outside, false), []);
+  assert.equal(visibleUnits(outside, true).length, 1);
 });

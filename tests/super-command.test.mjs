@@ -428,3 +428,76 @@ test('실제 CLI 수정3: 원장 기록이 전혀 없는 같은 이름 세션 + 
   assert.equal(readLedger(f.home).filter(e => e.kind === 'start').length, total, '새 start 없음');
   f.cli(repo, ['stop', alias]);
 });
+
+// ---- 정규화로 바뀐 이름이 꺼진(잠든) 다른 역할과 겹칠 때(2026-12-23 검수) ----
+// 새로 띄우면 그 세션의 마지막 시작이 바뀌어 잠든 대화를 wake로 깨울 수 없다.
+const TAKEN = 'kadan-qa-app-슈퍼감독';
+const ended = (cwd, extra = {}, stop = {sleep: true, conversation: 'c-1'}) =>
+  [start(TAKEN, cwd, extra), {kind: 'stop', session: TAKEN, role: 'qa-app-슈퍼감독', ...stop}];
+
+test('정규화로 바뀐 이름: 꺼진 같은 이름이 다른 폴더·다른 프로필·폴더 모름이면 새로 띄우지 않고 conflict다', () => {
+  for (const stop of [{sleep: true, conversation: 'c-1'}, {}]) {
+    for (const [reason, entries] of [
+      ['other-root', ended('/w/qa-app', {}, stop)],
+      ['other-profile', ended('/w/qa.app', {roleProfile: 'worker'}, stop)],
+      ['no-cwd', ended(undefined, {}, stop)],
+    ]) {
+      const r = plan('/w/qa.app', entries, []);
+      assert.deepEqual([r.action, r.reason, r.session, r.ended], ['conflict', reason, TAKEN, true], reason);
+    }
+  }
+  // stop 없이 사라진 세션(재부팅 등)도 같다.
+  assert.equal(plan('/w/qa.app', [start(TAKEN, '/w/qa-app')], []).action, 'conflict');
+});
+
+test('정규화로 바뀐 이름: 이 폴더의 꺼진 슈퍼감독·기록 없음은 새로 시작하고, 다른 이름으로 살아 있으면 그 창에 붙는다', () => {
+  assert.equal(plan('/w/qa.app', ended('/w/qa.app'), []).action, 'start');
+  assert.equal(plan('/w/qa.app', [], []).action, 'start');
+  const alias = start('kadan-내-슈퍼', '/w/qa.app');
+  const r = plan('/w/qa.app', [...ended('/w/qa-app'), alias], [alias.session]);
+  assert.deepEqual([r.action, r.target?.session], ['attach', alias.session]);
+});
+
+test('이름이 바뀌지 않은 폴더는 지금 규칙 그대로다(꺼진 같은 이름은 start 규칙에 맡긴다)', () => {
+  assert.equal(plan('/w/qa-app', ended('/elsewhere/qa-app'), []).action, 'start');
+});
+
+test('반대 방향: 정규화된 이름으로 뜬 qa.app이 꺼져 있으면 qa-app에서도 새로 띄우지 않고 conflict다', () => {
+  for (const stop of [{sleep: true, conversation: 'c-1'}, {}]) {
+    for (const [reason, entries] of [
+      ['other-root', ended('/w/qa.app', {}, stop)],
+      ['other-root', ended('/w/qa app', {}, stop)],
+      ['other-profile', ended('/w/qa.app', {roleProfile: 'worker'}, stop)],
+    ]) {
+      const r = plan('/w/qa-app', entries, []);
+      assert.deepEqual([r.action, r.reason, r.session, r.ended, r.otherCwd], ['conflict', reason, TAKEN, true, entries[0].cwd], reason);
+    }
+  }
+  // 그 폴더가 지금 없어도(지웠거나 연결이 끊긴 디스크) 기록된 폴더 이름으로 알아본다.
+  const gone = planSuper({cwd: '/w/qa-app', home: HOME, entries: ended('/gone/qa.app'), alive: () => false,
+    rootOf: dir => (dir?.startsWith('/gone') ? null : dir)});
+  assert.deepEqual([gone.action, gone.reason, gone.ended], ['conflict', 'no-cwd', true]);
+});
+
+test('반대 방향 검사는 정규화로 이름이 같아진 폴더에만 건다: 같은 폴더·같은 이름의 두 폴더·지워진 하위 폴더·따로 지은 이름은 start다', () => {
+  const name = 'kadan-sample-repo-슈퍼감독';
+  const slept = cwd => [start(name, cwd), {kind: 'stop', session: name, sleep: true}];
+  const go = (cwd, entries, rootOf = dir => dir) => planSuper({cwd, home: HOME, entries, alive: () => false, rootOf}).action;
+  assert.equal(go('/a/sample-repo', slept('/a/sample-repo')), 'start');
+  assert.equal(go('/b/sample-repo', slept('/a/sample-repo')), 'start');
+  assert.equal(go('/a/sample-repo', slept('/a/sample-repo/pkg'), dir => (dir.endsWith('/pkg') ? null : dir)), 'start');
+  assert.equal(go('/a/sample-repo', slept('/a/other')), 'start');
+  assert.equal(go('/a/sample-repo', slept(undefined)), 'start');
+  assert.equal(go('/w/qa.app', ended('/w/qa.app')), 'start');
+});
+
+test('배선: 꺼진 이름과 겹치면 start를 부르지 않고 꺼져 있다는 사실과 깨우는 명령을 알린다', () => {
+  const lines = [], saved = console.error;
+  console.error = line => lines.push(line);
+  try { assert.deepEqual(run(ended('/w/qa-app'), [], '/w/qa.app'), {calls: [], exit: 1}); }
+  finally { console.error = saved; }
+  assert.match(lines.join('\n'), /꺼져 있는/);
+  assert.match(lines.join('\n'), /시작 폴더 \/w\/qa-app/);
+  assert.match(lines.join('\n'), /kadan wake qa-app-슈퍼감독/);
+  assert.doesNotMatch(lines.join('\n'), /이미 살아 있지만/);
+});
