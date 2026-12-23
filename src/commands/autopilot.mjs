@@ -163,9 +163,10 @@ function repoCommand(args, flags, {home, by, deps}) {
   // 역할 세션(사람 아님)이 --quote로 kyle 원문을 가져오면 사건에 원문을 남긴다. 사람 쓰기는 그대로다.
   const quote = !isUserActor(by) && typeof flags.quote === 'string' ? flags.quote.trim() : '';
   if (quote.length > MAX_TEXT) throw new Error(`kyle 원문이 ${MAX_TEXT}자를 넘습니다(${quote.length}자): 줄여서 다시 쓰세요`);
-  // 등록 검사는 브랜치 보호를 대신하는 승인이라, 역할 세션은 Autopilot이 꺼져 있어도 kyle 원문이 있어야 등록한다(켜짐일 때의 거절은 autopilot-guard).
-  if (requiredChecks && !isUserActor(by) && !quote) {
-    reject(`역할 세션이 --${CHECKS_FLAG}를 등록하려면 kyle이 말한 그대로 --quote "<kyle 원문>"이 필요합니다.`);
+  // 등록 검사는 브랜치 보호를 대신하는 승인이고 지우면 완화 저장소가 검사 없이 통과할 수 있어,
+  // 역할 세션은 Autopilot이 꺼져 있어도 등록과 지우기 모두 kyle 원문이 있어야 한다(켜짐일 때의 거절은 autopilot-guard).
+  if ((requiredChecks || clear === 'requiredChecks') && !isUserActor(by) && !quote) {
+    reject(`역할 세션이 등록 검사(--${CHECKS_FLAG}, --clear requiredChecks)를 바꾸려면 kyle이 말한 그대로 --quote "<kyle 원문>"이 필요합니다.`);
   }
   // 관문 기준도 같다: strict를 풀면 검사 없는 PR이 통과할 수 있어, 바꾸기와 지우기 모두 kyle 원문이 있어야 한다.
   if ((mergeGate !== undefined || clear === 'mergeGate') && !isUserActor(by) && !quote) {

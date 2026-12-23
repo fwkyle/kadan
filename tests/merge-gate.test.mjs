@@ -666,6 +666,23 @@ test('완화 2. 정책 파일 손상·잘못된 mergeGate 값·저장소를 못 
   assert.deepEqual([zero().mergeGate, zero().reasons], ['strict', [NO_CHECKS, CORRUPT]]);
 });
 
+test('완화 2-1. 정책 파일이 깨진 심볼릭 링크면 검사 0건 PR을 엄격으로 거절하고, 정상 링크면 가리키는 정책대로다', () => {
+  const f = good(fixture({policy: null}));
+  const file = path.join(f.home, 'autopilot-repo-policy.json');
+  const target = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-mg-policy-')), 'policy.json');
+  const zero = () => { const r = gateRuns(f, [page([])]); return [r.verdict, r.mergeGate, r.reasons]; };
+  assert.deepEqual(zero(), ['pass', 'relaxed', []]); // 파일이 아예 없음
+  fs.symlinkSync(target, file);
+  const [verdict, gate, reasons] = zero();
+  assert.deepEqual([verdict, gate, reasons[0], reasons.length], ['reject', 'strict', NO_CHECKS, 2]);
+  assert.match(reasons[1], /setup-needed/);
+  assert.ok(!reasons[1].includes(f.home), reasons[1]);
+  fs.writeFileSync(target, JSON.stringify({version: 2, repos: {[GH]: {mergeGate: 'strict'}}}));
+  assert.deepEqual(zero(), ['reject', 'strict', [NO_CHECKS]]);
+  fs.writeFileSync(target, JSON.stringify({version: 2, repos: {}}));
+  assert.deepEqual(zero(), ['pass', 'relaxed', []]);
+});
+
 test('완화 3. 검사가 0건이어도 나머지 안전 조건은 모두 그대로 거절한다', () => {
   const f = good(fixture({policy: {nightMerge: '허용'}}));
   const none = {requiredChecks: [], checkRuns: [page([])]};

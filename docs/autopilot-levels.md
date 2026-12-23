@@ -59,7 +59,7 @@ kyle이 자리를 비울 때 켜는 Autopilot을 "켜고 끄는 스위치"로 �
 
 (a) **검사.** 가장 확실한 것은 기준 브랜치에 필수 검사(required status check)가 걸린 브랜치 보호다. 슈퍼감독이 관문에 넘기는 `requiredChecks`는 `gh pr checks N --required --json name,state,bucket`의 출력이다(입력 전체는 [`kadan merge-gate`](commands.md)). 하나라도 `bucket`이 `pass`가 아니면 거절한다. 이 목록이 비면 아래 등록 검사로 대신 판정하고, 등록 검사도 없으면 저장소의 관문 기준을 따른다. CI가 있어도 필수 검사로 지정되지 않았으면 이 목록에 들어오지 않는다.
 
-브랜치 보호를 켤 수 없는 저장소(무료 요금제의 비공개 저장소)는 **등록 검사**로 대신한다(2026-12-21 kyle 승인). `kadan autopilot repo <소유자/이름> --required-checks <검사 이름>`으로 이름을 등록하고, 관문 입력에 `checkRuns`(PR head 커밋의 check-runs)를 더 넘기면 등록한 이름이 모두 그 커밋에서 성공했을 때만 통과한다. 역할 세션은 Autopilot이 꺼져 있어도 `--quote "<kyle 원문>"`이 있어야 등록할 수 있다. 지우기는 `--clear requiredChecks`다. 입력 만드는 법과 한계는 [등록 검사](autopilot-repo-cards.md#등록-검사-브랜치-보호를-켤-수-없는-저장소)가 원본이다.
+브랜치 보호를 켤 수 없는 저장소(무료 요금제의 비공개 저장소)는 **등록 검사**로 대신한다(2026-12-21 kyle 승인). `kadan autopilot repo <소유자/이름> --required-checks <검사 이름>`으로 이름을 등록하고, 관문 입력에 `checkRuns`(PR head 커밋의 check-runs)를 더 넘기면 등록한 이름이 모두 그 커밋에서 성공했을 때만 통과한다. 역할 세션은 Autopilot이 꺼져 있어도 `--quote "<kyle 원문>"`이 있어야 등록하거나 지울 수 있다. 지우기는 `--clear requiredChecks`다. 입력 만드는 법과 한계는 [등록 검사](autopilot-repo-cards.md#등록-검사-브랜치-보호를-켤-수-없는-저장소)가 원본이다.
 
 필수 검사도 등록 검사도 없을 때는 **관문 기준**이 정한다(2026-12-23 kyle). 기본인 완화(`relaxed`) 저장소는 `checkRuns`에 실패·진행 중인 검사가 없으면 통과하고, 실행된 검사가 아예 없으면 "검사 없이 통과"로 기록한다. 엄격(`strict`)으로 지정한 저장소는 예전처럼 거절한다. 지정은 `kadan autopilot repo <소유자/이름> --merge-gate strict`이고, 자세한 규칙은 [관문 기준](autopilot-repo-cards.md#관문-기준-엄격완화)이 원본이다.
 

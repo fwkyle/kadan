@@ -69,7 +69,8 @@ const fieldOf = (e, name, valid) => (e?.[name] === undefined || e[name] === null
 const empty = () => ({repos: {}, legacy: {}, rawCards: undefined, corrupt: null});
 export function readPolicy(home) {
   const file = policyPath(home);
-  if (!fs.existsSync(file)) return empty();
+  // 파일이 아예 없을 때만 빈 정책이다. 깨진 심볼릭 링크처럼 있는데 못 읽는 것은 아래에서 손상(실패 닫힘)이 된다.
+  try { fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT') return empty(); }
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     const isObj = x => x && typeof x === 'object' && !Array.isArray(x);

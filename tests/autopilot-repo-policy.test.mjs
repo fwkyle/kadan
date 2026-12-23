@@ -189,6 +189,24 @@ test('정책: 읽기 권한 오류·임시 파일 쓰기 실패 문구에도 절
   } finally { fs.chmodSync(policyPath(home), 0o600); }
 });
 
+test('정책 파일이 깨진 심볼릭 링크면 손상이다: 파일 없음은 빈 정책, 정상 링크는 가리키는 내용을 읽는다', () => {
+  const home = home0(), file = policyPath(home), target = path.join(tmp('kadan-policy-target-'), 'policy.json');
+  const seen = () => { const d = decide(home, 'acme/app', 'main'); return [readPolicy(home).corrupt === null, d.action, d.reason, d.mergeGate]; };
+  assert.deepEqual(seen(), [true, 'merge', 'allowed', 'relaxed']);
+  fs.symlinkSync(target, file);
+  assert.deepEqual(seen(), [false, 'hold', 'setup-needed', 'strict']);
+  const {corrupt} = readPolicy(home);
+  assert.match(corrupt, /autopilot-repo-policy\.json \(ENOENT\)/);
+  for (const dir of [home, path.dirname(target)]) assert.ok(!corrupt.includes(dir), corrupt);
+  for (const fields of [{deployBranch: 'main'}, {mergeGate: 'relaxed'}, {clear: 'mergeGate'}])
+    assert.throws(() => set(home, 'acme/app', fields), /손상/);
+  assert.equal(fs.readlinkSync(file), target);
+  assert.ok(!fs.existsSync(target));
+  assert.equal(policyEvents(home).length, 0);
+  fs.writeFileSync(target, JSON.stringify({version: 2, repos: {'acme/app': {mergeGate: 'strict'}}}));
+  assert.deepEqual(seen(), [true, 'merge', 'allowed', 'strict']);
+});
+
 test('remote·deploy_branch 읽기 형식(재사용): 세 형식, 낱말 하나·짝 목록, 설명 글은 못 읽음', () => {
   assert.equal(parseRemote('github.com/Acme/Site (공개)'), 'acme/site');
   assert.equal(parseRemote('git@github-personal:Acme/Site.git (비공개)'), 'acme/site');
@@ -1010,6 +1028,36 @@ test('등록 검사 5. 역할 세션은 Autopilot 켜짐·꺼짐 모두 kyle 원
     const [event] = policyEvents(home);
     assert.deepEqual([event.by, event.quote, event.viaChat, event.after.requiredChecks], [ROLE, words, true, ['test']]);
   }
+});
+
+test('등록 검사 5-1. 역할 세션은 Autopilot 켜짐·꺼짐 모두 등록 검사 지우기에도 kyle 원문이 있어야 한다. 사람 셸은 원문 없이 지운다', () => {
+  const ROLE = 'a-작업자', words = '이 저장소 등록 검사는 지워', argv = ['acme/app', '--clear', 'requiredChecks'];
+  for (const on of [false, true]) {
+    const home = home0();
+    set(home, 'acme/app', {requiredChecks: ['test']});
+    if (on) autopilotOn(home);
+    const before = fs.readFileSync(policyPath(home), 'utf8');
+    for (const quote of [[], ['--quote'], ['--quote', ''], ['--quote', '   ']]) {
+      const denied = cliRun(home, [...argv, ...quote], ROLE);
+      assert.equal(denied.status, 2, `${on} ${quote} ${denied.stderr}`);
+      assert.match(denied.stderr, /--quote "<kyle 원문>"/);
+      if (!on) assert.match(denied.stderr, /등록 검사\(--required-checks, --clear requiredChecks\)를 바꾸려면/);
+    }
+    assert.equal(fs.readFileSync(policyPath(home), 'utf8'), before);
+    assert.equal(policyEvents(home).length, 0);
+    const ok = cliRun(home, [...argv, '--quote', words], ROLE);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.deepEqual(diskOf(home), {});
+    assert.deepEqual(policyEvents(home).map(e => [e.by, e.quote, e.viaChat, e.before.requiredChecks, e.after.requiredChecks]),
+      [[ROLE, words, true, ['test'], null]]);
+  }
+  const home = home0();
+  set(home, 'acme/app', {requiredChecks: ['test']});
+  assert.equal(cliRun(home, argv).status, 0);
+  assert.equal('quote' in policyEvents(home)[0], false);
+  // 원문 요건은 검사와 관문 기준에만 있다: 다른 칸 지우기는 꺼짐일 때 그대로 된다.
+  set(home, 'acme/app', {deployBranch: 'main'});
+  assert.equal(cliRun(home, ['acme/app', '--clear', 'deployBranch'], ROLE).status, 0);
 });
 
 test('등록 검사 6. 대시보드 저장(POST)은 등록 검사를 보존하고, 목록(GET) settings에 보인다', async () => {
