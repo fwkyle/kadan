@@ -168,16 +168,30 @@ function Models({ name, spec, revision }: { name: string; spec: RunnerCatalog[st
 
 function TableForm({ name, spec, revision }: { name: string; spec: RunnerCatalog[string]; revision: number }) {
   const { busy, error, run } = useSaver();
-  const initial = () => ({ spawn: spec.spawn, conversation: spec.conversation ?? "", ...Object.fromEntries(TABLE_LABELS.map(([k]) => [k, spec.table?.[k] ?? ""])) }) as Record<string, string>;
-  const [draft, setDraft] = useState(initial),
+  // 건드린 칸만 따로 들고 나머지는 늘 지금 설정을 보인다. 화면을 열어 둔 사이 밖에서 바뀐 칸을 옛 값으로 되돌려 저장하지 않는다.
+  // saved는 방금 저장한 값이다. 새 설정(다음 revision)을 받을 때까지만 보여, 저장 직후 옛 값이 잠깐 비치지 않게 한다.
+  const [touched, setTouched] = useState<Record<string, string>>({}),
+    [saved, setSaved] = useState<{ revision: number; values: Record<string, string> } | null>(null),
     [reason, setReason] = useState("");
+  const current: Record<string, string> = {
+    spawn: spec.spawn,
+    conversation: spec.conversation ?? "",
+    ...Object.fromEntries(TABLE_LABELS.map(([k]) => [k, spec.table?.[k] ?? ""])),
+    ...(saved?.revision === revision ? saved.values : {}),
+  };
+  const draft = { ...current, ...touched };
+  // 지금 값으로 되돌린 칸은 안 건드린 칸으로 본다.
+  const edit = (key: string, value: string) => {
+    const { [key]: _, ...rest } = touched;
+    setTouched(value === current[key] ? rest : { ...rest, [key]: value });
+  };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const base = initial();
+    setLocal(null);
     const table: Record<string, unknown> = {};
     let parseError: string | null = null;
     for (const key of [...TABLE_LABELS.map(([k]) => k), "conversation"]) {
-      if (draft[key] === base[key]) continue;
+      if (!(key in touched)) continue;
       if (draft[key].trim() === "") table[key] = null;
       else if (key === "conversation") {
         try { table[key] = JSON.parse(draft[key]); } catch { parseError = "conversation은 JSON이어야 합니다"; }
@@ -185,8 +199,12 @@ function TableForm({ name, spec, revision }: { name: string; spec: RunnerCatalog
     }
     if (parseError) return alertError(parseError);
     const fields: Record<string, string> = { runner: name, reason, revision: String(revision), table: JSON.stringify(table) };
-    if (draft.spawn !== spec.spawn) fields.spawn = draft.spawn;
-    if (await run("/runners/runner", fields, `${name} 명령 표를 저장했습니다. 다음 발령부터 적용됩니다.`)) setReason("");
+    if ("spawn" in touched) fields.spawn = draft.spawn;
+    if (await run("/runners/runner", fields, `${name} 명령 표를 저장했습니다. 다음 발령부터 적용됩니다.`)) {
+      setSaved({ revision, values: touched });
+      setTouched({});
+      setReason("");
+    }
   };
   const [local, setLocal] = useState<string | null>(null);
   const alertError = (m: string) => setLocal(m);
@@ -196,17 +214,17 @@ function TableForm({ name, spec, revision }: { name: string; spec: RunnerCatalog
       <fieldset disabled={busy}>
         <label>
           대화형 실행(spawn) — {"{model}"} 필수
-          <input value={draft.spawn} onChange={(e) => setDraft({ ...draft, spawn: e.target.value })} />
+          <input value={draft.spawn} onChange={(e) => edit("spawn", e.target.value)} />
         </label>
         {TABLE_LABELS.map(([key, text]) => (
           <label key={key}>
             {text}
-            <input value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} />
+            <input value={draft[key]} onChange={(e) => edit(key, e.target.value)} />
           </label>
         ))}
         <label>
           대화 찾는 법(conversation, JSON)
-          <textarea rows={4} value={draft.conversation} onChange={(e) => setDraft({ ...draft, conversation: e.target.value })} />
+          <textarea rows={4} value={draft.conversation} onChange={(e) => edit("conversation", e.target.value)} />
         </label>
         <label>
           바꾸는 이유 (필수)
