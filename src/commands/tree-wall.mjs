@@ -158,10 +158,13 @@ function processSnapshot() {
 // 같은 서버의 잠재움 목록 요청까지 2초 제한을 넘겼다(2026-12-11, 38역할 2.57초). 해석은 기존 동기 함수에 결과만 넘긴다.
 // execFile 결과를 spawnSync 결과 모양으로 맞춘다: 시간 초과·실행 실패는 status null(serverState가 모름으로 읽는다).
 // 시간 초과로 보낸 SIGTERM을 자식이 가로채 숫자 코드로 끝나도(killed) 시간 초과다.
+// 오류가 없어도 kill을 보냈으면(child.killed) 시간 초과다: 이벤트 루프가 막혀 있던 동안 자식은 0으로 끝났는데 출력은
+// 비어 온다(2026-12-23 재현). 성공으로 읽으면 "세션 0개"가 되어 살아 있는 역할이 0명으로 보인다.
 export function runAsync(cmd, args, options = {}) {
   return new Promise(resolve => {
-    execFile(cmd, args, {encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 * 1024, ...options},
+    const child = execFile(cmd, args, {encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 * 1024, ...options},
       (error, stdout, stderr) => {
+        if (!error && child.killed) return resolve({status: null, stdout, stderr, signal: null});
         if (!error) return resolve({status: 0, stdout, stderr});
         if (typeof error.code === "number" && !error.signal && !error.killed) {
           return resolve({status: error.code, stdout, stderr});
@@ -205,22 +208,41 @@ export async function collectProcessesAsync() {
   return collectProcesses(cmd => (cmd === "tmux" ? panes : ps), {socket: currentSocket()});
 }
 
-// createProcessCache의 비동기판: 15초 재사용(실패도 그 동안 재사용), 동시 요청은 진행 중인 한 번을 같이 기다린다.
-function createAsyncProcessCache(collect, {ttlMs = 15_000, now = Date.now} = {}) {
+// 시간 안에 끝나지 않으면 onTimeout()의 값으로 답한다(던지면 거절). 원래 작업은 그대로 끝까지 간다.
+function withinMs(promise, ms, onTimeout) {
+  let timer;
+  const limit = new Promise(resolve => { timer = setTimeout(resolve, ms);timer.unref(); }).then(onTimeout);
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
+// createProcessCache의 비동기판. 겹친 요청은 진행 중인 한 번을 같이 쓴다. at은 조회가 끝난 시각이다.
+//  - ttlMs 안: 기억한 값(실패도 그동안 재사용)
+//  - ttlMs~maxStaleMs: 성공한 옛 값을 바로 주고 뒤에서 한 번만 새로 읽는다
+//  - 값이 없거나 더 오래됨: waitMs까지만 기다리고, 넘으면 모름(ok: false). 늦게 끝난 결과는 다음 요청이 쓴다
+export function createAsyncProcessCache(collect, {ttlMs = 15_000, maxStaleMs = 60_000, waitMs = 800,
+  now = Date.now} = {}) {
   let at = -Infinity, value = null, inflight = null;
-  return () => {
-    if (inflight) return inflight;
-    if (now() - at < ttlMs) return value;
-    at = now();
-    inflight = Promise.resolve()
+  const refresh = () => {
+    inflight ??= Promise.resolve()
       .then(collect)
-      .catch(error => ({ok: false, reason: error.message}))
-      .then(result => { value = result;inflight = null;return result; });
+      .catch(error => ({ok: false, reason: error?.message ?? String(error)}))
+      .then(result => { value = result;at = now();inflight = null;return result; });
     return inflight;
+  };
+  return () => {
+    const age = now() - at;
+    if (age < ttlMs) return value;
+    const pending = refresh();
+    if (value?.ok && age < maxStaleMs) return value;
+    return withinMs(pending, waitMs, () => ({ok: false, reason: "시간 초과"}));
   };
 }
 const cachedProcessesAsync = createAsyncProcessCache(collectProcessesAsync);
-const rolesSessions = () => (floor.name === "tmux" ? strictSessionsAsync() : strictSessions());
+// 세션 목록은 waitMs까지만 기다린다. 넘으면 거절해 sessionsOk: false·live: null(모름)이 된다. 0명이 아니다.
+const SESSION_WAIT_MS = 1500;
+const rolesSessions = waitMs => (floor.name === "tmux"
+  ? withinMs(strictSessionsAsync(), waitMs, () => { throw new Error("tmux 세션 목록 조회 시간 초과: 생존 상태 모름"); })
+  : strictSessions());
 const rolesProcesses = () => (floor.name === "tmux" ? cachedProcessesAsync() : processSnapshot());
 
 // 세션 목록 조회가 실패했을 때만 부른다(추가 tmux 호출 1번). 판정은 up --auto의 서버 손실 판정과 같은 함수(serverState)다:
@@ -374,31 +396,32 @@ export function loadWallSnapshot(runtime=null,options={}) {
 // 본문(card.md)을 읽지 않는 readRows()를 직접 연결한다: 무관한 사건 뒤에도 파일 stat이 없고, heads 손상은 호출마다
 // 잡히며, 바뀐 것이 없으면 같은 배열이라 요약 쪽의 "입력 그대로면 다시 세지 않기"가 유지된다.
 const defaultSessions = () => floor.list();
-export function createDashboardReaders(home, {runtime = null, listSessions = defaultSessions, now = Date.now} = {}) {
+export function createDashboardReaders(home, {runtime = null, listSessions = defaultSessions, now = Date.now,
+  sessionWaitMs = SESSION_WAIT_MS} = {}) {
   const readCards = () => dashboardStores(home).summaryCards.readRows();
   const readWorks = () => dashboardStores(home).works.readRows();
   const defaultOs = listSessions === defaultSessions;
-  // 역할 창구가 이미 받은 세션 결과({ok, value, error}). 잠재움 판독기를 부르는 동기 구간 안에서만 채운다.
-  let suppliedSessions = null;
-  const sleepingSessions = () => {
-    if (!suppliedSessions) return strictSessions();
-    if (!suppliedSessions.ok) throw suppliedSessions.error ?? new Error("tmux 세션 목록 조회 실패: 생존 상태 모름");
-    return suppliedSessions.value;
-  };
+  const asyncSessions = () => rolesSessions(sessionWaitMs);
   // 잠재움 목록 창구와 역할 창구가 판독기 하나(원장 훑기·우편 상태 기억 하나)를 같이 쓴다.
+  // 기본 세션 조회면 비동기로 읽어, 느린 tmux가 같은 서버의 다른 창구를 막지 않게 한다.
   const loadSleeping = createDashboardSleepingReader(home, {now,
-    listSessions: defaultOs ? sleepingSessions : listSessions});
-  // 역할 창구용: 비동기로 받은 세션 결과를 넘겨 잠재움 판독기가 동기 strictSessions(spawnSync)를 부르지 않게 한다.
-  // 판독기는 동기라 suppliedSessions는 같은 동기 턴 안에서 읽히고 finally로 비워진다(동시 요청끼리 섞이지 않는다).
-  const rolesSleeping = sessionsResult => {
-    suppliedSessions = sessionsResult;
-    try { return loadSleeping(); } finally { suppliedSessions = null; }
-  };
-  // 역할 창구: 기본 세션 조회면 세션 목록·프로세스를 비동기 병렬로 읽는다(시험이 넘긴 listSessions는 그대로).
-  const loadRoles = createDashboardRolesReader(home, {now,
-    listSessions: defaultOs ? rolesSessions : listSessions,
+    listSessions: defaultOs ? asyncSessions : listSessions});
+  // 역할 창구: 기본 세션 조회면 세션 목록·프로세스를 비동기 병렬로 읽고(시험이 넘긴 listSessions는 그대로),
+  // 받은 세션 결과를 잠재움 판독기에 넘겨 같은 목록을 두 번 조회하지 않는다.
+  const readRoles = createDashboardRolesReader(home, {now,
+    listSessions: defaultOs ? asyncSessions : listSessions,
     readProcesses: defaultOs ? rolesProcesses : processSnapshot,
-    loadSleeping: defaultOs ? rolesSleeping : loadSleeping});
+    loadSleeping: defaultOs ? sessionsResult => loadSleeping.withSessions(sessionsResult) : loadSleeping});
+  // 겹친 역할 요청은 진행 중인 조립 하나를 같이 기다린다(끝나면 바로 놓는다. 재사용 시간 없음). 받는 쪽이 제한 시간 뒤
+  // 끊고 다시 불러도 버려진 요청의 계산이 쌓이지 않는다. 동기로 끝난 조회는 그대로 돌려준다.
+  let rolesInflight = null;
+  const loadRoles = () => {
+    if (rolesInflight) return rolesInflight;
+    const result = readRoles();
+    if (typeof result?.then !== "function") return result;
+    rolesInflight = result.finally(() => { rolesInflight = null; });
+    return rolesInflight;
+  };
   return {readCards, readWorks, treeInputs,
     loadSummary: createDashboardSummaryReader(home, {runtime, listSessions, now, readCards, readWorks, treeInputs}),
     loadMail: createDashboardMailReader(home, {runtime, now, readCards}),
@@ -406,7 +429,8 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
     // 오늘 패널 목록 창구: 같은 카드·업무 기억과 트리 입력을 쓴다. 세션 목록은 실패를 "모두 죽음"으로 읽지 않게 엄격 조회한다.
     loadToday: createDashboardTodayReader(home, {readCards, readWorks, treeInputs, now,
       listSessions: listSessions === defaultSessions ? strictSessions : listSessions}),
-    // 잠재움 목록 창구: 원장은 같은 증분 읽기(같은 배열이라 우편 상태를 오늘 패널과 같이 쓴다), 세션 목록은 엄격 조회다.
+    // 잠재움 목록 창구: 원장은 같은 증분 읽기(같은 배열이라 우편 상태를 오늘 패널과 같이 쓴다), 세션 목록은
+    // 엄격 조회다(기본이면 비동기라 Promise를 돌려준다).
     loadSleeping,
     loadRoles};
 }

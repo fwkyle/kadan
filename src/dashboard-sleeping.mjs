@@ -8,6 +8,7 @@
 // 데이터가 10배면? 대시보드 서버 기본 경로(SQLite)는 조회 캐시의 대시보드 상태표를 읽는다(아래 dashRead 주석).
 //  변화 없는 요청은 캐시 잠금 1번 + O(1) 표식 비교, 수명 사건이 바뀐 요청만 수명 사건 수에 비례, 우편 수는 색인으로 고른
 //  안 읽은 우편·답 대기 행 수에 비례한다. 원장 배열을 들지 않는다.
+//  다른 프로세스가 조회 캐시를 잠그고 있으면 기다리지 않고 앞 값 뒤의 원본 꼬리만 본다(source-tail.mjs, 상한 5,000행).
 // 옛 원장 배열 경로(readEntries 주입 — kadan sleep --list, 저장소 없는 홈)는 다음과 같다.
 //  - 바뀐 것이 없으면: 사건 번호 확인과 지문 확인(기본키 조회 SQL 몇 번 — 끝 사건 1줄 + 원장 흐름 머리 줄)뿐이다.
 //  - 감시 주기 줄·우편 수와 무관한 줄(MAIL_NEUTRAL)만 붙었으면: 붙은 줄만 훑고 우편 상태는 그대로 쓴다.
@@ -27,6 +28,7 @@ import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {ledgerBy} from './ledger.mjs';
 import {mailboxView, mailReminderCandidates, mailWaitingLetters} from './mail-view.mjs';
 import {withDashState, ROW} from './dashboard-state-store.mjs';
+import {isBusy, sourceAnchor, readSourceTail, retryWhileBusy} from './source-tail.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS, WATCH_ROUTINE} from './dashboard-today.mjs';
 import {emptySleepScan, scanSleeping, sleepingRolesOf, answerWaitingLetters, isSleepingQuestion}
@@ -138,7 +140,8 @@ function byRecent(left, right) {
 }
 
 // readEntries: 원장 배열(대시보드 서버는 증분 읽기, `kadan sleep --list`는 한 번 전체 읽기).
-// listSessions: 살아 있는 세션 목록. 읽지 못하면 던져야 한다(빈 목록은 "세션 없음"으로 확인된 것이다).
+// listSessions: 살아 있는 세션 목록(값 또는 Promise). 읽지 못하면 던지거나 거절해야 한다(빈 목록은 "세션 없음"으로
+// 확인된 것이다). Promise면 판독기도 Promise를 돌려준다. 잠든 역할이 없으면 부르지 않는다.
 // settings·modelChoices·readHierarchy·statCwd·exists·findPaths: 시험이 바꿔 끼우는 바깥 읽기.
 export function createDashboardSleepingReader(home, {
   // 주입하지 않으면(대시보드 서버 기본) 저장소가 SQLite일 때 원장 배열 대신 조회 캐시의 대시보드 상태표를 읽는다.
@@ -186,17 +189,37 @@ export function createDashboardSleepingReader(home, {
         }
         next = {...next, mail: counted, mailStamp: counted ? mail : null};
       }
-      return {next, hierarchyPath: view.lastHierarchyPath()};
-    });
+      return {next, hierarchyPath: view.lastHierarchyPath(), anchor: sourceAnchor(home, source)};
+    }, {busyMs: 0});
   }
   function dashSync() {
     let got;
     // 우편 상태를 만들지 못하면(옛 경로의 mailCounts 실패와 같이) 우편 수만 모름(null)으로 두고 수명은 그대로 쓴다.
-    try { got = dashRead(true); } catch (error) { if (!error?.mailFailure) throw error;got = dashRead(false); }
+    try {
+      try { got = dashRead(true); } catch (error) { if (!error?.mailFailure) throw error;got = dashRead(false); }
+    } catch (error) {
+      if (!isBusy(error) || !scan?.anchor || !followTail()) throw error;
+      return;
+    }
     if (got.corrupt) throw new Error('원장 손상: 손상된 줄이 있어 잠든 역할을 계산할 수 없습니다');
     stats.gate++;
     dash = got.next;
-    scan = {state: dash.state, hierarchyPath: got.hierarchyPath, sleepers: dash.sleepers, mail: dash.mail};
+    scan = {state: dash.state, hierarchyPath: got.hierarchyPath, sleepers: dash.sleepers, mail: dash.mail,
+      anchor: got.anchor, stale: false};
+  }
+  // 잠겨 있을 때: 앞 값을 그대로 쓰되 뒤에 붙은 원본 줄을 확인한다. 우편·수명과 무관한 줄뿐이면 앞 값이 지금도 맞고,
+  // 하나라도 아니면 stale이다(잠금이 풀린 조회가 되돌린다). 기준점은 늘 앞으로 옮겨 같은 꼬리를 다시 훑지 않는다.
+  // 이어 갈 수 없으면(파일 교체·제자리 복원·상한 초과) false — 부르는 쪽이 잠금 오류를 던지고 앞 값을 버린다.
+  function followTail() {
+    const tail = readSourceTail(home, scan.anchor);
+    if (!tail) return false;
+    if (tail.corrupt) throw new Error('원장 손상: 손상된 줄이 있어 잠든 역할을 계산할 수 없습니다');
+    // 관계표 등록은 우편과 무관한 줄이지만 상위·하위 칸을 바꾼다.
+    const loaded = tail.entries.findLast(entry => entry.kind === 'hierarchy-loaded'
+      && typeof entry.path === 'string' && entry.path);
+    scan = {...scan, anchor: tail.next, hierarchyPath: loaded?.path ?? scan.hierarchyPath,
+      stale: scan.stale || tail.entries.some(entry => !mailNeutral(entry))};
+    return true;
   }
 
   // 반환: {next, full}. full이면 훑은 기억을 버리고 처음부터 다시 훑는다.
@@ -357,8 +380,7 @@ export function createDashboardSleepingReader(home, {
     };
   }
 
-  const read = () => {
-    const time = now(), collectedAt = new Date(time).toISOString();
+  function currentScan() {
     try {
       if (!readEntries && storageMode(home) !== 'none') dashSync();
       else {
@@ -370,10 +392,38 @@ export function createDashboardSleepingReader(home, {
       base = null;scan = null;dash = null;
       throw error;
     }
-    const sleepers = scan.sleepers, sessions = new Set(sleepers.map(stop => stop.session));
+    return scan;
+  }
+
+  // 쓸 앞 값이 없는데 조회 캐시가 잠겨 있을 때만 Promise로 짧게 다시 해 본다(이벤트 루프를 막지 않음).
+  function readWith(sessionsOf) {
+    let current;
+    try { current = currentScan(); }
+    catch (error) {
+      if (!isBusy(error)) throw error;
+      return retryWhileBusy(currentScan).then(found => respond(found, sessionsOf));
+    }
+    return respond(current, sessionsOf);
+  }
+
+  // 세션 목록이 Promise면 기다린 뒤 조립한다. 기다리는 동안 다른 요청이 scan을 바꿔도 이 요청은 붙잡은 값으로 조립한다.
+  function respond(current, sessionsOf) {
+    const sessions = new Set(current.sleepers.map(stop => stop.session));
     for (const session of [...paths.keys()]) if (!sessions.has(session)) paths.delete(session);
     // 잠든 역할이 없으면 설정·관계표·세션 목록·파일을 보지 않는다.
-    if (!sleepers.length) return {collectedAt, sleeping: []};
+    if (!current.sleepers.length) return body(current, []);
+    const liveOf = list => new Set(list.filter(item => item.alive !== false).map(item => item.session));
+    stats.sessions++;
+    let listed;
+    try { listed = sessionsOf(); } catch { return body(current, assemble(current, null)); }
+    if (typeof listed?.then !== 'function') return body(current, assemble(current, liveOf(listed)));
+    return listed.then(liveOf).catch(() => null).then(live => body(current, assemble(current, live)));
+  }
+  const body = (current, sleeping) => ({collectedAt: new Date(now()).toISOString(), sleeping,
+    ...(current.stale ? {stale: true} : {})});
+
+  function assemble(scan, live) {
+    const sleepers = scan.sleepers;
     const config = {value: null, error: null};
     stats.settings++;
     try { config.value = settings(); } catch (error) { config.error = error?.message ?? String(error); }
@@ -394,11 +444,6 @@ export function createDashboardSleepingReader(home, {
       stats.hierarchy++;
       try { parents = new Map(Object.entries(readHierarchy(scan.hierarchyPath))); } catch { tableKnown = false; }
     }
-    let live = null;
-    stats.sessions++;
-    try {
-      live = new Set(listSessions().filter(item => item.alive !== false).map(item => item.session));
-    } catch { live = null; }
     const childrenOf = childCounts(sleepers, parents, tableKnown, live);
     const sleeping = sleepers.map(stop => {
       const start = scan.state.launch.get(stop.session) ?? null;
@@ -413,8 +458,14 @@ export function createDashboardSleepingReader(home, {
         waitingQuestions: scan.mail ? scan.mail.waiting.get(stop.role) ?? 0 : null,
         heldWorks: Array.isArray(stop.sleepHeldWorks) ? stop.sleepHeldWorks : [], leftoverTab: leftoverTabOf(stop)};
     });
-    return {collectedAt, sleeping: sleeping.sort(byRecent)};
-  };
+    return sleeping.sort(byRecent);
+  }
+  const read = () => readWith(listSessions);
+  // 역할 창구용: 이미 받은 세션 결과({ok, value, error})로 조립한다(세션 목록을 다시 조회하지 않는다).
+  read.withSessions = result => readWith(() => {
+    if (!result.ok) throw result.error ?? new Error('세션 목록 조회 실패: 생존 상태 모름');
+    return result.value;
+  });
   read.info = () => ({...stats, paths: paths.size});
   return read;
 }
