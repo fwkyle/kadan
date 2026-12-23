@@ -565,9 +565,12 @@ export function changedRunnerFields(before, {spawn, table}) {
   return Object.keys(out).length ? out : null;
 }
 
-export function setRunner(home, {runner, spawn, table, ...meta}) {
+// newOnly면 이미 등록된 실행기 이름을 설정 잠금 안에서 거절한다(화면의 '새 실행기 추가'가 늘 붙인다).
+export function setRunner(home, {runner, spawn, table, newOnly = false, ...meta}) {
   if (typeof runner !== 'string' || !VALUE.test(runner)) throw new Error('실행기 이름 필요');
   return change(home, {...meta, action: 'runner'}, next => {
+    if (newOnly && Object.hasOwn(next.runners, runner))
+      throw new Error(`이미 등록된 실행기 — 위 실행기 표에서 고치세요 (${runner})`);
     const before = next.runners[runner] ?? null;
     const nextSpawn = spawn ?? before?.spawn;
     if (typeof nextSpawn !== 'string' || !nextSpawn.includes('{model}')) throw new Error('실행기 틀에는 {model}이 있어야 한다 (--spawn)');

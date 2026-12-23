@@ -249,7 +249,7 @@ function NewRunner({ revision }: { revision: number }) {
         className="action-form"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (await run("/runners/runner", { runner: name, spawn, reason, revision: String(revision), table: "{}" }, `실행기를 추가했습니다: ${name}`)) {
+          if (await run("/runners/runner", { runner: name, spawn, reason, revision: String(revision), table: "{}", newOnly: "1" }, `실행기를 추가했습니다: ${name}`)) {
             setName(""); setSpawn(""); setReason("");
           }
         }}
