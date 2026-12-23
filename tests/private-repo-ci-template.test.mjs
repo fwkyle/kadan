@@ -94,7 +94,9 @@ test('docs/autopilot-repo-cards.md 등록 검사 절 한곳에 기본 이름·�
     PRECHECK);
   assert.doesNotMatch(PRECHECK, /gh pr checks/);
   assert.match(PRECHECK, /조회 실패/);
-  assert.match(section, /사용자 승인 머지/);
+  // 금지 경로뿐인 거절은 슈퍼감독이 확인 넷 뒤 직접 머지한다(2026-12-23 kyle).
+  assert.match(section, /슈퍼감독이 \[확인 넷\]\(autopilot-levels\.md#거절-이유가-금지-경로뿐일-때\) 뒤 직접 머지한다/);
+  assert.doesNotMatch(section, /사용자 승인 머지/);
 });
 
 test('등록 검사 절의 선확인 블록을 가짜 gh로 그대로 돌리면 있음·없음(비슷한 이름)·조회 실패를 가른다', () => {
@@ -119,7 +121,7 @@ test('kadan-super 지침: 검사 이름이 없으면 test, PR의 test Check Run 
   assert.match(line, /--required-checks test --quote "<kyle 원문>"/);
   assert.match(line, /`test` Check Run이 실제로 있는지 먼저/);
   assert.match(line, /\]\(\.\.\/\.\.\/docs\/templates\/private-repo-ci\.yml\)/);
-  assert.match(line, /틀을 넣는 일\(사용자 결정·승인 머지\)부터/);
+  assert.match(line, /틀을 넣는 일\(CI 도입은 사용자 결정, 그 PR의 머지는 \[금지 경로 규칙\]\([^)]+\)대로 슈퍼감독이 직접\)부터/);
 });
 
 test('격리 홈: 기본 이름으로 등록하면 requiredChecks가 [test]이고, PR head의 test 성공 Check Run으로 관문의 등록 검사 판정이 통과한다', () => {
