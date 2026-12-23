@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {blockModel, checkFamilies, initSettings, launchFor, lockedSettings, modelFamily, readSettings, setRole,
-  setRunner, setRunnerModel} from '../src/runner-settings.mjs';
+import {assertSeniorCallable, blockModel, checkFamilies, findBlocked, initSettings, launchFor, lockedSettings, modelFamily, readSettings, setRole,
+  setRunner, setRunnerModel, SETTINGS_ROLES, unblockModel} from '../src/runner-settings.mjs';
 import {readLedger} from '../src/ledger.mjs';
 
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
@@ -244,6 +244,143 @@ test('손으로 고친 설정의 중복 항목은 모두 합치고, 빈 역할 �
   put([{model: ASTRA, roles: [], reason: 'a'}]);
   blocker(f)('worker', 'c');
   assert.deepEqual(readSettings(f.home).blocked, [{model: ASTRA, roles: ['worker'], reason: 'c'}]);
+});
+
+// 차단 풀기(2026-12-23 [kyle], TODO:KDN-TODO-839): 설정 파일을 직접 고치지 않고 명령으로 풀거나 좁힌다.
+const unblocker = f => (roles, reason = '푸는 이유') =>
+  unblockModel(f.home, {model: ASTRA, roles, revision: readSettings(f.home).revision,
+    by: 'kyle', reason, record: f.record});
+const blockedOf = f => readSettings(f.home).blocked;
+const without = (...roles) => SETTINGS_ROLES.filter(r => !roles.includes(r));
+
+test('unblock: 역할을 안 주면 역할 차단도 전체 차단도 통째로 풀고, 사건에 before와 after null을 남긴다', () => {
+  for (const [roles, freed] of [['reviewer,worker', 'reviewer, worker'], [undefined, '모든 역할']]) {
+    const f = fixture(); initialize(f);
+    blocker(f)(roles, '막은 이유');
+    const [before] = blockedOf(f);
+    assert.throws(() => pick(f, 'reviewer'), /정책으로 막은/);
+    const out = unblocker(f)(undefined, ' 푸는 이유 ');
+    assert.deepEqual(blockedOf(f), []);
+    assert.deepEqual(f.records.at(-1), {kind: 'runner-settings', action: 'unblock', by: 'kyle',
+      reason: '푸는 이유', revision: 3, before, after: null});
+    assert.equal(out.summary, `gpt-6-astra 차단 해제: 풀린 역할 ${freed} · 남은 차단 없음`);
+    pick(f, 'reviewer');
+    assert.equal(readSettings(f.home).presets['기본'].roles.reviewer.model, ASTRA);
+  }
+});
+
+test('unblock --roles: 막혀 있던 역할만 풀고 남은 차단은 막은 이유를 지키며, 마지막 역할이면 항목을 지운다', () => {
+  const f = fixture(); initialize(f);
+  blocker(f)('reviewer,worker,conductor', '막은 이유');
+  const [before] = blockedOf(f);
+  // super는 막혀 있지 않았으므로 풀린 역할에 들지 않는다.
+  const out = unblocker(f)(' reviewer , super,conductor', '푸는 이유');
+  const after = {model: ASTRA, roles: ['worker'], reason: '막은 이유'};
+  assert.deepEqual(blockedOf(f), [after]);
+  assert.deepEqual([f.records.at(-1).before, f.records.at(-1).after, f.records.at(-1).reason], [before, after, '푸는 이유']);
+  assert.equal(out.summary, 'gpt-6-astra 차단 해제: 풀린 역할 reviewer, conductor · 남은 차단 worker');
+  pick(f, 'reviewer');
+  assert.throws(() => pick(f, 'worker'), /정책으로 막은/);
+  const last = unblocker(f)('worker');
+  assert.deepEqual(blockedOf(f), []);
+  assert.deepEqual([f.records.at(-1).before, f.records.at(-1).after], [after, null]);
+  assert.equal(last.summary, 'gpt-6-astra 차단 해제: 풀린 역할 worker · 남은 차단 없음');
+  assert.equal(findBlocked(readSettings(f.home), 'worker', ASTRA), undefined);
+});
+
+test('unblock --roles: 전체 차단에서 일부를 풀면 나머지 역할을 모두 적고, 모든 역할을 주면 항목을 지운다', () => {
+  const f = fixture(); initialize(f);
+  blocker(f)(undefined, '전체 금지');
+  const out = unblocker(f)('reviewer,senior');
+  const after = {model: ASTRA, roles: without('reviewer', 'senior'), reason: '전체 금지'};
+  assert.deepEqual(blockedOf(f), [after]);
+  assert.deepEqual([f.records.at(-1).before, f.records.at(-1).after], [{model: ASTRA, reason: '전체 금지'}, after]);
+  assert.equal(out.summary, 'gpt-6-astra 차단 해제: 풀린 역할 reviewer, senior'
+    + ' · 남은 차단 worker, conductor, super, watch, explain, worker-hard, secretary');
+  pick(f, 'reviewer');
+  assert.throws(() => pick(f, 'conductor'), /정책으로 막은/);
+
+  const g = fixture(); initialize(g);
+  blocker(g)(undefined, '전체 금지');
+  assert.equal(unblocker(g)(SETTINGS_ROLES.join(',')).summary, 'gpt-6-astra 차단 해제: 풀린 역할 모든 역할 · 남은 차단 없음');
+  assert.deepEqual(blockedOf(g), []);
+  assert.equal(g.records.at(-1).after, null);
+});
+
+test('unblock --roles worker-hard: worker 차단이 남아 여전히 막히면 요약에 그렇게 적는다', () => {
+  const f = fixture(); initialize(f);
+  blocker(f)('worker,worker-hard', '막은 이유');
+  assert.equal(unblocker(f)('worker-hard').summary, 'gpt-6-astra 차단 해제: 풀린 역할 worker-hard'
+    + ' · 남은 차단 worker (worker-hard는 worker 차단에 함께 막혀 있다)');
+  assert.ok(findBlocked(readSettings(f.home), 'worker-hard', ASTRA));
+});
+
+test('unblock: 막혀 있지 않은 모델·역할과 잘못된 입력은 거절하고 설정 파일·원장이 그대로다', () => {
+  const f = fixture(); initialize(f);
+  const file = path.join(f.home, 'runner-settings.json');
+  blocker(f)('reviewer', '막은 이유');
+  const rejects = (over, pattern) => {
+    const bytes = fs.readFileSync(file), count = f.records.length;
+    assert.throws(() => unblockModel(f.home, {model: ASTRA, revision: 2, by: 'kyle', reason: '푸는 이유', record: f.record, ...over}), pattern);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    assert.equal(f.records.length, count);
+  };
+  rejects({model: 'gpt-6-sol'}, /^Error: 바뀐 것이 없다$/);
+  rejects({model: 'gpt-6-sol', roles: 'reviewer'}, /^Error: 바뀐 것이 없다$/);
+  rejects({roles: 'worker,senior'}, /^Error: 바뀐 것이 없다$/);
+  // 값 없는 --roles(true)와 빈 글은 전체 해제로 흐르지 않는다.
+  for (const roles of [true, '', ' , ', 'butler', 'reviewer,butler'])
+    rejects({roles}, new RegExp(`^Error: 역할은 ${SETTINGS_ROLES.join('\\|')}$`));
+  for (const model of [undefined, '', 'a b']) rejects({model}, /모델 이름 필요/);
+  rejects({revision: 1}, /설정이 바뀌었다\(현재 revision 2\)/);
+  for (const reason of [undefined, ' ']) rejects({reason}, /이유가 필요하다/);
+});
+
+test('unblock: 손으로 고친 중복 항목은 합쳐서 풀고, 빈 역할 목록은 아무도 막지 않은 것으로 본다', () => {
+  const f = fixture(); initialize(f);
+  const file = path.join(f.home, 'runner-settings.json');
+  const other = {model: 'gpt-6-sol', roles: ['senior'], reason: '다른 모델'};
+  const put = blocked =>
+    fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), blocked}));
+  const twice = [{model: ASTRA, roles: ['reviewer'], reason: 'a'}, other, {model: ASTRA, roles: ['conductor'], reason: 'b'}];
+  put(twice);
+  unblocker(f)('reviewer');
+  assert.deepEqual(blockedOf(f), [other, {model: ASTRA, roles: ['conductor'], reason: 'a'}]);
+  put(twice);
+  unblocker(f)();
+  assert.deepEqual(blockedOf(f), [other]);
+  put([{model: ASTRA, roles: [], reason: 'a'}]);
+  assert.throws(() => unblocker(f)('reviewer'), /바뀐 것이 없다/);
+  assert.equal(unblocker(f)().summary, 'gpt-6-astra 차단 해제: 풀린 역할 없음 · 남은 차단 없음');
+  assert.deepEqual(blockedOf(f), []);
+});
+
+test('차단된 시니어를 부를 때의 오류가 푸는 명령을 알려 준다', () => {
+  const f = fixture(); initialize(f);
+  blocker(f)('senior', '막은 이유');
+  assert.throws(() => assertSeniorCallable(readSettings(f.home), [{runner: 'codex', model: ASTRA, effort: 'low'}]), error =>
+    error.message.endsWith('(차단을 풀려면 kyle 승인으로 kadan runners unblock gpt-6-astra --roles senior --revision N --reason …)'));
+});
+
+test('CLI unblock: 출력에 요약 한 줄이 나오고 설정 파일에는 남지 않으며, 값 없는 --roles는 거절한다', () => {
+  const f = fixture(); initialize(f);
+  blocker(f)('reviewer,worker', '막은 이유');
+  const file = path.join(f.home, 'runner-settings.json');
+  const run = (...extra) => spawnSync(process.execPath, [cli, 'runners', 'unblock', ASTRA, ...extra],
+    {env: {...process.env, KADAN_HOME: f.home, KADAN_WINDOW: 'none', KADAN_ROLE: ''}, encoding: 'utf8', timeout: 20_000});
+  const bytes = fs.readFileSync(file);
+  const bad = run('--roles', '--revision', '2', '--reason', '푸는 이유');
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /역할은 worker\|reviewer/);
+  assert.deepEqual(fs.readFileSync(file), bytes);
+  const ok = run('--roles', 'reviewer', '--revision', '2', '--reason', '푸는 이유');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.ok(ok.stdout.includes('"summary": "gpt-6-astra 차단 해제: 풀린 역할 reviewer · 남은 차단 worker"'), ok.stdout);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(Object.hasOwn(saved, 'summary'), false);
+  assert.deepEqual(saved.blocked, [{model: ASTRA, roles: ['worker'], reason: '막은 이유'}]);
+  const last = readLedger(f.home).filter(e => e.kind === 'runner-settings').at(-1);
+  assert.deepEqual([last.action, last.before.roles, last.after.roles, last.summary], ['unblock', ['reviewer', 'worker'], ['worker'], undefined]);
 });
 
 // 프리셋 분리 PR 4(기대값 표 M11): 새로 만드는 설정 파일은 기계 공통 다섯 자리를 machine 칸에 둔다(프리셋에는 네 자리만).
