@@ -4,7 +4,7 @@ import { askRecipient, registeredCenterWorks } from "../center-wall.mjs";
 import { isExecution } from "../human-brief.mjs";
 import { boardProgressCounts } from "../board-progress.mjs";
 import { renderWatchVerdict, renderWatchOverview } from "../watch-overview-wall.mjs";
-import { executionBucket } from "../dashboard-execution.mjs";
+import { executionBucket, executionHealth } from "../dashboard-execution.mjs";
 import { isEnded } from "../status-labels.mjs";
 import {
   failureReason,
@@ -200,7 +200,9 @@ export function statusData(snapshot, url, stamp, m) {
   const mergeCtx = mergeContext(snapshot);
   const boards = snapshot.center.boards;
   const staleCards = piece("stale-cards", [m.cards, m.rows],
-    () => m.cards.filter((c) => isExecution(c) && executionBucket(c) === "stale"), bucketTimes(m));
+    // 정리 요청 글이 읽는 마지막 신호(signalAt)는 카드에 없고 실행 상태 계산에만 있어 함께 붙인다.
+    () => m.cards.filter((c) => isExecution(c) && executionBucket(c) === "stale")
+      .map((c) => ({ ...c, ...executionHealth(c) })), bucketTimes(m));
   // 판마다 읽는 것은 그 판의 카드 배열뿐이다(판 객체는 수집마다 새로 만들지만 카드 배열은 카드 상태와 함께 유지된다).
   const boardCounts = piece("board-counts", [m.cards, m.rows, ...boards.map((b) => b.cards)],
     () => boards.map((b) => boardProgressCounts(b, { buckets: true })), bucketTimes(m));
@@ -228,7 +230,7 @@ export function statusData(snapshot, url, stamp, m) {
     repo,
     sidebar,
     ...(repo ? { repoView: { mergedToday: answeredMergesToday(snapshot.decisionError ? null : snapshot.decisions ?? [], repo) } } : {}),
-    cleanupRequest: staleCleanupRequest(staleCards),
+    cleanupRequest: staleCleanupRequest(staleCards.filter(inRepo)),
     rows: repoRows.map(slimRow),
     resources: snapshot.resources,
     resourceError: snapshot.resourceError,
@@ -267,7 +269,7 @@ export function statusData(snapshot, url, stamp, m) {
     held,
     // 유닛마다 '슈퍼감독에게 묻기'가 실제로 갈 곳. 관계표를 모르면 null.
     askTo,
-    lastRuns: lastRuns(snapshot.center, { hierarchy: m.hierarchy, alerts: allAlerts }),
+    lastRuns: lastRuns(snapshot.center, { hierarchy: m.hierarchy, alerts: allAlerts, sleeping }),
     flow: (({ total, unconfirmed }) => ({ total, unconfirmedCount: unconfirmed.length, unconfirmed: unconfirmed.slice(0, FLOW_PREVIEW) }))(flowSummary(m.reviewFlows)),
     alerts: repo ? alertsOfRepo(allAlerts, repoOwners) : alerts,
     // 슈퍼감독마다 한 줄(관계표 기준). 관계표를 모르면 null.

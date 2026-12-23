@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bandChips, liveLabel, supervisorLife, supervisorLine, isIdleSuper, shownSupervisors } from "../src/status-band.ts";
+import { bandChips, liveLabel, liveRowLabel, supervisorLife, supervisorLine, isIdleSuper, shownSupervisors } from "../src/status-band.ts";
 
 const base = { decisions: 0, stopped: 0, running: 0, alerts: { count: 0, items: [] }, flow: { total: 0, unconfirmedCount: 0, unconfirmed: [] }, live: [] };
 
@@ -58,4 +58,14 @@ test("슈퍼감독 한 줄: 숫자 칸 순서와 모름, 생존 칸", () => {
 test("담당 한 줄 라벨", () => {
   assert.equal(liveLabel({ role: "r", harness: "claude", model: "sonnet", effort: "high", pidState: null }), "claude · sonnet · high");
   assert.equal(liveLabel({ role: "r", harness: null, model: null, effort: null, pidState: null }), "모델 기록 없음");
+});
+
+test("살아 있는 담당 한 줄: 자유 세션(solo)만 앞에 종류가 붙고, 다른 프로필·프로필 없음·옛 응답은 예전 글자 그대로", () => {
+  const s = { role: "메모", harness: "claude", model: "opus", effort: "high", pidState: "match" };
+  assert.equal(liveRowLabel({ ...s, profile: "solo" }), "자유 세션 · claude · opus · high");
+  assert.equal(liveRowLabel({ ...s, harness: null, model: null, effort: null, profile: "solo" }), "자유 세션 · 모델 기록 없음");
+  for (const old of [s, { ...s, profile: null }, { ...s, profile: "worker" }, { ...s, profile: "super" }])
+    assert.equal(liveRowLabel(old), liveLabel(s));
+  // 전략 맵 옆 칸은 종류 칸이 따로 있다. 실행 도구 줄에 종류가 두 번 나오지 않는다.
+  assert.equal(liveLabel({ ...s, profile: "solo" }), "claude · opus · high");
 });

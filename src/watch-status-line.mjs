@@ -91,6 +91,19 @@ export function readStatusLine(screenText) {
   return { kind: "unknown", tool: null, clockSec: null };
 }
 
+// 화면 끝 14줄 안의 가장 아래 입력 기호 줄(자유 세션 승격의 끄기 직전 확인 전용, solo-promote.mjs). 없으면 null.
+// readStatusLine의 idle은 "끝 14줄 어딘가에 빈 입력 줄이 있다"까지만 본다 — 초안(`› draft`)·선택지 위의 본문 인용 `>` 줄도 빈 입력 줄로
+// 읽힌다. 감시·재시작 판정은 그대로 두고, 되돌릴 수 없는 끄기만 이 값으로 한 번 더 좁힌다.
+// empty: 그 줄 자체가 빈 입력창인가. above: 그 줄 위의 상태 줄 자리(backgroundMarker가 보는 범위와 같다).
+export function lastInputLine(screenText) {
+  const all = screenLines(screenText);
+  const bottomStart = Math.max(0, all.length - BOTTOM_LINES);
+  const anchor = all.findLastIndex((line, i) => i >= bottomStart && INPUT_SYMBOL.test(line));
+  if (anchor < 0) return null;
+  const start = Math.min(bottomStart, Math.max(0, anchor - ABOVE_INPUT_LINES));
+  return { empty: CODEX_INPUT.test(all[anchor]) || CLAUDE_INPUT.test(all[anchor]), above: all.slice(start, anchor) };
+}
+
 // 입력 한 번이면 이어가는 멈춤 줄(`resume`: 자동 계속 멈춤·로그인 시간 초과)은 그 줄 아래에 일하는 표시(스피너 줄, 들여쓴 `⎿  Running…`)가
 // 있으면 정지가 아니다. 입력창 위를 훑는 claudeLimitLine이 들여쓴 줄을 이어진 본문처럼 건너뛰어 예전 정지 줄을 집기 때문에(PR #466 검수),
 // 일하는 중 판정(readStatusLine)을 그 줄 아래 화면에 다시 적용해 거른다. 다른 낱말(한도·429 등)은 건드리지 않는다.

@@ -24,7 +24,7 @@
 | `runners.codex.catalog` | `codex-models-cache`면 `~/.codex/models_cache.json`의 모델과 `supported_reasoning_levels`만 고를 수 있다 |
 | `runners.<그 밖>.models` | 목록 파일이 없는 실행기는 실측한 `{model, efforts}`만 적는다 |
 | `families` | 모델 이름 앞머리로 계열을 읽는 규칙 |
-| `blocked` | 정책으로 막은 모델과 적용 역할 |
+| `blocked` | 정책으로 막은 모델과 적용 역할 `[{model, roles?, fromGlobal?, reason}]`. `roles`가 없으면 전역 차단이다. `fromGlobal: true`는 전역 차단에서 일부 역할만 풀고 남은 항목이라는 표식이고, 자유 세션(`solo`)을 계속 막는다. 명령이 쓰고 지우며 손으로 적지 않는다 |
 | `favorites` | 화면에서 한 번에 고르는 조합 목록 `[{runner, model, effort}]`. 발령은 읽지 않는다. `kadan solo`의 고르는 화면에도 나온다 |
 | `extraReviewers` | 선택 칸. 프리셋 밖 공용 추가 검수자 목록 `[{runner, model, effort?}]`(순서가 우선순위, 비면 칸 없음). 둘째 이상 검수자를 `--as` 없이 띄울 때 읽는다 → [추가 검수자 목록](#추가-검수자-목록-extrareviewers) |
 | `machine.roles`, `machine.fallback` | 선택 칸. 기계 공통 자리(`super`·`watch`·`senior`·`explain`·`secretary`)의 값과 대체 후보(`super`·`watch`·`explain`). 이 칸이 있으면 다섯 자리는 프리셋이 아니라 여기서 읽는다 → [기계 공통 자리](#기계-공통-자리-machine-칸) |
@@ -204,6 +204,8 @@ kadan runners model claude <모델> --remove --revision N --reason <이유>  # �
 kadan runners block <모델> --roles reviewer --revision N --reason <이유>      # 정책 차단(역할 생략 시 모든 역할)
 #   이미 막은 모델을 또 막으면 역할을 합친다(reviewer 뒤 worker → 둘 다). 모든 역할로 막은 모델은 역할을 줘도 좁아지지 않는다.
 kadan runners unblock <모델> [--roles reviewer] --revision N --reason <이유>  # 차단 풀기(역할 생략 시 통째로). 출력의 summary에 풀린 역할과 남은 차단이 한 줄로 나온다
+#   모든 역할로 막은 모델에서 일부 역할만 풀어도 자유 세션(solo)은 계속 막힌다. solo까지 풀려면 --roles 없이 통째로 푼다(solo만 따로 푸는 명령은 없다).
+#   남은 역할을 모두 풀어도 항목이 지워져 solo가 풀린다. 처음부터 역할을 정해 막은 모델은 solo를 막지 않는다.
 kadan runners preset A --revision N --reason <이유>          # 활성 프리셋 전환(있는 프리셋만)
 kadan runners preset add fast [--from A] --revision N --reason <이유>   # 프리셋 만들기: 원본(기본은 활성 프리셋)의 roles·fallback 복사
 kadan runners preset rename fast quick --revision N --reason <이유>      # 이름 바꾸기(활성이면 활성 이름도 따라간다. 열린 업무가 쓰는 프리셋은 거절)
@@ -704,7 +706,7 @@ tmux 서버가 통째로 사라진 뒤의 자동 복원도 같다: `--as`로 뜬
 자유 세션(`solo`)은 이 파일에 자리가 없다. 기본값을 두지 않고, 열 때 고르거나 직전에 고른 값을 쓴다.
 
 - **고르는 화면**(터미널에서만): 직전 선택(엔터) → 즐겨찾기 → 실행기 표의 실행기·모델 순서로 번호를 보인다. 강도를 받는 실행기는 모델 뒤에 강도를 한 번 더 고른다. 앞에 나온 것과 똑같은 선택은 다시 싣지 않는다.
-- **검사**: 직전 선택·즐겨찾기·실행기 지름길·직접 지정 모두 세션을 띄우기 직전의 설정으로 다시 본다(목록·강도·전역 차단). 역할이 없는 세션이라 특정 역할만 막은 차단은 걸리지 않는다. 막힌 즐겨찾기는 흐리게 보이고 고를 수 없다. 막힌 직전 선택은 버리고 다시 고르게 한다.
+- **검사**: 직전 선택·즐겨찾기·실행기 지름길·직접 지정 모두 세션을 띄우기 직전의 설정으로 다시 본다(목록·강도·전역 차단). 역할이 없는 세션이라 처음부터 특정 역할만 막은 차단은 걸리지 않는다. 전역 차단에서 일부 역할만 푼 모델(`kadan runners unblock <모델> --roles …`)은 계속 막히고, 통째로 풀거나 남은 역할을 모두 풀어야 쓸 수 있다. 막힌 즐겨찾기는 흐리게 보이고 고를 수 없다. 막힌 직전 선택은 버리고 다시 고르게 한다.
 - **명령**: 다른 역할과 같은 `spawn` 틀로 만들되 Stop 훅은 붙이지 않는다.
 - **직전 선택 파일**: `$KADAN_HOME/solo-last.json`(권한 600). 마지막 선택(`last`)과 실행기별 마지막 모델(`byRunner`)을 담는다. `kadan solo`가 새 세션을 실제로 만든 뒤에만 쓴다. `--cmd`로 연 세션, 실패, `kadan start --profile solo`는 쓰지 않는다. 파일이 깨졌으면 직전 선택이 없는 것으로 본다. 자주 바뀌는 기계 상태라 revision·이유를 받는 이 설정 파일에 넣지 않는다.
 

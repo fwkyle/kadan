@@ -297,7 +297,7 @@ test('#561 합류: 실제 cmdTake 배선이 promoteBriefSender·startWith(cmdSta
   const body = source.slice(source.indexOf('export function cmdTake('), source.indexOf('export function cmdAutostart('));
   assert.ok(body.length > 0);
   for (const pattern of [/const brief = promoteBriefSender\(\{floor, sendGuarded: guardedSend/, /lateAutopilotFor\(\{role, roleProfile, via: 'promote'\}\)/,
-    /start: brief\.startWith\(cmdStart, sessionName\)/, /send: brief\.send/, /role: process\.env\.KADAN_ROLE \|\| role/])
+    /start: brief\.startWith\(cmdStart, sessionName\)/, /send: brief\.send/, /role: takeNoticeRole\(\{sub: argv\[0\], role, caller: process\.env\.KADAN_ROLE\}\)/])
     assert.match(body, pattern);
   // 창 설정 확인은 이름·모델 결정(resolveTake)보다 앞이다.
   assert.ok(body.indexOf('requireWindowChoice()') < body.indexOf('resolveTake('));

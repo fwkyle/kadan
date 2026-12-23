@@ -508,6 +508,18 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 - **`system`**: `{autopilot: {on, level, since, until}, secretary: {alive, session}, watch: {state, label}}`. `project` 0개 빈 응답에서는 `null`이다. `watch.state`는 `ok`·`stale`·`absent`·`starting`·`error`·`unknown`이며, 정상 주기(`ok` → `ok`)가 이어지는 동안 본문과 `ETag`가 바뀌지 않는다.
 - **`mine.merges.count`**: 범위 안 `merge === true`인 열린 결정 수(결정 읽기 실패 시 `null`, `project` 0개는 `0`).
 - **`mine.decisions.items[]` 추가 칸**: `revision`, `repo`, `chat`, `options`(최대 8개), `recommendation`, `reason`(220자), `hasBody`, `proceeded`, `mergeInfo`(`merge: true`일 때 `{prs, head, reviewSha, review, match, ci, ciAt}`, 아니면 `null`).
+  - **`mergeInfo.match`**: 결정 글에 적힌 PR head와 업무의 검수 커밋을 맞춰 본 결과다. `review: "pass"`는 통과한 검수가 있다는 뜻일 뿐이므로 이 칸을 함께 본다.
+
+    | 값 | 뜻 |
+    | --- | --- |
+    | `same` | PR head와 같은 커밋을 본 검수자들의 최신 판정이 모두 통과다 |
+    | `changes` | PR head와 같은 커밋을 본 검수자 중 최신 판정이 `changes`인 사람이 있다. 다른 검수자의 통과가 있어도 이 값이다. 이 창구는 기각 기록을 읽지 않으므로 `kadan review-dismiss`로 기각한 `changes`도 이 값이다(기각까지 본 판정은 `kadan merge-check`) |
+    | `different` | 통과한 검수가 PR head와 다른 커밋을 봤다 |
+    | `ambiguous` | 결정 글의 짧은 head가 서로 다른 검수 커밋 둘 이상과 맞아 하나로 정할 수 없다 |
+    | `null` | 맞춰 보지 못했다(PR head·연결 업무·통과한 검수·검수 커밋 중 하나를 모름) |
+
+    `changes`와 `ambiguous`는 2026-12-23에 더했다. 그전에는 두 경우 모두 `null`이었다. 칸 이름과 타입은 그대로이고, 위 코드 칸 약속대로
+    받는 쪽은 모르는 값을 `null`과 같이 "그 밖"으로 다루면 된다(같은 커밋이 통과했다고 표시하는 것은 `same`일 때만).
 - **`attention.alerts.items[]` / `attention.stuck.items[]`**: 각 최대 30개. 경보(`{id, kind, role, session, recipient, workKey, repo, summary, at}`)와 막힘(`{executionKey, workKey, repo, title, role, session, bucket, reason, since}`). `stuck.count === null`이면 `stuck.items`는 `[]`다.
 - **`open.items[].repo`** 및 **`paused.items[]`**: 열린 업무마다 `repo` 추가, 보류 업무 목록(`{key, repo, title, owner, pausedAt, reason, round, stage}`, 최대 50개) 추가.
 

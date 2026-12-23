@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { useResource } from "../resource";
+import { useMoves } from "../navigation";
 import type { Decision, Row, Stamp } from "../types";
 import { CardLink, DocumentContent, ErrorMessage, Freshness, Health, AppContext, Facts, Loading, time, Roll, Pulse, Spark, useSkin } from "../ui";
 import Radar from "../Radar";
@@ -9,7 +10,7 @@ import type { AutopilotStrip } from "../autopilot-repos";
 import { radarBlips } from "../radar-blips";
 import { ALERT_SHOWN, STOP_SHOWN, alertMore, firstLine, groupAskText, groupStopped, headRest, shortenTurn, type StopGroup } from "../stopped";
 import {
-  bandChips, isIdleSuper, liveLabel, shownSupervisors, supervisorLife, supervisorLine, supervisorRowClass,
+  bandChips, isIdleSuper, liveRowLabel, shownSupervisors, supervisorLife, supervisorLine, supervisorRowClass,
   type FlowSummary, type LiveSession, type OpenAlerts, type Supervisors,
 } from "../status-band";
 import { buildMap } from "../strategy-map";
@@ -113,8 +114,10 @@ export default function Status({url}: {url: URL}) {
   const autopilotRes = useAutopilotRepos();
   const skin = useSkin(), [flowMore, setFlowMore] = useState(false);
   const context = useContext(AppContext), scrolled = useRef("");
+  // 이동 한 번에 한 번만 스크롤한다. 자동 갱신은 순번이 그대로라 다시 하지 않고, 같은 칩을 다시 누르면 순번이 올라 다시 한다.
+  const move = useMoves() + url.hash;
   useEffect(() => {
-    if (!data || !url.hash.startsWith("#status-") || scrolled.current === url.hash) return;
+    if (!data || !url.hash.startsWith("#status-") || scrolled.current === move) return;
     const target = document.getElementById(url.hash.slice(1));
     if (target) {
       // '전체 현황 더 보기' 접힘 안의 칸을 가리키는 주소면 접힘도 함께 연다.
@@ -122,9 +125,9 @@ export default function Status({url}: {url: URL}) {
       if (more instanceof HTMLDetailsElement) more.open = true;
       if (target instanceof HTMLDetailsElement) target.open = true;
       target.scrollIntoView({block:"start"});
-      scrolled.current = url.hash;
+      scrolled.current = move;
     }
-  }, [url.hash, data]);
+  }, [move, data]);
   const copy = async (text: string) => {
     try { await navigator.clipboard.writeText(text); context.notice("질문을 복사했습니다. 전달할 곳에 붙여 넣으세요."); }
     catch { context.notice("복사하지 못했습니다. 카드에서 내용을 확인하세요."); }
@@ -240,7 +243,7 @@ export default function Status({url}: {url: URL}) {
       <ul id="status-live-list" className="st-live" aria-label="살아 있는 담당과 모델">
         {data.live === null ? <li className="st-live-row"><small>세션 상태 모름</small></li>
           : data.live.length === 0 ? <li className="st-live-row"><small>열린 담당 창이 없습니다.</small></li>
-          : data.live.map(s => <li key={s.role} data-fresh={`live:${s.role}:${s.pidState}`} className={"st-live-row" + (s.pidState === "changed" ? " st-live-changed" : "")} title={s.pidState === "changed" ? "PID가 바뀌었습니다. 확인이 필요합니다." : undefined}><strong>{s.role}</strong><small>{liveLabel(s)}</small><Spark values={data.activity?.[s.role]} /></li>)}
+          : data.live.map(s => <li key={s.role} data-fresh={`live:${s.role}:${s.pidState}`} className={"st-live-row" + (s.pidState === "changed" ? " st-live-changed" : "")} title={s.pidState === "changed" ? "PID가 바뀌었습니다. 확인이 필요합니다." : undefined}><strong>{s.role}</strong><small>{liveRowLabel(s)}</small><Spark values={data.activity?.[s.role]} /></li>)}
         <li className="st-live-row"><a href="#strategy-map">전략 맵에서 담당 전체 보기</a></li>
       </ul></details>
       <section id="status-supers" className="st-section">

@@ -148,15 +148,30 @@ process.stdin.on('data',b=>fs.appendFileSync(base+'.received',b));
   assert.equal(question.status, 0, question.stderr);
   until(() => fs.readFileSync(path.join(home, `${SOLO}.received`), 'utf8').includes('SOLO_QUESTION_MAIL'), '연결 없는 질문 우편 전달');
 
-  // solo 창 안의 승격 세 이름은 거절(비서 확인 요청을 남기지 않는다). take accept는 이 검사를 거치지 않는다.
+  // solo 창 안의 승격 세 이름은 승격 길로 간다(PR 4). 이 가짜 실행기는 대화 기록을 열지 않아 원본 대화를 확정하지 못하므로
+  // 세션을 만들기 전에 사용법 거절(종료 2)로 끝난다: 비서 확인 요청도, 새 세션도, 원장 기록도 남기지 않는다.
+  const beforePromote = {ledger: readLedger(home).length, sessions: tmux(['list-sessions', '-F', '#{session_name}']).stdout};
   for (const name of ['take', 'adopt', 'promote']) {
     const r = call([name], {KADAN_ROLE: SOLO});
     assert.equal(r.status, 2, `${name}: ${r.stderr}`);
-    assert.match(r.stderr, /자유 세션\(solo\) memo-free 안에서는 kadan take\(adopt·promote\)를 쓸 수 없다/u);
+    assert.match(r.stderr, /자유 세션 memo-free이\(가\) 연 대화를 하나로 확정하지 못했다.*확정되기 전에는 승격하지 않는다/u);
     assert.doesNotMatch(r.stdout + r.stderr, /비서 우편함에 확인 요청 저장/u);
   }
+  // 밖에서 --from: 같은 원본 확인을 거치고, 원본을 두 가지로 가리키거나 solo가 아닌 역할을 가리키면 거절한다.
+  const from = call(['take', '--from', SOLO], {KADAN_ROLE: ''});
+  assert.equal(from.status, 2, from.stderr);
+  assert.match(from.stderr, /연 대화를 하나로 확정하지 못했다/u);
+  const both = call(['take', '--from', SOLO, '--resume', 'abc', '--harness', 'claude'], {KADAN_ROLE: ''});
+  assert.equal(both.status, 2, both.stderr);
+  assert.match(both.stderr, /--from과 --resume·--harness를 같이 줄 수 없다/u);
+  const elsewhere = spawnSync(process.execPath, [cli, 'take', '--from', SOLO], {env: {...env, KADAN_ROLE: ''}, cwd: os.tmpdir(), encoding: 'utf8', timeout: 30000});
+  assert.equal(elsewhere.status, 2, elsewhere.stderr);
+  assert.match(elsewhere.stderr, /부른 폴더가 자유 세션 memo-free을\(를\) 띄운 폴더와 다르거나 확인할 수 없다/u);
+  assert.equal(readLedger(home).length, beforePromote.ledger, '승격 거절은 원장에 아무것도 남기지 않는다');
+  assert.equal(tmux(['list-sessions', '-F', '#{session_name}']).stdout, beforePromote.sessions, '승격 거절은 세션을 만들지 않는다');
+  assert.equal(alive(SOLO), true, '원본 solo는 그대로 살아 있다');
   const accept = call(['take', 'accept', 'missing-id', '--summary', '요약'], {KADAN_ROLE: SOLO});
-  assert.doesNotMatch(accept.stderr, /안에서는 kadan take/u);
+  assert.doesNotMatch(accept.stderr, /승격하지 않는다/u);
 
   // 거울 규칙: 끈 뒤 같은 이름을 다른 프로필·프로필 없이 새로 띄우지 못하고, solo로는 다시 띄운다.
   const stopped = call(['stop', SOLO]);

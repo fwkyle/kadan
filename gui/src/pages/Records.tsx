@@ -105,6 +105,8 @@ export function Mailbox({ url }: { url: URL }) {
       }
     >("mail?" + url.searchParams),
     data = resource.data;
+  // 자료가 오기 전이나 목록에 없는 역할이어도 주소의 역할은 선택지에 둔다. 없으면 선택칸이 '전체'로 풀려 다음 조회에서 조건이 빠진다.
+  const roles = [...new Set([...(data?.roles || []), url.searchParams.get("mailRole") || ""])].filter(Boolean);
   return (
     <section>
       <h1>우편함</h1>
@@ -122,7 +124,7 @@ export function Mailbox({ url }: { url: URL }) {
             label: "기준 역할",
             options: [
               ["", "전체"],
-              ...(data?.roles || []).map((r) => [r, r] as [string, string]),
+              ...roles.map((r) => [r, r] as [string, string]),
             ],
           },
           {

@@ -34,7 +34,7 @@ const PRIVATE_PATTERNS = [
 // 값 전체(키 포함)를 훑어 개인정보 꼴이 있는 칸을 찾는다. 반환: [{at, kind}]
 // 위치(at)에는 키·값 원문을 넣지 않는다: 형식이 정한 칸 이름만 쓰고, 그 밖의 키(families의 계열 이름 등)는 순번 [n]으로 적는다.
 const SAFE_KEYS = new Set(['format', 'version', 'createdAt', 'kadanVersion', 'preset', 'name', 'label', 'roles', 'fallback', 'runners',
-  'families', 'blocked', 'runner', 'model', 'effort', 'reason', ...SETTINGS_ROLES]);
+  'families', 'blocked', 'fromGlobal', 'runner', 'model', 'effort', 'reason', ...SETTINGS_ROLES]);
 export function findPrivate(value, at = '$') {
   const hits = [];
   const scan = (text, where) => { for (const [kind, re] of PRIVATE_PATTERNS) if (re.test(text)) hits.push({at: where, kind}); };
@@ -91,7 +91,8 @@ export function exportPreset(home, {name, now = () => new Date()}) {
     preset: {name, label: preset.label ?? name, roles, fallback},
     runners: Object.keys(settings.runners).filter(r => used.includes(r)),
     families: settings.families ?? {},
-    blocked: (settings.blocked ?? []).map(({model, roles: only, reason}) => ({model, ...(only ? {roles: only} : {}), reason})),
+    blocked: (settings.blocked ?? []).map(({model, roles: only, fromGlobal, reason}) =>
+      ({model, ...(only ? {roles: only, ...(fromGlobal ? {fromGlobal: true} : {})} : {}), reason})),
   };
   const hits = findPrivate(out, 'export');
   if (hits.length)
@@ -244,7 +245,9 @@ function missingReport(next, preset, readCodexModels) {
 function ruleDifferences(next, file) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const mine = next.families ?? {}, theirs = file.families;
-  const blockKey = b => `${b.model}${b.roles ? `@${[...b.roles].sort().join(',')}` : ''}`;
+  // fromGlobal(전역 차단에서 일부만 풀고 남은 항목)은 역할 목록이 같아도 막는 범위가 다르다(자유 세션도 막는다).
+  const blockKey = b => !b.roles ? b.model
+    : `${b.model}@${[...b.roles].sort().join(',')}${b.fromGlobal ? '+fromGlobal' : ''}`;
   const myBlocked = new Map((next.blocked ?? []).map(b => [blockKey(b), b])), fileBlocked = new Map(file.blocked.map(b => [blockKey(b), b]));
   const diff = {
     families: {
