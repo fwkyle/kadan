@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { assertSingleWatch, watchProcessName } from '../src/watch-system.mjs';
 import { readWatchProcesses } from '../src/watch-overview.mjs';
 
@@ -86,4 +88,93 @@ test('옛 6자 해시가 겹치던 두 홈이 서로 다른 이름을 받는다'
   assert.doesNotThrow(() => assertSingleWatch(ps(`999999 ${a}`), b));
   const out = `44 Mon Sep  7 00:00:00 2026 ${a}\n45 Mon Sep  7 00:00:00 2026 ${b}`;
   assert.deepEqual(readWatchProcesses(() => ({ status: 0, stdout: out }), a).map((p) => p.pid), [44]);
+});
+
+// TODO:KDN-TODO-825 5번: process.title은 처음 명령줄 길이까지만 바뀐다(macOS·리눅스). 짧은 명령줄로 켠 다른 홈의 감시기는
+// 이름 끝의 해시가 잘려 같은 감시기를 못 찾았다. macOS의 ps는 이름이 명령줄 자리를 채우면 뒤에 환경까지 붙인다.
+// ps 원문은 환경이 섞일 수 있어 단언 메시지에 넣지 않는다(PID와 참·거짓만 비교한다).
+const shortDir = mk('short');
+// 'node <파일> watch' 길이: cli.mjs 18자, ab.mjs 17자, w.mjs 16자. 짧은 이름은 17자다.
+for (const file of ['cli.mjs', 'ab.mjs', 'w.mjs']) fs.writeFileSync(path.join(shortDir, file), `
+const {assertSingleWatch} = await import(process.env.SYSTEM);
+const {spawnSync} = await import('node:child_process');
+const before = process.title;
+try { assertSingleWatch(spawnSync, process.env.NAME); console.log('ready'); setInterval(() => {}, 1000); }
+catch (error) { console.log(error.message, process.title === before ? '(이름 그대로)' : ''); }
+`);
+async function shortWatch(t, home, args = ['cli.mjs', 'watch']) {
+  const child = spawn('node', args, { cwd: shortDir, stdio: ['ignore', 'pipe', 'inherit'], env: {
+    PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, NAME: name(home),
+    SYSTEM: new URL('../src/watch-system.mjs', import.meta.url).href } });
+  t.after(() => child.kill());
+  const [line] = await once(child.stdout, 'data');
+  return { pid: child.pid, said: String(line).trim() };
+}
+
+test('명령줄이 짧아 이름이 잘려도 같은 홈의 두 번째 감시기를 거절하고, 이름이 같은 다른 폴더의 홈은 허용한다', async t => {
+  const first = await shortWatch(t, otherA);
+  assert.equal(first.said, 'ready');
+  const again = await shortWatch(t, otherA);
+  assert.equal(again.said, `watch가 이미 실행 중이다 (PID ${first.pid})`);
+  const other = await shortWatch(t, otherB);
+  assert.equal(other.said, 'ready');
+  const pids = home => readWatchProcesses(spawnSync, name(home)).map((p) => p.pid);
+  assert.deepEqual(pids(otherA), [first.pid]);
+  assert.deepEqual(pids(otherB), [other.pid]);
+  assert.equal(pids(defaultHome).some((pid) => [first.pid, other.pid].includes(pid)), false, '기본 홈 감시기로 세지 않는다');
+});
+
+test('명령줄이 긴 감시기와 짧은 감시기도 같은 홈이면 서로 찾는다', async t => {
+  const long = await shortWatch(t, otherA, ['cli.mjs', 'watch', 'x'.repeat(80)]);
+  assert.equal(long.said, 'ready');
+  const short = await shortWatch(t, otherA);
+  assert.equal(short.said, `watch가 이미 실행 중이다 (PID ${long.pid})`);
+  assert.deepEqual(readWatchProcesses(spawnSync, name(otherA)).map((p) => p.pid), [long.pid]);
+});
+
+test('짧은 감시기가 먼저 떠 있어도 명령줄이 긴 같은 홈의 감시기를 거절한다', async t => {
+  const short = await shortWatch(t, otherA);
+  assert.equal(short.said, 'ready');
+  const long = await shortWatch(t, otherA, ['cli.mjs', 'watch', 'x'.repeat(80)]);
+  assert.equal(long.said, `watch가 이미 실행 중이다 (PID ${short.pid})`);
+});
+
+test('명령줄 17자는 온전히 구별해 켜고, 16자는 이름을 되돌리고 시작하지 않는다(중복을 막을 수 없다)', async t => {
+  const tiny = await shortWatch(t, otherA, ['w.mjs', 'watch']);
+  assert.match(tiny.said, /명령줄이 너무 짧아.*\(이름 그대로\)$/);
+  assert.deepEqual(readWatchProcesses(spawnSync, name(otherA)), []);
+  const first = await shortWatch(t, otherA, ['ab.mjs', 'watch']);
+  assert.equal(first.said, 'ready');
+  const again = await shortWatch(t, otherA, ['ab.mjs', 'watch']);
+  assert.equal(again.said, `watch가 이미 실행 중이다 (PID ${first.pid})`);
+  const other = await shortWatch(t, otherB, ['ab.mjs', 'watch']);
+  assert.equal(other.said, 'ready');
+});
+
+// 검수 지적 31d167b5-1: 짧은 이름을 앞부분만 비교하면 해시 앞 6자가 같은 두 홈이 다시 섞였다.
+// 두 경로는 고정값이라 다른 작업 폴더에서 같은 시험이 동시에 돌 수 있다. 그래서 상대 홈의 PID로 오인하지 않는지만 본다.
+test('해시 앞 6자가 같은 두 홈을 짧은 명령줄로 켜도 서로 다른 홈으로 구별한다', async t => {
+  const a = await shortWatch(t, COLLIDE_A), b = await shortWatch(t, COLLIDE_B);
+  for (const watch of [a, b]) assert.match(watch.said, /^(ready|watch가 이미 실행 중이다 \(PID \d+\))$/);
+  assert.equal(b.said.includes(`PID ${a.pid})`), false, 'A의 감시기를 B의 것으로 보지 않는다');
+  const pids = home => readWatchProcesses(spawnSync, name(home)).map((p) => p.pid);
+  assert.equal(pids(COLLIDE_A).includes(b.pid), false);
+  assert.equal(pids(COLLIDE_B).includes(a.pid), false);
+});
+
+test('짧은 이름과 뒤에 환경이 붙은 줄도 그 홈의 감시기로 읽고, 잘린 이름·다른 홈·기본 홈은 아니다', () => {
+  const short = (full) => `kadan:${Buffer.from(full.slice(-16), 'hex').toString('base64url')}`;
+  const found = (lines, who) => {
+    const out = lines.map((line, i) => `${i + 1} Mon Sep  7 00:00:00 2026 ${line}`).join('\n');
+    return readWatchProcesses(() => ({ status: 0, stdout: out }), who).map((p) => p.pid);
+  };
+  for (const [homeA, homeB] of [[otherA, otherB], [COLLIDE_A, COLLIDE_B]]) {
+    const a = name(homeA), b = name(homeB);
+    assert.equal(short(a).length, 17);
+    const lines = [a, `${a} PATH=/x`, short(a), `${short(a)} PATH=/x`, short(a).slice(0, 16), a.slice(0, -1),
+      `kadan-watch:${a.slice(-16, -10)}`, 'kadan:', short(b), b, 'kadan-watch', 'kadan-watch PATH=/x', `node ${a}`];
+    assert.deepEqual(found(lines, a), [1, 2, 3, 4]);
+    assert.deepEqual(found(lines, b), [9, 10]);
+    assert.deepEqual(found(lines, 'kadan-watch'), [11], '기본 홈은 지금처럼 정확히 같은 줄만');
+  }
 });

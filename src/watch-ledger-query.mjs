@@ -13,6 +13,12 @@ const CHUNK = 256;
 // 쓰는 쪽(openLedgerView)과 원본(openDatabase)의 대기와 같은 값이다. 최악 지연은 docs/watch-thresholds.md에 있다.
 export const WATCH_QUERY_BUSY_MS = 15_000;
 
+// 수집 뒤에 조회 캐시가 다시 만들어져 옛 손잡이로는 답할 수 없다는 오류. 다음 수집의 새 손잡이는 정상이라
+// 감시기는 잠금 오류처럼 그 주기만 건너뛴다(watch-runner.mjs). 조회 위치 손상처럼 원인을 모르는 오류에는 붙이지 않는다.
+const VIEW_CHANGED = 'KADAN_WATCH_VIEW_CHANGED';
+const viewChanged = why => Object.assign(new Error(`감시 수집 손잡이: ${why}`), {code: VIEW_CHANGED});
+export const isWatchViewChanged = error => error?.code === VIEW_CHANGED;
+
 // 호출 시점 조회 횟수(진단·시험용). 변화 없는 주기에는 늘지 않아야 한다.
 export const watchLedgerQueryStats = {opens: 0};
 
@@ -29,10 +35,10 @@ export function createWatchLedgerQuery(home, {view, generation, position, revisi
     let source;
     try {
       db.exec('BEGIN');
-      if (metaGet(db, 'generation') !== generation) throw new Error('감시 수집 손잡이: 조회 캐시 세대가 바뀜');
+      if (metaGet(db, 'generation') !== generation) throw viewChanged('조회 캐시 세대가 바뀜');
       if (view === 'projected') {
         const saved = db.prepare('SELECT value FROM watch_mail_projection WHERE id=1').get();
-        if (!saved || JSON.parse(saved.value).revision !== revision) throw new Error('감시 수집 손잡이: 감시 투영이 바뀜');
+        if (!saved || JSON.parse(saved.value).revision !== revision) throw viewChanged('감시 투영이 바뀜');
       }
       source = openDatabase(home, {readOnly: true});
       source.exec('BEGIN');
@@ -60,11 +66,12 @@ export function createWatchLedgerQuery(home, {view, generation, position, revisi
     }
     return result;
   };
-  // 종류 색인이 이 수집의 위치까지 적용돼 있어야 한다(같은 세대에서 색인은 앞으로만 간다).
+  // 종류 색인이 이 수집의 위치까지 적용돼 있어야 한다. 같은 세대에서 색인은 앞으로만 가고, 뒤처지는 것은
+  // 정기 대조가 색인을 비워 다시 만들게 한 때뿐이다(다음 수집이 다시 만든다).
   const indexReady = db => {
     const meta = watchKindMeta(db);
     if (!meta || meta.version !== WATCH_KIND_VERSION || meta.generation !== generation || !(meta.position >= position)) {
-      throw new Error('감시 수집 손잡이: 종류 색인이 이 수집보다 뒤처짐');
+      throw viewChanged('종류 색인이 이 수집보다 뒤처짐');
     }
   };
   const kindPositions = (db, names, {after = 0, upTo = position, key = null} = {}) => {

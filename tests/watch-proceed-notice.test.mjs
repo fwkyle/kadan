@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runWatch} from './helpers/watch-runner.mjs';
 import {runProceedNotices, proceedNoticedKeys, PROCEED_NOTICE_KIND} from '../src/watch-proceed-notice.mjs';
+import {createWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 
 // 자격이 생긴 순간의 본인 안내: 실제 감시 주기(runWatch)를 가짜 시계·가짜 전달로 돈다. 운영 홈·tmux·디코에 닿지 않는다.
 const MIN = 60_000;
@@ -122,4 +123,21 @@ test('후보가 없는 주기는 원장 대조도 하지 않는다(열린 결정
   assert.deepEqual(out, {sent: 0, held: 0, failed: 0, skipped: 0});
   assert.equal(touched, 0);
   assert.equal(state.seeded, false);
+});
+
+test('첫 복원 읽기가 한 번 실패해도 이미 안내한 결정을 다시 보내지 않는다(TODO:KDN-TODO-825 3번)', () => {
+  const d = decision(), ap = apOf(), sent = [], records = [];
+  const noticed = {kind: 'alert', alertKind: PROCEED_NOTICE_KIND,
+    noticeKeys: [`${d.id}@${ap.startedAt}`], delivered: true};
+  let reads = 0;
+  const entries = createWatchLedgerHandle({view: 'raw', generation: 1, position: 1, count: 1, states: new Map(),
+    query: {kind: () => { if (++reads === 1) throw new Error('읽기 실패'); return [noticed]; }}});
+  const state = {seeded: false, keys: new Set()};
+  const run = () => runProceedNotices({proceedable: [d], ap, parents, liveSessions: new Set([`kadan-${REQ}`]),
+    entries, state, send: (...args) => sent.push(args), record: e => records.push(e), clock: '00:00'});
+  assert.throws(run, /읽기 실패/);
+  for (let i = 0; i < 3; i++) run();
+  assert.equal(sent.length, 0, '이미 안내한 결정');
+  assert.equal(records.length, 0);
+  assert.equal(reads, 2, '복원에 성공한 뒤에는 원장을 다시 읽지 않는다');
 });
