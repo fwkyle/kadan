@@ -9,7 +9,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {autopilotGuard, guardedReason} from '../src/autopilot-guard.mjs';
-import {initSettings} from '../src/runner-settings.mjs';
+import {blockModel, initSettings} from '../src/runner-settings.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 
 const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
@@ -31,7 +31,7 @@ const settingsEvents = home => readLedger(home).filter(e => e.kind === 'runner-s
 
 // 쓰기 하위 명령 × --quote 여부. export는 --out 없을 때만 읽기다.
 const WRITES = [['set', 'worker'], ['preset', 'fast'], ['preset', 'add', 'fast'], ['fallback', 'worker'], ['compare', 'on'], ['compare', 'off'],
-  ['runner', 'codex'], ['model', 'codex'], ['block', 'm'], ['import', 'f.json'], ['favorite'], ['init']];
+  ['runner', 'codex'], ['model', 'codex'], ['block', 'm'], ['unblock', 'm'], ['import', 'f.json'], ['favorite'], ['init']];
 
 test('가드: 쓰기는 비어 있지 않은 --quote 문자열이 있을 때만 통과(값 없음 true·빈 값·공백은 거절)', () => {
   for (const args of WRITES) {
@@ -89,6 +89,25 @@ test('CLI: 켜진 홈의 역할 세션 — --quote 있으면 저장·원장에 �
   const human = cli(home, ['runners', 'preset', 'add', 'quick', '--revision', '2', '--reason', '시험']);
   assert.equal(human.status, 0, human.stderr);
   assert.equal(settingsEvents(home).at(-1).quote, undefined);
+});
+
+test('CLI unblock: 켜진 홈의 역할 세션은 --quote 없으면 종료 2·차단 그대로, 있으면 풀리고 원장에 원문이 남는다', () => {
+  const home = makeHome();
+  const blocked = () => JSON.parse(fs.readFileSync(path.join(home, 'runner-settings.json'), 'utf8')).blocked;
+  blockModel(home, {model: 'm', roles: 'reviewer', revision: 1, by: '사람', reason: '막은 이유', record: () => {}});
+  const before = {model: 'm', roles: ['reviewer'], reason: '막은 이유'};
+  const base = ['runners', 'unblock', 'm', '--revision', '2', '--reason', '푸는 이유'];
+  const no = cli(home, base, 'a-작업');
+  assert.equal(no.status, 2, no.stdout + no.stderr);
+  assert.match(no.stderr, /Autopilot이 켜져 있어.*kadan runners unblock.*--quote/);
+  assert.deepEqual(blocked(), [before]);
+  assert.equal(settingsEvents(home).length, 0);
+  const ok = cli(home, [...base, '--quote', QUOTE], 'a-작업');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(blocked(), []);
+  const last = settingsEvents(home).at(-1);
+  assert.deepEqual([last.action, last.by, last.quote, last.viaChat, last.before, last.after, last.reason],
+    ['unblock', 'a-작업', QUOTE, true, before, null, '푸는 이유']);
 });
 
 test('CLI: 꺼진 홈에서는 역할 세션도 --quote 없이 쓴다', () => {
