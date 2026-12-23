@@ -38,6 +38,7 @@ export function cardCommand(args,flags,{home,by,floor}) {
   }
   if(['update','note','progress'].includes(command)) {
     const patch=command==='progress'?{activity:flags.activity}:{};
+    // 자유 세션(solo)은 카드 담당이 될 수 없다. 거절은 저장소(card-store.mjs update)가 쓰기 전에 한다(대시보드 폼과 같은 문).
     if(command==='update')for(const k of ['title','status','scope','board','role'])if(flags[k]!==undefined)patch[k]=flags[k];
     if(command==='update'&&flags['work-type']!==undefined)patch.workType=flags['work-type'];
     if(command==='update'&&flags.difficulty!==undefined)patch.difficulty=flags.difficulty;

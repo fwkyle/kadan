@@ -10,6 +10,7 @@ import {startRoleProfile} from './role-instructions.mjs';
 import { withHierarchyLock } from './hierarchy-lock.mjs';
 import { launchStart } from './role-conversation.mjs';
 import { isSupervisorActor } from './actors.mjs';
+import { SOLO_PROFILE, soloSuccessorMessage } from './solo-guard.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const session = role => `kadan-${role}`;
@@ -201,6 +202,8 @@ export class Handover {
         throw new Error('후임 이름이 사용 중이거나 과거 사용됨');
       if (previous.floor && previous.floor !== this.floor.name) throw new Error('실행 바닥 불일치');
       const successor = existing ? this.existingSuccessor(to) : null;
+      // 자유 세션(solo)을 후임으로 받아 조직에 넣는 우회를 막는다(solo-guard.mjs).
+      if (successor?.roleProfile === SOLO_PROFILE) throw new Error(soloSuccessorMessage(to));
       // 슈퍼감독 자리는 프로필과 이름 꼴로 판정하는 곳이 있다(결정 요청 권한 등). 둘 중 하나라도 아니면 넘기지 않는다.
       if (successor && roleProfile === 'super' && (successor.roleProfile !== 'super' || !isSupervisorActor(to)))
         throw new Error(`--existing 후임이 슈퍼감독 자리를 받을 수 없음(프로필 ${successor.roleProfile ?? '없음'}, 이름 ${to}): ` +

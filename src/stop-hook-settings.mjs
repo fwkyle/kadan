@@ -76,7 +76,10 @@ function afterExecutable(cmd, head) {
 // 끝에 붙이지 않는 이유: 끝에는 위치 인자(프롬프트)가 올 수 있다. 판단할 수 없는 명령은 그대로 둔다.
 // warn(메시지): 설정 파일이 있는데도 훅을 붙이지 못할 때 부른다(조용히 빠지지 않게). 기본은 알리지 않는다.
 // home은 claude 명령으로 확인하고 낱말을 나눈 뒤에만 읽는다 — codex 등 바로 돌아가는 명령은 원장 위치를 읽지 않는다.
-export function withStopHook(cmd, home, warn = () => {}) {
+// roleProfile이 'solo'(자유 세션)면 붙이지 않는다: 완료 판정이 없는 프로필이다. 붙이는 다섯 자리(시작·설정 표 명령·재시작·깨우기·복원)가
+// 모두 프로필을 넘겨야 다시 연 solo에도 붙지 않는다.
+export function withStopHook(cmd, home, warn = () => {}, {roleProfile} = {}) {
+  if (roleProfile === 'solo') return cmd;
   if (typeof cmd !== 'string' || launchIdentityOf(cmd).harness !== 'claude') return cmd;
   const words = commandWords(cmd);
   if (!words?.length) return cmd;

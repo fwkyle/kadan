@@ -323,6 +323,9 @@ export const existsWithGlobStrict = pattern => globPaths(pattern, {strict: true}
 // 대화가 아직 없어서(첫 입력 전·미저장) 못 찾은 거절에만 conversationAbsent 표시를 단다. 여러 개·형식 불일치 같은 다른 거절과
 // 가르려는 것이고(방금 띄운 비서의 kadan up 안내가 쓴다), 문구와 거절 자체는 그대로다.
 const notYet = message => Object.assign(new Error(message), {conversationAbsent: true});
+// 하나로 확정하지 못한 거절에 그때 본 대화 번호 묶음(seenConversations)을 실어 준다. 문구와 거절 자체는 그대로다.
+// 쓰는 곳: 밖에서 대화 번호로 가리킨 kadan take가 "이 역할이 연 흔적 가운데 그 번호가 있는가"를 가른다(solo-guard.mjs soloTakeConflict).
+const withSeen = (error, seen) => Object.assign(error, {seenConversations: [...new Set(seen)].filter(id => typeof id === 'string')});
 
 // deps: pids, openFiles(), readJson(경로), processStartedAt(pid)(Unix ms), tmuxLocation, homeDir, exists(패턴)
 // 0개·여러 개·형식 불일치는 모두 거절한다. "가장 최근" 같은 추측은 없다.
@@ -336,9 +339,9 @@ export function findConversation(spec, deps) {
     const ids = [...new Set(files.map(file => re.exec(file)?.[1]).filter(Boolean))];
     const seen = new Set(ids);
     for (const extra of spec.evidence ?? []) for (const file of files) { const hit = new RegExp(homePattern(extra, homeDir)).exec(file)?.[1]; if (hit) seen.add(hit); }
-    if (seen.size > 1) throw new Error(`본체 사슬이 서로 다른 대화 ${seen.size}개의 흔적을 열고 있어 하나로 확정할 수 없다`);
-    if (ids.length === 0) throw notYet('이 역할이 열어 둔 대화 파일이 없다 — 첫 입력 전이거나 아직 저장되지 않았다');
-    if (ids.length > 1) throw new Error(`열린 대화 파일이 ${ids.length}개라 하나로 확정할 수 없다`);
+    if (seen.size > 1) throw withSeen(new Error(`본체 사슬이 서로 다른 대화 ${seen.size}개의 흔적을 열고 있어 하나로 확정할 수 없다`), seen);
+    if (ids.length === 0) throw withSeen(notYet('이 역할이 열어 둔 대화 파일이 없다 — 첫 입력 전이거나 아직 저장되지 않았다'), seen);
+    if (ids.length > 1) throw withSeen(new Error(`열린 대화 파일이 ${ids.length}개라 하나로 확정할 수 없다`), seen);
     id = ids[0];
   } else {
     const found = [];
@@ -349,7 +352,7 @@ export function findConversation(spec, deps) {
       if (json && typeof json === 'object') found.push({file, json, pid});
     }
     if (found.length === 0) throw notYet('이 역할의 프로세스에 묶인 대화 정보 파일이 없다');
-    if (found.length > 1) throw new Error(`대화 정보 파일이 ${found.length}개라 하나로 확정할 수 없다`);
+    if (found.length > 1) throw withSeen(new Error(`대화 정보 파일이 ${found.length}개라 하나로 확정할 수 없다`), found.map(item => item.json[spec.field]));
     const {json, file, pid} = found[0];
     let startedAt;
     try { startedAt = deps.processStartedAt(pid); }
@@ -373,7 +376,7 @@ export function findConversation(spec, deps) {
   }
   if (!CONVERSATION_ID.test(id)) throw new Error('찾은 대화 ID 형식이 안전하지 않다');
   if (spec.stored && !(deps.exists ?? existsWithGlob)(expandHome(spec.stored.replaceAll('{conversation}', id), homeDir)))
-    throw notYet('다시 열 대화가 아직 저장되지 않았다(첫 입력 전일 수 있다) — 기존 세션을 끄지 않는다');
+    throw withSeen(notYet('다시 열 대화가 아직 저장되지 않았다(첫 입력 전일 수 있다) — 기존 세션을 끄지 않는다'), [id]);
   return id;
 }
 

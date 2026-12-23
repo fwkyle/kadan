@@ -199,7 +199,7 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
   };
   return {
     name: "herdr",
-    create({ session, role, cwd, cmd }) {
+    create({ session, role, cwd, cmd, roleProfile }) {
       let command, workspaceId, tabId;
       try {
         socket();
@@ -216,6 +216,10 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
         const inherited = Object.fromEntries(Object.entries(env).filter(([k, v]) =>
           (k.startsWith("KADAN_") || ["PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME"].includes(k)) && k !== "KADAN_MEMORY_CHECK" && typeof v === "string"));
         inherited.KADAN_ROLE = session.startsWith("kadan-") ? session.slice(6) : role;
+        // 프로필 값도 역할처럼 자식 것으로 덮어쓴다(없으면 지운다). 물려받은 채 두면 자유 세션(solo)이 띄운 다른 역할의
+        // Stop 훅이 완료 기록을 건너뛰고, 감독이 띄운 solo가 감독 값을 물려받는다.
+        if (typeof roleProfile === "string" && roleProfile) inherited.KADAN_ROLE_PROFILE = roleProfile;
+        else delete inherited.KADAN_ROLE_PROFILE;
         // AI 도구의 로그인 셸이 PATH를 다시 만들 수 있다. 설치본과 시험 브랜치를 혼동하지 않는다.
         inherited.KADAN_CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
         const applied = call("layout.apply", { tab_id: tabId, focus: false,

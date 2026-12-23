@@ -52,6 +52,8 @@ export function isAiRunnerCommand(cmd, { known = AI_HARNESS_NAMES } = {}) {
 export function briefSkipReason({ reusing, roleProfile, noPrompt, cmd, known }) {
   if (reusing) return "reusing";
   if (!roleProfile) return "no-profile";
+  // 자유 세션(solo)은 지침·카드 계약이 없는 세션이다. 사람이 바로 말을 걸 창이라 첫 안내를 보내지 않는다.
+  if (roleProfile === "solo") return "solo";
   if (noPrompt) return "no-prompt";
   if (!isAiRunnerCommand(cmd, known ? { known } : undefined)) return "not-ai-runner";
   // 같은 대화를 resume으로 다시 연 세션은 이미 안내를 받았다. 새 대화로 확실한 것(new·fork)만 안내하고,

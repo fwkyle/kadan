@@ -239,3 +239,17 @@ test('exception 뒤 수동 경로 끝까지: 보고 → 완료 확정 → 검수
  workCommand(['link',f.key],{revision:f.works.get(f.key).revision,execution:own.key,phase:'review',round:'10',note:'따로 만든 검수 카드 연결'},ctx);
  assert.deepEqual(resolveWorkMail(f.home,{workKey:f.key,executionKey:own.key}),{workKey:f.key,executionKey:own.key});
 });
+
+test('자유 세션(solo)에는 자동 전달 실행을 배정하지 않는다: 실행·발령이 생기지 않는다',()=>{
+ // 통지 수신자(--notify, 기본은 업무 책임자)도 받지 않는다(1차 검수 재현: 통지가 업무 연결을 달고 solo에게 갔다).
+ for(const role of ['test-worker','test-reviewer','test-super']){
+  const f=fixture();
+  appendLedger({kind:'start',role,session:`kadan-${role}`,floor:'tmux',panePid:f.pids[role],cmd:'codex --model test-model',roleProfile:'solo'},f.home);
+  const before=[f.works.get(f.key).executions.length,f.cards.listSummaries().length,f.works.get(f.key).revision];
+  assert.throws(()=>f.configure(),e=>e.code==='KADAN_SOLO_REFUSED'&&e.exitCode===2
+   &&e.message.includes(`자유 세션(solo) ${role}에게는 자동 전달 ${role==='test-super'?'통지를 보낼':'담당을 맡길'} 수 없다`),role);
+  assert.equal(f.auto.get(f.key),null,'설정을 저장하지 않는다');
+  assert.deepEqual([f.works.get(f.key).executions.length,f.cards.listSummaries().length,f.works.get(f.key).revision],before);
+  assert.deepEqual(f.sent,[]);
+ }
+});

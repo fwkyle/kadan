@@ -15,6 +15,7 @@ import {hasLineBreak,parseWaiting,WAITING_FORMAT} from './work-waiting.mjs';
 import {planCardClose,closeWorkCards} from './work-card-close.mjs';
 import {planReplyWaitClose,closeReplyWaits} from './work-reply-wait-close.mjs';
 import {readSettings} from './runner-settings.mjs';
+import {assertNotSoloAssignee,soloStartEntries} from './solo-guard.mjs';
 
 function validatePreset(home,value){
  if(typeof value!=='string'||!value.trim())throw Object.assign(new Error('프리셋 이름을 적어주세요'),{exitCode:2});
@@ -119,6 +120,8 @@ export class WorkStore {
    const auto=validatedPreset?null:activePresetToPin(this.home);
    const pinned=validatedPreset?{preset:validatedPreset}:auto?{preset:auto,presetAuto:true}:{};
    const record={key,repo:key.split('/')[0],id:key.split('/')[1],repoPath,title:required(title,'업무 제목',200),goal:required(goal,'약속한 결과'),scope:required(scope,'전체 대상 범위'),acceptance:required(acceptance,'완료 조건'),owner:required(owner,'책임 감독',160),board:String(board),...pinned,status:'open',executions:[],mailRefs:[],progress:'',nextAction:'',turnOwner:'',result:'',revision:1,at:new Date().toISOString(),by,note:'업무 등록',action:'create'};
+   // 자유 세션(solo)은 업무 책임자가 될 수 없다. 명령·대시보드 폼이 모두 이 저장소를 지나므로 여기서 한 번 막는다(쓰기 전).
+   assertNotSoloAssignee({home:this.home,role:record.owner,what:'업무 책임(owner)을 맡길'});
    appendStream(this.home,stream,record);return this.get(key);
   });
  }
@@ -130,7 +133,7 @@ export class WorkStore {
   const onClosePlan=(plan,version,reply)=>{close={plan,version,reply};};
   let presetWarning=null;
   const saved=this.locked(()=>{
-   const work=this.#change(this.get(key),action,fields,{...opts,onClosePlan});
+   const work=this.#change(this.get(key),action,fields,{...opts,onClosePlan,mailTurn:false});
    // 다시 연 업무의 프리셋이 그사이 지워졌을 수 있다(닫힌 업무만 쓰는 프리셋은 지울 수 있다). 닫힌 업무는 수정할 수 없어
    // 다시 열기를 거절하면 막다른 길이므로 그대로 열고, 같은 트랜잭션 안에서 확인해 경고만 남긴다.
    if(action==='reopen')presetWarning=missingPresetWarning(this.home,work);
@@ -155,10 +158,12 @@ export class WorkStore {
   const prepared=prepare?prepareOutsideLock(this.home,prepare,{affects,initial}):()=>undefined;
   return this.locked(()=>{
    const current=this.get(key),{turnOwner,by,note}=decide(current,prepared());
-   return this.#change(current,'update',{turnOwner},{revision:current.revision,by,note});
+   // 우편 차례 반환은 solo 검사를 여기서 다시 하지 않는다: 업무 연결 우편은 보내기 전에 이미 읽은 원장으로 solo 수신자를 거절한다
+   // (commands/send.mjs·cli-guarded-send.mjs). 잠금 안에서 원장을 더 읽지 않는 이 길의 약속을 지킨다.
+   return this.#change(current,'update',{turnOwner},{revision:current.revision,by,note,mailTurn:true});
   });
  }
- #change(current,action,fields,{revision,by='사람',note,onClosePlan}={}){
+ #change(current,action,fields,{revision,by='사람',note,onClosePlan,mailTurn=false}={}){
   {
    const {history,...old}=current,key=current.key;
    if(Number(revision)!==current.revision)throw new Error('업무가 변경됨: 새로 읽고 다시 저장');
@@ -212,6 +217,13 @@ export class WorkStore {
     }
     // 같은 이름으로 다시 지정해도 책임이 이 시각에 다시 붙은 사건이다(세대 판정, handover-state.mjs). 다른 수정은 올리지 않는다.
     if(Object.hasOwn(fields,'owner'))next.ownerAssignedAt=next.at;
+    // 자유 세션(solo)에게 책임·차례를 넘기지 않는다. 그 칸을 바꾸는 수정에서만 시작 기록을 한 번 좁게 읽는다(다른 수정은 읽지 않는다).
+    // 우편 차례 반환(mailTurn)은 보내는 쪽이 이미 막았으므로 읽지 않는다.
+    if(!mailTurn&&(Object.hasOwn(plain,'owner')||Object.hasOwn(plain,'turnOwner'))){
+     const starts=soloStartEntries(this.home);
+     if(Object.hasOwn(plain,'owner'))assertNotSoloAssignee({role:next.owner,entries:starts,what:'업무 책임(owner)을 맡길'});
+     if(Object.hasOwn(plain,'turnOwner'))assertNotSoloAssignee({role:next.turnOwner,entries:starts,what:'업무 차례(turnOwner)를 넘길'});
+    }
     for(const field of ['title','goal','scope','acceptance','owner'])required(next[field],field,['title','owner'].includes(field)?200:12000);
     if(!['open','hold'].includes(next.status))throw new Error('최종 완료는 업무 완료 확인으로 기록하세요');
    }else if(action==='link'||action==='execute'){
@@ -243,6 +255,8 @@ export class WorkStore {
     if(!(isUserActor(by)||by===effectiveWorkOwner(current,ledgerOnce())))throw new Error('책임 감독 또는 사용자가 업무의 최종 결과를 확인해야 합니다');
     if(action==='reopen'){
      if(!['done','cancelled'].includes(old.status))throw new Error('종료한 업무만 다시 열 수 있습니다');
+     // 닫힌 동안 책임자 이름이 자유 세션(solo)이 됐으면 다시 열지 않는다(열면 solo가 책임·차례를 갖는다). 이미 읽은 원장만 본다.
+     for(const name of new Set([old.owner,effectiveWorkOwner(current,ledgerOnce())]))assertNotSoloAssignee({role:name,entries:ledgerOnce(),what:'업무 책임(owner)을 맡길'});
      next.status='open';next.result='';next.turnOwner=effectiveWorkOwner(current,ledgerOnce());delete next.waitUntil;delete next.waitUntilSetAt;delete next.waiting;next.turnAt=next.at;next.turnBy=by;
     }else{
      const cards=new CardStore(this.home).list(),entries=ledgerOnce();
