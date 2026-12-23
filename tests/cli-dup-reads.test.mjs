@@ -35,6 +35,10 @@ function tamper(home, fn) {
 }
 function rawRow(home, stream, payload) {
   tamper(home, db => {
+    // 색인이 있으면 깨진 JSON은 넣는 순간 SQLite가 거절한다. 색인이 없던 때 이미 들어온 손상을 흉내 낸다.
+    try { JSON.parse(payload); } catch {
+      db.exec('DROP INDEX IF EXISTS idx_events_send_mail_id; DROP INDEX IF EXISTS idx_events_system_kind;');
+    }
     const seq = (db.prepare('SELECT max(seq) AS s FROM events WHERE stream=?').get(stream).s ?? 0) + 1;
     db.prepare('INSERT INTO events(stream,seq,payload) VALUES(?,?,?)').run(stream, seq, payload);
   });

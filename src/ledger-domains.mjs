@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
-import {appendStream,readStream,storageSnapshot,storageTransaction,assertWritable} from './storage.mjs';
+import {appendStream,readStream,storageSnapshot,storageTransaction,assertWritable,SEND_MAIL_ROWS} from './storage.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {storeWatchRequestContext} from './watch-request-context.mjs';
@@ -248,6 +248,17 @@ function completionFor(done,state,home) {
     completionTaskId:done.taskId,...refs,result:done.result,digest,bytes:Buffer.byteLength(body),_ledgerOrder:done._ledgerOrder+1};
 }
 
+// 같은 우편 ID의 send가 이미 있는가. 우편 ID 색인 단건 조회다(색인이 없으면 우편 전체를 훑지만 답은 같다).
+// before: 새 영역에서 이 순번 앞의 줄만 본다(과거 원문은 늘 앞이다).
+// ID는 JSON 글자로 넘겨 저장값과 같은 길(json_extract)로 푼다. 그대로 넘기면 짝 없는 서로게이트(\uD800 등)가
+// U+FFFD로 바뀌어 저장값과 어긋난다.
+export function mailIdExists(db, mailId, before = null) {
+  const earlier = before === null ? '' : " AND (stream='ledger.jsonl' OR seq<?)";
+  const find = db.prepare(`SELECT 1 FROM events WHERE ${SEND_MAIL_ROWS}
+    AND json_extract(payload,'$.mailId')=json_extract(?,'$')${earlier} LIMIT 1`);
+  return find.get(JSON.stringify(mailId), ...(before === null ? [] : [before])) !== undefined;
+}
+
 export function appendDomainLedger(entry,home) {
   assertWritable(home);
   fs.mkdirSync(home,{recursive:true,mode:0o700});
@@ -264,7 +275,7 @@ export function appendDomainLedger(entry,home) {
     value._ledgerOrder = lastOrder+1;
     if (value.kind === 'send') {
       value.mailId ??= randomUUID();
-      if (db.prepare("SELECT 1 FROM events WHERE stream IN ('ledger.jsonl','mail/events.jsonl') AND json_extract(payload,'$.kind')='send' AND json_extract(payload,'$.mailId')=? LIMIT 1").get(value.mailId))
+      if (mailIdExists(db,value.mailId))
         throw new Error('도메인 원장 중복 mailId');
       if (taskSend(value)) value.dispatchId = value.mailId;
     }

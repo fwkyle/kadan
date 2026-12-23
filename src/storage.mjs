@@ -134,6 +134,24 @@ function driver(){
  let sqlite;try{sqlite=require('node:sqlite')}catch{throw new Error('SQLite 저장에는 node:sqlite를 지원하는 Node가 필요합니다');}
  return sqlite.DatabaseSync;
 }
+// 부분 색인 2개(2026-12-23). 사건 행은 그대로 두고 찾는 길만 더한다. SQLite는 조회의 조건이 아래 글자와 같을 때만
+// 부분 색인을 쓰므로, 색인을 타야 하는 조회는 이 두 상수를 그대로 WHERE에 넣는다(tests/cli-indexes-pr2.test.mjs).
+export const SEND_MAIL_ROWS="stream IN ('ledger.jsonl','mail/events.jsonl') AND json_extract(payload,'$.kind')='send'";
+export const SYSTEM_ROWS="stream IN ('ledger.jsonl','system/events.jsonl')";
+const indexes=`
+CREATE INDEX IF NOT EXISTS idx_events_send_mail_id ON events(json_extract(payload,'$.mailId')) WHERE ${SEND_MAIL_ROWS};
+CREATE INDEX IF NOT EXISTS idx_events_system_kind ON events(stream,json_extract(payload,'$.kind'),seq)
+ WHERE ${SYSTEM_ROWS};`;
+// 색인이 없는 기존 홈은 첫 쓰기가 만든다. 읽기 전용 연결은 여기를 지나지 않는다(없으면 같은 답을 느리게 낸다).
+// 있는지는 잠금 없이 이름만 본다(원장 크기와 무관). 동시에 온 쪽은 잠금에서 줄을 서고, 얻은 뒤 다시 보고 지나간다.
+function ensureIndexes(db){
+ const ready=()=>db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type='index'
+  AND name IN ('idx_events_send_mail_id','idx_events_system_kind')`).get().n===2;
+ if(ready())return;
+ db.exec('BEGIN IMMEDIATE');
+ if(!ready())db.exec(indexes);
+ db.exec('COMMIT');
+}
 const schema=`
 CREATE TABLE IF NOT EXISTS events (stream TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), payload TEXT NOT NULL CHECK(json_valid(payload)), source TEXT, source_line INTEGER, raw TEXT, PRIMARY KEY(stream,seq));
 CREATE TABLE IF NOT EXISTS heads (stream TEXT PRIMARY KEY, seq INTEGER NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)), FOREIGN KEY(stream,seq) REFERENCES events(stream,seq));
@@ -142,6 +160,7 @@ CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events BEGIN SELE
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'이력 삭제 금지'); END;
 CREATE TRIGGER IF NOT EXISTS imports_no_update BEFORE UPDATE ON imports BEGIN SELECT RAISE(ABORT,'수입 원본 수정 금지'); END;
 CREATE TRIGGER IF NOT EXISTS imports_no_delete BEFORE DELETE ON imports BEGIN SELECT RAISE(ABORT,'수입 원본 삭제 금지'); END;
+${indexes}
 PRAGMA application_id=${APP_ID};
 PRAGMA user_version=1;`;
 export function createDatabase(home){
@@ -173,6 +192,7 @@ export function transaction(home,fn,{readOnly=false}={}){
  connections.set(key,{db,readOnly});
  const observation=observeTransaction(home,readOnly);let failure=null;
  try{
+  if(!readOnly)ensureIndexes(db); // 실패하면 아래 catch가 되돌리고 쓰기도 실패로 끝난다
   db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');observation.began();
   const out=fn(db);
   if(out&&typeof out.then==='function')throw new Error('DB 트랜잭션 안에서 비동기/외부 대기 금지');
