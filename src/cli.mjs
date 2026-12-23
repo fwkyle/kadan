@@ -72,6 +72,7 @@ import {
 import { guardedSend } from "./cli-guarded-send.mjs";
 import { cmdStart } from "./commands/start.mjs";
 import { cmdSuper, SUPER_USAGE } from "./commands/super.mjs";
+import { cmdSolo, SOLO_USAGE } from "./commands/solo.mjs";
 import { cmdSend, cmdMail, cmdDispatch } from "./commands/send.mjs";
 import { cmdPlan } from "./commands/plan.mjs";
 import { cmdDone } from "./commands/done.mjs";
@@ -281,6 +282,7 @@ export const COMMANDS = {
   doctor: cmdDoctor,
   start: cmdStart,
   super: cmdSuper,
+  solo: cmdSolo,
   send: cmdSend,
   mail: cmdMail,
   dispatch: cmdDispatch,
@@ -316,9 +318,9 @@ export const COMMANDS = {
 // 옛 `send`는 mail·dispatch로 갈라지는 처리기라 1:1 이름 바꾸기가 아니어서 COMMANDS에 남는다.
 export const LEGACY_ALIASES = Object.freeze({adopt: 'take', promote: 'take', handover: 'swap', wall: 'dashboard', reopen: 'wake', advise: 'senior'});
 
-// 창을 고르거나 여는 명령(start·super·attach·restart·wake·restore·swap·refresh·take·up·init·senior의 로티 탭). 물려받은 none을 바꿨다는 안내는 여기서만 낸다.
+// 창을 고르거나 여는 명령(start·super·solo·attach·restart·wake·restore·swap·refresh·take·up·init·senior의 로티 탭). 물려받은 none을 바꿨다는 안내는 여기서만 낸다.
 // 환경을 기계 설정으로 채우는 일 자체는 모든 명령에서 한다(로티를 부르는 하위 경로가 같은 값을 읽는다). 손상 설정 경고도 모든 명령에서 낸다.
-export const WINDOW_NOTICE_COMMANDS = ['start', 'super', 'attach', 'restart', 'wake', 'restore', 'swap', 'refresh', 'take', 'up', 'init', 'senior'];
+export const WINDOW_NOTICE_COMMANDS = ['start', 'super', 'solo', 'attach', 'restart', 'wake', 'restore', 'swap', 'refresh', 'take', 'up', 'init', 'senior'];
 export function adoptWindowForCommand(command, env, home, {socket, warn} = {}) {
   const opts = {socket};
   if (warn) opts.warn = warn;
@@ -326,7 +328,7 @@ export function adoptWindowForCommand(command, env, home, {socket, warn} = {}) {
   return adoptMachineWindow(env, home, opts);
 }
 
-const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,window:WINDOW_USAGE,trash:TRASH_USAGE,stop:STOP_USAGE,restart:RESTART_USAGE,wake:WAKE_USAGE,sleep:SLEEP_USAGE};
+const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,solo:SOLO_USAGE,window:WINDOW_USAGE,trash:TRASH_USAGE,stop:STOP_USAGE,restart:RESTART_USAGE,wake:WAKE_USAGE,sleep:SLEEP_USAGE};
 
 export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
   const [typed, ...rest] = argv;
@@ -349,7 +351,7 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     // 쓰기·종료 명령은 --help면 사용법만 보이고 아무것도 실행하지 않는다.
     if(flags.help&&HELP_ONLY[command]){console.log(HELP_ONLY[command]);return;}
     if(
-      ['init','up','start','super','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
+      ['init','up','start','super','solo','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
       command==='swap'&&!['show','list'].includes(args[0])||
       // refresh는 실제로 쓰는 호출(인계 시작·accept·finish·abort)만 막는다. --help(어느 조합이든)·status·확인 미리보기는 읽기만 한다.
       command==='refresh'&&!flags.help&&(['accept','finish','abort'].includes(args[0])||

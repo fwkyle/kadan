@@ -5,6 +5,8 @@
 //  - 대시보드 서버 기본 경로(SQLite): 조회 캐시의 대시보드 상태표(dashboard-state-store.mjs)를 읽는다. 원장 배열을 들지 않는다.
 //    요청마다 새 꼬리 행만 상태표에 적용하고, 세션 start·관계표 등록·손상이 바뀌었을 때(rolesRev)만 세션 수만큼 start를
 //    다시 읽는다(실사본 5,593세션 약 1초 → 10배 약 10초 [추정]). 감시 주기·우편 줄만 붙으면 다시 읽지 않는다.
+//    다른 프로세스가 조회 캐시를 잠그고 있으면 기다리지 않고(busyMs 0) 앞 값 뒤에 붙은 원본 꼬리만 이어 읽는다
+//    (source-tail.mjs, 새 꼬리 행 수에 비례·상한 5,000행). 정상 요청에 새 전체 읽기 0건, 새 원장 쓰기 0건이다.
 //  - 옛 원장 배열 경로(readEntries 주입·저장소 없는 홈): 아래 설명대로 새로 붙은 줄만 훑는다.
 //    원장 변동이 없으면 사건 번호 확인 + 기본키 지문 확인(끝 사건 1줄 + 원장 흐름 머리 줄)뿐, 0줄 스캔.
 //    새 사건은 새로 붙은 줄만 훑으며 손상 줄(종류 없음·broken)도 그 줄만 본다. 증분 판독기가 새 원장 줄을 처음 반영할 때
@@ -19,6 +21,7 @@ import {createHash} from 'node:crypto';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {withDashState} from './dashboard-state-store.mjs';
+import {isBusy, sourceAnchor, readSourceTail, retryWhileBusy, RETRY_MS} from './source-tail.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS} from './dashboard-today.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -97,12 +100,15 @@ function sleepingRows(res) {
 
 // listSessions·readProcesses·loadSleeping은 동기 값이나 Promise를 돌려줄 수 있다.
 // 모두 동기면 응답 객체를, 하나라도 Promise면 셋을 병렬로 기다리는 Promise를 돌려준다.
+// budgetMs: 한 요청이 잠금 재시도와 세션 목록에 같이 쓰는 시간. 이미 쓴 시간은 listSessions(spentMs)로, 남은 시간은
+// loadSleeping(sessions, {retryMs})로 넘겨 대기가 차례로 더해지지 않게 한다(받는 쪽 2초 제한).
 export function createDashboardRolesReader(home, {
   // 주입하지 않으면(대시보드 서버 기본) 저장소가 SQLite일 때 원장 배열 대신 조회 캐시의 대시보드 상태표를 읽는다.
   readEntries = null,
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
   readProcesses = null,
   loadSleeping = null,
+  budgetMs = 1500,
   now = Date.now,
 } = {}) {
   let base = null;
@@ -112,17 +118,45 @@ export function createDashboardRolesReader(home, {
   // 상태표 경로: 세션별 마지막 start와 마지막 관계표 경로만 읽는다. 세션 start·관계표·손상이 그대로면(rolesRev 같음)
   // 앞 값을 쓴다. 데이터가 10배면? 감시 주기·우편 줄 뒤에는 새 꼬리 적용뿐이고, rolesRev가 바뀐 조회만 세션 수 비례.
   function dashScan() {
-    return withDashState(home, view => {
-      if (dash?.rolesRev === view.rolesRev) return dash;
-      stats.dashStarts++;
-      dash = {rolesRev: view.rolesRev, corrupt: view.corrupt,
-        starts: view.corrupt ? new Map() : view.sessionStarts(), hierarchyPath: view.lastHierarchyPath()};
+    try {
+      return withDashState(home, (view, {source}) => {
+        const anchor = sourceAnchor(home, source);
+        if (dash && dash.rolesRev === view.rolesRev) return dash = {...dash, anchor};
+        stats.dashStarts++;
+        dash = {rolesRev: view.rolesRev, corrupt: view.corrupt, anchor,
+          starts: view.corrupt ? new Map() : view.sessionStarts(), hierarchyPath: view.lastHierarchyPath()};
+        return dash;
+      }, {busyMs: 0});
+    } catch (error) {
+      if (!isBusy(error) || !dash) throw error;
+      dash = followTail(dash);
+      if (!dash) throw error;
       return dash;
-    });
+    }
+  }
+  // 잠겨 있을 때: 앞 값 뒤에 붙은 start·관계표 등록·손상만 이어 적용한다. 이어 갈 수 없으면 null(앞 값을 버린다).
+  // 하나라도 적용하면 rolesRev를 비워, 잠금이 풀린 조회가 상태표에서 다시 읽게 한다.
+  function followTail(prev) {
+    stats.tails++;
+    const tail = readSourceTail(home, prev.anchor);
+    if (!tail) return null;
+    const next = {...prev, anchor: tail.next};
+    if (tail.corrupt) Object.assign(next, {corrupt: true, rolesRev: null});
+    for (const e of tail.entries) {
+      if (e.kind === 'start' && typeof e.session === 'string' && e.session) {
+        // 앞 요청이 붙잡은 맵은 고치지 않는다.
+        if (next.starts === prev.starts) next.starts = new Map(prev.starts);
+        next.starts.set(e.session, e);
+        next.rolesRev = null;
+      } else if (e.kind === 'hierarchy-loaded' && typeof e.path === 'string' && e.path) {
+        Object.assign(next, {hierarchyPath: e.path, rolesRev: null});
+      }
+    }
+    return next;
   }
   const hierarchyCache = {signature: null, map: null};
-  // dashStarts: 상태표에서 세션별 start를 다시 읽은 횟수(감시 주기 뒤 0이어야 한다).
-  const stats = {full: 0, scanned: 0, dashStarts: 0};
+  // dashStarts: 상태표에서 세션별 start를 다시 읽은 횟수(감시 주기 뒤 0이어야 한다). tails: 잠겨 있어 원본 꼬리로 답한 횟수.
+  const stats = {full: 0, scanned: 0, dashStarts: 0, tails: 0};
 
   function sync() {
     const full = (identity, rowid, print = null) => {
@@ -254,6 +288,8 @@ export function createDashboardRolesReader(home, {
       },
       live,
       sleeping,
+      // 잠겨 있는 동안 우편·수명 줄이 붙어 잠든 역할 부분만 앞 값일 때. 평소에는 칸이 없다.
+      ...(sleeping && sleepingResult.value.stale === true ? {sleepingStale: true} : {}),
     };
   }
 
@@ -271,21 +307,37 @@ export function createDashboardRolesReader(home, {
     ? Promise.resolve(pending).then(value => ({ok: true, value}), error => ({ok: false, value: null, error}))
     : pending);
 
-  function read() {
-    let state;
+  function currentState() {
     try {
-      if (!readEntries && storageMode(home) !== 'none') state = dashScan();
-      else {
-        const {next, reset} = sync();
-        base = next;
-        state = advance(base.entries, reset);
-      }
+      if (!readEntries && storageMode(home) !== 'none') return dashScan();
+      const {next, reset} = sync();
+      base = next;
+      return advance(base.entries, reset);
     } catch (error) {
       base = null;
       scan = null;
       dash = null;
       throw error;
     }
+  }
+
+  // 쓸 앞 값이 없는데 조회 캐시가 잠겨 있을 때만 Promise로 짧게 다시 해 본다(이벤트 루프를 막지 않음). 그 밖은 그대로다.
+  function read() {
+    const from = performance.now(), spent = () => performance.now() - from;
+    let state;
+    try { state = currentState(); }
+    catch (error) {
+      if (!isBusy(error)) throw error;
+      return retryWhileBusy(currentState).then(found => respond(found, spent));
+    }
+    return respond(state, spent);
+  }
+
+  function tailIntact(anchor) {
+    try { return readSourceTail(home, anchor)?.corrupt === false; } catch { return false; }
+  }
+
+  function respond(state, spent) {
     // 손상 줄은 다음 전체 읽기 전까지 기억한다(변화 없는 재조회도 503). OS 조회보다 먼저 판정한다.
     if (state.corrupt) {
       const error = new Error('원장 손상 줄이 있어 역할 목록을 확인할 수 없습니다');
@@ -296,21 +348,36 @@ export function createDashboardRolesReader(home, {
 
     // 비동기 대기 중 다른 요청이 맵을 바꿔도(복제) 이 요청은 붙잡은 맵으로 조립한다.
     const starts = state.starts;
-    const finish = (...results) => assemble(starts, hierarchy, ...results);
+    const finish = (sessions, procs, sleeping) => {
+      // 기다리는 동안 생긴 원장 손상을 잠재움 판독기가 먼저 봤다: 일반 실패(sleeping: null)로 삼키지 않고 503이다.
+      // 앞 값도 버려 다음 조회가 처음부터 다시 판정하게 한다.
+      let failure = sleeping.error?.ledgerCorrupt ? sleeping.error : null;
+      // 잠재움 판독기에 앞 값이 없으면 잠금 오류만 낸다: 이 요청의 기준점으로 그사이 붙은 줄을 한 번 확인한다.
+      const locked = isBusy(sleeping.error) || isBusy(sleeping.error?.cause);
+      if (!failure && locked && state.anchor && !tailIntact(state.anchor)) {
+        failure = Object.assign(new Error('원장 손상 또는 이어 읽기 실패로 역할 목록을 확인할 수 없습니다'), {status: 503});
+      }
+      if (failure) {
+        base = null;scan = null;dash = null;
+        throw failure;
+      }
+      return assemble(starts, hierarchy, sessions, procs, sleeping);
+    };
+    const sessionsNow = () => start(listSessions, spent());
 
     // 잠든 역할 조립이 세션 결과를 받으면(인자 1개 이상) 세션·프로세스를 먼저 병렬로 받고 그 세션 결과를 넘긴다.
     // 인자 없는 기존 로더는 셋을 함께 시작한다(직렬 대기 금지).
     if (typeof loadSleeping === 'function' && loadSleeping.length > 0) {
-      const first = [start(listSessions), start(readProcesses)];
+      const first = [sessionsNow(), start(readProcesses)];
       const withSleeping = ([sessions, procs]) => {
-        const sleeping = start(loadSleeping, sessions);
+        const sleeping = start(loadSleeping, sessions, {retryMs: Math.min(RETRY_MS, budgetMs - spent())});
         return isThenable(sleeping) ? settle(sleeping).then(done => finish(sessions, procs, done))
           : finish(sessions, procs, sleeping);
       };
       if (!first.some(isThenable)) return withSleeping(first);
       return Promise.all(first.map(settle)).then(withSleeping);
     }
-    const pending = [start(listSessions), start(readProcesses), start(loadSleeping)];
+    const pending = [sessionsNow(), start(readProcesses), start(loadSleeping)];
     if (!pending.some(isThenable)) return finish(...pending);
     return Promise.all(pending.map(settle)).then(results => finish(...results));
   }
