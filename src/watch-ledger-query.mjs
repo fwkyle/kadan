@@ -9,6 +9,9 @@ import {loadWatchRows, readWatchRows} from './watch-ledger-view.mjs';
 import {WATCH_KINDS, watchKindMeta, WATCH_KIND_VERSION} from './watch-kind-state.mjs';
 
 const CHUNK = 256;
+// 다른 프로세스가 조회 캐시를 여닫는 짧은 순간(마지막 연결 닫기·WAL 복구)에는 읽기도 잠긴다. 곧바로 실패하지 않고 이만큼 기다린다.
+// 쓰는 쪽(openLedgerView)과 원본(openDatabase)의 대기와 같은 값이다. 최악 지연은 docs/watch-thresholds.md에 있다.
+export const WATCH_QUERY_BUSY_MS = 15_000;
 
 // 호출 시점 조회 횟수(진단·시험용). 변화 없는 주기에는 늘지 않아야 한다.
 export const watchLedgerQueryStats = {opens: 0};
@@ -22,7 +25,7 @@ export function createWatchLedgerQuery(home, {view, generation, position, revisi
   const project = entry => projectEntry ? projectEntry(entry) : entry;
   const use = read => {
     watchLedgerQueryStats.opens++;
-    const db = new DatabaseSync(ledgerViewPath(home), {readOnly: true});
+    const db = new DatabaseSync(ledgerViewPath(home), {readOnly: true, timeout: WATCH_QUERY_BUSY_MS});
     let source;
     try {
       db.exec('BEGIN');
