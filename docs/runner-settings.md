@@ -202,6 +202,7 @@ kadan runners runner claude --spawn '<명령 틀>' --revision N --reason <이유
 kadan runners model claude <모델> --efforts <강도,…> --revision N --reason <이유>  # 목록 파일이 없는 실행기의 실측 모델
 kadan runners model claude <모델> --remove --revision N --reason <이유>  # 등록 모델 빼기(역할 값·대체 후보·추가 검수자·즐겨찾기가 쓰는 모델은 거절하고 쓰는 곳을 모두 적는다. codex는 목록 파일이라 거절)
 kadan runners block <모델> --roles reviewer --revision N --reason <이유>      # 정책 차단(역할 생략 시 모든 역할)
+#   이미 막은 모델을 또 막으면 역할을 합친다(reviewer 뒤 worker → 둘 다). 모든 역할로 막은 모델은 역할을 줘도 좁아지지 않는다.
 kadan runners preset A --revision N --reason <이유>          # 활성 프리셋 전환(있는 프리셋만)
 kadan runners preset add fast [--from A] --revision N --reason <이유>   # 프리셋 만들기: 원본(기본은 활성 프리셋)의 roles·fallback 복사
 kadan runners preset rename fast quick --revision N --reason <이유>      # 이름 바꾸기(활성이면 활성 이름도 따라간다. 열린 업무가 쓰는 프리셋은 거절)
