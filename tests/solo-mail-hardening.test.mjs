@@ -210,3 +210,26 @@ test('실제 CLI: 창을 열지 않는 solo mail은 창 설정 안내를 내지 
   const attach = kadan(['attach', '없는-역할'], {home, env});
   assert.match(attach.err, notice);
 });
+
+// 3라운드(da25321e-1): 같은 이름으로 명시적으로 다른 대화를 재개한 경우. 보관 직후 저장된 보기를 한 번 읽어 둔다.
+const resumeAfterStore = second => {
+  const f = fixture();
+  f.start({cmd: 'claude --resume conv-a'});
+  storeBatch(f);
+  assert.equal(withMailboxView(f.home, store => mailReminderCandidates(store)).length, 1);
+  f.stop();
+  f.start({panePid: '456', cwd: tmp('other-repo'), ...second});
+  return seen(f, '456');
+};
+
+test('보관한 일괄 우편: 다른 대화 번호로 재개한 세션(다른 폴더, 이어받기 없음)은 현재 미확인·알림 후보·감시 알림이 모두 0건이다', () => {
+  assert.deepEqual(resumeAfterStore({cmd: 'claude --resume conv-b'}), {current: 0, previous: 1, candidates: 0, alerts: 0});
+  assert.deepEqual(resumeAfterStore({cmd: 'codex resume conv-a'}), {current: 0, previous: 1, candidates: 0, alerts: 0}, '다른 실행기');
+});
+
+test('보관한 일괄 우편: 같은 대화 번호로 재개했거나 명시적으로 이어받은 세션은 그대로 받는다', () => {
+  const kept = {current: 1, previous: 0, candidates: 1, alerts: 1};
+  assert.deepEqual(resumeAfterStore({cmd: 'claude --resume conv-a'}), kept);
+  assert.deepEqual(resumeAfterStore({cmd: 'claude --resume conv-b', inheritMail: true}), kept, '--inherit-mail');
+  assert.deepEqual(resumeAfterStore({cmd: 'claude --resume conv-b', restartOf: 'x'}), kept, 'restartOf');
+});

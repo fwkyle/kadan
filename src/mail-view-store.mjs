@@ -6,7 +6,9 @@ import {resolvedFields} from './mailbox-state.mjs';
 
 // 저장 상태 판. 2: mail-resolve(답 없이 닫힘) 반영. 판이 바뀌면 mail-view.mjs가 저장된 상태를 버리고 다시 만든다
 // (restart watch·대시보드 뒤 한 번). 표의 열 구조는 판 1과 같다(옛 판독기와 같은 파일을 써도 열이 부딪치지 않는다).
-export const MAIL_VIEW_VERSION = 2;
+// 3: 역할별 마지막 대화 정체(mail_generation의 conversations)를 함께 저장한다. 다른 대화 번호로 재개한 start를 새 세대로 가르려면
+// 과거 start·stop부터 다시 훑어야 해서 저장된 상태를 한 번 버린다. 표의 열 구조는 그대로다.
+export const MAIL_VIEW_VERSION = 3;
 
 const tables = ['mail_current', 'mail_refs', 'mail_ids', 'mail_sender_roles', 'mail_transfers',
   'mail_reminders', 'mail_done_refs', 'mail_generation', 'mail_cards', 'mail_role_counts'];

@@ -152,7 +152,7 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
   try {
     if (rebuilt) meta = store.reset(info.generation, actors);
     const generations = createMailGenerations(Object.fromEntries(
-      ['live', 'seen', 'bounds', 'resumes'].map(name => [name, store.map(name)])));
+      ['live', 'seen', 'bounds', 'resumes', 'conversations'].map(name => [name, store.map(name)])));
     const completionReply = createTaskCompletionChecker([], store.lookup);
     let applied = 0;
     const previousPosition = meta.position;

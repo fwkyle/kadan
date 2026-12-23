@@ -18,7 +18,7 @@ import { withStopHook } from "../stop-hook-settings.mjs";
 import { appendLedger, ledgerHome, resolveLedgerBy, readLedger } from "../ledger.mjs";
 import { mailboxLetters } from "../mailbox-state.mjs";
 import { sleepStop } from "../lifecycle-tail.mjs";
-import { unreadForRole } from "../mail-generation.mjs";
+import { resumesSameConversation, unreadForRole } from "../mail-generation.mjs";
 import { roleNameWarning } from "../role-name.mjs";
 import { conversationOf } from "../conversation-ref.mjs";
 import { tmux, currentSocket, sendTmuxTrustKey, readTrustScreen, createFailureReason } from "../floor-tmux.mjs";
@@ -400,7 +400,8 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     } catch { /* 원장을 못 읽으면 판단하지 않는다 */ }
     if (previous) {
       // 같은 대화를 resume으로 다시 열거나 --inherit-mail이면 바로 앞 세대를 이어간다. new·fork는 새 대화라 끊는다.
-      const resumed = conversationOf(flags.cmd).conversationMode === "resume";
+      // 다른 대화 번호·다른 실행기로 재개하면 이어감이 아니다(우편 세대 판정과 같은 답: mail-generation.mjs).
+      const resumed = resumesSameConversation(startEntries, role, flags.cmd);
       const inherited = flags["inherit-mail"] === true || resumed;
       const kept = inherited ? unreadForRole(mailboxLetters(readLedger(ledgerHome())), role, { current: true }) : null;
       nameCheck = { nameReuse: { previousStartAt: previous.t ?? null, previousUnread: inherited ? kept : previousUnread, inherited } };

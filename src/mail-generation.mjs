@@ -3,17 +3,38 @@
 // 세대는 원장의 start 사건으로 시작한다. 같은 정체로 이어가는 start(복원·살아 있는 세션 재사용·--inherit-mail)는
 // 새 세대가 아니다. 한 역할의 첫 start는 이전 세대가 없으므로 경계가 아니다(그 전에 쌓인 우편은 첫 세대 몫).
 import {conversationOf} from './conversation-ref.mjs';
+import {normalizeAiCommand} from './ai-identity.mjs';
 const roleOf = e => e.role ?? String(e.session ?? '').replace(/^kadan-/, '');
 const pidOf = e => e.panePid ?? e.rottiePid;
 // 기록 필드가 없는 옛 start는 cmd 원문에 같은 파싱을 적용한다. 원장은 고치지 않는다.
 export const conversationModeOf = e => e.conversationMode ?? conversationOf(e.cmd).conversationMode;
 
+const harnessOf = e => e?.harness ?? normalizeAiCommand(e?.cmd)?.harness ?? null;
+// 명시된 대화 번호. fork의 번호는 부모 대화 것이라 그 세션 자신의 대화로 치지 않는다(부르는 쪽이 resume일 때만 쓴다).
+const conversationRefOf = e => e.conversationRef ?? conversationOf(e.cmd).conversationRef ?? null;
+
 export function createMailGenerations(saved = null) {
   const {live, seen, bounds, resumes} = saved ?? {
     live:new Map(), seen:new Set(), bounds:new Map(), resumes:new Map(),
   };
+  // 역할이 마지막으로 연 대화의 정체({harness, ref}). 아는 경우에만 든다: 번호를 적어 재개한 start, 끌 때 찾은 대화 번호(stop).
+  // 새 대화(new·fork)를 열면 번호를 모르므로 지운다. 저장된 상태에 이 칸이 없으면(옛 저장본) 빈 채로 시작한다.
+  const conversations = saved?.conversations ?? new Map();
+  // 이 재개 start가 이 역할의 앞선 대화와 명백히 다른 대화를 여는가(두 번호가 모두 명시된 경우에만 참).
+  const otherConversation = (role, e) => {
+    const known = conversations.get(role), ref = conversationRefOf(e), harness = harnessOf(e);
+    if (!known?.ref || !ref) return false;
+    return known.ref !== ref || Boolean(known.harness && harness && known.harness !== harness);
+  };
   const apply = (e, index) => {
-    if (e?.kind === 'stop') { live.delete(e.session); return; }
+    if (e?.kind === 'stop') {
+      // 끌 때 찾은 대화 번호가 있으면 그것이 이 역할의 가장 최근 대화다(reopen·wake가 이 번호로 다시 연다).
+      if (typeof e.conversation === 'string' && e.conversation) {
+        conversations.set(roleOf(e), {harness:harnessOf(live.get(e.session)), ref:e.conversation});
+      }
+      live.delete(e.session);
+      return;
+    }
     if (e?.kind !== 'start') return;
     const role = roleOf(e), previous = live.get(e.session), pid = pidOf(e);
     live.set(e.session, e);
@@ -22,12 +43,21 @@ export function createMailGenerations(saved = null) {
       && previous.role === e.role;
     // resume은 바로 앞 세대를 이어가고, --inherit-mail은 바로 앞 세대 하나만 이어받는다(둘 다 경계를 새로 만들지 않는다).
     // 그 앞 세대의 경계는 그대로라 두 세대 이전 우편은 끊긴 채 남는다. new·fork는 새 대화라 경계다.
-    const continues = sameProcess || e.inheritMail === true || e.restoredFrom || e.secretaryResumeSource || e.restartOf
-      || conversationModeOf(e) === 'resume';
+    // 재개(resume)는 같은 대화를 이어 열 때만 이어감이다. 앞선 대화와 이번 대화의 번호가 둘 다 명시돼 있는데 서로 다르거나
+    // 실행기가 다르면 다른 대화를 연 것이라 새 세대다(2026-12-23: 같은 이름으로 다른 대화를 재개해도 앞 세션의 우편을 받았다).
+    // 어느 한쪽 번호를 모르면 예전처럼 이어감으로 본다. 명시적 이어받기(--inherit-mail·복원·재시작)는 번호와 무관하게 이어간다.
+    const mode = conversationModeOf(e), ref = mode === 'resume' ? conversationRefOf(e) : null, harness = harnessOf(e);
+    const resumed = mode === 'resume' && !otherConversation(role, e);
+    const explicit = e.inheritMail === true || e.restoredFrom || e.secretaryResumeSource || e.restartOf;
+    const continues = sameProcess || explicit || resumed;
+    // 살아 있는 세션에 다시 붙은 start(명령 없음)는 대화를 바꾸지 않으므로 기억을 건드리지 않는다.
+    if (!sameProcess) {
+      if (mode === 'resume') { if (ref) conversations.set(role, {harness, ref}); }
+      else conversations.delete(role);
+    }
     // 이어 연 start(압축된 대화를 다시 연 경우): 세대 경계는 아니지만 지침 전문을 새로 보내야 할 자리다.
     // sameProcess(살아 있는 세션 재사용)는 새 프로세스도 대화 재로드도 없으므로 뺀다.
-    if (!sameProcess && (e.inheritMail === true || e.restoredFrom || e.secretaryResumeSource || e.restartOf
-      || conversationModeOf(e) === 'resume')) resumes.set(role, Math.max(resumes.get(role) ?? -1, index));
+    if (!sameProcess && (explicit || resumed)) resumes.set(role, Math.max(resumes.get(role) ?? -1, index));
     if (!continues && seen.has(role)) {
       const previous = bounds.get(role), time = Date.parse(e.t);
       bounds.set(role, {count:(previous?.count ?? 0) + 1, index:Math.max(previous?.index ?? -1, index),
@@ -45,9 +75,18 @@ export function createMailGenerations(saved = null) {
     const time = bounds.get(role)?.time;
     return Number.isFinite(ms) && time != null && time > ms;
   };
-  return {apply, isPrevious, isPreviousAt, hasStarted: role => seen.has(role),
+  return {apply, isPrevious, isPreviousAt, hasStarted: role => seen.has(role), otherConversation,
     resumedAfter:(role, at) => resumes.get(role) > at,
     generationOf:role => bounds.get(role)?.count ?? 0};
+}
+
+// 이름을 다시 쓰는 start 명령이 같은 대화를 이어 여는 재개인가. 시작 안내("이어감"/"넘겨받지 않았다")가 위 세대 판정과
+// 같은 답을 내게 한다. entries는 부르는 쪽이 이미 읽은 원장이다(한 번 훑는다).
+export function resumesSameConversation(entries, role, cmd) {
+  if (conversationOf(cmd).conversationMode !== 'resume') return false;
+  const generations = createMailGenerations();
+  entries.forEach((e, index) => generations.apply(e, index));
+  return !generations.otherConversation(role, {cmd});
 }
 
 // 이전 세대 미확인: 읽음 미확인이면서 기록용 알림이 아니고 새 세대가 시작되기 전의 편지.

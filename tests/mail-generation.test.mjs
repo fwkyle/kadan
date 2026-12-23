@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {Mailbox,inboxCommand,mailboxLetters} from '../src/mailbox.mjs';
 import {isUnreadLetter} from '../src/mailbox-state.mjs';
-import {isPreviousGenerationUnread} from '../src/mail-generation.mjs';
+import {isPreviousGenerationUnread,resumesSameConversation} from '../src/mail-generation.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {MailWatch} from '../src/watch-mail.mjs';
 import {filterMail,mailStatus} from '../src/dashboard-inbox.mjs';
@@ -198,4 +198,52 @@ test('이름 규칙 경고: 레포 접두 없음만 한 번, 있으면·git 밖�
   assert.equal(roleNameWarning({role: 'myrepo-주제-작업자', cwd: real(repo)}), null);
   assert.equal(roleNameWarning({role: '슈퍼감독', cwd: real(outside)}), null);
   assert.equal(roleNameWarning({role: '비서', profile: 'secretary', cwd: real(repo)}), null);
+});
+
+// 2026-12-23 (solo PR 5 3라운드): 같은 이름으로 명시적으로 다른 대화를 재개하면 앞 세션의 우편을 받지 않는다.
+const convA = 'claude --resume conv-a --model opus', convB = 'claude --resume conv-b --model opus';
+const stopWith = id => ({...stop, conversation: id});
+
+test('다른 대화 번호로 재개한 start는 새 세대다 — 같은 번호·명시적 이어받기는 그대로 이어간다', () => {
+  const base = [start(1, {cmd: convA}), letter('m'), stop];
+  assert.deepEqual([unreadFor([...base, start(2, {cmd: convB})]), previousFor([...base, start(2, {cmd: convB})])], [[], ['m']]);
+  assert.deepEqual(unreadFor([...base, start(2, {cmd: convA})]), ['m'], '같은 번호');
+  assert.deepEqual(unreadFor([...base, start(2, {cmd: convB, inheritMail: true})]), ['m'], '--inherit-mail');
+  assert.deepEqual(unreadFor([...base, start(2, {cmd: convB, restartOf: 'x'})]), ['m'], 'restartOf');
+  assert.deepEqual(unreadFor([...base, start(2, {cmd: convB, restoredFrom: 'x'})]), ['m'], '복원');
+  assert.deepEqual(unreadFor([...base, start(2, {cmd: 'claude --continue'})]), ['m'], '번호 없는 이어 열기');
+  // 기록 필드(conversationMode·conversationRef)로 적힌 start도 같은 판정이다.
+  const recorded = (pid, ref) => start(pid, {cmd: 'x', conversationMode: 'resume', conversationRef: ref, harness: 'codex'});
+  assert.deepEqual(unreadFor([recorded(1, 'conv-a'), letter('m'), stop, recorded(2, 'conv-b')]), []);
+  assert.deepEqual(unreadFor([recorded(1, 'conv-a'), letter('m'), stop, recorded(2, 'conv-a')]), ['m']);
+});
+
+test('같은 대화 번호라도 실행기가 다르면 새 세대다', () => {
+  const entries = [start(1, {cmd: 'claude --resume id-1'}), letter('m'), stop, start(2, {cmd: 'codex resume id-1'})];
+  assert.deepEqual([unreadFor(entries), previousFor(entries)], [[], ['m']]);
+});
+
+test('살아 있는 세션에 다시 붙은 start(같은 PID, 명령 없음)는 대화 기억을 지우지 않는다', () => {
+  const entries = [start(1, {cmd: convA}), start(1), letter('m'), stop, start(2, {cmd: convB})];
+  assert.deepEqual([unreadFor(entries), previousFor(entries)], [[], ['m']]);
+});
+
+test('끌 때 찾은 대화 번호(stop)가 가장 최근 대화다 — 그 번호로 다시 열면 이어가고 다른 번호면 새 세대다', () => {
+  // 세션 도중 번호가 바뀐 경우: conv-a로 열었지만 끌 때는 conv-b였다. reopen은 conv-b로 다시 연다.
+  assert.deepEqual(unreadFor([start(1, {cmd: convA}), letter('m'), stopWith('conv-b'), start(2, {cmd: convB})]), ['m']);
+  // 새 대화로 시작해 끌 때 번호를 알게 된 경우.
+  const fresh = [start(1, {cmd: 'claude --model opus'}), letter('m'), stopWith('conv-a')];
+  assert.deepEqual(unreadFor([...fresh, start(2, {cmd: convA})]), ['m']);
+  assert.deepEqual(unreadFor([...fresh, start(2, {cmd: convB})]), []);
+  // 끌 때 번호를 못 찾았으면 앞선 번호를 모르므로 예전처럼 이어간다.
+  assert.deepEqual(unreadFor([start(1, {cmd: 'claude --model opus'}), letter('m'), stop, start(2, {cmd: convB})]), ['m']);
+});
+
+test('시작 안내용 판정(resumesSameConversation)은 세대 판정과 같은 답을 낸다', () => {
+  const base = [start(1, {cmd: convA}), letter('m'), stop];
+  assert.equal(resumesSameConversation(base, 'R', convA), true);
+  assert.equal(resumesSameConversation(base, 'R', convB), false);
+  assert.equal(resumesSameConversation(base, 'R', 'codex resume conv-a'), false);
+  assert.equal(resumesSameConversation(base, 'R', 'claude --model opus'), false, '재개가 아니다');
+  assert.equal(resumesSameConversation([start(1, {cmd: 'claude --model opus'}), stop], 'R', convB), true, '앞선 번호를 모른다');
 });
