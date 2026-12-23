@@ -347,6 +347,20 @@ test('merge-gate: Autopilot 상태는 전체 원장에서 구한 것과 같다(4
   }
 });
 
+test('merge-gate: 과거 원문에만 있는 켬 기록도 전체 원장과 같게 보고, 새 영역의 끔 기록이 있으면 그것을 따른다', () => {
+  for (const ended of [false, true]) {
+    const f = fixture();
+    f.review('r1', 'rv-a', 'pass', A);
+    appendStream(f.home, LEGACY, {t: at(1), ...autopilot('on')});
+    if (ended) f.say(autopilot('off'));
+    for (const over of [{}, {headRefOid: A.slice(0, 12)}]) {
+      const now = gate(f, over);
+      assert.deepEqual(now, gate(f, over, {readEntries: () => readLedger(f.home)}));
+      assert.equal(now.autopilotOn, !ended);
+    }
+  }
+});
+
 test('merge-gate: head 형식이 틀리면 원장을 훑지 않고 마지막 autopilot 한 건만 찾는다', t => {
   const f = fixture();
   f.review('r1', 'rv-a', 'pass', A);

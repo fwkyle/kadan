@@ -37,7 +37,7 @@
 | 색인 | 담는 줄 | 쓰는 곳 |
 | --- | --- | --- |
 | `idx_events_send_mail_id` | 과거 원문·우편 영역의 `send`를 우편 ID로 | 우편 저장의 ID 중복 확인, 잠금 안 새 줄의 과거 ID 중복 확인 |
-| `idx_events_system_kind` | 과거 원문·시스템 영역을 영역·종류·순번으로 | `status`·복원 조회·슈퍼 프로필(`readRecoveryLedger`), `up --auto`의 세션 수명(`readSessionLatestLifecycle`), `autopilot note`의 마지막 Autopilot 기록(`readLastAutopilotEvent`), 완료 저장의 인계 조회 |
+| `idx_events_system_kind` | 과거 원문·시스템 영역을 영역·종류·순번으로 | `status`·복원 조회·슈퍼 프로필(`readRecoveryLedger`), `up --auto`의 세션 수명(`readSessionLatestLifecycle`), `autopilot note`와 head 형식이 틀린 `merge-gate`의 마지막 Autopilot 기록(`readLastAutopilotEvent`), 완료 저장의 인계 조회 |
 
 - **만드는 때:** 새 홈은 처음 만들 때 함께, 기존 홈은 새 코드의 **첫 쓰기 명령**이 만든다. 그 명령은 색인을 만드는 동안 쓰기 잠금을 쥐고(790MiB 사본 0.63~0.78초), 다른 쓰기는 `busy_timeout` 안에서 기다린다. 동시에 몰려도 한 번만 만든다. 이미 있으면 이름만 확인하고 지나간다.
 - **읽기 전용 명령은 색인을 만들지 않는다.** 색인이 없어도 정상 DB의 결과는 같고 느릴 뿐이다(같은 사본에서 시작 기록 조회 0.6초, 시작·종료·창 조회 1.3초. 색인이 있으면 둘 다 0.05초 안팎). 색인을 모르는 옛 코드가 읽고 써도 SQLite가 색인을 함께 맞춘다.
@@ -131,7 +131,7 @@ SQLite는 짧은 BEGIN IMMEDIATE 트랜잭션, WAL, FULL, foreign_keys, 15초 bu
 - **카드:** 업무의 실행에 연결된 카드만 이력째 읽고 `card.md`는 읽지 않는다. 연결된 카드의 이력이 깨졌으면 거절한다. 연결되지 않은 카드의 이력 손상에는 멈추지 않으며, 그것은 `kadan storage verify`나 그 카드를 여는 명령이 잡는다. 중앙에 없는 실행 키는 건너뛴다.
 - **짧은 ID:** 모든 카드의 주소(`heads`의 스트림 이름)는 그대로 읽는다. 다른 저장소에 같은 짧은 ID가 있으면 짧은 ID만 적힌 기록은 예전처럼 모호한 것으로 남는다.
 - **원장:** 손상 검사는 전체 읽기와 같고 거절 문구도 같다. 본문은 연결된 `plan`·`send`·`done`과 인계만 받는다. 세션 시작·종료 기록은 기각 기록을 따질 때만 종류 색인으로 읽는다.
-- **`merge-gate`:** 업무와 원장을 한 번만 읽고, Autopilot이 켜졌는지도 같은 읽기에서 본다. PR head가 소문자 40자리가 아니면 어차피 거절이라 원장을 훑지 않고 마지막 Autopilot 기록 한 건만 본다. 이 경우에는 무관한 원장 손상을 알리지 않는다.
+- **`merge-gate`:** 업무와 원장을 한 번만 읽고, Autopilot이 켜졌는지도 같은 읽기에서 본다. PR head가 소문자 40자리가 아니면 어차피 거절이라 원장을 훑지 않고 마지막 Autopilot 기록 한 건만 본다. 이 경우에는 무관한 원장 손상을 알리지 않으며, 거절한 관문 기록은 원장 전체 검증 없이 그대로 붙는다.
 
 `kadan autopilot note`는 마지막 `autopilot` 기록 한 건(켬·끔·만료 모두)만 종류 색인으로 찾는다(`readLastAutopilotEvent`). 새 영역을 먼저 보고, 하나도 없을 때만 과거 원문을 본다.
 
