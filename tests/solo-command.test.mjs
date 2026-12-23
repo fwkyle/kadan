@@ -316,9 +316,11 @@ test('실물: 동시에 두 번 치면 서로 다른 이름의 새 세션 둘이
     const home = ledgerHome(), cwd = repo('sample-repo'), bin = tmp('bin');
     const prior = {KADAN_SOCKET: process.env.KADAN_SOCKET, TMUX_TMPDIR: process.env.TMUX_TMPDIR};
     process.env.KADAN_SOCKET = `s${process.pid}solo2`;
-    process.env.TMUX_TMPDIR = fs.mkdtempSync('/tmp/ks-');
+    const sockDir = fs.mkdtempSync('/tmp/ks-'); // 소켓 경로가 길면 tmux가 거절한다
+    process.env.TMUX_TMPDIR = sockDir;
     t.after(() => {
       tmux(['kill-server']);
+      fs.rmSync(sockDir, {recursive: true, force: true});
       for (const [key, value] of Object.entries(prior)) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;
       }
