@@ -16,6 +16,8 @@ import {createFailureReason, tmux} from '../src/floor-tmux.mjs';
 import {settingsPath} from '../src/runner-settings.mjs';
 import {claudeSettingsPath, withStopHook, writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 import {appendLedger, ledgerHome, readLedger} from '../src/ledger.mjs';
+import {floor} from '../src/floor.mjs';
+import {sleepStop} from '../src/lifecycle-tail.mjs';
 
 const cliPath = new URL('../src/cli.mjs', import.meta.url).pathname;
 const tmp = name => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `ksolo-${name}-`)));
@@ -73,6 +75,7 @@ const refused = (r, pattern, code = 2) => {
   assert.match(r.error.message, pattern);
 };
 const floorFailure = stderr => new Error(`세션 생성 실패: ${createFailureReason({stderr, status: 1})}`);
+const herdrFailure = code => Object.assign(new Error(`${code}: 거절`), {code, exitCode: 2});
 const exists = () => { throw Object.assign(new Error('있음'), {code: SESSION_EXISTS}); };
 
 // ---- 자동 이름 ----
@@ -128,7 +131,7 @@ test('자동 이름: 한 번도 안 쓴 첫 번호 — 쓴 적·살아 있음·�
 test('성공: solo 프로필·새로 만들기 전용으로 시작을 부르고, 만든 뒤에만 직전 선택을 저장한다', async () => {
   const r = await run(['claude:model-a:high'], {hidden: true});
   assert.equal(r.error, null);
-  assert.deepEqual(r.calls, [{role: 'memo-solo-1', options: {createOnly: true},
+  assert.deepEqual(r.calls, [{role: 'memo-solo-1', options: {createOnly: true, unusedOnly: true},
     flags: {profile: 'solo', cmd: 'claude --model model-a --effort high', hidden: true}}]);
   assert.deepEqual(r.logs, ['자유 세션을 열었다: memo-solo-1 (claude · model-a · high)']);
   assert.deepEqual(r.last, {version: 1, last: A, byRunner: {claude: {model: 'model-a', effort: 'high'}}});
@@ -165,11 +168,78 @@ test('--name: 이미 살아 있거나 만드는 순간 겹치면 다시 하지 �
   for (const name of ['team-감독', 'watch', 'a.b']) refused(await run(['plain:model-p'], {name}), /이름으로 쓸 수 없다/);
 });
 
-test('바닥 실패 가르기: tmux 중복 세션만 이름 충돌이고 나머지는 아니다', () => {
+test('바닥 실패 가르기: tmux 중복 세션과 herdr의 기존 주소 거절만 이름 충돌이고 나머지는 아니다', () => {
   assert.equal(isDuplicateSessionFailure(floorFailure('duplicate session: kadan-x')), true);
+  assert.equal(isDuplicateSessionFailure(herdrFailure('KADAN_HERDR_EXISTING_ADDRESS')), true);
   const others = ['no server running', "can't find", 'too long', '알 수 없음'].map(floorFailure);
+  others.push(herdrFailure('KADAN_HERDR_CONNECTION'), herdrFailure('rpc-error'));
   others.push(new Error('세션이 만들어지자마자 죽었다 — 같은 이름의 세션이 이미 있다('), new Error('x'), undefined);
   for (const other of others) assert.equal(isDuplicateSessionFailure(other), false, other?.message);
+});
+
+// ---- 실제 cmdStart와 이어 보기(세션을 만드는 바닥만 가짜) ----
+// 격리 홈의 원장을 그대로 쓴다. create(부른 값, 몇 번째)가 던지면 그 시도는 실패다.
+async function runReal(t, argv, flags, {create = () => {}, alive = () => false, name = 'race'} = {}) {
+  const home = ledgerHome(), made = [];
+  fs.writeFileSync(settingsPath(home), JSON.stringify(SETTINGS));
+  fs.rmSync(soloLastPath(home), {force: true});
+  // 한 시험에서 두 번 불러도 진짜 바닥으로 돌아오게 부를 때마다 되돌린다.
+  const fakeCreate = given => { made.push(given); create(given, made.length); return {panePid: '77777'}; };
+  const fakes = [t.mock.method(floor, 'alive', () => false), t.mock.method(floor, 'create', fakeCreate),
+    t.mock.method(console, 'log', () => {}), t.mock.method(console, 'error', () => {})];
+  let error = null;
+  try { await cmdSolo(argv, {hidden: true, ...flags}, {cwd: folder(name), alive}); }
+  catch (caught) { error = caught; } finally { for (const fake of fakes) fake.mock.restore(); }
+  const timeline = role => readLedger(home).filter(e => e.role === role).map(e => e.kind)
+    .filter(kind => ['start', 'stop'].includes(kind));
+  return {home, made, error, timeline, last: readSoloLast(home)};
+}
+
+test('이름이 겹쳐 다시 하는 사이 막힌 모델은 열지도 기억하지도 않는다. 바뀐 실행 명령은 다시 할 때 따른다', async t => {
+  const change = next => (_given, n) => {
+    if (n > 1) return;
+    fs.writeFileSync(settingsPath(ledgerHome()), JSON.stringify({...SETTINGS, ...next}));
+    throw floorFailure('duplicate session: x');
+  };
+  const blocked = await runReal(t, ['plain:model-p'], {},
+    {name: 'block', create: change({blocked: [{model: 'model-p', reason: '방금 막음'}]})});
+  refused(blocked, /방금 막음/);
+  assert.deepEqual([blocked.made.length, blocked.last], [1, null]);
+  const plain = {...SETTINGS.runners.plain, spawn: 'plain-ai --fresh --model {model}'};
+  const fresh = await runReal(t, ['plain:model-p'], {},
+    {name: 'fresh', create: change({runners: {...SETTINGS.runners, plain}})});
+  assert.equal(fresh.error, null);
+  assert.deepEqual(fresh.made.map(c => [c.role, c.cmd]), [['fresh-solo-1', 'plain-ai --model model-p'],
+    ['fresh-solo-2', 'plain-ai --fresh --model model-p']]);
+});
+
+test('자동 이름을 고른 뒤 남이 그 번호로 열고 잠재웠으면 덮어쓰지 않고 다음 번호로 간다. 직접 준 이름은 다시 쓴다', async t => {
+  const session = 'kadan-nap-solo-1';
+  let raced = false;
+  const alive = () => {
+    if (!raced) {
+      raced = true;
+      appendLedger({...started('nap-solo-1'), cmd: 'other-ai'});
+      appendLedger({kind: 'stop', role: 'nap-solo-1', session, sleep: true});
+    }
+    return false;
+  };
+  const auto = await runReal(t, [], {cmd: 'my-ai'}, {name: 'nap', alive});
+  assert.equal(auto.error, null);
+  assert.deepEqual(auto.made.map(c => c.role), ['nap-solo-2']);
+  assert.deepEqual(auto.timeline('nap-solo-1'), ['start', 'stop']);
+  assert.ok(sleepStop(readLedger(auto.home), session), '잠든 대화를 그대로 깨울 수 있다');
+  const direct = await runReal(t, [], {cmd: 'my-ai', name: 'nap-solo-1'}, {name: 'nap'});
+  assert.equal(direct.error, null);
+  assert.deepEqual(direct.made.map(c => c.role), ['nap-solo-1'], '직접 준 이름은 꺼진 이름을 다시 쓸 수 있다');
+});
+
+test('herdr가 만들기 직전에 기존 주소라며 거절해도 다음 번호로 다시 한다', async t => {
+  const r = await runReal(t, [], {cmd: 'my-ai'}, {name: 'herd',
+    create: (_given, n) => { if (n === 1) throw herdrFailure('KADAN_HERDR_EXISTING_ADDRESS'); }});
+  assert.equal(r.error, null);
+  assert.deepEqual(r.made.map(c => c.role), ['herd-solo-1', 'herd-solo-2']);
+  assert.deepEqual([r.timeline('herd-solo-1'), r.timeline('herd-solo-2')], [[], ['start']]);
 });
 
 // ---- 직전 선택 파일 ----
@@ -241,6 +311,26 @@ test('실행기 지름길: 그 실행기의 직전 모델로 열고, 없거나 �
   const blocked = await run(['claude'], {}, {last: {runner: 'claude', model: 'model-x', effort: 'low'}});
   refused(blocked, /지금 쓸 수 없다\(정책으로 막은 모델/);
   for (const name of ['ghost', 'constructor', 'mail']) refused(await run([name]), /등록되지 않은 실행기/);
+});
+
+test('실행기 지름길: 기억 파일에 다른 실행기 이름이 섞여도 요청한 실행기가 바뀌지 않는다', async () => {
+  const same = {models: [{model: 'same'}]};
+  const settings = {...SETTINGS, runners: {alpha: {spawn: 'fake-alpha {model}', ...same},
+    beta: {spawn: 'fake-beta {model}', ...same}}, favorites: []};
+  const memory = runner => ({version: 1, last: {runner: 'alpha', model: 'same', effort: null},
+    byRunner: {alpha: {runner, model: 'same', effort: null}, beta: {model: 'same'}}});
+  const home = tmp('home');
+  for (const runner of ['beta', null, 3]) {
+    fs.writeFileSync(soloLastPath(home), JSON.stringify(memory(runner)));
+    assert.deepEqual(readSoloLast(home).byRunner, {beta: {model: 'same', effort: null}}, '어긋난 항목만 버린다');
+    const r = await run(['alpha'], {}, {home, settingsOf: () => settings});
+    refused(r, /alpha로 마지막에 고른 모델이 없다/);
+    assert.equal(r.calls.length, 0);
+  }
+  fs.writeFileSync(soloLastPath(home), JSON.stringify(memory('alpha')));
+  const ok = await run(['alpha'], {}, {home, settingsOf: () => settings});
+  assert.equal(ok.calls[0].flags.cmd, 'fake-alpha same');
+  assert.deepEqual(ok.last.byRunner.alpha, {model: 'same', effort: null});
 });
 
 test('고르는 동안 설정이 바뀌면 띄우기 직전의 설정으로 다시 검사한다', async () => {
@@ -341,7 +431,8 @@ test('실물: 동시에 두 번 치면 서로 다른 이름의 새 세션 둘이
       child.stdout.on('data', b => { out += b; }); child.stderr.on('data', b => { err += b; });
       child.on('close', status => resolve({status, out, err}));
     });
-    const starts = () => readLedger(home).filter(e => e.kind === 'start');
+    // 같은 홈을 쓰는 앞 시험들의 시작 기록은 빼고 센다.
+    const starts = () => readLedger(home).filter(e => e.kind === 'start' && e.role.startsWith('sample-repo-'));
 
     const both = await Promise.all([call(['claude:model-a:high']), call(['claude:model-a:low'])]);
     for (const r of both) assert.equal(r.status, 0, r.err);

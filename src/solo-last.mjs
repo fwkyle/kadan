@@ -14,17 +14,22 @@ const text = value => typeof value === 'string' && value !== '';
 const cell = value => plain(value) && text(value.model) && (value.effort == null || text(value.effort));
 
 // {version, last, byRunner} 또는 null(파일 없음·읽기 실패·JSON 손상·형식 불일치).
+// byRunner에서는 model·effort만 꺼낸다. 다른 실행기 이름이 적힌 항목은 손상으로 보고 그 항목만 버린다(검수 b001980e-3).
 export function readSoloLast(home) {
   let value;
   try { value = JSON.parse(fs.readFileSync(soloLastPath(home), 'utf8')); } catch { return null; }
   const ok = plain(value) && value.version === 1 && cell(value.last) && text(value.last.runner)
     && plain(value.byRunner) && Object.values(value.byRunner).every(cell);
-  return ok ? value : null;
+  if (!ok) return null;
+  const own = Object.entries(value.byRunner).filter(([key, {runner = key}]) => runner === key);
+  return {...value, byRunner: Object.fromEntries(own.map(([key, {model, effort = null}]) => [key, {model, effort}]))};
 }
 
 // 그 실행기로 마지막에 고른 값 {runner, model, effort} 또는 null. constructor 같은 상속 속성 이름은 값이 아니다.
 export function soloLastFor(saved, runner) {
-  return saved && Object.hasOwn(saved.byRunner, runner) ? {runner, ...saved.byRunner[runner]} : null;
+  if (!saved || !Object.hasOwn(saved.byRunner, runner)) return null;
+  const {model, effort} = saved.byRunner[runner];
+  return {runner, model, effort};
 }
 
 // 새 세션을 실제로 만든 뒤에만 부른다. 다른 실행기의 기억은 그대로 둔다. 임시 파일 → 이름 바꾸기, 권한 600(window-setting.mjs와 같은 꼴).

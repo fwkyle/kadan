@@ -152,7 +152,7 @@ function pickByRunner(settings, saved, runner) {
     throw refuse(`등록되지 않은 실행기: ${runner} — 등록된 실행기: ${Object.keys(settings.runners).join(", ") || "없음"}`);
   const last = soloLastFor(saved, runner);
   const problem = last ? choiceProblem(settings, last) : null;
-  if (last && !problem) return last;
+  if (last && !problem) return { runner, model: last.model, effort: last.effort };
   const why = last ? `${runner}의 직전 선택(${label(last)})은 지금 쓸 수 없다(${problem})`
     : `${runner}로 마지막에 고른 모델이 없다`;
   let models;
@@ -178,10 +178,12 @@ function nameRecords(home) {
 }
 
 // 새 세션을 하나 만들고 그 이름을 돌려준다. start가 정상으로 돌아온 것만 성공이다(createOnly라 살아 있는 세션에 붙지 않는다).
-function openSession({ name, cmd, hidden, cwd, home, alive, start }) {
+// command: 시도마다 불러 띄울 명령을 받는 함수. 쓸 수 없는 선택이면 여기서 거절해 세션을 만들지 않는다.
+function openSession({ name, command, hidden, cwd, home, alive, start }) {
   // cmdStart가 받은 옵션 객체를 고쳐 쓰므로 시도마다 새로 만든다.
-  const options = () => ({ profile: SOLO_PROFILE, cmd, ...(hidden ? { hidden: true } : {}) });
-  const open = role => start([role], options(), { createOnly: true });
+  const options = () => ({ profile: SOLO_PROFILE, cmd: command(), ...(hidden ? { hidden: true } : {}) });
+  // 자동 이름은 고른 뒤에 남이 쓰기 시작한 번호도 피한다(unusedOnly). 직접 준 이름은 꺼진 이름을 다시 쓸 수 있다.
+  const open = role => start([role], options(), { createOnly: true, ...(name ? {} : { unusedOnly: true }) });
   const taken = error => error?.code === SESSION_EXISTS;
   if (name) {
     try { open(name); return name; } catch (error) { throw taken(error) ? refuse(aliveMessage(name)) : error; }
@@ -213,8 +215,9 @@ export async function cmdSolo(argv, flags, deps = {}) {
     if (alive(sessionName(name))) throw refuse(aliveMessage(name));
   } else assertSoloNameable({ cwd, home });
 
-  let cmd = wanted.cmd?.trim(), choice = null;
-  if (!cmd) {
+  const rawCmd = wanted.cmd?.trim();
+  let command = () => rawCmd, choice = null;
+  if (!rawCmd) {
     const load = () => {
       let settings;
       try { settings = settingsOf(home); } catch (error) { throw refuse(error.message); }
@@ -235,13 +238,15 @@ export async function cmdSolo(argv, flags, deps = {}) {
       }
       choice = await pickFromMenu({ settings, last, dropped, io: { stdin, stdout } });
     }
-    // 고르는 동안 설정이 바뀌었을 수 있다: 띄우기 직전의 설정으로 다시 읽어 검사하고 명령도 그 설정으로 만든다.
-    const now = load(), problem = choiceProblem(now, choice);
-    if (problem) throw refuse(`${label(choice)}로 열 수 없다 — ${problem}`);
-    cmd = fillLaunchCommand(now, choice, { roleProfile: SOLO_PROFILE });
+    // 고르는 동안에도, 이름이 겹쳐 다시 하는 사이에도 설정이 바뀔 수 있다: 시도마다 설정을 다시 읽어 검사하고 명령도 그 설정으로 만든다.
+    command = () => {
+      const now = load(), problem = choiceProblem(now, choice);
+      if (problem) throw refuse(`${label(choice)}로 열 수 없다 — ${problem}`);
+      return fillLaunchCommand(now, choice, { roleProfile: SOLO_PROFILE });
+    };
   }
 
-  const role = openSession({ name, cmd, hidden, cwd, home, alive, start });
+  const role = openSession({ name, command, hidden, cwd, home, alive, start });
   console.log(`자유 세션을 열었다: ${role}${choice ? ` (${label(choice)})` : ""}`);
   if (!choice) return;
   // 세션은 이미 떴다. 기억을 못 남겨도 실패로 만들지 않고 알리기만 한다.
