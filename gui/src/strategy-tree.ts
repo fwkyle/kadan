@@ -1,7 +1,7 @@
 // 전략 맵 '나무' 보기(2026-11-23 [kyle]): 판(슈퍼감독) → 감독 → "지시" → 작업자·검수자를 왼쪽에서 오른쪽으로 펼친다.
 // 이 모듈은 화면 없이 "어느 상자가 어디에 놓이고, 무엇이 접히고 넘치는가"만 계산한다. 자료는 buildMap 결과 그대로다.
 // 넓은 화면은 좌표가 있는 그림(layoutTree), 좁은 화면은 같은 나무(buildForest)를 접는 목록으로 그린다.
-import { visibleUnits, type Base, type Unit, type UnitState } from "./strategy-map.ts";
+import { isLeafKind, visibleUnits, type Base, type Unit, type UnitState } from "./strategy-map.ts";
 import type { Row } from "./types";
 
 // 실행 도구 이름. 시작 기록에 따옴표 같은 군글자가 붙어 온 적이 있어 영문자만 남긴다. 기록이 없으면 null.
@@ -103,9 +103,9 @@ export function arrange(units: Unit[], key: string, limit: number, keep: number,
   const { shown, more } = clipUnits(units.filter((u) => !isStale(u)), limit, keep, expanded.has(key));
   return { shown, more, old, oldOpen: expanded.has(staleKey(key)) };
 }
-// 가지인가(감독 줄로 그린다) 잎인가(작업자·검수자 칸으로 그린다).
+// 가지인가(감독 줄로 그린다) 잎인가(작업자·검수자 칸으로 그린다. 자유 세션도 같은 칸이다).
 export function isBranch(node: TreeNode) {
-  return node.unit.kind !== "worker" || node.children.length > 0;
+  return !isLeafKind(node.unit.kind) || node.children.length > 0;
 }
 
 // SVG 글자는 스스로 줄바꿈하지 못한다. 한글은 글자 크기만큼, 그 밖은 0.6배로 어림한다.
