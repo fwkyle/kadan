@@ -21,7 +21,7 @@ import { sleepStop } from "../lifecycle-tail.mjs";
 import { unreadForRole } from "../mail-generation.mjs";
 import { roleNameWarning } from "../role-name.mjs";
 import { conversationOf } from "../conversation-ref.mjs";
-import { tmux, currentSocket, sendTmuxTrustKey, readTrustScreen } from "../floor-tmux.mjs";
+import { tmux, currentSocket, sendTmuxTrustKey, readTrustScreen, createFailureReason } from "../floor-tmux.mjs";
 import { autoAcceptTrust } from "../trust-accept.mjs";
 import { normalizeAiCommand } from "../ai-identity.mjs";
 import { startConversationCertainty } from "../conversation-ref.mjs";
@@ -89,7 +89,16 @@ export function lateAutopilotFor({ role, roleProfile, via = "start", home = ledg
   };
 }
 
-export function cmdStart(argv, flags) {
+// 새로 만들기 전용(createOnly)으로 부른 쪽에 "이름이 이미 쓰인다"만 따로 알리는 오류. 다른 실패는 지금처럼 알리고 끝난다.
+export const SESSION_EXISTS = "KADAN_SESSION_EXISTS";
+const sessionExists = session => Object.assign(new Error(`같은 이름의 세션이 이미 있다: ${session}`), { code: SESSION_EXISTS, exitCode: 2 });
+// 바닥의 중복 세션 실패인가. 문구를 여기 다시 적지 않고 바닥이 만드는 사유 낱말과 맞춘다(floor-tmux.mjs createFailureReason).
+const DUPLICATE_REASON = createFailureReason({ stderr: "duplicate session" }).split("(")[0];
+export const isDuplicateSessionFailure = error => String(error?.message ?? "").startsWith(`세션 생성 실패: ${DUPLICATE_REASON}(`);
+
+// createOnly(셋째 인자, 명령줄 옵션이 아니다): 살아 있는 세션에 붙지 않는다. 이름이 이미 쓰이면 끝내지 않고 SESSION_EXISTS를 던져
+// 부른 쪽(kadan solo)이 다음 번호를 고르게 한다. 정상으로 돌아오면 이번 호출이 새 세션을 만든 것이다.
+export function cmdStart(argv, flags, { createOnly = false } = {}) {
   const role = argv[0];
   if (!role) die("사용법: kadan start <역할> [--hidden] [--cmd <명령> [--reason 이유] | --fallback N --reason 이유 | --as 실행기:모델[:강도] [--reason 이유]] [--profile secretary|super|conductor|worker|reviewer|solo (solo는 자유 세션: --cmd 필수, 관계표·지침·발령 없음)] [--preset 프리셋 | --work 업무키] [--difficulty normal|hard (hard도 --fallback N 가능: 어려운 일 작업자 자리의 대체 후보)] [--for 작업자역할] [--no-prompt]");
   const insideHome = workdirInsideHome(process.cwd(), ledgerHome());
@@ -118,6 +127,7 @@ export function cmdStart(argv, flags) {
   }
   catch (error) { die(error.message, 2); }
   const reusing = floor.alive(session);
+  if (createOnly && reusing) throw sessionExists(session);
   const roleProfile = startRoleProfile({home:ledgerHome(),role,profile:flags.profile,previous:reusing?lastStartFor(session):null,reusing});
   // 자유 세션(solo)의 경계는 세션을 만들기 전에 모두 거절로 끝낸다(종료 2). 관계표는 읽기만 하고 고치지 않는다(solo-guard.mjs).
   if (roleProfile === SOLO_PROFILE && flags.parent !== undefined) die(soloParentMessage, 2);
@@ -416,6 +426,7 @@ export function cmdStart(argv, flags) {
         ...(roleProfile ? { roleProfile } : {}),
       });
     } catch (error) {
+      if (createOnly && isDuplicateSessionFailure(error)) throw sessionExists(session);
       die(error.message);
     }
   }

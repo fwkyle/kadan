@@ -26,11 +26,11 @@ function items(markdown) {
     .filter((item) => !NOT_ITEMS.has(item.title));
 }
 
-test("길잡이 문서: 항목 아홉 개가 같은 순서의 네 줄이고, 표는 주의 바로 아래에만 둔다", () => {
+test("길잡이 문서: 항목 열 개가 같은 순서의 네 줄이고, 표는 주의 바로 아래에만 둔다", () => {
   const doc = read("docs/how-to.md");
   assert.match(doc, /^# .+\n\n## Why\n/, "맨 위에 제목과 Why가 있어야 한다");
   const list = items(doc);
-  assert.equal(list.length, 9, "항목 수: " + list.map((item) => item.title).join(" / "));
+  assert.equal(list.length, 10, "항목 수: " + list.map((item) => item.title).join(" / "));
   for (const item of list) {
     // 표 줄을 빼면 항목마다 같은 순서의 네 줄이다.
     assert.deepEqual(
@@ -116,7 +116,7 @@ test("문서 렌더러: 카드 레코드에 함수가 아닌 link 칸이 있어�
   assert.match(html, /안내 <code>docs\/a\.md<\/code>/);
 });
 
-test("길잡이 재료: 실제 문서의 아홉 항목이 제목으로 그려진다", () => {
+test("길잡이 재료: 실제 문서의 열 항목이 제목으로 그려진다", () => {
   const data = howToData();
   assert.equal(data.title, "상황별 길잡이");
   const headings = [...data.html.matchAll(/<h3>(.+?)<\/h3>/g)].map((m) => m[1]);
@@ -173,7 +173,7 @@ test("길잡이 API: 기본 위치의 문서를 읽어 화면 재료를 준다",
   ).json();
   assert.equal(body.title, "상황별 길잡이");
   assert.equal(body.error, null);
-  assert.equal((body.html.match(/<h3>/g) || []).length, 11);
+  assert.equal((body.html.match(/<h3>/g) || []).length, 12);
   // 1번 항목의 세 길은 표 하나(머리줄 + 세 줄)로 그려진다.
   assert.equal((body.html.match(/<div class="dw-document-table">/g) || []).length, 1);
   assert.equal((body.html.match(/<tr>/g) || []).length, 4);
