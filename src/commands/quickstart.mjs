@@ -355,7 +355,8 @@ export function cmdTake(argv, flags, {stopRole = null} = {}) {
     const plan = solo ? null : planSuper({cwd: process.cwd(), home, entries, alive, livePid: name => floor.pid(name)});
     const resolved = resolveTake({argv, flags, plan, entries, alive, sessionName, env: process.env, detect, readSettings: readSettingsOnce,
       solo: solo ? {cwd: process.cwd(), home, readLast: () => readSoloLast(home),
-        records: () => ({hierarchy: readActiveHierarchyStrict(entries), cards: new CardStore(home).listSummaries(), works: new WorkStore(home).listLatest()})} : null,
+        records: () => ({hierarchy: readActiveHierarchyStrict(entries),
+          cards: new CardStore(home).listSummaries(), works: new WorkStore(home).listLatest()})} : null,
       promote: promoting && {
         fix: () => fixSoloSource({...promoting, entries, floor, sessionName, readSettings: readSettingsOnce, lookup: conversationLookup()}),
         model: options => promoteModel({flags, readSettings: readSettingsOnce, ...options}),

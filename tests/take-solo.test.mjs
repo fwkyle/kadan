@@ -226,7 +226,10 @@ test('실물: 거절은 아무것도 만들지 않고, 들이면 관계표·Stop
     process.env.KADAN_SOCKET = `s${process.pid}tsolo`;
     const sockDir = fs.mkdtempSync('/tmp/ks-'); // 소켓 경로가 길면 tmux가 거절한다
     process.env.TMUX_TMPDIR = sockDir;
+    // 3분 인수 감시는 분리된 프로세스다. 인수가 기록되면 스스로 끝나고, 시험이 실패해도 격리 홈보다 오래 남지 않게 한다.
+    const monitors = () => spawnSync('pgrep', ['-f', `adopt-monitor.mjs ${home}`], {encoding: 'utf8'}).stdout.split('\n').filter(Boolean);
     t.after(() => {
+      for (const pid of monitors()) process.kill(Number(pid));
       tmux(['kill-server']);
       fs.rmSync(sockDir, {recursive: true, force: true});
       for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
@@ -286,6 +289,13 @@ process.stdin.on('data', b => {
     assert.equal(readLedger(home).length, before, '거절은 원장에 아무것도 남기지 않는다(시작·비서 우편 없음)');
     assert.notEqual(tmux(['list-sessions']).status, 0, '세션을 만들지 않는다');
 
+    // 슈퍼감독 이름이 확인되지 않은 채 살아 있으면 평소의 take는 멈추지만, 자유 세션은 슈퍼감독을 조회하지 않아 그대로 된다.
+    const bare = spawnSync('tmux', ['-L', process.env.KADAN_SOCKET, 'new-session', '-d', '-s', 'kadan-sample-repo-슈퍼감독', 'sleep 600'], {env, cwd});
+    assert.equal(bare.status, 0, String(bare.stderr));
+    const plain = spawnSync(process.execPath, [cli, 'take', ...from, ...model], {env, cwd, encoding: 'utf8', timeout: 60000});
+    assert.equal(plain.status, 2);
+    assert.match(plain.stderr, /슈퍼감독으로 확인되지 않는다/);
+
     const table = fs.readFileSync(hierarchy, 'utf8');
     const r = call([...from, ...model, '--effort', 'high', '--hidden']);
     assert.equal(r.status, 0, r.stderr + r.stdout);
@@ -303,4 +313,14 @@ process.stdin.on('data', b => {
     assert.equal(JSON.parse(reply.out).source, 'retained', '로티에서 찾지 못한 원래 탭은 남긴다');
     assert.match(reply.text, /자유 세션 'sample-repo-solo-1'/);
     assert.doesNotMatch(reply.text, /kadan-conductor|직속 상위/);
+    for (let i = 0; i < 100 && monitors().length; i++) wait(50);
+    assert.deepEqual(monitors(), [], '인수가 끝나면 3분 감시도 끝난다');
   });
+
+test('cmdTake 배선: solo도 살아 있는 자유 세션의 대화 대조를 거치고, 만들기 직전 재검사·새로 만들기 전용으로 띄운다', () => {
+  const source = fs.readFileSync(new URL('../src/commands/quickstart.mjs', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('export function cmdTake('), source.indexOf('export function cmdAutostart('));
+  assert.match(body, /const outside = promoted \? null : soloTakeOutsideRefusal\(/);
+  assert.match(body, /assertSoloTakeChoice\([^\n]+\n\s+try \{ return cmdStart\(startArgv, startFlags, \{createOnly: true, unusedOnly: resolved\.autoNamed\}\)/);
+  assert.ok(body.indexOf('assertSoloTakeAllowed(') < body.indexOf('promoteRequest('), '승격 판정보다 먼저 거절한다');
+});
