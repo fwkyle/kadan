@@ -36,11 +36,11 @@ export function assertSingleWatch(spawn, name) {
   if (!name) throw new Error("감시기 프로세스 이름이 없다 — 이름을 정한 뒤 불러야 한다(기본 이름을 쓰지 않는다)");
   const before = process.title;
   process.title = name;
-  // 명령줄이 짧아 이름이 잘렸으면 짧은 이름으로 바꾼다. 그것으로도 이 홈인지 가릴 수 없으면 중복을 못 막으니 시작하지 않는다.
+  // 명령줄이 짧아 이름이 잘렸으면 짧은 이름으로 바꾼다. 그것도 잘리면(16자 이하) 중복을 못 막으니 시작하지 않는다.
   const short = process.title === name ? null : shortWatchTitle(name);
   if (short) {
     process.title = short;
-    if (!matchesWatchTitle(process.title, name)) {
+    if (process.title !== short) {
       process.title = before;
       throw new Error("명령줄이 너무 짧아 감시기 이름을 적을 수 없다 — cli.mjs를 절대경로로 실행하라");
     }

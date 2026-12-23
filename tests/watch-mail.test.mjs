@@ -588,7 +588,9 @@ test('옛 규칙 우편: 전송 전 다시 읽기가 한 번 실패하면 다음
     f.cycle();assert.equal(f.sent.length,1,label);
     f.cycle();f.cycle();assert.equal(f.sent.length,1,label);
     assert.deepEqual(f.reminders(),['reserved','not-sent','reserved','sent'],label);
-    assert.match(JSON.stringify(f.records.find(e=>e.delivery==='not-sent')),/읽기 실패 \d+/,`${label}: 원인 문장이 남는다`);
+    const failed=f.records.find(e=>e.delivery==='not-sent');
+    assert.match(failed.detail,/읽기 실패 \d+/,`${label}: 원인 문장이 남는다`);
+    assert.deepEqual([failed.reason,failed.preSend],['reread-failed',true],label);
   });
 });
 
@@ -628,6 +630,21 @@ test('옛 규칙 우편: 다시 읽기 실패 뒤 재시도에서 전송을 시�
       for(let i=0;i<4;i++)f.cycle();
       assert.equal(attempts(),1,`${label} ${error.message}`);
       assert.equal(f.reminders().length,4,`${label} ${error.message}`);
+    }
+  });
+});
+
+// 검수 지적 31d167b5-3: 사유 낱말만 보면 전송을 시작한 뒤의 오류를 전송 전 실패로 잘못 풀었다.
+test('옛 규칙 우편: 전송을 시작한 뒤의 오류 문장이 reread-failed여도 영구 예약이다',()=>{
+  eachLegacy((role,mode,label)=>{
+    for(const retry of [false,true]) {
+      const f=legacyFixture(role,mode),why=`${label} 재시도 ${retry}`;
+      if(retry)f.cycle(failReadFrom());
+      const attempts=failWith(f,Object.assign(Error('reread-failed'),{delivery:'not-sent'}));
+      for(let i=0;i<4;i++)f.cycle();
+      assert.equal(attempts(),1,why);
+      const last=f.records.findLast(e=>e.action==='result');
+      assert.deepEqual([last.delivery,last.reason,last.preSend],['not-sent','reread-failed',undefined],why);
     }
   });
 });

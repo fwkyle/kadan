@@ -9,15 +9,16 @@ function mapFold(name, kinds, apply, view = 'projected') {
 export const STATE_CHANGED = 'state-changed';
 
 // 전송을 시작하기 전의 다시 읽기(원장·카드·업무·세션)가 실패해 보내지 않은 결과의 고정 사유. 오류 문장은 detail 칸에 둔다.
+// 전송을 시작한 뒤의 오류 문장이 우연히 이 낱말이어도 갈리도록, 전송 전 실패에는 preSend 표지를 함께 적고 둘 다 있어야 인정한다.
 export const REREAD_FAILED = 'reread-failed';
 // 보내지 않은 것이 확실해 다음 순회에 다시 볼 결과인가. 원장에 이 결과가 마지막이면 재시도가 같은 줄을 되풀이하지 않는다.
-export const isUnsentRetry = (delivery, reason) => delivery === 'not-sent'
-  && [STATE_CHANGED, REREAD_FAILED].includes(reason);
+export const isUnsentRetry = ({delivery, reason, preSend}) => delivery === 'not-sent'
+  && (reason === STATE_CHANGED || (reason === REREAD_FAILED && preSend === true));
 
 // 옛 규칙 우편의 예약을 푸는 결과인가: 입력 보호 보류(held)와 전송 시작 전에 멈춘 state-changed·reread-failed뿐이다.
 // sent·unknown·전송을 시작한 뒤의 오류와 결과 없는 reserved는 영구 예약이다. 접힌 상태와 watch-mail의 폴백·메모리가 이 판정 하나를 쓴다.
 export const releasesReservation = e => e.action === 'result'
-  && (e.held === true || isUnsentRetry(e.delivery, e.reason));
+  && (e.held === true || isUnsentRetry(e));
 
 export const cycleFolds = [
   mapFold('retry', ['rate-limit-retry'], (m, e) => {
@@ -46,7 +47,7 @@ export const cycleFolds = [
     const stage = e.stage ?? 'initial';
     if (e.action === 'reserved') stages[stage] = {result:null};
     else if (e.action === 'result') stages[stage] = {result:e.held === true ? 'not-sent' : e.delivery,
-      t:e.t, reason:e.reason, held:e.held === true};
+      t:e.t, reason:e.reason, held:e.held === true, preSend:e.preSend === true};
     m.set(key, {stages, first:prev?.first ?? firstReminderSent([e]).get(key),
       reserved:stage === 'escalate' ? prev?.reserved : !releasesReservation(e)});
   }, 'raw'),

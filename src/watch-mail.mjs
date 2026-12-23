@@ -62,7 +62,8 @@ function reminderHistory(entries) {
     history.set(key, stages);
     const stage = e.stage ?? 'initial';
     if (e.action === 'reserved') stages[stage] = {result: null};
-    else if (e.action === 'result') stages[stage] = {result: e.held === true ? 'not-sent' : e.delivery, t: e.t, reason: e.reason, held: e.held === true};
+    else if (e.action === 'result') stages[stage] = {result: e.held === true ? 'not-sent' : e.delivery, t: e.t,
+      reason: e.reason, held: e.held === true, preSend: e.preSend === true};
   }
   return history;
 }
@@ -222,7 +223,7 @@ export class MailWatch {
       const retrying = new Set(ids.filter(id => {
         // 옛 규칙 기록은 stage 칸이 없어 'initial' 칸에 접힌다(reminderHistory).
         const prior = stageOf.get(id) === 'legacy' ? ledgerState.get(reminderKey(id,roleOf.get(id)))?.initial : null;
-        return isUnsentRetry(prior?.result, prior?.reason) && prior.held !== true;
+        return prior != null && prior.held !== true && isUnsentRetry({...prior, delivery: prior.result});
       }));
       for (const id of ids) {
         const stage = stageOf.get(id), role = roleOf.get(id);
@@ -289,8 +290,9 @@ export class MailWatch {
       for (const id of ids) {
         const stage = stageOf.get(id), role = roleOf.get(id), key = stageKey(id,role,stage);
         // 옛 규칙 우편의 기록 모양은 그대로(오류 문장), 새 규칙 우편만 고정 코드를 쓴다. 단, 옛 규칙도 전송 시작 전 읽기 실패는
-        // 전송이 거절된 not-sent(영구 예약)와 원장에서 갈리도록 고정 사유를 쓴다.
-        const why = stage !== 'legacy' ? {reason:code} : rereadFailed ? {reason:REREAD_FAILED,detail:reason} : {reason};
+        // 전송이 거절된 not-sent(영구 예약)와 원장에서 갈리도록 고정 사유와 preSend 표지를 쓴다.
+        const why = stage !== 'legacy' ? {reason:code}
+          : rereadFailed ? {reason:REREAD_FAILED,preSend:true,detail:reason} : {reason};
         const outcome = pending.includes(id)
           ? {delivery,...why,...(heldHit ? {held:true} : {}),
             ...(delivery === 'unknown' ? {needsCheck:true} : {})} : {delivery:'not-sent',reason:STATE_CHANGED};
