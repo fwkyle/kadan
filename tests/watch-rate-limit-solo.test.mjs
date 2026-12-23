@@ -149,6 +149,37 @@ test('새 입력과 일시 화면 변경이 겹친 취소도 되살아나지 않
   }
 });
 
+test('화면 변경·send-held로 먼저 취소된 뒤 새 입력이 오면 같은 429는 다시 예약하지 않고, 입력이 없거나 새 429면 재개한다', () => {
+  const {fingerprint} = terminal429(screen(1), 0), prior = {priorFingerprint: fingerprint, scheduledAt: 0};
+  // send-held는 solo에만 있다(작업자의 같은 보류는 전달 실패로 닫힌다).
+  for (const [solo, reason] of [[true, 'inactive-or-screen-changed'], [false, 'inactive-or-screen-changed'], [true, 'send-held']]) {
+    for (const input of ['direct', 'mailbox', null]) {
+      const label = JSON.stringify({solo, reason, input}), f = fixture(), sendHeld = reason === 'send-held';
+      if (!solo) { f.observations = f.solo; f.solo = new Map(); f.tasks = [{role: SOLO, taskId: 'task'}]; }
+      f.tick(0);
+      if (sendHeld) f.resume = () => { throw held(); };
+      else f.seen.screen = DRAFT;
+      const at = sendHeld ? 60_000 : 30_000;
+      f.tick(at);
+      const {priorFingerprint, scheduledAt, ...last} = f.entries.at(-1);
+      assert.deepEqual([last.reason, {priorFingerprint, scheduledAt}, 'fingerprint' in last], [reason, prior, false], label);
+      f.resume = (...args) => f.sent.push(args); f.seen.screen = screen(1);
+      if (input) {
+        f.entries.push({kind: 'send', role: SOLO, by: '사람', t: iso(at + 1000), ...(input === 'mailbox' ? {transport: 'mailbox'} : {})});
+      }
+      const before = f.actions();
+      for (let now = at + 30_000; now <= 600_000; now += 30_000) f.tick(now);
+      const added = f.actions().slice(before.length);
+      // 보관만 된 우편은 새 지시로 세지 않는다.
+      if (input !== 'direct') { assert.deepEqual([added, f.sent.length], [['scheduled', 'attempt'], 1], label); continue; }
+      assert.deepEqual([added, f.sent.length], [[], 0], label);
+      f.seen.screen = screen(2); f.tick(630_000);
+      assert.equal(f.entries.at(-1).action, 'scheduled', label);
+      f.tick(f.entries.at(-1).dueAt); assert.equal(f.sent.length, 1, label);
+    }
+  }
+});
+
 test('solo 대상에서 빠지면 예약을 취소하고, 작업자 예약과 solo 예약은 서로의 정리 규칙에 걸리지 않는다', () => {
   const f = fixture(); f.tick(0); f.solo = new Map(); f.tick(60_000);
   assert.deepEqual([f.entries.at(-1).action, f.entries.at(-1).reason, f.sent.length], ['cancelled', 'no-active-owner', 0]);
@@ -313,8 +344,25 @@ test('감시 순회: 새 입력 없이 입력창 글자·작업 중 표시만 �
   }
 });
 
-// 실제 우편(일괄 solo mail, single이면 단건)·보관 우편 알림·429 재개를 한 감시 순회에서 함께 돌린다. 30초 간격, 30초에 우편을 보낸다.
-async function mailTimeline(t, {direct = false, single = false, blockReminder = false, screenAt = () => screen(1)}) {
+test('감시 순회: send-held로 취소된 뒤 새 직접 입력이 오면 같은 429는 0회, 입력이 없거나 새 429면 재개한다', async () => {
+  for (const [input, fresh429, resumedAt] of [[true, false, []], [false, false, [4]], [true, true, [7]]]) {
+    let failed = false, added = !input;
+    const result = await simulate({screens: {[SOLO]: minute => screen(fresh429 && minute >= 5 ? 2 : 1)}, until: 9, soloExtra: OTHER,
+      resume: () => { if (!failed) { failed = true; throw held(); } },
+      onRead: read => {
+        if (added || read.minute !== 2) return;
+        added = true;
+        read.add({kind: 'send', role: SOLO, session: SESSION, by: '사람', mailId: 'm'});
+      }});
+    const label = JSON.stringify({input, fresh429});
+    assert.ok(failed && added, label);
+    assert.deepEqual([result.resumes.slice(1).map(r => r[0]), actions(result)],
+      [resumedAt, ['scheduled', 'attempt', 'cancelled:send-held', ...(resumedAt.length ? ['scheduled', 'attempt'] : [])]], label);
+  }
+});
+
+// 실제 우편(일괄 solo mail, single이면 단건)·보관 우편 알림·429 재개를 한 감시 순회에서 함께 돌린다. 30초 간격, mailAt번째 순회 직전에 보낸다.
+async function mailTimeline(t, {direct = false, single = false, blockReminder = false, mailAt = 1, screenAt = () => screen(1)}) {
   const STEP = 30_000, base = Date.parse('2026-12-23T00:00:00.000Z');
   const before = process.env.KADAN_HOME, home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-solo-429-mail-'));
   t.mock.timers.enable({apis: ['Date'], now: base});
@@ -347,7 +395,7 @@ async function mailTimeline(t, {direct = false, single = false, blockReminder = 
       record: e => appendLedger(e, home), sendAlert: () => {}, print: () => {}, spawn: () => ({status: 0, stdout: ''}),
       sleep: async () => {
         tick++; t.mock.timers.tick(STEP);
-        if (tick === 1) sendMail();
+        if (tick === mailAt) sendMail();
         if (tick === 12) controller.abort();
       }});
     return {sent, retries: readLedger(home).filter(e => e.kind === 'rate-limit-retry')};
@@ -362,6 +410,8 @@ test('우편과 함께: 바로 전달·보관 알림 뒤에는 5분 넘게 같�
   const footer = tick => screen(1) + (tick < 2 ? '' : '  82% left');
   // 새 입력이 감시에 처음 잡히는 순회(바로 전달은 30초, 보관 알림은 60초)에만 다른 화면이 보였다가 돌아온다.
   const flash = (at, transient) => tick => (tick === at ? transient : screen(1));
+  // 화면 변경 취소(30초)가 먼저이고 새 입력이 그 뒤인 순서. 보관 알림은 취소한 바로 그 순회의 끝에 나간다.
+  const screenFirst = ['scheduled', 'cancelled:inactive-or-screen-changed'];
   for (const [label, options, resumedAt, expected] of [
     ['바로 전달', {direct: true}, [], cancelled],
     ['보관 뒤 알림', {}, [], cancelled],
@@ -374,6 +424,10 @@ test('우편과 함께: 바로 전달·보관 알림 뒤에는 5분 넘게 같�
       ['단건 우편과 겹침', {single: true, screenAt: flash(1, transient)}, [], cancelled],
       ['보관 알림과 겹침', {screenAt: flash(2, transient)}, [], cancelled],
       ['겹친 뒤 새 429', {direct: true, screenAt: tick => (tick < 5 ? flash(1, transient)(tick) : screen(2))}, [210], again],
+      ['화면 변경 취소 뒤 바로 전달', {direct: true, mailAt: 2, screenAt: flash(1, transient)}, [], screenFirst],
+      ['화면 변경 취소 뒤 단건 우편', {single: true, mailAt: 2, screenAt: flash(1, transient)}, [], screenFirst],
+      ['화면 변경 취소 순회에 보관 알림', {screenAt: flash(1, transient)}, [], screenFirst],
+      ['화면 변경 취소 뒤 보관만', {blockReminder: true, screenAt: flash(1, transient)}, [120], [...screenFirst, 'scheduled', 'attempt']],
     ]),
   ]) {
     const result = await mailTimeline(t, options);

@@ -84,14 +84,18 @@ export class RateLimitRetry {
       const notify = reason => solo || this.alerts.push({id:`rate-limit:${key}`,kind:'한도',level:'AMBER',
         role:seen.role,session,line:reason});
       if(eligible && error?.blocked)notify('명시 한도/재시도 시각 확인 필요 — 자동 재개 제외');
-      const newInput = pending && (handle?.view === 'projected' ? handle.facts.inputs.get(seen.role) > last.at
-        : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > last.at));
+      const inputAfter = since => (handle?.view === 'projected' ? handle.facts.inputs.get(seen.role) > since
+        : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > since));
+      const newInput = pending && inputAfter(last.at);
       // 원래 오류 지문을 남긴다: 새 지시 뒤에도 같은 오류 화면이 남아 있으면 아래 '같은 오류' 검사가 다시 예약하지 않는다.
       const cancelForInput = () => emit('cancelled', {reason:'input-changed', fingerprint:last.fingerprint});
+      // 새 지시가 아닌 취소(화면 변경·send-held)는 지문 칸을 비워 다시 예약할 수 있게 한다.
+      // 대신 이 두 값을 남겨, 그 예약 뒤에 새 지시가 들어왔으면 아래 예약 직전 검사가 같은 오류를 막는다.
+      const prior = () => ({priorFingerprint:last.fingerprint, scheduledAt:last.at});
       if (!eligible || !error || error.blocked) {
-        // 새 지시와 화면 변경(입력창 글자·작업 중 표시)이 겹치면 새 지시로 본다. 화면만 바뀐 취소는 지문이 없어 다시 예약할 수 있다.
+        // 새 지시와 화면 변경(입력창 글자·작업 중 표시)이 겹치면 새 지시로 본다.
         if (newInput) cancelForInput();
-        else if (pending) emit('cancelled', {reason:'inactive-or-screen-changed'});
+        else if (pending) emit('cancelled', {reason:'inactive-or-screen-changed', ...prior()});
         continue;
       }
       const taskId = assigned[0]?.taskId, owner = solo ? {} : {taskId};
@@ -115,7 +119,7 @@ export class RateLimitRetry {
         } catch (error) {
           // solo: 확인과 전송 사이에 사람이 치기 시작한 보류는 본문을 넣기 전이라(not-sent) 다시 예약할 수 있게 지문 없는 취소로 남긴다.
           // 이미 붙었을 수 있는 실패(unknown)는 작업자와 같이 다시 보내지 않는다. 어느 쪽도 이번 주기의 다른 재개 신호는 막는다.
-          if (solo && isNotificationHold(error)) emit('cancelled', {reason:'send-held', code:error.code});
+          if (solo && isNotificationHold(error)) emit('cancelled', {reason:'send-held', code:error.code, ...prior()});
           else emit('delivery-failed', {...owner, reason:'not-retried'});
           if (!solo) suppressed.delete(session);
         }
@@ -126,6 +130,7 @@ export class RateLimitRetry {
         continue;
       }
       if (last?.fingerprint === error.fingerprint) continue;
+      if (last?.action === 'cancelled' && last.priorFingerprint === error.fingerprint && inputAfter(last.scheduledAt)) continue;
       // No new task may reset this session's retry count.
       const dueAt = now + Math.max(RETRY_DELAYS[used], error.afterMs);
       emit('scheduled', {...owner, attempt:used + 1, dueAt, fingerprint:error.fingerprint});
