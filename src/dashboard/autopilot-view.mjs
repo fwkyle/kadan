@@ -48,8 +48,9 @@ export function judgeHead(reviews, headSha) {
   return judgeReviews(reviews, headSha).result;
 }
 
-// 결정 글에 적힌 PR head: "head: <sha>"·"head SHA <sha>"·"headRefOid=<sha>" 꼴만. 7~40자리 16진이 아니면 모른다.
-const HEAD_PATTERN = /\b(?:head(?:\s*sha|\s*커밋)?|headRefOid)\b[\s:=`'"(]*([0-9a-f]{7,40})\b/i;
+// 결정 글에 적힌 PR head: "head: <sha>"·"head SHA <sha>"·"head 커밋: <sha>"·"headRefOid=<sha>" 꼴만. 7~40자리 16진이 아니면 모른다.
+// 한글은 \b의 낱말 글자가 아니라 '커밋' 뒤에 \b를 두면 공백·쌍점 앞에서 맞지 않는다. 그래서 \b는 영문 표시 뒤에만 둔다.
+const HEAD_PATTERN = /\b(?:head(?:\s*sha)?\b|head\s*커밋|headRefOid\b)[\s:=`'"(]*([0-9a-f]{7,40})\b/i;
 export function prHeadOf(decision) {
   const text = `${decision?.question ?? ""}\n${decision?.reason ?? ""}`;
   return normalizeSha(HEAD_PATTERN.exec(text)?.[1]);

@@ -39,7 +39,8 @@ export const proceedNoticeMessage = (decision, clock) =>
 export function runProceedNotices({proceedable, ap, parents, liveSessions, entries, state, send, record, clock, pendingHeld = []}) {
   const result = {sent: 0, held: 0, failed: 0, skipped: 0};
   if (!proceedable?.length || !ap?.startedAt || !liveSessions) return result;
-  if (!state.seeded) { state.seeded = true; state.keys = proceedNoticedKeys(entries); }
+  // 읽기가 성공한 뒤에만 복원했다고 표시한다. 실패하면 던지고 다음 주기에 다시 읽는다(빈 집합으로 굳으면 또 보낸다).
+  if (!state.seeded) { state.keys = proceedNoticedKeys(entries); state.seeded = true; }
   for (const rec of pendingHeld.splice(0)) {
     try { record(rec); } catch { pendingHeld.push(rec); }
   }

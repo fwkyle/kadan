@@ -464,7 +464,8 @@ function legacyFixture(role, {restart,folded}) {
     if(restart)watch=f.create();
     let lists=0;
     const floor={...f.floor,list:()=>++lists>1&&race?.live?race.live:f.live};
-    watch.tick({entries:collect(),cards:f.cards,works:f.works,now:f.now,floor,readEntries:collect,
+    watch.tick({entries:collect(),cards:f.cards,works:f.works,now:f.now,floor,
+      readEntries:()=>{race?.beforeRead?.();return collect();},
       readCards:()=>f.cards,readWorks:()=>race?.works??f.works,signal:race?.signal});
     f.now+=60_000;
     return watch;
@@ -569,6 +570,82 @@ test('옛 규칙 우편: 재시도의 예약 쓰기가 실패하면 보내지 �
     assert.deepEqual(f.reminders(),['reserved','not-sent'],label);
     f.record=record;f.cycle();f.cycle();
     assert.equal(f.sent.length,1,label);
+  });
+});
+
+// ── 전송 전 다시 읽기 실패(TODO:KDN-TODO-825 4번) ─────────────────────────
+// from번째 다시 읽기부터 실패한다. 문장에는 매번 달라지는 말을 섞는다(기록 비교가 문장에 기대지 않아야 한다).
+let readFailures=0;
+const failReadFrom=(from=1)=>{let reads=0;return {beforeRead:()=>{
+  if(++reads>=from)throw Object.assign(Error(`읽기 실패 ${++readFailures}`),{code:'ERR_SQLITE_ERROR'});
+}};};
+
+test('옛 규칙 우편: 전송 전 다시 읽기가 한 번 실패하면 다음 주기에 정확히 한 번 알린다',()=>{
+  eachLegacy((role,mode,label)=>{
+    const f=legacyFixture(role,mode);
+    assert.equal(f.cycle(failReadFrom()).failed,true,`${label}: 실패는 감시 오류로 남는다`);
+    assert.equal(f.sent.length,0,label);
+    f.cycle();assert.equal(f.sent.length,1,label);
+    f.cycle();f.cycle();assert.equal(f.sent.length,1,label);
+    assert.deepEqual(f.reminders(),['reserved','not-sent','reserved','sent'],label);
+    const failed=f.records.find(e=>e.delivery==='not-sent');
+    assert.match(failed.detail,/읽기 실패 \d+/,`${label}: 원인 문장이 남는다`);
+    assert.deepEqual([failed.reason,failed.preSend],['reread-failed',true],label);
+  });
+});
+
+test('옛 규칙 우편: 다시 읽기가 순회마다 실패해도 원장은 두 줄이고 풀리면 한 번만 보낸다',()=>{
+  eachLegacy((role,mode,label)=>{
+    const f=legacyFixture(role,mode);
+    for(let i=0;i<20;i++)f.cycle(failReadFrom());
+    assert.deepEqual(f.reminders(),['reserved','not-sent'],label);
+    // 다른 이유로 못 보낸 순회가 섞여도 늘지 않는다.
+    f.cycle(RACES.hold());f.cycle(failReadFrom());f.cycle(RACES.pid(f));
+    assert.deepEqual(f.reminders(),['reserved','not-sent'],label);
+    f.cycle();f.cycle();
+    assert.equal(f.sent.length,1,label);
+  });
+});
+
+test('옛 규칙 우편: 재시도의 예약을 쓴 뒤 다시 읽기가 실패해도 보내지 않고 예약을 푼다',()=>{
+  eachLegacy((role,mode,label)=>{
+    const f=legacyFixture(role,mode);
+    f.cycle(failReadFrom());
+    f.cycle(failReadFrom(2));
+    assert.equal(f.sent.length,0,label);
+    assert.deepEqual(f.reminders(),['reserved','not-sent','reserved','not-sent'],label);
+    f.cycle();f.cycle();
+    assert.equal(f.sent.length,1,label);
+  });
+});
+
+test('옛 규칙 우편: 다시 읽기 실패 뒤 재시도에서 전송을 시작했으면 오류·불명확은 영구 예약이다',()=>{
+  const errors=[Object.assign(Error('응답 유실'),{delivery:'unknown'}),Error('표시 없는 오류'),
+    Object.assign(Error('입력 거절'),{delivery:'not-sent'})];
+  eachLegacy((role,mode,label)=>{
+    for(const error of errors) {
+      const f=legacyFixture(role,mode);
+      f.cycle(failReadFrom());
+      const attempts=failWith(f,error);
+      for(let i=0;i<4;i++)f.cycle();
+      assert.equal(attempts(),1,`${label} ${error.message}`);
+      assert.equal(f.reminders().length,4,`${label} ${error.message}`);
+    }
+  });
+});
+
+// 검수 지적 31d167b5-3: 사유 낱말만 보면 전송을 시작한 뒤의 오류를 전송 전 실패로 잘못 풀었다.
+test('옛 규칙 우편: 전송을 시작한 뒤의 오류 문장이 reread-failed여도 영구 예약이다',()=>{
+  eachLegacy((role,mode,label)=>{
+    for(const retry of [false,true]) {
+      const f=legacyFixture(role,mode),why=`${label} 재시도 ${retry}`;
+      if(retry)f.cycle(failReadFrom());
+      const attempts=failWith(f,Object.assign(Error('reread-failed'),{delivery:'not-sent'}));
+      for(let i=0;i<4;i++)f.cycle();
+      assert.equal(attempts(),1,why);
+      const last=f.records.findLast(e=>e.action==='result');
+      assert.deepEqual([last.delivery,last.reason,last.preSend],['not-sent','reread-failed',undefined],why);
+    }
   });
 });
 

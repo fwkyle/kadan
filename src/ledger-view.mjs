@@ -294,9 +294,10 @@ function applySource(source, cache, identity, cold) {
   return {generation:metaGet(cache, 'generation'), position, applied, rebuilt};
 }
 
-export function withLedgerView(home, read) {
+// busyMs: 캐시 쓰기 잠금을 기다릴 한도. 주지 않으면 15초(ledger-view-store.mjs CACHE_BUSY_MS)다.
+export function withLedgerView(home, read, {busyMs} = {}) {
   if (storageMode(home) === 'none') return read(null, {generation:null, position:0, applied:0, rebuilt:false});
-  const cache = openLedgerView(home);
+  const cache = openLedgerView(home, {busyMs});
   try {
     // 캐시 쓰기 잠금을 얻은 뒤 원본 snapshot을 연다. 오래된 reader가 새 cursor를 되감지 않게 한다.
     const identity = databaseIdentity(home);
