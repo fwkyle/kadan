@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {blockModel, initSettings, readSettings, setActivePreset, setFallback, setRole, setRunnerModel} from '../src/runner-settings.mjs';
+import {blockModel, initSettings, readSettings, setActivePreset, setFallback, setRole, setRunnerModel, unblockModel} from '../src/runner-settings.mjs';
 import {renderRunnerSettings} from '../src/runner-settings-wall.mjs';
 import {renderCenterWall} from '../src/center-wall.mjs';
 import {createWallServer} from '../src/wall.mjs';
@@ -47,6 +47,27 @@ test('설정 파일이 없으면 init 안내만 보이고 폼은 없다', () => 
   assert.match(html, /kadan runners init/);
   assert.ok(!html.includes('<form'));
   assert.match(renderRunnerSettings({home:null}), /모름: 설정 위치 모름/);
+});
+
+// 읽기 화면 둘은 unblock을 모르는 채로 둔다(고치지 않았다): 항목이 지워진 사건(after null)과 좁아진 사건에서 깨지지 않는지만 본다.
+test('차단 풀기 사건(after null 포함)을 두 읽기 화면이 깨지지 않고 그린다', async () => {
+  const {describeEvent, planRevert} = await import(new URL('../gui/src/revert.ts', import.meta.url));
+  for (const [roles, gone] of [[undefined, true], ['reviewer', true], ['worker', false]]) {
+    const f = fixture(), entries = [];
+    const meta = () => ({revision: readSettings(f.home).revision, by: 'kyle', reason: '차단 풀기 <확인>', record: e => entries.push(e)});
+    if (!gone) blockModel(f.home, {model: 'gpt-6-astra', roles: 'worker', ...meta()});
+    unblockModel(f.home, {model: 'gpt-6-astra', roles, ...meta()});
+    const event = entries.at(-1);
+    assert.equal(event.action, 'unblock');
+    assert.equal(event.after === null, gone);
+    const html = renderRunnerSettings({home: f.home, token: 'tok', entries: [event]});
+    assert.match(html, /최근 변경 1건/);
+    assert.match(html, /차단 풀기 &lt;확인&gt;/);
+    assert.deepEqual(describeEvent(event, {}), {what: 'unblock', change: ''});
+    const settings = readSettings(f.home);
+    assert.deepEqual(planRevert(event, settings, settings, {catalog: {}, roles: {}}),
+      {state: 'blocked', reason: '역할 값·대체 후보가 아닌 변경은 되돌리지 않습니다'});
+  }
 });
 
 test('역할 4행에 선택지·차단 이유·채워질 명령·최근 변경을 보여 준다', () => {
