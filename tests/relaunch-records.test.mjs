@@ -22,6 +22,7 @@ import {reopenSource} from '../src/reopen.mjs';
 import {commandWords} from '../src/ai-identity.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 import {relaunchRecord} from './helpers/relaunch-record.mjs';
+import {currentRottieWindow} from '../src/restore.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const CLAUDE = 'claude --model claude-test --effort low --dangerously-skip-permissions';
@@ -72,6 +73,19 @@ test('1 재시작: 다시 친 start가 여러 번 있어도 띄운 기록의 명
     if (profile === 'worker') assert.deepEqual([start.difficulty, start.presetSource, start.settingsPreset, start.presetWorkKey],
       ['hard', 'work', 'C', 'r/w-1']);
   }
+});
+
+// 가장 흔한 꼴: 숨김으로 띄운 역할을 화면으로 보려고 다시 친다. 로티 탭은 다시 친 기록에만 있다.
+test('1 재시작·복구: 로티 탭이 다시 친 기록에만 있어도 그 탭을 닫고, 그 탭으로 원래 명령·폴더를 찾는다', () => {
+  const f = restartFixture({extra: {window: 'hidden'}});
+  f.entries.push(relaunchRecord(f.entries, f.session, {cwd: f.other, window: 'rottie', rottieTerminalId: 'seen'}));
+  const last = f.entries.at(-1), closed = [];
+  const context = inspectRecovery({terminal: 'seen'}, {home: f.home, entries: f.entries, livePane: () => null});
+  assert.deepEqual([context.cwd, context.model, context.startDigest], [f.work, 'claude-test', digest(last)]);
+  f.deps.closeWindow = (entries, session) => { closed.push(currentRottieWindow(entries, session)?.rottieTerminalId); return {}; };
+  f.run();
+  assert.deepEqual(closed, ['seen']);
+  assert.equal(f.calls.find(c => typeof c === 'object').cwd, f.work);
 });
 
 test('1 재시작: 끈 뒤 새 세션을 못 만들어도 kadan wake가 같은 대화를 찾는다', () => {
