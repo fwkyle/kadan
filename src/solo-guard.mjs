@@ -6,6 +6,7 @@
 import {readRecoveryLedger} from './ledger.mjs';
 import {isUserActor} from './actors.mjs';
 import {TARGETS} from './revive.mjs';
+import {canonicalRoleName} from './cli-basics.mjs';
 import {SOLO_PROFILE} from './solo-profile.mjs';
 
 export {SOLO_PROFILE};
@@ -22,7 +23,11 @@ export function isSoloRole(entries, role) {
 
 // 원장을 아직 읽지 않은 입구(배정)용: 시작 기록만 좁게 읽어 같은 판정을 한다.
 export function isSoloRoleAt(home, role) {
-  return isSoloRole(readRecoveryLedger(home, ['start']), role);
+  return isSoloRole(soloStartEntries(home), role);
+}
+// 한 번의 저장에서 이름 여럿을 볼 때 쓰는 좁은 읽기(시작 기록만). 받은 배열을 assertNotSoloAssignee의 entries로 넘긴다.
+export function soloStartEntries(home) {
+  return readRecoveryLedger(home, ['start']);
 }
 
 const refusal = message => Object.assign(new Error(message), {code: SOLO_REFUSED, exitCode: 2, delivery: 'not-sent'});
@@ -43,8 +48,9 @@ export function assertNotSoloDispatch(entries, role) {
 }
 
 // 업무·실행에 연결한 우편(--work·--execution)은 solo에게 보내지 않는다. 연결 없는 단건 우편과 --expect-reply는 그대로다.
+// work·execution은 최종 연결 값이다: 답장(--reply-to)이 원래 우편에서 물려받은 연결도 같은 검사를 받는다. 없는 값은 undefined·null·''.
 export function assertNotSoloLinkedMail(entries, role, {work, execution} = {}) {
-  if (work === undefined && execution === undefined) return;
+  if ((work == null || work === '') && (execution == null || execution === '')) return;
   if (isSoloRole(entries, role)) throw refusal(`자유 세션(solo) ${role}에게는 업무·실행에 연결한 우편(--work·--execution)을 보낼 수 없다 — 연결 없이 kadan mail ${role} <본문>으로 보내라`);
 }
 
@@ -60,6 +66,9 @@ const FINISHED_CARD = ['done', 'cancelled', 'superseded'];
 // hierarchy: 지금 관계표({역할: 상위}) 또는 null(관계표 없음). cards·works: 카드 요약·업무 최신 목록. 관계표는 고치지 않고 거절만 한다.
 export function soloNameRefusal({role, entries = [], hierarchy = null, cards = [], works = [], env = process.env}) {
   const no = why => `자유 세션(solo) 이름으로 쓸 수 없다: '${role}' — ${why}. 다른 이름을 골라라`;
+  // 세션 이름은 정규화한 이름으로 만든다. 적은 이름과 다르면 창 안의 역할 값(KADAN_ROLE)·세션이 시작 기록의 이름과 어긋나
+  // 아래 검사와 solo 판정을 모두 비켜 간다('watch!' → kadan-watch, 'qa.note' → qa-note). 그래서 맨 앞에서 거절한다.
+  if (canonicalRoleName(role) !== role) return no('이름에는 글자·숫자·_·-만 쓸 수 있다(다른 글자는 세션 이름에서 -로 바뀌어 다른 이름이 된다)');
   if (CONDUCTOR_NAME.test(role)) return no('이름이 …감독·…슈퍼감독 꼴이면 프로필과 무관하게 감독으로 읽힌다');
   if (DUTY.test(role)) return no('이름에 감독·작업자·검수자·비서가 들어가면 판 분류와 경보 경로가 조직 역할로 읽는다');
   if (isUserActor(role, env) || role.startsWith('@')) return no('사용자 주소는 저장 전용이다');
@@ -79,11 +88,13 @@ export function soloNameRefusal({role, entries = [], hierarchy = null, cards = [
 // 프로필 없이 띄우는 것도 "다른 프로필"로 본다 — 통과시키면 최신 시작 기록이 solo가 아니게 되어 배정 입구가 다시 열린다.
 export function soloNameReuseRefusal({role, entries = [], profile}) {
   if (profile === SOLO_PROFILE || !isSoloRole(entries, role)) return null;
-  return `'${role}'은 자유 세션(solo)으로 쓴 이름이다 — ${profile ? `--profile ${profile}` : '프로필 없이'} 새로 띄울 수 없다. 다른 이름을 쓰거나 --profile solo로 띄워라`;
+  return `'${role}'은 자유 세션(solo)으로 쓴 이름이다 — ${profile ? `--profile ${profile}로` : '프로필 없이'} 새로 띄울 수 없다. 다른 이름을 쓰거나 --profile solo로 띄워라`;
 }
 
 // 관계표 등록을 건너뛴 이유(시작·깨우기의 등록 결과 칸). 화면에는 내지 않는다.
 export const SOLO_UNREGISTERED = '자유 세션(solo)은 관계표에 올리지 않음';
+// 사람이 직접 더하는 등록(kadan hierarchy add)의 거절 이유. 역할 자리든 상위 자리든 같다.
+export const soloHierarchyRefusal = name => `자유 세션(solo) ${name}은(는) 관계표에 올리지 않음`;
 export const soloParentMessage = '--profile solo는 --parent를 받지 않는다 — 자유 세션은 관계표에 올리지 않는다';
 export const soloCmdMessage = '--profile solo는 --cmd <명령>이 필요하다 — 자유 세션은 실행 모델 설정에서 명령을 고르지 않는다';
 

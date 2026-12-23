@@ -118,8 +118,14 @@ test('이름 검사 여섯 가지와 카단 기반 세션 이름', () => {
   // 2. 조직 낱말
   for (const role of ['p-작업자', 'p-검수자-2', '감독실', '비서실']) no({role}, /조직 역할로 읽는다/u);
   // 3. 사용자 주소
-  for (const role of ['@user', '@someone']) no({role}, /사용자 주소/u);
   for (const role of ['사람', '사용자']) no({role}, /사용자 주소/u);
+  // 0. 정규화하면 다른 이름이 되는 이름은 맨 먼저 거절한다(1차 검수 재현: 'watch!' → 세션 kadan-watch, 'alpha!' → 선배정 우회,
+  //    'qa.note' → 창 안 역할 값이 qa-note가 되어 내부 take 거절을 비켜 감). '@…' 주소도 이 규칙에 먼저 걸린다.
+  for (const role of ['watch!', 'alpha!', 'qa.note', 'memo free', '-memo', 'memo-', '@user', '@someone', '감독!', 'p/작업자']) {
+    no({role}, /글자·숫자·_·-만 쓸 수 있다/u);
+  }
+  // 정규화해도 그대로인 이름은 이 규칙에 걸리지 않는다.
+  for (const role of ['memo_free', 'memo-2', '메모장', 'a1']) assert.equal(soloNameRefusal({...ok, role}), null, role);
   no({role: 'owner-name', env: {KADAN_USER_NAMES: 'owner-name'}}, /사용자 주소/u);
   // 카단 기반 세션
   for (const role of ['대시보드', '디코', 'watch']) no({role}, /카단 기반 세션/u);
@@ -140,7 +146,7 @@ test('이름 검사 여섯 가지와 카단 기반 세션 이름', () => {
 
 test('거울 규칙: 마지막 시작 기록이 solo인 이름은 다른 프로필·프로필 없음으로 새로 띄우지 못한다', () => {
   const entries = [start(SOLO, 'solo'), {kind: 'stop', role: SOLO}];
-  assert.match(soloNameReuseRefusal({role: SOLO, entries, profile: 'worker'}), /--profile worker 새로 띄울 수 없다/u);
+  assert.match(soloNameReuseRefusal({role: SOLO, entries, profile: 'worker'}), /--profile worker로 새로 띄울 수 없다/u);
   assert.match(soloNameReuseRefusal({role: SOLO, entries, profile: undefined}), /프로필 없이 새로 띄울 수 없다/u);
   assert.equal(soloNameReuseRefusal({role: SOLO, entries, profile: 'solo'}), null);
   assert.equal(soloNameReuseRefusal({role: ORG, entries, profile: 'worker'}), null);
@@ -189,7 +195,10 @@ test('프로필 환경값: tmux 생성 인자에 KADAN_ROLE_PROFILE을 싣고(�
   const at = solo.indexOf('KADAN_ROLE_PROFILE=solo');
   assert.ok(at > 0 && solo[at - 1] === '-e');
   assert.deepEqual(solo.slice(at - 5, at - 1), ['-e', 'KADAN_ROLE=x', '-e', 'KADAN_HOME=/h/k']);
-  assert.deepEqual(solo.filter((_, i) => i !== at && i !== at - 1), plain, '그 한 쌍 말고는 같다');
+  // 그 한 쌍과 마지막 명령 말고는 같다. 프로필 없는 세션의 명령만 tmux 서버 전역 환경에 남은 프로필 표시를 지운다(unset).
+  assert.deepEqual(solo.filter((_, i) => i !== at && i !== at - 1).slice(0, -1), plain.slice(0, -1), '그 한 쌍과 명령 말고는 같다');
+  assert.equal(plain.at(-1), 'unset TMUX TMUX_PANE KADAN_ROLE_PROFILE; claude');
+  assert.equal(solo.at(-1), 'unset TMUX TMUX_PANE; claude');
   assert.ok(buildTmuxCreateArgv({...base, roleProfile: 'worker'}).includes('KADAN_ROLE_PROFILE=worker'));
 });
 
@@ -352,11 +361,11 @@ test('solo 창 안의 take·adopt·promote는 거절하고, 부른 쪽이 solo�
 
 // 살아 있는 solo 하나가 held 파일을 열고 있는 상황에서 밖에서 대화 번호 requested를 준 take.
 function outside({held, requested = A, harness = 'codex', alive = true, profile = 'solo', cmd = CODEX, floorName = 'tmux',
-  extra = [], paneOk = true} = {}) {
+  extra = [], paneOk = true, processArgs = cmd} = {}) {
   const calls = [];
   const lookup = {
     paneInfo: () => { calls.push('paneInfo'); return {panePid: paneOk ? '100' : '999', location: 'kadan-x:@1.%1'}; },
-    processTree: () => { calls.push('processTree'); return [{pid: '100', ppid: '1', args: '-zsh'}, {pid: '150', ppid: '100', args: cmd}]; },
+    processTree: () => { calls.push('processTree'); return [{pid: '100', ppid: '1', args: '-zsh'}, {pid: '150', ppid: '100', args: processArgs}]; },
     openFiles: () => { calls.push('openFiles'); return held; },
     processStartedAt: () => 1000, readJson: () => ({}),
   };
@@ -383,6 +392,28 @@ test('밖에서 --resume으로 준 대화: 살아 있는 solo와의 대조 네 �
   // (c) 흔적이 없는 첫 입력 전 solo → 통과
   assert.equal(outside({held: []}).message, null);
   assert.equal(outside({held: ['/h/.codex/log/x.log']}).message, null);
+});
+
+test('밖에서 --resume 대조: 모델을 생략했거나 env로 시작하는 --cmd의 solo도 빠지지 않는다(1차 검수 재현)', () => {
+  const same = [rollout(A), lock(A)];
+  for (const [name, cmd, processArgs] of [
+    ['모델 생략', 'codex', 'codex'],
+    ['모델 생략 + 다른 옵션', 'codex -p lite', 'codex -p lite'],
+    ['env 앞붙임', 'env FOO=1 codex --model gpt-6-sol', 'codex --model gpt-6-sol'],
+    ['env -u + 변수', 'env -u BAR FOO=1 codex', 'codex'],
+    ['변수 앞붙임', 'FOO=1 codex', 'codex'],
+    ['경로로 적은 실행기', '/opt/bin/codex', '/opt/bin/codex'],
+  ]) {
+    const r = outside({held: same, cmd, processArgs});
+    assert.match(r.message ?? '', /살아 있는 자유 세션\(solo\) memo-free의 대화다/u, name);
+    assert.ok(r.calls.includes('openFiles'), `${name}: 그 solo의 흔적을 조회했다`);
+    // 다른 번호면 지금처럼 통과한다.
+    assert.equal(outside({held: [rollout(B), lock(B)], cmd, processArgs}).message, null, `${name}: 다른 대화는 통과`);
+  }
+  // 실행기를 읽을 수 없는 명령(실행기가 아님)은 요청 번호와 이어 줄 근거가 없어 조회하지 않는다.
+  const shell = outside({held: same, cmd: 'sh', processArgs: 'sh'});
+  assert.equal(shell.message, null);
+  assert.deepEqual(shell.calls, []);
 });
 
 test('밖에서 --resume 대조의 범위: 꺼진 solo·다른 실행기·solo 아닌 역할·tmux 아닌 바닥은 조회하지 않는다', () => {

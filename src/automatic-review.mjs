@@ -49,10 +49,12 @@ export class AutomaticReview {
    if(!old&&nextBlock)throw new Error('이전 블록 없음');
    const identities={worker:this.identity(worker),reviewer:this.identity(reviewer),notify:this.identity(notify||w.owner)};
    if(new Set(Object.values(identities).map(x=>x.role)).size!==3||identities.worker.pid===identities.reviewer.pid)throw new Error('작업자·독립검수자·감독은 서로 다른 세션이어야 합니다');
-   // 자유 세션(solo)은 자동 전달의 작업자·검수자로 받지 않는다. 설정을 저장하기 전에 거절한다(solo-guard.mjs).
-   for(const kind of ['worker','reviewer'])assertNotSoloAssignee({home:this.home,role:identities[kind].role,what:'자동 전달 담당을 맡길'});
+   // 자유 세션(solo)은 자동 전달의 작업자·검수자·통지 수신자로 받지 않는다. 설정을 저장하기 전에 거절한다(solo-guard.mjs).
+   // 원장은 여기서 한 번 읽어 세 역할의 검사와 아래 모델 계열 확인이 함께 쓴다.
+   const entries=this.entries();
+   for(const kind of ['worker','reviewer','notify'])assertNotSoloAssignee({role:identities[kind].role,entries,what:kind==='notify'?'자동 전달 통지를 보낼':'자동 전달 담당을 맡길'});
    // 실제로 띄운 모델의 계열이 같으면 자기 검수다. 모르는 계열끼리는 막지 않는다.
-   const startedModel=role=>this.entries().filter(e=>e.kind==='start'&&e.role===role).at(-1)?.model;
+   const startedModel=role=>entries.filter(e=>e.kind==='start'&&e.role===role).at(-1)?.model;
    checkFamilies({worker:{model:startedModel(worker)},reviewer:{model:startedModel(reviewer)}},readSettings(this.home)?.families);
    if(old){
     if(workStamp(w)!==old.workStamp||JSON.stringify(w.executions)!==JSON.stringify(old.links))throw new Error('업무 범위 또는 실행 연결 변경');
@@ -126,8 +128,6 @@ export class AutomaticReview {
   const w=this.guard(s,{allowCurrentDone:true});
   const ref=s.references[s.phase==='review'?'review':'implementation'];
   const role=s.identities[s.phase==='review'?'reviewer':'worker'].role;
-  // 자유 세션(solo)에는 자동 전달 실행을 배정하지 않는다(solo-guard.mjs). 실행을 만들기 전에 거절한다.
-  assertNotSoloAssignee({home:this.home,role,what:'자동 전달 실행을 배정할'});
   const body=[`# 자동 전달 — ${s.phase} / ${s.round}라운드`,`원본 지시: ${ref.path}`,`업무 정본: kadan work show ${s.key}`,
    `원본의 범위·검증·시한을 그대로 따른다. 원본과 최신 card show를 읽어라. 검수자는 수정하지 않는다.`,
    s.previous?`직전 실행 결과 원문: ${s.previous.resultFile} (SHA256 ${s.previous.sha256})`:'',

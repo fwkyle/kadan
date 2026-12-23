@@ -313,7 +313,7 @@ test('16 재시작·자동 되살리기의 대시보드 세션만 자식 쪽 환
     assert.doesNotMatch(cmdOf(buildTmuxCreateArgv({session: 'kadan-대시보드', role: '대시보드', cwd: '/x', cmd: 'node cli dashboard', home: '/h'})), /KADAN_WINDOW=none/, '사람이 친 up은 그대로');
     setCleanInfraDashboard(true);
     const dash = cmdOf(buildTmuxCreateArgv({session: 'kadan-대시보드', role: '대시보드', cwd: '/x', cmd: 'node cli dashboard', home: '/h'}));
-    assert.match(dash, /unset TMUX TMUX_PANE KADAN_RESTART_REASON KADAN_RESTART_EXPECT_PID KADAN_RESTART_SCREEN_PID; export KADAN_WINDOW=none KADAN_WINDOW_FORCE=1; node cli dashboard/);
+    assert.match(dash, /unset TMUX TMUX_PANE KADAN_ROLE_PROFILE KADAN_RESTART_REASON KADAN_RESTART_EXPECT_PID KADAN_RESTART_SCREEN_PID; export KADAN_WINDOW=none KADAN_WINDOW_FORCE=1; node cli dashboard/);
     assert.doesNotMatch(dash, /KADAN_ROLE /, '대시보드 자기 역할 값(-e)은 지우지 않는다');
     const other = buildTmuxCreateArgv({session: 'kadan-w', role: 'w', cwd: '/x', cmd: 'claude', home: '/h'});
     assert.doesNotMatch(cmdOf(other), /KADAN_WINDOW=none/, '다른 역할은 그대로');

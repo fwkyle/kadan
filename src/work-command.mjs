@@ -215,8 +215,8 @@ function workCommandInner(args,flags,context){
   return {...work,...summary,latestPassReviewSha:latestPassReview(home,work)};
  }
  if(action==='backfill-close')return backfillClose(args,flags,context);
- // 자유 세션(solo)은 업무 책임자·실행 담당이 될 수 없다(solo-guard.mjs). 업무·실행을 쓰기 전에 거절해 초안이 남지 않게 한다.
- if(['create','update'].includes(action)&&flags.owner!==undefined)assertNotSoloAssignee({home,role:flags.owner,what:'업무 책임(owner)을 맡길'});
+ // 자유 세션(solo)은 업무 책임자·실행 담당이 될 수 없다(solo-guard.mjs). 책임자(--owner)는 저장소(work-store.mjs)가 쓰기 전에 막는다.
+ // 실행 배정(--assign)만 여기서 먼저 막는다: 저장소까지 가면 실행 초안이 만들어진 뒤라 배정되지 않은 초안이 남는다.
  if(action==='execute'&&flags.assign!=null)assertNotSoloAssignee({home,role:flags.assign,what:'실행을 배정할'});
  if(action==='create'){
   const work=store.create({key,title:flags.title,goal:flags.goal,scope:flags.scope,acceptance:flags.acceptance,owner:flags.owner,repoPath:flags['repo-path'],board:flags.board,preset:flags.preset,by});

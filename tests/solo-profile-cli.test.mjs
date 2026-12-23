@@ -75,15 +75,36 @@ process.stdin.on('data',b=>fs.appendFileSync(base+'.received',b));
   refusedStart(['p-작업자-9', '--hidden', '--profile', 'solo', '--cmd', CMD], /자유 세션\(solo\) 이름으로 쓸 수 없다/u);
   refusedStart(['memo-감독', '--hidden', '--profile', 'solo', '--cmd', CMD], /감독으로 읽힌다/u);
   refusedStart([LEAD, '--hidden', '--profile', 'solo', '--cmd', CMD], /관계표에 상위나 하위로/u);
+  // 정규화하면 다른 이름이 되는 이름(1차 검수 재현): 세션 이름이 kadan-watch·kadan-qa-note가 되어 기반 세션을 가로채거나
+  // 창 안 역할 값이 달라져 경계 검사를 비켜 가던 이름이다.
+  refusedStart(['watch!', '--hidden', '--profile', 'solo', '--cmd', CMD], /글자·숫자·_·-만 쓸 수 있다/u, 'watch');
+  refusedStart(['qa.note', '--hidden', '--profile', 'solo', '--cmd', CMD], /글자·숫자·_·-만 쓸 수 있다/u, 'qa-note');
 
   // 대조: 작업자는 관계표에 오르고 Stop 훅 설정과 프로필 환경값을 받는다.
-  const worker = call(['start', WORKER, '--hidden', '--profile', 'worker', '--cmd', CMD, '--no-prompt']);
+  // 이 호출이 tmux 서버를 처음 만든다. 자유 세션 창 안에서 부른 것처럼 부모 환경에 solo 표시를 넣어 둔다:
+  // 서버 전역 환경으로 새면 뒤에 뜨는 프로필 없는 세션의 Stop 훅이 꺼진다(1차 검수 재현).
+  const worker = call(['start', WORKER, '--hidden', '--profile', 'worker', '--cmd', CMD, '--no-prompt'], {KADAN_ROLE_PROFILE: 'solo'});
   assert.equal(worker.status, 0, worker.stderr);
   assert.equal(table()[WORKER], LEAD);
   assert.match(starts(WORKER).at(-1).cmd, /--settings/);
   until(() => fs.existsSync(path.join(home, `${WORKER}.env`)), '작업자 가짜 실행기 시작');
   assert.equal(seen(WORKER).profile, 'worker');
   assert.ok(seen(WORKER).argv.includes('--settings'));
+  assert.doesNotMatch(tmux(['show-environment', '-g']).stdout, /KADAN_ROLE_PROFILE/u, '서버 전역 환경에 프로필 표시가 남지 않는다');
+
+  // 프로필 없는 세션: 부모 환경의 solo 표시도, 이미 떠 있는 서버 전역 환경에 남은 표시도 물려받지 않는다(둘째 방어: 명령 앞 unset).
+  const PLAIN = 'plain-one', PLAIN2 = 'plain-two';
+  const plainOne = call(['start', PLAIN, '--hidden', '--cmd', CMD, '--no-prompt'], {KADAN_ROLE_PROFILE: 'solo'});
+  assert.equal(plainOne.status, 0, plainOne.stderr);
+  until(() => fs.existsSync(path.join(home, `${PLAIN}.env`)), '프로필 없는 세션 시작');
+  assert.equal(seen(PLAIN).profile, null);
+  assert.ok(seen(PLAIN).argv.includes('--settings'), '프로필 없는 claude 세션에는 지금처럼 Stop 훅 설정이 붙는다');
+  assert.equal(tmux(['set-environment', '-g', 'KADAN_ROLE_PROFILE', 'solo']).status, 0);
+  const plainTwo = call(['start', PLAIN2, '--hidden', '--cmd', CMD, '--no-prompt']);
+  assert.equal(plainTwo.status, 0, plainTwo.stderr);
+  until(() => fs.existsSync(path.join(home, `${PLAIN2}.env`)), '전역 환경에 표시가 남은 서버에서 프로필 없는 세션 시작');
+  assert.equal(seen(PLAIN2).profile, null, '서버 전역 환경의 solo 표시를 물려받지 않는다');
+  assert.equal(tmux(['set-environment', '-g', '-u', 'KADAN_ROLE_PROFILE']).status, 0);
 
   // solo: 뜨지만 관계표·Stop 훅·첫 안내가 없고, 세션 환경값은 solo다. --difficulty normal은 받는다.
   const tableBefore = JSON.stringify(table());
@@ -141,7 +162,7 @@ process.stdin.on('data',b=>fs.appendFileSync(base+'.received',b));
   const stopped = call(['stop', SOLO]);
   assert.equal(stopped.status, 0, stopped.stderr);
   until(() => !alive(SOLO), 'solo 세션 종료');
-  refusedStart([SOLO, '--hidden', '--profile', 'worker', '--cmd', CMD, '--no-prompt'], /자유 세션\(solo\)으로 쓴 이름이다 — --profile worker 새로 띄울 수 없다/u);
+  refusedStart([SOLO, '--hidden', '--profile', 'worker', '--cmd', CMD, '--no-prompt'], /자유 세션\(solo\)으로 쓴 이름이다 — --profile worker로 새로 띄울 수 없다/u);
   refusedStart([SOLO, '--hidden', '--cmd', CMD], /프로필 없이 새로 띄울 수 없다/u);
   const reborn = call(['start', SOLO, '--hidden', '--profile', 'solo', '--cmd', CMD]);
   assert.equal(reborn.status, 0, reborn.stderr);

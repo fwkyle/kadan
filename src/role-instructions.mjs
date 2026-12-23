@@ -155,7 +155,10 @@ function explicitProfile({role,profile,entries,config}) {
   if (profile !== undefined) validateStartProfile(profile);
   const latest=entries.filter(e=>e.role===role&&['start','stop'].includes(e.kind)).at(-1);
   const started=latest?.kind==='start' && latest.roleProfile != null ? validateStartProfile(latest.roleProfile) : null;
-  if (profile === SOLO_PROFILE || started === SOLO_PROFILE) return SOLO_SELECTED;
+  // 꺼진 뒤에도 solo다: 마지막 사건이 stop이어도 가장 최근 시작 기록이 solo면 설정 roles의 프로필로 넘어가지 않는다
+  // (끈 solo가 저장 우편을 읽을 때 조직 지침이 붙던 길). 판정은 배정 입구와 같다(solo-guard.mjs isSoloRole과 같은 규칙).
+  const lastStart=entries.findLast(e=>e.role===role&&e.kind==='start');
+  if (profile === SOLO_PROFILE || started === SOLO_PROFILE || lastStart?.roleProfile === SOLO_PROFILE) return SOLO_SELECTED;
   if (profile !== undefined) return {profile,source:'explicit'};
   if (started) return {profile:started,source:'start'};
   if (Object.hasOwn(config.roles,role)) return {profile:config.roles[role],source:'roles'};

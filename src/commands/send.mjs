@@ -147,7 +147,9 @@ function deliverMessage(argv, flags, command) {
       by:resolveLedgerBy({env:process.env}),role,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true
     },snapshot);
     const recipient=mailContext.currentRecipient||role,session=sessionName(recipient);
-    if (recipient !== role) assertNotSoloLinkedMail(entries, recipient, {work: flags.work, execution: flags.execution});
+    // 최종 수신자와 최종 연결 값으로 다시 본다: 답장(--reply-to)이 원래 우편에서 물려받은 업무·실행 연결도 solo에게 저장하지 않는다.
+    // 카드 발령(taskId)은 전송 직전 문(cli-guarded-send.mjs)이 발령 문구로 거절한다.
+    if (taskId == null) assertNotSoloLinkedMail(entries, recipient, {work: mailContext.workKey, execution: mailContext.executionKey});
     const by = resolveLedgerBy({env:process.env});
     const owner = sessionOwner(entries, session, recipient);
     // 받는 역할이 꺼져 있고(현재 세대 시작 기록 없음) stop 기록에 다시 열 대화 번호가 있으면, 보관·실패 결과는 그대로 두고
