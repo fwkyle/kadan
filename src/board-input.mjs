@@ -123,7 +123,7 @@ export function createInputParser({ pasteMax = HUMAN_KEYS_PASTE_MAX } = {}) {
     held = ""; paste = null; over = false; pasteBytes = 0;
     return out;
   }
-  return { feed, expire, waiting, reset() { held = ""; paste = null; over = false; pasteBytes = 0; } };
+  return { feed, expire, waiting };
 }
 
 // 해석 결과 → 바닥 전송 함수가 받는 {text}|{paste}|{key} 목록. 붙여넣기가 상한을 넘으면 over를 알린다.

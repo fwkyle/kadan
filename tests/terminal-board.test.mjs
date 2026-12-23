@@ -530,6 +530,65 @@ test("컨트롤러: 붙여넣기를 받는 도중 입력이 끊기면 나머지 
   assert.equal(h.shown(), "x");
 });
 
+for (const [name, first, rest] of [
+  ["ESC 하나", "\x1b", ["[200~\r", "abc\x1b[201~"]],
+  ["시작 표시 일부", "\x1b[20", ["0~\r", "abc\x1b[201~"]],
+]) {
+  test(`컨트롤러: 붙여넣기 시작 표시가 쪼개진 채(${name}) 입력이 끊겨도 본문을 목록 키로 읽지 않고 버린다`, async () => {
+    const h = refreshHarness();
+    await h.board.open();
+    h.board.onInput("j"); h.board.onInput("r"); h.board.onInput("\r");
+    h.board.onInput(first);
+    await h.answer(["x", "a"], ["kadan-x", "kadan-a"]);
+    for (const chunk of rest) h.board.onInput(chunk);
+    h.board.flush();
+    assert.deepEqual([h.board.state.focus, h.log.send.length], ["list", 0]);
+    h.board.onInput("k");
+    assert.equal(h.shown(), "x");
+  });
+}
+
+test("컨트롤러: 입력이 끊길 때 기다리던 ESC·붙여넣기는 시간이 지나면 목록에서 조용히 정리된다", async () => {
+  for (const [chunk, ms] of [["\x1b", 50], ["\x1b[20", 50], ["\x1b[200~본문", 2000]]) {
+    const h = refreshHarness();
+    await h.board.open();
+    h.board.onInput("j"); h.board.onInput("r"); h.board.onInput("\r");
+    h.board.onInput(chunk);
+    await h.answer(["x", "a"], ["kadan-x", "kadan-a"]);
+    await h.fire(ms);
+    const label = JSON.stringify(chunk);
+    assert.deepEqual([h.board.state.focus, h.log.closed, h.log.send.length], ["list", undefined, 0], label);
+    h.board.onInput("k");
+    assert.equal(h.shown(), "x", label);
+  }
+});
+
+for (const keys of ["\rk", "\rq", "\r3"]) {
+  test(`컨트롤러: 한 조각으로 온 ${JSON.stringify(keys)}는 Enter로 입력을 연 뒤 남은 키를 목록 키로 쓰지 않는다`, async () => {
+    const h = refreshHarness();
+    await h.board.open();
+    h.board.onInput("j"); h.board.onInput("r"); h.board.onInput(keys);
+    const { focus, focusInfo, panes } = h.board.state;
+    assert.deepEqual([h.shown(), focus, focusInfo?.session], ["b", "term", "kadan-b"]);
+    assert.deepEqual([panes.term, h.log.closed], [true, undefined]);
+    h.log.read.length = 0;
+    h.board.onInput("hi"); h.board.flush();
+    assert.deepEqual([h.log.send.at(-1).session, ...h.log.read], ["kadan-b", "kadan-b"]);
+  });
+}
+
+for (const [name, first, rest] of [
+  ["본문 앞부분", "\r\x1b[200~1\n", "2\x1b[201~"],
+  ["시작 표시 일부", "\r\x1b[20", "0~1\n2\x1b[201~"],
+]) {
+  test(`컨트롤러: Enter와 한 조각으로 온 붙여넣기(${name})도 한 덩어리로 보낸다`, async () => {
+    const h = harness();
+    await h.board.open();
+    h.board.onInput(first); h.board.onInput(rest); h.board.flush();
+    assert.deepEqual(h.log.send.map((s) => s.tokens), [[{ paste: "1\n2" }]]);
+  });
+}
+
 test("컨트롤러: 목록 포커스에서 새로 읽어도 고른 역할을 따라가고, 빠졌으면 범위 안으로 정리한다", async () => {
   const h = refreshHarness();
   await h.board.open();

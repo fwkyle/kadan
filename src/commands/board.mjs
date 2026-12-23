@@ -73,8 +73,8 @@ export function createBoard(deps) {
 
   function loseTerminal(message) {
     focus = "list"; focusInfo = null; pending = [];
-    // 붙여넣기를 받는 도중이면 끝 표시까지 이어 받아 버린다(나머지 조각의 Enter·q가 목록 키로 읽히지 않게).
-    if (parser.waiting() !== "paste") { parser.reset(); clearHold(); }
+    // 해석기와 대기 타이머는 그대로 둔다: 붙여넣기(시작 표시가 쪼개진 것 포함) 도중이면 끝까지 이어 받아 목록에서 버린다.
+    // 비우면 나머지 조각의 Enter·q가 목록 키로 읽힌다.
     if (flushTimer) { cancel(flushTimer); flushTimer = null; }
     notice(message);
   }
@@ -149,7 +149,7 @@ export function createBoard(deps) {
     if (!pid) { notice(`${entry.session}: pane PID를 읽지 못해 입력하지 않습니다`); return; }
     panes.term = true;
     focusInfo = { session: entry.session, pid, guard: {} };
-    focus = "term"; parser.reset(); clearHold(); pending = [];
+    focus = "term"; pending = []; // 해석기에 남은 것은 Enter 뒤에 온 붙여넣기 앞부분일 수 있어 비우지 않는다
     notice("");
   }
 
@@ -191,6 +191,7 @@ export function createBoard(deps) {
       if (next.action === "quit") { close(); return; }
       if (next.action === "refresh") refresh({ full: true }).catch(() => {});
       if (next.action === "focus-term") focusTerminal();
+      if (focus === "term") break; // 같은 조각의 남은 키로 목록을 옮기거나 끝내지 않는다
       if (next.action?.startsWith("toggle-")) {
         const name = { 1: "side", 2: "desc", 3: "term" }[next.action.slice(7)];
         panes[name] = !panes[name];
