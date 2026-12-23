@@ -236,10 +236,14 @@ test('감시 순회: 사람이 그 창을 쓰는 동안 미루고(30초 기준) 
 });
 
 test('감시 순회: 선택 창이 함께 보이는 화면·큐 배너 화면의 solo에는 429 재개도 큐 Enter도 넣지 않는다', async () => {
-  const dialog = `${failure}\n›\n${S.accountDialog()}`;
-  assert.ok(terminal429(dialog, 0) && choiceDialog(dialog), '두 판정이 모두 걸리는 화면이어야 한다');
-  const shown = await simulate({screens: {[SOLO]: minute => minute < 1 ? screen(1) : dialog}, soloExtra: OTHER});
-  assert.deepEqual([shown.resumes, actions(shown)], [[], ['scheduled', 'cancelled:no-active-owner']]);
+  // 일반 선택 창은 solo의 '선택창' 경보에서만 빠진다. 재개 대상에서는 계정 창과 똑같이 뺀다(시도 횟수를 쓰지 않는다).
+  const generic = `${'─'.repeat(32)}\n  Select model\n\n  ❯ 1. Default\n    2. Fable\n\n  Enter to confirm · Esc to cancel`;
+  for (const box of [S.accountDialog(), generic]) {
+    const dialog = `${failure}\n›\n${box}`;
+    assert.ok(terminal429(dialog, 0) && choiceDialog(dialog), '두 판정이 모두 걸리는 화면이어야 한다');
+    const shown = await simulate({screens: {[SOLO]: minute => minute < 1 ? screen(1) : dialog}, soloExtra: OTHER});
+    assert.deepEqual([shown.resumes, actions(shown)], [[], ['scheduled', 'cancelled:no-active-owner']], box);
+  }
   const queued = `• 출력\n${QUEUE_BANNER}\n›`;
   assert.equal(queuedInputBanner(queued)?.unsafe, null);
   const result = await simulate({screens: {[SOLO]: () => queued, [WORKER]: () => queued}, until: 3, soloExtra: OTHER});
