@@ -186,22 +186,22 @@ export function recoveryLaunch({command, start, home, warn = () => {}}) {
   const skip = reason => {
     warn(`경고: 복원 명령에 원본 세대의 옵션을 잇지 못했다(${REASONS[reason] ?? reason})`
       + ' — Rottie가 준 명령 그대로 연다');
-    return {launch: hooked(command, home, warn), extra: {optionCarry: 'skipped', optionCarryReason: reason}};
+    return {launch: hooked(command, home, warn, start?.roleProfile), extra: {optionCarry: 'skipped', optionCarryReason: reason}};
   };
   try {
     const words = commandWords(command);
     const harness = words ? harnessOf(words).harness : undefined;
     // 카단이 권한·설정을 다루지 않는 실행기와 읽을 수 없는 명령은 그대로 둔다(실행기 대조는 호출자의 검사가 한다).
-    if (!CARRY[harness]) return {launch: hooked(command, home, warn), extra: {}};
+    if (!CARRY[harness]) return {launch: hooked(command, home, warn, start?.roleProfile), extra: {}};
     const now = readCarryOptions(command, harness);
     // claude가 이을 것은 권한 한 묶음뿐이다. 복원 명령에 이미 있으면 원본을 읽을 필요도 없다.
-    if (harness === 'claude' && now.ok && now.present.has('permission')) return {launch: hooked(command, home, warn), extra: {}};
+    if (harness === 'claude' && now.ok && now.present.has('permission')) return {launch: hooked(command, home, warn, start?.roleProfile), extra: {}};
     const origin = originalOptions(start, harness);
-    if (origin.ok && !origin.items.length) return {launch: hooked(command, home, warn), extra: {}};
+    if (origin.ok && !origin.items.length) return {launch: hooked(command, home, warn, start?.roleProfile), extra: {}};
     if (!origin.ok) return skip(origin.reason);
     if (!now.ok) return skip(`command-${now.reason}`);
     const missing = origin.items.filter(item => !now.present.has(item.group));
-    if (!missing.length) return {launch: hooked(command, home, warn), extra: {}};
+    if (!missing.length) return {launch: hooked(command, home, warn, start?.roleProfile), extra: {}};
     // 그 세대가 권한 묶음을 카단이 잇지 않는 옵션(--restricted, --sandbox 등)으로도 정하고 있었는데 복원 명령에 그 묶음이
     // 없으면, 남은 권한 값만 이으면 그 세대가 돌던 것보다 넓어질 수 있다. 권한 값을 이으려던 경우라면 아무것도 더하지 않는다.
     const lost = [...origin.touched].some(group => PERMISSION_GROUPS.has(group) && !now.present.has(group));
@@ -215,7 +215,7 @@ export function recoveryLaunch({command, start, home, warn = () => {}}) {
     const before = commandWords(command), after = next && commandWords(next);
     if (!after || after.length !== before.length + added.length
       || ![...before, ...added].every((word, i) => word === after[i])) return skip('quote-failed');
-    return {launch: hooked(next, home, warn),
+    return {launch: hooked(next, home, warn, start?.roleProfile),
       extra: {optionCarry: 'added', optionCarryKeys: missing.map(item => item.key)}};
   } catch (error) {
     // 복원을 막지 않는다. 모르는 실패는 잇지 않은 것으로 남긴다.
@@ -225,7 +225,8 @@ export function recoveryLaunch({command, start, home, warn = () => {}}) {
 }
 
 // Stop 훅 설정은 옛 낱말을 옮기지 않고 지금 홈의 경로로 다시 붙인다(start·restart·reopen과 같은 함수).
-function hooked(command, home, warn) {
-  try { return withStopHook(command, home, warn); }
+// 자유 세션(solo)의 복원에는 붙이지 않는다(withStopHook이 프로필로 가른다).
+function hooked(command, home, warn, roleProfile) {
+  try { return withStopHook(command, home, warn, {roleProfile}); }
   catch (error) { warn(`경고: Stop 훅을 붙이지 못했다(${error.message})`); return command; }
 }

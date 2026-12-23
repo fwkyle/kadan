@@ -38,6 +38,8 @@ import { cmdStart, lateAutopilotFor } from "./start.mjs";
 import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
 import { secretaryAutoRestoreGuard } from "../agy-login.mjs";
 import { conversationLookup } from "./restart.mjs";
+import { soloTakeInsideRefusal } from "../solo-guard.mjs";
+import { soloTakeOutsideRefusal } from "../solo-take.mjs";
 import { freshSecretarySettings, secretarySettingsLine } from "../secretary-settings.mjs";
 import { openSecretaryTab, attachHiddenSecretary, attachFailureLine } from "../secretary-tab.mjs";
 import { dashboardBuild } from "../dashboard-static.mjs";
@@ -328,11 +330,19 @@ export function cmdTake(argv, flags) {
     let entries;
     try { entries = readLedger(home); }
     catch (error) { throw Object.assign(new Error(`원장을 읽지 못했다: ${error.message}`), {code: ADOPT_USAGE}); }
+    // 자유 세션(solo) 창 안에서는 승격을 받지 않는다(take accept·status는 위에서 이미 돌아갔다). 사용법 거절과 같은 꼴로 끝내
+    // 비서 우편함에 확인 요청을 남기지 않는다.
+    const inside = soloTakeInsideRefusal(entries, process.env.KADAN_ROLE);
+    if (inside) throw Object.assign(new Error(inside), {code: ADOPT_USAGE});
     const alive = name => floor.alive(name);
     const plan = planSuper({cwd: process.cwd(), home, entries, alive, livePid: name => floor.pid(name)});
     const resolved = resolveTake({argv, flags, plan, entries, alive, sessionName, env: process.env, detect, readSettings: readSettingsOnce});
     role = resolved.role;
     flags = resolved.flags;
+    // 밖에서 대화 번호로 가리킨 대화가 살아 있는 solo의 것이면 들이지 않는다(solo-take.mjs). 세션을 만들기 전이다.
+    const outside = soloTakeOutsideRefusal({entries, conversation: resolved.conversation, alive, sessionName,
+      floorName: floor.name, readSettings: readSettingsOnce, lookup: conversationLookup()});
+    if (outside) throw Object.assign(new Error(outside), {code: ADOPT_USAGE});
     const brief = promoteBriefSender({floor, sendGuarded: guardedSend, lastStart: session => latestStartOf(session),
       retry: briefRetryOptions(), lateAutopilot: ({role, roleProfile}) => lateAutopilotFor({role, roleProfile, via: 'promote'})});
     runAdopt({

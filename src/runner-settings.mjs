@@ -278,11 +278,13 @@ export function launchForHard(settings, preset = settings?.activePreset) {
 }
 
 // 실행기 표의 spawn 틀에 모델·강도를 채운 실행 명령. 설정값 기동과 `--as` 기동(start-as.mjs)이 같은 함수를 써서 같은 값이면 글자까지 같다.
-export const fillLaunchCommand = (settings, value) => fill(settings, value);
-function fill(settings, value) {
+// roleProfile: 띄울 세션의 프로필(선택). 'solo'면 Stop 훅을 붙이지 않는다. 주지 않으면 지금까지와 글자까지 같다.
+export const fillLaunchCommand = (settings, value, {roleProfile} = {}) => fill(settings, value, {roleProfile});
+function fill(settings, value, {roleProfile} = {}) {
   const spawn = settings.runners[value.runner]?.spawn;
   if (!spawn) throw new Error(`실행 모델 설정의 실행기 틀 없음: ${value.runner}`);
-  return withStopHook(withInlineScreen(spawn.replaceAll('{model}', value.model).replaceAll('{effort}', value.effort ?? '')));
+  return withStopHook(withInlineScreen(spawn.replaceAll('{model}', value.model).replaceAll('{effort}', value.effort ?? '')),
+    undefined, undefined, {roleProfile});
 }
 
 // 활성 프리셋 역할의 N번째(1부터) 폴백으로 실행 명령을 만든다. 자동으로 고르지 않고 번호를 받은 경우에만 쓴다.

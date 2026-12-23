@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readLedger } from './ledger.mjs';
 import { effectiveCardRole } from './handover-state.mjs';
 import { leaseShaFor } from './review-sha.mjs';
+import { assertNotSoloAssignee, soloStartEntries } from './solo-guard.mjs';
 // 카드 센터가 이력으로 판정을 바꾸는 상태: 전환 시각(ready·draft·assigned)과 완료 뒤 변경(assigned·ready).
 const HISTORY_STATUSES = new Set(['assigned','ready','draft']);
 // 난이도 변경을 막는 닫힌 상태. 보류(archived)는 닫힌 것이 아니라 되살릴 수 있는 상태라 뺀다(docs/card-center.md).
@@ -230,6 +231,15 @@ export class CardStore {
       if(!['draft','ready','assigned','hold','done','cancelled','superseded','archived'].includes(next.status))throw new Error('잘못된 카드 상태');
       if(['ready','assigned'].includes(next.status)&&!next.scope?.trim())throw new Error('발령 가능한 범위를 먼저 적어야 한다');
       if(next.status==='assigned'&&(!slug(next.board)||!slug(next.role)))throw new Error('판과 담당 역할이 필요하다');
+      // 자유 세션(solo)은 카드 담당·차례 주인이 될 수 없다. 명령과 대시보드 폼이 모두 이 저장소를 지나므로 여기서 한 번 막는다.
+      // 담당을 적거나(어느 상태든), 배정 상태로 들어가거나(닫힌 카드를 --role 없이 되살리는 길 포함), 차례를 넘길 때만 시작 기록을 한 번 좁게 읽는다.
+      // 진행 보고·메모·닫기(done·cancelled·superseded)는 읽지 않고 막지도 않는다.
+      const assigning=next.status==='assigned'&&current.status!=='assigned';
+      if((Object.hasOwn(patch,'role')&&patch.role)||assigning||(Object.hasOwn(patch,'turnOwner')&&patch.turnOwner)){
+        const starts=soloStartEntries(this.home);
+        if((Object.hasOwn(patch,'role')&&patch.role)||assigning)assertNotSoloAssignee({role:next.role,entries:starts,what:'카드를 배정할'});
+        if(Object.hasOwn(patch,'turnOwner')&&patch.turnOwner)assertNotSoloAssignee({role:next.turnOwner,entries:starts,what:'카드 차례(turnOwner)를 넘길'});
+      }
       if(next.status==='assigned'&&current.status!=='assigned'&&next.workType==='execution'&&!next.rallyId)throw new Error('실행 카드 수동 발령에는 티키타카 묶음 정보가 필요하다. --rally-id --rally-title --rally-round --rally-step을 함께 적어라(작은 작업은 1라운드 구현 턴: --rally-round 1 --rally-step implementation). 업무 안의 실행은 work execute·자동 전달 경로를 쓴다.');
       // worktree 작업자는 상위 폴더 지침이 자동으로 걸리지 않는다. 읽을 문서를 카드가 직접 알려주게 한다.
       if(manual&&next.status==='assigned'&&current.status!=='assigned'&&next.workType==='execution'&&readFirstPaths(body).length===0)throw new Error("실행 카드 수동 발령에는 카드 본문 '읽고 시작할 것'에 읽을 문서를 절대경로로 최소 1개 적어야 한다. worktree는 저장소 루트 밑이 아닌 경우가 많아 작업자가 위로 올라가며 찾는 지침이 하나도 안 걸린다. 예: '## 읽고 시작할 것' 아래에 '- /절대경로/저장소/AGENTS.md — 저장소 공통 규칙'. 양식의 예시 문구(<>·…)는 적힌 것으로 보지 않는다.");

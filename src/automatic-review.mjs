@@ -8,6 +8,7 @@ import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
 import {readLedger,appendLedger} from './ledger.mjs';
 import {effectiveCardRole} from './handover-state.mjs';
+import {assertNotSoloAssignee} from './solo-guard.mjs';
 import {checkFamilies,readSettings} from './runner-settings.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -48,8 +49,12 @@ export class AutomaticReview {
    if(!old&&nextBlock)throw new Error('이전 블록 없음');
    const identities={worker:this.identity(worker),reviewer:this.identity(reviewer),notify:this.identity(notify||w.owner)};
    if(new Set(Object.values(identities).map(x=>x.role)).size!==3||identities.worker.pid===identities.reviewer.pid)throw new Error('작업자·독립검수자·감독은 서로 다른 세션이어야 합니다');
+   // 자유 세션(solo)은 자동 전달의 작업자·검수자·통지 수신자로 받지 않는다. 설정을 저장하기 전에 거절한다(solo-guard.mjs).
+   // 원장은 여기서 한 번 읽어 세 역할의 검사와 아래 모델 계열 확인이 함께 쓴다.
+   const entries=this.entries();
+   for(const kind of ['worker','reviewer','notify'])assertNotSoloAssignee({role:identities[kind].role,entries,what:kind==='notify'?'자동 전달 통지를 보낼':'자동 전달 담당을 맡길'});
    // 실제로 띄운 모델의 계열이 같으면 자기 검수다. 모르는 계열끼리는 막지 않는다.
-   const startedModel=role=>this.entries().filter(e=>e.kind==='start'&&e.role===role).at(-1)?.model;
+   const startedModel=role=>entries.filter(e=>e.kind==='start'&&e.role===role).at(-1)?.model;
    checkFamilies({worker:{model:startedModel(worker)},reviewer:{model:startedModel(reviewer)}},readSettings(this.home)?.families);
    if(old){
     if(workStamp(w)!==old.workStamp||JSON.stringify(w.executions)!==JSON.stringify(old.links))throw new Error('업무 범위 또는 실행 연결 변경');

@@ -805,6 +805,10 @@ export async function runWatch({
     }
     // 큐 대기는 scope 밖 세션까지 포함한 전체 관측으로 본다 — 발령이 없어 감시
     // 대상이 아니던 작업자가 큐가 쌓인 채 멈춘 사고(2026-09-15)를 잡기 위해서다.
+    // 자유 세션(solo)은 큐 대기·알림밀림 경보에서 뺀다. 이번 순회가 이미 읽은 원장의 접힌 프로필 표만 본다(새 원장 읽기·쓰기 없음).
+    // 계정 창 자동 선택·자동 계속 재개·우편 재알림·5회 강제 넣기는 이 값을 보지 않는다(그대로 남는다).
+    let soloProfiles = null;
+    const isSoloRole = role => (soloProfiles ??= superProfiles(entries)).get(role) === 'solo';
     const queuedAssessment = observationError
       ? { states: queuedStates, alerts: [] }
       : assessQueuedInput(
@@ -812,7 +816,8 @@ export async function runWatch({
           roles.observations,
           cycleAt - lastCycleAt,
           intervalMs,
-          queuedAfterMs
+          queuedAfterMs,
+          isSoloRole
         );
     queuedStates = queuedAssessment.states;
     lap('assess');
@@ -1247,7 +1252,7 @@ export async function runWatch({
       ...choice.alerts,
       // 알림이 3번 이상 연속 밀린 창. 지난 주기까지의 횟수이며 사용자에게만 간다.
       // 선택 창 경보가 이미 열린 역할의 밀림(감시기가 그 창에 글을 넣지 않아서 생긴 것)은 같은 일을 두 번 알리지 않는다.
-      ...(!observationError && holdTracker ? holdTracker.alerts().filter(a=>!choice.handled.has(`kadan-${a.role}`)) : []),
+      ...(!observationError && holdTracker ? holdTracker.alerts(isSoloRole).filter(a=>!choice.handled.has(`kadan-${a.role}`)) : []),
       ...reportAlerts,
       ...judgeFailures.values(),
       ...(toolDownAlert ? [toolDownAlert] : []),

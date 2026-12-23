@@ -48,7 +48,10 @@ export function ensureTmuxConf(home = ledgerHome()) {
 export const TMUX_CLIENT_ENV_STRIP = ["KADAN_WINDOW", "KADAN_ROTTIE_BIN", "KADAN_WINDOW_FORCE",
   "KADAN_PANE_SOCKET", "KADAN_SERVER_RESTORE_ID", "KADAN_SERVER_RESTORE_OF",
   // 시험 실행기(tests/run.mjs)가 켜 둔 메모리 확인 끄기가 역할 세션에 새면 그 역할의 무거운 작업이 메모리를 안 잰다(2026-11-21). 끄려면 $KADAN_HOME/memory-check.off.
-  "KADAN_MEMORY_CHECK"];
+  "KADAN_MEMORY_CHECK",
+  // 자유 세션(solo) 창 안에서 처음 띄운 tmux 서버에 solo 표시가 전역으로 남으면, 그 뒤 프로필 없는 세션·기반 세션의 Stop 훅이 꺼진다.
+  // 세션마다 -e로 준 값만 쓴다(buildTmuxCreateArgv).
+  "KADAN_ROLE_PROFILE"];
 export function tmuxClientEnv(env = process.env) {
   const clean = { ...env };
   for (const name of TMUX_CLIENT_ENV_STRIP) delete clean[name];
@@ -434,15 +437,17 @@ export function openWindow(session, platform = process.platform, deps = {}) {
 
 // 역할 AI와 그 자식이 TMUX·TMUX_PANE을 갖지 않게 한다(2026-11-04 사고: pane 안 QA 스크립트가 소켓 없는 tmux로 운영 서버를 종료).
 // 셸이 부모로 남아도 PID일치·실행기 칸은 원장 기준이라 영향 없음(2026-11-04 재검수 확인).
-export function wrapNoTmux(cmd) {
-  return `unset TMUX TMUX_PANE; ${cmd || 'exec "${SHELL:-/bin/sh}" -l'}`;
+// keepProfile: 세션 환경(-e)으로 프로필 값을 받은 세션만 KADAN_ROLE_PROFILE을 남긴다. 프로필 없는 세션은 이미 떠 있는 tmux 서버의
+// 전역 환경에 남은 값(예: solo)을 물려받지 않게 지운다 — 남으면 그 세션의 Stop 훅이 자유 세션으로 알고 건너뛴다.
+export function wrapNoTmux(cmd, { keepProfile = false } = {}) {
+  return `unset TMUX TMUX_PANE${keepProfile ? "" : " KADAN_ROLE_PROFILE"}; ${cmd || 'exec "${SHELL:-/bin/sh}" -l'}`;
 }
 
 // 감시기·다리처럼 원장 start 없이 도는 기반 세션의 명령 앞에 붙인다: 이미 떠 있는 tmux 서버에 남은 역할·창 환경을 자식이 물려받지 않게 하고
 // 창 값을 launchd 되살리기와 같은 값(none + force)으로 고정한다. 운영 tmux 서버의 전역 환경은 건드리지 않는다.
 // keepRole: 세션 환경(-e)으로 자기 역할 값을 받는 세션(대시보드)은 KADAN_ROLE을 지우지 않는다.
 export function wrapInfraEnv(cmd, { keepRole = false } = {}) {
-  return `unset TMUX TMUX_PANE ${keepRole ? "" : "KADAN_ROLE "}KADAN_RESTART_REASON KADAN_RESTART_EXPECT_PID KADAN_RESTART_SCREEN_PID; export KADAN_WINDOW=none KADAN_WINDOW_FORCE=1; ${cmd}`;
+  return `unset TMUX TMUX_PANE ${keepRole ? "" : "KADAN_ROLE "}KADAN_ROLE_PROFILE KADAN_RESTART_REASON KADAN_RESTART_EXPECT_PID KADAN_RESTART_SCREEN_PID; export KADAN_WINDOW=none KADAN_WINDOW_FORCE=1; ${cmd}`;
 }
 
 // 재시작·자동 되살리기가 만드는 대시보드 세션만 자식 쪽 환경을 고정한다. 사람이 친 `kadan up`(창을 여는 경로)과 다른 역할은 지금 동작 그대로.
@@ -453,7 +458,8 @@ export const setCleanInfraDashboard = (on) => { cleanInfraDashboard = Boolean(on
 export const paneSocketEnv = (socket = currentSocket()) => `KADAN_PANE_SOCKET=${socket}`;
 
 // home: 역할 프로세스가 KADAN_HOME을 물려받게 한다(Stop 훅이 감시기와 같은 spool 폴더를 쓰도록). 없으면 넣지 않는다.
-export function buildTmuxCreateArgv({ session, role, cwd, cmd, home }) {
+// roleProfile: 시작 기록에 적을 프로필(있을 때만). Stop 훅이 원장을 읽지 않고 자유 세션(solo)을 알아보는 값이다(stop-hook.mjs).
+export function buildTmuxCreateArgv({ session, role, cwd, cmd, home, roleProfile }) {
   const environmentRole = session.startsWith("kadan-")
     ? session.slice("kadan-".length)
     : role;
@@ -467,10 +473,12 @@ export function buildTmuxCreateArgv({ session, role, cwd, cmd, home }) {
     "-e",
     `KADAN_ROLE=${environmentRole}`,
     ...(home ? ["-e", `KADAN_HOME=${home}`] : []),
+    ...(typeof roleProfile === "string" && roleProfile ? ["-e", `KADAN_ROLE_PROFILE=${roleProfile}`] : []),
     "-e",
     paneSocketEnv(),
     ...inlineScreenEnv(cmd).flatMap(value => ["-e", value]),
-    cleanInfraDashboard && session === "kadan-대시보드" ? wrapInfraEnv(cmd, { keepRole: true }) : wrapNoTmux(cmd),
+    cleanInfraDashboard && session === "kadan-대시보드" ? wrapInfraEnv(cmd, { keepRole: true })
+      : wrapNoTmux(cmd, { keepProfile: typeof roleProfile === "string" && Boolean(roleProfile) }),
   ];
 }
 
@@ -494,9 +502,9 @@ export function createFailureReason(result) {
   return `${known ?? "원인 미분류"}(tmux 종료 코드 ${result.status ?? "없음"}; 서버 오류 문구는 표시하지 않는다)`;
 }
 
-function create({ session, role, cwd, cmd }) {
+function create({ session, role, cwd, cmd, roleProfile }) {
   ensureTmuxConf();
-  const result = tmux(buildTmuxCreateArgv({ session, role, cwd, cmd, home: process.env.KADAN_HOME }));
+  const result = tmux(buildTmuxCreateArgv({ session, role, cwd, cmd, home: process.env.KADAN_HOME, roleProfile }));
   if (result.status !== 0) {
     // tmux stderr는 싣지 않는다 — 명령 낱말을 어떤 꼴로 되풀이할지 알 수 없어 지우기로는 막을 수 없다.
     // 아는 사유는 고정 낱말로만 말하고, 그 밖은 종료 코드만 낸다.
