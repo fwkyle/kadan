@@ -27,8 +27,11 @@ export function workEntries(entries, cards = null) {
 
 export function openTaskIds(entries, role, cards = null) {
   const pending = new Set();
-  for (const e of workEntries(entries, cards)) {
-    if (e?.role !== role || !e.taskId || taskConnectionError(e)) continue;
+  // 답에 쓰는 줄만 남긴다: 확정 인계마다 남은 줄 전체를 다시 훑으므로, 무관한 감시·우편 줄을 넘기면 인계 수 × 원장 길이가 든다.
+  const rows = entries.filter(e => e?.kind === 'done' || (e?.kind === 'send' && e.taskId)
+    || (e?.kind === 'handover' && e.phase === 'transferred'));
+  for (const e of workEntries(rows, cards)) {
+    if (e.role !== role || !e.taskId || taskConnectionError(e)) continue;
     if (e.kind === 'send') pending.add(e.taskId);
     if (e.kind === 'done') pending.delete(e.taskId);
   }

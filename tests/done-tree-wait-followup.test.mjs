@@ -9,6 +9,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {buildTree} from '../src/cli-tree.mjs';
 import {openTaskIds} from '../src/handover-state.mjs';
+import {runWaitLoop, waitBaseSend} from '../src/cli-wait-done.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {appendSpool} from '../src/stop-hook-spool.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -88,6 +89,8 @@ test('wait: 발령 기준선이 없으면 화면에 이미 있던 표시를 시�
   const none = waitCase('일 끝\\nKADAN:DONE c ok\\n', []);
   assert.equal(none.status, 2, none.stdout + none.stderr);
   assert.match(none.stdout, /시작 전부터 있던 마커: taskId=c 결과=ok/);
+  assert.match(none.stdout, /초간 출력 없음, 새 마커 없음 — 사람 확인 필요/, '이미 있던 마커와 어긋나게 말하지 않는다');
+  assert.match(waitCase('아직 하는 중\\n', []).stdout, /초간 출력 없음, 마커 없음 — 사람 확인 필요/, '마커가 아예 없으면 전과 같다');
   assert.equal(none.done.length, 0, '알리기만 하고 완료로 기록하지 않는다');
   const mail = waitCase('일 끝\\nKADAN:DONE c ok\\n', [{kind: 'send', baselineMarkers: [marker], t: at(3)}]);
   assert.equal(mail.status, 2);
@@ -112,6 +115,57 @@ test('wait: 확정된 발령 뒤 카드 없는 일의 표시가 대기 시작 �
   ]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.done.map(e => e.taskId), ['c', 'solo']);
+});
+
+// 같은 역할 이름을 새 대화가 다시 쓴 원장: 첫 세대는 c를 발령받고 끝내지 않은 채 꺼졌다.
+const start = (n, panePid, extra = {}) => ({kind: 'start', role, session, panePid, t: at(n), ...extra});
+const mail = (n, extra = {}) => ({kind: 'send', role, session, t: at(n), ...extra});
+const base = entries => waitBaseSend({entries, session, role});
+
+test('wait 기준: 새 대화로 다시 쓴 이름은 이전 세대의 미완료 발령을 잇지 않고, 이어 연 대화는 잇는다', () => {
+  const old = [start(0, 11), row('send', 1), {kind: 'stop', role, session, t: at(2)}];
+  const fresh = mail(4);
+  assert.equal(base([...old, start(3, 22), fresh]), fresh);
+  assert.equal(base([...old, start(3, 22)]), null, '새 세대에 보낸 것이 없으면 기준도 없다');
+  const again = row('send', 4);
+  assert.equal(base([...old, start(3, 22), again, mail(5)]), again, '새 세대에 다시 발령했으면 그 발령이다');
+  assert.equal(base([...old, start(3, 22, {restartOf: 'x'}), fresh]), old[1]);
+});
+
+test('wait: 이전 세대가 남긴 훅 증거로 새 세대의 대기를 끝내지 않는다', tmux, () => {
+  const generations = [row('send', 1, {baselineMarkers: []}), {kind: 'stop', t: at(3)}, {kind: 'start', panePid: '99999', t: at(4)}];
+  for (const rows of [generations, [...generations, mail(5, {baselineMarkers: []})]]) {
+    const r = waitCase('새 일을 하는 중\\n', rows, {spool: [{...marker, at: at(2)}]});
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.equal(r.done.length, 0);
+  }
+});
+
+test('wait 기준: 나중 발령이 먼저 완료돼도 앞선 미완료 발령을 고른다', () => {
+  const a = row('send', 1, {taskId: 'a'}), rows = [a, row('send', 2, {taskId: 'b'}), row('done', 3, {taskId: 'b', result: 'ok'})];
+  assert.equal(base(rows), a);
+  assert.equal(base([...rows, mail(4)]), a);
+});
+
+test('wait 기준: 완료 확정한 발령이 마지막이면 기준이 없고, 옛 마커나 훅으로 완료를 또 적지 않는다', tmux, () => {
+  assert.equal(base([row('send', 1), row('done', 2, {result: 'ok'})]), null);
+  const rows = [row('send', 1, {baselineMarkers: []}), row('done', 3, {result: 'ok'})];
+  const r = waitCase('일 끝\\nKADAN:DONE c ok\\n', rows, {spool: [{...marker, at: at(2)}]});
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /시작 전부터 있던 마커: taskId=c 결과=ok/);
+  assert.equal(r.done.length, 1);
+  const recorded = [], floor = {name: 'tmux', waitForChange() {}, read: () => ({text: 'KADAN:DONE c ok\n'})};
+  const loop = runWaitLoop({floor, session, role, intervalMs: 1, timeoutMs: 1000, quietMs: 0, noteExisting: true, cards: [],
+    baselineMarkers: base(rows)?.baselineMarkers, record: e => recorded.push(e)});
+  assert.deepEqual([loop.code, loop.existing, recorded], [2, [marker], []]);
+});
+
+test('미완료 목록: 무관한 줄과 확정 전 인계를 걸러도 답이 같다', () => {
+  const noise = [{kind: 'watch-cycle', t: at(1)}, mail(1), {kind: 'handover', phase: 'prepared', from: role, to: 'next', taskIds: ['c']}];
+  const rows = [row('send', 1), ...noise, row('send', 2, {taskId: 'd'}), row('done', 3, {taskId: 'd', result: 'ok'})];
+  assert.deepEqual([openTaskIds(rows, role), openTaskIds(rows, 'next')], [['c'], []]);
+  const moved = [...rows, {kind: 'handover', phase: 'transferred', from: role, to: 'next', taskIds: ['c'], t: at(4)}];
+  assert.deepEqual([openTaskIds(moved, role), openTaskIds(moved, 'next')], [[], ['c']]);
 });
 
 // ── 5번: 끝난 실행의 열린 결정도 업무의 현재 상태다 ─────────────────────────────

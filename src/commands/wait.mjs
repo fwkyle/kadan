@@ -48,7 +48,7 @@ export function cmdWait(argv, flags) {
     );
   } else if (result.reason === "quiet") {
     console.log(
-      `정지 보고: ${Math.round(quietMs / 1000)}초간 출력 없음, 마커 없음 — 사람 확인 필요`
+      `정지 보고: ${Math.round(quietMs / 1000)}초간 출력 없음, ${result.existing?.length ? "새 마커" : "마커"} 없음 — 사람 확인 필요`
     );
   } else {
     console.log("제한 시간 도달: 아직 진행 중일 수 있음");

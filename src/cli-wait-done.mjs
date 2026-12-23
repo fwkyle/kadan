@@ -5,6 +5,7 @@ import { taskIdentity } from "./task-identity.mjs";
 import { CardStore } from "./card-store.mjs";
 import { doneConfirmed, openTaskIds } from "./handover-state.mjs";
 import { taskSend } from "./ledger-domains.mjs";
+import { ownerGenerations } from "./owner-generation.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { floor } from "./floor.mjs";
@@ -206,15 +207,21 @@ export const waitMarkerLines = (final) => final.map(({ taskId, result, earlier }
   return `완료 마커: taskId=${taskId} 결과=${result}${changed.length ? ` (앞선 결과 ${changed.join("·")}는 나중 결과로 바뀜)` : ""}`;
 });
 
-// wait의 기준이 되는 send. 아직 완료 확정되지 않은 마지막 카드 발령이 먼저다: 그 뒤의 일반 우편·감시 알림을 기준으로 삼으면
-// 이미 나온 완료를 놓친다. 그런 발령이 없으면(카드 없이 쓰는 세션, 이미 확정된 발령 뒤의 새 일) 세션의 마지막 send다.
+// wait의 기준이 되는 send. 이 이름의 지금 세대에 보낸 것만 본다: 새 대화가 같은 이름을 다시 쓰면 앞 대화의 발령·훅은 이번 일이 아니다.
+// 아직 완료 확정되지 않은 마지막 카드 발령이 먼저다: 그 뒤의 일반 우편·감시 알림을 기준으로 삼으면 이미 나온 완료를 놓친다.
+// 그런 발령이 없으면 마지막 send가 카드 없는 전송일 때만 그것을 쓴다. 끝난 카드 발령을 기준으로 삼으면 옛 완료를 또 적으므로 null이다.
 export function waitBaseSend({ entries, session, role, cards = [] }) {
-  const sends = entries.filter((entry) => entry?.kind === "send" && entry.session === session);
-  const dispatch = sends.filter(taskSend).at(-1);
-  if (!dispatch) return sends.at(-1) ?? null;
+  const generations = ownerGenerations(entries);
+  const sends = entries.filter((entry, index) => entry?.kind === "send" && entry.session === session
+    && !generations.isPrevious(entry.role ?? role, index));
+  const last = sends.at(-1) ?? null;
+  const dispatches = sends.filter(taskSend);
+  if (!dispatches.length) return last;
   const identity = taskIdentity(cards);
-  const { taskId } = identity.resolve(dispatch.taskId, dispatch.executionKey);
-  return openTaskIds(entries, dispatch.role ?? role, identity).includes(taskId) ? dispatch : sends.at(-1);
+  // 한 세션에 보낸 발령의 역할은 하나라 열린 목록을 한 번만 구한다.
+  const open = new Set(openTaskIds(entries, dispatches.at(-1).role ?? role, identity));
+  return dispatches.findLast((entry) => open.has(identity.resolve(entry.taskId, entry.executionKey).taskId))
+    ?? (taskSend(last) ? null : last);
 }
 
 export function runWaitLoop({

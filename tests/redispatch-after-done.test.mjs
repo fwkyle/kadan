@@ -137,6 +137,25 @@ test('완료 확정 뒤 --execution만 붙인 우편은 발령으로 추론하�
   assert.equal(inferDispatchTask(f.home, {executionKey: 'test/c', role: worker}), null);
 });
 
+test('짧은 ID로 인계된 미완료 카드는 후임에게 --execution만으로도 발령된다', () => {
+  const f = fixture(), next = 'test-reviewer'; f.assign('c'); f.send({taskId: 'c'});
+  appendLedger({kind: 'handover', phase: 'transferred', handoverId: 'h', from: worker, to: next, taskIds: ['c'], t: new Date().toISOString()}, f.home);
+  assert.equal(inferDispatchTask(f.home, {executionKey: 'test/c', role: worker}), null, '선임은 더는 담당이 아니다');
+  const taskId = inferDispatchTask(f.home, {executionKey: 'test/c', role: next});
+  assert.equal(taskId, 'c');
+  assert.equal(f.cards.checkSend(taskId, next).key, 'test/c');
+});
+
+test('동명 카드가 있으면 --execution의 정식 주소로 추론해 발령 검사를 통과한다', () => {
+  const f = fixture(); f.assign('c');
+  f.cards.create({repo: 'other', id: 'c', repoPath: f.home, body: '# 같은 ID'});
+  const taskId = inferDispatchTask(f.home, {executionKey: 'test/c', role: worker});
+  assert.equal(taskId, 'test/c');
+  assert.equal(f.cards.checkSend(taskId, worker).key, 'test/c');
+  f.send({taskId, mailContext: {executionKey: 'test/c'}});
+  assert.equal(readLedger(f.home).at(-1).taskId, 'test/c');
+});
+
 test('CLI: 완료 확정 뒤 send·dispatch --task는 거절되고, send --execution은 연결 우편으로 전달된다', {skip: spawnSync('tmux', ['-V']).status !== 0}, () => {
   const f = fixture(), role = 'cli-worker', socket = `redispatch-${process.pid}-${path.basename(f.home).slice(-6)}`;
   const env = {...process.env, KADAN_HOME: f.home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_ROLE: ''};

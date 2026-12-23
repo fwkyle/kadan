@@ -15,8 +15,9 @@ export function inferDispatchTask(home,{executionKey,role,replyTo,expectReply,en
  const cards=snapshot?.cards??new CardStore(home).listSummaries(),card=cards.find(c=>c.key===executionKey);
  if(!card||card.status!=='assigned')return null;
  const rows=entries??readLedger(home),identity=taskIdentity(cards);
- if(effectiveCardRole(card,rows)!==role||doneConfirmed(rows,role,identity.taskIdFor(card),identity))return null;
- return card.id;
+ const taskId=identity.taskIdFor(card);
+ if(effectiveCardRole(card,rows,identity)!==role||doneConfirmed(rows,role,taskId,identity))return null;
+ return taskId;
 }
 
 // snapshot: 이미 읽은 {entries,cards,works}. 빠진 것만 새로 읽는다.
