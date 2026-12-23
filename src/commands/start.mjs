@@ -20,7 +20,6 @@ import { mailboxLetters } from "../mailbox-state.mjs";
 import { sleepStop } from "../lifecycle-tail.mjs";
 import { resumesSameConversation, unreadForRole } from "../mail-generation.mjs";
 import { roleNameWarning } from "../role-name.mjs";
-import { conversationOf } from "../conversation-ref.mjs";
 import { tmux, currentSocket, sendTmuxTrustKey, readTrustScreen, createFailureReason } from "../floor-tmux.mjs";
 import { autoAcceptTrust } from "../trust-accept.mjs";
 import { normalizeAiCommand } from "../ai-identity.mjs";
