@@ -14,7 +14,7 @@ import {planTake} from '../src/take-plan.mjs';
 import {canonicalRoleName} from '../src/cli-basics.mjs';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
-import {resolveFrom, pickUnusedSuccessorRole, REFRESH_USAGE} from '../src/refresh-plan.mjs';
+import {resolveFrom, pickUnusedSuccessorRole, planRefresh, createRefreshCommand, REFRESH_USAGE} from '../src/refresh-plan.mjs';
 import {Handover} from '../src/handover.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 
@@ -212,6 +212,39 @@ test('인계 본체: 옛 이름 슈퍼감독에서 정규화한 후임으로 끝
   assert.deepEqual(JSON.parse(fs.readFileSync(w.hierarchy, 'utf8')), {[to]: '@user', 'qa-작업자': to});
   const stop = w.rows.findLast(e => e.kind === 'stop');
   assert.deepEqual([stop.role, stop.session], [OLD, SESSION]);
+});
+
+test('refresh 전체 계획 → 인계: 옛 이름 선임의 계획(관계표 줄·후임 이름)이 그대로 인계 시작까지 이어진다', () => {
+  for (const argv of [[], [OLD], [NEW]]) {
+    const w = handoverWorld();
+    w.rows.push({kind: 'hierarchy-loaded', path: w.hierarchy, pid: 100, by: 'watch'});
+    const deps = {cwd: w.home, home: '/nonexistent-kadan-home', entries: w.rows, alive: name => w.live.has(name), livePid: name => w.live.get(name),
+      rootOf: () => '/w/qa.app', watchAlive: () => true, watchPids: () => [100], readSettings: () => null, cards: () => [], openTasks: () => 0};
+    const seen = planRefresh({argv, flags: {}, commandName: 'refresh', deps});
+    assert.match(seen.preview, new RegExp(`${OLD}[\\s\\S]*${NEW}-2`));
+    const {ready, plan: made} = planRefresh({argv, flags: {'at-boundary': true, context: w.context}, commandName: 'refresh', deps});
+    assert.deepEqual([ready, made.from, made.to, made.roleProfile, made.hierarchy.path], [true, OLD, `${NEW}-2`, 'super', w.hierarchy]);
+    assert.equal(w.h.begin(made.from, {to: made.to, hierarchy: made.hierarchy.path, context: made.context, atBoundary: true}).phase, 'prepared');
+  }
+});
+
+test('refresh 명령: 옛 이름 선임이 자기 창에서 자동 교대를 시작하면 후임을 띄우기 전에 거절하고, --manual은 받는다', t => {
+  const w = handoverWorld(), begun = [];
+  w.rows.push({kind: 'hierarchy-loaded', path: w.hierarchy, pid: 100, by: 'watch'});
+  const deps = () => ({cwd: w.home, home: '/nonexistent-kadan-home', entries: w.rows, alive: name => w.live.has(name), livePid: name => w.live.get(name),
+    rootOf: () => '/w/qa.app', watchAlive: () => true, watchPids: () => [100], readSettings: () => null, cards: () => [], openTasks: () => 0});
+  const createRunner = () => ({h: {begin: from => { begun.push(from); return {id: 'x'}; }}, prepare: () => ({}), start: () => ({}), status: () => ({})});
+  const run = createRefreshCommand({commandName: 'refresh', deps, createRunner, log: () => {}});
+  const saved = process.env.KADAN_ROLE;
+  t.after(() => { if (saved === undefined) delete process.env.KADAN_ROLE; else process.env.KADAN_ROLE = saved; });
+  process.env.KADAN_ROLE = NEW;
+  const flags = {'at-boundary': true, context: w.context};
+  assert.throws(() => run([], flags), /선임 자기 종료 금지/);
+  assert.deepEqual(begun, []);
+  run([], {...flags, manual: true});
+  process.env.KADAN_ROLE = '비서';
+  run([], flags);
+  assert.deepEqual(begun, [OLD, OLD]);
 });
 
 test('인계 본체: 슈퍼감독 기록이 아닌 옛 이름·기록 없는 이름·정규화하지 않은 후임은 그대로 거절한다', () => {
