@@ -93,7 +93,8 @@ export class RateLimitRetry {
         const newInput = handle?.view === 'projected' ? handle.facts.inputs.get(seen.role) > last.at
           : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > last.at);
         if (last.taskId !== taskId || error.fingerprint !== last.fingerprint || newInput) {
-          emit('cancelled', {reason:'input-changed'}); continue;
+          // 원래 오류 지문을 남긴다: 새 지시 뒤에도 같은 오류 화면이 남아 있으면 아래 '같은 오류' 검사가 다시 예약하지 않는다.
+          emit('cancelled', {reason:'input-changed', fingerprint:last.fingerprint}); continue;
         }
         suppressed.add(session);
         if (now < last.dueAt) continue;
@@ -102,14 +103,14 @@ export class RateLimitRetry {
         // solo만: 사람이 그 창을 쓰는 중이면 기록·횟수 소모 없이 예약을 남기고 다음 주기에 처음부터 다시 확인한다.
         if (ready === 'held') continue;
         if (!ready) {
-          emit('cancelled', {reason:'pre-send-changed'}); continue;
+          emit('cancelled', {reason:'pre-send-changed', fingerprint:last.fingerprint}); continue;
         }
         emit('attempt', {...owner, attempt:used + 1, fingerprint:error.fingerprint});
         try {
           if (solo) this.resume(seen.role, `일시적 429 뒤 제한 재개 ${used + 1}/3입니다. 방금 멈춘 지점만 이어가세요. 이미 완료된 저장·배포·도구 명령은 반복하지 마세요.`, seen.pid, {solo:true});
           else this.resume(seen.role, `일시적 429 뒤 제한 재개 ${used + 1}/3입니다. 현재 실행 ${taskId}의 최신 승인과 저장 영수증부터 확인하고 미완료 지점만 이어가세요. 완료된 DB 저장·배포·도구 명령은 반복하지 마세요. 사용자 중지/상한/계정·모델을 유지하세요.`, seen.pid);
         } catch (error) {
-          // solo: 확인과 전송 사이에 사람이 치기 시작한 보류는 본문을 넣기 전이라(not-sent) 다시 예약할 수 있게 취소로 남긴다.
+          // solo: 확인과 전송 사이에 사람이 치기 시작한 보류는 본문을 넣기 전이라(not-sent) 다시 예약할 수 있게 지문 없는 취소로 남긴다.
           // 이미 붙었을 수 있는 실패(unknown)는 작업자와 같이 다시 보내지 않는다. 어느 쪽도 이번 주기의 다른 재개 신호는 막는다.
           if (solo && isNotificationHold(error)) emit('cancelled', {reason:'send-held', code:error.code});
           else emit('delivery-failed', {...owner, reason:'not-retried'});

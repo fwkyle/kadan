@@ -14,6 +14,7 @@ import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {watchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {cmdSoloMail} from '../src/solo-mail.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {sendTmux, notificationHold} from '../src/floor-tmux.mjs';
 import {choiceDialog} from '../src/choice-dialog.mjs';
@@ -96,6 +97,34 @@ test('예약 뒤 직접 입력은 취소, 우편함 보관은 취소가 아니�
     assert.equal(f.sent.length, sent, JSON.stringify(extra));
     assert.equal(f.entries.some(e => e.action === 'cancelled' && e.reason === 'input-changed'), !sent, JSON.stringify(extra));
   }
+});
+
+test('새 입력으로 취소한 429는 같은 화면이 남아 있어도 되살아나지 않고, 새 오류와 send-held만 다시 예약한다(작업자도 같다)', () => {
+  const STEP = 30_000;
+  for (const solo of [true, false]) for (const reason of ['input-changed', 'pre-send-changed']) {
+    const label = `solo=${solo} ${reason}`, f = fixture();
+    if (!solo) { f.observations = f.solo; f.solo = new Map(); f.tasks = [{role: SOLO, taskId: 'task'}]; }
+    f.tick(0);
+    if (reason === 'input-changed') f.entries.push({kind: 'send', role: SOLO, by: '사람', t: iso(1000)});
+    else f.fresh = () => false;
+    f.tick(60_000);
+    f.fresh = () => true;
+    const {fingerprint} = terminal429(screen(1), 0);
+    assert.deepEqual([f.entries.at(-1).reason, f.entries.at(-1).fingerprint], [reason, fingerprint], label);
+    for (let now = 60_000 + STEP; now <= 600_000; now += STEP) f.tick(now);
+    assert.deepEqual([f.actions(), f.sent.length], [['scheduled', 'cancelled'], 0], label);
+    // 새로 뜬 429는 지문이 달라 정상 예약되고, 취소는 횟수를 쓰지 않았으므로 첫 간격(1분)이다.
+    f.seen.screen = screen(2); f.tick(630_000);
+    assert.deepEqual([f.entries.at(-1).action, f.entries.at(-1).dueAt], ['scheduled', 690_000], label);
+    assert.notEqual(f.entries.at(-1).fingerprint, fingerprint, label);
+    f.tick(690_000); assert.equal(f.sent.length, 1, label);
+  }
+  // 본문을 넣기 전에 멈춘 보류는 새 지시가 아니다: 지문을 남기지 않아 같은 화면을 다시 예약한다.
+  const race = fixture(); race.tick(0); race.resume = () => { throw held(); }; race.tick(60_000);
+  assert.deepEqual([race.entries.at(-1).reason, 'fingerprint' in race.entries.at(-1)], ['send-held', false]);
+  race.resume = (...a) => race.sent.push(a); race.tick(90_000);
+  assert.deepEqual([race.entries.at(-1).action, race.entries.at(-1).fingerprint], ['scheduled', race.entries[0].fingerprint]);
+  race.tick(210_000); assert.deepEqual(race.sent.map(s => s[1]), [TEXT(2)]);
 });
 
 test('solo 대상에서 빠지면 예약을 취소하고, 작업자 예약과 solo 예약은 서로의 정리 규칙에 걸리지 않는다', () => {
@@ -234,6 +263,79 @@ test('감시 순회: 예약 뒤 새 직접 입력은 처음 읽은 자료로도,
     assert.ok(added);
     assert.equal(result.resumes.length, mailbox ? 1 : 0, `nth=${nth} mailbox=${mailbox}`);
     if (!mailbox) assert.deepEqual(actions(result), ['scheduled', nth === 1 ? 'cancelled:input-changed' : 'cancelled:pre-send-changed']);
+  }
+});
+
+test('감시 순회: 직접 입력으로 취소한 뒤 여러 순회가 지나도 같은 화면은 0회, 새 429만 다시 재개한다', async () => {
+  for (const nth of [1, 2]) for (const fresh429 of [false, true]) {
+    let added = false;
+    const result = await simulate({screens: {[SOLO]: minute => screen(fresh429 && minute >= 5 ? 2 : 1)}, until: 8,
+      soloExtra: OTHER, onRead: read => {
+        if (added || read.minute !== 1 || read.nth !== nth) return;
+        added = true;
+        read.add({kind: 'send', role: SOLO, session: SESSION, by: '사람', mailId: 'm'});
+      }});
+    const cancelled = nth === 1 ? 'cancelled:input-changed' : 'cancelled:pre-send-changed';
+    assert.ok(added);
+    assert.deepEqual([result.resumes.map(r => [r[0], r[2]]), actions(result)], fresh429
+      ? [[[6, TEXT(1)]], ['scheduled', cancelled, 'scheduled', 'attempt']]
+      : [[], ['scheduled', cancelled]], `nth=${nth} fresh429=${fresh429}`);
+  }
+});
+
+// 실제 일괄 우편(solo mail)·보관 우편 알림·429 재개를 한 감시 순회에서 함께 돌린다. 30초 간격, 30초에 우편을 보낸다.
+async function mailTimeline(t, {direct = false, blockReminder = false, screenAt = () => screen(1)}) {
+  const STEP = 30_000, base = Date.parse('2026-12-23T00:00:00.000Z');
+  const before = process.env.KADAN_HOME, home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-solo-429-mail-'));
+  t.mock.timers.enable({apis: ['Date'], now: base});
+  process.env.KADAN_HOME = home;
+  try {
+    createDatabase(home); writeStorageMarker(home, 'sqlite');
+    appendLedger(start(SOLO, 'solo', '1', {...OTHER, cmd: 'codex', t: iso(base)}), home);
+    const sent = [], controller = new AbortController();
+    let tick = 0;
+    const floor = {name: 'fake', alive: () => true, pid: () => '1', list: () => [{session: SESSION, pid: '1', alive: true}],
+      read: () => screenAt(tick), notificationHold: () => null,
+      send: (session, text, options) => {
+        options?.beforeEnter?.();
+        sent.push([tick * 30, text.includes('일시적 429') ? '재개' : '우편']);
+        return {keyDelivery: 'sent', inputAcceptance: 'unknown'};
+      }};
+    const reader = createWatchMailReader(home, null, {readCards: () => [], readWorks: () => []});
+    const made = createWatchSenders(reader.readEntries, {selectedFloor: floor});
+    const sendMail = () => cmdSoloMail(['새 지시'], {all: true}, {home, floor, env: {KADAN_HOME: home}, conflict: () => false,
+      out: () => {}, ...(direct ? {} : {send: () => { throw held(); }})});
+    await runWatch({signal: controller.signal, intervalMs: STEP, stallN: 100, routes: new Map(), superRole: BOSS,
+      parents: new Map(), now: () => base + tick * STEP, floor, readEntries: reader.readEntries, projectEntries: reader.project,
+      readMailLetters: reader.letters, readCards: () => [], readWorks: () => [], resume429: made.resume429,
+      sendMailReminder: made.sendMailReminder, mailHold: blockReminder ? () => ({code: 'KADAN_HUMAN_ACTIVE'}) : made.mailHold,
+      record: e => appendLedger(e, home), sendAlert: () => {}, print: () => {}, spawn: () => ({status: 0, stdout: ''}),
+      sleep: async () => {
+        tick++; t.mock.timers.tick(STEP);
+        if (tick === 1) assert.equal(sendMail().results[0].outcome, direct ? 'delivered' : 'stored');
+        if (tick === 12) controller.abort();
+      }});
+    return {sent, retries: readLedger(home).filter(e => e.kind === 'rate-limit-retry')};
+  } finally {
+    process.env.KADAN_HOME = before;
+    t.mock.timers.reset();
+  }
+}
+
+test('일괄 우편과 함께: 바로 전달·보관 알림 뒤에는 5분 넘게 같은 429를 재개하지 않고, 알림이 보류된 보관은 취소하지 않는다', async t => {
+  const cancelled = ['scheduled', 'cancelled:input-changed'], again = [...cancelled, 'scheduled', 'attempt'];
+  const footer = tick => screen(1) + (tick < 2 ? '' : '  82% left');
+  for (const [label, options, resumedAt, expected] of [
+    ['바로 전달', {direct: true}, [], cancelled],
+    ['보관 뒤 알림', {}, [], cancelled],
+    ['알림 뒤 화면 하단만 바뀜', {screenAt: footer}, [], cancelled],
+    ['알림 뒤 새 429', {screenAt: tick => screen(tick < 5 ? 1 : 2)}, [210], again],
+    ['보관만 되고 알림 보류', {blockReminder: true}, [60], ['scheduled', 'attempt']],
+  ]) {
+    const result = await mailTimeline(t, options);
+    assert.deepEqual([result.sent.filter(([, kind]) => kind === '재개').map(([at]) => at), actions(result)],
+      [resumedAt, expected], label);
+    assert.equal(result.sent.some(([, kind]) => kind === '우편'), !options.blockReminder, label);
   }
 });
 
