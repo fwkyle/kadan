@@ -40,7 +40,7 @@ const spec = choice => [choice.runner, choice.model, choice.effort].filter(Boole
 const needsEffort = (settings, runner) => settings.runners[runner].spawn.includes("{effort}");
 const dim = text => `\x1b[2m${text}\x1b[0m`;
 
-// 지금 설정으로 쓸 수 있으면 null, 아니면 이유. 자리가 없는 세션이라 역할 이름 없이 부른다(목록·강도·전역 차단).
+// 지금 설정으로 쓸 수 있으면 null, 아니면 이유. 자리가 없는 세션이라 역할 이름 없이 부른다(목록·강도·전역 차단과 그 일부만 푼 차단).
 function choiceProblem(settings, choice) {
   try { checkChoice(settings, null, choice); return null; } catch (error) { return error.message; }
 }

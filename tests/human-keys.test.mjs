@@ -4,17 +4,19 @@ import fs from "node:fs";
 import { markHumanInput, sendHumanKeys } from "../src/floor-tmux.mjs";
 
 // 가짜 tmux: 명령을 기록하고 상태 질문에만 답한다. 실제 tmux는 부르지 않는다.
-function fake({ pid = "100", dead = "0", mode = "0", clients = "1000 1000", failSend = false, hasSession = true } = {}) {
-  const calls = [];
-  const run = (args) => {
+function fake({ pid = "100", dead = "0", mode = "0", clients = "1000 1000", failSend = false, fail = [], hasSession = true } = {}) {
+  const calls = [], inputs = [];
+  const run = (args, input) => {
     calls.push(args);
+    if (input !== undefined) inputs.push([args[0], input]);
+    if (fail.includes(args[0])) throw new Error(`tmux ${args.join(" ")} 실패: 가짜`);
     if (args[0] === "has-session") { if (!hasSession) throw new Error("no session"); return ""; }
     if (args[0] === "display-message") return args.at(-1) === "#{pane_in_mode}" ? `${mode}\n` : `${pid}|${dead}\n`;
     if (args[0] === "list-clients") return `${clients}\n`;
     if (args[0] === "send-keys" && failSend) throw new Error("tmux 실패");
     return "";
   };
-  return { calls, run, names: () => calls.map((c) => c[0]), sends: () => calls.filter((c) => c[0] === "send-keys") };
+  return { calls, inputs, run, buffers: () => calls.filter((c) => c[0].endsWith("-buffer")), names: () => calls.map((c) => c[0]), sends: () => calls.filter((c) => c[0] === "send-keys") };
 }
 const S = "kadan-슈퍼";
 const base = (f, extra = {}) => ({ allowed: new Set([S]), expectedPid: "100", run: f.run, clock: () => 100_000_500, markState: new Map(), ...extra });
@@ -161,4 +163,55 @@ test("상한은 글자 수가 아니라 UTF-8 바이트이고, 넘으면 tmux �
   sendHumanKeys(S, [{ text: "🌙".repeat(1_001) }], base(emoji)); // 4바이트 글자: 경계에서도 깨지지 않는다
   assert.equal(emoji.sends().map((c) => c.at(-1)).join(""), "🌙".repeat(1_001));
   assert.ok(emoji.sends().every((c) => Buffer.byteLength(c.at(-1)) <= 2000));
+});
+
+test("붙여넣기는 표준 입력으로 고유 임시 버퍼에 싣고 괄호 붙여넣기로 넣으며, 글자·키와 순서를 지킨다", () => {
+  const f = fake();
+  const tokens = [{ text: "앞" }, { paste: "line1\nline2;" }, { key: "Up" }, { paste: "둘\0째" }, { text: "뒤" }];
+  const result = sendHumanKeys(S, tokens, base(f));
+  assert.deepEqual(result, { sent: 5 });
+  assert.deepEqual(f.calls.filter((c) => /^(send-keys|.*-buffer)$/.test(c[0])).map((c) => c[0]),
+    ["send-keys", "load-buffer", "paste-buffer", "send-keys", "load-buffer", "paste-buffer", "send-keys"]);
+  assert.deepEqual(f.inputs, [["load-buffer", "line1\nline2;"], ["load-buffer", "둘째"]]);
+  const [load1, paste1, load2, paste2] = f.buffers();
+  assert.match(load1[2], /^kadan-board-paste-/);
+  assert.notEqual(load1[2], load2[2]);
+  for (const [load, paste] of [[load1, paste1], [load2, paste2]]) {
+    assert.deepEqual(load, ["load-buffer", "-b", load[2], "-"]);
+    assert.deepEqual(paste, ["paste-buffer", "-p", "-d", "-b", load[2], "-t", `=${S}:`]);
+  }
+  assert.ok(!f.calls.flat().some((a) => a.includes("line1") || a.includes("둘")), "본문은 명령 인자에 없다");
+});
+
+test("붙여넣기가 실패하면 임시 버퍼를 지우고 delivery unknown으로 던지며 본문을 오류에 남기지 않는다", () => {
+  for (const fail of [["paste-buffer"], ["load-buffer"], ["paste-buffer", "delete-buffer"], ["load-buffer", "delete-buffer"]]) {
+    const f = fake({ fail });
+    assert.throws(() => sendHumanKeys(S, [{ paste: "비밀 본문" }, { key: "Enter" }], base(f)), (error) => {
+      assert.equal(error.delivery, "unknown");
+      assert.ok(!`${error.message}${error.stack}${JSON.stringify(error)}`.includes("비밀"));
+      assert.equal(/임시 버퍼 정리도 실패/.test(error.message), fail.join() === "paste-buffer,delete-buffer");
+      return true;
+    });
+    assert.deepEqual(f.buffers().at(-1), ["delete-buffer", "-b", f.buffers()[0][2]], fail.join());
+    assert.deepEqual(f.sends(), [], "실패 뒤 남은 키를 보내지 않는다");
+  }
+});
+
+test("붙여넣기도 64KB 바이트 상한·키 사전 검증·안전 검사를 그대로 받고, 빈 붙여넣기는 아무것도 넣지 않는다", () => {
+  const big = fake();
+  const tooBig = [{ text: "가" }, { paste: "가".repeat(21_845) }];
+  assert.throws(() => sendHumanKeys(S, tooBig, base(big)), { code: "KADAN_BOARD_PASTE_TOO_LARGE" });
+  const badKey = [{ paste: "a" }, { key: "Delete" }];
+  assert.throws(() => sendHumanKeys(S, badKey, base(big)), { code: "KADAN_BOARD_KEY_UNKNOWN" });
+  assert.deepEqual(big.calls, []);
+  const max = fake();
+  assert.deepEqual(sendHumanKeys(S, [{ paste: "가".repeat(21_845) }], base(max)), { sent: 1 });
+  const mode = fake({ mode: "1" });
+  assert.throws(() => sendHumanKeys(S, [{ paste: "a" }], base(mode)), { code: "KADAN_PANE_IN_MODE" });
+  const active = fake({ clients: "99990 99999" });
+  assert.throws(() => sendHumanKeys(S, [{ paste: "a" }], base(active)), { code: "KADAN_OTHER_CLIENT_ACTIVE" });
+  assert.deepEqual([...mode.buffers(), ...active.buffers()], []);
+  const empty = fake();
+  assert.deepEqual(sendHumanKeys(S, [{ paste: "" }, { paste: "\0" }], base(empty)), { sent: 0 });
+  assert.deepEqual(empty.buffers(), []);
 });

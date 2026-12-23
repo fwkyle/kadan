@@ -49,9 +49,18 @@ export function createBoard(deps) {
   const selected = () => entries[Math.min(state.sel, entries.length - 1)];
   const notice = (text) => { state = { ...state, notice: text }; };
 
+  // 목록이 바뀌어도 고른(입력 중이면 키가 가는) 세션을 순번이 아니라 이름으로 따라간다. 입력 중이던 세션이 없어졌으면 목록으로 돌아온다.
   const rebuild = () => {
+    const target = focusInfo?.session ?? selected()?.session;
     entries = buildEntries({ supers: data.supers, sessions: data.sessions, summary: data.summary,
       autopilotRepos: data.autopilotRepos, toSession });
+    const at = entries.findIndex((e) => e.session === target);
+    state = { ...state, sel: at === -1 ? Math.max(Math.min(state.sel, entries.length - 1), 0) : at };
+    if (at === -1) screen = null;
+    if (focus === "term" && !entries[at]?.alive) {
+      loseTerminal(`${target}: 목록에서 빠졌거나 세션이 사라져 입력을 멈췄습니다`);
+      screen = null;
+    }
   };
   const draw = () => {
     if (!term.active || closed) return;
@@ -63,7 +72,9 @@ export function createBoard(deps) {
   const readSessions = () => { try { data.sessions = new Set(listSessions()); } catch { data.sessions = new Set(); } };
 
   function loseTerminal(message) {
-    focus = "list"; focusInfo = null; pending = []; parser.reset(); clearHold();
+    focus = "list"; focusInfo = null; pending = [];
+    // 해석기와 대기 타이머는 그대로 둔다: 붙여넣기(시작 표시가 쪼개진 것 포함) 도중이면 끝까지 이어 받아 목록에서 버린다.
+    // 비우면 나머지 조각의 Enter·q가 목록 키로 읽힌다.
     if (flushTimer) { cancel(flushTimer); flushTimer = null; }
     notice(message);
   }
@@ -138,7 +149,7 @@ export function createBoard(deps) {
     if (!pid) { notice(`${entry.session}: pane PID를 읽지 못해 입력하지 않습니다`); return; }
     panes.term = true;
     focusInfo = { session: entry.session, pid, guard: {} };
-    focus = "term"; parser.reset(); clearHold(); pending = [];
+    focus = "term"; pending = []; // 해석기에 남은 것은 Enter 뒤에 온 붙여넣기 앞부분일 수 있어 비우지 않는다
     notice("");
   }
 
@@ -180,6 +191,7 @@ export function createBoard(deps) {
       if (next.action === "quit") { close(); return; }
       if (next.action === "refresh") refresh({ full: true }).catch(() => {});
       if (next.action === "focus-term") focusTerminal();
+      if (focus === "term") break; // 같은 조각의 남은 키로 목록을 옮기거나 끝내지 않는다
       if (next.action?.startsWith("toggle-")) {
         const name = { 1: "side", 2: "desc", 3: "term" }[next.action.slice(7)];
         panes[name] = !panes[name];

@@ -311,6 +311,25 @@ test('전역 규칙 불변: 파일의 families·blocked가 달라도 적용하�
   });
 });
 
+test('전역 차단에서 일부만 푼 표식(fromGlobal)은 내보내기에 실리고, 역할이 같아도 표식이 다르면 차이로 보인다', () => {
+  const plain = {model: 'm', roles: ['worker', 'super'], reason: '이유'};
+  const marked = {...plain, fromGlobal: true};
+  const a = sender();
+  patch(a.dir, v => { v.blocked = [marked, {...plain, model: 'n'}]; });
+  const data = JSON.parse(JSON.stringify(exportPreset(a.dir, {name: '기본'})));
+  assert.deepEqual(data.blocked, [marked, {...plain, model: 'n'}]);
+  const diffWith = mine => {
+    const b = makeHome({'fake-claude-1': ['low', 'high'], 'fake-claude-2': ['medium']});
+    patch(b.dir, v => { v.blocked = mine; });
+    const {differences} = importPreset(b.dir, {data, as: 'team', ...meta(b.revision())});
+    assert.deepEqual(readSettings(b.dir).blocked, mine, '받는 쪽 차단은 그대로다');
+    return differences.blocked;
+  };
+  assert.deepEqual(diffWith([marked, {...plain, model: 'n'}]), {onlyInFile: [], onlyHere: []});
+  assert.deepEqual(diffWith([plain, {...plain, model: 'n'}]),
+    {onlyInFile: ['m@super,worker+fromGlobal'], onlyHere: ['m@super,worker']});
+});
+
 test('가져온 프리셋은 활성화하지 않는다: 쓰려면 사람이 preset 명령으로 바꾼다', () => {
   const a = sender(), b = makeHome({'fake-claude-1': ['low', 'high'], 'fake-claude-2': ['medium']});
   const result = importPreset(b.dir, {data: exportPreset(a.dir, {name: '기본'}), as: 'team', ...meta(b.revision())});

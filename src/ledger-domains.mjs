@@ -170,7 +170,12 @@ function completionHistory(history) {
   history.forEach(entry=>index.add(entry));
   return index;
 }
-export function completionRequest(done,history) {
+// 원발령을 찾을 때 세는 줄: 발령·우편·완료와 확정 인계뿐이다. 저장(appendDomainLedger)과 모든 읽기 검증이 이 기준을 함께 쓴다.
+// 계획·경보·알림 줄의 작업 주소까지 세면 저장은 받은 완료를 읽기가 거절해 원장 전체가 막힌다(2026-12-23).
+const COMPLETION_KINDS = ['send','dispatch','done'];
+const countsForCompletion = row => COMPLETION_KINDS.includes(row?.kind) || isMailTransfer(row);
+export function completionRequest(done,rows) {
+  const history=rows.filter(countsForCompletion);
   // 우편 책임과 달리 작업은 확정 인계의 taskIds에 적힌 실행만 옮긴다.
   // 원장 안의 정식 주소로 같은 taskIdentity 별칭 규칙을 적용하며 모호하면 통지하지 않는다.
   const keys=new Set([done,...history].flatMap(row=>[
@@ -280,14 +285,16 @@ export function appendDomainLedger(entry,home) {
       if (taskSend(value)) value.dispatchId = value.mailId;
     }
     if (value.kind === 'done' && value.role && validTask(value)) {
-      // 같은 작업 주소 후보와 확정 인계만 읽는다. 후임 완료는 선임 발령도 함께 확인한다.
+      // 같은 작업 주소 후보와 확정 인계만 읽는다(countsForCompletion과 같은 줄). 후임 완료는 선임 발령도 함께 확인한다.
+      // SQLite의 substr은 널 문자에서 글자를 끊어 뒤의 짧은 ID를 놓친다. 널 문자(JSON 글자 \u0000)가 든 줄은 모두 후보로 넘기고 JS가 가린다.
       const address=value.executionKey || value.taskId,shortId=value.taskId.split('/').at(-1);
       const rows=db.prepare(`SELECT stream,payload FROM events WHERE
         (stream IN ('ledger.jsonl','system/events.jsonl') AND json_extract(payload,'$.kind')='handover' AND json_extract(payload,'$.phase')='transferred')
         OR (stream IN ('ledger.jsonl','tasks/events.jsonl','mail/events.jsonl')
-          AND json_extract(payload,'$.kind') IN ('send','dispatch','done')
+          AND json_extract(payload,'$.kind') IN (${COMPLETION_KINDS.map(kind=>`'${kind}'`).join(',')})
           AND (json_extract(payload,'$.taskId') IN (?,?,?) OR json_extract(payload,'$.executionKey')=?
-            OR substr(json_extract(payload,'$.taskId'),-length(?)-1)='/'||?)) ORDER BY stream,seq`).all(value.taskId,address,shortId,address,shortId,shortId);
+            OR substr(json_extract(payload,'$.taskId'),-length(?)-1)='/'||?
+            OR instr(payload,'\\u0000')>0)) ORDER BY stream,seq`).all(value.taskId,address,shortId,address,shortId,shortId);
       state.legacy=rows.filter(row=>row.stream==='ledger.jsonl').map(row=>JSON.parse(row.payload));
       state.ordered=rows.filter(row=>row.stream!=='ledger.jsonl').map(row=>JSON.parse(row.payload)).sort((a,b)=>a._ledgerOrder-b._ledgerOrder);
     }
