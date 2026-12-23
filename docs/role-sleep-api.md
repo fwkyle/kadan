@@ -159,7 +159,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | 원장 | 503 |
 | 실행 모델 설정·모델 목록, 대화 파일, 작업 폴더 | 200. 그 항목의 `wakeable: null`(확정 거절이 있으면 `false`) |
 | 관계표 | 200. `parent: null`, `children`의 세 수 모두 `null`(`children` 객체는 있다) |
-| 세션 목록 | 200. `children.live`만 `null` |
+| 세션 목록(약 1.5초 안에 안 온 경우 포함) | 200. `children.live`만 `null` |
 | 우편 상태 | 200. `unreadMail`·`waitingQuestions`가 `null` |
 
 - 관계표가 **등록된 적이 없으면** 하위 없음이 확정이라 `children`의 세 수가 모두 `0`이다. 세션 목록을 읽지 못해도 같다
