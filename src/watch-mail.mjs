@@ -1,5 +1,5 @@
 import {watchLedgerFold, watchEntries} from './watch-ledger-handle.mjs';
-import {releasesReservation, STATE_CHANGED} from './watch-cycle-folds.mjs';
+import {isUnsentRetry, releasesReservation, REREAD_FAILED, STATE_CHANGED} from './watch-cycle-folds.mjs';
 import {lastLifecycleOfRole} from './lifecycle-tail.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 import {isUserActor,DISCORD_BY} from './actors.mjs';
@@ -214,7 +214,7 @@ export class MailWatch {
         role:roleOf.get(mailId),mailId,expectedPid,action,t:new Date(now).toISOString(),
         ...(stageOf.get(mailId) !== 'legacy' ? {stage: stageOf.get(mailId)} : {}),...(escalate ? {to: target} : {}),...details});
       // 옛 규칙 우편: 예약 실패/중단/전달 불명확은 재전송하지 않는다. 후임 수신자는 별도 예약이다.
-      // 단, 보내지 않은 state-changed 뒤의 재시도(retrying)는 다시 읽어 보낼 수 있을 때만 예약을 쓰고, 쓴 뒤 한 번 더 읽는다.
+      // 단, 전송 시작 전에 멈춘 결과(state-changed·reread-failed) 뒤의 재시도(retrying)는 다시 읽어 보낼 수 있을 때만 예약을 쓰고, 쓴 뒤 한 번 더 읽는다.
       // 다시 읽기에서 걸리면 아무것도 쓰지 않아 원장 줄이 순회마다 늘지 않고, 보내는 중에 죽으면 결과 없는 예약이 남아 재전송하지 않는다.
       // 새 규칙 우편: 못 넣은 결과(not-sent)와 result 없는 예약은 다음 순회에 다시 시도하고, sent·unknown만 영구 예약이다.
       // 새 규칙 우편은 그 단계의 첫 시도 때만 예약을 쓴다. 중간에 죽어 결과가 없으면 다음 순회에 다시 시도한다(알림은 inbox 확인 안내뿐).
@@ -222,7 +222,7 @@ export class MailWatch {
       const retrying = new Set(ids.filter(id => {
         // 옛 규칙 기록은 stage 칸이 없어 'initial' 칸에 접힌다(reminderHistory).
         const prior = stageOf.get(id) === 'legacy' ? ledgerState.get(reminderKey(id,roleOf.get(id)))?.initial : null;
-        return prior?.result === 'not-sent' && prior.reason === STATE_CHANGED && prior.held !== true;
+        return isUnsentRetry(prior?.result, prior?.reason) && prior.held !== true;
       }));
       for (const id of ids) {
         const stage = stageOf.get(id), role = roleOf.get(id);
@@ -231,7 +231,7 @@ export class MailWatch {
         emit(id,'reserved');
         this.written.set(stageKey(id,role,stage),{result:null});
       }
-      let pending = [], attempted = false, reserving = false;
+      let pending = [], attempted = false, reserving = false, rereadFailed = false;
       let delivery = 'not-sent', reason = STATE_CHANGED, code = STATE_CHANGED, heldHit = false;
       if (parentGone) { pending = ids; reason = code = PARENT_UNAVAILABLE; }
       else try {
@@ -279,6 +279,7 @@ export class MailWatch {
           : error.delivery === 'sent' ? 'sent' : 'unknown';
         if (delivery === 'sent') delivered.add(target);
         reason = error.message; code = failureCode(error);
+        rereadFailed = !attempted && !heldHit;
         // 보낼 대상을 정하기 전의 오류만 묶음 전체에 남긴다. 이미 제외한 우편은 아래에서 state-changed로 남는다.
         if (!pending.length) pending = ids;
       }
@@ -287,12 +288,14 @@ export class MailWatch {
       }
       for (const id of ids) {
         const stage = stageOf.get(id), role = roleOf.get(id), key = stageKey(id,role,stage);
-        // 옛 규칙 우편의 기록 모양은 그대로(오류 문장), 새 규칙 우편만 고정 코드를 쓴다.
+        // 옛 규칙 우편의 기록 모양은 그대로(오류 문장), 새 규칙 우편만 고정 코드를 쓴다. 단, 옛 규칙도 전송 시작 전 읽기 실패는
+        // 전송이 거절된 not-sent(영구 예약)와 원장에서 갈리도록 고정 사유를 쓴다.
+        const why = stage !== 'legacy' ? {reason:code} : rereadFailed ? {reason:REREAD_FAILED,detail:reason} : {reason};
         const outcome = pending.includes(id)
-          ? {delivery,reason:stage === 'legacy' ? reason : code,...(heldHit ? {held:true} : {}),
+          ? {delivery,...why,...(heldHit ? {held:true} : {}),
             ...(delivery === 'unknown' ? {needsCheck:true} : {})} : {delivery:'not-sent',reason:STATE_CHANGED};
         if (stage === 'legacy' && releasesReservation({action:'result',...outcome})) {
-          // 보내지 않은 state-changed도 예약을 풀어 다음 순회에 다시 본다. 원장 마지막 줄이 이미 같은 결과면 쓰지 않는다.
+          // 전송 시작 전에 멈췄으면 예약을 풀어 다음 순회에 다시 본다. 원장 마지막 줄이 이미 그런 결과면 쓰지 않는다.
           this.reserved.delete(reminderKey(id,role));
           if (outcome.held !== true && retrying.has(id)) continue;
         }

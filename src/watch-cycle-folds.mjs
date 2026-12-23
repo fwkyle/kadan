@@ -8,10 +8,16 @@ function mapFold(name, kinds, apply, view = 'projected') {
 // 고른 뒤 전송 직전 다시 읽기에서 대상이 아니게 되어(업무 hold·PID 변경·중단·읽음) 보내지 않은 결과의 고정 사유.
 export const STATE_CHANGED = 'state-changed';
 
-// 옛 규칙 우편의 예약을 푸는 결과인가: 입력 보호 보류(held)와 보내지 않은 state-changed뿐이다.
-// sent·unknown·그 밖의 오류와 결과 없는 reserved는 영구 예약이다. 접힌 상태와 watch-mail의 폴백·메모리가 이 판정 하나를 쓴다.
+// 전송을 시작하기 전의 다시 읽기(원장·카드·업무·세션)가 실패해 보내지 않은 결과의 고정 사유. 오류 문장은 detail 칸에 둔다.
+export const REREAD_FAILED = 'reread-failed';
+// 보내지 않은 것이 확실해 다음 순회에 다시 볼 결과인가. 원장에 이 결과가 마지막이면 재시도가 같은 줄을 되풀이하지 않는다.
+export const isUnsentRetry = (delivery, reason) => delivery === 'not-sent'
+  && [STATE_CHANGED, REREAD_FAILED].includes(reason);
+
+// 옛 규칙 우편의 예약을 푸는 결과인가: 입력 보호 보류(held)와 전송 시작 전에 멈춘 state-changed·reread-failed뿐이다.
+// sent·unknown·전송을 시작한 뒤의 오류와 결과 없는 reserved는 영구 예약이다. 접힌 상태와 watch-mail의 폴백·메모리가 이 판정 하나를 쓴다.
 export const releasesReservation = e => e.action === 'result'
-  && (e.held === true || (e.delivery === 'not-sent' && e.reason === STATE_CHANGED));
+  && (e.held === true || isUnsentRetry(e.delivery, e.reason));
 
 export const cycleFolds = [
   mapFold('retry', ['rate-limit-retry'], (m, e) => {

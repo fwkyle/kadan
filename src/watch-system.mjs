@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { matchesWatchTitle, shortWatchTitle } from "./watch-title.mjs";
 
 function commandText(command, args, spawn) {
   const result = spawn(command, args, { encoding: "utf8" });
@@ -33,7 +34,17 @@ export function watchProcessName(home, defaultHome = path.join(os.homedir(), ".k
 // 같은 이름의 감시기가 이미 있으면 던진다. 이름은 반드시 받는다(기본 이름을 쓰지 않는다) — 없으면 프로세스 이름을 바꾸기 전에 던진다.
 export function assertSingleWatch(spawn, name) {
   if (!name) throw new Error("감시기 프로세스 이름이 없다 — 이름을 정한 뒤 불러야 한다(기본 이름을 쓰지 않는다)");
+  const before = process.title;
   process.title = name;
+  // 명령줄이 짧아 이름이 잘렸으면 짧은 이름으로 바꾼다. 그것으로도 이 홈인지 가릴 수 없으면 중복을 못 막으니 시작하지 않는다.
+  const short = process.title === name ? null : shortWatchTitle(name);
+  if (short) {
+    process.title = short;
+    if (!matchesWatchTitle(process.title, name)) {
+      process.title = before;
+      throw new Error("명령줄이 너무 짧아 감시기 이름을 적을 수 없다 — cli.mjs를 절대경로로 실행하라");
+    }
+  }
   const output = commandText("ps", ["-Ao", "pid=,command="], spawn);
   if (output == null) return;
   const duplicate = output
@@ -43,7 +54,7 @@ export function assertSingleWatch(spawn, name) {
       (match) =>
         match &&
         Number(match[1]) !== process.pid &&
-        match[2] === name
+        matchesWatchTitle(match[2], name)
     );
   if (duplicate) {
     throw new Error(`watch가 이미 실행 중이다 (PID ${duplicate[1]})`);
