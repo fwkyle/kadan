@@ -126,7 +126,7 @@ kadan autopilot repo <소유자/이름> --clear requiredChecks
 2. `test`가 없으면 [`docs/templates/private-repo-ci.yml`](templates/private-repo-ci.yml)로 검사를 만든다. 기본은 Node(`npm ci` + `npm test`)이고, 다른 언어는 틀 주석대로 언어 설정·설치·시험 실행 줄만 바꾸며 작업 이름 `test`는 그대로 둔다(matrix를 붙이면 이름이 바뀌어 어긋난다).
    - 대상 저장소에 `.github/workflows/ci.yml`이 없을 때만 그 경로로 그대로 복사해 PR로 넣는다.
    - 그 파일이 이미 있으면(이름이 다른 기존 CI) 덮어쓰지 않는다. 사용자 결정에 따라 기존 파일에 `test` 작업(이름 `test`, matrix 없음)을 더하거나, 틀을 다른 이름의 새 파일로 넣는다.
-   - `.github/workflows/**`를 바꾸는 PR은 관문의 금지 경로라 자동 머지되지 않으므로 사용자 승인 머지로 넣는다. 머지 뒤 다음 PR에서 1의 확인을 다시 한다.
+   - `.github/workflows/**`를 바꾸는 PR은 관문의 금지 경로라 거절된다. 거절 이유가 그것뿐이고 [확인 다섯](autopilot-levels.md#거절-이유가-금지-경로뿐일-때)이 맞으면 kyle 상시 위임에 따라 슈퍼감독이 직접 머지한다. 엄격 저장소에서 검사를 등록하기 전이라 `필수 검사 없음`이 함께 나오는 등 감독이 풀 수 없는 다른 거절이 섞이면 결정 요청으로 올린다. 머지 뒤 다음 PR에서 1의 확인을 다시 한다.
 3. 등록한다: `kadan autopilot repo <소유자/이름> --required-checks test` (역할 세션은 `--quote "<kyle 원문>"`을 붙인다).
 
 관문의 판정:
