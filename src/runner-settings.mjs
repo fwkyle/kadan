@@ -211,7 +211,7 @@ export function assertSeniorCallable(settings, list) {
     try { assertSeniorRunner(item.runner); } catch (error) { throw new Error(`시니어 ${i + 1}번(${item.runner}/${item.model}): ${error.message}${hint}`); }
     try { assertSeniorModel(item); } catch (error) { throw Object.assign(new Error(`시니어 ${i + 1}번: ${error.message}${hint}`), {reason: error.reason}); }
     const blocked = findBlocked(settings, 'senior', item.model);
-    if (blocked) throw new Error(`시니어 ${i + 1}번(${item.runner}/${item.model}): 정책으로 막은 모델 — ${blocked.reason}${hint} (차단은 block 설정이라 풀려면 kyle 승인으로 설정을 고친다)`);
+    if (blocked) throw new Error(`시니어 ${i + 1}번(${item.runner}/${item.model}): 정책으로 막은 모델 — ${blocked.reason}${hint} (차단을 풀려면 kyle 승인으로 kadan runners unblock ${item.model} --roles senior --revision N --reason …)`);
   });
 }
 
@@ -651,6 +651,33 @@ export function blockModel(home, {model, roles, ...meta}) {
     next.blocked = [...(next.blocked ?? []).filter(b => b.model !== model), entry];
     return {before, after: entry};
   });
+}
+
+// 정책 차단을 푼다. roles를 안 주면(null) 통째로, 주면 그 역할만 푼다. 남는 차단은 막은 이유를 그대로 두고, 푼 이유는 원장 사건에 남는다.
+// 전체 차단에서 일부만 풀면 나머지 역할을 모두 적은 항목이 된다. 빈 --roles는 전체 해제로 읽지 않고 거절한다.
+export function unblockModel(home, {model, roles, ...meta}) {
+  if (typeof model !== 'string' || !VALUE.test(model)) throw new Error('모델 이름 필요');
+  const list = String(roles ?? '').split(',').map(v => v.trim()).filter(Boolean);
+  if ((roles != null && !list.length) || list.some(r => !SETTINGS_ROLES.includes(r)))
+    throw new Error(`역할은 ${SETTINGS_ROLES.join('|')}`);
+  let summary;
+  const saved = change(home, {...meta, action: 'unblock'}, next => {
+    const prior = (next.blocked ?? []).filter(b => b.model === model), before = prior[0];
+    const everyRole = prior.some(b => !b.roles);
+    const held = everyRole ? SETTINGS_ROLES : [...new Set(prior.flatMap(b => b.roles))];
+    const freed = roles == null ? held : held.filter(r => list.includes(r));
+    if (!before || (roles != null && !freed.length)) throw new Error('바뀐 것이 없다');
+    const left = held.filter(r => !freed.includes(r));
+    const after = left.length ? {model, roles: left, reason: before.reason} : null;
+    next.blocked = [...next.blocked.filter(b => b.model !== model), ...(after ? [after] : [])];
+    // worker 차단은 worker-hard도 막는다(findBlocked). 풀렸다고 잘못 읽지 않게 적는다.
+    const stillHeld = freed.includes(HARD_ROLE) && left.includes('worker')
+      ? ` (${HARD_ROLE}는 worker 차단에 함께 막혀 있다)` : '';
+    summary = `${model} 차단 해제: 풀린 역할 ${everyRole && !left.length ? '모든 역할' : freed.join(', ') || '없음'}`
+      + ` · 남은 차단 ${left.join(', ') || '없음'}${stillHeld}`;
+    return {before, after};
+  });
+  return {...saved, summary};
 }
 
 // 활성 프리셋 전환. 있는 프리셋만 고를 수 있고, 전환도 같은 공통 경로로 기록한다.
