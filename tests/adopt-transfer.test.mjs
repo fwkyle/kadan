@@ -182,3 +182,100 @@ test('원본 탭 닫기·remove 실패는 code 옆에 정리된 원인 문구(me
   assert.equal(ok.source, 'removed');
   assert.ok(!('message' in ok));
 });
+
+// 자유 세션(solo) 승격(PR 4): 인수 요청에 원본 다섯 값을 새 칸으로 적고, 인수를 기록한 뒤에만 원본 정리를 한 번 부른다.
+const SOLO_SOURCE = {role: 'memo-free', session: 'kadan-memo-free', startDigest: 'd'.repeat(64), panePid: '100',
+  roleProfile: 'solo', conversation: {harness: 'claude', id: 'old'}};
+function soloFixture(stopSolo) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-adopt-solo-'));
+  const floor = {alive: () => true, pid: () => '20'};
+  const permissions = {args: ['--permission-mode', 'bypassPermissions'], sessionId: 'old', lastUser: 'original'};
+  const inspect = pid => identity(pid);
+  const transfer = prepareTransfer({home, role: 'new', session: 'kadan-new',
+    conversation: {harness: 'claude', id: 'old', cwd: '/project', file: '/old.jsonl'},
+    permissions, source: null, soloSource: SOLO_SOURCE, floor, inspect});
+  const calls = [];
+  const deps = {home, id: transfer.id, flags: {summary: '승인된 로컬 수정을 이어받아 검사한다.'}, floor,
+    env: {KADAN_ROLE: 'new', CLAUDE_CODE_SESSION_ID: 'new-conversation'}, inspect,
+    lineage: () => [identity('21', '20'), identity('20')],
+    locate: () => '/new.jsonl',
+    readPermissions: file => file === '/old.jsonl' ? permissions : {...permissions, sessionId: 'new-conversation'},
+    verify: () => calls.push('verify'), record: event => calls.push(event.phase),
+    close: () => { calls.push('close'); return {closed: true}; },
+    remove: () => { calls.push('remove'); return {removed: true}; },
+    stopSolo: options => { calls.push('stop-solo'); return stopSolo(options); }};
+  return {home, transfer, deps, calls};
+}
+const STOPPED = {source: 'solo-stopped', soloRole: 'memo-free', message: '감독 new이 이어받았고 원래 창은 닫았습니다'};
+
+test('solo 승격: 요청 기록에 원본 다섯 값을 새 칸으로 적고(로티 탭 칸은 null), 인수 안내가 조건부 종료를 말한다', () => {
+  const {home, transfer} = soloFixture(() => STOPPED);
+  const request = JSON.parse(fs.readFileSync(path.join(home, 'adoptions', transfer.id, 'request.json'), 'utf8'));
+  assert.deepEqual(request.soloSource, SOLO_SOURCE);
+  assert.equal(request.source, null);
+  assert.match(transfer.instruction, /원래 자유 세션 창 'memo-free'은 쉬고 있음이 확인된 경우에만 꺼집니다/u);
+  assert.doesNotMatch(transfer.instruction, /원본 Rottie 탭이 닫힐 수 있습니다/u);
+  // 평소의 take 요청에는 새 칸이 없다.
+  const plain = fixture();
+  assert.equal('soloSource' in JSON.parse(fs.readFileSync(path.join(plain.home, 'adoptions', plain.transfer.id, 'request.json'), 'utf8')), false);
+  assert.match(plain.transfer.instruction, /원본 Rottie 탭이 닫힐 수 있습니다/u);
+});
+
+test('solo 승격: 인수를 기록한 뒤에만 원본 정리를 한 번 부르고, 결과 셋을 그대로 남긴다', () => {
+  const {home, transfer, deps, calls} = soloFixture(({request, floor}) => {
+    assert.equal(fs.existsSync(path.join(home, 'adoptions', request.id, 'accepted.json')), true, '인수 기록이 먼저다');
+    assert.deepEqual(request.soloSource, SOLO_SOURCE);
+    assert.equal(typeof floor.alive, 'function');
+    return STOPPED;
+  });
+  const result = acceptTransfer(deps);
+  assert.deepEqual(result, {id: transfer.id, status: 'accepted', ...STOPPED});
+  assert.deepEqual(calls, ['accepted', 'stop-solo', 'finished'], '로티 탭 직접 닫기(verify·close·remove)는 쓰지 않는다');
+  assert.deepEqual(acceptTransfer(deps), result, '다시 불러도 저장된 결과만 돌려준다');
+  assert.equal(calls.filter(value => value === 'stop-solo').length, 1, '원본 정리는 한 번뿐이다');
+  assert.equal(transferStatus(home, transfer.id).source, 'solo-stopped');
+  for (const partial of [
+    {source: 'solo-retained', soloRole: 'memo-free', reason: 'working: 응답 생성 중', message: '남김'},
+    {source: 'solo-window-incomplete', soloRole: 'memo-free', rottieTerminalId: 'tab-9', message: '정리 미완료'},
+  ]) {
+    const other = soloFixture(() => partial);
+    assert.deepEqual(acceptTransfer(other.deps), {id: other.transfer.id, status: 'accepted', ...partial});
+  }
+});
+
+test('solo 승격: 인수 검사가 하나라도 실패하면 원본 정리를 부르지 않고, 인수 뒤 재확인·정리 오류는 원본을 남긴 결과가 된다', () => {
+  for (const modify of [
+    d => { d.env.KADAN_ROLE = 'other'; },
+    d => { d.lineage = () => [identity('50')]; },
+    d => { d.floor.pid = () => '22'; },
+    d => { d.env.CLAUDE_CODE_SESSION_ID = 'old'; },
+    d => { d.readPermissions = () => ({args: ['--permission-mode', 'manual']}); },
+    d => { const read = d.readPermissions; d.readPermissions = f => ({...read(f), lastUser: 'new-instruction'}); },
+    d => { d.flags.summary = '이어받은 목표·승인 범위와 다음 행동'; },
+  ]) {
+    const {deps, calls} = soloFixture(() => STOPPED); modify(deps);
+    assert.throws(() => acceptTransfer(deps));
+    assert.equal(calls.includes('stop-solo'), false);
+  }
+  // 인수를 기록한 뒤 새 감독 프로세스가 바뀌었다: 원본을 끄지 않고 남긴다(인수는 되돌리지 않는다).
+  const changed = soloFixture(() => STOPPED);
+  let pidReads = 0;
+  changed.deps.floor.pid = () => (++pidReads > 1 ? '22' : '20');
+  const kept = acceptTransfer(changed.deps);
+  assert.deepEqual([kept.status, kept.source, kept.soloRole], ['accepted', 'solo-retained', 'memo-free']);
+  assert.match(kept.message, /^감독 new이 이어받았습니다\. 원래 창 memo-free은 그대로 두었습니다\(.+\)\. 확인한 뒤 직접 끄세요$/u);
+  assert.equal(changed.calls.includes('stop-solo'), false);
+  // 원본 정리 함수가 연결되지 않은 호출(기본값)은 끄지 않고 남긴다.
+  const unwired = soloFixture(() => STOPPED);
+  delete unwired.deps.stopSolo;
+  assert.deepEqual([acceptTransfer(unwired.deps).source, acceptTransfer(unwired.deps).reason], ['solo-retained', '원본을 끄는 확인 절차가 연결되지 않음']);
+  // 원본 정리가 던져도 인수 결과는 남는다. 다시 불러도 정리를 다시 하지 않는다.
+  const broken = soloFixture(() => { throw new Error('정리 오류'); });
+  assert.deepEqual([acceptTransfer(broken.deps).source, acceptTransfer(broken.deps).reason], ['solo-retained', '정리 오류']);
+  assert.equal(broken.calls.filter(value => value === 'stop-solo').length, 1);
+  // 인수 기록 뒤 프로세스가 끊겨 결과를 못 남긴 경우: 다음 호출은 인수 기록을 덮어쓰지 못해 멈추고, 원본 정리를 다시 하지 않는다.
+  const cut = soloFixture(() => STOPPED);
+  fs.writeFileSync(path.join(cut.home, 'adoptions', cut.transfer.id, 'accepted.json'), '{}');
+  assert.throws(() => acceptTransfer(cut.deps), /이미 인수 기록이 있습니다/u);
+  assert.equal(cut.calls.includes('stop-solo'), false);
+});

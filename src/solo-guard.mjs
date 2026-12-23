@@ -102,13 +102,8 @@ export const soloHierarchyRefusal = name => `자유 세션(solo) ${name}은(는)
 export const soloParentMessage = '--profile solo는 --parent를 받지 않는다 — 자유 세션은 관계표에 올리지 않는다';
 export const soloCmdMessage = '--profile solo는 --cmd <명령>이 필요하다 — 자유 세션은 실행 모델 설정에서 명령을 고르지 않는다';
 
-// solo 창 안에서 부른 kadan take(adopt·promote). take accept·status는 이 검사를 거치지 않는다.
-export function soloTakeInsideRefusal(entries, caller) {
-  if (!caller || !isSoloRole(entries, caller)) return null;
-  return `자유 세션(solo) ${caller} 안에서는 kadan take(adopt·promote)를 쓸 수 없다 — 자유 세션을 감독으로 올리는 승격은 아직 지원하지 않는다`;
-}
-
 // 밖에서 대화 번호로 가리킨 take: 그 solo가 연 대화와의 대조(설계 7절 4행 판정표).
+// 거절 문구는 승격 길(kadan take --from <solo역할>, solo-promote.mjs)을 안내한다. solo 창 안의 kadan take는 그 승격 길로 간다.
 // trace: role-conversation.mjs paneConversationTrace의 결과. 거절이면 이유 문장, 통과면 null.
 //   확정 + 같은 번호 → 거절 / 확정 + 다른 번호 → 통과
 //   미확정 + 본 흔적에 요청 번호 없음(흔적 없음 포함) → 통과 / 미확정 + 본 흔적에 요청 번호 있음 → 거절(확정될 때까지 보류)
@@ -116,11 +111,11 @@ export function soloTakeInsideRefusal(entries, caller) {
 export function soloTakeConflict({role, harness, requested, trace}) {
   if (trace?.state === 'confirmed') {
     return trace.id === requested
-      ? `그 대화(${harness} ${requested})는 살아 있는 자유 세션(solo) ${role}의 대화다 — 원본 확인 없이 감독으로 복제하지 않는다. 자유 세션의 승격은 아직 지원하지 않는다`
+      ? `그 대화(${harness} ${requested})는 살아 있는 자유 세션(solo) ${role}의 대화다 — 원본 확인 없이 감독으로 복제하지 않는다. 그 자유 세션을 승격하려면 kadan take --from ${role}을 쓰세요`
       : null;
   }
   if (trace?.state === 'undetermined' && (trace.seen ?? []).includes(requested)) {
-    return `그 대화(${harness} ${requested})의 흔적을 살아 있는 자유 세션(solo) ${role}가 열고 있지만 대화를 하나로 확정하지 못했다 — 그 자유 세션의 대화일 수 있어 들이지 않는다(확정될 때까지 보류)`;
+    return `그 대화(${harness} ${requested})의 흔적을 살아 있는 자유 세션(solo) ${role}가 열고 있지만 대화를 하나로 확정하지 못했다 — 그 자유 세션의 대화일 수 있어 들이지 않는다(확정될 때까지 보류). 그 자유 세션을 승격하려면 kadan take --from ${role}을 쓰세요(대화가 하나로 확정된 뒤에만 된다)`;
   }
   return null;
 }
