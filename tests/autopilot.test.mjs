@@ -439,7 +439,7 @@ test('F1: 실제 저장 계층(JSONL·SQLite)에서 미만료 주기의 추가 �
     const files = [], queries = [];
     const readFile = fs.readFileSync, prepare = DatabaseSync.prototype.prepare;
     fs.readFileSync = function (file, ...rest) { if (String(file).startsWith(home) && String(file).endsWith('events.jsonl')) files.push(String(file)); return readFile.call(this, file, ...rest); };
-    DatabaseSync.prototype.prepare = function (sql, ...rest) { if (/FROM events WHERE stream=\?/s.test(sql)) queries.push(sql); return prepare.call(this, sql, ...rest); };
+    DatabaseSync.prototype.prepare = function (sql, ...rest) { if (/\bFROM events\b/.test(sql)) queries.push(sql); return prepare.call(this, sql, ...rest); };
     try { for (const ms of [HOUR, 2 * HOUR, 3 * HOUR]) assert.equal(watchAutopilotExpiry({entries, now: T0 + ms, home}), null); }
     finally { fs.readFileSync = readFile; DatabaseSync.prototype.prepare = prepare; }
     assert.equal(files.length + queries.length, 0, `${backend}: 추가 읽기 ${files.length + queries.length}회`);
