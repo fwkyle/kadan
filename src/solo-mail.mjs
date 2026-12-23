@@ -30,7 +30,9 @@ export const SOLO_MAIL_MAX = 20;
 export const SOLO_MAIL_TARGET_CHANGED = 'KADAN_SOLO_MAIL_TARGET_CHANGED';
 export const SOLO_MAIL_USAGE = '사용: kadan solo mail [--all] [--dry-run] <본문...> | kadan solo mail [--all] < 파일 | '
   + 'kadan solo mail -- "--로 시작하는 본문" — 살아 있는 자유 세션(solo) 전부에게 같은 본문을 한 번에 보낸다. '
-  + '기본은 지금 폴더 저장소(worktree 포함)의 자유 세션, --all이면 이 기계 전체다. 보내는 자신과 꺼진·잠든·소속을 모르는 세션은 뺀다. '
+  + '기본은 지금 폴더 저장소(worktree 포함)의 자유 세션, --all이면 이 기계 전체다. 보내는 자신과 꺼진·잠든 세션은 뺀다. '
+  + '기본 범위에서는 시작 폴더를 확인할 수 없는 세션을 소속 모름으로 빼고, --all은 저장소를 가리지 않으므로 그런 세션도 받는다'
+  + '(시작 기록이나 PID로 세션을 확인할 수 없으면 --all에서도 뺀다). '
   + '--dry-run은 받는 목록만 보여 주고 보내지 않는다. 받는 목록을 먼저 보여 준 뒤 수신자마다 결과를 한 줄씩 낸다'
   + '(전달 / 보관 / 대상 바뀜 / 미전송 / 전달 불명 / 전달됨 · 기록 실패). 실패한 수신자는 건너뛰고 계속하며 자동으로 다시 보내지 않는다. '
   + `받는 사람이 없거나 ${SOLO_MAIL_MAX}명을 넘으면 보내지 않는다(종료 코드 1). 일부만 골라 보내려면 kadan mail <이름>을 쓴다. `
@@ -184,7 +186,9 @@ function storeOne(pin, {home, floor, message, batchId, snapshot, by, mailboxOf})
   try {
     // 잠금 밖: 보관 직전에 바닥의 살아 있음·PID를 한 번 더 본다(쓰기 잠금 안에서는 tmux를 부르지 않는다).
     if (!floor.alive(pin.session) || String(floor.pid(pin.session)) !== String(pin.panePid)) return {outcome: 'changed'};
-    mailboxOf(home, pin.role).send({by, message, category: 'report', batchId, sessionState: 'present'}, {snapshot,
+    // targetStartDigest: 같은 이름으로 새 대화가 뜨면 이 보관 우편은 이전 세대 우편이 된다(mail-rule.mjs isPinnedBatchMail).
+    mailboxOf(home, pin.role).send({by, message, category: 'report', batchId, targetStartDigest: pin.startDigest,
+      sessionState: 'present'}, {snapshot,
       // 잠금 안: 보관 줄을 쓰기 바로 앞에서 원장 기준으로 세대를 다시 맞춘다. 잠금을 쥐고 있어 확인과 쓰기 사이에 시작·종료 줄이 낄 수 없다.
       beforeStore: () => {
         snapshot.refresh();

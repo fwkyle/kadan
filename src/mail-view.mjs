@@ -5,7 +5,7 @@ import {beginWatchReplay} from './watch-replay-metrics.mjs';
 import {isUserActor, userActorNames} from './actors.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
 import {createMailGenerations} from './mail-generation.mjs';
-import {firstReminderSent, isSimplifiedMail} from './mail-rule.mjs';
+import {firstReminderSent, isExemptMailKind} from './mail-rule.mjs';
 import {createTaskCompletionChecker} from './ledger-domains.mjs';
 import {withLedgerView} from './ledger-view.mjs';
 import {validMailResolve} from './mailbox-state.mjs';
@@ -66,7 +66,7 @@ function addLetter(store, entry, position, actorEnv) {
     entry.mailId ? Number(entry.deliveredRead === true) : null,
     Number(entry.expectReply === true),
     Number(entry.notificationOnly === true || entry.systemGenerated === 'task-completion'),
-    Number(entry.transport === 'mailbox' && isSimplifiedMail(entry)), exemptRecipient(recipient, actorEnv),
+    Number(isExemptMailKind(entry)), exemptRecipient(recipient, actorEnv),
     Number(entry.keyDelivery != null), Number.isFinite(time) ? time : null, reminderPart(entry.mailId),
     entry.expectReply === true ? 'waiting' : 'not-requested', null, Number(entry.by === 'watch'),
     key(entry.mailId || entry.digest),

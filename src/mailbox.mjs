@@ -62,6 +62,7 @@ export class Mailbox {
  // snapshot: 전송 길이 이미 읽은 값(send-snapshot.mjs). 있으면 그 뒤에 붙은 줄만 확인하고 이어 쓴다.
  // beforeStore: 묶음 전송(kadan solo mail)만 준다. 쓰기 잠금 안, 보관 줄을 쓰기 바로 앞에서 부른다. 던지면 아무것도 쓰지 않는다.
  // options.batchId(선택)가 있으면 보관 줄에 그대로 적고, 그 줄의 행 번호를 스냅샷에 적는다. 둘 다 없으면 예전과 같다.
+ // options.targetStartDigest(선택, batchId와 함께): 고정한 받는 세대의 시작 기록 지문. 같은 이름의 새 대화가 이 우편을 물려받지 않게 한다.
  send(options,{snapshot=null,beforeStore=null}={}){
   const {by,message,category='report',replyTo,workKey,executionKey,expectReply=false,replyFinal=false,sourceKey,
    sessionState}=options;
@@ -123,7 +124,9 @@ export class Mailbox {
   assertWritable(this.home);
   return storageTransaction(this.home,()=>this.#store({by,message,category},{}));
  }
- #store({by,message:body,category='report',sourceKey,workKey,sessionState,batchId},context){
+ #store({by,message:body,category='report',sourceKey,workKey,sessionState,batchId,targetStartDigest},context){
+  // 묶음 보관 줄에만 적는 칸: 묶음 번호와 그때 고정한 받는 세대의 시작 기록 지문(mail-rule.mjs isPinnedBatchMail).
+  const batch=batchId!=null?{batchId,...(targetStartDigest!=null?{targetStartDigest}:{})}:{};
   assertWritable(this.home);
   const message=mailHeaderLine({by,role:this.role,workKey:context.workKey??workKey})+body;
   const digest=createHash('sha256').update(message).digest('hex'),mailId=randomUUID(),dir=path.join(this.home,'mail');
@@ -132,7 +135,7 @@ export class Mailbox {
   if(fs.existsSync(file)){if(fs.readFileSync(file,'utf8')!==message)throw new Error('우편 본문 지문 충돌');}
   else fs.writeFileSync(file,message,{mode:0o600,flag:'wx'});
   const {currentRecipient,...connection}=context;
-  ledger.appendLedger({kind:'send',transport:'mailbox',role:this.role,by,mailId,mailKind:category,header:true,digest,bytes:Buffer.byteLength(body),...mailRuleField(),...(sourceKey!==undefined?{sourceKey}:{}),...(batchId!=null?{batchId}:{}),...connection},this.home);
+  ledger.appendLedger({kind:'send',transport:'mailbox',role:this.role,by,mailId,mailKind:category,header:true,digest,bytes:Buffer.byteLength(body),...mailRuleField(),...(sourceKey!==undefined?{sourceKey}:{}),...batch,...connection},this.home);
   const recipient=currentRecipient||this.role;
   const note=storedNote(recipient,{linked:Boolean(connection.workKey||connection.executionKey),sessionState});
   return {mailId,recipient,currentRecipient:recipient,status:'stored',wake:'not-connected',note};
