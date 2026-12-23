@@ -275,7 +275,7 @@ function autoContinueResumeSender(selectedFloor, readEntries, sendFresh) {
 // 감시 수집 손잡이면 전송하는 동안만 그 판정이 읽는 종류만 모은 임시 배열을 넘긴다(원장 전체 배열을 만들지 않고, 전송이 끝나면 놓인다).
 //  - 알림(경보·놀고 있음·우편 재알림·자동 재개 — 지침을 붙이지 않는다): 세션 소유·PID 대조(session-ownership.mjs)와
 //    시작 폴더·계열 겹침(cli-guarded-send.mjs·cli-family.mjs)이 읽는 수명 3종.
-//  - 지침을 붙이는 전송(429 재개): 위에 더해 역할 지침(role-instructions.mjs)이 읽는 종류 — 지침 세대·전문 판정의
+//  - 지침을 붙이는 전송(작업자·검수자 429 재개. 자유 세션 재개는 위 알림 쪽): 위에 더해 역할 지침(role-instructions.mjs)이 읽는 종류 — 지침 세대·전문 판정의
 //    send·send-failed, 담당·완료 판정의 send·done·handover(handover-state.mjs),
 //    관계표 경로의 hierarchy-loaded(hierarchy-register.mjs).
 // 감시 전송은 발령(taskId)·답장 연결(mailContext)을 싣지 않는다. 실으면 카드 판정이 다른 종류를 읽으므로 보내지 않고 던진다.
@@ -302,13 +302,26 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
       sendWatchMailReminder(role, message, expectedPid, options),
     mailHold: role => watchMailHold(role, options),
     alertHold: role => watchAlertHold(role, {...options, readTrust}),
-    resume429: (role, message, expectedPid) => {
-      const session = sessionName(role);
-      if (String(recordedPid(readStart(session))) !== String(expectedPid)) {
+    // solo(자유 세션): 역할 지침이 없으므로 알림과 같은 좁은 읽기로 보낸다. 읽음 확인 안내도 붙이지 않는다 —
+    // 미확인 우편이 되면 재알림이 그 창에 또 들어가고, 그 재알림이 '새 입력'으로 읽혀 다음 재개 예약을 취소한다.
+    resume429: (role, message, expectedPid, {solo = false} = {}) => {
+      const session = sessionName(role), start = readStart(session);
+      if (String(recordedPid(start)) !== String(expectedPid)) {
         throw new Error('429 재개 세대 변경');
       }
       assertNoChoiceDialog(selectedFloor, session);
-      sendFresh({floor:selectedFloor, session, role, message, source:'watch', recordedPid:expectedPid});
+      // solo: 붙여넣은 뒤 Enter까지 1초 사이에 선택 창이 뜨거나 세대가 바뀌면 Enter를 누르지 않는다. 바닥이 본문은 붙은 실패(unknown)로
+      // 닫으므로 다시 보내지 않는다. beforeEnter를 모르는 바닥(herdr)은 이 값을 무시한다(자기 전송 검사만 한다).
+      const target = !solo ? selectedFloor : {...selectedFloor, send: (to, body, sendOptions) => selectedFloor.send(to, body,
+        {...sendOptions, beforeEnter: () => {
+          const latest = readStart(session);
+          if (String(recordedPid(latest)) !== String(expectedPid) || latest?.t !== start?.t) {
+            throw Object.assign(new Error('Enter 직전 세대 변경'), {code:'generation-changed-before-enter'});
+          }
+          assertNoChoiceDialog(selectedFloor, session);
+        }})};
+      sendFresh({floor:target, session, role, message, source:'watch', recordedPid:expectedPid,
+        ...(solo ? {notificationOnly:true, omitInstructions:true, notificationGuard:{humanIdleMs:humanIdleMsFor(start)}} : {})});
     },
     sendQueueEnter: typeof selectedFloor.sendEnter === 'function' ? (role, expectedPid) => {
       const session = sessionName(role);

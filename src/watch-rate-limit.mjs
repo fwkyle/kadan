@@ -1,8 +1,9 @@
 import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
+import {isNotificationHold} from './notification-guard.mjs';
 
 export const RETRY_DELAYS = [60_000, 120_000, 180_000];
-const hardLimit = /insufficient_quota|billing_hard_limit|daily.{0,30}(quota|limit)|individual quota reached|requests per day|\bRPD\b|credit.{0,20}(exhausted|insufficient)|잔액 부족|일일.{0,10}한도/iu;
+const hardLimit = /insufficient_quota|billing_hard_limit|(?:daily|weekly).{0,30}(quota|limit)|individual quota reached|requests per day|\bRPD\b|credit.{0,20}(exhausted|insufficient)|잔액 부족|(?:일일|주간).{0,10}한도/iu;
 
 // 실제 사용 한도 줄(일일·주간·세션·사용·agy 개인 한도·Claude 2.1.334 한도 바닥글).
 // 낱말표의 usage-limit이 이 식을 그대로 쓴다(watch-stop-phrases.mjs) — 줄 맨 앞(표시 기호 하나 허용)만 본다.
@@ -26,9 +27,10 @@ export function terminal429(screen, now) {
   if (!/^\s*›\s*(?:Ask Codex to do anything)?\s*$/mu.test(tail)) return null;
   if (lines.slice(index).some(line => /^\s*›\s*\S/u.test(line) && !/^\s*›\s*Ask Codex to do anything\s*$/u.test(line))) return null;
   const error = tail.split(/^\s*›/mu)[0].trim();
-  const retry = error.match(/Retry-After\s*:\s*([^\n]+)/iu)?.[1]?.trim();
+  // 헤더 줄이 있는데 값이 비어 있으면(다음 줄은 값이 아니다) 해석 불가로 막는다. 헤더가 없을 때만 기본 간격을 쓴다.
+  const retry = error.match(/Retry-After[^\S\n]*:([^\n]*)/iu)?.[1].trim();
   let afterMs = 0;
-  if (retry) {
+  if (retry !== undefined) {
     afterMs = /^\d+(?:\.\d+)?$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - now;
     if (!Number.isFinite(afterMs)) return {blocked: true};
   }
@@ -38,10 +40,12 @@ export function terminal429(screen, now) {
 }
 
 // 원장이 10배여도 현재 재개 키·역할별 마지막 성공과 입력 시각으로 판정한다.
+// 자유 세션(solo, 2026-12-23 kyle 승인)은 soloObservations로 따로 받는다. 카드가 없어 기록에 taskId 대신 solo:true를 남기고,
+// 키가 세대에 고정이라 어떤 사건으로도 횟수가 초기화되지 않으며(세대당 최대 3회), 상위 경보를 만들지 않는다.
 export class RateLimitRetry {
   constructor({record, resume, onSchedule}) { this.record = record; this.resume = resume; this.onSchedule = onSchedule; }
 
-  tick({observations, tasks, entries, now, fresh}) {
+  tick({observations, soloObservations = new Map(), tasks, entries, now, fresh}) {
     const suppressed = new Set();
     this.alerts = [];
     if (!this.resume) return suppressed;
@@ -52,49 +56,72 @@ export class RateLimitRetry {
     if (!retries) entries = watchEntries(entries, ['rate-limit-retry', 'done', 'send']);
     const latest = retries ? Array.from(retries.values(), row => row.last)
       : new Map(entries.filter(e=>e.kind==='rate-limit-retry').map(e=>[e.key,e]));
+    // 예약은 만든 그 세대의 것이다. 이름이 같아도 PID가 어긋났거나 새로 띄운 세션이면 그 주기에 바로 취소한다.
+    const sameGeneration = (seen, last) => Boolean(seen?.alive && seen.pid) && String(seen.pid) === String(seen.expectedPid)
+      && String(last.key).startsWith(`${last.session}:${seen.startedAt}:${seen.pid}:`);
     for(const last of latest.values()) {
-      if(last.action==='scheduled' && (!observations.has(last.session) || !tasks.some(t=>t.role===last.role&&t.taskId===last.taskId)))
+      const owned = sameGeneration((last.solo ? soloObservations : observations).get(last.session), last)
+        && (last.solo || tasks.some(t=>t.role===last.role&&t.taskId===last.taskId));
+      if(last.action==='scheduled' && !owned)
         this.record({...last, action:'cancelled', at:now, reason:'no-active-owner'});
     }
-    for (const [session, seen] of observations) {
-      const assigned = tasks.filter(task => task.role === seen.role);
+    const targets = [...Array.from(observations, ([session, seen]) => [session, seen, false]),
+      ...Array.from(soloObservations, ([session, seen]) => [session, seen, true])];
+    for (const [session, seen, solo] of targets) {
+      const assigned = solo ? [] : tasks.filter(task => task.role === seen.role);
+      const eligible = solo || assigned.length === 1;
       if (!seen.alive || !seen.pid || String(seen.pid) !== String(seen.expectedPid)) continue;
-      const success = successes ? successes.get(seen.role)
+      const success = solo ? null : successes ? successes.get(seen.role)
         : entries.findLast(e=>e.kind==='done'&&e.role===seen.role&&e.result==='ok');
-      const key = `${session}:${seen.startedAt}:${seen.pid}:${success?.t ?? 'no-success'}`;
+      const key = `${session}:${seen.startedAt}:${seen.pid}:${solo ? 'solo' : success?.t ?? 'no-success'}`;
       const history = retries ? [] : entries.filter(e => e.kind === 'rate-limit-retry' && e.key === key);
       const last = retries ? retries.get(key)?.last : history.at(-1);
       const used = retries ? retries.get(key)?.used ?? 0 : history.filter(e => e.action === 'attempt').length;
       const error = terminal429(seen.screen, now);
       const emit = (action, more = {}) => this.record({kind:'rate-limit-retry', by:'watch', key, role:seen.role,
-        session, pid:seen.pid, at:now, action, ...more});
+        session, pid:seen.pid, at:now, action, ...(solo ? {solo:true} : {}), ...more});
       const pending = last?.action === 'scheduled';
-      const notify = reason => this.alerts.push({id:`rate-limit:${key}`,kind:'한도',level:'AMBER',
+      const notify = reason => solo || this.alerts.push({id:`rate-limit:${key}`,kind:'한도',level:'AMBER',
         role:seen.role,session,line:reason});
-      if(assigned.length===1 && error?.blocked)notify('명시 한도/재시도 시각 확인 필요 — 자동 재개 제외');
-      if (assigned.length !== 1 || !error || error.blocked) {
-        if (pending) emit('cancelled', {reason:'inactive-or-screen-changed'});
+      if(eligible && error?.blocked)notify('명시 한도/재시도 시각 확인 필요 — 자동 재개 제외');
+      const inputAfter = since => (handle?.view === 'projected' ? handle.facts.inputs.get(seen.role) > since
+        : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > since));
+      const newInput = pending && inputAfter(last.at);
+      // 원래 오류 지문을 남긴다: 새 지시 뒤에도 같은 오류 화면이 남아 있으면 아래 '같은 오류' 검사가 다시 예약하지 않는다.
+      const cancelForInput = () => emit('cancelled', {reason:'input-changed', fingerprint:last.fingerprint});
+      // 새 지시가 아닌 취소(화면 변경·send-held)는 지문 칸을 비워 다시 예약할 수 있게 한다.
+      // 대신 이 두 값을 남겨, 그 예약 뒤에 새 지시가 들어왔으면 아래 예약 직전 검사가 같은 오류를 막는다.
+      const prior = () => ({priorFingerprint:last.fingerprint, scheduledAt:last.at});
+      if (!eligible || !error || error.blocked) {
+        // 새 지시와 화면 변경(입력창 글자·작업 중 표시)이 겹치면 새 지시로 본다.
+        if (newInput) cancelForInput();
+        else if (pending) emit('cancelled', {reason:'inactive-or-screen-changed', ...prior()});
         continue;
       }
-      const taskId = assigned[0].taskId;
+      const taskId = assigned[0]?.taskId, owner = solo ? {} : {taskId};
       if (pending) {
-        const newInput = handle?.view === 'projected' ? handle.facts.inputs.get(seen.role) > last.at
-          : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > last.at);
         if (last.taskId !== taskId || error.fingerprint !== last.fingerprint || newInput) {
-          emit('cancelled', {reason:'input-changed'}); continue;
+          cancelForInput(); continue;
         }
         suppressed.add(session);
         if (now < last.dueAt) continue;
         // Final fresh scope/screen check immediately before the guarded send.
-        if (!fresh(session, seen, taskId, error.fingerprint)) {
-          emit('cancelled', {reason:'pre-send-changed'}); continue;
+        const ready = fresh(session, seen, taskId, error.fingerprint);
+        // solo만: 사람이 그 창을 쓰는 중이면 기록·횟수 소모 없이 예약을 남기고 다음 주기에 처음부터 다시 확인한다.
+        if (ready === 'held') continue;
+        if (!ready) {
+          emit('cancelled', {reason:'pre-send-changed', fingerprint:last.fingerprint}); continue;
         }
-        emit('attempt', {taskId, attempt:used + 1, fingerprint:error.fingerprint});
+        emit('attempt', {...owner, attempt:used + 1, fingerprint:error.fingerprint});
         try {
-          this.resume(seen.role, `일시적 429 뒤 제한 재개 ${used + 1}/3입니다. 현재 실행 ${taskId}의 최신 승인과 저장 영수증부터 확인하고 미완료 지점만 이어가세요. 완료된 DB 저장·배포·도구 명령은 반복하지 마세요. 사용자 중지/상한/계정·모델을 유지하세요.`, seen.pid);
-        } catch {
-          emit('delivery-failed', {taskId, reason:'not-retried'});
-          suppressed.delete(session);
+          if (solo) this.resume(seen.role, `일시적 429 뒤 제한 재개 ${used + 1}/3입니다. 방금 멈춘 지점만 이어가세요. 이미 완료된 저장·배포·도구 명령은 반복하지 마세요.`, seen.pid, {solo:true});
+          else this.resume(seen.role, `일시적 429 뒤 제한 재개 ${used + 1}/3입니다. 현재 실행 ${taskId}의 최신 승인과 저장 영수증부터 확인하고 미완료 지점만 이어가세요. 완료된 DB 저장·배포·도구 명령은 반복하지 마세요. 사용자 중지/상한/계정·모델을 유지하세요.`, seen.pid);
+        } catch (error) {
+          // solo: 확인과 전송 사이에 사람이 치기 시작한 보류는 본문을 넣기 전이라(not-sent) 다시 예약할 수 있게 지문 없는 취소로 남긴다.
+          // 이미 붙었을 수 있는 실패(unknown)는 작업자와 같이 다시 보내지 않는다. 어느 쪽도 이번 주기의 다른 재개 신호는 막는다.
+          if (solo && isNotificationHold(error)) emit('cancelled', {reason:'send-held', code:error.code, ...prior()});
+          else emit('delivery-failed', {...owner, reason:'not-retried'});
+          if (!solo) suppressed.delete(session);
         }
         continue;
       }
@@ -103,9 +130,10 @@ export class RateLimitRetry {
         continue;
       }
       if (last?.fingerprint === error.fingerprint) continue;
+      if (last?.action === 'cancelled' && last.priorFingerprint === error.fingerprint && inputAfter(last.scheduledAt)) continue;
       // No new task may reset this session's retry count.
       const dueAt = now + Math.max(RETRY_DELAYS[used], error.afterMs);
-      emit('scheduled', {taskId, attempt:used + 1, dueAt, fingerprint:error.fingerprint});
+      emit('scheduled', {...owner, attempt:used + 1, dueAt, fingerprint:error.fingerprint});
       // 예약을 만든 바로 이 순간이 첫 한도다. 새로고침 실패는 재개 예약에 영향을 주지 않는다.
       try { this.onSchedule?.({role:seen.role, session, entries, now}); } catch { /* 재개 계약 불변 */ }
       suppressed.add(session);
