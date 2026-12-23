@@ -65,14 +65,19 @@ export function planSuper({ cwd, home, entries, alive, livePid = () => null, roo
     // 마지막 사건이 stop이면 원장상 꺼진 세대라 지금 pane이 그 세대인지 모른다.
     return events.at(-1)?.kind === "stop" ? null : launchStart(events);
   };
+  // 시작 기록의 프로필·폴더가 이 레포의 슈퍼감독인가(살아 있는지는 보지 않는다): {ok, reason?, start}
+  const belongs = start => {
+    if (start.roleProfile !== "super") return { ok: false, reason: "other-profile", start };
+    const startRoot = rootOf(start.cwd);
+    if (startRoot === null) return { ok: false, reason: "no-cwd", start };
+    return startRoot === root ? { ok: true, start } : { ok: false, reason: "other-root", start };
+  };
   // 살아 있는 세션 하나의 소속: {ok: true, start} | {ok: false, reason, start}
   const classify = (name, start) => {
     if (!start) return { ok: false, reason: "no-record", start };
     if (start.roleProfile !== "super") return { ok: false, reason: "other-profile", start };
     if (pidOf(start) == null || String(pidOf(start)) !== String(livePid(name))) return { ok: false, reason: "pid-changed", start };
-    const startRoot = rootOf(start.cwd);
-    if (startRoot === null) return { ok: false, reason: "no-cwd", start };
-    return startRoot === root ? { ok: true, start } : { ok: false, reason: "other-root", start };
+    return belongs(start);
   };
   const candidates = [];
   if (alive(session)) {
@@ -89,6 +94,16 @@ export function planSuper({ cwd, home, entries, alive, livePid = () => null, roo
   }
   if (candidates.length > 1) return { action: "multiple", root, role, matches: candidates };
   if (candidates.length === 1) return { action: "attach", root, role, target: candidates[0] };
+  // 정규화로 이름이 바뀐 폴더(qa.app → qa-app-슈퍼감독)는 꺼진 같은 이름이 남의 것일 수 있다. 새로 띄우면 그 세션의 마지막 시작이
+  // 바뀌어 잠든 대화를 깨울 수 없으므로, 그 시작 기록이 이 폴더의 슈퍼감독일 때만 새로 띄운다. 바뀌지 않은 이름은 start 규칙 그대로다.
+  if (folderName !== role && !alive(session)) {
+    const events = eventsBy.get(session) ?? [];
+    const last = launchStart(events) ?? events.findLast(entry => entry.kind === "start");
+    const verdict = last ? belongs(last) : { ok: true };
+    if (!verdict.ok) {
+      return { action: "conflict", root, role, session, reason: verdict.reason, otherCwd: last.cwd, ended: true, endedRole: roleOfStart(last) };
+    }
+  }
   return { action: "start", root, role };
 }
 
@@ -116,6 +131,13 @@ export function cmdSuper(argv, flags, deps = {}) {
       return;
     case "conflict": {
       const detail = plan.reason === "other-root" && plan.otherCwd ? ` (시작 폴더 ${plan.otherCwd})` : "";
+      if (plan.ended) {
+        console.error(`오류: 이 폴더(${plan.root})의 슈퍼감독 이름이 꺼져 있는 ${plan.session}과 겹친다 — ${REASON_TEXT[plan.reason]}${detail}. `
+          + `새로 띄우면 그 대화를 깨울 수 없게 되어 멈춘다. 그 역할은 \`kadan wake ${plan.endedRole}\`로 깨우고, `
+          + `이 폴더에서는 \`kadan start <다른 이름>-슈퍼감독 --profile super\`로 이름을 정해 띄우세요.`);
+        process.exitCode = 1;
+        return;
+      }
       console.error(`오류: 같은 이름 ${plan.session}이 이미 살아 있지만 이 레포(${plan.root})의 슈퍼감독으로 확인되지 않는다 — ${REASON_TEXT[plan.reason]}${detail}. 붙지도 새로 띄우지도 않고 멈춘다. `
         + `확인이 끝나면 \`kadan stop ${plan.role}\`로 끄거나, 다른 이름의 폴더에서 치세요.`);
       process.exitCode = 1;

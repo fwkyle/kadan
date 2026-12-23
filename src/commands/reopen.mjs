@@ -177,14 +177,18 @@ export function wakeExitCode(results, { json = false } = {}) {
 export function wakeRoles({ home, roles, floor: selectedFloor = floor, hidden = false, json = false, deps,
   settings = () => readSettings(home), hierarchy = entries => readActiveHierarchyStrict(entries),
   out = console.log, err = console.error, onRefused = null }) {
-  const names = [...new Set(roles)];
+  let names = [...new Set(roles)];
   let loaded = null, settingsError = null;
   try { loaded = settings(); } catch (error) { settingsError = error?.message ?? String(error); }
   let order = names;
   if (names.length > 1) {
     // 순서는 최적화일 뿐이다. 관계표를 읽지 못해도 깨우기를 막지 않고 적은 순서로 한다.
     try {
-      const table = hierarchy(deps.read());
+      const entries = deps.read();
+      // 옛 이름 슈퍼감독을 정규화한 이름으로 불렀으면 원장 이름으로 먼저 푼다. 나중에 풀면 관계표에서 못 찾아 맨 뒤로 가고,
+      // 두 이름을 함께 주면 같은 세션을 두 번 처리한다(sleepRoles와 같은 순서).
+      order = names = [...new Set(names.map(role => legacySuperName(entries, role) ?? role))];
+      const table = hierarchy(entries);
       order = wakeOrder(names, table ? new Map(Object.entries(table)) : null);
     } catch (error) { err(`관계표를 읽지 못해 적은 순서로 깨운다(${error?.message ?? error})`); }
   }

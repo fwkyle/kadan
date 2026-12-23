@@ -291,13 +291,15 @@ function fill(settings, value, {roleProfile} = {}) {
 // 틀의 다른 글자는 그대로 둔다: 틀 작성자가 자리에 친 따옴표는 겹치지 않고, `이름='값'` 앞머리도 깨지지 않으며,
 // 안전한 값이면 결과가 예전과 글자까지 같다(시작 명령 비교가 글자로 견준다). 값은 NAME_PATTERN이라 따옴표를 담지 못한다.
 function fillQuoted(spawn, {model, effort}) {
-  let quote = '';
-  return spawn.replace(/\{(model|effort)\}|\\[\s\S]|['"]/g, (token, key) => {
+  let quote = '', escaped = -1; // escaped: 역슬래시가 뜻을 없앤 글자의 자리. 작은따옴표 안의 역슬래시는 보통 글자다.
+  return spawn.replace(/\{(model|effort)\}|[\\'"]/g, (token, key, at) => {
     if (key) {
       const value = (key === 'model' ? model : effort) ?? '';
-      return quote || /^[A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value}'`;
+      return quote || at === escaped || /^[A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value}'`;
     }
-    if (token.length === 1) quote = quote ? (quote === token ? '' : quote) : token;
+    if (at === escaped) return token;
+    if (token === '\\') { if (quote !== "'") escaped = at + 1; }
+    else quote = quote ? (quote === token ? '' : quote) : token;
     return token;
   });
 }

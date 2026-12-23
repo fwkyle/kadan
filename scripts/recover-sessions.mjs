@@ -118,7 +118,7 @@ function main() {
     const direct = conversationOf(e.cmd || '');
     let id = direct.conversationMode === 'resume' ? direct.conversationRef : null;
     let how = id ? '명령에 있음' : null;
-    let others = [];
+    let others = [], seen = id ? [id] : [];
     if (!id && e.cwd && e.t) {
       const st = Date.parse(e.t);
       const near = metas
@@ -126,11 +126,13 @@ function main() {
         .map((m) => Object.assign({}, m, { d: (Date.parse(m.ts) - st) / 1000 }))
         .filter((m) => m.d >= -5 && m.d <= 120)
         .sort((a, b) => Math.abs(a.d) - Math.abs(b.d));
+      seen = near.map((m) => m.id);
       if (near.length === 1) { id = near[0].id; how = '폴더+시각 유일'; }
       else if (near.length > 1) { others = near.slice(0, 3); how = '후보 ' + near.length + '개 — 사람이 골라야 함'; }
       else how = '대화파일 못 찾음';
     }
-    if (id) owners.set(id, [...(owners.get(id) ?? []), e.role]);
+    // 후보가 여럿이라 고르지 못한 역할의 후보도 모두 센다(화면에 보이는 3개로 자르기 전). 그중 하나가 그 역할의 대화일 수 있다.
+    for (const one of new Set(seen)) owners.set(one, [...(owners.get(one) ?? []), e.role]);
     found.push({role: e.role, t: e.t, live, cwd: e.cwd, cmd: e.cmd, id, how, others, hidden: alive.has(session) && !showAll});
   }
   // 역할마다 따로 고르면 두 역할이 같은 대화의 복구 명령을 받는다. 모두 모은 뒤 겹친 대화는 어느 쪽 것인지 추측하지 않고

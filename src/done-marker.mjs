@@ -4,7 +4,8 @@
 // agy는 도구 줄에 `●`를 쓴다(`● Ran (명령)`). 그래서 `●` 하나로 판정하지 않고 늘 뒤의 문구까지 함께 맞춘다.
 export const CLAUDE_RESPONSE_HEADS = '⏺●';
 export const RESPONSE_HEADS = `•${CLAUDE_RESPONSE_HEADS}`;
-export const DONE_LINE = new RegExp(`^\\s*(?:[${RESPONSE_HEADS}]\\s+)?KADAN:DONE\\s+(\\S+)\\s+(ok|failed)\\s*$`, 'u');
+// 머리표는 줄 맨 앞에서만 받는다: 들여쓴 `  ● KADAN:DONE …`은 agy 도구 출력(다른 화면을 읽어 찍은 글)이다. 머리표 없는 줄은 들여써도 된다.
+export const DONE_LINE = new RegExp(`^(?:[${RESPONSE_HEADS}]\\s+|\\s*)KADAN:DONE\\s+(\\S+)\\s+(ok|failed)\\s*$`, 'u');
 
 export function doneMarkerOf(line) {
   const match = String(line ?? '').match(DONE_LINE);

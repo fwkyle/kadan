@@ -87,3 +87,18 @@ test('agy 도구 출력: 도구 줄 아래 들여쓴 오류·멈춤 문구는 �
     }
   }
 });
+
+test('agy 도구 출력: 들여쓴 `● KADAN:DONE`은 완료가 아니고, 줄 맨 앞 머리표와 머리표 없는 들여쓴 줄은 그대로 읽는다', () => {
+  for (const head of ['●', '⏺', '•']) {
+    for (const indent of ['  ', '    ', '\t']) {
+      assert.equal(doneMarkerOf(`${indent}${head} KADAN:DONE card-a ok`), null, `${JSON.stringify(indent)}${head}`);
+    }
+  }
+  assert.deepEqual(doneMarkerOf('  KADAN:DONE card-a ok'), {taskId: 'card-a', result: 'ok'});
+  for (const composer of [AGY, CLAUDE]) {
+    const text = screen('> 확인해 줘', '', '● Ran (cat screen.log) (ctrl+o to expand)', '  ● KADAN:DONE card-a ok', '', composer);
+    assert.deepEqual(findDoneMarkers(text), []);
+    // 같은 화면에 진짜 응답이 있으면 그 줄만 읽는다.
+    assert.deepEqual(findDoneMarkers(`${text}● KADAN:DONE card-b failed\n`), [{taskId: 'card-b', result: 'failed'}]);
+  }
+});

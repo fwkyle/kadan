@@ -67,3 +67,21 @@ test('대화가 서로 다르면 지금처럼 둘 다 복구 명령을 준다', 
   assert.match(block('qa-b'), new RegExp(`복구>.*${OTHER}`));
   assert.match(out, /되살릴 수 있음 2 /);
 });
+
+test('후보가 여럿인 역할의 후보도 겹침으로 센다: 다른 역할의 유일 후보와 겹치면 보류한다', () => {
+  for (const alive of [[], ['kadan-qa-a']]) {
+    // qa-a(10초)의 후보는 ID(20초)·OTHER(11초) 둘, qa-b(20초)의 후보는 ID 하나다.
+    const {out, block} = run({starts: [['qa-a', NEW, 10], ['qa-b', NEW, 20]], metas: [[ID, 20], [OTHER, 11]], alive});
+    held(block('qa-b'));
+    assert.match(out, /되살릴 수 있음 0 /, `살아 있는 역할 ${alive.length}`);
+    if (!alive.length) assert.match(block('qa-a'), new RegExp(`후보 ${OTHER}[\\s\\S]*후보 ${ID}`));
+  }
+});
+
+test('화면에 보이는 3개 밖의 후보도 겹침으로 센다', () => {
+  const extra = n => `00000000-0000-4000-8000-0000000000${n}`;
+  const {block} = run({starts: [['qa-a', NEW, 10], ['qa-b', NEW, 30]],
+    metas: [[extra(11), 11], [extra(12), 12], [extra(13), 13], [ID, 40]]});
+  assert.doesNotMatch(block('qa-a'), new RegExp(ID), 'qa-a 화면에는 가까운 3개만 보인다');
+  held(block('qa-b'));
+});

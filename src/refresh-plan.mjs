@@ -373,10 +373,6 @@ export function createRefreshCommand({ commandName, deps = liveRefreshDeps, hand
     const result = planRefresh({ argv, flags, commandName, deps: deps(ledgerHome()) });
     if (!result.ready) { log(result.preview); process.exitCode = 2; return; }
     const { plan } = result;
-    // 옛 이름의 선임은 세션 안 KADAN_ROLE이 정규화한 이름이라 인계 실행기의 자기 종료 비교(글자)에 걸리지 않는다. 후임을 띄우기 전에 막는다.
-    const caller = process.env.KADAN_ROLE;
-    if (!plan.run.manual && caller && caller !== plan.from && defaultSession(caller) === defaultSession(plan.from))
-      throw new Error('선임 자기 종료 금지: 외부 지휘자가 자동 인계를 시작하거나 --manual 사용');
     const runner = createRunner(plan.as ? { asSpec: plan.as.asSpec, reason: plan.as.reason } : {});
     const operation = runner.h;
     const config = plan.run.manual ? null

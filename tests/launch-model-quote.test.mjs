@@ -69,3 +69,16 @@ test('대괄호 모델: Stop 훅 끼우기와 설명 명령 보기는 그대로 
   assert.equal(explainCommand({runners: {r: {exec: 'claude -p --model {model}'}}}, {runner: 'r', model: BRACKET}),
     `claude -p --model ${BRACKET}`);
 });
+
+test('대괄호 모델: 역슬래시로 끝나는 작은따옴표 앞머리 뒤에서도 모델·강도 원문이 간다', {skip}, () => {
+  // 따옴표 밖이라고 잘못 읽으면 zsh가 아래 파일 이름으로 바꿔 넣는다.
+  const model = 'qa[1m]', effort = 'hi[gh]';
+  for (const name of ['qa1', 'hig']) fs.writeFileSync(path.join(bin, name), '');
+  for (const [prefix, tag] of [["QA_TAG='a\\' ", 'a\\'], ["QA_TAG='a\\\\' ", 'a\\\\'], ['QA_TAG="a\\"b" ', 'a"b'], ["QA_TAG=a\\'b ", "a'b"]]) {
+    const cmd = fill(`${prefix}claude --model {model} --effort {effort}`, model, effort);
+    const result = zsh(cmd);
+    assert.equal(result.status, 0, `${cmd}\n${result.stderr}`);
+    assert.deepEqual(JSON.parse(result.stdout), {args: ['--model', model, '--effort', effort], tag}, cmd);
+  }
+  assert.equal(fill("claude --model '\\{model}'", model), "claude --model '\\qa[1m]'", '작은따옴표 안의 역슬래시 뒤 자리도 채운다');
+});

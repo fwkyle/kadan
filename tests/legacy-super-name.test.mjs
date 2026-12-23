@@ -16,6 +16,7 @@ import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {resolveFrom, pickUnusedSuccessorRole, planRefresh, createRefreshCommand, REFRESH_USAGE} from '../src/refresh-plan.mjs';
 import {Handover} from '../src/handover.mjs';
+import {HandoverRunner, isSource} from '../src/handover-runner.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 
 const OLD = 'qa.app-슈퍼감독', NEW = 'qa-app-슈퍼감독', SESSION = `kadan-${NEW}`;
@@ -228,12 +229,40 @@ test('refresh 전체 계획 → 인계: 옛 이름 선임의 계획(관계표 �
   }
 });
 
+test('swap 자동 교대: 옛 이름 선임이 자기 세션에서 준비·시작하면 후임을 띄우기 전에 거절하고, 다른 역할은 그대로 된다', () => {
+  for (const [caller, refusedToStart] of [[OLD, true], [NEW, true], ['qa-app-감독', false], ['', false]]) {
+    const w = handoverWorld(), spawned = [];
+    const runner = new HandoverRunner(w.h, {notify: () => {}, spawnProcess: (...args) => { spawned.push(args); return {pid: 1, on() {}, unref() {}}; }});
+    w.env.KADAN_ROLE = caller;
+    if (refusedToStart) {
+      assert.throws(() => runner.prepare(OLD, {notify: '비서'}), /선임 자기 종료 금지/, caller);
+      // 준비를 건너뛴 설정이 와도 시작에서 막는다.
+      const s = w.begin(OLD, `${NEW}-2`);
+      assert.throws(() => runner.start(s.id, {initiator: caller, target: {role: '비서', transport: 'mailbox'}}), /선임 자기 종료 금지/, caller);
+      assert.deepEqual(spawned, []);
+    } else assert.equal(runner.prepare(OLD, {notify: '비서'}).initiator, caller);
+    assert.deepEqual(w.stops, []);
+  }
+});
+
+test('swap의 선임 자신 판정은 공용 이름 정규화와 같은 규칙이다', () => {
+  const names = [OLD, NEW, 'qa app-슈퍼감독', 'qa_app-슈퍼감독', ' qa-app-슈퍼감독 ', '-qa-app-슈퍼감독-', 'qa🙂-감독', 'qa/../x', '...', 'x'];
+  for (const a of names) for (const b of names) {
+    assert.equal(isSource(a, b), canonicalRoleName(a) === canonicalRoleName(b), `${a} / ${b}`);
+  }
+  for (const caller of ['', undefined]) assert.equal(isSource(caller, OLD), false);
+});
+
 test('refresh 명령: 옛 이름 선임이 자기 창에서 자동 교대를 시작하면 후임을 띄우기 전에 거절하고, --manual은 받는다', t => {
   const w = handoverWorld(), begun = [];
   w.rows.push({kind: 'hierarchy-loaded', path: w.hierarchy, pid: 100, by: 'watch'});
   const deps = () => ({cwd: w.home, home: '/nonexistent-kadan-home', entries: w.rows, alive: name => w.live.has(name), livePid: name => w.live.get(name),
     rootOf: () => '/w/qa.app', watchAlive: () => true, watchPids: () => [100], readSettings: () => null, cards: () => [], openTasks: () => 0});
-  const createRunner = () => ({h: {begin: from => { begun.push(from); return {id: 'x'}; }}, prepare: () => ({}), start: () => ({}), status: () => ({})});
+  // 거절은 실제 인계 실행기의 prepare가 한다. 후임을 띄우는 begin과 그 뒤만 가짜다.
+  const createRunner = () => {
+    const h = {env: process.env, now: () => 0, begin: from => { begun.push(from); return {id: 'x'}; }};
+    return Object.assign(new HandoverRunner(h), {start: () => ({}), status: () => ({})});
+  };
   const run = createRefreshCommand({commandName: 'refresh', deps, createRunner, log: () => {}});
   const saved = process.env.KADAN_ROLE;
   t.after(() => { if (saved === undefined) delete process.env.KADAN_ROLE; else process.env.KADAN_ROLE = saved; });
