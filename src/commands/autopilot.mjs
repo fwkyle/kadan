@@ -239,7 +239,7 @@ function deliverCommand(args, {home, by, now, entries, state, deps}) {
 // 켜져 있을 때만 받는다. 끝났지만 요약 전인 켜짐도 꺼짐으로 보고 거절한다(마무리는 on/off/감시기 몫). 역할 세션·사람 모두 쓸 수 있다.
 // 켜졌는지는 마지막 autopilot 한 건이 정하므로 원장 전체를 읽지 않는다(원장이 10배여도 한 줄이다).
 function noteCommand(words, flags, {home, by, now, deps}) {
-  const entries = deps.readEntries?.() ?? [readLastAutopilotEvent(home)];
+  const entries = deps.readEntries ? deps.readEntries() : [readLastAutopilotEvent(home)];
   if (!autopilotState(entries, now).on) {
     throw Object.assign(new Error('Autopilot이 켜져 있을 때만 기록할 수 있습니다'), {exitCode: 2});
   }

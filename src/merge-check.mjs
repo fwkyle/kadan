@@ -57,26 +57,27 @@ export function loadCenter(home) {
 }
 
 const LINKED_KINDS = new Set(['plan', 'send', 'done']);
+const badAddress = value => value != null && typeof value !== 'string';
 // loadCenter와 같은 판정 재료를 업무 하나에 연결된 것만 읽어 만든다. center.cards에는 연결된 카드만 있다.
 // - 카드: 업무의 실행에 연결된 카드만 이력째 읽는다(본문 card.md는 판정에 쓰지 않는다). 중앙에 없는 실행 키는 건너뛴다.
 // - 주소: 짧은 ID가 다른 저장소와 겹치는지는 모든 카드 주소로 가린다. 연결 카드만 주면 모호한 기록이 풀린 것으로 바뀐다.
 // - 원장: 손상 검사는 전체 읽기와 같다. 과거 원문은 통째로 넘겨 깨진 줄의 거절도 buildCardCenter가 똑같이 한다.
-// kinds: 부르는 쪽이 같은 읽기에서 더 받을 사건 종류(merge-gate의 autopilot).
-function loadLinkedCenter(home, work, kinds = []) {
+//   주소가 문자열이 아닌 줄은 종류와 상관없이 넘겨 buildCardCenter의 주소 해석이 전체 읽기와 똑같이 거절하게 한다.
+function loadLinkedCenter(home, work) {
   const store = new CardStore(home), addresses = store.listAddresses();
   const known = new Set(addresses.map(card => card.key));
   const linked = [...new Set((work?.executions ?? []).map(link => link.key))].filter(key => known.has(key));
   const cards = linked.map(key => store.get(key, {body: false}));
   const names = new Set(cards.flatMap(card => [card.key, card.id]));
-  const {legacy, kept} = readLinkedLedger(home, entry => entry.kind === 'handover' || kinds.includes(entry.kind)
+  const {legacy, kept} = readLinkedLedger(home, entry => entry.kind === 'handover'
+    || badAddress(entry.taskId) || badAddress(entry.executionKey)
     || (LINKED_KINDS.has(entry.kind) && (names.has(entry.executionKey) || names.has(entry.taskId))));
   const entries = [...legacy, ...kept.map(({entry}) => entry)];
-  const center = buildCardCenter({cards, identityCards: addresses, entries, tree: [], runtimeKnown: false});
-  return {center, entries};
+  return buildCardCenter({cards, identityCards: addresses, entries, tree: [], runtimeKnown: false});
 }
 
 function currentReviews(home, work) {
-  return storageSnapshot(home, () => reviewsFromCenter(loadLinkedCenter(home, work).center, work));
+  return storageSnapshot(home, () => reviewsFromCenter(loadLinkedCenter(home, work), work));
 }
 
 const ENDED = new Set(['cancelled', 'superseded']);
@@ -171,19 +172,16 @@ export function latestPassReview(home, work) {
 }
 
 // PR head와 같은 커밋(SHA)을 본 검수를 골라 판정한다. 다른 PR의 검수가 나중에 있어도 덮이지 않는다.
-// 부르는 쪽(merge-gate)이 이미 읽은 업무는 work로 받는다. onAutopilot을 주면 같은 원장 읽기에서 autopilot 줄도 받아
-// 넘긴다(원장을 두 번 읽지 않게 한다). 판정과 결과 모양은 어느 쪽이든 같다.
-export function mergeCheck(workKey, {head} = {}, {home, work: given = null, onAutopilot = null}) {
+// readWork: 업무를 읽는 방법. merge-gate가 같은 스냅샷에서 읽은 업무를 함께 쓰려고 넘긴다(업무를 두 번 읽지 않는다).
+export function mergeCheck(workKey, {head} = {}, {home, readWork = () => new WorkStore(home).get(workKey)}) {
   if (typeof workKey !== 'string' || !workKey.includes('/')) {
     throw usage('업무 키(저장소/업무ID)가 필요합니다');
   }
   const headSha = normalizeSha(head);
   if (!headSha) throw usage('--head에는 PR head 커밋(7~40자리 16진)이 필요합니다');
-  const work = given ?? new WorkStore(home).get(workKey);
-  // 카드·원장·세대를 한 시점에서 읽는다.
+  // 업무·카드·원장·세대를 한 시점에서 읽는다. 업무만 먼저 읽으면 그 사이 연결된 검수를 놓친다.
   return storageSnapshot(home, () => {
-    const {center, entries} = loadLinkedCenter(home, work, onAutopilot ? ['autopilot'] : []);
-    onAutopilot?.(entries.filter(entry => entry?.kind === 'autopilot'));
+    const work = readWork(), center = loadLinkedCenter(home, work);
     // 세대(start·stop)는 기각 길이 열릴 때만 읽는다. 원장 손상은 위 읽기가 이미 걸렀다.
     return judgeWork({home, workKey, headSha, work, center,
       generationRows: () => readRecoveryLedger(home, ['start', 'stop'])});

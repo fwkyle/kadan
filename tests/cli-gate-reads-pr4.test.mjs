@@ -17,7 +17,7 @@ import {workCommand} from '../src/work-command.mjs';
 import {judgeWork, latestPassReview, loadCenter, mergeCheck, reviewsFromCenter} from '../src/merge-check.mjs';
 import {mergeGate} from '../src/merge-gate.mjs';
 import {DISMISSED_RESULT, appendDismissal} from '../src/review-dismissal.mjs';
-import {setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
+import {POLICY_FILE, setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
 import {autopilotCommand} from '../src/commands/autopilot.mjs';
 import {autopilotState} from '../src/autopilot.mjs';
 
@@ -109,9 +109,10 @@ function fixture() {
 
 // fn이 도는 동안 실행한 events 조회(문장·인자)와 읽은 카드 본문을 모은다.
 function reads(t, fn) {
-  const {prepare} = DatabaseSync.prototype, sqlOf = new WeakMap(), queries = [], bodies = [];
+  const {prepare} = DatabaseSync.prototype, sqlOf = new WeakMap(), queries = [], bodies = [], prepared = [];
   t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
-    const statement = prepare.call(this, sql, ...rest); sqlOf.set(statement, sql); return statement;
+    const statement = prepare.call(this, sql, ...rest); sqlOf.set(statement, sql); prepared.push(sql);
+    return statement;
   });
   for (const name of ['get', 'all', 'iterate']) {
     const original = StatementSync.prototype[name];
@@ -133,7 +134,7 @@ function reads(t, fn) {
     && /WHERE stream=\? ORDER BY seq$/.test(sql.trim())).length;
   const streams = prefix => queries.flatMap(q => q.args)
     .filter(arg => typeof arg === 'string' && arg.startsWith(prefix));
-  return {value, queries, bodies, scans, streams};
+  return {value, queries, bodies, prepared, scans, streams};
 }
 const ONE_READ = [1, 1, 1, 1], NO_READ = [0, 0, 0, 0];
 const ledgerScans = seen => [LEGACY, TASKS, MAIL, SYSTEM].map(seen.scans);
@@ -227,6 +228,56 @@ test('카드 주소 목록은 전체 목록의 주소와 같고 업무·결정 �
   assert.deepEqual(new CardStore(path.join(f.home, 'none')).listAddresses(), []);
 });
 
+const NOT_ADDRESS = /^카드 주소는 저장소\/카드ID$/;
+for (const [name, key] of [['세 칸', 'x/sub/same'], ['빈 저장소', '/same'], ['한 칸', 'same'], ['쓸 수 없는 글자', 'x/sa me']]) {
+  test(`카드 주소 모양이 잘못된 스트림은 전체 목록과 똑같이 거절한다 — ${name}`, () => {
+    const f = fixture();
+    f.review('same', 'rv-a', 'pass', A);
+    f.say({kind: 'send', role: 'rv-a', taskId: 'same', digest: 'again'});
+    assert.equal(f.verdict(), '검수 pass 없음');
+    appendStream(f.home, `cards/${key}/events.jsonl`, {key, id: 'same', revision: 1});
+    for (const run of [() => f.cards.list(), () => f.cards.listAddresses(),
+      () => mergeCheck(WORK, {head: A}, {home: f.home}),
+      () => latestPassReview(f.home, f.work()), () => gate(f)]) {
+      assert.throws(run, error => NOT_ADDRESS.test(error.message));
+    }
+  });
+}
+
+test('카드 주소 목록은 heads의 기본키 색인만 읽는다', t => {
+  const f = fixture(), seen = reads(t, () => f.cards.listAddresses());
+  const sql = seen.prepared.filter(text => /\bFROM heads\b/.test(text));
+  assert.equal(sql.length, 1);
+  assert.deepEqual(tamper(f.home, db => db.prepare(`EXPLAIN QUERY PLAN ${sql[0]}`).all().map(row => row.detail)),
+    ['SEARCH heads USING COVERING INDEX sqlite_autoindex_heads_1 (stream>? AND stream<?)']);
+  assert.equal(seen.queries.length, 0);
+});
+
+// 주소 칸이 문자열이 아닌 줄. 순번·종류·짝 검사는 통과하므로 주소 해석이 거절해야 한다.
+const badAddresses = {
+  number: {kind: 'plan', board: 'q', taskId: 42},
+  'bad-execution': {kind: 'plan', board: 'q', taskId: 'unrelated', executionKey: 42},
+  'bad-done': {kind: 'done', role: 'q', taskId: 42, result: 'ok'},
+  'bad-send': {kind: 'send', role: 'q', taskId: 'unrelated', executionKey: 42, digest: 'd'},
+  '다른 종류의 줄': {kind: 'watch-cycle', by: 'watch', taskId: 42},
+};
+for (const [name, entry] of Object.entries(badAddresses)) {
+  test(`merge-check·merge-gate: 무관한 줄의 주소가 문자열이 아니면 전체 읽기와 같은 문구로 거절한다 — ${name}`, () => {
+    const f = fixture();
+    f.review('r1', 'rv-a', 'pass', A);
+    f.say({kind: 'plan', board: 'q', taskId: 'unrelated'});
+    assert.equal(f.verdict(), '같음');
+    f.say(entry);
+    let message;
+    try { loadCenter(f.home); } catch (error) { message = error.message; }
+    assert.match(message, /includes is not a function/);
+    const same = error => error.message === message && error.exitCode === undefined;
+    assert.throws(() => mergeCheck(WORK, {head: A}, {home: f.home}), same);
+    assert.throws(() => latestPassReview(f.home, f.work()), same);
+    assert.throws(() => gate(f), same);
+  });
+}
+
 test('merge-check·work show: 연결된 카드의 이력만 읽고 card.md는 읽지 않는다', t => {
   const f = fixture(), key = f.review('r1', 'rv-a', 'pass', A);
   f.open('r2', 'rv-a', {linked: false});
@@ -257,7 +308,7 @@ test('merge-check: start·stop은 기각 길이 열릴 때만 종류 색인으�
 test('merge-check: 중앙에 없는 실행 키는 건너뛰고, 연결된 카드의 이력 손상은 거절하고, 무관한 카드의 손상에는 멈추지 않는다', () => {
   const f = fixture(), key = f.review('r1', 'rv-a', 'pass', A);
   const work = {...f.work(), executions: [...f.work().executions, {key: 'repo/none', phase: 'review', round: 9}]};
-  assert.equal(mergeCheck(WORK, {head: A}, {home: f.home, work}).result, '같음');
+  assert.equal(mergeCheck(WORK, {head: A}, {home: f.home, readWork: () => work}).result, '같음');
   assert.equal(latestPassReview(f.home, work).key, key);
   const breakCard = target => tamper(f.home, db => {
     db.exec('DROP TRIGGER IF EXISTS events_no_update');
@@ -309,8 +360,8 @@ const gateInput = (over = {}) => JSON.stringify({
   files: [{filename: 'src/a.mjs', status: 'modified'}],
     requiredChecks: [{name: 'ci', state: 'SUCCESS', bucket: 'pass'}],
   repo: {mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true}});
-function gate(f, over, deps = {}) {
-  setRepoPolicy(f.home, {repo: GH, deployBranch: '없음', nightMerge: '허용',
+function gate(f, over, deps = {}, nightMerge = '허용') {
+  setRepoPolicy(f.home, {repo: GH, deployBranch: '없음', nightMerge,
     mergeGate: 'strict', by: 't', record: () => {}});
   return mergeGate(WORK, gateInput(over),
     {home: f.home, by: '슈퍼', deps: {origin: () => GH, record: () => {}, ...deps}});
@@ -324,10 +375,83 @@ test('merge-gate: 업무·원장을 한 번만 읽고 무관한 카드는 읽지
   const seen = reads(t, () => gate(f));
   assert.equal(seen.value.verdict, 'pass', seen.value.reasons.join(' | '));
   assert.equal(seen.value.autopilotOn, true);
+  const last = seen.queries.filter(({args}) => args.includes('autopilot'));
+  assert.equal(last.length, 1, 'Autopilot은 마지막 한 건만 따로 본다');
+  assert.match(planOf(f.home, last[0]).join(), new RegExp(`^SEARCH events USING INDEX ${KIND_INDEX} `));
   assert.deepEqual(seen.streams(`works/${WORK}/events.jsonl`), [`works/${WORK}/events.jsonl`]);
   assert.deepEqual(ledgerScans(seen), ONE_READ);
   assert.deepEqual(seen.streams('cards/'), [`cards/${key}/events.jsonl`]);
   assert.deepEqual(seen.bodies, []);
+});
+
+test('merge-gate: 검수를 대조한 뒤 바뀐 Autopilot을 정책에 반영한다(off-during·on-during)', () => {
+  const on = autopilot('on', {allow: [GH]});
+  const scene = (first, during) => {
+    const f = fixture(), records = [];
+    f.review('r1', 'rv-a', 'pass', A);
+    first.forEach(f.say);
+    // origin 확인은 검수 대조(5번) 뒤, 정책 적용(7번) 앞이다.
+    const result = gate(f, {}, {origin: () => { during.forEach(f.say); return GH; },
+      record: entry => records.push(entry)}, '금지');
+    return [result.verdict, result.autopilotOn, result.allowApplied, records.length];
+  };
+  const allowed = ['pass', true, 'night-merge-forbidden', 1], refused = ['reject', false, null, 0];
+  assert.deepEqual(scene([on], []), allowed);
+  assert.deepEqual(scene([on, autopilot('off')], []), refused);
+  assert.deepEqual(scene([on], [autopilot('off')]), refused, '그사이 끈 Autopilot의 허용을 쓰지 않는다');
+  assert.deepEqual(scene([on, autopilot('off')], [on]), allowed);
+});
+
+test('merge-gate: 검수 대조 전에 연결된 changes를 빠뜨리지 않는다(linked-during)', t => {
+  const f = fixture(), readFile = fs.readFileSync;
+  f.review('r1', 'rv-a', 'pass', A);
+  const late = f.review('r2', 'rv-b', 'changes', A, {linked: false});
+  assert.equal(gate(f).verdict, 'pass');
+  let linked = false;
+  // 저장소 정책 파일은 관문이 시작된 뒤, 검수 대조 앞에서 읽는다. 업무를 먼저 읽어 두면 이 연결을 놓친다.
+  // gate()의 정책 저장이 아니라 관문의 읽기에만 끼어들려고, 관문이 처음 부르는 now에서 가로채기를 켠다.
+  const result = gate(f, {}, {now: () => {
+    t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+      if (!linked && String(file).endsWith(POLICY_FILE)) { linked = true; f.link(late); }
+      return readFile(file, ...rest);
+    });
+    return Date.now();
+  }});
+  t.mock.restoreAll();
+  assert.equal(linked, true);
+  assert.deepEqual([result.verdict, result.reviewResult], ['reject', '같은 커밋 검수 changes']);
+});
+
+test('merge-check·merge-gate: 업무를 읽은 뒤 다른 연결이 쓴 기록은 같은 판정에 섞이지 않는다(업무 조회 1회)', t => {
+  for (const run of [f => mergeCheck(WORK, {head: A}, {home: f.home}).result, f => gate(f).reviewResult]) {
+    const f = fixture(), key = f.review('r1', 'rv-a', 'pass', A), {get} = WorkStore.prototype;
+    const last = f.cards.get(key, {body: false}).history.at(-1);
+    const changed = {...last, revision: last.revision + 1, result: {...last.result, outcome: 'changes'}};
+    let calls = 0;
+    t.mock.method(WorkStore.prototype, 'get', function (...args) {
+      const work = get.apply(this, args);
+      if (++calls === 1) rawRow(f.home, `cards/${key}/events.jsonl`, JSON.stringify(changed));
+      return work;
+    });
+    const result = run(f);
+    t.mock.restoreAll();
+    assert.deepEqual([result, calls], ['같음', 1], '업무를 읽은 시점의 검수로 판정한다');
+    assert.equal(mergeCheck(WORK, {head: A}, {home: f.home}).result, '검수 pass 없음', '다음 판정에는 보인다');
+  }
+});
+
+test('merge-gate: 업무나 저장소를 읽지 못하면 head 형식과 상관없이 입력 오류(종료 2)다', () => {
+  const f = fixture(), empty = path.join(os.tmpdir(), 'kadan-gate-reads-none');
+  const broken = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-gate-reads-'));
+  writeStorageMarker(broken, 'sqlite'); // 표시만 있고 DB 파일이 없는 홈
+  for (const [home, key] of [[f.home, 'repo/none'], [empty, WORK], [broken, WORK]]) {
+    let cause;
+    try { new WorkStore(home).get(key); } catch (error) { cause = error.message; }
+    for (const headRefOid of [A, A.slice(0, 12)]) {
+      assert.throws(() => mergeGate(key, gateInput({headRefOid}), {home, deps: {origin: () => GH}}),
+        error => error.exitCode === 2 && error.message.startsWith(`업무를 찾지 못했습니다: ${key} (${cause})`));
+    }
+  }
 });
 
 test('merge-gate: Autopilot 상태는 전체 원장에서 구한 것과 같다(40자리 head·형식이 틀린 head 모두)', () => {
@@ -446,6 +570,20 @@ test('autopilot note: 주입한 원장(deps.readEntries)이 있으면 저장된 
   const home = noteHome([S(autopilot('on'))]);
   assert.throws(() => note(home, {readEntries: () => []}), off);
   assert.match(note(noteHome([]), {readEntries: () => [autopilot('on')]}), /정한 것/);
+});
+
+test('autopilot note·merge-gate: 주입한 원장이 null·undefined를 내도 저장된 기록으로 넘어가지 않는다', () => {
+  for (const value of [null, undefined]) {
+    const f = fixture(), readEntries = () => value;
+    f.review('r1', 'rv-a', 'pass', A);
+    f.say(autopilot('on'));
+    let message;
+    try { autopilotState(value, NOW); } catch (error) { message = error.message; }
+    assert.ok(message, '빈 원장이 아니라 잘못된 주입이므로 상태 판정이 던진다');
+    assert.throws(() => note(f.home, {readEntries}), error => error.message === message);
+    assert.throws(() => gate(f, {}, {readEntries}), error => error.message === message);
+    assert.equal(notes(f.home), 0);
+  }
 });
 
 test('autopilot note: 마지막 autopilot 줄이 깨졌으면 앞의 on으로 넘어가지 않고 멈추며 아무것도 남기지 않는다', () => {
