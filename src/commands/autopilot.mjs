@@ -22,9 +22,10 @@ export const MAX_TEXT = 4000;
 const AUTO_MERGE_FLAG = 'auto-merge';
 const AUTO_MERGE_FLAG_LEGACY = 'night-merge';
 const CHECKS_FLAG = 'required-checks';
-const REPO_FLAGS = new Set(['help', 'deploy-branch', AUTO_MERGE_FLAG, AUTO_MERGE_FLAG_LEGACY, CHECKS_FLAG, 'clear', 'quote']);
+const GATE_FLAG = 'merge-gate';
+const REPO_FLAGS = new Set(['help', 'deploy-branch', AUTO_MERGE_FLAG, AUTO_MERGE_FLAG_LEGACY, CHECKS_FLAG, GATE_FLAG, 'clear', 'quote']);
 const ON_FLAGS = new Set(['help', 'until', 'for', 'quote', 'level', 'allow', 'wingman', 'decide-after', 'discord-message']);
-const USAGE = 'kadan autopilot on "<문구>" [--until HH:MM | --for 8h (둘 다 없으면 끝 시각 없음: off로 끌 때까지)] [--quote "<kyle 원문>"] [--level cruise [--allow <소유자/이름>]… | --level autopilot [--allow <소유자/이름>]… [--wingman <슈퍼감독>|없음] | --level full [--allow …] [--wingman …] [--decide-after 2h(기본 2h, 30m~24h)]] [--discord-message <글 id>] | off [--reason 이유] | status | deliver [<슈퍼감독>] (켜진 뒤 못 받은 슈퍼감독에게 켜짐 우편 한 번) | repo [<소유자/이름> --deploy-branch <브랜치|없음> --' + AUTO_MERGE_FLAG + ' 허용|금지 (옛 이름 --' + AUTO_MERGE_FLAG_LEGACY + '도 받음) --' + CHECKS_FLAG + ' <검사 이름>… | --clear deployBranch|nightMerge|requiredChecks] [--quote "<kyle 원문>" (역할 세션이 쓸 때)] | repo list | repo show <소유자/이름> | wingman [<슈퍼감독> | --clear] | picks --todo <절대경로>… [--json] | summary [--json] | note <decision|hold|gate|merge|start> "<한 줄>" [--work 키] [--pr 저장소#번호] [--sha …] [--reason …] [--hold-kind decision|gate|deploy-repo] [--verdict pass|reject]';
+const USAGE = 'kadan autopilot on "<문구>" [--until HH:MM | --for 8h (둘 다 없으면 끝 시각 없음: off로 끌 때까지)] [--quote "<kyle 원문>"] [--level cruise [--allow <소유자/이름>]… | --level autopilot [--allow <소유자/이름>]… [--wingman <슈퍼감독>|없음] | --level full [--allow …] [--wingman …] [--decide-after 2h(기본 2h, 30m~24h)]] [--discord-message <글 id>] | off [--reason 이유] | status | deliver [<슈퍼감독>] (켜진 뒤 못 받은 슈퍼감독에게 켜짐 우편 한 번) | repo [<소유자/이름> --deploy-branch <브랜치|없음> --' + AUTO_MERGE_FLAG + ' 허용|금지 (옛 이름 --' + AUTO_MERGE_FLAG_LEGACY + '도 받음) --' + CHECKS_FLAG + ' <검사 이름>… --' + GATE_FLAG + ' strict|relaxed | --clear deployBranch|nightMerge|requiredChecks|mergeGate] [--quote "<kyle 원문>" (역할 세션이 쓸 때)] | repo list | repo show <소유자/이름> | wingman [<슈퍼감독> | --clear] | picks --todo <절대경로>… [--json] | summary [--json] | note <decision|hold|gate|merge|start> "<한 줄>" [--work 키] [--pr 저장소#번호] [--sha …] [--reason …] [--hold-kind decision|gate|deploy-repo] [--verdict pass|reject]';
 
 function describeOn(state, now, missing, lateDelivered = []) {
   const on = state.start, end = endOf(on), ended = end.kind === 'at', untilMs = ended ? end.ms : null;
@@ -74,6 +75,7 @@ export function autopilotOriginalText(result) {
 
 // 등록 검사 이름 목록. 이름에 쉼표가 들어갈 수 있어(`test (a, b)`) 가운뎃점으로 잇는다.
 const checksText = names => (names?.length ? names.join(' · ') : '(미설정)');
+const gateText = value => value ?? '(미설정=relaxed)';
 
 // 저장소 정책 한 줄 묶음을 사람이 읽는 줄로. 온톨로지 문서는 ontology/ 기준 상대 경로만 보인다(절대 경로 없음).
 function repoLines(info) {
@@ -83,7 +85,7 @@ function repoLines(info) {
   const where = info.repo && info.github && info.repo !== info.github ? ` [업무 ${info.repo}]` : '';
   const from = x => (x.from === 'kadan' ? '카단 설정' : x.from === 'ontology' ? '온톨로지 문서' : '값 없음');
   return [
-    `${name}${where}: 카단 설정 deployBranch ${s.deployBranch ?? '(미설정)'}, nightMerge ${s.nightMerge ?? '(미설정)'}, requiredChecks ${checksText(s.requiredChecks)}${s.at ? ` (${s.at}, ${s.by})` : ''}`,
+    `${name}${where}: 카단 설정 deployBranch ${s.deployBranch ?? '(미설정)'}, nightMerge ${s.nightMerge ?? '(미설정)'}, requiredChecks ${checksText(s.requiredChecks)}, mergeGate ${gateText(s.mergeGate)}${s.at ? ` (${s.at}, ${s.by})` : ''}`,
     `${name}: 온톨로지 문서 ${card ? `${card.path}${card.deploy ? ` (deploy: ${card.deploy})` : ''}` : '없음'}`,
     `${name}: 적용값 deployBranch ${e.deployBranch.value ?? '(비어 있음)'} [${from(e.deployBranch)}], Autopilot 중 자동 머지(nightMerge) ${e.nightMerge.value ?? '(비어 있음=허용)'} [${from(e.nightMerge)}]`,
     `${name}: 최종 판정 ${word} (${v.reason}${v.detail ? `, ${v.detail}` : ''}${v.exceptBranch ? `, ${v.exceptBranch}으로 가는 PR만 보류` : ''})`,
@@ -116,11 +118,11 @@ const superTable = entries => () => superProfiles(entries);
 
 const flagText = v => (typeof v === 'string' ? v : undefined);
 
-// `autopilot repo`: 읽기(인자 없음·list·show)와 쓰기(<소유자/이름> --deploy-branch/--auto-merge(옛 --night-merge)/--required-checks/--clear). 원장은 읽지 않고 업무 목록만 읽는다.
+// `autopilot repo`: 읽기(인자 없음·list·show)와 쓰기(<소유자/이름> --deploy-branch/--auto-merge(옛 --night-merge)/--required-checks/--merge-gate/--clear). 원장은 읽지 않고 업무 목록만 읽는다.
 function repoCommand(args, flags, {home, by, deps}) {
   const [name, value] = args;
   const works = () => (deps.readWorks ?? (() => new WorkStore(home).list()))();
-  const usage = `kadan autopilot repo <소유자/이름> [--deploy-branch <브랜치|없음>] [--${AUTO_MERGE_FLAG} 허용|금지 (옛 이름 --${AUTO_MERGE_FLAG_LEGACY}도 받음)] [--${CHECKS_FLAG} <검사 이름>]…(이름마다 반복, 준 목록으로 바꿈) [--clear deployBranch|nightMerge|requiredChecks] [--quote "<kyle 원문>" (역할 세션이 쓸 때 필수)] | list | show <소유자/이름>`;
+  const usage = `kadan autopilot repo <소유자/이름> [--deploy-branch <브랜치|없음>] [--${AUTO_MERGE_FLAG} 허용|금지 (옛 이름 --${AUTO_MERGE_FLAG_LEGACY}도 받음)] [--${CHECKS_FLAG} <검사 이름>]…(이름마다 반복, 준 목록으로 바꿈) [--${GATE_FLAG} strict|relaxed] [--clear deployBranch|nightMerge|requiredChecks|mergeGate] [--quote "<kyle 원문>" (역할 세션이 쓸 때 필수)] | list | show <소유자/이름>`;
   if (name === undefined) return `정책 파일: ${policyPath(home)}\n사용법: ${usage}`;
   const listOpts = deps.origin ? {origin: deps.origin} : {};
   if (name === 'list') {
@@ -149,8 +151,8 @@ function repoCommand(args, flags, {home, by, deps}) {
   if (unknown !== undefined) reject(`autopilot repo가 모르는 옵션: --${unknown}.`);
   if (value !== undefined) throw new Error(`예전 merge|hold 쓰기는 없어졌습니다. ${usage}`);
   const autoMergeKey = flags[AUTO_MERGE_FLAG] !== undefined ? AUTO_MERGE_FLAG : AUTO_MERGE_FLAG_LEGACY;
-  const [deployBranch, nightMerge, clear] = [flagText(flags['deploy-branch']), flagText(flags[autoMergeKey]), flagText(flags.clear)];
-  for (const key of ['deploy-branch', autoMergeKey, 'clear']) if (flags[key] !== undefined && typeof flags[key] !== 'string') throw new Error(`--${key}에는 값이 하나 필요합니다. ${usage}`);
+  const [deployBranch, nightMerge, mergeGate, clear] = ['deploy-branch', autoMergeKey, GATE_FLAG, 'clear'].map(key => flagText(flags[key]));
+  for (const key of ['deploy-branch', autoMergeKey, GATE_FLAG, 'clear']) if (flags[key] !== undefined && typeof flags[key] !== 'string') throw new Error(`--${key}에는 값이 하나 필요합니다. ${usage}`);
   // 검사 이름은 반복해서 준다. 쉼표로 나누지 않는다: GitHub Actions 매트릭스 이름(`test (a, b)`)에 쉼표가 들어간다.
   let requiredChecks;
   if (flags[CHECKS_FLAG] !== undefined) {
@@ -165,9 +167,13 @@ function repoCommand(args, flags, {home, by, deps}) {
   if (requiredChecks && !isUserActor(by) && !quote) {
     reject(`역할 세션이 --${CHECKS_FLAG}를 등록하려면 kyle이 말한 그대로 --quote "<kyle 원문>"이 필요합니다.`);
   }
-  const saved = setRepoPolicy(home, {repo: name, deployBranch, nightMerge, requiredChecks, clear, by, ...(quote ? {quote} : {}), record: deps.record ?? (entry => appendLedger(entry, home))});
-  return [`저장: ${saved.repo} deployBranch ${saved.deployBranch ?? '(미설정)'}, nightMerge ${saved.nightMerge ?? '(미설정)'}, requiredChecks ${checksText(saved.requiredChecks)}`
-    + ` (이전 deployBranch ${saved.before.deployBranch ?? '(미설정)'}, nightMerge ${saved.before.nightMerge ?? '(미설정)'}, requiredChecks ${checksText(saved.before.requiredChecks)})`,
+  // 관문 기준도 같다: strict를 풀면 검사 없는 PR이 통과할 수 있어, 바꾸기와 지우기 모두 kyle 원문이 있어야 한다.
+  if ((mergeGate !== undefined || clear === 'mergeGate') && !isUserActor(by) && !quote) {
+    reject(`역할 세션이 관문 기준(--${GATE_FLAG}, --clear mergeGate)을 바꾸려면 kyle이 말한 그대로 --quote "<kyle 원문>"이 필요합니다.`);
+  }
+  const saved = setRepoPolicy(home, {repo: name, deployBranch, nightMerge, requiredChecks, mergeGate, clear, by, ...(quote ? {quote} : {}), record: deps.record ?? (entry => appendLedger(entry, home))});
+  return [`저장: ${saved.repo} deployBranch ${saved.deployBranch ?? '(미설정)'}, nightMerge ${saved.nightMerge ?? '(미설정)'}, requiredChecks ${checksText(saved.requiredChecks)}, mergeGate ${gateText(saved.mergeGate)}`
+    + ` (이전 deployBranch ${saved.before.deployBranch ?? '(미설정)'}, nightMerge ${saved.before.nightMerge ?? '(미설정)'}, requiredChecks ${checksText(saved.before.requiredChecks)}, mergeGate ${gateText(saved.before.mergeGate)})`,
     ...repoLines(evaluateGithub(home, saved.repo))].join('\n');
 }
 

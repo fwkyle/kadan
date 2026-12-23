@@ -78,17 +78,17 @@ test('설정 쓰기: 칸 일부만 바꾸고, --clear로 칸을 지우고, 원�
   const record = e => records.push(e);
   set(home, 'Acme/Site.git', {deployBranch: 'main', nightMerge: '금지', record, now: () => 't1'});
   set(home, 'acme/site', {nightMerge: '허용', record, now: () => 't2'}); // deployBranch는 그대로
-  assert.deepEqual(readPolicy(home).repos['acme/site'], {deployBranch: 'main', nightMerge: '허용', requiredChecks: null, at: 't2', by: '사람'});
+  assert.deepEqual(readPolicy(home).repos['acme/site'], {deployBranch: 'main', nightMerge: '허용', requiredChecks: null, mergeGate: null, at: 't2', by: '사람'});
   set(home, 'acme/site', {clear: 'nightMerge', record});
   assert.equal(readPolicy(home).repos['acme/site'].nightMerge, null);
   assert.deepEqual(records.map(r => [r.kind, r.repo, r.before, r.after]), [
-    ['autopilot-repo-policy', 'acme/site', {deployBranch: null, nightMerge: null, requiredChecks: null}, {deployBranch: 'main', nightMerge: '금지', requiredChecks: null}],
-    ['autopilot-repo-policy', 'acme/site', {deployBranch: 'main', nightMerge: '금지', requiredChecks: null}, {deployBranch: 'main', nightMerge: '허용', requiredChecks: null}],
-    ['autopilot-repo-policy', 'acme/site', {deployBranch: 'main', nightMerge: '허용', requiredChecks: null}, {deployBranch: 'main', nightMerge: null, requiredChecks: null}]]);
+    ['autopilot-repo-policy', 'acme/site', {deployBranch: null, nightMerge: null, requiredChecks: null, mergeGate: null}, {deployBranch: 'main', nightMerge: '금지', requiredChecks: null, mergeGate: null}],
+    ['autopilot-repo-policy', 'acme/site', {deployBranch: 'main', nightMerge: '금지', requiredChecks: null, mergeGate: null}, {deployBranch: 'main', nightMerge: '허용', requiredChecks: null, mergeGate: null}],
+    ['autopilot-repo-policy', 'acme/site', {deployBranch: 'main', nightMerge: '허용', requiredChecks: null, mergeGate: null}, {deployBranch: 'main', nightMerge: null, requiredChecks: null, mergeGate: null}]]);
   set(home, 'acme/site', {clear: 'deployBranch'});
-  assert.deepEqual(readPolicy(home).repos, {}); // 두 칸 다 비면 줄이 사라진다
+  assert.deepEqual(readPolicy(home).repos, {}); // 모든 칸이 비면 줄이 사라진다
   assert.equal((fs.statSync(policyPath(home)).mode & 0o777), 0o600);
-  assert.throws(() => set(home, 'acme/site', {}), /바꿀 칸이 없습니다: --deploy-branch, --auto-merge, --required-checks, --clear/);
+  assert.throws(() => set(home, 'acme/site', {}), /바꿀 칸이 없습니다: --deploy-branch, --auto-merge, --required-checks, --merge-gate, --clear/);
   assert.throws(() => set(home, 'acme/site', {deployBranch: 'main (설명)'}), /deployBranch는/);
   assert.throws(() => set(home, 'acme/site', {nightMerge: 'merge'}), /허용\|금지/);
   assert.throws(() => set(home, 'acme/site', {clear: 'at'}), /지울 칸/);
@@ -383,7 +383,7 @@ test('7. API: GET 모양(원문 예)·절대 경로 없음, POST는 칸 일부�
   assert.deepEqual(get.sources, {ontology: {exists: true, files: 3, projects: 2, unreadable: 0}});
   const shop = get.repos.find(r => r.github === 'acme/shop');
   assert.deepEqual(shop, {github: 'acme/shop', repo: null,
-    settings: {deployBranch: null, nightMerge: null, requiredChecks: null, at: null, by: null},
+    settings: {deployBranch: null, nightMerge: null, requiredChecks: null, mergeGate: null, at: null, by: null},
     card: {id: 'shop', path: 'notes/shop.md', deployBranch: 'main', nightMerge: null},
     effective: {deployBranch: {value: 'main', from: 'ontology'}, nightMerge: {value: null, from: null}},
     verdict: {action: 'merge', reason: 'allowed', detail: null, exceptBranch: 'main'}});
@@ -398,7 +398,7 @@ test('7. API: GET 모양(원문 예)·절대 경로 없음, POST는 칸 일부�
   assert.deepEqual(readPolicy(home).repos, {});
   assert.equal((await post({repo: 'Acme/Site.git', deployBranch: 'main'})).status, 200);
   assert.equal((await post({repo: 'acme/site', nightMerge: '금지', deployBranch: ''})).status, 200); // 빈 값은 그대로 둔다
-  assert.deepEqual(readPolicy(home).repos['acme/site'], {deployBranch: 'main', nightMerge: '금지', requiredChecks: null, at: readPolicy(home).repos['acme/site'].at, by: '사람'});
+  assert.deepEqual(readPolicy(home).repos['acme/site'], {deployBranch: 'main', nightMerge: '금지', requiredChecks: null, mergeGate: null, at: readPolicy(home).repos['acme/site'].at, by: '사람'});
   for (const bad of [{repo: 'acme/site', nightMerge: 'merge'}, {repo: 'site', deployBranch: 'main'}, {repo: 'acme/site', deployBranch: 'a b'}, {repo: 'acme/site'}]) {
     assert.equal((await post(bad)).status, 409, JSON.stringify(bad));
   }
@@ -969,7 +969,7 @@ test('등록 검사 4. CLI: 반복 지정(쉼표 든 이름은 나누지 않음,
   const home = home0();
   const saved = cliRun(home, ['Acme/App', '--required-checks', 'test (a, b)', '--required-checks', 'lint', '--required-checks', 'lint']);
   assert.equal(saved.status, 0, saved.stderr);
-  assert.match(saved.stdout, /저장: acme\/app .*requiredChecks test \(a, b\) · lint \(이전 .*requiredChecks \(미설정\)\)/);
+  assert.match(saved.stdout, /저장: acme\/app .*requiredChecks test \(a, b\) · lint, mergeGate \(미설정=relaxed\) \(이전 .*requiredChecks \(미설정\), mergeGate /);
   assert.deepEqual(diskOf(home)['acme/app'].requiredChecks, ['test (a, b)', 'lint']);
   assert.equal('quote' in policyEvents(home)[0], false); // 사람 셸은 원문이 필요 없다
   assert.match(cliRun(home, ['show', 'acme/app']).stdout, /requiredChecks test \(a, b\) · lint/);
@@ -1021,4 +1021,126 @@ test('등록 검사 6. 대시보드 저장(POST)은 등록 검사를 보존하�
   assert.deepEqual(diskOf(home)['acme/app'].requiredChecks, ['test']);
   const get = JSON.parse((await call(handler, fakeReq('GET', '/api/autopilot/repos'))).body);
   assert.deepEqual(get.repos.find(r => r.github === 'acme/app').settings.requiredChecks, ['test']);
+});
+
+// ---- 관문 기준(mergeGate, 2026-12-23): 필수·등록 검사가 없는 저장소를 거절할지(strict) 보이는 검사만 볼지(relaxed, 기본) ----
+test('관문 기준 1. 저장·읽기·지우기, 원장 이전·이후, 미설정은 relaxed, 네 칸이 다 빌 때만 줄이 사라지고 다른 항목에 null을 쓰지 않는다', () => {
+  const home = home0(), records = [];
+  const record = e => records.push(e);
+  const gateOf = () => decide(home, 'acme/app', 'main').mergeGate;
+  set(home, 'acme/plain', {deployBranch: 'main', now: () => 't1'});
+  const plain = JSON.stringify(diskOf(home)['acme/plain']);
+  assert.equal(gateOf(), 'relaxed', '항목이 없는 저장소');
+  assert.equal(decide(home, 'acme/plain', 'dev').mergeGate, 'relaxed', '칸이 없는 저장소');
+  set(home, 'Acme/App', {mergeGate: 'strict', record, now: () => 't2'});
+  assert.deepEqual(diskOf(home)['acme/app'], {mergeGate: 'strict', at: 't2', by: '사람'});
+  assert.equal(gateOf(), 'strict');
+  assert.equal(evaluateGithub(home, 'acme/app').settings.mergeGate, 'strict');
+  assert.deepEqual(Object.keys(evaluateGithub(home, 'acme/app').effective), ['deployBranch', 'nightMerge']);
+  assert.deepEqual(verdictOf(home, 'acme/app', 'main'), ['merge', 'allowed']); // 자동 머지 정책 판정은 그대로다
+  set(home, 'acme/app', {nightMerge: '허용', requiredChecks: ['test'], record});
+  assert.equal(gateOf(), 'strict', '다른 칸을 바꿔도 보존');
+  set(home, 'acme/app', {mergeGate: 'relaxed', record});
+  assert.equal(gateOf(), 'relaxed');
+  set(home, 'acme/app', {mergeGate: 'strict', record});
+  set(home, 'acme/app', {clear: 'nightMerge'});
+  set(home, 'acme/app', {clear: 'requiredChecks'});
+  assert.equal(diskOf(home)['acme/app'].mergeGate, 'strict', '관문 기준만 남아도 줄이 남는다');
+  set(home, 'acme/app', {clear: 'mergeGate', record});
+  assert.equal(readPolicy(home).repos['acme/app'], undefined);
+  assert.equal(gateOf(), 'relaxed');
+  assert.deepEqual(records.map(r => [r.before.mergeGate, r.after.mergeGate]),
+    [[null, 'strict'], ['strict', 'strict'], ['strict', 'relaxed'], ['relaxed', 'strict'], ['strict', null]]);
+  assert.equal(JSON.stringify(diskOf(home)['acme/plain']), plain);
+});
+
+test('관문 기준 2. 잘못된 값·지우면서 바꾸기는 저장을 거절하고, 파일에 있으면 손상이며 손상·틀린 저장소 이름은 strict다', () => {
+  const home = home0(), bad = ['', 'STRICT', 'strict ', 'loose', true, false, 0, 1, [], ['strict'], {}];
+  for (const mergeGate of bad) assert.throws(() => set(home, 'acme/app', {mergeGate}), /mergeGate는 strict\|relaxed 중 하나/, JSON.stringify(mergeGate));
+  assert.throws(() => set(home, 'acme/app', {mergeGate: 'strict', clear: 'mergeGate'}), /같은 칸/);
+  assert.ok(!fs.existsSync(policyPath(home)));
+  const onDisk = entry => fs.writeFileSync(policyPath(home), JSON.stringify({version: 2, repos: {'acme/app': entry}}));
+  for (const mergeGate of bad) {
+    onDisk({mergeGate, nightMerge: '허용'});
+    assert.ok(readPolicy(home).corrupt, JSON.stringify(mergeGate));
+    for (const repo of ['acme/app', 'acme/other']) {
+      const d = decide(home, repo, 'dev');
+      assert.deepEqual([d.action, d.reason, d.mergeGate], ['hold', 'setup-needed', 'strict'], `${repo} ${JSON.stringify(mergeGate)}`);
+    }
+  }
+  onDisk({mergeGate: null, deployBranch: 'main'});
+  assert.equal(readPolicy(home).corrupt, null);
+  assert.equal(decide(home, 'acme/app', 'dev').mergeGate, 'relaxed');
+  assert.equal(decide(home, 'bad key', 'dev').mergeGate, 'strict');
+  // 이미 읽은 정책을 넘겨도 같은 판정이다. 온톨로지 문서의 칸은 읽지 않는다.
+  assert.equal(decideNightMerge(home, {github: 'acme/app', baseBranch: 'dev', policy: {repos: {}, legacy: {}, corrupt: '손상'}}).mergeGate, 'strict');
+  const onto = tmp('kadan-onto-');
+  card(onto, 'app', 'remote: acme/doc\nmergeGate: strict\nmerge_gate: strict');
+  link(home, onto);
+  assert.equal(decide(home, 'acme/doc', 'dev').mergeGate, 'relaxed');
+});
+
+test('관문 기준 3. CLI: 저장·보기·지우기와 거절(값 없음·반복·값 둘·등호·모르는 값), 사람 셸은 원문이 필요 없다', () => {
+  const home = home0();
+  const saved = cliRun(home, ['Acme/App', '--merge-gate', 'strict']);
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.match(saved.stdout, /저장: acme\/app .*mergeGate strict \(이전 .*mergeGate \(미설정=relaxed\)\)/);
+  assert.equal('quote' in policyEvents(home)[0], false);
+  for (const argv of [['show', 'acme/app'], ['list']]) assert.match(cliRun(home, argv).stdout, /acme\/app: 카단 설정 .*mergeGate strict/);
+  const before = fs.readFileSync(policyPath(home), 'utf8');
+  for (const [argv, status, pattern] of [
+    [['--merge-gate'], 1, /--merge-gate에는 값이 하나 필요/],
+    [['--merge-gate', 'strict', '--merge-gate', 'relaxed'], 1, /--merge-gate에는 값이 하나 필요/],
+    [['--merge-gate', 'strict', 'relaxed'], 1, /예전 merge\|hold 쓰기는 없어졌습니다/],
+    [['--merge-gate', 'loose'], 1, /mergeGate는 strict\|relaxed/],
+    [['--merge-gate', '', '--deploy-branch', 'main'], 1, /mergeGate는 strict\|relaxed/],
+    [['--merge-gate=relaxed'], 2, /--merge-gate=값 형태는 받지 않습니다/],
+    [['--merge-gate', 'relaxed', '--clear', 'mergeGate'], 1, /같은 칸/]]) {
+    const r = cliRun(home, ['acme/app', ...argv]);
+    assert.equal(r.status, status, argv.join(' ') + r.stderr);
+    assert.match(r.stderr, pattern, argv.join(' '));
+  }
+  assert.equal(fs.readFileSync(policyPath(home), 'utf8'), before);
+  assert.equal(policyEvents(home).length, 1);
+  assert.equal(cliRun(home, ['acme/app', '--clear', 'mergeGate']).status, 0);
+  assert.deepEqual(diskOf(home), {});
+  assert.match(cliRun(home, ['show', 'acme/app']).stdout, /mergeGate \(미설정=relaxed\)/);
+  for (const usage of [cliRun(home, []).stdout, autopilotCommand([], {}, {home, by: '사람'})])
+    assert.match(usage, /--merge-gate strict\|relaxed[\s\S]*--clear deployBranch\|nightMerge\|requiredChecks\|mergeGate/);
+});
+
+test('관문 기준 4. 역할 세션은 Autopilot 켜짐·꺼짐 모두 바꾸기와 지우기에 kyle 원문이 있어야 한다', () => {
+  const ROLE = 'a-작업자', words = '이 저장소는 엄격하게 해';
+  for (const on of [false, true]) {
+    const home = home0();
+    set(home, 'acme/app', {mergeGate: 'strict'});
+    if (on) autopilotOn(home);
+    const before = fs.readFileSync(policyPath(home), 'utf8');
+    for (const change of [['--merge-gate', 'relaxed'], ['--clear', 'mergeGate']]) {
+      for (const quote of [[], ['--quote'], ['--quote', ''], ['--quote', '   ']]) {
+        const denied = cliRun(home, ['acme/app', ...change, ...quote], ROLE);
+        assert.equal(denied.status, 2, `${on} ${change} ${quote} ${denied.stderr}`);
+        assert.match(denied.stderr, /--quote "<kyle 원문>"/);
+      }
+    }
+    assert.equal(fs.readFileSync(policyPath(home), 'utf8'), before);
+    assert.equal(policyEvents(home).length, 0);
+    for (const change of [['--merge-gate', 'relaxed'], ['--clear', 'mergeGate']]) {
+      const ok = cliRun(home, ['acme/app', ...change, '--quote', words], ROLE);
+      assert.equal(ok.status, 0, ok.stderr);
+    }
+    assert.deepEqual(policyEvents(home).map(e => [e.by, e.quote, e.viaChat, e.before.mergeGate, e.after.mergeGate]),
+      [[ROLE, words, true, 'strict', 'relaxed'], [ROLE, words, true, 'relaxed', null]]);
+  }
+});
+
+test('관문 기준 5. 대시보드 저장(POST)은 관문 기준을 보존하고, 목록(GET) settings에 보인다', async () => {
+  const home = home0();
+  set(home, 'acme/app', {mergeGate: 'strict'});
+  const handler = createCenterHandler(home);
+  const res = await call(handler, fakeReq('POST', '/api/autopilot/repos', {body: form(handler, {repo: 'acme/app', deployBranch: 'main', nightMerge: '허용'})}));
+  assert.equal(res.status, 200, res.body);
+  assert.equal(diskOf(home)['acme/app'].mergeGate, 'strict');
+  const get = JSON.parse((await call(handler, fakeReq('GET', '/api/autopilot/repos'))).body);
+  assert.equal(get.repos.find(r => r.github === 'acme/app').settings.mergeGate, 'strict');
 });
