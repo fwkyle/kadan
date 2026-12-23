@@ -106,6 +106,9 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
         };
         card.sentAt = entry.t;
         card.by = ledgerBy(entry);
+        // 완료 뒤 다시 발령된 과거 기록은 미완료다(openTaskIds·operations-flow와 같은 판정).
+        delete card.doneAt;
+        delete card.result;
         item.cardsById.set(taskEventKey(entry), card);
       }
     } else if (entry.kind === "done" && entry.taskId) {
