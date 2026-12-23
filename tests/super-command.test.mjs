@@ -462,6 +462,35 @@ test('이름이 바뀌지 않은 폴더는 지금 규칙 그대로다(꺼진 같
   assert.equal(plan('/w/qa-app', ended('/elsewhere/qa-app'), []).action, 'start');
 });
 
+test('반대 방향: 정규화된 이름으로 뜬 qa.app이 꺼져 있으면 qa-app에서도 새로 띄우지 않고 conflict다', () => {
+  for (const stop of [{sleep: true, conversation: 'c-1'}, {}]) {
+    for (const [reason, entries] of [
+      ['other-root', ended('/w/qa.app', {}, stop)],
+      ['other-root', ended('/w/qa app', {}, stop)],
+      ['other-profile', ended('/w/qa.app', {roleProfile: 'worker'}, stop)],
+    ]) {
+      const r = plan('/w/qa-app', entries, []);
+      assert.deepEqual([r.action, r.reason, r.session, r.ended, r.otherCwd], ['conflict', reason, TAKEN, true, entries[0].cwd], reason);
+    }
+  }
+  // 그 폴더가 지금 없어도(지웠거나 연결이 끊긴 디스크) 기록된 폴더 이름으로 알아본다.
+  const gone = planSuper({cwd: '/w/qa-app', home: HOME, entries: ended('/gone/qa.app'), alive: () => false,
+    rootOf: dir => (dir?.startsWith('/gone') ? null : dir)});
+  assert.deepEqual([gone.action, gone.reason, gone.ended], ['conflict', 'no-cwd', true]);
+});
+
+test('반대 방향 검사는 정규화로 이름이 같아진 폴더에만 건다: 같은 폴더·같은 이름의 두 폴더·지워진 하위 폴더·따로 지은 이름은 start다', () => {
+  const name = 'kadan-sample-repo-슈퍼감독';
+  const slept = cwd => [start(name, cwd), {kind: 'stop', session: name, sleep: true}];
+  const go = (cwd, entries, rootOf = dir => dir) => planSuper({cwd, home: HOME, entries, alive: () => false, rootOf}).action;
+  assert.equal(go('/a/sample-repo', slept('/a/sample-repo')), 'start');
+  assert.equal(go('/b/sample-repo', slept('/a/sample-repo')), 'start');
+  assert.equal(go('/a/sample-repo', slept('/a/sample-repo/pkg'), dir => (dir.endsWith('/pkg') ? null : dir)), 'start');
+  assert.equal(go('/a/sample-repo', slept('/a/other')), 'start');
+  assert.equal(go('/a/sample-repo', slept(undefined)), 'start');
+  assert.equal(go('/w/qa.app', ended('/w/qa.app')), 'start');
+});
+
 test('배선: 꺼진 이름과 겹치면 start를 부르지 않고 꺼져 있다는 사실과 깨우는 명령을 알린다', () => {
   const lines = [], saved = console.error;
   console.error = line => lines.push(line);

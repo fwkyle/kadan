@@ -306,6 +306,12 @@ test('#561 합류: 실제 cmdTake 배선이 promoteBriefSender·startWith(cmdSta
 // ---- 폴더 이름을 정규화한 이름이 꺼진 남의 역할과 겹칠 때(planSuper의 conflict + ended) ----
 test('꺼진 역할과 겹침: 겹치지 않는 이름·감독은 그대로 올리고, 겹치는 이름만 꺼져 있다고 알리며 멈춘다', () => {
   const role = 'qa-app-슈퍼감독', session = `kadan-${role}`;
+  // 반대 방향(qa.app이 꺼져 있고 qa-app에서 올림)도 같다. qa-app은 자동 감독 이름도 쓸 수 있다.
+  const back = [{kind: 'start', role, session, cwd: '/w/qa.app', roleProfile: 'super', cmd: 'claude', panePid: 1}, {kind: 'stop', role, session, sleep: true}];
+  const other = planSuper({cwd: '/w/qa-app', home: '/nonexistent', entries: back, alive: () => false, rootOf: dir => dir});
+  usage(() => planTake({plan: other, entries: back}), /꺼져 있는 kadan-qa-app-슈퍼감독과 겹친다.*\/w\/qa\.app/);
+  assert.equal(planTake({argv: ['내-슈퍼감독'], plan: other, entries: back}).role, '내-슈퍼감독');
+  assert.deepEqual(planTake({flags: {profile: 'conductor'}, plan: other, entries: back}), {role: 'qa-app-감독', profile: 'conductor', parent: '@user'});
   const entries = [{kind: 'start', role, session, cwd: '/w/qa-app', roleProfile: 'super', cmd: 'claude', panePid: 1}, {kind: 'stop', role, session, sleep: true}];
   const plan = planSuper({cwd: '/w/qa.app', home: '/nonexistent', entries, alive: () => false, rootOf: dir => dir});
   assert.deepEqual([plan.action, plan.ended], ['conflict', true]);

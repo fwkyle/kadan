@@ -59,6 +59,7 @@ function world(t, tag) {
   const home = ledgerHome(), saved = {};
   const work = fs.realpathSync(fs.mkdtempSync('/tmp/kls-')), repo = path.join(work, 'qa.app');
   fs.mkdirSync(repo);
+  fs.mkdirSync(path.join(work, 'qa-app'));
   for (const [key, value] of Object.entries({KADAN_SOCKET: `kls${process.pid}${tag}`, TMUX_TMPDIR: work, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8'})) {
     saved[key] = process.env[key]; process.env[key] = value;
   }
@@ -91,15 +92,17 @@ const pp=process.ppid;setInterval(()=>{try{process.kill(pp,0)}catch{process.exit
     return session;
   };
   const kadan = (...args) => kadanAs('', ...args);
-  const kadanAs = (caller, ...args) => {
+  const kadanAs = (caller, ...args) => kadanIn(repo, caller, ...args);
+  const kadanIn = (cwd, caller, ...args) => {
     fs.rmSync(ready, {force: true});
-    const r = spawnSync(process.execPath, [cli, ...args], {cwd: repo, encoding: 'utf8', timeout: 60000,
+    const r = spawnSync(process.execPath, [cli, ...args], {cwd, encoding: 'utf8', timeout: 60000,
       env: {...process.env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ROLE: caller, KADAN_NOTIFY: 'off', KADAN_ALT_CHECK_MS: '0'}});
     return {...r, all: r.stdout + r.stderr};
   };
   const seen = () => { until(() => fs.existsSync(ready) && fs.readFileSync(ready, 'utf8'), '다시 뜬 가짜 실행기'); return JSON.parse(fs.readFileSync(ready, 'utf8')); };
   const rows = session => readLedger(home).filter(e => e.session === session && (e.kind === 'start' || e.kind === 'stop'));
-  return {launch, kadan, kadanAs, seen, rows};
+  const other = (...args) => kadanIn(path.join(work, 'qa-app'), '', ...args); // 정규화하면 같은 이름이 되는 다른 폴더
+  return {launch, kadan, kadanAs, other, seen, rows};
 }
 
 for (const [tag, given] of [['old', OLD], ['new', NEW]]) {
@@ -141,6 +144,23 @@ test('실제 CLI: 슈퍼감독이 아닌 역할의 다른 이름은 지금처럼
   const before = w.rows(SESSION).length; // 이 파일의 시험은 격리 원장 하나를 함께 쓴다
   for (const command of ['restart', 'sleep', 'wake']) assert.notEqual(w.kadan(command, 'qa app-슈퍼감독').status, 0, command);
   assert.equal(w.rows(SESSION).length, before);
+});
+
+test('실제 CLI: qa.app에서 띄워 재운 슈퍼감독은 qa-app의 kadan super가 덮어쓰지 못하고, 그대로 깨어난다', {skip}, t => {
+  const w = world(t, 'back'), fresh = ['super', '--as', 'codex:test-model:low'];
+  if (w.rows(SESSION).at(-1)?.role === OLD) w.launch(NEW); // 앞 시험들이 같은 격리 원장에 남긴 옛 이름 세대를 새 이름 세대로 잇는다
+  else assert.equal(w.kadan(...fresh).status, 0);
+  assert.equal(w.seen().role, NEW);
+  const slept = w.kadan('sleep', NEW);
+  assert.equal(slept.status, 0, slept.all);
+  const before = w.rows(SESSION).length;
+  const refusedStart = w.other(...fresh);
+  assert.notEqual(refusedStart.status, 0, refusedStart.all);
+  assert.match(refusedStart.stderr, /꺼져 있는 kadan-qa-app-슈퍼감독과 겹친다[\s\S]*kadan wake qa-app-슈퍼감독/);
+  assert.equal(w.rows(SESSION).length, before, '새 시작 기록이 없다');
+  const woken = w.kadan('wake', NEW);
+  assert.equal(woken.status, 0, woken.all);
+  assert.equal(w.seen().argv.includes(ID), true, '같은 대화로 깨어난다');
 });
 
 test('실제 CLI: 자기 세션 잠재우기를 넘겨받은 프로세스는 옛 슈퍼감독만 받고 모르는 이름은 그대로 거절한다', {skip}, t => {

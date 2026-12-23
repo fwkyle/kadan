@@ -95,11 +95,14 @@ export function planSuper({ cwd, home, entries, alive, livePid = () => null, roo
   if (candidates.length > 1) return { action: "multiple", root, role, matches: candidates };
   if (candidates.length === 1) return { action: "attach", root, role, target: candidates[0] };
   // 정규화로 이름이 바뀐 폴더(qa.app → qa-app-슈퍼감독)는 꺼진 같은 이름이 남의 것일 수 있다. 새로 띄우면 그 세션의 마지막 시작이
-  // 바뀌어 잠든 대화를 깨울 수 없으므로, 그 시작 기록이 이 폴더의 슈퍼감독일 때만 새로 띄운다. 바뀌지 않은 이름은 start 규칙 그대로다.
-  if (folderName !== role && !alive(session)) {
+  // 바뀌어 잠든 대화를 깨울 수 없으므로, 그 시작 기록이 이 폴더의 슈퍼감독일 때만 새로 띄운다.
+  // 반대로 꺼진 쪽이 이름이 바뀐 폴더여도(꺼진 qa.app, 지금 qa-app) 같다. 원래 이름이 같은 두 폴더 등 정규화로 겹친 것이 아니면 start 규칙 그대로다.
+  if (!alive(session)) {
     const events = eventsBy.get(session) ?? [];
     const last = launchStart(events) ?? events.findLast(entry => entry.kind === "start");
-    const verdict = last ? belongs(last) : { ok: true };
+    const lastName = `${path.basename((last && rootOf(last.cwd)) ?? last?.cwd ?? "")}-슈퍼감독`;
+    const merged = folderName !== role || (lastName !== folderName && canonicalRoleName(lastName) === role);
+    const verdict = last && merged ? belongs(last) : { ok: true };
     if (!verdict.ok) {
       return { action: "conflict", root, role, session, reason: verdict.reason, otherCwd: last.cwd, ended: true, endedRole: roleOfStart(last) };
     }
