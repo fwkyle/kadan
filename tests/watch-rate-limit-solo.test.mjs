@@ -76,6 +76,8 @@ test('Retry-After를 따르고, 사용 한도·해석 못 한 Retry-After·입�
   const f = fixture(); f.seen.screen = `${failure}\nRetry-After: 300\n›`; f.tick(0);
   assert.equal(f.entries[0].dueAt, 300_000);
   const excluded = [`${failure}\ndaily quota exceeded\n›`, `${failure}\ninsufficient_quota\n›`, `${failure}\nRetry-After: soon\n›`,
+    `${failure}\nRetry-After:\n›`, `${failure}\nRetry-After:   \n›`, `${failure}\nRetry-After:\n90\n›`,
+    `${failure}\nweekly quota exceeded\n›`, `${failure}\nWeekly usage limit reached\n›`, `${failure}\n주간 사용 한도 초과\n›`,
     `${failure}\n■ You've hit your weekly limit.\n›`, `${failure}\n■ You've hit your usage limit.\n›`, `${failure}\n› 사람이 쓰는 중`,
     `${failure}\nWorking (1s • esc to interrupt)\n›`];
   for (const text of excluded) {
@@ -135,17 +137,42 @@ test('사람 입력 보호: 미리 보이면 기록·횟수 없이 미루고, �
   assert.deepEqual([worker.actions(), worker.alerts.length], [['scheduled', 'attempt', 'delivery-failed'], 1]);
 });
 
+test('예약은 만든 세대의 것이다: PID가 한 번 어긋나거나 새로 띄우면 그 주기에 취소하고 옛 예약으로 보내지 않는다(작업자도 같다)', () => {
+  for (const solo of [true, false]) {
+    const make = () => {
+      const f = fixture();
+      if (!solo) { f.observations = f.solo; f.solo = new Map(); f.tasks = [{role: SOLO, taskId: 'task'}]; }
+      f.tick(0);
+      return f;
+    };
+    // 1분에만 실물 PID가 다르다. 2분에 돌아와도 1분에 취소된 예약으로 보내지 않는다.
+    const flap = make(); flap.seen.pid = 2; flap.tick(60_000);
+    assert.deepEqual([flap.entries.at(-1).action, flap.entries.at(-1).reason], ['cancelled', 'no-active-owner']);
+    flap.seen.pid = 1; flap.tick(120_000);
+    assert.deepEqual([flap.sent.length, flap.actions()], [0, ['scheduled', 'cancelled']]);
+    // 새 세대: PID가 달라도, 같은 PID를 다시 받아도 옛 예약은 취소되고 새 예약이 처음부터 센다.
+    for (const pid of [2, 1]) {
+      const next = make(); Object.assign(next.seen, {pid, expectedPid: pid, startedAt: 'start-2'}); next.tick(60_000);
+      assert.deepEqual(next.actions(), ['scheduled', 'cancelled', 'scheduled'], `solo=${solo} pid=${pid}`);
+      assert.deepEqual([next.sent.length, next.entries.at(-1).dueAt], [0, 120_000]);
+      next.tick(120_000); assert.equal(next.sent.length, 1);
+    }
+    const dead = make(); dead.seen.alive = false; dead.tick(60_000);
+    assert.equal(dead.entries.at(-1).reason, 'no-active-owner');
+  }
+});
+
 // ---- 감시 순회: 실제 원장 판독기(수집 손잡이)와 가짜 바닥 ----
 const start = (role, roleProfile, pid, extra = {}) => ({kind: 'start', role, session: `kadan-${role}`, panePid: pid, harness: 'codex', model: 'gpt-6-sol',
   roleProfile, t: iso(0), ...extra});
 const CARD = {id: 'task', key: 'qa/task', role: WORKER, board: 'qa', status: 'assigned', activity: 'running', workType: 'execution', at: iso(0)};
-async function simulate({screens = {}, until = 3, onRead = () => {}, hold = () => null, soloExtra = {}, resume = () => {}} = {}) {
+async function simulate({screens = {}, until = 3, onRead = () => {}, hold = () => null, soloExtra = {}, workerExtra = {}, resume = () => {}} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-solo-429-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const cards = [CARD], roles = [[SOLO, 1], [WORKER, 2], [BOSS, 3]];
   const add = entry => appendLedger({t: iso(minute * 60_000), ...entry}, home);
   let minute = 0, reads = 0;
-  add(start(SOLO, 'solo', 1, soloExtra)); add(start(WORKER, 'worker', 2)); add(start(BOSS, 'conductor', 3));
+  add(start(SOLO, 'solo', 1, soloExtra)); add(start(WORKER, 'worker', 2, workerExtra)); add(start(BOSS, 'conductor', 3));
   add({kind: 'send', role: WORKER, session: `kadan-${WORKER}`, taskId: 'task', executionKey: 'qa/task', by: BOSS});
   const reader = createWatchMailReader(home, null, {readCards: () => cards, readWorks: () => []});
   const resumes = [], alerts = [], enters = [], continues = [], controller = new AbortController();
@@ -224,6 +251,30 @@ test('감시 순회: 예약 뒤 solo가 다른 프로필이 되면 취소한다(
   }
 });
 
+test('감시 순회: 전송 직전 stop 뒤 같은 PID로 새로 뜬 세션에는 이전 세대의 재개를 보내지 않는다(solo·작업자)', async () => {
+  for (const [role, pid, profile] of [[SOLO, 1, 'solo'], [WORKER, 2, 'worker']]) {
+    let added = false;
+    const result = await simulate({screens: {[role]: () => screen(1)}, until: 2, soloExtra: OTHER, workerExtra: OTHER, onRead: read => {
+      if (added || read.minute !== 1 || read.nth !== 2) return;
+      added = true;
+      read.add({kind: 'stop', role, session: `kadan-${role}`});
+      read.add(start(role, profile, pid, {...OTHER, t: iso(60_000)}));
+      // PID·화면·프로필은 그대로다. 다른 것은 시작 시각뿐이다.
+    }});
+    assert.ok(added);
+    assert.deepEqual([result.resumes, actions(result)], [[], ['scheduled', 'cancelled:pre-send-changed']], role);
+  }
+});
+
+test('감시 순회: 보류가 아닌 확인 실패는 끝없이 미루지 않고 보내 본 결과로 닫는다', async () => {
+  for (const code of ['KADAN_AI_PROCESS_UNVERIFIED', 'KADAN_HERDR_CONNECTION', 'KADAN_NOTIFY_CHECK_FAILED']) {
+    const result = await simulate({screens: solo429, until: 4, soloExtra: OTHER, hold: () => ({code, message: 'fixture'}),
+      resume: () => { throw held(code); }});
+    assert.deepEqual(actions(result), ['scheduled', 'attempt', 'delivery-failed:not-retried'], code);
+    assert.deepEqual(result.limitAlerts, []);
+  }
+});
+
 test('감시 순회: 사람이 그 창을 쓰는 동안 미루고(30초 기준) 손을 떼면 보낸다. 작업자 재개는 이 사전 확인을 거치지 않는다', async () => {
   const guards = [];
   const result = await simulate({screens: {...solo429, [WORKER]: () => screen(1)}, until: 5, soloExtra: OTHER, hold: ({session, guard, minute}) => {
@@ -259,15 +310,17 @@ test('감시 순회: 429 재개가 걸린 solo에는 같은 주기에 자동 계
 });
 
 // ---- 실제 전송 길: createWatchSenders → guardedSend → tmux 바닥의 입력 검사(가짜 tmux 명령) ----
-function senders({human = null, screenText = screen(1)} = {}) {
+function senders({human = null, screenText = screen(1), pastedScreen = screenText, onPaste = () => {}} = {}) {
   const calls = [], kinds = [];
   const run = args => {
     calls.push(args[0]);
+    if (args[0] === 'paste-buffer') onPaste();
     if (args[0] === 'display-message') return args.at(-1) === '#{pane_in_mode}' ? '0' : '1|0';
     if (args[0] === 'show-options') return human === null ? '' : String(human);
     return '';
   };
-  const floor = {name: 'tmux', alive: () => true, pid: () => '1', read: () => screenText, list: () => [],
+  const floor = {name: 'tmux', alive: () => true, pid: () => '1', list: () => [],
+    read: () => (calls.includes('paste-buffer') ? pastedScreen : screenText),
     notificationHold: (session, guard) => notificationHold(session, guard, {run}),
     send: (session, text, options) => { floor.sent = {text, options}; return sendTmux(session, text, {...options, run, spawn: () => ({status: 0, stdout: ''})}); }};
   const home = process.env.KADAN_HOME;
@@ -299,4 +352,28 @@ test('실제 전송: solo 재개는 수명 3종만 읽고 지침·읽음 안내 
   const worker = senders(); worker.resume429(SOLO, TEXT(1), '1');
   assert.ok(worker.kinds.includes('send'));
   assert.match(worker.floor.sent.text, /inbox ack/);
+});
+
+test('실제 전송: 문구를 붙인 뒤 뜬 선택 창·바뀐 세대에는 Enter를 누르지 않고 다시 보내지 않을 실패로 닫는다', () => {
+  const home = process.env.KADAN_HOME;
+  appendLedger(start(SOLO, 'solo', '1'), home);
+  const generic = `${'─'.repeat(32)}\n  Select model\n\n  ❯ 1. Default\n    2. Fable\n\n  Enter to confirm · Esc to cancel`;
+  for (const [code, options] of [
+    ['KADAN_CHOICE_DIALOG', {pastedScreen: `${screen(1)}\n${generic}`}],
+    ['KADAN_CHOICE_DIALOG', {pastedScreen: `${screen(1)}\n${S.accountDialog()}`}],
+    ['KADAN_CHOICE_SCREEN_UNREADABLE', {pastedScreen: ''}],
+    ['generation-changed-before-enter', {onPaste: () => {
+      appendLedger({kind: 'stop', role: SOLO, session: SESSION}, home);
+      appendLedger(start(SOLO, 'solo', '1', {t: iso(1000)}), home);
+    }}],
+  ]) {
+    const late = senders(options);
+    assert.throws(() => late.resume429(SOLO, TEXT(1), '1', {solo: true}), e => e.code === code && e.delivery === 'unknown', code);
+    assert.deepEqual([late.calls.includes('paste-buffer'), late.calls.includes('send-keys')], [true, false], code);
+  }
+  const plain = senders(); plain.resume429(SOLO, TEXT(1), '1', {solo: true});
+  assert.ok(plain.calls.includes('send-keys'));
+  // 작업자·검수자 재개에는 이 확인을 얹지 않는다(지금 동작 그대로).
+  const worker = senders(); worker.resume429(SOLO, TEXT(1), '1');
+  assert.equal(worker.floor.sent.options.beforeEnter, undefined);
 });

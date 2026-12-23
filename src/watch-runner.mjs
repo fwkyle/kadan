@@ -602,7 +602,9 @@ export async function runWatch({
         const solo=soloObservations.has(session);
         try {
           // solo는 사람이 직접 쓰는 창이다: 최근 입력·기록보기 중이면 원장을 읽기 전에 미룬다(전송 직전 검사는 guardedSend가 또 한다).
-          if(solo&&floor.notificationHold?.(session,{humanIdleMs:humanIdleMsFor({roleProfile:'solo'})}))return 'held';
+          // 보류 코드만 미룬다. 연결·프로세스 확인 실패 같은 다른 오류는 그대로 보내 보고 전달 실패로 닫는다(끝없이 미루지 않게).
+          const held=solo?floor.notificationHold?.(session,{humanIdleMs:humanIdleMsFor({roleProfile:'solo'})}):null;
+          if(held&&isNotificationHold({...held,delivery:'not-sent'}))return 'held';
           const currentCards=readCards();
           const currentEntries=projectEntries(readEntries(), currentCards);
           if(solo){
@@ -617,7 +619,9 @@ export async function runWatch({
           const lastInput=list=>watchEntries(list,['send']).findLast(e=>e.kind==='send'&&e.transport!=='mailbox'&&e.role===seen.role);
           if(JSON.stringify(lastInput(entries))!==JSON.stringify(lastInput(currentEntries)))return false;
           const current=collectRoles(floor,currentEntries,new Set([session])).observations.get(session);
+          // 시작 시각까지 본다: 끈 뒤 새로 띄운 세션이 같은 PID를 받아도 이전 세대의 재개를 보내지 않는다.
           return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
+            current.startedAt===seen.startedAt &&
             terminal429(current.screen,cycleAt)?.fingerprint===fingerprint;
         } catch { return false; }
       },

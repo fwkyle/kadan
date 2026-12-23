@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {isNotificationHold} from './notification-guard.mjs';
 
 export const RETRY_DELAYS = [60_000, 120_000, 180_000];
-const hardLimit = /insufficient_quota|billing_hard_limit|daily.{0,30}(quota|limit)|individual quota reached|requests per day|\bRPD\b|credit.{0,20}(exhausted|insufficient)|잔액 부족|일일.{0,10}한도/iu;
+const hardLimit = /insufficient_quota|billing_hard_limit|(?:daily|weekly).{0,30}(quota|limit)|individual quota reached|requests per day|\bRPD\b|credit.{0,20}(exhausted|insufficient)|잔액 부족|(?:일일|주간).{0,10}한도/iu;
 
 // 실제 사용 한도 줄(일일·주간·세션·사용·agy 개인 한도·Claude 2.1.334 한도 바닥글).
 // 낱말표의 usage-limit이 이 식을 그대로 쓴다(watch-stop-phrases.mjs) — 줄 맨 앞(표시 기호 하나 허용)만 본다.
@@ -27,9 +27,10 @@ export function terminal429(screen, now) {
   if (!/^\s*›\s*(?:Ask Codex to do anything)?\s*$/mu.test(tail)) return null;
   if (lines.slice(index).some(line => /^\s*›\s*\S/u.test(line) && !/^\s*›\s*Ask Codex to do anything\s*$/u.test(line))) return null;
   const error = tail.split(/^\s*›/mu)[0].trim();
-  const retry = error.match(/Retry-After\s*:\s*([^\n]+)/iu)?.[1]?.trim();
+  // 헤더 줄이 있는데 값이 비어 있으면(다음 줄은 값이 아니다) 해석 불가로 막는다. 헤더가 없을 때만 기본 간격을 쓴다.
+  const retry = error.match(/Retry-After[^\S\n]*:([^\n]*)/iu)?.[1].trim();
   let afterMs = 0;
-  if (retry) {
+  if (retry !== undefined) {
     afterMs = /^\d+(?:\.\d+)?$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - now;
     if (!Number.isFinite(afterMs)) return {blocked: true};
   }
@@ -55,9 +56,12 @@ export class RateLimitRetry {
     if (!retries) entries = watchEntries(entries, ['rate-limit-retry', 'done', 'send']);
     const latest = retries ? Array.from(retries.values(), row => row.last)
       : new Map(entries.filter(e=>e.kind==='rate-limit-retry').map(e=>[e.key,e]));
+    // 예약은 만든 그 세대의 것이다. 이름이 같아도 PID가 어긋났거나 새로 띄운 세션이면 그 주기에 바로 취소한다.
+    const sameGeneration = (seen, last) => Boolean(seen?.alive && seen.pid) && String(seen.pid) === String(seen.expectedPid)
+      && String(last.key).startsWith(`${last.session}:${seen.startedAt}:${seen.pid}:`);
     for(const last of latest.values()) {
-      const owned = last.solo ? soloObservations.has(last.session)
-        : observations.has(last.session) && tasks.some(t=>t.role===last.role&&t.taskId===last.taskId);
+      const owned = sameGeneration((last.solo ? soloObservations : observations).get(last.session), last)
+        && (last.solo || tasks.some(t=>t.role===last.role&&t.taskId===last.taskId));
       if(last.action==='scheduled' && !owned)
         this.record({...last, action:'cancelled', at:now, reason:'no-active-owner'});
     }

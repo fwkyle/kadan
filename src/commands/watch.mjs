@@ -310,7 +310,17 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
         throw new Error('429 재개 세대 변경');
       }
       assertNoChoiceDialog(selectedFloor, session);
-      sendFresh({floor:selectedFloor, session, role, message, source:'watch', recordedPid:expectedPid,
+      // solo: 붙여넣은 뒤 Enter까지 1초 사이에 선택 창이 뜨거나 세대가 바뀌면 Enter를 누르지 않는다. 바닥이 본문은 붙은 실패(unknown)로
+      // 닫으므로 다시 보내지 않는다. beforeEnter를 모르는 바닥(herdr)은 이 값을 무시한다(자기 전송 검사만 한다).
+      const target = !solo ? selectedFloor : {...selectedFloor, send: (to, body, sendOptions) => selectedFloor.send(to, body,
+        {...sendOptions, beforeEnter: () => {
+          const latest = readStart(session);
+          if (String(recordedPid(latest)) !== String(expectedPid) || latest?.t !== start?.t) {
+            throw Object.assign(new Error('Enter 직전 세대 변경'), {code:'generation-changed-before-enter'});
+          }
+          assertNoChoiceDialog(selectedFloor, session);
+        }})};
+      sendFresh({floor:target, session, role, message, source:'watch', recordedPid:expectedPid,
         ...(solo ? {notificationOnly:true, omitInstructions:true, notificationGuard:{humanIdleMs:humanIdleMsFor(start)}} : {})});
     },
     sendQueueEnter: typeof selectedFloor.sendEnter === 'function' ? (role, expectedPid) => {
