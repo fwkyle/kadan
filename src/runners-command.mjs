@@ -108,7 +108,13 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
   if (action === 'model' && flags.remove) return removeRunnerModel(home, {runner: role, model: flags._model, ...meta});
   if (action === 'model') return setRunnerModel(home, {runner: role, model: flags._model, efforts: flags.efforts, ...meta});
   if (action === 'block') return blockModel(home, {model: role, roles: flags.roles, ...meta});
-  if (action === 'unblock') return unblockModel(home, {model: role, roles: flags.roles, ...meta});
+  if (action === 'unblock') {
+    // --roles를 빠뜨리거나 --role로 잘못 쓴 값을 무시하면 모델 차단이 통째로 풀린다. 풀기 전에 거절한다.
+    const hint = '일부 역할만 풀려면 --roles <역할,…>로 준다(통째로 풀려면 --roles 없이 모델 이름만)';
+    if (model !== undefined) throw new Error(`unblock은 모델 이름 하나만 받는다(남은 값: ${model}) — ${hint}`);
+    if (flags.role !== undefined) throw new Error(`unblock에는 --role 옵션이 없다 — ${hint}`);
+    return unblockModel(home, {model: role, roles: flags.roles, ...meta});
+  }
   if (action === 'preset' && PRESET_ACTIONS.includes(role)) {
     if (role === 'add') return addPreset(home, {name: model, from: typeof flags.from === 'string' ? flags.from : undefined, ...meta});
     if (role === 'rename') return renamePreset(home, {from: model, to: extra, ...meta});

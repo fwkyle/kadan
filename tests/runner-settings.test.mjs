@@ -383,6 +383,27 @@ test('CLI unblock: 출력에 요약 한 줄이 나오고 설정 파일에는 남
   assert.deepEqual([last.action, last.before.roles, last.after.roles, last.summary], ['unblock', ['reviewer', 'worker'], ['worker'], undefined]);
 });
 
+test('CLI unblock: --roles를 빠뜨린 역할 이름과 --role 오타는 거절하고 설정 파일·원장이 그대로다', () => {
+  const f = fixture(); initialize(f);
+  blocker(f)('reviewer,worker', '막은 이유');
+  const file = path.join(f.home, 'runner-settings.json');
+  const hint = '일부 역할만 풀려면 --roles <역할,…>로 준다(통째로 풀려면 --roles 없이 모델 이름만)';
+  const extra = `unblock은 모델 이름 하나만 받는다(남은 값: reviewer) — ${hint}`;
+  const typo = `unblock에는 --role 옵션이 없다 — ${hint}`;
+  const events = () => readLedger(f.home).filter(e => e.kind === 'runner-settings').length;
+  const bytes = fs.readFileSync(file), count = events();
+  for (const [args, message] of [[['reviewer'], extra], [['reviewer', '--roles', 'worker'], extra],
+    [['--role', 'reviewer'], typo], [['--role'], typo], [['--roles', 'worker', '--role', 'reviewer'], typo]]) {
+    const r = spawnSync(process.execPath, [cli, 'runners', 'unblock', ASTRA, ...args, '--revision', '2', '--reason', '푸는 이유'],
+      {env: {...process.env, KADAN_HOME: f.home, KADAN_WINDOW: 'none', KADAN_ROLE: ''}, encoding: 'utf8', timeout: 20_000});
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.ok(r.stderr.includes(message), `${args.join(' ')}: ${r.stderr}`);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    assert.equal(events(), count);
+  }
+  assert.equal(readSettings(f.home).revision, 2);
+});
+
 // 프리셋 분리 PR 4(기대값 표 M11): 새로 만드는 설정 파일은 기계 공통 다섯 자리를 machine 칸에 둔다(프리셋에는 네 자리만).
 test('M11 새 설치: 감지로 채우는 슈퍼감독 값은 machine에, 작업자·일반감독 값은 프리셋에 들어간다', () => {
   const f = fixture();
