@@ -94,7 +94,9 @@ test('다른 프로세스가 조회 캐시를 쥔 동안 roles는 1초 안에 20
       const home = process.env.KADAN_HOME;
       const server = createWallServer(() => { throw new Error('no snapshot'); },
         {home, warmAfterMs: 0, ...createDashboardReaders(home)});
-      server.listen(0, '127.0.0.1', () => console.log(server.address().port));`, [], {KADAN_HOME: home});
+      server.listen(0, '127.0.0.1', () => console.log(server.address().port));`, [],
+    // 시험 파일끼리 같이 쓰는 소켓 대신 이 시험만의 소켓(서버 없음)을 본다.
+    {KADAN_HOME: home, KADAN_SOCKET: `krl${process.pid}`, KADAN_LITE_SOCKET: `krl${process.pid}`});
     const port = Number(line);
     assert.ok(port > 0 && port !== 8790);
     // 예열: 앞 값과 presets의 상태표 재료를 만든다.
@@ -179,9 +181,11 @@ test('잠긴 동안 붙은 손상 줄(broken·kind 없음·깨진 JSON)은 503�
     assert.equal((await request(port, '/api/dashboard/sleeping')).status, 200);
     lockCache(t, home);
     add(home);
-    for (const name of ['roles', 'roles', 'sleeping', 'sleeping']) {
+    for (const [i, name] of ['roles', 'sleeping', 'roles', 'sleeping'].entries()) {
       const res = await request(port, `/api/dashboard/${name}?fresh`);
       assert.equal(res.status, 503, `${name} ${add}`);
+      // 잠금 때문이 아니라 꼬리에서 손상을 보고 낸 503이다.
+      if (i < 2) assert.match(res.body, /원장 손상/, `${name} ${add}`);
       assert.ok(res.ms <= 1000, `${name} ${Math.round(res.ms)}ms`);
     }
   }
@@ -511,7 +515,7 @@ test('프로세스 조회 기억: 15초 뒤엔 옛 값을 바로 주며 뒤에�
 
 test('프로세스 조회가 대기 한도를 넘으면 processesOk: false로 1초 안에 답한다', async t => {
   const home = makeHome(t);
-  const readProcesses = createAsyncProcessCache(() => new Promise(() => {}));
+  const readProcesses = createAsyncProcessCache(() => new Promise(() => {}), {waitMs: 150});
   const port = await serve(t, home, {loadRoles: rolesReader(home, {readProcesses,
     listSessions: () => [session('app-작업자', 1)]})});
   const res = await request(port, '/api/dashboard/roles'), body = JSON.parse(res.body);

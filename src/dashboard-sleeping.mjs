@@ -414,10 +414,14 @@ export function createDashboardSleepingReader(home, {
     if (!current.sleepers.length) return body(current, []);
     const liveOf = list => new Set(list.filter(item => item.alive !== false).map(item => item.session));
     stats.sessions++;
-    let listed;
-    try { listed = sessionsOf(); } catch { return body(current, assemble(current, null)); }
-    if (typeof listed?.then !== 'function') return body(current, assemble(current, liveOf(listed)));
-    return listed.then(liveOf).catch(() => null).then(live => body(current, assemble(current, live)));
+    const finish = live => body(current, assemble(current, live));
+    let live = null;
+    try {
+      const listed = sessionsOf();
+      if (typeof listed?.then === 'function') return listed.then(liveOf).catch(() => null).then(finish);
+      live = liveOf(listed);
+    } catch { live = null; }
+    return finish(live);
   }
   const body = (current, sleeping) => ({collectedAt: new Date(now()).toISOString(), sleeping,
     ...(current.stale ? {stale: true} : {})});
