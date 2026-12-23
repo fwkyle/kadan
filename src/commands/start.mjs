@@ -91,10 +91,12 @@ export function lateAutopilotFor({ role, roleProfile, via = "start", home = ledg
 
 // 새로 만들기 전용(createOnly)으로 부른 쪽에 "이름이 이미 쓰인다"만 따로 알리는 오류. 다른 실패는 지금처럼 알리고 끝난다.
 export const SESSION_EXISTS = "KADAN_SESSION_EXISTS";
-const sessionExists = session => Object.assign(new Error(`같은 이름의 세션이 이미 있다: ${session}`), { code: SESSION_EXISTS, exitCode: 2 });
+const sessionExists = session =>
+  Object.assign(new Error(`같은 이름의 세션이 이미 있다: ${session}`), { code: SESSION_EXISTS, exitCode: 2 });
 // 바닥의 중복 세션 실패인가. 문구를 여기 다시 적지 않고 바닥이 만드는 사유 낱말과 맞춘다(floor-tmux.mjs createFailureReason).
 const DUPLICATE_REASON = createFailureReason({ stderr: "duplicate session" }).split("(")[0];
-export const isDuplicateSessionFailure = error => String(error?.message ?? "").startsWith(`세션 생성 실패: ${DUPLICATE_REASON}(`);
+export const isDuplicateSessionFailure = error =>
+  String(error?.message ?? "").startsWith(`세션 생성 실패: ${DUPLICATE_REASON}(`);
 
 // createOnly(셋째 인자, 명령줄 옵션이 아니다): 살아 있는 세션에 붙지 않는다. 이름이 이미 쓰이면 끝내지 않고 SESSION_EXISTS를 던져
 // 부른 쪽(kadan solo)이 다음 번호를 고르게 한다. 정상으로 돌아오면 이번 호출이 새 세션을 만든 것이다.
