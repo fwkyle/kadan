@@ -20,6 +20,7 @@ import {verifyStorage} from '../src/storage-migration.mjs';
 import {withDashState} from '../src/dashboard-state-store.mjs';
 import {readMailboxViewPage} from '../src/mail-view.mjs';
 import {CardStore} from '../src/card-store.mjs';
+import {WorkStore} from '../src/work-store.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
 
 const MAIL_INDEX = 'idx_events_send_mail_id', KIND_INDEX = 'idx_events_system_kind';
@@ -224,17 +225,26 @@ test('깨진 JSON 행이 이미 있는 홈: 색인을 만들 수 없어 쓰기�
   assert.throws(() => readLedger(home), /JSON/);
 });
 
-test('색인이 없는 기존 홈: 읽기 전용 명령은 색인을 만들지 않고 정상으로 답한다', () => {
+test('색인이 없는 기존 홈: 읽기 전용 명령은 색인을 만들지 않고 정상으로 답한다', t => {
   const {home} = filledHome();
+  new WorkStore(home).create({key: 'r/w', title: 'w', goal: 'g', scope: 's', acceptance: 'a', owner: OWNER, repoPath: home});
+  // status는 세션이 있어야 원장을 읽는다. 다른 시험 파일의 세션이 섞이지 않게 소켓을 따로 쓴다.
+  const socket = `kadan-indexes-${process.pid}`, env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket,
+    KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off'};
+  for (const name of ['TMUX', 'TMUX_PANE']) delete env[name];
+  const tmux = (...args) => spawnSync('tmux', ['-L', socket, '-f', '/dev/null', ...args], {env, encoding: 'utf8'});
+  t.after(() => tmux('kill-server'));
+  assert.equal(tmux('new-session', '-d', '-s', SESSION, 'cat').status, 0);
   const cli = (...args) => {
-    const env = {...process.env, KADAN_HOME: home, KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off'};
     const out = spawnSync(process.execPath, [CLI, ...args], {env, encoding: 'utf8'});
     assert.equal(out.status, 0, `${args}: ${out.stderr}`);
-    return out.stdout;
+    return out.stdout.replace(/"elapsedMs": \d+/g, '"elapsedMs": 0'); // 부른 때까지 흐른 시간만 매번 다르다
   };
   const commands = [['status'], ['work', 'list'], ['work', 'list', '--open'], ['inbox', '--role', WORKER], ['card', 'show', 'r/a'],
     ['storage', 'verify']];
   const before = commands.map(args => cli(...args));
+  assert.match(before[0], new RegExp(`^${SESSION} .*PID변경\\(20→\\d+\\).*\\n$`), '원장에서 마지막 시작을 읽었다');
+  assert.match(before[1], /r\/w/);
   dropIndexes(home);
   const schema = pragma(home, 'schema_version'), version = storageVersion(home);
   assert.deepEqual(commands.map(args => cli(...args)), before);
