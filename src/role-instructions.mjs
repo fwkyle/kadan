@@ -14,8 +14,13 @@ import {effectiveCardRole,workEntries} from './handover-state.mjs';
 import {shellQuote} from './mail-instructions.mjs';
 import {createMailGenerations} from './mail-generation.mjs';
 import {isRoleName as roleName} from './role-name.mjs';
+import {SOLO_PROFILE} from './solo-guard.mjs';
 
 export const ROLE_PROFILES = ['secretary','super','conductor','worker','reviewer'];
+// 자유 세션(solo): 시작 기록에는 적지만 지침 틀·요약·설정 roles에는 없는 프로필이다(docs/role-instructions.md "자유 세션").
+// 시작할 때 받는 값은 START_ROLE_PROFILES(6종), 지침 틀이 있는 값은 ROLE_PROFILES(5종) 그대로다.
+export {SOLO_PROFILE};
+export const START_ROLE_PROFILES = [...ROLE_PROFILES,SOLO_PROFILE];
 const root = fileURLToPath(new URL('..',import.meta.url));
 const templateRoot = path.join(root,'skills/kadan-conductor/references/role-templates');
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -36,6 +41,11 @@ function failure(message) {
 }
 export function validateRoleProfile(profile) {
   if (!ROLE_PROFILES.includes(profile)) throw failure(`profile은 ${ROLE_PROFILES.join('|')} 중 하나여야 합니다`);
+  return profile;
+}
+// 시작 기록에 적을 수 있는 프로필(6종). 설정 파일 roles·지침 틀 이름은 위 5종 검사를 그대로 쓴다.
+export function validateStartProfile(profile) {
+  if (!START_ROLE_PROFILES.includes(profile)) throw failure(`profile은 ${START_ROLE_PROFILES.join('|')} 중 하나여야 합니다`);
   return profile;
 }
 function readFile(file, {template=false}={}) {
@@ -82,10 +92,10 @@ export function readRoleInstructionsConfig(home) {
 // 재사용은 같은 시작 세대의 명시 프로필을 보존한다. 프로필이 없던 세대에 소급 등록하지 않는다.
 export function startRoleProfile({home,role,profile,previous,reusing=false}) {
   const config=readRoleInstructionsConfig(home);
-  if (profile !== undefined) validateRoleProfile(profile);
+  if (profile !== undefined) validateStartProfile(profile);
   if (reusing) {
     if (profile !== undefined && profile !== previous?.roleProfile) throw failure('재사용 세션의 profile을 바꿀 수 없습니다. 기존 세대를 보존하세요');
-    return previous?.roleProfile == null ? undefined : validateRoleProfile(previous.roleProfile);
+    return previous?.roleProfile == null ? undefined : validateStartProfile(previous.roleProfile);
   }
   return profile ?? (Object.hasOwn(config.roles,role) ? config.roles[role] : undefined);
 }
@@ -138,10 +148,16 @@ function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCar
   };
   return {works,cards,card,work,parents,hierarchyPath,active,unavailable,identity};
 }
+// 자유 세션(solo)은 지침을 붙이지 않는다: 프로필 없음 + 근거 'solo'로 돌려 기존 "적용 안 됨" 길을 탄다.
+// 보내는 쪽이 다른 프로필을 넘겨도 받는 역할의 지금 시작 기록이 solo면 solo가 먼저다(직접 전송·저장 우편 읽기 공통).
+const SOLO_SELECTED={profile:null,source:SOLO_PROFILE};
 function explicitProfile({role,profile,entries,config}) {
-  if (profile !== undefined) return {profile:validateRoleProfile(profile),source:'explicit'};
+  if (profile !== undefined) validateStartProfile(profile);
   const latest=entries.filter(e=>e.role===role&&['start','stop'].includes(e.kind)).at(-1);
-  if (latest?.kind==='start' && latest.roleProfile != null) return {profile:validateRoleProfile(latest.roleProfile),source:'start'};
+  const started=latest?.kind==='start' && latest.roleProfile != null ? validateStartProfile(latest.roleProfile) : null;
+  if (profile === SOLO_PROFILE || started === SOLO_PROFILE) return SOLO_SELECTED;
+  if (profile !== undefined) return {profile,source:'explicit'};
+  if (started) return {profile:started,source:'start'};
   if (Object.hasOwn(config.roles,role)) return {profile:config.roles[role],source:'roles'};
   if (role==='비서') return {profile:'secretary',source:'mailbox-role'};
   return null;

@@ -453,7 +453,8 @@ export const setCleanInfraDashboard = (on) => { cleanInfraDashboard = Boolean(on
 export const paneSocketEnv = (socket = currentSocket()) => `KADAN_PANE_SOCKET=${socket}`;
 
 // home: 역할 프로세스가 KADAN_HOME을 물려받게 한다(Stop 훅이 감시기와 같은 spool 폴더를 쓰도록). 없으면 넣지 않는다.
-export function buildTmuxCreateArgv({ session, role, cwd, cmd, home }) {
+// roleProfile: 시작 기록에 적을 프로필(있을 때만). Stop 훅이 원장을 읽지 않고 자유 세션(solo)을 알아보는 값이다(stop-hook.mjs).
+export function buildTmuxCreateArgv({ session, role, cwd, cmd, home, roleProfile }) {
   const environmentRole = session.startsWith("kadan-")
     ? session.slice("kadan-".length)
     : role;
@@ -467,6 +468,7 @@ export function buildTmuxCreateArgv({ session, role, cwd, cmd, home }) {
     "-e",
     `KADAN_ROLE=${environmentRole}`,
     ...(home ? ["-e", `KADAN_HOME=${home}`] : []),
+    ...(typeof roleProfile === "string" && roleProfile ? ["-e", `KADAN_ROLE_PROFILE=${roleProfile}`] : []),
     "-e",
     paneSocketEnv(),
     ...inlineScreenEnv(cmd).flatMap(value => ["-e", value]),
@@ -494,9 +496,9 @@ export function createFailureReason(result) {
   return `${known ?? "원인 미분류"}(tmux 종료 코드 ${result.status ?? "없음"}; 서버 오류 문구는 표시하지 않는다)`;
 }
 
-function create({ session, role, cwd, cmd }) {
+function create({ session, role, cwd, cmd, roleProfile }) {
   ensureTmuxConf();
-  const result = tmux(buildTmuxCreateArgv({ session, role, cwd, cmd, home: process.env.KADAN_HOME }));
+  const result = tmux(buildTmuxCreateArgv({ session, role, cwd, cmd, home: process.env.KADAN_HOME, roleProfile }));
   if (result.status !== 0) {
     // tmux stderr는 싣지 않는다 — 명령 낱말을 어떤 꼴로 되풀이할지 알 수 없어 지우기로는 막을 수 없다.
     // 아는 사유는 고정 낱말로만 말하고, 그 밖은 종료 코드만 낸다.

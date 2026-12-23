@@ -17,6 +17,7 @@ import { inspectCardSendIdentity, launchIdentityOf } from "./ai-identity.mjs";
 import { effectiveCardRole } from "./handover-state.mjs";
 import { inspectDispatchRunnerGuard, resolveGuardPreset } from "./dispatch-runner-guard.mjs";
 import { readSettings } from "./runner-settings.mjs";
+import { assertNotSoloDispatch } from "./solo-guard.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -93,6 +94,9 @@ export function guardedSend({
   }
   const mailId=randomUUID();
   const originalTaskId=taskId;
+  // 두 번째 문: 배정 입구가 먼저 막지만, 배정과 전송 사이에 받는 이름이 자유 세션(solo)으로 바뀌었으면 여기서 보내지 않는다.
+  // 이미 읽은 원장만 본다(추가 읽기 없음). 일반 우편(taskId 없음)은 거치지 않는다.
+  if (taskId != null) assertNotSoloDispatch(entries, role);
   if (taskId != null) {
     const store=new CardStore(home);cards??=readCards();
     const card = store.checkSend(mailContext?.executionKey||taskId,role,cards,entries);

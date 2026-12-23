@@ -70,6 +70,21 @@ export function confirmPaneConversation({session, start, harness, model, spec, d
   }
 }
 
+// 던지지 않는 대조용 조회: 이 pane이 연 대화를 "확정 | 미확정(그때 본 번호 묶음) | 읽지 못함"으로 돌려준다.
+// 밖에서 대화 번호로 가리킨 kadan take가 살아 있는 자유 세션(solo)마다 부른다(solo-guard.mjs soloTakeConflict).
+//   {state:'confirmed', id} · {state:'undetermined', seen:[번호…]} · {state:'unreadable', reason}
+// 미확정은 대화 찾기(findConversation)가 하나로 정하지 못한 경우뿐이고, 그 거절이 실어 준 seenConversations를 그대로 넘긴다.
+// pane·실행기 사슬을 못 정했거나 설정 표에 찾는 방식이 없으면 읽지 못함이다(요청 번호와 이어 줄 근거가 없다).
+export function paneConversationTrace({session, start, harness, model, spec, deps}) {
+  try {
+    checkConversationSpec(spec);
+    return {state: 'confirmed', id: confirmPaneConversation({session, start, harness, model, spec, deps})};
+  } catch (error) {
+    if (error?.reason === 'undetermined') return {state: 'undetermined', seen: [...(error.seenConversations ?? [])]};
+    return {state: 'unreadable', reason: error?.reason ?? 'error'};
+  }
+}
+
 // 남은 시간만큼만 기다리는 프로세스 실행기. 상한을 넘기면 timedOut을 켜고 던진다.
 // process-tree.mjs의 조회 함수들이 run을 받으므로 그 파일은 고치지 않는다.
 export function budgetedRun(budgetMs, {run = spawnSync, now = Date.now} = {}) {

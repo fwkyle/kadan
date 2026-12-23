@@ -360,3 +360,14 @@ test('강제 전달 기록에 복사 모드 해제 사실이 남는다', () => {
   tracker.delivered('w', {copyModeReleased: true});
   assert.equal(records[0].copyModeReleased, true);
 });
+
+test('자유 세션(solo)은 알림밀림 경보에서만 빠진다: 연속 횟수와 5번째 강제 넣기는 그대로', () => {
+  const tracker = new NotifyHoldTracker();
+  for (let i = 0; i < NOTIFY_WARN_AT; i++) cycle(tracker, {held: ['memo-free', 'w']});
+  assert.deepEqual(tracker.alerts().map(a => a.role).sort(), ['memo-free', 'w']);
+  assert.deepEqual(tracker.alerts(role => role === 'memo-free').map(a => a.role), ['w']);
+  for (let i = NOTIFY_WARN_AT; i < NOTIFY_FORCE_AT - 1; i++) cycle(tracker, {held: ['memo-free', 'w']});
+  // 다음 전달(5번째)은 solo도 입력 보호 없이 넣는다: 제외는 경보에만 걸린다.
+  assert.deepEqual(tracker.guardFor('memo-free', {humanIdleMs: 1}), tracker.guardFor('w', {humanIdleMs: 1}));
+  assert.equal(tracker.alerts(role => role === 'memo-free').some(a => a.role === 'memo-free'), false);
+});

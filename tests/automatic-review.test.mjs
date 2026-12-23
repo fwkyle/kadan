@@ -239,3 +239,16 @@ test('exception 뒤 수동 경로 끝까지: 보고 → 완료 확정 → 검수
  workCommand(['link',f.key],{revision:f.works.get(f.key).revision,execution:own.key,phase:'review',round:'10',note:'따로 만든 검수 카드 연결'},ctx);
  assert.deepEqual(resolveWorkMail(f.home,{workKey:f.key,executionKey:own.key}),{workKey:f.key,executionKey:own.key});
 });
+
+test('자유 세션(solo)에는 자동 전달 실행을 배정하지 않는다: 실행·발령이 생기지 않는다',()=>{
+ const f=fixture();
+ appendLedger({kind:'start',role:'test-worker',session:'kadan-test-worker',floor:'tmux',panePid:f.pids['test-worker'],cmd:'codex --model test-model',roleProfile:'solo'},f.home);
+ f.configure();
+ const before=[f.works.get(f.key).executions.length,f.cards.listSummaries().length];
+ const s=f.auto.step(f.key);
+ assert.equal(s.status,'exception');assert.match(s.reason,/자유 세션\(solo\) test-worker에게는 자동 전달 실행을 배정할 수 없다/u);
+ assert.equal(s.current,null);
+ assert.deepEqual([f.works.get(f.key).executions.length,f.cards.listSummaries().length],before);
+ // 감독에게 가는 결과 통지 말고는 아무에게도 보내지 않는다(solo에게 발령 없음).
+ assert.deepEqual(f.sent.filter(m=>m.name!=='kadan-test-super'),[]);
+});

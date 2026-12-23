@@ -31,6 +31,7 @@ import {mailFailureExitCode} from '../mail-delivery-exit.mjs';
 import {printConductorLoadHint} from '../conductor-load-hint.mjs';
 import {canReopen} from '../reopen.mjs';
 import {stdinBodyConflict} from '../stdin-body.mjs';
+import {assertNotSoloLinkedMail} from '../solo-guard.mjs';
 
 export function cmdSend(argv, flags) {
   return deliverMessage(argv, flags, 'send');
@@ -129,6 +130,8 @@ function deliverMessage(argv, flags, command) {
     // 원장·카드·업무를 한 번만 읽어 끝까지 넘긴다(발령 추론·우편 연결·차례 반환·전송·보관·완료 안내).
     // 전송 직전 소유·답장 수신자 판정은 guardedSend가 그 뒤에 붙은 줄을 확인한 값으로 한다(#311 F2: 준비와 전송 사이의 세대 교체).
     entries = snapshot.entries;
+    // 자유 세션(solo) 앞 우편은 업무·실행에 연결하지 않는다(solo-guard.mjs). 연결 없는 단건 우편과 --expect-reply는 그대로 보낸다.
+    assertNotSoloLinkedMail(entries, role, {work: flags.work, execution: flags.execution});
     let taskId=flags.task;
     if(command === 'send' && taskId==null){
       const inferred=inferDispatchTask(ledgerHome(),{executionKey:flags.execution,role,replyTo:flags['reply-to'],
@@ -144,6 +147,7 @@ function deliverMessage(argv, flags, command) {
       by:resolveLedgerBy({env:process.env}),role,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true
     },snapshot);
     const recipient=mailContext.currentRecipient||role,session=sessionName(recipient);
+    if (recipient !== role) assertNotSoloLinkedMail(entries, recipient, {work: flags.work, execution: flags.execution});
     const by = resolveLedgerBy({env:process.env});
     const owner = sessionOwner(entries, session, recipient);
     // 받는 역할이 꺼져 있고(현재 세대 시작 기록 없음) stop 기록에 다시 열 대화 번호가 있으면, 보관·실패 결과는 그대로 두고

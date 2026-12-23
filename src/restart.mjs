@@ -194,7 +194,8 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   const kept = rebuildResumeCommand(settings, harness, start.cmd, conversation);
   const swap = launch ? settingsSwap({settings, harness, model, launch, kept}) : null;
   const expectedModel = swap?.changed ? launch.model : model;
-  const command = withStopHook(withInlineScreen(swap?.changed ? swap.command : kept));
+  const command = withStopHook(withInlineScreen(swap?.changed ? swap.command : kept), undefined, undefined,
+    {roleProfile: start.roleProfile});
   const again = launchIdentityOf(command), mode = conversationOf(command);
   if (!again.ok || again.harness !== harness || again.model !== expectedModel)
     fail(swap?.changed ? '다시 만든 명령의 실행기·모델이 설정값과 다르다' : '다시 만든 명령의 실행기·모델이 원본과 다르다');
@@ -211,7 +212,7 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
     forced: force ? pending : null, pending, reason, refresh, confirm,
     conversation: {conversation, conversationStart: startDigest(start)}});
   let evidence;
-  try { evidence = floor.create({session, role, cwd: start.cwd, cmd: command}); }
+  try { evidence = floor.create({session, role, cwd: start.cwd, cmd: command, ...(start.roleProfile ? {roleProfile: start.roleProfile} : {})}); }
   catch (error) {
     // 시작 명령 원문은 싣지 않는다(토큰·프롬프트가 실릴 수 있다). 바닥 오류 문구에서 원문을 뺐고(floor-tmux sessionDiedMessage),
     // stop 기록에 대화 번호가 남았으니 reopen이 같은 대화로 다시 연다.

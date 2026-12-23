@@ -8,6 +8,7 @@ import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
 import {readLedger,appendLedger} from './ledger.mjs';
 import {effectiveCardRole} from './handover-state.mjs';
+import {assertNotSoloAssignee} from './solo-guard.mjs';
 import {checkFamilies,readSettings} from './runner-settings.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -123,6 +124,8 @@ export class AutomaticReview {
   const w=this.guard(s,{allowCurrentDone:true});
   const ref=s.references[s.phase==='review'?'review':'implementation'];
   const role=s.identities[s.phase==='review'?'reviewer':'worker'].role;
+  // 자유 세션(solo)에는 자동 전달 실행을 배정하지 않는다(solo-guard.mjs). 실행을 만들기 전에 거절한다.
+  assertNotSoloAssignee({home:this.home,role,what:'자동 전달 실행을 배정할'});
   const body=[`# 자동 전달 — ${s.phase} / ${s.round}라운드`,`원본 지시: ${ref.path}`,`업무 정본: kadan work show ${s.key}`,
    `원본의 범위·검증·시한을 그대로 따른다. 원본과 최신 card show를 읽어라. 검수자는 수정하지 않는다.`,
    s.previous?`직전 실행 결과 원문: ${s.previous.resultFile} (SHA256 ${s.previous.sha256})`:'',

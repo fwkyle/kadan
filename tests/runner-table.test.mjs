@@ -93,6 +93,20 @@ test('open-file: 열린 대화 파일이 0개(첫 입력 전 lock만)·여러 �
   assert.throws(() => findConversation(spec, {openFiles: () => [rollout, lock.replace(ID, '0197bbbb-1111-4222-8333-444455556666')]}), /서로 다른 대화 2개/);
 });
 
+test('open-file: 하나로 정하지 못한 거절은 그때 본 대화 번호 묶음을 함께 준다(문구와 거절은 그대로)', () => {
+  const spec = TABLE.codex.conversation, OTHER = '0197bbbb-1111-4222-8333-444455556666';
+  const seenOf = files => { try { findConversation(spec, {openFiles: () => files}); } catch (error) { return error; } return null; };
+  const split = seenOf([rollout, lock.replace(ID, OTHER)]);
+  assert.match(split.message, /서로 다른 대화 2개의 흔적을 열고 있어 하나로 확정할 수 없다/);
+  assert.deepEqual(split.seenConversations, [ID, OTHER]);
+  assert.equal(split.conversationAbsent, undefined);
+  const lockOnly = seenOf([lock, '/x/y']);
+  assert.equal(lockOnly.conversationAbsent, true);
+  assert.deepEqual(lockOnly.seenConversations, [ID], '대화 파일은 없어도 보조 흔적의 번호는 준다');
+  assert.deepEqual(seenOf(['/x/y']).seenConversations, []);
+  assert.deepEqual(seenOf([rollout, rollout.replace(ID, OTHER)]).seenConversations, [ID, OTHER]);
+});
+
 // 쉬는 agy는 대화 .db를 열어 두지 않고 presence 잠금만 쥔다(2026-12-02 운영 실측). 표의 pattern이 둘 다 ID 출처로 보고 stored가 저장 파일을 확인한다.
 // 코드에는 agy 전용 분기가 없다: 아래 판정은 모두 open-file의 일반 규칙(서로 다른 ID 0개·2개 이상 거절)과 stored에서 나온다.
 test('open-file(agy 표): 잠금만 열려 있어도 찾고, .db와 잠금이 다르거나 잠금이 둘이거나 저장 파일이 없으면 거절한다', () => {

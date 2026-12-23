@@ -337,6 +337,8 @@ function restoreLocked(flags, deps) {
   }
   const evidence = pane ? {panePid: pane.pid} : (deps.create || tmuxFloor.create)({
     session: context.session, role: context.role, cwd: context.cwd, cmd: launch.launch,
+    // 세션 환경(KADAN_ROLE_PROFILE)은 만들 때 정해진다. 기록에만 적으면 복원한 자유 세션(solo)의 Stop 훅이 프로필을 모른다.
+    ...(start.roleProfile ? {roleProfile: start.roleProfile} : {}),
   });
   const attachedPane = (deps.livePane || livePane)(context.session);
   if (!attachedPane || attachedPane.dead || attachedPane.pid !== String(evidence.panePid)
