@@ -5,7 +5,7 @@
 // 새 멈춤은 보내되 같은 세션의 시도가 최근 60분에 SESSION_RESUMES_PER_WINDOW번이면 재발로 보고 멈춘다(감시기와 합산).
 // 시도 줄을 쓰지 않는 보낸이(슈퍼·사람)의 깨움 영수증은 화면을 모르므로 같은 세대 60분 동안 막는다.
 // 원장이 10배면: 처음 판정은 runNudge가 이미 읽은 배열을 훑고, 키 직전 재확인 최대 3번은 이 종류의 줄만 읽는다
-// (readRecoveryLedger — 시스템 영역 행 수에 비례).
+// (readRecoveryLedger — 종류 색인 idx_events_system_kind로 골라 그 종류의 행 수에 비례).
 import { choiceDialog } from './choice-dialog.mjs';
 import { CLAUDE_LOGIN_TIMEOUT, claudeLimitLine } from './claude-limit-line.mjs';
 import { claudeLimitMenu, hasLimitMenuText } from './claude-limit-menu.mjs';

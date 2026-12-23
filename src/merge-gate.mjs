@@ -8,7 +8,7 @@ import {mergeCheck} from './merge-check.mjs';
 import {normalizeSha} from './review-sha.mjs';
 import {DISMISSED_RESULT} from './review-dismissal.mjs';
 import {autopilotState} from './autopilot.mjs';
-import {buildAutopilotNote} from './autopilot-note.mjs';
+import {buildAutopilotNote, cleanNoteText} from './autopilot-note.mjs';
 import {decideNightMerge, gitOriginGithub, normalizeGithub} from './autopilot-repo-policy.mjs';
 
 // 소문자 40자리만 인정한다. 공백·대문자를 맞춰 주지 않는다(애매하면 거절).
@@ -62,7 +62,7 @@ const CHECK_RUNS_COMMAND = 'gh api --paginate --slurp repos/<소유자>/<이름>
 const usageError = message => Object.assign(new Error(message), {exitCode: 2});
 
 // checkRuns(선택): 위 명령의 페이지 배열 또는 한 페이지 객체 {total_count, check_runs}. 모양이 틀리면 사용 오류다.
-// 반환 {totals: 페이지마다의 total_count, runs: 모든 페이지의 검사}. 값이 맞는지(커밋·개수)는 registeredCheckProblems가 본다.
+// 반환 {totals: 페이지마다의 total_count, runs: 모든 페이지의 검사}. 값이 맞는지(커밋·개수)는 checkRunsProblems가 본다.
 function parseCheckRuns(value) {
   if (value === undefined || value === null) return null;
   const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -89,11 +89,12 @@ function parseCheckRuns(value) {
 // 출력·원장에 싣는 상태 값: 짧은 낱말만 그대로 보이고, 그 밖의 글(경로 등)은 옮기지 않는다.
 const safeWord = v => (v === null || /^[A-Za-z0-9_-]{1,32}$/.test(v) ? String(v) : '?');
 
-// 등록 검사 판정: 브랜치 보호가 없는 저장소에서 kyle이 등록한 검사 이름이 모두 PR head 커밋에서 통과했는지 본다. 반환: 거절 이유 목록(비면 통과).
-// 다른 커밋의 결과나 일부만 받은 목록으로 통과하지 않게, 목록 전체가 온전하고 모든 항목의 head_sha가 head와 글자 그대로 같을 때만 이름을 본다.
-function registeredCheckProblems(names, checkRuns, head) {
-  if (!FULL_SHA.test(head)) return ['등록 검사를 PR head에 묶을 수 없음(head가 소문자 40자리 커밋이 아님)'];
-  if (!checkRuns) return [`등록 검사 판정에 필요한 checkRuns가 입력에 없음 — ${CHECK_RUNS_COMMAND} 결과를 넘기세요`];
+// checkRuns 목록이 온전한지 본다(등록 검사와 완화 저장소가 함께 쓴다). 반환: 거절 이유 목록(비면 온전함).
+// 다른 커밋의 결과나 일부만 받은 목록으로 통과하지 않게, 개수가 맞고 모든 항목의 head_sha가 head와 글자 그대로 같아야 한다.
+// subject·purpose는 거절 문구의 앞머리다.
+function checkRunsProblems(checkRuns, head, {subject, purpose}) {
+  if (!FULL_SHA.test(head)) return [`${subject}를 PR head에 묶을 수 없음(head가 소문자 40자리 커밋이 아님)`];
+  if (!checkRuns) return [`${purpose}에 필요한 checkRuns가 입력에 없음 — ${CHECK_RUNS_COMMAND} 결과를 넘기세요`];
   const {totals, runs} = checkRuns;
   const problems = [];
   if (new Set(totals).size > 1) problems.push(`checkRuns 페이지끼리 total_count가 다름(${[...new Set(totals)].join(', ')}) — 다시 받으세요`);
@@ -101,7 +102,14 @@ function registeredCheckProblems(names, checkRuns, head) {
   if (new Set(runs.map(r => r.id)).size !== runs.length) problems.push('checkRuns에 같은 id가 겹침 — 다시 받으세요');
   const other = runs.filter(r => r.head_sha !== head).length;
   if (other) problems.push(`checkRuns의 head_sha가 PR head와 다름(${other}개)`);
+  return problems;
+}
+
+// 등록 검사 판정: 브랜치 보호가 없는 저장소에서 kyle이 등록한 검사 이름이 모두 PR head 커밋에서 통과했는지 본다. 반환: 거절 이유 목록(비면 통과).
+function registeredCheckProblems(names, checkRuns, head) {
+  const problems = checkRunsProblems(checkRuns, head, {subject: '등록 검사', purpose: '등록 검사 판정'});
   if (problems.length) return problems;
+  const {runs} = checkRuns;
   const byName = names.map(name => [name, runs.filter(r => r.name === name)]);
   const missing = byName.filter(([, matched]) => !matched.length).map(([name]) => name);
   // 같은 이름이 여럿이면 모두 통과해야 한다.
@@ -114,10 +122,33 @@ function registeredCheckProblems(names, checkRuns, head) {
   return problems;
 }
 
+// 완화 저장소의 검사 이름은 PR 쪽이 정하는 글이라 공백을 접고 제어 문자를 지워 60자까지만 보인다.
+const VISIBLE_NAME_LIMIT = 60;
+const safeName = value => {
+  const chars = [...cleanNoteText(value)];
+  if (chars.length > VISIBLE_NAME_LIMIT) return `${chars.slice(0, VISIBLE_NAME_LIMIT - 1).join('')}…`;
+  return chars.join('') || '(이름 없음)';
+};
+
+// 완화(relaxed) 저장소 판정: 필수·등록 검사가 모두 없을 때 PR head에 보이는 검사만 확인한다. 반환 {source, problems}.
+// 실패·진행 중이 하나라도 있으면 거절, 성공이 있으면 통과(check-runs), 실제로 돈 검사가 없으면 검사 없이 통과(none)다.
+const VISIBLE_OK = ['success', 'skipped', 'neutral'];
+function visibleCheckProblems(checkRuns, head) {
+  const problems = checkRunsProblems(checkRuns, head, {subject: '검사', purpose: 'PR head 검사 확인'});
+  if (problems.length) return {source: 'none', problems};
+  const {runs} = checkRuns;
+  const bad = runs.filter(r => r.status !== 'completed' || !VISIBLE_OK.includes(r.conclusion));
+  if (bad.length) {
+    const shown = bad.slice(0, 5).map(r => `${safeName(r.name)}=${safeWord(r.status)}/${safeWord(r.conclusion)}`).join(', ');
+    return {source: 'check-runs', problems: [`통과하지 않은 PR 검사 ${bad.length}건: ${shown}`]};
+  }
+  return {source: runs.some(r => r.conclusion === 'success') ? 'check-runs' : 'none', problems: []};
+}
+
 // stdin JSON의 모양을 검사한다. 틀리면 사용 오류(종료 코드 2). requiredChecks는 없어도 되지만(거절 이유가 된다) 있으면 배열이어야 한다.
 function parseInput(raw) {
   let input;
-  try { input = JSON.parse(raw); } catch { throw usageError('stdin이 JSON이 아닙니다. 사용: {"pr":{…},"files":[REST 페이지 배열],"requiredChecks":[…],"repo":{mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed},"checkRuns":[선택, 등록 검사가 있는 저장소의 check-runs 페이지 배열]} | kadan merge-gate <저장소/업무ID>'); }
+  try { input = JSON.parse(raw); } catch { throw usageError('stdin이 JSON이 아닙니다. 사용: {"pr":{…},"files":[REST 페이지 배열],"requiredChecks":[…],"repo":{mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed},"checkRuns":[requiredChecks가 비었을 때 넘기는 PR head의 check-runs 페이지 배열]} | kadan merge-gate <저장소/업무ID>'); }
   const pr = input?.pr;
   if (!pr || typeof pr !== 'object' || Array.isArray(pr)) throw usageError('입력에 pr 객체가 필요합니다');
   const strings = ['url', 'state', 'mergeable', 'mergeStateStatus', 'headRefOid', 'baseRefName'];
@@ -163,10 +194,12 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   const reasons = [];
   const reject = reason => reasons.push(reason);
   const head = pr.headRefOid; // 원문 그대로: trim·소문자 변환으로 맞춰 주지 않는다.
-  // 저장소 정책은 한 번만 읽어 2번(등록 검사)과 7번(자동 머지 정책)에 같이 쓴다.
+  // 저장소 정책은 한 번만 읽어 2번(등록 검사·관문 기준)과 7번(자동 머지 정책)에 같이 쓴다.
   const match = PR_URL.exec(pr.url);
   const github = match ? normalizeGithub(match[1]) : null;
   const policy = github ? decideNightMerge(home, {github, baseBranch: pr.baseRefName}) : null;
+  // 완화라고 분명히 읽힌 저장소만 완화다. 정책 파일 손상·저장소 모름은 엄격으로 본다(실패 닫힘).
+  const strictGate = !policy || policy.mergeGate !== 'relaxed';
 
   // 1. PR 상태
   if (pr.state !== 'OPEN') reject(`PR 상태가 OPEN이 아님(${pr.state})`);
@@ -174,9 +207,15 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   if (pr.mergeable !== 'MERGEABLE') reject(`합칠 수 있는 상태가 아님(mergeable ${pr.mergeable})`);
   if (!CLEAN_STATES.includes(pr.mergeStateStatus)) reject(`머지 상태가 CLEAN이 아님(${pr.mergeStateStatus}${pr.mergeStateStatus === 'UNKNOWN' ? ' — 잠시 뒤 다시 부르세요' : ''})`);
   // 2. 필수 검사. 브랜치 보호의 필수 검사가 있으면 그것만 보고, 비었을 때만 카단에 등록한 검사 이름으로 대신 판정한다.
-  const checkSource = requiredChecks?.length ? 'required' : policy?.requiredChecks?.length ? 'registered' : 'none';
+  // 둘 다 없으면 엄격 저장소는 거절하고, 완화 저장소는 PR head에 보이는 검사만 확인한다(2026-12-23 kyle).
+  let checkSource = requiredChecks?.length ? 'required' : policy?.requiredChecks?.length ? 'registered' : 'none';
   const registeredChecks = checkSource === 'registered' ? policy.requiredChecks : null;
-  if (checkSource === 'none') reject('필수 검사 없음(브랜치 보호가 없는 저장소는 머지하지 않고 결정 요청으로 올림)');
+  if (checkSource === 'none' && strictGate) reject('필수 검사 없음(브랜치 보호가 없는 저장소는 머지하지 않고 결정 요청으로 올림)');
+  else if (checkSource === 'none') {
+    const visible = visibleCheckProblems(checkRuns, head);
+    checkSource = visible.source;
+    visible.problems.forEach(reject);
+  }
   else if (checkSource === 'registered') registeredCheckProblems(registeredChecks, checkRuns, head).forEach(reject);
   else {
     const bad = requiredChecks.filter(c => c.bucket !== 'pass');
@@ -228,7 +267,7 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   const result = {verdict, reasons, work: workKey, pr: prRef, head: pr.headRefOid, reviewSha: review?.reviewSha ?? null,
     review: review?.review?.key ?? null, reviewResult: review?.result ?? null,
     dismissed: review?.dismissed ?? [], mergeMethod: verdict === 'pass' ? mergeMethod : null, mergeCommand,
-    checkSource, registeredChecks, policy, allowApplied, allow, autopilotOn: state.on, recorded: false};
+    checkSource, registeredChecks, mergeGate: strictGate ? 'strict' : 'relaxed', policy, allowApplied, allow, autopilotOn: state.on, recorded: false};
   if (state.on) {
     const dismissed = verdict === 'pass' ? result.dismissed : [];
     const who = dismissed.map(d => d.by).join(',');
@@ -239,8 +278,10 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
       ? `검수 기각 ${dismissed.length}건 기록ID ${dismissed.map(d => d.id).join(',')} (원문: works/${workKey}/dismissals.jsonl)`
       : '';
     const allowText = allowApplied ? ` (kyle 허용 --allow로 ${allowApplied} 보류를 풂)` : '';
-    const text = verdict === 'pass' ? `관문 통과${dismissText}${allowText}` : `관문 거절: ${reasons[0]}`;
-    const passParts = [allowApplied && `allow:${allowApplied}`, checkSource === 'registered' && 'registered-checks', dismissReason].filter(Boolean);
+    const noChecksText = checkSource === 'none' ? '(검사 없이 통과)' : '';
+    const text = verdict === 'pass' ? `관문 통과${noChecksText}${dismissText}${allowText}` : `관문 거절: ${reasons[0]}`;
+    const checkPart = {registered: 'registered-checks', none: 'no-checks', 'check-runs': 'check-runs'}[checkSource];
+    const passParts = [allowApplied && `allow:${allowApplied}`, checkPart, dismissReason].filter(Boolean);
     const passReason = passParts.join(' / ') || '모든 조건 충족';
     const flags = {verdict, work: workKey, reason: verdict === 'pass' ? passReason : reasons.join(' / '),
       ...(prRef ? {pr: prRef} : {}), ...(normalizeSha(head) ? {sha: head} : {})};
@@ -252,7 +293,10 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
 
 export function formatMergeGate(r) {
   const lines = [r.verdict === 'pass' ? '관문: 통과' : '관문: 거절', `PR: ${r.pr ?? '(저장소 모름)'}`, `PR head: ${r.head}`, `검수 SHA: ${r.reviewSha ?? '-'}${r.review ? ` (${r.review})` : ''}`];
+  lines.push(`관문 기준: ${r.mergeGate === 'strict' ? '엄격(strict)' : '완화(relaxed)'}`);
   if (r.checkSource === 'registered') lines.push(`등록 검사: ${r.registeredChecks.join(' · ')}`);
+  if (r.verdict === 'pass' && r.checkSource === 'none') lines.push('검사: 없음(비엄격 저장소 — 검사 없이 통과)');
+  if (r.verdict === 'pass' && r.checkSource === 'check-runs') lines.push('PR 검사: 통과(보이는 검사 확인)');
   if (r.policy) lines.push(`저장소 정책: ${r.policy.action === 'merge' ? 'Autopilot 중 자동 머지' : `보류(${r.policy.reason})`}`);
   if (r.allowApplied) lines.push(`kyle 허용(--allow)으로 ${r.allowApplied} 보류를 풂`);
   for (const d of r.dismissed ?? []) {

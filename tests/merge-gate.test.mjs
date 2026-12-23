@@ -12,11 +12,13 @@ import {cardCommand} from '../src/card-command.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
 import {mergeGate, mergeGateCommand, forbiddenGroup} from '../src/merge-gate.mjs';
+import {summarizeAutopilot} from '../src/autopilot-summary.mjs';
 
 // Why: Autopilot 중 PR을 밤에 머지해도 되는지 코드가 판정한다. 하나라도 애매하면 거절(아침으로 보류)이어야 한다.
 const H = 'a'.repeat(40), OTHER = 'b'.repeat(40), GH = 'acme/app';
 
-function fixture({policy = {deployBranch: '없음', nightMerge: '허용'}, autopilot = null} = {}) {
+// 기본 정책은 엄격(strict)이다: 완화(relaxed)가 생기기 전의 시험이 그대로 엄격 저장소의 기대값이 된다.
+function fixture({policy = {deployBranch: '없음', nightMerge: '허용', mergeGate: 'strict'}, autopilot = null} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-merge-gate-'));
   const repoDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-mg-repo-')));
   assert.equal(spawnSync('git', ['-C', repoDir, 'init', '--quiet'], {encoding: 'utf8'}).status, 0);
@@ -531,4 +533,224 @@ test('등록 검사 5. checkRuns로 기존 판정이 느슨해지지 않는다: 
   const broken = gateRuns(f, green);
   assert.equal(broken.verdict, 'reject');
   assert.ok(broken.reasons.some(x => x.includes('필수 검사 없음')) && broken.reasons.some(x => x.includes('setup-needed')));
+});
+
+// ---- 엄격 저장소(2026-12-23): mergeGate 칸이 생기기 전 관문과 판정·거절 이유가 1건도 다르지 않다 ----
+// 이 표는 mergeGate를 모르는 코드(16f54e71)에서 먼저 통과시킨 뒤 구현했다. 기대값은 글자 그대로다.
+const NO_CHECKS = '필수 검사 없음(브랜치 보호가 없는 저장소는 머지하지 않고 결정 요청으로 올림)';
+const CMD = 'gh api --paginate --slurp repos/<소유자>/<이름>/commits/<head>/check-runs';
+const REQ = {
+  '필수 통과': [{name: 'ci', state: 'SUCCESS', bucket: 'pass'}],
+  '필수 실패': [{name: 'ci', state: 'FAILURE', bucket: 'fail'}],
+};
+const corruptPolicy = f => { fs.writeFileSync(path.join(f.home, 'autopilot-repo-policy.json'), '{손상'); return f; };
+const CORRUPT = '저장소 정책이 Autopilot 중 자동 머지를 안 함(setup-needed): Autopilot 저장소 정책 파일 손상: autopilot-repo-policy.json (JSON 구문 오류)';
+// 정책 보류 다섯 갈래: [이름, 정책 칸, 온톨로지 문서를 붙이는 함수, 거절 문구(없으면 허용)]
+const badCard = f => { fs.mkdirSync(path.join(f.home, 'ontology'), {recursive: true}); fs.writeFileSync(path.join(f.home, 'ontology', 'bad.md'), '---\ntype: project\n'); return f; };
+const POLICIES = [
+  ['허용', {deployBranch: '없음', nightMerge: '허용'}, f => f, null],
+  ['night-merge-forbidden', {deployBranch: '없음', nightMerge: '금지'}, f => f, `저장소 정책이 Autopilot 중 자동 머지를 안 함(night-merge-forbidden) — autopilot on --allow ${GH}로 풀 수 있음`],
+  ['deploy-branch', {deployBranch: 'main', nightMerge: '허용'}, f => f, `저장소 정책이 Autopilot 중 자동 머지를 안 함(deploy-branch) — autopilot on --allow ${GH}로 풀 수 있음`],
+  ['deploy-unset', {nightMerge: '허용'}, f => withAutoCard(f), `저장소 정책이 Autopilot 중 자동 머지를 안 함(deploy-unset): 자동 배포·배포 브랜치 미설정(카드 deploy: 자동, main으로 가는 PR만 보류) — autopilot on --allow ${GH}로 풀 수 있음`],
+  ['setup-needed(온톨로지)', {nightMerge: '허용'}, badCard, '저장소 정책이 Autopilot 중 자동 머지를 안 함(setup-needed): 온톨로지 문서 1건을 읽지 못함(bad.md)'],
+];
+// checkRuns 갈래: [이름, 만드는 함수, 등록 검사 `test`의 거절 이유]
+const RUNS = [
+  ['0건', () => [page([])], ['등록 검사 1건이 PR head에 없음: test']],
+  ['전원 성공', () => [page([run('test'), run('lint')])], []],
+  ['성공+skipped+neutral', () => [page([run('test'), run('a', {conclusion: 'skipped'}), run('b', {conclusion: 'neutral'})])], []],
+  ['skipped·neutral만', () => [page([run('test', {conclusion: 'skipped'}), run('b', {conclusion: 'neutral'})])], ['통과하지 않은 등록 검사 1건: test=completed/skipped']],
+  ...['failure', 'cancelled', 'timed_out'].map(c => [c, () => [page([run('test', {conclusion: c})])], [`통과하지 않은 등록 검사 1건: test=completed/${c}`]]),
+  ...['in_progress', 'queued'].map(s => [s, () => [page([run('test', {status: s, conclusion: null})])], [`통과하지 않은 등록 검사 1건: test=${s}/null`]]),
+  ['completed인데 null', () => [page([run('test', {conclusion: null})])], ['통과하지 않은 등록 검사 1건: test=completed/null']],
+  ['누락', () => undefined, [`등록 검사 판정에 필요한 checkRuns가 입력에 없음 — ${CMD} 결과를 넘기세요`]],
+  ['head_sha 불일치', () => [page([run('test', {head_sha: OTHER})])], ['checkRuns의 head_sha가 PR head와 다름(1개)']],
+  ['total_count 불일치', () => [page([run('test')], 2)], ['checkRuns 개수가 맞지 않음(받은 1개, total_count 2개) — 모든 페이지를 다시 받으세요']],
+  ['페이지 total 불일치', () => [page([run('test')], 2), page([run('lint')], 3)], ['checkRuns 페이지끼리 total_count가 다름(2, 3) — 다시 받으세요']],
+  ['id 겹침', () => { const d = run('test'); return [page([d], 2), page([d], 2)]; }, ['checkRuns에 같은 id가 겹침 — 다시 받으세요']],
+];
+
+test('엄격 1. strict 저장소와 손상 정책: 필수·등록·checkRuns·정책 보류 모든 조합의 판정·거절 이유가 예전 그대로다', () => {
+  for (const [policyName, policy, dress, held] of POLICIES) {
+    const plain = dress(good(fixture({policy: {...policy, mergeGate: 'strict'}})));
+    const names = dress(good(fixture({policy: {...policy, mergeGate: 'strict', requiredChecks: ['test']}})));
+    const tail = held ? [held] : [];
+    for (const [runsName, make, registeredReasons] of RUNS) {
+      const at = `${policyName} / ${runsName}`;
+      const check = (f, requiredChecks, source, reasons, label) => {
+        const checkRuns = make(), over = {requiredChecks, ...(checkRuns ? {checkRuns} : {})};
+        const r = f.gate(f.input(over));
+        assert.deepEqual([r.checkSource, r.reasons, r.verdict], [source, [...reasons, ...tail], reasons.length || held ? 'reject' : 'pass'], `${label}: ${at}`);
+      };
+      for (const f of [plain, names]) {
+        check(f, REQ['필수 통과'], 'required', [], '필수 통과');
+        check(f, REQ['필수 실패'], 'required', ['통과하지 않은 필수 검사 1건: ci=fail'], '필수 실패');
+      }
+      for (const empty of [[], null, undefined]) check(plain, empty, 'none', [NO_CHECKS], '검사 없음');
+      check(names, [], 'registered', registeredReasons, '등록 검사');
+    }
+  }
+  const broken = corruptPolicy(good(fixture({policy: {mergeGate: 'strict', nightMerge: '허용', requiredChecks: ['test']}})));
+  for (const [runsName, make] of RUNS) {
+    const checkRuns = make(), over = checkRuns ? {checkRuns} : {};
+    assert.deepEqual(broken.gate(broken.input({requiredChecks: [], ...over})).reasons, [NO_CHECKS, CORRUPT], `손상 / ${runsName}`);
+    assert.deepEqual(broken.gate(broken.input({requiredChecks: REQ['필수 통과'], ...over})).reasons, [CORRUPT], `손상 / ${runsName}`);
+  }
+});
+
+test('엄격 2. 40자리가 아닌 head와 PR 주소를 못 읽는 저장소의 거절 이유, 관문 기록 글도 예전 그대로다', () => {
+  const short = H.slice(0, 12), headReason = `PR head가 소문자 40자리 커밋이 아님("${short}")`;
+  const names = good(fixture({policy: {mergeGate: 'strict', nightMerge: '허용', requiredChecks: ['test']}, autopilot: {}}));
+  const cut = names.gate(names.input({requiredChecks: [], checkRuns: [page([])], pr: names.pr({headRefOid: short})}));
+  assert.deepEqual(cut.reasons, ['등록 검사를 PR head에 묶을 수 없음(head가 소문자 40자리 커밋이 아님)', headReason]);
+  const url = 'https://example.com/pull/7';
+  const lost = names.gate(names.input({requiredChecks: [], checkRuns: [page([run('test')])], pr: names.pr({url})}));
+  assert.deepEqual(lost.reasons, [NO_CHECKS, `PR 주소에서 저장소를 읽지 못함(${url})`]);
+  gateRuns(names, [page([run('test')])]);
+  names.gate();
+  const plain = good(fixture({policy: {mergeGate: 'strict', nightMerge: '허용'}, autopilot: {}}));
+  gateRuns(plain, [page([])]);
+  assert.deepEqual([...names.notes(), ...plain.notes()].slice(2).map(n => [n.verdict, n.text, n.reason]), [
+    ['pass', '관문 통과', 'registered-checks'], ['pass', '관문 통과', '모든 조건 충족'], ['reject', `관문 거절: ${NO_CHECKS}`, NO_CHECKS]]);
+});
+
+// ---- 완화 저장소(2026-12-23, 기본값): 필수·등록 검사가 모두 없으면 PR head에 보이는 검사만 확인한다 ----
+const relaxedMissing = `PR head 검사 확인에 필요한 checkRuns가 입력에 없음 — ${CMD} 결과를 넘기세요`;
+// checkRuns 갈래별 [근거, 거절 이유]. 온전하지 않은 목록의 문구는 등록 검사와 같다.
+const integrity = new Set(['head_sha 불일치', 'total_count 불일치', '페이지 total 불일치', 'id 겹침']);
+const RELAXED = Object.fromEntries(RUNS.map(([name, , registeredReasons]) => {
+  if (name === '0건' || name === 'skipped·neutral만') return [name, ['none', []]];
+  if (name === '전원 성공' || name === '성공+skipped+neutral') return [name, ['check-runs', []]];
+  if (name === '누락') return [name, ['none', [relaxedMissing]]];
+  if (integrity.has(name)) return [name, ['none', registeredReasons]];
+  return [name, ['check-runs', registeredReasons.map(x => x.replace('등록 검사', 'PR 검사'))]];
+}));
+
+test('완화 1. 판정표: 미설정과 relaxed는 같고, 필수·등록 검사가 있으면 엄격과 같고, 없으면 보이는 검사만 본다', () => {
+  assert.equal(Object.values(RELAXED).filter(([source, why]) => source === 'check-runs' && why.length).length, 6);
+  for (const [policyName, policy, dress, held] of POLICIES) {
+    const tail = held ? [held] : [];
+    const explicit = dress(good(fixture({policy: {...policy, mergeGate: 'relaxed'}})));
+    const unset = dress(good(fixture({policy})));
+    const names = dress(good(fixture({policy: {...policy, requiredChecks: ['test']}})));
+    for (const [runsName, make, registeredReasons] of RUNS) {
+      const check = (f, requiredChecks, source, reasons, label) => {
+        const checkRuns = make(), over = {requiredChecks, ...(checkRuns ? {checkRuns} : {})};
+        const r = f.gate(f.input(over));
+        assert.deepEqual([r.checkSource, r.reasons, r.verdict, r.mergeGate], [source, [...reasons, ...tail], reasons.length || held ? 'reject' : 'pass', 'relaxed'],
+          `${label}: ${policyName} / ${runsName}`);
+        assert.equal(r.mergeCommand !== null, r.verdict === 'pass');
+      };
+      check(explicit, [], ...RELAXED[runsName], 'relaxed');
+      check(unset, undefined, ...RELAXED[runsName], '미설정');
+      check(unset, REQ['필수 통과'], 'required', [], '필수 통과');
+      check(unset, REQ['필수 실패'], 'required', ['통과하지 않은 필수 검사 1건: ci=fail'], '필수 실패');
+      check(names, [], 'registered', registeredReasons, '등록 검사');
+    }
+  }
+});
+
+test('완화 2. 정책 파일 손상·잘못된 mergeGate 값·저장소를 못 읽는 PR 주소는 엄격으로 닫힌다', () => {
+  const f = good(fixture({policy: {nightMerge: '허용', mergeGate: 'relaxed'}}));
+  const zero = () => gateRuns(f, [page([])]);
+  assert.equal(zero().verdict, 'pass');
+  const lost = gateRuns(f, [page([])], {pr: f.pr({url: 'https://example.com/pull/7'})});
+  assert.deepEqual([lost.mergeGate, lost.reasons[0]], ['strict', NO_CHECKS]);
+  for (const mergeGate of ['loose', '', true, 0, ['relaxed']]) {
+    fs.writeFileSync(path.join(f.home, 'autopilot-repo-policy.json'), JSON.stringify({version: 2, repos: {[GH]: {mergeGate}}}));
+    const r = zero();
+    assert.deepEqual([r.verdict, r.mergeGate, r.reasons[0]], ['reject', 'strict', NO_CHECKS], JSON.stringify(mergeGate));
+    assert.ok(r.reasons.some(x => x.includes('setup-needed')));
+  }
+  corruptPolicy(f);
+  assert.deepEqual([zero().mergeGate, zero().reasons], ['strict', [NO_CHECKS, CORRUPT]]);
+});
+
+test('완화 2-1. 정책 파일이 깨진 심볼릭 링크면 검사 0건 PR을 엄격으로 거절하고, 정상 링크면 가리키는 정책대로다', () => {
+  const f = good(fixture({policy: null}));
+  const file = path.join(f.home, 'autopilot-repo-policy.json');
+  const target = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-mg-policy-')), 'policy.json');
+  const zero = () => { const r = gateRuns(f, [page([])]); return [r.verdict, r.mergeGate, r.reasons]; };
+  assert.deepEqual(zero(), ['pass', 'relaxed', []]); // 파일이 아예 없음
+  fs.symlinkSync(target, file);
+  const [verdict, gate, reasons] = zero();
+  assert.deepEqual([verdict, gate, reasons[0], reasons.length], ['reject', 'strict', NO_CHECKS, 2]);
+  assert.match(reasons[1], /setup-needed/);
+  assert.ok(!reasons[1].includes(f.home), reasons[1]);
+  fs.writeFileSync(target, JSON.stringify({version: 2, repos: {[GH]: {mergeGate: 'strict'}}}));
+  assert.deepEqual(zero(), ['reject', 'strict', [NO_CHECKS]]);
+  fs.writeFileSync(target, JSON.stringify({version: 2, repos: {}}));
+  assert.deepEqual(zero(), ['pass', 'relaxed', []]);
+});
+
+test('완화 3. 검사가 0건이어도 나머지 안전 조건은 모두 그대로 거절한다', () => {
+  const f = good(fixture({policy: {nightMerge: '허용'}}));
+  const none = {requiredChecks: [], checkRuns: [page([])]};
+  assert.equal(f.gate(f.input(none)).verdict, 'pass');
+  const NO_METHOD = {mergeCommitAllowed: false, squashMergeAllowed: false, rebaseMergeAllowed: false};
+  for (const [over, why] of [
+    [{pr: f.pr({isDraft: true})}, '초안(draft) PR'],
+    [{pr: f.pr({state: 'MERGED'})}, 'PR 상태가 OPEN이 아님(MERGED)'],
+    [{pr: f.pr({mergeStateStatus: 'UNSTABLE'})}, '머지 상태가 CLEAN이 아님(UNSTABLE)'],
+    [{pr: f.pr({mergeStateStatus: 'BLOCKED'})}, '머지 상태가 CLEAN이 아님(BLOCKED)'],
+    [{pr: f.pr({mergeable: 'CONFLICTING'})}, '합칠 수 있는 상태가 아님(mergeable CONFLICTING)'],
+    [{pr: f.pr({changedFiles: 2})}, '파일 목록 개수가 맞지 않음(받은 1개, PR 2개; REST는 3,000개까지만 줌)'],
+    [{files: f.F('package.json')}, '금지 경로 1개: package.json(의존성)'],
+    [{repo: NO_METHOD}, '허용된 머지 방식 없음(mergeCommitAllowed·squashMergeAllowed·rebaseMergeAllowed 모두 false)'],
+  ]) assert.deepEqual(f.gate(f.input({...none, ...over})).reasons, [why]);
+  assert.match(f.gate(f.input(none), {origin: () => 'other/repo'}).reasons.join(), /^PR 저장소\(acme\/app\)가 업무 저장소\(other\/repo\)와 다름$/);
+  const short = H.slice(0, 12);
+  assert.deepEqual(f.gate(f.input({...none, pr: f.pr({headRefOid: short})})).reasons,
+    ['검사를 PR head에 묶을 수 없음(head가 소문자 40자리 커밋이 아님)', `PR head가 소문자 40자리 커밋이 아님("${short}")`]);
+  for (const [reviews, result] of [
+    [[['pass', OTHER]], '다름'], [[['changes', H]], '검수 pass 없음'], [[['pass', H], ['changes', H]], '같은 커밋 검수 changes']]) {
+    const g = fixture({policy: {nightMerge: '허용'}});
+    for (const args of reviews) g.review(...args);
+    const r = g.gate(g.input(none));
+    assert.deepEqual([r.verdict, r.reviewResult], ['reject', result]);
+  }
+  const prefix = fixture({policy: {nightMerge: '허용'}}); prefix.review('pass', H.slice(0, 7));
+  assert.match(prefix.gate(prefix.input(none)).reasons.join(), /40자리로 정확히 같지 않음/);
+  assert.equal(fixture({policy: {nightMerge: '허용'}}).gate(f.input(none)).verdict, 'reject', '검수 없음');
+  f.store.change('repo/w', 'update', {status: 'hold'}, {revision: f.store.get('repo/w').revision, by: '감독', note: '보류'});
+  assert.deepEqual(f.gate(f.input(none)).reasons, ['업무가 열려 있지 않음(hold)']);
+});
+
+test('완화 4. 검사 없이 통과한 사실이 관문 기록·출력·끌 때 요약에 남고, 보이는 검사로 통과한 것과 구분된다', () => {
+  const show = (f, checkRuns) => mergeGateCommand(['repo/w'], {}, {home: f.home, by: '슈퍼', stdin: () => f.input({requiredChecks: [], checkRuns}), deps: {origin: () => GH}}).text;
+  for (const runs of [[], [run('a', {conclusion: 'skipped'}), run('b', {conclusion: 'neutral'})]]) {
+    const f = good(fixture({policy: {nightMerge: '허용'}, autopilot: {}}));
+    const text = show(f, [page(runs)]);
+    assert.match(text, /관문: 통과[\s\S]*관문 기준: 완화\(relaxed\)\n검사: 없음\(비엄격 저장소 — 검사 없이 통과\)/);
+    assert.deepEqual(f.notes().map(n => [n.verdict, n.text, n.reason]), [['pass', '관문 통과(검사 없이 통과)', 'no-checks']]);
+    const entries = readLedger(f.home), start = entries.find(e => e.kind === 'autopilot');
+    const summary = summarizeAutopilot({start, phase: 'off', endedAt: Date.now() + 1000, entries, decisionEvents: [], readBody: () => null});
+    assert.match(summary.text, /통과: acme\/app#7 — 관문 통과\(검사 없이 통과\)/);
+  }
+  const seen = good(fixture({policy: {nightMerge: '허용'}, autopilot: {}}));
+  assert.match(show(seen, [page([run('ci')])]), /관문 기준: 완화\(relaxed\)\nPR 검사: 통과\(보이는 검사 확인\)/);
+  assert.deepEqual(seen.notes().map(n => [n.text, n.reason]), [['관문 통과', 'check-runs']]);
+  const rejected = show(seen, [page([run('ci', {conclusion: 'failure'})])]);
+  assert.match(rejected, /관문: 거절[\s\S]*관문 기준: 완화\(relaxed\)[\s\S]*!! 통과하지 않은 PR 검사 1건: ci=completed\/failure/);
+  assert.doesNotMatch(rejected, /검사 없이 통과|PR 검사: 통과/);
+  const strict = good(fixture());
+  assert.match(show(strict, [page([])]), /관문: 거절[\s\S]*관문 기준: 엄격\(strict\)/);
+  // --allow로 정책 보류를 푼 통과는 두 근거를 함께 남긴다.
+  const allowed = good(fixture({policy: {nightMerge: '금지'}, autopilot: {allow: [GH]}}));
+  gateRuns(allowed, [page([])]);
+  assert.deepEqual(allowed.notes().map(n => [n.text, n.reason]),
+    [['관문 통과(검사 없이 통과) (kyle 허용 --allow로 night-merge-forbidden 보류를 풂)', 'allow:night-merge-forbidden / no-checks']]);
+});
+
+test('완화 5. 거절 문구의 검사 이름은 공백을 접고 제어 문자를 지워 60자까지, 5건까지만 보인다. 이상한 상태 값은 옮기지 않는다', () => {
+  const f = good(fixture({policy: {nightMerge: '허용'}}));
+  const why = runs => gateRuns(f, [page(runs)]).reasons;
+  const fail = name => run(name, {conclusion: 'failure'});
+  assert.deepEqual(why([fail('a\n b\u001b[31m')]), ['통과하지 않은 PR 검사 1건: a b[31m=completed/failure']);
+  assert.deepEqual(why([fail('가'.repeat(60))]), [`통과하지 않은 PR 검사 1건: ${'가'.repeat(60)}=completed/failure`]);
+  assert.deepEqual(why([fail('가'.repeat(61))]), [`통과하지 않은 PR 검사 1건: ${'가'.repeat(59)}…=completed/failure`]);
+  assert.deepEqual(why([fail('\u0000')]), ['통과하지 않은 PR 검사 1건: (이름 없음)=completed/failure']);
+  assert.deepEqual(why([run('ci', {status: '/mock/path', conclusion: '/mock/path'})]), ['통과하지 않은 PR 검사 1건: ci=?/?']);
+  const [many] = why(['a', 'b', 'c', 'd', 'e', 'f'].map(fail));
+  assert.match(many, /^통과하지 않은 PR 검사 6건: a=.* e=completed\/failure$/);
 });

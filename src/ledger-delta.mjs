@@ -6,8 +6,10 @@
 // 모두 영향 있음(true)이고, 여기서 던진 오류도 부르는 쪽이 전체 재계산으로 받는다(실패 닫힘).
 // 빠뜨리면 옛 담당·옛 답 상태로 기록되므로 넓게 잡는다.
 // 새 줄은 원장 영역만이 아니라 카드·업무·결정까지 events 전체에서 온다.
-// 비용: 새 줄 수에 비례하고, 앞 줄은 영역마다 마지막 한 줄만 기본키로 찾는다(원장이 10배여도 그대로다).
-import {ledgerStreams,validateDomainEvent,createDomainValidator,createCompletionIndex} from './ledger-domains.mjs';
+// 비용: 새 줄 수에 비례하고, 앞 줄은 영역마다 마지막 한 줄만 기본키로, 새 우편의 ID는 색인으로 하나씩 찾는다
+// (원장이 10배여도 거의 그대로다).
+import {ledgerStreams,validateDomainEvent,createDomainValidator,createCompletionIndex,
+ mailIdExists} from './ledger-domains.mjs';
 
 const LEDGER=Object.values(ledgerStreams);
 // 담당·우편 상태·책임자 계산이 읽지 않는 시스템 사건. 자주 붙는 것만 적는다.
@@ -66,8 +68,8 @@ function ledgerRowAffects(value,mails,ignore){
 }
 // 새 줄의 저장 순번이 앞 줄에 빠짐없이 이어지고 발령 짝(send·dispatch)이 맞는지 전체 읽기와 같은 검증기로 본다.
 // 아니면 던진다.
-// 앞선 줄 전체와 맞대야 하는 우편 ID 중복은 보지 않는다. 정상 저장은 appendLedger가 막으므로 DB에 직접 넣은
-// 손상만 남는다. 여기서 보려면 잠금 안에서 우편 전체를 훑어야 한다(TODO:KDN-TODO-787).
+// 새 우편의 ID가 앞선 우편과 겹치는지도 본다. 정상 저장은 appendLedger가 막으므로 DB에 직접 넣은 손상을 잡는다.
+// 새 줄에 우편이 없으면 조회하지 않는다. 새 줄끼리 겹친 것은 아래 검증기가 잡는다.
 function assertChain(db,added){
  if(![...added.values()].some(list=>list.length))return;
  // 앞 줄의 마지막 순번: 영역마다 새 줄 바로 앞의 한 줄을 (stream,seq) 기본키로 찾는다.
@@ -80,6 +82,9 @@ function assertChain(db,added){
   if(list.some(({seq},i)=>seq!==(row?.seq??0)+1+i))throw new Error(`도메인 원장 저장 번호 손상: ${stream}`);
   last=Math.max(last,row?.n??0);
  }
+ const mails=added.get(ledgerStreams.mail);
+ for(const {value} of mails)if(value.kind==='send'&&value.mailId&&mailIdExists(db,value.mailId,mails[0].seq))
+  throw new Error('도메인 원장 중복 mailId');
  createDomainValidator([],{mailIds:new Set(),lastByStream:new Map(),mails:new Map(),completions:new Map(),
   lookup:createCompletionIndex(),expected:last+1})
   .add(new Map([...added].map(([stream,list])=>[stream,list.map(({value})=>value)])));

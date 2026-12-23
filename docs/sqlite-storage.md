@@ -30,6 +30,49 @@
 
 카드 Markdown, 우편 본문, 보고서, 인계 JSON, 계층 설정은 파일로 유지한다. 새 실행의 `cards/<저장소>/<실행ID>/result.md`와 `evidence/`도 파일이며, 백업·이전 때 DB와 `cards/` 전체를 함께 보존한다. DB가 이 파일들의 변경까지 원자적으로 확정하는 것은 아니다. 신규 카드 생성 중 중단되면 본문만 남을 수 있으며 자동 삭제하지 않는다. 재생성 전에 원인 확인이 필요하다.
 
+## 부분 색인 2개
+
+우편을 저장할 때마다 쓰기 잠금을 쥔 채 우편 전체를, `status`와 프로필 슈퍼의 `decision cancel`은 시스템 영역 전체를 훑었다. 2026-12-23부터 원본 `events`에 찾는 길 두 개를 더했다. `events` 행·`user_version=1`·`application_id`·트리거는 바꾸지 않는다.
+
+| 색인 | 담는 줄 | 쓰는 곳 |
+| --- | --- | --- |
+| `idx_events_send_mail_id` | 과거 원문·우편 영역의 `send`를 우편 ID로 | 우편 저장의 ID 중복 확인, 잠금 안 새 줄의 과거 ID 중복 확인 |
+| `idx_events_system_kind` | 과거 원문·시스템 영역을 영역·종류·순번으로 | `status`·복원 조회·슈퍼 프로필(`readRecoveryLedger`), `up --auto`의 세션 수명(`readSessionLatestLifecycle`), 완료 저장의 인계 조회 |
+
+- **만드는 때:** 새 홈은 처음 만들 때 함께, 기존 홈은 새 코드의 **첫 쓰기 명령**이 만든다. 그 명령은 색인을 만드는 동안 쓰기 잠금을 쥐고(790MiB 사본 0.63~0.78초), 다른 쓰기는 `busy_timeout` 안에서 기다린다. 동시에 몰려도 한 번만 만든다. 이미 있으면 이름만 확인하고 지나간다.
+- **읽기 전용 명령은 색인을 만들지 않는다.** 색인이 없어도 정상 DB의 결과는 같고 느릴 뿐이다(같은 사본에서 시작 기록 조회 0.6초, 시작·종료·창 조회 1.3초. 색인이 있으면 둘 다 0.05초 안팎). 색인을 모르는 옛 코드가 읽고 써도 SQLite가 색인을 함께 맞춘다.
+- SQLite는 조회 조건의 글자가 색인의 조건과 같을 때만 부분 색인을 쓴다. 새 조회는 `src/storage.mjs`의 `SEND_MAIL_ROWS`·`SYSTEM_ROWS`를 그대로 넣고 `tests/cli-indexes-pr2.test.mjs`처럼 실행 계획을 확인한다.
+- **깨진 JSON 행이 이미 있는 DB**(정상 저장은 `CHECK(json_valid)`가 막으므로 DB를 직접 고친 경우뿐이다)에서는 아래처럼 멈춘다. [복구](#복구)를 따른다.
+  - **쓰기:** 두 색인이 담는 세 영역, 곧 과거 원문(`ledger.jsonl`)·우편(`mail/events.jsonl`)·시스템(`system/events.jsonl`)에 깨진 행이 있으면 색인을 만들 수 없어 쓰기가 `malformed JSON`으로 멈춘다(아무것도 남지 않는다). 작업·카드 같은 다른 영역의 깨진 행은 색인 생성을 막지 않는다.
+  - **읽기(색인이 없는 동안):** 과거 원문·시스템 영역에 깨진 행이 있으면 찾는 종류가 아닌 줄(`watch-cycle` 등)이라도 `readRecoveryLedger`가 `malformed JSON`으로 멈춘다. `readSessionLatestLifecycle`은 그 행이 마지막 시작 기록 뒤에 있으면 `null`을 돌려 전체 검증으로 넘긴다. 예전에는 줄 앞머리만 보고 건너뛰었다. 손상을 숨기지 않으려고 일부러 좁힌 동작이다.
+- 우편 ID는 저장된 JSON과 같은 방법으로 풀어 비교하므로 짝 없는 서로게이트(`\uD800` 등)도 정확히 구분한다. 남는 한계는 한 줄에 `mailId` 칸이 두 번 적힌 JSON을 DB에 직접 넣은 경우다. `JSON.stringify`로는 만들 수 없는 모양이며, SQLite는 첫 값을, JS는 마지막 값을 본다(아래 좁은 읽기 공통의 한계와 같다. `TODO:KDN-TODO-807`).
+
+### 재시작 순서(색인을 만들거나 지운 뒤 모두)
+
+색인을 만들거나 지우면 원본의 `PRAGMA schema_version`이 바뀐다. 조회 캐시(`ledger-view-v2`)는 이 값이 달라지면 보호 장치를 믿지 않고, 처음 여는 새 프로세스가 **캐시 쓰기 잠금을 쥔 채 전체를 한 번 대조**한다(790MiB 사본 1.6~2.6초, 그다음 프로세스는 0.5~1.0초). 여러 곳을 함께 재시작하면 이 잠금 뒤에 줄을 선다.
+
+1. 부하가 낮을 때 한다. 새 코드의 쓰기 명령이 한 번 돌아 색인이 생겼는지 확인한다.
+
+   ```sh
+   sqlite3 -readonly "${KADAN_HOME:-$HOME/.kadan}/kadan.sqlite" "SELECT name FROM sqlite_master WHERE name LIKE 'idx_events_%'"
+   ```
+
+2. 조회 캐시를 쓰는 프로세스를 **하나만**(예: 대시보드) 재시작하고 첫 화면이 뜨는지 확인한다.
+3. 그다음 나머지(감시기)를 재시작한다.
+
+### 되돌리기
+
+**코드를 먼저 되돌린다.** 새 코드가 하나라도 살아 있으면 그 프로세스의 다음 쓰기가 색인을 다시 만든다.
+
+1. 옛 코드로 되돌리고, 감시기·대시보드·디코 다리(`kadan discord watch --to-mail`) 등 **새 코드로 떠 있는 상주 쓰기 프로세스를 모두** 위 순서대로 한 곳씩 재시작한다. 하나라도 빠지면 2번에서 지운 색인을 그 프로세스의 다음 쓰기가 다시 만든다. 옛 코드는 색인이 있어도 정상으로 돌므로 여기서 멈춰도 된다.
+2. 색인까지 없애려면 부하가 낮을 때 지운다. 사건은 지워지지 않고, 늘었던 공간은 DB 안의 빈 자리로 남는다.
+
+   ```sh
+   sqlite3 "${KADAN_HOME:-$HOME/.kadan}/kadan.sqlite" "PRAGMA busy_timeout=15000; DROP INDEX IF EXISTS idx_events_send_mail_id; DROP INDEX IF EXISTS idx_events_system_kind;"
+   ```
+
+3. `schema_version`이 또 바뀌었으므로 위 순서대로 한 곳씩 다시 재시작하고, `kadan storage verify`로 확인한다.
+
 ## 비교 모드 예약과 보고 조회
 
 `system/events.jsonl`의 `compare-pick`은 세션 생성 전의 선택 예약이다.
@@ -77,7 +120,7 @@ SQLite는 짧은 BEGIN IMMEDIATE 트랜잭션, WAL, FULL, foreign_keys, 15초 bu
 
 카드 기록·우편 저장·읽음·답 대기 취소와 닫기·차례 반환·결정 취소는 원장 전체를 읽는 계산을 쓰기 잠금 **밖에서** 먼저 한다(`prepareOutsideLock`). 잠금 안에서는 그 뒤 `events`에 붙은 줄만 보고(`src/ledger-delta.mjs`), 무관함이 확실하면 미리 한 계산을 쓴다. 확정 인계·같은 카드·업무·우편·결정의 새 줄처럼 결과를 바꾸는 줄이 있거나, 모르는 종류·깨진 줄·DB 교체처럼 판정할 수 없거나, 새 줄이 1,000개(`src/storage.mjs`의 `DELTA_MAX`)를 넘으면 잠금 안에서 전체를 다시 계산한다. 이 계산이 읽는 사건 종류를 늘리면 `ledger-delta.mjs`의 목록(`UNREAD_KINDS`·각 호출의 `ignore`)도 함께 고친다.
 
-무관하다고 본 새 줄은 모양·저장 순번·발령 짝까지만 확인한다. 과거 우편과 ID가 겹치는지는 여기서 보지 않는다. 정상 저장은 `appendLedger`가 겹친 ID를 거절하므로, DB에 직접 넣은 손상만 이 확인을 지나가고 다음 전체 읽기(`readLedger`)가 거절한다. 잠금 안에서 확인하려면 우편 전체를 훑어야 해서 미뤘다(`TODO:KDN-TODO-787`).
+무관하다고 본 새 줄은 모양·저장 순번·발령 짝과, 새 우편의 ID가 과거 우편과 겹치지 않는지까지 확인한다. 정상 저장은 `appendLedger`가 겹친 ID를 거절하므로 여기서 걸리는 것은 DB에 직접 넣은 손상이고, 걸리면 전체를 다시 읽어 거절한다. 우편 하나마다 [우편 ID 색인](#부분-색인-2개)을 한 번 찾고, 새 줄에 우편이 없으면 찾지 않는다(`TODO:KDN-TODO-787` 해결, 2026-12-23).
 
 `kadan work list`와 `kadan work create`(열린 업무 수)는 업무의 현재값(`heads`)으로 먼저 거르고 고른 업무의 이력만 검증해 읽는다. 모든 업무에서 현재값과 이력 마지막 줄의 순번·내용이 같은지는 본다. 확인하지 않는 것은 걸러진 업무의 이력 중간 손상 하나이고, 그 업무를 `kadan work show`로 열면 드러난다.
 
