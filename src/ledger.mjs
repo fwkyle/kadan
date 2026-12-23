@@ -366,6 +366,26 @@ export function readLinkedLedger(home, wanted) {
   const {legacy, kept} = readNarrow(home, null, {...LINKED_NARROW, pick});
   return {legacy, kept: kept.filter(({entry}) => wanted(entry))};
 }
+// 마지막 autopilot 사건 한 건(on·off·expired 무엇이든). 없으면 null. readLedger 결과의 마지막 autopilot 줄과 같다.
+// phase로 거르지 않는다: 끈 기록을 건너뛰면 꺼진 Autopilot이 켜진 것으로 보인다.
+// 새 영역이 과거 원문보다 늘 뒤라, 새 영역에 하나도 없을 때만 과거 원문을 본다.
+// 원장 전체를 검증하지 않는다(순번·발령 짝·완료 우편 연결). 꺼낸 줄이 깨졌으면 앞 줄로 넘어가지 않고 던진다.
+// 원장이 10배여도 종류 색인(idx_events_system_kind)의 끝 한 줄만 읽는다.
+export function readLastAutopilotEvent(home = ledgerHome()) {
+  if (storageMode(home) === 'none') return null;
+  return storageSnapshot(home, db => {
+    const last = db.prepare(`${kindRows(1)} ORDER BY seq DESC LIMIT 1`);
+    for (const stream of [ledgerStreams.system, 'ledger.jsonl']) {
+      const row = last.get(stream, 'autopilot');
+      if (!row) continue;
+      const value = JSON.parse(row.payload);
+      validateDomainEvent(stream, value);
+      if (value?.kind !== 'autopilot' || value.broken) throw new Error('과거 원장 손상: 마지막 autopilot 기록');
+      return domainProjector('system').rows([value])[0];
+    }
+    return null;
+  });
+}
 const LIFECYCLE_KINDS = new Set(['start', 'stop', 'window']);
 // 한 세션의 현재 세대 수명 사건(마지막 start부터의 start·stop·window)만 최신 쪽부터 거꾸로 읽는다(up --auto의 has-tab 빠른 길).
 // 로티 탭 판정(currentRottieWindow·inheritsOnlyOldTab)은 그 세션의 마지막 start 이후 사건에만 달려 있어 결과가 전체 읽기와 같다.
