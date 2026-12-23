@@ -148,7 +148,27 @@ async function open(spec: Spec = BEFORE) {
     node.value = value;
     props(node).onChange({ target: node });
   });
+  // 새 실행기 추가 양식: 이름·spawn·이유 세 칸.
+  const addForm = () => container.all("form").find((f) => f.textContent.startsWith("실행기 이름"))!;
+  const addCells = () => addForm().all("input");
+  const adder = {
+    fill: async (...values: string[]) => {
+      for (const [i, value] of values.entries()) await React.act(async () => {
+        const node = addCells()[i];
+        node.value = value;
+        props(node).onChange({ target: node });
+      });
+    },
+    // 그려진 값(React가 준 value)을 읽는다. 시험이 넣은 node.value가 아니라 화면 상태를 본다.
+    values: () => addCells().map((node) => (props(node) as unknown as { value: string }).value),
+    text: () => addForm().textContent,
+    submit: async () => {
+      await React.act(async () => { await props(addForm()).onSubmit({ preventDefault: () => {} }); });
+      return sent.at(-1)!;
+    },
+  };
   return {
+    adder,
     type,
     value: (key: string) => cell(key).value,
     text: () => form().textContent,
@@ -161,6 +181,7 @@ async function open(spec: Spec = BEFORE) {
       if (sent.length === count) return null;
       const { action, fields } = sent.at(-1)!;
       assert.equal(action, "/runners/runner");
+      assert.equal("newOnly" in fields, false, "명령 표 편집은 새 이름 표시를 보내지 않는다");
       return { spawn: fields.spawn, table: JSON.parse(fields.table), revision: fields.revision };
     },
   };
@@ -262,4 +283,21 @@ test("건드렸다가 지금 값으로 되돌린 칸은 안 건드린 칸: 보�
   await f.outside({ spawn: "new {model}", table: { exec: "new {prompt}" }, conversation: CONVERSATION_2 });
   assert.deepEqual(["spawn", "exec", "conversation"].map(f.value), ["new {model}", "new {prompt}", CONVERSATION_2]);
   assert.deepEqual(await f.submit(), { spawn: undefined, table: {}, revision: "2" });
+});
+
+test("새 실행기 추가: 새 이름 표시(newOnly=1)를 보내고, 거절되면 입력과 오류가 남고, 성공하면 비운다", async () => {
+  const { adder } = await open();
+  const typed = ["cli", "other {model}", "추가"];
+  const refusal = "이미 등록된 실행기 — 위 실행기 표에서 고치세요 (cli)";
+  await adder.fill(...typed);
+  failWith = refusal;
+  assert.deepEqual(await adder.submit(), { action: "/runners/runner", fields: {
+    runner: "cli", spawn: "other {model}", reason: "추가", revision: "1", table: "{}", newOnly: "1",
+  } });
+  assert.deepEqual(adder.values(), typed);
+  assert.ok(adder.text().includes(refusal));
+  failWith = null;
+  await adder.submit();
+  assert.deepEqual(adder.values(), ["", "", ""]);
+  assert.ok(!adder.text().includes(refusal));
 });
