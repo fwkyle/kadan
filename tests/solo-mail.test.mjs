@@ -389,6 +389,44 @@ function cli(args, {stdin = 'ignore', cwd = os.tmpdir()} = {}) {
   return {status: r.status, out: r.stdout, err: r.stderr, home};
 }
 
+// 실제 바닥: 격리 tmux 서버(-L 격리 이름)에 진짜 `kadan start --profile solo`로 띄운 세션에 보낸다.
+// 시작 기록의 모양(명령·pane PID·폴더)과 바닥의 PID 대조가 가짜 바닥이 아니라 실제 코드끼리 맞는지 본다.
+test('실제 CLI + 격리 tmux: kadan start로 띄운 solo 둘에게 전달하고, 꺼진 세션은 다음 실행의 목록에서 빠진다',
+  {skip: spawnSync('tmux', ['-V']).status !== 0}, t => {
+    const home = tmp('tmuxhome'), socket = path.basename(home), cwd = repo('live-repo');
+    const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux',
+      KADAN_NOTIFY: 'off', KADAN_ROTTIE_AUTO_ATTACH: 'off'};
+    for (const name of ['TMUX', 'TMUX_PANE', 'KADAN_ROLE', 'KADAN_ROLE_PROFILE']) delete env[name];
+    t.after(() => spawnSync('tmux', ['-L', socket, 'kill-server'], {env}));
+    const kadan = (...args) => spawnSync(process.execPath, [cliPath, ...args], {env, cwd, encoding: 'utf8', timeout: 60000,
+      stdio: ['ignore', 'pipe', 'pipe']});
+    for (const role of ['live-repo-solo-1', 'live-repo-solo-2']) {
+      // 받는 쪽은 받은 글을 그대로 되비추기만 하는 cat이다(셸이면 우편 본문의 줄을 명령으로 실행한다).
+      const started = kadan('start', role, '--profile', 'solo', '--cmd', 'cat', '--hidden');
+      assert.equal(started.status, 0, started.err);
+    }
+    const first = kadan('solo', 'mail', '실제 바닥 공지');
+    assert.equal(first.status, 0, `${first.stdout}\n${first.stderr}`);
+    assert.match(first.stdout, /받는 자유 세션 2명 \(지금 폴더 저장소\)/);
+    assert.match(first.stdout, /^전달: live-repo-solo-1$/m);
+    assert.match(first.stdout, /^전달: live-repo-solo-2$/m);
+    const rows = readLedger(home).filter(e => e.kind === 'send');
+    assert.deepEqual(rows.map(e => [e.role, e.floor]), [['live-repo-solo-1', 'tmux'], ['live-repo-solo-2', 'tmux']]);
+    assert.equal(new Set(rows.map(e => e.batchId)).size, 1);
+    assert.match(rows[0].batchId, /^[0-9a-f-]{36}$/);
+    const screen = spawnSync('tmux', ['-L', socket, 'capture-pane', '-p', '-S', '-200', '-t', '=kadan-live-repo-solo-2:'], {env, encoding: 'utf8'});
+    assert.match(screen.stdout, /실제 바닥 공지/);
+
+    // 원장에 종료 줄 없이 세션만 사라진 경우(죽음): 다음 실행은 꺼짐으로 세고 남은 한 명에게만 보낸다.
+    assert.equal(spawnSync('tmux', ['-L', socket, 'kill-session', '-t', '=kadan-live-repo-solo-1'], {env}).status, 0);
+    const second = kadan('solo', 'mail', '--all', '둘째 공지');
+    assert.equal(second.status, 0, `${second.stdout}\n${second.stderr}`);
+    assert.match(second.stdout, /받는 자유 세션 1명 \(이 기계 전체\)/);
+    assert.match(second.stdout, /제외: 꺼짐 1 · 잠듦 0 · 소속 모름 0 · 자기 자신 0$/m);
+    assert.doesNotMatch(second.stdout, /live-repo-solo-1/);
+    assert.equal(readLedger(home).filter(e => e.kind === 'send').length, 3);
+  });
+
 test('CLI: --help는 일괄 우편 사용법, 금지 옵션은 종료 2, 받는 사람이 없으면 종료 1, 위치 인자와 파일 표준 입력이 함께면 종료 2', () => {
   const help = cli(['--help']);
   assert.deepEqual([help.status, help.out.trim()], [0, SOLO_MAIL_USAGE]);
