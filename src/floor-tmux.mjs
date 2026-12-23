@@ -691,7 +691,24 @@ function literalCommands(target, text) {
   return commands;
 }
 
-// tokens: [{text}|{key}]. 모르는 키 이름·큰 입력은 아무것도 보내기 전에 거절한다. guard는 호출 사이에 유지되는 {checkedAt} 상태다.
+// 붙여넣기 하나를 고유 임시 버퍼에 표준 입력으로 싣고 괄호 붙여넣기(-p)로 넣으며 바로 지운다(-d). 받는 쪽이 줄바꿈을 Enter로 읽지 않게 하려는 것이다.
+// 본문은 명령 인자·오류 문구에 싣지 않는다. 실패하면 버퍼를 지우고 원래 오류를 던진다.
+let humanPasteSeq = 0;
+function pasteHumanText(target, text, run) {
+  const buffer = `kadan-board-paste-${process.pid}-${process.hrtime.bigint().toString(36)}-${++humanPasteSeq}`;
+  let loaded = false;
+  try {
+    run(["load-buffer", "-b", buffer, "-"], text);
+    loaded = true;
+    run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target]);
+  } catch (error) {
+    try { run(["delete-buffer", "-b", buffer]); }
+    catch { if (loaded) error.message += " — 임시 버퍼 정리도 실패"; } // 싣기부터 실패했으면 지울 버퍼가 없는 것이 정상이다
+    throw error;
+  }
+}
+
+// tokens: [{text}|{paste}|{key}]. 모르는 키 이름·큰 입력은 아무것도 보내기 전에 거절한다. guard는 호출 사이에 유지되는 {checkedAt} 상태다.
 export function sendHumanKeys(session, tokens, {allowed, expectedPid, guard = {}, run = tmuxOut, clock = Date.now, markState} = {}) {
   if (!/^kadan-[^\s:.]+$/u.test(session)) humanKeysDeny("KADAN_BOARD_TARGET_DENIED", "입력 거절: 카단 세션 이름이 아님");
   if (!(allowed instanceof Set) || !allowed.has(session)) humanKeysDeny("KADAN_BOARD_TARGET_DENIED", "입력 거절: board 목록의 슈퍼감독 세션이 아님");
@@ -699,6 +716,7 @@ export function sendHumanKeys(session, tokens, {allowed, expectedPid, guard = {}
   let literalSize = 0;
   for (const token of tokens) {
     if (typeof token?.text === "string") literalSize += Buffer.byteLength(token.text);
+    else if (typeof token?.paste === "string") literalSize += Buffer.byteLength(token.paste);
     else if (typeof token?.key !== "string" || !HUMAN_KEY_NAME.test(token.key)) humanKeysDeny("KADAN_BOARD_KEY_UNKNOWN", "입력 거절: 모르는 키");
   }
   if (literalSize > HUMAN_KEYS_PASTE_MAX) humanKeysDeny("KADAN_BOARD_PASTE_TOO_LARGE", `입력 거절: 붙여넣기가 너무 큼(${HUMAN_KEYS_PASTE_LABEL} 초과)`);
@@ -724,11 +742,16 @@ export function sendHumanKeys(session, tokens, {allowed, expectedPid, guard = {}
   for (const token of tokens) {
     if (token.key) { keys.push(token.key); continue; }
     flushKeys();
-    commands.push(...literalCommands(target, token.text));
+    if (token.paste === undefined) { commands.push(...literalCommands(target, token.text)); continue; }
+    const paste = token.paste.replaceAll("\0", "");
+    if (paste) commands.push({paste});
   }
   flushKeys();
   for (const command of commands) {
-    try { run(command); } catch (error) { error.delivery = "unknown"; throw error; }
+    try {
+      if (command.paste) pasteHumanText(target, command.paste, run);
+      else run(command);
+    } catch (error) { error.delivery = "unknown"; throw error; }
   }
   return {sent: commands.length};
 }
