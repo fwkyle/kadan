@@ -125,7 +125,7 @@ export function readSourceTail(home, anchor, {limit = TAIL_LIMIT} = {}) {
     if (next.identity !== anchor.identity || next.rowid < anchor.rowid) return null;
     if (next.rowid - anchor.rowid > limit || !sameBase(db, anchor, next)) return null;
     const seqs = new Map(anchor.heads.map(head => [head.stream, head.seq]));
-    const entries = [], domain = [], mails = new Set(anchor.mails);
+    const entries = [], domain = [], legacyMails = [];
     let corrupt = false;
     // NOT INDEXED: rowid 범위로만 찾아 새 행 수만큼만 읽는다.
     for (const row of db.prepare(`SELECT stream,seq,payload FROM events NOT INDEXED
@@ -137,11 +137,13 @@ export function readSourceTail(home, anchor, {limit = TAIL_LIMIT} = {}) {
       if (got.corrupt) corrupt = true;
       else if (got.entry) entries.push(got.entry);
       if (row.stream !== LEGACY) domain.push({stream: row.stream, seq: row.seq, value: got.value});
-      else if (got.value?.kind === 'send' && got.value.mailId) mails.add(got.value.mailId);
+      else if (got.value?.kind === 'send' && got.value.mailId) legacyMails.push(got.value.mailId);
     }
     if (next.heads.some(head => seqs.get(head.stream) !== head.seq)) return null;
+    const sends = domain.filter(({value}) => value?.kind === 'send');
+    // 새 우편이 있을 때만 복제한다. 앞 기준점의 집합은 고치지 않는다.
+    const mails = sends.length || legacyMails.length ? new Set([...anchor.mails, ...legacyMails]) : anchor.mails;
     if (!corrupt && domain.length) {
-      const sends = domain.filter(({value}) => value.kind === 'send');
       const repeated = linked(anchor, domain) ? sends.length > 0 && repeatedMail(home, sends, mails) : true;
       if (repeated === null) return null;
       corrupt = repeated;

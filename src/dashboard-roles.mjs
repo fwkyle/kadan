@@ -333,6 +333,10 @@ export function createDashboardRolesReader(home, {
     return respond(state, spent);
   }
 
+  function tailIntact(anchor) {
+    try { return readSourceTail(home, anchor)?.corrupt === false; } catch { return false; }
+  }
+
   function respond(state, spent) {
     // 손상 줄은 다음 전체 읽기 전까지 기억한다(변화 없는 재조회도 503). OS 조회보다 먼저 판정한다.
     if (state.corrupt) {
@@ -347,9 +351,15 @@ export function createDashboardRolesReader(home, {
     const finish = (sessions, procs, sleeping) => {
       // 기다리는 동안 생긴 원장 손상을 잠재움 판독기가 먼저 봤다: 일반 실패(sleeping: null)로 삼키지 않고 503이다.
       // 앞 값도 버려 다음 조회가 처음부터 다시 판정하게 한다.
-      if (!sleeping.ok && sleeping.error?.ledgerCorrupt) {
+      let failure = sleeping.error?.ledgerCorrupt ? sleeping.error : null;
+      // 잠재움 판독기에 앞 값이 없으면 잠금 오류만 낸다: 이 요청의 기준점으로 그사이 붙은 줄을 한 번 확인한다.
+      const locked = isBusy(sleeping.error) || isBusy(sleeping.error?.cause);
+      if (!failure && locked && state.anchor && !tailIntact(state.anchor)) {
+        failure = Object.assign(new Error('원장 손상 또는 이어 읽기 실패로 역할 목록을 확인할 수 없습니다'), {status: 503});
+      }
+      if (failure) {
         base = null;scan = null;dash = null;
-        throw sleeping.error;
+        throw failure;
       }
       return assemble(starts, hierarchy, sessions, procs, sleeping);
     };

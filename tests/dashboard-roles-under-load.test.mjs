@@ -492,13 +492,61 @@ test('세션 조회 대기 중 원장이 손상되면 진행 중 요청과 합�
   assert.equal((await roles()).status, 503);
 });
 
+function bulk(home) {
+  const db = new DatabaseSync(storagePath(home));
+  db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+    INSERT INTO events(stream,seq,payload) SELECT 'test/bulk.jsonl',i,'{}' FROM n`).run(TAIL_LIMIT + 1);
+  db.close();
+}
+// 3라운드 ccddedbe-1: 잠재움 판독기에 앞 값이 없어 손상을 못 보고 잠금 오류만 내는 경우.
+for (const [name, {warm = false, direct = false, add, status}] of Object.entries({
+  '첫 요청, 순번 누락': {add: home => put(home, [SYSTEM, 2, startOf('app-작업자', 99)]), status: 503},
+  '예열 뒤 직접 sleeping이 먼저 503, 순번 누락': {warm: true, direct: true, status: 503,
+    add: home => put(home, [SYSTEM, 2, startOf('app-작업자', 99)])},
+  '예열 뒤 직접 sleeping이 먼저 503, 상한 초과': {warm: true, direct: true, add: bulk, status: 503},
+  '첫 요청, 정상 감시 주기 줄(대조군)': {add: home => appendLedger({kind: 'watch-cycle', by: 'watch'}, home), status: 200},
+})) {
+  test(`세션 조회 대기 중 잠기고 잠재움 앞 값이 없을 때 roles는 ${status}: ${name}`, needsSocket, async t => {
+    const home = makeHome(t);
+    appendLedger(startOf('app-작업자', 1), home);
+    slowTmux(t, 0.4);
+    const port = await serve(t, home, createDashboardReaders(home, status === 503 ? {sessionWaitMs: 10_000} : {}));
+    const get = path => request(port, `/api/dashboard/${path}?fresh`);
+    if (warm) for (const path of ['roles', 'sleeping']) assert.equal((await get(path)).status, 200);
+    const pending = get('roles');
+    await get('how-to'); // 뒤에 보낸 요청이 끝났으면 roles는 원장을 읽고 세션을 기다리는 중이다
+    lockCache(t, home);
+    add(home);
+    if (direct) assert.equal((await get('sleeping')).status, 503);
+    for (const res of await Promise.all([pending, get('roles')])) {
+      assert.equal(res.status, status, res.body);
+      if (status === 503) continue;
+      assert.equal(JSON.parse(res.body).sleeping, null);
+      assert.ok(res.ms < 2000, `${Math.round(res.ms)}ms`);
+    }
+  });
+}
+
+test('원본 꼬리: 새 우편이 없으면 우편 ID 집합을 그대로 쓰고, 있을 때만 복제하며, 풀리면 비운다', t => {
+  const home = makeHome(t), read = rolesReader(home, {listSessions: () => []});
+  appendLedger(startOf('app-작업자', 1), home);
+  read();
+  const anchorOf = () => storageSnapshot(home, db => sourceAnchor(home, db));
+  const anchor = anchorOf(), release = lockCache(t, home);
+  assert.equal(readSourceTail(home, anchor).next.mails, anchor.mails, '빈 꼬리');
+  appendLedger({kind: 'watch-cycle', by: 'watch'}, home);
+  const quiet = readSourceTail(home, anchor).next;
+  assert.equal(quiet.mails, anchor.mails, '우편이 아닌 줄');
+  appendLedger(letter('m-1'), home);
+  const grown = readSourceTail(home, quiet).next;
+  assert.deepEqual([[...quiet.mails], [...grown.mails]], [[], ['m-1']], '앞 기준점의 집합은 그대로');
+  assert.equal(readSourceTail(home, grown).next.mails, grown.mails);
+  release();
+  read();
+  assert.equal(anchorOf().mails.size, 0);
+});
+
 test('세션 조회 대기 중: 잠기지 않은 손상·상한 초과도 503이고, 원장과 무관한 실패는 sleeping만 모름이다', async t => {
-  const bulk = home => {
-    const db = new DatabaseSync(storagePath(home));
-    db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
-      INSERT INTO events(stream,seq,payload) SELECT 'test/bulk.jsonl',i,'{}' FROM n`).run(TAIL_LIMIT + 1);
-    db.close();
-  };
   for (const [during, message] of [
     [home => put(home, [SYSTEM, 2, startOf('app-작업자', 99)]), /순번 누락/],
     [home => { lockCache(t, home);bulk(home); }, /이어 읽지 못했습니다/]]) {
