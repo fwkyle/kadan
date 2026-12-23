@@ -170,6 +170,82 @@ test('정책 차단은 기록으로 추가하고 역할을 비우면 모든 역�
   assert.equal(f.records.at(-1).action, 'block');
 });
 
+// 같은 모델을 또 막을 때(2026-12-23): 앞의 차단이 말없이 풀리거나 좁아지지 않는다.
+const ASTRA = 'gpt-6-astra';
+const blocker = f => (roles, reason) =>
+  blockModel(f.home, {model: ASTRA, roles, revision: readSettings(f.home).revision,
+    by: 'kyle', reason, record: f.record});
+const pick = (f, role) => setRole(f.home, {role, runner: 'codex', model: ASTRA, effort: 'medium',
+  revision: readSettings(f.home).revision, by: 'kyle', reason: '고르기', record: f.record, ...f.options});
+
+test('같은 모델을 다른 역할로 또 막으면 역할을 합치고, 사건에 이전 항목을 남긴다', () => {
+  const f = fixture(); initialize(f);
+  const block = blocker(f);
+  block('reviewer,reviewer', '첫 이유');
+  const first = {model: ASTRA, roles: ['reviewer'], reason: '첫 이유'};
+  assert.deepEqual(readSettings(f.home).blocked, [first]);
+  assert.equal(f.records.at(-1).before, null);
+  block('worker,reviewer', ' 둘째 이유 ');
+  const second = {model: ASTRA, roles: ['reviewer', 'worker'], reason: '둘째 이유'};
+  assert.deepEqual(readSettings(f.home).blocked, [second]);
+  assert.deepEqual(f.records.at(-1).before, first);
+  assert.deepEqual(f.records.at(-1).after, second);
+  assert.throws(() => pick(f, 'reviewer'), /정책으로 막은/);
+  assert.throws(() => pick(f, 'worker'), /정책으로 막은/);
+  pick(f, 'conductor');
+  assert.equal(readSettings(f.home).presets['기본'].roles.conductor.model, ASTRA);
+});
+
+test('전체 차단은 역할을 줘도 좁아지지 않고, 역할 차단 뒤 전체 차단은 전체로 넓어진다', () => {
+  const all = {model: ASTRA, reason: '전체 금지'};
+  const f = fixture(); initialize(f);
+  blocker(f)(undefined, '전체 금지');
+  blocker(f)('worker', '둘째 이유');
+  assert.deepEqual(readSettings(f.home).blocked, [{model: ASTRA, reason: '둘째 이유'}]);
+  assert.deepEqual(f.records.at(-1).before, all);
+  for (const role of ['reviewer', 'worker', 'conductor']) assert.throws(() => pick(f, role), /정책으로 막은/);
+
+  const g = fixture(); initialize(g);
+  blocker(g)('reviewer', '첫 이유');
+  blocker(g)(undefined, '전체 금지');
+  assert.deepEqual(readSettings(g.home).blocked, [all]);
+  assert.throws(() => pick(g, 'conductor'), /정책으로 막은/);
+});
+
+test('합친 결과가 그대로면 거절해 설정·원장이 그대로고, 사유만 다르면 역할을 유지한 채 사유를 바꾼다', () => {
+  const f = fixture(); initialize(f);
+  const block = blocker(f), file = path.join(f.home, 'runner-settings.json');
+  const unchanged = (roles, reason) => {
+    const bytes = fs.readFileSync(file), count = f.records.length;
+    assert.throws(() => block(roles, reason), /바뀐 것이 없다/);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    assert.equal(f.records.length, count);
+  };
+  block('reviewer,worker', '같은 이유');
+  unchanged('worker,reviewer', '같은 이유');
+  unchanged('worker', ' 같은 이유 ');
+  block('worker', '새 이유');
+  assert.deepEqual(readSettings(f.home).blocked, [{model: ASTRA, roles: ['reviewer', 'worker'], reason: '새 이유'}]);
+  assert.deepEqual(f.records.at(-1).before, {model: ASTRA, roles: ['reviewer', 'worker'], reason: '같은 이유'});
+  block(undefined, '새 이유');
+  unchanged('worker', '새 이유');
+});
+
+test('손으로 고친 설정의 중복 항목은 모두 합치고, 빈 역할 목록은 전체 차단으로 읽지 않는다', () => {
+  const f = fixture(); initialize(f);
+  const file = path.join(f.home, 'runner-settings.json');
+  const other = {model: 'gpt-6-sol', roles: ['senior'], reason: '다른 모델'};
+  const put = blocked =>
+    fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), blocked}));
+  put([{model: ASTRA, roles: ['reviewer'], reason: 'a'}, other, {model: ASTRA, roles: ['conductor'], reason: 'b'}]);
+  blocker(f)('worker', 'c');
+  assert.deepEqual(readSettings(f.home).blocked,
+    [other, {model: ASTRA, roles: ['reviewer', 'conductor', 'worker'], reason: 'c'}]);
+  put([{model: ASTRA, roles: [], reason: 'a'}]);
+  blocker(f)('worker', 'c');
+  assert.deepEqual(readSettings(f.home).blocked, [{model: ASTRA, roles: ['worker'], reason: 'c'}]);
+});
+
 // 프리셋 분리 PR 4(기대값 표 M11): 새로 만드는 설정 파일은 기계 공통 다섯 자리를 machine 칸에 둔다(프리셋에는 네 자리만).
 test('M11 새 설치: 감지로 채우는 슈퍼감독 값은 machine에, 작업자·일반감독 값은 프리셋에 들어간다', () => {
   const f = fixture();
