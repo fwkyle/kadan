@@ -15,7 +15,7 @@
 - 답 대기는 같은 턴에 `kadan mail <직속 상위> --expect-reply`로 등록한다(kyle 채팅 승인은 `decision cancel` 원문 기록, `AskUserQuestion` 금지).
 - 답장 없이 끝난 받은 질문은 `kadan inbox resolve <우편ID> --reason "<이유>"`로 닫는다(그 업무가 직접 소유한 질문은 `work complete`·`cancel` 때 자동, `work mail` 참조만 건 외부 요청은 제외).
 - 결정 판단 시 `kadan senior <카드키> --question "<질문>"`으로 등록 전원에게 동시 문의한다(모델 선택 금지). 카드에 tmux 격리 규칙을 유지한다.
-- 상위 통지는 머지 요청·정할 질문·업무 마감 1통·사고 4종만 보낸다(진행 알림은 카드/`work update`). 머지 요청은 `kadan merge-check <업무> --head <40자리>`가 `같음`, 또는 `같음(기각 있음)`이면 그 기각 목록을 함께 붙여 보낼 때만 그 출력을 붙여 보낸다.
+- 상위 통지는 머지 요청·정할 질문·업무 마감 1통·사고 4종만 보낸다(진행 알림은 카드/`work update`). 머지 요청은 `kadan merge-check <업무> --head <40자리>`가 `같음`, 또는 `같음(기각 있음)`이면 그 기각 목록을 함께 붙여 보낼 때만 그 출력을 붙여 보낸다. 금지 경로 PR도 평소처럼 슈퍼감독에게 보내고, kyle이 읽는 쉬운 말 요약 3줄(변경 줄 수·바뀐 동작)을 붙인다.
 - 머지·배포·운영 확인을 기다릴 때 `kadan work update <업무> --revision N --waiting merge|deploy|verify|external:<한 줄 120자> --note …`로 적고, 끝나면 `--waiting none`으로 비운다(오늘 패널에 보임. `next` 글로 대신하지 않는다).
 - 재부팅·서버 복원 뒤에는 끝나지 않은 카드가 있고 지금 필요한 작업자·검수자만 다시 띄운다.
 - 실제 한도 정지(한도 오류 뒤 보낸 입력이 실제로 처리되지 않을 때, %·경고·429 글자만으로는 아님, [뜻](reference/conductor-details.md#실제-멈춤의-뜻)) 시 대체 후보가 있으면 감독이 바로 교대한다: **0. 교대 전 확인**(최신 화면 재확인, 429 자동 재개 예약을 먼저 기다린다, 같은 실행기 정상/계정 변경이면 이어가기 1회 → 실패면 교대, Claude는 `kadan claude refresh --nudge --role <그 역할>`) 뒤 1~4단계 교대([한도 교대 절차](reference/conductor-details.md#한도-교대-절차)). 후보가 없을 때만 보고·대기한다.
