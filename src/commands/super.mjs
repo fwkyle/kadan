@@ -6,7 +6,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { floor } from "../floor.mjs";
 import { ledgerHome, readLedger } from "../ledger.mjs";
-import { die, sessionName } from "../cli-basics.mjs";
+import { canonicalRoleName, die, sessionName } from "../cli-basics.mjs";
+import { legacySuperName } from "../session-ownership.mjs";
 import { workdirInsideHome, workdirInsideHomeMessage } from "../cli-start-support.mjs";
 import { launchStart } from "../role-conversation.mjs";
 import { cmdStart } from "./start.mjs";
@@ -48,7 +49,10 @@ export function planSuper({ cwd, home, entries, alive, livePid = () => null, roo
   const inside = workdirInsideHome(cwd, home);
   if (inside) return { action: "inside-home", message: workdirInsideHomeMessage(inside) };
   const root = rootOf(cwd);
-  const role = `${path.basename(root)}-슈퍼감독`;
+  // 새 이름은 정규화한다: 점·공백이 남으면 세션 이름과 역할 이름이 갈라져 재우기·깨우기·재시작·교대가 막힌다.
+  // 옛 버전이 이 폴더 이름 그대로 띄운 기록이 있으면 그 이름을 이어 쓴다(다른 글자의 폴더가 물려받지는 않는다).
+  const folderName = `${path.basename(root)}-슈퍼감독`;
+  const role = legacySuperName(entries, folderName) === folderName ? folderName : canonicalRoleName(folderName);
   const session = sessionName(role);
   const eventsBy = new Map();
   for (const entry of entries) {

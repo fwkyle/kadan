@@ -16,6 +16,7 @@ import { registerRoleManually, registerStartedRole } from "../hierarchy-register
 import { SOLO_PROFILE, SOLO_UNREGISTERED } from "../solo-guard.mjs";
 import { reopenRole } from "../reopen.mjs";
 import { unholdWorksAfterWake } from "../sleep-hold.mjs";
+import { legacySuperName, sessionOf } from "../session-ownership.mjs";
 import { taskIdentity } from "../task-identity.mjs";
 import { CardStore } from "../card-store.mjs";
 import { canonicalRoleName, die, EMPTY_ROLE_NAME } from "../cli-basics.mjs";
@@ -103,16 +104,20 @@ function nameProblem(role) {
 // 반환: {item(--json 항목), raw(성공일 때 reopenRole의 반환 — 사람용 줄에 쓴다)}.
 export function wakeOne({ home, role, floor: selectedFloor = floor, settings = null, settingsError = null, deps,
   hidden = false }) {
+  // 옛 `kadan super`가 정규화하지 않은 이름으로 띄운 슈퍼감독만 그 이름으로 받는다(원장은 그런 이름일 때만 더 읽는다).
   const badName = nameProblem(role);
-  if (badName) return { item: badName };
+  if (badName && !legacySuperName(deps.read(), role)) return { item: badName };
   if (settingsError) {
     return { item: refused(role, "wake-check-failed", `실행 모델 설정을 읽지 못했다: ${settingsError}`,
       { check: "runner", error: settingsError }) };
   }
   let raw;
   try {
-    raw = reopenRole({ home, role, session: `kadan-${role}`, floor: selectedFloor, settings, deps, hidden });
+    raw = reopenRole({ home, role, session: sessionOf(role), floor: selectedFloor, settings, deps, hidden });
   } catch (error) {
+    // 정규화한 이름으로 불렀는데 원장에는 옛 이름의 슈퍼감독이면 적힌 이름으로 다시 한다(아직 아무것도 열지 않았다).
+    const legacy = error?.wake?.details?.reason === "role-collision" ? legacySuperName(deps.read(), role) : null;
+    if (legacy) return wakeOne({ home, role: legacy, floor: selectedFloor, settings, deps, hidden });
     const message = error?.message ?? String(error);
     const wake = error?.wake ?? { result: "failed", code: "internal", details: { error: message } };
     return { item: { ...refused(role, wake.code, message, wake.details ?? {}), result: wake.result } };
@@ -186,7 +191,7 @@ export function wakeRoles({ home, roles, floor: selectedFloor = floor, hidden = 
   const results = [];
   for (const role of order) {
     const { item, raw } = wakeOne({ home, role, floor: selectedFloor, settings: loaded, settingsError, deps, hidden });
-    if (item.ok) describeWoken(role, raw, { out, err, attach: session => selectedFloor.attach(session) });
+    if (item.ok) describeWoken(item.role, raw, { out, err, attach: session => selectedFloor.attach(session) });
     else if (onRefused) onRefused(item);
     else err(`깨우지 못함: ${role} — ${item.message}`);
     results.push(item);
@@ -221,7 +226,8 @@ export function cmdReopen(argv, flags = {}) {
     emit({ results: names.map(role => refused(role, code, message, details)) }, 2);
   };
   if (floor.name !== "tmux") return refuseAll("non-tmux", NON_TMUX);
-  if (!json && names.length === 1 && nameProblem(names[0])) die(nameProblem(names[0]).message);
+  if (!json && names.length === 1 && nameProblem(names[0]) && !legacySuperName(readLedger(ledgerHome()), names[0]))
+    die(nameProblem(names[0]).message);
   // 창 설정이 막혔거나 값이 틀리면 깨우지 않는다(죽지 않는 확인으로 먼저 본다 — --json의 약속을 지킨다).
   const window = inspectWindowChoice(process.env);
   if (!window.ok) return refuseAll("window-refused", window.message, { reason: "window-setting" });

@@ -283,8 +283,23 @@ export const fillLaunchCommand = (settings, value, {roleProfile} = {}) => fill(s
 function fill(settings, value, {roleProfile} = {}) {
   const spawn = settings.runners[value.runner]?.spawn;
   if (!spawn) throw new Error(`실행 모델 설정의 실행기 틀 없음: ${value.runner}`);
-  return withStopHook(withInlineScreen(spawn.replaceAll('{model}', value.model).replaceAll('{effort}', value.effort ?? '')),
-    undefined, undefined, {roleProfile});
+  return withStopHook(withInlineScreen(fillQuoted(spawn, value)), undefined, undefined, {roleProfile});
+}
+
+// 틀의 {model}·{effort}를 채운다. 값에 셸이 파일 이름 패턴으로 읽는 글자(대괄호 — 예: `claude-opus-5-5[1m]`)가 있고 그 자리가
+// 따옴표 밖이면 값만 작은따옴표로 감싼다. zsh는 맞는 파일이 없는 패턴을 `no matches found`로 거절한다(2026-12-23).
+// 틀의 다른 글자는 그대로 둔다: 틀 작성자가 자리에 친 따옴표는 겹치지 않고, `이름='값'` 앞머리도 깨지지 않으며,
+// 안전한 값이면 결과가 예전과 글자까지 같다(시작 명령 비교가 글자로 견준다). 값은 NAME_PATTERN이라 따옴표를 담지 못한다.
+function fillQuoted(spawn, {model, effort}) {
+  let quote = '';
+  return spawn.replace(/\{(model|effort)\}|\\[\s\S]|['"]/g, (token, key) => {
+    if (key) {
+      const value = (key === 'model' ? model : effort) ?? '';
+      return quote || /^[A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value}'`;
+    }
+    if (token.length === 1) quote = quote ? (quote === token ? '' : quote) : token;
+    return token;
+  });
 }
 
 // 활성 프리셋 역할의 N번째(1부터) 폴백으로 실행 명령을 만든다. 자동으로 고르지 않고 번호를 받은 경우에만 쓴다.
