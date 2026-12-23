@@ -189,7 +189,7 @@ test('여섯 결과를 한 줄씩 가르고, 실패해도 나머지에게 계속
   assert.deepEqual(outcomes(r), {'proj-solo-1': 'delivered', 'proj-solo-2': 'stored', 'proj-solo-3': 'changed',
     'proj-solo-4': 'not-sent', 'proj-solo-5': 'unknown', 'proj-solo-6': 'sent-unrecorded', 'proj-solo-7': 'delivered'});
   assert.equal(r.value.exitCode, 1);
-  for (const pattern of [/^전달: proj-solo-1$/m, /^보관: proj-solo-2 — 사람이 그 창에 입력 중이라 우편함에 넣었다/m,
+  for (const pattern of [/^전달: proj-solo-1$/m, /^보관: proj-solo-2 — 입력 보호로 바로 넣지 못해 우편함에 넣었다/m,
     /^대상 바뀜: proj-solo-3 — .*보내지도 보관하지도 않았다/m, /^미전송: proj-solo-4 — 넣기 전에 멈췄다: 붙여넣기 전 거절$/m,
     /^전달 불명: proj-solo-5 — .*자동으로 다시 보내지 않는다\(중복 위험\)/m,
     /^전달됨 · 기록 실패: proj-solo-6 — .*다시 보내지 마라: 디스크 가득$/m, /^전달: proj-solo-7$/m,

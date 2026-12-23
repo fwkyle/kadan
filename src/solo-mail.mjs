@@ -145,7 +145,10 @@ const reasonTail = reason => (reason ? `: ${reason}` : '');
 function resultLine({role, outcome, reason}) {
   const head = `${LABEL[outcome]}: ${role}`;
   if (outcome === 'delivered') return head;
-  if (outcome === 'stored') return `${head} — 사람이 그 창에 입력 중이라 우편함에 넣었다. 입력이 멈추면 감시기가 알린다`;
+  if (outcome === 'stored') {
+    return `${head} — 입력 보호로 바로 넣지 못해 우편함에 넣었다(사람이 그 창에 입력 중이거나 창이 입력을 받을 수 없는 상태). `
+      + '입력이 안전해지면 감시기가 알린다';
+  }
   if (outcome === 'changed') {
     return `${head} — 목록을 뽑은 뒤 꺼졌거나 다른 세션으로 바뀌었다. 보내지도 보관하지도 않았다(다시 보내려면 목록부터 다시 뽑아라)`;
   }
@@ -171,7 +174,7 @@ function sendOne(pin, ctx) {
     if (error.delivery === 'sent') return {outcome: 'sent-unrecorded', reason: error.message};
     if (error.delivery === 'unknown') return {outcome: 'unknown', reason: error.message};
     if (CHANGED_CODES.has(error.code)) return {outcome: 'changed'};
-    // 사람 입력 보호(와 같은 계열의 입력 보류)로 미뤄진 경우에만 보관한다.
+    // 입력 보호 보류(사람 입력 중·복사 모드·확인 창처럼 붙이기 전에 멈춘 경우, notification-guard.mjs)일 때만 보관한다.
     if (!isNotificationHold(error)) return {outcome: 'not-sent', reason: error.message};
     return storeOne(pin, ctx);
   }
