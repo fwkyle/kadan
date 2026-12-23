@@ -33,7 +33,8 @@ export type Settings = {
   machine?: SlotSet;
   // 아래 표가 보고 있는 프리셋(화면이 얹는 칸 — 서버 응답·저장 요청에는 없다). 없으면 활성 프리셋이다.
   viewPreset?: string;
-  blocked?: { model: string; roles?: string[]; reason: string }[];
+  // fromGlobal: 전역 차단에서 일부 역할만 풀고 남은 항목. 자유 세션(solo)만 보는 표식이라 이 화면의 역할 판정에는 쓰지 않는다.
+  blocked?: { model: string; roles?: string[]; fromGlobal?: boolean; reason: string }[];
   favorites?: Choice[];
 };
 const label = (c: Choice) =>
