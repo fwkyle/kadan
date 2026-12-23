@@ -220,8 +220,11 @@ export function waitBaseSend({ entries, session, role, cards = [] }) {
   const identity = taskIdentity(cards);
   // 한 세션에 보낸 발령의 역할은 하나라 열린 목록을 한 번만 구한다.
   const open = new Set(openTaskIds(entries, dispatches.at(-1).role ?? role, identity));
-  return dispatches.findLast((entry) => open.has(identity.resolve(entry.taskId, entry.executionKey).taskId))
-    ?? (taskSend(last) ? null : last);
+  // 주소가 끊긴 발령도 해석 결과에 짧은 ID가 남으므로, 연결 상태를 함께 봐야 같은 ID의 정상 발령을 가리지 않는다.
+  return dispatches.findLast((entry) => {
+    const found = identity.resolve(entry.taskId, entry.executionKey);
+    return ["resolved", "unregistered"].includes(found.state) && open.has(found.taskId);
+  }) ?? (taskSend(last) ? null : last);
 }
 
 export function runWaitLoop({
@@ -274,10 +277,11 @@ export function runWaitLoop({
     // 마지막 증거 하나만 쓴다 — 다른 소비처(watch·from-screen)와 같은 최종 의미다. 카드 조건이 없으면 훅 증거를 쓰지 않는다.
     const hooked = hook ? hookDoneSince({ home: hook.home, role: session.slice("kadan-".length), since: hook.since,
       taskMatches: hook.taskMatches }).slice(-1) : [];
+    // 화면도 훅과 같은 카드만 인정한다: 같은 화면에 남은 다른 카드의 표시로 끝내면 이미 확정한 완료를 또 적는다.
     const fresh = hooked.length ? hooked.map(({ taskId, result }) => ({ taskId, result })) : diffDoneMarkers(
       baseline,
       findDoneMarkers(stripAnsi(accumulated))
-    );
+    ).filter((marker) => !hook?.taskMatches || hook.taskMatches(marker.taskId));
     if (fresh.length === 0) return null;
     const identity=taskIdentity(cards ?? (snapshotHome?new CardStore(snapshotHome).listSummaries():[]));
     // 화면에 같은 카드의 마커가 여럿이면 카드별 마지막 하나만 기록한다 — screenDoneResult(from-screen)와 같은 의미다.

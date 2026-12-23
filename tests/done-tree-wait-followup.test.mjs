@@ -9,7 +9,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {buildTree} from '../src/cli-tree.mjs';
 import {openTaskIds} from '../src/handover-state.mjs';
-import {runWaitLoop, waitBaseSend} from '../src/cli-wait-done.mjs';
+import {hookTaskMatcher, runWaitLoop, waitBaseSend} from '../src/cli-wait-done.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {appendSpool} from '../src/stop-hook-spool.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -41,6 +41,17 @@ test('트리: 정상 완료와 발령 없는 완료는 그대로 완료다', () 
 });
 
 // ── 4번: kadan wait의 기준은 마지막 카드 발령이다 ───────────────────────────
+// 화면의 마지막 줄이 실제로 보일 때까지 기다린다. 정해진 시간만 쉬면 맥이 바쁠 때 빈 화면으로 시험하게 된다.
+function waitForScreen(socket, env, screen) {
+  const last = screen.split('\\n').filter(Boolean).at(-1), deadline = Date.now() + 5000;
+  let shown;
+  do {
+    shown = spawnSync('tmux', ['-u', '-L', socket, 'capture-pane', '-p', '-t', `=${session}:`], {env, encoding: 'utf8'});
+    if (shown.status === 0 && shown.stdout.includes(last)) return;
+    spawnSync('sleep', ['0.05']);
+  } while (Date.now() < deadline);
+  assert.fail(`화면이 5초 안에 준비되지 않음(조회 종료 ${shown.status}): ${shown.stdout}${shown.stderr}`);
+}
 // 화면에 screen을 찍고 멈춘 역할 하나를 격리 tmux에 띄우고, 원장 줄을 직접 넣은 뒤 실제 wait 명령을 돌린다.
 function waitCase(screen, rows, {spool = []} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-wait-base-'));
@@ -54,7 +65,7 @@ function waitCase(screen, rows, {spool = []} = {}) {
   try {
     const started = run('start', role, '--hidden', '--cmd', file);
     assert.equal(started.status, 0, started.stderr);
-    spawnSync('sleep', ['0.5']);
+    waitForScreen(socket, env, screen);
     for (const entry of rows) appendLedger({role, session, by: 'p-감독', ...entry}, home);
     for (const entry of spool) appendSpool(home, {role, harness: 'claude', sessionId: 's', ...entry});
     const result = run('wait', role, '--timeout', '4', '--quiet', '1', '--interval', '1');
@@ -158,6 +169,33 @@ test('wait 기준: 완료 확정한 발령이 마지막이면 기준이 없고, 
   const loop = runWaitLoop({floor, session, role, intervalMs: 1, timeoutMs: 1000, quietMs: 0, noteExisting: true, cards: [],
     baselineMarkers: base(rows)?.baselineMarkers, record: e => recorded.push(e)});
   assert.deepEqual([loop.code, loop.existing, recorded], [2, [marker], []]);
+});
+
+test('wait: 다른 카드의 화면 표시만으로는 끝나지 않고, 카드 없는 일은 지금처럼 표시를 그대로 읽는다', () => {
+  const loop = (rows, ...shown) => {
+    const from = base(rows), recorded = [];
+    const floor = {name: 'fake', waitForChange() {}, read: () => ({text: shown.map(id => `KADAN:DONE ${id} ok\n`).join('')})};
+    const hook = from.taskId ? {home: process.env.KADAN_HOME, since: from.t, taskMatches: hookTaskMatcher({dispatch: from})} : null;
+    const {code} = runWaitLoop({floor, session, role, intervalMs: 1, timeoutMs: 1000, quietMs: 0, cards: [],
+      baselineMarkers: from.baselineMarkers, hook, record: e => recorded.push(e.taskId)});
+    return [code, recorded];
+  };
+  const sent = (n, taskId) => row('send', n, {taskId, baselineMarkers: []});
+  const rows = [sent(1, 'a'), sent(2, 'b'), row('done', 3, {taskId: 'b', result: 'ok'})];
+  assert.deepEqual(loop(rows, 'b'), [2, []], '이미 확정한 b를 또 적지 않는다');
+  assert.deepEqual(loop(rows, 'a'), [0, ['a']]);
+  assert.deepEqual(loop(rows, 'a', 'b'), [0, ['a']]);
+  assert.deepEqual(loop([sent(1, 'c'), row('done', 2, {result: 'ok'}), mail(3, {baselineMarkers: [marker]})], 'c', 'solo'), [0, ['solo']]);
+});
+
+test('wait 기준: 연결이 끊긴 정식 주소의 발령은 같은 짧은 ID의 정상 발령을 가리지 않는다', () => {
+  const cards = [{key: 'r/c', id: 'c'}], pick = entries => waitBaseSend({entries, session, role, cards});
+  const valid = row('send', 1, {executionKey: 'r/c'}), broken = row('send', 2, {executionKey: 'missing/c'});
+  assert.equal(pick([valid, broken]), valid);
+  assert.equal(hookTaskMatcher({cards, dispatch: pick([valid, broken])})('c'), true);
+  assert.equal(pick([broken]), null);
+  const free = row('send', 3, {taskId: 'free'});
+  assert.equal(pick([valid, free]), free, '중앙 카드가 없는 짧은 ID는 지금처럼 기준이 된다');
 });
 
 test('미완료 목록: 무관한 줄과 확정 전 인계를 걸러도 답이 같다', () => {
