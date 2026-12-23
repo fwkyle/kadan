@@ -10,7 +10,7 @@ import type { AutopilotStrip } from "../autopilot-repos";
 import { radarBlips } from "../radar-blips";
 import { ALERT_SHOWN, STOP_SHOWN, alertMore, firstLine, groupAskText, groupStopped, headRest, shortenTurn, type StopGroup } from "../stopped";
 import {
-  bandChips, isIdleSuper, liveLabel, shownSupervisors, supervisorLife, supervisorLine, supervisorRowClass,
+  bandChips, isIdleSuper, liveRowLabel, shownSupervisors, supervisorLife, supervisorLine, supervisorRowClass,
   type FlowSummary, type LiveSession, type OpenAlerts, type Supervisors,
 } from "../status-band";
 import { buildMap } from "../strategy-map";
@@ -243,7 +243,7 @@ export default function Status({url}: {url: URL}) {
       <ul id="status-live-list" className="st-live" aria-label="살아 있는 담당과 모델">
         {data.live === null ? <li className="st-live-row"><small>세션 상태 모름</small></li>
           : data.live.length === 0 ? <li className="st-live-row"><small>열린 담당 창이 없습니다.</small></li>
-          : data.live.map(s => <li key={s.role} data-fresh={`live:${s.role}:${s.pidState}`} className={"st-live-row" + (s.pidState === "changed" ? " st-live-changed" : "")} title={s.pidState === "changed" ? "PID가 바뀌었습니다. 확인이 필요합니다." : undefined}><strong>{s.role}</strong><small>{liveLabel(s)}</small><Spark values={data.activity?.[s.role]} /></li>)}
+          : data.live.map(s => <li key={s.role} data-fresh={`live:${s.role}:${s.pidState}`} className={"st-live-row" + (s.pidState === "changed" ? " st-live-changed" : "")} title={s.pidState === "changed" ? "PID가 바뀌었습니다. 확인이 필요합니다." : undefined}><strong>{s.role}</strong><small>{liveRowLabel(s)}</small><Spark values={data.activity?.[s.role]} /></li>)}
         <li className="st-live-row"><a href="#strategy-map">전략 맵에서 담당 전체 보기</a></li>
       </ul></details>
       <section id="status-supers" className="st-section">

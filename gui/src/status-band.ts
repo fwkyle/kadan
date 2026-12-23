@@ -1,7 +1,15 @@
 // 현황 상단 띠: 다섯 질문에 숫자 하나씩 답한다. 화면은 이 결과를 그대로 그린다.
 // (1) 지금 도는가 → 작업중, (2) 막혔는가 → 지금 막힌 것 + 열린 경보, (3) 내 결정이 있는가,
 // (4) 흐름대로 가는가 → 연결 확인이 필요한 묶음, (5) 어느 모델인가 → 살아 있는 담당과 모델.
-export type LiveSession = { role: string; harness: string | null; model: string | null; effort: string | null; pidState: string | null; recordedPid?: string | null };
+export type LiveSession = {
+  role: string; harness: string | null; model: string | null; effort: string | null; pidState: string | null;
+  recordedPid?: string | null;
+  // 시작할 때 적힌 역할 프로필. 옛 서버 응답에는 칸이 없고, 프로필 없이 연 세션은 null이다.
+  profile?: string | null;
+};
+// 자유 세션(kadan solo)의 종류 글자. 전략 맵(KIND_LABEL)과 현황 목록이 이 값 하나를 같이 쓴다.
+export const SOLO_LABEL = "자유 세션";
+export const isSolo = (run: { profile?: string | null } | null | undefined) => run?.profile === "solo";
 export type FlowSummary = { total: number; unconfirmedCount: number; unconfirmed: { id: string; title: string; label: string; warnings: string[] }[] };
 export type OpenAlerts = { count: number; items: { id: string; kind: string; level: string; role: string; session: string; recipient: string; at: string; holdCount?: number | null; holdCode?: string; holdReason?: string; heldSince?: string; trustState?: string; trustText?: string }[] };
 export type BandInput = {
@@ -82,4 +90,8 @@ export function shownSupervisors(items: SupervisorSummary[], onMap: ReadonlySet<
 export function liveLabel(s: LiveSession): string {
   const parts = [s.harness, s.model, s.effort].filter((x): x is string => !!x);
   return parts.length ? parts.join(" · ") : "모델 기록 없음";
+}
+// 현황 '살아 있는 담당' 한 줄: 자유 세션이면 종류를 앞에 붙인다. 전략 맵 옆 칸은 종류 칸이 따로 있어 liveLabel을 그대로 쓴다.
+export function liveRowLabel(s: LiveSession): string {
+  return isSolo(s) ? `${SOLO_LABEL} · ${liveLabel(s)}` : liveLabel(s);
 }

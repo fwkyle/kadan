@@ -1,6 +1,7 @@
 // Why: Claude 화면의 한도 줄 판정을 claude-refresh(미리보기·재시작)와 감시 낱말표(watch-stop-phrases)가 같이 쓴다.
 // claude-refresh가 감시 쪽 모듈을 거쳐 낱말표를 다시 부르는 순환 참조를 피하려고 순수 화면 판정만 이 파일로 옮겼다(내용 변경 없음).
 import { claudeLimitMenu } from "./claude-limit-menu.mjs";
+import { CLAUDE_RESPONSE_HEADS } from "./done-marker.mjs";
 
 // 한도 줄은 '줄 맨 앞'이 아래 머리말로 시작할 때만 본다. 문장 중간에 문구가 든 줄은 설명·인용이라 버린다.
 // 출처: Claude Code 2.1.309 프로그램(~/.local/share/claude/versions/2.1.309)의 한도 오류 판별 목록 `i4r`
@@ -12,18 +13,19 @@ export const CLAUDE_LIMIT_HEADS = [/^You['’]ve hit your /u, /^You['’]ve reac
 const LEAD_SYMBOL = /^\s*(?:[⏺⎿●✗⚠]\s+)?/u;
 
 // 한도 줄은 아니지만 "입력 한 번 보내면 이어가는" 멈춤 줄 둘: 한도로 자동 계속하려던 것이 로그인 변경으로 멈춘 줄,
-// 로그인 시간 초과 줄. 응답 머리표(`⏺`)로 시작할 때만 받는다(문장 중간·인용·`⎿` 도구 출력·머리표 없는 줄은 아니다).
+// 로그인 시간 초과 줄. 응답 머리표(`⏺`, 리눅스는 `●`)로 시작할 때만 받는다(문장 중간·인용·`⎿` 도구 출력·머리표 없는 줄은 아니다).
 // 실측: `⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue`(2026-11-23).
 // 로그인 줄은 실측 화면을 못 찾아 TODO 원문 `Login reached its time limit · Please run /login`으로 재구성했다.
-export const CLAUDE_AUTO_CONTINUE_STOPPED = /^\s*⏺\s+Automatic continue stopped\s+·/u;
-export const CLAUDE_LOGIN_TIMEOUT = /^\s*⏺\s+Login reached its time limit\s+·\s+Please run \/login\b/u;
+export const CLAUDE_AUTO_CONTINUE_STOPPED = new RegExp(`^\\s*[${CLAUDE_RESPONSE_HEADS}]\\s+Automatic continue stopped\\s+·`, "u");
+export const CLAUDE_LOGIN_TIMEOUT =
+  new RegExp(`^\\s*[${CLAUDE_RESPONSE_HEADS}]\\s+Login reached its time limit\\s+·\\s+Please run /login\\b`, "u");
 const RESUME_STOP_LINES = [CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT];
 export const isResumeStopLine = (line) => RESUME_STOP_LINES.some((pattern) => pattern.test(String(line ?? "")));
 
 const CLAUDE_INPUT = /^\s*[❯>]\s*$/u;
 const ANY_COMPOSER = /^\s*[›❯]/u;
 const USER_INPUT_LINE = /^\s*[❯>]\s+\S/u;
-const RESPONSE_LINE = /^\s*⏺(?:\s|$)/u;
+const RESPONSE_LINE = new RegExp(`^\\s*[${CLAUDE_RESPONSE_HEADS}](?:\\s|$)`, "u");
 const TURN_DONE = /^✻\s+\S+\s+for\s+\d/u;
 const FENCE = /^\s*(```|~~~)/u;
 const RULE_OR_BLANK = /^[\s─━—-]*$/u;

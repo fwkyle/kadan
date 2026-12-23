@@ -119,3 +119,18 @@ test("칩: 자료가 온 뒤 한 번 열고 스크롤하고, 자동 갱신에는
   unmount(); notified = 0; nav.navigate("#status-flow");
   assert.equal(notified, 0, "닫은 뒤에는 알림을 받지 않는다");
 });
+
+test("살아 있는 담당 목록: 자유 세션 줄에만 '자유 세션'이 보이고 줄 순서·모양은 그대로다", (t) => {
+  t.after(unmount);
+  const live = (profile: string | null) => ["가", "메모", "하"].map((role) => ({
+    role, harness: "claude", model: "opus", effort: null, pidState: "match", profile: role === "메모" ? profile : null }));
+  const list = (profile: string | null) => {
+    data = { ...sample(), live: live(profile) };
+    const html = renderToStaticMarkup(React.createElement(App)) as string;
+    return html.match(/<ul id="status-live-list".*?<\/ul>/s)![0];
+  };
+  const solo = list("solo");
+  assert.match(solo, /<strong>메모<\/strong><small>자유 세션 · claude · opus<\/small>/);
+  assert.match(solo, /<strong>가<\/strong><small>claude · opus<\/small>/);
+  assert.equal(solo.replace("자유 세션 · ", ""), list(null));
+});

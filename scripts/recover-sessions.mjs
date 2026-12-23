@@ -119,16 +119,15 @@ function main() {
   console.log('역할 ' + starts.length + '개 / 대화파일 ' + metas.length + '개 / 살아있는 세션 ' + alive.size + '개');
   console.log('원장 ' + HOME + '  ·  대화 ' + SESSIONS);
   console.log('');
-  const lines = [];
+  const found = [], owners = new Map();
   let ready = 0, ambiguous = 0, missing = 0, skipped = 0, blocked = 0;
   for (const e of starts.sort((a, b) => String(a.t).localeCompare(String(b.t)))) {
     const session = e.session || ('kadan-' + e.role);
-    if (alive.has(session) && !showAll) { skipped += 1; continue; }
     const live = alive.has(session) ? '살아있음' : '죽음';
     const direct = conversationOf(e.cmd || '');
     let id = direct.conversationMode === 'resume' ? direct.conversationRef : null;
     let how = id ? '명령에 있음' : null;
-    let others = [];
+    let others = [], seen = id ? [id] : [];
     if (!id && e.cwd && e.t) {
       const st = Date.parse(e.t);
       const near = metas
@@ -136,11 +135,28 @@ function main() {
         .map((m) => Object.assign({}, m, { d: (Date.parse(m.ts) - st) / 1000 }))
         .filter((m) => m.d >= -5 && m.d <= 120)
         .sort((a, b) => Math.abs(a.d) - Math.abs(b.d));
+      const known = near.filter((m) => m.id); // 번호 없는 깨진 파일은 겹침으로 세지도 후보로 보이지도 않는다
+      seen = known.map((m) => m.id);
       if (near.length === 1) { id = near[0].id; how = '폴더+시각 유일'; }
-      else if (near.length > 1) { others = near.slice(0, 3); how = '후보 ' + near.length + '개 — 사람이 골라야 함'; }
+      else if (near.length > 1) { others = known.slice(0, 3); how = '후보 ' + near.length + '개 — 사람이 골라야 함'; }
       else how = '대화파일 못 찾음';
     }
-    const row = {role: e.role, t: e.t, live, cwd: e.cwd, cmd: e.cmd, id, how, others};
+    // 후보가 여럿이라 고르지 못한 역할의 후보도 모두 센다(화면에 보이는 3개로 자르기 전). 그중 하나가 그 역할의 대화일 수 있다.
+    for (const one of new Set(seen)) owners.set(one, [...(owners.get(one) ?? []), e.role]);
+    found.push({role: e.role, t: e.t, live, cwd: e.cwd, cmd: e.cmd, id, how, others, hidden: alive.has(session) && !showAll});
+  }
+  // 역할마다 따로 고르면 두 역할이 같은 대화의 복구 명령을 받는다. 모두 모은 뒤 겹친 대화는 어느 쪽 것인지 추측하지 않고
+  // 모두 보류한다(후보로만 보인다). 살아 있어 건너뛰는 역할이 연 대화도 겹침으로 센다.
+  const lines = [];
+  for (const row of found) {
+    if (row.hidden) { skipped += 1; continue; }
+    const rivals = (owners.get(row.id) ?? []).filter((role) => role !== row.role);
+    if (rivals.length) {
+      row.others = [{id: row.id}];
+      row.how = '같은 대화를 다른 역할도 가리킴(' + rivals.join(', ') + ') — 사람이 골라야 함';
+      row.id = null;
+    }
+    const {id, others} = row;
     try { row.recovery = recoveryLine(row); }
     catch (error) { row.error = error.message; blocked += 1; }
     if (id && row.recovery) ready += 1;
@@ -154,7 +170,7 @@ function main() {
     if (showCommands) console.log('    원래 ' + (r.cmd || '모름'));
     else console.log('    요약 ' + (r.cmd ? describeCommand(r.cmd) : '모름'));
     console.log('    대화 ' + (r.id || '모름') + '  [' + r.how + ']');
-    for (const o of r.others) console.log('      후보 ' + o.id + ' (' + o.d.toFixed(1) + '초)');
+    for (const o of r.others) console.log('      후보 ' + o.id + (o.d === undefined ? '' : ' (' + o.d.toFixed(1) + '초)'));
     if (r.recovery && showCommands) console.log('    복구> ' + r.recovery);
     else if (r.recovery) console.log('    복구 명령 있음(원문은 --show-commands를 붙여 다시 실행하면 보임)');
     else console.log('    복구 명령 보류: ' + r.error);

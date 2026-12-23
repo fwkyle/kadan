@@ -26,6 +26,7 @@ import { readSettings } from './runner-settings.mjs';
 import { effectiveWorkOwner, openTaskIds } from './handover-state.mjs';
 import { taskIdentity } from './task-identity.mjs';
 import { canonicalRoleName, sessionName } from './cli-basics.mjs';
+import { legacySuperName, sessionOf as defaultSession } from './session-ownership.mjs';
 import { commandWords, launchIdentityOf, normalizeAiCommand } from './ai-identity.mjs';
 import { conversationDesignations, conversationOf, walkKnownOptions } from './conversation-ref.mjs';
 import { describeCommand } from './command-summary.mjs';
@@ -41,7 +42,6 @@ const SUCCESSOR_LIMIT = 100;
 export const CONTEXT_CANDIDATE_LIMIT = 5;
 
 const roleOfStart = start => start.role ?? String(start.session).replace(/^kadan-/, '');
-const defaultSession = role => `kadan-${role}`;
 const pidAlive = pid => {
   if (!Number.isInteger(Number(pid)) || Number(pid) <= 0) return false; // 0·-1은 프로세스 묶음을 가리켜 살아 있다고 잘못 읽는다
   try { process.kill(Number(pid), 0); return true; } catch { return false; }
@@ -66,7 +66,10 @@ export function resolveFrom({ argv = [], sourceEnded = false, cwd, home, entries
     if (plan.action === 'conflict') throw fail(`같은 이름 ${plan.session}이 이 레포의 슈퍼감독으로 확인되지 않는다(${plan.reason}) — 선임 이름을 직접 적어라`);
     from = roleOfStart(plan.target);
   }
-  if (!canonicalRole(from)) throw fail(`쓸 수 없는 선임 이름: ${from} — 글자·숫자·_·-만 쓰고 -로 시작하거나 끝나지 않는다`);
+  // 옛 `kadan super`가 정규화하지 않은 이름으로 띄운 슈퍼감독은 원장에 적힌 그 이름으로 교대한다. 후임 이름은 늘 정규화한 이름이다.
+  const legacy = legacySuperName(entries, from);
+  if (legacy) from = legacy;
+  else if (!canonicalRole(from)) throw fail(`쓸 수 없는 선임 이름: ${from} — 글자·숫자·_·-만 쓰고 -로 시작하거나 끝나지 않는다`);
   const fromAlive = alive(sessionName(from));
   if (!sourceEnded && !fromAlive) throw fail(`선임 ${from}이(가) 살아 있지 않다 — 이미 끝난 선임이면 --source-ended를 붙여라`);
   if (sourceEnded && fromAlive) throw fail(`선임 ${from}이(가) 아직 살아 있다 — --source-ended는 이미 끝난 선임에만 쓴다`);
@@ -100,7 +103,7 @@ export function pickUnusedSuccessorRole({ from, to, roleProfile, entries = [], t
     if (busy) throw fail(`후임 ${to}이(가) 진행 중인 인계(${busy.from} → ${busy.to}, ${busy.phase ?? '단계 모름'})에 있다`);
     return to;
   }
-  const base = from.replace(/-(\d+)$/, (whole, n) => (Number(n) >= 2 ? '' : whole));
+  const base = canonicalRoleName(from).replace(/-(\d+)$/, (whole, n) => (Number(n) >= 2 ? '' : whole));
   const inHandover = new Set(handovers.flatMap(h => [h?.from, h?.to]).filter(Boolean));
   for (let n = 2; n <= SUCCESSOR_LIMIT; n++) {
     const candidate = `${base}-${n}`;
