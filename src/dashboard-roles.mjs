@@ -21,7 +21,7 @@ import {createHash} from 'node:crypto';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {withDashState} from './dashboard-state-store.mjs';
-import {isBusy, sourceAnchor, readSourceTail, retryWhileBusy} from './source-tail.mjs';
+import {isBusy, sourceAnchor, readSourceTail, retryWhileBusy, RETRY_MS} from './source-tail.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS} from './dashboard-today.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -100,12 +100,15 @@ function sleepingRows(res) {
 
 // listSessions·readProcesses·loadSleeping은 동기 값이나 Promise를 돌려줄 수 있다.
 // 모두 동기면 응답 객체를, 하나라도 Promise면 셋을 병렬로 기다리는 Promise를 돌려준다.
+// budgetMs: 한 요청이 잠금 재시도와 세션 목록에 같이 쓰는 시간. 이미 쓴 시간은 listSessions(spentMs)로, 남은 시간은
+// loadSleeping(sessions, {retryMs})로 넘겨 대기가 차례로 더해지지 않게 한다(받는 쪽 2초 제한).
 export function createDashboardRolesReader(home, {
   // 주입하지 않으면(대시보드 서버 기본) 저장소가 SQLite일 때 원장 배열 대신 조회 캐시의 대시보드 상태표를 읽는다.
   readEntries = null,
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
   readProcesses = null,
   loadSleeping = null,
+  budgetMs = 1500,
   now = Date.now,
 } = {}) {
   let base = null;
@@ -320,16 +323,17 @@ export function createDashboardRolesReader(home, {
 
   // 쓸 앞 값이 없는데 조회 캐시가 잠겨 있을 때만 Promise로 짧게 다시 해 본다(이벤트 루프를 막지 않음). 그 밖은 그대로다.
   function read() {
+    const from = performance.now(), spent = () => performance.now() - from;
     let state;
     try { state = currentState(); }
     catch (error) {
       if (!isBusy(error)) throw error;
-      return retryWhileBusy(currentState).then(respond);
+      return retryWhileBusy(currentState).then(found => respond(found, spent));
     }
-    return respond(state);
+    return respond(state, spent);
   }
 
-  function respond(state) {
+  function respond(state, spent) {
     // 손상 줄은 다음 전체 읽기 전까지 기억한다(변화 없는 재조회도 503). OS 조회보다 먼저 판정한다.
     if (state.corrupt) {
       const error = new Error('원장 손상 줄이 있어 역할 목록을 확인할 수 없습니다');
@@ -340,21 +344,30 @@ export function createDashboardRolesReader(home, {
 
     // 비동기 대기 중 다른 요청이 맵을 바꿔도(복제) 이 요청은 붙잡은 맵으로 조립한다.
     const starts = state.starts;
-    const finish = (...results) => assemble(starts, hierarchy, ...results);
+    const finish = (sessions, procs, sleeping) => {
+      // 기다리는 동안 생긴 원장 손상을 잠재움 판독기가 먼저 봤다: 일반 실패(sleeping: null)로 삼키지 않고 503이다.
+      // 앞 값도 버려 다음 조회가 처음부터 다시 판정하게 한다.
+      if (!sleeping.ok && sleeping.error?.ledgerCorrupt) {
+        base = null;scan = null;dash = null;
+        throw sleeping.error;
+      }
+      return assemble(starts, hierarchy, sessions, procs, sleeping);
+    };
+    const sessionsNow = () => start(listSessions, spent());
 
     // 잠든 역할 조립이 세션 결과를 받으면(인자 1개 이상) 세션·프로세스를 먼저 병렬로 받고 그 세션 결과를 넘긴다.
     // 인자 없는 기존 로더는 셋을 함께 시작한다(직렬 대기 금지).
     if (typeof loadSleeping === 'function' && loadSleeping.length > 0) {
-      const first = [start(listSessions), start(readProcesses)];
+      const first = [sessionsNow(), start(readProcesses)];
       const withSleeping = ([sessions, procs]) => {
-        const sleeping = start(loadSleeping, sessions);
+        const sleeping = start(loadSleeping, sessions, {retryMs: Math.min(RETRY_MS, budgetMs - spent())});
         return isThenable(sleeping) ? settle(sleeping).then(done => finish(sessions, procs, done))
           : finish(sessions, procs, sleeping);
       };
       if (!first.some(isThenable)) return withSleeping(first);
       return Promise.all(first.map(settle)).then(withSleeping);
     }
-    const pending = [start(listSessions), start(readProcesses), start(loadSleeping)];
+    const pending = [sessionsNow(), start(readProcesses), start(loadSleeping)];
     if (!pending.some(isThenable)) return finish(...pending);
     return Promise.all(pending.map(settle)).then(results => finish(...results));
   }

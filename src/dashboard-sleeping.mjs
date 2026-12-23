@@ -28,7 +28,7 @@ import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {ledgerBy} from './ledger.mjs';
 import {mailboxView, mailReminderCandidates, mailWaitingLetters} from './mail-view.mjs';
 import {withDashState, ROW} from './dashboard-state-store.mjs';
-import {isBusy, sourceAnchor, readSourceTail, retryWhileBusy} from './source-tail.mjs';
+import {isBusy, sourceAnchor, readSourceTail, retryWhileBusy, RETRY_MS} from './source-tail.mjs';
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS, WATCH_ROUTINE} from './dashboard-today.mjs';
 import {emptySleepScan, scanSleeping, sleepingRolesOf, answerWaitingLetters, isSleepingQuestion}
@@ -198,8 +198,10 @@ export function createDashboardSleepingReader(home, {
     try {
       try { got = dashRead(true); } catch (error) { if (!error?.mailFailure) throw error;got = dashRead(false); }
     } catch (error) {
-      if (!isBusy(error) || !scan?.anchor || !followTail()) throw error;
-      return;
+      if (!isBusy(error) || !scan?.anchor) throw error;
+      if (followTail()) return;
+      throw new Error('조회 캐시가 잠긴 동안 원장을 이어 읽지 못했습니다(파일 교체·복원, 새 줄 과다, 우편 확인 실패)',
+        {cause: error});
     }
     if (got.corrupt) throw new Error('원장 손상: 손상된 줄이 있어 잠든 역할을 계산할 수 없습니다');
     stats.gate++;
@@ -209,7 +211,7 @@ export function createDashboardSleepingReader(home, {
   }
   // 잠겨 있을 때: 앞 값을 그대로 쓰되 뒤에 붙은 원본 줄을 확인한다. 우편·수명과 무관한 줄뿐이면 앞 값이 지금도 맞고,
   // 하나라도 아니면 stale이다(잠금이 풀린 조회가 되돌린다). 기준점은 늘 앞으로 옮겨 같은 꼬리를 다시 훑지 않는다.
-  // 이어 갈 수 없으면(파일 교체·제자리 복원·상한 초과) false — 부르는 쪽이 잠금 오류를 던지고 앞 값을 버린다.
+  // 이어 갈 수 없으면(source-tail.mjs readSourceTail의 null) false — 부르는 쪽이 503을 던지고 앞 값을 버린다.
   function followTail() {
     const tail = readSourceTail(home, scan.anchor);
     if (!tail) return false;
@@ -390,20 +392,24 @@ export function createDashboardSleepingReader(home, {
       }
     } catch (error) {
       base = null;scan = null;dash = null;
+      // 잠금이 아닌 실패는 원장을 믿고 읽지 못한 것이다. 표식을 붙여 역할 창구가 일반 실패로 삼키지 않게 한다.
+      if (!isBusy(error)) Object.assign(error, {status: 503, ledgerCorrupt: true});
       throw error;
     }
     return scan;
   }
 
   // 쓸 앞 값이 없는데 조회 캐시가 잠겨 있을 때만 Promise로 짧게 다시 해 본다(이벤트 루프를 막지 않음).
-  function readWith(sessionsOf) {
+  // retryMs: 다시 해 볼 한도(0이면 바로 던진다). 세션 목록에는 이 요청이 이미 쓴 시간(ms)을 넘겨 대기 한도를 같이 쓰게 한다.
+  function readWith(sessionsOf, {retryMs = RETRY_MS} = {}) {
+    const from = performance.now(), listed = () => sessionsOf(performance.now() - from);
     let current;
     try { current = currentScan(); }
     catch (error) {
-      if (!isBusy(error)) throw error;
-      return retryWhileBusy(currentScan).then(found => respond(found, sessionsOf));
+      if (!isBusy(error) || retryMs <= 0) throw error;
+      return retryWhileBusy(currentScan, {totalMs: retryMs}).then(found => respond(found, listed));
     }
-    return respond(current, sessionsOf);
+    return respond(current, listed);
   }
 
   // 세션 목록이 Promise면 기다린 뒤 조립한다. 기다리는 동안 다른 요청이 scan을 바꿔도 이 요청은 붙잡은 값으로 조립한다.
@@ -466,10 +472,11 @@ export function createDashboardSleepingReader(home, {
   }
   const read = () => readWith(listSessions);
   // 역할 창구용: 이미 받은 세션 결과({ok, value, error})로 조립한다(세션 목록을 다시 조회하지 않는다).
-  read.withSessions = result => readWith(() => {
+  // retryMs는 그 역할 요청에 남은 시간이다.
+  read.withSessions = (result, {retryMs} = {}) => readWith(() => {
     if (!result.ok) throw result.error ?? new Error('세션 목록 조회 실패: 생존 상태 모름');
     return result.value;
-  });
+  }, {retryMs});
   read.info = () => ({...stats, paths: paths.size});
   return read;
 }

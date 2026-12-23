@@ -191,6 +191,89 @@ test('잠긴 동안 붙은 손상 줄(broken·kind 없음·깨진 JSON)은 503�
   }
 });
 
+// ── 잠긴 동안의 사건 간 연결(2라운드, 16db873f-1) ──
+const TASKS = 'tasks/events.jsonl', MAIL = 'mail/events.jsonl', SYSTEM = 'system/events.jsonl';
+const lastOrder = home => storageSnapshot(home, db => Math.max(0, ...db.prepare('SELECT payload FROM events').all()
+  .map(row => JSON.parse(row.payload)._ledgerOrder ?? 0)));
+const letter = (mailId, extra = {}) => ({kind: 'send', role: 'app-작업자', by: 'app-감독', transport: 'mailbox', mailId,
+  ...extra});
+const task = (mailId, extra = {}) => ({role: 'app-작업자', by: 'app-감독', taskId: 't-1', mailId, dispatchId: mailId,
+  ...extra});
+// 순번을 직접 적어 넣는다(appendLedger는 어긋난 줄을 만들지 않는다). rows: [흐름, 순번 차이, 사건].
+const put = (home, ...rows) => {
+  const last = lastOrder(home);
+  for (const [stream, step, value] of rows) appendStream(home, stream, {...value, _ledgerOrder: last + step});
+};
+async function linkedHome(t) {
+  const home = makeHome(t);
+  appendLedger(startOf('app-작업자', 1), home);
+  appendLedger(startOf('app-잠든역할', 2), home);
+  appendLedger(sleepOf('app-잠든역할'), home);
+  appendLedger(letter('m-옛우편'), home);
+  appendLedger({kind: 'send', ...task('m-옛발령'), expectReply: true}, home);
+  const port = await serve(t, home, {loadRoles: rolesReader(home, {listSessions: () => [session('app-작업자', 1)]}),
+    loadSleeping: sleepingReader(home)});
+  const both = () => Promise.all(['roles', 'sleeping'].map(name => request(port, `/api/dashboard/${name}?fresh`)));
+  assert.deepEqual((await both()).map(res => res.status), [200, 200]);
+  return {home, both};
+}
+
+for (const [name, add] of Object.entries({
+  '짝 없는 dispatch': home => put(home, [TASKS, 1, {kind: 'dispatch', ...task('m-1')}]),
+  '짝 없는 작업 send': home => put(home, [MAIL, 1, {kind: 'send', ...task('m-1')}]),
+  'send와 다른 dispatch': home => put(home, [MAIL, 1, {kind: 'send', ...task('m-1')}],
+    [TASKS, 1, {kind: 'dispatch', ...task('m-1', {taskId: 't-2'})}]),
+  '전체 순번 누락': home => put(home, [SYSTEM, 2, startOf('app-작업자', 99)]),
+  '전체 순번 중복': home => put(home, [SYSTEM, 1, startOf('app-작업자', 99)], [MAIL, 1, letter('m-1')]),
+  '흐름 안 순번 되돌아감': home => put(home, [SYSTEM, 2, startOf('app-작업자', 99)], [SYSTEM, 1, {kind: 'watch-cycle'}]),
+  '꼬리 안 우편 중복': home => put(home, [MAIL, 1, letter('m-1')], [MAIL, 2, letter('m-1')]),
+  '잠금 전 우편과 중복': home => put(home, [MAIL, 1, letter('m-옛우편')]),
+})) {
+  test(`잠긴 동안 사건 간 손상은 503이고 풀려도 503이다: ${name}`, async t => {
+    const {home, both} = await linkedHome(t), release = lockCache(t, home);
+    add(home);
+    for (const res of await both()) {
+      assert.equal(res.status, 503);
+      assert.match(res.body, /원장 손상/);
+    }
+    release();
+    assert.deepEqual((await both()).map(res => res.status), [503, 503], '정상 조회와 같은 판정');
+  });
+}
+
+test('잠긴 동안 앞 꼬리에서 본 우편이 다음 꼬리에 또 붙으면 503이다', async t => {
+  const {home, both} = await linkedHome(t);
+  lockCache(t, home);
+  put(home, [MAIL, 1, letter('m-1')]);
+  assert.deepEqual((await both()).map(res => res.status), [200, 200]);
+  put(home, [MAIL, 1, letter('m-1')]);
+  for (const res of await both()) assert.match(`${res.status} ${res.body}`, /^503 .*원장 손상/);
+});
+
+test('잠긴 동안 정상 발령과, 잠금 전 발령을 가리키는 완료·완료 우편은 200이다', async t => {
+  const {home, both} = await linkedHome(t), release = lockCache(t, home);
+  appendLedger({kind: 'send', ...task('m-새발령', {taskId: 't-2'})}, home);
+  put(home, [TASKS, 1, {kind: 'done', role: 'app-작업자', taskId: 't-1', result: 'ok', completionMailId: 'm-완료'}],
+    [MAIL, 2, {kind: 'send', role: 'app-감독', by: 'app-작업자', mailId: 'm-완료', transport: 'mailbox',
+      systemGenerated: 'task-completion', completion: true, replyFinal: true, replyTo: 'm-옛발령',
+      completionTaskId: 't-1', result: 'ok'}]);
+  const locked = await both();
+  assert.deepEqual(locked.map(res => res.status), [200, 200], locked.map(res => res.body).join());
+  release();
+  const free = await both();
+  assert.deepEqual(free.map(res => res.status), [200, 200], free.map(res => res.body).join());
+});
+
+test('다른 프로세스가 새 우편을 캐시에 적용한 뒤 다시 잠가도 그 우편을 중복으로 읽지 않는다', async t => {
+  const {home, both} = await linkedHome(t);
+  appendLedger(letter('m-1'), home);
+  rolesReader(home, {listSessions: () => []})(); // 다른 판독기가 캐시를 앞까지 적용한다
+  lockCache(t, home);
+  assert.deepEqual((await both()).map(res => res.status), [200, 200]);
+  put(home, [MAIL, 1, letter('m-1')]);
+  for (const res of await both()) assert.match(`${res.status} ${res.body}`, /^503 .*원장 손상/, '진짜 중복은 잡는다');
+});
+
 // 원본 DB 파일의 내용만 바꾼다(같은 파일). from의 내용으로 덮어쓴다.
 function overwrite(home, from) {
   for (const dir of [home, from]) {
@@ -390,6 +473,54 @@ test('세션 조회 대기 중 잠기면: 우편과 무관한 줄뿐이면 표�
     [['app-다른역할', 0], ['app-잠든역할', 1]]);
 });
 
+// 2라운드 16db873f-2: 기다리는 동안 생긴 손상을 잠재움 판독기가 먼저 본다.
+test('세션 조회 대기 중 원장이 손상되면 진행 중 요청과 합류한 요청 모두 503이다', needsSocket, async t => {
+  const home = makeHome(t);
+  appendLedger(startOf('app-작업자', 1), home);
+  const calls = slowTmux(t, 0.3);
+  // 바쁜 기계에서 가짜 tmux가 늦게 떠도 세션 대기 한도에 걸리지 않게 넉넉히 둔다(이 시험은 시간을 보지 않는다).
+  const port = await serve(t, home, createDashboardReaders(home, {sessionWaitMs: 10_000}));
+  const roles = () => request(port, '/api/dashboard/roles?fresh');
+  assert.equal((await roles()).status, 200);
+  const pending = roles();
+  for (const until = Date.now() + 5000; calls() < 2 && Date.now() < until;) await pause(5);
+  assert.equal(calls(), 2, '두 번째 세션 조회가 시작됐다');
+  lockCache(t, home);
+  appendStream(home, 'ledger.jsonl', {broken: true});
+  for (const res of await Promise.all([pending, roles()])) assert.match(`${res.status} ${res.body}`, /^503 .*원장 손상/);
+  assert.equal(calls(), 2, '합류한 요청은 같은 조립을 기다렸다');
+  assert.equal((await roles()).status, 503);
+});
+
+test('세션 조회 대기 중: 잠기지 않은 손상·상한 초과도 503이고, 원장과 무관한 실패는 sleeping만 모름이다', async t => {
+  const bulk = home => {
+    const db = new DatabaseSync(storagePath(home));
+    db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+      INSERT INTO events(stream,seq,payload) SELECT 'test/bulk.jsonl',i,'{}' FROM n`).run(TAIL_LIMIT + 1);
+    db.close();
+  };
+  for (const [during, message] of [
+    [home => put(home, [SYSTEM, 2, startOf('app-작업자', 99)]), /순번 누락/],
+    [home => { lockCache(t, home);bulk(home); }, /이어 읽지 못했습니다/]]) {
+    const home = makeHome(t);
+    appendLedger(startOf('app-작업자', 1), home);
+    const loadSleeping = sleepingReader(home);
+    let act = () => {};
+    const read = rolesReader(home, {listSessions: async () => { await pause(1);act();return []; },
+      loadSleeping: (sessions, budget) => loadSleeping.withSessions(sessions, budget)});
+    await read();
+    act = () => during(home);
+    await assert.rejects(read(), error => error.status === 503 && message.test(error.message));
+  }
+  const home = makeHome(t);
+  appendLedger(startOf('app-작업자', 1), home);
+  const read = rolesReader(home, {listSessions: async () => [], loadSleeping: async sessions => {
+    throw new Error(`sleep down ${sessions.ok}`);
+  }});
+  const body = await read();
+  assert.deepEqual([body.live, body.sleeping], [[], null]);
+});
+
 test('잠긴 동안에도 원장·조회 캐시에 쓰지 않는다', t => {
   const home = makeHome(t);
   appendLedger(startOf('app-작업자', 1), home);
@@ -521,4 +652,38 @@ test('프로세스 조회가 대기 한도를 넘으면 processesOk: false로 1�
   const res = await request(port, '/api/dashboard/roles'), body = JSON.parse(res.body);
   assert.deepEqual([res.status, body.processesOk, body.totals.live, body.totals.rssMb], [200, false, 1, null]);
   assert.ok(res.ms <= 1000, `${Math.round(res.ms)}ms`);
+});
+
+// 2라운드 16db873f-3. 세션 조회는 모듈이 하나를 같이 쓰므로(늦은 tmux가 뒤 시험에 남는다) 이 시험은 파일 맨 끝에 둔다.
+test('앞 값 없는 첫 요청도 잠금 재시도와 세션 대기를 더해 2초 안에 답하고 다른 창구를 막지 않는다', needsSocket, async t => {
+  const seed = () => {
+    const home = makeHome(t);
+    appendLedger(startOf('app-작업자', 1), home);
+    appendLedger(startOf('app-잠든역할', 2), home);
+    appendLedger(sleepOf('app-잠든역할'), home);
+    rolesReader(home, {listSessions: () => []})(); // 캐시 파일만 만든다
+    return home;
+  };
+  slowTmux(t, 4);
+  const waiting = seed(), locked = seed();
+  const waitingPort = await serve(t, waiting, createDashboardReaders(waiting));
+  const lockedPort = await serve(t, locked, createDashboardReaders(locked));
+  // (1) 세션을 기다리는 동안 잠긴다. (2) 처음부터 잠겨 있다가 0.45초 뒤 풀리고, 그다음 세션을 기다린다.
+  const release = lockCache(t, locked);
+  const first = request(waitingPort, '/api/dashboard/roles');
+  const later = ['roles', 'sleeping'].map(name => request(lockedPort, `/api/dashboard/${name}`));
+  setTimeout(release, 450);
+  // 뒤에 보낸 요청이 답을 받았으면 앞의 roles는 이미 원장을 읽고 세션을 기다리는 중이다.
+  assert.equal((await request(waitingPort, '/api/dashboard/how-to')).status, 200);
+  lockCache(t, waiting);
+  assert.ok((await request(waitingPort, '/api/dashboard/how-to')).ms < 500);
+  const results = await Promise.all([first, ...later]);
+  for (const [i, res] of results.entries()) {
+    assert.equal(res.status, 200, `${i}: ${res.body}`);
+    assert.ok(res.ms < 2000, `${i}: ${Math.round(res.ms)}ms`);
+  }
+  const [during, after, slept] = results.map(res => JSON.parse(res.body));
+  assert.deepEqual([during.sessionsOk, during.live, during.sleeping], [false, null, null]);
+  assert.deepEqual([after.sessionsOk, after.live, after.sleeping.length], [false, null, 1]);
+  assert.equal(slept.sleeping.length, 1);
 });

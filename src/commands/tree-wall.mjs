@@ -401,7 +401,8 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
   const readCards = () => dashboardStores(home).summaryCards.readRows();
   const readWorks = () => dashboardStores(home).works.readRows();
   const defaultOs = listSessions === defaultSessions;
-  const asyncSessions = () => rolesSessions(sessionWaitMs);
+  // spentMs: 그 요청이 잠금 재시도에 이미 쓴 시간. 두 대기를 더해도 sessionWaitMs를 넘지 않게 뺀다.
+  const asyncSessions = (spentMs = 0) => rolesSessions(Math.max(0, sessionWaitMs - spentMs));
   // 잠재움 목록 창구와 역할 창구가 판독기 하나(원장 훑기·우편 상태 기억 하나)를 같이 쓴다.
   // 기본 세션 조회면 비동기로 읽어, 느린 tmux가 같은 서버의 다른 창구를 막지 않게 한다.
   const loadSleeping = createDashboardSleepingReader(home, {now,
@@ -411,7 +412,8 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
   const readRoles = createDashboardRolesReader(home, {now,
     listSessions: defaultOs ? asyncSessions : listSessions,
     readProcesses: defaultOs ? rolesProcesses : processSnapshot,
-    loadSleeping: defaultOs ? sessionsResult => loadSleeping.withSessions(sessionsResult) : loadSleeping});
+    budgetMs: sessionWaitMs,
+    loadSleeping: defaultOs ? (sessions, budget) => loadSleeping.withSessions(sessions, budget) : loadSleeping});
   // 겹친 역할 요청은 진행 중인 조립 하나를 같이 기다린다(끝나면 바로 놓는다. 재사용 시간 없음). 받는 쪽이 제한 시간 뒤
   // 끊고 다시 불러도 버려진 요청의 계산이 쌓이지 않는다. 동기로 끝난 조회는 그대로 돌려준다.
   let rolesInflight = null;
