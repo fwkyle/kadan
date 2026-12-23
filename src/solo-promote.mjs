@@ -97,8 +97,10 @@ const foldedWorking = lines => FOLDED_WORKING.test(folded(lines));
 // 구조는 추천 문구 판독이 쓰는 composerIndex 그대로다 — codex: 기호 줄 바로 아래가 빈 줄이고 그 아래는 상태 줄(+단축키 줄)뿐,
 // claude: 첫 칸의 `❯` 바로 위아래가 가로줄이고 그 아래는 바닥글뿐. 그래서 기호 아래 줄에 적힌 초안(`›\n  draft`, `❯\n  draft`)은 걸러진다.
 // 여기서 더 보는 것은 둘이다: 기호 줄 자체가 비었는가, codex 기호 줄 바로 위가 빈 줄인가(윗줄 초안에 이어진 `›` 줄을 거른다).
+// 기호는 두 실행기 모두 화면 첫 칸의 것만 본다(2026-12-23 검수 6b4d1116-1): 여러 줄 초안은 이어지는 줄을 들여 쓰므로, 빈 줄 다음의
+// 들여쓴 `  ›`·`  › Ask Codex to do anything`는 입력칸이 아니라 초안 안의 글자다(src/senior-screen.mjs의 입력칸 기준과 같다).
 // 모양을 확인하지 못하면(바닥글이 접힌 좁은 창 포함) 빈 입력칸이 아닌 것으로 본다 — 남기는 쪽으로만 틀린다.
-const EMPTY_CODEX_COMPOSER = /^\s*›\s*(?:Ask Codex to do anything)?\s*$/u;
+const EMPTY_CODEX_COMPOSER = /^›\s*(?:Ask Codex to do anything)?\s*$/u;
 const EMPTY_CLAUDE_COMPOSER = /^❯\s*$/u;
 function emptyComposer(screen) {
   const lines = screen.split('\n');

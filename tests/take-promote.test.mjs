@@ -382,6 +382,10 @@ test('쉬는지 확인(접힌 화면·여러 줄 입력): 접힌 작업 중 표�
     ['codex 윗줄 초안에 이어진 ›', '› draft\n›' + footer],
     ['codex 단독 >', '>' + footer],
     ['codex 바닥글이 접힌 32칸', wrap(codexIdle, 32)],
+    // 여러 줄 초안의 빈 줄 다음에 들여쓴 기호: 첫 칸이 아니면 입력칸이 아니다(2026-12-23 검수 6b4d1116-1).
+    ['codex 초안 빈 줄 뒤 들여쓴 ›', '› 이 문구를 번역해 줘\n\n  ›' + footer],
+    ['codex 초안 빈 줄 뒤 들여쓴 안내 문구', '› 이 문구를 번역해 줘\n\n  › Ask Codex to do anything' + footer],
+    ['codex 들여쓴 › 하나', '  ›' + footer],
     ['claude 기호 아래 줄 초안', `${rule}\n❯\n  draft${claudeTail}`],
     ['claude 윗줄 초안에 이어진 ❯', `${rule}\n❯ draft\n❯${claudeTail}`],
     ['claude 가로줄 없는 ❯', '❯\n\n  Opus | effort:high'],
@@ -394,6 +398,8 @@ test('쉬는지 확인(접힌 화면·여러 줄 입력): 접힌 작업 중 표�
   // 3) 지나치게 막지 않는다: 좁은 창·보통 창의 빈 입력칸은 통과한다(화면의 입력 기호로 구조를 고른다).
   assert.equal(wrap(idle, 32), idle, '32칸에서도 접히지 않는 빈 codex 화면');
   for (const [name, screen] of [['codex 32칸 빈 입력칸', idle], ['codex 안내 문구 입력칸', codexIdle], ['claude 빈 입력칸', claudeIdle],
+    ['codex 앞서 보낸 글 아래 첫 칸 ›', '› 이 문구를 번역해 줘\n\n›' + footer],
+    ['codex 앞서 보낸 글 아래 첫 칸 안내 문구', '› 이 문구를 번역해 줘\n\n› Ask Codex to do anything' + footer],
     ['claude 빈 입력칸(가로줄 32칸)', `${rule}\n❯${claudeTail}`]]) assert.doesNotThrow(recheck({screen}), name);
 });
 
