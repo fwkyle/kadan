@@ -37,7 +37,7 @@
 | 색인 | 담는 줄 | 쓰는 곳 |
 | --- | --- | --- |
 | `idx_events_send_mail_id` | 과거 원문·우편 영역의 `send`를 우편 ID로 | 우편 저장의 ID 중복 확인, 잠금 안 새 줄의 과거 ID 중복 확인 |
-| `idx_events_system_kind` | 과거 원문·시스템 영역을 영역·종류·순번으로 | `status`·복원 조회·슈퍼 프로필(`readRecoveryLedger`), `up --auto`의 세션 수명(`readSessionLatestLifecycle`), 완료 저장의 인계 조회 |
+| `idx_events_system_kind` | 과거 원문·시스템 영역을 영역·종류·순번으로 | `status`·복원 조회·슈퍼 프로필(`readRecoveryLedger`), `up --auto`의 세션 수명(`readSessionLatestLifecycle`), `autopilot note`의 마지막 Autopilot 기록(`readLastAutopilotEvent`), 완료 저장의 인계 조회 |
 
 - **만드는 때:** 새 홈은 처음 만들 때 함께, 기존 홈은 새 코드의 **첫 쓰기 명령**이 만든다. 그 명령은 색인을 만드는 동안 쓰기 잠금을 쥐고(790MiB 사본 0.63~0.78초), 다른 쓰기는 `busy_timeout` 안에서 기다린다. 동시에 몰려도 한 번만 만든다. 이미 있으면 이름만 확인하고 지나간다.
 - **읽기 전용 명령은 색인을 만들지 않는다.** 색인이 없어도 정상 DB의 결과는 같고 느릴 뿐이다(같은 사본에서 시작 기록 조회 0.6초, 시작·종료·창 조회 1.3초. 색인이 있으면 둘 다 0.05초 안팎). 색인을 모르는 옛 코드가 읽고 써도 SQLite가 색인을 함께 맞춘다.
@@ -125,6 +125,19 @@ SQLite는 짧은 BEGIN IMMEDIATE 트랜잭션, WAL, FULL, foreign_keys, 15초 bu
 `kadan work list`와 `kadan work create`(열린 업무 수)는 업무의 현재값(`heads`)으로 먼저 거르고 고른 업무의 이력만 검증해 읽는다. 모든 업무에서 현재값과 이력 마지막 줄의 순번·내용이 같은지는 본다. 확인하지 않는 것은 걸러진 업무의 이력 중간 손상 하나이고, 그 업무를 `kadan work show`로 열면 드러난다.
 
 단발 `work list`·`work show`의 후속 상태는 그 업무의 실행에 연결된 원장 줄과 인계만 본문을 받는다(`src/operations-flow-ledger.mjs`). 손상 검사는 전체 읽기와 같아서, 무관한 줄이라도 순번·종류·우편 ID·발령 짝·완료 우편 연결이 깨졌으면 모름이 된다. 남는 차이는 좁은 읽기 공통의 한 가지, 한 줄에 같은 칸이 두 번 적힌 JSON이다(`src/ledger.mjs`). 대시보드는 이 읽기를 쓰지 않는다.
+
+`kadan merge-check`·`merge-gate`와 `work show`의 최근 통과 검수(`latestPassReviewSha`)도 그 업무에 연결된 것만 읽는다(`src/merge-check.mjs`). 판정 규칙은 전체를 읽던 때와 같다.
+
+- **카드:** 업무의 실행에 연결된 카드만 이력째 읽고 `card.md`는 읽지 않는다. 연결된 카드의 이력이 깨졌으면 거절한다. 연결되지 않은 카드의 이력 손상에는 멈추지 않으며, 그것은 `kadan storage verify`나 그 카드를 여는 명령이 잡는다. 중앙에 없는 실행 키는 건너뛴다.
+- **짧은 ID:** 모든 카드의 주소(`heads`의 스트림 이름)는 그대로 읽는다. 다른 저장소에 같은 짧은 ID가 있으면 짧은 ID만 적힌 기록은 예전처럼 모호한 것으로 남는다.
+- **원장:** 손상 검사는 전체 읽기와 같고 거절 문구도 같다. 본문은 연결된 `plan`·`send`·`done`과 인계만 받는다. 세션 시작·종료 기록은 기각 기록을 따질 때만 종류 색인으로 읽는다.
+- **`merge-gate`:** 업무와 원장을 한 번만 읽고, Autopilot이 켜졌는지도 같은 읽기에서 본다. PR head가 소문자 40자리가 아니면 어차피 거절이라 원장을 훑지 않고 마지막 Autopilot 기록 한 건만 본다. 이 경우에는 무관한 원장 손상을 알리지 않는다.
+
+`kadan autopilot note`는 마지막 `autopilot` 기록 한 건(켬·끔·만료 모두)만 종류 색인으로 찾는다(`readLastAutopilotEvent`). 새 영역을 먼저 보고, 하나도 없을 때만 과거 원문을 본다.
+
+- 원장 전체의 순번·발령 짝·완료 우편 연결은 확인하지 않는다. 다른 곳이 손상된 원장에서도 기록은 남고, 손상은 전체를 읽는 명령(`autopilot status`·`merge-gate` 등)과 `kadan storage verify`가 잡는다.
+- 찾은 줄이 깨졌으면 그 앞의 켬 기록으로 넘어가지 않고 멈추며 아무것도 남기지 않는다.
+- 색인이 없는 홈에서도 답은 같고 느릴 뿐이다. 그때 과거 원문·시스템 영역에 깨진 JSON 행이 있으면 다른 종류의 줄이라도 `malformed JSON`으로 멈출 수 있다([부분 색인 2개](#부분-색인-2개)).
 
 `kadan send`·`mail`은 원장을 한 번 읽어 끝까지 쓰고, 안전 판정 직전마다 그 뒤에 붙은 줄을 확인해 관련된 줄이 있으면 전체를 다시 읽는다(`src/send-snapshot.mjs`).
 

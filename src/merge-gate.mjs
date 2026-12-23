@@ -1,9 +1,9 @@
 // Autopilot 중 자동 머지 관문: 슈퍼감독이 넘긴 gh JSON(stdin)으로 PR 하나의 통과/거절을 판정한다.
 // 카단은 GitHub를 부르지 않는다. 판정만 하고 머지는 하지 않는다 — 머지는 슈퍼감독이 통과를 보고 직접 한다.
 // 거절 이유는 모두 모아 보인다. Autopilot이 켜져 있으면 `autopilot-note gate` 한 줄만 남긴다(새 사건 종류 없음).
-// 10배 점검: 명령 한 번에 카드 목록·원장·온톨로지를 한 번 읽는다. 상주 경로가 아니다.
+// 10배 점검: 명령 한 번에 업무·연결된 카드·원장·온톨로지를 한 번씩 읽는다(merge-check.mjs의 읽기). 상주 경로가 아니다.
 import {WorkStore} from './work-store.mjs';
-import {appendLedger, readLedger} from './ledger.mjs';
+import {appendLedger, readLastAutopilotEvent} from './ledger.mjs';
 import {mergeCheck} from './merge-check.mjs';
 import {normalizeSha} from './review-sha.mjs';
 import {DISMISSED_RESULT} from './review-dismissal.mjs';
@@ -230,10 +230,12 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   const forbidden = paths.map(f => [f, forbiddenGroup(f)]).filter(([, g]) => g);
   if (forbidden.length) reject(`금지 경로 ${forbidden.length}개: ${forbidden.slice(0, 5).map(([f, g]) => `${f}(${g})`).join(', ')}`);
   // 5. 검수 대조: merge-check를 그대로 쓰고, 40자리 정확 일치를 더 요구한다(sameCommit의 앞자리 일치는 물려받지 않는다).
-  let review = null;
+  let review = null, autopilotRows = null;
   if (!FULL_SHA.test(head)) reject(`PR head가 소문자 40자리 커밋이 아님(${JSON.stringify(pr.headRefOid)})`);
   else {
-    review = mergeCheck(workKey, {head}, {home});
+    // Autopilot 상태도 이 원장 읽기에서 함께 받는다(7번이 쓴다).
+    const onAutopilot = deps.readEntries ? null : rows => { autopilotRows = rows; };
+    review = mergeCheck(workKey, {head}, {home, work, onAutopilot});
     // `같음(기각 있음)`은 검수자 한 명의 changes를 근거와 함께 기각한 기록이 조건을 모두 채운 경우뿐이다(review-dismissal.mjs).
     if (review.result !== '같음' && review.result !== DISMISSED_RESULT) reject(`검수 대조: ${review.result}`);
     else if (!FULL_SHA.test(review.reviewSha ?? '') || review.reviewSha !== head) reject(`검수 SHA가 PR head와 40자리로 정확히 같지 않음(${review.reviewSha})`);
@@ -251,7 +253,8 @@ export function mergeGate(workKey, raw, {home, by = '사람', deps = {}} = {}) {
   const mergeMethod = pickMergeMethod(repo);
   if (!mergeMethod) reject('허용된 머지 방식 없음(mergeCommitAllowed·squashMergeAllowed·rebaseMergeAllowed 모두 false)');
   // 7. 저장소 정책 (+ --allow)
-  const entries = (deps.readEntries ?? (() => readLedger(home)))();
+  // head 형식이 틀려 5번이 원장을 읽지 않았으면 마지막 autopilot 한 건만 읽는다.
+  const entries = deps.readEntries?.() ?? autopilotRows ?? [readLastAutopilotEvent(home)];
   const state = autopilotState(entries, now);
   const allow = state.on ? (state.start.allow ?? []) : [];
   let allowApplied = null;

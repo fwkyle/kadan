@@ -2,13 +2,15 @@
 // PR head는 입력이다(슈퍼감독이 `gh pr view --json headRefOid`로 갖고 있는 값). 카단은 GitHub를 부르지 않는다.
 // 판정: 같음 / 같음(기각 있음) / 같은 커밋 검수 changes / 다름 / 모호 / 검수 SHA 없음 / 검수 pass 없음.
 // `같음(기각 있음)`은 검수자 한 명의 changes가 review-dismiss 기록으로 기각된 경우뿐이다(조건은 review-dismissal.mjs).
-// 10배 점검: CLI 명령(mergeCheck·latestPassReview)은 한 번 읽고 끝나며,
+// 10배 점검: CLI 명령(mergeCheck·latestPassReview)은 원장을 한 번 훑어 검증하되 업무에 연결된 줄만 본문을 받고,
+// 카드는 연결된 것만 읽는다(나머지는 주소만). 훑는 시간은 원장에, 메모리는 줄마다 쥐는 짧은 칸과 카드 주소 수에 비례한다.
 // 상주 대시보드(src/dashboard/autopilot-view.mjs)는 순수 함수(indexCardsByKey·reviewsFromCenter·judgeReviews)만 공유한다.
 // center.cards를 키→카드 Map으로 1회 색인해 업무 실행 찾기를 O(N*M)에서 O(N+M)로 낮춘다.
 import {CardStore} from './card-store.mjs';
 import {WorkStore} from './work-store.mjs';
 import {buildCardCenter} from './card-center.mjs';
-import {readLedger} from './ledger.mjs';
+import {readLedger, readLinkedLedger, readRecoveryLedger} from './ledger.mjs';
+import {storageSnapshot} from './storage.mjs';
 import {readReviewResult, stage} from './review-flow.mjs';
 import {normalizeSha, sameCommit} from './review-sha.mjs';
 import {DISMISSED_RESULT, judgeDismissal, newerFirst, readDismissals, roleGenerations} from './review-dismissal.mjs';
@@ -54,8 +56,27 @@ export function loadCenter(home) {
   return {center, entries};
 }
 
+const LINKED_KINDS = new Set(['plan', 'send', 'done']);
+// loadCenter와 같은 판정 재료를 업무 하나에 연결된 것만 읽어 만든다. center.cards에는 연결된 카드만 있다.
+// - 카드: 업무의 실행에 연결된 카드만 이력째 읽는다(본문 card.md는 판정에 쓰지 않는다). 중앙에 없는 실행 키는 건너뛴다.
+// - 주소: 짧은 ID가 다른 저장소와 겹치는지는 모든 카드 주소로 가린다. 연결 카드만 주면 모호한 기록이 풀린 것으로 바뀐다.
+// - 원장: 손상 검사는 전체 읽기와 같다. 과거 원문은 통째로 넘겨 깨진 줄의 거절도 buildCardCenter가 똑같이 한다.
+// kinds: 부르는 쪽이 같은 읽기에서 더 받을 사건 종류(merge-gate의 autopilot).
+function loadLinkedCenter(home, work, kinds = []) {
+  const store = new CardStore(home), addresses = store.listAddresses();
+  const known = new Set(addresses.map(card => card.key));
+  const linked = [...new Set((work?.executions ?? []).map(link => link.key))].filter(key => known.has(key));
+  const cards = linked.map(key => store.get(key, {body: false}));
+  const names = new Set(cards.flatMap(card => [card.key, card.id]));
+  const {legacy, kept} = readLinkedLedger(home, entry => entry.kind === 'handover' || kinds.includes(entry.kind)
+    || (LINKED_KINDS.has(entry.kind) && (names.has(entry.executionKey) || names.has(entry.taskId))));
+  const entries = [...legacy, ...kept.map(({entry}) => entry)];
+  const center = buildCardCenter({cards, identityCards: addresses, entries, tree: [], runtimeKnown: false});
+  return {center, entries};
+}
+
 function currentReviews(home, work) {
-  return reviewsFromCenter(loadCenter(home).center, work);
+  return storageSnapshot(home, () => reviewsFromCenter(loadLinkedCenter(home, work).center, work));
 }
 
 const ENDED = new Set(['cancelled', 'superseded']);
@@ -150,14 +171,27 @@ export function latestPassReview(home, work) {
 }
 
 // PR head와 같은 커밋(SHA)을 본 검수를 골라 판정한다. 다른 PR의 검수가 나중에 있어도 덮이지 않는다.
-export function mergeCheck(workKey, {head} = {}, {home}) {
+// 부르는 쪽(merge-gate)이 이미 읽은 업무는 work로 받는다. onAutopilot을 주면 같은 원장 읽기에서 autopilot 줄도 받아
+// 넘긴다(원장을 두 번 읽지 않게 한다). 판정과 결과 모양은 어느 쪽이든 같다.
+export function mergeCheck(workKey, {head} = {}, {home, work: given = null, onAutopilot = null}) {
   if (typeof workKey !== 'string' || !workKey.includes('/')) {
     throw usage('업무 키(저장소/업무ID)가 필요합니다');
   }
   const headSha = normalizeSha(head);
   if (!headSha) throw usage('--head에는 PR head 커밋(7~40자리 16진)이 필요합니다');
-  const work = new WorkStore(home).get(workKey);
-  const {center, entries} = loadCenter(home);
+  const work = given ?? new WorkStore(home).get(workKey);
+  // 카드·원장·세대를 한 시점에서 읽는다.
+  return storageSnapshot(home, () => {
+    const {center, entries} = loadLinkedCenter(home, work, onAutopilot ? ['autopilot'] : []);
+    onAutopilot?.(entries.filter(entry => entry?.kind === 'autopilot'));
+    // 세대(start·stop)는 기각 길이 열릴 때만 읽는다. 원장 손상은 위 읽기가 이미 걸렀다.
+    return judgeWork({home, workKey, headSha, work, center,
+      generationRows: () => readRecoveryLedger(home, ['start', 'stop'])});
+  });
+}
+
+// 읽어 온 재료로 판정한다. 전체 읽기와 연결된 것만 읽기가 같은 판정을 쓴다(시험이 둘을 맞춘다).
+export function judgeWork({home, workKey, headSha, work, center, generationRows}) {
   const byKey = indexCardsByKey(center.cards);
   const base = {workKey, head: headSha, ...judgeReviews(reviewsFromCenter(center, work, byKey), headSha)};
   // 기각 길은 "같은 커밋 검수 changes"일 때만 열린다. 그 밖의 결과는 기록이 있어도 그대로 둔다.
@@ -167,7 +201,7 @@ export function mergeCheck(workKey, {head} = {}, {home}) {
     head: headSha,
     records: readDismissals(home, workKey),
     readBody: resultBodyOf(byKey),
-    generations: roleGenerations(entries),
+    generations: roleGenerations(generationRows()),
   });
   if (!judged.ok) return base;
   const source = byKey.get(judged.pass.key)?.result?.reviewedShaSource ?? null;
