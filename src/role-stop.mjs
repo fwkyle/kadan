@@ -4,7 +4,8 @@
 // 대화 번호 찾기는 끄기 앞에서 하고, 못 찾아도 끈다(role-conversation.mjs). 찾는 동안 pane이 바뀌면 끄기 직전 소유 재확인이 막는다.
 // 자기 세션을 끄는 경우(selfStop이 참)만 끄기부터를 분리된 프로세스가 같은 `stopRole`로 처음부터 다시 한다(self-stop.mjs).
 // 앞쪽은 아래 거절 확인까지만 하고 넘긴다. 순서·출력·기록은 같다.
-// 비용: 원장 읽기 2번(소유 확인·창 정리)은 예전과 같고, 대화 찾기는 앞의 읽기를 다시 쓴다.
+// 비용: 살아 있는 세션을 끌 때 이 함수의 원장 읽기는 1번이다(소유 확인). 대화 찾기와 창 정리는 그 읽기를 다시 쓴다.
+// (beforeStop으로 넘겨받은 확인이 따로 읽는 것 — 자유 세션 승격의 끄기 직전 재대조 등 — 은 여기에 넣지 않았다.)
 import { taskIdentity } from "./task-identity.mjs";
 import { CardStore } from "./card-store.mjs";
 import { WorkStore } from "./work-store.mjs";
@@ -239,7 +240,9 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
   let hold = { held: [], skipped: [] };
   try {
     if (sleep?.hold) hold = sleep.hold() ?? hold;
-    const windowFields = floor.name === "tmux" ? closeStartedWindow(currentRottieWindow(readLedger(home), session), { print: warn }) : {};
+    // 로티 탭은 끄기 전에 세대를 확인한 원장(entries)에서 찾는다. 끈 직후 원장을 다시 읽으면, 그 사이 같은 이름으로 뜬 새 세대의
+    // 탭을 닫을 수 있다(2026-12-23 검수 8d076e4e-4).
+    const windowFields = floor.name === "tmux" ? closeStartedWindow(currentRottieWindow(entries, session), { print: warn }) : {};
     const entry = { ...buildStopLedgerEntry({ role, session }),
       // 잠재움 줄은 시각을 여기서 정한다: 응답의 sleptAt과 원장의 t가 같은 값이어야 한다(원장 쓰기는 넘긴 t를 그대로 쓴다).
       ...(sleep ? { t: new Date().toISOString(), sleep: true, ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),

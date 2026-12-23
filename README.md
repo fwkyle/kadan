@@ -61,7 +61,7 @@ kadan take --model <model> --resume <conversation-id> --harness codex
 
 You do not need to move into a new agent IDE. Halfway through a Claude Code, Codex, agy, or OmO session and ready to step away? `kadan take` moves the **full conversation** (not a summary) into a managed background session—forking with permissions carried over for Claude Code and Codex, or handing over `agy` and `omo` sessions too (`--harness claude|codex|agy|omo`).
 
-If the repo has no tech lead yet, this chat becomes the tech lead. If one is already running, it joins underneath as a supervisor and introduces itself. Stop typing in the original tab once handed off. *(Old names `kadan promote` and `kadan adopt` still work. Edge cases & limits: [docs/adopt.md](docs/adopt.md).)*
+If the repo has no tech lead yet, this chat becomes the tech lead. If one is already running, it joins underneath as a supervisor and introduces itself. Stop typing in the original tab once handed off. A free session opened with `kadan solo` can be promoted the same way: run `kadan take` inside it, or `kadan take --from <solo-role>` from outside, and the original window is closed only after the new supervisor accepts and the original is confirmed idle. *(Old names `kadan promote` and `kadan adopt` still work. Edge cases & limits: [docs/adopt.md](docs/adopt.md).)*
 
 ### 3. `kadan refresh` — Change the brain, keep the work
 

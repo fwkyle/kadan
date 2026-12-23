@@ -12,14 +12,15 @@ const usageError = message => Object.assign(new Error(message), { code: ADOPT_US
 
 // take가 받는 옵션. 이 밖의 옵션(오타·--dry-run·--as 등)은 조용히 무시하지 않고 시작 전에 거절한다.
 // accept·status 하위 명령의 옵션(--summary)은 cmdTake가 이 검사 전에 처리한다.
-export const TAKE_FLAGS = ['model', 'profile', 'parent', 'resume', 'harness', 'effort',
+// from: 자유 세션(solo)을 밖에서 승격할 때의 원본 역할 이름(solo-promote.mjs). 값·중복 지정 검사는 promoteRequest가 한다.
+export const TAKE_FLAGS = ['model', 'profile', 'parent', 'resume', 'harness', 'effort', 'from',
   'hidden', 'no-prompt', 'inherit-mail', 'help'];
 const TAKE_SWITCHES = ['hidden', 'no-prompt', 'inherit-mail', 'help'];
 // 역할 이름은 세션 이름(kadan-<이름>)으로 바뀌어도 같은 글자여야 한다: 빈칸·앞뒤 하이픈·`-` 하나는 다른 이름이 되거나 비어 버린다.
 const canonicalRole = name => typeof name === 'string' && name !== '' && canonicalRoleName(name) === name;
 
 export const TAKE_USAGE = '사용법: kadan take [이름] [--model <모델>] [--profile conductor|super] [--parent @user|<역할>] '
-  + '[--resume <대화ID> --harness claude|codex|agy|omo] [--effort high] [--hidden] [--no-prompt] [--inherit-mail]';
+  + '[--resume <대화ID> --harness claude|codex|agy|omo] [--from <solo역할>] [--effort high] [--hidden] [--no-prompt] [--inherit-mail]';
 
 // 살아 있는 슈퍼감독이 있는데 --profile super로 또 옮기려 할 때의 안내. 교대 명령 이름은 kyle 결정(ca85a4c9)으로 `kadan refresh`로 확정됐다.
 export const SUPER_EXISTS_REFRESH_HINT = role =>
@@ -150,10 +151,20 @@ export function takeModel({ flags = {}, conversation, profile, readSettings }) {
 }
 
 // 위 셋을 이어 runAdopt에 넘길 이름·옵션을 만든다. 실패는 모두 ADOPT_USAGE(시작 전).
-export function resolveTake({ argv, flags = {}, plan, entries, alive, sessionName, env, detect, readSettings }) {
+// take가 실패해 비서에게 확인을 부탁할 때 "새 감독" 칸에 적을 이름. accept는 부른 쪽이 새 감독이다(argv[0]은 하위 명령 이름이라
+// role에 뜻이 없다). 그 밖에는 이번 take가 정한 새 감독 이름이 먼저다 — 역할 창 안에서 승격을 시작해도(자유 세션 안의 kadan take,
+// 비서·감독 창의 --from) 부른 쪽을 새 감독으로 적지 않는다.
+export const takeNoticeRole = ({ sub, role, caller }) => (sub === 'accept' ? caller || role : role || caller);
+
+// promote(자유 세션 승격일 때만): 이름·프로필을 정한 뒤 부르는 함수 묶음 {fix(), model({source, profile, fallback})}.
+//   대화는 감지·--resume이 아니라 원본 solo의 pane이 연 대화로 정하고, 모델은 원본 명령의 값을 기본으로 한다(solo-promote.mjs).
+export function resolveTake({ argv, flags = {}, plan, entries, alive, sessionName, env, detect, readSettings, promote = null }) {
   const { role, profile, parent } = planTake({ argv, flags, plan, entries, alive, sessionName });
-  const conversation = takeConversation({ flags, env, detect });
-  const { model, effort } = takeModel({ flags, conversation, profile, readSettings });
-  return { role, conversation,
+  const source = promote ? promote.fix() : null;
+  const conversation = source ? source.soloSource.conversation : takeConversation({ flags, env, detect });
+  const { model, effort } = source
+    ? promote.model({ source, profile, fallback: () => takeModel({ flags, conversation, profile, readSettings }) })
+    : takeModel({ flags, conversation, profile, readSettings });
+  return { role, conversation, ...(source ? { source } : {}),
     flags: { ...flags, profile, parent, model, ...(effort !== undefined ? { effort } : {}) } };
 }

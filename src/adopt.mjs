@@ -76,7 +76,8 @@ export function findClaudeTranscript({ id, cwd = process.cwd(), userHome = os.ho
   return { ok: false, elsewhere };
 }
 
-export function adoptPrompt(role, parent, profile = 'conductor', harness) {
+// soloRole: 자유 세션(solo) 승격일 때 원본 solo의 이름. 원래 창이 언제 꺼지는지 한 줄을 덧붙인다(K6).
+export function adoptPrompt(role, parent, profile = 'conductor', harness, soloRole) {
   const title = profile === 'super' ? '슈퍼감독' : '감독';
   return `당신은 이제 카단의 ${title} '${role}'입니다(직속 상위 ${parent === '@user' ? '사용자' : parent}). ` +
     (harness === 'agy'
@@ -87,7 +88,8 @@ export function adoptPrompt(role, parent, profile = 'conductor', harness) {
     // adopt로 세운 새 감독이 상위에 아무것도 안 보내 슈퍼감독이 몰랐다(2026-11-24). 상위가 역할일 때만, 첫 한 번만 소개를 시킨다.
     (parent && parent !== '@user'
       ? ` 상위 ${parent}에게 자기 소개 우편 한 통(목표·승인 범위·업무 키 요약)을 kadan mail로 한 번만 보내세요. 이후 상위에는 머지 요청·질문·마감·사고만 보냅니다.`
-      : '');
+      : '') +
+    (soloRole ? ` 원래 창 '${soloRole}'은 쉬고 있음이 확인된 경우에만 인수 확인 뒤 꺼집니다.` : '');
 }
 
 // agy는 복제가 아니라 같은 대화를 이어 열어서, 새 창이 자기를 원래 탭으로 여기고 원래 탭의 "여기서 멈춘다"를 따랐다(2026-11-24 첫 실사용).
@@ -98,7 +100,8 @@ export function agySameConversationNotice(session) {
 
 export function runAdopt({role, flags = {}, env = process.env, floor, sessionName, start, send,
   log = console.log, sleep, findTranscript = findClaudeTranscript, inherit, prepare,
-  notice = () => {}, monitor = () => {}, detect = detectConversation, readRunnerSettings} = {}) {
+  notice = () => {}, monitor = () => {}, detect = detectConversation, readRunnerSettings, promotion = null} = {}) {
+  // promotion: 자유 세션(solo) 승격일 때만 {role: 원본 solo 이름, unread: 그 이름 앞 미확인 우편 건수}. 안내 문구만 달라진다.
   if (!role || /\s/.test(role)) throw usageError('사용법: kadan promote <감독이름> --model <모델> [--resume <대화ID> --harness claude|codex|agy|omo] [--effort high] [--parent @user|<역할>] [--profile conductor|super] [--hidden] [--no-prompt] [--inherit-mail]');
   // 실행기를 지정했으면 이름부터 검증하고, 지정한 실행기와 다른 대화는 자동 감지로도 열지 않는다(검수 exec-b189a814).
   if (flags.harness !== undefined && typeof flags.harness !== 'string') throw usageError('--harness에는 값이 필요하다(claude·codex·agy·omo)');
@@ -156,7 +159,7 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
     ...(transfer ? {adoptionId: transfer.id, status: 'awaiting-acceptance'} : {}) };
   if (transfer && !flags['no-prompt']) monitor(transfer.id);
   const firstMessage = (conversation.harness === 'agy' ? `${agySameConversationNotice(session)}\n\n` : '')
-    + adoptPrompt(role, parent, profile, conversation.harness)
+    + adoptPrompt(role, parent, profile, conversation.harness, promotion?.role)
     + (transfer ? `\n\n${transfer.instruction}` : '');
   if (!flags['no-prompt']) {
     const settled = waitForSettled({ read: () => floor.read(session), ...(sleep ? { sleep } : {}) });
@@ -187,7 +190,11 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
     ? `같은 대화 이어 열기: agy 대화 ${conversation.id} → ${session}`
     : `복제 창 생성: ${conversation.harness} 대화 ${conversation.id} → ${session}`);
   log('원래 대화에서는 이제 지시하지 마세요(같은 일을 두 번 맡기게 됩니다). 이어서 말하려면 감독 창에서 하세요.');
-  if (transfer) log(`인수 확인 대기: ${transfer.id} — 새 감독의 확인 전에는 원본 탭을 닫지 않습니다.`);
+  if (transfer && promotion)
+    log(`인수 확인 대기: ${transfer.id} — 새 감독이 확인하고 원래 창 ${promotion.role}이 쉬고 있음이 확인될 때에만 그 창을 끕니다. 아니면 그대로 둡니다.`);
+  else if (transfer) log(`인수 확인 대기: ${transfer.id} — 새 감독의 확인 전에는 원본 탭을 닫지 않습니다.`);
+  if (promotion?.unread > 0)
+    log(`옛 이름 ${promotion.role} 앞 미확인 우편 ${promotion.unread}통은 새 감독으로 옮기지 않습니다 — 확인: kadan inbox --role ${promotion.role}`);
   log(`감독 창: kadan attach ${role}`);
   return out;
 }
