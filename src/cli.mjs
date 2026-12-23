@@ -72,7 +72,7 @@ import {
 import { guardedSend } from "./cli-guarded-send.mjs";
 import { cmdStart } from "./commands/start.mjs";
 import { cmdSuper, SUPER_USAGE } from "./commands/super.mjs";
-import { cmdSolo, SOLO_USAGE } from "./commands/solo.mjs";
+import { cmdSolo, SOLO_USAGE, SOLO_MAIL_USAGE } from "./commands/solo.mjs";
 import { cmdSend, cmdMail, cmdDispatch } from "./commands/send.mjs";
 import { cmdPlan } from "./commands/plan.mjs";
 import { cmdDone } from "./commands/done.mjs";
@@ -349,7 +349,7 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     // 거절 검사는 --help와 상관없이 먼저 한다(명령 함수가 --help를 무시하고 실행하는 길이 새지 않게).
     autopilotGuard({command,args,flags});
     // 쓰기·종료 명령은 --help면 사용법만 보이고 아무것도 실행하지 않는다.
-    if(flags.help&&HELP_ONLY[command]){console.log(HELP_ONLY[command]);return;}
+    if(flags.help&&HELP_ONLY[command]){console.log(command==='solo'&&args[0]==='mail'?SOLO_MAIL_USAGE:HELP_ONLY[command]);return;}
     if(
       ['init','up','start','super','solo','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
       command==='swap'&&!['show','list'].includes(args[0])||

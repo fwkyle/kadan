@@ -21,12 +21,15 @@ import { SOLO_PROFILE, soloNameRefusal } from "../solo-guard.mjs";
 import { assertSoloNameable, nextSoloName } from "../solo-name.mjs";
 import { readSoloLast, soloLastFor, writeSoloLast } from "../solo-last.mjs";
 import { SESSION_EXISTS, cmdStart } from "./start.mjs";
+import { SOLO_MAIL_USAGE, cmdSoloMail } from "../solo-mail.mjs";
 
+export { SOLO_MAIL_USAGE };
 export const SOLO_USAGE = "사용: kadan solo [<실행기> | <실행기>:<모델>[:<강도>] | --cmd '<실행 명령>'] [--name <이름>] [--hidden]"
   + " — 자유 세션(solo)을 새로 연다. "
   + "인자가 없으면 번호로 고른다(터미널에서만, 엔터는 직전 선택). 실행기만 적으면 그 실행기로 마지막에 고른 모델로 연다. "
   + "--cmd는 실행 모델 설정에 없는 명령을 그대로 쓰고 직전 선택으로 기억하지 않는다. "
-  + "이름은 <레포>-solo-N으로 자동으로 짓고 --name으로 직접 정할 수 있다.";
+  + "이름은 <레포>-solo-N으로 자동으로 짓고 --name으로 직접 정할 수 있다. "
+  + "살아 있는 자유 세션 여럿에게 한 번에 보내기: kadan solo mail <본문>(kadan solo mail --help).";
 
 // 이름이 겹쳤을 때 다음 번호로 다시 해 보는 횟수(첫 시도는 빼고 센다).
 export const NAME_RETRIES = 3;
@@ -205,6 +208,12 @@ function openSession({ name, command, hidden, cwd, home, alive, start }) {
 export async function cmdSolo(argv, flags, deps = {}) {
   const { start = cmdStart, alive = name => floor.alive(name), cwd = process.cwd(), home = ledgerHome(),
     stdin = process.stdin, stdout = process.stdout, settingsOf = readSettings } = deps;
+  // `mail`은 실행기 이름이 아니라 일괄 우편 하위 명령이다(solo-mail.mjs). 세션을 열지 않는다.
+  if (argv[0] === "mail") {
+    const sent = cmdSoloMail(argv.slice(1), flags, deps.mail);
+    if (sent.exitCode) process.exitCode = sent.exitCode;
+    return;
+  }
   const wanted = parseSoloArgs(argv, flags);
   const { name, hidden } = wanted;
   // 고르기 전에 이름부터 본다: 다 고른 뒤에 이름 때문에 거절당하지 않게. 카드·업무까지 보는 전체 검사는 cmdStart가 띄우기 직전에 한다.
