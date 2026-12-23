@@ -31,7 +31,7 @@ function startRecords() {
   const out = [];
   const db = path.join(HOME, 'kadan.sqlite');
   if (fs.existsSync(db)) {
-    const res = spawnSync('sqlite3', ['-readonly', db, 'select payload from events'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    const res = spawnSync('sqlite3', ['-readonly', db, 'select payload from events order by rowid'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
     if (res.status !== 0) die('sqlite3 읽기 실패: ' + (res.stderr || '').trim());
     for (const line of (res.stdout || '').split('\n')) {
       if (!line.includes('"kind":"start"') && !line.includes('"kind":"stop"')) continue;
@@ -40,7 +40,8 @@ function startRecords() {
   }
   if (!out.some((e) => e.kind === 'start')) die('start 기록을 찾지 못했다(kadan.sqlite 없음 또는 start 없음). KADAN_HOME 을 확인하라: ' + HOME);
   const byRole = new Map();
-  for (const e of out.sort((a, b) => String(a.t).localeCompare(String(b.t)))) {
+  // 원장에 저장된 순서를 그대로 쓴다. 시각으로 정렬하면 시계가 되돌아간 때 stop이 뒤 start보다 늦어져, 끈 세대의 명령을 빌린다.
+  for (const e of out) {
     if (!byRole.has(e.role)) byRole.set(e.role, []);
     byRole.get(e.role).push(e);
   }

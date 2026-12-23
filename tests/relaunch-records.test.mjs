@@ -23,6 +23,7 @@ import {commandWords} from '../src/ai-identity.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 import {relaunchRecord} from './helpers/relaunch-record.mjs';
 import {currentRottieWindow} from '../src/restore.mjs';
+import {sessionOf} from '../src/session-ownership.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const CLAUDE = 'claude --model claude-test --effort low --dangerously-skip-permissions';
@@ -135,16 +136,17 @@ test('1 재시작: 대화를 확인하는 사이 다시 친 start가 끼어들�
 });
 
 // ---- 1. 교대 ----
-function handoverFixture({cmd = `claude --resume ${ID} --model claude-test`, profile = 'conductor'} = {}) {
-  const home = tmp('handover'), work = tmp('work'), other = tmp('other'), from = 'p-감독', to = 'p-감독-2';
+function handoverFixture({cmd = `claude --resume ${ID} --model claude-test`, profile = 'conductor', from = 'p-감독', to = 'p-감독-2'} = {}) {
+  const home = tmp('handover'), work = tmp('work'), other = tmp('other');
   const hierarchy = path.join(home, 'parents.json'), context = path.join(home, 'context.md');
   fs.writeFileSync(hierarchy, JSON.stringify({[from]: '@user', 'p-작업자': from}));
   fs.writeFileSync(context, '승인 범위');
-  const session = `kadan-${from}`;
+  const session = sessionOf(from), reads = [];
   const entries = [{kind: 'start', role: from, session, panePid: '10', floor: 'tmux', cmd, cwd: work, roleProfile: profile, t: '2026-10-14T00:00:00Z'},
     {kind: 'hierarchy-loaded', path: hierarchy, pid: 4242}];
   const live = new Map([[session, '10']]), started = [];
-  const h = new Handover({home, env: {KADAN_ROLE: '비서'}, readEntries: () => entries, record: e => entries.push(e), sleep: () => {},
+  const h = new Handover({home, env: {KADAN_ROLE: '비서'}, readEntries: () => { reads.push(entries.length); return entries; },
+    record: e => entries.push(e), sleep: () => {},
     floor: {name: 'tmux', alive: s => live.has(s), pid: s => live.get(s), stop: s => live.delete(s)}, send: () => {},
     start: (role, command, cwd, roleProfile) => { started.push({role, command, cwd, roleProfile}); live.set(`kadan-${role}`, '30');
       entries.push({kind: 'start', role, session: `kadan-${role}`, panePid: '30', cmd: command, cwd, roleProfile}); }});
@@ -152,7 +154,7 @@ function handoverFixture({cmd = `claude --resume ${ID} --model claude-test`, pro
   const relaunch = () => entries.push(relaunchRecord(entries, session, {cwd: other}));
   const plan = () => planRefresh({argv: [from], flags: {'at-boundary': true, context}, commandName: 'refresh', deps: {home, entries,
     alive: s => live.has(s), livePid: s => live.get(s), watchAlive: () => true, watchPids: () => [4242]}}).plan;
-  return {home, work, other, from, session, entries, live, started, begin, relaunch, plan};
+  return {home, work, other, from, session, entries, live, started, reads, begin, relaunch, plan};
 }
 
 test('1 교대(swap): 다시 친 뒤에도 후임은 선임을 띄운 명령·폴더·프로필로 뜨고 선임 PID는 마지막 기록이다', () => {
@@ -198,6 +200,36 @@ test('1 교대(refresh): 이어 연 선임(take 출신)을 다시 친 뒤에도 
   assert.equal(resolveFrom({argv: [g.from], home: g.home, entries: g.entries, alive: () => true}).previousCmd, undefined);
 });
 
+test('1 교대: 선임 판정은 원장을 한 번만 읽어 같은 시점의 기록으로 한다(후임을 띄운 뒤 확인만 다시 읽는다)', () => {
+  // 이 PR 전 일반 begin은 4번(선임·후임·미완료 카드·띄운 뒤), 옛 이름 슈퍼감독은 5번 읽었다.
+  for (const names of [{}, {from: 'qa.app-슈퍼감독', to: 'qa-app-슈퍼감독-2', profile: 'super'}]) {
+    const f = handoverFixture(names);
+    f.relaunch();
+    f.begin();
+    assert.equal(f.reads.length, 2, `${f.from}: ${f.reads.length}번`);
+    assert.ok(f.reads[1] > f.reads[0], '마지막 읽기는 후임의 시작 기록을 본다');
+  }
+});
+
+test('1 교대: 정규화하지 않은 옛 이름 슈퍼감독도 다시 친 뒤 원래 명령·폴더로 swap·refresh한다', () => {
+  const f = handoverFixture({from: 'qa.app-슈퍼감독', to: 'qa-app-슈퍼감독-2', profile: 'super'});
+  f.relaunch(); f.relaunch();
+  assert.deepEqual([f.session, f.entries.at(-1).role], ['kadan-qa-app-슈퍼감독', 'qa.app-슈퍼감독']);
+  for (const name of ['qa.app-슈퍼감독', 'qa-app-슈퍼감독']) {
+    const found = resolveFrom({argv: [name], home: f.home, entries: f.entries, alive: s => f.live.has(s)});
+    assert.deepEqual([found.from, found.previousCmd, found.roleProfile], ['qa.app-슈퍼감독', f.entries[0].cmd, 'super'], name);
+  }
+  const plan = f.plan();
+  assert.deepEqual([plan.from, plan.to, plan.freshCmd], ['qa.app-슈퍼감독', 'qa-app-슈퍼감독-2', 'claude --model claude-test']);
+  const state = f.begin({cmd: plan.freshCmd});
+  assert.deepEqual(f.started, [{role: 'qa-app-슈퍼감독-2', command: plan.freshCmd, cwd: f.work, roleProfile: 'super'}]);
+  assert.equal(state.oldPid, '10');
+  // 끈 뒤의 명령 없는 시작은 옛 이름이어도 옛 세대의 명령을 빌리지 않는다.
+  const g = handoverFixture({from: 'qa.app-슈퍼감독', to: 'qa-app-슈퍼감독-2', profile: 'super'});
+  g.entries.push({kind: 'stop', role: g.from, session: g.session}, relaunchRecord(g.entries, g.session, {cwd: g.other}));
+  assert.throws(() => g.begin(), /--cmd 필요/);
+});
+
 // ---- 1. 로티 탭 복원(recovery) ----
 function recoveryFixture({role = 'w', cmd = 'claude --model claude-test --effort high', extra = {}} = {}) {
   const home = tmp('recovery'), work = tmp('work'), other = tmp('other'), session = `kadan-${role}`;
@@ -229,6 +261,17 @@ test('1 복구 조회·복원: 다른 폴더에서 다시 친 뒤에도 원래 �
     const start = f.entries.findLast(e => e.kind === 'start');
     assert.deepEqual([f.created[0].cwd, f.created[0].roleProfile, start.cwd, start.roleProfile, start.difficulty, start.by],
       [f.work, profile, f.work, profile, 'hard', 'lead']);
+  }
+});
+
+test('1 복구: 잘못된 실행 파일·명령은 원장을 읽기 전에 거절한다', () => {
+  for (const role of ['w', '비서']) {
+    const f = recoveryFixture({role});
+    const context = JSON.stringify(f.inspect('old')), read = () => assert.fail('원장을 읽었다');
+    const good = {context, command: `claude --resume ${ID} --model claude-test --effort high`, 'rottie-bin': '/fixture/rottie'};
+    for (const bad of [{'rottie-bin': 'rottie'}, {command: ' '}, {command: undefined}]) {
+      assert.throws(() => restoreRecovery({...good, ...bad}, {...f.deps, read}), /정확한 대화 복원 명령과 Rottie 실행 파일/, role);
+    }
   }
 });
 
@@ -355,6 +398,26 @@ for (const kind of ['codex', 'claude']) {
     assert.equal(f.created[0].cwd, f.work);
     assert.equal(f.saved().startDigest, digest(f.entries.findLast(e => e.kind === 'start')));
     assert.equal(f.doctor().kind, 'ok');
+  });
+
+  test(`2 비서(${kind}): 자동 재개된 비서가 탭 연결 전에 사라져도 로티 복원이 복원 정보를 새 세대로 넘긴다`, () => {
+    for (const when of ['none', 'before', 'after', 'both']) {
+      const f = secretaryFixture({kind});
+      checkpointSecretary(f.deps);
+      if (when === 'before' || when === 'both') f.relaunch();
+      const context = inspectRecovery({terminal: 'old'}, f.recoveryDeps);
+      f.die();
+      assert.equal(resumeSecretary(f.deps), 'restored');
+      if (when === 'after' || when === 'both') f.relaunch();
+      f.die();
+      const receipt = restoreRecovery({context: JSON.stringify(context), command: f.resumeCommand, 'rottie-bin': '/fixture/rottie'}, f.recoveryDeps);
+      assert.equal(receipt.context.panePid, '31', when);
+      assert.equal(f.saved().startDigest, digest(f.entries.findLast(e => e.kind === 'start')), when);
+      assert.equal(f.doctor().kind, 'ok', when);
+      f.die();
+      assert.equal(resumeSecretary(f.deps), 'restored', `${when}: 다음 자동 재개도 된다`);
+      assert.equal(f.created.length, 3, when);
+    }
   });
 
   test(`2 비서(${kind}): 자동 재개 앞뒤로 다시 친 기록이 있어도 로티가 같은 비서에 붙는다`, () => {
@@ -503,6 +566,15 @@ test('4 복구 조사: 다시 친 역할은 띄운 명령·폴더로 복구 줄�
   entries.push(start('끈역할', `codex resume ${ID} --model test-model`),
     {t: '2026-12-02T00:00:00Z', kind: 'stop', role: '끈역할', session: 'kadan-끈역할'}); again('끈역할');
   entries.push(start('죽은역할', `codex resume ${ID} --model test-model`)); again('죽은역할', '2');
+  // 시계가 되돌아가 stop의 시각이 뒤 start보다 늦게 적혔다. 세대는 저장 순서로 가른다.
+  entries.push(start('시각역전', `codex resume ${ID} --model test-model`),
+    {t: '2026-12-04T00:00:00Z', kind: 'stop', role: '시각역전', session: 'kadan-시각역전'}); again('시각역전');
+  // 폴더+시각으로 같은 대화에 닿는 두 역할은 다시 친 뒤에도 둘 다 보류한다(띄운 폴더·시각으로 겹침을 센다).
+  const SAME = '0197eeee-1111-4222-8333-444455556666', shared = path.join(root, 'shared');
+  fs.mkdirSync(shared);
+  fs.writeFileSync(path.join(home, '.codex/sessions/b.jsonl'),
+    JSON.stringify({type: 'session_meta', payload: {id: SAME, cwd: shared, timestamp: '2026-12-01T00:00:05Z'}}) + '\n');
+  for (const role of ['겹침하나', '겹침둘']) { entries.push({...start(role, 'codex --model test-model'), cwd: shared}); again(role); }
   const db = new DatabaseSync(path.join(kadan, 'kadan.sqlite'));
   db.exec('CREATE TABLE events (payload TEXT NOT NULL)');
   for (const e of entries) db.prepare('INSERT INTO events (payload) VALUES (?)').run(JSON.stringify(e));
@@ -513,9 +585,13 @@ test('4 복구 조사: 다시 친 역할은 띄운 명령·폴더로 복구 줄�
   const out = run();
   assert.ok(block(out, '이어연역할').includes(`복구> cd '${work}' && kadan start '이어연역할'`), out);
   assert.ok(block(out, '새역할').includes(`복구> cd '${work}'`) && block(out, '새역할').includes(NEW), out);
-  for (const role of ['끈역할', '죽은역할']) {
+  for (const role of ['끈역할', '죽은역할', '시각역전']) {
     assert.match(block(out, role), /복구 명령 보류/, role);
     assert.equal(block(out, role).includes(ID), false, `${role}: 옛 세대의 대화를 빌리지 않는다`);
+  }
+  for (const [role, rival] of [['겹침하나', '겹침둘'], ['겹침둘', '겹침하나']]) {
+    assert.ok(block(out, role).includes(`같은 대화를 다른 역할도 가리킴(${rival})`) && block(out, role).includes(`후보 ${SAME}`), out);
+    assert.equal(block(out, role).includes('복구>'), false, role);
   }
   // --since는 지금처럼 마지막 기록 시각으로 거른다: 오래전에 띄우고 최근에 다시 친 역할이 목록에서 사라지지 않는다.
   assert.ok(block(run('--since', '2026-12-02'), '이어연역할'));

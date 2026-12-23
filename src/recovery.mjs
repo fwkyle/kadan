@@ -267,21 +267,21 @@ function restoreLocked(flags, deps) {
   // Rottie uses exec for standalone PTYs. The stored Kadan command starts at the executable
   // so existing AI identity/card checks continue to recognize the restored role.
   const requested = typeof flags.command === 'string' ? flags.command.replace(/^exec /, '') : flags.command;
-  // 비서는 저장된 체크포인트의 옵션으로 채우고, 실행 모델 설정에 비서 자리가 있으면 모델·강도 값을 그 값으로 바꾼다.
-  // saved.base는 설정값을 입히기 전 명령이고 command는 실제로 띄울 명령이다. 비서가 아니면 둘 다 받은 명령 그대로다.
-  // 비서 체크포인트의 지문은 띄운 start의 것이라, 복원 정보의 지문(마지막 기록)을 그 세대를 띄운 start의 지문으로 바꿔 대조한다.
-  const read = deps.read || (() => readSystemLedger(home));
-  const entries = read();
-  const launched = contextLaunch(context, entries);
-  const launchDigest = launched ? digest(launched) : context.startDigest;
-  const saved = savedSecretaryLaunch(home, {...context, startDigest: launchDigest}, requested);
-  const command = saved.command;
   const bin = flags['rottie-bin'];
-  if (typeof command !== 'string' || !command.trim() || !absolute(bin)) {
+  if (typeof requested !== 'string' || !requested.trim() || !absolute(bin)) {
     fail('정확한 대화 복원 명령과 Rottie 실행 파일이 필요합니다.');
   }
   assertWritable(home);
-  const start = validateContext(context, home, entries, command);
+  const read = deps.read || (() => readSystemLedger(home));
+  const entries = read();
+  const start = validateContext(context, home, entries, requested);
+  // 비서는 저장된 체크포인트의 옵션으로 채우고, 실행 모델 설정에 비서 자리가 있으면 모델·강도 값을 그 값으로 바꾼다.
+  // saved.base는 설정값을 입히기 전 명령이고 command는 실제로 띄울 명령이다. 비서가 아니면 둘 다 받은 명령 그대로다.
+  // 체크포인트는 지금 세대를 띄운 start(start)의 지문으로 적혀 있다. 복원 정보의 지문은 다시 친 기록이거나, 로티보다 먼저
+  // 자동 재개된 경우 그 앞 세대의 것이라 쓰지 않는다. 읽을 때와 새 세대로 넘길 때 같은 지문을 쓴다.
+  const generation = digest(start);
+  const saved = savedSecretaryLaunch(home, {...context, startDigest: generation}, requested);
+  const command = saved.command;
   const autostart = resumedSecretaryStart(context, entries, command);
   const resumedIdentity = launchIdentityOf(command);
   const originalIdentity = launchIdentityOf(start.cmd);
@@ -391,7 +391,7 @@ function restoreLocked(flags, deps) {
   }
   if (!pane) {
     recordStart(terminal.id);
-    advanceSecretaryCheckpoint(home, launchDigest, latest(read(), context.session).start, command, saved.checkpoint);
+    advanceSecretaryCheckpoint(home, generation, latest(read(), context.session).start, command, saved.checkpoint);
   }
   (deps.record || (entry => appendLedger(entry, home)))({kind: 'window', role: context.role,
     session: context.session, panePid: evidence.panePid, rottieTerminalId: terminal.id,
