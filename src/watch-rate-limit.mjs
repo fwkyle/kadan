@@ -84,17 +84,20 @@ export class RateLimitRetry {
       const notify = reason => solo || this.alerts.push({id:`rate-limit:${key}`,kind:'한도',level:'AMBER',
         role:seen.role,session,line:reason});
       if(eligible && error?.blocked)notify('명시 한도/재시도 시각 확인 필요 — 자동 재개 제외');
+      const newInput = pending && (handle?.view === 'projected' ? handle.facts.inputs.get(seen.role) > last.at
+        : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > last.at));
+      // 원래 오류 지문을 남긴다: 새 지시 뒤에도 같은 오류 화면이 남아 있으면 아래 '같은 오류' 검사가 다시 예약하지 않는다.
+      const cancelForInput = () => emit('cancelled', {reason:'input-changed', fingerprint:last.fingerprint});
       if (!eligible || !error || error.blocked) {
-        if (pending) emit('cancelled', {reason:'inactive-or-screen-changed'});
+        // 새 지시와 화면 변경(입력창 글자·작업 중 표시)이 겹치면 새 지시로 본다. 화면만 바뀐 취소는 지문이 없어 다시 예약할 수 있다.
+        if (newInput) cancelForInput();
+        else if (pending) emit('cancelled', {reason:'inactive-or-screen-changed'});
         continue;
       }
       const taskId = assigned[0]?.taskId, owner = solo ? {} : {taskId};
       if (pending) {
-        const newInput = handle?.view === 'projected' ? handle.facts.inputs.get(seen.role) > last.at
-          : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > last.at);
         if (last.taskId !== taskId || error.fingerprint !== last.fingerprint || newInput) {
-          // 원래 오류 지문을 남긴다: 새 지시 뒤에도 같은 오류 화면이 남아 있으면 아래 '같은 오류' 검사가 다시 예약하지 않는다.
-          emit('cancelled', {reason:'input-changed', fingerprint:last.fingerprint}); continue;
+          cancelForInput(); continue;
         }
         suppressed.add(session);
         if (now < last.dueAt) continue;
