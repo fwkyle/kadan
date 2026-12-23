@@ -173,7 +173,8 @@ test('정책 차단은 기록으로 추가하고 역할을 비우면 모든 역�
 // 같은 모델을 또 막을 때(2026-12-23): 앞의 차단이 말없이 풀리거나 좁아지지 않는다.
 const ASTRA = 'gpt-6-astra';
 const blocker = f => (roles, reason) =>
-  blockModel(f.home, {model: ASTRA, roles, revision: readSettings(f.home).revision, by: 'kyle', reason, record: f.record});
+  blockModel(f.home, {model: ASTRA, roles, revision: readSettings(f.home).revision,
+    by: 'kyle', reason, record: f.record});
 const pick = (f, role) => setRole(f.home, {role, runner: 'codex', model: ASTRA, effort: 'medium',
   revision: readSettings(f.home).revision, by: 'kyle', reason: '고르기', record: f.record, ...f.options});
 
@@ -234,10 +235,12 @@ test('손으로 고친 설정의 중복 항목은 모두 합치고, 빈 역할 �
   const f = fixture(); initialize(f);
   const file = path.join(f.home, 'runner-settings.json');
   const other = {model: 'gpt-6-sol', roles: ['senior'], reason: '다른 모델'};
-  const put = blocked => fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), blocked}));
+  const put = blocked =>
+    fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), blocked}));
   put([{model: ASTRA, roles: ['reviewer'], reason: 'a'}, other, {model: ASTRA, roles: ['conductor'], reason: 'b'}]);
   blocker(f)('worker', 'c');
-  assert.deepEqual(readSettings(f.home).blocked, [other, {model: ASTRA, roles: ['reviewer', 'conductor', 'worker'], reason: 'c'}]);
+  assert.deepEqual(readSettings(f.home).blocked,
+    [other, {model: ASTRA, roles: ['reviewer', 'conductor', 'worker'], reason: 'c'}]);
   put([{model: ASTRA, roles: [], reason: 'a'}]);
   blocker(f)('worker', 'c');
   assert.deepEqual(readSettings(f.home).blocked, [{model: ASTRA, roles: ['worker'], reason: 'c'}]);
