@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {readReviveState} from './revive.mjs';
+import {launchStart} from './role-conversation.mjs';
 import {restoreCommand} from './server-restore-command.mjs';
 import {readServerSessions, describeLostSessions} from './server-sessions.mjs';
 import {readSettings as readRunnerSettings} from './runner-settings.mjs';
@@ -23,19 +24,23 @@ export function serverState(result) {
 }
 
 // 생존 근거는 up --auto의 세션 관찰뿐이다. start는 실행 명령·프로필을 찾는 데만 쓴다.
-export function restoreCandidates(entries, parents, snapshot) {
-  const latest = new Map();
+// 후보의 start는 그 세대를 실제로 띄운 start(명령·폴더·프로필·시작 시각), lastStart는 마지막 start 기록이다(시작 직전 세대 대조용).
+// 살아 있는 감독에 kadan start를 다시 치면 명령이 없고 작업 폴더가 다른 기록이 마지막에 붙는다. 띄운 기록이 없으면 둘이 같다.
+// ignoreStops: 끈 기록이 있어도 후보에서 빼지 않는다(직전 생존 목록용). stop은 세대 경계라 entries에서 빼고 넘기지 않는다.
+export function restoreCandidates(entries, parents, snapshot, {ignoreStops = false} = {}) {
+  const events = new Map();
   for (const entry of entries) {
-    if (entry.kind === 'start' && entry.role && entry.session) {
-      latest.set(entry.session, entry);
-    }
+    if (!entry.session || !(entry.kind === 'stop' || (entry.kind === 'start' && entry.role))) continue;
+    if (!events.has(entry.session)) events.set(entry.session, []);
+    events.get(entry.session).push(entry);
   }
   const children = new Set(Object.values(parents));
   const found = [];
   for (const session of new Set(snapshot.sessions)) {
     if (['kadan-비서', 'kadan-대시보드', 'kadan-디코', 'kadan-watch'].includes(session)) continue;
-    const start = latest.get(session), role = start?.role ?? session.slice('kadan-'.length);
-    if (entries.some(e => e.kind === 'stop' && (e.session === session || e.role === role)
+    const own = events.get(session) ?? [], lastStart = own.findLast(e => e.kind === 'start');
+    const start = launchStart(own) ?? lastStart, role = start?.role ?? session.slice('kadan-'.length);
+    if (!ignoreStops && entries.some(e => e.kind === 'stop' && (e.session === session || e.role === role)
       && (!Number.isFinite(Date.parse(e.t)) || Date.parse(e.t) > Date.parse(snapshot.observedAt)))) continue;
     if (!start) {
       found.push({role, session, result: 'skipped', reason: '시작 기록 없음'});
@@ -48,7 +53,7 @@ export function restoreCandidates(entries, parents, snapshot) {
     // 옛 이름 정규화 충돌이나 다른 주소를 같은 역할로 되살리지 않는다.
     if (!/^[\p{L}\p{N}\p{Extended_Pictographic}_-]+$/u.test(start.role)
       || start.session !== `kadan-${start.role}`) continue;
-    found.push({start, profile, role, session, observedAt: snapshot.observedAt});
+    found.push({start, lastStart, profile, role, session, observedAt: snapshot.observedAt});
   }
   return found;
 }
@@ -113,7 +118,7 @@ export function prepareServerRestore({home, read, hierarchy, bootTime, projectsD
   }
   const parents = hierarchy(entries) ?? {};
   // 수동 복원을 위한 직전 생존 목록은 그 뒤 stop·상한에 걸려도 보존한다. 명령·본문은 담지 않는다.
-  loss.supervisorSessions = restoreCandidates(entries.filter(e => e.kind !== 'stop'), parents, observed.snapshot)
+  loss.supervisorSessions = restoreCandidates(entries, parents, observed.snapshot, {ignoreStops: true})
     .filter(item => item.start).map(item => item.session);
   const saved = readState(home);
   if (saved?.snapshotKey === observed.key) return null;

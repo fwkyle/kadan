@@ -13,6 +13,7 @@ import { CardStore } from './card-store.mjs';
 import { planSuper } from './commands/super.mjs';
 import { parseHierarchy } from './hierarchy.mjs';
 import { activeHierarchyPath } from './hierarchy-register.mjs';
+import { launchStart } from './role-conversation.mjs';
 import { startRoleProfile } from './role-instructions.mjs';
 import { launchAs, parseAsSpec } from './start-as.mjs';
 import { readWatchProcesses } from './watch-overview.mjs';
@@ -71,8 +72,12 @@ export function resolveFrom({ argv = [], sourceEnded = false, cwd, home, entries
   if (sourceEnded && fromAlive) throw fail(`선임 ${from}이(가) 아직 살아 있다 — --source-ended는 이미 끝난 선임에만 쓴다`);
   const previous = entries.filter(e => e?.kind === 'start' && e.role === from).at(-1);
   if (!previous) throw fail(`선임 ${from}의 start 기록이 없다`);
-  const roleProfile = startRoleProfile({ home, role: from, profile: previous.roleProfile ?? undefined });
-  return { from, previous, roleProfile };
+  // 프로필·명령은 선임 세대를 실제로 띄운 start에서 읽는다(인계 본체 begin과 같은 기준). 다시 친 kadan start의 기록에는 명령이 없어,
+  // 그것만 보면 이어 연 선임의 대화 지정을 떼지 못한다.
+  const launched = launchStart(entries.filter(e => (e?.kind === 'start' || e?.kind === 'stop')
+    && (e.session ? e.session === sessionName(from) : e.role === from))) ?? previous;
+  const roleProfile = startRoleProfile({ home, role: from, profile: launched.roleProfile ?? undefined });
+  return { from, previous, previousCmd: launched.cmd, roleProfile };
 }
 
 // 2. 후임 이름: 명시 --to가 먼저. 없으면 선임 끝의 -N(2 이상)을 뗀 이름에 -2, -3 … 을 붙여 아무도 안 쓴 첫 이름.
@@ -294,10 +299,10 @@ export function planRefresh({ argv = [], flags = {}, commandName = 'swap', deps 
   const run = { ...(flags.manual === true ? { manual: true } : {}),
     ...(wait !== undefined ? { waitTimeout: wait.trim() } : {}),
     ...(flags.notify !== undefined ? { notify: flags.notify.trim() } : {}) };
-  const { from, previous, roleProfile } = resolveFrom({ argv, sourceEnded, cwd, home, entries, alive, livePid, rootOf,
+  const { from, previousCmd, roleProfile } = resolveFrom({ argv, sourceEnded, cwd, home, entries, alive, livePid, rootOf,
     sessionName });
   const as = resolveRefreshAs({ flags, roleProfile, readSettings });
-  const fresh = as ? null : freshSessionCommand(previous.cmd);
+  const fresh = as ? null : freshSessionCommand(previousCmd);
   const hierarchy = resolveLiveWatchHierarchy({ entries, from, ...(watchAlive ? { watchAlive } : {}),
     ...(watchPids ? { watchPids } : {}), ...(readFile ? { readFile } : {}) });
   const to = pickUnusedSuccessorRole({ from, to: flags.to, roleProfile, entries, table: hierarchy.table,
@@ -305,7 +310,7 @@ export function planRefresh({ argv = [], flags = {}, commandName = 'swap', deps 
   let candidates;
   try { candidates = collectCandidateContextDocs({ from, works: works(), cards: cards(), entries }); }
   catch (error) { throw fail(`참고 문서 후보를 읽지 못했다(${error.message})`); }
-  const plan = { from, to, roleProfile, previousCmd: previous.cmd, sourceEnded, as, run,
+  const plan = { from, to, roleProfile, previousCmd, sourceEnded, as, run,
     ...(fresh ? { freshCmd: fresh.cmd } : {}),
     hierarchy: { path: hierarchy.path, pid: hierarchy.pid }, candidates, openTasks: openTasks(from) };
   const missing = [];

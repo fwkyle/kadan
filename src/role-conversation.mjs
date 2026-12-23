@@ -31,9 +31,17 @@ export function launchStart(events) {
     if (entry.kind === 'stop') return null;
     if (entry.kind !== 'start') continue;
     if (i !== last && (pid == null || String(pidOf(entry)) !== String(pid))) return null;
+    // 실행 바닥이 다르면 PID 번호가 우연히 같아도 다른 세대다(바닥 칸이 없는 옛 기록은 PID로만 본다).
+    if (entry.floor && events[last].floor && entry.floor !== events[last].floor) return null;
     if (typeof entry.cmd === 'string' && entry.cmd.trim()) return entry;
   }
   return null;
+}
+
+// 이 start 기록이 속한 세대를 띄운 start. 지문으로 찾은 기록이 다시 연 기록일 수 있을 때 쓴다. record는 entries 안의 그 객체다. 없으면 null.
+export function launchStartOf(entries, record) {
+  const events = entries.filter(e => e.session === record.session);
+  return launchStart(events.slice(0, events.indexOf(record) + 1));
 }
 
 // 살아 있는 세션을 다시 연 start(kadan start를 한 번 더 친 기록)에 적을 reuseOf: 그 세대를 띄운 start의 지문. 없으면 null.

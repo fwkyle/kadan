@@ -15,7 +15,7 @@ import {PROFILE_ROLES, launchFor, launchForHard} from './runner-settings.mjs';
 import {MACHINE_ROLES, hasMachine, settingsCells} from './runner-slots.mjs';
 import {asCarryCells, assertAsRelaunchAllowed, isAsStart, settingsValueProblem} from './start-as.mjs';
 import {extraReviewerCarryCells} from './reviewer-launch.mjs';
-import {confirmPaneConversation} from './role-conversation.mjs';
+import {confirmPaneConversation, launchStart} from './role-conversation.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
 import {buildStartLedgerEntry, buildStopLedgerEntry, workdirInsideHome, workdirInsideHomeMessage} from './cli-start-support.mjs';
@@ -150,9 +150,13 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   const force = flags.force === true;
   const accountRefresh = flags.accountRefresh === true;
   const entries = deps.read();
-  const start = ensureReady({role, session, floor, entries, deps, expectPid});
+  // 세대 대조와 restartOf는 마지막 start 기록(last)으로 한다. 명령·폴더·프로필 같은 시작 속성은 이 세대를 실제로 띄운 start에서 읽는다:
+  // 살아 있는 역할에 kadan start를 다시 치면 명령이 없고 작업 폴더가 다른 기록이 마지막에 붙는다.
+  const last = ensureReady({role, session, floor, entries, deps, expectPid});
   const generation = restartGeneration(entries, role);
   const pending = guardRunning({role, entries, deps});
+  const start = launchStart(entries.filter(e => e.session === session));
+  if (!start) fail('마지막 시작 명령에서 등록 실행기·모델을 읽지 못했다(지금 세대를 띄운 실행 명령 기록이 없다)');
 
   const identity = launchIdentityOf(start.cmd);
   if (!identity.ok) fail(`마지막 시작 명령에서 등록 실행기·모델을 읽지 못했다(${identity.reason})`);
@@ -246,7 +250,7 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
         ...(swap.previousModel ? {previousModel: swap.previousModel} : {}),
         ...(swap.previousEffort ? {previousEffort: swap.previousEffort} : {}),
       } : {}),
-      restartOf: startDigest(start), restartConversation: conversation,
+      restartOf: startDigest(last), restartConversation: conversation,
       ...(reason ? {reason} : {}),
       ...(force ? {forced: true, forcedTasks: pending} : {}),
       ...(refresh ? {accountRefresh: true, pendingTasks: pending, ...(reasonNote ? {reasonNote} : {})} : pending.length ? {pendingTasks: pending} : {}),

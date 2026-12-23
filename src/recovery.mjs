@@ -17,6 +17,7 @@ import {recoveryLaunch} from './recovery-launch.mjs';
 import {resumedSecretaryStart, withRecoveryLock, advanceSecretaryCheckpoint,
   liveSecretaryConversation, savedSecretaryLaunch} from './secretary-resume.mjs';
 import {conversationLookup} from './commands/restart.mjs';
+import {launchStart, launchStartOf} from './role-conversation.mjs';
 import {secretarySettingsLine} from './secretary-settings.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -29,6 +30,9 @@ const KINDS = [REFUSED, UNAVAILABLE, INVALID];
 export const recoveryErrorKind = error => KINDS.includes(error?.recoveryKind) ? error.recoveryKind : UNAVAILABLE;
 const absolute = value => typeof value === 'string' && path.isAbsolute(value);
 
+// last: 마지막 start 기록. 세대 대조(지문·pane PID·stop 경계)는 이것으로 한다.
+// start: 그 세대를 실제로 띄운 start. 명령·작업 폴더·프로필 같은 시작 속성은 여기서 읽는다. 살아 있는 역할에 kadan start를 다시 치면
+// 명령이 없고 작업 폴더가 다른 기록이 마지막에 붙는다. 띄운 기록이 없는 세대는 둘이 같다(옛 세대에서 빌리지 않는다).
 function latest(entries, session) {
   const events = entries.filter(e => e.session === session);
   const startIndex = events.findLastIndex(e => e.kind === 'start');
@@ -36,11 +40,11 @@ function latest(entries, session) {
   if (events.slice(startIndex + 1).some(e => e.kind === 'stop')) {
     fail('직접 종료한 카단 역할은 복원하지 않습니다.', REFUSED);
   }
-  const start = events[startIndex];
-  if ((start.floor && start.floor !== 'tmux') || !start.panePid || !absolute(start.cwd)) {
+  const last = events[startIndex], start = launchStart(events) ?? last;
+  if ((last.floor && last.floor !== 'tmux') || !last.panePid || !absolute(start.cwd)) {
     fail('tmux 역할 시작 기록이 불완전합니다.', REFUSED);
   }
-  return start;
+  return {last, start};
 }
 
 // Follow only the exact prior generation of this same role. Early recovery versions
@@ -68,11 +72,12 @@ function effortOf(start, entries, seen = new Set()) {
   // 칸이 있는지로 가른다: 빈 문자열·null도 "있는 칸"이라 탭 ID로 내려가지 않는다(맞는 지문이 없어 거절된다).
   const hasSource = start.recoverySource !== undefined;
   if (!hasSource && !start.restoredFrom) return undefined;
-  const sameRole = entries.filter(e => e.kind === 'start' && e.session === start.session
-    && e.role === start.role && e.cwd === start.cwd);
-  const previous = hasSource
+  const sameRole = entries.filter(e => e.kind === 'start' && e.session === start.session && e.role === start.role);
+  const found = hasSource
     ? sameRole.filter(e => digest(e) === start.recoverySource)
     : sameRole.filter(e => e.rottieTerminalId === start.restoredFrom);
+  // 가리킨 기록이 다시 친 start일 수 있다. 강도와 작업 폴더는 그 세대를 띄운 start의 것이다.
+  const previous = [...new Set(found.map(e => launchStartOf(entries, e) ?? e))].filter(e => e.cwd === start.cwd);
   if (previous.length !== 1) fail('추론 강도의 원본 역할 기록을 확인하지 못했습니다.', REFUSED);
   return effortOf(previous[0], entries, seen);
 }
@@ -168,7 +173,7 @@ export function inspectRecovery(flags, deps = {}) {
     }
   }
   const session = named ? flags.session : owners[0];
-  const start = latest(entries, session);
+  const {last, start} = latest(entries, session);
   if (session !== `kadan-${start.role}` || (flags.session && flags.session !== session)) {
     fail('카단 역할 주소가 다릅니다.', REFUSED);
   }
@@ -189,13 +194,20 @@ export function inspectRecovery(flags, deps = {}) {
   }
   return {
     version: 1, ...server, role: start.role, session, cwd: start.cwd, terminalId,
-    startDigest: digest(start), panePid: String(start.panePid),
+    startDigest: digest(last), panePid: String(start.panePid),
     ...(launch.ok ? {model: launch.model} : {}),
     ...(effort ? {effort} : {}),
     sessionCreated: pane && !pane.dead && pane.pid === String(start.panePid) ? pane.created : null,
   };
 }
 
+// 복원 정보의 지문(마지막 start 기록)이 가리키는 세대를 띄운 start. 그 지문의 기록이 없으면 undefined.
+function contextLaunch(context, entries) {
+  const record = entries.find(e => e.kind === 'start' && e.session === context.session && digest(e) === context.startDigest);
+  return record && (launchStartOf(entries, record) ?? record);
+}
+
+// 돌려주는 값은 지금 세대를 띄운 start다. 같은 세대인지는 마지막 start 기록의 지문으로 본다.
 function validateContext(context, home, entries, command) {
   if (!context || context.version !== 1 || !absolute(context.home) || !absolute(context.tmuxTmpdir)) {
     fail('카단 복원 정보 형식이 잘못됐습니다.');
@@ -205,7 +217,7 @@ function validateContext(context, home, entries, command) {
     fail('카단 복원 저장소 또는 서버가 다릅니다.');
   }
   if (typeof context.terminalId !== 'string' || !context.terminalId) fail('카단 복원 정보 형식이 잘못됐습니다.');
-  const start = latest(entries, context.session);
+  const {last, start} = latest(entries, context.session);
   const resumed = resumedSecretaryStart(context, entries, command);
   // 같은 세대인지는 시작 지문·역할·작업 폴더·세션으로 본다. 탭 ID는 참고값이라 원장의 현재 창과 달라도 된다.
   // 두 가지만 탭 ID를 본다: (1) 원장이 그 탭을 다른 세션의 현재 창으로 적어 뒀으면 거절한다.
@@ -214,11 +226,11 @@ function validateContext(context, home, entries, command) {
   const elsewhere = tabOwners(entries, context.terminalId).some(session => session !== context.session);
   const movedSecretary = resumed
     && currentRottieWindow(entries, context.session)?.rottieTerminalId !== context.terminalId;
-  if ((!resumed && digest(start) !== context.startDigest) || start.role !== context.role || start.cwd !== context.cwd
+  if ((!resumed && digest(last) !== context.startDigest) || start.role !== context.role || start.cwd !== context.cwd
     || elsewhere || movedSecretary) {
     fail('카단 역할이 교체되거나 연결 정보가 바뀌었습니다. 옛 역할은 복원하지 않습니다.');
   }
-  const original = resumed ? entries.find(e => e.kind === 'start' && digest(e) === context.startDigest) : start;
+  const original = resumed ? contextLaunch(context, entries) : start;
   const originalIdentity = launchIdentityOf(original.cmd);
   if ((originalIdentity.ok ? originalIdentity.model : undefined) !== context.model) {
     fail('카단 역할의 원본 모델 정보가 다릅니다.');
@@ -257,15 +269,18 @@ function restoreLocked(flags, deps) {
   const requested = typeof flags.command === 'string' ? flags.command.replace(/^exec /, '') : flags.command;
   // 비서는 저장된 체크포인트의 옵션으로 채우고, 실행 모델 설정에 비서 자리가 있으면 모델·강도 값을 그 값으로 바꾼다.
   // saved.base는 설정값을 입히기 전 명령이고 command는 실제로 띄울 명령이다. 비서가 아니면 둘 다 받은 명령 그대로다.
-  const saved = savedSecretaryLaunch(home, context, requested);
+  // 비서 체크포인트의 지문은 띄운 start의 것이라, 복원 정보의 지문(마지막 기록)을 그 세대를 띄운 start의 지문으로 바꿔 대조한다.
+  const read = deps.read || (() => readSystemLedger(home));
+  const entries = read();
+  const launched = contextLaunch(context, entries);
+  const launchDigest = launched ? digest(launched) : context.startDigest;
+  const saved = savedSecretaryLaunch(home, {...context, startDigest: launchDigest}, requested);
   const command = saved.command;
   const bin = flags['rottie-bin'];
   if (typeof command !== 'string' || !command.trim() || !absolute(bin)) {
     fail('정확한 대화 복원 명령과 Rottie 실행 파일이 필요합니다.');
   }
   assertWritable(home);
-  const read = deps.read || (() => readSystemLedger(home));
-  const entries = read();
   const start = validateContext(context, home, entries, command);
   const autostart = resumedSecretaryStart(context, entries, command);
   const resumedIdentity = launchIdentityOf(command);
@@ -376,7 +391,7 @@ function restoreLocked(flags, deps) {
   }
   if (!pane) {
     recordStart(terminal.id);
-    advanceSecretaryCheckpoint(home, context.startDigest, latest(read(), context.session), command, saved.checkpoint);
+    advanceSecretaryCheckpoint(home, launchDigest, latest(read(), context.session).start, command, saved.checkpoint);
   }
   (deps.record || (entry => appendLedger(entry, home)))({kind: 'window', role: context.role,
     session: context.session, panePid: evidence.panePid, rottieTerminalId: terminal.id,
