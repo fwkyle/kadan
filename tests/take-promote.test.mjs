@@ -335,10 +335,12 @@ test('실제 끄기 함수(stopRole)와 이어서: 요청 때의 세대만 끄�
   // 인수를 기다리는 사이 원본이 꺼지고 같은 이름·같은 PID로 다른 세대가 떴다: 끄기 함수의 "지금 주인" 확인은 통과하지만 재대조가 막는다.
   appendLedger({kind: 'stop', role: 'promo-a', session: first.session}, home);
   appendLedger(soloStart({role: 'promo-a', session: first.session, outputLog: '/h/out/gen-2/output.log'}), home);
+  const before = readLedger(home).length;
   const kept = run();
   assert.equal(kept.source, 'solo-retained', JSON.stringify(kept));
   assert.match(kept.reason, /요청 때와 다른 세대/u);
   assert.deepEqual(live.calls, [], '새 세대를 끄지 않았다');
+  assert.equal(readLedger(home).length, before, '남길 때는 원장에 아무것도 쓰지 않는다(끄기 함수가 재대조 전에 남기는 기록이 없다)');
   assert.equal(readLedger(home).filter(entry => entry.kind === 'stop' && entry.session === first.session).length, 1, '종료 기록을 더 남기지 않았다');
   // 그 새 세대를 원본으로 고정한 요청이면(지문이 맞으면) 끈다.
   soloSource.startDigest = startDigest(readLedger(home).filter(entry => entry.session === first.session).at(-1));
