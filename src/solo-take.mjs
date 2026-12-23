@@ -1,5 +1,5 @@
 // Why: 카단 밖에서 대화 번호를 직접 준 `kadan take --resume`이 살아 있는 자유 세션(solo)의 대화를 감독으로 복제하지 않게 한다.
-// 부른 쪽이 solo인 경우는 solo-guard.mjs soloTakeInsideRefusal이 먼저 막는다. 여기는 부른 쪽이 solo가 아닐 때의 대조다.
+// 부른 쪽이 solo이거나 --from으로 solo를 가리킨 경우는 승격 길(solo-promote.mjs)로 간다. 여기는 그 밖의 take가 대화 번호로 가리켰을 때의 대조다.
 // 판정표(네 줄)는 solo-guard.mjs soloTakeConflict에 있다. 이 파일은 "살아 있는 solo마다 그 pane이 연 대화를 찾는다"만 한다.
 // 비용: 원장은 take가 이미 읽은 배열만 본다(추가 읽기 없음). 프로세스 조회(tmux·ps·lsof)는 살아 있는 solo 한 개당 한 번이고,
 // 같은 실행기의 solo만 조회한다. solo가 없으면 조회 0번이다.

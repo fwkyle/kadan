@@ -11,7 +11,8 @@ import {ROLE_PROFILES, START_ROLE_PROFILES, SUMMARY_PROFILES, validateRoleProfil
   composeRoleInstructions, readRoleInstructionsConfig} from '../src/role-instructions.mjs';
 import {briefSkipReason} from '../src/start-brief.mjs';
 import {SOLO_PROFILE, SOLO_REFUSED, isSoloRole, isSoloRoleAt, assertNotSoloAssignee, assertNotSoloDispatch, assertNotSoloLinkedMail,
-  soloNameRefusal, soloNameReuseRefusal, soloTakeInsideRefusal, soloTakeConflict} from '../src/solo-guard.mjs';
+  soloNameRefusal, soloNameReuseRefusal, soloTakeConflict} from '../src/solo-guard.mjs';
+import {promoteRequest} from '../src/solo-promote.mjs';
 import {soloTakeOutsideRefusal} from '../src/solo-take.mjs';
 import {paneConversationTrace} from '../src/role-conversation.mjs';
 import {withStopHook, writeClaudeSettings, claudeSettingsPath} from '../src/stop-hook-settings.mjs';
@@ -367,12 +368,10 @@ const CODEX = 'codex -p lite --model gpt-6-sol -c model_reasoning_effort="low"';
 const rollout = id => `/h/.codex/sessions/2026/11/10/rollout-2026-11-10T01-02-03-${id}.jsonl`;
 const lock = id => `/h/.codex/thread-writer-locks/${id}.lock`;
 
-test('solo 창 안의 take·adopt·promote는 거절하고, 부른 쪽이 solo가 아니면 걸리지 않는다', () => {
+test('solo 창 안의 take·adopt·promote는 승격 길로 가고(PR 4), 부른 쪽이 solo가 아니면 평소의 take다', () => {
   const entries = [start(SOLO, 'solo'), start(ORG, 'worker')];
-  assert.match(soloTakeInsideRefusal(entries, SOLO), /안에서는 kadan take\(adopt·promote\)를 쓸 수 없다/u);
-  assert.equal(soloTakeInsideRefusal(entries, ORG), null);
-  assert.equal(soloTakeInsideRefusal(entries, undefined), null);
-  assert.equal(soloTakeInsideRefusal(entries, ''), null);
+  assert.deepEqual(promoteRequest({flags: {}, caller: SOLO, entries}), {role: SOLO, inside: true});
+  for (const caller of [ORG, undefined, '']) assert.equal(promoteRequest({flags: {}, caller, entries}), null);
 });
 
 // 살아 있는 solo 하나가 held 파일을 열고 있는 상황에서 밖에서 대화 번호 requested를 준 take.
