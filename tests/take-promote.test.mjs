@@ -441,7 +441,16 @@ test('실제 끄기 함수(stopRole)와 이어서: 요청 때의 세대만 끄�
   assert.equal(readLedger(home).filter(entry => entry.kind === 'stop' && entry.session === first.session).length, 2);
 });
 
-test('끈 직후 같은 이름으로 새 세대가 떠도 로티 탭은 끄기 전에 확인한 세대의 것만 정리한다(2026-12-23 검수 8d076e4e-4)', () => {
+test('끈 직후 같은 이름으로 새 세대가 떠도 로티 탭은 끄기 전에 확인한 세대의 것만 정리한다(2026-12-23 검수 8d076e4e-4)', t => {
+  // 이 시험은 시작 기록에 로티 탭 번호가 있어 끄기 함수가 로티 탭 정리까지 간다. 실제로 켜진 로티에 닿지 않게 한다:
+  // 실행 파일 지정을 비우고, "켜진 로티가 하나면 거기에 붙기"(자동 연결)를 끈다(tests/stop-window.test.mjs와 같은 방식).
+  const saved = {bin: process.env.KADAN_ROTTIE_BIN, attach: process.env.KADAN_ROTTIE_AUTO_ATTACH};
+  delete process.env.KADAN_ROTTIE_BIN;
+  process.env.KADAN_ROTTIE_AUTO_ATTACH = 'off';
+  t.after(() => {
+    if (saved.bin === undefined) delete process.env.KADAN_ROTTIE_BIN; else process.env.KADAN_ROTTIE_BIN = saved.bin;
+    if (saved.attach === undefined) delete process.env.KADAN_ROTTIE_AUTO_ATTACH; else process.env.KADAN_ROTTIE_AUTO_ATTACH = saved.attach;
+  });
   const home = ledgerHome();
   const role = 'promo-tab', session = sessionName(role);
   appendLedger(soloStart({role, session, rottieTerminalId: 'old-tab'}), home);
@@ -458,7 +467,9 @@ test('끈 직후 같은 이름으로 새 세대가 떠도 로티 탭은 끄기 �
   assert.deepEqual(live.calls, [`stop:${session}`]);
   const stop = readLedger(home).filter(entry => entry.kind === 'stop' && entry.session === session).at(-1);
   assert.equal(stop.rottieTerminalId, 'old-tab', '새 세대의 탭(new-tab)을 정리 대상으로 잡지 않는다');
-  // 로티 실행 파일이 없는 시험 환경이라 옛 탭 정리는 미완료로 남는다(세션은 꺼졌다).
+  // 로티에 닿지 않았다: 실행 파일이 없어 시도 전에 멈췄고, 켜진 로티로 바꿔 붙지도 않았다.
+  assert.deepEqual([stop.rottieWindowClosed, stop.rottieWindowError, stop.rottieBinSwitched], [false, 'KADAN_ROTTIE_BIN 없음', undefined]);
+  // 그래서 옛 탭 정리는 미완료로 남는다(세션은 꺼졌다).
   assert.equal(result.source, 'solo-window-incomplete', JSON.stringify(result));
   assert.equal(result.rottieTerminalId, 'old-tab');
 });
