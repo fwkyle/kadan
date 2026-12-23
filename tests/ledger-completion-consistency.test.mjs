@@ -91,26 +91,65 @@ for (const [name, noise] of Object.entries(NOISE)) {
   }
 }
 
-// SQLite의 length·substr은 널 문자에서 글자가 끝난 것으로 보고 JS는 끝까지 본다. 그런 주소는 저장·읽기 모두 작업 주소로 세지 않는다.
-test('널 문자가 든 작업 주소의 줄은 저장도 읽기도 세지 않는다: 저장이 받은 완료를 모든 읽기가 받는다', () => {
+// ── 널 문자가 든 작업 주소(직접 API로만 생긴다) ──
+// SQLite의 length·substr은 널 문자에서 글자가 끝난 것으로 보고 JS는 끝까지 본다. 저장이 그런 줄을 후보에서 빠뜨리면 읽기와 갈린다.
+const NUL_KEY = 's\u0000/x';
+test('널 문자가 든 주소도 저장과 읽기가 똑같이 센다: 다른 카드의 주소면 s/x와 같이 모호해 완료 우편이 없고 모든 읽기가 받는다', () => {
   const note = {t: T, kind: 'send', transport: 'mailbox', role: 'fixture-other', by: 'fixture-lead', mailId: 'note'};
-  const rows = {
-    '작업 ID': {...note, taskId: 's\u0000/x'},
-    '실행 주소': {...note, taskId: 'x', executionKey: 's\u0000/x'},
-    '다른 역할의 완료': {t: T, kind: 'done', role: 'fixture-other', taskId: 's\u0000/x', result: 'ok'},
-  };
-  for (const [name, row] of Object.entries(rows)) {
-    for (const place of ['새 영역', '과거 원문']) {
-      const home = freshHome(), where = `${name} ${place}`;
-      if (place === '과거 원문') appendStream(home, LEGACY, row);
-      appendLedger(request, home);
-      if (place === '새 영역') appendLedger(row, home);
-      viewRows(home); readLedgerStateIncremental(home, {log: quiet});
-      appendLedger(finish, home);
-      assert.equal(completionsOf(readStream(home, MAIL))[0]?.replyTo, 'request', where);
-      assertReadable(home, where);
-      drop(home); resetIncremental();
+  const conflicts = key => ({
+    '작업 ID': {...note, taskId: key},
+    '실행 주소': {...note, taskId: 'x', executionKey: key},
+    '다른 역할의 완료': {t: T, kind: 'done', role: 'fixture-other', taskId: key, result: 'ok'},
+  });
+  for (const key of ['s/x', NUL_KEY]) {
+    for (const [name, row] of Object.entries(conflicts(key))) {
+      for (const place of ['새 영역', '과거 원문']) {
+        const home = freshHome(), where = `${JSON.stringify(key)} ${name} ${place}`;
+        if (place === '과거 원문') appendStream(home, LEGACY, row);
+        appendLedger(request, home);
+        if (place === '새 영역') appendLedger(row, home);
+        viewRows(home); readLedgerStateIncremental(home, {log: quiet});
+        appendLedger(finish, home);
+        assert.equal(completionsOf(readStream(home, MAIL)).length, 0, where);
+        assertReadable(home, where);
+        resetIncremental();
+      }
     }
+  }
+});
+
+// 널 문자 주소로 완료 우편까지 저장된 원장. 저장 함수에 기대지 않으려고 s/x로 만든 줄의 주소만 바꿔 넣는다.
+function nulCompleted(place) {
+  const home = freshHome(), done = {...finish, taskId: 'x', executionKey: undefined, rawTaskId: undefined};
+  appendLedger({...request, mailId: 'unrelated', taskId: 'y'}, home);
+  appendLedger({...request, ...(place === '발령' ? {executionKey: 's/x'} : {})}, home);
+  if (place === '중간 보관 우편') appendLedger({t: T, kind: 'send', transport: 'mailbox', role: 'fixture-other', by: 'fixture-lead',
+    mailId: 'note', taskId: 'x', executionKey: 's/x'}, home);
+  appendLedger({...done, ...(place === '완료' ? {executionKey: 's/x'} : {})}, home);
+  const rows = inOrder(rowsOf(home)).map(({stream, value}) => ({stream, value: value.executionKey === 's/x' ? {...value, executionKey: NUL_KEY} : value}));
+  assert.equal(rows.at(-1).value.replyTo, 'request', `${place}: 마지막 줄이 원발령에 답하는 완료 우편이다`);
+  assert.ok(rows.some(({value}) => value.executionKey === NUL_KEY), place);
+  return rows;
+}
+test('널 문자 주소로 이미 완료된 원장은 조회 캐시가 있든 없든 모든 읽기가 받고, 다른 발령에 답하도록 바꾸면 모두 거절한다', () => {
+  for (const place of ['발령', '완료', '중간 보관 우편']) {
+    const rows = nulCompleted(place), {mail} = completionLinks(rows)[0];
+    assertReadable(build(rows), `${place}: 캐시 없음`);
+    // 완료 전까지의 조회 캐시·증분 상태에 이어 붙이고, 끝까지 담은 캐시로 한 번 더 읽는다.
+    const cached = build(rows.slice(0, -2));
+    viewRows(cached); readLedgerStateIncremental(cached, {log: quiet});
+    for (const {stream, value} of rows.slice(-2)) appendStream(cached, stream, value);
+    assertReadable(cached, `${place}: 이어 쓰는 캐시`);
+    assertReadable(cached, `${place}: 끝까지 담은 캐시`);
+    // 저장 함수도 같은 원장에 같은 완료 우편을 만든다.
+    const saved = build(rows.slice(0, -2)), {_ledgerOrder, completionMailId, ...done} = rows.at(-2).value;
+    appendLedger(done, saved);
+    const [made] = completionsOf(readStream(saved, MAIL));
+    assert.deepEqual([made?.replyTo, made?.executionKey], ['request', mail.executionKey], `${place}: 저장이 만든 완료 우편`);
+    assertReadable(saved, `${place}: 저장 함수`);
+    const forged = build(change(rows, mail, {replyTo: 'unrelated'}));
+    assert.deepEqual(failures(forged), Object.keys(READS).map(read => `${read}: ${LINK_BROKEN}`), `${place}: 다른 발령에 답함`);
+    resetIncremental();
   }
 });
 

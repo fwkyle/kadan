@@ -138,9 +138,8 @@ export function readLedgerState(home,{domain=null,slimWatch=false}={}) {
   });
 }
 
-// 널 문자가 든 주소는 작업 주소로 세지 않는다: SQLite substr은 널에서 끊고 JS는 끝까지 봐 저장과 읽기의 후보가 갈린다.
-const validTask = value => typeof value.taskId === 'string' && value.taskId && !value.taskId.includes('\0') &&
-  (!value.executionKey || (typeof value.executionKey === 'string' && !value.executionKey.includes('\0') &&
+const validTask = value => typeof value.taskId === 'string' && value.taskId &&
+  (!value.executionKey || (typeof value.executionKey === 'string' &&
     (value.taskId === value.executionKey || value.taskId === value.executionKey.split('/').at(-1))));
 export const completionTaskShortId = value => validTask(value || {}) ? value.taskId.split('/').at(-1) : null;
 const explicitTaskKey = value => value.executionKey || (value.taskId?.includes('/') ? value.taskId : null);
@@ -287,13 +286,15 @@ export function appendDomainLedger(entry,home) {
     }
     if (value.kind === 'done' && value.role && validTask(value)) {
       // 같은 작업 주소 후보와 확정 인계만 읽는다(countsForCompletion과 같은 줄). 후임 완료는 선임 발령도 함께 확인한다.
+      // SQLite의 substr은 널 문자에서 글자를 끊어 뒤의 짧은 ID를 놓친다. 널 문자(JSON 글자 \u0000)가 든 줄은 모두 후보로 넘기고 JS가 가린다.
       const address=value.executionKey || value.taskId,shortId=value.taskId.split('/').at(-1);
       const rows=db.prepare(`SELECT stream,payload FROM events WHERE
         (stream IN ('ledger.jsonl','system/events.jsonl') AND json_extract(payload,'$.kind')='handover' AND json_extract(payload,'$.phase')='transferred')
         OR (stream IN ('ledger.jsonl','tasks/events.jsonl','mail/events.jsonl')
           AND json_extract(payload,'$.kind') IN (${COMPLETION_KINDS.map(kind=>`'${kind}'`).join(',')})
           AND (json_extract(payload,'$.taskId') IN (?,?,?) OR json_extract(payload,'$.executionKey')=?
-            OR substr(json_extract(payload,'$.taskId'),-length(?)-1)='/'||?)) ORDER BY stream,seq`).all(value.taskId,address,shortId,address,shortId,shortId);
+            OR substr(json_extract(payload,'$.taskId'),-length(?)-1)='/'||?
+            OR instr(payload,'\\u0000')>0)) ORDER BY stream,seq`).all(value.taskId,address,shortId,address,shortId,shortId);
       state.legacy=rows.filter(row=>row.stream==='ledger.jsonl').map(row=>JSON.parse(row.payload));
       state.ordered=rows.filter(row=>row.stream!=='ledger.jsonl').map(row=>JSON.parse(row.payload)).sort((a,b)=>a._ledgerOrder-b._ledgerOrder);
     }
