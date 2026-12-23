@@ -85,3 +85,13 @@ test('화면에 보이는 3개 밖의 후보도 겹침으로 센다', () => {
   assert.doesNotMatch(block('qa-a'), new RegExp(ID), 'qa-a 화면에는 가까운 3개만 보인다');
   held(block('qa-b'));
 });
+
+test('대화 번호가 없는 깨진 대화 파일: `후보 undefined`를 보이지 않고, 그 때문에 겹침으로 세지도 않는다', () => {
+  // 두 역할 모두 번호 없는 파일 하나만 걸린다.
+  const lone = run({starts: [['qa-a', NEW, 0], ['qa-b', NEW, 3]], metas: [[undefined, 4]]});
+  assert.doesNotMatch(lone.out, /undefined|같은 대화를 다른 역할도|복구>/);
+  // 번호 있는 후보와 섞이면 번호 있는 것만 보이고, 어느 것인지 모르므로 여전히 보류한다.
+  const mixed = run({starts: [['qa-a', NEW, 0]], metas: [[undefined, 1], [ID, 4]]});
+  assert.doesNotMatch(mixed.out, /undefined|복구>/);
+  assert.match(mixed.block('qa-a'), new RegExp(`후보 ${ID}`));
+});

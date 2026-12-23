@@ -126,9 +126,10 @@ function main() {
         .map((m) => Object.assign({}, m, { d: (Date.parse(m.ts) - st) / 1000 }))
         .filter((m) => m.d >= -5 && m.d <= 120)
         .sort((a, b) => Math.abs(a.d) - Math.abs(b.d));
-      seen = near.map((m) => m.id);
+      const known = near.filter((m) => m.id); // 번호 없는 깨진 파일은 겹침으로 세지도 후보로 보이지도 않는다
+      seen = known.map((m) => m.id);
       if (near.length === 1) { id = near[0].id; how = '폴더+시각 유일'; }
-      else if (near.length > 1) { others = near.slice(0, 3); how = '후보 ' + near.length + '개 — 사람이 골라야 함'; }
+      else if (near.length > 1) { others = known.slice(0, 3); how = '후보 ' + near.length + '개 — 사람이 골라야 함'; }
       else how = '대화파일 못 찾음';
     }
     // 후보가 여럿이라 고르지 못한 역할의 후보도 모두 센다(화면에 보이는 3개로 자르기 전). 그중 하나가 그 역할의 대화일 수 있다.

@@ -13,6 +13,7 @@ import {readLedger, readMailLedger} from '../src/ledger.mjs';
 import {COMMANDS, LEGACY_ALIASES, WINDOW_NOTICE_COMMANDS} from '../src/cli.mjs';
 import {SUPER_EXISTS_REFRESH_HINT, TAKE_USAGE, nextUnusedConductorRole, planTake, resolveTake, takeModel}
   from '../src/take-plan.mjs';
+import {planSuper} from '../src/commands/super.mjs';
 import {asHome, asSettings, c} from './helpers/start-as-fixture.mjs';
 import {promoteBriefSender} from '../src/start-brief.mjs';
 import {lateAutopilotFor} from '../src/commands/start.mjs';
@@ -300,4 +301,25 @@ test('#561 합류: 실제 cmdTake 배선이 promoteBriefSender·startWith(cmdSta
     assert.match(body, pattern);
   // 창 설정 확인은 이름·모델 결정(resolveTake)보다 앞이다.
   assert.ok(body.indexOf('requireWindowChoice()') < body.indexOf('resolveTake('));
+});
+
+// ---- 폴더 이름을 정규화한 이름이 꺼진 남의 역할과 겹칠 때(planSuper의 conflict + ended) ----
+test('꺼진 역할과 겹침: 겹치지 않는 이름·감독은 그대로 올리고, 겹치는 이름만 꺼져 있다고 알리며 멈춘다', () => {
+  const role = 'qa-app-슈퍼감독', session = `kadan-${role}`;
+  const entries = [{kind: 'start', role, session, cwd: '/w/qa-app', roleProfile: 'super', cmd: 'claude', panePid: 1}, {kind: 'stop', role, session, sleep: true}];
+  const plan = planSuper({cwd: '/w/qa.app', home: '/nonexistent', entries, alive: () => false, rootOf: dir => dir});
+  assert.deepEqual([plan.action, plan.ended], ['conflict', true]);
+  const go = (argv, flags = {}) => planTake({argv, flags, plan, entries});
+  assert.deepEqual(go(['내-슈퍼감독']), {role: '내-슈퍼감독', profile: 'super', parent: '@user'});
+  assert.deepEqual(go(['내-슈퍼감독'], {profile: 'super'}), {role: '내-슈퍼감독', profile: 'super', parent: '@user'});
+  assert.deepEqual(go(['내-감독'], {parent: '@user'}), {role: '내-감독', profile: 'super', parent: '@user'});
+  assert.deepEqual(go(['내-감독'], {profile: 'conductor'}), {role: '내-감독', profile: 'conductor', parent: '@user'});
+  assert.deepEqual(go(['내-감독'], {profile: 'conductor', parent: '윗분'}), {role: '내-감독', profile: 'conductor', parent: '윗분'});
+  // 이름 없는 감독은 겹침이 아니라 폴더 이름의 점 때문에 멈춘다(전과 같다).
+  usage(() => go([], {profile: 'conductor'}), /역할 이름\(qa\.app-감독\)을 쓸 수 없다/);
+  for (const [argv, flags] of [[[], {}], [[], {profile: 'super'}], [[role], {}], [[role], {profile: 'super'}], [[role], {profile: 'conductor'}],
+    [[role], {profile: 'conductor', parent: '윗분'}]]) {
+    usage(() => go(argv, flags), /꺼져 있는 kadan-qa-app-슈퍼감독과 겹친다.*\/w\/qa-app.*kadan take <다른 이름>/);
+    assert.throws(() => go(argv, flags), error => !/살아 있지만/.test(error.message));
+  }
 });
