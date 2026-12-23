@@ -29,12 +29,16 @@ export function visibleSessionRoles(center) {
 // 지도(gui/src/strategy-map.ts buildMap)는 열린 카드 담당·경보 대상과 그 상위 사슬, 슈퍼감독을 올리는데, 사슬의 상위와
 // 슈퍼감독은 모두 관계표에 자기 줄이 있는 역할이다. 그래서 대상은 열린 카드 담당·경보 대상·관계표의 역할이다(PR #298 수정 2).
 // 원장의 모든 과거 역할로는 넓히지 않는다 — 현황은 15초마다 읽는다.
-export function lastRuns(center, { hierarchy = null, alerts = null } = {}) {
+// 잠든 역할(sleeping, status.mjs sleepingRoles)도 지도에 오르므로 싣는다. profile은 시작 기록에 있을 때만 싣는다 —
+// 재운 자유 세션(solo)이 '작업자·검수자'로 보이지 않게 하는 재료다(2026-12-23 [kyle] K5 A).
+// 데이터가 10배면? 이미 계산한 역할 목록·잠든 이름만 한 번 훑는다(원장을 다시 읽지 않는다). 응답은 지금 잠든 역할 수에만 비례한다.
+export function lastRuns(center, { hierarchy = null, alerts = null, sleeping = null } = {}) {
   if (!center) return {};
   const owners = new Set([
     ...(center.cards ?? []).filter((c) => c.role && !CLOSED_CARD_STATES.includes(c.displayState)).map((c) => c.role),
     ...(alerts?.items ?? []).map((a) => a.role),
     ...Object.keys(hierarchy ?? {}),
+    ...(sleeping ?? []),
   ]);
   const out = {};
   for (const r of center.roles ?? []) {
@@ -42,7 +46,8 @@ export function lastRuns(center, { hierarchy = null, alerts = null } = {}) {
     if (alive || !owners.has(r.role)) continue;
     const harness = r.harness && r.harness !== "모름" ? r.harness : null;
     const model = r.model && r.model !== "모름" ? r.model : null;
-    if (harness || model) out[r.role] = { harness, model };
+    const profile = r.roleProfile ?? null;
+    if (harness || model || profile) out[r.role] = { harness, model, ...(profile ? { profile } : {}) };
   }
   return out;
 }

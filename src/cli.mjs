@@ -72,7 +72,7 @@ import {
 import { guardedSend } from "./cli-guarded-send.mjs";
 import { cmdStart } from "./commands/start.mjs";
 import { cmdSuper, SUPER_USAGE } from "./commands/super.mjs";
-import { cmdSolo, SOLO_USAGE } from "./commands/solo.mjs";
+import { cmdSolo, SOLO_USAGE, SOLO_MAIL_USAGE } from "./commands/solo.mjs";
 import { cmdSend, cmdMail, cmdDispatch } from "./commands/send.mjs";
 import { cmdPlan } from "./commands/plan.mjs";
 import { cmdDone } from "./commands/done.mjs";
@@ -346,13 +346,16 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
   const { flags, rest: args } = parseFlags(rest, command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : command === 'wake' ? {booleans: ['json']} : undefined);
   try {
     // 환경변수에 없는 창 선택·로티 경로는 기계 설정으로 채운다. window 명령은 둘을 따로 보여 주려고, 도움말은 홈을 읽을 이유가 없어 건너뛴다.
-    if (command !== 'window' && command !== 'help' && !flags.help) adoptWindowForCommand(command, process.env, ledgerHome(), {socket: currentSocket()});
+    // 일괄 우편(solo mail)은 solo의 하위 명령이지만 창을 열지 않는다. 창 안내를 내지 않고, 미리보기(--dry-run)는 쓰기 검사도 하지 않는다.
+    const soloMail = command === 'solo' && args[0] === 'mail';
+    if (command !== 'window' && command !== 'help' && !flags.help) adoptWindowForCommand(soloMail ? 'solo mail' : command, process.env, ledgerHome(), {socket: currentSocket()});
     // 거절 검사는 --help와 상관없이 먼저 한다(명령 함수가 --help를 무시하고 실행하는 길이 새지 않게).
     autopilotGuard({command,args,flags});
     // 쓰기·종료 명령은 --help면 사용법만 보이고 아무것도 실행하지 않는다.
-    if(flags.help&&HELP_ONLY[command]){console.log(HELP_ONLY[command]);return;}
+    if(flags.help&&HELP_ONLY[command]){console.log(soloMail?SOLO_MAIL_USAGE:HELP_ONLY[command]);return;}
     if(
-      ['init','up','start','super','solo','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
+      ['init','up','start','super','send','mail','dispatch','stop','done','plan','watch-report','restore','restart'].includes(command)||
+      command==='solo'&&!(soloMail&&flags['dry-run']===true)||
       command==='swap'&&!['show','list'].includes(args[0])||
       // refresh는 실제로 쓰는 호출(인계 시작·accept·finish·abort)만 막는다. --help(어느 조합이든)·status·확인 미리보기는 읽기만 한다.
       command==='refresh'&&!flags.help&&(['accept','finish','abort'].includes(args[0])||

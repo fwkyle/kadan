@@ -354,3 +354,50 @@ test("F7 좁은 목록의 하위 없는 슈퍼감독 묶음: 깨어 있는 7 + �
   assert.deepEqual(list(asleep), [...awake, "+2 더 보기"]);
   assert.deepEqual(list(asleep, ["\u0000lone"]), [...awake, ...asleep], "펼치면 깨어 있는 역할 → 잠든 역할");
 });
+
+// 자유 세션(solo, 2026-12-23 [kyle] K5 A)을 실제 화면 소스로 확인한다. 같은 자료에서 프로필만 뺀 화면과 비교한다.
+const { unitContext } = req("./src/AskSuper.tsx");
+const soloStatus = (profile: string | null) => ({
+  collectedAt: new Date().toISOString(), alerts: null, rows: [], held: {}, stopped: [], sleeping: ["잠든-메모"],
+  hierarchy: { "s-슈퍼": "@user", "s-감독": "s-슈퍼", "s-작업": "s-감독" },
+  live: [on("s-슈퍼", "claude"), on("s-감독", "claude"), on("s-작업", "codex"), on("떠돌이", "claude"), { ...on("메모", "claude"), profile }],
+  lastRuns: { "잠든-메모": { harness: "claude", model: "opus", ...(profile ? { profile } : {}) } },
+});
+const listOf = (data: ReturnType<typeof soloStatus>) => {
+  const map = buildMap(data);
+  return renderToStaticMarkup(React.createElement(TreeList, {
+    forest: buildForest(map.bases, false), model: map, sessions: [], fold: {}, expanded: new Set(), selected: null, depotKey: "depot",
+    onSelect: () => {}, onFold: () => {}, onMore: () => {},
+  })) as string;
+};
+
+test("자유 세션 칸: 그림의 툴팁·읽기 이름만 '자유 세션'이고 자리·머리글·나머지 칸은 프로필 없는 화면과 같다", () => {
+  let solo = "", plain = "";
+  withData(soloStatus("solo"), (html) => { solo = stage(html); });
+  withData(soloStatus(null), (html) => { plain = stage(html); });
+  assert.match(solo, /aria-label="메모 · 자유 세션 · claude · 대기"/);
+  assert.match(solo, /<title>잠든-메모 · 자유 세션 · claude · 잠재움<\/title>/);
+  assert.match(solo, /aria-label="떠돌이 · 작업자·검수자 · claude · 대기"/);
+  assert.match(solo, />작업자·검수자<\/text>/, "머리글 세 칸은 그대로");
+  assert.notEqual(solo, plain);
+  assert.equal(solo.replaceAll("메모 · 자유 세션 · ", "메모 · 작업자·검수자 · "), plain, "좌표를 포함해 종류 글자 말고는 같다");
+});
+
+test("자유 세션 줄(좁은 목록): 아랫줄에 '자유 세션'이 보이고 이름 줄 수 규칙은 작업자·검수자와 같다", () => {
+  const solo = listOf(soloStatus("solo")), plain = listOf(soloStatus(null));
+  assert.match(solo, /class="smt-pick smt-k-solo" aria-pressed="false" title="메모">.*?<span class="smt-tag">자유 세션 · claude · 대기</);
+  assert.match(solo, /title="잠든-메모">.*?<span class="smt-tag">자유 세션 · claude · 잠재움</);
+  assert.equal(solo.replaceAll("smt-k-solo", "smt-k-worker").replaceAll("자유 세션 · ", ""), plain, "다른 줄과 순서는 그대로");
+  const css = fs.readFileSync(path.join(root, "src/style.css"), "utf8");
+  assert.match(css, /\.smt-k-worker > \.smt-nm, \.smt-k-solo > \.smt-nm \{ -webkit-line-clamp: 3; \}/);
+});
+
+test("슈퍼감독에게 묻기의 유닛 정보: 살아 있는·잠든 solo는 '자유 세션', 그 밖은 예전 글자", () => {
+  const units = (profile: string | null) => new Map<string, unknown>(
+    buildMap(soloStatus(profile)).bases.flatMap((b: { units: { role: string }[] }) => b.units).map((u: { role: string }) => [u.role, u]));
+  const line = (profile: string | null, role: string) => unitContext(units(profile).get(role)).split("\n")[0];
+  assert.equal(line("solo", "메모"), "유닛: 메모 · 자유 세션 · 대기 · 직속 상위 없음 · 모델 m · 경보 0건");
+  assert.match(line("solo", "잠든-메모"), /^유닛: 잠든-메모 · 자유 세션 · 잠재움 · /);
+  assert.match(line(null, "메모"), /^유닛: 메모 · 작업자·검수자 · /);
+  assert.deepEqual(["s-슈퍼", "s-감독", "s-작업"].map((r) => line("solo", r).split(" · ")[1]), ["슈퍼감독", "감독", "작업자·검수자"]);
+});

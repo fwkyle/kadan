@@ -8,6 +8,7 @@ import {ancestors, processIdentity, verifySource} from './adopt-process.mjs';
 import {closeRottieWindow, removeRottieWindow} from './floor-tmux.mjs';
 import {appendLedger} from './ledger.mjs';
 import {cleanWindowMessage} from './cli-start-support.mjs';
+import {SOLO_PROFILE} from './solo-profile.mjs';
 
 // 로티가 준 원인 문구는 코드 옆 `message`에 남긴다(#314 cleanWindowMessage 꼴). 문구가 비면 칸이 없다.
 const messageField = message => { const text = cleanWindowMessage(message); return text ? {message: text} : {}; };
@@ -20,7 +21,8 @@ function directory(home, id) {
 
 // soloSource: 자유 세션(solo) 승격일 때만 원본의 다섯 값(solo-promote.mjs fixSoloSource). 이때 source(로티 탭 직접 닫기)는 null이다 —
 // 원본 정리는 인수 확인 뒤 끄기 함수가 다섯 값을 다시 맞춰 본 다음에만 한다.
-export function prepareTransfer({home, role, session, conversation, permissions, source, floor, soloSource = null,
+// profile: 카단 밖 대화를 자유 세션으로 들일 때만 'solo'. 확인·닫기 절차는 같고 안내 문구만 다르다(감독이라고 부르지 않는다).
+export function prepareTransfer({home, role, session, conversation, permissions, source, floor, soloSource = null, profile,
   inspect = processIdentity, cli = fileURLToPath(new URL('./cli.mjs', import.meta.url))}) {
   if (!floor.alive(session)) throw new Error('새 감독 세션이 살아 있지 않습니다.');
   const target = inspect(floor.pid(session));
@@ -31,7 +33,13 @@ export function prepareTransfer({home, role, session, conversation, permissions,
   const dir = directory(home, id);
   fs.mkdirSync(dir, {recursive: true, mode: 0o700});
   write(path.join(dir, 'request.json'), {id, role, session, conversation, permissions, source, target,
-    ...(soloSource ? {soloSource} : {}), createdAt: new Date().toISOString()});
+    ...(soloSource ? {soloSource} : {}), ...(profile ? {profile} : {}), createdAt: new Date().toISOString()});
+  if (profile === SOLO_PROFILE) return {id, instruction: '먼저 이 창에서 아래 명령의 설명을 이 대화에서 이어받은 실제 내용으로 바꾸어 한 번 실행하세요'
+    + '(이어받은 대화를 확인할 수 없으면 실행하지 말고 사용자에게 알리세요): '
+    + `${shellArg(process.execPath)} ${shellArg(cli)} take accept ${id} `
+    + '--summary "이어받은 목표·승인 범위와 다음 행동". '
+    + '결과의 source가 removed면 "원래 탭을 닫았습니다", retained면 "원래 탭은 그대로 두었습니다 — 직접 닫으세요"라고, '
+    + '그 밖이면 결과 그대로 사용자에게 알린 뒤 대화를 이어가세요.'};
   return {id, instruction: '대화에서 맡긴 목표·승인 범위·다음 행동을 먼저 확인하세요. '
     + '확인할 수 없으면 인수 명령을 실행하지 말고 막힌 점을 보고하세요. '
     + '확인했으면 이 새 감독 창에서 다음 명령의 설명을 실제 내용으로 바꾸어 한 번 실행하세요: '
@@ -135,6 +143,7 @@ export function transferStatus(home, id) {
   const request = JSON.parse(fs.readFileSync(path.join(dir, 'request.json'), 'utf8'));
   const result = path.join(dir, 'result.json');
   return {id, role: request.role, session: request.session, createdAt: request.createdAt,
+    ...(request.profile ? {profile: request.profile} : {}),
     sourceTerminalId: request.source?.terminalId ?? null,
     ...(fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, 'utf8')) :
       {status: fs.existsSync(path.join(dir, 'accepted.json')) ? 'accepted-unfinished' : 'awaiting-acceptance'})};

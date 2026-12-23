@@ -13,6 +13,7 @@
 import { terminal429, USAGE_LIMIT_LINE } from "./watch-rate-limit.mjs";
 import { securityFilterNotice } from "./watch-security-filter.mjs";
 import { claudeLimitLine, claudeLimitFooter, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT } from "./claude-limit-line.mjs";
+import { CLAUDE_RESPONSE_HEADS, RESPONSE_HEADS } from "./done-marker.mjs";
 import { accountSwitchDialog, genericChoiceDialog } from "./choice-dialog.mjs";
 
 export const STOP_ACTIONS = ["auto-resume", "alert-supervisor", "replace-runner", "report", "auto-select"];
@@ -205,7 +206,7 @@ export function phraseOfLine(line) {
 // 첫 관찰 주기에도 바로 경보한다(#194 보안필터와 같은 방식).
 const ERROR_HEAD = /^[■✕×ⓘ]/u;
 const RECONNECT_HEAD = /^•\s*Reconnecting\.\.\.(?:\s+\d+\/\d+)?(?:\s*\([^)]*\))?\s*$/iu; // 줄 전체가 상태 줄 모양일 때만(설명 문장 안의 낱말은 아님)
-const CLAUDE_ERROR_HEAD = /^⏺\s+API Error:/u; // Claude 응답 오류 줄. 응답 머리표(⏺)로 시작하지만 이 모양만 오류 머리줄로 본다
+const CLAUDE_ERROR_HEAD = new RegExp(`^[${CLAUDE_RESPONSE_HEADS}]\\s+API Error:`, "u"); // Claude 응답 오류 줄. 응답 머리표(⏺·●)로 시작하지만 이 모양만 오류 머리줄로 본다
 const TURN_DONE = /^✻\s+\S+\s+for\s+\d/u; // Claude 턴 끝 줄(`✻ Baked for 8m 22s · done 6:12 PM`)
 const FENCE = /^\s*(```|~~~)/u;
 const EMPTY_COMPOSER = /^\s*(?:›\s*(?:Ask Codex to do anything)?|[❯>])\s*$/u;
@@ -294,7 +295,7 @@ export function currentErrorBlock(screen, { claudeHead = false, afterResponse = 
     const intro = above >= 0 ? lines[above] : "";
     // 접힌 줄을 이어 붙여 읽을 때(wrappedRows)는 위쪽도 같은 기준으로 논리 줄을 본다: 좁은 창에서는 응답 줄의 끝 조각만
     // 바로 위 줄에 남고 머리표(`•`)는 그 위 줄에 있다. 한 줄만 보면 접힌 응답의 인용이 현재 오류로 읽힌다(2026-11-19 재검수 2).
-    const response = wrappedRows > 0 ? responseParagraphAt(lines, above) : /^\s*[•⏺]\s/u.test(intro);
+    const response = wrappedRows > 0 ? responseParagraphAt(lines, above) : (CLAUDE_ERROR_HEAD.test(lines[head]) ? RESPONSE_INTRO : RESPONSE_HEAD).test(intro);
     if ((!afterResponse && response) || /[:：]\s*$/u.test(intro)) return null;
   }
   return { head: lines[head], lines: lines.slice(head, end + 1) };
@@ -306,6 +307,8 @@ export function currentErrorBlock(screen, { claudeHead = false, afterResponse = 
 // 3칸 이상 들여쓴 줄도 응답이 아니다: 접힌 줄 조각은 줄 맨 앞(또는 잘린 자리의 공백 하나)에서 시작하고 화면이 나눈 응답의 이어지는
 // 줄은 2칸 들여쓰기다. 그보다 깊은 줄은 표시 없는 출력(`• Edited …` 아래의 바뀐 줄, `└` 아래의 출력)이다.
 const RESPONSE_HEAD = /^\s*[•⏺]\s/u;
+// Claude 오류 줄 바로 위의 소개 응답은 리눅스 머리표(●)로도 본다. 다른 실행기의 오류 줄은 그대로다(agy 도구 줄이 ●를 쓴다).
+const RESPONSE_INTRO = new RegExp(`^\\s*[${RESPONSE_HEADS}]\\s`, "u");
 const OTHER_LINE_HEAD = /^\s*[│└⎿■✕×ⓘ›❯]|^\s{3,}\S/u;
 function responseParagraphAt(lines, at) {
   for (; at >= 0 && !RULE_OR_BLANK.test(lines[at]); at--) {

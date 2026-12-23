@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { taskIdentity } from "../task-identity.mjs";
 import { CardStore } from "../card-store.mjs";
 import { floor } from "../floor.mjs";
-import { appendLedger, ledgerHome, readLedger } from "../ledger.mjs";
+import { appendLedger, ledgerHome, readLedger, readRecoveryLedger } from "../ledger.mjs";
 import { tmux } from "../floor-tmux.mjs";
 import { currentRottieWindow } from "../restore.mjs";
 import { openSecretaryTab } from "../secretary-tab.mjs";
@@ -13,6 +13,7 @@ import { secretarySettingsLine } from "../secretary-settings.mjs";
 import { readStatusLine } from "../watch-status-line.mjs";
 import { processTree, openFilesOf, processStartedAt } from "../process-tree.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
+import { legacySuperName } from "../session-ownership.mjs";
 import { cmdRestartInfra } from "./infra-restart.mjs";
 import { INFRA_RESTART_TARGETS } from "../infra-restart.mjs";
 import { pendingCardsFor, closeStartedWindow, openStartedWindow, requireWindowChoice } from "../cli-start-support.mjs";
@@ -94,7 +95,7 @@ export function modelFromSettingsLine(swap) {
 
 export function cmdRestart(argv, flags) {
   flags = cliRestartFlags(flags);
-  const role = argv[0];
+  let role = argv[0];
   if (!role) die(RESTART_USAGE);
   // 화면 '다시 띄우기'가 넘기는 환경값(KADAN_RESTART_*)이 있는 감시기·대시보드 호출은 끄기 전에 거절한다(대시보드가 자기 자신을 끄는 길 차단, 세대 대조·이유를 버리지 않는다).
   // 표식은 화면 처리부가 이 호출 하나에만 붙인 부모 pid(KADAN_RESTART_SCREEN_PID)와 내 부모 pid가 같을 때만 화면 요청이다 — 이전 호출에서 세션 환경에 남은 값에는 속지 않는다.
@@ -125,8 +126,14 @@ export function cmdRestart(argv, flags) {
   }
   // 앞뒤 하이픈 등 정규화 전후가 다른 별칭은 같은 세션을 가리켜도 거절한다 — sessionName은 앞뒤 하이픈을 지우는데
   // 미해결 카드·원장 기록은 원래 문자열을 써서 보호가 갈라졌다(2026-10-15 검수). 세 곳이 같은 이름을 쓰게 정확한 이름만 받는다.
+  // 예외 하나: 옛 `kadan super`가 정규화하지 않은 이름으로 띄운 슈퍼감독은 원장에 적힌 그 이름으로 다룬다(legacySuperName).
   const canonical = sessionName(role).slice("kadan-".length);
-  if (canonical !== role) die(`역할 이름이 정확하지 않다('${role}'는 정규화하면 '${canonical}') — 정확한 이름으로 다시 실행한다`);
+  const legacy = legacySuperName(readRecoveryLedger(ledgerHome(), ["start"]), role);
+  // 세션 안의 KADAN_ROLE은 정규화한 이름이라 restart.mjs의 자기 자신 비교(적힌 이름)에 걸리지 않는다. 여기서 먼저 막는다.
+  if (legacy && process.env.KADAN_ROLE === canonical)
+    die("자기 자신은 restart할 수 없다 — 다른 역할이나 사람이 실행한다(끄는 순간 이 명령도 같이 끝난다)");
+  if (legacy) role = legacy;
+  else if (canonical !== role) die(`역할 이름이 정확하지 않다('${role}'는 정규화하면 '${canonical}') — 정확한 이름으로 다시 실행한다`);
   if (flags.reason !== undefined && (typeof flags.reason !== "string" || !flags.reason.trim())) die("--reason에는 이유 글자가 필요하다(화면에서는 필수)");
   if (flags["expect-pid"] !== undefined && !/^\d+$/.test(String(flags["expect-pid"]))) die("--expect-pid는 pane PID 숫자다");
   if (flags[MODEL_FROM_SETTINGS] !== undefined && flags[MODEL_FROM_SETTINGS] !== true) die(`--${MODEL_FROM_SETTINGS}는 값을 받지 않는다`);
