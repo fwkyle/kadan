@@ -179,6 +179,7 @@ Three core roles (`supervisor`, `worker`, `reviewer`) sit under each repo's `kad
 | Command | What it does |
 |---|---|
 | `kadan super` | Start or reconnect to this repo's persistent tech lead |
+| `kadan solo` | Open a free session outside the supervisor/worker hierarchy: pick a CLI and model, the name is automatic |
 | `kadan take [name]` | Hand off your live CLI chat (`claude`, `codex`, `agy`, `omo`) into Kadan |
 | `kadan refresh` | Replace the tech lead session (or CLI/model with `--as`) while keeping the ledger |
 | `kadan status` / `kadan doctor` | Inspect live roles / run read-only health check |
