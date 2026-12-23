@@ -35,6 +35,13 @@ export function openTaskIds(entries, role, cards = null) {
   return [...pending].sort();
 }
 
+// 이 역할이 이 카드를 이미 완료 확정했는가. 완료 확정(confirmDone)·발령 검사(checkSend)·발령 추론(inferDispatchTask)이 이 한 기준을 쓴다:
+// 어긋나면 확정할 수 없는 발령이 생긴다. taskId는 주소를 해석한 값이다. 완료와 인계 줄만 남겨 계산한다(다른 줄은 답에 영향이 없다).
+export function doneConfirmed(entries, role, taskId, cards = null) {
+  return workEntries(entries.filter(e => e?.kind === 'done' || e?.kind === 'handover'), cards)
+    .some(e => e.kind === 'done' && e.role === role && e.taskId === taskId && !taskConnectionError(e));
+}
+
 // 업무 owner도 확정된 역할 인계를 따라간다. 원장의 owner 원문은 그대로 두고,
 // owner를 정한 뒤에 확정된 인계만 이어서 현재 책임 감독을 계산한다(2026-09-23 감독-3→4 사고).
 // 업무마다 원장 전체(약 7만 건)를 훑으면 업무 수×원장 길이가 든다(2026-10-22 실측: 업무 340개에 1.4~2.5초).

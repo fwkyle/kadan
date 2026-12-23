@@ -4,17 +4,18 @@ import {CardStore} from './card-store.mjs';
 import {readMailboxLedgerNarrow,readLedger} from './ledger.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 import {isUserActor} from './actors.mjs';
-import {effectiveCardRole} from './handover-state.mjs';
+import {doneConfirmed,effectiveCardRole} from './handover-state.mjs';
 
 // --task는 발령, --work/--execution은 우편의 연결 주소다. 원문에서 대상을 추측하지 않는다.
 // --execution만 썼는데 그 주소가 수신 역할에 발령된 중앙 카드이면 카드 없는 발령이 되어
 // 감시에서 빠진다 (card-send-execution-card-link-guard). 카드 실재·assigned 상태·
-// 실제 담당이 모두 확인될 때만 발령으로 추론하고, 답장·질문(--expect-reply)·다른 담당의 실행 연결은 건드리지 않는다.
+// 실제 담당이 모두 확인되고 그 담당이 아직 완료 확정하지 않았을 때만 발령으로 추론하고, 답장·질문(--expect-reply)·다른 담당의 실행 연결은 건드리지 않는다.
 export function inferDispatchTask(home,{executionKey,role,replyTo,expectReply,entries,snapshot}={}){
  if(!executionKey||typeof role!=='string'||!role.trim()||replyTo||expectReply)return null;
- const card=(snapshot?.cards??new CardStore(home).listSummaries()).find(c=>c.key===executionKey);
+ const cards=snapshot?.cards??new CardStore(home).listSummaries(),card=cards.find(c=>c.key===executionKey);
  if(!card||card.status!=='assigned')return null;
- if(effectiveCardRole(card,entries??readLedger(home))!==role)return null;
+ const rows=entries??readLedger(home),identity=taskIdentity(cards);
+ if(effectiveCardRole(card,rows)!==role||doneConfirmed(rows,role,identity.taskIdFor(card),identity))return null;
  return card.id;
 }
 

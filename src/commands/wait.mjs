@@ -2,8 +2,9 @@
 import { floor } from "../floor.mjs";
 import { ledgerHome, readLedger } from "../ledger.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
-import { runWaitLoop, hookTaskMatcher, waitMarkerLines } from "../cli-wait-done.mjs";
+import { runWaitLoop, hookTaskMatcher, waitBaseSend, waitMarkerLines } from "../cli-wait-done.mjs";
 import { CardStore } from "../card-store.mjs";
+import { taskSend } from "../ledger-domains.mjs";
 
 export function cmdWait(argv, flags) {
   const role = argv[0];
@@ -16,9 +17,8 @@ export function cmdWait(argv, flags) {
   const timeout = (Number(flags.timeout) || 600) * 1000;
   const quietMs = (Number(flags.quiet) || 120) * 1000;
 
-  const lastSend = readLedger()
-    .filter((entry) => entry.kind === "send" && entry.session === session)
-    .at(-1);
+  const cards = new CardStore(ledgerHome()).listSummaries();
+  const base = waitBaseSend({ entries: readLedger(), session, role, cards });
   let result;
   try {
     result = runWaitLoop({
@@ -28,12 +28,13 @@ export function cmdWait(argv, flags) {
       intervalMs: interval,
       timeoutMs: timeout,
       quietMs,
-      since: lastSend?.outputCursor,
-      baselineMarkers: lastSend?.baselineMarkers,
+      since: base?.outputCursor,
+      baselineMarkers: base?.baselineMarkers,
       snapshotHome: ledgerHome(),
-      hook: lastSend?.t && lastSend.taskId
-        ? { home: ledgerHome(), since: lastSend.t,
-            taskMatches: hookTaskMatcher({ cards: new CardStore(ledgerHome()).listSummaries(), dispatch: lastSend }) }
+      // 발령 때의 화면 기준선이 없으면 이미 있던 마커가 이번 일의 완료인지 가릴 수 없다. 기록하지 않고 있었다는 사실만 알린다.
+      noteExisting: !(base && taskSend(base) && base.baselineMarkers),
+      hook: base?.t && base.taskId
+        ? { home: ledgerHome(), since: base.t, taskMatches: hookTaskMatcher({ cards, dispatch: base }) }
         : null,
     });
   } catch (error) {
@@ -51,6 +52,9 @@ export function cmdWait(argv, flags) {
     );
   } else {
     console.log("제한 시간 도달: 아직 진행 중일 수 있음");
+  }
+  for (const { taskId, result: outcome } of result.existing ?? []) {
+    console.log(`시작 전부터 있던 마커: taskId=${taskId} 결과=${outcome} — 이번 대기에서 새로 나온 것이 아님, 완료로 기록하지 않음`);
   }
   process.exit(result.code);
 }

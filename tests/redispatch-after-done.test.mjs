@@ -1,0 +1,170 @@
+// Why: 완료 확정한 카드를 같은 역할에 다시 발령하면 두 번째 완료를 확정할 길이 없다(발견 목록 묶음 2의 2번).
+// 그래서 발령 검사가 완료 확정(confirmDone)과 같은 기준으로 미리 거절하고 새 실행 ID를 안내한다.
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {AutomaticReview} from '../src/automatic-review.mjs';
+import {WorkStore} from '../src/work-store.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendLedger, readLedger, saveMailBody} from '../src/ledger.mjs';
+import {guardedSend, confirmDone} from '../src/cli.mjs';
+import {inferDispatchTask} from '../src/work-mail.mjs';
+
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+const boss = 'test-super', worker = 'test-worker';
+function fixture() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-redispatch-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  const pids = {[worker]: '10001', 'test-reviewer': '10002', [boss]: '10003'}, sent = [];
+  const floor = {name: 'tmux', alive: n => Boolean(pids[n.slice(6)]), pid: n => pids[n.slice(6)], read: () => '',
+    send: (name, message) => { sent.push({name, message}); return {}; }};
+  for (const [role, pid] of Object.entries(pids)) {
+    appendLedger({kind: 'start', role, session: `kadan-${role}`, floor: 'tmux', panePid: pid, cmd: 'codex --model test-model'}, home);
+  }
+  const cards = new CardStore(home), works = new WorkStore(home);
+  const send = ({role = worker, taskId, message = '지시', mailContext = {}, transmit = fn => fn(), roleProfile = 'worker', raw = false}) =>
+    guardedSend({floor: {...floor, send: (n, m) => transmit(() => floor.send(n, m))}, role, session: `kadan-${role}`, message, taskId,
+      raw, roleProfile, recordedPid: pids[role], env: {KADAN_HOME: home, KADAN_ROLE: boss}, readEntries: () => readLedger(home),
+      record: e => appendLedger(e, home), saveBody: (d, b) => saveMailBody(d, b, home), mailContext});
+  const done = (taskId, result = 'ok', role = worker) => confirmDone({entries: readLedger(home), role, taskId, result,
+    env: {KADAN_HOME: home, KADAN_ROLE: boss}, record: e => appendLedger(e, home)});
+  const assign = (id, role = worker) => {
+    const card = cards.create({repo: 'test', id, repoPath: home, body: '# 지시'});
+    return cards.update(card.key, {status: 'assigned', role, board: 'test', scope: '시험', rallyId: 'w', rallyTitle: '시험',
+      rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, note: '배정'});
+  };
+  return {home, floor, sent, cards, works, send, done, assign};
+}
+
+const refused = /새 실행 ID로 발령하라/;
+
+test('완료 확정한 카드는 같은 역할에 다시 발령하지 못한다 — 등록 카드·미등록 짧은 ID·정식 주소·raw 모두', () => {
+  const f = fixture(); f.assign('c');
+  for (const [taskId, result] of [['c', 'ok'], ['legacy', 'failed']]) {
+    f.send({taskId}); f.done(taskId, result);
+    const before = [f.sent.length, readLedger(f.home).length];
+    assert.throws(() => f.send({taskId}), refused);
+    assert.deepEqual([f.sent.length, readLedger(f.home).length], before, '전송도 기록도 없다');
+    assert.throws(() => f.done(taskId), /이미 완료 확정됨/, '완료 확정과 같은 기준이다');
+  }
+  assert.throws(() => f.send({taskId: 'test/c'}), refused);
+  assert.throws(() => f.send({taskId: 'c', raw: true}), refused);
+});
+
+test('미완료 재발령·다른 역할 배정·새 실행 ID·일반 우편은 그대로 간다', () => {
+  const f = fixture(); f.assign('c');
+  f.send({taskId: 'c'}); f.send({taskId: 'c'});
+  assert.equal(f.done('c').result, 'ok');
+  f.send({mailContext: {executionKey: 'test/c'}});
+  assert.equal(readLedger(f.home).at(-1).taskId, undefined);
+  f.cards.update('test/c', {role: 'test-reviewer'}, {revision: f.cards.get('test/c').revision, note: '다른 담당'});
+  f.send({role: 'test-reviewer', taskId: 'c', roleProfile: 'reviewer'});
+  assert.equal(f.done('c', 'ok', 'test-reviewer').role, 'test-reviewer');
+  f.assign('c2'); f.send({taskId: 'c2'});
+  assert.equal(f.done('c2').result, 'ok');
+  // 다른 역할이 미등록 ID로 남긴 완료는 이 역할의 발령을 막지 않는다.
+  f.send({taskId: 'free'}); f.done('free');
+  f.send({role: 'test-reviewer', taskId: 'free', roleProfile: 'reviewer'});
+});
+
+test('인계로 넘겨받은 완료도 같은 기준이고, 연결이 깨진 완료는 막지 않는다', () => {
+  const f = fixture(); f.assign('c'); f.send({taskId: 'c'});
+  appendLedger({kind: 'done', role: worker, taskId: 'c', executionKey: 'none/c', result: 'ok'}, f.home);
+  f.send({taskId: 'c'});
+  f.done('c');
+  appendLedger({kind: 'handover', phase: 'transferred', handoverId: 'h', from: worker, to: 'test-reviewer', taskIds: ['c']}, f.home);
+  assert.throws(() => f.send({role: 'test-reviewer', taskId: 'c', roleProfile: 'reviewer'}), refused);
+});
+
+function automatic(observeDone) {
+  const f = fixture(), key = 'test/auto';
+  f.works.create({key, title: '자동', goal: '검수', scope: '시험', acceptance: '시험', owner: boss, board: 'test', repoPath: f.home});
+  for (const id of ['implementation', 'review']) {
+    const card = f.cards.create({repo: 'test', id, repoPath: f.home, body: `# ${id}`});
+    f.cards.update(card.key, {status: 'ready', scope: '시험'}, {revision: 1, note: '승인'});
+  }
+  const auto = new AutomaticReview({home: f.home, by: boss, floor: f.floor, observeDone,
+    send: ({role, message, taskId, workKey, executionKey, roleProfile, transmit}) =>
+      f.send({role, message, taskId, roleProfile, transmit, mailContext: {workKey, executionKey}})});
+  auto.configure(key, {revision: f.works.get(key).revision, implementation: 'test/implementation', review: 'test/review',
+    worker, reviewer: 'test-reviewer', notify: boss});
+  auto.step(key);
+  return {...f, key, auto, execution: auto.get(key).current.key};
+}
+
+test('자동 전달이 failed로 멈춘 실행은 재발령을 거절하고 새 실행으로 끝까지 간다', () => {
+  const f = automatic(() => 'failed'), {key, auto, execution} = f;
+  assert.equal(auto.step(key).status, 'exception');
+  assert.equal(f.cards.get(execution).status, 'assigned');
+  assert.equal(readLedger(f.home).filter(e => e.kind === 'done').length, 1);
+  // docs/automatic-review.md '예외 뒤 수동 재발령': 이미 완료가 적힌 실행은 새 실행으로 잇는다.
+  assert.throws(() => f.send({taskId: execution}), refused);
+  const next = f.works.change(key, 'execute', {title: '수동 재실행', body: '# 지시', phase: 'fix', round: 2},
+    {revision: f.works.get(key).revision, by: boss, note: '새 실행'}).executions.at(-1).key;
+  f.cards.update(next, {status: 'assigned', role: worker, board: 'test', scope: '시험', rallyId: 'auto', rallyTitle: '시험',
+    rallyRound: '2', rallyStep: 'fix'}, {revision: 1, note: '배정'});
+  f.send({taskId: next});
+  assert.equal(f.done(next).result, 'ok');
+});
+
+test('자동 전달의 다른 예외: 담당이 exception으로 보고하면 카드가 닫혀 있고, 완료 기록 없이 멈추면 같은 실행으로 끝까지 간다', () => {
+  const reported = automatic(() => 'ok');
+  const by = new AutomaticReview({home: reported.home, by: worker, floor: reported.floor, send: () => {}});
+  fs.writeFileSync(reported.cards.get(reported.execution).resultPath, '결과');
+  by.report(reported.key, {execution: reported.execution, outcome: 'exception'});
+  assert.equal(reported.auto.step(reported.key).status, 'exception');
+  assert.equal(reported.cards.get(reported.execution).status, 'done');
+  assert.throws(() => reported.send({taskId: reported.execution}), /중앙 카드 발령 불가/);
+  const silent = automatic(() => { throw new Error('화면 읽기 실패'); });
+  assert.equal(silent.auto.step(silent.key).status, 'exception');
+  assert.equal(readLedger(silent.home).filter(e => e.kind === 'done').length, 0);
+  silent.send({taskId: silent.execution});
+  assert.equal(silent.done(silent.execution).result, 'ok');
+});
+
+test('완료 확정 뒤 --execution만 붙인 우편은 발령으로 추론하지 않는다', () => {
+  const f = fixture(); f.assign('c');
+  f.send({taskId: 'c'});
+  assert.equal(inferDispatchTask(f.home, {executionKey: 'test/c', role: worker}), 'c', '완료 전에는 지금처럼 추론한다');
+  f.done('c');
+  assert.equal(f.cards.get('test/c').status, 'assigned', 'kadan done은 카드를 닫지 않는다');
+  assert.equal(inferDispatchTask(f.home, {executionKey: 'test/c', role: worker}), null);
+});
+
+test('CLI: 완료 확정 뒤 send·dispatch --task는 거절되고, send --execution은 연결 우편으로 전달된다', {skip: spawnSync('tmux', ['-V']).status !== 0}, () => {
+  const f = fixture(), role = 'cli-worker', socket = `redispatch-${process.pid}-${path.basename(f.home).slice(-6)}`;
+  const env = {...process.env, KADAN_HOME: f.home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_ROLE: ''};
+  delete env.TMUX; delete env.TMUX_PANE;
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], {env, cwd: os.tmpdir(), encoding: 'utf8', timeout: 20_000});
+  const harness = path.join(f.home, 'codex'), receiver = path.join(f.home, 'codex.mjs');
+  fs.writeFileSync(receiver, "const prompt = () => process.stdout.write('\\x1b[2J\\x1b[H› ');\nprompt();\nprocess.stdin.on('data', prompt);\n");
+  fs.writeFileSync(harness, `#!/bin/sh\nexec '${process.execPath}' '${receiver}' "$@"\n`, {mode: 0o755});
+  f.assign('c', role);
+  try {
+    const started = run('start', role, '--hidden', '--profile', 'worker', '--cmd', `'${harness}' --model test-model`);
+    assert.equal(started.status, 0, started.stderr);
+    spawnSync('sleep', ['1']);
+    const first = run('send', role, '--task', 'c', '지시');
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(run('done', role, 'c', 'ok').status, 0);
+    const sends = () => readLedger(f.home).filter(e => e.kind === 'send' && e.role === role && e.transport !== 'mailbox');
+    const count = sends().length;
+    for (const command of ['send', 'dispatch']) {
+      const again = run(command, role, '--task', 'c', '다시');
+      assert.equal(again.status, 1, again.stdout);
+      assert.match(again.stderr, refused);
+    }
+    assert.equal(sends().length, count);
+    const mail = run('send', role, '--execution', 'test/c', '수고했다');
+    assert.equal(mail.status, 0, mail.stderr);
+    assert.deepEqual([sends().at(-1).executionKey, sends().at(-1).taskId], ['test/c', undefined]);
+  } finally {
+    spawnSync('tmux', ['-L', socket, 'kill-server'], {env});
+  }
+});

@@ -1,9 +1,10 @@
 // plan 카드 입력·done 확정·wait 반복·대기 화면 저장 (HW-3-impl: cli.mjs에서 옮김)
 import { findDoneMarkers, diffDoneMarkers } from "./done-marker.mjs";
 import { hookDoneSince } from "./stop-hook-spool.mjs";
-import { taskIdentity, taskConnectionError } from "./task-identity.mjs";
+import { taskIdentity } from "./task-identity.mjs";
 import { CardStore } from "./card-store.mjs";
-import { workEntries } from "./handover-state.mjs";
+import { doneConfirmed, openTaskIds } from "./handover-state.mjs";
+import { taskSend } from "./ledger-domains.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { floor } from "./floor.mjs";
@@ -132,15 +133,7 @@ export function confirmDone({
   }
   const identity=taskIdentity(cards ?? new CardStore(env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome()).listSummaries());
   const address=identity.write(taskId);
-  entries=workEntries(entries,identity);
-  if (
-    entries.some(
-      (entry) =>
-        entry?.kind === "done" &&
-        entry.role === role &&
-        entry.taskId === address.taskId && !taskConnectionError(entry)
-    )
-  ) {
+  if (doneConfirmed(entries, role, address.taskId, identity)) {
     reject(`이미 완료 확정됨: 역할=${role} 카드=${taskId}`);
   }
   const session = sessionName(role);
@@ -213,6 +206,17 @@ export const waitMarkerLines = (final) => final.map(({ taskId, result, earlier }
   return `완료 마커: taskId=${taskId} 결과=${result}${changed.length ? ` (앞선 결과 ${changed.join("·")}는 나중 결과로 바뀜)` : ""}`;
 });
 
+// wait의 기준이 되는 send. 아직 완료 확정되지 않은 마지막 카드 발령이 먼저다: 그 뒤의 일반 우편·감시 알림을 기준으로 삼으면
+// 이미 나온 완료를 놓친다. 그런 발령이 없으면(카드 없이 쓰는 세션, 이미 확정된 발령 뒤의 새 일) 세션의 마지막 send다.
+export function waitBaseSend({ entries, session, role, cards = [] }) {
+  const sends = entries.filter((entry) => entry?.kind === "send" && entry.session === session);
+  const dispatch = sends.filter(taskSend).at(-1);
+  if (!dispatch) return sends.at(-1) ?? null;
+  const identity = taskIdentity(cards);
+  const { taskId } = identity.resolve(dispatch.taskId, dispatch.executionKey);
+  return openTaskIds(entries, dispatch.role ?? role, identity).includes(taskId) ? dispatch : sends.at(-1);
+}
+
 export function runWaitLoop({
   floor: selectedFloor,
   session,
@@ -228,8 +232,11 @@ export function runWaitLoop({
   cards = null,
   hook = null, // {home, since, taskMatches}: 이 시각 뒤 같은 역할·같은 카드의 Stop 훅 DONE 증거를 화면보다 먼저 본다
   snapshotAt = () => new Date(),
+  noteExisting = false, // 끝내 완료를 못 찾으면, 시작할 때 화면에 이미 있던 마커(카드별 마지막 하나)를 existing으로 함께 돌려준다
 }) {
-  const incomplete = (result) => {
+  let existing = [];
+  const incomplete = (outcome) => {
+    const result = existing.length ? { ...outcome, existing } : outcome;
     if (snapshotHome) {
       writeWaitSnapshot({
         floor: selectedFloor,
@@ -249,9 +256,9 @@ export function runWaitLoop({
     return incomplete({ code: 2, reason: "gap", gap: observation.gap });
   }
 
-  const baseline =
-    baselineMarkers ??
-    findDoneMarkers(stripAnsi(observation.text));
+  const onScreen = findDoneMarkers(stripAnsi(observation.text));
+  if (noteExisting) existing = lastPerTask(onScreen, (marker) => marker.taskId);
+  const baseline = baselineMarkers ?? onScreen;
   let accumulated = baselineMarkers ? observation.text : "";
   let lastHash = digest(observation.text);
   let lastChange = now();

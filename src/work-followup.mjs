@@ -52,6 +52,9 @@ export function workFollowup(work,executions,{automatic=null,decisions=[],error=
   const [state,label,action]=reasons[autoState];
   next=item(state,label,work.owner,action+(automatic.notification?.status==='unknown'?' · 최종 통지 전달 미확인':''),automatic.at);
  }
+ // 끝난 실행에 열린 결정은 진행 중 실행이나 더 높은 라운드에 가려지지 않는다. 진행 중 실행의 결정은 위 병렬 표시를 따른다.
+ const settled=steps.find(s=>s.state==='decision'&&!pending.includes(s));
+ if(settled&&next?.state!=='decision')next=settled;
  // 업무에 직접 연결된 결정(카드가 이 업무의 실행이 아닌 것)도 사용자 결정 대기다.
  const linked=decisions.find(d=>d.work===work.key&&d.status==='open'&&!executions.some(c=>c.key===d.card));
  if(linked&&next?.state!=='decision')next=item('decision','사용자 결정 대기','@user',linked.question,linked.at);
