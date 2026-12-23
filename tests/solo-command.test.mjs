@@ -346,7 +346,8 @@ test('실행기 지름길: 그 실행기의 직전 모델로 열고, 없거나 �
   assert.doesNotMatch(none.error.message, /model-x/, '막은 모델은 안내하지 않는다');
   const blocked = await run(['claude'], {}, {last: {runner: 'claude', model: 'model-x', effort: 'low'}});
   refused(blocked, /지금 쓸 수 없다\(정책으로 막은 모델/);
-  for (const name of ['ghost', 'constructor', 'mail']) refused(await run([name]), /등록되지 않은 실행기/);
+  // `mail`은 실행기 이름이 아니라 일괄 우편 하위 명령이다(tests/solo-mail.test.mjs).
+  for (const name of ['ghost', 'constructor']) refused(await run([name]), /등록되지 않은 실행기/);
 });
 
 test('실행기 지름길: 기억 파일에 다른 실행기 이름이 섞여도 요청한 실행기가 바뀌지 않는다', async () => {

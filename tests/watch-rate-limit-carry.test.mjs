@@ -1,6 +1,6 @@
 // 429 자동 재개가 예약된 동안 이미 알린 '한도' 경보는 통지 없이 이월한다.
 // 숨기면 dedup이 해소로 보고 감독에게 '한도 → 해소됨'이 깜빡였다(2026-10-05 점검 보고서 2-M2, 독립 검수 재현:
-// 예약 중 새 터미널 입력으로 예약이 취소·재설정되는 조건).
+// 예약 중 새 터미널 입력으로 예약이 취소된 뒤 새 429로 다시 예약되는 조건).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runWatch} from '../src/watch-runner.mjs';
@@ -18,13 +18,17 @@ async function run({clearAt=Infinity,stopAt=12}={}){
  const entries=[...starts,{kind:'send',role:'p-작업자',taskId:'t1',t:stamp(0)}];
  await runWatch({signal:controller.signal,intervalMs:60_000,stallN:2,stallAfterMs:300_000,parents,routes:new Map(),superRole:'p-감독',
   now:()=>epoch+minute*60_000,
-  floor:{list:()=>starts.map(s=>({session:s.session,pid:s.panePid})),read:s=>s==='kadan-p-작업자'?(minute>=1&&minute<clearAt?screen429:'Working... 출력 '+minute):'감독 화면',alive:()=>true},
+  floor:{list:()=>starts.map(s=>({session:s.session,pid:s.panePid})),alive:()=>true,read:s=>{
+   if(s!=='kadan-p-작업자')return '감독 화면';
+   if(minute<1||minute>=clearAt)return 'Working... 출력 '+minute;
+   // 3분부터는 새 429 줄이 하나 더 보인다: 새 입력으로 취소한 같은 오류는 다시 예약하지 않으므로 새 오류라야 재예약된다.
+   return minute>=3?`${failure}\n${screen429}`:screen429;}},
   readEntries:()=>entries,readCards:()=>[card],readWorks:()=>[],
   resume429:()=>{},
   sendAlert:(role,msg)=>sent.push([minute,role,msg]),record:e=>{records.push(e);entries.push({...e,t:stamp(minute)});},
   print:()=>{},spawn:()=>({status:0,stdout:''}),
   sleep:async()=>{++minute;
-   // 1분에 예약(dueAt=2분). 2분 주기 직전에 watch 미확인 우편 알림이 터미널에 붙어 예약이 취소·재설정된다.
+   // 1분에 예약(dueAt=2분). 2분 주기 직전에 watch 미확인 우편 알림이 터미널에 붙어 예약이 취소되고, 3분의 새 429로 다시 예약된다.
    if(minute===2)entries.push({kind:'send',role:'p-작업자',by:'watch',source:'watch',notificationOnly:true,mailId:'m1',t:stamp(1.5)});
    if(minute>=stopAt)controller.abort();}});
  return {records,sent};

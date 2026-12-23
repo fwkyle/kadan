@@ -180,6 +180,7 @@ Three core roles (`supervisor`, `worker`, `reviewer`) sit under each repo's `kad
 |---|---|
 | `kadan super` | Start or reconnect to this repo's persistent tech lead |
 | `kadan solo` | Open a free session outside the supervisor/worker hierarchy: pick a CLI and model, the name is automatic |
+| `kadan solo mail <text>` | Send the same message to every live free session in this repo (`--all`: on this machine) |
 | `kadan take [name]` | Hand off your live CLI chat (`claude`, `codex`, `agy`, `omo`) into Kadan |
 | `kadan refresh` | Replace the tech lead session (or CLI/model with `--as`) while keeping the ledger |
 | `kadan status` / `kadan doctor` | Inspect live roles / run read-only health check |
@@ -219,7 +220,7 @@ kadan stop 비서      # stop the secretary (`kadan stop 대시보드` stops the
 
 ### Architecture (Korean labels)
 
-![Kadan architecture: user talks directly to per-repo tech leads; dashboard, secretary, and Discord are side doors. Roles run in tmux, watcher alerts superiors, and every event appends to SQLite.](docs/architecture.svg)
+![Kadan architecture: user talks directly to per-repo tech leads; dashboard, secretary, and Discord are side doors. Roles run in tmux, watcher alerts superiors, and every event appends to SQLite. Free sessions (solo) sit outside the hierarchy: one command mails all of them, and a free session can be promoted into a tech lead.](docs/architecture.svg)
 
 ### Environment variables
 
