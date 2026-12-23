@@ -49,6 +49,9 @@ function stopForPlan(plan, extra = '') {
     throw usageError(`이 레포(${plan.root})의 슈퍼감독이 ${plan.matches.length}개 살아 있어 어디에 붙일지 모른다: ${list}${extra}`);
   }
   const detail = plan.reason === 'other-root' && plan.otherCwd ? ` (시작 폴더 ${plan.otherCwd})` : '';
+  if (plan.ended)
+    throw usageError(`이 레포(${plan.root})에서 쓸 이름이 꺼져 있는 ${plan.session}과 겹친다 — ${REASON_TEXT[plan.reason] ?? plan.reason}${detail}. `
+      + '옮기면 그 대화를 깨울 수 없게 되어 멈춘다 — kadan take <다른 이름>으로 이름을 직접 적어라');
   throw usageError(`같은 이름 ${plan.session}이 살아 있지만 이 레포(${plan.root})의 슈퍼감독으로 확인되지 않는다 — `
     + `${REASON_TEXT[plan.reason] ?? plan.reason}${detail}${extra}`);
 }
@@ -90,6 +93,11 @@ export function planTake({ argv = [], flags = {}, plan, entries = [], alive = ()
 function chooseTakeTarget({ named, flags, plan, entries, alive, sessionName }) {
   const conductorName = () => named ?? nextUnusedConductorRole({ repo: repoOf(plan), entries, alive, sessionName });
   const superStart = () => ({ role: named ?? plan.role, profile: 'super', parent: flags.parent ?? '@user' });
+  // 폴더 이름을 정규화한 이름이 꺼진 남의 역할과 겹친 경우(planSuper): 살아 있는 슈퍼감독은 없으므로, 그 이름을 쓸 때만 멈추고 나머지는 start와 같다.
+  if (plan.action === 'conflict' && plan.ended) {
+    if (named === undefined ? flags.profile !== 'conductor' : sessionName(named) === plan.session) stopForPlan(plan);
+    plan = { ...plan, action: 'start' };
+  }
 
   if (flags.profile === 'super') {
     if (plan.action === 'attach') throw usageError(SUPER_EXISTS_REFRESH_HINT(roleOfStart(plan.target)));
