@@ -33,7 +33,7 @@ function withGap(t, gap, fn) {
   let pending = gap, locked = false, fullReads = 0, gaps = 0;
   const count = (statement, args) => {
     const sql = sqlOf.get(statement) ?? '';
-    if (locked && (/FROM events WHERE stream=\?/.test(sql) && args.some(arg => FULL.includes(arg))
+    if (locked && (/FROM events WHERE (stream IN \([^)]*\) AND )?stream=\?/.test(sql) && args.some(arg => FULL.includes(arg))
       || /GLOB 'cards\/\*\/\*\/events\.jsonl'|SELECT stream FROM heads ORDER BY stream/.test(sql))) fullReads++;
   };
   t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
@@ -494,7 +494,7 @@ test('결정 취소: 잠금 안 프로필 읽기는 많아야 한 번이고, 잠
       const out = exec.call(this, sql); locked = true; return out;
     });
     t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
-      if (/^SELECT payload FROM events WHERE stream=\? AND .*kind/s.test(sql)) {
+      if (/^SELECT seq,payload FROM events WHERE stream IN \([^)]*\) AND stream=\? AND .*kind/s.test(sql)) {
         reads[locked ? 'inside' : 'outside']++;
         if (fails(locked)) throw new Error('프로필 읽기 실패');
       }

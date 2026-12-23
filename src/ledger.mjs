@@ -1,4 +1,4 @@
-import {storageMode,storagePath,storageSnapshot,readStream} from './storage.mjs';
+import {storageMode,storagePath,storageSnapshot,readStream,SYSTEM_ROWS} from './storage.mjs';
 import {appendDomainLedger,readLedgerState,projectLedger,domainProjector,ledgerStreams,validateDomainEvent,uniqueDone,legacyCorrupt,
   markLegacy,hasLegacyCorrupt,
   taskSend,dispatchFor,createCompletionIndex,completionRequest,SLIM_DROPPABLE} from './ledger-domains.mjs';
@@ -117,7 +117,8 @@ export function readSystemLedger(home = ledgerHome()) {
 // 복원 조회(recovery inspect)용 좁은 읽기: 시스템 영역 조회 가운데 start·stop·window만 같은 순서·같은 모양으로 낸다.
 // Rottie가 15초마다 탭 수만큼 부르므로 원장 네 영역을 다 읽고 검증하지 않는다(2026-11-10 실측: 전체 약 1초).
 // 그래서 전체 읽기가 잡던 원장 손상(순번·연결)은 여기서 보고하지 않는다. 복원 실행(restore)은 전체 읽기 그대로다.
-// 원장이 10배면: 종류는 SQL에서 거르지만 색인이 없어 시스템 영역의 모든 행을 한 번씩 본다(걸리는 시간이 행 수에 비례).
+// 원장이 10배면: 종류 색인(storage.mjs idx_events_system_kind)으로 고른 종류의 행만 읽으므로 그 행 수에 비례한다.
+// 아래 앞머리 읽기(RECOVERY_KIND)는 모든 행을 훑는 좁은 읽기(readNarrow)만 쓴다.
 // 사건 종류를 앞머리에서 읽는다: 저장되는 사건은 {"t":"<24자 시각>","kind":"<종류>" 로 시작한다(appendDomainLedger).
 // 앞머리가 정확히 그 모양이고 그 구간에 따옴표·역슬래시가 없을 때만 앞머리를 믿고, 아니면 JSON을 해석한다(결과는 같다).
 // 이유: 감시AI 호출 기록 약 4천 건이 건당 2만 자라, 종류 하나 보려고 모두 해석하면 조회의 절반 이상이 거기서 든다.
@@ -131,14 +132,19 @@ const RECOVERY_KIND = (() => {
   const kindEnd = `instr(substr(payload,41,64),'"')`;
   return `CASE WHEN ${RECOVERY_HEAD} THEN substr(payload,41,${kindEnd}-1) ELSE json_extract(payload,'$.kind') END`;
 })();
+// 종류마다 색인을 한 번씩 찾아 순번으로 합친다. 한 문장의 IN (…)은 종류가 셋이면 SQLite가 색인 대신 영역 전체를
+// 훑는다(2026-12-23 실측). 색인이 없는 홈에서도 결과는 같다. 인자는 갈래마다 (영역, 종류, …more의 인자)다.
+const kindRows = (count, more = '') => Array.from({length: count}, () => `SELECT seq,payload FROM events`
+  + ` WHERE ${SYSTEM_ROWS} AND stream=? AND json_extract(payload,'$.kind')=?${more}`).join(' UNION ALL ');
 // kinds: 읽을 사건 종류. 기본은 복원 조회의 start·stop·window다. 다시 띄울 세션 미리 보기는 start·stop·handover를 읽는다.
 const RECOVERY_KINDS = Object.freeze(['start','stop','window']);
 export function readRecoveryLedger(home = ledgerHome(), kinds = RECOVERY_KINDS) {
   if (storageMode(home) === 'none') return [];
   return storageSnapshot(home,db => {
-    const read = db.prepare(`SELECT payload FROM events WHERE stream=?`
-      + ` AND ${RECOVERY_KIND} IN (${kinds.map(() => '?').join(',')}) ORDER BY seq`);
-    const rows = stream => read.all(stream, ...kinds).map(row => JSON.parse(row.payload));
+    const wanted = [...new Set(kinds)]; // 같은 종류를 두 번 적어도 한 번만 읽는다
+    if (!wanted.length) return [];
+    const read = db.prepare(`${kindRows(wanted.length)} ORDER BY seq`);
+    const rows = stream => read.all(...wanted.flatMap(kind => [stream, kind])).map(row => JSON.parse(row.payload));
     const project = domainProjector('system');
     return [...project.legacy(rows('ledger.jsonl')),...project.rows(rows(ledgerStreams.system))];
   });
@@ -363,18 +369,20 @@ const LIFECYCLE_KINDS = new Set(['start', 'stop', 'window']);
 // 로티 탭 판정(currentRottieWindow·inheritsOnlyOldTab)은 그 세션의 마지막 start 이후 사건에만 달려 있어 결과가 전체 읽기와 같다.
 // 이 읽기는 원장 전체를 검증하지 않는다. 판단할 수 없으면(저장소 없음·start 없음·해석 실패·broken) null을 돌려
 // 호출한 쪽이 readSystemLedger 전체 검증으로 넘어가게 한다. 탭을 열거나 기록하기 전에는 반드시 그 전체 검증을 거친다.
-// 원장이 10배면: SQL 스캔은 마지막 start 이후 구간의 행 수에 비례하고,
+// 마지막 start를 먼저 찾고 그 순번부터의 수명 사건만 읽는다(둘 다 종류 색인).
+// 원장이 10배면: SQL은 마지막 start 이후 구간의 start·stop·window 행 수에 비례하고,
 // JS 파싱·힙은 그 구간의 이 세션 수명 사건 수에만 비례한다.
 export function readSessionLatestLifecycle(home = ledgerHome(), session) {
   if (storageMode(home) === 'none' || typeof session !== 'string') return null;
   try {
     return storageSnapshot(home, db => {
-      const read = db.prepare(`SELECT payload FROM events WHERE stream=?`
-        + ` AND ${RECOVERY_KIND} IN ('start','stop','window')`
-        + ` AND json_extract(payload,'$.session')=? ORDER BY seq DESC`);
+      const ofSession = " AND json_extract(payload,'$.session')=?", kinds = [...LIFECYCLE_KINDS];
+      const last = db.prepare(`${kindRows(1, ofSession)} ORDER BY seq DESC LIMIT 1`);
+      const read = db.prepare(`${kindRows(kinds.length, `${ofSession} AND seq>=?`)} ORDER BY seq DESC`);
       const found = {system: [], legacy: []};
       for (const [name, stream] of [['system', ledgerStreams.system], ['legacy', 'ledger.jsonl']]) {
-        for (const row of read.iterate(stream, session)) {
+        const from = last.get(stream, 'start', session)?.seq ?? 0;
+        for (const row of read.iterate(...kinds.flatMap(kind => [stream, kind, session, from]))) {
           const value = JSON.parse(row.payload);
           if (!value || typeof value !== 'object' || value.broken || value.session !== session
             || !LIFECYCLE_KINDS.has(value.kind)) return null;
