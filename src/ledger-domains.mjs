@@ -337,6 +337,15 @@ export function domainProjector(domain) {
 }
 
 export const legacyCorrupt = legacy => legacy.some(row=>!row || typeof row.kind!=='string' || row.broken);
+// 과거 원문을 거르거나 중복 완료를 접은 조회 결과에서는 손상 줄이 사라져 legacyCorrupt로 알 수 없다.
+// 읽을 때 원본에서 한 번 판정해 결과 배열에 붙여 두고, 우편함과 같은 거절이 필요한 곳이 배열을 훑지 않고 묻는다.
+const legacyFlags = new WeakMap();
+export const markLegacy = (entries,corrupt) => { legacyFlags.set(entries,corrupt); return entries; };
+export function hasLegacyCorrupt(entries) {
+  // 표지가 없는 배열(부르는 쪽이 직접 준 원장)은 배열 자체를 본다.
+  if (!legacyFlags.has(entries)) legacyFlags.set(entries,legacyCorrupt(entries));
+  return legacyFlags.get(entries);
+}
 
 export function projectLedger(state,domain) {
   if (domain && legacyCorrupt(state.legacy)) throw new Error('과거 원장 손상: 도메인 조회 불가');

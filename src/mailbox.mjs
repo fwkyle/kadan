@@ -5,6 +5,7 @@ import {isUserActor} from './actors.mjs';
 import * as ledger from './ledger.mjs';
 import {assertWritable,preparedTransaction,storageTransaction} from './storage.mjs';
 import {rowsAffect} from './ledger-delta.mjs';
+import {hasLegacyCorrupt} from './ledger-domains.mjs';
 import {resolveWorkMail} from './work-mail.mjs';
 import {composeRoleInstructions,readRoleInstructionsConfig} from './role-instructions.mjs';
 import {composeMailInstructions} from './mail-instructions.mjs';
@@ -57,7 +58,8 @@ export class Mailbox {
   if(typeof role!=='string'||!role.trim()||/\s/.test(role))throw new Error('올바른 수신 역할 필요');
   this.home=home;this.role=role;
  }
- send(options){
+ // snapshot: 전송 길이 이미 읽은 값(send-snapshot.mjs). 있으면 그 뒤에 붙은 줄만 확인하고 이어 쓴다.
+ send(options,{snapshot=null}={}){
   const {by,message,category='report',replyTo,workKey,executionKey,expectReply=false,replyFinal=false,sourceKey,
    sessionState}=options;
   assertWritable(this.home);
@@ -76,11 +78,14 @@ export class Mailbox {
   if(typeof message!=='string'||!message.trim())throw new Error('우편 내용 필요');
   if(Buffer.byteLength(message)>64*1024)throw new Error('우편은 64KiB 이내로 작성하세요');
   // 원장 읽기·연결 확인은 잠금 밖에서 먼저 하고, 잠금 안에서는 기록만 한다.
-  const prepare=()=>{
+  const prepare=(source=null)=>{
    // 연결 확인은 방금 읽은 우편함 조회를 그대로 쓴다(같은 조회를 한 번 더 읽지 않는다).
    // 그 사이 관련된 줄이 붙으면 잠금 안에서 다시 계산한다.
-   const entries=readMailboxEntries(this.home);mailboxLetters(entries,this.role);
-   const context=resolveWorkMail(this.home,{workKey,executionKey,replyTo,by,role:this.role,expectReply,replyFinal},{entries});
+   // 전송 길 읽기는 과거 원문이 손상돼도 결과를 준다. 우편함 조회처럼 거절하도록 넘겨받은 값을 버리고 스스로 읽는다.
+   if(source&&hasLegacyCorrupt(source.entries))throw new Error('과거 원장 손상');
+   const entries=source?source.entries:readMailboxEntries(this.home);mailboxLetters(entries,this.role);
+   const context=resolveWorkMail(this.home,{workKey,executionKey,replyTo,by,role:this.role,expectReply,replyFinal},
+    source??{entries});
    readRoleInstructionsConfig(this.home);
    // 답장이면 원본 우편을 가리키는 두 주소(우편 ID·본문 지문)를 함께 넘긴다. 그 뒤 읽음·취소·닫힘·최종 답장이 붙었는지 본다.
    const parents=replyTo?entries.filter(e=>e?.kind==='send'&&(e.mailId===replyTo||e.digest===replyTo)):[];
@@ -90,7 +95,9 @@ export class Mailbox {
   const affects=(rows,{value,...at})=>rowsAffect(rows,at,{mails:value.mails,
    works:[workKey,value.context.workKey],executions:[executionKey,value.context.executionKey],
    cards:[executionKey,value.context.executionKey]});
-  return preparedTransaction(this.home,prepare,({context})=>this.#store(options,context),{affects});
+  // 바로 넣기가 막히면 전송 길이 send-failed(와 계열 충돌 경보)를 먼저 남긴다. 우편함 조회는 이 두 종류를 싣지 않는다.
+  const initial=snapshot?.initial(()=>prepare(snapshot),{ignore:['send-failed','alert']})??null;
+  return preparedTransaction(this.home,()=>prepare(),({context})=>this.#store(options,context),{affects,initial});
  }
  // 업무·답장 연결이 없는 단순 우편(감시 경보 사본)의 좁은 저장: 우편함·원장 전건 읽기와 연결 계산 없이 한 건만 붙인다.
  // send와 같은 우편 모양(원장 send·transport mailbox·표지)이고 본문 검사도 같다. appendLedger는 끝 줄(heads)만 읽는다.

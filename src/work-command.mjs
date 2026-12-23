@@ -183,7 +183,9 @@ const UNFINISHED=new Set(['open','hold']);
 function listWorks(store,flags){
  if(flags.open!==undefined&&flags.open!==true)throw Object.assign(new Error('--open은 값 없이 씁니다(끝나지 않은 업무 = open·hold)'),{exitCode:2});
  if(flags.open&&flags.status!==undefined)throw Object.assign(new Error('--open과 --status는 함께 쓸 수 없습니다(--open = open·hold, 한 상태만 보려면 --status)'),{exitCode:2});
- return store.list().filter(w=>(!flags.repo||w.repo===flags.repo)&&(!flags.status||w.status===flags.status)&&(!flags.open||UNFINISHED.has(w.status)));
+ // 거르는 칸(repo·status)은 현재값에 있으므로 고른 업무만 이력을 읽는다. 조건이 없으면 모든 업무를 읽는다.
+ return store.listMatching(w=>(!flags.repo||w.repo===flags.repo)&&(!flags.status||w.status===flags.status)&&
+  (!flags.open||UNFINISHED.has(w.status)));
 }
 
 // 되돌릴 수 없는 줄을 한꺼번에 쓰는 명령이라 인자를 엄격히 받는다. --apply는 값 없는 옵션이라 `--apply false`는
@@ -201,13 +203,21 @@ function workCommandInner(args,flags,context){
  if(flags.help&&action.startsWith('auto-'))return 'kadan work auto-configure <업무키> --revision N --implementation 원본카드키 --review 검수원본키 --worker 작업자 --reviewer 검수자 [--notify 감독 --deadline 기존시한 --next-block] | auto-show <업무키> | auto-report <업무키> --execution 현재실행키 --outcome implemented|pass|changes|exception [--result-file 기존절대경로] | auto-step <업무키> | auto-run <업무키> [--interval 초]. 상세: docs/automatic-review.md';
  if(action.startsWith('auto-'))return automaticReviewCommand(args,flags,context);
  if(flags.help)return 'kadan work create <저장소/업무ID> --title 제목 --goal 결과 --scope 전체범위 --acceptance 완료조건 --owner 책임감독 --repo-path 절대경로 [--board 판] [--preset 프리셋] | list [--repo 저장소] [--status open|hold|done|cancelled | --open (끝나지 않은 업무 = open·hold, --status와 함께 쓰지 않음)] | show <키> | update <키> --revision N --note 이유 [--preset 프리셋|""] [--progress 처리수·남은항목·재개위치] [--next-action 다음행동] [--turn-owner 현재차례] [--wait-until 24시간 안의 ISO 시각|none (그 시각까지 이 업무를 감독의 할 일로 세지 않음)] [--waiting merge|deploy|verify|external:한 줄 120자까지|none (오늘 패널에 보이는 기다리는 것 한 칸)] | execute <키> --revision N --phase implementation|review|fix|release|research|other --round N --title 실행제목 --body-file 지시문 --note 이유 [--difficulty hard (작업자 단계 실행만)] [--assign <역할> [--dispatch "<지시>" [--allow-old-runner "<이유>"]]] | link/unlink <키> --execution 저장소/실행ID --revision N --note 이유 [--phase 단계 --round N] | mail <키> --mail 우편ID --revision N --note 이유 | complete <키> --revision N --result 결과와근거 --note 이유 [--keep-roles] | cancel <키> --revision N --result 결과와근거 --note 이유 | reopen <키> --revision N --note 이유 | backfill-close [--apply] (끝난 업무에 남은 실행 카드 소급 닫기. 업무 키를 받지 않고, --apply가 없으면 미리보기만). 실행은 별도 ID로 발령하며 업무 완료로 세지 않습니다.';
- if(action==='list'){const works=listWorks(store,flags),summaries=operationsFlowSummaries(home,works);return works.map(({key,title,owner,status,revision,executions,preset,presetAuto})=>({key,title,owner,status,revision,...(preset?{preset,...(presetAuto?{presetAuto:true}:{})}:{}),executions:executions.length,followup:(({executions,...summary})=>summary)(summaries.get(key).followup),timing:summaries.get(key).timing}));}
- if(action==='show'){const work=store.get(key);return {...work,...operationsFlowSummaries(home,[work]).get(key),latestPassReviewSha:latestPassReview(home,work)};}
+ if(action==='list'){
+  const works=listWorks(store,flags),summaries=operationsFlowSummaries(home,works,{narrowLedger:true});
+  return works.map(({key,title,owner,status,revision,executions,preset,presetAuto})=>({key,title,owner,status,revision,
+   ...(preset?{preset,...(presetAuto?{presetAuto:true}:{})}:{}),executions:executions.length,
+   followup:(({executions,...summary})=>summary)(summaries.get(key).followup),timing:summaries.get(key).timing}));
+ }
+ if(action==='show'){
+  const work=store.get(key),summary=operationsFlowSummaries(home,[work],{narrowLedger:true}).get(key);
+  return {...work,...summary,latestPassReviewSha:latestPassReview(home,work)};
+ }
  if(action==='backfill-close')return backfillClose(args,flags,context);
  if(action==='create'){
   const work=store.create({key,title:flags.title,goal:flags.goal,scope:flags.scope,acceptance:flags.acceptance,owner:flags.owner,repoPath:flags['repo-path'],board:flags.board,preset:flags.preset,by});
   // 책임 감독에게 쌓인 열린 업무 수(방금 만든 업무 포함). 새 업무를 이 감독에게 줄지 고를 때 본다. JSON은 필드만 더한다.
-  return {...work,ownerOpenWorks:store.list().filter(w=>w.status==='open'&&w.owner===work.owner).length};
+  return {...work,ownerOpenWorks:store.listMatching(w=>w.status==='open'&&w.owner===work.owner).length};
  }
  const fields={};
  for(const [flag,field] of [['title','title'],['goal','goal'],['scope','scope'],['acceptance','acceptance'],['owner','owner'],['board','board'],['preset','preset'],['progress','progress'],['next-action','nextAction'],['turn-owner','turnOwner'],['status','status'],['wait-until','waitUntil'],['waiting','waiting'],['execution','execution'],['phase','phase'],['round','round'],['mail','mail'],['result','result'],['difficulty','difficulty']])if(flags[flag]!==undefined)fields[field]=flags[flag];

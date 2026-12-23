@@ -1,5 +1,6 @@
 import {storageMode,storagePath,storageSnapshot,readStream} from './storage.mjs';
 import {appendDomainLedger,readLedgerState,projectLedger,domainProjector,ledgerStreams,validateDomainEvent,uniqueDone,legacyCorrupt,
+  markLegacy,hasLegacyCorrupt,
   taskSend,dispatchFor,createCompletionIndex,completionRequest,SLIM_DROPPABLE} from './ledger-domains.mjs';
 import {assertTestHome} from './test-home-guard.mjs';
 import {hydrateWatchRequest} from './watch-request-context.mjs';
@@ -171,9 +172,10 @@ const NARROW_KINDS = list => list.map(kind => `'${kind}'`).join(',');
 // 본문을 받지 않는 줄에서 꺼내는 것: [저장 순번, broken, 종류, 우편 ID, 작업 ID, 실행 주소, 자동 생성 표지].
 // 전체 읽기 검사가 "어느 종류의 줄에서든" 읽는 칸 전부다. 종류에 따라서만 읽는 칸(send·dispatch·done·handover의 칸)은
 // 그 종류의 줄을 본문째 풀어서 본다. 칸 목록과 근거는 tests/ledger-narrow-integrity.test.mjs의 칸 변형 시험이 지킨다.
-const NARROW_META = `json_extract(payload,'$._ledgerOrder','$.broken','$.kind','$.mailId','$.taskId','$.executionKey','$.systemGenerated')`;
+const NARROW_META = ['_ledgerOrder', 'broken', 'kind', 'mailId', 'taskId', 'executionKey', 'systemGenerated'];
+const metaOf = keys => `json_extract(payload,${keys.map(key => `'$.${key}'`).join(',')})`;
 const narrowScan = (wanted, payload = 'payload') => `SELECT CASE WHEN ${wanted} THEN ${payload} END AS payload,`
-  + ` CASE WHEN ${wanted} THEN NULL ELSE ${NARROW_META} END AS meta FROM events WHERE stream=? ORDER BY seq`;
+  + ` CASE WHEN ${wanted} THEN NULL ELSE ${metaOf(NARROW_META)} END AS meta FROM events WHERE stream=? ORDER BY seq`;
 const NARROW_ALL = narrowScan('1');
 // links: 완료 우편과 done의 연결까지 확인한다(우편 영역의 send와 done을 모두 푸는 읽기만 할 수 있다).
 const MAILBOX_NARROW = {links: true, scans: [
@@ -196,12 +198,31 @@ const HANDOVER_NARROW = {links: false, scans: [
   [ledgerStreams.mail, narrowScan(`instr(payload,'"taskId"')>0`)],
   [ledgerStreams.system, narrowScan(`${RECOVERY_KIND}='handover'`)],
 ]};
+// 업무 후속 상태용(readLinkedLedger): 검사는 전체 읽기와 같고, 본문은 부르는 쪽이 고른 줄(pick)만 받는다.
+// 줄마다 검사가 보는 칸만 SQL이 꺼내고, 고른 줄의 본문은 기본키로 따로 읽는다.
+// 고르는 조건을 SQL에 넣으면 JSON을 여러 번 풀어 오히려 느렸다(2026-12-22 실측).
+// 작업·우편 영역은 발령 짝과 완료 우편 연결이 보는 칸까지 꺼낸다.
+// 작업·실행 주소도 완료 표지도 없는 줄은 모양 검사용 앞 칸(short개)만 꺼낸다.
+// 앞에 빈칸이 붙은 결과는 값이 null인 칸이 있을 수 있는 줄이다. 칸이 없는 것과 가려야 해서 발령 짝은 본문으로 대조한다.
+const LINK_META = [...NARROW_META, 't', 'role', 'rawTaskId', 'workKey', 'board', 'by', 'dispatchId', 'transport',
+  'completion', 'replyFinal', 'completionMailId', 'result'];
+const UNLINKED = `${metaOf(['taskId', 'executionKey', 'systemGenerated'])}='[null,null,null]'`;
+const metaScan = (meta, short) => `SELECT seq, NULL AS payload,`
+  + ` CASE WHEN ${UNLINKED} THEN ${metaOf(meta.slice(0, short))}`
+  + ` ELSE iif(instr(payload,'null')>0,' ','')||${metaOf(meta)} END AS meta FROM events WHERE stream=? ORDER BY seq`;
+const LINKED_NARROW = {links: true, scans: [
+  [ledgerStreams.tasks, metaScan(LINK_META, LINK_META.length), LINK_META],
+  [ledgerStreams.mail, metaScan(LINK_META, 4), LINK_META],
+  [ledgerStreams.system, metaScan(NARROW_META, 3)],
+]};
 const SHAPE_OTHER = 0, SHAPE_MAIL = 1, SHAPE_TASK_SEND = 2, SHAPE_DISPATCH = 3;
 function readNarrow(home, domain, plan) {
   if (storageMode(home) === 'none') return [];
   return storageSnapshot(home, db => {
     const legacy = readStream(home, 'ledger.jsonl', {optional: true});
     const project = domainProjector(domain), kept = [];
+    const body = plan.pick && db.prepare('SELECT payload FROM events WHERE stream=? AND seq=?');
+    const bodyOf = (stream, seq) => JSON.parse(body.get(stream, seq).payload);
     // 검사는 모두 투영 전의 원본 줄로 한다(본문을 푼 줄은 풀어 낸 객체, 풀지 않은 줄은 SQL로 꺼낸 원본 칸).
     // 투영(domainProjector)은 출력용 줄을 다듬으면서 칸을 뺄 수 있다(예: 넣은 알림의 작업 주소). 투영 결과는 kept(출력)에만 쓴다.
     // mails: 우편 ID → {order, entry}. 완료 우편 연결 확인용(과거 원문의 우편은 순번이 없다).
@@ -214,18 +235,18 @@ function readNarrow(home, domain, plan) {
     // 줄마다 순번과 꼴만 납작한 배열에 남긴다(줄 수만큼의 숫자). pairs는 발령 짝 대조용 지문이다.
     // taskRows: 작업 주소가 적힌 줄과 인계 줄(완료 우편의 원발령을 다시 계산하는 데 쓰는 줄만).
     const orders = [], shapes = [], pairs = new Map(), dones = [], completions = [], taskRows = [];
-    for (const [stream, sql] of plan.scans) {
+    for (const [stream, sql, meta = NARROW_META] of plan.scans) {
       let previous = 0;
       for (const row of db.prepare(sql).iterate(stream)) {
-        const read = row.payload !== null;
+        let read = row.payload !== null;
         let value;
         if (read) value = JSON.parse(row.payload);
         else {
           // 본문을 받지 않은 줄: 검증이 보는 칸만으로 같은 모양 검사를 받는다.
-          const [order, broken, kind, mailId, taskId, executionKey, systemGenerated] = JSON.parse(row.meta);
-          value = {kind, _ledgerOrder: order, ...(broken == null ? {} : {broken}), ...(mailId == null ? {} : {mailId}),
-            ...(taskId == null ? {} : {taskId}), ...(executionKey == null ? {} : {executionKey}),
-            ...(systemGenerated == null ? {} : {systemGenerated})};
+          const found = JSON.parse(row.meta);
+          value = {};
+          for (let i = 0; i < meta.length; i++) if (found[i] != null) value[meta[i]] = found[i];
+          if (plan.pick?.(value)) { read = true; value = bodyOf(stream, row.seq); }
         }
         validateDomainEvent(stream, value);
         const order = value._ledgerOrder, at = orders.length;
@@ -238,13 +259,17 @@ function readNarrow(home, domain, plan) {
         const task = taskSend(value);
         orders.push(order);
         shapes.push(value.kind === 'dispatch' ? SHAPE_DISPATCH : value.kind !== 'send' ? SHAPE_OTHER : task ? SHAPE_TASK_SEND : SHAPE_MAIL);
-        if (task) pairs.set(at, JSON.stringify(dispatchFor(value)));
-        else if (value.kind === 'dispatch') pairs.set(at, JSON.stringify(dispatchFor({...value, kind: 'send'})));
+        if (task || value.kind === 'dispatch') {
+          const whole = !read && row.meta[0] === ' ' ? bodyOf(stream, row.seq) : value;
+          pairs.set(at, JSON.stringify(dispatchFor(task ? whole : {...whole, kind: 'send'})));
+        }
         // 출력: 줄마다 바로 투영한다. 검사에 쓰지 않는 원본은 여기서 놓인다(정점 메모리).
         if (read) for (const entry of project.rows([value])) kept.push({order, at, entry});
         if (!plan.links) continue;
         // 완료 우편 연결 확인에 쓰는 원본 줄만 쥔다: 우편(send), 그리고 작업 주소가 적힌 줄·인계·done(원발령 재계산용).
-        if (value.kind === 'send') mails.set(value.mailId, {order, entry: value});
+        // 고른 줄만 받는 읽기(pick)는 원발령과 완료 우편만 쥔다. 다른 우편을 가리키는 완료는 찾지 못해도 똑같이 연결 손상이다.
+        const held = !plan.pick || task || value.systemGenerated;
+        if (value.kind === 'send' && held) mails.set(value.mailId, {order, entry: value});
         if (value.taskId != null || value.kind === 'handover' || value.kind === 'done') {
           taskRows.push({order, at, ref: value});
           if (value.kind === 'done' && value.completionMailId) dones.push({order, ref: value});
@@ -256,9 +281,11 @@ function readNarrow(home, domain, plan) {
     assertNarrowOrders(orders, shapes, pairs);
     if (plan.links) assertNarrowCompletions(dones, completions, mails, legacy, taskRows);
     // 과거 원문 손상은 전체 읽기처럼 새 영역 검증 뒤(투영 때)에 본다. 둘 다 손상이면 같은 문구가 먼저 나온다.
-    if (domain && legacyCorrupt(legacy)) throw new Error('과거 원장 손상: 도메인 조회 불가');
+    const corrupt = legacyCorrupt(legacy);
+    if (domain && corrupt) throw new Error('과거 원장 손상: 도메인 조회 불가');
     kept.sort((a, b) => a.order - b.order || a.at - b.at);
-    return uniqueDone([...project.legacy(legacy), ...kept.map(item => item.entry)]);
+    if (plan.pick) return {legacy, kept}; // 저장 순번이 필요한 읽기. 중복 완료를 접지 않는다
+    return markLegacy(uniqueDone([...project.legacy(legacy), ...kept.map(item => item.entry)]), corrupt);
   });
 }
 // 순번이 1부터 빠짐없이 이어지고, 한 순번에는 줄 하나 또는 발령 짝(send + dispatch, 연결 칸 일치)만 있는지 본다.
@@ -313,12 +340,23 @@ export function readMailboxLedgerNarrow(home = ledgerHome()) {
 // readSendLedger와 같은 결과(통합 조회에서 감시 사건 여섯 종류를 뺀 것)를 그 줄을 읽지 않고 낸다.
 export function readSendLedgerNarrow(home = ledgerHome()) {
   const unused = new Set(SEND_UNUSED_KINDS);
-  return readNarrow(home, null, SEND_NARROW).filter(entry => !unused.has(entry?.kind));
+  const entries = readNarrow(home, null, SEND_NARROW);
+  // 버리는 종류의 과거 줄이 손상된 것도 잊지 않는다.
+  return markLegacy(entries.filter(entry => !unused.has(entry?.kind)), hasLegacyCorrupt(entries));
 }
 // readLedger 결과에서 인계(handover) 줄만 고른 것과 같다. 업무 책임자 계산(effectiveWorkOwner)은 확정 인계만 보므로
 // 우편의 차례 반환 판정이 원장 전체 대신 이것을 읽는다(운영 원장에 인계 줄은 수십 건이다).
 export function readHandoverLedger(home = ledgerHome()) {
   return readNarrow(home, null, HANDOVER_NARROW).filter(entry => entry?.kind === 'handover');
+}
+// 원장 전체를 검사하고 wanted가 고른 줄만 본문째 준다. 과거 원문은 통째로, 새 영역은 저장 순번과 함께
+// {legacy,kept:[{order,entry}]}로 준다. wanted는 NARROW_META의 칸만 보고 판단해야 한다.
+export function readLinkedLedger(home, wanted) {
+  if (storageMode(home) === 'none') return {legacy: [], kept: []};
+  // 완료 우편도 받는다: 연결 검사가 칸의 유무까지 본다.
+  const pick = value => value.systemGenerated !== undefined || wanted(value);
+  const {legacy, kept} = readNarrow(home, null, {...LINKED_NARROW, pick});
+  return {legacy, kept: kept.filter(({entry}) => wanted(entry))};
 }
 const LIFECYCLE_KINDS = new Set(['start', 'stop', 'window']);
 // 한 세션의 현재 세대 수명 사건(마지막 start부터의 start·stop·window)만 최신 쪽부터 거꾸로 읽는다(up --auto의 has-tab 빠른 길).

@@ -16,7 +16,8 @@ import { planTurnReturn, claimTurnReturn, turnReturnTail, turnReturnReceipt, rev
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { floor } from "../floor.mjs";
-import { ledgerHome, readSendLedgerNarrow, readHandoverLedger, resolveLedgerBy } from "../ledger.mjs";
+import { ledgerHome, readHandoverLedger, resolveLedgerBy } from "../ledger.mjs";
+import { createSendSnapshot } from "../send-snapshot.mjs";
 import { tmux, serverAbsent } from "../floor-tmux.mjs";
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
@@ -120,22 +121,28 @@ function deliverMessage(argv, flags, command) {
   }
 
   // 전송 함수를 부르기 전에 난 실패는 위치상 안 간 것이다(KADAN_MAIL_DELIVERY_EXIT 종료 코드 판정용).
+  const snapshot = createSendSnapshot(ledgerHome());
   let receipt, turnClaim = null, entries, sendCalled = false, loadHint = () => {}, reopenHint = () => {};
   try {
     // 기존 send만 --execution의 발령 추론을 유지한다. mail은 연결 주소로만 사용하며,
     // dispatch는 앞에서 검증한 명시 --task로 기존 발령 검사를 거친다.
-    // 준비 단계의 파생 계산(발령 추론·우편 연결·슈퍼 간 판정·마지막 시작·완료 안내)은 이 읽기 하나를 같이 쓴다.
-    // 전송 직전 소유·답장 수신자 판정은 이 값을 넘기지 않고 guardedSend가 새로 읽는다(#311 F2: 준비와 전송 사이의 세대 교체).
-    entries = readSendLedgerNarrow();
+    // 원장·카드·업무를 한 번만 읽어 끝까지 넘긴다(발령 추론·우편 연결·차례 반환·전송·보관·완료 안내).
+    // 전송 직전 소유·답장 수신자 판정은 guardedSend가 그 뒤에 붙은 줄을 확인한 값으로 한다(#311 F2: 준비와 전송 사이의 세대 교체).
+    entries = snapshot.entries;
     let taskId=flags.task;
     if(command === 'send' && taskId==null){
-      const inferred=inferDispatchTask(ledgerHome(),{executionKey:flags.execution,role,replyTo:flags['reply-to'],expectReply:flags['expect-reply']===true,entries});
-      if(inferred){taskId=inferred;new CardStore(ledgerHome()).checkSend(taskId,role,undefined,entries);console.error(`실행 연결 ${flags.execution}은(는) ${role}의 발령 카드입니다 — taskId로 기록합니다. 명시 발령은 --task <카드id>를 사용하세요`);}
+      const inferred=inferDispatchTask(ledgerHome(),{executionKey:flags.execution,role,replyTo:flags['reply-to'],
+        expectReply:flags['expect-reply']===true,entries,snapshot});
+      if(inferred){
+        taskId=inferred;new CardStore(ledgerHome()).checkSend(taskId,role,snapshot.cards,entries);
+        console.error(`실행 연결 ${flags.execution}은(는) ${role}의 발령 카드입니다 — taskId로 기록합니다. ` +
+          '명시 발령은 --task <카드id>를 사용하세요');
+      }
     }
     const mailContext=resolveWorkMail(ledgerHome(),{
       workKey:flags.work,executionKey:flags.execution,replyTo:flags['reply-to'],taskId,
       by:resolveLedgerBy({env:process.env}),role,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true
-    },{entries});
+    },snapshot);
     const recipient=mailContext.currentRecipient||role,session=sessionName(recipient);
     const by = resolveLedgerBy({env:process.env});
     const owner = sessionOwner(entries, session, recipient);
@@ -172,7 +179,7 @@ function deliverMessage(argv, flags, command) {
       console.error(`바로 넣지 못해 보관했습니다: ${reason}${missingTail}`);
       const stored = new Mailbox(ledgerHome(), recipient).send({
         by, message, category:flags['mail-kind'] || 'report', ...mailContext, sessionState: state,
-      });
+      }, {snapshot});
       const note = state === 'missing' || state === 'unknown' ? stored.note
         : `우편 보관됨. ${watchPath(recipient)} 저장은 착수·완료가 아닙니다.`;
       console.log(JSON.stringify({...stored, wake:'watch-required', note}));
@@ -196,9 +203,10 @@ function deliverMessage(argv, flags, command) {
     // 위임받은 쪽이 업무 owner에게 보내는 결과 우편이면 보내기 전에 업무 잠금 안에서 판정·쓰기를 하고(놀고 있음 PR-3),
     // 쓰기가 성공했을 때만 실제 revision의 꼬리를 붙인다. 업무 잠금은 여기서 놓이고 우편은 그 뒤에 시작한다(잠금이 겹치지 않는다).
     const turnPlan = planTurnReturn(ledgerHome(), {sender: process.env.KADAN_ROLE, by, recipient, workKey: mailContext.workKey, taskId,
-      raw: flags.raw === true, keepTurn: flags['keep-turn'] === true}, {readEntries: readHandoverLedger});
-    // 책임자 계산은 확정 인계만 본다. 원장 전체 대신 인계 줄만 읽고, 잠금 안 재판정은 지금처럼 새로 읽는다.
-    turnClaim = claimTurnReturn(ledgerHome(), turnPlan, {readEntries: readHandoverLedger});
+      raw: flags.raw === true, keepTurn: flags['keep-turn'] === true}, {readEntries: () => snapshot.entries});
+    // 책임자 계산은 확정 인계만 본다. 이미 읽은 원장을 준비값으로 넘기고, 그 뒤 인계가 붙었으면 잠금 안에서 인계 줄만 새로 읽는다.
+    turnClaim = turnPlan && claimTurnReturn(ledgerHome(), turnPlan,
+      {readEntries: readHandoverLedger, initial: snapshot.initial(() => snapshot.entries)});
     const outgoing = turnClaim ? message + turnReturnTail(turnClaim) : message;
     try {
       sendCalled = true;
@@ -213,7 +221,7 @@ function deliverMessage(argv, flags, command) {
         allowOldRunner:flags["allow-old-runner"],
         recordedPid: expectedPid,
         busyMail: true,
-        readEntries: readSendLedgerNarrow,
+        snapshot,
         ...(peer ? {notificationGuard:{humanIdleMs:humanIdleMsFor(lastStartFor(session,entries))}} : {}),
       });
     } catch (error) {
@@ -240,7 +248,7 @@ function deliverMessage(argv, flags, command) {
   const sender=process.env.KADAN_ROLE;
   if(sender&&sessionName(sender)!==receipt.session&&flags['expect-reply']!==true){
     let pending=[];
-    try{pending=pendingCardsFor(taskIdentity(new CardStore(ledgerHome()).listSummaries()).project(entries),sender);}catch{}
+    try{pending=pendingCardsFor(taskIdentity(snapshot.cards).project(entries),sender);}catch{}
     const hint=doneHintFor(pending);
     if(hint)console.log(hint);
   }
