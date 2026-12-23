@@ -36,7 +36,9 @@ export function launchServerRole({home, item, id, env = process.env, run = spawn
   const entries = read();
   const last = entries.findLast(e => e.kind === 'start' && e.session === item.session);
   const index = entries.indexOf(last);
-  if (!last || restoreStartDigest(last) !== restoreStartDigest(item.start)
+  // 세대 대조와 연결 지문은 준비 때의 마지막 start 기록으로 한다(item.start는 그 세대를 띄운 start라 다를 수 있다).
+  const expected = restoreStartDigest(item.lastStart ?? item.start);
+  if (!last || restoreStartDigest(last) !== expected
     || entries.slice(index + 1).some(e => (e.session === item.session || e.role === item.role)
       && e.kind === 'stop' && (!item.observedAt || !Number.isFinite(Date.parse(e.t))
         || Date.parse(e.t) > Date.parse(item.observedAt)))) {
@@ -50,7 +52,7 @@ export function launchServerRole({home, item, id, env = process.env, run = spawn
   }
   const childEnv = restoreEnvironment({home, setting, connected, env});
   childEnv.KADAN_SERVER_RESTORE_ID = id;
-  childEnv.KADAN_SERVER_RESTORE_OF = restoreStartDigest(item.start);
+  childEnv.KADAN_SERVER_RESTORE_OF = expected;
   const hidden = childEnv.KADAN_WINDOW === 'none';
   const args = [cli, 'start', item.role, '--cmd', item.command, '--profile', item.profile,
     '--reason', 'server-restore', '--no-prompt', ...(hidden ? ['--hidden'] : [])];

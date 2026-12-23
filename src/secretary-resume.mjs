@@ -15,7 +15,7 @@ import {mergeCodexOptions, dedupeResumeCommand, serializeWords} from './codex-op
 import {secretaryCommandFromSettings, warnSecretarySkip} from './secretary-settings.mjs';
 import {conversationOf} from './conversation-ref.mjs';
 import {rebuildResumeCommand} from './runner-table.mjs';
-import {confirmPaneConversation} from './role-conversation.mjs';
+import {confirmPaneConversation, launchStart} from './role-conversation.mjs';
 import {readSettings as readRunnerSettings, resumableSpec} from './runner-settings.mjs';
 
 export const startDigest = entry => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
@@ -91,7 +91,9 @@ function secretaryStart(entries) {
   if (events.slice(index + 1).some(e => e.kind === 'stop' && e.restart !== true)) {
     throw new Error('직접 종료한 비서는 자동으로 복원하지 않습니다.');
   }
-  return events[index];
+  // 살아 있는 비서에 kadan start를 다시 친 기록에는 명령이 없고 작업 폴더가 다르다. 지금 세대를 실제로 띄운 start를 돌려준다.
+  // 띄운 기록이 없는 세대(명령 없이 시작)는 마지막 기록 그대로라, 체크포인트 대상이 아닌 것으로 읽힌다.
+  return launchStart(events) ?? events[index];
 }
 
 export function transcriptIdentity(file) {
@@ -373,10 +375,13 @@ export function resumedSecretaryStart(context, entries, command) {
   const events = entries.filter(e => e.session === context.session);
   const index = events.findIndex(e => e.kind === 'start' && startDigest(e) === context.startDigest);
   if (index < 0) return null;
-  let previous = events[index], resumed = false;
-  for (const event of events.slice(index + 1)) {
+  // 사슬은 세대를 띄운 start끼리 잇는다. 살아 있는 비서를 다시 친 기록은 같은 세대라 건너뛴다.
+  const launchedAt = at => launchStart(events.slice(0, at + 1));
+  let previous = launchedAt(index) ?? events[index], resumed = false;
+  for (let at = index + 1; at < events.length; at++) {
+    const event = events[at];
     if (event.kind === 'stop') { if (event.restart === true) continue; return null; }
-    if (event.kind !== 'start') continue;
+    if (event.kind !== 'start' || launchedAt(at) === previous) continue;
     if (event.secretaryResumeSource !== startDigest(previous) || event.cwd !== context.cwd
       || event.role !== context.role) return null;
     previous = event; resumed = true;

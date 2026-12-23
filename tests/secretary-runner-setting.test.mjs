@@ -211,6 +211,28 @@ test('로티 탭 복원을 연달아 두 번 해도 두 번째가 거절되지 �
   assertChoice(f.launched[2], {model: 'gpt-6-sol', effort: 'medium'});
 });
 
+test('자동 재개된 비서가 탭 연결 전에 사라진 뒤 로티 복원: 그 사이 바뀐 자리 값으로 열고 체크포인트도 같은 명령이다', () => {
+  for (const [before, after, want] of [[null, SOL, {model: 'gpt-6-sol', effort: 'medium'}],
+    [SOL, null, {model: 'gpt-6-sol', effort: 'medium'}], [null, null, {model: 'gpt-6-luna', effort: 'high'}]]) {
+    const f = fixture({slot: before});
+    checkpointSecretary(f.deps);
+    const context = inspectRecovery({terminal: 'tab-1'}, f.recoveryDeps);
+    f.kill();
+    assert.equal(resumeSecretary(f.deps), 'restored');
+    f.kill();
+    writeSettings(f.home, after);
+    // 로티가 든 옛 계획의 명령에는 옵션이 없다. 재개된 세대의 체크포인트 옵션으로 채운다.
+    restoreRecovery({context: JSON.stringify(context), command: "'codex' 'resume' 'exact-conversation'",
+      'rottie-bin': '/fixture/rottie'}, f.recoveryDeps);
+    assertChoice(f.launched[1], want);
+    const saved = JSON.parse(fs.readFileSync(path.join(f.home, 'secretary-resume.json'), 'utf8'));
+    assertChoice(saved.command, want);
+    f.kill();
+    assert.equal(resumeSecretary(f.deps), 'restored');
+    assertChoice(f.launched[2], want);
+  }
+});
+
 test('정책으로 막은 모델이 비서 자리에 있으면 그 값을 쓰지 않고 저장된 명령 그대로 연다', () => {
   for (const name of PATHS) {
     const f = fixture({slot: SOL});

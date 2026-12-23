@@ -13,6 +13,7 @@ import {launchIdentityOf} from '../src/ai-identity.mjs';
 import {conversationOf} from '../src/conversation-ref.mjs';
 import {shellQuote} from '../src/mail-instructions.mjs';
 import {describeCommand} from '../src/command-summary.mjs';
+import {launchStart} from '../src/role-conversation.mjs';
 
 const HOME = process.env.KADAN_HOME || path.join(os.homedir(), '.kadan');
 const SESSIONS = path.join(os.homedir(), '.codex', 'sessions');
@@ -24,21 +25,30 @@ const showCommands = args.includes('--show-commands');
 
 function die(message) { console.error('오류: ' + message); process.exit(1); }
 
+// 역할마다 지금 세대를 실제로 띄운 start를 낸다. 살아 있는 역할에 kadan start를 다시 친 기록에는 명령이 없고 폴더·시각도 다르다.
+// 띄운 기록이 없는 세대(stop 뒤나 PID가 바뀐 뒤의 명령 없는 start)는 마지막 start 그대로다. --since는 마지막 start의 시각으로 거른다.
 function startRecords() {
   const out = [];
   const db = path.join(HOME, 'kadan.sqlite');
   if (fs.existsSync(db)) {
-    const res = spawnSync('sqlite3', ['-readonly', db, 'select payload from events'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    const res = spawnSync('sqlite3', ['-readonly', db, 'select payload from events order by rowid'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
     if (res.status !== 0) die('sqlite3 읽기 실패: ' + (res.stderr || '').trim());
     for (const line of (res.stdout || '').split('\n')) {
-      if (!line.includes('"kind":"start"')) continue;
-      try { const e = JSON.parse(line); if (e.kind === 'start') out.push(e); } catch {}
+      if (!line.includes('"kind":"start"') && !line.includes('"kind":"stop"')) continue;
+      try { const e = JSON.parse(line); if (e.kind === 'start' || e.kind === 'stop') out.push(e); } catch {}
     }
   }
-  if (!out.length) die('start 기록을 찾지 못했다(kadan.sqlite 없음 또는 start 없음). KADAN_HOME 을 확인하라: ' + HOME);
-  const last = new Map();
-  for (const e of out.sort((a, b) => String(a.t).localeCompare(String(b.t)))) last.set(e.role, e);
-  return [...last.values()].filter((e) => String(e.t) >= since);
+  if (!out.some((e) => e.kind === 'start')) die('start 기록을 찾지 못했다(kadan.sqlite 없음 또는 start 없음). KADAN_HOME 을 확인하라: ' + HOME);
+  const byRole = new Map();
+  // 원장에 저장된 순서를 그대로 쓴다. 시각으로 정렬하면 시계가 되돌아간 때 stop이 뒤 start보다 늦어져, 끈 세대의 명령을 빌린다.
+  for (const e of out) {
+    if (!byRole.has(e.role)) byRole.set(e.role, []);
+    byRole.get(e.role).push(e);
+  }
+  return [...byRole.values()].flatMap((events) => {
+    const last = events.findLast((e) => e.kind === 'start');
+    return last && String(last.t) >= since ? [launchStart(events) ?? last] : [];
+  });
 }
 
 export function conversationMetas(root = SESSIONS) {

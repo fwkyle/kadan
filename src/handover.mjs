@@ -138,17 +138,22 @@ export class Handover {
     const start = this.lastStart(s.from);
     if (String(start?.panePid ?? start?.rottiePid) !== String(s.oldPid)) throw new Error('선임 시작 기록 변경');
   }
-  lastStart(role) {
-    return this.entries().filter(e => e.kind === 'start' && e.role === role).at(-1);
+  // entries: 이미 읽은 원장. 여러 값을 같은 시점의 기록으로 봐야 할 때 준다(안 주면 새로 읽는다).
+  lastStart(role, entries = this.entries()) {
+    return entries.filter(e => e.kind === 'start' && e.role === role).at(-1);
+  }
+  // 이 역할 세션의 start·stop 사건(순서 그대로). launchStart에 넘긴다.
+  lifecycle(role, entries = this.entries()) {
+    return entries.filter(e => (e.kind === 'start' || e.kind === 'stop') &&
+      (e.session ? e.session === session(role) : e.role === role));
   }
   // --existing: 이미 떠 있는 세션을 후임으로 받는다. 그 세대를 실제로 띄운 start 기록과 지금 pane이 같은 것일 때만 받는다.
   // 하나라도 확인되지 않으면 거절한다(추측해서 넘기지 않는다). 돌려주는 값은 그 세대를 띄운 start다.
-  existingSuccessor(to) {
+  existingSuccessor(to, entries) {
     const name = session(to);
     const refuse = why => { throw new Error(`--existing 후임 확인 실패(${why}): ${to}; 선임·후임·관계표는 그대로`); };
     if (!this.floor.alive(name)) refuse('세션이 살아 있지 않음');
-    const events = this.entries().filter(e => (e.kind === 'start' || e.kind === 'stop') &&
-      (e.session ? e.session === name : e.role === to));
+    const events = this.lifecycle(to, entries);
     // 마지막 수명 사건이 stop이면 원장상 꺼진 세대라, 지금 pane이 어느 세대인지 모른다.
     if (events.at(-1)?.kind === 'stop') refuse('마지막 기록이 stop');
     const start = launchStart(events);
@@ -191,20 +196,26 @@ export class Handover {
   begin(from, { to, cmd, cwd, hierarchy, context, atBoundary = false, sourceEnded = false, existing = false }) {
     return this.locked(() => {
       if (!atBoundary) throw new Error('--at-boundary 필요: 선임의 새 발령을 멈춘 카드 경계에서만 시작');
-      const known = validRole(from) || (typeof from === 'string' && legacySuperName(this.entries(), from) === from);
+      // 시작 전 판정은 한 번 읽은 원장으로 한다. 원장과 카드 전체를 읽으므로 값마다 다시 읽지 않는다.
+      // 역할이 지금 살아 있는지와 PID는 아래에서 바닥에 직접 묻는다.
+      const entries = this.entries();
+      const known = validRole(from) || (typeof from === 'string' && legacySuperName(entries, from) === from);
       if (!known || !validRole(to) || from === to) throw new Error('서로 다른 유효 역할명이 필요하다');
       if (existing && (cmd != null || cwd != null))
         throw new Error('--existing은 --cmd·--cwd와 함께 쓸 수 없다: 이미 떠 있는 후임의 실행 명령·폴더는 그 start 기록 값이다');
-      const previous = this.lastStart(from);
+      const previous = this.lastStart(from, entries);
       if (!previous) throw new Error('선임 start 기록 없음');
-      const roleProfile = startRoleProfile({home:this.home,role:from,profile:previous.roleProfile??undefined});
+      // 명령·폴더·프로필은 선임 세대를 실제로 띄운 start에서 읽는다(살아 있는 선임에 kadan start를 다시 친 기록에는 명령이 없다).
+      // PID·바닥 대조는 마지막 기록(previous)으로 한다. 띄운 기록이 없는 세대는 마지막 기록 그대로라 --cmd가 필요하다.
+      const launched = launchStart(this.lifecycle(from, entries)) ?? previous;
+      const roleProfile = startRoleProfile({home:this.home,role:from,profile:launched.roleProfile??undefined});
       const oldPid = previous.panePid ?? previous.rottiePid;
       if (oldPid == null) throw new Error('선임 PID 기록 없음');
       this.sourceIdentity({from, oldPid, sourceEnded});
-      if (!existing && (this.floor.alive(session(to)) || this.lastStart(to)))
+      if (!existing && (this.floor.alive(session(to)) || this.lastStart(to, entries)))
         throw new Error('후임 이름이 사용 중이거나 과거 사용됨');
       if (previous.floor && previous.floor !== this.floor.name) throw new Error('실행 바닥 불일치');
-      const successor = existing ? this.existingSuccessor(to) : null;
+      const successor = existing ? this.existingSuccessor(to, entries) : null;
       // 자유 세션(solo)을 후임으로 받아 조직에 넣는 우회를 막는다(solo-guard.mjs).
       if (successor?.roleProfile === SOLO_PROFILE) throw new Error(soloSuccessorMessage(to));
       // 슈퍼감독 자리는 프로필과 이름 꼴로 판정하는 곳이 있다(결정 요청 권한 등). 둘 중 하나라도 아니면 넘기지 않는다.
@@ -212,8 +223,8 @@ export class Handover {
         throw new Error(`--existing 후임이 슈퍼감독 자리를 받을 수 없음(프로필 ${successor.roleProfile ?? '없음'}, 이름 ${to}): ` +
           '후임을 kadan adopt <이름> --profile super 로 띄우고, 이름은 …슈퍼감독 또는 …슈퍼감독-숫자 꼴로 한다');
       // 기존 세션 후임의 명령·폴더는 그 세션 자신의 start 값이다. 선임 값이나 옵션으로 덮지 않는다.
-      const command = successor ? successor.cmd : cmd ?? previous.cmd;
-      const directory = successor ? successor.cwd : cwd ?? previous.cwd;
+      const command = successor ? successor.cmd : cmd ?? launched.cmd;
+      const directory = successor ? successor.cwd : cwd ?? launched.cwd;
       if (!command || typeof command !== 'string') throw new Error('--cmd 필요: 실행 명령을 추측하지 않는다');
       if (!successor && (!directory || !path.isAbsolute(directory) || !fs.statSync(directory).isDirectory()))
         throw new Error('--cwd에 실제 절대경로가 필요하다');
@@ -243,7 +254,7 @@ export class Handover {
       const state = { id, sourceEnded, phase: 'preparing', from, to, oldPid: String(oldPid), command, cwd: directory,
         ...(roleProfile?{roleProfile}:{}), ...(existing ? { existing: true } : {}),
         hierarchy, originalHierarchy: graph.text, originalHash: graph.hash,
-        context, contextHash: hash(fs.readFileSync(context)), taskIds: openTaskIds(this.entries(), from),
+        context, contextHash: hash(fs.readFileSync(context)), taskIds: openTaskIds(entries, from),
         createdAt: new Date(this.now()).toISOString() };
       this.save(state);
       const packet = path.join(this.dir, `${id}.md`);
