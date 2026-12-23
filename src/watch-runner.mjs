@@ -5,7 +5,7 @@ import {createWatchReplayMetrics, watchMetric} from './watch-replay-metrics.mjs'
 import {watchResourceStats, memoryMegabytes} from './watch-resource-stats.mjs';
 import {createProcessCollections} from './process-collections.mjs';
 import { ledgerHome } from "./ledger.mjs";
-import { isNotificationHold } from './notification-guard.mjs';
+import { isNotificationHold, humanIdleMsFor } from './notification-guard.mjs';
 import { runStaleNotices, STALE_NOTICE_EVERY_MS } from './watch-stale-notice.mjs';
 import { runNotSentNotices, notSentState } from './watch-not-sent-notice.mjs';
 import { runProceedNotices } from './watch-proceed-notice.mjs';
@@ -590,15 +590,28 @@ export async function runWatch({
       at:cycleAt, excluded:role=>dialogExcluded(role,mailEntries,parents)});
     // 선택 창이 보인 화면에는 재개 우편·큐 Enter를 넣지 않는다(전송 쪽 검사와 별개로 판정 대상에서도 뺀다).
     const actionable = choice.sessions.size ? new Map([...workerObservations].filter(([s])=>!choice.sessions.has(s))) : workerObservations;
+    // 자유 세션(solo)의 429 재개 대상은 따로 넘긴다. 작업자 범위(actionable)에 섞으면 같은 값을 쓰는 큐 재개까지 solo에 닿는다.
+    // 이번 순회가 이미 읽은 원장의 접힌 프로필 표만 본다(새 원장 읽기·쓰기 없음).
+    let soloProfiles = null;
+    const isSoloRole = role => (soloProfiles ??= superProfiles(entries)).get(role) === 'solo';
+    const soloObservations = observationError || !scope ? new Map() : new Map([...roles.observations].filter(([s,o]) =>
+      o.alive && !scope.sessions.has(s) && !choice.sessions.has(s) && isSoloRole(o.role)));
     const retrySessions = observationError || !scope || sweepState.holding ? new Set() : rateLimitRetry.tick({
-      observations:actionable, tasks:scope.entries, entries, now:cycleAt,
+      observations:actionable, soloObservations, tasks:scope.entries, entries, now:cycleAt,
       fresh:(session,seen,taskId,fingerprint)=> {
+        const solo=soloObservations.has(session);
         try {
+          // solo는 사람이 직접 쓰는 창이다: 최근 입력·기록보기 중이면 원장을 읽기 전에 미룬다(전송 직전 검사는 guardedSend가 또 한다).
+          if(solo&&floor.notificationHold?.(session,{humanIdleMs:humanIdleMsFor({roleProfile:'solo'})}))return 'held';
           const currentCards=readCards();
           const currentEntries=projectEntries(readEntries(), currentCards);
-          const currentScope=buildWatchScope(currentCards,currentEntries,parents,readWorks().map(w=>withEffectiveOwner(w,currentEntries)));
-          const currentTasks=currentScope.entries.filter(e=>e.role===seen.role);
-          if(currentTasks.length!==1||currentTasks[0].taskId!==taskId)return false;
+          if(solo){
+            if(superProfiles(currentEntries).get(seen.role)!=='solo')return false;
+          }else{
+            const currentScope=buildWatchScope(currentCards,currentEntries,parents,readWorks().map(w=>withEffectiveOwner(w,currentEntries)));
+            const currentTasks=currentScope.entries.filter(e=>e.role===seen.role);
+            if(currentTasks.length!==1||currentTasks[0].taskId!==taskId)return false;
+          }
           // 손잡이면 재개를 실제로 확인하는 이 순간에만 발령 기록을 읽는다(주기마다 읽지 않는다).
           // 원장이 10배면 이 확인 한 번이 읽는 발령 건수가 10배다.
           const lastInput=list=>watchEntries(list,['send']).findLast(e=>e.kind==='send'&&e.transport!=='mailbox'&&e.role===seen.role);
@@ -808,8 +821,6 @@ export async function runWatch({
     // 대상이 아니던 작업자가 큐가 쌓인 채 멈춘 사고(2026-09-15)를 잡기 위해서다.
     // 자유 세션(solo)은 큐 대기·알림밀림 경보에서 뺀다. 이번 순회가 이미 읽은 원장의 접힌 프로필 표만 본다(새 원장 읽기·쓰기 없음).
     // 계정 창 자동 선택·자동 계속 재개·우편 재알림·5회 강제 넣기는 이 값을 보지 않는다(그대로 남는다).
-    let soloProfiles = null;
-    const isSoloRole = role => (soloProfiles ??= superProfiles(entries)).get(role) === 'solo';
     const queuedAssessment = observationError
       ? { states: queuedStates, alerts: [] }
       : assessQueuedInput(
