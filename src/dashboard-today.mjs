@@ -10,6 +10,8 @@
 //  - 업무·카드 흐름이 바뀐 조회: 그 종류의 판독기가 마지막 줄 전체(업무 수 또는 카드 수)를 대조하고 바뀐 흐름의 새 사건만 적용한다.
 //    그 뒤 카드 상태(카드 수 + 관련 사건 수)와 범위 집계(업무 수 + 카드 수)를 메모리에서 다시 계산한다. 이 구간은 자료에 비례한다.
 //  - 처음·DB 파일 교체·10분 안전망: 전체를 읽는다.
+//  - 막힘 → 오래됨(마지막 신호 24시간) 경계: 기억한 집계마다 다음 경계 시각 하나만 들고, 조회는 그 숫자 하나와 견준다
+//    (자료 크기와 무관). 경계는 집계할 때 끝나지 않은 카드를 한 번 훑어 구하고, 경계에 닿은 조회만 범위 집계를 다시 한다.
 //  - 잠든 역할 앞 답 대기 질문(mine.sleepingQuestions): 원장이 바뀐 조회에서 새로 붙은 줄만 훑어 잠든 역할을 가린다.
 //    잠든 역할이 하나도 없거나 감시 주기 줄(순회·범위)만 붙었으면 거기서 끝난다(우편을 보지 않는다). 그 밖에는 답 대기
 //    우편 목록을 한 번 만든다. SQLite 기본 경로는 조회 캐시의 우편함 상태(새 우편 행만 적용)를 쓰고, 목록 창구만 계산한다
@@ -28,7 +30,8 @@ import {createTreeInputCache} from './dashboard-tree-inputs.mjs';
 import {DERIVED_MAX_AGE_MS, nextTimeBoundary} from './wall-snapshot-cache.mjs';
 import {DecisionStore, decisionSkipWarning} from './decisions.mjs';
 import {buildCardCenter} from './card-center.mjs';
-import {executionBucket} from './dashboard-execution.mjs';
+import {executionBucket, executionHealth} from './dashboard-execution.mjs';
+import {staleBoundary} from './dashboard/shared.mjs';
 // 해소 전 경보로 세지 않는 종류는 대시보드 띠(openAlerts)와 같은 목록을 쓴다.
 import {SILENTLY_CLOSED} from './dashboard-band.mjs';
 import {effectiveWorkOwnership, turnState} from './handover-state.mjs';
@@ -379,7 +382,10 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
       items: rows.slice(0, TODAY_LIMITS.sleepingQuestions)};
   }
 
-  return {matchedRoots,
+  // 막힘이 오래됨으로 바뀌는 다음 시각. 화면에 싣는 30건이 아니라 범위 안 전부에서 구한다. 세션 상태를 모르면 묶음을 세지 않는다.
+  const staleAt = (runtimeKnown ? staleBoundary(live.map(card => executionHealth(card, time)), time) : null) ?? Infinity;
+
+  return {matchedRoots, staleAt,
     sections: {
       repos,
       mine: {decisions: mineDecisions,
@@ -770,8 +776,8 @@ export function createDashboardTodayReader(home, {
     const key = [versions.works, versions.center, versions.alerts, versions.decisions, versions.sleeping,
       kstDayStart(time), allScope ? 0 : scope.epoch(), setKey].join('|');
     let hit = scopes.get(setKey);
-    // 시계가 이 집계를 계산한 시각보다 뒤로 갔을 때도 다시 계산한다.
-    if (hit?.key !== key || time < hit.at || rewound(time)) {
+    // 시계가 이 집계를 계산한 시각보다 뒤로 갔을 때도, 막힘이 오래됨으로 바뀌는 시각이 됐을 때도 다시 계산한다.
+    if (hit?.key !== key || time < hit.at || time >= hit.staleAt || rewound(time)) {
       stats.aggregates++;
       hit = {key, at: time, ...aggregate({works: data.works, center: live.value, alerts: alertState.latest,
         decisions: data.decisions, answerFor: answerForDecisions(data.decisions), entries: inputs.entries,

@@ -63,6 +63,18 @@ test("결정 글에서 PR head·CI 줄은 적혀 있을 때만 읽는다", () =>
   assert.equal(ciLineOf({ question: "머지?" }), null);
 });
 
+test("PR head 표시가 '커밋'으로 끝나도 읽고, 표시와 해시 사이에 다른 글이 있으면 읽지 않는다", () => {
+  const head = "0123456789abcdef0123456789abcdef01234567";
+  const read = (question) => prHeadOf({ question });
+  for (const text of [`head 커밋: ${head}`, `head 커밋 ${head}`, `PR head 커밋: \`${head}\``, `head커밋=${head}`, `head 커밋(${head})`])
+    assert.equal(read(text), head, text);
+  for (const text of [`head: ${head}`, `head ${head}`, `head SHA ${head}`, `head sha: ${head}`, `headRefOid=${head}`])
+    assert.equal(read(text), head, text);
+  for (const text of [`head 커밋을 ${head}`, `head 커밋 메시지 ${head}`, `header ${head}`, `heads: ${head}`, `head_sha: ${head}`,
+    `ahead 커밋: ${head}`, `headRefOidX=${head}`, `head${head}`, "head 커밋: abc123", `head 커밋: ${head}0`])
+    assert.equal(read(text), null, text);
+});
+
 test("frontStrip: 머지 요청에만 mergeInfo를 싣고, 안 주면 모양이 그대로", () => {
   const dec = (id, question) => ({ id, status: "open", to: "@user", requestedBy: "슈퍼", card: "r/c", question });
   const list = [dec("m", "https://github.com/o/r/pull/9"), dec("q", "그냥 질문")];
