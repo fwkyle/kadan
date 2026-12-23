@@ -7,8 +7,14 @@ import path from 'node:path';
 import { waitForSettled } from './quickstart.mjs';
 import { shellArg } from './adopt-permissions.mjs';
 import { resumeCommandFromTable } from './runner-table.mjs';
+import { SOLO_PROFILE } from './solo-profile.mjs';
 
+// 조직 역할로 옮기기·자유 세션 승격이 도착할 수 있는 프로필. solo는 넣지 않는다(승격은 solo → 감독·슈퍼감독 한 방향이다).
 export const ADOPT_PROFILES = ['conductor', 'super'];
+// kadan take의 --profile이 받는 값. solo는 카단 밖 대화를 자유 세션으로 들일 때만이다(take-plan.mjs resolveSoloTake).
+export const TAKE_PROFILES = [...ADOPT_PROFILES, SOLO_PROFILE];
+// 자유 세션으로 들일 수 있는 실행기: 대화를 복제하고 새 창의 인수를 확인할 수 있는 것만.
+export const SOLO_TAKE_HARNESSES = ['claude', 'codex'];
 export const ADOPT_HARNESSES = ['claude', 'codex', 'agy', 'omo'];
 // agy·omo는 새 창의 대화 ID·권한을 확인할 길이 없어 인수 확인(accept)과 원본 탭 자동 닫기를 하지 않는다(2026-11-24).
 export const ADOPT_UNCHECKED_HARNESSES = ['agy', 'omo'];
@@ -92,6 +98,14 @@ export function adoptPrompt(role, parent, profile = 'conductor', harness, soloRo
     (soloRole ? ` 원래 창 '${soloRole}'은 쉬고 있음이 확인된 경우에만 인수 확인 뒤 꺼집니다.` : '');
 }
 
+// 카단 밖 대화를 자유 세션(solo)으로 들인 새 창의 첫 안내(K6 A). 역할·스킬·상위·업무를 말하지 않는다.
+export function soloAdoptPrompt(role) {
+  return `이 창은 방금까지의 카단 밖 대화를 복제해 카단 자유 세션 '${role}'으로 옮긴 것입니다. `
+    + '카드·업무·보고·감독·완료 표시 같은 조직 규칙은 없습니다. 하던 대화를 이어서 진행하세요. '
+    + '원래 대화는 더 지시하지 않습니다. 원래 탭은 로티에서 찾았을 때만 인수 확인 뒤 닫힙니다. '
+    + '카단 우편이 오면 읽고 읽음 확인만 남기면 됩니다.';
+}
+
 // agy는 복제가 아니라 같은 대화를 이어 열어서, 새 창이 자기를 원래 탭으로 여기고 원래 탭의 "여기서 멈춘다"를 따랐다(2026-11-24 첫 실사용).
 // 그래서 agy일 때만 첫 안내 맨 앞에 이 창이 새 감독 창임을 밝힌다. claude·codex·omo는 새 세션이라 넣지 않는다.
 export function agySameConversationNotice(session) {
@@ -113,8 +127,12 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
   if (!conversation && ['codex', 'omo'].includes(harness)) throw usageError(`--harness ${harness}는 지금 대화 ID를 알 수 없다 — --resume <대화ID>를 함께 줘라`);
   if (!conversation) throw usageError('옮길 대화를 모른다 — Claude Code·agy 안에서 실행하거나 --resume <대화ID> --harness codex|agy|omo로 알려 줘라');
   const profile = typeof flags.profile === 'string' ? flags.profile : 'conductor';
-  if (!ADOPT_PROFILES.includes(profile)) throw usageError('--profile은 conductor(감독) 또는 super(슈퍼감독)다');
-  const parent = typeof flags.parent === 'string' ? flags.parent : '@user';
+  if (!TAKE_PROFILES.includes(profile)) throw usageError('--profile은 conductor(감독)·super(슈퍼감독)·solo(자유 세션) 중 하나다');
+  const solo = profile === SOLO_PROFILE;
+  if (solo && promotion) throw usageError('자유 세션 승격은 감독·슈퍼감독으로만 된다');
+  if (solo && !SOLO_TAKE_HARNESSES.includes(conversation.harness)) throw usageError(`--profile solo는 ${SOLO_TAKE_HARNESSES.join('·')} 대화만 받는다`);
+  // 자유 세션은 상위가 없다. 기본값 @user도 넘기지 않는다 — 넘기면 관계표에 사용자 직속으로 올라 조직에 묶인다.
+  const parent = solo ? undefined : typeof flags.parent === 'string' ? flags.parent : '@user';
   // Validate basic arguments before reading private conversation state.
   adoptCommand({...conversation, model: flags.model});
   const session = sessionName(role);
@@ -151,15 +169,15 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
       ? 'agy 권한: 실행기 표의 agy resume 틀대로 연다(카단 start로 띄운 agy와 같은 권한).'
       : `agy 권한: 실행기 표 resume 틀을 쓰지 못해(${agyFallback}) 권한 옵션 없는 기본 명령으로 연다 — 우편 전송 때마다 확인 창이 뜰 수 있다.`);
   }
-  const nameCheck = start([role], {cmd, profile, parent, hidden: Boolean(flags.hidden),
+  const nameCheck = start([role], {cmd, profile, ...(solo ? {} : {parent}), hidden: Boolean(flags.hidden),
     reason: `대화 옮기기(adopt): ${conversation.harness} ${conversation.id}`,
     ...(flags['inherit-mail'] === true ? {'inherit-mail': true} : {})});
-  const transfer = prepare?.({role, session, conversation, ...inherited});
-  const out = { role, session, cmd, parent, profile, prompt: 'skipped', ...(nameCheck ?? {}),
+  const transfer = prepare?.({role, session, conversation, ...inherited, ...(solo ? {profile} : {})});
+  const out = { role, session, cmd, ...(solo ? {} : {parent}), profile, prompt: 'skipped', ...(nameCheck ?? {}),
     ...(transfer ? {adoptionId: transfer.id, status: 'awaiting-acceptance'} : {}) };
   if (transfer && !flags['no-prompt']) monitor(transfer.id);
   const firstMessage = (conversation.harness === 'agy' ? `${agySameConversationNotice(session)}\n\n` : '')
-    + adoptPrompt(role, parent, profile, conversation.harness, promotion?.role)
+    + (solo ? soloAdoptPrompt(role) : adoptPrompt(role, parent, profile, conversation.harness, promotion?.role))
     + (transfer ? `\n\n${transfer.instruction}` : '');
   if (!flags['no-prompt']) {
     const settled = waitForSettled({ read: () => floor.read(session), ...(sleep ? { sleep } : {}) });
@@ -176,7 +194,7 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
     }
     else {
       out.prompt = 'not-ready';
-      log('감독 화면이 아직 준비되지 않아 첫 안내를 보내지 않았습니다. 비서에게 확인을 맡깁니다.');
+      log(`${solo ? '자유 세션' : '감독'} 화면이 아직 준비되지 않아 첫 안내를 보내지 않았습니다. 비서에게 확인을 맡깁니다.`);
     }
   }
   if (transfer) {
@@ -189,12 +207,15 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
   log(conversation.harness === 'agy'
     ? `같은 대화 이어 열기: agy 대화 ${conversation.id} → ${session}`
     : `복제 창 생성: ${conversation.harness} 대화 ${conversation.id} → ${session}`);
-  log('원래 대화에서는 이제 지시하지 마세요(같은 일을 두 번 맡기게 됩니다). 이어서 말하려면 감독 창에서 하세요.');
+  log('원래 대화에서는 이제 지시하지 마세요(같은 일을 두 번 맡기게 됩니다). 이어서 말하려면 ' + (solo ? '자유 세션 창에서 하세요.' : '감독 창에서 하세요.'));
   if (transfer && promotion)
     log(`인수 확인 대기: ${transfer.id} — 새 감독이 확인하고 원래 창 ${promotion.role}이 쉬고 있음이 확인될 때에만 그 창을 끕니다. 아니면 그대로 둡니다.`);
+  else if (transfer && solo) log(flags['no-prompt']
+    ? '첫 안내를 보내지 않아 인수 확인도 없습니다. 원래 탭은 저절로 닫히지 않으니 직접 닫으세요.'
+    : `인수 확인 대기: ${transfer.id} — 새 창이 인수를 확인하고 원래 탭을 로티에서 찾았을 때만 그 탭을 닫습니다. 찾지 못하면 그대로 두니 직접 닫으세요.`);
   else if (transfer) log(`인수 확인 대기: ${transfer.id} — 새 감독의 확인 전에는 원본 탭을 닫지 않습니다.`);
   if (promotion?.unread > 0)
     log(`옛 이름 ${promotion.role} 앞 미확인 우편 ${promotion.unread}통은 새 감독으로 옮기지 않습니다 — 확인: kadan inbox --role ${promotion.role}`);
-  log(`감독 창: kadan attach ${role}`);
+  log(`${solo ? '자유 세션' : '감독'} 창: kadan attach ${role}`);
   return out;
 }

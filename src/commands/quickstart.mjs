@@ -1,6 +1,6 @@
 // kadan init·up·take(옛 promote·adopt)·autostart (HW-3-impl: cli.mjs에서 옮김)
 import { ADOPT_UNCHECKED_HARNESSES, ADOPT_USAGE, detectForAdopt, runAdopt } from "../adopt.mjs";
-import { resolveTake, takeNoticeRole } from "../take-plan.mjs";
+import { assertSoloTakeAllowed, assertSoloTakeChoice, resolveTake, takeNoticeRole } from "../take-plan.mjs";
 import { planSuper } from "./super.mjs";
 import { runInit, runUp, ensureWatch, ensureBridge, bridgeStatus, BRIDGE_ROLE } from "../quickstart.mjs";
 import { loadSecret } from "../secrets.mjs";
@@ -25,7 +25,9 @@ import { notifyUser } from "../user-notify.mjs";
 import { readBridgeExit } from "../discord-bridge-exit.mjs";
 import { acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, changedOutput, clearForUp, finishRevive, prepareRevive } from "../revive.mjs";
 import { appendLedger, ledgerHome, readLedger, readSystemLedger, readSessionLatestLifecycle } from "../ledger.mjs";
-import { readActiveHierarchy } from "../hierarchy-register.mjs";
+import { readActiveHierarchy, readActiveHierarchyStrict } from "../hierarchy-register.mjs";
+import { CardStore } from "../card-store.mjs";
+import { WorkStore } from "../work-store.mjs";
 import { runServerRestoreCycle } from "../server-restore-cycle.mjs";
 import { claimIdleRolesGate, runIdleRolesGate } from "./idle-roles.mjs";
 import { launchServerRole, sendRestoreNotice, systemBootTime } from "../server-restore-runtime.mjs";
@@ -34,11 +36,13 @@ import { die, sessionName } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { briefRetryOptions, latestStartOf, promoteBriefSender } from "../start-brief.mjs";
 import { requireWindowChoice } from "../cli-start-support.mjs";
-import { cmdStart, lateAutopilotFor } from "./start.mjs";
+import { SESSION_EXISTS, cmdStart, lateAutopilotFor } from "./start.mjs";
 import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
 import { secretaryAutoRestoreGuard } from "../agy-login.mjs";
 import { confirmIdleScreen, conversationLookup } from "./restart.mjs";
 import { soloTakeOutsideRefusal } from "../solo-take.mjs";
+import { SOLO_PROFILE } from "../solo-profile.mjs";
+import { readSoloLast } from "../solo-last.mjs";
 import { fixSoloSource, promoteInherit, promoteModel, promoteRequest, soloUnreadCount, stopPromotedSolo } from "../solo-promote.mjs";
 import { freshSecretarySettings, secretarySettingsLine } from "../secretary-settings.mjs";
 import { openSecretaryTab, attachHiddenSecretary, attachFailureLine } from "../secretary-tab.mjs";
@@ -294,23 +298,29 @@ function startBridgeSession(home) {
 
 // 앱·터미널에서 이야기하던 AI 대화를 복제해 카단 감독 세션으로 이어 연다(2026-10-06 [kyle]).
 // kadan take(옛 이름 promote·adopt): 이름·프로필·상위·모델을 take-plan.mjs가 정한 뒤 같은 옮기기 본체(runAdopt)를 부른다(2026-12-11).
+// --profile solo: 카단 밖 대화를 자유 세션으로 들인다(take-plan.mjs resolveSoloTake). 슈퍼감독 조회·상위·승격 판정을 타지 않는다.
+// 이 데이터가 10배면? 원장은 지금 take처럼 한 번 읽고(크기에 비례), solo일 때만 카드 요약·업무 목록을 한 번씩 더 읽는다. 상주 경로에는 더하지 않는다.
 // stopRole(role-stop.mjs): 자유 세션(solo) 승격의 인수 확인이 원본을 끌 때 쓴다. cli.mjs가 넘긴다 — 이 파일이 role-stop.mjs를 직접
 // 불러오면 import 순환(이 파일 ↔ commands/restart.mjs)에 들어간다. 넘겨받지 못하면 원본을 끄지 않고 남긴다.
 export function cmdTake(argv, flags, {stopRole = null} = {}) {
   if (flags.help) {
     console.log('카단으로 승격 (take): 하던 대화를 기억째 카단으로 이어가기. 옛 이름 `kadan promote`·`kadan adopt`도 같다.');
-    console.log('kadan take [이름] [--model <모델>] [--profile conductor|super] [--parent @user|<역할>] [--resume <대화ID> --harness claude|codex|agy|omo]');
+    console.log('kadan take [이름] [--model <모델>] [--profile conductor|super|solo] [--parent @user|<역할>] [--resume <대화ID> --harness claude|codex|agy|omo]');
     console.log('  이 레포 슈퍼감독이 없으면 <레포>-슈퍼감독으로, 하나 있으면 그 아래 <레포>-감독으로 옮긴다. --model을 빼면 실행 모델 설정의 기본값(같은 실행기일 때만)');
     console.log('kadan take [이름] --from <solo역할>   자유 세션(solo)을 감독·슈퍼감독으로 승격한다(claude·codex). 그 자유 세션 창 안에서는 --from 없이 kadan take');
     console.log('  대화를 복제해 새 이름의 창을 열고, 새 감독이 인수를 확인하고 원래 창이 쉬고 있음이 확인될 때에만 원래 창을 끈다. 아니면 그대로 두고 이유를 알린다');
+    console.log('kadan take [이름] --profile solo   카단 밖 대화를 자유 세션(solo)으로 옮긴다(claude·codex). 이름은 <레포>-solo-N 자동, 상위·조직 규칙 없음');
+    console.log('  --model을 빼면 kadan solo로 같은 실행기에서 마지막에 고른 모델. 새 창이 인수를 확인하고 원래 탭을 로티에서 찾았을 때만 그 탭을 닫는다. 못 찾으면 그대로 둔다');
     console.log('kadan take accept <인수ID> --summary <이어받은 목표·승인 범위와 다음 행동>');
     console.log('kadan take status <인수ID>');
     return;
   }
   const home = ledgerHome();
+  // 비서가 자유 세션을 새 감독으로 읽지 않게 프로필을 함께 넘긴다. accept는 새 창 안에서 부르므로 그 창의 프로필 환경값을 본다.
+  const noticeProfile = argv[0] === 'accept' ? process.env.KADAN_ROLE_PROFILE : flags.profile;
   const notice = details => {
     try {
-      const receipt = notifyAdoption(home, details);
+      const receipt = notifyAdoption(home, {profile: noticeProfile, ...details});
       console.log(`비서 우편함에 확인 요청 저장: ${receipt.mailId}`);
     } catch { console.error('비서 확인 요청 저장 실패. 원본 탭을 보존하고 직접 상태를 확인하세요.'); }
   };
@@ -337,10 +347,16 @@ export function cmdTake(argv, flags, {stopRole = null} = {}) {
     catch (error) { throw Object.assign(new Error(`원장을 읽지 못했다: ${error.message}`), {code: ADOPT_USAGE}); }
     // 자유 세션(solo) 승격인가: 그 solo 창 안에서 부른 kadan take, 또는 밖에서 --from <solo역할>(take accept·status는 위에서 이미 돌아갔다).
     // 승격이면 원본의 다섯 값을 먼저 고정하고(solo-promote.mjs), 하나라도 다르거나 확인하지 못하면 세션을 만들기 전에 사용법 거절로 끝낸다.
-    const promoting = promoteRequest({flags, caller: process.env.KADAN_ROLE, entries});
+    // --profile solo는 승격이 아니다: 카단 역할 안·--from·--parent를 승격 판정보다 먼저 거절하고, 슈퍼감독 조회도 하지 않는다.
+    const solo = flags.profile === SOLO_PROFILE;
+    if (solo) assertSoloTakeAllowed({flags, caller: process.env.KADAN_ROLE, entries});
+    const promoting = solo ? null : promoteRequest({flags, caller: process.env.KADAN_ROLE, entries});
     const alive = name => floor.alive(name);
-    const plan = planSuper({cwd: process.cwd(), home, entries, alive, livePid: name => floor.pid(name)});
+    const plan = solo ? null : planSuper({cwd: process.cwd(), home, entries, alive, livePid: name => floor.pid(name)});
     const resolved = resolveTake({argv, flags, plan, entries, alive, sessionName, env: process.env, detect, readSettings: readSettingsOnce,
+      solo: solo ? {cwd: process.cwd(), home, readLast: () => readSoloLast(home),
+        records: () => ({hierarchy: readActiveHierarchyStrict(entries),
+          cards: new CardStore(home).listSummaries(), works: new WorkStore(home).listLatest()})} : null,
       promote: promoting && {
         fix: () => fixSoloSource({...promoting, entries, floor, sessionName, readSettings: readSettingsOnce, lookup: conversationLookup()}),
         model: options => promoteModel({flags, readSettings: readSettingsOnce, ...options}),
@@ -357,6 +373,16 @@ export function cmdTake(argv, flags, {stopRole = null} = {}) {
     if (outside) throw Object.assign(new Error(outside), {code: ADOPT_USAGE});
     const brief = promoteBriefSender({floor, sendGuarded: guardedSend, lastStart: session => latestStartOf(session),
       retry: briefRetryOptions(), lateAutopilot: ({role, roleProfile}) => lateAutopilotFor({role, roleProfile, via: 'promote'})});
+    // 자유 세션은 늘 새 세션이다: 만들기 바로 앞에서 모델을 지금 설정으로 다시 검사하고, 그사이 이름이 쓰이기 시작했으면 남의 창에 붙지 않고 멈춘다.
+    const startSolo = (startArgv, startFlags) => {
+      const {harness, effort} = resolved.conversation;
+      assertSoloTakeChoice({runner: harness, model: flags.model, effort: flags.effort ?? effort, readSettings: readSettingsOnce});
+      try { return cmdStart(startArgv, startFlags, {createOnly: true, unusedOnly: resolved.autoNamed}); }
+      catch (error) {
+        if (error?.code !== SESSION_EXISTS) throw error;
+        throw Object.assign(new Error(`${role}은(는) 방금 다른 곳에서 쓰기 시작한 이름이다 — 다시 쳐라`), {code: ADOPT_USAGE});
+      }
+    };
     runAdopt({
       role, flags, floor, sessionName,
       // 대화는 resolveTake가 이미 정했다. 같은 대화를 다시 감지하지 않고 그대로 넘긴다.
@@ -390,6 +416,7 @@ export function cmdTake(argv, flags, {stopRole = null} = {}) {
       // 첫 안내는 cmdStart 직후 고정한 세대에만 보내고, 사람 최근 입력 보류면 보호 시간 뒤 제한 재시도한다(start-brief.mjs).
       start: brief.startWith(cmdStart, sessionName),
       send: brief.send,
+      ...(solo ? {start: brief.startWith(startSolo, sessionName)} : {}),
     });
   } catch (error) {
     if (argv[0] !== 'status' && error.code !== ADOPT_USAGE) notice({id: error.adoptionId || (argv[0] === 'accept' ? argv[1] : undefined),
