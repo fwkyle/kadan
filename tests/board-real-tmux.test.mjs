@@ -55,7 +55,8 @@ process.stdout.write('\\x1b[?2004hREADY');\n`);
 });
 
 for (const [name, newline] of [['LF', '\n'], ['CR', '\r']]) {
-  test(`격리 tmux: zsh에 여러 줄(${name})을 붙여넣어도 실행되지 않고 입력 줄에 남는다`, { skip: !hasZsh && 'zsh 없음' }, async () => {
+  const skip = !hasZsh && 'zsh 없음';
+  test(`격리 tmux: zsh에 여러 줄(${name})을 붙여넣어도 실행되지 않고 입력 줄에 남는다`, { skip }, async () => {
     const session = `kadan-board-paste-zsh-${name}`, dir = tempDir('board-zsh-');
     const first = path.join(dir, '1'), second = path.join(dir, '2');
     await withPane(session, ['env', 'PS1=READY> ', 'zsh', '-f', '-i'], async () => {
@@ -76,6 +77,7 @@ test('격리 tmux: 글자마다 tmux가 실제로 옮긴 커서 칸 수와 cellW
   const glyphs = [...'✅❌⏳⚡⭐✨⏰⛔🌙🚀', ...'⚑⇡▸▶·…│┃↑↓→0#*', '가', 'A'];
   const session = 'kadan-board-width', dir = tempDir('board-width-');
   const out = path.join(dir, 'cols.json'), script = path.join(dir, 'measure.mjs');
+  const [tmpName, outName] = [`${out}.tmp`, out].map((p) => JSON.stringify(p));
   // 글자를 줄 처음에 찍고 커서 위치를 물어(ESC[6n) tmux가 센 칸 수를 얻는다.
   fs.writeFileSync(script, `import fs from 'node:fs';
 const glyphs = ${JSON.stringify(glyphs)}, cols = [];
@@ -88,7 +90,7 @@ process.stdin.on('data', (b) => {
   if (!m) return;
   got = ''; cols.push(Number(m[1]) - 1);
   if (cols.length < glyphs.length) ask();
-  else { fs.writeFileSync(${JSON.stringify(`${out}.tmp`)}, JSON.stringify(cols)); fs.renameSync(${JSON.stringify(`${out}.tmp`)}, ${JSON.stringify(out)}); }
+  else { fs.writeFileSync(${tmpName}, JSON.stringify(cols)); fs.renameSync(${tmpName}, ${outName}); }
 });
 ask();\n`);
   await withPane(session, [process.execPath, script], async () => {
@@ -101,12 +103,13 @@ ask();\n`);
 test('격리 tmux 80x12: 2칸 이모지가 든 화면이 줄을 넘기지 않고 그린 줄 그대로 보인다', async () => {
   const session = 'kadan-board-frame', dir = tempDir('board-frame-');
   const file = path.join(dir, 'frame'), script = path.join(dir, 'show.mjs');
-  const entries = buildEntries({ supers: [{ role: 'x', repos: null }], sessions: new Set(['kadan-x']), summary: null,
-    autopilotRepos: null, toSession: (role) => `kadan-${role}` });
+  const entries = buildEntries({ supers: [{ role: 'x', repos: null }], sessions: new Set(['kadan-x']),
+    summary: null, autopilotRepos: null, toSession: (role) => `kadan-${role}` });
   const marks = '✅ ❌ ⏳ ⚡ '.repeat(8);
-  const frame = renderFrame({ entries, state: { sel: 0, notice: marks.repeat(2) }, focus: 'list', panes: { side: true, desc: true, term: true },
-    cols: 80, rows: 12, term: { lines: Array(8).fill(marks), paneWidth: 80, paneHeight: 8, cursor: null }, dashboard: '연결됨',
-    desc: { status: { works: [{ title: marks }], rows: [{ title: marks }], decisions: [], alerts: { count: 0, items: [] }, recent: [] } } });
+  const status = { works: [{ title: marks }], rows: [{ title: marks }], decisions: [], alerts: { count: 0, items: [] }, recent: [] };
+  const frame = renderFrame({ entries, state: { sel: 0, notice: marks.repeat(2) }, focus: 'list',
+    panes: { side: true, desc: true, term: true }, cols: 80, rows: 12, dashboard: '연결됨', desc: { status },
+    term: { lines: Array(8).fill(marks), paneWidth: 80, paneHeight: 8, cursor: null } });
   fs.writeFileSync(file, frame);
   fs.writeFileSync(script, `import fs from 'node:fs';
 process.stdout.write(fs.readFileSync(${JSON.stringify(file)}, 'utf8') + '\\x1b]2;DRAWN\\x07');

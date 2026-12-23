@@ -18,7 +18,7 @@ const summary = {
 
 test("문자 폭: 이모지로 그려지는 기호는 2칸이고 화면에 쓰는 1칸 기호·숫자는 그대로 1칸이다", () => {
   for (const ch of ["✅", "❌", "⏳", "⚡", "⭐", "✨", "⏰", "⛔", "🌙"]) assert.equal(cellWidth(ch), 2, ch);
-  for (const ch of ["⚑", "⇡", "▸", "▶", "·", "…", "│", "┃", "↑", "↓", "→", "0", "#", "*"]) assert.equal(cellWidth(ch), 1, ch);
+  for (const ch of [..."⚑⇡▸▶·…│┃↑↓→0#*"]) assert.equal(cellWidth(ch), 1, ch);
   assert.equal(cellWidth("🇰🇷"), 2); // 지역 문자 두 개가 국기 하나(tmux 3.6a 실측 2칸)
   assert.equal(cellWidth(fit("✅ ❌ ⏳ ⚡ 끝", 7)), 7);
 });
@@ -395,7 +395,8 @@ test("board 코드는 새 세션·창·분할·크기 조절·붙기·종료 길
   const section = floor.slice(floor.indexOf("kadan board 터미널 칸"), floor.indexOf("// 카드는 pane 종료"));
   assert.ok(section.includes('"send-keys"') && section.includes("@kadan_human_input"));
   // 여러 줄 붙여넣기는 고유 임시 버퍼로만 넣고 스스로 치운다(표준 입력으로 싣기 → 괄호 붙여넣기와 함께 지우기 → 실패하면 지우기).
-  for (const part of ['["load-buffer", "-b", buffer, "-"]', '["paste-buffer", "-p", "-d", "-b", buffer, "-t", target]', '["delete-buffer", "-b", buffer]'])
+  for (const part of ['["load-buffer", "-b", buffer, "-"]', '["delete-buffer", "-b", buffer]',
+    '["paste-buffer", "-p", "-d", "-b", buffer, "-t", target]'])
     assert.equal(section.split(part).length, 2, part);
   assert.equal(section.match(/"(?:load|paste|delete|set|save)-buffer"/g).length, 3);
   for (const word of ["new-session", "split-window", "resize-", "attach", "kill-", "respawn"])
@@ -463,12 +464,18 @@ function refreshHarness() {
   let calls = 0, release = null;
   const supersOf = (roles) => ({ supervisors: { items: roles.map((role) => ({ super: role, repos: ["a"] })) } });
   const h = harness({ fetchJson: async (p) => {
-    if (p === "/api/dashboard/status") return calls++ ? new Promise((resolve) => { release = (roles) => resolve(supersOf(roles)); }) : supersOf(["a", "b"]);
+    if (p === "/api/dashboard/status") {
+      if (!calls++) return supersOf(["a", "b"]);
+      return new Promise((resolve) => { release = (roles) => resolve(supersOf(roles)); });
+    }
     if (p === "/api/dashboard/summary") return summary;
     if (p === "/api/autopilot/repos") return { repos: [] };
     return { works: [], rows: [], decisions: [], alerts: { count: 0, items: [] }, recent: [] };
   } });
-  const answer = async (roles, sessions) => { h.flags.sessions = sessions; release(roles); await new Promise((r) => setImmediate(r)); };
+  const answer = async (roles, sessions) => {
+    h.flags.sessions = sessions; release(roles);
+    await new Promise((r) => setImmediate(r));
+  };
   const shown = () => h.board.state.entries[h.board.state.sel]?.role;
   return { ...h, answer, shown };
 }

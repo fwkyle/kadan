@@ -167,7 +167,8 @@ test("상한은 글자 수가 아니라 UTF-8 바이트이고, 넘으면 tmux �
 
 test("붙여넣기는 표준 입력으로 고유 임시 버퍼에 싣고 괄호 붙여넣기로 넣으며, 글자·키와 순서를 지킨다", () => {
   const f = fake();
-  const result = sendHumanKeys(S, [{ text: "앞" }, { paste: "line1\nline2;" }, { key: "Up" }, { paste: "둘\0째" }, { text: "뒤" }], base(f));
+  const tokens = [{ text: "앞" }, { paste: "line1\nline2;" }, { key: "Up" }, { paste: "둘\0째" }, { text: "뒤" }];
+  const result = sendHumanKeys(S, tokens, base(f));
   assert.deepEqual(result, { sent: 5 });
   assert.deepEqual(f.calls.filter((c) => /^(send-keys|.*-buffer)$/.test(c[0])).map((c) => c[0]),
     ["send-keys", "load-buffer", "paste-buffer", "send-keys", "load-buffer", "paste-buffer", "send-keys"]);
@@ -198,8 +199,10 @@ test("붙여넣기가 실패하면 임시 버퍼를 지우고 delivery unknown�
 
 test("붙여넣기도 64KB 바이트 상한·키 사전 검증·안전 검사를 그대로 받고, 빈 붙여넣기는 아무것도 넣지 않는다", () => {
   const big = fake();
-  assert.throws(() => sendHumanKeys(S, [{ text: "가" }, { paste: "가".repeat(21_845) }], base(big)), { code: "KADAN_BOARD_PASTE_TOO_LARGE" });
-  assert.throws(() => sendHumanKeys(S, [{ paste: "a" }, { key: "Delete" }], base(big)), { code: "KADAN_BOARD_KEY_UNKNOWN" });
+  const tooBig = [{ text: "가" }, { paste: "가".repeat(21_845) }];
+  assert.throws(() => sendHumanKeys(S, tooBig, base(big)), { code: "KADAN_BOARD_PASTE_TOO_LARGE" });
+  const badKey = [{ paste: "a" }, { key: "Delete" }];
+  assert.throws(() => sendHumanKeys(S, badKey, base(big)), { code: "KADAN_BOARD_KEY_UNKNOWN" });
   assert.deepEqual(big.calls, []);
   const max = fake();
   assert.deepEqual(sendHumanKeys(S, [{ paste: "가".repeat(21_845) }], base(max)), { sent: 1 });
