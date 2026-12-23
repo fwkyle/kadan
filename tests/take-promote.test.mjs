@@ -353,6 +353,50 @@ test('쉬는지 확인: claude·codex 화면 표본 — 쉬는 화면만 통과,
     readSettings: () => noCheck.settings, lookup: noCheck.lookup, confirmIdle: confirmIdleScreen})(), /판정 불가: 사람 입력 확인 불가/u);
 });
 
+test('쉬는지 확인(접힌 화면·여러 줄 입력): 접힌 작업 중 표시와 빈 입력칸 모양이 아닌 화면은 남기고, 빈 입력칸은 끈다(2026-12-23 검수 2aa851d9-1·2)', () => {
+  // tmux가 좁은 창에서 접은 꼴: 줄마다 width 글자씩 자른다.
+  const wrap = (screen, width) => screen.split('\n')
+    .flatMap(line => (line.length ? line.match(new RegExp(`.{1,${width}}`, 'gu')) : [''])).join('\n');
+  const footer = '\n\n  gpt-t-sol high · ~/qa';
+  const idle = '›' + footer;
+  const rule = '─'.repeat(32);
+  const claudeTail = `\n${rule}\n  Opus | effort:high`;
+  // 1) 접힌 작업 중 표시: 줄 단위 판독은 쉬는 화면으로 읽지만(전제) 끄지 않는다.
+  const working = [
+    ['codex 32칸', wrap(codexWorking, 32)],
+    ['codex 긴 시계 32칸', wrap('• Working (1h 02m 03s • esc to interrupt)\n\n\n' + idle, 32)],
+    ['codex 백그라운드 대기 머리줄 40칸', wrap('• Waiting for background terminal (5m 12s • esc to interrupt)\n\n\n' + idle, 40)],
+    ['claude 회전 줄 낱말 중간', claudeIdle.replace('✻ Cogitated for 3m 44s · done 1:16 PM', '✢ Groov\ning… (32s · ↓ 1.7k tokens)')],
+    ['claude 회전 줄 괄호 앞', claudeIdle.replace('✻ Cogitated for 3m 44s · done 1:16 PM', '✢ Grooving…\n(32s · ↓ 1.7k tokens)')],
+    ['claude 도구 실행 줄', claudeIdle.replace('✻ Cogitated for 3m 44s · done 1:16 PM', '  ⎿  Running…\n     (4s)')],
+  ];
+  for (const [name, screen] of working) {
+    assert.equal(readStatusLine(screen).kind, 'idle', `${name}: 줄 단위 판독은 쉬는 화면으로 읽는다(전제)`);
+    assert.throws(recheck({screen}), /working: 응답 생성 중/u, name);
+  }
+  // 2) 맨 아래 입력 기호 줄 하나는 비어 보여도 빈 입력칸 모양이 아닌 화면: 줄넘김으로 떨어진 `>`, 기호 아래·위 줄의 초안, 가로줄 없는 `❯`.
+  const notEmpty = [
+    ['codex 48칸 줄넘김 꼬리 >', wrap('› ' + 'x'.repeat(46) + '>' + footer, 48)],
+    ['codex 초안 아래 줄 >', '› draft\n  >' + footer],
+    ['codex 기호 아래 줄 초안', '›\n  draft' + footer],
+    ['codex 윗줄 초안에 이어진 ›', '› draft\n›' + footer],
+    ['codex 단독 >', '>' + footer],
+    ['codex 바닥글이 접힌 32칸', wrap(codexIdle, 32)],
+    ['claude 기호 아래 줄 초안', `${rule}\n❯\n  draft${claudeTail}`],
+    ['claude 윗줄 초안에 이어진 ❯', `${rule}\n❯ draft\n❯${claudeTail}`],
+    ['claude 가로줄 없는 ❯', '❯\n\n  Opus | effort:high'],
+    ['claude 자리의 단독 >', `${rule}\n>${claudeTail}`],
+  ];
+  for (const [name, screen] of notEmpty) {
+    assert.equal(readStatusLine(screen).kind, 'idle', `${name}: 줄 단위 판독은 쉬는 화면으로 읽는다(전제)`);
+    assert.throws(recheck({screen}), /판정 불가: 맨 아래 입력칸이 빈 입력칸 모양이 아님/u, name);
+  }
+  // 3) 지나치게 막지 않는다: 좁은 창·보통 창의 빈 입력칸은 통과한다(화면의 입력 기호로 구조를 고른다).
+  assert.equal(wrap(idle, 32), idle, '32칸에서도 접히지 않는 빈 codex 화면');
+  for (const [name, screen] of [['codex 32칸 빈 입력칸', idle], ['codex 안내 문구 입력칸', codexIdle], ['claude 빈 입력칸', claudeIdle],
+    ['claude 빈 입력칸(가로줄 32칸)', `${rule}\n❯${claudeTail}`]]) assert.doesNotThrow(recheck({screen}), name);
+});
+
 // 인수 뒤 원본 정리의 결과 셋. stop은 끄기 함수 자리의 가짜다: 넘겨받은 beforeStop을 부르고, 던지면 끄지 않고 거절을 돌려준다(stopRole과 같은 꼴).
 function cleanup({now = {}, outcome = {ok: true, windowIncomplete: false}} = {}) {
   const fixed = world().fix().soloSource;

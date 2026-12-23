@@ -4,7 +4,8 @@
 // 대화 번호 찾기는 끄기 앞에서 하고, 못 찾아도 끈다(role-conversation.mjs). 찾는 동안 pane이 바뀌면 끄기 직전 소유 재확인이 막는다.
 // 자기 세션을 끄는 경우(selfStop이 참)만 끄기부터를 분리된 프로세스가 같은 `stopRole`로 처음부터 다시 한다(self-stop.mjs).
 // 앞쪽은 아래 거절 확인까지만 하고 넘긴다. 순서·출력·기록은 같다.
-// 비용: 원장 읽기 2번(소유 확인·창 정리)은 예전과 같고, 대화 찾기는 앞의 읽기를 다시 쓴다.
+// 비용: 살아 있는 세션을 끌 때 이 함수의 원장 읽기는 1번이다(소유 확인). 대화 찾기와 창 정리는 그 읽기를 다시 쓴다.
+// (beforeStop으로 넘겨받은 확인이 따로 읽는 것 — 자유 세션 승격의 끄기 직전 재대조 등 — 은 여기에 넣지 않았다.)
 import { taskIdentity } from "./task-identity.mjs";
 import { CardStore } from "./card-store.mjs";
 import { WorkStore } from "./work-store.mjs";

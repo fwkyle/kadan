@@ -17,6 +17,7 @@ import {canonicalRoleName} from './cli-basics.mjs';
 import {readLedger} from './ledger.mjs';
 import {unreadForRole} from './mail-generation.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
+import {composerIndex} from './ghost-text.mjs';
 import {executorChain} from './process-tree.mjs';
 import {confirmPaneConversation, launchStart, paneConversationTrace} from './role-conversation.mjs';
 import {PROFILE_ROLES, checkChoice, findBlocked, readSettings as readRunnerSettings, runnerChoices} from './runner-settings.mjs';
@@ -82,7 +83,30 @@ function commandModel(cmd, harness) {
 // 빈칸·줄바꿈을 모두 뺀 뒤 표시의 고정 글자만 찾는다(tmux가 낱말 중간에서 접어도, 실행기가 낱말 단위로 접어도 같다).
 // 답 본문에 같은 글이 있어도 걸린다 — 끄는 쪽이 아니라 남기는 쪽으로만 틀린다.
 const FOLDED_BACKGROUND = /\d+backgroundterminals?running|\d+shells?stillrunning/iu;
-const foldedBackground = lines => FOLDED_BACKGROUND.test(lines.join('').replace(/\s+/gu, ''));
+const folded = lines => lines.join('').replace(/\s+/gu, '');
+const foldedBackground = lines => FOLDED_BACKGROUND.test(folded(lines));
+// 같은 방식으로 접힌 작업 중 표시(2026-12-23 검수 2aa851d9-1). 줄 단위 판독(readStatusLine)은 한 줄에 `esc to interrupt`나
+// `…(`까지 있어야 작업 중으로 읽어서, 32칸 같은 좁은 창에서 접히면 쉬는 화면으로 읽힌다. 빈칸을 뺀 꼴은 차례로
+// codex `• Working (… • esc to interrupt)`·`• Waiting for background terminal (… • esc to interrupt)`,
+// claude 회전 줄 `✢ Grooving… (12s · …)`, 도구 실행 줄 `⎿  Running… (4s)`이다. 답 본문에 같은 글이 있어도 걸린다(남기는 쪽).
+const FOLDED_WORKING = /esctointerrupt|[✻✶✳✢✽·*⏺][^()]{1,40}?(?:…|\.\.\.)\(|⎿Running(?:…|\.\.\.)\(/iu;
+const foldedWorking = lines => FOLDED_WORKING.test(folded(lines));
+
+// 맨 아래 입력칸이 "빈 입력칸 모양"인가(2026-12-23 검수 2aa851d9-2). 화면의 입력 기호로 구조를 고른다(감독 결정):
+// `›`면 codex 구조, `❯`면 claude 구조이고, 단독 `>`는 어느 쪽에서도 빈 입력칸으로 보지 않는다(줄넘김으로 떨어진 초안 꼬리일 수 있다).
+// 구조는 추천 문구 판독이 쓰는 composerIndex 그대로다 — codex: 기호 줄 바로 아래가 빈 줄이고 그 아래는 상태 줄(+단축키 줄)뿐,
+// claude: 첫 칸의 `❯` 바로 위아래가 가로줄이고 그 아래는 바닥글뿐. 그래서 기호 아래 줄에 적힌 초안(`›\n  draft`, `❯\n  draft`)은 걸러진다.
+// 여기서 더 보는 것은 둘이다: 기호 줄 자체가 비었는가, codex 기호 줄 바로 위가 빈 줄인가(윗줄 초안에 이어진 `›` 줄을 거른다).
+// 모양을 확인하지 못하면(바닥글이 접힌 좁은 창 포함) 빈 입력칸이 아닌 것으로 본다 — 남기는 쪽으로만 틀린다.
+const EMPTY_CODEX_COMPOSER = /^\s*›\s*(?:Ask Codex to do anything)?\s*$/u;
+const EMPTY_CLAUDE_COMPOSER = /^❯\s*$/u;
+function emptyComposer(screen) {
+  const lines = screen.split('\n');
+  const index = composerIndex(lines);
+  if (index < 0) return false;
+  if (EMPTY_CLAUDE_COMPOSER.test(lines[index])) return true;
+  return EMPTY_CODEX_COMPOSER.test(lines[index]) && (lines[index - 1] ?? '').trim() === '';
+}
 
 // 1단계 원본 고정. 하나라도 다르거나 확인하지 못하면 시작 전에 거절한다(ADOPT_USAGE: 종료 2, 아무것도 바뀌지 않는다).
 // 돌려주는 값: {soloSource(요청 기록에 적을 다섯 값), executorPid?(claude만: 권한 옵션 검사용 본체 PID), model?, effort?(원본 명령의 값)}
@@ -220,6 +244,10 @@ export function soloSourceRecheck({soloSource, floor, read, readSettings, lookup
     const input = lastInputLine(screen);
     if (!input?.empty) throw new Error('판정 불가: 맨 아래 입력칸이 비어 있지 않음(초안·선택지)');
     if (backgroundMarker(screen) !== null || foldedBackground(input.above)) throw new Error('백그라운드 작업 표시가 있음');
+    // 좁은 창에서 접힌 작업 중 표시는 위 판독이 쉬는 화면으로 읽는다. 입력 줄 위에서 빈칸을 걷고 한 번 더 본다.
+    if (foldedWorking(input.above)) throw new Error('working: 응답 생성 중');
+    // 그 줄 하나만 비어 있어도 초안일 수 있다(기호 아래 줄의 초안, 줄넘김으로 떨어진 `>`). 실행기의 빈 입력칸 모양까지 맞아야 한다.
+    if (!emptyComposer(screen)) throw new Error('판정 불가: 맨 아래 입력칸이 빈 입력칸 모양이 아님(여러 줄 초안·접힌 화면)');
   };
 }
 
