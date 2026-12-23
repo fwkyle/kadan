@@ -1,6 +1,6 @@
 // kadan autopilot on/off/status — Autopilot 명령. 단계표: docs/autopilot-levels.md. 설계: docs/daily/research/2026-10-23_나이트-모드.md
 // 새 권한이 아니다: kyle의 현재 말을 기록하고 슈퍼감독에게 나눠 줄 뿐, 승인·머지·결정 답은 대신하지 않는다.
-import {appendLedger, readLedger} from '../ledger.mjs';
+import {appendLedger, readLastAutopilotEvent, readLedger} from '../ledger.mjs';
 import {isUserActor, isSupervisorActor} from '../actors.mjs';
 import {superProfiles} from '../super-role.mjs';
 import {WorkStore} from '../work-store.mjs';
@@ -236,6 +236,18 @@ function deliverCommand(args, {home, by, now, entries, state, deps}) {
   return {on: true, delivered: results, skipped};
 }
 
+// 켜져 있을 때만 받는다. 끝났지만 요약 전인 켜짐도 꺼짐으로 보고 거절한다(마무리는 on/off/감시기 몫). 역할 세션·사람 모두 쓸 수 있다.
+// 켜졌는지는 마지막 autopilot 한 건이 정하므로 원장 전체를 읽지 않는다(원장이 10배여도 한 줄이다).
+function noteCommand(words, flags, {home, by, now, deps}) {
+  const entries = deps.readEntries ? deps.readEntries() : [readLastAutopilotEvent(home)];
+  if (!autopilotState(entries, now).on) {
+    throw Object.assign(new Error('Autopilot이 켜져 있을 때만 기록할 수 있습니다'), {exitCode: 2});
+  }
+  const event = buildAutopilotNote({words, flags, by, now});
+  (deps.record ?? (entry => appendLedger(entry, home)))(event);
+  return noteLine(event);
+}
+
 // deps(시험용 주입): now, sendMail(role, message), readWorks, readEntries, readDecisions, record, notify, readBody.
 export function autopilotCommand(args, flags, {home, by, deps = {}}) {
   const [sub, ...rest] = args;
@@ -245,6 +257,7 @@ export function autopilotCommand(args, flags, {home, by, deps = {}}) {
   if (sub === 'picks') return picksCommand(flags, {home, deps}, rest);
   if (sub === 'summary') return summaryCommand(flags, {home, deps});
   const now = (deps.now ?? Date.now)();
+  if (sub === 'note') return noteCommand(rest, flags, {home, by, now, deps});
   const entries = (deps.readEntries ?? (() => readLedger(home)))();
   const state = autopilotState(entries, now);
 
@@ -254,13 +267,6 @@ export function autopilotCommand(args, flags, {home, by, deps = {}}) {
       last: lastRun(entries, state)};
   }
   if (sub === 'deliver') return deliverCommand(rest, {home, by, now, entries, state, deps});
-  if (sub === 'note') {
-    // 켜져 있을 때만 받는다. 끝났지만 요약 전인 켜짐도 꺼짐으로 보고 거절한다(마무리는 on/off/감시기 몫). 역할 세션·사람 모두 쓸 수 있다.
-    if (!state.on) throw Object.assign(new Error('Autopilot이 켜져 있을 때만 기록할 수 있습니다'), {exitCode: 2});
-    const event = buildAutopilotNote({words: rest, flags, by, now});
-    (deps.record ?? (entry => appendLedger(entry, home)))(event);
-    return noteLine(event);
-  }
   if (!['on', 'off'].includes(sub)) throw new Error(`알 수 없는 autopilot 명령. ${USAGE}`);
 
   const actor = isUserActor(by) ? 'human' : isSupervisorActor(by, superTable(entries)) ? 'super' : null;
