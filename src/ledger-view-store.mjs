@@ -52,8 +52,14 @@ export const metaSet = (db, key, value) => db.prepare(
   'INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
 ).run(key, String(value));
 
-export function openLedgerView(home, {afterFirstRead} = {}) {
+// 조회 캐시 쓰기 잠금을 기다리는 기본 한도(ms). 감시기와 대부분의 창구가 쓴다. 역할·잠재움 창구만 0으로 부른다.
+export const CACHE_BUSY_MS = 15000;
+
+export function openLedgerView(home, {afterFirstRead, busyMs = CACHE_BUSY_MS} = {}) {
   assertTestHome(home);
+  if (!Number.isInteger(busyMs) || busyMs < 0 || busyMs > 0x7fffffff) {
+    throw new RangeError('조회 캐시 잠금 대기 시간은 0 이상의 정수(ms)여야 합니다');
+  }
   const file = ledgerViewPath(home), dir = path.dirname(file);
   fs.mkdirSync(dir, {recursive:true, mode:0o700});
   let fileStat;
@@ -63,7 +69,7 @@ export function openLedgerView(home, {afterFirstRead} = {}) {
   }
   const db = new DatabaseSync(file);
   try {
-    db.exec('PRAGMA busy_timeout=15000; PRAGMA synchronous=FULL;');
+    db.exec(`PRAGMA busy_timeout=${busyMs}; PRAGMA synchronous=FULL;`);
     // 잠금 전 검사는 WAL 전환 전에 명백히 남의 파일을 거르는 용도이며, 판정의 원본은 잠금 안 검사다.
     // 표 개수와 표식을 한 문장(한 스냅샷)으로 읽어 두 읽기 사이에 다른 열기가 끼는 경합을 없앤다.
     // 알려진 한계: 이 검사와 enableWal 사이에는 잠금 없는 틈이 있다. SQLite는 트랜잭션 안에서 WAL로 바꿀 수 없지만,
@@ -77,7 +83,9 @@ export function openLedgerView(home, {afterFirstRead} = {}) {
     if ((first.id !== 0 && first.id !== APP_ID) || (first.id === 0 && first.n !== 0)) {
       throw new Error('다른 종류의 조회 캐시입니다');
     }
-    enableWal(db);
+    // enableWal은 busy_timeout과 별개로 15초까지 다시 시도한다. 짧게 부른 쪽은 WAL이 아닐 때 한 번만 해 본다.
+    if (busyMs >= CACHE_BUSY_MS) enableWal(db);
+    else if (db.prepare('PRAGMA journal_mode').get().journal_mode !== 'wal') db.exec('PRAGMA journal_mode=WAL');
     db.exec('BEGIN IMMEDIATE');
     // 잠금 안에서 다시 읽은 값이 원본이다. 첫 검사 뒤 다른 열기·다른 작성자가 끼었을 수 있다.
     const mark = db.prepare('PRAGMA application_id').get().application_id;

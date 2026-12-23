@@ -204,11 +204,13 @@ test('본문을 풀지 않는 감시 줄에 완료 우편 표지가 잘못 붙�
   }
 });
 
-test('창에 넣은 알림의 작업 주소가 완료 우편의 짧은 원발령 주소와 겹치는 원장: 읽음을 막고 새 줄 0건(겹치지 않으면 읽음 1건)', () => {
+test('창에 넣은 알림의 작업 주소는 원발령 계산에 세지 않는다: 읽음 1건. 저장이 세는 줄(우편)의 주소가 겹치는 원장은 읽음을 막고 새 줄 0건', () => {
   // 재현 자료의 출처: 재검수 3(exec-4b999f69) 근거 폴더 reminder-task-address.test.mjs(두 저장소를 번갈아 돌리는 부분만 뺐다).
-  // 이 줄들은 모두 저장 함수(appendLedger)가 받아 준 줄이다. 우편함 출력에서는 알림의 작업 주소가 빠지지만 검사는 원본 줄로 한다.
+  // 앞의 두 원장은 모두 저장 함수(appendLedger)가 받아 준 줄이다. 예전에는 알림 주소가 other/short일 때 전체·좁은 읽기가 똑같이
+  // 막았고 이 시험이 그것을 고정했지만, 저장이 받은 원장을 읽기가 거절하는 결함이었다(tests/ledger-completion-consistency.test.mjs).
+  // 전체 읽기와 좁은 읽기가 같아야 한다는 원칙은 그대로이고, 실제로 깨진 연결은 셋째 원장이 본다.
   const id = '00000000-0000-4000-8000-000000000444';
-  for (const taskId of ['other/unrelated', 'other/short']) {
+  const make = taskId => {
     const home = freshHome();
     saveMailBody('fixture-body', '격리 시험 질문', home);
     appendLedger({kind: 'send', t: T, role: 'fixture-worker', by: 'fixture-owner', taskId: 'short', expectReply: true, mailId: id,
@@ -217,21 +219,28 @@ test('창에 넣은 알림의 작업 주소가 완료 우편의 짧은 원발령
       by: 'fixture-watch', taskId}, home);
     appendLedger({kind: 'done', t: T, role: 'fixture-worker', taskId: 'short', executionKey: 'fixture/short', result: 'ok'}, home);
     assert.equal(readStream(home, MAIL).at(-1).systemGenerated, 'task-completion');
-    const conflict = taskId === 'other/short', expected = message(() => readMailboxLedger(home));
-    assert.equal(expected, conflict ? '도메인 원장 완료 우편 연결 손상' : null);
-    for (const read of [readSendLedger, readMailboxLedgerNarrow, readSendLedgerNarrow]) assert.equal(message(() => read(home)), expected, read.name);
-    const observed = attempt(home, () => new Mailbox(home, 'fixture-worker').acknowledge(id, 'fixture-worker'));
-    if (conflict) {
-      assert.equal(observed.error, expected);
-      assert.equal(observed.appended, 0);
-    } else {
-      assert.equal(observed.value.read, true);
-      assert.equal(observed.appended, 1);
-      // 우편함 출력의 알림 줄에는 작업 주소가 없다(출력용 다듬기는 그대로다).
-      const reminder = readMailboxLedgerNarrow(home).find(entry => entry.kind === 'watch-mail-reminder');
-      assert.deepEqual(Object.keys(reminder).sort(), ['action', 'delivery', 'kind', 'mailId', 'role', 't']);
-    }
+    return home;
+  };
+  const acknowledge = home => attempt(home, () => new Mailbox(home, 'fixture-worker').acknowledge(id, 'fixture-worker'));
+  for (const taskId of ['other/unrelated', 'other/short']) {
+    const home = make(taskId);
+    for (const read of [readMailboxLedger, readSendLedger, readMailboxLedgerNarrow, readSendLedgerNarrow]) assert.equal(message(() => read(home)), null, read.name);
+    const observed = acknowledge(home);
+    assert.equal(observed.value.read, true);
+    assert.equal(observed.appended, 1);
+    // 우편함 출력의 알림 줄에는 작업 주소가 없다(출력용 다듬기는 그대로다).
+    const reminder = readMailboxLedgerNarrow(home).find(entry => entry.kind === 'watch-mail-reminder');
+    assert.deepEqual(Object.keys(reminder).sort(), ['action', 'delivery', 'kind', 'mailId', 'role', 't']);
   }
+  // 알림 자리(순번 2)에 겹치는 주소를 적은 우편이 있는 원장: 저장 함수라면 이 완료에 결과 우편을 만들지 않는다.
+  const rows = STREAMS.flatMap(stream => readStream(make('other/short'), stream).map(value => ({stream, value})));
+  const broken = build([...rows.filter(row => row.stream !== SYSTEM), {stream: MAIL, value: {t: T, kind: 'send', transport: 'mailbox', mailId: 'fixture-note',
+    role: 'fixture-owner', by: 'fixture-worker', taskId: 'other/short', _ledgerOrder: 2}}].sort((x, y) => x.value._ledgerOrder - y.value._ledgerOrder));
+  const expected = '도메인 원장 완료 우편 연결 손상';
+  for (const read of [readMailboxLedger, readSendLedger, readMailboxLedgerNarrow, readSendLedgerNarrow]) assert.equal(message(() => read(broken)), expected, read.name);
+  const observed = acknowledge(broken);
+  assert.equal(observed.error, expected);
+  assert.equal(observed.appended, 0);
 });
 
 // ── 변형의 손상 모델 분류: 바꾸기 전 줄의 출처가 아니라 "바뀐 줄을 저장 함수가 그대로 기록하는가"로 가른다 ──
