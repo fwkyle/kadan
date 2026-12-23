@@ -477,13 +477,14 @@ export function dashView(db, source, meta) {
 // 처음 만들 때는 holdRows마다 커밋하고 다시 잠근다(감시기 쓰기 잠금 대기를 짧게 유지).
 // read(view, {db, info, source})는 같은 캐시 잠금·같은 원본 시점에서 불린다. 그 안에서 storageSnapshot·mailboxView를 부르면
 // 같은 원본 시점을 다시 쓴다(한 시점 읽기). 원본 snapshot 안에서 이 함수를 부르지 않는다(바깥의 낡은 원본으로 캐시를 판정한다).
-export function withDashState(home, read, {holdRows = HOLD_ROWS} = {}) {
+// busyMs: 캐시 쓰기 잠금을 기다릴 한도(기본 15초). 0이면 잠겨 있을 때 바로 SQLITE_BUSY를 던진다(source-tail.mjs isBusy).
+export function withDashState(home, read, {holdRows = HOLD_ROWS, busyMs} = {}) {
   for (;;) {
     const out = withLedgerView(home, (db, info, source) => {
       if (!db) return {value: null, done: true};
       const {done, meta} = applyDashState(db, info, source, holdRows);
       return done ? {done, value: read(dashView(db, source, meta), {db, info, source})} : {done};
-    });
+    }, {busyMs});
     if (out.done) return out.value;
   }
 }

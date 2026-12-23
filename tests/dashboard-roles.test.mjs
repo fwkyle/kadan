@@ -479,7 +479,8 @@ test('createDashboardReaders 역할 창구: 잠든 역할이 있어도 동기 �
         assert.deepEqual([a.sleeping.map(i => i.role), b.sleeping.map(i => i.role)], [['app-잠든역할'], ['app-잠든역할']]);
         const sessionsCalls = () => shim.calls().filter(line => line.includes('list-sessions')).length;
         assert.equal(sessionsCalls(), 1, '잠든 역할 조립이 동기 strictSessions를 다시 부르지 않고, 겹친 요청은 1회 공유');
-        // 역할 요청의 비동기 세션 조회를 350ms 늦춘 동안 같은 서버의 잠재움 목록은 막히지 않는다.
+        // 역할 요청의 비동기 세션 조회를 350ms 늦춘 동안 같은 서버의 다른 창구는 막히지 않는다.
+        // 잠재움 목록도 비동기라 진행 중인 같은 세션 조회를 같이 기다린다(tmux를 다시 부르지 않는다).
         const delayed = path.join(shim.dir, 'delayed');
         fs.rmSync(delayed);
         let rolesDone = false;
@@ -489,11 +490,12 @@ test('createDashboardReaders 역할 창구: 잠든 역할이 있어도 동기 �
           await new Promise(resolve => setTimeout(resolve, 10));
         }
         assert.ok(fs.existsSync(delayed), '역할 요청의 세션 조회가 늦추기에 들어갔다');
-        const sleeping = await get(port, '/api/dashboard/sleeping?fresh');
-        assert.equal(sleeping.status, 200);
-        assert.equal(rolesDone, false, '역할 요청이 기다리는 동안 잠재움 목록이 먼저 끝난다');
+        const sleeping = get(port, '/api/dashboard/sleeping?fresh');
+        assert.equal((await get(port, '/api/dashboard/how-to')).status, 200);
+        assert.equal(rolesDone, false, '역할·잠재움 요청이 기다리는 동안 다른 창구가 먼저 끝난다');
+        assert.equal((await sleeping).status, 200);
         assert.equal((await roles).status, 200);
-        assert.equal(sessionsCalls(), 3, '역할 1회(비동기) + 잠재움 목록 1회(자기 창구의 동기 조회)');
+        assert.equal(sessionsCalls(), 2, '첫 묶음 1회 + 역할·잠재움이 같이 쓴 1회');
       } finally {
         server.close();
       }
