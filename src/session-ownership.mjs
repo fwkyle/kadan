@@ -1,9 +1,23 @@
 // Why: 역할 원본 이름·현재 세대·PID를 함께 대조하여 다른 세션에 입력하거나 종료하지 않는다.
+import {canonicalRoleName} from './cli-basics.mjs';
+
 const deny = (code, message) => {
   const error = new Error(message);
   Object.assign(error, {code, delivery:'not-sent'});
   throw error;
 };
+
+// 점·공백이 든 폴더에서 옛 `kadan super`가 정규화하지 않은 이름(`my.app-슈퍼감독`)으로 띄운 슈퍼감독의 원장 이름(2026-12-23).
+// 관계표·업무·카드·우편이 모두 그 이름으로 적혀 있어, 다른 이름으로 바꿔 부르지 않고 원장에 적힌 이름을 그대로 쓴다.
+// 그 세션의 마지막 시작 기록이 슈퍼감독이고, 받은 이름이 적힌 이름이거나 그 정규화한 이름일 때만 돌려준다. 아니면 null
+// (다른 글자의 이름·다른 프로필은 지금처럼 이름 충돌이나 부정확한 이름으로 거절된다). 세션 주소는 sessionOf로 만든다.
+export function legacySuperName(entries, role) {
+  const canonical = canonicalRoleName(role), session = `kadan-${canonical}`;
+  const start = entries.findLast(e => e?.kind === 'start' && e.session === session);
+  if (start?.roleProfile !== 'super' || typeof start.role !== 'string' || start.role === canonical) return null;
+  return canonicalRoleName(start.role) === canonical && (role === start.role || role === canonical) ? start.role : null;
+}
+export const sessionOf = role => `kadan-${canonicalRoleName(role)}`;
 
 export function sessionOwner(entries, session, role) {
   let start = null, ended = false, revive = null;

@@ -13,6 +13,7 @@ import {readLedger, readMailLedger} from '../src/ledger.mjs';
 import {COMMANDS, LEGACY_ALIASES, WINDOW_NOTICE_COMMANDS} from '../src/cli.mjs';
 import {SUPER_EXISTS_REFRESH_HINT, TAKE_USAGE, nextUnusedConductorRole, planTake, resolveTake, takeModel}
   from '../src/take-plan.mjs';
+import {planSuper} from '../src/commands/super.mjs';
 import {asHome, asSettings, c} from './helpers/start-as-fixture.mjs';
 import {promoteBriefSender} from '../src/start-brief.mjs';
 import {lateAutopilotFor} from '../src/commands/start.mjs';
@@ -224,13 +225,14 @@ test('[21f9466a-6] 이름·--parent·폴더 이름 경계: `-`·앞뒤 하이픈
   assert.equal(planTake({argv: ['정상-감독'], plan: spacedAttach}).role, '정상-감독');
 });
 
-test('[21f9466a-6·2ba5e991-2·2ba5e991-3] 실물 CLI: 이름 `-`·값 없는 --resume·--dry-run·빈칸 폴더는 take 문구로 종료 2', () => {
+test('[21f9466a-6·2ba5e991-2·2ba5e991-3] 실물 CLI: 이름 `-`·값 없는 --resume·--dry-run은 take 문구로 종료 2, 빈칸 폴더는 이름에서 막히지 않는다', () => {
   const model = ['--harness', 'claude', '--model', 'claude-t-opus'];
   for (const [args, pattern, repoName] of [
     [['take', '-', '--resume', 'abc', ...model], /쓸 수 없는 이름: -/],
     [['take', '--resume', ...model], /--resume에는 대화 ID 하나/],
     [['take', '--dry-run', '--resume', 'abc', ...model], /take에서 쓸 수 없는 옵션: --dry-run/],
-    [['take', '--resume', 'abc', ...model], /역할 이름\(my repo-슈퍼감독\)을 쓸 수 없다 — kadan take <이름>/, 'my repo'],
+    // 빈칸 폴더의 자동 이름은 planSuper가 정규화한다(my-repo-슈퍼감독). 이름은 통과하고 없는 대화 번호에서 멈춘다.
+    [['take', '--resume', 'abc', ...model], /대화 기록을 찾지 못했다: abc/, 'my repo'],
   ]) {
     const {run, letters, starts} = runCli(args, repoName ? {repoName} : {});
     assert.equal(run.status, 2, `${args.join(' ')}\n${run.stderr}`);
@@ -295,8 +297,35 @@ test('#561 합류: 실제 cmdTake 배선이 promoteBriefSender·startWith(cmdSta
   const body = source.slice(source.indexOf('export function cmdTake('), source.indexOf('export function cmdAutostart('));
   assert.ok(body.length > 0);
   for (const pattern of [/const brief = promoteBriefSender\(\{floor, sendGuarded: guardedSend/, /lateAutopilotFor\(\{role, roleProfile, via: 'promote'\}\)/,
-    /start: brief\.startWith\(cmdStart, sessionName\)/, /send: brief\.send/, /role: process\.env\.KADAN_ROLE \|\| role/])
+    /start: brief\.startWith\(cmdStart, sessionName\)/, /send: brief\.send/, /role: takeNoticeRole\(\{sub: argv\[0\], role, caller: process\.env\.KADAN_ROLE\}\)/])
     assert.match(body, pattern);
   // 창 설정 확인은 이름·모델 결정(resolveTake)보다 앞이다.
   assert.ok(body.indexOf('requireWindowChoice()') < body.indexOf('resolveTake('));
+});
+
+// ---- 폴더 이름을 정규화한 이름이 꺼진 남의 역할과 겹칠 때(planSuper의 conflict + ended) ----
+test('꺼진 역할과 겹침: 겹치지 않는 이름·감독은 그대로 올리고, 겹치는 이름만 꺼져 있다고 알리며 멈춘다', () => {
+  const role = 'qa-app-슈퍼감독', session = `kadan-${role}`;
+  // 반대 방향(qa.app이 꺼져 있고 qa-app에서 올림)도 같다. qa-app은 자동 감독 이름도 쓸 수 있다.
+  const back = [{kind: 'start', role, session, cwd: '/w/qa.app', roleProfile: 'super', cmd: 'claude', panePid: 1}, {kind: 'stop', role, session, sleep: true}];
+  const other = planSuper({cwd: '/w/qa-app', home: '/nonexistent', entries: back, alive: () => false, rootOf: dir => dir});
+  usage(() => planTake({plan: other, entries: back}), /꺼져 있는 kadan-qa-app-슈퍼감독과 겹친다.*\/w\/qa\.app/);
+  assert.equal(planTake({argv: ['내-슈퍼감독'], plan: other, entries: back}).role, '내-슈퍼감독');
+  assert.deepEqual(planTake({flags: {profile: 'conductor'}, plan: other, entries: back}), {role: 'qa-app-감독', profile: 'conductor', parent: '@user'});
+  const entries = [{kind: 'start', role, session, cwd: '/w/qa-app', roleProfile: 'super', cmd: 'claude', panePid: 1}, {kind: 'stop', role, session, sleep: true}];
+  const plan = planSuper({cwd: '/w/qa.app', home: '/nonexistent', entries, alive: () => false, rootOf: dir => dir});
+  assert.deepEqual([plan.action, plan.ended], ['conflict', true]);
+  const go = (argv, flags = {}) => planTake({argv, flags, plan, entries});
+  assert.deepEqual(go(['내-슈퍼감독']), {role: '내-슈퍼감독', profile: 'super', parent: '@user'});
+  assert.deepEqual(go(['내-슈퍼감독'], {profile: 'super'}), {role: '내-슈퍼감독', profile: 'super', parent: '@user'});
+  assert.deepEqual(go(['내-감독'], {parent: '@user'}), {role: '내-감독', profile: 'super', parent: '@user'});
+  assert.deepEqual(go(['내-감독'], {profile: 'conductor'}), {role: '내-감독', profile: 'conductor', parent: '@user'});
+  assert.deepEqual(go(['내-감독'], {profile: 'conductor', parent: '윗분'}), {role: '내-감독', profile: 'conductor', parent: '윗분'});
+  // 이름 없는 감독은 겹침이 아니라 폴더 이름의 점 때문에 멈춘다(전과 같다).
+  usage(() => go([], {profile: 'conductor'}), /역할 이름\(qa\.app-감독\)을 쓸 수 없다/);
+  for (const [argv, flags] of [[[], {}], [[], {profile: 'super'}], [[role], {}], [[role], {profile: 'super'}], [[role], {profile: 'conductor'}],
+    [[role], {profile: 'conductor', parent: '윗분'}]]) {
+    usage(() => go(argv, flags), /꺼져 있는 kadan-qa-app-슈퍼감독과 겹친다.*\/w\/qa-app.*kadan take <다른 이름>/);
+    assert.throws(() => go(argv, flags), error => !/살아 있지만/.test(error.message));
+  }
 });

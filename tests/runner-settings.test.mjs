@@ -292,7 +292,7 @@ test('unblock --roles: 전체 차단에서 일부를 풀면 나머지 역할을 
   const f = fixture(); initialize(f);
   blocker(f)(undefined, '전체 금지');
   const out = unblocker(f)('reviewer,senior');
-  const after = {model: ASTRA, roles: without('reviewer', 'senior'), reason: '전체 금지'};
+  const after = {model: ASTRA, roles: without('reviewer', 'senior'), fromGlobal: true, reason: '전체 금지'};
   assert.deepEqual(blockedOf(f), [after]);
   assert.deepEqual([f.records.at(-1).before, f.records.at(-1).after], [{model: ASTRA, reason: '전체 금지'}, after]);
   assert.equal(out.summary, 'gpt-6-astra 차단 해제: 풀린 역할 reviewer, senior'
@@ -305,6 +305,59 @@ test('unblock --roles: 전체 차단에서 일부를 풀면 나머지 역할을 
   assert.equal(unblocker(g)(SETTINGS_ROLES.join(',')).summary, 'gpt-6-astra 차단 해제: 풀린 역할 모든 역할 · 남은 차단 없음');
   assert.deepEqual(blockedOf(g), []);
   assert.equal(g.records.at(-1).after, null);
+});
+
+// 자유 세션(solo)은 설정 자리가 없어 역할 없이 묻는다(TODO:KDN-TODO-846): 전역 차단의 일부만 풀어도 solo는 계속 막힌다.
+const heldFor = (f, role) => Boolean(findBlocked(readSettings(f.home), role, ASTRA));
+
+test('전역 차단에서 일부 역할만 풀면 그 역할만 풀리고 solo는 계속 막히며, 통째로 풀거나 남은 역할을 다 풀면 함께 풀린다', () => {
+  for (const finish of [undefined, without('reviewer', 'worker', 'worker-hard').join(',')]) {
+    const f = fixture(); initialize(f);
+    blocker(f)(undefined, '전체 금지');
+    assert.equal(heldFor(f, null), true);
+    unblocker(f)('reviewer');
+    assert.deepEqual(SETTINGS_ROLES.filter(role => !heldFor(f, role)), ['reviewer']);
+    for (const none of [null, undefined]) assert.equal(heldFor(f, none), true, '표식이 solo를 막는다');
+    unblocker(f)('worker,worker-hard');
+    assert.deepEqual(blockedOf(f), [{model: ASTRA, roles: without('reviewer', 'worker', 'worker-hard'),
+      fromGlobal: true, reason: '전체 금지'}]);
+    assert.deepEqual([heldFor(f, 'worker'), heldFor(f, null)], [false, true], '더 풀어도 표식은 남는다');
+    unblocker(f)(finish);
+    assert.deepEqual(blockedOf(f), []);
+    assert.equal(heldFor(f, null), false);
+  }
+});
+
+test('처음부터 역할별로 막은 모델은 역할을 모두 적었어도 표식이 없고 solo를 막지 않는다', () => {
+  for (const roles of [without('reviewer'), SETTINGS_ROLES]) {
+    const f = fixture(); initialize(f);
+    blocker(f)(roles.join(','), '역할별 금지');
+    assert.deepEqual(blockedOf(f), [{model: ASTRA, roles, reason: '역할별 금지'}]);
+    assert.deepEqual([heldFor(f, 'worker'), heldFor(f, null)], [true, false]);
+    unblocker(f)('worker');
+    assert.equal(Object.hasOwn(blockedOf(f)[0], 'fromGlobal'), false, '일부를 풀어도 표식이 생기지 않는다');
+    assert.equal(heldFor(f, null), false);
+  }
+});
+
+test('표식이 있는 항목에 역할을 더 막아도 표식이 남고, 모든 역할이 차거나 전체로 막으면 표식 없는 전역 차단이 된다', () => {
+  const f = fixture(); initialize(f);
+  blocker(f)(undefined, '전체 금지');
+  unblocker(f)('reviewer,worker');
+  blocker(f)('worker', '다시 금지');
+  const [marked] = blockedOf(f);
+  assert.deepEqual({...marked, roles: [...marked.roles].sort()},
+    {model: ASTRA, roles: without('reviewer').sort(), fromGlobal: true, reason: '다시 금지'});
+  assert.deepEqual([heldFor(f, 'reviewer'), heldFor(f, null)], [false, true]);
+  assert.throws(() => blocker(f)('worker', '다시 금지'), /바뀐 것이 없다/);
+  blocker(f)('reviewer', '모두 금지');
+  assert.deepEqual(blockedOf(f), [{model: ASTRA, reason: '모두 금지'}]);
+
+  const g = fixture(); initialize(g);
+  blocker(g)(undefined, '전체 금지');
+  unblocker(g)('reviewer');
+  blocker(g)(undefined, '전체 금지');
+  assert.deepEqual(blockedOf(g), [{model: ASTRA, reason: '전체 금지'}]);
 });
 
 test('unblock --roles worker-hard: worker 차단이 남아 여전히 막히면 요약에 그렇게 적는다', () => {

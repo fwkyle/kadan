@@ -172,7 +172,9 @@ export function TreeList({ forest, model, sessions, fold, expanded, selected, on
   const pick = (unit: Unit, tag: string) => <button type="button" className={`smt-pick smt-k-${unit.kind}${selected === unit.role ? " smt-on" : ""}`}
     aria-pressed={selected === unit.role} title={unit.role} onClick={() => onSelect(unit.role)}>
     <ShapeIcon harness={harnessName(unit)} state={unit.state} /><span className="smt-nm">{unit.role}</span><span className="smt-tag">{tag}</span></button>;
-  const leaf = (unit: Unit) => <div key={unit.role} className="smt-row smt-leaf">{pick(unit, unitLine(unit))}</div>;
+  // 목록에는 툴팁의 종류 글자가 보이지 않으므로 자유 세션만 줄 안에 종류를 적는다. 다른 역할 줄은 그대로다.
+  const leafTag = (unit: Unit) => (unit.kind === "solo" ? `${KIND_LABEL.solo} · ` : "") + unitLine(unit);
+  const leaf = (unit: Unit) => <div key={unit.role} className="smt-row smt-leaf">{pick(unit, leafTag(unit))}</div>;
   // 감독 줄(가지)은 접지 않고 전부 보인다. 작업자·검수자(잎)는 그림의 한 줄과 같은 순서다(arrange):
   // 살아 있는 것 → "+N 더 보기" → 줄 끝의 "오래된 미확정 N" 묶음(누르면 그 자리에 펼침).
   // 하위 없는 슈퍼감독 묶음(bundle)은 그림처럼 전부를 넘침 대상으로만 본다.

@@ -13,7 +13,7 @@ import {SESSION_EXISTS, cmdStart, isDuplicateSessionFailure} from '../src/comman
 import {nextSoloName, soloNameBase} from '../src/solo-name.mjs';
 import {readSoloLast, soloLastPath, writeSoloLast} from '../src/solo-last.mjs';
 import {createFailureReason, tmux} from '../src/floor-tmux.mjs';
-import {settingsPath} from '../src/runner-settings.mjs';
+import {SETTINGS_ROLES, blockModel, readSettings, settingsPath, unblockModel} from '../src/runner-settings.mjs';
 import {claudeSettingsPath, withStopHook, writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 import {appendLedger, ledgerHome, readLedger} from '../src/ledger.mjs';
 import {floor} from '../src/floor.mjs';
@@ -297,6 +297,42 @@ test('직접 지정: 차단·목록 밖·강도 불일치·없는 실행기는 �
     assert.deepEqual([r.calls, r.last], [[], null]);
   }
   assert.equal((await run(['plain:model-q'])).calls.length, 1, '작업자 자리만 막은 모델은 자유 세션에서 쓸 수 있다');
+});
+
+// 전역 차단에서 일부 역할만 푼 모델(TODO:KDN-TODO-846). 실제 block·unblock 명령 함수가 만든 설정을 그대로 쓴다.
+test('전역 차단에서 일부 역할만 풀어도 직접 지정·직전 선택·실행기 지름길·즐겨찾기·모델 목록이 모두 막힌다', async () => {
+  const model = 'model-p', pick = {runner: 'plain', model}, home = tmp('home');
+  fs.writeFileSync(settingsPath(home), JSON.stringify({...SETTINGS, blocked: []}));
+  const meta = () => ({revision: readSettings(home).revision, by: '시험', reason: '전체 금지', record: () => {}});
+  const check = async held => {
+    const settings = readSettings(home), settingsOf = () => settings;
+    const direct = await run(['plain:model-p'], {}, {settingsOf});
+    const short = await run(['plain'], {}, {settingsOf, last: pick});
+    const enter = await run([], {}, {settingsOf, last: pick, tty: true, input: held ? '' : '\n'});
+    const rows = soloMenu(settings, null).rows.filter(row => row.model === model);
+    if (!held) {
+      for (const r of [direct, short, enter]) assert.deepEqual([r.error, r.calls.length], [null, 1]);
+      assert.deepEqual(rows.map(row => [row.group, row.problem]), [['즐겨찾기', null]]);
+      return;
+    }
+    refused(direct, /정책으로 막은 모델: model-p — 전체 금지/);
+    refused(short, /직전 선택\(plain · model-p\)은 지금 쓸 수 없다\(정책으로 막은 모델/);
+    assert.doesNotMatch(short.error.message, /kadan solo plain:model-p/, '고를 수 있는 모델로 안내하지 않는다');
+    assert.match(enter.screen, /직전 선택\(plain · model-p\)은 지금 쓸 수 없습니다/);
+    for (const r of [direct, short, enter]) assert.equal(r.calls.length, 0);
+    assert.deepEqual(rows.map(row => [row.group, Boolean(row.problem)]), [['즐겨찾기', true]], '실행기 표에서는 빠진다');
+  };
+  blockModel(home, {model, ...meta()});
+  await check(true);
+  for (const roles of ['reviewer', 'worker']) {
+    unblockModel(home, {model, roles, ...meta()});
+    await check(true);
+  }
+  unblockModel(home, {model, ...meta()});
+  await check(false);
+  // 대조: 처음부터 같은 역할들만 막은 항목(표식 없음)은 지금처럼 자유 세션에서 쓸 수 있다.
+  blockModel(home, {model, roles: SETTINGS_ROLES.filter(role => role !== 'reviewer').join(','), ...meta()});
+  await check(false);
 });
 
 test('실행기 지름길: 그 실행기의 직전 모델로 열고, 없거나 막혔으면 고를 수 있는 모델을 안내하며 거절한다', async () => {

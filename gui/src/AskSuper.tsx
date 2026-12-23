@@ -2,7 +2,7 @@ import { useContext, useState } from "react";
 import { save, useResource } from "./resource";
 import type { Row } from "./types";
 import { AppContext, time } from "./ui";
-import { recipientGone, STATE_LABEL, type Base, type Unit } from "./strategy-map";
+import { KIND_LABEL, recipientGone, STATE_LABEL, type Base, type Unit } from "./strategy-map";
 import type { LiveSession } from "./status-band";
 
 // 전략 맵 옆 칸의 '슈퍼감독에게 묻기'(2026-10-07 [kyle]). 받는 사람은 서버가 관계표로 정하고(슈퍼감독, 사슬이 없으면 비서),
@@ -11,14 +11,13 @@ import type { LiveSession } from "./status-band";
 // 받는 사람의 세션이 없다고 확인되면 보내기를 막는다(2026-11-26 [kyle]): 꺼진 역할의 우편함에 쌓이기만 하고 답이 오지 않는다.
 // 기준은 고른 유닛이 아니라 실제 받는 사람이다. 세션 상태를 모르면 막지 않는다. 서버(/ask)도 같은 경우 거절한다.
 type MailItem = { mailId: string; t: string; role: string; currentRecipient?: string; preview?: string; replyStatus: string };
-const KIND = { super: "슈퍼감독", director: "감독", worker: "작업자·검수자" } as const;
 const REPLY: Record<string, string> = { waiting: "답 기다리는 중", answered: "답 도착", cancelled: "질문 취소", resolved: "답 없이 닫힘" };
 
 export function unitContext(unit: Unit) {
   const cards = unit.rows.slice(0, 8).map((row: Row) =>
     `- ${row.key}${row.title ? ` (${row.title})` : ""}${row.healthLabel ? ` · ${row.healthLabel}` : ""}${row.signalAt ? ` · 마지막 신호 ${time(row.signalAt)}` : ""}`);
   return [
-    `유닛: ${unit.role} · ${KIND[unit.kind]} · ${STATE_LABEL[unit.state]} · 직속 상위 ${unit.parent ?? "없음"} · 모델 ${unit.model ?? "모름"} · 경보 ${unit.alerts}건`,
+    `유닛: ${unit.role} · ${KIND_LABEL[unit.kind]} · ${STATE_LABEL[unit.state]} · 직속 상위 ${unit.parent ?? "없음"} · 모델 ${unit.model ?? "모름"} · 경보 ${unit.alerts}건`,
     ...(cards.length ? ["진행 카드:", ...cards] : ["진행 카드 없음"]),
   ].join("\n");
 }

@@ -579,3 +579,27 @@ test('[F2] 깨우기: 대화 저장 폴더에 권한이 없으면 conversation-f
   fs.renameSync(path.join(w.home, 'moved.jsonl'), file);
   assert.equal(w.one('s').result, 'woken', '파일이 있고 권한이 있으면 깨운다');
 });
+
+test('옛 이름 슈퍼감독의 정규화한 이름: 순서와 중복을 정하기 전에 원장 이름으로 푼다', () => {
+  const OLD = 'qa.app-슈퍼감독', NEW = 'qa-app-슈퍼감독', CHILD = 'qa-child';
+  const build = () => world([CHILD, OLD], {parents: {[OLD]: '@user', [CHILD]: OLD}, tweak: (role, {start, stop}) => {
+    if (role !== OLD) return;
+    start.roleProfile = 'super';
+    start.session = stop.session = `kadan-${NEW}`;
+    start.outputLog = generationLog(start.session, 1);
+  }});
+  for (const names of [[CHILD, OLD], [CHILD, NEW], [NEW, CHILD]]) {
+    const w = build();
+    const {results, exitCode} = w.run(names);
+    assert.deepEqual(results.map(item => [item.role, item.result]), [[OLD, 'woken'], [CHILD, 'woken']], names.join(','));
+    assert.deepEqual(w.log.filter(([kind]) => kind === 'create').map(([, role]) => role), [OLD, CHILD], names.join(','));
+    assert.equal(exitCode, 0);
+  }
+  for (const names of [[OLD, NEW], [NEW, OLD]]) {
+    const w = build();
+    const {results, exitCode} = w.run(names, {json: true});
+    assert.deepEqual(results.map(item => [item.role, item.result]), [[OLD, 'woken']], '같은 세션은 한 번만 처리한다');
+    assert.equal(exitCode, 0);
+    assert.deepEqual(w.starts(), [OLD]);
+  }
+});

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { readLedger } from './ledger.mjs';
-import { effectiveCardRole } from './handover-state.mjs';
+import { doneConfirmed, effectiveCardRole } from './handover-state.mjs';
 import { leaseShaFor } from './review-sha.mjs';
 import { assertNotSoloAssignee, soloStartEntries } from './solo-guard.mjs';
 // 카드 센터가 이력으로 판정을 바꾸는 상태: 전환 시각(ready·draft·assigned)과 완료 뒤 변경(assigned·ready).
@@ -378,11 +378,14 @@ export class CardStore {
   }
   checkSend(id,role,cards=this.listSummaries(),entries=readLedger(this.home)) {
     const identity=taskIdentity(cards),found=identity.resolve(id);
-    identity.write(id);
-    if(!found.card)return null;
+    const {taskId}=identity.write(id);
+    // 완료 확정은 역할·카드마다 한 번뿐이라, 다시 발령하면 두 번째 완료를 확정할 길이 없다. 미등록 짧은 ID도 같다.
+    const assertNotDone=()=>{if(doneConfirmed(entries,role,taskId,identity))throw new Error(`이미 완료 확정된 실행은 다시 발령할 수 없다: 역할=${role} 카드=${id} — 새 실행 ID로 발령하라(업무 안의 일은 kadan work execute, 연락만 할 때는 kadan mail)`);};
+    if(!found.card){assertNotDone();return null;}
     if(entries.some(e=>e.broken))throw new Error('원장 손상: 발령 확인 불가');
     const c=this.get(found.card.key);c.role=effectiveCardRole(c,entries,identity);
     if(c.status!=='assigned'||c.role!==role||!c.scope.trim())throw new Error(`중앙 카드 발령 불가: ${c.key} (${c.status}, 담당 ${c.role??'미배정'})`);
+    assertNotDone();
     return c;
   }
 }

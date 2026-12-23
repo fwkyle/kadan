@@ -27,14 +27,14 @@ export async function monitorAdoption(home, id, {status = () => transferStatus(h
     current = status();
     if (current.status === 'accepted') {
       if (['close-failed', 'remove-failed'].includes(current.source)) {
-        notify({id, role: current.role, reason: `인수는 확인했으나 원본 탭 정리 결과: ${current.source}`});
+        notify({id, role: current.role, profile: current.profile, reason: `인수는 확인했으나 원본 탭 정리 결과: ${current.source}`});
       }
       return current;
     }
     if (now() >= deadline) break;
     await sleep(Math.min(1000, deadline - now()));
   } while (true);
-  notify({id, role: current.role, reason: '인수 확인이 아직 끝나지 않았습니다. 두 창과 인수 기록을 확인해 주세요.'});
+  notify({id, role: current.role, profile: current.profile, reason: '인수 확인이 아직 끝나지 않았습니다. 두 창과 인수 기록을 확인해 주세요.'});
   return current;
 }
 

@@ -8,6 +8,7 @@ import {watchAILabel} from './watch-report.mjs';
 import {withEffectiveOwner} from './handover-state.mjs';
 import {cycleStatus,watchVerdict} from './watch-cycle.mjs';
 import {watchRouteNameWarnings} from './watch-profile.mjs';
+import {matchesWatchTitle} from './watch-title.mjs';
 
 // 이름의 접두사가 아니라 실제 직속 관계를 따라 부모 다음에 소속 역할을 놓는다.
 export function orderWatchRoles(roles){
@@ -26,7 +27,9 @@ export function readWatchProcesses(spawn=spawnSync,name='kadan-watch'){
  const processes=[];
  for(const line of result.stdout.split('\n')){
   const m=line.trim().match(/^(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+?)\s*$/);
-  if(m&&m[3]===name){const started=Date.parse(m[2]+' UTC');processes.push({pid:Number(m[1]),startedAt:Number.isFinite(started)?new Date(started).toISOString():null});}
+  if(!m||!matchesWatchTitle(m[3],name))continue;
+  const started=Date.parse(m[2]+' UTC');
+  processes.push({pid:Number(m[1]),startedAt:Number.isFinite(started)?new Date(started).toISOString():null});
  }
  return processes;
 }

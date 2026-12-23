@@ -70,6 +70,18 @@ test('차단 풀기 사건(after null 포함)을 두 읽기 화면이 깨지지 
   }
 });
 
+test('전역 차단에서 검수자만 풀면 검수자 칸에서는 고를 수 있고 작업자 칸에서는 막힌 채로 보인다', () => {
+  const f = fixture(), model = 'gpt-6-astra';
+  const meta = () => ({revision: readSettings(f.home).revision, by: 'kyle', reason: '전체 금지', record: () => {}});
+  blockModel(f.home, {model, ...meta()});
+  const lines = () => renderRunnerSettings({home: f.home, token: 'tok'}).split('gpt-6-astra — 차단: 전체 금지').length - 1;
+  const before = lines();
+  unblockModel(f.home, {model, roles: 'reviewer', ...meta()});
+  assert.equal(readSettings(f.home).blocked[0].fromGlobal, true);
+  const after = lines();
+  assert.ok(after > 0 && after < before, `막힌 칸 수: ${before} → ${after}`);
+});
+
 test('역할 4행에 선택지·차단 이유·채워질 명령·최근 변경을 보여 준다', () => {
   const f = fixture();
   const entries = [

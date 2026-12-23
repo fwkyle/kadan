@@ -84,6 +84,10 @@ test('이전 값이 지금 차단된 모델이거나 이 기계에 없거나 강
   assert.match(reason(planOf(event, blockedAll)), /차단/);
   const blockedOther = base({}, {blocked: [{model: 'old', roles: ['reviewer'], reason: '검수자만 차단'}]});
   ready(planOf(event, blockedOther));
+  // 전역 차단에서 일부 역할만 풀고 남은 항목(fromGlobal): 풀린 역할은 막지 않고 남은 역할만 막는다.
+  const partly = (roles: string[]) => base({}, {blocked: [{model: 'old', roles, fromGlobal: true, reason: '전체 금지'}]});
+  ready(planOf(event, partly(['reviewer', 'super'])));
+  assert.match(reason(planOf(event, partly(['worker', 'super']))), /차단/);
   const missing: SettingsEvent = {...event, before: c('gone', 'low')};
   assert.match(reason(planOf(missing, base())), /고를 수 없습니다/);
   const badEffort: SettingsEvent = {...event, before: {runner: 'codex', model: 'old'}};

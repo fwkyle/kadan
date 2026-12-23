@@ -64,10 +64,10 @@ kadan start <이름> --profile solo --cmd "<실행 명령>"
 - **거울 규칙.** 마지막 시작 기록이 `solo`인 이름은 `solo`로만 다시 띄운다. 끈 뒤 같은 이름을 다른 프로필이나 프로필 없이 띄우면 거절한다.
 - **조직 경계.** 카드·업무·발령을 받지 않는다. `work create --owner`·`work update --owner`·`work execute --assign`·`card update --role`·자동 전달 배정은 받는 이름의 최신 시작 기록이 `solo`면 쓰기 전에 거절하고, 전송 직전에도 한 번 더 막는다. 거절은 업무·카드 저장소가 하므로 대시보드 폼, `work reopen`(닫힌 업무의 책임자가 그사이 `solo`가 된 경우), `card update --status assigned`(담당을 다시 적지 않고 되살리는 경우), 차례(`turnOwner`) 넘기기도 같은 문에서 막힌다. 자동 전달은 작업자·검수자·통지 수신자(`--notify`) 모두 받지 않는다. `--work`·`--execution`을 붙인 우편, 답장(`--reply-to`)이 원래 우편에서 물려받은 업무·실행 연결, `kadan swap --existing`의 후임도 거절한다. 자유 세션이 보내는 쪽일 때도 `--work`·`--execution` 연결 우편은 거절한다(사용자·비서 앞 저장 우편 포함 — 답장이 그 연결을 물려받아 거절되면 질문이 답 대기에 갇히기 때문이다). 연결 없는 `kadan mail <이름> <본문>`과 `--expect-reply` 질문은 그대로 간다.
 - **Stop 훅 없음.** 시작·재시작·깨우기·복원 어느 길로 떠도 claude Stop 훅 설정을 붙이지 않는다. 세션 환경값 `KADAN_ROLE_PROFILE=solo`로 codex 전역 훅도 완료 기록·압축 재안내를 건너뛴다.
-- **승격은 아직 없다.** `solo` 창 안의 `kadan take`(`adopt`·`promote`)는 거절한다. 밖에서 `kadan take --resume <대화ID>`로 살아 있는 `solo`의 대화를 가리켜도 거절한다(그 `solo`가 연 대화를 하나로 확정하지 못했더라도 본 흔적에 그 번호가 있으면 거절).
+- **승격은 한 방향이다(`solo` → 감독·슈퍼감독).** `solo` 창 안의 `kadan take`(`adopt`·`promote`)와 밖의 `kadan take --from <solo역할>`이 원본을 고정하고, 새 감독의 인수 확인 뒤 원본이 쉬고 있음이 확인될 때에만 원본을 끈다([자유 세션 승격](adopt.md#자유-세션solo을-감독슈퍼감독으로-승격)). 밖에서 `kadan take --resume <대화ID>`로 살아 있는 `solo`의 대화를 가리키면 계속 거절하고 `--from`을 안내한다(그 `solo`가 연 대화를 하나로 확정하지 못했더라도 본 흔적에 그 번호가 있으면 거절).
 - 감시 경보에서 빠지는 것은 [감시 안내](watch-overview.md)의 "자유 세션(solo)" 줄에 있다.
 
-판정과 거절 문구는 `src/solo-guard.mjs` 한 곳에 있다.
+판정과 거절 문구는 `src/solo-guard.mjs` 한 곳에 있다(승격의 원본 고정·끄기 직전 확인은 `src/solo-promote.mjs`).
 
 ## 로컬 설정과 템플릿 교체
 

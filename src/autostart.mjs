@@ -13,7 +13,8 @@ export const START_INTERVAL_S = 60;
 // 로그인 직후 launchd에는 PATH가 거의 없다. node·tmux·실행기(claude·codex)를 찾을 수 있게 설치 때의 값을 적어 둔다.
 const CARRIED_ENV = [
   'PATH', 'KADAN_HOME', 'KADAN_WINDOW', 'KADAN_WINDOW_FORCE', 'KADAN_FLOOR', 'KADAN_ROTTIE_BIN',
-  'KADAN_SOCKET', 'KADAN_CODEX_MODELS_CACHE',
+  'KADAN_SOCKET', 'KADAN_CODEX_MODELS_CACHE', 'KADAN_USER_NAMES', 'KADAN_NOTIFY',
+  'KADAN_SECRET_DISCORD_FILE', 'KADAN_SECRET_DISCORD_BOT_FILE', 'CODEX_HOME',
 ];
 
 export function autostartPath(userHome = os.homedir()) {

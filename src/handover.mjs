@@ -10,11 +10,13 @@ import {startRoleProfile} from './role-instructions.mjs';
 import { withHierarchyLock } from './hierarchy-lock.mjs';
 import { launchStart } from './role-conversation.mjs';
 import { isSupervisorActor } from './actors.mjs';
+import { legacySuperName, sessionOf } from './session-ownership.mjs';
 import { SOLO_PROFILE, soloSuccessorMessage } from './solo-guard.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
-const session = role => `kadan-${role}`;
 const validRole = role => typeof role === 'string' && /^[\p{L}\p{N}_-]+$/u.test(role);
+// 정규화하지 않은 이름은 옛 `kadan super`가 띄운 선임뿐이다(begin이 가른다). 그 세션은 정규화한 이름으로 떠 있다.
+const session = role => (validRole(role) ? `kadan-${role}` : sessionOf(role));
 const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // 역할 이름은 아무 JSON 키나 된다(__proto__·constructor·toString도 관계표가 받는다). 그래서
@@ -189,7 +191,8 @@ export class Handover {
   begin(from, { to, cmd, cwd, hierarchy, context, atBoundary = false, sourceEnded = false, existing = false }) {
     return this.locked(() => {
       if (!atBoundary) throw new Error('--at-boundary 필요: 선임의 새 발령을 멈춘 카드 경계에서만 시작');
-      if (!validRole(from) || !validRole(to) || from === to) throw new Error('서로 다른 유효 역할명이 필요하다');
+      const known = validRole(from) || (typeof from === 'string' && legacySuperName(this.entries(), from) === from);
+      if (!known || !validRole(to) || from === to) throw new Error('서로 다른 유효 역할명이 필요하다');
       if (existing && (cmd != null || cwd != null))
         throw new Error('--existing은 --cmd·--cwd와 함께 쓸 수 없다: 이미 떠 있는 후임의 실행 명령·폴더는 그 start 기록 값이다');
       const previous = this.lastStart(from);
@@ -293,7 +296,8 @@ export class Handover {
     return this.locked(() => {
       const s = this.status(id);
       if (s.phase === 'complete') return s;
-      if (this.env.KADAN_ROLE === s.from) throw new Error('선임 자기 종료 금지: 외부 지휘자가 finish 실행');
+      // 세션으로 비교한다: 옛 이름의 선임은 세션 안 KADAN_ROLE이 정규화한 이름이라 글자가 다르다.
+      if (this.env.KADAN_ROLE && session(this.env.KADAN_ROLE) === session(s.from)) throw new Error('선임 자기 종료 금지: 외부 지휘자가 finish 실행');
       if (!['accepted', 'routes-pending', 'transferred', 'stopped'].includes(s.phase)) throw new Error(`후임 인수 확인 전 종료 불가: ${s.phase}`);
       this.identity(s.to, s.newPid);
       if (!['transferred', 'stopped'].includes(s.phase)) {

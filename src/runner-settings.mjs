@@ -181,8 +181,10 @@ export function runnerChoices(settings, runner, {readCodexModels = () => JSON.pa
 
 // 정책 차단(block)에 걸린 항목. roles가 없으면 전역 차단, 있으면 그 역할만.
 // worker-hard 자리는 worker 역할로 막은 모델도 막힌다.
+// 설정 자리가 없는 자유 세션(solo)은 역할 없이(null) 묻는다. 전역 차단에서 일부 역할만 풀고 남은 항목(fromGlobal)은 solo를 계속 막는다.
 export const findBlocked = (settings, role, model) => (settings.blocked ?? []).find(b => b.model === model
-  && (!b.roles || b.roles.includes(role) || (role === HARD_ROLE && b.roles.includes('worker'))));
+  && (!b.roles || (role == null ? Boolean(b.fromGlobal)
+    : b.roles.includes(role) || (role === HARD_ROLE && b.roles.includes('worker')))));
 
 // 시니어 목록의 모양 검사: 1..SENIOR_MAX명, 같은 실행기+모델 중복 없음. 저장(setSeniors)과 호출(kadan senior)이 같이 쓴다.
 export function assertSeniorShape(list) {
@@ -283,8 +285,25 @@ export const fillLaunchCommand = (settings, value, {roleProfile} = {}) => fill(s
 function fill(settings, value, {roleProfile} = {}) {
   const spawn = settings.runners[value.runner]?.spawn;
   if (!spawn) throw new Error(`실행 모델 설정의 실행기 틀 없음: ${value.runner}`);
-  return withStopHook(withInlineScreen(spawn.replaceAll('{model}', value.model).replaceAll('{effort}', value.effort ?? '')),
-    undefined, undefined, {roleProfile});
+  return withStopHook(withInlineScreen(fillQuoted(spawn, value)), undefined, undefined, {roleProfile});
+}
+
+// 틀의 {model}·{effort}를 채운다. 값에 셸이 파일 이름 패턴으로 읽는 글자(대괄호 — 예: `claude-opus-5-5[1m]`)가 있고 그 자리가
+// 따옴표 밖이면 값만 작은따옴표로 감싼다. zsh는 맞는 파일이 없는 패턴을 `no matches found`로 거절한다(2026-12-23).
+// 틀의 다른 글자는 그대로 둔다: 틀 작성자가 자리에 친 따옴표는 겹치지 않고, `이름='값'` 앞머리도 깨지지 않으며,
+// 안전한 값이면 결과가 예전과 글자까지 같다(시작 명령 비교가 글자로 견준다). 값은 NAME_PATTERN이라 따옴표를 담지 못한다.
+function fillQuoted(spawn, {model, effort}) {
+  let quote = '', escaped = -1; // escaped: 역슬래시가 뜻을 없앤 글자의 자리. 작은따옴표 안의 역슬래시는 보통 글자다.
+  return spawn.replace(/\{(model|effort)\}|[\\'"]/g, (token, key, at) => {
+    if (key) {
+      const value = (key === 'model' ? model : effort) ?? '';
+      return quote || at === escaped || /^[A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value}'`;
+    }
+    if (at === escaped) return token;
+    if (token === '\\') { if (quote !== "'") escaped = at + 1; }
+    else quote = quote ? (quote === token ? '' : quote) : token;
+    return token;
+  });
 }
 
 // 활성 프리셋 역할의 N번째(1부터) 폴백으로 실행 명령을 만든다. 자동으로 고르지 않고 번호를 받은 경우에만 쓴다.
@@ -636,17 +655,21 @@ export function removeRunnerModel(home, {runner, model, ...meta}) {
 
 // 정책으로 막은 모델. roles를 비우면 모든 역할에서 막는다.
 // 이미 막은 모델을 또 막으면 역할을 합친다(2026-12-23 [kyle]). 한쪽이라도 전체(roles 없음)면 전체다.
-// 막는 명령이 앞의 차단을 말없이 풀거나 좁히지 않게 한다.
+// 막는 명령이 앞의 차단을 말없이 풀거나 좁히지 않게 한다. 그래서 fromGlobal 표식도 지키고, 표식이 있는 채로 모든 역할이 다시 차면
+// 전체 차단으로 되돌린다. 표식 없이 역할을 모두 적은 항목은 역할별 차단 그대로다(solo는 막지 않는다).
 export function blockModel(home, {model, roles, ...meta}) {
   if (typeof model !== 'string' || !VALUE.test(model)) throw new Error('모델 이름 필요');
   const list = String(roles ?? '').split(',').map(v => v.trim()).filter(Boolean);
   if (list.some(r => !SETTINGS_ROLES.includes(r))) throw new Error(`역할은 ${SETTINGS_ROLES.join('|')}`);
   return change(home, {...meta, action: 'block'}, next => {
     const prior = (next.blocked ?? []).filter(b => b.model === model), before = prior[0] ?? null;
-    const everyRole = !list.length || prior.some(b => !b.roles);
-    const roleSet = everyRole ? {} : {roles: [...new Set([...prior.flatMap(b => b.roles), ...list])]};
+    const fromGlobal = prior.some(b => b.fromGlobal);
+    const merged = [...new Set([...prior.flatMap(b => b.roles ?? []), ...list])];
+    const everyRole = !list.length || prior.some(b => !b.roles)
+      || (fromGlobal && SETTINGS_ROLES.every(r => merged.includes(r)));
+    const roleSet = everyRole ? {} : {roles: merged, ...(fromGlobal ? {fromGlobal: true} : {})};
     const entry = {model, ...roleSet, reason: meta.reason.trim()};
-    const content = b => JSON.stringify([b.roles, b.reason]);
+    const content = b => JSON.stringify([b.roles, Boolean(b.roles && b.fromGlobal), b.reason]);
     if (before && content(before) === content(entry)) throw new Error('바뀐 것이 없다');
     next.blocked = [...(next.blocked ?? []).filter(b => b.model !== model), entry];
     return {before, after: entry};
@@ -654,7 +677,8 @@ export function blockModel(home, {model, roles, ...meta}) {
 }
 
 // 정책 차단을 푼다. roles를 안 주면(null) 통째로, 주면 그 역할만 푼다. 남는 차단은 막은 이유를 그대로 두고, 푼 이유는 원장 사건에 남는다.
-// 전체 차단에서 일부만 풀면 나머지 역할을 모두 적은 항목이 된다. 빈 --roles는 전체 해제로 읽지 않고 거절한다.
+// 전체 차단에서 일부만 풀면 나머지 역할을 모두 적은 항목이 되고, 자유 세션(solo)이 함께 풀리지 않게 fromGlobal 표식을 남긴다
+// (이어서 더 풀어도 유지, TODO:KDN-TODO-846). 빈 --roles는 전체 해제로 읽지 않고 거절한다.
 export function unblockModel(home, {model, roles, ...meta}) {
   if (typeof model !== 'string' || !VALUE.test(model)) throw new Error('모델 이름 필요');
   const list = String(roles ?? '').split(',').map(v => v.trim()).filter(Boolean);
@@ -668,7 +692,8 @@ export function unblockModel(home, {model, roles, ...meta}) {
     const freed = roles == null ? held : held.filter(r => list.includes(r));
     if (!before || (roles != null && !freed.length)) throw new Error('바뀐 것이 없다');
     const left = held.filter(r => !freed.includes(r));
-    const after = left.length ? {model, roles: left, reason: before.reason} : null;
+    const mark = everyRole || prior.some(b => b.fromGlobal) ? {fromGlobal: true} : {};
+    const after = left.length ? {model, roles: left, ...mark, reason: before.reason} : null;
     next.blocked = [...next.blocked.filter(b => b.model !== model), ...(after ? [after] : [])];
     // worker 차단은 worker-hard도 막는다(findBlocked). 풀렸다고 잘못 읽지 않게 적는다.
     const stillHeld = freed.includes(HARD_ROLE) && left.includes('worker')

@@ -79,6 +79,7 @@ import { cmdDone } from "./commands/done.mjs";
 import { cmdWait } from "./commands/wait.mjs";
 import { sendWatchMessage, cmdWatch } from "./commands/watch.mjs";
 import { cmdStop, STOP_USAGE } from "./commands/stop.mjs";
+import { stopRole } from "./role-stop.mjs";
 import { cmdRestore } from "./commands/restore.mjs";
 import { cmdRestart, RESTART_USAGE, RESTART_BOOLEANS } from "./commands/restart.mjs";
 import { cmdReopen, WAKE_USAGE } from "./commands/reopen.mjs";
@@ -277,7 +278,7 @@ export const COMMANDS = {
   plan: cmdPlan,
   init: cmdInit,
   up: cmdUp,
-  take: cmdTake,
+  take: (argv, flags) => cmdTake(argv, flags, {stopRole}),
   autostart: cmdAutostart,
   doctor: cmdDoctor,
   start: cmdStart,

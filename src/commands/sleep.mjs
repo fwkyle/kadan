@@ -21,6 +21,7 @@ import { CardStore } from "../card-store.mjs";
 import { DecisionStore } from "../decisions.mjs";
 import { readActiveHierarchyStrict } from "../hierarchy-register.mjs";
 import { stopRole } from "../role-stop.mjs";
+import { legacySuperName, sessionOf } from "../session-ownership.mjs";
 import { createSelfStop, runSelfStopTail } from "../self-stop.mjs";
 import { stopConversationFields, lookupDeps, launchStart } from "../role-conversation.mjs";
 import { launchIdentityOf } from "../ai-identity.mjs";
@@ -42,7 +43,6 @@ import path from "node:path";
 export const SLEEP_USAGE =
   "사용법: kadan sleep <역할> [<역할>...] [--force] [--json] · kadan sleep --list [--json]";
 const AUTOPILOT_FORCE = "Autopilot이 켜져 있어 역할 세션에서는 kadan sleep --force를 쓸 수 없습니다 — --force를 빼거나 kyle이 직접";
-const SESSION_PREFIX = "kadan-";
 // cli-basics.mjs sessionName과 같은 정규화다. 그 함수는 빈 이름에서 프로세스를 끝내 `--json` 약속을 깨므로 여기서는 값만 구한다.
 const canonicalRole = role => String(role).trim()
   .replace(/[^\p{L}\p{N}\p{Extended_Pictographic}_-]+/gu, "-").replace(/^-+|-+$/g, "");
@@ -141,7 +141,7 @@ const tabOf = sleepTabOf;
 // prior: 같은 명령에서 앞서 거절·실패한 역할 → {code, forceable}. callerRole: 이 명령을 부른 역할(목록에 있을 때만).
 export function sleepOne({ home, role, floor, force = false, deps, prior = new Map(), callerRole = null,
   tail = false, beforeStop = null, log = console.log, warn = console.error }) {
-  const session = `${SESSION_PREFIX}${role}`;
+  const session = sessionOf(role);
   let release = null;
   try {
     const entries = deps.readEntries();
@@ -270,7 +270,7 @@ export function sleepOrder(roles, parents, callerRole = null) {
 
 // 사람용 줄. out은 결과 줄, err는 실패 줄이다.
 export function describeResult(item, { out, err }) {
-  const session = `${SESSION_PREFIX}${item.role}`;
+  const session = sessionOf(item.role);
   if (item.result === "refused") {
     const also = item.also.length ? ` (함께: ${item.also.map(other => other.code).join(", ")})` : "";
     out(`거절(${item.code}): ${item.role} — ${item.message}${also}`);
@@ -308,7 +308,8 @@ export function sleepExitCode(results) {
 export function sleepRoles({ home, roles, floor = defaultFloor, force = false, env = process.env,
   deps = sleepDeps(home, floor, { force }), out = console.log, err = console.error }) {
   const entries = deps.readEntries();
-  const names = [...new Set(roles)];
+  // 옛 `kadan super`가 정규화하지 않은 이름으로 띄운 슈퍼감독은 원장에 적힌 그 이름으로 다룬다(legacySuperName).
+  const names = [...new Set(roles.map(role => legacySuperName(entries, role) ?? role))];
   // 0 명령 전체 거절: Autopilot 중 역할 세션의 --force. 어떤 이름도 판정하지 않는다.
   if (force && String(env.KADAN_ROLE ?? "").trim() && deps.autopilotOn(entries)) {
     const refusal = { code: "autopilot-force", message: AUTOPILOT_FORCE, forceable: false, details: {} };
@@ -316,12 +317,12 @@ export function sleepRoles({ home, roles, floor = defaultFloor, force = false, e
     for (const item of results) describeResult(item, { out, err });
     return { results, exitCode: 2 };
   }
-  const bad = names.filter(role => canonicalRole(role) !== role);
+  const bad = names.filter(role => canonicalRole(role) !== role && !legacySuperName(entries, role));
   // 부르는 역할 자신: 프로세스 조상으로 본다(KADAN_ROLE은 넘겨받은 프로세스도 물려받아 판정에 쓰지 않는다).
   let callerRole = null;
   for (const role of names) {
     if (bad.includes(role)) continue;
-    const session = `${SESSION_PREFIX}${role}`;
+    const session = sessionOf(role);
     try {
       if (floor.alive(session) && deps.selfStop?.isSelf(floor.pid(session))) { callerRole = role; break; }
     }
@@ -406,10 +407,11 @@ export function cmdSleep(argv, flags = {}) {
     if (flags["self-stop-tail"] !== undefined) {
       let body;
       try { body = JSON.parse(flags["self-stop-tail"]); } catch { return single("usage", SLEEP_USAGE); }
-      const role = roles[0], session = `${SESSION_PREFIX}${role}`;
+      const role = roles[0], session = sessionOf(role);
       // 세션 이름과 기록 파일 경로를 이 이름으로 만든다. 정규화가 바꾸는 이름(슬래시·`..` 등)은 여기서 거절한다
-      // (2026-12-03 검수 dbf44dde-5: 검사 없이 넘기면 KADAN_HOME 밖에 기록 파일을 쓴다).
-      if (canonicalRole(role) !== role) {
+      // (2026-12-03 검수 dbf44dde-5: 검사 없이 넘기면 KADAN_HOME 밖에 기록 파일을 쓴다). 옛 이름의 슈퍼감독만 받으며,
+      // 그때도 경로는 정규화한 세션 이름(sessionOf)으로만 만든다.
+      if (canonicalRole(role) !== role && !legacySuperName(readLedger(home), role)) {
         return single("usage", `역할 이름이 정확하지 않다('${role}') — 끄지 않았다`);
       }
       const deps = sleepDeps(home, defaultFloor, { force });
