@@ -27,12 +27,22 @@ export function workEntries(entries, cards = null) {
 
 export function openTaskIds(entries, role, cards = null) {
   const pending = new Set();
-  for (const e of workEntries(entries, cards)) {
-    if (e?.role !== role || !e.taskId || taskConnectionError(e)) continue;
+  // 답에 쓰는 줄만 남긴다: 확정 인계마다 남은 줄 전체를 다시 훑으므로, 무관한 감시·우편 줄을 넘기면 인계 수 × 원장 길이가 든다.
+  const rows = entries.filter(e => e?.kind === 'done' || (e?.kind === 'send' && e.taskId)
+    || (e?.kind === 'handover' && e.phase === 'transferred'));
+  for (const e of workEntries(rows, cards)) {
+    if (e.role !== role || !e.taskId || taskConnectionError(e)) continue;
     if (e.kind === 'send') pending.add(e.taskId);
     if (e.kind === 'done') pending.delete(e.taskId);
   }
   return [...pending].sort();
+}
+
+// 이 역할이 이 카드를 이미 완료 확정했는가. 완료 확정(confirmDone)·발령 검사(checkSend)·발령 추론(inferDispatchTask)이 이 한 기준을 쓴다:
+// 어긋나면 확정할 수 없는 발령이 생긴다. taskId는 주소를 해석한 값이다. 완료와 인계 줄만 남겨 계산한다(다른 줄은 답에 영향이 없다).
+export function doneConfirmed(entries, role, taskId, cards = null) {
+  return workEntries(entries.filter(e => e?.kind === 'done' || e?.kind === 'handover'), cards)
+    .some(e => e.kind === 'done' && e.role === role && e.taskId === taskId && !taskConnectionError(e));
 }
 
 // 업무 owner도 확정된 역할 인계를 따라간다. 원장의 owner 원문은 그대로 두고,

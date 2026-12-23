@@ -18,6 +18,7 @@ import {emptyWorkFacts} from '../src/work-list-facts.mjs';
 import {createDashboardTodayReader, cut, kstDayStart, sortBy, TODAY_LIMITS} from '../src/dashboard-today.mjs';
 import {createProjectScope} from '../src/today-project-scope.mjs';
 import {isMergeRequest} from '../src/dashboard-kanban.mjs';
+import {STALE_MS} from '../src/dashboard-execution.mjs';
 import {TEAM, AUD, EMAIL, HOST, makeKey, sign} from './helpers/access-jwt-fixture.mjs';
 
 const tmp = name => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `kadan-today-${name}-`)));
@@ -46,13 +47,14 @@ function patchWork(home, key, action, fields, by = SUP) {
   const works = new WorkStore(home);
   return works.change(key, action, fields, {revision: works.get(key).revision, by, note: '시험'});
 }
-function addExecution(home, repo, workKey, id, phase, round, {role = WORKER, done = null, outcome = null} = {}) {
+function addExecution(home, repo, workKey, id, phase, round, {role = WORKER, done = null, outcome = null,
+  sentAt = new Date().toISOString()} = {}) {
   const cards = new CardStore(home);
   const card = cards.create({repo: 'demo', id, repoPath: repo, title: `실행 ${id}`, body: '# 실행\n\n## 목표\n시험', by: '사람'});
   cards.update(card.key, {status: 'assigned', scope: '범위', board: 'board', role, rallyId: `rally-${id}`,
     rallyTitle: '묶음', rallyRound: String(round), rallyStep: phase}, {revision: card.revision, by: SUP, note: '배정'});
   if (workKey) patchWork(home, workKey, 'link', {execution: card.key, phase, round});
-  appendLedger({kind: 'send', role, by: SUP, taskId: card.key, t: new Date().toISOString()}, home);
+  appendLedger({kind: 'send', role, by: SUP, taskId: card.key, t: sentAt}, home);
   if (outcome) {
     const current = cards.get(card.key);
     fs.writeFileSync(current.resultPath, '결과');
@@ -999,4 +1001,31 @@ test('today [12ae6ec4-3][12ae6ec4-4] sleepingQuestions: 답을 요청한 발령�
   appendLedger({kind: 'stop', role: 'demo-잠든B', session, by: '사람', sleep: true, conversation: 'c', t: minute(4)}, home);
   question(home, 'q-b', 'demo-잠든B', 7);
   assert.deepEqual(mineOf(read, repo).sleepingQuestions.items.map(item => item.role), ['demo-잠든A']);
+});
+
+test('today 24시간 경계: 사건이 없어도 마지막 신호가 24시간이 되면 막힘이 오래됨으로 바뀌고, 집계는 경계마다 한 번만 다시 한다', () => {
+  const home = makeHome(), repo = tmp('repo');
+  // 경계는 내일 KST 정오다: 가짜 시계가 실제 시계보다 늘 앞이고(시계 역행 구간이 아님) 자정과 겹치지 않는다.
+  const boundary = kstDayStart(Date.now()) + STALE_MS + 12 * 3_600_000, second = boundary + 60_000;
+  const sent = ms => new Date(ms - STALE_MS).toISOString();
+  // 업무와 담당을 나눈다: 같은 담당·같은 업무의 뒤 라운드가 있으면 24시간과 무관하게 오래됨이 된다.
+  addExecution(home, repo, addWork(home, repo, 'work-a'), 'exec-a', 'implementation', 1, {sentAt: sent(boundary)});
+  addExecution(home, repo, addWork(home, repo, 'work-b'), 'exec-b', 'implementation', 1,
+    {role: REVIEWER, sentAt: sent(second)});
+  let time = boundary - 2000;
+  const {measure} = counting(home, {now: () => time}), url = urlOf(repo);
+  assert.equal(kstDayStart(time), kstDayStart(second), '모두 같은 KST 날짜라 자정으로는 다시 계산하지 않는다');
+  const look = at => {
+    time = at;
+    const {value, delta} = measure(url);
+    assert.deepEqual(bodyOf(value), bodyOf(counting(home, {now: () => time}).read(url)), '새로 만든 판독기와 같은 값');
+    const buckets = Object.fromEntries(value.attention.stuck.items.map(item => [item.executionKey.slice(-1), item.bucket]));
+    return [buckets.a, buckets.b, delta.stats.aggregates];
+  };
+  assert.deepEqual(look(boundary - 2000), ['stuck', 'stuck', 1], '첫 조회');
+  assert.deepEqual(look(boundary - 1), ['stuck', 'stuck', 0], '경계 1ms 전은 기억을 쓴다');
+  assert.deepEqual(look(boundary), ['stale', 'stuck', 1], '정확히 24시간에 바뀐다');
+  assert.deepEqual(look(second - 1), ['stale', 'stuck', 0], '다음 경계 전에는 다시 집계하지 않는다');
+  assert.deepEqual(look(second), ['stale', 'stale', 1], '다음 실행의 경계도 지킨다');
+  assert.deepEqual(look(second + 3_600_000), ['stale', 'stale', 0], '남은 경계가 없으면 다시 집계하지 않는다');
 });

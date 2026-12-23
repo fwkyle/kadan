@@ -74,6 +74,7 @@ import { readSettings } from "./runner-settings.mjs";
 import { limitFallbackLine } from "./watch-limit-fallback.mjs";
 import { currentSocket } from "./floor-tmux.mjs";
 import { assertSingleWatch, notifyUser } from "./watch-system.mjs";
+import { isWatchViewChanged } from "./watch-ledger-query.mjs";
 import { watchRunName } from "./watch-run-name.mjs";
 import { ALERT_DEDUP_WINDOW_MS } from "./user-notify.mjs";
 import { readDecisions as readUserPosts } from "./notify-threads.mjs";
@@ -1630,9 +1631,12 @@ export async function runWatch({
     lockFailures = 0;
     } catch (error) {
       watchMetric(metrics, 'sample');
-      if (!isDatabaseBusy(error)) throw error;
+      // 주기 도중 조회 캐시가 다시 만들어진 것도 원인이 식별된 실패다. 다음 주기는 새 손잡이로 읽는다. 연속 횟수는 잠금과 함께 센다.
+      const changed = isWatchViewChanged(error);
+      if (!changed && !isDatabaseBusy(error)) throw error;
       lockFailures++;
-      print(`[watch] 원장 잠금으로 이번 주기를 건너뜀 (${lockFailures}/3): ${error.message}`);
+      const why = changed ? "감시 조회가 다시 만들어져" : "원장 잠금으로";
+      print(`[watch] ${why} 이번 주기를 건너뜀 (${lockFailures}/3): ${error.message}`);
       if (lockFailures >= 3) throw error;
     }
     // 재사용 자료를 대기 동안 붙잡아 두지 않는다(기존처럼 주기가 끝나면 버릴 수 있게).

@@ -179,6 +179,27 @@ test('today 1단계: scope=all은 여러 저장소와 업무 없는 채팅 결�
   }
 });
 
+test('today mergeInfo.match: 같은 커밋에 changes가 남았으면 changes, 짧은 head가 여러 커밋과 맞으면 ambiguous, head를 모르면 null', () => {
+  const home = makeHome(), repo = tmp('match'), work = addWork(home, repo, 'alpha', 'work-match');
+  const shaA = `a1b2c3d${'0'.repeat(33)}`, shaB = `a1b2c3d${'1'.repeat(33)}`, other = 'f'.repeat(40);
+  const review = (id, role, outcome, sha) => addExecution(home, repo, 'alpha', work, id, 'review', 1,
+    {role, done: 'ok', outcome, sha});
+  review('rev-a', 'alpha-검수자', 'pass', shaA);
+  review('rev-b', 'alpha-검수자-2', 'changes', shaA);
+  const key = review('rev-c', 'alpha-검수자-3', 'pass', shaB);
+  const decisions = new DecisionStore(home, {notify: () => ({delivered: true})});
+  const ask = (pr, head) => decisions.request(key, {work,
+    question: `PR #${pr} 머지할까요?\n- PR: https://github.com/example/alpha/pull/${pr}${head ? `\n- head: ${head}` : ''}`,
+    options: ['합치기', '보류'], recommendation: '합치기', reason: '검수 결과\n- 확인 경로 없음: 시험'}, 'alpha-슈퍼감독').id;
+  const asked = {changes: ask(1, shaA), ambiguous: ask(2, 'a1b2c3d'), same: ask(3, shaB), different: ask(4, other), none: ask(5, null)};
+  const read = createDashboardTodayReader(home, {listSessions: () => []});
+  const items = read(new URL('http://localhost/api/dashboard/today?scope=all')).mine.decisions.items;
+  const info = id => items.find(item => item.id === id).mergeInfo;
+  assert.deepEqual(Object.fromEntries(Object.entries(asked).map(([name, id]) => [name, info(id).match])),
+    {changes: 'changes', ambiguous: 'ambiguous', same: 'same', different: 'different', none: null});
+  assert.equal(info(asked.changes).review, 'pass', 'review 칸의 뜻은 그대로다(통과한 검수가 있음)');
+});
+
 test('today 1단계: system(autopilot·비서·감시기) 상태 판정과 감시 주기 ok→ok의 ETag·집계 불변', () => {
   const home = makeHome(), repo = tmp('sys');
   addWork(home, repo, 'demo', 'w1');

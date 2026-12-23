@@ -322,6 +322,7 @@ function assertNarrowOrders(orders, shapes, pairs) {
 }
 // 완료 우편과 done의 연결. 전체 읽기(src/ledger-domains.mjs createDomainValidator)와 같은 조건이다.
 // 원발령 재계산은 같은 함수(createCompletionIndex·completionRequest)에 과거 원문 전부와 작업 주소가 적힌 줄을 저장 순서로 넣어 한다.
+// 그 가운데 발령·우편·완료·확정 인계만 세는 것은 completionRequest가 저장과 같은 기준으로 한다.
 function assertNarrowCompletions(dones, completions, mails, legacy, taskRows) {
   const lookup = createCompletionIndex();
   for (const row of legacy) lookup.add(row);

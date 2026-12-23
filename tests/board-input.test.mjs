@@ -39,11 +39,13 @@ test("Ctrl-]는 board가 가로채고 그 덩어리의 나머지 입력은 버�
   assert.deepEqual(parse("\x03").map((t) => t.key), ["C-c"]); // Ctrl-C는 가로채지 않는다
 });
 
-test("괄호 붙여넣기는 한 덩어리 글자이고 줄바꿈·제어 문자를 키로 읽지 않는다", () => {
+test("괄호 붙여넣기는 친 글자와 섞이지 않는 한 덩어리이고 줄바꿈·제어 문자를 키로 읽지 않는다", () => {
   const out = parse("\x1b[200~hello\nworld\r!\x1b[201~");
   assert.deepEqual(out, [{ type: "paste", text: "hello\nworld\r!", over: false }]);
-  assert.deepEqual(toSendTokens(out), { tokens: [{ text: "hello\nworld\r!" }], over: false });
-  assert.deepEqual(send("x\x1b[200~a\x1b[Ab\x1b[201~y").tokens, [{ text: "xa\x1b[Aby" }]);
+  assert.deepEqual(toSendTokens(out), { tokens: [{ paste: "hello\nworld\r!" }], over: false });
+  assert.deepEqual(send("x\x1b[200~a\x1b[Ab\x1b[201~y").tokens, [{ text: "x" }, { paste: "a\x1b[Ab" }, { text: "y" }]);
+  assert.deepEqual(send("a\r\x1b[200~1\n2\x1b[201~\x1b[200~3\x1b[201~\x1b[200~\x1b[201~b\x03").tokens,
+    [{ text: "a" }, { key: "Enter" }, { paste: "1\n2" }, { paste: "3" }, { text: "b" }, { key: "C-c" }]);
 });
 
 test("붙여넣기와 이스케이프 시퀀스가 입력 덩어리 경계에서 쪼개져도 이어 붙인다", () => {

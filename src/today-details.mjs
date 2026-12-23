@@ -59,6 +59,8 @@ export function repoNameOf(key) {
 function matchCode(result) {
   if (result === '같음' || result === '같음(기각 있음)') return 'same';
   if (result === '다름') return 'different';
+  if (result === '같은 커밋 검수 changes') return 'changes';
+  if (result === '모호') return 'ambiguous';
   return null;
 }
 
