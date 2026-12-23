@@ -230,7 +230,12 @@ test('살아 있는 세션에 다시 붙은 start(같은 PID, 명령 없음)는 
 
 test('끌 때 찾은 대화 번호(stop)가 가장 최근 대화다 — 그 번호로 다시 열면 이어가고 다른 번호면 새 세대다', () => {
   // 세션 도중 번호가 바뀐 경우: conv-a로 열었지만 끌 때는 conv-b였다. reopen은 conv-b로 다시 연다.
-  assert.deepEqual(unreadFor([start(1, {cmd: convA}), letter('m'), stopWith('conv-b'), start(2, {cmd: convB})]), ['m']);
+  const moved = [start(1, {cmd: convA}), letter('m'), stopWith('conv-b')];
+  assert.deepEqual(unreadFor([...moved, start(2, {cmd: convB})]), ['m']);
+  // 끌 때 찾은 번호가 달라도, 처음 친 번호로 같은 명령을 다시 치면 같은 대화다. 둘 다 아닌 번호만 새 세대다.
+  assert.deepEqual(unreadFor([...moved, start(2, {cmd: convA})]), ['m']);
+  assert.deepEqual(unreadFor([...moved, start(2, {cmd: 'claude --resume conv-c'})]), []);
+  assert.deepEqual(unreadFor([...moved, start(2, {cmd: 'codex resume conv-a'})]), [], '다른 실행기');
   // 새 대화로 시작해 끌 때 번호를 알게 된 경우.
   const fresh = [start(1, {cmd: 'claude --model opus'}), letter('m'), stopWith('conv-a')];
   assert.deepEqual(unreadFor([...fresh, start(2, {cmd: convA})]), ['m']);

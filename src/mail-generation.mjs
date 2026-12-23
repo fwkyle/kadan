@@ -17,20 +17,25 @@ export function createMailGenerations(saved = null) {
   const {live, seen, bounds, resumes} = saved ?? {
     live:new Map(), seen:new Set(), bounds:new Map(), resumes:new Map(),
   };
-  // 역할이 마지막으로 연 대화의 정체({harness, ref}). 아는 경우에만 든다: 번호를 적어 재개한 start, 끌 때 찾은 대화 번호(stop).
+  // 역할이 마지막으로 연 대화의 정체({harness, ref, alt?}). 아는 경우에만 든다: 번호를 적어 재개한 start, 끌 때 찾은 대화 번호(stop).
   // 새 대화(new·fork)를 열면 번호를 모르므로 지운다. 저장된 상태에 이 칸이 없으면(옛 저장본) 빈 채로 시작한다.
   const conversations = saved?.conversations ?? new Map();
   // 이 재개 start가 이 역할의 앞선 대화와 명백히 다른 대화를 여는가(두 번호가 모두 명시된 경우에만 참).
   const otherConversation = (role, e) => {
     const known = conversations.get(role), ref = conversationRefOf(e), harness = harnessOf(e);
     if (!known?.ref || !ref) return false;
-    return known.ref !== ref || Boolean(known.harness && harness && known.harness !== harness);
+    return (known.ref !== ref && known.alt !== ref) || Boolean(known.harness && harness && known.harness !== harness);
   };
   const apply = (e, index) => {
     if (e?.kind === 'stop') {
       // 끌 때 찾은 대화 번호가 있으면 그것이 이 역할의 가장 최근 대화다(reopen·wake가 이 번호로 다시 연다).
+      // 시작할 때 적은 번호와 다를 수 있어(이름·짧은 표기, 세션 중 번호 바뀜) 적은 번호도 alt로 남긴다 —
+      // 같은 명령을 다시 쳐도, 찾은 번호로 다시 열어도 같은 대화다.
       if (typeof e.conversation === 'string' && e.conversation) {
-        conversations.set(roleOf(e), {harness:harnessOf(live.get(e.session)), ref:e.conversation});
+        const role = roleOf(e), known = conversations.get(role);
+        const alt = known?.ref && known.ref !== e.conversation ? known.ref : known?.alt;
+        conversations.set(role, {harness:harnessOf(live.get(e.session)) ?? known?.harness ?? null,
+          ref:e.conversation, ...(alt ? {alt} : {})});
       }
       live.delete(e.session);
       return;

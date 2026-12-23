@@ -255,11 +255,11 @@ test('답변 대기·미확인 재알림 조회는 영역 전체가 아니라 �
 
 test('다른 대화 번호로 재개하면 저장된 보기도 새 세대로 가른다 — 중간에 저장한 상태(판 3)에서 이어 계산한다', () => {
   const role = 'fixture-solo', session = 'kadan-fixture-solo';
-  const scenario = second => {
+  const scenario = (second, stopped = {}) => {
     const home = homeOf();
     add(home, {kind:'start', role, session, panePid:1, cmd:'claude --resume conv-a'});
     add(home, {kind:'send', mailId:'kept', role, by:'lead', mailRule:1, keyDelivery:'sent'});
-    add(home, {kind:'stop', role, session});
+    add(home, {kind:'stop', role, session, ...stopped});
     // 여기서 한 번 읽어 저장한다. 다음 start는 저장된 대화 기억(conversations)만 보고 판정해야 한다.
     equal(home);
     const saved = withMailboxView(home, store => ({version:store.metadata().version, candidates:mailReminderCandidates(store).length}));
@@ -272,4 +272,7 @@ test('다른 대화 번호로 재개하면 저장된 보기도 새 세대로 가
   assert.equal(scenario('claude --resume conv-b'), 0, '다른 대화 번호');
   assert.equal(scenario('codex resume conv-a'), 0, '다른 실행기');
   assert.equal(scenario('claude --resume conv-a'), 1, '같은 대화');
+  // 끌 때 찾은 번호(stop)가 처음 친 번호와 달라도 두 번호 모두 같은 대화다. 둘 다 아닌 번호만 가른다.
+  const moved = {conversation:'conv-b'};
+  assert.deepEqual(['conv-a', 'conv-b', 'conv-c'].map(id => scenario(`claude --resume ${id}`, moved)), [1, 1, 0]);
 });
