@@ -493,7 +493,7 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 .smt-pick { display: flex; flex: 1 1 0; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 2px 7px; min-width: 0; min-height: 30px; }
 /* 이름: 낱말 중간에서 끊지 않고(-·공백 뒤에서만) 두 줄까지, 작업자·검수자는 세 줄까지. 넘치면 마지막 줄 끝이 …로 잘린다(전체 이름은 title). 폭은 모양 표시(13px+간격)와 한 줄에 놓이게 그만큼 뺀다. */
 .smt-nm { font-weight: 600; min-width: 0; max-width: calc(100% - 20px); word-break: keep-all; overflow-wrap: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.smt-k-worker > .smt-nm { -webkit-line-clamp: 3; }
+.smt-k-worker > .smt-nm, .smt-k-solo > .smt-nm { -webkit-line-clamp: 3; }
 .smt-big > .smt-row .smt-nm { font-size: 14px; }
 .smt-tag { color: #536159; font-size: 11.5px; }
 .smt-pick.smt-on .smt-nm { outline: 2px solid #21684e; outline-offset: 2px; border-radius: 3px; }

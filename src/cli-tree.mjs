@@ -267,8 +267,10 @@ export function renderTree(tree) {
       const untracked = role.untrackedSends
         ? `  무표 send ${role.untrackedSends}건`
         : "";
+      // 자유 세션(kadan solo)만 줄 끝에 종류를 적는다. 다른 역할 줄의 모양은 그대로다.
+      const solo = role.roleProfile === "solo" ? "  자유 세션" : "";
       lines.push(
-        `  역할 ${role.role.padEnd(roleWidth + 2)}${state}${window}${untracked}  ${role.harness ?? "모름"} · ${role.model ?? "모름"} · ${role.family ?? "모름"}`
+        `  역할 ${role.role.padEnd(roleWidth + 2)}${state}${window}${untracked}  ${role.harness ?? "모름"} · ${role.model ?? "모름"} · ${role.family ?? "모름"}${solo}`
       );
       for (const card of role.cards) {
         const label = card.taskId.padEnd(cardWidth + 2);

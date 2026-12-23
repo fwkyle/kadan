@@ -269,7 +269,7 @@ export function statusData(snapshot, url, stamp, m) {
     held,
     // 유닛마다 '슈퍼감독에게 묻기'가 실제로 갈 곳. 관계표를 모르면 null.
     askTo,
-    lastRuns: lastRuns(snapshot.center, { hierarchy: m.hierarchy, alerts: allAlerts }),
+    lastRuns: lastRuns(snapshot.center, { hierarchy: m.hierarchy, alerts: allAlerts, sleeping }),
     flow: (({ total, unconfirmed }) => ({ total, unconfirmedCount: unconfirmed.length, unconfirmed: unconfirmed.slice(0, FLOW_PREVIEW) }))(flowSummary(m.reviewFlows)),
     alerts: repo ? alertsOfRepo(allAlerts, repoOwners) : alerts,
     // 슈퍼감독마다 한 줄(관계표 기준). 관계표를 모르면 null.
