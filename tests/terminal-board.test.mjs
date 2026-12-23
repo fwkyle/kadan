@@ -16,6 +16,13 @@ const summary = {
   sidebar: [{ repo: "a", decisions: 2, merges: 1 }, { repo: "b", decisions: 0, merges: 3 }, { repo: "c", decisions: null, merges: null }],
 };
 
+test("문자 폭: 이모지로 그려지는 기호는 2칸이고 화면에 쓰는 1칸 기호·숫자는 그대로 1칸이다", () => {
+  for (const ch of ["✅", "❌", "⏳", "⚡", "⭐", "✨", "⏰", "⛔", "🌙"]) assert.equal(cellWidth(ch), 2, ch);
+  for (const ch of ["⚑", "⇡", "▸", "▶", "·", "…", "│", "┃", "↑", "↓", "→", "0", "#", "*"]) assert.equal(cellWidth(ch), 1, ch);
+  assert.equal(cellWidth("🇰🇷"), 2); // 지역 문자 두 개가 국기 하나(tmux 3.6a 실측 2칸)
+  assert.equal(cellWidth(fit("✅ ❌ ⏳ ⚡ 끝", 7)), 7);
+});
+
 test("문자 폭: 한글·이모지는 2칸, 결합 문자는 0칸이고 fit이 폭에 정확히 맞춘다", () => {
   assert.equal(cellWidth("슈퍼감독"), 8);
   assert.equal(cellWidth("🌙함"), 4);
@@ -221,7 +228,7 @@ test("화면 읽기: 크기·커서·PID를 한 번에 읽고 세션이 없으�
 function harness({ alive = true, sendKeys, fetchJson } = {}) {
   const timers = new Map();
   let nextId = 1, clock = 1_000_000;
-  const flags = { gone: false };
+  const flags = { gone: false, sessions: ["kadan-a", "kadan-b"] };
   const log = { fetch: [], read: [], send: [], pid: [], frames: [] };
   const board = createBoard({
     term: { active: true, write: (t) => log.frames.push(t), size: () => ({ cols: 120, rows: 20 }) },
@@ -232,7 +239,7 @@ function harness({ alive = true, sendKeys, fetchJson } = {}) {
       if (p === "/api/autopilot/repos") return { repos: [] };
       return { works: [], rows: [], decisions: [], alerts: { count: 0, items: [] }, recent: [] };
     }),
-    toSession, local: () => [], listSessions: () => (alive ? ["kadan-a", "kadan-b"] : []),
+    toSession, local: () => [], listSessions: () => (alive ? flags.sessions : []),
     readScreen: (s) => { log.read.push(s); if (flags.gone) return null; return { lines: ["화면"], paneWidth: 80, paneHeight: 1, cursor: { x: 1, y: 0 }, pid: "100", dead: false }; },
     panePid: (s) => { log.pid.push(s); return "100"; },
     sendKeys: sendKeys ?? ((session, tokens, opts) => { log.send.push({ session, tokens, opts }); return { sent: 1 }; }),
@@ -381,13 +388,17 @@ test("board 코드는 새 세션·창·분할·크기 조절·붙기·종료 길
   for (const file of files) {
     const text = fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
     for (const word of ["send-keys", "new-session", "new-window", "split-window", "resize-", "attach", "kill-session", "kill-server", "kill-pane", "kill-window",
-      "respawn", "set-option", "sendTmux", "sendTmuxKey", "floor.send", "floor.stop", "floor.create", "paste-buffer", "checkHumanIdle", "prefix"])
+      "respawn", "set-option", "sendTmux", "sendTmuxKey", "floor.send", "floor.stop", "floor.create", "load-buffer", "paste-buffer", "delete-buffer", "checkHumanIdle", "prefix"])
       assert.ok(!text.includes(word), `${file}에 ${word}`);
   }
   const floor = fs.readFileSync(new URL("../src/floor-tmux.mjs", import.meta.url), "utf8");
   const section = floor.slice(floor.indexOf("kadan board 터미널 칸"), floor.indexOf("// 카드는 pane 종료"));
   assert.ok(section.includes('"send-keys"') && section.includes("@kadan_human_input"));
-  for (const word of ["new-session", "split-window", "resize-", "attach", "kill-", "respawn", "paste-buffer"])
+  // 여러 줄 붙여넣기는 고유 임시 버퍼로만 넣고 스스로 치운다(표준 입력으로 싣기 → 괄호 붙여넣기와 함께 지우기 → 실패하면 지우기).
+  for (const part of ['["load-buffer", "-b", buffer, "-"]', '["paste-buffer", "-p", "-d", "-b", buffer, "-t", target]', '["delete-buffer", "-b", buffer]'])
+    assert.equal(section.split(part).length, 2, part);
+  assert.equal(section.match(/"(?:load|paste|delete|set|save)-buffer"/g).length, 3);
+  for (const word of ["new-session", "split-window", "resize-", "attach", "kill-", "respawn"])
     assert.ok(!section.includes(word), `바닥 함수에 ${word}`);
 });
 
@@ -410,7 +421,7 @@ test("컨트롤러 F1: 이어지는 조각이 오면 대기 타이머를 취소�
   h.board.onInput("[200~payload\x1b[201~");
   assert.ok(![...h.timers.values()].some((t) => t.ms === 2000));
   h.board.flush();
-  assert.deepEqual(h.log.send.map((s) => s.tokens), [[{ text: "payload" }]]);
+  assert.deepEqual(h.log.send.map((s) => s.tokens), [[{ paste: "payload" }]]);
 });
 
 test("컨트롤러 F1: ESC 단독은 시간이 지난 뒤에만 Esc로 보낸다", async () => {
@@ -445,4 +456,81 @@ test("컨트롤러 F2: 한글 붙여넣기는 바이트 상한(21,846자)에서 
   h.board.flush();
   assert.deepEqual(h.log.send, []);
   assert.match(h.board.state.notice, /64KB/);
+});
+
+// r(새로 읽기)의 목록 응답을 시험이 정한 때에 푼다. 첫 읽기는 [a, b]다.
+function refreshHarness() {
+  let calls = 0, release = null;
+  const supersOf = (roles) => ({ supervisors: { items: roles.map((role) => ({ super: role, repos: ["a"] })) } });
+  const h = harness({ fetchJson: async (p) => {
+    if (p === "/api/dashboard/status") return calls++ ? new Promise((resolve) => { release = (roles) => resolve(supersOf(roles)); }) : supersOf(["a", "b"]);
+    if (p === "/api/dashboard/summary") return summary;
+    if (p === "/api/autopilot/repos") return { repos: [] };
+    return { works: [], rows: [], decisions: [], alerts: { count: 0, items: [] }, recent: [] };
+  } });
+  const answer = async (roles, sessions) => { h.flags.sessions = sessions; release(roles); await new Promise((r) => setImmediate(r)); };
+  const shown = () => h.board.state.entries[h.board.state.sel]?.role;
+  return { ...h, answer, shown };
+}
+
+test("컨트롤러: 새로 읽는 중 터미널 포커스에 들어간 뒤 목록이 밀려도 보이는 세션과 키가 가는 세션이 같다", async () => {
+  const h = refreshHarness();
+  await h.board.open();
+  h.board.onInput("j"); h.board.onInput("r"); h.board.onInput("\r");
+  assert.equal(h.board.state.focusInfo.session, "kadan-b");
+  await h.answer(["x", "a", "b"], ["kadan-x", "kadan-a", "kadan-b"]);
+  assert.equal(h.shown(), "b");
+  assert.equal(h.board.state.focus, "term");
+  assert.match(strip(h.log.frames.at(-1)), /입력 중 → kadan-b/);
+  h.log.read.length = 0;
+  h.board.onInput("hi"); h.board.flush();
+  assert.deepEqual([h.log.send.at(-1).session, ...h.log.read], ["kadan-b", "kadan-b"]);
+});
+
+for (const [name, roles, sessions] of [
+  ["목록에서 빠지면", ["x", "a"], ["kadan-x", "kadan-a", "kadan-b"]],
+  ["세션이 사라지면", ["x", "a", "b"], ["kadan-x", "kadan-a"]],
+  ["목록이 비면", [], []],
+]) {
+  test(`컨트롤러: 입력 중이던 역할이 새 목록에서 ${name} 목록으로 돌아와 화면을 비우고 키를 보내지 않는다`, async () => {
+    const h = refreshHarness();
+    await h.board.open();
+    h.board.onInput("j"); h.board.onInput("r"); h.board.onInput("\r"); h.board.tick();
+    h.board.onInput("모으는 중");
+    assert.ok(h.board.state.screen);
+    await h.answer(roles, sessions);
+    assert.equal(h.board.state.focus, "list");
+    assert.equal(h.board.state.focusInfo, null);
+    assert.equal(h.board.state.screen, null);
+    assert.match(h.board.state.notice, /kadan-b: .*입력을 멈췄습니다/);
+    assert.ok(h.board.state.sel >= 0 && h.board.state.sel <= Math.max(roles.length - 1, 0));
+    h.board.onInput("a"); h.board.flush();
+    assert.deepEqual(h.log.send, []);
+  });
+}
+
+test("컨트롤러: 붙여넣기를 받는 도중 입력이 끊기면 나머지 조각을 목록 키로 읽지 않고 버린다", async () => {
+  const h = refreshHarness();
+  await h.board.open();
+  h.board.onInput("j"); h.board.onInput("r"); h.board.onInput("\r");
+  h.board.onInput("\x1b[200~첫 조각");
+  await h.answer(["x", "a"], ["kadan-x", "kadan-a"]);
+  assert.equal(h.board.state.focus, "list");
+  h.board.onInput("\r둘째 조각"); h.board.onInput("q\x1b[201~");
+  h.board.flush();
+  assert.deepEqual([h.board.state.focus, h.log.closed, h.log.send.length], ["list", undefined, 0]);
+  h.board.onInput("k"); // 끝 표시 뒤에는 목록 키가 다시 듣는다
+  assert.equal(h.shown(), "x");
+});
+
+test("컨트롤러: 목록 포커스에서 새로 읽어도 고른 역할을 따라가고, 빠졌으면 범위 안으로 정리한다", async () => {
+  const h = refreshHarness();
+  await h.board.open();
+  h.board.onInput("j"); h.board.onInput("r");
+  await h.answer(["x", "a", "b"], ["kadan-x", "kadan-a", "kadan-b"]);
+  assert.deepEqual([h.shown(), h.board.state.sel], ["b", 2]);
+  assert.ok(h.board.state.screen);
+  h.board.onInput("r");
+  await h.answer(["x"], ["kadan-x"]);
+  assert.deepEqual([h.shown(), h.board.state.sel, h.board.state.screen], ["x", 0, null]);
 });

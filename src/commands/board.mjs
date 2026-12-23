@@ -49,9 +49,18 @@ export function createBoard(deps) {
   const selected = () => entries[Math.min(state.sel, entries.length - 1)];
   const notice = (text) => { state = { ...state, notice: text }; };
 
+  // 목록이 바뀌어도 고른(입력 중이면 키가 가는) 세션을 순번이 아니라 이름으로 따라간다. 입력 중이던 세션이 없어졌으면 목록으로 돌아온다.
   const rebuild = () => {
+    const target = focusInfo?.session ?? selected()?.session;
     entries = buildEntries({ supers: data.supers, sessions: data.sessions, summary: data.summary,
       autopilotRepos: data.autopilotRepos, toSession });
+    const at = entries.findIndex((e) => e.session === target);
+    state = { ...state, sel: at === -1 ? Math.max(Math.min(state.sel, entries.length - 1), 0) : at };
+    if (at === -1) screen = null;
+    if (focus === "term" && !entries[at]?.alive) {
+      loseTerminal(`${target}: 목록에서 빠졌거나 세션이 사라져 입력을 멈췄습니다`);
+      screen = null;
+    }
   };
   const draw = () => {
     if (!term.active || closed) return;
@@ -63,7 +72,9 @@ export function createBoard(deps) {
   const readSessions = () => { try { data.sessions = new Set(listSessions()); } catch { data.sessions = new Set(); } };
 
   function loseTerminal(message) {
-    focus = "list"; focusInfo = null; pending = []; parser.reset(); clearHold();
+    focus = "list"; focusInfo = null; pending = [];
+    // 붙여넣기를 받는 도중이면 끝 표시까지 이어 받아 버린다(나머지 조각의 Enter·q가 목록 키로 읽히지 않게).
+    if (parser.waiting() !== "paste") { parser.reset(); clearHold(); }
     if (flushTimer) { cancel(flushTimer); flushTimer = null; }
     notice(message);
   }
