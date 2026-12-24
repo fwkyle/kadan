@@ -38,7 +38,7 @@ const session = (role, pid) => ({session: `kadan-${role}`, alive: true, pid});
 
 // 조회 캐시 쓰기 잠금을 쥔다. 판독기는 요청마다 새로 여니 같은 프로세스의 다른 연결이어도 똑같이 막힌다.
 function lockCache(t, home) {
-  const db = new DatabaseSync(path.join(home, '.cache', 'ledger-view-v2.sqlite'));
+  const db = new DatabaseSync(path.join(home, '.cache', 'ledger-view-v3.sqlite'));
   db.exec('PRAGMA busy_timeout=2000; BEGIN IMMEDIATE');
   let open = true;
   const release = () => { if (open) { open = false;db.exec('ROLLBACK');db.close(); } };
@@ -110,7 +110,7 @@ test('다른 프로세스가 조회 캐시를 쥔 동안 roles는 1초 안에 20
       db.exec('PRAGMA busy_timeout=2000; BEGIN IMMEDIATE');
       console.log('locked');
       setTimeout(() => { db.exec('ROLLBACK');db.close(); }, 15000);`,
-    [path.join(home, '.cache', 'ledger-view-v2.sqlite')]);
+    [path.join(home, '.cache', 'ledger-view-v3.sqlite')]);
     assert.equal(holder.line, 'locked');
     for (let round = 0; round < 3; round++) {
       const names = ['roles', 'sleeping', 'presets', 'how-to'];

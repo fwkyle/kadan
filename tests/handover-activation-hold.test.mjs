@@ -1,0 +1,192 @@
+// 인계 마지막 단계(전환 완료 편지)가 전송 전에 보류되면 같은 finish로 이어갈 수 있어야 한다(발견 F01).
+// 편지가 갔거나 갔는지 모르면 지금처럼 activation-pending에 두고 다시 보내지 않는다(잠긴 규칙 3).
+// 바닥만 가짜고 전송 판정(delivery)은 운영과 같은 guardedSend가 붙인다.
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {EventEmitter} from 'node:events';
+import {Handover} from '../src/handover.mjs';
+import {HandoverRunner} from '../src/handover-runner.mjs';
+import {handoverInProgress} from '../src/idle-roles.mjs';
+import {guardedSend} from '../src/cli.mjs';
+
+const FROM = 'p-감독', TO = 'p-감독-2', CHILD = 'p-작업자';
+const session = role => `kadan-${role}`;
+const sha = value => createHash('sha256').update(value).digest('hex');
+const failure = (code, delivery) => Object.assign(new Error(`시험 실패 ${code}`), {code, ...(delivery ? {delivery} : {})});
+const HOLD = () => failure('KADAN_HUMAN_ACTIVE', 'not-sent');
+const isActivation = message => message.includes('인계 전환 완료');
+
+// f.fail(message): 바닥 전송 직전에 부른다. 오류를 돌려주면 붙이기 전에 그 오류로 멈춘다.
+// f.recordFails(entry): 참이면 원장 기록이 실패한다(이미 전송한 뒤다).
+function fixture({startFails = false} = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-activation-'));
+  const hierarchy = path.join(home, 'parents.json'), context = path.join(home, 'context.md');
+  fs.writeFileSync(hierarchy, JSON.stringify({비서: '@user', [FROM]: '@user', [CHILD]: FROM}));
+  fs.writeFileSync(context, '승인된 범위');
+  const rows = [{kind: 'start', role: FROM, session: session(FROM), panePid: 10, floor: 'tmux', cmd: 'cat', cwd: home},
+    {kind: 'start', role: CHILD, session: session(CHILD), panePid: 20, floor: 'tmux', cmd: 'cat', cwd: home},
+    {kind: 'send', role: FROM, session: session(FROM), taskId: 'card-a', by: '사람'}];
+  const live = new Map([[session(FROM), 10], [session(CHILD), 20]]);
+  const f = {home, hierarchy, context, rows, live, delivered: [], fail: () => null, recordFails: () => false, stopFails: false};
+  const record = entry => { if (f.recordFails(entry)) throw new Error('원장 기록 실패'); rows.push(entry); };
+  const floor = {name: 'tmux', alive: s => live.has(s), pid: s => String(live.get(s)),
+    stop: s => { if (!f.stopFails) live.delete(s); },
+    send: (s, message) => { const error = f.fail(message); if (error) throw error; f.delivered.push({session: s, message}); }};
+  const h = new Handover({home, floor, env: {KADAN_ROLE: '비서', KADAN_HOME: home}, readEntries: () => rows, record,
+    sleep: () => {}, watchAlive: () => true,
+    start: role => {
+      if (startFails) throw new Error('후임 시작 실패');
+      live.set(session(role), 30);
+      rows.push({kind: 'start', role, session: session(role), panePid: 30, floor: 'tmux', cmd: 'cat', cwd: home});
+    },
+    send: (role, message, pid) => guardedSend({floor, session: session(role), role, message, recordedPid: pid ?? live.get(session(role)),
+      env: {KADAN_HOME: home}, readEntries: () => rows, record, saveBody: () => {}})});
+  Object.assign(f, {h, floor});
+  f.begin = () => {
+    try { h.begin(FROM, {to: TO, hierarchy, context, atBoundary: true}); } catch (error) { f.beginError = error; }
+    f.id = fs.readdirSync(path.join(home, 'handovers')).find(name => /^[a-f0-9-]{36}\.json$/.test(name)).slice(0, -5);
+  };
+  f.phase = () => h.status(f.id).phase;
+  f.accept = () => {
+    const receipt = path.join(home, 'receipt.json');
+    fs.writeFileSync(receipt, JSON.stringify({taskIds: ['card-a'], evidencePaths: [context], nextAction: '이어서'}));
+    const env = h.env; h.env = {...env, KADAN_ROLE: TO};
+    try { return h.accept(f.id, receipt); } finally { h.env = env; }
+  };
+  f.watch = () => rows.push({kind: 'hierarchy-loaded', path: hierarchy, pid: 100, hash: sha(fs.readFileSync(hierarchy))});
+  f.finish = () => h.finish(f.id, {timeout: 0});
+  f.activations = () => f.delivered.filter(x => isActivation(x.message)).length;
+  f.childNotices = () => f.delivered.filter(x => x.session === session(CHILD)).length;
+  // 전환 완료 편지 직전까지: 다음 finish가 선임을 끄고 편지를 넣는다.
+  f.ready = () => { f.begin(); f.accept(); f.finish(); f.watch(); return f; };
+  return f;
+}
+
+// 편지를 실제로 붙였는가 / 어떤 상태로 남는가 / 다시 부르면 닫히는가.
+const CASES = [
+  ['전송 전 보류: 사람 입력 보호', f => { f.fail = m => isActivation(m) ? HOLD() : null; }, 'not-sent', 0, 'stopped'],
+  ['전송 전 보류: 기록보기 모드', f => { f.fail = m => isActivation(m) ? failure('KADAN_PANE_IN_MODE', 'not-sent') : null; }, 'not-sent', 0, 'stopped'],
+  ['전송 전이지만 보류가 아님: PID 다름', f => { f.fail = m => isActivation(m) ? failure('KADAN_PID_MISMATCH', 'not-sent') : null; }, 'not-sent', 0, 'activation-pending'],
+  ['전송 결과 불명', f => { f.fail = m => isActivation(m) ? failure('KADAN_HUMAN_ACTIVE', 'unknown') : null; }, 'unknown', 0, 'activation-pending'],
+  ['전달 표시 없는 오류', f => { f.fail = m => isActivation(m) ? new Error('응답 유실') : null; }, 'unknown', 0, 'activation-pending'],
+  ['전송 뒤 기록 실패', f => { f.recordFails = e => e.kind === 'send' && f.activations() === 1; }, 'sent', 1, 'activation-pending'],
+];
+for (const [name, arrange, delivery, attached, phase] of CASES) test(`F01 전환 완료 편지 실패 — ${name}: ${phase}`, () => {
+  const f = fixture().ready();
+  arrange(f);
+  assert.throws(f.finish, error => { assert.equal(error.delivery, delivery); return true; });
+  assert.equal(f.live.has(session(FROM)), false, '선임은 이미 꺼졌다');
+  assert.equal(f.activations(), attached);
+  assert.equal(f.phase(), phase);
+  assert.equal(handoverInProgress(f.home, TO), true, '닫힐 때까지 후임 재우기는 막힌다');
+  f.fail = () => null; f.recordFails = () => false;
+  if (phase === 'activation-pending') {
+    for (let i = 0; i < 3; i++) assert.throws(f.finish, /activation-pending/);
+    assert.equal(f.activations(), attached, '재전송 0회');
+    assert.equal(f.phase(), 'activation-pending');
+    return;
+  }
+  assert.equal(f.finish().phase, 'complete');
+  assert.equal(f.activations(), 1, '전환 완료 편지는 정확히 한 번');
+  assert.equal(f.childNotices(), 1, '하위 안내까지 닫는다');
+  assert.deepEqual(f.h.status(f.id).childNotices, [{role: CHILD, sent: true}]);
+  assert.equal(handoverInProgress(f.home, TO), false);
+  for (const kind of ['stop']) assert.equal(f.rows.filter(e => e.kind === kind && e.role === FROM).length, 1, '선임 종료 기록은 한 번');
+  for (const step of ['transferred', 'complete']) assert.equal(f.rows.filter(e => e.kind === 'handover' && e.phase === step).length, 1);
+  f.finish();
+  assert.equal(f.activations(), 1, '닫힌 뒤 다시 불러도 보내지 않는다');
+});
+
+test('F01 보류가 여러 번 이어져도 편지는 풀린 뒤 한 번만 간다', () => {
+  const f = fixture().ready();
+  f.fail = m => isActivation(m) ? HOLD() : null;
+  for (let i = 0; i < 3; i++) { assert.throws(f.finish, /KADAN_HUMAN_ACTIVE/); assert.equal(f.phase(), 'stopped'); }
+  f.fail = () => null;
+  assert.equal(f.finish().phase, 'complete');
+  assert.equal(f.activations(), 1);
+});
+
+test('F01 보류로 되돌린 사이 후임이 다른 프로세스로 바뀌면 이어가지 않는다', () => {
+  const f = fixture().ready();
+  f.fail = m => isActivation(m) ? HOLD() : null;
+  assert.throws(f.finish); f.fail = () => null;
+  f.live.set(session(TO), 31);
+  assert.throws(f.finish, /PID 불일치/);
+  assert.equal(f.activations(), 0);
+});
+
+test('F01 자동 인계: 보류면 한 번 실패로 끝나고 다시 보내지 않으며, 수동 finish 한 번으로 닫힌다', () => {
+  const f = fixture(), notices = [];
+  const runner = new HandoverRunner(f.h, {notify: (target, message) => { notices.push(message); return {status: 'sent'}; },
+    spawnProcess: () => Object.assign(new EventEmitter(), {pid: process.pid, unref() {}})});
+  const config = runner.prepare(FROM, {notify: '@user'});
+  f.begin(); runner.start(f.id, config);
+  f.fail = m => isActivation(m) ? HOLD() : null;
+  let step = 0;
+  f.h.sleep = () => { if (++step === 1) f.accept(); else f.watch(); };
+  const result = runner.run(f.id);
+  assert.equal(result.status, 'failed'); assert.equal(result.phase, 'stopped');
+  assert.equal(result.error.code, 'KADAN_HUMAN_ACTIVE'); assert.equal(notices.length, 1);
+  assert.equal(f.activations(), 0);
+  f.fail = () => null;
+  assert.equal(f.finish().phase, 'complete'); assert.equal(f.activations(), 1);
+});
+
+// ---- 상태 전이 탐색 ----
+// 명령과 바깥 사정을 어떤 순서로 섞어도, 전송 전 보류만으로는 닫을 명령이 없는 상태에 갇히지 않는다.
+// 같은 상태(인계 단계 + 바깥 사정)는 한 번만 펼친다. 매번 처음부터 다시 돌려 앞 갈래의 흔적이 섞이지 않는다.
+const OPS = {
+  accept: f => f.accept(), finish: f => f.finish(), abort: f => f.h.abort(f.id), watch: f => f.watch(),
+  'hold-on': f => { f.held = true; }, 'hold-off': f => { f.held = false; },
+  'stop-broken': f => { f.stopFails = true; }, 'stop-fixed': f => { f.stopFails = false; },
+};
+function replay(trail, options) {
+  const f = fixture(options);
+  f.held = Boolean(options.heldAtBegin);
+  f.fail = () => f.held ? HOLD() : null;
+  f.begin();
+  for (const op of trail) { try { OPS[op](f); f.lastError = null; } catch (error) { f.lastError = error; } }
+  return f;
+}
+const loadedNow = f => f.rows.some(e => e.kind === 'hierarchy-loaded' && e.hash === sha(fs.readFileSync(f.hierarchy)));
+test('F01 상태 전이 탐색: 전송 전 보류를 어디에 끼워도 닫는 명령이 남는다', t => {
+  const reached = new Map(), allowed = new Map();
+  for (const options of [{}, {heldAtBegin: true}, {startFails: true}]) {
+    const seen = new Set(), queue = [[]];
+    while (queue.length) {
+      const trail = queue.shift(), f = replay(trail, options);
+      const state = f.h.status(f.id), label = `${JSON.stringify(options)} ${trail.join('→')}`;
+      const key = JSON.stringify([state.phase, Boolean(state.error), f.held, f.stopFails, loadedNow(f)]);
+      if (seen.has(key)) continue;
+      seen.add(key); reached.set(state.phase, (reached.get(state.phase) ?? 0) + 1);
+      assert.notEqual(state.phase, 'activation-pending', `보류만으로 전송 불명 상태에 남지 않는다: ${label}`);
+      const closed = ['complete', 'aborted'].includes(state.phase);
+      assert.equal(handoverInProgress(f.home, FROM), !closed, `재우기 판정: ${label}`);
+      assert.ok(f.activations() <= 1, `편지 중복: ${label}`);
+      if (state.phase === 'complete') assert.equal(f.activations(), 1, label);
+      if (state.phase === 'aborted') assert.equal(f.activations(), 0, label);
+      // 사정이 풀리면 abort 또는 finish로 닫힌다.
+      if (!closed) {
+        const canAbort = replay([...trail, 'abort'], options).phase() === 'aborted';
+        const done = replay([...trail, 'hold-off', 'stop-fixed', 'accept', 'finish', 'watch', 'finish'], options);
+        const canFinish = done.phase() === 'complete';
+        assert.ok(canAbort || canFinish, `닫을 명령이 없음: ${label} (${state.phase})`);
+        if (canFinish) assert.equal(done.activations(), 1, `닫은 뒤 편지 한 번: ${label}`);
+        const row = allowed.get(state.phase) ?? new Set();
+        if (canAbort) row.add('abort'); if (canFinish) row.add('finish');
+        allowed.set(state.phase, row);
+      }
+      for (const op of Object.keys(OPS)) queue.push([...trail, op]);
+    }
+  }
+  t.diagnostic(`닿은 상태: ${JSON.stringify(Object.fromEntries(reached))}`);
+  assert.deepEqual(Object.fromEntries([...allowed].map(([phase, set]) => [phase, [...set].sort()]).sort()), {
+    accepted: ['abort', 'finish'], prepared: ['abort', 'finish'], preparing: ['abort'],
+    'routes-pending': ['abort', 'finish'], stopped: ['finish'], transferred: ['finish'],
+  });
+});

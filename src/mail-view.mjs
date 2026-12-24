@@ -6,7 +6,7 @@ import {isUserActor, userActorNames} from './actors.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
 import {createMailGenerations} from './mail-generation.mjs';
 import {firstReminderSent, isExemptMailKind} from './mail-rule.mjs';
-import {createTaskCompletionChecker} from './ledger-domains.mjs';
+import {createTaskCompletionChecker, linkedMailId} from './ledger-domains.mjs';
 import {withLedgerView} from './ledger-view.mjs';
 import {validMailResolve} from './mailbox-state.mjs';
 import {metaGet} from './ledger-view-store.mjs';
@@ -171,7 +171,7 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
             meta.stateVersion = position;
           }
         }
-        if (entry.kind === 'done') {
+        if (entry.kind === 'done' && linkedMailId(entry.completionMailId)) {
           prepare('INSERT OR IGNORE INTO mail_done_refs VALUES(?,?,?)')
             .run(scope, store.key(entry.completionMailId), position);
         }

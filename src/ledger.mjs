@@ -187,7 +187,7 @@ const narrowScan = (wanted, payload = 'payload') => `SELECT CASE WHEN ${wanted} 
 const NARROW_ALL = narrowScan('1');
 // links: 완료 우편과 done의 연결까지 확인한다(우편 영역의 send와 done을 모두 푸는 읽기만 할 수 있다).
 const MAILBOX_NARROW = {links: true, scans: [
-  // 작업 영역은 작아서 통째로 푼다. 우편함이 쓰는 것은 완료 우편이 달린 done이고, dispatch는 발령 짝 확인에 쓴다.
+  // 작업 영역은 작아서 통째로 푼다. 우편함이 쓰는 것은 done(완료 우편이 없어도)이고, dispatch는 발령 짝 확인에 쓴다.
   [ledgerStreams.tasks, NARROW_ALL],
   [ledgerStreams.mail, NARROW_ALL],
   // 세대(start·stop)·인계(handover)·넣은 알림(watch-mail-reminder). 정확한 조건은 domainProjector('mailbox')가 거른다.

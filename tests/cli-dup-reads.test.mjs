@@ -313,14 +313,14 @@ for (const [name, [stream, payload]] of Object.entries(damage)) {
 }
 
 test('운영 흐름: work list·show는 조회 캐시를 만들지도 열지도 않는다', () => {
-  const {home} = flowFixture(), cache = path.join(home, '.cache', 'ledger-view-v2.sqlite');
+  const {home} = flowFixture(), cache = path.join(home, '.cache', 'ledger-view-v3.sqlite');
   workCommand(['list'], {}, {home}); workCommand(['show', 'r/w1'], {}, {home});
   assert.equal(fs.existsSync(path.join(home, '.cache')), false);
   // 열면 실패하는 파일을 놓아도 결과가 나오고 파일은 그대로다.
   fs.mkdirSync(path.dirname(cache)); fs.writeFileSync(cache, 'not a database');
   assert.equal(workCommand(['list'], {}, {home}).length, 4);
   assert.equal(fs.readFileSync(cache, 'utf8'), 'not a database');
-  assert.deepEqual(fs.readdirSync(path.dirname(cache)), ['ledger-view-v2.sqlite']);
+  assert.deepEqual(fs.readdirSync(path.dirname(cache)), ['ledger-view-v3.sqlite']);
 });
 
 // ── 전송: 첫 읽기와 전송 사이에 끼어든 줄 ──

@@ -61,7 +61,7 @@ import {
 } from "./watch.mjs";
 import { eligibleStallAlerts } from "./watch-judge.mjs";
 import { assessIdleStop, IDLE_STOP_AFTER_MS, hasOpenQuestion } from "./watch-status-line.mjs";
-import { assessHoldWorking, holdOnlyRoles } from "./watch-hold-working.mjs";
+import { assessHoldWorking, resumeBlockedRoles } from "./watch-hold-working.mjs";
 import { assessWaitingStops, assessWaitingCap } from "./watch-waiting-stop.mjs";
 import { assessSupervisorIdle, buildIdleNudge, waitingExcluder } from "./watch-supervisor.mjs";
 import { superProfiles } from "./super-role.mjs";
@@ -664,11 +664,19 @@ export async function runWatch({
     // 원장은 이미 읽은 배열(mailEntries)만 쓴다(새 원장 읽기 없음).
     // 일시정지(hold) 카드만 맡은 역할은 사람이 세워 둔 것이라 보내지 않는다(일시정지 중 작업 감지와 같은 분류 holdOnlyRoles).
     // 이 경로는 하위 역할을 둔 감독도 같이 본다(감독 집합을 비워 넘긴다 — 일시정지 중 작업 감지의 감독 제외는 그대로다).
-    const holdSessions = [...holdOnlyRoles(cards, new Set()).keys()].map(role => `kadan-${role}`);
+    // 인계받은 카드는 저장된 담당이 선임으로 남으므로 지금 담당도 함께 본다. 원장은 이번 순회가 이미 읽은 entries를 쓴다.
+    const currentRoleIn = list => {
+      const identity = taskIdentity(list ?? []);
+      return card => effectiveCardRole(card, entries, identity);
+    };
+    const holdSessions = [...resumeBlockedRoles(cards, currentRoleIn(cards))].map(role => `kadan-${role}`);
     const resumedSessions = observationError ? new Set() : autoResume.tick({
       observations:roles.observations, entries:mailEntries, now:cycleAt, autoAllowed:!sweepState.holding,
       // 관찰 뒤 걸린 hold: 실제로 보내기로 정한 세션에만 카드 요약을 한 번 다시 읽는다(전송 주기에만, 429 재개의 재확인과 같은 읽기).
-      pausedNow:readCards ? role => holdOnlyRoles(readCards(), new Set()).has(role) : null,
+      pausedNow:readCards ? role => {
+        const latest = readCards();
+        return resumeBlockedRoles(latest, currentRoleIn(latest)).has(role);
+      } : null,
       blocked:new Set([...choice.sessions, ...retrySessions, ...queueSessions, ...holdSessions])});
     // 재개 문구가 입력창에 남은 세션은 입력창을 비운 화면으로 경보 판정만 한다(같은 멈춤 경보가 닫히지 않게). 관찰 원본은 그대로 둔다.
     const draftScreens = observationError ? new Map() : autoResume.drafts;
@@ -920,7 +928,7 @@ export async function runWatch({
     const holdWorking=observationError||!cards
       ? {states:holdWorkingStates,alerts:[]}
       : assessHoldWorking(holdWorkingStates,roles.observations,cards,{now:cycleAt,alerted:holdWorkingAlerted,
-          isHeld:role=>holdTracker?.isHeld(role)??false,supervisors:new Set(parents.values())});
+          isHeld:role=>holdTracker?.isHeld(role)??false,supervisors:new Set(parents.values()),roleOf:currentRoleIn(cards)});
     holdWorkingStates=holdWorking.states;
     // 대기 표시로 감시 범위에서 빠진 실행도 이미 읽은 화면(roles.observations)에 결정식 정지 화면 검사만 한다.
     // 새 화면 읽기·AI 호출·키 전송이 없고, 자동 재개·큐 재개·정체 판정은 지금처럼 scope.sessions만 본다.
