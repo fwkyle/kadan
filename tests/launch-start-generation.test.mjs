@@ -112,6 +112,16 @@ test('모형: 사건을 하나씩 받는 세대 상태도 같은 답이고, 앞 
   });
 });
 
+test('바닥 칸이 문자열이 아니면 모르는 바닥으로 본다(PID로만 세대를 가른다)', () => {
+  const start = extra => ({kind: 'start', session: 'kadan-a', panePid: '1', ...extra});
+  for (const floor of [{}, ['tmux'], true, 7, '', null, undefined]) {
+    const launched = advanceStart(null, start({floor, cmd: 'claude'}));
+    assert.equal(launched.floor, null, String(floor));
+    const known = start({floor: 'tmux', cmd: 'claude'}), retyped = advanceStart(advanceStart(null, known), start({floor}));
+    assert.deepEqual([retyped.launch, retyped.floor], [known, 'tmux'], String(floor));
+  }
+});
+
 test('모형: 다시 침은 띄운 기록을 바꾸지 않고, 새로 띄운 start는 언제나 바꾼다', () => {
   explore(state => {
     const before = launchStart(state.entries);

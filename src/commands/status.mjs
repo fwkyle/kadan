@@ -1,7 +1,7 @@
 // kadan status (HW-3-impl: cli.mjs에서 옮김)
 import { floor } from "../floor.mjs";
 import { SOCKET } from "../floor-tmux.mjs";
-import { die, lastStartFor, recordedPid } from "../cli-basics.mjs";
+import { die, recordedPid } from "../cli-basics.mjs";
 import { startDisplay } from "../cli-family.mjs";
 import { readRecoveryLedger } from "../ledger.mjs";
 import { advanceStart, shownStart } from "../lifecycle-tail.mjs";
@@ -25,14 +25,14 @@ export function cmdStatus() {
   const generations = new Map();
   for (const entry of entries) generations.set(entry.session, advanceStart(generations.get(entry.session), entry));
   for (const item of sessions) {
-    const start = lastStartFor(item.session, entries);
-    const recorded = recordedPid(start);
+    const generation = generations.get(item.session);
+    const recorded = recordedPid(generation?.last ?? null);
     const pidState = !recorded
       ? "기록없음"
       : recorded === item.pid
         ? "PID일치"
         : `PID변경(${recorded}→${item.pid})`;
-    const shown = startDisplay(shownStart(generations.get(item.session)));
+    const shown = startDisplay(shownStart(generation));
     const modelBit = `  ${shown.harness} · ${shown.model} · ${shown.family}`;
     if (floor.name === "herdr") {
       console.log(

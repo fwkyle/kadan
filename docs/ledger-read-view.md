@@ -226,13 +226,14 @@ DB snapshot을 닫은 뒤 본문 파일을 읽는다. 선택한 쪽 외에 전�
 사건의 **위치만** 기억하고, 판독기는 그 위치의 원문을 `source_rows`에서 다시 읽어 기존 계산 함수에 그대로 넣는다
 (`src/dashboard-state-store.mjs`).
 
-- `dash_state_meta`: 판(`version`, 지금 4)·조회 캐시 세대·자기 적용 위치·손상 여부(`corrupt`: 행 없음·종류가 문자열
-  아님·broken, `kindless`: 빈 종류 — 운영 흐름만 거절)·옛 원문 줄 수·`rolesRev`(세션 start·관계표 등록·손상 때만 오름)·
+- `dash_state_meta`: 판(`version`, 지금 5)·조회 캐시 세대·자기 적용 위치·손상 여부(`corrupt`: 행 없음·종류가 문자열
+  아님·broken, `kindless`: 빈 종류 — 운영 흐름만 거절)·옛 원문 줄 수·`rolesRev`(세션 start·stop·관계표 등록·손상 때만 오름)·
   묶음별 표식(마지막 위치·개수, O(1)). 조회 캐시가 상태표를 모르는 옛 코드로 먼저 진행돼도 저장 위치 뒤만 따라잡는다.
 - 세대가 바뀌었거나(파일 교체·제자리 복원·되감김) 저장 위치가 캐시 끝보다 앞이거나 판이 다르면 `dash_*` 표만 비우고
   처음부터 다시 만든다. 판 1 모양의 파일은 `dash_*`만 지우고 다시 만든다. `meta`·`LEDGER_VIEW_VERSION`은 건드리지 않는다.
-- 표: `dash_last`(마지막 관계표 등록·autopilot), `dash_session_start`(세션별 마지막 start), `dash_role_profile`(역할별 마지막
-  프로필), `dash_rows`(묶음 번호·위치 기본키 — 수명 사건·확정 인계·운영 흐름 목록 재료·우편 이전·감시 호출),
+- 표: `dash_last`(마지막 관계표 등록·autopilot), `dash_session_start`(세션별 마지막 start), `dash_session_launch`(세션별
+  지금 세대 상태: 마지막 start와 세대를 띄운 start의 위치·PID·바닥·종료 여부, 판 5), `dash_role_profile`(역할별 마지막 프로필),
+  `dash_rows`(묶음 번호·위치 기본키 — 수명 사건·확정 인계·운영 흐름 목록 재료·우편 이전·감시 호출),
   `dash_addr`(운영 흐름 사건의 주소 칸 → 위치: 업무 키·실행 주소·작업 ID·우편 ID·원문 해시·답장 대상·인계 ID),
   `dash_legacy`(옛 원문 행의 원래 순번). 원장 원문은 복사하지 않고 위치만 둔다.
 - 손상 원장(옛 원문 `null` 행 포함)은 dispatch 생략과 구별해 `corrupt`로 남긴다. 판독기는 옛 계산을 비상주 전체 읽기에

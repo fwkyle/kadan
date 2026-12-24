@@ -15,6 +15,7 @@ import {watchResponsibility} from '../src/watch-report.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {buildTree} from '../src/cli-tree.mjs';
 import {createDashboardRolesReader} from '../src/dashboard-roles.mjs';
+import {withDashState} from '../src/dashboard-state-store.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {buildLaunchIndex, modelAt} from '../src/card-worktime.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
@@ -156,16 +157,24 @@ test('F36 kadan status: 다시 친 역할의 실행기·모델이 모름으로 �
     sessions.push({session, pid: pidOf(entries), attached: '0', created: 1_700_000_000});
     return `PID일치  ${entries[want].harness ?? '모름'} · ${entries[want].model ?? '모름'}`;
   });
-  const lines = [];
+  // 세션마다 원장 행을 다시 훑지 않는지: 그 행들을 거르는 횟수가 세션 수를 따라가면 안 된다.
+  const lines = [], total = TABLE.flatMap(([, entries]) => entries).length, filter = Array.prototype.filter;
+  let scans = 0;
   try {
     process.env.KADAN_HOME = home;
     floor.list = () => sessions;
     console.log = line => lines.push(line);
+    Array.prototype.filter = function (...args) {
+      if (this.length === total && this[0]?.kind === 'start') scans++;
+      return filter.apply(this, args);
+    };
     cmdStatus();
   } finally {
+    Array.prototype.filter = filter;
     process.env.KADAN_HOME = saved.home;floor.list = saved.list;console.log = saved.log;
   }
   assert.equal(lines.length, TABLE.length);
+  assert.ok(scans <= 1, `세션 ${sessions.length}개에 원장 행 훑기 ${scans}번`);
   for (const [i, [name]] of TABLE.entries()) assert.ok(lines[i].includes(wanted[i]), `${name}: ${lines[i]}`);
 });
 
@@ -183,6 +192,18 @@ test('F34 역할 목록 API: 상태표·배열 두 길 모두 띄운 기록의 �
     for (const [path_, reader] of [['상태표(이어 적용)', state], ['상태표(처음)', liveRow(home, entries)],
       ['배열(이어 적용)', array], ['배열(처음)', liveRow(home, entries, {readEntries: () => readLedger(home)})]]) {
       assert.deepEqual(shown(reader().live[0]), wantedRow(entries[want]), `${name}: ${path_}`);
+    }
+  }
+});
+
+test('F34 역할 목록 API: 바닥 칸이 문자열이 아닌 start가 섞여도 상태표가 멈추지 않고 배열 길과 같다', () => {
+  for (const floor of [{}, ['tmux'], true, 7]) {
+    const home = dbHome(), entries = [L(1, 'opus', {floor}), R(2), R(3, {floor})];
+    for (const entry of entries) appendLedger(entry, home);
+    const [launch] = withDashState(home, view => [...view.sessionLaunches().values()]);
+    assert.deepEqual([launch.launch.model, launch.floor], ['opus', 'tmux'], JSON.stringify(floor));
+    for (const options of [{}, {readEntries: () => readLedger(home)}]) {
+      assert.deepEqual(shown(liveRow(home, entries, options)().live[0]), wantedRow(entries[0]), JSON.stringify(floor));
     }
   }
 });

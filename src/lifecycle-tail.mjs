@@ -23,12 +23,13 @@ export function hasLaunchCmd(entry) {
 //   - 명령 있는 start: 새 세대를 띄운 기록(launch)이다.
 //   - 명령 없는 start: 끈 적이 없고 PID·바닥이 같으면 다시 연 것이라 launch를 잇는다. 아니면 명령을 모르는 새 세대라 비운다.
 //   - stop: 끈 표시만 한다. launch는 다음 start 전까지 "마지막 세대를 띄운 기록"으로 남는다.
-// 바닥 칸이 없는 옛 기록은 PID로만 본다. ref는 state에 담을 값이다(기본은 사건 자신, 상태표는 원장 위치를 담는다).
+// 바닥 칸이 없거나 문자열이 아닌 기록은 PID로만 본다. ref는 state에 담을 값이다(기본은 사건 자신, 상태표는 원장 위치를 담는다).
 // 데이터가 10배면? 사건마다 비교 몇 번이고 상태는 세션마다 하나다(이력을 되짚지 않는다).
 export function advanceStart(state, entry, ref = entry) {
   if (entry?.kind === 'stop') return state && !state.stopped ? {...state, stopped: true} : state ?? null;
   if (entry?.kind !== 'start') return state ?? null;
-  const pid = startPid(entry) == null ? null : String(startPid(entry)), floor = entry.floor || null;
+  const pid = startPid(entry) == null ? null : String(startPid(entry));
+  const floor = typeof entry.floor === 'string' && entry.floor ? entry.floor : null;
   if (hasLaunchCmd(entry)) return {last: ref, launch: ref, pid, floor, stopped: false};
   const same = state?.launch != null && !state.stopped && pid !== null && pid === state.pid
     && !(floor && state.floor && floor !== state.floor);
