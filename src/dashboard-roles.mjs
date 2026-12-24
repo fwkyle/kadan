@@ -3,7 +3,7 @@
 //
 // 데이터가 10배면?
 //  - 대시보드 서버 기본 경로(SQLite): 조회 캐시의 대시보드 상태표(dashboard-state-store.mjs)를 읽는다. 원장 배열을 들지 않는다.
-//    요청마다 새 꼬리 행만 상태표에 적용하고, 세션 start·관계표 등록·손상이 바뀌었을 때(rolesRev)만 세션 수만큼 start를
+//    요청마다 새 꼬리 행만 상태표에 적용하고, 세션 start·stop·관계표 등록·손상이 바뀌었을 때(rolesRev)만 세션 수만큼 start를
 //    다시 읽는다(실사본 5,593세션 약 1초 → 10배 약 10초 [추정]). 감시 주기·우편 줄만 붙으면 다시 읽지 않는다.
 //    다른 프로세스가 조회 캐시를 잠그고 있으면 기다리지 않고(busyMs 0) 앞 값 뒤에 붙은 원본 꼬리만 이어 읽는다
 //    (source-tail.mjs, 새 꼬리 행 수에 비례·상한 5,000행). 정상 요청에 새 전체 읽기 0건, 새 원장 쓰기 0건이다.
@@ -14,7 +14,7 @@
 //    지문은 표본이다(끝 줄과 머리 줄만 본다 — 중간 줄만 다른 제자리 복원은 잡지 못한다, 2584bffe-2 보류).
 //  - OS 조회(세션 목록·프로세스): 비동기 로더면 병렬로 기다리고 이벤트 루프를 막지 않는다. 프로세스는 15초 캐시.
 //    잠든 역할 조립(loadSleeping)이 세션 결과를 받는 함수면 그 결과를 넘겨 세션 목록을 다시 조회하지 않는다.
-//  - 시작 기록 맵은 새 start 줄이 붙은 조회에서만 한 번 복제한다(앞 요청이 붙잡은 맵을 고치지 않기 위해, 역할 수 비례).
+//  - 시작 기록 맵은 새 start·stop 줄이 붙은 조회에서만 한 번 복제한다(앞 요청이 붙잡은 맵을 고치지 않기 위해, 역할 수 비례).
 //  - 세션 목록 조회 실패 시 live=null, 프로세스 실패 시 processesOk=false(0으로 위장 금지).
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -26,6 +26,7 @@ import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS} from './dashboard-today.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {parseHierarchy} from './hierarchy.mjs';
+import {advanceStart, shownStart} from './lifecycle-tail.mjs';
 
 const SESSION_PREFIX = 'kadan-';
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -43,6 +44,13 @@ function ledgerPrint(db, rowid) {
     return row ? [stream, row.seq, row.payload] : [stream];
   });
   return {last: sha(last ? [last.stream, last.seq, last.payload] : null), heads: sha(heads)};
+}
+// 세션별 세대 상태(lifecycle-tail.mjs advanceStart)를 사건 하나만큼 전진시킨다. 세 길(상태표·잠금 중 꼬리·배열)이 같은
+// 규칙을 쓴다. 데이터가 10배면? 새 사건마다 Map 조회 한 번이다(이력을 되짚지 않는다).
+const isStartStop = e => (e.kind === 'start' || e.kind === 'stop') && typeof e.session === 'string' && Boolean(e.session);
+function advanceSession(starts, e) {
+  const next = advanceStart(starts.get(e.session), e);
+  if (next) starts.set(e.session, next);
 }
 const samePrint = (a, b) => a?.last === b?.last && a?.heads === b?.heads;
 
@@ -115,7 +123,7 @@ export function createDashboardRolesReader(home, {
   let scan = null;
   let dash = null;
   const entriesOf = readEntries ?? (() => readLedgerIncremental(home));
-  // 상태표 경로: 세션별 마지막 start와 마지막 관계표 경로만 읽는다. 세션 start·관계표·손상이 그대로면(rolesRev 같음)
+  // 상태표 경로: 세션별 세대 상태와 마지막 관계표 경로만 읽는다. 세션 start·stop·관계표·손상이 그대로면(rolesRev 같음)
   // 앞 값을 쓴다. 데이터가 10배면? 감시 주기·우편 줄 뒤에는 새 꼬리 적용뿐이고, rolesRev가 바뀐 조회만 세션 수 비례.
   function dashScan() {
     try {
@@ -124,7 +132,7 @@ export function createDashboardRolesReader(home, {
         if (dash && dash.rolesRev === view.rolesRev) return dash = {...dash, anchor};
         stats.dashStarts++;
         dash = {rolesRev: view.rolesRev, corrupt: view.corrupt, anchor,
-          starts: view.corrupt ? new Map() : view.sessionStarts(), hierarchyPath: view.lastHierarchyPath()};
+          starts: view.corrupt ? new Map() : view.sessionLaunches(), hierarchyPath: view.lastHierarchyPath()};
         return dash;
       }, {busyMs: 0});
     } catch (error) {
@@ -134,7 +142,7 @@ export function createDashboardRolesReader(home, {
       return dash;
     }
   }
-  // 잠겨 있을 때: 앞 값 뒤에 붙은 start·관계표 등록·손상만 이어 적용한다. 이어 갈 수 없으면 null(앞 값을 버린다).
+  // 잠겨 있을 때: 앞 값 뒤에 붙은 start·stop·관계표 등록·손상만 이어 적용한다. 이어 갈 수 없으면 null(앞 값을 버린다).
   // 하나라도 적용하면 rolesRev를 비워, 잠금이 풀린 조회가 상태표에서 다시 읽게 한다.
   function followTail(prev) {
     stats.tails++;
@@ -143,10 +151,10 @@ export function createDashboardRolesReader(home, {
     const next = {...prev, anchor: tail.next};
     if (tail.corrupt) Object.assign(next, {corrupt: true, rolesRev: null});
     for (const e of tail.entries) {
-      if (e.kind === 'start' && typeof e.session === 'string' && e.session) {
+      if (isStartStop(e)) {
         // 앞 요청이 붙잡은 맵은 고치지 않는다.
         if (next.starts === prev.starts) next.starts = new Map(prev.starts);
-        next.starts.set(e.session, e);
+        advanceSession(next.starts, e);
         next.rolesRev = null;
       } else if (e.kind === 'hierarchy-loaded' && typeof e.path === 'string' && e.path) {
         Object.assign(next, {hierarchyPath: e.path, rolesRev: null});
@@ -196,8 +204,8 @@ export function createDashboardRolesReader(home, {
     if (!appended) {
       scan = {index: 0, last: undefined, corrupt: false, starts: new Map(), hierarchyPath: null};
     }
-    // 앞 요청이 비동기 OS 조회를 기다리며 붙잡은 시작 기록 맵은 고치지 않는다: 이어 붙이는 조회에서 start를 처음 만나면
-    // 그때 한 번만 복제한다(copy-on-write). 새로 만든 맵·start 없는 조회는 복제하지 않는다.
+    // 앞 요청이 비동기 OS 조회를 기다리며 붙잡은 시작 기록 맵은 고치지 않는다: 이어 붙이는 조회에서 start·stop을 처음 만나면
+    // 그때 한 번만 복제한다(copy-on-write). 새로 만든 맵·start·stop 없는 조회는 복제하지 않는다.
     let ownStarts = !appended;
     for (let i = scan.index; i < entries.length; i++) {
       stats.scanned++;
@@ -207,12 +215,12 @@ export function createDashboardRolesReader(home, {
         scan.corrupt = true;
         continue;
       }
-      if (e.kind === 'start' && typeof e.session === 'string' && e.session) {
+      if (isStartStop(e)) {
         if (!ownStarts) {
           scan.starts = new Map(scan.starts);
           ownStarts = true;
         }
-        scan.starts.set(e.session, e);
+        advanceSession(scan.starts, e);
       } else if (e.kind === 'hierarchy-loaded' && typeof e.path === 'string' && e.path) {
         scan.hierarchyPath = e.path;
       }
@@ -239,7 +247,8 @@ export function createDashboardRolesReader(home, {
         .filter(item => item && item.alive !== false && typeof item.session === 'string'
           && item.session.startsWith(SESSION_PREFIX))
         .map(item => {
-          const start = starts.get(item.session) ?? null;
+          // 지금 세대를 띄운 기록. 다시 친 start와는 PID가 같으므로 pid·pidState도 이 기록으로 본다.
+          const start = shownStart(starts.get(item.session));
           const role = (typeof start?.role === 'string' && start.role)
             ? start.role : item.session.slice(SESSION_PREFIX.length);
           const {harness, model, effort} = identityOfStart(start);

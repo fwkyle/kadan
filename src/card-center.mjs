@@ -4,6 +4,7 @@ import {buildRallies} from './rallies.mjs';
 import { workEntries, effectiveCardRole } from './handover-state.mjs';
 import {isEnded} from './status-labels.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
+import {advanceStart,shownStart} from './lifecycle-tail.mjs';
 
 // 실행 명령에서 추론 강도를 읽는다. 실행기마다 강도 플래그가 다르다: codex는 model_reasoning_effort, claude는 --effort, omo는 --thinking.
 // 하나만 읽으면 다른 실행기의 강도가 화면에서 빈칸이 된다(2026-09-12 fable 발령에서 실제로 빔).
@@ -51,13 +52,16 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     if(e.kind==='send')runs.set(key,{role:e.role,taskId:e.taskId,by:e.by??'모름',sentAt:e.t,firstSentAt:firstSentAtOf(old,e),...(Object.hasOwn(e,'ownedAt')?{ownedAt:e.ownedAt}:{}),at:e.t,state:'unconfirmed',board:e.board??null,executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
     else runs.set(key,{...old,role:e.role,taskId:e.taskId,at:e.t,state:e.result==='ok'?'done':'failed',result:e.result,doneBy:e.by??'모름',executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
   }
-  // 역할별 가장 최근 시작 기록의 실행기·모델. 카단은 판단에 쓰지 않고 화면 답변용으로만 옮긴다(2026-09-06 결정).
-  const models={};
+  // 역할별 지금(끈 역할은 마지막) 세대를 띄운 기록의 실행기·모델. 다시 친 start는 그 세대의 모델을 지키고,
+  // 모델을 모르는 새 세대는 앞 세대의 모델을 보이지 않는다. 원장이 10배여도 이 목록을 한 번만 훑는다.
+  // 카단은 판단에 쓰지 않고 화면 답변용으로만 옮긴다(2026-09-06 결정).
+  const models={},generations=new Map();
   for(const e of entries) {
-    if(e?.kind!=='start'||!e.role||!e.model)continue;
-    const stamp=Date.parse(e.t)||0;
-    const effort=effortOfCmd(e.cmd);
-    if(!models[e.role]||stamp>=(Date.parse(models[e.role].at)||0))models[e.role]={harness:e.harness||'',model:String(e.model),at:e.t||'',effort};
+    if(['start','stop'].includes(e?.kind)&&e.role)generations.set(e.role,advanceStart(generations.get(e.role),e));
+  }
+  for(const [role,state] of generations) {
+    const e=shownStart(state);
+    if(e?.model)models[role]={harness:e.harness||'',model:String(e.model),at:e.t||'',effort:effortOfCmd(e.cmd)};
   }
   const classify=run=>{
     const role=roles.get(run.role);

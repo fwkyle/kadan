@@ -52,6 +52,13 @@ const history = [
   {kind:'autopilot',phase:'off'},
   {kind:'done',role,taskId:'task',executionKey:'fixture/task',result:'ok'},
   {kind:'alert',alertKind:'진행자격',noticeKeys:['notice']},
+  // 새로 띄운 뒤 다시 침, 끈 뒤 명령 없는 시작: 책임 지문의 두 길(접힌 상태·배열)이 같은 세대를 고른다.
+  {kind:'start',role,session,panePid:3,cmd:'claude --model opus'},
+  {kind:'send',role,by:lead,taskId:'task',executionKey:'fixture/task'},
+  {kind:'start',role,session,panePid:3},
+  {kind:'stop',session,role},
+  {kind:'start',role,session,panePid:3},
+  {kind:'send',role,by:lead,taskId:'task',executionKey:'fixture/task'},
 ];
 
 async function decisions(entries, raw, letters) {

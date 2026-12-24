@@ -13,6 +13,7 @@
 // 재작업 횟수는 결과 재등록이 아니라 티키타카 라운드로 센다: 같은 묶음(rallyId)의 앞선 라운드 수 = rallyRound − 1.
 import {effortOfCmd} from './card-center.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
+import {hasLaunchCmd} from './lifecycle-tail.mjs';
 
 const time = (value) => {
   const n = Date.parse(value);
@@ -33,7 +34,7 @@ export function buildLaunchIndex(entries) {
       if (open) open.to = time(entry.t);
       continue;
     }
-    if (typeof entry.cmd !== 'string' || !entry.cmd.trim()) continue;
+    if (!hasLaunchCmd(entry)) continue;
     const launch = {
       at: time(entry.t),
       harness: stripQuotes(entry.harness),
@@ -58,16 +59,16 @@ export function modelAt(index, role, at) {
   if (at == null) return {state: 'unknown', reason: 'no-anchor'};
   const generation = (index.get(role) ?? []).find((g) => g.from != null && g.from <= at && (g.to == null || at < g.to));
   if (!generation) return {state: 'unknown', reason: 'no-launch'};
-  // 아직 살아 있는 세대는 옛 세션 발령 막기(inspectCardSendIdentity)와 같이 '지금 pane PID'와 같은 시작만 본다.
-  // 원장만으로는 실제 PID를 알 수 없어(읽기 전용 계산에서 바닥을 조회하지 않는다) 세대의 마지막 실행 명령 기록의 PID를 지금 PID로 본다.
+  // 화면에 보일 기록은 카드 첫 시작 직전(같은 시각 포함)에 띄운 실행 명령 기록이다. 직전 기록이 없으면 첫 기록.
+  const launch = generation.launches.findLast((l) => l.at != null && l.at <= at) ?? generation.launches[0];
+  // 닫히지 않은 세대에는 stop 기록 없이 사라졌다(서버 종료·재부팅) 다시 띄운 다른 프로세스가 섞일 수 있다. 그 기록과 PID가
+  // 같은 시작만 본다: 나중에 다른 모델로 다시 띄워도 앞선 카드의 모델은 그대로다. 비용은 그 역할의 세대 안 시작 수뿐이다.
   const launches = generation.to == null
-    ? generation.launches.filter((l) => l.panePid === generation.launches.at(-1).panePid)
+    ? generation.launches.filter((l) => l.panePid === launch.panePid)
     : generation.launches;
   // 같은 세대 안의 재시작 여부는 모델·강도만 본다. 실행 도구 이름(omo·codex 등)만 다른 것은 같은 모델이라 재시작으로 보지 않는다.
   const kinds = new Set(launches.map((l) => `${l.model}\0${l.effort}`));
   if (kinds.size !== 1) return {state: 'unknown', reason: 'restarted'};
-  // 화면에 보일 실행 도구·프로필·시작 시각은 카드 첫 시작 직전(같은 시각 포함)에 띄운 실행 명령 기록이다. 직전 기록이 없으면 첫 기록.
-  const launch = launches.findLast((l) => l.at != null && l.at <= at) ?? launches[0];
   if (!launch.model) return {state: 'unknown', reason: 'no-model'};
   return {state: 'known', harness: launch.harness, model: launch.model, effort: launch.effort, profile: launch.profile, launchAt: launch.at, alive: generation.to == null};
 }

@@ -1,4 +1,4 @@
-import {lastStart} from './lifecycle-tail.mjs';
+import {lastLaunchStart} from './lifecycle-tail.mjs';
 import {watchLedgerHandle, watchLedgerFold, watchEntries} from './watch-ledger-handle.mjs';
 import { isNotificationHold } from './notification-guard.mjs';
 import {taskIdentity} from './task-identity.mjs';
@@ -26,12 +26,13 @@ export const normalWatchVerdict = verdict => ['진행중','입력대기','실행
 const normal = normalWatchVerdict;
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-// 원장이 10배여도 정상 수집에서는 세션의 마지막 시작과 현재 감시 대상만 본다.
+// 원장이 10배여도 정상 수집에서는 세션의 지금 세대를 띄운 시작(접힌 상태 조회 한 번)과 현재 감시 대상만 본다.
+// 다시 친 start의 시각은 넣지 않는다: 프로세스가 그대로인데 책임이 바뀐 것으로 읽혀 같은 경보가 다시 나갔다.
 export function watchResponsibility(role, cards, entries, parents, source='stall', works=[]) {
   const session = `kadan-${role}`;
   const scope = source === 'supervisor-health' ? buildSupervisorScope(cards,entries,parents,works) : buildWatchScope(cards, entries, parents,works);
   if (!scope.sessions.has(session)) return null;
-  const start = lastStart(entries, session);
+  const start = lastLaunchStart(entries, session);
   if (!start) return null;
   // 정렬 언어를 'en-US'로 못박는다. 기본 언어는 실행 환경(LANG)마다 달라, 요청을 만든 감시기와 보고를 받는 watch-report가
   // 같은 원장에서 다른 지문을 내 매번 responsibility-changed로 버려졌다(2026-12-10 실측). en-US는 감시기가 쓰던 순서 그대로다.

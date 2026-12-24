@@ -23,6 +23,7 @@ import {isMailTransfer} from './mail-routing.mjs';
 import {SLEEPING_NOTICE_KIND} from './sleeping-questions.mjs';
 import {readLedger} from './ledger.mjs';
 import {storageMode, databaseIdentity} from './storage.mjs';
+import {advanceStart, shownStart} from './lifecycle-tail.mjs';
 
 // 판 2(2026-12-21 2라운드): 손상 구분(SKIP)·종류별 범위 표·주소 색인·O(1) 표식. 판 1 표는 비우고 다시 만든다.
 // 판 3(2026-12-21 PR 1b-1): 오늘 패널·트리 입력용 작업 사건 묶음(task)·세션별 활동 접기(dash_activity)·경보 id별 마지막
@@ -30,7 +31,8 @@ import {storageMode, databaseIdentity} from './storage.mjs';
 // 판 4(2026-12-22 PR 1b-2): 화면 수집(트리·카드 센터·감시 개요·업무 우편)이 원장 배열 없이 읽는 사실을 더한다 —
 // 계보 사건(lineage), 감시 주기·감시 요청 위치(watchCycle·watchRequest), 감시 개요용 마지막 값(dash_last의 w: 이름),
 // 이름별 최근 경보 3건(dash_watch_alerts), 우편 연결 칸(dash_send), 문자열 아닌 시각 표시(timeOdd).
-export const DASH_STATE_VERSION = 4;
+// 판 5(2026-12-24): 세션별 세대 상태(dash_session_launch) — 다시 친 start 뒤에도 역할 창구가 띄운 기록의 값을 보인다.
+export const DASH_STATE_VERSION = 5;
 const LEGACY = 'ledger.jsonl';
 const BATCH = 500;
 export const HOLD_ROWS = 4000;
@@ -86,10 +88,17 @@ const schemaV4 = `
     PRIMARY KEY(name, position)) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS dash_send (position INTEGER PRIMARY KEY, link TEXT NOT NULL);
 `;
+// 판 5에서 더한 표. 세대 규칙(lifecycle-tail.mjs advanceStart)의 상태를 세션마다 한 행으로 둔다: 마지막 start와 그 세대를
+// 띄운 start의 위치, 세대를 가르는 PID·바닥·끔 표시. dash_session_start(글자 그대로 마지막 start)는 그대로 둔다.
+const schemaV5 = `
+  CREATE TABLE IF NOT EXISTS dash_session_launch (session TEXT PRIMARY KEY, last INTEGER NOT NULL, launch INTEGER,
+    pid TEXT, floor TEXT, stopped INTEGER NOT NULL) WITHOUT ROWID;
+`;
+const launchState = row => (row ? {...row, stopped: Boolean(row.stopped)} : null);
 const WATCH_ALERTS = 3;
 export const SEND_LINK_FIELDS = ['workKey', 'taskId', 'executionKey', 'mailId', 'digest', 'replyTo', 't'];
 const TABLES = ['dash_last', 'dash_session_start', 'dash_role_profile', 'dash_rows', 'dash_addr', 'dash_legacy',
-  'dash_activity', 'dash_alert_last', 'dash_watch_alerts', 'dash_send'];
+  'dash_activity', 'dash_alert_last', 'dash_watch_alerts', 'dash_send', 'dash_session_launch'];
 // 작업·수명·확정 인계 사건은 슬림 트리 입력에 실제 행으로 들어가므로 활동 접기에서 뺀다(한 사건은 둘 중 하나에만 든다).
 const isTaskEvent = entry => ['plan', 'send', 'done'].includes(entry.kind) && Boolean(entry.taskId);
 const isLineageRow = entry => entry.kind === 'adopt' && entry.phase === 'accepted' ||
@@ -132,7 +141,19 @@ function statements(db) {
     watchAlertTrim: db.prepare(`DELETE FROM dash_watch_alerts WHERE name=?1 AND position NOT IN (
       SELECT position FROM dash_watch_alerts WHERE name=?1 ORDER BY position DESC LIMIT ${WATCH_ALERTS})`),
     send: db.prepare('INSERT OR IGNORE INTO dash_send VALUES(?,?)'),
+    launchOf: db.prepare('SELECT last,launch,pid,floor,stopped FROM dash_session_launch WHERE session=?'),
+    launch: db.prepare(`INSERT INTO dash_session_launch VALUES(?,?,?,?,?,?) ON CONFLICT(session) DO UPDATE SET
+      last=excluded.last, launch=excluded.launch, pid=excluded.pid, floor=excluded.floor, stopped=excluded.stopped`),
   };
+}
+
+// 세션의 세대 상태를 사건 하나만큼 전진시킨다. 바뀌면 참. 데이터가 10배면? 사건마다 기본키 읽기·쓰기 한 번(이력을 되짚지 않는다).
+function advanceLaunch(sql, entry, position) {
+  if (typeof entry.session !== 'string' || !entry.session) return false;
+  const before = launchState(sql.launchOf.get(entry.session)), next = advanceStart(before, entry, position);
+  if (!next || next === before) return false;
+  sql.launch.run(entry.session, next.last, next.launch, next.pid, next.floor, Number(next.stopped));
+  return true;
 }
 
 function count(meta, bit, position) {
@@ -153,12 +174,16 @@ function applyRow(sql, meta, row, value) {
     let touched = false;
     if (typeof entry.session === 'string' && entry.session) {
       sql.session.run(entry.session, row.position);
+      advanceLaunch(sql, entry, row.position);
       touched = true;
     }
     if (typeof entry.roleProfile === 'string' && entry.roleProfile) {
       sql.profile.run(roleOf(entry), row.position);touched = true;
     }
     if (touched) meta.rolesRev++;
+  } else if (kind === 'stop') {
+    // 끔 표시도 역할 창구가 기억하는 값이다: 올리지 않으면 잠금 중 꼬리로 답할 때 꺼진 세대의 명령을 이어받는다.
+    if (advanceLaunch(sql, entry, row.position)) meta.rolesRev++;
   } else if (kind === 'hierarchy-loaded' && typeof entry.path === 'string' && entry.path) {
     sql.last.run('hierarchy', row.position);meta.rolesRev++;
   } else if (kind === 'autopilot') {
@@ -246,13 +271,13 @@ const roleFromSession = session => (typeof session === 'string' && session.start
 
 // 저장 위치 뒤의 원문 행을 최대 limit개 적용한다. {done}은 캐시 끝(info.position)까지 따라잡았는지다.
 export function applyDashState(db, info, source, limit = HOLD_ROWS) {
-  // 표가 하나라도 없으면(처음, 판 1~3 파일, 일부 표 손실) 상태표를 판 4 모양으로 다시 만든 뒤 위치 0부터
+  // 표가 하나라도 없으면(처음, 판 1~4 파일, 일부 표 손실) 상태표를 판 5 모양으로 다시 만든 뒤 위치 0부터
   // 다시 적용한다(조회 캐시의 다른 표·세대는 그대로). 표만 빠지고 메타가 남아도 빈 표로 이어 쓰지 않는다(2라운드 034409a3-3).
   const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
   const missing = ['dash_state_meta', ...TABLES].some(table => !present.has(table));
   if (missing) {
     for (const table of ['dash_state_meta', ...TABLES]) db.exec(`DROP TABLE IF EXISTS ${table}`);
-    db.exec(schema + schemaV3 + schemaV4);
+    db.exec(schema + schemaV3 + schemaV4 + schemaV5);
   }
   let meta = readMeta(db);
   const valid = !missing && meta && meta.version === DASH_STATE_VERSION && meta.generation === info.generation &&
@@ -361,7 +386,7 @@ export function dashView(db, source, meta) {
     // 운영 흐름의 옛 거절 기준(broken·종류 없음): 손상 또는 빈 종류
     operationsCorrupt: meta.corrupt || meta.kindless,
     position: meta.position,
-    // 세션 start·관계표 등록·손상이 바뀔 때만 바뀐다(감시 주기·우편 줄에는 그대로). 역할 창구가 다시 읽을지 가른다.
+    // 세션 start·stop·관계표 등록·손상이 바뀔 때만 바뀐다(감시 주기·우편 줄에는 그대로). 역할 창구가 다시 읽을지 가른다.
     rolesRev: `${meta.build}:${meta.rolesRev}`,
     lastHierarchyPath: () => lastOf('hierarchy')?.path ?? null,
     lastAutopilot: () => lastOf('autopilot'),
@@ -430,6 +455,14 @@ export function dashView(db, source, meta) {
     },
     // 세션 → 마지막 start. 세션 수만큼 읽는다.
     sessionStarts: () => new Map(keyed('dash_session_start').map(([row, entry]) => [row.session, entry])),
+    // 세션 → 세대 상태(advanceStart 모양). last·launch 자리에는 보여 줄 기록(띄운 start, 모르면 마지막 start)의 사건을 담는다.
+    // 데이터가 10배면? 세션마다 사건 한 건만 읽는다(다시 친 횟수·이력 길이와 무관).
+    sessionLaunches: () => {
+      const rows = db.prepare('SELECT * FROM dash_session_launch').all();
+      const entries = load(rows.map(shownStart));
+      return new Map(rows.map(({session, ...row}, index) => [session, {...launchState(row), last: entries[index],
+        launch: row.launch == null ? null : entries[index]}]));
+    },
     // super-role.mjs superProfiles와 같은 값: 역할 → 프로필을 기록한 가장 최근 start의 roleProfile.
     roleProfiles: () => new Map(keyed('dash_role_profile').map(([row, entry]) => [row.role, entry.roleProfile])),
     // 그 종류 묶음의 표식(O(1), 메타에 든 마지막 위치·개수). 다시 만들기(build)가 같고 둘이 같으면 묶음이 그대로다.

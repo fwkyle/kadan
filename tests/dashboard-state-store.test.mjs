@@ -249,7 +249,7 @@ test('[R2-1b] 판 1 모양의 상태표 파일은 dash 표만 다시 만들고 �
 });
 
 // 197cb611-5·c0316db4-2: 감시 주기·우편 줄 뒤에는 세션별 start를 다시 읽지 않는다. start가 붙으면 1번 읽는다.
-test('[R2-2] roles는 watch-cycle·send 뒤 sessionStarts를 다시 읽지 않고 start 뒤에만 다시 읽는다', () => {
+test('[R2-2] roles는 watch-cycle·send 뒤 sessionStarts를 다시 읽지 않고 start·stop 뒤에만 다시 읽는다', () => {
   const home = makeHome();
   fill(home);
   const reader = createDashboardRolesReader(home, {listSessions: sessions, now: () => 0});
@@ -262,6 +262,10 @@ test('[R2-2] roles는 watch-cycle·send 뒤 sessionStarts를 다시 읽지 않�
   appendLedger({kind: 'start', role: 'app-새역할', session: 'kadan-app-새역할', roleProfile: 'worker', t: minute(43)}, home);
   reader();
   assert.equal(reader.stats.dashStarts, first + 1);
+  // stop도 세대를 끝내므로 한 번 다시 읽는다(잠금 중 꼬리로 답할 때 꺼진 세대를 잇지 않게).
+  appendLedger({kind: 'stop', role: 'app-새역할', session: 'kadan-app-새역할', t: minute(44)}, home);
+  reader();
+  assert.equal(reader.stats.dashStarts, first + 2);
   sameEverything(home);
 });
 

@@ -5,7 +5,7 @@ import { ledgerBy } from "./ledger.mjs";
 import { boardFromRole } from "./board.mjs";
 import { recordedPid } from "./cli-basics.mjs";
 import { launchOrigin, startDisplay } from "./cli-family.mjs";
-import { isIntendedStop, isLifecycle, isSleepStop } from "./lifecycle-tail.mjs";
+import { advanceStart, isIntendedStop, isLifecycle, isSleepStop, shownStart } from "./lifecycle-tail.mjs";
 
 export function roleFromSession(session) {
   return typeof session === "string" && session.startsWith("kadan-")
@@ -70,6 +70,7 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
         window: null,
         lastStart: null,
         originStart: null,
+        generation: null,
         lastStop: null,
         lastLifecycle: null,
         lastActivityAt: null,
@@ -88,7 +89,11 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
       item.lastActivityAt = entry.t;
     }
     // 마지막 수명 사건(start·stop). 정상 종료 판정(lifecycle-tail.mjs)의 재료이며 이 한 번의 훑기에서 같이 챙긴다.
-    if (isLifecycle(entry)) item.lastLifecycle = entry;
+    if (isLifecycle(entry)) {
+      item.lastLifecycle = entry;
+      // 세대 상태도 같은 훑기에서 전진한다. 원장이 10배여도 역할마다 이력을 되짚지 않는다.
+      item.generation = advanceStart(item.generation, entry);
+    }
     if (entry.kind === "start") {
       item.lastStart = entry;
       // 이미 살아 있어 재사용한 start(reuseOf)는 새로 띄운 것이 아니다: 출처는 그 세대를 띄운 마지막 start가 말한다.
@@ -170,6 +175,8 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
             by: card.by ?? "모름",
           }
     );
+    // 실행기·모델·프로필은 지금 세대를 띄운 기록에서 읽는다. PID 대조(expectedPid)는 마지막 start 그대로다.
+    const displayStart = shownStart(item.generation);
     const boardName = boardFromRole(item.role) ?? "(없음)";
     if (!boards.has(boardName)) boards.set(boardName, { name: boardName, roles: [], plannedCards: [], plannedAt: null, about: null, titleById: {} });
     boards.get(boardName).roles.push({
@@ -189,9 +196,10 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
         ? { at: item.lastLifecycle.t ?? null, by: ledgerBy(item.lastLifecycle),
           hasConversation: Boolean(item.lastLifecycle.conversation) }
         : null,
-      roleProfile: item.lastStart?.roleProfile ?? null,
-      ...startDisplay(item.lastStart),
-      launch: launchOrigin(item.originStart),
+      roleProfile: displayStart?.roleProfile ?? null,
+      ...startDisplay(displayStart),
+      // 명령 칸이 없는 옛 기록은 재사용 표시(reuseOf)로만 원래 시작을 안다.
+      launch: launchOrigin(item.generation?.launch ?? item.originStart),
     });
   }
   for (const board of boards.values()) {
