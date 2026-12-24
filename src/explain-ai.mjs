@@ -328,6 +328,9 @@ export class ExplainAI {
       const next = ['timeout', 'call-failed', 'template-error', 'not-json'].includes(attempt.result) || attempt.result.startsWith('field-rule:');
       if (!next) break;
     }
+    // 감시기를 끄면서(stop) 끊긴 호출은 실패가 아니다. 시도로 적지 않아야 다시 켰을 때 같은 입력을 부른다.
+    // 이미 받은 답(ok)은 아래에서 쓴다.
+    if (this.controller.signal.aborted && !parsed?.ok) return;
     if (parsed?.ok) {
       ({outcome, reason} = this.write(job, parsed.fields));
     } else reason = attempts.at(-1)?.result ?? 'no-attempt';
