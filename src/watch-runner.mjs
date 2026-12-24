@@ -620,9 +620,11 @@ export async function runWatch({
           if(JSON.stringify(lastInput(entries))!==JSON.stringify(lastInput(currentEntries)))return false;
           const current=collectRoles(floor,currentEntries,new Set([session])).observations.get(session);
           // 시작 시각까지 본다: 끈 뒤 새로 띄운 세션이 같은 PID를 받아도 이전 세대의 재개를 보내지 않는다.
-          return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
-            current.startedAt===seen.startedAt &&
-            terminal429(current.screen,cycleAt)?.fingerprint===fingerprint;
+          if(!current?.alive || String(current.pid)!==String(seen.pid) || String(current.expectedPid)!==String(seen.pid) ||
+            current.startedAt!==seen.startedAt)return false;
+          // 같은 세션인데 화면만 못 읽었다. collectRoles는 읽기 오류를 screenError로 담고, tmux는 실패를 빈 글자로 준다.
+          if(current.screenError!=null || typeof current.screen!=='string' || current.screen.trim()==='')return 'error';
+          return terminal429(current.screen,cycleAt)?.fingerprint===fingerprint;
         // 확인 중 오류는 상태 변경(false)과 다르다: 보내지 않고 다음 순회에 다시 예약하게 한다(watch-rate-limit.mjs).
         } catch { return 'error'; }
       },

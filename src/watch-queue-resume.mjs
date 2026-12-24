@@ -77,8 +77,9 @@ export class QueueResume {
       const alertOnce = reason => this.alerts.push({id:`queue-resume:${key}`, kind:'입력큐', level:'AMBER', role:seen.role, session, line:reason});
       if (!banner) {
         // 직전 Enter 뒤 배너가 사라졌으면 관찰 전환을 별도로 남긴다. 이후 새로 뜬 배너는 새 사건이다.
-        // 화면을 못 읽은 순회는 사라진 근거가 아니다: 적으면 그대로 있던 배너를 새 사건으로 보고 Enter를 또 보낸다.
-        if (pendingSent && typeof seen.screen === 'string') {
+        // 화면을 못 읽은 순회(tmux는 실패를 빈 글자로 준다)는 사라진 근거가 아니다: 적으면 그대로 있던 배너를
+        // 새 사건으로 보고 Enter를 또 보낸다.
+        if (pendingSent && typeof seen.screen === 'string' && seen.screen.trim() !== '') {
           emit('transition', {fingerprint:pendingSent.fingerprint, transition:'cleared'});
         }
         continue;
@@ -132,7 +133,7 @@ export class QueueResume {
         await this.sleep(this.probeIntervalMs);
         let screen = null;
         try { screen = this.readScreen?.(session) ?? null; } catch { screen = null; }
-        if (typeof screen !== 'string') continue;
+        if (typeof screen !== 'string' || screen.trim() === '') continue;
         const next = queuedInputBanner(screen);
         if (!next) { transition = progressMark.test(screen) ? 'progress' : 'cleared'; }
         else if (next.fingerprint !== banner.fingerprint) transition = 'banner-held';

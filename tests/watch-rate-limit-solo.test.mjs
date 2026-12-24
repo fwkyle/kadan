@@ -291,7 +291,9 @@ test('예약은 만든 세대의 것이다: PID가 한 번 어긋나거나 새�
 const start = (role, roleProfile, pid, extra = {}) => ({kind: 'start', role, session: `kadan-${role}`, panePid: pid, harness: 'codex', model: 'gpt-6-sol',
   roleProfile, t: iso(0), ...extra});
 const CARD = {id: 'task', key: 'qa/task', role: WORKER, board: 'qa', status: 'assigned', activity: 'running', workType: 'execution', at: iso(0)};
-async function simulate({screens = {}, until = 3, onRead = () => {}, hold = () => null, soloExtra = {}, workerExtra = {}, resume = () => {}} = {}) {
+// pidOf: 바닥이 답하는 그 역할의 PID. null이면 목록에 없다(죽음).
+async function simulate({screens = {}, until = 3, onRead = () => {}, hold = () => null, soloExtra = {}, workerExtra = {}, resume = () => {},
+  pidOf = (role, pid) => pid} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-solo-429-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const cards = [CARD], roles = [[SOLO, 1], [WORKER, 2], [BOSS, 3]];
@@ -304,8 +306,8 @@ async function simulate({screens = {}, until = 3, onRead = () => {}, hold = () =
   await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 100, routes: new Map(), superRole: BOSS,
     parents: new Map([[WORKER, BOSS], [BOSS, '@user']]), now: () => minute * 60_000,
     floor: {name: 'fake', alive: () => true, notificationHold: (session, guard) => hold({session, guard, minute}),
-      list: () => roles.map(([role, pid]) => ({session: `kadan-${role}`, pid, alive: true})),
-      read: session => screens[session.slice(6)]?.(minute) ?? '대기 화면'},
+      list: () => roles.map(([role, pid]) => ({session: `kadan-${role}`, pid: pidOf(role, pid), alive: true})).filter(item => item.pid != null),
+      read: session => { const read = screens[session.slice(6)]; return read ? read(minute) : '대기 화면'; }},
     readEntries: () => { onRead({minute, nth: ++reads, add}); return reader.readEntries(); }, projectEntries: reader.project,
     readCards: () => cards, readWorks: () => [], record: add,
     resume429: (...args) => { resumes.push([minute, ...args]); return resume(); }, sendQueueEnter: role => enters.push(role),
@@ -412,6 +414,74 @@ test('감시 순회: 전송 직전 읽기 실패가 이어지면 0회, 재개마
     assert.deepEqual(flaky.retries.filter(e => e.action === 'attempt').map(e => e.attempt), [1, 2, 3], role);
     assert.deepEqual(flaky.retries.filter(e => e.reason === 'pre-send-check-failed').map(e => e.at / 60_000), [1, 6, 13], role);
     assert.equal(flaky.retries.at(-1).action, 'attempt', role);
+  }
+});
+
+// 전송 직전 재확인(그 순회의 두 번째 원장 읽기 바로 뒤)의 화면 읽기만 한 번 실패시킨다. tmux는 실패를 빈 글자로 돌려준다.
+const UNREADABLE = ['throw', null, '', '  \n'];
+function brokenRecheck(role, minutes, value, normal = () => screen(1)) {
+  const state = {armed: false, broken: 0};
+  return {state, onRead: read => { if (read.nth === 2 && minutes.includes(read.minute)) state.armed = true; },
+    screens: {[role]: minute => {
+      if (!state.armed) return normal(minute);
+      state.armed = false; state.broken++;
+      if (value === 'throw') throw new Error('capture failed');
+      return value;
+    }}};
+}
+test('감시 순회: 전송 직전 화면 읽기가 한 번 실패해도(던짐·null·빈 화면) 다시 예약해 재개하고, 그 뒤 새 입력이 오면 막는다(작업자도 같다)', async () => {
+  for (const role of [SOLO, WORKER]) for (const value of UNREADABLE) for (const input of [false, true]) {
+    const label = JSON.stringify({role, value, input}), broken = brokenRecheck(role, [1], value);
+    let added = !input;
+    const result = await simulate({screens: broken.screens, until: 8, soloExtra: OTHER, workerExtra: OTHER, onRead: read => {
+      broken.onRead(read);
+      if (added || read.minute !== 2) return;
+      added = true;
+      read.add({kind: 'send', role, session: `kadan-${role}`, by: '사람', mailId: 'm'});
+    }});
+    assert.deepEqual([broken.state.broken, added], [1, true], label);
+    assert.deepEqual([result.resumes.map(r => [r[0], r[1]]), actions(result)], input
+      ? [[], ['scheduled', 'cancelled:pre-send-check-failed']]
+      : [[[3, role]], ['scheduled', 'cancelled:pre-send-check-failed', 'scheduled', 'attempt']], label);
+  }
+});
+
+test('감시 순회: 재개마다 전송 직전 화면 읽기가 한 번씩 실패해도 합계 3회를 넘지 않는다(작업자도 같다)', async () => {
+  for (const role of [SOLO, WORKER]) for (const value of ['throw', '']) {
+    let sent = 0;
+    const label = JSON.stringify({role, value}), broken = brokenRecheck(role, [1, 6, 13], value, () => screen(sent + 1));
+    const result = await simulate({screens: broken.screens, until: 40, soloExtra: OTHER, workerExtra: OTHER,
+      resume: () => { sent++; }, onRead: broken.onRead});
+    assert.deepEqual([broken.state.broken, result.resumes.map(r => r[0])], [3, [3, 9, 17]], label);
+    assert.deepEqual(result.retries.filter(e => e.action === 'attempt').map(e => e.attempt), [1, 2, 3], label);
+    assert.equal(result.retries.at(-1).action, 'attempt', label);
+  }
+});
+
+test('감시 순회: 전송 직전 세션이 죽었거나 PID·시작 시각이 바뀌었으면 화면을 못 읽어도 상태 변경이라 다시 예약하지 않는다(작업자도 같다)', async () => {
+  for (const [role, pid, profile] of [[SOLO, 1, 'solo'], [WORKER, 2, 'worker']]) for (const change of ['dead', 'pid', 'generation']) {
+    const label = `${role} ${change}`, broken = brokenRecheck(role, [1], '');
+    const result = await simulate({screens: broken.screens, until: 6, soloExtra: OTHER, workerExtra: OTHER,
+      // 재확인 때(화면 읽기 직전의 목록 조회)만 다른 값을 답하고 돌아온다.
+      pidOf: (name, own) => {
+        if (name !== role || !broken.state.armed || change === 'generation') return own;
+        if (change === 'pid') return 99;
+        broken.state.armed = false; broken.state.broken++;
+        return null;
+      },
+      onRead: read => {
+        if (change === 'generation' && read.minute === 1 && read.nth === 2) {
+          read.add({kind: 'stop', role, session: `kadan-${role}`});
+          read.add(start(role, profile, pid, {...OTHER, t: iso(60_000), ...(role === WORKER ? {restartOf: iso(0)} : {})}));
+        }
+        broken.onRead(read);
+      }});
+    assert.equal(broken.state.broken, 1, label);
+    const cancelled = result.retries.find(e => e.action === 'cancelled');
+    assert.deepEqual([cancelled.reason, typeof cancelled.fingerprint], ['pre-send-changed', 'string'], label);
+    // 새 세대는 새 열쇠로 처음부터 세므로 옛 세대의 열쇠로 다시 예약·전송이 없는지만 본다.
+    assert.deepEqual(result.retries.filter(e => e.key === cancelled.key).map(e => e.action), ['scheduled', 'cancelled'], label);
+    if (change !== 'generation') assert.deepEqual(result.resumes, [], label);
   }
 });
 
