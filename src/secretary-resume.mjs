@@ -283,7 +283,7 @@ export function resumeSecretary({home, floor, startNew, read = () => readSystemL
     // 옛 체크포인트에도 인라인 화면을 붙인다. claude 비서는 다른 시작 길(start·restart·로티 복원)과 같이 Stop 훅 설정을 붙인다(codex 명령은 그대로다).
     const command = withStopHook(withInlineScreen(fromSettings.command), home);
     // 프로필을 세션 환경값으로 넘긴다(다른 다시 띄우기 길과 같다). 비서는 solo가 될 수 없으므로 기록에 없으면 secretary다.
-    const evidence = floor.create({session: start.session, role: start.role,
+    const evidence = floor.create({session: start.session, role: start.role, home,
       cwd: saved.cwd, cmd: command, roleProfile: start.roleProfile || 'secretary'});
     try { onSettings(fromSettings); } catch { /* 알림 실패는 시작을 막지 않는다 */ }
     let tab = null;

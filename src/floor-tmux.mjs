@@ -11,6 +11,7 @@ import { assertNotLiveFloor } from "./live-floor-guard.mjs";
 import { assertRottieArgv } from "./rottie-cli.mjs";
 import { HUMAN_IDLE_MS, forcedIdleMsFor } from "./notification-guard.mjs";
 import { prepareOutputLog } from "./output-log.mjs";
+import { spoolHome } from "./stop-hook-spool.mjs";
 import {assertSessionPid} from './session-ownership.mjs';
 
 export const SOCKET = process.env.KADAN_SOCKET || process.env.KADAN_LITE_SOCKET || "kadan";
@@ -60,7 +61,7 @@ export function tmuxClientEnv(env = process.env) {
 
 export function tmux(args, input = undefined, options = {}) {
   assertNotLiveFloor();
-  const conf = tmuxConfPath();
+  const conf = tmuxConfPath(options.home);
   const prefixArgs = fs.existsSync(conf) ? ["-f", conf] : [];
   // -u: LANG 없는 서버·컨테이너에서도 한글 세션 이름과 탭 구분자를 '_'로 바꾸지 않게 한다.
   return spawnSync("tmux", ["-u", "-L", currentSocket(), ...prefixArgs, ...args], {
@@ -79,12 +80,12 @@ function tmuxOut(args, input) {
   return result.stdout;
 }
 
-export function hasSession(session) {
-  return tmux(["has-session", "-t", `=${session}`]).status === 0;
+export function hasSession(session, { home } = {}) {
+  return tmux(["has-session", "-t", `=${session}`], undefined, { home }).status === 0;
 }
 
-function panePid(session) {
-  const result = tmux(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}"]);
+function panePid(session, { home } = {}) {
+  const result = tmux(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}"], undefined, { home });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
@@ -126,7 +127,7 @@ export function outputLogPath(session, home = ledgerHome(), compressed = true) {
   return path.join(home, "out", `${session}.log${compressed?'.gz':''}`);
 }
 
-function attachOutputLog(session) {
+function attachOutputLog(session, home = ledgerHome()) {
   // 새 세션에만 붙인다. 실행 중인 로거와 기존 원문·압축 로그를 교체하지 않는다.
   const compressed=spawnSync("gzip",["--version"],{stdio:"ignore",timeout:1000}).status===0;
   const split=spawnSync("/bin/sh",["-c","command -v split >/dev/null && test -x /bin/bash"],{
@@ -136,12 +137,12 @@ function attachOutputLog(session) {
   if(!split)console.error("경고: 출력 분할 도구 사용 불가 — 이번 세션 출력은 크기 상한 없이 보존합니다");
   let log;
   try {
-    log = prepareOutputLog(session, ledgerHome(), {compressed, split});
+    log = prepareOutputLog(session, home, {compressed, split});
   } catch (error) {
     console.error(`경고: 출력 폴더 생성 실패: ${error.message}`);
     return null;
   }
-  const result = tmux(["pipe-pane", "-t", `=${session}:`, log.command]);
+  const result = tmux(["pipe-pane", "-t", `=${session}:`, log.command], undefined, { home });
   if (result.status !== 0) {
     console.error(`경고: 출력 로그 설정 실패: ${(result.stderr || "").trim()}`);
     return null;
@@ -502,19 +503,24 @@ export function createFailureReason(result) {
   return `${known ?? "원인 미분류"}(tmux 종료 코드 ${result.status ?? "없음"}; 서버 오류 문구는 표시하지 않는다)`;
 }
 
-function create({ session, role, cwd, cmd, roleProfile }) {
-  ensureTmuxConf();
-  const result = tmux(buildTmuxCreateArgv({ session, role, cwd, cmd, home: process.env.KADAN_HOME, roleProfile }));
+// home: 부르는 쪽이 아는 원장 홈(설정·출력 기록 자리). 생략하면 환경의 홈이다.
+// 세션이 물려받는 KADAN_HOME은 환경의 값 그대로 두고, 받은 home이 세션이 스스로 풀 홈과 다를 때만 그 값으로 준다 —
+// 그러지 않으면 그 세션의 Stop 훅이 다른 홈에 기록한다(stop-hook-spool.mjs).
+function create({ session, role, cwd, cmd, roleProfile, home }) {
+  ensureTmuxConf(home);
+  const sessionHome = home && home !== spoolHome() ? home : process.env.KADAN_HOME;
+  const argv = buildTmuxCreateArgv({ session, role, cwd, cmd, home: sessionHome, roleProfile });
+  const result = tmux(argv, undefined, { home });
   if (result.status !== 0) {
     // tmux stderr는 싣지 않는다 — 명령 낱말을 어떤 꼴로 되풀이할지 알 수 없어 지우기로는 막을 수 없다.
     // 아는 사유는 고정 낱말로만 말하고, 그 밖은 종료 코드만 낸다.
     throw new Error(`세션 생성 실패: ${createFailureReason(result)}`);
   }
   spawnSync("sleep", ["0.3"]);
-  if (!hasSession(session)) throw new Error(sessionDiedMessage(cmd));
-  const outputLog = attachOutputLog(session);
+  if (!hasSession(session, { home })) throw new Error(sessionDiedMessage(cmd));
+  const outputLog = attachOutputLog(session, home);
   return {
-    panePid: panePid(session),
+    panePid: panePid(session, { home }),
     ...(outputLog ? { outputLog } : {}),
   };
 }

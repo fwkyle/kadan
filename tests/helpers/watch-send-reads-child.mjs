@@ -37,8 +37,8 @@ registerHooks({load(url, context, next) {
     found = true;
   }
   if (url.endsWith('/cli-guarded-send.mjs')) {
-    replace('record = appendLedger,', 'record = globalThis.__watchSendRecord,');
-    replace('saveBody = saveMailBody,', 'saveBody = globalThis.__watchSendBody,');
+    replace('record = entry => appendLedger(entry, home),', 'record = globalThis.__watchSendRecord,');
+    replace('saveBody = (bodyDigest, body) => saveMailBody(bodyDigest, body, home),', 'saveBody = globalThis.__watchSendBody,');
     replace('  let entries;', '  globalThis.__watchBeforeGuard?.();\n  let entries;');
     replace('  const mailId=randomUUID();', '  globalThis.__watchSendSeen(entries);\n  const mailId=randomUUID();');
   }

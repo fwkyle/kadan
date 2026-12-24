@@ -70,7 +70,7 @@ export function createHandoverRunner({ asSpec, reason } = {}) {
 // 감시기의 미확인 우편 안내에 맡긴다. 세션 없음·PID 변경(세대 교체)·전달 불명확은 보관으로 우회하지 않는다.
 export function notifySession(target, message, {env, home = ledgerHome(), send = guardedSend}) {
   try {
-    send({floor,session:sessionName(target.role),role:target.role,message,recordedPid:target.pid,env});
+    send({floor,session:sessionName(target.role),role:target.role,message,recordedPid:target.pid,env,home});
     return {status:"sent"};
   } catch (error) {
     if (!isNotificationHold(error)) throw error;

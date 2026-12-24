@@ -39,6 +39,7 @@ test('login resumes exact conversation/options without a new prompt and repeated
   const f = fixture(); f.setPane(null);
   assert.equal(resumeSecretary(f.deps), 'restored');
   assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].home, f.home, '바닥도 같은 홈에 기록한다');
   assert.match(f.calls[0].cmd, /'resume' 'exact-conversation'/);
   assert.match(f.calls[0].cmd, /model_reasoning_effort=high/);
   assert.match(f.calls[0].cmd, /--dangerously-bypass-approvals-and-sandbox/);

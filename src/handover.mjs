@@ -1,18 +1,18 @@
 import {CardStore} from './card-store.mjs';
+import {WorkStore} from './work-store.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {storagePath,assertWritable} from './storage.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { parseHierarchy } from './hierarchy.mjs';
-import { openTaskIds } from './handover-state.mjs';
+import { effectiveWorkOwner, openTaskIds } from './handover-state.mjs';
 import {startRoleProfile} from './role-instructions.mjs';
 import { withHierarchyLock } from './hierarchy-lock.mjs';
 import { launchStart } from './role-conversation.mjs';
 import { isSupervisorActor } from './actors.mjs';
 import { legacySuperName, sessionOf } from './session-ownership.mjs';
 import { SOLO_PROFILE, soloSuccessorMessage } from './solo-guard.mjs';
-import { isNotificationHold } from './notification-guard.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const validRole = role => typeof role === 'string' && /^[\p{L}\p{N}_-]+$/u.test(role);
@@ -88,12 +88,17 @@ export function revertRoutes(table, s, routes) {
 // 관계표 잠금을 기다리는 횟수와 간격. 남의 등록은 수 ms만 쥐므로 잠깐이면 된다(등록 쪽도 2초를 기다린다).
 const ROUTE_LOCK_TRIES = 20;
 const ROUTE_LOCK_POLL_MS = 100;
+// 책임(업무·카드)이 후임에게 넘어간 뒤의 단계. 여기서 멈춘 인계는 finish로 이어가거나, 후임 세션이 없으면 abort로 닫는다.
+const HANDED_OVER = ['transferred', 'stopped', 'activation-pending'];
 
 export class Handover {
   // stopFields(역할): 선임을 끄기 직전에 stop 사건에 더할 칸(대화 번호 등)을 돌려준다. 던지지 않아야 한다.
+  // readWorks(): 열린·보류 업무. 후임 없이 닫을 때만 읽는다.
   constructor({ home, floor, readEntries, record, start, send, closeWindow = () => ({}), stopFields = () => ({}),
+    readWorks = () => new WorkStore(home).listMatching(w => ['open', 'hold'].includes(w.status)),
     env = process.env, now = Date.now, sleep = pause, watchAlive = pid => { try { process.kill(Number(pid), 0); return true; } catch { return false; } } }) {
-    Object.assign(this, { home, floor, readEntries, record, start, send, closeWindow, stopFields, env, now, sleep, watchAlive });
+    Object.assign(this, { home, floor, readEntries, record, start, send, closeWindow, stopFields, readWorks,
+      env, now, sleep, watchAlive });
     this.dir = path.join(home, 'handovers');
   }
   entries() {
@@ -132,6 +137,17 @@ export class Handover {
   identity(role, expected) {
     if (!this.floor.alive(session(role)) || String(this.floor.pid(session(role))) !== String(expected))
       throw new Error(`역할 생존/PID 불일치: ${role}`);
+  }
+  // 책임을 넘긴 뒤 후임이 카단으로 다시 떴으면(재시작·재개) 지금 세대를 후임으로 적는다. 원장의 마지막 수명 기록이
+  // 이 바닥에서 띄운 start이고 그 PID가 지금 pane PID일 때만이다. 아니면 그대로 두어 identity가 거절한다.
+  followSuccessor(s) {
+    const name = session(s.to);
+    if (!this.floor.alive(name) || String(this.floor.pid(name)) === String(s.newPid)) return;
+    const events = this.lifecycle(s.to), last = events.at(-1), pid = last?.panePid ?? last?.rottiePid;
+    if (last?.kind !== 'start' || (last.floor ?? 'tmux') !== this.floor.name || pid == null ||
+        String(pid) !== String(this.floor.pid(name)) ||
+        [last, launchStart(events)].some(e => e?.roleProfile === SOLO_PROFILE)) return;
+    s.newPid = String(pid); this.save(s);
   }
   sourceIdentity(s) {
     if (!s.sourceEnded) return this.identity(s.from, s.oldPid);
@@ -310,9 +326,12 @@ export class Handover {
       if (s.phase === 'complete') return s;
       // 세션으로 비교한다: 옛 이름의 선임은 세션 안 KADAN_ROLE이 정규화한 이름이라 글자가 다르다.
       if (this.env.KADAN_ROLE && session(this.env.KADAN_ROLE) === session(s.from)) throw new Error('선임 자기 종료 금지: 외부 지휘자가 finish 실행');
+      if (s.phase === 'activation-pending') throw new Error('전환 완료 편지가 갔는지 모름(activation-pending): 다시 보내지 않는다. ' +
+        `후임 ${s.to} 화면을 확인하라. 후임 세션이 없으면 abort로 닫는다`);
       if (!['accepted', 'routes-pending', 'transferred', 'stopped'].includes(s.phase)) throw new Error(`후임 인수 확인 전 종료 불가: ${s.phase}`);
+      if (HANDED_OVER.includes(s.phase)) this.followSuccessor(s);
       this.identity(s.to, s.newPid);
-      if (!['transferred', 'stopped'].includes(s.phase)) {
+      if (!HANDED_OVER.includes(s.phase)) {
         this.sourceIdentity(s);
         if (hash(fs.readFileSync(s.context)) !== s.contextHash || hash(fs.readFileSync(s.receipt)) !== s.receiptHash)
           throw new Error('승인/인수 근거 변경: 선임 보존, 재확인 필요');
@@ -395,9 +414,9 @@ export class Handover {
       try {
         this.send(s.to, `인계 전환 완료: ${id}. 선임 ${s.from} 종료·미완료 카드 ${JSON.stringify(s.taskIds)} 인수. ${s.context} 승인 범위에서 이어가라.`, s.newPid);
       } catch (error) {
-        // 붙이기 전에 멈춘 보류(사람 입력 보호 등)는 편지가 확실히 안 갔다. stopped로 되돌려 같은 finish로 이어가게 한다.
-        // 그 밖의 실패(결과 불명·전송 뒤 기록 실패·PID 다름)는 되돌리지 않는다.
-        if (isNotificationHold(error)) { s.phase = 'stopped'; this.save(s); }
+        // 붙이기 전에 멈췄으면(입력 보호·PID 다름·세션 없음 등) 편지가 확실히 안 갔다. stopped로 되돌려 같은 finish로 이어가게 한다.
+        // 결과 불명·전송 뒤 기록 실패·전송 도중 끊김은 되돌리지 않는다: activation-pending은 늘 "갔는지 모름"이다.
+        if (error?.delivery === 'not-sent') { s.phase = 'stopped'; this.save(s); }
         throw error;
       }
       // 직접 보고하는 하위도 새 수신자를 알아야 한다. 기존 카드의 승인 범위는 바꾸지 않는다.
@@ -418,7 +437,8 @@ export class Handover {
     return this.locked(() => {
       const s = this.status(id);
       if (s.phase === 'aborted') return s;
-      if (['transferred','stopped','activation-pending','complete'].includes(s.phase)) throw new Error('책임 이전 후 abort 불가: 현재 후임으로 복구');
+      if (HANDED_OVER.includes(s.phase)) return this.closeWithoutSuccessor(s);
+      if (s.phase === 'complete') throw new Error('책임 이전 후 abort 불가: 현재 후임으로 복구');
       this.sourceIdentity(s);
       // 전환을 쓰기 전(routes-pending 앞)이면 인계가 관계표를 고친 적이 없다. 다른 판이 줄을 붙였어도 건드리지 않는다.
       if (s.phase === 'routes-pending') this.hierarchyLocked(s, file => {
@@ -443,5 +463,38 @@ export class Handover {
         ? '후임은 이미 떠 있던 세션이라 끄지 않고 그대로 둔다. watch 원복 확인 뒤 선임 재개'
         : '후임은 자동 삭제하지 않음. watch 원복 확인 뒤 선임 재개; 후임의 역할/작업 상태를 확인해 따로 정리'};
     });
+  }
+  // 책임을 넘긴 뒤 후임 세션이 없어진 인계를 "후임 없이 닫음"으로 끝낸다. 책임은 원장대로 후임 이름에 남는다.
+  // 선임을 끄지도 되살리지도 않고, 관계표를 고치거나 편지를 보내지도 않는다. 남은 자리는 상태 파일과 경고로 알린다.
+  closeWithoutSuccessor(s) {
+    if (this.floor.alive(session(s.to))) throw new Error(`책임 이전 후 abort 불가: 후임이 살아 있어 닫지 않는다(${s.to}). ` +
+      (s.phase === 'activation-pending' ? '편지가 갔는지 모르니 후임 화면을 확인하라' : 'finish로 이어가라'));
+    const sourceAlive = this.floor.alive(session(s.from));
+    let hierarchy = null, ownerlessWorks = null;
+    // 읽지 못해도 닫는다. 모르는 것은 null로 남기고 모른다고 알린다.
+    try {
+      const { value } = this.graph(s.hierarchy);
+      hierarchy = { successorParent: parentOf(value, s.to) ?? null,
+        children: Object.keys(value).filter(role => value[role] === s.to), sourceListed: Object.hasOwn(value, s.from) };
+    } catch { /* 모름 */ }
+    try {
+      // 열린·보류 업무 수 × 확정 인계 수만큼이다. 사람이 abort를 부를 때 한 번 읽는다.
+      const entries = this.entries(), gone = sourceAlive ? [s.to] : [s.to, s.from];
+      ownerlessWorks = this.readWorks().filter(w => gone.includes(effectiveWorkOwner(w, entries)))
+        .map(w => w.key).sort();
+    } catch { /* 모름 */ }
+    s.closedWithoutSuccessor = { sourceAlive, hierarchy, ownerlessWorks };
+    s.phase = 'aborted'; this.save(s);
+    this.record({ kind: 'handover', phase: 'aborted', handoverId: s.id, from: s.from, to: s.to,
+      withoutSuccessor: true });
+    const table = !hierarchy ? '관계표를 읽지 못함: 직접 확인'
+      : `관계표는 그대로: 후임 ${s.to}의 상위 ${hierarchy.successorParent ?? '(줄 없음)'}, ` +
+        `하위 ${hierarchy.children.join(', ') || '없음'}, 선임 줄 ${hierarchy.sourceListed ? '있음' : '없음'}`;
+    const owned = !ownerlessWorks ? '업무 목록을 읽지 못함: 책임자 없는 업무를 직접 확인'
+      : ownerlessWorks.length ? `책임자가 살아 있지 않은 업무 ${ownerlessWorks.length}건: ${ownerlessWorks.join(', ')}`
+        : '책임자가 살아 있지 않은 업무 없음';
+    return { ...s, warning: `후임 없이 닫음: 책임은 ${s.to}에게 넘어갔지만 세션이 없다. ` +
+      `선임 ${s.from}은 ${sourceAlive ? '아직 살아 있음(끄지 않음)' : '꺼진 채 되살리지 않음'}. ${table}. ${owned}. ` +
+      `이어받게 하려면 kadan swap ${s.to} --source-ended --to <새 후임>` };
   }
 }

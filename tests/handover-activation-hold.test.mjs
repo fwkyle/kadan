@@ -1,5 +1,6 @@
 // 인계 마지막 단계(전환 완료 편지)가 전송 전에 보류되면 같은 finish로 이어갈 수 있어야 한다(발견 F01).
-// 편지가 갔거나 갔는지 모르면 지금처럼 activation-pending에 두고 다시 보내지 않는다(잠긴 규칙 3).
+// 확실히 안 간 편지(not-sent)는 이유와 무관하게 stopped로 남아 같은 finish로 이어간다(TODO-924).
+// 편지가 갔거나 갔는지 모르면 activation-pending에 두고 다시 보내지 않는다(잠긴 규칙 3). 후임이 없으면 abort로 닫는다.
 // 바닥만 가짜고 전송 판정(delivery)은 운영과 같은 guardedSend가 붙인다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
@@ -13,6 +14,7 @@ import {Handover} from '../src/handover.mjs';
 import {HandoverRunner} from '../src/handover-runner.mjs';
 import {handoverInProgress} from '../src/idle-roles.mjs';
 import {guardedSend} from '../src/cli.mjs';
+import {WorkStore} from '../src/work-store.mjs';
 
 const FROM = 'p-감독', TO = 'p-감독-2', CHILD = 'p-작업자';
 const session = role => `kadan-${role}`;
@@ -77,7 +79,7 @@ function fixture({startFails = false, from = null} = {}) {
 const CASES = [
   ['전송 전 보류: 사람 입력 보호', f => { f.fail = m => isActivation(m) ? HOLD() : null; }, 'not-sent', 0, 'stopped'],
   ['전송 전 보류: 기록보기 모드', f => { f.fail = m => isActivation(m) ? failure('KADAN_PANE_IN_MODE', 'not-sent') : null; }, 'not-sent', 0, 'stopped'],
-  ['전송 전이지만 보류가 아님: PID 다름', f => { f.fail = m => isActivation(m) ? failure('KADAN_PID_MISMATCH', 'not-sent') : null; }, 'not-sent', 0, 'activation-pending'],
+  ['전송 전이지만 보류가 아님: PID 다름', f => { f.fail = m => isActivation(m) ? failure('KADAN_PID_MISMATCH', 'not-sent') : null; }, 'not-sent', 0, 'stopped'],
   ['전송 결과 불명', f => { f.fail = m => isActivation(m) ? failure('KADAN_HUMAN_ACTIVE', 'unknown') : null; }, 'unknown', 0, 'activation-pending'],
   ['전달 표시 없는 오류', f => { f.fail = m => isActivation(m) ? new Error('응답 유실') : null; }, 'unknown', 0, 'activation-pending'],
   ['전송 뒤 기록 실패', f => { f.recordFails = e => e.kind === 'send' && f.activations() === 1; }, 'sent', 1, 'activation-pending'],
@@ -215,4 +217,164 @@ test('F01 상태 전이 탐색: 전송 전 보류를 어디에 끼워도 닫는 
     accepted: ['abort', 'finish'], prepared: ['abort', 'finish'], preparing: ['abort'],
     'routes-pending': ['abort', 'finish'], stopped: ['finish'], transferred: ['finish'],
   });
+});
+
+// ---- 책임을 넘긴 뒤 후임이 이상해진 인계 닫기(TODO-924) ----
+const works = f => new WorkStore(f.home);
+const makeWork = (f, id, owner, status = 'open') => {
+  const w = works(f).create({key: `demo/${id}`, title: id, goal: '목표', scope: '범위', acceptance: '조건', owner, repoPath: f.home});
+  const change = (action, fields) => works(f).change(w.key, action, fields, {revision: w.revision, by: owner, note: '시험'});
+  if (status === 'hold') change('update', {status});
+  if (status === 'cancelled') change('cancel', {result: '그만둠'});
+};
+const SUCCESSOR = {
+  gone: f => { f.live.delete(session(TO)); },
+  // 원장에 남은 정상 재시작.
+  restart: (f, row = {}, pid = 31) => {
+    f.live.set(session(TO), pid);
+    f.rows.push({kind: 'start', role: TO, session: session(TO), panePid: pid, floor: 'tmux', cmd: 'cat', cwd: f.home, ...row});
+  },
+  stray: f => { f.live.set(session(TO), 99); },
+};
+const LETTER = {
+  ok: () => null, hold: HOLD, mismatch: () => failure('KADAN_PID_MISMATCH', 'not-sent'),
+  unknown: () => failure('KADAN_X', 'unknown'), unmarked: () => new Error('응답 유실'),
+};
+const letter = (f, mode) => { f.fail = m => isActivation(m) ? LETTER[mode]() : null; };
+// 전환은 확정됐고 편지는 아직 안 간 세 상태.
+const REACH = {
+  transferred: f => { f.stopFails = true; assert.throws(f.finish, /종료 미확인/); f.stopFails = false; },
+  stopped: f => { letter(f, 'hold'); assert.throws(f.finish); letter(f, 'ok'); },
+  'activation-pending': f => { letter(f, 'unknown'); assert.throws(f.finish); letter(f, 'ok'); },
+};
+
+for (const phase of ['transferred', 'stopped']) test(`TODO-924 ${phase}: 후임이 카단으로 다시 떴으면 finish가 새 세대에 편지를 한 번 보내고 닫는다`, () => {
+  const f = fixture().ready();
+  REACH[phase](f); assert.equal(f.phase(), phase);
+  SUCCESSOR.gone(f); assert.throws(f.finish, /PID 불일치/); assert.equal(f.phase(), phase);
+  SUCCESSOR.restart(f);
+  assert.equal(f.finish().phase, 'complete');
+  assert.deepEqual([f.activations(), f.childNotices(), f.h.status(f.id).newPid], [1, 1, '31']);
+  f.finish(); assert.equal(f.activations(), 1);
+});
+test('TODO-924 원장으로 확인되지 않는 후임 세대에는 보내지 않는다', () => {
+  for (const [name, act] of Object.entries({
+    '원장에 없는 PID': SUCCESSOR.stray,
+    '마지막 기록이 stop': f => { SUCCESSOR.restart(f); f.rows.push({kind: 'stop', role: TO, session: session(TO)}); },
+    '자유 세션': f => SUCCESSOR.restart(f, {roleProfile: 'solo'}),
+    '다른 바닥': f => SUCCESSOR.restart(f, {floor: 'herdr'}),
+  })) for (const phase of ['transferred', 'stopped']) {
+    const f = fixture().ready(); REACH[phase](f); act(f);
+    assert.throws(f.finish, /PID 불일치/, name);
+    assert.deepEqual([f.phase(), f.activations()], [phase, 0], name);
+    assert.throws(() => f.h.abort(f.id), /후임이 살아 있어/, `${name}: 살아 있는 세션을 두고 닫지 않는다`);
+  }
+  // 전환 전에는 다시 뜬 후임을 받지 않는다: 인수 확인을 한 세대가 아니다(abort로 닫는다).
+  const f = fixture(); f.begin(); f.accept(); SUCCESSOR.restart(f);
+  assert.throws(f.finish, /PID 불일치/);
+  assert.equal(f.h.abort(f.id).phase, 'aborted');
+});
+test('TODO-924 전송 도중 끊긴 인계(activation-pending만 저장됨)와 옛 상태 파일은 모름이라 다시 보내지 않는다', () => {
+  const f = fixture().ready(); REACH.stopped(f);
+  const file = path.join(f.home, 'handovers', `${f.id}.json`);
+  fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), phase: 'activation-pending'}));
+  for (const act of [() => {}, SUCCESSOR.restart]) {
+    act(f);
+    assert.throws(f.finish, /activation-pending.*다시 보내지 않는다/);
+    assert.throws(() => f.h.abort(f.id), /후임이 살아 있어/);
+  }
+  assert.equal(f.activations(), 0);
+  SUCCESSOR.gone(f);
+  assert.equal(f.h.abort(f.id).phase, 'aborted');
+  assert.equal(f.activations(), 0);
+});
+for (const phase of Object.keys(REACH)) test(`TODO-924 ${phase}: 후임 세션이 없으면 abort가 "후임 없이 닫음"으로 닫고 남은 자리를 알린다`, () => {
+  const f = fixture().ready();
+  makeWork(f, 'open', FROM); makeWork(f, 'hold', FROM, 'hold'); makeWork(f, 'closed', FROM, 'cancelled');
+  makeWork(f, 'other', '다른-감독');
+  REACH[phase](f); SUCCESSOR.gone(f);
+  // 업무는 확정보다 먼저 만들어졌다. 가짜 원장 줄에는 시각이 없어 확정 줄이 늘 뒤로 읽힌다.
+  const table = fs.readFileSync(f.hierarchy, 'utf8'), sent = f.delivered.length, senior = f.live.has(session(FROM));
+  assert.equal(senior, phase === 'transferred');
+  const s = f.h.abort(f.id);
+  assert.equal(s.phase, 'aborted');
+  assert.deepEqual(s.closedWithoutSuccessor, {sourceAlive: senior,
+    hierarchy: {successorParent: '@user', children: [CHILD], sourceListed: false}, ownerlessWorks: ['demo/hold', 'demo/open']});
+  for (const part of ['후임 없이 닫음', TO, CHILD, 'demo/open', 'demo/hold', '--source-ended']) {
+    assert.ok(s.warning.includes(part), `${part}: ${s.warning}`);
+  }
+  assert.match(s.warning, senior ? /아직 살아 있음/ : /꺼진 채/);
+  assert.equal(fs.readFileSync(f.hierarchy, 'utf8'), table, '관계표는 고치지 않는다');
+  assert.equal(f.live.has(session(FROM)), senior, '선임을 끄지도 되살리지도 않는다');
+  assert.equal(f.delivered.length, sent, '아무 편지도 보내지 않는다');
+  const rows = f.rows.filter(e => e.kind === 'handover' && e.phase === 'aborted');
+  assert.deepEqual(rows.map(e => [e.from, e.to, e.withoutSuccessor]), [[FROM, TO, true]]);
+  assert.equal(handoverInProgress(f.home, TO), false);
+  f.h.abort(f.id); assert.throws(f.finish, /aborted/);
+  assert.equal(f.rows.filter(e => e.phase === 'aborted').length, 1, '다시 불러도 한 번만 적는다');
+});
+test('TODO-924 업무·관계표를 읽지 못해도 닫고, 모른다고 알린다', () => {
+  const f = fixture().ready(); REACH.stopped(f); SUCCESSOR.gone(f);
+  f.h.readWorks = () => { throw new Error('업무 이력 손상'); };
+  fs.writeFileSync(f.hierarchy, '{');
+  const s = f.h.abort(f.id);
+  assert.deepEqual([s.phase, s.closedWithoutSuccessor.hierarchy, s.closedWithoutSuccessor.ownerlessWorks], ['aborted', null, null]);
+  assert.match(s.warning, /관계표를 읽지 못함/); assert.match(s.warning, /업무 목록을 읽지 못함/);
+});
+
+// 전환이 확정된 뒤의 모든 (단계 × 후임 사정)에서 무엇이 닫는지. 편지 결과와 후임 사정을 어떤 순서로 섞어도 표는 같다.
+test('TODO-924 상태 전이 탐색: 책임을 넘긴 뒤에도 닫는 명령이 없는 상태는 없고 편지는 많아야 한 번이다', t => {
+  const steps = {finish: f => f.finish(), abort: f => f.h.abort(f.id),
+    ...Object.fromEntries(Object.entries(SUCCESSOR).map(([name, act]) => [name, f => { f.successor = name; act(f); }])),
+    ...Object.fromEntries(Object.keys(LETTER).map(mode => [`letter-${mode}`, f => { f.mode = mode; letter(f, mode); }])),
+    'record-broken': f => { f.mode = 'sent'; letter(f, 'ok'); f.recordFails = e => e.kind === 'send' && f.activations() === 1; },
+    'stop-broken': f => { f.stopFails = true; }, 'stop-fixed': f => { f.stopFails = false; }};
+  const run = trail => {
+    const f = fixture().ready();
+    Object.assign(f, {successor: 'same', mode: 'ok'});
+    for (const step of trail) {
+      if (step.startsWith('letter-')) f.recordFails = () => false;
+      try { steps[step](f); } catch { /* 거절도 한 걸음이다 */ }
+    }
+    return f;
+  };
+  const closes = (trail, ...more) => {
+    const f = run([...trail, 'letter-ok', 'stop-fixed', ...more]);
+    return ['complete', 'aborted'].includes(f.phase()) ? f : null;
+  };
+  const seen = new Set(), queue = [[]], table = new Map();
+  while (queue.length) {
+    const trail = queue.shift(), f = run(trail), phase = f.phase(), label = trail.join('→');
+    const key = JSON.stringify([phase, f.successor, f.mode, f.stopFails, f.activations()]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    assert.ok(f.activations() <= 1, `편지 중복: ${label}`);
+    if (['complete', 'aborted'].includes(phase)) {
+      const again = run([...trail, 'letter-ok', 'finish', 'abort']);
+      assert.deepEqual([again.phase(), again.activations()], [phase, f.activations()], `닫힌 뒤 그대로: ${label}`);
+      continue;
+    }
+    if (phase !== 'routes-pending') {
+      const by = ['finish', 'abort'].filter(command => closes(trail, command));
+      // 그대로는 못 닫으면 세션을 끝내고 abort, 또는 후임을 정상 재시작하고 finish.
+      if (!by.length) {
+        if (closes(trail, 'gone', 'abort')) by.push('gone+abort');
+        if (closes(trail, 'restart', 'finish')) by.push('restart+finish');
+      }
+      assert.ok(by.length, `닫을 명령이 없음: ${label} (${phase})`);
+      const done = closes(trail, 'restart', 'finish');
+      if (done && phase !== 'activation-pending') assert.equal(done.activations(), 1, `닫은 뒤 편지 한 번: ${label}`);
+      const cell = `${phase} / ${f.successor}`, value = by.join(', ');
+      assert.equal(table.get(cell) ?? value, value, `같은 상태는 같은 명령이 닫는다: ${label}`);
+      table.set(cell, value);
+    }
+    for (const step of Object.keys(steps)) queue.push([...trail, step]);
+  }
+  t.diagnostic(`상태 ${seen.size}개`);
+  assert.deepEqual(Object.fromEntries([...table].sort()), Object.fromEntries([
+    ...['transferred', 'stopped'].flatMap(p => [[`${p} / same`, 'finish'], [`${p} / restart`, 'finish'], [`${p} / gone`, 'abort'],
+      [`${p} / stray`, 'gone+abort, restart+finish']]),
+    // 갔는지 모르는 편지: 후임이 살아 있으면 어느 명령도 다시 보내거나 닫지 않는다. 후임 세션이 끝나야 abort로 닫힌다.
+    ...['same', 'restart', 'stray'].map(x => [`activation-pending / ${x}`, 'gone+abort']), ['activation-pending / gone', 'abort'],
+  ].sort(([a], [b]) => a < b ? -1 : 1)));
 });

@@ -34,7 +34,7 @@ import {executionBucket, executionHealth} from './dashboard-execution.mjs';
 import {staleBoundary} from './dashboard/shared.mjs';
 // 해소 전 경보로 세지 않는 종류는 대시보드 띠(openAlerts)와 같은 목록을 쓴다.
 import {SILENTLY_CLOSED} from './dashboard-band.mjs';
-import {effectiveWorkOwnership, turnState} from './handover-state.mjs';
+import {effectiveWorkOwner, effectiveWorkOwnership, turnState} from './handover-state.mjs';
 import {workFactsOf} from './work-list-facts.mjs';
 import {listFactsClockHigh} from './card-list-facts.mjs';
 import {isEnded} from './status-labels.mjs';
@@ -347,11 +347,15 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
     const wk = workOfExecution.get(card.key) ?? null;
     if (!roleContext.has(card.role)) roleContext.set(card.role, {workKey: wk, repo: repoNameOf(wk ?? card.key)});
   }
+  // 경보를 받은 감독이 그 뒤 인계했으면 지금 책임 감독의 몫이다(현황 화면 dashboard/status.mjs의 holderOf와 같은 기준).
+  // 여기 경보는 원장 원문이라 시각이 t다. 화면에 보이는 수신자는 받은 그대로다. 10배여도 열린 경보 수 × 확정 인계 수다.
+  const holderOf = alert => effectiveWorkOwner({owner: alert.recipient, at: alert.t}, entries);
   const alertRowsRaw = [];
   for (const alert of alerts.values()) {
     if (alert.resolved === true || SILENTLY_CLOSED.has(alert.alertKind)) continue;
-    if (!allScope && !roleContext.has(alert.role) && !roleContext.has(alert.recipient)) continue;
-    const ctx = roleContext.get(alert.role) ?? roleContext.get(alert.recipient) ?? {workKey: null, repo: null};
+    const found = roleContext.get(alert.role) ?? roleContext.get(holderOf(alert));
+    if (!allScope && !found) continue;
+    const ctx = found ?? {workKey: null, repo: null};
     alertRowsRaw.push(buildAlertItem(alert, {workKey: ctx.workKey, repo: ctx.repo, sessionOf, iso, cut}));
   }
   const alertRows = sortBy(alertRowsRaw, item => (item.at ? Date.parse(item.at) : null), item => item.id, -1);
