@@ -320,3 +320,73 @@ test('자동 전달이 도는 중에 감독을 인계해도 업무 범위 변경
  const s=new AutomaticReview({...f.context,by:'test-super-2'}).step(f.key);
  assert.equal(s.status,'waiting',s.reason);assert.equal(s.phase,'review');
 });
+
+// ---- 자동 전달 도중 감독 인계(TODO-949): 최종 통지 수신자와 업무 차례 검사 ----
+// 실제 swap처럼 확정(transferred)을 먼저 적고 선임을 끈다.
+const handover=(f,from,to,...phases)=>{for(const phase of phases)appendLedger({kind:'handover',phase,
+ handoverId:`h-${from}-${to}`,from,to,taskIds:[]},f.home);};
+const leave=(f,role)=>{delete f.pids[role];stop(f,role);};
+const swap=(f,from,to,pid)=>{f.start(to,pid);handover(f,from,to,'prepared','accepted','transferred');leave(f,from);handover(f,from,to,'complete');};
+const SWAPS={
+ '인계 없음':[()=>{},'test-super'],
+ '진행 중(prepared)':[f=>{f.start('test-super-2','10004');handover(f,'test-super','test-super-2','prepared');},'test-super'],
+ '진행 중(accepted)':[f=>{f.start('test-super-2','10004');handover(f,'test-super','test-super-2','prepared','accepted');},'test-super'],
+ '되돌림(aborted)':[f=>{f.start('test-super-2','10004');handover(f,'test-super','test-super-2','prepared','accepted','aborted');},'test-super'],
+ '확정':[f=>swap(f,'test-super','test-super-2','10004'),'test-super-2'],
+ '연쇄 A→B→C':[f=>{swap(f,'test-super','test-super-2','10004');swap(f,'test-super-2','test-super-3','10005');},'test-super-3'],
+ '왕복 A→B→A':[f=>{swap(f,'test-super','test-super-2','10004');swap(f,'test-super-2','test-super','10006');},'test-super'],
+};
+const notices=f=>f.sent.filter(e=>e.message.includes('자동 전달 결과:')).map(e=>e.name.slice(6));
+const turn=(f,turnOwner,by)=>f.works.change(f.key,'update',{turnOwner},{revision:f.works.get(f.key).revision,by,note:'차례'});
+// 결과를 보고하고 그때의 책임 감독이 한 걸음 돌린다.
+const advance=(f,by,outcome)=>{f.report(outcome);f.done();return new AutomaticReview({...f.context,by}).step(f.key);};
+for(const [name,[act,owner]] of Object.entries(SWAPS))test(`자동 전달 도중 인계 ${name}: 최종 통지는 ${owner}에게 한 번`,()=>{
+ const f=fixture();f.configure();f.auto.step(f.key);act(f);
+ assert.equal(advance(f,owner,'implemented').phase,'review');
+ const s=advance(f,owner,'pass');
+ assert.equal(s.status,'pass',s.reason);
+ assert.deepEqual([s.notification.status,notices(f)],['sent',[owner]],JSON.stringify(s.notification));
+ new AutomaticReview({...f.context,by:owner}).step(f.key);
+ assert.deepEqual(notices(f),[owner],'다시 돌려도 한 번');
+});
+for(const [name,[act,owner]] of Object.entries(SWAPS))test(`자동 전달 도중 인계 ${name}: 업무 차례가 ${owner}이면 이어 간다`,()=>{
+ const f=fixture();f.configure();f.auto.step(f.key);act(f);turn(f,owner,owner);
+ const s=advance(f,owner,'implemented');
+ assert.deepEqual([s.status,s.phase],['waiting','review'],s.reason);
+});
+test('자동 전달 도중 인계: 확정 전 후임·인계와 무관한 역할이 차례를 쥐면 지금처럼 멈춘다',()=>{
+ for(const [name,holder] of [['진행 중(accepted)','test-super-2'],['되돌림(aborted)','test-super-2'],['확정','다른담당'],
+  ['연쇄 A→B→C','test-super-2'],['왕복 A→B→A','test-super-2']]){
+  const f=fixture();f.configure();f.auto.step(f.key);const [act,owner]=SWAPS[name];act(f);turn(f,holder,owner);
+  const s=advance(f,owner,'implemented');
+  assert.equal(s.status,'exception',name);assert.match(s.reason,/다른 담당이 업무 차례를 점유/,name);
+ }
+});
+test('자동 전달 통지: 따로 지정한 수신자도 자기 인계를 따라가고, 설정보다 앞선 인계는 따라가지 않는다',()=>{
+ const f=fixture();f.start('test-top','20003');
+ handover(f,'test-top','예전-후임','transferred');
+ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5); // 설정 시각이 앞선 인계보다 뒤가 되게
+ f.configure({notify:'test-top'});f.auto.step(f.key);
+ assert.equal(advance(f,'test-super','implemented').phase,'review');
+ swap(f,'test-top','test-top-2','20004');turn(f,'test-top-2','test-super');
+ const s=advance(f,'test-super','pass');
+ assert.deepEqual([s.status,s.notification.status,notices(f)],['pass','sent',['test-top-2']],s.reason);
+});
+test('자동 전달 통지: 후임이 자유 세션이거나 확인되지 않은 프로세스이거나 전송 직전 바뀌면 보내지 않는다',()=>{
+ const cases={
+  'solo 후임':f=>{swap(f,'test-super','test-super-2','10004');
+   appendLedger({kind:'start',role:'test-super-2',session:'kadan-test-super-2',floor:'tmux',panePid:'10004',cmd:'codex',roleProfile:'solo'},f.home);},
+  '원장에 없는 PID':f=>{swap(f,'test-super','test-super-2','10004');f.pids['test-super-2']='77777';},
+  '후임 세션 없음':f=>{swap(f,'test-super','test-super-2','10004');delete f.pids['test-super-2'];},
+  '전송 직전 PID 변경':f=>{swap(f,'test-super','test-super-2','10004');
+   f.before(({role})=>{if(role==='test-super-2')f.pids['test-super-2']='77777';});},
+  '전송 직전 인계 확정':f=>{f.start('test-super-2','10004');
+   f.before(({role})=>{if(role==='test-super')handover(f,'test-super','test-super-2','transferred');});},
+ };
+ for(const [name,act] of Object.entries(cases)){
+  const f=fixture();f.configure();f.auto.step(f.key);assert.equal(f.finish('implemented').phase,'review');
+  act(f);f.report('pass');f.done();
+  const s=new AutomaticReview({...f.context,by:'사람'}).step(f.key);
+  assert.deepEqual([s.status,s.notification.status,notices(f)],['pass','unknown',[]],name);
+ }
+});
