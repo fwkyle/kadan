@@ -32,6 +32,7 @@ const schema = `
   CREATE TABLE completions (key TEXT PRIMARY KEY, position INTEGER NOT NULL) WITHOUT ROWID;
   CREATE TABLE last_orders (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
   CREATE TABLE done_seen (domain TEXT NOT NULL, key TEXT NOT NULL, role TEXT NOT NULL, short_task TEXT,
+    full_key TEXT NOT NULL,
     PRIMARY KEY(domain, key)) WITHOUT ROWID;
   CREATE INDEX done_seen_transfer ON done_seen(domain, role, short_task);
   CREATE TABLE views (domain TEXT NOT NULL, position INTEGER NOT NULL, routine INTEGER NOT NULL,

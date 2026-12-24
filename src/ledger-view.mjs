@@ -5,7 +5,7 @@ import path from 'node:path';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {ledgerStreams, createDomainValidator, domainProjector, legacyCorrupt,
   validateDomainEvent} from './ledger-domains.mjs';
-import {isMailTransfer, transferredTasks, shortTask} from './mail-routing.mjs';
+import {isMailTransfer, completionAddress, createTransferReleases} from './mail-routing.mjs';
 import {openLedgerView, resetLedgerView, storedValidatorState, storeSourceRow,
   metaGet, metaSet, viewDomains} from './ledger-view-store.mjs';
 import {storeLedgerFilters} from './ledger-view-filters.mjs';
@@ -213,23 +213,42 @@ function mailboxIntegrity(cache, state, value, legacy) {
   cache.prepare('INSERT OR IGNORE INTO transfers VALUES(?,?,?)').run(key, from, to);
 }
 
-function projectRow(state, counts, value, position, legacy) {
+// 저장된 원본에서 확정 인계가 푸는 완료를 찾는다. 메모리에서 모든 줄을 넘기는 createSeenCompletions와 같은 답이다.
+// 인계가 10배면? 앞선 인계는 한 번의 적용에서 처음 만난 인계 때만 읽고, 그 뒤는 인계마다 그 작업의 줄만 색인으로 읽는다.
+export function storedReleases(db, source) {
+  let releases = null;
+  return (entry, position) => {
+    if (!isMailTransfer(entry) || !Array.isArray(entry.taskIds)) return [];
+    const feed = rows => sourceViewValues(source, rows).forEach(value => releases(value));
+    if (!releases) {
+      releases = createTransferReleases();
+      feed(db.prepare('SELECT stream,seq FROM source_rows WHERE transfer=1 AND position<? ORDER BY position').all(position));
+    }
+    const rows = db.prepare('SELECT stream,seq FROM source_rows WHERE short_task=? AND position<?');
+    const shorts = new Set(entry.taskIds.map(taskId => completionAddress({taskId}).short));
+    for (const short of shorts) if (short !== null) feed(rows.all(short, position));
+    return releases(entry);
+  };
+}
+
+function projectRow(state, counts, value, position, legacy, releasesOf) {
   const {routine} = storeLedgerFilters(state, value, position);
+  const released = releasesOf(value, position);
   for (const domain of viewDomains) {
     const projector = projectors.get(domain);
     const rows = legacy ? projector.legacy([value]) : projector.rows([value]);
     if (!rows.length) continue;
     const entry = rows[0], key = domain ?? '';
     // createUniqueDone과 같은 규칙: 이 영역에 보이는 확정 인계가 넘긴 역할의 완료 기억을 푼다. 역할은 자료형을 지키려고 JSON 글자로 둔다.
-    const moved = transferredTasks(entry);
-    for (const id of moved?.ids ?? []) {
-      state.prepare('DELETE FROM done_seen WHERE domain=? AND role=? AND short_task=?')
-        .run(key, JSON.stringify(moved.from), id);
+    for (const {short, full} of released) {
+      state.prepare("DELETE FROM done_seen WHERE domain=? AND role=? AND short_task=? AND full_key IN ('',?)")
+        .run(key, JSON.stringify(entry.from ?? null), short, full);
     }
     if (entry?.kind === 'done' && entry.role && entry.taskId) {
       const done = JSON.stringify([entry.role, entry.taskId, entry.executionKey || '']);
-      if (!state.prepare('INSERT OR IGNORE INTO done_seen VALUES(?,?,?,?)')
-        .run(key, done, JSON.stringify(entry.role), shortTask(entry.taskId)).changes) continue;
+      const {short, full} = completionAddress(entry);
+      if (!state.prepare('INSERT OR IGNORE INTO done_seen VALUES(?,?,?,?,?)')
+        .run(key, done, JSON.stringify(entry.role), short, full).changes) continue;
     }
     state.prepare('INSERT INTO views VALUES(?,?,?)').run(key, position, routine);
     counts[key] ??= {total:0, visible:0};
@@ -250,6 +269,7 @@ function applySource(source, cache, identity, cold) {
   const state = storedValidatorState(cache), validator = createDomainValidator([], state);
   const counts = JSON.parse(metaGet(cache, 'counts') ?? '{}');
   let position = Number(metaGet(cache, 'position')), applied = 0;
+  const releasesOf = storedReleases(cache, source);
   // 체크포인트 문장은 1,000행 경계를 지날 때만 준비한다(변경 없는 조회는 체크포인트 표를 건드리지 않는다).
   let point, digests;
   const checkpoint = (stream, seq, raw, prefix, rowidSum) => {
@@ -267,7 +287,7 @@ function applySource(source, cache, identity, cold) {
     mailboxIntegrity(cache, state, row.value, true);
     rememberSummaryFacts(cache, row.value, true);
     validator.addLegacy([row.value]);
-    projectRow(state, counts, row.value, position, true);
+    projectRow(state, counts, row.value, position, true, releasesOf);
     state.clearObjects();applied++;
   }
   for (const batch of domainBatches(source, cursors, prefixes, sums, checkpoint)) {
@@ -277,7 +297,7 @@ function applySource(source, cache, identity, cold) {
       fresh.get(row.stream).push(row.value);
       mailboxIntegrity(cache, state, row.value, false);
       rememberSummaryFacts(cache, row.value, false);
-      projectRow(state, counts, row.value, position, false);
+      projectRow(state, counts, row.value, position, false, releasesOf);
     }
     validator.add(fresh);
     state.clearObjects();applied += batch.length;

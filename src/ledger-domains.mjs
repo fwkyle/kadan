@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {appendStream,readStream,storageSnapshot,storageTransaction,assertWritable,SEND_MAIL_ROWS} from './storage.mjs';
-import {isMailTransfer,createSeenCompletions} from './mail-routing.mjs';
+import {isMailTransfer,createSeenCompletions,validTask,explicitTaskKey,COMPLETION_KINDS,countsForCompletion} from './mail-routing.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {storeWatchRequestContext} from './watch-request-context.mjs';
 
@@ -138,11 +138,7 @@ export function readLedgerState(home,{domain=null,slimWatch=false}={}) {
   });
 }
 
-const validTask = value => typeof value.taskId === 'string' && value.taskId &&
-  (!value.executionKey || (typeof value.executionKey === 'string' &&
-    (value.taskId === value.executionKey || value.taskId === value.executionKey.split('/').at(-1))));
 export const completionTaskShortId = value => validTask(value || {}) ? value.taskId.split('/').at(-1) : null;
-const explicitTaskKey = value => value.executionKey || (value.taskId?.includes('/') ? value.taskId : null);
 // 완료마다 전체 감시·우편 이력을 다시 훑지 않는다. 같은 짧은 ID의 다른 정식 주소도 함께
 // 보존해야 별칭 충돌을 판정할 수 있다. 인계는 다른 카드의 사건도 보존한다(중복 인계 ID).
 // 조회마다 새로 만들고 완료 이전 행만 넘기므로 미래 주소나 인계가 과거 판정을 바꾸지 않는다.
@@ -173,10 +169,6 @@ function completionHistory(history) {
   history.forEach(entry=>index.add(entry));
   return index;
 }
-// 원발령을 찾을 때 세는 줄: 발령·우편·완료와 확정 인계뿐이다. 저장(appendDomainLedger)과 모든 읽기 검증이 이 기준을 함께 쓴다.
-// 계획·경보·알림 줄의 작업 주소까지 세면 저장은 받은 완료를 읽기가 거절해 원장 전체가 막힌다(2026-12-23).
-const COMPLETION_KINDS = ['send','dispatch','done'];
-const countsForCompletion = row => COMPLETION_KINDS.includes(row?.kind) || isMailTransfer(row);
 export function completionRequest(done,rows) {
   const history=rows.filter(countsForCompletion);
   // 우편 책임과 달리 작업은 확정 인계의 taskIds에 적힌 실행만 옮긴다.
@@ -322,14 +314,14 @@ function publicEvent(value) {
 }
 
 // 완료 사건의 첫 줄만 인정하는 거르개. 호출마다 새로 만들어 쓴다(증분 투영은 영역마다 하나씩 들고 이어 쓴다).
-// 확정 인계를 지나면 넘긴 역할의 그 작업은 다시 첫 완료부터 센다(completionRequest와 같은 뜻).
+// 확정 인계를 지나면 넘긴 역할의 그 실행은 다시 첫 완료부터 센다(규칙은 mail-routing.mjs createTransferReleases).
 // 인계 줄이 없는 영역(작업 원장)은 푸는 일이 없다. 조회 캐시(ledger-view.mjs done_seen)도 영역마다 같은 규칙이다.
 export function createUniqueDone() {
   const seen = createSeenCompletions();
   return entry => {
-    seen.release(entry);
+    seen.observe(entry);
     if (entry?.kind !== 'done' || !entry.role || !entry.taskId) return true;
-    return seen.add(entry.role,entry.taskId,JSON.stringify([entry.role,entry.taskId,entry.executionKey || '']));
+    return seen.add(entry,JSON.stringify([entry.role,entry.taskId,entry.executionKey || '']));
   };
 }
 export function uniqueDone(rows) {

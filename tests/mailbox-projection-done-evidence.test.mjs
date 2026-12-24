@@ -10,6 +10,10 @@ import {completionRequest, readLedgerState} from '../src/ledger-domains.mjs';
 import {readLedgerIncremental, resetIncremental} from '../src/ledger-incremental.mjs';
 import {readLedgerViewPage, withLedgerView} from '../src/ledger-view.mjs';
 import {withMailboxView} from '../src/mail-view.mjs';
+import {buildTree} from '../src/cli-tree.mjs';
+import {readTreeInputs, slimTree} from '../src/dashboard-ledger-inputs.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {createLedgerArraySweep} from '../src/watch-sweep.mjs';
 import {mailStateSelect, storedMailLetter} from '../src/mail-view-store.mjs';
 import {mailboxLetters} from '../src/mailbox-state.mjs';
 import {appendStream, readStream} from '../src/storage.mjs';
@@ -18,7 +22,7 @@ import {LEGACY, freshHome} from './helpers/ledger-integrity-rig.mjs';
 
 const T = '2026-01-01T00:00:00.000Z';
 const quiet = () => {};
-const CARDS = ['r/x', 's/x', 'r/y', 's/y'].map(key => ({key, id: key.split('/').at(-1)}));
+const CARDS = ['r/x', 's/x', 'r/y', 's/y', 'r/', 's/'].map(key => ({key, id: key.split('/').at(-1)}));
 const drop = home => { fs.rmSync(home, {recursive: true, force: true}); resetIncremental(); };
 
 const viewLetters = (home, domain, cards = null) => withMailboxView(home, store => store
@@ -56,7 +60,7 @@ function ledgerOf(events, {old = [], warmAt = null} = {}) {
   return home;
 }
 
-const X = {taskId: 'r/x', executionKey: 'r/x'};
+const X = {taskId: 'r/x', executionKey: 'r/x'}, SLASH = {taskId: 'r/', executionKey: 'r/'};
 const ask = (mailId, address = X, more = {}) =>
   ({kind: 'send', role: 'w1', by: 'lead', mailId, expectReply: true, ...address, ...more});
 const finish = (role = 'w1', address = X) => ({kind: 'done', role, result: 'ok', ...address});
@@ -76,6 +80,8 @@ const ANSWERED = {
   '옛 원장의 다른 역할 s/x 완료도 짧은 x를 가르는 근거다': {mailId: 'A',
     old: [finish('other', {taskId: 's/x', executionKey: 's/x'})], events: [
       ask('A'), ask('B', {taskId: 'x'}, {expectReply: false}), finish()]},
+  '끝이 빗금인 주소도 인계 뒤 재완료를 센다': {mailId: 'second', events: [
+    ask('first', SLASH), finish('w1', SLASH), handover(['r/']), ask('second', SLASH), finish('w1', SLASH)]},
   'B3 짧은 ID로 적힌 인계 뒤 재발령·완료': {mailId: 'second', events: [
     ask('first'), finish(), handover(['x']), ask('second'), finish()]},
 };
@@ -166,6 +172,71 @@ test('인계로 푼 완료 기억: 조회 캐시의 영역별 줄이 전체 읽�
   drop(home);
 });
 
+// ── 완료 줄 자체: 인계로 넘긴 그 실행만 다시 센다 ──
+// 두 번째 줄이 조회에 남으면 트리의 실행 결과가 ok에서 failed로 덮인다(2026-12-24 검수 fc909ec8).
+const doneOf = (rows, key) => rows.filter(row => row?.kind === 'done' && (row.executionKey ?? row.taskId) === key).map(row => row.result);
+const pageOf = (home, domain) => readLedgerViewPage(home, {domain, limit: 200}).items.reverse();
+const watchRows = home => withMailboxView(home, store => store.prepare('SELECT position FROM views WHERE domain=? ORDER BY position')
+  .all(store.scope).map(({position}) => store.load(position)), {domain: 'watch', cards: CARDS});
+const DONES = {
+  readLedger, readMailLedger, readMailboxLedgerNarrow, readSendLedgerNarrow,
+  '증분(통합)': home => readLedgerIncremental(home, {log: quiet}),
+  '증분(우편함)': home => readLedgerIncremental(home, {domain: 'mailbox', log: quiet}),
+  '조회 캐시(null)': home => pageOf(home, null), '조회 캐시(mailbox)': home => pageOf(home, 'mailbox'),
+  '주소 투영': home => taskIdentity(CARDS).project(readLedger(home)), '조회 캐시(watch)': watchRows,
+};
+const doneEverywhere = (home, key) => Object.fromEntries(Object.entries(DONES).map(([name, read]) => [name, doneOf(read(home), key)]));
+const sameDone = results => Object.fromEntries(Object.keys(DONES).map(name => [name, results]));
+const alive = {'kadan-w1': {alive: true, pid: 11}, 'kadan-w2': {alive: true, pid: 12}};
+const cardIn = (tree, key) => tree.flatMap(board => board.roles).flatMap(({role, cards}) =>
+  cards.filter(card => card.taskId === key).map(({state, result}) => [role, state, result]));
+// 감시기의 살아 있는 상태표와, 원본을 처음부터 다시 적용한 상태표를 대조한다.
+async function assertSweep(home, where) {
+  const reader = createWatchMailReader(home, null, {readCards: () => CARDS.map(card => ({...card, role: 'w1', status: 'assigned'}))});
+  reader.readEntries();
+  const found = await createLedgerArraySweep({access: reader.sweepAccess, chunkRows: 2}).full();
+  assert.equal(found.status, 'match', `${where}: ${JSON.stringify(found)}`);
+}
+const started = {kind: 'start', role: 'w1', session: 'kadan-w1', panePid: 11};
+const work = (mailId, address) => ask(mailId, address, {session: 'kadan-w1'});
+const failed = address => ({...finish('w1', address), result: 'failed'});
+const SHORT = {taskId: 'x'};
+// [완료 줄을 볼 실행, 모든 조회에 남을 결과, 트리의 결과(null이면 안 봄), 사건, 감시 조회만 다를 때 그 결과]
+// CARDS에는 x가 두 장이라, 저장소 없이 적은 줄은 감시 조회가 연결 안 된 줄로 빼 둔다.
+const RELEASES = {
+  'r/x를 넘겨도 같은 역할의 s/x 완료는 그대로다': ['s/x', ['ok'], [['w1', 'done', 'ok']], [
+    work('A', S), finish('w1', S), handover(['r/x']), failed(S)]],
+  's/x를 다시 발령한 뒤 r/x를 넘겨도 s/x는 풀리지 않는다': ['s/x', ['ok'], [['w1', 'sent', undefined]], [
+    work('A', S), finish('w1', S), work('B', S), handover(['r/x']), failed(S)]],
+  '두 카드가 있는 짧은 x 인계는 아무것도 풀지 않는다': ['r/x', ['ok'], [['w1', 'done', 'ok']], [
+    work('A', X), work('B', S), finish(), handover(['x']), failed(X)]],
+  '저장소 없이 적은 완료는 r/x 인계로 풀린다': ['x', ['ok', 'failed'], null, [
+    work('A', SHORT), finish('w1', SHORT), handover(['r/x']), work('B', SHORT), failed(SHORT)], {watch: []}],
+  '같은 인계가 다시 저장돼도 한 번만 푼다': ['r/x', ['ok', 'ok'], [['w2', 'done', 'ok']], [
+    work('A', X), finish(), handover(['r/x']), work('B', X), finish(), handover(['r/x']), failed(X)]],
+  'ID 없는 같은 인계도 한 번만 푼다': ['r/x', ['ok', 'ok'], [['w2', 'done', 'ok']], [
+    work('A', X), finish(), handover(['r/x'], {handoverId: undefined}), work('B', X), finish(),
+    handover(['r/x'], {handoverId: undefined}), failed(X)]],
+  '인계 뒤 재발령·재완료': ['r/x', ['ok', 'failed'], [['w1', 'done', 'failed'], ['w2', 'done', 'ok']], [
+    work('A', X), finish(), handover(['r/x']), work('B', X), failed(X)]],
+  // 뒤에 나온 s/x가 앞선 인계의 해석을 바꾸면, 한꺼번에 읽는 조회와 이어 읽는 조회가 갈린다.
+  '인계 뒤에 나온 s/x는 앞선 짧은 x 인계를 바꾸지 않는다': ['r/x', ['ok', 'ok'], null, [
+    work('A', X), finish(), handover(['x']), work('B', X), finish(), work('C', S)]],
+};
+for (const [name, [key, results, treeCard, events, {watch = results} = {}]] of Object.entries(RELEASES)) {
+  for (const warmAt of [null, 3, events.length]) {
+    test(`완료 줄: ${name}${warmAt === null ? '' : ` (사건 ${warmAt}개 뒤 캐시)`}`, async () => {
+      const home = ledgerOf([started, ...events], {warmAt});
+      assert.deepEqual(doneEverywhere(home, key), {...sameDone(results), '조회 캐시(watch)': watch});
+      const tree = buildTree(readLedger(home), alive, CARDS);
+      if (treeCard) assert.deepEqual(cardIn(tree, key), treeCard);
+      assert.deepEqual(slimTree(readTreeInputs(home), alive, CARDS), tree, '슬림 트리 입력');
+      await assertSweep(home, name);
+      drop(home);
+    });
+  }
+}
+
 // ── 시드를 고정한 무작위 순서 ──
 const SEED = 20261224, CASES = 200;
 function randomOf(seed) { // mulberry32
@@ -201,7 +272,9 @@ function randomRow({pick, chance}, serial, past) {
   // 앞선 완료를 실제로 넘겨야 '인계 뒤 같은 역할의 재완료'에 닿는다.
   const done = past.filter(row => row.kind === 'done').at(-1), moved = done && chance(0.7) ? done : null;
   const from = moved?.role ?? pick(ROLES), to = pick(ROLES.filter(role => role !== from));
-  return handover([moved ? pick([moved.taskId, moved.executionKey ?? moved.taskId]) : pick([id, key])],
+  // 같은 이름의 다른 저장소 카드만 넘기는 인계도 섞는다. 앞선 완료를 풀면 안 된다.
+  const otherRepo = moved && `${(moved.executionKey ?? moved.taskId).startsWith('s/') ? 'r' : 's'}/${moved.taskId.split('/').at(-1)}`;
+  return handover([moved ? pick([moved.taskId, moved.executionKey ?? moved.taskId, otherRepo]) : pick([id, key])],
     {handoverId: `h${serial}`, from, to, phase: pick(['transferred', 'transferred', 'transferred', 'prepared'])});
 }
 // 옛 원장의 완료에도 저장 함수와 같은 규칙으로 완료 우편을 달아 과거 원문의 답장까지 다룬다.
@@ -219,8 +292,39 @@ function oldRows(random, count) {
 const byId = letters => Object.fromEntries(letters.map(({mailId, replyStatus, finalReplyId, cancelled}) =>
   [mailId, {replyStatus, finalReplyId, cancelled}]));
 
-test(`무작위 원장 ${CASES}개(시드 ${SEED}~): 모든 읽기의 답장 상태가 원본 저장 사건과 같다`, t => {
+// 남아야 할 완료 줄을 규칙 문장 그대로 다시 센다: 같은 완료가 앞에 남아 있으면, 그 뒤 처음 나온 확정 인계가 그 실행을 넘겼을 때만 남는다.
+// 주소는 원발령 판정처럼 taskIdentity로 푼다(제품의 해제 규칙 코드를 쓰지 않는다).
+function keptDones(rows, hit) {
+  const kept = [], short = id => id.split('/').at(-1), same = (a, b) =>
+    a.role === b.role && a.taskId === b.taskId && (a.executionKey ?? '') === (b.executionKey ?? '');
+  const moves = (at, done) => {
+    const {from, taskIds, handoverId} = rows[at];
+    if (from !== done.role) return false;
+    if (rows.slice(0, at).some(row => row.phase === 'transferred' && row.handoverId === handoverId)) { hit.중복인계무시++; return false; }
+    const keys = new Set(rows.slice(0, at + 1).filter(row => row.kind !== 'handover' || row.phase === 'transferred')
+      .flatMap(row => row.taskIds ?? [row.executionKey ?? row.taskId]).filter(key => key?.includes('/')));
+    const identity = taskIdentity([...keys].map(key => ({key, id: short(key)})));
+    const own = done.executionKey ?? done.taskId;
+    return taskIds.some(id => {
+      const found = identity.resolve(id);
+      if (found.state === 'ambiguous') { if (short(id) === short(own)) hit.모호한인계++; return false; }
+      if (found.key && found.key !== own && short(id) === short(own) && own.includes('/')) hit.다른저장소인계++;
+      return own.includes('/') ? found.key === own : short(id) === own;
+    });
+  };
+  for (const [at, done] of rows.entries()) {
+    if (done.kind !== 'done') continue;
+    const last = kept.findLast(index => same(rows[index], done));
+    if (last === undefined || rows.some((row, index) => index > last && index < at && row.phase === 'transferred' && moves(index, done))) kept.push(at);
+  }
+  return kept.map(at => rows[at]);
+}
+const doneFacts = rows => rows.filter(row => row.kind === 'done').map(({role, taskId, executionKey, result, completionMailId}) =>
+  ({role, taskId, executionKey, result, completionMailId}));
+
+test(`무작위 원장 ${CASES}개(시드 ${SEED}~): 모든 읽기의 답장 상태와 완료 줄이 원본 저장 사건과 같다`, async t => {
   const hit = {완료우편: 0, 옛원장완료우편: 0, 인계뒤재완료: 0, 다른역할동명완료: 0, 중복인계: 0, 확정전인계: 0,
+    중복인계무시: 0, 모호한인계: 0, 다른저장소인계: 0,
     답대기: 0, 답도착: 0, 취소: 0, 감시투영답도착: 0};
   for (let seed = SEED; seed < SEED + CASES; seed++) {
     const random = randomOf(seed), where = `시드 ${seed}`, old = oldRows(random, random.int(7)), events = [];
@@ -233,6 +337,13 @@ test(`무작위 원장 ${CASES}개(시드 ${SEED}~): 모든 읽기의 답장 상
     const identity = taskIdentity(CARDS), projected = identity.project(readLedger(home)).filter(row => !taskConnectionError(row));
     const watched = byId(viewLetters(home, 'watch', CARDS));
     assert.deepEqual(watched, byId(mailboxLetters(projected)), `${where}: 감시 투영`);
+    const dones = doneFacts(keptDones(rows, hit));
+    for (const [name, read] of Object.entries(DONES)) {
+      if (!['주소 투영', '조회 캐시(watch)'].includes(name)) assert.deepEqual(doneFacts(read(home)), dones, `${where}: 완료 줄 ${name}`);
+    }
+    assert.deepEqual(doneFacts(watchRows(home)), doneFacts(projected), `${where}: 완료 줄 감시 투영`);
+    assert.deepEqual(slimTree(readTreeInputs(home), alive, CARDS), buildTree(readLedger(home), alive, CARDS), `${where}: 슬림 트리`);
+    if (seed % 10 === 0) await assertSweep(home, where);
 
     for (const {replyStatus} of Object.values(expected)) {
       if (replyStatus === 'waiting') hit.답대기++;

@@ -60,10 +60,11 @@ function buildTaskIdentity(cards) {
   };
   const project = entries => {
     const seen = createSeenCompletions();
-    return entries.map(projectEntry).filter(entry => {
-      seen.release(entry);
+    // 중복은 해석한 주소로 가리고, 인계가 푸는 완료는 원래 적힌 주소로 가린다(다른 읽기와 같은 기준).
+    return entries.map(projectEntry).filter((entry, index) => {
+      seen.observe(entries[index]);
       const key = projectedCompletionKey(entry);
-      return key === null || seen.add(entry.role, entry.taskId, key);
+      return key === null || seen.add(entries[index], key);
     });
   };
   return {resolve,write,project,projectEntry,taskIdFor};
