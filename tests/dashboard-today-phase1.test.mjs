@@ -203,7 +203,10 @@ test('today mergeInfo.match: 같은 커밋에 changes가 남았으면 changes, �
 test('today 1단계: system(autopilot·비서·감시기) 상태 판정과 감시 주기 ok→ok의 ETag·집계 불변', () => {
   const home = makeHome(), repo = tmp('sys');
   addWork(home, repo, 'demo', 'w1');
-  let nowMs = Date.now() + 60_000;
+  // 판독기의 '지금'은 내일 한국 시각 정오에서 시작한다(적힌 기록보다 늘 뒤). 본문에 '오늘'의 시작 시각이 들어 있어, 실제 시각에서
+  // 시작하면 23:54~자정에 돌 때 아래 5분 건너뛰기가 날짜를 넘겨 본문이 바뀐다(2026-12-23 23:57 CI 실패).
+  const HOUR = 3_600_000, DAY = 24 * HOUR;
+  let nowMs = (Math.floor((Date.now() + 9 * HOUR) / DAY) + 1) * DAY - 9 * HOUR + 12 * HOUR;
   let sessions = [{session: 'kadan-비서', alive: true, pid: 1}, {session: 'kadan-watch', alive: true, pid: 2}];
   const read = createDashboardTodayReader(home, {listSessions: () => sessions, now: () => nowMs});
   const url = new URL('http://localhost/api/dashboard/today?scope=all');

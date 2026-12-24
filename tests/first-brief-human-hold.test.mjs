@@ -4,7 +4,7 @@ import './helpers/isolated-home.mjs';
 // client_activity > client_created가 돼 사람 입력으로 세진다. 그 보류 뒤 보호 시간이 지나면 같은 세대에 다시 보내 닿는지,
 // 진짜 입력이 이어지면 끝까지 보류하는지를 본다. 운영 소켓으로 새지 않게 npm test가 깐 격리 소켓(kadan-test-*)에서만 돈다.
 delete process.env.TMUX; delete process.env.TMUX_PANE;
-import test from 'node:test';
+import test, {after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {attachHuman} from './helpers/human-client.mjs';
@@ -27,9 +27,20 @@ const run = (args, input) => {
   return r.stdout;
 };
 
+// 시험마다 자기 세션을 끄므로, 마지막 세션이 꺼지면 tmux 서버도 꺼진다. 꺼지는 순간에 다음 시험이 세션을 만들면
+// 'server exited unexpectedly'로 실패한다(격리 실측 1,133회 중 11회, 세션을 하나 남기면 2,077회 중 0회). 끝날 때까지 하나를 남겨 둔다.
+if (!skip) {
+  const keeper = `fbh-keeper-${process.pid}`;
+  run(['new-session', '-d', '-s', keeper, 'exec cat']);
+  after(() => { tmux('kill-session', '-t', `=${keeper}`); });
+}
+
 function world(tag) {
   const role = `fbh-${tag}-${process.pid}`, session = `kadan-${role}`;
-  assert.equal(tmux('new-session', '-d', '-s', session, '-x', '120', '-y', '40', 'echo ready; exec cat').status, 0);
+  // 받는 쪽은 메아리를 끈 cat이다. 메아리가 켜져 있으면 터미널이 되비추는 글과 cat이 다시 쓰는 글이 한 화면에 섞여, 붙인 본문의 줄이
+  // 앞줄 꼬리에 이어 붙거나 중간에 글자가 끼어든다(2026-12-22·23 맥 CI 실패, 격리 재현 36회 중 1회). 끄면 화면에는 cat이 실제로
+  // 읽은 글만 차례대로 남는다. ready는 끈 뒤에 찍으므로 화면이 안정된 때(첫 전송)에는 이미 꺼져 있다.
+  assert.equal(tmux('new-session', '-d', '-s', session, '-x', '120', '-y', '40', 'stty -echo; echo ready; exec cat').status, 0);
   const panePid = run(['display-message', '-p', '-t', `=${session}:`, '#{pane_pid}']).trim();
   appendLedger({kind: 'start', role, session, panePid, cmd: 'claude', roleProfile: 'worker', conversationMode: 'new', cwd: process.cwd()}, home);
   const floor = {
@@ -82,8 +93,12 @@ test('보류 → 보호 시간 뒤 재시도로 첫 안내가 실제로 닿는�
     assert.ok(waited >= 1_000 && waited < 8_000, `보호 시간이 지난 뒤·상한 안에서 보냈다: ${waited}ms`);
     // 본문이 길어 앞부분은 화면 위로 밀린다. 끝에 붙는 이 우편의 읽음 확인 줄(우편 ID)로 본문이 창에 들어갔는지 본다.
     const ackLine = `kadan inbox ack '${sent[0].mailId}'`;
+    // 확인 줄은 창 폭(붙은 client의 80칸)에 꼭 차서, 역할 이름의 PID가 한 자리만 길어도 접힌다. 접힌 줄은 이어서(-J) 읽는다.
     let screen = '';
-    for (let i = 0; i < 50 && !screen.includes(ackLine); i++) { sleep(100); screen = w.floor.read(); }
+    for (let i = 0; i < 50 && !screen.includes(ackLine); i++) {
+      sleep(100);
+      screen = run(['capture-pane', '-p', '-J', '-t', `=${w.session}:`]);
+    }
     assert.ok(screen.includes(ackLine), `첫 안내 본문이 창에 들어갔다: ${ackLine}`);
   } finally { human?.kill(); w.end(); }
 });
