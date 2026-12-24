@@ -253,3 +253,44 @@ test('자유 세션(solo)에는 자동 전달 실행을 배정하지 않는다: 
   assert.deepEqual(f.sent,[]);
  }
 });
+
+// 살아 있는 역할에 kadan start를 다시 친 기록: 명령·모델이 없고 폴더·시각이 다르다(PID는 그대로).
+const retype=(f,role,extra={})=>appendLedger({kind:'start',role,session:`kadan-${role}`,floor:'tmux',panePid:f.pids[role],cwd:'/retyped',...extra},f.home);
+const launch=(f,role,pid,cmd,extra={})=>{f.pids[role]=pid;appendLedger({kind:'start',role,session:`kadan-${role}`,floor:'tmux',panePid:pid,cmd,...extra},f.home);};
+const stop=(f,role)=>appendLedger({kind:'stop',role,session:`kadan-${role}`},f.home);
+
+test('자기 검수 거절: 모델을 -m으로 적었거나 start를 다시 쳐도 띄운 명령의 계열로 막는다',()=>{
+ const same='codex -m gpt-6-sol',other='claude --model claude-opus-5-5';
+ const cases={
+  '-m으로 적음':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',same);},true],
+  '작업자를 다시 침':[f=>{launch(f,'test-worker','1',same,{model:'gpt-6-sol'});retype(f,'test-worker');launch(f,'test-reviewer','2',same,{model:'gpt-6-sol'});},true],
+  '검수자를 다시 침(-m)':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',same);retype(f,'test-reviewer');retype(f,'test-reviewer');},true],
+  '다른 계열을 다시 침':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',other);retype(f,'test-reviewer');},false],
+  // 다른 세대의 모델은 빌리지 않는다. 띄운 기록에서도 모르면 모름이라 막지 않는다.
+  'stop 뒤 명령 없는 start':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',same);stop(f,'test-reviewer');retype(f,'test-reviewer');},false],
+  'PID가 바뀐 명령 없는 start':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',same);f.pids['test-reviewer']='3';retype(f,'test-reviewer');},false],
+ };
+ for(const [name,[prepare,refused]] of Object.entries(cases)){
+  const f=fixture();prepare(f);
+  if(refused)assert.throws(()=>f.configure(),/같은 계열\(gpt\)/,name);
+  else assert.equal(f.configure().status,'ready',name);
+ }
+});
+
+test('자동 전달 중 start를 다시 쳐도 이어 가고, 세대가 바뀌면 멈춘다',()=>{
+ for(const role of ['test-worker','test-reviewer','test-super']){
+  const f=fixture();f.configure();f.auto.step(f.key);retype(f,role);
+  assert.equal(f.finish('implemented').phase,'review',role);
+ }
+ const changed={
+  'stop 뒤 새 start(PID 우연 일치)':f=>{stop(f,'test-worker');launch(f,'test-worker',f.pids['test-worker'],'codex --model test-model');},
+  'stop 뒤 명령 없는 start(PID 우연 일치)':f=>{stop(f,'test-worker');retype(f,'test-worker');},
+  'PID 변경':f=>launch(f,'test-worker','20001','codex --model test-model'),
+ };
+ for(const [name,act] of Object.entries(changed)){
+  const f=fixture(),before=f.configure().identities.worker.start;
+  retype(f,'test-worker');assert.equal(f.auto.identity('test-worker').start,before,name);
+  act(f);assert.notEqual(f.auto.identity('test-worker').start,before,name);
+  const s=f.auto.step(f.key);assert.equal(s.status,'exception',name);assert.match(s.reason,/시작 세대 변경/,name);
+ }
+});

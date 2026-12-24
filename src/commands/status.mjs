@@ -1,9 +1,10 @@
 // kadan status (HW-3-impl: cli.mjs에서 옮김)
 import { floor } from "../floor.mjs";
 import { SOCKET } from "../floor-tmux.mjs";
-import { die, lastStartFor, recordedPid } from "../cli-basics.mjs";
+import { die, recordedPid } from "../cli-basics.mjs";
 import { startDisplay } from "../cli-family.mjs";
 import { readRecoveryLedger } from "../ledger.mjs";
+import { advanceStart, shownStart } from "../lifecycle-tail.mjs";
 
 export function cmdStatus() {
   let sessions;
@@ -20,15 +21,18 @@ export function cmdStatus() {
   // 원장이 10배면: 읽기는 여전히 1회이고, 종류 색인(idx_events_system_kind)으로 고른 start·stop·window 행 수에 비례한다.
   // 좁은 읽기라 전체 읽기가 잡던 원장 손상(순번·연결)은 여기서 보고하지 않는다.
   const entries = readRecoveryLedger();
+  // 세션별 세대 상태도 그 행들을 한 번 훑어 만든다: 다시 친 start에는 실행기·모델이 없어 띄운 기록을 보인다.
+  const generations = new Map();
+  for (const entry of entries) generations.set(entry.session, advanceStart(generations.get(entry.session), entry));
   for (const item of sessions) {
-    const start = lastStartFor(item.session, entries);
-    const recorded = recordedPid(start);
+    const generation = generations.get(item.session);
+    const recorded = recordedPid(generation?.last ?? null);
     const pidState = !recorded
       ? "기록없음"
       : recorded === item.pid
         ? "PID일치"
         : `PID변경(${recorded}→${item.pid})`;
-    const shown = startDisplay(start);
+    const shown = startDisplay(shownStart(generation));
     const modelBit = `  ${shown.harness} · ${shown.model} · ${shown.family}`;
     if (floor.name === "herdr") {
       console.log(

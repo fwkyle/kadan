@@ -10,6 +10,8 @@ import {readLedger,appendLedger} from './ledger.mjs';
 import {effectiveCardRole} from './handover-state.mjs';
 import {assertNotSoloAssignee} from './solo-guard.mjs';
 import {checkFamilies,readSettings} from './runner-settings.mjs';
+import {launchIdentityOf} from './ai-identity.mjs';
+import {launchStart} from './lifecycle-tail.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const workStamp=w=>hash(JSON.stringify([w.goal,w.scope,w.acceptance,w.owner,w.board,w.repoPath,...(w.preset?[w.preset]:[])]));
@@ -18,6 +20,8 @@ const terminal=['pass','exception','boundary','limit'];
 const closed=['done','cancelled','superseded','archived'];
 const actorOK=(by,owner)=>isUserActor(by)||by===owner;
 const session=role=>`kadan-${role}`;
+// 그 역할의 지금 세대를 띄운 start. 다시 친 start(명령·모델 없음, 시각 다름)는 건너뛴다. 못 찾으면 마지막 start 그대로다.
+const originOf=(entries,role)=>{const own=entries.filter(e=>e.role===role&&['start','stop'].includes(e.kind));return launchStart(own)??own.findLast(e=>e.kind==='start');};
 const processAlive=pid=>{if(!Number.isInteger(pid)||pid<=0)return false;try{process.kill(pid,0);return true;}catch(e){if(e.code==='ESRCH')return false;throw e;}};
 
 // 이 스트림도 기존 SQLite events/heads를 사용한다. 외부 전달 예약은 반드시 먼저 커밋한다.
@@ -37,7 +41,8 @@ export class AutomaticReview {
   const pid=last?.panePid??last?.rottiePid;
   if(last?.kind!=='start'||!pid||last.session!==session(role)||last.floor!==this.floor.name)throw new Error(`시작 기록 확인 불가: ${role}`);
   if(!this.floor.alive(session(role))||String(this.floor.pid(session(role)))!==String(pid))throw new Error(`PID 변경 또는 세션 없음: ${role}`);
-  return {role,pid:String(pid),start:hash(JSON.stringify(last))};
+  // 지문은 띄운 기록으로 만든다: 살아 있는 세션에 start를 다시 쳐도 같은 세대이고, stop·새 프로세스면 달라진다.
+  return {role,pid:String(pid),start:hash(JSON.stringify(originOf(rows,role)))};
  }
  reference(key){const c=this.cards.get(key);if(['draft','hold','cancelled','superseded','archived'].includes(c.status)||!c.scope)throw new Error(`원본 카드 사용 불가: ${key}`);return {key,path:c.path,stamp:cardStamp(c)};}
  configure(key,{revision,implementation,review,worker,reviewer,notify,deadline,nextBlock=false}){
@@ -54,7 +59,8 @@ export class AutomaticReview {
    const entries=this.entries();
    for(const kind of ['worker','reviewer','notify'])assertNotSoloAssignee({role:identities[kind].role,entries,what:kind==='notify'?'자동 전달 통지를 보낼':'자동 전달 담당을 맡길'});
    // 실제로 띄운 모델의 계열이 같으면 자기 검수다. 모르는 계열끼리는 막지 않는다.
-   const startedModel=role=>entries.filter(e=>e.kind==='start'&&e.role===role).at(-1)?.model;
+   // 모델은 띄운 명령에서 읽는다(-m 포함). 명령을 읽을 수 없으면 기록의 모델 칸, 그것도 없으면 모름이다.
+   const startedModel=role=>{const origin=originOf(entries,role);return launchIdentityOf(origin?.cmd).model??origin?.model;};
    checkFamilies({worker:{model:startedModel(worker)},reviewer:{model:startedModel(reviewer)}},readSettings(this.home)?.families);
    if(old){
     if(workStamp(w)!==old.workStamp||JSON.stringify(w.executions)!==JSON.stringify(old.links))throw new Error('업무 범위 또는 실행 연결 변경');

@@ -62,7 +62,7 @@ test("열린 경보: 같은 id의 마지막 기록이 해소가 아니면 센다
 });
 
 // 담당자 상태 표(sessions)를 전략 맵 옆 칸(status.live)으로 옮겼다(2026-10-25). 두 자료는 모델을 다른 곳에서 읽는다 —
-// sessions는 마지막 start 줄, live는 모델이 적힌 가장 최근 start 줄. 옮긴 뒤 '모름'이 늘지 않는지 같은 원장으로 대조한다.
+// 둘 다 지금 세대를 띄운 start 줄이다(sessions는 역할 트리, live는 카드 센터의 계산). 옮긴 뒤 '모름'이 늘지 않는지 같은 원장으로 대조한다.
 test("살아 있는 담당의 실행 도구·모델·세대가 sessions 표와 같다(모델 모름이 늘지 않는다)", async () => {
   const { buildTree } = await import("../src/cli.mjs");
   const { buildCardCenter } = await import("../src/card-center.mjs");
@@ -74,7 +74,7 @@ test("살아 있는 담당의 실행 도구·모델·세대가 sessions 표와 �
     start("q-작업자", 11, 0, "claude --model sonnet"),
     start("q-검수자", 12, 1, "codex --model gpt-x"),
     start("q-감독", 13, 2, "claude --model opus"),
-    start("q-감독", 23, 5), // 모델 없이 다시 띄움(재사용·옛 start)
+    start("q-감독", 23, 5), // 명령 없이 새로 띄움(PID가 다르다)
     start("q-닫힘", 14, 3, "claude --model haiku"),
   ];
   const alive = {
@@ -95,9 +95,9 @@ test("살아 있는 담당의 실행 도구·모델·세대가 sessions 표와 �
       assert.equal(s.harness, r.harness, r.role + " 실행 도구");
     }
   }
-  // 알려진 차이: 마지막 start에 모델이 없으면 sessions는 '모름', live는 그 전 start의 모델을 보인다(전략 맵은 모름이 줄어든다).
+  // PID가 바뀐 명령 없는 start는 모델을 모르는 새 세대다: 두 자료 모두 앞 세대의 모델을 보이지 않는다(2026-12-24).
   assert.equal(open.find((r) => r.role === "q-감독").model, "모름");
-  assert.equal(live.find((s) => s.role === "q-감독").model, "opus");
+  assert.equal(live.find((s) => s.role === "q-감독").model, null);
 });
 
 // PR #298 검수 F2: 창이 닫힌 담당(열린 카드 있음)과 세션 상태를 모를 때도 옛 표의 실행 도구·모델이 남아야 한다.

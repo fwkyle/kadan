@@ -66,6 +66,21 @@ test('모든 prefix에서 세대 재사용·교체·재시작과 원래 발령/�
   for (const entry of events) {state.append(entry);state.check();}
 });
 
+test('다시 친 start는 띄운 기록의 실행기를 잇고, 명령 있는 start는 PID가 같아도 자기 실행기다', () => {
+  const state = fixture(), cmd = 'codex -m gpt-6-sol';
+  const seen = () => {
+    const {harness, startedAt, completionDispatches} = state.check().value.observations.get(session(a));
+    return [harness, startedAt, completionDispatches.size];
+  };
+  for (const entry of [start(a, 0, {cmd, harness:'codex'}), send(a, 1), start(a, 2)]) state.append(entry);
+  assert.deepEqual(seen(), ['codex', at(0), 1]);
+  // 재부팅 뒤 PID가 우연히 같은 새 프로세스: 옛 실행기를 잇지 않는다(시각·발령은 비서 깨움과 같은 옛 재사용 규칙 그대로다).
+  state.append(start(a, 3, {cmd:'claude --model opus', harness:'claude'}));
+  assert.deepEqual(seen(), ['claude', at(0), 1]);
+  for (const entry of [stop(a, 4), start(a, 5)]) state.append(entry);
+  assert.deepEqual(seen(), [null, at(5), 0]);
+});
+
 test('인계는 후임의 더 늦은 발령을 덮어쓰고 Map 순서·확정 결과·undefined 속성을 보존한다', () => {
   const state = fixture();
   const events = [start(a, 0), send(a, 1), done(a, 2), start(b, 3),

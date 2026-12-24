@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {launchStart, launchStartOf} from '../src/role-conversation.mjs';
+import {advanceStart, shownStart} from '../src/lifecycle-tail.mjs';
 import {checkpointSecretary, inspectSecretaryCheckpoint, startDigest} from '../src/secretary-resume.mjs';
 import {restoreCandidates} from '../src/server-restore.mjs';
 import {inspectRecovery} from '../src/recovery.mjs';
@@ -93,6 +94,32 @@ test('모형: launchStart는 언제나 마지막 start가 속한 세대를 띄�
   });
   assert.deepEqual([...seen].sort(), Object.keys(ACTIONS).sort(), '모든 행동이 한 번은 일어났다');
   assert.ok(states > 4000, `펼친 상태 ${states}개`);
+});
+
+test('모형: 사건을 하나씩 받는 세대 상태도 같은 답이고, 앞 상태를 고치지 않으며, 위치만 담아도 같다', () => {
+  explore(state => {
+    let byEntry = null, byIndex = null;
+    for (const [index, entry] of state.entries.entries()) {
+      const before = byEntry && {...byEntry}, held = byEntry;
+      byEntry = advanceStart(byEntry, entry);
+      byIndex = advanceStart(byIndex, entry, index);
+      assert.deepEqual(held, before, where(state));
+    }
+    const last = lastRecord(state), launch = last ? truth.get(last).launch : null;
+    assert.equal(shownStart(byEntry), launch ?? last ?? null, where(state));
+    assert.equal(state.entries[shownStart(byIndex)], launch ?? last, where(state));
+    if (last) assert.equal(byEntry.stopped, state.entries.at(-1).kind === 'stop', where(state));
+  });
+});
+
+test('바닥 칸이 문자열이 아니면 모르는 바닥으로 본다(PID로만 세대를 가른다)', () => {
+  const start = extra => ({kind: 'start', session: 'kadan-a', panePid: '1', ...extra});
+  for (const floor of [{}, ['tmux'], true, 7, '', null, undefined]) {
+    const launched = advanceStart(null, start({floor, cmd: 'claude'}));
+    assert.equal(launched.floor, null, String(floor));
+    const known = start({floor: 'tmux', cmd: 'claude'}), retyped = advanceStart(advanceStart(null, known), start({floor}));
+    assert.deepEqual([retyped.launch, retyped.floor], [known, 'tmux'], String(floor));
+  }
 });
 
 test('모형: 다시 침은 띄운 기록을 바꾸지 않고, 새로 띄운 start는 언제나 바꾼다', () => {
@@ -189,8 +216,11 @@ const TABLE = [
   ['깨운 세대를 다시 침', [L(1), S(), L(2, {panePid: '2', reopenOf: 'x'}), R({panePid: '2'})], 2],
   ['다른 바닥의 같은 번호 PID', [L(1), R({floor: 'herdr'})], null],
   ['바닥 칸이 없는 옛 기록', [L(1, {floor: undefined}), R()], 1],
+  ['바닥 칸이 없는 기록 뒤 다른 바닥', [L(1, {floor: undefined}), R(), R({floor: undefined}), R({floor: 'herdr'})], null],
   ['PID를 모르는 다시 침', [L(1), R({panePid: undefined})], null],
   ['PID 글자·숫자 차이', [L(1, {panePid: 1}), R()], 1],
+  ['stop 없는 소멸 뒤 PID가 우연히 같은 새 시작', [L(1), R(), L(2), R()], 2],
+  ['두 번 끈 뒤 마지막 세대', [L(1), R(), S(), S()], 1],
   ['사이에 낀 창·우편 기록', [L(1), {kind: 'window', session: 's'}, R(), {kind: 'send', session: 's'}], 1],
   ['기록 없음', [], null],
 ];

@@ -10,6 +10,10 @@ import {executorChain, processTree, openFilesOf, processStartedAt} from './proce
 import {findConversation, checkConversationSpec} from './runner-table.mjs';
 import {startDigest} from './secretary-resume.mjs';
 import {isGenerationOutputLog} from './output-log.mjs';
+import {launchStart, startPid as pidOf} from './lifecycle-tail.mjs';
+// 세대 규칙의 본문은 lifecycle-tail.mjs 한 곳에 있다: 이 파일은 바닥 모듈까지 이어지는 의존이 있어, 바닥이 부르는
+// 대시보드 계산(card-center.mjs)이 여기서 읽으면 import 순환으로 시작이 깨진다.
+export {launchStart};
 
 // stop 사건의 conversationMissing에 적는 낱말. 여기 없는 값은 쓰지 않는다(오류 문장을 원장에 옮기지 않는다).
 export const MISSING_REASONS = ['no-start', 'not-ai-runner', 'unsupported', 'non-tmux', 'pane-changed',
@@ -17,26 +21,7 @@ export const MISSING_REASONS = ['no-start', 'not-ai-runner', 'unsupported', 'non
 // 끄기가 조회 때문에 늦어지는 최대 시간. 평소 조회는 0.1~0.2초다. 부하로 ps·lsof가 늦으면 여기서 끊고 끈다.
 export const STOP_LOOKUP_BUDGET_MS = 3000;
 
-const pidOf = entry => entry?.panePid ?? entry?.rottiePid;
 const reasoned = (message, reason) => Object.assign(new Error(message), {reason});
-
-// 이 세션의 지금 세대를 실제로 띄운 start. 살아 있는 세션을 다시 연 start(같은 pane PID, 명령 없음, 부른 쪽 작업 폴더)는
-// 건너뛰고 실행 명령이 있는 start까지 거슬러 간다. events는 이 세션의 사건(끄기 전까지)이다. 없으면 null.
-export function launchStart(events) {
-  const last = events.findLastIndex(e => e.kind === 'start');
-  if (last < 0) return null;
-  const pid = pidOf(events[last]);
-  for (let i = last; i >= 0; i--) {
-    const entry = events[i];
-    if (entry.kind === 'stop') return null;
-    if (entry.kind !== 'start') continue;
-    if (i !== last && (pid == null || String(pidOf(entry)) !== String(pid))) return null;
-    // 실행 바닥이 다르면 PID 번호가 우연히 같아도 다른 세대다(바닥 칸이 없는 옛 기록은 PID로만 본다).
-    if (entry.floor && events[last].floor && entry.floor !== events[last].floor) return null;
-    if (typeof entry.cmd === 'string' && entry.cmd.trim()) return entry;
-  }
-  return null;
-}
 
 // 이 start 기록이 속한 세대를 띄운 start. 지문으로 찾은 기록이 다시 연 기록일 수 있을 때 쓴다. record는 entries 안의 그 객체다. 없으면 null.
 export function launchStartOf(entries, record) {

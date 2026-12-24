@@ -585,7 +585,7 @@ test('[1b-2] 준비 뒤 원본이 3번 연달아 바뀌면 캐시 잠금 안에�
   noIncremental(home);
 });
 
-test('[1b-2] 판 3 파일 승급·판이 다른 서버와 번갈아 열기·옛 감시기 공존에서도 같은 답이다', t => {
+test('[1b-2] 판 3·4 파일 승급·판이 다른 서버와 번갈아 열기·옛 감시기 공존에서도 같은 답이다', t => {
   const {home, keys} = stage(t);
   sameScreens(home, keys, {label: '기준'});
   const metaOf = () => {
@@ -596,14 +596,16 @@ test('[1b-2] 판 3 파일 승급·판이 다른 서버와 번갈아 열기·옛 
   const downgrade = (version, {dropNew}) => {
     const db = new DatabaseSync(ledgerViewPath(home));
     try {
-      if (dropNew) db.exec('DROP TABLE dash_watch_alerts; DROP TABLE dash_send');
+      if (dropNew && version < 5) db.exec('DROP TABLE dash_session_launch');
+      if (dropNew && version < 4) db.exec('DROP TABLE dash_watch_alerts; DROP TABLE dash_send');
       db.prepare('UPDATE dash_state_meta SET value=? WHERE id=1').run(JSON.stringify({...metaOf(), version}));
     } finally { db.close(); }
   };
-  assert.equal(metaOf().version, DASH_STATE_VERSION);assert.equal(DASH_STATE_VERSION, 4);
+  assert.equal(metaOf().version, DASH_STATE_VERSION);assert.equal(DASH_STATE_VERSION, 5);
   let build = metaOf().build;
-  // (1) 판 3 파일(새 표 없음) → 판 4로 다시 만든다. (2) 판 3·판 2 서버가 다녀간 파일(표는 남고 판만 다름) → 다시 만든다.
-  for (const [version, dropNew] of [[3, true], [3, false], [2, false], [3, true]]) {
+  // (1) 판 3·판 4 파일(그 뒤에 더한 표 없음) → 지금 판으로 다시 만든다.
+  // (2) 판 4·3·2 서버가 다녀간 파일(표는 남고 판만 다름) → 다시 만든다.
+  for (const [version, dropNew] of [[4, true], [4, false], [3, true], [3, false], [2, false], [4, true], [3, true]]) {
     downgrade(version, {dropNew});
     const chunk = () => withLedgerView(home, (db, info, source) => applyDashState(db, info, source, 10));
     const init = chunk();
@@ -612,7 +614,7 @@ test('[1b-2] 판 3 파일 승급·판이 다른 서버와 번갈아 열기·옛 
     appendLedger({kind: 'ping', role: `demo-판-${version}`, by: GA, t: new Date().toISOString()}, home);
     sameScreens(home, keys, {label: `판 ${version}${dropNew ? ' 표 없음' : ''}`});
     const meta = metaOf();
-    assert.equal(meta.version, 4);
+    assert.equal(meta.version, DASH_STATE_VERSION);
     assert.notEqual(meta.build, build, '상태표를 다시 만들었다');
     build = meta.build;
   }

@@ -7,6 +7,8 @@ import {ledgerHome} from './ledger.mjs';
 import {watchRoleState} from './watch-role-facts.mjs';
 import {reopenContinues} from './watch-role-state.mjs';
 import {watchEntries} from './watch-ledger-handle.mjs';
+import {launchIdentityOf} from './ai-identity.mjs';
+import {hasLaunchCmd} from './lifecycle-tail.mjs';
 
 export function shortDigest(text) {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -40,6 +42,13 @@ function latestStarts(entries) {
     }
   }
   return starts;
+}
+
+// 세대를 띄운 기록의 실행기. 칸이 없으면 명령의 등록 실행기만 읽고, 그래도 모르면 null이다(추측하지 않는다).
+function harnessOf(start) {
+  if (start.harness) return start.harness;
+  const parsed = hasLaunchCmd(start) ? launchIdentityOf(start.cmd) : null;
+  return parsed?.ok || parsed?.reason === 'no-model' ? parsed.harness : null;
 }
 
 function startTimeMs(entry) {
@@ -134,6 +143,9 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
   const hookRows = [...dispatches.values()].some(items => items.size)
     ? readSpool(hookHome ?? ledgerHome()) : [];
   for (const [session, start] of starts) {
+    // 다시 친 start에는 실행기가 없고 시각도 다르다: 지금 세대를 띄운 기록에서 읽는다(세션마다 Map 조회 한 번, 원장 재읽기 없음).
+    // 마지막 start에 명령이 있으면 그것이 띄운 기록이다(PID가 우연히 같은 옛 세대의 실행기를 잇지 않는다).
+    const generation = generations.get(session) ?? start;
     const monitored =
       monitoredSessions == null || monitoredSessions.has(session);
     const live = liveBySession.get(session);
@@ -175,11 +187,11 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
       alive: Boolean(live),
       pid: live?.pid ?? null,
       expectedPid,
-      harness: start.harness ?? null,
+      harness: harnessOf(hasLaunchCmd(start) ? start : generation),
       digest: screen == null ? null : changeDigest(screen),
       screen,
       screenError,
-      startedAt: generations.get(session)?.t ?? start.t,
+      startedAt: generation.t ?? start.t,
       doneMarker: doneMarker ?? null,
       doneSource,
       completionDispatches,
