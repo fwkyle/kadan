@@ -51,7 +51,8 @@ test('reopen은 마지막 stop의 번호로 같은 대화·작업 폴더·실행
   const f = fixture();
   const result = f.run();
   assert.deepEqual(f.log.map(([kind]) => kind), ['create', 'window', 'record', 'register']);
-  assert.deepEqual(f.log[0][1], {session: 'kadan-w', role: 'w', cwd: f.cwd, cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'worker'});
+  assert.deepEqual(f.log[0][1], {session: 'kadan-w', role: 'w', home: f.home, cwd: f.cwd,
+    cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'worker'});
   const started = f.entries.at(-1);
   assert.equal(started.kind, 'start');
   assert.equal(started.cmd, `${CLAUDE} --resume ${ID}`);
@@ -468,7 +469,8 @@ test('자유 세션(solo)을 다시 열면 Stop 훅을 붙이지 않고, 프로�
   assert.equal(worker.log[0][1].roleProfile, 'worker');
   const solo = fixture({role: 'memo-free', profile: 'solo'});
   solo.run();
-  assert.deepEqual(solo.log[0][1], {session: 'kadan-memo-free', role: 'memo-free', cwd: solo.cwd, cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'solo'});
+  assert.deepEqual(solo.log[0][1], {session: 'kadan-memo-free', role: 'memo-free', home: solo.home, cwd: solo.cwd,
+    cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'solo'});
   assert.equal(solo.entries.at(-1).roleProfile, 'solo');
   assert.equal(solo.entries.at(-1).cmd, `${CLAUDE} --resume ${ID}`);
 });

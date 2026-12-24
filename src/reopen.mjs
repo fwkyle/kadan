@@ -201,7 +201,10 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
     try { pending = deps.pendingCards?.(latest, role) ?? []; } catch { /* 안내용이다. 못 세어도 다시 열기를 막지 않는다 */ }
     if (floor.alive(session)) fail(`이미 살아 있다: ${session}`, 'already-alive');
     let evidence;
-    try { evidence = floor.create({session, role, cwd: start.cwd, cmd: command, ...(start.roleProfile ? {roleProfile: start.roleProfile} : {})}); }
+    try {
+      evidence = floor.create({session, role, home, cwd: start.cwd, cmd: command,
+        ...(start.roleProfile ? {roleProfile: start.roleProfile} : {})});
+    }
     catch (error) {
       fail(`새 세션을 만들지 못했다: ${error.message}`, 'start-failed', {error: String(error?.message ?? error)}, 'failed');
     }

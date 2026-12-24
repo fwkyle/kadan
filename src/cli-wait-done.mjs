@@ -82,7 +82,11 @@ export function parsePlanCard(item) {
   return { taskId: item.slice(0, index), ...(title ? { title } : {}) };
 }
 
-export function planCards({ board, taskIds, about = null, env = process.env, record = appendLedger, cards = null }) {
+// 카드 조회와 기록이 같은 홈을 쓰게 한다. 순서: 받은 home, env의 홈, 원장 홈.
+const homeOf = (home, env) => home || env.KADAN_HOME || env.KADAN_LITE_HOME || ledgerHome();
+
+export function planCards({ board, taskIds, about = null, env = process.env, home,
+  record = entry => appendLedger(entry, homeOf(home, env)), cards = null }) {
   const valid = value => typeof value === "string" && /^\S+$/.test(value);
   const planned = Array.isArray(taskIds) ? taskIds.map(parsePlanCard) : [];
   if (!valid(board) || planned.length === 0 ||
@@ -92,7 +96,7 @@ export function planCards({ board, taskIds, about = null, env = process.env, rec
     error.exitCode = 2;
     throw error;
   }
-  const identity=taskIdentity(cards ?? new CardStore(env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome()).listSummaries());
+  const identity=taskIdentity(cards ?? new CardStore(homeOf(home, env)).listSummaries());
   const resolved=planned.map(card=>({...card,...identity.write(card.taskId)}));
   if(new Set(resolved.map(c=>c.executionKey||c.taskId)).size!==resolved.length)throw new Error('같은 카드의 별칭을 중복 계획할 수 없습니다');
   const boardAbout = typeof about === "string" && about.trim() ? about.trim() : null;
@@ -116,7 +120,8 @@ export function confirmDone({
   taskId,
   result,
   env = process.env,
-  record = appendLedger,
+  home,
+  record = entry => appendLedger(entry, homeOf(home, env)),
   cards = null,
   via = null, // 어느 길로 읽은 완료인지(hook·screen). 사람이 직접 준 결과는 비운다
 }) {
@@ -132,7 +137,7 @@ export function confirmDone({
   if (result !== "ok" && result !== "failed") {
     reject("결과는 ok 또는 failed여야 한다");
   }
-  const identity=taskIdentity(cards ?? new CardStore(env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome()).listSummaries());
+  const identity=taskIdentity(cards ?? new CardStore(homeOf(home, env)).listSummaries());
   const address=identity.write(taskId);
   if (doneConfirmed(entries, role, address.taskId, identity)) {
     reject(`이미 완료 확정됨: 역할=${role} 카드=${taskId}`);
@@ -237,8 +242,8 @@ export function runWaitLoop({
   since,
   baselineMarkers,
   now = Date.now,
-  record = appendLedger,
-  snapshotHome = null,
+  record = entry => appendLedger(entry, snapshotHome || ledgerHome()),
+  snapshotHome = null, // 화면 저장·카드 조회·완료 기록의 홈
   cards = null,
   hook = null, // {home, since, taskMatches}: 이 시각 뒤 같은 역할·같은 카드의 Stop 훅 DONE 증거를 화면보다 먼저 본다
   snapshotAt = () => new Date(),

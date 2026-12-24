@@ -33,12 +33,13 @@ function escalateKind(stages, now) {
 }
 
 // 상위 한 명에게 가는 한 통. 우편마다 항목 이름을 붙인 블록이고 값은 모두 원장에서 온다(watch-notice-format.mjs).
-export const escalationMessage = items => escalationNotice(items, previewOf);
+// home: 본문 파일이 있는 홈. 생략하면 원장 홈이다.
+export const escalationMessage = (items, home) => escalationNotice(items, mail => previewOf(mail, home));
 // 첫 줄 글감: 일반 전송은 원장 preview가 있고, 우편함(mailbox) 우편은 preview 없이 본문 파일(digest)이 있다. 못 읽으면 빈 글(= 미리보기 없음).
-function previewOf(mail) {
+function previewOf(mail, home) {
   if (mail.preview) return mail.preview;
   try {
-    return mail.digest ? stripStoredHeader(readMailBody(mail.digest, ledgerHome()), mail) ?? '' : '';
+    return mail.digest ? stripStoredHeader(readMailBody(mail.digest, home || ledgerHome()), mail) ?? '' : '';
   } catch { return ''; }
 }
 
@@ -143,9 +144,9 @@ function currentPid(role, entries, live) {
 }
 
 export class MailWatch {
-  constructor({record, send, hold = null, graceMs = 300_000, collections = null, readLetters = null}) {
+  constructor({record, send, hold = null, graceMs = 300_000, collections = null, readLetters = null, home}) {
     if (!Number.isFinite(graceMs) || graceMs < 0) throw new Error('우편 유예 시간은 0 이상이어야 합니다');
-    Object.assign(this, {record, send, hold, graceMs, readLetters});
+    Object.assign(this, {record, send, hold, graceMs, readLetters, home});
     this.collections = collections ?? createProcessCollections();
     this.ownsCollections = !collections;
     this.reserved = this.collections.set();
@@ -264,8 +265,9 @@ export class MailWatch {
         if (seen.ready && pending.length) {
           attempted = true;
           const pendingIds = new Set(pending);
-          this.send(target,escalate ? escalationMessage(unreadItems)
-            : unreadMailMessage(unreadItems.filter(({mail}) => pendingIds.has(mail.mailId)).map(({mail}) => mail),target,previewOf),expectedPid);
+          this.send(target,escalate ? escalationMessage(unreadItems,this.home)
+            : unreadMailMessage(unreadItems.filter(({mail}) => pendingIds.has(mail.mailId)).map(({mail}) => mail),target,
+              mail => previewOf(mail,this.home)),expectedPid);
           delivery = 'sent'; reason = null; code = null; delivered.add(target);
         }
       } catch (error) {

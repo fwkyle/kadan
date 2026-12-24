@@ -32,7 +32,7 @@ import { systemNotify } from "../user-notify.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { floor } from "../floor.mjs";
-import { appendLedger, ledgerHome } from "../ledger.mjs";
+import { appendLedger, ledgerHome, readLedger } from "../ledger.mjs";
 import { runWatch } from "../watch-runner.mjs";
 import {createMachineMemoryWatch} from '../watch-machine-memory.mjs';
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
@@ -90,7 +90,9 @@ function guardedWatchSend(tracker,args,role,guard) {
   }
 }
 
-export function sendWatchMessage(role,message,{selectedFloor=floor,readStart=lastStartFor,send=guardedSend,tracker=null,overlap=false,targetRoles,home}={}) {
+export function sendWatchMessage(role,message,{home,selectedFloor=floor,
+  readStart=home?session=>lastStartFor(session,readLedger(home)):lastStartFor,
+  send=guardedSend,tracker=null,overlap=false,targetRoles}={}) {
   if (role==='@user') {
     const failure=notifyUser(message,spawnSync,{...(home?{home}:{}),kind:'alert',ring:true,...(overlap?{overlap:true}:{}),...(targetRoles?{targetRoles}:{})}).error;  // 이 길의 @user는 모두 경보(감시 AI 직행·RED 겹알림, 일반 감시기)라서 울린다.
     if (failure) { const error=new Error('사용자 알림 실패'); error.delivery='not-sent'; throw error; }
@@ -103,7 +105,8 @@ export function sendWatchMessage(role,message,{selectedFloor=floor,readStart=las
   // 감시 경보 우편은 기록용이다: 경보는 상태 변화로 닫히지 수신자 ack로 닫히지 않으므로 읽음 확인 안내를 붙이지 않고
   // 미확인 우편 재알림 대상에서도 뺀다(2026-10-05 [kyle] 소음 줄이기). 해소 우편도 없으므로 받는 쪽이 행동 전에
   // 지금 상태를 확인한다(감독 템플릿의 현황 확인 절차).
-  return guardedWatchSend(tracker,{send,floor:selectedFloor,session,role,message:watchAlertText(message,{secretary:role===SECRETARY||start?.roleProfile==='secretary'}),
+  return guardedWatchSend(tracker,{send,...(home?{home}:{}),floor:selectedFloor,session,role,
+    message:watchAlertText(message,{secretary:role===SECRETARY||start?.roleProfile==='secretary'}),
     source:'watch',recordedPid:recordedPid(start),notificationOnly:true,omitInstructions:true},role,{humanIdleMs:humanIdleMsFor(start)});
 }
 
@@ -292,7 +295,7 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
   const sendFresh = args => {
     if (args.taskId != null || args.mailContext) throw new Error('감시 전송은 발령·답장 연결을 싣지 않는다');
     const kinds = args.omitInstructions ? SEND_NOTICE_KINDS : SEND_INSTRUCTION_KINDS;
-    return send({...args, readEntries: () => watchEntries(readEntries(), kinds)});
+    return send({...args, ...(home?{home}:{}), readEntries: () => watchEntries(readEntries(), kinds)});
   };
   const options = {selectedFloor, tracker, readStart, send:sendFresh};
   return {
