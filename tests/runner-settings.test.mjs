@@ -452,6 +452,7 @@ test('CLI unblock: 모르는 값·옵션은 거절해 설정 파일·원장이 �
     [['--role', 'reviewer'], unknown('--role')], [['--role'], unknown('--role')],
     [['--roles=reviewer'], unknown('--roles=reviewer')], [['--roles='], unknown('--roles=')],
     [['--role=reviewer'], unknown('--role=reviewer')], [['--rolse', 'reviewer'], unknown('--rolse')],
+    [['--_model', 'foo'], unknown('--_model')],
     [['--dry-run'], unknown('--dry-run')], [['--roles', 'worker', '--role', 'reviewer', '--dry-run'], unknown('--role, --dry-run')],
     [['--roles', 'reviewer', '--roles', ''], twice]]) {
     const r = run('2', ...args);
@@ -487,6 +488,7 @@ test('CLI block: 모르는 값·옵션, 두 번 준 --roles, 빈 --roles는 거�
     [['--role', 'reviewer'], unknown('--role')], [['--role'], unknown('--role')],
     [['--roles=reviewer'], unknown('--roles=reviewer')], [['--roles='], unknown('--roles=')],
     [['--role=reviewer'], unknown('--role=reviewer')], [['--rolse', 'reviewer'], unknown('--rolse')],
+    [['--_model', 'foo'], unknown('--_model')],
     [['--dry-run'], unknown('--dry-run')], [['--roles', 'worker', '--role', 'reviewer', '--dry-run'], unknown('--role, --dry-run')],
     [['--roles', 'reviewer', '--roles', 'worker'], twice], [['--roles', 'reviewer', '--roles', ''], twice],
     [['--roles', ''], empty], [['--roles', ' , '], empty], [['--roles'], '역할은 worker|reviewer']]) {

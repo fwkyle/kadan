@@ -210,3 +210,15 @@ test('차단 해제(unblock)는 한글 이름과 풀린·남은 역할로 보인
     + ' · 남은 차단 worker, conductor, super, watch, explain, worker-hard, secretary');
   assert.deepEqual(text(undefined, undefined), {what: '차단 해제', change: ''}, '앞 내용이 없는 사건은 원문에서 본다');
 });
+
+test('읽을 수 없는 앞뒤 내용(손으로 고친 roles 글·배열·원시값·모델 이름 없음)의 차단 해제는 빈 글이라 원문에서 보게 한다', () => {
+  const change = (before: unknown, after: unknown) => describeEvent({action: 'unblock', revision: 3, before, after}, roles).change;
+  const good = {model: 'sol', roles: ['reviewer']};
+  for (const bad of [[], 'bad', 7, {roles: ['senior']}, {model: '', roles: ['senior']}, {model: 'sol', roles: 'reviewer'},
+    {model: 'sol', roles: 123}, {model: 'sol', roles: [{}]}]) {
+    assert.equal(change(bad, null), '', JSON.stringify(bad));
+    assert.equal(change(good, bad), '', JSON.stringify(bad));
+  }
+  assert.equal(change(good, undefined), '', '뒤 내용이 없으면 모두 풀렸다고 읽지 않는다');
+  assert.equal(change({model: 'sol', roles: null}, null), 'sol 차단 (모든 역할) → 풀린 역할 모든 역할 · 남은 차단 없음');
+});

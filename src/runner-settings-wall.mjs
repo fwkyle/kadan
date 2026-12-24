@@ -14,11 +14,14 @@ const APPLY_NOTE='다음 발령부터 적용, 떠 있는 세션은 그대로';
 const choice=v=>v&&typeof v==='object'&&v.runner?[v.runner,v.model,v.effort].filter(Boolean).join(' / '):null;
 const numbered=list=>Array.isArray(list)&&list.length?list.map((v,i)=>`${i+1}. ${choice(v)}`).join('; '):null;
 const roleNames=roles=>roles.map(r=>RUNNER_ROLE_LABELS[r]??r).join(',')||'없음';
+// 읽을 수 있는 차단 항목인가. 손으로 고친 설정(roles가 글 등)이 원장에 그대로 남으므로 그런 항목은 풀어 쓰지 않는다.
+const isBlock=b=>Boolean(b)&&typeof b==='object'&&!Array.isArray(b)&&typeof b.model==='string'&&b.model!==''
+ &&(b.roles==null||(Array.isArray(b.roles)&&b.roles.every(r=>typeof r==='string')));
 // 차단 항목 한 건. roles가 없으면 모든 역할이다.
-const blockText=b=>b?`${b.model} 차단 (${b.roles?roleNames(b.roles):'모든 역할'})`:null;
+const blockText=b=>isBlock(b)?`${b.model} 차단 (${b.roles?roleNames(b.roles):'모든 역할'})`:null;
 // 차단 해제: 앞뒤 차이가 풀린 역할이다(after가 null이면 모두 풀림).
 function unblockText({before,after}){
- if(!before)return null;
+ if(!isBlock(before)||(after!==null&&!isBlock(after)))return null;
  const left=after?after.roles??SETTINGS_ROLES:[];
  const held=before.roles?roleNames(before.roles):'모든 역할';
  const freed=left.length?roleNames((before.roles??SETTINGS_ROLES).filter(r=>!left.includes(r))):held;

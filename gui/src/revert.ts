@@ -202,17 +202,24 @@ const valueText = (value: Value, empty: string) => Array.isArray(value)
   ? (value.length ? value.map((c, i) => `${i + 1}. ${choiceText(c)}`).join('; ') : empty)
   : value ? choiceText(value) : empty;
 
-// 차단 해제 한 줄: 풀기 전 차단 → 풀린 역할 · 남은 차단. roles가 없는 차단은 모든 역할이고, after가 없으면 모두 풀렸다.
-type Block = {model?: string; roles?: string[]};
+// 차단 해제 한 줄: 풀기 전 차단 → 풀린 역할 · 남은 차단. roles가 없는 차단은 모든 역할이고, after가 null이면 모두 풀렸다.
+type Block = {model: string; roles?: string[] | null};
+// 읽을 수 있는 차단 항목인가. 손으로 고친 설정(roles가 글 등)이 원장에 그대로 남으므로 그런 사건은 원문에서 보게 한다.
+function isBlock(value: unknown): value is Block {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const {model, roles} = value as {model?: unknown; roles?: unknown};
+  return typeof model === 'string' && model !== ''
+    && (roles == null || (Array.isArray(roles) && roles.every(role => typeof role === 'string')));
+}
 const ALL_ROLES = ['worker', 'worker-hard', 'reviewer', 'conductor', ...MACHINE_ROLES];
 function unblockText(event: SettingsEvent, labels: Record<string, string>): string {
-  const {before, after} = event as {before?: Block | null; after?: Block | null};
-  if (!before) return '';
+  const {before, after} = event;
+  if (!isBlock(before) || (after !== null && !isBlock(after))) return '';
   const names = (list: string[]) => list.map(role => labels[role] ?? role).join(', ') || '없음';
   const left = after ? after.roles ?? ALL_ROLES : [];
   const held = before.roles ? names(before.roles) : '모든 역할';
   const freed = left.length ? names((before.roles ?? ALL_ROLES).filter(role => !left.includes(role))) : held;
-  return `${before.model ?? '모름'} 차단 (${held}) → 풀린 역할 ${freed} · 남은 차단 ${names(left)}`;
+  return `${before.model} 차단 (${held}) → 풀린 역할 ${freed} · 남은 차단 ${names(left)}`;
 }
 
 // 표 한 줄의 글: 무엇을(프리셋 · 바뀐 칸) · 전 → 후. 역할 값·대체 후보·차단 해제가 아닌 변경은 종류 이름만 보이고 원문은 줄의 '원문'에서 본다.

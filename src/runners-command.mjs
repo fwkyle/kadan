@@ -11,8 +11,8 @@ import {isUserActor} from './actors.mjs';
 import {previewAfterSettingsChange, relaunchLines, settingsBefore} from './relaunch-preview.mjs';
 
 const MAX_QUOTE = 4000;
-// block·unblock이 받는 옵션(_model은 아래에서 붙이는 내부 칸).
-const BLOCK_FLAGS = ['roles', 'revision', 'reason', 'quote', '_model'];
+// block·unblock이 받는 옵션.
+const BLOCK_FLAGS = ['roles', 'revision', 'reason', 'quote'];
 // 모르는 값·옵션(--role, --roles=reviewer, --dry-run 등)을 무시하면 역할 없이 읽혀 모델이 통째로 막히거나 풀린다. 저장 전에 거절한다.
 function assertBlockArgs(action, model, flags, hint) {
   if (model !== undefined) throw new Error(`${action}은 모델 이름 하나만 받는다(남은 값: ${model}) — ${hint}`);
@@ -39,7 +39,6 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
   // 카단 세션 안에서 치는가: 호출 프로세스의 KADAN_ROLE(세션을 띄울 때 카단이 넣는 값). 이주 명령은 사람/역할 세션을 이 값으로 가른다
   // (원장 행위자 이름 by는 스스로 밝힌 이름이라 사람 이름과 겹칠 수 있다). 시험은 kadanRole로 밝혀 넣는다(null = 세션 밖).
   const sessionRole = kadanRole !== undefined ? (kadanRole || null) : (process.env.KADAN_ROLE?.trim() || null);
-  flags = {...flags, _model: model};
   // 역할 세션(사람 아님)이 --quote로 kyle 원문을 가져오면 설정 변경 사건에 원문과 viaChat을 남긴다(autopilot repo와 같은 모양). 사람 쓰기는 그대로다.
   // 이주 명령은 이름이 사람 이름과 겹치는 역할 세션의 원문도 남긴다(세션 판정 기준이 KADAN_ROLE이다). 다른 명령은 지금처럼 이름으로 본다.
   const fromRole = !isUserActor(by) || (action === 'migrate' && sessionRole !== null);
@@ -114,8 +113,8 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
     if (typeof flags.table === 'string') { try { table = JSON.parse(flags.table); } catch { throw new Error('--table은 JSON 글이어야 한다'); } }
     return setRunner(home, {runner: role, spawn: typeof flags.spawn === 'string' ? flags.spawn : undefined, table, ...meta});
   }
-  if (action === 'model' && flags.remove) return removeRunnerModel(home, {runner: role, model: flags._model, ...meta});
-  if (action === 'model') return setRunnerModel(home, {runner: role, model: flags._model, efforts: flags.efforts, ...meta});
+  if (action === 'model' && flags.remove) return removeRunnerModel(home, {runner: role, model, ...meta});
+  if (action === 'model') return setRunnerModel(home, {runner: role, model, efforts: flags.efforts, ...meta});
   if (action === 'block') {
     const hint = '일부 역할만 막으려면 --roles <역할,…>로 준다(모든 역할을 막으려면 --roles 없이 모델 이름만)';
     assertBlockArgs(action, model, flags, hint);
