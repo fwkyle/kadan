@@ -28,7 +28,7 @@ function die(message) { console.error('오류: ' + message); process.exit(1); }
 
 // ── 원장 읽기: 원장 파일도 원장 폴더도 바꾸지 않는다 ──
 // 보조 파일(-wal·-shm)이 남은 모양에 따라 여는 방법이 다르다. 어느 하나로 모두 열 수는 없다(tests/recover-sessions-wal.test.mjs).
-//  - -wal 없음(정상 종료): sqlite3 -readonly는 열지 못하고, node:sqlite의 readOnly는 -wal·-shm을 새로 만든다. immutable로 연다.
+//  - -wal 없음(정상 종료): macOS 기본 sqlite3 -readonly는 열지 못하고, node:sqlite의 readOnly는 -wal·-shm을 새로 만든다. immutable로 연다.
 //  - 둘 다 있음(쓰는 중·강제 종료): immutable은 -wal에만 있는 줄을 놓친다. sqlite3 -readonly로 연다.
 //  - -wal만 있음: sqlite3 -readonly도 -shm을 새로 만든다. 임시 사본을 떠서 읽는다.
 const ROLE_EVENTS_SQL = `SELECT payload FROM events WHERE instr(payload, '"kind":"start"') > 0 ` +

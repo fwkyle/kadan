@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {execFileSync, spawnSync} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {appendLedger} from '../src/ledger.mjs';
 import * as recover from '../scripts/recover-sessions.mjs';
@@ -216,9 +216,8 @@ test('-wal 사본을 뜨는 사이 원장이 바뀌면 사본을 버리고 다�
 
 test('쓰는 프로세스가 판정 직후 끝나 sqlite3가 열지 못하면 정상 종료 경로로 다시 읽는다', t => {
   const f = crashed(t, ['-wal', '-shm']);
-  const real = execFileSync('/usr/bin/which', ['sqlite3'], {encoding: 'utf8'}).trim();
-  // 가짜 sqlite3: 카단처럼 node:sqlite로 열고 닫아 -wal·-shm을 없앤 뒤 진짜 sqlite3에 그대로 넘긴다
-  // (macOS 기본 sqlite3는 마지막 연결을 닫아도 -wal을 지우지 않는다).
+  // 가짜 sqlite3: 카단처럼 node:sqlite로 열고 닫아 -wal·-shm을 없앤 뒤, macOS 기본 sqlite3가 그때 내는 오류로 끝난다.
+  // 진짜 sqlite3를 부르지 않는 이유: 리눅스판은 같은 원장을 열어 버려 경로 전환이 일어나지 않는다(CI에서 확인).
   const finish = path.join(f.root, 'finish.mjs');
   fs.writeFileSync(finish, `import {DatabaseSync} from 'node:sqlite';
 const db = new DatabaseSync(process.env.KADAN_HOME + '/kadan.sqlite');
@@ -226,13 +225,11 @@ db.prepare('SELECT count(*) FROM events').get(); db.close();\n`);
   fs.writeFileSync(path.join(f.bin, 'sqlite3'), `#!/bin/sh
 echo call >> '${f.root}/calls'
 '${process.execPath}' '${finish}'
-'${real}' "$@"
-code=$?
-echo "code $code" >> '${f.root}/calls'
-exit $code
+echo 'Error: in prepare, unable to open database file (14)' >&2
+exit 14
 `, {mode: 0o700});
   assertComplete(investigate(f));
-  assert.equal(fs.readFileSync(path.join(f.root, 'calls'), 'utf8'), 'call\ncode 14\n', '한 번 실패한 뒤 다른 경로로 바꾼다');
+  assert.equal(fs.readFileSync(path.join(f.root, 'calls'), 'utf8'), 'call\n', '한 번 실패한 뒤 다른 경로로 바꾼다');
   assert.deepEqual(sides(f.home), []);
 });
 
