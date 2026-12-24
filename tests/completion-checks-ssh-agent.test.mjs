@@ -12,7 +12,8 @@ import * as cc from '../src/completion-checks.mjs';
 
 const tmp = prefix => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 const git = (cwd, ...args) => {
-  const ran = spawnSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', ...args], {cwd, encoding: 'utf8'});
+  const ran = spawnSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', ...args],
+    {cwd, encoding: 'utf8'});
   assert.equal(ran.status, 0, ran.stderr);
   return ran.stdout.trim();
 };
@@ -37,7 +38,8 @@ function withEnv(values, fn) {
 }
 
 test('git 환경: SSH_AUTH_SOCK이 있을 때만 그 하나를 더 넘기고, 다른 인증 변수는 넘기지 않는다', () => {
-  const others = {GIT_ASKPASS: '/fake/askpass', SSH_ASKPASS: '/fake/askpass', SSH_AGENT_PID: '1', GIT_SSH_COMMAND: 'fake'};
+  const others = {GIT_ASKPASS: '/fake/askpass', SSH_ASKPASS: '/fake/askpass', SSH_AGENT_PID: '1',
+    GIT_SSH_COMMAND: 'fake'};
   const keysWith = sock => withEnv({...others, SSH_AUTH_SOCK: sock}, () => Object.keys(cc.gitEnv()).sort());
   assert.deepEqual(keysWith('/fake/agent.sock'), [...BASE_KEYS, 'SSH_AUTH_SOCK'].sort());
   assert.ok(withEnv({SSH_AUTH_SOCK: '/fake/agent.sock'}, () => cc.gitEnv().SSH_AUTH_SOCK === '/fake/agent.sock'));
@@ -48,7 +50,9 @@ test('git 환경: SSH_AUTH_SOCK이 있을 때만 그 하나를 더 넘기고, �
 test('git pushed: 암호 걸린 키가 ssh-agent에만 있어도 통과하고, 소켓 값은 결과에 남지 않는다',
   {skip: hasTools ? false : 'ssh-agent·ssh-add·ssh-keygen 없음'}, async t => {
     const dir = tmp('kadan-cc-agent-'), key = path.join(dir, 'key'), sock = path.join(dir, 'a.sock');
-    assert.equal(spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', 'test-passphrase', '-C', 'kadan-test-key', '-f', key]).status, 0);
+    const made = spawnSync('ssh-keygen',
+      ['-q', '-t', 'ed25519', '-N', 'test-passphrase', '-C', 'kadan-test-key', '-f', key]);
+    assert.equal(made.status, 0);
     const agent = spawn('ssh-agent', ['-D', '-a', sock], {stdio: 'ignore'});
     t.after(() => stopChild(agent));
     for (let i = 0; i < 100 && !fs.existsSync(sock); i++) await new Promise(resolve => setTimeout(resolve, 50));
@@ -56,7 +60,8 @@ test('git pushed: 암호 걸린 키가 ssh-agent에만 있어도 통과하고, �
     const askpass = path.join(dir, 'askpass');
     fs.writeFileSync(askpass, '#!/bin/sh\necho test-passphrase\n', {mode: 0o700});
     const added = spawnSync('ssh-add', ['-q', key], {stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8',
-      env: {PATH: process.env.PATH, HOME: dir, SSH_AUTH_SOCK: sock, SSH_ASKPASS: askpass, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: ':0'}});
+      env: {PATH: process.env.PATH, HOME: dir, SSH_AUTH_SOCK: sock, SSH_ASKPASS: askpass,
+        SSH_ASKPASS_REQUIRE: 'force', DISPLAY: ':0'}});
     assert.equal(added.status, 0, '키를 에이전트에 올렸다');
 
     const bare = path.join(dir, 'origin.git'), repo = path.join(dir, 'repo'), ssh = path.join(dir, 'fake-ssh');
@@ -74,7 +79,8 @@ exec /bin/sh -c "$last"
     git(repo, 'config', 'core.sshCommand', ssh);
     git(repo, 'config', 'ssh.variant', 'simple');
 
-    const check = value => withEnv({SSH_AUTH_SOCK: value}, () => cc.runChecks({repoPath: repo}, ['git pushed . main'], {}));
+    const check = value => withEnv({SSH_AUTH_SOCK: value},
+      () => cc.runChecks({repoPath: repo}, ['git pushed . main'], {}));
     const report = await check(sock);
     assert.deepEqual(report.results.map(r => [r.status, r.detail]), [['pass', '']]);
     const without = await check(undefined);

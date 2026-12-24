@@ -79,11 +79,13 @@ test('감시기가 둘 떠 있으면 지금처럼 마지막 주기 기록으로 
 test('대시보드 판독기 묶음: tmux 세션이 없어도 ps에 있는 이 홈의 감시기를 살아 있는 것으로 본다', t => {
   const home = makeHome(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-today-watch-bin-'));
   const old = process.env.PATH;
-  fs.writeFileSync(path.join(dir, 'tmux'), "#!/bin/sh\necho 'no server running on /tmp/fake' >&2\nexit 1\n", {mode: 0o755});
+  fs.writeFileSync(path.join(dir, 'tmux'), "#!/bin/sh\necho 'no server running on /tmp/fake' >&2\nexit 1\n",
+    {mode: 0o755});
   fs.writeFileSync(path.join(dir, 'ps'),
     `#!/bin/sh\necho ' 4321 Thu Jan  1 00:00:00 2026 ${watchProcessName(home)}'\n`, {mode: 0o755});
   process.env.PATH = `${dir}${path.delimiter}${old}`;
   t.after(() => { process.env.PATH = old; });
-  appendLedger({kind: 'watch-cycle', by: 'watch', pid: 4321, ok: true, t: new Date(Date.now() - 1000).toISOString()}, home);
+  const t0 = new Date(Date.now() - 1000).toISOString();
+  appendLedger({kind: 'watch-cycle', by: 'watch', pid: 4321, ok: true, t: t0}, home);
   assert.equal(createDashboardReaders(home).loadToday(URL_ALL).system.watch.state, 'ok');
 });

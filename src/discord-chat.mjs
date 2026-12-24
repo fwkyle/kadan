@@ -192,7 +192,8 @@ export function watchLockInfo(home, {startedAtOf} = {}) {
   return {pid, mode, ...(mode === 'mail' ? {to: info.to} : {})};
 }
 
-// 받기 프로세스 하나만: mkdir 잠금 + pid. 주인이 죽었으면(없는 pid·다른 프로그램이 받은 pid) 치우고 한 번 더 얻는다. 같은 상태 파일을 두 곳이 쓰면 중복 줄이 나온다.
+// 받기 프로세스 하나만: mkdir 잠금 + pid. 주인이 죽었으면(없는 pid·다른 프로그램이 받은 pid) 치우고 한 번 더 얻는다.
+// 같은 상태 파일을 두 곳이 쓰면 중복 줄이 나온다.
 export function acquireWatchLock(home, info = {mode: 'stdout'}, {startedAtOf} = {}) {
   const lock = path.join(home, LOCK_DIR), pidFile = path.join(lock, 'pid'), modeFile = path.join(lock, 'mode');
   fs.mkdirSync(home, {recursive: true, mode: 0o700});

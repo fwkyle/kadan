@@ -74,8 +74,11 @@ test('요약의 비서 칸: 살아 있으면 true, tmux가 부재를 확정하�
 
 test('요약의 세션 조회가 대기 한도를 넘으면 꺼짐이 아니라 모름이고 한도 안에 답한다', needsSocket, async t => {
   const f = dashboardFixture({count: 2}), mode = fakeTmux(t);
-  mode('slow');
   const {loadSummary} = createDashboardReaders(f.home, {sessionWaitMs: 200});
+  // 첫 조회 비용(조회 캐시 만들기)을 먼저 치러 아래 시간에 섞이지 않게 한다.
+  mode('alive');
+  await loadSummary();
+  mode('slow');
   const from = performance.now();
   const out = await loadSummary();
   assert.equal(out.secretary, null);
