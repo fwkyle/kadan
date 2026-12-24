@@ -9,13 +9,43 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {isDefaultHome} from '../src/live-floor-guard.mjs';
+import {removeTree} from './helpers/remove-tree.mjs';
 import {runTestFile} from './helpers/run-file.mjs';
+import {startGuardian} from './helpers/run-guardian.mjs';
 import {sweepRun} from './helpers/run-sweep.mjs';
 import {parseShard, selectShard} from './helpers/shard.mjs';
+import {wholeRunRefusal} from './helpers/whole-run.mjs';
 
 // 최장 개별 시험 86.6초(2026-10-29)와 같은 파일의 나머지 시험·병렬 지연에 여유를 둔다.
 const FILE_TIMEOUT_MS = 300_000;
+
+const options = [], selected = [];
+let concurrency = Math.max(1, os.availableParallelism() - 1);
+let all = false; // --all: 카단 역할 세션에서도 파일 없이 전체를 돈다
+let shard = null; // --shard=번호/전체: 시험 파일 목록의 한 조각만 돈다(CI 우분투 잡 분할용)
+for (let i = 2; i < process.argv.length; i++) {
+  const arg = process.argv[i];
+  if (arg.startsWith('--test-concurrency')) {
+    concurrency = Number(arg.includes('=') ? arg.split('=')[1] : process.argv[++i]);
+  } else if (arg === '--shard' || arg.startsWith('--shard=')) {
+    shard = parseShard(arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : process.argv[++i] ?? '');
+  } else if (arg === '--all') {
+    all = true;
+  } else if (arg.startsWith('-')) {
+    options.push(arg);
+    if (!arg.includes('=') && /^--test-(name-pattern|skip-pattern|reporter|reporter-destination|timeout)$/.test(arg)) {
+      options.push(process.argv[++i]);
+    }
+  } else selected.push(arg);
+}
+// 폴더를 만들기 전에 거절한다. 이 프로세스가 물려받은 환경으로 본다(아래에서 KADAN_ROLE을 지우기 전).
+const refusal = wholeRunRefusal({env: process.env, files: selected, all});
+if (refusal) {
+  console.error(refusal);
+  process.exit(2);
+}
 
 const env = {...process.env};
 env.KADAN_SOCKET = `kadan-test-${process.pid}-${Date.now().toString(36)}`;
@@ -29,6 +59,9 @@ for (const name of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'KADAN_TRASH_DIR', 'KADAN_
   'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE']) {
   delete env[name];
 }
+// 이 실행의 표지. 소켓이 실행 폴더 밖(/tmp/ks-* 등)인 tmux 서버와 cwd가 저장소인 도우미도 끝에 가려낸다.
+const runMarker = `KADAN_TEST_RUN_OWNER_${randomUUID().replaceAll('-', '')}`;
+env[runMarker] = '1';
 // 실행별 폴더: 이 실행기가 만든 절대경로 하나만 지운다. 다시 만들 수 있는 캐시라 삭제 예외에 해당한다.
 // 짧은 /tmp 아래에 둔다: 유닉스 소켓 경로 한도(약 104자)가 있어, 기본 $TMPDIR(약 50자) 아래에 한 겹 더 만들면
 // herdr 시험의 소켓 경로가 넘쳐 멈췄다(2026-10-16). tmux 소켓은 그 안의 tmux 폴더에 둔다.
@@ -43,28 +76,32 @@ function cleanup() {
   if (runTmp) {
     // 정리 실패가 폴더 삭제를 막지 않는다. 소속을 확인 못 한 것은 끄지 않고 이유만 알린다.
     try {
-      const swept = sweepRun(runTmp);
+      const swept = sweepRun(runTmp, {marker: runMarker});
       if (swept.sockets.length || swept.signaled.length) {
         console.error(`실행기 정리: tmux 소켓 ${swept.sockets.length}개 종료, 남은 소속 프로세스 ${swept.signaled.length}개 종료`);
       }
       for (const reason of swept.skipped) console.error(`실행기 정리 건너뜀: ${reason}`);
     } catch (error) { console.error(`실행기 정리 실패: ${error.message}`); }
-    fs.rmSync(runTmp, {recursive: true, force: true}); // tmux 소켓 폴더도 이 안에 있다
+    removeTree(runTmp); // tmux 소켓 폴더도 이 안에 있다
   }
 }
 // 폴더를 만들기 전에 정리 처리기를 먼저 등록한다: 만든 직후 시작 단계에서 예외가 나도 폴더가 남지 않는다.
 process.on('exit', cleanup);
 runTmp = fs.mkdtempSync('/tmp/kadan-run-');
 runTmp = fs.realpathSync(runTmp);
+startGuardian(runTmp, runMarker); // 이 실행기가 SIGKILL로 죽으면 대신 정리한다
 const tmuxTmp = path.join(runTmp, 'tmux');
 fs.mkdirSync(tmuxTmp);
 env.TMPDIR = runTmp;
 env.TMUX_TMPDIR = tmuxTmp;
 // 홈이 없거나 운영 기본 홈이면 실행별 임시 홈으로 고정한다. 지우기만 하면 홈을 빠뜨린 자식이 ~/.kadan으로 풀려
 // 가짜 경보 사본이 운영 비서 우편함에 들어갈 수 있다(2026-12-24). 따로 준 임시 홈은 그대로 둔다.
+// 고정했으면 시험 파일마다 이 안의 번호 폴더를 준다: 홈을 안 만드는 시험끼리 원장을 함께 쓰지 않게(2026-12-24 6개 파일).
+let homes = null;
 if (isDefaultHome(env.KADAN_HOME)) {
   env.KADAN_HOME = path.join(runTmp, 'default-home');
   fs.mkdirSync(env.KADAN_HOME, {mode: 0o700});
+  homes = env.KADAN_HOME;
 }
 
 // 마지막 그물: 가짜 osascript를 PATH 맨 앞에 둔다. 자식이 KADAN_NOTIFY를 지운 env로 돌아도 PATH는 물려받으므로
@@ -86,22 +123,6 @@ function reportNetHits() {
 }
 
 const dir = new URL('./', import.meta.url);
-const options = [], selected = [];
-let concurrency = Math.max(1, os.availableParallelism() - 1);
-let shard = null; // --shard=번호/전체: 시험 파일 목록의 한 조각만 돈다(CI 우분투 잡 분할용)
-for (let i = 2; i < process.argv.length; i++) {
-  const arg = process.argv[i];
-  if (arg.startsWith('--test-concurrency')) {
-    concurrency = Number(arg.includes('=') ? arg.split('=')[1] : process.argv[++i]);
-  } else if (arg === '--shard' || arg.startsWith('--shard=')) {
-    shard = parseShard(arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : process.argv[++i] ?? '');
-  } else if (arg.startsWith('-')) {
-    options.push(arg);
-    if (!arg.includes('=') && /^--test-(name-pattern|skip-pattern|reporter|reporter-destination|timeout)$/.test(arg)) {
-      options.push(process.argv[++i]);
-    }
-  } else selected.push(arg);
-}
 if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('시험 동시 개수는 양의 정수여야 합니다');
 const allFiles = selected.length ? selected
   : fs.readdirSync(dir).filter(f => f.endsWith('.test.mjs')).sort().map(f => `tests/${f}`);
@@ -124,7 +145,10 @@ let next = 0, failed = 0, completed = 0;
 await Promise.all(Array.from({length: Math.min(concurrency, files.length)}, async () => {
   while (!controller.signal.aborted && next < files.length) {
     const file = files[next++];
-    const code = await runTestFile(file, {env, timeoutMs: FILE_TIMEOUT_MS, args: options, signal: controller.signal});
+    const fileEnv = homes ? {...env, KADAN_HOME: path.join(homes, String(next))} : env;
+    if (homes) fs.mkdirSync(fileEnv.KADAN_HOME, {mode: 0o700});
+    const code = await runTestFile(file,
+      {env: fileEnv, timeoutMs: FILE_TIMEOUT_MS, args: options, signal: controller.signal});
     completed++;
     if (code !== 0) { failed++; console.error(`실패한 시험 파일: ${file} (exit ${code})`); }
   }
