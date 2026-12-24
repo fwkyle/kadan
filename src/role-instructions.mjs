@@ -10,7 +10,8 @@ import {CardStore} from './card-store.mjs';
 import {readStream} from './storage.mjs';
 import {activeHierarchyPath} from './hierarchy-register.mjs';
 import {parseHierarchy} from './hierarchy.mjs';
-import {effectiveCardRole,workEntries} from './handover-state.mjs';
+import {effectiveCardRole,effectiveWorkOwner,workEntries} from './handover-state.mjs';
+import {isMailTransfer} from './mail-routing.mjs';
 import {shellQuote} from './mail-instructions.mjs';
 import {createMailGenerations} from './mail-generation.mjs';
 import {isRoleName as roleName} from './role-name.mjs';
@@ -121,6 +122,18 @@ function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCar
   const keepsOldLink=historical || (!taskId && Boolean(mailContext.replyTo));
   if (!keepsOldLink && work && card && !work.executions.some(e=>e.key===card.key)) throw failure('업무와 실행 연결 불일치');
   if (work && !works.some(w=>w.key===work.key)) works.push(work);
+  // 업무 책임도 확정된 인계를 따라간다. 목록의 업무에는 책임이 붙은 시각(이력)이 없어 인계 뒤에 고친 업무가 옛 감독으로 돌아간다.
+  // 그래서 저장된 책임자가 인계한 업무만 이력째 다시 읽는다. 업무가 10배여도 읽는 것은 인계한 감독의 업무뿐이다.
+  const transfers=entries.filter(isMailTransfer),owners=new Map();
+  const ownerOf=w=>{
+    if (!transfers.some(e=>e.from===w.owner)) return w.owner;
+    if (!owners.has(w.key)) owners.set(w.key,effectiveWorkOwner(
+      w.history||w.workFacts?w:read('업무 책임',()=>new WorkStore(home).get(w.key),w),transfers));
+    return owners.get(w.key);
+  };
+  // 이 역할이 지금 책임인가. 이 역할이 끼지 않은 인계로는 답이 바뀌지 않으므로 이력을 읽지 않는다.
+  const owns=(w,role)=>(w.owner===role||transfers.some(e=>e.to===role))&&ownerOf(w)===role;
+  if (work) work={...work,owner:ownerOf(work)};
   if (card && !cards.some(c=>c.key===card.key)) cards.push(card);
   const hierarchyPath=activeHierarchyPath(entries);
   const parents=hierarchyPath?read('현재 hierarchy',()=>parseHierarchy(JSON.parse(fs.readFileSync(hierarchyPath,'utf8'))),new Map()):new Map();
@@ -146,7 +159,7 @@ function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCar
     // 동일 ID를 쓴 다른 역할의 완료는 이 담당의 완료가 아니다. 확정 인계는 투영한다.
     return lastKindOf(c.key,owner)!=='done';
   };
-  return {works,cards,card,work,parents,hierarchyPath,active,unavailable,identity};
+  return {works,cards,card,work,owns,parents,hierarchyPath,active,unavailable,identity};
 }
 // 자유 세션(solo)은 지침을 붙이지 않는다: 프로필 없음 + 근거 'solo'로 돌려 기존 "적용 안 됨" 길을 탄다.
 // 보내는 쪽이 다른 프로필을 넘겨도 받는 역할의 지금 시작 기록이 solo면 solo가 먼저다(직접 전송·저장 우편 읽기 공통).
@@ -190,7 +203,9 @@ function phaseProfile({role,entries,context}) {
   return null;
 }
 function selectProfile({role,entries,context}) {
-  if (context.works.some(w=>w.owner===role&&['open','hold'].includes(w.status))) return {profile:'conductor',source:'work-owner'};
+  if (context.works.some(w=>['open','hold'].includes(w.status)&&context.owns(w,role))) {
+    return {profile:'conductor',source:'work-owner'};
+  }
   const byPhase=phaseProfile({role,entries,context});
   if (byPhase) return byPhase;
   const children=[...context.parents].filter(([,parent])=>parent===role).map(([child])=>child);

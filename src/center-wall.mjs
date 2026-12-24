@@ -30,7 +30,8 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { CardStore } from './card-store.mjs';
 import {statusLabel} from './status-labels.mjs';
-import {appendLedger} from './ledger.mjs';
+import {appendLedger,readRecoveryLedger} from './ledger.mjs';
+import {effectiveWorkOwner} from './handover-state.mjs';
 import {dashFact} from './dashboard-state-store.mjs';
 import {previewAfterSettingsChange,settingsBefore} from './relaunch-preview.mjs';
 import {addPreset,changedRunnerFields,editFallback,readSettings,removePreset,removeRunnerModel,renamePreset,seniorList,setActivePreset,setFallback,setFavorites,setRole,setSeniors,setRunner,setRunnerModel} from './runner-settings.mjs';
@@ -454,8 +455,12 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
      const fields={};
      for(const field of ['title','goal','scope','acceptance','owner','board','progress','nextAction','turnOwner','status','execution','phase','round','body','mail','result'])if(f[field]!==undefined)fields[field]=f[field];
      if(action==='update'&&fields.turnOwner===works.get(f.key.slice(5)).turnOwner)delete fields.turnOwner;
-     // 폼은 책임 감독을 매번 다시 보낸다. 값이 그대로면 명시 재지정이 아니다.
-     if(action==='update'&&fields.owner===works.get(f.key.slice(5)).owner)delete fields.owner;
+     // 폼은 책임 감독을 매번 다시 보낸다. 저장된 값이거나 인계로 이어받은 지금 책임이면 명시 재지정이 아니다.
+     if(action==='update'&&fields.owner!==undefined){
+      const stored=works.get(f.key.slice(5));
+      const current=()=>effectiveWorkOwner(stored,readRecoveryLedger(home,['handover']));
+      if(fields.owner===stored.owner||fields.owner===current())delete fields.owner;
+     }
      work=works.change(f.key.slice(5),action,fields,{revision:f.revision,by:'사람',note:f.note});
     }
     // 마감·취소는 닫지 못한 실행 카드가 있어도 업무가 저장된 성공(200·303)이다. 응답에 닫은 수와 남은 카드·이유를 함께 싣는다.

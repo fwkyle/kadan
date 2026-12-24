@@ -294,3 +294,29 @@ test('자동 전달 중 start를 다시 쳐도 이어 가고, 세대가 바뀌�
   const s=f.auto.step(f.key);assert.equal(s.status,'exception',name);assert.match(s.reason,/시작 세대 변경/,name);
  }
 });
+
+test('감독 인계: 확정 전에는 선임만, 확정 뒤에는 후임만 설정·실행하고 기본 통지 수신자도 후임이다',()=>{
+ const f=fixture(),as=by=>new AutomaticReview({...f.context,by});
+ const settings=()=>({revision:f.works.get(f.key).revision,implementation:'test/implementation',
+  review:'test/review',worker:'test-worker',reviewer:'test-reviewer'});
+ const phase=name=>appendLedger({kind:'handover',phase:name,handoverId:'h-1',
+  from:'test-super',to:'test-super-2',taskIds:[]},f.home);
+ f.start('test-super-2','10004');phase('prepared');phase('accepted');
+ assert.throws(()=>as('test-super-2').configure(f.key,settings()),/책임 감독이 자동 전달을 설정/);
+ phase('transferred');
+ assert.throws(()=>as('test-super').configure(f.key,settings()),/책임 감독이 자동 전달을 설정/);
+ assert.equal(as('test-super-2').configure(f.key,settings()).identities.notify.role,'test-super-2');
+ assert.throws(()=>as('test-super').step(f.key),/책임 감독이 전달 프로그램을 실행/);
+ assert.equal(as('test-super-2').step(f.key).status,'waiting');
+ assert.equal(f.works.get(f.key).owner,'test-super');
+});
+
+test('자동 전달이 도는 중에 감독을 인계해도 업무 범위 변경으로 멈추지 않고 후임이 이어서 돌린다',()=>{
+ const f=fixture();f.configure();assert.equal(f.auto.step(f.key).status,'waiting');
+ f.start('test-super-2','10004');
+ appendLedger({kind:'handover',phase:'transferred',handoverId:'h-1',
+  from:'test-super',to:'test-super-2',taskIds:[]},f.home);
+ f.report();f.done();
+ const s=new AutomaticReview({...f.context,by:'test-super-2'}).step(f.key);
+ assert.equal(s.status,'waiting',s.reason);assert.equal(s.phase,'review');
+});

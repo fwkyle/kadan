@@ -4,6 +4,7 @@ import {WorkStore, workPhases, closableExecution} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
 import {buildCardCenter, reportedActivity} from './card-center.mjs';
 import {readLedger} from './ledger.mjs';
+import {withEffectiveOwner} from './handover-state.mjs';
 import {statusLabel} from './status-labels.mjs';
 
 const LIMIT = 2000;
@@ -25,8 +26,9 @@ const minute = iso => (Number.isFinite(Date.parse(iso)) ? new Date(iso).toISOStr
 export function buildWorkStatus(home, workKey, {summary = ''} = {}) {
   let work, running = [], hidden = 0, failed = 0;
   try {
-    work = new WorkStore(home).get(workKey);
-    const center = buildCardCenter({cards: new CardStore(home).list(), entries: readLedger(home), tree: [], runtimeKnown: false});
+    const entries = readLedger(home); // 카드 상태와 책임 감독이 한 번 읽은 원장을 함께 쓴다
+    work = withEffectiveOwner(new WorkStore(home).get(workKey), entries);
+    const center = buildCardCenter({cards: new CardStore(home).list(), entries, tree: [], runtimeKnown: false});
     // 열린 실행 판정은 업무 완료 확인(work-store.mjs)과 같은 closableExecution이다: 원장 결과 failed로 끝난 실행은 열려 있지 않다.
     const all = work.executions.map(x => ({x, card: center.cards.find(c => c.key === x.key)}));
     const isOpen = ({card}) => !card || card.ambiguous || !closableExecution(card);

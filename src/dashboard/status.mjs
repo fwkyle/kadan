@@ -134,6 +134,13 @@ export function statusData(snapshot, url, stamp, m) {
   const allAlerts = snapshot.ledgerLines === null ? null
     : piece("open-alerts", [alertEntries, alertEntries.length], () => openAlerts(alertEntries, { limit: Infinity }));
   const alerts = allAlerts && { count: allAlerts.count, items: allAlerts.items.slice(0, 20) };
+  // 경보를 받은 감독이 그 뒤 인계했으면 지금 책임 감독의 몫으로 센다. 화면에 보이는 수신자는 받은 그대로다.
+  // 경보가 그대로여도 인계는 뒤에 붙으므로 원장 배열도 열쇠에 넣는다. 원장을 다시 읽지 않고, 10배여도 열린 경보 수 × 확정 인계 수다.
+  const holderOf = (a) => effectiveWorkOwner({ owner: a.recipient, at: a.at }, ledger);
+  const heldAlerts = allAlerts && piece("held-alerts", [allAlerts, ledger, ledger.length], () => ({ ...allAlerts,
+    items: allAlerts.items.map((a) => ({ ...a, recipient: holderOf(a) })) }));
+  const received = new Map((allAlerts?.items ?? []).map((a) => [a.id, a]));
+  const asReceived = (items) => items.map((a) => received.get(a.id));
   const statusRows = m.rows
     .filter(
       (r) =>
@@ -156,7 +163,7 @@ export function statusData(snapshot, url, stamp, m) {
   const mapRoles = new Set([...Object.keys(m.hierarchy ?? {}), ...statusRows.map((r) => r.owner).filter(Boolean), ...(allAlerts?.items ?? []).map((a) => a.role)]);
   const stopped = stoppedRoles(snapshot.center, mapRoles);
   const sleeping = sleepingRoles(snapshot.center);
-  const supervisors = supervisorSummary({ hierarchy: m.hierarchy, rows: statusRows, works: statusWorks, decisions: openDecisions, alerts: allAlerts, live, profiles, stopped, sleeping });
+  const supervisors = supervisorSummary({ hierarchy: m.hierarchy, rows: statusRows, works: statusWorks, decisions: openDecisions, alerts: heldAlerts, live, profiles, stopped, sleeping });
   // ?super=<역할>: 그 슈퍼감독 몫만. 감독(AI)이 경보를 받고 행동 전에 자기 판의 지금 상태를 작게 읽는 용도(2026-10-05 [kyle]).
   // 사람 화면과 같은 계산을 쓰고, 담당·요청자·수신자를 사슬 끝으로 올려 거른다.
   const previousItems = previousGenerationItems(snapshot, m);
@@ -168,7 +175,7 @@ export function statusData(snapshot, url, stamp, m) {
     if (!item) throw Object.assign(new Error(`슈퍼감독(--profile super)으로 시작한 역할이 아님: ${superFilter}`), { status: 400 });
     // 요약 목록의 행은 가장 가까운 슈퍼 조상에 한 번만 묶지만, ?super=는 X 자신과 X 아래 전부(하위 슈퍼감독의 몫 포함)를 돌려준다.
     const mine = (role) => isDescendant(role, superFilter, parents);
-    const myAlerts = (allAlerts?.items ?? []).filter((a) => mine(a.recipient));
+    const myAlerts = asReceived((heldAlerts?.items ?? []).filter((a) => mine(a.recipient)));
     // 사용자 대기로 뺀 업무도 같은 범위(업무 담당이 이 슈퍼감독 아래)만 싣는다. 다른 판 목록은 내보내지 않는다(PR #254 수정 2).
     const myWorkKeys = new Set(statusWorks.filter((w) => mine(w.owner)).map((w) => String(w.key).replace(/^work:/, "")));
     const myUserTurnWaits = showCycleWaits(snapshot.center?.monitoring?.cycle?.settings?.userTurnWaits).filter((x) => myWorkKeys.has(x.work));
@@ -211,6 +218,7 @@ export function statusData(snapshot, url, stamp, m) {
   const repoRows = statusRows.filter(inRepo), repoWorksAll = statusWorks.filter(inRepo);
   const repoDecisions = !repo || openDecisions === null ? openDecisions : openDecisions.filter((d) => repoOfDecision(d) === repo);
   const repoOwners = new Set([...repoRows, ...repoWorksAll].map((r) => r.owner).filter(Boolean));
+  const repoAlerts = repo ? alertsOfRepo(heldAlerts, repoOwners) : null;
   // 끝난 워크(done·cancelled) 본문은 싣지 않고 건수만 준다(PR1). 본문이 필요한 호출자는 ?works=all.
   const allWorks = url.searchParams.get("works") === "all";
   const endedWorks = { done: 0, cancelled: 0 };
@@ -271,7 +279,7 @@ export function statusData(snapshot, url, stamp, m) {
     askTo,
     lastRuns: lastRuns(snapshot.center, { hierarchy: m.hierarchy, alerts: allAlerts, sleeping }),
     flow: (({ total, unconfirmed }) => ({ total, unconfirmedCount: unconfirmed.length, unconfirmed: unconfirmed.slice(0, FLOW_PREVIEW) }))(flowSummary(m.reviewFlows)),
-    alerts: repo ? alertsOfRepo(allAlerts, repoOwners) : alerts,
+    alerts: repo ? repoAlerts && { ...repoAlerts, items: asReceived(repoAlerts.items) } : alerts,
     // 슈퍼감독마다 한 줄(관계표 기준). 관계표를 모르면 null.
     supervisors,
     // 전략 맵이 역할을 슈퍼감독 기지로 묶는 데 쓴다(2026-10-05). 관계표를 모르면 null.

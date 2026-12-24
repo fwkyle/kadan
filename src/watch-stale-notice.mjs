@@ -1,6 +1,8 @@
 import {buildCardCenter, liveSessionTree} from './card-center.mjs';
 import {isNotificationHold} from './notification-guard.mjs';
 import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {effectiveWorkOwner} from './handover-state.mjs';
+import {isUserActor} from './actors.mjs';
 
 // 오래된 미확정 재안내(2026-10-19). 역할이 다음 일로 넘어갔거나 같은 업무에 뒤 라운드가 생겼는데
 // 결과가 확정되지 않은 실행을, 발령한 감독에게 실행당 평생 1회 알려 판정을 받는다.
@@ -26,12 +28,14 @@ export function noticedKeys(entries, extra = []) {
 }
 
 // 받는 쪽: 그 실행을 발령한 감독(마지막 발령 사건의 by). 모르면 업무 owner. 그래도 모르면 null.
-export function noticeRecipient(card, works) {
+// 둘 다 그 뒤에 확정된 인계를 따라 지금 책임 감독으로 간다. 떠난 감독에게 보내면 전달에 실패하고 다시 가지 않는다.
+// 감시 수집 손잡이면 접어 둔 확정 인계 목록만 본다(원장을 다시 읽지 않는다).
+export function noticeRecipient(card, works, entries = []) {
   const run = (card.runs ?? []).filter(r => r.role === card.role).at(-1);
   const by = typeof run?.by === 'string' ? run.by.trim() : '';
-  if (by && by !== '모름') return by;
-  const owner = (works ?? []).find(w => (w.executions ?? []).some(x => x.key === card.key))?.owner;
-  return owner || null;
+  if (by && by !== '모름') return effectiveWorkOwner({owner: by, at: run.sentAt}, entries);
+  const work = (works ?? []).find(w => (w.executions ?? []).some(x => x.key === card.key));
+  return (work && effectiveWorkOwner(work, entries)) || null;
 }
 
 // liveSessions: 감시기가 이번 훑기에 관찰한 살아 있는 역할 세션(kadan-<역할>). 대시보드와 같은 생존 근거다.
@@ -50,7 +54,7 @@ export function planStaleNotices({cards, entries, works = [], now = Date.now(), 
   const groups = new Map();
   for (const card of center) {
     if (card.workType === 'coordination' || !card.movedOn || !PENDING.has(card.displayState) || done.has(card.key)) continue;
-    const recipient = noticeRecipient(card, works);
+    const recipient = noticeRecipient(card, works, entries);
     if (!groups.has(recipient)) groups.set(recipient, []);
     groups.get(recipient).push(card);
   }
@@ -85,6 +89,8 @@ export function noticeMessage(list, now = Date.now()) {
 // 사람이 입력 중이라 미룬 것(알림 보류)은 시도를 거두는 held 기록을 남겨 다음 훑기에 다시 보낸다.
 // 보낸 뒤 결과 기록이 실패해도 시도 기록이 있어 다시 보내지 않는다.
 // held 기록이 실패하면 실제로는 안 보냈는데 시도만 남는다. 그 기록은 pendingHeld에 쥐고 다음 훑기 첫머리에 다시 쓴다.
+// 받는 감독의 세션이 없으면(잠재움 포함) 보내지도 적지도 않고 다음 훑기에 다시 본다(배정미전달과 같은 규칙).
+// 시도를 먼저 남기므로, 확실히 못 갈 때 시도하면 한 번뿐인 안내를 헛되이 쓴다.
 // 감시기를 다시 켜면 pendingHeld가 사라진다(한계). 그 경우 그 실행은 평생 제외로 남는다.
 export function runStaleNotices({cards, entries, works, now = Date.now(), send, record, liveSessions = null, pendingHeld = []}) {
   const result = {sent: 0, unknownRecipient: 0, failed: 0, held: 0};
@@ -102,6 +108,7 @@ export function runStaleNotices({cards, entries, works, now = Date.now(), send, 
       record({...base, delivered: false, reason: '받는 쪽 모름'});
       continue;
     }
+    if (liveSessions && !isUserActor(plan.recipient) && !liveSessions.has(`kadan-${plan.recipient}`)) continue;
     try { record({...base, delivered: false, attempt: true, reason: '전달 시도'}); }
     catch { result.failed++; continue; }
     try { send(plan.recipient, plan.message); result.sent++; }
