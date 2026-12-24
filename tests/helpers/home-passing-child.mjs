@@ -1,5 +1,6 @@
 // 자식 프로세스 전용: 시험 표시 없이 한 장면을 돌리고, 기본 홈(<가짜 HOME>/.kadan)에 닿은 파일 접근을 모두 적어 부모에게 준다.
-// 사용: node home-passing-child.mjs <장면> <home 인자 | -(인자 생략)>. 바닥은 모두 가짜다 — tmux를 부르지 않는다.
+// 사용: node home-passing-child.mjs <장면> <home 인자 | -(인자 생략)>. 바닥은 모두 가짜다 — floor 장면만
+// PATH의 가짜 tmux(인자만 적는 껍데기)를 부르고, 실제 tmux 서버에는 닿지 않는다.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -171,12 +172,51 @@ const readable = {
     const floor = {name: 'fake', waitForChange: () => { now += 1000; },
       read: () => (reads++ ? 'KADAN:DONE task-2 ok\n' : '시작\n')};
     const base = {floor, session: `kadan-${WORKER}`, role: WORKER, intervalMs: 1, timeoutMs: 5000,
-      quietMs: 60_000, now: () => now, snapshotHome: at};
+      quietMs: 60_000, now: () => now,
+      ...(home === undefined ? {} : {snapshotHome: at})};
     const done = runWaitLoop(base);
     const quiet = runWaitLoop({...base, quietMs: 1000, snapshotAt: () => new Date(epoch),
       floor: {...floor, read: () => '그대로\n'}});
     return {rows: readLedger(at).map(e => e.kind), done: done.reason, quiet: quiet.reason,
-      snapshots: fs.readdirSync(path.join(at, 'out')).length};
+      snapshots: fs.existsSync(path.join(at, 'out')) ? fs.readdirSync(path.join(at, 'out')).length : 0};
+  },
+  // env의 홈이 프로세스와 다를 때 기록이 가는 홈: 명시 home > env의 홈. 빈 home(null·'')은 생략과 같다.
+  async priority() {
+    const {planCards, confirmDone} = await import('../../src/cli-wait-done.mjs');
+    const {guardedSend} = await import('../../src/cli-guarded-send.mjs');
+    const floor = {name: 'fake', alive: () => true, pid: () => 1, read: () => IDLE,
+      send: () => ({keyDelivery: 'sent'})};
+    const kinds = {};
+    for (const [name, extra] of Object.entries({explicit: {home: at}, omitted: {}, nullish: {home: null},
+      empty: {home: ''}})) {
+      const other = path.join(os.homedir(), `env-home-${name}`), target = extra.home ? at : other;
+      const env = {...process.env, KADAN_HOME: other};
+      appendLedger(starts[0], target);
+      planCards({...extra, env, board: 'qa', taskIds: ['task-1']});
+      confirmDone({...extra, env, entries: readLedger(target), role: WORKER, taskId: 'task-1', result: 'ok'});
+      guardedSend({...extra, env, floor, session: `kadan-${WORKER}`, role: WORKER, message: '전송',
+        roleProfile: 'worker', recordedPid: 1});
+      const mails = fs.readdirSync(path.join(target, 'mail')).filter(file => file.endsWith('.txt')).length;
+      kinds[name] = [...readLedger(target).map(e => e.kind), mails];
+      if (extra.home) kinds.otherUntouched = !fs.existsSync(other);
+    }
+    return kinds;
+  },
+  // 실제 바닥의 create가 tmux에 넘기는 인자. home을 넘긴 것, 생략한 것, 원장 홈을 그대로 넘긴 것(운영 꼴).
+  async floor() {
+    const {tmuxFloor} = await import('../../src/floor-tmux.mjs');
+    const {ledgerHome} = await import('../../src/ledger.mjs');
+    const log = path.join(os.homedir(), 'tmux-argv.log');
+    const opened = extra => {
+      fs.writeFileSync(log, '');
+      const made = tmuxFloor.create({session: 'kadan-qa-floor', role: 'qa-floor', cwd: os.tmpdir(),
+        cmd: 'sleep 1', ...extra});
+      return {pid: made.panePid, argv: fs.readFileSync(log, 'utf8').trim().split('\n')};
+    };
+    const mine = opened({home: at}), before = touched.length;
+    // 시험 표시가 있으면 원장 홈을 풀 수 없다(assertTestHome). 그때는 home을 넘긴 것만 본다.
+    if (process.env.KADAN_TEST_RUN) return {mine, before};
+    return {mine, before, omitted: opened({}), same: opened({home: ledgerHome()})};
   },
   // 관계표 자동·수동 등록과 상위 바꾸기.
   async hierarchy() {

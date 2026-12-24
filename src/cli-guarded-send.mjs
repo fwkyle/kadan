@@ -52,8 +52,8 @@ export function guardedSend({
   source,
   allowOldRunner,
   env = process.env,
-  // 원장·우편 본문·역할 지침 설정이 있는 홈. 아래 세 기본값도 이 홈을 쓴다(따로 풀면 기본 홈에 적힌다).
-  home = env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome(),
+  // 원장·우편 본문·역할 지침 설정이 있는 홈. 비었으면 본문 첫 줄에서 푼다. 아래 세 기본값도 이 홈을 쓴다(따로 풀면 기본 홈에 적힌다).
+  home,
   recordedPid: expectedPid,
   record = entry => appendLedger(entry, home),
   readEntries = () => readLedger(home),
@@ -65,6 +65,7 @@ export function guardedSend({
   batchId,
   targetCheck,
 }) {
+  home = home||env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
   assertWritable(home);
   if (typeof notificationOnly !== 'boolean') throw new Error('notificationOnly는 boolean이어야 합니다');
   if (taskId != null && (typeof taskId !== "string" || !/^\S+$/.test(taskId))) {

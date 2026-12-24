@@ -1,6 +1,6 @@
 // 호출부가 아는 home을 넘기지 않아 기본 홈(~/.kadan)으로 풀리던 쓰기 5곳·읽기 9곳의 회귀 시험(TODO:KDN-TODO-929·930).
 // 기본 홈은 가짜 HOME의 `.kadan`이다. 진짜 ~/.kadan은 보지 않는다. 자식은 시험 표시·KADAN_HOME 없이 띄워 저장 관문이 막아 준 것이
-// 아니라 넘긴 home을 쓴 것임을 보인다. 자식 장면은 모두 가짜 바닥이고, tmux는 아래 한 시험만 격리 실행기 소켓으로 쓴다.
+// 아니라 넘긴 home을 쓴 것임을 보인다. 자식 장면은 모두 가짜 바닥이나 가짜 tmux이고, 실제 tmux는 아래 한 시험만 격리 실행기 소켓으로 쓴다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,6 +15,7 @@ import {AUTO_CONTINUE_RESUME_OFF} from '../src/watch-auto-continue-resume.mjs';
 import {escalationMessage} from '../src/watch-mail.mjs';
 import {saveMailBody} from '../src/ledger.mjs';
 import {currentSocket, tmux, tmuxFloor} from '../src/floor-tmux.mjs';
+import {runWaitLoop} from '../src/cli-wait-done.mjs';
 
 const child = path.join(path.dirname(new URL(import.meta.url).pathname), 'helpers/home-passing-child.mjs');
 
@@ -30,12 +31,12 @@ function fakeUser(t) {
   return {user, home, live: path.join(user, '.kadan'), PATH: `${bin}${path.delimiter}${process.env.PATH}`};
 }
 // how: given = home 인자만(환경 없음) · omit = 인자를 생략하고 KADAN_HOME만 · same = 둘 다 같은 홈(운영 꼴, home === ledgerHome()).
-function run(f, scene, how = 'given') {
+function run(f, scene, how = 'given', extraEnv = {}) {
   const r = spawnSync(process.execPath, [child, scene, how === 'omit' ? '-' : f.home], {
     encoding: 'utf8', timeout: 60_000,
     env: {PATH: f.PATH, HOME: f.user, TMPDIR: f.user, KADAN_NOTIFY: 'off', KADAN_WINDOW: 'none',
       KADAN_SOCKET: 'kadan-home-passing-none',
-      ...(how === 'given' ? {} : {KADAN_HOME: f.home})}});
+      ...(how === 'given' ? {} : {KADAN_HOME: f.home}), ...extraEnv}});
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout.trim().split('\n').at(-1));
 }
@@ -64,8 +65,9 @@ const writes = {
     assert.deepEqual(rest, {rows: 5, bodies: 5, instructions: 'applied', sent: 5});
     if (how === 'given') assert.deepEqual(notified, [f.home], '인계 통지도 아는 home을 넘긴다');
   },
-  wait: (f, {result}) => assert.deepEqual(result,
-    {rows: ['start', 'plan', 'done', 'done'], done: 'done', quiet: 'quiet', snapshots: 1}),
+  // omit은 snapshotHome도 생략한다: 완료는 지금처럼 원장 홈에 적고 화면은 저장하지 않는다.
+  wait: (f, {result}, how) => assert.deepEqual(result,
+    {rows: ['start', 'plan', 'done', 'done'], done: 'done', quiet: 'quiet', snapshots: how === 'omit' ? 0 : 1}),
   hierarchy: (f, {result}) => assert.deepEqual(result,
     {results: [true, true, true], table: {'qa-boss': '@user', 'qa-top': '@user', 'qa-new': 'qa-top',
       'qa-hand': 'qa-boss'}}),
@@ -121,6 +123,48 @@ test('쓰기 floor-tmux: 바닥이 받은 home에 tmux 설정·출력 기록을 
   assert.ok(openedWith('home-omitted').includes(`-f ${path.join(envHome, 'tmux.conf')} `));
   assert.equal(openedWith('home-same').replaceAll('home-same', 'home-omitted'), openedWith('home-omitted'),
     '운영 꼴의 tmux 인자는 생략했을 때와 글자까지 같다');
+});
+
+// 인자만 적는 가짜 tmux: 조회는 모두 성공하고 pane PID는 4242다. 실제 서버를 띄우지 않는다.
+function fakeTmux(f) {
+  const file = path.join(f.user, 'bin', 'tmux');
+  fs.writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${f.user}/tmux-argv.log'\n`
+    + `case "$*" in *display-message*) echo 4242;; esac\nexit 0\n`, {mode: 0o755});
+}
+const CREATE_CALLS = ['new-session', 'has-session', 'pipe-pane', 'display-message'];
+for (const [name, extraEnv] of [['시험 표시 없음', {}], ['KADAN_TEST_RUN=1', {KADAN_TEST_RUN: '1'}]]) {
+  test(`쓰기 floor-tmux(KADAN_HOME 없음, ${name}): create의 모든 tmux 호출이 넘긴 home의 설정만 쓴다`, t => {
+    // 시험 표시가 있을 때 기본 홈을 다시 풀면 세션을 띄운 뒤 던져 세션만 남았다. 끝까지 돌아오면 남기지 않는다.
+    const f = fakeUser(t); fakeTmux(f);
+    put(path.join(f.live, 'tmux.conf'), '# 기본 홈의 설정\n');
+    const {result: {mine, before, omitted, same}} = run(f, 'floor', 'given', extraEnv);
+    assert.equal(mine.pid, '4242');
+    assert.equal(mine.argv.length, CREATE_CALLS.length);
+    CREATE_CALLS.forEach((call, i) => {
+      assert.ok(mine.argv[i].includes(` ${call} `), mine.argv[i]);
+      assert.ok(mine.argv[i].includes(` -f ${path.join(f.home, 'tmux.conf')} `), mine.argv[i]);
+    });
+    assert.equal(before, 0, '기본 홈에 닿지 않았다');
+    if (extraEnv.KADAN_TEST_RUN) return;
+    // 운영 꼴(KADAN_HOME 없음): 원장 홈을 넘겨도 생략과 글자까지 같고, 세션에 KADAN_HOME을 새로 주지 않는다.
+    const plain = argv => argv.filter(line => !line.includes(' pipe-pane '));
+    assert.deepEqual(plain(same.argv), plain(omitted.argv));
+    assert.equal(same.argv.length, omitted.argv.length);
+    assert.ok(omitted.argv[0].includes(` -f ${path.join(f.live, 'tmux.conf')} new-session `));
+    assert.ok(!omitted.argv[0].includes('-e KADAN_HOME='), omitted.argv[0]);
+  });
+}
+
+test('기록할 홈의 순서: 명시 home > env의 홈이고, 빈 home(null·빈 글자)은 생략과 같다', t => {
+  const f = fakeUser(t), seen = run(f, 'priority'), rows = ['start', 'plan', 'done', 'send', 1];
+  assert.deepEqual(seen.result, {explicit: rows, otherUntouched: true, omitted: rows, nullish: rows, empty: rows});
+  assert.deepEqual(seen.touched, []);
+});
+
+test('runWaitLoop: 기본 기록이 쓰는 snapshotHome을 record보다 먼저 받는다', () => {
+  // 뒤에 선언된 매개변수를 기본값에서 읽는 꼴이 되면 바로 던진다. 순서는 동작으로 드러나지 않아 선언에서 본다.
+  const source = String(runWaitLoop);
+  assert.ok(source.indexOf('snapshotHome = null') < source.indexOf('record = '));
 });
 
 // ---- 읽기 9곳 ---- 기본 홈에 '읽으면 결과가 달라지는' 파일을 심는다.

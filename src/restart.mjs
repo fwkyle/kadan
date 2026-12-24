@@ -198,7 +198,7 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   const kept = rebuildResumeCommand(settings, harness, start.cmd, conversation);
   const swap = launch ? settingsSwap({settings, harness, model, launch, kept}) : null;
   const expectedModel = swap?.changed ? launch.model : model;
-  const command = withStopHook(withInlineScreen(swap?.changed ? swap.command : kept), undefined, undefined,
+  const command = withStopHook(withInlineScreen(swap?.changed ? swap.command : kept), home, undefined,
     {roleProfile: start.roleProfile});
   const again = launchIdentityOf(command), mode = conversationOf(command);
   if (!again.ok || again.harness !== harness || again.model !== expectedModel)

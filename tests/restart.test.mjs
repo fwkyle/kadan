@@ -750,17 +750,26 @@ test('start 기록 실패: 유효한 PID는 숫자·문자열, panePid·rottiePi
   }
 });
 
-test('자유 세션(solo)을 재시작하면 Stop 훅을 붙이지 않고, 프로필은 세션 환경값으로 넘긴다', t => {
-  const {path: file} = writeClaudeSettings(process.env.KADAN_HOME);
-  t.after(() => fs.rmSync(file, {force: true}));
+test('자유 세션(solo)을 재시작하면 Stop 훅을 붙이지 않고, 프로필은 세션 환경값으로 넘긴다', () => {
   const created = f => f.log.find(([kind]) => kind === 'create')[1];
   const worker = fixture({files: claudeFiles});
+  writeClaudeSettings(worker.home);
   worker.run();
   assert.match(created(worker).cmd, /^claude --settings /, '대조: 작업자는 붙는다');
   assert.equal(created(worker).roleProfile, 'worker');
   const solo = fixture({files: claudeFiles, profile: 'solo'});
+  writeClaudeSettings(solo.home);
   solo.run();
   assert.equal(created(solo).cmd, `${CLAUDE} --resume ${ID}`);
   assert.equal(created(solo).roleProfile, 'solo');
   assert.equal(solo.entries.at(-1).roleProfile, 'solo');
+});
+
+test('Stop 훅 설정은 넘긴 home의 것만 붙인다: 다른 홈에만 있으면 붙이지 않는다', t => {
+  const {path: file} = writeClaudeSettings(process.env.KADAN_HOME);
+  t.after(() => fs.rmSync(file, {force: true}));
+  const cmdOf = f => { f.run(); return f.log.find(([kind]) => kind === 'create')[1].cmd; };
+  assert.doesNotMatch(cmdOf(fixture({files: claudeFiles})), /--settings/, '원장 홈의 설정을 붙이지 않는다');
+  const own = fixture({files: claudeFiles}), {path: mine} = writeClaudeSettings(own.home);
+  assert.ok(cmdOf(own).startsWith(`claude --settings '${mine}' `));
 });

@@ -80,12 +80,12 @@ function tmuxOut(args, input) {
   return result.stdout;
 }
 
-export function hasSession(session) {
-  return tmux(["has-session", "-t", `=${session}`]).status === 0;
+export function hasSession(session, { home } = {}) {
+  return tmux(["has-session", "-t", `=${session}`], undefined, { home }).status === 0;
 }
 
-function panePid(session) {
-  const result = tmux(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}"]);
+function panePid(session, { home } = {}) {
+  const result = tmux(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}"], undefined, { home });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
@@ -142,7 +142,7 @@ function attachOutputLog(session, home = ledgerHome()) {
     console.error(`경고: 출력 폴더 생성 실패: ${error.message}`);
     return null;
   }
-  const result = tmux(["pipe-pane", "-t", `=${session}:`, log.command]);
+  const result = tmux(["pipe-pane", "-t", `=${session}:`, log.command], undefined, { home });
   if (result.status !== 0) {
     console.error(`경고: 출력 로그 설정 실패: ${(result.stderr || "").trim()}`);
     return null;
@@ -517,10 +517,10 @@ function create({ session, role, cwd, cmd, roleProfile, home }) {
     throw new Error(`세션 생성 실패: ${createFailureReason(result)}`);
   }
   spawnSync("sleep", ["0.3"]);
-  if (!hasSession(session)) throw new Error(sessionDiedMessage(cmd));
+  if (!hasSession(session, { home })) throw new Error(sessionDiedMessage(cmd));
   const outputLog = attachOutputLog(session, home);
   return {
-    panePid: panePid(session),
+    panePid: panePid(session, { home }),
     ...(outputLog ? { outputLog } : {}),
   };
 }

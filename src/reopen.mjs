@@ -177,7 +177,7 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
     let resume;
     try { resume = rebuildResumeCommand(settings, harness, start.cmd, conversation); }
     catch (error) { throw tagged(error, 'runner-no-resume', unbuildable); }
-    const command = withStopHook(withInlineScreen(resume), undefined, undefined, {roleProfile: start.roleProfile});
+    const command = withStopHook(withInlineScreen(resume), home, undefined, {roleProfile: start.roleProfile});
     const again = launchIdentityOf(command), mode = conversationOf(command);
     if (!again.ok || again.harness !== harness || again.model !== model) {
       fail('다시 만든 명령의 실행기·모델이 원본과 다르다', 'runner-no-resume', unbuildable);

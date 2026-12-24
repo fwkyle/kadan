@@ -242,8 +242,8 @@ export function runWaitLoop({
   since,
   baselineMarkers,
   now = Date.now,
-  record = entry => appendLedger(entry, snapshotHome || ledgerHome()),
   snapshotHome = null, // 화면 저장·카드 조회·완료 기록의 홈
+  record = entry => appendLedger(entry, snapshotHome || ledgerHome()),
   cards = null,
   hook = null, // {home, since, taskMatches}: 이 시각 뒤 같은 역할·같은 카드의 Stop 훅 DONE 증거를 화면보다 먼저 본다
   snapshotAt = () => new Date(),
