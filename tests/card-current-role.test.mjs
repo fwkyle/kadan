@@ -41,6 +41,21 @@ function floorOf(screens) {
 const hold = (f, floor, extra = {}) => f.run(['update', f.key],
   {revision: f.store.get(f.key).revision, status: 'hold', note: '잠시 멈춤', ...extra}, floor);
 
+// 원장의 인계 자리에 깨진 JSON 줄을 넣어 읽기를 실패시키고, stderr에 나온 경고를 모은다.
+// 색인이 있으면 깨진 줄은 들어가지 않으므로 색인을 먼저 뺀다(색인이 없는 옛 홈과 같은 상태).
+function breakLedger(t, home) {
+  const db = new DatabaseSync(path.join(home, 'kadan.sqlite'));
+  try {
+    db.exec('DROP INDEX IF EXISTS idx_events_system_kind');
+    db.exec('PRAGMA ignore_check_constraints=1');
+    const {seq} = db.prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM events WHERE stream='system/events.jsonl'").get();
+    db.prepare("INSERT INTO events(stream, seq, payload) VALUES ('system/events.jsonl', ?, ?)").run(seq + 1, '{"kind":"handover"');
+  } finally { db.close(); }
+  const warnings = [];
+  t.mock.method(process.stderr, 'write', text => { warnings.push(String(text)); return true; });
+  return warnings;
+}
+
 test('F06 인계된 카드의 hold는 후임 창을 확인한다: 떠난 창이 쉬고 있어도 후임이 일하면 작업 중이다', async () => {
   const f = fixture();
   await f.handover('transferred');
@@ -101,19 +116,31 @@ test('F06 담당이 없는 초안과 인계가 하나도 없는 원장은 전과
   assert.equal(f.run(['list']).find(c => c.key === draft.key).role, null);
   assert.equal(f.list().role, A); assert.deepEqual(f.show(), f.store.get(f.key));
 });
+test('F06 확정된 인계가 없거나 담당이 없으면 주소표를 만들지 않고, 있으면 한 번만 만든다', async t => {
+  const f = fixture();
+  const draft = f.store.create({repo: 'repo', id: 'draft-1', repoPath: f.home, body: '# 초안', by: '감독'});
+  const addresses = t.mock.method(CardStore.prototype, 'listAddresses');
+  const calls = run => { addresses.mock.resetCalls(); run(); return addresses.mock.callCount(); };
+  assert.equal(calls(() => assert.equal(f.show().role, A)), 0, '인계 줄이 없다');
+  await f.handover('prepared');
+  assert.equal(calls(() => assert.equal(f.show().role, A)), 0, '확정 전 인계뿐이다');
+  await f.handover('transferred');
+  assert.equal(calls(() => assert.equal(f.show().role, B)), 1);
+  assert.equal(calls(() => assert.equal(f.run(['show', draft.key]).role, null)), 0, '담당이 없다');
+});
+test('F06 담당이 없는 카드의 card show는 원장을 읽지 않는다', t => {
+  const f = fixture();
+  const draft = f.store.create({repo: 'repo', id: 'draft-1', repoPath: f.home, body: '# 초안', by: '감독'});
+  const warnings = breakLedger(t, f.home);
+  assert.equal(f.run(['show', draft.key]).role, null);
+  assert.deepEqual(warnings, [], '읽었다면 경고가 났을 원장이다');
+  assert.equal(f.show().role, A); assert.equal(warnings.length, 1);
+});
 test('F06 원장을 읽지 못하면 카드 조회는 막지 않고 저장된 담당을 보이며 그 사실을 알린다', async t => {
   const f = fixture();
   await f.handover('transferred');
-  const db = new DatabaseSync(path.join(f.home, 'kadan.sqlite'));
-  try {
-    // 시스템 영역에 순번이 겹치는 줄을 넣어 원장 검사를 실패시킨다.
-    const row = db.prepare("SELECT stream, seq, payload FROM events WHERE json_extract(payload,'$.kind')='handover'").get();
-    db.prepare('INSERT INTO events(stream, seq, payload) VALUES (?,?,?)').run(row.stream, row.seq + 1, row.payload);
-  } finally { db.close(); }
-  const warnings = [];
-  t.mock.method(process.stderr, 'write', text => { warnings.push(String(text)); return true; });
+  const warnings = breakLedger(t, f.home);
   const shown = f.show(), listed = f.list();
-  t.mock.restoreAll();
   assert.equal(shown.role, A); assert.equal(listed.role, A);
   assert.equal(warnings.length, 2);
   for (const text of warnings) assert.match(text, /저장된 담당/);

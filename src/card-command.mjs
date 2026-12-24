@@ -5,17 +5,19 @@ import { checkHoldStopped } from './hold-check.mjs';
 import { normalizeSha } from './review-sha.mjs';
 import { formatReport, loadChecks, runCardChecks } from './completion-checks.mjs';
 import { effectiveCardRole } from './handover-state.mjs';
-import { readHandoverLedger } from './ledger.mjs';
+import { readRecoveryLedger } from './ledger.mjs';
 import { taskIdentity } from './task-identity.mjs';
 
-// 카드의 지금 담당: 저장된 담당에 확정된 인계를 얹어 읽는다(카드 기록은 고치지 않는다). addresses: 주소표용 카드 목록({key,id}).
+// 카드의 지금 담당: 저장된 담당에 확정된 인계를 얹어 읽는다(카드 기록은 고치지 않는다).
+// addresses: 주소표용 카드 목록({key,id})을 주는 함수. 확정된 인계가 하나도 없으면 부르지 않는다.
 // 원장을 읽지 못해도 카드 조회는 막지 않는다. 저장된 담당을 보이고 그 사실을 알린다.
-// 원장이 10배면 인계·작업 줄을 읽는 한 번만 10배다. 카드가 몇 장이든 원장은 한 번 읽는다.
+// 종류 색인으로 인계 줄만 읽는다. 원장이 10배여도 인계 줄 수에만 비례하고, 카드가 몇 장이든 한 번 읽는다.
 function currentRoles(home,addresses) {
   let entries;
-  try{entries=readHandoverLedger(home);}
+  try{entries=readRecoveryLedger(home,['handover']);}
   catch(error){process.stderr.write(`경고: 원장을 읽지 못해 인계를 반영하지 못했습니다. 저장된 담당을 보입니다 — ${error.message}\n`);return card=>card.role;}
-  const identity=taskIdentity(addresses);
+  if(!entries.some(e=>e?.kind==='handover'&&e.phase==='transferred'))return card=>card.role;
+  const identity=taskIdentity(addresses());
   return card=>effectiveCardRole(card,entries,identity);
 }
 export function cardCommand(args,flags,{home,by,floor}) {
@@ -23,12 +25,12 @@ export function cardCommand(args,flags,{home,by,floor}) {
   if(flags.help||!command)return 'kadan card list | show <저장소/ID> | create <저장소/ID> --repo-path <절대경로> --source <파일> [--title 제목] [--work-type execution|coordination] [--difficulty hard] [--supersedes <저장소/옛카드> [--note 이유]] | update <키> --revision N --status draft|ready|assigned|hold|done|cancelled|superseded|archived --scope <승인범위> --board <판> --role <역할> --note <이유> [--status-reason <상태이유>] [--resolution-owner <후속담당>] [--next-action <다음행동>] [--rally-id 묶음 --rally-title 제목 --rally-round N --rally-step implementation|fix|review|research] [--rally-from 저장소/앞카드 --rally-round N --rally-step 단계] [--replaced-by 저장소/후속카드 | --replaced-by-text "이어받은 업무 키 또는 짧은 설명"] [--turn-owner 현재차례] [--difficulty hard|normal (작업자 단계 실행 카드만. normal은 칸을 지운다)] | note <키> --revision N --kind decision|question|answer|progress --note <내용> [--turn-owner 현재차례] | brief <키> --revision N --title <쉬운제목> --workstream <작업묶음> [--stage 구현|검수|통합|프리뷰 확인|조율|조사|기타] [--goal 목표] [--summary 설명] [--next 다음일] [--blocker 막힌이유] | report <키> --revision N --outcome implemented|pass|changes|exception|ok|failed [--result-file 기존절대경로] [--sha 검수한커밋(7~40자리, 검수자 권장)] | check <키>(카드 「## 완료 검사」 줄(발령 때 저장한 것)을 다시 돌려 보이고 카드 메모에 남김. 막지 않음) | link <키> | refresh <키>(발령 전 초안의 원본 파일을 다시 읽음). 실행 카드를 assigned로 바꿀 때는 티키타카 묶음(--rally-*)이 필수다(작은 작업은 1라운드 구현 턴). --supersedes는 같은 일을 새 카드로 다시 발령할 때 옛 카드를 대체로 함께 정리한다(옛 카드가 첫 화면 오래된 미확정에 남지 않게). 완료=이 카드로 해냄, 대체=다른 카드나 업무가 이어받아 끝냄(후속 카드가 하나가 아니면 --replaced-by-text), 취소=안 하기로 함.';
   if(command==='brief')return new BriefStore(home).write(key,flags,by);
   if(command==='list'){
-    const cards=store.listSummaries(),roleOf=currentRoles(home,cards);
+    const cards=store.listSummaries(),roleOf=currentRoles(home,()=>cards);
     return cards.filter(c=>(!flags.status||c.status===flags.status)&&(!flags.repo||c.repo===flags.repo)).map(c=>({key:c.key,title:c.title,status:c.status,board:c.board,role:roleOf(c),workType:c.workType||'execution',...(c.difficulty?{difficulty:c.difficulty}:{}),revision:c.revision}));
   }
   if(command==='show'){
     const card=store.get(key);
-    return {...card,role:currentRoles(home,store.listAddresses())(card)};
+    return card.role?{...card,role:currentRoles(home,()=>store.listAddresses())(card)}:card;
   }
   if(command==='report') {
     let sha;
@@ -79,7 +81,7 @@ export function cardCommand(args,flags,{home,by,floor}) {
       const current=store.get(key,{body:false});
       if(current.status!=='hold'&&current.workType!=='coordination'&&current.role){
         // 인계된 카드는 떠난 선임이 아니라 지금 담당의 창을 본다. --role을 함께 줘도 바꾸기 전 담당이 멈췄는지 본다.
-        holdCheck=checkHoldStopped(floor,currentRoles(home,store.listAddresses())(current));
+        holdCheck=checkHoldStopped(floor,currentRoles(home,()=>store.listAddresses())(current));
         note=`${note} · 화면 확인: ${holdCheck}`;
       }
     }
