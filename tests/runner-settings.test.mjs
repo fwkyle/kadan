@@ -470,6 +470,59 @@ test('CLI unblock: 모르는 값·옵션은 거절해 설정 파일·원장이 �
   assert.equal(events(), count + 2);
 });
 
+// 차단 인자 거절(TODO:KDN-TODO-844): 잘못 쓴 옵션을 무시하면 역할 하나가 아니라 모든 역할이 막힌다.
+const blockCli = f => (...args) => spawnSync(process.execPath, [cli, 'runners', 'block', ...args],
+  {env: {...process.env, KADAN_HOME: f.home, KADAN_WINDOW: 'none', KADAN_ROLE: ''}, encoding: 'utf8', timeout: 20_000});
+
+test('CLI block: 모르는 값·옵션, 두 번 준 --roles, 빈 --roles는 거절해 설정 파일·원장이 그대로다', () => {
+  const f = fixture(); initialize(f);
+  const file = path.join(f.home, 'runner-settings.json');
+  const hint = '일부 역할만 막으려면 --roles <역할,…>로 준다(모든 역할을 막으려면 --roles 없이 모델 이름만)';
+  const extra = `block은 모델 이름 하나만 받는다(남은 값: reviewer) — ${hint}`;
+  const unknown = names => `block에 없는 옵션: ${names} — ${hint}`;
+  const twice = `--roles는 한 번만 준다 — ${hint}`, empty = `--roles가 비어 있다 — ${hint}`;
+  const events = () => readLedger(f.home).filter(e => e.kind === 'runner-settings').length;
+  const bytes = fs.readFileSync(file), count = events();
+  for (const [args, message] of [[['reviewer'], extra], [['reviewer', '--roles', 'worker'], extra],
+    [['--role', 'reviewer'], unknown('--role')], [['--role'], unknown('--role')],
+    [['--roles=reviewer'], unknown('--roles=reviewer')], [['--roles='], unknown('--roles=')],
+    [['--role=reviewer'], unknown('--role=reviewer')], [['--rolse', 'reviewer'], unknown('--rolse')],
+    [['--dry-run'], unknown('--dry-run')], [['--roles', 'worker', '--role', 'reviewer', '--dry-run'], unknown('--role, --dry-run')],
+    [['--roles', 'reviewer', '--roles', 'worker'], twice], [['--roles', 'reviewer', '--roles', ''], twice],
+    [['--roles', ''], empty], [['--roles', ' , '], empty], [['--roles'], '역할은 worker|reviewer']]) {
+    const r = blockCli(f)(ASTRA, ...args, '--revision', '1', '--reason', '막는 이유');
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.ok(r.stderr.includes(message), `${args.join(' ')}: ${r.stderr}`);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    assert.equal(events(), count);
+  }
+});
+
+test('CLI block: 문서에 적힌 정상 사용법은 모두 그대로 저장된다', () => {
+  const tail = ['--revision', '1', '--reason', '막는 이유'];
+  for (const [args, roles] of [[[ASTRA, '--roles', 'reviewer', ...tail], ['reviewer']],
+    [[ASTRA, '--roles', 'reviewer,worker', ...tail], ['reviewer', 'worker']],
+    [[ASTRA, '--roles', 'reviewer, worker', ...tail], ['reviewer', 'worker']],
+    [['--roles', 'reviewer', ...tail, ASTRA], ['reviewer']],
+    [[ASTRA, '--roles', 'watch', ...tail], ['watch']],
+    [[ASTRA, ...tail], undefined],
+    [[ASTRA, '--roles', 'reviewer', ...tail, '--quote', '검수자로는 쓰지 마'], ['reviewer']],
+    [[ASTRA, ...tail, '--quote', '아예 쓰지 마'], undefined]]) {
+    const f = fixture(); initialize(f);
+    const r = blockCli(f)(...args);
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    assert.deepEqual(readSettings(f.home).blocked, [{model: ASTRA, ...(roles ? {roles} : {}), reason: '막는 이유'}]);
+    assert.equal(readSettings(f.home).revision, 2);
+  }
+  const f = fixture(); initialize(f);
+  for (const args of [['--help'], [ASTRA, '--help']]) {
+    const help = blockCli(f)(...args);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /block <모델> \[--roles reviewer,\.\.\.\]/);
+  }
+  assert.equal(readSettings(f.home).revision, 1);
+});
+
 // 프리셋 분리 PR 4(기대값 표 M11): 새로 만드는 설정 파일은 기계 공통 다섯 자리를 machine 칸에 둔다(프리셋에는 네 자리만).
 test('M11 새 설치: 감지로 채우는 슈퍼감독 값은 machine에, 작업자·일반감독 값은 프리셋에 들어간다', () => {
   const f = fixture();

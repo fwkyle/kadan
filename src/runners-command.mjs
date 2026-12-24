@@ -11,8 +11,15 @@ import {isUserActor} from './actors.mjs';
 import {previewAfterSettingsChange, relaunchLines, settingsBefore} from './relaunch-preview.mjs';
 
 const MAX_QUOTE = 4000;
-// unblock이 받는 옵션(_model은 아래에서 붙이는 내부 칸).
-const UNBLOCK_FLAGS = ['roles', 'revision', 'reason', 'quote', '_model'];
+// block·unblock이 받는 옵션(_model은 아래에서 붙이는 내부 칸).
+const BLOCK_FLAGS = ['roles', 'revision', 'reason', 'quote', '_model'];
+// 모르는 값·옵션(--role, --roles=reviewer, --dry-run 등)을 무시하면 역할 없이 읽혀 모델이 통째로 막히거나 풀린다. 저장 전에 거절한다.
+function assertBlockArgs(action, model, flags, hint) {
+  if (model !== undefined) throw new Error(`${action}은 모델 이름 하나만 받는다(남은 값: ${model}) — ${hint}`);
+  const unknown = Object.keys(flags).filter(name => flags[name] !== undefined && !BLOCK_FLAGS.includes(name));
+  if (unknown.length) throw new Error(`${action}에 없는 옵션: ${unknown.map(name => `--${name}`).join(', ')} — ${hint}`);
+  if (Array.isArray(flags.roles)) throw new Error(`--roles는 한 번만 준다 — ${hint}`);
+}
 
 export const RUNNERS_USAGE = 'kadan runners show | init --reason 이유 | set <worker|reviewer|conductor|super|watch|senior|explain|worker-hard|secretary> --runner 실행기 --model 모델 [--effort 강도] --revision N --reason 이유 [--preset 이름] (worker-hard는 어려운 일 작업자 자리 — 선택 칸이고 start --profile worker --difficulty hard [--fallback N]이 쓴다. 비우기: set worker-hard --clear --revision N --reason 이유(그 자리의 대체 후보도 함께 지운다). secretary는 비서 자리 — 선택 칸이고 같은 대화로 다시 열 수 있는 실행기(실행기 표에 resume 틀·conversation 방식이 있는 실행기와 codex)만 받는다. 비서를 같은 대화로 다시 열 때(restart 비서·up 복원) 저장된 명령의 모델·강도만 이 값으로 바꾸고, 비서의 실행기가 이 자리의 실행기와 다르면 쓰지 않는다(안내만). 대체 후보는 없고 비우기는 set secretary --clear --revision N --reason 이유. senior는 --set "실행기:모델[:강도],…"로 최대 2명, 한 명이면 --runner/--model. 질문하면 등록된 전원에게 동시에 묻는다) | runner <실행기> [--spawn 명령틀] [--table JSON(resume·fork·exec·execField·version·update·listModels·conversation 칸. listModels는 모델 목록을 내는 명령, 자리 없음)] --revision N --reason 이유 | model <실행기> <모델> (--efforts a,b | --remove) --revision N --reason 이유 (--remove는 어디서도 안 쓰는 모델만 목록에서 뺀다) | block <모델> [--roles reviewer,...] --revision N --reason 이유 | unblock <모델> [--roles reviewer,...] --revision N --reason 이유 (차단을 푼다. --roles를 주면 그 역할만, 생략하면 통째로) | preset <이름> --revision N --reason 이유 (활성 프리셋 전환) | preset add <이름> [--from 원본] --revision N --reason 이유 (원본, 기본은 활성 프리셋을 복사) | preset rename <옛> <새> --revision N --reason 이유 | preset remove <이름> --revision N --reason 이유 (활성 프리셋은 거절) | export <프리셋> [--out 파일] (프리셋 한 벌을 JSON으로 내보낸다. 기본은 표준 출력, --out은 KADAN_HOME 밖의 없는 파일만. 설정·원장은 바꾸지 않는다) | import <파일> [--as 이름] [--replace] --revision N --reason 이유 (프리셋 한 벌만 더한다. --replace는 기존 이름 한 벌을 교체한다. 이 기계에 없는 실행기·모델·강도가 있으면 전체 거절하고 등록 명령을 알려 준다. 활성 프리셋은 그대로) | fallback <worker|worker-hard|reviewer|conductor|super|watch|explain> --set "실행기:모델[:강도],…" --revision N --reason 이유 [--preset 이름] (빈 글이면 목록 비움, senior·secretary는 폴백 없음, worker-hard는 자리가 채워져 있을 때만, explain은 대체 후보 1개까지) | favorite --set "실행기:모델[:강도],…" --revision N --reason 이유 (화면에서 한 번에 고르는 즐겨찾기, 빈 글이면 비움) | extra-reviewers --set "실행기:모델[:강도],…" --revision N --reason 이유 (프리셋 밖 공용 추가 검수자 목록, 순서가 우선순위. `start <판>-검수자-2 --profile reviewer --for <작업자>`가 --as 없이 앞에서부터 고른다. 빈 글이면 비움). 상세: docs/runner-settings.md';
 
@@ -109,14 +116,16 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
   }
   if (action === 'model' && flags.remove) return removeRunnerModel(home, {runner: role, model: flags._model, ...meta});
   if (action === 'model') return setRunnerModel(home, {runner: role, model: flags._model, efforts: flags.efforts, ...meta});
-  if (action === 'block') return blockModel(home, {model: role, roles: flags.roles, ...meta});
+  if (action === 'block') {
+    const hint = '일부 역할만 막으려면 --roles <역할,…>로 준다(모든 역할을 막으려면 --roles 없이 모델 이름만)';
+    assertBlockArgs(action, model, flags, hint);
+    // blockModel은 빈 글을 '모든 역할'로 읽는다. 명령에서는 빈 --roles(빈 변수 등)를 전체 차단으로 읽지 않는다.
+    if (typeof flags.roles === 'string' && !flags.roles.split(',').some(name => name.trim()))
+      throw new Error(`--roles가 비어 있다 — ${hint}`);
+    return blockModel(home, {model: role, roles: flags.roles, ...meta});
+  }
   if (action === 'unblock') {
-    // 모르는 값·옵션(--role, --roles=reviewer, --dry-run 등)을 무시하면 모델 차단이 통째로 풀린다. 풀기 전에 거절한다.
-    const hint = '일부 역할만 풀려면 --roles <역할,…>로 준다(통째로 풀려면 --roles 없이 모델 이름만)';
-    if (model !== undefined) throw new Error(`unblock은 모델 이름 하나만 받는다(남은 값: ${model}) — ${hint}`);
-    const unknown = Object.keys(flags).filter(name => flags[name] !== undefined && !UNBLOCK_FLAGS.includes(name));
-    if (unknown.length) throw new Error(`unblock에 없는 옵션: ${unknown.map(name => `--${name}`).join(', ')} — ${hint}`);
-    if (Array.isArray(flags.roles)) throw new Error(`--roles는 한 번만 준다 — ${hint}`);
+    assertBlockArgs(action, model, flags, '일부 역할만 풀려면 --roles <역할,…>로 준다(통째로 풀려면 --roles 없이 모델 이름만)');
     return unblockModel(home, {model: role, roles: flags.roles, ...meta});
   }
   if (action === 'preset' && PRESET_ACTIONS.includes(role)) {
