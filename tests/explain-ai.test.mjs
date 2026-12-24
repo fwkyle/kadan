@@ -1187,3 +1187,24 @@ test('실제 실행기를 부르는 중의 stop()도 기록하지 않고, 답을
   failed.clock.t += 60_000;await failed.run().done;
   assert.equal(failed.calls().length, count, '진짜 실패는 같은 입력으로 다시 부르지 않는다');
 });
+
+test('설명 AI는 막은 후보를 건너뛰고, 모두 막히면 쉰다(호출 0)', async t => {
+  const chain = [{runner: 'fake', model: 'ok'}, {runner: 'fake', model: 'ok2'}];
+  const settings = blocked => ({version: 1, revision: 1, activePreset: 'B', families: {}, blocked,
+    presets: {B: {roles: {explain: chain[0]}, fallback: {explain: [chain[1]]}}}, runners: {fake: {spawn: 'fake {model}', exec: EXEC, models: []}}});
+  const block = (model, roles = ['explain']) => ({model, roles, reason: '시험 차단'});
+  const got = blocked => explainChain(settings(blocked))?.map(item => [item.model, item.fallbackIndex]) ?? null;
+  assert.deepEqual(got([]), [['ok', 0], ['ok2', 1]]);
+  assert.deepEqual(got([block('ok')]), [['ok2', 1]]);
+  assert.deepEqual(got([block('ok2')]), [['ok', 0]]);
+  assert.deepEqual(got([block('ok', ['watch'])]), [['ok', 0], ['ok2', 1]], '다른 역할만 막은 모델은 그대로');
+  assert.equal(got([block('ok'), block('ok2')]), null);
+  // 실제 순회 길: 모두 막힌 설정이면 칸이 빈 것과 같이 쉰다.
+  const w = world({chain}); t.after(() => w.ai.stop());
+  const file = path.join(w.home, 'runner-settings.json');
+  fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), blocked: [block('ok'), block('ok2')]}));
+  const card = w.makeCard(); await enable(w); w.dispatch(card, 0);
+  const {result, done} = w.run(); await done;
+  assert.equal(result.state, 'off');
+  assert.equal(w.calls().length, 0);
+});

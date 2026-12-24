@@ -24,6 +24,8 @@ export function secretaryStopHint(role) {
 export function cmdStop(argv, flags = {}) {
   const role = argv[0];
   if (!role) die(STOP_USAGE);
+  // 첫 역할만 끄고 나머지를 말없이 버리지 않는다(kadan restart와 같은 거절).
+  if (argv.length > 1) die(`역할은 하나만 받는다(받은 낱말: ${argv.join(" ")})\n${STOP_USAGE}`);
   const home = ledgerHome();
   const session = sessionName(role);
   // 내부용: 자기 세션 종료를 넘겨받은 분리된 프로세스. 일반 stop보다 힘이 세지 않다 — 역할은 명령 인자에서, 세션·주인·PID는

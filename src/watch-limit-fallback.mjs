@@ -52,7 +52,7 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
   const slot = hard ? HARD_ROLE : PROFILE_ROLES[profile];
   const pinnedPreset = start.presetSource && start.settingsPreset ? start.settingsPreset : null;
   const preset = pinnedPreset ?? settings.activePreset;
-  const count = settings.presets?.[preset]?.fallback?.[slot]?.length ?? 0;
+  const list = settings.presets?.[preset]?.fallback?.[slot] ?? [], count = list.length;
   const first = Number.isInteger(start.fallbackIndex) && start.fallbackIndex >= 1 ? start.fallbackIndex + 1 : 1;
   const reviewFor = profile === "reviewer" && start.reviewFor?.family ? start.reviewFor : null;
   const pick = (n) => {
@@ -75,9 +75,12 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
       if (item && !same(item.got) && !usedModels.has(item.got.model) && !findBlocked(settings, "reviewer", item.got.model)
         && (!reviewFor || (item.family && item.family !== reviewFor.family))) found = item;
     }
-  } else if (first <= count) {
-    // 그다음 번호 후보 하나만 본다. 지금 세션과 같은 실행기·모델이면 붙이지 않는다.
-    const item = pick(first);
+  } else {
+    // 이 자리에서 막은 모델을 건너뛴 첫 후보 하나만 본다. 지금 세션과 같은 실행기·모델이면 붙이지 않는다.
+    // 차단은 이미 받은 settings만 보고 거른다(명령을 만드는 pick은 예전처럼 한 번만 부른다).
+    let n = first;
+    while (n <= count && findBlocked(settings, slot, list[n - 1]?.model)) n++;
+    const item = n <= count ? pick(n) : null;
     if (item && !same(item.got)) found = item;
   }
   if (!found) return null;

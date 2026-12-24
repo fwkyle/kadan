@@ -142,3 +142,19 @@ test('지난 실패는 보존하되 새 라운드의 합격과 명시 연결 감
  const d=f.detail();assert.equal(d.followup.state,'confirm');assert.equal(d.executions[0].reportState,'failed');
  assert.equal(d.timing.linkedWatchCalls,1);assert.equal(d.timing.watchCost,null);
 });
+
+test('다음 행동을 지우면 기록된 다음 행동으로 덮지 않고 원래 안내로 돌아간다',()=>{
+ const f=fixture();f.done();f.report('pass');
+ const plain=f.detail().followup;assert.equal(plain.state,'confirm');
+ f.change('update',{nextAction:'승인된 미리보기 적용'});assert.equal(f.detail().followup.label,'기록된 다음 행동');
+ for(const empty of ['','   ']){
+  f.change('update',{nextAction:empty});const cleared=f.detail().followup;
+  assert.deepEqual([cleared.state,cleared.label,cleared.next],[plain.state,plain.label,plain.next]);
+ }
+ // 실행이 없는 업무는 '다음 행동 미지정'으로 돌아간다(실제 명령 길).
+ f.works.create({key:'test/bare',title:'빈 업무',goal:'g',scope:'s',acceptance:'a',owner:'감독',repoPath:f.home});
+ const update=value=>workCommand(['update','test/bare'],{revision:String(f.works.get('test/bare').revision),note:'시험','next-action':value},{home:f.home,by:'감독'});
+ const show=()=>workCommand(['show','test/bare'],{},{home:f.home,by:'감독'}).followup;
+ update('담당 정하기');assert.equal(show().next,'담당 정하기');
+ update('');assert.equal(show().label,'다음 행동 미지정');assert.ok(show().next);
+});

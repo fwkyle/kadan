@@ -143,7 +143,9 @@ export class DecisionStore {
    if(gatedDecisionText({question,reason,recommendation,options}))refuse(`금지 목록·관문·정책에 닿을 수 있는 낱말이 있습니다(${WORD_HINT})`);
   }
   const existing=this.list().find(d=>d.status==='open'&&d.requestedBy===by&&d.question===question&&(chat?d.chat===true&&d.work===work:d.card===card));
+  // 업무만 다른 재요청도 다른 내용이다. 기존 결정을 돌려주면 준 --work가 말없이 버려진다(채팅 결정은 위에서 업무로 찾는다).
   if(existing&&((existing.body?.sha256??null)!==(body?.sha256??null)
+    ||(existing.work??null)!==(work??null)
     ||(existing.replyTo??null)!==(replyTo??null)))throw new Error('같은 질문의 다른 내용: 기존 요청을 취소한 뒤 새 요청');
   if(existing){if(JSON.stringify(existing.options)!==JSON.stringify(options)||existing.reason!==reason||existing.recommendation!==recommendation||(existing.reversible??null)!==(reversible??null)||Boolean(existing.notProhibited)!==Boolean(notProhibited))throw new Error('같은 질문의 다른 내용: 기존 요청을 취소한 뒤 새 요청');return existing;}
   created=true;

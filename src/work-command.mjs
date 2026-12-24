@@ -16,6 +16,7 @@ import {backfillCloseCards,backfillLines} from './work-card-backfill.mjs';
 import {relaunchPreview,relaunchLines} from './relaunch-preview.mjs';
 import {shellQuote} from './mail-instructions.mjs';
 import {assertNotSoloAssignee} from './solo-guard.mjs';
+import {isRoleName} from './role-name.mjs';
 
 const RALLY_STEPS=new Set(['implementation','fix','review','research']);
 
@@ -248,7 +249,12 @@ function workCommandInner(args,flags,context){
   // 배정에서 거절될 본문이면 실행을 만들기 전에 막는다. 만든 뒤 실패하면 초안이 남고, 같은 명령을 고쳐 다시 치면
   // 초안이 하나 더 생겼다(2026-10-05 실측).
   if(readFirstPaths(fields.body).length===0)throw new Error("--assign 발령에는 지시문 본문 '읽고 시작할 것'에 읽을 문서를 절대경로로 최소 1개 적어야 한다(실행은 만들지 않았다). 예: '## 읽고 시작할 것' 아래에 '- /절대경로/저장소/AGENTS.md — 저장소 공통 규칙'.");
-  const before=new Set(store.get(key).executions.map(x=>x.key));
+  const target=store.get(key);
+  // 카드 배정(cards.update)이 판·역할 이름에 거는 것과 같은 검사다. 거기까지 가면 초안이 이미 만들어진 뒤다.
+  if(!isRoleName(flags.assign.trim()))throw new Error(`--assign 역할 이름에는 글자·숫자·_·-만 쓸 수 있다(실행은 만들지 않았다): ${flags.assign.trim()}`);
+  if(!target.board)throw new Error(`업무에 판(--board)이 없어 --assign으로 배정할 수 없다(실행은 만들지 않았다). 먼저 판을 적는다: kadan work update ${key} --revision ${target.revision} --board <판> --note <이유>`);
+  if(!isRoleName(target.board))throw new Error(`업무의 판 이름에는 글자·숫자·_·-만 쓸 수 있다(실행은 만들지 않았다): ${target.board}`);
+  const before=new Set(target.executions.map(x=>x.key));
   const work=store.change(key,action,fields,{revision:flags.revision,by,note:flags.note});
   try{return assignAndDispatch(store,work,before,flags,context);}
   catch(error){
