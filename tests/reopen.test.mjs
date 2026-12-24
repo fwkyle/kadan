@@ -51,7 +51,8 @@ test('reopen은 마지막 stop의 번호로 같은 대화·작업 폴더·실행
   const f = fixture();
   const result = f.run();
   assert.deepEqual(f.log.map(([kind]) => kind), ['create', 'window', 'record', 'register']);
-  assert.deepEqual(f.log[0][1], {session: 'kadan-w', role: 'w', cwd: f.cwd, cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'worker'});
+  assert.deepEqual(f.log[0][1], {session: 'kadan-w', role: 'w', home: f.home, cwd: f.cwd,
+    cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'worker'});
   const started = f.entries.at(-1);
   assert.equal(started.kind, 'start');
   assert.equal(started.cmd, `${CLAUDE} --resume ${ID}`);
@@ -459,16 +460,26 @@ test('B2 reopen: --as 세션의 모델이 막혔으면 세션을 만들기 전�
   assert.equal(plain.created(), true);
 });
 
-test('자유 세션(solo)을 다시 열면 Stop 훅을 붙이지 않고, 프로필은 세션 환경값으로 넘긴다', t => {
-  const {path: file} = writeClaudeSettings(process.env.KADAN_HOME);
-  t.after(() => fs.rmSync(file, {force: true}));
+test('자유 세션(solo)을 다시 열면 Stop 훅을 붙이지 않고, 프로필은 세션 환경값으로 넘긴다', () => {
   const worker = fixture();
+  writeClaudeSettings(worker.home);
   worker.run();
   assert.match(worker.log[0][1].cmd, /^claude --settings /, '대조: 작업자는 붙는다');
   assert.equal(worker.log[0][1].roleProfile, 'worker');
   const solo = fixture({role: 'memo-free', profile: 'solo'});
+  writeClaudeSettings(solo.home);
   solo.run();
-  assert.deepEqual(solo.log[0][1], {session: 'kadan-memo-free', role: 'memo-free', cwd: solo.cwd, cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'solo'});
+  assert.deepEqual(solo.log[0][1], {session: 'kadan-memo-free', role: 'memo-free', home: solo.home, cwd: solo.cwd,
+    cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'solo'});
   assert.equal(solo.entries.at(-1).roleProfile, 'solo');
   assert.equal(solo.entries.at(-1).cmd, `${CLAUDE} --resume ${ID}`);
+});
+
+test('Stop 훅 설정은 넘긴 home의 것만 붙인다: 다른 홈에만 있으면 붙이지 않는다', t => {
+  const {path: file} = writeClaudeSettings(process.env.KADAN_HOME);
+  t.after(() => fs.rmSync(file, {force: true}));
+  const cmdOf = f => { f.run(); return f.log.find(([kind]) => kind === 'create')[1].cmd; };
+  assert.doesNotMatch(cmdOf(fixture()), /--settings/, '원장 홈의 설정을 붙이지 않는다');
+  const own = fixture(), {path: mine} = writeClaudeSettings(own.home);
+  assert.ok(cmdOf(own).startsWith(`claude --settings '${mine}' `));
 });
