@@ -1,9 +1,12 @@
 // 실제 `kadan swap` 명령(격리 홈·격리 tmux·가짜 실행기)으로 책임을 넘긴 뒤 갇힌 인계(TODO-924)와
-// 자동 전달 도중 인계(TODO-949)를 재현한다.
+// 자동 전달 도중 인계(TODO-949), 책임을 넘기기 전에 선임이 사라진 인계(TODO-962), 편지가 갔는지 모르는 인계(TODO-963)를 재현한다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
 import {WorkStore} from '../src/work-store.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {hasTmux, swapRig, IDLE} from './helpers/swap-rig.mjs';
@@ -15,11 +18,11 @@ const DONE = /인계 전환 완료/;
 const setup = async (before = () => {}) => {
   const rig = swapRig({parents: {[WORKER]: OLD, [OLD]: TOP, [TOP]: '@user'}, by: TOP});
   await rig.start(OLD, IDLE, 'conductor');
-  before(rig);
+  await before(rig);
   const s = await rig.prepareSwap(OLD, NEXT);
   rig.status = () => rig.json(['swap', 'status', s.id]);
-  rig.refused = (command, why) => {
-    const r = rig.raw(['swap', command, s.id, ...(command === 'finish' ? ['--timeout', '0'] : [])]);
+  rig.refused = (command, why, ...more) => {
+    const r = rig.raw(['swap', command, s.id, ...(command === 'finish' ? ['--timeout', '0'] : []), ...more]);
     assert.notEqual(r.status, 0, r.stdout); assert.match(r.stderr, why);
   };
   // 후임 창에 사람이 입력하는 중이라 편지가 붙기 전에 멈춘 상태.
@@ -125,4 +128,155 @@ test('TODO-949 실제 swap: 자동 전달 도중 감독을 인계하면 왕복�
     assert.deepEqual([rig.mails(OLD, NOTICE).length, rig.mails(NEXT, NOTICE).length], [0, 1]);
     assert.equal(rig.received(NEXT).split('자동 전달 결과: qa/work').length - 1, 1);
   } finally { rig.cleanup(); }
+});
+
+// ---- 책임을 넘기기 전에 선임이 사라진 인계(TODO-962) ----
+const GONE = '--source-gone', CONFIRMED = '--activation-confirmed';
+const swapArgs = (rig, from, to, ...more) => ['swap', from, '--manual', '--to', to, '--at-boundary', '--hierarchy', rig.graph,
+  '--context', rig.context, ...more];
+test('TODO-962 실제 swap: routes-pending에서 선임이 죽으면 abort --source-gone만 관계표를 되돌려 닫고 새 인계를 시작할 수 있다', options, async () => {
+  const {rig, s} = await setup();
+  try {
+    assert.equal(rig.status().phase, 'routes-pending');
+    rig.refused('abort', /선임이 살아 있음/, GONE);
+    rig.kill(OLD);
+    rig.refused('finish', /PID 불일치/); rig.refused('abort', /PID 불일치.*--source-gone/);
+    // 값을 붙이거나 두 번 적으면 아무것도 하기 전에 거절한다.
+    rig.refused('abort', /--source-gone은 값 없는 옵션/, GONE, '예'); rig.refused('abort', /--source-gone은 값 없는 옵션/, GONE, GONE);
+    rig.refused('finish', /사용할 수 없는 옵션: source-gone/, GONE);
+    assert.equal(rig.status().phase, 'routes-pending');
+    const closed = rig.json(['swap', 'abort', s.id, GONE]);
+    assert.equal(closed.phase, 'aborted');
+    assert.deepEqual([rig.status().sourceGone.by, rig.status().sourceGone.restarted], [TOP, false]);
+    const row = rig.ledger().findLast(e => e.kind === 'handover' && e.phase === 'aborted');
+    assert.deepEqual([row.by, row.sourceGone], [TOP, closed.sourceGone], '원장에도 누가 언제 확인했는지 남는다');
+    const table = JSON.parse(fs.readFileSync(rig.graph, 'utf8'));
+    assert.deepEqual([table[OLD], table[WORKER]], [TOP, OLD]);
+    const again = rig.json(swapArgs(rig, OLD, THIRD, '--source-ended'));
+    assert.deepEqual([again.phase, again.from, again.to], ['prepared', OLD, THIRD]);
+  } finally { rig.cleanup(); }
+});
+
+test('TODO-962 실제 swap: routes-pending에서 선임이 새 PID로 다시 떠도 abort --source-gone이 관계표를 되돌려 닫고, 다시 뜬 선임은 그대로 둔다', options, async () => {
+  const {rig, s} = await setup();
+  try {
+    rig.kill(OLD);
+    await rig.start(OLD, IDLE, 'conductor');
+    rig.refused('finish', /PID 불일치/); rig.refused('abort', /PID 불일치.*--source-gone/);
+    assert.equal(rig.status().phase, 'routes-pending');
+    const closed = rig.json(['swap', 'abort', s.id, GONE]);
+    assert.deepEqual([closed.phase, closed.sourceGone.restarted, rig.alive(OLD)], ['aborted', true, true]);
+    const table = JSON.parse(fs.readFileSync(rig.graph, 'utf8'));
+    assert.deepEqual([table[OLD], table[WORKER]], [TOP, OLD]);
+    const again = rig.json(swapArgs(rig, OLD, THIRD));
+    assert.deepEqual([again.phase, again.from, again.to], ['prepared', OLD, THIRD]);
+  } finally { rig.cleanup(); }
+});
+
+test('TODO-962 실제 swap: 다른 감독이 선임을 다시 띄워 상위가 달라졌으면 거절하고, 원래 상위가 다시 띄우면 닫힌다', options, async () => {
+  const {rig, s} = await setup();
+  try {
+    const start = by => rig.run(['start', OLD, '--cmd', `${path.join(rig.home, 'bin', 'claude')} --model fake-model`, '--cwd', rig.home, '--profile', 'conductor'], by);
+    rig.kill(OLD); start(NEXT);
+    const table = fs.readFileSync(rig.graph, 'utf8');
+    assert.equal(JSON.parse(table)[OLD], NEXT);
+    rig.refused('abort', /관계표 충돌\(선임 줄이 다시 생김\): 자동 원복 금지/, GONE);
+    assert.deepEqual([rig.status().phase, fs.readFileSync(rig.graph, 'utf8')], ['routes-pending', table]);
+    rig.run(['stop', OLD]); start(TOP);
+    assert.equal(rig.json(['swap', 'abort', s.id, GONE]).phase, 'aborted');
+    const reverted = JSON.parse(fs.readFileSync(rig.graph, 'utf8'));
+    assert.deepEqual([reverted[OLD], reverted[WORKER]], [TOP, OLD]);
+  } finally { rig.cleanup(); }
+});
+
+test('TODO-962 실제 swap: preparing·prepared·accepted에서 선임이 죽거나 다시 떠도 abort --source-gone으로 닫는다', options, async () => {
+  const rig = swapRig({parents: {[WORKER]: OLD, [OLD]: TOP, [TOP]: '@user'}, by: TOP});
+  const refused = (id, why, ...more) => {
+    const r = rig.raw(['swap', 'abort', id, ...more]);
+    assert.notEqual(r.status, 0, r.stdout); assert.match(r.stderr, why);
+  };
+  const kill = role => assert.equal(rig.tmux('kill-session', '-t', `=kadan-${role}`).status, 0);
+  const close = (id, restarted) => {
+    refused(id, /PID 불일치.*--source-gone/);
+    const closed = rig.json(['swap', 'abort', id, GONE]);
+    assert.deepEqual([closed.phase, closed.sourceGone.restarted], ['aborted', restarted]);
+  };
+  try {
+    await rig.start(OLD, IDLE, 'conductor');
+    // preparing: 후임이 뜨지 못해 준비 도중 멈췄다.
+    const failed = rig.raw(swapArgs(rig, OLD, NEXT, '--cmd', path.join(rig.home, 'bin', '없는-실행기')));
+    assert.notEqual(failed.status, 0, failed.stdout);
+    const id = /인계 ([a-f0-9-]{36}) 중단/.exec(failed.stderr)?.[1];
+    assert.equal(rig.json(['swap', 'status', id]).phase, 'preparing', failed.stderr);
+    kill(OLD); close(id, false);
+    // prepared: 선임이 죽었다가 카단으로 다시 떴다(새 PID).
+    await rig.start(OLD, IDLE, 'conductor');
+    const prepared = rig.json(swapArgs(rig, OLD, THIRD));
+    assert.equal(prepared.phase, 'prepared');
+    kill(OLD); await rig.start(OLD, IDLE, 'conductor');
+    close(prepared.id, true);
+    assert.equal(rig.alive(OLD), true, '다시 뜬 선임은 그대로 둔다');
+    // accepted: 다시 뜬 선임으로 새 인계를 시작했고, 인수 확인 뒤 또 죽었다.
+    const accepted = rig.json(swapArgs(rig, OLD, 'qa-감독-4'));
+    const receipt = path.join(rig.home, 'receipt.json');
+    fs.writeFileSync(receipt, JSON.stringify({taskIds: accepted.taskIds, evidencePaths: [rig.context], nextAction: '이어서'}));
+    assert.equal(rig.json(['swap', 'accept', accepted.id, '--receipt', receipt], 'qa-감독-4').phase, 'accepted');
+    kill(OLD); close(accepted.id, false);
+  } finally { rig.cleanup(); }
+});
+
+// ---- 전환 완료 편지가 갔는지 모르는 인계(TODO-963) ----
+const CHILD_NOTICE = /직속 감독 인계/;
+const confirmClose = (rig, s, mails) => {
+  assert.equal(rig.status().phase, 'activation-pending');
+  assert.deepEqual([rig.alive(OLD), rig.alive(NEXT)], [false, true]);
+  rig.refused('finish', /activation-pending.*다시 보내지 않는다.*--activation-confirmed/);
+  rig.refused('abort', /후임이 살아 있어/);
+  rig.refused('finish', /--activation-confirmed는 값 없는 옵션/, CONFIRMED, '예');
+  rig.refused('finish', /--activation-confirmed는 값 없는 옵션/, CONFIRMED, CONFIRMED);
+  rig.refused('abort', /사용할 수 없는 옵션: activation-confirmed/, CONFIRMED);
+  const self = rig.raw(['swap', 'finish', s.id, CONFIRMED], OLD);
+  assert.notEqual(self.status, 0); assert.match(self.stderr, /선임 자기 종료 금지/);
+  const before = rig.received(NEXT);
+  const closed = rig.json(['swap', 'finish', s.id, CONFIRMED]);
+  assert.equal(closed.phase, 'complete');
+  assert.equal(rig.received(NEXT), before, '후임 화면에 아무것도 다시 넣지 않는다');
+  assert.equal(rig.mails(NEXT, DONE).length, mails);
+  assert.deepEqual(closed.childNotices, [{role: WORKER, sent: true}]);
+  assert.equal(rig.mails(WORKER, CHILD_NOTICE).length, 1);
+  const row = rig.ledger().findLast(e => e.kind === 'handover' && e.phase === 'complete');
+  assert.equal(closed.activationConfirmed.by, TOP); assert.ok(Number.isFinite(Date.parse(closed.activationConfirmed.at)));
+  assert.deepEqual([row.by, row.activationConfirmed], [TOP, closed.activationConfirmed]);
+  assert.deepEqual(rig.status().activationConfirmed, closed.activationConfirmed);
+};
+test('TODO-963 실제 swap: 편지는 갔는데 원장 기록만 실패하면 finish --activation-confirmed가 다시 보내지 않고 닫는다', options, async () => {
+  const {rig, s} = await setup(rig => rig.start(WORKER));
+  try {
+    rig.refused('finish', /activation-pending에서만/, CONFIRMED);
+    // 격리 원장에만 거는 고장: 후임에게 보낸 기록이 저장되지 않는다.
+    const db = new DatabaseSync(path.join(rig.home, 'kadan.sqlite'));
+    const sql = text => { try { db.exec(text); } finally { /* 연결은 아래에서 닫는다 */ } };
+    sql(`CREATE TRIGGER qa_send_fails BEFORE INSERT ON events WHEN json_extract(NEW.payload,'$.kind')='send'
+      AND json_extract(NEW.payload,'$.role')='${NEXT}' BEGIN SELECT RAISE(ABORT,'시험: 기록 실패'); END;`);
+    rig.refused('finish', /시험: 기록 실패/);
+    sql('DROP TRIGGER qa_send_fails'); db.close();
+    assert.equal(rig.received(NEXT).split('인계 전환 완료').length - 1, 1, '편지는 화면에 한 번 갔다');
+    confirmClose(rig, s, 0);
+  } finally { rig.cleanup(); }
+});
+test('TODO-963 실제 swap: 편지 전송 결과를 모르면(본문은 붙고 Enter 실패) 사람이 확인한 뒤 finish --activation-confirmed로 닫는다', options, async () => {
+  const {rig, s} = await setup(rig => rig.start(WORKER));
+  const PATH = rig.env.PATH, real = spawnSync('/usr/bin/which', ['tmux'], {encoding: 'utf8'}).stdout.trim();
+  try {
+    // 후임 창의 Enter만 실패하는 tmux. 격리 소켓의 이 finish 한 번에만 쓴다.
+    const bin = path.join(rig.home, 'broken'); fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh
+case "$*" in *send-keys*${NEXT}*Enter*) echo '시험: Enter 실패' >&2; exit 1;; esac
+exec '${real}' "$@"
+`, {mode: 0o755});
+    rig.env.PATH = `${bin}:${PATH}`;
+    rig.refused('finish', /./);
+    rig.env.PATH = PATH;
+    confirmClose(rig, s, 0);
+  } finally { rig.env.PATH = PATH; rig.cleanup(); }
 });

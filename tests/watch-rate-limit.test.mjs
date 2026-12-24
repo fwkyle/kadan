@@ -138,3 +138,35 @@ test('정기 대조가 보류 중이면 한도 재개 입력을 보내지 않고
   assert.equal(entries.some(e=>e.kind==='alert'&&e.id==='sweep-hold:ledger-array'),hold,`hold=${hold}`);
  }
 });
+// ---- agy가 도구 출력으로 인용한 Codex 429 화면(TODO-980, 모두 합성 화면) ----
+const RULE='─'.repeat(60),AGY_HEAD=['> 확인해 줘','','● Ran (kadan read qa-worker) (ctrl+o to expand)'];
+const AGY_BOX=[RULE,'>',RULE,'? for shortcuts                    fixture-model'];
+const CODEX_429={
+ '빈 입력창':['■ Exceeded retry limit, last status: 429 Too Many Requests','','› '],
+ '자리표시자':['■ Exceeded retry limit, last status: 429 Too Many Requests','','› Ask Codex to do anything','','  gpt-6.1-sol high · ~/Dev/demo'],
+ 'Retry-After':[failure,'Retry-After: 300','','› '],
+ '명시 한도':[failure,'insufficient_quota','','› ']};
+const AGY_BOXES={빈칸:AGY_BOX,입력중:[RULE,'> 이어서 확인','  둘째 줄',RULE,''],일하는중:[RULE,'>',RULE,'esc to cancel']};
+test('TODO-980 agy가 인용한 Codex 429 화면 아래에 agy 입력칸이 있으면 429가 아니고, 같은 화면의 Codex 자신은 429다',()=>{
+ for(const [name,rows] of Object.entries(CODEX_429)){
+  assert.ok(terminal429(rows.join('\n'),0),`${name} 자기 화면`);
+  for(const [box,agy] of Object.entries(AGY_BOXES))for(const gap of [[],[''],['','  화면을 확인했습니다.','']]){
+   const text=[...AGY_HEAD,...rows.map(line=>`  ${line}`),...gap,...agy].join('\n');
+   assert.equal(terminal429(text,0),null,`${name} ${box} ${gap.length}`);
+  }
+ }
+});
+test('TODO-980 agy 인용 화면은 재개 예약·전송·경보를 만들지 않고, 실제 Codex 429는 그대로 3회까지 재개한다',()=>{
+ for(const rows of Object.values(CODEX_429)){
+  const f=fixture();f.seen.screen=[...AGY_HEAD,...rows.map(line=>`  ${line}`),'',...AGY_BOX].join('\n');
+  const retry=new RateLimitRetry(f.opts);
+  for(const now of [0,60000,600000]){
+   retry.tick({entries:f.entries,now,tasks:[{role:'worker',taskId:'task'}],observations:new Map([['kadan-worker',f.seen]]),fresh:()=>true});
+   assert.deepEqual([f.entries,f.sent,retry.alerts],[[],[],[]]);
+  }
+ }
+ // Codex 자신의 화면에 `>` 줄이 있어도 가로선으로 닫힌 입력칸이 아니면 놓치지 않는다.
+ for(const line of ['> custom status','  > main','>'])assert.ok(terminal429(`${failure}\n\n› \n${line}\n  gpt-6.1-sol high`,0),line);
+ // agy 입력칸이 429보다 위(지난 인용)에 있으면 지금 Codex의 429다.
+ assert.ok(terminal429([...AGY_BOX,'',failure,'','› '].join('\n'),0));
+});
