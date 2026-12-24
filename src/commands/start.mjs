@@ -100,8 +100,9 @@ export const isDuplicateSessionFailure = error => error?.code === "KADAN_HERDR_E
 
 // 설정값·폴백으로 고른 모델이 정책으로 막혔을 때의 거절 한 줄(막지 않았으면 null). 차단은 프리셋 값을 지우지 않으므로 설정이 막힌 모델을
 // 계속 가리킬 수 있다. 사람이 직접 준 --cmd에는 쓰지 않는다. --as는 자기 검사(start-as.mjs)를 따로 지난다.
-function blockedLaunchMessage(settings, launch) {
-  const { role, model, fallbackIndex, preset } = launch;
+// 어려운 일은 그 자리가 비어 작업자 값으로 내려가도 어려운 일 자리의 차단으로 본다.
+function blockedLaunchMessage(settings, launch, hard) {
+  const { model, fallbackIndex, preset } = launch, role = hard ? HARD_ROLE : launch.role;
   const blocked = findBlocked(settings, role, model);
   if (!blocked) return null;
   const at = preset && preset !== settings.activePreset ? ` --preset ${preset}` : "";
@@ -319,7 +320,7 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     flags.cmd = fallback.cmd;
   }
   const useSettings = !fallback && launch && !(typeof flags.cmd === "string" && flags.cmd.trim());
-  const blockedMessage = fallback || useSettings ? blockedLaunchMessage(launchSettings, fallback ?? launch) : null;
+  const blockedMessage = fallback || useSettings ? blockedLaunchMessage(launchSettings, fallback ?? launch, hard) : null;
   if (blockedMessage) die(blockedMessage, 2);
   if (useSettings) flags.cmd = launch.cmd;
   if (asLaunch) flags.cmd = asLaunch.cmd;

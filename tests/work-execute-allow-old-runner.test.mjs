@@ -412,13 +412,17 @@ test('--assign: 판 없는 업무·못 쓰는 역할 이름은 실행을 만들�
   workCommand(['create', NO_BOARD], {
     title: '업무', goal: '결과', scope: '범위', acceptance: '완료 조건', owner: '감독', 'repo-path': home,
   }, {home, by: '감독'});
+  const BAD_BOARD = 'repo-a/work-bad-board';
+  workCommand(['create', BAD_BOARD], {
+    title: '업무', goal: '결과', scope: '범위', acceptance: '완료 조건', owner: '감독', 'repo-path': home, board: '시험.판',
+  }, {home, by: '감독'});
   const sent = [];
   const execute = (key, assign, extra = {}) => workCommand(['execute', key], {
     revision: String(new WorkStore(home).get(key).revision), phase: 'implementation', round: '1', title: '구현', 'body-file': body, note: '발령', assign, ...extra,
   }, {home, by: '감독', send: payload => { sent.push(payload); return {sent: true}; }});
   const state = key => ({revision: new WorkStore(home).get(key).revision, executions: new WorkStore(home).get(key).executions,
     cards: new CardStore(home).list().map(card => card.key), plans: readLedger(home).filter(entry => entry.kind === 'plan').length});
-  const cases = [[NO_BOARD, '작업자', /판\(--board\)이 없/], [KEY, 'a.b', /역할 이름/], [KEY, '작업자 1', /역할 이름/], [KEY, 'a/b', /역할 이름/]];
+  const cases = [[NO_BOARD, '작업자', /판\(--board\)이 없/], [BAD_BOARD, '작업자', /판 이름/], [KEY, 'a.b', /역할 이름/], [KEY, '작업자 1', /역할 이름/], [KEY, 'a/b', /역할 이름/]];
   for (const [key, role, pattern] of cases) for (const extra of [{}, {dispatch: '지시'}]) {
     const before = state(key);
     // 같은 명령을 두 번 쳐도 초안이 쌓이지 않는다.

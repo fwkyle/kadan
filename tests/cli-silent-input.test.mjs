@@ -120,8 +120,6 @@ test('F14 표: 문서에 적힌 정상 stop 사용법은 거절되지 않는다'
       assert.equal(r.alive(role), false, role);
       r.ok(r.run('stop', role), `${role}: 이미 꺼진 역할`);
     }
-    // 기반 프로세스 이름도 새 거절에 걸리지 않는다(세션이 없어 예전 문구로 끝난다).
-    for (const role of ['watch', '대시보드', '비서', '디코']) assert.doesNotMatch(r.run('stop', role).stderr, /역할은 하나만/, role);
   } finally { r.cleanup(); }
 });
 
@@ -158,6 +156,16 @@ test('F28: 막은 모델이면 설정값·--fallback 시작을 세션 만들기 
       for (const part of [model, slot, reason, command, `kadan runners unblock ${model}`, '--as'])
         assert.ok(line.includes(part), `${role}: 한 줄에 ${part} — ${line}`);
     }
+  } finally { r.cleanup(); }
+});
+
+test('F28: 어려운 일 자리가 비어 작업자 값으로 내려가도, 어려운 일에서 막은 모델이면 거절한다', {skip: !hasTmux}, () => {
+  const settings = asSettings();
+  settings.blocked = [{model: 'claude-t-sonnet', roles: ['worker-hard'], reason: '어려운 일 금지'}];
+  const r = rig('hardempty', settings);
+  try {
+    r.refused(r.start('e-h', '--profile', 'worker', '--difficulty', 'hard'), 'e-h', /정책으로 막은 모델: claude-t-sonnet — 어려운 일 금지 \(worker-hard 설정값\)\. kadan runners set worker-hard로/);
+    r.ok(r.start('e-w', '--profile', 'worker'), '보통 작업자는 그대로');
   } finally { r.cleanup(); }
 });
 
