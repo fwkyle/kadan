@@ -78,7 +78,10 @@ function fixture({startFails = false, from = null} = {}) {
 // 책임을 넘기기 전에 선임이 사라지거나(gone) 카단으로 다시 떴거나(restart) 원장에 없는 세션이 그 이름을 쓴다(stray).
 const SOURCE = {
   'source-gone': f => { f.live.delete(session(FROM)); },
+  // 실제 `kadan start`처럼 관계표에 줄이 없으면 다시 등록한다.
   'source-restart': (f, row = {}, pid = 11) => {
+    const table = JSON.parse(fs.readFileSync(f.hierarchy, 'utf8'));
+    if (!Object.hasOwn(table, FROM)) fs.writeFileSync(f.hierarchy, JSON.stringify({...table, [FROM]: f.sourceParent ?? '@user'}));
     f.live.set(session(FROM), pid);
     f.rows.push({kind: 'start', role: FROM, session: session(FROM), panePid: pid, floor: 'tmux', cmd: 'cat', cwd: f.home, ...row});
   },
@@ -205,7 +208,8 @@ test('F01·TODO-962 상태 전이 탐색: 전송 전 보류와 선임의 죽음�
       const {trail, from} = queue.shift();
       const f = from ? step(resume(from, options), trail.at(-1)) : replay(trail, options);
       const state = f.h.status(f.id), label = `${JSON.stringify(options)} ${trail.join('→')}`;
-      const key = JSON.stringify([state.phase, Boolean(state.error), f.held, f.stopFails, loadedNow(f), sourceNow(f)]);
+      const key = JSON.stringify([state.phase, Boolean(state.error), f.held, f.stopFails, loadedNow(f), sourceNow(f),
+        Object.hasOwn(JSON.parse(fs.readFileSync(f.hierarchy, 'utf8')), FROM)]);
       if (seen.has(key)) continue;
       seen.add(key); reached.set(state.phase, (reached.get(state.phase) ?? 0) + 1);
       assert.notEqual(state.phase, 'activation-pending', `보류만으로 전송 불명 상태에 남지 않는다: ${label}`);
@@ -418,6 +422,31 @@ test('TODO-962 관계표 충돌이면 --source-gone도 원복하지 않고 거�
   fs.writeFileSync(f.hierarchy, table);
   assert.throws(() => abortGone(f), /관계표 충돌.*자동 원복 금지/);
   assert.deepEqual([f.phase(), fs.readFileSync(f.hierarchy, 'utf8')], ['routes-pending', table]);
+});
+test('TODO-962 routes-pending: 다시 뜬 선임의 재등록 줄은 --source-gone일 때, 다른 줄이 그대로일 때만 되돌린다', () => {
+  const table = f => JSON.parse(fs.readFileSync(f.hierarchy, 'utf8'));
+  const edit = (f, change) => { const t = table(f); change(t); fs.writeFileSync(f.hierarchy, JSON.stringify(t)); };
+  // 다시 떴다가 또 죽어 줄만 남아도 닫힌다. 그 사이 붙은 다른 줄은 그대로 둔다.
+  const f = BEFORE['routes-pending'](); SOURCE['source-restart'](f); SOURCE['source-gone'](f);
+  assert.deepEqual(table(f), {비서: '@user', [TO]: '@user', [CHILD]: TO, [FROM]: '@user'});
+  edit(f, t => { t['새-작업자'] = FROM; t['다른-작업자'] = '비서'; });
+  assert.throws(() => f.h.abort(f.id), /PID 불일치/);
+  assert.equal(abortGone(f).phase, 'aborted');
+  assert.deepEqual(table(f), {...TABLE, '새-작업자': FROM, '다른-작업자': '비서'});
+  for (const [name, change] of Object.entries({
+    '선임 상위가 다름': t => { t[FROM] = '비서'; },
+    '후임 상위가 바뀜': t => { t[TO] = '비서'; },
+    '후임 줄이 없어짐': t => { delete t[TO]; t[CHILD] = '비서'; },
+    '옮긴 하위가 바뀜': t => { t[CHILD] = '비서'; },
+  })) {
+    const g = BEFORE['routes-pending'](); SOURCE['source-restart'](g); edit(g, change);
+    const text = fs.readFileSync(g.hierarchy, 'utf8');
+    assert.throws(() => abortGone(g), /관계표 충돌\(선임 줄이 다시 생김\): 자동 원복 금지/, name);
+    assert.deepEqual([g.phase(), fs.readFileSync(g.hierarchy, 'utf8')], ['routes-pending', text], name);
+  }
+  // 선임이 그대로 살아 있는데 줄만 다시 생긴 표는 옵션 없는 abort가 지금처럼 거절한다.
+  const h = BEFORE['routes-pending'](); edit(h, t => { t[FROM] = '@user'; });
+  assert.throws(() => h.h.abort(h.id), /관계표 충돌\(선임 줄이 다시 생김\)/);
 });
 test('TODO-962 이미 끝난 선임으로 시작한 인계(--source-ended)도 선임이 다시 나타나면 --source-gone으로 닫는다', () => {
   const f = fixture(); SOURCE['source-gone'](f);

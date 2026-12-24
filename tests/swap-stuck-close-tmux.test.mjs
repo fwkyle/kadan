@@ -157,6 +157,38 @@ test('TODO-962 실제 swap: routes-pending에서 선임이 죽으면 abort --sou
   } finally { rig.cleanup(); }
 });
 
+test('TODO-962 실제 swap: routes-pending에서 선임이 새 PID로 다시 떠도 abort --source-gone이 관계표를 되돌려 닫고, 다시 뜬 선임은 그대로 둔다', options, async () => {
+  const {rig, s} = await setup();
+  try {
+    rig.kill(OLD);
+    await rig.start(OLD, IDLE, 'conductor');
+    rig.refused('finish', /PID 불일치/); rig.refused('abort', /PID 불일치.*--source-gone/);
+    assert.equal(rig.status().phase, 'routes-pending');
+    const closed = rig.json(['swap', 'abort', s.id, GONE]);
+    assert.deepEqual([closed.phase, closed.sourceGone.restarted, rig.alive(OLD)], ['aborted', true, true]);
+    const table = JSON.parse(fs.readFileSync(rig.graph, 'utf8'));
+    assert.deepEqual([table[OLD], table[WORKER]], [TOP, OLD]);
+    const again = rig.json(swapArgs(rig, OLD, THIRD));
+    assert.deepEqual([again.phase, again.from, again.to], ['prepared', OLD, THIRD]);
+  } finally { rig.cleanup(); }
+});
+
+test('TODO-962 실제 swap: 다른 감독이 선임을 다시 띄워 상위가 달라졌으면 거절하고, 원래 상위가 다시 띄우면 닫힌다', options, async () => {
+  const {rig, s} = await setup();
+  try {
+    const start = by => rig.run(['start', OLD, '--cmd', `${path.join(rig.home, 'bin', 'claude')} --model fake-model`, '--cwd', rig.home, '--profile', 'conductor'], by);
+    rig.kill(OLD); start(NEXT);
+    const table = fs.readFileSync(rig.graph, 'utf8');
+    assert.equal(JSON.parse(table)[OLD], NEXT);
+    rig.refused('abort', /관계표 충돌\(선임 줄이 다시 생김\): 자동 원복 금지/, GONE);
+    assert.deepEqual([rig.status().phase, fs.readFileSync(rig.graph, 'utf8')], ['routes-pending', table]);
+    rig.run(['stop', OLD]); start(TOP);
+    assert.equal(rig.json(['swap', 'abort', s.id, GONE]).phase, 'aborted');
+    const reverted = JSON.parse(fs.readFileSync(rig.graph, 'utf8'));
+    assert.deepEqual([reverted[OLD], reverted[WORKER]], [TOP, OLD]);
+  } finally { rig.cleanup(); }
+});
+
 test('TODO-962 실제 swap: preparing·prepared·accepted에서 선임이 죽거나 다시 떠도 abort --source-gone으로 닫는다', options, async () => {
   const rig = swapRig({parents: {[WORKER]: OLD, [OLD]: TOP, [TOP]: '@user'}, by: TOP});
   const refused = (id, why, ...more) => {

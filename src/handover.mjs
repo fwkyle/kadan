@@ -74,6 +74,14 @@ export function transferredBlock(table, s, routes) {
   return moved ? `옮긴 하위 ${moved}의 상위가 바뀜` : null;
 }
 
+// 전환 뒤 선임을 `kadan start`로 다시 띄우면 시작 등록이 선임 줄을 다시 넣는다. 그 줄의 상위가 전환 직전 값과 같고 나머지 이 인계의 줄이
+// 전환된 그대로면 그 줄만 뺀 표를, 아니면 받은 표를 그대로 돌려준다. abort --source-gone에서만 쓴다.
+export function withoutReregistered(table, s, routes) {
+  if (!Object.hasOwn(table, s.from) || table[s.from] !== routes.fromParent) return table;
+  const { [s.from]: _, ...rest } = table;
+  return transferredBlock(rest, s, routes) ? table : rest;
+}
+
 // 원복: 전환 때 바꾼 줄만 되돌린다. 전환 뒤 후임 아래 새로 생긴 줄과 다른 판의 줄은 그대로 둔다.
 export function revertRoutes(table, s, routes) {
   const moved = new Set(routes.children), rows = [];
@@ -489,10 +497,11 @@ export class Handover {
       // 전환을 쓰기 전(routes-pending 앞)이면 인계가 관계표를 고친 적이 없다. 다른 판이 줄을 붙였어도 건드리지 않는다.
       if (s.phase === 'routes-pending') this.hierarchyLocked(s, file => {
         const g = this.graph(file), routes = this.routes(s);
-        const changed = transferredBlock(g.value, s, routes);
+        const table = gone ? withoutReregistered(g.value, s, routes) : g.value;
+        const changed = transferredBlock(table, s, routes);
         if (!changed) {
           // 전환 때 바꾼 줄만 되돌린다. 되돌린 표가 깨지면(예: 줄이 없던 후임 아래 새 하위) 쓰지 않는다.
-          const next = revertRoutes(g.value, s, routes);
+          const next = revertRoutes(table, s, routes);
           try { parseHierarchy(next); }
           catch (cause) { throw new Error(`관계표 충돌(${cause.message}): 자동 원복 금지`, { cause }); }
           const tmp = `${file}.${id}.abort`;
