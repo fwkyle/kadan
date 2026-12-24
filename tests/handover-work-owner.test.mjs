@@ -25,18 +25,18 @@ import {wallCache} from '../src/wall-snapshot-cache.mjs';
 import {resetIncremental} from '../src/ledger-incremental.mjs';
 import {resetSlimInputs} from '../src/dashboard-ledger-inputs.mjs';
 import {floor} from '../src/floor.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {createWatchLedgerHandle, isWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 
 const A = 'hw-감독', B = 'hw-감독-2', C = 'hw-감독-3', WORKER = 'hw-작업자', SUPER = 'hw-상위', WORK = 'demo/work';
 const START = Date.parse('2026-12-24T00:00:00Z'), MIN = 60_000;
-const homes = [];
-process.once('exit', () => { for (const dir of homes) fs.rmSync(dir, {recursive: true, force: true}); });
 
 // 업무 하나·실행 하나·선임이 받은 경보 하나. 시계는 가짜이고 사건마다 1분씩 간다. done: 그 실행의 완료 확정 기록까지 남길지.
 function stage(t, {done = true} = {}) {
   t.mock.timers.enable({apis: ['Date'], now: START});
   resetIncremental();resetSlimInputs();wallCache.clear();
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-work-owner-')));
-  homes.push(home);createDatabase(home);writeStorageMarker(home, 'sqlite');
+  createDatabase(home);writeStorageMarker(home, 'sqlite');
   const step = () => t.mock.timers.setTime(Date.now() + MIN);
   const put = entry => { step();appendLedger({t: new Date().toISOString(), ...entry}, home); };
   const works = new WorkStore(home), cards = new CardStore(home), graph = path.join(home, 'parents.json');
@@ -76,7 +76,11 @@ const CASES = [
   ['진행 중(prepared)', f => f.handover(A, B, 'prepared'), A],
   ['진행 중(accepted)', f => f.handover(A, B, 'prepared', 'accepted'), A],
   ['진행 중(routes-pending)', f => f.handover(A, B, 'prepared', 'accepted', 'routes-pending'), A],
-  ['중단(aborted)', f => f.handover(A, B, 'prepared', 'accepted', 'aborted'), A],
+  // 실제 되돌림(swap abort)은 어느 단계에서든 aborted 한 줄만 남긴다(src/handover.mjs abort).
+  ['되돌림(aborted)', f => f.handover(A, B, 'prepared', 'accepted', 'aborted'), A],
+  ['되돌린 뒤 다른 후임에게 확정', f => {
+    f.handover(A, B, 'prepared', 'accepted', 'aborted');f.handover(A, C, 'transferred');
+  }, C],
   ['확정(transferred)', f => f.handover(A, B, 'prepared', 'accepted', 'transferred'), B],
   ['확정 뒤 닫힘(complete)', f => f.handover(A, B, 'prepared', 'accepted', 'transferred', 'stopped', 'complete'), B],
   ['확정 뒤 후임이 업무를 고침', f => { f.handover(A, B, 'transferred', 'complete');f.change('update', {progress: '이어받음'},
@@ -86,7 +90,7 @@ const CASES = [
     f.handover(A, B, 'transferred');f.change('update', {progress: '중간'}, B);f.handover(B, C,
       'transferred');f.change('update', {progress: '끝'}, C);
   }, C],
-  ['되돌림 A→B→A', f => { f.handover(A, B, 'transferred');f.handover(B, A, 'transferred'); }, A],
+  ['다시 선임에게 A→B→A', f => { f.handover(A, B, 'transferred');f.handover(B, A, 'transferred'); }, A],
 ];
 
 // 새 경로(상태표 사실 — 운영 대시보드)와 옛 경로(원장 배열)로 같은 홈을 수집한다.
@@ -248,7 +252,8 @@ test('대시보드 업무 폼: 인계된 업무의 진척만 저장하면 저장
     return f.works.get(WORK);
   };
   const [, snapshot] = snapshots(f.home)[0];
-  const form = get(snapshot, `detail?card=${encodeURIComponent(`work:${WORK}`)}`).forms.find(x => x.action === '/works/update');
+  const form = get(snapshot, `detail?card=${encodeURIComponent(`work:${WORK}`)}`).forms
+    .find(x => x.action === '/works/update');
   assert.match(JSON.stringify(form), new RegExp(`"${B}"`), '폼의 기본값은 지금 책임 감독이다');
   for (const owner of [B, A]) {
     const saved = await post({owner, progress: `진척 ${owner}`});
@@ -257,4 +262,26 @@ test('대시보드 업무 폼: 인계된 업무의 진척만 저장하면 저장
   }
   const moved = await post({owner: C, progress: '담당 바꿈'});
   assert.equal(moved.owner, C);assert.ok(moved.ownerAssignedAt);
+});
+
+test('F19 운영 감시기의 원장 손잡이로도 후임에게 가고, 받는 이를 정하느라 원장을 다시 훑지 않는다', t => {
+  const f = stage(t, {done: false});
+  const next = f.cards.create({repo: 'demo', id: 'next', repoPath: f.home, body: '# 다음'});
+  f.cards.update(next.key, {status: 'assigned', role: WORKER, scope: '범위', board: 'demo', rallyId: 'other',
+    rallyTitle: '묶음', rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, by: A, note: '배정'});
+  f.put({kind: 'done', role: WORKER, by: WORKER, taskId: f.id, executionKey: f.execution, result: 'failed'});
+  f.handover(A, B, 'transferred');
+  f.put({kind: 'send', role: WORKER, by: B, taskId: 'next', executionKey: next.key});
+  const cards = f.cards.list(), works = f.works.list();
+  const real = createWatchMailReader(f.home, null, {readCards: () => cards}).readEntries();
+  assert.ok(isWatchLedgerHandle(real), '운영 감시기와 같은 손잡이');
+  let reads = 0;
+  const counted = name => (...args) => { reads++;return real[name](...args); };
+  const handle = createWatchLedgerHandle({...real, states: {get: name => real.fold(name)},
+    query: {...real, scan: counted('scan'), kind: counted('kind')}});
+  const card = {key: f.execution, role: WORKER, runs: [{role: WORKER, by: A, sentAt: new Date(START).toISOString()}]};
+  assert.equal(noticeRecipient(card, works, handle), B);
+  assert.equal(reads, 0, '접어 둔 확정 인계만 본다');
+  const plan = planStaleNotices({cards, entries: real, works, now: Date.now()});
+  assert.deepEqual(plan.map(p => [p.recipient, p.keys]), [[B, [f.execution]]]);
 });
