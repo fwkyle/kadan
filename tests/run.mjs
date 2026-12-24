@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {isDefaultHome} from '../src/live-floor-guard.mjs';
+import {isDefaultOrAccountHome} from '../src/live-floor-guard.mjs';
 import {runTestFile} from './helpers/run-file.mjs';
 import {sweepRun} from './helpers/run-sweep.mjs';
 import {parseShard, selectShard} from './helpers/shard.mjs';
@@ -62,7 +62,7 @@ env.TMPDIR = runTmp;
 env.TMUX_TMPDIR = tmuxTmp;
 // 홈이 없거나 운영 기본 홈이면 실행별 임시 홈으로 고정한다. 지우기만 하면 홈을 빠뜨린 자식이 ~/.kadan으로 풀려
 // 가짜 경보 사본이 운영 비서 우편함에 들어갈 수 있다(2026-12-24). 따로 준 임시 홈은 그대로 둔다.
-if (isDefaultHome(env.KADAN_HOME)) {
+if (isDefaultOrAccountHome(env.KADAN_HOME)) {
   env.KADAN_HOME = path.join(runTmp, 'default-home');
   fs.mkdirSync(env.KADAN_HOME, {mode: 0o700});
 }
