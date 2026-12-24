@@ -106,11 +106,18 @@ function blockedLaunchMessage(settings, launch, hard) {
   const blocked = findBlocked(settings, role, model);
   if (!blocked) return null;
   const at = preset && preset !== settings.activePreset ? ` --preset ${preset}` : "";
-  const change = fallbackIndex ? `다른 번호를 고르거나, kadan runners fallback ${role}${at}로 목록을 바꾸거나` : `kadan runners set ${role}${at}로 설정값을 바꾸거나`;
+  // 비교 중인 프리셋의 역할 값은 비교 모드를 꺼야 바뀐다(compare-policy.mjs). 폴백 목록은 비교 중에도 바꿀 수 있다.
+  const comparing = settings.compare?.enabled && settings.compare.presets.includes(preset);
+  const compareOff = comparing ? "kadan runners compare off --revision N --reason <이유>로 비교 모드를 끈 뒤 " : "";
+  const change = fallbackIndex ? `다른 번호를 고르거나, kadan runners fallback ${role}${at}로 목록을 바꾸거나`
+    : `${compareOff}kadan runners set ${role}${at}로 설정값을 바꾸거나`;
+  // 이 자리를 막은 역할만 푼다. 어려운 일 자리는 worker 차단에도 막히므로 둘 다 풀어야 뜬다. 모든 역할 차단이면 --roles를 적지 않는다.
+  const held = blocked.roles?.filter(name => name === role || (hard && name === "worker"));
+  const unblock = `kadan runners unblock ${model}${held ? ` --roles ${held.join(",")}` : ""} --revision N --reason <이유>`;
   // 검수자의 --as는 --for와 함께여야 하고, 어려운 일 자리의 --difficulty hard는 --as와 함께 쓸 수 없다.
   const as = role === "reviewer" ? "--for <작업자> --as" : role === HARD_ROLE ? "--difficulty hard 없이 --as" : "--as";
   return `정책으로 막은 모델: ${model} — ${blocked.reason} (${role} ${fallbackIndex ? `폴백 ${fallbackIndex}번` : "설정값"}). `
-    + `${change}, kadan runners unblock ${model}로 차단을 풀거나, ${as} 실행기:모델[:강도]로 다른 모델을 지정하라`;
+    + `${change}, ${unblock}로 차단을 풀거나, ${as} 실행기:모델[:강도]로 다른 모델을 지정하라`;
 }
 
 // 셋째 인자는 명령줄 옵션이 아니다. 이름이 이미 쓰이면 끝내지 않고 SESSION_EXISTS를 던져 부른 쪽(kadan solo)이 다음 번호를 고르게 한다.
@@ -283,11 +290,12 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
       const targetPreset = explicitPreset ?? settings?.activePreset;
       if (hard) {
         hardLaunch = launchForHard(settings, targetPreset);
-        // --fallback과 함께면 자리가 비어 있을 때 보통 작업자로 내려가지 않고 아래 폴백 검사가 거절한다.
-        if (!hardLaunch && flags.fallback === undefined) console.error("어려운 일 작업자 자리가 비어 있어 보통 작업자로 띄운다");
       }
       launch = reviewSelection ?? hardLaunch ?? (!explicitPreset && roleProfile === 'worker' && flags.cmd === undefined
-        && flags.fallback === undefined ? pickCompareLaunch(ledgerHome(), role)
+        && flags.fallback === undefined ? pickCompareLaunch(ledgerHome(), role, {
+          // 막은 모델이면 비교 예약을 남기기 전에 거절한다.
+          refusal: (current, picked) => blockedLaunchMessage(current, picked, hard),
+        })
           : launchFor(settings, roleProfile, targetPreset));
     }
     catch (error) { die(error.message, 2); }
@@ -400,6 +408,8 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
   // 프로필을 단 새 pane은 실행 명령 없이 만들 수 없다 — 빈 셸에 카드 지시가 붙는 사고 차단.
   const cmdPolicy = inspectStartCmdPolicy({ roleProfile, cmd: flags.cmd, reusing });
   if (!cmdPolicy.ok) die(cmdPolicy.message, 2);
+  // 거절될 시작에 "띄운다"고 먼저 말하지 않게 거절 검사가 끝난 여기서 알린다. --fallback은 빈 자리면 위에서 거절된다.
+  if (hard && !hardLaunch && !fallback) console.error("어려운 일 작업자 자리가 비어 있어 보통 작업자로 띄운다");
   // 새 세션을 만들 때만 이름을 본다. 과거에 쓴 이름이면 이전 세대 우편을 넘겨받지 않았다고 알리고,
   // 처음 쓰는 이름이면 이름 규칙을 안내한다. 둘 다 거절하지 않는다(mail-generation.mjs·role-name.mjs).
   let nameCheck = null;

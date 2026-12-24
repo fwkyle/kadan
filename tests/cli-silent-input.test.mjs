@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {readLedger} from '../src/ledger.mjs';
+import {findBlocked, readSettings} from '../src/runner-settings.mjs';
 import {asHome, asSettings, c, CMD} from './helpers/start-as-fixture.mjs';
 
 const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
@@ -166,6 +167,90 @@ test('F28: 어려운 일 자리가 비어 작업자 값으로 내려가도, 어�
   try {
     r.refused(r.start('e-h', '--profile', 'worker', '--difficulty', 'hard'), 'e-h', /정책으로 막은 모델: claude-t-sonnet — 어려운 일 금지 \(worker-hard 설정값\)\. kadan runners set worker-hard로/);
     r.ok(r.start('e-w', '--profile', 'worker'), '보통 작업자는 그대로');
+  } finally { r.cleanup(); }
+});
+
+// 거절 문구에 적힌 명령을 사람이 하듯 N과 <이유>만 채워 그대로 친다.
+const HARD_NOTICE = /어려운 일 작업자 자리가 비어 있어 보통 작업자로 띄운다/;
+const revisionOf = home => String(readSettings(home).revision);
+const typed = (r, text) => r.run(...text.replace(/^kadan /, '').split(' ')
+  .map(word => (word === 'N' ? revisionOf(r.home) : word === '<이유>' ? '시험' : word)));
+const picksOf = home => readLedger(home).filter(entry => entry.kind === 'compare-pick').length;
+
+test('b7f18453-2: 빈 어려운 일 자리 안내는 거절되면 나오지 않고, 실제로 뜰 때만 한 번 나온다', {skip: !hasTmux}, () => {
+  const settings = asSettings();
+  settings.blocked = [{model: 'claude-t-sonnet', roles: ['worker-hard'], reason: '어려운 일 금지'}];
+  const blocked = rig('notice1', settings), open = rig('notice2');
+  try {
+    const no = blocked.start('n-h', '--profile', 'worker', '--difficulty', 'hard');
+    blocked.refused(no, 'n-h', /정책으로 막은 모델/);
+    assert.doesNotMatch(no.stderr, HARD_NOTICE);
+    const yes = open.start('n-h', '--profile', 'worker', '--difficulty', 'hard');
+    open.ok(yes, '막지 않은 모델');
+    assert.equal(yes.stderr.split('\n').filter(line => HARD_NOTICE.test(line)).length, 1);
+    assert.equal(open.started('n-h').cmd, CMD.workerB);
+  } finally { blocked.cleanup(); open.cleanup(); }
+});
+
+test('cd5d01e3-1: 거절 문구의 unblock 명령은 필수 옵션과 막은 역할까지 적혀 있어 그대로 치면 풀린다', {skip: !hasTmux}, () => {
+  const table = [
+    // [이름, 막은 역할(없으면 모든 역할), 어려운 일인가, 문구에 적힐 역할, 풀린 뒤에도 남는 차단]
+    ['q-w', ['worker', 'reviewer'], false, ' --roles worker', 'reviewer'],
+    ['q-all', undefined, false, '', null],
+    ['q-hw', ['worker'], true, ' --roles worker', null],
+    ['q-hh', ['worker-hard'], true, ' --roles worker-hard', null],
+    ['q-hb', ['worker', 'worker-hard', 'reviewer'], true, ' --roles worker,worker-hard', 'reviewer'],
+  ];
+  for (const [role, roles, hard, option, left] of table) {
+    const settings = asSettings();
+    settings.presets.B.roles['worker-hard'] = c('claude', 'claude-t-sonnet', 'high');
+    settings.blocked = [{model: 'claude-t-sonnet', ...(roles ? {roles} : {}), reason: '시험 금지'}];
+    const r = rig(role, settings);
+    try {
+      const args = ['--profile', 'worker', ...(hard ? ['--difficulty', 'hard'] : [])];
+      const no = r.start(role, ...args);
+      r.refused(no, role, /정책으로 막은 모델/);
+      const command = `kadan runners unblock claude-t-sonnet${option} --revision N --reason <이유>`;
+      assert.ok(no.stderr.includes(`${command}로 차단을 풀거나`), `${role}: ${no.stderr}`);
+      r.ok(typed(r, command), command);
+      if (left) assert.ok(findBlocked(readSettings(r.home), left, 'claude-t-sonnet'), `${left} 차단은 남는다`);
+      r.ok(r.start(role, ...args), '푼 뒤');
+    } finally { r.cleanup(); }
+  }
+});
+
+test('b7f18453-1: 비교 모드에서 막은 모델이면 예약(compare-pick)을 남기지 않고, 비교 모드에서 할 수 있는 일을 알려 준다', {skip: !hasTmux}, () => {
+  const settings = asSettings();
+  settings.presets.C1 = structuredClone(settings.presets.B);
+  settings.blocked = [{model: 'claude-t-sonnet', roles: ['worker-hard'], reason: '어려운 일 금지'}, {model: 'claude-t-opus', roles: ['conductor'], reason: '감독 금지'}];
+  const r = rig('compare', settings);
+  const HARD = ['--profile', 'worker', '--difficulty', 'hard'];
+  try {
+    r.ok(r.run('runners', 'compare', 'on', '--presets', 'C1,B', '--revision', revisionOf(r.home), '--reason', '시험'), '비교 켜기');
+    const OFF = 'kadan runners compare off --revision N --reason <이유>';
+    for (let i = 0; i < 2; i++) {
+      const no = r.start('m-h', ...HARD);
+      r.refused(no, 'm-h', /정책으로 막은 모델: claude-t-sonnet — 어려운 일 금지/);
+      const line = no.stderr.split('\n').find(text => text.includes('정책으로 막은 모델'));
+      for (const part of [`${OFF}로 비교 모드를 끈 뒤 kadan runners set worker-hard --preset C1로 설정값을 바꾸거나`,
+        'kadan runners unblock claude-t-sonnet --roles worker-hard --revision N --reason <이유>', '--difficulty hard 없이 --as'])
+        assert.ok(line.includes(part), `한 줄에 ${part} — ${line}`);
+      assert.doesNotMatch(no.stderr, HARD_NOTICE);
+      assert.equal(picksOf(r.home), 0, '거절은 예약을 남기지 않는다');
+    }
+    // 비교 중인 프리셋의 다른 자리도 바꿀 수 없으므로 같은 안내다.
+    r.refused(r.start('m-c', '--profile', 'conductor'), 'm-c', /compare off .*끈 뒤 kadan runners set conductor로/);
+    // 막지 않은 보통 작업자는 예전처럼 예약 하나를 만들고 뜬다.
+    r.ok(r.start('m-w', '--profile', 'worker'), '보통 작업자');
+    assert.equal(picksOf(r.home), 1);
+    // 비교 중에는 그 프리셋을 못 바꾸고, 안내대로 끄면 바꿀 수 있고 그 뒤에는 뜬다.
+    const set = () => r.run('runners', 'set', 'worker-hard', '--runner', 'claude', '--model', 'claude-t-fable', '--effort', 'high',
+      '--revision', revisionOf(r.home), '--reason', '시험');
+    assert.notEqual(set().status, 0);
+    r.ok(typed(r, OFF), OFF);
+    r.ok(set(), '끈 뒤 설정');
+    r.ok(r.start('m-h', ...HARD), '바꾼 뒤');
+    assert.equal(r.started('m-h').cmd, CMD.fable);
   } finally { r.cleanup(); }
 });
 
