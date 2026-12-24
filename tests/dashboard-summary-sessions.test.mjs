@@ -59,7 +59,7 @@ test('요약의 비서 칸: 살아 있으면 true, tmux가 부재를 확정하�
   needsSocket, async t => {
     const f = dashboardFixture({count: 2}), mode = fakeTmux(t);
     mode('alive');
-    const port = await serve(t, f.home, createDashboardReaders(f.home));
+    const port = await serve(t, f.home, createDashboardReaders(f.home, {sessionWaitMs: 10_000}));
     for (const [name, secretary] of [['alive', true], ['other', false], ['no-server', false], ['no-socket', false],
       ['denied', null], ['refused', null], ['broken', null], ['alive', true]]) {
       mode(name);
@@ -75,15 +75,23 @@ test('요약의 비서 칸: 살아 있으면 true, tmux가 부재를 확정하�
 test('요약의 세션 조회가 대기 한도를 넘으면 꺼짐이 아니라 모름이고 한도 안에 답한다', needsSocket, async t => {
   const f = dashboardFixture({count: 2}), mode = fakeTmux(t);
   const {loadSummary} = createDashboardReaders(f.home, {sessionWaitMs: 200});
-  // 첫 조회 비용(조회 캐시 만들기)을 먼저 치러 아래 시간에 섞이지 않게 한다.
+  // 진행 중인 세션 조회는 판독기끼리 같이 쓴다. 한도가 긴 판독기로 끝까지 기다려, 앞 조회의 늦은 답이 다음 조회나
+  // 다음 시험에 섞이지 않게 한다. 가짜 tmux가 뜨는 데만 200ms를 넘길 수 있어 준비 조회도 이것으로 한다.
+  const {loadSummary: settle} = createDashboardReaders(f.home, {sessionWaitMs: 10_000});
   mode('alive');
-  await loadSummary();
+  await settle();
   mode('slow');
   const from = performance.now();
-  const out = await loadSummary();
+  const out = await loadSummary(), took = performance.now() - from;
+  const late = await settle(), waited = performance.now() - from;
+  mode('no-server');
+  const next = await settle();
   assert.equal(out.secretary, null);
   assert.match(out.errors.join('\n'), /생존 못 읽음.*시간 초과/);
-  assert.ok(performance.now() - from < 1800, 'tmux가 끝날 때까지(2초) 기다리지 않는다');
+  assert.ok(took < 1800, 'tmux가 끝날 때까지(2초) 기다리지 않는다');
+  assert.equal(late.secretary, true, '한도를 넘긴 그 조회에 합류해 늦은 답을 받는다');
+  assert.ok(waited >= 1900, `늦은 조회가 끝난 뒤에 다음으로 간다: ${Math.round(waited)}ms`);
+  assert.equal(next.secretary, false, '앞 조회의 늦은 답이 섞이지 않는다');
 });
 
 test('tmux가 늦는 동안에도 같은 서버의 다른 요청이 요약보다 먼저 답한다', needsSocket, async t => {

@@ -9,6 +9,7 @@ import path from 'node:path';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
+import {buildSystemStatus} from '../src/today-details.mjs';
 import {createDashboardReaders} from '../src/commands/tree-wall.mjs';
 import {watchProcessName} from '../src/watch-system.mjs';
 import {CYCLE_STALE_MS, CYCLE_RECORD_MS} from '../src/watch-cycle.mjs';
@@ -73,6 +74,43 @@ test('감시기가 둘 떠 있으면 지금처럼 마지막 주기 기록으로 
     assert.equal(at({ok: true, ago: CYCLE_STALE_MS + 1000}), 'stale');
   }
   assert.equal(stateOf({processes: two, sessions: watchSession})[0], 'starting');
+});
+
+// 주기 기록 하나를 그대로 넣어 판정만 본다. session: 감시기 세션이 살아 있음(true)·없음(false)·세션 목록 못 읽음(null).
+function judge({processes, session, cycle}) {
+  const time = Date.now();
+  const lastWatchCycle = cycle && {kind: 'watch-cycle', ...cycle,
+    t: typeof cycle.t === 'number' ? new Date(time + cycle.t).toISOString() : cycle.t};
+  return buildSystemStatus({scan: {lastAutopilot: null, lastWatchCycle}, time, runtimeKnown: session !== null,
+    aliveBySession: session ? {'kadan-watch': {alive: true}} : {}, watchProcesses: processes}).watch.state;
+}
+const two = [7, 8].map(pid => ({pid, startedAt: new Date(Date.now() - HOUR).toISOString()}));
+
+test('pid가 없거나 숫자가 아닌 주기 기록: 프로세스를 하나로 못 가리면 기록의 시각과 결과로 판정한다', () => {
+  for (const pid of [undefined, null, 'x', 7]) {
+    for (const seen of [{processes: undefined, session: true}, {processes: undefined, session: null},
+      {processes: two, session: true}, {processes: two, session: null}]) {
+      const at = cycle => judge({...seen, cycle: {pid, ...cycle}});
+      const label = `pid ${pid}, 세션 ${seen.session}, 프로세스 ${seen.processes?.length}`;
+      assert.equal(at({ok: true, t: -MIN}), 'ok', label);
+      assert.equal(at({ok: false, t: -MIN}), 'error', label);
+      assert.equal(at({ok: true, t: -CYCLE_STALE_MS - 1000}), 'stale', label);
+      assert.equal(at({ok: false, t: -CYCLE_STALE_MS - 1000}), 'stale', label);
+    }
+  }
+  // 프로세스가 하나면 지금처럼 자기 pid의 기록만 자기 것이다.
+  const single = pid => judge({processes: two.slice(0, 1), session: true, cycle: {pid, ok: true, t: -MIN}});
+  assert.deepEqual([single(7), single(8), single(undefined)], ['ok', 'unknown', 'unknown']);
+});
+
+test('세션 목록도 못 읽고 쓸 만한 주기 기록도 없으면 시작 중으로 꾸미지 않고 모름이다', () => {
+  const unusable = [null, ...['not-a-date', undefined, MIN].flatMap(t => [{pid: 7, ok: true, t}, {ok: false, t}])];
+  for (const cycle of unusable) {
+    const label = JSON.stringify(cycle);
+    assert.equal(judge({processes: undefined, session: null, cycle}), 'unknown', label);
+    assert.equal(judge({processes: undefined, session: false, cycle}), 'absent', label);
+    assert.equal(judge({processes: undefined, session: true, cycle}), 'starting', `세션은 살아 있다: ${label}`);
+  }
 });
 
 // 대시보드 서버가 쓰는 실제 연결: 가짜 tmux(세션 없음)와 가짜 ps(이 홈의 감시기 이름 한 줄)만 PATH 앞에 둔다.

@@ -292,10 +292,11 @@ const WATCH_LABELS = {
 function watchStateOf({processes, watchSession, cycle, time}) {
   if (processes === null) return 'unknown';
   if (processes === undefined ? watchSession === false : !processes.length) return 'absent';
-  if (processes === undefined && watchSession === null && !cycle) return 'unknown';
-  // 어느 프로세스의 기록인지 가릴 수 없으면(세션만 봄·감시기가 둘) 마지막 주기 기록을 쓴 pid를 그대로 믿는다.
-  const worker = processes?.length === 1 ? processes[0] : {pid: Number(cycle?.pid), startedAt: null};
-  return cycleStatus(cycle ? [cycle] : [], worker, time).state;
+  if (processes?.length === 1) return cycleStatus(cycle ? [cycle] : [], processes[0], time).state;
+  // 어느 프로세스의 기록인지 가릴 수 없으면(세션만 봄·감시기가 둘) 기록의 pid를 따지지 않고 시각과 결과만 본다.
+  const {state} = cycleStatus(cycle ? [{...cycle, pid: 0}] : [], {pid: 0, startedAt: null}, time);
+  // 여기서 '시작 중'은 쓸 만한 기록이 없다는 뜻이다. 세션도 못 읽었으면 감시기가 떠 있는지조차 모른다.
+  return state === 'starting' && processes === undefined && watchSession === null ? 'unknown' : state;
 }
 
 export function buildSystemStatus({scan, aliveBySession, runtimeKnown, watchProcesses, time}) {
