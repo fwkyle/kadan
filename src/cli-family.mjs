@@ -1,6 +1,8 @@
 // 역할 이름·모델 계열 표시와 계열 충돌 경고 (HW-3-impl: cli.mjs에서 옮김)
 import { resolveLedgerBy } from "./ledger.mjs";
 import { boardFromRole } from "./board.mjs";
+import { launchIdentityOf } from "./ai-identity.mjs";
+import { advanceStart, isLifecycle, shownStart } from "./lifecycle-tail.mjs";
 
 export function dutyHead(role) {
   if (typeof role !== "string" || !role) return "";
@@ -26,15 +28,24 @@ export function modelFamily(model) {
   return "모름";
 }
 
+// 짧은 옵션(-m)으로 준 모델. `--model`이 한 글자라도 있는 명령은 읽지 않는다 — 그 읽기는 describeStartCmd의 규칙 그대로 둔다.
+// 새 기록을 쓰는 describeStartCmd와 옛 기록을 보이는 startModel이 같은 답을 내게 여기 하나만 둔다.
+export function shortOptionModel(cmd) {
+  return typeof cmd === "string" && !cmd.includes("--model") ? launchIdentityOf(cmd).model : undefined;
+}
+
+// start 기록의 모델. 모델 칸이 비었으면 -m으로 띄운 옛 기록인지 명령에서 본다. 모르면 undefined다.
+export function startModel(start) {
+  const recorded = typeof start?.model === "string" ? start.model.trim() : "";
+  return recorded || shortOptionModel(start?.cmd);
+}
+
 export function startDisplay(start) {
   const harness =
     typeof start?.harness === "string" && start.harness.trim()
       ? start.harness.trim()
       : "모름";
-  const model =
-    typeof start?.model === "string" && start.model.trim()
-      ? start.model.trim()
-      : "모름";
+  const model = startModel(start) ?? "모름";
   return {
     harness,
     model,
@@ -57,28 +68,28 @@ export function launchOrigin(start) {
     ...(start.overrideKind === "as" ? {as: true} : {})};
 }
 
-function lastStartModel(entries, role) {
-  const last = (entries ?? []).filter((entry) => entry?.kind === "start" && entry.role === role).at(-1);
-  return typeof last?.model === "string" && last.model ? last.model : undefined;
-}
-
-// 검수자에게 보낼 때만 같은 판 작업자 최신 start 모델과 계열을 비교한다.
+// 검수자에게 보낼 때만 같은 판 작업자와 모델 계열을 비교한다. 모델은 지금(끈 역할은 마지막) 세대를 띄운 기록에서 읽는다:
+// 살아 있는 역할에 다시 친 start에는 모델이 없어, 그것을 읽으면 계열이 달라도 모름으로 겹침이 됐다.
 // 겹치거나 한쪽이 모름이면 경고·원장만 남기고, 전송은 막지 않는다.
+// 이미 읽은 `entries`를 한 번만 훑는다(역할별 원장 재읽기 없음). 원장이 10배면 이 한 번 훑기만 10배다.
 export function familyConflictAlerts({ role, session, entries = [], source, env } = {}) {
   if (dutyHead(role) !== "검수자") return [];
   const board = boardFromRole(role);
-  const latestWorkerStart = new Map();
+  const workers = new Map();
+  let reviewer = null;
   for (const entry of entries) {
-    if (entry?.kind !== "start") continue;
+    if (!isLifecycle(entry)) continue;
+    if (entry.role === role) reviewer = advanceStart(reviewer, entry);
     if (dutyHead(entry.role) !== "작업자") continue;
     if (boardFromRole(entry.role) !== board) continue;
-    latestWorkerStart.set(entry.role, entry);
+    const state = advanceStart(workers.get(entry.role), entry);
+    if (state) workers.set(entry.role, state);
   }
-  const reviewerModel = lastStartModel(entries, role);
+  const reviewerModel = startModel(shownStart(reviewer));
   const reviewerFamily = modelFamily(reviewerModel);
   const out = [];
-  for (const [workerRole, start] of latestWorkerStart) {
-    const workerModel = typeof start.model === "string" && start.model ? start.model : undefined;
+  for (const [workerRole, state] of workers) {
+    const workerModel = startModel(shownStart(state));
     const workerFamily = modelFamily(workerModel);
     if (reviewerFamily !== "모름" && workerFamily !== "모름" && reviewerFamily !== workerFamily) continue;
     const shownWorker = workerModel ?? "모름";

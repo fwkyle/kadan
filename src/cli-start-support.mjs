@@ -1,5 +1,6 @@
 // start·stop 보조 — 창 선택·로티 사전 점검·시작/종료 기록 (HW-3-impl: cli.mjs에서 옮김)
 import { conversationOf } from "./conversation-ref.mjs";
+import { shortOptionModel } from "./cli-family.mjs";
 import { INLINE_FLAG } from "./inline-screen.mjs";
 import { openTaskIds } from "./handover-state.mjs";
 import { spawnSync } from "node:child_process";
@@ -239,7 +240,8 @@ export function describeStartCmd(cmd) {
   // 2026-09-12 실측), 값이 나오면 그것을 쓴다. 못 읽었고 카단이 만든 꼴일 때만 낱말 목록에서 `--model` 다음 낱말을 읽는다.
   const at = plain.indexOf("--model");
   const model = text.match(/--model[=\s]+["']*([^\s"']+)["']*/)?.[1]
-    ?? (cameFromKadan && at >= 0 ? plain[at + 1] : undefined);
+    ?? (cameFromKadan && at >= 0 ? plain[at + 1] : undefined)
+    ?? shortOptionModel(text);
   return {
     ...(harness ? { harness } : {}),
     ...(model ? { model } : {}),
