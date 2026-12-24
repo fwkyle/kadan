@@ -219,6 +219,17 @@ function supervisorFollowupAt(work,terminalAt,context){
  if(captured!==undefined)return captured;
  return (work.history||[]).find(handledBySupervisor(work,terminalAt,context.transfers))?.at;
 }
+// 카드의 후속 담당(resolutionOwner)을 적은 시각. 카드에는 마지막 갱신 시각만 있어, 인계 뒤에 다른 칸만 고친 카드는 이력에서 찾는다.
+// 상태·활동이 바뀐 줄은 담당도 새로 적은 것이다(card-store.mjs update). 이력을 못 읽으면 마지막 갱신 시각이다(더 따라가지 않는 쪽).
+// 데이터가 10배면? 원장은 읽지 않는다. 떠난 감독 이름이 남은 채 인계 뒤에 고친 카드만 그 카드 이력 하나를 읽는다.
+function resolutionOwnerAt(home,card,transfers){
+ const name=card.resolutionOwner;
+ if(!name||!transfers.some(e=>e.from===name&&Date.parse(e.t)<Date.parse(card.at)))return card.at;
+ try{
+  const rows=readStream(home,`cards/${card.key}/events.jsonl`);
+  return rows.findLast((row,i)=>['resolutionOwner','status','activity'].some(k=>row[k]!==rows[i-1]?.[k]))?.at??card.at;
+ }catch{return card.at;}
+}
 function followupFor(home,work,executions,context,now=stamp()){
  let automatic=null,error=context.error,terminalAt=null;
  try{
@@ -231,7 +242,9 @@ function followupFor(home,work,executions,context,now=stamp()){
  }
  catch{error='자동 왕복 기록 조회 실패';}
  const decisions=context.decisions.filter(d=>d.work===work.key||work.executions.some(c=>c.key===d.card));
- const followup=workFollowup(work,executions,{automatic,decisions,error});
+ const transfers=context.transfers??[];
+ const followup=workFollowup(work,executions.map(c=>({...c,resolutionOwnerAt:resolutionOwnerAt(home,c,transfers)})),
+  {automatic,decisions,error,transfers});
  const identity=context.identity||taskIdentity(context.cards||[]),keys=new Set(work.executions.map(x=>x.key));
  // 목록(operationsFlowSummaries)은 문맥에서 한 번 센 표를 더한다. 표가 없는 문맥(상세·시험)은 예전처럼 직접 거른다.
  const linkedWatchCalls=context.watchCallsByKey?[...keys].reduce((n,key)=>n+(context.watchCallsByKey.get(key)??0),0)
@@ -276,7 +289,8 @@ export function operationsFlowSummaries(home,works,snapshot={}){
     }
    }
    const executions=work.executions.map(link=>executionModel(home,link,context.cards,records,context.identity,context.histories));
-   return [work.key,followupFor(home,work,executions,context,now)];
+   // effectiveOwner: 확정된 인계를 따라간 지금 책임 감독. followup.owner는 다음에 움직일 사람이라 다를 수 있다.
+   return [work.key,{...followupFor(home,work,executions,context,now),effectiveOwner:work.owner}];
  }));
 }
 // 목록: 후속 판정 재료(ROW.work — 실행 주소가 있는 send·done, 인계, 감시 호출; 일반 우편은 읽지 않는다)의 주소만
