@@ -221,10 +221,11 @@ function supervisorFollowupAt(work,terminalAt,context){
 }
 // 카드의 후속 담당(resolutionOwner)을 적은 시각. 카드에는 마지막 갱신 시각만 있어, 인계 뒤에 다른 칸만 고친 카드는 이력에서 찾는다.
 // 상태·활동이 바뀐 줄은 담당도 새로 적은 것이다(card-store.mjs update). 이력을 못 읽으면 마지막 갱신 시각이다(더 따라가지 않는 쪽).
-// 데이터가 10배면? 원장은 읽지 않는다. 떠난 감독 이름이 남은 채 인계 뒤에 고친 카드만 그 카드 이력 하나를 읽는다.
+// 데이터가 10배면? 원장은 읽지 않는다. 확정된 인계로 떠난 이름이 남은 채 그 뒤에 고친 카드만 그 카드 이력 하나를 읽는다.
 function resolutionOwnerAt(home,card,transfers){
  const name=card.resolutionOwner;
- if(!name||!transfers.some(e=>e.from===name&&Date.parse(e.t)<Date.parse(card.at)))return card.at;
+ const left=e=>e.phase==='transferred'&&e.from===name&&Date.parse(e.t)<Date.parse(card.at);
+ if(!name||!transfers.some(left))return card.at;
  try{
   const rows=readStream(home,`cards/${card.key}/events.jsonl`);
   return rows.findLast((row,i)=>['resolutionOwner','status','activity'].some(k=>row[k]!==rows[i-1]?.[k]))?.at??card.at;

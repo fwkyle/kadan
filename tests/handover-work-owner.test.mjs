@@ -29,6 +29,7 @@ import {resetSlimInputs} from '../src/dashboard-ledger-inputs.mjs';
 import {floor} from '../src/floor.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createWatchLedgerHandle, isWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
+import {DatabaseSync} from 'node:sqlite';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
 
 const A = 'hw-감독', B = 'hw-감독-2', C = 'hw-감독-3', WORKER = 'hw-작업자', SUPER = 'hw-상위', WORK = 'demo/work';
@@ -358,6 +359,10 @@ test('오늘 패널: 인계 뒤에 온 같은 이름 앞 경보와 무관한 이
   f.put({kind: 'alert', id: 'al-other', alertKind: '멈춤', by: 'watch', role: 'zz-작업자', recipient: '다른-감독'});
   for (const [route, read] of todayReaders(f.home)) {
     assert.deepEqual(read(todayUrl(f.home)).attention.alerts.items.map(i => i.id), ['al-1'], route);
+    const every = read(new URL('http://x/api/dashboard/today?scope=all')).attention.alerts.items;
+    const other = every.find(i => i.id === 'al-other');
+    assert.deepEqual([other.workKey, other.repo], [null, null], `${route}: 맥락 없는 경보의 빈 값은 null이다`);
+    read(todayUrl(f.home));
     const before = read.info();
     read(todayUrl(f.home));
     assert.equal(read.info().ledger, before.ledger, `${route}: 바뀐 것이 없으면 원장을 다시 읽지 않는다`);
@@ -400,6 +405,26 @@ for (const [name, act, owner] of CASES) for (const status of ['open', 'hold']) {
     assert.deepEqual([f.cards.get(f.execution).resolutionOwner, f.works.get(WORK).turnOwner], [A, A], '저장 원문');
   });
 }
+
+test('후속 담당을 읽을 때 카드 이력은 확정된 인계 뒤에 고친 카드만 한 번 읽는다', t => {
+  const f = handed(t), {prepare} = DatabaseSync.prototype;
+  let reads = 0;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
+    const statement = prepare.call(this, sql, ...rest);
+    if (!/^SELECT payload AS payload FROM events WHERE stream=\? ORDER BY seq$/.test(sql)) return statement;
+    const {iterate} = statement;
+    statement.iterate = (...args) => { if (args.includes(`cards/${f.execution}/events.jsonl`)) reads++;return iterate.apply(statement, args); };
+    return statement;
+  });
+  const count = () => { reads = 0;operationsFlowSummaries(f.home, [f.works.get(WORK)]);return reads; };
+  const base = count(); // 요약이 원래 하던 읽기
+  f.handover(A, B, 'prepared', 'accepted');f.card({title: '확정 전 고침'});
+  assert.equal(count() - base, 0, '확정 전');
+  f.handover(A, B, 'transferred');
+  assert.equal(count() - base, 0, '확정 뒤, 카드를 고치지 않음');
+  f.card({title: '확정 뒤 고침'}, B);
+  assert.equal(count() - base, 1, '확정 뒤 고친 카드');
+});
 
 test('인계와 무관한 이름과 인계 뒤에 다시 적은 이름은 바꾸지 않는다', t => {
   for (const who of ['@user', WORKER, '다른-감독']) {

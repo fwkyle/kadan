@@ -353,9 +353,10 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
   const alertRowsRaw = [];
   for (const alert of alerts.values()) {
     if (alert.resolved === true || SILENTLY_CLOSED.has(alert.alertKind)) continue;
-    const ctx = roleContext.get(alert.role) ?? roleContext.get(holderOf(alert));
-    if (!allScope && !ctx) continue;
-    alertRowsRaw.push(buildAlertItem(alert, {workKey: ctx?.workKey, repo: ctx?.repo, sessionOf, iso, cut}));
+    const found = roleContext.get(alert.role) ?? roleContext.get(holderOf(alert));
+    if (!allScope && !found) continue;
+    const ctx = found ?? {workKey: null, repo: null};
+    alertRowsRaw.push(buildAlertItem(alert, {workKey: ctx.workKey, repo: ctx.repo, sessionOf, iso, cut}));
   }
   const alertRows = sortBy(alertRowsRaw, item => (item.at ? Date.parse(item.at) : null), item => item.id, -1);
   const stuckResult = runtimeKnown

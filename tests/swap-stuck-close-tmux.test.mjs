@@ -12,9 +12,10 @@ delete process.env.TMUX;delete process.env.TMUX_PANE;
 const options = {skip: !hasTmux, timeout: 90_000};
 const OLD = 'qa-감독', NEXT = 'qa-감독-2', THIRD = 'qa-감독-3', WORKER = 'qa-작업자', TOP = 'qa-상위', WORK = 'qa/work';
 const DONE = /인계 전환 완료/;
-const setup = async () => {
+const setup = async (before = () => {}) => {
   const rig = swapRig({parents: {[WORKER]: OLD, [OLD]: TOP, [TOP]: '@user'}, by: TOP});
   await rig.start(OLD, IDLE, 'conductor');
+  before(rig);
   const s = await rig.prepareSwap(OLD, NEXT);
   rig.status = () => rig.json(['swap', 'status', s.id]);
   rig.refused = (command, why) => {
@@ -56,11 +57,12 @@ test('TODO-924 실제 swap: 보류가 아닌 전송 전 거절(시작 기록과 
 });
 
 test('TODO-924 실제 swap: 편지 전에 후임이 사라지면 abort가 후임 없이 닫고, 안내대로 새 후임에게 다시 넘길 수 있다', options, async () => {
-  const {rig, s} = await setup();
+  // 선임이 맡았던 업무와 살아 있는 다른 감독의 업무.
+  const {rig, s} = await setup(async ({home}) => {
+    for (const key of [WORK, 'qa/other']) new WorkStore(home).create({key, title: '업무', goal: '목표', scope: '범위',
+      acceptance: '조건', owner: key === WORK ? OLD : TOP, repoPath: home});
+  });
   try {
-    const works = new WorkStore(rig.home);
-    for (const key of [WORK, 'qa/other']) works.create({key, title: '업무', goal: '목표', scope: '범위', acceptance: '조건',
-      owner: key === WORK ? NEXT : TOP, repoPath: rig.home});
     rig.held();
     rig.refused('abort', /후임이 살아 있어/);
     rig.kill(NEXT);
