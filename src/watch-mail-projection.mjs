@@ -4,6 +4,7 @@ import path from 'node:path';
 import {beginWatchReplay, watchMetric} from './watch-replay-metrics.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {domainProjector} from './ledger-domains.mjs';
+import {transferredTasks, shortTask} from './mail-routing.mjs';
 import {sourceViewValues} from './ledger-view.mjs';
 import {taskIdentity, taskConnectionError, projectedCompletionKey} from './task-identity.mjs';
 
@@ -11,7 +12,8 @@ const DOMAIN = 'watch';
 const verified = new Map();
 const schema = `
   CREATE TABLE watch_mail_projection (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
-  CREATE TABLE watch_mail_completions (key TEXT PRIMARY KEY) WITHOUT ROWID;
+  CREATE TABLE watch_mail_completions (key TEXT PRIMARY KEY, role TEXT NOT NULL, short_task TEXT) WITHOUT ROWID;
+  CREATE INDEX watch_mail_completion_transfer ON watch_mail_completions(role, short_task);
 `;
 const addressSchema = `CREATE TABLE IF NOT EXISTS watch_mail_addresses
   (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)`;
@@ -92,7 +94,8 @@ export function applyWatchMailProjection(home, db, source, info, cards, metrics 
     const query = db.prepare(`SELECT r.stream,r.seq,v.position,v.routine
       FROM views v JOIN source_rows r USING(position)
       WHERE v.domain='' AND v.position>? AND v.position<=? ORDER BY v.position LIMIT 256`);
-    const done = db.prepare('INSERT OR IGNORE INTO watch_mail_completions VALUES(?)');
+    const done = db.prepare('INSERT OR IGNORE INTO watch_mail_completions VALUES(?,?,?)');
+    const release = db.prepare('DELETE FROM watch_mail_completions WHERE role=? AND short_task=?');
     const insert = db.prepare('INSERT INTO views VALUES(?,?,?)');
     let applied = 0;
     while (true) {
@@ -103,7 +106,13 @@ export function applyWatchMailProjection(home, db, source, info, cards, metrics 
         const value = values[index];
         const raw = (row.stream === 'ledger.jsonl' ? projector.legacy([value]) : projector.rows([value]))[0];
         const entry = identity.projectEntry(raw), completion = projectedCompletionKey(entry);
-        const duplicate = completion !== null && !done.run(completion).changes;
+        // task-identity.mjs project와 같은 규칙: 확정 인계는 넘긴 역할의 완료 기억을 푼다. 지운 만큼 센 수도 줄인다.
+        const moved = transferredTasks(entry);
+        for (const id of moved?.ids ?? []) {
+          meta.completed -= Number(release.run(JSON.stringify(moved.from), id).changes);
+        }
+        const duplicate = completion !== null && !done.run(completion, JSON.stringify(entry.role),
+          shortTask(entry.taskId)).changes;
         if (completion !== null && !duplicate) meta.completed++;
         if (!duplicate && !taskConnectionError(entry)) {
           insert.run(DOMAIN, row.position, row.routine);meta.count++;

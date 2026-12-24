@@ -132,7 +132,8 @@ test('우편함 읽기: 좁은 읽기와 전체 읽기가 같은 줄·같은 순
   for (const kind of ['send', 'mail-read', 'mail-cancel', 'start', 'stop', 'handover', 'done', 'watch-mail-reminder']) {
     assert.ok(narrow.some(entry => entry.kind === kind), `${kind} 줄이 있다`);
   }
-  assert.equal(narrow.filter(entry => entry.kind === 'done').length, 1, '완료 우편이 달린 done 한 줄(중복 done은 완료 우편이 없다)');
+  assert.equal(narrow.filter(entry => entry.kind === 'done').length, 2,
+    '과거 원문의 done과 완료 우편이 달린 done 한 줄씩(중복 done은 접는다)');
   assert.equal(narrow.filter(entry => entry.kind === 'watch-mail-reminder').length, 2, '넣은 알림만(과거 원문 1 + 새 영역 1)');
   assert.ok(narrow.every(entry => !Object.hasOwn(entry, '_ledgerOrder')), '저장 순번은 밖으로 내지 않는다');
   assert.ok(!narrow.some(entry => ['watch-cycle', 'alert', 'plan', 'dispatch', 'window'].includes(entry.kind)));

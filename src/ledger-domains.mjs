@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {appendStream,readStream,storageSnapshot,storageTransaction,assertWritable,SEND_MAIL_ROWS} from './storage.mjs';
-import {isMailTransfer} from './mail-routing.mjs';
+import {isMailTransfer,createSeenCompletions} from './mail-routing.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {storeWatchRequestContext} from './watch-request-context.mjs';
 
@@ -146,13 +146,16 @@ const explicitTaskKey = value => value.executionKey || (value.taskId?.includes('
 // 완료마다 전체 감시·우편 이력을 다시 훑지 않는다. 같은 짧은 ID의 다른 정식 주소도 함께
 // 보존해야 별칭 충돌을 판정할 수 있다. 인계는 다른 카드의 사건도 보존한다(중복 인계 ID).
 // 조회마다 새로 만들고 완료 이전 행만 넘기므로 미래 주소나 인계가 과거 판정을 바꾸지 않는다.
+// 완료와 결과 우편은 비어 있지 않은 문자열 ID로만 잇는다. ID가 없는 옛 완료와 옛 우편이 서로 '없음'으로 이어지면 안 된다.
+export const linkedMailId = value => typeof value === 'string' && value !== '';
 export function createCompletionIndex() {
   const positions=new Map(),tasks=new Map(),transfers=[],doneByMail=new Map();
   let count=0;
   return {positions,doneByMail,add(entry){
     const index=count++;
     if(!positions.has(entry))positions.set(entry,index);
-    if(entry?.kind==='done'&&!doneByMail.has(entry.completionMailId))doneByMail.set(entry.completionMailId,entry);
+    if(entry?.kind==='done'&&linkedMailId(entry.completionMailId)&&!doneByMail.has(entry.completionMailId))
+      doneByMail.set(entry.completionMailId,entry);
     if(isMailTransfer(entry)&&Array.isArray(entry.taskIds))transfers.push({entry,index});
     else if(validTask(entry||{})){
       const id=entry.taskId.split('/').at(-1);
@@ -215,7 +218,8 @@ export function createTaskCompletionChecker(entries, saved = null) {
   let lookup = saved;
   return (mail,request)=>{
     if(!request||!taskSend(request)||mail.systemGenerated!=='task-completion'||mail.completion!==true||
-      mail.replyFinal!==true||mail.transport!=='mailbox'||own(mail,'taskId')||mail.replyTo!==request.mailId)return false;
+      mail.replyFinal!==true||mail.transport!=='mailbox'||own(mail,'taskId')||!linkedMailId(mail.mailId)||
+      mail.replyTo!==request.mailId)return false;
     lookup??=completionHistory(entries);
     const done=lookup.doneByMail.get(mail.mailId),mailIndex=lookup.positions.get(mail),doneIndex=lookup.positions.get(done);
     if(!done||mailIndex===undefined||doneIndex>=mailIndex)return false;
@@ -318,13 +322,14 @@ function publicEvent(value) {
 }
 
 // 완료 사건의 첫 줄만 인정하는 거르개. 호출마다 새로 만들어 쓴다(증분 투영은 영역마다 하나씩 들고 이어 쓴다).
+// 확정 인계를 지나면 넘긴 역할의 그 작업은 다시 첫 완료부터 센다(completionRequest와 같은 뜻).
+// 인계 줄이 없는 영역(작업 원장)은 푸는 일이 없다. 조회 캐시(ledger-view.mjs done_seen)도 영역마다 같은 규칙이다.
 export function createUniqueDone() {
-  const seen = new Set();
+  const seen = createSeenCompletions();
   return entry => {
+    seen.release(entry);
     if (entry?.kind !== 'done' || !entry.role || !entry.taskId) return true;
-    const key = JSON.stringify([entry.role,entry.taskId,entry.executionKey || '']);
-    if (seen.has(key)) return false;
-    seen.add(key);return true;
+    return seen.add(entry.role,entry.taskId,JSON.stringify([entry.role,entry.taskId,entry.executionKey || '']));
   };
 }
 export function uniqueDone(rows) {
@@ -336,7 +341,9 @@ export function domainProjector(domain) {
   // 'mailbox'는 우편 영역에 세대 판정 근거(start·stop)를 원래 순서로 더한 조회다. 우편함 계산용이고 영역 표시는 'mail' 그대로다.
   const inDomain=kind => domain === 'mailbox' ? ledgerDomain(kind) === 'mail' || kind === 'start' || kind === 'stop' : ledgerDomain(kind) === domain;
   const mailDomain = domain === 'mail' || domain === 'mailbox';
-  const mailEvidence=value=>isMailTransfer(value)||value?.kind==='done'&&value.completionMailId;
+  // 완료 우편이 없는 done도 넣는다. 원발령 판정(completionRequest)은 다른 역할·다른 저장소의 완료까지 세어 짧은 주소를 해석한다.
+  // 빼면 전체 읽기에서 답이 온 질문이 우편함에서만 답 대기로 남는다(2026-12-24).
+  const mailEvidence=value=>isMailTransfer(value)||value?.kind==='done';
   // 우편함 조회는 '알림이 실제로 들어간' 감시 사건(sent)의 최소 정보만 더한다. 감시기와 같은 넣은 시각(deliveredAt)·세대 판정을 하려는 것이다.
   const reminderSent=value=>domain==='mailbox'&&value?.kind==='watch-mail-reminder'&&value.action==='result'&&value.delivery==='sent'&&value.held!==true&&value.stage!=='escalate'&&value.mailId&&value.role;
   const slimReminder=({kind,t,mailId,role,action,delivery})=>({kind,t,mailId,role,action,delivery});

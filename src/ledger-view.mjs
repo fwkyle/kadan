@@ -5,7 +5,7 @@ import path from 'node:path';
 import {storageMode, storageSnapshot, databaseIdentity} from './storage.mjs';
 import {ledgerStreams, createDomainValidator, domainProjector, legacyCorrupt,
   validateDomainEvent} from './ledger-domains.mjs';
-import {isMailTransfer} from './mail-routing.mjs';
+import {isMailTransfer, transferredTasks, shortTask} from './mail-routing.mjs';
 import {openLedgerView, resetLedgerView, storedValidatorState, storeSourceRow,
   metaGet, metaSet, viewDomains} from './ledger-view-store.mjs';
 import {storeLedgerFilters} from './ledger-view-filters.mjs';
@@ -220,9 +220,16 @@ function projectRow(state, counts, value, position, legacy) {
     const rows = legacy ? projector.legacy([value]) : projector.rows([value]);
     if (!rows.length) continue;
     const entry = rows[0], key = domain ?? '';
+    // createUniqueDone과 같은 규칙: 이 영역에 보이는 확정 인계가 넘긴 역할의 완료 기억을 푼다. 역할은 자료형을 지키려고 JSON 글자로 둔다.
+    const moved = transferredTasks(entry);
+    for (const id of moved?.ids ?? []) {
+      state.prepare('DELETE FROM done_seen WHERE domain=? AND role=? AND short_task=?')
+        .run(key, JSON.stringify(moved.from), id);
+    }
     if (entry?.kind === 'done' && entry.role && entry.taskId) {
       const done = JSON.stringify([entry.role, entry.taskId, entry.executionKey || '']);
-      if (!state.prepare('INSERT OR IGNORE INTO done_seen VALUES(?,?)').run(key, done).changes) continue;
+      if (!state.prepare('INSERT OR IGNORE INTO done_seen VALUES(?,?,?,?)')
+        .run(key, done, JSON.stringify(entry.role), shortTask(entry.taskId)).changes) continue;
     }
     state.prepare('INSERT INTO views VALUES(?,?,?)').run(key, position, routine);
     counts[key] ??= {total:0, visible:0};

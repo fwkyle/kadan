@@ -12,6 +12,7 @@ import {appendLedger, readLedger, readMailboxLedger, readSendLedger, readMailbox
 import {ledgerStreams, readLedgerState, createTaskCompletionChecker} from '../src/ledger-domains.mjs';
 import {readLedgerStateIncremental, readLedgerIncremental, resetIncremental} from '../src/ledger-incremental.mjs';
 import {readLedgerViewPage} from '../src/ledger-view.mjs';
+import {mailboxLetters} from '../src/mailbox-state.mjs';
 import {verifyStorage} from '../src/storage-migration.mjs';
 import {appendStream, readStream, storageTransaction} from '../src/storage.mjs';
 import {STREAMS, LEGACY, freshHome, build, outcome} from './helpers/ledger-integrity-rig.mjs';
@@ -43,6 +44,9 @@ const failures = home => Object.entries(READS).flatMap(([name, read]) => {
   const {error} = outcome(() => read(home));
   return error === undefined ? [] : [`${name}: ${error}`];
 });
+// 인계 책임이 충돌하는 원장은 우편함이 거절한다. 그때는 같은 문구로 거절하는지 본다.
+const replyStates = entries => outcome(() => mailboxLetters(entries)
+  .map(({mailId, replyStatus, finalReplyId}) => [mailId, replyStatus, finalReplyId]));
 const completionsOf = entries => entries.filter(entry => entry?.systemGenerated === 'task-completion');
 // 모든 읽기 길이 받고, 좁은·증분·조회 캐시 결과가 전체 읽기와 같고, 완료 우편이 모두 원발령의 답으로 인정된다.
 function assertReadable(home, where) {
@@ -56,11 +60,15 @@ function assertReadable(home, where) {
   const linked = readLinkedLedger(home, linkedKinds);
   assert.deepEqual(linked.legacy, state.legacy, `${where}: 연결 줄의 과거 원문`);
   assert.deepEqual(linked.kept.map(({order, entry}) => ({...entry, _ledgerOrder: order})), state.ordered.filter(linkedKinds), `${where}: 연결 줄`);
-  // 답장 판정은 저장된 사건 전부로 본다. 중복 완료를 접은 조회에서는 완료 줄 자체가 빠질 수 있다(이 시험이 보는 것과 다른 규칙).
-  // 원본 사건 기준이라, 완료 우편 없는 완료를 뺀 우편함 조회의 답장 판정은 여기서 보장하지 않는다(TODO:KDN-TODO-847).
+  // 답장 판정은 저장된 사건 전부를 기준으로 하고, 중복 완료를 접은 통합 조회와 좁은 우편함도 같은 답을 내야 한다.
   const stored = [...state.legacy, ...state.ordered], accepts = createTaskCompletionChecker(stored);
   const byId = new Map(stored.filter(entry => entry?.mailId && entry.kind === 'send').map(entry => [entry.mailId, entry]));
   for (const mail of completionsOf(stored)) assert.equal(accepts(mail, byId.get(mail.replyTo)), true, `${where}: 완료 답장 판정`);
+  for (const [name, rows] of [['전체 읽기', all], ['좁은 우편함', readMailboxLedgerNarrow(home)]]) {
+    const check = createTaskCompletionChecker(rows), sent = new Map(rows.filter(row => row.kind === 'send').map(row => [row.mailId, row]));
+    for (const mail of completionsOf(rows)) assert.equal(check(mail, sent.get(mail.replyTo)), true, `${where}: ${name} 완료 답장 판정`);
+    assert.deepEqual(replyStates(rows), replyStates(stored), `${where}: ${name} 답 대기`);
+  }
 }
 
 // ── 드문 조건 고정: 짧은 ID 발령 + 같은 짧은 ID를 쓰는 다른 저장소 카드의 줄 + 정식 주소 완료 ──

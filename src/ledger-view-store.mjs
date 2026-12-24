@@ -11,7 +11,9 @@ import {enableWal} from './storage.mjs';
 const APP_ID = 1262767154;
 const checked = new Map();
 // v2: 접두 체크포인트 표가 생겼다. 파일 이름을 바꿔 v1 파일(옛 코드의 감시기가 쓰는 중일 수 있음)은 건드리지 않는다.
-export const LEDGER_VIEW_VERSION = 2;
+// v3: 완료 우편이 없는 완료도 우편 영역에 담고, 확정 인계 뒤의 새 완료를 중복으로 접지 않는다. 저장된 views·done_seen이 달라져
+// 새 파일로 한 번 다시 만든다. 옛 코드의 감시기가 재시작 전까지 쓰는 v2 파일은 건드리지 않는다.
+export const LEDGER_VIEW_VERSION = 3;
 export const ledgerViewPath = home => path.join(home, '.cache', `ledger-view-v${LEDGER_VIEW_VERSION}.sqlite`);
 export const viewDomains = [null, 'tasks', 'mail', 'mailbox', 'system'];
 const schema = `
@@ -29,7 +31,9 @@ const schema = `
   CREATE TABLE seen_mail (key TEXT PRIMARY KEY) WITHOUT ROWID;
   CREATE TABLE completions (key TEXT PRIMARY KEY, position INTEGER NOT NULL) WITHOUT ROWID;
   CREATE TABLE last_orders (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
-  CREATE TABLE done_seen (domain TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(domain, key)) WITHOUT ROWID;
+  CREATE TABLE done_seen (domain TEXT NOT NULL, key TEXT NOT NULL, role TEXT NOT NULL, short_task TEXT,
+    PRIMARY KEY(domain, key)) WITHOUT ROWID;
+  CREATE INDEX done_seen_transfer ON done_seen(domain, role, short_task);
   CREATE TABLE views (domain TEXT NOT NULL, position INTEGER NOT NULL, routine INTEGER NOT NULL,
     PRIMARY KEY(domain, position)) WITHOUT ROWID;
   CREATE INDEX view_visible ON views(domain, routine, position);
