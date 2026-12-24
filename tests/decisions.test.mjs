@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {CardStore} from '../src/card-store.mjs';
+import {WorkStore} from '../src/work-store.mjs';
 import {appendStream} from '../src/storage.mjs';
 import {DecisionStore,decisionCommand} from '../src/decisions.mjs';
 import {createWallServer} from '../src/wall.mjs';
@@ -251,4 +252,22 @@ test('09-26 결정은 기본으로 오래된 요청부터 보이고, 정렬 단�
   first.click();
   assert.deepEqual(first.order(), ['c','b','a']);assert.equal(first.button.textContent, '정렬: 최신 순');assert.equal(first.button.attrs['aria-pressed'], 'true');
   assert.deepEqual(run(store).order(), ['c','b','a'], '새로 읽어도 고른 순서를 쓴다');
+});
+
+test('카드 결정: 같은 질문을 업무만 다르게 다시 요청하면 기존 결정을 돌려주지 않고 거절한다',()=>{
+ const f=fixture(),works=new WorkStore(f.home),by='시험-슈퍼감독';
+ for(const id of ['w1','w2'])works.create({key:`repo/${id}`,title:id,goal:'g',scope:'s',acceptance:'a',owner:'감독',repoPath:f.home});
+ const ask=(question,work)=>f.store.request('repo/card-a',{...input,question,...(work===undefined?{}:{work})},by);
+ const DIFFERENT={message:'같은 질문의 다른 내용: 기존 요청을 취소한 뒤 새 요청'};
+ const none=ask('업무 없이 물음?','없음'),linked=ask('업무와 물음?','repo/w1');
+ assert.throws(()=>ask('업무 없이 물음?','repo/w1'),DIFFERENT);
+ assert.throws(()=>ask('업무와 물음?','repo/w2'),DIFFERENT);
+ assert.throws(()=>ask('업무와 물음?','없음'),DIFFERENT);
+ // 같은 업무(적는 꼴만 다른 것 포함)의 재요청은 예전처럼 기존 결정을 돌려준다.
+ assert.equal(ask('업무 없이 물음?','없음').id,none.id);assert.equal(ask('업무 없이 물음?').id,none.id);
+ assert.equal(ask('업무와 물음?','repo/w1').id,linked.id);assert.equal(ask('업무와 물음?','work:repo/w1').id,linked.id);
+ assert.equal(f.store.list().length,2);
+ // 안내대로 취소한 뒤 새로 올리면 업무가 연결된다.
+ f.store.cancel(none.id,{revision:1,reason:'업무 연결'},by);
+ assert.equal(ask('업무 없이 물음?','repo/w1').work,'repo/w1');
 });
