@@ -307,10 +307,17 @@ export function runWaitLoop({
     return { code: 0, reason: "done", markers: fresh, final, via: hooked.length ? "hook" : "screen" };
   };
 
-  if (baselineMarkers) {
+  // 기준선이 없는 바닥(실운영 tmux)도 이미 도착한 훅 증거는 바로 확정한다. 그때 accumulated는 비어 있어 시작 전 화면 마커는 완료가 되지 않는다.
+  if (baselineMarkers || hook) {
     const immediate = inspect();
     if (immediate) return immediate;
   }
+
+  // 기다리는 카드가 정해져 있을 때, 화면에서 본 다른 카드의 표시(카드별 마지막 하나). 알리기만 하고 완료로 기록하지 않는다.
+  const otherMarkers = () => !hook?.taskMatches ? [] : lastPerTask(
+    [...existing, ...findDoneMarkers(stripAnsi(accumulated))].filter((marker) => !hook.taskMatches(marker.taskId)),
+    (marker) => marker.taskId
+  );
 
   while (now() - started < timeoutMs) {
     selectedFloor.waitForChange(session, intervalMs, observation.cursor);
@@ -334,7 +341,8 @@ export function runWaitLoop({
     const completed = inspect();
     if (completed) return completed;
     if (now() - lastChange >= quietMs) {
-      return incomplete({ code: 2, reason: "quiet" });
+      const others = otherMarkers();
+      return incomplete({ code: 2, reason: "quiet", ...(others.length ? { others } : {}) });
     }
   }
   return incomplete({ code: 3, reason: "timeout" });

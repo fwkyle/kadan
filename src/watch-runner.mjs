@@ -1177,12 +1177,16 @@ export async function runWatch({
           // 관찰하지 못했거나 한도 줄을 못 봤으면 '확인함'으로 표시하지 않는다. 한도 탐지와 같은 함수(끝 빈 줄 제거 + 훑는 범위)를 쓴다.
           const screen=roles.observations.get(a.session)?.screen;
           if(typeof screen!=='string'||![...screenDisconnects(screen).values()].some(l=>disconnectKind(l)==='한도'))continue;
-          restoredChecked.add(a.id);
           // 감시 수집 손잡이면 그 경보와 ocx 새로고침 기록만 종류 색인으로 읽는다(복원한 한도 경보마다 한 번).
           // 원장이 10배여도 그 경보 한 건과 새로고침 기록 수만큼이다.
           const ledgerHandle=watchLedgerHandle(entries);
           const shownAt=sinceMs(ledgerHandle?ledgerHandle.lastOf('alert',a.id):entries.findLast(e=>e?.kind==='alert'&&e.id===a.id));
-          if((ledgerHandle?ledgerHandle.kind(['ocx-refresh']):entries).some(e=>e?.kind==='ocx-refresh'&&sinceMs(e)>=shownAt))continue;
+          const refreshed=(ledgerHandle?ledgerHandle.kind(['ocx-refresh']):entries).some(e=>e?.kind==='ocx-refresh'&&sinceMs(e)>=shownAt);
+          // 두 조회가 성공한 뒤에만 '확인함'으로 적는다. 일시 실패한 경보는 다음 주기에 아직 열려 있으면 다시 본다.
+          // 이 데이터가 10배면? 주기당 조회는 '아직 실패 중인 경보 수 × 최대 2번'이라 그 경보가 10배면 조회도 10배다.
+          // 성공한 경보는 다시 보지 않으므로 평소(실패 없음)에는 전과 같이 경보마다 한 번이다.
+          restoredChecked.add(a.id);
+          if(refreshed)continue;
           refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});
         }catch{}
       }

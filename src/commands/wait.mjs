@@ -53,8 +53,14 @@ export function cmdWait(argv, flags) {
   } else {
     console.log("제한 시간 도달: 아직 진행 중일 수 있음");
   }
+  // 다른 카드의 표시는 아래 줄이 맡는다. 같은 표시를 두 줄로 말하지 않는다.
+  const others = result.others ?? [];
   for (const { taskId, result: outcome } of result.existing ?? []) {
+    if (others.some((marker) => marker.taskId === taskId)) continue;
     console.log(`시작 전부터 있던 마커: taskId=${taskId} 결과=${outcome} — 이번 대기에서 새로 나온 것이 아님, 완료로 기록하지 않음`);
+  }
+  for (const { taskId, result: outcome } of others) {
+    console.log(`다른 카드 마커: taskId=${taskId} 결과=${outcome} — 대기 대상이 아님, 완료로 기록하지 않음`);
   }
   process.exit(result.code);
 }
