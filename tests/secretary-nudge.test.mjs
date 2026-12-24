@@ -258,11 +258,14 @@ test('한도 메뉴를 닫아 지문이 바뀌어도 비서와 감시기를 합�
 
 // 1720b83d-2 = 79cfea67-3
 test('슈퍼감독·사람의 깨움 영수증은 같은 세대를 다시 연 뒤에도 60분 막고, 새 세대에는 걸리지 않는다', () => {
-  const reopened = world([start(), nudged(10), start({ t: at(5) })]);
+  // 다시 연 start에는 명령이 없다. 명령 있는 start는 stop 없이 같은 PID여도 새 세대라 앞 세대의 영수증에 걸리지 않는다.
+  const reopened = world([start(), nudged(10), start({ t: at(5), cmd: undefined, harness: undefined })]);
   assert.match(runNudge(reopened.args)[0].reason, /앞선 깨움/u);
   assert.equal(reopened.sends.length, 0);
   const restarted = world([start(), nudged(10), { kind: 'stop', session: SESSION }, start({ t: at(5) })]);
   assert.equal(runNudge(restarted.args)[0].outcome, 'nudged');
+  const relaunched = world([start(), nudged(10), start({ t: at(5) })]);
+  assert.equal(runNudge(relaunched.args)[0].outcome, 'nudged');
 });
 
 // 79cfea67-2: 실제 tmux 전송 함수(sendTmux)에 가짜 tmux·가짜 1초 대기를 꽂는다. during은 그 1초에 바뀐 화면이다.
@@ -336,9 +339,17 @@ test('감시기와 비서는 서로의 시도 줄을 같은 멈춤으로 읽는�
   const floorOf = sent => ({ name: 'tmux', list: () => [{ session: SESSION, alive: true, pid: '101' }],
     alive: () => true, pid: () => '101', read: () => STOPPED,
     send: () => { sent.push('x'); return { keyDelivery: 'sent' }; } });
-  const reopened = [start(), start({ t: at(300), reused: true })];
+  // 살아 있는 세션에 다시 친 start에는 명령·실행기가 없다(commands/start.mjs). 명령이 있으면 새로 띄운 세대다.
+  const reopened = [start(), start({ t: at(300), reused: true, cmd: undefined, harness: undefined })];
   assert.equal(generationStartedAt(reopened, SESSION), at(600));
   assert.equal(generationStartedAt([start(), { kind: 'stop', session: SESSION }, start({ t: at(1) })], SESSION), at(1));
+  // stop 없이 사라진 뒤 같은 PID로 새로 띄운 세션: 감시기와 비서가 모두 두 번째 시각을 세대로 읽고, 다시 쳐도 그대로다.
+  const relaunched = [start(), start({ t: at(200) })];
+  const retyped = [...relaunched, start({ t: at(100), reused: true, cmd: undefined, harness: undefined })];
+  for (const rows of [relaunched, retyped]) {
+    assert.equal(generationStartedAt(rows, SESSION), at(200));
+    assert.equal(collectRoles(floorOf([]), rows).observations.get(SESSION).startedAt, at(200));
+  }
   const observe = entries => collectRoles(floorOf([]), entries).observations;
   const watcherOver = (entries, sent) => new AutoContinueResume({ record: row => entries.push(row),
     sender: { hold: () => null, send: () => sent.push('watch') } });

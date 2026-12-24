@@ -214,6 +214,22 @@ test('전송 직전 확인 오류가 이어지면 0회, 재개마다 오류가 �
     const stuck = make(); stuck.fresh = () => 'error';
     for (let now = 0; now <= 3_600_000; now += 60_000) stuck.tick(now);
     assert.deepEqual([stuck.sent.length, stuck.actions().includes('attempt')], [0, false], `solo=${solo}`);
+    // 3회 연속이면 재예약을 멈춘다: 줄은 예약·취소 3쌍에서 더 늘지 않고, 작업자만 '한도'로 알린다(자유 세션은 경보 0건).
+    assert.deepEqual(stuck.actions(), Array(3).fill(['scheduled', 'cancelled']).flat(), `solo=${solo}`);
+    const lines = [...new Set(stuck.alerts.map(a => [a.kind, a.line].join(' ')))];
+    assert.deepEqual(lines, solo ? [] : ['한도 재개 직전 확인 3회 실패 — 자동 재개 중단'], `solo=${solo}`);
+    assert.deepEqual([...stuck.tick(3_660_000)], [], '멈춘 세션의 한도 경보를 더 가리지 않는다');
+    // 뒤늦게 확인이 되거나 새 429가 떠도 다시 예약하지 않는다(상한은 넓히지 않는다).
+    stuck.fresh = () => true; stuck.seen.screen = screen(2);
+    for (let now = 3_720_000; now <= 4_200_000; now += 60_000) stuck.tick(now);
+    assert.deepEqual([stuck.sent.length, stuck.entries.length], [0, 6], `solo=${solo}`);
+    // 2회 연속 뒤 보낸 재개가 있으면 연속은 처음부터 다시 센다: 재개마다 2회씩 실패해도 3회 모두 보낸다.
+    const twice = make(); let tries = 0;
+    twice.fresh = () => (tries++ % 3 < 2 ? 'error' : true);
+    for (let now = 0; now <= 7_200_000; now += 60_000) {
+      twice.seen.screen = screen(twice.sent.length + 1); twice.tick(now);
+    }
+    assert.deepEqual(twice.entries.filter(e => e.action === 'attempt').map(e => e.attempt), [1, 2, 3], `solo=${solo}`);
     // 재개할 때마다 첫 확인은 오류, 다음 확인은 통과한다. 보낸 뒤에는 새 429가 뜬다.
     const flaky = make(); let checks = 0;
     flaky.fresh = () => (checks++ % 2 === 0 ? 'error' : true);
@@ -402,10 +418,14 @@ test('감시 순회: 전송 직전 원장 읽기가 한 번 실패해도 같은 
 
 test('감시 순회: 전송 직전 읽기 실패가 이어지면 0회, 재개마다 한 번씩 실패해도 합계 3회다(작업자도 같다)', async () => {
   for (const role of [SOLO, WORKER]) {
-    const stuck = await simulate({screens: {[role]: () => screen(1)}, until: 12, soloExtra: OTHER, workerExtra: OTHER,
+    const stuck = await simulate({screens: {[role]: () => screen(1)}, until: 30, soloExtra: OTHER, workerExtra: OTHER,
       onRead: read => { if (read.nth === 2) locked(); }});
     assert.deepEqual([stuck.resumes, stuck.retries.some(e => e.action === 'attempt')], [[], false], role);
-    assert.ok(stuck.retries.filter(e => e.reason === 'pre-send-check-failed').length > 1, role);
+    assert.deepEqual(actions(stuck), Array(3).fill(['scheduled', 'cancelled:pre-send-check-failed']).flat(), role);
+    // 작업자는 감독에게 '한도' 한 통, 자유 세션은 경보가 없다.
+    const told = stuck.alerts.filter(([, m]) => m.includes('자동 재개 중단')).map(([to]) => to);
+    assert.deepEqual([stuck.limitAlerts.map(a => [a.role, Boolean(a.resolved)]), told],
+      role === WORKER ? [[[WORKER, false]], [BOSS]] : [[], []], role);
     // 보낸 다음 순회부터 새 429를 보이고, 재개마다 첫 재확인(1·6·13분, 간격 1·2·3분)만 실패시킨다. 3회 뒤의 새 429는 예약도 없다.
     let sent = 0;
     const flaky = await simulate({screens: {[role]: () => screen(sent + 1)}, until: 40, soloExtra: OTHER, workerExtra: OTHER,

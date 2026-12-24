@@ -60,10 +60,7 @@ test('F18 감시 관측: 실행기는 지금 세대를 띄운 기록에서 읽�
   for (const [name, entries, want] of TABLE) {
     const {observations} = collectRoles(floorOf(entries), entries);
     assert.equal(observations.get(SESSION).harness, entries[want].harness ?? null, name);
-    // 시작 시각의 세대는 비서 깨움(secretary-nudge.mjs)과 같은 재사용 규칙이라, PID가 우연히 같은 새 start는 여기서 보지 않는다.
-    if (!name.startsWith('stop 없는 소멸 뒤 새 start(PID 우연')) {
-      assert.equal(observations.get(SESSION).startedAt, entries[want].t, name);
-    }
+    assert.equal(observations.get(SESSION).startedAt, entries[want].t, name);
   }
   // 띄운 기록에 실행기 칸이 없으면 명령의 등록 실행기만 쓴다. 그것도 모르면 모름이다(추측 금지).
   for (const [cmd, want] of [['codex -m gpt-6-sol', 'codex'], ['zsh', null], ['codex; rm x', null]]) {

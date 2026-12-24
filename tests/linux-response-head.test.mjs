@@ -4,8 +4,8 @@ import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {doneMarkerOf, findDoneMarkers} from '../src/done-marker.mjs';
-import {claudeLimitLine, isResumeStopLine, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT} from '../src/claude-limit-line.mjs';
-import {currentErrorBlock} from '../src/watch-stop-phrases.mjs';
+import {claudeLimitLine, claudeLimitFooter, isResumeStopLine, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT} from '../src/claude-limit-line.mjs';
+import {currentErrorBlock, currentUsageLimit} from '../src/watch-stop-phrases.mjs';
 import {screenDisconnects} from '../src/watch.mjs';
 import {autoContinueStop} from '../src/watch-auto-continue-resume.mjs';
 import {stableScreenText} from '../src/idle-screen-clock.mjs';
@@ -182,4 +182,41 @@ test('한도 줄: agy가 인용한 Claude 한도 화면 뒤에 도구 줄이 이
   assert.deepEqual(stops(later), []);
   const real = `${screen('❯ 이어서 해 줘', `  ⎿  ${limit}`, '', CLAUDE)}              ● high · /effort\n`;
   assert.equal(claudeLimitLine(real)?.line, `⎿  ${limit}`);
+});
+
+test('한도 줄: agy가 인용한 Claude 한도·바닥글·멈춤 화면 뒤에 agy 입력칸만 있어도 한도가 아니고, 같은 화면의 Claude 자신은 한도다', () => {
+  const limit = "You've hit your session limit · resets 12:40pm (Asia/Seoul)", inner = '─'.repeat(30);
+  const footer = ['⚠ Usage limit reached · limit resets 12:40pm',
+    'Continuing automatically at 12:40pm · Esc to cancel'];
+  const screens = {
+    '한도 줄': ['❯ 이어서 해 줘', `  ⎿  ${limit}`, '', inner, '❯ ', inner],
+    '한도 줄 + 상태 줄': ['❯ 이어서 해 줘', `  ⎿  ${limit}`, '', inner, '❯ ', inner, '  Opus 5.6 | ctx:28%'],
+    '바닥글 짝': ['⏺ 끝냈습니다.', '', inner, '❯ ', inner, ...footer.map(line => `  ${line}`)],
+    '자동 계속 멈춤': ['❯ 이어서 해 줘', '', TURN, '', `⏺ ${AUTO}`, '', inner, '❯ ', inner],
+    '로그인 시간 초과': ['❯ 이어서 해 줘', '', TURN, '', `● ${LOGIN}`, '', inner, '❯ ', inner],
+  };
+  const typing = AGY.replace('\n>\n', '\n> 이어서 확인\n  둘째 줄\n');
+  const working = AGY.replace('? for shortcuts', 'esc to cancel');
+  for (const [name, rows] of Object.entries(screens)) {
+    // 대조군: 들여쓰지 않은 같은 화면은 Claude 자신의 멈춤이다.
+    assert.equal(stops(screen(...rows, '')).length, 1, `${name} 자기 화면`);
+    for (const [box, composer] of Object.entries({AGY, typing, working}))
+    for (const gap of [[''], [], ['', '  화면을 확인했습니다.', '']]) {
+      const quoted = screen('> 확인해 줘', '', '● Ran (kadan read qa-worker) (ctrl+o to expand)',
+        ...rows.map(line => `  ${line}`), ...gap, composer);
+      const label = `${name} ${box} ${JSON.stringify(gap)}`;
+      assert.equal(claudeLimitLine(quoted), null, label);
+      assert.equal(claudeLimitFooter(quoted), null, label);
+      assert.deepEqual(stops(quoted), [], label);
+      assert.equal(currentUsageLimit(quoted), null, label);
+    }
+  }
+});
+
+test('한도 줄: Claude 바닥글에 `>`로 시작하는 줄이 있어도 가로선으로 닫힌 입력칸이 아니면 진짜 한도를 놓치지 않는다', () => {
+  const limit = "You've hit your session limit · resets 12:40pm (Asia/Seoul)";
+  for (const line of ['> custom status', '  > main', '>']) {
+    const real = screen('❯ 이어서 해 줘', `  ⎿  ${limit}`, '', RULE, '❯ ', RULE, line, '  ⏵⏵ bypass permissions on', '');
+    assert.equal(claudeLimitLine(real)?.line, `⎿  ${limit}`, line);
+  }
 });

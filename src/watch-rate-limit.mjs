@@ -1,6 +1,7 @@
 import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 import {isNotificationHold} from './notification-guard.mjs';
+import {isCheckFailed} from './watch-cycle-folds.mjs';
 
 export const RETRY_DELAYS = [60_000, 120_000, 180_000];
 const hardLimit = /insufficient_quota|billing_hard_limit|(?:daily|weekly).{0,30}(quota|limit)|individual quota reached|requests per day|\bRPD\b|credit.{0,20}(exhausted|insufficient)|잔액 부족|(?:일일|주간).{0,10}한도/iu;
@@ -77,6 +78,9 @@ export class RateLimitRetry {
       const history = retries ? [] : entries.filter(e => e.kind === 'rate-limit-retry' && e.key === key);
       const last = retries ? retries.get(key)?.last : history.at(-1);
       const used = retries ? retries.get(key)?.used ?? 0 : history.filter(e => e.action === 'attempt').length;
+      // 마지막 재개 뒤로 전송 직전 확인이 오류로 끝난 횟수. 접힌 상태(watch-cycle-folds.mjs)와 같은 계산이다.
+      const failed = retries ? retries.get(key)?.failed ?? 0
+        : history.slice(history.findLastIndex(e => e.action === 'attempt') + 1).filter(isCheckFailed).length;
       const error = terminal429(seen.screen, now);
       const emit = (action, more = {}) => this.record({kind:'rate-limit-retry', by:'watch', key, role:seen.role,
         session, pid:seen.pid, at:now, action, ...(solo ? {solo:true} : {}), ...more});
@@ -110,6 +114,7 @@ export class RateLimitRetry {
         // solo만: 사람이 그 창을 쓰는 중이면 기록·횟수 소모 없이 예약을 남기고 다음 주기에 처음부터 다시 확인한다.
         if (ready === 'held') continue;
         // 확인하다 난 오류(원장 잠김 등)는 상태가 바뀐 것이 아니다: 보내지 않고 취소하되 지문 칸을 비워 다음 순회에 다시 예약한다.
+        // 이어서 3번이면 아래에서 재예약을 멈추고 알린다.
         if (ready === 'error') { emit('cancelled', {reason:'pre-send-check-failed', ...prior()}); continue; }
         if (!ready) {
           emit('cancelled', {reason:'pre-send-changed', fingerprint:last.fingerprint}); continue;
@@ -131,6 +136,8 @@ export class RateLimitRetry {
         notify(last?.action==='delivery-failed'?'재개 전달 실패 — 중복 전송하지 않음':'429 제한 재개 3회 소진');
         continue;
       }
+      // 확인 오류가 이어지면 재개도 경보도 없이 예약·취소 줄만 쌓인다. 재개 상한과 같은 수에서 멈추고 작업자는 감독에게 알린다.
+      if (failed >= RETRY_DELAYS.length) { notify('재개 직전 확인 3회 실패 — 자동 재개 중단'); continue; }
       if (last?.fingerprint === error.fingerprint) continue;
       if (last?.action === 'cancelled' && last.priorFingerprint === error.fingerprint && inputAfter(last.scheduledAt)) continue;
       // No new task may reset this session's retry count.

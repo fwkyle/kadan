@@ -173,6 +173,127 @@ test('watch 순회에서 큐 배너는 AI 판정 없이 Enter를 보내고 timeo
   assert.ok(!alerts.some(([,m])=>typeof m==='string'&&m.includes('대답을 못 함')));
 });
 
+// 감시 순회(가짜 시계·가짜 바닥): plan(순회)이 그 순회의 {screen, recheck}를 정한다. recheck는 전송 직전 재확인만 바꾼다.
+// 재확인은 그 순회의 두 번째 원장 읽기 뒤 첫 화면 읽기다. 'throw'는 화면 읽기 오류, 'ledger'는 원장 읽기 오류다.
+const FAILED=['throw',null,'','  \n'];
+// 끝났을 때 열려 있는 경보 종류: id마다 마지막 줄이 해소·흡수·감시제외가 아닌 것.
+const openKinds=records=>[...new Map(records.filter(e=>e.kind==='alert').map(e=>[e.id,e])).values()]
+  .filter(e=>!e.resolved).map(e=>e.alertKind);
+async function watchRun({plan,cycles=6,enter=()=>({keyDelivery:'sent'}),cardAt=()=>({}),liveAt=()=>true,before=[]}){
+  const {runWatch}=await import('../src/watch-runner.mjs');
+  const controller=new AbortController(),session='kadan-worker',records=[],enters=[],sent=[];
+  let cycle=0,reads=0,cardReads=0,armed=false;
+  const t=new Date(0).toISOString();
+  const entries=[{kind:'start',role:'worker',session,panePid:1,t},{kind:'send',role:'worker',taskId:'task',t},
+    {kind:'start',role:'boss',session:'kadan-boss',panePid:2,t},...before];
+  await runWatch({parents:new Map([['worker','boss'],['boss','@user']]),
+   floor:{list:()=>[...(liveAt(cycle,armed)?[{session,pid:1,alive:true}]:[]),
+     {session:'kadan-boss',pid:2,alive:true}],read:name=>{
+     if(name!==session)return '감독 화면';
+     const step=plan(cycle),value=armed&&'recheck' in step?step.recheck:step.screen;armed=false;
+     if(value==='throw')throw new Error('capture failed');
+     return value;}},
+   readEntries:()=>{
+     if(++reads===2){
+       armed=plan(cycle).recheck!=='ledger';
+       if(!armed)throw new Error('ledger locked');
+     }
+     return entries;},
+   readCards:()=>[{id:'task',key:'repo/task',role:'worker',status:'assigned',workType:'execution',
+     activity:'running',...cardAt(cycle,++cardReads)}],
+   readWorks:()=>[],record:e=>{records.push({...e,cycle});entries.push({...e,t:new Date(cycle*60_000).toISOString()});},
+   sendQueueEnter:(...args)=>{enters.push([cycle,...args]);return enter();},
+   sendAlert:(role,m)=>sent.push([cycle,role,m]),
+   intervalMs:60_000,stallN:100,stallAfterMs:300_000,routes:new Map(),superRole:'boss',now:()=>cycle*60_000,
+   spawn:()=>({status:0,stdout:''}),signal:controller.signal,print:()=>{},
+   sleep:async ms=>{if(ms!==60_000)return;reads=cardReads=0;armed=false;if(++cycle>=cycles)controller.abort();}});
+  return {enters:enters.map(e=>e[0]),
+    actions:records.filter(e=>e.kind==='queue-resume').map(e=>e.reason?`${e.action}:${e.reason}`:e.action),
+    queue:records.filter(e=>e.kind==='alert'&&e.alertKind==='입력큐').map(e=>[e.cycle,e.resolved?'해소':'열림']),
+    open:openKinds(records),
+    waits:records.filter(e=>e.kind==='alert'&&e.alertKind==='큐대기'&&!e.resolved).map(e=>e.cycle),
+    mails:sent.filter(([,,m])=>m.includes('입력 큐 대기')).map(([c,to])=>[c,to])};
+}
+
+test('watch 순회: 전송 직전 재확인의 읽기 실패는 상태 변경이 아니다 — 기록 없이 다음 순회에 다시 보고 Enter를 한 번 보낸다',async()=>{
+  // devin 실제 꼴: 입력줄 자리표시자가 큐 문구로 바뀐다(`❭`).
+  const gone='›\n Thinking…',devin=`이전 출력\n❭ ${QUEUE_BANNER}\n`;
+  for(const recheck of [...FAILED,'ledger']){
+    const label=JSON.stringify(recheck);
+    const once=await watchRun({plan:c=>c===0?{screen:bannerScreen,recheck}:{screen:bannerScreen}});
+    assert.deepEqual(once.enters,[1],label);
+    assert.equal(once.actions.some(a=>a.startsWith('not-sent')),false,label);
+    // 이어지면 Enter는 0번이고, 조용히 묻히지 않게 '큐대기'(5분)가 이어받는다.
+    const stuck=await watchRun({cycles:9,plan:()=>({screen:devin,recheck})});
+    assert.deepEqual([stuck.enters,stuck.actions,stuck.waits],[[],[],[5]],label);
+  }
+  // 읽힌 화면이 달라졌으면 기존대로 상태 변경이다.
+  const changed=await watchRun({cycles:1,plan:()=>({screen:bannerScreen,recheck:gone})});
+  assert.deepEqual([changed.enters,changed.actions],[[],['not-sent:전송 직전 상태 변경']]);
+  // 화면을 못 읽어도 세션이 죽었거나 카드가 바뀌었으면 상태 변경이다.
+  const dead=await watchRun({cycles:1,plan:()=>({screen:bannerScreen,recheck:''}),liveAt:(c,armed)=>!armed});
+  const card=await watchRun({cycles:1,plan:()=>({screen:bannerScreen,recheck:''}),
+    cardAt:(c,nth)=>nth>1?{activity:'waiting'}:{}});
+  for(const run of [dead,card])assert.deepEqual([run.enters,run.actions],[[],['not-sent:전송 직전 상태 변경']]);
+});
+
+test('watch 순회: 입력큐 경보가 열린 채 화면을 못 읽은 순회에는 해소했다 다시 열지 않고, 실제로 풀리면 한 번 해소한다',async()=>{
+  const unsafe=`${bannerScreen}Do you want to proceed? [Y/n]\n`;
+  const fail=()=>{throw new Error('ambiguous');};
+  // [이름, 배너 화면, Enter 함수, Enter 수]
+  for(const [name,banner,enter,count] of [['Enter 뒤 배너 유지',bannerScreen,undefined,1],['보내지 않음',unsafe,undefined,0],
+    ['전달 실패',bannerScreen,fail,1]]) for(const blind of FAILED){
+    const label=`${name} ${JSON.stringify(blind)}`;
+    const held=await watchRun({cycles:7,enter,plan:c=>({screen:c===2||c===4?blind:banner})});
+    assert.deepEqual([held.queue,held.mails,held.enters.length],[[[0,'열림']],[[0,'boss']],count],label);
+    // 못 읽은 순회 뒤 읽힌 화면에서 배너가 사라졌으면 그때 해소하고, 그 뒤의 읽기 실패로 되살아나지 않는다.
+    const cleared=await watchRun({cycles:7,enter,plan:c=>({screen:c<2?banner:c===2||c===5?blind:idle})});
+    assert.deepEqual([cleared.queue,cleared.mails],[[[0,'열림'],[3,'해소']],[[0,'boss']]],label);
+    // 못 읽은 채 세션이 죽으면 죽음 경보가 대신하고(흡수), 카드가 범위를 벗어나면 붙들지 않는다(범위 이탈은 '감시제외'로 닫힌다).
+    const dead=await watchRun({cycles:4,enter,plan:c=>({screen:c<2?banner:blind}),liveAt:c=>c<2});
+    // 흡수는 원장에 따로 적지 않는다(기존 동작). 붙들지 않는 것은 아래 tick 시험이 본다.
+    assert.deepEqual([dead.queue,dead.open.includes('죽음')],[[[0,'열림']],true],label);
+    const left=await watchRun({cycles:4,enter,plan:c=>({screen:c<2?banner:blind}),cardAt:c=>c<2?{}:{status:'done'}});
+    assert.deepEqual([left.queue,left.open.includes('입력큐')],[[[0,'열림']],false],label);
+    assert.equal(left.mails.length,1,label);
+  }
+  // 감시기를 다시 켠 첫 순회에 못 읽어도, 원장에서 이어받은 열린 경보를 그대로 둔다. 다른 세대의 경보는 붙들지 않는다.
+  for(const [started,want] of [[new Date(0).toISOString(),[]],['다른 세대',[[0,'해소']]]]){
+    const row={kind:'alert',id:`queue-resume:kadan-worker:${started}:1:repo/task`,alertKind:'입력큐',
+      level:'AMBER',role:'worker',
+      session:'kadan-worker',recipient:'boss',delivered:true,t:new Date(0).toISOString()};
+    assert.deepEqual((await watchRun({cycles:1,before:[row],plan:()=>({screen:''})})).queue,want,started);
+  }
+  // 열린 경보가 있는 채 배너 화면이 바뀌고 그 재확인만 실패해도 경보는 그대로다.
+  const next=`새 출력\n${bannerScreen}`;
+  const moved=await watchRun({cycles:4,enter:fail,
+    plan:c=>c===1?{screen:next,recheck:''}:{screen:c?next:bannerScreen}});
+  assert.deepEqual([moved.queue,moved.mails],[[[0,'열림']],[[0,'boss']]]);
+});
+
+test('못 읽은 순회에는 살아 있는 같은 세대·같은 실행의 열린 입력큐 경보만 잇는다',async()=>{
+  const key='kadan-worker:start:1:task',open=(id,kind='입력큐')=>({id,kind,session:'kadan-worker'});
+  const mine=open(`queue-resume:${key}`);
+  const others=[open('queue-resume:kadan-worker:old:1:task'),open('queue-resume:kadan-worker:start:2:task'),
+    open('queue-resume:kadan-worker:start:1:other'),open('queued:kadan-worker','큐대기')];
+  // [화면, 살아 있음, 열린 경보, 이어질 경보]
+  for(const [screen,alive,openAlerts,want] of [['',true,[mine,...others],[mine]],
+    [null,true,[mine],[mine]],['',true,others,[]],
+    ['',true,[],[]],[null,false,[mine],[]],[idle,true,[mine],[]]]){
+    const f=fixture();f.seen.screen=screen;f.seen.alive=alive;
+    const q=new QueueResume(f.opts);
+    await q.tick({entries:f.entries,now:0,tasks:[{role:'worker',taskId:'task'}],cards:[],fresh:()=>true,openAlerts,
+      observations:new Map([['kadan-worker',f.seen]])});
+    assert.deepEqual([q.alerts,f.entries,f.sent],[want,[],[]],JSON.stringify({screen,alive}));
+  }
+});
+
+test('watch 순회: 입력큐 경보가 열린 뒤 선택 창이 뜨면 해소되고 선택창 경보로 넘어간다',async()=>{
+  const {accountDialog}=await import('./fixtures/choice-dialog-screens.mjs');
+  const run=await watchRun({cycles:4,plan:c=>({screen:c<2?bannerScreen:accountDialog()})});
+  assert.deepEqual(run.queue,[[0,'열림'],[2,'해소']]);
+});
+
 test('SQLite 저장소에서 사건과 중복 방지가 지켜진다',async()=>{
   const runs=[];
   for(const backend of ['sqlite']){
