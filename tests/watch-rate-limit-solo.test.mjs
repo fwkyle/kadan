@@ -180,6 +180,49 @@ test('화면 변경·send-held로 먼저 취소된 뒤 새 입력이 오면 같�
   }
 });
 
+// 전송 직전 확인이 던진 오류(원장 잠김 등)는 '상태가 바뀜'이 아니다. 배열 경로: fresh가 오류 값을 돌려준 뒤의 재예약·차단·상한.
+test('전송 직전 확인 오류는 지문 없는 취소라 같은 429를 다시 예약하고, 그 뒤 새 입력이 오면 막는다(작업자도 같다)', () => {
+  const {fingerprint} = terminal429(screen(1), 0);
+  for (const solo of [true, false]) for (const input of ['direct', 'mailbox', null]) {
+    const label = JSON.stringify({solo, input}), f = fixture();
+    if (!solo) { f.observations = f.solo; f.solo = new Map(); f.tasks = [{role: SOLO, taskId: 'task'}]; }
+    f.tick(0); f.fresh = () => 'error'; f.tick(60_000);
+    const {action, reason, priorFingerprint, scheduledAt, ...rest} = f.entries.at(-1);
+    assert.deepEqual([action, reason, priorFingerprint, scheduledAt, 'fingerprint' in rest],
+      ['cancelled', 'pre-send-check-failed', fingerprint, 0, false], label);
+    assert.deepEqual([f.sent.length, f.alerts], [0, []], label);
+    if (input) f.entries.push({kind: 'send', role: SOLO, by: '사람', t: iso(61_000), ...(input === 'mailbox' ? {transport: 'mailbox'} : {})});
+    f.fresh = () => true;
+    for (let now = 90_000; now <= 600_000; now += 30_000) f.tick(now);
+    if (input !== 'direct') {
+      assert.deepEqual([f.actions(), f.sent.length], [['scheduled', 'cancelled', 'scheduled', 'attempt'], 1], label);
+      continue;
+    }
+    assert.deepEqual([f.actions(), f.sent.length], [['scheduled', 'cancelled'], 0], label);
+    f.seen.screen = screen(2); f.tick(630_000); f.tick(690_000);
+    assert.equal(f.sent.length, 1, `새 429는 정상 재개한다 ${label}`);
+  }
+});
+
+test('전송 직전 확인 오류가 이어지면 0회, 재개마다 오류가 끼어도 합계 3회를 넘지 않는다(작업자도 같다)', () => {
+  for (const solo of [true, false]) {
+    const make = () => {
+      const f = fixture();
+      if (!solo) { f.observations = f.solo; f.solo = new Map(); f.tasks = [{role: SOLO, taskId: 'task'}]; }
+      return f;
+    };
+    const stuck = make(); stuck.fresh = () => 'error';
+    for (let now = 0; now <= 3_600_000; now += 60_000) stuck.tick(now);
+    assert.deepEqual([stuck.sent.length, stuck.actions().includes('attempt')], [0, false], `solo=${solo}`);
+    // 재개할 때마다 첫 확인은 오류, 다음 확인은 통과한다. 보낸 뒤에는 새 429가 뜬다.
+    const flaky = make(); let checks = 0;
+    flaky.fresh = () => (checks++ % 2 === 0 ? 'error' : true);
+    for (let now = 0; now <= 7_200_000; now += 60_000) { flaky.seen.screen = screen(flaky.sent.length + 1); flaky.tick(now); }
+    assert.equal(flaky.sent.length, 3, `solo=${solo}`);
+    assert.deepEqual(flaky.entries.filter(e => e.action === 'attempt').map(e => e.attempt), [1, 2, 3], `solo=${solo}`);
+  }
+});
+
 test('solo 대상에서 빠지면 예약을 취소하고, 작업자 예약과 solo 예약은 서로의 정리 규칙에 걸리지 않는다', () => {
   const f = fixture(); f.tick(0); f.solo = new Map(); f.tick(60_000);
   assert.deepEqual([f.entries.at(-1).action, f.entries.at(-1).reason, f.sent.length], ['cancelled', 'no-active-owner', 0]);
@@ -333,6 +376,42 @@ test('감시 순회: 직접 입력으로 취소한 뒤 여러 순회가 지나�
     assert.deepEqual([result.resumes.map(r => [r[0], r[2]]), actions(result)], fresh429
       ? [[[6, TEXT(1)]], ['scheduled', cancelled, 'scheduled', 'attempt']]
       : [[], ['scheduled', cancelled]], `nth=${nth} fresh429=${fresh429}`);
+  }
+});
+
+// 접힌 원장(수집 손잡이) 경로. nth 2는 그 순회의 두 번째 원장 읽기, 곧 전송 직전 재확인이다.
+const locked = () => { throw Object.assign(new Error('database is locked'), {code: 'ERR_SQLITE_ERROR'}); };
+test('감시 순회: 전송 직전 원장 읽기가 한 번 실패해도 같은 429를 다시 예약해 재개하고, 그 뒤 새 입력이 오면 막는다(작업자도 같다)', async () => {
+  for (const role of [SOLO, WORKER]) for (const input of [false, true]) {
+    const label = `${role} input=${input}`;
+    let failed = 0, added = !input;
+    const result = await simulate({screens: {[role]: () => screen(1)}, until: 8, soloExtra: OTHER, workerExtra: OTHER, onRead: read => {
+      if (read.minute === 1 && read.nth === 2) { failed++; locked(); }
+      if (added || read.minute !== 2) return;
+      added = true;
+      read.add({kind: 'send', role, session: `kadan-${role}`, by: '사람', mailId: 'm'});
+    }});
+    assert.deepEqual([failed, added], [1, true], label);
+    assert.deepEqual([result.resumes.map(r => [r[0], r[1]]), actions(result)], input
+      ? [[], ['scheduled', 'cancelled:pre-send-check-failed']]
+      : [[[3, role]], ['scheduled', 'cancelled:pre-send-check-failed', 'scheduled', 'attempt']], label);
+  }
+});
+
+test('감시 순회: 전송 직전 읽기 실패가 이어지면 0회, 재개마다 한 번씩 실패해도 합계 3회다(작업자도 같다)', async () => {
+  for (const role of [SOLO, WORKER]) {
+    const stuck = await simulate({screens: {[role]: () => screen(1)}, until: 12, soloExtra: OTHER, workerExtra: OTHER,
+      onRead: read => { if (read.nth === 2) locked(); }});
+    assert.deepEqual([stuck.resumes, stuck.retries.some(e => e.action === 'attempt')], [[], false], role);
+    assert.ok(stuck.retries.filter(e => e.reason === 'pre-send-check-failed').length > 1, role);
+    // 보낸 다음 순회부터 새 429를 보이고, 재개마다 첫 재확인(1·6·13분, 간격 1·2·3분)만 실패시킨다. 3회 뒤의 새 429는 예약도 없다.
+    let sent = 0;
+    const flaky = await simulate({screens: {[role]: () => screen(sent + 1)}, until: 40, soloExtra: OTHER, workerExtra: OTHER,
+      resume: () => { sent++; }, onRead: read => { if (read.nth === 2 && [1, 6, 13].includes(read.minute)) locked(); }});
+    assert.deepEqual(flaky.resumes.map(r => r[0]), [3, 9, 17], role);
+    assert.deepEqual(flaky.retries.filter(e => e.action === 'attempt').map(e => e.attempt), [1, 2, 3], role);
+    assert.deepEqual(flaky.retries.filter(e => e.reason === 'pre-send-check-failed').map(e => e.at / 60_000), [1, 6, 13], role);
+    assert.equal(flaky.retries.at(-1).action, 'attempt', role);
   }
 });
 

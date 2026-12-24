@@ -77,7 +77,10 @@ export class QueueResume {
       const alertOnce = reason => this.alerts.push({id:`queue-resume:${key}`, kind:'입력큐', level:'AMBER', role:seen.role, session, line:reason});
       if (!banner) {
         // 직전 Enter 뒤 배너가 사라졌으면 관찰 전환을 별도로 남긴다. 이후 새로 뜬 배너는 새 사건이다.
-        if (pendingSent) emit('transition', {fingerprint:pendingSent.fingerprint, transition:'cleared'});
+        // 화면을 못 읽은 순회는 사라진 근거가 아니다: 적으면 그대로 있던 배너를 새 사건으로 보고 Enter를 또 보낸다.
+        if (pendingSent && typeof seen.screen === 'string') {
+          emit('transition', {fingerprint:pendingSent.fingerprint, transition:'cleared'});
+        }
         continue;
       }
       if (last?.action === 'sent' && last.fingerprint !== banner.fingerprint) emit('transition', {fingerprint:last.fingerprint, transition:'screen-changed'});
@@ -129,7 +132,7 @@ export class QueueResume {
         await this.sleep(this.probeIntervalMs);
         let screen = null;
         try { screen = this.readScreen?.(session) ?? null; } catch { screen = null; }
-        if (screen == null) continue;
+        if (typeof screen !== 'string') continue;
         const next = queuedInputBanner(screen);
         if (!next) { transition = progressMark.test(screen) ? 'progress' : 'cleared'; }
         else if (next.fingerprint !== banner.fingerprint) transition = 'banner-held';

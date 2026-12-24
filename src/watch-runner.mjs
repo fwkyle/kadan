@@ -623,7 +623,8 @@ export async function runWatch({
           return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
             current.startedAt===seen.startedAt &&
             terminal429(current.screen,cycleAt)?.fingerprint===fingerprint;
-        } catch { return false; }
+        // 확인 중 오류는 상태 변경(false)과 다르다: 보내지 않고 다음 순회에 다시 예약하게 한다(watch-rate-limit.mjs).
+        } catch { return 'error'; }
       },
     });
     lap('rateLimit');
