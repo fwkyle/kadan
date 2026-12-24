@@ -119,6 +119,7 @@ test('claude: 같은 이름·작업 폴더·옵션으로 대화 인자만 바꿔
   const receipt = f.run();
   assert.equal(receipt.conversation, ID);
   assert.deepEqual(f.log.map(([kind]) => kind), ['beforeStop', 'stop', 'record', 'create', 'record']);
+  assert.equal(f.log[3][1].home, f.home, '바닥도 같은 홈에 기록한다');
   const [stop, start] = f.entries.slice(1);
   assert.equal(stop.kind, 'stop'); assert.equal(stop.restart, true);
   // restart의 stop에도 kadan stop과 같은 칸으로 확정한 대화와 그 세대가 남는다.

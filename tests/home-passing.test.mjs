@@ -91,6 +91,15 @@ test('쓰기 floor-tmux: 바닥이 받은 home에 tmux 설정·출력 기록을 
     for (const session of mine) if (tmuxFloor.alive(session)) tmuxFloor.stop(session);
     fs.rmSync(home, {recursive: true, force: true});
   });
+  // 실제 tmux에 넘긴 인자를 적는 껍데기: 어느 설정 파일(-f)로 여는지와 운영 꼴의 인자가 그대로인지 본다.
+  const shim = path.join(home, 'shim'), log = path.join(shim, 'argv.log'), PATH = process.env.PATH;
+  const real = spawnSync('/usr/bin/which', ['tmux'], {encoding: 'utf8'}).stdout.trim();
+  put(path.join(shim, 'tmux'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${real}' "$@"\n`);
+  fs.chmodSync(path.join(shim, 'tmux'), 0o755);
+  process.env.PATH = `${shim}${path.delimiter}${PATH}`;
+  t.after(() => { process.env.PATH = PATH; });
+  const openedWith = role => fs.readFileSync(log, 'utf8').split('\n')
+    .find(line => line.includes('new-session') && line.includes(`kadan-${role}`));
   const before = fs.readdirSync(envHome).sort();
   const envOf = session => tmux(['show-environment', '-t', `=${session}`, 'KADAN_HOME']).stdout.trim();
   const create = (role, extra) => {
@@ -102,13 +111,16 @@ test('쓰기 floor-tmux: 바닥이 받은 home에 tmux 설정·출력 기록을 
   assert.ok(fs.existsSync(path.join(home, 'tmux.conf')));
   assert.deepEqual(fs.readdirSync(envHome).sort(), before, '환경의 홈에는 새 파일이 없다');
   assert.equal(envOf('kadan-home-given'), `KADAN_HOME=${home}`);
+  assert.ok(openedWith('home-given').includes(`-f ${path.join(home, 'tmux.conf')} `));
   // 생략과 운영 꼴(넘긴 home이 환경의 홈과 같음)은 지금과 같다: 환경의 홈에 쓰고, 세션이 물려받는 값도 환경의 값 그대로다.
   for (const [role, extra] of [['home-omitted', {}], ['home-same', {home: envHome}]]) {
     const made = create(role, extra);
     assert.ok(made.outputLog.startsWith(path.join(envHome, 'out', `kadan-${role}`) + path.sep), made.outputLog);
     assert.equal(envOf(`kadan-${role}`), `KADAN_HOME=${envHome}`);
   }
-  assert.ok(fs.existsSync(path.join(envHome, 'tmux.conf')));
+  assert.ok(openedWith('home-omitted').includes(`-f ${path.join(envHome, 'tmux.conf')} `));
+  assert.equal(openedWith('home-same').replaceAll('home-same', 'home-omitted'), openedWith('home-omitted'),
+    '운영 꼴의 tmux 인자는 생략했을 때와 글자까지 같다');
 });
 
 // ---- 읽기 9곳 ---- 기본 홈에 '읽으면 결과가 달라지는' 파일을 심는다.
@@ -152,9 +164,14 @@ const reads = {
   },
   mail: {
     seed: (dir, mine) => put(path.join(dir, 'mail', 'feedfeed.txt'), mine ? '넘긴 홈의 본문' : '기본 홈의 본문'),
-    clean: r => { assert.ok(r.reminders.length); for (const m of r.reminders) assert.doesNotMatch(m,
-      /기본 홈의 본문/u); },
-    own: r => { assert.ok(r.reminders.length); assert.match(r.reminders[0], /넘긴 홈의 본문/u); },
+    clean: r => {
+      assert.ok(r.reminders.length && r.escalated.length);
+      for (const m of [...r.reminders, ...r.escalated]) assert.doesNotMatch(m, /기본 홈의 본문/u);
+    },
+    own: r => {
+      assert.ok(r.reminders.length && r.escalated.length);
+      for (const m of [...r.reminders, ...r.escalated]) assert.match(m, /넘긴 홈의 본문/u);
+    },
   },
 };
 for (const [scene, {seed, clean, own}] of Object.entries(reads)) {
@@ -181,6 +198,12 @@ for (const [scene, {seed, clean, own}] of Object.entries(reads)) {
     }
   });
 }
+
+test('KADAN_HOME이 없는 운영 꼴: 원장 홈과 세션 훅이 푸는 홈이 글자까지 같다', t => {
+  // floor-tmux의 create는 두 값이 다를 때만 세션에 KADAN_HOME을 새로 준다.
+  const f = fakeUser(t), seen = run(f, 'defaults');
+  assert.deepEqual(seen.result, {ledger: f.live, spool: f.live});
+});
 
 test('escalationMessage: 넘긴 home의 본문을 첫 줄로 쓰고, 생략하면 지금처럼 원장 홈의 본문을 쓴다', t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-escalate-home-'));

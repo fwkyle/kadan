@@ -32,6 +32,7 @@ for (const name of ['openSync', 'readFileSync', 'existsSync', 'statSync', 'lstat
 
 const {runWatch} = await import('../../src/watch-runner.mjs');
 const {appendLedger, readLedger} = await import('../../src/ledger.mjs');
+const {MAIL_RULE} = await import('../../src/mail-rule.mjs');
 const choiceScreens = await import('../fixtures/choice-dialog-screens.mjs');
 const stopScreens = await import('../fixtures/auto-continue-screens.mjs');
 
@@ -127,12 +128,12 @@ const readable = {
   },
   // 미확인 우편 재알림·상위 알림의 첫 줄 글감(본문 파일).
   async mail() {
-    const reminders = [];
-    const letter = {kind: 'send', transport: 'mailbox', mailId: 'm-1', role: WORKER, by: BOSS,
+    const reminders = [], escalated = [];
+    const letter = {kind: 'send', transport: 'mailbox', mailRule: MAIL_RULE, mailId: 'm-1', role: WORKER, by: BOSS,
       digest: 'feedfeed', bytes: 10, t: stamp(0)};
-    await watch({until: 12, extra: [letter], mailUnreadGraceMs: 60_000,
-      sendMailReminder: (role, message) => { reminders.push(message); }});
-    return {reminders};
+    await watch({until: 90, extra: [letter], mailUnreadGraceMs: 60_000,
+      sendMailReminder: (role, message) => { (role === WORKER ? reminders : escalated).push(message); }});
+    return {reminders, escalated};
   },
   // 감시기 전송 묶음과 직접 전송이 부르는 guardedSend의 원장·본문·지침 설정.
   async send() {
@@ -188,6 +189,12 @@ const readable = {
       hierarchyCommand(['add', 'qa-hand', BOSS], {}, {home: at, floor: null}).registered,
       reparentStartedRole({...withHome, role: 'qa-new', parent: TOP}).changed];
     return {results, table: JSON.parse(fs.readFileSync(table, 'utf8'))};
+  },
+  // 아무 홈도 받지 않았을 때 두 모듈이 푸는 기본 홈. 값만 풀고 파일은 건드리지 않는다.
+  async defaults() {
+    const {ledgerHome} = await import('../../src/ledger.mjs');
+    const {spoolHome} = await import('../../src/stop-hook-spool.mjs');
+    return {ledger: ledgerHome(), spool: spoolHome()};
   },
   // Stop 훅 본체는 환경 값만 안다: 역할 세션이 물려받은 KADAN_HOME에 쓴다.
   async stophook() {
