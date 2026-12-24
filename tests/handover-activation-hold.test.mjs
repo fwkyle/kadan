@@ -172,7 +172,8 @@ function restoreFiles(home, files) {
   for (const [file, bytes] of files) if (!now.get(file)?.equals(bytes)) fs.writeFileSync(file, bytes, {mode: 0o600});
 }
 const capture = f => ({home: f.home, files: readFiles(f.home), rows: structuredClone(f.rows), live: [...f.live],
-  delivered: structuredClone(f.delivered), id: f.id, held: f.held, stopFails: f.stopFails});
+  delivered: structuredClone(f.delivered), id: f.id, held: f.held, stopFails: f.stopFails,
+  successor: f.successor, mode: f.mode});
 function resume(from, options) {
   const f = fixture({...options, from});
   Object.assign(f, {id: from.id, held: from.held, stopFails: from.stopFails});
@@ -329,46 +330,51 @@ test('TODO-924 상태 전이 탐색: 책임을 넘긴 뒤에도 닫는 명령이
     ...Object.fromEntries(Object.keys(LETTER).map(mode => [`letter-${mode}`, f => { f.mode = mode; letter(f, mode); }])),
     'record-broken': f => { f.mode = 'sent'; letter(f, 'ok'); f.recordFails = e => e.kind === 'send' && f.activations() === 1; },
     'stop-broken': f => { f.stopFails = true; }, 'stop-fixed': f => { f.stopFails = false; }};
-  const run = trail => {
-    const f = fixture().ready();
-    Object.assign(f, {successor: 'same', mode: 'ok'});
-    for (const step of trail) {
+  // 부모 상태를 통째로 되돌린 뒤 이어서 간다(위 F01 탐색과 같은 방식). 처음부터 다시 돌리면 40초가 걸렸다.
+  // 편지 사정(fail·recordFails)은 함수라 담아 둘 수 없어 mode로 다시 건다.
+  const run = (from, ...names) => {
+    const f = fixture({from});
+    Object.assign(f, {id: from.id, successor: from.successor, stopFails: from.stopFails});
+    steps[from.mode === 'sent' ? 'record-broken' : `letter-${from.mode}`](f);
+    for (const step of names) {
       if (step.startsWith('letter-')) f.recordFails = () => false;
       try { steps[step](f); } catch { /* 거절도 한 걸음이다 */ }
     }
     return f;
   };
-  const closes = (trail, ...more) => {
-    const f = run([...trail, 'letter-ok', 'stop-fixed', ...more]);
+  const closes = (from, ...more) => {
+    const f = run(from, 'letter-ok', 'stop-fixed', ...more);
     return ['complete', 'aborted'].includes(f.phase()) ? f : null;
   };
-  const seen = new Set(), queue = [[]], table = new Map();
+  const start = capture(Object.assign(fixture().ready(), {successor: 'same', mode: 'ok'}));
+  const seen = new Set(), queue = [{trail: [], from: start}], table = new Map();
   while (queue.length) {
-    const trail = queue.shift(), f = run(trail), phase = f.phase(), label = trail.join('→');
+    const {trail, from} = queue.shift(), f = run(from, ...trail.slice(-1)), phase = f.phase(), label = trail.join('→');
     const key = JSON.stringify([phase, f.successor, f.mode, f.stopFails, f.activations()]);
     if (seen.has(key)) continue;
     seen.add(key);
+    const here = capture(f); // 아래 닫기 확인이 같은 홈을 쓰므로 먼저 담는다
     assert.ok(f.activations() <= 1, `편지 중복: ${label}`);
     if (['complete', 'aborted'].includes(phase)) {
-      const again = run([...trail, 'letter-ok', 'finish', 'abort']);
+      const again = run(here, 'letter-ok', 'finish', 'abort');
       assert.deepEqual([again.phase(), again.activations()], [phase, f.activations()], `닫힌 뒤 그대로: ${label}`);
       continue;
     }
     if (phase !== 'routes-pending') {
-      const by = ['finish', 'abort'].filter(command => closes(trail, command));
+      const by = ['finish', 'abort'].filter(command => closes(here, command));
       // 그대로는 못 닫으면 세션을 끝내고 abort, 또는 후임을 정상 재시작하고 finish.
       if (!by.length) {
-        if (closes(trail, 'gone', 'abort')) by.push('gone+abort');
-        if (closes(trail, 'restart', 'finish')) by.push('restart+finish');
+        if (closes(here, 'gone', 'abort')) by.push('gone+abort');
+        if (closes(here, 'restart', 'finish')) by.push('restart+finish');
       }
       assert.ok(by.length, `닫을 명령이 없음: ${label} (${phase})`);
-      const done = closes(trail, 'restart', 'finish');
+      const done = closes(here, 'restart', 'finish');
       if (done && phase !== 'activation-pending') assert.equal(done.activations(), 1, `닫은 뒤 편지 한 번: ${label}`);
       const cell = `${phase} / ${f.successor}`, value = by.join(', ');
       assert.equal(table.get(cell) ?? value, value, `같은 상태는 같은 명령이 닫는다: ${label}`);
       table.set(cell, value);
     }
-    for (const step of Object.keys(steps)) queue.push([...trail, step]);
+    for (const step of Object.keys(steps)) queue.push({trail: [...trail, step], from: here});
   }
   t.diagnostic(`상태 ${seen.size}개`);
   assert.deepEqual(Object.fromEntries([...table].sort()), Object.fromEntries([
