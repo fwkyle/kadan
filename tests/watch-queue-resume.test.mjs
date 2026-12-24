@@ -181,7 +181,7 @@ const openKinds=records=>[...new Map(records.filter(e=>e.kind==='alert').map(e=>
   .filter(e=>!e.resolved).map(e=>e.alertKind);
 async function watchRun({plan,cycles=6,enter=()=>({keyDelivery:'sent'}),cardAt=()=>({}),liveAt=()=>true,before=[]}){
   const {runWatch}=await import('../src/watch-runner.mjs');
-  const controller=new AbortController(),session='kadan-worker',records=[],enters=[],sent=[];
+  const controller=new AbortController(),session='kadan-worker',records=[],enters=[],sent=[],prints=[];
   let cycle=0,reads=0,cardReads=0,armed=false;
   const t=new Date(0).toISOString();
   const entries=[{kind:'start',role:'worker',session,panePid:1,t},{kind:'send',role:'worker',taskId:'task',t},
@@ -205,14 +205,15 @@ async function watchRun({plan,cycles=6,enter=()=>({keyDelivery:'sent'}),cardAt=(
    sendQueueEnter:(...args)=>{enters.push([cycle,...args]);return enter();},
    sendAlert:(role,m)=>sent.push([cycle,role,m]),
    intervalMs:60_000,stallN:100,stallAfterMs:300_000,routes:new Map(),superRole:'boss',now:()=>cycle*60_000,
-   spawn:()=>({status:0,stdout:''}),signal:controller.signal,print:()=>{},
+   spawn:()=>({status:0,stdout:''}),signal:controller.signal,print:m=>prints.push(String(m)),
    sleep:async ms=>{if(ms!==60_000)return;reads=cardReads=0;armed=false;if(++cycle>=cycles)controller.abort();}});
   return {enters:enters.map(e=>e[0]),
     actions:records.filter(e=>e.kind==='queue-resume').map(e=>e.reason?`${e.action}:${e.reason}`:e.action),
     queue:records.filter(e=>e.kind==='alert'&&e.alertKind==='입력큐').map(e=>[e.cycle,e.resolved?'해소':'열림']),
     open:openKinds(records),
     waits:records.filter(e=>e.kind==='alert'&&e.alertKind==='큐대기'&&!e.resolved).map(e=>e.cycle),
-    mails:sent.filter(([,,m])=>m.includes('입력 큐 대기')).map(([c,to])=>[c,to])};
+    mails:sent.filter(([,,m])=>m.includes('입력 큐 대기')).map(([c,to])=>[c,to]),
+    texts:[...sent.map(([,,m])=>String(m)),...prints].filter(m=>m.includes('입력 큐 대기'))};
 }
 
 test('watch 순회: 전송 직전 재확인의 읽기 실패는 상태 변경이 아니다 — 기록 없이 다음 순회에 다시 보고 Enter를 한 번 보낸다',async()=>{
@@ -269,6 +270,24 @@ test('watch 순회: 입력큐 경보가 열린 채 화면을 못 읽은 순회�
   const moved=await watchRun({cycles:4,enter:fail,
     plan:c=>c===1?{screen:next,recheck:''}:{screen:c?next:bannerScreen}});
   assert.deepEqual([moved.queue,moved.mails],[[[0,'열림']],[[0,'boss']]]);
+});
+
+test('TODO-979 watch 순회: 보류된 입력큐 경보를 이어받은 첫 순회에 화면을 못 읽으면 이유 자리에 고정 문구를 쓴다',async()=>{
+  const t=new Date(0).toISOString();
+  const row={kind:'alert',id:`queue-resume:kadan-worker:${t}:1:repo/task`,alertKind:'입력큐',level:'AMBER',role:'worker',
+    session:'kadan-worker',recipient:'boss',delivered:false,held:true,t};
+  for(const blind of FAILED){
+    const label=JSON.stringify(blind),run=await watchRun({cycles:1,before:[row],plan:()=>({screen:blind})});
+    assert.deepEqual([run.enters,run.mails],[[],[[0,'boss']]],label);
+    assert.ok(run.texts.length>0,label);
+    for(const text of run.texts){
+      assert.doesNotMatch(text,/undefined|null/,label);
+      assert.match(text,/입력 큐 대기 kadan-worker \(화면 확인 필요\)/,label);
+    }
+  }
+  // 이유를 아는 경보는 그 이유를 그대로 쓴다.
+  const known=await watchRun({cycles:1,plan:()=>({screen:`${bannerScreen}Do you want to proceed? [Y/n]\n`})});
+  assert.match(known.texts[0],/입력 큐 대기 kadan-worker \(승인 질문이 함께 표시됨\)/);
 });
 
 test('못 읽은 순회에는 살아 있는 같은 세대·같은 실행의 열린 입력큐 경보만 잇는다',async()=>{

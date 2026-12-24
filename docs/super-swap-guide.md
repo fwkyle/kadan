@@ -74,6 +74,9 @@ kadan swap 프로젝트-슈퍼감독 --to 프로젝트-슈퍼감독-2 --at-bound
 
 `kadan swap abort <인계ID>`는 책임 이전 전이면 인계를 되돌린다. 책임 이전 뒤에는 후임 세션이 없을 때만 "후임 없이 닫음"으로 끝내며, 선임을 되살리지 않는다. 이때는 `kadan swap <후임> --source-ended --to <새 후임>`으로 다시 넘긴다([자세히](handover.md#실패-시)).
 
+- 책임 이전 전에 선임 세션이 먼저 끝났거나 다시 떠서 `abort`가 "PID 불일치"로 거절되면, 확인한 뒤 `kadan swap abort <인계ID> --source-gone`으로 닫는다.
+- 전환 완료 편지가 갔는지 모르는 상태(`activation-pending`)면 후임 화면을 본다. 편지가 도착해 있으면 `kadan swap finish <인계ID> --activation-confirmed`로 닫는다. 편지는 다시 가지 않는다.
+
 책임 이전 전의 abort는 후임에게 알리지 않으므로 중단 사실을 직접 알린다.
 
 - 새로 띄운 후임: 사용자가 `kadan stop <후임>`으로 끄고 남은 관계표 줄을 확인한다(`stop`은 비서의 명령이 아니다).

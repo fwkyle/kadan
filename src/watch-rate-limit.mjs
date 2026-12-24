@@ -2,6 +2,7 @@ import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 import {isNotificationHold} from './notification-guard.mjs';
 import {checkFailures} from './watch-cycle-folds.mjs';
+import {agyInputBelow} from './claude-limit-line.mjs';
 
 export const RETRY_DELAYS = [60_000, 120_000, 180_000];
 const hardLimit = /insufficient_quota|billing_hard_limit|(?:daily|weekly).{0,30}(quota|limit)|individual quota reached|requests per day|\bRPD\b|credit.{0,20}(exhausted|insufficient)|잔액 부족|(?:일일|주간).{0,10}한도/iu;
@@ -27,6 +28,8 @@ export function terminal429(screen, now) {
   if (/Working\s*\(|esc to interrupt|Reconnecting|Retrying|Messages to be submitted|KADAN:DONE/iu.test(tail)) return null;
   if (!/^\s*›\s*(?:Ask Codex to do anything)?\s*$/mu.test(tail)) return null;
   if (lines.slice(index).some(line => /^\s*›\s*\S/u.test(line) && !/^\s*›\s*Ask Codex to do anything\s*$/u.test(line))) return null;
+  // 그 입력창 아래에 agy 입력칸이 있으면 agy가 도구 출력으로 인용한 Codex 화면이다(Claude 한도 줄과 같은 기준).
+  if (agyInputBelow(lines, lines.findLastIndex(line => /^\s*›/u.test(line)))) return null;
   const error = tail.split(/^\s*›/mu)[0].trim();
   // 헤더 줄이 있는데 값이 비어 있으면(다음 줄은 값이 아니다) 해석 불가로 막는다. 헤더가 없을 때만 기본 간격을 쓴다.
   const retry = error.match(/Retry-After[^\S\n]*:([^\n]*)/iu)?.[1].trim();

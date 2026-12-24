@@ -187,7 +187,8 @@ export function formatAlertBody(alert, now = null) {
   // 사용자에게는 결론 한 줄(headline)만 간다. 세션·PID 목록 전체(text)는 원장의 경보 기록에 남는다. 복원한 경보에는 headline이 없다.
   if (alert.kind === "프로세스") return alert.headline ?? alert.text ?? "카단 세션 아래 프로세스 메모리 기준 초과";
   if (alert.kind === "입력큐") {
-    return `입력 큐 대기 ${alert.session} (${alert.line})`;
+    // 재시작 뒤 원장에서 이어받은 경보에는 이유(line)가 없다.
+    return `입력 큐 대기 ${alert.session} (${alert.line ?? "화면 확인 필요"})`;
   }
   if (alert.kind === "전달실패") {
     return `전달실패 ${alert.sourceBody} (수신자 ${alert.failedRecipient} 없음: ${alert.deliveryError})`;

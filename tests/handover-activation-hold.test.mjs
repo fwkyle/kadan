@@ -40,7 +40,7 @@ function fixture({startFails = false, from = null} = {}) {
     {kind: 'send', role: FROM, session: session(FROM), taskId: 'card-a', by: '사람'}];
   const live = new Map(from?.live ?? [[session(FROM), 10], [session(CHILD), 20]]);
   const f = {home, hierarchy, context, rows, live,
-    delivered: structuredClone(from?.delivered ?? []), fail: () => null, recordFails: () => false, stopFails: false};
+    delivered: structuredClone(from?.delivered ?? []), fail: () => null, recordFails: () => false, stopFails: false, startFails};
   const record = entry => { if (f.recordFails(entry)) throw new Error('원장 기록 실패'); rows.push(entry); };
   const floor = {name: 'tmux', alive: s => live.has(s), pid: s => String(live.get(s)),
     stop: s => { if (!f.stopFails) live.delete(s); },
@@ -48,7 +48,7 @@ function fixture({startFails = false, from = null} = {}) {
   const h = new Handover({home, floor, env: {KADAN_ROLE: '비서', KADAN_HOME: home}, readEntries: () => rows, record,
     sleep: () => {}, watchAlive: () => true,
     start: role => {
-      if (startFails) throw new Error('후임 시작 실패');
+      if (f.startFails) throw new Error('후임 시작 실패');
       live.set(session(role), 30);
       rows.push({kind: 'start', role, session: session(role), panePid: 30, floor: 'tmux', cmd: 'cat', cwd: home});
     },
@@ -74,6 +74,18 @@ function fixture({startFails = false, from = null} = {}) {
   f.ready = () => { f.begin(); f.accept(); f.finish(); f.watch(); return f; };
   return f;
 }
+
+// 책임을 넘기기 전에 선임이 사라지거나(gone) 카단으로 다시 떴거나(restart) 원장에 없는 세션이 그 이름을 쓴다(stray).
+const SOURCE = {
+  'source-gone': f => { f.live.delete(session(FROM)); },
+  'source-restart': (f, row = {}, pid = 11) => {
+    f.live.set(session(FROM), pid);
+    f.rows.push({kind: 'start', role: FROM, session: session(FROM), panePid: pid, floor: 'tmux', cmd: 'cat', cwd: f.home, ...row});
+  },
+  'source-stray': f => { f.live.set(session(FROM), 98); },
+};
+const abortGone = f => f.h.abort(f.id, {sourceGone: true});
+const finishConfirmed = f => f.h.finish(f.id, {timeout: 0, activationConfirmed: true});
 
 // 편지를 실제로 붙였는가 / 어떤 상태로 남는가 / 다시 부르면 닫히는가.
 const CASES = [
@@ -154,6 +166,8 @@ const OPS = {
   accept: f => f.accept(), finish: f => f.finish(), abort: f => f.h.abort(f.id), watch: f => f.watch(),
   'hold-on': f => { f.held = true; }, 'hold-off': f => { f.held = false; },
   'stop-broken': f => { f.stopFails = true; }, 'stop-fixed': f => { f.stopFails = false; },
+  'abort-gone': abortGone, 'finish-confirmed': finishConfirmed,
+  ...Object.fromEntries(Object.entries(SOURCE).map(([name, act]) => [name, f => { f.source = name.slice(7); act(f); }])),
 };
 const step = (f, op) => { try { OPS[op](f); f.lastError = null; } catch (error) { f.lastError = error; } return f; };
 function replay(trail, options) {
@@ -173,15 +187,17 @@ function restoreFiles(home, files) {
 }
 const capture = f => ({home: f.home, files: readFiles(f.home), rows: structuredClone(f.rows), live: [...f.live],
   delivered: structuredClone(f.delivered), id: f.id, held: f.held, stopFails: f.stopFails,
-  successor: f.successor, mode: f.mode});
+  successor: f.successor, mode: f.mode, source: f.source});
 function resume(from, options) {
   const f = fixture({...options, from});
-  Object.assign(f, {id: from.id, held: from.held, stopFails: from.stopFails});
+  Object.assign(f, {id: from.id, held: from.held, stopFails: from.stopFails, source: from.source});
   f.fail = () => f.held ? HOLD() : null;
   return f;
 }
 const loadedNow = f => f.rows.some(e => e.kind === 'hierarchy-loaded' && e.hash === sha(fs.readFileSync(f.hierarchy)));
-test('F01 상태 전이 탐색: 전송 전 보류를 어디에 끼워도 닫는 명령이 남는다', t => {
+// 선임 세션의 지금 사정. 인계가 선임을 끈 뒤(stopped)에는 '없음'이 정상이다.
+const sourceNow = f => !f.live.has(session(FROM)) ? 'gone' : f.source === undefined ? 'same' : f.source;
+test('F01·TODO-962 상태 전이 탐색: 전송 전 보류와 선임의 죽음·재시작을 어디에 끼워도 닫는 명령이 남는다', t => {
   const reached = new Map(), allowed = new Map();
   for (const options of [{}, {heldAtBegin: true}, {startFails: true}]) {
     const seen = new Set(), queue = [{trail: [], from: null}];
@@ -189,7 +205,7 @@ test('F01 상태 전이 탐색: 전송 전 보류를 어디에 끼워도 닫는 
       const {trail, from} = queue.shift();
       const f = from ? step(resume(from, options), trail.at(-1)) : replay(trail, options);
       const state = f.h.status(f.id), label = `${JSON.stringify(options)} ${trail.join('→')}`;
-      const key = JSON.stringify([state.phase, Boolean(state.error), f.held, f.stopFails, loadedNow(f)]);
+      const key = JSON.stringify([state.phase, Boolean(state.error), f.held, f.stopFails, loadedNow(f), sourceNow(f)]);
       if (seen.has(key)) continue;
       seen.add(key); reached.set(state.phase, (reached.get(state.phase) ?? 0) + 1);
       assert.notEqual(state.phase, 'activation-pending', `보류만으로 전송 불명 상태에 남지 않는다: ${label}`);
@@ -200,23 +216,36 @@ test('F01 상태 전이 탐색: 전송 전 보류를 어디에 끼워도 닫는 
       if (state.phase === 'aborted') assert.equal(f.activations(), 0, label);
       // 사정이 풀리면 abort 또는 finish로 닫힌다.
       if (!closed) {
-        const canAbort = replay([...trail, 'abort'], options).phase() === 'aborted';
-        const done = replay([...trail, 'hold-off', 'stop-fixed', 'accept', 'finish', 'watch', 'finish'], options);
-        const canFinish = done.phase() === 'complete';
-        assert.ok(canAbort || canFinish, `닫을 명령이 없음: ${label} (${state.phase})`);
+        const aborts = (...more) => replay([...trail, ...more], options).phase() === 'aborted';
+        const finishes = (...more) => replay([...trail, ...more, 'hold-off', 'stop-fixed', 'accept', 'finish', 'watch', 'finish'], options);
+        const canAbort = aborts('abort'), canGone = aborts('abort-gone');
+        const done = finishes(), canFinish = done.phase() === 'complete';
+        const by = [...(canAbort ? ['abort'] : []), ...(canGone ? ['abort --source-gone'] : []), ...(canFinish ? ['finish'] : [])];
+        // 그대로는 못 닫으면(원장에 없는 세션이 선임 이름을 씀) 그 세션을 끝내고 닫는다.
+        if (!by.length && aborts('source-gone', 'abort-gone')) by.push('선임 세션 끝내기+abort --source-gone');
+        if (!by.length && finishes('source-gone').phase() === 'complete') by.push('선임 세션 끝내기+finish');
+        assert.ok(by.length, `닫을 명령이 없음: ${label} (${state.phase})`);
         if (canFinish) assert.equal(done.activations(), 1, `닫은 뒤 편지 한 번: ${label}`);
-        const row = allowed.get(state.phase) ?? new Set();
-        if (canAbort) row.add('abort'); if (canFinish) row.add('finish');
-        allowed.set(state.phase, row);
+        const cell = `${state.phase} / ${sourceNow(f)}`, row = allowed.get(cell) ?? new Set();
+        for (const command of by) row.add(command);
+        allowed.set(cell, row);
       }
       const here = capture(f);
       for (const op of Object.keys(OPS)) queue.push({trail: [...trail, op], from: here});
     }
   }
   t.diagnostic(`닿은 상태: ${JSON.stringify(Object.fromEntries(reached))}`);
-  assert.deepEqual(Object.fromEntries([...allowed].map(([phase, set]) => [phase, [...set].sort()]).sort()), {
-    accepted: ['abort', 'finish'], prepared: ['abort', 'finish'], preparing: ['abort'],
-    'routes-pending': ['abort', 'finish'], stopped: ['finish'], transferred: ['finish'],
+  const GONE = ['abort --source-gone'], KILL = '선임 세션 끝내기';
+  assert.deepEqual(Object.fromEntries([...allowed].map(([cell, set]) => [cell, [...set].sort()])), {
+    'preparing / same': ['abort'],
+    ...Object.fromEntries(['prepared', 'accepted', 'routes-pending'].map(phase => [`${phase} / same`, ['abort', 'finish']])),
+    // 책임을 넘기기 전에 선임이 사라졌거나 다시 떴으면 새 옵션으로만 닫힌다. 원장에 없는 세션은 먼저 끝낸다.
+    ...Object.fromEntries(['preparing', 'prepared', 'accepted', 'routes-pending'].flatMap(phase => [
+      [`${phase} / gone`, GONE], [`${phase} / restart`, GONE], [`${phase} / stray`, [`${KILL}+abort --source-gone`]]])),
+    // 책임을 넘긴 뒤에는 선임이 이미 꺼졌어도 finish가 이어간다. 끄기 전에 다시 뜬 선임은 끝낸 뒤 finish다.
+    'transferred / same': ['finish'], 'transferred / gone': ['finish'],
+    'transferred / restart': [`${KILL}+finish`], 'transferred / stray': [`${KILL}+finish`],
+    'stopped / gone': ['finish'], 'stopped / restart': ['finish'], 'stopped / stray': ['finish'],
   });
 });
 
@@ -323,9 +352,172 @@ test('TODO-924 업무·관계표를 읽지 못해도 닫고, 모른다고 알린
   assert.match(s.warning, /관계표를 읽지 못함/); assert.match(s.warning, /업무 목록을 읽지 못함/);
 });
 
+// ---- 책임을 넘기기 전에 선임이 사라진 인계(TODO-962) ----
+const BEFORE = {
+  preparing: () => { const f = fixture({startFails: true}); f.begin(); return f; },
+  prepared: () => { const f = fixture(); f.begin(); return f; },
+  accepted: () => { const f = fixture(); f.begin(); f.accept(); return f; },
+  'routes-pending': () => { const f = fixture(); f.begin(); f.accept(); f.finish(); return f; },
+};
+const TABLE = {비서: '@user', [FROM]: '@user', [CHILD]: FROM};
+for (const phase of Object.keys(BEFORE)) for (const name of ['source-gone', 'source-restart']) {
+  test(`TODO-962 ${phase}: 선임이 ${name === 'source-gone' ? '사라지면' : '새 PID로 다시 뜨면'} 옵션 없는 명령은 거절하고 abort --source-gone만 닫는다`, () => {
+    const f = BEFORE[phase](); SOURCE[name](f); assert.equal(f.phase(), phase);
+    const sent = f.delivered.length, live = [...f.live];
+    assert.throws(() => f.h.abort(f.id), /PID 불일치.*--source-gone/);
+    assert.throws(f.finish, phase === 'accepted' || phase === 'routes-pending' ? /PID 불일치/ : /인수 확인 전/);
+    assert.equal(f.phase(), phase);
+    assert.equal(handoverInProgress(f.home, FROM), true);
+    const s = abortGone(f), restarted = name === 'source-restart';
+    assert.deepEqual([s.phase, f.phase()], ['aborted', 'aborted']);
+    assert.deepEqual({...f.h.status(f.id).sourceGone, at: 0}, {by: '비서', at: 0, restarted});
+    assert.ok(Number.isFinite(Date.parse(s.sourceGone.at)));
+    const rows = f.rows.filter(e => e.kind === 'handover' && e.phase === 'aborted');
+    assert.deepEqual(rows.map(e => [e.from, e.to, e.sourceGone]), [[FROM, TO, s.sourceGone]]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.hierarchy, 'utf8')), TABLE, '관계표는 준비 때 그대로다');
+    assert.deepEqual([[...f.live], f.delivered.length], [live, sent], '세션을 끄거나 띄우지 않고 편지도 보내지 않는다');
+    assert.equal(f.rows.some(e => e.phase === 'transferred'), false, '책임은 선임에게 남는다');
+    assert.ok(s.warning.includes(restarted ? '다시 떠 있는 선임' : `kadan swap ${FROM} --source-ended --to <새 후임>`), s.warning);
+    assert.equal(handoverInProgress(f.home, FROM), false);
+    abortGone(f);
+    assert.equal(f.rows.filter(e => e.phase === 'aborted').length, 1, '다시 불러도 한 번만 적는다');
+    // 같은 선임으로 새 인계를 시작할 수 있다.
+    f.startFails = false;
+    const again = f.h.begin(FROM, {to: 'p-감독-3', hierarchy: f.hierarchy, context: f.context, atBoundary: true, sourceEnded: !restarted});
+    assert.deepEqual([again.phase, again.from], ['prepared', FROM]);
+  });
+}
+test('TODO-962 선임이 그대로 살아 있거나 원장으로 확인되지 않으면 --source-gone도 닫지 않는다', () => {
+  for (const [phase, reach] of Object.entries(BEFORE)) {
+    const f = reach();
+    assert.throws(() => abortGone(f), /선임이 살아 있음.*옵션 없이/, phase);
+    for (const [name, act] of Object.entries({
+      '원장에 없는 PID': SOURCE['source-stray'],
+      '마지막 기록이 stop': x => { SOURCE['source-restart'](x); x.rows.push({kind: 'stop', role: FROM, session: session(FROM)}); },
+      '다른 바닥': x => SOURCE['source-restart'](x, {floor: 'herdr'}),
+      '자유 세션': x => SOURCE['source-restart'](x, {roleProfile: 'solo'}),
+    })) {
+      const g = reach(); act(g);
+      assert.throws(() => abortGone(g), /원장으로 확인되지 않는 세션/, `${phase} ${name}`);
+      assert.equal(g.phase(), phase);
+    }
+  }
+});
+test('TODO-962 책임을 넘긴 뒤의 단계에서는 --source-gone을 거절하고 아무것도 바꾸지 않는다', () => {
+  const reach = {...REACH, complete: f => f.finish()};
+  for (const [phase, act] of Object.entries(reach)) for (const gone of [false, true]) {
+    const f = fixture().ready(); act(f); if (gone) SUCCESSOR.gone(f);
+    const rows = f.rows.length;
+    assert.throws(() => abortGone(f), /--source-gone은 책임 이전 전에만/, phase);
+    assert.deepEqual([f.phase(), f.rows.length], [phase, rows]);
+  }
+});
+test('TODO-962 관계표 충돌이면 --source-gone도 원복하지 않고 거절한다', () => {
+  const f = BEFORE['routes-pending'](); SOURCE['source-gone'](f);
+  const table = JSON.stringify({비서: '@user', [TO]: '비서', [CHILD]: TO});
+  fs.writeFileSync(f.hierarchy, table);
+  assert.throws(() => abortGone(f), /관계표 충돌.*자동 원복 금지/);
+  assert.deepEqual([f.phase(), fs.readFileSync(f.hierarchy, 'utf8')], ['routes-pending', table]);
+});
+test('TODO-962 이미 끝난 선임으로 시작한 인계(--source-ended)도 선임이 다시 나타나면 --source-gone으로 닫는다', () => {
+  const f = fixture(); SOURCE['source-gone'](f);
+  f.h.begin(FROM, {to: TO, hierarchy: f.hierarchy, context: f.context, atBoundary: true, sourceEnded: true});
+  f.id = fs.readdirSync(path.join(f.home, 'handovers')).find(name => /^[a-f0-9-]{36}\.json$/.test(name)).slice(0, -5);
+  SOURCE['source-restart'](f);
+  assert.throws(() => f.h.abort(f.id), /다시 나타남.*--source-gone/);
+  assert.equal(abortGone(f).phase, 'aborted');
+});
+
+// ---- 편지가 갔는지 모르는 인계를 사람이 도착을 확인하고 닫기(TODO-963) ----
+const PENDING = {
+  '전송 뒤 기록 실패': [f => { f.recordFails = e => e.kind === 'send' && f.activations() === 1; assert.throws(f.finish); f.recordFails = () => false; }, 1],
+  '전송 결과 불명': [REACH['activation-pending'], 0],
+};
+for (const [name, [reach, attached]] of Object.entries(PENDING)) test(`TODO-963 ${name}: 옵션 없는 명령은 거절하고 finish --activation-confirmed만 다시 보내지 않고 닫는다`, () => {
+  const f = fixture().ready(); reach(f);
+  assert.throws(f.finish, /activation-pending.*다시 보내지 않는다.*--activation-confirmed/);
+  assert.throws(() => f.h.abort(f.id), /후임이 살아 있어.*--activation-confirmed/);
+  assert.deepEqual([f.phase(), f.activations(), f.childNotices()], ['activation-pending', attached, 0]);
+  const s = finishConfirmed(f);
+  assert.deepEqual([s.phase, f.activations(), f.childNotices()], ['complete', attached, 1], '전환 완료 편지 재전송 0회, 하위 안내 1회');
+  assert.deepEqual(f.h.status(f.id).childNotices, [{role: CHILD, sent: true}]);
+  assert.equal(s.activationConfirmed.by, '비서'); assert.ok(Number.isFinite(Date.parse(s.activationConfirmed.at)));
+  assert.deepEqual(f.h.status(f.id).activationConfirmed, s.activationConfirmed);
+  const rows = f.rows.filter(e => e.kind === 'handover' && e.phase === 'complete');
+  assert.deepEqual(rows.map(e => [e.from, e.to, e.activationConfirmed]), [[FROM, TO, s.activationConfirmed]]);
+  assert.equal(handoverInProgress(f.home, TO), false);
+  assert.throws(() => finishConfirmed(f), /activation-pending에서만/); f.finish();
+  assert.deepEqual([f.activations(), f.childNotices()], [attached, 1], '닫힌 뒤 다시 불러도 보내지 않는다');
+});
+test('TODO-963 정상으로 닫힌 인계에는 확인 기록이 없다', () => {
+  const f = fixture().ready(); f.finish();
+  assert.equal('activationConfirmed' in f.h.status(f.id), false);
+  assert.equal(f.rows.some(e => 'activationConfirmed' in e), false);
+});
+test('TODO-963 --activation-confirmed 거절: 다른 단계·후임 소실·다른 세대·선임 자기 실행', () => {
+  const reach = {prepared: BEFORE.prepared, accepted: BEFORE.accepted, 'routes-pending': BEFORE['routes-pending'],
+    ...Object.fromEntries(['transferred', 'stopped'].map(phase => [phase, () => { const f = fixture().ready(); REACH[phase](f); return f; }])),
+    complete: () => { const f = fixture().ready(); f.finish(); return f; }};
+  for (const [phase, make] of Object.entries(reach)) {
+    const f = make(), sent = f.delivered.length;
+    assert.throws(() => finishConfirmed(f), /--activation-confirmed는 activation-pending에서만/, phase);
+    assert.deepEqual([f.phase(), f.delivered.length], [phase, sent]);
+  }
+  for (const act of Object.values(SUCCESSOR)) {
+    const f = fixture().ready(); REACH['activation-pending'](f); act(f);
+    const sent = f.delivered.length;
+    assert.throws(() => finishConfirmed(f), /PID 불일치/);
+    assert.deepEqual([f.phase(), f.delivered.length], ['activation-pending', sent]);
+  }
+  const f = fixture().ready(); REACH['activation-pending'](f);
+  f.h.env = {...f.h.env, KADAN_ROLE: FROM};
+  assert.throws(() => finishConfirmed(f), /선임 자기 종료 금지/);
+  assert.equal(f.phase(), 'activation-pending');
+});
+test('TODO-963 하위 안내 도중 끊긴 인계를 확인으로 닫아도 이미 보냈거나 갔는지 모르는 하위에게는 다시 보내지 않는다', () => {
+  for (const cut of ['보내기 전', '보낸 뒤']) {
+    const f = fixture().ready(), send = f.h.send;
+    // 전환 완료 편지는 갔고 하위 안내에서 프로세스가 끊긴다: 상태 저장까지 막아 되돌리는 처리가 돌지 못하게 한다.
+    f.h.send = (role, ...rest) => {
+      if (role !== CHILD) return send(role, ...rest);
+      if (cut === '보낸 뒤') send(role, ...rest);
+      f.h.save = () => { throw new Error('프로세스 끊김'); };
+      throw new Error('프로세스 끊김');
+    };
+    assert.throws(f.finish, /프로세스 끊김/);
+    delete f.h.save; f.h.send = send;
+    assert.equal(f.phase(), 'activation-pending', cut);
+    const s = finishConfirmed(f);
+    assert.deepEqual([s.phase, f.activations(), f.childNotices()], ['complete', 1, cut === '보낸 뒤' ? 1 : 0], cut);
+    assert.deepEqual(s.childNotices.map(x => [x.role, x.sent]), [[CHILD, false]], cut);
+    assert.match(s.childNotices[0].error, /모름/);
+  }
+});
+test('TODO-962·963 자동 인계 프로그램은 확인 옵션을 쓰지 않는다', () => {
+  const start = () => {
+    const f = fixture();
+    const runner = new HandoverRunner(f.h, {notify: () => ({status: 'sent'}),
+      spawnProcess: () => Object.assign(new EventEmitter(), {pid: process.pid, unref() {}})});
+    const config = runner.prepare(FROM, {notify: '@user'});
+    f.begin(); runner.start(f.id, config);
+    return {f, runner};
+  };
+  const pending = start();
+  letter(pending.f, 'unknown');
+  let turn = 0;
+  pending.f.h.sleep = () => { if (++turn === 1) pending.f.accept(); else pending.f.watch(); };
+  assert.equal(pending.runner.run(pending.f.id).status, 'failed');
+  assert.equal(pending.f.phase(), 'activation-pending');
+  const gone = start();
+  gone.f.h.sleep = () => SOURCE['source-gone'](gone.f);
+  assert.equal(gone.runner.run(gone.f.id).status, 'failed');
+  assert.equal(gone.f.phase(), 'prepared');
+});
+
 // 전환이 확정된 뒤의 모든 (단계 × 후임 사정)에서 무엇이 닫는지. 편지 결과와 후임 사정을 어떤 순서로 섞어도 표는 같다.
 test('TODO-924 상태 전이 탐색: 책임을 넘긴 뒤에도 닫는 명령이 없는 상태는 없고 편지는 많아야 한 번이다', t => {
-  const steps = {finish: f => f.finish(), abort: f => f.h.abort(f.id),
+  const steps = {finish: f => f.finish(), abort: f => f.h.abort(f.id), 'finish --activation-confirmed': finishConfirmed,
+    'abort --source-gone': abortGone,
     ...Object.fromEntries(Object.entries(SUCCESSOR).map(([name, act]) => [name, f => { f.successor = name; act(f); }])),
     ...Object.fromEntries(Object.keys(LETTER).map(mode => [`letter-${mode}`, f => { f.mode = mode; letter(f, mode); }])),
     'record-broken': f => { f.mode = 'sent'; letter(f, 'ok'); f.recordFails = e => e.kind === 'send' && f.activations() === 1; },
@@ -354,14 +546,14 @@ test('TODO-924 상태 전이 탐색: 책임을 넘긴 뒤에도 닫는 명령이
     if (seen.has(key)) continue;
     seen.add(key);
     const here = capture(f); // 아래 닫기 확인이 같은 홈을 쓰므로 먼저 담는다
-    assert.ok(f.activations() <= 1, `편지 중복: ${label}`);
+    assert.ok(f.activations() <= 1 && f.childNotices() <= 1, `편지 중복: ${label}`);
     if (['complete', 'aborted'].includes(phase)) {
-      const again = run(here, 'letter-ok', 'finish', 'abort');
+      const again = run(here, 'letter-ok', 'finish', 'finish --activation-confirmed', 'abort', 'abort --source-gone');
       assert.deepEqual([again.phase(), again.activations()], [phase, f.activations()], `닫힌 뒤 그대로: ${label}`);
       continue;
     }
     if (phase !== 'routes-pending') {
-      const by = ['finish', 'abort'].filter(command => closes(here, command));
+      const by = ['finish', 'abort', 'finish --activation-confirmed', 'abort --source-gone'].filter(command => closes(here, command));
       // 그대로는 못 닫으면 세션을 끝내고 abort, 또는 후임을 정상 재시작하고 finish.
       if (!by.length) {
         if (closes(here, 'gone', 'abort')) by.push('gone+abort');
@@ -380,7 +572,9 @@ test('TODO-924 상태 전이 탐색: 책임을 넘긴 뒤에도 닫는 명령이
   assert.deepEqual(Object.fromEntries([...table].sort()), Object.fromEntries([
     ...['transferred', 'stopped'].flatMap(p => [[`${p} / same`, 'finish'], [`${p} / restart`, 'finish'], [`${p} / gone`, 'abort'],
       [`${p} / stray`, 'gone+abort, restart+finish']]),
-    // 갔는지 모르는 편지: 후임이 살아 있으면 어느 명령도 다시 보내거나 닫지 않는다. 후임 세션이 끝나야 abort로 닫힌다.
-    ...['same', 'restart', 'stray'].map(x => [`activation-pending / ${x}`, 'gone+abort']), ['activation-pending / gone', 'abort'],
+    // 갔는지 모르는 편지: 옵션 없는 명령은 다시 보내지도 닫지도 않는다. 인수한 후임이 그대로면 사람이 도착을 확인하고 닫고,
+    // 다른 세대면 후임 세션이 끝나야 abort로 닫힌다.
+    ['activation-pending / same', 'finish --activation-confirmed'],
+    ...['restart', 'stray'].map(x => [`activation-pending / ${x}`, 'gone+abort']), ['activation-pending / gone', 'abort'],
   ].sort(([a], [b]) => a < b ? -1 : 1)));
 });

@@ -87,6 +87,22 @@ kadan swap finish <인계ID> --timeout 90
 
 ## 실패 시
 
+어느 상태에서 어떤 명령이 닫는지는 아래 표를 먼저 본다. 표에 없는 조합은 `finish`·`abort`가 거절한다.
+
+| 상태 | 사정 | 닫는 명령 |
+|---|---|---|
+| `preparing` | 선임이 그대로 살아 있음 | `abort` |
+| `prepared`·`accepted`·`routes-pending` | 선임이 그대로 살아 있음 | `accept`·`finish`로 이어가기 또는 `abort` |
+| `preparing`·`prepared`·`accepted`·`routes-pending` | 선임 세션이 없음(`--source-ended`로 시작한 인계는 보통 `abort`로도 닫힌다) | `abort --source-gone` |
+| 위와 같음 | 선임이 카단으로 다시 떠 PID가 바뀜 | `abort --source-gone`(다시 뜬 선임은 그대로 둔다) |
+| 위와 같음 | 원장으로 확인되지 않는 세션이 선임 이름을 씀 | 그 세션을 끝내고 `abort --source-gone` |
+| `transferred` | 후임이 살아 있음 | `finish`(선임이 새 PID로 떠 있으면 그 세션을 끝낸 뒤) |
+| `stopped` | 후임이 살아 있음 | `finish` |
+| `transferred`·`stopped` | 후임 세션이 없음 | `abort`(후임 없이 닫음) |
+| `activation-pending` | 인수한 후임이 그대로 살아 있고, 화면에 편지가 도착해 있음 | `finish --activation-confirmed` |
+| `activation-pending` | 후임이 다른 세대로 바뀌었거나 편지가 도착하지 않음 | 후임 세션을 끝내고 `abort` |
+| `activation-pending` | 후임 세션이 없음 | `abort`(후임 없이 닫음) |
+
 - `prepared`: 후임이 아직 인수 확인 전이다. 선임 보존.
 - `routes-pending`: 새 관계표를 watch가 읽었다는 기록이 없다. 선임 보존. 감시기 생존·설정 경로를 확인한 뒤 같은 `finish`로 이어간다(위 watch 반영 확인). 인계 대상 관계표를 실제 감시하는 watch가 필요하다.
 - 준비 이후 카드·승인이 달라지거나 관계표에서 **이 인계의 줄**이 달라지면 선임 종료를 막는다. 막는 경우: 선임 줄이 없어졌거나 상위가 바뀜, 준비 때 선임 하위였던 줄의 상위가 바뀜, 선임 아래에 준비 뒤 새 하위가 생김("관계표가 준비 후 변경됨"), 전환을 쓴 뒤 누가 선임·후임·옮긴 하위 줄을 되돌리거나 바꿈("인계 관계표 변경"). 오류 문구의 괄호에 어느 줄 때문인지 나온다. 다른 판의 줄만 바뀐 것과 선임 하위가 정리로 빠진 것은 막지 않는다. `abort`로 준비를 취소하고 새 근거로 다시 준비한다.
@@ -94,8 +110,10 @@ kadan swap finish <인계ID> --timeout 90
 - `transferred`: 카드 책임은 후임에 있으나 선임 종료가 실패했을 수 있다. 상태/PID를 확인하고 같은 `finish`로 이어간다. 후임 세션이 없으면 아래 `abort`로 닫는다.
 - `stopped`: 선임은 끝났고 활성화 편지는 아직 가지 않았다. 후임 창에 사람이 입력 중이거나 선택 창이 떠 있는 등 입력 보호로 멈췄거나, 후임 PID가 기록과 다르거나 세션이 없어 **붙이기 전에** 멈춘 경우 `activation-pending`이 아니라 이 상태로 되돌린다. 막은 원인이 풀리면 같은 `kadan swap finish <인계ID>`로 이어간다(편지가 확실히 안 갔으므로 중복 발령이 아니다).
 - `transferred`·`stopped`에서 후임이 카단으로 다시 떴으면, 원장의 마지막 기록이 시작 기록이고 그 PID가 지금 화면과 같을 때만 같은 `finish`가 새 세대에 편지를 보낸다. 원장에 없는 PID와 자유 세션(solo)은 "역할 생존/PID 불일치"로 거절한다.
-- `activation-pending`: 활성화 편지가 갔는지 모른다. 중복 발령을 막기 위해 자동으로도 `finish`로도 다시 보내지 않는다. 후임 화면과 원장을 확인하고 외부 지휘자가 수동으로 처리한다. 후임이 살아 있으면 `abort`도 거절하며, 후임 세션이 없을 때만 `abort`로 닫는다.
+- `activation-pending`: 활성화 편지가 갔는지 모른다. 중복 발령을 막기 위해 자동으로도 `finish`로도 다시 보내지 않는다. 후임 화면을 보고 "인계 전환 완료" 편지가 도착한 것을 확인했으면 `kadan swap finish <인계ID> --activation-confirmed`로 닫는다. 이 명령은 편지를 다시 보내지 않고, 아직 알리지 않은 하위에게만 새 수신자를 알린 뒤 `complete`로 끝낸다. 누가 언제 확인했는지는 `status`의 `activationConfirmed`와 원장 `handover/complete`에 남는다. 인수한 후임 세션(PID)이 그대로일 때만 받으며, 다른 단계나 선임 자신의 실행은 거절한다. 후임이 살아 있으면 `abort`는 거절하며, 후임 세션이 없을 때만 `abort`로 닫는다.
 - 책임 이전 전의 `kadan swap abort <인계ID>`는 인계를 되돌린다. 전환을 쓰기 전(`prepared`·`accepted`)이면 관계표를 읽지도 고치지도 않는다. 전환을 쓴 뒤(`routes-pending`)면 같은 잠금 안에서 **전환 때 바꾼 줄만** 되돌린다: 선임 줄을 복원하고, 후임으로 옮긴 하위를 선임으로 돌리고, 후임 줄은 전환 직전 값으로 둔다. 그 사이 다른 판이 붙인 줄과 후임 아래 새로 생긴 줄은 그대로 남는다. 이 인계의 줄이 그 사이 다른 값으로 바뀌어 있으면 "관계표 충돌: 자동 원복 금지"로 거절한다. 후임과 후임 줄은 자동으로 지우지 않는다. 감시기의 원복 반영을 확인한 뒤 선임을 재개한다.
+- 책임 이전 전에 선임 세션이 예기치 않게 끝났거나 새 PID로 다시 떴으면 보통 `abort`와 `finish`는 "PID 불일치"로 거절한다. 그 사실을 사람이 확인했으면 `kadan swap abort <인계ID> --source-gone`으로 닫는다. 되돌리는 범위와 관계표 충돌 거절은 위 `abort`와 같고, 책임은 선임 이름에 그대로 남는다. 누가 언제 확인했는지는 `status`의 `sourceGone`과 원장 `handover/aborted`에 남는다(`restarted`는 선임이 다시 떠 있었는지). 닫은 뒤 선임이 없으면 `kadan swap <선임> --source-ended --to <새 후임>`으로 다시 넘긴다. 선임이 그대로 살아 있거나, 원장으로 확인되지 않는 세션이 그 이름을 쓰고 있거나, 책임 이전 뒤면 거절한다.
+- `--source-gone`과 `--activation-confirmed`는 사람이 확인했다는 표시라 값 없이 한 번만 적는다. 자동 대기 프로그램은 쓰지 않는다.
 - 책임 이전 뒤(`transferred`·`stopped`·`activation-pending`)의 `kadan swap abort <인계ID>`는 **후임 세션이 없을 때만** "후임 없이 닫음"으로 끝낸다. 책임은 후임 이름에 그대로 남는다. 선임을 끄지도 되살리지도 않고, 관계표를 고치거나 편지를 보내지도 않는다. 관계표에 남은 후임의 상위·하위와 책임자가 살아 있지 않은 열린·보류 업무를 출력하고, 같은 내용을 `status`의 `closedWithoutSuccessor`에 남긴다. 이어받게 하려면 `kadan swap <후임> --source-ended --to <새 후임>`으로 다시 넘긴다(`--at-boundary`·`--hierarchy`·`--context`는 처음과 같이 붙인다). `complete`는 닫을 것이 없어 거절한다.
 - 중단된 프로세스가 `.lock`을 남기면 자동 제거하지 않는다. 진행 중 인계가 없는지 확인하고 보존 이동한 뒤 재개한다.
 - 대기 프로그램이 끝났는데 인계가 완료되지 않았다면 `runner.status`와 `runner.error`를 먼저 읽는다. 비정상 종료는 `interrupted`, 통지 중단으로 전달 여부를 모르면 `notification.status=unknown`으로 구분한다. 결과·단일 실행 소유 기록을 지워 자동으로 재시도하지 않는다.

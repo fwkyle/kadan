@@ -86,20 +86,23 @@ export function notifySession(target, message, {env, home = ledgerHome(), send =
 
 export function cmdHandover(argv, flags) {
   const usage = "kadan swap <선임> --to <후임> --at-boundary --hierarchy <절대JSON> --context <절대문서> [--source-ended] [--existing | [--cmd 명령] [--cwd 절대경로]] " +
-    "[--manual | --wait-timeout 1800 --notify 수신자] | accept <id> --receipt <절대JSON> | finish <id> [--timeout 90] | status <id> | abort <id>";
+    "[--manual | --wait-timeout 1800 --notify 수신자] | accept <id> --receipt <절대JSON> | finish <id> [--timeout 90] [--activation-confirmed] | status <id> | abort <id> [--source-gone]";
   // 공용 옵션 해석기는 건드리지 않고 --manual의 위치만 여기서 처리한다.
   if (typeof flags.manual === "string") { argv = [flags.manual,...argv]; flags = {...flags,manual:true}; }
-  const help = "새 세션 토스 (swap): 기억은 비우고 문서·카드만 새 세션에. 옛 이름 `kadan handover`도 같다.\n" + usage;
+  const help = "새 세션 토스 (swap): 기억은 비우고 문서·카드만 새 세션에. 옛 이름 `kadan handover`도 같다.\n" + usage +
+    "\n  finish --activation-confirmed: 전환 완료 편지가 갔는지 모르는 인계(activation-pending)에서, 후임 화면에 편지가 도착한 것을 사람이 확인했을 때만. 다시 보내지 않고 닫는다." +
+    "\n  abort --source-gone: 책임 이전 전에 선임 세션이 끝났거나 다시 뜬 것을 사람이 확인했을 때만. 관계표를 되돌리고 닫는다.";
   if (flags.help) { console.log(help); return; }
-  // --existing은 값 없는 옵션이라 true 하나일 때만 받는다. 공용 해석기는 반복을 배열로, 뒤에 온 낱말을 값으로 만든다.
-  // 그대로 두면 "기존 세션 후임이 아님"으로 읽혀 새 세션 인계로 흘러 없는 후임을 띄운다(검수 exec-5a2e4b67). 아무것도 하기 전에 거절한다.
-  if (Object.hasOwn(flags, "existing") && flags.existing !== true) {
-    throw Object.assign(new Error("--existing은 값 없는 옵션이다: 한 번만 적고 뒤에 값을 붙이지 않는다" +
+  // 값 없는 옵션은 true 하나일 때만 받는다. 공용 해석기는 반복을 배열로, 뒤에 온 낱말을 값으로 만든다.
+  // --existing을 그대로 두면 "기존 세션 후임이 아님"으로 읽혀 새 세션 인계로 흘러 없는 후임을 띄운다(검수 exec-5a2e4b67). 아무것도 하기 전에 거절한다.
+  for (const [name, topic] of [["existing", "은"], ["source-gone", "은"], ["activation-confirmed", "는"]]) {
+    if (!Object.hasOwn(flags, name) || flags[name] === true) continue;
+    throw Object.assign(new Error(`--${name}${topic} 값 없는 옵션이다: 한 번만 적고 뒤에 값을 붙이지 않는다` +
       "(바로 뒤에는 다른 옵션이 오거나 맨 끝에 둔다). 사용법: " + usage), {exitCode: 2});
   }
   if (!argv.length) { console.log(help); return; }
   const [first,id] = argv;
-  const subcommands = {accept:["receipt"],finish:["timeout"],status:[],abort:[]};
+  const subcommands = {accept:["receipt"],finish:["timeout","activation-confirmed"],status:[],abort:["source-gone"]};
   const allowed = new Set(Object.hasOwn(subcommands,first) ? subcommands[first] : ["to","at-boundary","source-ended","existing","hierarchy","context","cmd","cwd","manual","wait-timeout","notify"]);
   for (const key of Object.keys(flags)) if (!allowed.has(key)) throw new Error(`swap ${first}에서 사용할 수 없는 옵션: ${key}; 자동 대기는 --wait-timeout, finish 대기는 --timeout`);
   const runner = createHandoverRunner(), operation = runner.h;
@@ -108,8 +111,9 @@ export function cmdHandover(argv, flags) {
     if (!id || argv.length !== 2) throw new Error(usage);
     if (first === "finish" && flags.timeout != null && typeof flags.timeout !== "string") throw new Error("--timeout 초 필요");
     if (first === "accept") operation.accept(id,flags.receipt);
-    else if (first === "finish") result = operation.finish(id,{timeout:flags.timeout==null?90:Number(flags.timeout)});
-    else if (first === "abort") result = operation.abort(id);
+    else if (first === "finish") result = operation.finish(id,{timeout:flags.timeout==null?90:Number(flags.timeout),
+      activationConfirmed:flags["activation-confirmed"]===true});
+    else if (first === "abort") result = operation.abort(id,{sourceGone:flags["source-gone"]===true});
     result = {...runner.status(id), ...(result?.waiting ? {waiting:result.waiting} : {}), ...(result?.warning ? {warning:result.warning} : {})};
   } else {
     if (argv.length !== 1) throw new Error(usage);

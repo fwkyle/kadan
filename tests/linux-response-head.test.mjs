@@ -3,6 +3,7 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {doneMarkerOf, findDoneMarkers} from '../src/done-marker.mjs';
 import {claudeLimitLine, claudeLimitFooter, isResumeStopLine, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT} from '../src/claude-limit-line.mjs';
 import {currentErrorBlock, currentUsageLimit} from '../src/watch-stop-phrases.mjs';
@@ -184,20 +185,22 @@ test('한도 줄: agy가 인용한 Claude 한도 화면 뒤에 도구 줄이 이
   assert.equal(claudeLimitLine(real)?.line, `⎿  ${limit}`);
 });
 
+// agy가 인용할 Claude 화면 다섯 꼴(들여쓰지 않으면 Claude 자신의 멈춤이다).
+const CLAUDE_LIMIT = "You've hit your session limit · resets 12:40pm (Asia/Seoul)";
+const inner = '─'.repeat(30);
+const LIMIT_FOOTER = ['⚠ Usage limit reached · limit resets 12:40pm',
+  'Continuing automatically at 12:40pm · Esc to cancel'];
+const CLAUDE_STOPS = {
+  '한도 줄': ['❯ 이어서 해 줘', `  ⎿  ${CLAUDE_LIMIT}`, '', inner, '❯ ', inner],
+  '한도 줄 + 상태 줄': ['❯ 이어서 해 줘', `  ⎿  ${CLAUDE_LIMIT}`, '', inner, '❯ ', inner, '  Opus 5.6 | ctx:28%'],
+  '바닥글 짝': ['⏺ 끝냈습니다.', '', inner, '❯ ', inner, ...LIMIT_FOOTER.map(line => `  ${line}`)],
+  '자동 계속 멈춤': ['❯ 이어서 해 줘', '', TURN, '', `⏺ ${AUTO}`, '', inner, '❯ ', inner],
+  '로그인 시간 초과': ['❯ 이어서 해 줘', '', TURN, '', `● ${LOGIN}`, '', inner, '❯ ', inner],
+};
 test('한도 줄: agy가 인용한 Claude 한도·바닥글·멈춤 화면 뒤에 agy 입력칸만 있어도 한도가 아니고, 같은 화면의 Claude 자신은 한도다', () => {
-  const limit = "You've hit your session limit · resets 12:40pm (Asia/Seoul)", inner = '─'.repeat(30);
-  const footer = ['⚠ Usage limit reached · limit resets 12:40pm',
-    'Continuing automatically at 12:40pm · Esc to cancel'];
-  const screens = {
-    '한도 줄': ['❯ 이어서 해 줘', `  ⎿  ${limit}`, '', inner, '❯ ', inner],
-    '한도 줄 + 상태 줄': ['❯ 이어서 해 줘', `  ⎿  ${limit}`, '', inner, '❯ ', inner, '  Opus 5.6 | ctx:28%'],
-    '바닥글 짝': ['⏺ 끝냈습니다.', '', inner, '❯ ', inner, ...footer.map(line => `  ${line}`)],
-    '자동 계속 멈춤': ['❯ 이어서 해 줘', '', TURN, '', `⏺ ${AUTO}`, '', inner, '❯ ', inner],
-    '로그인 시간 초과': ['❯ 이어서 해 줘', '', TURN, '', `● ${LOGIN}`, '', inner, '❯ ', inner],
-  };
   const typing = AGY.replace('\n>\n', '\n> 이어서 확인\n  둘째 줄\n');
   const working = AGY.replace('? for shortcuts', 'esc to cancel');
-  for (const [name, rows] of Object.entries(screens)) {
+  for (const [name, rows] of Object.entries(CLAUDE_STOPS)) {
     // 대조군: 들여쓰지 않은 같은 화면은 Claude 자신의 멈춤이다.
     assert.equal(stops(screen(...rows, '')).length, 1, `${name} 자기 화면`);
     for (const [box, composer] of Object.entries({AGY, typing, working}))
@@ -219,4 +222,35 @@ test('한도 줄: Claude 바닥글에 `>`로 시작하는 줄이 있어도 가�
     const real = screen('❯ 이어서 해 줘', `  ⎿  ${limit}`, '', RULE, '❯ ', RULE, line, '  ⏵⏵ bypass permissions on', '');
     assert.equal(claudeLimitLine(real)?.line, `⎿  ${limit}`, line);
   }
+});
+
+test('TODO-978 한도 줄: agy 입력칸이 화면 밖으로 밀려 보이지 않아도 들여써 인용한 Claude 화면은 한도가 아니다(합성 화면)', () => {
+  const tool = '● Ran (kadan read qa-worker) (ctrl+o to expand)';
+  for (const [name, rows] of Object.entries(CLAUDE_STOPS)) {
+    assert.equal(stops(screen(...rows, '')).length, 1, `${name} 자기 화면`);
+    const quoted = rows.map(line => `  ${line}`);
+    // 위: 도구 줄까지 보임 / 도구 줄도 밀려 나감. 아래: 인용이 화면 끝 / agy 입력칸의 윗줄만 보임.
+    for (const above of [['> 확인해 줘', '', tool], []]) for (const below of [[], ['', RULE], ['', RULE, '>']]) {
+      const text = screen(...above, ...quoted, ...below), label = `${name} ${above.length} ${below.length}`;
+      assert.equal(claudeLimitLine(text), null, label);
+      assert.equal(claudeLimitFooter(text), null, label);
+      assert.deepEqual(stops(text), [], label);
+      assert.equal(currentUsageLimit(text), null, label);
+      assert.equal(autoContinueStop(text), null, label);
+    }
+  }
+});
+
+test('TODO-978 한도 줄: 고정본의 실제·합성 Claude 화면은 입력창이 모두 첫 칸이라 판정이 그대로다', () => {
+  const files = ['claude-limit-screens.json', 'claude-limit-incident-screens.json'];
+  let limits = 0;
+  for (const file of files) {
+    const screens = JSON.parse(fs.readFileSync(new URL(`./fixtures/${file}`, import.meta.url), 'utf8'));
+    for (const [name, text] of Object.entries(screens)) {
+      if (!name.startsWith('pos-') && !name.startsWith('real-')) continue;
+      limits++;
+      assert.ok(claudeLimitLine(text) || claudeLimitFooter(text), `${file} ${name}`);
+    }
+  }
+  assert.ok(limits >= 12, `확인한 한도 화면 ${limits}개`);
 });
