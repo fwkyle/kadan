@@ -54,8 +54,21 @@ test('시험 가드: KADAN_HOME 미지정이면 원장·우편 본문·카드 �
   const blocked = run({NODE_TEST_CONTEXT:'child-v8'}, live);
   for (const name of ['ledgerHome', 'ledger', 'body', 'card']) assert.match(blocked[name], /시험 중/, name);
   assert.equal(fs.existsSync(live), false);
+  // 시험이 띄운 자식은 NODE_TEST_CONTEXT 없이 KADAN_TEST_RUN만 물려받기도 한다(2026-12-24 유출).
+  const child = run({KADAN_TEST_RUN:'1'}, live);
+  for (const name of ['ledgerHome', 'ledger', 'body', 'card']) assert.match(child[name], /시험 중/, name);
+  assert.equal(fs.existsSync(live), false);
   const isolated = path.join(user, 'iso');
   const ok = run({NODE_TEST_CONTEXT:'child-v8', KADAN_HOME:isolated}, isolated);
   assert.deepEqual(ok, {ledgerHome:'ok', ledger:'ok', body:'ok', card:'ok'});
+  assert.deepEqual(run({KADAN_TEST_RUN:'1', KADAN_HOME:isolated}, path.join(user, 'iso2')),
+    {ledgerHome:'ok', ledger:'ok', body:'ok', card:'ok'});
   assert.equal(fs.existsSync(live), false);
+  // 운영 실행(시험 표시 없음)은 기본 홈에 그대로 쓴다. 여기서 기본 홈은 가짜 HOME의 .kadan이다.
+  assert.notEqual(user, os.userInfo().homedir);
+  for (const env of [{}, {KADAN_TEST_RUN:'0'}]) {
+    fs.rmSync(live, {recursive:true, force:true});
+    assert.deepEqual(run(env, live), {ledgerHome:'ok', ledger:'ok', body:'ok', card:'ok'});
+    assert.equal(fs.existsSync(path.join(live, 'kadan.sqlite')), true);
+  }
 });

@@ -90,9 +90,9 @@ function guardedWatchSend(tracker,args,role,guard) {
   }
 }
 
-export function sendWatchMessage(role,message,{selectedFloor=floor,readStart=lastStartFor,send=guardedSend,tracker=null,overlap=false,targetRoles}={}) {
+export function sendWatchMessage(role,message,{selectedFloor=floor,readStart=lastStartFor,send=guardedSend,tracker=null,overlap=false,targetRoles,home}={}) {
   if (role==='@user') {
-    const failure=notifyUser(message,spawnSync,{kind:'alert',ring:true,...(overlap?{overlap:true}:{}),...(targetRoles?{targetRoles}:{})}).error;  // 이 길의 @user는 모두 경보(감시 AI 직행·RED 겹알림, 일반 감시기)라서 울린다.
+    const failure=notifyUser(message,spawnSync,{...(home?{home}:{}),kind:'alert',ring:true,...(overlap?{overlap:true}:{}),...(targetRoles?{targetRoles}:{})}).error;  // 이 길의 @user는 모두 경보(감시 AI 직행·RED 겹알림, 일반 감시기)라서 울린다.
     if (failure) { const error=new Error('사용자 알림 실패'); error.delivery='not-sent'; throw error; }
     return;
   }
@@ -287,7 +287,7 @@ const startOf = (session, entries) => {
   const life = watchLedgerFold(entries, 'lifecycle');
   return life ? life.start.get(session) ?? null : lastStartFor(session, entries);
 };
-export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=null, send=guardedSend, readTrust}={}) {
+export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=null, send=guardedSend, readTrust, home}={}) {
   const readStart = session => startOf(session, readEntries());
   const sendFresh = args => {
     if (args.taskId != null || args.mailContext) throw new Error('감시 전송은 발령·답장 연결을 싣지 않는다');
@@ -296,7 +296,7 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
   };
   const options = {selectedFloor, tracker, readStart, send:sendFresh};
   return {
-    sendAlert: (role, message, extra) => sendWatchMessage(role, message, {...options, ...extra}),
+    sendAlert: (role, message, extra) => sendWatchMessage(role, message, {...options, home, ...extra}),
     sendNudge: (role, message) => sendWatchNudge(role, message, options),
     sendMailReminder: (role, message, expectedPid) =>
       sendWatchMailReminder(role, message, expectedPid, options),
@@ -491,14 +491,14 @@ export function cmdWatch(argv, flags) {
     reset:keys=>resetWatchSweep(mailReader,keys),
     onError:error=>console.error(`[watch] 정기 대조 실패: ${error.message}`)});
   const holdTracker=new NotifyHoldTracker({record});
-  const senders=createWatchSenders(reads.readEntries,{tracker:holdTracker});
+  const senders=createWatchSenders(reads.readEntries,{tracker:holdTracker,home:ledgerHome()});
   const processName=watchProcessName(ledgerHome());
   const collections = createProcessCollections();
   if(processName!=='kadan-watch')console.log(`감시 프로세스 이름: ${processName}`);
   return runWatch({
     home: ledgerHome(),
     metrics,
-    machineMemory: createMachineMemoryWatch(),
+    machineMemory: createMachineMemoryWatch({home: ledgerHome()}),
     collections,
     runtime:captureRuntimeVersion(),
     floor,

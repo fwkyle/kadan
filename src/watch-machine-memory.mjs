@@ -69,7 +69,7 @@ export function machineMemoryBody({stage, sample}, processes = []) {
 // 이 경보의 사고 기억은 프로세스 안에만 둔다. 재시작·재부팅 뒤 첫 위급은 다시 울린다.
 // 원장 복원을 기다리지 않아 첫 관측·울림도 원장 읽기보다 앞선다.
 export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMachineMemory(spawn),
-  notify = notifyUser} = {}) {
+  notify = notifyUser, home} = {}) {
   let state = {};
   return {
     tick({now, record}) {
@@ -85,7 +85,7 @@ export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMa
           text = machineMemoryBody(incident, topMachineProcesses(spawn));
           const key = `alert:${ID}:${process.pid}:${incident.since}:${incident.stage}`;
           try {
-            const sent = notify(text, spawn, {kind: 'alert', alertKind: KIND, level: 'RED', ring: true,
+            const sent = notify(text, spawn, {...(home ? {home} : {}), kind: 'alert', alertKind: KIND, level: 'RED', ring: true,
               key, decision: {id: key}, deferSecretaryCopy: true});
             copyLater = sent?.secretaryCopy ?? null;
             delivered = sent?.error === null && !sent.skipped && !sent.duplicate

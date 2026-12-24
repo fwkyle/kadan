@@ -25,7 +25,6 @@ env.KADAN_TEST_RUN = '1'; // 웹훅은 루프백 주소로만 나간다(src/user
 delete env.KADAN_TEST_NOTIFY_SINK; // 시험 파일이 필요할 때 스스로 넣는다
 env.KADAN_MEMORY_CHECK = 'off'; // 무거운 명령의 메모리 보호(kadan limit run의 시작 전 확인·실행 중 보호)를 끈다: 시험이 실제 맥 측정값에 걸려 멈추지 않게. 운영 기본은 켜짐(tests/heavy-limit.test.mjs)
 env.KADAN_ALT_CHECK_MS ??= '0'; // 시작 뒤 풀스크린 확인의 기다림을 끈다(전용 시험만 켠다)
-if (isDefaultHome(env.KADAN_HOME)) delete env.KADAN_HOME; // 운영 홈 값은 지운다
 for (const name of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'KADAN_TRASH_DIR', 'KADAN_LITE_SOCKET', 'KADAN_LITE_HOME',
   'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE']) {
   delete env[name];
@@ -61,6 +60,12 @@ const tmuxTmp = path.join(runTmp, 'tmux');
 fs.mkdirSync(tmuxTmp);
 env.TMPDIR = runTmp;
 env.TMUX_TMPDIR = tmuxTmp;
+// 홈이 없거나 운영 기본 홈이면 실행별 임시 홈으로 고정한다. 지우기만 하면 홈을 빠뜨린 자식이 ~/.kadan으로 풀려
+// 가짜 경보 사본이 운영 비서 우편함에 들어갈 수 있다(2026-12-24). 따로 준 임시 홈은 그대로 둔다.
+if (isDefaultHome(env.KADAN_HOME)) {
+  env.KADAN_HOME = path.join(runTmp, 'default-home');
+  fs.mkdirSync(env.KADAN_HOME, {mode: 0o700});
+}
 
 // 마지막 그물: 가짜 osascript를 PATH 맨 앞에 둔다. 자식이 KADAN_NOTIFY를 지운 env로 돌아도 PATH는 물려받으므로
 // 실제 맥 알림 대신 여기에 걸려 기록이 남고, 시험이 끝난 뒤 기록이 있으면 실행을 실패시킨다(2026-10-23 시험이 kyle 맥에 알림을 띄웠다).

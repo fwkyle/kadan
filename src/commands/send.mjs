@@ -108,7 +108,8 @@ function deliverMessage(argv, flags, command) {
     // 세션 확인은 저장 전에 한다(저장 뒤 실패로 보이면 다시 보내 중복 우편이 된다).
     // 사용자 앞은 세션이 없는 게 정상이라 확인하지 않는다.
     const state=role===SECRETARY?sessionState(floor,sessionName(role)):undefined;
-    const receipt=new Mailbox(ledgerHome(),role).send({
+    const home=ledgerHome();
+    const receipt=new Mailbox(home,role).send({
       by,message,category:flags['mail-kind']||'report',replyTo:flags['reply-to'],workKey:flags.work,
       executionKey:flags.execution,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true,
       sessionState:state
@@ -116,7 +117,7 @@ function deliverMessage(argv, flags, command) {
     // 사용자 우편함에 온 편지(대시보드 질문의 답 등)는 OS 알림으로도 알린다(2026-10-07 [kyle]). 알림 실패는 저장을 막지 않는다.
     // 시험은 KADAN_NOTIFY=off로 끈다(시험을 돌릴 때마다 진짜 알림이 뜨지 않게).
     if(isUserActor(role)&&!isUserActor(by)&&process.env.KADAN_NOTIFY!=='off')
-      notifyUser(`카단 · ${by}의 ${flags['reply-final']?'답':'편지'}: ${message.split('\n').find(line=>line.trim())?.trim().slice(0,120)??''}`,spawnSync,{kind:'mail',work:mailWork(flags),tagRepo:mailRepo(flags),key:receipt?.mailId?`mail:${receipt.mailId}`:undefined});
+      notifyUser(`카단 · ${by}의 ${flags['reply-final']?'답':'편지'}: ${message.split('\n').find(line=>line.trim())?.trim().slice(0,120)??''}`,spawnSync,{home,kind:'mail',work:mailWork(flags),tagRepo:mailRepo(flags),key:receipt?.mailId?`mail:${receipt.mailId}`:undefined});
     console.error(receipt.note);
     console.log(JSON.stringify(receipt));return;
   }

@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+// KADAN_TEST_RUN=1은 tests/run.mjs가 넣어 시험이 띄운 자식까지 물려받는다(NODE_TEST_CONTEXT가 지워진 자식도 막는다).
 export function underTest({env=process.env,execArgv=process.execArgv}={}) {
-  return Boolean(env.NODE_TEST_CONTEXT) || execArgv.includes('--test');
+  return env.KADAN_TEST_RUN === '1' || Boolean(env.NODE_TEST_CONTEXT) || execArgv.includes('--test');
 }
 
 const real = p => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
