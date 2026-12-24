@@ -22,6 +22,63 @@ test('두 조각의 합집합은 전체이고 겹치지 않는다(실제 시험 
   assert.ok(one.length > 0 && two.length > 0);
 });
 
+test('세 조각의 합집합은 전체이고 겹치지 않는다(실제 시험 파일 목록)', () => {
+  const all = listAll();
+  const parts = [1, 2, 3].map(index => selectShard(all, {index, total: 3}));
+  assert.ok(parts.every(part => part.length > 0));
+  assert.equal(new Set(parts.flat()).size, parts.flat().length, '겹치는 파일이 없다');
+  assert.deepEqual(parts.flat().sort(), all);
+});
+
+// CI 설정(.github/workflows/ci.yml)은 YAML 해석기 없이(의존성 제로) 주석을 뺀 줄로 본다.
+// 조각 하나가 표에서 빠지거나 ci 모음 작업이 결과를 안 보면, 시험이 빠진 채 필수 검사가 통과한다.
+const ciLines = fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')
+  .split('\n').filter(line => line.trim() && !/^\s*#/.test(line));
+
+// header 줄보다 깊게 들여쓴 몸통 줄. header는 lines 안에 정확히 한 번 있어야 한다.
+function block(lines, header) {
+  assert.equal(lines.filter(line => line === header).length, 1, `${header.trim()} 줄이 하나다`);
+  const start = lines.indexOf(header) + 1;
+  const depth = line => line.search(/\S/);
+  const end = lines.findIndex((line, i) => i >= start && depth(line) <= depth(header));
+  return lines.slice(start, end === -1 ? undefined : end);
+}
+
+test('CI 매트릭스: 운영체제마다 1/3·2/3·3/3이 한 번씩 있고, 그 조각을 합치면 시험 파일 전체다', () => {
+  const job = block(ciLines, '  test:');
+  const [include, ...rows] = block(job, '      matrix:');
+  assert.equal(include, '        include:');
+  const matrix = rows.map(row => {
+    const match = /^ {10}- \{os: ([\w-]+), shard: '([^']+)'\}$/.exec(row);
+    assert.ok(match, `읽을 수 있는 매트릭스 줄이다: ${row}`);
+    return `${match[1]} ${match[2]}`;
+  });
+  assert.deepEqual(matrix.toSorted(), ['macos-latest 1/3', 'macos-latest 2/3', 'macos-latest 3/3',
+    'ubuntu-latest 1/3', 'ubuntu-latest 2/3', 'ubuntu-latest 3/3']);
+  const all = listAll();
+  for (const system of ['ubuntu-latest', 'macos-latest']) {
+    const shards = matrix.filter(entry => entry.startsWith(`${system} `)).map(entry => parseShard(entry.split(' ')[1]));
+    assert.deepEqual(shards.flatMap(shard => selectShard(all, shard)).sort(), all, system);
+  }
+  // 매트릭스 값이 실제 러너와 실행기 인자로 이어진다.
+  assert.ok(job.includes('    runs-on: ${{ matrix.os }}'));
+  assert.ok(job.includes('        run: npm test -- ${SHARD:+--shard=$SHARD}'));
+  assert.ok(job.includes('          SHARD: ${{ matrix.shard }}'));
+});
+
+test('CI 모음 작업 ci: 앞 작업이 실패·취소돼도 돌고, 모든 조각과 공개 문자열 검사가 success일 때만 통과한다', () => {
+  const job = block(ciLines, '  ci:');
+  assert.ok(job.includes('    if: always()'));
+  assert.ok(job.includes('    needs: [test, public-strings]'));
+  assert.ok(!job.some(line => /^ {4}name:/.test(line)), '필수 검사 이름이 작업 id 그대로 ci다');
+  assert.ok(job.includes('          TEST_RESULT: ${{ needs.test.result }}'));
+  assert.ok(job.includes('          PUBLIC_RESULT: ${{ needs.public-strings.result }}'));
+  assert.ok(job.includes('        run: test "$TEST_RESULT" = success && test "$PUBLIC_RESULT" = success'));
+  // continue-on-error가 있으면 실패한 조각이 있어도 실행이 통과할 수 있다.
+  assert.ok(!ciLines.some(line => /continue-on-error/.test(line)));
+  assert.ok(block(ciLines, '  test:').includes('      fail-fast: false'));
+});
+
 test('같은 입력이면 같은 결과이고 전체 개수 1이면 전부다', () => {
   const all = ['a', 'b', 'c', 'd', 'e'];
   assert.deepEqual(selectShard(all, {index: 1, total: 2}), selectShard(all, {index: 1, total: 2}));
