@@ -1,7 +1,7 @@
 import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 import {isNotificationHold} from './notification-guard.mjs';
-import {isCheckFailed} from './watch-cycle-folds.mjs';
+import {checkFailures} from './watch-cycle-folds.mjs';
 
 export const RETRY_DELAYS = [60_000, 120_000, 180_000];
 const hardLimit = /insufficient_quota|billing_hard_limit|(?:daily|weekly).{0,30}(quota|limit)|individual quota reached|requests per day|\bRPD\b|credit.{0,20}(exhausted|insufficient)|잔액 부족|(?:일일|주간).{0,10}한도/iu;
@@ -78,9 +78,8 @@ export class RateLimitRetry {
       const history = retries ? [] : entries.filter(e => e.kind === 'rate-limit-retry' && e.key === key);
       const last = retries ? retries.get(key)?.last : history.at(-1);
       const used = retries ? retries.get(key)?.used ?? 0 : history.filter(e => e.action === 'attempt').length;
-      // 마지막 재개 뒤로 전송 직전 확인이 오류로 끝난 횟수. 접힌 상태(watch-cycle-folds.mjs)와 같은 계산이다.
-      const failed = retries ? retries.get(key)?.failed ?? 0
-        : history.slice(history.findLastIndex(e => e.action === 'attempt') + 1).filter(isCheckFailed).length;
+      // 전송 직전 확인이 연속으로 오류로 끝난 횟수. 접힌 상태(watch-cycle-folds.mjs)와 같은 계산이다.
+      const failed = retries ? retries.get(key)?.failed ?? 0 : history.reduce(checkFailures, 0);
       const error = terminal429(seen.screen, now);
       const emit = (action, more = {}) => this.record({kind:'rate-limit-retry', by:'watch', key, role:seen.role,
         session, pid:seen.pid, at:now, action, ...(solo ? {solo:true} : {}), ...more});

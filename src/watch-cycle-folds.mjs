@@ -20,14 +20,16 @@ export const isUnsentRetry = ({delivery, reason, preSend}) => delivery === 'not-
 export const releasesReservation = e => e.action === 'result'
   && (e.held === true || isUnsentRetry(e));
 
-// 429 재개를 보내기 직전 확인이 오류로 끝난 취소인가. 마지막 재개(attempt) 뒤로 센 수가 상한이면 재예약을 멈춘다(watch-rate-limit.mjs).
-export const isCheckFailed = e => e.action === 'cancelled' && e.reason === 'pre-send-check-failed';
+// 429 재개를 보내기 직전 확인이 연속으로 오류로 끝난 횟수. 예약(scheduled)은 세지도 끊지도 않고, 재개나 다른 이유의 취소가
+// 끼면 0부터 다시 센다. 상한이면 재예약을 멈춘다(watch-rate-limit.mjs).
+export const checkFailures = (count, e) => e.action === 'scheduled' ? count
+  : e.action === 'cancelled' && e.reason === 'pre-send-check-failed' ? count + 1 : 0;
 
 export const cycleFolds = [
   mapFold('retry', ['rate-limit-retry'], (m, e) => {
     const prev = m.get(e.key);
     m.set(e.key, {last:e, used:(prev?.used ?? 0) + Number(e.action === 'attempt'),
-      failed:e.action === 'attempt' ? 0 : (prev?.failed ?? 0) + Number(isCheckFailed(e))});
+      failed:checkFailures(prev?.failed ?? 0, e)});
   }),
   mapFold('success', ['done'], (m, e) => { if (e.result === 'ok') m.set(e.role, e); }),
   mapFold('queue', ['queue-resume'], (m, e) => {

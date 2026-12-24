@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {checkFailures} from '../src/watch-cycle-folds.mjs';
 import {RateLimitRetry, terminal429} from '../src/watch-rate-limit.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {createWatchSenders} from '../src/commands/watch.mjs';
@@ -223,6 +224,17 @@ test('전송 직전 확인 오류가 이어지면 0회, 재개마다 오류가 �
     stuck.fresh = () => true; stuck.seen.screen = screen(2);
     for (let now = 3_720_000; now <= 4_200_000; now += 60_000) stuck.tick(now);
     assert.deepEqual([stuck.sent.length, stuck.entries.length], [0, 6], `solo=${solo}`);
+    // 다른 이유의 취소가 끼면 연속이 아니다: 오류 2번 → 상태 변경 취소 → 오류 2번 뒤에도 재개한다. 배열 길·접힌 상태가 같다.
+    const broken = make(), results = ['error', 'error', false, 'error', 'error', true];
+    broken.fresh = () => results.shift() ?? true;
+    for (let now = 0, n = 1; now <= 1_800_000 && !broken.sent.length; now += 60_000) {
+      if (broken.entries.at(-1)?.reason === 'pre-send-changed') n = 2;
+      broken.seen.screen = screen(n); broken.tick(now);
+    }
+    assert.deepEqual(broken.entries.filter(e => e.action === 'cancelled').map(e => e.reason), ['pre-send-check-failed',
+      'pre-send-check-failed', 'pre-send-changed', 'pre-send-check-failed', 'pre-send-check-failed'], `solo=${solo}`);
+    assert.equal(broken.sent.length, 1, `solo=${solo}`);
+    assert.equal(broken.entries.filter(e => e.kind === 'rate-limit-retry').reduce(checkFailures, 0), 0);
     // 2회 연속 뒤 보낸 재개가 있으면 연속은 처음부터 다시 센다: 재개마다 2회씩 실패해도 3회 모두 보낸다.
     const twice = make(); let tries = 0;
     twice.fresh = () => (tries++ % 3 < 2 ? 'error' : true);

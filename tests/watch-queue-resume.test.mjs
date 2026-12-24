@@ -223,7 +223,7 @@ test('watch 순회: 전송 직전 재확인의 읽기 실패는 상태 변경이
     const once=await watchRun({plan:c=>c===0?{screen:bannerScreen,recheck}:{screen:bannerScreen}});
     assert.deepEqual(once.enters,[1],label);
     assert.equal(once.actions.some(a=>a.startsWith('not-sent')),false,label);
-    // 이어지면 Enter는 0번이고, 조용히 묻히지 않게 '큐대기'(5분)가 이어받는다.
+    // 이어지면 Enter는 0번이고, devin 입력줄 꼴의 배너는 '큐대기'(5분)가 이어받는다.
     const stuck=await watchRun({cycles:9,plan:()=>({screen:devin,recheck})});
     assert.deepEqual([stuck.enters,stuck.actions,stuck.waits],[[],[],[5]],label);
   }

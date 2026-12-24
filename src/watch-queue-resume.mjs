@@ -116,7 +116,7 @@ export class QueueResume {
       if (String(seen.pid) !== String(seen.expectedPid)) { emit('not-sent', {reason:'PID 불일치', fingerprint:banner.fingerprint}); alertOnce('PID 불일치 — 사람 확인 필요'); continue; }
       const ready = fresh ? fresh(session, seen, assigned[0], banner.fingerprint) : true;
       // 확인하다 난 오류(화면·원장 읽기 실패)는 상태가 바뀐 것이 아니다: 보내지도 적지도 않고 다음 순회에 다시 본다.
-      // 이어지면 이 세션의 배너는 '큐대기'가 5분 기준으로 이어받는다.
+      // 이어지면 devin 입력줄(`❭`) 꼴의 배너는 '큐대기'(queuedInputLine)가 정체 시간 기준으로 이어받는다.
       if (ready === 'error') { keepOpen(); continue; }
       if (!ready) {
         emit('not-sent', {reason:'전송 직전 상태 변경', fingerprint:banner.fingerprint});
