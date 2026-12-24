@@ -1,6 +1,16 @@
 import {currentProgressReport} from './human-brief.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
 
+// 담당만 바뀐 경계가 새 배정이 아니라 확정된 인계를 뒤늦게 적은 줄이면, 그 줄이 없었을 때의 경계로 읽는다.
+// 저장은 언제나 지금 담당을 함께 적으므로 인계 뒤 첫 메모도 담당이 바뀐 줄이 된다. 근거는 미완료 발령 하나가 인계받은 것이고
+// 그 인계(ownedAt)가 바로 앞 줄과 이 줄 사이에 있었다는 것이다. 인계 시각을 모르거나 그 밖의 재배정이면 경계를 그대로 둔다.
+function turnBoundary(boundary,run,valid) {
+ if(!boundary||boundary.after===undefined||!run)return boundary;
+ if(![boundary.after,boundary.before,run.ownedAt].every(valid))return boundary;
+ const owned=Date.parse(run.ownedAt);
+ return owned>=Date.parse(boundary.after)&&owned<=Date.parse(boundary.at)?{at:boundary.before}:boundary;
+}
+
 // 현재 차례는 작성자와 별개다. 자유 형식 메모에서 받는 사람을 추측하지 않는다.
 export function cardTurn(card,now=Date.now()) {
  const result=(owner,label,reason,source=null,at=null,by=null)=>({owner,label,reason,source,at,by});
@@ -11,8 +21,9 @@ export function cardTurn(card,now=Date.now()) {
  if(terminal.includes(card.status)&&terminal.includes(card.displayState||card.status))return result(null,'종료','카드가 종료되어 현재 차례가 없습니다.');
  if(card.ambiguous)return unknown('같은 카드 ID가 여러 저장소에 있어 전달 대상을 구분할 수 없습니다.');
  const facts=listFactsOf(card),runs=card.runs||[];
- const boundary=facts.boundary;
- if(boundary&&!valid(boundary.at))return unknown('배정·상태 변경 시각을 확인할 수 없습니다.');
+ const current=runs.filter(r=>['unconfirmed','orphaned'].includes(r.state));
+ if(facts.boundary&&!valid(facts.boundary.at))return unknown('배정·상태 변경 시각을 확인할 수 없습니다.');
+ const boundary=turnBoundary(facts.boundary,current.length===1&&current[0].role===card.role?current[0]:null,valid);
  if(runs.some(r=>!valid(r.sentAt)||!valid(r.at)))return unknown('전달·실행 시각을 확인할 수 없습니다.');
  if(card.activityAt&&!valid(card.activityAt))return unknown('진행 보고 시각을 확인할 수 없습니다.');
  const dialogue=facts.dialogue;
@@ -27,7 +38,6 @@ export function cardTurn(card,now=Date.now()) {
  }
  if(dialogue&&time(dialogue.at)>=actionAt)return unknown(dialogue.noteKind==='question'?'답변을 기다리는 질문이 있습니다. 다음에 답할 사람은 명시되지 않았습니다.':'답변 이후 이어서 행동할 사람을 기록하지 않았습니다.');
  if(['hold','draft','ready'].includes(card.displayState||card.status))return unknown('다음에 행동할 사람을 아직 기록하지 않았습니다.');
- const current=runs.filter(r=>['unconfirmed','orphaned'].includes(r.state));
  if(current.length>1)return unknown('여러 역할에 미완료 전달 기록이 있어 한 사람의 차례로 정할 수 없습니다.');
  const run=current[0];
  if(!run)return unknown(runs.length?'실행 결과 이후 이어받을 사람을 기록하지 않았습니다.':'현재 차례를 확인할 전달 기록이 없습니다.');
