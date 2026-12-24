@@ -59,9 +59,9 @@ export function workFollowup(work,executions,{automatic=null,decisions=[],error=
  const linked=decisions.find(d=>d.work===work.key&&d.status==='open'&&!executions.some(c=>c.key===d.card));
  if(linked&&next?.state!=='decision')next=item('decision','사용자 결정 대기','@user',linked.question,linked.at);
  next||=item('unspecified','다음 행동 미지정',work.owner,'다음 실행과 담당자를 기록하세요.');
- // 기존 업무 입력이 새 결과보다 앞서면 옛 다음 행동으로 덮지 않는다.
+ // 기존 업무 입력이 새 결과보다 앞서면 옛 다음 행동으로 덮지 않는다. 다음 행동을 지운 수정도 변경 시각은 남으므로 내용이 있을 때만 본다.
  const changed=workFactsOf(work).nextActionChange;
  const newest=Math.max(0,...executions.map(c=>Math.max(time(c.sentAt),time(c.completedAt),time(c.resultAt),time(c.activityAt))),time(auto?automatic.at:null),...decisions.map(d=>time(d.answer?.at||d.at)));
- if(changed&&time(changed.at)>=newest&&!['decision','answer','unknown'].includes(next.state))next=item('assigned','기록된 다음 행동',work.turnOwner||work.owner,work.nextAction,changed.at);
+ if(changed&&work.nextAction?.trim()&&time(changed.at)>=newest&&!['decision','answer','unknown'].includes(next.state))next=item('assigned','기록된 다음 행동',work.turnOwner||work.owner,work.nextAction,changed.at);
  return result(next);
 }

@@ -3,7 +3,7 @@ import { startRoleProfile } from "../role-instructions.mjs";
 import { activeReviewerModels, floorIdentityOf, isExtraReviewerRole, reviewerBoard, reviewerLaunch, reviewerLaunchAs, reviewerLaunchExtra } from "../reviewer-launch.mjs";
 import { releaseExtraReviewerPicks, reserveExtraReviewerPick } from "../extra-reviewer-picks.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
-import { launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
+import { findBlocked, launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
 import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, asRestoreRefusalLine, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec, settingsFallbackHint } from "../start-as.mjs";
 import { WorkStore } from "../work-store.mjs";
@@ -97,6 +97,20 @@ const sessionExists = session =>
 const DUPLICATE_REASON = createFailureReason({ stderr: "duplicate session" }).split("(")[0];
 export const isDuplicateSessionFailure = error => error?.code === "KADAN_HERDR_EXISTING_ADDRESS"
   || String(error?.message ?? "").startsWith(`세션 생성 실패: ${DUPLICATE_REASON}(`);
+
+// 설정값·폴백으로 고른 모델이 정책으로 막혔을 때의 거절 한 줄(막지 않았으면 null). 차단은 프리셋 값을 지우지 않으므로 설정이 막힌 모델을
+// 계속 가리킬 수 있다. 사람이 직접 준 --cmd에는 쓰지 않는다. --as는 자기 검사(start-as.mjs)를 따로 지난다.
+function blockedLaunchMessage(settings, launch) {
+  const { role, model, fallbackIndex, preset } = launch;
+  const blocked = findBlocked(settings, role, model);
+  if (!blocked) return null;
+  const at = preset && preset !== settings.activePreset ? ` --preset ${preset}` : "";
+  const change = fallbackIndex ? `다른 번호를 고르거나, kadan runners fallback ${role}${at}로 목록을 바꾸거나` : `kadan runners set ${role}${at}로 설정값을 바꾸거나`;
+  // 검수자의 --as는 --for와 함께여야 하고, 어려운 일 자리의 --difficulty hard는 --as와 함께 쓸 수 없다.
+  const as = role === "reviewer" ? "--for <작업자> --as" : role === HARD_ROLE ? "--difficulty hard 없이 --as" : "--as";
+  return `정책으로 막은 모델: ${model} — ${blocked.reason} (${role} ${fallbackIndex ? `폴백 ${fallbackIndex}번` : "설정값"}). `
+    + `${change}, kadan runners unblock ${model}로 차단을 풀거나, ${as} 실행기:모델[:강도]로 다른 모델을 지정하라`;
+}
 
 // 셋째 인자는 명령줄 옵션이 아니다. 이름이 이미 쓰이면 끝내지 않고 SESSION_EXISTS를 던져 부른 쪽(kadan solo)이 다음 번호를 고르게 한다.
 // - createOnly: 살아 있는 세션에 붙지 않는다. 정상으로 돌아오면 이번 호출이 새 세션을 만든 것이다.
@@ -261,10 +275,10 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
   }
   // 실행 모델 설정이 있으면 --cmd 없이도 역할 기본 명령을 채운다. 다른 명령은 이유를 남긴다(2026-09-23 [kyle] 승인 1단계).
   // --as로 띄울 때는 설정값을 고르지 않는다(비교 모드의 돌려 고르기도 타지 않는다 — --cmd와 같은 자리다).
-  let launch = null, hardLaunch = null;
+  let launch = null, hardLaunch = null, launchSettings = null;
   if (!reusing && !asChoice && Object.hasOwn(PROFILE_ROLES, roleProfile ?? "")) {
     try {
-      const settings = readSettings(ledgerHome());
+      const settings = launchSettings = readSettings(ledgerHome());
       const targetPreset = explicitPreset ?? settings?.activePreset;
       if (hard) {
         hardLaunch = launchForHard(settings, targetPreset);
@@ -280,6 +294,9 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
       die(`프리셋 ${explicitPreset}에 ${roleProfile} 역할 값이 없다`, 2);
     }
   }
+  // --cmd가 왔는데 쓸 값 하나가 아니면(빈 변수·값 빠짐·두 번 적음) 설정값으로 조용히 내려가지 않는다. --cmd가 없는 것은 정상 사용법이다.
+  if (flags.cmd !== undefined && !(typeof flags.cmd === "string" && flags.cmd.trim()))
+    die("--cmd에는 실행 명령 하나가 필요하다(빈 값·값 없음·두 번 적기는 받지 않는다)", 2);
   // 사람이 직접 준 --cmd(adopt·handover 포함)도 대화형 codex면 인라인 화면 플래그를 붙인다. 설정값과의 비교도 같은 꼴로 한다.
   if (typeof flags.cmd === "string" && flags.cmd.trim()) flags.cmd = withStopHook(withInlineScreen(flags.cmd.trim()), ledgerHome(), message => console.error(message), { roleProfile });
   if (launch && typeof flags.cmd === "string" && flags.cmd.trim() && flags.cmd.trim() !== launch.cmd) {
@@ -295,10 +312,15 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     if (reusing) die(`이미 살아 있음: ${session} — 폴백은 새로 띄울 때만 쓴다`, 2);
     if (!Object.hasOwn(PROFILE_ROLES, roleProfile ?? "")) die("폴백 발령에는 --profile worker|reviewer|conductor|super가 필요하다", 2);
     // 어려운 일 작업자는 그 자리의 대체 후보 목록만 읽는다. 작업자 목록으로 내려가지 않는다.
-    try { fallback = launchForFallback(readSettings(ledgerHome()), hard ? HARD_ROLE : roleProfile, flags.fallback, explicitPreset ?? undefined); } catch (error) { die(error.message, 2); }
+    try {
+      launchSettings = readSettings(ledgerHome());
+      fallback = launchForFallback(launchSettings, hard ? HARD_ROLE : roleProfile, flags.fallback, explicitPreset ?? undefined);
+    } catch (error) { die(error.message, 2); }
     flags.cmd = fallback.cmd;
   }
   const useSettings = !fallback && launch && !(typeof flags.cmd === "string" && flags.cmd.trim());
+  const blockedMessage = fallback || useSettings ? blockedLaunchMessage(launchSettings, fallback ?? launch) : null;
+  if (blockedMessage) die(blockedMessage, 2);
   if (useSettings) flags.cmd = launch.cmd;
   if (asLaunch) flags.cmd = asLaunch.cmd;
   const launchRecord = fallback
