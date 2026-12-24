@@ -69,8 +69,10 @@ test('probe', () => { const k = ['KADAN_SOCKET', 'KADAN_WINDOW', 'KADAN_NOTIFY',
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const seen = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.match(seen.KADAN_SOCKET, /^kadan-test-\d+-/);
-  assert.deepEqual([seen.KADAN_WINDOW, seen.KADAN_NOTIFY, seen.KADAN_ROLE, seen.KADAN_ROTTIE_BIN, seen.KADAN_HOME],
-    ['none', 'off', null, null, null]);
+  assert.deepEqual([seen.KADAN_WINDOW, seen.KADAN_NOTIFY, seen.KADAN_ROLE, seen.KADAN_ROTTIE_BIN],
+    ['none', 'off', null, null]);
+  // 운영 홈 값은 지우기만 하지 않고 실행별 임시 홈으로 바꾼다(비워 두면 자식이 ~/.kadan으로 풀린다).
+  assert.match(seen.KADAN_HOME, /\/kadan-run-[^/]+\/default-home$/);
   // 부모 셸에 허용값이 남아 있어도 시험 자식에는 가지 않는다.
   assert.deepEqual([seen.KADAN_ALLOW_LIVE_FLOOR, seen.KADAN_ALLOW_FAKE_ROTTIE], [null, null]);
 });

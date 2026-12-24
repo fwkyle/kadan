@@ -250,8 +250,11 @@ export async function runWatch({
   const sendToRole = sendAlert;
   // 사용자에게 올라간 경보의 디코 글을 해결 때 '✅ 해결됨'으로 고치려고, 경보 id → 글 장부 id(발생마다 새 id)를 둔다.
   const userPosts = new Map();
+  // 받은 home을 알림에도 넘긴다. 빠지면 비서 사본·알림 기록·글 장부가 기본 홈(운영)에 적힌다(2026-12-24 유출).
+  // home을 받지 않은 호출은 지금처럼 ledgerHome()으로 정한다.
+  const notifyHome = home ? {home} : {};
   // 그 글 장부 id로 올린 디코 글이 있는가. 장부를 못 읽으면 없는 것으로 본다(새 글 길의 중복 막기 키가 다시 막는다).
-  const hasUserPost = post => { try { return Boolean(readUserPosts(ledgerHome())[post]); } catch { return false; } };
+  const hasUserPost = post => { try { return Boolean(readUserPosts(home || ledgerHome())[post]); } catch { return false; } };
   // postId: 넘김 글처럼 호출하는 쪽이 글 장부 id를 정할 때(재시작 뒤에도 같은 id로 글을 찾는다). 사용자 알림이면 notifyUser 결과를 돌려준다.
   sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles, postId,
     copyOnlyIfSent) => {
@@ -261,14 +264,14 @@ export async function runWatch({
     const post = postId ?? (alertId ? (episode ? key : `alert:${alertId}:${now()}`) : undefined);
     if (episode && hasUserPost(post)) {
       // 이 사고의 글이 이미 있다: 등급·기준이 바뀌어도 그 글만 고친다(새 글·멘션·맥 알림 없음).
-      notifyUser(message, spawn, {kind: "alert-update", tagRepo: repo, systemFallback: false, decision: {id: post, edit: message}});
+      notifyUser(message, spawn, {...notifyHome, kind: "alert-update", tagRepo: repo, systemFallback: false, decision: {id: post, edit: message}});
       return;
     }
     // 사고 키는 한 번뿐이라 시간 창 없이 막는다. 다른 경보는 같은 id가 풀렸다 다시 뜰 수 있어 10분 창만 본다.
     // 최상위 감독의 놀고 있음은 비서 사본이 없다(kyle이 바로 보는 것). 그 밖의 놀고 있음은 사본을 남긴다.
     const topSupervisor = alertKind === "놀고 있음" && Array.isArray(targetRoles) && targetRoles.length > 0
       && targetRoles.every(target => isTopRole(parents, target));
-    const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind,
+    const sent = notifyUser(message, spawn, {...notifyHome, kind: "alert", ring: true, key, work, tagRepo: repo, alertKind,
       holdCode, level, targetRoles, topSupervisor, ...(copyOnlyIfSent ? {copyOnlyIfSent: true} : {}),
       dedupWindowMs: episode ? undefined : ALERT_DEDUP_WINDOW_MS, ...(post ? {decision: {id: post}} : {})});
     const errorText = sent.error;
@@ -1492,7 +1495,7 @@ export async function runWatch({
         ...(escalatedToUser ? {escalatedTo: USER_RECIPIENT} : {})};
       recordAlert(record, {...alert, route: rowRoute, held}, recipient ?? null, delivered);
       if (!held && recipient !== USER_RECIPIENT && userNotify && (alert.level === "RED" || alert.kind === "죽음")) {
-        const notifyError = notifyUser(message, spawn, {kind: "alert", ring: true, overlap: true, key: `alert:${alert.id}:${alert.level ?? ""}:겹알림`, work: workOfAlert(alert), tagRepo: repoOf(alert), dedupWindowMs: ALERT_DEDUP_WINDOW_MS}).error;
+        const notifyError = notifyUser(message, spawn, {...notifyHome, kind: "alert", ring: true, overlap: true, key: `alert:${alert.id}:${alert.level ?? ""}:겹알림`, work: workOfAlert(alert), tagRepo: repoOf(alert), dedupWindowMs: ALERT_DEDUP_WINDOW_MS}).error;
         if (notifyError) target += `; 사용자 알림 실패(${notifyError})`;
       }
       print(`${message} → ${target}`);
@@ -1531,7 +1534,7 @@ export async function runWatch({
       }
       userPosts.delete(alert.id);
       for (const posted of linked) {
-        notifyUser(`[감시sh ${clockTime(cycleAt)}] 해결됨 — ${resolvedBody(alert)}`, spawn, {kind: "alert-resolved", work: posted.work, tagRepo: posted.repo, systemFallback: false,
+        notifyUser(`[감시sh ${clockTime(cycleAt)}] 해결됨 — ${resolvedBody(alert)}`, spawn, {...notifyHome, kind: "alert-resolved", work: posted.work, tagRepo: posted.repo, systemFallback: false,
           decision: {id: posted.post, edit: `[감시sh ${clockTime(cycleAt)}] ✅ 해결됨 — ${resolvedBody(alert)}`}});
       }
       if (alert.kind === "감시AI오류") continue;

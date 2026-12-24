@@ -124,7 +124,7 @@ export function reviveOps(home) {
     },
     // 반환 {via, reason}. 조용한 알림(ring false)은 디코로만 보내고 맥 알림으로 대신하지 않는다. 울림(ring)은 놓치면 안 되므로 대신 보낸다.
     notify: (message, { ring = false, key } = {}) => {
-      const result = notifyUser(message, spawnSync, { kind: "revive", ring, ...(ring ? {} : { systemFallback: false }), ...(key ? { key, dedupWindowMs: 60 * 60 * 1000 } : {}) });
+      const result = notifyUser(message, spawnSync, { home, kind: "revive", ring, ...(ring ? {} : { systemFallback: false }), ...(key ? { key, dedupWindowMs: 60 * 60 * 1000 } : {}) });
       if (result.error) console.error(`알림 실패: ${result.error}`);
       return { via: result.via, error: result.error,
         reason: result.discord?.reason ?? (result.via === "none" ? "디코 알림 설정 없음 또는 실패" : "") };
