@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { claudeLimitMenu } from "./claude-limit-menu.mjs";
 import { isClaudeTitleRule } from "./claude-limit-line.mjs";
+import { CLAUDE_RESPONSE_HEADS } from "./done-marker.mjs";
 import { CONTROL_SEQUENCES, hasTrustPrompt, hasAgyTrustPrompt } from "./floor-tmux.mjs";
 
 const FENCE = /^\s*(```|~~~)/u;
@@ -15,8 +16,9 @@ const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/u;
 const MARK = /^(\s*)([❯❭›>])\s+(\S.*?)\s*$/u;
 // 일하는 중 표시가 창 덩어리 안에 있으면 선택 창이 아니다(일하는 화면의 목록·인용).
 const WORKING = /esc to interrupt|^\s*[✻✶✳✢✽·*⏺•]\s+\S+(?:…|\.\.\.)\s*\(|^\s*⎿\s+Running(?:…|\.\.\.)/iu;
-// 응답·도구 줄 머리표. 창 덩어리 안에 있으면 대화 글이다.
-const TRANSCRIPT_HEAD = /^\s*[⏺•⎿]\s/u;
+// 응답·도구 줄 머리표. 창 덩어리 안에 있으면 대화 글이다. 리눅스 Claude 응답과 agy 도구 줄의 `●`는 줄 맨 앞에서만 받는다:
+// 들여쓴 `●`는 창·바닥글의 표시(선택 점·강도 표시)일 수 있다.
+const TRANSCRIPT_HEAD = new RegExp(`^\\s*[⏺•⎿]\\s|^[${CLAUDE_RESPONSE_HEADS}]\\s`, "u");
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu;
 
 const digest = (text) => createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -32,13 +34,13 @@ function screenLines(screen) {
 }
 
 // 열린 코드 울타리 추적(insideFence와 아래 insideOpenExplicitFence가 같은 규칙을 쓴다). 화면 위에서 아래로 한 번 훑는다.
-// 대화 덩어리는 줄 맨 앞 머리표로 시작한다: 응답·도구 `⏺`, 작업 결과 `✻`, 사용자 입력·우편 `❯ 글`. 응답·사용자 입력 안의 울타리 줄은
+// 대화 덩어리는 줄 맨 앞 머리표로 시작한다: 응답·도구 `⏺`(리눅스·agy는 `●`), 작업 결과 `✻`, 사용자 입력·우편 `❯ 글`. 응답·사용자 입력 안의 울타리 줄은
 // 들여 쓰이므로, 들여쓴 울타리(indent > 0)는 다음 맨 앞 머리표에서 이미 지난 글이 된다. 줄 맨 앞(0칸) 울타리는 Codex 코드 블록처럼
 // 다른 실행기의 글이거나 인용이라 머리표로 깨지 않고 닫는 울타리로만 닫는다. 또 사용자 입력 덩어리(`❯ 글`) 안의 들여쓴 울타리는
 // Claude가 긴 본문을 `… +N lines`로 접으면 닫는 울타리가 화면에서 사라지므로 그 접힘 줄에서 닫힌 것으로 본다(2026-12-10 실측:
 // 우편 본문의 열린 울타리 때문에 화면 끝 계정 창이 6시간 무경보). `⏺` 응답·도구 덩어리 안의 `  ```` + 접힘 줄은 닫지 않는다.
 // explicit: 정보 문자열이 붙은 시작 울타리(```text)만 열린 것으로 본다(아래 insideOpenExplicitFence의 이유). 아니면 모든 울타리 줄이 홀짝으로 여닫는다.
-const TRANSCRIPT_BOUNDARY = /^(?:[⏺✻]\s|❯\s+\S)/u;
+const TRANSCRIPT_BOUNDARY = new RegExp(`^(?:[${CLAUDE_RESPONSE_HEADS}✻]\\s|❯\\s+\\S)`, "u");
 const USER_INPUT_HEAD = /^❯\s+\S/u;
 const FOLD_LINE = /^\s*… \+\d+ lines?\b/u;
 function openFenceAt(lines, end, explicit) {
@@ -461,7 +463,7 @@ const isDialogRemnant = (line) => {
 };
 // 다른 실행기의 입력창(codex `›`, devin `❭`, agy의 빈 `>`)이나 응답·도구 줄 머리표. 제목 아래에 이런 줄이 있으면 그 화면은 Claude의 창이 아니라
 // 창 문구를 출력·인용한 화면이다(Claude의 창은 그런 줄 없이 화면 끝까지 이어진다).
-const NOT_CLAUDE_DIALOG = /^\s*[›❭](?:\s|$)|^\s*>\s*$|^\s*[⏺•⎿]\s/u;
+const NOT_CLAUDE_DIALOG = new RegExp(`^\\s*[›❭](?:\\s|$)|^\\s*>\\s*$|${TRANSCRIPT_HEAD.source}`, "u");
 const DIALOG_BLOCK_LINES = 20;
 // 원칙 B: 화면 끝 덩어리에 계정 창·확인 창 제목이 보이는가. 구조(선택지 수·바닥 줄·계정 줄)는 보지 않는다 — 그리다 만 창, 모르는 줄이 낀 창,
 // 선택지가 다른 창도 사람의 선택을 기다리는 창일 수 있다. "화면 끝 덩어리"의 한계: 제목 아래가 비지 않은 줄 20줄 이하이고, 그 안에

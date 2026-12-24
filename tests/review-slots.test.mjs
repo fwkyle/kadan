@@ -348,6 +348,33 @@ test('저장소 안에서 카드의 저장소 이름으로 빌려도 같은 자�
   } finally { process.chdir(before); }
 });
 
+// git 실행 수를 센다: PATH 맨 앞에 부른 인자를 적고 진짜 git으로 넘기는 껍데기를 둔다.
+async function countGit(f, action) {
+  const bin = path.join(f.base, 'bin'), log = path.join(f.base, 'git.log'), before = process.env.PATH;
+  const real = spawnSync('/bin/sh', ['-c', 'command -v git'], {encoding: 'utf8'}).stdout.trim();
+  fs.mkdirSync(bin, {recursive: true});
+  fs.writeFileSync(log, '');
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho "$*" >> '${log}'\nexec '${real}' "$@"\n`, {mode: 0o755});
+  process.env.PATH = `${bin}${path.delimiter}${before}`;
+  try { await action(); } finally { process.env.PATH = before; }
+  return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+}
+
+test('같은 저장소 경로의 카드가 많아도 경로마다 한 번만 git으로 확인한다(없는 경로 포함)', async () => {
+  const f = fixture(), gone = path.join(f.base, 'gone');
+  fs.mkdirSync(gone);
+  for (let n = 0; n < 12; n++) { register(f, 'many', f.repo); register(f, 'many', gone); }
+  fs.renameSync(gone, path.join(f.base, 'moved')); // 등록한 뒤 옮겨진 경로
+  let status;
+  const calls = await countGit(f, async () => { status = await run(f, ['status', 'many']); });
+  const asked = (dir, flag) => calls.filter(line => line.startsWith(`-C ${dir} rev-parse`) && line.includes(flag)).length;
+  assert.equal(asked(f.repo, '--git-common-dir'), 1);
+  assert.equal(asked(f.repo, '--show-toplevel'), 1);
+  assert.equal(asked(gone, '--git-common-dir'), 1);
+  assert.ok(Array.isArray(status.pools));
+  assert.equal((await run(f, ['acquire', 'many'], {for: 'card-a'})).repo, f.repo);
+});
+
 test('모르는 이름은 자리를 만들지 않고 경로를 달라고 안내한다', async () => {
   const f = fixture();
   await assert.rejects(run(f, ['acquire', 'nope'], {for: 'card-a'}), /찾지 못했습니다: nope.*경로를 주세요/);

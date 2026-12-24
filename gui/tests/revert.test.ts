@@ -222,3 +222,27 @@ test('읽을 수 없는 앞뒤 내용(손으로 고친 roles 글·배열·원시
   assert.equal(change(good, undefined), '', '뒤 내용이 없으면 모두 풀렸다고 읽지 않는다');
   assert.equal(change({model: 'sol', roles: null}, null), 'sol 차단 (모든 역할) → 풀린 역할 모든 역할 · 남은 차단 없음');
 });
+
+test('차단(block)은 앞뒤 차단 역할로 보인다(새 차단·역할 확대·전체 차단·이유만 바뀜·빈 역할 이름표 포함)', () => {
+  const text = (before: unknown, after: unknown, names: Record<string, string> = roles) =>
+    describeEvent({action: 'block', revision: 2, before, after}, names);
+  const some = {model: 'sol', roles: ['reviewer'], reason: '막음'}, all = {model: 'sol', reason: '막음'};
+  const more = {...some, roles: ['reviewer', 'worker']};
+  assert.deepEqual(text(null, some), {what: '차단 모델', change: '없음 → sol 차단 (검수자)'});
+  assert.equal(text(null, all).change, '없음 → sol 차단 (모든 역할)');
+  assert.equal(text(some, more).change, 'sol 차단 (검수자) → sol 차단 (검수자, 작업자)');
+  assert.equal(text(more, all).change, 'sol 차단 (검수자, 작업자) → sol 차단 (모든 역할)');
+  assert.equal(text(some, {...some, reason: '새 이유'}).change, 'sol 차단 (검수자) → sol 차단 (검수자) · 이유만 바뀜');
+  assert.equal(text(null, some, {}).change, '없음 → sol 차단 (reviewer)');
+});
+
+test('읽을 수 없는 앞뒤 내용의 차단은 빈 글이라 원문에서 보게 한다', () => {
+  const change = (before: unknown, after: unknown) => describeEvent({action: 'block', revision: 2, before, after}, roles).change;
+  const good = {model: 'sol', roles: ['reviewer']};
+  for (const bad of [undefined, [], 'bad', 7, {roles: ['senior']}, {model: '', roles: ['senior']}, {model: 'sol', roles: 'reviewer'},
+    {model: 'sol', roles: 123}, {model: 'sol', roles: [{}]}]) {
+    assert.equal(change(bad, good), '', JSON.stringify(bad));
+    assert.equal(change(null, bad), '', JSON.stringify(bad));
+  }
+  assert.equal(change(good, null), '', '뒤 내용이 없는 차단은 없다');
+});

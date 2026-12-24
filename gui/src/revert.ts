@@ -222,14 +222,24 @@ function unblockText(event: SettingsEvent, labels: Record<string, string>): stri
   return `${before.model} 차단 (${held}) → 풀린 역할 ${freed} · 남은 차단 ${names(left)}`;
 }
 
-// 표 한 줄의 글: 무엇을(프리셋 · 바뀐 칸) · 전 → 후. 역할 값·대체 후보·차단 해제가 아닌 변경은 종류 이름만 보이고 원문은 줄의 '원문'에서 본다.
+// 차단 한 줄: 막기 전 차단 → 막은 뒤 차단. before가 null이면 새 차단이다. 이미 막은 역할만 다시 막으면 이유만 바뀐다(blockModel).
+function blockText({before, after}: SettingsEvent, labels: Record<string, string>): string {
+  if ((before !== null && !isBlock(before)) || !isBlock(after)) return '';
+  const text = (block: Block) =>
+    `${block.model} 차단 (${block.roles ? block.roles.map(role => labels[role] ?? role).join(', ') || '없음' : '모든 역할'})`;
+  const was = before ? text(before) : '없음', now = text(after);
+  return `${was} → ${now}${was === now ? ' · 이유만 바뀜' : ''}`;
+}
+
+// 표 한 줄의 글: 무엇을(프리셋 · 바뀐 칸) · 전 → 후. 역할 값·대체 후보·차단·차단 해제가 아닌 변경은 종류 이름만 보이고 원문은 줄의 '원문'에서 본다.
 // 기계 공통 사건은 프리셋 이름 자리에 "기계 공통 ·"이 붙는다(바뀐 칸을 적을 때만 — 칸으로 풀지 못한 사건은 동작 이름이 이미 말한다).
 // settings는 지금 설정이다(최근 변경 표가 넘긴다): 되돌리기 판단(planRevert)과 같은 설정으로 칸을 세어 요약과 되돌리는 범위가 같다.
 export function describeEvent(event: SettingsEvent, roles: Record<string, string>, settings?: Settings | null) {
   const kind = ACTION_LABEL[event.action ?? ''] ?? event.action ?? '변경';
   const found = eventSlots(event, settings ?? undefined);
   if (!('slots' in found)) return {what: `${event.preset ? `프리셋 ${event.preset} · ` : ''}${kind}`,
-    change: event.action === 'unblock' ? unblockText(event, roles) : ''};
+    change: event.action === 'unblock' ? unblockText(event, roles)
+      : event.action === 'block' ? blockText(event, roles) : ''};
   const prefix = event.preset ? `프리셋 ${event.preset} · ` : isMachineEvent(event) ? '기계 공통 · ' : '';
   const label = (slot: Slot) => `${roles[slot.role] ?? slot.role}${slot.list ? (slot.role === 'senior' ? ' 목록' : ' 대체 후보') : ''}`;
   return {

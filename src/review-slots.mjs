@@ -48,9 +48,11 @@ export function mainRepo(input) {
 function resolveRepo(input, home) {
   if (/^[.~]/.test(input) || input.includes('/')) return mainRepo(input);
   const found = new Set();
-  for (const card of new CardStore(home).listSummaries()) {
-    if (card.repo !== input || !card.repoPath) continue;
-    try { found.add(mainRepo(card.repoPath)); } catch { /* 옮겨졌거나 저장소가 아닌 등록은 후보에서 뺀다 */ }
+  // 카드 수가 아니라 서로 다른 경로 수만큼만 git을 부른다.
+  const cards = new CardStore(home).listSummaries().filter(card => card.repo === input && card.repoPath);
+  const paths = new Set(cards.map(card => card.repoPath));
+  for (const repoPath of paths) {
+    try { found.add(mainRepo(repoPath)); } catch { /* 옮겨졌거나 저장소가 아닌 등록은 후보에서 뺀다 */ }
   }
   if (found.size === 1) return [...found][0];
   if (!found.size) {

@@ -64,6 +64,21 @@ test('판정: 입력창 글자·일하는 중·인용·도구 출력·우편 미
   for (const value of [null, undefined, '', 12]) assert.equal(autoContinueStop(value), null);
 });
 
+test('리눅스 머리표(●): 대상·비대상이 ⏺ 화면과 같고, 같은 멈춤 1회·세션당 시간당 2회 상한도 그대로이며 agy 역할에는 보내지 않는다', () => {
+  const linux = text => text.replaceAll('⏺', '●');
+  for (const text of [A.WORKER_STOP, A.SUPERVISOR_STOP]) assert.equal(autoContinueStop(linux(text))?.line, linux(A.STOP_AUTO));
+  for (const [name, text] of Object.entries(A.NOT_TARGETS)) assert.equal(autoContinueStop(linux(text)), null, name);
+  const r = rig(), watch = r.make();
+  for (let n = 0; n < 2; n++) assert.equal(r.tick(watch, observe(linux(A.WORKER_STOP))).size, n === 0 ? 1 : 0);
+  assert.equal(r.tick(watch, observe(linux(A.WORKER_STOP_AGAIN))).size, 1);
+  assert.equal(r.tick(watch, observe(linux(A.SUPERVISOR_STOP))).size, 0);
+  assert.equal(r.rows().at(-1).reason, 'session-hourly-cap');
+  assert.equal(r.sends.length, SESSION_RESUMES_PER_WINDOW);
+  const other = rig();
+  assert.equal(other.tick(other.make(), observe(linux(A.WORKER_STOP), {harness: 'agy'})).size, 0);
+  assert.deepEqual([other.sends, other.rows()], [[], []]);
+});
+
 test('판정: 멈춤 줄 뒤에 사람 선택 창·한도 메뉴·폴더 신뢰 창이 떠 있으면 대상이 아니다', () => {
   const dialogs = {계정창A: S.ACCOUNT_A, 계정창B: S.ACCOUNT_B, 일반선택창: S.genericDialog(), 한도메뉴: S.LIMIT_MENU, 신뢰창: S.TRUST_PROMPT};
   for (const [name, dialog] of Object.entries(dialogs)) {

@@ -260,6 +260,24 @@ test("저장 실패: 입력·건드림을 지켜, 새 값을 받은 뒤 다시 �
   assert.deepEqual(await f.submit(), { spawn: undefined, table: { exec: "mine {prompt}" }, revision: "2" });
 });
 
+test("서버 거절 뒤 conversation JSON 오류: 이전 서버 오류에 가려지지 않고 JSON 오류만 보이며, 다시 서버가 거절하면 그 오류가 보인다", async () => {
+  const f = await open();
+  const refusal = "spawn에 {model}이 필요합니다";
+  await f.type("spawn", "");
+  failWith = refusal;
+  await f.submit();
+  assert.ok(f.text().includes(refusal));
+  await f.type("spawn", "mine {model}");
+  await f.type("conversation", "{bad");
+  assert.equal(await f.submit(), null);
+  assert.match(f.text(), /conversation은 JSON이어야 합니다/);
+  assert.ok(!f.text().includes(refusal), "이전 서버 오류는 보이지 않는다");
+  await f.type("conversation", CONVERSATION_2);
+  await f.submit();
+  assert.ok(f.text().includes(refusal));
+  assert.doesNotMatch(f.text(), /conversation은 JSON이어야 합니다/);
+});
+
 test("저장 성공 뒤: 새 값이 올 때까지 저장한 값을 보이고, 그다음 밖의 변경은 다시 따라간다", async () => {
   const f = await open();
   await f.type("exec", "mine {prompt}");

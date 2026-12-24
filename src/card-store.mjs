@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readLedger } from './ledger.mjs';
 import { doneConfirmed, effectiveCardRole } from './handover-state.mjs';
 import { leaseShaFor } from './review-sha.mjs';
-import { assertNotSoloAssignee, soloStartEntries } from './solo-guard.mjs';
+import { assertNotSoloAssignee, isSoloRole, soloStartEntries } from './solo-guard.mjs';
 // 카드 센터가 이력으로 판정을 바꾸는 상태: 전환 시각(ready·draft·assigned)과 완료 뒤 변경(assigned·ready).
 const HISTORY_STATUSES = new Set(['assigned','ready','draft']);
 // 난이도 변경을 막는 닫힌 상태. 보류(archived)는 닫힌 것이 아니라 되살릴 수 있는 상태라 뺀다(docs/card-center.md).
@@ -254,6 +254,9 @@ export class CardStore {
         else{delete next.completionChecks;delete next.completionChecksTotal;}
       }
       if(next.status==='ready'){next.board=null;next.role=null;}
+      // 닫힌 카드를 초안으로 되돌리면 이전 solo 담당만 비운다: 남기면 끝나지 않은 카드의 담당자로 읽혀 그 이름의 solo를 다시 띄우지 못한다.
+      if(next.status==='draft'&&CLOSED_STATUSES.includes(current.status)&&!Object.hasOwn(patch,'role')&&next.role
+        &&isSoloRole(soloStartEntries(this.home),next.role))next.role=null;
       if(Object.hasOwn(patch,'turnOwner')){
         const owner=patch.turnOwner?.trim()||null;
         if(owner&&(!slug(owner)||owner.length>160))throw new Error('현재 차례는 역할 이름 또는 사람 이름으로 적어주세요');
