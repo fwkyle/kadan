@@ -12,6 +12,7 @@ import { launchStart } from './role-conversation.mjs';
 import { isSupervisorActor } from './actors.mjs';
 import { legacySuperName, sessionOf } from './session-ownership.mjs';
 import { SOLO_PROFILE, soloSuccessorMessage } from './solo-guard.mjs';
+import { isNotificationHold } from './notification-guard.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const validRole = role => typeof role === 'string' && /^[\p{L}\p{N}_-]+$/u.test(role);
@@ -391,7 +392,14 @@ export class Handover {
       }
       // 전송 실패/불확실 이후 finish 재호출로 같은 활성화를 중복 전송하지 않는다.
       s.phase = 'activation-pending'; this.save(s);
-      this.send(s.to, `인계 전환 완료: ${id}. 선임 ${s.from} 종료·미완료 카드 ${JSON.stringify(s.taskIds)} 인수. ${s.context} 승인 범위에서 이어가라.`, s.newPid);
+      try {
+        this.send(s.to, `인계 전환 완료: ${id}. 선임 ${s.from} 종료·미완료 카드 ${JSON.stringify(s.taskIds)} 인수. ${s.context} 승인 범위에서 이어가라.`, s.newPid);
+      } catch (error) {
+        // 붙이기 전에 멈춘 보류(사람 입력 보호 등)는 편지가 확실히 안 갔다. stopped로 되돌려 같은 finish로 이어가게 한다.
+        // 그 밖의 실패(결과 불명·전송 뒤 기록 실패·PID 다름)는 되돌리지 않는다.
+        if (isNotificationHold(error)) { s.phase = 'stopped'; this.save(s); }
+        throw error;
+      }
       // 직접 보고하는 하위도 새 수신자를 알아야 한다. 기존 카드의 승인 범위는 바꾸지 않는다.
       s.childNotices = [];
       const original = JSON.parse(s.originalHierarchy);
