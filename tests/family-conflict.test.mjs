@@ -174,3 +174,41 @@ test("검수자가 아닌 역할에게 보낼 때는 비교 자체를 하지 않
   assert.equal(records.length, 1);
   assert.equal(records[0].kind, "send");
 });
+
+// 살아 있는 역할에 kadan start를 다시 치면 명령·모델이 없는 start가 끝에 붙는다(retyped). 그 세대를 띄운 기록의 모델로 본다.
+const launched = (role, model, panePid = "111") => ({ ...start(role, model), harness: "codex", cmd: `codex --model ${model}`, panePid });
+const retyped = (role, panePid = "111") => ({ ...start(role), panePid });
+const stopped = (role) => ({ kind: "stop", role, session: `kadan-${role}` });
+const WORKER = "p-작업자", REVIEWER = "p-검수자";
+const conflicts = (entries) => familyConflictAlerts({ role: REVIEWER, session: `kadan-${REVIEWER}`, entries })
+  .map(({ alert }) => [alert.counterpart, alert.counterpartModel ?? null, alert.model ?? null]);
+
+test("다시 친 start 뒤에도 띄운 모델로 계열을 비교하고, 새 세대면 앞 세대 모델을 빌리지 않는다", () => {
+  const pair = [launched(WORKER, "opus"), launched(REVIEWER, "gpt-6-sol")];
+  const same = [launched(WORKER, "gpt-6-astra"), launched(REVIEWER, "gpt-6-sol")];
+  const table = [
+    ["다른 계열", pair, []],
+    ["다른 계열 + 검수자 다시 침", [...pair, retyped(REVIEWER)], []],
+    ["다른 계열 + 작업자·검수자 여러 번 다시 침", [...pair, retyped(REVIEWER), retyped(WORKER), retyped(REVIEWER)], []],
+    ["같은 계열 + 검수자 다시 침", [...same, retyped(REVIEWER)], [[WORKER, "gpt-6-astra", "gpt-6-sol"]]],
+    ["검수자 PID가 바뀐 명령 없는 start", [...pair, retyped(REVIEWER, "222")], [[WORKER, "opus", null]]],
+    ["검수자 stop 뒤 명령 없는 start(PID 우연 일치)", [...pair, stopped(REVIEWER), retyped(REVIEWER)], [[WORKER, "opus", null]]],
+    ["작업자 stop 뒤 명령 없는 start", [...pair, stopped(WORKER), retyped(WORKER)], [[WORKER, null, "gpt-6-sol"]]],
+    ["끈 작업자는 마지막 세대의 모델", [...same, stopped(WORKER)], [[WORKER, "gpt-6-astra", "gpt-6-sol"]]],
+    ["시작 기록 없이 stop만 있는 작업자는 비교하지 않는다", [...pair, stopped("p-작업자-2")], []],
+  ];
+  for (const [name, entries, want] of table) assert.deepEqual(conflicts(entries), want, name);
+});
+
+test("계열 비교는 받은 원장 배열을 한 번만 훑는다 — 작업자 수를 따라가지 않는다", () => {
+  const workers = Array.from({ length: 20 }, (_, i) => launched(`p-작업자-${i}`, "opus"));
+  let reads = 0;
+  const entries = new Proxy([...workers, launched(REVIEWER, "gpt-6-sol")], {
+    get(target, key) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target, key);
+    },
+  });
+  assert.deepEqual(conflicts(entries), []);
+  assert.equal(reads, entries.length);
+});
