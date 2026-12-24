@@ -7,6 +7,11 @@ import {doneMarkerOf, findDoneMarkers} from '../src/done-marker.mjs';
 import {claudeLimitLine, isResumeStopLine, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT} from '../src/claude-limit-line.mjs';
 import {currentErrorBlock} from '../src/watch-stop-phrases.mjs';
 import {screenDisconnects} from '../src/watch.mjs';
+import {autoContinueStop} from '../src/watch-auto-continue-resume.mjs';
+import {stableScreenText} from '../src/idle-screen-clock.mjs';
+import {accountSwitchDialog, choiceDialog, normalPromptAtEnd} from '../src/choice-dialog.mjs';
+import {assertNoChoiceDialog} from '../src/commands/watch.mjs';
+import * as D from './fixtures/choice-dialog-screens.mjs';
 
 const RULE = '─'.repeat(40);
 const CLAUDE = `${RULE}\n❯ \n${RULE}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n`;
@@ -101,4 +106,80 @@ test('agy 도구 출력: 들여쓴 `● KADAN:DONE`은 완료가 아니고, 줄 
     // 같은 화면에 진짜 응답이 있으면 그 줄만 읽는다.
     assert.deepEqual(findDoneMarkers(`${text}● KADAN:DONE card-b failed\n`), [{taskId: 'card-b', result: 'failed'}]);
   }
+});
+
+// ---- 자동 재개·쉬는 화면·선택 창·한도 줄의 나머지 자리(TODO:KDN-TODO-873) ----
+const linux = text => text.replaceAll('⏺', '●');
+
+test('자동 재개 판정: 줄 맨 앞 ●·⏺ 멈춤 줄만 대상이고, 들여쓴 줄·codex 머리표·agy 도구 줄은 아니다', () => {
+  const stopScreen = (line, ...below) => screen('❯ 이어서 해 줘', '', TURN, '', line, '', ...below, CLAUDE);
+  for (const head of ['●', '⏺']) {
+    assert.equal(autoContinueStop(stopScreen(`${head} ${AUTO}`))?.line, `${head} ${AUTO}`, head);
+    assert.equal(autoContinueStop(stopScreen(`  ${head} ${AUTO}`)), null, `들여쓴 ${head}`);
+    assert.equal(autoContinueStop(stopScreen(`${head} ${LOGIN}`)), null, `${head} 로그인 시간 초과`);
+    for (const below of [`${head} 이어서 진행했다.`, `${head} Grooving… (32s · ↓ 1.7k tokens)`, '  ⎿  Running… (4s)', TURN]) {
+      assert.equal(autoContinueStop(stopScreen(`${head} ${AUTO}`, below, '')), null, `${head} 아래 ${below}`);
+    }
+  }
+  assert.equal(autoContinueStop(stopScreen(`• ${AUTO}`)), null);
+  for (const line of TOOL_LINES) {
+    for (const composer of [AGY, CLAUDE]) assert.equal(autoContinueStop(screen('> 확인해 줘', '', line, '', composer)), null, line);
+  }
+});
+
+test('쉬는 화면 지문: 자동 압축 안내 줄은 ●도 빼고, agy 도구 줄은 남긴다', () => {
+  const notice = 'Compacted while idle, before the prompt cache expired · turn off with "idleCompaction": false in settings.json';
+  const base = stableScreenText(screen('● 끝냈습니다.', '', CLAUDE));
+  for (const head of ['●', '⏺']) assert.equal(stableScreenText(screen('● 끝냈습니다.', `${head} ${notice}`, '', CLAUDE)), base, head);
+  const tool = `● Ran (rg "${notice}")`;
+  assert.ok(stableScreenText(screen('● 끝냈습니다.', tool, '', CLAUDE)).includes(tool));
+});
+
+test('선택 창: 리눅스 화면도 접힌 우편 울타리 뒤 새 응답(●)이 이어지면 화면 끝의 실제 창을 알아본다', () => {
+  for (const text of [D.ACCOUNT_AFTER_FOLDED_FENCE, linux(D.ACCOUNT_AFTER_FOLDED_FENCE)]) assert.equal(accountSwitchDialog(text)?.strict, true);
+  // 우편이 아닌 응답 안의 들여쓴 울타리: 접힘 줄로는 닫히지 않고 다음 응답 머리표에서만 닫힌다.
+  const afterReply = head => screen(`${head} 예시입니다:`, '  ```', '  결과: 같음', `${head} 이어서 진행합니다.`, '', D.accountDialog());
+  for (const head of ['●', '⏺']) assert.equal(accountSwitchDialog(afterReply(head))?.strict, true, head);
+  assert.equal(accountSwitchDialog(linux(D.FENCED)), null, '울타리 안 인용은 창이 아니다');
+});
+
+test('선택 창: 여는 울타리가 화면 밖으로 밀려 닫는 울타리만 남아도, 그 아래 ● 응답에서 풀려 창을 알아보고 감시기 전송을 보류한다', () => {
+  const held = text => {
+    try { assertNoChoiceDialog({read: () => text, alive: () => true}, 'kadan-qa-worker'); return null; } catch (error) { return error.code; }
+  };
+  const scrolled = (head, dialog) => screen('  const x = 1;', '  ```', '', `${head} 이어서 진행합니다.`, '', dialog);
+  for (const head of ['●', '⏺']) {
+    for (const [kind, dialog] of [['account', D.accountDialog()], ['generic', D.genericDialog()]]) {
+      assert.equal(choiceDialog(scrolled(head, dialog))?.kind, kind, `${head} ${kind}`);
+      assert.equal(held(scrolled(head, dialog)), 'KADAN_CHOICE_DIALOG', `${head} ${kind} 전송 보류`);
+    }
+  }
+  // agy가 창 문구를 읽어 찍은 화면은 창이 아니라 보류하지 않는다.
+  const quoted = D.accountDialog().split('\n').map(line => `  ${line}`);
+  for (const tail of [['● Ran (npm test) (ctrl+o to expand)', '', AGY], [AGY]]) {
+    const text = screen('● Ran (cat screen.log) (ctrl+o to expand)', '  ```', ...quoted, '', ...tail);
+    assert.equal(choiceDialog(text), null);
+    assert.equal(held(text), null);
+  }
+});
+
+test('선택 창: 줄 맨 앞 ● 줄(응답·agy 도구 줄)은 대화 글이고, 들여쓴 ●는 창·바닥글의 표시로 둔다', () => {
+  const title = 'This session belongs to another account';
+  for (const line of ['● 이어서 진행합니다.', '● Ran (npm test) (ctrl+o to expand)']) {
+    assert.equal(choiceDialog(screen(title, '', line)), null, line);
+    assert.equal(choiceDialog(screen('  ❯ 1. Default', line, '', '  Enter to confirm · Esc to exit')), null, line);
+    assert.equal(normalPromptAtEnd(`${CLAUDE}\n${line}\n`), false, `입력창 아래 ${line}`);
+  }
+  assert.equal(normalPromptAtEnd(`${CLAUDE}              ● high · /effort\n`), true, '바닥글의 강도 표시');
+  assert.equal(normalPromptAtEnd(screen('● How is Claude doing this session? (optional)', '  1: Bad    2: Fine   3: Good   0: Dismiss', '', CLAUDE)), true);
+});
+
+test('한도 줄: agy가 인용한 Claude 한도 화면 뒤에 도구 줄이 이어지면 한도가 아니고, 바닥글의 들여쓴 ●는 한도를 가리지 않는다', () => {
+  const limit = "You've hit your session limit · resets 12:40pm (Asia/Seoul)";
+  const quoted = ['● Ran (kadan read qa-worker) (ctrl+o to expand)', '  ❯ 이어서 해 줘', `    ⎿  ${limit}`, '', `  ${RULE}`, '  ❯ ', `  ${RULE}`, ''];
+  const later = screen(...quoted, '● Ran (npm test) (ctrl+o to expand)', '', AGY);
+  assert.equal(claudeLimitLine(later), null);
+  assert.deepEqual(stops(later), []);
+  const real = `${screen('❯ 이어서 해 줘', `  ⎿  ${limit}`, '', CLAUDE)}              ● high · /effort\n`;
+  assert.equal(claudeLimitLine(real)?.line, `⎿  ${limit}`);
 });

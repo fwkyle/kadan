@@ -32,6 +32,9 @@ const RULE_OR_BLANK = /^[\s─━—-]*$/u;
 const COMPOSER_RULE = /^\s*[─━]{8,}\s*$/u;
 // 바닥글 줄 수 상한: 한도 바닥글 2줄 + 경로·모델·권한·업데이트 안내까지 최대 6~8줄(ghost-text·choice-dialog와 맞춤).
 const FOOTER_LINES = 8;
+// 입력창 아래에 이 줄이 있으면 뒤에 새 출력이 이어진 화면이다. `●`(agy 도구 줄·리눅스 Claude 응답)는 줄 맨 앞에서만 받는다:
+// 바닥글의 들여쓴 `●`는 강도 표시 같은 화면 요소일 수 있어, 그것까지 받으면 진짜 한도를 놓친다.
+const LATER_OUTPUT = new RegExp(`^\\s*[•⏺]\\s|^[${CLAUDE_RESPONSE_HEADS}]\\s`, "u");
 
 // Claude Code 2.1.334 `borderText`(`QM`)가 입력칸 위 가로선이나 선택 창 아래에 그리는 세션 제목 가로선.
 // - 정상: 좌우 가로선(`──` 이상) 사이 제목(`──── <제목> (Branch) ─`, `──────── <제목> ─`)
@@ -92,7 +95,8 @@ export function claudeLimitLine(screen) {
   const composer = lines.findLastIndex((line) => ANY_COMPOSER.test(line));
   if (composer < 0 || !CLAUDE_INPUT.test(lines[composer])) return null;
   const footer = lines.slice(composer + 1).filter((line) => !RULE_OR_BLANK.test(line));
-  if (footer.length > FOOTER_LINES || footer.some((line) => ANY_COMPOSER.test(line) || FENCE.test(line) || /^\s*[•⏺]\s/u.test(line))) return null;
+  if (footer.length > FOOTER_LINES
+    || footer.some((line) => ANY_COMPOSER.test(line) || FENCE.test(line) || LATER_OUTPUT.test(line))) return null;
   for (let at = composer - 1; at >= 0; at--) {
     const line = lines[at];
     if (RULE_OR_BLANK.test(line) || TURN_DONE.test(line) || (at === composer - 1 && isClaudeTitleRule(line))) continue;
@@ -118,6 +122,7 @@ export function claudeLimitFooter(screen) {
   if (!COMPOSER_RULE.test(lines[composer + 1] ?? "")) return null;
   const footer = lines.slice(composer + 2).filter((line) => !RULE_OR_BLANK.test(line));
   if (footer.length < 2 || footer.length > FOOTER_LINES) return null;
+  // 여기는 `●`로 넓히지 않는다: 이 판정은 "한도가 아직 걸려 있으니 재개하지 마라"의 근거라, 놓치면 자동 재개가 넓어진다.
   if (footer.some((line) => ANY_COMPOSER.test(line) || FENCE.test(line) || /^\s*[•⏺]\s/u.test(line))) return null;
   if (!CLAUDE_LIMIT_FOOTER.test(footer[0]) || !CLAUDE_CONTINUING_FOOTER.test(footer[1])) return null;
   for (let at = composer - 2; at >= Math.max(0, composer - 6); at--) {

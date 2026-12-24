@@ -31,6 +31,7 @@ import { claudeLimitLine, claudeLimitFooter, CLAUDE_AUTO_CONTINUE_STOPPED, isCla
 import { claudeLimitMenu, hasLimitMenuText } from "./claude-limit-menu.mjs";
 import { inputReady, NUDGE_MESSAGE } from "./claude-nudge.mjs";
 import { choiceDialog } from "./choice-dialog.mjs";
+import { CLAUDE_RESPONSE_HEADS } from "./done-marker.mjs";
 import { readStatusLine } from "./watch-status-line.mjs";
 import { superProfiles } from "./super-role.mjs";
 import { SECRETARY } from "./mailbox.mjs";
@@ -47,6 +48,7 @@ const FINGERPRINT_CHARS = 400;
 const RULE = /^\s*[─━]{8,}\s*$/u;
 const TURN_DONE = /^✻\s+\S+\s+for\s+\d/u;
 const EMPTY_COMPOSER = /^\s*[❯>]\s*$/u;
+const RESPONSE_AT_START = new RegExp(`^[${CLAUDE_RESPONSE_HEADS}]\\s`, "u");
 const isRule = (line) => RULE.test(line) || isClaudeTitleRule(line);
 
 // 입력창: 가로선(제목 가로선) 바로 아래의 마지막 `❯` 줄. 없으면 -1.
@@ -83,9 +85,10 @@ export function autoContinueStop(screen) {
   // 실제 한도 바닥글 2줄 짝(활성 한도 + 자동 계속 예약)이 보이면 한도가 아직 걸려 있다. 옛 멈춤 줄이 남아 있어도 보내지 않는다.
   if (claudeLimitFooter(screen)) return null;
   const lines = screen.split("\n");
-  // 응답 줄은 첫 칸에서 시작한다. 들여쓴 `⏺` 줄은 사람 입력·우편 본문(`❯ 보낸이 → 받는이` 아래 두 칸 들여쓴 미리보기)에
+  // 응답 줄은 첫 칸에서 시작한다(머리표 `⏺`, 리눅스는 `●`).
+  // 들여쓴 머리표 줄은 사람 입력·우편 본문(`❯ 보낸이 → 받는이` 아래 두 칸 들여쓴 미리보기)에
   // 인용된 글일 수 있어 보내지 않는다(claudeLimitLine은 머리표가 있으면 들여쓴 줄도 받는다 — 경보 판정은 그대로 둔다).
-  if (!/^⏺\s/u.test(lines[found.at] ?? "")) return null;
+  if (!RESPONSE_AT_START.test(lines[found.at] ?? "")) return null;
   // 멈춤 줄 아래에 일하는 표시가 있으면 지난 멈춤이다(경보 쪽 withoutWorkingResumeStops와 같은 기준).
   if (readStatusLine(lines.slice(found.at + 1).join("\n")).kind === "working") return null;
   const composer = composerAt(lines);

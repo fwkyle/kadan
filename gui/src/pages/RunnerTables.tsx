@@ -232,7 +232,7 @@ function TableForm({ name, spec, revision }: { name: string; spec: RunnerCatalog
         </label>
         <button className="primary">{busy ? "저장 중…" : "명령 표 저장"}</button>
       </fieldset>
-      <ErrorMessage error={error || local} />
+      <ErrorMessage error={local || error} />
     </form>
   );
 }

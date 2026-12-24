@@ -489,6 +489,7 @@ test('CLI block: 모르는 값·옵션, 두 번 준 --roles, 빈 --roles는 거�
     [['--roles=reviewer'], unknown('--roles=reviewer')], [['--roles='], unknown('--roles=')],
     [['--role=reviewer'], unknown('--role=reviewer')], [['--rolse', 'reviewer'], unknown('--rolse')],
     [['--_model', 'foo'], unknown('--_model')],
+    [['--__proto__'], unknown('--__proto__')],
     [['--dry-run'], unknown('--dry-run')], [['--roles', 'worker', '--role', 'reviewer', '--dry-run'], unknown('--role, --dry-run')],
     [['--roles', 'reviewer', '--roles', 'worker'], twice], [['--roles', 'reviewer', '--roles', ''], twice],
     [['--roles', ''], empty], [['--roles', ' , '], empty], [['--roles'], '역할은 worker|reviewer']]) {

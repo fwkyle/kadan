@@ -20,7 +20,7 @@ import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
 import {registerRoleManually, registerStartedRole, reparentStartedRole} from '../src/hierarchy-register.mjs';
 import {hierarchyCommand} from '../src/hierarchy-prune.mjs';
-import {SOLO_REFUSED} from '../src/solo-guard.mjs';
+import {SOLO_REFUSED, soloNameRefusal} from '../src/solo-guard.mjs';
 
 const cliPath = new URL('../src/cli.mjs', import.meta.url).pathname;
 const tmp = name => fs.mkdtempSync(path.join(os.tmpdir(), `kadan-solo-b-${name}-`));
@@ -89,6 +89,41 @@ test('카드 저장소: 닫힌 카드를 담당을 다시 적지 않고 되살�
   assert.equal(cards.get(other.key).revision, other.revision);
   // 대조: 조직 역할로 바꿔 되살리는 것은 된다.
   assert.equal(edit({revision: String(before), status: 'assigned', role: 'qa-team-w'}).role, 'qa-team-w');
+});
+
+test('카드 저장소: 닫힌 카드를 초안으로 되돌리면 이전 solo 담당만 비우고, 그 이름으로 solo를 다시 띄울 수 있다', () => {
+  const home = tmp('draft'), ctx = {home, by: '사람'}, cards = new CardStore(home);
+  const edit = (key, args) => cardCommand(['update', key], {revision: String(cards.get(key).revision), note: '변경', ...args}, ctx);
+  const nameRefusal = () => soloNameRefusal({role: SOLO, entries: readLedger(home), cards: cards.listSummaries(), env: {}});
+  const assigned = (id, role) => {
+    const {key} = cards.create({repo: 'r', id, repoPath: home, body: cardBody(home)});
+    edit(key, {role, board: 'qa', scope: '범위', status: 'assigned', ...RALLY});
+    return key;
+  };
+  const closing = {cancelled: {}, done: {}, superseded: {'replaced-by-text': '이어받은 일'}};
+  const soloCards = Object.keys(closing).map(status => [status, assigned(`card-${status}`, SOLO)]);
+  const [plain, open, archived] = [assigned('card-plain', LEAD), assigned('card-open', SOLO), assigned('card-archived', SOLO)];
+  appendLedger(start(SOLO, 'solo'), home);
+  // 닫힌 적 없는 카드와 보류(archived)는 닫힌 상태가 아니라 지금처럼 담당을 남긴다.
+  assert.equal(edit(open, {status: 'draft'}).role, SOLO);
+  edit(archived, {status: 'archived'});
+  assert.equal(edit(archived, {status: 'draft'}).role, SOLO);
+  for (const key of [open, archived]) edit(key, {status: 'cancelled'});
+  for (const [status, key] of soloCards) edit(key, {status, ...closing[status]});
+  assert.equal(nameRefusal(), null, '모두 닫힌 동안에는 걸리지 않는다');
+  for (const [status, key] of soloCards) {
+    // 담당을 solo로 명시하면 지금처럼 거절하고 카드는 그대로다.
+    assert.throws(() => edit(key, {status: 'draft', role: SOLO}), refused(/카드를 배정할 수 없다/u));
+    assert.equal(cards.get(key).status, status);
+    const draft = edit(key, {status: 'draft'});
+    assert.deepEqual([draft.status, draft.role, draft.board, cards.get(key).role], ['draft', null, 'qa', null], status);
+    assert.equal(nameRefusal(), null, status);
+  }
+  // 대조: solo가 아닌 담당은 남고, 조직 역할을 함께 적으면 그 역할이 담당이 된다.
+  edit(plain, {status: 'cancelled'});
+  assert.equal(edit(plain, {status: 'draft'}).role, LEAD);
+  edit(open, {status: 'draft', role: LEAD});
+  assert.equal(cards.get(open).role, LEAD);
 });
 
 test('대시보드 폼 직접 호출: 업무 만들기·업무 수정·카드 수정이 solo 배정을 409로 거절하고 저장소는 그대로다', async () => {
