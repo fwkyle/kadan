@@ -13,11 +13,14 @@ def read(fd):
 pty.spawn(sys.argv[1:], read, read)`;
 
 export function attachHuman(tmuxBin, socket, target) {
+  const env = {...process.env, TERM: 'xterm-256color'};
+  delete env.TMUX; delete env.TMUX_PANE; // 물려받은 바깥 tmux와 섞이지 않게 한다
   const child = spawn('python3', ['-c', PTY_ATTACH, tmuxBin, '-u', '-L', socket, 'attach', '-t', target],
-    {stdio: ['pipe', 'ignore', 'ignore'], env: {...process.env, TERM: 'xterm-256color'}});
+    {stdio: ['pipe', 'ignore', 'ignore'], env});
   child.stdin.on('error', () => {});
-  const clients = () => spawnSync(tmuxBin, ['-L', socket, 'list-clients', '-t', target, '-F', '#{client_created} #{client_activity}'],
-    {encoding: 'utf8'}).stdout.trim();
+  const clients = () => spawnSync(tmuxBin,
+    ['-L', socket, 'list-clients', '-t', target, '-F', '#{client_created} #{client_activity}'],
+    {encoding: 'utf8', env}).stdout.trim();
   const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   const end = Date.now() + 5000;
   while (clients() === '' && Date.now() < end) sleep(20);

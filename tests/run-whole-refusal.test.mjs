@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {removeTree} from './helpers/remove-tree.mjs';
 import {WHOLE_RUN_REFUSAL, wholeRunRefusal} from './helpers/whole-run.mjs';
 
 const here = new URL('./', import.meta.url).pathname;
@@ -27,7 +26,7 @@ test('판정: 역할 세션이고 파일도 --all도 없을 때만 거절한다'
 
 test('실행기: 역할 세션의 빈 목록은 종료 2와 안내 한 줄, --all·사람·CI 조각은 목록을 돈다', t => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'whole-run-')));
-  t.after(() => removeTree(root));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   fs.mkdirSync(path.join(root, 'tests'));
   fs.copyFileSync(path.join(here, 'run.mjs'), path.join(root, 'tests', 'run.mjs'));
   fs.cpSync(path.join(here, 'helpers'), path.join(root, 'tests', 'helpers'), {recursive: true});

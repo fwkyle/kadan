@@ -11,7 +11,6 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {isDefaultHome} from '../src/live-floor-guard.mjs';
-import {removeTree} from './helpers/remove-tree.mjs';
 import {runTestFile} from './helpers/run-file.mjs';
 import {startGuardian} from './helpers/run-guardian.mjs';
 import {sweepRun} from './helpers/run-sweep.mjs';
@@ -56,7 +55,7 @@ delete env.KADAN_TEST_NOTIFY_SINK; // 시험 파일이 필요할 때 스스로 �
 env.KADAN_MEMORY_CHECK = 'off'; // 무거운 명령의 메모리 보호(kadan limit run의 시작 전 확인·실행 중 보호)를 끈다: 시험이 실제 맥 측정값에 걸려 멈추지 않게. 운영 기본은 켜짐(tests/heavy-limit.test.mjs)
 env.KADAN_ALT_CHECK_MS ??= '0'; // 시작 뒤 풀스크린 확인의 기다림을 끈다(전용 시험만 켠다)
 for (const name of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'KADAN_TRASH_DIR', 'KADAN_LITE_SOCKET', 'KADAN_LITE_HOME',
-  'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE']) {
+  'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE', 'TMUX', 'TMUX_PANE']) {
   delete env[name];
 }
 // 이 실행의 표지. 소켓이 실행 폴더 밖(/tmp/ks-* 등)인 tmux 서버와 cwd가 저장소인 도우미도 끝에 가려낸다.
@@ -82,7 +81,8 @@ function cleanup() {
       }
       for (const reason of swept.skipped) console.error(`실행기 정리 건너뜀: ${reason}`);
     } catch (error) { console.error(`실행기 정리 실패: ${error.message}`); }
-    removeTree(runTmp); // tmux 소켓 폴더도 이 안에 있다
+    // tmux 소켓 폴더도 이 안에 있다. 재시도 값의 이유는 isolated-home.mjs에 있다.
+    fs.rmSync(runTmp, {recursive: true, force: true, maxRetries: 3, retryDelay: 1000});
   }
 }
 // 폴더를 만들기 전에 정리 처리기를 먼저 등록한다: 만든 직후 시작 단계에서 예외가 나도 폴더가 남지 않는다.

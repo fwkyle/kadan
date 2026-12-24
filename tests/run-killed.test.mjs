@@ -10,7 +10,6 @@ import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {attachHuman} from './helpers/human-client.mjs';
-import {removeTree} from './helpers/remove-tree.mjs';
 import {ownership, sweepRun} from './helpers/run-sweep.mjs';
 
 delete process.env.TMUX;
@@ -45,8 +44,8 @@ function fixture(t, body) {
   t.after(() => {
     // 단언이 실패해 안쪽 실행 폴더가 남았으면 여기서 치운다(남은 프로세스는 바깥 실행기가 표지로 끈다).
     const left = fs.existsSync(info) ? JSON.parse(fs.readFileSync(info, 'utf8')).tmpdir : '';
-    if (/^(\/private)?\/tmp\/kadan-run-\w{6}$/.test(left)) removeTree(left);
-    removeTree(dir);
+    if (/^(\/private)?\/tmp\/kadan-run-\w{6}$/.test(left)) fs.rmSync(left, {recursive: true, force: true});
+    fs.rmSync(dir, {recursive: true, force: true});
   });
   const outside = path.join(dir, 'outside.sock');
   const file = path.join(dir, 'leak.test.mjs');
@@ -63,13 +62,15 @@ test('leak', () => {
   tm(...inside, 'pipe-pane', '-t', 'qa', 'gzip -c | split -b 1024 - ' + process.env.TMPDIR + '/cap-');
   const human = attachHuman('tmux', inside[1], 'qa');
   const servers = [inside, out].map(at => Number(tm(...at, 'display', '-p', '#{pid}')));
-  let pids = [];
-  for (let i = 0; i < 100 && pids.length < 6; i++) {
-    pids = [...servers.flatMap(tree), human.child.pid];
+  // 화면 기록 자식 둘(gzip·split)이 실제로 뜰 때까지 이름으로 확인한다. 개수만 세면 뜨기 전에 지나갈 수 있다.
+  const recorders = () => spawnSync('ps', ['-o', 'pid=,comm=', '-p', tree(servers[0]).join(',')], {encoding: 'utf8'})
+    .stdout.split('\\n').filter(line => /(^|[ /])(gzip|split)$/.test(line.trim())).map(line => parseInt(line, 10));
+  for (let i = 0; i < 100 && recorders().length < 2; i++) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
+  const recorded = recorders(), pids = [...servers.flatMap(tree), human.child.pid];
   fs.writeFileSync(${JSON.stringify(info)} + '.tmp', JSON.stringify({
-    tmpdir: process.env.TMPDIR, pids: [process.pid, ...pids]}));
+    tmpdir: process.env.TMPDIR, recorded, pids: [process.pid, ...pids]}));
   fs.renameSync(${JSON.stringify(info)} + '.tmp', ${JSON.stringify(info)});
   human.child.unref(); human.child.stdin.unref(); // 도우미를 끄지 않은 채 시험 파일만 끝날 수 있게 한다
   ${body}
@@ -80,7 +81,9 @@ const HANG = 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000
 const nested = () => { const env = {...process.env}; delete env.NODE_TEST_CONTEXT; return env; };
 
 async function assertNothingLeft(info) {
-  const {tmpdir, pids} = JSON.parse(fs.readFileSync(info, 'utf8'));
+  const {tmpdir, recorded, pids} = JSON.parse(fs.readFileSync(info, 'utf8'));
+  assert.equal(recorded.length, 2, '화면 기록 자식 gzip·split이 떴다');
+  assert.ok(recorded.every(pid => pids.includes(pid)), '종료를 확인할 목록에 기록 자식이 들어 있다');
   assert.ok(pids.length >= 7 && pids.every(pid => pid > 1), `서버 둘·창·기록 자식·파이썬을 모두 띄웠다: ${pids}`);
   await waitFor(() => !fs.existsSync(tmpdir) && !pids.some(alive));
   assert.deepEqual(pids.filter(alive), [], '남은 프로세스 0');
@@ -90,7 +93,12 @@ async function assertNothingLeft(info) {
 const KILLS = {
   '실행기만 SIGKILL': child => child.kill('SIGKILL'),
   // 도구가 자손을 통째로 끄는 꼴. 부모가 끊긴 tmux 서버는 이 목록에 들지 않아 남았다.
-  '실행기와 자손을 모두 SIGKILL': child => { for (const pid of tree(child.pid)) process.kill(pid, 'SIGKILL'); },
+  // 자손부터 끈다. 하나가 죽으면 사람 흉내 도우미처럼 스스로 먼저 끝나는 것이 있어, 이미 없는 PID는 지나간다.
+  '실행기와 자손을 모두 SIGKILL': child => {
+    for (const pid of tree(child.pid).toReversed()) {
+      try { process.kill(pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+    }
+  },
   SIGTERM: child => child.kill('SIGTERM'),
 };
 for (const [name, kill] of Object.entries(KILLS)) test(`끝내기 경로 — ${name}: 남는 것이 없다`, {skip}, async t => {
@@ -124,7 +132,8 @@ test('강제 종료 뒤 정리는 다른 실행의 서버·자식을 건드리�
   const env = {...nested(), KADAN_TEST_RUN_OWNER_other: '1'};
   const tmux = (...args) => spawnSync('tmux', ['-u', '-S', socket, ...args], {encoding: 'utf8', env, cwd: other});
   assert.equal(tmux('new-session', '-d', 'sleep 300').status, 0);
-  t.after(() => { console.error(`격리 소켓 kill-server: ${socket}`); tmux('kill-server'); removeTree(other); });
+  t.after(() => { console.error(`격리 소켓 kill-server: ${socket}`); tmux('kill-server');
+    fs.rmSync(other, {recursive: true, force: true}); });
   const server = Number(tmux('display', '-p', '#{pid}').stdout), before = tree(server);
   const {file, info} = fixture(t, HANG);
   const child = spawn(process.execPath, [runner, file], {stdio: 'ignore', env: nested()});

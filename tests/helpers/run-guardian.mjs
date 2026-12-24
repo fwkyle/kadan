@@ -5,7 +5,6 @@
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {removeTree} from './remove-tree.mjs';
 import {sweepRun} from './run-sweep.mjs';
 
 const RUN_TMP = /^(\/private)?\/tmp\/kadan-run-[A-Za-z0-9]{6}$/;
@@ -27,7 +26,7 @@ function takeOver(runTmp, marker) {
   // 첫 번째로 시험 파일까지 끄고, 그 사이 새로 뜬 서버·자식을 두 번째로 끈다.
   sweepRun(runTmp, {marker});
   sweepRun(runTmp, {marker});
-  removeTree(runTmp);
+  fs.rmSync(runTmp, {recursive: true, force: true, maxRetries: 3, retryDelay: 1000}); // 재시도 값의 이유는 isolated-home.mjs
 }
 
 if (process.argv[1] === self) {
