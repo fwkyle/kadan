@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {liveFloorReason, assertNotLiveFloor, assertNotLiveRottie} from '../src/live-floor-guard.mjs';
+import {isDefaultHome, isDefaultOrAccountHome, liveFloorReason, assertNotLiveFloor, assertNotLiveRottie} from '../src/live-floor-guard.mjs';
+import {assertSeniorSocket} from '../src/senior-session.mjs';
+import {watchProcessName} from '../src/watch-system.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-floor-guard-'));
 const liveHome = path.join(tmp, 'live'); fs.mkdirSync(liveHome);
@@ -75,6 +77,67 @@ test('probe', () => { const k = ['KADAN_SOCKET', 'KADAN_WINDOW', 'KADAN_NOTIFY',
   assert.match(seen.KADAN_HOME, /\/kadan-run-[^/]+\/default-home\/1$/);
   // 부모 셸에 허용값이 남아 있어도 시험 자식에는 가지 않는다.
   assert.deepEqual([seen.KADAN_ALLOW_LIVE_FLOOR, seen.KADAN_ALLOW_FAKE_ROTTIE], [null, null]);
+});
+
+// 가짜 HOME에 운영 KADAN_HOME을 준 셸. 탐침은 물려받은 값만 적고 그 경로를 열거나 쓰지 않는다(src도 부르지 않는다).
+test('실행기: HOME이 가짜여도 KADAN_HOME이 계정의 진짜 ~/.kadan이면 실행별 임시 홈으로 바꾼다', () => {
+  const user = path.join(tmp, 'fake-user'); fs.mkdirSync(user);
+  const out = path.join(tmp, 'seen-home.txt'), probe = path.join(tmp, 'probe-home.test.mjs');
+  fs.writeFileSync(probe, `import fs from 'node:fs';
+import test from 'node:test';
+test('probe', () => fs.writeFileSync(${JSON.stringify(out)}, process.env.KADAN_HOME ?? ''));\n`);
+  const env = {...process.env, HOME: user, KADAN_HOME: path.join(os.userInfo().homedir, '.kadan')};
+  delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, [new URL('./run.mjs', import.meta.url).pathname, probe], {env, encoding: 'utf8'});
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(fs.readFileSync(out, 'utf8'), /\/kadan-run-[^/]+\/default-home\/1$/);
+  assert.equal(fs.existsSync(path.join(user, '.kadan')), false);
+});
+
+// 계정 홈도 임시 폴더로 바꿔 진짜 ~/.kadan을 보지 않는다. byHome은 HOME, byAccount는 계정 정보의 홈이다.
+function twoHomes(t, name) {
+  const [byHome, byAccount] = ['home', 'account'].map(kind => path.join(tmp, `${name}-${kind}`));
+  for (const dir of [byHome, byAccount]) fs.mkdirSync(path.join(dir, '.kadan'), {recursive: true});
+  t.mock.method(os, 'homedir', () => byHome);
+  const account = t.mock.method(os, 'userInfo', () => ({homedir: byAccount}));
+  return {envHome: path.join(byHome, '.kadan'), accountHome: path.join(byAccount, '.kadan'), account};
+}
+
+test('HOME만 가짜이고 KADAN_HOME이 계정의 ~/.kadan이면 바닥·로티·시니어 소켓을 여전히 거절한다', t => {
+  const {envHome, accountHome, account} = twoHomes(t, 'deny');
+  const denied = {code: 'KADAN_LIVE_FLOOR_DENIED'};
+  for (const home of [accountHome, accountHome + '/']) {
+    assert.equal(isDefaultHome(home), false, home);
+    assert.notEqual(watchProcessName(home), 'kadan-watch', '감시기 이름과 같은 기준이다');
+    for (const env of [{KADAN_HOME: home}, {KADAN_HOME: home, KADAN_SOCKET: 'kadan'}, {KADAN_LITE_HOME: home}]) {
+      assert.match(liveFloorReason(env) ?? '', /KADAN_SOCKET/);
+      assert.throws(() => assertNotLiveFloor(env), denied);
+      assert.throws(() => assertNotLiveRottie(env), denied);
+    }
+    assert.throws(() => assertSeniorSocket('kadan-senior', home, {}), denied);
+  }
+  // HOME 쪽 기본 홈은 그대로 통과한다.
+  assert.equal(isDefaultHome(envHome), true);
+  assert.equal(watchProcessName(envHome), 'kadan-watch');
+  assert.doesNotThrow(() => assertNotLiveFloor({KADAN_HOME: envHome}));
+  assert.doesNotThrow(() => assertNotLiveRottie({KADAN_HOME: envHome}));
+  assert.doesNotThrow(() => assertSeniorSocket('kadan-senior', envHome, {}));
+  assert.equal(account.mock.callCount(), 0, '거절 장치는 계정 정보를 묻지 않는다');
+});
+
+test('실행기 전용 판정: HOME과 계정 홈의 .kadan을 모두 기본으로 보고, 따로 준 홈은 아니다', t => {
+  const {envHome, accountHome, account} = twoHomes(t, 'runner');
+  for (const home of [undefined, '', envHome]) assert.equal(isDefaultOrAccountHome(home), true, String(home));
+  assert.equal(account.mock.callCount(), 0, 'HOME 쪽이 맞으면 계정 정보를 묻지 않는다');
+  const link = path.join(tmp, 'account-link'); fs.symlinkSync(accountHome, link);
+  for (const home of [accountHome, accountHome + '/', link]) assert.equal(isDefaultOrAccountHome(home), true, home);
+  assert.equal(isDefaultOrAccountHome(other), false);
+  // 폴더가 아직 없어도(CI) 경로로 판정한다.
+  account.mock.mockImplementation(() => ({homedir: path.join(tmp, 'not-yet')}));
+  assert.equal(isDefaultOrAccountHome(path.join(tmp, 'not-yet', '.kadan')), true);
+  // 계정 정보를 못 읽으면 HOME만 본다.
+  account.mock.mockImplementation(() => { throw new Error('계정 없음'); });
+  assert.equal(isDefaultOrAccountHome(accountHome), false);
 });
 
 // R3: 운영 홈의 모든 표기(a~f)는 소켓(없음·kadan) × 창(none·rottie) 어느 조합에서도 막지 않는다. 계정 폴더 대신 격리 폴더와 호환 링크를 쓴다.

@@ -8,6 +8,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {ledgerHome} from './ledger.mjs';
+import {isTestMain} from './test-home-guard.mjs';
 import {effectiveNotifyEnvFile, readDiscordSecrets} from './notify-setting.mjs';
 import {setThread, setArchived, setDecision, readDecisions, readThreads, withThreadLock} from './notify-threads.mjs';
 import {setArchivedSync, botSecrets} from './thread-archive.mjs';
@@ -112,9 +113,8 @@ function alreadySent(home, key, windowMs, nowMs) {
 // KADAN_TEST_RUN은 제한만 하고 켜는 일이 없어(실제 전송을 허용하는 쪽으로 바꾸지 못한다) 자식에게 상속돼도 안전하다.
 // 켜지는 곳: tests/run.mjs, 그리고 지금 프로세스가 시험으로 보일 때(NODE_TEST_CONTEXT 또는 주 스크립트가 tests/*.test.mjs) 여기서 process.env에 직접.
 export const TEST_REFUSED = 'test-refused';
-const TEST_MAIN = /[\\/]tests[\\/][^\\/]+\.test\.mjs$/;
 export function looksLikeTestProcess(env = process.env, main = process.argv[1]) {
-  return Boolean(env.NODE_TEST_CONTEXT) || (typeof main === 'string' && TEST_MAIN.test(main));
+  return Boolean(env.NODE_TEST_CONTEXT) || isTestMain(main);
 }
 const isLoopbackWebhook = webhook => {
   try { return ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(new URL(webhook).hostname.toLowerCase()); } catch { return false; }

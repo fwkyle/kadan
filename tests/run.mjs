@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {isDefaultHome} from '../src/live-floor-guard.mjs';
+import {isDefaultOrAccountHome} from '../src/live-floor-guard.mjs';
 import {runTestFile} from './helpers/run-file.mjs';
 import {startGuardian} from './helpers/run-guardian.mjs';
 import {sweepRun} from './helpers/run-sweep.mjs';
@@ -98,7 +98,7 @@ env.TMUX_TMPDIR = tmuxTmp;
 // 가짜 경보 사본이 운영 비서 우편함에 들어갈 수 있다(2026-12-24). 따로 준 임시 홈은 그대로 둔다.
 // 고정했으면 시험 파일마다 이 안의 번호 폴더를 준다: 홈을 안 만드는 시험끼리 원장을 함께 쓰지 않게(2026-12-24 6개 파일).
 let homes = null;
-if (isDefaultHome(env.KADAN_HOME)) {
+if (isDefaultOrAccountHome(env.KADAN_HOME)) {
   env.KADAN_HOME = path.join(runTmp, 'default-home');
   fs.mkdirSync(env.KADAN_HOME, {mode: 0o700});
   homes = env.KADAN_HOME;

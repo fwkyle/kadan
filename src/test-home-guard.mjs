@@ -7,8 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 // KADAN_TEST_RUN=1은 tests/run.mjs가 넣어 시험이 띄운 자식까지 물려받는다(NODE_TEST_CONTEXT가 지워진 자식도 막는다).
-export function underTest({env=process.env,execArgv=process.execArgv}={}) {
-  return env.KADAN_TEST_RUN === '1' || Boolean(env.NODE_TEST_CONTEXT) || execArgv.includes('--test');
+// 주 스크립트가 tests/*.test.mjs이면 `node tests/x.test.mjs`로 직접 돌린 시험이다(웹훅 관문 user-notify.mjs와 같은 기준).
+// 운영을 시험으로 보면 원장 쓰기가 거절돼 모든 역할이 멈춘다. 조건을 넓히면 tests/test-home-guard.test.mjs의 운영 거짓 표도 함께 고친다.
+const TEST_MAIN = /[\\/]tests[\\/][^\\/]+\.test\.mjs$/;
+export const isTestMain = main => typeof main === 'string' && TEST_MAIN.test(main);
+
+export function underTest({env=process.env,execArgv=process.execArgv,main=process.argv[1]}={}) {
+  return env.KADAN_TEST_RUN === '1' || Boolean(env.NODE_TEST_CONTEXT) || execArgv.includes('--test') || isTestMain(main);
 }
 
 const real = p => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
@@ -20,8 +25,8 @@ function liveHomes(userHome) {
   return homes.map(home => real(path.join(home, '.kadan')));
 }
 
-export function assertTestHome(home, {env=process.env,execArgv=process.execArgv,userHome}={}) {
-  if (!underTest({env,execArgv})) return;
+export function assertTestHome(home, {env=process.env,execArgv=process.execArgv,main=process.argv[1],userHome}={}) {
+  if (!underTest({env,execArgv,main})) return;
   const hint = 'KADAN_HOME을 임시 폴더로 지정하세요(시험 파일 첫 import로 tests/helpers/isolated-home.mjs)';
   if (!home) throw new Error(`시험 중 원장 위치 없음: ${hint}`);
   if (liveHomes(userHome).includes(real(home))) throw new Error(`시험 중 실사용 원장 사용 금지(${home}): ${hint}`);
