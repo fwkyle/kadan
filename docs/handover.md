@@ -94,9 +94,9 @@ kadan swap finish <인계ID> --timeout 90
 | `preparing` | 선임이 그대로 살아 있음 | `abort` |
 | `prepared`·`accepted`·`routes-pending` | 선임이 그대로 살아 있음 | `accept`·`finish`로 이어가기 또는 `abort` |
 | `preparing`·`prepared`·`accepted`·`routes-pending` | 선임 세션이 없음(`--source-ended`로 시작한 인계는 보통 `abort`로도 닫힌다) | `abort --source-gone` |
-| 위와 같음 | 선임이 카단으로 다시 떠 PID가 바뀜 | `abort --source-gone`(다시 뜬 선임은 그대로 둔다) |
-| `routes-pending` | 위와 같은데 다시 띄운 쪽이 달라 선임의 상위가 바뀜 | 선임을 끄고(`kadan stop`) 원래 상위가 다시 띄운 뒤 `abort --source-gone` |
-| 위와 같음 | 원장으로 확인되지 않는 세션이 선임 이름을 씀 | 그 세션을 끝내고 `abort --source-gone` |
+| `preparing`·`prepared`·`accepted`·`routes-pending` | 선임이 카단으로 다시 떠 PID가 바뀜 | `abort --source-gone`(다시 뜬 선임은 그대로 둔다) |
+| `routes-pending` | 다시 띄운 쪽이 달라 선임의 상위가 바뀜 | 선임을 끄고(`kadan stop`) 원래 상위가 다시 띄운 뒤 `abort --source-gone` |
+| `preparing`·`prepared`·`accepted`·`routes-pending` | 원장으로 확인되지 않는 세션이 선임 이름을 씀 | 그 세션을 끝내고 `abort --source-gone` |
 | `transferred` | 후임이 살아 있음 | `finish`(선임이 새 PID로 떠 있으면 그 세션을 끝낸 뒤) |
 | `stopped` | 후임이 살아 있음 | `finish` |
 | `transferred`·`stopped` | 후임 세션이 없음 | `abort`(후임 없이 닫음) |
