@@ -52,7 +52,7 @@ This repository intentionally ships no `AGENTS.md` / `CLAUDE.md`. If you work wi
   exit code 2 so an empty file list cannot start the whole suite; name the files, or pass
   `npm test -- --all` to run everything. Outside a role session nothing changes.
   Tests that need tmux skip when it is absent. `npm test -- --shard=N/M` runs only every M-th file of
-  the name-sorted list (CI runs Ubuntu and macOS each as `1/2` and `2/2` in parallel); the shards together are all files.
+  the name-sorted list (CI runs Ubuntu and macOS each as `1/3`, `2/3` and `3/3` in parallel); the shards together are all files.
 - `scripts/watch-judge.sh` — example judge command for `kadan watch`; requires `KADAN_JUDGE_MODEL`.
 - `skills/` — agent skills that drive Kadan (conductor, supervisor, secretary).
 - `docs/` — current rules; `docs/design.md` explains the locked rules and ledger format.
