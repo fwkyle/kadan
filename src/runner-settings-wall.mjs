@@ -1,25 +1,40 @@
 // 대시보드 '실행 모델' 화면 — 역할별 실행기·모델·강도와 활성 프리셋(2단계), 역할별 폴백 순서(3단계)를 고른다(2026-09-23 [kyle]).
 // 값과 폴백 목록은 자리별 집에서 읽는다(runner-slots.mjs: machine 칸이 있으면 슈퍼감독은 기계 공통, 없으면 지금처럼 활성 프리셋).
 // 선택지는 runnerChoices에서만 온다. 저장 검사는 서버의 setRole·setActivePreset·setFallback이 맡고, 화면 스크립트는 선택지만 좁힌다.
-import {launchFor, launchForFallback, readSettings, runnerChoices, PROFILE_ROLES} from './runner-settings.mjs';
+import {launchFor, launchForFallback, readSettings, runnerChoices, PROFILE_ROLES, SETTINGS_ROLES} from './runner-settings.mjs';
 import {slotHome} from './runner-slots.mjs';
 
 const e=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const stamp=x=>x?new Date(x).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'모름';
 export const RUNNER_ROLE_LABELS={worker:'작업자','worker-hard':'어려운 일 작업자',reviewer:'검수자',conductor:'일반감독',super:'슈퍼감독',watch:'감시 AI',senior:'시니어',explain:'설명 AI',secretary:'비서'};
-const actionLabels={init:'처음 만듦',set:'역할 값',preset:'프리셋 전환',runner:'실행기 틀',model:'실측 모델','model-remove':'모델 뺌',block:'정책 차단',fallback:'폴백 순서',favorite:'즐겨찾기','idle-hours':'쉬는 역할 기준 시간'};
+const actionLabels={init:'처음 만듦',set:'역할 값',preset:'프리셋 전환',runner:'실행기 틀',model:'실측 모델','model-remove':'모델 뺌',block:'정책 차단',unblock:'정책 차단 해제',fallback:'폴백 순서',favorite:'즐겨찾기','idle-hours':'쉬는 역할 기준 시간'};
 export const FALLBACK_WHEN='내려가는 조건: 원인이 확인된 막힘(쿼터·429·로그인 실패·모델 이름 오류)만. 원인을 모르면 멈추고 보고. 내리기 전에 감시기 ocx 새로고침 결과를 본다';
 const APPLY_NOTE='다음 발령부터 적용, 떠 있는 세션은 그대로';
 
 const choice=v=>v&&typeof v==='object'&&v.runner?[v.runner,v.model,v.effort].filter(Boolean).join(' / '):null;
 const numbered=list=>Array.isArray(list)&&list.length?list.map((v,i)=>`${i+1}. ${choice(v)}`).join('; '):null;
+const roleNames=roles=>roles.map(r=>RUNNER_ROLE_LABELS[r]??r).join(',')||'없음';
+// 읽을 수 있는 차단 항목인가. 손으로 고친 설정(roles가 글 등)이 원장에 그대로 남으므로 그런 항목은 풀어 쓰지 않는다.
+const isBlock=b=>Boolean(b)&&typeof b==='object'&&!Array.isArray(b)&&typeof b.model==='string'&&b.model!==''
+ &&(b.roles==null||(Array.isArray(b.roles)&&b.roles.every(r=>typeof r==='string')));
+// 차단 항목 한 건. roles가 없으면 모든 역할이다.
+const blockText=b=>isBlock(b)?`${b.model} 차단 (${b.roles?roleNames(b.roles):'모든 역할'})`:null;
+// 차단 해제: 앞뒤 차이가 풀린 역할이다(after가 null이면 모두 풀림).
+function unblockText({before,after}){
+ if(!isBlock(before)||(after!==null&&!isBlock(after)))return null;
+ const left=after?after.roles??SETTINGS_ROLES:[];
+ const held=before.roles?roleNames(before.roles):'모든 역할';
+ const freed=left.length?roleNames((before.roles??SETTINGS_ROLES).filter(r=>!left.includes(r))):held;
+ return `풀린 역할 ${freed} · 남은 차단 ${roleNames(left)}`;
+}
 // 원장 runner-settings 사건 한 건을 '무엇을'과 '전→후'로 푼다.
 function describe(x){
  const what=x.action==='set'||x.action==='fallback'?`${x.preset??''} ${RUNNER_ROLE_LABELS[x.role]??x.role??''}`.trim()
   :x.action==='runner'?`실행기 ${x.runner??''}`:x.action==='model'||x.action==='model-remove'?`${x.runner??''} 모델`:'';
- const from=x.action==='fallback'||x.action==='favorite'?numbered(x.before):x.action==='set'?choice(x.before):x.action==='preset'?x.before:x.action==='runner'?x.before?.spawn:x.action==='model'||x.action==='model-remove'?x.before&&`${x.before.model} (${(x.before.efforts??[]).join(',')})`:null;
+ const from=x.action==='fallback'||x.action==='favorite'?numbered(x.before):x.action==='set'?choice(x.before):x.action==='preset'?x.before:x.action==='runner'?x.before?.spawn:x.action==='model'||x.action==='model-remove'?x.before&&`${x.before.model} (${(x.before.efforts??[]).join(',')})`
+  :x.action==='block'||x.action==='unblock'?blockText(x.before):null;
  const to=x.action==='fallback'||x.action==='favorite'?numbered(x.after)??'비움':x.action==='set'?choice(x.after):x.action==='preset'?x.after:x.action==='runner'?x.after?.spawn:x.action==='model'?x.after&&`${x.after.model} (${(x.after.efforts??[]).join(',')})`
-  :x.action==='model-remove'?'목록에서 뺌':x.action==='block'?x.after&&`${x.after.model} 차단 (${x.after.roles?.map(r=>RUNNER_ROLE_LABELS[r]??r).join(',')||'모든 역할'})`:x.action==='init'?`revision ${x.revision}`:null;
+  :x.action==='model-remove'?'목록에서 뺌':x.action==='block'?blockText(x.after):x.action==='unblock'?unblockText(x):x.action==='init'?`revision ${x.revision}`:null;
  if(x.action==='idle-hours')return {what:actionLabels[x.action],change:`${x.before==null?'기본값':x.before+'시간'} → ${x.after}시간`};
  return {what:[actionLabels[x.action]??x.action,what].filter(Boolean).join(' · '),change:`${from??'없음'} → ${to??'모름'}`};
 }

@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {blockModel, initSettings, readSettings, setActivePreset, setFallback, setRole, setRunnerModel, unblockModel} from '../src/runner-settings.mjs';
-import {renderRunnerSettings} from '../src/runner-settings-wall.mjs';
+import {blockModel, initSettings, readSettings, setActivePreset, setFallback, setRole, setRunnerModel, SETTINGS_ROLES, unblockModel} from '../src/runner-settings.mjs';
+import {renderRunnerSettings, RUNNER_ROLE_LABELS} from '../src/runner-settings-wall.mjs';
 import {renderCenterWall} from '../src/center-wall.mjs';
 import {createWallServer} from '../src/wall.mjs';
 import {readLedger} from '../src/ledger.mjs';
@@ -49,10 +49,36 @@ test('설정 파일이 없으면 init 안내만 보이고 폼은 없다', () => 
   assert.match(renderRunnerSettings({home:null}), /모름: 설정 위치 모름/);
 });
 
-// 읽기 화면 둘은 unblock을 모르는 채로 둔다(고치지 않았다): 항목이 지워진 사건(after null)과 좁아진 사건에서 깨지지 않는지만 본다.
-test('차단 풀기 사건(after null 포함)을 두 읽기 화면이 깨지지 않고 그린다', async () => {
+// 최근 변경 표의 '무엇을'·'전 → 후' 두 칸(이스케이프된 글 그대로).
+const changeCells = (home, event) => {
+  const html = renderRunnerSettings({home, token: 'tok', entries: [event]});
+  const cells = [...html.slice(html.indexOf('최근 변경 1건')).matchAll(/<td>([^<]*)<\/td>/g)].map(m => m[1]);
+  return {what: cells[2], change: cells[3]};
+};
+
+test('차단 사건은 이전 차단 내용을 전 → 후에 보이고, 새 차단이면 없음이다', () => {
+  const f = fixture(), entries = [], model = 'gpt-6-sol';
+  const block = roles => {
+    blockModel(f.home, {model, roles, revision: readSettings(f.home).revision, by: 'kyle', reason: '막음', record: e => entries.push(e)});
+    return changeCells(f.home, entries.at(-1));
+  };
+  assert.deepEqual(block('senior'), {what: '정책 차단', change: '없음 → gpt-6-sol 차단 (시니어)'});
+  assert.deepEqual(block('watch'), {what: '정책 차단', change: 'gpt-6-sol 차단 (시니어) → gpt-6-sol 차단 (시니어,감시 AI)'});
+  assert.deepEqual(block(undefined), {what: '정책 차단', change: 'gpt-6-sol 차단 (시니어,감시 AI) → gpt-6-sol 차단 (모든 역할)'});
+  // before를 남기지 않던 옛 사건과, 손으로 고친 빈 역할 목록(아무도 막지 않음)
+  const after = {model, roles: ['senior'], reason: 'a'};
+  assert.equal(changeCells(f.home, {kind: 'runner-settings', action: 'block', after}).change, '없음 → gpt-6-sol 차단 (시니어)');
+  assert.equal(changeCells(f.home, {kind: 'runner-settings', action: 'block', before: {model, roles: [], reason: 'a'}, after}).change,
+    'gpt-6-sol 차단 (없음) → gpt-6-sol 차단 (시니어)');
+  assert.equal(changeCells(f.home, {kind: 'runner-settings', action: 'block', before: {model: '<b>', reason: 'a'}, after}).change,
+    '&lt;b&gt; 차단 (모든 역할) → gpt-6-sol 차단 (시니어)');
+});
+
+test('차단 풀기 사건(after null 포함)을 두 읽기 화면이 풀린·남은 역할로 보이고 되돌리기는 거절한다', async () => {
   const {describeEvent, planRevert} = await import(new URL('../gui/src/revert.ts', import.meta.url));
-  for (const [roles, gone] of [[undefined, true], ['reviewer', true], ['worker', false]]) {
+  for (const [roles, gone, change] of [[undefined, true, 'gpt-6-astra 차단 (검수자) → 풀린 역할 검수자 · 남은 차단 없음'],
+    ['reviewer', true, 'gpt-6-astra 차단 (검수자) → 풀린 역할 검수자 · 남은 차단 없음'],
+    ['worker', false, 'gpt-6-astra 차단 (검수자,작업자) → 풀린 역할 작업자 · 남은 차단 검수자']]) {
     const f = fixture(), entries = [];
     const meta = () => ({revision: readSettings(f.home).revision, by: 'kyle', reason: '차단 풀기 <확인>', record: e => entries.push(e)});
     if (!gone) blockModel(f.home, {model: 'gpt-6-astra', roles: 'worker', ...meta()});
@@ -63,11 +89,62 @@ test('차단 풀기 사건(after null 포함)을 두 읽기 화면이 깨지지 
     const html = renderRunnerSettings({home: f.home, token: 'tok', entries: [event]});
     assert.match(html, /최근 변경 1건/);
     assert.match(html, /차단 풀기 &lt;확인&gt;/);
-    assert.deepEqual(describeEvent(event, {}), {what: 'unblock', change: ''});
+    assert.deepEqual(changeCells(f.home, event), {what: '정책 차단 해제', change});
+    assert.deepEqual(describeEvent(event, RUNNER_ROLE_LABELS), {what: '차단 해제', change: change.replaceAll(',', ', ')});
     const settings = readSettings(f.home);
     assert.deepEqual(planRevert(event, settings, settings, {catalog: {}, roles: {}}),
       {state: 'blocked', reason: '역할 값·대체 후보가 아닌 변경은 되돌리지 않습니다'});
   }
+});
+
+test('전역 차단을 일부·통째로 푼 사건도 두 읽기 화면이 풀린 역할을 바르게 센다', async () => {
+  const {describeEvent} = await import(new URL('../gui/src/revert.ts', import.meta.url));
+  const f = fixture(), entries = [], model = 'gpt-6-sol';
+  const meta = () => ({revision: readSettings(f.home).revision, by: 'kyle', reason: '시험', record: e => entries.push(e)});
+  const both = () => [changeCells(f.home, entries.at(-1)).change, describeEvent(entries.at(-1), RUNNER_ROLE_LABELS).change];
+  const named = (roles, by) => roles.map(r => RUNNER_ROLE_LABELS[r]).join(by);
+  blockModel(f.home, {model, ...meta()});
+  unblockModel(f.home, {model, roles: 'reviewer,senior', ...meta()});
+  assert.equal(entries.at(-1).after.fromGlobal, true);
+  // 두 화면이 아는 '모든 역할'이 SETTINGS_ROLES와 같아야 풀린 역할이 맞는다(역할이 늘면 여기서 걸린다).
+  const left = SETTINGS_ROLES.filter(r => !['reviewer', 'senior'].includes(r));
+  assert.deepEqual(both(), [',', ', '].map(by =>
+    `gpt-6-sol 차단 (모든 역할) → 풀린 역할 ${named(['reviewer', 'senior'], by)} · 남은 차단 ${named(left, by)}`));
+  for (const role of SETTINGS_ROLES) {
+    const event = {action: 'unblock', before: {model}, after: {model, roles: SETTINGS_ROLES.filter(r => r !== role), fromGlobal: true}};
+    assert.ok(describeEvent(event, {}).change.includes(`풀린 역할 ${role} · 남은 차단 `), role);
+  }
+  blockModel(f.home, {model, ...meta()});
+  unblockModel(f.home, {model, ...meta()});
+  assert.deepEqual(both(), Array(2).fill('gpt-6-sol 차단 (모든 역할) → 풀린 역할 모든 역할 · 남은 차단 없음'));
+});
+
+// 설정 파일을 손으로 고친 항목(TODO:KDN-TODO-838)은 block·unblock 사건의 before에 그대로 남고, 원장은 지울 수 없다.
+test('손으로 고친 차단 항목이 원장에 남아도 두 읽기 화면이 깨지거나 잘못 읽지 않는다', async () => {
+  const {describeEvent} = await import(new URL('../gui/src/revert.ts', import.meta.url));
+  const model = 'gpt-6-astra', entries = [];
+  const run = (write, roles) => {
+    const f = fixture(), file = path.join(f.home, 'runner-settings.json');
+    const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({...settings, blocked: [{model, roles: 'reviewer', reason: '손으로 고침'}]}));
+    write(f.home, {model, roles, revision: settings.revision, by: 'kyle', reason: '시험', record: e => entries.push(e)});
+    assert.equal(entries.at(-1).before.roles, 'reviewer');
+    return [changeCells(f.home, entries.at(-1)), describeEvent(entries.at(-1), RUNNER_ROLE_LABELS).change];
+  };
+  assert.deepEqual(run(blockModel, 'worker'), [{what: '정책 차단', change: '없음 → gpt-6-astra 차단 (검수자,작업자)'}, '']);
+  assert.deepEqual(run(unblockModel), [{what: '정책 차단 해제', change: '없음 → 모름'}, '']);
+
+  const {home} = fixture(), good = {model, roles: ['senior']}, shown = 'gpt-6-astra 차단 (시니어)';
+  const change = (action, before, after) => changeCells(home, {kind: 'runner-settings', action, before, after}).change;
+  for (const bad of [[], 'bad', 7, {roles: ['senior']}, {model: '', roles: ['senior']}, {model, roles: 'reviewer'},
+    {model, roles: 123}, {model, roles: [{}]}]) {
+    const label = JSON.stringify(bad);
+    assert.equal(change('block', bad, good), `없음 → ${shown}`, label);
+    assert.equal(change('block', good, bad), `${shown} → 모름`, label);
+    assert.equal(change('unblock', bad, null), '없음 → 모름', label);
+    assert.equal(change('unblock', good, bad), `${shown} → 모름`, label);
+  }
+  assert.equal(change('unblock', {model, roles: null}, null), 'gpt-6-astra 차단 (모든 역할) → 풀린 역할 모든 역할 · 남은 차단 없음');
 });
 
 test('전역 차단에서 검수자만 풀면 검수자 칸에서는 고를 수 있고 작업자 칸에서는 막힌 채로 보인다', () => {

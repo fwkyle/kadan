@@ -203,6 +203,7 @@ kadan runners model claude <모델> --efforts <강도,…> --revision N --reason
 kadan runners model claude <모델> --remove --revision N --reason <이유>  # 등록 모델 빼기(역할 값·대체 후보·추가 검수자·즐겨찾기가 쓰는 모델은 거절하고 쓰는 곳을 모두 적는다. codex는 목록 파일이라 거절)
 kadan runners block <모델> --roles reviewer --revision N --reason <이유>      # 정책 차단(역할 생략 시 모든 역할)
 #   이미 막은 모델을 또 막으면 역할을 합친다(reviewer 뒤 worker → 둘 다). 모든 역할로 막은 모델은 역할을 줘도 좁아지지 않는다.
+#   block·unblock은 모르는 옵션(--roles=reviewer, --role, --dry-run 등)·모델 이름 뒤의 남은 값·두 번 준 --roles·빈 --roles를 저장 전에 거절한다.
 kadan runners unblock <모델> [--roles reviewer] --revision N --reason <이유>  # 차단 풀기(역할 생략 시 통째로). 출력의 summary에 풀린 역할과 남은 차단이 한 줄로 나온다
 #   모든 역할로 막은 모델에서 일부 역할만 풀어도 자유 세션(solo)은 계속 막힌다. solo까지 풀려면 --roles 없이 통째로 푼다(solo만 따로 푸는 명령은 없다).
 #   남은 역할을 모두 풀어도 항목이 지워져 solo가 풀린다. 처음부터 역할을 정해 막은 모델은 solo를 막지 않는다.
@@ -764,7 +765,7 @@ Why: codex 0.157부터 대화형 화면이 풀스크린(alternate screen)이 기
 - 화면 아래에 최근 `runner-settings` 사건 10건(시각·버전·무엇을·전 → 후·되돌리기)을 보여 준다. 되돌리기 대상은 역할 값(`set`)·대체 후보(`fallback`)·화면 저장·가져오기(`preset-import`, `before`·`after`는 프리셋 한 벌 통째)이고, 그 밖의 사건은 꺼진 단추와 이유만 보인다.
 - 설정 파일이 없으면 `kadan runners init`을 먼저 하라는 안내만 보이고 폼은 없다.
 
-- **실행기 모델·명령 표**(같은 화면 아래 **고급 설정** 묶음 안, 실행기마다 펼침): codex는 "codex 목록 파일을 따른다"만 보인다. 그 밖의 실행기는 등록 모델 목록(삭제 버튼 — 쓰는 곳이 있으면 서버가 거절 메시지로 쓰는 곳을 적는다), 모델 등록(이름·강도 쉼표), `listModels` 칸이 있으면 **목록 불러오기**(아직 등록 안 된 모델을 골라 등록), 명령 표 편집(spawn·resume·fork·exec·execField·version·update·listModels·conversation JSON)이 있다. 표 저장은 바뀐 칸만 보내고 빈 칸은 그 칸을 지우며, 저장 검사는 CLI `runner --table`과 같은 `setRunner`가 한다. 새 실행기 추가도 같은 폼(spawn에 `{model}` 필수)이다. 실행기 삭제는 화면·CLI 모두 없다.
+- **실행기 모델·명령 표**(같은 화면 아래 **고급 설정** 묶음 안, 실행기마다 펼침): codex는 "codex 목록 파일을 따른다"만 보인다. 그 밖의 실행기는 등록 모델 목록(삭제 버튼 — 쓰는 곳이 있으면 서버가 거절 메시지로 쓰는 곳을 적는다), 모델 등록(이름·강도 쉼표), `listModels` 칸이 있으면 **목록 불러오기**(아직 등록 안 된 모델을 골라 등록), 명령 표 편집(spawn·resume·fork·exec·execField·version·update·listModels·conversation JSON)이 있다. 표 저장은 바뀐 칸만 보내고 빈 칸은 그 칸을 지우며, 저장 검사는 CLI `runner --table`과 같은 `setRunner`가 한다. 새 실행기 추가도 같은 폼(spawn에 `{model}` 필수)이다. 추가는 `newOnly=1`을 함께 보내, 이미 등록된 이름이면 서버가 409로 거절하고 기존 명령을 덮어쓰지 않는다. 실행기 삭제는 화면·CLI 모두 없다.
 
 쓰기 경로는 다른 대시보드 폼과 같다(로컬 주소, 같은 출처, 폼 입력, 화면을 읽을 때 받은 로컬 토큰).
 
@@ -780,7 +781,7 @@ Why: codex 0.157부터 대화형 화면이 풀스크린(alternate screen)이 기
 | `POST /runners/preset-export` | `token`·`preset` | `export`와 같은 `exportPreset`. 응답 `filename`·`text`를 화면이 파일로 내려받는다. 설정·원장은 바꾸지 않아 revision·이유가 없다 |
 | `POST /runners/model-add` | `token`·`revision`·`runner`·`model`·`efforts`·`reason`, 선택 `newOnly=1` | `runners model`과 같은 `setRunnerModel`. 같은 이름이면 강도 목록을 교체한다. `newOnly=1`이면 설정 잠금 안에서 저장 직전 목록에 같은 이름이 이미 있을 때 409("이미 등록된 모델 — 목록에서 고르세요")로 거절하고 설정·revision·원장은 그대로다. 그 밖의 `newOnly` 값은 409 |
 | `POST /runners/model-remove` | `token`·`revision`·`runner`·`model`·`reason` | `runners model --remove`와 같은 `removeRunnerModel`(원장 `action: model-remove`) |
-| `POST /runners/runner` | `token`·`revision`·`runner`·`spawn`(선택)·`table`(JSON)·`reason` | `runners runner --table`과 같은 `setRunner`. 지금 값과 같은 칸은 버리고 바뀐 칸만 저장 |
+| `POST /runners/runner` | `token`·`revision`·`runner`·`spawn`(선택)·`table`(JSON)·`reason`, 선택 `newOnly=1` | `runners runner --table`과 같은 `setRunner`. 지금 값과 같은 칸은 버리고 바뀐 칸만 저장. `newOnly=1`(화면의 새 실행기 추가가 늘 붙인다)이면 이 비교를 건너뛰고, 설정 잠금 안에서 저장 직전 표에 같은 이름이 이미 있을 때 409("이미 등록된 실행기 — 위 실행기 표에서 고치세요")로 거절하고 설정·revision·원장은 그대로다. 그 밖의 `newOnly` 값은 409 |
 | `POST /runners/models-list` | `token`·`runner` | `listModels` 명령을 한 번 돌려 `{models:[{model,name,registered}]}`를 돌려준다. revision·이유 없음, 아무것도 쓰지 않는다. 동시에 하나만 돈다 |
 
 토큰이 없거나 틀리면 403, 틀린 revision·빈 이유·목록 밖 실행기/모델/강도·차단 모델·작업자와 같은 계열의 검수자·없는 프리셋은 409로 거부하고 설정을 바꾸지 않는다. 화면의 선택지 좁히기는 편의일 뿐이고, 판정은 서버가 한다.
