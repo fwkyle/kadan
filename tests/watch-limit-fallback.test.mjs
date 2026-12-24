@@ -165,3 +165,26 @@ test('교대 순서(감독 지침과 같음): 화면 재확인·이어가기 →
     assert.match(line, /cd <선임 작업 폴더> && kadan start <새 이름> /u, '선임 작업 폴더에서 start');
   }
 });
+
+test('작업자 안내도 막은 후보를 건너뛰고 그다음 후보를 본다. 남은 후보가 없으면 붙이지 않는다', () => {
+  const at = (entry, value) => limitFallbackLine({alert: alertOf('w'), entries: [entry], settings: value, ocx: STILL});
+  const w = start('w', GPT, {roleProfile: 'worker'}), h = start('w', GPT, {roleProfile: 'worker', difficulty: 'hard'});
+  const block = (value, roles) => ({model: value.model, ...(roles ? {roles} : {}), reason: '시험 차단'});
+  const s = (list, blocked) => ({...settings({roles: {'worker-hard': GPT}, fallback: {worker: list, 'worker-hard': list}}), blocked});
+  // 모두 막음·작업자만 막음: 1번을 건너뛰고 2번. 작업자로 막은 모델은 어려운 일 자리에서도 막힌다.
+  for (const roles of [undefined, ['worker']]) {
+    assert.match(at(w, s([OPUS, GPT2], [block(OPUS, roles)])) ?? '(없음)', /^대체 후보 2번 있음 .* --profile worker --fallback 2 /);
+    assert.match(at(h, s([OPUS, GPT2], [block(OPUS, roles)])) ?? '(없음)', /^대체 후보 2번 있음 .* --difficulty hard --fallback 2 /);
+  }
+  // 어려운 일 자리만 막았으면 보통 작업자의 안내는 그대로다.
+  assert.match(at(w, s([OPUS, GPT2], [block(OPUS, ['worker-hard'])])), /--fallback 1 /);
+  assert.match(at(h, s([OPUS, GPT2], [block(OPUS, ['worker-hard'])])), /--fallback 2 /);
+  // 폴백 1번으로 뜬 세션: 막힌 2번을 건너뛰고 3번.
+  assert.match(at(start('w', GPT2, {roleProfile: 'worker', fallbackIndex: 1}), s([GPT2, OPUS, SONNET], [block(OPUS)])), /--fallback 3 /);
+  // 남은 후보가 모두 막혔거나, 건너뛴 다음 후보가 지금 세션과 같은 모델이면 붙이지 않는다.
+  for (const entry of [w, h]) {
+    assert.equal(at(entry, s([OPUS], [block(OPUS)])), null);
+    assert.equal(at(entry, s([OPUS, GPT2], [block(OPUS), block(GPT2)])), null);
+    assert.equal(at(entry, s([OPUS, GPT], [block(OPUS)])), null);
+  }
+});

@@ -10,7 +10,7 @@ import path from 'node:path';
 import {createDatabase} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {WatchAI} from '../src/watch-ai.mjs';
-import {readSettings} from '../src/runner-settings.mjs';
+import {readSettings, watchJudgeChain} from '../src/runner-settings.mjs';
 import {seniorCommand} from '../src/senior.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {secretaryCommandFromSettings} from '../src/secretary-settings.mjs';
@@ -155,4 +155,28 @@ test('E12 대시보드 요약 응답의 runtime에도 같은 단계 칸이 나�
   const summary = createDashboardSummaryReader(f.home, {runtime, listSessions: () => []})();
   assert.equal(summary.runtime.runnerSlots, 3);
   assert.equal(summary.runtime.commit, runtime.commit);
+});
+
+// 정책으로 막은 감시 AI 후보(2026-12-24 F28).
+const blockedWatch = models => ({...opsShaped('B'), blocked: models.map(model => ({model, roles: ['watch'], reason: '시험 차단'}))});
+
+test('감시 AI는 막은 후보를 부르지 않고 건너뛴다. fallbackIndex는 목록의 원래 번호(0이 1순위)다', async () => {
+  const {tried, calls} = await runWatchAI(homeWith(blockedWatch(['gpt-t-terra'])));
+  assert.equal(tried.some(([model]) => model === 'gpt-t-terra'), false);
+  assert.deepEqual(tried.slice(0, 2), [['gpt-t-m1', 'max'], ['gpt-t-m2', 'max']]);
+  assert.deepEqual(calls.slice(0, 2).map(call => call.fallbackIndex), [1, 2]);
+  const middle = await runWatchAI(homeWith(blockedWatch(['gpt-t-m1'])));
+  assert.deepEqual(middle.tried.slice(0, 2), [['gpt-t-terra', 'medium'], ['gpt-t-m2', 'max']]);
+  assert.deepEqual(middle.calls.slice(0, 2).map(call => call.fallbackIndex), [0, 2]);
+});
+
+test('감시 AI 후보가 모두 막히면 순서는 null이고, 호출은 설정이 없을 때와 같은 감시 프로필 길 한 번이다', async () => {
+  const value = opsShaped('B');
+  const every = [value.presets.B.roles.watch, ...value.presets.B.fallback.watch].map(item => item.model);
+  const settings = blockedWatch(every);
+  assert.equal(watchJudgeChain(settings), null);
+  const {tried, calls} = await runWatchAI(homeWith(settings));
+  assert.equal(tried.length, 1);
+  assert.equal(every.includes(tried[0][0]), false);
+  assert.deepEqual(calls.map(settingsCells), [{judgeSource: 'profile'}]);
 });

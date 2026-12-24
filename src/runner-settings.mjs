@@ -327,24 +327,30 @@ export function launchForFallback(settings, profile, n, preset = settings?.activ
 
 // 감시 AI 호출 순서: 1순위 뒤에 폴백 목록, 최대 WATCH_MAX_ATTEMPTS개. 설정 파일이나 watch 값이 없으면 null(감시 프로필의 KADAN_JUDGE_MODEL을 쓴다).
 // 1순위와 대체 후보는 같은 집(machine 칸이 있으면 기계 공통, 없으면 활성 프리셋)에서 읽는다.
+// 정책으로 막은 후보는 건너뛴다(남은 후보가 없으면 null). fallbackIndex는 건너뛰기 전 번호라 0은 늘 1순위다.
 export function watchJudgeChain(settings) {
   const home = activeSlotHome(settings, 'watch');
   const primary = home?.roles?.watch;
   if (!primary) return null;
-  return [primary, ...(home.fallback?.watch ?? [])].slice(0, WATCH_MAX_ATTEMPTS)
-    .map((value, i) => ({model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision, ...homeCells(home)}));
+  const chain = [primary, ...(home.fallback?.watch ?? [])]
+    .map((value, i) => ({model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision, ...homeCells(home)}))
+    .filter(item => !findBlocked(settings, 'watch', item.model)).slice(0, WATCH_MAX_ATTEMPTS);
+  return chain.length ? chain : null;
 }
 
 // 설명 AI 호출 순서: 1순위 뒤에 폴백 목록, 최대 EXPLAIN_MAX_ATTEMPTS개. 칸이 비었거나 1순위 실행기에 exec 틀이 없으면 null(아무것도 안 한다).
 // 폴백 중 exec 틀이 없는 실행기는 건너뛴다(그 칸은 저장 때 막히지만 표를 나중에 비웠을 수 있다).
+// 정책으로 막은 후보도 건너뛴다(남은 후보가 없으면 null).
 export function explainChain(settings) {
   const home = activeSlotHome(settings, 'explain');
   const primary = home?.roles?.explain;
   const hasExec = value => typeof settings.runners?.[value?.runner]?.exec === 'string' && settings.runners[value.runner].exec.trim();
   if (!primary || !hasExec(primary)) return null;
-  return [primary, ...(home.fallback?.explain ?? [])].filter(hasExec).slice(0, EXPLAIN_MAX_ATTEMPTS)
+  const chain = [primary, ...(home.fallback?.explain ?? [])].filter(hasExec)
     .map((value, i) => ({runner: value.runner, model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision,
-      ...homeCells(home)}));
+      ...homeCells(home)}))
+    .filter(item => !findBlocked(settings, 'explain', item.model)).slice(0, EXPLAIN_MAX_ATTEMPTS);
+  return chain.length ? chain : null;
 }
 
 // 설명 AI 한 줄 보기. 화면·show에서 '호출 때 채워질 명령' 자리에 보여 준다.
