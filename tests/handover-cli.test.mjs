@@ -63,6 +63,9 @@ async function until(check, timeout=12000) {
  while(Date.now()<end){const value=check();if(value)return value;await delay(50);}
  throw new Error('격리 CLI 시험 대기 상한 도달');
 }
+// begin은 후임의 인수를 기다리지 않고(최대 1800초) 돌아와야 한다. 재는 값은 CLI 기동·후임 세션 시작·뒤 프로그램 띄우기까지다.
+// 실측(2026-12-24): CI 28회 1.9~3.9초, 22개 파일 병렬 로컬 최대 5.3초. 옛 상한 5초는 부하만으로 넘겼다.
+const BEGIN_LIMIT_MS=10000;
 function backgroundFixture({human=false,sqlite=false}={}) {
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-handover-background-'));
  if(sqlite&&Number(process.versions.node.split('.')[0])>=24){createDatabase(home);writeStorageMarker(home,'sqlite');}
@@ -75,13 +78,14 @@ function backgroundFixture({human=false,sqlite=false}={}) {
  fs.writeFileSync(graph,JSON.stringify({'qa-감독':'qa-상위','qa-작업자':'qa-감독','qa-상위':'@user'}));
  fs.writeFileSync(context,'격리 CLI 시험만 승인');
  const roles=['qa-감독','qa-작업자',...(!human?['qa-상위']:[])];
- const raw=(args,role=env.KADAN_ROLE)=>spawnSync(process.execPath,[cli,...args],{cwd:os.tmpdir(),env:{...env,KADAN_ROLE:role},encoding:'utf8',timeout:8000});
+ const raw=(args,role=env.KADAN_ROLE,timeout=8000)=>spawnSync(process.execPath,[cli,...args],
+  {cwd:os.tmpdir(),env:{...env,KADAN_ROLE:role},encoding:'utf8',timeout});
  const run=(args,role)=>{const r=raw(args,role);assert.equal(r.status,0,r.stderr+r.stdout);return r.stdout;};
  const beginArgs=['handover','qa-감독','--to','qa-감독-2','--at-boundary','--hierarchy',graph,'--context',context,'--cwd',os.tmpdir(),'--cmd','cat'];
  const pid=role=>spawnSync('tmux',['-L',env.KADAN_SOCKET,'display-message','-p','-t',`=kadan-${role}:`,'#{pane_pid}'],{encoding:'utf8'}).stdout.trim();
  const f={home,env,graph,context,receipt,roles,raw,run,beginArgs,pid};
  f.begin=extra=>{
-  const started=Date.now(),invocation=raw([...beginArgs,...extra]);
+  const started=Date.now(),invocation=raw([...beginArgs,...extra],undefined,BEGIN_LIMIT_MS+2000);
   assert.equal(invocation.status,0,invocation.stderr+invocation.stdout);
   f.s=JSON.parse(invocation.stdout);f.elapsed=Date.now()-started;f.parentPid=invocation.pid;
   return f.s;
@@ -134,12 +138,13 @@ runWatch({floor:tmuxFloor,readEntries:()=>readLedger(),readCards:()=>[],readWork
  return f.watch;
 }
 
-test('독립 CLI 한 사이클: 부모 종료→지연 accept→실제 watch 기록→정확 선임 종료/하위 보존/활성화와 최종통지 1회', {skip:!hasTmux,timeout:25000},async t=>{
+test('독립 CLI 한 사이클: 부모 종료→지연 accept→실제 watch 기록→정확 선임 종료/하위 보존/활성화와 최종통지 1회', {skip:!hasTmux,timeout:35000},async t=>{
  const f=backgroundFixture({sqlite:true});
  try {
   for(const role of f.roles)f.run(['start',role,'--cmd','cat']);
   const oldPid=f.pid('qa-감독'),childPid=f.pid('qa-작업자');const s=f.begin([]);
-  assert.ok(f.elapsed<5000,`begin ${f.elapsed}ms`);assert.ok(s.runner.pid);assert.notEqual(s.runner.pid,f.parentPid);
+  assert.ok(f.elapsed<BEGIN_LIMIT_MS,`begin ${f.elapsed}ms`);
+  assert.ok(s.runner.pid);assert.notEqual(s.runner.pid,f.parentPid);
   assert.ok(!isAlive(f.parentPid));
   await until(()=>f.result().status==='waiting-accept');
   assert.equal(isAlive(s.runner.pid),true);assert.equal(f.pid('qa-감독'),oldPid);

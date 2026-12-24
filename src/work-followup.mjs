@@ -1,12 +1,17 @@
 // Why: 실행 종료 뒤 다음 행동을 기존 기록에서 읽는다. 저장 상태·발령·승인을 바꾸지 않는다.
 import {workFactsOf} from './work-list-facts.mjs';
+import {effectiveWorkOwner} from './handover-state.mjs';
 const time=value=>Date.parse(value)||0;
 const closed=c=>['cancelled','superseded','archived'].includes(c.status);
 const item=(state,label,owner,next,at=null)=>({state,label,owner:owner||null,next,at});
 export const elapsed=(from,to)=>time(from)&&time(to)&&time(to)>=time(from)?time(to)-time(from):null;
 
-function executionFollowup(work,c,decisions){
- const owner=c.resolutionOwner||work.owner;
+// 적어 둔 담당 이름이 그 뒤 확정된 인계로 떠난 역할이면 후임으로 읽는다. 인계한 적 없는 이름·인계 뒤에 다시 적은 이름은 그대로다.
+const heir=(name,at,transfers)=>name?effectiveWorkOwner({owner:name,at},transfers):name;
+
+function executionFollowup(work,c,decisions,transfers){
+ // 적은 시각(resolutionOwnerAt)을 모르면 카드의 마지막 갱신 시각으로 본다: 그 뒤의 인계만 따라간다.
+ const owner=heir(c.resolutionOwner,c.resolutionOwnerAt??c.at,transfers)||work.owner;
  const open=decisions.find(d=>d.card===c.key&&d.status==='open');
  if(open)return item('decision','사용자 결정 대기','@user',`${open.question}${c.status!=='hold'&&!c.waiting?' · 해당 실행의 보류·대기 연결 확인 필요':''}`,open.at);
  const answer=decisions.filter(d=>d.card===c.key&&d.status==='answered').at(-1);
@@ -28,12 +33,13 @@ function executionFollowup(work,c,decisions){
  return item('unspecified','다음 행동 미지정',owner,c.nextAction||'발령·현재 진행·다음 담당을 확인하세요.',c.sentAt);
 }
 
-export function workFollowup(work,executions,{automatic=null,decisions=[],error=null}={}){
- const steps=executions.map(c=>({...executionFollowup(work,c,decisions),key:c.key}));
+export function workFollowup(work,executions,{automatic=null,decisions=[],error=null,transfers=[]}={}){
+ const steps=executions.map(c=>({...executionFollowup(work,c,decisions,transfers),key:c.key}));
+ const turnOwner=heir(work.turnOwner,work.turnAt??work.at,transfers);
  const result=({state,label,owner,next,at})=>({state,label,owner,next,at,executions:steps});
  if(['done','cancelled'].includes(work.status))return result(item('closed',work.status==='done'?'업무 완료':'업무 취소',null,'',work.at));
  if(error||executions.some(c=>c.error||c.reportState==='unknown'))return result(item('unknown','후속 근거 확인 필요',work.owner,error||'일부 실행의 연결 근거를 확인하지 못했습니다.'));
- if(work.status==='hold')return result(item('hold','업무 보류',work.turnOwner||work.owner,work.nextAction||'보류 이유와 재개 조건을 기록하세요.',work.at));
+ if(work.status==='hold')return result(item('hold','업무 보류',turnOwner||work.owner,work.nextAction||'보류 이유와 재개 조건을 기록하세요.',work.at));
  // 옛 자동 종료가 이후 수동 실행·새 연결을 덮지 않는다.
  const auto=automatic&&JSON.stringify(automatic.links)===JSON.stringify(work.executions)&&executions.find(c=>c.key===automatic.current?.key);
  const autoState=automatic?.status==='notifying'?automatic.terminal:automatic?.status;
@@ -62,6 +68,6 @@ export function workFollowup(work,executions,{automatic=null,decisions=[],error=
  // 기존 업무 입력이 새 결과보다 앞서면 옛 다음 행동으로 덮지 않는다. 다음 행동을 지운 수정도 변경 시각은 남으므로 내용이 있을 때만 본다.
  const changed=workFactsOf(work).nextActionChange;
  const newest=Math.max(0,...executions.map(c=>Math.max(time(c.sentAt),time(c.completedAt),time(c.resultAt),time(c.activityAt))),time(auto?automatic.at:null),...decisions.map(d=>time(d.answer?.at||d.at)));
- if(changed&&work.nextAction?.trim()&&time(changed.at)>=newest&&!['decision','answer','unknown'].includes(next.state))next=item('assigned','기록된 다음 행동',work.turnOwner||work.owner,work.nextAction,changed.at);
+ if(changed&&work.nextAction?.trim()&&time(changed.at)>=newest&&!['decision','answer','unknown'].includes(next.state))next=item('assigned','기록된 다음 행동',turnOwner||work.owner,work.nextAction,changed.at);
  return result(next);
 }
