@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {appendStream,readStream,storageSnapshot,storageTransaction,assertWritable,SEND_MAIL_ROWS} from './storage.mjs';
-import {isMailTransfer,createSeenCompletions,validTask,explicitTaskKey,COMPLETION_KINDS,countsForCompletion} from './mail-routing.mjs';
+import {isMailTransfer,createSeenCompletions,validTask,explicitTaskKey,COMPLETION_KINDS,
+  countsForCompletion} from './mail-routing.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {storeWatchRequestContext} from './watch-request-context.mjs';
 
