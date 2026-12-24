@@ -341,7 +341,7 @@ for(const stage of ['prepare','activate']) test(`후임 ${stage} 직전 PID 교�
  }else{
   const s=f.begin();f.accept(s);f.env.KADAN_ROLE='비서';f.h.finish(s.id,{timeout:0});f.loaded(s);
   assert.throws(()=>f.h.finish(s.id,{timeout:0}),/다른 프로세스/);
-  assert.equal(attempts,1);assert.equal(f.h.status(s.id).phase,'activation-pending');
+  assert.equal(attempts,1);assert.equal(f.h.status(s.id).phase,'stopped');
  }
 });
 

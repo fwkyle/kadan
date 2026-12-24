@@ -109,7 +109,8 @@ export class AutomaticReview {
   const w=this.works.get(s.key);
   if(w.status!=='open')throw new Error(`업무 ${w.status}: 자동 전달 중단`);
   if(workStamp(w)!==s.workStamp||JSON.stringify(w.executions)!==JSON.stringify(s.links))throw new Error('업무 범위·담당·실행 연결 변경');
-  if(w.turnOwner&&!Object.values(s.identities).some(x=>x.role===w.turnOwner)&&!this.turnMoved(s,w))throw new Error('다른 담당이 업무 차례를 점유');
+  if(w.turnOwner&&!Object.values(s.identities).some(x=>x.role===w.turnOwner)&&!this.turnMoved(s,w))
+   throw new Error('다른 담당이 업무 차례를 점유');
   if(s.deadline&&this.now()>=Date.parse(s.deadline))throw new Error('기존 시한 도달');
   if(s.previous?.sha256&&hash(fs.readFileSync(s.previous.resultFile))!==s.previous.sha256)throw new Error('확인 뒤 결과 파일 변경');
   for(const ref of Object.values(s.references))if(JSON.stringify(this.reference(ref.key))!==JSON.stringify(ref))throw new Error('원본 카드 범위 변경');
@@ -253,7 +254,9 @@ export class AutomaticReview {
      const fresh=this.get(s.key);if(fresh.claim!==s.claim||fresh.status!==s.status)throw new Error('전달 예약 변경');
      if(kind==='execution')this.guard(fresh,{target:s.current.role});
      // 통지는 그 사이 인계가 확정됐는지도 다시 본다.
-     if(JSON.stringify(receiver())!==JSON.stringify(identity)||JSON.stringify(this.identity(identity.role))!==JSON.stringify(identity))throw new Error('전송 직전 PID 변경');
+     const fixed=JSON.stringify(identity);
+     if(JSON.stringify(receiver())!==fixed||JSON.stringify(this.identity(identity.role))!==fixed)
+      throw new Error('전송 직전 PID 변경');
      return fn();
     }),
     message:kind==='execution'?`중앙 카드 ${s.current.path} 및 최신 card show를 읽고 수행하라. 카드 id는 ${s.current.key.split('/')[1]}이다.`:
