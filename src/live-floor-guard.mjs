@@ -12,10 +12,21 @@ export const ALLOW_FAKE_ROTTIE_ENV = 'KADAN_ALLOW_FAKE_ROTTIE';
 const DEFAULT_SOCKET = 'kadan';
 const LIVE_WINDOWS = new Set(['rottie', 'orca']);
 
+// defaultHome을 안 주면 HOME의 ~/.kadan과 계정 정보의 ~/.kadan을 모두 기본 홈으로 본다: HOME만 가짜로 바꾼 셸이
+// 운영 KADAN_HOME을 물려받아도 시험 실행기(tests/run.mjs)가 알아보고 임시 홈으로 바꾼다. HOME 쪽이 맞으면 계정 정보는 묻지 않는다.
+export function isDefaultHome(home, defaultHome) {
+  if (!home) return true;
+  if (defaultHome !== undefined) return sameHome(home, defaultHome);
+  const byEnv = os.homedir();
+  if (sameHome(home, path.join(byEnv, '.kadan'))) return true;
+  let account;
+  try { account = os.userInfo().homedir; } catch { return false; }
+  return account !== byEnv && sameHome(home, path.join(account, '.kadan'));
+}
+
 // 같은 폴더인지는 파일 신원(dev+ino)으로 본다: 링크·상대경로·끝 '/'·대소문자 비구분 파일시스템이 모두 맞는다.
 // 어느 한쪽이 없어 stat이 실패하면 실제 경로 비교(watchProcessName)로 돌아간다.
-export function isDefaultHome(home, defaultHome = path.join(os.homedir(), '.kadan')) {
-  if (!home) return true;
+function sameHome(home, defaultHome) {
   try {
     const a = fs.statSync(home), b = fs.statSync(defaultHome);
     return a.dev === b.dev && a.ino === b.ino;

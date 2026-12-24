@@ -104,7 +104,7 @@ catch (error) { console.log(error.message, process.title === before ? '(이름 �
 `);
 async function shortWatch(t, home, args = ['cli.mjs', 'watch']) {
   const child = spawn('node', args, { cwd: shortDir, stdio: ['ignore', 'pipe', 'inherit'], env: {
-    PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, NAME: name(home),
+    PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, KADAN_HOME: home, NAME: name(home),
     SYSTEM: new URL('../src/watch-system.mjs', import.meta.url).href } });
   t.after(() => child.kill());
   const [line] = await once(child.stdout, 'data');
