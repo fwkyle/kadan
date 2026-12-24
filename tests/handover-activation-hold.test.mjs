@@ -25,16 +25,22 @@ const isActivation = message => message.includes('인계 전환 완료');
 
 // f.fail(message): 바닥 전송 직전에 부른다. 오류를 돌려주면 붙이기 전에 그 오류로 멈춘다.
 // f.recordFails(entry): 참이면 원장 기록이 실패한다(이미 전송한 뒤다).
-function fixture({startFails = false} = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-activation-'));
+// from(capture의 결과): 그 순간의 상태에서 이어간다. 배열·Map·Handover는 새로 만들어 앞 갈래와 나눠 갖지 않는다.
+function fixture({startFails = false, from = null} = {}) {
+  const home = from?.home ?? fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-activation-'));
   const hierarchy = path.join(home, 'parents.json'), context = path.join(home, 'context.md');
-  fs.writeFileSync(hierarchy, JSON.stringify({비서: '@user', [FROM]: '@user', [CHILD]: FROM}));
-  fs.writeFileSync(context, '승인된 범위');
-  const rows = [{kind: 'start', role: FROM, session: session(FROM), panePid: 10, floor: 'tmux', cmd: 'cat', cwd: home},
+  if (from) restoreFiles(home, from.files);
+  else {
+    fs.writeFileSync(hierarchy, JSON.stringify({비서: '@user', [FROM]: '@user', [CHILD]: FROM}));
+    fs.writeFileSync(context, '승인된 범위');
+  }
+  const rows = from ? structuredClone(from.rows) : [
+    {kind: 'start', role: FROM, session: session(FROM), panePid: 10, floor: 'tmux', cmd: 'cat', cwd: home},
     {kind: 'start', role: CHILD, session: session(CHILD), panePid: 20, floor: 'tmux', cmd: 'cat', cwd: home},
     {kind: 'send', role: FROM, session: session(FROM), taskId: 'card-a', by: '사람'}];
-  const live = new Map([[session(FROM), 10], [session(CHILD), 20]]);
-  const f = {home, hierarchy, context, rows, live, delivered: [], fail: () => null, recordFails: () => false, stopFails: false};
+  const live = new Map(from?.live ?? [[session(FROM), 10], [session(CHILD), 20]]);
+  const f = {home, hierarchy, context, rows, live,
+    delivered: structuredClone(from?.delivered ?? []), fail: () => null, recordFails: () => false, stopFails: false};
   const record = entry => { if (f.recordFails(entry)) throw new Error('원장 기록 실패'); rows.push(entry); };
   const floor = {name: 'tmux', alive: s => live.has(s), pid: s => String(live.get(s)),
     stop: s => { if (!f.stopFails) live.delete(s); },
@@ -141,27 +147,47 @@ test('F01 자동 인계: 보류면 한 번 실패로 끝나고 다시 보내지 
 
 // ---- 상태 전이 탐색 ----
 // 명령과 바깥 사정을 어떤 순서로 섞어도, 전송 전 보류만으로는 닫을 명령이 없는 상태에 갇히지 않는다.
-// 같은 상태(인계 단계 + 바깥 사정)는 한 번만 펼친다. 매번 처음부터 다시 돌려 앞 갈래의 흔적이 섞이지 않는다.
+// 같은 상태(인계 단계 + 바깥 사정)는 한 번만 펼친다. 갈래마다 부모 상태를 통째로(홈의 모든 파일·원장·세션·편지) 되돌린 뒤
+// 한 걸음만 가서 앞 갈래의 흔적이 섞이지 않는다. 처음부터 다시 돌리면 갈래마다 저장소를 새로 만들어 병렬에서 50초가 걸렸다.
+// 닫히는지 보는 확인(replay)은 예전처럼 새 홈에서 처음부터 돌린다.
 const OPS = {
   accept: f => f.accept(), finish: f => f.finish(), abort: f => f.h.abort(f.id), watch: f => f.watch(),
   'hold-on': f => { f.held = true; }, 'hold-off': f => { f.held = false; },
   'stop-broken': f => { f.stopFails = true; }, 'stop-fixed': f => { f.stopFails = false; },
 };
+const step = (f, op) => { try { OPS[op](f); f.lastError = null; } catch (error) { f.lastError = error; } return f; };
 function replay(trail, options) {
   const f = fixture(options);
   f.held = Boolean(options.heldAtBegin);
   f.fail = () => f.held ? HOLD() : null;
   f.begin();
-  for (const op of trail) { try { OPS[op](f); f.lastError = null; } catch (error) { f.lastError = error; } }
+  for (const op of trail) step(f, op);
+  return f;
+}
+const readFiles = home => new Map(fs.readdirSync(home, {recursive: true, withFileTypes: true}).filter(e => e.isFile())
+  .map(e => path.join(e.parentPath, e.name)).map(file => [file, fs.readFileSync(file)]));
+function restoreFiles(home, files) {
+  const now = readFiles(home);
+  for (const file of now.keys()) if (!files.has(file)) fs.unlinkSync(file);
+  for (const [file, bytes] of files) if (!now.get(file)?.equals(bytes)) fs.writeFileSync(file, bytes, {mode: 0o600});
+}
+const capture = f => ({home: f.home, files: readFiles(f.home), rows: structuredClone(f.rows), live: [...f.live],
+  delivered: structuredClone(f.delivered), id: f.id, held: f.held, stopFails: f.stopFails,
+  successor: f.successor, mode: f.mode});
+function resume(from, options) {
+  const f = fixture({...options, from});
+  Object.assign(f, {id: from.id, held: from.held, stopFails: from.stopFails});
+  f.fail = () => f.held ? HOLD() : null;
   return f;
 }
 const loadedNow = f => f.rows.some(e => e.kind === 'hierarchy-loaded' && e.hash === sha(fs.readFileSync(f.hierarchy)));
 test('F01 상태 전이 탐색: 전송 전 보류를 어디에 끼워도 닫는 명령이 남는다', t => {
   const reached = new Map(), allowed = new Map();
   for (const options of [{}, {heldAtBegin: true}, {startFails: true}]) {
-    const seen = new Set(), queue = [[]];
+    const seen = new Set(), queue = [{trail: [], from: null}];
     while (queue.length) {
-      const trail = queue.shift(), f = replay(trail, options);
+      const {trail, from} = queue.shift();
+      const f = from ? step(resume(from, options), trail.at(-1)) : replay(trail, options);
       const state = f.h.status(f.id), label = `${JSON.stringify(options)} ${trail.join('→')}`;
       const key = JSON.stringify([state.phase, Boolean(state.error), f.held, f.stopFails, loadedNow(f)]);
       if (seen.has(key)) continue;
@@ -183,7 +209,8 @@ test('F01 상태 전이 탐색: 전송 전 보류를 어디에 끼워도 닫는 
         if (canAbort) row.add('abort'); if (canFinish) row.add('finish');
         allowed.set(state.phase, row);
       }
-      for (const op of Object.keys(OPS)) queue.push([...trail, op]);
+      const here = capture(f);
+      for (const op of Object.keys(OPS)) queue.push({trail: [...trail, op], from: here});
     }
   }
   t.diagnostic(`닿은 상태: ${JSON.stringify(Object.fromEntries(reached))}`);
@@ -303,46 +330,51 @@ test('TODO-924 상태 전이 탐색: 책임을 넘긴 뒤에도 닫는 명령이
     ...Object.fromEntries(Object.keys(LETTER).map(mode => [`letter-${mode}`, f => { f.mode = mode; letter(f, mode); }])),
     'record-broken': f => { f.mode = 'sent'; letter(f, 'ok'); f.recordFails = e => e.kind === 'send' && f.activations() === 1; },
     'stop-broken': f => { f.stopFails = true; }, 'stop-fixed': f => { f.stopFails = false; }};
-  const run = trail => {
-    const f = fixture().ready();
-    Object.assign(f, {successor: 'same', mode: 'ok'});
-    for (const step of trail) {
+  // 부모 상태를 통째로 되돌린 뒤 이어서 간다(위 F01 탐색과 같은 방식). 처음부터 다시 돌리면 40초가 걸렸다.
+  // 편지 사정(fail·recordFails)은 함수라 담아 둘 수 없어 mode로 다시 건다.
+  const run = (from, ...names) => {
+    const f = fixture({from});
+    Object.assign(f, {id: from.id, successor: from.successor, stopFails: from.stopFails});
+    steps[from.mode === 'sent' ? 'record-broken' : `letter-${from.mode}`](f);
+    for (const step of names) {
       if (step.startsWith('letter-')) f.recordFails = () => false;
       try { steps[step](f); } catch { /* 거절도 한 걸음이다 */ }
     }
     return f;
   };
-  const closes = (trail, ...more) => {
-    const f = run([...trail, 'letter-ok', 'stop-fixed', ...more]);
+  const closes = (from, ...more) => {
+    const f = run(from, 'letter-ok', 'stop-fixed', ...more);
     return ['complete', 'aborted'].includes(f.phase()) ? f : null;
   };
-  const seen = new Set(), queue = [[]], table = new Map();
+  const start = capture(Object.assign(fixture().ready(), {successor: 'same', mode: 'ok'}));
+  const seen = new Set(), queue = [{trail: [], from: start}], table = new Map();
   while (queue.length) {
-    const trail = queue.shift(), f = run(trail), phase = f.phase(), label = trail.join('→');
+    const {trail, from} = queue.shift(), f = run(from, ...trail.slice(-1)), phase = f.phase(), label = trail.join('→');
     const key = JSON.stringify([phase, f.successor, f.mode, f.stopFails, f.activations()]);
     if (seen.has(key)) continue;
     seen.add(key);
+    const here = capture(f); // 아래 닫기 확인이 같은 홈을 쓰므로 먼저 담는다
     assert.ok(f.activations() <= 1, `편지 중복: ${label}`);
     if (['complete', 'aborted'].includes(phase)) {
-      const again = run([...trail, 'letter-ok', 'finish', 'abort']);
+      const again = run(here, 'letter-ok', 'finish', 'abort');
       assert.deepEqual([again.phase(), again.activations()], [phase, f.activations()], `닫힌 뒤 그대로: ${label}`);
       continue;
     }
     if (phase !== 'routes-pending') {
-      const by = ['finish', 'abort'].filter(command => closes(trail, command));
+      const by = ['finish', 'abort'].filter(command => closes(here, command));
       // 그대로는 못 닫으면 세션을 끝내고 abort, 또는 후임을 정상 재시작하고 finish.
       if (!by.length) {
-        if (closes(trail, 'gone', 'abort')) by.push('gone+abort');
-        if (closes(trail, 'restart', 'finish')) by.push('restart+finish');
+        if (closes(here, 'gone', 'abort')) by.push('gone+abort');
+        if (closes(here, 'restart', 'finish')) by.push('restart+finish');
       }
       assert.ok(by.length, `닫을 명령이 없음: ${label} (${phase})`);
-      const done = closes(trail, 'restart', 'finish');
+      const done = closes(here, 'restart', 'finish');
       if (done && phase !== 'activation-pending') assert.equal(done.activations(), 1, `닫은 뒤 편지 한 번: ${label}`);
       const cell = `${phase} / ${f.successor}`, value = by.join(', ');
       assert.equal(table.get(cell) ?? value, value, `같은 상태는 같은 명령이 닫는다: ${label}`);
       table.set(cell, value);
     }
-    for (const step of Object.keys(steps)) queue.push([...trail, step]);
+    for (const step of Object.keys(steps)) queue.push({trail: [...trail, step], from: here});
   }
   t.diagnostic(`상태 ${seen.size}개`);
   assert.deepEqual(Object.fromEntries([...table].sort()), Object.fromEntries([

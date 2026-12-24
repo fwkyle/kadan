@@ -40,10 +40,17 @@ This repository intentionally ships no `AGENTS.md` / `CLAUDE.md`. If you work wi
 - `tests/` — run with `npm test` (`tests/run.mjs` sets an isolated tmux socket, no window,
   notifications off, then runs `node --test`). When the runner ends (pass, fail, Ctrl-C, SIGTERM,
   SIGHUP) it stops tmux servers by socket paths (`-S`) inside its own run folder, then stops
-  leftover processes only when their real working folder is that folder or a descendant
-  (`tests/helpers/run-sweep.mjs`). Command lines and environment values are not ownership evidence:
-  if both socket and working folder are outside, the test must clean up its own process.
-  The runner deletes its run folder afterward. Do not run `node --test` bare.
+  leftover processes that belong to this run: their real working folder is that folder or a
+  descendant, or their environment carries this run's own marker (`KADAN_TEST_RUN_OWNER_<uuid>=1`,
+  compared as a whole word) (`tests/helpers/run-sweep.mjs`). Command lines and other environment
+  values are not ownership evidence, and the live `-L kadan` server is never a target. macOS hides
+  the environment of system programs such as `sh` and `sleep`: if such a process also works outside
+  the run folder, the test must clean it up itself. The runner deletes its run folder afterward.
+  If the runner itself is killed (SIGKILL), a small guardian process
+  (`tests/helpers/run-guardian.mjs`) does the same cleanup. Do not run `node --test` bare.
+  Inside a Kadan role session, `npm test` without test files (with or without `--shard`) refuses with
+  exit code 2 so an empty file list cannot start the whole suite; name the files, or pass
+  `npm test -- --all` to run everything. Outside a role session nothing changes.
   Tests that need tmux skip when it is absent. `npm test -- --shard=N/M` runs only every M-th file of
   the name-sorted list (CI runs Ubuntu and macOS each as `1/2` and `2/2` in parallel); the shards together are all files.
 - `scripts/watch-judge.sh` — example judge command for `kadan watch`; requires `KADAN_JUDGE_MODEL`.
