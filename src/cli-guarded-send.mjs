@@ -52,25 +52,27 @@ export function guardedSend({
   source,
   allowOldRunner,
   env = process.env,
+  // 원장·우편 본문·역할 지침 설정이 있는 홈. 비었으면 본문 첫 줄에서 푼다. 아래 세 기본값도 이 홈을 쓴다(따로 풀면 기본 홈에 적힌다).
+  home,
   recordedPid: expectedPid,
-  record = appendLedger,
-  readEntries = readLedger,
+  record = entry => appendLedger(entry, home),
+  readEntries = () => readLedger(home),
   snapshot = null,
-  saveBody = saveMailBody,
+  saveBody = (bodyDigest, body) => saveMailBody(bodyDigest, body, home),
   // 묶음 전송(kadan solo mail)만 준다. 주지 않으면 원장 줄·판정·출력이 예전과 같다.
   // batchId: 같은 묶음의 send 줄에 적는 선택 칸. targetCheck(entries, owner): 이 함수가 읽은 원장으로 받는 세대를 다시 맞춰 보고,
   // 달라졌으면 던진다(바닥 PID 대조 바로 앞).
   batchId,
   targetCheck,
 }) {
-  assertWritable(env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome());
+  home = home||env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
+  assertWritable(home);
   if (typeof notificationOnly !== 'boolean') throw new Error('notificationOnly는 boolean이어야 합니다');
   if (taskId != null && (typeof taskId !== "string" || !/^\S+$/.test(taskId))) {
     throw new Error("taskId는 공백 없는 한 덩어리여야 한다");
   }
   if(raw&&mailContext?.expectReply)throw new Error('--raw는 원문 보존 옵션이므로 --expect-reply와 함께 사용할 수 없습니다');
   if(taskId!=null&&mailContext?.replyFinal)throw new Error('최종 답변은 --task 발령과 함께 사용할 수 없습니다');
-  const home=env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
   const by=resolveLedgerBy({source,env});
   // 이번 시도의 읽기 결과만 공유한다. 전송 직전 생존·답장 수신자 확인은 따로 한다.
   // snapshot(send-snapshot.mjs): 부르는 쪽이 이미 읽은 값. 그 뒤에 붙은 줄을 여기서 확인해, 세대 교체·인계·우편 상태 변경이
@@ -121,7 +123,7 @@ export function guardedSend({
   // 다음 일반 전송의 전문·요약 판정(decideInstructionsMode)이 이 알림 때문에 달라지지 않는다.
   const composed = omitInstructions
     ? {message,instructions:null,metadata:{status:'not-applied',reason:'watch-notice'}}
-    : composeRoleInstructions({home:env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome(),
+    : composeRoleInstructions({home,
       role,message,profile:roleProfile,raw,taskId,mailContext,entries,cards,snapshot,slim:true});
   message = composed.message;
   // 머리말은 사용자 본문 앞 한 줄이다. preview·bytes는 머리말을 뺀 본문 기준으로 둬 목록에서 본문 앞부분이 밀리지 않게 한다.

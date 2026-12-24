@@ -254,7 +254,8 @@ export async function runWatch({
   // home을 받지 않은 호출은 지금처럼 ledgerHome()으로 정한다.
   const notifyHome = home ? {home} : {};
   // 그 글 장부 id로 올린 디코 글이 있는가. 장부를 못 읽으면 없는 것으로 본다(새 글 길의 중복 막기 키가 다시 막는다).
-  const hasUserPost = post => { try { return Boolean(readUserPosts(home || ledgerHome())[post]); } catch { return false; } };
+  const homeNow = () => home || ledgerHome();
+  const hasUserPost = post => { try { return Boolean(readUserPosts(homeNow())[post]); } catch { return false; } };
   // postId: 넘김 글처럼 호출하는 쪽이 글 장부 id를 정할 때(재시작 뒤에도 같은 id로 글을 찾는다). 사용자 알림이면 notifyUser 결과를 돌려준다.
   sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles, postId,
     copyOnlyIfSent) => {
@@ -304,7 +305,7 @@ export async function runWatch({
   // 자동 재개가 처음 예약될 때(최종 429 화면)도 사용량을 먼저 새로 받는다. 예약 중인 세션은 한도 경보를 보내지 않으므로 결과는 원장과 감시 출력에 남는다.
   const rateLimitRetry = new RateLimitRetry({record, resume:resume429, onSchedule:refreshOcxFor});
   const mailDelivered = new Set();
-  const mailWatch = sendMailReminder ? new MailWatch({record,collections,readLetters:readMailLetters,
+  const mailWatch = sendMailReminder ? new MailWatch({record,collections,home,readLetters:readMailLetters,
     graceMs:mailUnreadGraceMs,hold:mailHold,send:(role,message,pid)=>{
     try { sendMailReminder(role,message,pid); mailDelivered.add(role); }
     catch (error) {
@@ -314,9 +315,10 @@ export async function runWatch({
   }}) : null;
   const queueResume = new QueueResume({record, sendEnter:sendQueueEnter, sleep,
     readScreen: session => { try { return readText(floor.read(session)); } catch { return null; } }});
-  const choiceWatch = new ChoiceDialogWatch({record, copy:accountCopy, home:()=>ledgerHome(), now, print, sleep:ms=>sleep(ms,signal)});
+  const choiceWatch = new ChoiceDialogWatch({record, copy:accountCopy, home:homeNow, now, print,
+    sleep:ms=>sleep(ms,signal)});
   const dialogExcluded = dialogExclusion();
-  const autoResume = new AutoContinueResume({record, sender:autoContinueResume, home:()=>ledgerHome(), print});
+  const autoResume = new AutoContinueResume({record, sender:autoContinueResume, home:homeNow, print});
   const restoredChecked = collections.set();
   let roleStates = new Map();
   // 감독 세션의 화면 지문·생존 추적. 작업자 상태와 분리해 둔다 — 같은 맵에 넣으면 감독이 정체 AI·완료후보
@@ -576,7 +578,7 @@ export async function runWatch({
     const preparedAt=measure();
     const roles = observationError
       ? { observations: new Map(), liveSessions: new Set(), screenAlerts: [] }
-      : collectRoles(floor, entries, observedSessions, cards, {screenCache});
+      : collectRoles(floor, entries, observedSessions, cards, {screenCache, hookHome: home || null});
     const observedAt=measure();
     // otherMs를 단계별로 나눈다. 감시AI 응답은 주기가 기다리지 않으므로 여기 들어가지 않는다
     // (응답 시간은 watch-ai-call의 durationMs에 따로 남는다).
@@ -621,7 +623,8 @@ export async function runWatch({
           // 원장이 10배면 이 확인 한 번이 읽는 발령 건수가 10배다.
           const lastInput=list=>watchEntries(list,['send']).findLast(e=>e.kind==='send'&&e.transport!=='mailbox'&&e.role===seen.role);
           if(JSON.stringify(lastInput(entries))!==JSON.stringify(lastInput(currentEntries)))return false;
-          const current=collectRoles(floor,currentEntries,new Set([session])).observations.get(session);
+          const current=collectRoles(floor,currentEntries,new Set([session]),null,{hookHome:home||null})
+            .observations.get(session);
           // 시작 시각까지 본다: 끈 뒤 새로 띄운 세션이 같은 PID를 받아도 이전 세대의 재개를 보내지 않는다.
           if(!current?.alive || String(current.pid)!==String(seen.pid) || String(current.expectedPid)!==String(seen.pid) ||
             current.startedAt!==seen.startedAt)return false;
@@ -648,7 +651,8 @@ export async function runWatch({
           if(currentTasks.length!==1||executionOf(currentTasks[0])!==executionOf(task))return false;
           // 모름·결과 확인 대기로 바뀐 카드도 감시 범위에는 남으므로 실행 중인지 따로 본다.
           if(taskIdentity(currentCards).resolve(task.taskId,task.executionKey).card?.activity!=='running')return false;
-          const current=collectRoles(floor,currentEntries,new Set([session])).observations.get(session);
+          const current=collectRoles(floor,currentEntries,new Set([session]),null,{hookHome:home||null})
+            .observations.get(session);
           return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
             queuedInputBanner(current.screen)?.fingerprint===fingerprint;
         } catch { return false; }
@@ -1073,7 +1077,8 @@ export async function runWatch({
     let waitingKeys=new Set();
     if(cards&&!observationError){
       reportAlerts=assessMissingStartReports(cards,entries,workerObservations,cycleAt,startReportGraceMs,{
-        states:roleStates,alerted:alertedStartReports(entries),active:new Set(activeAlerts.map(a=>a.id))
+        states:roleStates,alerted:alertedStartReports(entries),active:new Set(activeAlerts.map(a=>a.id)),
+        hookHome:home||null
       });
       // 명확히 연결된 답 대기에 걸린 실행은 정체·입력대기 판정(progress)에서만 뺀다. 화면 오류·세션 죽음 경로(stall·생존 경보)와 그 감독의 다른 실행은 그대로다.
       // entries는 369행 projectEntries(entries, cards)에서 이미 투영했고 handover에는 taskConnectionError가 붙지 않아 그대로 재사용한다.
@@ -1210,7 +1215,9 @@ export async function runWatch({
         try{a.ocx=refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});}catch{}
         // 교대 명령 한 줄: 경보를 만들 때마다 설정을 새로 읽고(작은 파일), 시작 기록은 이 순회가 이미 읽은 entries를 쓴다.
         // 경보 id에는 넣지 않는다 — 설정만 바뀌어 같은 경보가 다시 울리지 않는다. 읽기·계산 실패는 줄을 빼기만 한다.
-        try{a.fallbackLine=limitFallbackLine({alert:a,entries,settings:readSettings(ledgerHome()),ocx:a.ocx})??undefined;}catch{}
+        try{
+          a.fallbackLine=limitFallbackLine({alert:a,entries,settings:readSettings(homeNow()),ocx:a.ocx})??undefined;
+        }catch{}
       }
       // 감독·슈퍼감독 한도 경보의 교대 명령 한 줄(`kadan swap`, watch-limit-fallback.mjs). 새 경보와 입력 보호로 보류돼 다시 보내는 경보에만 계산한다 —
       // 보류 재전송은 이번 순회의 새 경보 객체로 보내므로 줄을 다시 붙여야 유지된다. 설정은 순회당 최대 1번만 읽고(읽기 실패도 한 번), 경보가 없으면 읽지 않는다.
@@ -1219,7 +1226,7 @@ export async function runWatch({
       for(const a of supervisorLimitAlerts){
         if(known.has(a.id)&&!pendingAlerts.has(a.id))continue;
         try{
-          if(supSettings===undefined){try{supSettings=readSettings(ledgerHome());}catch{supSettings=null;}}
+          if(supSettings===undefined){try{supSettings=readSettings(homeNow());}catch{supSettings=null;}}
           a.fallbackLine=limitFallbackLine({alert:a,entries,settings:supSettings,ocx:null})??undefined;
         }catch{}
       }
@@ -1230,7 +1237,7 @@ export async function runWatch({
       if (cycleAt - lastProcessAt >= processEveryMs) {
         lastProcessAt = cycleAt;
         let settings = null;
-        try { settings = readSettings(ledgerHome()); } catch { /* 설정이 손상돼도 시작값으로 돈다 */ }
+        try { settings = readSettings(homeNow()); } catch { /* 설정이 손상돼도 시작값으로 돈다 */ }
         const thresholds = processThresholds(settings);
         const collected = collectProcesses(spawn, { socket: currentSocket(), bigMb: thresholds.processGb * 1024 });
         const assessed = assessProcesses(processState, collected, thresholds, cycleAt);
@@ -1240,7 +1247,8 @@ export async function runWatch({
     } catch { /* 프로세스 확인 실패가 감시를 멈추지 않는다 */ }
     let stopHookAlerts = [];
     try {
-      stopHookAlerts = assessStopHookTrust({ enabled: fs.existsSync(claudeSettingsPath(ledgerHome())), trust: codexStopHookTrust() });
+      stopHookAlerts = assessStopHookTrust({ enabled: fs.existsSync(claudeSettingsPath(homeNow())),
+        trust: codexStopHookTrust() });
     } catch { /* 신뢰 확인 실패가 감시를 멈추지 않는다 */ }
     // 감독의 답 대기가 등록된 확정 대기 실행의 완료후보·멈춤은 답이 닫힐 때까지 내지 않는다.
     // 완료후보는 실행 ID가 있으니 그 실행의 답 대기만 본다(같은 역할의 다른 실행과 무관하다). 멈춤은 실행을 특정할 수 없어

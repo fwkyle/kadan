@@ -5,6 +5,7 @@ import { workEntries, effectiveCardRole } from './handover-state.mjs';
 import {isEnded} from './status-labels.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
 import {advanceStart,shownStart} from './lifecycle-tail.mjs';
+import {startModel} from './cli-family.mjs';
 
 // 실행 명령에서 추론 강도를 읽는다. 실행기마다 강도 플래그가 다르다: codex는 model_reasoning_effort, claude는 --effort, omo는 --thinking.
 // 하나만 읽으면 다른 실행기의 강도가 화면에서 빈칸이 된다(2026-09-12 fable 발령에서 실제로 빔).
@@ -60,8 +61,8 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     if(['start','stop'].includes(e?.kind)&&e.role)generations.set(e.role,advanceStart(generations.get(e.role),e));
   }
   for(const [role,state] of generations) {
-    const e=shownStart(state);
-    if(e?.model)models[role]={harness:e.harness||'',model:String(e.model),at:e.t||'',effort:effortOfCmd(e.cmd)};
+    const e=shownStart(state),model=startModel(e);
+    if(model)models[role]={harness:e.harness||'',model,at:e.t||'',effort:effortOfCmd(e.cmd)};
   }
   const classify=run=>{
     const role=roles.get(run.role);

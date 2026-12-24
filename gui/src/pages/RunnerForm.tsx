@@ -54,6 +54,8 @@ export function RunnerForm({
     [dirty, setDirty] = useState(false),
     // 고치는 중인 줄의 자리(0부터). null이면 아래 선택 칸은 새 줄 추가용이다.
     [editing, setEditing] = useState<number | null>(null),
+    // 마지막으로 고른 즐겨찾기의 자리. 강도를 안 받는 줄에서 강도만 다른 즐겨찾기가 여럿이면 고른 쪽을 보이는 데만 쓴다.
+    [pickedFavorite, setPickedFavorite] = useState(-1),
     [busy, setBusy] = useState(false),
     [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -127,6 +129,7 @@ export function RunnerForm({
   // 즐겨찾기로 세 칸을 함께 채운다. 프리셋 저장 전까지는 화면의 변경안이다.
   // 강도를 넣을지는 서버와 같게 역할 기준으로 본다. 아니면 칸이 안 보이는 강도가 따라 들어가 저장이 거절된다.
   const pick = (fav: Choice) => {
+    setPickedFavorite(favorites.indexOf(fav));
     change({
       runner: fav.runner,
       model: fav.model,
@@ -138,12 +141,13 @@ export function RunnerForm({
     Boolean(
       data.catalog[fav.runner]?.models.some((m) => m.model === fav.model),
     ) && !blockedFor(fav.model);
-  const favoriteIndex = favorites.findIndex(
-      (f) =>
-        f.runner === choice.runner &&
-        f.model === choice.model &&
-        (f.effort || "") === (choice.effort || ""),
-    ),
+  // 강도를 안 받는 줄은 고를 때 강도를 뺐으므로(pick) 비교에서도 뺀다.
+  const matchesChoice = (f?: Choice) =>
+    f !== undefined &&
+    f.runner === choice.runner &&
+    f.model === choice.model &&
+    (!effortNeeded(data.catalog[f.runner], role) || (f.effort || "") === (choice.effort || ""));
+  const favoriteIndex = matchesChoice(favorites[pickedFavorite]) ? pickedFavorite : favorites.findIndex(matchesChoice),
     isFavorite = favoriteIndex >= 0;
   const addFavorite = async () => {
     setBusy(true);

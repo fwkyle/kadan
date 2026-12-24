@@ -18,6 +18,7 @@ import {createDashboardRolesReader} from '../src/dashboard-roles.mjs';
 import {withDashState} from '../src/dashboard-state-store.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {buildLaunchIndex, modelAt} from '../src/card-worktime.mjs';
+import {describeStartCmd} from '../src/cli-start-support.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 
@@ -244,4 +245,57 @@ test('F37 카드 모델: stop 없이 사라진 뒤 다른 모델로 다시 띄�
   // 그 뒤 stop으로 세대가 닫히면 기존 규칙(restarted)대로 모름이다. 같은 PID의 다른 모델도 마찬가지다.
   assert.equal(modelAt(buildLaunchIndex([...entries, S(40)]), ROLE, minute(5)).reason, 'restarted');
   assert.equal(modelAt(buildLaunchIndex([L(1, 'opus'), L(20, 'sonnet')]), ROLE, minute(5)).reason, 'restarted');
+});
+
+// 종류별 화면 세 곳(트리·kadan status·현황)이 읽는 모델. entries마다 [트리, status 줄, 현황]을 돌려준다.
+async function shownModels(entries) {
+  const {floor} = await import('../src/floor.mjs');
+  const {cmdStatus} = await import('../src/commands/status.mjs');
+  const home = dbHome(), saved = {home: process.env.KADAN_HOME, list: floor.list, log: console.log}, lines = [];
+  for (const entry of entries) appendLedger(entry, home);
+  try {
+    process.env.KADAN_HOME = home;
+    floor.list = () => [{session: SESSION, pid: pidOf(entries), attached: '0', created: 1_700_000_000}];
+    console.log = line => lines.push(line);
+    cmdStatus();
+  } finally {
+    process.env.KADAN_HOME = saved.home;floor.list = saved.list;console.log = saved.log;
+  }
+  const role = buildTree(entries, {[SESSION]: {alive: true, pid: pidOf(entries)}}).flatMap(b => b.roles)[0];
+  return [role.model, lines[0].split(' · ').at(-2), buildCardCenter({cards: [], entries, tree: []}).models[ROLE]?.model ?? '모름'];
+}
+
+test('-m으로 띄운 역할: 트리·status·현황이 모두 실제 모델을 보인다(모델 칸이 빈 옛 기록과 새 기록)', async () => {
+  const cmd = 'codex -m gpt-6-sol';
+  const old = L(1, null, {harness: 'codex', cmd}), fresh = {...R(1), ...describeStartCmd(cmd)};
+  assert.equal(old.model, undefined);
+  assert.equal(fresh.model, 'gpt-6-sol');
+  const all = model => [model, model, model];
+  assert.deepEqual(await shownModels([old]), all('gpt-6-sol'), '옛 기록');
+  assert.deepEqual(await shownModels([fresh]), all('gpt-6-sol'), '새 기록');
+  assert.deepEqual(await shownModels([old, R(2)]), all('gpt-6-sol'), '다시 침');
+  assert.deepEqual(await shownModels([old, S(2), R(3)]), all('모름'), '명령 없는 새 세대는 빌리지 않는다');
+  // 모델이 없거나 등록 실행기가 아닌 명령은 지어내지 않고, 적힌 모델 칸이 있으면 그 값이 먼저다.
+  assert.deepEqual(await shownModels([L(1, null, {harness: 'codex', cmd: 'codex -p lite'})]), all('모름'));
+  assert.deepEqual(await shownModels([L(1, null, {harness: 'python3', cmd: 'python3 -m http.server'})]), all('모름'));
+  assert.deepEqual(await shownModels([L(1, 'b', {harness: 'codex', cmd: 'codex -m a "--model b"'})]), all('b'));
+});
+
+test('카드 모델: stop 없이 사라진 뒤 명령 없는 새 세대가 붙으면 뒤 카드는 앞 세대 모델을 빌리지 않는다', () => {
+  const minute = n => Date.parse(at(n));
+  const read = (entries, n) => {
+    const got = modelAt(buildLaunchIndex(entries), ROLE, minute(n));
+    return got.model ?? got.reason;
+  };
+  const lost = [L(1, 'opus'), R(10, {panePid: '2'})];
+  assert.deepEqual([5, 15].map(n => read(lost, n)), ['opus', 'no-launch']);
+  assert.equal(modelAt(buildLaunchIndex(lost), ROLE, minute(5)).alive, false);
+  assert.deepEqual([5, 15].map(n => read([L(1, 'opus'), R(10)], n)), ['opus', 'opus'], '같은 PID 재사용은 그대로');
+  assert.deepEqual([5, 15].map(n => read([L(1, 'opus'), R(10, {floor: 'herdr'})], n)), ['opus', 'no-launch'], '다른 바닥');
+  // 그 뒤 다시 침·stop은 이미 닫힌 세대를 건드리지 않고, 명령 있는 start부터 새 세대다.
+  const after = [...lost, R(11, {panePid: '2'}), S(20), L(30, 'sonnet', {panePid: '3'})];
+  assert.deepEqual([5, 15, 25, 35].map(n => read(after, n)), ['opus', 'no-launch', 'no-launch', 'sonnet']);
+  // 닫히기 전 세대에 다른 PID로 띄운 기록이 둘이어도, 닫힘 때문에 앞 카드가 모름(restarted)이 되지 않는다(F37 유지).
+  const twice = [L(1, 'opus'), L(20, 'sonnet', {panePid: '2'}), R(30, {panePid: '3'})];
+  assert.deepEqual([5, 25, 35].map(n => read(twice, n)), ['opus', 'sonnet', 'no-launch']);
 });
