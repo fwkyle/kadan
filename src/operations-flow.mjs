@@ -5,7 +5,7 @@ import {readLedgerState} from './ledger-domains.mjs';
 import {corruptLedger,readLinkedLedgerRows} from './operations-flow-ledger.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
 import {taskIdentity} from './task-identity.mjs';
-import {workEntries,effectiveCardRole} from './handover-state.mjs';
+import {workEntries,effectiveCardRole,withEffectiveOwner} from './handover-state.mjs';
 import {listFactsOf,listFactsFromHistory} from './card-list-facts.mjs';
 import {workFactsOf} from './work-list-facts.mjs';
 // 운영 흐름은 저장된 관계와 근거만 읽는다. 실행·업무·인수 상태를 쓰거나 추정하지 않는다.
@@ -142,8 +142,29 @@ export function readOperationsFlowInputs(home,works,snapshot={},given=null){
  const captured=works.map(work=>work.history||work.workFacts?work:
   {...work,history:readStream(home,`works/${work.key}/events.jsonl`)});
  const automatic=readAutomaticInputs(home,works);
- return {sources,histories,automatic,works:captured,supervisorFollowups:readSupervisorFollowups(home,captured,automatic)};
+ const transfers=transfersOf(sources);
+ return {sources,histories,automatic,works:captured,transfers,
+  supervisorFollowups:readSupervisorFollowups(home,captured,automatic,transfers)};
 }
+// 확정된 인계. 이미 읽은 원장 행에서 고른다(다시 읽지 않는다). 10배여도 메모리의 행을 한 번 거르고 인계 수만큼만 남긴다.
+// 손상된 줄이 있으면 eventReader처럼 아무 인계도 쓰지 않는다(목록·후속·상세가 함께 저장된 책임으로 닫힌다).
+// sources.error는 보지 않는다: 결정 기록만 못 읽어도 켜지는데, 그때 원장은 온전하다. 원장을 못 읽었으면 행이 없어 빈 목록이다.
+function transfersOf({ledgerRows,ledgerState}){
+ let parts;
+ if(ledgerRows)parts=[ledgerRows];
+ else parts=[ledgerState?.legacy??[],ledgerState?.ordered??[]];
+ const transfers=[];
+ for(const rows of parts)for(const entry of rows){
+  if(entry?.broken||!entry?.kind)return [];
+  if(isMailTransfer(entry))transfers.push(entry);
+ }
+ return transfers;
+}
+// 그 시각에 책임이던 감독. 인계 전에 선임이 남긴 처리도, 인계 뒤에 후임이 남긴 처리도 감독의 처리다.
+const ownerWhen=(work,at,transfers=[])=>withEffectiveOwner(work,
+ transfers.filter(e=>!(Date.parse(e.t)>Date.parse(at)))).owner;
+const handledBySupervisor=(work,terminalAt,transfers)=>h=>Date.parse(h.at)>Date.parse(terminalAt)&&
+ ['update','complete','cancel'].includes(h.action)&&h.by===ownerWhen(work,h.at,transfers);
 // 자동 왕복이 끝난 뒤 담당 감독이 처음 남긴 갱신·완료·취소 시각. 종결 시각과 현재 담당에 따라 달라지는 조회라
 // 사실로 들 수 없어, 읽기 snapshot 안에서 그 업무 이력만 흘려 읽어 시각 하나만 남긴다(이력은 보관하지 않는다).
 function terminalAtOf(rows){
@@ -151,7 +172,7 @@ function terminalAtOf(rows){
  return {automatic,terminalAt:rows.find(e=>e.current?.key===automatic?.current?.key&&
   ['pass','boundary','limit','exception'].includes(e.status))?.at||null};
 }
-function readSupervisorFollowups(home,works,automaticByWork){
+function readSupervisorFollowups(home,works,automaticByWork,transfers){
  const found=new Map();
  for(const work of works){
   const rows=automaticByWork.get(work.key);
@@ -160,7 +181,7 @@ function readSupervisorFollowups(home,works,automaticByWork){
   if(!automatic||!['pass','boundary','limit','exception'].includes(automatic.status)||!terminalAt)continue;
   try{
    const history=work.history??readStream(home,`works/${work.key}/events.jsonl`);
-   found.set(work.key,history.find(h=>Date.parse(h.at)>Date.parse(terminalAt)&&['update','complete','cancel'].includes(h.action)&&h.by===work.owner)?.at);
+   found.set(work.key,history.find(handledBySupervisor(work,terminalAt,transfers))?.at);
   }catch{/* 읽기 실패는 아래 followupFor가 옛 방식으로 다시 시도해 같은 오류를 낸다 */}
  }
  return found;
@@ -196,7 +217,7 @@ function followupContext(home,{sources}){
 function supervisorFollowupAt(work,terminalAt,context){
  const captured=context.supervisorFollowups?.get(work.key);
  if(captured!==undefined)return captured;
- return (work.history||[]).find(h=>Date.parse(h.at)>Date.parse(terminalAt)&&['update','complete','cancel'].includes(h.action)&&h.by===work.owner)?.at;
+ return (work.history||[]).find(handledBySupervisor(work,terminalAt,context.transfers))?.at;
 }
 function followupFor(home,work,executions,context,now=stamp()){
  let automatic=null,error=context.error,terminalAt=null;
@@ -230,7 +251,8 @@ export function operationsFlowSummaries(home,works,snapshot={}){
  const inputs=snapshot.inputs??storageSnapshot(home,()=>readOperationsFlowInputs(home,works,snapshot));
  const context=followupContext(home,inputs),now=stamp();
  context.automatic=inputs.automatic;context.histories=inputs.histories;context.supervisorFollowups=inputs.supervisorFollowups;
- return new Map(inputs.works.map(work=>{
+ return new Map(inputs.works.map(stored=>{
+   const work=withEffectiveOwner(stored,context.transfers??[]);
    let records=null;
    if(context.read){
     const keys=new Set(work.executions.map(x=>x.key));
@@ -262,10 +284,9 @@ export function operationsFlowSummaries(home,works,snapshot={}){
 // 데이터가 10배면? 업무 연결 사건 수에 비례(일반 우편 수와 무관). 잠금 시간은 따라잡기 + 주소 SQL이다.
 export function operationsFlowIndex(home){
  const value=storageMode(home)==='none'?null:indexInputs(home);
- return value?indexBody(value.works,operationsFlowSummaries(home,value.works,{inputs:value.inputs}))
-  :storageSnapshot(home,()=>{
+ return value?indexBody(home,value):storageSnapshot(home,()=>{
    const works=heads(home,'works');
-   return indexBody(works,operationsFlowSummaries(home,works));
+   return indexBody(home,{works,inputs:works.length?readOperationsFlowInputs(home,works):null});
   });
 }
 // 캐시 쓰기 잠금은 따라잡기와 목록 재료의 원문 주소 모으기(SQL 한 번)에만 쓴다. 본문·업무·실행 이력은 잠금을 놓은 뒤
@@ -297,9 +318,14 @@ function indexInputs(home){
   return {works,inputs:works.length?readOperationsFlowInputs(home,works,{},{rows:view.workRows()}):null};
  })?.value??null;
 }
-function indexBody(works,summaries){
+// 책임 감독은 책임이 붙은 시각을 아는 inputs.works로 계산한다. 현재 기록(heads)에는 그 시각이 없다.
+function indexBody(home,{works,inputs}){
  {
-  return {collectedAt:stamp(),works:works.map(w=>({...fields(w,['key','title','owner','status','at','revision']),followup:fields(summaries.get(w.key).followup,['state','label','owner','next','at'])})).sort((a,b)=>String(b.at).localeCompare(String(a.at)))};
+  const summaries=operationsFlowSummaries(home,works,{inputs});
+  const rows=(inputs?.works??[]).map(w=>withEffectiveOwner(w,inputs.transfers)).map(w=>({
+   ...fields(w,['key','title','owner','status','at','revision']),
+   followup:fields(summaries.get(w.key).followup,['state','label','owner','next','at'])}));
+  return {collectedAt:stamp(),works:rows.sort((a,b)=>String(b.at).localeCompare(String(a.at)))};
  }
 }
 
@@ -405,14 +431,20 @@ export function operationsFlowDetail(home,key,{page=1}={}){
 }
 function detailBody(home,key,page,readerFor){
  {
-  const work=workAt(home,key),errors=[];
-  let cards=[],records=null;
-  try{cards=heads(home,'cards');records=linkedRecords(home,work,cards,readerFor(work,cards));}
+  let work=workAt(home,key);
+  const errors=[];
+  let cards=[],records=null,transfers=[];
+  try{
+   cards=heads(home,'cards');
+   const read=readerFor(work,cards);
+   records=linkedRecords(home,work,cards,read);transfers=read(isMailTransfer);
+   work=withEffectiveOwner(work,transfers);
+  }
   catch{errors.push('연결 기록 조회 실패 · 실행 보고·우편·인수 상태는 모름입니다.');}
   const executions=work.executions.map(link=>executionModel(home,link,cards,records));
   const total=records?records.letters.length:null,pages=total===null?null:Math.max(1,Math.ceil(total/listPageSize));
   const selectedPage=Math.min(pages||1,Math.max(1,Number.parseInt(page,10)||1));
-  const context={cards,watchCalls:records?.watchCalls,decisions:[],error:records?null:'연결 기록 조회 실패'};
+  const context={cards,transfers,watchCalls:records?.watchCalls,decisions:[],error:records?null:'연결 기록 조회 실패'};
   try{
    const read=new DecisionStore(home).readList({dashboard:true}),warning=decisionSkipWarning(read.skipped);
    context.decisions=read.decisions;

@@ -7,7 +7,7 @@ import {renderDetailHistory,renderDetailSections} from './dashboard-detail.mjs';
 import {renderInbox} from './dashboard-inbox.mjs';
 import {workPhases,closableExecution} from './work-store.mjs';
 import {createWorkLettersReader} from './work-mail.mjs';
-import {lastChildAt,isTurnCurrent} from './handover-state.mjs';
+import {lastChildAt,isTurnCurrent,withEffectiveOwner} from './handover-state.mjs';
 import {hydrateHistory} from './dashboard-card-history.mjs';
 
 const shortFormat=new Intl.DateTimeFormat('ko-KR',{
@@ -26,7 +26,10 @@ export function workDashboardModel(works,center,entries,summaries=new Map(),ledg
  const cards=center?.cards||[];
  const byKey=new Map(cards.map(c=>[c.key,c]));
  const readLetters=works.length&&!ledger?createWorkLettersReader(entries,cards):null;
- const models=works.map(w=>{
+ // 책임 감독은 확정된 인계를 따라간다. 사실 경로는 원장 배열이 없어 슬림 입력을 본다(다시 읽지 않는다. 10배여도 업무 수 × 확정 인계 수).
+ const transfers=ledger?.slimEntries??entries??[];
+ const models=works.map(stored=>{
+  const w=withEffectiveOwner(stored,transfers);
   const executions=w.executions.map(link=>({...link,card:byKey.get(link.key)}));
   // 종료 수·차례는 업무 마감 판정(work-store.mjs complete)과 같은 열린 기준이다: 카드 없음·실행 연결 모호·failed 뒤 미완료 실행은 열린 실행.
   const isOpen=x=>!x.card||x.card.ambiguous||!closableExecution(x.card);

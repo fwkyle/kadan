@@ -6,14 +6,15 @@ import {createHash,randomUUID} from 'node:crypto';
 import {storageMode,transaction,readStream,appendStream} from './storage.mjs';
 import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
-import {readLedger,appendLedger} from './ledger.mjs';
-import {effectiveCardRole} from './handover-state.mjs';
+import {readLedger,readRecoveryLedger,appendLedger} from './ledger.mjs';
+import {effectiveCardRole,effectiveWorkOwner} from './handover-state.mjs';
 import {assertNotSoloAssignee} from './solo-guard.mjs';
 import {checkFamilies,readSettings} from './runner-settings.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {launchStart} from './lifecycle-tail.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
+// 책임자는 저장된 원문으로 찍는다. 감독 인계는 업무 범위 변경이 아니므로 인계 뒤에도 돌던 자동 전달이 이어진다.
 const workStamp=w=>hash(JSON.stringify([w.goal,w.scope,w.acceptance,w.owner,w.board,w.repoPath,...(w.preset?[w.preset]:[])]));
 const cardStamp=c=>hash(JSON.stringify([c.body,c.scope,c.repoPath]));
 const terminal=['pass','exception','boundary','limit'];
@@ -35,6 +36,8 @@ export class AutomaticReview {
  get(key){const rows=readStream(this.home,this.stream(key),{optional:true});return rows.at(-1)||null;}
  save(s,patch){const next={...s,...patch,revision:(s.revision||0)+1,at:new Date(this.now()).toISOString(),by:this.by};appendStream(this.home,this.stream(s.key),next);return next;}
  entries(){const rows=readLedger(this.home);if(rows.some(x=>x.broken))throw new Error('원장 손상: 자동 전달 중단');return taskIdentity(this.cards.list()).project(rows);}
+ // 지금 책임 감독(확정된 인계 반영). 종류 색인으로 인계 줄만 읽어, 2초마다 도는 step에서도 원장 크기와 무관하다.
+ ownerOf(w){return effectiveWorkOwner(w,readRecoveryLedger(this.home,['handover']));}
  identity(role){
   if(typeof role!=='string'||! /^[\p{L}\p{N}_-]+$/u.test(role))throw new Error('담당 역할 이름 필요');
   const rows=this.entries(),last=rows.filter(e=>e.role===role&&['start','stop'].includes(e.kind)).at(-1);
@@ -47,12 +50,12 @@ export class AutomaticReview {
  reference(key){const c=this.cards.get(key);if(['draft','hold','cancelled','superseded','archived'].includes(c.status)||!c.scope)throw new Error(`원본 카드 사용 불가: ${key}`);return {key,path:c.path,stamp:cardStamp(c)};}
  configure(key,{revision,implementation,review,worker,reviewer,notify,deadline,nextBlock=false}){
   return this.locked(()=>{
-   const w=this.works.get(key),old=this.get(key);
-   if(!actorOK(this.by,w.owner))throw new Error('책임 감독이 자동 전달을 설정해야 합니다');
+   const w=this.works.get(key),old=this.get(key),owner=this.ownerOf(w);
+   if(!actorOK(this.by,owner))throw new Error('책임 감독이 자동 전달을 설정해야 합니다');
    if(Number(revision)!==w.revision||w.status!=='open'||!w.board)throw new Error('열린 업무·최신 revision·판이 필요합니다');
    if(old&&(!nextBlock||old.status!=='boundary'))throw new Error('기존 설정은 재시작으로 덮을 수 없습니다. 블록 경계에서만 다음 블록 설정');
    if(!old&&nextBlock)throw new Error('이전 블록 없음');
-   const identities={worker:this.identity(worker),reviewer:this.identity(reviewer),notify:this.identity(notify||w.owner)};
+   const identities={worker:this.identity(worker),reviewer:this.identity(reviewer),notify:this.identity(notify||owner)};
    if(new Set(Object.values(identities).map(x=>x.role)).size!==3||identities.worker.pid===identities.reviewer.pid)throw new Error('작업자·독립검수자·감독은 서로 다른 세션이어야 합니다');
    // 자유 세션(solo)은 자동 전달의 작업자·검수자·통지 수신자로 받지 않는다. 설정을 저장하기 전에 거절한다(solo-guard.mjs).
    // 원장은 여기서 한 번 읽어 세 역할의 검사와 아래 모델 계열 확인이 함께 쓴다.
@@ -152,7 +155,7 @@ export class AutomaticReview {
  step(key){
   const action=this.locked(()=>{
    let s=this.get(key);if(!s)throw new Error('자동 전달이 설정되지 않은 업무');
-   if(!actorOK(this.by,this.works.get(key).owner))throw new Error('책임 감독이 전달 프로그램을 실행해야 합니다');
+   if(!isUserActor(this.by)&&this.by!==this.ownerOf(this.works.get(key)))throw new Error('책임 감독이 전달 프로그램을 실행해야 합니다');
    if(['sending','notifying'].includes(s.status)){
     if(processAlive(s.claimOwner))return {state:s}; // 살아 있는 전달과 경쟁하지 않는다.
     if(s.status==='notifying')return {state:this.save(s,{status:s.terminal,notification:{status:'unknown',error:'통지 예약 뒤 프로그램 종료: 재전송 금지'},claim:null})};

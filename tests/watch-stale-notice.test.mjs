@@ -234,6 +234,19 @@ test('재안내: 보낸 우편의 전달 실패는 기록하고 다시 보내지
   assert.equal(planStaleNotices({cards, entries: [...entries, ...log], now: NOW}).length, 0);
 });
 
+test('재안내: 받는 감독의 세션이 없으면 시도도 적지 않고, 돌아온 뒤 훑기에 한 번 보낸다', () => {
+  const {cards, entries} = setup();
+  const log = [], sent = [];
+  const run = roles => runStaleNotices({cards, entries: [...entries, ...log], now: NOW, record: e => log.push(e),
+    send: role => sent.push(role), liveSessions: new Set(roles.map(role => `kadan-${role}`))});
+  const recipients = planStaleNotices({cards, entries, now: NOW}).map(p => p.recipient);
+  for (let i = 0; i < 3; i++) assert.deepEqual(run([]), {sent: 0, unknownRecipient: 0, failed: 0, held: 0});
+  assert.deepEqual([log, sent], [[], []], '꺼진 동안 원장도 늘지 않는다');
+  assert.equal(run(recipients).sent, recipients.length);
+  assert.equal(run(recipients).sent, 0);
+  assert.deepEqual(sent, recipients);
+});
+
 test('재안내: 받는 쪽을 모르면 보내지 않고 기록만 남기며 업무 owner가 있으면 그쪽으로 간다', () => {
   const {card} = mk();
   const old = card('x1', '작업자-1', {work: 'w1'}), next = card('x2', '작업자-1', {work: 'w2'});
