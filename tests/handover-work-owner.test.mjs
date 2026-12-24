@@ -29,6 +29,8 @@ import {resetSlimInputs} from '../src/dashboard-ledger-inputs.mjs';
 import {floor} from '../src/floor.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createWatchLedgerHandle, isWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
 
 const A = 'hw-감독', B = 'hw-감독-2', C = 'hw-감독-3', WORKER = 'hw-작업자', SUPER = 'hw-상위', WORK = 'demo/work';
 const START = Date.parse('2026-12-24T00:00:00Z'), MIN = 60_000;
@@ -324,4 +326,138 @@ test('F19 운영 감시기의 원장 손잡이로도 후임에게 가고, 받는
   assert.equal(reads, 0, '접어 둔 확정 인계만 본다');
   const plan = planStaleNotices({cards, entries: real, works, now: Date.now()});
   assert.deepEqual(plan.map(p => [p.recipient, p.keys]), [[B, [f.execution]]]);
+});
+
+// ---- 오늘 패널(TODO-950) ----
+// 운영과 같은 상태표 경로와 옛 원장 배열 경로. 판독기를 직접 불러 포트를 열지 않는다.
+const todayReaders = home => [
+  ['상태표', createDashboardTodayReader(home, {listSessions: () => []})],
+  ['원장 배열', createDashboardTodayReader(home, {listSessions: () => [], readEntries: () => readLedger(home)})]];
+const todayUrl = home => new URL(`http://x/api/dashboard/today?project=${encodeURIComponent(home)}`);
+for (const [name, act, owner] of CASES) test(`오늘 패널 경보 ${name} → ${owner} 몫`, t => {
+  const f = stage(t), readers = todayReaders(f.home);
+  // 같은 판독기로 인계 앞뒤를 읽는다: 기억해 둔 집계가 인계를 놓치지 않아야 한다.
+  const look = step => {
+    for (const [route, read] of readers) {
+      const {attention: {alerts}, repos} = read(todayUrl(f.home));
+      assert.equal(alerts.count, 1, `${route} ${step}`);
+      assert.deepEqual([alerts.items[0].recipient, alerts.items[0].workKey, alerts.items[0].repo], [A, WORK, 'demo'],
+        `${route} ${step}: 받는 이는 받은 그대로, 업무·저장소는 지금 책임 감독의 것`);
+      assert.equal(repos.find(r => r.repo === 'demo')?.alerts, 1, `${route} ${step} 저장소 요약`);
+    }
+  };
+  look('인계 전');act(f);look('인계 뒤');
+  f.table(owner);
+  assert.equal(get(snapshots(f.home)[0][1], 'status?repo=demo').alerts.count, 1, '현황 화면과 같은 수');
+});
+
+test('오늘 패널: 인계 뒤에 온 같은 이름 앞 경보와 무관한 이름 앞 경보는 후임 몫이 아니고, 원장을 더 읽지 않는다', t => {
+  const f = stage(t);
+  f.handover(A, B, 'transferred');
+  // 경보보다 앞선 인계는 따라가지 않는다(다시 쓴 이름). 경보 원문의 시각은 t다.
+  f.put({kind: 'alert', id: 'al-reused', alertKind: '멈춤', by: 'watch', role: 'zz-작업자', recipient: A});
+  f.put({kind: 'alert', id: 'al-other', alertKind: '멈춤', by: 'watch', role: 'zz-작업자', recipient: '다른-감독'});
+  for (const [route, read] of todayReaders(f.home)) {
+    assert.deepEqual(read(todayUrl(f.home)).attention.alerts.items.map(i => i.id), ['al-1'], route);
+    const every = read(new URL('http://x/api/dashboard/today?scope=all')).attention.alerts.items;
+    const other = every.find(i => i.id === 'al-other');
+    assert.deepEqual([other.workKey, other.repo], [null, null], `${route}: 맥락 없는 경보의 빈 값은 null이다`);
+    read(todayUrl(f.home));
+    const before = read.info();
+    read(todayUrl(f.home));
+    assert.equal(read.info().ledger, before.ledger, `${route}: 바뀐 것이 없으면 원장을 다시 읽지 않는다`);
+    assert.equal(before.ledger, 1, `${route}: 첫 조회의 원장 읽기는 한 번뿐이다`);
+  }
+});
+
+// ---- 카드의 후속 담당·업무 차례(TODO-952), work show의 현재 책임(TODO-951) ----
+const followups = f => {
+  const show = workCommand(['show', WORK], {}, {home: f.home, by: '사람'});
+  return {show, 'work show': show.followup,
+    목록: operationsFlowSummaries(f.home, [f.works.get(WORK)]).get(WORK).followup,
+    상세: operationsFlowDetail(f.home, WORK).followup};
+};
+// 실행은 보류(후속 담당 = resolutionOwner), 업무는 차례와 다음 행동을 적은 상태.
+function handed(t, {resolutionOwner = A, turnOwner = A, status = 'open'} = {}) {
+  const f = stage(t, {done: false});
+  const card = (patch, by = A) => {
+    f.step();f.cards.update(f.execution, patch, {revision: f.cards.get(f.execution).revision, by, note: '시험'});
+  };
+  card({status: 'hold', resolutionOwner, nextAction: '재개 판단'});
+  f.change('update', {turnOwner, nextAction: '정리', ...(status === 'hold' ? {status} : {})});
+  const expect = ([execution, work], why = '') => {
+    const {show, ...views} = followups(f);
+    for (const [view, followup] of Object.entries(views)) {
+      assert.deepEqual([followup.executions[0].owner, followup.owner], [execution, work], `${view} ${why}`);
+    }
+    return show;
+  };
+  return {...f, card, expect};
+}
+for (const [name, act, owner] of CASES) for (const status of ['open', 'hold']) {
+  test(`후속 담당·차례에 적힌 선임 이름(${status}) ${name} → ${owner}`, t => {
+    const f = handed(t, {status});
+    f.expect([A, A], '인계 전');
+    act(f);
+    f.expect([owner, owner], '인계 뒤');
+    f.card({title: '제목만 고침'}, owner);
+    f.expect([owner, owner], '카드의 다른 칸을 고친 뒤');
+    assert.deepEqual([f.cards.get(f.execution).resolutionOwner, f.works.get(WORK).turnOwner], [A, A], '저장 원문');
+  });
+}
+
+test('후속 담당을 읽을 때 카드 이력은 확정된 인계 뒤에 고친 카드만 한 번 읽는다', t => {
+  const f = handed(t), {prepare} = DatabaseSync.prototype;
+  let reads = 0;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
+    const statement = prepare.call(this, sql, ...rest);
+    if (!/^SELECT payload AS payload FROM events WHERE stream=\? ORDER BY seq$/.test(sql)) return statement;
+    const {iterate} = statement;
+    statement.iterate = (...args) => { if (args.includes(`cards/${f.execution}/events.jsonl`)) reads++;return iterate.apply(statement, args); };
+    return statement;
+  });
+  const count = () => { reads = 0;operationsFlowSummaries(f.home, [f.works.get(WORK)]);return reads; };
+  const base = count(); // 요약이 원래 하던 읽기
+  f.handover(A, B, 'prepared', 'accepted');f.card({title: '확정 전 고침'});
+  assert.equal(count() - base, 0, '확정 전');
+  f.handover(A, B, 'transferred');
+  assert.equal(count() - base, 0, '확정 뒤, 카드를 고치지 않음');
+  f.card({title: '확정 뒤 고침'}, B);
+  assert.equal(count() - base, 1, '확정 뒤 고친 카드');
+});
+
+test('목록을 읽은 뒤에 붙은 카드 갱신은 앞서 읽은 카드의 후속 담당을 뒤집지 않는다(a31cf522-2)', t => {
+  const f = handed(t);
+  f.handover(A, B, 'transferred');
+  f.card({title: '제목만 고침'}, B);
+  const work = f.works.get(WORK), inputs = storageSnapshot(f.home, () => readOperationsFlowInputs(f.home, [work]));
+  const owner = (...given) => operationsFlowSummaries(f.home, [work], ...given).get(WORK).followup.executions[0].owner;
+  assert.equal(owner({inputs}), B);
+  f.card({resolutionOwner: '다른-감독'}, B);
+  assert.equal(owner({inputs}), B, '앞서 읽은 카드는 그 시점의 이력으로만 판정한다');
+  assert.equal(owner(), '다른-감독', '새로 읽으면 새 담당이다');
+});
+
+test('인계와 무관한 이름과 인계 뒤에 다시 적은 이름은 바꾸지 않는다', t => {
+  for (const who of ['@user', WORKER, '다른-감독']) {
+    t.mock.timers.reset();
+    const f = handed(t, {resolutionOwner: who, turnOwner: who});
+    f.handover(A, B, 'transferred');
+    f.expect([who, who], who);
+  }
+  t.mock.timers.reset();
+  const f = handed(t);
+  f.handover(A, B, 'transferred');
+  f.card({resolutionOwner: '다른-감독'}, B);f.card({resolutionOwner: A}, B);
+  f.change('update', {turnOwner: A}, B);
+  f.expect([A, A], '인계 뒤 선임 이름으로 다시 지정');
+  f.card({title: '제목만 고침'}, B);
+  f.expect([A, A], '다시 지정한 뒤 다른 칸을 고침');
+});
+
+for (const [name, act, owner] of CASES) test(`work show effectiveOwner ${name} → ${owner}, owner 원문은 그대로`, t => {
+  const f = stage(t);
+  act(f);
+  const show = workCommand(['show', WORK], {}, {home: f.home, by: '사람'});
+  assert.deepEqual([show.owner, show.effectiveOwner], [A, owner]);
 });
