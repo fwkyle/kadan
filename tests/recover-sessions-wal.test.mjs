@@ -175,6 +175,23 @@ test('정상 종료 원장을 읽는 사이 쓰는 프로세스가 붙으면 결
   });
 });
 
+test('읽는 사이 보조 파일이 잠깐 생겼다 사라져도 실패로 끝내지 않고 다시 읽는다', t => {
+  const f = closed(t), wal = dbOf(f.home) + '-wal';
+  let reads = 0, seen = false;
+  patch(t, DatabaseSync.prototype, 'close', close => function () {
+    close.call(this);
+    if (++reads === 1) fs.writeFileSync(wal, '');
+  });
+  // 도구가 생긴 것을 본 직후(-shm까지 확인한 뒤) 사라진다.
+  patch(t, fs, 'existsSync', exists => file => {
+    const found = exists(file);
+    if (reads === 1 && !seen) { seen = true; fs.renameSync(wal, path.join(f.root, 'gone-wal')); }
+    return found;
+  });
+  assert.deepEqual(names(readHere(f)), ALL);
+  assert.deepEqual([reads, seen], [2, true]);
+});
+
 test('-wal 사본을 뜨는 사이 원장이 바뀌면 사본을 버리고 다시 읽는다', async t => {
   for (const keep of [true, false]) await t.test(keep ? '합쳐진 뒤 새 -wal이 시작됨(옛 본 파일과 새 -wal이 섞임)' : '합쳐지고 -wal이 사라짐', t => {
     // 표가 여러 쪽으로 늘어야 섞인 사본이 오류 없이 줄을 잃는다. 한 쪽이면 새 -wal에 앞의 줄이 모두 다시 실린다.

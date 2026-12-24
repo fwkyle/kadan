@@ -91,7 +91,8 @@ export function readRoleEvents(file) {
   for (let attempt = 0; attempt < READ_ATTEMPTS; attempt += 1) {
     const before = ledgerState(db);
     const changed = () => JSON.stringify(ledgerState(db)) !== JSON.stringify(before);
-    const assertUnchanged = () => { if (changed()) throw new Error('읽는 사이 원장이 바뀜'); };
+    const moved = new Error('읽는 사이 원장이 바뀜');
+    const assertUnchanged = () => { if (changed()) throw moved; };
     try {
       if (before.wal && before.shm) return readWithCli(db);
       if (before.wal) return readFromCopy(db, assertUnchanged);
@@ -99,7 +100,7 @@ export function readRoleEvents(file) {
       assertUnchanged();
       return out;
     } catch (error) {
-      if (!changed()) throw error;
+      if (error !== moved && !changed()) throw error; // 잠깐 생겼다 사라진 보조 파일도 바뀐 것으로 친다
       failure = error;
     }
   }
