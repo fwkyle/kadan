@@ -188,6 +188,46 @@ test('wait: 다른 카드의 화면 표시만으로는 끝나지 않고, 카드 
   assert.deepEqual(loop([sent(1, 'c'), row('done', 2, {result: 'ok'}), mail(3, {baselineMarkers: [marker]})], 'c', 'solo'), [0, ['solo']]);
 });
 
+// 기준선 있음/없음 × 다른 카드 표시가 대기 전부터/대기 중에. 어느 쪽이든 그 카드는 others 한 번만 나온다.
+test('wait: 조용히 멈췄을 때 화면에 남은 다른 카드의 표시를 카드마다 하나씩 others로 돌려준다', () => {
+  const quiet = (baselineMarkers, first, then = first, incremental = false) => {
+    const from = row('send', 1, {baselineMarkers}), recorded = [];
+    let reads = 0;
+    const floor = {name: 'fake', waitForChange() {}, read: () => ({text: reads++ ? then : first, incremental: incremental && reads > 1})};
+    const r = runWaitLoop({floor, session, role, intervalMs: 1, timeoutMs: 1000, quietMs: 0, cards: [], baselineMarkers,
+      noteExisting: !baselineMarkers, record: e => recorded.push(e),
+      hook: {home: process.env.KADAN_HOME, since: from.t, taskMatches: hookTaskMatcher({dispatch: from})}});
+    assert.deepEqual([r.code, r.reason, recorded], [2, 'quiet', []]);
+    return [r.existing, r.others];
+  };
+  const b = {taskId: 'b', result: 'ok'}, shown = 'KADAN:DONE b ok\n';
+  assert.deepEqual(quiet([], shown), [undefined, [b]], '기준선 있음, 대기 전부터');
+  assert.deepEqual(quiet([b], shown), [undefined, [b]], '발령 때 이미 있던 표시도 화면에 보이면 알린다');
+  assert.deepEqual(quiet([], '', shown), [undefined, [b]], '기준선 있음, 대기 중에');
+  assert.deepEqual(quiet(undefined, shown), [[b], [b]], '기준선 없음, 대기 전부터');
+  assert.deepEqual(quiet(undefined, '', shown), [undefined, [b]], '기준선 없음, 대기 중에');
+  assert.deepEqual(quiet(undefined, shown, '새 글\n', true), [[b], [b]], '이어 읽는 바닥에서도 처음 화면의 표시를 잃지 않는다');
+  assert.deepEqual(quiet(undefined, 'KADAN:DONE b failed\n', 'KADAN:DONE b failed\n' + shown),
+    [[{taskId: 'b', result: 'failed'}], [b]], '결과가 바뀌면 마지막 것 하나');
+  assert.deepEqual(quiet([], '하는 중\n'), [undefined, undefined]);
+  assert.deepEqual(quiet(undefined, 'KADAN:DONE c ok\n'), [[marker], undefined], '대기 대상 자신의 표시는 다른 카드가 아니다');
+});
+
+test('wait: 다른 카드의 표시만 있으면 정지 보고 문구는 그대로 두고 구분 한 줄을 더한다', tmux, () => {
+  const other = /^다른 카드 마커: taskId=b 결과=ok — 대기 대상이 아님, 완료로 기록하지 않음$/gm;
+  for (const [name, baselineMarkers, said] of [['기준선 있음', [], '마커 없음'], ['기준선 없음', undefined, '새 마커 없음']]) {
+    const r = waitCase('앞 일\\nKADAN:DONE b ok\\n새 일을 하는 중\\n', [{kind: 'send', taskId: 'c', baselineMarkers, t: at(1)}]);
+    assert.equal(r.status, 2, name + r.stdout + r.stderr);
+    assert.ok(r.stdout.includes(`초간 출력 없음, ${said} — 사람 확인 필요`), `${name}: ${r.stdout}`);
+    assert.equal(r.stdout.match(other)?.length, 1, `${name}: ${r.stdout}`);
+    assert.doesNotMatch(r.stdout, /시작 전부터 있던 마커/, '같은 표시를 두 줄로 말하지 않는다');
+    assert.equal(r.done.length, 0, name);
+  }
+  const own = waitCase('KADAN:DONE c ok\\n', [{kind: 'send', taskId: 'c', t: at(1)}]);
+  assert.match(own.stdout, /시작 전부터 있던 마커: taskId=c 결과=ok/);
+  assert.doesNotMatch(own.stdout, /다른 카드 마커/);
+});
+
 test('wait 기준: 연결이 끊긴 정식 주소의 발령은 같은 짧은 ID의 정상 발령을 가리지 않는다', () => {
   const cards = [{key: 'r/c', id: 'c'}], pick = entries => waitBaseSend({entries, session, role, cards});
   const valid = row('send', 1, {executionKey: 'r/c'}), broken = row('send', 2, {executionKey: 'missing/c'});
