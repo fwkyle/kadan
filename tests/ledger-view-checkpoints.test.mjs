@@ -232,22 +232,26 @@ test('트리거가 없어도 원본이 그대로면 전체 대조 뒤 재생하�
   assert.ok(next.hashes < CHECKPOINT_EVERY, `다음 첫 조회는 다시 꼬리만: ${next.hashes}회`);
 });
 
-test('옛 v1 조회 파일은 건드리지 않고 v2 파일을 새로 만들며, v2의 모르는 버전은 거절한다', () => {
+test('옛 v1·v2 조회 파일은 건드리지 않고 v3 파일을 새로 만들며, v3의 모르는 버전은 거절한다', () => {
   const home = filledHome();
-  const v1 = path.join(home, '.cache', 'ledger-view-v1.sqlite');
-  fs.mkdirSync(path.dirname(v1), {recursive:true});
-  const old = new DatabaseSync(v1);
-  old.exec('PRAGMA application_id=1262767154; PRAGMA user_version=1; CREATE TABLE meta(key TEXT, value TEXT)');
-  old.close();
-  const before = fs.readFileSync(v1), stat = fs.statSync(v1);
+  const olds = [1, 2].map(version => {
+    const file = path.join(home, '.cache', `ledger-view-v${version}.sqlite`);
+    fs.mkdirSync(path.dirname(file), {recursive:true});
+    const db = new DatabaseSync(file);
+    db.exec(`PRAGMA application_id=1262767154; PRAGMA user_version=${version}; CREATE TABLE meta(key TEXT, value TEXT)`);
+    db.close();
+    return {file, bytes:fs.readFileSync(file), mtimeMs:fs.statSync(file).mtimeMs};
+  });
   readLedgerViewPage(home);
-  assert.equal(ledgerViewPath(home), path.join(home, '.cache', 'ledger-view-v2.sqlite'));
-  assert.deepEqual(fs.readFileSync(v1), before);
-  assert.equal(fs.statSync(v1).mtimeMs, stat.mtimeMs);
-  const v2 = new DatabaseSync(ledgerViewPath(home));
+  assert.equal(ledgerViewPath(home), path.join(home, '.cache', 'ledger-view-v3.sqlite'));
+  for (const old of olds) {
+    assert.deepEqual(fs.readFileSync(old.file), old.bytes);
+    assert.equal(fs.statSync(old.file).mtimeMs, old.mtimeMs);
+  }
+  const v3 = new DatabaseSync(ledgerViewPath(home));
   try {
-    assert.equal(v2.prepare('PRAGMA user_version').get().user_version, 2);
-    v2.exec('PRAGMA user_version=3');
-  } finally {v2.close();}
+    assert.equal(v3.prepare('PRAGMA user_version').get().user_version, 3);
+    v3.exec('PRAGMA user_version=4');
+  } finally {v3.close();}
   assert.throws(() => firstOpen(home), /버전/);
 });

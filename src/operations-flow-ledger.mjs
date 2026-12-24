@@ -1,6 +1,6 @@
 // Why: `kadan work list`·`work show`가 업무 몇 건의 후속 상태를 보려고 원장 22만 줄을 모두 객체로 만들었다
 // (2026-12-22 실측 2.9~10.2초, TODO:KDN-TODO-769). 판정이 쓰는 줄만 본문을 받고, 나머지는 SQL이 꺼낸 몇 칸으로 검사만 한다.
-// 조회 캐시(ledger-view-v2)는 열지 않는다: 단발 명령이 여는 것만으로 캐시 쓰기 잠금을 0.3초 쥔다.
+// 조회 캐시(ledger-view-v3)는 열지 않는다: 단발 명령이 여는 것만으로 캐시 쓰기 잠금을 0.3초 쥔다.
 import {readLinkedLedger} from './ledger.mjs';
 
 const LINKED=new Set(['send','done','watch-ai-call']);

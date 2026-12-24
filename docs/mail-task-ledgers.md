@@ -27,7 +27,8 @@ SQLite에서는 같은 `kadan.sqlite` 안의 스트림을 구분한다. 별도 D
 
 - `send --task`는 우편의 `send`와 작업의 `dispatch`를 같은 `mailId`·`dispatchId`로 연결한다. 일반 편지의 업무·실행 연결(`--work`, `--execution`)은 작업 발령이 아니다.
 - `readTaskLedger(home)`는 계획·발령·완료 사건, `readSystemLedger(home)`는 시스템 사건을 반환한다. 과거 겸용 `send`는 작업 조회에서 `dispatch`로 읽으며 과거 원문은 바꾸지 않는다.
-- `readMailLedger(home)`는 우편 사건에 더해 책임 계산용 확정 `handover/transferred`와 `completionMailId`가 있는 `done`을 원래 저장 순서로 반환한다. 완료 근거는 짧은 실행 ID와 정식 주소가 섞인 자동 결과 우편도 원본 발령에 대한 유효한 최종 답변인지 검증하는 데 사용한다. `done`은 작업 원장, 확정 인계는 시스템 원장에 각각 한 번만 저장하며 우편 원장에 사본을 저장하지 않는다.
+- `readMailLedger(home)`는 우편 사건에 더해 책임 계산용 확정 `handover/transferred`와 `done`을 원래 저장 순서로 반환한다(우편함 조회 `readMailboxLedger`도 같다). `completionMailId`가 없는 `done`도 넣는다. 다른 역할·다른 저장소의 완료까지 세어야 짧은 실행 ID가 어느 카드인지 전체 읽기와 똑같이 정해지기 때문이다. 완료 근거는 짧은 실행 ID와 정식 주소가 섞인 자동 결과 우편도 원본 발령에 대한 유효한 최종 답변인지 검증하는 데 사용한다. `done`은 작업 원장, 확정 인계는 시스템 원장에 각각 한 번만 저장하며 우편 원장에 사본을 저장하지 않는다.
+- 같은 역할·같은 주소의 `done`은 조회마다 첫 줄만 남긴다. 확정 인계(`handover/transferred`)의 `taskIds`에 적힌 실행은 넘긴 역할의 완료 기억을 풀어, 그 역할이 다시 발령받아 낸 완료를 중복으로 접지 않는다. 같은 인계가 다시 저장돼도 한 번만 푼다. `r/x` 인계는 `r/x`와 저장소 없이 적은 `x`의 완료만 풀고 `s/x`는 그대로 둔다. 짧은 `x`로 적힌 인계는 그때까지 원장에 나온 `x`의 정식 주소가 둘 이상이면 풀지 않는다(카드 목록이 아니라 원장으로 가린다). 인계 줄이 없는 작업 조회(`readTaskLedger`)는 풀지 않는다.
 - `readLedger(home)`는 기존 호출자를 위한 통합 호환 조회다. 작업 발령은 기존 `send` 형태로 한 번 노출하며 새 `dispatch`를 중복 노출하지 않는다. 원장별 건수를 더한 값은 호환 조회 건수와 다를 수 있다.
 - `readSendLedger(home)`는 우편 전송 길(`send`·`mail`·`dispatch`) 전용 통합 조회다. `readLedger`와 똑같이 원장 전체를 읽고 검증하며(손상 감지가 같다), 결과에서 전송 길이 읽지 않는 감시 사건 여섯 종류(`watch-cycle`·`watch-ai-request`·`watch-ai-call`·`watch-ai-report`·`watch-scope`·`watch-ai-retired`)만 뺀다. 나머지 줄의 내용과 순서는 같다. 우편함 세대 판정이 읽는 `watch-mail-reminder`는 남긴다. 전송 길의 코드가 뺀 종류를 읽게 되면 목록(`SEND_UNUSED_KINDS`)에서 빼야 하고, `tests/send-ledger-narrow.test.mjs`가 소비 모듈을 지킨다.
 - 우편함 명령(`inbox`·`mail`·`send`)은 위 조회를 통째로 읽지 않고 **같은 결과를 내는 좁은 읽기**를 쓴다(2026-11-27).
