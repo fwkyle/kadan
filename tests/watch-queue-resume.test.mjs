@@ -77,6 +77,37 @@ test('Enter 뒤 배너가 남은 채 화면만 바뀌면 다시 보내지 않고
   await f.tick(); assert.equal(f.sent.length,2);
 });
 
+// 화면을 못 읽은 순회(null·글자가 아닌 값·빈 화면)는 배너가 사라졌다는 근거가 아니다. 내용이 있는 화면에 배너가 없을 때만 사라진 것으로 적는다.
+test('Enter 뒤 화면 읽기 실패는 배너 소거가 아니다 — 추가 Enter 0번, 실제로 사라졌다 다시 뜰 때만 1번',async()=>{
+  const moved=`다른 출력\n\n  ${QUEUE_BANNER}\n\n› \n`, again=`새 출력\n\n  ${QUEUE_BANNER}\n\n› \n`;
+  // [이름, Enter 뒤 순회마다 보인 화면, 추가 Enter 수, cleared 기록 수]
+  for(const [label,screens,extra,cleared] of [
+    ['(a) 읽기 실패가 이어짐',[null,undefined,{},null,42],0,0],
+    ['(b) 실패 뒤 배너 그대로·다른 줄만 바뀜',[null,moved],0,0],
+    ['(b) 실패와 화면 변경이 번갈아 옴',[null,moved,null,again,undefined,bannerScreen],0,0],
+    ['(c) 글자로 읽힌 화면에서 사라졌다 다시 뜸',[idle,again],1,1],
+    ['(c) 실패 뒤 실제로 사라졌다 다시 뜸',[null,idle,null,again],1,1],
+    // tmux는 화면 읽기에 실패하면 빈 글자를 준다(floor-tmux.mjs capturePane). 빈·공백 화면은 읽기 실패와 같다.
+    ['(a) 빈·공백 화면이 이어짐',['','   \n','\n\n'],0,0],
+    ['(b) 빈·공백 화면 뒤 배너 그대로·다른 줄만 바뀜',['',moved,'   \n',again],0,0],
+    ['(c) 빈·공백 화면이 끼어도 실제로 사라졌다 다시 뜸',['',idle,'   \n',again],1,1],
+  ]) {
+    const f=fixture(); await f.tick(); assert.equal(f.sent.length,1,label);
+    for(const screen of screens){f.seen.screen=screen;await f.tick();}
+    assert.deepEqual([f.sent.length-1,f.entries.filter(e=>e.transition==='cleared').length],[extra,cleared],label);
+  }
+});
+
+test('Enter 직후 짧은 확인에서도 글자가 아니거나 빈 화면은 배너 소거로 적지 않는다',async()=>{
+  for(const value of [null,undefined,{},42,'','   \n']){
+    const f=fixture(), label=JSON.stringify(value)??'undefined'; f.opts.readScreen=()=>value;
+    await f.tick();
+    assert.equal(f.entries.at(-1).transition,'none',label);
+    f.seen.screen=`다른 출력\n\n  ${QUEUE_BANNER}\n\n› \n`; await f.tick();
+    assert.equal(f.sent.length,1,label);
+  }
+});
+
 test('안전 조건 불충족은 이유별 경보 1회이고 Enter는 0회다',async()=>{
   // PID 불일치
   {const f=fixture(); f.seen.expectedPid=2; const a=await f.tick();

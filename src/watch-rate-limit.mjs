@@ -89,7 +89,7 @@ export class RateLimitRetry {
       const newInput = pending && inputAfter(last.at);
       // 원래 오류 지문을 남긴다: 새 지시 뒤에도 같은 오류 화면이 남아 있으면 아래 '같은 오류' 검사가 다시 예약하지 않는다.
       const cancelForInput = () => emit('cancelled', {reason:'input-changed', fingerprint:last.fingerprint});
-      // 새 지시가 아닌 취소(화면 변경·send-held)는 지문 칸을 비워 다시 예약할 수 있게 한다.
+      // 새 지시가 아닌 취소(화면 변경·send-held·전송 직전 확인 오류)는 지문 칸을 비워 다시 예약할 수 있게 한다.
       // 대신 이 두 값을 남겨, 그 예약 뒤에 새 지시가 들어왔으면 아래 예약 직전 검사가 같은 오류를 막는다.
       const prior = () => ({priorFingerprint:last.fingerprint, scheduledAt:last.at});
       if (!eligible || !error || error.blocked) {
@@ -109,6 +109,8 @@ export class RateLimitRetry {
         const ready = fresh(session, seen, taskId, error.fingerprint);
         // solo만: 사람이 그 창을 쓰는 중이면 기록·횟수 소모 없이 예약을 남기고 다음 주기에 처음부터 다시 확인한다.
         if (ready === 'held') continue;
+        // 확인하다 난 오류(원장 잠김 등)는 상태가 바뀐 것이 아니다: 보내지 않고 취소하되 지문 칸을 비워 다음 순회에 다시 예약한다.
+        if (ready === 'error') { emit('cancelled', {reason:'pre-send-check-failed', ...prior()}); continue; }
         if (!ready) {
           emit('cancelled', {reason:'pre-send-changed', fingerprint:last.fingerprint}); continue;
         }

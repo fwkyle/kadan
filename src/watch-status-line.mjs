@@ -47,6 +47,10 @@ const BLANK_OR_RULE = /^[\s─━]*$/u;
 // claude가 요약 줄과 입력 줄 사이에 띄우는 세션 평가 설문 두 줄(실제 화면에서 확인한 문구 그대로). 답 본문이 아니라 화면 요소다.
 const CLAUDE_SURVEY = /^● How is Claude doing this session\?|^\s+1: Bad\s+2: Fine\s+3: Good\s+0: Dismiss\s*$/u;
 const CLAUDE_INPUT = /^\s*[❯>]\s*$/u;
+// agy 1.5.10: 일하는 동안에도 빈 `>` 입력칸이 보이고, 입력칸 아래 가로줄 바로 다음 줄(바닥글)의 왼쪽 글만
+// `? for shortcuts`에서 `esc to cancel`로 바뀐다(senior-agy-screen.mjs·agyQuotaLine과 같은 화면 규약). 경과 시계는 없다.
+const AGY_RULE = /^─{10,}\s*$/u;
+const AGY_WORKING_FOOTER = /^esc to cancel(?:\s|$)/u;
 
 // `12s` `5m 12s` `1h 02m 03s`를 초로. 다른 모양은 null이다.
 export function parseClock(text) {
@@ -78,12 +82,23 @@ function workingHit(all) {
   return null;
 }
 
+// 화면 끝이 agy의 일하는 바닥글인가: 가로줄 / `>`로 시작하는 입력칸(이어진 줄은 두 칸 들여쓰기) / 가로줄 / `esc to cancel …`(마지막 줄).
+// 본문·붙여 넣은 글·완성 목록(바닥글 여러 줄)에 같은 글자가 있어도 이 자리가 아니면 아니다.
+function agyWorking(all) {
+  const bottom = all.length - 2;
+  if (bottom < 0 || !AGY_WORKING_FOOTER.test(all[bottom + 1]) || !AGY_RULE.test(all[bottom])) return false;
+  const top = all.findLastIndex((line, i) => i < bottom && AGY_RULE.test(line));
+  const composer = top < 0 ? [] : all.slice(top + 1, bottom);
+  return /^>(?:\s|$)/u.test(composer[0] ?? "") && composer.slice(1).every((line) => /^(?:\s{2}|\s*$)/u.test(line));
+}
+
 // kind: working(일하는 표시 있음) | idle(일하는 표시 없음 + 빈 입력창) | unknown(그 밖)
 // clockSec: 일하는 줄의 경과 시계(초). 읽지 못하면 null.
 export function readStatusLine(screenText) {
   const all = screenLines(screenText);
   const working = workingHit(all);
   if (working) return { kind: "working", tool: working.tool, clockSec: parseClock(working.clockText) };
+  if (agyWorking(all)) return { kind: "working", tool: "agy", clockSec: null };
   // idle 판정의 빈 입력 줄은 예전처럼 끝 14줄에서만 찾는다.
   const lines = all.slice(Math.max(0, all.length - BOTTOM_LINES));
   const input = lines.findLast((line) => CODEX_INPUT.test(line) || CLAUDE_INPUT.test(line));
