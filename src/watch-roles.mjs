@@ -88,7 +88,8 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
       const previous = generations.get(entry.session);
       const pid = entry.panePid ?? entry.rottiePid;
       // start는 살아 있는 세션을 다시 열 때도 기록된다. 창의 reused 값과 프로세스 세대는 별개다.
-      const reused = previous && pid != null && String(pid).trim() !== '' &&
+      // 명령 있는 start는 PID가 같아도 언제나 새로 띄운 세대다(lifecycle-tail.mjs의 공통 세대 규칙).
+      const reused = previous && !hasLaunchCmd(entry) && pid != null && String(pid).trim() !== '' &&
         String(pid) === String(previous.panePid ?? previous.rottiePid) && previous.role === entry.role &&
         (previous.floor ?? 'tmux') === (entry.floor ?? 'tmux') &&
         (entry.floor !== 'rottie' || previous.rottieTerminalId === entry.rottieTerminalId);
@@ -144,7 +145,6 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
     ? readSpool(hookHome ?? ledgerHome()) : [];
   for (const [session, start] of starts) {
     // 다시 친 start에는 실행기가 없고 시각도 다르다: 지금 세대를 띄운 기록에서 읽는다(세션마다 Map 조회 한 번, 원장 재읽기 없음).
-    // 마지막 start에 명령이 있으면 그것이 띄운 기록이다(PID가 우연히 같은 옛 세대의 실행기를 잇지 않는다).
     const generation = generations.get(session) ?? start;
     const monitored =
       monitoredSessions == null || monitoredSessions.has(session);
@@ -187,7 +187,7 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
       alive: Boolean(live),
       pid: live?.pid ?? null,
       expectedPid,
-      harness: harnessOf(hasLaunchCmd(start) ? start : generation),
+      harness: harnessOf(generation),
       digest: screen == null ? null : changeDigest(screen),
       screen,
       screenError,

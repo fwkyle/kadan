@@ -9,6 +9,7 @@
 import { choiceDialog } from './choice-dialog.mjs';
 import { CLAUDE_LOGIN_TIMEOUT, claudeLimitLine } from './claude-limit-line.mjs';
 import { claudeLimitMenu, hasLimitMenuText } from './claude-limit-menu.mjs';
+import { hasLaunchCmd } from './lifecycle-tail.mjs';
 import { SECRETARY } from './mailbox.mjs';
 import { superProfiles } from './super-role.mjs';
 import { readStatusLine } from './watch-status-line.mjs';
@@ -21,16 +22,17 @@ export function isSecretaryCaller(entries, role) {
   return Boolean(role) && (role === SECRETARY || superProfiles(entries).get(role) === 'secretary');
 }
 
-// 지금 세대를 연 start. 감시기(watch-roles.mjs)와 같이, 살아 있는 세션을 다시 연 start(같은 PID·역할·바닥)는
-// 세대를 새로 열지 않는다.
+// 지금 세대를 연 start. 감시기(watch-roles.mjs)와 같이, 살아 있는 세션을 다시 연 start(명령 없음, 같은 PID·역할·바닥)는
+// 세대를 새로 열지 않는다. 명령 있는 start는 PID가 같아도 새 세대다.
 function generationStart(entries, session) {
   let first = null;
   for (const entry of entries) {
     if (entry?.session !== session) continue;
     if (entry.kind === 'stop') first = null;
     if (entry.kind !== 'start') continue;
-    const reused = first && String(entry.panePid ?? '') !== '' && String(entry.panePid) === String(first.panePid)
-      && first.role === entry.role && (first.floor ?? 'tmux') === (entry.floor ?? 'tmux');
+    const reused = first && !hasLaunchCmd(entry) && String(entry.panePid ?? '') !== ''
+      && String(entry.panePid) === String(first.panePid) && first.role === entry.role
+      && (first.floor ?? 'tmux') === (entry.floor ?? 'tmux');
     if (!reused) first = entry;
   }
   return first;

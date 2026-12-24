@@ -16,6 +16,8 @@ import {watchRoleState} from '../src/watch-role-facts.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {appendSpool} from '../src/stop-hook-spool.mjs';
 import {listOf} from './helpers/watch-entries.mjs';
+import {advanceStart} from '../src/lifecycle-tail.mjs';
+import {generationStartedAt} from '../src/secretary-nudge.mjs';
 
 const at = n => new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString();
 const a = 'fixture-role-a', b = 'fixture-role-b';
@@ -74,11 +76,55 @@ test('다시 친 start는 띄운 기록의 실행기를 잇고, 명령 있는 st
   };
   for (const entry of [start(a, 0, {cmd, harness:'codex'}), send(a, 1), start(a, 2)]) state.append(entry);
   assert.deepEqual(seen(), ['codex', at(0), 1]);
-  // 재부팅 뒤 PID가 우연히 같은 새 프로세스: 옛 실행기를 잇지 않는다(시각·발령은 비서 깨움과 같은 옛 재사용 규칙 그대로다).
+  // stop 없이 사라진 뒤 PID가 우연히 같은 새 프로세스: 실행기·시각·발령 모두 옛 세대를 잇지 않고, 다시 쳐도 돌아가지 않는다.
   state.append(start(a, 3, {cmd:'claude --model opus', harness:'claude'}));
-  assert.deepEqual(seen(), ['claude', at(0), 1]);
-  for (const entry of [stop(a, 4), start(a, 5)]) state.append(entry);
-  assert.deepEqual(seen(), [null, at(5), 0]);
+  assert.deepEqual(seen(), ['claude', at(3), 0]);
+  for (const entry of [send(a, 4), start(a, 5)]) state.append(entry);
+  assert.deepEqual(seen(), ['claude', at(3), 1]);
+  for (const entry of [stop(a, 6), start(a, 7)]) state.append(entry);
+  assert.deepEqual(seen(), [null, at(7), 0]);
+});
+
+test('띄운 기록이 있는 세대의 시각은 공통 세대 규칙(advanceStart)과 모든 순서에서 같고, 두 읽기 길도 같다', () => {
+  const floor = {list:() => [{session:session(a), pid:11}], read:() => 'quiet'};
+  const make = {L:n => start(a, n, {cmd:'claude --model opus'}), R:n => start(a, n), P:n => start(a, n, {panePid:12}),
+    S:n => stop(a, n)};
+  let compared = 0;
+  const walk = order => {
+    if (order.length === 5) return;
+    for (const step of Object.keys(make)) {
+      const next = [...order, step], entries = next.map((name, n) => make[name](n));
+      const state = entries.reduce((value, entry) => advanceStart(value, entry), null);
+      if (state?.launch) {
+        compared++;
+        const seen = collectRoles(floor, entries).observations.get(session(a));
+        // 끈 세션은 세대가 없어 마지막 start를 보인다(기존 동작). 켜진 세션만 견준다.
+        if (!state.stopped) {
+          assert.equal(seen.startedAt, state.launch.t, next.join(''));
+          assert.equal(generationStartedAt(entries, session(a)), state.launch.t, next.join(''));
+        }
+      }
+      walk(next);
+    }
+  };
+  walk([]);
+  assert.ok(compared > 100);
+  const state = fixture();
+  for (const [n, step] of [...'LRLRPLSRLPL'].entries()) {
+    state.append(make[step](n * 2)); state.append(send(a, n * 2 + 1)); state.check();
+  }
+});
+
+test('옛 규칙으로 저장된 상태(판 1)는 다음 읽기에서 원장으로 다시 만든다', () => {
+  const state = fixture(), cmd = 'claude --model opus';
+  for (const entry of [start(a, 0, {cmd}), send(a, 1), start(a, 2, {cmd})]) state.append(entry);
+  state.check();
+  const db = new DatabaseSync(ledgerViewPath(state.home));
+  try {
+    db.exec("UPDATE watch_role_sessions SET generation_position=1");
+    db.exec("UPDATE watch_role_meta SET value=json_set(value,'$.version',1)");
+  } finally {db.close();}
+  assert.equal(state.check().value.observations.get(session(a)).startedAt, at(2));
 });
 
 test('인계는 후임의 더 늦은 발령을 덮어쓰고 Map 순서·확정 결과·undefined 속성을 보존한다', () => {

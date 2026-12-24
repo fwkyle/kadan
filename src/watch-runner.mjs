@@ -13,7 +13,7 @@ import { MailWatch } from "./watch-mail.mjs";
 import { taskIdentity, taskConnectionError } from "./task-identity.mjs";
 import { doneMarkerOf } from "./done-marker.mjs";
 import { RateLimitRetry, terminal429 } from "./watch-rate-limit.mjs";
-import { QueueResume, queuedInputBanner } from "./watch-queue-resume.mjs";
+import { QueueResume, queuedInputBanner, unreadableScreen } from "./watch-queue-resume.mjs";
 import {
   latestWatchReports,
   normalWatchVerdict,
@@ -638,7 +638,7 @@ export async function runWatch({
     lap('rateLimit');
     // 명시 큐 배너는 AI 판정 없이 결정식으로 먼저 처리한다. Enter를 보낸 세션은 이번 주기의 정체·AI 판정에서 뺀다.
     const queueHandled = observationError || !scope || sweepState.holding ? new Set() : await queueResume.tick({
-      observations:actionable, tasks:scope.entries, cards:cards??[], entries, now:cycleAt,
+      observations:actionable, tasks:scope.entries, cards:cards??[], entries, now:cycleAt, openAlerts:activeAlerts,
       fresh:(session,seen,task,fingerprint)=> {
         try {
           const currentCards=readCards();
@@ -653,9 +653,13 @@ export async function runWatch({
           if(taskIdentity(currentCards).resolve(task.taskId,task.executionKey).card?.activity!=='running')return false;
           const current=collectRoles(floor,currentEntries,new Set([session]),null,{hookHome:home||null})
             .observations.get(session);
-          return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
-            queuedInputBanner(current.screen)?.fingerprint===fingerprint;
-        } catch { return false; }
+          if(!current?.alive || String(current.pid)!==String(seen.pid) ||
+            String(current.expectedPid)!==String(seen.pid) || current.startedAt!==seen.startedAt)return false;
+          // 같은 세션인데 화면만 못 읽었다(429 재확인과 같은 구분).
+          if(current.screenError!=null || unreadableScreen(current.screen))return 'error';
+          return queuedInputBanner(current.screen)?.fingerprint===fingerprint;
+        // 확인 중 오류는 상태 변경(false)과 다르다: Enter도 기록도 없이 다음 순회에 다시 본다(watch-queue-resume.mjs).
+        } catch { return 'error'; }
       },
     });
     lap('queueResume');

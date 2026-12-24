@@ -9,6 +9,9 @@ const progressMark = /Thinking|Working|esc to interrupt|Running tool|Executing|�
 const approvalPrompt = /\[Y\/n\]|\[y\/N\]|\(y\/n\)|\(Y\/n\)|\bAllow\b|\bApprove\b|Do you want to|승인|허용하시겠|계속할까요/iu;
 const placeholder = /Ask (Devin|Codex|Claude|me)|Ask anything|무엇이든/iu;
 
+// 화면을 못 읽었는가. tmux는 읽기 실패를 빈 글자로 준다(floor-tmux.mjs capturePane).
+export const unreadableScreen = screen => typeof screen !== 'string' || screen.trim() === '';
+
 // 큐 배너가 있으면 배너~화면 끝의 지문과 안전 차단 이유를 돌려준다. unsafe가 있으면 Enter를 보내지 않는다.
 export function queuedInputBanner(screen) {
   if (typeof screen !== 'string') return null;
@@ -35,7 +38,8 @@ export class QueueResume {
     this.alerts = [];
   }
 
-  async tick({observations, tasks, cards, entries, now, fresh}) {
+  // openAlerts: 지금 열려 있는 경보. 화면을 못 읽은 순회에 열린 입력큐 경보를 그대로 잇는 데만 쓴다.
+  async tick({observations, tasks, cards, entries, now, fresh, openAlerts = []}) {
     this.alerts = [];
     const handled = new Set();
     if (!this.sendEnter) return handled;
@@ -75,13 +79,16 @@ export class QueueResume {
       // 배너가 떠 있는 동안은 경보 하나다. 지문을 id에 넣으면 배너가 남은 채 화면만 바뀌어도 새 경보 + 옛 경보 해소가
       // 주기마다 나갔다(2026-10-05 실측: 40초에 경보·해소 4쌍). 배너가 실제로 사라질 때 한 번 해소된다.
       const alertOnce = reason => this.alerts.push({id:`queue-resume:${key}`, kind:'입력큐', level:'AMBER', role:seen.role, session, line:reason});
+      // 배너가 사라진 것을 확인하지 못했으면 같은 세대·같은 실행의 열린 경보를 그대로 둔다. 빼면 해소로 닫혔다가 다음 순회에
+      // 같은 경보가 감독에게 또 간다. 원장이 아니라 열린 경보로 본다: 보내지 않음·전달 실패는 배너가 사라진 기록이 없다.
+      const keepOpen = () => this.alerts.push(...openAlerts.filter(a => a.kind === '입력큐'
+        && [exact, legacy].some(k => a.id === `queue-resume:${k}`)));
       if (!banner) {
         // 직전 Enter 뒤 배너가 사라졌으면 관찰 전환을 별도로 남긴다. 이후 새로 뜬 배너는 새 사건이다.
-        // 화면을 못 읽은 순회(tmux는 실패를 빈 글자로 준다)는 사라진 근거가 아니다: 적으면 그대로 있던 배너를
+        // 화면을 못 읽은 순회는 사라진 근거가 아니다: 적으면 그대로 있던 배너를
         // 새 사건으로 보고 Enter를 또 보낸다.
-        if (pendingSent && typeof seen.screen === 'string' && seen.screen.trim() !== '') {
-          emit('transition', {fingerprint:pendingSent.fingerprint, transition:'cleared'});
-        }
+        if (unreadableScreen(seen.screen)) { if (seen.alive) keepOpen(); }
+        else if (pendingSent) emit('transition', {fingerprint:pendingSent.fingerprint, transition:'cleared'});
         continue;
       }
       if (last?.action === 'sent' && last.fingerprint !== banner.fingerprint) emit('transition', {fingerprint:last.fingerprint, transition:'screen-changed'});
@@ -107,7 +114,11 @@ export class QueueResume {
       if (card?.activity !== 'running') continue; // 보고 대기·미보고 상태는 조용히 둔다
       if (!seen.alive) { emit('not-sent', {reason:'죽은 pane', fingerprint:banner.fingerprint}); alertOnce('세션 없음 또는 죽은 pane'); continue; }
       if (String(seen.pid) !== String(seen.expectedPid)) { emit('not-sent', {reason:'PID 불일치', fingerprint:banner.fingerprint}); alertOnce('PID 불일치 — 사람 확인 필요'); continue; }
-      if (fresh && !fresh(session, seen, assigned[0], banner.fingerprint)) {
+      const ready = fresh ? fresh(session, seen, assigned[0], banner.fingerprint) : true;
+      // 확인하다 난 오류(화면·원장 읽기 실패)는 상태가 바뀐 것이 아니다: 보내지도 적지도 않고 다음 순회에 다시 본다.
+      // 이어지면 devin 입력줄(`❭`) 꼴의 배너는 '큐대기'(queuedInputLine)가 정체 시간 기준으로 이어받는다.
+      if (ready === 'error') { keepOpen(); continue; }
+      if (!ready) {
         emit('not-sent', {reason:'전송 직전 상태 변경', fingerprint:banner.fingerprint});
         alertOnce('전송 직전 카드·세션·화면이 바뀜');
         continue;
@@ -133,7 +144,7 @@ export class QueueResume {
         await this.sleep(this.probeIntervalMs);
         let screen = null;
         try { screen = this.readScreen?.(session) ?? null; } catch { screen = null; }
-        if (typeof screen !== 'string' || screen.trim() === '') continue;
+        if (unreadableScreen(screen)) continue;
         const next = queuedInputBanner(screen);
         if (!next) { transition = progressMark.test(screen) ? 'progress' : 'cleared'; }
         else if (next.fingerprint !== banner.fingerprint) transition = 'banner-held';

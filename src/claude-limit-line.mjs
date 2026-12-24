@@ -54,6 +54,12 @@ const CLAUDE_LIMIT_FOOTER = /^\s*⚠\s+Usage limit reached\s+·\s+limit resets\s
 const CLAUDE_CONTINUING_FOOTER = /^\s*Continuing automatically (?:at \S.{0,40}|shortly)\s*·\s*Esc to cancel\b/iu;
 const WORKING_ABOVE_COMPOSER = /^\s*(?:[✻✶✳✢✽·*⏺]\s+\S+(?:…|\.\.\.)\s*\(|⎿\s+Running(?:…|\.\.\.))/u;
 
+// 입력창으로 고른 `❯` 아래에 가로선으로 위아래가 닫힌 `>` 입력칸이 있으면, 그 `❯`는 agy가 도구 출력으로 인용한 Claude 화면의 것이다
+// (agy 입력칸: 가로선 / `>` / 가로선. 실측 agy 화면은 tests/watch-agy-quota.test.mjs). Claude는 바닥글 아래에 가로선을 다시 긋지 않는다.
+const AGY_PROMPT = /^\s*>(?:\s|$)/u;
+const agyInputBelow = (lines, composer) => lines.some((line, at) => at > composer + 1 && AGY_PROMPT.test(line)
+  && COMPOSER_RULE.test(lines[at - 1]) && lines.slice(at + 1).some((below) => COMPOSER_RULE.test(below)));
+
 function trimmedLines(screen) {
   if (typeof screen !== "string") return [];
   const lines = screen.split("\n");
@@ -93,7 +99,7 @@ export function claudeLimitLine(screen) {
   }
   const lines = trimmedLines(screen);
   const composer = lines.findLastIndex((line) => ANY_COMPOSER.test(line));
-  if (composer < 0 || !CLAUDE_INPUT.test(lines[composer])) return null;
+  if (composer < 0 || !CLAUDE_INPUT.test(lines[composer]) || agyInputBelow(lines, composer)) return null;
   const footer = lines.slice(composer + 1).filter((line) => !RULE_OR_BLANK.test(line));
   if (footer.length > FOOTER_LINES
     || footer.some((line) => ANY_COMPOSER.test(line) || FENCE.test(line) || LATER_OUTPUT.test(line))) return null;
@@ -118,6 +124,7 @@ export function claudeLimitFooter(screen) {
   const lines = trimmedLines(screen);
   const composer = lines.findLastIndex((line) => ANY_COMPOSER.test(line));
   if (composer < 1 || !CLAUDE_INPUT.test(lines[composer]) || insideFence(lines, composer)) return null;
+  if (agyInputBelow(lines, composer)) return null;
   if (!(COMPOSER_RULE.test(lines[composer - 1]) || isClaudeTitleRule(lines[composer - 1]))) return null;
   if (!COMPOSER_RULE.test(lines[composer + 1] ?? "")) return null;
   const footer = lines.slice(composer + 2).filter((line) => !RULE_OR_BLANK.test(line));
