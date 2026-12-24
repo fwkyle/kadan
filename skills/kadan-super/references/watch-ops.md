@@ -17,16 +17,15 @@ pgrep -x kadan-watch
 - 짧은 이름 `kadan:<11자>`: 켠 명령줄이 짧아 긴 이름이 다 안 들어가면 실제 프로세스는 이 이름을 쓴다. 11자는 같은
   해시를 base64url로 적은 것이다. 이때도 시작 출력에는 긴 이름이 나오므로, 긴 이름만 세면 살아 있어도 0개로 보인다.
 
-그래서 다른 홈은 먼저 `KADAN_HOME=<그 홈> kadan doctor`로 본다. 두 이름을 모두 알아보고 감시기가 살아 있는지 알려 준다
-(개수는 알려 주지 않고, 그 홈에 감시 프로필이 없으면 `해당 없음`이다). 개수까지 셀 때는 두 이름을 각각 세어 더한다.
+그래서 다른 홈은 `KADAN_HOME=<그 홈> kadan tree`가 내는 JSON의 `monitoring.process`로 센다. 두 이름을 모두 그 홈의 감시기로
+알아본다. `state`는 `running`(1개)·`absent`(0개)·`duplicate`(2개 이상)·`unknown`(프로세스 목록을 못 읽음)이고, PID는
+`instances`에 있다.
 
-```bash
-name='<감시 프로세스 이름: 뒤의 긴 이름>'
-short="kadan:$(node -p 'Buffer.from(process.argv[1].slice(-16), "hex").toString("base64url")' "$name")"
-pgrep -x "$name"; pgrep -x "$short"
-```
+`kadan doctor`의 '기반 프로세스 4개' 줄도 두 이름을 알아보지만 개수는 세지 않는다. 문제가 하나라도 있으면 문제 있는 것만
+적으므로, 그 줄에 감시기가 없으면 감시기는 살아 있거나 그 홈에 감시 프로필이 없는 것이다.
 
-`pgrep -f '^kadan-watch:'`는 쓰지 않는다. 모든 다른 홈이 합쳐지고 짧은 이름은 빠진다. 아래 PID 개수 판정은 홈 하나 기준이다.
+`pgrep`으로 직접 볼 때는 짧은 이름도 `pgrep -x '<이름>'`으로 정확히 센다. `pgrep -f '^kadan-watch:'`는 쓰지 않는다. 모든 다른
+홈이 합쳐지고 짧은 이름은 빠진다. 아래 PID 개수 판정은 홈 하나 기준이다.
 
 - PID 1개: 현재 watch를 유지한다.
 - PID 0개: 감시 공백이다. 원인 조사 전에 현재 승인 명령으로 재가동한다.
