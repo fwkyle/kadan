@@ -508,6 +508,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 - **`system`**: `{autopilot: {on, level, since, until}, secretary: {alive, session}, watch: {state, label}}`. `project` 0개 빈 응답에서는 `null`이다. `watch.state`는 `ok`·`stale`·`absent`·`starting`·`error`·`unknown`이며, 정상 주기(`ok` → `ok`)가 이어지는 동안 본문과 `ETag`가 바뀌지 않는다.
 - **`mine.merges.count`**: 범위 안 `merge === true`인 열린 결정 수(결정 읽기 실패 시 `null`, `project` 0개는 `0`).
 - **`mine.decisions.items[]` 추가 칸**: `revision`, `repo`, `chat`, `options`(최대 8개), `recommendation`, `reason`(220자), `hasBody`, `proceeded`, `mergeInfo`(`merge: true`일 때 `{prs, head, reviewSha, review, match, ci, ciAt}`, 아니면 `null`).
+  - **`mergeInfo.reviewSha`**: 업무에서 가장 최근에 통과한 검수가 본 커밋이다(통과한 검수가 없거나 그 검수에 커밋 기록이 없으면 `null`). PR head와 맞춰 고른 값이 아니다. 한 업무에 PR이 여럿이면 다른 PR의 커밋일 수 있다: A, B 순서로 통과한 뒤 A의 머지 요청을 보면 `reviewSha`는 B인데 `match`는 A 기준으로 `same`이다. PR head가 검수됐는지는 `match`로만 본다.
   - **`mergeInfo.match`**: 결정 글에 적힌 PR head와 업무의 검수 커밋을 맞춰 본 결과다. `review: "pass"`는 통과한 검수가 있다는 뜻일 뿐이므로 이 칸을 함께 본다.
 
     | 값 | 뜻 |

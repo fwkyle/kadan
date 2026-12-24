@@ -35,8 +35,8 @@
 //   남은 기록 파일이 없는데 machine.migratedFrom의 이주 사건이 원장에 없으면 검증된 백업에서 지운 값을 읽어 채우고, 백업이 없거나
 //   검증에 실패하면 채우지 않고 거절한다(지운 값 없는 사건을 만들지 않는다).
 // - 잠금 밖에서 본 조건은 저장 잠금 안에서 다시 본다: 비교 모드, 남은 기록, 지울 값.
-// 원장이 10배면: 조건 확인과 틈 복구가 시스템 영역의 start·watch-cycle·runner-settings 사건을 읽는다(SQL이 종류로 거르지만 색인이
-// 없어 시스템 영역 행 수에 비례. 명령 한 번에 최대 두 번). 사람이 드물게 치는 단발 명령이라 그대로 둔다.
+// 원장이 10배면: 조건 확인과 틈 복구가 start·watch-cycle·runner-settings 사건을 읽는다(종류 색인 idx_events_system_kind로 골라
+// 이 세 종류의 행 수에 비례. 명령 한 번에 최대 두 번). 사람이 드물게 치는 단발 명령이라 그대로 둔다.
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
