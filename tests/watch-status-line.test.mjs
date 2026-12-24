@@ -4,7 +4,8 @@ import {assessRoles} from '../src/watch.mjs';
 import {NotifyHoldTracker} from '../src/watch-notify-hold.mjs';
 import {changeDigest} from '../src/watch-roles.mjs';
 import {parseClock, readStatusLine, isWorkingMoving, assessIdleStop, hasOpenQuestion, IDLE_STOP_AFTER_MS,
-  backgroundMarker, BACKGROUND_GRACE_MS} from '../src/watch-status-line.mjs';
+  backgroundMarker, BACKGROUND_GRACE_MS, workingClockText} from '../src/watch-status-line.mjs';
+import {ANSWERING_TAIL, INPUT_TAIL} from './fixtures/agy-trust-screens.mjs';
 
 // 아래 화면 조각은 감시AI 관찰 자료(~/.kadan/watch-ai/*/input.txt)의 실제 화면 아래쪽을 줄이고 경로를 지운 것이다.
 // 표본 위치·모양 표는 카드 result.md에 있다.
@@ -539,4 +540,58 @@ test('표시는 실행기 상태 줄 자리에서만 읽는다: 답 본문·인�
   // codex 머리줄 아래에 딸린 줄(들여 쓴 줄)이 있어도 읽는다.
   const withDetail = [codexWaitingBackground.split('\n')[0], '  └ npm test 실행 중', ...codexBox].join('\n');
   assert.equal(backgroundMarker(withDetail).count, 1);
+});
+
+// agy 1.5.10 화면 모양(tests/helpers/fake-agy-tui.mjs와 같다): 일하는 동안에도 빈 `>`가 보이고 바닥글 왼쪽만 `esc to cancel`로 바뀐다.
+const AGY_RULE = '─'.repeat(80), AGY_RIGHT = '                 auto · Fake Model · medium  /agents';
+const agyScreen = (footer, {composer = ['>'], above = ['⣟  Generating...'], below = []} = {}) =>
+  ['  앞 답 본문', '', ...above, AGY_RULE, ...composer, AGY_RULE, footer, ...below].join('\n');
+const AGY_WORKING = {kind: 'working', tool: 'agy', clockSec: null};
+
+test('agy: 입력칸 아래 가로줄 바로 다음 줄이 esc to cancel이면 일하는 중이다', () => {
+  for (const [label, screen] of [
+    ['저장소 표본: 답을 쓰는 중 화면 끝', ANSWERING_TAIL],
+    ['빈 입력칸', agyScreen('esc to cancel' + AGY_RIGHT)],
+    ['회전 줄 없음', agyScreen('esc to cancel' + AGY_RIGHT, {above: []})],
+    ['바닥글 오른쪽 글 없음', agyScreen('esc to cancel')],
+    ['일하는 동안 쓴 초안', agyScreen('esc to cancel' + AGY_RIGHT, {composer: ['> 다음 지시', '  이어진 줄']})],
+    ['끝의 빈 줄', agyScreen('esc to cancel' + AGY_RIGHT, {below: ['', '   ', '']})],
+  ]) assert.deepEqual(readStatusLine(screen), AGY_WORKING, label);
+});
+
+test('agy 반대 방향: 쉬는 바닥글·본문·붙여 넣은 글·완성 목록 안의 esc to cancel은 일하는 중이 아니다', () => {
+  const idle = '? for shortcuts' + AGY_RIGHT, pasted = agyScreen('esc to cancel' + AGY_RIGHT).split('\n');
+  for (const [label, screen, kind] of [
+    ['쉬는 agy', agyScreen(idle, {above: []}), 'idle'],
+    ['저장소 표본: 첫 기동 입력칸', INPUT_TAIL, 'unknown'],
+    ['본문에 문구', agyScreen(idle, {above: ['esc to cancel', '  esc to cancel을 누르세요']}), 'idle'],
+    ['본문에 일하는 화면을 붙여 넣음', agyScreen(idle, {above: pasted}), 'idle'],
+    ['입력칸에 문구를 붙여 넣음', agyScreen(AGY_RIGHT, {composer: ['> esc to cancel', '  esc to cancel']}), 'unknown'],
+    ['완성 목록(여러 줄)', agyScreen('  /agents   에이전트', {composer: ['> /a'], below: ['  /auth', 'esc to cancel' + AGY_RIGHT]}), 'unknown'],
+    ['바닥글 아래 다른 줄', agyScreen('esc to cancel' + AGY_RIGHT, {composer: ['> /a'], below: ['  /agents']}), 'unknown'],
+    ['가로줄과 바닥글 사이 빈 줄', agyScreen('', {composer: ['> a'], below: ['esc to cancel' + AGY_RIGHT]}), 'unknown'],
+    ['들여 쓴 문구', agyScreen('  esc to cancel', {composer: ['> a']}), 'unknown'],
+    ['낱말이 이어짐', agyScreen('esc to cancelled', {composer: ['> a']}), 'unknown'],
+    ['위 가로줄 없음', ['> a', AGY_RULE, 'esc to cancel'].join('\n'), 'unknown'],
+    ['입력칸이 > 로 시작하지 않음', agyScreen('esc to cancel', {composer: ['본문 글']}), 'unknown'],
+    ['선택 창(가로줄 없음)', ['> Yes, I trust this folder', '  No, exit', '', 'esc to cancel'].join('\n'), 'unknown'],
+  ]) assert.equal(readStatusLine(screen).kind, kind, label);
+});
+
+test('agy 일하는 화면은 멈춤 경보 0건이고, 시계가 없어 진행 근거로는 쓰지 않는다(codex·claude 판정은 그대로)', () => {
+  const working = agyScreen('esc to cancel' + AGY_RIGHT);
+  assert.equal(workingClockText(working), null);
+  for (const previous of [null, 0, 12]) assert.deepEqual(statusProgress(working, previous), {status: AGY_WORKING, moving: false});
+  const session = 'kadan-qa-agy', task = {role: 'qa-agy', taskId: 't', t: '2026-12-24T00:00:00Z'};
+  const alertsOf = screen => {
+    const seen = new Map([[session, {role: 'qa-agy', alive: true, screen, digest: 'same', doneMarker: null}]]);
+    let states = new Map(), alerts = [];
+    for (let i = 0; i < 6; i++) ({states, alerts} = assessIdleStop(states, seen, {elapsedMs: 60_000, intervalMs: 60_000, tasks: [task]}));
+    return alerts.length;
+  };
+  assert.deepEqual([alertsOf(working), alertsOf(agyScreen('? for shortcuts', {above: []}))], [0, 1]);
+  // agy 바닥글 모양이 화면에 있어도 codex·claude의 일하는 줄이 먼저다.
+  assert.equal(readStatusLine(codexWorking('5m 12s')).tool, 'codex');
+  assert.equal(readStatusLine(claudeWorkingReal('✢', '32s')).tool, 'claude');
+  assert.equal(readStatusLine(claudeIdle).kind, 'idle');
 });
