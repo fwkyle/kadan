@@ -301,10 +301,21 @@ test('ok 오판 막기: 표지만·표지 둘·쓰는 중·일하는 표시를 �
     ['none', 'empty', 'no-answer-file'], ['instant', 'empty', 'no-work-seen'], ['symlink', 'empty', 'answer-not-regular-file'],
     ['big', 'empty', 'answer-too-big']];
   await Promise.all(cases.map(async ([answer, reason, detail]) => {
-    const s = setup(t, {default: {answer}});
+    const s = setup(t);
+    // 가짜 화면은 askSeat이 일하는 화면을 한 번 읽을 때까지 일을 끝내지 않는다. 일곱 자리가 한 프로세스에서 돌고 한 줄 넣기가 동기라,
+    // 고정 1.2초만 일하면 다른 자리의 입력(자리마다 0.3초 이상)에 막힌 사이 일이 끝나 no-work-seen이 된다(2026-12-18 CI 실패).
+    // 일하는 표시가 아예 없는 instant는 이 파일과 무관하게 바로 끝난다.
+    const workSeen = path.join(s.home, 'work-seen');
+    s.setPlan({default: {answer, workUntil: workSeen}});
+    const run = Object.assign((args, input) => {
+      const out = s.run(args, input);
+      if (args[0] === 'capture-pane' && out.includes('• Working (')) fs.writeFileSync(workSeen, '');
+      return out;
+    }, {try: s.run.try, socket: s.run.socket, home: s.home});
     const [seat] = s.open();
     assert.deepEqual(await passGate(seat, s.deps), {ok: true}, answer);
-    assert.deepEqual(await askSeat(seat, s.deps), {reason, detail}, answer);
+    assert.deepEqual(await askSeat(seat, {...s.deps, run}), {reason, detail}, answer);
+    assert.equal(fs.existsSync(workSeen), answer !== 'instant', `${answer}: 일하는 화면을 봤는가`);
     closeSeat(seat, s.deps);
   }));
 });
