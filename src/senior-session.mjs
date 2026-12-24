@@ -161,9 +161,22 @@ function processAlive(pid) {
   catch (error) { return error.code === 'EPERM'; }
 }
 
+// 마지막 세션이 꺼지면 tmux 서버도 꺼진다. 그 순간에 물으면 답 대신 이 한 줄이 온다. 서버가 있었다는 뜻일 뿐 지금 세션이 없다는
+// 확정이 아니라서(그 사이 새 서버가 떴을 수도 있다) 부재 문구(GONE)에 넣지 않고 다시 묻는다.
+// 2026-12-24 격리 실측(tmux 3.6a): 이 답 뒤에 바로 다시 물으면 20번 모두 첫 번에 'no server running'이 왔다. 3번은 느린 기계의 여유다.
+const SERVER_EXITING = /^server exited unexpectedly$/u;
+const LIST_RETRIES = 3, LIST_RETRY_GAP_MS = 50;
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 // 소켓의 세션 목록. 서버가 없으면 0개다. 그 밖의 조회 실패는 0개로 꾸미지 않고 던진다.
+// 서버가 꺼지는 순간의 답이면 정해진 횟수만 다시 묻고, 마지막 답을 같은 기준으로 읽는다(끝까지 그 답이면 던진다).
 export function listSeniorSessions(run) {
-  const result = run.try(['list-sessions', '-F', '#{session_name}\t#{pane_pid}\t#{@kadan_senior_dir}']);
+  const ask = () => run.try(['list-sessions', '-F', '#{session_name}\t#{pane_pid}\t#{@kadan_senior_dir}']);
+  let result = ask();
+  for (let n = 0; n < LIST_RETRIES && result.status !== 0 && SERVER_EXITING.test(String(result.stderr ?? '').trim()); n++) {
+    pause(LIST_RETRY_GAP_MS);
+    result = ask();
+  }
   if (result.status !== 0) {
     if (queryMiss(result) === 'no-session') return [];
     throw new Error(`시니어 소켓 세션 목록 조회 실패: ${String(result.stderr || result.error?.message || '').trim()}`);

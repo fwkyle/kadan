@@ -787,6 +787,8 @@ test('세션 조회 분류: tmux가 "없다"고 확정한 문구만 세션 없�
     ['접속 권한 오류', 'error connecting to /fake/socket (Permission denied)', 'query-failed'],
     ['접속 거부', 'error connecting to /fake/socket (Connection refused)', 'query-failed'],
     ['그 밖의 실패', 'query failed: timeout', 'query-failed'],
+    // 서버가 꺼지는 순간의 답이다. 이 문구만으로는 부재가 아니다 — 여기서는 몇 번을 물어도 같은 답이라 끝까지 조회 실패다.
+    ['서버가 꺼지는 순간의 답이 이어짐', 'server exited unexpectedly', 'query-failed'],
   ];
   for (const [name, stderr, want] of cases) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ksq-'));
@@ -803,6 +805,64 @@ test('세션 조회 분류: tmux가 "없다"고 확정한 문구만 세션 없�
     if (want === 'no-session' && name !== '세션 없음') assert.deepEqual(listSeniorSessions(run), [], name);
     if (want === 'query-failed') assert.throws(() => listSeniorSessions(run), /세션 목록 조회 실패/, name);
   }
+});
+
+test('세션 목록: 서버가 꺼지는 순간의 답이면 정해진 횟수만 다시 묻고 그 답을 따르며, 다른 실패는 다시 묻지 않고 던진다', () => {
+  const EXITED = {status: 1, stdout: '', stderr: 'server exited unexpectedly\n'};
+  const failed = stderr => ({status: 1, stdout: '', stderr});
+  const NONE = failed('no server running on /fake/socket\n');
+  const DENIED = failed('error connecting to /fake/socket (Permission denied)\n');
+  // 답을 차례로 준다. 마지막 답은 되풀이한다. 반환: 목록 또는 던진 글, 그리고 물은 횟수.
+  const ask = (...answers) => {
+    const asked = [];
+    const run = {try: args => { asked.push(args[0]); return answers[Math.min(asked.length, answers.length) - 1]; }};
+    let got;
+    try { got = listSeniorSessions(run); } catch (error) { got = error.message; }
+    assert.ok(asked.every(name => name === 'list-sessions'), '목록 조회만 한다');
+    return {got, asked: asked.length};
+  };
+  assert.deepEqual(ask(EXITED, NONE), {got: [], asked: 2}, '없다고 확정되면 0개');
+  assert.deepEqual(ask(EXITED, EXITED, EXITED, NONE), {got: [], asked: 4}, '마지막 재조회에서 확정돼도 0개');
+  // 다시 묻는 사이 새 서버가 떴으면 그 세션을 센다(문구를 부재로 읽으면 0개로 놓친다).
+  assert.deepEqual(ask(EXITED, {status: 0, stdout: 'senior-new-1\t123\t/d\n', stderr: ''}),
+    {got: [{name: 'senior-new-1', pid: '123', dir: '/d'}], asked: 2});
+  const stuck = ask(EXITED);
+  assert.match(stuck.got, /세션 목록 조회 실패: server exited unexpectedly/, '끝까지 확정되지 않으면 던진다');
+  assert.equal(stuck.asked, 4, '다시 묻는 것은 3번까지다');
+  assert.match(ask(EXITED, DENIED).got, /세션 목록 조회 실패: .*Permission denied/, '다시 물어 다른 실패가 오면 던진다');
+  for (const [name, answer, want] of [
+    ['접속 거부', failed('error connecting to /fake/socket (Connection refused)\n'), /Connection refused/],
+    ['접속 권한 오류', DENIED, /Permission denied/],
+    ['시간 초과', {status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: new Error('spawnSync tmux ETIMEDOUT')}, /ETIMEDOUT/],
+    ['모르는 문구', failed('something new\n'), /something new/],
+    ['다른 글에 섞인 문구', failed('warning: server exited unexpectedly?\n'), /warning/],
+  ]) {
+    const result = ask(answer);
+    assert.match(String(result.got), want, name);
+    assert.equal(result.asked, 1, `${name}: 다시 묻지 않는다`);
+  }
+});
+
+// 진짜 tmux로 그 답을 만든다: 서버를 멈춰 세우고(SIGSTOP) 목록 조회를 걸어 둔 채 그 서버를 끝낸다(2026-12-24 격리 실측 20회 중 20회 그 답).
+// 조회가 늦게 붙으면 곧바로 '서버 없음'을 받으므로, 그 답을 실제로 받을 때까지 몇 번 되풀이한다.
+test('세션 목록(진짜 tmux): 조회하는 사이 서버가 꺼지면 던지지 않고 0개로 읽는다', {skip}, t => {
+  const s = setup(t);
+  const replies = [];
+  const run = {try: args => { const result = s.run.try(args); replies.push(String(result.stderr).trim()); return result; }};
+  const exited = () => replies.filter(text => text === 'server exited unexpectedly').length;
+  // 끝내기까지의 틈은 바퀴마다 두 배다: 평소에는 첫 바퀴에 끝나고, 조회가 늦게 붙는 느린 기계에서는 뒤 바퀴가 기다려 준다.
+  let rounds = 0;
+  for (let gapS = 0.3; rounds < 5 && !exited(); gapS *= 2) {
+    rounds += 1;
+    s.run(['new-session', '-d', '-s', 'last', 'exec sleep 60']);
+    const pid = s.run(['display-message', '-p', '#{pid}']).trim();
+    assert.match(pid, /^\d+$/);
+    process.kill(Number(pid), 'SIGSTOP');
+    spawn('/bin/sh', ['-c', `sleep ${gapS}; kill -KILL ${pid}`], {stdio: 'ignore'});
+    assert.deepEqual(listSeniorSessions(run), []);
+  }
+  t.diagnostic(`서버를 끝내며 묻기 ${rounds}바퀴, 받은 답: ${JSON.stringify(replies)}`);
+  assert.ok(exited() > 0, `서버가 꺼지는 순간의 답을 받지 못했다: ${JSON.stringify(replies)}`);
 });
 
 // 2026-11-19 격리 소켓에서 관찰(tmux 3.6a): 서버는 살아 있는데 그 이름의 세션이 없으면 조회가 실패하지 않고 네 칸이 모두 빈 답을 준다.
