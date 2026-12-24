@@ -12,12 +12,26 @@ const e=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceA
 const sentences=new Intl.Segmenter('ko',{granularity:'sentence'});
 const readable=value=>{const parts=[...sentences.segment(value)];return parts.map(({segment},i)=>
  i<parts.length-1&&!/^\s*(?:[-*•]\s*)?\d+\.\s*$/.test(segment)?segment.replace(/[ \t]+$/,'\n'):segment).join('');};
+// 글 속 맨 주소의 자리와 주소. 짝이 맞는 괄호(…/Foo_(bar))는 주소로 보고, 바깥 괄호는 뺀다.
+// 끝의 문장부호와 영문·숫자·닫는 괄호 바로 뒤에 붙은 조사(…/pull/3을)는 뗀다.
+// 그 밖에 한글로 끝나는 주소(…/한글/경로, …/C언어, …?q=이)는 주소의 일부일 수 있어 그대로 둔다.
+const URL_RUN=/https?:\/\/(?:\([^\s<>"'()\]]*\)|[^\s<>"')\]])+/g;
+const URL_END=/[.,;:?]+$/;
+const JOSA=/(?<=[A-Za-z0-9)])(?:(?:에서|에게|에|까지|부터|으로|로|와|과|보다|처럼)(?:는|도|만)?의?|을|를|이|가|은|는|의|도|만|입니다|이고|이며|이다)$/;
+const urlsIn=text=>[...text.matchAll(URL_RUN)].map(m=>
+ ({at:m.index,url:m[0].replace(URL_END,'').replace(JOSA,'').replace(URL_END,'')}));
 // 결정 글의 맨 주소를 누를 수 있는 링크로 바꾼다. 나머지 글은 그대로 이스케이프한다.
 const linked=value=>{const text=String(value??'');let html='',last=0;
- for(const m of text.matchAll(/https?:\/\/[^\s<>"')\]]+/g)){const url=m[0].replace(/[.,;:]+$/,'');html+=e(readable(text.slice(last,m.index)))+documentLink(url,url);last=m.index+url.length;}
+ for(const {at,url} of urlsIn(text)){html+=e(readable(text.slice(last,at)))+documentLink(url,url);last=at+url.length;}
  return html+e(readable(text.slice(last)));};
 // 첫 줄의 첫 물음표까지를 제목으로, 나머지는 줄바꿈을 살린 본문으로 보인다(2026-09-23 [kyle]: 한 문단 굵은 글씨라 읽기 어려움).
-export const splitQuestion=value=>{const text=String(value??'').trim(),line=text.split('\n')[0],at=line.indexOf('?'),cut=at>=0?at+1:line.length;return [text.slice(0,cut).trim(),text.slice(cut).trim()];};
+// 주소 안의 물음표(?pvs=4)는 질문의 끝이 아니므로 건너뛴다.
+export const splitQuestion=value=>{
+ const text=String(value??'').trim(),line=text.split('\n')[0],urls=urlsIn(line);
+ const end=[...line.matchAll(/\?/g)].find(m=>!urls.some(({at,url})=>m.index>=at&&m.index<at+url.length));
+ const cut=end?end.index+1:line.length;
+ return [text.slice(0,cut).trim(),text.slice(cut).trim()];
+};
 const time=x=>x?new Date(x).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'모름';
 // 채팅 질문(decision request --chat)은 카드가 없다: 꼬리표 '채팅'과 업무, 안 닫힌 채 흐른 시간을 보인다.
 const chatAge=at=>{const m=Math.floor((Date.now()-Date.parse(at))/60000);return !(m>=0)?'':m<1?'방금':m<60?`${m}분 경과`:m<2880?`${Math.floor(m/60)}시간 경과`:`${Math.floor(m/1440)}일 경과`;};

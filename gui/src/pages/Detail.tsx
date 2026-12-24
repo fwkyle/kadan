@@ -33,7 +33,12 @@ export function MailBody({ mail }: { mail: Mail }) {
     </>
   );
 }
-export default function Detail({ card, url }: { card: string; url: URL }) {
+export default function Detail({ card, url, onDraft }: {
+  card: string;
+  url: URL;
+  // '기록 남기기' 양식마다 쓰던 글이 있는지 알린다.
+  onDraft: (form: string, dirty: boolean) => void;
+}) {
   const { readOnly } = useContext(AppContext);
   const params = url.searchParams,
     tab = params.get("tab");
@@ -207,6 +212,7 @@ export default function Detail({ card, url }: { card: string; url: URL }) {
                   spec={form}
                   entityKey={data.key}
                   revision={data.revision}
+                  onDirtyChange={(dirty) => onDraft(form.action, dirty)}
                 />
               </details>
             ))}

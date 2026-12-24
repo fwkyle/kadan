@@ -125,11 +125,12 @@ export function RunnerForm({
       (b) => b.model === model && blocks(b, role),
     );
   // 즐겨찾기로 세 칸을 함께 채운다. 프리셋 저장 전까지는 화면의 변경안이다.
+  // 강도를 넣을지는 서버와 같게 역할 기준으로 본다. 아니면 칸이 안 보이는 강도가 따라 들어가 저장이 거절된다.
   const pick = (fav: Choice) => {
     change({
       runner: fav.runner,
       model: fav.model,
-      effort: data.catalog[fav.runner]?.needsEffort ? fav.effort || "" : "",
+      effort: effortNeeded(data.catalog[fav.runner], role) ? fav.effort || "" : "",
     });
   };
   const usable = (fav: Choice) =>
