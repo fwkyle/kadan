@@ -44,21 +44,21 @@ function closed(t, name) {
   return f;
 }
 // (나) 쓰는 중: 다른 연결이 열려 있어 뒤의 줄이 -wal에만 있다.
-function live(t, name) {
+function live(t, name, extra = []) {
   const f = newRoot(name);
   for (const e of MERGED) appendLedger(e, f.home);
   const holder = new DatabaseSync(dbOf(f.home));
   t.after(() => { if (holder.isOpen) holder.close(); });
   holder.prepare('SELECT count(*) FROM events').get();
-  for (const e of LATER) appendLedger(e, f.home);
+  for (const e of [...LATER, ...extra]) appendLedger(e, f.home);
   assert.deepEqual(sides(f.home), ['kadan.sqlite-shm', 'kadan.sqlite-wal'], '준비: 보조 파일이 둘 다 있어야 한다');
   assert.equal(fs.readFileSync(dbOf(f.home)).includes(LATER_MARK), false, '준비: 뒤의 줄은 본 파일에 없어야 한다');
   assert.equal(fs.readFileSync(dbOf(f.home) + '-wal').includes(LATER_MARK), true, '준비: 뒤의 줄은 -wal에 있어야 한다');
   return {...f, holder};
 }
 // 비정상 종료: 쓰는 중이던 파일만 그대로 옮긴다. suffixes로 남은 보조 파일을 고른다.
-function crashed(t, suffixes, name) {
-  const from = live(t), f = newRoot(name);
+function crashed(t, suffixes, name, extra) {
+  const from = live(t, undefined, extra), f = newRoot(name);
   for (const suffix of ['', ...suffixes]) fs.copyFileSync(dbOf(from.home) + suffix, dbOf(f.home) + suffix);
   from.holder.close();
   return f;
@@ -175,17 +175,26 @@ test('정상 종료 원장을 읽는 사이 쓰는 프로세스가 붙으면 결
   });
 });
 
-test('-wal 사본을 뜨는 사이 원장이 바뀌면 사본을 버리고 다시 읽는다', t => {
-  const f = crashed(t, ['-wal']);
-  let copies = 0;
-  patch(t, fs, 'copyFileSync', copy => (...args) => {
-    copy(...args);
-    // 첫 사본 직후 다른 프로세스가 열고 닫아 -wal을 본 파일에 합치고 지운다.
-    if (++copies === 1) appendLedger(start('늦은역할', resume(WAL_ID)), f.home);
+test('-wal 사본을 뜨는 사이 원장이 바뀌면 사본을 버리고 다시 읽는다', async t => {
+  for (const keep of [true, false]) await t.test(keep ? '합쳐진 뒤 새 -wal이 시작됨(옛 본 파일과 새 -wal이 섞임)' : '합쳐지고 -wal이 사라짐', t => {
+    // 표가 여러 쪽으로 늘어야 섞인 사본이 오류 없이 줄을 잃는다. 한 쪽이면 새 -wal에 앞의 줄이 모두 다시 실린다.
+    const extra = Array.from({length: 20}, (_, i) => ({...stop(`채움${i}`), pad: 'x'.repeat(1000)}));
+    const f = crashed(t, ['-wal'], undefined, extra);
+    let copies = 0;
+    patch(t, fs, 'copyFileSync', copy => (...args) => {
+      copy(...args);
+      if (++copies !== 1) return; // 본 파일만 복사한 직후 한 번
+      if (keep) {
+        const holder = new DatabaseSync(dbOf(f.home));
+        t.after(() => holder.close());
+        holder.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      }
+      appendLedger(start('늦은역할', resume(WAL_ID)), f.home);
+      assert.equal(sides(f.home).length, keep ? 2 : 0, '준비: 보조 파일 상태');
+    });
+    assert.deepEqual(names(readHere(f)), [...ALL, ...names(extra), ['start', '늦은역할']]);
+    assert.deepEqual(fs.readdirSync(f.tmp), []);
   });
-  assert.deepEqual(names(readHere(f)), [...ALL, ['start', '늦은역할']]);
-  assert.deepEqual(sides(f.home), [], '준비: 합쳐진 뒤 -wal이 없어야 한다');
-  assert.deepEqual(fs.readdirSync(f.tmp), []);
 });
 
 test('쓰는 프로세스가 판정 직후 끝나 sqlite3가 열지 못하면 정상 종료 경로로 다시 읽는다', t => {
