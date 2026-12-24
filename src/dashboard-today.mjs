@@ -412,6 +412,8 @@ export function createDashboardTodayReader(home, {
   // readHistory: 업무 하나의 이력 흐름(줄마다 그 revision의 업무 기록). 라운드 창구의 감독 기록이 쓴다.
   readHistory = key => readStream(home, `works/${key}/events.jsonl`),
   listSessions = () => { throw new Error('세션 목록 조회 없음'); },
+  // 이 홈의 감시기 프로세스 목록. 읽지 못하면 던져야 한다. 넘기지 않으면 감시기를 세션 이름으로만 본다.
+  readWatchProcesses = null,
   treeInputs = createTreeInputCache(), scope = createProjectScope(), now = Date.now, log = console.error,
 } = {}) {
   const entriesOf = readEntries ?? (() => readLedgerIncremental(home));
@@ -785,10 +787,13 @@ export function createDashboardTodayReader(home, {
     }
     scopes.delete(setKey);scopes.set(setKey, hit);
     for (const old of [...scopes.keys()].slice(0, Math.max(0, scopes.size - MAX_SCOPES))) scopes.delete(old);
+    let watchProcesses;
+    if (readWatchProcesses) try { watchProcesses = readWatchProcesses(); } catch { watchProcesses = null; }
     const system = buildSystemStatus({
       scan: systemScan,
       aliveBySession: live.aliveBySession,
       runtimeKnown: live.runtimeKnown,
+      watchProcesses,
       time,
     });
     // scope.projects는 요청마다 보낸 순서·중복 그대로 만든다.

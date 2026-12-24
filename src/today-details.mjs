@@ -9,7 +9,7 @@ import {prNumbers} from './dashboard-kanban.mjs';
 import {decisionBodyContent} from './decision-body.mjs';
 import {indexCardsByKey, judgeReviews, reviewsFromCenter} from './merge-check.mjs';
 import {compareText} from './today-stage.mjs';
-import {CYCLE_STALE_MS} from './watch-cycle.mjs';
+import {cycleStatus} from './watch-cycle.mjs';
 
 export const PHASE1_LIMITS = {
   alerts: 30,
@@ -287,7 +287,18 @@ const WATCH_LABELS = {
   unknown: '감시기 모름',
 };
 
-export function buildSystemStatus({scan, aliveBySession, runtimeKnown, time}) {
+// 감시기 칸. 현황 화면과 같은 재료(프로세스 목록)와 같은 주기 판정(cycleStatus: 지연을 오류보다 먼저 본다)을 쓴다.
+// processes: 이 홈의 감시기 프로세스 목록, null이면 조회 실패(모름), undefined면 넘기지 않은 호출자(세션 이름으로 본다).
+function watchStateOf({processes, watchSession, cycle, time}) {
+  if (processes === null) return 'unknown';
+  if (processes === undefined ? watchSession === false : !processes.length) return 'absent';
+  if (processes === undefined && watchSession === null && !cycle) return 'unknown';
+  // 어느 프로세스의 기록인지 가릴 수 없으면(세션만 봄·감시기가 둘) 마지막 주기 기록을 쓴 pid를 그대로 믿는다.
+  const worker = processes?.length === 1 ? processes[0] : {pid: Number(cycle?.pid), startedAt: null};
+  return cycleStatus(cycle ? [cycle] : [], worker, time).state;
+}
+
+export function buildSystemStatus({scan, aliveBySession, runtimeKnown, watchProcesses, time}) {
   const ap = autopilotState(scan.lastAutopilot ? [scan.lastAutopilot] : [], time);
   const autopilot = ap.on
     ? {
@@ -305,18 +316,7 @@ export function buildSystemStatus({scan, aliveBySession, runtimeKnown, time}) {
   };
 
   const watchSession = runtimeKnown ? Boolean(aliveBySession['kadan-watch']) : null;
-  const cycle = scan.lastWatchCycle;
-  const cycleMs = cycle && typeof cycle.t === 'string' ? Date.parse(cycle.t) : NaN;
-  let watchState = 'unknown';
-  if (watchSession === false) {
-    watchState = 'absent';
-  } else if (cycle && Number.isFinite(cycleMs)) {
-    if (cycle.ok === false) watchState = 'error';
-    else if (time - cycleMs > CYCLE_STALE_MS) watchState = 'stale';
-    else watchState = 'ok';
-  } else if (watchSession === true) {
-    watchState = 'starting';
-  }
+  const watchState = watchStateOf({processes: watchProcesses, watchSession, cycle: scan.lastWatchCycle, time});
   return {
     autopilot,
     secretary,

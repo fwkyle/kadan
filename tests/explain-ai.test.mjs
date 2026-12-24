@@ -1116,3 +1116,74 @@ test('agy 묶기: 묶기 표에 없는 실행기(claude 틀 등)는 검사 없�
   assert.equal(assertExecBound({runners: {agy: {exec: 'agy --agent kadan-noexec --print {prompt}'}}}, 'agy').agent, 'kadan-noexec');
   assert.throws(() => assertExecBound({runners: {agy: {exec: 'agy --agent-x kadan-noexec --print {prompt}'}}}, 'agy'), /허용하지 않는 낱말 --agent-x/);
 });
+
+// 감시기를 끄는 순간(Ctrl+C·SIGTERM)의 중단은 호출 실패가 아니다: 기록하면 다시 켜도 카드가 바뀔 때까지 요약이 비어 있다.
+test('마지막 후보를 부르는 중에 stop()하면 실패로 기록하지 않고, 다시 켜면 같은 입력을 한 번 불러 채운다', async t => {
+  // 실제 runJudgeProcess가 중단될 때와 같은 모양: 신호가 오면 상태 없이 끝난다.
+  const untilAbort = (command, {signal}) => new Promise(resolve => {
+    signal.addEventListener('abort', () => resolve({status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: null}),
+      {once: true});
+  });
+  for (const chain of [[{runner: 'fake', model: 'ok'}], [{runner: 'fake', model: 'fail'}, {runner: 'fake', model: 'ok'}]]) {
+    let calls = 0;
+    const spawn = (...args) => (++calls < chain.length
+      ? Promise.resolve({status: 1, signal: null, stdout: '', stderr: '', error: null}) : untilAbort(...args));
+    const w = world({chain, spawn}), card = w.makeCard();
+    await enable(w);
+    w.dispatch(card, 0);
+    const {done} = w.run();
+    while (calls < chain.length) await new Promise(resolve => setImmediate(resolve));
+    await w.ai.stop();await done;
+    assert.equal(calls, chain.length, '마지막 후보까지 불렀다');
+    assert.deepEqual(w.rows().filter(r => r.kind === 'explain-call'), [], '중단은 시도로 적지 않는다');
+    assert.equal(w.brief(card.key), null);
+
+    const again = new ExplainAI({home: w.home, now: () => w.clock.t, timeoutMs: 3000});
+    t.after(() => again.stop());
+    const cards = w.store.listSummaries();
+    const tick = () => again.tick({cards, entries: taskIdentity(cards).project(w.raw), readEntries: () => w.raw});
+    tick();await again.drain();
+    assert.equal(w.rows().filter(r => r.kind === 'explain-call').at(-1)?.outcome, 'written', '다시 켜면 채운다');
+    assert.ok(w.brief(card.key));
+    const after = w.calls().length;
+    tick();await again.drain();
+    assert.equal(w.calls().length, after, '채운 뒤에는 다시 부르지 않는다');
+  }
+});
+
+test('실제 실행기를 부르는 중의 stop()도 기록하지 않고, 답을 이미 받은 호출과 진짜 실패는 지금처럼 기록한다', async t => {
+  const slow = world({chain: [{runner: 'fake', model: 'slow'}], timeoutMs: 10_000}), card = slow.makeCard();
+  await enable(slow);
+  slow.dispatch(card, 0);
+  const {done} = slow.run();
+  for (let i = 0; i < 200 && !slow.calls().length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(slow.calls().length, 1, '실행기가 실제로 떴다');
+  await slow.ai.stop();await done;
+  assert.deepEqual(slow.rows().filter(r => r.kind === 'explain-call'), []);
+
+  // 중단 신호와 함께 이미 끝난 답(ok)이 돌아오면 버리지 않고 쓰고 기록한다.
+  const brief = {title: '쉬운 제목', workstream: '묶음', stage: '구현', goal: '목표', summary: '요약', next: '다음', blocker: ''};
+  const stdout = JSON.stringify({response: JSON.stringify(brief)});
+  const answered = world({spawn: (command, {signal}) => new Promise(resolve => {
+    signal.addEventListener('abort', () => resolve({status: 0, signal: null, stdout, stderr: '', error: null}), {once: true});
+  })});
+  const ready = answered.makeCard();
+  await enable(answered);
+  answered.dispatch(ready, 0);
+  const pending = answered.run().done;
+  await new Promise(resolve => setImmediate(resolve));
+  await answered.ai.stop();await pending;
+  assert.deepEqual(answered.rows().filter(r => r.kind === 'explain-call').map(r => r.outcome), ['written']);
+  assert.ok(answered.brief(ready.key));
+
+  const failed = world({chain: [{runner: 'fake', model: 'fail'}]}), other = failed.makeCard();
+  t.after(() => failed.ai.stop());
+  await enable(failed);
+  failed.dispatch(other, 0);
+  await failed.run().done;
+  const rows = failed.rows().filter(r => r.kind === 'explain-call');
+  assert.deepEqual(rows.map(r => [r.outcome, r.reason]), [['failed', 'call-failed']]);
+  const count = failed.calls().length;
+  failed.clock.t += 60_000;await failed.run().done;
+  assert.equal(failed.calls().length, count, '진짜 실패는 같은 입력으로 다시 부르지 않는다');
+});

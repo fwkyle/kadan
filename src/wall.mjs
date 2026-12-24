@@ -664,7 +664,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     }
     if (request.method === 'GET' && loadSummary && url.pathname === '/api/dashboard/summary') {
       try {
-        sendVersionedJson(request, response, loadSummary(), {fresh: url.searchParams.has('fresh')});
+        sendVersionedJson(request, response, await loadSummary(), {fresh: url.searchParams.has('fresh')});
       } catch (error) {
         response.writeHead(error.status || 503, {'content-type': 'text/plain; charset=utf-8',
           'cache-control': 'no-store'});

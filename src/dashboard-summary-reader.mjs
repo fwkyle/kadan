@@ -18,6 +18,8 @@ import {summaryFacts} from './ledger-view-summary.mjs';
 
 // readCards·readWorks·treeInputs: 호출한 쪽이 이미 가진 읽기를 같이 쓴다(대시보드 서버는 카드·업무 기억을 한 벌만 둔다).
 // 없으면 감시 읽기 도우미와 자기 트리 입력 기억을 쓴다(시험·옛 호출자). treeInputs는 옛 경로(예외)에서만 쓴다.
+// listSessions: 살아 있는 세션 목록. 읽지 못하면 던져야 한다(빈 목록은 "세션 없음"으로 확인된 것이다).
+// Promise를 주면 요약도 Promise다(대시보드 서버: 느린 tmux가 다른 요청을 막지 않게).
 export function createDashboardSummaryReader(home, {listSessions, runtime = null, now = Date.now,
   readCards, readWorks, treeInputs = createTreeInputCache()}) {
   const own = readCards && readWorks ? null : createWatchStoreReaders(home);
@@ -52,9 +54,10 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
     if (sidebarCache?.cards !== cards || sidebarCache?.works !== works || sidebarCache?.decisions !== decisions)
       sidebarCache = {cards, works, decisions, value: sidebarRepos({rows: [...cards, ...works],
         decisions: decisions === null ? null : decisions.filter(d => d.status === 'open'), supervisors: null})};
-    let secretary = null;
-    try {
-      const sessions = listSessions().filter(s => s.alive !== false);
+    // 세션을 기다리는 동안 다음 요청이 기억을 바꿀 수 있어, 이 요청이 읽은 값을 붙잡아 둔다.
+    const counts = countCache.value, sidebar = sidebarCache.value;
+    const secretaryOf = listed => {
+      const sessions = listed.filter(s => s.alive !== false);
       const alive = Object.fromEntries(sessions.map(s => [s.session, s]));
       if (entries) {
         const treeEntries = treeInputs(entries).entries;
@@ -64,7 +67,7 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
           treeCache = {entries: treeEntries, cards, key,
             secretary: tree.some(b => b.roles.some(r => r.role === '비서' && r.life.state === 'alive'))};
         }
-        secretary = treeCache.secretary;
+        return treeCache.secretary;
       } else if (facts.secretarySessions.some(session => Object.hasOwn(alive, session))) {
         // 비서 예외에 걸린 세션이 살아 있다: 슬림 트리 입력(대시보드 상태표, 오늘 패널과 공용)으로 정확히 판정한다.
         // 상태표를 쓸 수 없으면 원장을 한 번 읽어 판정하고 들고 있지 않는다(dashboard-ledger-inputs.mjs readTreeInputs).
@@ -72,21 +75,29 @@ export function createDashboardSummaryReader(home, {listSessions, runtime = null
         // 데이터가 10배면? 슬림 입력의 새 꼬리만 이어 읽는다(처음 한 번은 작업·수명 사건 수에 비례).
         treeCache = null;
         const tree = slimTree(readTreeInputs(home), alive, cards);
-        secretary = tree.some(b => b.roles.some(r => r.role === '비서' && r.life.state === 'alive'));
+        return tree.some(b => b.roles.some(r => r.role === '비서' && r.life.state === 'alive'));
       } else {
         // 예외 세션이 살아 있지 않으면 살아 있는 세션의 트리 칸 역할은 세션 이름에서 나온 역할이다(ledger-view-summary.mjs).
         // buildTree처럼 객체 열쇠(문자열)로 본다.
         treeCache = null;
-        secretary = Object.keys(alive).some(session => roleFromSession(session) === '비서');
+        return Object.keys(alive).some(session => roleFromSession(session) === '비서');
       }
-    } catch (error) { errors.push(`생존 못 읽음(죽음이 아니라 모름): ${error.message}`); }
+    };
+    const unknown = error => { errors.push(`생존 못 읽음(죽음이 아니라 모름): ${error.message}`);return null; };
     // autopilotStrip은 마지막 autopilot 사건 하나만 쓴다. 옛 경로면 원장 배열, 아니면 meta에 적힌 그 사건 하나를 넘긴다.
     const autopilotEntries = entries ?? (facts.autopilot ? [facts.autopilot] : []);
-    return {collectedAt: new Date(now()), runtime, secretary,
+    const finish = secretary => ({collectedAt: new Date(now()), runtime, secretary,
       decisions: decisions?.filter(d => d.status === 'open').length ?? null,
-      waiting, counts: countCache.value,
+      waiting, counts,
       autopilot: autopilotStrip({entries: autopilotEntries, ledgerLines: autopilotEntries.length, decisions,
         decisionError: decisions === null ? 'error' : null}, now()),
-      sidebar: sidebarCache.value, errors};
+      sidebar, errors});
+    let secretary;
+    try {
+      const listed = listSessions();
+      if (typeof listed?.then === 'function') return listed.then(secretaryOf).catch(unknown).then(finish);
+      secretary = secretaryOf(listed);
+    } catch (error) { secretary = unknown(error); }
+    return finish(secretary);
   };
 }

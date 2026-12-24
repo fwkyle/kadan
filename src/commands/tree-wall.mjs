@@ -425,12 +425,16 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
     return rolesInflight;
   };
   return {readCards, readWorks, treeInputs,
-    loadSummary: createDashboardSummaryReader(home, {runtime, listSessions, now, readCards, readWorks, treeInputs}),
+    // 상단 요약: 세션 조회 실패를 '비서 꺼짐'으로 읽지 않게 엄격 조회하고, 기본이면 비동기라 Promise를 돌려준다.
+    loadSummary: createDashboardSummaryReader(home, {runtime, now, readCards, readWorks, treeInputs,
+      listSessions: defaultOs ? asyncSessions : listSessions}),
     loadMail: createDashboardMailReader(home, {runtime, now, readCards}),
     loadPresets: createDashboardPresetsReader(home, {readWorks, now}),
     // 오늘 패널 목록 창구: 같은 카드·업무 기억과 트리 입력을 쓴다. 세션 목록은 실패를 "모두 죽음"으로 읽지 않게 엄격 조회한다.
     loadToday: createDashboardTodayReader(home, {readCards, readWorks, treeInputs, now,
-      listSessions: listSessions === defaultSessions ? strictSessions : listSessions}),
+      listSessions: defaultOs ? strictSessions : listSessions,
+      // 감시기 생존은 현황 화면과 같은 프로세스 목록(15초 재사용)으로 본다.
+      readWatchProcesses: defaultOs ? () => cachedWatchProcesses(watchProcessName(home)) : null}),
     // 잠재움 목록 창구: 원장은 같은 증분 읽기(같은 배열이라 우편 상태를 오늘 패널과 같이 쓴다), 세션 목록은
     // 엄격 조회다(기본이면 비동기라 Promise를 돌려준다).
     loadSleeping,
@@ -438,16 +442,18 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
 }
 
 // 시작 예열: 요약을 한 번 읽어 프로세스 첫 조회 비용(조회 캐시 열기·첫 열기 대조, 카드·업무 사실 첫 구성)을 첫 화면 요청이
-// 떠안지 않게 한다. 실패해도 서버는 그대로이고, 첫 요청에서 기존 오류 처리(503)가 돈다.
+// 떠안지 않게 한다. 실패해도 서버는 그대로이고, 첫 요청에서 기존 오류 처리(503)가 돈다. 요약이 Promise면 결과도 Promise다.
 export function prewarmDashboard(loadSummary, {log = console.error, clock = () => performance.now()} = {}) {
   const started = clock();
-  try {
-    loadSummary();
-    return {ok: true, ms: Math.round(clock() - started)};
-  } catch (error) {
+  const done = () => ({ok: true, ms: Math.round(clock() - started)});
+  const failed = error => {
     log(`관제 화면 예열 실패(첫 요청에서 다시 읽음): ${error.message}`);
     return {ok: false, ms: Math.round(clock() - started), error: error.message};
-  }
+  };
+  try {
+    const result = loadSummary();
+    return typeof result?.then === "function" ? result.then(done, failed) : done();
+  } catch (error) { return failed(error); }
 }
 
 // 예열해도 되는가: 조회 캐시 v2 파일과 대시보드 우편함 상태가 이미 있고, 지금 다른 프로세스가 쓰기 잠금을 잡고 있지 않을 때만.
@@ -527,7 +533,7 @@ export function cmdWall(_argv, flags) {
         console.log(`화면 수집 사실 예열: ${Math.round(performance.now() - started)}ms, ${wall.chunks}청크`);
       } catch (error) { console.error(`대시보드 상태표 예열 실패(첫 요청에서 만든다): ${error.message}`); }
       if (!server.listening) return;
-      const warm = prewarmDashboard(loadSummary);
+      const warm = await prewarmDashboard(loadSummary);
       if (warm.ok) console.log(`관제 화면 예열: ${warm.ms}ms`);
     }, 0);
     timer.unref?.();
