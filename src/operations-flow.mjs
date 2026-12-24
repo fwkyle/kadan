@@ -227,7 +227,8 @@ function resolutionOwnerAt(home,card,transfers){
  const left=e=>e.phase==='transferred'&&e.from===name&&Date.parse(e.t)<Date.parse(card.at);
  if(!name||!transfers.some(left))return card.at;
  try{
-  const rows=readStream(home,`cards/${card.key}/events.jsonl`);
+  // 카드를 읽은 뒤에 붙은 줄은 빼고, 읽은 그 시점까지의 이력으로만 본다.
+  const rows=readStream(home,`cards/${card.key}/events.jsonl`).filter(row=>row.revision<=card.revision);
   return rows.findLast((row,i)=>['resolutionOwner','status','activity'].some(k=>row[k]!==rows[i-1]?.[k]))?.at??card.at;
  }catch{return card.at;}
 }

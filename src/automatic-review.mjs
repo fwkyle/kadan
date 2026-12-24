@@ -43,7 +43,10 @@ export class AutomaticReview {
  // 설정 시각은 이 세대가 수신자로 처음 적힌 줄의 시각이다. 이 업무의 자동 전달 흐름(라운드 수만큼)과 인계 줄만 읽는다.
  notifyHolder(s,handovers=this.handovers()){
   const fixed=s.identities.notify,same=JSON.stringify(fixed);
-  const since=readStream(this.home,this.stream(s.key)).find(x=>JSON.stringify(x.identities.notify)===same)?.at??s.at;
+  const saved=readStream(this.home,this.stream(s.key),{optional:true});
+  const since=saved.find(x=>JSON.stringify(x.identities.notify)===same)?.at??s.at;
+  // 저장 전 설정(configure)의 새 수신자는 적힌 시각이 없다. 그 앞의 인계는 이 수신자의 것이 아니다.
+  if(!since)return {role:fixed.role,moved:false};
   const {owner,at}=effectiveWorkOwnership({owner:fixed.role,at:since},handovers);
   return {role:owner,moved:owner!==fixed.role||at!==since};
  }

@@ -426,6 +426,18 @@ test('후속 담당을 읽을 때 카드 이력은 확정된 인계 뒤에 고�
   assert.equal(count() - base, 1, '확정 뒤 고친 카드');
 });
 
+test('목록을 읽은 뒤에 붙은 카드 갱신은 앞서 읽은 카드의 후속 담당을 뒤집지 않는다(a31cf522-2)', t => {
+  const f = handed(t);
+  f.handover(A, B, 'transferred');
+  f.card({title: '제목만 고침'}, B);
+  const work = f.works.get(WORK), inputs = storageSnapshot(f.home, () => readOperationsFlowInputs(f.home, [work]));
+  const owner = (...given) => operationsFlowSummaries(f.home, [work], ...given).get(WORK).followup.executions[0].owner;
+  assert.equal(owner({inputs}), B);
+  f.card({resolutionOwner: '다른-감독'}, B);
+  assert.equal(owner({inputs}), B, '앞서 읽은 카드는 그 시점의 이력으로만 판정한다');
+  assert.equal(owner(), '다른-감독', '새로 읽으면 새 담당이다');
+});
+
 test('인계와 무관한 이름과 인계 뒤에 다시 적은 이름은 바꾸지 않는다', t => {
   for (const who of ['@user', WORKER, '다른-감독']) {
     t.mock.timers.reset();

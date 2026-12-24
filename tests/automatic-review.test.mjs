@@ -390,3 +390,21 @@ test('자동 전달 통지: 후임이 자유 세션이거나 확인되지 않은
   assert.deepEqual([s.status,s.notification.status,notices(f)],['pass','unknown',[]],name);
  }
 });
+test('첫 설정 전에 제3자가 차례를 쥐고 있으면 저장소 오류가 아니라 차례 점유로 거절한다(a31cf522-1)',()=>{
+ const f=fixture();turn(f,'다른-감독','test-super');
+ assert.throws(()=>f.configure(),/다른 담당이 업무 차례를 점유/);
+ assert.equal(f.auto.get(f.key),null,'설정은 저장되지 않는다');
+ turn(f,'test-super','test-super');assert.equal(f.configure().status,'ready');
+});
+test('다음 블록의 새 통지 수신자가 설정 전에 했던 인계로는 제3자의 차례 점유가 풀리지 않는다(a31cf522-1)',()=>{
+ const f=fixture();f.start('top1','20011');f.start('old-top','20012');
+ handover(f,'top1','old-top','transferred');
+ f.configure();f.auto.step(f.key);
+ for(const outcome of ['implemented','changes','implemented','changes','implemented','changes'])f.finish(outcome);
+ assert.equal(f.auto.get(f.key).status,'boundary');
+ f.start('test-worker-2','20001');f.start('test-reviewer-2','20002');
+ const next=()=>f.configure({nextBlock:true,worker:'test-worker-2',reviewer:'test-reviewer-2',notify:'top1'});
+ turn(f,'old-top','test-super');
+ assert.throws(next,/다른 담당이 업무 차례를 점유/);
+ turn(f,'top1','test-super');assert.equal(next().block,2);
+});
