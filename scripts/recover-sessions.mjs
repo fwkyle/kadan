@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {pathToFileURL} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
 import {launchIdentityOf} from '../src/ai-identity.mjs';
 import {conversationOf} from '../src/conversation-ref.mjs';
 import {shellQuote} from '../src/mail-instructions.mjs';
@@ -25,18 +26,97 @@ const showCommands = args.includes('--show-commands');
 
 function die(message) { console.error('오류: ' + message); process.exit(1); }
 
+// ── 원장 읽기: 원장 파일도 원장 폴더도 바꾸지 않는다 ──
+// 보조 파일(-wal·-shm)이 남은 모양에 따라 여는 방법이 다르다. 어느 하나로 모두 열 수는 없다(tests/recover-sessions-wal.test.mjs).
+//  - -wal 없음(정상 종료): macOS 기본 sqlite3 -readonly는 열지 못하고, node:sqlite의 readOnly는 -wal·-shm을 새로 만든다. immutable로 연다.
+//  - 둘 다 있음(쓰는 중·강제 종료): immutable은 -wal에만 있는 줄을 놓친다. sqlite3 -readonly로 연다.
+//  - -wal만 있음: sqlite3 -readonly도 -shm을 새로 만든다. 임시 사본을 떠서 읽는다.
+const ROLE_EVENTS_SQL = `SELECT payload FROM events WHERE instr(payload, '"kind":"start"') > 0 ` +
+  `OR instr(payload, '"kind":"stop"') > 0 ORDER BY rowid`;
+const READ_ATTEMPTS = 3;
+
+function keepRoleEvent(out, payload) {
+  try { const e = JSON.parse(payload); if (e.kind === 'start' || e.kind === 'stop') out.push(e); } catch {}
+}
+
+// 읽는 사이 다른 프로세스가 원장을 바꿨는지 가리는 지문. 본 파일은 SQLite 헤더의 변경 횟수(24~27번째 바이트)도 본다.
+function ledgerState(db) {
+  const mark = (file) => {
+    const s = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    return s ? [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':') : '';
+  };
+  const counter = Buffer.alloc(4);
+  const fd = fs.openSync(db, 'r');
+  try { fs.readSync(fd, counter, 0, 4, 24); } finally { fs.closeSync(fd); }
+  // -shm은 읽기만 해도 내용이 바뀌므로 있는지만 본다.
+  return { main: mark(db) + ':' + counter.toString('hex'), wal: mark(db + '-wal'), shm: fs.existsSync(db + '-shm') };
+}
+
+function readWithNode(location) {
+  const out = [];
+  const conn = new DatabaseSync(location, { readOnly: true });
+  try { for (const row of conn.prepare(ROLE_EVENTS_SQL).iterate()) keepRoleEvent(out, row.payload); }
+  finally { conn.close(); }
+  return out;
+}
+
+function readWithCli(db) {
+  const res = spawnSync('sqlite3', ['-readonly', '-cmd', '.timeout 5000', db, ROLE_EVENTS_SQL],
+    { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  if (res.error) throw res.error;
+  if (res.status !== 0) throw new Error((res.stderr || '').trim() || 'sqlite3 종료 코드 ' + res.status);
+  const out = [];
+  for (const line of res.stdout.split('\n')) keepRoleEvent(out, line);
+  return out;
+}
+
+// 원장 사본에는 시작 명령·우편 기록이 들어 있다. 본인만 읽는 폴더에 두고 어떻게 끝나든 지운다.
+function readFromCopy(db, assertUnchanged) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-recover-'));
+  try {
+    const copy = path.join(dir, 'kadan.sqlite');
+    for (const suffix of ['', '-wal']) {
+      fs.copyFileSync(db + suffix, copy + suffix, fs.constants.COPYFILE_FICLONE); // 복제가 안 되는 디스크면 일반 복사
+      fs.chmodSync(copy + suffix, 0o600);
+    }
+    assertUnchanged();
+    return readWithNode(copy);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// start·stop 사건을 저장 순서대로 모두 돌려준다. 읽는 사이 원장이 바뀌었으면 버리고 다시 판정하고, 안 바뀐 실패는 그대로 던진다.
+export function readRoleEvents(file) {
+  const db = fs.realpathSync(file); // -wal·-shm은 링크가 아니라 실제 파일 옆에 있다
+  let failure;
+  for (let attempt = 0; attempt < READ_ATTEMPTS; attempt += 1) {
+    const before = ledgerState(db);
+    const changed = () => JSON.stringify(ledgerState(db)) !== JSON.stringify(before);
+    const moved = new Error('읽는 사이 원장이 바뀜');
+    const assertUnchanged = () => { if (changed()) throw moved; };
+    try {
+      if (before.wal && before.shm) return readWithCli(db);
+      if (before.wal) return readFromCopy(db, assertUnchanged);
+      const out = readWithNode(pathToFileURL(db).href + '?mode=ro&immutable=1');
+      assertUnchanged();
+      return out;
+    } catch (error) {
+      if (error !== moved && !changed()) throw error; // 잠깐 생겼다 사라진 보조 파일도 바뀐 것으로 친다
+      failure = error;
+    }
+  }
+  throw new Error('원장이 계속 바뀌어 ' + READ_ATTEMPTS + '번 만에 멈춤. 마지막 원인: ' + reasonOf(failure));
+}
+
+// 파일 오류의 원문에는 임시 사본의 경로가 실리므로 종류만 낸다.
+function reasonOf(error) { return error.syscall ? error.code + ' (' + error.syscall + ')' : error.message; }
+
 // 역할마다 지금 세대를 실제로 띄운 start를 낸다. 살아 있는 역할에 kadan start를 다시 친 기록에는 명령이 없고 폴더·시각도 다르다.
 // 띄운 기록이 없는 세대(stop 뒤나 PID가 바뀐 뒤의 명령 없는 start)는 마지막 start 그대로다. --since는 마지막 start의 시각으로 거른다.
 function startRecords() {
-  const out = [];
+  let out = [];
   const db = path.join(HOME, 'kadan.sqlite');
   if (fs.existsSync(db)) {
-    const res = spawnSync('sqlite3', ['-readonly', db, 'select payload from events order by rowid'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-    if (res.status !== 0) die('sqlite3 읽기 실패: ' + (res.stderr || '').trim());
-    for (const line of (res.stdout || '').split('\n')) {
-      if (!line.includes('"kind":"start"') && !line.includes('"kind":"stop"')) continue;
-      try { const e = JSON.parse(line); if (e.kind === 'start' || e.kind === 'stop') out.push(e); } catch {}
-    }
+    try { out = readRoleEvents(db); } catch (error) { die('원장 읽기 실패: ' + reasonOf(error)); }
   }
   if (!out.some((e) => e.kind === 'start')) die('start 기록을 찾지 못했다(kadan.sqlite 없음 또는 start 없음). KADAN_HOME 을 확인하라: ' + HOME);
   const byRole = new Map();
