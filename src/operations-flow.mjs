@@ -147,9 +147,18 @@ export function readOperationsFlowInputs(home,works,snapshot={},given=null){
   supervisorFollowups:readSupervisorFollowups(home,captured,automatic,transfers)};
 }
 // 확정된 인계. 이미 읽은 원장 행에서 고른다(다시 읽지 않는다). 10배여도 메모리의 행을 한 번 거르고 인계 수만큼만 남긴다.
+// 손상된 줄이 있으면 eventReader처럼 아무 인계도 쓰지 않는다(목록·후속·상세가 함께 저장된 책임으로 닫힌다).
+// sources.error는 보지 않는다: 결정 기록만 못 읽어도 켜지는데, 그때 원장은 온전하다. 원장을 못 읽었으면 행이 없어 빈 목록이다.
 function transfersOf({ledgerRows,ledgerState}){
- return [ledgerRows??ledgerState?.legacy,ledgerRows?null:ledgerState?.ordered]
-  .flatMap(rows=>(rows??[]).filter(isMailTransfer));
+ let parts;
+ if(ledgerRows)parts=[ledgerRows];
+ else parts=[ledgerState?.legacy??[],ledgerState?.ordered??[]];
+ const transfers=[];
+ for(const rows of parts)for(const entry of rows){
+  if(entry?.broken||!entry?.kind)return [];
+  if(isMailTransfer(entry))transfers.push(entry);
+ }
+ return transfers;
 }
 // 그 시각에 책임이던 감독. 인계 전에 선임이 남긴 처리도, 인계 뒤에 후임이 남긴 처리도 감독의 처리다.
 const ownerWhen=(work,at,transfers=[])=>withEffectiveOwner(work,

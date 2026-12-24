@@ -13,7 +13,7 @@ const options = {skip: !hasTmux, timeout: 90_000};
 const OLD = 'qa-감독', NEXT = 'qa-감독-2', WORKER = 'qa-작업자', WORK = 'qa/work';
 const parents = () => ({[WORKER]: OLD, [OLD]: 'qa-상위', 'qa-상위': '@user'});
 
-test('F29 실제 swap: 작업자 우편의 회신 대상(완료 통지 수신자)과 책임 owner, 후임의 프로필이 확정 뒤에만 후임이 된다', options, async () => {
+test('F29 실제 swap: 작업자 우편의 회신 대상(완료 통지 수신자)과 책임 owner가 확정 뒤에만 후임이 된다', options, async () => {
   const rig = swapRig({parents: parents(), by: 'qa-상위'}), works = new WorkStore(rig.home);
   try {
     await rig.start(OLD, IDLE, 'conductor');

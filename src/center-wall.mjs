@@ -456,7 +456,9 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
      for(const field of ['title','goal','scope','acceptance','owner','board','progress','nextAction','turnOwner','status','execution','phase','round','body','mail','result'])if(f[field]!==undefined)fields[field]=f[field];
      if(action==='update'&&fields.turnOwner===works.get(f.key.slice(5)).turnOwner)delete fields.turnOwner;
      // 폼은 책임 감독을 매번 다시 보낸다. 저장된 값이거나 인계로 이어받은 지금 책임이면 명시 재지정이 아니다.
+     // 저장할 때처럼 앞뒤 공백을 떼고 견준다(work-store.mjs change).
      if(action==='update'&&fields.owner!==undefined){
+      fields.owner=typeof fields.owner==='string'?fields.owner.trim():fields.owner;
       const stored=works.get(f.key.slice(5));
       const current=()=>effectiveWorkOwner(stored,readRecoveryLedger(home,['handover']));
       if(fields.owner===stored.owner||fields.owner===current())delete fields.owner;

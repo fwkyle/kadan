@@ -11,10 +11,12 @@ import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {appendStream, createDatabase, storageSnapshot, writeStorageMarker} from '../src/storage.mjs';
+import {workFactsFromHistory} from '../src/work-list-facts.mjs';
 import {createSendSnapshot} from '../src/send-snapshot.mjs';
 import {composeRoleInstructions} from '../src/role-instructions.mjs';
 import {noticeRecipient, planStaleNotices} from '../src/watch-stale-notice.mjs';
-import {operationsFlowDetail, operationsFlowIndex, operationsFlowSummaries} from '../src/operations-flow.mjs';
+import {operationsFlowDetail, operationsFlowIndex, operationsFlowSummaries,
+  readOperationsFlowInputs} from '../src/operations-flow.mjs';
 import {buildWorkStatus} from '../src/work-status-message.mjs';
 import {workCommand} from '../src/work-command.mjs';
 import {createWallSnapshotLoader} from '../src/commands/tree-wall.mjs';
@@ -236,6 +238,43 @@ test('F15 자동 전달이 끝난 뒤 첫 처리 시각은 그때 책임이던 �
   }
 });
 
+// 자동 전달이 끝나고 인계가 확정된 뒤 후임이 업무를 처리한 홈. 원장이 온전하면 후속 담당은 후임, 첫 처리는 2분이다.
+function handled(t) {
+  const f = stage(t);
+  f.step();
+  appendStream(f.home, `automatic-review/${WORK}/events.jsonl`, {key: WORK, status: 'pass',
+    current: {key: f.execution}, at: new Date().toISOString()});
+  f.handover(A, B, 'transferred');f.change('update', {progress: '확인'}, B);
+  const owners = () => {
+    const row = operationsFlowIndex(f.home).works[0], detail = operationsFlowDetail(f.home, WORK);
+    return [row.owner, row.followup.owner, detail.work.owner, detail.followup.owner];
+  };
+  const followupMs = () => [operationsFlowSummaries(f.home, [f.works.get(WORK)]).get(WORK),
+    operationsFlowDetail(f.home, WORK)].map(x => x.timing.supervisorFollowupMs);
+  return {...f, owners, followupMs};
+}
+
+test('F15 과거 원장이 손상되면 목록·후속·상세가 함께 저장된 책임으로 닫힌다', t => {
+  for (const bad of [{t: null, broken: '손상된 줄'}, {t: null}]) {
+    t.mock.timers.reset();
+    const f = handled(t);
+    assert.deepEqual([f.owners(), f.followupMs()], [[B, B, B, B], [2 * MIN, 2 * MIN]], '손상 전');
+    appendStream(f.home, 'ledger.jsonl', bad);
+    assert.deepEqual([f.owners(), f.followupMs()], [[A, A, A, A], [null, null]], JSON.stringify(bad));
+  }
+});
+
+test('F15 결정 기록만 못 읽은 화면 수집은 원장이 온전하므로 후속 담당과 첫 처리 시각이 그대로다', t => {
+  const f = handled(t), {history, ...rest} = f.works.get(WORK);
+  // 대시보드 수집처럼 이력 대신 사실만 든 업무와 수집 때 읽은 재료를 넘긴다(tree-wall.mjs).
+  const works = [{...rest, workFacts: workFactsFromHistory(history)}];
+  for (const decisionError of [undefined, '결정 이력 손상']) {
+    const inputs = readOperationsFlowInputs(f.home, works, {decisionError});
+    const {followup, timing} = operationsFlowSummaries(f.home, works, {inputs}).get(WORK);
+    assert.deepEqual([followup.owner, timing.supervisorFollowupMs], [B, 2 * MIN], String(decisionError));
+  }
+});
+
 test('대시보드 업무 폼: 인계된 업무의 진척만 저장하면 저장된 owner와 재지정 시각이 그대로이고, 다른 이름은 재지정이다', async t => {
   const f = stage(t);
   f.handover(A, B, 'transferred');f.step();
@@ -255,9 +294,10 @@ test('대시보드 업무 폼: 인계된 업무의 진척만 저장하면 저장
   const form = get(snapshot, `detail?card=${encodeURIComponent(`work:${WORK}`)}`).forms
     .find(x => x.action === '/works/update');
   assert.match(JSON.stringify(form), new RegExp(`"${B}"`), '폼의 기본값은 지금 책임 감독이다');
-  for (const owner of [B, A]) {
-    const saved = await post({owner, progress: `진척 ${owner}`});
-    assert.deepEqual([saved.owner, saved.ownerAssignedAt ?? null, saved.progress], [A, null, `진척 ${owner}`]);
+  for (const owner of [B, A, ` ${B} `, ` ${A} `]) {
+    const saved = await post({owner, progress: `진척 ${owner.trim()}`});
+    assert.deepEqual([saved.owner, saved.ownerAssignedAt ?? null, saved.progress],
+      [A, null, `진척 ${owner.trim()}`], `"${owner}"`);
     assert.ok(saved.history.every(h => !h.ownerAssignedAt));
   }
   const moved = await post({owner: C, progress: '담당 바꿈'});
