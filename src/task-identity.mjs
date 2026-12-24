@@ -50,7 +50,9 @@ function buildTaskIdentity(cards) {
   };
   const projectEntry = entry => {
     if (entry?.kind === 'handover' && Array.isArray(entry.taskIds)) {
-      return {...entry, taskIds:entry.taskIds.map(id => resolve(id).taskId)};
+      // 줄인 주소만으로는 어느 저장소를 넘겼는지 알 수 없다. 투영한 줄을 다시 투영하는 쪽이 있어 원래 주소를 남긴다.
+      const taskIds = entry.taskIds.map(id => resolve(id).taskId), rawTaskIds = entry.rawTaskIds ?? entry.taskIds;
+      return {...entry, taskIds, ...(taskIds.some((id, index) => id !== rawTaskIds[index]) ? {rawTaskIds} : {})};
     }
     if (!entry?.taskId) return entry;
     const found = resolve(entry.taskId, entry.executionKey);

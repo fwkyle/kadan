@@ -237,6 +237,29 @@ for (const [name, [key, results, treeCard, events, {watch = results} = {}]] of O
   }
 }
 
+// 카드 센터·감시 보고는 이미 투영한 줄을 다시 투영한다. 첫 투영이 인계의 r/x를 x로 줄여도 같은 완료가 남아야 한다.
+const PROJECTIONS = [CARDS, CARDS.filter(card => card.key.startsWith('r/')), []].map(taskIdentity);
+function assertProjectTwice(rows, where) {
+  for (const [index, identity] of PROJECTIONS.entries()) {
+    const once = identity.project(rows), linked = once.filter(row => !taskConnectionError(row));
+    assert.deepEqual(identity.project(once), once, `${where}: 두 번 투영(카드 ${index})`);
+    assert.deepEqual(identity.project(linked), linked, `${where}: 거른 뒤 두 번 투영(카드 ${index})`);
+    // 감시 보고는 카드 하나를 가리키는 줄과 모든 인계만 골라 다시 투영한다(watchCardEntries).
+    for (const {key, id} of CARDS) {
+      const part = linked.filter(row => row.kind === 'handover' || [row.taskId, row.rawTaskId, row.executionKey].some(at => at === key || at === id));
+      assert.deepEqual(identity.project(part), part, `${where}: ${key} 줄만 두 번 투영(카드 ${index})`);
+    }
+  }
+}
+for (const [name, first, moved] of [['카드 없는 s/x 발령이 원장에 있음', [work('S', S)], ['r/x']], ['r/x와 s/x를 함께 넘김', [], ['r/x', 's/x']]]) {
+  test(`두 번 투영해도 인계 뒤 재완료가 남는다: ${name}`, () => {
+    const home = ledgerOf([...first, work('A', X), finish(), handover(moved), work('B', X), failed(X)]);
+    assert.deepEqual(doneOf(readLedger(home), 'r/x'), ['ok', 'failed']);
+    assertProjectTwice(readLedger(home), name);
+    drop(home);
+  });
+}
+
 // ── 시드를 고정한 무작위 순서 ──
 const SEED = 20261224, CASES = 200;
 function randomOf(seed) { // mulberry32
@@ -343,6 +366,7 @@ test(`무작위 원장 ${CASES}개(시드 ${SEED}~): 모든 읽기의 답장 상
     }
     assert.deepEqual(doneFacts(watchRows(home)), doneFacts(projected), `${where}: 완료 줄 감시 투영`);
     assert.deepEqual(slimTree(readTreeInputs(home), alive, CARDS), buildTree(readLedger(home), alive, CARDS), `${where}: 슬림 트리`);
+    assertProjectTwice(readLedger(home), where);
     if (seed % 10 === 0) await assertSweep(home, where);
 
     for (const {replyStatus} of Object.values(expected)) {

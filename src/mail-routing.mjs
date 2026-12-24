@@ -14,8 +14,10 @@ export const countsForCompletion = row => COMPLETION_KINDS.includes(row?.kind) |
 // 짧은 작업 ID: 정식 주소의 끝 조각. 주소가 '/'로 끝나면 빈 글자도 바른 ID다. 문자열이 아니면 없다.
 const shortTask = id => typeof id === 'string' && id ? id.split('/').at(-1) : null;
 // 완료 기억을 풀 때 견주는 주소. full은 정식 주소이고, 저장소 없이 적은 완료는 빈 글자다.
+// 카드 주소로 이미 투영한 줄(taskConnection)의 정식 주소는 카드가 붙인 것일 수 있어, 원래 저장소 없이 적었으면 빈 글자로 본다.
 export function completionAddress(entry) {
-  const full = explicitTaskKey(entry) ?? '';
+  const given = entry.taskConnection && typeof entry.rawTaskId === 'string' ? entry.rawTaskId.includes('/') : true;
+  const full = given && explicitTaskKey(entry) || '';
   return {short: shortTask(entry.taskId), full: typeof full === 'string' ? full : JSON.stringify(full)};
 }
 // 확정 인계가 푸는 이전 역할(from)의 완료를 찾는다. 완료는 실행과 함께 후임에게 넘어가므로, 같은 역할이 같은 주소로
@@ -29,12 +31,13 @@ export function createTransferReleases() {
   const learn = (short, full) => addresses.set(short, (addresses.get(short) ?? new Set()).add(full));
   return entry => {
     if (!isMailTransfer(entry) || !Array.isArray(entry.taskIds)) {
-      if (countsForCompletion(entry) && validTask(entry) && explicitTaskKey(entry)) {
-        learn(shortTask(entry.taskId), explicitTaskKey(entry));
+      if (countsForCompletion(entry) && validTask(entry)) {
+        const {short, full} = completionAddress(entry);
+        if (full) learn(short, full);
       }
       return [];
     }
-    const ids = [...new Set(entry.taskIds)].filter(id => shortTask(id) !== null);
+    const ids = [...new Set(entry.rawTaskIds ?? entry.taskIds)].filter(id => shortTask(id) !== null);
     for (const id of ids) if (id.includes('/')) learn(shortTask(id), id);
     const transfer = entry.handoverId || JSON.stringify([entry.from, entry.to]);
     if (transfers.has(transfer)) return [];
