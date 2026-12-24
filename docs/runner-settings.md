@@ -765,7 +765,7 @@ Why: codex 0.157부터 대화형 화면이 풀스크린(alternate screen)이 기
 - 화면 아래에 최근 `runner-settings` 사건 10건(시각·버전·무엇을·전 → 후·되돌리기)을 보여 준다. 되돌리기 대상은 역할 값(`set`)·대체 후보(`fallback`)·화면 저장·가져오기(`preset-import`, `before`·`after`는 프리셋 한 벌 통째)이고, 그 밖의 사건은 꺼진 단추와 이유만 보인다.
 - 설정 파일이 없으면 `kadan runners init`을 먼저 하라는 안내만 보이고 폼은 없다.
 
-- **실행기 모델·명령 표**(같은 화면 아래 **고급 설정** 묶음 안, 실행기마다 펼침): codex는 "codex 목록 파일을 따른다"만 보인다. 그 밖의 실행기는 등록 모델 목록(삭제 버튼 — 쓰는 곳이 있으면 서버가 거절 메시지로 쓰는 곳을 적는다), 모델 등록(이름·강도 쉼표), `listModels` 칸이 있으면 **목록 불러오기**(아직 등록 안 된 모델을 골라 등록), 명령 표 편집(spawn·resume·fork·exec·execField·version·update·listModels·conversation JSON)이 있다. 표 저장은 바뀐 칸만 보내고 빈 칸은 그 칸을 지우며, 저장 검사는 CLI `runner --table`과 같은 `setRunner`가 한다. 새 실행기 추가도 같은 폼(spawn에 `{model}` 필수)이다. 실행기 삭제는 화면·CLI 모두 없다.
+- **실행기 모델·명령 표**(같은 화면 아래 **고급 설정** 묶음 안, 실행기마다 펼침): codex는 "codex 목록 파일을 따른다"만 보인다. 그 밖의 실행기는 등록 모델 목록(삭제 버튼 — 쓰는 곳이 있으면 서버가 거절 메시지로 쓰는 곳을 적는다), 모델 등록(이름·강도 쉼표), `listModels` 칸이 있으면 **목록 불러오기**(아직 등록 안 된 모델을 골라 등록), 명령 표 편집(spawn·resume·fork·exec·execField·version·update·listModels·conversation JSON)이 있다. 표 저장은 바뀐 칸만 보내고 빈 칸은 그 칸을 지우며, 저장 검사는 CLI `runner --table`과 같은 `setRunner`가 한다. 새 실행기 추가도 같은 폼(spawn에 `{model}` 필수)이다. 추가는 `newOnly=1`을 함께 보내, 이미 등록된 이름이면 서버가 409로 거절하고 기존 명령을 덮어쓰지 않는다. 실행기 삭제는 화면·CLI 모두 없다.
 
 쓰기 경로는 다른 대시보드 폼과 같다(로컬 주소, 같은 출처, 폼 입력, 화면을 읽을 때 받은 로컬 토큰).
 
