@@ -172,9 +172,9 @@ test('merge-check: 다시 발령돼 낡은 결과, 완료·인계 기록이 있�
   g.say({kind: 'handover', phase: 'transferred', from: 'rv-a', to: 'rv-b',
     taskIds: ['r1'], handoverId: 'h1', t: at(1e9)});
   g.review('r2', 'rv-b', 'pass', A);
-  assert.equal(g.verdict(), '같음', '인계로 같은 역할이 된 앞 changes를 뒤 pass가 덮는다');
-  assert.equal(mergeCheck(WORK, {head: A}, {home: g.home}).review.role, 'rv-b');
-  assert.ok(old);
+  assert.equal(g.verdict(), '같은 커밋 검수 changes', '인계로 같은 역할이 돼도 다른 담당이 등록한 changes는 덮지 못한다');
+  const {review} = mergeCheck(WORK, {head: A}, {home: g.home});
+  assert.deepEqual([review.key, review.role, review.reportedRole], [old, 'rv-b', 'rv-a'], '인계 기록을 읽었다');
 });
 
 test('merge-check: 기각 길과 세대 경계도 전체 읽기와 같다', () => {
