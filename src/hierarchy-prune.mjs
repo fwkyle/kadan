@@ -13,7 +13,7 @@ import { isSleepStop } from './lifecycle-tail.mjs';
 import { readLedger } from './ledger.mjs';
 import { storageSnapshot, storageTransaction, storageVersion } from './storage.mjs';
 import { taskIdentity, taskConnectionError, taskEventKey } from './task-identity.mjs';
-import { effectiveWorkOwner, workEntries } from './handover-state.mjs';
+import { withEffectiveOwner, workEntries } from './handover-state.mjs';
 import { isEnded } from './status-labels.mjs';
 import { trashTarget } from './trash-dir.mjs';
 
@@ -54,8 +54,9 @@ export function heldRoles({ displayed, works, entries, identity }) {
     }
   }
   for (const work of works) if (!['done', 'cancelled'].includes(work.status)) {
-    keep(effectiveWorkOwner(work, entries), '미완료 업무');
-    keep(work.turnOwner, '미완료 업무');
+    const current = withEffectiveOwner(work, entries);
+    keep(current.owner, '미완료 업무');
+    keep(current.turnOwner, '미완료 업무');
   }
   for (const entry of workEntries(entries, identity)) {
     if (!['send', 'done'].includes(entry.kind) || !entry.role || !entry.taskId || entry.transport === 'mailbox') continue;

@@ -13,6 +13,7 @@
 //   role          배정된 역할(인계 반영) 또는 null
 //   registeredAt  이 실행이 업무에 처음 연결된 시각 또는 null
 import {listFactsOf} from './card-list-facts.mjs';
+import {changedSinceReport} from './handover-state.mjs';
 
 const JUDGED_PHASE = new Set(['implementation', 'fix', 'review']);
 const NOT_JUDGED_STATUS = new Set(['draft', 'ready', 'cancelled', 'superseded']);
@@ -89,7 +90,8 @@ export function stageOf(steps) {
 // 유효한 지금 발령만 쓴다. 기준은 카드 표시 상태(card-center)·운영 흐름(operations-flow)의 실행 줄과 같다:
 //  - 발령 기록이 없거나 발령 시각을 읽을 수 없는 담당이 있으면 완료 표시·판정이 없다(완료 줄만 있는 실행 포함).
 //  - 카드 상태를 다시 초안·준비·배정으로 바꾼 뒤(재배정·재개) 새 발령·완료가 없으면 완료 표시·판정이 없다.
-//  - 판정은 지금 발령 뒤에 등록됐고, 등록 뒤에 재배정·재개나 범위·역할·저장소 변경이 없을 때만 센다.
+//  - 판정은 지금 발령 뒤에 등록됐고, 등록 뒤에 재배정·재개나 범위·역할·저장소 변경이 없을 때만 센다
+//    (확정 인계로 바뀐 역할은 변경이 아니다).
 //  - 다시 발령하면 그 앞 발령의 실행은 쓰지 않는다: 가장 늦은 발령 시각에 발령된 실행만 지금 발령이다
 //    (문서 "끝난 실행을 다시 발령하면 … null"). 앞 발령의 완료·실패가 새 발령 뒤에 늦게 저장돼도 같다.
 //    사례 표(tests/today-execution-facts.test.mjs)의 줄에서 기존 계산과 다른 곳은 이것과 첫 줄(발령 기록 없는 완료 줄)이다.
@@ -115,10 +117,9 @@ export function executionFacts(card) {
   const result = runs.some(run => run.state === 'failed') ? 'failed'
     : runs.every(run => run.state === 'done') ? 'ok' : null;
   const reportedAt = time(card.result?.at);
-  // 역할은 인계를 반영한 값이 아니라 저장된 값으로 견준다(등록 때의 저장된 값과 같은지).
-  const stored = facts.last ?? card;
-  const changed = facts.registered
-    && ['scope', 'role', 'repoPath'].some(name => facts.registered[name] !== stored[name]);
+  // 역할은 저장된 값으로 견주고, 다르면 등록 뒤의 확정 인계로 지금 담당(card.role)까지 이어지는지 본다.
+  const changed = changedSinceReport({registered: facts.registered, stored: facts.last ?? card, role: card.role,
+    runs: card.runs, reportedAt: card.result?.at});
   const counted = card.result?.outcome && reportedAt !== null && reportedAt >= sentAt && !changed
     && !(reopenedAt !== null && reopenedAt > reportedAt);
   return {...none, result, outcome: counted ? card.result.outcome : null, resultAt: counted ? card.result.at : null};

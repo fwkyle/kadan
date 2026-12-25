@@ -16,6 +16,7 @@ import {buildCardCenter} from '../src/card-center.mjs';
 import {operationsFlowDetail} from '../src/operations-flow.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
 import {executionFacts} from '../src/today-stage.mjs';
+import {changedSinceReport} from '../src/handover-state.mjs';
 
 const A = 'app-검수자', B = 'app-검수자-2', WORKER = 'app-작업자', SUP = 'app-감독';
 const ms = clock => Date.parse(`2026-12-01T${clock.length === 5 ? `${clock}:00.000` : clock}Z`);
@@ -55,7 +56,9 @@ function rig(t) {
     },
     status(clock, key, status, role) { at(clock);change(key, {status, ...(role ? {role} : {})}); },
     role(clock, key, role) { at(clock);change(key, {role}); },
-    handover: (clock, key, from, to) => appendLedger({kind: 'handover', phase: 'transferred',
+    note(clock, key) { at(clock);change(key, {}); },
+    scope(clock, key, scope) { at(clock);change(key, {scope}); },
+    handover: (clock, key, from, to, phase = 'transferred') => appendLedger({kind: 'handover', phase,
       handoverId: `${from}-${to}`, from, to, taskIds: [key], t: iso(clock)}, home),
     // 끝난 구현 실행 하나(검수 줄이 단계 문구를 정하게 하는 바탕).
     implemented() {
@@ -283,4 +286,138 @@ test('today 1a5bfbe2-1 완료 시각이 발령 시각보다 앞선 실패(시계
   const card = {status: 'done', role: 'app-작업자', result: null,
     runs: [{role: 'app-작업자', state: 'failed', sentAt: iso('02:00'), at: iso('01:59:59.000')}]};
   assert.equal(executionFacts(card).result, 'failed');
+});
+
+// ── 12-25 F14: 결과 등록 뒤 담당만 달라졌을 때, 등록 뒤 확정된 인계면 같은 실행의 판정이고 재배정이면 낡은 결과다 ──
+const C = 'app-검수자-3', D = 'app-검수자-4';
+const reviewed = (t, reporter = A) => {
+  const r = rig(t);r.implemented();
+  const key = r.execution('01:00', 'exec-review', 'review', A);
+  r.send('01:05', key, A);
+  if (reporter) r.report('02:00', key, reporter, 'changes');
+  return {r, key};
+};
+const KEPT = {today: ['ok', 'changes', '02:00'], label: '수정 필요', flow: ['ok', 'changes'], display: 'done'};
+const LOST = {today: ['ok', null, null], label: '검수 판정 미기록', flow: ['ok', null], display: 'done'};
+
+for (const [name, close] of [['카드 닫기', (r, key) => r.status('02:30', key, 'done')], ['메모', (r, key) => r.note('02:30', key)]]) {
+  test(`12-25 F14 유지 (a) 등록 → 인계 → 후임 완료 → ${name}`, t => {
+    const {r, key} = reviewed(t);
+    r.handover('02:10', key, A, B);r.done('02:20', key, B);
+    check(t, `${name} 전`, r.observe('02:25', key), KEPT);
+    close(r, key);
+    check(t, `${name} 뒤`, r.observe('02:35', key), KEPT);
+  });
+  test(`12-25 F14 유지 (b) 인계 → 후임 등록·완료 → ${name}`, t => {
+    const {r, key} = reviewed(t, null);
+    r.handover('01:30', key, A, B);r.report('02:00', key, B, 'changes');r.done('02:20', key, B);close(r, key);
+    check(t, name, r.observe('02:35', key), KEPT);
+  });
+  test(`12-25 F14 유지 (c) 연쇄 인계 A→B→C: 처음 담당이 등록·중간 담당이 등록 → ${name}`, t => {
+    const {r, key} = reviewed(t);
+    r.handover('02:10', key, A, B);r.handover('02:15', key, B, C);r.done('02:20', key, C);close(r, key);
+    check(t, 'A 등록', r.observe('02:35', key), KEPT);
+  });
+  test(`12-25 F14 유지 (c) 연쇄 인계의 중간 담당 B가 등록 → ${name}`, t => {
+    const {r, key} = reviewed(t, null);
+    r.handover('01:30', key, A, B);r.report('02:00', key, B, 'changes');
+    r.handover('02:15', key, B, C);r.done('02:20', key, C);close(r, key);
+    check(t, 'B 등록', r.observe('02:35', key), KEPT);
+  });
+}
+
+test('12-25 F14 유지 (c) 인계 사이에 저장된 카드: 저장된 담당 B, 지금 담당 C', t => {
+  const {r, key} = reviewed(t);
+  r.handover('02:10', key, A, B);r.note('02:12', key);r.handover('02:15', key, B, C);r.done('02:20', key, C);
+  check(t, '저장된 담당 B', r.observe('02:25', key), KEPT);
+  r.note('02:30', key);
+  check(t, '저장된 담당 C', r.observe('02:35', key), KEPT);
+});
+
+test('12-25 F14 유지: pass도 인계·카드 닫기 뒤에 남는다', t => {
+  const {r, key} = reviewed(t, null);
+  r.report('02:00', key, A, 'pass');r.handover('02:10', key, A, B);r.done('02:20', key, B);r.status('02:30', key, 'done');
+  check(t, 'pass', r.observe('02:35', key),
+    {today: ['ok', 'pass', '02:00'], label: '최종 검수 통과', flow: ['ok', 'pass'], display: 'done'});
+});
+
+// (d) 발령 전 재배정은 위 5767797f-2 (ii)가 고정한다.
+const lost = {
+  '(d) 재배정한 담당에게 새로 발령': (r, key) => {
+    r.role('02:10', key, B);r.send('02:15', key, B);r.done('02:20', key, A);r.done('02:21', key, B);r.note('02:30', key); },
+  '(e) 인계 뒤 제3 역할로 재배정': (r, key) => {
+    r.handover('02:10', key, A, B);r.done('02:20', key, B);r.role('02:30', key, D); },
+  '(e) 인계 뒤 앞선 담당으로 재배정(A→B→C 뒤 B)': (r, key) => {
+    r.handover('02:10', key, A, B);r.handover('02:15', key, B, C);r.done('02:20', key, C);r.role('02:30', key, B); },
+  '(f) 재배정 뒤 새 담당이 인계(등록한 담당과 이어지지 않음)': (r, key) => {
+    r.role('02:10', key, C);r.handover('02:15', key, C, D);r.done('02:20', key, A);r.note('02:30', key); },
+  '(g) 인계와 범위 변경': (r, key) => {
+    r.handover('02:10', key, A, B);r.done('02:20', key, B);r.scope('02:30', key, '다른 범위'); },
+};
+for (const [name, act] of Object.entries(lost)) {
+  test(`12-25 F14 낡음 ${name}`, t => {
+    const {r, key} = reviewed(t);act(r, key);
+    check(t, name, r.observe('02:35', key), LOST);
+  });
+}
+
+test('12-25 F14 낡음: 등록 전에 끝난 옛 인계는 등록 뒤 재배정을 덮지 않는다', t => {
+  const {r, key} = reviewed(t, null);
+  r.handover('01:10', key, A, B);r.done('01:15', key, B);r.role('01:20', key, A);r.send('01:30', key, A);
+  r.report('02:00', key, A, 'changes');r.done('02:20', key, A);r.role('02:30', key, B);
+  check(t, '옛 A→B 인계 뒤 A 등록 → B로 재배정', r.observe('02:35', key), LOST);
+});
+
+test('12-25 F14 낡음 (h) 인계 뒤 카드를 다시 열거나 다시 발령', t => {
+  const {r, key} = reviewed(t);
+  r.handover('02:10', key, A, B);r.done('02:20', key, B);r.status('02:30', key, 'done');r.status('02:40', key, 'assigned');
+  const open = {today: [null, null, null], label: '검수 중', flow: ['unreported', null]};
+  check(t, '재오픈', r.observe('02:45', key), {...open, display: 'assigned'});
+  r.send('02:50', key, B);
+  check(t, '재발령', r.observe('02:55', key), {...open, display: 'unconfirmed'});
+});
+
+for (const phase of ['preparing', 'prepared', 'accepted', 'routes-pending', 'aborted']) {
+  test(`12-25 F14 (i) 미확정·중단 인계(${phase})는 선임 기준: 선임의 판정은 남고 후임 이름으로 바꾸면 재배정이다`, t => {
+    const {r, key} = reviewed(t);
+    r.handover('02:10', key, A, B, phase);r.done('02:20', key, A);r.note('02:30', key);
+    check(t, '선임 그대로', r.observe('02:35', key), KEPT);
+    r.role('02:40', key, B);
+    check(t, '후임 이름으로 변경', r.observe('02:45', key), LOST);
+  });
+}
+
+test('12-25 F17 선행: 카드 센터의 실행이 처음 담당과 인계 사슬을 싣고, 인계받지 않은 실행에는 없다', t => {
+  const {r, key} = reviewed(t);
+  const run = () => buildCardCenter({cards: new CardStore(r.home).list(), entries: readLedger(r.home), tree: [],
+    runtimeKnown: false}).cards.find(card => card.key === key).runs[0];
+  assert.deepEqual([Object.hasOwn(run(), 'inheritedFrom'), Object.hasOwn(run(), 'handovers')], [false, false]);
+  r.handover('02:10', key, A, B);r.handover('02:15', key, B, C);
+  const chain = [{from: A, to: B, at: iso('02:10')}, {from: B, to: C, at: iso('02:15')}];
+  assert.deepEqual([run().role, run().inheritedFrom, run().handovers], [C, A, chain]);
+  r.done('02:20', key, C);r.status('02:30', key, 'done');
+  assert.deepEqual([run().state, run().inheritedFrom, run().handovers], ['done', A, chain], '완료·카드 닫기 뒤에도 남는다');
+});
+
+test('12-25 F17 선행: 공용 판정 changedSinceReport 표', () => {
+  const at = {scope: '범위', repoPath: '/r', role: A}, chain = [{from: A, to: B, at: iso('02:10')}, {from: B, to: C, at: iso('02:15')}];
+  const ask = (extra = {}) => changedSinceReport({registered: at, stored: at, role: A, runs: [{handovers: chain}],
+    reportedAt: iso('02:00'), ...extra});
+  const by = role => ({...at, role});
+  for (const [name, expected, extra] of [
+    ['결과 없음', false, {registered: null, stored: by(B)}],
+    ['그대로', false, {}],
+    ['인계됐지만 저장 전', false, {role: C}],
+    ['인계 뒤 저장', false, {stored: by(C), role: C}],
+    ['인계 사이에 저장', false, {stored: by(B), role: C}],
+    ['중간 담당이 등록', false, {registered: by(B), stored: by(C), role: C}],
+    ['인계 시각을 모름', false, {stored: by(B), role: B, runs: [{handovers: [{from: A, to: B, at: null}]}]}],
+    ['인계 기록 없는 담당 변경', true, {stored: by(B), role: B, runs: [{}]}],
+    ['실행 없음', true, {stored: by(B), role: B, runs: undefined}],
+    ['제3 역할', true, {stored: by(D), role: D}],
+    ['지나간 담당으로 재배정', true, {stored: by(B), role: B}],
+    ['등록 전에 끝난 인계', true, {stored: by(C), role: C, reportedAt: iso('03:00')}],
+    ['인계와 범위 변경', true, {stored: {...by(C), scope: '다른 범위'}, role: C}],
+    ['인계와 저장소 변경', true, {stored: {...by(C), repoPath: '/다른'}, role: C}],
+  ]) assert.equal(ask(extra), expected, name);
 });
