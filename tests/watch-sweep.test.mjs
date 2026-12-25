@@ -8,6 +8,8 @@ import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createLedgerArraySweep} from '../src/watch-sweep.mjs';
+import {createSweepPolicy, createSweepDiagnostics} from '../src/watch-sweep-policy.mjs';
+import {createSweepRunner} from '../src/watch-sweep-run.mjs';
 import {listOf} from './helpers/watch-entries.mjs';
 
 const at = '2026-01-01T00:00:00Z';
@@ -91,10 +93,54 @@ test('가벼운 대조는 원본 총건수·커서와 어긋난 값만 불일치
   const light = sweep.light();
   assert.ok(light.items.length >= 2);
   assert.deepEqual(light.mismatches, []);
-  const skewed = sweepOf(reader, {total: () => 999});
+  const skewed = sweepOf(reader, {positionAndTotal: () => (
+    {...reader.sweepAccess.positionAndTotal(), total: 999})});
   assert.equal(skewed.light().mismatches[0].name, '배열 건수 대 원본 총건수');
   // 감시기 쪽 값은 들고 있는 배열 길이가 아니라 손잡이가 누적한 건수다.
   assert.equal(light.items[0].incremental, 12);assert.equal(light.items[0].sql, 12);
+});
+
+// 12-25 F07: 위치와 총건수를 따로 읽으면 그 사이 다른 명령이 쓴 한 줄이 '1건 어긋남'이 됐다.
+// 원본을 읽는 접근 하나가 끝날 때마다 한 줄을 끼워 넣는다. 어느 읽기 사이에 끼어도 멀쩡한 원장은 일치다.
+test('F07 가벼운 대조의 읽기 사이마다 다른 명령이 한 줄을 써도 거짓 불일치가 없다', () => {
+  // 고치기 전 이름(info·total)도 함께 둔다. 없는 이름은 건너뛴다.
+  const names = ['peek', 'info', 'total', 'positionAndTotal', 'streamCursors', 'kindCounts'];
+  for (const name of names) {
+    const home = homeOf(), reader = createWatchMailReader(home);
+    for (const event of events(12)) appendLedger(event, home);
+    reader.readEntries();
+    const real = reader.sweepAccess[name];
+    if (!real) continue;
+    const sweep = sweepOf(reader, {[name]: () => {
+      const value = real();
+      appendLedger({kind: 'start', role: 'w', session: 'kadan-w', panePid: 9, t: at}, home);
+      return value;
+    }});
+    assert.deepEqual(sweep.light().mismatches, [], `${name} 뒤에 한 줄이 붙음`);
+  }
+});
+
+test('F07 총건수가 정말 어긋나거나 대조 읽기가 손상으로 실패하면 여전히 모름 경보로 알린다', async () => {
+  const run = async over => {
+    const home = homeOf(), reader = createWatchMailReader(home);
+    for (const event of events(12)) appendLedger(event, home);
+    reader.readEntries();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-sweep-f07-'));
+    const runner = createSweepRunner({engine: sweepOf(reader, over(reader)), lightEvery: 1, intervalMs: 10 ** 12, reset() {},
+      policy: createSweepPolicy({diagnostics: createSweepDiagnostics(dir)})});
+    let seen = runner.tick();await runner.idle();
+    seen = runner.tick();await runner.idle();
+    return seen;
+  };
+  const skewed = await run(reader => ({positionAndTotal: () => (
+    {...reader.sweepAccess.positionAndTotal(), total: 999})}));
+  assert.equal(skewed.holding, true);
+  assert.deepEqual(skewed.alerts.filter(a => a.id === 'sweep-hold:light:배열 건수 대 원본 총건수').map(a => a.kind), ['모름']);
+  const broken = await run(() => ({positionAndTotal: () => { throw new Error('손상(시험)'); }}));
+  assert.equal(broken.holding, true);
+  assert.ok(broken.alerts.length > 0 && broken.alerts.every(a => a.kind === '모름'));
+  const clean = await run(() => ({}));
+  assert.deepEqual([clean.holding, clean.alerts], [false, []]);
 });
 
 // B 조율 질문: 트리거를 끄고 과거 events 한 줄만 고친 손상을 전체 대조가 잡는가.

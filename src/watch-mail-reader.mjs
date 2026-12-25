@@ -265,9 +265,10 @@ export function createWatchMailReader(home, readEntries = null,
       confirmSegment: mark => ledger.confirmSegment(mark),
       newProjector: () => domainProjector(null),
       info: () => withLedgerView(home, (cache, info) => ({generation:info.generation, position:info.position})),
-      total: () => withLedgerView(home, cache => {
+      // 가벼운 대조용: 적용 위치와 그 위치까지의 총건수를 같은 읽기에서 함께 준다.
+      positionAndTotal: () => withLedgerView(home, (cache, info) => {
         const counts = cache?.prepare("SELECT value FROM meta WHERE key='counts'").get()?.value;
-        return counts ? JSON.parse(counts)['']?.total ?? 0 : 0;
+        return {position:info.position, total:counts ? JSON.parse(counts)['']?.total ?? 0 : 0};
       }),
       // 전체 재생은 원본을 **하나의 고정 읽기 snapshot**에서 읽는다(독립검수 F5). 조각마다 새 transaction을 열면 그 사이 바뀐 내용이
       // 한 지문에 섞여 실제로 없던 상태가 diff(교체 가능)로 보인다. 원본 읽기 연결 하나가 BEGIN으로 snapshot을 붙잡고, 위치→행 대응은

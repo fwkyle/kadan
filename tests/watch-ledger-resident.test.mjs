@@ -159,7 +159,8 @@ check('매 주기 도는 판정(접힌 상태·사실)은 원장 조회를 열�
     buildSupervisorScope(cards, entries, parents, works);
     alertedStartReports(entries);waitingLetters(raw);
     for (const name of ['lifecycle', 'transfers', 'profiles', 'last', 'sleeping']) assert.ok(raw.fold(name), name);
-    for (const name of ['retry', 'success', 'queue', 'requests', 'startAlerts', 'reports', 'deliveries']) {
+    assert.ok(raw.fold('retry'), 'retry');
+    for (const name of ['success', 'queue', 'requests', 'startAlerts', 'reports', 'deliveries']) {
       assert.ok(entries.fold(name), name);
     }
   };

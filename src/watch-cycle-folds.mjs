@@ -26,11 +26,13 @@ export const checkFailures = (count, e) => e.action === 'scheduled' ? count
   : e.action === 'cancelled' && e.reason === 'pre-send-check-failed' ? count + 1 : 0;
 
 export const cycleFolds = [
+  // 주소 해석 전 원문으로 접는다: 짧은 카드 ID만 남긴 옛 줄은 같은 ID의 다른 저장소 카드가 생기면 해석한 조회에서 빠져
+  // 횟수가 0으로 돌아갔다. 열쇠가 세션 세대라 카드 주소와 상관없이 센다(watch-rate-limit.mjs가 retryEntries로 받는다).
   mapFold('retry', ['rate-limit-retry'], (m, e) => {
     const prev = m.get(e.key);
     m.set(e.key, {last:e, used:(prev?.used ?? 0) + Number(e.action === 'attempt'),
       failed:checkFailures(prev?.failed ?? 0, e)});
-  }),
+  }, 'raw'),
   mapFold('success', ['done'], (m, e) => { if (e.result === 'ok') m.set(e.role, e); }),
   mapFold('queue', ['queue-resume'], (m, e) => {
     const prev = m.get(e.key);

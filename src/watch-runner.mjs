@@ -84,7 +84,7 @@ import { releasedFromWait, proceedEligibility, releaseTime } from "./decision-pr
 import {waitingLetters} from './mailbox-queries.mjs';
 import { claudeSettingsPath } from "./stop-hook-settings.mjs";
 import { codexStopHookTrust, assessStopHookTrust } from "./stop-hook-codex-trust.mjs";
-import { shortDigest, normalizeForChange, readText, collectRoles, absorbDeliveredScreens } from "./watch-roles.mjs";
+import { shortDigest, normalizeForChange, readText, listSessions, collectRoles, absorbDeliveredScreens } from "./watch-roles.mjs";
 import {createWatchScreenCache} from './watch-screen-cache.mjs';
 import {
   clockTime,
@@ -109,11 +109,13 @@ export {
 
 // 결정 목록을 이만큼 연속으로 못 읽으면 '모름' 경보를 낸다(원장 잠금 3주기 규칙과 같은 기준).
 const DECISION_UNREADABLE_CYCLES = 3;
+// 세션 목록도 같은 기준이다: 1~2순회는 관찰만 쉬고, 3순회째 이어지면 '모름' 경보 1회.
+const SESSIONS_UNREADABLE_CYCLES = 3;
 
 // 원장·카드를 못 읽은 주기에도 실제로 판정하거나 메모리에서 그대로 다시 내는, 세션 없는 경보인가. 이 경보는 그 주기 판정을 따른다.
 // 여기 없는 종류는 판정하지 않은 것으로 보고 이월한다(모르면 닫지 않는 쪽). 새 경보를 읽기 실패 주기에도 판정하게 만들면 여기에 넣는다.
 const JUDGED_ALWAYS = new Set(["process:memory", "hierarchy:unreadable", "decisions:unreadable", "decisions:skipped",
-  "ledger:unreadable"]);
+  "ledger:unreadable", "sessions:unreadable"]);
 function judgedWithoutObservation(alert, {ledgerError}) {
   if (JUDGED_ALWAYS.has(alert.id)) return true;
   // 전달실패는 원 경보에 딸려 다시 붙고(deliveryFailures), 점검 호출 오류는 메모리(judgeFailures·toolDownAlert)에서 다시 낸다.
@@ -363,6 +365,8 @@ export async function runWatch({
   // 목록을 통째로 못 읽은 주기는 건너뜀 여부를 모른다: 이미 연 경보는 그대로 두고(거짓 해소 방지),
   // 아직 열지 않았으면 연속이 끊긴 것으로 보고 처음부터 센다.
   let decisionSkips = 0, decisionSkipInfo = {};
+  // 세션 목록을 못 읽은 연속 순회 수와 첫 실패 이유. 원장·카드를 못 읽어 목록을 보지 않은 순회에는 그대로 둔다.
+  let sessionFailures = 0, sessionFailureWhy = "";
   // 감시 AI가 인터넷 없음으로 실패한 연속 횟수(호출 대상별). 깨어 있는 동안 3번 이어질 때만 알린다(잠긴 규칙 3, 2026-10-07).
   const offlineFailures = new Map();
   const progressWatch = new ProgressWatch();
@@ -456,6 +460,9 @@ export async function runWatch({
       if (activeAlerts.some(a => a.id === "decisions:skipped")) {
         decisionSkips = Math.max(decisionSkips, DECISION_UNREADABLE_CYCLES);
       }
+      if (activeAlerts.some(a => a.id === "sessions:unreadable")) {
+        sessionFailures = Math.max(sessionFailures, SESSIONS_UNREADABLE_CYCLES);
+      }
       for (const a of activeAlerts) {
         if (a.held) {
           pendingAlerts.set(a.id, a);
@@ -529,7 +536,18 @@ export async function runWatch({
       }
       catch (error) { cardError = error; scope = null; supervisorScope = null; }
     }
-    const observationError = ledgerError || cardError;
+    // 세션 목록 조회 실패는 '모두 죽음'이 아니라 모름이다. 카드를 못 읽은 순회와 같이 관찰을 통째로 쉰다(종료 의심·해소·재개 취소 없음).
+    let sessionError = null, liveItems = [];
+    if (!ledgerError && !cardError) {
+      try { liveItems = listSessions(floor, screenCache); sessionFailures = 0; sessionFailureWhy = ""; }
+      catch (error) {
+        if (isDatabaseBusy(error)) throw error;
+        sessionError = error; scope = null; supervisorScope = null;
+        sessionFailures++;
+        sessionFailureWhy ||= String(error?.why || (error?.message ?? error)).split("\n")[0].slice(0, 120);
+      }
+    }
+    const observationError = ledgerError || cardError || sessionError;
     const observedSessions = scope ? new Set([...scope.sessions,...supervisorScope.sessions]) : null;
     // 다음 수집은 실제 감시 역할의 문맥만 준비한다. 새 역할은 이번 수집의 기존 해석을 쓴다.
     if (observedSessions) rememberObservedRoles?.([...observedSessions].map(session => session.slice(6)));
@@ -589,7 +607,7 @@ export async function runWatch({
     const preparedAt=measure();
     const roles = observationError
       ? { observations: new Map(), liveSessions: new Set(), screenAlerts: [] }
-      : collectRoles(floor, entries, observedSessions, cards, {screenCache, hookHome: home || null});
+      : collectRoles(floor, entries, observedSessions, cards, {screenCache, hookHome: home || null, liveItems});
     const observedAt=measure();
     // otherMs를 단계별로 나눈다. 감시AI 응답은 주기가 기다리지 않으므로 여기 들어가지 않는다
     // (응답 시간은 watch-ai-call의 durationMs에 따로 남는다).
@@ -613,27 +631,29 @@ export async function runWatch({
     const soloObservations = observationError || !scope ? new Map() : new Map([...roles.observations].filter(([s,o]) =>
       o.alive && !scope.sessions.has(s) && !choice.sessions.has(s) && isSoloRole(o.role)));
     const retrySessions = observationError || !scope || sweepState.holding ? new Set() : rateLimitRetry.tick({
-      observations:actionable, soloObservations, tasks:scope.entries, entries, now:cycleAt,
-      fresh:(session,seen,taskId,fingerprint)=> {
+      observations:actionable, soloObservations, tasks:scope.entries, entries, retryEntries:mailEntries, now:cycleAt,
+      fresh:(session,seen,execution,fingerprint)=> {
         const solo=soloObservations.has(session);
         try {
           // solo는 사람이 직접 쓰는 창이다: 최근 입력·기록보기 중이면 원장을 읽기 전에 미룬다(전송 직전 검사는 guardedSend가 또 한다).
           // 보류 코드만 미룬다. 연결·프로세스 확인 실패 같은 다른 오류는 그대로 보내 보고 전달 실패로 닫는다(끝없이 미루지 않게).
           const held=solo?floor.notificationHold?.(session,{humanIdleMs:humanIdleMsFor({roleProfile:'solo'})}):null;
           if(held&&isNotificationHold({...held,delivery:'not-sent'}))return 'held';
-          const currentCards=readCards();
-          const currentEntries=projectEntries(readEntries(), currentCards);
+          const currentCards=readCards(), currentRaw=readEntries();
+          const currentEntries=projectEntries(currentRaw, currentCards);
           if(solo){
             if(superProfiles(currentEntries).get(seen.role)!=='solo')return false;
           }else{
             const currentScope=buildWatchScope(currentCards,currentEntries,parents,readWorks().map(w=>withEffectiveOwner(w,currentEntries)));
             const currentTasks=currentScope.entries.filter(e=>e.role===seen.role);
-            if(currentTasks.length!==1||currentTasks[0].taskId!==taskId)return false;
+            // 실행 키로 대조한다: 그 사이 같은 짧은 ID의 카드가 생기면 같은 실행도 taskId 표기가 정식 키로 바뀐다.
+            if(currentTasks.length!==1||(currentTasks[0].executionKey??currentTasks[0].taskId)!==execution)return false;
           }
           // 손잡이면 재개를 실제로 확인하는 이 순간에만 발령 기록을 읽는다(주기마다 읽지 않는다).
           // 원장이 10배면 이 확인 한 번이 읽는 발령 건수가 10배다.
           const lastInput=list=>watchEntries(list,['send']).findLast(e=>e.kind==='send'&&e.transport!=='mailbox'&&e.role===seen.role);
-          if(JSON.stringify(lastInput(entries))!==JSON.stringify(lastInput(currentEntries)))return false;
+          // 주소 해석 전 원문으로 비교한다: 카드가 늘어 표기만 바뀐 같은 발령을 새 입력으로 읽지 않는다.
+          if(JSON.stringify(lastInput(mailEntries))!==JSON.stringify(lastInput(currentRaw)))return false;
           const current=collectRoles(floor,currentEntries,new Set([session]),null,{hookHome:home||null})
             .observations.get(session);
           // 시작 시각까지 본다: 끈 뒤 새로 띄운 세션이 같은 PID를 받아도 이전 세대의 재개를 보내지 않는다.
@@ -1114,7 +1134,8 @@ export async function runWatch({
     }
     // 놀고 있음 계산을 감독 정기 확인보다 먼저 한다: 같은 순회의 본인 차례(ownTurn)를 정기 확인이 그대로 재사용한다(원장을 다시 읽지 않는다).
     const ownTurn=new Set();
-    const idleAssessment=assessSupervisorIdle(
+    // 카드·세션 목록을 못 읽은 순회에는 부르지 않는다: 범위가 없어 원장 전체를 읽고 결과는 버리게 된다(원장이 10배면 그 읽기도 10배).
+    const idleAssessment=cardError||sessionError?[]:assessSupervisorIdle(
       scope?.entries ?? entries,
       new Map([...roleStates, ...supervisorStates]),
       cycleAt,
@@ -1290,6 +1311,8 @@ export async function runWatch({
         ? [{ id: "decisions:unreadable", kind: "모름", level: "AMBER", decisionError: decisionFailureWhy }] : []),
       ...(alertsSeeded && decisionSkips >= DECISION_UNREADABLE_CYCLES
         ? [{ id: "decisions:skipped", kind: "모름", level: "AMBER", ...decisionSkipInfo }] : []),
+      ...(alertsSeeded && sessionFailures >= SESSIONS_UNREADABLE_CYCLES
+        ? [{ id: "sessions:unreadable", kind: "모름", level: "AMBER", sessionError: sessionFailureWhy }] : []),
       ...sweepState.alerts,
       ...(aiStoreError ? [aiStoreError] : []),
       // 429 재개가 예약된 세션의 '한도' 경보는 새로 알리지 않는다. 다만 이미 알린 경보는 화면에 429가 남아 있는 동안
@@ -1319,7 +1342,7 @@ export async function runWatch({
       // 유휴 판정은 작업자뿐 아니라 감독 세션(상위가 있는 감독·최상위 감독)에도 닿는다.
       // 이전에는 작업 감시 범위로만 걸러 등록된 감독에게는 영원히 가지 않았다(2026-10-05, hierarchy.md 2-H1).
       // 사용 한도 중인 감독(일시 화면 읽기 실패 이월 포함)은 놀고 있음·화면 모름 경보를 겹쳐 올리지 않는다.
-      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session)) && (!cardError || a.id === 'ledger:unreadable')
+      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session))
         && !supervisorLimitSessions.has(a.session)
         && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)||resumedQuiet(a)))
         // 감독의 세션 부재·화면 없음은 감독 점검이 이미 알린다. 같은 세션에 '모름'을 겹쳐 올리지 않는다.
@@ -1419,7 +1442,9 @@ export async function runWatch({
     // 슈퍼 먼저 전송이 막혀 kyle 대체 알림을 보냈는데 그것도 실패한 경보(다음 주기에 같은 글로 다시 시도). 이번 주기의 새 실패는 다음 주기에 본다.
     const heldFallbacks = new Map(userRetries);
     // 결정 목록을 통째로 못 읽은 주기에는 건너뜀 건수·사유를 모르므로, 미룬 건너뜀 경보를 다음 부분 읽기까지 더 미룬다.
-    const retryAlerts = [...pendingAlerts.values()].filter(a => !observationError && sourceIds.has(a.id)
+    // 카드·세션 목록만 못 읽은 주기에도 그 주기에 판정한 경보는 다시 보낸다: 읽히면 바로 닫히는 경보라 미루면 영영 못 간다.
+    const retryable = a => !observationError || (!ledgerError && judgedWithoutObservation(a, {ledgerError}));
+    const retryAlerts = [...pendingAlerts.values()].filter(a => retryable(a) && sourceIds.has(a.id)
       && !(a.id === "decisions:skipped" && decisionsNow === null)
       && !changes.notify.some(n => n.id === a.id)).map(a => nextAlerts.find(n => n.id === a.id));
     // 받는 창이 선택 창에 멈춰 있으면 그 창에 경보를 넣지 않는다: 살아 있지 않은 수신자처럼 건너뛰어 다음 상위(끝은 사용자)로 올린다.

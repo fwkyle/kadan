@@ -770,7 +770,7 @@ function checkCardPane(session, identity, run, spawn, humanIdleMs) {
   const [pid, dead] = state.split("|");
   if (dead !== "0") deny("KADAN_PANE_DEAD", "카드 전송 불가: 종료된 pane");
   if (pid !== String(identity.currentPid)) deny("KADAN_PID_MISMATCH", "카드 전송 불가: 검사 중 pane 세대 변경");
-  const ps = spawn("ps", ["-ww", "-axo", "pid=,ppid=,pgid=,tpgid=,args="], {encoding:"utf8"});
+  const ps = spawn("ps", ["-ww", "-axo", "pid=,ppid=,pgid=,tpgid=,args="], {encoding:"utf8", maxBuffer: 16 << 20});
   if (ps.status !== 0 || typeof ps.stdout !== "string") deny("KADAN_AI_PROCESS_UNKNOWN", "카드 전송 불가: 현재 프로세스 조회 실패");
   const rows = ps.stdout.split("\n").map(line => line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(.+)$/)).filter(Boolean);
   const descendants = new Set([pid]);
@@ -1059,7 +1059,12 @@ function list({ strict = false, run = tmux, observeOutput = false } = {}) {
       (observeOutput ? outputFormat : ''),
   ]);
   if (result.status !== 0) {
-    if (strict) throw new Error('tmux 세션 목록 조회 실패: 생존 상태 모름');
+    // serverAbsent: 이 한 번의 결과로 "서버가 없음"이 확인됐는가. 확인됐으면 세션이 없는 것이고, 아니면 모름이다(감시기가 가른다).
+    // why: 감시기 경보에 싣는 실패 이유 한 줄.
+    if (strict) throw Object.assign(new Error('tmux 세션 목록 조회 실패: 생존 상태 모름'), {
+      serverAbsent: serverAbsent(() => result),
+      why: String(result.stderr || result.error?.message
+        || (result.signal ? `신호 ${result.signal}로 끝남` : `종료 코드 ${result.status}`)).trim().split("\n")[0]});
     return [];
   }
   return result.stdout

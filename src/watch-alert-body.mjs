@@ -206,6 +206,10 @@ export function formatAlertBody(alert, now = null) {
     return `모름 결정 기록 (${alert.skippedCount ?? "몇"}줄을 읽지 못해 건너뜀: ${alert.skippedWhy || "이유 모름"}) — `
       + "나머지 결정은 정상으로 셈. 감시기·대시보드를 최신 코드로 재시작하고, 그래도 남으면 결정 이력을 확인";
   }
+  if (alert.id === "sessions:unreadable") {
+    return `모름 세션 목록 (연속 조회 실패: ${alert.sessionError || "이유 모름"}) — `
+      + "역할이 살아 있는지 확인하지 못하는 중이라 종료·멈춤 판정과 자동 재개를 쉬고 있음";
+  }
   if (alert.id === "ledger:unreadable") {
     return `모름 원장 (읽기 실패: ${alert.ledgerError})`;
   }
