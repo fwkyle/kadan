@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useEffect, useId, useState } from "react";
 import { save, useResource } from "./resource";
 import type { Row } from "./types";
 import { AppContext, time } from "./ui";
@@ -13,26 +13,36 @@ import type { LiveSession } from "./status-band";
 type MailItem = { mailId: string; t: string; role: string; currentRecipient?: string; preview?: string; replyStatus: string };
 const REPLY: Record<string, string> = { waiting: "답 기다리는 중", answered: "답 도착", cancelled: "질문 취소", resolved: "답 없이 닫힘" };
 
-export function unitContext(unit: Unit) {
+// 고른 역할이 지금 지도에 없을 때의 표시. 옆 칸의 한 줄과 질문에 붙는 상태 자리에 같이 쓴다.
+export const GONE_LABEL = "지도에서 빠짐";
+
+// gone이면 unit은 마지막으로 본 모습이다. 옛 상태를 지금 상태처럼 보내지 않는다.
+export function unitContext(unit: Unit, gone = false) {
   const cards = unit.rows.slice(0, 8).map((row: Row) =>
     `- ${row.key}${row.title ? ` (${row.title})` : ""}${row.healthLabel ? ` · ${row.healthLabel}` : ""}${row.signalAt ? ` · 마지막 신호 ${time(row.signalAt)}` : ""}`);
   return [
-    `유닛: ${unit.role} · ${KIND_LABEL[unit.kind]} · ${STATE_LABEL[unit.state]} · 직속 상위 ${unit.parent ?? "없음"} · 모델 ${unit.model ?? "모름"} · 경보 ${unit.alerts}건`,
+    `유닛: ${unit.role} · ${KIND_LABEL[unit.kind]} · ${gone ? GONE_LABEL : STATE_LABEL[unit.state]} · 직속 상위 ${unit.parent ?? "없음"} · 모델 ${unit.model ?? "모름"} · 경보 ${unit.alerts}건`,
     ...(cards.length ? ["진행 카드:", ...cards] : ["진행 카드 없음"]),
   ].join("\n");
 }
 
 // 원격 보기(읽기 전용)에서는 질문 보내기를 그리지 않는다.
-type AskProps = { unit: Unit; base: Base; to: string | null; live: LiveSession[] | null };
+type AskProps = { unit: Unit; base: Base; gone: boolean; to: string | null; live: LiveSession[] | null };
 export default function AskSuper(props: AskProps) {
   return useContext(AppContext).readOnly ? null : <AskSuperInner {...props} />;
 }
-function AskSuperInner({ unit, base, to, live }: AskProps) {
-  const { token, notice } = useContext(AppContext);
+function AskSuperInner({ unit, base, gone: unitGone, to, live }: AskProps) {
+  const { token, notice, draft } = useContext(AppContext), id = useId();
   const [text, setText] = useState(""),
     [withContext, setWithContext] = useState(true),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  // 쓰던 질문이 있으면 다른 메뉴로 옮길 때 이탈 확인을 받는다(ActionForm과 같은 방식).
+  const dirty = Boolean(text.trim());
+  useEffect(() => {
+    draft(id, dirty || busy);
+    return () => draft(id, false);
+  }, [draft, id, dirty, busy]);
   const gone = recipientGone(to, live);
   const mail = useResource<{ items: MailItem[] }>("mail?mailRole=" + encodeURIComponent("사람") + "&mailView=sent");
   const asked = (mail.data?.items ?? []).filter((m) => (m.currentRecipient || m.role) === to && m.replyStatus !== "not-requested").slice(0, 3);
@@ -46,7 +56,7 @@ function AskSuperInner({ unit, base, to, live }: AskProps) {
         setBusy(true);
         setError("");
         try {
-          const result = await save("/ask", { unit: unit.role, text: text.trim(), context: withContext ? unitContext(unit) : "" }, token);
+          const result = await save("/ask", { unit: unit.role, text: text.trim(), context: withContext ? unitContext(unit, unitGone) : "" }, token);
           notice(`${result.result.to ?? to ?? "받는 사람"}에게 질문을 보냈습니다. 답이 오면 알림이 뜨고 우편함에서 볼 수 있습니다.`);
           setText("");
         } catch (err) {

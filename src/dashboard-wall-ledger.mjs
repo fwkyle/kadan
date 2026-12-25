@@ -8,7 +8,8 @@
 //  - watchEntries: 슬림 입력 뒤에 감시 개요가 더 읽는 사건을 원장 순서로 붙인 배열(첫 주기·pid별 마지막 주기·최근 며칠의
 //    주기와 감시 호출·pid별 마지막 관계표·역할별 마지막 점검 보고·이름별 최근 경보 3건). 감시 개요의 색인은 종류별로 따로
 //    읽으므로 슬림 행과 섞이는 순서는 결과에 닿지 않는다. 답 대기 우편은 rememberMailboxQueries로 넣는다.
-//  - alerts: 경보 id별 마지막 사건(처음 본 순서). activity: 최근 1시간 남짓의 {t, role, by}(감시 정기 기록 제외).
+//  - alerts: 열린 경보의 id별 마지막 사건(해결된 경보는 들지 않는다).
+//  - activity: 최근 1시간 남짓의 {t, role, by}(감시 정기 기록 제외).
 //  - sends: send의 연결 칸 목록(업무 우편 고르기 재료). 우편 본문은 상세 요청 때 그 업무의 위치만 다시 읽는다.
 //  - hierarchyPath·lastAutopilot·waitingCount.
 // 새 사건이 오면 새 배열을 만든다(제자리 수정 금지 — 배열 정체성·길이로 무효화하는 기억들이 있다).
@@ -121,9 +122,12 @@ export function createWallLedger(home, {now = () => Date.now(), log = console.er
     if (stale(alertMemo, view)) alertMemo = {build: view.build, position: -1, map: new Map(), list: []};
     if (alertMemo.position === view.position) return;
     const changed = view.alertsAfter(alertMemo.position);
-    // 옛 경로와 같은 순서: 처음 본 id 순서(Map 삽입 순서)를 지키고 마지막 사건으로 바꾼다.
+    // 처음 본 id 순서(Map 삽입 순서)를 지키고 마지막 사건으로 바꾼다. 해결된 경보는 뺀다(다시 열리면 맨 뒤에 들어온다).
+    // 바뀐 경보가 있으면 해결뿐이어도 새 배열이라, 그 배열을 열쇠로 쓰는 화면 기억이 바로 다시 계산된다.
+    // 데이터가 10배면? 남는 것은 열린 경보 수뿐이다(지난 경보 수와 무관). 처음 읽을 때만 id별 마지막 사건을 한 번 훑는다.
     if (changed.length) {
       const map = new Map([...alertMemo.map, ...changed]);
+      for (const [id, entry] of changed) if (entry?.resolved === true) map.delete(id);
       alertMemo = {...alertMemo, map, list: [...map.values()]};
     }
     alertMemo.position = view.position;

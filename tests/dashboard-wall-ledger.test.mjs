@@ -379,6 +379,34 @@ test('[1b-2] 꼬리 증분: 사건이 하나씩 붙을 때마다 전 화면 응�
   noIncremental(home);
 });
 
+// 12-25 F12: 해결된 경보는 기억(facts.alerts)에 남기지 않는다. 화면 응답은 원장 배열로 계산한 옛 경로와 계속 같다.
+test('F12 해결된 경보는 현황 기억에서 빠지고, 닫힘·다시 열림이 바로 다음 수집에 보인다', t => {
+  const {home, keys} = stage(t);
+  const loader = createWallSnapshotLoader(null, {summaryBodies: true});
+  const collect = label => {
+    const {fresh, now} = sameScreens(home, keys, {label, loader});
+    const held = fresh.ledger.alerts;
+    assert.deepEqual(held.filter(entry => entry.resolved === true).map(entry => entry.id), [], `${label}: 해결된 경보 없음`);
+    return {held: held.map(entry => entry.id).sort(), shown: now.status.alerts.items.map(item => item.id).sort()};
+  };
+  const alert = (id, extra = {}) => {
+    t.mock.timers.tick(1000);
+    appendLedger({kind: 'alert', id, alertKind: '멈춤', by: 'watch', role: GA, recipient: SUP,
+      t: new Date().toISOString(), ...extra}, home);
+  };
+  const base = collect('처음'); // 고정물의 al-1은 처음부터 해결돼 있다
+  assert.ok(!base.held.includes('al-1') && base.held.includes('al-2'));
+  alert('al-2', {resolved: true});
+  const closed = collect('해결 직후');
+  assert.ok(!closed.shown.includes('al-2') && !closed.held.includes('al-2'), '첫 수집에서 닫힌다');
+  assert.equal(closed.held.length, base.held.length - 1);
+  alert('al-2');
+  const reopened = collect('다시 열림');
+  assert.ok(reopened.shown.includes('al-2'), '같은 ID가 다시 열리면 다시 보인다');
+  assert.deepEqual(reopened.held, base.held);
+  noIncremental(home);
+});
+
 test('[1b-2] 역할 활동 그래프: 60분 경계와 문자열 아닌 시각', t => {
   const {home, keys} = stage(t);
   const now = Date.now();

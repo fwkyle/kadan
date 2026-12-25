@@ -659,6 +659,38 @@ test('today 5767797f-6 경보의 역할 집합은 막힌 것과 같이 조율 �
   assert.deepEqual([both.attention.alerts.count, both.attention.stuck.count], [1, 1]);
 });
 
+// 12-25 F12: 해결된 경보는 기억에 남기지 않는다. 세 읽기 경로(상태표·원장 배열·비상주 폴백)가 같아야 한다.
+for (const [name, prepare] of [
+  ['상태표', home => createDashboardTodayReader(home, {listSessions: () => []})],
+  ['원장 배열', home => counting(home).read],
+  ['비상주 폴백', home => {
+    appendLedger({kind: 'ping', role: WORKER, by: SUP, t: Date.now()}, home); // 문자열 아닌 시각이면 상태표를 쓰지 않는다
+    return createDashboardTodayReader(home, {listSessions: () => [], log: () => {}});
+  }],
+]) {
+  test(`today F12 해결된 경보는 기억에서 빠지고, 닫힘·다시 열림이 바로 다음 조회에 보인다(${name})`, () => {
+    const home = makeHome(), repo = tmp('repo');
+    seed(home, repo, 1);
+    const alert = (id, extra = {}) => appendLedger({kind: 'alert', id, alertKind: '멈춤', by: 'watch', role: WORKER,
+      t: new Date().toISOString(), ...extra}, home);
+    for (const id of ['old-1', 'old-2', 'old-3']) { alert(id);alert(id, {resolved: true}); }
+    alert('live-1');alert('live-2');
+    const read = prepare(home);
+    const shown = () => read(urlOf(repo)).attention.alerts.items.map(item => item.id).sort();
+    assert.deepEqual(shown(), ['live-1', 'live-2']);
+    assert.equal(read.info().alertsHeld, 2, '처음 읽을 때 이미 해결된 경보는 들지 않는다');
+    alert('live-1', {resolved: true});
+    assert.deepEqual(shown(), ['live-2'], '해결 직후 첫 조회에서 닫힌다');
+    assert.equal(read.info().alertsHeld, 1, '해결된 경보를 기억에서 뺀다');
+    alert('live-1');
+    assert.deepEqual(shown(), ['live-1', 'live-2'], '같은 ID가 다시 열리면 다시 보인다');
+    assert.equal(read.info().alertsHeld, 2);
+    alert('live-1', {resolved: true});alert('live-2', {resolved: true});
+    assert.deepEqual(shown(), []);
+    assert.equal(read.info().alertsHeld, 0);
+  });
+}
+
 test('today f0455ac9-3 기록 경로가 기억에서 밀렸다가 다른 프로젝트로 다시 풀리면 앞서 계산한 집계도 다시 만든다', () => {
   const home = makeHome(), base = tmp('evict');
   const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(name => {

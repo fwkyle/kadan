@@ -572,8 +572,12 @@ export function createDashboardTodayReader(home, {
     }
     if (alertMemo.position !== view.position) {
       const changed = view.alertsAfter(alertMemo.position);
-      // 옛 경로와 같은 순서: 처음 본 id 순서(Map 삽입 순서)를 지키고 마지막 사건으로 바꾼다.
-      if (changed.length) alertMemo = {...alertMemo, map: new Map([...alertMemo.map, ...changed]), key: nextRevision()};
+      // 마지막 사건으로 바꾸고 해결된 경보는 뺀다. 해결뿐이어도 key를 바꿔 다음 조회가 바로 닫힌 값을 낸다.
+      if (changed.length) {
+        const map = new Map(alertMemo.map);
+        for (const [, entry] of changed) keepOpenAlert(map, entry);
+        alertMemo = {...alertMemo, map, key: nextRevision()};
+      }
       alertMemo.position = view.position;
     }
     const life = view.stamp(ROW.lifecycle), mail = view.stamp(ROW.mailbox);
@@ -618,7 +622,7 @@ export function createDashboardTodayReader(home, {
     let broken = false;
     for (const entry of entries) {
       if (entry?.broken) broken = true;
-      if (entry?.kind === 'alert' && typeof entry.id === 'string' && entry.id) alerts.set(entry.id, entry);
+      keepOpenAlert(alerts, entry);
     }
     if (broken) throw new Error('원장 손상: 손상된 줄이 있어 현황을 계산할 수 없습니다');
     const scan = advanceSystemScan(createSystemScan(), entries);
@@ -648,6 +652,13 @@ export function createDashboardTodayReader(home, {
       sleepState = {key: ledger.sleepingKey, value: ledger.sleeping};versions.sleeping++;
     }
   }
+  // 경보 사건 하나를 기억에 맞춘다: 해결이면 빼고 아니면 마지막 사건으로 둔다. 경보 사건이면 true(해결도 바뀐 것이다).
+  function keepOpenAlert(latest, entry) {
+    if (entry?.kind !== 'alert' || typeof entry.id !== 'string' || !entry.id) return false;
+    if (entry.resolved === true) latest.delete(entry.id);
+    else latest.set(entry.id, entry);
+    return true;
+  }
   // 해소 전 경보를 원장에서 이어 센다. 원장 배열이 이어 붙은 것이 아니면(교체·복구) 처음부터 다시 센다.
   function syncAlerts(entries) {
     const appended = alertState && entries.length >= alertState.length
@@ -657,9 +668,7 @@ export function createDashboardTodayReader(home, {
     for (let i = alertState.length; i < entries.length; i++) {
       const entry = entries[i];
       if (entry?.broken) alertState.broken = true;
-      if (entry?.kind === 'alert' && typeof entry.id === 'string' && entry.id) {
-        alertState.latest.set(entry.id, entry);changed = true;
-      }
+      if (keepOpenAlert(alertState.latest, entry)) changed = true;
     }
     if (changed) versions.alerts++;
     alertState.length = entries.length;alertState.last = entries.at(-1);
@@ -851,6 +860,7 @@ export function createDashboardTodayReader(home, {
     return {collectedAt: new Date(time).toISOString(), ...workBody(work, view, waiting),
       notes: notes.slice(-MAX_TODAY_NOTES), notesTotal: notes.length, ...warningsOf(data)};
   };
-  read.info = () => ({...stats, scopes: scopes.size, paths: scope.info()});
+  // alertsHeld: 지금 기억에 든 경보 수(열린 경보만 들어야 한다).
+  read.info = () => ({...stats, scopes: scopes.size, alertsHeld: alertState?.latest.size ?? 0, paths: scope.info()});
   return read;
 }
