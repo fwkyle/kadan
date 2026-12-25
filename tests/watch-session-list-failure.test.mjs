@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {runWatch} from '../src/watch-runner.mjs';
-import {tmuxFloor} from '../src/floor-tmux.mjs';
+import {tmuxFloor, notificationHold} from '../src/floor-tmux.mjs';
+import {watchAlertHold} from '../src/commands/watch.mjs';
 import {explainAlertRoute} from '../src/watch.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
@@ -194,6 +195,29 @@ test('보류된 채 감시기를 다시 켜도 조회 실패가 이어지면 세
   const run = await watch({until: 6, before, options: {sendAlert: sender.sendAlert},
     list: minute => { sender.at(minute);return down(0, 3)(minute); }});
   assert.deepEqual([sender.delivered, run.closed(UNREADABLE)], [[0], [4]]);
+});
+
+test('조회 실패가 이어져도 막힌 창은 보내기 전에 확인해 원장 줄을 늘리지 않고, 풀린 순회에 보낸다', async () => {
+  const sender = blockedSender(minute => minute <= 5, /모름 세션 목록/), checks = [];
+  let minute = 0;
+  const run = await watch({until: 10, list: now => { minute = now;sender.at(now);return down(1, 7)(now); },
+    options: {sendAlert: sender.sendAlert, alertHold: role => {
+      checks.push([minute, role]);
+      return minute <= 5 ? {code: 'KADAN_HUMAN_ACTIVE', message: '사람이 입력 중'} : null;
+    }}});
+  assert.deepEqual(checks, [[4, BOSS], [5, BOSS], [6, BOSS]]);
+  assert.deepEqual([sender.attempts, sender.delivered], [[3, 6], [6]]);
+  assert.deepEqual(rowsOf(run, UNREADABLE), [[3, '보류'], [6, '기록'], [6, '전달'], [8, '해소']]);
+});
+
+test('tmux가 통째로 실패해도 감시기의 창 확인은 던지지 않고 보류로 답한다', () => {
+  const run = () => { throw new Error('tmux 실패(시험)'); };
+  const selectedFloor = {name: 'tmux', read: () => '작업 중',
+    notificationHold: (session, guard) => notificationHold(session, guard, {run})};
+  const held = watchAlertHold(BOSS, {selectedFloor, readStart: () => null, readTrust: () => ''});
+  assert.equal(held.code, 'KADAN_PANE_MODE_UNKNOWN');
+  assert.equal(watchAlertHold(BOSS, {selectedFloor: {...selectedFloor, notificationHold: run}, readStart: () => null,
+    readTrust: () => ''}), null);
 });
 
 test('보류된 카드 읽기 실패 경보도 카드를 못 읽는 다음 순회에 다시 보낸다', async () => {

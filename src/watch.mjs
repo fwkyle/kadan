@@ -515,7 +515,8 @@ export function explainAlertRoute(alert, routes, liveSessions, superRole, parent
     return chosen('@user','user-fallback');
   };
   // 원장·결정 목록(일부 줄 포함)·세션 목록을 못 읽은 경보는 같은 받는 쪽(최상위 슈퍼감독)이다.
-  const unreadable=['ledger:unreadable','decisions:unreadable','decisions:skipped','sessions:unreadable'].includes(alert.id);
+  const unreadable=['ledger:unreadable','decisions:unreadable','decisions:skipped','sessions:unreadable']
+    .includes(alert.id);
   if(alert.id.startsWith('idle:')||unreadable)return toSuper('supervisor');
   if(alert.role){
     const key=routeKeyFor(alert.role,routes);
