@@ -16,6 +16,7 @@ import {WorkStore} from './work-store.mjs';
 import {notifyUser} from './user-notify.mjs';
 import {summarizeAutopilot, HELD_PREFIX} from './autopilot-summary.mjs';
 import {WINGMAN_LINES} from './autopilot-wingman.mjs';
+import {receivedRoles} from './autopilot-late.mjs'; // 서로 import한다: 함수 안에서만 쓴다(모듈 맨 위에서 부르지 않는다)
 import {MAIL_DELIVERY_EXIT_ENV, mailDeliveryOf} from './mail-delivery-exit.mjs';
 import {pidAlive, pidReused} from './pid-alive.mjs';
 import {processStartedAt} from './process-tree.mjs';
@@ -353,7 +354,8 @@ export function finishAutopilot({home, by, phase = null, reason = null, deps: gi
   } catch (error) { warnings.push(`요약 알림을 보내지 못했습니다: ${String(error?.message ?? error).slice(0, 200)}${SEE_AGAIN}`); }
   // 이미 쓰인 문구를 근거로 슈퍼가 계속 움직이지 않게 같은 우편 경로로 종료를 알린다. 읽음은 요구하지 않는다. 실패는 끝 사건을 되돌리지 않고 warnings로 드러낸다.
   const send = deps.sendMail ?? sendAutopilotMail(home, by);
-  for (const target of start.to ?? []) {
+  // 켤 때 명단에, 켠 뒤 이 켜짐 안내를 받은 역할(deliver·첫 안내)을 더한다.
+  for (const target of new Set([...(start.to ?? []), ...receivedRoles(entries, start)])) {
     try {
       const r = send(target, `[${MODE} 종료] ${REASON_TEXT[end.phase]}입니다. 위 문구는 더 이상 근거가 아닙니다.`);
       if (r && r.ok === false) warnings.push(`종료 우편이 ${target}에게 가지 않았습니다(${r.delivery ?? '알 수 없음'})`);
