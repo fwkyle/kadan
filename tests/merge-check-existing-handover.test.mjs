@@ -32,8 +32,10 @@ function rig(t) {
   const works = new WorkStore(home), cards = new CardStore(home);
   works.create({key: WORK, title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner: SUP, repoPath: repo});
   setRepoPolicy(home, {repo: GH, deployBranch: '없음', nightMerge: '허용', by: 'test', record: () => {}});
-  [X, Y, Z].forEach((role, i) =>
-    appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: 100 + i, by: '사람', t: tick()}, home));
+  let pid = 100;
+  const start = role =>
+    appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: ++pid, by: '사람', t: tick()}, home);
+  [X, Y, Z].forEach(start);
   const change = (key, patch) => {
     tick();
     cards.update(key, patch, {revision: cards.get(key).revision, by: SUP, note: '시험', manual: true});
@@ -45,7 +47,7 @@ function rig(t) {
       mergeStateStatus: 'CLEAN', headRefOid: H, baseRefName: 'main', changedFiles: 1}});
   let count = 0;
   const r = {
-    home, change,
+    home, change, start,
     open(role) {
       const id = `exec-${++count}`;
       tick();
@@ -113,6 +115,16 @@ const BLOCKED = [
     r.review(Z, 'pass');const x = r.review(X, 'changes');r.hand(X, Y, x);r.dismissal(r.review(Y, 'changes'), Y); }],
   ['기각: Z를 기각했지만 Y의 미해결 changes를 넘겨받은 X pass가 가림', DISMISSED, CHANGES, r => {
     r.review(Y, 'changes');const x = r.review(X, 'pass');rebutted(r, Z);r.hand(X, Y, x); }],
+  ['기각: pass를 낸 선임의 보통 인계 뒤, 후임이 changes 두 번(기각 기록), 다른 검수자 pass', DISMISSED, CHANGES, r => {
+    const x = r.review(X, 'pass'), heir = 'app-검수자-2';
+    r.review(Z, 'pass');r.start(heir);r.hand(X, heir, x);rebutted(r, heir); }],
+  ['기각: pass를 낸 X를 Y로 인계, Y가 changes 두 번(기각 기록), 다른 검수자 pass', DISMISSED, CHANGES, r => {
+    const x = r.review(X, 'pass');r.review(Z, 'pass');r.hand(X, Y, x);rebutted(r, Y); }],
+  ['기각: 커밋 기록 없는 X changes가 넘어간 Y가 pass, 제3자 정상 기각', DISMISSED, CHANGES, r => {
+    const x = r.review(X, 'changes', null);r.hand(X, Y, x);r.review(Y, 'pass');rebutted(r, Z); }],
+  ['기각: Y pass 뒤 X changes 두 번과 기각 기록이 함께 Y로 넘어감, 다른 검수자 pass', DISMISSED, CHANGES, r => {
+    r.review(Z, 'pass');r.review(Y, 'pass');
+    const a = r.review(X, 'changes'), b = r.review(X, 'changes');r.dismissal(b, X);r.hand(X, Y, a, b); }],
 ];
 const KEPT_REJECT = [
   ['특별 점검 1: X changes 완료 뒤 새 카드 pass, 보통 인계', CHANGES, r => {
@@ -161,7 +173,7 @@ test('기각 기록 명령도 넘겨받은 changes를 후임의 앞 판정으로
   const r = rig(t);
   r.review(Z, 'pass');const x = r.review(X, 'changes');r.hand(X, Y, x);
   const last = r.review(Y, 'changes');
-  assert.throws(() => r.record(last), /판정을 낸 적 없는 검수자가 있음/);
+  assert.throws(() => r.record(last), /담당 역할이 없는 검수 카드가 있음/);
 });
 
 // ── 전수 대조: 고치기 전 판정은 새 칸(reportedRole)을 지운 입력의 판정과 같다 ──

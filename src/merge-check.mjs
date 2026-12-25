@@ -93,7 +93,8 @@ const ENDED = new Set(['cancelled', 'superseded']);
 
 // 업무에 연결된 review 단계 실행 전부(끝난 것 제외)와 낡지 않은 판정. 기각 판정이 "검수자 전원"을 셀 때 쓴다.
 // 판정이 없는 실행(진행 중·중간 검수 ok·낡은 결과)도 담아 그 역할이 아직 끝나지 않았음을 보인다.
-// 인계로 한 역할에 모인 다른 검수자의 판정이 changes와 부딪히면, 넘겨받은 실행을 판정 없는 별도 검수자로 바꿔 기각 길을 닫는다.
+// 인계로 한 역할에 모인 다른 검수자의 판정이 changes와 부딪히면, 넘겨받은 실행의 담당을 비워 기각 길을 닫는다
+// (judgeDismissal은 담당 없는 판정이 하나라도 있으면 거절한다).
 // 부딪히지 않으면 명단은 지금 담당 그대로다. 넘겨받은 pass를 떼어 "다른 검수자의 pass"로 만들지 않는다.
 export function reviewRoster(work, byKey) {
   const roster = [];
@@ -114,9 +115,8 @@ export function reviewRoster(work, byKey) {
   });
   const clashes = (a, b) => a.role === b.role && a.outcome && b.outcome && [a.outcome, b.outcome].includes('changes')
     && (a.reportedRole ?? a.role) !== (b.reportedRole ?? b.role) && (!a.sha || !b.sha || sameCommit(a.sha, b.sha));
-  return roster.map(entry => (entry.reportedRole && roster.some(other => clashes(entry, other))
-    ? {...entry, role: `${entry.role} (${entry.reportedRole}에게서 넘겨받은 ${entry.key})`, outcome: null, sha: null, at: null}
-    : entry));
+  return roster.map(entry =>
+    (entry.reportedRole && roster.some(other => clashes(entry, other)) ? {...entry, role: null} : entry));
 }
 
 // 등록 당시 지문이 맞는 검수 결과 본문. 못 읽으면 null.
@@ -132,7 +132,7 @@ export function resultBodyOf(byKey) {
 // 역할이 없는 카드는 서로 합치지 않고 실제 역할 이름과도 충돌하지 않게 분리한다.
 function roleGroupKey(review, index) {
   const role = typeof review?.role === 'string' ? review.role.trim() : '';
-  if (role && review.reportedRole) return `handed:${review.reportedRole}>${role}`;
+  if (role && review.reportedRole) return `handed:${JSON.stringify([review.reportedRole, role])}`;
   if (role) return `role:${role}`;
   if (review?.key) return `card:${review.key}`;
   return `anon:${index}`;
