@@ -156,37 +156,51 @@ export function watchMailHold(role,{selectedFloor=floor,readStart=lastStartFor,t
   return held;
 }
 
-// 보류된 감시AI 보고의 재시도가 예약을 원장에 쓰기 전에, 지금 보내면 또 밀리는지 붙여넣지 않고 본다(밀리면 사유, 아니면 null).
-// 밀림 횟수는 실제 전송과 똑같이 센다. 확인하지 못하면 null이다: 평소처럼 보내 보고 그 결과를 기록한다.
-export function watchAlertHold(role,options={}) {
-  const {selectedFloor=floor,tracker=null}=options;
-  // 신뢰 창·질문 창은 tmux 바닥이 붙여넣기 직전에만 거절한다(checkTrustPrompt). 같은 읽기와 같은 판정으로 먼저 본다.
-  const readTrust=options.readTrust??(selectedFloor.name==='tmux'?readTrustScreen:null);
+// 붙여넣기 직전에야 걸리는 사람 선택 창·신뢰 창·질문 창과 읽히지 않는 화면을 먼저 본다(보류면 그 오류, 아니면 null).
+// 신뢰 창·질문 창은 tmux 바닥이 붙여넣기 직전에만 거절한다(checkTrustPrompt). 같은 읽기와 같은 판정을 쓴다.
+// 신뢰 창 확인용 화면 읽기가 실패하면 보류로 보지 않는다: 실제 전송의 검사가 답한다.
+function dialogHold(role,{selectedFloor=floor,tracker=null,
+  readTrust=selectedFloor.name==='tmux'?readTrustScreen:null}={}) {
   const session=sessionName(role);
   try {
-    try {
-      assertNoChoiceDialog(selectedFloor,session);
-      const screen=readTrust?.(session)??'';
-      const trust=hasAgyTrustPrompt(screen)||hasTrustPrompt(screen);
-      const code=hasQuestionDialog(screen)?'KADAN_QUESTION_DIALOG':trust?'KADAN_TRUST_PROMPT':null;
-      if (code) throw Object.assign(new Error('전송 보류: 받는 창이 사람의 답을 기다린다'),{code,delivery:'not-sent'});
-    } catch (error) {
-      if (!isNotificationHold(error)) return null;
-      tracker?.heldIfGuard(role,error);
-      return error;
-    }
-    const held=watchMailHold(role,options);
-    if (held) return isNotificationHold({...held,delivery:'not-sent'}) ? held : null;
-    if (!tracker?.forced(role)) return null;
-    // 강제 차례는 위 확인이 건너뛴다. 강제로도 못 푸는 사유면 보내 봐야 또 밀리므로 강제 없이 한 번 더 본다.
-    const humanIdleMs=humanIdleMsFor((options.readStart??lastStartFor)(session));
-    // 슈퍼감독 창은 위에서 이미 강제 기준으로 확인했다. herdr는 그 확인이 기록 보기·신뢰 창까지 보므로 끝이다. 강제 없이
-    // 또 보면 일하는 중이라는 이유로 화면 안정 기록이 지워져 전달이 끝없이 밀린다. tmux는 복사 모드 확인이 빠져 더 본다.
-    if (selectedFloor.name!=='tmux'&&forcedIdleMsFor(humanIdleMs)!==null) return null;
-    const stuck=selectedFloor.notificationHold?.(session,{humanIdleMs});
-    if (!stuck||forceFrees(selectedFloor,stuck)||!isNotificationHold({...stuck,delivery:'not-sent'})) return null;
-    tracker.heldIfGuard(role,{...stuck,delivery:'not-sent'});
-    return stuck;
+    assertNoChoiceDialog(selectedFloor,session);
+    const screen=readTrust?.(session)??'';
+    const trust=hasAgyTrustPrompt(screen)||hasTrustPrompt(screen);
+    const code=hasQuestionDialog(screen)?'KADAN_QUESTION_DIALOG':trust?'KADAN_TRUST_PROMPT':null;
+    if (code) throw Object.assign(new Error('전송 보류: 받는 창이 사람의 답을 기다린다'),{code,delivery:'not-sent'});
+  } catch (error) {
+    if (!isNotificationHold(error)) return null;
+    tracker?.heldIfGuard(role,error);
+    return error;
+  }
+  return null;
+}
+
+// 미확인 우편·보류된 경보·감시AI 보고가 예약을 원장에 쓰기 전에, 지금 보내면 또 밀리는지 붙여넣지 않고 본다(밀리면 사유, 아니면 null).
+// 이 확인이 없으면 막힌 창 앞에서 순회마다 예약과 보류 결과가 원장에 쌓인다. 밀림 횟수는 실제 전송과 똑같이 센다.
+// 시작 기록(원장)을 못 읽으면 던진다: '보류 없음'으로 읽지 않는다.
+export function watchWindowHold(role,options={}) {
+  const {selectedFloor=floor,tracker=null}=options;
+  const session=sessionName(role);
+  const held=dialogHold(role,options)??watchMailHold(role,options);
+  if (held) return held;
+  if (!tracker?.forced(role)) return null;
+  // 강제 차례는 위 확인이 건너뛴다. 강제로도 못 푸는 사유면 보내 봐야 또 밀리므로 강제 없이 한 번 더 본다.
+  const humanIdleMs=humanIdleMsFor((options.readStart??lastStartFor)(session));
+  // 슈퍼감독 창은 위에서 이미 강제 기준으로 확인했다. herdr는 그 확인이 기록 보기·신뢰 창까지 보므로 끝이다. 강제 없이
+  // 또 보면 일하는 중이라는 이유로 화면 안정 기록이 지워져 전달이 끝없이 밀린다. tmux는 복사 모드 확인이 빠져 더 본다.
+  if (selectedFloor.name!=='tmux'&&forcedIdleMsFor(humanIdleMs)!==null) return null;
+  const stuck=selectedFloor.notificationHold?.(session,{humanIdleMs});
+  if (!stuck||forceFrees(selectedFloor,stuck)||!isNotificationHold({...stuck,delivery:'not-sent'})) return null;
+  tracker.heldIfGuard(role,{...stuck,delivery:'not-sent'});
+  return stuck;
+}
+
+// 경보·감시AI 보고의 재시도용. 확인하지 못하거나 입력 보호 사유가 아니면 null이다: 평소처럼 보내 보고 그 결과를 기록한다.
+export function watchAlertHold(role,options={}) {
+  try {
+    const held=watchWindowHold(role,options);
+    return held&&isNotificationHold({...held,delivery:'not-sent'}) ? held : null;
   } catch { return null; }
 }
 // 강제 차례에 실제 전송이 풀고 넣을 수 있는 사유인가: 사람 입력, tmux 복사 모드(해제), herdr의 일하는 중(그대로 받는다).
@@ -303,7 +317,7 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
     sendNudge: (role, message) => sendWatchNudge(role, message, options),
     sendMailReminder: (role, message, expectedPid) =>
       sendWatchMailReminder(role, message, expectedPid, options),
-    mailHold: role => watchMailHold(role, options),
+    mailHold: role => watchWindowHold(role, {...options, readTrust}),
     alertHold: role => watchAlertHold(role, {...options, readTrust}),
     // solo(자유 세션): 역할 지침이 없으므로 알림과 같은 좁은 읽기로 보낸다. 읽음 확인 안내도 붙이지 않는다 —
     // 미확인 우편이 되면 재알림이 그 창에 또 들어가고, 그 재알림이 '새 입력'으로 읽혀 다음 재개 예약을 취소한다.

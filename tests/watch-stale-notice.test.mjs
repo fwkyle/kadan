@@ -7,6 +7,8 @@ import path from 'node:path';
 import {CardStore} from '../src/card-store.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {executionBucket} from '../src/dashboard-execution.mjs';
+import {Mailbox, SECRETARY} from '../src/mailbox.mjs';
+import {runWatch} from '../src/watch-runner.mjs';
 import {planStaleNotices, runStaleNotices, STALE_NOTICE_KIND, STALE_NOTICE_LIMIT} from '../src/watch-stale-notice.mjs';
 
 const NOW = Date.parse('2026-10-19T06:00:00Z');
@@ -225,13 +227,103 @@ test('재안내: 보낸 뒤 결과 기록이 실패해도 다시 보내지 않�
   assert.equal(out.failed, 2);
 });
 
-test('재안내: 보낸 우편의 전달 실패는 기록하고 다시 보내지 않는다', () => {
+const notSent = () => { throw Object.assign(new Error('세션 없음'), {delivery: 'not-sent'}); };
+test('재안내: 확실히 안 보낸 실패는 평생 1회를 쓰지 않고, 보냈거나 모르는 결과는 쓴다', () => {
   const {cards, entries} = setup();
   const log = [];
-  const out = runStaleNotices({cards, entries, now: NOW, record: e => log.push(e),
-    send: () => { throw Object.assign(new Error('세션 없음'), {delivery: 'not-sent'}); }});
-  assert.equal(out.failed, 2);
-  assert.equal(planStaleNotices({cards, entries: [...entries, ...log], now: NOW}).length, 0);
+  const run = send => runStaleNotices({cards, entries: [...entries, ...log], now: NOW, record: e => log.push(e), send});
+  assert.equal(run(notSent).failed, 2);
+  assert.ok(log.some(e => /전달 실패\(세션 없음\)/.test(e.reason)), '실패 사유는 원장에 남는다');
+  assert.equal(run(() => {}).sent, 2);
+  assert.equal(run(() => {}).sent, 0, '실제로 보낸 뒤에는 다시 보내지 않는다');
+  for (const delivery of ['unknown', 'sent', undefined]) {
+    const other = setup(), rows = [];
+    const out = runStaleNotices({cards: other.cards, entries: other.entries, now: NOW, record: e => rows.push(e),
+      send: () => { throw Object.assign(new Error('영수증 없음'), {delivery}); }});
+    assert.equal(out.failed, 2, String(delivery));
+    assert.equal(planStaleNotices({cards: other.cards, entries: [...other.entries, ...rows], now: NOW}).length, 0, String(delivery));
+  }
+});
+
+test('재안내: 안 보낸 실패가 이어지면 세 번까지는 훑기마다, 그 뒤로는 하루에 한 번만 다시 시도해 원장이 훑기 수만큼 늘지 않는다', () => {
+  const {cards, entries} = setup();
+  const log = [], EVERY = 10 * 60_000, DAY = 24 * 60 * 60_000;
+  const sweep = (now, send) => runStaleNotices({cards, entries: [...entries, ...log], now, send,
+    record: e => log.push({...e, t: new Date(now).toISOString()})});
+  let now = NOW;
+  for (let n = 0; n < 100; n++, now += EVERY) sweep(now, notSent);
+  assert.equal(log.length, 3 * 2 * 2, '감독 2명 × 시도·실패 2줄 × 3번');
+  assert.equal(sweep(now, () => {}).sent, 0);
+  assert.equal(sweep(NOW + 2 * EVERY + DAY, () => {}).sent, 2, '하루 뒤에는 다시 보낸다');
+  assert.equal(sweep(NOW + 9 * DAY, () => {}).sent, 0);
+});
+
+test('재안내: 세 번째 실패 기록이 한 번 안 써져 다음 훑기에 다시 써도 하루 대기는 풀리지 않는다', () => {
+  const {cards, entries} = setup();
+  const log = [], pendingHeld = [], EVERY = 10 * 60_000, DAY = 24 * 60 * 60_000;
+  let sends = 0, broken = false;
+  const sweep = now => runStaleNotices({cards, entries: [...entries, ...log], now, pendingHeld,
+    send: () => { sends++; notSent(); },
+    // 운영 기록처럼 쓰는 순간의 시각을 찍는다.
+    record: e => { if (broken && e.notSent) throw new Error('잠금'); log.push({...e, t: new Date(now).toISOString()}); }});
+  sweep(NOW); sweep(NOW + EVERY);
+  broken = true; sweep(NOW + 2 * EVERY); broken = false;
+  assert.deepEqual([sends, pendingHeld.length], [6, 2], '감독 2명 × 3번, 못 쓴 기록 2줄');
+  sweep(NOW + 3 * EVERY);
+  assert.deepEqual([sends, pendingHeld.length], [6, 0], '밀린 기록만 쓰고 다시 보내지 않는다');
+  sweep(NOW + 4 * EVERY);
+  assert.equal(sends, 6);
+  sweep(NOW + 3 * EVERY + DAY);
+  assert.equal(sends, 8, '하루 뒤에는 다시 시도한다');
+});
+
+test('재안내: 사용자가 직접 발령한 실행은 사용자 알림 길로 가고, 이름이 달라도 한 통으로 묶는다', () => {
+  const {cards, entries} = setup();
+  const byUser = entries.map(e => (e.kind !== 'send' ? e : {...e, by: e.taskId === 'old2' ? '사용자' : '사람'}));
+  const log = [], sent = [];
+  const run = send => runStaleNotices({cards, entries: [...byUser, ...log], now: NOW, record: e => log.push(e), send, liveSessions: new Set()});
+  assert.equal(run(() => { throw Object.assign(new Error('사용자 알림 실패'), {delivery: 'not-sent'}); }).failed, 1);
+  assert.equal(run((role, message) => sent.push([role, message])).sent, 1);
+  assert.equal(run((role, message) => sent.push([role, message])).sent, 0);
+  assert.deepEqual(sent.map(([role]) => role), ['@user']);
+  assert.match(sent[0][1], /오래된 미확정 실행 2개/);
+  assert.ok(log.every(e => e.recipient === '@user'));
+});
+
+// 감시 순회 전체를 가짜 바닥·가짜 알림으로 돌린다. 사용자 알림은 가짜 spawn이 받아 적기만 한다.
+async function watchUserDispatch({failUntil = 0, until}) {
+  const {cards, entries} = setup();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-stale-user-'));
+  const rows = entries.map(e => (e.kind === 'send' ? {...e, by: '사람'} : e));
+  const notices = [], roles = [], controller = new AbortController();
+  let n = 0;
+  const at = () => NOW + n * 10 * 60_000;
+  await runWatch({home, signal: controller.signal, intervalMs: 600_000, stallN: 100, routes: new Map(), parents: new Map(), now: at,
+    floor: {name: 'fake', list: () => [], read: () => '', alive: () => false},
+    readEntries: () => rows, readCards: () => cards, readWorks: () => [],
+    sendAlert: role => roles.push(role), sendNudge: role => { roles.push(role); throw Object.assign(new Error('세션 없음: kadan-' + role), {delivery: 'not-sent'}); },
+    record: e => rows.push({...e, t: new Date(at()).toISOString()}), print: () => {},
+    spawn: (cmd, args) => {
+      if (cmd !== 'osascript' || !args.join(' ').includes('오래된 미확정')) return {status: 0, stdout: ''};
+      if (n < failUntil) return {status: 1, stdout: '', stderr: 'fixture failure'};
+      notices.push(n);
+      return {status: 0, stdout: ''};
+    },
+    sleep: async () => { if (++n >= until) controller.abort(); }});
+  const mailbox = new Mailbox(home, SECRETARY);
+  const copies = mailbox.list({all: true}).filter(m => mailbox.read(m.mailId).body.includes('오래된 미확정'));
+  return {notices, roles, copies, stale: rows.filter(e => e.alertKind === STALE_NOTICE_KIND)};
+}
+
+test('감시 순회: 사람이 발령한 실행의 재안내는 세션을 찾지 않고 사용자 알림으로 한 번 나간다', async () => {
+  const ok = await watchUserDispatch({until: 4});
+  assert.deepEqual([ok.notices, ok.roles.filter(r => r === '사람')], [[0], []]);
+  assert.deepEqual(ok.stale.map(e => [e.recipient, e.delivered]), [['@user', false], ['@user', true]]);
+  const late = await watchUserDispatch({failUntil: 2, until: 6});
+  assert.deepEqual(late.notices, [2], '실패한 두 번은 1회로 치지 않고, 나간 뒤에는 다시 보내지 않는다');
+  const never = await watchUserDispatch({failUntil: 9, until: 6});
+  assert.deepEqual([ok, late, never].map(r => [r.notices.length, r.copies.length]), [[1, 1], [1, 1], [0, 0]],
+    '비서 사본 수는 실제로 나간 알림 수와 같다');
 });
 
 test('재안내: 받는 감독의 세션이 없으면 시도도 적지 않고, 돌아온 뒤 훑기에 한 번 보낸다', () => {
