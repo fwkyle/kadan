@@ -41,6 +41,7 @@ import {slotHome} from './runner-slots.mjs';
 import {compareState, setCompare} from './runner-compare.mjs';
 import {setIdleHours} from './idle-roles-setting.mjs';
 import {compareReport} from './compare-report.mjs';
+import {refreshWorkStatusInBackground} from './work-status-refresh.mjs';
 import {renderRunnerSettings,runnerSettingsStyle} from './runner-settings-wall.mjs';
 import {sessionName} from './cli-basics.mjs';
 import {floor} from './floor.mjs';
@@ -228,9 +229,12 @@ export function askMessage({unit,text,context}) {
 
 // 데이터가 10배면? 상태표의 관계표 경로 1건을 읽고 그 파일을 파싱한다(원장 크기와 무관, 상주 없음).
 const activeHierarchy=home=>readHierarchyAt(dashFact(home,v=>v.lastHierarchyPath(),activeHierarchyPath));
+// 저장 뒤 디스코드 업무 글을 맞추는 업무 동작. CLI(work-command.mjs STATUS_ACTIONS)와 같다.
+const STATUS_ACTIONS=new Set(['update','execute','complete','cancel','reopen']);
 const lastAutopilotOf=entries=>[...entries].reverse().find(e=>e?.kind==='autopilot')??null;
 
-export function createCenterHandler(home, {notify,startSecretary=startSecretaryDefault,ask=askDefault,restart=restartRoleDefault,hierarchy=()=>activeHierarchy(home),sessionAlive=recipientAliveDefault}={}) {
+export function createCenterHandler(home, {notify,startSecretary=startSecretaryDefault,ask=askDefault,restart=restartRoleDefault,hierarchy=()=>activeHierarchy(home),sessionAlive=recipientAliveDefault,
+ refreshStatus=refreshWorkStatusInBackground}={}) {
  let listing=false;
  const token=randomBytes(24).toString('hex'),store=new CardStore(home),works=new WorkStore(home);
  return {token,async handle(req,res,url,cache={}) {
@@ -470,7 +474,13 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     saved(`/?collection=work&card=${encodeURIComponent('work:'+work.key)}&detail=1${cardCloseQuery(close?.failed)}#detail`,
      {key:'work:'+work.key,revision:work.revision,...(close?{cardClose:{closed:close.closed.length,failed:close.failed}}:{}),
       ...(work.replyWaitClose?{replyWaitClose:{closed:work.replyWaitClose.closed.length,failed:work.replyWaitClose.failed}}:{}),
-      ...(work.presetWarning?{presetWarning:work.presetWarning}:{})});return true;
+      ...(work.presetWarning?{presetWarning:work.presetWarning}:{})});
+    // 응답을 끝낸 뒤 따로 띄운다. 여기서 난 오류는 이미 나간 저장 응답을 바꾸지 않는다.
+    if(STATUS_ACTIONS.has(action)){
+     try{refreshStatus(home,work.key);}
+     catch(error){console.error(`업무 글 상태 갱신 실패(${work.key}): ${error.code??'시작 오류'}`);}
+    }
+    return true;
    }
    const card=url.pathname.endsWith('create')?store.create({...f,by:'사람'}):store.update(f.key,{...(f.turnOwner?.trim()?{turnOwner:f.turnOwner.trim()}:{}),...(f.status==='superseded'&&f.replacedBy?{replacedBy:f.replacedBy}:{}),...(f.status==='superseded'&&f.replacedByText?{replacedByText:f.replacedByText}:{}),...(f.rallyId!==undefined?{rallyId:f.rallyId,rallyTitle:f.rallyTitle,rallyRound:f.rallyRound,rallyStep:f.rallyStep}:{}),title:f.title,status:f.status,scope:f.scope,...(f.statusReason?{statusReason:f.statusReason}:{}),...(f.resolutionOwner!==undefined?{resolutionOwner:f.resolutionOwner||null}:{}),...(f.nextAction!==undefined?{nextAction:f.nextAction||null}:{}),...(f.workType?{workType:f.workType}:{}),board:f.board||null,role:f.role||null},{revision:f.revision,by:'사람',noteKind:f.noteKind,note:f.note});
    saved(`/?card=${encodeURIComponent(card.key)}#detail`,{key:card.key,revision:card.revision});
