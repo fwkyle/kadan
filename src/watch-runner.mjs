@@ -6,7 +6,7 @@ import {watchResourceStats, memoryMegabytes} from './watch-resource-stats.mjs';
 import {createProcessCollections} from './process-collections.mjs';
 import { ledgerHome } from "./ledger.mjs";
 import { isNotificationHold, humanIdleMsFor } from './notification-guard.mjs';
-import { runStaleNotices, STALE_NOTICE_EVERY_MS } from './watch-stale-notice.mjs';
+import { runStaleNotices, STALE_NOTICE_EVERY_MS, STALE_NOTICE_KIND } from './watch-stale-notice.mjs';
 import { runNotSentNotices, notSentState } from './watch-not-sent-notice.mjs';
 import { runProceedNotices } from './watch-proceed-notice.mjs';
 import { MailWatch } from "./watch-mail.mjs";
@@ -1352,7 +1352,10 @@ export async function runWatch({
       lastStaleNoticeAt = cycleAt;
       try {
         const out = runStaleNotices({cards, entries: readEntries(), works, now: cycleAt, record, liveSessions: roles.liveSessions, pendingHeld: pendingStaleHeld,
-          send: (role, message) => (sendNudge ?? sendAlert)(role, message)});
+          // 본인 알림 전송(sendNudge)은 역할 창만 안다. 사용자에게 갈 것은 경보와 같은 사용자 알림 길로 보낸다.
+          send: (role, message) => (role === USER_RECIPIENT
+            ? sendAlert(role, message, undefined, undefined, undefined, STALE_NOTICE_KIND)
+            : (sendNudge ?? sendAlert)(role, message))});
         if (out.sent || out.held || out.failed || out.unknownRecipient) {
           print(`[감시sh ${clockTime(cycleAt)}] 오래된 미확정 재안내: 보냄 ${out.sent} · 미룸 ${out.held} · 실패 ${out.failed} · 받는 쪽 모름 ${out.unknownRecipient}`);
         }
