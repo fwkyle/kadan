@@ -3,7 +3,7 @@ import { startRoleProfile } from "../role-instructions.mjs";
 import { activeReviewerModels, floorIdentityOf, isExtraReviewerRole, reviewerBoard, reviewerLaunch, reviewerLaunchAs, reviewerLaunchExtra } from "../reviewer-launch.mjs";
 import { releaseExtraReviewerPicks, reserveExtraReviewerPick } from "../extra-reviewer-picks.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
-import { findBlocked, launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
+import { findBlocked, lacksEffort, launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
 import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, asRestoreRefusalLine, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec, settingsFallbackHint } from "../start-as.mjs";
 import { WorkStore } from "../work-store.mjs";
@@ -98,6 +98,31 @@ const DUPLICATE_REASON = createFailureReason({ stderr: "duplicate session" }).sp
 export const isDuplicateSessionFailure = error => error?.code === "KADAN_HERDR_EXISTING_ADDRESS"
   || String(error?.message ?? "").startsWith(`세션 생성 실패: ${DUPLICATE_REASON}(`);
 
+// 거절 문구에 적을 고치는 명령의 프리셋 부분.
+function presetFix(settings, preset) {
+  const at = preset && preset !== settings.activePreset ? ` --preset ${preset}` : "";
+  // 비교 중인 프리셋의 역할 값은 비교 모드를 꺼야 바뀐다(compare-policy.mjs). 폴백 목록은 비교 중에도 바꿀 수 있다.
+  const comparing = settings.compare?.enabled && settings.compare.presets.includes(preset);
+  return { at, compareOff: comparing ? "kadan runners compare off --revision N --reason <이유>로 비교 모드를 끈 뒤 " : "" };
+}
+
+// 실행기 틀에는 강도 자리({effort})가 있는데 고른 설정값·폴백에 강도가 없을 때의 거절 한 줄(아니면 null). 그대로 띄우면
+// `--effort `처럼 값이 빈 명령이 된다. 막은 모델 거절과 같은 자리에서만 본다: 직접 준 --cmd에는 쓰지 않는다.
+// 어려운 일 자리가 비어 작업자 값으로 내려갔으면 비어 있는 자리는 작업자다(launch.role).
+function emptyEffortMessage(settings, { role, runner, model, effort, fallbackIndex, preset }) {
+  if (!lacksEffort(settings, role, { runner, effort })) return null;
+  const { at, compareOff } = presetFix(settings, preset), save = "--revision N --reason <이유>";
+  const spec = settings.runners[runner];
+  // 모델에 등록된 강도가 없으면 강도를 적어도 저장이 거절된다. 모델 목록 파일을 쓰는 실행기는 직접 등록하지 않는다.
+  const unregistered = !spec.catalog && !spec.models?.find(item => item.model === model)?.efforts?.length;
+  const register = unregistered ? `kadan runners model ${runner} ${model} --efforts <강도,…> ${save}로 모델의 강도를 등록한 뒤 ` : "";
+  const fill = fallbackIndex
+    ? `${register}kadan runners fallback ${role}${at} --set '실행기:모델:강도,…' ${save}로 목록에 강도를 채우거나 다른 번호를 골라라`
+    : `${compareOff}${register}kadan runners set ${role}${at} --runner ${runner} --model ${model} --effort <강도> ${save}로 강도를 채워라`;
+  return `강도가 비어 있다: ${role} ${fallbackIndex ? `폴백 ${fallbackIndex}번` : "설정값"}(${runner} · ${model}) — `
+    + `${runner} 실행기 틀에 {effort} 자리가 있어 강도 없이 띄울 수 없다. ${fill}`;
+}
+
 // 설정값·폴백으로 고른 모델이 정책으로 막혔을 때의 거절 한 줄(막지 않았으면 null). 차단은 프리셋 값을 지우지 않으므로 설정이 막힌 모델을
 // 계속 가리킬 수 있다. 사람이 직접 준 --cmd에는 쓰지 않는다. --as는 자기 검사(start-as.mjs)를 따로 지난다.
 // 어려운 일은 그 자리가 비어 작업자 값으로 내려가도 어려운 일 자리의 차단으로 본다.
@@ -105,10 +130,7 @@ function blockedLaunchMessage(settings, launch, hard) {
   const { model, fallbackIndex, preset } = launch, role = hard ? HARD_ROLE : launch.role;
   const blocked = findBlocked(settings, role, model);
   if (!blocked) return null;
-  const at = preset && preset !== settings.activePreset ? ` --preset ${preset}` : "";
-  // 비교 중인 프리셋의 역할 값은 비교 모드를 꺼야 바뀐다(compare-policy.mjs). 폴백 목록은 비교 중에도 바꿀 수 있다.
-  const comparing = settings.compare?.enabled && settings.compare.presets.includes(preset);
-  const compareOff = comparing ? "kadan runners compare off --revision N --reason <이유>로 비교 모드를 끈 뒤 " : "";
+  const { at, compareOff } = presetFix(settings, preset);
   const change = fallbackIndex ? `다른 번호를 고르거나, kadan runners fallback ${role}${at}로 목록을 바꾸거나`
     : `${compareOff}kadan runners set ${role}${at}로 설정값을 바꾸거나`;
   // 이 자리를 막은 역할만 푼다. 어려운 일 자리는 worker 차단에도 막히므로 둘 다 풀어야 뜬다. 모든 역할 차단이면 --roles를 적지 않는다.
@@ -328,8 +350,9 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     flags.cmd = fallback.cmd;
   }
   const useSettings = !fallback && launch && !(typeof flags.cmd === "string" && flags.cmd.trim());
-  const blockedMessage = fallback || useSettings ? blockedLaunchMessage(launchSettings, fallback ?? launch, hard) : null;
-  if (blockedMessage) die(blockedMessage, 2);
+  const refusedMessage = fallback || useSettings
+    ? blockedLaunchMessage(launchSettings, fallback ?? launch, hard) ?? emptyEffortMessage(launchSettings, fallback ?? launch) : null;
+  if (refusedMessage) die(refusedMessage, 2);
   if (useSettings) flags.cmd = launch.cmd;
   if (asLaunch) flags.cmd = asLaunch.cmd;
   const launchRecord = fallback

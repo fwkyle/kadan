@@ -111,7 +111,10 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
     // --table '{"resume":"…","conversation":{…}}': spawn 옆 선택 칸. 값이 null이면 그 칸을 비운다.
     let table;
     if (typeof flags.table === 'string') { try { table = JSON.parse(flags.table); } catch { throw new Error('--table은 JSON 글이어야 한다'); } }
-    return setRunner(home, {runner: role, spawn: typeof flags.spawn === 'string' ? flags.spawn : undefined, table, ...meta});
+    const saved = setRunner(home, {runner: role, spawn: typeof flags.spawn === 'string' ? flags.spawn : undefined, table, ...meta});
+    // 결과 JSON(설정 전체) 끝의 warnings 칸은 눈에 띄지 않으므로 사람이 읽는 줄로도 알린다.
+    for (const warning of saved.warnings ?? []) process.stderr.write(`경고: ${warning}\n`);
+    return saved;
   }
   if (action === 'model' && flags.remove) return removeRunnerModel(home, {runner: role, model, ...meta});
   if (action === 'model') return setRunnerModel(home, {runner: role, model, efforts: flags.efforts, ...meta});
