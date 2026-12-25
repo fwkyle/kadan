@@ -4,9 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { matchesWatchTitle, shortWatchTitle } from "./watch-title.mjs";
 
-function commandText(command, args, spawn) {
-  const result = spawn(command, args, { encoding: "utf8" });
-  return result.status === 0 ? (result.stdout ?? "").trim() : null;
+// 모든 프로세스의 명령줄. Node 기본 출력 상한 1MB는 긴 명령줄이 많으면 넘는다(stop-hook-context.mjs와 같은 16MB).
+// 못 읽으면 던진다: 못 읽은 것을 '중복 없음'으로 읽으면 같은 홈에 감시기가 둘 뜬다. ps 출력은 문구에 싣지 않는다.
+function processLines(spawn) {
+  const result = spawn("ps", ["-Ao", "pid=,command="], { encoding: "utf8", maxBuffer: 16 << 20 });
+  if (result.status === 0) return (result.stdout ?? "").trim();
+  const code = result.error?.code;
+  const why = code === "ENOBUFS" ? "출력이 16MB를 넘음" : code ? `실행 실패 ${code}`
+    : result.signal ? `신호 ${result.signal}로 끝남` : `종료 코드 ${result.status}`;
+  throw new Error(`감시기 중복 확인 실패: 프로세스 목록(ps)을 읽지 못해 시작하지 않는다 (${why})`);
 }
 
 const BASE_NAME = "kadan-watch";
@@ -31,7 +37,7 @@ export function watchProcessName(home, defaultHome = path.join(os.homedir(), ".k
   return `${BASE_NAME}:${label}-${hash}`;
 }
 
-// 같은 이름의 감시기가 이미 있으면 던진다. 이름은 반드시 받는다(기본 이름을 쓰지 않는다) — 없으면 프로세스 이름을 바꾸기 전에 던진다.
+// 같은 이름의 감시기가 이미 있거나 있는지 확인하지 못하면 던진다. 이름은 반드시 받는다(기본 이름을 쓰지 않는다) — 없으면 프로세스 이름을 바꾸기 전에 던진다.
 export function assertSingleWatch(spawn, name) {
   if (!name) throw new Error("감시기 프로세스 이름이 없다 — 이름을 정한 뒤 불러야 한다(기본 이름을 쓰지 않는다)");
   const before = process.title;
@@ -45,8 +51,9 @@ export function assertSingleWatch(spawn, name) {
       throw new Error("명령줄이 너무 짧아 감시기 이름을 적을 수 없다 — cli.mjs를 절대경로로 실행하라");
     }
   }
-  const output = commandText("ps", ["-Ao", "pid=,command="], spawn);
-  if (output == null) return;
+  let output;
+  try { output = processLines(spawn); }
+  catch (error) { process.title = before; throw error; }
   const duplicate = output
     .split("\n")
     .map((line) => line.trim().match(/^(\d+)\s+(.+)$/))

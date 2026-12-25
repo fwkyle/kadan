@@ -103,7 +103,7 @@ function rottieBinFromCommand(command) {
 }
 
 export function listRunningRottieBins({ spawnFn = spawnSync } = {}) {
-  const result = spawnFn("ps", ["-axww", "-o", "command="], { encoding: "utf8" });
+  const result = spawnFn("ps", ["-axww", "-o", "command="], { encoding: "utf8", maxBuffer: 16 << 20 });
   const seen = new Set();
   const bins = [];
   for (const line of (result.stdout ?? "").split("\n")) {

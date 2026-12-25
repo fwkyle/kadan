@@ -289,9 +289,10 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
   return {
     // 매 바퀴 호출해도 되는 가벼운 대조. 이름 붙인 불변식 목록을 돌려준다(불일치만 mismatches).
     light() {
-      const snapshot = access.peek(), info = access.info(), total = access.total();
+      // 위치와 총건수는 한 번에 읽은 값이어야 한다. 따로 읽으면 그 사이 다른 명령이 쓴 줄이 어긋남으로 보인다.
+      const snapshot = access.peek(), {position, total} = access.positionAndTotal();
       const items = [];
-      if (snapshot && snapshot.position === info.position) {
+      if (snapshot && snapshot.position === position) {
         items.push({name: '배열 건수 대 원본 총건수', incremental: snapshot.count + snapshot.skipped, sql: total});
       }
       const streams = access.streamCursors();

@@ -22,7 +22,7 @@ export function orderWatchRoles(roles){
  return ordered;
 }
 export function readWatchProcesses(spawn=spawnSync,name='kadan-watch'){
- const result=spawn('ps',['-Ao','pid=,lstart=,command='],{encoding:'utf8',env:{...process.env,LC_ALL:'C',TZ:'UTC'}});
+ const result=spawn('ps',['-Ao','pid=,lstart=,command='],{encoding:'utf8',maxBuffer:16<<20,env:{...process.env,LC_ALL:'C',TZ:'UTC'}});
  if(result.status!==0||typeof result.stdout!=='string')throw new Error('프로세스 목록 조회 실패');
  const processes=[];
  for(const line of result.stdout.split('\n')){

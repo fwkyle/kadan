@@ -56,10 +56,17 @@ function startTimeMs(entry) {
   return Number.isFinite(at) ? at : 0;
 }
 
+// 감시용 세션 목록. 못 읽으면 던진다: 빈 목록으로 읽으면 살아 있는 역할이 모두 죽은 것이 된다.
+// tmux 서버가 없다고 확인된 때만 세션 없음([])이다. 같은 결과로 판정하므로 tmux를 다시 부르지 않는다.
+export function listSessions(selectedFloor, screenCache = null) {
+  try { return selectedFloor.list({strict: true, ...(screenCache ? {observeOutput: true} : {})}); }
+  catch (error) { if (error?.serverAbsent === true) return []; throw error; }
+}
+
 // hookHome: Stop 훅 증거(spool) 폴더. 기본은 원장 홈이다(시험은 가짜 홈을 넘긴다).
+// liveItems: 부르는 쪽이 이미 읽은 세션 목록(listSessions). 없으면 여기서 읽고, 못 읽으면 던진다.
 export function collectRoles(selectedFloor, entries, monitoredSessions = null, cards = null,
-  {hookHome = null, screenCache = null} = {}) {
-  const liveItems = selectedFloor.list(screenCache ? {observeOutput: true} : undefined);
+  {hookHome = null, screenCache = null, liveItems = listSessions(selectedFloor, screenCache)} = {}) {
   const liveBySession = new Map(
     liveItems
       .filter((item) => item.alive !== false)

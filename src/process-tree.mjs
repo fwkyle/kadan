@@ -56,7 +56,7 @@ export function openFilesOf(pids, run = spawnSync) {
 
 // panePid와 자손의 {pid, ppid, args}. 어느 프로세스가 실행기 본체인지 args로 가리기 위해 쓴다(대화 파일의 주인 확인).
 export function processTree(panePid, run = spawnSync) {
-  const ps = run('ps', ['-axo', 'pid=,ppid=,args='], {encoding: 'utf8', timeout: 2000});
+  const ps = run('ps', ['-axo', 'pid=,ppid=,args='], {encoding: 'utf8', timeout: 2000, maxBuffer: 16 << 20});
   if (ps.status !== 0) throw new Error('프로세스 조회 실패');
   const rows = ps.stdout.split('\n').map(line => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
     .map(([, pid, ppid, args]) => ({pid, ppid, args}));
