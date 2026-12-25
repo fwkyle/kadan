@@ -544,7 +544,7 @@ export async function runWatch({
         if (isDatabaseBusy(error)) throw error;
         sessionError = error; scope = null; supervisorScope = null;
         sessionFailures++;
-        sessionFailureWhy ||= String(error?.message ?? error).split("\n")[0].slice(0, 120);
+        sessionFailureWhy ||= String(error?.why || (error?.message ?? error)).split("\n")[0].slice(0, 120);
       }
     }
     const observationError = ledgerError || cardError || sessionError;

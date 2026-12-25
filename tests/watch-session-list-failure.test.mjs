@@ -19,7 +19,7 @@ const ABSENT = {status: 1, stdout: '', stderr: 'no server running on /tmp/fixtur
 const SCREEN_429 = '■ exceeded retry limit, last status: 429 Too Many Requests\n\n›\n';
 
 async function watch({until = 6, list = () => ok, screen = () => '작업 중', ledger = () => true, before = [],
-  idleMs = 600 * MINUTE}) {
+  idleMs = 600 * MINUTE, options = {}}) {
   let minute = 0;
   const controller = new AbortController(), sent = [], resumes = [], cycles = [], parents = new Map(
     [...WORKERS.map(role => [role, BOSS]), [BOSS, '@user']]);
@@ -39,7 +39,7 @@ async function watch({until = 6, list = () => ok, screen = () => '작업 중', l
     sendAlert: (role, message) => sent.push({minute, role, message}), sendNudge: () => {}, print: () => {},
     intervalMs: MINUTE, stallN: 100, idleMs, now: () => minute * MINUTE,
     spawn: () => ({status: 0, stdout: ''}), signal: controller.signal,
-    sleep: async () => { if (++minute >= until) controller.abort(); },
+    sleep: async () => { if (++minute >= until) controller.abort(); }, ...options,
   });
   const rows = entries.slice(seeded).map(e => ({...e, minute: Date.parse(e.t) / MINUTE}));
   const of = (id, resolved) => rows.filter(e => e.kind === 'alert' && e.id === id && Boolean(e.resolved) === resolved)
@@ -84,7 +84,7 @@ test('조회 실패가 3순회 이어지면 모름 경보가 한 번 나고, 읽
   assert.deepEqual(deaths(run), []);
   const [alert] = run.sent;
   assert.equal(alert.role, BOSS);
-  assert.match(alert.message, /모름 세션 목록 \(연속 조회 실패: .+\)/);
+  assert.match(alert.message, /모름 세션 목록 \(연속 조회 실패: error connecting to \/tmp\/fixture \(Permission denied\)\)/);
   const two = await watch({until: 7, list: minute => (minute === 2 || minute === 3 ? FAIL['권한 오류'] : ok)});
   assert.deepEqual(two.opened(UNREADABLE), [], '2순회까지는 조용하다');
 });
@@ -105,6 +105,28 @@ test('감시기를 다시 켠 뒤에도 조회 실패가 이어지면 열린 세
 test('조회 실패 순회에는 놀고 있음을 새로 판정하지 않는다', async () => {
   const run = await watch({until: 12, idleMs: 3 * MINUTE, list: minute => (minute >= 2 ? FAIL['권한 오류'] : ok)});
   assert.deepEqual(run.rows.filter(e => e.kind === 'alert' && e.alertKind === '놀고 있음'), []);
+});
+
+test('조회 실패 순회에는 시작 보고 누락도 미확인 우편 안내도 내지 않고, 읽히면 그때 낸다', async () => {
+  const letter = {kind: 'send', transport: 'mailbox', role: WORKERS[0], by: BOSS, mailId: 'letter', expectReply: true,
+    body: '질문', t: iso(2)};
+  for (const failing of [false, true]) {
+    const mails = [];
+    const run = await watch({until: 14, before: [letter], list: minute => (failing && minute >= 1 && minute < 5 ? FAIL['권한 오류'] : ok),
+      options: {startReportGraceMs: 2 * MINUTE, mailUnreadGraceMs: 2 * MINUTE,
+        readCards: () => WORKERS.map(role => ({id: `task-${role}`, key: `fixture/task-${role}`, role, status: 'assigned',
+          workType: 'execution', at: iso(0)})),
+        sendMailReminder: role => { mails.push(role);return {}; }}});
+    const reports = run.rows.filter(e => e.kind === 'alert' && e.alertKind === '시작보고누락' && !e.resolved);
+    assert.ok(reports.length > 0, `읽히는 순회에는 시작 보고 누락이 나간다 (실패 구간 ${failing})`);
+    assert.ok(mails.length > 0, '읽히는 순회에는 우편 안내가 나간다');
+    if (failing) {
+      assert.ok(reports.every(e => e.minute >= 5), '실패 순회에는 내지 않는다');
+      assert.ok(run.rows.filter(e => e.kind.startsWith('watch-mail')).every(e => e.minute >= 5));
+      assert.deepEqual([...new Set(run.sent.filter(e => e.minute < 5).map(e => /모름 세션 목록/.test(e.message)))], [true],
+        '실패 순회에 나간 것은 세션 목록 경보뿐이다');
+    }
+  }
 });
 
 test('세션 목록 경보는 원장 읽기 실패와 같은 받는 사람에게 간다', () => {

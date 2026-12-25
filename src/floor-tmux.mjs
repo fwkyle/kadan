@@ -1060,7 +1060,10 @@ function list({ strict = false, run = tmux, observeOutput = false } = {}) {
   ]);
   if (result.status !== 0) {
     // serverAbsent: 이 한 번의 결과로 "서버가 없음"이 확인됐는가. 확인됐으면 세션이 없는 것이고, 아니면 모름이다(감시기가 가른다).
-    if (strict) throw Object.assign(new Error('tmux 세션 목록 조회 실패: 생존 상태 모름'), {serverAbsent: serverAbsent(() => result)});
+    // why: 감시기 경보에 싣는 실패 이유 한 줄.
+    if (strict) throw Object.assign(new Error('tmux 세션 목록 조회 실패: 생존 상태 모름'), {
+      serverAbsent: serverAbsent(() => result),
+      why: String(result.stderr || result.error?.message || `종료 코드 ${result.status}`).trim().split("\n")[0]});
     return [];
   }
   return result.stdout

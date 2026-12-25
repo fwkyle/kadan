@@ -8,6 +8,8 @@ import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createLedgerArraySweep} from '../src/watch-sweep.mjs';
+import {createSweepPolicy, createSweepDiagnostics} from '../src/watch-sweep-policy.mjs';
+import {createSweepRunner} from '../src/watch-sweep-run.mjs';
 import {listOf} from './helpers/watch-entries.mjs';
 
 const at = '2026-01-01T00:00:00Z';
@@ -116,6 +118,29 @@ test('F07 가벼운 대조의 읽기 사이마다 다른 명령이 한 줄을 �
     }});
     assert.deepEqual(sweep.light().mismatches, [], `${name} 뒤에 한 줄이 붙음`);
   }
+});
+
+test('F07 총건수가 정말 어긋나거나 대조 읽기가 손상으로 실패하면 여전히 모름 경보로 알린다', async () => {
+  const run = async over => {
+    const home = homeOf(), reader = createWatchMailReader(home);
+    for (const event of events(12)) appendLedger(event, home);
+    reader.readEntries();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-sweep-f07-'));
+    const runner = createSweepRunner({engine: sweepOf(reader, over(reader)), lightEvery: 1, intervalMs: 10 ** 12, reset() {},
+      policy: createSweepPolicy({diagnostics: createSweepDiagnostics(dir)})});
+    let seen = runner.tick();await runner.idle();
+    seen = runner.tick();await runner.idle();
+    return seen;
+  };
+  const skewed = await run(reader => ({positionAndTotal: () => (
+    {...reader.sweepAccess.positionAndTotal(), total: 999})}));
+  assert.equal(skewed.holding, true);
+  assert.deepEqual(skewed.alerts.filter(a => a.id === 'sweep-hold:light:배열 건수 대 원본 총건수').map(a => a.kind), ['모름']);
+  const broken = await run(() => ({positionAndTotal: () => { throw new Error('손상(시험)'); }}));
+  assert.equal(broken.holding, true);
+  assert.ok(broken.alerts.length > 0 && broken.alerts.every(a => a.kind === '모름'));
+  const clean = await run(() => ({}));
+  assert.deepEqual([clean.holding, clean.alerts], [false, []]);
 });
 
 // B 조율 질문: 트리거를 끄고 과거 events 한 줄만 고친 손상을 전체 대조가 잡는가.
