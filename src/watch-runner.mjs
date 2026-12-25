@@ -461,7 +461,8 @@ export async function runWatch({
           pendingAlerts.set(a.id, a);
           // 재시작마다 보류 경보 수만큼만 조회한다. heldCode 칸이 없는 옛 줄은 처음 본 사유를 같은 사유로 받아들인다.
           const handle = watchLedgerHandle(entries);
-          const row = handle ? handle.lastOf('alert', a.id) : entries.findLast(e => e?.kind === 'alert' && e.id === a.id);
+          const row = handle ? handle.lastOf('alert', a.id)
+            : entries.findLast(e => e?.kind === 'alert' && e.id === a.id);
           heldReasons.set(a.id, {recipient: row?.recipient, code: row?.heldCode});
         }
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));

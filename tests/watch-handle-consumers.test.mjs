@@ -60,6 +60,9 @@ const history = [
   {kind: 'alert', id: 'start-report:fixture/task', alertKind: '착수보고', resolved: false},
   {kind: 'alert', id: 'stale:1', alertKind: STALE_NOTICE_KIND, executionKeys: ['fixture/old', 'fixture/gone']},
   {kind: 'alert', id: 'stale:2', alertKind: STALE_NOTICE_KIND, executionKeys: ['fixture/gone'], held: true},
+  {kind: 'alert', id: 'stale:3', alertKind: STALE_NOTICE_KIND, executionKeys: ['fixture/missed'], attempt: true},
+  {kind: 'alert', id: 'stale:4', alertKind: STALE_NOTICE_KIND, executionKeys: ['fixture/missed'], notSent: true},
+  {kind: 'alert', id: 'death:held', alertKind: '죽음', recipient: lead, held: true, heldCode: 'KADAN_QUESTION_DIALOG'},
   {kind: 'alert', id: 'not-sent:1', alertKind: NOT_SENT_NOTICE_KIND, executionKeys: ['fixture/task']},
   {kind: 'account-copy', session: sessionOf(worker), action: 'copied'},
   {kind: 'ocx-refresh', outcome: 'ok'},
@@ -122,6 +125,8 @@ test('드문 감시 판정은 모든 prefix에서 손잡이 입력과 배열 입
   assert.equal(last.reviewers.length, 1);
   assert.deepEqual(last.reports.map(report => report.key), ['k1']);
   assert.deepEqual(last.stale, ['fixture/old']);assert.deepEqual(last.notSent, ['fixture/task']);
+  const heldRow = make().readEntries().lastOf('alert', 'death:held');
+  assert.deepEqual([heldRow.recipient, heldRow.heldCode], [lead, 'KADAN_QUESTION_DIALOG'], '재시작한 감시기가 보류 사유를 되읽는다');
   assert.match(last.fallback, /--fallback 1/u);
   assert.ok(last.observation.recentTaskEvents.length >= 1);
 });

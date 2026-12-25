@@ -159,7 +159,8 @@ export function watchMailHold(role,{selectedFloor=floor,readStart=lastStartFor,t
 // 붙여넣기 직전에야 걸리는 사람 선택 창·신뢰 창·질문 창과 읽히지 않는 화면을 먼저 본다(보류면 그 오류, 아니면 null).
 // 신뢰 창·질문 창은 tmux 바닥이 붙여넣기 직전에만 거절한다(checkTrustPrompt). 같은 읽기와 같은 판정을 쓴다.
 // 신뢰 창 확인용 화면 읽기가 실패하면 보류로 보지 않는다: 실제 전송의 검사가 답한다.
-function dialogHold(role,{selectedFloor=floor,tracker=null,readTrust=selectedFloor.name==='tmux'?readTrustScreen:null}={}) {
+function dialogHold(role,{selectedFloor=floor,tracker=null,
+  readTrust=selectedFloor.name==='tmux'?readTrustScreen:null}={}) {
   const session=sessionName(role);
   try {
     assertNoChoiceDialog(selectedFloor,session);

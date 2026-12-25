@@ -249,8 +249,8 @@ export class ChoiceDialogWatch {
       const cycles = before?.fingerprint === dialog.fingerprint ? before.cycles + (slept ? 0 : 1) : 1;
       states.set(session, { fingerprint: dialog.fingerprint, cycles });
       if (cycles < CHOICE_DIALOG_CYCLES) { keep(session, seen); continue; }
-      keep(session, seen, { handled: true, alert: { id: alertId(session, "generic", dialog.fingerprint), kind: "선택창", level: "AMBER",
-        role: seen.role, session, dialog: "generic", line: dialog.line, cycles } });
+      keep(session, seen, { handled: true, alert: { id: alertId(session, "generic", dialog.fingerprint),
+        kind: "선택창", level: "AMBER", role: seen.role, session, dialog: "generic", line: dialog.line, cycles } });
     }
     this.states = states;
     this.shown = shown;
