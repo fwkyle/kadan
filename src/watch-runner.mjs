@@ -1134,7 +1134,8 @@ export async function runWatch({
     }
     // 놀고 있음 계산을 감독 정기 확인보다 먼저 한다: 같은 순회의 본인 차례(ownTurn)를 정기 확인이 그대로 재사용한다(원장을 다시 읽지 않는다).
     const ownTurn=new Set();
-    const idleAssessment=assessSupervisorIdle(
+    // 카드·세션 목록을 못 읽은 순회에는 부르지 않는다: 범위가 없어 원장 전체를 읽고 결과는 버리게 된다(원장이 10배면 그 읽기도 10배).
+    const idleAssessment=cardError||sessionError?[]:assessSupervisorIdle(
       scope?.entries ?? entries,
       new Map([...roleStates, ...supervisorStates]),
       cycleAt,
@@ -1341,7 +1342,7 @@ export async function runWatch({
       // 유휴 판정은 작업자뿐 아니라 감독 세션(상위가 있는 감독·최상위 감독)에도 닿는다.
       // 이전에는 작업 감시 범위로만 걸러 등록된 감독에게는 영원히 가지 않았다(2026-10-05, hierarchy.md 2-H1).
       // 사용 한도 중인 감독(일시 화면 읽기 실패 이월 포함)은 놀고 있음·화면 모름 경보를 겹쳐 올리지 않는다.
-      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session)) && (!(cardError || sessionError) || a.id === 'ledger:unreadable')
+      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session))
         && !supervisorLimitSessions.has(a.session)
         && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)||resumedQuiet(a)))
         // 감독의 세션 부재·화면 없음은 감독 점검이 이미 알린다. 같은 세션에 '모름'을 겹쳐 올리지 않는다.
@@ -1441,7 +1442,9 @@ export async function runWatch({
     // 슈퍼 먼저 전송이 막혀 kyle 대체 알림을 보냈는데 그것도 실패한 경보(다음 주기에 같은 글로 다시 시도). 이번 주기의 새 실패는 다음 주기에 본다.
     const heldFallbacks = new Map(userRetries);
     // 결정 목록을 통째로 못 읽은 주기에는 건너뜀 건수·사유를 모르므로, 미룬 건너뜀 경보를 다음 부분 읽기까지 더 미룬다.
-    const retryAlerts = [...pendingAlerts.values()].filter(a => !observationError && sourceIds.has(a.id)
+    // 카드·세션 목록만 못 읽은 주기에도 그 주기에 판정한 경보는 다시 보낸다: 읽히면 바로 닫히는 경보라 미루면 영영 못 간다.
+    const retryable = a => !observationError || (!ledgerError && judgedWithoutObservation(a, {ledgerError}));
+    const retryAlerts = [...pendingAlerts.values()].filter(a => retryable(a) && sourceIds.has(a.id)
       && !(a.id === "decisions:skipped" && decisionsNow === null)
       && !changes.notify.some(n => n.id === a.id)).map(a => nextAlerts.find(n => n.id === a.id));
     // 받는 창이 선택 창에 멈춰 있으면 그 창에 경보를 넣지 않는다: 살아 있지 않은 수신자처럼 건너뛰어 다음 상위(끝은 사용자)로 올린다.

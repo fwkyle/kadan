@@ -1,9 +1,16 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {runWatch} from '../src/watch-runner.mjs';
 import {tmuxFloor} from '../src/floor-tmux.mjs';
 import {explainAlertRoute} from '../src/watch.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendLedger} from '../src/ledger.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
 
 // 12-25 F09: tmux 세션 목록 조회가 한 번 실패한 것을 '세션이 하나도 없음'으로 읽어, 살아 있는 역할 모두에
 // 종료 의심이 나고 예약한 429 재개가 취소됐다. 세션 목록은 실제 tmux 바닥의 list에 가짜 tmux 결과를 넣어 읽는다.
@@ -134,4 +141,138 @@ test('세션 목록 경보는 원장 읽기 실패와 같은 받는 사람에게
   for (const live of [null, new Set([`kadan-${BOSS}`]), new Set()]) {
     assert.deepEqual(to(UNREADABLE, live), to('ledger:unreadable', live));
   }
+});
+
+// 1라운드 검수 1442fee1-1: 처음 열린 순회에 받는 창이 잠깐 막히면 장애 내내 다시 보내지 않고 미전달로 닫혔다.
+// 막힌 분(blocked)에 보내면 입력 보호로 미뤄진다. attempts는 보내 본 분, delivered는 실제로 들어간 분이다.
+function blockedSender(blocked, pattern) {
+  let minute = 0;
+  const attempts = [], delivered = [];
+  return {attempts, delivered, at: value => { minute = value; }, sendAlert: (role, message) => {
+    if (!pattern.test(message)) return;
+    attempts.push(minute);
+    if (blocked(minute)) {
+      throw Object.assign(new Error('사람이 입력 중'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent'});
+    }
+    delivered.push(minute);
+  }};
+}
+const down = (from, to) => minute => (minute >= from && minute <= to ? FAIL['권한 오류'] : ok);
+const rowsOf = (run, id) => run.rows.filter(e => e.kind === 'alert' && e.id === id)
+  .map(e => [e.minute, e.resolved ? '해소' : e.held ? '보류' : e.delivered ? '전달' : '기록']);
+
+test('보류된 세션 목록 경보는 조회 실패가 이어지는 다음 순회에 다시 보낸다', async () => {
+  const sender = blockedSender(minute => minute === 3, /모름 세션 목록/);
+  const run = await watch({until: 10, options: {sendAlert: sender.sendAlert},
+    list: minute => { sender.at(minute);return down(1, 7)(minute); }});
+  assert.deepEqual([sender.attempts, sender.delivered], [[3, 4], [4]], '한 번 들어간 뒤에는 다시 보내지 않는다');
+  assert.deepEqual(rowsOf(run, UNREADABLE), [[3, '보류'], [4, '기록'], [4, '전달'], [8, '해소']]);
+});
+
+test('보류된 세션 목록 경보는 원장까지 못 읽는 순회를 건너뛰고 그다음에 다시 보낸다', async () => {
+  const sender = blockedSender(minute => minute === 3, /모름 세션 목록/);
+  const run = await watch({until: 10, options: {sendAlert: sender.sendAlert},
+    // 원장을 못 읽은 순회에는 세션 목록을 보지 않으므로 시각은 원장 읽기에서 잡는다.
+    ledger: minute => { sender.at(minute);return minute !== 4; }, list: down(1, 7)});
+  assert.deepEqual([sender.attempts, sender.delivered], [[3, 5], [5]]);
+  assert.deepEqual([run.opened('ledger:unreadable'), run.closed('ledger:unreadable')], [[4], [5]], '원장 경보는 그대로다');
+  assert.deepEqual(run.closed(UNREADABLE), [8]);
+});
+
+test('끝까지 막혀 있던 세션 목록 경보는 읽히면 닫히고, 그 뒤에 늦게 보내지 않는다', async () => {
+  const sender = blockedSender(minute => minute <= 7, /모름 세션 목록/);
+  const run = await watch({until: 11, options: {sendAlert: sender.sendAlert},
+    list: minute => { sender.at(minute);return down(1, 7)(minute); }});
+  assert.deepEqual([sender.attempts, sender.delivered], [[3, 4, 5, 6, 7], []]);
+  assert.deepEqual(run.closed(UNREADABLE), [8]);
+});
+
+test('보류된 채 감시기를 다시 켜도 조회 실패가 이어지면 세션 목록 경보를 다시 보낸다', async () => {
+  const before = [{kind: 'alert', id: UNREADABLE, alertKind: '모름', level: 'AMBER', held: true, delivered: false,
+    recipient: BOSS, t: iso(0)}];
+  const sender = blockedSender(() => false, /모름 세션 목록/);
+  const run = await watch({until: 6, before, options: {sendAlert: sender.sendAlert},
+    list: minute => { sender.at(minute);return down(0, 3)(minute); }});
+  assert.deepEqual([sender.delivered, run.closed(UNREADABLE)], [[0], [4]]);
+});
+
+test('보류된 카드 읽기 실패 경보도 카드를 못 읽는 다음 순회에 다시 보낸다', async () => {
+  const sender = blockedSender(minute => minute === 2, /모름/);
+  let minute = 0;
+  const run = await watch({until: 7, options: {sendAlert: sender.sendAlert,
+    readCards: () => { if (minute >= 2 && minute <= 4) throw new Error('카드 읽기 실패(시험)');return []; }},
+  ledger: now => { minute = now;sender.at(now);return true; }});
+  assert.deepEqual([sender.attempts, sender.delivered], [[2, 3], [3]]);
+  assert.deepEqual(run.closed('cards:unreadable'), [5]);
+});
+
+test('조회 실패 순회에 보류된 역할 경보는 다시 보내지 않고, 읽히는 순회에 보낸다', async () => {
+  const gone = {...ok, stdout: ok.stdout.split('\n').slice(0, 2).join('\n')};
+  const sender = blockedSender(minute => minute === 2, /x-작업자2/);
+  await watch({until: 9, options: {sendAlert: sender.sendAlert},
+    list: minute => { sender.at(minute);return minute < 2 ? ok : minute <= 5 && minute >= 3 ? FAIL['권한 오류'] : gone; }});
+  assert.deepEqual([sender.attempts, sender.delivered], [[2, 6], [6]]);
+});
+
+// 1라운드 검수 1442fee1-2: 실패 순회마다 놀고 있음 판정이 원장을 통째로 읽고 결과를 버렸다(원장이 10배면 그 읽기도 10배).
+for (const what of ['세션 목록', '카드']) {
+  test(`${what} 조회 실패 순회에도 원장을 따로 읽지 않는다`, async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-session-scan-'));
+    createDatabase(home);writeStorageMarker(home, 'sqlite');
+    for (const [i, role] of ROLES.entries()) {
+      appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1, t: iso(0)}, home);
+    }
+    const cards = [], reader = createWatchMailReader(home, null, {readCards: () => cards, readWorks: () => []});
+    const opens = [], failing = now => now >= 2 && now <= 5;
+    let minute = 0, mark = watchLedgerQueryStats.opens;
+    const controller = new AbortController();
+    await watch({options: {
+      readEntries: reader.readEntries, projectEntries: reader.project,
+      readCards: () => { if (what === '카드' && failing(minute)) throw new Error('카드 읽기 실패(시험)');return cards; },
+      floor: {name: 'tmux', read: () => '작업 중', alive: () => true, list: options => tmuxFloor.list({...options,
+        run: () => (what === '세션 목록' && failing(minute) ? FAIL['권한 오류'] : ok)})},
+      record: e => appendLedger({...e, t: iso(minute)}, home), now: () => minute * MINUTE, signal: controller.signal,
+      sleep: async () => {
+        opens.push(watchLedgerQueryStats.opens - mark);mark = watchLedgerQueryStats.opens;
+        if (++minute >= 8) controller.abort();
+      }}});
+    assert.deepEqual(opens.slice(1), [0, 0, 0, 0, 0, 0, 0]);
+  });
+}
+
+// 1라운드 검수 1442fee1-3
+test('tmux 실패 이유 한 줄은 오류 글·실행 오류·신호·종료 코드 순으로 고른다', () => {
+  const why = result => {
+    try { tmuxFloor.list({strict: true, run: () => ({stdout: '', stderr: '', ...result})}); }
+    catch (error) { return [error.why, error.serverAbsent]; }
+    return null;
+  };
+  assert.deepEqual(why({status: null, signal: 'SIGKILL'}), ['신호 SIGKILL로 끝남', false]);
+  assert.deepEqual(why({status: 1}), ['종료 코드 1', false]);
+  assert.deepEqual(why({status: null, signal: 'SIGTERM', error: new Error('spawnSync tmux ETIMEDOUT')}),
+    ['spawnSync tmux ETIMEDOUT', false]);
+  assert.deepEqual(why({status: 1, stderr: 'boom\n둘째 줄'}), ['boom', false]);
+});
+
+// 1라운드 검수 4509f7a8-1: 순회 첫 목록은 읽혔는데 전송 직전 다시 읽을 때만 실패하는 경우.
+test('429 재개 직전 확인에서 세션 목록을 못 읽으면 보내지 않고 다시 예약하며, 3번 이어지면 멈추고 알린다', async () => {
+  const run = async broken => {
+    let at = -1, calls = 0, failures = 0;
+    return watch({until: 12, screen: session => (session === `kadan-${WORKERS[0]}` ? SCREEN_429 : '작업 중'),
+      list: minute => {
+        if (minute !== at) { at = minute;calls = 0; }
+        if (++calls === 1 || failures >= broken) return ok;
+        failures++;
+        return FAIL['권한 오류'];
+      }});
+  };
+  const steps = result => result.rows.filter(e => e.kind === 'rate-limit-retry').map(e => e.reason ?? e.action);
+  const failed = ['scheduled', 'pre-send-check-failed'];
+  const once = await run(1);
+  assert.deepEqual(steps(once), [...failed, 'scheduled', 'attempt'], '한 번 실패는 횟수를 쓰지 않고 다시 예약한다');
+  assert.equal(once.resumes.length, 1);
+  const always = await run(Infinity);
+  assert.deepEqual(steps(always), [...failed, ...failed, ...failed]);
+  assert.equal(always.resumes.length, 0);
+  assert.deepEqual(always.sent.map(e => /재개 직전 확인 3회 실패/.test(e.message)), [true]);
 });

@@ -1063,7 +1063,8 @@ function list({ strict = false, run = tmux, observeOutput = false } = {}) {
     // why: 감시기 경보에 싣는 실패 이유 한 줄.
     if (strict) throw Object.assign(new Error('tmux 세션 목록 조회 실패: 생존 상태 모름'), {
       serverAbsent: serverAbsent(() => result),
-      why: String(result.stderr || result.error?.message || `종료 코드 ${result.status}`).trim().split("\n")[0]});
+      why: String(result.stderr || result.error?.message
+        || (result.signal ? `신호 ${result.signal}로 끝남` : `종료 코드 ${result.status}`)).trim().split("\n")[0]});
     return [];
   }
   return result.stdout
