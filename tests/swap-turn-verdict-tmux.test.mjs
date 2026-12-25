@@ -34,7 +34,8 @@ async function watchIdle(rig) {
   const parents = new Map(Object.entries(JSON.parse(fs.readFileSync(rig.graph, 'utf8'))));
   const pids = new Map(entries.filter(e => e.kind === 'start').map(e => [e.role, e.panePid]));
   const live = [...pids].filter(([role]) => rig.alive(role)).map(([role, pid]) => ({session: `kadan-${role}`, pid}));
-  const works = new WorkStore(rig.home).list(), cards = new CardStore(rig.home).list();
+  // 업무는 운영 감시기와 같은 요약(listWatch)으로 읽는다.
+  const works = new WorkStore(rig.home).listWatch(), cards = new CardStore(rig.home).list();
   let minute = 0;
   await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000, idleMs: 15 * 60_000,
     parents, routes: new Map(), superRole: TOP, now: () => base + minute * 60_000,
