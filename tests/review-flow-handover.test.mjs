@@ -111,6 +111,10 @@ const ROWS = [
     r.handover('03:00', k, A, B);r.handover('03:10', k, B, C);r.change('04:00', k, {role: B}); }],
   ['인계 뒤 D로 재배정했다가 후임 B로 되돌림(새 발령 없음)', '낡음', '유효', A, (r, k) => {
     r.handover('03:00', k, A, B);r.change('04:00', k, {role: D});r.change('04:10', k, {role: B}); }],
+  ['B로 재배정(새 발령 없음)한 뒤 A→B 인계가 확정됨', '낡음', '유효', A, (r, k) => {
+    r.change('03:00', k, {role: B});r.handover('03:10', k, A, B); }],
+  ['A→B 인계, C로 재배정, 그 뒤 B→C 인계가 확정됨', '낡음', '유효', A, (r, k) => {
+    r.handover('03:00', k, A, B);r.change('03:10', k, {role: C});r.handover('03:20', k, B, C); }],
   ['재배정 뒤 새 담당이 인계', '낡음', '낡음', A, (r, k) => { r.change('03:00', k, {role: C});r.handover('03:10', k, C, D); }],
   ['재배정 뒤 새 담당이 인계: 카드 닫힘', '낡음', '낡음', A, (r, k) => {
     r.change('03:00', k, {role: C});r.handover('03:10', k, C, D);close(r, k); }],
