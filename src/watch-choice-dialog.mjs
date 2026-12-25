@@ -98,6 +98,7 @@ export class ChoiceDialogWatch {
   constructor({ record = () => {}, copy = null, home = null, sleep, now = Date.now, print = () => {}, writeSample = writeAccountCopySample } = {}) {
     Object.assign(this, { record, copy, home, sleep, now, print, writeSample });
     this.states = new Map();   // session → { fingerprint, cycles }
+    this.shown = new Map();    // session → 마지막으로 읽힌 순회에 창이 보였을 때의 결과 { generation, handled, alert, stuck }
     this.attempts = new Map(); // session → { generation, outcome }
     this.scanned = new Map();  // session → 원장에서 그 세대의 기록을 이미 찾아본 세대(없었다)
     this.windows = new Map();  // session → { generation, shown, clearedAt }: 마지막 "계정 창 없음" 관찰 시각(세션당 작은 값)
@@ -207,51 +208,66 @@ export class ChoiceDialogWatch {
   // — 창을 본 세션에만 부른다.
   // at: 이번 순회의 시각(ms). 주면 "창 없음" 관찰 시각에 그대로 쓰고 시계를 따로 부르지 않는다(순회당 시계 호출 수를 늘리지 않는다).
   // autoAllowed: 자동 행동 보류(정기 대조) 중이면 false — 누르지 않고 알림으로 간다(세대를 쓰지 않아 보류가 풀리면 누른다).
+  // 살아 있는 같은 세대(PID·시작 시각)의 화면만 못 읽은 순회는 창이 닫힌 것이 아니라 모르는 것이다: 마지막으로 읽힌 순회의 창 상태와
+  // 이미 낸 경보를 그대로 넘긴다(버리면 '해결됨' 뒤 같은 경보가 다시 울린다). 주기 수는 세지 않고 키도 누르지 않는다.
   // 반환: alerts(이번 주기에 열려 있는 경보), sessions(선택 창이 보인 모든 세션 — 감시기가 글을 넣지 않을 창),
   //       handled(경보를 냈거나 자동 선택한 세션 — 같은 화면의 정체·멈춤·감시AI 경로에서 뺀다).
   async tick({ observations, entries = [], elapsedMs = 0, intervalMs = 0, excluded = () => false, autoAllowed = true,
     at = null }) {
     const sessions = new Set(), handled = new Set(), alerts = [], accounts = [];
-    const states = new Map();
+    const states = new Map(), shown = new Map(), stuck = [], reasons = [];
+    const keep = (session, seen, { handled: done = false, alert = null, stuck: reason } = {}) => {
+      shown.set(session, { generation: generationOf(seen), handled: done, alert, stuck: reason });
+      if (done) handled.add(session);
+      if (alert) alerts.push(alert);
+      if (reason !== undefined) stuck.push(seen.role);
+      if (reason) reasons.push([seen.role, reason]);
+    };
     const slept = intervalMs > 0 && elapsedMs > intervalMs * 3;
     for (const [session, seen] of observations) {
       const unreadable = seen?.alive !== true || typeof seen.screen !== "string" || seen.screen.trim() === "";
       const otherPid = seen?.expectedPid != null && String(seen.pid) !== String(seen.expectedPid);
-      if (unreadable || otherPid) { this.windows.delete(session); continue; }
+      if (unreadable || otherPid) {
+        this.windows.delete(session);
+        const before = this.shown.get(session);
+        if (seen?.alive === true && !otherPid && before?.generation === generationOf(seen)) {
+          sessions.add(session);
+          keep(session, seen, before);
+          if (this.states.has(session)) states.set(session, this.states.get(session));
+        }
+        continue;
+      }
       const dialog = choiceDialog(seen.screen);
       this.trackWindow(session, seen, dialog, at);
       if (!dialog) continue;
       sessions.add(session);
       const userOnly = excluded(seen.role);
       if (dialog.kind === "account") { accounts.push({ session, seen, dialog, userOnly }); continue; }
-      if (userOnly) continue;
+      if (userOnly) { keep(session, seen); continue; }
       const before = this.states.get(session);
       // 잠든 공백 뒤의 첫 주기는 세지 않는다(잠들기 전에 연 목록이 깨어나자마자 울리지 않게).
       const cycles = before?.fingerprint === dialog.fingerprint ? before.cycles + (slept ? 0 : 1) : 1;
       states.set(session, { fingerprint: dialog.fingerprint, cycles });
-      if (cycles < CHOICE_DIALOG_CYCLES) continue;
-      handled.add(session);
-      alerts.push({ id: alertId(session, "generic", dialog.fingerprint), kind: "선택창", level: "AMBER", role: seen.role, session,
-        dialog: "generic", line: dialog.line, cycles });
+      if (cycles < CHOICE_DIALOG_CYCLES) { keep(session, seen); continue; }
+      keep(session, seen, { handled: true, alert: { id: alertId(session, "generic", dialog.fingerprint), kind: "선택창", level: "AMBER",
+        role: seen.role, session, dialog: "generic", line: dialog.line, cycles } });
     }
     this.states = states;
+    this.shown = shown;
     for (const memo of [this.attempts, this.scanned, this.windows]) {
       for (const session of memo.keys()) if (!observations.has(session)) memo.delete(session);
     }
     // 계정 창: 역할마다 따로 누른다(창이 서로 달라 함께 기다려도 된다 — 한 주기가 역할 수만큼 길어지지 않는다).
     const outcomes = await Promise.all(accounts.map(({ session, seen, dialog }) => this.copyOnce(session, seen,
       { entries, autoAllowed, dialog, clearedAt: this.windows.get(session)?.clearedAt ?? null })));
-    const stuck = [], reasons = [];
     accounts.forEach(({ session, seen, dialog, userOnly }, i) => {
       const copy = outcomes[i];
-      handled.add(session);
-      if (copy?.result === "accepted" || copy?.result === "vanished") return;
-      stuck.push(seen.role);
-      if (copy) reasons.push([seen.role, copy.reason]);
+      // 자동 선택으로 지나간 창은 다음에 화면을 못 읽어도 이어 두지 않는다(열린 경보가 없다).
+      if (copy?.result === "accepted" || copy?.result === "vanished") { handled.add(session); return; }
       // 슈퍼감독·비서는 세션 달린 역할별 경보를 만들지 않는다: 알림은 세션 없는 사용자 묶음 한 통뿐이다.
-      if (userOnly) return;
-      alerts.push({ id: alertId(session, "account", dialog.fingerprint), kind: "선택창", level: "AMBER", role: seen.role, session,
-        dialog: "account", line: dialog.line, ...(copy ? { copy } : {}) });
+      keep(session, seen, { handled: true, stuck: copy?.reason ?? null, alert: userOnly ? null
+        : { id: alertId(session, "account", dialog.fingerprint), kind: "선택창", level: "AMBER", role: seen.role, session,
+          dialog: "account", line: dialog.line, ...(copy ? { copy } : {}) } });
     });
     // dialogReasons: 역할 → copyOnce가 돌려준 reason(자동 선택 대상이 아니거나 보류 중이면 칸이 없다). 계정 주소는 싣지 않는다.
     if (stuck.length > 0) {
