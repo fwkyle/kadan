@@ -26,7 +26,10 @@ export function noticedKeys(entries, extra = [], now = Date.now()) {
     if (e?.kind === 'alert' && e.alertKind === STALE_NOTICE_KIND && Array.isArray(e.executionKeys)) {
       for (const key of e.executionKeys) {
         e.held || e.notSent ? keys.delete(key) : keys.add(key);
-        if (e.notSent) misses.set(key, {count: (misses.get(key)?.count ?? 0) + 1, at: Date.parse(e.t)});
+        if (e.notSent) {
+          const before = misses.get(key), at = Date.parse(e.t);
+          misses.set(key, {count: (before?.count ?? 0) + 1, at: Number.isFinite(at) ? at : before?.at ?? now});
+        }
       }
     }
   }
@@ -130,7 +133,9 @@ export function runStaleNotices({cards, entries, works, now = Date.now(), send, 
       }
       result.failed++;
       const notSent = error?.delivery === 'not-sent';
-      const rec = {...base, delivered: false, ...(notSent ? {notSent} : {}), reason: `전달 실패(${error.message})`};
+      // 기록을 못 해 pendingHeld로 넘어가도 하루 대기를 잴 수 있게 실패 시각을 싣는다.
+      const rec = {...base, delivered: false, ...(notSent ? {notSent, t: new Date(now).toISOString()} : {}),
+        reason: `전달 실패(${error.message})`};
       try { record(rec); } catch { if (notSent) pendingHeld.push(rec); }
       continue;
     }

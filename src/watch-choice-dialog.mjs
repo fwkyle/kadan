@@ -252,11 +252,6 @@ export class ChoiceDialogWatch {
       keep(session, seen, { handled: true, alert: { id: alertId(session, "generic", dialog.fingerprint),
         kind: "선택창", level: "AMBER", role: seen.role, session, dialog: "generic", line: dialog.line, cycles } });
     }
-    this.states = states;
-    this.shown = shown;
-    for (const memo of [this.attempts, this.scanned, this.windows]) {
-      for (const session of memo.keys()) if (!observations.has(session)) memo.delete(session);
-    }
     // 계정 창: 역할마다 따로 누른다(창이 서로 달라 함께 기다려도 된다 — 한 주기가 역할 수만큼 길어지지 않는다).
     const outcomes = await Promise.all(accounts.map(({ session, seen, dialog }) => this.copyOnce(session, seen,
       { entries, autoAllowed, dialog, clearedAt: this.windows.get(session)?.clearedAt ?? null })));
@@ -269,6 +264,12 @@ export class ChoiceDialogWatch {
         : { id: alertId(session, "account", dialog.fingerprint), kind: "선택창", level: "AMBER", role: seen.role, session,
           dialog: "account", line: dialog.line, ...(copy ? { copy } : {}) } });
     });
+    // 위 자동 선택의 원장 조회가 던지면 이 순회는 건너뛴다. 그때 앞 순회의 상태가 남도록 끝난 뒤에만 바꾼다.
+    this.states = states;
+    this.shown = shown;
+    for (const memo of [this.attempts, this.scanned, this.windows]) {
+      for (const session of memo.keys()) if (!observations.has(session)) memo.delete(session);
+    }
     // dialogReasons: 역할 → copyOnce가 돌려준 reason(자동 선택 대상이 아니거나 보류 중이면 칸이 없다). 계정 주소는 싣지 않는다.
     if (stuck.length > 0) {
       alerts.push({ id: ACCOUNT_USER_ALERT_ID, kind: "선택창", level: "AMBER", dialog: "account-user",

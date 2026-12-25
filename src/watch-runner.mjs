@@ -1346,9 +1346,9 @@ export async function runWatch({
     const blockedNow = new Map();
     const stillHeld = (row, recipient) => {
       if (!alertHold || !recipient || recipient === USER_RECIPIENT) return false;
-      const held = blockedNow.get(recipient) ?? alertHold(recipient);
+      if (!blockedNow.has(recipient)) blockedNow.set(recipient, alertHold(recipient));
+      const held = blockedNow.get(recipient);
       if (!held) return false;
-      blockedNow.set(recipient, held);
       const known = heldReasons.get(row.id);
       if (known?.recipient === recipient && (known.code ?? held.code) === held.code) known.code = held.code;
       else recordHeld(row, recipient, held.code);
@@ -1382,8 +1382,10 @@ export async function runWatch({
       try {
         const out = runStaleNotices({cards, entries: readEntries(), works, now: cycleAt, record, liveSessions: roles.liveSessions, pendingHeld: pendingStaleHeld,
           // 본인 알림 전송(sendNudge)은 역할 창만 안다. 사용자에게 갈 것은 경보와 같은 사용자 알림 길로 보낸다.
+          // 끝 인자 true(copyOnlyIfSent): 못 나간 알림은 다시 시도하므로, 실제로 나갔을 때만 비서 사본을 남긴다.
           send: (role, message) => (role === USER_RECIPIENT
-            ? sendAlert(role, message, undefined, undefined, undefined, STALE_NOTICE_KIND)
+            ? sendAlert(role, message, undefined, undefined, undefined, STALE_NOTICE_KIND,
+              undefined, undefined, undefined, undefined, undefined, true)
             : (sendNudge ?? sendAlert)(role, message))});
         if (out.sent || out.held || out.failed || out.unknownRecipient) {
           print(`[감시sh ${clockTime(cycleAt)}] 오래된 미확정 재안내: 보냄 ${out.sent} · 미룸 ${out.held} · 실패 ${out.failed} · 받는 쪽 모름 ${out.unknownRecipient}`);

@@ -156,3 +156,13 @@ test('같은 창 앞에 밀린 경보가 여럿이어도 창 확인은 순회당
   for (const role of WORKERS) assert.deepEqual(w.rows(`death:kadan-${role}`), [[1, '보류', 'KADAN_CHOICE_SCREEN_UNREADABLE']]);
   assert.equal(w.probes, 9, '첫 보류(1분) 뒤 순회 9번에 한 번씩');
 });
+
+test('창이 풀린 순회에도 같은 받는 사람의 창 확인은 한 번이고, 밀린 경보는 모두 한 번씩 전달한다', async () => {
+  const w = world({dead: WORKERS, deadFrom: 1, workers: 3});
+  w.block = (minute, role) => (role === BOSS && minute < 5 ? {screen: ''} : null);
+  await w.run(7);
+  assert.equal(w.probes, 4, '막힌 2·3·4분과 풀린 5분에 한 번씩');
+  for (const role of WORKERS) {
+    assert.deepEqual(w.rows(`death:kadan-${role}`).map(([minute, what]) => [minute, what]), [[1, '보류'], [5, '시도'], [5, '전달']]);
+  }
+});

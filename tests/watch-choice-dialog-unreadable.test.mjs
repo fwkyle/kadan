@@ -89,6 +89,17 @@ test('순회 단위: 못 읽은 순회는 세션·처리 표시·경보를 그�
   assert.deepEqual([reborn.alerts, reborn.sessions.size], [[], 0]);
 });
 
+test('순회 단위: 자동 선택 이력 조회가 실패해 순회를 건너뛰어도 열린 계정 창 상태는 남아, 다음에 화면을 못 읽어도 닫지 않는다', async () => {
+  const watch = new ChoiceDialogWatch();
+  const open = await watch.tick({observations: seen(S.ACCOUNT_A)});
+  assert.equal(open.alerts.length, 2);
+  watch.copyOnce = async () => { throw Object.assign(new Error('database is locked'), {code: 'SQLITE_BUSY'}); };
+  await assert.rejects(() => watch.tick({observations: seen(S.ACCOUNT_A)}), /database is locked/);
+  delete watch.copyOnce;
+  assert.deepEqual(await watch.tick({observations: seen('')}), open);
+  assert.deepEqual((await watch.tick({observations: seen(IDLE)})).alerts, [], '읽혔고 창이 없으면 바로 닫는다');
+});
+
 test('순회 단위: 슈퍼감독처럼 묶음에만 드는 역할도 못 읽은 순회에 묶음에 남고, 자동 선택이 성공한 창은 넘기지 않는다', async () => {
   const watch = new ChoiceDialogWatch();
   const first = await watch.tick({observations: seen(S.ACCOUNT_A), excluded: () => true});
