@@ -13,6 +13,7 @@ import {readLedger, readLinkedLedger, readRecoveryLedger} from './ledger.mjs';
 import {storageSnapshot} from './storage.mjs';
 import {readReviewResult, stage} from './review-flow.mjs';
 import {normalizeSha, sameCommit} from './review-sha.mjs';
+import {listFactsOf} from './card-list-facts.mjs';
 import {DISMISSED_RESULT, judgeDismissal, newerFirst, readDismissals, roleGenerations} from './review-dismissal.mjs';
 
 // 카드 목록을 키→카드 Map으로 한 번만 색인한다(중복 키는 앞 항목 우선).
@@ -22,6 +23,13 @@ export function indexCardsByKey(cards) {
     if (card?.key && !byKey.has(card.key)) byKey.set(card.key, card);
   }
   return byKey;
+}
+
+// 인계로 담당이 바뀐 결과면 {reportedRole: 결과를 등록한 담당}, 아니면 빈 객체. 이미 떠 있던 다른 검수자가 카드를 넘겨받아도
+// (`kadan swap --existing`) 등록한 담당이 다른 판정끼리는 서로 덮지 못하게 가른다.
+function handedOver(card, role) {
+  const reportedRole = listFactsOf(card).registered?.role?.trim();
+  return role && reportedRole && reportedRole !== role ? {reportedRole} : {};
 }
 
 // 업무에 연결된 review 단계 실행 중 낡지 않은 pass·changes 판정. 최근 것부터(같은 시각이면 나중에 연결된 것이 앞).
@@ -39,6 +47,7 @@ export function reviewsFromCenter(center, work, cardsByKey = null) {
     picks.push({
       key: card.key,
       role,
+      ...handedOver(card, role),
       at: s.resultAt,
       outcome: s.outcome,
       index,
@@ -84,6 +93,8 @@ const ENDED = new Set(['cancelled', 'superseded']);
 
 // 업무에 연결된 review 단계 실행 전부(끝난 것 제외)와 낡지 않은 판정. 기각 판정이 "검수자 전원"을 셀 때 쓴다.
 // 판정이 없는 실행(진행 중·중간 검수 ok·낡은 결과)도 담아 그 역할이 아직 끝나지 않았음을 보인다.
+// 인계로 한 역할에 모인 다른 검수자의 판정이 changes와 부딪히면, 넘겨받은 실행을 판정 없는 별도 검수자로 바꿔 기각 길을 닫는다.
+// 부딪히지 않으면 명단은 지금 담당 그대로다. 넘겨받은 pass를 떼어 "다른 검수자의 pass"로 만들지 않는다.
 export function reviewRoster(work, byKey) {
   const roster = [];
   (work?.executions ?? []).forEach((link, index) => {
@@ -96,11 +107,16 @@ export function reviewRoster(work, byKey) {
       && r.executionKey === card.key).map(r => Date.parse(r.firstSentAt));
     const sentAt = sends.length && sends.every(Number.isFinite) ? new Date(Math.min(...sends)).toISOString() : null;
     roster.push({
-      key: card.key, role, outcome, sha: outcome ? normalizeSha(card.result?.reviewedSha) : null,
+      key: card.key, role, ...(outcome ? handedOver(card, role) : {}), outcome,
+      sha: outcome ? normalizeSha(card.result?.reviewedSha) : null,
       at: outcome ? stage(card).resultAt : null, sentAt, index,
     });
   });
-  return roster;
+  const clashes = (a, b) => a.role === b.role && a.outcome && b.outcome && [a.outcome, b.outcome].includes('changes')
+    && (a.reportedRole ?? a.role) !== (b.reportedRole ?? b.role) && (!a.sha || !b.sha || sameCommit(a.sha, b.sha));
+  return roster.map(entry => (entry.reportedRole && roster.some(other => clashes(entry, other))
+    ? {...entry, role: `${entry.role} (${entry.reportedRole}에게서 넘겨받은 ${entry.key})`, outcome: null, sha: null, at: null}
+    : entry));
 }
 
 // 등록 당시 지문이 맞는 검수 결과 본문. 못 읽으면 null.
@@ -112,15 +128,17 @@ export function resultBodyOf(byKey) {
   };
 }
 
-// 담당 역할별 묶음 키. 역할이 없는 카드는 서로 합치지 않고 실제 역할 이름과도 충돌하지 않게 분리한다.
+// 담당 역할별 묶음 키. 인계받은 판정은 등록한 담당까지 같아야 한 묶음이다(담당 묶음을 더 잘게 나누기만 한다).
+// 역할이 없는 카드는 서로 합치지 않고 실제 역할 이름과도 충돌하지 않게 분리한다.
 function roleGroupKey(review, index) {
   const role = typeof review?.role === 'string' ? review.role.trim() : '';
+  if (role && review.reportedRole) return `handed:${review.reportedRole}>${role}`;
   if (role) return `role:${role}`;
   if (review?.key) return `card:${review.key}`;
   return `anon:${index}`;
 }
 
-// PR head와 같은 커밋(SHA)을 본 검수를 담당 역할별 최신 1건씩 모아 판정한다(순수 함수, 대시보드 공유).
+// PR head와 같은 커밋(SHA)을 본 검수를 묶음(roleGroupKey)별 최신 1건씩 모아 판정한다(순수 함수, 대시보드 공유).
 export function judgeReviews(reviews, headSha) {
   const passes = reviews.filter(r => r.outcome === 'pass');
   const base = {reviewSha: null, review: null, passShas: []};

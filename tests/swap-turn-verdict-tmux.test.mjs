@@ -1,12 +1,15 @@
 // 실제 `kadan swap` 명령(격리 홈·격리 tmux·가짜 실행기)으로 인계 뒤 업무 차례(12-25 F01), 검수 판정(12-25 F14),
-// 머지 판정(12-25 F17)을 재현한다.
+// 머지 판정(12-25 F17), 떠 있는 다른 검수자에게 넘긴 뒤의 머지 판정(TODO-065)을 재현한다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
+import {appendLedger} from '../src/ledger.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {taskIdentity} from '../src/task-identity.mjs';
 import {heldRoles} from '../src/hierarchy-prune.mjs';
@@ -170,4 +173,47 @@ for (const [outcome, expected] of [['changes', ['같은 커밋 검수 changes', 
       } finally { rig.cleanup(); }
     });
   }
+}
+
+// 이미 떠 있는 다른 검수자를 후임으로 받는 인계. 두 순서 모두 미해결 changes가 관문을 막아야 한다(TODO-065, PR 3).
+for (const [name, order] of [['후임 changes 뒤 선임 pass', ['heir', 'from']], ['선임 changes 뒤 후임 pass', ['from', 'heir']]]) {
+  test(`TODO-065 실제 swap --existing: ${name}: 넘긴 뒤에도 미해결 changes가 머지를 막는다`, options, async () => {
+    const role = {from: 'qa-검수자', heir: 'qa-다른검수자'}, key = {};
+    const rig = swapRig({parents: {[role.from]: OLD, [role.heir]: OLD, [OLD]: '@user'}, by: OLD});
+    const blocked = ['같은 커밋 검수 changes', 'reject'];
+    try {
+      for (const args of [['init', '--quiet'], ['remote', 'add', 'origin', `https://github.com/${GH}.git`]]) {
+        assert.equal(spawnSync('git', ['-C', rig.home, ...args]).status, 0);
+      }
+      createWork(rig, OLD);
+      setRepoPolicy(rig.home, {repo: GH, deployBranch: '없음', nightMerge: '허용', by: 'test', record: () => {}});
+      for (const who of ['from', 'heir']) {
+        await rig.start(role[who], IDLE, 'reviewer');
+        key[who] = rig.assign(`card-${who}`, role[who]);
+        changeWork(rig, 'link', {execution: key[who], phase: 'review', round: 1});
+      }
+      for (const [i, who] of order.entries()) {
+        const card = rig.card(key[who]);
+        fs.writeFileSync(card.resultPath, '결과');
+        rig.json(['card', 'report', card.key, '--revision', String(card.revision),
+          '--outcome', i ? 'pass' : 'changes', '--sha', HEAD], role[who]);
+      }
+      rig.run(['done', role.heir, 'card-heir', 'ok']);
+      const seen = {'인계 전': mergeVerdicts(rig)};
+      const s = rig.json(['swap', role.from, '--manual', '--to', role.heir, '--existing', '--at-boundary',
+        '--hierarchy', rig.graph, '--context', rig.context]);
+      const receipt = path.join(rig.home, 'receipt.json');
+      fs.writeFileSync(receipt, JSON.stringify({taskIds: s.taskIds, evidencePaths: [rig.context], nextAction: '이어서'}));
+      rig.json(['swap', 'accept', s.id, '--receipt', receipt], role.heir);
+      assert.equal(rig.finish(s).phase, 'routes-pending');
+      const hash = createHash('sha256').update(fs.readFileSync(rig.graph)).digest('hex');
+      appendLedger({kind: 'hierarchy-loaded', path: rig.graph, hash, pid: process.pid}, rig.home);
+      assert.equal(rig.finish(s).phase, 'complete');
+      seen['인계 직후'] = mergeVerdicts(rig);
+      rig.run(['done', role.heir, 'card-from', 'ok']);
+      rig.json(['card', 'update', key.from, '--revision', String(rig.card(key.from).revision), '--status', 'done', '--note', '닫음']);
+      seen['완료·카드 닫기 뒤'] = mergeVerdicts(rig);
+      assert.deepEqual(seen, {'인계 전': blocked, '인계 직후': blocked, '완료·카드 닫기 뒤': blocked});
+    } finally { rig.cleanup(); }
+  });
 }
