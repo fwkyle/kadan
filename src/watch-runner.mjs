@@ -188,6 +188,8 @@ export async function runWatch({
   // 사용자 알림 통로(notifyUser)를 거치지 않는 별도 길이다: 디스코드로 보내지 않고 맥 알림만 낸다.
   sleepingNotify = null,
   mailHold = null,
+  // 보류된 경보를 다시 보내기 전에 지금도 막혔는지 본다: role => {code} 또는 null(commands/watch.mjs watchAlertHold). 없으면 바로 보내 본다.
+  alertHold = null,
   // 받는 창별 입력 보호 연속 미룸 횟수(watch-notify-hold.mjs). 없으면 세지 않는다.
   holdTracker = null,
   // 정기 대조(watch-sweep-run.mjs). tick() => {holding, alerts}. 보류 중에는 한도 재개·큐 재개·우편 재알림을 하지 않는다.
@@ -343,6 +345,8 @@ export async function runWatch({
   const superHandoffs = new SuperHandoffs();
   const deliveryFailures = new Map();
   const pendingAlerts = new Map();
+  // 보류 중인 경보(본인 알림 포함)의 마지막 기록: id → {recipient, code}. 같은 사람·같은 사유면 원장에 다시 쓰지 않는다.
+  const heldReasons = new Map();
   const userRetries = new Map();
   const workerChecks = new Map();
   const scanSleeping = createSleepingScanner();
@@ -453,7 +457,13 @@ export async function runWatch({
         decisionSkips = Math.max(decisionSkips, DECISION_UNREADABLE_CYCLES);
       }
       for (const a of activeAlerts) {
-        if (a.held) pendingAlerts.set(a.id, a);
+        if (a.held) {
+          pendingAlerts.set(a.id, a);
+          // 재시작마다 보류 경보 수만큼만 조회한다. heldCode 칸이 없는 옛 줄은 처음 본 사유를 같은 사유로 받아들인다.
+          const handle = watchLedgerHandle(entries);
+          const row = handle ? handle.lastOf('alert', a.id) : entries.findLast(e => e?.kind === 'alert' && e.id === a.id);
+          heldReasons.set(a.id, {recipient: row?.recipient, code: row?.heldCode});
+        }
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
         // 열려 있던 대기 시간 상한 경보는 재시작 뒤 처음 본 화면을 기준으로 이어 둔다(첫 순회에 닫혔다가 1시간 뒤 다시 울리지 않게).
         if (a.id.startsWith('waiting-cap:')) waitingCapStates.set(a.id, {digest:null, stillMs:0, clockText:null, alert:a});
@@ -1325,27 +1335,45 @@ export async function runWatch({
       superHandoffs.prune(new Set([...sourceIds, ...activeAlerts.map(alert => alert.id)]));
     }
     const deliveredRecipients = aiRecipients;
+    // 보류 줄에는 사유(heldCode)를 함께 남긴다. 쓰지 못했으면 기억하지 않아 다음 주기에 다시 쓴다.
+    const recordHeld = (row, recipient, code) => {
+      const saved = recordAlert(e => record({...e, heldCode: code}), {...row, held:true}, recipient, false);
+      if (saved) heldReasons.set(row.id, {recipient, code}); else heldReasons.delete(row.id);
+    };
+    // 보류된 경보의 재시도 전에 창을 먼저 본다. 아직 막혔으면 true이고 보내지 않는다. 받는 사람·사유가 바뀐 때만 한 줄 남긴다.
+    // 보류 경보가 10배여도 창 확인은 주기마다 받는 사람당 한 번이고, 같은 보류가 이어지는 동안 원장은 늘지 않는다.
+    const blockedNow = new Map();
+    const stillHeld = (row, recipient) => {
+      if (!alertHold || !recipient || recipient === USER_RECIPIENT) return false;
+      const held = blockedNow.get(recipient) ?? alertHold(recipient);
+      if (!held) return false;
+      blockedNow.set(recipient, held);
+      const known = heldReasons.get(row.id);
+      if (known?.recipient === recipient && (known.code ?? held.code) === held.code) known.code = held.code;
+      else recordHeld(row, recipient, held.code);
+      return true;
+    };
     // 놀고 있음 1단은 상위가 아니라 감독 본인에게 간다(2026-10-05 [kyle]). 사람이 그 창에서 입력 중이면 미루고 다음 주기에 다시.
-    const sendIdleNudge = (alert, retry = false) => {
-      if (retry || pendingNudges.has(alert.id)) {
-        if (!recordAlert(record, {...alert, held:false}, alert.role, false)) {
-          pendingNudges.set(alert.id, alert);
-          return false;
-        }
+    const sendIdleNudge = (alert, retry) => {
+      const row = {...alert, route:{recipient:alert.role, basis:'본인'}};
+      if (retry && (stillHeld(row, alert.role) || !recordAlert(record, {...row, held:false}, alert.role, false))) {
+        pendingNudges.set(alert.id, alert);
+        return;
       }
       const message = `[감시sh ${clockTime(cycleAt)}] ${buildIdleNudge(alert)}`;
-      let target = alert.role, held = false, delivered = false;
+      let target = alert.role, held = null, delivered = false;
       try {
         (sendNudge ?? sendAlert)(alert.role, itemizedAlert(alert, clockTime(cycleAt), { parents, profiles: superProfiles(entries), cards, works, proceedable: proceedable.filter(d => d.requestedBy === alert.role) }));
         delivered = true;
         deliveredRecipients.add(alert.role);
+        alertRecipients.set(alert.id, alert.role);
       } catch (error) {
-        held = isNotificationHold(error);
+        if (isNotificationHold(error)) held = error;
         target = `${alert.role} ${held ? '미룸' : '전달 실패'}(${error.message})`;
       }
       if (held) pendingNudges.set(alert.id, alert); else pendingNudges.delete(alert.id);
       print(`${message} → ${target}`);
-      return delivered;
+      if (held) recordHeld(row, alert.role, held.code); else recordAlert(record, row, alert.role, delivered);
     };
     // 오래된 미확정 재안내: 발령 감독에게 실행당 평생 1회. 느리게(10분에 한 번) 훑고, 실패해도 감시를 멈추지 않는다.
     if (cards && !observationError && !cardError && cycleAt - lastStaleNoticeAt >= STALE_NOTICE_EVERY_MS) {
@@ -1401,9 +1429,7 @@ export async function runWatch({
       const retry = pendingAlerts.delete(alert.id);
       if (deliveryFailures.has(alert.id)) continue;
       if (alert.kind === "놀고 있음" && alert.stage !== 2) {
-        const delivered = sendIdleNudge(alert, retry);
-        if (delivered) alertRecipients.set(alert.id, alert.role);
-        recordAlert(record, {...alert, held:pendingNudges.has(alert.id), route:{recipient:alert.role, basis:'본인'}}, alert.role, delivered);
+        sendIdleNudge(alert, retry || pendingNudges.has(alert.id));
         continue;
       }
       const message = `[감시sh ${clockTime(cycleAt)}] ${formatAlertBody(alert, cycleAt)}`;
@@ -1433,8 +1459,13 @@ export async function runWatch({
       const toUserOnFailure = route.basis === WINGMAN_BASIS || route.basis === SUPER_FIRST_BASIS;
       const failureRecipient = toUserOnFailure ? USER_RECIPIENT
         : failureEscalation(recipient, routes, routeLive, superRole, parents);
-      let delivered = false, held = false, escalatedToUser = false;
+      let delivered = false, held = null, escalatedToUser = false;
       if (recipient) {
+        // 내용이 달라져 다시 알리는 경보(changes.notify)는 새 내용이 원장에 남도록 그대로 보내 본다.
+        if (retry && !changes.notify.includes(alert) && stillHeld({...alert, route}, recipient)) {
+          pendingAlerts.set(alert.id, alert);
+          continue;
+        }
         if (retry && !recordAlert(record, {...alert,route,held:false}, recipient, false)) {
           pendingAlerts.set(alert.id, alert);
           continue;
@@ -1457,7 +1488,7 @@ export async function runWatch({
         } catch (error) {
           target = `${recipient} 전달 실패(${error.message})`;
           if (isNotificationHold(error)) {
-            held = true;
+            held = error;
             pendingAlerts.set(alert.id, alert);
             target = `${recipient} 알림 미룸(${error.message})`;
           } else if (error.delivery === "sent") {
@@ -1516,7 +1547,8 @@ export async function runWatch({
       const since = route.basis === SUPER_FIRST_BASIS ? superHandoffs.sinceOf(alert.id) : undefined;
       const rowRoute = {...route, ...(since !== undefined ? {since} : {}),
         ...(escalatedToUser ? {escalatedTo: USER_RECIPIENT} : {})};
-      recordAlert(record, {...alert, route: rowRoute, held}, recipient ?? null, delivered);
+      if (held) recordHeld({...alert, route: rowRoute}, recipient, held.code);
+      else recordAlert(record, {...alert, route: rowRoute}, recipient ?? null, delivered);
       if (!held && recipient !== USER_RECIPIENT && userNotify && (alert.level === "RED" || alert.kind === "죽음")) {
         const notifyError = notifyUser(message, spawn, {...notifyHome, kind: "alert", ring: true, overlap: true, key: `alert:${alert.id}:${alert.level ?? ""}:겹알림`, work: workOfAlert(alert), tagRepo: repoOf(alert), dedupWindowMs: ALERT_DEDUP_WINDOW_MS}).error;
         if (notifyError) target += `; 사용자 알림 실패(${notifyError})`;
@@ -1611,11 +1643,9 @@ export async function runWatch({
     // 보류됐던 1단 알림 재시도: 경보가 아직 열려 있는 동안만. 전달되면 그때 기록한다.
     for (const [id, alert] of heldNudges) {
       if (observationError || !sourceIds.has(id)) { pendingNudges.delete(id); continue; }
-      const delivered = sendIdleNudge(alert);
-      if (delivered) alertRecipients.set(id, alert.role);
-      recordAlert(record, {...alert, held:pendingNudges.has(id),
-        route:{recipient:alert.role, basis:'본인'}}, alert.role, delivered);
+      sendIdleNudge(alert, true);
     }
+    for (const id of heldReasons.keys()) if (!pendingAlerts.has(id) && !pendingNudges.has(id)) heldReasons.delete(id);
     lap('alerts');
     if (mailWatch && !observationError) {
       for (const role of mailDelivered) deliveredRecipients.add(role);
