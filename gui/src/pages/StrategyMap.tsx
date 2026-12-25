@@ -1,11 +1,11 @@
-import { useContext, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { useResource } from "../resource";
 import type { Row, Stamp } from "../types";
 import { AppContext, CardLink, ErrorMessage, Freshness, Loading, Pulse, Roll, Spark, time } from "../ui";
 import { liveLabel } from "../status-band";
-import type { LastRun } from "../strategy-map";
+import type { Base, LastRun, Unit } from "../strategy-map";
 import type { LiveSession, OpenAlerts } from "../status-band";
-import AskSuper from "../AskSuper";
+import AskSuper, { GONE_LABEL } from "../AskSuper";
 import { RestartRole } from "./RestartRole";
 import {
   askTarget, buildMap, KIND_LABEL, LEGEND_STATES, lifeLabel, restartGeneration, runLabel, systemSessions, STATE_LABEL,
@@ -55,8 +55,14 @@ export default function StrategyMap({ url }: { url: URL }) {
     hierarchy: data.hierarchy ?? null, rows: data.rows, live: data.live, alerts: data.alerts, lastRuns: data.lastRuns,
     stopped: data.stopped, sleeping: data.sleeping, held: data.held,
   }) : null;
-  const unit = map?.bases.flatMap((b) => b.units).find((u) => u.role === selected) ?? null;
-  const unitBase = unit ? map?.bases.find((b) => b.units.includes(unit)) ?? null : null;
+  // 고른 역할이 자동 갱신 때 지도에서 빠져도(예: 카드 없는 창이 꺼짐) 사용자가 닫을 때까지 마지막으로 본 모습으로 옆 칸을 둔다.
+  // 옆 칸이 사라지면 쓰던 질문과 다시 띄우기 실패 이유도 말없이 사라진다. 돌아오면 최신 값으로 이어진다.
+  const seen = useRef<{ unit: Unit; base: Base } | null>(null);
+  const base = map?.bases.find((b) => b.units.some((u) => u.role === selected));
+  const found = base?.units.find((u) => u.role === selected);
+  if (base && found) seen.current = { unit: found, base };
+  const shown = seen.current?.unit.role === selected ? seen.current : null;
+  const unit = shown?.unit ?? null, gone = unit !== null && !found;
   const resting = map ? map.bases.reduce((n, b) => n + b.units.length - visibleUnits(b.units, false).length, 0) : 0;
   const tone = (n: number, cls: string) => (n > 0 ? cls : undefined);
   const forest = map ? buildForest(map.bases, showResting) : null;
@@ -95,6 +101,7 @@ export default function StrategyMap({ url }: { url: URL }) {
           {selected === DEPOT ? <Depot rows={map.depotRows} close={() => setSelected(null)} />
           : !unit ? <p className="st-empty">유닛이나 발령 전 창고를 누르면 상태와 카드가 여기에 보입니다.</p> : <>
             <header className="sm-side-head"><h2>{unit.role}</h2><button type="button" onClick={() => setSelected(null)}>닫기</button></header>
+            {gone && <p className="muted">{GONE_LABEL}</p>}
             <dl className="sm-facts">
               <dt>상태</dt><dd><i className={"sm-dot sm-s-" + unit.state} />{STATE_LABEL[unit.state]}</dd>
               <dt>종류</dt><dd>{KIND_LABEL[unit.kind]}</dd>
@@ -111,7 +118,8 @@ export default function StrategyMap({ url }: { url: URL }) {
               <span className={"sm-dot sm-c-" + row.bucket} /><CardLink row={row} />
               <small><Pulse at={row.signalAt} />{row.healthLabel}{row.signalAt ? ` · 마지막 신호 ${time(row.signalAt)}` : ""}</small></li>)}</ul>
               : <p className="st-empty">진행 중인 카드가 없습니다.</p>}
-            {unitBase && <AskSuper key={"ask:" + unit.role} unit={unit} base={unitBase} to={askTarget(data.askTo, unit.role)} live={data.live} />}
+            {shown && <AskSuper key={"ask:" + unit.role} unit={unit} base={shown.base} gone={gone}
+              to={askTarget(data.askTo, unit.role)} live={data.live} />}
           </>}
         </aside>
       </div>
