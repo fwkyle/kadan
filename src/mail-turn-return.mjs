@@ -1,10 +1,10 @@
 import {WorkStore} from './work-store.mjs';
 import {readLedger} from './ledger.mjs';
-import {effectiveWorkOwner} from './handover-state.mjs';
+import {effectiveTurnOwnership,effectiveWorkOwner} from './handover-state.mjs';
 import {isUserActor} from './actors.mjs';
 
 // 놀고 있음 PR-3: 위임받은 쪽이 결과 우편을 업무 owner에게 보내면 업무 차례(turnOwner)를 owner로 돌려준다.
-// 규칙(셋이 모두 참일 때만): (a) 보낸 역할 == 저장된 turnOwner, (b) 보낸 역할 != 현재 책임 owner(인계 반영),
+// 규칙(셋이 모두 참일 때만): (a) 보낸 역할 == 현재 차례(저장된 turnOwner에 인계 반영), (b) 보낸 역할 != 현재 책임 owner(인계 반영),
 // (c) 받는 역할 == 현재 책임 owner. turnState(current/stale)는 보지 않는다 — stale이면 감시는 이미 owner로 읽으므로
 // 저장값만 맞춰질 뿐이다.
 // 순서(2026-10-23 검수 F1·F2 수정): 보내기 전에 업무 잠금 안에서 다시 판정하고 쓴다(claimTurnReturn) →
@@ -28,8 +28,10 @@ export function planTurnReturn(home,{sender,recipient,workKey,taskId,raw=false,k
  if(!sender||sender!==by||by==='watch'||isUserActor(sender)||!recipient)return null;
  try{
   const work=new WorkStore(home).get(workKey);
-  if(work.status!=='open'||!work.turnOwner||work.turnOwner!==sender)return null;
-  const owner=effectiveWorkOwner(work,readEntries(home));
+  if(work.status!=='open'||!work.turnOwner)return null;
+  const entries=readEntries(home);
+  if(effectiveTurnOwnership(work,entries).owner!==sender)return null;
+  const owner=effectiveWorkOwner(work,entries);
   if(!owner||owner===sender||owner!==recipient)return null;
   return {workKey,sender,owner};
  }catch{return null;}
@@ -50,7 +52,10 @@ export function claimTurnReturn(home,plan,{store=new WorkStore(home),readEntries
  try{
   const work=store.changeTurnOwner(plan.workKey,(current,entries)=>{
    const owner=effectiveWorkOwner(current,entries);
-   if(current.status!=='open'||current.turnOwner!==plan.sender||!owner||owner===plan.sender||owner!==plan.owner)throw new TurnReturnSkip('업무·차례·책임자가 보내는 사이 바뀜');
+   const turn=effectiveTurnOwnership(current,entries).owner;
+   if(current.status!=='open'||turn!==plan.sender||!owner||owner===plan.sender||owner!==plan.owner){
+    throw new TurnReturnSkip('업무·차례·책임자가 보내는 사이 바뀜');
+   }
    undo=undoCommand(plan.workKey,current.revision+1,plan.sender);
    return {turnOwner:plan.owner,by:plan.sender,note:`우편으로 owner에게 차례 반환(되돌리기: ${undo})`};
   },()=>readEntries(home),{initial});

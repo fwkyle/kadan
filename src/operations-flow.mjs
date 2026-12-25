@@ -5,7 +5,7 @@ import {readLedgerState} from './ledger-domains.mjs';
 import {corruptLedger,readLinkedLedgerRows} from './operations-flow-ledger.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
 import {taskIdentity} from './task-identity.mjs';
-import {workEntries,effectiveCardRole,withEffectiveOwner} from './handover-state.mjs';
+import {workEntries,effectiveCardRole,cardHandovers,changedSinceReport,withEffectiveOwner} from './handover-state.mjs';
 import {listFactsOf,listFactsFromHistory} from './card-list-facts.mjs';
 import {workFactsOf} from './work-list-facts.mjs';
 // 운영 흐름은 저장된 관계와 근거만 읽는다. 실행·업무·인수 상태를 쓰거나 추정하지 않는다.
@@ -405,8 +405,10 @@ function executionModel(home,link,cardHeads,records,sharedIdentity=null,historie
   if(signals.some(e=>sent.has(e.role)&&elapsed(sent.get(e.role),e.at)===null))reportState='unknown';
   const transition=facts.center.transition;
   if(reportState!=='unknown'&&transition&&['draft','ready','assigned'].includes(card.status)&&Date.parse(transition.at)>Math.max(Date.parse(sentAt)||0,Date.parse(completedAt)||0))reportState='unreported';
-  const result=card.result,registered=facts.registered,changedAfterResult=registered&&['scope','role','repoPath'].some(k=>registered[k]!==card[k]);
-  const role=effectiveCardRole(card,ordered,identity);
+  const result=card.result,registered=facts.registered,role=effectiveCardRole(card,ordered,identity);
+  const changedAfterResult=changedSinceReport({registered,stored:card,role,reportedAt:result?.at,
+   runs:registered&&registered.role!==card.role
+    ?[{handovers:cardHandovers({key:card.key,role:registered.role,at:result?.at},ordered,identity)}]:[]});
   const sameRun=result&&sentAt&&elapsed(sentAt,result.at)!==null&&!changedAfterResult&&!(transition&&['draft','ready','assigned'].includes(card.status)&&Date.parse(transition.at)>Date.parse(result.at));
   const active=reportState==='unreported'&&card.status==='assigned'&&card.activityRole===role&&sent.has(role)&&elapsed(sent.get(role),card.activityAt)!==null;
   return {...base,...fields(card,['title','role','status','id','revision','at','nextAction','resolutionOwner','activityAt']),role,ambiguous,signals,reportState,sentAt,completedAt,

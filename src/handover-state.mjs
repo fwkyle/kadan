@@ -89,22 +89,32 @@ export function effectiveWorkOwnership(work, entries) {
 export function effectiveWorkOwner(work, entries) {
   return effectiveWorkOwnership(work, entries).owner;
 }
+// 업무 차례(turnOwner)도 차례를 적은 시각(turnAt, 없으면 업무 시각) 뒤에 확정된 인계를 따라간다(12-25 F01).
+// at은 차례가 그 이름에 붙은 시각이다. 이미 인계를 얹은 복사본(turnOwnedAt)은 그 시각부터 이어서 본다.
+export function effectiveTurnOwnership(work, entries) {
+  if (!work.turnOwner) return { owner: work.turnOwner, at: null };
+  return effectiveWorkOwnership({ owner: work.turnOwner, at: work.turnAt ?? work.at, ownedAt: work.turnOwnedAt }, entries);
+}
 // 현재 책임 감독과 "그 이름에 책임이 마지막으로 붙은 시각"(ownedAt)을 업무에 얹는다. 이름의 세대 판정이 쓴다(owner-generation.mjs).
 // 얹은 객체는 원본 업무를 기억한다. 다시 불러도 원본에서 새 원장으로 계산하므로 같은 원장이면 같은 값이고,
 // 인계가 더 쌓인 원장이면 그 인계까지 따라간다(ownedAt이 옛 시각으로 되돌아가지 않는다).
+// 차례도 인계로 옮겨졌으면 후임 이름과 인계 시각(turnOwnedAt)을 얹는다.
+// turnAt은 덮지 않는다: 덮으면 지난 차례(stale)가 되살아난다.
 const rawWorkOf = new WeakMap();
 export function withEffectiveOwner(work, entries) {
   const base = rawWorkOf.get(work) ?? work;
   const { owner, at } = effectiveWorkOwnership(base, entries);
-  const effective = { ...base, owner, ownedAt: at };
+  const turn = effectiveTurnOwnership(base, entries);
+  const effective = { ...base, owner, ownedAt: at,
+    ...(turn.owner !== base.turnOwner ? { turnOwner: turn.owner, turnOwnedAt: turn.at } : {}) };
   rawWorkOf.set(effective, base);
   return effective;
 }
 
 // 열린 업무가 지금 누구 몫이고 언제부터인가(2026-10-16). 판정(watch-supervisor)과 관찰 범위(watch-scope)와
 // 대시보드 이전 세대 목록(previousGenerationWorks)이 같은 답을 쓴다(2026-10-17 묶음2).
-// 차례(turnOwner)가 감독 역할이면 그 역할이 몫이다. 시각은 차례가 넘어간 시각(turnAt)이고, owner와 같은 이름이면
-// 책임이 마지막으로 붙은 시각이어야 하므로 turnAt과 ownedAt(같은 이름 재배정·인계) 중 늦은 쪽이다.
+// 차례(turnOwner)가 감독 역할이면 그 역할이 몫이다. 시각은 차례가 넘어간 시각(turnAt, 인계로 이어받았으면
+// 인계 시각 turnOwnedAt)이고, owner와 같은 이름이면 책임이 마지막으로 붙은 시각이어야 하므로 그 시각과 ownedAt(같은 이름 재배정·인계) 중 늦은 쪽이다.
 // 차례가 작업자면 응답 책임은 owner에게 둔다: 감독 응답 점검은 감독만 보고, 작업자는 작업자 감시가 따로 본다(잠긴 규칙 8).
 // 시각 값이 없으면 업무 시각(차례) 또는 null(owner)이다.
 const laterOf = (a, b) => (!b || (a && Date.parse(a) >= Date.parse(b)) ? a : b) ?? null;
@@ -142,7 +152,8 @@ export function currentResponsibility(work, parents, cards = null) {
   const stale = turnState(work, cards) === 'stale' && work.turnOwner !== work.owner;
   const turn = stale ? undefined : work.turnOwner;
   if (parents?.has(turn) && (turn === work.owner || [...parents.values()].includes(turn))) {
-    const turned = work.turnAt ?? work.at ?? null;
+    // 인계 시각을 모르면(null) 모름으로 남긴다. 옛 turnAt으로 돌아가면 후임이 이전 세대로 숨는다.
+    const turned = work.turnOwnedAt !== undefined ? work.turnOwnedAt : work.turnAt ?? work.at ?? null;
     return { role: turn, since: turn === work.owner ? laterOf(turned, work.ownedAt) : turned };
   }
   return { role: work.owner, since: work.ownedAt ?? null };
@@ -158,9 +169,36 @@ export function responsibilityTargets(work, parents, cards = null) {
 // 중앙 카드의 담당도 과거 인계 기록을 따라간다. 이후 명시 재배정은 우선한다.
 // 카드마다 원장 전체를 훑지 않도록 업무 owner와 같은 인계 목록 캐시를 쓴다(카드 수×원장 길이 → 원장 길이 1번, 2026-10-23 감시기 CPU 약 70%).
 export function effectiveCardRole(card, entries, cards = null) {
+  return cardHandovers(card, entries, cards).at(-1)?.to ?? card.role;
+}
+// card.role에서 card.at 뒤로 이 카드가 지나온 확정 인계 [{from, to, at}]. 연쇄 인계는 순서대로 이어진다.
+export function cardHandovers(card, entries, cards = null) {
   const identity = Array.isArray(cards) ? taskIdentity(cards) : cards;
-  let role=card.role;
+  let role=card.role;const hops=[];
   for(const e of transferredHandovers(entries)) if(e.from===role&&
-    card.key&&e.taskIds?.some(id=>{const found=identity?.resolve(id);return identity?found.state==='resolved'&&found.key===card.key:id===card.key;})&&(!card.at||!e.t||Date.parse(e.t)>=Date.parse(card.at))) role=e.to;
-  return role;
+    card.key&&e.taskIds?.some(id=>{const found=identity?.resolve(id);return identity?found.state==='resolved'&&found.key===card.key:id===card.key;})&&
+    (!card.at||!e.t||Date.parse(e.t)>=Date.parse(card.at))) {
+    hops.push({from:e.from,to:e.to,at:e.t??null});role=e.to;
+  }
+  return hops;
+}
+
+// 결과를 등록한 뒤 카드의 범위·저장소·담당이 바뀌어 그 결과가 낡았는가(12-25 F14·F17). 재발령·재오픈은 부르는 쪽이 따로 본다.
+// 담당 차이는 등록 뒤 확정된 이 실행의 인계로 등록한 담당에서 지금 담당까지 이어질 때만 바뀐 것으로 보지 않는다.
+// 재배정은 이어지지 않는다.
+//  registered: 결과를 등록한 때의 {scope, role, repoPath}   stored: 저장된 마지막 카드
+//  role: 인계를 반영한 지금 담당   reportedAt: 등록 시각
+//  runs: 카드의 실행들(handovers = 확정 인계 [{from, to, at}], card-center)
+export function changedSinceReport({registered, stored, role, runs, reportedAt}) {
+  if (!registered) return false;
+  if (['scope', 'repoPath'].some(name => registered[name] !== stored[name])) return true;
+  if (registered.role === stored.role) return false;
+  return !(runs ?? []).some(run => {
+    let holder = registered.role, moved = false;
+    for (const hop of run.handovers ?? []) {
+      if (hop.from !== holder || Date.parse(hop.at) < Date.parse(reportedAt)) continue;
+      holder = hop.to;moved = true;
+    }
+    return moved && holder === role;
+  });
 }

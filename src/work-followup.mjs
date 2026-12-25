@@ -1,6 +1,6 @@
 // Why: 실행 종료 뒤 다음 행동을 기존 기록에서 읽는다. 저장 상태·발령·승인을 바꾸지 않는다.
 import {workFactsOf} from './work-list-facts.mjs';
-import {effectiveWorkOwner} from './handover-state.mjs';
+import {effectiveTurnOwnership,effectiveWorkOwner} from './handover-state.mjs';
 const time=value=>Date.parse(value)||0;
 const closed=c=>['cancelled','superseded','archived'].includes(c.status);
 const item=(state,label,owner,next,at=null)=>({state,label,owner:owner||null,next,at});
@@ -35,7 +35,7 @@ function executionFollowup(work,c,decisions,transfers){
 
 export function workFollowup(work,executions,{automatic=null,decisions=[],error=null,transfers=[]}={}){
  const steps=executions.map(c=>({...executionFollowup(work,c,decisions,transfers),key:c.key}));
- const turnOwner=heir(work.turnOwner,work.turnAt??work.at,transfers);
+ const turnOwner=effectiveTurnOwnership(work,transfers).owner;
  const result=({state,label,owner,next,at})=>({state,label,owner,next,at,executions:steps});
  if(['done','cancelled'].includes(work.status))return result(item('closed',work.status==='done'?'업무 완료':'업무 취소',null,'',work.at));
  if(error||executions.some(c=>c.error||c.reportState==='unknown'))return result(item('unknown','후속 근거 확인 필요',work.owner,error||'일부 실행의 연결 근거를 확인하지 못했습니다.'));

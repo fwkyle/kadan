@@ -1,7 +1,7 @@
 import {taskIdentity,taskEventKey} from './task-identity.mjs';
 import {movedOnReasons} from './execution-moved-on.mjs';
 import {buildRallies} from './rallies.mjs';
-import { workEntries, effectiveCardRole } from './handover-state.mjs';
+import { workEntries, effectiveCardRole, cardHandovers } from './handover-state.mjs';
 import {isEnded} from './status-labels.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
 import {advanceStart,shownStart} from './lifecycle-tail.mjs';
@@ -50,7 +50,7 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     if(!['send','done'].includes(e.kind)||!e.role)continue;
     const key=`${e.role}\0${taskEventKey(e)}`;
     const old=runs.get(key);
-    if(e.kind==='send')runs.set(key,{role:e.role,taskId:e.taskId,by:e.by??'모름',sentAt:e.t,firstSentAt:firstSentAtOf(old,e),...(Object.hasOwn(e,'ownedAt')?{ownedAt:e.ownedAt}:{}),at:e.t,state:'unconfirmed',board:e.board??null,executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
+    if(e.kind==='send')runs.set(key,{role:e.role,taskId:e.taskId,by:e.by??'모름',sentAt:e.t,firstSentAt:firstSentAtOf(old,e),...(Object.hasOwn(e,'ownedAt')?{ownedAt:e.ownedAt,inheritedFrom:e.inheritedFrom}:{}),at:e.t,state:'unconfirmed',board:e.board??null,executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
     else runs.set(key,{...old,role:e.role,taskId:e.taskId,at:e.t,state:e.result==='ok'?'done':'failed',result:e.result,doneBy:e.by??'모름',executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
   }
   // 역할별 지금(끈 역할은 마지막) 세대를 띄운 기록의 실행기·모델. 다시 친 start는 그 세대의 모델을 지키고,
@@ -79,7 +79,10 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
   }
   const result=cards.map(source=>{
     const card={...source,role:effectiveCardRole(source,handovers,identity)};
-    const own=(runsByKey.get(card.key)??[]).map(classify);
+    // 인계받은 실행에는 처음 담당(inheritedFrom)부터 지금 담당까지의 확정 인계(handovers)를 싣는다: 카드가 닫혀 담당이 후임으로
+    // 저장된 뒤에도 인계와 재배정을 가른다(changedSinceReport). 인계받은 실행에서만 인계 목록을 한 번 훑는다.
+    const own=(runsByKey.get(card.key)??[]).map(classify).map(run=>run.inheritedFrom===undefined?run
+      :{...run,handovers:cardHandovers({key:card.key,role:run.inheritedFrom,at:run.sentAt},handovers,identity)});
     const connectionErrors=(errorsByKey.get(card.key)??[]).map(r=>({taskId:r.rawTaskId,reason:r.taskConnection.reason}));
     const possible=plans.get(identity.taskIdFor(card));
     const board=card.board||(possible?.size===1?[...possible][0]:null);
