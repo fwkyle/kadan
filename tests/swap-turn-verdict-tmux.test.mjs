@@ -1,13 +1,16 @@
-// 실제 `kadan swap` 명령(격리 홈·격리 tmux·가짜 실행기)으로 인계 뒤 업무 차례(12-25 F01)와 검수 판정(12-25 F14)을 재현한다.
+// 실제 `kadan swap` 명령(격리 홈·격리 tmux·가짜 실행기)으로 인계 뒤 업무 차례(12-25 F01), 검수 판정(12-25 F14),
+// 머지 판정(12-25 F17)을 재현한다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {taskIdentity} from '../src/task-identity.mjs';
 import {heldRoles} from '../src/hierarchy-prune.mjs';
+import {setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {operationsFlowDetail} from '../src/operations-flow.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
@@ -112,4 +115,59 @@ for (const [name, close] of [
       assert.deepEqual(observe(), expected, `${name} 뒤`);
     } finally { rig.cleanup(); }
   });
+}
+
+const HEAD = 'a'.repeat(40), GH = 'acme/app', CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+// 진짜 CLI로 [merge-check 결과, merge-gate 판정]을 읽는다. PR 자료는 고정한 가짜 입력이라 GitHub를 부르지 않는다.
+function mergeVerdicts(rig) {
+  const input = JSON.stringify({files: [{filename: 'src/a.mjs', status: 'modified'}],
+    requiredChecks: [{name: 'ci', state: 'SUCCESS', bucket: 'pass'}],
+    repo: {mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true},
+    pr: {url: `https://github.com/${GH}/pull/7`, number: 7, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN', headRefOid: HEAD, baseRefName: 'main', changedFiles: 1}});
+  const gate = spawnSync(process.execPath, [CLI, 'merge-gate', WORK, '--json'],
+    {env: rig.env, input, encoding: 'utf8', timeout: 20_000});
+  return [/^결과: (.*)$/m.exec(rig.run(['merge-check', WORK, '--head', HEAD]))[1],
+    JSON.parse(gate.stdout || JSON.stringify({verdict: gate.stderr})).verdict];
+}
+for (const [outcome, expected] of [['changes', ['같은 커밋 검수 changes', 'reject']], ['pass', ['같음', 'pass']]]) {
+  for (const [name, status] of [['카드 닫기', ['--status', 'done']], ['메모', []]]) {
+    test(`12-25 F17 실제 swap: ${outcome}를 등록한 검수자를 인계해도 머지 판정이 남는다(${name})`, options, async () => {
+      const reviewer = 'qa-검수자', heir = 'qa-검수자-2', other = 'qa-다른검수자';
+      const rig = swapRig({parents: {[reviewer]: OLD, [other]: OLD, [OLD]: '@user'}, by: OLD});
+      const report = (key, role, value) => {
+        const card = rig.card(key);
+        fs.writeFileSync(card.resultPath, '결과');
+        rig.json(['card', 'report', key, '--revision', String(card.revision), '--outcome', value, '--sha', HEAD], role);
+      };
+      try {
+        for (const args of [['init', '--quiet'], ['remote', 'add', 'origin', `https://github.com/${GH}.git`]]) {
+          assert.equal(spawnSync('git', ['-C', rig.home, ...args]).status, 0);
+        }
+        await rig.start(reviewer, IDLE, 'reviewer');
+        createWork(rig, OLD);
+        setRepoPolicy(rig.home, {repo: GH, deployBranch: '없음', nightMerge: '허용', by: 'test', record: () => {}});
+        const key = rig.assign('card-review', reviewer);
+        changeWork(rig, 'link', {execution: key, phase: 'review', round: 1});
+        // changes를 잃으면 다른 검수자의 pass만 남아 통과로 보인다.
+        if (outcome === 'changes') {
+          await rig.start(other, IDLE, 'reviewer');
+          const second = rig.assign('card-other', other);
+          changeWork(rig, 'link', {execution: second, phase: 'review', round: 1});
+          report(second, other, 'pass');rig.run(['done', other, 'card-other', 'ok']);
+        }
+        report(key, reviewer, outcome);
+        const seen = {'인계 전': mergeVerdicts(rig)};
+        assert.equal(rig.finish(await rig.prepareSwap(reviewer, heir)).phase, 'complete');
+        seen['인계 직후'] = mergeVerdicts(rig);
+        rig.run(['done', heir, 'card-review', 'ok']);
+        seen['후임 완료 뒤'] = mergeVerdicts(rig);
+        rig.json(['card', status.length ? 'update' : 'note', key, '--revision', String(rig.card(key).revision),
+          ...status, '--note', '시험']);
+        assert.equal(new CardStore(rig.home).get(key).role, heir, '저장할 때 담당이 후임으로 적힌다');
+        seen[`${name} 뒤`] = mergeVerdicts(rig);
+        assert.deepEqual(seen, Object.fromEntries(Object.keys(seen).map(step => [step, expected])));
+      } finally { rig.cleanup(); }
+    });
+  }
 }
