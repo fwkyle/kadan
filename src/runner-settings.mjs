@@ -217,6 +217,15 @@ export function assertSeniorCallable(settings, list) {
   });
 }
 
+// 이 자리의 명령 틀에 강도 자리({effort})가 있는가. 설명 AI는 한 번 호출(exec) 틀, 그 밖은 spawn 틀로 부른다.
+const takesEffort = (settings, role, runner) =>
+  Boolean(settings.runners[runner]?.[role === 'explain' ? 'exec' : 'spawn']?.includes('{effort}'));
+// 틀은 강도를 받는데 저장된 값에 강도가 없는가. 틀을 나중에 바꾸면 전에 저장한 값이 이렇게 남는다(2026-12-25 F15).
+// 명령을 만드는 fill은 던지지 않는다: 조회(show·대시보드)·발령 검사·restart --model-from-settings(옛 강도 유지)도 같은 함수를 쓴다.
+// 거절은 시작 명령(commands/start.mjs)이 띄우기 직전에 한다.
+export const lacksEffort = (settings, role, {runner, effort}) =>
+  takesEffort(settings, role, runner) && !String(effort ?? '').trim();
+
 export function checkChoice(settings, role, {runner, model, effort}, options, {checkBlocked = true} = {}) {
   if (![runner, model].every(v => typeof v === 'string' && VALUE.test(v)) || (effort != null && !VALUE.test(effort)))
     throw new Error('실행기·모델·강도에는 영문·숫자·./-[]만 쓴다');
@@ -230,7 +239,7 @@ export function checkChoice(settings, role, {runner, model, effort}, options, {c
   const efforts = choices.get(model);
   // 설명 AI는 대화형 spawn 틀이 아니라 한 번 호출(exec) 틀로 부른다. 틀이 없으면 이 실행기는 고를 수 없다.
   if (role === 'explain') runnerTemplate(settings, runner, 'exec');
-  const needsEffort = (role === 'explain' ? settings.runners[runner].exec : settings.runners[runner].spawn).includes('{effort}');
+  const needsEffort = takesEffort(settings, role, runner);
   if (needsEffort && !efforts.includes(effort)) throw new Error(`${model}이 지원하지 않는 강도: ${effort ?? '(없음)'} — 가능: ${efforts.join('/') || '없음'}`);
   if (!needsEffort && effort != null) throw new Error(`${runner}은 강도를 받지 않는다`);
   const blocked = checkBlocked && findBlocked(settings, role, model);
@@ -543,8 +552,9 @@ export function change(home, {revision, by, reason, record, action, beforeWrite}
     const next = structuredClone(current);
     const detail = apply(next);
     assertCompareUnchanged(current, next, action, detail);
-    const warnings = detail?.preset && next.presets[detail.preset]
-      ? checkPresetFamilies(next.presets[detail.preset], next.families) : [];
+    // detail.warnings: 변경 함수가 스스로 찾은 경고(실행기 틀 변경의 강도 빈 자리). 저장은 막지 않는다.
+    const warnings = [...(detail?.warnings ?? []), ...(detail?.preset && next.presets[detail.preset]
+      ? checkPresetFamilies(next.presets[detail.preset], next.families) : [])];
     next.revision = current.revision + 1;
     const entry = {kind: 'runner-settings', action, by, reason: reason.trim(), revision: next.revision,
       ...detail, ...(warnings.length ? {warnings} : {})};
@@ -603,8 +613,19 @@ export function setRunner(home, {runner, spawn, table, newOnly = false, ...meta}
     applyTable(next.runners[runner], table);
     // 묶기 대상 실행기 행은 저장할 때도 같은 문법으로 거절한다. 이번에 쓰는 그 행만 본다(다른 행의 옛 틀 때문에 저장이 막히면 안 된다).
     if (typeof next.runners[runner].exec === 'string') assertExecBound({runners: {[runner]: next.runners[runner]}}, runner);
-    return {runner, before, after: next.runners[runner]};
+    const warning = emptyEffortWarning(next, runner);
+    return {runner, before, after: next.runners[runner], ...(warning ? {warnings: [warning]} : {})};
   });
+}
+
+// 이 실행기의 틀이 강도를 받는데 강도가 비어 있는 자리를 한 줄로 알린다(없으면 null). 감시 AI·시니어는 틀을 쓰지 않고
+// 강도가 비면 max로 부르므로 빼고, 쓰이지 않는 값(machine 칸이 있는 파일의 프리셋에 남은 옛 값)과 즐겨찾기도 뺀다.
+function emptyEffortWarning(settings, runner) {
+  const presets = Object.fromEntries(Object.entries(settings.presets).map(([name, preset]) => [name, presetSlotsOnly(settings, preset)]));
+  const empty = slotsWhere({...settings, presets, favorites: []}, (value, role) => value?.runner === runner
+    && !Object.hasOwn(ONE_SHOT_ROLES, role) && lacksEffort(settings, role, value));
+  return empty.length ? `${runner} 틀에 {effort} 자리가 있는데 강도가 비어 있는 자리 ${empty.length}곳: ${empty.join(', ')}`
+    + ' — 강도를 채워야 그 자리로 띄울 수 있다. kadan runners set·fallback·extra-reviewers로 강도를 적어 다시 저장하라' : null;
 }
 
 // 목록 파일이 없는 실행기의 실측 모델·강도. 같은 이름이면 강도 목록을 교체한다(고급 설정 표의 동작).
@@ -625,24 +646,24 @@ export function setRunnerModel(home, {runner, model, efforts, newOnly = false, .
   });
 }
 
-// 등록된 모델을 쓰는 곳: 모든 프리셋의 역할 값·대체 후보, 기계 공통(machine 칸)의 역할 값·대체 후보, 즐겨찾기.
-function modelUsage(settings, runner, model) {
-  const hit = v => v?.runner === runner && v.model === model;
+// 조건(hit(값, 역할))에 맞는 값이 있는 곳: 모든 프리셋의 역할 값·대체 후보, 기계 공통(machine 칸)의 역할 값·대체 후보, 추가 검수자, 즐겨찾기.
+function slotsWhere(settings, hit) {
   const found = [];
   for (const [name, preset] of Object.entries(settings.presets)) {
-    for (const [role, value] of Object.entries(preset.roles ?? {})) if ([].concat(value).some(hit)) found.push(`프리셋 ${name} ${role} 값`);
+    for (const [role, value] of Object.entries(preset.roles ?? {})) if ([].concat(value).some(v => hit(v, role))) found.push(`프리셋 ${name} ${role} 값`);
     for (const [role, list] of Object.entries(preset.fallback ?? {}))
-      list.forEach((item, i) => { if (hit(item)) found.push(`프리셋 ${name} ${role} 대체 후보 ${i + 1}번`); });
+      list.forEach((item, i) => { if (hit(item, role)) found.push(`프리셋 ${name} ${role} 대체 후보 ${i + 1}번`); });
   }
   if (hasMachine(settings)) {
-    for (const [role, value] of Object.entries(settings.machine.roles ?? {})) if ([].concat(value).some(hit)) found.push(`기계 공통 ${role} 값`);
+    for (const [role, value] of Object.entries(settings.machine.roles ?? {})) if ([].concat(value).some(v => hit(v, role))) found.push(`기계 공통 ${role} 값`);
     for (const [role, list] of Object.entries(settings.machine.fallback ?? {}))
-      [].concat(list).forEach((item, i) => { if (hit(item)) found.push(`기계 공통 ${role} 대체 후보 ${i + 1}번`); });
+      [].concat(list).forEach((item, i) => { if (hit(item, role)) found.push(`기계 공통 ${role} 대체 후보 ${i + 1}번`); });
   }
-  (settings.extraReviewers ?? []).forEach((item, i) => { if (hit(item)) found.push(`추가 검수자 ${i + 1}번`); });
-  (settings.favorites ?? []).forEach((item, i) => { if (hit(item)) found.push(`즐겨찾기 ${i + 1}번`); });
+  (settings.extraReviewers ?? []).forEach((item, i) => { if (hit(item, 'reviewer')) found.push(`추가 검수자 ${i + 1}번`); });
+  (settings.favorites ?? []).forEach((item, i) => { if (hit(item, null)) found.push(`즐겨찾기 ${i + 1}번`); });
   return found;
 }
+const modelUsage = (settings, runner, model) => slotsWhere(settings, v => v?.runner === runner && v.model === model);
 
 // 등록한 모델을 목록에서 뺀다. 어딘가에서 쓰고 있으면 거절한다(고른 칸이 목록에 없는 모델을 가리키지 않게).
 export function removeRunnerModel(home, {runner, model, ...meta}) {
