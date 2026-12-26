@@ -58,7 +58,13 @@ export function execCommand(settings, runner, {model, effort, prompt, cwd}) {
   return {command, stdin: inArgs ? '' : text, env: inArgs ? {[EXEC_PROMPT_ENV]: text} : {}, field: settings.runners[runner].execField || null};
 }
 
-const shellWord = word => /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
+// 낱말 하나를 셸에 다시 쓸 글로. 작은따옴표는 '"'"'로 잇는다(commandWords는 따옴표 밖 역슬래시를 읽지 못한다).
+// `이름=값`은 값만 감싼다: 앞붙임 환경 변수를 통째로 감싸면 셸이 실행할 명령 이름으로 읽는다(2026-12-26 F04).
+const shellWord = word => {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(word)) return word;
+  const name = word.match(/^[A-Za-z_][A-Za-z0-9_]*=/)?.[0] ?? '';
+  return `${name}'${word.slice(name.length).replaceAll("'", `'"'"'`)}'`;
+};
 
 // resume(또는 fork) 틀 = spawn 틀 + 뒤에 붙는 대화 인자. 그 꼬리(낱말 목록)를 돌려준다. 이 모양이 아니면 거절.
 export const resumeTail = (settings, runner) => tailOf(settings, runner, 'resume');

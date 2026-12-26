@@ -9,7 +9,7 @@ import {sleepRoles, sleepDeps} from '../src/commands/sleep.mjs';
 import {reopenRole} from '../src/reopen.mjs';
 import {describeUnhold} from '../src/commands/reopen.mjs';
 import {stopRole} from '../src/role-stop.mjs';
-import {unholdWorksAfterWake, unholdNote, ownedOpenWorksOf} from '../src/sleep-hold.mjs';
+import {unholdWorksAfterWake, unholdNote, ownedOpenWorksOf, holdWorksForSleep, revertHolds} from '../src/sleep-hold.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
@@ -198,4 +198,111 @@ test('[48→50] 잠재움을 종료로 바꾼 뒤 다시 열어도 옮겨 적은
   assert.equal(w.now(key).status, 'hold', '종료로 바꿀 때는 풀지 않는다');
   assert.deepEqual(w.wake().unhold, {unheld: [key], skipped: []});
   assert.equal(w.now(key).status, 'open');
+});
+
+// ---- 기다리는 것(--waiting)·대기 시각(--wait-until) 되살리기 (2026-12-26 F15) ----
+// 업무가 open을 벗어나면 저장소가 두 칸을 비운다. 재울 때 목록에 적어 둔 값으로 깨울 때·되돌릴 때 되살린다.
+const later = (minutes = 60) => new Date(Date.now() + minutes * 60000).toISOString();
+const cells = work => ({waiting: work.waiting ? `${work.waiting.kind}:${work.waiting.label}` : null, waitUntil: work.waitUntil ?? null});
+const NONE = {waiting: null, waitUntil: null};
+const heldOf = (w, key) => w.stops().at(-1).sleepHeldWorks.find(item => item.key === key);
+
+test('대기 칸: 재웠다 깨우면 기다리는 것과 대기 시각이 돌아오고, 둘 중 하나만·없던 업무도 그대로다', () => {
+  const w = world(), until = later();
+  const both = w.work(), onlyWaiting = w.work(), onlyUntil = w.work(), none = w.work();
+  const put = (key, fields) => w.store.change(key, 'update', fields, {revision: 1, by: w.role, note: '대기'});
+  put(both, {waiting: 'merge:PR 12: 합류', waitUntil: until});
+  put(onlyWaiting, {waiting: 'deploy:배포 확인'});
+  put(onlyUntil, {waitUntil: until});
+  assert.equal(w.sleep().exitCode, 0);
+  for (const key of [both, onlyWaiting, onlyUntil]) assert.deepEqual(cells(w.now(key)), NONE, '보류하면 비운다는 저장소 규칙은 그대로다');
+  assert.deepEqual(heldOf(w, none), {key: none, revision: 2}, '적을 값이 없으면 예전 꼴 그대로다');
+  assert.deepEqual(w.wake().unhold.skipped, []);
+  assert.deepEqual(cells(w.now(both)), {waiting: 'merge:PR 12: 합류', waitUntil: until});
+  assert.deepEqual(cells(w.now(onlyWaiting)), {waiting: 'deploy:배포 확인', waitUntil: null});
+  assert.deepEqual(cells(w.now(onlyUntil)), {waiting: null, waitUntil: until});
+  assert.deepEqual(cells(w.now(none)), NONE);
+  for (const key of [both, onlyWaiting, onlyUntil]) assert.equal(w.now(key).revision, 4, '다시 열기는 저장 한 번이다');
+});
+
+test('대기 칸: 잠재움을 종료로 바꾼 뒤 깨워도 되살아난다', () => {
+  const w = world(), key = w.work(), until = later();
+  w.store.change(key, 'update', {waiting: 'external:답 기다림', waitUntil: until}, {revision: 1, by: w.role, note: '대기'});
+  w.sleep();
+  assert.equal(stopRole({role: w.role, session: w.session, home: w.home, floor: w.floor, recordGone: true, log() {}, warn() {}}).sleepEnded, true);
+  w.wake();
+  assert.deepEqual(cells(w.now(key)), {waiting: 'external:답 기다림', waitUntil: until});
+});
+
+test('대기 칸: 잠재움 기록에 실패해 보류를 되돌릴 때도 되살아난다', () => {
+  const w = world(), key = w.work(), until = later();
+  w.store.change(key, 'update', {waiting: 'verify:검수', waitUntil: until}, {revision: 1, by: w.role, note: '대기'});
+  const entries = readLedger(w.home);
+  const {held} = holdWorksForSleep({home: w.home, role: w.role, entries, works: ownedOpenWorksOf({home: w.home, role: w.role, entries})});
+  assert.equal(w.now(key).status, 'hold');
+  assert.deepEqual(revertHolds({home: w.home, role: w.role, held}), []);
+  assert.equal(w.now(key).status, 'open');
+  assert.deepEqual(cells(w.now(key)), {waiting: 'verify:검수', waitUntil: until});
+});
+
+test('대기 칸: 지난 대기 시각·읽을 수 없는 값은 버리고 업무는 연다 — 저장 직전에 지나도 보류에 갇히지 않는다', () => {
+  const past = new Date(Date.now() - 1000).toISOString(), waiting = {kind: 'merge', label: '합류'};
+  const cases = [
+    ['이미 지남', {waiting, waitUntil: past}, {}, {waiting: 'merge:합류', waitUntil: null}],
+    // 부르는 쪽 시계로는 아직인데 저장소가 볼 때는 지난 경우(만료 직전 경계)
+    ['저장 직전에 지남', {waiting, waitUntil: past}, {now: Date.parse(past) - 1}, {waiting: 'merge:합류', waitUntil: null}],
+    ['24시간보다 멂', {waiting, waitUntil: later(25 * 60)}, {}, {waiting: 'merge:합류', waitUntil: null}],
+    ['모양이 깨짐', {waiting: 'merge', waitUntil: 7}, {}, NONE],
+    ['모르는 종류', {waiting: {kind: 'user-turn', label: 'x'}, waitUntil: '내일'}, {}, NONE],
+    ['옛 꼴(두 값 없음)', {}, {}, NONE],
+  ];
+  for (const [name, saved, extra, want] of cases) {
+    for (const how of ['깨우기', '되돌리기']) {
+      const w = world(), key = w.work();
+      w.store.change(key, 'update', {status: 'hold'}, {revision: 1, by: w.role, note: '보류'});
+      const input = {home: w.home, role: w.role, held: [{key, revision: 2, ...saved}], ...extra};
+      if (how === '깨우기') assert.deepEqual(unholdWorksAfterWake({...input, entries: readLedger(w.home)}), {unheld: [key], skipped: []}, name);
+      else assert.deepEqual(revertHolds(input), [], name);
+      assert.equal(w.now(key).status, 'open', `${name} ${how}`);
+      assert.equal(w.now(key).revision, 3, `${name} ${how}`);
+      assert.deepEqual(cells(w.now(key)), want, `${name} ${how}`);
+    }
+  }
+});
+
+test('대기 칸: kind나 label이 글자가 아닌 깨진 값은 글로 바꿔 되살리지 않고 버리며, 업무는 연다', () => {
+  const restored = [];
+  for (const waiting of [{kind: 'merge'}, {kind: 'merge', label: null}, {kind: 'merge', label: 123}, {kind: 123, label: 'x'}, null]) {
+    for (const how of ['깨우기', '되돌리기']) {
+      const w = world(), key = w.work();
+      w.store.change(key, 'update', {status: 'hold'}, {revision: 1, by: w.role, note: '보류'});
+      const input = {home: w.home, role: w.role, held: [{key, revision: 2, waiting}]};
+      if (how === '깨우기') assert.deepEqual(unholdWorksAfterWake({...input, entries: readLedger(w.home)}), {unheld: [key], skipped: []});
+      else assert.deepEqual(revertHolds(input), []);
+      assert.equal(w.now(key).status, 'open');
+      if (w.now(key).waiting) restored.push(`${how} ${JSON.stringify(waiting)} → ${cells(w.now(key)).waiting}`);
+    }
+  }
+  assert.deepEqual(restored, []);
+});
+
+test('대기 칸: 형식 문제가 아닌 저장 오류는 다시 시도하지 않는다', () => {
+  const w = world(), key = w.work();
+  w.store.change(key, 'update', {waitUntil: later()}, {revision: 1, by: w.role, note: '대기'});
+  w.sleep();
+  const store = new WorkStore(w.home);
+  let tries = 0;
+  store.change = () => { tries++; throw new Error('디스크 오류 주입'); };
+  const {skipped} = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks, entries: readLedger(w.home), store});
+  assert.deepEqual([tries, skipped], [1, [{key, reason: 'error', revision: 3}]]);
+});
+
+test('대기 칸: 재운 사이 새로 적힌 대기 칸은 덮어쓰지 않는다', () => {
+  const w = world(), key = w.work(), fresh = later(30);
+  w.store.change(key, 'update', {waiting: 'merge:옛 이유', waitUntil: later(90)}, {revision: 1, by: w.role, note: '대기'});
+  w.sleep();
+  w.store.change(key, 'update', {status: 'open', waiting: 'deploy:새 이유', waitUntil: fresh}, {revision: 3, by: 'boss', note: '직접 풂'});
+  assert.deepEqual(w.wake().unhold, {unheld: [], skipped: [{key, reason: 'not-held', revision: 4, status: 'open'}]});
+  assert.deepEqual(cells(w.now(key)), {waiting: 'deploy:새 이유', waitUntil: fresh});
+  assert.equal(w.now(key).revision, 4);
 });

@@ -1,5 +1,6 @@
 // Rottie owns conversation references; Kadan owns role generations and tmux creation.
 import {asCarryCells, assertAsRelaunchAllowed, isAsStart, settingsFallbackHint} from './start-as.mjs';
+import {extraReviewerCarryCells} from './reviewer-launch.mjs';
 import {readSettings} from './runner-settings.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -371,9 +372,18 @@ function restoreLocked(flags, deps) {
     // 어려운 일 작업자 표시는 복원 대상 세대의 것을 그대로 잇는다(restart·reopen과 같다). 이 칸이 빠지면 발령 검사가
     // 이 세션을 보통 작업자 기본값과 대조해 "옛 세션"으로 거절한다. 실행 명령의 모델·강도는 바꾸지 않는다.
     ...(start.difficulty ? {difficulty: start.difficulty} : {}),
+    // 프리셋 출처 칸도 restart·reopen처럼 잇는다. 빠지면 발령 검사가 활성 프리셋 값과 대조해 "옛 세션"으로 거절한다.
+    // 실행 모델 설정 값을 입힌 복원(비서)은 위 settings.extra가 새 출처라 옛 칸을 잇지 않는다.
+    ...(start.presetSource && !saved.settings?.applied ? {
+      presetSource: start.presetSource,
+      ...(start.settingsPreset ? {settingsPreset: start.settingsPreset} : {}),
+      ...(start.presetWorkKey ? {presetWorkKey: start.presetWorkKey} : {}),
+    } : {}),
     // `--as`(직접 지정)로 뜬 세션은 직접 지정 표시·검수 대상·프리셋 출처 칸을 잇는다(start-as.mjs). 복원한 명령의 실행기·모델이
     // 직접 지정 값과 같을 때만이다. 이 칸이 빠지면 복원 뒤 발령이 프리셋 값과 대조돼 "옛 세션"으로 거절된다.
     ...asCarryCells(start, resumedIdentity),
+    // 추가 검수자 목록에서 뜬 검수자: 같은 모델로 복원할 때 목록 번호·검수 대상을 잇는다(reviewer-launch.mjs).
+    ...extraReviewerCarryCells(start, resumedIdentity),
     ...(resumedIdentity.ok ? {
       harness: resumedIdentity.harness, model: resumedIdentity.model,
     } : {}),
