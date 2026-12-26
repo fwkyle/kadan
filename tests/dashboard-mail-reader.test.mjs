@@ -11,6 +11,8 @@ import {transaction} from '../src/storage.mjs';
 import {dashboardData} from '../src/dashboard-api.mjs';
 import {createDashboardMailReader} from '../src/dashboard-mail-reader.mjs';
 import {createWallServer} from '../src/wall.mjs';
+import {stopChild} from './helpers/child-cleanup.mjs';
+import {probeDuring, startWall} from './helpers/wall-probe.mjs';
 
 const urlOf = query => new URL('http://local/api/dashboard/mail?' + (query ?? ''));
 const content = value => Object.fromEntries(Object.entries(value)
@@ -293,6 +295,124 @@ test('본문 검색 중 상태가 바뀌면 서로 다른 시점의 결과를 �
   try {await assert.rejects(async () => f.read(urlOf('mailQ=beta')), /검색 중 우편 상태가 바뀌었습니다/);}
   finally {fs.readFileSync = original;}
   assert.equal(changed, true);
+});
+
+// ---- 12-26 F11: 내용 검색은 256통 묶음마다 다른 요청에 양보한다 ----
+function searchFixture(count = 700) {
+  const f = dashboardFixture({count:2});
+  saveMailBody('body-search', `${'본문 채우기 '.repeat(200)} Needle`, f.home);
+  transaction(f.home, () => {
+    for (let i = 0; i < count; i++) appendLedger({kind:'send', mailId:`q-${i}`, t:'2026-01-01T00:00:00Z',
+      role:`search-${i % 3}`, by:'search-lead', preview:`검색 시험 ${i}`, digest:i % 3 ? 'body-search' : 'absent',
+      expectReply:i % 4 === 0}, f.home);
+  });
+  return {...f, read:createDashboardMailReader(f.home)};
+}
+// 본문 파일을 연 횟수. 검색이 몇 번 돌았는지 센다.
+function countBodies() {
+  const original = fs.readFileSync, seen = {count:0};
+  fs.readFileSync = function(file, ...rest) {
+    if (String(file).endsWith('/mail/body-search.txt')) seen.count++;
+    return original.call(this, file, ...rest);
+  };
+  return Object.assign(seen, {restore:() => {fs.readFileSync = original;}});
+}
+
+test('F11 내용 검색은 묶음마다 이벤트 루프에 양보하고 결과는 기존 화면과 같다', async () => {
+  const f = searchFixture();
+  let turns = 0, running = true;
+  const tick = () => {if (running) {turns++;setImmediate(tick);}};
+  setImmediate(tick);
+  await f.read(urlOf('mailQ=needle'));running = false;
+  assert.ok(turns >= 2, `검색 중 이벤트 루프 ${turns}회(후보 700통 = 묶음 3개)`);
+  const snapshot = f.snapshot();
+  for (const query of ['mailQ=needle', 'mailQ=needle&mailPage=2', 'mailQ=needle&mailPage=10', 'mailQ=needle&mailPage=999',
+    'mailQ=검색 시험&mailView=waiting', 'mailQ=NEEDLE&mailRole=search-1', 'mailQ=없는 말']) {
+    assert.deepEqual(content(await f.read(urlOf(query))), content(dashboardData(snapshot, urlOf(query))), query);
+  }
+});
+
+test('F11 양보하는 사이 기존 우편 상태가 바뀌면 오류이고, 새 편지만 오면 시작할 때의 범위로 끝난다', async () => {
+  for (const change of [
+    f => appendLedger({kind:'mail-read', mailId:'q-1', role:'search-1', by:'search-1'}, f.home),
+    f => appendLedger({kind:'start', role:'search-9', session:'kadan-search-9', panePid:3}, f.home),
+  ]) {
+    const f = searchFixture();await f.read(urlOf());
+    const search = (async () => f.read(urlOf('mailQ=needle')))(); // 첫 묶음까지만 돌고 양보한 상태
+    change(f);
+    await assert.rejects(search, /검색 중 우편 상태가 바뀌었습니다/);
+    assert.ok((await f.read(urlOf('mailQ=needle'))).total > 0, '다시 조회하면 새 상태로 답한다');
+  }
+  const f = searchFixture(), before = await f.read(urlOf('mailQ=needle'));
+  const search = f.read(urlOf('mailQ=needle'));
+  appendLedger({kind:'send', mailId:'q-new', role:'search-1', by:'search-lead', digest:'body-search', preview:'새 편지'}, f.home);
+  assert.deepEqual(ids(await search), ids(before));
+  assert.equal((await f.read(urlOf('mailQ=needle'))).total, before.total + 1);
+});
+
+test('F11 같은 검색이 겹치면 도는 검색 하나를 같이 기다리고 끝나면 새로 읽는다', async () => {
+  const f = searchFixture(), bodies = countBodies();
+  try {
+    await f.read(urlOf('mailQ=needle'));
+    const once = bodies.count;bodies.count = 0;
+    const same = await Promise.all([1, 2, 3].map(() => f.read(urlOf('mailQ=needle'))));
+    assert.equal(bodies.count, once, '세 요청이 본문을 한 번만 훑는다');
+    assert.deepEqual(same.map(content), [same[0], same[0], same[0]].map(content));
+    bodies.count = 0;await f.read(urlOf('mailQ=needle'));
+    assert.equal(bodies.count, once, '끝난 검색은 재사용하지 않는다');
+    // 다른 쪽·다른 말은 같은 검색이 아니다.
+    const [first, second] = await Promise.all([f.read(urlOf('mailQ=needle')), f.read(urlOf('mailQ=needle&mailPage=2'))]);
+    assert.equal(first.page, 1);assert.equal(second.page, 2);
+    // 도는 사이 상태가 바뀌면 옛 검색은 곧 오류로 끝난다. 그 뒤에 온 요청은 합류하지 않고 새 상태로 답한다.
+    const old = assert.rejects(f.read(urlOf('mailQ=needle')), /검색 중 우편 상태가 바뀌었습니다/);
+    appendLedger({kind:'mail-read', mailId:'q-1', role:'search-1', by:'search-1'}, f.home);
+    assert.equal((await f.read(urlOf('mailQ=needle'))).total, first.total);await old;
+    // 새로 읽기(fresh)는 그 사이 온 편지를 빠뜨리지 않는다.
+    const running = f.read(urlOf('mailQ=needle'));
+    appendLedger({kind:'send', mailId:'q-new', role:'search-1', by:'search-lead', digest:'body-search', preview:'새 편지'}, f.home);
+    assert.equal((await f.read(urlOf('mailQ=needle&fresh=1'))).total, first.total + 1);
+    assert.equal((await running).total, first.total);
+  } finally {bodies.restore();}
+});
+
+test('F11 화면이 끊고 같은 검색을 거듭 요청해도 검색이 쌓이지 않는다', async () => {
+  const f = searchFixture(6000), bodies = countBodies();
+  const server = createWallServer(() => {throw new Error('전체 수집 금지');}, {home:f.home, loadMail:f.read});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/api/dashboard/mail?mailQ=needle`;
+  try {
+    const plain = await (await fetch(url)).json(), once = bodies.count;
+    bodies.count = 0;
+    for (let i = 0; i < 5; i++) {
+      const arrived = new Promise(resolve => server.once('request', resolve)), controller = new AbortController();
+      const dropped = assert.rejects(fetch(url, {signal:controller.signal}), {name:'AbortError'});
+      await arrived;controller.abort();await dropped;
+    }
+    const last = await fetch(url);assert.equal(last.status, 200);
+    assert.deepEqual(content(await last.json()), content(plain));
+    console.log(`# F11 끊긴 요청 5번 + 1번: 본문 ${bodies.count}회 / 검색 한 번 ${once}회`);
+    assert.ok(bodies.count <= once * 2, `본문 ${bodies.count}회, 한 번 검색 ${once}회`);
+  } finally {
+    bodies.restore();server.closeAllConnections();await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('F11 실제 서버에서 검색이 도는 동안 가벼운 조회는 검색이 끝나기를 기다리지 않는다', async () => {
+  const f = searchFixture(9000);
+  const wall = await startWall(f.home);
+  try {
+    assert.notEqual(wall.port, 8790);
+    const search = async () => {
+      const response = await fetch(`${wall.base}/api/dashboard/mail?mailQ=needle`);
+      return {status:response.status, body:await response.json()};
+    };
+    assert.equal((await search()).body.total, 6000); // 조회 DB 첫 생성은 재지 않는다
+    const out = await probeDuring(wall.base, search);
+    console.log(`# F11 검색 ${Math.round(out.ms)}ms, 가벼운 조회 최장 ${Math.round(out.longest)}ms (${out.probes}회)`);
+    assert.equal(out.value.status, 200);
+    // 막히면 검색 앞뒤로 한 번씩만 답한다. 양보하면 묶음(36개) 사이마다 답할 수 있다.
+    assert.ok(out.probes >= 8, `검색 ${out.ms}ms 동안 가벼운 조회 ${out.probes}번, 최장 ${out.longest}ms`);
+  } finally {await stopChild(wall.child);}
 });
 
 // 편지 종류(mailKind)·사람 별칭 조회. 종류가 있는 편지는 미리보기를 둬서 목록이 본문 파일을 열 이유가 없게 한다.

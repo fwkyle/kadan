@@ -124,12 +124,13 @@ function sqlPage(store, ctx) {
   return finish(read(false, edge), total, (page - 1) * SIZE);
 }
 
+const sameState = (ctx, info) =>
+  ctx.info.mailGeneration === info.mailGeneration && ctx.info.mailStateVersion === info.mailStateVersion;
 const assertSameState = (ctx, info) => {
-  if (ctx.info.mailGeneration !== info.mailGeneration || ctx.info.mailStateVersion !== info.mailStateVersion) {
-    throw new Error('검색 중 우편 상태가 바뀌었습니다. 다시 조회해 주세요');
-  }
+  if (!sameState(ctx, info)) throw new Error('검색 중 우편 상태가 바뀌었습니다. 다시 조회해 주세요');
 };
-function textPage(home, ctx, bodyOf) {
+// 데이터가 10배면? 검색 시간은 후보 통수에 비례해 10배가 되지만, 서버를 붙잡는 시간은 묶음 하나(256통)로 그대로다.
+async function textPage(home, ctx, bodyOf) {
   let before = ctx.anchor + 1, total = 0, selected = [], tail = [], newer = 0;
   const head = [];
   const start = (ctx.wanted - 1) * SIZE;
@@ -157,6 +158,8 @@ function textPage(home, ctx, bodyOf) {
       }
       total++;
     }
+    // 묶음마다 다른 요청에 양보한다. 그 사이 우편 상태가 바뀌면 다음 묶음의 assertSameState가 멈춘다.
+    await new Promise(resolve => setImmediate(resolve));
   }
   if (!ctx.cursor) {
     newer = Math.min(start, Math.max(0, Math.ceil(total / SIZE) - 1) * SIZE);
@@ -168,7 +171,8 @@ function textPage(home, ctx, bodyOf) {
   return result(ctx, selected, total, newer);
 }
 
-export function queryDashboardMail(home, url, {bodyOf, readCards}) {
+// searches: 도는 내용 검색(부르는 판독기가 든다). 화면이 끊고 다시 물어도 같은 검색은 하나만 돈다.
+export async function queryDashboardMail(home, url, {bodyOf, readCards, searches}) {
   let ctx, cards;
   const page = withMailboxView(home, (store, info) => {
     ctx = context(store, info, url);
@@ -176,9 +180,18 @@ export function queryDashboardMail(home, url, {bodyOf, readCards}) {
     const value = sqlPage(store, ctx);cards = readCards();return value;
   });
   if (page) return {page, cards};
-  const searched = textPage(home, ctx, bodyOf);
-  cards = withMailboxView(home, (_store, info) => {assertSameState(ctx, info);return readCards();});
-  return {page:searched, cards};
+  const key = JSON.stringify([ctx.query, ctx.cursor, ctx.wanted, ctx.reset]), running = searches.get(key);
+  // 시작 뒤 우편 상태가 바뀐 검색은 곧 오류로 끝나므로 합류하지 않는다. 새로 읽기(fresh)는 그 뒤에 온 편지도 봐야 한다.
+  if (running && sameState(running.ctx, ctx.info) &&
+    (!url.searchParams.has('fresh') || running.ctx.info.position === ctx.info.position)) return running.done;
+  const search = async () => {
+    const found = await textPage(home, ctx, bodyOf);
+    return withMailboxView(home, (_store, info) => {assertSameState(ctx, info);return {page:found, cards:readCards()};});
+  };
+  const entry = {ctx, done:search()};
+  searches.set(key, entry);
+  try {return await entry.done;}
+  finally {if (searches.get(key) === entry) searches.delete(key);}
 }
 
 export function queryDashboardMailBody(home, url, readCards) {

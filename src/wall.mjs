@@ -654,7 +654,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       : ['/api/dashboard/mail', '/api/dashboard/mail-body'].includes(url.pathname) ? loadMail : null;
     if (request.method === 'GET' && separateRead) {
       try {
-        sendVersionedJson(request, response, separateRead(url), {fresh:url.searchParams.has('fresh')});
+        sendVersionedJson(request, response, await separateRead(url), {fresh:url.searchParams.has('fresh')});
       } catch (error) {
         response.writeHead(error.status || 503, {'content-type':'text/plain; charset=utf-8',
           'cache-control':'no-store'});
