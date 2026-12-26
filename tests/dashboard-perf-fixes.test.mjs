@@ -278,7 +278,7 @@ test('대시보드 수집은 데이터와 생존이 같으면 감시 개요의 �
 });
 
 // ---- 카드·업무 읽기 공유 ----
-test('요약·우편 읽기는 카드·업무 읽기를 한 벌만 쓰고 따로 읽을 때와 결과가 같다', () => {
+test('요약·우편 읽기는 카드·업무 읽기를 한 벌만 쓰고 따로 읽을 때와 결과가 같다', async () => {
   const f = dashboardFixture({count: 3});made.push(f.home);
   wallCache.clear();
   saveMailBody('body-a', '검색 전용 원문', f.home);
@@ -294,12 +294,12 @@ test('요약·우편 읽기는 카드·업무 읽기를 한 벌만 쓰고 따로
   const ownMail = createDashboardMailReader(f.home, {now: fixedNow});
   const mailUrl = new URL('http://local/api/dashboard/mail');
   assert.deepEqual(readers.loadSummary(), own(), '요약: 따로 읽은 값과 같다');
-  assert.deepEqual(readers.loadMail(mailUrl), ownMail(mailUrl), '우편: 따로 읽은 값과 같다');
-  assert.ok(readers.loadMail(mailUrl).items.some(item => item.card?.title), '공유한 카드 읽기로 카드 제목이 붙는다');
+  assert.deepEqual(await readers.loadMail(mailUrl), await ownMail(mailUrl), '우편: 따로 읽은 값과 같다');
+  assert.ok((await readers.loadMail(mailUrl)).items.some(item => item.card?.title), '공유한 카드 읽기로 카드 제목이 붙는다');
   // 공유 읽기는 데이터 버전이 같으면 같은 배열·같은 객체를 돌려 준다(재사용·메모리 한 벌).
   const cards = readers.readCards(), works = readers.readWorks();
   assert.equal(cards.length, 3);
-  readers.loadSummary();readers.loadMail(mailUrl);
+  readers.loadSummary();await readers.loadMail(mailUrl);
   assert.equal(readers.readCards(), cards, '요약·우편을 읽어도 카드 읽기는 한 벌 그대로');
   assert.equal(readers.readWorks(), works);
   // 새 카드가 생기면 다음 읽기부터 모두 새 값이다.
