@@ -1,4 +1,5 @@
-import {watchEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchCardEntries, watchEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchScopeFacts} from './watch-scope-facts.mjs';
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import {createWatchReplayMetrics, watchMetric} from './watch-replay-metrics.mjs';
@@ -78,7 +79,7 @@ import { isWatchViewChanged } from "./watch-ledger-query.mjs";
 import { watchRunName } from "./watch-run-name.mjs";
 import { ALERT_DEDUP_WINDOW_MS } from "./user-notify.mjs";
 import { readDecisions as readUserPosts } from "./notify-threads.mjs";
-import { withEffectiveOwner, userTurnWaitList, effectiveCardRole } from "./handover-state.mjs";
+import { withEffectiveOwner, userTurnWaitList, effectiveCardRole, openTaskIds } from "./handover-state.mjs";
 import { waitUntilList } from "./wait-until.mjs";
 import { releasedFromWait, proceedEligibility, releaseTime } from "./decision-proceed.mjs";
 import {waitingLetters} from './mailbox-queries.mjs';
@@ -584,12 +585,25 @@ export async function runWatch({
       // retryHeld는 감독 한도·선택 창 판정(suppressedSupervisorAI) 뒤에서 실행한다.
       catch { aiStoreFailed=true; }
       for (const [key,failure] of judgeFailures) if (!observedSessions.has(failure.session)) judgeFailures.delete(key);
-      // 끝났거나 다른 역할로 넘어간 카드는 다시 점검하지 않아 성공으로 닫힐 수 없다. 이 역할에 배정된 카드의 것만 남긴다.
+      // 끝났거나 다른 역할로 넘어간 카드는 다시 점검하지 않아 성공으로 닫힐 수 없다. 이 역할에 배정됐고
+      // 완료가 기록되지 않은 카드의 것만 남긴다(진행 점검이 카드를 고르는 기준과 같다: watch-progress.mjs).
       // 감시 범위(scope)로 가르지 않는다: 진행 점검은 범위에서 빠진 카드도 부를 수 있어, 닫았다가 다시 울리게 된다.
-      // 복원한 경보에는 source가 없어 열쇠로 가른다. 데이터가 10배면? 열린 점검 오류가 있는 순회에만 그 건수 × 카드 수만큼 비교한다.
-      for (const [key, failure] of judgeFailures) {
-        if (key.startsWith('progress:') && !cards.some(card => (card.key === failure.taskId || card.id === failure.taskId)
-          && card.status === 'assigned' && effectiveCardRole(card, entries, taskIdentity(cards)) === failure.role)) judgeFailures.delete(key);
+      // 복원한 경보에는 source가 없어 열쇠로 가른다. 데이터가 10배면? 열린 진행 점검 오류가 있는 순회에만 그 건수 × 카드 수만큼 비교하고,
+      // 저장한 사실을 못 쓸 때도 그 카드들을 가리키는 사건과 인계만 읽는다(원장 전체를 읽지 않는다).
+      const progressFailures = [...judgeFailures].filter(([key]) => key.startsWith('progress:'));
+      if (progressFailures.length) {
+        const names = (card, failure) => card.key === failure.taskId || card.id === failure.taskId;
+        const identity = taskIdentity(cards);
+        const assigned = cards.filter(card => card.status === 'assigned' && progressFailures.some(([, f]) => names(card, f)));
+        const facts = watchLedgerHandle(entries)?.facts.mailboxTask ? null : watchScopeFacts(entries, cards);
+        const rows = facts ? null : identity.project(watchCardEntries(entries, assigned));
+        const openFor = (card, role) => {
+          const fact = facts?.cards.get(card); // 저장한 사실에는 배정된 카드가 모두 있다
+          if (facts) return fact?.role === role && Boolean(fact.sent);
+          return effectiveCardRole(card, rows, identity) === role && openTaskIds(rows, role).includes(identity.taskIdFor(card));
+        };
+        for (const [key, failure] of progressFailures)
+          if (!assigned.some(card => names(card, failure) && openFor(card, failure.role))) judgeFailures.delete(key);
       }
       for (const key of offlineFailures.keys()) if (!observedSessions.has(`kadan-${key.split(':')[1]}`)) offlineFailures.delete(key);
       // 대상 제외는 사망/회복이 아니다. 이전 비교·AI 결과와 알림을 조용히 퇴역시킨다.

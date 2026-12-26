@@ -30,7 +30,12 @@ export function aiFailureRuns(entries, now, extra = []) {
     if (call.requestId && continued.has(call.requestId)) return; // 같은 점검의 앞 시도
     if (NEUTRAL.has(call.reason)) return;
     const key = aiTargetKey(call), at = Date.parse(call.t), failed = call.reason !== 'reported';
-    if (!failed) { allOpen = false; closed.add(key); return; }
+    if (!failed) {
+      allOpen = false; closed.add(key);
+      // 진행 점검이 성공하면 감시기가 같은 역할의 정체 점검 오류도 닫는다. 그 앞의 실패를 이어 세면 한 번 실패로 바로 다시 열린다.
+      if (call.source === 'progress') closed.add(aiTargetKey({source: 'stall', role: call.role}));
+      return;
+    }
     if (allOpen) { all.count += 1; all.targets.add(key); if (Number.isFinite(at)) all.since = at; }
     if (!closed.has(key)) {
       const run = targets.get(key) ?? {count: 0, since: null};

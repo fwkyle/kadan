@@ -13,6 +13,8 @@ import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {watchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 import {QUEUE_BANNER} from '../src/watch-queue-resume.mjs';
 import {genericDialog} from './fixtures/choice-dialog-screens.mjs';
 
@@ -108,6 +110,66 @@ test('F02 감시 범위에서 빠졌어도 아직 점검하는 카드의 오류�
   const out = await watch(makeWorld([card('a'), card('b')]), {cycles: 300, outcome: failCard('a'), readWorks: () => closed});
   assert.ok(out.checks.filter(c => c.taskId === 'a').length >= 4, JSON.stringify(out.checks));
   assert.deepEqual(out.of('감시AI오류').map(r => r[1]), ['열림'], JSON.stringify(out.of('감시AI오류')));
+});
+
+// 운영 감시기와 같은 판독기로 원장을 읽는다(배열이 아니라 손잡이). mailbox: 우편으로 보낸 발령이 섞이면 저장한 사실을 쓰지 않는 길로 간다.
+function stored(world, {mailbox = false, works = []} = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-alert-close-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  for (const e of world.entries) appendLedger(e, home);
+  if (mailbox) appendLedger({kind: 'send', role: BOSS, session: `kadan-${BOSS}`, taskId: 'm', transport: 'mailbox', by: REV, t: new Date(epoch).toISOString()}, home);
+  const reader = createWatchMailReader(home, null, {readCards: () => world.cards, readWorks: () => works, readRoles: () => []});
+  const facts = watchLedgerHandle(reader.readEntries())?.facts;
+  assert.ok(facts, '손잡이로 읽는다');
+  return {home, options: {record: e => appendLedger(e, home), readEntries: reader.readEntries, projectEntries: reader.project, readWorks: () => works}};
+}
+
+test('F02 완료가 기록됐는데 카드만 배정으로 남아도 그 카드의 진행 점검 오류는 닫힌다', async () => {
+  for (const result of ['ok', 'failed']) for (const read of ['array', 'stored', 'mailbox']) {
+    const world = makeWorld([card('a'), card('b')]), label = `${result} ${read}`;
+    const store = read === 'array' ? null : stored(world, {mailbox: read === 'mailbox'});
+    const out = await watch(world, {cycles: 140, outcome: failCard('a'), ...store?.options, onCycle: m => {
+      if (m !== 100) return;
+      const done = {kind: 'done', role: REV, taskId: 'a', executionKey: 'r/a', result, t: new Date(epoch + m * MIN).toISOString()};
+      world.entries.push(done); if (store) appendLedger(done, store.home);
+    }});
+    const rows = out.of('감시AI오류');
+    assert.deepEqual(rows.map(r => r[1]), ['열림', '닫힘'], `${label} ${JSON.stringify(rows)}`);
+    assert.equal(rows[1][0], 100, label);
+    assert.ok(!out.checks.some(c => c.taskId === 'a' && c.minute > 100), label);
+  }
+});
+
+test('F02 완료 기록이 없는 카드는 판독기로 읽어도 닫지 않는다: 업무가 닫혔거나 대기 표시인 카드', async () => {
+  const works = [{key: 'r/w', status: 'closed', owner: BOSS, executions: [{key: 'r/a'}], history: []}];
+  for (const mailbox of [false, true]) for (const closed of [false, true]) {
+    const world = makeWorld([card('a'), card('b')]), store = stored(world, {mailbox, works: closed ? works : []});
+    const out = await watch(world, {cycles: 140, outcome: failCard('a'), ...store.options, onCycle: m => {
+      if (m === 100 && !closed) world.cards = [card('a', {activity: 'waiting', activityAt: new Date(epoch + m * MIN).toISOString()}), card('b')];
+    }});
+    assert.deepEqual(out.of('감시AI오류').map(r => r[1]), ['열림'], JSON.stringify([mailbox, closed, out.of('감시AI오류')]));
+  }
+});
+
+test('F02 완료 기록된 카드의 복원한 오류도 닫히고, 같은 카드를 다시 발령한 뒤의 실패는 다시 알린다', async () => {
+  const world = makeWorld([card('a'), card('b')]);
+  await watch(world, {cycles: 80, outcome: failCard('a')});
+  assert.deepEqual(openKinds(world), ['감시AI오류']);
+  world.entries.push({kind: 'done', role: REV, taskId: 'a', executionKey: 'r/a', result: 'failed', t: new Date(epoch + 80 * MIN).toISOString()});
+  assert.deepEqual((await watch(world, {from: 80, cycles: 3, outcome: failCard('a')})).of('감시AI오류'), [[80, '닫힘']]);
+  world.entries.push({kind: 'send', role: REV, session: S, taskId: 'a', executionKey: 'r/a', by: BOSS, t: new Date(epoch + 83 * MIN).toISOString()});
+  const again = await watch(world, {from: 83, cycles: 100, outcome: failCard('a')});
+  assert.deepEqual(again.of('감시AI오류').map(r => r[1]), ['열림']);
+});
+
+test('F02 진행 점검 성공으로 닫힌 정체 점검 오류는 한 번 실패로 다시 열리지 않고, 두 번·30분을 채우면 열린다', async () => {
+  const world = makeWorld();
+  const out = await watch(world, {cycles: 260, screen: m => m < 100 || m >= 170 ? STUCK : working(m),
+    outcome: ({source}) => source === 'stall' ? 'fail' : 'ok'});
+  const rows = out.of('감시AI오류'), after = out.checks.filter(c => c.source === 'stall' && c.minute >= 170);
+  assert.deepEqual(rows.map(r => r[1]), ['열림', '닫힘', '열림'], JSON.stringify([rows, out.checks]));
+  assert.ok(after.length >= 2 && after[1].minute - after[0].minute >= 30, JSON.stringify(after));
+  assert.ok(rows[2][0] >= after[1].minute, `첫 실패(${after[0].minute}분)로 열리지 않는다: ${JSON.stringify(rows)}`);
 });
 
 test('F02 정체 점검 오류는 작업자가 다시 움직여 진행 점검이 성공하면 닫힌다', async () => {
