@@ -220,11 +220,11 @@ export function hasOpenQuestion(entries, role, sinceIso) {
 export function assessIdleStop(previousStates, observations, {
   elapsedMs, intervalMs, afterMs = IDLE_STOP_AFTER_MS, tasks = [], entries = [],
   excludedSessions = new Set(), queuedLine = () => null, backgroundGraceMs = BACKGROUND_GRACE_MS,
+  slept = elapsedMs > intervalMs * 3, // assessRoles(watch.mjs)와 같은 뜻
 }) {
   const states = new Map();
   const alerts = [];
   const held = new Set();
-  const slept = elapsedMs > intervalMs * 3;
   const taskOf = new Map(tasks.map((task) => [`kadan-${task.role}`, task]));
   for (const [session, current] of observations) {
     const task = taskOf.get(session);

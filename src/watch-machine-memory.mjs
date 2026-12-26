@@ -18,7 +18,8 @@ export function assessMachineMemory(state, sample, now) {
   const verdict = judgeMemory(sample);
   const usage = verdict.readMaxPct ?? -Infinity, stage = verdict.alarmStage;
   if (stage) {
-    const next = {...state, since: state.since ?? now,
+    // 이어받은 사고(stage 0)에서 다시 위급이면 이 감시기의 첫 위급이다: 새 사고로 울린다.
+    const next = {...state, since: state.stage ? state.since : now,
       stage: Math.max(state.stage ?? 0, stage), normalCycles: 0, lastRecoveryAt: null};
     return {state: next, ...(stage > (state.stage ?? 0) ? {alert: {...next, sample}} : {})};
   }
@@ -67,11 +68,17 @@ export function machineMemoryBody({stage, sample}, processes = []) {
 }
 
 // 이 경보의 사고 기억은 프로세스 안에만 둔다. 재시작·재부팅 뒤 첫 위급은 다시 울린다.
+// 예외 하나: 원장에 열린 채 남은 앞 감시기의 기록은 첫 관측 뒤 adopt로 이어받아, 정상으로 돌아오면 닫힘을 남긴다.
 // 원장 복원을 기다리지 않아 첫 관측·울림도 원장 읽기보다 앞선다.
 export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMachineMemory(spawn),
   notify = notifyUser, home} = {}) {
   let state = {};
   return {
+    // row: 원장에 열린 채 남은 마지막 기록. 이 감시기가 이미 자기 사고를 열었으면 그 사고가 같은 id를 닫으므로 이어받지 않는다.
+    adopt(row) {
+      if (!row || state.since != null) return;
+      state = {since: row.since ?? (Date.parse(row.t) || 0), stage: 0, openedStage: row.stage, normalCycles: 0, lastRecoveryAt: null};
+    },
     tick({now, record}) {
       let sample;
       try { sample = read(); } catch { sample = unknown('read'); }
@@ -94,7 +101,7 @@ export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMa
         }
         try {
           record({kind: 'alert', id: ID, alertKind: KIND, level: 'RED', by: 'watch',
-            recipient: '@user', since: incident.since, stage: incident.stage, delivered,
+            recipient: '@user', since: incident.since, stage: incident.stage || incident.openedStage, delivered,
             ...(text ? {text} : {}), ...(assessed.resolved ? {resolved: true} : {})});
         } catch { /* 원장 잠금도 기기 경보·감시 순회를 멈추지 않는다. */ }
         // 비서 우편함 사본은 원 경보 기록 뒤에 남긴다(사본 지연·실패가 기록을 밀지 않게). 실패는 사본 쪽이 삼킨다.
