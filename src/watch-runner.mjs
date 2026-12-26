@@ -594,13 +594,15 @@ export async function runWatch({
       if (progressFailures.length) {
         const names = (card, failure) => card.key === failure.taskId || card.id === failure.taskId;
         const identity = taskIdentity(cards);
-        const assigned = cards.filter(card => card.status === 'assigned' && progressFailures.some(([, f]) => names(card, f)));
+        const assigned = cards.filter(card => card.status === 'assigned'
+          && progressFailures.some(([, f]) => names(card, f)));
         const facts = watchLedgerHandle(entries)?.facts.mailboxTask ? null : watchScopeFacts(entries, cards);
         const rows = facts ? null : identity.project(watchCardEntries(entries, assigned));
         const openFor = (card, role) => {
           const fact = facts?.cards.get(card); // 저장한 사실에는 배정된 카드가 모두 있다
           if (facts) return fact?.role === role && Boolean(fact.sent);
-          return effectiveCardRole(card, rows, identity) === role && openTaskIds(rows, role).includes(identity.taskIdFor(card));
+          return effectiveCardRole(card, rows, identity) === role
+            && openTaskIds(rows, role).includes(identity.taskIdFor(card));
         };
         for (const [key, failure] of progressFailures)
           if (!assigned.some(card => names(card, failure) && openFor(card, failure.role))) judgeFailures.delete(key);
