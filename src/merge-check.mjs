@@ -138,6 +138,24 @@ function roleGroupKey(review, index) {
   return `anon:${index}`;
 }
 
+// 아직 풀리지 않은 SHA 없는 changes 하나. 어느 커밋을 본 지적인지 모르므로 다음 둘 중 하나면 통과로 세지 않는다.
+// (1) 이 head의 최신 pass보다 나중에 등록됐다. (2) 이 head에 pass를 낸 담당이 그 뒤에 직접 등록했고, 다시 pass를 내지 않았다.
+// reviews는 최근 것부터다. 10배 점검: 검수 목록을 한 번만 훑는다(상주 대시보드도 부르는 경로).
+function openChangesWithoutSha(reviews, headSha) {
+  const passed = new Set(), waiting = new Map();
+  for (const review of reviews) {
+    const reporter = review.reportedRole || review.role?.trim() || null;
+    if (review.outcome === 'pass' && sameCommit(review.sha, headSha)) {
+      if (waiting.has(reporter)) return waiting.get(reporter);
+      passed.add(reporter);
+    } else if (review.outcome === 'changes' && !review.sha) {
+      if (!passed.size) return review;
+      if (reporter && !passed.has(reporter) && !waiting.has(reporter)) waiting.set(reporter, review);
+    }
+  }
+  return null;
+}
+
 // PR head와 같은 커밋(SHA)을 본 검수를 묶음(roleGroupKey)별 최신 1건씩 모아 판정한다(순수 함수, 대시보드 공유).
 export function judgeReviews(reviews, headSha) {
   const passes = reviews.filter(r => r.outcome === 'pass');
@@ -181,6 +199,8 @@ export function judgeReviews(reviews, headSha) {
       reviewSha: latestChange.sha,
     };
   }
+  const unknown = openChangesWithoutSha(reviews, headSha);
+  if (unknown) return {...base, result: '검수 SHA 없음', review: unknown};
   return {...base, result: '같음', review: byRole[0], reviewSha: byRole[0].sha};
 }
 
