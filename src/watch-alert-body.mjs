@@ -182,6 +182,14 @@ function dialogRoleList(alert) {
 const backgroundNote = (alert) => Number.isFinite(alert.backgroundMs)
   ? `, 백그라운드 셸 표시 ${Math.floor(alert.backgroundMs / 60_000)}분째(${alert.backgroundCount ?? "?"}개 — 끝나지 않는 백그라운드일 수 있음)` : "";
 
+// 상위가 받는 건 2단이다: 보통은 본인에게 먼저 알렸는데도 그대로인 것이다. 본인 창이 막히는 등으로 1단이 닿지 않았으면
+// (selfUntold, 감시 순회가 적는다) 알렸다고 쓰지 않는다.
+function idleSelfText(alert) {
+  if (alert.stage !== 2) return "";
+  if (alert.selfUntold) return "; 본인에게 알린 기록 없음";
+  return `; ${Math.floor(alert.idleMinutes / 2)}분 전에 본인에게 알렸으나 그대로`;
+}
+
 export function formatAlertBody(alert, now = null) {
   if (alert.kind === "감시AI오류") return watchAIErrorBody(alert);
   // 사용자에게는 결론 한 줄(headline)만 간다. 세션·PID 목록 전체(text)는 원장의 경보 기록에 남는다. 복원한 경보에는 headline이 없다.
@@ -248,10 +256,9 @@ export function formatAlertBody(alert, now = null) {
   }
   if (alert.kind === "시작보고누락") return `시작 보고 누락 ${alert.role} / ${alert.taskId} (발령 ${alert.waitMinutes}분 경과, 실제 착수 여부 확인 후 보고 보완 필요)`;
   if (alert.kind === "놀고 있음") {
-    // 상위가 받는 건 2단이다: 본인에게 먼저 알렸는데도 그대로였다.
-    const self = alert.stage === 2 ? `; ${Math.floor(alert.idleMinutes / 2)}분 전에 본인에게 알렸으나 그대로` : "";
     const own = idleOwnText(alert);
-    return `놀고 있음 ${alert.session} (${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음${self})${own && ` — ${own}`}`;
+    const basis = `${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음${idleSelfText(alert)}`;
+    return `놀고 있음 ${alert.session} (${basis})${own && ` — ${own}`}`;
   }
   if (alert.kind === "모름" && alert.screenError) {
     return `상태 확인 필요 ${alert.session} (화면 읽기 실패: ${alert.screenError})`;
@@ -461,8 +468,7 @@ export function itemizedAlert(alert, clock, ctx = null) {
   const proceedHints = (ctx?.proceedable ?? []).slice(0, 3).map(proceedHint);
   let basis = "", todo = WATCH_ALERT_FOOTER;
   if (idle) {
-    basis = `${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음`
-      + (alert.stage === 2 ? `; ${Math.floor(alert.idleMinutes / 2)}분 전에 본인에게 알렸으나 그대로` : "");
+    basis = `${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음${idleSelfText(alert)}`;
     if (alert.stage !== 2) todo = `판을 확인하고 다음 행동을 정하라. 이대로 ${alert.idleMinutes}분 더 멈추면 상위에게 알린다.`;
   } else if (alert.kind === "정체") basis = `지문 무변화 ${alert.count}회`;
   else if (alert.kind === "일시정지중작업") basis = `카드 ${alert.cardKey ?? alert.taskId}가 일시정지인데 화면이 ${alert.streak ?? 2}순회 연속 일하는 중`;
