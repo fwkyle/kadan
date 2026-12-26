@@ -75,11 +75,11 @@ const capId = (entry) => `waiting-cap:${entry.session}:${entry.executionKey ?? e
 
 export function assessWaitingCap(previous, waitingSessions, observations, {
   elapsedMs, intervalMs, capMs = WAITING_CAP_MS, excluded = () => false, canOpen = true,
+  // 맥북이 잠든 공백은 세지 않는다(assessIdleStop과 같은 기준). 세면 깨어난 순간 모든 대기 세션이 한꺼번에 울린다.
+  slept = elapsedMs > intervalMs * 3,
 } = {}) {
   const states = new Map();
   const alerts = [];
-  // 맥북이 잠든 공백은 세지 않는다(assessIdleStop과 같은 기준). 세면 깨어난 순간 모든 대기 세션이 한꺼번에 울린다.
-  const slept = elapsedMs > intervalMs * 3;
   for (const entry of waitingSessions ?? []) {
     const id = capId(entry);
     const before = previous.get(id);

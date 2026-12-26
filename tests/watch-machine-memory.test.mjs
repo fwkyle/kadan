@@ -179,7 +179,7 @@ async function run(samples, {failure = false, old = [], times = null} = {}) {
     floor: {list: () => {
       order.push(`screen:${cycle}`); clock += 50;
       return starts.map(s => ({session: s.session, pid: s.panePid}));
-    }, read: () => `healthy output ${cycle}`},
+    }, read: () => `healthy output ${'abcdefghij'[cycle]}`}, // 움직이는 화면: 정체 점검이 끼지 않는다
     readEntries: () => { order.push(`ledger:${cycle}`); clock += 72_000; return [...starts, ...old]; },
     record: e => records.push(e), sendAlert: (...args) => roleMails.push(args),
     parents: new Map([['worker', 'boss'], ['boss', '@user']]), superRole: 'boss',

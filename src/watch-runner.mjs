@@ -373,6 +373,8 @@ export async function runWatch({
   const supervisorHealth = new SupervisorHealth();
   const supervisorLimitCarry = new Map();
   let lastCycleAt = now();
+  // lastCycleAt 뒤로 순회가 일한 시간(ms). 순회 시작 사이의 시간에서 빼야 순회 사이에 멈춰 있던 시간이 남는다.
+  let workedMs = 0;
   let lastCycleRecordedAt = null;
   // 감독 본인에게 보낼 놀고 있음 1단 알림 중 사람이 그 창에서 입력 중이라 미룬 것. 경보가 열려 있는 동안 다음 주기에 다시 시도한다.
   const pendingNudges = new Map();
@@ -414,12 +416,17 @@ export async function runWatch({
   // 이번 주기에 차례 칸 때문에 사용자 대기로 뺀 업무(주기 기록에 남는다).
   let userTurnWaits = [];
   try { while (!signal?.aborted) {
+    let began = null;
     // 원장 잠금(SQLITE_BUSY)은 원인이 식별된 실패다. 이번 주기만 건너뛰고 다음 주기에 다시 본다. 같은 오류가
     // 3주기 연속이면 멈추고 보고한다(잠긴 규칙 3). 2026-09-24 22:55: 잠금 오류 한 번에 감시가 종료됐다.
     try {
-    const cycleAt = now(),began=measure(),cpuAtStart=cpuUsage();
+    const cycleAt = now();
+    began = measure();
+    const cpuAtStart = cpuUsage();
     // 순회 사이가 크게 벌어졌으면 맥북이 잠들었던 것이다. 잠들기 전후의 인터넷 없음은 이어진 실패로 세지 않는다.
-    if (cycleAt - lastCycleAt > Math.max(60_000, intervalMs * 3)) offlineFailures.clear();
+    // 앞 순회가 일하느라 늦어진 것은 잠이 아니다(순회가 일하는 도중에 잠든 시간은 일한 시간과 가를 수 없어 함께 빠진다).
+    const pausedMs = cycleAt - lastCycleAt - workedMs, slept = pausedMs > intervalMs * 3;
+    if (pausedMs > Math.max(60_000, intervalMs * 3)) offlineFailures.clear();
     reads?.begin();
     holdTracker?.beginCycle();
     io.record.reset(); io.send.reset();
@@ -447,6 +454,11 @@ export async function runWatch({
       // 전달 실패 표시(deliveryFailures)도 지워져 다음 원장 장애를 다시 알린다.
       const unsaved = activeAlerts.filter(a => a.id === "ledger:unreadable" && !seeded.active.some(s => s.id === a.id));
       activeAlerts = [...seeded.active.filter(a => a.id !== 'machine:memory'), ...unsaved];
+      // 첫 측정·울림은 이미 끝났다. 앞 감시기가 열어 둔 기기 경보는 전용 경로가 이어받아 정상 관측 뒤 닫힘만 남긴다.
+      if (seeded.active.some(a => a.id === 'machine:memory')) {
+        machineMemory?.adopt?.(watchLedgerHandle(entries)?.lastOf('alert', 'machine:memory')
+          ?? entries.findLast(e => e?.kind === 'alert' && e.id === 'machine:memory'));
+      }
       processState = {processAlert: activeAlerts.find(a => a.id === 'process:memory') ?? null, normalCycles: 0};
       for (const [id, recipient] of seeded.recipients) if (id !== 'machine:memory') alertRecipients.set(id, recipient);
       // 재시작 전에 슈퍼에게 보낸 경보의 15분 시계와 넘김 여부를 이어받는다(위 seedAlertState 결과만 쓴다. 새 원장 읽기 없음).
@@ -571,6 +583,19 @@ export async function runWatch({
       // retryHeld는 감독 한도·선택 창 판정(suppressedSupervisorAI) 뒤에서 실행한다.
       catch { aiStoreFailed=true; }
       for (const [key,failure] of judgeFailures) if (!observedSessions.has(failure.session)) judgeFailures.delete(key);
+      // 끝났거나 다른 역할로 넘어간 카드는 다시 점검하지 않아 성공으로 닫힐 수 없다. 지금 맡은 카드의 것만 남긴다.
+      // 대기 표시로 감시 범위에서 잠깐 빠진 카드는 아직 이 역할의 카드다. 복원한 경보에는 source가 없어 열쇠로 가른다.
+      // 데이터가 10배면? 열린 점검 오류가 있는 순회에만, 그 건수 × 감시 범위의 실행 수만큼 본다.
+      const progressFailures = [...judgeFailures].filter(([key]) => key.startsWith('progress:'));
+      if (progressFailures.length) {
+        const identity = taskIdentity(cards);
+        for (const [key, failure] of progressFailures) {
+          const {card, key:cardKey} = identity.resolve(failure.taskId);
+          const held = scope.entries.some(e => e.role === failure.role && (e.executionKey ?? e.taskId) === (cardKey ?? failure.taskId))
+            || (card?.status === 'assigned' && card.activity === 'waiting' && effectiveCardRole(card, entries, identity) === failure.role);
+          if (!held) judgeFailures.delete(key);
+        }
+      }
       for (const key of offlineFailures.keys()) if (!observedSessions.has(`kadan-${key.split(':')[1]}`)) offlineFailures.delete(key);
       // 대상 제외는 사망/회복이 아니다. 이전 비교·AI 결과와 알림을 조용히 퇴역시킨다.
       for (const session of roleStates.keys()) if (!scope.sessions.has(session)) roleStates.delete(session);
@@ -620,7 +645,7 @@ export async function runWatch({
     // 계정 창은 조건이 맞으면 여기서 자동 선택한다(자동 행동 보류 중에는 누르지 않는다). 슈퍼감독 프로필 표는 창이 보인 주기에만 필요하고,
     // 원장 길이가 그대로면 다시 만들지 않는다(dialogExclusion — 거르지 않은 원장 배열 mailEntries의 길이가 기준이다).
     const choice = observationError ? {alerts:[], sessions:new Set(), handled:new Set()} : await choiceWatch.tick({
-      observations:roles.observations, entries, elapsedMs:cycleAt-lastCycleAt, intervalMs, autoAllowed:!sweepState.holding,
+      observations:roles.observations, entries, elapsedMs:cycleAt-lastCycleAt, intervalMs, slept, autoAllowed:!sweepState.holding,
       at:cycleAt, excluded:role=>dialogExcluded(role,mailEntries,parents)});
     // 선택 창이 보인 화면에는 재개 우편·큐 Enter를 넣지 않는다(전송 쪽 검사와 별개로 판정 대상에서도 뺀다).
     const actionable = choice.sessions.size ? new Map([...workerObservations].filter(([s])=>!choice.sessions.has(s))) : workerObservations;
@@ -731,7 +756,8 @@ export async function runWatch({
           withoutDrafts(workerObservations),
           cycleAt - lastCycleAt,
           intervalMs,
-          stallN
+          stallN,
+          slept
         );
     roleStates = roleAssessment.states;
     // 보안필터 경보에 현재 실행 연결을 붙인다: 이 역할의 열린 발령이 하나일 때만(여럿이면 추측하지 않는다).
@@ -744,7 +770,7 @@ export async function runWatch({
     // supervisorHealth가, 유휴는 assessSupervisorIdle이 이 상태로 판단한다.
     if (!observationError && supervisorScope) {
       const supervisorObservations = new Map([...roles.observations].filter(([s]) => supervisorScope.sessions.has(s) && !scope.sessions.has(s)));
-      supervisorStates = assessRoles(supervisorStates, supervisorObservations, cycleAt - lastCycleAt, intervalMs, stallN).states;
+      supervisorStates = assessRoles(supervisorStates, supervisorObservations, cycleAt - lastCycleAt, intervalMs, stallN, slept).states;
     }
     // 감독·슈퍼감독 사용 한도(Claude·Codex·agy) 결정식 판정:
     // 한도가 잡힌 감독은 '한도' 경보 1회만 올리고 놀고 있음(1·2단)·감독 관찰AI를 억제한다(자동 재개·자동 교대 없음).
@@ -809,7 +835,11 @@ export async function runWatch({
       offlineFailures.delete(job.key);
       if(result.ok){
         // 건너뛴 점검(책임이 사라져 요청을 만들지 않음)은 성공한 점검이 아니다. 열린 경보를 닫지 않는다.
-        if(!result.skipped){judgeFailures.delete(job.key);toolDownAlert=null;}
+        if(!result.skipped){
+          judgeFailures.delete(job.key);toolDownAlert=null;
+          // 진행 점검은 정체가 풀린 역할에만 부른다. 성공했으면 더 부르지 않을 정체 점검의 오류도 함께 닫는다.
+          if(job.candidate.source==='progress')judgeFailures.delete(`stall:${job.candidate.role}:`);
+        }
         continue;
       }
       // 점검 도구 실패(watch-ai-failures.mjs): 한 번은 원장의 호출 기록과 감시 출력에만 남기고 사람에게 보내지 않는다.
@@ -886,7 +916,8 @@ export async function runWatch({
           cycleAt - lastCycleAt,
           intervalMs,
           queuedAfterMs,
-          isSoloRole
+          isSoloRole,
+          slept
         );
     queuedStates = queuedAssessment.states;
     lap('assess');
@@ -959,7 +990,7 @@ export async function runWatch({
     const idleStopAssessment=observationError||!scope
       ? {states:idleStopStates,alerts:[]}
       : assessIdleStop(idleStopStates,workerObservations,{
-          elapsedMs:cycleAt-lastCycleAt,intervalMs,afterMs:idleStopAfterMs,tasks:scope.entries,entries:mailEntries,
+          elapsedMs:cycleAt-lastCycleAt,intervalMs,slept,afterMs:idleStopAfterMs,tasks:scope.entries,entries:mailEntries,
           excludedSessions:earlierSessions,queuedLine:queuedInputLine,
         });
     idleStopStates=idleStopAssessment.states;
@@ -1094,7 +1125,7 @@ export async function runWatch({
     const waitingCap = observationError || !scope
       ? {states: waitingCapStates, alerts: []}
       : assessWaitingCap(waitingCapStates, scope.waitingSessions, roles.observations, {
-          elapsedMs: cycleAt - lastCycleAt, intervalMs, canOpen: waitsRead,
+          elapsedMs: cycleAt - lastCycleAt, intervalMs, slept, canOpen: waitsRead,
           excluded: e => stopSessions.has(e.session) || choice.handled.has(e.session) || hasOpenQuestion(mailEntries, e.role, e.t)
             || waitsOfCard(waits, e.card, e.taskId, works, e.role).some(w => waitOfExecution(w, e.executionKey))
             || supervisorWaitsOn(e),
@@ -1592,7 +1623,9 @@ export async function runWatch({
       pendingAlerts.delete(alert.id);
       // 감독 멈춤 1단이 2단으로 올라간 것: 풀린 게 아니므로 '해소됨'을 찍지 않는다. 다만 열린 경보로 남지 않게
       // escalatedTo를 붙여 닫힘 기록만 남긴다(대시보드는 마지막 기록이 resolved면 닫힌 것으로 센다).
-      if (alert.kind === "놀고 있음" && sourceIds.has(`${alert.id}:상위`)) recordAlert(record, {...alert, escalatedTo:`${alert.id}:상위`}, null, false, true);
+      // 세션 죽음에 흡수된 경보도 같다: 역할이 돌아와 종료 의심이 풀려도 앞 경보가 현황에 열린 채 남지 않게 한다.
+      const escalatedTo = alert.kind === "놀고 있음" && sourceIds.has(`${alert.id}:상위`) ? `${alert.id}:상위` : `death:${alert.session}`;
+      recordAlert(record, {...alert, escalatedTo}, null, false, true);
     }
     for (const alert of changes.resolved) {
       if (alert.kind === "전달실패") continue;
@@ -1734,12 +1767,15 @@ export async function runWatch({
       } catch (error) { console.error(`감시 주기 기록 실패: ${error.message}`); }
     }
     lastCycleAt = cycleAt;
+    workedMs = finished - began;
     lockFailures = 0;
     } catch (error) {
       watchMetric(metrics, 'sample');
       // 주기 도중 조회 캐시가 다시 만들어진 것도 원인이 식별된 실패다. 다음 주기는 새 손잡이로 읽는다. 연속 횟수는 잠금과 함께 센다.
       const changed = isWatchViewChanged(error);
       if (!changed && !isDatabaseBusy(error)) throw error;
+      // 건너뛴 순회는 lastCycleAt을 옮기지 않으므로 그 순회가 일한 시간도 더해 둔다.
+      if (began !== null) workedMs += measure() - began;
       lockFailures++;
       const why = changed ? "감시 조회가 다시 만들어져" : "원장 잠금으로";
       print(`[watch] ${why} 이번 주기를 건너뜀 (${lockFailures}/3): ${error.message}`);

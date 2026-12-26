@@ -213,7 +213,7 @@ export class ChoiceDialogWatch {
   // 반환: alerts(이번 주기에 열려 있는 경보), sessions(선택 창이 보인 모든 세션 — 감시기가 글을 넣지 않을 창),
   //       handled(경보를 냈거나 자동 선택한 세션 — 같은 화면의 정체·멈춤·감시AI 경로에서 뺀다).
   async tick({ observations, entries = [], elapsedMs = 0, intervalMs = 0, excluded = () => false, autoAllowed = true,
-    at = null }) {
+    at = null, slept = intervalMs > 0 && elapsedMs > intervalMs * 3 }) {
     const sessions = new Set(), handled = new Set(), alerts = [], accounts = [];
     const states = new Map(), shown = new Map(), stuck = [], reasons = [];
     const keep = (session, seen, { handled: done = false, alert = null, stuck: reason } = {}) => {
@@ -223,7 +223,6 @@ export class ChoiceDialogWatch {
       if (reason !== undefined) stuck.push(seen.role);
       if (reason) reasons.push([seen.role, reason]);
     };
-    const slept = intervalMs > 0 && elapsedMs > intervalMs * 3;
     for (const [session, seen] of observations) {
       const unreadable = seen?.alive !== true || typeof seen.screen !== "string" || seen.screen.trim() === "";
       const otherPid = seen?.expectedPid != null && String(seen.pid) !== String(seen.expectedPid);

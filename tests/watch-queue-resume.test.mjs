@@ -252,8 +252,8 @@ test('watch 순회: 입력큐 경보가 열린 채 화면을 못 읽은 순회�
     assert.deepEqual([cleared.queue,cleared.mails],[[[0,'열림'],[3,'해소']],[[0,'boss']]],label);
     // 못 읽은 채 세션이 죽으면 죽음 경보가 대신하고(흡수), 카드가 범위를 벗어나면 붙들지 않는다(범위 이탈은 '감시제외'로 닫힌다).
     const dead=await watchRun({cycles:4,enter,plan:c=>({screen:c<2?banner:blind}),liveAt:c=>c<2});
-    // 흡수는 원장에 따로 적지 않는다(기존 동작). 붙들지 않는 것은 아래 tick 시험이 본다.
-    assert.deepEqual([dead.queue,dead.open.includes('죽음')],[[[0,'열림']],true],label);
+    // 흡수도 원장에 닫힘 한 줄을 남긴다(12-25 F13: 남기지 않으면 역할이 돌아온 뒤에도 현황에 열린 채 남는다). 붙들지 않는 것은 아래 tick 시험이 본다.
+    assert.deepEqual([dead.queue,dead.open],[[[0,'열림'],[2,'해소']],['죽음']],label);
     const left=await watchRun({cycles:4,enter,plan:c=>({screen:c<2?banner:blind}),cardAt:c=>c<2?{}:{status:'done'}});
     assert.deepEqual([left.queue,left.open.includes('입력큐')],[[[0,'열림']],false],label);
     assert.equal(left.mails.length,1,label);

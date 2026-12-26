@@ -141,11 +141,12 @@ export function assessRoles(
   currentObservations,
   elapsedMs,
   intervalMs,
-  stallN
+  stallN,
+  // 순회 사이에 맥이 잠들었는가. 감시기는 앞 순회가 일한 시간을 뺀 값으로 정해 넘긴다(안 넘기면 순회 시작 사이의 시간으로 본다).
+  slept = elapsedMs > intervalMs * 3
 ) {
   const states = new Map();
   const alerts = [];
-  const slept = elapsedMs > intervalMs * 3;
   const sessions = new Set([
     ...previousStates.keys(),
     ...currentObservations.keys(),
@@ -319,11 +320,11 @@ export function assessQueuedInput(
   intervalMs,
   queuedAfterMs,
   // excluded(role): 큐 대기 경보에서 빼는 역할. 자유 세션(solo)은 사람이 직접 쓰는 창이라 뺀다(감시기가 접어 둔 프로필 표로 판정한다).
-  excluded = () => false
+  excluded = () => false,
+  slept = elapsedMs > intervalMs * 3 // assessRoles와 같은 뜻
 ) {
   const states = new Map();
   const alerts = [];
-  const slept = elapsedMs > intervalMs * 3;
   for (const [session, current] of currentObservations) {
     if (excluded(current?.role)) continue;
     const line =

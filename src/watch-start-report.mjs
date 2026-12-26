@@ -1,5 +1,6 @@
 import {watchScopeFacts} from './watch-scope-facts.mjs';
 import {watchCardEntries, watchLedgerFold, watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {startReportSettled} from './watch-cycle-folds.mjs';
 import {doneEvidence} from './done-evidence.mjs';
 import {taskIdentity,taskConnectionError} from './task-identity.mjs';
 import {workEntries,effectiveCardRole} from './handover-state.mjs';
@@ -12,7 +13,7 @@ export function alertedStartReports(entries){
  if (saved) return new Set([...saved].filter(([, resolved]) => resolved).map(([id]) => id));
  const latest=new Map();
  for(const e of watchLedgerHandle(entries)?.kind(['alert'])??entries??[])if(e?.kind==='alert'&&typeof e.id==='string'&&e.id.startsWith('start-report:'))latest.set(e.id,e);
- return new Set([...latest.values()].filter(e=>e.resolved===true).map(e=>e.id));
+ return new Set([...latest.values()].filter(startReportSettled).map(e=>e.id));
 }
 // states: 감시기가 이번 실행에서 관찰한 세션 상태(unchangedMs). 새 경보는 화면이 유예 시간만큼 멈춰 있을 때만 만든다.
 // active: 이미 울려서 살아 있는 경보 id. 재시작 뒤 복원된 경보는 화면 관찰이 다시 쌓이기 전이라도 조건이 남아 있으면 유지한다.

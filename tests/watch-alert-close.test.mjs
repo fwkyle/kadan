@@ -1,0 +1,322 @@
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {setImmediate} from 'node:timers/promises';
+import {runWatch} from '../src/watch-runner.mjs';
+import {createMachineMemoryWatch, readMachineMemory} from '../src/watch-machine-memory.mjs';
+import {seedAlertState} from '../src/watch-alert-body.mjs';
+import {openAlerts} from '../src/dashboard-band.mjs';
+import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {QUEUE_BANNER} from '../src/watch-queue-resume.mjs';
+import {genericDialog} from './fixtures/choice-dialog-screens.mjs';
+
+// 풀린 경보가 현황에 열린 채 남던 세 곳(점검 오류·기기 메모리·죽음에 흡수)과, 느린 순회를 잠든 시간으로 읽던 곳을 감시 순회로 본다.
+// 가짜 시계·가짜 화면·가짜 점검 AI만 쓴다. 역할 이름은 운영 이름이 아닌 가짜다.
+const REV = 'q-rev', BOSS = 'q-boss', S = `kadan-${REV}`;
+const parents = new Map([[REV, BOSS], [BOSS, '@user']]);
+const MIN = 60_000, epoch = Date.parse('2026-12-26T00:00:00Z');
+const letters = n => [...String(n)].map(d => 'ghijklmnop'[d]).join(''); // 숫자만 바뀐 화면은 변화로 치지 않는다
+const IDLE = '────────\n❯\n────────\nworkspace\nmodel\npermissions';
+// 입력창이 보이면 '멈춤'(상태 줄 판정)이, 보이지 않으면 '정체'(화면 지문 판정)가 맡는다.
+const STUCK = '멈춘 화면\n마지막 도구 출력', PROMPT = `멈춘 화면\n\n${IDLE}`;
+const working = m => `⏺ 작업 ${letters(m)}\n\n✻ Working… (${m}m 0s · esc to interrupt)\n\n${IDLE}`;
+const card = (id, extra = {}) => ({id, key: `r/${id}`, role: REV, board: 'q', status: 'assigned', workType: 'execution',
+  activity: 'running', activityRole: REV, activityAt: new Date(epoch).toISOString(), at: new Date(epoch).toISOString(), by: REV, ...extra});
+
+// 같은 world로 from을 바꿔 다시 부르면 감시기 재시작이다(원장·카드는 그대로, 감시기 메모리만 새것).
+function makeWorld(cards = [card('a')]) {
+  const t = new Date(epoch).toISOString();
+  return {cards, entries: [
+    {kind: 'start', role: REV, session: S, panePid: 1, t}, {kind: 'start', role: BOSS, session: `kadan-${BOSS}`, panePid: 2, t},
+    ...cards.map(c => ({kind: 'send', role: REV, session: S, taskId: c.id, executionKey: c.key, by: BOSS, t}))]};
+}
+// alive·pid·screen(분): 작업자 세션. outcome({source, taskId, minute}) → 'ok' | 'fail': 점검 AI 결과.
+// work(순회)·pause(순회): 그 순회가 일한 시간·쉰 시간(ms). 둘 다 벽시계와 재는 시계를 같이 움직인다(실제 맥과 같다).
+async function watch(world, {from = 0, cycles, onCycle = () => {}, alive = () => true, pid = () => 1, screen = working,
+  outcome = () => 'ok', work = () => 0, pause = () => MIN, record = () => {}, judge = true, machineMemory = null, ...options}) {
+  const controller = new AbortController(), records = [], mails = [], user = [], checks = [];
+  let at = epoch + from * MIN, cycle = 0;
+  const minute = () => Math.round((at - epoch) / MIN);
+  const write = e => { const row = {t: new Date(at).toISOString(), ...e}; records.push({...row, minute: minute()}); world.entries.push(row); record(row); };
+  const ai = {reports: {retire: () => {}}, run: async ({source, role, session, taskId}) => {
+    const ok = outcome({source, taskId, minute: minute()}) === 'ok', requestId = `req-${world.entries.length}`;
+    checks.push({minute: minute(), source, taskId, ok});
+    write({kind: 'watch-ai-call', by: 'watch', requestId, role, session, source, taskId: taskId ?? null, reason: ok ? 'reported' : 'call-failed'});
+    return {ok, reason: ok ? 'reported' : 'call-failed', requestId, deliveredRecipients: []};
+  }};
+  const load = os.loadavg; os.loadavg = () => [0, 0, 0];
+  try {
+    await runWatch({signal: controller.signal, intervalMs: MIN, stallN: 2, stallAfterMs: 5 * MIN, parents, routes: new Map(), superRole: BOSS,
+      ...(judge ? {judgeCmd: 'fake', ai} : {}), machineMemory, now: () => at, measure: () => at - epoch, record: write,
+      floor: {list: () => { at += work(cycle); return [...(alive(minute()) ? [{session: S, pid: pid(minute())}] : []),
+        {session: `kadan-${BOSS}`, pid: 2}]; },
+      read: session => session === S ? screen(minute()) : working(minute())},
+      readEntries: () => { if (!cycle) onCycle(minute(), world); return [...world.entries]; }, readCards: () => world.cards, readWorks: () => [],
+      sendAlert: (role, message) => mails.push({role, message, minute: minute()}), print: () => {},
+      spawn: (command, args) => { if (command === 'osascript') user.push({minute: minute(), text: String(args?.[1] ?? '')}); return {status: 0, stdout: ''}; },
+      sleep: async () => { await setImmediate(); at += pause(cycle); if (++cycle >= cycles) controller.abort(); else onCycle(minute(), world); },
+      ...options});
+  } finally { os.loadavg = load; }
+  const alerts = records.filter(e => e.kind === 'alert');
+  return {records, alerts, mails, user, checks, end: minute(),
+    of: kind => alerts.filter(e => e.alertKind === kind).map(e => [e.minute, e.resolved === true ? '닫힘' : '열림'])};
+}
+const openKinds = world => openAlerts(world.entries).items.map(a => a.kind).sort();
+
+// ── 12-26 F02 ──
+// 카드 a의 점검이 계속 실패하다가 minute부터 a가 끝나고 b를 맡는다.
+const switchCard = minute => (m, world) => {
+  if (m < minute || world.switched) return;
+  world.switched = true;
+  world.cards = [card('a', {status: 'done', activity: 'done'}), card('b')];
+  const t = new Date(epoch + m * MIN).toISOString();
+  world.entries.push({kind: 'done', role: REV, taskId: 'a', executionKey: 'r/a', result: 'ok', t},
+    {kind: 'send', role: REV, session: S, taskId: 'b', executionKey: 'r/b', by: BOSS, t});
+};
+const failCard = id => ({source, taskId}) => source === 'progress' && taskId === id ? 'fail' : 'ok';
+
+test('F02 끝난 카드의 진행 점검 오류는 작업자가 다음 카드를 맡으면 닫힌다', async () => {
+  const world = makeWorld();
+  const out = await watch(world, {cycles: 200, onCycle: switchCard(100), outcome: failCard('a')});
+  const rows = out.of('감시AI오류');
+  assert.equal(rows.length, 2, JSON.stringify(rows));
+  assert.ok(rows[0][0] < 100 && rows[0][1] === '열림');
+  assert.deepEqual(rows[1], [100, '닫힘']);
+  assert.deepEqual(openKinds(world), []);
+});
+
+test('F02 실패가 이어지는 지금 카드의 점검 오류는 닫히지 않는다 — 다른 카드를 더 맡거나 그 카드가 대기 표시여도 같다', async () => {
+  const same = makeWorld();
+  assert.deepEqual((await watch(same, {cycles: 200, outcome: failCard('a')})).of('감시AI오류').map(r => r[1]), ['열림']);
+  // 카드 둘을 함께 맡고 a만 실패하다가, a가 대기 표시로 감시 범위에서 잠깐 빠진다. 아직 이 역할의 카드다.
+  const two = makeWorld([card('a'), card('b')]);
+  const out = await watch(two, {cycles: 200, outcome: failCard('a'), onCycle: (m, w) => {
+    if (m === 120) w.cards = [card('a', {activity: 'waiting', activityAt: new Date(epoch + m * MIN).toISOString()}), card('b')];
+  }});
+  assert.deepEqual(out.of('감시AI오류').map(r => r[1]), ['열림'], JSON.stringify(out.checks));
+});
+
+test('F02 정체 점검 오류는 작업자가 다시 움직여 진행 점검이 성공하면 닫힌다', async () => {
+  const world = makeWorld();
+  const out = await watch(world, {cycles: 220, screen: m => m < 100 ? STUCK : working(m),
+    outcome: ({source}) => source === 'stall' ? 'fail' : 'ok'});
+  const rows = out.of('감시AI오류'), first = out.checks.find(c => c.source === 'progress' && c.ok && c.minute >= 100);
+  assert.equal(rows.length, 2, JSON.stringify([rows, out.checks]));
+  assert.ok(rows[0][0] < 100 && rows[1][1] === '닫힘' && rows[1][0] - first.minute <= 1, JSON.stringify([rows, first]));
+  assert.ok(!openKinds(world).includes('감시AI오류'));
+});
+
+test('F02 진행 점검이 실패하면 정체 점검 오류를 닫지 않는다', async () => {
+  const world = makeWorld();
+  const out = await watch(world, {cycles: 130, screen: m => m < 100 ? STUCK : working(m), outcome: () => 'fail'});
+  assert.ok(out.alerts.some(a => a.id === `ai-call:stall:${REV}:` && !a.resolved));
+  assert.ok(!out.alerts.some(a => a.id === `ai-call:stall:${REV}:` && a.resolved));
+});
+
+test('F02 감시기 재시작으로 복원한 점검 오류도 같은 규칙으로 닫히고, 지금 카드의 것은 남는다', async () => {
+  const world = makeWorld();
+  await watch(world, {cycles: 80, outcome: failCard('a')});
+  assert.deepEqual(openKinds(world), ['감시AI오류']);
+  // 같은 카드 그대로 재시작: 닫히지도 다시 울리지도 않는다.
+  const kept = await watch(world, {from: 80, cycles: 10, outcome: failCard('a')});
+  assert.deepEqual(kept.of('감시AI오류'), []);
+  // 카드를 바꾼 뒤 재시작: 첫 순회에 닫힌다.
+  switchCard(90)(90, world);
+  const changed = await watch(world, {from: 90, cycles: 3, outcome: failCard('a')});
+  assert.deepEqual(changed.of('감시AI오류'), [[90, '닫힘']]);
+  // 정체 점검 오류도 재시작 뒤 진행 점검 성공으로 닫힌다.
+  const stalled = makeWorld();
+  await watch(stalled, {cycles: 80, screen: () => STUCK, outcome: () => 'fail'});
+  assert.ok(openKinds(stalled).includes('감시AI오류'));
+  await watch(stalled, {from: 80, cycles: 60});
+  assert.ok(!openKinds(stalled).includes('감시AI오류'), JSON.stringify(openKinds(stalled)));
+});
+
+// ── 12-26 F10 ──
+const sysctl = pct => ['kern.memorystatus_vm_pressure_level: 1',
+  'vm.swapusage: total = 9216.00M  used = 7498.31M  free = 1717.69M  (encrypted)',
+  `vm.compressor.segment.total: ${pct * 10}`, 'vm.compressor.segment.limit: 1000',
+  'vm.compressor.pages_compressed: 200', 'vm.compressor.pages_compressed_limit: 1000'].join('\n') + '\n';
+// 맥 경로: 실제 readMachineMemory를 platform 'darwin'으로 부르고 명령 실행만 가짜로 바꾼다. 부른 명령을 센다.
+function mac(samples) {
+  const commands = [], notices = [];let n = 0;
+  const spawn = command => {
+    commands.push(command);
+    return command === '/usr/sbin/sysctl' ? {status: 0, stdout: sysctl(samples[Math.min(n++, samples.length - 1)])} : {status: 0, stdout: ''};
+  };
+  return {commands, notices, machine: createMachineMemoryWatch({spawn, read: () => readMachineMemory(spawn, 'darwin'),
+    notify: (text, _spawn, opts) => { notices.push({text, key: opts.key}); return {via: 'system', error: null}; }})};
+}
+const memoryRun = async (world, samples, options = {}) => {
+  const m = mac(samples), out = await watch(world, {cycles: samples.length, judge: false, machineMemory: m.machine, ...options});
+  return {...out, ...m, memory: out.of('기기메모리')};
+};
+
+test('F10 기기 메모리 경보가 열린 채 재시작해도 정상 관측 2번 뒤 닫힘이 원장에 남는다(맥 경로)', async () => {
+  const world = makeWorld();
+  assert.deepEqual((await memoryRun(world, [98])).memory, [[0, '열림']]);
+  const since = world.entries.find(e => e.id === 'machine:memory').since;
+  const after = await memoryRun(world, [40, 40, 40, 40], {from: 5});
+  // 첫 측정은 원장을 읽기 전이라 세지 않는다. 이어받은 뒤의 두 번이 회복이다.
+  assert.deepEqual(after.memory, [[7, '닫힘']]);
+  const closed = after.alerts.find(a => a.id === 'machine:memory');
+  assert.deepEqual([closed.since, closed.stage, closed.recipient, closed.delivered], [since, 2, '@user', false], '닫힘은 앞 사고의 것이다');
+  assert.deepEqual([after.notices, after.mails, after.user], [[], [], []], '닫힘은 알림을 내지 않는다');
+  assert.deepEqual(openKinds(world), []);
+  // 이 경보의 판정은 sysctl만 읽는다. vm_stat·memory_pressure는 이 길에 없다.
+  assert.deepEqual([...new Set(after.commands)], ['/usr/sbin/sysctl']);
+  // 닫힌 뒤 다시 켜면 이어받을 것이 없다.
+  assert.deepEqual((await memoryRun(world, [40, 40, 40], {from: 20})).memory, []);
+});
+
+for (const pct of [90, 97, 98]) {
+  test(`F10 재시작 직후 아직 ${pct}%면 첫 측정에서 한 번만 울리고, 닫혔다 다시 울리지 않는다`, async () => {
+    const world = makeWorld();
+    await memoryRun(world, [98]);
+    const after = await memoryRun(world, [pct, pct, pct, 40, 40], {from: 5});
+    assert.deepEqual(after.memory, [[5, '열림'], [9, '닫힘']]);
+    assert.equal(after.notices.length, 1);
+    assert.equal(after.alerts[0].since, epoch + 5 * MIN, '재시작 뒤 첫 위급은 지금처럼 새 사고다');
+    assert.deepEqual(openKinds(world), []);
+  });
+}
+
+test('F10 재시작 뒤 80~90% 사이에서는 닫지도 울리지도 않고, 다시 90%가 되면 첫 위급으로 한 번 울린다', async () => {
+  const world = makeWorld();
+  await memoryRun(world, [98]);
+  const after = await memoryRun(world, [85, 40, 85, 92, 92, 40, 40], {from: 5});
+  assert.deepEqual(after.memory, [[8, '열림'], [11, '닫힘']]);
+  assert.deepEqual([after.notices.length, after.alerts[0].stage, after.alerts[0].since], [1, 1, epoch + 8 * MIN]);
+  assert.deepEqual(openKinds(world), []);
+});
+
+test('F10 열린 기록이 없으면 이어받지 않고, 원장을 늦게 읽어도 그 뒤 정상 관측 2번으로 닫는다', async () => {
+  assert.deepEqual((await memoryRun(makeWorld(), [40, 40, 40, 40])).memory, []);
+  const world = makeWorld();
+  await memoryRun(world, [98]);
+  let reads = 0;
+  const late = await memoryRun(world, [40, 40, 40, 40], {from: 5,
+    readEntries: () => { if (++reads <= 1) throw new Error('원장 읽기 실패'); return [...world.entries]; }});
+  assert.deepEqual(late.memory, [[8, '닫힘']]);
+});
+
+// ── 12-25 F13 ──
+const cut = `• Reconnecting... 2/5 (9m 34s • esc to interrupt)\n\n› `;
+test('F13 세션 죽음에 흡수된 경보는 escalatedTo 닫힘 한 줄을 남기고, 역할이 돌아오면 열린 경보가 없다', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-absorb-')), repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-absorb-repo-')));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  const world = makeWorld();
+  // 오늘 패널은 역할이 맡은 살아 있는 실행 카드로 경보를 고른다. 같은 홈에 카드를 하나 둔다.
+  const cards = new CardStore(home), made = cards.create({repo: 'r', id: 'a', repoPath: repo, title: '실행', body: '# 실행', by: '사람'});
+  cards.update(made.key, {status: 'assigned', scope: '범위', board: 'q', role: REV, rallyId: 'q', rallyTitle: '묶음',
+    rallyRound: '1', rallyStep: 'implementation'}, {revision: made.revision, by: BOSS, note: '배정'});
+  for (const e of world.entries) appendLedger(e, home);
+  const url = new URL('http://localhost/api/dashboard/today'); url.searchParams.append('project', repo);
+  const today = () => createDashboardTodayReader(home, {listSessions: () => []})(url).attention.alerts.items.map(a => a.id);
+  const seen = {};
+  // 2~4분 끊김, 5~8분 세션 없음, 9분에 다시 띄워 정상.
+  const out = await watch(world, {cycles: 14, judge: false, record: e => appendLedger(e, home), alive: m => m < 5 || m > 8, pid: m => m > 8 ? 11 : 1,
+    screen: m => m >= 2 && m < 5 ? cut : working(m), onCycle: (m, w) => {
+      if (m === 5) seen.cut = today();
+      if (m === 8) seen.dead = today();
+      if (m !== 9) return;
+      // 역할을 다시 띄우고 같은 카드를 다시 발령한다.
+      const t = new Date(epoch + m * MIN).toISOString();
+      for (const row of [{kind: 'start', role: REV, session: S, panePid: 11, t},
+        {kind: 'send', role: REV, session: S, taskId: 'a', executionKey: 'r/a', by: BOSS, t}]) { w.entries.push(row); appendLedger(row, home); }
+    }});
+  const id = out.alerts.find(a => a.alertKind === '끊김').id, death = `death:${S}`;
+  assert.deepEqual(out.of('끊김'), [[2, '열림'], [5, '닫힘']], '흡수된 경보마다 닫힘은 한 줄이다');
+  assert.deepEqual(out.of('죽음'), [[5, '열림'], [9, '닫힘']]);
+  const closed = out.alerts.find(a => a.id === id && a.resolved);
+  assert.deepEqual([closed.escalatedTo, closed.recipient, closed.delivered], [death, null, false]);
+  // 새 종류·새 칸이 없다: 칸은 놀고 있음 1단 승격의 닫힘 줄이 쓰는 것뿐이다.
+  assert.deepEqual(Object.keys(closed).filter(k => k !== 'minute' && closed[k] !== undefined).sort(),
+    ['alertKind', 'by', 'delivered', 'escalatedTo', 'id', 'kind', 'level', 'recipient', 'resolved', 'role', 'session', 't']);
+  assert.deepEqual([seen.cut, seen.dead], [[id], [death]], '오늘 패널: 죽어 있는 동안에는 종료 의심만 열려 있다');
+  assert.deepEqual([openKinds(world), today(), seedAlertState(world.entries).active], [[], [], []]);
+  assert.deepEqual(openAlerts(readLedger(home)).items, []);
+  // 흡수는 새 알림이 아니다: 받은 우편은 끊김·종료 의심 각 1통.
+  assert.deepEqual(out.mails.map(m => m.minute), [2, 5]);
+  // 다시 켜도 되살아나거나 다시 닫지 않는다.
+  assert.deepEqual((await watch(world, {from: 14, cycles: 3, judge: false, pid: () => 11})).alerts, []);
+});
+
+test('F13 사용자에게 갔던 경보가 죽음에 흡수될 때 사용자 알림·디스코드 글 고치기가 새로 나가지 않는다', async () => {
+  // 상위가 없는 관계표라 경보가 사용자에게 간다. 알림 정책이 기록하는 가짜 받는 곳(KADAN_TEST_NOTIFY_SINK)으로 종류를 센다.
+  const sink = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-absorb-sink-')), 'notify.jsonl');
+  const before = process.env.KADAN_TEST_NOTIFY_SINK; process.env.KADAN_TEST_NOTIFY_SINK = sink;
+  const lines = () => { try { return fs.readFileSync(sink, 'utf8').trim().split('\n').map(l => JSON.parse(l).message); } catch { return []; } };
+  const world = makeWorld(), counts = {};
+  try {
+    const out = await watch(world, {cycles: 8, judge: false, parents: new Map([[REV, '@user']]), superRole: null, alive: m => m < 5,
+      screen: m => m >= 2 ? cut : working(m), onCycle: m => { counts[m] = lines(); }});
+    assert.deepEqual(out.of('끊김'), [[2, '열림'], [5, '닫힘']]);
+    assert.equal(counts[5].filter(m => m.includes('끊김')).length, 1, JSON.stringify(counts[5]));
+    const added = lines().slice(counts[5].length);
+    assert.ok(added.length > 0 && added.every(m => m.includes('세션 종료 의심')), JSON.stringify(added));
+    assert.ok(!lines().some(m => m.includes('해결됨')), '해결됨으로 고치지 않는다');
+  } finally { if (before === undefined) delete process.env.KADAN_TEST_NOTIFY_SINK; else process.env.KADAN_TEST_NOTIFY_SINK = before; }
+});
+
+test('F13 흡수된 시작 보고 누락은 해소가 아니다: 같은 발령·같은 세션이 돌아와 다시 멈추면 지금처럼 다시 알린다', async () => {
+  const world = makeWorld([card('a', {activity: undefined, activityAt: undefined, activityRole: undefined})]);
+  const out = await watch(world, {cycles: 40, judge: false, startReportGraceMs: 5 * MIN, alive: m => m < 15 || m > 17, screen: () => STUCK});
+  const rows = out.of('시작보고누락');
+  assert.deepEqual(rows.map(r => r[1]), ['열림', '닫힘', '열림'], JSON.stringify(rows));
+  assert.equal(rows[1][0], 15);
+});
+
+// ── 12-25 F14 ──
+const frozen = () => STUCK, prompt = () => PROMPT;
+const has = (out, kind) => out.alerts.some(a => a.alertKind === kind && !a.resolved);
+test('F14 순회가 일하느라 간격의 3배를 넘긴 것은 잠든 시간이 아니다: 정체·멈춤 시간이 쌓인다', async () => {
+  // 순회마다 3분 일하고 1분 쉰다(시작 사이 4분 > 간격 1분의 3배).
+  const slow = await watch(makeWorld(), {cycles: 8, judge: false, screen: frozen, work: () => 3 * MIN});
+  assert.ok(has(slow, '정체'), JSON.stringify(slow.alerts.map(a => [a.minute, a.alertKind])));
+  const idle = await watch(makeWorld(), {cycles: 5, judge: false, screen: prompt, work: () => 3 * MIN});
+  assert.ok(has(idle, '멈춤'), JSON.stringify(idle.alerts.map(a => [a.minute, a.alertKind])));
+  // 느린 순회가 한 번만 끼어도 쌓인 시간을 버리지 않는다: 끼지 않은 때와 같은 순회에 울린다.
+  const once = await watch(makeWorld(), {cycles: 5, judge: false, screen: frozen, work: c => c === 1 ? 4 * MIN : 0});
+  assert.ok(has(once, '정체'), JSON.stringify(once.alerts.map(a => [a.minute, a.alertKind])));
+});
+
+test('F14 같은 값을 쓰는 큐 대기·대기 시간 상한·선택 창도 느린 순회에서 쌓이고, 매번 잠들면 쌓이지 않는다', async () => {
+  const asleep = {work: () => 0, pause: () => 10 * MIN}, slow = {work: () => 3 * MIN};
+  const waiting = () => makeWorld([card('a', {activity: 'waiting', activityAt: new Date(epoch + 1).toISOString(), note: '답 대기'})]);
+  for (const [kind, world, cycles, screen] of [
+    ['큐대기', makeWorld, 6, () => `이전 출력\n❭ ${QUEUE_BANNER}\n`],
+    ['대기중장기정지', waiting, 20, () => STUCK],
+    ['선택창', makeWorld, 2, () => genericDialog()]]) {
+    const run = timing => watch(world(), {cycles, judge: false, screen, ...timing});
+    const out = await run(slow);
+    assert.ok(has(out, kind), `${kind} ${JSON.stringify(out.alerts.map(x => [x.minute, x.alertKind]))}`);
+    assert.ok(!has(await run(asleep), kind), kind);
+  }
+});
+
+test('F14 순회 사이에 오래 멈춘 것(맥북 덮개)은 지금처럼 잠든 시간이다: 느린 순회와 겹쳐도 세지 않는다', async () => {
+  for (const work of [() => 0, () => 3 * MIN]) for (const screen of [frozen, prompt]) {
+    const slept = await watch(makeWorld(), {cycles: 6, judge: false, screen, work, pause: () => 10 * MIN});
+    assert.deepEqual(slept.alerts.filter(a => ['정체', '멈춤'].includes(a.alertKind)), [], '매번 잠들면 쌓이지 않는다');
+  }
+  // 경계: 쉰 시간이 간격의 딱 3배면 잠이 아니고, 넘으면 잠이다.
+  const edge = extra => watch(makeWorld(), {cycles: 5, judge: false, screen: frozen, work: () => 2 * MIN, pause: () => 3 * MIN + extra});
+  assert.ok(has(await edge(0), '정체'));
+  assert.ok(!has(await edge(1), '정체'));
+});
+
+test('F14 원장 잠금으로 건너뛴 느린 순회도 일한 시간으로 뺀다', async () => {
+  const busy = Object.assign(new Error('database is locked'), {errcode: 5}), world = makeWorld();
+  let n = 0;
+  // 셋째 순회는 화면 목록을 읽느라 4분을 쓴 뒤 원장 잠금으로 버려진다.
+  const out = await watch(world, {cycles: 6, judge: false, screen: frozen, work: c => c === 2 ? 4 * MIN : 0,
+    readDecisions: () => { if (n++ === 2) throw busy; return []; }});
+  assert.ok(has(out, '정체'), JSON.stringify(out.alerts.map(a => [a.minute, a.alertKind])));
+});
