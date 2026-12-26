@@ -213,6 +213,8 @@ export function Ledger({ url }: { url: URL }) {
     previousCursor?: string | null;
   }>("ledger?" + url.searchParams),
     data = resource.data;
+  // 새 기록은 맨 위에 끼어들어 화면 순번을 민다. 가장 오래된 기록부터 센 순번은 그대로라 펼친 줄이 유지된다.
+  const fromOldest = data ? data.total - (data.page - 1) * (data.pageSize ?? 50) : 0;
   return (
     <section>
       <h1>활동 기록</h1>
@@ -260,7 +262,7 @@ export function Ledger({ url }: { url: URL }) {
       ) : (
         <>
           {data.items.map((event, i) => (
-            <details key={event.at + event.kind + i}>
+            <details key={[event.at, event.kind, event.target, fromOldest - i].join("|")}>
               <summary>
                 {time(event.at)} · {event.label} · {event.by} → {event.target}
                 <span className="preview">{event.summary}</span>

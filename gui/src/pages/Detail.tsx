@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { usePaneScroll } from "../scroll";
 import { useResource } from "../resource";
-import type { DetailData, Mail } from "../types";
+import type { DetailData, HistoryEntry, Mail } from "../types";
 import {
   ActionForm,
   AppContext,
@@ -32,6 +32,16 @@ export function MailBody({ mail }: { mail: Mail }) {
       )}
     </>
   );
+}
+// 변경 이력 줄의 key. 새 기록은 위에 쌓이고, 다시 발령하면 가운데 '지시 전달' 줄이 빠지기도 해 전체 순번은 밀린다.
+// 그래서 기록 내용으로 가르고, 시각·종류·기록자가 같은 줄끼리만 오래된 것부터 센다.
+function historyKeys(history: HistoryEntry[]) {
+  const seen = new Map<string, number>();
+  return [...history].reverse().map((h) => {
+    const id = [h.at, h.kind || h.action, h.by].join("|"), nth = (seen.get(id) ?? 0) + 1;
+    seen.set(id, nth);
+    return id + "|" + nth;
+  }).reverse();
 }
 export default function Detail({ card, url, onDraft }: {
   card: string;
@@ -73,6 +83,7 @@ export default function Detail({ card, url, onDraft }: {
     return () => window.removeEventListener("keydown", escape);
   }, [expanded, close, updateView]);
   const data = resource.data;
+  const rowKeys = historyKeys(data?.history ?? []);
   useEffect(() => {
     if (!data || !tab) return;
     const target = panel.current?.querySelector<HTMLDetailsElement>(
@@ -306,7 +317,7 @@ export default function Detail({ card, url, onDraft }: {
               </details>
             )}
             {data.history.map((h, i) => (
-              <details key={i}>
+              <details key={rowKeys[i]}>
                 <summary>
                   {time(h.at)} · {h.kind || h.action || "기록"} ·{" "}
                   {h.by || "모름"}
