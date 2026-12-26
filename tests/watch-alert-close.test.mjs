@@ -102,6 +102,14 @@ test('F02 실패가 이어지는 지금 카드의 점검 오류는 닫히지 않
   assert.deepEqual(out.of('감시AI오류').map(r => r[1]), ['열림'], JSON.stringify(out.checks));
 });
 
+test('F02 감시 범위에서 빠졌어도 아직 점검하는 카드의 오류는 닫았다 다시 울리지 않는다', async () => {
+  // 업무는 닫혔지만 카드는 이 역할에 배정된 채 실행 중이다. 진행 점검은 이 카드를 계속 부른다.
+  const closed = [{key: 'r/w', status: 'closed', owner: BOSS, executions: [{key: 'r/a'}], history: []}];
+  const out = await watch(makeWorld([card('a'), card('b')]), {cycles: 300, outcome: failCard('a'), readWorks: () => closed});
+  assert.ok(out.checks.filter(c => c.taskId === 'a').length >= 4, JSON.stringify(out.checks));
+  assert.deepEqual(out.of('감시AI오류').map(r => r[1]), ['열림'], JSON.stringify(out.of('감시AI오류')));
+});
+
 test('F02 정체 점검 오류는 작업자가 다시 움직여 진행 점검이 성공하면 닫힌다', async () => {
   const world = makeWorld();
   const out = await watch(world, {cycles: 220, screen: m => m < 100 ? STUCK : working(m),

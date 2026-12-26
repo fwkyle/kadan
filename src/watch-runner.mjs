@@ -456,8 +456,9 @@ export async function runWatch({
       activeAlerts = [...seeded.active.filter(a => a.id !== 'machine:memory'), ...unsaved];
       // 첫 측정·울림은 이미 끝났다. 앞 감시기가 열어 둔 기기 경보는 전용 경로가 이어받아 정상 관측 뒤 닫힘만 남긴다.
       if (seeded.active.some(a => a.id === 'machine:memory')) {
-        machineMemory?.adopt?.(watchLedgerHandle(entries)?.lastOf('alert', 'machine:memory')
-          ?? entries.findLast(e => e?.kind === 'alert' && e.id === 'machine:memory'));
+        const handle = watchLedgerHandle(entries);
+        machineMemory?.adopt?.(handle ? handle.lastOf('alert', 'machine:memory')
+          : entries.findLast(e => e?.kind === 'alert' && e.id === 'machine:memory'));
       }
       processState = {processAlert: activeAlerts.find(a => a.id === 'process:memory') ?? null, normalCycles: 0};
       for (const [id, recipient] of seeded.recipients) if (id !== 'machine:memory') alertRecipients.set(id, recipient);
@@ -583,18 +584,12 @@ export async function runWatch({
       // retryHeld는 감독 한도·선택 창 판정(suppressedSupervisorAI) 뒤에서 실행한다.
       catch { aiStoreFailed=true; }
       for (const [key,failure] of judgeFailures) if (!observedSessions.has(failure.session)) judgeFailures.delete(key);
-      // 끝났거나 다른 역할로 넘어간 카드는 다시 점검하지 않아 성공으로 닫힐 수 없다. 지금 맡은 카드의 것만 남긴다.
-      // 대기 표시로 감시 범위에서 잠깐 빠진 카드는 아직 이 역할의 카드다. 복원한 경보에는 source가 없어 열쇠로 가른다.
-      // 데이터가 10배면? 열린 점검 오류가 있는 순회에만, 그 건수 × 감시 범위의 실행 수만큼 본다.
-      const progressFailures = [...judgeFailures].filter(([key]) => key.startsWith('progress:'));
-      if (progressFailures.length) {
-        const identity = taskIdentity(cards);
-        for (const [key, failure] of progressFailures) {
-          const {card, key:cardKey} = identity.resolve(failure.taskId);
-          const held = scope.entries.some(e => e.role === failure.role && (e.executionKey ?? e.taskId) === (cardKey ?? failure.taskId))
-            || (card?.status === 'assigned' && card.activity === 'waiting' && effectiveCardRole(card, entries, identity) === failure.role);
-          if (!held) judgeFailures.delete(key);
-        }
+      // 끝났거나 다른 역할로 넘어간 카드는 다시 점검하지 않아 성공으로 닫힐 수 없다. 이 역할에 배정된 카드의 것만 남긴다.
+      // 감시 범위(scope)로 가르지 않는다: 진행 점검은 범위에서 빠진 카드도 부를 수 있어, 닫았다가 다시 울리게 된다.
+      // 복원한 경보에는 source가 없어 열쇠로 가른다. 데이터가 10배면? 열린 점검 오류가 있는 순회에만 그 건수 × 카드 수만큼 비교한다.
+      for (const [key, failure] of judgeFailures) {
+        if (key.startsWith('progress:') && !cards.some(card => (card.key === failure.taskId || card.id === failure.taskId)
+          && card.status === 'assigned' && effectiveCardRole(card, entries, taskIdentity(cards)) === failure.role)) judgeFailures.delete(key);
       }
       for (const key of offlineFailures.keys()) if (!observedSessions.has(`kadan-${key.split(':')[1]}`)) offlineFailures.delete(key);
       // 대상 제외는 사망/회복이 아니다. 이전 비교·AI 결과와 알림을 조용히 퇴역시킨다.
