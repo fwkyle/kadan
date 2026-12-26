@@ -270,6 +270,22 @@ test('대기 칸: 지난 대기 시각·읽을 수 없는 값은 버리고 업�
   }
 });
 
+test('대기 칸: kind나 label이 글자가 아닌 깨진 값은 글로 바꿔 되살리지 않고 버리며, 업무는 연다', () => {
+  const restored = [];
+  for (const waiting of [{kind: 'merge'}, {kind: 'merge', label: null}, {kind: 'merge', label: 123}, {kind: 123, label: 'x'}, null]) {
+    for (const how of ['깨우기', '되돌리기']) {
+      const w = world(), key = w.work();
+      w.store.change(key, 'update', {status: 'hold'}, {revision: 1, by: w.role, note: '보류'});
+      const input = {home: w.home, role: w.role, held: [{key, revision: 2, waiting}]};
+      if (how === '깨우기') assert.deepEqual(unholdWorksAfterWake({...input, entries: readLedger(w.home)}), {unheld: [key], skipped: []});
+      else assert.deepEqual(revertHolds(input), []);
+      assert.equal(w.now(key).status, 'open');
+      if (w.now(key).waiting) restored.push(`${how} ${JSON.stringify(waiting)} → ${cells(w.now(key)).waiting}`);
+    }
+  }
+  assert.deepEqual(restored, []);
+});
+
 test('대기 칸: 형식 문제가 아닌 저장 오류는 다시 시도하지 않는다', () => {
   const w = world(), key = w.work();
   w.store.change(key, 'update', {waitUntil: later()}, {revision: 1, by: w.role, note: '대기'});

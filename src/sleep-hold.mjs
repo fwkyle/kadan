@@ -61,7 +61,8 @@ function waitCells(work, now) {
 // 지났거나 읽을 수 없는 값은 버린다. 저장소가 시계를 다시 보므로 그 직전에 대기 시각이 지나면 값 거절(exitCode 2)이 난다.
 // 그때만 대기 시각을 빼고 한 번 더 연다(업무가 보류에 갇히지 않게). 다른 저장 오류는 그대로 던진다.
 function reopenHeld(store, item, now, opts) {
-  const waiting = `${item.waiting?.kind}:${item.waiting?.label}`;
+  const {kind, label} = item.waiting ?? {};
+  const waiting = typeof kind === 'string' && typeof label === 'string' ? `${kind}:${label}` : null;
   const fields = {status: 'open', ...(parseWaiting(waiting).ok ? {waiting} : {})};
   const save = extra => store.change(item.key, 'update', {...fields, ...extra}, {...opts, revision: item.revision});
   if (!parseWaitUntil(item.waitUntil, now).ok) return save({});
