@@ -229,3 +229,61 @@ test('N1 비용: 같은 이름을 여러 세대가 재사용해도 내부 탐색
   // 결과는 그대로: 후임의 사슬은 원본 start와 그 세대 adopt 2개.
   assert.equal(b.got.get('세대-후199').length, 2);
 });
+
+// ---- 살아 있는 역할에 kadan start를 다시 친 기록 (2026-12-26 F16) ----
+// 다시 친 기록은 명령이 없고 PID·바닥이 같다. lifecycle-tail.mjs의 세대 규칙처럼 새 세대로 세지 않는다.
+const launch = (role, n, extra = {}) => start(role, n, { cmd: `claude --model m${n}`, floor: 'tmux', ...extra });
+const again = (launched, n, extra = {}) => start(launched.role, n, { floor: 'tmux', panePid: launched.panePid, ...extra });
+const stop = (role, n, extra = {}) => ({ kind: 'stop', role, session: `kadan-${role}`, t: T(n), ...extra });
+const terminals = (entries, role, lives) => (roleLineage(entries, lives).get(role) ?? []).map((x) => x.rottieTerminalId);
+
+test('다시 친 start: 재시작한 역할의 supersedes가 비지 않는다(여러 번 쳐도, tree 경로에서도)', () => {
+  const old = launch('다시-가', 1, { rottieTerminalId: 'term-old' });
+  const next = launch('다시-가', 3, { restartOf: startDigest(old), restartConversation: 'conv', rottieTerminalId: 'term-now' });
+  const entries = [old, stop('다시-가', 2, { restart: true }), next];
+  const before = live(entries, ['다시-가'])['다시-가'].supersedes;
+  assert.deepEqual(before.map((x) => x.rottieTerminalId), ['term-old']);
+  const after = live([...entries, again(next, 4), again(next, 5, { rottieTerminalId: 'term-new' })], ['다시-가'])['다시-가'].supersedes;
+  assert.deepEqual(after, before);
+});
+
+test('다시 친 start: 인계 중 살아 있는 선임의 탭·PID는 후임의 supersedes에 들어가지 않는다', () => {
+  const from = launch('다시-나', 1, { rottieTerminalId: 'term-live', conversationMode: 'resume', conversationRef: 'conv-live' });
+  const entries = [from, launch('다시-다', 2),
+    { kind: 'handover', phase: 'transferred', handoverId: 'h1', from: '다시-나', to: '다시-다', t: T(3) }];
+  const lives = [liveOf('다시-나', 101), liveOf('다시-다', 102)];
+  assert.deepEqual(terminals(entries, '다시-다', lives), []);
+  // 다시 친 기록의 탭: 비어 있음 / 새 탭 / 인계 앞에 친 경우. 띄운 기록의 탭과 다시 친 기록의 탭 모두 살아 있는 세대의 것이다.
+  assert.deepEqual(roleLineage([...entries, again(from, 4)], lives).get('다시-다') ?? [], []);
+  assert.deepEqual(roleLineage([...entries, again(from, 4, { rottieTerminalId: 'term-2' })], lives).get('다시-다') ?? [], []);
+  const early = [from, again(from, 2, { rottieTerminalId: 'term-2' }), again(from, 3), ...entries.slice(1)];
+  assert.deepEqual(roleLineage(early, lives).get('다시-다') ?? [], []);
+  // 선임이 끝나면 그 세대의 마지막 탭이 옛 탭으로 나온다.
+  assert.deepEqual(terminals(early, '다시-다', [liveOf('다시-다', 102)]), ['term-2']);
+});
+
+test('다시 친 start 뒤의 재시작: restartOf가 다시 친 기록을 가리켜도 사슬이 이어진다', () => {
+  const s1 = launch('다시-라', 1, { rottieTerminalId: 'term-1' });
+  const s2 = launch('다시-라', 2, { restartOf: startDigest(s1) });
+  const typed = again(s2, 3, { rottieTerminalId: 'term-2' });
+  const typedAgain = again(s2, 4);
+  const s3 = launch('다시-라', 5, { restartOf: startDigest(typedAgain), rottieTerminalId: 'term-3' });
+  const entries = [s1, stop('다시-라', 2), s2, typed, typedAgain, stop('다시-라', 5), s3];
+  assert.deepEqual(roleLineage(entries, [liveOf('다시-라', 105)]).get('다시-라'), [
+    { source: 'restart', rottieTerminalId: 'term-2', panePid: '102', conversation: null },
+    { source: 'restart', rottieTerminalId: 'term-1', panePid: '101', conversation: null }]);
+});
+
+test('다시 친 start: 그 앞에서 받은 adopt도 같은 세대의 것이라 남는다', () => {
+  const s1 = launch('다시-마', 1);
+  assert.deepEqual(terminals([s1, adoptOf('다시-마', 'term-src', 2), again(s1, 3)], '다시-마', [liveOf('다시-마', 101)]), ['term-src']);
+});
+
+test('명령 없는 새 세대: stop 뒤·PID가 다른·바닥이 다른 start는 새 세대라 앞 사슬을 잇지 않는다', () => {
+  const s1 = launch('다시-바', 1, { rottieTerminalId: 'term-1' });
+  const s2 = launch('다시-바', 2, { restartOf: startDigest(s1), rottieTerminalId: 'term-2' });
+  const cases = [[stop('다시-바', 3), again(s2, 4)], [again(s2, 4, { panePid: 999 })], [again(s2, 4, { floor: 'herdr' })]];
+  for (const tail of cases) {
+    assert.deepEqual(terminals([s1, s2, ...tail], '다시-바', []), []);
+  }
+});

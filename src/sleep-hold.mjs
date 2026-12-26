@@ -4,6 +4,9 @@
 // - 보류한 업무는 stop 사건의 sleepHeldWorks에 {key, revision(보류 뒤)}로 남는다. 깨울 때는 그 목록만 보고,
 //   상태가 hold이고 실효 owner와 revision이 그대로인 업무만 연다. 재우기 전부터 보류였던 업무는 목록에 없어 건드리지 않는다.
 // - 차례가 사용자인 업무는 보류하지 않는다(오늘 패널 '내 차례 대기'에서 사라지지 않게).
+// - 업무가 open을 벗어나면 저장소가 기다리는 것(--waiting)과 대기 시각(--wait-until)을 비운다. 그래서 보류 전 유효한 값을 같은 목록에
+//   함께 적고({key, revision, waiting?: {kind, label}, waitUntil?}) 다시 열 때 되살린다. 값이 없는 업무와 옛 기록은 {key, revision}뿐이다.
+//   적은 시각(since·waitUntilSetAt)은 다시 연 시각이 된다(저장소가 쓸 때 정한다).
 // - 업무의 nextAction은 건드리지 않는다. 표시는 변경 이유(note)와 stop 사건에만 남긴다.
 // 비용: 한 번 치고 끝나는 명령에서만 돈다. 업무 목록 읽기 1번 + 카드 요약 읽기 1번(차례 판정) + 보류·풀기마다 저장 1번.
 // 데이터가 10배면 읽기 두 번이 10배가 되고, 저장 횟수는 그 역할이 owner인 열린 업무 수에만 비례한다.
@@ -13,6 +16,8 @@ import {buildCardCenter} from './card-center.mjs';
 import {withEffectiveOwner, turnState} from './handover-state.mjs';
 import {isUserActor} from './actors.mjs';
 import {resolveLedgerBy} from './ledger.mjs';
+import {parseWaiting, writtenWaiting} from './work-waiting.mjs';
+import {activeWaitUntil, parseWaitUntil} from './wait-until.mjs';
 
 export const holdNote = role => `잠재움: ${role} — kadan wake ${role}로 깨우면 다시 열린다`;
 export const unholdNote = role => `깨움: ${role} — 잠재움 보류 해제`;
@@ -44,8 +49,31 @@ function failureReason(store, key, expected) {
   try { return store.get(key).revision !== expected ? 'changed' : 'error'; } catch { return 'error'; }
 }
 
+// 보류하면 저장소가 비울 대기 칸 가운데 지금 유효한 것.
+function waitCells(work, now) {
+  const waiting = writtenWaiting(work), until = activeWaitUntil(work, now);
+  return {...(waiting ? {waiting: {kind: waiting.kind, label: waiting.label}} : {}),
+    ...(until === null ? {} : {waitUntil: new Date(until).toISOString()})};
+}
+
+// 보류한 업무를 다시 열며 적어 둔 대기 칸을 되살린다. 부르는 쪽이 상태 hold와 revision 일치를 이미 확인했다:
+// 그 사이 누가 대기 칸을 새로 적었으면 revision이 달라 여기까지 오지 않으므로 새 값을 덮어쓰지 않는다.
+// 지났거나 읽을 수 없는 값은 버린다. 저장소가 시계를 다시 보므로 그 직전에 대기 시각이 지나면 값 거절(exitCode 2)이 난다.
+// 그때만 대기 시각을 빼고 한 번 더 연다(업무가 보류에 갇히지 않게). 다른 저장 오류는 그대로 던진다.
+function reopenHeld(store, item, now, opts) {
+  const waiting = `${item.waiting?.kind}:${item.waiting?.label}`;
+  const fields = {status: 'open', ...(parseWaiting(waiting).ok ? {waiting} : {})};
+  const save = extra => store.change(item.key, 'update', {...fields, ...extra}, {...opts, revision: item.revision});
+  if (!parseWaitUntil(item.waitUntil, now).ok) return save({});
+  try { return save({waitUntil: item.waitUntil}); }
+  catch (error) {
+    if (error?.exitCode !== 2) throw error;
+    return save({});
+  }
+}
+
 // 재울 때: works(ownedOpenWorksOf가 돌려준 것)를 보류로 돌린다. 던지지 않는다.
-// 반환: {held: [{key, revision}], skipped: [{key, reason: user-turn|changed|error}]}
+// 반환: {held: [{key, revision, waiting?, waitUntil?}], skipped: [{key, reason: user-turn|changed|error}]}
 export function holdWorksForSleep({home, role, works, entries, now = Date.now(), by = resolveLedgerBy(),
   store = new WorkStore(home)}) {
   const held = [], skipped = [];
@@ -58,20 +86,20 @@ export function holdWorksForSleep({home, role, works, entries, now = Date.now(),
     try {
       const saved = store.change(work.key, 'update', {status: 'hold'},
         {revision: work.revision, by, note: holdNote(role)});
-      held.push({key: work.key, revision: saved.revision});
+      held.push({key: work.key, revision: saved.revision, ...waitCells(work, now)});
     } catch { skipped.push({key: work.key, reason: failureReason(store, work.key, work.revision)}); }
   }
   return {held, skipped};
 }
 
 // stop 사건을 쓰지 못했을 때: 방금 건 보류를 같은 조건(상태 hold·revision 그대로)으로 되돌려 본다. 못 되돌린 것을 돌려준다.
-export function revertHolds({home, role, held, by = resolveLedgerBy(), store = new WorkStore(home)}) {
+export function revertHolds({home, role, held, now = Date.now(), by = resolveLedgerBy(), store = new WorkStore(home)}) {
   const left = [];
   for (const item of held) {
     try {
       const current = store.get(item.key);
       if (current.status !== 'hold' || current.revision !== item.revision) throw new Error('바뀜');
-      store.change(item.key, 'update', {status: 'open'}, {revision: item.revision, by, note: revertNote(role)});
+      reopenHeld(store, item, now, {by, note: revertNote(role)});
     } catch { left.push(item); }
   }
   return left;
@@ -82,7 +110,8 @@ export function revertHolds({home, role, held, by = resolveLedgerBy(), store = n
 // 반환: {unheld: [key], skipped: [{key, reason, revision?, status?(not-held만)}]}
 //   reason: not-held | owner-changed | changed | missing | error
 // 판정 순서는 "보류 아님 → owner 바뀜 → revision 달라짐"이다. owner를 바꾸면 revision도 오르므로 revision을 먼저 보면 owner-changed가 나올 수 없다.
-export function unholdWorksAfterWake({home, role, held, entries, by = resolveLedgerBy(), store = new WorkStore(home)}) {
+export function unholdWorksAfterWake({home, role, held, entries, now = Date.now(), by = resolveLedgerBy(),
+  store = new WorkStore(home)}) {
   const unheld = [], skipped = [];
   const list = Array.isArray(held) ? held.filter(item => typeof item?.key === 'string') : [];
   if (!list.length) return {unheld, skipped};
@@ -105,7 +134,7 @@ export function unholdWorksAfterWake({home, role, held, entries, by = resolveLed
       continue;
     }
     try {
-      store.change(item.key, 'update', {status: 'open'}, {revision: work.revision, by, note: unholdNote(role)});
+      reopenHeld(store, item, now, {by, note: unholdNote(role)});
       unheld.push(item.key);
     } catch {
       const reason = failureReason(store, item.key, work.revision);
