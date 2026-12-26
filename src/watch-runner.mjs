@@ -1393,6 +1393,13 @@ export async function runWatch({
     ];
     const sourceIds = new Set(nextAlerts.map(alert => alert.id));
     nextAlerts.push(...[...deliveryFailures.values()].filter(alert => sourceIds.has(alert.sourceAlertId)));
+    // 감독 멈춤 2단이 처음 뜬 순회에, 1단이 본인 창에 닿은 기록이 있는지 적어 둔다.
+    // 1단의 기록은 이 순회에 흡수되며 지워지므로 2단이 이어지는 동안은 앞 순회의 값을 잇는다.
+    for (const alert of nextAlerts) {
+      if (alert.kind !== "놀고 있음" || alert.stage !== 2) continue;
+      const before = activeAlerts.find(a => a.id === alert.id);
+      alert.selfUntold = before ? before.selfUntold : !alertRecipients.has(alert.id.replace(/:상위$/u, ""));
+    }
     const changes = dedupAlerts(activeAlerts, nextAlerts);
     // 열려 있지 않은 경보는 슈퍼 장부에서 뺀다(감시 제외 등 해소 경로 밖으로 사라진 것). 다시 열리면 새 수명이다.
     // 직전까지 열려 있던 경보(activeAlerts)는 뺀다: 재시작 직후 아직 다시 관찰되지 않은 경보의 복원한 장부를 지우지 않는다.
@@ -1435,6 +1442,8 @@ export async function runWatch({
         alertRecipients.set(alert.id, alert.role);
       } catch (error) {
         if (isNotificationHold(error)) held = error;
+        // 창에는 들어갔고 영수증만 실패했다: 본인에게 닿은 것으로 본다(2단 글의 "본인에게 알렸으나").
+        else if (error.delivery === "sent") alertRecipients.set(alert.id, alert.role);
         target = `${alert.role} ${held ? '미룸' : '전달 실패'}(${error.message})`;
       }
       if (held) pendingNudges.set(alert.id, alert); else pendingNudges.delete(alert.id);
@@ -1497,7 +1506,9 @@ export async function runWatch({
     const repoOf = alert => repoOfAlert(alert, alertIdentity ??= taskIdentity(cards ?? []));
     for (const alert of [...changes.notify, ...retryAlerts]) {
       const retry = pendingAlerts.delete(alert.id);
-      if (deliveryFailures.has(alert.id)) continue;
+      // 새로 알릴 내용이다(보류됐던 새 내용 포함). 앞 내용의 전달실패 표시 때문에 건너뛰지 않고, 표시를 지우고 다시 보낸다.
+      // 내용이 그대로인 경보는 changes.notify에 없어 여기 오지 않는다.
+      deliveryFailures.delete(alert.id);
       if (alert.kind === "놀고 있음" && alert.stage !== 2) {
         sendIdleNudge(alert, retry || pendingNudges.has(alert.id));
         continue;
@@ -1586,8 +1597,10 @@ export async function runWatch({
             let escalationDelivered = false;
             try {
               // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게). 키·창은 기존대로 없다.
-              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-                alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), undefined,
+              // 원 경보 id와 글 장부 id도 넘겨, 풀리면 이 글도 '✅ 해결됨'으로 고친다.
+              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, undefined, undefined, undefined,
+                undefined, alert.id, undefined, undefined,
+                alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), `alert:${alert.id}:${cycleAt}`,
                 route.basis === SUPER_FIRST_BASIS && failureRecipient === USER_RECIPIENT);
               escalationDelivered = true;
               alertRecipients.set(alert.id, failureRecipient);
@@ -1680,8 +1693,8 @@ export async function runWatch({
       if (!sourceIds.has(id)) userRetries.delete(id);
       if (!sourceIds.has(id) || userRetries.get(id) !== held) continue;
       try {
-        sendAlert(USER_RECIPIENT, held.message, undefined, undefined, undefined, undefined, undefined, undefined,
-          undefined, held.targetRoles, undefined, true);
+        sendAlert(USER_RECIPIENT, held.message, undefined, undefined, undefined, undefined, id, undefined,
+          undefined, held.targetRoles, `alert:${id}:${cycleAt}`, true);
       } catch { continue; }
       userRetries.delete(id);
       alertRecipients.set(id, USER_RECIPIENT);
@@ -1713,8 +1726,10 @@ export async function runWatch({
         recordAlert(record, {...alert, route}, USER_RECIPIENT, true);
       }});
     // 보류됐던 1단 알림 재시도: 경보가 아직 열려 있는 동안만. 전달되면 그때 기록한다.
+    // 읽기 실패 순회에는 건너뛰기만 한다: 버리면 이어지는 경보라 새로 알릴 것에도 안 잡혀 본인 알림이 영영 빠진다.
     for (const [id, alert] of heldNudges) {
-      if (observationError || !sourceIds.has(id)) { pendingNudges.delete(id); continue; }
+      if (!sourceIds.has(id)) { pendingNudges.delete(id); continue; }
+      if (observationError) continue;
       sendIdleNudge(alert, true);
     }
     for (const id of heldReasons.keys()) if (!pendingAlerts.has(id) && !pendingNudges.has(id)) heldReasons.delete(id);

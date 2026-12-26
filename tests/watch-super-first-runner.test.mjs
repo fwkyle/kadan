@@ -44,12 +44,13 @@ const starts = [W, BOSS, SUP, OW, OBOSS].map((role, i) => ({
 const IDLE = '⏺ 결과를 기다립니다.\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on';
 const HANDOFF = '슈퍼가 15분 안에 풀지 못해 넘김', GONE = '슈퍼 세션이 없어 넘김';
 
-async function world({discord = true, messageIds = ['M1']} = {}) {
+// replies: 웹훅 답을 순서대로 직접 줄 때(거절 등). 없으면 messageIds가 모두 성공이다.
+async function world({discord = true, messageIds = ['M1'], replies = null} = {}) {
   resetDiscordBlock();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-super-first-'));
   const home = path.join(dir, 'home'), logFile = path.join(dir, 'requests.jsonl');
   fs.mkdirSync(home);
-  const reply = JSON.stringify(messageIds.map(id => ({status: 200, body: {id, channel_id: 'C1'}})));
+  const reply = JSON.stringify(replies ?? messageIds.map(id => ({status: 200, body: {id, channel_id: 'C1'}})));
   const child = spawn(process.execPath, [helper, logFile, reply], {stdio: ['ignore', 'pipe', 'inherit']});
   live.push(child);
   const port = await new Promise(resolve => {
@@ -567,4 +568,32 @@ test('Q6b 대체 재시도가 15분 전에 성공하면 넘김은 0, kyle 1·사
   assert.equal(w.copyAt[12], 0, '실패한 12분에는 사본 없음');
   assert.equal(w.copyAt[13], 1);
   assert.equal(w.copyAt[29], 1);
+});
+
+// ---- 12-26 F08: '전달실패'로 kyle에게 올린 묶음은 역할이 늘어도 다시 알리지 않았고, 그 글은 풀려도 해결됨으로 바뀌지 않았다 ----
+// 묶음만 못 들어간다(감독의 역할별 경보는 슈퍼에게 그대로 간다).
+const failBundle = (_, message) => bundleMessage(message);
+test('F08 전달실패로 kyle에게 올린 묶음도 역할이 늘면 새 글이 한 번 나가고, 그대로면 되풀이하지 않는다', async () => {
+  const w = await world({messageIds: ['M1', 'M2', 'M3']});
+  const r = await run(w, {until: 20, stuck: m => (m < 3 ? [W] : [W, BOSS]), failSuper: failBundle});
+  const posts = bundlePosts(w);
+  assert.equal(posts.length, 2, posts.join('\n---\n'));
+  assert.deepEqual(posts.map(text => text.includes(BOSS)), [false, true], '둘째 글에 늘어난 역할이 있다');
+  assert.deepEqual([...new Set(r.bundle.map(e => e.minute))], [0, 3], '원장도 바뀐 때만 늘어난다');
+  assert.equal(w.copies().length, 2, '비서 사본은 kyle에게 간 글 수와 같다');
+});
+
+test('F08 전달실패 문구로 나간 글도 경보가 풀리면 뒤에 나간 글과 함께 해결됨으로 고쳐진다', async () => {
+  const w = await world({messageIds: ['M1', 'M2', 'M3']});
+  await run(w, {until: 12, stuck: m => (m < 3 ? [W] : m < 8 ? [W, BOSS] : []),
+    failSuper: failBundle});
+  assert.deepEqual(w.editedIds().sort(), ['M1', 'M2']);
+  assert.ok(w.edits().every(text => /✅ 해결됨/u.test(text)), w.edits().join('\n---\n'));
+});
+
+test('F08 첫 상신이 실패해 다음 순회에 다시 보낸 전달실패 글도 풀리면 해결됨으로 고쳐진다', async () => {
+  const w = await world({replies: [{status: 400, body: {}}, {status: 200, body: {id: 'M1', channel_id: 'C1'}}]});
+  await run(w, {until: 8, stuck: m => (m < 5 ? [W] : []), failSuper: true, osFails: m => m === 0});
+  assert.equal(w.posts().length, 2, '0분 거절 + 1분 성공');
+  assert.deepEqual(w.editedIds(), ['M1']);
 });

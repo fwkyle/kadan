@@ -23,11 +23,15 @@ function world({dead = [], deadFrom = 0, workers = 1} = {}) {
   const starts = [...active, BOSS, TOP].map((role, i) => ({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1, t: stamp(0)}));
   const entries = [...starts, ...cards.flatMap(c => [{kind: 'send', role: c.role, by: BOSS, taskId: c.id, t: stamp(0)},
     {kind: 'plan', board: 'qa', taskId: c.id, t: stamp(0)}])];
-  const w = {entries, minute: 0, pasted: [], printed: [], probes: 0, block: () => null};
+  const w = {entries, minute: 0, pasted: [], printed: [], notified: [], probes: 0, block: () => null,
+    unreadable: () => null};
+  // unreadable(분) → 그 순회에 읽지 못하는 것: '원장' | '카드' | '세션 목록'. null이면 모두 읽힌다.
+  const readable = what => { if (w.unreadable(w.minute) === what) throw new Error(`${what} 읽기 실패(시험)`); };
   // block(분, 역할) → {screen} 화면 / {trust, code} 바닥이 붙여넣기 직전에 거절하는 창 / {hold, forceable} 입력 보호. null이면 열린 창.
   const state = session => w.block(w.minute, session.slice(6)) ?? {};
   const floor = {name: 'fake', alive: session => !(w.minute >= deadFrom && dead.includes(session.slice(6))),
-    list: () => starts.filter(s => floor.alive(s.session)).map(s => ({session: s.session, pid: s.panePid})),
+    list: () => (readable('세션 목록'), starts).filter(s => floor.alive(s.session))
+      .map(s => ({session: s.session, pid: s.panePid})),
     read: session => state(session).screen ?? IDLE,
     notificationHold: (session, guard) => {
       const {hold, forceable} = state(session);
@@ -35,7 +39,7 @@ function world({dead = [], deadFrom = 0, workers = 1} = {}) {
     }};
   const send = ({session, role, message, notificationGuard}) => {
     const code = state(session).code ?? floor.notificationHold(session, notificationGuard)?.code;
-    if (code) throw Object.assign(new Error('전송 보류'), {code, delivery: 'not-sent'});
+    if (code) throw Object.assign(new Error('전송 보류'), {code, delivery: state(session).delivery ?? 'not-sent'});
     if (w.fail) throw w.fail;
     w.pasted.push({minute: w.minute, role, message});
     return {};
@@ -48,9 +52,12 @@ function world({dead = [], deadFrom = 0, workers = 1} = {}) {
     await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 100, stallAfterMs: 60 * 60_000, idleMs: 15 * 60_000,
       parents, routes: new Map(), superRole: TOP, now: () => epoch + w.minute * 60_000, floor, holdTracker: tracker, ...senders,
       alertHold: role => { w.probes++; return senders.alertHold(role); },
-      readEntries: () => entries, readCards: () => cards, readWorks: () => [],
+      readEntries: () => (readable('원장'), entries), readCards: () => (readable('카드'), cards), readWorks: () => [],
       record: e => { w.onRecord?.(e); entries.push({...e, t: stamp(w.minute), minute: w.minute}); },
-      print: line => w.printed.push(line), spawn: () => ({status: 0, stdout: ''}),
+      print: line => w.printed.push(line), spawn: (bin, args) => {
+        if (bin === 'osascript') w.notified.push({minute: w.minute, message: args.join(' ')});
+        return {status: 0, stdout: ''};
+      },
       sleep: async () => { if (++w.minute >= until) controller.abort(); }});
   };
   // 그 경보의 원장 줄: [분, 상태, 보류 사유]
@@ -165,4 +172,83 @@ test('창이 풀린 순회에도 같은 받는 사람의 창 확인은 한 번�
   for (const role of WORKERS) {
     assert.deepEqual(w.rows(`death:kadan-${role}`).map(([minute, what]) => [minute, what]), [[1, '보류'], [5, '시도'], [5, '전달']]);
   }
+});
+
+// ---- 12-26 F06: 미뤄 둔 본인 알림이 읽기 실패 순회 한 번에 버려져, 감독은 1단을 못 받고 바로 상위로 올라갔다 ----
+const MODE = {hold: 'KADAN_PANE_MODE_UNKNOWN'};
+const during = (role, from, to, state) => (minute, who) =>
+  (who === role && minute >= from && minute < to ? state : null);
+for (const what of ['원장', '카드', '세션 목록']) {
+  test(`미뤄 둔 본인 알림은 ${what} 읽기 실패가 이어져도 남고, 읽히는 첫 순회에 한 번 전달한다`, async () => {
+    const w = world();
+    w.block = during(BOSS, 15, 18, MODE);
+    w.unreadable = minute => (minute >= 17 && minute < 22 ? what : null);
+    await w.run(29);
+    assert.deepEqual(w.rows(NUDGE), [[15, '보류', MODE.hold], [22, '시도'], [22, '전달']], '실패 순회마다 줄이 늘지 않는다');
+    assert.deepEqual(w.sent('놀고 있음').map(p => [p.minute, p.role]), [[22, BOSS]]);
+  });
+}
+
+test('읽기 실패 뒤에도 창이 계속 막혀 있으면 원장 줄은 처음 한 줄뿐이다', async () => {
+  const w = world();
+  w.block = during(BOSS, 15, 99, MODE);
+  w.unreadable = minute => (minute >= 17 && minute < 22 ? '세션 목록' : null);
+  await w.run(29);
+  assert.deepEqual(w.rows(NUDGE), [[15, '보류', MODE.hold]]);
+});
+
+test('읽기 실패 사이에 경보가 사라졌으면 미뤄 둔 본인 알림을 버린다', async () => {
+  const w = world();
+  w.block = (minute, role) => (role !== BOSS || minute < 15 ? null : minute < 20 ? MODE : {screen: `⏺ 다시 일함\n${IDLE}`});
+  w.unreadable = minute => (minute >= 17 && minute < 20 ? '세션 목록' : null);
+  await w.run(30);
+  assert.deepEqual(w.rows(NUDGE), [[15, '보류', MODE.hold], [20, '해소']]);
+  assert.deepEqual(w.sent('놀고 있음'), []);
+});
+
+// 2단 글의 "본인에게 알렸으나 그대로"는 1단이 실제로 들어갔을 때만 맞다.
+const TOLD = /15분 전에 본인에게 알렸으나 그대로/gu, UNTOLD = /본인에게 알린 기록 없음/gu;
+const second = w => w.pasted.filter(p => p.role === TOP && p.message.includes('놀고 있음'));
+for (const [name, block, told] of [
+  ['전달됨', () => null, true],
+  ['창에는 들어갔고 영수증만 실패', during(BOSS, 15, 16, {code: 'RECEIPT', delivery: 'sent'}), true],
+  ['2단까지 계속 막힘', during(BOSS, 15, 99, MODE), false],
+  ['보류가 아닌 전달 실패', during(BOSS, 15, 16, {code: 'PID_MISMATCH'}), false],
+  ['계속 막혔고 상위 창도 막혔다 풀림', (minute, role) => (minute >= 15 && (role === BOSS || minute < 33) ? MODE : null), false],
+]) {
+  test(`2단 상위 글은 1단 본인 알림이 닿았는지를 사실대로 적는다: ${name}`, async () => {
+    const w = world();
+    w.block = block;
+    await w.run(36);
+    const [alert, ...more] = second(w);
+    assert.deepEqual([alert?.minute, more.length], [name.includes('상위 창도') ? 33 : 30, 0]);
+    // 첫 줄 요약과 '근거:' 줄 두 곳에 같은 말이 들어간다.
+    assert.equal(alert.message.match(TOLD)?.length ?? 0, told ? 2 : 0, alert.message);
+    assert.equal(alert.message.match(UNTOLD)?.length ?? 0, told ? 0 : 2, alert.message);
+  });
+}
+
+// ---- 12-26 F08: '전달실패'로 올린 뒤에는 같은 경보의 등급·판정이 바뀌어도 다시 알리지 않았다 ----
+// 감독 화면을 못 읽다가(모름·AMBER) 6분에 세션이 사라진다(죽음·RED). 경보 id는 같다.
+const failedUp = w => w.entries.filter(e => e.id === `delivery-failed:${DEATH}:${TOP}`)
+  .map(e => [e.minute, e.level, e.recipient, e.delivered]);
+const unsent = (minute, role) => (role === BOSS ? {screen: ''} : role === TOP ? {code: 'PID_MISMATCH'} : null);
+const worsening = block => Object.assign(world({dead: [BOSS], deadFrom: 6}), {block});
+
+test('전달실패로 올린 경보도 등급·판정이 바뀐 순회에는 한 번 다시 알리고, 그대로면 되풀이하지 않는다', async () => {
+  const w = worsening(unsent);
+  await w.run(14);
+  const [first, ...rest] = failedUp(w);
+  assert.deepEqual(first.slice(1), ['AMBER', '@user', true]);
+  assert.deepEqual(rest, [[6, 'RED', '@user', true]]);
+  assert.deepEqual(w.rows(DEATH).map(([minute]) => minute), [first[0], 6], '원장도 바뀐 때만 한 줄씩');
+  assert.deepEqual(w.notified.filter(n => n.message.includes(`kadan-${BOSS}`)).map(n => n.minute), [first[0], 6]);
+});
+
+test('전달실패로 올린 뒤 바뀐 내용이 막힌 창 앞에서 미뤄져도 풀리면 한 번 전달한다', async () => {
+  const w = worsening((minute, role) =>
+    (role === TOP && minute >= 6 ? (minute < 9 ? MODE : null) : unsent(minute, role)));
+  await w.run(14);
+  assert.deepEqual(w.rows(DEATH).slice(1), [[6, '보류', MODE.hold], [9, '시도'], [9, '전달']]);
+  assert.deepEqual(w.sent('세션 종료 의심').map(p => [p.minute, p.role]), [[9, TOP]]);
 });

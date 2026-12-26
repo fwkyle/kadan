@@ -147,7 +147,10 @@ test('도는 중 원장 파일을 읽을 권한이 없어도 같다', {skip: pro
 test('디코 설정이 있으면 웹훅으로 1번씩 가고 맥 알림은 겹치지 않는다', async () => {
   const {home, posts} = await world({discord: true});
   const run = await watch(home, {parents: new Map(), outages: [[2, 9]], minutes: 12});
-  assert.deepEqual(posts().map(kindOf), ['ledger', 'decisions']);
+  const all = posts(), edited = all.filter(text => text.includes('✅ 해결됨'));
+  assert.deepEqual(all.filter(text => !edited.includes(text)).map(kindOf), ['ledger', 'decisions']);
+  // 전달실패 문구로 나간 두 글도 풀리면 새 글 없이 그 글만 해결됨으로 고친다(12-26 F08).
+  assert.equal(edited.length, 2);
   assert.deepEqual(run.system, []);
   assert.deepEqual(run.closed, ['decisions:unreadable', 'ledger:unreadable']);
 });
