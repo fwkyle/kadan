@@ -42,6 +42,7 @@ import {compareState, setCompare} from './runner-compare.mjs';
 import {setIdleHours} from './idle-roles-setting.mjs';
 import {compareReport} from './compare-report.mjs';
 import {refreshWorkStatusInBackground} from './work-status-refresh.mjs';
+import {announceAnswerInBackground} from './decision-answer-notice.mjs';
 import {renderRunnerSettings,runnerSettingsStyle} from './runner-settings-wall.mjs';
 import {sessionName} from './cli-basics.mjs';
 import {floor} from './floor.mjs';
@@ -234,7 +235,7 @@ const STATUS_ACTIONS=new Set(['update','execute','complete','cancel','reopen']);
 const lastAutopilotOf=entries=>[...entries].reverse().find(e=>e?.kind==='autopilot')??null;
 
 export function createCenterHandler(home, {notify,startSecretary=startSecretaryDefault,ask=askDefault,restart=restartRoleDefault,hierarchy=()=>activeHierarchy(home),sessionAlive=recipientAliveDefault,
- refreshStatus=refreshWorkStatusInBackground}={}) {
+ refreshStatus=refreshWorkStatusInBackground,announceAnswer=announceAnswerInBackground}={}) {
  let listing=false;
  const token=randomBytes(24).toString('hex'),store=new CardStore(home),works=new WorkStore(home);
  return {token,async handle(req,res,url,cache={}) {
@@ -330,8 +331,8 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     saved('/#strategy-map',await ask({to,message:askMessage({unit,text,context})}));return true;
    }
    if(url.pathname==='/decisions/answer') {
-     const result=req.kadanRemote===true?new DecisionStore(home,{notify}).answer(f.id,{revision:f.revision,text:f.text,choice:f.choice,remote:req.kadanAnswerAudit},'사람')
-      :decisionCommand(['answer',f.id],{revision:f.revision,text:f.text,choice:f.choice},{home,by:'사람',notify});
+     const result=req.kadanRemote===true?new DecisionStore(home,{notify,announceAnswer}).answer(f.id,{revision:f.revision,text:f.text,choice:f.choice,remote:req.kadanAnswerAudit},'사람')
+      :decisionCommand(['answer',f.id],{revision:f.revision,text:f.text,choice:f.choice},{home,by:'사람',notify,announceAnswer});
      // 답한 결정은 접힌 '이전 결정' 안으로 옮겨진다. 그 조각 주소로 가면 브라우저가 접힘을 펼치므로 결정 영역 맨 위로 보낸다.
      saved('/?decisionAnswered='+encodeURIComponent(f.id)+'#decisions',withoutAuditFields(result));return true;
    }

@@ -60,7 +60,10 @@ export function withoutAuditFields(d){
  const {remote,...answer}=d.answer;return {...d,answer};
 }
 export class DecisionStore {
- constructor(home,{notify,userNotify,threadNote}={}){this.home=home;this.threadNote=threadNote??((d,text)=>postThreadNote(home,d,text));this.userNotify=userNotify??((message,opts)=>notifyUser(message,spawnSync,{home,...opts}));this.dir=path.join(home,'decisions');this.notify=notify??((role,message)=>{
+ // announceAnswer(home, 결정): 답변 알림을 부르는 쪽이 따로 보낼 때만 준다(대시보드는 자식 프로세스로 보낸다). 없으면 여기서 끝까지 보낸다.
+ constructor(home,{notify,userNotify,threadNote,announceAnswer}={}){
+  this.announceAnswer=announceAnswer??((_home,d)=>this.announce('answer',d));
+  this.home=home;this.threadNote=threadNote??((d,text)=>postThreadNote(home,d,text));this.userNotify=userNotify??((message,opts)=>notifyUser(message,spawnSync,{home,...opts}));this.dir=path.join(home,'decisions');this.notify=notify??((role,message)=>{
   const r=spawnSync(process.execPath,[fileURLToPath(new URL('./cli.mjs',import.meta.url)),'send',role,message],{env:{...process.env,KADAN_HOME:home,KADAN_ROLE:'사람'},encoding:'utf8',timeout:15000});
   if(r.status!==0)throw new Error('통지 실패/불확실: 요청자 화면과 우편 원장을 확인하세요');
   // 보관 영수증은 새 replyTo의 결과에만 쓴다. 기존 delivery의 뜻은 바꾸지 않는다.
@@ -228,7 +231,7 @@ export class DecisionStore {
     replyDelivery={status:reply?.status==='stored'?'stored':'sent',role:d.replyTo};
    }catch(error){replyDelivery={status:'failed',role:d.replyTo,error:error.message};}
   }
-  this.announce('answer',d);
+  this.announceAnswer(this.home,d);
   return this.locked(()=>{
    const current=this.get(id);
    if(current.revision!==saved.revision)throw new Error('통지 이후 결정 변경: 현재 상태 확인 필요');
@@ -307,8 +310,8 @@ export class DecisionStore {
 // 진행 알림이 나갔는지: 디코에 새로 올렸거나(posted), 같은 키로 이미 보냈거나(duplicate), 디코 설정이 없어 맥 알림으로 갔을 때(via system, error 없음)만 참이다.
 // 정책 건너뜀(skipped)·보내지 않음(via none)·결과 없음은 '나갔다는 표시 없음'이다.
 const proceedNotified=r=>Boolean(r&&typeof r==='object'&&!r.skipped&&(r.posted===true||r.duplicate===true||(r.via==='system'&&!r.error)));
-export function decisionCommand(args,flags,{home,by,notify,now,userNotify}){
- const s=new DecisionStore(home,{notify,userNotify}),[cmd,key]=args;
+export function decisionCommand(args,flags,{home,by,notify,now,userNotify,announceAnswer}){
+ const s=new DecisionStore(home,{notify,userNotify,announceAnswer}),[cmd,key]=args;
  if(flags.help||!cmd)return 'kadan decision request <카드키> [--work <업무주소>|없음] --question 질문 --option 선택1 --option 선택2 --recommend 추천선택 --reason 이유 [--reversible 되돌리는방법한줄 --not-prohibited(둘은 함께만 준다)] | request --chat [--work <업무주소>] --question 질문 [--option 선택1 --option 선택2 --recommend 추천선택 --reason 이유] (kyle에게 채팅으로 이미 물은 질문 등록. 선택지 생략 시 추천대로 진행/보류. 알림 없음. --work를 생략하면 업무 없는 결정으로, 감시기는 요청 역할만 답 대기로 본다) | proceed <ID> --revision N (완전자율에서 대기 시간이 지난 --reversible을 붙인 결정만 추천대로 진행함 기록. 결정은 닫지 않음) | list [--status open] | show <ID> | answer <ID> --revision N (--text 답변 | --choice 선택) | cancel <ID> --revision N --reason 이유';
  if(cmd==='request'&&flags.chat){
   if(key)throw new Error('--chat 결정은 카드키 없이 등록(--work는 선택)');

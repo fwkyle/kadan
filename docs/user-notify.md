@@ -17,7 +17,7 @@
 | 인계 사용자 통지 | `commands/handover.mjs` | 없음 | 조용히 |
 | 사용자 우편함에 온 편지 | `commands/send.mjs` | `mail:<우편 id>` | 조용히 |
 | **결정 요청** | `decisions.mjs` `request` | `decision:<id>:request` | **울림**(멘션) |
-| 결정 답변됨 | `decisions.mjs` `answer` | `decision:<id>:answer` | 조용히(원래 요청 메시지를 고침) |
+| 결정 답변됨 | `decisions.mjs` `answer`. 대시보드 답(`POST /decisions/answer`, 로컬·원격)은 `center-wall.mjs` → `decision-answer-notice.mjs`(자식 프로세스. 답 응답은 디스코드를 기다리지 않는다. 자식 자체가 실패하면 대시보드 콘솔에 한 줄 남는다) | `decision:<id>:answer` | 조용히(원래 요청 메시지를 고침) |
 | 결정 취소됨 | `decisions.mjs` `cancel` | `decision:<id>:cancel` | 조용히(원래 요청 메시지를 고침) |
 
 ### 비서 우편함 사본 (2026-12-03)
