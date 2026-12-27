@@ -13,7 +13,7 @@ export const TOOL_TIMEOUT_MAX_MS = 60 * 60_000;
 const INPUT_LINE = /^[❯>](?: .*)?$/u;
 const RULE = /^─{3,}$/u;
 // watch-status-line.mjs의 claude 일하는 줄(`✢ Grooving… (32s · ↓ 1.7k tokens)`)과 같은 모양이되 들여쓰지 않은 줄만이다.
-const SPINNER = /^[✻✶✳✢✽·*⏺]\s+\S+(?:…|\.\.\.)\s*\(/u;
+const SPINNER = /^[✻✶✳✢✽·*⏺]\s+\S{1,120}(?:…|\.\.\.)\s*\(/u;
 const TOOL_LINE = /^ {2}⎿ {2}Running(?:…|\.\.\.)\s*\(([^()]*)\)\s*$/u;
 const TIP_LINE = /^ {2}⎿ {2}Tip: /u;
 // 실측 글자 그대로의 고정 문자열 둘만 받는다(정규식·`.*` 없음). 공백 5칸 + 안내.

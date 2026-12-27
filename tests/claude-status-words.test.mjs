@@ -10,8 +10,9 @@ import {settingsWith} from './helpers/runner-table.mjs';
 import {changeDigest} from '../src/watch-roles.mjs';
 import {readStatusLine, statusProgress, workingClockText, assessIdleStop, IDLE_STOP_AFTER_MS} from '../src/watch-status-line.mjs';
 import {claudeLimitFooter} from '../src/claude-limit-line.mjs';
-import {genericChoiceDialog} from '../src/choice-dialog.mjs';
+import {accountSwitchDialog, accountCopyConfirm, genericChoiceDialog} from '../src/choice-dialog.mjs';
 import {readToolTimeout} from '../src/watch-tool-timeout.mjs';
+import * as S from './fixtures/choice-dialog-screens.mjs';
 
 // 말줄임표 앞 낱말이 둘 이상인 Claude 진행 줄(12-27 F12). 일하는 역할을 입력 대기로 읽어 restart·sleep이 껐다.
 // 저장소의 같은 모양 표본은 tests/supervisor-health.test.mjs의 압축 줄 하나이고, 나머지는 그 모양에 낱말·시계만 바꾼 합성이다.
@@ -26,6 +27,11 @@ const PHRASES = [
   ['✽ Fixing parse() in a.mjs… (9s · esc to interrupt)', 9, '9s'],
   // 초 없이 분만 보이는 시계는 한 낱말 줄과 같이 일하는 중이되 초를 모른다.
   ['✳ Fixing the login bug… (2h 06m · ↓ 6.7k tokens)', null, '2h 06m'],
+  // 시계의 나머지 조합(시 → 분 → 초 순서만).
+  ['✢ Fixing the login bug… (2m)', null, '2m'],
+  ['✢ Fixing the login bug… (1h · ↓ 6.7k tokens)', null, '1h'],
+  ['✢ Fixing the login bug… (1h 2m)', null, '1h 2m'],
+  ['✢ Fixing the login bug… (1h 2s · ↓ 6.7k tokens)', 3602, '1h 2s'],
 ];
 // 여러 낱말 줄과 비슷하지만 일하는 표시가 아닌 줄.
 const LONG = 5000;
@@ -35,6 +41,14 @@ const NOT_WORKING = {
   '시계 아닌 괄호': '✢ 로그인 오류를 고치는 중… (참고)',
   '시계로 시작하지만 다른 말': '✢ 로그인 오류를 고치는 중… (2m 4s 예상)',
   '괄호 뒤에 글이 이어짐': '· 시험 묶음 하나를 돌렸다… (12s) 그리고 다음으로 갔다',
+  '가운뎃점 괄호 뒤에 글이 이어짐': '· 시험 묶음 하나를 돌렸다… (12s · 실패 0) 그리고 다음으로 갔다',
+  '진행 줄을 옮겨 적은 글': '✢ Fixing the login bug… (2m 4s · ↓ 6.7k tokens) 같은 줄이 보이면 오탐이다',
+  '닫히지 않은 괄호': '· 시험 묶음 하나를 돌렸다… (12s · 실패 0',
+  '겹친 괄호': '· 시험 묶음 하나를 돌렸다… (12s · 실패 (0))',
+  '시계 순서 초분': '· 작업 시간 비교… (12s 3m)',
+  '시계 분 두 번': '· 거리 하나 측정… (5m 10m)',
+  '시계 초 세 번': '· 거리 하나 측정… (1s 2s 3s)',
+  '시계 순서 시초분': '· 거리 하나 측정… (1h 2s 3m · 끝)',
   '줄표 목록': '- 로그인 오류 항목… (12s)',
   '별표 목록': '* 로그인 오류 항목… (12s)',
   '응답 머리표': '⏺ 로그인 오류를 고치는 중… (12s)',
@@ -43,7 +57,11 @@ const NOT_WORKING = {
   '도구 출력 인용': '  ⎿  ✢ Fixing the login bug… (2m 4s · ↓ 6.7k tokens)',
   '아주 긴 문장': `✢ ${'고치는 중 '.repeat(LONG)}… (32s)`,
   '아주 긴 낱말': `✢ ${'가'.repeat(LONG)}… (32s)`,
+  '121자 낱말': `✢ ${'가'.repeat(121)}… (32s)`,
+  '긴 주소 별표 목록': `* https://example.invalid/${'a'.repeat(120)}… (참고)`,
 };
+// 네 곳이 똑같이 일하는 줄로 받는 가장 긴 한 낱말.
+const LONGEST_WORD = `✢ ${'가'.repeat(120)}… (32s)`;
 
 test('여러 낱말 진행 줄을 일하는 중과 정확한 시계로 읽는다', () => {
   for (const [line, clockSec, clock] of PHRASES) {
@@ -55,8 +73,8 @@ test('여러 낱말 진행 줄을 일하는 중과 정확한 시계로 읽는다
   }
 });
 
-test('한 낱말 진행 줄은 예전 그대로다(들여쓰기·괄호 안 모양을 더 따지지 않는다)', () => {
-  for (const line of ['✢ Grooving… (32s · ↓ 1.7k tokens)', '  ✻ Working… (32s)', '⏺ Grooving… (32s · ↓ 1.7k tokens)']) {
+test('한 낱말 진행 줄은 120자까지 예전 그대로다(들여쓰기·괄호 안 모양을 더 따지지 않는다)', () => {
+  for (const line of ['✢ Grooving… (32s · ↓ 1.7k tokens)', '  ✻ Working… (32s)', '⏺ Grooving… (32s · ↓ 1.7k tokens)', LONGEST_WORD]) {
     assert.deepEqual(readStatusLine(box(line)), {kind: 'working', tool: 'claude', clockSec: 32}, line);
   }
   assert.deepEqual(readStatusLine(box('✢ Grooving… (soon)')), {kind: 'working', tool: 'claude', clockSec: null});
@@ -74,12 +92,16 @@ test('입력칸에 쓰던 글은 진행 줄 모양이어도 일하는 중이 아
   for (const input of ['❯ 쓰던 글', '❯ ✢ Fixing the login bug… (32s)', '❯ 쓰던 글\n  ✢ Fixing the login bug… (32s)']) {
     assert.equal(readStatusLine(box(done, input)).kind, 'unknown', input);
   }
+  // 진행 줄이 실제로 떠 있으면 입력칸에 글이 있어도 일하는 중이다(한 낱말 줄과 같다).
+  assert.equal(readStatusLine(box(PHRASES[1][0], '❯ 쓰던 글')).kind, 'working');
 });
 
 test('진행 줄이 되지 못하는 긴 줄에서도 판정이 바로 끝난다', () => {
   const n = 200_000;
   const lines = [`✢${' '.repeat(n)}`, `✢ ${'a '.repeat(n)}`, `✢ ${'… '.repeat(n)}(`, `✢ ${'…('.repeat(n)}`, `✢ a b…${' '.repeat(n)}x`,
-    `✢ a b… (${'1h '.repeat(n)}`, `✢ a b… (${'1'.repeat(n)}`, `✢ a b… (12s)${' '.repeat(n)}x`];
+    `✢ a b… (${'1h '.repeat(n)}`, `✢ a b… (${'1'.repeat(n)}`, `✢ a b… (12s)${' '.repeat(n)}x`,
+    `✢ a b… (12s ·${' '.repeat(n)}x`, `✢ a b… (12s${' '.repeat(n)}x`, `✢ a b… (12s · ${'a'.repeat(n)}`, `✢ a b… (12s · ${'('.repeat(n)}`,
+    `✢ a b… (12s · ${'·'.repeat(n)}`, `✢ ${'… (12s · '.repeat(n)}`, `✢ a b… (12s · 0)${' '.repeat(n)}x`];
   const started = process.hrtime.bigint();
   for (const line of lines) assert.equal(readStatusLine(box(line)).kind, 'idle', line.slice(0, 20));
   // 제곱으로 늘면 이 길이에서 수십 초가 걸린다. 부하가 높은 기계에서도 넉넉한 값이다.
@@ -110,26 +132,33 @@ test('감시: 여러 낱말 진행 줄은 4분이 지나도 멈춤을 내지 않
 test('한도 바닥글: 입력칸 위가 여러 낱말 진행 줄이면 한도가 아니고, 비슷한 본문이면 지금처럼 한도다', () => {
   const limited = line => [line, '', RULE, '❯ ', RULE, '  ⚠ Usage limit reached · limit resets 3:10pm',
     '  Continuing automatically at 3:10pm · Esc to cancel'].join('\n');
-  for (const [line] of PHRASES) assert.equal(claudeLimitFooter(limited(line)), null, line);
+  for (const line of [...PHRASES.map(([text]) => text), LONGEST_WORD]) assert.equal(claudeLimitFooter(limited(line)), null, line);
   for (const [name, line] of Object.entries(NOT_WORKING)) {
-    if (name === '아주 긴 낱말') continue; // 한 낱말 판정은 이 파일에서 바꾸지 않았다.
     assert.equal(claudeLimitFooter(limited(line)), '⚠ Usage limit reached · limit resets 3:10pm', name);
   }
 });
 
-test('선택 창: 목록 안에 여러 낱말 진행 줄이 있으면 창이 아니고, 비슷한 설명 줄이면 지금처럼 창이다', () => {
-  const dialog = line => [RULE, '  Select model', line, '  ❯ 1. Default', '    2. Fable', '', '  Enter to confirm · Esc to exit'].join('\n');
-  for (const [line] of PHRASES) assert.equal(genericChoiceDialog(dialog(line)), null, line);
-  for (const name of ['끝난 턴', '시계 아닌 괄호', '줄표 목록', '들여쓴 본문 인용', '아주 긴 문장']) {
-    assert.ok(genericChoiceDialog(dialog(NOT_WORKING[name])), name);
-  }
-});
+// 선택 창 세 판정이 진행 줄이 아니라 다른 이유로 거절하는 줄: 응답·도구 머리표(TRANSCRIPT_HEAD)와 두 번째 선택 표시(`>`).
+const OTHER_REFUSAL = new Set(['응답 머리표', '도구 출력 인용', '꺾쇠 인용']);
+const DIALOGS = {
+  '일반 선택 창': [genericChoiceDialog, line =>
+    [RULE, '  Select model', line, '  ❯ 1. Default', '    2. Fable', '', '  Enter to confirm · Esc to exit'].join('\n')],
+  '계정 창': [accountSwitchDialog, line => S.accountDialog({nowLine: `  Logged in as  ${S.NOW}\n${line}`})],
+  '복사 확인 창': [accountCopyConfirm, line => S.copyConfirm().replace('with that account.', () => `with that account.\n${line}`)],
+};
+for (const [kind, [read, dialog]] of Object.entries(DIALOGS)) {
+  test(`${kind}: 창 안에 여러 낱말 진행 줄이 있으면 창이 아니고, 비슷한 설명 줄이면 지금처럼 창이다`, () => {
+    for (const line of [...PHRASES.map(([text]) => text), LONGEST_WORD]) assert.equal(read(dialog(line)), null, line);
+    for (const [name, line] of Object.entries(NOT_WORKING)) {
+      if (!OTHER_REFUSAL.has(name)) assert.ok(read(dialog(line)), name);
+    }
+  });
+}
 
 test('도구 줄 timeout: 여러 낱말 진행 줄 위의 도구 줄을 읽고, 비슷한 본문 위면 읽지 않는다', () => {
   const tool = line => ['⏺ Bash(sleep 100)', '  ⎿  Running… (7s · timeout 4m)', '', line, '', RULE, '❯ ', RULE, '  ? for shortcuts'].join('\n');
-  for (const [line] of PHRASES) assert.equal(readToolTimeout(tool(line))?.timeoutMs, 240_000, line);
+  for (const line of [...PHRASES.map(([text]) => text), LONGEST_WORD]) assert.equal(readToolTimeout(tool(line))?.timeoutMs, 240_000, line);
   for (const [name, line] of Object.entries(NOT_WORKING)) {
-    if (name === '아주 긴 낱말') continue; // 한 낱말 판정은 이 파일에서 바꾸지 않았다.
     assert.equal(readToolTimeout(tool(line)), null, name);
   }
 });

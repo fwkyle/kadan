@@ -15,7 +15,7 @@ const FENCE = /^\s*(```|~~~)/u;
 const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/u;
 const MARK = /^(\s*)([❯❭›>])\s+(\S.*?)\s*$/u;
 // 일하는 중 표시가 창 덩어리 안에 있으면 선택 창이 아니다(일하는 화면의 목록·인용).
-const WORKING = /esc to interrupt|^\s*[✻✶✳✢✽·*⏺•]\s+\S+(?:…|\.\.\.)\s*\(|^\s*⎿\s+Running(?:…|\.\.\.)/iu;
+const WORKING = /esc to interrupt|^\s*[✻✶✳✢✽·*⏺•]\s+\S{1,120}(?:…|\.\.\.)\s*\(|^\s*⎿\s+Running(?:…|\.\.\.)/iu;
 const isWorkingLine = (line) => WORKING.test(line) || CLAUDE_WORKING_WORDS.test(line);
 // 응답·도구 줄 머리표. 창 덩어리 안에 있으면 대화 글이다. 리눅스 Claude 응답과 agy 도구 줄의 `●`는 줄 맨 앞에서만 받는다:
 // 들여쓴 `●`는 창·바닥글의 표시(선택 점·강도 표시)일 수 있다.
