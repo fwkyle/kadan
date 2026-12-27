@@ -92,6 +92,7 @@ import {
   formatAlertBody,
   itemizedAlert,
   resolvedBody,
+  closedPostText,
   recordAlert,
   seedAlertState,
   deliverResolution,
@@ -346,6 +347,23 @@ export async function runWatch({
   const alertRecipients = new Map();
   // 슈퍼에게 보낸 열린 경보와 15분 넘김 여부(watch-super-first.mjs). 열린 경보 수만큼만 두고 풀리면 지운다.
   const superHandoffs = new SuperHandoffs();
+  // 닫히는 경보에 연결된 사용자 글을 꺼내고 연결(userPosts·슈퍼 장부)을 지운다. 같은 글은 한 번만 담는다.
+  // 프로세스 경보의 글은 사고 키로 장부에서 되찾는다(재시작으로 메모리의 연결이 사라져도 고친다).
+  // 슈퍼 먼저 넘김 글도 같다: 원장 넘김 행에 저장한 글 장부 id로 되찾는다(닫히는 순간 장부를 한 번 읽는다).
+  const takeUserPosts = (alert, where) => {
+    const latest = userPosts.get(alert.id), handoffPost = superHandoffs.postOf(alert.id);
+    userPosts.delete(alert.id);
+    superHandoffs.drop(alert.id);
+    // 넘김 글 뒤에 묶음이 커져 새 글이 올라간 경우의 앞 글(earlier)도 고친다.
+    const linked = latest ? [...(latest.earlier ?? []), latest] : [];
+    if (!latest && alert.kind === "프로세스" && hasUserPost(processPostKey(alert))) {
+      linked.push({post: processPostKey(alert)});
+    }
+    if (handoffPost && !linked.some(item => item.post === handoffPost) && hasUserPost(handoffPost)) {
+      linked.push({post: handoffPost, ...where()});
+    }
+    return linked;
+  };
   const deliveryFailures = new Map();
   const pendingAlerts = new Map();
   // 보류 중인 경보(본인 알림 포함)의 마지막 기록: id → {recipient, code}. 같은 사람·같은 사유면 원장에 다시 쓰지 않는다.
@@ -550,6 +568,19 @@ export async function runWatch({
       }
       catch (error) { cardError = error; scope = null; supervisorScope = null; }
     }
+    let alertIdentity = null;
+    const workOfAlert = alert => workKeyOfAlert(alert, alertIdentity ??= taskIdentity(cards ?? []), works);
+    const repoOf = alert => repoOfAlert(alert, alertIdentity ??= taskIdentity(cards ?? []));
+    // 닫힌 경보에 연결된 사용자 디코 글을 모두 고친다(새 글·멘션 없음). 고칠 글이 없으면 아무것도 보내지 않는다.
+    // 열린 경보가 10배여도 이번 주기에 닫힌 경보와 거기 연결된 글 수만큼만 든다.
+    const closeUserPosts = (alert, text, edit = text) => {
+      const head = `[감시sh ${clockTime(cycleAt)}] `;
+      const where = () => ({work: workOfAlert(alert), repo: repoOf(alert)});
+      for (const posted of takeUserPosts(alert, where)) {
+        notifyUser(head + text, spawn, {...notifyHome, kind: "alert-resolved", work: posted.work, tagRepo: posted.repo,
+          systemFallback: false, decision: {id: posted.post, edit: head + edit}});
+      }
+    };
     // 세션 목록 조회 실패는 '모두 죽음'이 아니라 모름이다. 카드를 못 읽은 순회와 같이 관찰을 통째로 쉰다(종료 의심·해소·재개 취소 없음).
     let sessionError = null, liveItems = [];
     if (!ledgerError && !cardError) {
@@ -637,6 +668,8 @@ export async function runWatch({
         if (!alert.session || observedSessions.has(alert.session)) return true;
         recordAlert(record, {...alert, kind:'감시제외'}, null, false, true);
         alertRecipients.delete(alert.id); deliveryFailures.delete(alert.id);
+        // 새 글·우편은 없다. 이미 올라간 사용자 글만 열린 모양으로 남지 않게 고친다.
+        closeUserPosts(alert, closedPostText(alert, '감시제외'));
         return false;
       });
     }
@@ -1503,9 +1536,6 @@ export async function runWatch({
     // 받는 창이 선택 창에 멈춰 있으면 그 창에 경보를 넣지 않는다: 살아 있지 않은 수신자처럼 건너뛰어 다음 상위(끝은 사용자)로 올린다.
     const routeLive = observationError ? null
       : choice.sessions.size ? new Set([...roles.liveSessions].filter(s => !choice.sessions.has(s))) : roles.liveSessions;
-    let alertIdentity = null;
-    const workOfAlert = alert => workKeyOfAlert(alert, alertIdentity ??= taskIdentity(cards ?? []), works);
-    const repoOf = alert => repoOfAlert(alert, alertIdentity ??= taskIdentity(cards ?? []));
     for (const alert of [...changes.notify, ...retryAlerts]) {
       const retry = pendingAlerts.delete(alert.id);
       // 새로 알릴 내용이다(보류됐던 새 내용 포함). 앞 내용의 전달실패 표시 때문에 건너뛰지 않고, 표시를 지우고 다시 보낸다.
@@ -1642,7 +1672,6 @@ export async function runWatch({
     }
     for (const alert of changes.absorbed) {
       alertRecipients.delete(alert.id);
-      superHandoffs.drop(alert.id);
       userRetries.delete(alert.id);
       deliveryFailures.delete(alert.id);
       pendingNudges.delete(alert.id);
@@ -1652,33 +1681,17 @@ export async function runWatch({
       // 세션 죽음에 흡수된 경보도 같다: 역할이 돌아와 종료 의심이 풀려도 앞 경보가 현황에 열린 채 남지 않게 한다.
       const escalatedTo = alert.kind === "놀고 있음" && sourceIds.has(`${alert.id}:상위`) ? `${alert.id}:상위` : `death:${alert.session}`;
       recordAlert(record, {...alert, escalatedTo}, null, false, true);
+      closeUserPosts(alert, closedPostText(alert, escalatedTo));
     }
     for (const alert of changes.resolved) {
       if (alert.kind === "전달실패") continue;
       deliveryFailures.delete(alert.id);
       userRetries.delete(alert.id);
-      const handoffPost = superHandoffs.postOf(alert.id);
-      superHandoffs.drop(alert.id);
       pendingNudges.delete(alert.id);
       pendingAlerts.delete(alert.id);
       if (alert.kind === "감시AI오류") { recordAlert(record,alert,null,false,true); }
       // 사용자에게 새 글로 올라갔던 경보가 풀리면 그 글을 '✅ 해결됨'으로 고친다(새 글 아님). 글을 못 찾으면 아무것도 보내지 않는다.
-      // 프로세스 경보의 글은 사고 키로 장부에서 되찾는다(재시작으로 메모리의 연결이 사라져도 고친다).
-      // 슈퍼 먼저 넘김 글도 같다: 원장 넘김 행에 저장한 글 장부 id로 되찾는다(해결 순간 장부를 한 번 읽는다).
-      // 이 경보에 연결된 글은 모두 고친다(넘김 글 뒤에 묶음이 커져 새 글이 올라간 경우의 앞 글 포함). 같은 글은 한 번만.
-      const latest = userPosts.get(alert.id);
-      const linked = latest ? [...(latest.earlier ?? []), latest] : [];
-      if (!latest && alert.kind === "프로세스" && hasUserPost(processPostKey(alert))) {
-        linked.push({post: processPostKey(alert)});
-      }
-      if (handoffPost && !linked.some(item => item.post === handoffPost) && hasUserPost(handoffPost)) {
-        linked.push({post: handoffPost, work: workOfAlert(alert), repo: repoOf(alert)});
-      }
-      userPosts.delete(alert.id);
-      for (const posted of linked) {
-        notifyUser(`[감시sh ${clockTime(cycleAt)}] 해결됨 — ${resolvedBody(alert)}`, spawn, {...notifyHome, kind: "alert-resolved", work: posted.work, tagRepo: posted.repo, systemFallback: false,
-          decision: {id: posted.post, edit: `[감시sh ${clockTime(cycleAt)}] ✅ 해결됨 — ${resolvedBody(alert)}`}});
-      }
+      closeUserPosts(alert, `해결됨 — ${resolvedBody(alert)}`, `✅ 해결됨 — ${resolvedBody(alert)}`);
       if (alert.kind === "감시AI오류") continue;
       const recipient = deliverResolution({
         alert,

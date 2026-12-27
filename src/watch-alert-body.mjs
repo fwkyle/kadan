@@ -344,6 +344,16 @@ export function resolvedBody(alert) {
   return `${alertLabel(alert.kind)} - 해소됨${alert.session ? ` ${alert.session}` : ''}`;
 }
 
+// 풀리지 않고 닫힌 경보의 사용자 디코 글. 해결된 것이 아니므로 ✅·'해소됨'을 쓰지 않는다.
+// closedBy: '감시제외'(감시 대상에서 빠짐)이거나 이어받은 경보 id(escalatedTo — `death:…` 또는 상위 단계).
+export function closedPostText(alert, closedBy) {
+  const word = closedBy === "감시제외" ? alertLabel(closedBy)
+    : closedBy.startsWith("death:") ? "세션 종료 경보로 넘어감" : "상위 경보로 넘어감";
+  const label = alert.kind === "모름" ? "상태 확인 필요" : alertLabel(alert.kind);
+  const target = alert.kind === "시작보고누락" ? `${alert.role} / ${alert.taskId}` : alert.session;
+  return `${word} — ${label}${target ? ` ${target}` : ""}`;
+}
+
 export function recordAlert(record, alert, recipient, delivered, resolved = false) {
   try {
     record({
