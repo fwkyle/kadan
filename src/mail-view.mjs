@@ -2,7 +2,7 @@
 // 10배 이력: 첫 재생/검증은 N, 정상 반영은 새 사건, 목록 원문은 선택한 쪽만 보관한다.
 import path from 'node:path';
 import {beginWatchReplay} from './watch-replay-metrics.mjs';
-import {isUserActor, userActorNames} from './actors.mjs';
+import {isUserActor} from './actors.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
 import {createMailGenerations} from './mail-generation.mjs';
 import {firstReminderSent, isExemptMailKind} from './mail-rule.mjs';
@@ -11,7 +11,7 @@ import {withLedgerView} from './ledger-view.mjs';
 import {validMailResolve} from './mailbox-state.mjs';
 import {metaGet} from './ledger-view-store.mjs';
 import {applyWatchMailProjection} from './watch-mail-projection.mjs';
-import {createMailViewStore, encodeMailValue, decodeMailValue, storedMailLetter,
+import {createMailViewStore, mailActors, encodeMailValue, decodeMailValue, storedMailLetter,
   mailStateSelect, previousMailExpression, MAIL_VIEW_VERSION} from './mail-view-store.mjs';
 
 const verified = new Map();
@@ -136,7 +136,7 @@ function applyMail(store, entry, position, completionReply, actorEnv) {
 }
 
 function applyState(store, info, actors, cold, metrics, actorEnv) {
-  const {prepare, scope} = store;
+  const {prepare, scope, viewDomain} = store;
   let meta = store.metadata(), rebuilt = !meta || meta.version !== MAIL_VIEW_VERSION ||
     meta.generation !== info.generation || meta.actors !== actors ||
     !Number.isSafeInteger(meta.position) || meta.position < 0 || meta.position > info.position ||
@@ -145,12 +145,16 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
   const invalid = rebuilt;
   if (!rebuilt && cold) rebuilt = prepare('SELECT count(*) AS n FROM mail_current WHERE domain=?')
     .get(scope).n !== meta.count;
+  let others = store.siblings();
+  // 이름 묶음이 바뀌면 자기 구획은 아직 없고, 같은 세대의 다른 이름 구획만 있다.
+  const renamed = typeof meta?.actors === 'string' ? meta.actors !== actors
+    : !meta && others.some(other => other.meta?.generation === info.generation && other.meta.actors !== actors);
   const finishReplay = rebuilt ? beginWatchReplay(metrics, 'mail',
     !invalid ? 'count' : typeof meta?.generation === 'string' && meta.generation !== info.generation
-      ? 'generation' : typeof meta?.actors === 'string' && meta.actors !== actors
-        ? 'actors' : 'invalid') : null;
+      ? 'generation' : renamed ? 'actors' : 'invalid') : null;
   try {
-    if (rebuilt) meta = store.reset(info.generation, actors);
+    if (rebuilt || cold) others = store.prune(others);
+    if (rebuilt) meta = store.reset(info.generation);
     const generations = createMailGenerations(Object.fromEntries(
       ['live', 'seen', 'bounds', 'resumes', 'conversations'].map(name => [name, store.map(name)])));
     const completionReply = createTaskCompletionChecker([], store.lookup);
@@ -158,7 +162,7 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
     const previousPosition = meta.position;
     while (true) {
       const rows = prepare(`SELECT position FROM views WHERE domain=? AND position>? AND position<=?
-        ORDER BY position LIMIT 256`).all(scope, meta.position, info.position);
+        ORDER BY position LIMIT 256`).all(viewDomain, meta.position, info.position);
       if (!rows.length) break;
       for (const {position} of rows) {
         const entry = store.load(position);
@@ -182,7 +186,9 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
       store.clear();
     }
     meta.position = info.position;
-    if (applied || rebuilt || previousPosition !== meta.position) store.save(meta);
+    if (applied || rebuilt || previousPosition !== meta.position || store.needsStamp(meta, others)) {
+      store.save(meta, others);
+    }
     return {...info, mailApplied:applied, mailRebuilt:rebuilt, mailGeneration:meta.revision,
       mailStateVersion:meta.stateVersion, mailCount:meta.count};
   } finally { finishReplay?.(); }
@@ -212,14 +218,14 @@ export function withWatchMailboxViews(home, read, readCards = null, metrics = nu
 }
 
 export function mailboxView(home, db, info, source, domain, cards, metrics, userNames = null) {
-  const key = `${path.resolve(home)}:${domain ?? ''}`;
   if (!db) return {store:null, info:{...info, mailCount:0, mailStateVersion:0, mailGeneration:null}};
   if (domain && metaGet(db, 'legacyBad')) throw new Error('과거 원장 손상: 도메인 조회 불가');
   if (metaGet(db, 'mailboxError')) throw new Error(metaGet(db, 'mailboxError'));
   const projection = domain === 'watch' ? applyWatchMailProjection(home, db, source, info, cards, metrics) : null;
   if (projection) info = projection.info;
-  const store = createMailViewStore(db, source, domain, projection ?? undefined);
-  const actors = JSON.stringify([...new Set(userNames ?? userActorNames())].sort());
+  const actors = mailActors(userNames ?? undefined);
+  const store = createMailViewStore(db, source, domain, {...projection, actors});
+  const key = `${path.resolve(home)}:${store.scope}`;
   const actorEnv = userNames === null ? process.env : {KADAN_USER_NAMES: userNames.join(',')};
   const previous = store.metadata(), stamp = JSON.stringify([info.generation, actors, previous?.revision]);
   const value = applyState(store, info, actors, verified.get(key) !== stamp, metrics, actorEnv);

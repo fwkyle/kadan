@@ -308,3 +308,166 @@ test('저장된 보기도 실행기를 명령에서 정규화해 읽고, 다시 
   assert.equal(reused('claude --resume conv-a'), 0, '다른 실행기');
   assert.equal(reused('codex resume conv-a'), 1, '같은 실행기');
 });
+
+// 12-26 발견 F04: 감시기와 대시보드의 KADAN_USER_NAMES가 다르면 한 칸뿐인 우편 상태를 번갈아 지우고 처음부터 다시 만들었다.
+function withNames(names, run) {
+  const saved = process.env.KADAN_USER_NAMES;
+  process.env.KADAN_USER_NAMES = names;
+  try { return run(); }
+  finally { if (saved === undefined) delete process.env.KADAN_USER_NAMES;else process.env.KADAN_USER_NAMES = saved; }
+}
+const viewOf = {'':null, mailbox:'mailbox', watch:'watch'};
+const readView = (home, view) => withMailboxView(home, (store, info) => ({info,
+  read:store.prepare('SELECT position,read FROM mail_current WHERE domain=? ORDER BY position').all(store.scope)
+    .map(row => row.read)}), {domain:viewOf[view], cards:[]});
+const mailTables = ['mail_view_meta', 'mail_current', 'mail_refs', 'mail_ids', 'mail_sender_roles', 'mail_transfers',
+  'mail_reminders', 'mail_done_refs', 'mail_generation', 'mail_cards', 'mail_role_counts'];
+function inCache(home, run) {
+  const db = new DatabaseSync(ledgerViewPath(home));
+  try { return run(db); } finally { db.close(); }
+}
+const partitions = (home, table = 'mail_view_meta') => inCache(home, db =>
+  db.prepare(`SELECT DISTINCT domain FROM ${table} ORDER BY domain`).all().map(row => row.domain));
+const letter = (home, id, reader) => {
+  add(home, {kind:'send', mailId:id, role:'fixture-b', by:'fixture-a', expectReply:true});
+  if (reader) add(home, {kind:'mail-read', mailId:id, role:'fixture-b', by:reader});
+};
+
+test('이름 묶음이 다른 두 판독이 번갈아 읽어도 서로의 우편 상태를 버리지 않고 새 사건만 반영한다', () => {
+  for (const [one, two] of [['', 'fixture-kyle'], ['fixture-kyle', 'fixture-other']]) {
+    const home = homeOf();
+    letter(home, 'm0', 'fixture-kyle');
+    const first = {};
+    for (const names of [one, two]) for (const view of Object.keys(viewOf)) {
+      first[names + view] = withNames(names, () => readView(home, view)).info.mailGeneration;
+    }
+    for (let round = 1; round <= 3; round++) {
+      letter(home, `m${round}`, ['fixture-kyle', 'fixture-other', null][round % 3]);
+      for (const names of [one, two, one, two]) for (const view of Object.keys(viewOf)) {
+        const label = `이름 '${names}' 영역 '${view}' ${round}회`;
+        const {info, read} = withNames(names, () => readView(home, view));
+        assert.equal(info.mailRebuilt, false, label);
+        assert.equal(info.mailGeneration, first[names + view], label);
+        assert.ok(info.mailApplied <= 2, `${label}: 새 사건만 반영`);
+        assert.equal(info.mailCount, round + 1, label);
+        // 읽음 판정은 자기 이름 묶음으로 한다: 다른 구획의 값이 섞이지 않는다.
+        const readers = ['fixture-kyle', ...Array.from({length:round}, (_, i) =>
+          ['fixture-kyle', 'fixture-other', null][(i + 1) % 3])];
+        assert.deepEqual(read, readers.map(by => Number(by !== null && by === names)), label);
+      }
+    }
+    for (const names of [one, two]) withNames(names, () => equal(home));
+  }
+});
+
+test('이름 묶음이 다른 실제 두 프로세스가 번갈아 우편 목록과 감시 우편을 읽어도 다시 만들지 않는다', () => {
+  const home = homeOf();
+  letter(home, 'p0', 'fixture-kyle');
+  const script = `import {readMailboxViewPage, withWatchMailboxViews} from './src/mail-view.mjs';
+    const page = readMailboxViewPage(process.argv[1], {domain:'mailbox'});
+    const watch = withWatchMailboxViews(process.argv[1], ({raw, projected}) => [raw.info, projected.info], () => []);
+    console.log(JSON.stringify([page, ...watch].map(v =>
+      ({rebuilt:v.mailRebuilt, applied:v.mailApplied, count:v.mailCount}))));`;
+  const child = names => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, home], {encoding:'utf8',
+      cwd:path.resolve(import.meta.dirname, '..'), env:{...process.env, KADAN_USER_NAMES:names}});
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  child('');child('fixture-kyle');
+  let rebuilt = 0;
+  for (let round = 1; round <= 3; round++) {
+    letter(home, `p${round}`, null);
+    for (const names of ['', 'fixture-kyle']) {
+      const seen = child(names);
+      console.log(`F04 ${round}회 이름='${names}' [우편함, 원문, 감시]`, JSON.stringify(seen));
+      rebuilt += seen.filter(v => v.rebuilt).length;
+      assert.ok(seen.every(v => v.count === round + 1));
+    }
+  }
+  console.log(`F04 다시 만든 횟수 ${rebuilt}`);
+  assert.equal(rebuilt, 0);
+});
+
+test('한쪽만 쓰다가 이름을 바꾸면 새로 만들고, 되돌리면 남은 상태를 이어 쓴다', () => {
+  const home = homeOf();
+  letter(home, 'c0', 'fixture-kyle');
+  const before = withNames('fixture-kyle', () => readView(home, 'mailbox')).info;
+  const changed = withNames('fixture-other', () => readView(home, 'mailbox')).info;
+  assert.equal(changed.mailRebuilt, true);
+  assert.notEqual(changed.mailGeneration, before.mailGeneration);
+  const back = withNames('fixture-kyle', () => readView(home, 'mailbox')).info;
+  assert.deepEqual([back.mailRebuilt, back.mailGeneration], [false, before.mailGeneration]);
+  // 순서·중복만 다른 설정은 같은 묶음이다.
+  const same = withNames('fixture-kyle, fixture-kyle,사람', () => readView(home, 'mailbox')).info;
+  assert.deepEqual([same.mailRebuilt, same.mailGeneration], [false, before.mailGeneration]);
+});
+
+test('옛 단일 칸에서 올라올 때 기본 이름은 재생 0회, 다른 이름은 1회만 새로 만들고 옛 칸을 치운다', () => {
+  const actors = JSON.stringify(['@user', 'fixture-kyle', '사람', '사용자'].sort());
+  // 옛 코드는 이름과 무관하게 구획 이름이 영역 그대로인 한 칸에 썼다.
+  const legacySlot = home => inCache(home, db => db.prepare(`UPDATE mail_view_meta SET
+    value=json_set(value,'$.actors',?) WHERE domain IN ('','mailbox','watch')`).run(actors));
+  const home = homeOf();
+  letter(home, 'u0', 'fixture-kyle');
+  for (const view of Object.keys(viewOf)) withNames('', () => readView(home, view));
+  assert.deepEqual(partitions(home), ['', 'mailbox', 'watch'], '기본 이름의 구획 이름은 옛 칸과 같다');
+  assert.equal(withNames('', () => readView(home, '')).info.mailRebuilt, false);
+  legacySlot(home);
+  for (const view of Object.keys(viewOf)) {
+    const result = withNames('fixture-kyle', () => [readView(home, view), readView(home, view), readView(home, view)]);
+    assert.deepEqual(result.map(v => v.info.mailRebuilt), [true, false, false], view);
+    assert.deepEqual(result[2].read, [1]);
+  }
+  for (const table of mailTables) assert.ok(partitions(home, table).every(name => name.includes('\0')), table);
+  // 재시작 순서가 엇갈려 옛 프로세스가 옛 칸을 다시 만들어도, 다음 새 프로세스의 첫 조회가 치우고 자기 구획은 그대로 쓴다.
+  withNames('', () => readView(home, ''));legacySlot(home);
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import {readMailboxViewPage} from './src/mail-view.mjs';
+    console.log(readMailboxViewPage(process.argv[1]).mailRebuilt);`, home], {encoding:'utf8',
+    cwd:path.resolve(import.meta.dirname, '..'), env:{...process.env, KADAN_USER_NAMES:'fixture-kyle'}});
+  assert.equal(child.stdout.trim(), 'false', child.stderr);
+  assert.ok(partitions(home).every(name => name.includes('\0')));
+});
+
+test('쓰지 않는 이름 묶음은 영역마다 최근 4개만 남고, 지금 쓰는 구획과 다른 영역은 지우지 않는다', t => {
+  const home = homeOf();
+  letter(home, 'l0', 'fixture-kyle');
+  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-01-02T00:00:00Z')});
+  const read = (names, view = 'mailbox') => {
+    t.mock.timers.tick(11 * 60_000);
+    return withNames(names, () => readView(home, view)).info.mailRebuilt;
+  };
+  read('');read('', '');read('n1');read('n2');read('n3');
+  assert.equal(partitions(home).filter(name => name.startsWith('mailbox')).length, 4);
+  assert.equal(read(''), false, '새 사건이 없어도 읽으면 최근에 쓴 것으로 남는다');
+  assert.equal(read('n4'), true);
+  assert.equal(partitions(home).filter(name => name.startsWith('mailbox')).length, 4);
+  for (const table of mailTables) {
+    assert.ok(partitions(home, table).every(name => partitions(home).includes(name)), `${table}에 남은 행 없음`);
+  }
+  assert.ok(partitions(home).includes(''), '다른 영역은 그대로');
+  assert.deepEqual(['', 'n2', 'n3', 'n4'].map(names => read(names)), [false, false, false, false]);
+  assert.equal(read('n1'), true, '가장 오래 안 쓴 구획만 치웠다');
+});
+
+test('구획이 여럿이어도 새 사건 없는 조회는 10분에 한 번만 쓰고, 하나뿐이면 쓰지 않는다', t => {
+  const home = homeOf();
+  letter(home, 'w0', null);
+  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-01-02T00:00:00Z')});
+  let saves = 0;
+  const prepare = DatabaseSync.prototype.prepare;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (sql.includes('INSERT INTO mail_view_meta')) saves++;
+    return prepare.call(this, sql);
+  });
+  const count = run => { saves = 0;run();return saves; };
+  const read = names => withNames(names, () => readView(home, 'mailbox'));
+  read('');
+  t.mock.timers.tick(3_600_000);
+  assert.equal(count(() => read('')), 0, '구획 하나');
+  read('fixture-kyle');read('');
+  assert.equal(count(() => { for (let i = 0; i < 5; i++) { read('');read('fixture-kyle'); } }), 0);
+  t.mock.timers.tick(11 * 60_000);
+  assert.equal(count(() => { for (let i = 0; i < 5; i++) { read('');read('fixture-kyle'); } }), 2);
+});

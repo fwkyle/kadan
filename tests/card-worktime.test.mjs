@@ -1,9 +1,12 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {buildLaunchIndex,modelAt,cardWorktime,buildCardWorktimes,summarizeWorktimes,periodStart} from '../src/card-worktime.mjs';
 import {dashboardData} from '../src/dashboard-api.mjs';
 import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
+import {appendLedger} from '../src/ledger.mjs';
 
 const MIN=60_000;
 const DAY_MS=86_400_000;
@@ -320,4 +323,58 @@ test('대시보드: 작업 시간 열로 숫자 순서 정렬하고 시간이 �
   const order=dir=>dashboardData(snapshot,new URL(`http://local/api/dashboard/workspace?collection=executions&state=all&sort=workMs&dir=${dir}`)).rows.map(r=>r.workMs);
   assert.deepEqual(order('asc'),[10*MIN,120*MIN,null],'문자열 순서였다면 120분이 10분보다 앞선다');
   assert.deepEqual(order('desc'),[120*MIN,10*MIN,null]);
+});
+
+// 12-26 발견 F07: 인계한 실행은 후임 이름으로 끝나 처음 '작업 중'을 보고한 역할(선임)로는 완료 확정을 못 찾았다.
+test('인계한 카드의 완료 확정은 처음 시작을 보고한 역할이 인계 기록에 있으면 같은 실행으로 본다',()=>{
+  const idx=index([launch('worker-a',0,opus)]);
+  const hop=(from,to,minutes)=>({from,to,at:at(minutes)});
+  const done=(role,handovers)=>({role,state:'done',at:at(20),result:'ok',...(handovers?{handovers}:{})});
+  const read=(role,run)=>cardWorktime(card({role,result:12,runs:[run]}),idx);
+  const close=w=>[w.closeMs,w.confirmResult,w.confirmedAt];
+  const found=[8*MIN,'ok',T0+20*MIN],none=[null,null,null];
+  const chain=[hop('worker-a','worker-b',5),hop('worker-b','worker-c',8)];
+  assert.deepEqual(close(read('worker-a',done('worker-b',[hop('worker-a','worker-b',5)]))),found,'인계 1회');
+  assert.deepEqual(close(read('worker-a',done('worker-c',chain))),found,'연쇄 인계: 선임이 시작을 보고');
+  assert.deepEqual(close(read('worker-b',done('worker-c',chain))),found,'연쇄 인계: 중간 역할이 시작을 보고');
+  assert.deepEqual(close(read('worker-c',done('worker-c',chain))),found,'연쇄 인계: 마지막 역할이 시작을 보고');
+  // 반대쪽: 인계 기록이 없거나 이 역할이 끼지 않은 인계면 남의 완료를 가져오지 않는다.
+  assert.deepEqual(close(read('worker-a',done('worker-b'))),none,'인계 기록 없는 다른 역할');
+  assert.deepEqual(close(read('worker-a',done('worker-b',[]))),none,'빈 인계 기록');
+  assert.deepEqual(close(read('worker-x',done('worker-c',chain))),none,'인계에 끼지 않은 역할');
+  const nobody=card({role:null,start:null,result:12,runs:[done('worker-b',[{from:null,to:'worker-b',at:at(5)}])]});
+  assert.deepEqual(close(cardWorktime(nobody,idx)),none,'담당을 모르면 인계로 추측하지 않는다');
+  // 작업 시간·대기·모델은 인계 여부와 무관하게 그대로다.
+  const same=w=>[w.role,w.workMs,w.waitMs,w.model];
+  assert.deepEqual(same(read('worker-a',done('worker-b',[hop('worker-a','worker-b',5)]))),
+    same(read('worker-a',done('worker-a'))));
+});
+
+test('대시보드: 실제 카드 명령·원장으로 인계 뒤 끝낸 카드도 마감 대기가 나온다',()=>{
+  const f=dashboardFixture({count:2});
+  const base=Date.now(),iso=ms=>new Date(base+ms).toISOString();
+  const finish=(key,handover)=>{
+    const id=key.split('/')[1],change=(patch,by='감독')=>f.cards.update(key,patch,
+      {revision:f.cards.get(key).revision,by,note:'시험'});
+    change({status:'ready',scope:'시험'});change({status:'assigned',role:'worker-a',board:'검증판',
+      rallyId:'r-'+id,rallyTitle:'검증 묶음',rallyRound:'1',rallyStep:'implementation'});
+    const task={taskId:id,executionKey:key};
+    appendLedger({kind:'send',by:'감독',role:'worker-a',...task,t:iso(0)},f.home);
+    change({activity:'running'},'worker-a');
+    if(handover)appendLedger({kind:'handover',phase:'transferred',handoverId:'h-'+id,from:'worker-a',to:'worker-b',
+      taskIds:[key],t:iso(1000)},f.home);
+    fs.mkdirSync(path.dirname(f.cards.get(key).resultPath),{recursive:true});
+    fs.writeFileSync(f.cards.get(key).resultPath,'결과');
+    f.cards.report(key,{outcome:'implemented',revision:f.cards.get(key).revision,
+      by:handover?'worker-b':'worker-a'});
+    const role=handover?'worker-b':'worker-a';
+    appendLedger({kind:'done',by:'감독',role,...task,result:'ok',t:iso(5000)},f.home);
+  };
+  finish('demo/card-1',false);finish('demo/card-2',true);
+  const rows=dashboardData(f.snapshot(),
+    new URL('http://local/api/dashboard/workspace?collection=executions&state=all')).rows;
+  const closeOf=key=>rows.find(r=>r.key===key).closeMs;
+  console.log(`F07 closeMs 인계 안 함=${closeOf('demo/card-1')} 인계=${closeOf('demo/card-2')}`);
+  assert.ok(closeOf('demo/card-1')>0,'인계하지 않은 카드');
+  assert.ok(closeOf('demo/card-2')>0,'인계한 카드');
 });

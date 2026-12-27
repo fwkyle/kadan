@@ -28,6 +28,7 @@ import { nextTimeBoundary, wallCache } from "../wall-snapshot-cache.mjs";
 import {dashboardDataVersions} from '../dashboard-data-versions.mjs';
 import {createTreeInputCache} from '../dashboard-tree-inputs.mjs';
 import {DatabaseSync} from 'node:sqlite';
+import {mailScopeOf} from '../mail-view-store.mjs';
 import {ledgerViewPath} from '../ledger-view-store.mjs';
 import {createDashboardStoreReader} from '../dashboard-store-reader.mjs';
 import { createDashboardSummaryReader } from "../dashboard-summary-reader.mjs";
@@ -467,7 +468,7 @@ export function canPrewarmSummary(home) {
   try {
     db = new DatabaseSync(file);
     db.exec('PRAGMA busy_timeout=200; BEGIN IMMEDIATE');
-    return Boolean(db.prepare("SELECT 1 FROM mail_view_meta WHERE domain='mailbox'").get());
+    return Boolean(db.prepare('SELECT 1 FROM mail_view_meta WHERE domain=?').get(mailScopeOf('mailbox')));
   } catch { return false; }
   finally {
     if (db?.isTransaction) db.exec('ROLLBACK');

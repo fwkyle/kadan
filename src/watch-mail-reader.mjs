@@ -21,7 +21,7 @@ import {openWatchStateSnapshot, replayWatchStates} from './watch-sweep.mjs';
 import {buildWatchKindState, applyWatchKindState, watchKindMeta, validWatchKindMeta,
   WATCH_KIND_HOLD_ROWS, watchKindCounts, hasWatchKindTable} from './watch-kind-state.mjs';
 import {emptyWatchPart, advanceWatchPart, sealWatchPart, watchPartDigests, WATCH_WINDOW} from './watch-collection.mjs';
-import {decodeMailValue} from './mail-view-store.mjs';
+import {decodeMailValue, mailScopeOf} from './mail-view-store.mjs';
 import {isWatchLedgerHandle} from './watch-ledger-handle.mjs';
 import {createWatchLedgerQuery, emptyWatchLedgerQuery} from './watch-ledger-query.mjs';
 
@@ -76,6 +76,8 @@ export function createWatchMailReader(home, readEntries = null,
   const snapshots = new WeakMap();
   const ledger = createWatchLedgerView(metrics);
   let last = null, firstRead = true, kindChecked = null;
+  // 정기 대조가 볼 우편 상태 구획: 이 감시기가 마지막으로 읽은 구획이다. 읽은 적이 없으면 지금 이름 묶음의 구획이다.
+  const activeMailScope = () => last?.mailScope ?? mailScopeOf('watch');
   // 새 조각을 조회별 상태(접힌 상태·투영 사실·꼬리 창)에 반영한다. 감시 투영에 남은 위치만 주소 해석해 projected에 넣는다.
   // 원장이 10배면 처음 읽기의 조각 수만 10배다. 조각은 반영한 뒤 버린다.
   const advance = (raw, view, cards) => {
@@ -83,7 +85,7 @@ export function createWatchMailReader(home, readEntries = null,
     const revision = projected?.info.generation ?? null, before = ledger.peek()?.extra ?? null;
     // 주소 해석기와 소속 조회는 새 사건이 있을 때만 만든다(변화 없는 주기에 카드 수만큼 일하지 않는다).
     let identity = null, member = null;
-    const led = ledger(raw.store, raw.info, {
+    const led = ledger(raw.store?.viewStore ?? null, raw.info, {
       // 감시 투영이 다시 만들어졌으면(주소 충돌 등) 주소 해석 뒤 상태를 이어 쓸 수 없다. 처음부터 다시 접는다.
       restart: before && before.revision !== revision ? 'reset' : null,
       start: previous => previous
@@ -140,14 +142,14 @@ export function createWatchMailReader(home, readEntries = null,
           const projectedBounds = led && projected &&
             capturedBounds(projected, last?.projectedBounds, last?.projectedKey);
           const roleState = !readEntries && projected &&
-            applyWatchRoleState(home, projected.store, projected.info, cards, metrics);
+            applyWatchRoleState(home, projected.store?.viewStore, projected.info, cards, metrics);
           const roleStateKey = roleState &&
             JSON.stringify([roleState.generation, roleState.revision, roleState.stateVersion]);
           const roleFacts = roleStateKey && last?.roleStateKey === roleStateKey &&
             last.cards === cards && sameRoleCards(last.roleFacts, cards) ? last.roleFacts :
             roleState && !roleState.legacyRequired ? captureWatchRoleState(projected.store, cards) : null;
           const state = !readEntries && projected &&
-            applyWatchWorkState(home, projected.store, projected.info, cards, metrics);
+            applyWatchWorkState(home, projected.store?.viewStore, projected.info, cards, metrics);
           const factsKey = state && JSON.stringify([state.generation, state.revision, state.stateVersion]);
           const scopeFacts = factsKey && last?.factsKey === factsKey &&
             last.cards === cards && last.works === works && sameWatchCards(last.scopeFacts, cards) ? last.scopeFacts :
@@ -161,7 +163,8 @@ export function createWatchMailReader(home, readEntries = null,
             recent:new Map(withRecent ? roles.map(role => [role, mailRecentLetters(view.store, role)]) : []),
           };
           return {injected, led, extra:led?.extra ?? null, stored:Boolean(raw.store), rawBounds, projectedBounds,
-            generation:raw.info.generation, key, projectedKey, cards, works, factsKey, scopeFacts,
+            generation:raw.info.generation, mailScope:projected?.store?.scope ?? null,
+            key, projectedKey, cards, works, factsKey, scopeFacts,
             roleKey, roleStateKey, roleFacts, projectionGeneration:projected?.info.generation,
             addresses:cards?.map(card => [card.key, card.id]),
             letters:sameRaw ? last.letters : mailReminderCandidates(raw.store),
@@ -204,7 +207,7 @@ export function createWatchMailReader(home, readEntries = null,
       // 읽기 전용 연결로 현재 상태를 고정한다. 대조 전에 reducer를 적용해 손상을 숨기지 않는다.
       states: {
         open: () => !readCards || storageMode(home) === 'none' ? null :
-          openWatchStateSnapshot(home, ledgerViewPath(home), readCards),
+          openWatchStateSnapshot(home, ledgerViewPath(home), readCards, activeMailScope),
         // 열쇠를 안 주면 전부 비운다. 종류 색인 메타는 값이 깨져 있어도(읽지 못해도) 표가 있으면 지운다.
         reset: (keys = []) => withLedgerView(home, db => {
           if (!keys.length || keys.some(key => !['kind-index', 'watch-folds', 'ledger-array'].includes(key))) {
@@ -301,7 +304,7 @@ export function createWatchMailReader(home, readEntries = null,
         // 저렴한 대조: 행 수와 기록된 계수. 상태 행 유실을 매 바퀴 가까운 주기로 잡는다.
         counts: () => withWatchMailboxViews(home, ({projected, cards}) => {
           if (!projected || !cards) return null;
-          const live = applyWatchRoleState(home, projected.store, projected.info, cards, metrics);
+          const live = applyWatchRoleState(home, projected.store?.viewStore, projected.info, cards, metrics);
           const db = projected.store;
           const count = table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
           return live && {sessions: count('watch_role_sessions'), metaSessions: live.sessionCount,
@@ -309,14 +312,14 @@ export function createWatchMailReader(home, readEntries = null,
         }, readCards, metrics),
         live: () => withWatchMailboxViews(home, ({projected, cards}) => {
           if (!projected || !cards) return null;
-          const live = applyWatchRoleState(home, projected.store, projected.info, cards, metrics);
+          const live = applyWatchRoleState(home, projected.store?.viewStore, projected.info, cards, metrics);
           const meta = roleMetaOf(projected.store.db);
           return live && meta && {position: meta.position, generation: meta.generation, digest: roleStateDigest(projected.store.db, meta),
             cardsKey: JSON.stringify(cards.map(card => [card.key, card.id])), cards};
         }, readCards, metrics),
         // 기존 접근점도 원본에서 만든 독립 투영으로 재생한다.
         async replay({upTo, cards, chunkPositions = 2000, yieldNow}) {
-          const snapshot = openWatchStateSnapshot(home, ledgerViewPath(home), () => cards);
+          const snapshot = openWatchStateSnapshot(home, ledgerViewPath(home), () => cards, activeMailScope);
           if (!snapshot) return null;
           try {
             if (snapshot.info.position !== upTo) return null;
