@@ -52,6 +52,14 @@ export const isClaudeTitleRule = (line) => {
 // Claude Code 2.1.334 실측 한도 바닥글 2줄 짝(빈 입력창 아래).
 const CLAUDE_LIMIT_FOOTER = /^\s*⚠\s+Usage limit reached\s+·\s+limit resets\s+[^·()]{1,40}\s*$/u;
 const CLAUDE_CONTINUING_FOOTER = /^\s*Continuing automatically (?:at \S.{0,40}|shortly)\s*·\s*Esc to cancel\b/iu;
+// 말줄임표 앞 낱말이 둘 이상인 Claude 진행 줄: `✢ Compacting conversation… (12s · ↓ 0 tokens)`. 네 곳(이 파일, watch-status-line·
+// choice-dialog·watch-tool-timeout)이 한 낱말 식에 더해 같이 쓴다. 근거는 저장소 표본 한 줄(tests/supervisor-health.test.mjs)이고
+// 실제 화면을 뜬 자료는 아직 없다. 그래서 본문 글과 헷갈리지 않게 한 낱말 줄보다 좁게 받는다:
+// - 줄 첫 칸의 회전 기호만(본문·인용은 들여 쓴다). 응답 머리표 `⏺`와 목록 기호 `*`는 진행 줄 표본이 없어 뺀다.
+// - 괄호가 경과 시계(`32s` `2m 4s` `1h 2m 3s` `2h 06m`)로 시작하고, 시계 뒤는 `·`이거나 괄호를 닫고 줄이 끝난다.
+// - 말줄임표 앞은 120자까지(아주 긴 문장은 본문으로 본다. 글자 수가 묶여 있어 긴 줄에서도 선형이다).
+// 첫 묶음은 시계 글자다.
+export const CLAUDE_WORKING_WORDS = /^[✻✶✳✢✽·]\s+\S.{0,119}?(?:…|\.\.\.)\s*\((\d+[hms](?:\s\d+[ms]){0,2})\s*(?:·|\)\s*$)/u;
 const WORKING_ABOVE_COMPOSER = /^\s*(?:[✻✶✳✢✽·*⏺]\s+\S+(?:…|\.\.\.)\s*\(|⎿\s+Running(?:…|\.\.\.))/u;
 
 // 입력창으로 고른 `❯` 아래에 가로선으로 위아래가 닫힌 `>` 입력칸이 있으면, 그 `❯`는 agy가 도구 출력으로 인용한 Claude 화면의 것이다
@@ -138,7 +146,7 @@ export function claudeLimitFooter(screen) {
   if (!CLAUDE_LIMIT_FOOTER.test(footer[0]) || !CLAUDE_CONTINUING_FOOTER.test(footer[1])) return null;
   for (let at = composer - 2; at >= Math.max(0, composer - 6); at--) {
     if (RULE_OR_BLANK.test(lines[at])) continue;
-    if (WORKING_ABOVE_COMPOSER.test(lines[at])) return null;
+    if (WORKING_ABOVE_COMPOSER.test(lines[at]) || CLAUDE_WORKING_WORDS.test(lines[at])) return null;
     break;
   }
   return footer[0].trim();

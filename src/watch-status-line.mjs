@@ -6,6 +6,7 @@
 import {waitingLetters} from './mailbox-queries.mjs';
 import {isAnswerWaiting} from './mailbox-state.mjs';
 import { anyStopWordInBottom, phraseOfLine } from "./watch-stop-phrases.mjs";
+import { CLAUDE_WORKING_WORDS } from "./claude-limit-line.mjs";
 
 // (b) 멈춤 경보의 코드 기본값. 감시 주기 60초, 정체 기본 5분보다 짧게 둔다. 프로필 키는 더하지 않는다.
 export const IDLE_STOP_AFTER_MS = 4 * 60_000;
@@ -26,7 +27,8 @@ const CODEX_WORKING = /^\s*•\s*Working\s*\(([^()•]*?)\s*•[^()]*esc to inte
 // claude 2.1.302 일하는 중(실제 표본 2장): `✢ Grooving… (32s · ↓ 1.7k tokens)` — 회전 기호 + 동사 + `…` + `(시계 · …)`.
 // `esc to interrupt`는 없고, 일하는 동안에도 빈 `❯` 입력창이 보인다. 회전 기호는 `✢`에서 `·`로 바뀌며 돈다.
 // 끝난 턴(`✻ Cogitated for 3m 44s`, `Brewed for 11s · done 1:48 AM`)은 `…`과 괄호가 없어 걸리지 않는다.
-const CLAUDE_WORKING = /^\s*[✻✶✳✢✽·*⏺]\s+\S+(?:…|\.\.\.)\s*\(([^()·]*?)\s*(?:·|\))/u;
+// 여기는 낱말 하나(120자까지)만 받는다. 낱말이 둘 이상인 줄은 CLAUDE_WORKING_WORDS가 더 좁은 모양으로 받는다.
+const CLAUDE_WORKING = /^\s*[✻✶✳✢✽·*⏺]\s+\S{1,120}(?:…|\.\.\.)\s*\(([^()·]*?)\s*(?:·|\))/u;
 // 도구 실행 줄 `⎿  Running… (4s)`: 도구가 도는 동안 회전 줄 없이 이 줄과 빈 `❯`만 보일 수 있다(검수 F1).
 // 시계가 늘면 (a) 일하는 중, 아니면 (c) 애매함이다. 이 줄이 있으면 빈 입력창만 보고 idle로 확정하지 않는다.
 const CLAUDE_TOOL_RUNNING = /^\s*⎿\s+Running(?:…|\.\.\.)\s*\(([^()·]*?)\s*(?:·|\))/u;
@@ -75,7 +77,8 @@ function workingHit(all) {
   const workStart = anchor < 0 ? bottomStart : Math.min(bottomStart, Math.max(0, anchor - ABOVE_INPUT_LINES));
   for (let i = all.length - 1; i >= workStart; i--) {
     const codex = CODEX_WORKING.exec(all[i]);
-    const claude = codex ? null : CLAUDE_WORKING.exec(all[i]) ?? CLAUDE_TOOL_RUNNING.exec(all[i]);
+    const claude = codex ? null : CLAUDE_WORKING.exec(all[i]) ?? CLAUDE_WORKING_WORDS.exec(all[i])
+      ?? CLAUDE_TOOL_RUNNING.exec(all[i]);
     const hit = codex ?? claude;
     if (hit) return { tool: codex ? "codex" : "claude", clockText: hit[1] };
   }
