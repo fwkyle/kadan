@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
@@ -105,4 +106,17 @@ test('차례를 적은 적 없으면 후속 판정을, 완료한 업무는 옛 �
   const {turn, next, content} = w.lines();
   assert.match(content, /상태: 완료/);
   assert.deepEqual([turn, next], ['없음', '없음']);
+});
+
+test('감시 모듈을 먼저 읽는 프로세스도 시작하고, 지난 차례를 후속 판정으로 바꿔 보인다', () => {
+  const w = world('sqlite'), key = w.execute();
+  w.change('update', {turnOwner: '사용자', nextAction: OLD_NEXT});
+  w.send(key, 2000);
+  const script = `await import('./src/watch.mjs');
+    const {buildWorkStatus} = await import('./src/work-status-message.mjs');
+    console.log(buildWorkStatus(process.argv[1], '${KEY}').content);`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, w.home],
+    {encoding: 'utf8', cwd: path.resolve(import.meta.dirname, '..')});
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /^현재 차례: 감독$/m);
 });

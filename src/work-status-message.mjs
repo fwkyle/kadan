@@ -1,12 +1,16 @@
 // 업무 글의 "상태 메시지" 본문 — WorkStore·카드·원장에서만 만든다(AI 호출 없음). 고정 틀, 2,000자 안.
 // 디스코드 포럼 업무 글에 하나만 두고, 바뀔 때마다 이 본문으로 그 메시지를 고쳐 쓴다(user-notify.mjs의 refreshWorkStatus).
+import {createRequire} from 'node:module';
 import {WorkStore, workPhases, closableExecution} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
 import {buildCardCenter, reportedActivity} from './card-center.mjs';
 import {readLedgerState,projectLedger} from './ledger-domains.mjs';
 import {withEffectiveOwner,isTurnCurrent} from './handover-state.mjs';
-import {operationsFlowSummaries} from './operations-flow.mjs';
 import {statusLabel} from './status-labels.mjs';
+
+// 후속 판정 모듈은 쓸 때 읽는다. 맨 위에서 import하면 바닥(floor-tmux) → 알림 → 이 파일 → 후속 판정 → 바닥으로 도는 순환이 생겨
+// watch.mjs를 먼저 읽는 프로세스가 시작하지 못한다.
+const require = createRequire(import.meta.url);
 
 const LIMIT = 2000;
 const MAX_LISTED = 8;
@@ -39,6 +43,7 @@ export function buildWorkStatus(home, workKey, {summary = ''} = {}) {
     const all = work.executions.map(x => ({x, card: center.cards.find(c => c.key === x.key)}));
     ({turnOwner: turn, nextAction: next} = work);
     if (!isTurnCurrent(work, all.map(x => x.card).filter(Boolean))) {
+      const {operationsFlowSummaries} = require('./operations-flow.mjs');
       const {followup} = operationsFlowSummaries(home, [stored], {ledgerState, cards: center.cards}).get(work.key);
       turn = followup.owner === '@user' ? '사용자' : followup.owner;
       next = followup.next;
