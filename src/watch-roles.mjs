@@ -166,6 +166,8 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
       try {
         const read = () => readText(selectedFloor.read(session));
         screen = screenCache ? screenCache.read(session, live, read) : read();
+        // 감독의 못 읽은 화면(tmux 조회 실패)은 빈 화면으로 둔다: 1~2순회 봐주는 감독 점검의 유예가 빈 화면 기준이다.
+        if (screen == null && /감독$/u.test(role)) screen = "";
         if (screen == null) throw new Error("빈 응답");
       } catch (error) {
         screenError = error.message;

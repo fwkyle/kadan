@@ -64,7 +64,7 @@ export function assertNoChoiceDialog(selectedFloor, session) {
   try { screen = readText(selectedFloor.read(session)); } catch { screen = null; }
   // 세션이 없어서 못 읽은 것은 이 보류가 아니다: 아래 전송의 생존·PID 검사가 `KADAN_SESSION_MISSING` 등으로 답하게 둔다
   // (죽은 수신자를 보류로 바꾸면 전달 실패 상신이 사라지고 꺼진 역할마다 알림밀림이 쌓인다).
-  // 빈 화면도 못 읽은 것이다: tmux 바닥은 화면 조회가 실패하면 빈 글자를 준다.
+  // 빈 화면도 못 읽은 것이다: 선택 창인지 알 수 없다.
   const unreadable = typeof screen !== "string" || screen.trim() === "";
   if (unreadable && typeof selectedFloor.alive === "function") {
     let alive = false;
