@@ -6,8 +6,8 @@ const end=c=>['done','cancelled','superseded','archived'].includes(c.displayStat
 const retiredStates=new Set(['cancelled','superseded','archived']),replacedStates=new Set(['cancelled','superseded']);
 // 같은 라운드·같은 단계의 카드 가운데 중복 세기와 판정에 쓸 카드. 살아 있는 카드가 있으면 대체·취소로 닫은 옛 카드를 뺀다.
 // 살아 있는 카드가 없으면 그대로 둔다. 카드 목록·라운드 표의 기록에는 쓰지 않는다(옛 카드도 보인다).
-export const countedCards=(cards,stateOf=c=>c.displayState)=>cards.some(c=>!retiredStates.has(stateOf(c)))
- ?cards.filter(c=>!replacedStates.has(stateOf(c))):cards;
+export const countedCards=cards=>cards.some(c=>!retiredStates.has(c.displayState))
+ ?cards.filter(c=>!replacedStates.has(c.displayState)):cards;
 const e=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const steps={implementation:'구현',fix:'수정',review:'검수',research:'관련 조사'};
 // 막대 묶음 이름은 진행 막대(progressGroups)와 같다. 결과 대기 묶음은 작업중으로 센다(2026-10-05 [kyle]).

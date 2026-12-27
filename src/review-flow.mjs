@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
-import {buildRallies,countedCards} from './rallies.mjs';
+import {buildRallies} from './rallies.mjs';
 import {statusLabel} from './status-labels.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
 import {changedSinceReport} from './handover-state.mjs';
@@ -33,7 +33,9 @@ export function buildReviewFlows(cards=[]){
    return {number,work:own.filter(c=>['implementation','fix'].includes(c.rallyStep)).map(stage),review:own.filter(c=>c.rallyStep==='review').map(stage)};
   });
   // 표(rounds)와 횟수는 닫은 옛 카드까지 그대로 두고, 중복 경고와 최신 판정만 셀 카드로 본다.
-  const counted=rounds.map(r=>({number:r.number,work:countedCards(r.work,s=>s.state),review:countedCards(r.review,s=>s.state)}));
+  // 셀 카드 규칙은 rallies.mjs countedCards와 같다: 살아 있는 카드가 있으면 대체·취소로 닫은 옛 카드를 뺀다.
+  const count=stages=>stages.some(s=>!ended.has(s.state)&&s.state!=='archived')?stages.filter(s=>!ended.has(s.state)):stages;
+  const counted=rounds.map(r=>({number:r.number,work:count(r.work),review:count(r.review)}));
   const warnings=[];
   if(new Set(group.cards.map(c=>c.rallyTitle)).size>1)warnings.push('같은 묶음의 제목이 서로 다릅니다.');
   if(rounds.some((r,i)=>r.number!==i+1))warnings.push('중간 라운드 연결이 빠져 있습니다.');
