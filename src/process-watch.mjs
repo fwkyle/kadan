@@ -1,6 +1,9 @@
 // 카단 tmux 서버 아래 프로세스를 세션(역할)별로 묶어 메모리를 보고, 선을 넘으면 경보 하나를 낸다.
-// 수집은 ps 1회 + tmux list-panes 1회. 명령줄(args)은 읽지 않는다 — comm의 파일 이름만 쓴다.
+// 수집은 ps 1회 + tmux list-panes 1회. 명령줄(args)은 읽지 않는다 — comm의 파일 이름만 쓴다
+// (Linux의 MainThread 행만 실행 파일 이름을 함께 본다: isNodeThread).
 // 서버 밖으로 부모가 바뀐 프로세스(launchd 입양)와 herdr 바닥은 세지 못한다.
+
+import { readlinkSync } from "node:fs";
 
 export const DIRECT_GROUP = "서버 직속";
 const KINDS = ["claude", "codex", "node", "python", "bash", "gzip", "split"];
@@ -46,15 +49,34 @@ export function kindOf(name) {
   return KINDS.includes(lower) ? lower : "기타";
 }
 
+// Linux의 Node 24는 comm이 node가 아니라 주 스레드 이름(MainThread, 뒤 버전은 node-MainThread)으로 나온다.
+// 다른 프로그램도 같은 스레드 이름을 쓸 수 있어 실행 파일 이름이 node일 때만 node로 본다. 명령줄 인자는 읽지 않는다.
+// 실행 파일을 못 읽으면(끝난 프로세스·권한) 이름에 node가 적힌 것만 node로 본다.
+// 이 데이터가 10배면? 링크 읽기는 MainThread 행 수만큼이다(다른 행은 읽지 않는다).
+const NODE_THREADS = ["MainThread", "node-MainThread"];
+const readProcExe = (pid) => readlinkSync(`/proc/${pid}/exe`);
+
+function isNodeThread(name, pid, readExe) {
+  if (!NODE_THREADS.includes(name)) return false;
+  try {
+    // 실행 중에 파일이 바뀌거나 지워지면 커널이 경로 끝에 " (deleted)"를 붙인다.
+    return baseName(readExe(pid).replace(/ \(deleted\)$/, "")) === "node";
+  } catch {
+    return name === "node-MainThread";
+  }
+}
+
 // pid ppid rss etime comm(줄 끝까지: 경로에 공백이 있을 수 있다)
-export function parsePs(text) {
+export function parsePs(text, { platform = process.platform, readExe = readProcExe } = {}) {
   const rows = [];
   for (const line of String(text ?? "").split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
     if (!match) continue;
-    const name = baseName(match[5]);
+    const pid = Number(match[1]);
+    const comm = baseName(match[5]);
+    const name = platform === "linux" && isNodeThread(comm, pid, readExe) ? "node" : comm;
     rows.push({
-      pid: Number(match[1]),
+      pid,
       ppid: Number(match[2]),
       rssKb: Number(match[3]),
       ageSec: parseEtime(match[4]),
@@ -147,7 +169,8 @@ export function buildSnapshot(rows, serverPid, panes, bigMb = DEFAULT_THRESHOLDS
 }
 
 // 반환 {ok:true, ...snapshot} | {ok:false, reason}. 못 읽으면 0개로 꾸미지 않는다.
-export function collectProcesses(spawn, { socket, bigMb }) {
+// platform·readExe는 시험이 갈아 끼운다(기본은 이 기계).
+export function collectProcesses(spawn, { socket, bigMb, platform, readExe }) {
   const panesResult = spawn(
     "tmux",
     ["-u", "-L", socket, "list-panes", "-a", "-F", "#{pid} #{session_name} #{pane_pid}"],
@@ -162,7 +185,7 @@ export function collectProcesses(spawn, { socket, bigMb }) {
   if (psResult?.status !== 0 || typeof psResult.stdout !== "string") {
     return { ok: false, reason: "ps를 읽지 못함" };
   }
-  const rows = parsePs(psResult.stdout);
+  const rows = parsePs(psResult.stdout, { platform, readExe });
   // 서버 루트 행을 못 찾은 표본(빈 출력·깨진 출력)은 0개가 아니라 모름이다.
   if (!rows.some((row) => row.pid === serverPid)) return { ok: false, reason: "ps 출력에 tmux 서버 행이 없음" };
   return { ok: true, serverPid, ...buildSnapshot(rows, serverPid, panes, bigMb) };

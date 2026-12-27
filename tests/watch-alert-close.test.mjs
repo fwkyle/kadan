@@ -318,7 +318,8 @@ test('F13 세션 죽음에 흡수된 경보는 escalatedTo 닫힘 한 줄을 남
   assert.deepEqual((await watch(world, {from: 14, cycles: 3, judge: false, pid: () => 11})).alerts, []);
 });
 
-test('F13 사용자에게 갔던 경보가 죽음에 흡수될 때 사용자 알림·디스코드 글 고치기가 새로 나가지 않는다', async () => {
+test('F13 사용자에게 갔던 경보가 죽음에 흡수될 때, 디스코드에 올라간 글이 없으면 흡수된 경보로는 아무것도 나가지 않는다', async () => {
+  // 올라간 글이 있을 때 그 글만 고치는 것은 watch-alert-leave-post.test.mjs가 본다(TODO-1040).
   // 상위가 없는 관계표라 경보가 사용자에게 간다. 알림 정책이 기록하는 가짜 받는 곳(KADAN_TEST_NOTIFY_SINK)으로 종류를 센다.
   const sink = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-absorb-sink-')), 'notify.jsonl');
   const before = process.env.KADAN_TEST_NOTIFY_SINK; process.env.KADAN_TEST_NOTIFY_SINK = sink;
