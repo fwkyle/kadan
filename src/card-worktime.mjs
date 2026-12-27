@@ -103,7 +103,11 @@ export function cardWorktime(card, index) {
   const role = running?.activityRole || card.role || null;
   const from = startAt ?? assignedAt;
   const span = (a, b) => (a != null && b != null && b >= a ? b - a : null);
-  const confirm = (card.runs ?? []).find((r) => r.role === role && (r.state === 'done' || r.state === 'failed'));
+  // 인계받은 실행은 후임 이름으로 끝난다. 처음 시작을 보고한 역할이 그 실행의 확정 인계(handovers)에 있으면 같은 실행이다.
+  // 데이터가 10배면? 카드 한 장의 실행 수 × 그 실행의 인계 수만 훑는다(보통 1~3). 원장은 더 읽지 않는다.
+  const sameRun = (r) => r.role === role ||
+    (role && (r.handovers ?? []).some((h) => h.from === role || h.to === role));
+  const confirm = (card.runs ?? []).find((r) => (r.state === 'done' || r.state === 'failed') && sameRun(r));
   const confirmedAt = time(confirm?.at);
   const model = modelAt(index, role, from);
   const step = card.rallyStep || '';
