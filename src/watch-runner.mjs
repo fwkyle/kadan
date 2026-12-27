@@ -643,7 +643,8 @@ export async function runWatch({
     const preparedAt=measure();
     const roles = observationError
       ? { observations: new Map(), liveSessions: new Set(), screenAlerts: [] }
-      : collectRoles(floor, entries, observedSessions, cards, {screenCache, hookHome: home || null, liveItems});
+      : collectRoles(floor, entries, observedSessions, cards, {screenCache, hookHome: home || null, liveItems,
+          supervisorSessions: supervisorScope?.sessions});
     const observedAt=measure();
     // otherMs를 단계별로 나눈다. 감시AI 응답은 주기가 기다리지 않으므로 여기 들어가지 않는다
     // (응답 시간은 watch-ai-call의 durationMs에 따로 남는다).

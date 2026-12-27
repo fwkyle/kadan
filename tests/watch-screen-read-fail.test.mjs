@@ -26,16 +26,17 @@ const KEY = 'qa/qa-task';
 const epoch = Date.parse('2026-12-20T00:00:00Z');
 const MINUTE = 60_000;
 const stamp = ms => new Date(epoch + ms).toISOString();
-const parents = new Map([[WORKER, BOSS], [BOSS, '@user']]);
 
-function fixture(t, {blankWorker = false} = {}) {
+// failRole: 화면 읽기를 실패시킬 역할(기본은 작업자).
+function fixture(t, {blankWorker = false, worker = WORKER, boss = BOSS, failRole = worker} = {}) {
+  const session = `kadan-${worker}`, bossSession = `kadan-${boss}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-read-fail-'));
   const failFlag = path.join(dir, 'fail'), textFile = path.join(dir, 'screen.txt');
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh
 if [ -e '${failFlag}' ]; then
-  case " $* " in *" capture-pane "*"=${SESSION}:"*) echo 'fake capture failure' >&2; exit 1;; esac
+  case " $* " in *" capture-pane "*"=kadan-${failRole}:"*) echo 'fake capture failure' >&2; exit 1;; esac
 fi
 exec '${realTmux}' "$@"
 `, {mode: 0o755});
@@ -51,51 +52,54 @@ setInterval(() => {
   const oldPath = process.env.PATH;
   process.env.PATH = `${bin}:${oldPath}`;
   fs.writeFileSync(textFile, 'first screen\r\n');
-  const open = (session, argv) => {
-    const made = tmux(['new-session', '-d', '-s', session, '-x', '80', '-y', '12', ...argv]);
+  const open = (name, argv) => {
+    const made = tmux(['new-session', '-d', '-s', name, '-x', '80', '-y', '12', ...argv]);
     assert.equal(made.status, 0, made.stderr);
   };
-  open(SESSION, blankWorker ? ['cat'] : [process.execPath, script]);
-  open(BOSS_SESSION, ['cat']);
+  open(session, blankWorker ? ['cat'] : [process.execPath, script]);
+  open(bossSession, [process.execPath, script]); // 빈 화면이면 감독 점검이 못 읽음으로 센다
   t.after(() => {
-    for (const session of [SESSION, BOSS_SESSION]) tmux(['kill-session', '-t', `=${session}`]);
+    for (const name of [session, bossSession]) tmux(['kill-session', '-t', `=${name}`]);
     process.env.PATH = oldPath;
   });
-  const waitFor = text => {
+  const waitFor = (text, name = session) => {
     const deadline = Date.now() + 5_000;
-    while (!(capturePane(SESSION) ?? '').includes(text)) {
+    while (!(capturePane(name) ?? '').includes(text)) {
       if (Date.now() > deadline) throw new Error(`화면이 그려지지 않음: ${text}`);
       spawnSync('sleep', ['0.02']);
     }
   };
   if (!blankWorker) waitFor('first screen');
+  waitFor('first screen', bossSession);
   const start = (role, panePid) => ({kind: 'start', role, session: `kadan-${role}`, panePid, harness: 'codex', model: 'm', t: stamp(0)});
   return {
-    starts: [start(WORKER, tmuxFloor.pid(SESSION)), start(BOSS, tmuxFloor.pid(BOSS_SESSION))],
+    worker, boss, failSession: `kadan-${failRole}`,
+    starts: [start(worker, tmuxFloor.pid(session)), start(boss, tmuxFloor.pid(bossSession))],
     fail: on => { if (on) fs.writeFileSync(failFlag, ''); else if (fs.existsSync(failFlag)) fs.renameSync(failFlag, `${failFlag}.off`); },
     show: text => { fs.writeFileSync(textFile, `${text}\r\n`); waitFor(text); },
   };
 }
 
-// failing(cycle): 그 순회의 작업자 화면 읽기를 실패시키는가. show: {순회: 새 화면 글}.
+// failing(cycle): 그 순회에 failRole의 화면 읽기를 실패시키는가. alerts는 그 역할의 경보만이다. show: {순회: 새 화면 글}.
 async function simulate(f, {cycles, intervalMs = MINUTE, activity = 'running', failing = () => false, show = {}} = {}) {
+  const {worker, boss} = f, session = `kadan-${worker}`;
   let cycle = 0;
   const before = () => { if (show[cycle]) f.show(show[cycle]); f.fail(failing(cycle)); };
-  const card = {id: 'qa-task', key: KEY, role: WORKER, board: 'qa', status: 'assigned', workType: 'execution',
-    activity, activityRole: WORKER, activityAt: stamp(0), at: stamp(0), noteKind: 'progress', note: '대기', by: WORKER};
-  const entries = [...f.starts, {kind: 'send', role: WORKER, session: SESSION, taskId: 'qa-task', executionKey: KEY, by: BOSS, t: stamp(0)}];
+  const card = {id: 'qa-task', key: KEY, role: worker, board: 'qa', status: 'assigned', workType: 'execution',
+    activity, activityRole: worker, activityAt: stamp(0), at: stamp(0), noteKind: 'progress', note: '대기', by: worker};
+  const entries = [...f.starts, {kind: 'send', role: worker, session, taskId: 'qa-task', executionKey: KEY, by: boss, t: stamp(0)}];
   const sent = [], rows = [];
   const controller = new AbortController();
   before();
   await runWatch({signal: controller.signal, intervalMs, stallN: 3, stallAfterMs: 3 * intervalMs, idleMs: 1_000 * MINUTE,
-    parents, routes: new Map(), superRole: null, now: () => epoch + cycle * intervalMs, floor: tmuxFloor,
+    parents: new Map([[worker, boss], [boss, '@user']]), routes: new Map(), superRole: null, now: () => epoch + cycle * intervalMs, floor: tmuxFloor,
     readEntries: () => entries, readCards: () => [card], readWorks: () => [], readDecisions: () => [],
     sendAlert: (role, message) => sent.push({cycle, role, message}), sendNudge: () => {},
     record: e => { entries.push({...e, t: stamp(cycle * intervalMs)}); rows.push({...e, cycle}); },
     spawn: () => ({status: 0, stdout: ''}), print: () => {},
     sleep: async () => { await setImmediate(); if (++cycle >= cycles) controller.abort(); else before(); }});
   f.fail(false);
-  const alerts = rows.filter(e => e.kind === 'alert' && e.session === SESSION);
+  const alerts = rows.filter(e => e.kind === 'alert' && e.session === f.failSession);
   const of = (kind, resolved) => alerts.filter(e => e.alertKind === kind && Boolean(e.resolved) === resolved).map(e => e.cycle);
   return {alerts, sent, opened: kind => of(kind, false), closed: kind => of(kind, true)};
 }
@@ -142,11 +146,37 @@ test('막 띄운 세션의 정상 빈 화면은 화면 읽기 실패가 아니�
   assert.deepEqual(run.opened('모름'), []);
 });
 
-test('감독 화면은 tmux가 한두 번 못 읽어도 곧바로 모름으로 알리지 않는다(기존 유예 유지)', {skip}, () => {
-  const start = {kind: 'start', role: BOSS, session: BOSS_SESSION, panePid: 1, t: stamp(0)};
-  const floor = {list: () => [{session: BOSS_SESSION, pid: 1}], read: () => capturePane(`${BOSS_SESSION}-gone`)};
-  const seen = collectRoles(floor, [start]).observations.get(BOSS_SESSION);
-  assert.deepEqual([seen.screen, seen.screenError], ['', null]);
+// 감독은 이름이 아니라 관계표로 가린다: kadan take·refresh가 만드는 `-2` 감독도, 이름에 감독이 없는 감독도 같은 유예를 받는다.
+for (const boss of [BOSS, 'qa-감독-2', 'qa-슈퍼감독-2', 'qa-boss']) {
+  test(`감독 ${boss}: 화면을 두 순회까지 못 읽어도 모름으로 알리지 않고, 세 번째에 알린다`, {skip}, async t => {
+    const f = fixture(t, {boss, failRole: boss});
+    const brief = await simulate(f, {cycles: 6, failing: cycle => cycle === 2 || cycle === 3});
+    assert.deepEqual([brief.opened('모름'), brief.closed('모름')], [[], []]);
+    const long = await simulate(f, {cycles: 7, failing: cycle => cycle >= 2 && cycle <= 4});
+    assert.deepEqual([long.opened('모름'), long.closed('모름')], [[4], [5]]);
+  });
+}
+
+test('이름이 감독으로 끝나도 하위가 없는 작업자면 작업자 규칙을 쓴다(F13·F14)', {skip}, async t => {
+  const f = fixture(t, {worker: 'qa-점검-감독', boss: 'qa-boss'});
+  const stall = await simulate(f, {cycles: 8, failing: cycle => cycle === 5});
+  assert.deepEqual([stall.opened('정체'), stall.closed('정체')], [[3], []]);
+  assert.deepEqual([stall.opened('모름'), stall.closed('모름')], [[5], [6]]);
+  const cap = await simulate(f, {cycles: CAP_CYCLES + 4, intervalMs: CAP_STEP, activity: 'waiting', failing: cycle => cycle === 9});
+  assert.deepEqual([cap.opened('대기중장기정지'), cap.closed('대기중장기정지')], [[CAP_CYCLES + 1], []]);
+});
+
+test('감독 목록 없이 부르면 이름으로 가린다: 번호 붙은 감독은 감독, 감독보조는 작업자다', () => {
+  const observe = (role, options) => {
+    const session = `kadan-${role}`;
+    const floor = {list: () => [{session, pid: 1}], read: () => null};
+    const roles = collectRoles(floor, [{kind: 'start', role, session, panePid: 1, t: stamp(0)}], null, null, options);
+    return [roles.observations.get(session).screen, roles.screenAlerts.length];
+  };
+  for (const role of ['감독', 'qa-감독', 'qa-감독-2', 'qa-슈퍼감독-2']) assert.deepEqual(observe(role), ['', 0], role);
+  for (const role of [WORKER, 'qa-작업자-감독보조', 'qa-boss']) assert.deepEqual(observe(role), [null, 1], role);
+  assert.deepEqual(observe('qa-boss', {supervisorSessions: new Set(['kadan-qa-boss'])}), ['', 0]);
+  assert.deepEqual(observe('qa-감독', {supervisorSessions: new Set()}), [null, 1], '목록이 있으면 이름은 보지 않는다');
 });
 
 // --- 판정 함수 단독 ---
