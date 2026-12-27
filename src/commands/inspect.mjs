@@ -50,9 +50,11 @@ export function cmdLog() {
   }
 }
 
+export const ATTACH_USAGE = "사용법: kadan attach <역할>";
+
 export function cmdAttach(argv) {
   const role = argv[0];
-  if (!role) die("사용법: kadan attach <역할>");
+  if (!role) die(ATTACH_USAGE);
   const session = sessionName(role);
   if (!floor.alive(session)) die(`세션 없음: ${session}`);
   if (floor.name === "herdr") {

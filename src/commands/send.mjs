@@ -45,6 +45,13 @@ export function cmdDispatch(argv, flags) {
   return deliverMessage(argv, flags, 'dispatch');
 }
 
+export const SEND_USAGE =
+  '사용법: kadan send <역할> [--task <카드id>] [--work <업무키>] ' +
+    '[--execution <실행키>] [--allow-old-runner <이유>] [--raw] ' +
+    '[--expect-reply] [--reply-to <우편ID>] [--reply-final] [--keep-turn] <메시지...> (메시지 생략 시 표준 입력). ' +
+    '기존 호환 명령입니다. --execution도 조건에 따라 발령으로 추론합니다. ' +
+    '새 우편은 mail, 명시 발령은 dispatch --task를 사용하세요.';
+
 function usage(command) {
   if (command === 'mail') {
     return '사용법: kadan mail <역할> [--work <업무키>] [--execution <실행키>] ' +
@@ -58,11 +65,7 @@ function usage(command) {
       '[--execution <실행키>] [--allow-old-runner <이유>] [--raw] <지시...> ' +
       '(지시 생략 시 표준 입력). 카드 발령 전용이며 질문·답장·저장 우편은 mail을 사용하세요.';
   }
-  return '사용법: kadan send <역할> [--task <카드id>] [--work <업무키>] ' +
-    '[--execution <실행키>] [--allow-old-runner <이유>] [--raw] ' +
-    '[--expect-reply] [--reply-to <우편ID>] [--reply-final] [--keep-turn] <메시지...> (메시지 생략 시 표준 입력). ' +
-    '기존 호환 명령입니다. --execution도 조건에 따라 발령으로 추론합니다. ' +
-    '새 우편은 mail, 명시 발령은 dispatch --task를 사용하세요.';
+  return SEND_USAGE;
 }
 
 function deliverMessage(argv, flags, command) {

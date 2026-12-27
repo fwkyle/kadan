@@ -73,14 +73,14 @@ import { guardedSend } from "./cli-guarded-send.mjs";
 import { cmdStart, START_USAGE } from "./commands/start.mjs";
 import { cmdSuper, SUPER_USAGE } from "./commands/super.mjs";
 import { cmdSolo, SOLO_USAGE, SOLO_MAIL_USAGE } from "./commands/solo.mjs";
-import { cmdSend, cmdMail, cmdDispatch } from "./commands/send.mjs";
+import { cmdSend, cmdMail, cmdDispatch, SEND_USAGE } from "./commands/send.mjs";
 import { cmdPlan, PLAN_USAGE } from "./commands/plan.mjs";
 import { cmdDone, DONE_USAGE } from "./commands/done.mjs";
 import { cmdWait, WAIT_USAGE } from "./commands/wait.mjs";
 import { sendWatchMessage, cmdWatch } from "./commands/watch.mjs";
 import { cmdStop, STOP_USAGE } from "./commands/stop.mjs";
 import { stopRole } from "./role-stop.mjs";
-import { cmdRestore } from "./commands/restore.mjs";
+import { cmdRestore, RESTORE_USAGE } from "./commands/restore.mjs";
 import { cmdRestart, RESTART_USAGE, RESTART_BOOLEANS } from "./commands/restart.mjs";
 import { cmdReopen, WAKE_USAGE } from "./commands/reopen.mjs";
 import { cmdSleep, SLEEP_USAGE } from "./commands/sleep.mjs";
@@ -101,7 +101,7 @@ import { cmdTree, cmdWall } from "./commands/tree-wall.mjs";
 import { cmdBoard } from "./commands/board.mjs";
 import { cmdInit, cmdUp, cmdTake, cmdAutostart } from "./commands/quickstart.mjs";
 import { cmdDoctor } from "./commands/doctor.mjs";
-import { cmdRead, cmdLog, cmdAttach } from "./commands/inspect.mjs";
+import { cmdRead, cmdLog, cmdAttach, ATTACH_USAGE } from "./commands/inspect.mjs";
 import { cmdHandover } from "./commands/handover.mjs";
 import { createRefreshCommand } from "./refresh-plan.mjs";
 
@@ -331,7 +331,8 @@ export function adoptWindowForCommand(command, env, home, {socket, warn} = {}) {
 }
 
 const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,solo:SOLO_USAGE,window:WINDOW_USAGE,trash:TRASH_USAGE,stop:STOP_USAGE,restart:RESTART_USAGE,wake:WAKE_USAGE,sleep:SLEEP_USAGE,
-  start:START_USAGE,done:DONE_USAGE,plan:PLAN_USAGE,wait:WAIT_USAGE};
+  start:START_USAGE,done:DONE_USAGE,plan:PLAN_USAGE,wait:WAIT_USAGE,
+  send:SEND_USAGE,restore:RESTORE_USAGE,attach:ATTACH_USAGE};
 
 export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
   const [typed, ...rest] = argv;

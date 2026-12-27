@@ -482,7 +482,10 @@ export function recoveryBatchOutput(io = {}) {
   }
 }
 
+const USAGE = '사용법: kadan recovery inspect|restore|report (로티가 부르는 JSON 명령. 옵션은 docs/recovery.md)';
+
 export function recoveryCommand(argv, flags) {
+  if (flags.help) return console.log(USAGE);
   if (argv[0] === 'inspect' && flags.batch !== undefined) {
     const output = recoveryBatchOutput();
     console.log(JSON.stringify(output.body));

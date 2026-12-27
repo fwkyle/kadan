@@ -20,6 +20,7 @@ const text = v => (typeof v === 'string' ? v : undefined);
 
 export async function cmdDiscord(argv, flags, {home = ledgerHome(), env = process.env, out = writeLine,
   err = line => process.stderr.write(line + '\n'), fetchFn, sleep, readStdin = () => fs.readFileSync(0, 'utf8')} = {}) {
+  if (flags.help) return out(USAGE);
   const [action, ...rest] = argv;
   let chat;
   try { chat = createChat({home, env, fetchFn, sleep}); } catch (error) { die(error.message, 2); }
