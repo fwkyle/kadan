@@ -10,6 +10,7 @@ import {sourceViewValues} from './ledger-view.mjs';
 import {isWatchRoutine} from './ledger-table.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
 import {mailboxView} from './mail-view.mjs';
+import {mailActors, mailScopeOf} from './mail-view-store.mjs';
 import {applyWatchRoleState} from './watch-role-state.mjs';
 import {applyWatchWorkState} from './watch-work-state.mjs';
 import {userActorNames} from './actors.mjs';
@@ -29,17 +30,17 @@ export function resetWatchSweep(reader, keys) {
 }
 
 const addresses = cards => JSON.stringify(cards.map(card => ({key: card.key, id: card.id})));
-const metadata = (db, table, where = 'id=1') => {
-  const row = db.prepare(`SELECT value FROM ${table} WHERE ${where}`).get();
+const metadata = (db, table, where = 'id=1', ...params) => {
+  const row = db.prepare(`SELECT value FROM ${table} WHERE ${where}`).get(...params);
   return row ? JSON.parse(row.value) : null;
 };
-const savedActors = db => {
+const savedActors = (db, scope) => {
   try {
-    const signature = metadata(db, 'mail_view_meta', "domain='watch'")?.actors;
+    const signature = metadata(db, 'mail_view_meta', 'domain=?', scope)?.actors;
     const names = JSON.parse(signature);
     if (!Array.isArray(names) || names.some(name => typeof name !== 'string')) return null;
-    const canonical = JSON.stringify([...new Set(userActorNames({KADAN_USER_NAMES: names.join(',')}))].sort());
-    return canonical === signature ? {signature, names} : null;
+    const canonical = mailActors(userActorNames({KADAN_USER_NAMES: names.join(',')}));
+    return canonical === signature && mailScopeOf('watch', signature) === scope ? {signature, names} : null;
   } catch { return null; }
 };
 const baseInfo = db => Object.fromEntries(db.prepare(
@@ -47,7 +48,8 @@ const baseInfo = db => Object.fromEntries(db.prepare(
 ).all().map(row => [row.key, row.key === 'position' ? Number(row.value) : row.value]));
 
 // 두 읽기 연결을 pass가 끝날 때까지 고정한다. 현재 투영/하위 reducer를 먼저 실행하지 않는다.
-export function openWatchStateSnapshot(home, file, readCards) {
+// activeMailScope: 감시기가 지금 쓰는 우편 상태 구획. 다른 이름 묶음의 구획은 이 감시기의 상태가 아니라 비교하지 않는다.
+export function openWatchStateSnapshot(home, file, readCards, activeMailScope = () => mailScopeOf('watch')) {
   const cards = readCards();
   if (!Array.isArray(cards)) return null;
   const sourceIdentity = databaseIdentity(home);
@@ -69,19 +71,20 @@ export function openWatchStateSnapshot(home, file, readCards) {
     source.exec('BEGIN');source.prepare('SELECT 1 FROM events LIMIT 1').get();
     const cardsKey = addresses(cards), revision = projection.revision;
     const signature = createHash('sha256').update(cardsKey).digest('hex');
-    const actors = savedActors(db);
+    const mailScope = activeMailScope(), actors = savedActors(db, mailScope);
     return {
-      db, source, info, cards: cards.map(card => ({key: card.key, id: card.id})), actors, close,
+      db, source, info, cards: cards.map(card => ({key: card.key, id: card.id})), actors, mailScope, close,
       // 새 사건은 같은 prefix의 비교를 무효로 하지 않는다. 주소/세대/투영 교체는 무효다.
       current() {
-        if (addresses(readCards()) !== cardsKey || projection.signature !== signature ||
+        if (activeMailScope() !== mailScope || addresses(readCards()) !== cardsKey ||
+            projection.signature !== signature ||
             projection.generation !== base.generation || databaseIdentity(home) !== sourceIdentity) return false;
         const current = new DatabaseSync(file, {readOnly: true});
         try {
           current.exec('BEGIN');
           return baseInfo(current).generation === info.generation &&
             metadata(current, 'watch_mail_projection')?.revision === revision &&
-            actors !== null && savedActors(current)?.signature === actors.signature;
+            actors !== null && savedActors(current, mailScope)?.signature === actors.signature;
         } finally { current.close(); }
       },
     };
@@ -89,7 +92,8 @@ export function openWatchStateSnapshot(home, file, readCards) {
 }
 
 // 원장이 10배가 되면 전체 대조의 종류 색인 재생량도 증가한다. 가벼운 대조는 행 수만 읽는다.
-const stateGroups = [
+// 구획 이름에는 NUL이 들어가므로 SQL 글자로 끼우지 않고 값으로 묶는다(params).
+const stateGroupsOf = mailScope => [
   {key:'kind-index', tables:['watch_kind_rows'], meta:'watch_kind_meta', fields:['version','count','position']},
   {key: 'projection-state', tables: ["views WHERE domain='watch'"],
     meta: 'watch_mail_projection', fields: ['version', 'signature', 'position', 'count']},
@@ -97,7 +101,7 @@ const stateGroups = [
     meta: 'watch_mail_projection', fields: ['completed']},
   {key: 'mail-state', tables: ['mail_current', 'mail_refs', 'mail_ids', 'mail_sender_roles',
     'mail_transfers', 'mail_reminders', 'mail_done_refs', 'mail_generation', 'mail_cards', 'mail_role_counts']
-    .map(table => `${table} WHERE domain='watch'`), meta: 'mail_view_meta', where: "domain='watch'",
+    .map(table => `${table} WHERE domain=?`), meta: 'mail_view_meta', where: 'domain=?', params: [mailScope],
     fields: ['version', 'actors', 'position', 'count', 'stateVersion']},
   {key: ROLE_STATE_KEY, tables: ['watch_role_sessions', 'watch_role_dispatches'],
     meta: 'watch_role_meta', fields: ['version', 'position', 'stateVersion', 'sessionCount',
@@ -107,10 +111,11 @@ const stateGroups = [
       'sentCount', 'transferCount', 'legacyRequired']},
 ];
 
-async function stateDigests(db, chunkRows, yieldNow) {
+async function stateDigests(db, mailScope, chunkRows, yieldNow) {
   const result = {};
-  for (const group of stateGroups) {
-    const hash = createHash('sha256'), meta = metadata(db, group.meta, group.where);
+  for (const group of stateGroupsOf(mailScope)) {
+    const {params = []} = group;
+    const hash = createHash('sha256'), meta = metadata(db, group.meta, group.where, ...params);
     hash.update(JSON.stringify(group.fields.map(field => meta?.[field])));
     let count = 0, chunk = 0;
     for (const table of group.tables) {
@@ -118,7 +123,7 @@ async function stateDigests(db, chunkRows, yieldNow) {
       const name = table.split(' ')[0];
       const order = db.prepare(`PRAGMA table_info(${name})`).all().filter(col => col.pk)
         .sort((a, b) => a.pk - b.pk).map(col => col.name).join(',');
-      for (const row of db.prepare(`SELECT * FROM ${table} ORDER BY ${order}`).iterate()) {
+      for (const row of db.prepare(`SELECT * FROM ${table} ORDER BY ${order}`).iterate(...params)) {
         hash.update(JSON.stringify(row)).update('\n');count++;
         if (++chunk === chunkRows) { chunk = 0;await yieldNow(); }
       }
@@ -160,8 +165,8 @@ export async function replayWatchStates(snapshot, chunkRows, yieldNow) {
       applyWatchKindState(db, snapshot.source, info);
       const projected = mailboxView(home, db, info, snapshot.source, 'watch', snapshot.cards,
         undefined, snapshot.actors.names);
-      applyWatchRoleState(home, projected.store, projected.info, snapshot.cards);
-      applyWatchWorkState(home, projected.store, projected.info, snapshot.cards);
+      applyWatchRoleState(home, projected.store.viewStore, projected.info, snapshot.cards);
+      applyWatchWorkState(home, projected.store.viewStore, projected.info, snapshot.cards);
     };
     do {
       const rows = query.all(position, snapshot.info.position, chunkRows);
@@ -181,7 +186,7 @@ export async function replayWatchStates(snapshot, chunkRows, yieldNow) {
         await yieldNow();
       }
     } while (position < snapshot.info.position);
-    return await stateDigests(db, chunkRows, yieldNow);
+    return await stateDigests(db, snapshot.mailScope, chunkRows, yieldNow);
   } finally { db.close(); }
 }
 
@@ -259,10 +264,11 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
       if (!snapshot.actors || (kind && (kind.generation !== snapshot.info.generation ||
           kind.position !== snapshot.info.position))) return {status:'moved', position:snapshot.info.position};
       const folds = await access.foldDiffs?.(snapshot, pause, chunkRows) ?? [];
-      const live = await stateDigests(snapshot.db, chunkRows, pause);
+      const live = await stateDigests(snapshot.db, snapshot.mailScope, chunkRows, pause);
       const replayed = await replayWatchStates(snapshot, chunkRows, pause);
       if (!snapshot.current()) return {status: 'moved', position: snapshot.info.position};
-      const diffs = stateGroups.filter(group => live[group.key].digest !== replayed[group.key].digest)
+      const diffs = stateGroupsOf(snapshot.mailScope)
+        .filter(group => live[group.key].digest !== replayed[group.key].digest)
         .map(({key}) => ({key, fingerprint: createHash('sha256')
           .update(`${live[key].digest}|${replayed[key].digest}`).digest('hex').slice(0, 12),
         detail: `저장 상태 ${live[key].count}행 / 원본 독립 재생 ${replayed[key].count}행`}));

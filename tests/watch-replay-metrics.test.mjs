@@ -142,6 +142,14 @@ test('사용자 actor 집합 변경은 원본과 해석 우편의 actors 이유�
     assert.deepEqual(metrics.snapshot().replay.mail,
       {full: 2, generation: 0, actors: 2, invalid: 0, count: 0});
     assert.equal(metrics.snapshot().replay.projection.full, 0);
+    // 되돌리거나 번갈아 읽어도 구획이 남아 있어 다시 만들지 않는다.
+    metrics.clear();
+    for (const names of ['', 'fixture-person', '', 'fixture-person']) {
+      process.env.KADAN_USER_NAMES = names;
+      appendLedger({kind: 'watch-cycle', by: 'watch', t: '2026-01-01T00:02:00Z'}, f.home);
+      f.reader.readEntries();
+    }
+    assert.deepEqual(metrics.snapshot().replay, zero());
   } finally {
     if (old === undefined) delete process.env.KADAN_USER_NAMES;
     else process.env.KADAN_USER_NAMES = old;

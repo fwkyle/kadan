@@ -297,6 +297,20 @@ test('예열 조건: 파일 없음·우편함 상태 없음·쓰기 잠금 경�
   assert.equal(canPrewarmSummary(f.home), true);
 });
 
+test('예열 조건은 지금 사용자 이름 묶음의 우편함 구획을 본다(F04)', () => {
+  const saved = process.env.KADAN_USER_NAMES;
+  try {
+    process.env.KADAN_USER_NAMES = 'fixture-human';
+    const f = dashboardFixture({count: 2});
+    readyHome(f);
+    assert.equal(canPrewarmSummary(f.home), true, '이름을 쓰는 기계도 준비된 캐시면 예열한다');
+    process.env.KADAN_USER_NAMES = 'fixture-other';
+    assert.equal(canPrewarmSummary(f.home), false, '처음 보는 이름 묶음은 새로 만들어야 하므로 예열하지 않는다');
+  } finally {
+    if (saved === undefined) delete process.env.KADAN_USER_NAMES;else process.env.KADAN_USER_NAMES = saved;
+  }
+});
+
 test('변경 없는 요약·감시 전체 대조는 체크포인트 표를 읽지 않는다(첫 조회 뒤)', async () => {
   const f = dashboardFixture({count: 2});
   const reader = createWatchMailReader(f.home);

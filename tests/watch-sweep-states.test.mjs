@@ -10,6 +10,7 @@ import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.m
 import {appendLedger} from '../src/ledger.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {withLedgerView} from '../src/ledger-view.mjs';
+import {withMailboxView} from '../src/mail-view.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createLedgerArraySweep, resetWatchSweep} from '../src/watch-sweep.mjs';
 import {createSweepPolicy} from '../src/watch-sweep-policy.mjs';
@@ -360,7 +361,8 @@ test('F1: 같은 사용자 집합의 손상은 잡고, 집합 전환 중 손상�
     const during = await s.sweep({yieldNow: async () => {
       if (opened && !changed) {
         changed = true;process.env.KADAN_USER_NAMES = 'fixture-human';s.reader.readEntries();
-        s.edit("UPDATE mail_current SET read=0 WHERE domain='watch'");
+        // 이름을 바꾼 뒤 감시기가 쓰는 구획은 'watch\\0해시'다(F04). 감시 구획 전부를 손상시켜 쓰는 구획도 포함한다.
+        s.edit("UPDATE mail_current SET read=0 WHERE domain LIKE 'watch%'");
       }
     }}).full();
     assert.equal(during.status, 'moved');
@@ -452,3 +454,27 @@ test('F2: 최장 시간은 누산하지 않고 최대를 유지하며 고정 크
   metrics.clear();
   assert.equal(metrics.snapshot().replay.sweep.slices, undefined);
 });
+
+// 12-26 발견 F04: 이름 묶음이 다르면 우편 상태 구획이 따로다. 대조는 감시기가 실제로 읽은 구획만 본다.
+test('F04: 사용자 이름을 쓰는 감시기도 읽고 대조하며, 자기 구획의 손상만 잡아 복구한다', async () => actorTest(async () => {
+  process.env.KADAN_USER_NAMES = 'fixture-human';
+  const s = actorFixture();
+  assert.equal((await s.sweep().full()).status, 'match');
+  // 다른 이름 묶음으로 읽는 프로세스가 끼어도 감시기의 구획은 그대로다.
+  const live = () => s.reader.sweepAccess.states.open();
+  const scope = (() => { const snapshot = live();try { return snapshot.mailScope; } finally { snapshot.close(); } })();
+  assert.ok(scope.startsWith('watch\0'));
+  process.env.KADAN_USER_NAMES = '';
+  withMailboxView(s.home, () => {}, {domain: 'watch', cards: s.cards});
+  process.env.KADAN_USER_NAMES = 'fixture-human';
+  assert.equal((await s.sweep().full()).status, 'match');
+  s.edit("UPDATE mail_current SET notification=1 WHERE domain='watch'");
+  assert.equal((await s.sweep().full()).status, 'match', '다른 구획의 손상은 이 감시기의 차이가 아니다');
+  const db = new DatabaseSync(ledgerViewPath(s.home));
+  try { db.prepare('UPDATE mail_current SET notification=1 WHERE domain=?').run(scope); } finally { db.close(); }
+  const damaged = await s.sweep().full();
+  assert.deepEqual(damaged.diffs.map(diff => diff.key), ['mail-state']);
+  resetWatchSweep(s.reader, ['mail-state']);
+  s.reader.readEntries();
+  assert.equal((await s.sweep().full()).status, 'match');
+}));
