@@ -143,7 +143,9 @@ export function assessRoles(
   intervalMs,
   stallN,
   // 순회 사이에 맥이 잠들었는가. 감시기는 앞 순회가 일한 시간을 뺀 값으로 정해 넘긴다(안 넘기면 순회 시작 사이의 시간으로 본다).
-  slept = elapsedMs > intervalMs * 3
+  slept = elapsedMs > intervalMs * 3,
+  // 지금 열려 있는 경보 id. 화면을 못 읽은 순회에 정체를 새로 열지 않고 열린 것만 잇는 데 쓴다. 없으면 거르지 않는다.
+  openAlertIds = null
 ) {
   const states = new Map();
   const alerts = [];
@@ -165,14 +167,24 @@ export function assessRoles(
       current.expectedPid == null ||
       String(current.pid) === String(current.expectedPid);
     const alive = current.alive === true && pidMatches;
-    let stallCount = 0;
-    let unchangedMs = 0;
+    // 살아 있는 같은 프로세스의 화면만 못 읽은 순회. 바뀌었는지 모르므로 정체 셈을 그대로 두고, 다음에 읽힌 화면을
+    // 마지막으로 읽은 지문(lastDigest)과 견준다. digest는 비워 둔다(감독 점검이 못 읽음으로 본다).
+    const unread =
+      alive &&
+      previous?.alive === true &&
+      !slept &&
+      String(current.pid) === String(previous.pid) &&
+      (current.digest == null || current.screenError != null);
+    const lastDigest = previous?.digest ?? previous?.lastDigest ?? null;
+    let stallCount = unread ? previous.stallCount ?? 0 : 0;
+    let unchangedMs = unread ? previous.unchangedMs ?? 0 : 0;
     const sameDigest =
       alive &&
       previous?.alive === true &&
       !slept &&
+      !unread &&
       current.digest != null &&
-      current.digest === previous.digest;
+      current.digest === lastDigest;
     const disconnects =
       alive && current.screen != null
         ? screenDisconnects(current.screen)
@@ -203,10 +215,11 @@ export function assessRoles(
       ? `${doneMarker.taskId}|${doneMarker.result}`
       : null;
     let completionDigest = previous?.completionDigest ?? null;
-    if (completionDigest != null && current.digest !== completionDigest) {
+    if (!unread && completionDigest != null && current.digest !== completionDigest) {
       completionDigest = null;
     }
     if (
+      !unread &&
       doneMarkerKey != null &&
       doneMarkerKey !== previous?.doneMarkerKey
     ) {
@@ -246,14 +259,15 @@ export function assessRoles(
     const state = {
       ...current,
       alive,
+      lastDigest: unread ? lastDigest : current.digest ?? null,
       stallCount,
       unchangedMs,
-      workClock: status?.kind === "working" ? status.clockSec : null,
+      workClock: unread ? previous.workClock ?? null : status?.kind === "working" ? status.clockSec : null,
       workingMoving,
       deathActive,
       disconnects: [...disconnects],
       activeDisconnect,
-      doneMarkerKey,
+      doneMarkerKey: unread ? previous.doneMarkerKey ?? null : doneMarkerKey,
       completionDigest,
     };
     states.set(session, state);
@@ -295,7 +309,7 @@ export function assessRoles(
         taskId: doneMarker.taskId,
         result: doneMarker.result,
       });
-    } else if (alive && stallCount >= stallN) {
+    } else if (alive && stallCount >= stallN && !(unread && openAlertIds && !openAlertIds.has(`stall:${session}`))) {
       alerts.push({
         id: `stall:${session}`,
         kind: "정체",

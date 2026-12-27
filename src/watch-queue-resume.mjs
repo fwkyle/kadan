@@ -9,7 +9,7 @@ const progressMark = /Thinking|Working|esc to interrupt|Running tool|Executing|�
 const approvalPrompt = /\[Y\/n\]|\[y\/N\]|\(y\/n\)|\(Y\/n\)|\bAllow\b|\bApprove\b|Do you want to|승인|허용하시겠|계속할까요/iu;
 const placeholder = /Ask (Devin|Codex|Claude|me)|Ask anything|무엇이든/iu;
 
-// 화면을 못 읽었는가. tmux는 읽기 실패를 빈 글자로 준다(floor-tmux.mjs capturePane).
+// 화면을 못 읽었는가. 빈 화면도 못 읽은 것으로 본다(배너가 사라졌다는 근거가 아니다).
 export const unreadableScreen = screen => typeof screen !== 'string' || screen.trim() === '';
 
 // 큐 배너가 있으면 배너~화면 끝의 지문과 안전 차단 이유를 돌려준다. unsafe가 있으면 Enter를 보내지 않는다.

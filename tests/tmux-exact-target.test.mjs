@@ -58,7 +58,8 @@ test('Enter 전용 전송·화면 읽기도 사라진 세션의 접두사에 연
     return f.run(args);
   };
   assert.throws(() => sendTmuxEnter(f.session, {run}));
-  assert.equal(capturePane(f.session), '');
+  // 사라진 세션은 못 읽은 것이다. 빈 글자는 '읽었는데 빈 화면'이라 쓰지 않는다(2026-12-27).
+  assert.equal(capturePane(f.session), null);
   assert.match(f.peerScreen(), /PEER_PENDING/);
 });
 

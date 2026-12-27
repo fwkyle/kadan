@@ -63,10 +63,16 @@ export function listSessions(selectedFloor, screenCache = null) {
   catch (error) { if (error?.serverAbsent === true) return []; throw error; }
 }
 
+// 감독 목록(supervisorSessions)을 받지 못한 호출만 이름으로 가린다. actors.mjs의 감독 이름 규칙과 같다
+// (`-감독-2`는 감독, `감독보조`는 아님).
+const SUPERVISOR_NAME = /(^|-)(슈퍼)?감독(?:-\d+)?$/u;
+
 // hookHome: Stop 훅 증거(spool) 폴더. 기본은 원장 홈이다(시험은 가짜 홈을 넘긴다).
 // liveItems: 부르는 쪽이 이미 읽은 세션 목록(listSessions). 없으면 여기서 읽고, 못 읽으면 던진다.
+// supervisorSessions: 관계표로 정한 감독 세션 Set(buildSupervisorScope). 있으면 이름은 보지 않는다.
 export function collectRoles(selectedFloor, entries, monitoredSessions = null, cards = null,
-  {hookHome = null, screenCache = null, liveItems = listSessions(selectedFloor, screenCache)} = {}) {
+  {hookHome = null, screenCache = null, liveItems = listSessions(selectedFloor, screenCache),
+    supervisorSessions = null} = {}) {
   const liveBySession = new Map(
     liveItems
       .filter((item) => item.alive !== false)
@@ -162,14 +168,17 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
     let screenError = null;
     // 카드가 없는 세션도 화면은 읽는다 — 큐에 쌓인 입력은 발령과 무관하게 생긴다.
     // 다만 화면 읽기 실패 경보의 표면은 그대로 두어 감시 대상에만 올린다.
+    const supervisor = supervisorSessions ? supervisorSessions.has(session) : SUPERVISOR_NAME.test(role);
     if (live) {
       try {
         const read = () => readText(selectedFloor.read(session));
         screen = screenCache ? screenCache.read(session, live, read) : read();
+        // 감독의 못 읽은 화면(tmux 조회 실패)은 빈 화면으로 둔다: 1~2순회 봐주는 감독 점검의 유예가 빈 화면 기준이다.
+        if (screen == null && supervisor) screen = "";
         if (screen == null) throw new Error("빈 응답");
       } catch (error) {
         screenError = error.message;
-        if (monitored && !/감독$/u.test(role)) {
+        if (monitored && !supervisor) {
           screenAlerts.push({
             id: `screen-read:${session}`,
             kind: "모름",
@@ -233,7 +242,7 @@ export function absorbDeliveredScreens(floor, roleStates, deliveredRecipients) {
           digest: null,
           screenError: error.message,
         });
-        if (!/감독$/u.test(state.role)) {
+        if (!SUPERVISOR_NAME.test(state.role)) {
           screenAlerts.push({
             id: `screen-read:${session}`,
             kind: "모름",

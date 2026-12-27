@@ -433,10 +433,10 @@ export function assessHierarchyIdle(entries, states, now, idleMs, parents, exclu
         role, session, openCards: cards.length, screenError: state?.screenError ?? "화면 없음" });
       continue;
     }
-    // 하위 담당자가 실제로 진행하면 상위의 조용한 대기는 이상이 아니다.
+    // 하위 담당자가 실제로 진행하면 상위의 조용한 대기는 이상이 아니다. 화면을 못 읽은 하위도 마지막에 센 시간으로 함께 본다.
     const active = [state, ...cards.flatMap(entry => [entry.role, ...(entry.activityRoles ?? [])]
       .map(role => states.get(`kadan-${role}`)))]
-      .filter(item => item?.alive && item.digest != null);
+      .filter(item => item?.alive);
     const openedAt = Math.min(...cards.map(entry => Date.parse(entry.t)).filter(Number.isFinite));
     const idleFor = Math.min(now - openedAt, ...active.map(item => item.unchangedMs ?? 0));
     if (idleFor < idleMs) continue;

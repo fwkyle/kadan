@@ -643,7 +643,8 @@ export async function runWatch({
     const preparedAt=measure();
     const roles = observationError
       ? { observations: new Map(), liveSessions: new Set(), screenAlerts: [] }
-      : collectRoles(floor, entries, observedSessions, cards, {screenCache, hookHome: home || null, liveItems});
+      : collectRoles(floor, entries, observedSessions, cards, {screenCache, hookHome: home || null, liveItems,
+          supervisorSessions: supervisorScope?.sessions});
     const observedAt=measure();
     // otherMs를 단계별로 나눈다. 감시AI 응답은 주기가 기다리지 않으므로 여기 들어가지 않는다
     // (응답 시간은 watch-ai-call의 durationMs에 따로 남는다).
@@ -695,7 +696,7 @@ export async function runWatch({
           // 시작 시각까지 본다: 끈 뒤 새로 띄운 세션이 같은 PID를 받아도 이전 세대의 재개를 보내지 않는다.
           if(!current?.alive || String(current.pid)!==String(seen.pid) || String(current.expectedPid)!==String(seen.pid) ||
             current.startedAt!==seen.startedAt)return false;
-          // 같은 세션인데 화면만 못 읽었다. collectRoles는 읽기 오류를 screenError로 담고, tmux는 실패를 빈 글자로 준다.
+          // 같은 세션인데 화면만 못 읽었다. collectRoles는 읽기 실패를 screenError로 담고, 감독은 빈 글자로 둔다.
           if(current.screenError!=null || typeof current.screen!=='string' || current.screen.trim()==='')return 'error';
           return terminal429(current.screen,cycleAt)?.fingerprint===fingerprint;
         // 확인 중 오류는 상태 변경(false)과 다르다: 보내지 않고 다음 순회에 다시 예약하게 한다(watch-rate-limit.mjs).
@@ -768,7 +769,8 @@ export async function runWatch({
           cycleAt - lastCycleAt,
           intervalMs,
           stallN,
-          slept
+          slept,
+          openAlertIds
         );
     roleStates = roleAssessment.states;
     // 보안필터 경보에 현재 실행 연결을 붙인다: 이 역할의 열린 발령이 하나일 때만(여럿이면 추측하지 않는다).

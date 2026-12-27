@@ -113,8 +113,9 @@ function captureSplit(session) {
 }
 
 // 판정용: 입력칸의 흐린 추천 문구를 뺀 화면. 감시기·완료 판정은 모두 이것만 읽는다.
+// 조회 실패는 null이다. 빈 글자는 "읽었는데 비어 있음"(막 띄운 세션)이라 둘을 섞지 않는다.
 export function capturePane(session) {
-  return captureSplit(session)?.judge ?? "";
+  return captureSplit(session)?.judge ?? null;
 }
 
 // 표시용(kadan read): 입력칸의 흐린 추천 문구를 `(추천 문구: …)`로 보인다.
