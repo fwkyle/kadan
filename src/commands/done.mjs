@@ -20,13 +20,16 @@ export function refreshWorkOfExecution(executionKey) {
   } catch { /* 상태 메시지 맞추기가 완료 확정을 막지 않는다 */ }
 }
 
+export const DONE_USAGE =
+  "사용법: kadan done <역할> <카드id> <ok|failed> | --from-screen [--wait <초, 최대 600>] [--close-card [--note <이유>]]";
+
 export function cmdDone(argv, flags = {}) {
   const [role, taskId, given, ...extra] = argv;
   const closeCard = flags["close-card"] === true, fromScreen = flags["from-screen"] === true;
   const waitSec = flags.wait === undefined ? 0 : Number(flags.wait);
   if (!role || !taskId || (fromScreen ? given : !given) || extra.length > 0 || (flags.note !== undefined && (!closeCard || typeof flags.note !== "string"))
     || (flags.wait !== undefined && (!fromScreen || !Number.isFinite(waitSec) || waitSec < 0 || waitSec > 600))) {
-    die("사용법: kadan done <역할> <카드id> <ok|failed> | --from-screen [--wait <초, 최대 600>] [--close-card [--note <이유>]]", 2);
+    die(DONE_USAGE, 2);
   }
   let result = given, via = null;
   if (fromScreen) {

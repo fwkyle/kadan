@@ -70,13 +70,13 @@ import {
   parseFlags,
 } from "./cli-basics.mjs";
 import { guardedSend } from "./cli-guarded-send.mjs";
-import { cmdStart } from "./commands/start.mjs";
+import { cmdStart, START_USAGE } from "./commands/start.mjs";
 import { cmdSuper, SUPER_USAGE } from "./commands/super.mjs";
 import { cmdSolo, SOLO_USAGE, SOLO_MAIL_USAGE } from "./commands/solo.mjs";
 import { cmdSend, cmdMail, cmdDispatch } from "./commands/send.mjs";
-import { cmdPlan } from "./commands/plan.mjs";
-import { cmdDone } from "./commands/done.mjs";
-import { cmdWait } from "./commands/wait.mjs";
+import { cmdPlan, PLAN_USAGE } from "./commands/plan.mjs";
+import { cmdDone, DONE_USAGE } from "./commands/done.mjs";
+import { cmdWait, WAIT_USAGE } from "./commands/wait.mjs";
 import { sendWatchMessage, cmdWatch } from "./commands/watch.mjs";
 import { cmdStop, STOP_USAGE } from "./commands/stop.mjs";
 import { stopRole } from "./role-stop.mjs";
@@ -330,7 +330,8 @@ export function adoptWindowForCommand(command, env, home, {socket, warn} = {}) {
   return adoptMachineWindow(env, home, opts);
 }
 
-const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,solo:SOLO_USAGE,window:WINDOW_USAGE,trash:TRASH_USAGE,stop:STOP_USAGE,restart:RESTART_USAGE,wake:WAKE_USAGE,sleep:SLEEP_USAGE};
+const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,solo:SOLO_USAGE,window:WINDOW_USAGE,trash:TRASH_USAGE,stop:STOP_USAGE,restart:RESTART_USAGE,wake:WAKE_USAGE,sleep:SLEEP_USAGE,
+  start:START_USAGE,done:DONE_USAGE,plan:PLAN_USAGE,wait:WAIT_USAGE};
 
 export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
   const [typed, ...rest] = argv;

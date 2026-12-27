@@ -6,10 +6,13 @@ import { runWaitLoop, hookTaskMatcher, waitBaseSend, waitMarkerLines } from "../
 import { CardStore } from "../card-store.mjs";
 import { taskSend } from "../ledger-domains.mjs";
 
+export const WAIT_USAGE =
+  "사용법: kadan wait <역할> [--timeout 초] [--quiet 초] [--interval 초]";
+
 export function cmdWait(argv, flags) {
   const role = argv[0];
   if (!role) {
-    die("사용법: kadan wait <역할> [--timeout 초] [--quiet 초] [--interval 초]");
+    die(WAIT_USAGE);
   }
   const session = sessionName(role);
   if (!floor.alive(session)) die(`세션 없음: ${session}`);
