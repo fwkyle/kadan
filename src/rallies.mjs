@@ -3,6 +3,11 @@ import {statusLabel} from './status-labels.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
 import {rallyCard} from './work-close-note.mjs';
 const end=c=>['done','cancelled','superseded','archived'].includes(c.displayState);
+const retiredStates=new Set(['cancelled','superseded','archived']),replacedStates=new Set(['cancelled','superseded']);
+// 같은 라운드·같은 단계의 카드 가운데 중복 세기와 판정에 쓸 카드. 살아 있는 카드가 있으면 대체·취소로 닫은 옛 카드를 뺀다.
+// 살아 있는 카드가 없으면 그대로 둔다. 카드 목록·라운드 표의 기록에는 쓰지 않는다(옛 카드도 보인다).
+export const countedCards=cards=>cards.some(c=>!retiredStates.has(c.displayState))
+ ?cards.filter(c=>!replacedStates.has(c.displayState)):cards;
 const e=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const steps={implementation:'구현',fix:'수정',review:'검수',research:'관련 조사'};
 // 막대 묶음 이름은 진행 막대(progressGroups)와 같다. 결과 대기 묶음은 작업중으로 센다(2026-10-05 [kyle]).
@@ -12,14 +17,15 @@ export function buildRallies(cards){
  for(const c of cards){if(!c.rallyId||c.workType==='coordination')continue;const key=JSON.stringify([c.repo,c.board,c.rallyId]);if(!map.has(key))map.set(key,{key,id:c.rallyId,title:c.rallyTitle,cards:[]});map.get(key).cards.push(rallyCard(c));}
  return [...map.values()].map(g=>{
   const rounds=[...new Set(g.cards.filter(c=>c.rallyStep!=='research').map(c=>Number(c.rallyRound)))].sort((a,b)=>a-b),round=rounds.at(-1)||0;
-  const current=g.cards.filter(c=>Number(c.rallyRound)===round&&c.rallyStep!=='research');
-  const work=current.filter(c=>['implementation','fix'].includes(c.rallyStep)),review=current.filter(c=>c.rallyStep==='review');
+  const latest=g.cards.filter(c=>Number(c.rallyRound)===round&&c.rallyStep!=='research');
+  const work=countedCards(latest.filter(c=>['implementation','fix'].includes(c.rallyStep)));
+  const review=countedCards(latest.filter(c=>c.rallyStep==='review')),current=[...work,...review];
   const research=g.cards.filter(c=>c.rallyStep==='research'),warnings=[];
   if(new Set(g.cards.map(c=>c.rallyTitle)).size!==1)warnings.push('묶음 제목 확인 필요');
   if(rounds.some((n,i)=>n!==i+1))warnings.push('라운드 연결 누락');
   if(work.length>1||review.length>1)warnings.push('동일 라운드 카드 중복 확인');
   if(round&&!work.length)warnings.push('구현 카드 연결 필요');
-  const retired=g.cards.every(c=>['cancelled','superseded','archived'].includes(c.displayState));
+  const retired=g.cards.every(c=>retiredStates.has(c.displayState));
   const done=work.length===1&&review.length===1&&[...current,...research].every(c=>c.displayState==='done')&&!warnings.length;
   const primary=review.some(c=>!end(c))&&work.every(c=>end(c))?review:work.some(c=>!end(c))?work:[];
   const focus=[...primary,...research.filter(c=>!end(c))];
