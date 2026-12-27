@@ -89,7 +89,8 @@ test('--help가 없으면 start·done·plan·wait는 전처럼 실행된다', ()
   const done = run(['done', 'h-끝', 'card-r', 'ok']);
   assert.equal(done.status, 0, done.stderr);
   assert.ok(readLedger().some(e => e.kind === 'done' && e.taskId === 'card-r' && e.result === 'ok'));
-  const start = run(['start', 'h-실행', '--hidden', '--cmd', 'sleep 20', '--reason', '시험']);
+  // 뒤 시험이 전후 상태를 견주는 사이에 저절로 끝나지 않게 시험 파일 제한 시간(300초)보다 길게 둔다.
+  const start = run(['start', 'h-실행', '--hidden', '--cmd', 'sleep 600', '--reason', '시험']);
   assert.equal(start.status, 0, start.stderr);
   assert.equal(tmux(['has-session', '-t', '=kadan-h-실행']).status, 0);
   const wait = run(['wait', 'h-실행', '--timeout', '1', '--interval', '1']);
@@ -138,7 +139,7 @@ const REST_CASES = [
   }},
   {args: ['restore'], usage: /^사용법: kadan restore /},
   {args: ['attach', 'h-붙이기'], usage: /^사용법: kadan attach <역할>$/m,
-    setup: () => assert.equal(tmux(['new-session', '-d', '-s', 'kadan-h-붙이기', 'sleep 60']).status, 0)},
+    setup: () => assert.equal(tmux(['new-session', '-d', '-s', 'kadan-h-붙이기', 'sleep 600']).status, 0)},
   {args: ['recovery', 'restore', '--context', '{"session":"kadan-h-되살림"}', '--command', 'codex resume x', '--rottie-bin', '/usr/bin/false'],
     usage: RECOVERY},
   {args: ['recovery', 'inspect', '--batch'], usage: RECOVERY},
