@@ -1,5 +1,10 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {appendLedger} from '../src/ledger.mjs';
+import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {watchScopeFacts} from '../src/watch-scope-facts.mjs';
 import {assessMissingStartReports,alertedStartReports} from '../src/watch-start-report.mjs';
 const at='2026-09-07T00:00:00Z',now=Date.parse(at)+6*60000,grace=5*60000;
 const c={id:'c',key:'r/c',status:'assigned',role:'worker'},send={kind:'send',role:'worker',taskId:'c',t:at};
@@ -56,4 +61,69 @@ test('감시 루프는 누락을 직속 감독에게 한 번 알리고 시작 �
  const starts=['worker','boss'].map((role,i)=>({kind:'start',role,session:'kadan-'+role,panePid:String(i+1),t:at}));
  await assert.rejects(()=>runWatch({floor:{list:()=>starts.map(s=>({session:s.session,pid:s.panePid})),read:()=> 'working'},readEntries:()=>[...starts,send],readCards:()=>[{...c,...(cycle>=2?{activity:'running',activityRole:'worker',activityAt:new Date(now).toISOString()}:{})}],startReportGraceMs:grace,intervalMs:grace,stallN:100,parents:new Map([['worker','boss'],['boss','@user']]),routes:new Map(),superRole:'boss',now:()=>now+cycle*grace,record:r=>records.push(r),sendAlert:(role,text)=>messages.push({role,text}),print:()=>{},spawn:cmd=>{if(cmd==='sleep'&&++cycle===3)throw end;if(cmd==='memory_pressure')return{status:0,stdout:'System-wide memory free percentage: 80%'};if(cmd==='sysctl')return{status:0,stdout:'used = 0M'};return{status:0,stdout:''};}}),e=>e===end);
  const related=records.filter(r=>r.alertKind==='시작보고누락');assert.equal(related.length,2);assert.equal(related[0].recipient,'boss');assert.equal(related[0].delivered,true);assert.equal(related[1].resolved,true);
+});
+
+// ── 12-27 F08 ── 발령(0분) 뒤 worker가 하던 일을 next가 이어받는다. 배열 원장과 운영 판독기(저장한 사실) 두 길이 같은 답이어야 한다.
+const MIN=60000,base=Date.parse(at),iso=m=>new Date(base+m*MIN).toISOString();
+const starts=['worker','next'].map((role,i)=>({kind:'start',role,session:'kadan-'+role,panePid:i+1,t:iso(-60)}));
+const task={kind:'send',role:'worker',session:'kadan-worker',by:'boss',taskId:'c',executionKey:'r/c',t:at};
+const moved=(m,from='worker',to='next')=>({kind:'handover',phase:'transferred',handoverId:'h-'+to,from,to,taskIds:['c'],t:m===null?undefined:iso(m)});
+const report=(m,role='worker',activity='running')=>({activity,activityRole:role,activityAt:iso(m)});
+const both=async(rows,cardExtra,minute,{role='next'}={})=>{
+ const cards=[{...c,...cardExtra}],time=base+minute*MIN;
+ const look=new Map([['kadan-'+role,{alive:true,pid:'1',expectedPid:'1',digest:'x',screen:'멈춘 화면'}]]);
+ const states=new Map([['kadan-'+role,{unchangedMs:grace}]]);
+ const run=entries=>assessMissingStartReports(cards,entries,look,time,grace,{states});
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-start-report-'));
+ createDatabase(home);writeStorageMarker(home,'sqlite');
+ for(const e of [...starts,...rows])appendLedger(e,home);
+ const reader=createWatchMailReader(home,null,{readCards:()=>cards,readWorks:()=>[],readRoles:()=>[]});
+ const entries=reader.project(reader.readEntries(),cards);
+ assert.ok(watchScopeFacts(entries,cards),'저장한 사실로 읽는다');
+ const list=run([...starts,...rows]),stored=run(entries);
+ assert.deepEqual(stored,list,'두 길이 같다');
+ return list;
+};
+test('12-27 F08 인계 전에 선임이 남긴 착수 보고는 후임에게도 착수다',async()=>{
+ for(const activity of ['running','waiting'])
+  assert.deepEqual(await both([task,moved(300)],report(2,'worker',activity),306),[],activity);
+ assert.deepEqual(await both([task,moved(300)],report(300),306),[],'인계와 같은 시각');
+ // 두 번 넘어간 카드: 가운데 담당의 보고도 마지막 인계 전이면 착수다.
+ assert.deepEqual(await both([task,moved(100,'worker','mid'),moved(300,'mid','next')],report(150,'mid'),306),[]);
+ assert.deepEqual(await both([task,moved(300)],report(301,'next'),306),[],'후임 자신의 보고는 지금처럼 착수다');
+});
+test('12-27 F08 착수 보고 없이 인계된 카드는 인계 시각부터 세고, 발령 전·인계 뒤 옛 담당의 보고는 착수가 아니다',async()=>{
+ assert.deepEqual(await both([task,moved(300)],{},303),[],'인계 3분');
+ const [late]=await both([task,moved(300)],{},306);
+ assert.equal(late.waitMinutes,6);assert.equal(late.role,'next');
+ assert.deepEqual([late.id,late.sentAt],[`start-report:r/c:next:${at}`,at],'경보 id와 발령 시각은 그대로다');
+ assert.equal((await both([task,moved(300)],report(-10),306)).length,1,'발령 전 보고');
+ assert.equal((await both([task,moved(300)],report(302),306)).length,1,'인계 뒤 옛 담당의 보고');
+});
+test('12-27 F08 인계하지 않은 카드와 인계 시각을 모르는 카드는 지금처럼 발령 시각부터 센다',async()=>{
+ const worker={role:'worker'};
+ assert.equal((await both([task],{},4,worker)).length,0);
+ assert.equal((await both([task],{},6,worker))[0].waitMinutes,6);
+ assert.equal((await both([task],report(2,'other'),6,worker)).length,1);
+ const unknown=[{...task,role:'next',session:'kadan-next',inheritedFrom:'worker',ownedAt:null}],cards=[{...c,role:'next',...report(2)}];
+ const look=new Map([['kadan-next',{alive:true,pid:'1',expectedPid:'1',digest:'x',screen:'멈춘 화면'}]]);
+ const alerts=assessMissingStartReports(cards,unknown,look,base+306*MIN,grace);
+ assert.equal(alerts.length,1);assert.equal(alerts[0].waitMinutes,306);
+});
+test('12-27 F08 선임의 착수 보고로 시작 보고 누락이 없어도, 멈춘 후임은 정체·멈춤이 잡는다',async()=>{
+ const {runWatch}=await import('../src/watch-runner.mjs');
+ const input='────────\n❯\n────────\nworkspace\nmodel\npermissions';
+ for(const [kind,screen,activity] of [['정체','멈춘 화면','running'],['멈춤',`멈춘 화면\n\n${input}`,'running'],['멈춤',`멈춘 화면\n\n${input}`,'waiting']]){
+  const records=[],controller=new AbortController();let minute=300;
+  await runWatch({signal:controller.signal,intervalMs:MIN,stallN:2,stallAfterMs:5*MIN,startReportGraceMs:grace,
+   parents:new Map([['worker','boss'],['next','boss'],['boss','@user']]),routes:new Map(),superRole:'boss',now:()=>base+minute*MIN,
+   floor:{list:()=>[{session:'kadan-next',pid:2},{session:'kadan-boss',pid:3}],read:s=>s==='kadan-next'?screen:'일하는 중 '+minute},
+   readEntries:()=>[...starts,{kind:'start',role:'boss',session:'kadan-boss',panePid:3,t:iso(-60)},task,moved(300),...records],
+   readCards:()=>[{...c,...report(2,'worker',activity),workType:'execution',at:iso(2),by:'worker'}],readWorks:()=>[],
+   record:e=>records.push({t:iso(minute),...e}),sendAlert:()=>{},print:()=>{},spawn:()=>({status:0,stdout:''}),
+   sleep:async()=>{if(++minute>=325)controller.abort();}});
+  const kinds=records.filter(e=>e.kind==='alert').map(e=>e.alertKind);
+  assert.ok(kinds.includes(kind),`${kind} ${activity} ${JSON.stringify(kinds)}`);
+  assert.ok(!kinds.includes('시작보고누락'),JSON.stringify(kinds));
+ }
 });

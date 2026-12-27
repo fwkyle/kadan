@@ -41,8 +41,13 @@ export function assessMissingStartReports(cards,entries,observations,now,graceMs
   if(!c.role)continue;
   const sent = fact ? fact.sent : pending.get(c.role+'\0'+identity.taskIdFor(c));
   const at = Date.parse(sent?.t);
-  if (!Number.isFinite(at) || now-at < graceMs) continue;
-  if(['running','waiting'].includes(c.activity)&&c.activityRole===c.role&&Date.parse(c.activityAt)>=at&&Date.parse(c.activityAt)<=now)continue;
+  // 인계된 카드는 후임이 이어받은 시각부터 센다. 인계 시각을 모르면(null) 발령 시각부터 센다.
+  const owned = Date.parse(sent?.ownedAt), since = owned >= at ? owned : at;
+  if (!Number.isFinite(at) || now-since < graceMs) continue;
+  // 발령 뒤 착수 보고: 지금 담당의 것이거나, 인계 전에 남긴 선임의 것이다(이어받은 일은 이미 시작됐다).
+  const reported = Date.parse(c.activityAt);
+  if (['running','waiting'].includes(c.activity) && reported >= at && reported <= now
+    && (c.activityRole === c.role || reported <= owned)) continue;
   const seen=observations.get('kadan-'+c.role);
   if(!seen?.alive||seen.digest==null||seen.expectedPid!=null&&String(seen.pid)!==String(seen.expectedPid))continue;
   // 완료 증거는 감시기 완료 판정과 같은 함수로 본다(그 발령 이후·그 카드, 훅 우선 + 화면의 새 마커).
@@ -55,7 +60,7 @@ export function assessMissingStartReports(cards,entries,observations,now,graceMs
    if(states&&(states.get('kadan-'+c.role)?.unchangedMs??0)<graceMs)continue;
    if(alerted?.has(id))continue;
   }
-  alerts.push({id,kind:'시작보고누락',role:c.role,session:'kadan-'+c.role,taskId:identity.taskIdFor(c),level:'AMBER',sentAt:sent.t,waitMinutes:Math.floor((now-at)/60000)});
+  alerts.push({id,kind:'시작보고누락',role:c.role,session:'kadan-'+c.role,taskId:identity.taskIdFor(c),level:'AMBER',sentAt:sent.t,waitMinutes:Math.floor((now-since)/60000)});
  }
  return alerts;
 }
