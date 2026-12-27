@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isUserActor} from './actors.mjs';
 import {createHash,randomUUID} from 'node:crypto';
-import {storageMode,transaction,readStream,appendStream} from './storage.mjs';
+import {storageMode,transaction,readStream,appendStream,databaseIdentity,storageVersion} from './storage.mjs';
 import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
 import {readLedger,readRecoveryLedger,appendLedger} from './ledger.mjs';
@@ -29,13 +29,38 @@ const processAlive=pid=>{if(!Number.isInteger(pid)||pid<=0)return false;try{proc
 export class AutomaticReview {
  constructor({home,by='사람',floor,send,observeDone=()=>null,now=()=>Date.now()}){
   Object.assign(this,{home,by,floor,send,observeDone,now});
-  this.works=new WorkStore(home);this.cards=new CardStore(home);
+  this.works=new WorkStore(home);this.cards=new CardStore(home);this.ledgerCache=null;
  }
  stream(key){this.cards.dir(key);return `automatic-review/${key}/events.jsonl`;}
- locked(fn){if(storageMode(this.home)==='none')throw new Error('자동 전달에는 기존 SQLite 저장소가 필요합니다');return transaction(this.home,fn);}
+ locked(fn){
+  if(storageMode(this.home)==='none')throw new Error('자동 전달에는 기존 SQLite 저장소가 필요합니다');
+  try{return transaction(this.home,fn);}
+  // 되돌린 쓰기의 줄 번호는 다음 쓰기가 다시 쓴다. 그 안에서 읽어 둔 원장은 번호가 같아도 내용이 다르므로 버린다.
+  catch(e){this.ledgerCache=null;throw e;}
+ }
  get(key){const rows=readStream(this.home,this.stream(key),{optional:true});return rows.at(-1)||null;}
  save(s,patch){const next={...s,...patch,revision:(s.revision||0)+1,at:new Date(this.now()).toISOString(),by:this.by};appendStream(this.home,this.stream(s.key),next);return next;}
- entries(){const rows=readLedger(this.home);if(rows.some(x=>x.broken))throw new Error('원장 손상: 자동 전달 중단');return taskIdentity(this.cards.list()).project(rows);}
+ // 원장 전체를 카드 주소로 해석한 목록. DB 파일과 마지막 줄 번호가 그대로면 앞서 읽은 것을 다시 쓴다(12-27 F01).
+ // 원장이 10배면 새로 읽는 시간과 들고 있는 메모리도 10배다. 줄이 붙지 않은 걸음은 읽지 않고 들고 있는 목록을 훑기만 한다.
+ // 받는 쪽은 이 배열과 줄을 고치지 않는다. 손상된 원장은 들고 있지 않는다.
+ entries(){
+  const at=this.ledgerAt(),kept=this.ledgerCache;
+  if(at&&kept?.identity===at.identity&&kept.version===at.version)return kept.rows;
+  this.ledgerCache=null; // 새로 읽는 동안 옛 목록까지 함께 쥐지 않는다
+  const rows=readLedger(this.home);
+  if(rows.some(x=>x.broken))throw new Error('원장 손상: 자동 전달 중단');
+  const projected=taskIdentity(this.cards.list()).project(rows);
+  if(at)this.ledgerCache={...at,rows:projected};
+  return projected;
+ }
+ // 지금 원장의 위치. 반드시 원장을 읽기 전에, 파일 식별값부터 얻는다: 늦게 얻으면 읽는 도중 붙은 줄을 놓친다(prepareOutsideLock과 같다).
+ // 하나라도 모르면 null이고, 그때는 매번 새로 읽는다.
+ ledgerAt(){
+  try{
+   const identity=databaseIdentity(this.home),version=storageVersion(this.home);
+   return version===null?null:{identity,version};
+  }catch{return null;}
+ }
  // 지금 책임 감독(확정된 인계 반영). 종류 색인으로 인계 줄만 읽어, 2초마다 도는 step에서도 원장 크기와 무관하다.
  ownerOf(w,handovers=this.handovers()){return effectiveWorkOwner(w,handovers);}
  handovers(){return readRecoveryLedger(this.home,['handover']);}
