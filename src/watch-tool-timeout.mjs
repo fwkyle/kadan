@@ -3,6 +3,8 @@
 // 그 바로 위(빈 줄만 사이에)에 Claude가 그리는 그대로의 `  ⎿  Running… (<경과> · timeout <T>)` 줄이다.
 // 입력창을 확인 못 하거나 줄 사이에 다른 글이 끼거나 들여쓰기가 다르면(인용·지난 출력) 읽지 않는다 = 억제하지 않는다.
 // statusProgress·readStatusLine은 건드리지 않는다.
+import { CLAUDE_WORKING_WORDS } from "./claude-limit-line.mjs";
+
 const BOTTOM_LINES = 14;
 // 입력창 아래 바닥글 상한(watch-status-line.mjs·ghost-text.mjs의 입력칸 기준과 같다).
 const FOOTER_LINES = 8;
@@ -11,7 +13,7 @@ export const TOOL_TIMEOUT_MAX_MS = 60 * 60_000;
 const INPUT_LINE = /^[❯>](?: .*)?$/u;
 const RULE = /^─{3,}$/u;
 // watch-status-line.mjs의 claude 일하는 줄(`✢ Grooving… (32s · ↓ 1.7k tokens)`)과 같은 모양이되 들여쓰지 않은 줄만이다.
-const SPINNER = /^[✻✶✳✢✽·*⏺]\s+\S+(?:…|\.\.\.)\s*\(/u;
+const SPINNER = /^[✻✶✳✢✽·*⏺]\s+\S{1,120}(?:…|\.\.\.)\s*\(/u;
 const TOOL_LINE = /^ {2}⎿ {2}Running(?:…|\.\.\.)\s*\(([^()]*)\)\s*$/u;
 const TIP_LINE = /^ {2}⎿ {2}Tip: /u;
 // 실측 글자 그대로의 고정 문자열 둘만 받는다(정규식·`.*` 없음). 공백 5칸 + 안내.
@@ -46,7 +48,7 @@ export function readToolTimeout(screen) {
   // 안내 줄은 실측 글자와 정확히 같을 때만, 팁 줄은 접두어(`  ⎿  Tip: `)로 한 줄씩만 건너뛴다. 다른 글이 끼면 구역을 확정하지 못한 것이다.
   // 감독이 받아들인 남는 위험: 스피너 바로 아래 `Tip:` 모양의 지난 출력 + 그 위 지난 `Running… (… · timeout T)` 줄이 입력창 바로 위에 붙은 화면은 정기 확인이 최대 61분(T 상한 60분 + 1분) 늦어진다.
   if (i >= 0 && TIP_LINE.test(all[i])) i--;
-  if (i < 0 || !SPINNER.test(all[i])) return null;
+  if (i < 0 || !(SPINNER.test(all[i]) || CLAUDE_WORKING_WORDS.test(all[i]))) return null;
   i--;
   while (i >= 0 && all[i].trim() === '') i--;
   if (i >= 0 && BACKGROUND_HINTS.has(all[i])) i--;

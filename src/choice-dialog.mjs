@@ -7,7 +7,7 @@
 // (놓친 화면은 지금처럼 정체 경로와 감시AI가 본다).
 import { createHash } from "node:crypto";
 import { claudeLimitMenu } from "./claude-limit-menu.mjs";
-import { isClaudeTitleRule } from "./claude-limit-line.mjs";
+import { CLAUDE_WORKING_WORDS, isClaudeTitleRule } from "./claude-limit-line.mjs";
 import { CLAUDE_RESPONSE_HEADS } from "./done-marker.mjs";
 import { CONTROL_SEQUENCES, hasTrustPrompt, hasAgyTrustPrompt } from "./floor-tmux.mjs";
 
@@ -15,7 +15,8 @@ const FENCE = /^\s*(```|~~~)/u;
 const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/u;
 const MARK = /^(\s*)([❯❭›>])\s+(\S.*?)\s*$/u;
 // 일하는 중 표시가 창 덩어리 안에 있으면 선택 창이 아니다(일하는 화면의 목록·인용).
-const WORKING = /esc to interrupt|^\s*[✻✶✳✢✽·*⏺•]\s+\S+(?:…|\.\.\.)\s*\(|^\s*⎿\s+Running(?:…|\.\.\.)/iu;
+const WORKING = /esc to interrupt|^\s*[✻✶✳✢✽·*⏺•]\s+\S{1,120}(?:…|\.\.\.)\s*\(|^\s*⎿\s+Running(?:…|\.\.\.)/iu;
+const isWorkingLine = (line) => WORKING.test(line) || CLAUDE_WORKING_WORDS.test(line);
 // 응답·도구 줄 머리표. 창 덩어리 안에 있으면 대화 글이다. 리눅스 Claude 응답과 agy 도구 줄의 `●`는 줄 맨 앞에서만 받는다:
 // 들여쓴 `●`는 창·바닥글의 표시(선택 점·강도 표시)일 수 있다.
 const TRANSCRIPT_HEAD = new RegExp(`^\\s*[⏺•⎿]\\s|^[${CLAUDE_RESPONSE_HEADS}]\\s`, "u");
@@ -247,7 +248,7 @@ export function accountSwitchDialog(screen) {
   const title = shown.findLastIndex((line) => ACCOUNT_TITLE.test(line.trim()));
   if (title < 0 || insideFence(shown, title) || !dialogHead(shown, title)) return null;
   const shownRows = stripTrailingTitleRule(shown.slice(title + 1).filter((line) => line.trim() !== ""));
-  if (shownRows.some((line) => FENCE.test(line) || WORKING.test(line) || TRANSCRIPT_HEAD.test(line))) return null;
+  if (shownRows.some((line) => FENCE.test(line) || isWorkingLine(line) || TRANSCRIPT_HEAD.test(line))) return null;
   const started = ACCOUNT_STARTED.exec(shownRows[0]?.trim() ?? "");
   const now = ACCOUNT_NOW.exec(shownRows[1]?.trim() ?? "");
   if (!started || !now) return null;
@@ -309,7 +310,7 @@ export function accountCopyConfirm(screen) {
   const folded = foldedConfirmTitle(lines, title);
   const titleText = folded ?? lines[title].trim(), titleRows = folded === null ? 1 : 2;
   const rows = stripTrailingTitleRule(lines.slice(title + titleRows).filter((line) => line.trim() !== ""));
-  if (rows.some((line) => FENCE.test(line) || WORKING.test(line) || TRANSCRIPT_HEAD.test(line))) return null;
+  if (rows.some((line) => FENCE.test(line) || isWorkingLine(line) || TRANSCRIPT_HEAD.test(line))) return null;
   const first = rows.findIndex((line) => COPY_CONFIRM_OPTIONS.includes(optionText(line)));
   const block = first < 0 ? null : optionBlock(rows, first);
   if (!block || block.options.length !== 2 || !COPY_CONFIRM_OPTIONS.every((text) => block.options.includes(text))) return null;
@@ -403,7 +404,7 @@ export function genericChoiceDialog(screen) {
   while (from > 0 && end - from + 1 < CHOICE_REGION_LINES && !RULE.test(lines[from - 1])) from--;
   if (end < 0 || RULE.test(lines[end])) return null;
   const region = lines.slice(from, end + 1);
-  if (insideFence(lines, from) || region.some((line) => FENCE.test(line) || WORKING.test(line) || TRANSCRIPT_HEAD.test(line))) return null;
+  if (insideFence(lines, from) || region.some((line) => FENCE.test(line) || isWorkingLine(line) || TRANSCRIPT_HEAD.test(line))) return null;
   const marked = region.map((line) => MARK.exec(line)).filter(Boolean);
   if (marked.length !== 1) return null;
   const markColumn = marked[0][1].length;
