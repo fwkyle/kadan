@@ -195,9 +195,10 @@ test('비밀 파일이 없어도 kadan discord --help는 사용법을 낸다', (
 
 test('사용법 글은 인자 없이 칠 때 나오던 글과 같다', () => {
   for (const command of ['send', 'attach', 'secrets', 'notify', 'stop-hook', ...(mac ? ['autostart'] : [])]) {
-    const bare = runWith([command]);
+    // autostart는 대상 없이 쳐도 설치 파일 경로를 보므로 HOME을 격리 홈 안으로 바꾼다.
+    const bare = runWith([command], {HOME: userHome});
     assert.notEqual(bare.status, 0, command);
-    assert.equal(runWith([command, '--help']).stdout, bare.stderr.replace('오류: ', ''), command);
+    assert.equal(runWith([command, '--help'], {HOME: userHome}).stdout, bare.stderr.replace('오류: ', ''), command);
   }
 });
 
