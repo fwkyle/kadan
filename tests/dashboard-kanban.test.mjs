@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { buildKanban, kanbanLine, isMergeRequest, prNumbers, DONE_LIMIT, UNLINKED } from "../src/dashboard-kanban.mjs";
 import { executionBucket, RECENT_MS } from "../src/dashboard-execution.mjs";
 import { dashboardFixture } from "./helpers/dashboard-fixture.mjs";
+import { appendLedger } from "../src/ledger.mjs";
 
 // 감독별 칸반: 한 카드는 정확히 한 줄. 고정된 작은 입력만 쓴다.
 const now = Date.parse("2026-10-21T12:00:00Z");
@@ -469,4 +470,65 @@ test("F2: 업무 repo가 비면 출처 카드 repo로 분류하지 않고 저장
   assert.deepEqual(projectOf(withWork, "work:alpha/w"), ["저장소 모름"]);
   const noWork = buildKanban({ rows: [], lookup, works: [], hierarchy, now, group: "project", decisions: [mergeD("m2", { card: "alpha/src" })] });
   assert.deepEqual(projectOf(noWork, "alpha/src"), ["unrelated-source"]);
+});
+
+// 12-26 발견 F09: 마지막 실행 신호가 24시간을 넘긴 카드를 오늘 닫으면 완료 줄에 나오지 않고 판에서 바로 사라졌다.
+test("완료 줄: 오래된 신호의 카드를 오늘 닫으면 닫은 시각으로 24시간·since·정렬을 잰다", () => {
+  const old = ago(RECENT_MS * 3);
+  for (const state of ["done", "cancelled", "superseded"]) {
+    const closed = row("r/closed", { state, signalAt: old, changedAt: ago(1000), at: ago(500) });
+    const recent = row("r/recent", { state: "done", signalAt: ago(5000), changedAt: old });
+    const done = buildKanban({ rows: [recent, closed], hierarchy, now }).boards[0].lines.at(-1);
+    assert.deepEqual(done.cards.map((c) => [c.key, c.since]), [["r/closed", ago(1000)], ["r/recent", ago(5000)]], state);
+    assert.equal(done.cards[0].signalAt, old, "신호 값 자체는 바꾸지 않는다");
+  }
+});
+
+test("완료 줄 반대쪽: 제목·본문만 고친 옛 카드·미래 시각은 올라오지 않고, 시각을 모를 때만 at을 쓴다", () => {
+  const old = ago(RECENT_MS + 1);
+  const line = (patch) => kanbanLine(row("r/x", { state: "done", at: ago(1000), ...patch }), { now });
+  assert.equal(line({ signalAt: old, changedAt: old }), null, "(a) 발령 이력이 있는 옛 카드의 편집");
+  assert.equal(line({ signalAt: null, changedAt: old }), null, "(b) 발령 이력이 없는 옛 카드의 편집");
+  assert.equal(line({ signalAt: old, changedAt: ago(RECENT_MS) }), "done", "닫은 시각의 24시간 경계 안쪽");
+  assert.equal(line({ signalAt: old, changedAt: ago(-5000) }), null, "미래 시각은 최근으로 보지 않는다");
+  assert.equal(line({ signalAt: old, changedAt: null }), null, "변경 시각을 모르면 신호로 잰다");
+  assert.equal(line({ signalAt: null, changedAt: null }), "done", "둘 다 모를 때만 at");
+});
+
+test("완료가 아닌 카드의 줄·since·정렬은 changedAt이 있어도 그대로다", () => {
+  const plain = [row("r/run", { signalAt: ago(9000) }), row("r/new", { signalAt: ago(3000) }),
+    row("r/draft", { state: "draft", bucket: "planned", signalAt: null, at: ago(7000) }), row("r/hold", { state: "hold", signalAt: ago(8000) }),
+    row("r/ended", { state: "done", signalAt: ago(RECENT_MS * 2) })];
+  const decisions = [{ id: "d", status: "open", card: "r/ended" }];
+  const lines = (rows) => buildKanban({ rows, hierarchy, now, decisions }).boards[0].lines.map((l) => l.cards.map((c) => [c.key, c.since]));
+  assert.deepEqual(lines(plain.map((r) => ({ ...r, changedAt: ago(10) }))), lines(plain));
+});
+
+test("실제 카드 명령·칸반 주소: 오늘 닫은 옛 카드는 완료 줄에 나오고, 오늘 제목·본문만 고친 옛 카드는 나오지 않는다", async (t) => {
+  const f = dashboardFixture({ mode: "sqlite", count: 6 });
+  t.after(() => f.server.close());
+  const real = Date.now(), old = real - RECENT_MS * 3, iso = (ms) => new Date(ms).toISOString();
+  const change = (n, patch) => f.cards.update("demo/card-" + n, patch, { revision: f.cards.get("demo/card-" + n).revision, by: "감독", note: "시험" });
+  const dispatch = (n) => {
+    change(n, { status: "ready", scope: "시험" });
+    change(n, { status: "assigned", role: "작업자", board: "검증판", rallyId: "r-" + n, rallyTitle: "묶음", rallyRound: "1", rallyStep: "implementation" });
+    send(n);
+  };
+  const send = (n) => appendLedger({ kind: "send", by: "감독", role: "작업자", taskId: "card-" + n, executionKey: "demo/card-" + n, t: iso(old) }, f.home);
+  t.mock.timers.enable({ apis: ["Date"], now: old });
+  dispatch(3); dispatch(4); dispatch(5);
+  change(5, { status: "cancelled" }); // 발령 이력이 있고 사흘 전에 닫음
+  change(6, { status: "cancelled" }); // 발령 이력이 없고 사흘 전에 닫음
+  t.mock.timers.setTime(real);
+  change(3, { status: "cancelled" }); // 신호는 사흘 전, 오늘 취소
+  change(4, { status: "done" }); // 신호는 사흘 전, 오늘 완료
+  change(5, { title: "오늘 제목만 고침" });
+  change(6, { title: "오늘 제목만 고침" });
+  t.mock.timers.reset();
+  await new Promise((resolve) => f.server.listen(0, "127.0.0.1", resolve));
+  const response = await fetch(`http://127.0.0.1:${f.server.address().port}/api/dashboard/kanban`);
+  const data = await response.json();
+  const cards = data.boards.flatMap((b) => b.lines.find((l) => l.key === "done").cards);
+  console.log("F09 완료 줄:", JSON.stringify(cards.map((c) => [c.key, c.signalAt, c.since])));
+  assert.deepEqual(cards.map((c) => c.key).sort(), ["demo/card-3", "demo/card-4"]);
 });
