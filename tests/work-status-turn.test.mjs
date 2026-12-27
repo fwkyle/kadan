@@ -44,7 +44,8 @@ function world(mode) {
   const dashboard = () => {
     const list = works.list(), entries = readLedger(home);
     const center = buildCardCenter({cards: cards.list(), entries, tree: [], runtimeKnown: false});
-    const row = workDashboardModel(list, center, entries, operationsFlowSummaries(home, list, {cards: center.cards}))[0];
+    const flows = operationsFlowSummaries(home, list, {cards: center.cards});
+    const row = workDashboardModel(list, center, entries, flows)[0];
     return {turn: row.turnLabel, next: row.next};
   };
   return {home, works, cards, change, execute, send, lines, dashboard};
