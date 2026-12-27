@@ -7,7 +7,7 @@
 
 ## 읽는 법
 
-- 모든 옵션은 명령이 직접 알려 준다. 묶음 명령(`work`, `card`, `decision`, `inbox`, `runners`, `storage`, `hierarchy`, `watch-report`, `slot`, `limit`)은 `kadan <명령> --help`, 나머지는 대상 없이 실행하면 사용법이 나온다.
+- 모든 옵션은 명령이 직접 알려 준다. 묶음 명령(`work`, `card`, `decision`, `inbox`, `runners`, `storage`, `hierarchy`, `watch-report`, `slot`, `limit`)과 `start`·`done`·`plan`·`wait`·`send`·`secrets`·`stop-hook`·`autostart`·`notify`·`discord`·`restore`·`attach`·`recovery`는 `kadan <명령> --help`(실행하지 않고 사용법만 보인다), 나머지는 대상 없이 실행하면 사용법이 나온다.
 - `<역할>`은 세션 이름에서 `kadan-`을 뺀 부분이다(`kadan-비서` → `비서`).
 - 명령이 PATH에 없으면 `node <저장소>/src/cli.mjs <명령>`으로 같은 일을 한다.
 - 새 명령을 추가하면 이 표와 `src/command-help.mjs`의 묶음 목록(`kadan help --all`)을 같은 커밋에서 고친다. 시험이 빠진 명령을 잡는다.

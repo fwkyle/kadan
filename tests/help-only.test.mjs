@@ -3,9 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
 import {createHash} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
-import {appendLedger, ledgerHome, readLedger} from '../src/ledger.mjs';
+import {spawn, spawnSync} from 'node:child_process';
+import {appendLedger, ledgerHome, readLedger, readMailBody} from '../src/ledger.mjs';
 
 // start·done·plan·wait에 --help를 붙이면 사용법만 보이고 아무것도 하지 않는다(12-27 F06: 역할이 실제로 뜨고 완료가 확정됐다).
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
@@ -93,4 +94,160 @@ test('--help가 없으면 start·done·plan·wait는 전처럼 실행된다', ()
   assert.equal(tmux(['has-session', '-t', '=kadan-h-실행']).status, 0);
   const wait = run(['wait', 'h-실행', '--timeout', '1', '--interval', '1']);
   assert.match(wait.stdout, /제한 시간 도달/);
+});
+
+// ---------- 나머지 쓰기·창·설정 명령(TODO-1070) ----------
+// 우편이 실제로 나가고, 비밀 폴더·설정 파일이 생기고, 자동 시작이 설치·제거되고, 로티 탭이 열리던 명령들이다.
+// 가짜 HOME은 격리 홈 안에 두어 state()가 함께 잡는다. restore·attach는 창 없음(none)으로만 부른다(로티에 닿지 않는다).
+const userHome = path.join(home, 'user-home');
+const fakeSecret = path.join(home, 'fake-secret.env');
+fs.mkdirSync(userHome, {recursive: true});
+fs.writeFileSync(fakeSecret, 'DISCORD_BOT_TOKEN=fake-token\nDISCORD_USER_ID=11\nDISCORD_SECRETARY_CHANNEL_ID=22\n', {mode: 0o600});
+const runWith = (args, extra = {}, options = {}) =>
+  spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8', env: {...env, ...extra}, input: '', timeout: 60_000, ...options});
+function assertHelpOnly(result, before, usage, label) {
+  assert.deepEqual(state(), before, `${label}: 원장·카드·세션·파일·설정·창이 바뀌었다`);
+  assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+  assert.match(result.stdout, usage, label);
+  assert.equal(result.stdout.trimEnd().split('\n').length, 1, `${label}: 사용법 한 줄만 낸다`);
+  assert.equal(result.stderr, '', label);
+}
+
+const SECRETS = /^사용법: kadan secrets show /;
+const NOTIFY = /^사용법: kadan notify show /;
+const STOP_HOOK = /^kadan stop-hook claude-settings \| status /;
+const AUTOSTART = /^사용법: kadan autostart show\|status\|install\|remove$/m;
+const RECOVERY = /^사용법: kadan recovery inspect\|restore\|report /;
+const mac = process.platform === 'darwin';
+const REST_CASES = [
+  {args: ['send', 'h-작업자', '도움말 시험 본문'], usage: /^사용법: kadan send <역할> /, setup: () => dispatched('h-작업자', 'card-h')},
+  {args: ['send', '비서', '도움말 시험 본문', '--expect-reply'], usage: /^사용법: kadan send <역할> /},
+  {args: ['send'], usage: /^사용법: kadan send <역할> /},
+  {args: ['secrets', 'init'], usage: SECRETS},
+  {args: ['secrets', 'set', 'explain-ai', '--file', fakeSecret], usage: SECRETS},
+  {args: ['secrets', 'unset', 'explain-ai'], usage: SECRETS,
+    setup: () => assert.equal(run(['secrets', 'set', 'explain-ai', '--file', fakeSecret]).status, 0)},
+  {args: ['stop-hook', 'claude-settings'], usage: STOP_HOOK},
+  {args: ['notify', 'set', 'discord', '--env-file', fakeSecret], usage: NOTIFY},
+  {args: ['notify', 'unset'], usage: NOTIFY,
+    setup: () => assert.equal(run(['secrets', 'set', 'discord', '--file', fakeSecret]).status, 0)},
+  // HOME을 격리 홈 안으로 바꿔 실제 ~/Library/LaunchAgents에 닿지 않는다.
+  {args: ['autostart', 'install'], usage: AUTOSTART, extra: {HOME: userHome}},
+  {args: ['autostart', 'remove'], usage: AUTOSTART, extra: {HOME: userHome}, setup: () => {
+    if (mac) assert.equal(runWith(['autostart', 'install'], {HOME: userHome}).status, 0);
+  }},
+  {args: ['restore'], usage: /^사용법: kadan restore /},
+  {args: ['attach', 'h-붙이기'], usage: /^사용법: kadan attach <역할>$/m,
+    setup: () => assert.equal(tmux(['new-session', '-d', '-s', 'kadan-h-붙이기', 'sleep 60']).status, 0)},
+  {args: ['recovery', 'restore', '--context', '{"session":"kadan-h-되살림"}', '--command', 'codex resume x', '--rottie-bin', '/usr/bin/false'],
+    usage: RECOVERY},
+  {args: ['recovery', 'inspect', '--batch'], usage: RECOVERY},
+];
+for (const {args, usage, extra, setup} of REST_CASES) {
+  test(`kadan ${args.slice(0, 2).join(' ')} … --help는 사용법만 표준 출력에 내고 아무것도 바꾸지 않는다 (${args.length}개 인자)`, () => {
+    setup?.();
+    const before = state();
+    const [command, ...rest] = args;
+    for (const argv of [[...rest, '--help'], ['--help', ...rest]]) {
+      assertHelpOnly(runWith([command, ...argv], extra), before, usage, `kadan ${command} ${argv.join(' ')}`);
+    }
+  });
+}
+
+// 가짜 서버가 이 프로세스 안에 있어 자식을 비동기로 띄운다.
+async function withFakeDiscord(work) {
+  const hits = [];
+  const server = http.createServer((req, res) => {
+    hits.push(`${req.method} ${req.url.split('?')[0]}`);
+    req.resume();
+    res.writeHead(400, {'content-type': 'application/json'});
+    res.end('{"message":"fake","code":0}');
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const extra = {KADAN_DISCORD_API_BASE: `http://127.0.0.1:${server.address().port}`,
+    KADAN_SECRET_DISCORD_FILE: fakeSecret, KADAN_SECRET_DISCORD_BOT_FILE: fakeSecret};
+  const call = args => new Promise((done, fail) => {
+    const child = spawn(process.execPath, [cli, ...args], {env: {...env, ...extra}, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000});
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', fail);
+    child.on('close', status => done({status, stdout, stderr}));
+  });
+  try { await work({call, hits}); } finally { await new Promise(done => server.close(done)); }
+}
+for (const args of [['send', '도움말 시험 본문'], ['thread', '33', '--archive'], ['watch', '--once']]) {
+  test(`kadan discord ${args[0]} … --help는 디스코드에 요청하지 않고 사용법만 낸다`, () => withFakeDiscord(async ({call, hits}) => {
+    const before = state();
+    for (const argv of [[...args, '--help'], [args[0], '--help', ...args.slice(1)]]) {
+      const label = `kadan discord ${argv.join(' ')}`;
+      const result = await call(['discord', ...argv]);
+      assert.deepEqual(hits, [], `${label}: 디스코드로 요청이 나갔다`);
+      assertHelpOnly(result, before, /^usage: kadan discord watch /, label);
+    }
+  }));
+}
+
+test('비밀 파일이 없어도 kadan discord --help는 사용법을 낸다', () => {
+  const none = {KADAN_SECRET_DISCORD_FILE: path.join(home, '없음.env'), KADAN_SECRET_DISCORD_BOT_FILE: path.join(home, '없음.env')};
+  assertHelpOnly(runWith(['discord', '--help'], none), state(), /^usage: kadan discord watch /, 'kadan discord --help');
+});
+
+test('사용법 글은 인자 없이 칠 때 나오던 글과 같다', () => {
+  for (const command of ['send', 'attach', 'secrets', 'notify', 'stop-hook', ...(mac ? ['autostart'] : [])]) {
+    const bare = runWith([command]);
+    assert.notEqual(bare.status, 0, command);
+    assert.equal(runWith([command, '--help']).stdout, bare.stderr.replace('오류: ', ''), command);
+  }
+});
+
+// 저장된 우편 본문. 파일 앞에는 머리글이 붙으므로 원장에 적힌 본문 길이만큼 뒤에서 읽는다.
+function storedBody(result) {
+  const {mailId} = JSON.parse(result.stdout);
+  const entry = readLedger().find(e => e.kind === 'send' && e.mailId === mailId);
+  return Buffer.from(readMailBody(entry.digest, home)).subarray(-entry.bytes).toString();
+}
+test('send 본문 안의 --help는 도움말이 아니라 본문이다: `--` 뒤·따옴표 글 안·표준 입력·파일 — mail과 같다', () => {
+  const bodyFile = path.join(home, 'body.txt');
+  fs.writeFileSync(bodyFile, '첫 줄\n--help\n파일 본문\n');
+  const cases = [
+    {args: ['--', '--help'], body: '-- --help'},
+    {args: ['--', 'kadan', 'start', '--help'], body: '-- kadan start --help'},
+    {args: ['kadan start --help 를 쳐 보세요'], body: 'kadan start --help 를 쳐 보세요'},
+    {args: [], input: '--help\n', body: '--help'},
+    {args: [], file: true, body: '첫 줄\n--help\n파일 본문'},
+  ];
+  for (const {args, input, file, body} of cases) {
+    for (const command of ['send', 'mail']) {
+      const label = `kadan ${command} 비서 ${args.join(' ')}`;
+      const fd = file ? fs.openSync(bodyFile, 'r') : null;
+      const result = runWith([command, '비서', ...args], {}, file ? {input: undefined, stdio: [fd, 'pipe', 'pipe']} : {input: input ?? ''});
+      if (fd !== null) fs.closeSync(fd);
+      assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+      assert.doesNotMatch(result.stdout, /사용법/, label);
+      assert.equal(storedBody(result), body, label);
+    }
+  }
+});
+
+test('-h는 나머지 명령에서도 도움말로 보지 않는다', () => {
+  for (const args of [['secrets', 'init'], ['stop-hook', 'claude-settings'], ['notify', 'unset'], ['recovery', 'x'],
+    ['attach', 'h-없음'], ['restore']]) {
+    const result = runWith([...args, '-h']);
+    assert.notEqual(result.status, 0, args.join(' '));
+    assert.doesNotMatch(result.stdout, /사용법/, args.join(' '));
+  }
+  assert.equal(storedBody(runWith(['send', '비서', '-h'])), '-h');
+});
+
+test('--help가 없으면 나머지 명령은 전처럼 실행된다', () => {
+  assert.equal(storedBody(runWith(['send', '비서', '평소 본문'])), '평소 본문');
+  assert.match(runWith(['secrets', 'init']).stdout, /비밀 폴더를 만들었다|이미 있다/);
+  assert.ok(fs.existsSync(path.join(home, 'secrets')));
+  assert.match(runWith(['stop-hook', 'claude-settings']).stdout, /^(만들었다|이미 같은 내용이다): /);
+  assert.match(runWith(['notify', 'set', 'discord', '--env-file', fakeSecret]).stdout, /^알림 설정을 고정했다/);
+  assert.match(runWith(['notify', 'unset']).stdout, /^알림 설정을 지웠다/);
+  assert.match(runWith(['recovery', 'restore']).stdout, /"ok":false.*카단 복원 역할 주소가 필요합니다/);
+  assert.match(runWith(['restore']).stderr, /restore는 KADAN_WINDOW=rottie에서만 쓴다/);
+  assert.match(runWith(['attach', 'h-없음']).stderr, /세션 없음: kadan-h-없음/);
 });

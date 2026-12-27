@@ -26,6 +26,7 @@ export function secretLines(env, home, name) {
 }
 
 export function cmdSecrets(argv, flags, { home = ledgerHome(), env = process.env, print = console.log } = {}) {
+  if (flags.help) return print(USAGE);
   const [action, name] = argv;
   if (action === "show" && argv.length <= 2) {
     if (name) try { assertSecretName(name); } catch (error) { die(error.message, 2); }

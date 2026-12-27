@@ -35,6 +35,7 @@ function showText(home, env) {
 }
 
 export function cmdNotify(argv, flags, { home = ledgerHome(), env = process.env, print = console.log } = {}) {
+  if (flags.help) return print(USAGE);
   const [action, target] = argv;
   if (action === "show" && argv.length === 1) return print(showText(home, env));
   if (action === "unset" && argv.length === 1) {
