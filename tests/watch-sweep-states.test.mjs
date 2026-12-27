@@ -53,7 +53,7 @@ test('원장이 아직 없는 새 홈은 비교할 상태가 없으며 거짓 �
 for (const [key, sql] of [
   ['projection-state', "UPDATE views SET routine=1-routine WHERE domain='watch' AND position=(SELECT min(position) FROM views WHERE domain='watch')"],
   ['completion-state', 'DELETE FROM watch_mail_completions'],
-  ['mail-state', "UPDATE mail_current SET read=1 WHERE domain='watch'"],
+  ['mail-state', "UPDATE mail_current SET read=1 WHERE domain LIKE 'watch%'"],
   ['role-state', 'UPDATE watch_role_sessions SET dispatch_ready=1-dispatch_ready'],
   ['kind-index', "UPDATE watch_kind_rows SET key='wrong' WHERE kind='start'"],
   ['work-state', "UPDATE watch_work_last SET kind='send'"],
@@ -371,9 +371,9 @@ test('F1: 같은 사용자 집합의 손상은 잡고, 집합 전환 중 손상�
   }));
 
 test('F1: 우편 사용자 메타가 없거나 해석할 수 없으면 diff 대신 moved다', async () => {
-  for (const sql of ["DELETE FROM mail_view_meta WHERE domain='watch'",
-    "UPDATE mail_view_meta SET value=json_set(value,'$.actors','invalid') WHERE domain='watch'",
-    "UPDATE mail_view_meta SET value='invalid' WHERE domain='watch'"]) {
+  for (const sql of ["DELETE FROM mail_view_meta WHERE domain LIKE 'watch%'",
+    "UPDATE mail_view_meta SET value=json_set(value,'$.actors','invalid') WHERE domain LIKE 'watch%'",
+    "UPDATE mail_view_meta SET value='invalid' WHERE domain LIKE 'watch%'"]) {
     const s = actorFixture();s.edit(sql);
     const result = await s.sweep().full();
     assert.equal(result.status, 'moved');

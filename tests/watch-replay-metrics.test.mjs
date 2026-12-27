@@ -9,7 +9,7 @@ import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.m
 import {appendLedger} from '../src/ledger.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {withMailboxView} from '../src/mail-view.mjs';
-import {MAIL_VIEW_VERSION} from '../src/mail-view-store.mjs';
+import {MAIL_VIEW_VERSION, mailScopeOf} from '../src/mail-view-store.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {listOf} from './helpers/watch-entries.mjs';
 import {createWatchLedgerView} from '../src/watch-ledger-view.mjs';
@@ -81,9 +81,9 @@ test('위치 후퇴로 다시 읽다가 검증 실패해도 원래 예외와 재
   const metrics = createWatchReplayMetrics({memoryUsage});
   const f = fixture();
   const view = createWatchLedgerView(metrics);
-  withMailboxView(f.home, (cache, info) => view(cache, info)); metrics.clear();
+  withMailboxView(f.home, (cache, info) => view(cache.viewStore, info)); metrics.clear();
   assert.throws(() => withMailboxView(f.home, (cache, info) =>
-    view(cache, {...info, position: info.position - 1})), /개수 불일치/);
+    view(cache.viewStore, {...info, position: info.position - 1})), /개수 불일치/);
   assert.deepEqual(metrics.snapshot().replay.raw, {full: 1, generation: 0, retreat: 1, reset: 0});
   assert.equal(metrics.snapshot().processMemory.samples, 1);
 });
@@ -108,9 +108,10 @@ test('최초 구성 이후의 계수 불일치와 잘못된 상태 메타는 각
   metrics.clear();
   change(db => {
     db.exec("UPDATE watch_role_meta SET value='{}'; UPDATE watch_work_meta SET value='{}'");
-    const meta = JSON.parse(db.prepare("SELECT value FROM mail_view_meta WHERE domain='watch'").get().value);
+    const meta = JSON.parse(db.prepare('SELECT value FROM mail_view_meta WHERE domain=?')
+      .get(mailScopeOf('watch')).value);
     meta.version = MAIL_VIEW_VERSION + 1; // 지금 저장 판과 늘 다른 잘못된 판
-    db.prepare("UPDATE mail_view_meta SET value=? WHERE domain='watch'").run(JSON.stringify(meta));
+    db.prepare('UPDATE mail_view_meta SET value=? WHERE domain=?').run(JSON.stringify(meta), mailScopeOf('watch'));
   });
   f.reader.readEntries();
   for (const name of ['mail', 'role', 'work']) {
@@ -133,10 +134,11 @@ test('선택 계수기가 없는 공유 우편 뷰는 결과가 같고 계수/�
 
 test('사용자 actor 집합 변경은 원본과 해석 우편의 actors 이유로만 센다', () => {
   const metrics = createWatchReplayMetrics({memoryUsage});
-  const f = fixture(metrics);
-  f.reader.readEntries(); metrics.clear();
   const old = process.env.KADAN_USER_NAMES;
   try {
+    delete process.env.KADAN_USER_NAMES;
+    const f = fixture(metrics);
+    f.reader.readEntries(); metrics.clear();
     process.env.KADAN_USER_NAMES = 'fixture-person';
     f.reader.readEntries();
     assert.deepEqual(metrics.snapshot().replay.mail,
