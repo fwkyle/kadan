@@ -2,7 +2,9 @@
 // 화면 전체 수집을 타지 않고, 바뀐 것만 다시 읽고 다시 계산한다.
 //
 // 데이터가 10배면?
-//  - 변경 없는 조회: 마지막 사건 번호 한 줄 + 세션 목록 한 번. 업무·카드·원장·결정 줄을 읽지 않고 기억한 집계를 쓴다(자료 크기와 무관).
+//  - 변경 없는 조회: 마지막 사건 번호 한 줄 + 세션 목록 한 번 + 감시기 프로세스 목록(ps, 15초 재사용이라 그 안에는 0번).
+//    업무·카드·원장·결정 줄을 읽지 않고 기억한 집계를 쓴다(자료 크기와 무관). ps 한 번은 프로세스 수에 비례한다.
+//    대시보드 서버는 세션 목록과 ps를 비동기로 함께 기다린다(느려도 다른 요청을 막지 않는다). 업무 창구는 ps를 부르지 않는다.
 //  - 감시 주기 사건처럼 업무·카드 흐름이 아닌 사건만 붙은 조회: 새 사건 줄만 읽는다. 업무·카드 판독기를 부르지 않고,
 //    카드 상태와 범위 집계를 다시 계산하지 않는다. SQLite 기본 경로는 대시보드 상태표의 새 꼬리 행·바뀐 묶음만 읽는다.
 //    저장소 없는 홈·readEntries 주입 옛 경로만 공용 원장 증분 판독기가 기존 원장 배열을 새 배열로 복사한다
@@ -406,6 +408,7 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
 
 // readCards·readWorks: 대시보드 서버는 요약·프리셋 창구와 같은 카드·업무 기억을 넘긴다. 없으면 자기 증분 읽기를 만든다.
 // listSessions: 살아 있는 세션 목록. 읽지 못하면 던져야 한다(빈 목록은 "세션 없음"으로 확인된 것이다).
+// listSessions·readWatchProcesses가 하나라도 Promise를 주면 두 창구의 답도 Promise이고, 둘 다 동기면 바로 값이다.
 export function createDashboardTodayReader(home, {
   readCards = createDashboardStoreReader(home, 'cards', {facts: true}).readRows,
   readWorks = createDashboardStoreReader(home, 'works', {facts: true}).readRows,
@@ -705,9 +708,8 @@ export function createDashboardTodayReader(home, {
   // 카드 사실의 "앞날 시각" 목록은 사건을 적용하던 시계 기준이다. 시계가 그 최고점보다 뒤에 있는 동안에는
   // 다음 시각 경계를 믿을 수 없으므로 기억을 쓰지 않고 매번 계산한다(dashboard/shared.mjs의 조각 기억과 같은 규칙).
   const rewound = time => time < listFactsClockHigh();
-  function syncCenter(cards, inputs, time) {
-    let sessions = null;
-    try { sessions = listSessions().filter(item => item.alive !== false); } catch { sessions = null; }
+  // sessions: 살아 있는 세션 목록, null이면 조회 실패(0개가 아니라 모름).
+  function syncCenter(cards, inputs, time, sessions) {
     const runtimeKnown = sessions !== null;
     const aliveBySession = Object.fromEntries((sessions ?? []).map(item => [item.session, item]));
     const aliveKey = JSON.stringify(Object.keys(aliveBySession).sort()
@@ -725,8 +727,23 @@ export function createDashboardTodayReader(home, {
     return {value: center.value, runtimeKnown, aliveBySession};
   }
 
+  // OS 조회(세션 목록·감시기 프로세스 목록)를 함께 시작하고, 끝나면 finish를 부른다. 실패는 null(모름)이다.
+  // 저장소 읽기와 계산은 모두 finish 안에서 한 번에 동기로 돈다: 기다리는 사이에 끼어든 다른 요청이 공유 기억을 바꿔도
+  // 섞이지 않고, 각 응답은 자기 OS 조회가 끝난 뒤 스스로 읽은 한 시점의 자료다.
+  function afterOs(reads, finish) {
+    const results = reads.map(read => {
+      try {
+        const value = read();
+        return typeof value?.then === 'function' ? value.then(found => found, () => null) : value;
+      } catch { return null; }
+    });
+    return results.some(value => typeof value?.then === 'function')
+      ? Promise.all(results).then(values => finish(...values)) : finish(...results);
+  }
+  const aliveOf = sessions => (Array.isArray(sessions) ? sessions.filter(item => item.alive !== false) : null);
+
   // 두 창구가 같이 쓰는 읽기 앞단: 저장소 재료·경보·카드 상태를 맞춘다. 실패하면 기억을 버리고 던진다.
-  function load(time, {needSleeping}) {
+  function load(time, sessions, {needSleeping}) {
     try {
       const data = base = sync({needSleeping});
       if (base.works !== refs.works) { refs.works = base.works;versions.works++; }
@@ -738,7 +755,7 @@ export function createDashboardTodayReader(home, {
         advanceSystemScan(systemScan, data.entries);
         inputs = treeInputs(data.entries);
       }
-      return {data, inputs, live: syncCenter(data.cards, inputs, time)};
+      return {data, inputs, live: syncCenter(data.cards, inputs, time, aliveOf(sessions))};
     } catch (error) {
       base = null;center = null;alertState = null;sleepState = null;systemScan = createSystemScan();scopes.clear();
       refs.works = refs.decisions = undefined;
@@ -773,14 +790,22 @@ export function createDashboardTodayReader(home, {
 
   const read = url => {
     const {mode, projects: requested} = parseTodayQuery(url, MAX_TODAY_PROJECTS);
-    const time = now(), collectedAt = new Date(time).toISOString();
     const allScope = mode === 'all';
-    // project 모드에서 project가 0개면 저장소를 읽지 않는다. 읽기 실패·원장 손상보다 먼저다.
-    if (!allScope && !requested.length) return emptyBody(collectedAt, time);
+    // project 모드에서 project가 0개면 저장소도 OS도 읽지 않는다. 읽기 실패·원장 손상보다 먼저다.
+    if (!allScope && !requested.length) {
+      const time = now();
+      return emptyBody(new Date(time).toISOString(), time);
+    }
+    // 감시기 프로세스 목록: null이면 조회 실패(모름), undefined면 넘기지 않은 호출자다.
+    return afterOs([listSessions, readWatchProcesses ?? (() => undefined)],
+      (sessions, watchProcesses) => listBody({mode, requested, allScope, sessions, watchProcesses}));
+  };
+  function listBody({mode, requested, allScope, sessions, watchProcesses}) {
+    const time = now(), collectedAt = new Date(time).toISOString();
     if (!allScope) scope.refresh();
     const requestRoots = allScope ? [] : requested.map(text => scope.request(text));
     const roots = allScope ? null : new Set(requestRoots.filter(root => root !== null));
-    const {data, live, inputs} = load(time, {needSleeping: true});
+    const {data, live, inputs} = load(time, sessions, {needSleeping: true});
     // 비상주 폴백으로 읽은 조회는 기억을 남기지 않는다(다음 조회가 다시 읽는다).
     if (data.ledger?.transient) base = null;
     // 잠든 역할 앞 질문은 이 창구만 돌려준다. 업무 라운드 창구(read.work)는 세지 않는다(우편 상태를 만들지 않는다).
@@ -800,14 +825,13 @@ export function createDashboardTodayReader(home, {
     }
     scopes.delete(setKey);scopes.set(setKey, hit);
     for (const old of [...scopes.keys()].slice(0, Math.max(0, scopes.size - MAX_SCOPES))) scopes.delete(old);
-    let watchProcesses;
-    if (readWatchProcesses) try { watchProcesses = readWatchProcesses(); } catch { watchProcesses = null; }
     const system = buildSystemStatus({
       scan: systemScan,
       aliveBySession: live.aliveBySession,
       runtimeKnown: live.runtimeKnown,
       watchProcesses,
-      time,
+      // 원장을 읽은 뒤의 시각으로 판정한다. time은 읽기 전에 재서, 그 사이 쓰인 주기 기록이 앞날로 걸러진다.
+      time: now(),
     });
     // scope.projects는 요청마다 보낸 순서·중복 그대로 만든다.
     return {
@@ -822,7 +846,7 @@ export function createDashboardTodayReader(home, {
       ...hit.sections,
       ...warningsOf(data),
     };
-  };
+  }
   // 결정 원문 단건 조회: 결정 목록 판독기만 써서 세션·업무·카드를 읽지 않는다.
   read.decision = url => {
     const id = parseTodayDecisionQuery(url), time = now(), collectedAt = new Date(time).toISOString();
@@ -840,8 +864,12 @@ export function createDashboardTodayReader(home, {
   };
   // 라운드 창구: 누른 업무 하나. 프로젝트로 거르지 않고 끝난 업무도 답한다.
   read.work = url => {
-    const key = parseTodayWorkQuery(url), time = now();
-    const {data, live, inputs} = load(time, {needSleeping: false});
+    const key = parseTodayWorkQuery(url);
+    return afterOs([listSessions], sessions => roundBody(key, sessions));
+  };
+  function roundBody(key, sessions) {
+    const time = now();
+    const {data, live, inputs} = load(time, sessions, {needSleeping: false});
     // 비상주 폴백으로 읽은 조회는 기억을 남기지 않는다(다음 조회가 다시 읽는다).
     if (data.ledger?.transient) base = null;
     if (index.works !== data.works) {
@@ -859,7 +887,7 @@ export function createDashboardTodayReader(home, {
       () => work.executions.map(link => index.cards.get(link.key)).filter(Boolean));
     return {collectedAt: new Date(time).toISOString(), ...workBody(work, view, waiting),
       notes: notes.slice(-MAX_TODAY_NOTES), notesTotal: notes.length, ...warningsOf(data)};
-  };
+  }
   // alertsHeld: 지금 기억에 든 경보 수(열린 경보만 들어야 한다).
   read.info = () => ({...stats, scopes: scopes.size, alertsHeld: alertState?.latest.size ?? 0, paths: scope.info()});
   return read;

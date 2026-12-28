@@ -114,7 +114,7 @@ test('세션 목록도 못 읽고 쓸 만한 주기 기록도 없으면 시작 �
 });
 
 // 대시보드 서버가 쓰는 실제 연결: 가짜 tmux(세션 없음)와 가짜 ps(이 홈의 감시기 이름 한 줄)만 PATH 앞에 둔다.
-test('대시보드 판독기 묶음: tmux 세션이 없어도 ps에 있는 이 홈의 감시기를 살아 있는 것으로 본다', t => {
+test('대시보드 판독기 묶음: tmux 세션이 없어도 ps에 있는 이 홈의 감시기를 살아 있는 것으로 본다', async t => {
   const home = makeHome(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-today-watch-bin-'));
   const old = process.env.PATH;
   fs.writeFileSync(path.join(dir, 'tmux'), "#!/bin/sh\necho 'no server running on /tmp/fake' >&2\nexit 1\n",
@@ -125,5 +125,6 @@ test('대시보드 판독기 묶음: tmux 세션이 없어도 ps에 있는 이 �
   t.after(() => { process.env.PATH = old; });
   const t0 = new Date(Date.now() - 1000).toISOString();
   appendLedger({kind: 'watch-cycle', by: 'watch', pid: 4321, ok: true, t: t0}, home);
-  assert.equal(createDashboardReaders(home).loadToday(URL_ALL).system.watch.state, 'ok');
+  const {loadToday} = createDashboardReaders(home, {sessionWaitMs: 10_000});
+  assert.equal((await loadToday(URL_ALL)).system.watch.state, 'ok');
 });

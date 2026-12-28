@@ -503,7 +503,7 @@ test('today-work 상시 경로: 변경 없는 재조회는 업무·카드·원�
   assert.deepEqual([measure().calls, measure().stats], [quietCalls, quietStats]);
 });
 
-test('today-work 요청마다 하위 프로세스는 세션 목록 1회뿐이고 git은 0회다', () => {
+test('today-work 요청마다 하위 프로세스는 세션 목록 1회뿐이고 git은 0회다', async () => {
   const r = rig(), {work} = small(r);
   const dir = tmp('bin'), log = path.join(dir, 'calls.log');
   fs.writeFileSync(path.join(dir, 'tmux'), '#!/bin/sh\necho "tmux $*" >> "$FAKE_BIN_LOG"\nexit 0\n', {mode: 0o755});
@@ -514,10 +514,11 @@ test('today-work 요청마다 하위 프로세스는 세션 목록 1회뿐이고
   process.env.FAKE_BIN_LOG = log;
   try {
     // 세션 목록 조회를 바꿔 넣지 않는다: 대시보드 서버가 쓰는 실제 연결 그대로다.
-    const {loadToday} = createDashboardReaders(r.home);
+    // 대기 한도를 보는 시험이 아니다: 가짜 tmux가 처음 뜨는 데만 1초 안팎이 걸려 기본 한도(1.5초)를 넘길 수 있다.
+    const {loadToday} = createDashboardReaders(r.home, {sessionWaitMs: 10_000});
     for (let i = 0; i < 3; i++) {
       fs.writeFileSync(log, '');
-      assert.equal(loadToday.work(urlOf('today-work', 'work', work)).work.key, work);
+      assert.equal((await loadToday.work(urlOf('today-work', 'work', work))).work.key, work);
       assert.deepEqual([count('tmux'), count('git')], [1, 0], `조회 ${i + 1}`);
     }
   } finally {

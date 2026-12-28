@@ -735,7 +735,7 @@ esac
   return {dir, log, count, reset: () => fs.writeFileSync(log, '')};
 }
 
-test('today f0455ac9-6 요청당 세션 목록 하위 프로세스는 1회다(정상·서버 없음·조회 실패 모두), git은 0회', () => {
+test('today f0455ac9-6 요청당 세션 목록 하위 프로세스는 1회다(정상·서버 없음·조회 실패 모두), git은 0회', async () => {
   const home = makeHome(), repo = tmp('repo');
   seed(home, repo, 1);
   const bin = fakeBinaries();
@@ -744,21 +744,22 @@ test('today f0455ac9-6 요청당 세션 목록 하위 프로세스는 1회다(�
   process.env.FAKE_BIN_LOG = bin.log;
   try {
     // 세션 목록 조회를 바꿔 넣지 않는다: 대시보드 서버가 쓰는 실제 조회(tmux 실행)를 그대로 탄다.
-    const {loadToday} = createDashboardReaders(home);
+    // 대기 한도를 보는 시험이 아니다: 가짜 tmux가 처음 뜨는 데만 1초 안팎이 걸려 기본 한도(1.5초)를 넘길 수 있다.
+    const {loadToday} = createDashboardReaders(home, {sessionWaitMs: 10_000});
     const url = urlOf(repo);
     for (const [mode, stuck] of [['empty', 1], ['missing', 1], ['fail', null], ['empty', 1]]) {
       bin.reset();
       process.env.FAKE_TMUX_MODE = mode;
-      assert.equal(loadToday(url).attention.stuck.count, stuck, mode);
+      assert.equal((await loadToday(url)).attention.stuck.count, stuck, mode);
       assert.deepEqual([bin.count('tmux'), bin.count('git')], [1, 0], `${mode}: tmux 1회, git 0회`);
       // 변경 없는 다음 조회도 같다.
       bin.reset();
-      assert.equal(loadToday(url).attention.stuck.count, stuck, mode);
+      assert.equal((await loadToday(url)).attention.stuck.count, stuck, mode);
       assert.deepEqual([bin.count('tmux'), bin.count('git')], [1, 0], `${mode} 두 번째`);
     }
     // project 0개는 하위 프로세스가 없다.
     bin.reset();
-    loadToday(urlOf());
+    await loadToday(urlOf());
     assert.deepEqual([bin.count('tmux'), bin.count('git')], [0, 0]);
   } finally {
     process.env.PATH = saved.PATH;

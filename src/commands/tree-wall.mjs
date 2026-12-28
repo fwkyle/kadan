@@ -2,7 +2,7 @@
 import { readLedgerState, projectLedger } from "../ledger-domains.mjs";
 import { storageMode, storageSnapshot } from "../storage.mjs";
 import { captureRuntimeVersion } from "../runtime-version.mjs";
-import { attachWatchOverview, createCachedWatchProcesses } from "../watch-overview.mjs";
+import { attachWatchOverview, createAsyncWatchProcesses, createCachedWatchProcesses } from "../watch-overview.mjs";
 import { watchProcessName } from "../watch-system.mjs";
 import { defaultProfilePath } from "../watch-profile.mjs";
 import { CardStore } from "../card-store.mjs";
@@ -404,6 +404,7 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
   const defaultOs = listSessions === defaultSessions;
   // spentMs: 그 요청이 잠금 재시도에 이미 쓴 시간. 두 대기를 더해도 sessionWaitMs를 넘지 않게 뺀다.
   const asyncSessions = (spentMs = 0) => rolesSessions(Math.max(0, sessionWaitMs - spentMs));
+  const watchProcesses = createAsyncWatchProcesses({run: runAsync, now});
   // 잠재움 목록 창구와 역할 창구가 판독기 하나(원장 훑기·우편 상태 기억 하나)를 같이 쓴다.
   // 기본 세션 조회면 비동기로 읽어, 느린 tmux가 같은 서버의 다른 창구를 막지 않게 한다.
   const loadSleeping = createDashboardSleepingReader(home, {now,
@@ -432,10 +433,11 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
     loadMail: createDashboardMailReader(home, {runtime, now, readCards}),
     loadPresets: createDashboardPresetsReader(home, {readWorks, now}),
     // 오늘 패널 목록 창구: 같은 카드·업무 기억과 트리 입력을 쓴다. 세션 목록은 실패를 "모두 죽음"으로 읽지 않게 엄격 조회한다.
+    // 기본이면 세션 목록과 감시기 프로세스 목록을 비동기로 읽어 Promise를 돌려준다(느린 tmux·ps가 다른 요청을 막지 않게).
     loadToday: createDashboardTodayReader(home, {readCards, readWorks, treeInputs, now,
-      listSessions: defaultOs ? strictSessions : listSessions,
-      // 감시기 생존은 현황 화면과 같은 프로세스 목록(15초 재사용)으로 본다.
-      readWatchProcesses: defaultOs ? () => cachedWatchProcesses(watchProcessName(home)) : null}),
+      listSessions: defaultOs ? asyncSessions : listSessions,
+      // 감시기 생존은 현황 화면과 같은 판독 규칙의 프로세스 목록(15초 재사용)으로 본다.
+      readWatchProcesses: defaultOs ? () => watchProcesses(watchProcessName(home)) : null}),
     // 잠재움 목록 창구: 원장은 같은 증분 읽기(같은 배열이라 우편 상태를 오늘 패널과 같이 쓴다), 세션 목록은
     // 엄격 조회다(기본이면 비동기라 Promise를 돌려준다).
     loadSleeping,
@@ -506,7 +508,8 @@ export function cmdWall(_argv, flags) {
     process.exitCode = 1;
   });
   // 포트를 먼저 연다(재시작 확인이 바로 닿고, 쓰는 중인 포트는 예열 전에 실패한다). 예열은 listen 뒤 한 번, 준비된 캐시에서만
-  // 돈다. 예열은 동기라 그동안(일반 재시작 3~14초 실측) 들어온 요청은 기다린다.
+  // 돈다. 예열은 비동기다: 상태표·슬림 입력·화면 수집 사실은 청크마다 양보하고, 마지막 요약 예열은 세션 목록을 비동기로
+  // 기다린다. 들어온 요청은 청크 하나나 요약의 저장소 읽기·계산이 도는 동안만 기다린다.
   server.listen(Number(rawPort), "127.0.0.1", () => {
     const address = server.address();
     console.log(

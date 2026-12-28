@@ -21,9 +21,13 @@ export function orderWatchRoles(roles){
  for(const r of roles.slice().sort(byName))visit(r,0);
  return ordered;
 }
-export function readWatchProcesses(spawn=spawnSync,name='kadan-watch'){
- const result=spawn('ps',['-Ao','pid=,lstart=,command='],{encoding:'utf8',maxBuffer:16<<20,env:{...process.env,LC_ALL:'C',TZ:'UTC'}});
- if(result.status!==0||typeof result.stdout!=='string')throw new Error('프로세스 목록 조회 실패');
+// 멈춘 ps를 끝없이 기다리지 않는다. 종료 신호를 무시하는 경우까지 끊도록 SIGKILL을 보낸다(ps는 정리할 것이 없다).
+const PS_TIMEOUT_MS=5000;
+const watchPsCall=()=>['ps',['-Ao','pid=,lstart=,command='],{encoding:'utf8',maxBuffer:16<<20,
+ timeout:PS_TIMEOUT_MS,killSignal:'SIGKILL',env:{...process.env,LC_ALL:'C',TZ:'UTC'}}];
+// 시간 초과·신호 종료·실행 오류·비0 종료는 빈 목록(감시기 없음)이 아니라 조회 실패다.
+function parseWatchProcesses(result,name){
+ if(result.error||result.signal||result.status!==0||typeof result.stdout!=='string')throw new Error('프로세스 목록 조회 실패');
  const processes=[];
  for(const line of result.stdout.split('\n')){
   const m=line.trim().match(/^(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+?)\s*$/);
@@ -32,6 +36,9 @@ export function readWatchProcesses(spawn=spawnSync,name='kadan-watch'){
   processes.push({pid:Number(m[1]),startedAt:Number.isFinite(started)?new Date(started).toISOString():null});
  }
  return processes;
+}
+export function readWatchProcesses(spawn=spawnSync,name='kadan-watch'){
+ return parseWatchProcesses(spawn(...watchPsCall()),name);
 }
 // 원장 색인. Why: 판마다 원장 사건 배열 전체를 세 번씩 걸러 내 비용이 판 수 × 사건 수였다(판 63개 × 11.7만 건).
 // 원장을 한 번만 훑어 이 파일이 쓰는 사건만 역할별로 묶어 두고, 판마다 그 묶음만 본다.
@@ -220,6 +227,21 @@ export function createCachedWatchProcesses({read=readWatchProcesses,spawn=spawnS
   const at=now();
   if(!cached||cached.name!==name||at<cached.at||at-cached.at>=ttlMs)cached={name,at,value:read(spawn,name)};
   return cached.value;
+ };
+}
+// 위 재사용의 비동기판(오늘 패널 요청 경로 전용): ps가 늦어도 같은 서버의 다른 요청을 막지 않는다.
+// run(cmd,args,options)은 spawnSync 결과 모양의 Promise를 준다. 이름이 같은 겹친 요청은 진행 중인 한 번을 같이 기다린다.
+// 데이터가 10배면? 프로세스 수에 비례하는 ps 한 번과 줄 훑기가 15초에 한 번뿐이다. 출력은 16MB에서 끊고 조회 실패로 둔다.
+export function createAsyncWatchProcesses({run,ttlMs=15_000,now=Date.now}){
+ let cached=null;
+ const inflight=new Map();
+ return async name=>{
+  const at=now();
+  if(cached?.name===name&&at>=cached.at&&at-cached.at<ttlMs)return cached.value;
+  if(!inflight.has(name))inflight.set(name,run(...watchPsCall())
+   .then(result=>(cached={name,at,value:parseWatchProcesses(result,name)}).value)
+   .finally(()=>inflight.delete(name)));
+  return inflight.get(name);
  };
 }
 export function attachWatchOverview(center,entries,options={}){
