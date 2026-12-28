@@ -1,4 +1,5 @@
 // 시작(start) 기록 한 줄의 모양. 받은 값만으로 만들고 바닥·창을 부르지 않는다(cli-start-support.mjs에서 옮김).
+import { splitEnvPrefix } from "./ai-identity.mjs";
 import { conversationOf } from "./conversation-ref.mjs";
 import { shortOptionModel } from "./cli-family.mjs";
 import { INLINE_FLAG } from "./inline-screen.mjs";
@@ -10,7 +11,9 @@ import { resolveLedgerBy } from "./ledger.mjs";
 export function describeStartCmd(cmd) {
   if (typeof cmd !== "string" || !cmd.trim()) return {};
   const text = cmd.trim();
-  const tokens = text.split(/\s+/);
+  // 앞붙임 환경 변수는 원문에서 먼저 뗀다. 공백으로 쪼개면 `이름='값 조각'`의 값이 실행기 칸에 남는다(TODO-1035).
+  const {rest} = splitEnvPrefix(text);
+  const tokens = rest.split(/\s+/);
   let index = 0;
   while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
   // 기준은 원래 코드(main 4176552)의 결과다. 새 읽기는 카단이 만든 비서 명령 꼴에만 쓴다: 환경변수 접두를 뺀 모든 낱말이
@@ -25,7 +28,7 @@ export function describeStartCmd(cmd) {
   // 모델: 원래 코드의 읽기를 그대로 먼저 돌리고(따옴표를 벗겨서 남긴다 — 안 벗기면 원장에 '\'kimi/k3[1m]\'' 처럼 박힌다,
   // 2026-09-12 실측), 값이 나오면 그것을 쓴다. 못 읽었고 카단이 만든 꼴일 때만 낱말 목록에서 `--model` 다음 낱말을 읽는다.
   const at = plain.indexOf("--model");
-  const model = text.match(/--model[=\s]+["']*([^\s"']+)["']*/)?.[1]
+  const model = rest.match(/--model[=\s]+["']*([^\s"']+)["']*/)?.[1]
     ?? (cameFromKadan && at >= 0 ? plain[at + 1] : undefined)
     ?? shortOptionModel(text);
   return {

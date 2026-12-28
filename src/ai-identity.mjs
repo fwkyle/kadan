@@ -41,6 +41,14 @@ export function commandWords(command) {
   return words;
 }
 
+// 명령 맨 앞의 환경 변수 대입(`이름=값 `의 연속)과 나머지를 원문 글자 그대로 가른다. 이름이 따옴표 밖에 있는 것만 대입이다
+// (셸과 같다 — 이름째 감싼 낱말은 명령 이름이다). 값이 안전한지는 보지 않는다: 부르는 쪽이 commandWords로 읽는다.
+export function splitEnvPrefix(command) {
+  const text = typeof command === "string" ? command : "";
+  const prefix = text.match(/^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|[^\s'"])*\s+)+/)?.[0] ?? "";
+  return { prefix, rest: text.slice(prefix.length) };
+}
+
 function modelOf(args) {
   let model = null;
   for (let i = 0; i < args.length; i++) {

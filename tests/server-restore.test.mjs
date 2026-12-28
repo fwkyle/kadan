@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {prepareServerRestore, finishServerRestore,
   restoreCandidates, serverState} from '../src/server-restore.mjs';
 import {restoreCommand, parseRestoreCommand} from '../src/server-restore-command.mjs';
 import {runServerRestoreCycle} from '../src/server-restore-cycle.mjs';
 import {writeServerSessions} from '../src/server-sessions.mjs';
-import {commandWords} from '../src/ai-identity.mjs';
+import {commandWords, launchIdentityOf} from '../src/ai-identity.mjs';
+import {describeStartCmd} from '../src/cli-start-support.mjs';
 import {finishRevive} from '../src/revive.mjs';
 
 const NOW = Date.parse('2026-11-09T00:00:00Z');
@@ -539,5 +541,72 @@ test('E1 (가)~(라) 서버 손실 복원: 분류는 자식이 낸 거절 사유
       assert.doesNotMatch(notice, /--cmd/, name);
     }
     assert.equal(event.results.find(item => item.role === 'test-super').result, 'started', name);
+  }
+});
+
+// TODO-1036: 앞붙임 환경 변수(이름=값)로 띄운 감독도 원래 띄운 그대로 복원한다. 값은 단언 실패 글에 싣지 않는다.
+const ENV_PREFIXES = {
+  하나: ['KT_VALUE=/a', ['KT_VALUE=/a']],
+  '여럿·공백·한글': ["KT_VALUE=/a KT_DIR='/a b/한글'", ['KT_VALUE=/a', 'KT_DIR=/a b/한글']],
+  작은따옴표: ['KT_VALUE="it' + "'" + 's"', ["KT_VALUE=it's"]],
+  '빈 값·등호로 시작': ["KT_VALUE='' KT_DIR='=x'", ['KT_VALUE=', 'KT_DIR==x']],
+};
+
+test('앞붙임 환경 변수: claude·codex 복원 명령 맨 앞에 보존하고 셸·카단 판독이 같게 읽는다', () => {
+  const f = fixture(), bin = path.join(f.home, 'bin'), out = path.join(f.home, 'out');
+  fs.mkdirSync(bin);
+  for (const name of ['claude', 'codex']) {
+    fs.writeFileSync(path.join(bin, name),
+      '#!/bin/sh\nprintf \'%s|%s\' "$KT_VALUE" "$KT_DIR" > "' + out + '"\n', {mode: 0o700});
+  }
+  for (const [name, [prefix, want]] of Object.entries(ENV_PREFIXES)) {
+    for (const [harness, cmd, rest] of [
+      ['claude', "claude --resume " + ID + " --model test '옛 첫 지시'", ['claude', '--resume', ID, '--model', 'test']],
+      ['codex', 'codex resume ' + ID + " --model test --model old -c 'x=\"y\"'",
+        ['codex', 'resume', ID, '--model', 'test', '-c', 'x="y"']],
+    ]) {
+      const label = name + ' ' + harness;
+      const {command} = restoreCommand({...f.options, start: f.start('test-lead', 'conductor', {cmd: prefix + ' ' + cmd})});
+      assert.ok(JSON.stringify(commandWords(command)) === JSON.stringify([...want, ...rest]), label + ': 낱말');
+      assert.deepEqual(launchIdentityOf(command), {ok: true, harness, model: 'test'}, label);
+      const described = describeStartCmd(command);
+      assert.deepEqual([described.harness, described.model, described.conversationRef], [harness, 'test', ID], label);
+      const env = {PATH: bin + ':/usr/bin:/bin'};
+      assert.equal(spawnSync('/bin/sh', ['-c', command], {env, cwd: f.cwd}).status, 0, label + ': 셸');
+      const value = key => want.find(word => word.startsWith(key + '='))?.slice(key.length + 1) ?? '';
+      assert.ok(fs.readFileSync(out, 'utf8') === value('KT_VALUE') + '|' + value('KT_DIR'), label + ': 셸이 넘긴 값');
+    }
+  }
+});
+
+test('앞붙임 환경 변수: 셸이 푸는 글자·읽지 못하는 꼴·실행기 없음은 기존 문구로 거절하고 값을 드러내지 않는다', () => {
+  const tail = ' claude --resume ' + ID + ' --model test';
+  for (const [name, cmd] of Object.entries({
+    달러: 'KT_VALUE=$KTSECRET' + tail, '따옴표 안 달러': "KT_VALUE='$KTSECRET'" + tail,
+    백틱: "KT_VALUE='`KTSECRET`'" + tail, '명령 치환': 'KT_VALUE=$(KTSECRET)' + tail,
+    '따옴표 짝': "KT_VALUE='KTSECRET" + tail, 줄바꿈: "KT_VALUE='KTSECRET\nb'" + tail,
+    '실행기 없음': 'KT_VALUE=KTSECRET', '이름 꼴': '1BAD=KTSECRET' + tail, '옵션 꼴': '-X=KTSECRET' + tail,
+    '이름째 따옴표': "'KT_VALUE=KTSECRET'" + tail,
+  })) {
+    assert.throws(() => parseRestoreCommand(cmd),
+      error => error.message === '복원 명령의 실행기·인자 경계 불명', name);
+  }
+});
+
+test('앞붙임 환경 변수: 띄우는 명령에만 싣고 알림·원장의 수동 안내에는 값을 싣지 않는다', () => {
+  const cmd = "KT_VALUE='KTSECRET x' claude --resume " + ID + ' --model test';
+  for (const failed of [true, false]) {
+    const f = fixture();
+    f.entries[1].cmd = cmd;
+    f.snapshot();
+    if (!failed) f.options.bootTime = () => NOW - 500; // 관찰 뒤 재부팅: 시작하지 않고 수동 안내만
+    const plan = prepareServerRestore(f.options);
+    const item = plan.items.find(each => each.role === 'test-lead');
+    assert.ok(item.command?.includes('KTSECRET'), '띄우는 명령에는 있다');
+    f.ops.startRole = () => { throw new Error('fixture'); };
+    const event = finishServerRestore(plan, f.ops), lead = event.results.find(each => each.role === 'test-lead');
+    assert.match(lead.manual, /^kadan read 'test-lead' — 대화 ID·작업 폴더 확인 뒤 start --cmd/);
+    assert.equal(JSON.stringify([event, f.calls.notices, f.calls.records]).includes('KTSECRET'), false);
+    assert.match(event.results.find(each => each.role === 'test-super').manual, /--cmd 'claude --resume/, '앞붙임 없는 안내는 그대로');
   }
 });

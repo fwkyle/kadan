@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import {startDigest} from './lifecycle-tail.mjs';
 import {withRecoveryLock, checkpointSecretary, resumeSecretary} from './secretary-resume.mjs';
-import {launchIdentityOf} from './ai-identity.mjs';
+import {launchIdentityOf, splitEnvPrefix} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, checkConversationSpec, swapModelSlots} from './runner-table.mjs';
 import {PROFILE_ROLES, launchFor, launchForHard} from './runner-settings.mjs';
@@ -29,6 +29,16 @@ export const MODEL_FROM_SETTINGS = 'model-from-settings';
 // 계정 전환 재시작에서 끄기 직전 재확인이 "상태가 바뀌었다"며 막았다는 표시. 실패가 아니라 건너뜀이다(claude-refresh가 읽는다).
 export const STATE_CHANGED_CODE = 'KADAN_REFRESH_STATE_CHANGED';
 const fail = message => { throw new Error(message); };
+
+// zsh(맥 tmux의 기본 셸)는 따옴표 없는 낱말 맨 앞의 `=이름`과 앞붙임 환경 변수 값 맨 앞·콜론 뒤의 `=이름`을 명령 경로로 풀고,
+// 없으면 명령 전체를 실행하지 않는다. 카단 낱말 해석기와 sh는 글자 그대로 읽어 다른 확인에 걸리지 않는다. 끄기 전에 거절한다.
+function assertNoEqualsExpansion(command) {
+  const {prefix, rest} = splitEnvPrefix(command);
+  const bare = text => text.replace(/'[^']*'|"[^"]*"/g, "'");
+  if (/(?:^|\s)=\S/.test(bare(rest)) || /(?:^|\s)\w+=(?:\S*:)?=\S/.test(bare(prefix))) {
+    fail('마지막 시작 명령을 읽을 수 없다(셸 결합·주석·확장이 있다)');
+  }
+}
 
 // 이 세션의 현재 세대 시작 기록. 마지막 start 뒤에 stop이 있으면(restart가 남긴 stop 제외) 이미 끝난 역할이다.
 function currentStart(entries, session) {
@@ -205,6 +215,7 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   if (!again.ok || again.harness !== harness || again.model !== expectedModel)
     fail(swap?.changed ? '다시 만든 명령의 실행기·모델이 설정값과 다르다' : '다시 만든 명령의 실행기·모델이 원본과 다르다');
   if (mode.conversationMode !== 'resume' || mode.conversationRef !== conversation) fail('다시 만든 명령이 같은 대화 resume으로 읽히지 않는다');
+  assertNoEqualsExpansion(command);
 
   // 3) 여기까지 거절 사유가 없다. 안전 지점 확인(화면 idle + 사람 입력 보호)은 stopForRestart 안에서, 원장 다시 읽기와
   // 세대·PID·소유 검사가 끝난 뒤 floor.stop 바로 앞에서 한다. 위 확인(대화 찾기 등)과 원장 읽기가 오래 걸려 그 사이
@@ -324,6 +335,7 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
     // 복원 정보를 못 만들면(등록 실행기·모델을 읽을 수 없는 명령·래퍼, 실행기 표에 resume·conversation 칸이 없는 실행기) 지원하지 않는 역할을 끄지 않는다.
     if (!checkpoint) fail('이 비서는 기억 유지 restart를 지원하지 않는다 — 복원 정보(secretary-resume.json)를 만들 수 없다'
       + '(시작 명령에서 등록 실행기·모델을 읽을 수 없거나, 실행 모델 설정의 실행기 표에 그 실행기의 resume·conversation 칸이 없다). 기존 세션은 그대로 둔다');
+    assertNoEqualsExpansion(checkpoint.command);
     // --model-from-settings: 다시 열 때와 같은 함수로 미리 입혀 보고, 설정값을 쓸 수 없으면 끄기 전에 거절한다.
     // 비서 자리의 실행기가 이 비서의 실행기와 다르면(안내 대상) 자리 값을 쓸 수 없으므로 여기서도 끄기 전에 거절한다.
     // 여기서 확인한 자리 값과 설정 버전(planned.pinned)을 다시 여는 단계에 그대로 넘긴다. 끈 뒤 설정을 다시 읽으면

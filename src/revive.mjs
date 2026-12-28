@@ -225,8 +225,15 @@ export function prepareRevive({ home, auto, now = Date.now(), ops }) {
         lines.push(`${label}: 프로세스가 죽은 창을 치웠습니다${screenPath ? `(마지막 화면 ${screenPath})` : ''}`);
       } else if (auto) {
         // 살아 있는 화면이 하나라도 있거나 조회에 실패하면 지우지 않는다(사람이 보고 있는 화면일 수 있다).
-        const stuck = panes === 'mixed' ? '세션에 죽은 창과 살아 있는 창이 섞여 있습니다'
-          : panes === 'unknown' ? '창 상태를 조회하지 못했습니다' : ops.stuck(target);
+        let stuck;
+        try {
+          stuck = panes === 'mixed' ? '세션에 죽은 창과 살아 있는 창이 섞여 있습니다'
+            : panes === 'unknown' ? '창 상태를 조회하지 못했습니다' : ops.stuck(target);
+        } catch (error) {
+          // 막힘 점검의 조회 실패(감시 프로세스 목록 등)는 막힘도 정상도 아니다. 세던 막힘 표시를 그대로 두고 나머지 대상을 이어 간다.
+          lines.push(`${label}: ${error.message}`);
+          continue;
+        }
         if (stuck) {
           state.blocked[target] ??= { since: new Date(now).toISOString(), notified: false };
           // 한 번 보고 알리지 않는다: 막 뜨는 중일 수 있어 다음 회차에도 그대로일 때 한 번만 알린다.

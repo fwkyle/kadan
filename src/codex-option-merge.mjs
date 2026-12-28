@@ -22,6 +22,18 @@ export function serializeWords(words) {
   return back && back.length === words.length && back.every((word, i) => word === words[i]) ? text : null;
 }
 
+// 앞붙임 환경 변수(splitEnvPrefix의 prefix)를 `이름='값'` 목록으로 다시 쓴다. 값만 감싸야 셸이 대입으로 읽는다.
+// 늘 감싸는 이유: zsh는 따옴표 없는 `이름==값`의 뒤 등호를 명령 경로로 푼다.
+// 낱말로 읽지 못하거나 값에 셸이 푸는 글자($·백틱)가 있으면 null이다(따옴표 안이어도 — 실패 닫힘). 값은 어디에도 알리지 않는다.
+export function quoteEnvPrefix(prefix) {
+  const words = commandWords(prefix);
+  if (!words || words.some(word => /[$`]/.test(word))) return null;
+  return words.map(word => {
+    const at = word.indexOf('='), name = word.slice(0, at);
+    return {name, text: `${name}=${quoteWord(word.slice(at + 1))}`};
+  });
+}
+
 // 반환: {key, take}. 중복을 가릴 옵션이 아니면 null. take = 이 옵션이 차지하는 낱말 수.
 function optionKey(args, i) {
   const token = args[i];

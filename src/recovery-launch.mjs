@@ -2,8 +2,8 @@
 // 권한 옵션(claude)·프로필과 설정 값(codex)이 빠지면 역할이 다른 권한·설정으로 이어서 돌고, Stop 훅도 빠진다.
 // 규칙은 보존뿐이다: 복원 명령에 없을 때만 원본 값을 그대로 잇는다. 원본에 없던 값은 붙이지 않고, 이미 있는 값은
 // 바꾸지 않는다. 읽을 수 없거나 애매하면 잇지 않고 그 사실만 알린다. 이 모듈은 던지지 않는다.
-import {commandWords} from './ai-identity.mjs';
-import {quoteWord} from './codex-option-merge.mjs';
+import {commandWords, splitEnvPrefix} from './ai-identity.mjs';
+import {quoteEnvPrefix, quoteWord} from './codex-option-merge.mjs';
 import {CLAUDE_VALUE_OPTIONS, CODEX_VALUE_OPTIONS, CODEX_FLAG_OPTIONS} from './conversation-ref.mjs';
 import {PERMISSION_MODES} from './adopt-permissions.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
@@ -183,9 +183,34 @@ const REASONS = {
 //   extra.optionCarry: 'added'(optionCarryKeys에 이은 옵션 이름) | 'skipped'(optionCarryReason에 정해진 이유 낱말)
 // 이을 것이 없으면(원본에 없거나 복원 명령에 이미 있으면) extra는 비어 있다. 검사는 호출자가 원래 명령으로 한다.
 export function recoveryLaunch({command, start, home, warn = () => {}}) {
+  const carried = optionLaunch({command, start, home, warn});
+  const env = missingEnv(command, start);
+  if (env) return env.length ? {...carried, launch: `${env.join(' ')} ${carried.launch}`} : carried;
+  // 앞붙임을 안전하게 읽지 못했다. 옵션 쪽이 이미 못 이은 사실을 알렸으면 겹쳐 알리지 않는다. 값은 싣지 않는다.
+  if (carried.extra.optionCarry === 'skipped') return carried;
+  warn(skipWarning('quote-failed'));
+  if (carried.extra.optionCarry) return carried;
+  return {...carried, extra: {optionCarry: 'skipped', optionCarryReason: 'quote-failed'}};
+}
+
+// 원본 시작 명령의 맨 앞 환경 변수(`이름=값`) 가운데 복원 명령에 없는 이름만 돌려준다. Rottie는 프로세스 인자로 명령을 다시
+// 만드는데, 셸이 환경으로 옮긴 앞붙임은 인자에 없다. 빠지면 다른 설정 폴더(다른 계정)로 뜰 수 있다.
+// 값은 시작 기록의 것만 쓴다(지금 프로세스 환경은 읽지 않는다). 안전하게 읽지 못하면 null이다.
+function missingEnv(command, start) {
+  const {prefix} = splitEnvPrefix(start?.cmd);
+  if (!prefix) return [];
+  const env = commandWords(start.cmd) && commandWords(command) && quoteEnvPrefix(prefix);
+  if (!env) return null;
+  const present = new Set(commandWords(splitEnvPrefix(command).prefix).map(word => word.slice(0, word.indexOf('='))));
+  return env.filter(item => !present.has(item.name)).map(item => item.text);
+}
+
+const skipWarning = reason => `경고: 복원 명령에 원본 세대의 옵션을 잇지 못했다(${REASONS[reason] ?? reason})`
+  + ' — Rottie가 준 명령 그대로 연다';
+
+function optionLaunch({command, start, home, warn}) {
   const skip = reason => {
-    warn(`경고: 복원 명령에 원본 세대의 옵션을 잇지 못했다(${REASONS[reason] ?? reason})`
-      + ' — Rottie가 준 명령 그대로 연다');
+    warn(skipWarning(reason));
     return {launch: hooked(command, home, warn, start?.roleProfile), extra: {optionCarry: 'skipped', optionCarryReason: reason}};
   };
   try {

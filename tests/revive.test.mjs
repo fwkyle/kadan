@@ -11,6 +11,9 @@ import {
 import {startFakeDiscord, FAKE} from './helpers/fake-discord-api.mjs';
 import {createChat, runWatch, CONNECT_OUTAGE_MS} from '../src/discord-chat.mjs';
 import {DiscordError} from '../src/discord-bot.mjs';
+import {readWatchProcesses} from '../src/watch-overview.mjs';
+import {reviveOps} from '../src/commands/quickstart.mjs';
+import {ensureWatch} from '../src/quickstart.mjs';
 
 const tmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), `kadan-revive-${prefix}-`));
 const T0 = Date.parse('2026-10-16T09:00:00Z');
@@ -427,4 +430,46 @@ test('R2-F4: 구조가 틀린 상태 파일(최상위 배열, targets가 null·�
   assert.ok(markStopped(home, '대시보드'));
   assert.equal(readReviveState(home).targets.대시보드.state, 'stopped');
   assert.equal(fs.readdirSync(path.join(home, '.trash')).filter(f => f.startsWith('revive-state-')).length, 1);
+});
+
+// TODO-1015: 살아 있는 감시기 세션을 점검하다 프로세스 목록을 못 읽어도(ENOBUFS 등) 회차가 멈추지 않는다.
+// 못 읽은 것은 없음이 아니다(PR #657): 막힘으로 세지도, 막힘을 풀지도, 감시기를 새로 띄우지도 않는다.
+test('감시 프로세스 목록 조회 실패는 그 점검만 건너뛰고 나머지 기반 프로세스를 이어 간다', () => {
+  const home = tmp('ps-fail'), sessions = {'kadan-비서': {dead: true}, 'kadan-디코': {}, 'kadan-watch': {}};
+  let read = () => ({status: null, error: Object.assign(new Error('spawnSync ps ENOBUFS'), {code: 'ENOBUFS'})});
+  const {ops, calls} = fakeOps(sessions, {
+    stuck: target => (target === 'watch' ? (readWatchProcesses(() => read()).length ? null : '감시 프로세스가 없습니다') : null)});
+  const prep = prepareRevive({home, auto: true, now: T0, ops});
+  assert.deepEqual([...prep.pending.keys()], ['비서', '대시보드'], '감시기 앞뒤 대상은 그대로 처리한다');
+  assert.deepEqual(calls.killed, ['kadan-비서'], '감시기 세션은 죽이지 않는다');
+  assert.ok(prep.lines.includes('감시기: 프로세스 목록 조회 실패'));
+  assert.deepEqual(readReviveState(home).blocked, {}, '조회 실패를 막힘으로 세지 않는다');
+  for (let i = 1; i <= 3; i++) prepareRevive({home, auto: true, now: T0 + i * 60_000, ops});
+  assert.equal(calls.notices.length, 0, '일을 못 한다고 단정해 울리지 않는다');
+  // 이미 세고 있던 막힘은 조회 실패로 지워지지 않는다.
+  read = () => ({status: 0, stdout: ''});
+  prepareRevive({home, auto: true, now: T0 + 5 * 60_000, ops});
+  const before = readReviveState(home).blocked;
+  assert.equal(before.watch.seen, true);
+  read = () => ({status: 1, stdout: ''});
+  prepareRevive({home, auto: true, now: T0 + 6 * 60_000, ops});
+  assert.deepEqual(readReviveState(home).blocked, before);
+  assert.equal(calls.notices.length, 0);
+});
+
+test('실제 점검 묶음(reviveOps): ps가 실패해도 회차가 이어지고, 띄우기도 새로 만들지 않는다', () => {
+  const home = tmp('ps-real'), bin = path.join(home, 'bin'), saved = process.env.PATH;
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\nexit 1\n', {mode: 0o700});
+  const {ops, calls} = fakeOps({'kadan-비서': {}, 'kadan-대시보드': {}, 'kadan-watch': {}});
+  process.env.PATH = bin + path.delimiter + saved;
+  try {
+    const real = reviveOps(home);
+    const stuck = target => (target === 'watch' ? real.stuck(target) : null);
+    const prep = prepareRevive({home, auto: true, now: T0, ops: {...ops, stuck}});
+    assert.deepEqual([...prep.pending.keys()], ['디코']);
+    assert.equal(calls.killed.length, 0);
+    assert.throws(() => ensureWatch({profileExists: () => true, running: () => readWatchProcesses(), alive: () => false,
+      create: () => assert.fail('조회 실패를 없음으로 읽어 감시기를 하나 더 띄웠다')}), /프로세스 목록 조회 실패/);
+  } finally { process.env.PATH = saved; }
 });
