@@ -9,6 +9,7 @@ import {slotCommand} from '../src/review-slots.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger, readLedger, readRecoveryLedger} from '../src/ledger.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
+import {sessionName} from '../src/cli-basics.mjs';
 
 const env = {...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null'};
 function git(cwd, ...args) {
@@ -403,10 +404,58 @@ for (const [name, how] of RELEASED) {
   test(`경로 반납의 소유자 확인에 걸리지 않고 풀린다: ${name}`, async () => {
     const f = fixture(), {w, path: dir} = await takenOver(f);
     const [flags, extra, target = dir] = how(w);
-    const sessionName = role => `kadan-${role.trim()}`;
     const got = await run(f, target ? ['release', target] : ['release'], flags, {...w.extra, sessionName, ...extra});
     assert.deepEqual(got.released.map(r => [r.slot, r.for]), [['slot-1', 'card-b']]);
     assert.deepEqual(leaseFiles(f), []);
+  });
+}
+
+// 비었거나 부적합한 역할 이름(2026-12-28 검수). 실제 sessionName은 이런 이름에서 process.exit를 부르므로, 부르면 시험이 실패하게 한다.
+const boom = () => { throw new Error('시험: sessionName 실패'); };
+const ODD_CALLERS = [
+  ["KADAN_ROLE이 있는데 --role ''", {role: ''}, old.env, sessionName],
+  ['KADAN_ROLE이 있는데 --role이 공백', {role: '   '}, old.env, sessionName],
+  ['--role이 기호뿐', {role: '!!!'}, {}, sessionName],
+  ['sessionName이 예외를 던짐', {}, old.env, boom],
+];
+const noExit = t => t.mock.method(process, 'exit', code => { throw new Error(`process.exit(${code})`); });
+for (const [name, flags, env, nameOf] of ODD_CALLERS) {
+  test(`이상한 역할 이름이어도 남의 살아 있는 자리는 거절하고 버려진 자리는 풀린다: ${name}`, async t => {
+    noExit(t);
+    const f = fixture(), {w, path: dir} = await takenOver(f), before = leaseBytes(f);
+    const extra = {...w.extra, sessionName: nameOf, env};
+    await assert.rejects(run(f, ['release', dir], flags, extra), refused('slot-1'));
+    assert.deepEqual(leaseBytes(f), before);
+    w.stop('r-새');
+    await run(f, ['release', dir], flags, extra);
+    assert.deepEqual(leaseFiles(f), []);
+  });
+}
+
+test('임차에 적힌 역할 이름이 기호뿐이어도 살아 있으면 거절하고 버려졌으면 풀린다', async t => {
+  noExit(t);
+  const f = fixture(), {w, path: dir} = await takenOver(f), [file] = leaseFiles(f);
+  fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), role: '!!!'}));
+  const extra = {...w.extra, sessionName, ...old};
+  await assert.rejects(run(f, ['release', dir], {}, extra), /^Error: 다른 역할이 빌린 자리라 반납하지 않음: slot-1: card-b \(!!!\) /);
+  assert.equal(fs.existsSync(file), true);
+  w.stop('r-새');
+  await run(f, ['release', dir], {}, extra);
+  assert.deepEqual(leaseFiles(f), []);
+});
+
+for (const [name, flags, env] of [['KADAN_ROLE이 공백', {}, {KADAN_ROLE: '   '}], ['--role이 공백', {role: '   '}, {}],
+  ['둘 다 비었거나 공백', {role: ''}, {KADAN_ROLE: '   '}]]) {
+  test(`역할 이름이 비어 있으면 역할 밖 호출로 본다: ${name}`, async t => {
+    noExit(t);
+    const f = fixture(), {w, path: dir} = await takenOver(f);
+    const extra = {...w.extra, sessionName, env};
+    w.stop('r-새');
+    await run(f, ['release', dir], flags, extra);
+    assert.deepEqual(leaseFiles(f), []);
+    await run(f, ['acquire', f.repo], {for: 'card-c', 'no-wait': true, ...flags}, extra);
+    const {role, session} = JSON.parse(leaseBytes(f)[0]);
+    assert.deepEqual([role, session], [null, null]);
   });
 }
 

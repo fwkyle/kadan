@@ -7,6 +7,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {CardStore} from './card-store.mjs';
+import {canonicalRoleName} from './cli-basics.mjs';
 import {createExclusive, readResourceConfig, reclaim, runLimitedResult, sleep} from './heavy-limit.mjs';
 import {MEMORY_WAIT_EXIT} from './memory-check.mjs';
 import {readRecoveryLedger} from './ledger.mjs';
@@ -175,7 +176,9 @@ function prepareSlot(pool, name, sha) {
   return {path: dir, sha: git(dir, ['rev-parse', 'HEAD']), created: false};
 }
 
-const callerRole = (flags, env) => (typeof flags.role === 'string' ? flags.role : env.KADAN_ROLE) || null;
+// 부른 역할: 비었거나 공백뿐인 값은 없는 것으로 본다. 빈 --role이 KADAN_ROLE을 가려 소유자 확인을 비켜 가지 않게 한다.
+const callerRole = (flags, env) => [flags.role, env.KADAN_ROLE]
+  .map(value => typeof value === 'string' ? value.trim() : '').find(Boolean) ?? null;
 
 function holderFor(flags, {env, floor, sessionName}) {
   const role = callerRole(flags, env);
@@ -262,7 +265,9 @@ function findLeases(home, {target, forKey}) {
 function refuseOthers(found, flags, ctx) {
   const role = callerRole(flags, ctx.env);
   if (!role) return;
-  const same = other => other === role || Boolean(ctx.sessionName) && ctx.sessionName(other) === ctx.sessionName(role);
+  // 세션 이름이 같으면 같은 역할이다. sessionName은 부적합한 이름에서 프로그램을 끝내므로 부르지 않고 그 정규화만 비교한다.
+  const name = canonicalRoleName(role);
+  const same = other => other === role || name !== '' && canonicalRoleName(other) === name;
   const pass = onePass(ctx, () => found);
   for (const {lease} of found) {
     if (!lease.role || same(lease.role) || staleReason(lease, pass)) continue;
