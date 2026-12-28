@@ -162,8 +162,10 @@ function prepareSlot(pool, name, sha) {
   return {path: dir, sha: git(dir, ['rev-parse', 'HEAD']), created: false};
 }
 
+const callerRole = (flags, env) => (typeof flags.role === 'string' ? flags.role : env.KADAN_ROLE) || null;
+
 function holderFor(flags, {env, floor, sessionName}) {
-  const role = typeof flags.role === 'string' ? flags.role : env.KADAN_ROLE || null;
+  const role = callerRole(flags, env);
   let session = null, panePid = null;
   if (role && floor && sessionName) {
     try { const name = sessionName(role); if (floor.alive(name)) { session = name; panePid = floor.pid(name) ?? null; } } catch {}
@@ -242,11 +244,24 @@ function findLeases(home, {target, forKey}) {
     .filter(x => want ? typeof x.lease.path === 'string' && x.lease.path !== '' && real(x.lease.path) === want : x.lease.for === forKey);
 }
 
-function release(target, flags, ctx) {
+// 경로로 반납할 때 다른 역할이 빌려 쓰는 중인 자리는 풀지 않는다: 회수돼 넘어간 자리를 앞 검수자가 옛 경로로 풀면 새 검수자가
+// 모르는 사이 그 자리가 다른 커밋으로 옮겨진다(2026-12-28 [kyle]). 역할 밖 호출·역할 없이 빌린 임차·버려진 임차는 막지 않는다.
+async function refuseOthers(found, flags, ctx) {
+  const role = callerRole(flags, ctx.env);
+  if (!role) return;
+  const same = other => other === role || Boolean(ctx.sessionName) && ctx.sessionName(other) === ctx.sessionName(role);
+  for (const {lease} of found) {
+    if (!lease.role || same(lease.role) || await staleReason(lease, ctx)) continue;
+    throw new Error(`다른 역할이 빌린 자리라 반납하지 않음: ${holderText(lease, ctx.now)}. 앞서 빌렸던 자리면 이미 회수된 것이니 그대로 둔다(확인: kadan slot status). 감독이 대신 돌려줄 때는 kadan slot release --for <카드|역할>`);
+  }
+}
+
+async function release(target, flags, ctx) {
   const forKey = typeof flags.for === 'string' ? flags.for : null;
   if (!target && !forKey) throw new Error(SLOT_USAGE);
   const found = findLeases(ctx.home, {target, forKey});
   if (!found.length) throw new Error(`빌린 자리 없음: ${target ?? `--for ${forKey}`}`);
+  if (target) await refuseOthers(found, flags, ctx);
   return {released: found.map(({file, lease, pool}) => {
     const dirty = lease.path && fs.existsSync(lease.path) ? git(lease.path, ['status', '--porcelain'], {allowFail: true}) : '';
     if (lease.temporary && lease.path && fs.existsSync(lease.path)) {
