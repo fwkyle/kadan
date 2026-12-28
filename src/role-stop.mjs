@@ -1,6 +1,6 @@
 // Why: `kadan stop`의 본체. 실패해도 프로세스를 끝내지 않고 결과를 돌려준다 — 여러 세션을 차례로 꺼야 하는 호출자
 // (업무 마감 때 함께 끄기)가 한 세션의 실패로 멈추지 않게 한다. `kadan stop`의 출력·종료 코드·순서는 예전과 같다:
-// 소유 확인 → 대화 번호 찾기 → 멈춤 표시 → 소유 재확인 → 끄기 → 창 정리 → 원장 기록.
+// 소유 확인 → 대화 번호 찾기 → (복원 잠금 안에서) 멈춤 표시 → 소유 재확인 → 끄기 → 창 정리 → 원장 기록.
 // 대화 번호 찾기는 끄기 앞에서 하고, 못 찾아도 끈다(role-conversation.mjs). 찾는 동안 pane이 바뀌면 끄기 직전 소유 재확인이 막는다.
 // 자기 세션을 끄는 경우(selfStop이 참)만 끄기부터를 분리된 프로세스가 같은 `stopRole`로 처음부터 다시 한다(self-stop.mjs).
 // 앞쪽은 아래 거절 확인까지만 하고 넘긴다. 순서·출력·기록은 같다.
@@ -22,6 +22,7 @@ import { stopConversationFields, lookupDeps, launchStart } from "./role-conversa
 import { serverAbsent as tmuxServerAbsent } from "./floor-tmux.mjs";
 import { paneInfo } from "./commands/restart.mjs";
 import { isIntendedStop, isLifecycle, isSleepStop, startDigest } from "./lifecycle-tail.mjs";
+import { withRecoveryLock } from "./secretary-resume.mjs";
 
 const OWNED_WORKS_MAX = 20;
 // 이 역할이 현재 owner인 열린 업무 키. 끄면 주인 없는 업무가 되므로 알린다(막지 않는다). 못 읽으면 알리지 않고 끈다.
@@ -216,52 +217,66 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
     try { conversation = lookup({ session, entries, floorName: floor.name, infrastructure, readSettings: () => readSettings(home) }); }
     catch { conversation = { conversationMissing: "error" }; }
   }
-  // 순서: 멈춤 표시를 먼저 저장하고 그다음 세션을 끈다. 끄기가 실패하면 표시를 이전 상태로 되돌린다
-  // (세션이 그대로 살아 있으니 "끈 것"이 아니다. 오류는 사람이 본다).
-  let marked = null;
-  try {
-    marked = markStopped(home, role);
-    // 마지막 안전장치: 저장한 표시를 다시 읽어 이 대상이 실제로 stopped인지 확인한다. 아니면 끄지 않는다(끈 것이 되살아나는 일을 막는다).
-    if (marked && readReviveState(home).targets?.[role]?.state !== "stopped") throw new Error("표시가 저장되지 않았다");
-  } catch (error) { return refuse(`자동 되살리기 멈춤 표시 실패: ${error.message} — 끄지 않았습니다`, "stop-failed"); }
-  try {
-    // 선택: 끄기 직전 확인(업무 마감의 끄기만 넘긴다). 대화 번호 조회가 끝난 뒤라 그 사이의 변화를 잡는다. 던지면 끄지 않는다.
-    if (beforeStop) beforeStop();
-    const livePid = floor.pid(session);
-    try { assertSessionOwner(owner, livePid, { infrastructure }); }
-    catch (error) { throw Object.assign(error, { stopKind: "generation-changed" }); }
-    floor.stop(session);
-  } catch (error) {
-    if (marked) { try { unmarkStopped(home, role, marked); } catch { /* 표시를 못 되돌려도 오류는 알린다 */ } }
-    return refuse(error.message, error?.stopKind ?? "stop-failed");
-  }
-  // 잠재우기: 세션을 끈 뒤에 업무를 보류한다(끄기 전에 보류하면 끄기가 실패했을 때 되돌릴 것이 생긴다). hold는 던지지 않는다.
-  let hold = { held: [], skipped: [] };
-  try {
-    if (sleep?.hold) hold = sleep.hold() ?? hold;
-    // 로티 탭은 끄기 전에 세대를 확인한 원장(entries)에서 찾는다. 끈 직후 원장을 다시 읽으면, 그 사이 같은 이름으로 뜬 새 세대의
-    // 탭을 닫을 수 있다(2026-12-23 검수 8d076e4e-4).
-    const windowFields = floor.name === "tmux" ? closeStartedWindow(currentRottieWindow(entries, session), { print: warn }) : {};
-    const entry = { ...buildStopLedgerEntry({ role, session }),
-      // 잠재움 줄은 시각을 여기서 정한다: 응답의 sleptAt과 원장의 t가 같은 값이어야 한다(원장 쓰기는 넘긴 t를 그대로 쓴다).
-      ...(sleep ? { t: new Date().toISOString(), sleep: true, ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),
-        ...(sleep.forced?.length ? { sleepForced: sleep.forced } : {}),
-        ...(hold.held.length > 0 ? { sleepHeldWorks: hold.held } : {}),
-        ...(hold.skipped.length > 0 ? { sleepHoldSkipped: hold.skipped } : {}) } : {}),
-      ...conversation, ...windowFields,
-      ...(owned.length > 0 ? { ownedOpenWorks: owned.slice(0, OWNED_WORKS_MAX) } : {}) };
-    appendLedger(entry, home);
-    const held = sleep ? { held: hold.held, holdSkipped: hold.skipped } : {};
-    if (windowFields.rottieWindowClosed === false || windowFields.rottieWindowRemoved === false) {
-      warn(`세션은 ${sleep ? "잠듦" : "종료됨"}: ${session} · 로티 탭 정리 미완료: ${windowFields.rottieTerminalId} — ${windowFields.rottieWindowError ?? windowFields.rottieRemoveError}`);
-      return { ok: true, session, windowIncomplete: true, entry, ...held };
+  const stopAndRecord = () => {
+    // 순서: 멈춤 표시를 먼저 저장하고 그다음 세션을 끈다. 끄기가 실패하면 표시를 이전 상태로 되돌린다
+    // (세션이 그대로 살아 있으니 "끈 것"이 아니다. 오류는 사람이 본다).
+    let marked = null;
+    try {
+      marked = markStopped(home, role);
+      // 마지막 안전장치: 저장한 표시를 다시 읽어 이 대상이 실제로 stopped인지 확인한다. 아니면 끄지 않는다(끈 것이 되살아나는 일을 막는다).
+      if (marked && readReviveState(home).targets?.[role]?.state !== "stopped") throw new Error("표시가 저장되지 않았다");
+    } catch (error) { return refuse(`자동 되살리기 멈춤 표시 실패: ${error.message} — 끄지 않았습니다`, "stop-failed"); }
+    try {
+      // 선택: 끄기 직전 확인(업무 마감의 끄기만 넘긴다). 대화 번호 조회가 끝난 뒤라 그 사이의 변화를 잡는다. 던지면 끄지 않는다.
+      if (beforeStop) beforeStop();
+      const livePid = floor.pid(session);
+      try { assertSessionOwner(owner, livePid, { infrastructure }); }
+      catch (error) { throw Object.assign(error, { stopKind: "generation-changed" }); }
+      floor.stop(session);
+    } catch (error) {
+      if (marked) { try { unmarkStopped(home, role, marked); } catch { /* 표시를 못 되돌려도 오류는 알린다 */ } }
+      return refuse(error.message, error?.stopKind ?? "stop-failed");
     }
-    if (!sleep) log(`종료됨: ${session}`);
-    return { ok: true, session, windowIncomplete: false, entry, ...held };
-  } catch (error) {
-    // 세션은 이미 꺼졌다. 잠재움 기록을 못 남겼으면 방금 건 보류를 되돌려 본다(잠든 것으로 보이지 않는 역할의 업무가 보류로 남지 않게).
-    let heldLeft = [];
-    if (sleep?.revert && hold.held.length > 0) { try { heldLeft = sleep.revert(hold.held) ?? []; } catch { heldLeft = hold.held; } }
-    return { ok: false, stopped: true, error, code: 1, message: error.message, ...(sleep ? { heldLeft } : {}) };
-  } finally { release(); }
+    // 잠재우기: 세션을 끈 뒤에 업무를 보류한다(끄기 전에 보류하면 끄기가 실패했을 때 되돌릴 것이 생긴다). hold는 던지지 않는다.
+    let hold = { held: [], skipped: [] };
+    try {
+      if (sleep?.hold) hold = sleep.hold() ?? hold;
+      // 로티 탭은 끄기 전에 세대를 확인한 원장(entries)에서 찾는다. 끈 직후 원장을 다시 읽으면, 그 사이 같은 이름으로 뜬 새 세대의
+      // 탭을 닫을 수 있다(2026-12-23 검수 8d076e4e-4).
+      const windowFields = floor.name === "tmux" ? closeStartedWindow(currentRottieWindow(entries, session), { print: warn }) : {};
+      const entry = { ...buildStopLedgerEntry({ role, session }),
+        // 잠재움 줄은 시각을 여기서 정한다: 응답의 sleptAt과 원장의 t가 같은 값이어야 한다(원장 쓰기는 넘긴 t를 그대로 쓴다).
+        ...(sleep ? { t: new Date().toISOString(), sleep: true, ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),
+          ...(sleep.forced?.length ? { sleepForced: sleep.forced } : {}),
+          ...(hold.held.length > 0 ? { sleepHeldWorks: hold.held } : {}),
+          ...(hold.skipped.length > 0 ? { sleepHoldSkipped: hold.skipped } : {}) } : {}),
+        ...conversation, ...windowFields,
+        ...(owned.length > 0 ? { ownedOpenWorks: owned.slice(0, OWNED_WORKS_MAX) } : {}) };
+      appendLedger(entry, home);
+      const held = sleep ? { held: hold.held, holdSkipped: hold.skipped } : {};
+      if (windowFields.rottieWindowClosed === false || windowFields.rottieWindowRemoved === false) {
+        warn(`세션은 ${sleep ? "잠듦" : "종료됨"}: ${session} · 로티 탭 정리 미완료: ${windowFields.rottieTerminalId} — ${windowFields.rottieWindowError ?? windowFields.rottieRemoveError}`);
+        return { ok: true, session, windowIncomplete: true, entry, ...held };
+      }
+      if (!sleep) log(`종료됨: ${session}`);
+      return { ok: true, session, windowIncomplete: false, entry, ...held };
+    } catch (error) {
+      // 세션은 이미 꺼졌다. 잠재움 기록을 못 남겼으면 방금 건 보류를 되돌려 본다(잠든 것으로 보이지 않는 역할의 업무가 보류로 남지 않게).
+      let heldLeft = [];
+      if (sleep?.revert && hold.held.length > 0) { try { heldLeft = sleep.revert(hold.held) ?? []; } catch { heldLeft = hold.held; } }
+      return { ok: false, stopped: true, error, code: 1, message: error.message, ...(sleep ? { heldLeft } : {}) };
+    } finally { release(); }
+  };
+  // 끄기 직전부터 원장 stop 기록까지 역할별 복원 잠금을 쥔다(kadan restart·kadan wake와 같은 잠금). 감시기는 이 잠금을 보고
+  // 끈 직후 기록 전의 순회를 죽음으로 읽지 않는다. sleep은 부르는 쪽(commands/sleep.mjs)이 이미 쥐고 있어 다시 잡지 않는다.
+  // 잠금 순서는 revive.lock2 → 복원 잠금이다(kadan up과 같다). 못 잡으면 멈춤 표시도 남기지 않고 끄지 않는다.
+  if (sleep) return stopAndRecord();
+  let result = null;
+  try { withRecoveryLock(home, session, () => { result = stopAndRecord(); }); }
+  catch (error) {
+    if (!result) return refuse(error.message);
+    // 끄기와 기록은 끝났고 잠금만 풀지 못했다. 끝난 결과를 실패로 바꾸지 않고 알리기만 한다.
+    warn(error.message);
+  }
+  return result;
 }

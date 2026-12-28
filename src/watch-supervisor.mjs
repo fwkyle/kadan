@@ -233,7 +233,8 @@ export function assessSupervisorIdle(
     if (!cards.size) continue;
     const session = `kadan-${role}`;
     const state = roleStates.get(session);
-    if (state?.deathActive) continue;
+    // 재시작 틈으로 죽음을 한 순회 봐준 세션(assessRoles의 restartGap)은 화면이 없는 것이 당연하다.
+    if (state?.deathActive || state?.restartGap) continue;
     if (!state?.alive || state.digest == null) {
       if (sleepingSessions.has(session)) continue;
       alerts.push({
@@ -439,7 +440,7 @@ export function assessHierarchyIdle(entries, states, now, idleMs, parents, exclu
     const extra = { lower, userWait: waitIds.length, idleItems: items };
     const session = `kadan-${role}`;
     const state = states.get(session);
-    if (state?.deathActive) continue;
+    if (state?.deathActive || state?.restartGap) continue;
     if (!state?.alive || state.digest == null) {
       // 잠든 감독은 본인 차례 일이 남아 있어도 화면이 없는 것이 정상이다(재운 사람이 알고 넘겼다). 깨우면 다시 본다.
       if (sleepingSessions.has(session)) continue;

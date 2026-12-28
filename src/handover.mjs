@@ -11,6 +11,7 @@ import { effectiveWorkOwner, openTaskIds } from './handover-state.mjs';
 import {startRoleProfile} from './role-instructions.mjs';
 import { withHierarchyLock } from './hierarchy-lock.mjs';
 import { launchStart } from './role-conversation.mjs';
+import { withRecoveryLock } from './secretary-resume.mjs';
 import { isSupervisorActor } from './actors.mjs';
 import { legacySuperName, sessionOf } from './session-ownership.mjs';
 import { SOLO_PROFILE, soloSuccessorMessage } from './solo-guard.mjs';
@@ -434,16 +435,23 @@ export class Handover {
       if (s.phase === 'transferred') {
         // 끄기 직전에 선임의 대화 번호를 찾아 stop 사건에 남긴다(못 찾아도 끈다). 이미 꺼져 있으면 찾을 수 없다.
         let found = { conversationMissing: 'session-gone' };
-        if (this.floor.alive(session(s.from))) {
+        const running = this.floor.alive(session(s.from));
+        if (running) {
           this.sourceIdentity(s);
           try { found = this.stopFields(s.from); } catch { found = { conversationMissing: 'error' }; }
-          this.sourceIdentity(s);
-          this.floor.stop(session(s.from));
         }
-        if (this.floor.alive(session(s.from))) throw new Error('선임 종료 미확인: 후임 활성화 보류');
-        this.record({ kind: 'stop', role: s.from, session: session(s.from), handoverId: id, ...found,
-          ...this.closeWindow(this.lastStart(s.from)) });
-        s.phase = 'stopped'; this.save(s);
+        // 끄기 직전부터 stop 기록까지 선임의 복원 잠금을 쥔다(kadan stop·restart와 같다): 감시기가 그 사이를 죽음으로 읽지 않는다.
+        // 순서는 handovers/.lock → 복원 잠금이다. 못 잡으면 선임을 끄지 않고 transferred에 남아 같은 finish로 이어간다.
+        withRecoveryLock(this.home, session(s.from), () => {
+          if (running) {
+            this.sourceIdentity(s);
+            this.floor.stop(session(s.from));
+          }
+          if (this.floor.alive(session(s.from))) throw new Error('선임 종료 미확인: 후임 활성화 보류');
+          this.record({ kind: 'stop', role: s.from, session: session(s.from), handoverId: id, ...found,
+            ...this.closeWindow(this.lastStart(s.from)) });
+          s.phase = 'stopped'; this.save(s);
+        });
       }
       // 전송 실패/불확실 이후 finish 재호출로 같은 활성화를 중복 전송하지 않는다.
       s.phase = 'activation-pending'; this.save(s);
