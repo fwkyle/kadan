@@ -948,7 +948,7 @@ export async function runWatch({
           pendingCompletions.delete(id);
           continue;
         }
-        if (cycleAt - at >= completionGraceMs && (pending.emitted || !blind)) {
+        if (cycleAt - at >= completionGraceMs && (openAlertIds.has(id) || !blind)) {
           roleAssessment.alerts.push(alert);
           pending.emitted = true;
         }

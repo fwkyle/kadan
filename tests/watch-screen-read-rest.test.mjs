@@ -94,6 +94,23 @@ test('1056 완료후보: 못 읽은 순회라도 완료 확정·재발령이면 
   assert.deepEqual(rows(await run(at(4, again))), [[2, false], [4, true]]);
 });
 
+test('1056 완료후보: 답 대기로 가려져 열린 적 없는 경보는 답이 닫힌 순회에 화면을 못 읽어도 새로 열지 않는다', async () => {
+  // 결과를 등록하고 확정을 기다리는 실행이다. 순회 0~3에는 사용자 결정이 열려 있어 유예(2분)가 지나도 경보를 가린다.
+  const settled = () => [{id: 'qa-task', key: KEY, role: WORKER, board: 'qa', status: 'assigned',
+    workType: 'execution', activity: 'waiting', activityRole: WORKER, activityAt: stamp(0), at: stamp(0), by: WORKER,
+    result: {by: WORKER, at: stamp(0), outcome: 'implemented'}}];
+  const run = async more => {
+    let now = 0;
+    const result = await simulate({cycles: 8, cards: settled(), screen: worker(DONE, more),
+      tick: cycle => { now = cycle; }, options: {completionGraceMs: 2 * MINUTE, readDecisions: () => (now > 3 ? []
+        : [{id: 'd1', status: 'open', card: KEY, work: '', requestedBy: BOSS, question: '?', at: stamp(0)}])}});
+    return result.span('완료후보');
+  };
+  const seen = {읽힘: await run({}), 못읽음: await run({fail: [4]}), 못읽고바뀜: await run({fail: [4], changeAt: 5})};
+  // 읽히면 답이 닫힌 순회에, 못 읽으면 다음에 읽힌 순회에 연다. 그 사이 화면이 바뀌었으면 열지 않고 버린다.
+  assert.deepEqual(seen, {읽힘: [[4], []], 못읽음: [[5], []], 못읽고바뀜: [[], []]});
+});
+
 test('1056 큐대기: 열린 경보는 한 번 못 읽어도 닫혔다 다시 울리지 않고, 큐가 비면 해소된다', async () => {
   const run = await simulate({cycles: 12, screen: worker(QUEUED, {fail: [4], changeAt: 8}),
     options: {queuedAfterMs: 2 * MINUTE}});
@@ -216,6 +233,26 @@ test('1056 보안필터: 열린 경보만 잇고, PID가 바뀌면 닫는다', (
   assert.deepEqual(step(first.states, look(null, {pid: 2, expectedPid: 2}), new Set([id])).alerts, []);
   const twice = step(step(first.states, look(null), new Set([id])).states, look(null), new Set([id]));
   assert.deepEqual(twice.alerts, first.alerts, '연속으로 못 읽어도 잇는다');
+});
+
+test('1057: 빈 화면이던 감독의 PID가 바뀐 순회에 화면을 못 읽으면 0부터 센다', () => {
+  const step = (states, more) => assessRoles(states, look('', more), MINUTE, MINUTE, 3, false, new Set());
+  const blank = step(step(new Map(), {}).states, {});
+  assert.equal(blank.states.get(SESSION).unchangedMs, MINUTE);
+  const missed = {screenMissed: true};
+  assert.equal(step(blank.states, {...missed, pid: 2, expectedPid: 2}).states.get(SESSION).unchangedMs, 0);
+  const same = step(blank.states, missed);
+  assert.equal(same.states.get(SESSION).unchangedMs, MINUTE, '같은 PID면 그대로 둔다');
+  assert.equal(same.states.get(SESSION).digest, changeDigest(''), '감독 점검 유예가 보는 지문은 비우지 않는다');
+});
+
+test('1056 큐대기: PID 칸이 없는 관찰도 못 읽은 순회에 상태를 잇는다', () => {
+  const step = (states, screen, open) => assessQueuedInput(
+    states, new Map([[SESSION, {role: WORKER, alive: true, screen}]]), MINUTE, MINUTE, MINUTE, undefined, false, open);
+  const opened = step(step(new Map(), QUEUED, new Set()).states, QUEUED, new Set());
+  assert.equal(opened.alerts.length, 1);
+  const blind = step(opened.states, null, new Set([opened.alerts[0].id]));
+  assert.deepEqual([blind.alerts, blind.states.get(SESSION).queuedMs], [opened.alerts, MINUTE]);
 });
 
 test('1056 큐대기: 열린 경보만 잇고, PID가 바뀌거나 세션이 사라지면 0부터 센다', () => {

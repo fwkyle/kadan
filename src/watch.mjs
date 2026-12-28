@@ -172,11 +172,12 @@ export function assessRoles(
     // 마지막으로 읽은 지문(lastDigest)과 견준다. digest는 비워 둔다(감독 점검이 못 읽음으로 본다).
     // 감독은 못 읽은 화면을 빈 글자로 두므로 screenMissed로 안다. 이때 digest는 빈 화면의 지문이라 견줄 기준으로 쓰지 않는다.
     const screen = current.screenMissed ? null : current.screen;
+    const digest = current.screenMissed ? null : current.digest ?? null;
     const blind =
       alive &&
       previous?.alive === true &&
       String(current.pid) === String(previous.pid) &&
-      (current.digest == null || current.screenError != null || current.screenMissed === true);
+      (digest == null || current.screenError != null);
     const unread = blind && !slept;
     const lastDigest = (previous?.screenMissed ? null : previous?.digest) ?? previous?.lastDigest ?? null;
     let stallCount = unread ? previous.stallCount ?? 0 : 0;
@@ -186,8 +187,8 @@ export function assessRoles(
       previous?.alive === true &&
       !slept &&
       !unread &&
-      current.digest != null &&
-      current.digest === lastDigest;
+      digest != null &&
+      digest === lastDigest;
     const disconnects =
       alive && screen != null
         ? screenDisconnects(screen)
@@ -221,7 +222,7 @@ export function assessRoles(
       ? `${doneMarker.taskId}|${doneMarker.result}`
       : null;
     let completionDigest = previous?.completionDigest ?? null;
-    if (!unread && completionDigest != null && current.digest !== completionDigest) {
+    if (!unread && completionDigest != null && digest !== completionDigest) {
       completionDigest = null;
     }
     if (
@@ -229,10 +230,10 @@ export function assessRoles(
       doneMarkerKey != null &&
       doneMarkerKey !== previous?.doneMarkerKey
     ) {
-      completionDigest = current.digest;
+      completionDigest = digest;
     }
     const completionHeld =
-      completionDigest != null && current.digest === completionDigest;
+      completionDigest != null && digest === completionDigest;
 
     // (a) 화면 맨 아래 상태 줄의 경과 시계가 주기 사이에 움직이면 일하는 중이다(변화 지문은 숫자를 지워 못 본다).
     // 같은 아래쪽 영역에 끊김·429가 걸리면 일하는 중이 아니다 — #187의 14시간 Reconnecting이 다시 묻히지 않게.
@@ -265,7 +266,7 @@ export function assessRoles(
     const state = {
       ...current,
       alive,
-      lastDigest: unread ? lastDigest : current.screenMissed ? null : current.digest ?? null,
+      lastDigest: unread ? lastDigest : digest,
       stallCount,
       unchangedMs,
       workClock: unread ? previous.workClock ?? null : status?.kind === "working" ? status.clockSec : null,
@@ -352,7 +353,7 @@ export function assessQueuedInput(
   for (const [session, current] of currentObservations) {
     if (excluded(current?.role)) continue;
     const before = previousStates.get(session);
-    const samePid = String(before?.pid) === String(current?.pid);
+    const samePid = String(before?.pid ?? null) === String(current?.pid ?? null);
     if (before && current?.alive === true && missedScreen(current) && samePid) {
       states.set(session, { ...before, unread: true });
       if (before.alert && (openAlertIds?.has(before.alert.id) ?? true)) alerts.push(before.alert);
