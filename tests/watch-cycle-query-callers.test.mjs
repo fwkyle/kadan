@@ -10,12 +10,13 @@ import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {WatchReports} from '../src/watch-report.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {changeDigest} from '../src/watch-roles.mjs';
 import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
 import {QUEUE_BANNER} from '../src/watch-queue-resume.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 
-const BOSS = 'qa-boss', WORKERS = ['qa-w1', 'qa-w2'], MIN = 60_000;
-const parents = new Map([...WORKERS.map(role => [role, BOSS]), [BOSS, '@user']]);
+const CHIEF = 'qa-chief', BOSS = 'qa-boss', WORKERS = ['qa-w1', 'qa-w2'], MIN = 60_000;
+const parents = new Map([...WORKERS.map(role => [role, BOSS]), [BOSS, CHIEF], [CHIEF, '@user']]);
 const iso = ms => new Date(ms).toISOString();
 const LIMIT = '■ exceeded retry limit, last status: 429 Too Many Requests\n\n›\n gpt-6-sol low';
 
@@ -24,39 +25,58 @@ function traceOpens(onOpen) {
   const limit = Error.stackTraceLimit;
   let opens = watchLedgerQueryStats.opens;
   Error.stackTraceLimit = 40;
-  Object.defineProperty(watchLedgerQueryStats, 'opens', {configurable: true, enumerable: true, get: () => opens, set: value => {
+  const set = value => {
     opens = value;
-    onOpen(new Error().stack.split('\n').filter(line => line.includes('/src/') && !/watch-ledger-(query|handle)\.mjs/.test(line))
+    onOpen(new Error().stack.split('\n')
+      .filter(line => line.includes('/src/') && !/watch-ledger-(query|handle)\.mjs/.test(line))
       .map(line => /at (?:async )?(?:Object\.|new )?([\w.$]+) \(/.exec(line)?.[1]).filter(Boolean));
-  }});
+  };
+  const define = how => Object.defineProperty(watchLedgerQueryStats, 'opens',
+    {configurable: true, enumerable: true, ...how});
+  define({get: () => opens, set});
   return () => {
     Error.stackTraceLimit = limit;
-    Object.defineProperty(watchLedgerQueryStats, 'opens', {configurable: true, enumerable: true, writable: true, value: opens});
+    define({writable: true, value: opens});
   };
 }
 
 // 순회별 호출 목록. 0번(감시기를 켠 순회)은 복원 조회가 섞이므로 시험은 그 뒤 순회를 본다.
-async function cycles({assigned = true, works = true, reports = 0, held = false, freeAt = Infinity, screens = {}, until = 4}) {
+async function cycles({assigned = true, works = true, reports = 0, held = false, freeAt = Infinity, screens = {},
+  extra = [], judged = false, step = 1, until = 4}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-query-callers-'));
   createDatabase(home);writeStorageMarker(home, 'sqlite');
   let minute = 0;
   const add = entry => appendLedger({t: iso(minute * MIN), ...entry}, home);
-  const roles = [BOSS, ...WORKERS];
-  roles.forEach((role, i) => add({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1, harness: 'codex', model: 'kimi/k3',
-    roleProfile: role === BOSS ? 'conductor' : 'worker'}));
-  const cards = WORKERS.map((role, i) => ({id: `t${i}`, key: `qa/t${i}`, role, board: 'qa', status: assigned ? 'assigned' : 'done',
-    activity: 'running', workType: 'execution', at: iso(0)}));
-  for (const card of cards) add({kind: 'send', role: card.role, session: `kadan-${card.role}`, taskId: card.id, executionKey: card.key, by: BOSS});
-  const list = works ? [{key: 'qa/work', owner: BOSS, status: 'open', executions: cards.map(card => ({key: card.key})), at: iso(0), revision: 1}] : [];
-  const reader = createWatchMailReader(home, null, {readCards: () => cards, readWorks: () => list, readRoles: () => roles});
-  const floor = {name: 'fake', alive: () => true, list: () => roles.map((role, i) => ({session: `kadan-${role}`, pid: i + 1, alive: true})),
-    read: session => screens[session.slice(6)] ?? '대기 화면'};
+  const roles = [CHIEF, BOSS, ...WORKERS];
+  roles.forEach((role, i) => add({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1,
+    harness: 'codex', model: 'kimi/k3', roleProfile: WORKERS.includes(role) ? 'worker' : 'conductor'}));
+  const cards = WORKERS.map((role, i) => ({id: `t${i}`, key: `qa/t${i}`, role, board: 'qa',
+    status: assigned ? 'assigned' : 'done', activity: 'running', workType: 'execution', at: iso(0)}));
+  for (const card of cards) add({kind: 'send', role: card.role, session: `kadan-${card.role}`,
+    taskId: card.id, executionKey: card.key, by: BOSS});
+  for (const entry of extra) add(entry);
+  if (judged) {
+    const about = {requestId: 'health-1', source: 'supervisor-health', role: CHIEF, session: `kadan-${CHIEF}`};
+    add({kind: 'watch-ai-request', ...about, observationDigest: changeDigest('대기 화면')});
+    add({kind: 'watch-ai-report', ...about, accepted: true, verdict: '진행중'});
+  }
+  const list = works ? [{key: 'qa/work', owner: BOSS, status: 'open', at: iso(0), revision: 1,
+    executions: cards.map(card => ({key: card.key}))}] : [];
+  const readCards = () => cards, readWorks = () => list, now = () => minute * MIN;
+  const reader = createWatchMailReader(home, null, {readCards, readWorks, readRoles: () => roles});
+  const {readEntries, project: projectEntries} = reader;
+  const read = session => {
+    const screen = screens[session.slice(6)] ?? '대기 화면';
+    return typeof screen === 'function' ? screen(minute) : screen;
+  };
+  const live = () => roles.map((role, i) => ({session: `kadan-${role}`, pid: i + 1, alive: true}));
+  const floor = {name: 'fake', alive: () => true, list: live, read};
   const hold = Object.assign(new Error('입력 중'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent'});
-  const watchReports = new WatchReports({home, floor, now: () => minute * MIN, readEntries: reader.readEntries, projectEntries: reader.project,
-    readCards: () => cards, readWorks: () => list, record: add,
-    send: () => { if (minute < freeAt) throw hold; }, alertHold: () => (minute < freeAt ? {code: hold.code} : null)});
+  const watchReports = new WatchReports({home, floor, now, readEntries, projectEntries, readCards, readWorks,
+    record: add, send: () => { if (minute < freeAt) throw hold; }, alertHold: () => (minute < freeAt ? {code: hold.code} : null)});
   for (const card of cards.slice(0, reports)) {
-    const request = watchReports.request({source: 'progress', role: card.role, taskId: card.id, parents, routes: new Map(), superRole: null});
+    const request = watchReports.request({source: 'progress', role: card.role, taskId: card.id, parents,
+      routes: new Map(), superRole: null});
     const report = watchReports.submit(request.requestId, held ? '정체' : '진행중', '시험 보고');
     assert.deepEqual([report.accepted, report.notify], [true, held]);
   }
@@ -64,65 +84,98 @@ async function cycles({assigned = true, works = true, reports = 0, held = false,
   let current = [];
   const restore = traceOpens(names => current.push(names));
   try {
-    await runWatch({signal: controller.signal, intervalMs: MIN, stallN: 100, idleMs: 1e10, routes: new Map(), superRole: BOSS, parents,
-      now: () => minute * MIN, floor, readEntries: reader.readEntries, projectEntries: reader.project, readCards: () => cards, readWorks: () => list,
-      rememberObservedRoles: () => {}, record: add, ai: {reports: watchReports}, resume429: role => resumes.push([minute, role]),
+    await runWatch({signal: controller.signal, intervalMs: MIN, stallN: 100, idleMs: 1e10, routes: new Map(),
+      superRole: BOSS, parents, now, floor, readEntries, projectEntries, readCards, readWorks,
+      rememberObservedRoles: () => {}, record: add, ai: {reports: watchReports},
+      resume429: role => resumes.push([minute, role]),
       sendQueueEnter: role => enters.push([minute, role]),
       sendAlert: () => {}, print: () => {}, spawn: () => ({status: 0, stdout: ''}),
-      sleep: async () => { seen.push(current);current = [];if (++minute >= until) controller.abort(); }});
+      // 짧은 대기는 Enter 뒤 화면을 다시 보는 틈이다. 순회 사이의 대기만 센다.
+      sleep: async ms => {
+        if (ms < MIN / 2) return;
+        seen.push(current);current = [];minute += step;
+        if (seen.length >= until) controller.abort();
+      }});
   } finally { restore(); }
   return {seen, resumes, enters};
 }
-// 문서에 적은 이름으로 줄인다: [순회 단계의 함수, 원장을 읽은 함수].
+// 문서에 적은 이름으로 줄인다: [순회 단계의 함수 → 원장을 읽은 함수]. 모르는 자리는 부른 함수 목록이 그대로 나와 시험이 실패한다.
+const STEPS = ['WatchReports.retire', 'WatchReports.retryHeld', 'assessSupervisorIdle', 'RateLimitRetry.tick',
+  'QueueResume.tick', 'SupervisorHealth.select', 'filterConfirmedCompletions', 'assessMissingStartReports',
+  'ProgressWatch.select', 'seedAlertState'];
+const READERS = ['currentRequest', 'WatchReports.heldState', 'WatchReports.receipt', 'endedExecutionKeys',
+  'lastInput', 'collectRoles', 'handledNow', 'sameAsJudgedNormal'];
 const summary = calls => calls.map(names => {
-  const step = ['WatchReports.retire', 'WatchReports.retryHeld', 'assessSupervisorIdle', 'RateLimitRetry.tick',
-    'QueueResume.tick'].find(name => names.includes(name));
-  const reader = ['currentRequest', 'WatchReports.heldState', 'WatchReports.receipt', 'endedExecutionKeys', 'lastInput',
-    'collectRoles'].find(name => names.includes(name));
-  return step && reader ? `${step} → ${reader}` : names.join(' < ');
+  const step = STEPS.find(name => names.includes(name)), reader = READERS.find(name => names.includes(name));
+  return !step ? names.join(' < ') : reader ? `${step} → ${reader}` : step;
 }).sort();
+const IDLE = 'assessSupervisorIdle → endedExecutionKeys', RETIRE = 'WatchReports.retire → currentRequest';
+const later = (seen, expected, message) =>
+  assert.deepEqual(seen.slice(1).map(summary), Array(seen.length - 1).fill([...expected].sort()), message);
 
-test('조용한 순회의 호출 시점 조회: 배정된 실행이 없으면 0회, 열린 업무에 있으면 놀고 있음 판정이 실행 수와 무관하게 1회', async () => {
-  for (const options of [{assigned: false}, {works: false}]) {
-    const {seen} = await cycles(options);
-    assert.deepEqual(seen.slice(1).map(summary), [[], [], []], JSON.stringify(options));
-  }
-  const {seen} = await cycles({});
-  assert.deepEqual(seen.slice(1).map(summary), Array(3).fill(['assessSupervisorIdle → endedExecutionKeys']));
+test('조용한 순회의 호출 시점 조회: 열린 업무에 배정된 실행이 없으면 0회, 있으면 놀고 있음 판정이 실행 수와 무관하게 1회', async () => {
+  for (const options of [{assigned: false}, {works: false}])
+    later((await cycles(options)).seen, [], JSON.stringify(options));
+  later((await cycles({})).seen, [IDLE]);
 });
 
 test('살아 있는 진행 점검 보고가 있으면 보고마다 매 순회 1회 더 읽는다', async () => {
-  for (const reports of [1, 2]) {
-    const {seen} = await cycles({reports});
-    assert.deepEqual(seen.slice(1).map(summary), Array(3).fill([...Array(reports).fill('WatchReports.retire → currentRequest'),
-      'assessSupervisorIdle → endedExecutionKeys'].sort()), `보고 ${reports}건`);
+  for (const reports of [1, 2])
+    later((await cycles({reports})).seen, [IDLE, ...Array(reports).fill(RETIRE)], `보고 ${reports}건`);
+});
+
+test('보류된 진행 점검 보고가 계속 밀리면 매 순회 정리 1회에 재확인 2회가 더해진다', async () => {
+  later((await cycles({reports: 1, held: true})).seen,
+    [IDLE, RETIRE, 'WatchReports.retryHeld → WatchReports.heldState', 'WatchReports.retryHeld → currentRequest']);
+});
+
+test('보류가 풀려 다시 보내는 순회는 재확인을 두 번(밀림 판단·예약 직전) 하고 전달 기록 확인 1회를 더 읽는다', async () => {
+  const {seen} = await cycles({reports: 1, held: true, freeAt: 2});
+  assert.deepEqual(summary(seen[2]), [IDLE, RETIRE, ...Array(2).fill('WatchReports.retryHeld → WatchReports.heldState'),
+    ...Array(2).fill('WatchReports.retryHeld → currentRequest'),
+    'WatchReports.retryHeld → WatchReports.receipt'].sort());
+  assert.deepEqual(summary(seen[3]), [IDLE, RETIRE].sort());
+});
+
+test('하위 감독이 일을 맡은 상위 감독은 60분마다의 확인 때가 되면 같은 화면인지 매 순회 읽는다(지난 요청이 없으면 1회, 있으면 2회)', async () => {
+  const SAME = 'SupervisorHealth.select → sameAsJudgedNormal';
+  for (const [judged, count] of [[false, 1], [true, 2]]) {
+    // 10분마다의 재안내 훑기는 다른 자리라 뺀다.
+    const seen = (await cycles({judged, step: 25, until: 6})).seen
+      .map(calls => calls.filter(names => !names.includes('runStaleNotices')));
+    assert.deepEqual(seen.slice(1, 3).map(summary), [[IDLE], [IDLE]], '60분 전');
+    const expected = [...Array(count).fill(SAME), IDLE].sort();
+    assert.deepEqual(seen.slice(3).map(summary), Array(3).fill(expected), `지난 요청 ${judged}`);
   }
 });
 
-test('보류된 진행 점검 보고가 계속 밀리면 정리 1회에 재확인 2회가 더해진다', async () => {
-  const {seen} = await cycles({reports: 1, held: true});
-  assert.deepEqual(seen.slice(1).map(summary), Array(3).fill(['WatchReports.retire → currentRequest',
-    'WatchReports.retryHeld → WatchReports.heldState', 'WatchReports.retryHeld → currentRequest',
-    'assessSupervisorIdle → endedExecutionKeys'].sort()));
+test('화면의 완료 표시가 확정되지 않은 동안 매 순회 1회에 후보 세션마다 1회를 더 읽는다', async () => {
+  const mark = i => `일 끝\nKADAN:DONE qa/t${i} ok\n\n› `, step = 'filterConfirmedCompletions';
+  later((await cycles({screens: {[WORKERS[0]]: mark(0)}})).seen, [IDLE, step, step]);
+  later((await cycles({screens: {[WORKERS[0]]: mark(0), [WORKERS[1]]: mark(1)}})).seen, [IDLE, step, step, step]);
+});
+
+test('우편 방식으로 맡긴 기록이 있는 원장은 시작 보고와 진행 점검 판정이 매 순회 1회씩 읽는다', async () => {
+  const extra = [{kind: 'send', role: WORKERS[0], by: BOSS, taskId: 't0', executionKey: 'qa/t0',
+    transport: 'mailbox', mailId: 'm-1'}];
+  later((await cycles({extra})).seen, [IDLE, 'assessMissingStartReports', 'ProgressWatch.select']);
 });
 
 test('429 재개를 보내기 직전의 확인은 발령 기록 비교 2회를 읽는다', async () => {
   const {seen, resumes} = await cycles({screens: {[WORKERS[0]]: LIMIT}, until: 3});
   assert.deepEqual(resumes, [[1, WORKERS[0]]]);
-  assert.deepEqual(summary(seen[1]), ['RateLimitRetry.tick → lastInput', 'RateLimitRetry.tick → lastInput',
-    'assessSupervisorIdle → endedExecutionKeys']);
+  assert.deepEqual(summary(seen[1]), [IDLE, ...Array(2).fill('RateLimitRetry.tick → lastInput')].sort());
 });
 
-test('보류가 풀려 다시 보내는 순회는 재확인을 두 번(밀림 판단·예약 직전) 하고 전달 기록 확인 1회를 더 읽는다', async () => {
-  const {seen} = await cycles({reports: 1, held: true, freeAt: 2});
-  assert.deepEqual(summary(seen[2]), ['WatchReports.retire → currentRequest', ...Array(2).fill('WatchReports.retryHeld → WatchReports.heldState'),
-    ...Array(2).fill('WatchReports.retryHeld → currentRequest'), 'WatchReports.retryHeld → WatchReports.receipt',
-    'assessSupervisorIdle → endedExecutionKeys'].sort());
-  assert.deepEqual(summary(seen[3]), ['WatchReports.retire → currentRequest', 'assessSupervisorIdle → endedExecutionKeys'].sort());
-});
-
-test('입력 큐에 Enter를 보내기 직전의 확인은 역할 상태를 원장으로 1회 읽는다', async () => {
-  const {seen, enters} = await cycles({screens: {[WORKERS[0]]: `${QUEUE_BANNER}\n\n› `}, until: 2});
-  assert.equal(enters.length, 1, JSON.stringify(seen.map(summary)));
-  assert.equal(summary(seen[enters[0][0]]).filter(name => name === 'QueueResume.tick → collectRoles').length, 1);
+test('입력 큐 배너: 이력 확인은 배너가 남은 매 순회 1회, Enter 직전 확인은 1회이고 Enter 뒤에는 읽지 않는다', async () => {
+  const banner = text => minute => (minute < 1 ? '대기 화면' : `${QUEUE_BANNER}\n\n› ${text}`);
+  const HISTORY = 'QueueResume.tick → handledNow';
+  const sent = await cycles({screens: {[WORKERS[0]]: banner('')}});
+  assert.deepEqual(sent.enters, [[1, WORKERS[0]]]);
+  assert.deepEqual(sent.seen.slice(1).map(summary),
+    [[HISTORY, 'QueueResume.tick → collectRoles', IDLE].sort(), [IDLE], [IDLE]]);
+  // 쓰던 글이 있어 보내지 않은 배너는 남아 있는 동안 매 순회 이력을 본다.
+  const kept = await cycles({screens: {[WORKERS[0]]: banner('쓰던 글')}});
+  assert.deepEqual(kept.enters, []);
+  later(kept.seen, [HISTORY, IDLE]);
 });

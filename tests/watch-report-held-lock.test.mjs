@@ -35,7 +35,8 @@ function fixture({roles = ['b'], alertHold = null} = {}) {
   });
   const cards = [], works = [];
   const reader = createWatchMailReader(home, null, {readCards: () => cards, readWorks: () => works});
-  const f = {home, held: true, sent: [], reads: [], entryReads: 0, checks: 0, afterRead: null, rows: () => readLedger(home)};
+  const f = {home, held: true, sent: [], reads: [], entryReads: 0, checks: 0, afterRead: null,
+    rows: () => readLedger(home)};
   const floor = {list: () => roles.map((role, i) => ({session: `kadan-${role}`, pid: i + 1}))};
   const send = (role, message) => {
     if (f.held) throw Object.assign(new Error('입력 중'), HOLD);
@@ -96,13 +97,16 @@ test('보류 재확인은 원장 쓰기 잠금 안에서 원장·카드·업무�
 test('읽은 뒤 예약하기 전에 끼어든 사건은 다시 읽어 반영한다: 두 번 보내지도, 놓치지도 않는다', () => {
   const steps = {
     // [끼어드는 일, 보낸 글, 옛 보고의 전달 기록]
-    '무관한 사건': [f => appendLedger({kind: 'watch-cycle', by: 'watch', ok: true}, f.home), [/옛 보고/], ['held', 'unknown', 'sent']],
+    '무관한 사건': [f => appendLedger({kind: 'watch-cycle', by: 'watch', ok: true}, f.home), [/옛 보고/],
+      ['held', 'unknown', 'sent']],
     '같은 문제 재확인': [f => f.submit('정체', '아직 그대로'), [/옛 보고/], ['held', 'unknown', 'sent']],
     '회복 보고': [f => f.submit('진행중', '정상 회복'), [], ['held', 'cancelled']],
     '회복 뒤 대체 보고': [f => { f.submit('진행중', '정상 회복');f.submit('정체', '새 보고'); }, [/새 보고/], ['held', 'cancelled']],
-    '질문 최종 답': [f => appendLedger({kind: 'send', by: 'b', role: 'a', mailId: 'answer', replyTo: 'q-b', replyFinal: true}, f.home),
+    '질문 최종 답': [f => appendLedger({kind: 'send', by: 'b', role: 'a', mailId: 'answer', replyTo: 'q-b',
+      replyFinal: true}, f.home),
       [], ['held', 'cancelled']],
-    '질문 취소': [f => appendLedger({kind: 'mail-cancel', by: 'a', role: 'b', mailId: 'q-b'}, f.home), [], ['held', 'cancelled']],
+    '질문 취소': [f => appendLedger({kind: 'mail-cancel', by: 'a', role: 'b', mailId: 'q-b'}, f.home), [],
+      ['held', 'cancelled']],
     '다른 감시기가 먼저 전달': [f => f.other.retryHeld(f.rows(), parents), [/옛 보고/], ['held', 'unknown', 'sent']],
     '다른 감시기가 예약만 하고 멈춤': [f => appendLedger({...f.rows().findLast(e => e.kind === 'watch-ai-delivery'),
       by: 'watch', held: false, delivery: 'unknown'}, f.home), [], ['held', 'unknown']],

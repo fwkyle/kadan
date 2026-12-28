@@ -206,14 +206,21 @@ DB snapshot을 닫은 뒤 본문 파일을 읽는다. 선택한 쪽 외에 전�
 
 - 호출 시점 조회(`src/watch-ledger-query.mjs`)는 읽기 전용 연결을 호출마다 열고 닫는다. 조회 캐시 세대, 감시 투영 세대,
   종류 색인 위치가 그 수집과 맞지 않으면 다른 내용을 조용히 돌려주지 않고 던진다. 돌려준 배열은 판독기에 남지 않는다.
-- 읽기(`readEntries`)·주소 해석(`project`)·가벼운 대조와 매 주기 판정 대부분은 접힌 상태와 사실만 읽어 호출 시점 조회가 0회다.
-  매 주기 조회하는 자리는 아래 셋뿐이고, 해당하는 일이 없으면 그 자리도 0회다(`tests/watch-cycle-query-callers.test.mjs`).
-  - `assessSupervisorIdle` → `endedExecutionKeys`: 열린 업무에 배정된 실행이 하나라도 있으면 실행 수와 무관하게 주기당 1회.
-  - `WatchReports.retire` → `currentRequest`: 살아 있는 진행 점검(`progress`) 보고마다 1회. 감시AI를 켰을 때만 생긴다.
-  - `WatchReports.retryHeld` → `heldState`: 보류된 감시AI 보고가 있는 동안 보고마다 1회, 진행 점검 보고는 `currentRequest` 1회를 더해 2회.
+- 읽기(`readEntries`)·주소 해석(`project`)·가벼운 대조의 호출 시점 조회는 0회다. 매 주기 판정도 대부분 접힌 상태와 사실만 읽는다.
+  다만 아래 자리는 조건이 이어지는 동안 매 주기 조회하고, 조건이 없으면 0회다(`tests/watch-cycle-query-callers.test.mjs`가 이름과 횟수를 고정한다).
+  - `assessSupervisorIdle` → `endedExecutionKeys`: 열린 업무에 배정된 실행이 있으면 실행 수와 무관하게 1회.
+  - `SupervisorHealth.select` → `sameAsJudgedNormal`: 본인 차례 일이 없는 감독(하위 감독이 일을 맡은 상위 감독 등)의 정기 확인 시각(60분)이
+    지났으면 감독마다 1회, 지난 점검 요청이 있으면 2회(세션 칸이 없는 옛 보고를 찾을 때는 3회). 감시AI를 꺼도 조회한다.
+  - `WatchReports.retire` → `currentRequest`: 살아 있는 진행 점검(`progress`) 보고마다 1회.
+  - `WatchReports.retryHeld` → `heldState`: 보류된 감시AI 보고마다 1회, 진행 점검 보고는 `currentRequest` 1회를 더해 2회.
+  - `filterConfirmedCompletions`: 확정되지 않은 완료 표시가 있으면 1회와 후보 세션마다 1회.
+  - `QueueResume.tick` → `handledNow`: 입력 큐 배너가 남은 세션마다 1~2회. 직전 Enter가 아직 풀리지 않았으면 0회.
+  - `assessMissingStartReports`·`ProgressWatch.select`: 우편 방식으로 맡긴 기록(`facts.mailboxTask`)이 있는 원장이면 각각 1회.
+    진행 점검 오류가 열려 있으면 `runWatch`의 오류 정리가 1회를 더한다.
+  - `limitFallbackLine`: 입력 보호로 보류된 한도 경보마다 최대 1회.
 - 그 밖의 조회는 일이 생긴 주기에만 있다. 429 재개를 보내기 직전의 확인(`RateLimitRetry.tick`의 `fresh`)은 발령 기록 비교 2회,
   입력 큐에 Enter를 보내기 직전의 확인(`QueueResume.tick`의 `fresh`)은 역할 상태를 읽는 `collectRoles` 1회다. 전송 직전 새 읽기, 관계표 정리,
-  카드 목록이 다른 해석, 준비하지 않은 역할·업무의 폴백도 그 호출 동안만 원장을 읽는다. 나머지 자리와 횟수는
+  카드 목록이 다른 해석, 준비하지 않은 역할·업무의 폴백도 그 호출 동안만 원장을 읽는다. 나머지 자리와 잠금이 길 때의 처리는
   [감시 조회 캐시 읽기 표](watch-thresholds.md#감시-조회-캐시-읽기-잠금-대기-15초의-최악-지연)에 있다. 원장이 10배면 이런 호출의 시간과 임시 메모리도
   최대 10배지만, 호출이 끝나면 회수돼 감시기의 상주 힙은 그대로다.
 - 감시 전송과 관계표 정리는 원장 전체 배열을 만들지 않고 그 판정이 읽는 종류만 읽는다(`src/commands/watch.mjs`).
