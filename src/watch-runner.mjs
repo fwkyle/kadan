@@ -1388,9 +1388,13 @@ export async function runWatch({
         }catch{}
       }
       for(const a of [...roleAlerts,...(!observationError?rateLimitRetry.alerts??[]:[])]){
-        if(a.kind!=='한도'||a.ocx||known.has(a.id)||retrySessions.has(a.session))continue;
+        const held=known.has(a.id)?pendingAlerts.get(a.id):null;
+        if(a.kind!=='한도'||a.ocx||(known.has(a.id)&&!held)||retrySessions.has(a.session))continue;
         restoredChecked.add(a.id);
-        try{a.ocx=refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});}catch{}
+        // 입력 보호로 보류돼 다시 보내는 경보는 이번 순회의 새 객체로 나간다: 새로고침을 다시 부르지 않고 처음 받은 결과를 이어 쓴다.
+        // 보류 중에는 순회마다 줄을 다시 계산한다(보류된 한도 경보 수에 비례, 설정은 순회당 한 번).
+        if(held)a.ocx=held.ocx;
+        else try{a.ocx=refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});}catch{}
         // 교대 명령 한 줄: 설정은 위 settingsForLimit이 순회당 한 번 읽고, 시작 기록은 이 순회가 이미 읽은 entries를 쓴다.
         // 경보 id에는 넣지 않는다 — 설정만 바뀌어 같은 경보가 다시 울리지 않는다. 읽기·계산 실패는 줄을 빼기만 한다.
         try{

@@ -30,14 +30,14 @@ const log = ${JSON.stringify(log)};
 let stage = 'account', marked = 0, confirmAt = 0;
 const mark = (i, at) => (i === at ? '❯' : ' ');
 const draw = () => {
-  process.stdout.write('\\x1bc');
   const lines = stage === 'account' ? ['────────────────', '  This session belongs to another account', '', '  Started as    ${STARTED}', '  Logged in as  ${NOW}', '',
     ...['Exit Claude Code', 'Change login', 'Copy to ${NOW} and continue'].map((label, i) => '  ' + mark(i, marked) + ' ' + label), '', '  Enter to confirm · Esc to exit']
     : stage === 'confirm' ? ['────────────────', '  Copy this session to ${NOW}?', '',
       '  Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.', '',
       ...['Continue', 'Go Back'].map((label, i) => '  ' + mark(i, marked) + ' ' + label), '', '  Enter to confirm · Esc to cancel']
       : ['⏺ 이어서 진행합니다.', '', '────────', '❯ ', '────────'];
-  process.stdout.write(lines.join('\\n') + '\\n');
+  // 지우기와 내용을 한 번에 쓴다: 따로 쓰면 그 사이의 빈 화면을 읽어 screen-changed로 멈춘다.
+  process.stdout.write('\\x1bc' + lines.join('\\n') + '\\n');
 };
 draw();
 process.stdin.setRawMode(true);
@@ -57,6 +57,7 @@ process.stdin.on('data', chunk => {
     else if (Date.now() - confirmAt >= 500) stage = 'done';
   }
   draw();
+  fs.appendFileSync(log + '.drawn', '.');
 });
 setInterval(() => {}, 1000);
 `);
@@ -79,7 +80,17 @@ async function world(t, role) {
   for (let i = 0; i < 40 && !accountSwitchDialog(screen); i++) { await delay(100); screen = senders.accountCopy.read(role); }
   assert.ok(accountSwitchDialog(screen), '가짜 계정 창이 그려졌다');
   const records = [];
-  const watch = new ChoiceDialogWatch({copy: senders.accountCopy, home: process.env.KADAN_HOME, record: e => records.push(e), sleep: ms => delay(ms)});
+  // 느린 기계에서는 가짜 Claude가 키를 늦게 처리한다. 보낸 키만큼 다 그린 뒤에 다음 화면을 읽게 해, 이 시험은 키가 닿는지만 본다.
+  let sent = 0;
+  const copy = {...senders.accountCopy, key: (...args) => { const out = senders.accountCopy.key(...args); sent += 1; return out; }};
+  const drawn = () => (fs.existsSync(`${log}.drawn`) ? fs.statSync(`${log}.drawn`).size : 0);
+  const sleep = async ms => {
+    await delay(ms);
+    if (drawn() >= sent) return;
+    for (let i = 0; i < 100 && drawn() < sent; i++) await delay(50);
+    await delay(100); // tmux가 다 그린 화면을 받아 적을 틈
+  };
+  const watch = new ChoiceDialogWatch({copy, home: process.env.KADAN_HOME, record: e => records.push(e), sleep});
   const observations = () => new Map([[session, {role, alive: true, pid: panePid, expectedPid: panePid, harness: 'claude',
     screen: senders.accountCopy.read(role), startedAt}]]);
   return {log, session, role, senders, watch, records, observations, panePid};
