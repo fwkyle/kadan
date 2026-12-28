@@ -17,6 +17,8 @@ import {setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {operationsFlowDetail} from '../src/operations-flow.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
+import {withEffectiveOwner} from '../src/handover-state.mjs';
+import {buildSupervisorScope} from '../src/watch-scope.mjs';
 import {hasTmux, swapRig, IDLE} from './helpers/swap-rig.mjs';
 
 delete process.env.TMUX;delete process.env.TMUX_PANE;
@@ -33,6 +35,19 @@ const changeWork = (rig, action, fields) => {
   const works = new WorkStore(rig.home);
   return works.change(WORK, action, fields, {revision: works.get(WORK).revision, by: TOP, note: '시험'});
 };
+
+// 이미 떠 있는 후임에게 끝까지 넘긴다(`kadan swap --existing`).
+function swapToLive(rig, from, to) {
+  const s = rig.json(['swap', from, '--manual', '--to', to, '--existing', '--at-boundary',
+    '--hierarchy', rig.graph, '--context', rig.context]);
+  const receipt = path.join(rig.home, `receipt-${s.id}.json`);
+  fs.writeFileSync(receipt, JSON.stringify({taskIds: s.taskIds, evidencePaths: [rig.context], nextAction: '이어서'}));
+  rig.json(['swap', 'accept', s.id, '--receipt', receipt], to);
+  assert.equal(rig.finish(s).phase, 'routes-pending');
+  const hash = createHash('sha256').update(fs.readFileSync(rig.graph)).digest('hex');
+  appendLedger({kind: 'hierarchy-loaded', path: rig.graph, hash, pid: process.pid}, rig.home);
+  assert.equal(rig.finish(s).phase, 'complete');
+}
 
 // 감시 순회를 가짜 시계로 20분 돌린다. 원장·관계표·업무·카드는 실제 swap이 남긴 것이고 알림·기록은 배열에만 쌓는다.
 async function watchIdle(rig) {
@@ -83,6 +98,60 @@ test('12-25 F01 실제 swap: 차례를 맡은 하위 감독을 인계하면 감�
       idle: [...new Set(idle.map(e => e.role))], outside: idle.some(e => JSON.stringify(e).includes(`"${OLD}"`)),
       held: [holders.has(OLD), holders.has(NEXT)], turnAfterMail: works.get(WORK).turnOwner,
     }, {idle: [NEXT], outside: false, held: [false, true], turnAfterMail: TOP});
+  } finally { rig.cleanup(); }
+});
+
+// 차례를 맡은 감독이 넘겼다가 새로 떠서 되받으면 이름은 처음과 같지만 차례가 붙은 시각은 되받은 시각이다(TODO-1010).
+// 처음 지정한 시각으로 두면 새로 뜬 세션보다 앞서 이전 세대의 차례로 읽히고, 감시가 그 감독을 놓친다.
+test('TODO-1010 실제 swap 왕복: 차례를 되받은 감독이 감시 범위에 남는다', options, async () => {
+  const lead = 'qa-감독', heir = 'qa-감독-2';
+  const rig = swapRig({parents: {[WORKER]: lead, [lead]: TOP, [TOP]: '@user'}, by: TOP});
+  try {
+    await rig.start(TOP, IDLE, 'super');
+    await rig.start(lead, IDLE, 'conductor');
+    await rig.start(WORKER);
+    createWork(rig, TOP);
+    const card = rig.assign('card-impl', WORKER);
+    changeWork(rig, 'link', {execution: card, phase: 'implementation', round: 1});
+    rig.run(['done', WORKER, 'card-impl', 'ok']);
+    rig.json(['work', 'update', WORK, '--revision', String(new WorkStore(rig.home).get(WORK).revision),
+      '--turn-owner', lead, '--note', '맡김']);
+    const scope = () => {
+      const {cards, entries} = centerOf(rig);
+      const parents = new Map(Object.entries(JSON.parse(fs.readFileSync(rig.graph, 'utf8'))));
+      const works = new WorkStore(rig.home).listWatch().map(w => withEffectiveOwner(w, entries));
+      const holder = works[0].turnOwner;
+      return [holder, buildSupervisorScope(cards, entries, parents, works).sessions.has(`kadan-${holder}`)];
+    };
+    const seen = {'인계 전': scope()};
+    assert.equal(rig.finish(await rig.prepareSwap(lead, heir)).phase, 'complete');
+    seen['넘긴 뒤'] = scope();
+    await rig.start(lead, IDLE, 'conductor');
+    swapToLive(rig, heir, lead);
+    seen['되받은 뒤'] = scope();
+    assert.deepEqual(seen, {'인계 전': [lead, true], '넘긴 뒤': [heir, true], '되받은 뒤': [lead, true]});
+    assert.deepEqual([...new Set((await watchIdle(rig)).map(e => e.role))], [lead]);
+  } finally { rig.cleanup(); }
+});
+
+// 인계의 선임·후임은 늘 자유 세션이 아닌 시작 기록이 있어, 자유 세션 이름 검사는 업무 차례를 보기 전에 거절한다(TODO-1009).
+test('TODO-1009 실제 swap: 차례를 인계한 선임과 받은 후임의 이름으로는 자유 세션을 띄울 수 없다', options, async () => {
+  const lead = 'qa-lead', heir = 'qa-lead-2', rig = swapRig({parents: {[lead]: TOP, [TOP]: '@user'}, by: TOP});
+  const refusal = role => rig.raw(['solo', '--name', role, '--hidden', '--cmd', 'claude --model fake-model']);
+  try {
+    await rig.start(lead, IDLE, 'conductor');
+    createWork(rig, TOP);
+    changeWork(rig, 'update', {turnOwner: lead});
+    assert.equal(rig.finish(await rig.prepareSwap(lead, heir)).phase, 'complete');
+    rig.run(['stop', heir]);
+    // 관계표에 남은 줄 때문이 아님을 보이려고 두 이름을 모두 뺀 표로 바꾼다.
+    fs.writeFileSync(rig.graph, JSON.stringify({[TOP]: '@user'}));
+    for (const role of [lead, heir]) {
+      const {status, stderr} = refusal(role);
+      assert.equal(status, 2, stderr);
+      assert.match(stderr, /자유 세션이 아닌 프로필로 쓴 적이 있는 이름이다/, role);
+      assert.equal(rig.alive(role), false);
+    }
   } finally { rig.cleanup(); }
 });
 
@@ -200,15 +269,7 @@ for (const [name, order] of [['후임 changes 뒤 선임 pass', ['heir', 'from']
       }
       rig.run(['done', role.heir, 'card-heir', 'ok']);
       const seen = {'인계 전': mergeVerdicts(rig)};
-      const s = rig.json(['swap', role.from, '--manual', '--to', role.heir, '--existing', '--at-boundary',
-        '--hierarchy', rig.graph, '--context', rig.context]);
-      const receipt = path.join(rig.home, 'receipt.json');
-      fs.writeFileSync(receipt, JSON.stringify({taskIds: s.taskIds, evidencePaths: [rig.context], nextAction: '이어서'}));
-      rig.json(['swap', 'accept', s.id, '--receipt', receipt], role.heir);
-      assert.equal(rig.finish(s).phase, 'routes-pending');
-      const hash = createHash('sha256').update(fs.readFileSync(rig.graph)).digest('hex');
-      appendLedger({kind: 'hierarchy-loaded', path: rig.graph, hash, pid: process.pid}, rig.home);
-      assert.equal(rig.finish(s).phase, 'complete');
+      swapToLive(rig, role.from, role.heir);
       seen['인계 직후'] = mergeVerdicts(rig);
       rig.run(['done', role.heir, 'card-from', 'ok']);
       rig.json(['card', 'update', key.from, '--revision', String(rig.card(key.from).revision), '--status', 'done', '--note', '닫음']);

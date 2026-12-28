@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { CardStore } from './card-store.mjs';
 import {statusLabel} from './status-labels.mjs';
 import {appendLedger,readRecoveryLedger} from './ledger.mjs';
-import {effectiveWorkOwner} from './handover-state.mjs';
+import {effectiveTurnOwnership,effectiveWorkOwner} from './handover-state.mjs';
 import {dashFact} from './dashboard-state-store.mjs';
 import {previewAfterSettingsChange,settingsBefore} from './relaunch-preview.mjs';
 import {addPreset,changedRunnerFields,editFallback,readSettings,removePreset,removeRunnerModel,renamePreset,seniorList,setActivePreset,setFallback,setFavorites,setRole,setSeniors,setRunner,setRunnerModel} from './runner-settings.mjs';
@@ -459,14 +459,17 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
      if(!f.key?.startsWith('work:'))throw new Error('업무 주소 확인 필요');
      const fields={};
      for(const field of ['title','goal','scope','acceptance','owner','board','progress','nextAction','turnOwner','status','execution','phase','round','body','mail','result'])if(f[field]!==undefined)fields[field]=f[field];
-     if(action==='update'&&fields.turnOwner===works.get(f.key.slice(5)).turnOwner)delete fields.turnOwner;
-     // 폼은 책임 감독을 매번 다시 보낸다. 저장된 값이거나 인계로 이어받은 지금 책임이면 명시 재지정이 아니다.
+     // 폼은 책임 감독과 차례를 매번 다시 보낸다. 저장된 값이거나 인계로 이어받은 지금 값이면 명시 재지정이 아니다.
      // 저장할 때처럼 앞뒤 공백을 떼고 견준다(work-store.mjs change).
-     if(action==='update'&&fields.owner!==undefined){
-      fields.owner=typeof fields.owner==='string'?fields.owner.trim():fields.owner;
+     if(action==='update'&&(fields.owner!==undefined||fields.turnOwner!==undefined)){
       const stored=works.get(f.key.slice(5));
-      const current=()=>effectiveWorkOwner(stored,readRecoveryLedger(home,['handover']));
-      if(fields.owner===stored.owner||fields.owner===current())delete fields.owner;
+      let read=null;const handovers=()=>read??=readRecoveryLedger(home,['handover']);
+      for(const [field,current] of [['owner',()=>effectiveWorkOwner(stored,handovers())],
+       ['turnOwner',()=>effectiveTurnOwnership(stored,handovers()).owner]]){
+       if(fields[field]===undefined)continue;
+       fields[field]=typeof fields[field]==='string'?fields[field].trim():fields[field];
+       if(fields[field]===stored[field]||fields[field]===current())delete fields[field];
+      }
      }
      work=works.change(f.key.slice(5),action,fields,{revision:f.revision,by:'사람',note:f.note});
     }

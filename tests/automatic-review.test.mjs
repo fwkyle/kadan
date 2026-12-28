@@ -356,13 +356,83 @@ for(const [name,[act,owner]] of Object.entries(SWAPS))test(`자동 전달 도중
  const s=advance(f,owner,'implemented');
  assert.deepEqual([s.status,s.phase],['waiting','review'],s.reason);
 });
+// 차례를 적은 뒤에 그 담당이 인계됐으면 지금 차례는 후임이다(TODO-1009). 적힌 이름이 아니라 인계를 반영한 이름으로 본다.
+// 차례와 인계의 시각이 같은 ms로 겹치지 않게 사이를 띄운다.
+const gap=()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5);
+const turnThenSwap=(f,from,to,pid)=>{turn(f,from,'사람');gap();swap(f,from,to,pid);gap();};
+test('자동 전달 도중: 차례를 적은 뒤 그 감독이 다시 인계되면 후임의 차례로 보고 이어 간다',()=>{
+ for(const [name,to,pid] of [['연쇄 A→B→C','test-super-3','10005'],['왕복 A→B→A','test-super','10006']]){
+  const f=fixture();f.configure();f.auto.step(f.key);
+  swap(f,'test-super','test-super-2','10004');gap();turnThenSwap(f,'test-super-2',to,pid);
+  const s=advance(f,to,'implemented');
+  assert.deepEqual([s.status,s.phase],['waiting','review'],`${name}: ${s.reason}`);
+  assert.equal(f.works.get(f.key).turnOwner,'test-super-2','저장된 차례는 그대로다');
+ }
+});
+test('첫 설정: 선임에게 적힌 차례를 인계로 이어받은 책임 감독이 자동 전달을 설정하고 돌린다',()=>{
+ const f=fixture();turnThenSwap(f,'test-super','test-super-2','10004');
+ const auto=new AutomaticReview({...f.context,by:'test-super-2'});
+ const settings={revision:f.works.get(f.key).revision,implementation:'test/implementation',review:'test/review',
+  worker:'test-worker',reviewer:'test-reviewer'};
+ assert.equal(auto.configure(f.key,settings).status,'ready');
+ assert.equal(auto.step(f.key).status,'waiting');
+});
+test('자동 전달: 차례가 배정과 무관한 역할에게 인계됐거나 인계가 확정되지 않았으면 멈춘다',()=>{
+ for(const [name,act] of [
+  ['무관한 역할끼리 인계',f=>{f.start('다른감독','20001');turnThenSwap(f,'다른감독','다른감독-2','20002');}],
+  ['무관한 역할의 미확정 인계',f=>{f.start('다른감독','20001');turn(f,'다른감독','사람');gap();
+   handover(f,'다른감독','test-super','prepared','accepted');}],
+  ['통지 수신자 이름의 차례가 설정 전에 남에게 인계됨',null]]){
+  const f=fixture();
+  if(act){f.configure();f.auto.step(f.key);act(f);
+   const s=advance(f,'test-super','implemented');
+   assert.equal(s.status,'exception',name);assert.match(s.reason,/다른 담당이 업무 차례를 점유/,name);continue;}
+  // 같은 이름을 새로 띄워 통지 수신자로 적어도, 지금 차례는 앞서 넘겨받은 후임의 것이다.
+  f.start('test-top','20003');turnThenSwap(f,'test-top','test-top-2','20004');f.start('test-top','20005');gap();
+  assert.throws(()=>f.configure({notify:'test-top'}),/다른 담당이 업무 차례를 점유/,name);
+  assert.equal(f.configure({notify:'test-top-2'}).status,'ready','지금 차례인 후임을 수신자로 적으면 설정된다');
+ }
+});
 test('자동 전달 도중 인계: 확정 전 후임·인계와 무관한 역할이 차례를 쥐면 지금처럼 멈춘다',()=>{
  for(const [name,holder] of [['진행 중(accepted)','test-super-2'],['되돌림(aborted)','test-super-2'],['확정','다른담당'],
   ['연쇄 A→B→C','test-super-2'],['왕복 A→B→A','test-super-2']]){
-  const f=fixture();f.configure();f.auto.step(f.key);const [act,owner]=SWAPS[name];act(f);turn(f,holder,owner);
+  const f=fixture();f.configure();f.auto.step(f.key);const [act,owner]=SWAPS[name];act(f);gap();turn(f,holder,owner);
   const s=advance(f,owner,'implemented');
   assert.equal(s.status,'exception',name);assert.match(s.reason,/다른 담당이 업무 차례를 점유/,name);
  }
+});
+// 통지 수신자도 인계로 떠났으면 그 이름은 배정 밖이다. 인계 뒤 옛 이름에 차례를 적으면(같은 이름을 새로 띄웠어도) 멈춘다.
+for(const [name,notify,act,holder,owner] of [
+ ['기본 수신자 A→B 뒤 떠난 A','test-super',SWAPS['확정'][0],'test-super','test-super-2'],
+ ['기본 수신자 A→B→C 뒤 떠난 A','test-super',SWAPS['연쇄 A→B→C'][0],'test-super','test-super-3'],
+ ['기본 수신자 A→B→C 뒤 떠난 B','test-super',SWAPS['연쇄 A→B→C'][0],'test-super-2','test-super-3'],
+ ['따로 둔 수신자가 떠난 뒤 옛 이름','test-top',f=>swap(f,'test-top','test-top-2','20002'),'test-top','test-super'],
+ ['따로 둔 수신자가 떠난 뒤 같은 이름을 새로 띄움','test-top',
+  f=>{swap(f,'test-top','test-top-2','20002');f.start('test-top','20003');},'test-top','test-super'],
+])test(`자동 전달 도중 인계: 떠난 통지 수신자 이름이 차례를 쥐면 멈춘다 — ${name}`,()=>{
+ const f=fixture();f.start('test-top','20001');f.configure({notify});f.auto.step(f.key);
+ act(f);gap();turn(f,holder,owner);
+ const s=advance(f,owner,'implemented');
+ assert.equal(s.status,'exception');assert.match(s.reason,/다른 담당이 업무 차례를 점유/);
+});
+// 통지 수신자를 따로 두면 책임 감독의 차례는 인계로 이어받은 뒤에만 통과한다. 되받아 이름이 처음과 같아도 이어받은 것이다.
+for(const [name,act,holder,owner,ok] of [
+ ['인계 없음: 책임 감독','인계 없음','test-super','test-super',false],
+ ['인계 없음: 통지 수신자','인계 없음','test-top','test-super',true],
+ ['미확정 인계: 책임 감독','진행 중(accepted)','test-super','test-super',false],
+ ['A→B: 이어받은 B','확정','test-super-2','test-super-2',true],
+ ['A→B→A: 되받은 A','왕복 A→B→A','test-super','test-super',true],
+ ['A→B→A: 떠난 B','왕복 A→B→A','test-super-2','test-super',false],
+])test(`자동 전달 도중, 통지 수신자를 따로 둔 업무의 차례 ${name} → ${ok?'이어 간다':'멈춘다'}`,()=>{
+ const f=fixture();f.start('test-top','20001');f.configure({notify:'test-top'});f.auto.step(f.key);
+ SWAPS[act][0](f);gap();turn(f,holder,owner);
+ const s=advance(f,owner,'implemented');
+ assert.deepEqual([s.status,/다른 담당이 업무 차례를 점유/.test(s.reason)],ok?['waiting',false]:['exception',true],s.reason);
+});
+test('통지 수신자를 따로 둔 설정: 지금 수신자의 차례면 설정되고, 인계 없는 책임 감독의 차례면 거절한다',()=>{
+ const f=fixture();f.start('test-top','20001');turn(f,'test-super','test-super');
+ assert.throws(()=>f.configure({notify:'test-top'}),/다른 담당이 업무 차례를 점유/);
+ turn(f,'test-top','test-super');assert.equal(f.configure({notify:'test-top'}).status,'ready');
 });
 test('자동 전달 통지: 따로 지정한 수신자도 자기 인계를 따라가고, 설정보다 앞선 인계는 따라가지 않는다',()=>{
  const f=fixture();f.start('test-top','20003');
