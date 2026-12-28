@@ -20,12 +20,15 @@ const isWorkingLine = (line) => WORKING.test(line) || CLAUDE_WORKING_WORDS.test(
 // 응답·도구 줄 머리표. 창 덩어리 안에 있으면 대화 글이다. 리눅스 Claude 응답과 agy 도구 줄의 `●`는 줄 맨 앞에서만 받는다:
 // 들여쓴 `●`는 창·바닥글의 표시(선택 점·강도 표시)일 수 있다.
 const TRANSCRIPT_HEAD = new RegExp(`^\\s*[⏺•⎿]\\s|^[${CLAUDE_RESPONSE_HEADS}]\\s`, "u");
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu;
+// 메일 주소 꼴. 앞부분 글자 묶음을 한 번에 읽고, 바로 뒤가 `@도메인`일 때만 바꾼다. 묶음이 주소가 아니면 통째로 지나간다:
+// 글자마다 다시 시작하면 긴 글자 줄에서 시간이 길이의 제곱으로 는다(KDN-TODO-1102).
+const EMAIL_RUN = /[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?/gu;
+const maskEmail = (text, mask) => text.replace(EMAIL_RUN, (run, domain) => (domain ? mask : run));
 
 const digest = (text) => createHash("sha256").update(text).digest("hex").slice(0, 12);
 const indentOf = (line) => line.length - line.trimStart().length;
 // 경보·출력에 싣는 줄에서는 계정 주소 꼴을 지운다(알림·디스코드에 계정을 남기지 않는다).
-export const scrubAccount = (text) => String(text ?? "").replace(EMAIL, "<계정>");
+export const scrubAccount = (text) => maskEmail(String(text ?? ""), "<계정>");
 
 function screenLines(screen) {
   if (typeof screen !== "string") return [];
@@ -356,7 +359,7 @@ function fixedPhrase(line) {
   return null;
 }
 function shapeOf(line) {
-  return fixedPhrase(line) ?? line.replace(EMAIL, "\u0000").replace(/[\p{L}\p{N}]/gu, "x").replace(/\u0000/gu, "<계정>");
+  return fixedPhrase(line) ?? maskEmail(line, "\u0000").replace(/[\p{L}\p{N}]/gu, "x").replace(/\u0000/gu, "<계정>");
 }
 export function dialogSample(screen) {
   const lines = screenLines(screen);
