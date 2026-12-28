@@ -19,10 +19,9 @@ import { sessionOwner, assertSessionOwner } from "./session-ownership.mjs";
 import { TARGETS, acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, markStopped, unmarkStopped, readReviveState } from "./revive.mjs";
 import { pendingCardsFor, buildStopLedgerEntry, closeStartedWindow } from "./cli-start-support.mjs";
 import { stopConversationFields, lookupDeps, launchStart } from "./role-conversation.mjs";
-import { startDigest } from "./secretary-resume.mjs";
 import { serverAbsent as tmuxServerAbsent } from "./floor-tmux.mjs";
 import { paneInfo } from "./commands/restart.mjs";
-import { isIntendedStop, isLifecycle, isSleepStop } from "./lifecycle-tail.mjs";
+import { isIntendedStop, isLifecycle, isSleepStop, startDigest } from "./lifecycle-tail.mjs";
 
 const OWNED_WORKS_MAX = 20;
 // 이 역할이 현재 owner인 열린 업무 키. 끄면 주인 없는 업무가 되므로 알린다(막지 않는다). 못 읽으면 알리지 않고 끈다.

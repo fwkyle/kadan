@@ -20,9 +20,8 @@ import {guardedSend} from './cli-guarded-send.mjs';
 import {Mailbox} from './mailbox.mjs';
 import {recordedPid} from './cli-basics.mjs';
 import {launchStart} from './role-conversation.mjs';
-import {startDigest} from './secretary-resume.mjs';
 import {isNotificationHold} from './notification-guard.mjs';
-import {isSleepStop} from './lifecycle-tail.mjs';
+import {isSleepStop, startDigest} from './lifecycle-tail.mjs';
 import {stdinBodyConflict} from './stdin-body.mjs';
 import {SOLO_PROFILE} from './solo-profile.mjs';
 

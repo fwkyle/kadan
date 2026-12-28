@@ -16,7 +16,8 @@
 import {asCarryCells, assertAsRelaunchAllowed, settingsFallbackHint} from './start-as.mjs';
 import {extraReviewerCarryCells} from './reviewer-launch.mjs';
 import fs from 'node:fs';
-import {startDigest, withRecoveryLock} from './secretary-resume.mjs';
+import {startDigest} from './lifecycle-tail.mjs';
+import {withRecoveryLock} from './secretary-resume.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, conversationStored} from './runner-table.mjs';

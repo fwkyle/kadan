@@ -3,7 +3,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import {registerHooks} from 'node:module';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {slotCommand} from '../src/review-slots.mjs';
@@ -277,32 +276,6 @@ test('원장이 없으면 PID가 바뀐 임차를 예전처럼 회수한다', as
   assert.deepEqual((await w.acquire('card-b')).reclaimed.map(r => r.reason), [PID_CHANGED]);
 });
 
-test('세대 지문 모듈은 PID가 바뀐 임차에서만 불러온다; 불러오지 못하면 예전처럼 회수한다', async () => {
-  const f = fixture(), w = roleWorld(f);
-  let asked = 0;
-  // review-slots.mjs가 그 모듈을 부르면 세고 실패시킨다. 시험 파일이 정적으로 불러온 것에는 걸리지 않는다.
-  const hooks = registerHooks({resolve(specifier, context, next) {
-    if (!specifier.endsWith('/secretary-resume.mjs') || !context.parentURL?.endsWith('/src/review-slots.mjs')) return next(specifier, context);
-    asked++;
-    throw new Error('시험: 불러오기 실패');
-  }});
-  try {
-    w.start('r-검수자', 41);
-    const mine = await w.acquire('card-a', {role: 'r-검수자'});
-    assert.equal((await w.acquire('card-b')).slot, 'slot-2');
-    await assert.rejects(w.acquire('card-c'), e => e.exitCode === 3);
-    assert.equal('reclaimable' in (await w.slots())[0], false);
-    assert.equal((await run(f, ['deps', mine.path], {cmd: 'true'}, w.extra)).installed, true);
-    await assert.rejects(run(f, ['없는동작'], {}, w.extra), /kadan slot acquire/);
-    await run(f, ['release'], {for: 'card-b'}, w.extra);
-    assert.equal(asked, 0);
-    w.restart('r-검수자', 42);
-    assert.equal((await w.slots())[0].reclaimable, PID_CHANGED);
-    assert.ok(asked > 0);
-    await run(f, ['release', mine.path], {}, w.extra);
-  } finally { hooks.deregister(); }
-});
-
 test('restart로 이어진 임차도 시간 상한을 넘으면 회수한다', async () => {
   const f = fixture(), w = roleWorld(f, {slots: 1, hours: 1});
   w.start('r-검수자', 41);
@@ -342,7 +315,9 @@ test('PID가 바뀐 임차가 없으면 세대 원장을 읽지 않고, 넷이 �
   // 경로 반납: 자기 자리는 읽지 않고, 남의 자리는 한 번 읽는다.
   const dir = slots[1].path;
   assert.equal((await during(() => assert.rejects(run(f, ['release', dir], {role: 'r-1'}, w.extra), /반납하지 않음/)))[0], 1);
+  assert.equal((await during(() => run(f, ['deps', dir], {cmd: 'true'}, w.extra)))[0], 0);
   assert.equal((await during(() => run(f, ['release', dir], {role: 'r-2'}, w.extra)))[0], 0);
+  assert.equal((await during(() => run(f, ['release'], {for: 'card-3', role: 'r-1'}, w.extra)))[0], 0);
 });
 
 test('세대 원장을 읽지 못해도 한 바퀴에 다시 읽지 않고, 예전처럼 회수할 수 있다고 본다', async () => {
