@@ -26,11 +26,11 @@ function items(markdown) {
     .filter((item) => !NOT_ITEMS.has(item.title));
 }
 
-test("길잡이 문서: 항목 열 개가 같은 순서의 네 줄이고, 표는 주의 바로 아래에만 둔다", () => {
+test("길잡이 문서: 항목 열두 개가 같은 순서의 네 줄이고, 표는 주의 바로 아래에만 둔다", () => {
   const doc = read("docs/how-to.md");
   assert.match(doc, /^# .+\n\n## Why\n/, "맨 위에 제목과 Why가 있어야 한다");
   const list = items(doc);
-  assert.equal(list.length, 10, "항목 수: " + list.map((item) => item.title).join(" / "));
+  assert.equal(list.length, 12, "항목 수: " + list.map((item) => item.title).join(" / "));
   for (const item of list) {
     // 표 줄을 빼면 항목마다 같은 순서의 네 줄이다.
     assert.deepEqual(
@@ -50,6 +50,9 @@ test("길잡이 문서: 항목 열 개가 같은 순서의 네 줄이고, 표는
       assert.equal(item.lines[n].split("|").length, columns, item.title + ": 칸 수");
     }
   }
+  // 새로 여는 세 명령(solo·super·conductor)은 모두 길잡이에 있다.
+  for (const command of ["solo", "super", "conductor"])
+    assert.ok(list.some((item) => item.lines[1].startsWith(`- **명령 한 줄**: \`kadan ${command}\``)), command);
   // 1번 항목은 세 길을 표로 나눈다(대화 옮기기 안내의 세 길과 같은 명령).
   const ways = list[0].lines.filter((line) => line.startsWith("| `"));
   assert.deepEqual(ways.map((line) => line.match(/^\| `kadan (\w+)/)[1]), ["promote", "start", "swap"]);
@@ -116,7 +119,7 @@ test("문서 렌더러: 카드 레코드에 함수가 아닌 link 칸이 있어�
   assert.match(html, /안내 <code>docs\/a\.md<\/code>/);
 });
 
-test("길잡이 재료: 실제 문서의 열 항목이 제목으로 그려진다", () => {
+test("길잡이 재료: 실제 문서의 열두 항목이 제목으로 그려진다", () => {
   const data = howToData();
   assert.equal(data.title, "상황별 길잡이");
   const headings = [...data.html.matchAll(/<h3>(.+?)<\/h3>/g)].map((m) => m[1]);
@@ -173,7 +176,7 @@ test("길잡이 API: 기본 위치의 문서를 읽어 화면 재료를 준다",
   ).json();
   assert.equal(body.title, "상황별 길잡이");
   assert.equal(body.error, null);
-  assert.equal((body.html.match(/<h3>/g) || []).length, 12);
+  assert.equal((body.html.match(/<h3>/g) || []).length, 14);
   // 1번 항목의 세 길은 표 하나(머리줄 + 세 줄)로 그려진다.
   assert.equal((body.html.match(/<div class="dw-document-table">/g) || []).length, 1);
   assert.equal((body.html.match(/<tr>/g) || []).length, 4);

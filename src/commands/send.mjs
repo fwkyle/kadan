@@ -33,15 +33,15 @@ import {canReopen} from '../reopen.mjs';
 import {stdinBodyConflict} from '../stdin-body.mjs';
 import {assertNotSoloLinkedMail} from '../solo-guard.mjs';
 
-export function cmdSend(argv, flags) {
+export function cmdSend(argv, flags = {}) {
   return deliverMessage(argv, flags, 'send');
 }
 
-export function cmdMail(argv, flags) {
+export function cmdMail(argv, flags = {}) {
   return deliverMessage(argv, flags, 'mail');
 }
 
-export function cmdDispatch(argv, flags) {
+export function cmdDispatch(argv, flags = {}) {
   return deliverMessage(argv, flags, 'dispatch');
 }
 
@@ -69,7 +69,7 @@ function usage(command) {
 }
 
 function deliverMessage(argv, flags, command) {
-  if (command !== 'send' && flags.help) {
+  if (flags.help) {
     console.log(usage(command));
     return;
   }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { COMMANDS, LEGACY_ALIASES } from "../src/cli.mjs";
 import { ATTACH_NOTE, GROUPS, HIDDEN_COMMANDS, SHORT_LIST, coverageProblems, displayWidth } from "../src/command-help.mjs";
@@ -130,6 +130,36 @@ test("docs/commands.md에 최상위 명령이 모두 나온다", () => {
   for (const key of keys) {
     assert.ok(new RegExp(`\`kadan ${key}[ \`\\[|]`).test(commandsDoc), `commands.md에 없는 명령: ${key}`);
   }
+});
+
+// 새 홈에서 모든 명령에 --help를 붙여 본다. 문서의 "--help를 받지 않는" 목록은 이 실제 동작과 같아야 한다.
+// 새 명령이 --help를 무시하거나 홈을 만들면 여기서 걸린다.
+test("모든 명령의 --help는 새 홈을 만들지 않고, docs/commands.md의 --help 안내가 실제 동작과 같다", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-help-all-"));
+  const ignored = [], touched = [];
+  const check = key => new Promise((done, fail) => {
+    const home = path.join(base, key);
+    const env = { ...process.env, HOME: base, KADAN_HOME: home, KADAN_WINDOW: "none", KADAN_NOTIFY: "off" };
+    delete env.KADAN_ROLE;
+    const child = spawn(process.execPath, [cliPath, key, "--help"], { env, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.on("error", fail);
+    child.on("close", status => {
+      if (status !== 0 || stderr || !new RegExp(`kadan ${key}(?![a-z-])`).test(stdout)) ignored.push(key);
+      if (fs.existsSync(home)) touched.push(key);
+      done();
+    });
+  });
+  const queue = [...keys];
+  await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await check(queue.shift()); }));
+  const sentence = commandsDoc.match(/^- 모든 옵션은 명령이 직접 알려 준다\..*$/m)?.[0] ?? "";
+  assert.match(sentence, /`kadan <명령> --help`는 실행하지 않고 사용법만 보인다/);
+  const listed = sentence.match(/((?:`[a-z-]+`·?)+)는 `--help`를 받지 않는다/)?.[1] ?? "";
+  assert.deepEqual([...listed.matchAll(/`([a-z-]+)`/g)].map(m => m[1]).sort(), ignored.sort());
+  // watch-report는 --help에도 새 홈에 저장소를 만든다(남은 일). 고치면 이 목록을 비운다.
+  assert.deepEqual(touched.sort(), ["watch-report"]);
 });
 
 test("묶음 목록 줄은 정렬된 두 칸이다 — 한글을 2칸으로 센다", () => {

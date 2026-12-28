@@ -25,7 +25,7 @@ export function secretLines(env, home, name) {
   return [head, `  키: ${keys.length ? keys.join(", ") : "(없음)"}`, ...s.warnings.map((w) => `  ${w}`)];
 }
 
-export function cmdSecrets(argv, flags, { home = ledgerHome(), env = process.env, print = console.log } = {}) {
+export function cmdSecrets(argv, flags = {}, { home = ledgerHome(), env = process.env, print = console.log } = {}) {
   if (flags.help) return print(USAGE);
   const [action, name] = argv;
   if (action === "show" && argv.length <= 2) {

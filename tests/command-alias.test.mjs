@@ -133,13 +133,20 @@ test("저장 전환 중 쓰기 검사: swap은 옛 handover처럼 show·list만 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-rename-paused-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.writeFileSync(path.join(home, "storage-paused.json"), "{}");
-  // 입구 검사는 --help보다 먼저라, --help를 붙이면 명령 안쪽 저장 검사와 섞이지 않고 입구 규칙만 드러난다.
-  for (const args of [["--help"], ["선임", "--help"], ["accept", "--help"], ["abort", "--help"]]) {
+  // 모르는 옵션을 붙인다: 입구 검사를 건너뛰면 명령 안쪽 저장 검사 전에 옵션 오류로 끝나, 입구 규칙만 드러난다.
+  for (const args of [["--nope"], ["선임", "--nope"], ["accept", "--nope"], ["abort", "--nope"]]) {
     const result = runIn(home, ["swap", ...args]);
+    assert.equal(result.status, 1, args.join(" "));
     assert.match(result.stderr, /저장 전환 중/, args.join(" "));
     assert.deepEqual(runIn(home, ["handover", ...args]), result, args.join(" "));
   }
-  for (const args of [["show", "--help"], ["list", "--help"]]) {
+  for (const args of [["show", "--nope"], ["list", "--nope"]]) {
+    const result = runIn(home, ["swap", ...args]);
+    assert.match(result.stderr, /사용할 수 없는 옵션: nope/, args.join(" "));
+    assert.deepEqual(runIn(home, ["handover", ...args]), result, args.join(" "));
+  }
+  // --help는 어느 꼴이든 쓰기 검사를 건너뛰고 사용법을 낸다.
+  for (const args of [["--help"], ["선임", "--help"], ["accept", "--help"], ["show", "--help"], ["list", "--help"]]) {
     const result = runIn(home, ["swap", ...args]);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(runIn(home, ["handover", ...args]), result, args.join(" "));
@@ -161,7 +168,7 @@ test("옛 이름 회귀: --help·잘못된 호출·저장 전환 중의 종료 �
   assert.equal(runIn(home, ["advise", "하나", "둘"]).status, 1);
   assert.equal(runIn(home, ["reopen"]).status, 1);
   const statuses = OLD_HELP.map((old) => [old, runIn(paused, [old, "--help"]).status]);
-  assert.deepEqual(statuses, [["adopt", 0], ["handover", 1], ["advise", 0], ["wall", 0], ["reopen", 0]]);
+  assert.deepEqual(statuses, [["adopt", 0], ["handover", 0], ["advise", 0], ["wall", 0], ["reopen", 0]]);
 });
 
 test("옛 이름 회귀: Autopilot이 켜진 역할 세션에서도 막히지 않는다(막는 명령은 그대로 막힌다)", (t) => {
