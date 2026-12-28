@@ -391,3 +391,13 @@ test('교대: 끈 뒤 창 정리에서 예외가 나도 잠금이 남지 않고 
   assert.equal(rig.finish().phase, 'complete');
   assert.equal(rig.rows.filter(e => e.kind === 'stop').length, 1);
 });
+
+test('자기 세션을 끄는 명령은 복원 잠금을 쥐지 않은 채 넘기고, 분리된 꼬리가 잠금 안에서 끈다', () => {
+  let atHandoff, atStop;
+  const rig = stopRig('qa-자기종료', {onStop: () => { atStop = held(rig.lock); }});
+  const handoff = () => { atHandoff = held(rig.lock); return {logPath: '/log/qa'}; };
+  rig.run({selfStop: {isSelf: () => true, handoff}});
+  assert.deepEqual([atHandoff, held(rig.lock), rig.stops, rig.recorded()], [false, false, [], 0]);
+  assert.equal(rig.run({selfStop: null}).ok, true);
+  assert.deepEqual([atStop, held(rig.lock), rig.recorded()], [true, false, 1]);
+});
