@@ -44,6 +44,13 @@ export function sessionName(role) {
   return `kadan-${safe}`;
 }
 
+// 시작 기록이 한 번이라도 있거나 활성 책임 관계(계층표)에 있는 역할만 아는 역할이다. 오타를 조용히 저장하지 않으려는 구분.
+export function isKnownRole(entries, hierarchy, role) {
+  const session = sessionName(role);
+  if (entries.some(e => ['start', 'stop'].includes(e.kind) && (e.session === session || e.role === role))) return true;
+  return hierarchy != null && (Object.hasOwn(hierarchy, role) || Object.values(hierarchy).includes(role));
+}
+
 export function stripAnsi(text) {
   return text
     .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")

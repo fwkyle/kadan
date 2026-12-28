@@ -20,7 +20,7 @@ import {readDecisions} from './notify-threads.mjs';
 import {loadRemoteConfig} from './remote-access.mjs';
 import {readDecisionList} from './decision-reader.mjs';
 import {loadDecisionBodyFile, writeDecisionBody, decisionBodyContent} from './decision-body.mjs';
-import {isKnownRole} from './commands/send.mjs';
+import {isKnownRole} from './cli-basics.mjs';
 export {decisionSkipWarning} from './decision-reader.mjs';
 const supervisor=isSupervisorActor;
 const human=by=>isUserActor(by);

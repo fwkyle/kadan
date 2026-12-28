@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 
 const src = path.resolve(import.meta.dirname, '../src');
@@ -16,13 +16,13 @@ const files = fs.readdirSync(src, {recursive: true}).filter(file => file.endsWit
 const PROGRAMS = new Map([['senior-session-run.mjs', 2], ['watch-call-process.mjs', 2]]);
 const LANES = Math.min(4, os.availableParallelism());
 
+const {PATH, TMPDIR, KADAN_HOME} = process.env;
+const env = {PATH, ...(TMPDIR && {TMPDIR}), HOME: KADAN_HOME, KADAN_HOME, KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off',
+  KADAN_SOCKET: `kadan-test-import-${process.pid}`, TMUX_TMPDIR: KADAN_HOME};
 const load = file => new Promise(resolve => {
-  const {PATH, TMPDIR, KADAN_HOME} = process.env;
   const child = spawn(process.execPath,
     ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(path.join(src, file)).href)})`], {
-      cwd: KADAN_HOME, stdio: ['ignore', 'ignore', 'pipe'], timeout: 60_000,
-      env: {PATH, ...(TMPDIR && {TMPDIR}), HOME: KADAN_HOME, KADAN_HOME, KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off',
-        KADAN_SOCKET: `kadan-test-import-${process.pid}`, TMUX_TMPDIR: KADAN_HOME},
+      cwd: KADAN_HOME, stdio: ['ignore', 'ignore', 'pipe'], timeout: 60_000, env,
     });
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
@@ -42,4 +42,26 @@ test('src의 모든 모듈은 단독으로 불러와도 초기화 오류가 없�
   }));
   t.diagnostic(`모듈 ${files.length}개`);
   assert.deepEqual(failed, []);
+});
+
+// 우편함은 바닥을 보지 않는다(mailbox.mjs). 알림·결정을 거쳐 바닥까지 불러오면 바닥을 나중에 가짜로 바꾸는 시험이 진짜 바닥을 쓴다
+// (PR #684 CI, tests/mail-body.test.mjs). 실제로 읽힌 파일 목록으로 본다.
+test('우편함과 업무 상태 메시지를 불러와도 바닥 모듈은 읽히지 않는다', () => {
+  const loaded = file => {
+    const script = `import {registerHooks} from 'node:module';
+      const seen = [];
+      registerHooks({load(url, context, next) { seen.push(url); return next(url, context); }});
+      await import(${JSON.stringify(pathToFileURL(path.join(src, file)).href)});
+      console.log(JSON.stringify(seen));`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script],
+      {encoding: 'utf8', cwd: KADAN_HOME, env, timeout: 60_000});
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout).filter(url => url.startsWith('file:')).map(url => path.basename(url));
+  };
+  assert.ok(loaded('commands/send.mjs').includes('floor.mjs'), '바닥을 쓰는 모듈에서는 목록에 잡힌다');
+  for (const file of ['mailbox.mjs', 'work-status-message.mjs']) {
+    const files = loaded(file);
+    assert.ok(files.includes('operations-flow.mjs'), `${file}: 후속 판정까지 읽은 목록이다`);
+    assert.equal(files.includes('floor.mjs'), false, `${file}이 바닥을 불러온다`);
+  }
 });

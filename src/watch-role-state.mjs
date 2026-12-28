@@ -5,9 +5,8 @@ import {beginWatchReplay} from './watch-replay-metrics.mjs';
 import {randomUUID} from 'node:crypto';
 import {taskIdentity} from './task-identity.mjs';
 import {encodeMailValue, decodeMailValue} from './mail-view-store.mjs';
-import {startDigest} from './secretary-resume.mjs';
 import {isGenerationOutputLog} from './output-log.mjs';
-import {hasLaunchCmd} from './lifecycle-tail.mjs';
+import {hasLaunchCmd, startDigest} from './lifecycle-tail.mjs';
 
 const verified = new Map();
 // 저장한 세대·발령을 만든 규칙의 판. 규칙이 바뀌면 올려서 옛 상태를 원장으로 다시 만들게 한다.
