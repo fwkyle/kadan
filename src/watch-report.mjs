@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {appendLedger, readLedger, readWatchRequest, classifyLedgerEntry} from './ledger.mjs';
-import {assertWritable, transaction} from './storage.mjs';
+import {assertWritable, databaseIdentity, storageVersion, transaction} from './storage.mjs';
 import {CardStore} from './card-store.mjs';
 import {WorkStore} from './work-store.mjs';
 import {buildWatchScope,buildSupervisorScope} from './watch-scope.mjs';
@@ -58,6 +58,8 @@ export function bundleOf(report) {
 const AI_KINDS = ['watch-ai-request', 'watch-ai-report', 'watch-ai-retired', 'watch-ai-call', 'watch-ai-delivery'];
 // 보류 재확인이 직접 읽는 종류. 살아 있는 보고는 latestWatchReports가 따로 읽는다.
 const HELD_KINDS = ['watch-ai-request', 'watch-ai-report', 'watch-ai-delivery'];
+// 보류 보고 하나를 확인하는 동안 원장이 바뀌면 다시 확인하는 횟수(처음 포함). 다 쓰면 보류로 두고 다음 순회가 다시 본다.
+const HELD_CLAIM_TRIES = 3;
 // 그 카드를 가리키는 사건과 확정 인계만 추린 목록. 평범한 배열은 그대로다.
 // 이 데이터가 10배면? 손잡이는 그 카드의 사건 수와 인계 건수만큼만 읽는다.
 const cardEntries = (entries, addresses) => {
@@ -347,6 +349,42 @@ export class WatchReports {
     this.heldRetries.set(pending.requestId,{...held,count:known.count+1});
     return true;
   }
+  // 원장의 지금 위치. 확인하는 읽기보다 먼저 얻어야 그 사이 붙은 사건이 잠금 안에서 어긋남으로 보인다.
+  ledgerMark() { return `${databaseIdentity(this.home)}|${storageVersion(this.home)}`; }
+  // 보류 보고 하나를 이번 순회가 맡는다(전송 전 예약 또는 취소 기록). 확인은 원장 쓰기 잠금 밖에서 한다: 조회 캐시를 읽으므로 잠금 안에서
+  // 하면 캐시 잠금을 기다리는 동안 다른 프로세스의 원장 쓰기도 멈춘다. 잠금 안에서는 확인한 뒤 원장이 그대로인지만 보고 기록한다.
+  // 그 사이 무엇이든 붙었으면(회복·대체 보고, 질문 종료, 다른 감시기의 예약) 기록하지 않고 처음부터 다시 확인한다.
+  // 돌려주는 값: {state}(맡음. 이미 보류가 아니면 state는 null), 끝까지 못 맡았으면 null이고 보류는 그대로 남는다.
+  // 이 데이터가 10배면? 확인 한 번의 비용은 예전과 같고 횟수만 최대 HELD_CLAIM_TRIES배다. 잠금 안의 일은 원장 크기와 무관하다.
+  claimHeld(pending,parents,suppressedSupervisorSessions) {
+    assertWritable(this.home);
+    for(let tries=0;tries<HELD_CLAIM_TRIES;tries++) {
+      const mark=this.ledgerMark();
+      const state=this.heldState(pending,parents,suppressedSupervisorSessions);
+      if(!state)return {state};
+      const claimed=this.locked(()=>{
+        if(this.ledgerMark()!==mark)return false;
+        this.recordClaim(pending,state);
+        return true;
+      });
+      if(claimed)return {state};
+    }
+    return null;
+  }
+  recordClaim(pending,{valid,suppressed,sameActiveBundle,report}) {
+    const nowIso=new Date(this.now()).toISOString();
+    // 전송 전 예약: 여기서 중단되면 전달 불명확이며 다음 순회에 자동 재전송하지 않는다.
+    this.record({...pending,by:'watch',held:false,delivery:valid?'unknown':'cancelled',t:nowIso});
+    // 한도·선택 창 억제로 보류 보고를 취소할 때 같은 활성 묶음(중간에 notify:false 재확인이 끼어도 포함)이면 퇴역시켜,
+    // 한도가 풀린 뒤 새 응답장애 보고가 전달된 적 없는 옛 보고와 중복 판정(notify:false)으로 누락되지 않게 한다.
+    if(suppressed&&report&&sameActiveBundle) {
+      this.record({kind:'watch-ai-retired',by:'watch',key:report.key,requestId:report.requestId,
+        source:report.source,role:report.role,reason:'suppressed-by-limit',t:nowIso});
+      if(!normal(report.verdict)) this.record({kind:'alert',by:'watch',source:'watch-ai',requestId:report.requestId,
+        role:report.role,session:report.session,taskId:report.taskId,alertKind:report.verdict,level:report.level,
+        resolved:true,delivered:false,recipient:null,resolution:'suppressed-by-limit',t:nowIso});
+    }
+  }
   retryHeld(entries,parents,{suppressedSupervisorSessions=null}={}) {
     // 손잡이면 요청별 마지막 전달 기록을 접어 둔 표를 읽는다(보류가 아닌 요청은 빈 칸). 원장이 10배여도 주기마다 훑지 않는다.
     const folded=watchLedgerFold(entries,'deliveries');
@@ -357,28 +395,11 @@ export class WatchReports {
       // 세션 목록을 못 읽은 순회는 보류를 그대로 둔다(예약도 기록도 없다). 보류가 있는 순회에만 목록을 읽는다.
       try { seen.live??=this.liveSessions(); } catch { return; }
       if(this.stillHeld(pending,parents,suppressedSupervisorSessions,seen))continue;
+      const claim=this.claimHeld(pending,parents,suppressedSupervisorSessions);
+      if(!claim)continue;
       this.heldRetries.delete(pending.requestId);
-      let request,report;
-      this.locked(()=>{
-        const state=this.heldState(pending,parents,suppressedSupervisorSessions);
-        if(!state)return;
-        const {valid,suppressed,sameActiveBundle}=state;
-        ({request,report}=state);
-        const nowIso=new Date(this.now()).toISOString();
-        // 전송 전 예약: 여기서 중단되면 전달 불명확이며 다음 순회에 자동 재전송하지 않는다.
-        this.record({...pending,by:'watch',held:false,delivery:valid?'unknown':'cancelled',t:nowIso});
-        // 한도·선택 창 억제로 보류 보고를 취소할 때 같은 활성 묶음(중간에 notify:false 재확인이 끼어도 포함)이면 퇴역시켜,
-        // 한도가 풀린 뒤 새 응답장애 보고가 전달된 적 없는 옛 보고와 중복 판정(notify:false)으로 누락되지 않게 한다.
-        if(suppressed&&report&&sameActiveBundle) {
-          this.record({kind:'watch-ai-retired',by:'watch',key:report.key,requestId:report.requestId,
-            source:report.source,role:report.role,reason:'suppressed-by-limit',t:nowIso});
-          if(!normal(report.verdict)) this.record({kind:'alert',by:'watch',source:'watch-ai',requestId:report.requestId,
-            role:report.role,session:report.session,taskId:report.taskId,alertKind:report.verdict,level:report.level,
-            resolved:true,delivered:false,recipient:null,resolution:'suppressed-by-limit',t:nowIso});
-        }
-        if(!valid)request=null;
-      });
-      if(request){
+      if(claim.state?.valid){
+        const {request,report}=claim.state;
         const message=fs.readFileSync(path.join(request.evidencePath,'notification.txt'),'utf8');
         this.deliver(request,report,message,parents);
         seen={live:null,holds:new Map()};
