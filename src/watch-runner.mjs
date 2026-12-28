@@ -25,7 +25,8 @@ import { OFFLINE_REASONS } from "./watch-ai.mjs";
 import { aiFailureRuns, targetFailureDue, allFailureDue } from "./watch-ai-failures.mjs";
 import { buildWatchScope, buildSupervisorScope } from "./watch-scope.mjs";
 import { SupervisorHealth, observationContext, assessSupervisorLimits } from "./watch-supervisor-health.mjs";
-import { intendedStop } from "./lifecycle-tail.mjs";
+import { intendedStop, lastLifecycle, startPid } from "./lifecycle-tail.mjs";
+import { recoveryLockPath } from "./secretary-resume.mjs";
 import { sleepingNoticeTick } from "./watch-sleeping-notice.mjs";
 import { isAnswerWaiting, createSleepingScanner, sleepingRolesOf } from "./sleeping-questions.mjs";
 import { ProgressWatch, WORKER_RECHECK_MS } from "./watch-progress.mjs";
@@ -156,6 +157,20 @@ export function repoOfAlert(alert, identity) {
   if (!alert?.taskId) return undefined;
   const key = identity.resolve(alert.taskId).key ?? alert.taskId;
   return typeof key === 'string' && key.includes('/') ? key.split('/')[0] : undefined;
+}
+
+// 방금까지 살아 있던 세션이 사라졌거나 PID가 어긋났을 때, 의도한 재시작(kadan restart·claude refresh)의 틈이라는 근거가 있는가.
+// 근거는 이미 있는 값 둘이다: 재시작이 끄기 전부터 시작 기록까지 쥐는 역할별 복원 잠금(끈 직후 멈춤 기록 전에는 이것뿐이다),
+// 원장의 마지막 수명 기록(restart: true인 stop, 또는 관찰한 것과 다른 PID로 재시작한 start — 순회가 원장을 읽은 뒤 끝난 재시작).
+// 잠금을 먼저 보고 원장을 다시 읽는다: 잠금이 이미 풀렸으면 그 재시작의 기록은 모두 원장에 있다. 확인하지 못하면 근거 없음이다(가리지 않는다).
+// 이 데이터가 10배면? 작업자가 새로 사라진 순회에만 세션마다 원장을 한 번 다시 읽는다(판독기는 그 순회에 붙은 줄만 읽는다). 원장 쓰기는 없다.
+function restartUnderway({session, expectedPid, home, readEntries}) {
+  try {
+    if (fs.existsSync(recoveryLockPath(home, session))) return true;
+    const last = lastLifecycle(readEntries(), session);
+    if (last?.kind === "stop") return last.restart === true;
+    return Boolean(last?.restartOf) && String(startPid(last)) !== String(expectedPid);
+  } catch { return false; }
 }
 
 export async function runWatch({
@@ -673,6 +688,8 @@ export async function runWatch({
         if (!alert.session || observedSessions.has(alert.session)) return true;
         recordAlert(record, {...alert, kind:'감시제외'}, null, false, true);
         alertRecipients.delete(alert.id); deliveryFailures.delete(alert.id);
+        // 보류·재시도도 잊는다(흡수·해소와 같다). 남으면 같은 경보가 새로 열릴 때 보류 재시도로 읽힌다.
+        userRetries.delete(alert.id); pendingNudges.delete(alert.id); pendingAlerts.delete(alert.id);
         // 새 글·우편은 없다. 이미 올라간 사용자 글만 열린 모양으로 남지 않게 고친다.
         closeUserPosts(alert, closedPostText(alert, '감시제외'));
         return false;
@@ -690,7 +707,12 @@ export async function runWatch({
     const lap=name=>{const at=measure();stages[name]=at-lapAt;lapAt=at;};
     const scoped = scope ? [...roles.observations].filter(([s])=>scope.sessions.has(s)) : [...roles.observations];
     // 죽은 세션만 확인한다: 일부러 끈 것이면 작업자 감시도 죽음 경보를 내지 않는다(감독 점검과 같은 판정).
-    const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}] : [s,o]));
+    // 방금까지 살아 있던 세션이 사라졌거나 PID가 어긋났으면 재시작 틈인지도 본다(assessRoles가 한 순회만 봐준다).
+    const vanished = (s,o) => roleStates.get(s)?.alive===true
+      && (o.alive===false || (o.expectedPid!=null && String(o.pid)!==String(o.expectedPid)));
+    const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}]
+      : vanished(s,o) && restartUnderway({session:s, expectedPid:o.expectedPid, home:homeNow(), readEntries}) ? [s,{...o,restarting:true}]
+      : [s,o]));
     // 사람 선택 창(watch-choice-dialog.mjs): 읽은 모든 역할 화면에 결정식 판정을 돌린다. 슈퍼감독·비서(excluded)는 계정 창만 다룬다.
     // 계정 창은 조건이 맞으면 여기서 자동 선택한다(자동 행동 보류 중에는 누르지 않는다). 슈퍼감독 프로필 표는 창이 보인 주기에만 필요하고,
     // 원장 길이가 그대로면 다시 만들지 않는다(dialogExclusion — 거르지 않은 원장 배열 mailEntries의 길이가 기준이다).
@@ -1639,9 +1661,10 @@ export async function runWatch({
             let escalationTarget = failureRecipient;
             let escalationDelivered = false;
             try {
-              // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게). 키·창은 기존대로 없다.
+              // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게).
+              // 중복 막기 키는 바로 보내는 경보와 같다: 등급이 짧게 오가도 등급마다 10분에 한 통이다.
               // 원 경보 id와 글 장부 id도 넘겨, 풀리면 이 글도 '✅ 해결됨'으로 고친다.
-              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, undefined, undefined, undefined,
+              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, alertSendKey(alert), undefined, undefined,
                 undefined, alert.id, undefined, undefined,
                 alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), `alert:${alert.id}:${cycleAt}`,
                 route.basis === SUPER_FIRST_BASIS && failureRecipient === USER_RECIPIENT);

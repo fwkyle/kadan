@@ -149,3 +149,26 @@ test('닫힌 글 문구에는 해결을 뜻하는 말이 없고, 해결 문구�
   assert.equal(closedPostText({kind: '놀고 있음', session: S}, `idle:${S}:상위`), `상위 경보로 넘어감 — 놀고 있음 ${S}`);
   assert.equal(resolvedBody(alert), `세션 종료 의심 - 해소됨 ${S}`);
 });
+
+// KDN-TODO-1041: 상위 창에 못 보내 사용자에게 올린 '전달실패' 글에는 중복 막기 키가 없어, 등급이 오갈 때마다 새 글이 나갔다.
+// 감독이 1분마다 세션 없음(죽음·RED)과 PID 어긋남(모름·AMBER)을 오간다. 사용자에게 바로 가는 같은 경보는 등급마다 10분에 한 통이다.
+for (const [name, direct] of [['상위 전달 실패로 올린 경보', false], ['대조: 사용자에게 바로 가는 경보', true]]) {
+  test(`등급이 짧게 오가도 사용자 글은 등급마다 한 통이다 — ${name}`, async () => {
+    const w = await world(), BOSS = 'q-boss', TOP = 'q-top';
+    w.entries.unshift({kind: 'start', role: BOSS, session: `kadan-${BOSS}`, panePid: 2, t: iso(0)},
+      {kind: 'start', role: TOP, session: `kadan-${TOP}`, panePid: 3, t: iso(0)});
+    let minute = 0;
+    const bossPid = () => (minute < 2 ? 2 : minute % 2 ? 99 : null);
+    const out = await watch(w, {until: 10, superRole: direct ? null : TOP,
+      steps: Object.fromEntries(Array.from({length: 10}, (_, m) => [m, () => { minute = m; }])),
+      parents: new Map([[REV, BOSS], [BOSS, direct ? '@user' : TOP], ...(direct ? [] : [[TOP, '@user']])]),
+      sendAlert: () => { throw Object.assign(new Error('전달 실패(시험)'), {delivery: 'not-sent'}); },
+      floor: {read: () => working(minute), list: () => [{session: S, pid: 1}, {session: `kadan-${TOP}`, pid: 3},
+        ...(bossPid() ? [{session: `kadan-${BOSS}`, pid: bossPid()}] : [])]}});
+    assert.equal(out.rows.filter(([, kind]) => kind === '죽음' || kind === '모름').length, 8, '전제: 등급이 8번 바뀌었다');
+    const posts = w.posts().map(c => c.text);
+    assert.equal(posts.length, 2, posts.join('\n---\n'));
+    assert.match(posts[0], /세션 종료 의심/u);
+    assert.match(posts[1], /상태 확인 필요/u);
+  });
+}
