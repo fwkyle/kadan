@@ -8,6 +8,8 @@ import {spawnSync} from 'node:child_process';
 import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {withMailboxView} from '../src/mail-view.mjs';
+import {withLedgerView} from '../src/ledger-view.mjs';
+import {LEDGER_VIEW_VERSION} from '../src/ledger-view-store.mjs';
 import {mailStateSelect, storedMailLetter} from '../src/mail-view-store.mjs';
 import {mailboxLetters} from '../src/mailbox-state.mjs';
 import {taskIdentity, taskConnectionError} from '../src/task-identity.mjs';
@@ -117,4 +119,28 @@ test('실패한 수집은 투영과 우편 적용 위치를 함께 되돌리고 
   const resumed = equal(home);
   assert.ok(resumed.projectionApplied > 0);assert.ok(resumed.mailApplied > 0);
   assert.equal(resumed.letters[0].read, true);
+});
+
+// 조회 캐시 판(LEDGER_VIEW_VERSION)마다 watch_mail_completions의 모양. 이 표는 캐시 파일에 없을 때만 만들어지므로, 판을 올리지 않고
+// 모양만 바꾸면 이미 있는 파일은 옛 모양으로 남아 INSERT가 실패한다. 모양을 바꾸려면 판을 올리고 그 판의 줄을 새로 적는다(옛 줄은 고치지 않는다).
+const COMPLETION_SHAPES = {
+  3: ['CREATE INDEX watch_mail_completion_transfer ON watch_mail_completions(role, short_task)',
+    'CREATE TABLE watch_mail_completions (key TEXT PRIMARY KEY, role TEXT NOT NULL, short_task TEXT, full_key TEXT NOT NULL) WITHOUT ROWID'],
+};
+const shapeOf = db => db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='watch_mail_completions' AND sql IS NOT NULL")
+  .all().map(({sql}) => sql.replace(/\s+/g, ' ')).sort();
+
+test('watch_mail_completions 모양은 조회 캐시 판에 묶여 있다: 판을 올리지 않고 모양만 바꾸면 여기서 실패한다', () => {
+  const home = homeOf();appendStream(home, 'ledger.jsonl', question);read(home);
+  assert.deepEqual(withLedgerView(home, shapeOf), COMPLETION_SHAPES[LEDGER_VIEW_VERSION],
+    'watch_mail_completions 모양이 바뀌었으면 LEDGER_VIEW_VERSION을 올리고 COMPLETION_SHAPES에 새 판의 줄을 더한다');
+});
+
+test('같은 판의 캐시 파일에 옛 모양의 watch_mail_completions가 남아 있으면 다시 만들어지지 않고 완료 적용이 실패한다', () => {
+  const home = homeOf();appendStream(home, 'ledger.jsonl', question);read(home);
+  // 칸이 하나 적은 옛 모양을 흉내 낸다. 위 시험이 판과 모양을 묶는 이유다.
+  withLedgerView(home, db => db.exec(`DROP TABLE watch_mail_completions;
+    CREATE TABLE watch_mail_completions (key TEXT PRIMARY KEY, role TEXT NOT NULL, short_task TEXT) WITHOUT ROWID`));
+  appendStream(home, 'ledger.jsonl', {kind:'done', role:question.role, taskId:'task', result:'ok'});
+  assert.throws(() => read(home), /watch_mail_completions/);
 });

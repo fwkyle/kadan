@@ -12,6 +12,7 @@
 // 대기 시간 = 배정 → 시작. 마감 대기 = 결과 → 원장 확정(없으면 null).
 // 재작업 횟수는 결과 재등록이 아니라 티키타카 라운드로 센다: 같은 묶음(rallyId)의 앞선 라운드 수 = rallyRound − 1.
 import {effortOfCmd} from './card-center.mjs';
+import {startModel} from './cli-family.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
 import {advanceStart,hasLaunchCmd} from './lifecycle-tail.mjs';
 
@@ -45,7 +46,8 @@ export function buildLaunchIndex(entries) {
     const launch = {
       at: time(entry.t),
       harness: stripQuotes(entry.harness),
-      model: stripQuotes(entry.model),
+      // 모델 칸이 빈 옛 -m 시작 기록은 명령에서 읽는다(원장은 고치지 않는다). 그런 시작 기록에만 명령 해석이 한 번 든다.
+      model: stripQuotes(startModel(entry)),
       effort: effortOfCmd(entry.cmd),
       profile: entry.roleProfile ?? null,
       panePid: String(entry.panePid ?? entry.rottiePid ?? ''),

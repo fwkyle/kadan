@@ -1361,6 +1361,13 @@ export async function runWatch({
     if(!ledgerError){
       const sinceMs=e=>Number.isFinite(e?.at)?e.at:Date.parse(e?.t);
       const known=new Set(activeAlerts.map(a=>a.id));
+      // 교대 명령 한 줄에 쓰는 설정: 작업자·감독 한도 경보가 함께 쓰고 순회당 최대 1번만 읽는다(읽기 실패도 한 번, null이면 줄을 뺀다).
+      // 경보가 없으면 읽지 않는다. 순회 도중 바뀐 설정은 다음 순회에 반영된다.
+      let limitSettings;
+      const settingsForLimit=()=>{
+        if(limitSettings===undefined){try{limitSettings=readSettings(homeNow());}catch{limitSettings=null;}}
+        return limitSettings;
+      };
       for(const a of activeAlerts){
         if(a.kind!=='한도'||a.id.startsWith('supervisor-limit:')||restoredChecked.has(a.id))continue;
         try{
@@ -1384,21 +1391,19 @@ export async function runWatch({
         if(a.kind!=='한도'||a.ocx||known.has(a.id)||retrySessions.has(a.session))continue;
         restoredChecked.add(a.id);
         try{a.ocx=refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});}catch{}
-        // 교대 명령 한 줄: 경보를 만들 때마다 설정을 새로 읽고(작은 파일), 시작 기록은 이 순회가 이미 읽은 entries를 쓴다.
+        // 교대 명령 한 줄: 설정은 위 settingsForLimit이 순회당 한 번 읽고, 시작 기록은 이 순회가 이미 읽은 entries를 쓴다.
         // 경보 id에는 넣지 않는다 — 설정만 바뀌어 같은 경보가 다시 울리지 않는다. 읽기·계산 실패는 줄을 빼기만 한다.
         try{
-          a.fallbackLine=limitFallbackLine({alert:a,entries,settings:readSettings(homeNow()),ocx:a.ocx})??undefined;
+          a.fallbackLine=limitFallbackLine({alert:a,entries,settings:settingsForLimit(),ocx:a.ocx})??undefined;
         }catch{}
       }
       // 감독·슈퍼감독 한도 경보의 교대 명령 한 줄(`kadan swap`, watch-limit-fallback.mjs). 새 경보와 입력 보호로 보류돼 다시 보내는 경보에만 계산한다 —
-      // 보류 재전송은 이번 순회의 새 경보 객체로 보내므로 줄을 다시 붙여야 유지된다. 설정은 순회당 최대 1번만 읽고(읽기 실패도 한 번), 경보가 없으면 읽지 않는다.
+      // 보류 재전송은 이번 순회의 새 경보 객체로 보내므로 줄을 다시 붙여야 유지된다. 설정은 작업자 경보와 같은 settingsForLimit을 쓴다.
       // 감시기는 세션을 바꾸지 않고(ocx 새로고침도 부르지 않는다) 안내 문장만 만든다. 읽기·계산 실패는 줄을 빼기만 한다.
-      let supSettings;
       for(const a of supervisorLimitAlerts){
         if(known.has(a.id)&&!pendingAlerts.has(a.id))continue;
         try{
-          if(supSettings===undefined){try{supSettings=readSettings(homeNow());}catch{supSettings=null;}}
-          a.fallbackLine=limitFallbackLine({alert:a,entries,settings:supSettings,ocx:null})??undefined;
+          a.fallbackLine=limitFallbackLine({alert:a,entries,settings:settingsForLimit(),ocx:null})??undefined;
         }catch{}
       }
     }

@@ -126,6 +126,37 @@ test('카드 저장소: 닫힌 카드를 초안으로 되돌리면 이전 solo �
   assert.equal(cards.get(open).role, LEAD);
 });
 
+test('카드 저장소: 닫힌 카드를 hold로 되돌려도 이전 solo 담당만 비우고, 그 이름으로 solo를 다시 띄울 수 있다', () => {
+  const home = tmp('hold'), ctx = {home, by: '사람'}, cards = new CardStore(home);
+  const edit = (key, args) => cardCommand(['update', key], {revision: String(cards.get(key).revision), note: '변경', ...args}, ctx);
+  const nameRefusal = () => soloNameRefusal({role: SOLO, entries: readLedger(home), cards: cards.listSummaries(), env: {}});
+  const assigned = (id, role) => {
+    const {key} = cards.create({repo: 'r', id, repoPath: home, body: cardBody(home)});
+    edit(key, {role, board: 'qa', scope: '범위', status: 'assigned', ...RALLY});
+    return key;
+  };
+  const closing = {cancelled: {}, done: {}, superseded: {'replaced-by-text': '이어받은 일'}};
+  const soloCards = Object.keys(closing).map(status => [status, assigned(`card-${status}`, SOLO)]);
+  const [plain, open] = [assigned('card-plain', LEAD), assigned('card-open', SOLO)];
+  appendLedger(start(SOLO, 'solo'), home);
+  // 닫힌 적 없는 카드를 hold로 멈추는 것은 지금처럼 담당을 남긴다.
+  assert.equal(edit(open, {status: 'hold'}).role, SOLO);
+  edit(open, {status: 'cancelled'});
+  for (const [status, key] of soloCards) edit(key, {status, ...closing[status]});
+  assert.equal(nameRefusal(), null, '모두 닫힌 동안에는 걸리지 않는다');
+  for (const [status, key] of soloCards) {
+    assert.throws(() => edit(key, {status: 'hold', role: SOLO}), refused(/카드를 배정할 수 없다/u));
+    assert.equal(cards.get(key).status, status);
+    const held = edit(key, {status: 'hold'});
+    assert.deepEqual([held.status, held.role, held.board, cards.get(key).role], ['hold', null, 'qa', null], status);
+    assert.equal(nameRefusal(), null, status);
+  }
+  // 대조: solo가 아닌 담당은 남고, 조직 역할을 함께 적으면 그 역할이 담당이 된다.
+  edit(plain, {status: 'cancelled'});
+  assert.equal(edit(plain, {status: 'hold'}).role, LEAD);
+  assert.equal(edit(open, {status: 'hold', role: LEAD}).role, LEAD);
+});
+
 test('대시보드 폼 직접 호출: 업무 만들기·업무 수정·카드 수정이 solo 배정을 409로 거절하고 저장소는 그대로다', async () => {
   const home = tmp('dashboard'), handler = createCenterHandler(home), works = new WorkStore(home), cards = new CardStore(home);
   appendLedger(start(SOLO, 'solo'), home);

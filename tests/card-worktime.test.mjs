@@ -128,6 +128,23 @@ test('cmd가 있는 start가 없거나 그 시각을 품는 창이 없으면 모
   assert.equal(modelAt(noModel,'worker-a',T0+MIN).reason,'no-model');
 });
 
+test('모델 칸이 빈 옛 -m 시작 기록은 명령에서 모델을 읽고, 기록된 모델 칸과 --model 규칙은 그대로다',()=>{
+  const old=(minutes,cmd,extra={})=>({kind:'start',role:'worker-a',t:at(minutes),cmd,panePid:'100',...extra});
+  const read=(...entries)=>modelAt(index(entries),'worker-a',T0+MIN);
+  assert.equal(read(old(0,'codex -m gpt-6-sol')).model,'gpt-6-sol');
+  const quoted=read(old(0,'codex -m "gpt-6-sol" -c model_reasoning_effort="high"',{harness:'codex'}));
+  assert.deepEqual([quoted.state,quoted.harness,quoted.model,quoted.effort],['known','codex','gpt-6-sol','high']);
+  // 기록된 모델 칸이 먼저이고, 둘러싼 따옴표는 지금처럼 벗긴다.
+  assert.equal(read(old(0,'codex -m gpt-6-sol',{model:'gpt-6-astra'})).model,'gpt-6-astra');
+  assert.equal(read(old(0,'omo --model "kimi/k3[1m]"',{model:"'kimi/k3[1m]'"})).model,'kimi/k3[1m]');
+  // 모델 칸이 비었는데 명령에 --model이 있으면 읽지 않는다(shortOptionModel의 규칙 그대로).
+  assert.equal(read(old(0,'codex --model gpt-6-sol')).reason,'no-model');
+  // 재시작 판정도 읽은 모델로 한다: 같은 모델이면 하나로 정하고, 다르면 모름이다.
+  const later=(cmd,extra)=>modelAt(index([old(0,'codex -m gpt-6-sol'),old(5,cmd,extra),stop('worker-a',60)]),'worker-a',T0+10*MIN);
+  assert.equal(later('codex -m gpt-6-sol',{model:'gpt-6-sol'}).model,'gpt-6-sol');
+  assert.equal(later('codex -m gpt-6-astra').reason,'restarted');
+});
+
 test('창 안에서 다른 모델로 다시 시작(중간 stop 기록 없음)되면 어느 쪽인지 단정하지 않고 모름이다',()=>{
   const dead=index([launch('worker-a',0,opus),launch('worker-a',20,sonnet,{panePid:'200'}),stop('worker-a',60)]);
   assert.equal(modelAt(dead,'worker-a',T0+30*MIN).reason,'restarted');

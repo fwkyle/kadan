@@ -1,10 +1,16 @@
-// 한도 경보에 붙는 교대 명령 한 줄(kadan/work-limit-fallback PR B). 순수 함수만 시험한다: 설정·원장 항목은 손으로 만든 값이다.
+// 한도 경보에 붙는 교대 명령 한 줄(kadan/work-limit-fallback PR B). 설정·원장 항목은 손으로 만든 값이다.
+// 끝의 runWatch 시험만 가짜 바닥으로 감시 순회를 돌려 설정 읽기 횟수를 센다(TODO:KDN-TODO-948). 나머지는 순수 함수만 부른다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {limitFallbackLine} from '../src/watch-limit-fallback.mjs';
 import {ocxStillLimited} from '../src/ocx-refresh.mjs';
 import {formatAlertBody} from '../src/watch-alert-body.mjs';
+import {settingsPath} from '../src/runner-settings.mjs';
+import {runWatch} from '../src/watch-runner.mjs';
 
 const RUNNERS = {
   codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'},
@@ -207,5 +213,84 @@ test('강도가 빈 후보는 건너뛰고 그다음 후보를 안내한다. 남
     assert.equal(at(entry, [bare(OPUS), bare(SONNET)]), null, `${name}: 남은 후보 없음`);
     assert.match(at(entry, [bare(DEEP), SONNET]) ?? '(없음)', /--fallback 1 /, `${name}: 강도 자리가 없는 틀`);
     assert.match(at(entry, [OPUS, SONNET]) ?? '(없음)', /--fallback 1 /, `${name}: 강도가 있는 1번`);
+  }
+});
+
+// ---- 감시 순회의 설정 읽기 횟수(TODO:KDN-TODO-948) ----
+const LIMIT_SCREEN = JSON.parse(fs.readFileSync(new URL('./fixtures/claude-limit-screens.json', import.meta.url), 'utf8'))['pos-plain'];
+const IDLE_SCREEN = '⏺ 결과를 기다립니다.\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on';
+const EPOCH = Date.parse('2026-12-02T03:00:00Z');
+const stampOf = minute => new Date(EPOCH + minute * 60_000).toISOString();
+
+// limitFrom: 역할 → 한도 화면이 뜨기 시작하는 분. settingsAt(분): 그 순회 직전에 쓸 설정 파일 글(null이면 그대로 둔다).
+async function watchLimits(t, {limitFrom, settingsAt, until = 4}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-limit-settings-')), file = settingsPath(home);
+  const write = minute => { const text = settingsAt(minute); if (text != null) fs.writeFileSync(file, text); };
+  const profiles = {'qa-worker': 'worker', 'qa-worker-2': 'worker', 'qa-boss': 'conductor', 'qa-top': 'super'};
+  const starts = Object.entries(profiles).map(([role, roleProfile], i) =>
+    start(role, OPUS, {roleProfile, panePid: i + 1, harness: 'claude', model: OPUS.model, t: stampOf(0)}));
+  const workers = ['qa-worker', 'qa-worker-2'];
+  const cards = workers.map((role, i) => ({id: `task-${i}`, key: `qa/task-${i}`, role, board: 'qa', status: 'assigned',
+    workType: 'execution', activity: 'running', activityRole: role, activityAt: stampOf(0), at: stampOf(0)}));
+  const entries = [...starts, ...workers.map((role, i) => ({kind: 'send', role, session: `kadan-${role}`,
+    taskId: `task-${i}`, executionKey: `qa/task-${i}`, by: 'qa-boss', t: stampOf(0)}))];
+  let minute = 0;
+  const reads = {}, sent = [], controller = new AbortController(), readFile = fs.readFileSync;
+  const spy = t.mock.method(fs, 'readFileSync', (target, ...rest) => {
+    if (target === file) reads[minute] = (reads[minute] ?? 0) + 1;
+    return readFile(target, ...rest);
+  });
+  write(0);
+  try {
+    // 프로세스 확인도 같은 파일을 읽는다. 간격을 무한으로 두면 시작 순회(0분)에 한 번만 읽으므로, 한도 화면은 1분부터 띄운다.
+    await runWatch({home, signal: controller.signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000, processEveryMs: Infinity,
+      parents: new Map([['qa-worker', 'qa-boss'], ['qa-worker-2', 'qa-boss'], ['qa-boss', 'qa-top'], ['qa-top', '@user']]),
+      routes: new Map(), superRole: 'qa-top', now: () => EPOCH + minute * 60_000,
+      floor: {name: 'fake', alive: () => true, list: () => starts.map(s => ({session: s.session, pid: s.panePid})),
+        read: session => (minute >= (limitFrom[session.slice('kadan-'.length)] ?? Infinity) ? LIMIT_SCREEN : IDLE_SCREEN)},
+      readEntries: () => [...entries], readCards: () => cards, readWorks: () => [],
+      sendAlert: (role, message) => { if (/한도/u.test(message) && !/해소/u.test(message)) sent.push({minute, role, message}); },
+      sendNudge: () => {}, record: e => { entries.push({...e, t: stampOf(minute)}); },
+      spawn: () => ({status: 0, stdout: ''}), print: () => {},
+      sleep: async () => { if (++minute >= until) controller.abort(); else write(minute); }});
+  } finally { spy.mock.restore(); }
+  return {reads, sent, about: role => sent.filter(s => s.message.includes(`한도 kadan-${role} `))};
+}
+const settingsText = (worker, conductor = []) => JSON.stringify(settings({roles: {conductor: OPUS}, fallback: {worker, conductor}}));
+
+test('runWatch: 한 순회에 작업자 한도 경보가 2건이어도 설정은 한 번만 읽고 두 경보 모두 교대 줄을 붙인다', async t => {
+  const r = await watchLimits(t, {limitFrom: {'qa-worker': 1, 'qa-worker-2': 1}, settingsAt: m => (m ? null : settingsText([GPT2]))});
+  assert.equal(r.sent.length, 2, JSON.stringify(r.sent));
+  assert.equal(new Set(r.sent.map(s => s.minute)).size, 1, '같은 순회의 경보다');
+  for (const role of ['qa-worker', 'qa-worker-2']) assert.match(r.about(role)[0].message, /대체 후보 1번 있음/u);
+  assert.deepEqual(r.reads, {0: 1, [r.sent[0].minute]: 1}, '경보가 난 순회에 한 번만 읽고, 그 뒤 순회에는 읽지 않는다(0분은 프로세스 확인)');
+});
+
+test('runWatch: 작업자와 감독이 같은 순회에 한도에 걸려도 설정은 한 번만 읽고 각자의 교대 줄은 그대로다', async t => {
+  const r = await watchLimits(t, {limitFrom: {'qa-worker': 1, 'qa-worker-2': 1, 'qa-boss': 1},
+    settingsAt: m => (m ? null : settingsText([GPT2], [GPT2]))});
+  assert.match(r.about('qa-worker')[0].message, /대체 후보 1번 있음 .*kadan start /u);
+  assert.match(r.about('qa-worker-2')[0].message, /대체 후보 1번 있음 .*kadan start /u);
+  assert.match(r.about('qa-boss')[0].message, /대체 후보 1번 있음 .*kadan swap qa-boss /u);
+  assert.deepEqual(r.reads, {0: 1, 1: 1});
+});
+
+test('runWatch: 설정을 읽지 못해도 한도 경보는 교대 줄 없이 그대로 나가고, 그 순회에 다시 읽지 않는다', async t => {
+  const r = await watchLimits(t, {limitFrom: {'qa-worker': 1, 'qa-worker-2': 1, 'qa-boss': 1}, settingsAt: m => (m ? null : '{깨진 파일')});
+  for (const role of ['qa-worker', 'qa-worker-2', 'qa-boss']) {
+    assert.equal(r.about(role).length, 1, role);
+    assert.doesNotMatch(r.about(role)[0].message, /대체 후보/u, role);
+  }
+  assert.deepEqual(r.reads, {0: 1, 1: 1});
+});
+
+test('runWatch: 순회 사이에 바뀐 설정은 다음 순회의 한도 경보에 반영된다(실패한 읽기도 이어 쓰지 않는다)', async t => {
+  for (const first of [settingsText([]), '{깨진 파일']) {
+    const r = await watchLimits(t, {limitFrom: {'qa-worker': 1, 'qa-worker-2': 2}, until: 5,
+      settingsAt: m => (m === 0 ? first : m === 2 ? settingsText([GPT2]) : null)});
+    const [before, after] = [r.about('qa-worker')[0], r.about('qa-worker-2')[0]];
+    assert.ok(before.minute < 2 && after.minute >= 2, JSON.stringify(r.sent));
+    assert.doesNotMatch(before.message, /대체 후보/u);
+    assert.match(after.message, /대체 후보 1번 있음/u);
   }
 });

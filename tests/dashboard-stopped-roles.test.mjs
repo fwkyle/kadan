@@ -189,7 +189,7 @@ test("[T5][T6][T8] 현황 sleeping은 잠든 역할 이름이고, stopped는 그
   nap(f, "사라짐");
   nap(f, "꺼짐-빈손", 2);
   // 지도 역할(관계표·열린 실행 담당·경보 대상)이 아닌 잠든 역할도 sleeping에는 싣는다.
-  appendLedger({ kind: "start", role: "표밖-잠든", session: "kadan-표밖-잠든", panePid: "900", cmd: "claude --model sonnet", by: "사람", t: at(5) }, f.home);
+  appendLedger({ kind: "start", role: "표밖-잠든", session: "kadan-표밖-잠든", panePid: "900", cmd: "claude --model sonnet", harness: "claude", model: "sonnet", by: "사람", t: at(5) }, f.home);
   nap(f, "표밖-잠든", 3);
   // 잠재움 줄 뒤에 그 이름의 세션이 살아 있으면(카단 밖에서 뜸) sleeping에 없다.
   nap(f, "살아있음", 4);
@@ -201,7 +201,7 @@ test("[T5][T6][T8] 현황 sleeping은 잠든 역할 이름이고, stopped는 그
   assert.deepEqual(Object.keys(after), Object.keys(before), "칸은 잠든 역할이 없을 때도 있다");
   const index = Object.keys(after).indexOf("sleeping");
   assert.equal(Object.keys(after)[index - 1], "stopped", "sleeping은 stopped 옆에 더한 칸이다");
-  // 잠재움 칸을 모르는 원장(sleep 칸을 뗀 같은 줄)과 견주면 sleeping 말고는 같은 값이다 — 기존 칸의 뜻·값 불변.
+  // 잠재움 칸을 모르는 원장(sleep 칸을 뗀 같은 줄)과 견주면 sleeping과 그것을 재료로 쓰는 칸 말고는 같은 값이다 — 기존 칸의 뜻·값 불변.
   const { sleeping, collectedAt, ...rest } = after;
   const plainEntries = readLedger(f.home).map(({ sleep, ...entry }) => entry);
   const alive = Object.fromEntries(ALIVE.map((role) => [`kadan-${role}`, { session: `kadan-${role}`, alive: true, pid: pidOf(role) }]));
@@ -209,8 +209,11 @@ test("[T5][T6][T8] 현황 sleeping은 잠든 역할 이름이고, stopped는 그
   const { sleeping: none, collectedAt: stamp, ...old } = status({ ...snapshotOf(f), entries: plainEntries, tree,
     center: buildCardCenter({ cards: f.cards.list(), entries: plainEntries, tree, runtimeKnown: true, now }) });
   assert.deepEqual(none, []);
-  // 슈퍼감독 줄의 sleeping도 새 칸이다. 그 칸을 떼고 견준다.
-  const bare = (data) => ({ ...data, supervisors: { ...data.supervisors,
+  // lastRuns는 지도 밖 역할도 잠들어 있으면 싣는다(src/dashboard/summary.mjs lastRuns, 2026-12-23). 잠재움 칸이 없으면 그 줄만 없다.
+  assert.deepEqual(after.lastRuns["표밖-잠든"], { harness: "claude", model: "sonnet" });
+  assert.equal("표밖-잠든" in old.lastRuns, false);
+  // 슈퍼감독 줄의 sleeping도 새 칸이다. 그 칸과 lastRuns의 지도 밖 잠든 역할을 떼고 견준다.
+  const bare = ({ lastRuns: { "표밖-잠든": offMap, ...runs }, ...data }) => ({ ...data, lastRuns: runs, supervisors: { ...data.supervisors,
     items: data.supervisors.items.map(({ sleeping: flag, ...item }) => item) } });
   assert.deepEqual(bare(rest), bare(old));
 });
