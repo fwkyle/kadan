@@ -76,6 +76,32 @@ test('KDN-TODO-1033: 카드가 완료되면 그 카드의 진행 점검 연속 �
   assert.equal(runs([stall(0), done(-9999, 't'), stall(90)]).target('stall:a:').count, 2);
 });
 
+test('KDN-TODO-1108: 같은 실행은 표기(taskId)가 달라도 대상 하나로, 다른 실행은 짧은 ID가 같아도 따로 센다', () => {
+  const fail = (minute, taskId, executionKey) => call(minute, 'a', 'timeout', {source: 'progress', taskId, ...(executionKey ? {executionKey} : {})});
+  const runs = entries => aiFailureRuns(entries, epoch + 90 * MIN), twice = {count: 2, since: epoch};
+  // 겹치기 전 `t`와 겹친 뒤 `r/t`는 같은 실행이다. 어느 표기로 물어도 같은 답이고 전체 집계에서도 대상 하나다.
+  const same = runs([fail(0, 't', 'r/t'), fail(60, 'r/t', 'r/t')]);
+  assert.deepEqual([same.target('progress:a:t'), same.target('progress:a:r/t'), same.all.targets.size], [twice, twice, 1]);
+  const twins = runs([fail(0, 't', 'r/t'), fail(30, 'r/t', 'r/t'), fail(60, 'r2/t', 'r2/t')]);
+  assert.deepEqual([twins.target('progress:a:r/t').count, twins.target('progress:a:r2/t').count, twins.all.targets.size], [2, 1, 2]);
+  // 주소 칸이 없는 옛 줄: 뒤에 같은 표기로 남은 새 줄의 실행으로 잇는다. 새 줄이 없으면 지금처럼 표기로 센다.
+  const mixed = runs([fail(0, 't'), fail(60, 't', 'r/t')]);
+  assert.deepEqual([mixed.target('progress:a:t'), mixed.all.targets.size], [twice, 1]);
+  assert.deepEqual(runs([fail(0, 't'), fail(60, 't')]).target('progress:a:t'), twice);
+});
+
+test('KDN-TODO-1108: 완료는 정식 실행 주소로 맞춘다. 짧은 ID만 같은 다른 저장소 카드의 완료는 끊지 않는다', () => {
+  const fail = (minute, taskId, over = {executionKey: 'r/t'}) => call(minute, 'a', 'timeout', {source: 'progress', taskId, ...over});
+  const done = (taskId, over = {}) => ({kind: 'done', role: 'a', taskId, result: 'ok', t: at(60), ...over});
+  const count = (row, id, over) => aiFailureRuns([fail(0, 't', over), fail(30, 't', over), row, fail(90, id, over)], epoch + 90 * MIN)
+    .target(`progress:a:${id}`).count;
+  assert.equal(count(done('t', {executionKey: 'r2/t'}), 't'), 3, '다른 저장소 카드의 완료');
+  assert.equal(count(done('r/t', {executionKey: 'r/t'}), 'r/t'), 1, '겹친 뒤 정식 주소로 남은 완료가 겹치기 전 실패도 끊는다');
+  assert.equal(count(done('t', {executionKey: 'r/t'}), 't'), 1);
+  assert.equal(count(done('t'), 't'), 1, '주소 칸이 없는 옛 완료는 지금처럼 짧은 ID로 맞춘다');
+  assert.equal(count(done('t', {executionKey: 'r/t'}), 't', {}), 1, '주소 칸이 없는 옛 호출도 지금처럼 맞춘다');
+});
+
 test('아직 원장 배열에 없는 이번 호출 기록을 맨 뒤에 붙여 센다', () => {
   const entries = [call(0, 'a', 'timeout')];
   const extra = [{kind: 'watch-ai-call', source: 'supervisor-health', role: 'a', taskId: null, reason: 'report-error', requestId: null, t: at(60)}];

@@ -647,7 +647,7 @@ export async function runWatch({
       const progressFailures = [...judgeFailures].filter(([key]) => key.startsWith('progress:'));
       if (progressFailures.length) {
         const identity = taskIdentity(cards);
-        // 새 오류에는 점검한 카드의 정식 주소가 있다. 재시작해 복원한 오류에는 없어, 짧은 ID가 한 카드를 가리키는 동안 적어 둔다.
+        // 오류와 그 경보 줄에는 점검한 카드의 정식 주소가 있다. 주소 칸이 없던 옛 줄에서 복원한 오류만 짧은 ID가 한 카드를 가리키는 동안 적어 둔다.
         // 뒤에 다른 저장소에 같은 짧은 ID 카드가 생겨도 그 카드로 읽지 않는다.
         for (const [, failure] of progressFailures) failure.executionKey ??= identity.resolve(failure.taskId).key;
         const names = (card, failure) => failure.executionKey ? card.key === failure.executionKey
@@ -915,7 +915,12 @@ export async function runWatch({
         ||(job.candidate.source==='supervisor-health'&&suppressedSupervisorAI.has(job.candidate.session)))continue;
       for(const recipient of result.deliveredRecipients||[])aiRecipients.add(recipient);
       if(result.deliveredRecipients?.length)print(`[${watchAILabel(job.candidate.source)}] ${job.candidate.role} 보고 전달 → ${result.deliveredRecipients.join(', ')} (호출 ${result.requestId})`);
-      const failure=(reason,run=null)=>judgeFailures.set(job.key,{id:`ai-call:${job.key}`,kind:'감시AI오류',level:'AMBER',role:job.candidate.role,
+      // 같은 실행의 열린 진행 점검 오류가 있으면 그 키를 이어 쓴다: 다른 저장소에 같은 짧은 ID 카드가 생기면 같은 실행의
+      // 표기가 `a`에서 `r/a`로 바뀌어, 새 키로만 보면 앞서 연 경보를 닫지 못하고 하나 더 연다.
+      const execution=job.candidate.source==='progress'?job.candidate.executionKey:null;
+      const errorKey=(execution&&[...judgeFailures].find(([key,f])=>key.startsWith('progress:')&&f.role===job.candidate.role
+        &&f.executionKey===execution)?.[0])||job.key;
+      const failure=(reason,run=null)=>judgeFailures.set(errorKey,{id:`ai-call:${errorKey}`,kind:'감시AI오류',level:'AMBER',role:job.candidate.role,
         session:job.candidate.session,taskId:job.candidate.taskId,source:job.candidate.source,reason,
         ...(job.candidate.executionKey?{executionKey:job.candidate.executionKey}:{}),
         ...(run?{failCount:run.count,failMinutes:Math.floor((cycleAt-run.since)/60_000)}:{}),
@@ -931,7 +936,7 @@ export async function runWatch({
       if(result.ok){
         // 건너뛴 점검(책임이 사라져 요청을 만들지 않음)은 성공한 점검이 아니다. 열린 경보를 닫지 않는다.
         if(!result.skipped){
-          judgeFailures.delete(job.key);toolDownAlert=null;
+          judgeFailures.delete(errorKey);toolDownAlert=null;
           // 진행 점검은 정체가 풀린 역할에만 부른다. 성공했으면 더 부르지 않을 정체 점검의 오류도 함께 닫는다.
           if(job.candidate.source==='progress')judgeFailures.delete(`stall:${job.candidate.role}:`);
         }
@@ -943,7 +948,8 @@ export async function runWatch({
       const unrecorded=[];
       if(!result.requestId){
         const call={kind:'watch-ai-call',by:'watch',requestId:null,role:job.candidate.role,session:job.candidate.session,
-          source:job.candidate.source,taskId:job.candidate.taskId??null,reason:result.reason,t:new Date(cycleAt).toISOString()};
+          source:job.candidate.source,taskId:job.candidate.taskId??null,reason:result.reason,t:new Date(cycleAt).toISOString(),
+          ...(job.candidate.executionKey?{executionKey:job.candidate.executionKey}:{})};
         // 기록에 실패해도 이번 실패는 센다. 기록 오류가 나머지 결과 처리를 끊지 않게 한다.
         try{record(call);}catch(error){print(`[watch] 점검 호출 기록 실패: ${error.message}`);}
         unrecorded.push(call);
@@ -960,7 +966,7 @@ export async function runWatch({
           failCount:runs.all.count,failTargets:runs.all.targets.size,failMinutes:Math.floor((cycleAt-runs.all.since)/60_000)};
       }
       // 이미 열린 대상별 경보는 사유가 바뀌어도 그대로 둔다(이어지는 장애에서 사유만 바뀔 때 다시 알리지 않는다).
-      else if(targetFailureDue(run,cycleAt)&&!toolDownAlert){if(!judgeFailures.has(job.key))failure(result.reason,run);}
+      else if(targetFailureDue(run,cycleAt)&&!toolDownAlert){if(!judgeFailures.has(errorKey))failure(result.reason,run);}
       else print(`[감시sh ${clockTime(cycleAt)}] 점검 도구 오류(기록만) ${job.candidate.role}: ${result.reason}, 연속 ${run.count}회 — 사람에게 알리지 않음`);
     }
     // 완료후보는 정상 완료 처리에 시간을 준다. 화면에서 사라져도 done을 재확인한다.

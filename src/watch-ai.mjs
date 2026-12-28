@@ -101,7 +101,9 @@ export class WatchAI {
       judgeSource:judge?'settings':'profile',
       // 기계 공통(machine 칸)에서 읽은 값이면 settingsPreset은 null이고 settingsScope: 'machine'이 붙는다. 프리셋 값이면 지금 그대로다.
       ...(judge?{fallbackIndex:judge.fallbackIndex,settingsRevision:judge.revision,...settingsCells(judge)}:{}),
-      ...(settingsError?{settingsError}:{}),...(previous?{previousRequestId:previous.requestId,previousReason:previous.reason}:{})};
+      ...(settingsError?{settingsError}:{}),...(previous?{previousRequestId:previous.requestId,previousReason:previous.reason}:{}),
+      // 진행 점검만 정식 실행 주소를 준다. taskId 표기는 다른 저장소에 같은 짧은 ID 카드가 생기면 바뀐다.
+      ...(context.executionKey?{executionKey:context.executionKey}:{})};
     this.reports.record(call);
     const d=receipt?.delivery;
     // judgeNotify: 기록된 판정이 사람에게 알리라고 한 것인가. 판정 낱말이 정상(입력대기)이어도 보고 저장소가 알릴 문제로

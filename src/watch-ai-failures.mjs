@@ -17,29 +17,43 @@ export const LOOKBACK_MS = 24 * 60 * 60_000;
 // 실패로도 성공으로도 세지 않는 사유: 취소, 맥북 잠자기, 인터넷 없음(인터넷 없음은 러너의 기존 3번 규칙이 따로 본다).
 const NEUTRAL = new Set(['cancelled', 'slept', 'network']);
 export const aiTargetKey = call => `${call.source}:${call.role}:${call.taskId || ''}`;
+// 줄이 가리키는 정식 실행 주소. 주소 칸(executionKey)이 없던 옛 줄도 taskId가 정식 주소면 안다. 짧은 ID뿐이면 모른다(null).
+const addressOf = row => row.executionKey || (row.taskId?.includes('/') ? row.taskId : null);
 
 // entries: 이번 주기에 이미 읽은 원장(시간 순). extra: 아직 그 배열에 없는 이번 호출 기록(있으면 맨 뒤에 붙여 센다).
 // 점검 하나는 대체 후보 시도까지 묶어 한 번으로 센다: 뒤 시도의 previousRequestId가 가리키는 앞 시도는 세지 않는다.
 // 카드가 완료되면(done) 그 카드의 진행 점검 연속 실패를 거기서 끊는다: 다시 발령된 카드도 기준을 처음부터 센다. 완료한 역할은 가리지 않는다 —
 // 같은 역할의 재발령은 발령 검사가 막고(card-store.mjs checkSend), 다른 역할이 완료한 카드가 앞 역할로 돌아오는 길이 남는다.
+// 진행 점검의 대상은 정식 실행 주소로 묶는다: 같은 역할에 다른 저장소의 같은 짧은 ID 카드가 겹치면 같은 실행의 표기(taskId)가
+// `a`에서 `r/a`로 바뀐다. 주소를 모르는 옛 줄은 뒤에 같은 표기로 남은 줄의 실행으로 잇고, 그런 줄이 없으면 표기 그대로 센다.
 // 돌려주는 값: target(key) → {count, since} (그 대상의 끝에서부터 연속 실패), all → {count, targets, since} (대상 무관 연속 실패).
 export function aiFailureRuns(entries, now, extra = []) {
-  const targets = new Map(), closed = new Set(), continued = new Set(), finished = new Set();
+  const targets = new Map(), closed = new Set(), continued = new Set();
+  const groups = new Map(), addresses = new Map(); // 대상 키(aiTargetKey) → 마지막 줄의 묶음 / 가장 가까운 뒤 줄의 정식 주소
+  // 완료: 정식 주소를 아는 것 / 짧은 ID뿐인 것 / 적힌 표기 전부(주소를 모르는 옛 호출과 맞춘다)
+  const finished = {addresses: new Set(), unaddressed: new Set(), names: new Set()};
   const all = {count: 0, targets: new Set(), since: null};
   let allOpen = true;
   const visit = call => {
+    const name = aiTargetKey(call), progress = call.source === 'progress';
+    if (progress && addressOf(call)) addresses.set(name, addressOf(call));
+    const address = progress ? addresses.get(name) : null;
+    const key = address ? aiTargetKey({...call, taskId: address}) : name;
+    if (!groups.has(name)) groups.set(name, key);
     if (call.previousRequestId) continued.add(call.previousRequestId);
     if (call.requestId && continued.has(call.requestId)) return; // 같은 점검의 앞 시도
     if (NEUTRAL.has(call.reason)) return;
-    const key = aiTargetKey(call), at = Date.parse(call.t), failed = call.reason !== 'reported';
+    const at = Date.parse(call.t), failed = call.reason !== 'reported';
     if (!failed) {
       allOpen = false; closed.add(key);
       // 진행 점검이 성공하면 감시기가 같은 역할의 정체 점검 오류도 닫는다. 그 앞의 실패를 이어 세면 한 번 실패로 바로 다시 열린다.
-      if (call.source === 'progress') closed.add(aiTargetKey({source: 'stall', role: call.role}));
+      if (progress) closed.add(aiTargetKey({source: 'stall', role: call.role}));
       return;
     }
     if (allOpen) { all.count += 1; all.targets.add(key); if (Number.isFinite(at)) all.since = at; }
-    if (!closed.has(key) && !(call.source === 'progress' && finished.has(call.taskId))) {
+    const ended = progress && (address ? finished.addresses.has(address) || finished.unaddressed.has(call.taskId)
+      : finished.names.has(call.taskId));
+    if (!closed.has(key) && !ended) {
       const run = targets.get(key) ?? {count: 0, since: null};
       run.count += 1; if (Number.isFinite(at)) run.since = at;
       targets.set(key, run);
@@ -50,13 +64,17 @@ export function aiFailureRuns(entries, now, extra = []) {
   const list = watchEntries(entries, ['watch-ai-call', 'done']);
   for (let i = (list?.length ?? 0) - 1; i >= 0; i--) {
     const entry = list[i];
-    if (entry?.kind === 'done') for (const id of [entry.taskId, entry.executionKey]) if (id) finished.add(id);
+    if (entry?.kind === 'done') {
+      const address = addressOf(entry);
+      if (address) finished.addresses.add(address); else finished.unaddressed.add(entry.taskId);
+      finished.names.add(entry.taskId);
+    }
     // 구간 끝은 호출 기록의 시각으로만 안다. 다른 사건은 옛 시각을 달고 뒤쪽에 섞여 있을 수 있다.
     if (entry?.kind !== 'watch-ai-call') continue;
     if (now - Date.parse(entry.t) > LOOKBACK_MS) break;
     visit(entry);
   }
-  return {target: key => targets.get(key) ?? {count: 0, since: null}, all};
+  return {target: key => targets.get(groups.get(key) ?? key) ?? {count: 0, since: null}, all};
 }
 
 // 올릴 때가 됐는가. since를 모르면(시각 없는 기록) 시간 조건을 채우지 못한 것으로 본다.

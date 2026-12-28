@@ -5,6 +5,7 @@ import {taskSend} from './ledger-domains.mjs';
 import {activeWaitUntil, expiredWaitUntil} from './wait-until.mjs';
 import {shellQuote} from './mail-instructions.mjs';
 import {isNotificationHold} from './notification-guard.mjs';
+import {addMiss, resting} from './watch-notice-misses.mjs';
 
 // 배정만 되고 전달(send)이 없는 실행 재안내(2026-12-08, kadan/work-assigned-not-sent-alert).
 // 12-04 kadan/work-preset-split 검수자-2 발령은 카드가 assigned가 되고 plan만 남은 채 send가 없었다.
@@ -17,28 +18,37 @@ export const NOT_SENT_MS = 5 * 60_000;
 export const NOT_SENT_LIMIT = 20;
 
 // 이미 안내한 실행 키. 원장에 남은 안내 기록이 원본이라 감시기를 다시 켜도 다시 보내지 않는다(오래된미확정과 같은 규칙).
-export function notSentNoticedKeys(entries, extra = []) {
-  const keys = new Set();
+export const notSentNoticedKeys = (entries, extra = []) => restoreNotices(entries, extra).keys;
+
+// misses에는 보류가 아닌 전송 전 거절(notSent)만 센다(상한은 watch-notice-misses.mjs). 표시가 없던 옛 held 줄은 세지 않는다.
+function restoreNotices(entries, extra, now = Date.now()) {
+  const keys = new Set(), misses = new Map();
   const alerts = watchLedgerHandle(entries)?.kind(['alert']) ?? entries ?? [];
   for (const group of [alerts, extra]) {
     for (const e of group) {
       if (e?.kind === 'alert' && e.alertKind === NOT_SENT_NOTICE_KIND && Array.isArray(e.executionKeys)) {
-        for (const key of e.executionKeys) e.held ? keys.delete(key) : keys.add(key);
+        const at = Date.parse(e.t);
+        for (const key of e.executionKeys) {
+          e.held ? keys.delete(key) : keys.add(key);
+          if (e.notSent) addMiss(misses, key, Number.isFinite(at) ? at : now);
+        }
       }
     }
   }
-  return keys;
+  return {keys, misses};
 }
 
-// 감시기가 쥐는 상태: keys=이미 안내한 실행, sent=발령을 확인한 실행, generation=keys를 읽은 원장 조회의 세대.
+// 감시기가 쥐는 상태: keys=이미 안내한 실행, misses=전송 전 거절 횟수, sent=발령을 확인한 실행,
+// generation=keys·misses를 읽은 원장 조회의 세대.
 // 처음 필요할 때와 세대가 바뀐 때만 원장에서 채우고, 그 뒤에는 원장에 남긴 기록과 함께 메모리만 고친다.
 // holding=알림 보류로 거둔 받는 감독(막힌 감독 수만큼). 원장 세대와 상관없이 이어 둔다.
-export const notSentState = () => ({seeded: false, generation: null, keys: new Set(), sent: new Set(), holding: new Set()});
+export const notSentState = () =>
+  ({seeded: false, generation: null, keys: new Set(), misses: new Map(), sent: new Set(), holding: new Set()});
 
-function syncState(state, entries, extra) {
+function syncState(state, entries, extra, now) {
   const generation = watchLedgerHandle(entries)?.generation ?? null;
   if (state.seeded && (generation === null || generation === state.generation)) return;
-  state.keys = notSentNoticedKeys(entries, extra);
+  Object.assign(state, restoreNotices(entries, extra, now));
   state.sent = new Set();
   state.generation = generation;
   state.seeded = true;
@@ -93,8 +103,9 @@ export function planNotSentNotices({cards, entries, works = [], now = Date.now()
     : watchSentTasks(works, watchScopeFacts(entries, cards));
   const unsent = stored ? found.filter(f => !stored.has(f.card.key)) : found;
   if (!unsent.length) return [];
-  syncState(state, entries, extra);
-  const fresh = unsent.filter(f => !state.keys.has(f.card.key) && !state.sent.has(f.card.key));
+  syncState(state, entries, extra, now);
+  const fresh = unsent.filter(f => !state.keys.has(f.card.key) && !state.sent.has(f.card.key)
+    && !resting(state.misses.get(f.card.key), now));
   if (!fresh.length) return [];
   // 저장한 발령 상태를 못 쓰는 경우(특이 발령 기록이 있는 원장): 후보 카드를 가리키는 사건만 읽는다.
   // 원장이 10배여도 그 카드들을 가리키는 사건 수만큼이고, 발령을 확인한 실행은 기억해 다시 읽지 않는다.
@@ -143,8 +154,9 @@ export function noticeMessage(list, now = Date.now()) {
 
 // 한 번 훑는다. 보내기 전에 시도를 원장에 남기고(남기지 못하면 보내지 않는다), 보낸 뒤 결과를 덧붙인다.
 // 전달되지 않은 것이 확실하면(delivery not-sent: 입력 보류·세션 없음·PID 다름 같은 전송 전 거절) held 기록으로
-// 시도를 거둬 다음 훑기에 다시 보낸다. 전달됐거나(sent) 모르면(unknown·표시 없음) 1회로 친다 — 창에 이미 들어갔을
-// 수 있는 글을 매 순회 다시 넣는 것보다 한 번 놓치는 편이 덜 나쁘다.
+// 시도를 거둬 다음 훑기에 다시 보낸다. 보류가 아닌 거절은 notSent로 세어 3번까지는 훑기마다, 그 뒤로는 마지막 실패에서
+// 하루가 지날 때마다 한 번만 다시 보낸다(오래된미확정·진행자격과 같은 상한). 전달됐거나(sent) 모르면(unknown·표시 없음)
+// 1회로 친다 — 창에 이미 들어갔을 수 있는 글을 매 순회 다시 넣는 것보다 한 번 놓치는 편이 덜 나쁘다.
 // 받는 감독의 세션이 꺼져 있으면(잠재움 포함) 보내지도 적지도 않고 다음 훑기에 다시 본다 — 1회를 헛되이 쓰지 않는다.
 // state.keys는 원장에 실제로 남긴 줄만 따라간다: 시도·받는 쪽 모름을 남기면 더하고, held를 남기면 뺀다.
 // 알림 보류로 거둔 감독은 다음 훑기부터 보내기 전에 창을 먼저 보고(hold: 역할 → 막힌 사유 또는 null), 아직 막혔으면
@@ -180,8 +192,12 @@ export function runNotSentNotices({cards, entries, works, now = Date.now(), send
     try { send(plan.recipient, plan.message); result.sent++; }
     catch (error) {
       if (error?.delivery === 'not-sent') {
-        if (isNotificationHold(error)) state.holding.add(plan.recipient);
-        const rec = {...base, delivered: false, held: true, reason: `보내지 못함(${error.message})`};
+        const paused = isNotificationHold(error);
+        if (paused) state.holding.add(plan.recipient);
+        else for (const key of plan.keys) addMiss(state.misses, key, now);
+        // 기록을 못 해 pendingHeld로 넘어가도 하루 대기를 잴 수 있게 실패 시각을 싣는다.
+        const rec = {...base, delivered: false, held: true, ...(paused ? {} : {notSent: true, t: new Date(now).toISOString()}),
+          reason: `보내지 못함(${error.message})`};
         try { record(rec); result.held++; unmark(plan.keys); }
         catch { pendingHeld.push(rec); result.failed++; }
         continue;
