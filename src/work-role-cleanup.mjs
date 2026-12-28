@@ -24,7 +24,7 @@ import { stopRole as defaultStopRole } from "./role-stop.mjs";
 import { confirmIdleBeforeStop } from "./commands/restart.mjs";
 import { floor as defaultFloor } from "./floor.mjs";
 import { startConversationCertainty } from "./conversation-ref.mjs";
-import { startDigest } from "./secretary-resume.mjs";
+import { startDigest } from "./lifecycle-tail.mjs";
 
 const STOPPABLE_PROFILES = new Set(["worker", "reviewer"]);
 const finiteTime = t => Number.isFinite(Date.parse(t));

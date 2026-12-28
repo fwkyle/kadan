@@ -11,9 +11,8 @@
 // 살아 있는 역할에 kadan start를 다시 친 기록(명령 없음·끈 적 없음·PID와 바닥 같음)은 새 start로 세지 않고 띄운 start에 합친다
 // (세대 규칙은 lifecycle-tail.mjs advanceStart). 위에서 말하는 start는 모두 이렇게 합친 세대 하나다.
 // 이름이 같아도 위 연결이 없으면 남이다. 새 독립 start는 빈 목록에서 시작한다.
-import { startDigest } from "./secretary-resume.mjs";
 import { roleFromSession } from "./cli-tree.mjs";
-import { advanceStart, hasLaunchCmd } from "./lifecycle-tail.mjs";
+import { advanceStart, hasLaunchCmd, startDigest } from "./lifecycle-tail.mjs";
 
 export const LINEAGE_LIMIT = 10;
 

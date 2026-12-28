@@ -21,7 +21,7 @@ import {composerIndex} from './ghost-text.mjs';
 import {executorChain} from './process-tree.mjs';
 import {confirmPaneConversation, launchStart, paneConversationTrace} from './role-conversation.mjs';
 import {PROFILE_ROLES, checkChoice, findBlocked, readSettings as readRunnerSettings, runnerChoices} from './runner-settings.mjs';
-import {startDigest} from './secretary-resume.mjs';
+import {startDigest} from './lifecycle-tail.mjs';
 import {SOLO_PROFILE, isSoloRole} from './solo-guard.mjs';
 import {backgroundMarker, lastInputLine} from './watch-status-line.mjs';
 

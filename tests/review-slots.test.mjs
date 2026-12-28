@@ -3,13 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import {registerHooks} from 'node:module';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {slotCommand} from '../src/review-slots.mjs';
 import {CardStore} from '../src/card-store.mjs';
-import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger, readRecoveryLedger} from '../src/ledger.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
+import {sessionName} from '../src/cli-basics.mjs';
 
 const env = {...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null'};
 function git(cwd, ...args) {
@@ -277,32 +277,6 @@ test('원장이 없으면 PID가 바뀐 임차를 예전처럼 회수한다', as
   assert.deepEqual((await w.acquire('card-b')).reclaimed.map(r => r.reason), [PID_CHANGED]);
 });
 
-test('세대 지문 모듈은 PID가 바뀐 임차에서만 불러온다; 불러오지 못하면 예전처럼 회수한다', async () => {
-  const f = fixture(), w = roleWorld(f);
-  let asked = 0;
-  // review-slots.mjs가 그 모듈을 부르면 세고 실패시킨다. 시험 파일이 정적으로 불러온 것에는 걸리지 않는다.
-  const hooks = registerHooks({resolve(specifier, context, next) {
-    if (!specifier.endsWith('/secretary-resume.mjs') || !context.parentURL?.endsWith('/src/review-slots.mjs')) return next(specifier, context);
-    asked++;
-    throw new Error('시험: 불러오기 실패');
-  }});
-  try {
-    w.start('r-검수자', 41);
-    const mine = await w.acquire('card-a', {role: 'r-검수자'});
-    assert.equal((await w.acquire('card-b')).slot, 'slot-2');
-    await assert.rejects(w.acquire('card-c'), e => e.exitCode === 3);
-    assert.equal('reclaimable' in (await w.slots())[0], false);
-    assert.equal((await run(f, ['deps', mine.path], {cmd: 'true'}, w.extra)).installed, true);
-    await assert.rejects(run(f, ['없는동작'], {}, w.extra), /kadan slot acquire/);
-    await run(f, ['release'], {for: 'card-b'}, w.extra);
-    assert.equal(asked, 0);
-    w.restart('r-검수자', 42);
-    assert.equal((await w.slots())[0].reclaimable, PID_CHANGED);
-    assert.ok(asked > 0);
-    await run(f, ['release', mine.path], {}, w.extra);
-  } finally { hooks.deregister(); }
-});
-
 test('restart로 이어진 임차도 시간 상한을 넘으면 회수한다', async () => {
   const f = fixture(), w = roleWorld(f, {slots: 1, hours: 1});
   w.start('r-검수자', 41);
@@ -312,6 +286,198 @@ test('restart로 이어진 임차도 시간 상한을 넘으면 회수한다', a
   assert.equal((await w.slots(later))[0].reclaimable, '1시간 초과');
   const got = await run(f, ['acquire', f.repo], {for: 'card-b', 'no-wait': true}, {...w.extra, ...later});
   assert.deepEqual(got.reclaimed.map(r => r.reason), ['1시간 초과']);
+});
+
+// 세대 원장(start·stop)은 한 바퀴에 많아야 한 번 읽는다(KDN-TODO-1087). 자리 넷을 역할 넷이 하나씩 빌린다.
+async function fourRoles(f, onRead = () => {}) {
+  const w = roleWorld(f, {slots: 4});
+  for (const n of [1, 2, 3, 4]) { w.start(`r-${n}`, 40 + n); await w.acquire(`card-${n}`, {role: `r-${n}`}); }
+  const seen = {reads: 0};
+  w.extra.readGenerations = home => {
+    seen.reads++;
+    const rows = readRecoveryLedger(home, ['start', 'stop']);
+    onRead(w, seen.reads); // 원장을 읽은 바로 뒤에 일어난 일
+    return rows;
+  };
+  const during = async work => { seen.reads = 0; const result = await work(); return [seen.reads, result]; };
+  return {w, during};
+}
+const restartAll = w => { for (const n of [1, 2, 3, 4]) w.restart(`r-${n}`, 50 + n); };
+const busy = e => e.exitCode === 3;
+
+test('PID가 바뀐 임차가 없으면 세대 원장을 읽지 않고, 넷이 바뀌어도 status·acquire 한 바퀴에 한 번만 읽는다', async () => {
+  const f = fixture(), {w, during} = await fourRoles(f);
+  assert.equal((await during(() => w.slots()))[0], 0);
+  assert.equal((await during(() => assert.rejects(w.acquire('card-x'), busy)))[0], 0);
+  restartAll(w);
+  const [reads, slots] = await during(() => w.slots());
+  assert.deepEqual([reads, slots.map(s => 'reclaimable' in s)], [1, [false, false, false, false]]);
+  assert.equal((await during(() => assert.rejects(w.acquire('card-x'), busy)))[0], 1);
+  // 경로 반납: 자기 자리는 읽지 않고, 남의 자리는 한 번 읽는다.
+  const dir = slots[1].path;
+  assert.equal((await during(() => assert.rejects(run(f, ['release', dir], {role: 'r-1'}, w.extra), /반납하지 않음/)))[0], 1);
+  assert.equal((await during(() => run(f, ['deps', dir], {cmd: 'true'}, w.extra)))[0], 0);
+  assert.equal((await during(() => run(f, ['release', dir], {role: 'r-2'}, w.extra)))[0], 0);
+  assert.equal((await during(() => run(f, ['release'], {for: 'card-3', role: 'r-1'}, w.extra)))[0], 0);
+});
+
+test('세대 원장을 읽지 못해도 한 바퀴에 다시 읽지 않고, 예전처럼 회수할 수 있다고 본다', async () => {
+  const f = fixture(), {w, during} = await fourRoles(f, () => { throw new Error('시험: 읽기 실패'); });
+  restartAll(w);
+  const [reads, slots] = await during(() => w.slots());
+  assert.deepEqual([reads, slots.map(s => s.reclaimable)], [1, [1, 2, 3, 4].map(n => `세션 PID 바뀜(kadan-r-${n})`)]);
+});
+
+test('기다리는 acquire는 바퀴마다 원장을 새로 읽는다', async () => {
+  const f = fixture(), {w, during} = await fourRoles(f, (world, reads) => { if (reads === 2) world.stop('r-1'); });
+  restartAll(w);
+  const [reads, got] = await during(() => run(f, ['acquire', f.repo], {for: 'card-x'}, w.extra));
+  assert.deepEqual([reads, got.slot, got.reclaimed.map(r => r.reason)], [2, 'slot-1', ['세션 없음(kadan-r-1)']]);
+});
+
+test('원장을 읽은 뒤 같은 바퀴에서 다른 역할이 restart를 마쳐도 그 임차를 버려진 것으로 보지 않는다', async () => {
+  const f = fixture(), {w, during} = await fourRoles(f, (world, reads) => { if (reads === 1) world.restart('r-3', 53); });
+  w.restart('r-1', 51);
+  assert.equal((await during(() => assert.rejects(w.acquire('card-x'), busy)))[0], 1);
+  assert.deepEqual((await w.slots()).map(s => s.for), ['card-1', 'card-2', 'card-3', 'card-4']);
+});
+
+// 경로 반납의 소유자 확인(KDN-TODO-1088). 앞 검수자(r-앞)의 자리가 회수돼 새 검수자(r-새)가 빌린 상태에서 시작한다.
+const leaseFiles = f => fs.readdirSync(path.join(f.home, 'review-slots'), {recursive: true})
+  .filter(n => n.endsWith('.lease.json')).map(n => path.join(f.home, 'review-slots', n)).sort();
+const leaseBytes = f => leaseFiles(f).map(file => fs.readFileSync(file, 'utf8'));
+async function takenOver(f) {
+  const w = roleWorld(f, {slots: 1});
+  w.start('r-앞', 41);
+  const old = await w.acquire('card-a', {role: 'r-앞'});
+  w.stop('r-앞');
+  w.start('r-새', 51);
+  const now = await w.acquire('card-b', {role: 'r-새'});
+  assert.deepEqual([now.path, now.reclaimed.length], [old.path, 1]);
+  w.start('r-앞', 42); // 앞 검수자가 나중에 돌아와 옛 경로로 반납한다
+  return {w, path: old.path};
+}
+const refused = slot => e => {
+  assert.match(e.message, new RegExp(`^다른 역할이 빌린 자리라 반납하지 않음: ${slot}: card-b \\(r-새\\) \\d+분\\. `));
+  assert.match(e.message, /kadan slot status/);
+  assert.match(e.message, /kadan slot release --for <카드\|역할>/);
+  assert.equal(e.message.includes('\n'), false);
+  return true;
+};
+
+for (const [name, flags, env] of [['KADAN_ROLE', {}, {KADAN_ROLE: 'r-앞'}], ['--role', {role: 'r-앞'}, {}],
+  ['--role이 KADAN_ROLE보다 먼저다', {role: 'r-앞'}, {KADAN_ROLE: 'r-새'}], ['경로와 --for를 같이 준 경우', {role: 'r-앞', for: 'card-a'}, {}]]) {
+  test(`회수돼 다른 역할이 빌린 자리는 앞 역할이 경로로 반납하지 못한다: ${name}`, async () => {
+    const f = fixture(), {w, path: dir} = await takenOver(f);
+    const before = leaseBytes(f), head = git(dir, 'rev-parse', 'HEAD');
+    await assert.rejects(run(f, ['release', dir], flags, {...w.extra, env}), refused('slot-1'));
+    assert.deepEqual(leaseBytes(f), before);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+    assert.deepEqual((await w.slots()).map(s => [s.for, s.role, 'reclaimable' in s]), [['card-b', 'r-새', false]]);
+  });
+}
+
+test('빌린 역할이 kadan restart로 이어진 뒤에도 남의 경로 반납은 거절하고, 자기 반납은 된다', async () => {
+  const f = fixture(), {w, path: dir} = await takenOver(f);
+  w.restart('r-새', 52);
+  const before = leaseBytes(f);
+  await assert.rejects(run(f, ['release', dir], {}, {...w.extra, env: {KADAN_ROLE: 'r-앞'}}), refused('slot-1'));
+  assert.deepEqual(leaseBytes(f), before);
+  const mine = await run(f, ['release', dir], {}, {...w.extra, env: {KADAN_ROLE: 'r-새'}});
+  assert.deepEqual(mine.released.map(r => [r.slot, r.for]), [['slot-1', 'card-b']]);
+  assert.deepEqual(leaseFiles(f), []);
+});
+
+// 거절하지 않는 경우는 예전 그대로 풀린다. 모두 r-새가 card-b로 빌린 자리다.
+const old = {env: {KADAN_ROLE: 'r-앞'}};
+const RELEASED = [
+  ['자기 자리', () => [{}, {env: {KADAN_ROLE: 'r-새'}}]],
+  ['표기만 다른 같은 역할(세션 이름이 같다)', () => [{role: ' r-새 '}, {}]],
+  ['--for 반납(감독이 대신)', () => [{for: 'card-b'}, old, null]],
+  ['역할 밖 호출', () => [{}, {env: {}}]],
+  ['KADAN_ROLE이 빈 값', () => [{}, {env: {KADAN_ROLE: ''}}]],
+  ['빌린 세션 없음', w => { w.stop('r-새'); return [{}, old]; }],
+  ['빌린 세션이 restart 아닌 새 세대', w => { w.stop('r-새'); w.start('r-새', 60); return [{}, old]; }],
+  ['시간 초과', () => [{}, {...old, now: () => Date.now() + 13 * 3600_000}]],
+];
+for (const [name, how] of RELEASED) {
+  test(`경로 반납의 소유자 확인에 걸리지 않고 풀린다: ${name}`, async () => {
+    const f = fixture(), {w, path: dir} = await takenOver(f);
+    const [flags, extra, target = dir] = how(w);
+    const got = await run(f, target ? ['release', target] : ['release'], flags, {...w.extra, sessionName, ...extra});
+    assert.deepEqual(got.released.map(r => [r.slot, r.for]), [['slot-1', 'card-b']]);
+    assert.deepEqual(leaseFiles(f), []);
+  });
+}
+
+// 비었거나 부적합한 역할 이름(2026-12-28 검수). 실제 sessionName은 이런 이름에서 process.exit를 부르므로, 부르면 시험이 실패하게 한다.
+const boom = () => { throw new Error('시험: sessionName 실패'); };
+const ODD_CALLERS = [
+  ["KADAN_ROLE이 있는데 --role ''", {role: ''}, old.env, sessionName],
+  ['KADAN_ROLE이 있는데 --role이 공백', {role: '   '}, old.env, sessionName],
+  ['--role이 기호뿐', {role: '!!!'}, {}, sessionName],
+  ['sessionName이 예외를 던짐', {}, old.env, boom],
+];
+const noExit = t => t.mock.method(process, 'exit', code => { throw new Error(`process.exit(${code})`); });
+for (const [name, flags, env, nameOf] of ODD_CALLERS) {
+  test(`이상한 역할 이름이어도 남의 살아 있는 자리는 거절하고 버려진 자리는 풀린다: ${name}`, async t => {
+    noExit(t);
+    const f = fixture(), {w, path: dir} = await takenOver(f), before = leaseBytes(f);
+    const extra = {...w.extra, sessionName: nameOf, env};
+    await assert.rejects(run(f, ['release', dir], flags, extra), refused('slot-1'));
+    assert.deepEqual(leaseBytes(f), before);
+    w.stop('r-새');
+    await run(f, ['release', dir], flags, extra);
+    assert.deepEqual(leaseFiles(f), []);
+  });
+}
+
+test('임차에 적힌 역할 이름이 기호뿐이어도 살아 있으면 거절하고 버려졌으면 풀린다', async t => {
+  noExit(t);
+  const f = fixture(), {w, path: dir} = await takenOver(f), [file] = leaseFiles(f);
+  fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), role: '!!!'}));
+  const extra = {...w.extra, sessionName, ...old};
+  await assert.rejects(run(f, ['release', dir], {}, extra), /^Error: 다른 역할이 빌린 자리라 반납하지 않음: slot-1: card-b \(!!!\) /);
+  assert.equal(fs.existsSync(file), true);
+  w.stop('r-새');
+  await run(f, ['release', dir], {}, extra);
+  assert.deepEqual(leaseFiles(f), []);
+});
+
+for (const [name, flags, env] of [['KADAN_ROLE이 공백', {}, {KADAN_ROLE: '   '}], ['--role이 공백', {role: '   '}, {}],
+  ['둘 다 비었거나 공백', {role: ''}, {KADAN_ROLE: '   '}]]) {
+  test(`역할 이름이 비어 있으면 역할 밖 호출로 본다: ${name}`, async t => {
+    noExit(t);
+    const f = fixture(), {w, path: dir} = await takenOver(f);
+    const extra = {...w.extra, sessionName, env};
+    w.stop('r-새');
+    await run(f, ['release', dir], flags, extra);
+    assert.deepEqual(leaseFiles(f), []);
+    await run(f, ['acquire', f.repo], {for: 'card-c', 'no-wait': true, ...flags}, extra);
+    const {role, session} = JSON.parse(leaseBytes(f)[0]);
+    assert.deepEqual([role, session], [null, null]);
+  });
+}
+
+test('역할 없이 빌린 자리는 역할이 있는 쪽도 경로로 반납할 수 있다', async () => {
+  const f = fixture(), w = roleWorld(f, {slots: 1});
+  const got = await w.acquire('card-a');
+  await run(f, ['release', got.path], {role: 'r-앞'}, w.extra);
+  assert.deepEqual(leaseFiles(f), []);
+});
+
+test('다른 역할이 빌린 살아 있는 임시 자리는 경로로 반납하지 못하고 worktree도 남는다; 빌린 쪽은 지운다', async () => {
+  const f = fixture(), w = roleWorld(f, {slots: 1});
+  await w.acquire('card-a');
+  w.start('r-새', 51);
+  const temp = await w.acquire('card-b', {role: 'r-새', temporary: true, reason: '전후 비교'});
+  const before = leaseBytes(f);
+  await assert.rejects(run(f, ['release', temp.path], {role: 'r-앞'}, w.extra), refused(temp.slot));
+  assert.deepEqual(leaseBytes(f), before);
+  assert.equal(git(temp.path, 'rev-parse', 'HEAD'), temp.sha);
+  const released = await run(f, ['release', temp.path], {role: 'r-새'}, w.extra);
+  assert.equal(released.released[0].removed, true);
+  assert.equal(fs.existsSync(temp.path), false);
 });
 
 // 메모리 읽기는 넣어 준다(실제 맥을 재지 않는다). readMachineMemory()와 같은 모양이다.

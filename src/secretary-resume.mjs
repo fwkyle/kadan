@@ -1,7 +1,6 @@
 // Login and Rottie share the same role-generation lock and exact resume lineage.
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {acquireDirLock} from './dir-lock.mjs';
 import {readSystemLedger, appendLedger} from './ledger.mjs';
@@ -16,9 +15,10 @@ import {secretaryCommandFromSettings, warnSecretarySkip} from './secretary-setti
 import {conversationOf} from './conversation-ref.mjs';
 import {rebuildResumeCommand} from './runner-table.mjs';
 import {confirmPaneConversation, launchStart} from './role-conversation.mjs';
+import {startDigest} from './lifecycle-tail.mjs';
 import {readSettings as readRunnerSettings, resumableSpec} from './runner-settings.mjs';
 
-export const startDigest = entry => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
+export {startDigest}; // 원본은 lifecycle-tail.mjs. 여기서 불러오는 곳(감시·시험)을 위해 다시 내보낸다.
 const checkpointPath = home => path.join(home, 'secretary-resume.json');
 const executableName = words => words?.[0]?.split('/').pop();
 

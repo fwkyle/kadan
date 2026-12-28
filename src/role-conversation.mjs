@@ -8,9 +8,8 @@ import {spawnSync} from 'node:child_process';
 import {launchIdentityOf, matchesAiProcess} from './ai-identity.mjs';
 import {executorChain, processTree, openFilesOf, processStartedAt} from './process-tree.mjs';
 import {findConversation, checkConversationSpec} from './runner-table.mjs';
-import {startDigest} from './secretary-resume.mjs';
 import {isGenerationOutputLog} from './output-log.mjs';
-import {launchStart, startPid as pidOf} from './lifecycle-tail.mjs';
+import {launchStart, startDigest, startPid as pidOf} from './lifecycle-tail.mjs';
 // 세대 규칙의 본문은 lifecycle-tail.mjs 한 곳에 있다: 이 파일은 바닥 모듈까지 이어지는 의존이 있어, 바닥이 부르는
 // 대시보드 계산(card-center.mjs)이 여기서 읽으면 import 순환으로 시작이 깨진다.
 export {launchStart};
