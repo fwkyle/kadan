@@ -524,6 +524,8 @@ export async function runWatch({
           const row = handle ? handle.lastOf('alert', a.id)
             : entries.findLast(e => e?.kind === 'alert' && e.id === a.id);
           heldReasons.set(a.id, {recipient: row?.recipient, code: row?.heldCode});
+          // 보류는 위 두 표로 옮겼다. 이어받은 경보에 남겨 두면 전달된 뒤의 기록에도 붙어 다음 재시작이 같은 경보를 또 보낸다.
+          delete a.held;
         }
         // 열려 있던 작업자 죽음은 그 상태를 이어받는다. 비워 두면 여전히 죽어 있어도 첫 순회에 해소로 닫힌다(죽음은 산 것을 본 뒤에만 열린다).
         // 다시 살아 있거나, 그 사이 일부러 껐거나, 감시 대상에서 빠졌으면 이번 순회의 기존 판정이 닫는다.
@@ -1613,7 +1615,8 @@ export async function runWatch({
         : baseRoute;
       // 계정 창의 역할별 경보가 사용자에게 갈 차례면(상위가 없거나 모두 받을 수 없음) 따로 보내지 않는다 — 사용자 묶음 한 통이 그 역할을 담는다.
       if (alert.dialog === 'account' && route.recipient === USER_RECIPIENT) {
-        recordAlert(record, {...alert, route:{...route, recipient:null, basis:'account-user-bundle'}}, null, false);
+        recordAlert(record, {...alert, held:false,
+          route:{...route, recipient:null, basis:'account-user-bundle'}}, null, false);
         continue;
       }
       const recipient=route.recipient;
@@ -1715,7 +1718,7 @@ export async function runWatch({
       const rowRoute = {...route, ...(since !== undefined ? {since} : {}),
         ...(escalatedToUser ? {escalatedTo: USER_RECIPIENT} : {})};
       if (held) recordHeld({...alert, route: rowRoute}, recipient, held.code);
-      else recordAlert(record, {...alert, route: rowRoute}, recipient ?? null, delivered);
+      else recordAlert(record, {...alert, held:false, route: rowRoute}, recipient ?? null, delivered);
       if (!held && recipient !== USER_RECIPIENT && userNotify && (alert.level === "RED" || alert.kind === "죽음")) {
         const notifyError = notifyUser(message, spawn, {...notifyHome, kind: "alert", ring: true, overlap: true, key: `alert:${alert.id}:${alert.level ?? ""}:겹알림`, work: workOfAlert(alert), tagRepo: repoOf(alert), dedupWindowMs: ALERT_DEDUP_WINDOW_MS}).error;
         if (notifyError) target += `; 사용자 알림 실패(${notifyError})`;

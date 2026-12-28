@@ -153,7 +153,8 @@ function accountCopyNote(copy) {
 // 선택 창 경보의 근거 한 줄(formatAlertBody·itemizedAlert 공용).
 function choiceDialogBasis(alert) {
   if (alert.dialog === "account") return `${alert.line ?? "Claude 계정 창"}; ${accountCopyNote(alert.copy)}`;
-  if (alert.dialog === "generic") return `같은 선택 창 ${alert.cycles ?? 2}주기째: ${alert.line ?? ""}`;
+  // 재시작 때 이어받은 경보에는 창 문구(line)가 없다.
+  if (alert.dialog === "generic") return `같은 선택 창 ${alert.cycles ?? 2}주기째${alert.line ? `: ${alert.line}` : ""}`;
   return "";
 }
 const DIALOG_ROLE_LIST = 12;

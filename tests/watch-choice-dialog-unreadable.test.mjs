@@ -9,6 +9,7 @@ import {ChoiceDialogWatch, ACCOUNT_USER_ALERT_ID} from '../src/watch-choice-dial
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {formatAlertBody, itemizedAlert} from '../src/watch-alert-body.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
 
 // 선택 창 경보가 열린 채 화면만 잠깐 못 읽으면 경보가 '해결됨'으로 닫혔다가 같은 경보가 다시 울리던 문제(12-25 F11)의 재현 시험.
@@ -21,7 +22,8 @@ const IDLE = '⏺ 결과를 기다립니다.\n\n────────\n❯ \n
 
 // screen(분) → 화면('' = 바닥이 못 읽음, 던지면 읽기 오류). live(분) → 작업자 세션의 pid(null이면 세션 없음).
 // before·from: 앞 감시기가 남긴 원장과 새 감시기가 시작하는 분(감시기 재시작). sqlite: 운영과 같은 수집 손잡이로 읽는다.
-async function simulate({screen, live = () => 1, until, before = null, from = 0, sqlite = false}) {
+// blocked: 받는 창이 입력 보호로 막혀 경보가 보류된다.
+async function simulate({screen, live = () => 1, until, before = null, from = 0, sqlite = false, blocked = false}) {
   let minute = from;
   const starts = [W1, BOSS, TOP].map((role, i) => ({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1,
     harness: 'claude', model: 'm', t: stamp(0)}));
@@ -41,7 +43,10 @@ async function simulate({screen, live = () => 1, until, before = null, from = 0,
       list: () => starts.map(s => ({session: s.session, pid: s.session === SESSION ? live(minute) : s.panePid})).filter(s => s.pid != null),
       read: session => (session === SESSION ? screen(minute) : IDLE)},
     readEntries: reader ? reader.readEntries : () => entries, ...(reader ? {projectEntries: reader.project} : {}), readCards: () => [card], readWorks: () => [],
-    sendAlert: (role, message) => sent.push({role, message, minute}), sendNudge: () => {},
+    sendAlert: (role, message) => {
+      if (blocked && role !== '@user') throw Object.assign(new Error('입력 보호'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent'});
+      sent.push({role, message, minute});
+    }, sendNudge: () => {},
     record: e => {
       records.push({...e, minute}); entries.push({...e, t: stamp(minute)});
       if (home) appendLedger({...e, t: stamp(minute)}, home);
@@ -170,4 +175,52 @@ test('순회 단위: 재시작 뒤 이어받은 사용자 묶음은 못 읽은 �
   late.seed([bundle], [row]);
   await late.tick({observations: new Map()});
   assert.deepEqual((await late.tick({observations: seen('')})).alerts, []);
+});
+
+// R1 검수 지적(28c99bab-1·2): 보류된 채 감시기를 다시 켜고, 첫 순회에 화면을 못 읽는 동안 재전송이 성공하는 경우.
+for (const [kind, dialog] of Object.entries(DIALOGS)) for (const sqlite of [false, true]) {
+  test(`보류된 선택 창 경보는 재시작 뒤 한 번만 가고, 또 재시작해도 다시 가지 않는다: ${kind}, sqlite=${sqlite}`, async () => {
+    const toBoss = r => r.sent.filter(m => m.role === BOSS);
+    const last = r => r.entries.findLast(e => e.kind === 'alert' && e.alertKind === '선택창' && e.recipient === BOSS);
+    const first = await simulate({screen: () => dialog, until: 3, blocked: true, sqlite});
+    assert.deepEqual([toBoss(first).length, last(first).held], [0, true]);
+    const second = await simulate({screen: () => '', before: first.entries, from: 3, until: 5, sqlite});
+    assert.equal(toBoss(second).length, 1);
+    assert.doesNotMatch(toBoss(second)[0].message, /: ?\)/u, '빈 콜론');
+    assert.deepEqual([last(second).delivered, last(second).held], [true, undefined]);
+    for (const screen of ['', dialog]) {
+      const third = await simulate({screen: () => screen, before: second.entries, from: 5, until: 8, sqlite});
+      assert.deepEqual([third.sent, third.opened, third.closed], [[], [], []], screen ? '창이 읽힘' : '화면 못 읽음');
+    }
+  });
+}
+
+test('일반 선택 창 경보의 근거 줄: 창 문구가 없으면 콜론도 없고, 있으면 그대로다', () => {
+  const alert = {id: `choice-dialog:${SESSION}:generic:abc`, kind: '선택창', level: 'AMBER', role: W1, session: SESSION, dialog: 'generic'};
+  for (const body of [a => formatAlertBody(a, epoch), a => itemizedAlert(a, '04:00', {now: epoch})]) {
+    for (const line of [undefined, '']) {
+      assert.ok(body({...alert, line}).includes('같은 선택 창 2주기째'));
+      assert.doesNotMatch(body({...alert, line}), /주기째:/u);
+    }
+    assert.ok(body({...alert, line: '❯ 1. Yes', cycles: 3}).includes('같은 선택 창 3주기째: ❯ 1. Yes'));
+  }
+});
+
+test('이어받기는 보류 표시를 버리고, 사용자 묶음의 시각은 역할 수와 무관하게 많아야 한 번 찾는다', async () => {
+  const roles = ['qa-a', 'qa-b', 'qa-c'];
+  const bundle = {id: ACCOUNT_USER_ALERT_ID, kind: '선택창', dialogRoles: roles, dialogReasons: {'qa-b': 'switch-off'}};
+  const accounts = roles.map(role => ({id: `choice-dialog:kadan-${role}:account:abc`, held: true, kind: '선택창', role, session: `kadan-${role}`}));
+  for (const [own, lookups] of [[0, 1], [1, 1], [3, 0]]) {
+    const alerts = [...accounts.slice(0, own), bundle];
+    const rows = alerts.map((alert, i) => ({kind: 'alert', id: alert.id, t: stamp(i + 1)}));
+    let scans = 0;
+    rows.findLast = function (...args) { scans++; return Array.prototype.findLast.apply(this, args); };
+    const watch = new ChoiceDialogWatch();
+    watch.seed(alerts, rows);
+    assert.equal(scans - own, lookups, `자기 경보가 있는 역할 ${own}개`);
+    const restored = roles.map(role => watch.restored.get(`kadan-${role}`));
+    assert.deepEqual(restored.map(r => [r.at, r.stuck]),
+      roles.map((role, i) => [epoch + (i < own ? i + 1 : own + 1) * 60_000, role === 'qa-b' ? 'switch-off' : null]));
+    assert.ok(restored.every(r => r.alert === null || !('held' in r.alert)));
+  }
 });

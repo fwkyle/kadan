@@ -117,12 +117,16 @@ export class ChoiceDialogWatch {
       if (!hit) continue;
       const [, session, dialog, fingerprint] = hit;
       if (dialog === "generic") this.states.set(session, { fingerprint, cycles: CHOICE_DIALOG_CYCLES });
-      this.restored.set(session, { at: timeOf(alert.id), handled: true, alert: { ...alert, dialog } });
+      // 보류 표시는 경보 내용이 아니라 앞 감시기의 전송 상태다. 이어 두면 전달된 뒤의 기록에도 남아 다음 재시작이 또 보낸다.
+      const { held: _held, holdCode: _holdCode, ...content } = alert;
+      this.restored.set(session, { at: timeOf(alert.id), handled: true, alert: { ...content, dialog } });
     }
     const bundle = activeAlerts?.find((alert) => alert?.id === ACCOUNT_USER_ALERT_ID);
+    let bundleAt; // 자기 경보가 없는 역할(슈퍼감독 등)이 있을 때만, 역할 수와 무관하게 한 번 찾는다
     for (const role of bundle?.dialogRoles ?? []) {
       const session = `kadan-${role}`, stuck = bundle.dialogReasons?.[role] ?? null;
-      this.restored.set(session, { at: timeOf(bundle.id), handled: true, alert: null, ...this.restored.get(session), stuck });
+      const own = this.restored.get(session) ?? { at: bundleAt ??= timeOf(bundle.id), handled: true, alert: null };
+      this.restored.set(session, { ...own, stuck });
     }
   }
 
