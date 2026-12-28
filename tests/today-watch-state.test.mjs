@@ -125,5 +125,6 @@ test('대시보드 판독기 묶음: tmux 세션이 없어도 ps에 있는 이 �
   t.after(() => { process.env.PATH = old; });
   const t0 = new Date(Date.now() - 1000).toISOString();
   appendLedger({kind: 'watch-cycle', by: 'watch', pid: 4321, ok: true, t: t0}, home);
-  assert.equal((await createDashboardReaders(home).loadToday(URL_ALL)).system.watch.state, 'ok');
+  const {loadToday} = createDashboardReaders(home, {sessionWaitMs: 10_000});
+  assert.equal((await loadToday(URL_ALL)).system.watch.state, 'ok');
 });

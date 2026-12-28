@@ -39,38 +39,41 @@ function makeHome() {
 const cycle = (home, t, pid = 4321) =>
   appendLedger({kind: 'watch-cycle', by: 'watch', pid, ok: true, t: new Date(t).toISOString()}, home);
 
-// 답을 파일로 바꾸는 가짜 tmux·ps. 부른 횟수는 기록 파일로 센다. 느린 답은 2초 뒤에 온다.
-function fakeBins(t, home) {
-  const dir = tmp('bin'), log = path.join(dir, 'calls.log'), old = process.env.PATH;
-  const modeOf = name => path.join(dir, `${name}.mode`);
-  const session = "printf 'kadan-비서\\t0\\t1700000000\\t4242\\n'";
-  fs.writeFileSync(path.join(dir, 'tmux'), `#!/bin/sh
+// 답을 파일로 바꾸는 가짜 tmux·ps. 부른 횟수는 기록 파일로 센다. 느린 답은 2초 뒤에 온다. stubborn은 종료 신호를 무시한다.
+// 새 실행 파일의 첫 실행은 1초 가까이 걸릴 수 있어(2026-12-29 실측 0.7~1.2초) 이 시험 파일에서 한 벌만 만든다.
+const BIN = tmp('bin'), LOG = path.join(BIN, 'calls.log'), LINE = path.join(BIN, 'ps.line');
+const modeOf = name => path.join(BIN, `${name}.mode`);
+const SESSION = "printf 'kadan-비서\\t0\\t1700000000\\t4242\\n'";
+fs.writeFileSync(path.join(BIN, 'tmux'), `#!/bin/sh
 case "$*" in *list-sessions*) ;; *) exit 1;; esac
-echo tmux >> '${log}'
+echo tmux >> '${LOG}'
 case "$(cat '${modeOf('tmux')}')" in
-  ok) ${session}; exit 0;;
-  slow) sleep 2; ${session}; exit 0;;
+  ok) ${SESSION}; exit 0;;
+  slow) sleep 2; ${SESSION}; exit 0;;
   missing) echo 'no server running on /tmp/fake-socket' >&2; exit 1;;
   *) echo 'server exited unexpectedly' >&2; exit 1;;
 esac
 `, {mode: 0o755});
-  const line = `echo ' 4321 Thu Jan  1 00:00:00 2026 ${watchProcessName(home)}'`;
-  fs.writeFileSync(path.join(dir, 'ps'), `#!/bin/sh
-echo ps >> '${log}'
+fs.writeFileSync(path.join(BIN, 'ps'), `#!/bin/sh
+echo ps >> '${LOG}'
 case "$(cat '${modeOf('ps')}')" in
-  ok) ${line}; exit 0;;
-  slow) sleep 2; ${line}; exit 0;;
+  ok) cat '${LINE}'; exit 0;;
+  slow) sleep 2; cat '${LINE}'; exit 0;;
   hang) exec sleep 30;;
+  stubborn) trap '' TERM; sleep 3; exit 0;;
   *) exit 1;;
 esac
 `, {mode: 0o755});
-  process.env.PATH = `${dir}${path.delimiter}${old}`;
+function fakeBins(t, name = WATCH) {
+  const old = process.env.PATH;
+  process.env.PATH = `${BIN}${path.delimiter}${old}`;
   t.after(() => { process.env.PATH = old; });
-  const set = modes => { for (const [name, mode] of Object.entries(modes)) fs.writeFileSync(modeOf(name), mode); };
-  const reset = () => fs.writeFileSync(log, '');
+  const set = modes => { for (const [bin, mode] of Object.entries(modes)) fs.writeFileSync(modeOf(bin), mode); };
+  const reset = () => fs.writeFileSync(LOG, '');
+  fs.writeFileSync(LINE, ` 4321 Thu Jan  1 00:00:00 2026 ${name}\n`);
   set({tmux: 'ok', ps: 'ok'});reset();
   return {set, reset,
-    count: name => fs.readFileSync(log, 'utf8').split('\n').filter(item => item === name).length};
+    count: bin => fs.readFileSync(LOG, 'utf8').split('\n').filter(item => item === bin).length};
 }
 function request(port, route) {
   return new Promise((resolve, reject) => {
@@ -154,10 +157,7 @@ test('956 감시기 프로세스 조회: 시간 제한이 있고, 시간 초과�
 });
 
 test('956 멈춘 ps(종료 신호 무시)도 제한 시간에 끊고 조회 실패로 던진다', t => {
-  const dir = tmp('ps'), old = process.env.PATH;
-  fs.writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\ntrap "" TERM\nsleep 3\n', {mode: 0o755});
-  process.env.PATH = `${dir}${path.delimiter}${old}`;
-  t.after(() => { process.env.PATH = old; });
+  fakeBins(t).set({ps: 'stubborn'});
   let limit = null;
   const quick = (cmd, args, options) => {
     limit = options.timeout;
@@ -204,10 +204,7 @@ test('956 비동기 감시 프로세스 목록: 겹친 요청은 한 번을 같�
 });
 
 test('956 비동기 조회도 멈춘 ps를 제한 시간에 끊고 조회 실패로 거절한다', async t => {
-  const dir = tmp('ps-async'), old = process.env.PATH;
-  fs.writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\ntrap "" TERM\nsleep 3\n', {mode: 0o755});
-  process.env.PATH = `${dir}${path.delimiter}${old}`;
-  t.after(() => { process.env.PATH = old; });
+  fakeBins(t).set({ps: 'stubborn'});
   const read = overview.createAsyncWatchProcesses({
     run: (cmd, args, options) => runAsync(cmd, args, {...options, timeout: 300})});
   const from = performance.now();
@@ -218,7 +215,7 @@ test('956 비동기 조회도 멈춘 ps를 제한 시간에 끊고 조회 실패
 
 // ── 956·957 격리 서버 실물 ──
 function stage(t) {
-  const {home} = dashboardFixture({count: 2}), bins = fakeBins(t, home);
+  const {home} = dashboardFixture({count: 2}), bins = fakeBins(t, watchProcessName(home));
   cycle(home, Date.now() - 1000);
   return {home, bins};
 }

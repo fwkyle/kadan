@@ -744,7 +744,8 @@ test('today f0455ac9-6 요청당 세션 목록 하위 프로세스는 1회다(�
   process.env.FAKE_BIN_LOG = bin.log;
   try {
     // 세션 목록 조회를 바꿔 넣지 않는다: 대시보드 서버가 쓰는 실제 조회(tmux 실행)를 그대로 탄다.
-    const {loadToday} = createDashboardReaders(home);
+    // 대기 한도를 보는 시험이 아니다: 가짜 tmux가 처음 뜨는 데만 1초 안팎이 걸려 기본 한도(1.5초)를 넘길 수 있다.
+    const {loadToday} = createDashboardReaders(home, {sessionWaitMs: 10_000});
     const url = urlOf(repo);
     for (const [mode, stuck] of [['empty', 1], ['missing', 1], ['fail', null], ['empty', 1]]) {
       bin.reset();

@@ -514,7 +514,8 @@ test('today-work 요청마다 하위 프로세스는 세션 목록 1회뿐이고
   process.env.FAKE_BIN_LOG = log;
   try {
     // 세션 목록 조회를 바꿔 넣지 않는다: 대시보드 서버가 쓰는 실제 연결 그대로다.
-    const {loadToday} = createDashboardReaders(r.home);
+    // 대기 한도를 보는 시험이 아니다: 가짜 tmux가 처음 뜨는 데만 1초 안팎이 걸려 기본 한도(1.5초)를 넘길 수 있다.
+    const {loadToday} = createDashboardReaders(r.home, {sessionWaitMs: 10_000});
     for (let i = 0; i < 3; i++) {
       fs.writeFileSync(log, '');
       assert.equal((await loadToday.work(urlOf('today-work', 'work', work))).work.key, work);

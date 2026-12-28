@@ -471,7 +471,8 @@ test('createDashboardReaders 역할 창구: 잠든 역할이 있어도 동기 �
       appendLedger(startOf('app-잠든역할', 9), home);
       appendLedger({kind: 'stop', role: 'app-잠든역할', session: 'kadan-app-잠든역할', by: '사람', sleep: true}, home);
       process.env.PATH = `${shim.dir}:${oldPath}`;
-      const {loadRoles, loadSleeping} = createDashboardReaders(home);
+      // 대기 한도를 보는 시험이 아니다: 가짜 tmux가 처음 뜨는 데만 1초 안팎이 걸려 기본 한도(1.5초)를 넘길 수 있다.
+      const {loadRoles, loadSleeping} = createDashboardReaders(home, {sessionWaitMs: 10_000});
       const {server, port} = await serve(home, {loadRoles, loadSleeping});
       try {
         // 겹친 역할 요청 2건: 진행 중인 세션 조회 1번을 같이 기다린다.
