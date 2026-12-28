@@ -26,7 +26,8 @@ test('solo 실물 왕복: 시작 거절·관계표 미등록·Stop 훅 없음·�
   const home = ledgerHome();
   const prior = {socket: process.env.KADAN_SOCKET, tmpdir: process.env.TMUX_TMPDIR};
   process.env.KADAN_SOCKET = `s${process.pid}solo`;
-  const sockDir = fs.mkdtempSync('/tmp/ks-'); // 소켓 경로가 길면 tmux가 거절한다
+  // 실행 폴더 안에 둬 강제 종료 때도 함께 치운다(소켓 경로 한도 104바이트보다 짧다).
+  const sockDir = fs.mkdtempSync(path.join(process.env.TMUX_TMPDIR || '/tmp', 'ks-'));
   process.env.TMUX_TMPDIR = sockDir;
   t.after(() => {
     tmux(['kill-server']);

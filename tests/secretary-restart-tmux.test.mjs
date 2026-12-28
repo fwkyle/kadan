@@ -21,7 +21,8 @@ function setup(t) {
   const home = ledgerHome();
   const prior = {socket: process.env.KADAN_SOCKET, tmpdir: process.env.TMUX_TMPDIR};
   process.env.KADAN_SOCKET = `s${process.pid}secretary`;
-  const work = fs.mkdtempSync('/tmp/ks-'); // 소켓 경로가 길면 tmux가 거절한다. 비서의 작업 폴더로도 쓴다.
+  // 비서의 작업 폴더로도 쓴다. 실행 폴더 안에 둬 강제 종료 때도 함께 치운다(소켓 경로 한도 104바이트보다 짧다).
+  const work = fs.mkdtempSync(path.join(process.env.TMUX_TMPDIR || '/tmp', 'ks-'));
   process.env.TMUX_TMPDIR = work;
   // 원래 값으로 되돌린다: 지우면 뒤 시험과 자식이 운영 기본 소켓으로 돌아간다.
   t.after(() => {

@@ -24,7 +24,8 @@ function setup(t, name) {
   const prior = {socket: process.env.KADAN_SOCKET, tmpdir: process.env.TMUX_TMPDIR};
   const socket = `o${process.pid}${name}`;
   process.env.KADAN_SOCKET = socket;
-  const sockDir = fs.mkdtempSync('/tmp/ks-'); // 소켓 경로가 길면 tmux가 거절한다
+  // 실행 폴더 안에 둬 강제 종료 때도 함께 치운다(소켓 경로 한도 104바이트보다 짧다).
+  const sockDir = fs.mkdtempSync(path.join(process.env.TMUX_TMPDIR || '/tmp', 'ks-'));
   process.env.TMUX_TMPDIR = sockDir;
   t.after(() => {
     tmux(['kill-server']); // 이 시험의 격리 소켓 서버만 끈다

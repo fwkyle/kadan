@@ -194,7 +194,11 @@ export async function restartRoleDefault({role,reason,expectPid,cli=fileURLToPat
    ?new Error('최종 상한 120초를 넘겨 자식을 중단했다 — 역할 상태와 회복 잠금을 확인하세요')
    // 거절 메시지는 CLI가 쓴 것을 그대로 보인다.
    :new Error(String(error.stderr||error.message||'').trim().slice(-300)||'다시 띄우지 못했다');});
- const slow=await Promise.race([settled.then(()=>false),new Promise(resolve=>setTimeout(()=>resolve(true),responseTimeout))]);
+ let timer;
+ const limit=new Promise(resolve=>{timer=setTimeout(()=>resolve(true),responseTimeout);});
+ let slow;
+ // 먼저 끝나면(성공·거절) 상한 타이머를 끈다. 남으면 프로세스가 상한까지 끝나지 못한다.
+ try{slow=await Promise.race([settled.then(()=>false),limit]);}finally{clearTimeout(timer);}
  if(slow){
   settled.catch(()=>{}); // 응답을 보낸 뒤의 성공·실패는 원장과 역할 상태로 확인한다(서버를 죽이지 않는다)
   return {pending:true,output:'아직 다시 띄우는 중입니다(28초를 넘겼습니다). 자식 프로세스는 계속 진행됩니다(최대 120초). 잠시 뒤 원장과 역할 상태를 확인하세요.'};

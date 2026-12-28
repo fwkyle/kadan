@@ -4,7 +4,7 @@ import {spawn, spawnSync} from 'node:child_process';
 
 // 입력(부모)이나 화면(tmux client) 어느 한쪽이 끊기면 바로 끝낸다. 기본 pty.spawn은 macOS 파이썬(3.9)에서 둘 다 끊기면
 // 빈 목록을 select해 영원히 멈춘다: 시험이 강제로 끝난 뒤 부모 없는 파이썬이 며칠씩 남았다(2026-12-24).
-const PTY_ATTACH = `import os,pty,sys
+export const PTY_ATTACH = `import os,pty,sys
 def read(fd):
     try: data = os.read(fd, 1024)
     except OSError: data = b''

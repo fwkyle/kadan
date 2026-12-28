@@ -24,7 +24,8 @@ test('판정: 역할 세션이고 파일도 --all도 없을 때만 거절한다'
   assert.match(WHOLE_RUN_REFUSAL, /npm test -- --all/);
 });
 
-test('실행기: 역할 세션의 빈 목록은 종료 2와 안내 한 줄, --all·사람·CI 조각은 목록을 돈다', t => {
+// 실행기 사본과 가짜 시험 하나(only.test.mjs)만 있는 폴더. run은 그 안에서 실행기를 부르고 가짜 시험이 돈 횟수를 센다.
+function sandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'whole-run-')));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   fs.mkdirSync(path.join(root, 'tests'));
@@ -42,6 +43,11 @@ test('fake', () => fs.appendFileSync(${JSON.stringify(ran)}, 'x'));`);
       {cwd: root, env: {...env, ...extra}, encoding: 'utf8'});
     return {status: r.status, stderr: r.stderr, stdout: r.stdout, count: fs.readFileSync(ran, 'utf8').length};
   };
+  return {root, run};
+}
+
+test('실행기: 역할 세션의 빈 목록은 종료 2와 안내 한 줄, --all·사람·CI 조각은 목록을 돈다', t => {
+  const {run} = sandbox(t);
   for (const args of [[], ['--shard=1/1'], ['--test-name-pattern', 'fake']]) {
     assert.deepEqual(run(args, IN_ROLE[0]),
       {status: 2, stderr: `${WHOLE_RUN_REFUSAL}\n`, stdout: '', count: 0}, args.join(' '));
@@ -52,5 +58,22 @@ test('fake', () => fs.appendFileSync(${JSON.stringify(ran)}, 'x'));`);
   for (const [args, env] of passes) {
     const r = run(args, env);
     assert.deepEqual([r.status, r.count], [0, 1], `${args.join(' ')} ${JSON.stringify(env)}\n${r.stderr}`);
+  }
+});
+
+test('실행기: 역할 세션에서 돌린 시험이 실행기를 파일 없이 다시 불러도 거절되지 않는다', t => {
+  const {root, run} = sandbox(t);
+  // tests/ 밖에 두어 안쪽 실행기의 목록(only.test.mjs)에는 들어가지 않는다.
+  fs.writeFileSync(path.join(root, 'nested.test.mjs'), `import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+test('nested', () => {
+  const env = {...process.env}; delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, ['tests/run.mjs'], {env, encoding: 'utf8'});
+  assert.equal(r.status, 0, r.stderr);
+});`);
+  for (const env of IN_ROLE) {
+    const r = run(['nested.test.mjs'], env);
+    assert.deepEqual([r.status, r.count], [0, 1], `${JSON.stringify(env)}\n${r.stdout}${r.stderr}`);
   }
 });

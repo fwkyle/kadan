@@ -7,7 +7,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {parseShard, selectShard} from './helpers/shard.mjs';
 
-// CI 우분투 시험을 조각으로 나누는 계산(tests/helpers/shard.mjs)과, 실행기(tests/run.mjs)가 그 조각만 도는지 본다.
+// CI 우분투·맥 시험을 조각으로 나누는 계산(tests/helpers/shard.mjs)과, 실행기(tests/run.mjs)가 그 조각만 도는지 본다.
 const here = new URL('./', import.meta.url).pathname;
 const runner = path.join(here, 'run.mjs');
 const listAll = () => fs.readdirSync(here).filter(f => f.endsWith('.test.mjs')).sort().map(f => `tests/${f}`);
@@ -64,6 +64,25 @@ test('CI 매트릭스: 운영체제마다 1/3·2/3·3/3이 한 번씩 있고, �
   assert.ok(job.includes('    runs-on: ${{ matrix.os }}'));
   assert.ok(job.includes('        run: npm test -- ${SHARD:+--shard=$SHARD}'));
   assert.ok(job.includes('          SHARD: ${{ matrix.shard }}'));
+});
+
+// 확인 스텝이 조건으로 건너뛰어지거나 다른 스텝으로 갈라지면, 결과를 안 보고도 필수 검사 ci가 통과한다.
+function assertSingleCheckStep(lines) {
+  const steps = block(block(lines, '  ci:'), '    steps:');
+  assert.equal(steps.filter(line => /^ {6}- /.test(line)).length, 1, 'ci 작업의 스텝은 하나다');
+  assert.ok(!steps.some(line => /^\s*(- +)?["']?if["']?\s*:/.test(line)), 'ci 작업의 스텝에 if:가 없다');
+}
+
+test('CI 모음 작업 ci: 스텝을 건너뛰게 하거나 나눈 사본은 거절한다', () => {
+  assertSingleCheckStep(ciLines);
+  const name = '      - name: Require every check to succeed';
+  const at = ciLines.indexOf(name);
+  assert.ok(at > 0);
+  const broken = (...lines) => ciLines.toSpliced(at, 1, ...lines);
+  assert.throws(() => assertSingleCheckStep(broken(name, '        if: false')), /if:가 없다/);
+  assert.throws(() => assertSingleCheckStep(broken('      - if: false', name.replace('- ', '  '))), /if:가 없다/);
+  assert.throws(() => assertSingleCheckStep(broken('      - run: "true"', name)), /스텝은 하나다/);
+  assert.throws(() => assertSingleCheckStep(broken('      - uses: actions/checkout@v4', name)), /스텝은 하나다/);
 });
 
 test('CI 모음 작업 ci: 앞 작업이 실패·취소돼도 돌고, 모든 조각과 공개 문자열 검사가 success일 때만 통과한다', () => {

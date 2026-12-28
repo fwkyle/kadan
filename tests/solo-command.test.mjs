@@ -443,7 +443,8 @@ test('실물: 동시에 두 번 치면 서로 다른 이름의 새 세션 둘이
     const home = ledgerHome(), cwd = repo('sample-repo'), bin = tmp('bin');
     const prior = {KADAN_SOCKET: process.env.KADAN_SOCKET, TMUX_TMPDIR: process.env.TMUX_TMPDIR};
     process.env.KADAN_SOCKET = `s${process.pid}solo2`;
-    const sockDir = fs.mkdtempSync('/tmp/ks-'); // 소켓 경로가 길면 tmux가 거절한다
+    // 실행 폴더 안에 둬 강제 종료 때도 함께 치운다(소켓 경로 한도 104바이트보다 짧다).
+    const sockDir = fs.mkdtempSync(path.join(process.env.TMUX_TMPDIR || '/tmp', 'ks-'));
     process.env.TMUX_TMPDIR = sockDir;
     t.after(() => {
       tmux(['kill-server']);
