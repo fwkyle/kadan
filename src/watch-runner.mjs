@@ -647,7 +647,8 @@ export async function runWatch({
       const progressFailures = [...judgeFailures].filter(([key]) => key.startsWith('progress:'));
       if (progressFailures.length) {
         const identity = taskIdentity(cards);
-        // 짧은 ID가 한 카드를 가리키는 동안 그 카드의 정식 주소를 적어 둔다. 뒤에 다른 저장소에 같은 짧은 ID 카드가 생겨도 그 카드로 읽지 않는다.
+        // 새 오류에는 점검한 카드의 정식 주소가 있다. 재시작해 복원한 오류에는 없어, 짧은 ID가 한 카드를 가리키는 동안 적어 둔다.
+        // 뒤에 다른 저장소에 같은 짧은 ID 카드가 생겨도 그 카드로 읽지 않는다.
         for (const [, failure] of progressFailures) failure.executionKey ??= identity.resolve(failure.taskId).key;
         const names = (card, failure) => failure.executionKey ? card.key === failure.executionKey
           : card.key === failure.taskId || card.id === failure.taskId;
@@ -916,6 +917,7 @@ export async function runWatch({
       if(result.deliveredRecipients?.length)print(`[${watchAILabel(job.candidate.source)}] ${job.candidate.role} 보고 전달 → ${result.deliveredRecipients.join(', ')} (호출 ${result.requestId})`);
       const failure=(reason,run=null)=>judgeFailures.set(job.key,{id:`ai-call:${job.key}`,kind:'감시AI오류',level:'AMBER',role:job.candidate.role,
         session:job.candidate.session,taskId:job.candidate.taskId,source:job.candidate.source,reason,
+        ...(job.candidate.executionKey?{executionKey:job.candidate.executionKey}:{}),
         ...(run?{failCount:run.count,failMinutes:Math.floor((cycleAt-run.since)/60_000)}:{}),
         ...(result.verdict?{judgeVerdict:result.verdict,judgeDeliveredTo:result.deliveredRecipients??[],...(result.judgeNotify?{judgeNotify:true}:{})}:{})});
       // 인터넷 없음·잠자기는 알리지 않고 다음 정기 점검에 다시 부른다. 이전 알림은 그대로 둔다(성공해야 풀린다).

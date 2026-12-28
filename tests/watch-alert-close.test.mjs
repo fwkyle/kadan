@@ -196,6 +196,26 @@ for (const read of ['array', 'stored']) {
   });
 }
 
+// 오류를 만든 순회(61분)와 바로 다음 순회 사이에 겹쳐도 닫힌다: 오류에는 점검을 고를 때의 정식 주소가 남아 있다.
+// 점검 호출 중(60~61분)에 겹치면 담당 지문이 바뀌어 그 결과를 버리므로 경보가 열리지 않는다.
+const OVERLAP = {'호출 중': [61, []], '다음 순회 전': [62, [[61, '열림'], [70, '닫힘']]]};
+for (const read of ['array', 'stored']) for (const [when, [at, expected]] of Object.entries(OVERLAP)) {
+  test(`KDN-TODO-1032: 오류가 생기는 순회 앞뒤에 같은 짧은 ID 카드가 생겨도 앞 카드의 오류가 남지 않는다: ${read}, ${when}`, async () => {
+    const twin = card('a', {key: 'r2/a'}), world = makeWorld(), store = read === 'stored' ? stored(world) : null;
+    const add = (minute, row) => {
+      const entry = {role: REV, ...row, t: new Date(epoch + minute * MIN).toISOString()};
+      world.entries.push(entry); if (store) appendLedger(entry, store.home);
+    };
+    const out = await watch(world, {cycles: 80, outcome: failCard('a'), ...store?.options, onCycle: (m, w) => {
+      if (m === at) w.cards = [card('a'), twin];
+      if (m === 65) add(m, {kind: 'send', session: S, taskId: 'r2/a', executionKey: 'r2/a', by: BOSS});
+      if (m === 70) add(m, {kind: 'done', taskId: 'r/a', executionKey: 'r/a', result: 'ok'});
+    }});
+    assert.deepEqual(out.of('감시AI오류'), expected, JSON.stringify(out.checks));
+    assert.ok(out.records.every(e => e.kind !== 'alert' || !Object.hasOwn(e, 'executionKey')), '경보 줄 모양은 그대로다');
+  });
+}
+
 test('F02 진행 점검 성공으로 닫힌 정체 점검 오류는 한 번 실패로 다시 열리지 않고, 두 번·30분을 채우면 열린다', async () => {
   const world = makeWorld();
   const out = await watch(world, {cycles: 260, screen: m => m < 100 || m >= 170 ? STUCK : working(m),

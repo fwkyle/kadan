@@ -115,10 +115,10 @@ for (const sqlite of [true, false]) {
 // 그 뒤 같은 짧은 ID 카드가 두 저장소에 생기면 그 완료가 모호함으로 빠져, 재개 횟수의 기준(마지막 성공)이 뒤로 갔다.
 for (const sqlite of [true, false]) {
   test(`${sqlite ? '수집 손잡이' : '배열'}: 실행 키 없는 완료의 짧은 ID가 뒤에 겹쳐도 재개는 합계 3번이고 소진 경보가 닫히지 않는다`, async () => {
-    const at = '1970-01-01T00:00:00.500Z', key = KEY.replace('no-success', at);
     const foo = repo => ({id: 'foo', key: `${repo}/foo`, role: 'other', status: 'done', workType: 'execution'});
-    const old = [{kind: 'done', role: ROLE, session: SESSION, by: 'boss', taskId: 'foo', result: 'ok', t: at}];
-    for (const [name, minute] of Object.entries({'재개 도중': 3, '소진한 뒤': 15})) {
+    for (const at of ['1970-01-01T00:00:00.500Z', T0]) for (const [when, minute] of Object.entries({'재개 도중': 3, '소진한 뒤': 15})) {
+      const name = `${when}, 완료 ${at}`, key = KEY.replace('no-success', at);
+      const old = [{kind: 'done', role: ROLE, session: SESSION, by: 'boss', taskId: 'foo', result: 'ok', t: at}];
       const run = await watch({sqlite, old, key, cardsAt: cycle => (cycle >= minute ? [mine, foo('repo-a'), foo('repo-c')] : [mine])});
       assert.deepEqual(attempts(run), [1, 2, 3], name);
       assert.ok(run.rows.every(e => e.key === key), name);

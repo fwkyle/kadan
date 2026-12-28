@@ -80,7 +80,8 @@ export class RateLimitRetry {
     for(const last of latest.values()) {
       const seen = (last.solo ? soloObservations : observations).get(last.session), current = sameGeneration(seen, last);
       const base = current && !last.solo ? last.key.slice(`${last.session}:${seen.startedAt}:${seen.pid}:`.length) : null;
-      if (Date.parse(base) > (Date.parse(bases.get(last.session)) || 0)) bases.set(last.session, base);
+      const at = Date.parse(base), prev = Date.parse(bases.get(last.session));
+      if (Number.isFinite(at) && !(at <= prev)) bases.set(last.session, base);
       const owned = current
         && (last.solo || tasks.some(t=>t.role===last.role&&sameExecution(last,t)));
       if(last.action==='scheduled' && !owned)

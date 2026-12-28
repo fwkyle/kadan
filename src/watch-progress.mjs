@@ -39,7 +39,7 @@ export class ProgressWatch {
       let s=this.states.get(key);
       if(!s){s={at:now,screen:seen.screen.slice(-8000),session};this.states.set(key,s);}
       if(enabled&&!selected&&!blockedSessions.has(session)&&!waiting.has(card.key)&&now-s.at>=INTERVAL&&now-(this.lastJudged.get(session)??-Infinity)>=INTERVAL){
-        selected={source:'progress',role,session,taskId:identity.taskIdFor(card),input:{title:card.title,scope:card.scope,goal:(card.body??cardBody(card))?.slice(0,6000),
+        selected={source:'progress',role,session,taskId:identity.taskIdFor(card),executionKey:card.key,input:{title:card.title,scope:card.scope,goal:(card.body??cardBody(card))?.slice(0,6000),
           minutes:Math.floor((now-s.at)/60000),previous:s.screen,current:seen.screen.slice(-8000)}};
       }
     }
