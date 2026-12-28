@@ -531,11 +531,23 @@ export class Handover {
         : '후임은 자동 삭제하지 않음. watch 원복 확인 뒤 선임 재개; 후임의 역할/작업 상태를 확인해 따로 정리')};
     });
   }
+  // 후임 세션이 없다고 확인될 때만 지나간다. alive의 false에는 바닥 조회 실패도 섞이므로 세션 목록을 엄격하게 읽어 가른다.
+  // 목록을 못 읽으면 그 오류로 거절한다. tmux 서버가 없다고 확인된 실패(serverAbsent)만 세션 없음이다.
+  assertSuccessorGone(s) {
+    const name = session(s.to);
+    let alive = this.floor.alive(name);
+    if (!alive && this.floor.list) {
+      try { alive = this.floor.list({ strict: true }).some(item => item.session === name && item.alive !== false); }
+      catch (error) { if (error.serverAbsent !== true) throw error; }
+    }
+    if (alive) throw new Error(`책임 이전 후 abort 불가: 후임이 살아 있어 닫지 않는다(${s.to}). ` +
+      (s.phase === 'activation-pending'
+        ? '편지가 갔는지 모르니 후임 화면을 확인하고, 도착해 있으면 finish --activation-confirmed로 닫아라' : 'finish로 이어가라'));
+  }
   // 책임을 넘긴 뒤 후임 세션이 없어진 인계를 "후임 없이 닫음"으로 끝낸다. 책임은 원장대로 후임 이름에 남는다.
   // 선임을 끄지도 되살리지도 않고, 관계표를 고치거나 편지를 보내지도 않는다. 남은 자리는 상태 파일과 경고로 알린다.
   closeWithoutSuccessor(s) {
-    if (this.floor.alive(session(s.to))) throw new Error(`책임 이전 후 abort 불가: 후임이 살아 있어 닫지 않는다(${s.to}). ` +
-      (s.phase === 'activation-pending' ? '편지가 갔는지 모르니 후임 화면을 확인하고, 도착해 있으면 finish --activation-confirmed로 닫아라' : 'finish로 이어가라'));
+    this.assertSuccessorGone(s);
     const sourceAlive = this.floor.alive(session(s.from));
     let hierarchy = null, ownerlessWorks = null;
     // 읽지 못해도 닫는다. 모르는 것은 null로 남기고 모른다고 알린다.
@@ -550,6 +562,8 @@ export class Handover {
       ownerlessWorks = this.readWorks().filter(w => gone.includes(effectiveWorkOwner(w, entries)))
         .map(w => w.key).sort();
     } catch { /* 모름 */ }
+    // 위에서 관계표·원장·업무를 읽는 사이 후임이 떴을 수 있다. 저장 직전에 한 번 더 본다.
+    this.assertSuccessorGone(s);
     s.closedWithoutSuccessor = { sourceAlive, hierarchy, ownerlessWorks };
     s.phase = 'aborted'; this.save(s);
     this.record({ kind: 'handover', phase: 'aborted', handoverId: s.id, from: s.from, to: s.to,

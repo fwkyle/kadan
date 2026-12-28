@@ -48,6 +48,7 @@ function putLast(store, meta, entry, position, overlay = null) {
 function transfer(store, meta, entry, position, identity) {
   // workEntries는 같은 handoverId의 재등장도 적용한다. 우편의 중복 제외를 재사용하지 않는다.
   for (const id of new Set(entry.taskIds)) {
+    if (typeof id !== 'string') continue;
     const row = store.prepare(`SELECT position,overlay FROM watch_work_last
       WHERE role_key=? AND task_key=?`).get(store.key(entry.from), store.key(id));
     if (row) {

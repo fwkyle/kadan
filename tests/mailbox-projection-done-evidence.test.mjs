@@ -135,6 +135,68 @@ for (const [name, {mailId, events, old, unlinked}] of Object.entries(WAITING)) {
   });
 }
 
+// ── 카드로 해석한 완료의 주소(TODO-917) ──
+// 해석은 완료의 taskId·executionKey만 바꾸고 완료 우편의 주소는 저장한 그대로 둔다. 저장한 꼴과 카드 수가 달라도 같은 카드면 답이 온 것이다.
+const ONE = CARDS.filter(card => card.key === 'r/x'), TWO = CARDS.filter(card => card.id === 'x');
+const SHAPES = {
+  '정식 주소': X,
+  '정식 주소(executionKey 없음)': {taskId: 'r/x'},
+  '짧은 ID와 정식 주소': {taskId: 'x', executionKey: 'r/x'},
+  '짧은 ID로 줄여 저장(rawTaskId 정식)': {taskId: 'x', executionKey: 'r/x', rawTaskId: 'r/x'},
+  '정식 주소로 늘려 저장(rawTaskId 짧음)': {taskId: 'r/x', executionKey: 'r/x', rawTaskId: 'x'},
+  '짧은 ID뿐': {taskId: 'x'},
+};
+const watched = (home, cards) => ({
+  '조회 캐시(watch)': replies(home, at => viewLetters(at, 'watch', cards)).A,
+  '주소 투영': replies(home, at => mailboxLetters(taskIdentity(cards).project(readLedger(at))
+    .filter(row => !taskConnectionError(row)))).A,
+});
+const bothWatched = status => ({'조회 캐시(watch)': status, '주소 투영': status});
+for (const [shape, address] of Object.entries(SHAPES)) for (const [count, cards] of [['한 장', ONE], ['두 장', TWO]]) {
+  // 짧은 ID뿐이면 카드 두 장 중 어느 것인지 몰라 감시 투영이 연결 안 된 우편으로 빼 둔다.
+  const answered = shape === '짧은 ID뿐' && count === '두 장' ? undefined : 'answered';
+  for (const warm of [false, true]) {
+    test(`TODO-917 카드 ${count}: ${shape}로 완료한 질문은 감시 우편 보기에서도 answered${warm ? ' (캐시에 이어 붙임)' : ''}`, () => {
+      const home = ledgerOf([ask('A', address)]);
+      if (warm) assert.deepEqual(watched(home, cards), bothWatched(answered && 'waiting'));
+      appendLedger({t: T, ...finish('w1', address)}, home);
+      assert.deepEqual(watched(home, cards), bothWatched(answered));
+      for (const domain of [null, 'mailbox']) {
+        assert.equal(replies(home, at => viewLetters(at, domain)).A, 'answered', `${domain}`);
+      }
+      drop(home);
+    });
+  }
+}
+test('TODO-917 완료 우편에 다른 카드 주소가 적혀 있으면 카드로 해석해도 답으로 보지 않는다', () => {
+  for (const wrong of [{completionTaskId: 's/x'}, {completionTaskId: 'y'}, {completionTaskId: undefined},
+    {executionKey: 's/x'}]) {
+    const home = ledgerOf([], {old: [ask('A'), {...finish(), completionMailId: 'c'},
+      forgedReply('A', {mailId: 'c', ...wrong})]});
+    for (const cards of [ONE, TWO]) {
+      assert.deepEqual(watched(home, cards), bothWatched('waiting'), JSON.stringify(wrong));
+    }
+    drop(home);
+  }
+});
+
+// ── 인계 줄에 문자열이 아닌 작업 주소가 섞임(TODO-921) ──
+const ODD = [123, null, {}, ['r/x'], true];
+for (const [where, split] of [['새 원장', 0], ['과거 원장', 3]]) {
+  test(`TODO-921 ${where}: 인계의 문자열이 아닌 주소는 건너뛰고 나머지 주소로 판정한다`, () => {
+    const rows = [ask('first'), finish(), handover([...ODD, 'r/x']), ask('second'), finish()];
+    const home = ledgerOf(rows.slice(split), {old: rows.slice(0, split), warmAt: 1});
+    assert.deepEqual(statuses(home, 'second'), everywhere('answered'));
+    assertProjectTwice(readLedger(home), where);
+    drop(home);
+    // 문자열 주소가 없으면 넘긴 실행도 없다: 같은 역할의 재완료는 답이 아니다.
+    const none = [ask('first'), finish(), handover(ODD), ask('second'), finish()];
+    const kept = ledgerOf(none.slice(split), {old: none.slice(0, split), warmAt: 1});
+    assert.deepEqual(statuses(kept, 'second'), everywhere('waiting'));
+    drop(kept);
+  });
+}
+
 const completionsOf = rows => rows.filter(row => row.systemGenerated === 'task-completion');
 test('인계 뒤 다시 발령하지 않고 완료하면 두 번째 완료 우편은 없다', () => {
   const home = ledgerOf([...again('r/x'), finish()]);

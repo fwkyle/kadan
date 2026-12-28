@@ -134,6 +134,7 @@ function applyEntry(store, meta, entry, position, taskKey) {
     }
     let changed = false;
     for (const id of entry.taskIds ?? []) {
+      if (typeof id !== 'string') continue;
       const key = taskKey(id), row = dispatchRow(store, from, key);
       if (!key || !row) continue;
       putDispatch(store, meta, to, key, row.position, row,

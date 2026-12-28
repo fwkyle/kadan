@@ -79,6 +79,15 @@ test('양쪽 발령·완료 순서와 같은 인계 ID 재등장이 모든 prefi
   }
 });
 
+test('TODO-921 인계의 문자열이 아닌 작업 주소는 건너뛰고 나머지 실행의 책임만 옮긴다', () => {
+  const state = fixture(), odd = [123, null, {}, true];
+  const roles = () => [...watchScopeFacts(state.check().entries, state.cards).cards.values()].map(value => value.role);
+  state.append(send(a, 1));state.append(transfer(a, b, 2, {taskIds:odd}));
+  assert.deepEqual(roles(), [a]);
+  state.append(transfer(a, b, 3, {handoverId:'fixture-mixed', taskIds:[...odd, 'fixture/task']}));
+  assert.deepEqual(roles(), [b]);
+});
+
 test('카드 metadata·별칭 집합 변경과 유효하지 않은 시각도 기존 해석을 유지한다', () => {
   const state = fixture();
   for (const event of [send(a, 1), transfer(a, b, 2), transfer(b, a, 3, {t:'invalid'}),

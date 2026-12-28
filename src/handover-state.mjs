@@ -178,7 +178,10 @@ export function cardHandovers(card, entries, cards = null) {
   const identity = Array.isArray(cards) ? taskIdentity(cards) : cards;
   let role=card.role;const hops=[];
   for(const e of transferredHandovers(entries)) if(e.from===role&&
-    card.key&&e.taskIds?.some(id=>{const found=identity?.resolve(id);return identity?found.state==='resolved'&&found.key===card.key:id===card.key;})&&
+    card.key&&e.taskIds?.some(id=>{
+      if(typeof id!=='string')return false;
+      const found=identity?.resolve(id);return identity?found.state==='resolved'&&found.key===card.key:id===card.key;
+    })&&
     (!card.at||!e.t||Date.parse(e.t)>=Date.parse(card.at))) {
     hops.push({from:e.from,to:e.to,at:e.t??null});role=e.to;
   }

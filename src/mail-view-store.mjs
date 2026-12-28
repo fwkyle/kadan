@@ -9,7 +9,9 @@ import {resolvedFields} from './mailbox-state.mjs';
 // (restart watch·대시보드 뒤 한 번). 표의 열 구조는 판 1과 같다(옛 판독기와 같은 파일을 써도 열이 부딪치지 않는다).
 // 3: 역할별 마지막 대화 정체(mail_generation의 conversations)를 함께 저장한다. 다른 대화 번호로 재개한 start를 새 세대로 가르려면
 // 과거 start·stop부터 다시 훑어야 해서 저장된 상태를 한 번 버린다. 표의 열 구조는 그대로다.
-export const MAIL_VIEW_VERSION = 3;
+// 4: 카드로 해석한 완료를 우편의 저장 주소와 같은 카드로 견준다(TODO-917). 옛 판정이 답 대기로 저장한 질문은 새 사건이 없으면
+// 다시 계산되지 않으므로 저장된 상태를 한 번 버린다. 표의 열 구조는 그대로다.
+export const MAIL_VIEW_VERSION = 4;
 
 const tables = ['mail_current', 'mail_refs', 'mail_ids', 'mail_sender_roles', 'mail_transfers',
   'mail_reminders', 'mail_done_refs', 'mail_generation', 'mail_cards', 'mail_role_counts'];

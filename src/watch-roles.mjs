@@ -143,6 +143,7 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
       const source = dispatches.get(from), target = dispatches.get(to);
       if (from === to || !source || !target || !generations.has(to)) continue;
       for (const id of entry.taskIds ?? []) {
+        if (typeof id !== 'string') continue;
         const key = taskKey(id), sent = source.get(key);
         if (!key || !sent) continue;
         target.set(key, {...sent, role:entry.to, session:to, handoverId:entry.handoverId, handoverAt:entry.t});
