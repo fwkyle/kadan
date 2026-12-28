@@ -13,6 +13,8 @@ import { soloLastFor } from './solo-last.mjs';
 import { nextSoloName } from './solo-name.mjs';
 
 const usageError = message => Object.assign(new Error(message), { code: ADOPT_USAGE });
+// 자동 이름을 만들지 못한 두 경우의 이유 코드(오류의 reason 칸). kadan conductor가 문구가 아니라 이 값으로 가른다.
+export const NAME_FAILURES = { used: 'names-used', unusable: 'name-unusable' };
 
 // take가 받는 옵션. 이 밖의 옵션(오타·--dry-run·--as 등)은 조용히 무시하지 않고 시작 전에 거절한다.
 // accept·status 하위 명령의 옵션(--summary)은 cmdTake가 이 검사 전에 처리한다.
@@ -33,7 +35,7 @@ export const SUPER_EXISTS_REFRESH_HINT = role =>
 
 const roleOfStart = start => start.role ?? String(start.session).replace(/^kadan-/, '');
 const repoOf = plan => path.basename(plan.root);
-const CONDUCTOR_NAME_LIMIT = 100;
+export const CONDUCTOR_NAME_LIMIT = 100;
 
 // <레포>-감독, <레포>-감독-2, <레포>-감독-3 … 중 살아 있지 않고 원장 start 기록에도 없는 첫 이름.
 const defaultSession = role => `kadan-${role}`;
@@ -44,7 +46,8 @@ export function nextUnusedConductorRole({ repo, entries = [], alive = () => fals
     const name = n === 1 ? `${repo}-감독` : `${repo}-감독-${n}`;
     if (!used.has(name) && !alive(sessionName(name))) return name;
   }
-  throw usageError(`${repo}-감독 이름을 ${CONDUCTOR_NAME_LIMIT}개까지 모두 쓰고 있다 — 이름을 직접 적어라`);
+  throw Object.assign(usageError(`${repo}-감독 이름을 ${CONDUCTOR_NAME_LIMIT}개까지 모두 쓰고 있다 — 이름을 직접 적어라`),
+    { reason: NAME_FAILURES.used, role: `${repo}-감독` });
 }
 
 function stopForPlan(plan, extra = '') {
@@ -98,7 +101,8 @@ export function planTake({ argv = [], flags = {}, plan, entries = [], alive = ()
   const target = chooseTakeTarget({ named, flags, plan, entries, alive, sessionName });
   // 자동으로 만든 이름(폴더 이름에서 온 <레포>-슈퍼감독·<레포>-감독)도 같은 규칙을 지켜야 한다.
   if (!canonicalRole(target.role))
-    throw usageError(`이 폴더 이름으로 만든 역할 이름(${target.role})을 쓸 수 없다 — kadan take <이름>으로 이름을 직접 적어라`);
+    throw Object.assign(usageError(`이 폴더 이름으로 만든 역할 이름(${target.role})을 쓸 수 없다 — kadan take <이름>으로 이름을 직접 적어라`),
+      { reason: NAME_FAILURES.unusable, role: target.role });
   return target;
 }
 

@@ -656,6 +656,7 @@ kadan start <판>-검수자-2 --profile reviewer --for <판>-작업자          
 kadan start <역할> --profile <worker|reviewer|conductor|super> --as <실행기>:<모델>[:<강도>] [--reason <이유>]
 kadan start <검수자> --profile reviewer --for <작업자> --as <실행기>:<모델>[:<강도>] [--reason <이유>]
 kadan super --as <실행기>:<모델>[:<강도>] [--reason <이유>]
+kadan conductor --as <실행기>:<모델>[:<강도>] [--reason <이유>]
 ```
 
 - **문법**: `실행기:모델[:강도]` 하나만 받는다(대체 후보 `--set`의 한 항목과 같은 꼴). 쉼표로 여러 개, 빈 칸, 남는 칸은 거절한다.
@@ -671,6 +672,7 @@ kadan super --as <실행기>:<모델>[:<강도>] [--reason <이유>]
   값 하나만 본다 — 프리셋에 검수자 값이 없어도 된다. 지정한 모델이 작업자와 같은 계열이거나 계열을 모르면 거절한다(같은 회사 금지는 그대로다).
   작업자가 고정한 프리셋(업무·지정·비교)이 지금 설정에 없으면 `--for`만 쓸 때와 같이 거절한다.
 - **`kadan super --as`**: 슈퍼감독이 없을 때 그 모델로 띄운다. 살아 있으면 거절한다.
+- **`kadan conductor --as`**: 감독을 그 모델로 새로 띄운다. 칠 때마다 새 세션이라 살아 있는 감독이 있어도 거절하지 않는다.
 
 **시작 기록**(`start`):
 
