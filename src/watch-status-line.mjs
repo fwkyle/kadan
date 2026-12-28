@@ -219,11 +219,15 @@ export function hasOpenQuestion(entries, role, sinceIso) {
 //  - 백그라운드 셸 표시: 같은 표시 줄이 이어지는 동안 backgroundGraceMs(30분)까지는 멈춤을 내지 않는다. 지나면 지금처럼 내고
 //    표시가 이어진 시간을 경보에 싣는다. 표시가 사라지면 화면이 바뀐 것이라 빈 입력창 시간은 그때부터 다시 센다.
 //    표시가 이어진 시간은 감시기 메모리에서만 센다(재시작하면 0부터).
+// 살아 있는 같은 PID의 화면만 못 읽은 순회(screen null)는 판단하지 않는다: 앞 상태와 이미 연 경보를 그대로 두고 새로 열지 않는다
+// (assessWaitingCap과 같은 규칙). 다음에 읽힌 화면을 앞 지문과 견주고, 그 사이 PID가 바뀌었으면 0부터 센다.
+// openAlertIds: 지금 열려 있는 경보 id. 판정은 났지만 호출한 쪽이 미룬 멈춤을 못 읽은 순회에 새로 열지 않는 데 쓴다. 없으면 거르지 않는다.
 // held: 백그라운드 표시로 멈춤을 늦추는 중인 세션(호출한 쪽이 같은 화면의 정체 후보에서 빼는 데 쓴다).
 export function assessIdleStop(previousStates, observations, {
   elapsedMs, intervalMs, afterMs = IDLE_STOP_AFTER_MS, tasks = [], entries = [],
   excludedSessions = new Set(), queuedLine = () => null, backgroundGraceMs = BACKGROUND_GRACE_MS,
   slept = elapsedMs > intervalMs * 3, // assessRoles(watch.mjs)와 같은 뜻
+  openAlertIds = null,
 }) {
   const states = new Map();
   const alerts = [];
@@ -231,7 +235,16 @@ export function assessIdleStop(previousStates, observations, {
   const taskOf = new Map(tasks.map((task) => [`kadan-${task.role}`, task]));
   for (const [session, current] of observations) {
     const task = taskOf.get(session);
-    const previous = previousStates.get(session);
+    const before = previousStates.get(session);
+    const samePid = before?.pid == null || String(before.pid) === String(current?.pid);
+    if (task != null && before && current?.alive === true && current.screen == null && samePid
+      && (current.expectedPid == null || String(current.pid) === String(current.expectedPid))) {
+      states.set(session, { ...before, unread: true });
+      if (before.backgroundLine && before.backgroundMs < backgroundGraceMs) held.add(session);
+      if (before.alert && (openAlertIds?.has(before.alert.id) ?? true)) alerts.push(before.alert);
+      continue;
+    }
+    const previous = before?.unread && !samePid ? undefined : before;
     const status = current?.alive === true && current.screen != null ? readStatusLine(current.screen) : null;
     const candidate =
       task != null &&
@@ -247,13 +260,14 @@ export function assessIdleStop(previousStates, observations, {
     // (다시 세면 상한이 없어진다). 일하는 중이 되거나 표시가 사라지면 그때 버린다.
     const marker = task != null && status?.kind === "idle" ? backgroundMarker(current.screen) : null;
     const backgroundMs = !marker ? 0 : previous?.backgroundLine === marker.line ? (previous.backgroundMs ?? 0) + (slept ? 0 : elapsedMs) : 0;
-    states.set(session, { idleMs, digest: candidate ? current.digest : null,
-      ...(marker ? { backgroundLine: marker.line, backgroundMs } : {}) });
+    const state = { idleMs, digest: candidate ? current.digest : null, pid: current?.pid ?? null,
+      ...(marker ? { backgroundLine: marker.line, backgroundMs } : {}) };
+    states.set(session, state);
     // held는 멈춤 후보 여부와 무관하게 "빈 입력창 + 표시 + 상한 전"이다. 후보에서 한 주기 빠진 사이(알림 밀림 등)에
     // 밀려 있던 정체 판정·진행 점검이 유예 안에서 나가지 않게 한다. 후보가 아닌 주기에는 어차피 멈춤이 나지 않는다.
     if (marker && backgroundMs < backgroundGraceMs) { held.add(session); continue; }
     if (candidate && idleMs >= afterMs) {
-      alerts.push({
+      state.alert = {
         id: `idle-stop:${session}:${current.digest}`,
         kind: "멈춤",
         level: "AMBER",
@@ -262,7 +276,8 @@ export function assessIdleStop(previousStates, observations, {
         idleMs,
         tool: status.tool,
         ...(marker ? { backgroundMs, backgroundCount: marker.count } : {}),
-      });
+      };
+      alerts.push(state.alert);
     }
   }
   return { states, alerts, held };

@@ -595,3 +595,90 @@ test('agy 일하는 화면은 멈춤 경보 0건이고, 시계가 없어 진행 
   assert.equal(readStatusLine(claudeWorkingReal('✢', '32s')).tool, 'claude');
   assert.equal(readStatusLine(claudeIdle).kind, 'idle');
 });
+
+// --- 화면만 못 읽은 순회 (12-28 F03). screen null = 같은 PID가 살아 있는데 조회만 실패 ---
+// steps: 화면 글 또는 {screen, elapsedMs, open, ...관찰 칸}. 순회마다 {ids, held, state}를 돌려준다.
+const blindRun = steps => {
+  let states = new Map();
+  return steps.map(raw => {
+    const {screen, elapsedMs = 60_000, open, ...more} = raw !== null && typeof raw === 'object' ? raw : {screen: raw};
+    const seen = observe(screen ?? '', {screen, doneMarker: null,
+      ...(screen == null ? {digest: null, screenError: '빈 응답'} : {}), ...more});
+    const result = assessIdleStop(states, seen,
+      {elapsedMs, intervalMs: 60_000, tasks: [task], entries: [], openAlertIds: open ?? null});
+    states = result.states;
+    return {ids: result.alerts.map(a => a.id), held: result.held.has('kadan-worker'), state: states.get('kadan-worker')};
+  });
+};
+const idleFor = n => Array(n).fill(codexIdle);
+const stopMin = IDLE_STOP_AFTER_MS / 60_000;
+
+test('12-28 F03: 열린 멈춤은 화면을 못 읽은 순회에 그대로 있고, 같은 화면이 읽히면 그 순회만 빼고 이어 센다', () => {
+  const out = blindRun([...idleFor(stopMin + 1), null, null, codexIdle]);
+  const [open, first, second, back] = out.slice(stopMin);
+  assert.equal(open.ids.length, 1);
+  assert.deepEqual([first.ids, second.ids, back.ids], [open.ids, open.ids, open.ids], '같은 경보라 해소도 재알림도 없다');
+  assert.deepEqual([first.state.idleMs, second.state.idleMs, back.state.idleMs], [4, 4, 5].map(m => m * 60_000));
+});
+
+test('12-28 F03: 아직 안 열린 멈춤은 못 읽은 순회에 열리지 않고, 멈춘 시간은 잃지 않는다', () => {
+  const out = blindRun([...idleFor(stopMin), null, null, codexIdle]);
+  assert.deepEqual(out.map(r => r.ids.length), [...Array(stopMin + 2).fill(0), 1]);
+  // 판정은 났지만 알리지 않은(감독의 답 대기로 미룬) 멈춤도 못 읽은 순회에 새로 열지 않는다.
+  const deferral = {screen: null, open: new Set()};
+  const [deferred, reopened] = blindRun([...idleFor(stopMin + 1), deferral, codexIdle]).slice(-2);
+  assert.deepEqual([deferred.ids.length, reopened.ids.length], [0, 1]);
+});
+
+test('12-28 F03: 못 읽은 뒤 화면이 바뀌었으면 0부터 세고 멈춤을 해소한다', () => {
+  const back = blindRun([...idleFor(stopMin + 1), null, claudeIdle]).at(-1);
+  assert.deepEqual([back.ids, back.state.idleMs], [[], 0]);
+  const working = blindRun([...idleFor(stopMin + 1), null, codexWorking('1m 00s')]).at(-1);
+  assert.deepEqual([working.ids, working.state.idleMs], [[], 0]);
+});
+
+test('12-28 F03: 못 읽은 순회나 그 직후에 PID가 바뀌었거나 죽었으면 0부터 세고 멈춤을 해소한다', () => {
+  const swapped = {pid: 2, expectedPid: 2};
+  const during = blindRun([...idleFor(stopMin + 1),
+    {screen: null, ...swapped}, {screen: codexIdle, ...swapped}]).slice(-2);
+  assert.deepEqual(during.map(r => [r.ids, r.state.idleMs]), [[[], 0], [[], 0]]);
+  const after = blindRun([...idleFor(stopMin + 1), null, {screen: codexIdle, ...swapped}]).at(-1);
+  assert.deepEqual([after.ids, after.state.idleMs], [[], 0]);
+  for (const more of [{pid: 2}, {alive: false, pid: null}]) {
+    const gone = blindRun([...idleFor(stopMin + 1), {screen: null, ...more}]).at(-1);
+    assert.deepEqual([gone.ids, gone.state.idleMs], [[], 0], JSON.stringify(more));
+  }
+});
+
+test('12-28 F03: 백그라운드 유예 시간과 held도 못 읽은 순회에 그대로다', () => {
+  const out = blindRun([...Array(graceMin).fill(codexBackground), null, codexBackground, null]);
+  const [before, blind, back, blindOpen] = out.slice(graceMin - 1);
+  assert.deepEqual([before.held, blind.held, back.held], [true, true, false]);
+  assert.deepEqual([before, blind, back].map(r => r.state.backgroundMs), [29, 29, 30].map(m => m * 60_000));
+  assert.equal(blind.state.backgroundLine, before.state.backgroundLine);
+  assert.deepEqual([blind.ids.length, back.ids.length, blindOpen.ids], [0, 1, back.ids], '상한을 넘기면 멈춤이 나고 유지된다');
+});
+
+test('12-28 F03: 잠든 공백에 못 읽어도 시간을 더하지 않고 열린 멈춤을 둔다(읽힌 순회와 같다)', () => {
+  const long = 8 * 3_600_000;
+  for (const screen of [codexIdle, null]) {
+    const slept = blindRun([...idleFor(stopMin + 1), {screen, elapsedMs: long}]).at(-1);
+    assert.deepEqual([slept.ids.length, slept.state.idleMs], [1, 4 * 60_000], String(screen == null));
+  }
+});
+
+test('12-28 F03: 감시 범위에서 빠진 역할은 못 읽은 순회라도 멈춤을 잇지 않는다', () => {
+  const options = {elapsedMs: 60_000, intervalMs: 60_000, afterMs: 0};
+  const {states, alerts} = assessIdleStop(new Map(), observe(codexIdle), {...options, tasks: [task]});
+  assert.equal(alerts.length, 1);
+  const result = assessIdleStop(states, observe('', {screen: null, digest: null}), {...options, tasks: []});
+  assert.deepEqual([result.alerts, result.states.get('kadan-worker').idleMs], [[], 0]);
+});
+
+test('앞 상태에 pid가 없는 호출도 그대로 이어 센다', () => {
+  const states = new Map([['kadan-worker', {digest: changeDigest(codexIdle), idleMs: IDLE_STOP_AFTER_MS}]]);
+  const options = {elapsedMs: 60_000, intervalMs: 60_000, tasks: [task]};
+  assert.equal(assessIdleStop(states, observe(codexIdle), options).alerts.length, 1);
+  const blind = assessIdleStop(states, observe('', {screen: null, digest: null}), options);
+  assert.deepEqual([blind.alerts, blind.states.get('kadan-worker').idleMs], [[], IDLE_STOP_AFTER_MS]);
+});
