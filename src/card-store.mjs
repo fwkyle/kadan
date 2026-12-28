@@ -254,8 +254,8 @@ export class CardStore {
         else{delete next.completionChecks;delete next.completionChecksTotal;}
       }
       if(next.status==='ready'){next.board=null;next.role=null;}
-      // 닫힌 카드를 초안으로 되돌리면 이전 solo 담당만 비운다: 남기면 끝나지 않은 카드의 담당자로 읽혀 그 이름의 solo를 다시 띄우지 못한다.
-      if(next.status==='draft'&&CLOSED_STATUSES.includes(current.status)&&!Object.hasOwn(patch,'role')&&next.role
+      // 닫힌 카드를 초안·보류(hold)로 되돌리면 이전 solo 담당만 비운다: 남기면 끝나지 않은 카드의 담당자로 읽혀 그 이름의 solo를 다시 띄우지 못한다.
+      if(['draft','hold'].includes(next.status)&&CLOSED_STATUSES.includes(current.status)&&!Object.hasOwn(patch,'role')&&next.role
         &&isSoloRole(soloStartEntries(this.home),next.role))next.role=null;
       if(Object.hasOwn(patch,'turnOwner')){
         const owner=patch.turnOwner?.trim()||null;

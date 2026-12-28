@@ -10,6 +10,9 @@ import {taskIdentity, taskConnectionError, projectedCompletionKey} from './task-
 
 const DOMAIN = 'watch';
 const verified = new Map();
+// 이 표들은 조회 캐시 파일에 없을 때만 만든다(applyWatchMailProjection). watch_mail_completions의 칸·키·색인을 바꾸면
+// ledger-view-store.mjs의 LEDGER_VIEW_VERSION도 함께 올린다: 올리지 않으면 이미 있는 파일은 옛 모양으로 남아 INSERT가 실패한다.
+// 판마다의 모양은 tests/watch-mail-projection.test.mjs의 COMPLETION_SHAPES가 고정한다.
 const schema = `
   CREATE TABLE watch_mail_projection (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
   CREATE TABLE watch_mail_completions (key TEXT PRIMARY KEY, role TEXT NOT NULL, short_task TEXT,
