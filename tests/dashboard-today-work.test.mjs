@@ -503,7 +503,7 @@ test('today-work 상시 경로: 변경 없는 재조회는 업무·카드·원�
   assert.deepEqual([measure().calls, measure().stats], [quietCalls, quietStats]);
 });
 
-test('today-work 요청마다 하위 프로세스는 세션 목록 1회뿐이고 git은 0회다', () => {
+test('today-work 요청마다 하위 프로세스는 세션 목록 1회뿐이고 git은 0회다', async () => {
   const r = rig(), {work} = small(r);
   const dir = tmp('bin'), log = path.join(dir, 'calls.log');
   fs.writeFileSync(path.join(dir, 'tmux'), '#!/bin/sh\necho "tmux $*" >> "$FAKE_BIN_LOG"\nexit 0\n', {mode: 0o755});
@@ -517,7 +517,7 @@ test('today-work 요청마다 하위 프로세스는 세션 목록 1회뿐이고
     const {loadToday} = createDashboardReaders(r.home);
     for (let i = 0; i < 3; i++) {
       fs.writeFileSync(log, '');
-      assert.equal(loadToday.work(urlOf('today-work', 'work', work)).work.key, work);
+      assert.equal((await loadToday.work(urlOf('today-work', 'work', work))).work.key, work);
       assert.deepEqual([count('tmux'), count('git')], [1, 0], `조회 ${i + 1}`);
     }
   } finally {

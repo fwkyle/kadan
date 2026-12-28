@@ -735,7 +735,7 @@ esac
   return {dir, log, count, reset: () => fs.writeFileSync(log, '')};
 }
 
-test('today f0455ac9-6 요청당 세션 목록 하위 프로세스는 1회다(정상·서버 없음·조회 실패 모두), git은 0회', () => {
+test('today f0455ac9-6 요청당 세션 목록 하위 프로세스는 1회다(정상·서버 없음·조회 실패 모두), git은 0회', async () => {
   const home = makeHome(), repo = tmp('repo');
   seed(home, repo, 1);
   const bin = fakeBinaries();
@@ -749,16 +749,16 @@ test('today f0455ac9-6 요청당 세션 목록 하위 프로세스는 1회다(�
     for (const [mode, stuck] of [['empty', 1], ['missing', 1], ['fail', null], ['empty', 1]]) {
       bin.reset();
       process.env.FAKE_TMUX_MODE = mode;
-      assert.equal(loadToday(url).attention.stuck.count, stuck, mode);
+      assert.equal((await loadToday(url)).attention.stuck.count, stuck, mode);
       assert.deepEqual([bin.count('tmux'), bin.count('git')], [1, 0], `${mode}: tmux 1회, git 0회`);
       // 변경 없는 다음 조회도 같다.
       bin.reset();
-      assert.equal(loadToday(url).attention.stuck.count, stuck, mode);
+      assert.equal((await loadToday(url)).attention.stuck.count, stuck, mode);
       assert.deepEqual([bin.count('tmux'), bin.count('git')], [1, 0], `${mode} 두 번째`);
     }
     // project 0개는 하위 프로세스가 없다.
     bin.reset();
-    loadToday(urlOf());
+    await loadToday(urlOf());
     assert.deepEqual([bin.count('tmux'), bin.count('git')], [0, 0]);
   } finally {
     process.env.PATH = saved.PATH;
