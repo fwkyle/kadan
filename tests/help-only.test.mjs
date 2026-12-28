@@ -7,6 +7,7 @@ import http from 'node:http';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
 import {appendLedger, ledgerHome, readLedger, readMailBody} from '../src/ledger.mjs';
+import {CONDUCTOR_USAGE} from '../src/commands/conductor.mjs';
 
 // start·done·plan·wait에 --help를 붙이면 사용법만 보이고 아무것도 하지 않는다(12-27 F06: 역할이 실제로 뜨고 완료가 확정됐다).
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
@@ -82,6 +83,18 @@ test('-h와 `--` 뒤의 --help는 start·done·plan·wait에서도 stop·restart
   assert.deepEqual(readLedger().filter(e => e.kind === 'plan' && e.board === 'h-없음').map(e => e.taskId), ['-h', '--', '--help']);
 });
 
+test('kadan conductor의 -h와 `--` 뒤의 --help는 도움말이 아니라 사용법 거절이다(종료 2, 표준 오류, 아무것도 안 바뀜)', () => {
+  // 새면 새 감독이 뜨는 명령이라, 새더라도 거절되는 기록 폴더 안에서 친다.
+  const inside = path.join(home, 'inside');
+  fs.mkdirSync(inside, {recursive: true});
+  const before = state();
+  for (const args of [['-h'], ['--', '--help']]) {
+    const result = run(['conductor', ...args], inside);
+    assert.deepEqual([result.status, result.stdout, result.stderr], [2, '', `오류: ${CONDUCTOR_USAGE}\n`], args.join(' '));
+    assert.deepEqual(state(), before, args.join(' '));
+  }
+});
+
 test('--help가 없으면 start·done·plan·wait는 전처럼 실행된다', () => {
   assert.equal(run(['plan', 'h판', 'card-q']).status, 0);
   assert.ok(readLedger().some(e => e.kind === 'plan' && e.taskId === 'card-q'));
@@ -119,6 +132,7 @@ const NOTIFY = /^사용법: kadan notify show /;
 const STOP_HOOK = /^kadan stop-hook claude-settings \| status /;
 const AUTOSTART = /^사용법: kadan autostart show\|status\|install\|remove$/m;
 const RECOVERY = /^사용법: kadan recovery inspect\|restore\|report /;
+const CONDUCTOR = new RegExp(`^${CONDUCTOR_USAGE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n$`);
 const mac = process.platform === 'darwin';
 const REST_CASES = [
   {args: ['send', 'h-작업자', '도움말 시험 본문'], usage: /^사용법: kadan send <역할> /, setup: () => dispatched('h-작업자', 'card-h')},
@@ -143,6 +157,10 @@ const REST_CASES = [
   {args: ['recovery', 'restore', '--context', '{"session":"kadan-h-되살림"}', '--command', 'codex resume x', '--rottie-bin', '/usr/bin/false'],
     usage: RECOVERY},
   {args: ['recovery', 'inspect', '--batch'], usage: RECOVERY},
+  // 인자 없이 치면 실제로 새 감독이 뜨는 명령이다. --help가 새면 세션·원장이 바뀐다.
+  {args: ['conductor'], usage: CONDUCTOR},
+  {args: ['conductor', '--as', 'fake:m1:high', '--reason', '시험'], usage: CONDUCTOR},
+  {args: ['conductor', '추가-인자'], usage: CONDUCTOR},
 ];
 for (const {args, usage, extra, setup} of REST_CASES) {
   test(`kadan ${args.slice(0, 2).join(' ')} … --help는 사용법만 표준 출력에 내고 아무것도 바꾸지 않는다 (${args.length}개 인자)`, () => {
