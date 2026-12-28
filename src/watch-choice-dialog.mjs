@@ -98,6 +98,7 @@ export class ChoiceDialogWatch {
   constructor({ record = () => {}, copy = null, home = null, sleep, now = Date.now, print = () => {}, writeSample = writeAccountCopySample } = {}) {
     Object.assign(this, { record, copy, home, sleep, now, print, writeSample });
     this.states = new Map();   // session → { fingerprint, cycles }
+    this.restored = new Map(); // session → 재시작 전에 열려 있던 경보의 { at, handled, alert, stuck }. 첫 순회까지만 둔다
     this.shown = new Map();    // session → 마지막으로 읽힌 순회에 창이 보였을 때의 결과 { generation, handled, alert, stuck }
     this.attempts = new Map(); // session → { generation, outcome }
     this.scanned = new Map();  // session → 원장에서 그 세대의 기록을 이미 찾아본 세대(없었다)
@@ -105,12 +106,34 @@ export class ChoiceDialogWatch {
   }
 
   // 감시기 재시작: 열려 있던 일반 선택 창 경보는 이미 CHOICE_DIALOG_CYCLES 주기를 채운 것이다. 이어 두지 않으면 첫 주기에 해소로 닫히고
-  // 다음 주기에 같은 경보가 다시 울린다.
-  seed(activeAlerts) {
+  // 다음 주기에 같은 경보가 다시 울린다. 계정 창 경보와 사용자 묶음도 첫 순회의 화면을 못 읽을 때를 위해 이어 둔다(restored).
+  // 비용: 열려 있던 선택 창 경보마다 그 경보의 마지막 기록 하나를 찾는다(감시기 수명당 한 번). 원장이 10배여도 손잡이는 색인 조회 한 번씩이다.
+  seed(activeAlerts, entries = []) {
+    const handle = watchLedgerHandle(entries);
+    const timeOf = (id) => ledgerTime((handle ? handle.lastOf("alert", id)
+      : entries.findLast((e) => e?.kind === "alert" && e.id === id))?.t);
     for (const alert of activeAlerts ?? []) {
-      const hit = /^choice-dialog:(.+):generic:([0-9a-f]+)$/u.exec(String(alert?.id ?? ""));
-      if (hit) this.states.set(hit[1], { fingerprint: hit[2], cycles: CHOICE_DIALOG_CYCLES });
+      const hit = /^choice-dialog:(.+):(generic|account):([0-9a-f]+)$/u.exec(String(alert?.id ?? ""));
+      if (!hit) continue;
+      const [, session, dialog, fingerprint] = hit;
+      if (dialog === "generic") this.states.set(session, { fingerprint, cycles: CHOICE_DIALOG_CYCLES });
+      // 보류 표시는 경보 내용이 아니라 앞 감시기의 전송 상태다. 이어 두면 전달된 뒤의 기록에도 남아 다음 재시작이 또 보낸다.
+      const { held: _held, holdCode: _holdCode, ...content } = alert;
+      this.restored.set(session, { at: timeOf(alert.id), handled: true, alert: { ...content, dialog } });
     }
+    const bundle = activeAlerts?.find((alert) => alert?.id === ACCOUNT_USER_ALERT_ID);
+    let bundleAt; // 자기 경보가 없는 역할(슈퍼감독 등)이 있을 때만, 역할 수와 무관하게 한 번 찾는다
+    for (const role of bundle?.dialogRoles ?? []) {
+      const session = `kadan-${role}`, stuck = bundle.dialogReasons?.[role] ?? null;
+      const own = this.restored.get(session) ?? { at: bundleAt ??= timeOf(bundle.id), handled: true, alert: null };
+      this.restored.set(session, { ...own, stuck });
+    }
+  }
+
+  // 재시작 전에 열려 있던 경보의 창 상태. 경보를 적은 뒤에 시작한 세대면(시각을 모를 때도) 잇지 않는다.
+  restoredFor(session, seen) {
+    const open = this.restored.get(session);
+    return open && ledgerTime(seen.startedAt) <= open.at ? { ...open, generation: generationOf(seen) } : undefined;
   }
 
   // 세대당 1회(단, 직전 accepted·result-unconfirmed 뒤 다른 (from, to) 전환은 1회 재허용, 직전 accepted와 같은 (from, to)는 새로 뜬 창이
@@ -228,7 +251,7 @@ export class ChoiceDialogWatch {
       const otherPid = seen?.expectedPid != null && String(seen.pid) !== String(seen.expectedPid);
       if (unreadable || otherPid) {
         this.windows.delete(session);
-        const before = this.shown.get(session);
+        const before = this.shown.get(session) ?? this.restoredFor(session, seen ?? {});
         if (seen?.alive === true && !otherPid && before?.generation === generationOf(seen)) {
           sessions.add(session);
           keep(session, seen, before);
@@ -266,6 +289,7 @@ export class ChoiceDialogWatch {
     // 위 자동 선택의 원장 조회가 던지면 이 순회는 건너뛴다. 그때 앞 순회의 상태가 남도록 끝난 뒤에만 바꾼다.
     this.states = states;
     this.shown = shown;
+    this.restored = new Map();
     for (const memo of [this.attempts, this.scanned, this.windows]) {
       for (const session of memo.keys()) if (!observations.has(session)) memo.delete(session);
     }

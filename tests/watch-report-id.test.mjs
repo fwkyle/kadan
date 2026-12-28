@@ -205,11 +205,11 @@ test('R2: 문제 판정은 전달 근거가 있을 때만 따로 보고됨이라
  assert.match(formatAlertBody({...base,judgeVerdict:'실행완료'}),/대상은 정상으로 보였음\(기록된 판정: 실행완료\)/);
 });
 
-test('R2: 전달이 시작되지 않은 문제 판정은 결과에 전달 수신자가 비어 있다',async()=>{
+test('R2: 전달 기록 없이 끊긴 문제 판정은 결과에 전달 수신자가 비어 있다',async()=>{
  const f=fixture();
  const ai=new WatchAI({...f.options,spawn:(_cmd,options)=>{
   try{watchReportCommand([],{verdict:'정체',reason:'가짜 판정'},{...f.options,env:options.env,cwd:options.env.KADAN_JUDGE_DIR,
-   floor:{list:()=>{throw new Error('가짜 바닥 조회 실패');}}});}catch{}
+   record:e=>{if(e.kind==='watch-ai-delivery')throw new Error('가짜 전달 기록 실패');appendLedger(e,f.home);}});}catch{}
   return {status:0,stdout:''};
  }});
  const result=await ai.run({judgeCmd:'fake',source:'stall',role:'p-작업자',parents,input:{}});

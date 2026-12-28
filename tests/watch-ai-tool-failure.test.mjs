@@ -141,6 +141,20 @@ test('도구 전체 장애 경보는 성공한 점검이 하나 오면 닫히고
   assert.deepEqual(out.alerts.map(a => [a.id, a.resolved === true]), [['ai-call:all', false], ['ai-call:all', true]]);
 });
 
+test('보류된 채 재시작해 이어받은 점검 오류 경보는 한 번만 가고, 전달된 기록에 보류 표시가 남지 않아 또 재시작해도 다시 가지 않는다', async () => {
+  const env = setup(), outcome = failAt(PROGRESS, 1, 2, 3, 4, 5, 6, 7, 8);
+  const sent = await watch(env, {until: 70, outcome});
+  assert.equal(sent.userNotes.length, 1);
+  // 앞 감시기가 남긴 마지막 기록이 보류였던 원장(슈퍼감독 창이 입력 보호로 막혔을 때의 모양).
+  const {t: _t, ...row} = sent.alerts.at(-1);
+  appendLedger({...row, recipient: TOP, delivered: false, held: true, heldCode: 'KADAN_HUMAN_ACTIVE',
+    t: new Date(env.epoch + 70 * 60_000).toISOString()}, env.home);
+  const second = await watch(env, {from: 71, until: 74, outcome});
+  assert.deepEqual([second.userNotes.length, second.alerts.at(-1).delivered, second.alerts.at(-1).held], [1, true, undefined]);
+  const third = await watch(env, {from: 74, until: 77, outcome});
+  assert.deepEqual([third.userNotes, third.alerts.length], [[], second.alerts.length]);
+});
+
 test('감시기 재시작: 이미 올린 경보는 열린 채 복원되어 계속 실패해도 다시 알리지 않고, 횟수는 원장에서 이어 센다', async () => {
   // 재시작 전에 한 번 실패(알림 없음) → 재시작 뒤 두 번째 실패에서 올라간다: 횟수가 원장에서 이어진다.
   const counted = setup(), boss = failAt(HEALTH_BOSS, 1, 2, 3);

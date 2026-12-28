@@ -11,6 +11,7 @@ import {restartRole} from '../src/restart.mjs';
 import {stopRole} from '../src/role-stop.mjs';
 import {Handover} from '../src/handover.mjs';
 import {recoveryLockPath} from '../src/secretary-resume.mjs';
+import {launchStart, startDigest} from '../src/lifecycle-tail.mjs';
 import {currentUsageLimit} from '../src/watch-stop-phrases.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {readReviveState} from '../src/revive.mjs';
@@ -66,7 +67,7 @@ function restartMoments(role, {fail = false} = {}) {
   shot('끝');
   return moments;
 }
-// 진짜 끄기 본체·진짜 원장. extra: selfStop·beforeStop처럼 부르는 쪽마다 다른 인자.
+// 진짜 끄기 본체·진짜 원장. extra: selfStop·beforeStop처럼 부르는 쪽마다 다른 인자(함수면 시작 기록을 적은 뒤에 부른다).
 function stopMoments(role, extra = {}) {
   const session = sessionOf(role), moments = {};
   for (const entry of base()) appendLedger(entry, HOME);
@@ -75,7 +76,7 @@ function stopMoments(role, extra = {}) {
   const floor = {name: 'tmux', alive: () => pid !== null, pid: () => pid, list: () => [],
     stop: () => { pid = null; shot('끈 직후, 기록 전'); }};
   const result = stopRole({role, session, home: HOME, floor, lookup: () => ({conversationMissing: 'timeout'}), readWorks: () => [],
-    log() {}, warn() {}, ...extra});
+    log() {}, warn() {}, ...(typeof extra === 'function' ? extra(session) : extra)});
   assert.equal(result.ok, true, JSON.stringify(result));
   shot('끝');
   return moments;
@@ -325,6 +326,49 @@ for (const role of [W, BOSS]) {
     opensAt(await watch(role, upTo(role, gone)), AT, '죽음', '근거 없음', id);
   });
 }
+
+// ======== KDN-TODO-1104: 순회가 원장을 읽은 뒤, 세션 목록을 보기 전에 끄기가 기록·잠금 해제까지 끝난 틈 ========
+const sleeping = session => ({sleep: {conversation: {conversation: CONVERSATION,
+  conversationStart: startDigest(launchStart(readLedger(HOME).filter(e => e.session === session)))}}});
+// 순회의 첫 원장 읽기에는 멈춤이 없고, 다시 읽으면 있다. 잠금은 이미 풀렸다.
+const late = moments => {
+  assert.equal(moments.끝.locked, false);
+  assert.equal(moments.끝.pid, null);
+  return {...moments.끝, first: alive.entries};
+};
+for (const role of [W, BOSS]) {
+  const id = role === W ? DEATH : HEALTH;
+  for (const [name, extra] of [...STOPS, ['kadan sleep', sleeping]])
+    test(`순회가 원장을 읽은 뒤 ${name}이 끝까지 끝나도 헛 죽음이 없다(${PROFILE[role]})`, async () => {
+      const moments = stopMoments(role, extra);
+      assert.equal(moments.끝.entries.at(-1).sleep === true, extra === sleeping);
+      assert.deepEqual(await watch(role, upTo(role, late(moments), moments.끝)), quiet);
+    });
+  test(`순회가 원장을 읽은 뒤 교대의 선임 종료가 끝까지 끝나도 헛 죽음이 없다(${PROFILE[role]})`, async () => {
+    const moments = handoverMoments(role);
+    assert.deepEqual(await watch(role, upTo(role, late(moments), moments.끝)), quiet);
+  });
+  test(`늦게 끝난 끄기: 원장을 다시 읽지 못하거나 멈춤 기록이 없으면 그 순회에 바로 죽음이다(${PROFILE[role]})`, async () => {
+    const end = late(stopMoments(role));
+    opensAt(await watch(role, upTo(role, end), {onRead: (minute, nth) => {
+      if (minute === AT && nth > 1) throw new Error('원장 읽기 실패(시험)');
+    }}), AT, '죽음', '재읽기 실패', id);
+    opensAt(await watch(role, upTo(role, {...gone, first: alive.entries})), AT, '죽음', '기록 없음', id);
+  });
+}
+test('늦게 끝난 끄기는 업무 owner인 감독에게도 조용하고, 두 감시 범위에 모두 든 감독은 틈 없이 껐을 때와 같다', async () => {
+  const moments = stopMoments(BOSS);
+  assert.deepEqual(await watch(BOSS, upTo(BOSS, late(moments), moments.끝), {work: true}), quiet);
+  // 실행과 답할 질문을 남긴 채 꺼진 감독은 틈과 상관없이 놀고 있음 점검의 '모름'이 한 번 난다. 죽음은 없다.
+  const kinds = out => out.alerts.map(line => line.replace(/^\d+분 /u, ''));
+  const plain = await watch(BOSS, upTo(BOSS, moments.끝), {leaf: true});
+  assert.deepEqual(kinds(plain), [`idle:hierarchy:screen:${BOSS} 모름`]);
+  const out = await watch(BOSS, upTo(BOSS, late(moments), moments.끝), {leaf: true});
+  assert.deepEqual([kinds(out), out.sent.length, out.popups], [kinds(plain), 1, 0]);
+});
+test('다시 읽은 원장의 마지막이 멈춤이어도 살아 있는 다른 PID는 가리지 않고 바로 모름이다', async () => {
+  opensAt(await watch(BOSS, upTo(BOSS, {...late(stopMoments(BOSS)), pid: '999'})), AT, '모름', 'PID 다름');
+});
 
 // ---- 잠금: 못 잡음·예외·순서·잔류 ----
 // 5초 기다림을 실제로 기다리지 않는다: 시계를 부를 때마다 3초씩 나아가게 한다.

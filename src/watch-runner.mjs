@@ -164,13 +164,15 @@ export function repoOfAlert(alert, identity) {
 // 원장의 마지막 수명 기록(restart: true인 stop, 또는 관찰한 것과 다른 PID로 재시작한 start — 순회가 원장을 읽은 뒤 끝난 재시작).
 // 잠금을 먼저 보고 원장을 다시 읽는다: 잠금이 이미 풀렸으면 그 재시작의 기록은 모두 원장에 있다. 확인하지 못하면 근거 없음이다(가리지 않는다).
 // kadan sleep·kadan stop·교대 선임 종료도 끄기 전부터 기록까지 같은 잠금을 쥔다. 작업자 감시와 감독 응답 점검이 이 함수 하나를 같이 쓴다.
+// 순회가 원장을 읽은 뒤 그 끄기가 기록까지 끝났으면 다시 읽은 원장의 일부러 끈 stop이 근거다. 세션이 없을 때만 본다(살아 있는 다른 PID는
+// 가리지 않는다). 다음 순회부터는 그 순회가 읽은 원장에 stop이 있어 일부러 끈 역할로 읽힌다.
 // 이 데이터가 10배면? 작업자·감독이 새로 사라진 순회에만 세션마다 잠금 확인 한 번과 원장 재읽기 한 번이다
 // (판독기는 그 순회에 붙은 줄만 읽는다). 조용한 순회에는 읽기가 늘지 않고 원장 쓰기는 없다.
-function restartUnderway({session, expectedPid, home, readEntries}) {
+function restartUnderway({session, alive, expectedPid, home, readEntries}) {
   try {
     if (fs.existsSync(recoveryLockPath(home, session))) return true;
     const last = lastLifecycle(readEntries(), session);
-    if (last?.kind === "stop") return last.restart === true;
+    if (last?.kind === "stop") return last.restart === true || !alive;
     return Boolean(last?.restartOf) && String(startPid(last)) !== String(expectedPid);
   } catch { return false; }
 }
@@ -522,6 +524,8 @@ export async function runWatch({
           const row = handle ? handle.lastOf('alert', a.id)
             : entries.findLast(e => e?.kind === 'alert' && e.id === a.id);
           heldReasons.set(a.id, {recipient: row?.recipient, code: row?.heldCode});
+          // 보류는 위 두 표로 옮겼다. 이어받은 경보에 남겨 두면 전달된 뒤의 기록에도 붙어 다음 재시작이 같은 경보를 또 보낸다.
+          delete a.held;
         }
         // 열려 있던 작업자 죽음은 그 상태를 이어받는다. 비워 두면 여전히 죽어 있어도 첫 순회에 해소로 닫힌다(죽음은 산 것을 본 뒤에만 열린다).
         // 다시 살아 있거나, 그 사이 일부러 껐거나, 감시 대상에서 빠졌으면 이번 순회의 기존 판정이 닫는다.
@@ -535,7 +539,7 @@ export async function runWatch({
           else if (a.session) judgeFailures.set(a.id.slice('ai-call:'.length), a);
         }
       }
-      choiceWatch.seed(activeAlerts);
+      choiceWatch.seed(activeAlerts, entries);
       alertsSeeded = true;
     }
     const sweepState = !ledgerError && sweepTick ? sweepTick() : {holding:false, alerts:[]};
@@ -716,7 +720,8 @@ export async function runWatch({
     const gapBySession = new Map();
     const inRestartGap = (s,o) => {
       if (!vanished(s,o)) return false;
-      if (!gapBySession.has(s)) gapBySession.set(s, restartUnderway({session:s, expectedPid:o.expectedPid, home:homeNow(), readEntries}));
+      if (!gapBySession.has(s)) gapBySession.set(s, restartUnderway({session:s, alive:o.alive, expectedPid:o.expectedPid,
+        home:homeNow(), readEntries}));
       return gapBySession.get(s);
     };
     const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}]
@@ -1610,7 +1615,8 @@ export async function runWatch({
         : baseRoute;
       // 계정 창의 역할별 경보가 사용자에게 갈 차례면(상위가 없거나 모두 받을 수 없음) 따로 보내지 않는다 — 사용자 묶음 한 통이 그 역할을 담는다.
       if (alert.dialog === 'account' && route.recipient === USER_RECIPIENT) {
-        recordAlert(record, {...alert, route:{...route, recipient:null, basis:'account-user-bundle'}}, null, false);
+        recordAlert(record, {...alert, held:false,
+          route:{...route, recipient:null, basis:'account-user-bundle'}}, null, false);
         continue;
       }
       const recipient=route.recipient;
@@ -1712,7 +1718,7 @@ export async function runWatch({
       const rowRoute = {...route, ...(since !== undefined ? {since} : {}),
         ...(escalatedToUser ? {escalatedTo: USER_RECIPIENT} : {})};
       if (held) recordHeld({...alert, route: rowRoute}, recipient, held.code);
-      else recordAlert(record, {...alert, route: rowRoute}, recipient ?? null, delivered);
+      else recordAlert(record, {...alert, held:false, route: rowRoute}, recipient ?? null, delivered);
       if (!held && recipient !== USER_RECIPIENT && userNotify && (alert.level === "RED" || alert.kind === "죽음")) {
         const notifyError = notifyUser(message, spawn, {...notifyHome, kind: "alert", ring: true, overlap: true, key: `alert:${alert.id}:${alert.level ?? ""}:겹알림`, work: workOfAlert(alert), tagRepo: repoOf(alert), dedupWindowMs: ALERT_DEDUP_WINDOW_MS}).error;
         if (notifyError) target += `; 사용자 알림 실패(${notifyError})`;
