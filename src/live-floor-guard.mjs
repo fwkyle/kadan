@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {watchProcessName} from './watch-system.mjs';
+import {watchProcessName} from './watch-title.mjs';
 
 export const ALLOW_LIVE_FLOOR_ENV = 'KADAN_ALLOW_LIVE_FLOOR';
 export const ALLOW_FAKE_ROTTIE_ENV = 'KADAN_ALLOW_FAKE_ROTTIE';

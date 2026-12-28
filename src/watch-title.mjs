@@ -4,6 +4,33 @@
 // 앞부분만 같은 이름은 받지 않는다: 해시 앞 6자(24비트)만 같은 다른 홈을 자기 감시기로 볼 수 있다.
 // (watch-system.mjs에 두지 않는 이유: 그 모듈을 통째로 가짜로 바꿔 넣는 시험이 있고, 거기서도 목록 읽기는 그대로 돌아야 한다.)
 
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const BASE_NAME = "kadan-watch";
+
+function realOrSelf(dir) {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+// 기본 홈(~/.kadan, 링크면 실제 경로)의 감시기만 정확히 "kadan-watch".
+// 다른 홈은 "kadan-watch:<폴더이름>-<실제경로 SHA-256 앞 16자(64비트)>"다. 같은 이름의 폴더는 해시로 구별하며,
+// 서로 다른 경로가 같은 해시를 받을 확률은 무시할 만하지만 수학적으로 0은 아니다.
+export function watchProcessName(home, defaultHome = path.join(os.homedir(), ".kadan")) {
+  if (!home) return BASE_NAME;
+  const real = realOrSelf(home);
+  if (real === realOrSelf(defaultHome)) return BASE_NAME;
+  const hash = createHash("sha256").update(real).digest("hex").slice(0, 16);
+  const label = path.basename(real).replace(/[^\w.-]/g, "_").slice(0, 24);
+  return `${BASE_NAME}:${label}-${hash}`;
+}
+
 // 'kadan-watch:<폴더>-<해시 16자>'의 짧은 이름. 기본 홈·시험용 이름처럼 해시가 없으면 null이다.
 export function shortWatchTitle(name) {
   const hash = /^kadan-watch:.*-([0-9a-f]{16})$/.exec(name)?.[1];
