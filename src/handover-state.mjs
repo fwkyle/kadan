@@ -98,15 +98,17 @@ export function effectiveTurnOwnership(work, entries) {
 // 현재 책임 감독과 "그 이름에 책임이 마지막으로 붙은 시각"(ownedAt)을 업무에 얹는다. 이름의 세대 판정이 쓴다(owner-generation.mjs).
 // 얹은 객체는 원본 업무를 기억한다. 다시 불러도 원본에서 새 원장으로 계산하므로 같은 원장이면 같은 값이고,
 // 인계가 더 쌓인 원장이면 그 인계까지 따라간다(ownedAt이 옛 시각으로 되돌아가지 않는다).
-// 차례도 인계로 옮겨졌으면 후임 이름과 인계 시각(turnOwnedAt)을 얹는다.
+// 차례도 인계로 옮겨졌으면 후임 이름과 인계 시각(turnOwnedAt)을 얹는다. 넘겼다가 되받아 이름이 처음과 같아도 옮겨진 것이다:
+// 인계 시각을 빼면 새로 뜬 감독의 차례가 이전 세대의 것으로 읽힌다(TODO-1010).
 // turnAt은 덮지 않는다: 덮으면 지난 차례(stale)가 되살아난다.
 const rawWorkOf = new WeakMap();
 export function withEffectiveOwner(work, entries) {
   const base = rawWorkOf.get(work) ?? work;
   const { owner, at } = effectiveWorkOwnership(base, entries);
   const turn = effectiveTurnOwnership(base, entries);
+  const moved = turn.owner !== base.turnOwner || (turn.owner && turn.at !== (base.turnAt ?? base.at ?? null));
   const effective = { ...base, owner, ownedAt: at,
-    ...(turn.owner !== base.turnOwner ? { turnOwner: turn.owner, turnOwnedAt: turn.at } : {}) };
+    ...(moved ? { turnOwner: turn.owner, turnOwnedAt: turn.at } : {}) };
   rawWorkOf.set(effective, base);
   return effective;
 }

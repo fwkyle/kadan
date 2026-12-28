@@ -7,7 +7,7 @@ import {storageMode,transaction,readStream,appendStream,databaseIdentity,storage
 import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
 import {readLedger,readRecoveryLedger,appendLedger} from './ledger.mjs';
-import {effectiveCardRole,effectiveWorkOwner,effectiveWorkOwnership} from './handover-state.mjs';
+import {effectiveCardRole,effectiveTurnOwnership,effectiveWorkOwner,effectiveWorkOwnership} from './handover-state.mjs';
 import {assertNotSoloAssignee} from './solo-guard.mjs';
 import {checkFamilies,readSettings} from './runner-settings.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -82,10 +82,15 @@ export class AutomaticReview {
   assertNotSoloAssignee({home:this.home,role,what:'자동 전달 통지를 보낼'});
   return this.identity(role);
  }
- // 업무 차례를 쥔 이름이 확정된 인계의 후임인가(지금 책임 감독 또는 통지 수신자의 후임). 배정된 세 역할은 부르기 전에 거른다.
- turnMoved(s,w){
-  const handovers=this.handovers(),owner=this.ownerOf(w,handovers);
-  return owner!==w.owner&&w.turnOwner===owner||w.turnOwner===this.notifyHolder(s,handovers).role;
+ // 업무 차례가 이 자동 전달 밖의 역할에게 있는가. 차례는 적힌 이름이 아니라 확정된 인계를 반영한 지금 담당이다.
+ // 배정된 세 역할과, 인계로 이어받은 책임 감독·통지 수신자의 차례는 밖이 아니다.
+ // 인계 줄은 차례가 적혀 있을 때만 종류 색인으로 읽는다(원장이 10배여도 확정 인계 수에만 비례).
+ turnTaken(s,w){
+  if(!w.turnOwner)return false;
+  const handovers=this.handovers(),turn=effectiveTurnOwnership(w,handovers).owner;
+  if(Object.values(s.identities).some(x=>x.role===turn))return false;
+  const owner=this.ownerOf(w,handovers);
+  return !(owner!==w.owner&&turn===owner||turn===this.notifyHolder(s,handovers).role);
  }
  identity(role){
   if(typeof role!=='string'||! /^[\p{L}\p{N}_-]+$/u.test(role))throw new Error('담당 역할 이름 필요');
@@ -137,8 +142,7 @@ export class AutomaticReview {
   const w=this.works.get(s.key);
   if(w.status!=='open')throw new Error(`업무 ${w.status}: 자동 전달 중단`);
   if(workStamp(w)!==s.workStamp||JSON.stringify(w.executions)!==JSON.stringify(s.links))throw new Error('업무 범위·담당·실행 연결 변경');
-  if(w.turnOwner&&!Object.values(s.identities).some(x=>x.role===w.turnOwner)&&!this.turnMoved(s,w))
-   throw new Error('다른 담당이 업무 차례를 점유');
+  if(this.turnTaken(s,w))throw new Error('다른 담당이 업무 차례를 점유');
   if(s.deadline&&this.now()>=Date.parse(s.deadline))throw new Error('기존 시한 도달');
   if(s.previous?.sha256&&hash(fs.readFileSync(s.previous.resultFile))!==s.previous.sha256)throw new Error('확인 뒤 결과 파일 변경');
   for(const ref of Object.values(s.references))if(JSON.stringify(this.reference(ref.key))!==JSON.stringify(ref))throw new Error('원본 카드 범위 변경');

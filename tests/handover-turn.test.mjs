@@ -34,6 +34,10 @@ const table = [
   ['인계 없음', work(), [], A, undefined],
   ['차례 뒤 확정 인계', work(), [handover(A, B, 20)], B, at(20)],
   ['연쇄 인계', work(), [handover(A, B, 20), handover(B, C, 30)], C, at(30)],
+  ['넘겼다가 되받음', work(), [handover(A, B, 20), handover(B, A, 30)], A, at(30)],
+  ['넘겼다가 되받은 뒤 다시 넘김', work(), [handover(A, B, 20), handover(B, A, 30), handover(A, C, 40)], C, at(40)],
+  ['되받은 시각을 모름', work(), [handover(A, B, 20), handover(B, A, null)], A, null],
+  ['되받은 뒤 다시 같은 이름을 지정', work({turnAt: at(35)}), [handover(A, B, 20), handover(B, A, 30)], A, undefined],
   ['차례를 적기 전 인계', work(), [handover(A, B, 5)], A, undefined],
   ['인계 뒤 다시 선임을 지정', work({turnAt: at(25)}), [handover(A, B, 20)], A, undefined],
   ['인계 뒤 후임이 아닌 역할을 지정', work({turnOwner: X, turnAt: at(25)}), [handover(A, B, 20)], X, undefined],
@@ -96,11 +100,10 @@ test('차례와 책임이 같은 감독이면 인계 뒤에도 한 사람 몫이
   assert.deepEqual(currentResponsibility(withEffectiveOwner(same, entries), parents(B), [child(15)]), {role: B, since: at(20)});
 });
 
-test('대시보드 업무 폼은 저장된 차례를 채운다: 다른 칸만 고친 저장이 차례를 새로 지정하지 않는다', () => {
+test('대시보드 업무 모델의 차례는 화면에 보이는 차례와 같은 이름이다: 폼이 이 값을 채운다', () => {
   const entries = [handover(A, B, 20)], cards = [child(3)];
   const [model] = workDashboardModel([work({mailRefs: []})], {cards}, entries);
-  assert.equal(model.turnOwner, A, '폼에 채우는 값');
-  assert.equal(model.turnLabel, B, '화면에 보이는 차례');
+  assert.deepEqual([model.turnOwner, model.turnLabel], [B, B]);
 });
 
 function store() {

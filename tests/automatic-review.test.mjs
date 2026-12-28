@@ -356,6 +356,43 @@ for(const [name,[act,owner]] of Object.entries(SWAPS))test(`자동 전달 도중
  const s=advance(f,owner,'implemented');
  assert.deepEqual([s.status,s.phase],['waiting','review'],s.reason);
 });
+// 차례를 적은 뒤에 그 담당이 인계됐으면 지금 차례는 후임이다(TODO-1009). 적힌 이름이 아니라 인계를 반영한 이름으로 본다.
+// 차례와 인계의 시각이 같은 ms로 겹치지 않게 사이를 띄운다.
+const gap=()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5);
+const turnThenSwap=(f,from,to,pid)=>{turn(f,from,'사람');gap();swap(f,from,to,pid);gap();};
+test('자동 전달 도중: 차례를 적은 뒤 그 감독이 다시 인계되면 후임의 차례로 보고 이어 간다',()=>{
+ for(const [name,to,pid] of [['연쇄 A→B→C','test-super-3','10005'],['왕복 A→B→A','test-super','10006']]){
+  const f=fixture();f.configure();f.auto.step(f.key);
+  swap(f,'test-super','test-super-2','10004');gap();turnThenSwap(f,'test-super-2',to,pid);
+  const s=advance(f,to,'implemented');
+  assert.deepEqual([s.status,s.phase],['waiting','review'],`${name}: ${s.reason}`);
+  assert.equal(f.works.get(f.key).turnOwner,'test-super-2','저장된 차례는 그대로다');
+ }
+});
+test('첫 설정: 선임에게 적힌 차례를 인계로 이어받은 책임 감독이 자동 전달을 설정하고 돌린다',()=>{
+ const f=fixture();turnThenSwap(f,'test-super','test-super-2','10004');
+ const auto=new AutomaticReview({...f.context,by:'test-super-2'});
+ const settings={revision:f.works.get(f.key).revision,implementation:'test/implementation',review:'test/review',
+  worker:'test-worker',reviewer:'test-reviewer'};
+ assert.equal(auto.configure(f.key,settings).status,'ready');
+ assert.equal(auto.step(f.key).status,'waiting');
+});
+test('자동 전달: 차례가 배정과 무관한 역할에게 인계됐거나 인계가 확정되지 않았으면 멈춘다',()=>{
+ for(const [name,act] of [
+  ['무관한 역할끼리 인계',f=>{f.start('다른감독','20001');turnThenSwap(f,'다른감독','다른감독-2','20002');}],
+  ['무관한 역할의 미확정 인계',f=>{f.start('다른감독','20001');turn(f,'다른감독','사람');gap();
+   handover(f,'다른감독','test-super','prepared','accepted');}],
+  ['통지 수신자 이름의 차례가 설정 전에 남에게 인계됨',null]]){
+  const f=fixture();
+  if(act){f.configure();f.auto.step(f.key);act(f);
+   const s=advance(f,'test-super','implemented');
+   assert.equal(s.status,'exception',name);assert.match(s.reason,/다른 담당이 업무 차례를 점유/,name);continue;}
+  // 같은 이름을 새로 띄워 통지 수신자로 적어도, 지금 차례는 앞서 넘겨받은 후임의 것이다.
+  f.start('test-top','20003');turnThenSwap(f,'test-top','test-top-2','20004');f.start('test-top','20005');gap();
+  assert.throws(()=>f.configure({notify:'test-top'}),/다른 담당이 업무 차례를 점유/,name);
+  assert.equal(f.configure({notify:'test-top-2'}).status,'ready','지금 차례인 후임을 수신자로 적으면 설정된다');
+ }
+});
 test('자동 전달 도중 인계: 확정 전 후임·인계와 무관한 역할이 차례를 쥐면 지금처럼 멈춘다',()=>{
  for(const [name,holder] of [['진행 중(accepted)','test-super-2'],['되돌림(aborted)','test-super-2'],['확정','다른담당'],
   ['연쇄 A→B→C','test-super-2'],['왕복 A→B→A','test-super-2']]){

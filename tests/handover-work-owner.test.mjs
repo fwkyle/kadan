@@ -277,11 +277,10 @@ test('F15 결정 기록만 못 읽은 화면 수집은 원장이 온전하므로
   }
 });
 
-test('대시보드 업무 폼: 인계된 업무의 진척만 저장하면 저장된 owner와 재지정 시각이 그대로이고, 다른 이름은 재지정이다', async t => {
-  const f = stage(t);
-  f.handover(A, B, 'transferred');f.step();
+// 대시보드 업무 저장 요청을 실제 처리기로 보내고 저장된 업무를 돌려준다.
+function workFormPost(f) {
   const handler = createCenterHandler(f.home);
-  const post = async fields => {
+  return async fields => {
     const body = new URLSearchParams({key: `work:${WORK}`, revision: String(f.works.get(WORK).revision),
       note: '시험', token: handler.token, ...fields});
     const req = Readable.from([Buffer.from(body.toString())]);
@@ -292,6 +291,12 @@ test('대시보드 업무 폼: 인계된 업무의 진척만 저장하면 저장
     assert.equal(status, 200, text);
     return f.works.get(WORK);
   };
+}
+
+test('대시보드 업무 폼: 인계된 업무의 진척만 저장하면 저장된 owner와 재지정 시각이 그대로이고, 다른 이름은 재지정이다', async t => {
+  const f = stage(t);
+  f.handover(A, B, 'transferred');f.step();
+  const post = workFormPost(f);
   const [, snapshot] = snapshots(f.home)[0];
   const form = get(snapshot, `detail?card=${encodeURIComponent(`work:${WORK}`)}`).forms
     .find(x => x.action === '/works/update');
@@ -304,6 +309,45 @@ test('대시보드 업무 폼: 인계된 업무의 진척만 저장하면 저장
   }
   const moved = await post({owner: C, progress: '담당 바꿈'});
   assert.equal(moved.owner, C);assert.ok(moved.ownerAssignedAt);
+});
+
+// 폼은 차례도 매번 다시 보낸다. 화면에 보이는 차례(인계 반영)를 채우고, 그대로 돌아오면 차례를 새로 지정한 것이 아니다.
+for (const [name, act, holder] of [
+  ['인계 전', () => {}, A],
+  ['미확정(accepted)', f => f.handover(A, B, 'prepared', 'accepted'), A],
+  ['확정', f => f.handover(A, B, 'transferred'), B],
+  ['연쇄 A→B→C', f => { f.handover(A, B, 'transferred');f.handover(B, C, 'transferred'); }, C],
+  ['왕복 A→B→A', f => { f.handover(A, B, 'transferred');f.handover(B, A, 'transferred'); }, A],
+]) test(`대시보드 업무 폼의 차례 ${name}: 연 그대로 저장하면 차례와 지정 시각이 그대로이고, 바꾸면 새로 적힌다`, async t => {
+  const f = stage(t), post = workFormPost(f);
+  f.change('update', {turnOwner: A});
+  const before = f.works.get(WORK);
+  act(f);
+  for (const [path, snapshot] of snapshots(f.home)) {
+    const detail = get(snapshot, `detail?card=${encodeURIComponent(`work:${WORK}`)}`);
+    const row = get(snapshot, 'workspace?collection=work').rows.find(r => r.key === `work:${WORK}`);
+    const fields = detail.forms.find(x => x.action === '/works/update').fields.filter(x => x.name !== 'note');
+    const values = Object.fromEntries(fields.map(x => [x.name, x.value ?? '']));
+    assert.deepEqual([values.turnOwner, row.turnLabel], [holder, holder], `${path}: 폼의 값과 화면의 차례`);
+    f.step();
+    const saved = await post(values);
+    assert.deepEqual([saved.turnOwner, saved.turnAt, saved.turnBy],
+      [before.turnOwner, before.turnAt, before.turnBy], path);
+  }
+  // 인계 전에 열어 둔 화면은 선임 이름을 보낸다. 앞뒤 공백은 저장할 때처럼 떼고 견준다.
+  for (const turnOwner of [A, ` ${A} `, ` ${holder} `]) {
+    f.step();
+    const saved = await post({turnOwner, progress: `진척 "${turnOwner}"`});
+    assert.deepEqual([saved.turnOwner, saved.turnAt, saved.progress], [A, before.turnAt, `진척 "${turnOwner}"`]);
+  }
+  f.step();
+  const moved = await post({turnOwner: ` ${SUPER} `});
+  assert.deepEqual([moved.turnOwner, moved.turnAt, moved.turnBy], [SUPER, moved.at, '사람']);
+  f.step();
+  const cleared = await post({turnOwner: ''});
+  assert.deepEqual([cleared.turnOwner, cleared.turnAt], ['', cleared.at], '비우는 것도 바꾼 것이다');
+  f.step();
+  assert.equal((await post({turnOwner: ' ', progress: '차례 없음'})).turnAt, cleared.at, '빈 차례를 그대로 저장');
 });
 
 test('F19 운영 감시기의 원장 손잡이로도 후임에게 가고, 받는 이를 정하느라 원장을 다시 훑지 않는다', t => {
