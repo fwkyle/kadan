@@ -134,6 +134,24 @@ function driver(){
  let sqlite;try{sqlite=require('node:sqlite')}catch{throw new Error('SQLite 저장에는 node:sqlite를 지원하는 Node가 필요합니다');}
  return sqlite.DatabaseSync;
 }
+// 부분 색인 2개(2026-12-23). 사건 행은 그대로 두고 찾는 길만 더한다. SQLite는 조회의 조건이 아래 글자와 같을 때만
+// 부분 색인을 쓰므로, 색인을 타야 하는 조회는 이 두 상수를 그대로 WHERE에 넣는다(tests/cli-indexes-pr2.test.mjs).
+export const SEND_MAIL_ROWS="stream IN ('ledger.jsonl','mail/events.jsonl') AND json_extract(payload,'$.kind')='send'";
+export const SYSTEM_ROWS="stream IN ('ledger.jsonl','system/events.jsonl')";
+const indexes=`
+CREATE INDEX IF NOT EXISTS idx_events_send_mail_id ON events(json_extract(payload,'$.mailId')) WHERE ${SEND_MAIL_ROWS};
+CREATE INDEX IF NOT EXISTS idx_events_system_kind ON events(stream,json_extract(payload,'$.kind'),seq)
+ WHERE ${SYSTEM_ROWS};`;
+// 색인이 없는 기존 홈은 첫 쓰기가 만든다. 읽기 전용 연결은 여기를 지나지 않는다(없으면 같은 답을 느리게 낸다).
+// 있는지는 잠금 없이 이름만 본다(원장 크기와 무관). 동시에 온 쪽은 잠금에서 줄을 서고, 얻은 뒤 다시 보고 지나간다.
+function ensureIndexes(db){
+ const ready=()=>db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type='index'
+  AND name IN ('idx_events_send_mail_id','idx_events_system_kind')`).get().n===2;
+ if(ready())return;
+ db.exec('BEGIN IMMEDIATE');
+ if(!ready())db.exec(indexes);
+ db.exec('COMMIT');
+}
 const schema=`
 CREATE TABLE IF NOT EXISTS events (stream TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0), payload TEXT NOT NULL CHECK(json_valid(payload)), source TEXT, source_line INTEGER, raw TEXT, PRIMARY KEY(stream,seq));
 CREATE TABLE IF NOT EXISTS heads (stream TEXT PRIMARY KEY, seq INTEGER NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)), FOREIGN KEY(stream,seq) REFERENCES events(stream,seq));
@@ -142,6 +160,7 @@ CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events BEGIN SELE
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'이력 삭제 금지'); END;
 CREATE TRIGGER IF NOT EXISTS imports_no_update BEFORE UPDATE ON imports BEGIN SELECT RAISE(ABORT,'수입 원본 수정 금지'); END;
 CREATE TRIGGER IF NOT EXISTS imports_no_delete BEFORE DELETE ON imports BEGIN SELECT RAISE(ABORT,'수입 원본 삭제 금지'); END;
+${indexes}
 PRAGMA application_id=${APP_ID};
 PRAGMA user_version=1;`;
 export function createDatabase(home){
@@ -173,6 +192,7 @@ export function transaction(home,fn,{readOnly=false}={}){
  connections.set(key,{db,readOnly});
  const observation=observeTransaction(home,readOnly);let failure=null;
  try{
+  if(!readOnly)ensureIndexes(db); // 실패하면 아래 catch가 되돌리고 쓰기도 실패로 끝난다
   db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');observation.began();
   const out=fn(db);
   if(out&&typeof out.then==='function')throw new Error('DB 트랜잭션 안에서 비동기/외부 대기 금지');
@@ -185,18 +205,52 @@ export function storageTransaction(home,fn){return transaction(home,fn);}
 // 원장 전체의 마지막 사건 번호. 사건은 지우지 못하므로(삭제 금지 트리거) 무엇이든 추가되면 커진다.
 // 잠금 밖에서 미리 계산한 결과가 잠금 안에서도 유효한지 확인하는 데 쓴다. 'none'(저장소 없음)은 null이라 미리 계산하지 않는다.
 export function storageVersion(home){return storageMode(home)==='none'?null:transaction(home,db=>db.prepare('SELECT max(rowid) AS v FROM events').get().v??0,{readOnly:true});}
-// 무거운 계산은 쓰기 잠금 밖에서 먼저 하고, 잠금 안에서는 그 사이 원장이 바뀌지 않았는지만 확인한다.
-// 바뀌었거나 미리 계산이 실패했으면 잠금 안에서 다시 계산한다(예전과 같은 결과). 2026-09-24 실측: 우편 ack가
+// 무거운 계산은 쓰기 잠금 밖에서 먼저 하고, 잠금 안에서는 그 사이 이 계산에 영향을 주는 줄이 붙었는지만 확인한다.
+// 붙었거나 미리 계산이 실패했으면 잠금 안에서 다시 계산한다(예전과 같은 결과). 2026-09-24 실측: 우편 ack가
 // 잠금을 2.6초, send가 1.5초 쥐어 부하가 높을 때 다른 쓰기(감시 포함)가 busy_timeout을 넘겨 실패했다.
-export function prepareOutsideLock(home,compute){
- const version=storageVersion(home);
+// affects(rows,{db,version,value}): 미리 계산한 뒤 붙은 줄 [{stream,seq,payload}]이 value에 영향을 주는가(ledger-delta.mjs).
+// 정확히 false를 돌려줄 때만 미리 한 계산을 쓴다. 주지 않으면 무엇이든 붙었을 때 다시 계산한다.
+// initial: 부르는 쪽이 이미 한 계산 {identity,version,value}. 있으면 잠금 밖 계산을 건너뛴다(send-snapshot.mjs).
+//  identity·version은 value가 기대는 읽기보다 먼저 얻은 값이어야 한다. 늦게 얻으면 그 사이 붙은 줄이 보이지 않는다.
+export function prepareOutsideLock(home,compute,{affects=null,initial=null}={}){
+ if(initial)return ()=>stillValid(home,{...initial,affects})?initial.value:compute();
+ // 식별값을 번호보다 먼저 읽는다: 그 사이나 뒤에 파일이 교체되면 잠금 안의 식별값과 어긋난다.
+ const identity=identityOrNull(home),version=storageVersion(home);
  let early=null;
  if(version!==null){try{early={value:compute()};}catch{early=null;}}
- // 잠금 안에서 부른다: 그 사이 바뀐 게 없으면 미리 계산한 값, 아니면 다시 계산.
- return ()=>early&&storageVersion(home)===version?early.value:compute();
+ // 잠금 안에서 부른다: 미리 계산한 값이 아직 맞으면 그 값, 아니면 다시 계산.
+ return ()=>early&&stillValid(home,{identity,version,affects,value:early.value})?early.value:compute();
 }
-export function preparedTransaction(home,compute,apply){
- const current=prepareOutsideLock(home,compute);
+// 이보다 많이 붙었으면 하나씩 가리지 않고 다시 계산한다(평소에는 10초에 한 줄쯤 붙는다).
+const DELTA_MAX=1000;
+const identityOrNull=home=>{try{return databaseIdentity(home)}catch{return null}};
+// 그 시점(identity·version) 뒤에 붙은 줄 {now,rows:[{rowid,stream,seq,payload}]}. now는 지금의 마지막 번호다.
+// 판정할 수 없으면 null: DB 교체, 번호 역전·빈 번호, 너무 많은 새 줄.
+export function eventsSince(home,{identity,version}){
+ // 식별값을 못 읽었으면(null) 두 번 다 못 읽었더라도 같은 파일이라고 보지 않는다.
+ if(!identity||identityOrNull(home)!==identity)return null;
+ return transaction(home,db=>{
+  const now=storageVersion(home);
+  if(now===version)return {now,rows:[]};
+  if(now<version||now-version>DELTA_MAX)return null;
+  // NOT INDEXED: rowid 범위로만 찾아 새 줄 수만큼만 읽는다.
+  const rows=db.prepare('SELECT rowid,stream,seq,payload FROM events NOT INDEXED WHERE rowid>? ORDER BY rowid')
+   .all(version);
+  return rows.length===now-version?{now,rows}:null;
+ },{readOnly:true});
+}
+// 판정할 수 없거나 affects가 던지면 모두 false(전체 재계산)다.
+function stillValid(home,{identity,version,affects,value}){
+ const delta=eventsSince(home,{identity,version});
+ if(!delta)return false;
+ if(!delta.rows.length)return true;
+ if(!affects)return false;
+ return transaction(home,db=>{
+  try{return affects(delta.rows,{db,version,value})===false}catch{return false}
+ },{readOnly:true});
+}
+export function preparedTransaction(home,compute,apply,options){
+ const current=prepareOutsideLock(home,compute,options);
  return storageTransaction(home,()=>apply(current()));
 }
 // 'none'(저장소 없음)이면 DB를 열지 않고 fn()만 부른다(db 인자 없음): 읽는 쪽은 빈 결과를 만든다.

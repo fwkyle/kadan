@@ -330,7 +330,7 @@ test('F3: 잠금 회수 — 주인이 죽었거나(좀비 포함) 주인 정보�
   assert.equal(typeof acquireReviveLock(home, {onReclaim: r => reasons.push(r)}), 'function');
   // 산 주인 → 유지(오래돼도)
   home = tmp('f3d'); make(home, owner(4242));
-  assert.equal(acquireReviveLock(home, {isAlive: pid => pid === 4242, onReclaim: r => reasons.push(r)}), null);
+  assert.equal(acquireReviveLock(home, {isAlive: pid => pid === 4242, startedAtOf: () => 1, onReclaim: r => reasons.push(r)}), null);
   // 죽은(좀비로 보이는) 주인 → 회수
   home = tmp('f3e'); make(home, owner(4243));
   assert.equal(typeof acquireReviveLock(home, {isAlive: () => false, onReclaim: r => reasons.push(r)}), 'function');

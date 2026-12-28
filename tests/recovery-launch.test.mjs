@@ -436,3 +436,16 @@ test('runners outside the carry rules and live-pane reuse are untouched', () => 
   assert.equal('optionCarry' in start, false);
   assert.deepEqual(f.warnings, []);
 });
+
+test('복원: 세션을 만들 때 그 세대의 프로필을 넘기고, 자유 세션(solo)에는 Stop 훅을 붙이지 않는다', () => {
+  const lead = fixture('claude --model opus --effort medium');
+  lead.restore(rottieClaude());
+  assert.equal(lead.created.at(-1).roleProfile, 'conductor');
+  assert.ok(commandWords(lead.created.at(-1).cmd).includes('--settings'), '대조: 감독 복원에는 붙는다');
+  const solo = fixture('claude --model opus --effort medium');
+  solo.entries[0].roleProfile = 'solo';
+  const {launched, start} = solo.restore(rottieClaude());
+  assert.equal(solo.created.at(-1).roleProfile, 'solo');
+  assert.equal(commandWords(launched).includes('--settings'), false);
+  assert.equal(start.roleProfile, 'solo');
+});

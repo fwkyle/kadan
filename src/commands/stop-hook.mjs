@@ -10,6 +10,7 @@ import { readSpool, spoolPath } from '../stop-hook-spool.mjs';
 const USAGE = 'kadan stop-hook claude-settings | status — claude 역할용 Stop 훅 설정 파일을 만들거나(이 체크아웃 기준), 준비 상태를 읽기만 한다';
 
 export function cmdStopHook(argv, flags, { home = ledgerHome(), print = console.log } = {}) {
+  if (flags.help) return print(USAGE);
   const [action] = argv;
   if (argv.length !== 1 || !['claude-settings', 'status'].includes(action)) die(USAGE, 2);
   if (action === 'claude-settings') {

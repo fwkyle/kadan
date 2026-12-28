@@ -6,9 +6,26 @@ import { createSelfStop, runSelfStopTail } from "../self-stop.mjs";
 
 export const STOP_USAGE = "사용법: kadan stop <역할>";
 
+// 비서를 끈 뒤 다시 띄우는 길. `kadan up`은 직접 끈 비서를 복원하지 않고(secretary-resume.mjs secretaryStart),
+// `kadan wake`은 기반 프로세스를 거절한다(reopen.mjs). 남는 길은 `kadan start`다.
+// 저장된 secretary-resume.json은 손으로 실행기를 바꾼 비서면 옛 대화라서 복사하라고 하지 않는다(PR #511 검수 2026-12-01).
+// `kadan restart 비서`는 살아 있는 비서만 다시 띄우므로(restart.mjs) 끈 뒤의 길이 아니다.
+// 안내 명령은 docs/recovery.md "실행기를 바꾸는 절차"와 같은 것이다:
+// - `--inherit-mail`: 꺼져 있던 동안 온 미확인 우편과 책임을 새 비서가 이어받는다(없으면 이전 세대 것으로 끊긴다).
+// - `--hidden`은 넣지 않는다: 사람이 직접 치는 명령이라 기계 창 설정(`kadan window`, 로티면 탭)을 따른다. 창 설정이 없으면(none) 어차피 창을 열지 않고,
+//   KADAN_WINDOW=rottie에서는 프로필 세션의 `--hidden` 시작이 거절된다(cli-start-support.mjs inspectHiddenStartPolicy).
+// - `kadan start`는 "사람이 끔" 표시를 풀지 않는다. 자동 되살리기 대상으로 되돌리는 것은 사람이 친 `kadan up`이다(revive.mjs clearForUp).
+export function secretaryStopHint(role) {
+  return role === "비서"
+    ? "다시 띄우려면: 띄울 실행기의 명령(손으로 바꾼 비서면 바꾼 실행기 것)을 넣어 `kadan start 비서 --profile secretary --inherit-mail --cmd \"<띄울 실행기 명령>\"` (`kadan up`·`kadan wake`은 직접 끈 비서를 복원하지 않습니다. 저장된 옛 대화 파일은 지금 비서와 다를 수 있어 그대로 쓰지 마세요. 새 비서와 첫 대화를 한 뒤 `kadan up`을 한 번 치면 자동 되살리기 대상으로 돌아옵니다)"
+    : null;
+}
+
 export function cmdStop(argv, flags = {}) {
   const role = argv[0];
   if (!role) die(STOP_USAGE);
+  // 첫 역할만 끄고 나머지를 말없이 버리지 않는다(kadan restart와 같은 거절).
+  if (argv.length > 1) die(`역할은 하나만 받는다(받은 낱말: ${argv.join(" ")})\n${STOP_USAGE}`);
   const home = ledgerHome();
   const session = sessionName(role);
   // 내부용: 자기 세션 종료를 넘겨받은 분리된 프로세스. 일반 stop보다 힘이 세지 않다 — 역할은 명령 인자에서, 세션·주인·PID는
@@ -20,9 +37,12 @@ export function cmdStop(argv, flags = {}) {
     if (!result.ok || result.windowIncomplete) process.exitCode = 1;
     return;
   }
-  const result = stopRole({ role, session, home, selfStop: createSelfStop(home) });
+  // 세션이 이미 없는 역할은 꺼짐 기록만 남긴다(recordGone). 기반 프로세스·시작 기록 없는 이름은 예전처럼 거절한다.
+  const result = stopRole({ role, session, home, selfStop: createSelfStop(home), recordGone: true });
   // 세션을 끈 뒤의 예외(창 정리·원장 기록)는 예전처럼 그대로 올린다.
   if (result.error) throw result.error;
   if (!result.ok) die(result.message, result.code);
   if (result.windowIncomplete) process.exitCode = 1;
+  const hint = secretaryStopHint(role);
+  if (hint) console.log(hint);
 }

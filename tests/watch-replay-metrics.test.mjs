@@ -9,7 +9,9 @@ import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.m
 import {appendLedger} from '../src/ledger.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {withMailboxView} from '../src/mail-view.mjs';
+import {MAIL_VIEW_VERSION, mailScopeOf} from '../src/mail-view-store.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 import {createWatchLedgerView} from '../src/watch-ledger-view.mjs';
 import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
 import {createSweepRunner} from '../src/watch-sweep-run.mjs';
@@ -79,9 +81,9 @@ test('위치 후퇴로 다시 읽다가 검증 실패해도 원래 예외와 재
   const metrics = createWatchReplayMetrics({memoryUsage});
   const f = fixture();
   const view = createWatchLedgerView(metrics);
-  withMailboxView(f.home, (cache, info) => view(cache, info)); metrics.clear();
+  withMailboxView(f.home, (cache, info) => view(cache.viewStore, info)); metrics.clear();
   assert.throws(() => withMailboxView(f.home, (cache, info) =>
-    view(cache, {...info, position: info.position - 1})), /개수 불일치/);
+    view(cache.viewStore, {...info, position: info.position - 1})), /개수 불일치/);
   assert.deepEqual(metrics.snapshot().replay.raw, {full: 1, generation: 0, retreat: 1, reset: 0});
   assert.equal(metrics.snapshot().processMemory.samples, 1);
 });
@@ -106,9 +108,10 @@ test('최초 구성 이후의 계수 불일치와 잘못된 상태 메타는 각
   metrics.clear();
   change(db => {
     db.exec("UPDATE watch_role_meta SET value='{}'; UPDATE watch_work_meta SET value='{}'");
-    const meta = JSON.parse(db.prepare("SELECT value FROM mail_view_meta WHERE domain='watch'").get().value);
-    meta.version = 2;
-    db.prepare("UPDATE mail_view_meta SET value=? WHERE domain='watch'").run(JSON.stringify(meta));
+    const meta = JSON.parse(db.prepare('SELECT value FROM mail_view_meta WHERE domain=?')
+      .get(mailScopeOf('watch')).value);
+    meta.version = MAIL_VIEW_VERSION + 1; // 지금 저장 판과 늘 다른 잘못된 판
+    db.prepare('UPDATE mail_view_meta SET value=? WHERE domain=?').run(JSON.stringify(meta), mailScopeOf('watch'));
   });
   f.reader.readEntries();
   for (const name of ['mail', 'role', 'work']) {
@@ -131,15 +134,24 @@ test('선택 계수기가 없는 공유 우편 뷰는 결과가 같고 계수/�
 
 test('사용자 actor 집합 변경은 원본과 해석 우편의 actors 이유로만 센다', () => {
   const metrics = createWatchReplayMetrics({memoryUsage});
-  const f = fixture(metrics);
-  f.reader.readEntries(); metrics.clear();
   const old = process.env.KADAN_USER_NAMES;
   try {
+    delete process.env.KADAN_USER_NAMES;
+    const f = fixture(metrics);
+    f.reader.readEntries(); metrics.clear();
     process.env.KADAN_USER_NAMES = 'fixture-person';
     f.reader.readEntries();
     assert.deepEqual(metrics.snapshot().replay.mail,
       {full: 2, generation: 0, actors: 2, invalid: 0, count: 0});
     assert.equal(metrics.snapshot().replay.projection.full, 0);
+    // 되돌리거나 번갈아 읽어도 구획이 남아 있어 다시 만들지 않는다.
+    metrics.clear();
+    for (const names of ['', 'fixture-person', '', 'fixture-person']) {
+      process.env.KADAN_USER_NAMES = names;
+      appendLedger({kind: 'watch-cycle', by: 'watch', t: '2026-01-01T00:02:00Z'}, f.home);
+      f.reader.readEntries();
+    }
+    assert.deepEqual(metrics.snapshot().replay, zero());
   } finally {
     if (old === undefined) delete process.env.KADAN_USER_NAMES;
     else process.env.KADAN_USER_NAMES = old;
@@ -162,9 +174,10 @@ test('계측기가 던져도 원장 결과는 같고 failures에 남기며 메�
   const good = createWatchReplayMetrics({memoryUsage});
   const broken = {...good, replay() { throw new Error('fake counter failure'); }};
   const f = fixture(broken);
-  const first = f.reader.readEntries();
+  const first = listOf(f.reader.readEntries());
   f.setCards([...f.cards(), {key: 'fixture/next', id: 'next'}]);
-  assert.deepEqual(f.reader.readEntries(), first);
+  assert.ok(first.length > 0);
+  assert.deepEqual(listOf(f.reader.readEntries()), first);
   assert.ok(good.snapshot().processMemory.failures >= 4);
   let fail = false;
   const metrics = createWatchReplayMetrics({memoryUsage: () => {
@@ -202,7 +215,7 @@ test('고정 필드와 상한 숫자를 모두 직렬화해도 두 칸은 1KiB �
   assert.ok(Buffer.byteLength(JSON.stringify(worst)) <= 1024);
   const f = fixture();
   appendLedger({kind: 'watch-cycle', by: 'watch', timing: worst, t: '2026-01-01T00:01:00Z'}, f.home);
-  const row = f.reader.readEntries().at(-1);
+  const row = listOf(f.reader.readEntries()).at(-1);
   assert.equal(row.kind, 'watch-cycle');
   assert.equal(Object.hasOwn(row, 'timing'), false);
   assert.deepEqual(Object.keys(row).filter(key => key !== '_ledgerOrder').sort(), ['by', 'kind', 't']);

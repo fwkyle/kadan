@@ -4,12 +4,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
+import {once} from 'node:events';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {autopilotCommand} from '../src/commands/autopilot.mjs';
-import {autopilotState, resolveEnd, watchAutopilotExpiry} from '../src/autopilot.mjs';
+import {autopilotState, resolveEnd, watchAutopilotExpiry, finishAutopilot} from '../src/autopilot.mjs';
+import {PID_REUSE_MARGIN_MS} from '../src/pid-alive.mjs';
 import {summarizeAutopilot, NOTICE_LIMIT} from '../src/autopilot-summary.mjs';
 import {MAX_TEXT, autopilotOriginalText} from '../src/commands/autopilot.mjs';
 import {readLedgerIncremental} from '../src/ledger-incremental.mjs';
@@ -436,7 +439,7 @@ test('F1: 실제 저장 계층(JSONL·SQLite)에서 미만료 주기의 추가 �
     const files = [], queries = [];
     const readFile = fs.readFileSync, prepare = DatabaseSync.prototype.prepare;
     fs.readFileSync = function (file, ...rest) { if (String(file).startsWith(home) && String(file).endsWith('events.jsonl')) files.push(String(file)); return readFile.call(this, file, ...rest); };
-    DatabaseSync.prototype.prepare = function (sql, ...rest) { if (/FROM events WHERE stream=\?/s.test(sql)) queries.push(sql); return prepare.call(this, sql, ...rest); };
+    DatabaseSync.prototype.prepare = function (sql, ...rest) { if (/\bFROM events\b/.test(sql)) queries.push(sql); return prepare.call(this, sql, ...rest); };
     try { for (const ms of [HOUR, 2 * HOUR, 3 * HOUR]) assert.equal(watchAutopilotExpiry({entries, now: T0 + ms, home}), null); }
     finally { fs.readFileSync = readFile; DatabaseSync.prototype.prepare = prepare; }
     assert.equal(files.length + queries.length, 0, `${backend}: 추가 읽기 ${files.length + queries.length}회`);
@@ -694,4 +697,479 @@ test('autopilot summary는 켜진 동안 역할 세션에서도 쓸 수 있다(�
   f.deps.notify = () => ({via: 'system', error: '시험 알림 실패'});
   const r = f.run(['off']);
   assert.ok(r.warnings.some(w => w.includes('kadan autopilot summary')), JSON.stringify(r.warnings));
+});
+
+// 끝 처리 잠금(autopilot.lock): 죽은 주인 회수·자기 잠금만 해제·잠금 밖 후속 처리. 기다림(sleep)은 가짜로 세기만 한다.
+const lockFile = home => path.join(home, 'autopilot.lock');
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid; // 이미 끝나 거둬진 자식
+const strayFiles = home => fs.readdirSync(home).filter(name => name.includes('.stale-'));
+function lockFixture() {
+  const f = fixture();
+  f.run(['on', '문구'], {});
+  f.sent.length = 0;
+  f.waits = 0;
+  f.deps.sleep = () => { f.waits++; };
+  // 시험 잠금의 startedAt은 가짜 과거(T0)다. 실제 ps로 재면 산 pid가 모두 PID 재사용으로 보이므로 기본은 진짜 주인으로 둔다.
+  f.deps.startedAtOf = () => T0;
+  f.setNow(T0 + HOUR);
+  return f;
+}
+
+test('잠금: 죽은 pid가 적힌 잠금은 되찾고 off가 끝 사건·요약·알림·종료 우편을 한 번씩 남긴다', () => {
+  const f = lockFixture();
+  fs.writeFileSync(lockFile(f.home), JSON.stringify({pid: deadPid(), startedAt: iso(T0), token: 'dead'}));
+  const r = f.run(['off']);
+  assert.equal(r.phase, 'off');
+  assert.deepEqual(f.entries().map(e => e.phase), ['on', 'off']);
+  assert.equal(f.notes.length, 1);
+  assert.deepEqual(f.sent.map(s => s.role), ['a-슈퍼감독', 'b-슈퍼감독']);
+  assert.equal(f.waits, 0, '죽은 주인은 기다리지 않는다');
+  assert.ok(!fs.existsSync(lockFile(f.home)));
+  assert.deepEqual(strayFiles(f.home), []);
+});
+
+test('잠금: 빈·깨진 잠금은 1분 미만이면 기다리다 실패 닫힘, 1분 이상 지나면 되찾는다', () => {
+  for (const text of ['', '{깨짐']) {
+    const f = lockFixture();
+    fs.writeFileSync(lockFile(f.home), text);
+    const old = (Date.now() - 30_000) / 1000;
+    fs.utimesSync(lockFile(f.home), old, old);
+    assert.throws(() => f.run(['off']), /Autopilot 끝 처리 잠금을 얻지 못함/);
+    assert.equal(f.waits, 25);
+    assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), text, '새 잠금(빈 상태)은 지우지 않는다');
+    assert.equal(f.run(['status']).on, true);
+    const stale = (Date.now() - 61_000) / 1000;
+    fs.utimesSync(lockFile(f.home), stale, stale);
+    f.waits = 0;
+    assert.equal(f.run(['off']).phase, 'off', JSON.stringify(text));
+    assert.equal(f.waits, 0);
+    assert.deepEqual(f.entries().map(e => e.phase), ['on', 'off']);
+    assert.ok(!fs.existsSync(lockFile(f.home)));
+  }
+});
+
+test('잠금: 되찾기 경쟁 중 남이 새로 잡은 잠금은 지우지 않고 되돌려 둔다(그 뒤 산 주인을 기다리다 실패 닫힘)', () => {
+  const f = lockFixture();
+  const dead = deadPid(), other = JSON.stringify({pid: 424242, startedAt: iso(T0), token: 'other'});
+  fs.writeFileSync(lockFile(f.home), JSON.stringify({pid: dead, startedAt: iso(T0), token: 'dead'}));
+  f.deps.isAlive = pid => {
+    if (pid !== dead) return true;
+    // 우리가 죽었다고 판정한 직후 다른 프로세스가 먼저 되찾고 새 잠금을 잡았다
+    fs.unlinkSync(lockFile(f.home));
+    fs.writeFileSync(lockFile(f.home), other);
+    return false;
+  };
+  assert.throws(() => f.run(['off']), /Autopilot 끝 처리 잠금을 얻지 못함/);
+  assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), other);
+  assert.deepEqual(strayFiles(f.home), []);
+  assert.deepEqual(f.entries().map(e => e.phase), ['on']);
+});
+
+test('잠금: 해제는 자기 잠금일 때만 한다(잡은 사이 남의 잠금으로 바뀌었으면 남겨 둔다)', () => {
+  const f = lockFixture();
+  const other = JSON.stringify({pid: 424242, startedAt: iso(T0), token: 'other'});
+  f.deps.record = entry => {
+    fs.unlinkSync(lockFile(f.home));
+    fs.writeFileSync(lockFile(f.home), other);
+    appendLedger(entry, f.home);
+  };
+  assert.equal(f.run(['off']).phase, 'off');
+  assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), other);
+});
+
+test('잠금 범위: 요약·알림·우편 때는 잠금이 풀려 있고, 감시기 후속 처리 중 off는 기다리지 않고 이미 꺼짐이다', () => {
+  for (const how of ['off', 'expired']) {
+    const f = fixture();
+    f.run(['on', '문구'], how === 'off' ? {} : {for: '1h'});
+    appendLedger({kind: 'send', role: '사람', digest: 'dg', mailId: 'm1', t: iso(T0 + 1000)}, f.home);
+    f.sent.length = 0;
+    let waits = 0;
+    f.deps.sleep = () => { waits++; };
+    const held = [], inner = [];
+    const probe = label => held.push([label, fs.existsSync(lockFile(f.home))]);
+    f.deps.readDecisions = () => { probe('decisions'); return []; };
+    f.deps.readBody = () => { probe('body'); return null; };
+    f.deps.notify = () => {
+      probe('notify');
+      // 느린 후속 처리 도중 사람이 off를 친다: 잠금 오류가 아니라 이미 꺼짐
+      assert.throws(() => f.run(['off']), error => /이미 꺼져 있습니다/.test(error.message) && !/잠금/.test(error.message));
+      inner.push(finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: f.deps}));
+    };
+    f.deps.sendMail = role => { probe('mail'); f.sent.push({role}); return {ok: true}; };
+    f.setNow(T0 + 2 * HOUR);
+    if (how === 'off') f.run(['off']);
+    else watchAutopilotExpiry({entries: readLedger(f.home), now: T0 + 2 * HOUR, home: f.home, deps: f.deps});
+    assert.deepEqual(held.map(x => x[0]), ['decisions', 'body', 'notify', 'mail', 'mail'], how);
+    assert.ok(held.every(([, locked]) => locked === false), `${how}: ${JSON.stringify(held)}`);
+    assert.deepEqual(inner, [null]);
+    assert.equal(waits, 0);
+    assert.deepEqual(f.entries().map(e => e.phase), ['on', how]);
+    assert.equal(f.sent.length, 2, '종료 우편은 끝 사건을 쓴 쪽에서만 슈퍼마다 한 번');
+  }
+});
+
+test('잠금: 산 주인이 끝내 안 놓으면 원장을 다시 보고, 이미 꺼졌으면 null(이미 꺼짐), 아직 켜짐이면 잠금 실패를 던진다', () => {
+  const f = lockFixture();
+  const live = JSON.stringify({pid: process.pid, startedAt: iso(T0), token: 'other'});
+  fs.writeFileSync(lockFile(f.home), live);
+  const offNow = () => finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: f.deps});
+  assert.throws(offNow, /Autopilot 끝 처리 잠금을 얻지 못함/);
+  assert.equal(f.waits, 25);
+  assert.equal(f.run(['status']).on, true);
+  // 기다리는 사이 잠금 주인이 끝 사건을 썼다
+  f.waits = 0;
+  const otherEnd = {
+    kind: 'autopilot', phase: 'off', by: '다른 쪽', startedAt: iso(T0), endedAt: iso(T0 + HOUR), t: iso(T0 + HOUR),
+  };
+  f.deps.sleep = () => { if (f.waits++ === 0) appendLedger(otherEnd, f.home); };
+  assert.equal(offNow(), null);
+  assert.equal(f.notes.length, 0, '끝 사건을 쓰지 않은 쪽은 요약·알림을 보내지 않는다');
+  assert.equal(f.sent.length, 0);
+  assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), live, '산 주인의 잠금은 건드리지 않는다');
+});
+
+test('잠금: 주인 pid가 정수가 아니거나 범위 밖이면(true·배열·문자열·음수·2^32) 깨진 잠금으로 1분 규칙을 따른다', () => {
+  const dead = deadPid();
+  for (const pid of [true, [dead], 4294967296, '123', -1]) {
+    const f = lockFixture();
+    const text = JSON.stringify({pid, startedAt: iso(T0), token: 'odd'});
+    fs.writeFileSync(lockFile(f.home), text);
+    const fresh = (Date.now() - 30_000) / 1000;
+    fs.utimesSync(lockFile(f.home), fresh, fresh);
+    assert.throws(() => f.run(['off']), /Autopilot 끝 처리 잠금을 얻지 못함/, JSON.stringify(pid));
+    assert.equal(f.waits, 25, JSON.stringify(pid));
+    assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), text);
+    const stale = (Date.now() - 61_000) / 1000;
+    fs.utimesSync(lockFile(f.home), stale, stale);
+    f.waits = 0;
+    assert.equal(f.run(['off']).phase, 'off', JSON.stringify(pid));
+    assert.equal(f.waits, 0);
+    assert.ok(!fs.existsSync(lockFile(f.home)));
+  }
+});
+
+// PID 재사용: 주인이 강제 종료된 뒤 그 pid를 다른 프로세스가 받으면 살아 있어 보여 off가 영원히 잠금 실패였다.
+test('잠금: 주인 pid가 살아 있어도 잠금보다 1분 넘게 뒤에 시작한 프로세스면(PID 재사용) 기다리지 않고 되찾아 끈다', () => {
+  const f = lockFixture();
+  fs.writeFileSync(lockFile(f.home), JSON.stringify({pid: 4242, startedAt: iso(T0), token: 'gone'}));
+  f.deps.isAlive = () => true;
+  f.deps.startedAtOf = pid => { assert.equal(pid, 4242); return T0 + PID_REUSE_MARGIN_MS + 1; };
+  assert.equal(f.run(['off']).phase, 'off');
+  assert.equal(f.waits, 0);
+  assert.deepEqual(f.entries().map(e => e.phase), ['on', 'off']);
+  assert.ok(!fs.existsSync(lockFile(f.home)));
+  assert.deepEqual(strayFiles(f.home), []);
+});
+
+// 주입 없이 운영 기본값(pidAlive·processStartedAt)으로 이 시험 프로세스의 시작 시각을 읽는다.
+test('잠금: 기본 판정으로도 PID 재사용 잠금은 되찾고(off·만료), 지금 산 주인의 잠금은 지킨다', () => {
+  for (const how of ['off', 'expired']) {
+    const f = fixture();
+    f.run(['on', '문구'], how === 'off' ? {} : {for: '1h'});
+    f.setNow(T0 + 2 * HOUR);
+    let waits = 0;
+    f.deps.sleep = () => { waits++; };
+    const finish = () => finishAutopilot({home: f.home, by: '사람', phase: how === 'off' ? 'off' : null, deps: f.deps});
+    const live = JSON.stringify({pid: process.pid, startedAt: iso(Date.now()), token: 'live'});
+    fs.writeFileSync(lockFile(f.home), live);
+    assert.throws(finish, /Autopilot 끝 처리 잠금을 얻지 못함/, how);
+    assert.equal(waits, 25, how);
+    assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), live, how);
+    waits = 0;
+    fs.writeFileSync(lockFile(f.home), JSON.stringify({pid: process.pid, startedAt: iso(Date.now() - 24 * HOUR), token: 'gone'}));
+    assert.equal(finish().phase, how);
+    assert.equal(waits, 0, how);
+    assert.deepEqual(f.entries().map(e => e.phase), ['on', how]);
+    assert.ok(!fs.existsSync(lockFile(f.home)), how);
+  }
+});
+
+test('잠금: 산 주인의 시작 시각이 오차 안이거나 판정이 불명확하면 빼앗지 않는다', () => {
+  const late = () => T0 + 24 * HOUR;
+  const cases = [
+    ['잠금보다 먼저 시작', {startedAt: iso(T0)}, () => T0 - 5000],
+    ['잠금과 같은 시각', {startedAt: iso(T0)}, () => T0],
+    ['허용 오차 끝', {startedAt: iso(T0)}, () => T0 + PID_REUSE_MARGIN_MS],
+    ['조회 예외', {startedAt: iso(T0)}, () => { throw new Error('프로세스 시작 시각 조회 실패'); }],
+    ['조회 NaN', {startedAt: iso(T0)}, () => NaN],
+    ['조회 0', {startedAt: iso(T0)}, () => 0],
+    ['startedAt 없음', {}, late],
+    ['startedAt 숫자(이 잠금은 ISO 문자열만 쓴다)', {startedAt: T0}, late],
+    ['startedAt null', {startedAt: null}, late],
+    ['startedAt 배열', {startedAt: [iso(T0)]}, late],
+    ['startedAt 깨진 문자열', {startedAt: '2026-10-2'}, late],
+    ['startedAt 숫자 문자열', {startedAt: '1'}, late],
+    ['달력에 없는 날짜', {startedAt: '2026-02-30T00:00:00.000Z'}, late],
+  ];
+  for (const [name, info, startedAtOf] of cases) {
+    const f = lockFixture(), text = JSON.stringify({pid: 4242, ...info, token: 'live'});
+    fs.writeFileSync(lockFile(f.home), text);
+    // 오래된 잠금이어도 산 주인이면 나이로 되찾지 않는다
+    const old = (Date.now() - 24 * HOUR) / 1000;
+    fs.utimesSync(lockFile(f.home), old, old);
+    Object.assign(f.deps, {isAlive: () => true, startedAtOf});
+    assert.throws(() => f.run(['off']), /Autopilot 끝 처리 잠금을 얻지 못함/, name);
+    assert.equal(f.waits, 25, name);
+    assert.equal(fs.readFileSync(lockFile(f.home), 'utf8'), text, name);
+    assert.deepEqual(strayFiles(f.home), [], name);
+    assert.deepEqual(f.entries().map(e => e.phase), ['on'], name);
+  }
+});
+
+test('잠금: PID 재사용 잠금을 되찾기 직전에 새 주인이 잡았으면 옮긴 새 잠금을 link로 되돌려 둔다', () => {
+  const f = lockFixture(), lock = lockFile(f.home);
+  fs.writeFileSync(lock, JSON.stringify({pid: 4242, startedAt: iso(T0), token: 'gone'}));
+  const live = JSON.stringify({pid: 4243, startedAt: iso(T0 + HOUR), token: 'live'});
+  Object.assign(f.deps, {isAlive: () => true, startedAtOf: () => T0 + HOUR}); // 4242는 재사용, 4243은 진짜 주인
+  const {renameSync, linkSync} = fs;
+  let swapped = 0, restored = 0;
+  fs.renameSync = (from, to) => {
+    if (from === lock && !swapped++) { fs.unlinkSync(lock); fs.writeFileSync(lock, live); }
+    return renameSync(from, to);
+  };
+  fs.linkSync = (from, to) => { linkSync(from, to); if (to === lock) restored++; };
+  try { assert.throws(() => f.run(['off']), /Autopilot 끝 처리 잠금을 얻지 못함/); }
+  finally { Object.assign(fs, {renameSync, linkSync}); }
+  assert.equal(swapped, 1, '새 주인의 잠금은 다시 옮기지 않는다');
+  assert.equal(restored, 1);
+  assert.equal(f.waits, 25);
+  assert.equal(fs.readFileSync(lock, 'utf8'), live);
+  assert.deepEqual(strayFiles(f.home), []);
+  assert.deepEqual(f.entries().map(e => e.phase), ['on']);
+});
+
+// 심볼릭 링크는 import가 실제 경로로 풀어 버리므로 src를 공백·한글 폴더로 복사해 그 사본의 CLI 경로를 본다.
+test('우편을 보내는 CLI 경로는 공백·한글 폴더에서도 퍼센트 인코딩 없이 실제 파일을 가리킨다', async () => {
+  const root = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-autopilot-cli-'))), '카단 공백 폴더');
+  fs.cpSync(fileURLToPath(new URL('../src/', import.meta.url)), path.join(root, 'src'), {recursive: true});
+  const copy = await import(pathToFileURL(path.join(root, 'src', 'autopilot.mjs')).href);
+  let args = null;
+  copy.sendAutopilotMail(root, 'a-감독', (_node, given) => { args = given; return {status: 0, stdout: '{"mailId":"m"}', stderr: ''}; })('b-감독', '본문');
+  assert.equal(args[0], path.join(root, 'src', 'cli.mjs'));
+  assert.ok(fs.existsSync(args[0]));
+});
+
+// fs.writeSync를 시험 동안만 바꾼다. 주인 정보(token 칸) 쓰기만 건드리고 나머지 쓰기는 그대로 넘긴다.
+function withOwnerWrite(fake, body) {
+  const original = fs.writeSync;
+  const ownerBytes = args => Buffer.isBuffer(args[1]) && args[1].includes('"token"');
+  fs.writeSync = (...args) => (ownerBytes(args) ? fake(original, ...args) : original(...args));
+  try { return body(); } finally { fs.writeSync = original; }
+}
+
+test('잠금: 주인 정보가 나눠 쓰여도 끝까지 쓰고, 쓰기가 실패하면(ENOSPC) 빈 잠금을 바로 치운다', () => {
+  const f = lockFixture();
+  let chunks = 0, seenOwner = null;
+  f.deps.record = entry => {
+    seenOwner = JSON.parse(fs.readFileSync(lockFile(f.home), 'utf8'));
+    appendLedger(entry, f.home);
+  };
+  const five = (original, fd, buf, off, len, pos) => {
+    chunks++;
+    return original(fd, buf, off, Math.min(5, len), pos);
+  };
+  assert.equal(withOwnerWrite(five, () => f.run(['off'])).phase, 'off');
+  assert.ok(chunks > 1, `나눠 쓴 횟수 ${chunks}`);
+  assert.equal(seenOwner.pid, process.pid);
+  assert.ok(!fs.existsSync(lockFile(f.home)));
+
+  const g = lockFixture();
+  const full = () => { throw Object.assign(new Error('ENOSPC: no space left on device'), {code: 'ENOSPC'}); };
+  assert.throws(() => withOwnerWrite(full, () => g.run(['off'])), /ENOSPC/);
+  assert.ok(!fs.existsSync(lockFile(g.home)), '빈 잠금이 남지 않는다');
+  assert.equal(g.run(['status']).on, true);
+  assert.equal(g.run(['off']).phase, 'off');
+  assert.equal(g.waits, 0, '다음 호출은 기다리지 않는다');
+});
+
+test('잠금: 엿보기는 한 FD로 읽고(경로 stat·read 없음), 그 사이 잠금이 사라졌으면(ENOENT) 바로 다시 잡는다', () => {
+  const f = lockFixture();
+  const lock = lockFile(f.home);
+  fs.writeFileSync(lock, JSON.stringify({pid: process.pid, startedAt: iso(T0), token: 'live'}));
+  const {statSync, readFileSync, openSync} = fs;
+  const byPath = [];
+  fs.statSync = (file, ...rest) => { if (file === lock) byPath.push('stat'); return statSync(file, ...rest); };
+  fs.readFileSync = (file, ...rest) => { if (file === lock) byPath.push('read'); return readFileSync(file, ...rest); };
+  try { assert.throws(() => finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: f.deps}), /잠금을 얻지 못함/); }
+  finally { fs.statSync = statSync; fs.readFileSync = readFileSync; }
+  assert.equal(f.waits, 25);
+  assert.deepEqual(byPath, []);
+  fs.unlinkSync(lock);
+  // 첫 'wx'는 EEXIST였는데 엿보기 전에 잠금이 풀렸다
+  let fired = false;
+  fs.openSync = (file, flags, ...rest) => {
+    if (file === lock && flags === 'wx' && !fired) {
+      fired = true;
+      throw Object.assign(new Error('EEXIST'), {code: 'EEXIST'});
+    }
+    return openSync(file, flags, ...rest);
+  };
+  f.waits = 0;
+  try { assert.equal(f.run(['off']).phase, 'off'); } finally { fs.openSync = openSync; }
+  assert.ok(fired);
+  assert.equal(f.waits, 0);
+});
+
+// 다른 프로세스(B, off)가 죽은 잠금을 되찾으려는 사이 감시기(A, 이 프로세스)가 먼저 되찾아 잡고, B가 A의 새 잠금을 옮긴다.
+// 순서 1: B가 옮긴 뒤 엿보기 전에 A가 해제를 끝낸다. 순서 2: B가 엿보고 link로 되돌리기 직전에 A가 해제를 끝낸다.
+// 어느 순서든 산 A의 pid 잠금이 남지 않고 다음 off가 기다리지 않아야 한다. 동기화는 홈 안의 표시 파일로 한다.
+const RACE_CHILD = `
+import fs from 'node:fs';
+import {finishAutopilot} from ${JSON.stringify(new URL('../src/autopilot.mjs', import.meta.url).href)};
+import {pidAlive} from ${JSON.stringify(new URL('../src/pid-alive.mjs', import.meta.url).href)};
+const home = process.env.KADAN_HOME, order = process.env.RACE_ORDER, lock = home + '/autopilot.lock';
+const has = name => fs.existsSync(home + '/' + name);
+const signal = name => fs.writeFileSync(home + '/' + name, '1');
+const wait = name => {
+  for (let i = 0; i < 2000; i++) {
+    if (has(name)) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  throw new Error('기다림 초과: ' + name);
+};
+const {renameSync, linkSync} = fs;
+fs.renameSync = (from, to) => {
+  renameSync(from, to);
+  if (from === lock && has('held') && !has('moved')) { signal('moved'); if (order === 'before-peek') wait('released'); }
+};
+fs.linkSync = (from, to) => {
+  if (to === lock && !has('peeked')) { signal('peeked'); wait('released'); }
+  linkSync(from, to);
+  if (to === lock) signal('restored');
+};
+let waits = 0, extra = 0;
+const result = finishAutopilot({home, by: '사람', phase: 'off', deps: {
+  isAlive(pid) {
+    const live = pidAlive(pid);
+    if (!live && !has('held')) { signal('saw-dead'); wait('held'); }
+    return live;
+  },
+  sleep() { waits++; }, notify() { extra++; }, sendMail() { extra++; return {ok: true}; },
+}});
+process.stdout.write(JSON.stringify({result, waits, extra}));
+`;
+function waitMark(home, name) {
+  for (let i = 0; i < 2000; i++) {
+    if (fs.existsSync(path.join(home, name))) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  throw new Error(`기다림 초과: ${name}`);
+}
+
+test('잠금 경쟁: 되찾는 쪽이 감시기의 새 잠금을 옮긴 사이 감시기가 해제해도 산 pid 잠금이 남지 않는다', async () => {
+  for (const order of ['before-peek', 'before-link']) {
+    const f = fixture();
+    f.run(['on', '문구'], {for: '1h'});
+    f.sent.length = 0;
+    fs.writeFileSync(lockFile(f.home), JSON.stringify({pid: deadPid(), startedAt: iso(T0), token: 'dead'}));
+    const child = spawn(process.execPath, ['--input-type=module', '-e', RACE_CHILD],
+      {env: {...process.env, KADAN_HOME: f.home, RACE_ORDER: order}, stdio: ['ignore', 'pipe', 'pipe']});
+    let out = '', err = '';
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { err += d; });
+    const exited = once(child, 'exit');
+    waitMark(f.home, 'saw-dead');
+    const record = entry => {
+      appendLedger(entry, f.home);
+      fs.writeFileSync(path.join(f.home, 'held'), '1');
+      waitMark(f.home, order === 'before-peek' ? 'moved' : 'peeked');
+    };
+    const entries = readLedger(f.home);
+    const done = watchAutopilotExpiry({entries, now: T0 + 2 * HOUR, home: f.home, deps: {...f.deps, record}});
+    fs.writeFileSync(path.join(f.home, 'released'), '1');
+    const [code] = await exited;
+    assert.equal(code, 0, err);
+    assert.equal(done.phase, 'expired', order);
+    assert.deepEqual(JSON.parse(out), {result: null, waits: 0, extra: 0}, order);
+    assert.equal(fs.existsSync(path.join(f.home, 'restored')), order === 'before-link', `${order}: 되돌리기 여부`);
+    assert.ok(!fs.existsSync(lockFile(f.home)), `${order}: 잠금이 남았다`);
+    assert.deepEqual(strayFiles(f.home), []);
+    assert.deepEqual(f.entries().map(e => e.phase), ['on', 'expired']);
+    assert.equal(f.notes.length, 1);
+    assert.equal(f.sent.length, 2);
+    // 다음 위임의 off는 기다리지 않는다
+    let waits = 0;
+    f.deps.sleep = () => { waits++; };
+    f.setNow(T0 + 3 * HOUR);
+    f.run(['on', '새 문구'], {});
+    assert.equal(f.run(['off']).phase, 'off', order);
+    assert.equal(waits, 0, order);
+  }
+});
+
+// 해제 순서: A가 해제 중 statSync를 마친 직후(지우기 직전) B가 잡으려 한다. 이때 잠금 내용은 아직 산 A의 주인 정보라
+// B는 되찾지 못하고 기다려야 하고, A는 자기 잠금만 지우며, B가 그 뒤 잡은 새 잠금은 B가 쥐고 있는 동안 그대로 있어야 한다.
+const RELEASE_CHILD = `
+import fs from 'node:fs';
+import {finishAutopilot} from ${JSON.stringify(new URL('../src/autopilot.mjs', import.meta.url).href)};
+const home = process.env.KADAN_HOME, lock = home + '/autopilot.lock';
+const has = name => fs.existsSync(home + '/' + name);
+const signal = name => fs.writeFileSync(home + '/' + name, '1');
+const wait = name => {
+  for (let i = 0; i < 2000; i++) {
+    if (has(name)) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  throw new Error('기다림 초과: ' + name);
+};
+wait('a-stat');
+const seen = fs.readFileSync(lock, 'utf8');
+const {openSync} = fs;
+let held = null;
+fs.openSync = (file, flags, ...rest) => {
+  const fd = openSync(file, flags, ...rest);
+  if (file === lock && flags === 'wx' && held === null) {
+    signal('b-acquired');
+    wait('a-done');
+    held = fs.existsSync(lock);
+  }
+  return fd;
+};
+let waits = 0;
+const result = finishAutopilot({home, by: '사람', phase: 'off', deps: {
+  sleep() { waits++; if (!has('b-waiting')) { signal('b-waiting'); wait('a-done'); } },
+  notify() {}, sendMail() { return {ok: true}; },
+}});
+process.stdout.write(JSON.stringify({seen, held, waits, result}));
+`;
+
+test('잠금 해제 순서: 지우기 직전에 들어온 다른 호출은 산 주인을 보고 기다리고, 그 뒤 잡은 새 잠금은 지워지지 않는다', async () => {
+  const f = lockFixture();
+  const lock = lockFile(f.home);
+  const mark = name => fs.writeFileSync(path.join(f.home, name), '1');
+  const child = spawn(process.execPath, ['--input-type=module', '-e', RELEASE_CHILD],
+    {env: {...process.env, KADAN_HOME: f.home}, stdio: ['ignore', 'pipe', 'pipe']});
+  let out = '', err = '';
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { err += d; });
+  const exited = once(child, 'exit');
+  let armed = false, paused = false;
+  const {statSync} = fs;
+  fs.statSync = (file, ...rest) => {
+    const st = statSync(file, ...rest);
+    if (armed && !paused && file === lock) {
+      paused = true;
+      mark('a-stat');
+      for (let i = 0; i < 2000 && !['b-waiting', 'b-acquired'].some(n => fs.existsSync(path.join(f.home, n))); i++) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+    return st;
+  };
+  const record = entry => { appendLedger(entry, f.home); armed = true; };
+  let done;
+  try { done = finishAutopilot({home: f.home, by: '사람', phase: 'off', deps: {...f.deps, record}}); }
+  finally { fs.statSync = statSync; mark('a-done'); }
+  const [code] = await exited;
+  assert.equal(code, 0, err);
+  assert.equal(done.phase, 'off');
+  assert.ok(paused);
+  const b = JSON.parse(out);
+  assert.equal(JSON.parse(b.seen).pid, process.pid, `B가 본 잠금은 산 A의 주인 정보여야 한다: ${out}`);
+  assert.ok(b.waits >= 1, 'B는 되찾지 않고 기다린다');
+  assert.equal(b.held, true, 'B가 쥔 새 잠금이 A에게 지워졌다');
+  assert.equal(b.result, null);
+  assert.ok(!fs.existsSync(lock));
+  assert.deepEqual(strayFiles(f.home), []);
+  assert.deepEqual(f.entries().map(e => e.phase), ['on', 'off']);
 });

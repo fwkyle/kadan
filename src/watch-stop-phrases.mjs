@@ -4,6 +4,7 @@
 //
 // 행동: auto-resume(자동 재개) | alert-supervisor(직속 감독 경보) | replace-runner(실행기 교체 필요 — 직속 감독에게 올리되 같은 세션 재시도 금지)
 //   | report(보고만 — 실제 한도로 멈춘 화면. 자동 재개 없음, 경보에 대체 후보 교대 명령 한 줄이 붙는다: watch-limit-fallback.mjs)
+//   | auto-select(Claude 계정 창 하나에 한해 정해진 선택지를 세대당 1회 자동 선택. 안 됐으면 직속 감독 + 사용자 경보: account-copy.mjs)
 // scope: worker(작업자 화면) | supervisor(감독 화면). live: 지금 그려진 상태 줄이라 감시기가 처음 본 주기에도 바로 경보한다
 //   (스크롤백 줄은 처음 본 주기를 기준선으로만 삼는다 — 옛 줄 헛경보 방지).
 // sample: 실제 화면 표본이 있는 근거. '없음'은 문구를 사고표·설치본에서만 확인했고 감시AI 입력 기록에서 못 찾았다는 뜻이다.
@@ -11,9 +12,11 @@
 // 구조로 판정하는 항목(detect)은 마지막 입력창 주변 덩어리만 본다 — 인용·설명·오래된 스크롤 줄을 멈춤으로 읽지 않는다.
 import { terminal429, USAGE_LIMIT_LINE } from "./watch-rate-limit.mjs";
 import { securityFilterNotice } from "./watch-security-filter.mjs";
-import { claudeLimitLine, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT } from "./claude-limit-line.mjs";
+import { claudeLimitLine, claudeLimitFooter, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT } from "./claude-limit-line.mjs";
+import { CLAUDE_RESPONSE_HEADS, RESPONSE_HEADS } from "./done-marker.mjs";
+import { accountSwitchDialog, genericChoiceDialog } from "./choice-dialog.mjs";
 
-export const STOP_ACTIONS = ["auto-resume", "alert-supervisor", "replace-runner", "report"];
+export const STOP_ACTIONS = ["auto-resume", "alert-supervisor", "replace-runner", "report", "auto-select"];
 
 export const STOP_PHRASES = [
   { id: "rate-limit-429", kind: "한도", action: "auto-resume", scope: ["worker"],
@@ -24,11 +27,12 @@ export const STOP_PHRASES = [
   // 입력창 바로 위 오류 줄 + 빈 입력창 구조로 자동 재개 대상인지 가른다(watch-rate-limit.mjs).
   { id: "rate-limit-terminal", kind: "한도", action: "auto-resume", scope: ["worker"],
     detect: terminal429, sample: "codex 0.163 429 방치 사고 화면" },
-  // 실제 사용 한도로 멈춘 화면(일일·주간·세션·사용·agy 개인 한도). 자동 재개 대상이 아니다(재개해도 같은 한도에 걸린다) — 보고만, 대체 후보는 경보가 안내한다.
+  // 실제 사용 한도로 멈춘 화면(일일·주간·세션·사용·agy 개인 한도). 자동 재개 대상이 아니다(재개해도 같은 한도에 걸린다) — 보고만.
+  // 작업자·검수자 경보에는 대체 후보 교대 명령이 붙고, 감독·슈퍼감독은 결정식 한도 경보로 놀고 있음·감독 관찰AI를 억제한다(후보 목록이 있으면 `kadan swap` 안내 한 줄만 붙고 자동 교대는 없다).
   // 줄 맨 앞(표시 기호 하나 허용)이 문구일 때만 읽는다: 문장 중간의 인용·설명은 걸리지 않는다. 읽는 자리는 아래 currentStopPhrases:
-  // codex는 현재 오류 덩어리(`■ …`), Claude는 claudeLimitLine(빈 입력창 바로 위 한도 줄), agy는 agyQuotaLine(입력 상자 바로 위 `⚠ Individual quota reached. … Resets in <값>` 한 줄).
-  // 429 자동 재개 판정(terminal429)은 이 줄을 집지 않는다.
-  { id: "usage-limit", kind: "한도", action: "report", scope: ["worker"],
+  // codex는 현재 오류 덩어리(`■ …`), Claude는 claudeLimitLine(빈 입력창 바로 위 한도 줄)·claudeLimitFooter(바닥글 2줄 짝), agy는 agyQuotaLine.
+  // 429 자동 재개 판정(terminal429)은 이 줄을 집지 않으며, 감독 5분 오류 낱말 검사(SUPERVISOR_ERROR_PATTERN)에도 섞지 않는다(인용 오탐 방지).
+  { id: "usage-limit", kind: "한도", action: "report", scope: ["worker", "supervisor"],
     pattern: USAGE_LIMIT_LINE,
     sample: "claude `You've hit your session limit · resets 3pm (Asia/Seoul)` (tests/fixtures/claude-limit-screens.json), codex `■ You've hit your usage limit. Upgrade or try again later.` (tests/helpers/fake-codex-tui.mjs), agy `⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h15m59s.` (tests/watch-agy-quota.test.mjs)" },
   { id: "no-api-key", kind: "설정", action: "replace-runner", scope: ["worker", "supervisor"],
@@ -58,7 +62,11 @@ export const STOP_PHRASES = [
   // Claude 화면: 한도로 멈췄다 자동 계속하려던 것이 로그인 변경으로 멈췄거나(`⏺ Automatic continue stopped · your login changed or ended
   // · send a prompt to continue`), 로그인 시간이 초과된 줄(`⏺ Login reached its time limit · Please run /login`) 뒤에 빈 입력창만 남는다
   // (2026-11-23 대기 표시를 남긴 작업자가 이 화면에서 1시간 반 넘게 멈춘 사고). 교대가 아니라 입력 한 번이면 이어가는 상태라 한도(usage-limit)가
-  // 아니다 — 교대 안내 없이 직속 감독에게 알리고, 경보에 `kadan claude refresh --nudge` 안내를 붙인다(감시기는 보내지 않는다).
+  // 아니다 — 교대 안내 없이 직속 감독에게 알리고, 경보에 `kadan claude refresh --nudge` 안내를 붙인다.
+  // 자동 계속 멈춤 줄(`claude-auto-continue-stopped`)에는 감시기가 재개 문구를 같은 멈춤당 1회 보낸다(2026-12-07 승인,
+  // watch-auto-continue-resume.mjs: 감독·슈퍼감독 화면 포함, 보낸 주기에는 이 경보를 새로 내지 않는다). 보내지 않았거나 다음 주기에도
+  // 같은 멈춤이 남으면 이 경보가 그대로 난다. 로그인 시간 초과 줄은 `/login`이 필요해 감시기가 보내지 않는다(경보만).
+  // 아래 `resume` 표시는 경보 안내 줄과 일하는 중 거름에만 쓴다. 자동 재개 대상은 이 표시가 아니라 줄 식 하나로 정한다.
   // 읽는 자리는 응답 줄(`⏺ …`)이 빈 입력창 바로 위(빈 줄·가로선·턴 끝 줄만 사이에)일 때뿐이다(claudeLimitLine, currentStopPhrases).
   // 일하는 중 거부(WORKER_SIGNATURES)와 감독 화면(SUPERVISOR_ERROR_PATTERN)에는 넣지 않는다: 감독이 이 문구를 인용한 우편·카드를
   // 화면에 띄워도 오류로 읽히지 않고, 도구 timeout 억제(#463)가 꺼지지 않는다.
@@ -75,6 +83,18 @@ export const STOP_PHRASES = [
   // 입력창 구조 판정: 알림 줄 + cybersecurity 줄 + 빈 입력창(watch-security-filter.mjs, #194). codex 화면에서만 본다.
   { id: "security-filter", kind: "보안필터", action: "replace-runner", scope: ["worker"],
     detect: securityFilterNotice, sample: "tests/fixtures/security-filter-screens.json (2026-09-30 codex)" },
+  // 사람 선택 창(구조 판정, choice-dialog.mjs). 낱말이 아니라 화면 맨 끝의 창 모양으로 읽는다 — 문구를 인용한 우편·카드, 코드 인용,
+  // 일하는 화면, 고른 뒤 입력창이 다시 나온 화면은 아니다. 판정·경보는 watch-choice-dialog.mjs가 모든 역할 화면(작업자·검수자·감독)에 돌리고,
+  // 잡힌 역할은 정체·멈춤·감시AI 경로로 다시 알리지 않는다. 한도 선택 메뉴(claude-limit-menu.mjs)와 폴더 신뢰 창은 여기서 집지 않는다.
+  // 계정 창은 처음 본 주기에 바로 다룬다(live): `Copy to <지금 계정> and continue` 자동 선택을 세대당 1회 시도하고, 안 됐으면 직속 감독과
+  // 사용자에게 알린다(슈퍼감독·비서는 계정 창만 다루고 사용자 묶음만 낸다).
+  // 그 밖의 선택 창은 같은 창이 2주기 이어질 때만 직속 감독에게 알린다(사람이 잠깐 연 목록과 구분, 키는 보내지 않는다).
+  { id: "claude-account-switch", kind: "선택창", action: "auto-select", scope: ["worker", "supervisor"], live: true,
+    detect: accountSwitchDialog,
+    sample: "claude `This session belongs to another account` (tests/fixtures/choice-dialog-screens.mjs: 2026-12-01 실측 2장, Claude Code 2.1.333 실행 파일의 계정 창 코드)" },
+  { id: "choice-dialog", kind: "선택창", action: "alert-supervisor", scope: ["worker", "supervisor"],
+    detect: genericChoiceDialog,
+    sample: "claude 바닥 줄 `Enter to confirm · Esc to exit`·`Not answered yet · ↓ after a second`(계정 창 실측 2장의 바닥 줄, 2.1.333 실행 파일). devin·omo·omp 바닥 줄은 없음(로티 rules.rs 참고)" },
 ];
 
 // 설명 AI(explain-diag.mjs)의 '모델 과부하' 낱말 모양. STOP_PHRASES에 넣지 않는다 — 넣으면 감시 경보가 새로 생기고,
@@ -93,7 +113,12 @@ export const WORKER_PHRASES = withPattern("worker");
 // 응답 줄 구조로만 읽는 항목(claude 멈춤 줄 둘, currentStopPhrases의 claudeLimitLine 자리)도 여기 없다: 일하는 중 거부에 넣으면 화면 아래에 보이는 동안
 // 정상 작업이 정체 경로로 새고, 오류 덩어리 낱말 판정에 넣으면 다른 덩어리가 인용한 문장까지 읽는다.
 export const WORKER_SIGNATURES = new RegExp(sourceOf(WORKER_PHRASES.filter((p) => p.id !== "model-capacity" && !p.resume)), "giu");
-export const SUPERVISOR_ERROR_PATTERN = new RegExp(sourceOf(withPattern("supervisor")), "iu");
+// 감독 5분 오류 낱말 검사에는 usage-limit을 섞지 않는다: 감독이 하위 작업자 한도 경보 우편이나 인용 문구를 화면에 띄웠을 때
+// SupervisorHealth가 5분 오류로 오탐하지 않게 하기 위함이다. 감독 한도는 화면 끝 구조 판정(currentUsageLimit)으로만 잡는다.
+export const SUPERVISOR_ERROR_PATTERN = new RegExp(
+  sourceOf(withPattern("supervisor").filter((p) => p.id !== "usage-limit")),
+  "iu"
+);
 
 const SLEEP_SIGNATURE = new RegExp(STOP_PHRASES.find((p) => p.id === "sleep-interrupted").pattern.source, "giu");
 const USAGE_SIGNATURE = new RegExp(USAGE_LIMIT_LINE.source, "giu");
@@ -112,17 +137,17 @@ const CLAUDE_BANNER = /^(?:[⏺⎿●✗⚠]\s+)?Usage limit reached\b/u;
 const LEAD_SYMBOL = /^(?:[⏺⎿●✗⚠]\s+)?/u;
 const clockKey = (clock, meridiem) => `${clock}${meridiem}`.toLowerCase();
 const CLOCK_TIME = /\b(\d{1,2}(?::\d{2})?)\s*([ap]m)\b/giu;
-const CONTINUING_AT = /continuing automatically at\s+(\d{1,2}(?::\d{2})?)\s*([ap]m)\b/giu;
+const CONTINUING_AT = /(?:continuing|set to continue) automatically at\s+(\d{1,2}(?::\d{2})?)\s*([ap]m)\b/giu;
 // 문자열 안 마지막 시각(`Nov 17 at 4pm` → `4pm`). 날짜 부분은 비교하지 않는다.
 const lastClockTime = (text) => { let last = null; for (const m of text.matchAll(CLOCK_TIME)) last = clockKey(m[1], m[2]); return last; };
 function claudeLimitDetail(screen, found) {
   if (!CLAUDE_BANNER.test(found.line)) return found;
   const lines = screen.split("\n");
   let above = found.at - 1;
-  while (above >= 0 && RULE_OR_BLANK.test(lines[above])) above--;
+  while (above >= 0 && (RULE_OR_BLANK.test(lines[above]) || CLAUDE_BANNER.test(lines[above].trim()))) above--;
   const line = above >= 0 ? lines[above].trim() : "";
   if (!CLAUDE_LIMIT_SHAPE.test(line)) return found;
-  // 짝짓기 조건: 상세 줄의 복귀 시각(`resets 11pm`)이 배너 줄과 그 아래 화면(자동 계속 안내 포함)의 `continuing automatically at 11pm`과 같을 때만.
+  // 짝짓기 조건: 상세 줄의 복귀 시각(`resets 11pm`)이 배너 줄과 그 아래 화면(자동 계속 안내 포함)의 `continuing|set to continue automatically at 11pm`과 같을 때만.
   // 응답·도구 출력에 인용된 옛 상세 줄(다른 시각)이 무관한 배너와 짝지어 오탐을 만들지 않게 한다. 비교할 시각이 없거나 다르면 짝짓지 않는다.
   const detailTime = lastClockTime(line.split(/\bresets\s+/iu)[1] ?? "");
   if (!detailTime) return found;
@@ -140,7 +165,8 @@ function claudeLimitShape(screen, found) {
   return above >= 0 && TURN_DONE.test(lines[above]);
 }
 
-// 입력 한 번이면 이어가는 멈춤 줄(`resume`)이면 경보에 붙일 안내 한 줄. 아니면 null. 감시기는 보내지 않고 사람이 실행할 명령만 알린다.
+// 입력 한 번이면 이어가는 멈춤 줄(`resume`)이면 경보에 붙일 안내 한 줄. 아니면 null. 이 함수는 사람이 실행할 명령만 알린다
+// (자동 계속 멈춤 줄의 1회 자동 재개는 watch-auto-continue-resume.mjs가 따로 한다 — 이 경보는 그것이 안 됐을 때 난다).
 export function resumeHint(line, role) {
   const phrase = phraseOfLine(line);
   return phrase?.resume ? `입력 한 번 보내면 이어감: kadan claude refresh --nudge --role ${role}` : null;
@@ -180,7 +206,7 @@ export function phraseOfLine(line) {
 // 첫 관찰 주기에도 바로 경보한다(#194 보안필터와 같은 방식).
 const ERROR_HEAD = /^[■✕×ⓘ]/u;
 const RECONNECT_HEAD = /^•\s*Reconnecting\.\.\.(?:\s+\d+\/\d+)?(?:\s*\([^)]*\))?\s*$/iu; // 줄 전체가 상태 줄 모양일 때만(설명 문장 안의 낱말은 아님)
-const CLAUDE_ERROR_HEAD = /^⏺\s+API Error:/u; // Claude 응답 오류 줄. 응답 머리표(⏺)로 시작하지만 이 모양만 오류 머리줄로 본다
+const CLAUDE_ERROR_HEAD = new RegExp(`^[${CLAUDE_RESPONSE_HEADS}]\\s+API Error:`, "u"); // Claude 응답 오류 줄. 응답 머리표(⏺·●)로 시작하지만 이 모양만 오류 머리줄로 본다
 const TURN_DONE = /^✻\s+\S+\s+for\s+\d/u; // Claude 턴 끝 줄(`✻ Baked for 8m 22s · done 6:12 PM`)
 const FENCE = /^\s*(```|~~~)/u;
 const EMPTY_COMPOSER = /^\s*(?:›\s*(?:Ask Codex to do anything)?|[❯>])\s*$/u;
@@ -269,7 +295,7 @@ export function currentErrorBlock(screen, { claudeHead = false, afterResponse = 
     const intro = above >= 0 ? lines[above] : "";
     // 접힌 줄을 이어 붙여 읽을 때(wrappedRows)는 위쪽도 같은 기준으로 논리 줄을 본다: 좁은 창에서는 응답 줄의 끝 조각만
     // 바로 위 줄에 남고 머리표(`•`)는 그 위 줄에 있다. 한 줄만 보면 접힌 응답의 인용이 현재 오류로 읽힌다(2026-11-19 재검수 2).
-    const response = wrappedRows > 0 ? responseParagraphAt(lines, above) : /^\s*[•⏺]\s/u.test(intro);
+    const response = wrappedRows > 0 ? responseParagraphAt(lines, above) : (CLAUDE_ERROR_HEAD.test(lines[head]) ? RESPONSE_INTRO : RESPONSE_HEAD).test(intro);
     if ((!afterResponse && response) || /[:：]\s*$/u.test(intro)) return null;
   }
   return { head: lines[head], lines: lines.slice(head, end + 1) };
@@ -281,6 +307,8 @@ export function currentErrorBlock(screen, { claudeHead = false, afterResponse = 
 // 3칸 이상 들여쓴 줄도 응답이 아니다: 접힌 줄 조각은 줄 맨 앞(또는 잘린 자리의 공백 하나)에서 시작하고 화면이 나눈 응답의 이어지는
 // 줄은 2칸 들여쓰기다. 그보다 깊은 줄은 표시 없는 출력(`• Edited …` 아래의 바뀐 줄, `└` 아래의 출력)이다.
 const RESPONSE_HEAD = /^\s*[•⏺]\s/u;
+// Claude 오류 줄 바로 위의 소개 응답은 리눅스 머리표(●)로도 본다. 다른 실행기의 오류 줄은 그대로다(agy 도구 줄이 ●를 쓴다).
+const RESPONSE_INTRO = new RegExp(`^\\s*[${RESPONSE_HEADS}]\\s`, "u");
 const OTHER_LINE_HEAD = /^\s*[│└⎿■✕×ⓘ›❯]|^\s{3,}\S/u;
 function responseParagraphAt(lines, at) {
   for (; at >= 0 && !RULE_OR_BLANK.test(lines[at]); at--) {
@@ -362,14 +390,31 @@ export function currentStopPhrases(screen) {
   // 도구 출력·응답 안의 맨 문구와 설명 문장은 한도로 올리지 않는다.
   const picked = claudeLimitLine(screen);
   // 멈춤 줄 둘(자동 계속 멈춤·로그인 시간 초과)도 같은 자리(빈 입력창 바로 위 응답 줄)에서 읽는다. 위에 한도 배너가 있어도 새 줄이 이긴다.
-  if (picked && phraseOfLine(picked.line)?.resume) found.set(lineKey(picked.head.slice(0, 40), picked.line), picked.line);
-  const claude = picked && claudeLimitDetail(screen, picked);
+  const isResume = Boolean(picked && phraseOfLine(picked.line)?.resume);
+  if (isResume) found.set(lineKey(picked.head.slice(0, 40), picked.line), picked.line);
+  const claude = !isResume && picked && claudeLimitDetail(screen, picked);
+  let claudeMatched = false;
   if (claude && claudeLimitShape(screen, claude) && phraseOfLine(claude.line)?.id === "usage-limit") {
     found.set(lineKey(claude.head.slice(0, 40), claude.line), claude.line);
+    claudeMatched = true;
+  }
+  if (!isResume && !claudeMatched) {
+    const footerLimit = claudeLimitFooter(screen);
+    if (footerLimit) found.set(lineKey("usage limit reached", footerLimit), footerLimit);
   }
   const agy = agyQuotaLine(screen);
   if (agy) found.set(lineKey("individual quota reached", agy), agy);
   return found;
+}
+
+// 화면 끝 구조 판정으로 잡힌 실제 사용 한도(usage-limit) 1건을 돌려준다(Claude·Codex·agy 공용).
+// 감독·슈퍼감독 결정식 한도 경보에 쓰며, 429·끊김·인용·우편 미리보기는 잡지 않는다.
+export function currentUsageLimit(screen) {
+  if (typeof screen !== "string") return null;
+  for (const [key, line] of currentStopPhrases(screen)) {
+    if (phraseOfLine(line)?.id === "usage-limit") return { key, line };
+  }
+  return null;
 }
 
 // 넓은 검사(일하는 중 거부 전용): 화면 아래 12줄 안에 목록 낱말이 하나라도 있으면 true. 덩어리·인용·코드 울타리 여부는 따지지 않는다.

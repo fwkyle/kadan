@@ -1,6 +1,6 @@
 ---
 name: kadan-conductor
-description: Supervisor (conductor) only — workers and reviewers must not use this skill to carry out their cards. Kadan conductor harness. Coordinate workers and reviewers with card files, kadan start/send, DONE markers, gajae review, checkpoint commits, and human decision gates. Use when the user says "카단 지휘", "지휘 시작", "티키타카", "가재 검수", or "/kadan-conductor".
+description: Supervisor (conductor) only — workers and reviewers must not use this skill to carry out their cards. Kadan conductor harness. Coordinate workers and reviewers with card files, kadan start/dispatch/mail, DONE markers, gajae review, checkpoint commits, and human decision gates. Use when the user says "카단 지휘", "지휘 시작", "티키타카", "가재 검수", or "/kadan-conductor".
 ---
 
 # Kadan Conductor — 지휘 하네스
@@ -19,7 +19,7 @@ description: Supervisor (conductor) only — workers and reviewers must not use 
 
 자동 전달은 명시 설정한 업무에만 작동한다. 설정하지 않은 일을 자동이라고 보고하거나 진행 중 업무를 임의 전환하지 않는다. 구체적인 선택 기준은 [가벼운 실행이 기본](references/operating-contract.md#가벼운-실행이-기본-2026-09-10-사용자-정정), 자동 설정은 [자동 전달 안내](../../docs/automatic-review.md)를 따른다.
 
-작업 흐름(flow)을 지정하지 않으면 개발용 [표준 흐름](references/standard-flow.md)과 [티키타카](references/tiki-taka.md)를 쓴다. 사용자가 흐름을 지정하면 `references/*-flow.md`의 해당 문서를 따른다. 현재 추가 흐름: [레드팀100](references/redteam-100-flow.md)(AI 페르소나 패널 + 실제 사용 관찰로 서비스 시장성·이탈 지점 점검), [레드팀 적대적 리뷰](references/adversarial-review-flow.md)(관점별 공격자 → 방어 → 독립 심판), [영상 제작](references/video-flow.md)(대본·자산 레인·편집·렌더·게시), [글쓰기](references/writing-flow.md)(조사·초고·교정·수정·발행). 흐름 문서는 코드가 읽지 않는다 — 단계는 카드 단계 네 가지(`implementation`·`fix`·`review`·`research`)에 매핑하고, 결과물이 코드가 아니면 카드에 "검수 공통 계약 중 적용하지 않는 항목"을 적는다.
+작업 흐름(flow)을 지정하지 않으면 개발용 [표준 흐름](references/standard-flow.md)과 [티키타카](references/tiki-taka.md)를 쓴다. 검수자를 둘 이상 붙이면 별도 지정 없이 [티키타카의 "검수자가 여럿일 때"](references/tiki-taka.md#검수자가-여럿일-때)(작업자 1 + 검수자 둘 이상(기본 2) + 감독 판정 + 반박·조율 합의 머지)를 따른다. 사용자가 흐름을 지정하면 `references/*-flow.md`의 해당 문서를 따른다. 현재 추가 흐름: [레드팀100](references/redteam-100-flow.md)(AI 페르소나 패널 + 실제 사용 관찰로 서비스 시장성·이탈 지점 점검), [레드팀 적대적 리뷰](references/adversarial-review-flow.md)(관점별 공격자 → 방어 → 독립 심판), [영상 제작](references/video-flow.md)(대본·자산 레인·편집·렌더·게시), [글쓰기](references/writing-flow.md)(조사·초고·교정·수정·발행). 흐름 문서는 코드가 읽지 않는다 — 단계는 카드 단계 네 가지(`implementation`·`fix`·`review`·`research`)에 매핑하고, 결과물이 코드가 아니면 카드에 "검수 공통 계약 중 적용하지 않는 항목"을 적는다.
 
 ## 업무와 카드는 한 번 구체화한다
 
@@ -28,7 +28,7 @@ description: Supervisor (conductor) only — workers and reviewers must not use 
   상위에게 먼저 실행 카드를 써 달라고 요구하지 않으며, 기존 업무의 연장이면 그 업무에 연결한다.
 - 긴 보고는 `kadan mail <역할> < 파일`(표준 입력)로 보낸다. 받는 역할 세션이 없거나 막혀 있으면 아는 역할에는 자동으로 보관한다(별도 옵션 없음. 오타 역할은 실패한다).
 - 위임할 결과 중심 작업은 업무 한 장에 목표·전체 대상·완료 조건·책임 감독을 둔다. 구현·검수·수정은 그 업무의 실행으로 연결한다.
-- [카드 템플릿](references/card-template.md)의 해당 양식에 이번 작업의 값만 채운다. 공통 계약은 그 파일을 절대경로로 참조하고, 카드마다 전문을 복사하지 않는다. 범위·승인·시한·합격 기준·완료 수신자와 전달 방식은 실제 값으로 적는다.
+- [카드 템플릿](references/card-template.md)의 해당 양식에 이번 작업의 값만 채운다. 공통 계약은 그 파일을 절대경로로 참조하고, 카드마다 전문을 복사하지 않는다. 범위·승인·시한·합격 기준·완료 수신자와 전달 방식은 실제 값으로 적는다. 일의 성격에 맞는 [지침 묶음](references/card-template.md#카드-성격별-지침-묶음)도 붙인다.
 - 중앙 등록·배정과 최신 판단은 [중앙 카드 절차](references/central-cards.md)를 따른다. 등록 뒤 원본은 중앙 카드이며 새 결과·근거도 `card show`가 안내한 위치에 둔다. 기존 지정 경로와 과거 기록은 보존한다.
 - 같은 범위의 수정은 기존 업무·원본 기준에 발견 원문과 후속 판단을 연결한다. 아직 진행 중인 실행에는 추가 입력으로 잇는다. 끝난 실행 뒤 수정·재검수는 새 실행 ID를 쓰되 목표·공통 계약을 다시 작성하지 않는다. 이전 DONE·등록 결과를 덮어쓰지 않는다.
 - 미래 아이디어를 미리 실행 카드로 만들지 않는다. 묶음·분리는 [단순화 규칙](references/operating-contract.md#단순화-규칙)을 따른다.
@@ -75,6 +75,7 @@ description: Supervisor (conductor) only — workers and reviewers must not use 
 | 전달·대기·완료·외부 실행 | [발령과 대기](references/dispatch-wait.md) |
 | 왕복 상한·검수 범위·배틀·진행 조정 | [티키타카](references/tiki-taka.md) |
 | 대량 반복·독립 병렬 | [표준 흐름](references/standard-flow.md) |
+| 작업자 1·검수자 둘 이상(기본 2)·감독 판정·합의 머지 | [티키타카: 검수자가 여럿일 때](references/tiki-taka.md#검수자가-여럿일-때) |
 | 페르소나 패널 레드팀·시장성 점검 | [레드팀100 흐름](references/redteam-100-flow.md) |
 | 관점별 공격·방어·심판 | [레드팀 적대적 리뷰 흐름](references/adversarial-review-flow.md) |
 | 대본·자산·렌더·게시 | [영상 제작 흐름](references/video-flow.md) |

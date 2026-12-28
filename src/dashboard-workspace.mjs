@@ -180,7 +180,8 @@ export function renderDashboardWorkspace({center,briefs,centerError,url,detail,w
  const explicit=params.get('card'),selected=explicit||filtered[0]?.key||'',card=center?.cards.find(c=>c.key===selected),work=works?.find(w=>w.key===selected);
  const opened=Boolean(explicit)&&params.get('detail')!=='0';
  // 상세는 열었거나(목록·상세 보기처럼) 옆에 보일 때만 그린다. 고르지 않은 첫 줄의 상세가 페이지에 약 200KB씩 실렸다(2026-09-25 실측).
- const shown=opened||state.layout==='split',shownWork=shown?work:null,shownCard=shown?card:null;
+ // 15초 자동 갱신(listOnly=1)은 목록만 쓰므로 상세를 그리지 않는다. 사람이 연 주소의 새로고침은 그대로 그린다(2026-12-18).
+ const shown=params.get('listOnly')!=='1'&&(opened||state.layout==='split'),shownWork=shown?work:null,shownCard=shown?card:null;
  const options=(values,current)=>values.map(([value,label])=>`<option value="${e(value)}"${value===current?' selected':''}>${e(label)}</option>`).join('');
  const healthCounts=new Map();
  for(const c of rows||[])if(c.healthLabel)healthCounts.set(c.healthLabel,(healthCounts.get(c.healthLabel)||0)+1);

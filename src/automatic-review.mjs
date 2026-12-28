@@ -3,53 +3,116 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isUserActor} from './actors.mjs';
 import {createHash,randomUUID} from 'node:crypto';
-import {storageMode,transaction,readStream,appendStream} from './storage.mjs';
+import {storageMode,transaction,readStream,appendStream,databaseIdentity,storageVersion} from './storage.mjs';
 import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
-import {readLedger,appendLedger} from './ledger.mjs';
-import {effectiveCardRole} from './handover-state.mjs';
+import {readLedger,readRecoveryLedger,appendLedger} from './ledger.mjs';
+import {effectiveCardRole,effectiveWorkOwner,effectiveWorkOwnership} from './handover-state.mjs';
+import {assertNotSoloAssignee} from './solo-guard.mjs';
 import {checkFamilies,readSettings} from './runner-settings.mjs';
+import {launchIdentityOf} from './ai-identity.mjs';
+import {launchStart} from './lifecycle-tail.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
-const workStamp=w=>hash(JSON.stringify([w.goal,w.scope,w.acceptance,w.owner,w.board,w.repoPath]));
+// 책임자는 저장된 원문으로 찍는다. 감독 인계는 업무 범위 변경이 아니므로 인계 뒤에도 돌던 자동 전달이 이어진다.
+const workStamp=w=>hash(JSON.stringify([w.goal,w.scope,w.acceptance,w.owner,w.board,w.repoPath,...(w.preset?[w.preset]:[])]));
 const cardStamp=c=>hash(JSON.stringify([c.body,c.scope,c.repoPath]));
 const terminal=['pass','exception','boundary','limit'];
 const closed=['done','cancelled','superseded','archived'];
 const actorOK=(by,owner)=>isUserActor(by)||by===owner;
 const session=role=>`kadan-${role}`;
+// 그 역할의 지금 세대를 띄운 start. 다시 친 start(명령·모델 없음, 시각 다름)는 건너뛴다. 못 찾으면 마지막 start 그대로다.
+const originOf=(entries,role)=>{const own=entries.filter(e=>e.role===role&&['start','stop'].includes(e.kind));return launchStart(own)??own.findLast(e=>e.kind==='start');};
 const processAlive=pid=>{if(!Number.isInteger(pid)||pid<=0)return false;try{process.kill(pid,0);return true;}catch(e){if(e.code==='ESRCH')return false;throw e;}};
 
 // 이 스트림도 기존 SQLite events/heads를 사용한다. 외부 전달 예약은 반드시 먼저 커밋한다.
 export class AutomaticReview {
  constructor({home,by='사람',floor,send,observeDone=()=>null,now=()=>Date.now()}){
   Object.assign(this,{home,by,floor,send,observeDone,now});
-  this.works=new WorkStore(home);this.cards=new CardStore(home);
+  this.works=new WorkStore(home);this.cards=new CardStore(home);this.ledgerCache=null;
  }
  stream(key){this.cards.dir(key);return `automatic-review/${key}/events.jsonl`;}
- locked(fn){if(storageMode(this.home)==='none')throw new Error('자동 전달에는 기존 SQLite 저장소가 필요합니다');return transaction(this.home,fn);}
+ locked(fn){
+  if(storageMode(this.home)==='none')throw new Error('자동 전달에는 기존 SQLite 저장소가 필요합니다');
+  try{return transaction(this.home,fn);}
+  // 되돌린 쓰기의 줄 번호는 다음 쓰기가 다시 쓴다. 그 안에서 읽어 둔 원장은 번호가 같아도 내용이 다르므로 버린다.
+  catch(e){this.ledgerCache=null;throw e;}
+ }
  get(key){const rows=readStream(this.home,this.stream(key),{optional:true});return rows.at(-1)||null;}
  save(s,patch){const next={...s,...patch,revision:(s.revision||0)+1,at:new Date(this.now()).toISOString(),by:this.by};appendStream(this.home,this.stream(s.key),next);return next;}
- entries(){const rows=readLedger(this.home);if(rows.some(x=>x.broken))throw new Error('원장 손상: 자동 전달 중단');return taskIdentity(this.cards.list()).project(rows);}
+ // 원장 전체를 카드 주소로 해석한 목록. DB 파일과 마지막 줄 번호가 그대로면 앞서 읽은 것을 다시 쓴다(12-27 F01).
+ // 원장이 10배면 새로 읽는 시간과 들고 있는 메모리도 10배다. 줄이 붙지 않은 걸음은 읽지 않고 들고 있는 목록을 훑기만 한다.
+ // 받는 쪽은 이 배열과 줄을 고치지 않는다. 손상된 원장은 들고 있지 않는다.
+ entries(){
+  const at=this.ledgerAt(),kept=this.ledgerCache;
+  if(at&&kept?.identity===at.identity&&kept.version===at.version)return kept.rows;
+  this.ledgerCache=null; // 새로 읽는 동안 옛 목록까지 함께 쥐지 않는다
+  const rows=readLedger(this.home);
+  if(rows.some(x=>x.broken))throw new Error('원장 손상: 자동 전달 중단');
+  const projected=taskIdentity(this.cards.list()).project(rows);
+  if(at)this.ledgerCache={...at,rows:projected};
+  return projected;
+ }
+ // 지금 원장의 위치. 반드시 원장을 읽기 전에, 파일 식별값부터 얻는다: 늦게 얻으면 읽는 도중 붙은 줄을 놓친다(prepareOutsideLock과 같다).
+ // 하나라도 모르면 null이고, 그때는 매번 새로 읽는다.
+ ledgerAt(){
+  try{
+   const identity=databaseIdentity(this.home),version=storageVersion(this.home);
+   return version===null?null:{identity,version};
+  }catch{return null;}
+ }
+ // 지금 책임 감독(확정된 인계 반영). 종류 색인으로 인계 줄만 읽어, 2초마다 도는 step에서도 원장 크기와 무관하다.
+ ownerOf(w,handovers=this.handovers()){return effectiveWorkOwner(w,handovers);}
+ handovers(){return readRecoveryLedger(this.home,['handover']);}
+ // 설정한 통지 수신자의 책임을 지금 진 역할. 설정한 뒤에 확정된 인계만 따라간다. moved: 그런 인계가 있었는가(왕복이면 이름은 같다).
+ // 설정 시각은 이 세대가 수신자로 처음 적힌 줄의 시각이다. 이 업무의 자동 전달 흐름(라운드 수만큼)과 인계 줄만 읽는다.
+ notifyHolder(s,handovers=this.handovers()){
+  const fixed=s.identities.notify,same=JSON.stringify(fixed);
+  const saved=readStream(this.home,this.stream(s.key),{optional:true});
+  const since=saved.find(x=>JSON.stringify(x.identities.notify)===same)?.at??s.at;
+  // 저장 전 설정(configure)의 새 수신자는 적힌 시각이 없다. 그 앞의 인계는 이 수신자의 것이 아니다.
+  if(!since)return {role:fixed.role,moved:false};
+  const {owner,at}=effectiveWorkOwnership({owner:fixed.role,at:since},handovers);
+  return {role:owner,moved:owner!==fixed.role||at!==since};
+ }
+ // 최종 통지를 받을 세대. 인계가 없었으면 설정한 세대 그대로, 있었으면 후임의 확인된 현재 세대다. 자유 세션이면 거절한다.
+ notifyIdentity(s){
+  const {role,moved}=this.notifyHolder(s);
+  if(!moved)return s.identities.notify;
+  assertNotSoloAssignee({home:this.home,role,what:'자동 전달 통지를 보낼'});
+  return this.identity(role);
+ }
+ // 업무 차례를 쥔 이름이 확정된 인계의 후임인가(지금 책임 감독 또는 통지 수신자의 후임). 배정된 세 역할은 부르기 전에 거른다.
+ turnMoved(s,w){
+  const handovers=this.handovers(),owner=this.ownerOf(w,handovers);
+  return owner!==w.owner&&w.turnOwner===owner||w.turnOwner===this.notifyHolder(s,handovers).role;
+ }
  identity(role){
   if(typeof role!=='string'||! /^[\p{L}\p{N}_-]+$/u.test(role))throw new Error('담당 역할 이름 필요');
   const rows=this.entries(),last=rows.filter(e=>e.role===role&&['start','stop'].includes(e.kind)).at(-1);
   const pid=last?.panePid??last?.rottiePid;
   if(last?.kind!=='start'||!pid||last.session!==session(role)||last.floor!==this.floor.name)throw new Error(`시작 기록 확인 불가: ${role}`);
   if(!this.floor.alive(session(role))||String(this.floor.pid(session(role)))!==String(pid))throw new Error(`PID 변경 또는 세션 없음: ${role}`);
-  return {role,pid:String(pid),start:hash(JSON.stringify(last))};
+  // 지문은 띄운 기록으로 만든다: 살아 있는 세션에 start를 다시 쳐도 같은 세대이고, stop·새 프로세스면 달라진다.
+  return {role,pid:String(pid),start:hash(JSON.stringify(originOf(rows,role)))};
  }
  reference(key){const c=this.cards.get(key);if(['draft','hold','cancelled','superseded','archived'].includes(c.status)||!c.scope)throw new Error(`원본 카드 사용 불가: ${key}`);return {key,path:c.path,stamp:cardStamp(c)};}
  configure(key,{revision,implementation,review,worker,reviewer,notify,deadline,nextBlock=false}){
   return this.locked(()=>{
-   const w=this.works.get(key),old=this.get(key);
-   if(!actorOK(this.by,w.owner))throw new Error('책임 감독이 자동 전달을 설정해야 합니다');
+   const w=this.works.get(key),old=this.get(key),owner=this.ownerOf(w);
+   if(!actorOK(this.by,owner))throw new Error('책임 감독이 자동 전달을 설정해야 합니다');
    if(Number(revision)!==w.revision||w.status!=='open'||!w.board)throw new Error('열린 업무·최신 revision·판이 필요합니다');
    if(old&&(!nextBlock||old.status!=='boundary'))throw new Error('기존 설정은 재시작으로 덮을 수 없습니다. 블록 경계에서만 다음 블록 설정');
    if(!old&&nextBlock)throw new Error('이전 블록 없음');
-   const identities={worker:this.identity(worker),reviewer:this.identity(reviewer),notify:this.identity(notify||w.owner)};
+   const identities={worker:this.identity(worker),reviewer:this.identity(reviewer),notify:this.identity(notify||owner)};
    if(new Set(Object.values(identities).map(x=>x.role)).size!==3||identities.worker.pid===identities.reviewer.pid)throw new Error('작업자·독립검수자·감독은 서로 다른 세션이어야 합니다');
+   // 자유 세션(solo)은 자동 전달의 작업자·검수자·통지 수신자로 받지 않는다. 설정을 저장하기 전에 거절한다(solo-guard.mjs).
+   // 원장은 여기서 한 번 읽어 세 역할의 검사와 아래 모델 계열 확인이 함께 쓴다.
+   const entries=this.entries();
+   for(const kind of ['worker','reviewer','notify'])assertNotSoloAssignee({role:identities[kind].role,entries,what:kind==='notify'?'자동 전달 통지를 보낼':'자동 전달 담당을 맡길'});
    // 실제로 띄운 모델의 계열이 같으면 자기 검수다. 모르는 계열끼리는 막지 않는다.
-   const startedModel=role=>this.entries().filter(e=>e.kind==='start'&&e.role===role).at(-1)?.model;
+   // 모델은 띄운 명령에서 읽는다(-m 포함). 명령을 읽을 수 없으면 기록의 모델 칸, 그것도 없으면 모름이다.
+   const startedModel=role=>{const origin=originOf(entries,role);return launchIdentityOf(origin?.cmd).model??origin?.model;};
    checkFamilies({worker:{model:startedModel(worker)},reviewer:{model:startedModel(reviewer)}},readSettings(this.home)?.families);
    if(old){
     if(workStamp(w)!==old.workStamp||JSON.stringify(w.executions)!==JSON.stringify(old.links))throw new Error('업무 범위 또는 실행 연결 변경');
@@ -74,7 +137,8 @@ export class AutomaticReview {
   const w=this.works.get(s.key);
   if(w.status!=='open')throw new Error(`업무 ${w.status}: 자동 전달 중단`);
   if(workStamp(w)!==s.workStamp||JSON.stringify(w.executions)!==JSON.stringify(s.links))throw new Error('업무 범위·담당·실행 연결 변경');
-  if(w.turnOwner&&!Object.values(s.identities).some(x=>x.role===w.turnOwner))throw new Error('다른 담당이 업무 차례를 점유');
+  if(w.turnOwner&&!Object.values(s.identities).some(x=>x.role===w.turnOwner)&&!this.turnMoved(s,w))
+   throw new Error('다른 담당이 업무 차례를 점유');
   if(s.deadline&&this.now()>=Date.parse(s.deadline))throw new Error('기존 시한 도달');
   if(s.previous?.sha256&&hash(fs.readFileSync(s.previous.resultFile))!==s.previous.sha256)throw new Error('확인 뒤 결과 파일 변경');
   for(const ref of Object.values(s.references))if(JSON.stringify(this.reference(ref.key))!==JSON.stringify(ref))throw new Error('원본 카드 범위 변경');
@@ -141,7 +205,7 @@ export class AutomaticReview {
  step(key){
   const action=this.locked(()=>{
    let s=this.get(key);if(!s)throw new Error('자동 전달이 설정되지 않은 업무');
-   if(!actorOK(this.by,this.works.get(key).owner))throw new Error('책임 감독이 전달 프로그램을 실행해야 합니다');
+   if(!isUserActor(this.by)&&this.by!==this.ownerOf(this.works.get(key)))throw new Error('책임 감독이 전달 프로그램을 실행해야 합니다');
    if(['sending','notifying'].includes(s.status)){
     if(processAlive(s.claimOwner))return {state:s}; // 살아 있는 전달과 경쟁하지 않는다.
     if(s.status==='notifying')return {state:this.save(s,{status:s.terminal,notification:{status:'unknown',error:'통지 예약 뒤 프로그램 종료: 재전송 금지'},claim:null})};
@@ -208,7 +272,8 @@ export class AutomaticReview {
     const fresh=this.get(s.key);if(fresh.claim!==s.claim||fresh.status!==s.status)throw new Error('전달 예약 변경');
     if(kind==='execution')this.guard(fresh,{target:s.current.role});
    });
-   const identity=s.identities[kind==='execution'?(s.phase==='review'?'reviewer':'worker'):'notify'];
+   const receiver=()=>kind==='execution'?s.identities[s.phase==='review'?'reviewer':'worker']:this.notifyIdentity(s);
+   const identity=receiver();
    if(JSON.stringify(this.identity(identity.role))!==JSON.stringify(identity))throw new Error('통지 또는 발령 수신 세대 변경');
    receipt=this.send({role:identity.role,pid:identity.pid,taskId:kind==='execution'?taskIdentity(this.cards.list()).taskIdFor(this.cards.get(s.current.key)):undefined,
     ...(kind==='execution'?{roleProfile:s.phase==='review'?'reviewer':'worker'}:{}),
@@ -216,7 +281,10 @@ export class AutomaticReview {
     transmit:fn=>this.locked(()=>{
      const fresh=this.get(s.key);if(fresh.claim!==s.claim||fresh.status!==s.status)throw new Error('전달 예약 변경');
      if(kind==='execution')this.guard(fresh,{target:s.current.role});
-     if(JSON.stringify(this.identity(identity.role))!==JSON.stringify(identity))throw new Error('전송 직전 PID 변경');
+     // 통지는 그 사이 인계가 확정됐는지도 다시 본다.
+     const fixed=JSON.stringify(identity);
+     if(JSON.stringify(receiver())!==fixed||JSON.stringify(this.identity(identity.role))!==fixed)
+      throw new Error('전송 직전 PID 변경');
      return fn();
     }),
     message:kind==='execution'?`중앙 카드 ${s.current.path} 및 최신 card show를 읽고 수행하라. 카드 id는 ${s.current.key.split('/')[1]}이다.`:

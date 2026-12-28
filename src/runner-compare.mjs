@@ -62,7 +62,8 @@ export function compareState(home) {
   return {revision: settings?.revision ?? null, ...compare, picks: compareCounts(home, compare)};
 }
 
-export function pickCompareLaunch(home, role, {readCodexModels, record = entry => appendLedger(entry, home)} = {}) {
+// refusal: 고른 값으로 띄울 수 없으면 거절 문구를 돌려주는 함수(선택). 예약을 남기기 전에 본다 — 뜨지 않을 시작이 회차에 세이지 않게.
+export function pickCompareLaunch(home, role, {readCodexModels, record = entry => appendLedger(entry, home), refusal} = {}) {
   const current = readSettings(home);
   if (!current?.compare?.enabled) return launchFor(current, 'worker');
   // 설정 변경과 같은 잠금: 회차를 읽기 → 검증 → 예약 기록까지 설정이 바뀌지 않는다.
@@ -75,6 +76,8 @@ export function pickCompareLaunch(home, role, {readCodexModels, record = entry =
     const preset = settings.compare.presets.reduce((best, name) =>
       (counts[name] ?? 0) < (counts[best] ?? 0) ? name : best);
     const launch = launchFor(settings, 'worker', preset);
+    const refused = refusal?.(settings, launch);
+    if (refused) throw new Error(refused);
     const pickId = randomUUID();
     record({kind: 'compare-pick', pickId, epoch: settings.compare.enabledAt,
       settingsRevision: settings.revision, preset, role, by: resolveLedgerBy(),

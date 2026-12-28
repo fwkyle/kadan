@@ -243,6 +243,40 @@ test('kadan wait: 화면이 안 바뀌어도 훅 증거가 발령 뒤에 있으�
   assert.equal(plain.via, 'screen');
 });
 
+// 발령 때 화면 기준선을 남기지 않는 바닥(실운영 tmux)의 첫 확인. waitForChange를 몇 번 불렀는지까지 돌려준다.
+function firstCheck({rows = [], text = '변화 없음', timeoutMs = 100}) {
+  const home = tmp(), recorded = [];
+  for (const row of rows) hookRow(home, row);
+  let clock = 0, waits = 0;
+  const floor = {name: 'fake', read: () => ({text}), waitForChange() { waits++; clock += 10; }};
+  const result = runWaitLoop({floor, session, role, intervalMs: 10, timeoutMs, quietMs: 50, baselineMarkers: undefined, cards,
+    now: () => clock, record: entry => recorded.push(entry), noteExisting: true,
+    hook: {home, since: dispatch.t, taskMatches: hookTaskMatcher({cards, dispatch})}});
+  return {result, waits, recorded: recorded.map(e => [e.taskId, e.result, e.via])};
+}
+
+test('kadan wait: 화면 기준선이 없어도 이미 도착한 훅 증거는 기다리지 않고 바로 완료로 끝낸다', () => {
+  for (const timeoutMs of [100, 0]) {
+    const {result, waits, recorded} = firstCheck({rows: [{}], timeoutMs});
+    assert.deepEqual([result.code, result.via, waits], [0, 'hook', 0], `제한 시간 ${timeoutMs}`);
+    assert.deepEqual(recorded, [['a', 'ok', 'hook']]);
+  }
+});
+
+test('kadan wait: 화면 기준선이 없을 때 다른 카드·지난 발령의 훅 증거와 시작 전 화면 마커는 완료가 아니다', () => {
+  const before = new Date(Date.parse(dispatch.t) - 60_000).toISOString();
+  for (const [name, input, existing] of [
+    ['다른 카드의 훅', {rows: [{taskId: 'b'}]}, undefined],
+    ['지난 발령의 훅', {rows: [{at: before}]}, undefined],
+    ['시작 전 화면 마커', {text: 'KADAN:DONE a ok\n'}, [{taskId: 'a', result: 'ok'}]],
+  ]) {
+    const {result, waits, recorded} = firstCheck(input);
+    assert.deepEqual([result.code, result.reason, result.existing], [2, 'quiet', existing], name);
+    assert.ok(waits > 0, `${name}: 바로 끝내지 않는다`);
+    assert.deepEqual(recorded, [], name);
+  }
+});
+
 // --- codex 신뢰 확인(읽기 전용, 가짜 CODEX_HOME) ---
 function fakeCodexHome({groups, trusted}) {
   const home = tmp();

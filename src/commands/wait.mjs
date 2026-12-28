@@ -2,13 +2,17 @@
 import { floor } from "../floor.mjs";
 import { ledgerHome, readLedger } from "../ledger.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
-import { runWaitLoop, hookTaskMatcher, waitMarkerLines } from "../cli-wait-done.mjs";
+import { runWaitLoop, hookTaskMatcher, waitBaseSend, waitMarkerLines } from "../cli-wait-done.mjs";
 import { CardStore } from "../card-store.mjs";
+import { taskSend } from "../ledger-domains.mjs";
+
+export const WAIT_USAGE =
+  "사용법: kadan wait <역할> [--timeout 초] [--quiet 초] [--interval 초]";
 
 export function cmdWait(argv, flags) {
   const role = argv[0];
   if (!role) {
-    die("사용법: kadan wait <역할> [--timeout 초] [--quiet 초] [--interval 초]");
+    die(WAIT_USAGE);
   }
   const session = sessionName(role);
   if (!floor.alive(session)) die(`세션 없음: ${session}`);
@@ -16,9 +20,8 @@ export function cmdWait(argv, flags) {
   const timeout = (Number(flags.timeout) || 600) * 1000;
   const quietMs = (Number(flags.quiet) || 120) * 1000;
 
-  const lastSend = readLedger()
-    .filter((entry) => entry.kind === "send" && entry.session === session)
-    .at(-1);
+  const cards = new CardStore(ledgerHome()).listSummaries();
+  const base = waitBaseSend({ entries: readLedger(), session, role, cards });
   let result;
   try {
     result = runWaitLoop({
@@ -28,12 +31,13 @@ export function cmdWait(argv, flags) {
       intervalMs: interval,
       timeoutMs: timeout,
       quietMs,
-      since: lastSend?.outputCursor,
-      baselineMarkers: lastSend?.baselineMarkers,
+      since: base?.outputCursor,
+      baselineMarkers: base?.baselineMarkers,
       snapshotHome: ledgerHome(),
-      hook: lastSend?.t && lastSend.taskId
-        ? { home: ledgerHome(), since: lastSend.t,
-            taskMatches: hookTaskMatcher({ cards: new CardStore(ledgerHome()).listSummaries(), dispatch: lastSend }) }
+      // 발령 때의 화면 기준선이 없으면 이미 있던 마커가 이번 일의 완료인지 가릴 수 없다. 기록하지 않고 있었다는 사실만 알린다.
+      noteExisting: !(base && taskSend(base) && base.baselineMarkers),
+      hook: base?.t && base.taskId
+        ? { home: ledgerHome(), since: base.t, taskMatches: hookTaskMatcher({ cards, dispatch: base }) }
         : null,
     });
   } catch (error) {
@@ -47,10 +51,19 @@ export function cmdWait(argv, flags) {
     );
   } else if (result.reason === "quiet") {
     console.log(
-      `정지 보고: ${Math.round(quietMs / 1000)}초간 출력 없음, 마커 없음 — 사람 확인 필요`
+      `정지 보고: ${Math.round(quietMs / 1000)}초간 출력 없음, ${result.existing?.length ? "새 마커" : "마커"} 없음 — 사람 확인 필요`
     );
   } else {
     console.log("제한 시간 도달: 아직 진행 중일 수 있음");
+  }
+  // 다른 카드의 표시는 아래 줄이 맡는다. 같은 표시를 두 줄로 말하지 않는다.
+  const others = result.others ?? [];
+  for (const { taskId, result: outcome } of result.existing ?? []) {
+    if (others.some((marker) => marker.taskId === taskId)) continue;
+    console.log(`시작 전부터 있던 마커: taskId=${taskId} 결과=${outcome} — 이번 대기에서 새로 나온 것이 아님, 완료로 기록하지 않음`);
+  }
+  for (const { taskId, result: outcome } of others) {
+    console.log(`다른 카드 마커: taskId=${taskId} 결과=${outcome} — 대기 대상이 아님, 완료로 기록하지 않음`);
   }
   process.exit(result.code);
 }

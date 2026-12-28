@@ -200,7 +200,7 @@ export function closeWorkRoles({ home, work, keep = false, callerRole = "", floo
 export function formatLines(out) {
   const lines = [];
   const verb = out.kept ? "꺼졌을 역할" : "끈 역할";
-  const list = out.kept ? out.wouldClose.map(r => `${r}`) : out.closed.map(c => `${c.role}(대화 ${c.conversation ?? "번호 없음"} — 다시 열기: kadan reopen ${c.role})`);
+  const list = out.kept ? out.wouldClose.map(r => `${r}`) : out.closed.map(c => `${c.role}(대화 ${c.conversation ?? "번호 없음"} — 다시 열기: kadan wake ${c.role})`);
   if (list.length) lines.push(`${verb} ${list.length}개${out.kept ? "(--keep-roles: 끄지 않음)" : ""}: ${list.join(", ")}`);
   if (out.skipped.length) {
     lines.push(`끄지 않은 역할 ${out.skipped.length}개:`);

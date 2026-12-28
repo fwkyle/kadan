@@ -2,6 +2,7 @@
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { floor } from "../floor.mjs";
 import { ledgerHome } from "../ledger.mjs";
 import { sessionName, die } from "../cli-basics.mjs";
@@ -26,8 +27,8 @@ export function cmdDoctor(argv, flags) {
   };
   const report = runDoctor({
     home, env: process.env, probes, run: spawnSync,
-    repoRoot: new URL("../..", import.meta.url).pathname,
-    cli: new URL("../cli.mjs", import.meta.url).pathname,
+    repoRoot: fileURLToPath(new URL("../..", import.meta.url)),
+    cli: fileURLToPath(new URL("../cli.mjs", import.meta.url)),
     userHome: os.homedir(), platform: process.platform,
     nodeVersion: process.versions.node, floorName: floor.name,
   });

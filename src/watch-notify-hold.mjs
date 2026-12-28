@@ -79,8 +79,9 @@ export class NotifyHoldTracker {
 
   // 3번 이상 이어진 창의 열린 경보. 사용자에게만 간다. 같은 연속 구간에서는 id가 같아 한 번만 울린다.
   // session을 달지 않는다 — 달면 작업 감시 범위 밖 역할(감독·카드 없는 창)의 경보를 감시 제외로 닫아 매 주기 다시 울린다.
-  alerts() {
-    return [...this.streaks].filter(([, s]) => s.count >= NOTIFY_WARN_AT).map(([role, s]) => ({
+  // excluded(role): 경보만 빼는 역할(자유 세션 solo — 사람이 계속 치는 창이라 자주 밀린다). 연속 횟수와 5번째의 강제 넣기는 그대로다.
+  alerts(excluded = () => false) {
+    return [...this.streaks].filter(([role, s]) => s.count >= NOTIFY_WARN_AT && !excluded(role)).map(([role, s]) => ({
       id: notifyHeldAlertId(role), kind: '알림밀림', level: 'AMBER', role,
       holdCount: s.count, holdCode: s.code, heldSince: s.since,
     }));

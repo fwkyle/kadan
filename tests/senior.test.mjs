@@ -14,6 +14,14 @@ const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
 const codexModels = [{slug:'gpt-6-sol', supported_reasoning_levels:['low','high'].map(effort=>({effort}))}];
 const readCodexModels = () => ({models:codexModels});
 
+// 이 파일의 주제는 설정 파일의 모양이 아니다. 새 설치(initSettings)는 처음부터 machine 칸(기계 공통 자리)을 만들므로, 준비 단계에서
+// 그 칸을 걷어 옛 모양(다섯 자리가 프리셋 안)으로 되돌려 쓴다. machine 칸이 있는 파일의 동작은 runner-slots·runner-machine-write·
+// runner-migrate 시험이 본다.
+function oldShape(home) {
+  const file = path.join(home, 'runner-settings.json'), {machine, ...old} = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(old.presets[old.activePreset].roles, machine?.roles);
+  fs.writeFileSync(file, JSON.stringify(old, null, 2) + '\n');
+}
 function fixture({senior=true}={}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-senior-'));
   fs.writeFileSync(path.join(home, 'senior-mode'), 'headless\n');
@@ -22,6 +30,7 @@ function fixture({senior=true}={}) {
   const records = [];
   const meta = revision => ({revision, by:'kyle', reason:'시험', record:e => records.push(e), readCodexModels});
   initSettings(home, {by:'kyle', reason:'시작', record:e => records.push(e)});
+  oldShape(home);
   if (senior) setRole(home, {role:'senior', runner:'codex', model:'gpt-6-sol', effort:'high', ...meta(1)});
   new CardStore(home).create({repo:'qa', id:'card-a', repoPath:repo, body:'# 시험 카드\n\n- DB 열 이름을 바꾼다\n'});
   const calls = [];

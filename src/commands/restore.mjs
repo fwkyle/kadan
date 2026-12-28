@@ -6,6 +6,8 @@ import { planRestore, runRestore } from "../restore.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
 import { requireWindowChoice, inspectRottieStartPreflight } from "../cli-start-support.mjs";
 
+export const RESTORE_USAGE = "사용법: kadan restore [역할...] [--dry-run]";
+
 export function cmdRestore(argv, flags) {
   if (floor.name !== "tmux") die("restore는 tmux 바닥에서만 쓴다", 2);
   const choice = requireWindowChoice();

@@ -13,6 +13,7 @@
 // 재작업 횟수는 결과 재등록이 아니라 티키타카 라운드로 센다: 같은 묶음(rallyId)의 앞선 라운드 수 = rallyRound − 1.
 import {effortOfCmd} from './card-center.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
+import {advanceStart,hasLaunchCmd} from './lifecycle-tail.mjs';
 
 const time = (value) => {
   const n = Date.parse(value);
@@ -21,11 +22,15 @@ const time = (value) => {
 const stripQuotes = (value) => String(value ?? '').replace(/^["']+|["']+$/g, '').trim();
 
 // 역할별 '실행 세대' 목록. 세대 = 실행 명령(cmd)이 있는 start부터 그 역할의 다음 stop 전까지.
-// cmd 없는 start(살아 있는 세션을 다시 부른 재사용)는 새 세대도 모델 근거도 아니다.
+// cmd 없는 start는 둘이다(advanceStart의 세대 규칙). 살아 있는 세션을 다시 부른 재사용은 새 세대도 모델 근거도 아니다.
+// stop 없이 사라진 뒤 다른 PID·바닥으로 붙은 것은 모델을 모르는 새 세대라, 앞 세대를 그 시각에 닫는다(lost).
+// 이 데이터가 10배면? 원장 한 번 훑기에 사건마다 비교 몇 번이고, 상태는 역할마다 하나다.
 export function buildLaunchIndex(entries) {
-  const byRole = new Map();
+  const byRole = new Map(), states = new Map();
   for (const entry of entries ?? []) {
     if (!entry?.role || (entry.kind !== 'start' && entry.kind !== 'stop')) continue;
+    const state = advanceStart(states.get(entry.role), entry);
+    states.set(entry.role, state);
     const list = byRole.get(entry.role) ?? [];
     byRole.set(entry.role, list);
     const open = list.at(-1)?.to === null ? list.at(-1) : null;
@@ -33,7 +38,10 @@ export function buildLaunchIndex(entries) {
       if (open) open.to = time(entry.t);
       continue;
     }
-    if (typeof entry.cmd !== 'string' || !entry.cmd.trim()) continue;
+    if (!hasLaunchCmd(entry)) {
+      if (open && !state.launch) Object.assign(open, {to: time(entry.t), lost: true});
+      continue;
+    }
     const launch = {
       at: time(entry.t),
       harness: stripQuotes(entry.harness),
@@ -58,16 +66,16 @@ export function modelAt(index, role, at) {
   if (at == null) return {state: 'unknown', reason: 'no-anchor'};
   const generation = (index.get(role) ?? []).find((g) => g.from != null && g.from <= at && (g.to == null || at < g.to));
   if (!generation) return {state: 'unknown', reason: 'no-launch'};
-  // 아직 살아 있는 세대는 옛 세션 발령 막기(inspectCardSendIdentity)와 같이 '지금 pane PID'와 같은 시작만 본다.
-  // 원장만으로는 실제 PID를 알 수 없어(읽기 전용 계산에서 바닥을 조회하지 않는다) 세대의 마지막 실행 명령 기록의 PID를 지금 PID로 본다.
-  const launches = generation.to == null
-    ? generation.launches.filter((l) => l.panePid === generation.launches.at(-1).panePid)
+  // 화면에 보일 기록은 카드 첫 시작 직전(같은 시각 포함)에 띄운 실행 명령 기록이다. 직전 기록이 없으면 첫 기록.
+  const launch = generation.launches.findLast((l) => l.at != null && l.at <= at) ?? generation.launches[0];
+  // stop으로 닫히지 않은 세대에는 stop 기록 없이 사라졌다(서버 종료·재부팅) 다시 띄운 다른 프로세스가 섞일 수 있다. 그 기록과 PID가
+  // 같은 시작만 본다: 나중에 다른 모델로 다시 띄워도 앞선 카드의 모델은 그대로다. 비용은 그 역할의 세대 안 시작 수뿐이다.
+  const launches = generation.to == null || generation.lost
+    ? generation.launches.filter((l) => l.panePid === launch.panePid)
     : generation.launches;
   // 같은 세대 안의 재시작 여부는 모델·강도만 본다. 실행 도구 이름(omo·codex 등)만 다른 것은 같은 모델이라 재시작으로 보지 않는다.
   const kinds = new Set(launches.map((l) => `${l.model}\0${l.effort}`));
   if (kinds.size !== 1) return {state: 'unknown', reason: 'restarted'};
-  // 화면에 보일 실행 도구·프로필·시작 시각은 카드 첫 시작 직전(같은 시각 포함)에 띄운 실행 명령 기록이다. 직전 기록이 없으면 첫 기록.
-  const launch = launches.findLast((l) => l.at != null && l.at <= at) ?? launches[0];
   if (!launch.model) return {state: 'unknown', reason: 'no-model'};
   return {state: 'known', harness: launch.harness, model: launch.model, effort: launch.effort, profile: launch.profile, launchAt: launch.at, alive: generation.to == null};
 }
@@ -95,7 +103,11 @@ export function cardWorktime(card, index) {
   const role = running?.activityRole || card.role || null;
   const from = startAt ?? assignedAt;
   const span = (a, b) => (a != null && b != null && b >= a ? b - a : null);
-  const confirm = (card.runs ?? []).find((r) => r.role === role && (r.state === 'done' || r.state === 'failed'));
+  // 인계받은 실행은 후임 이름으로 끝난다. 처음 시작을 보고한 역할이 그 실행의 확정 인계(handovers)에 있으면 같은 실행이다.
+  // 데이터가 10배면? 카드 한 장의 실행 수 × 그 실행의 인계 수만 훑는다(보통 1~3). 원장은 더 읽지 않는다.
+  const sameRun = (r) => r.role === role ||
+    (role && (r.handovers ?? []).some((h) => h.from === role || h.to === role));
+  const confirm = (card.runs ?? []).find((r) => (r.state === 'done' || r.state === 'failed') && sameRun(r));
   const confirmedAt = time(confirm?.at);
   const model = modelAt(index, role, from);
   const step = card.rallyStep || '';

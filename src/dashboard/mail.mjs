@@ -1,7 +1,7 @@
 // 우편 상세·우편 목록·원장 화면(DS-1-impl: dashboard-api.mjs에서 옮김).
 import { taskIdentity } from "../task-identity.mjs";
 import { filterMail } from "../dashboard-inbox.mjs";
-import { isUnreadLetter } from "../mailbox-state.mjs";
+import { isUnreadLetter, countWaitingReplies } from "../mailbox-state.mjs";
 import { isPreviousGenerationUnread } from "../mail-generation.mjs";
 import {
   ledgerView,
@@ -11,7 +11,7 @@ import {
   eventLabel,
   eventSummary,
 } from "../ledger-table.mjs";
-import { letters, bodyOf, mailRow, page } from "./shared.mjs";
+import { letters, bodyOf, mailRow, page, withLedgerEntries } from "./shared.mjs";
 import { stripStoredHeader } from "../mail-header.mjs";
 
 export function mailBodyData(snapshot, url, stamp) {
@@ -59,16 +59,17 @@ export function mailData(snapshot, url, stamp) {
           .filter(Boolean),
       ),
     ].sort(),
-    waiting: all.filter((m) => m.replyStatus === "waiting").length,
+    waiting: countWaitingReplies(all),
     unread: all.filter(isUnreadLetter).length,
     previousGenerationUnread: all.filter(isPreviousGenerationUnread).length,
   };
 }
 
 export function ledgerData(snapshot, url, stamp) {
-  letters(snapshot); // Fail visibly when the shared ledger could not be read.
+  const full = withLedgerEntries(snapshot);
+  letters(full); // Fail visibly when the shared ledger could not be read.
   const all = ledgerView(
-    snapshot.entries || [],
+    full.entries || [],
     snapshot.home,
     url.searchParams.get("ledgerDomain") || "all",
     snapshot.ledgerState,

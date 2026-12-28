@@ -1,4 +1,7 @@
 // Rottie owns conversation references; Kadan owns role generations and tmux creation.
+import {asCarryCells, assertAsRelaunchAllowed, isAsStart, settingsFallbackHint} from './start-as.mjs';
+import {extraReviewerCarryCells} from './reviewer-launch.mjs';
+import {readSettings} from './runner-settings.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import tty from 'node:tty';
@@ -13,8 +16,10 @@ import {commandWords, launchIdentityOf} from './ai-identity.mjs';
 import {reportRecovery} from './recovery-report.mjs';
 import {recoveryLaunch} from './recovery-launch.mjs';
 import {resumedSecretaryStart, withRecoveryLock, advanceSecretaryCheckpoint,
-  liveSecretaryTranscript, transcriptIdentity, savedSecretaryLaunch} from './secretary-resume.mjs';
-import {secretarySkipNote} from './secretary-settings.mjs';
+  liveSecretaryConversation, savedSecretaryLaunch} from './secretary-resume.mjs';
+import {conversationLookup} from './commands/restart.mjs';
+import {launchStart, launchStartOf} from './role-conversation.mjs';
+import {secretarySettingsLine} from './secretary-settings.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const quote = value => `'${String(value).replace(/'/g, "'\\''")}'`;
@@ -26,6 +31,9 @@ const KINDS = [REFUSED, UNAVAILABLE, INVALID];
 export const recoveryErrorKind = error => KINDS.includes(error?.recoveryKind) ? error.recoveryKind : UNAVAILABLE;
 const absolute = value => typeof value === 'string' && path.isAbsolute(value);
 
+// last: 마지막 start 기록. 세대 대조(지문·pane PID·stop 경계)는 이것으로 한다.
+// start: 그 세대를 실제로 띄운 start. 명령·작업 폴더·프로필 같은 시작 속성은 여기서 읽는다. 살아 있는 역할에 kadan start를 다시 치면
+// 명령이 없고 작업 폴더가 다른 기록이 마지막에 붙는다. 띄운 기록이 없는 세대는 둘이 같다(옛 세대에서 빌리지 않는다).
 function latest(entries, session) {
   const events = entries.filter(e => e.session === session);
   const startIndex = events.findLastIndex(e => e.kind === 'start');
@@ -33,15 +41,17 @@ function latest(entries, session) {
   if (events.slice(startIndex + 1).some(e => e.kind === 'stop')) {
     fail('직접 종료한 카단 역할은 복원하지 않습니다.', REFUSED);
   }
-  const start = events[startIndex];
-  if ((start.floor && start.floor !== 'tmux') || !start.panePid || !absolute(start.cwd)) {
+  const last = events[startIndex], start = launchStart(events) ?? last;
+  if ((last.floor && last.floor !== 'tmux') || !last.panePid || !absolute(start.cwd)) {
     fail('tmux 역할 시작 기록이 불완전합니다.', REFUSED);
   }
-  return start;
+  return {last, start};
 }
 
-// Follow only the exact prior Rottie tab of this same role. Early recovery versions
+// Follow only the exact prior generation of this same role. Early recovery versions
 // omitted --effort from the new start; the original start still owns that option.
+// 원본 세대는 시작 지문(recoverySource)으로 찾는다. 탭 ID(restoredFrom)는 로티가 탭을 바꾸면 원장에 없는
+// 값일 수 있어, 지문 칸이 없는 옛 기록에서만 쓴다. 지문 칸이 있는데 그 기록이 없으면 탭 ID로 내려가지 않는다.
 function effortOf(start, entries, seen = new Set()) {
   if (seen.has(start) || seen.size >= 16) fail('추론 강도 복원 기록이 순환합니다.', REFUSED);
   seen.add(start);
@@ -60,9 +70,15 @@ function effortOf(start, entries, seen = new Set()) {
     }
   }
   if (effort) return effort;
-  if (!start.restoredFrom) return undefined;
-  const previous = entries.filter(e => e.kind === 'start' && e.session === start.session
-    && e.role === start.role && e.cwd === start.cwd && e.rottieTerminalId === start.restoredFrom);
+  // 칸이 있는지로 가른다: 빈 문자열·null도 "있는 칸"이라 탭 ID로 내려가지 않는다(맞는 지문이 없어 거절된다).
+  const hasSource = start.recoverySource !== undefined;
+  if (!hasSource && !start.restoredFrom) return undefined;
+  const sameRole = entries.filter(e => e.kind === 'start' && e.session === start.session && e.role === start.role);
+  const found = hasSource
+    ? sameRole.filter(e => digest(e) === start.recoverySource)
+    : sameRole.filter(e => e.rottieTerminalId === start.restoredFrom);
+  // 가리킨 기록이 다시 친 start일 수 있다. 강도와 작업 폴더는 그 세대를 띄운 start의 것이다.
+  const previous = [...new Set(found.map(e => launchStartOf(entries, e) ?? e))].filter(e => e.cwd === start.cwd);
   if (previous.length !== 1) fail('추론 강도의 원본 역할 기록을 확인하지 못했습니다.', REFUSED);
   return effortOf(previous[0], entries, seen);
 }
@@ -132,6 +148,12 @@ function sharedLivePane(run = tmux) {
   };
 }
 
+// 원장이 이 탭 ID를 지금 쓰는 로티 창으로 적어 둔 세션들. 탭 ID는 역할의 신분이 아니라 참고값이다.
+function tabOwners(entries, terminalId) {
+  const sessions = [...new Set(entries.filter(e => e.rottieTerminalId === terminalId).map(e => e.session))];
+  return sessions.filter(session => currentRottieWindow(entries, session)?.rottieTerminalId === terminalId);
+}
+
 export function inspectRecovery(flags, deps = {}) {
   const home = deps.home || ledgerHome();
   const entries = deps.entries || readRecoveryLedger(home);
@@ -139,15 +161,20 @@ export function inspectRecovery(flags, deps = {}) {
   if (typeof terminalId !== 'string' || !terminalId) fail('원본 Rottie 탭 ID가 필요합니다.', INVALID);
   // 다른 카단 서버의 탭은 이 원장에 없다. 서버 경로를 먼저 대조해야 그 탭을 "교체됨"(거절)으로 답하지 않는다.
   if (flags['socket-path']) assertSocketPath(flags['socket-path']);
-  const sessions = [...new Set(entries.filter(e => e.rottieTerminalId === terminalId).map(e => e.session))];
-  const matches = sessions.filter(session => currentRottieWindow(entries, session)?.rottieTerminalId === terminalId);
-  if (matches.length !== 1) {
+  // 역할의 신분은 tmux 쪽(세션·pane PID·작업 폴더·시작 기록)이다. 원장이 이 탭을 한 세션의 현재 창으로 알면 그 세션이고,
+  // 어느 세션의 현재 창으로도 모르면(로티가 탭을 바꾸거나 다시 연 경우) 호출자가 세션과 pane PID를 함께 말했을 때만
+  // 그 세션의 최신 시작 기록과 살아 있는 pane으로 확인한다. 세션 이름만으로는 통과시키지 않는다.
+  const owners = tabOwners(entries, terminalId);
+  const named = owners.length === 0 && typeof flags.session === 'string' && flags.session && flags['pane-pid'];
+  if (owners.length !== 1) {
     // 원장 저장소가 아예 없는 홈(홈을 잘못 가리킨 호출)은 판단할 근거가 없다. 문구는 같고 종류만 unavailable이다.
     const judged = deps.entries || storageMode(home) !== 'none';
-    fail('이 탭의 현재 카단 역할을 확인하지 못했습니다. 새 역할로 교체됐을 수 있습니다.', judged ? REFUSED : undefined);
+    if (!judged || !named) {
+      fail('이 탭의 현재 카단 역할을 확인하지 못했습니다. 새 역할로 교체됐을 수 있습니다.', judged ? REFUSED : undefined);
+    }
   }
-  const session = matches[0];
-  const start = latest(entries, session);
+  const session = named ? flags.session : owners[0];
+  const {last, start} = latest(entries, session);
   if (session !== `kadan-${start.role}` || (flags.session && flags.session !== session)) {
     fail('카단 역할 주소가 다릅니다.', REFUSED);
   }
@@ -168,13 +195,20 @@ export function inspectRecovery(flags, deps = {}) {
   }
   return {
     version: 1, ...server, role: start.role, session, cwd: start.cwd, terminalId,
-    startDigest: digest(start), panePid: String(start.panePid),
+    startDigest: digest(last), panePid: String(start.panePid),
     ...(launch.ok ? {model: launch.model} : {}),
     ...(effort ? {effort} : {}),
     sessionCreated: pane && !pane.dead && pane.pid === String(start.panePid) ? pane.created : null,
   };
 }
 
+// 복원 정보의 지문(마지막 start 기록)이 가리키는 세대를 띄운 start. 그 지문의 기록이 없으면 undefined.
+function contextLaunch(context, entries) {
+  const record = entries.find(e => e.kind === 'start' && e.session === context.session && digest(e) === context.startDigest);
+  return record && (launchStartOf(entries, record) ?? record);
+}
+
+// 돌려주는 값은 지금 세대를 띄운 start다. 같은 세대인지는 마지막 start 기록의 지문으로 본다.
 function validateContext(context, home, entries, command) {
   if (!context || context.version !== 1 || !absolute(context.home) || !absolute(context.tmuxTmpdir)) {
     fail('카단 복원 정보 형식이 잘못됐습니다.');
@@ -183,13 +217,21 @@ function validateContext(context, home, entries, command) {
   if (context.home !== server.home || context.socket !== server.socket || context.tmuxTmpdir !== server.tmuxTmpdir) {
     fail('카단 복원 저장소 또는 서버가 다릅니다.');
   }
-  const start = latest(entries, context.session);
+  if (typeof context.terminalId !== 'string' || !context.terminalId) fail('카단 복원 정보 형식이 잘못됐습니다.');
+  const {last, start} = latest(entries, context.session);
   const resumed = resumedSecretaryStart(context, entries, command);
-  if ((!resumed && digest(start) !== context.startDigest) || start.role !== context.role || start.cwd !== context.cwd
-    || currentRottieWindow(entries, context.session)?.rottieTerminalId !== context.terminalId) {
+  // 같은 세대인지는 시작 지문·역할·작업 폴더·세션으로 본다. 탭 ID는 참고값이라 원장의 현재 창과 달라도 된다.
+  // 두 가지만 탭 ID를 본다: (1) 원장이 그 탭을 다른 세션의 현재 창으로 적어 뒀으면 거절한다.
+  // (2) 자동 재개된 비서(resumed)는 시작 지문이 이미 달라 탭 대조가 남은 근거다: 재개가 새 탭을 열었으면
+  // 로티가 든 옛 탭의 복원을 받지 않는다(비서 탭이 둘이 되지 않게).
+  const elsewhere = tabOwners(entries, context.terminalId).some(session => session !== context.session);
+  const movedSecretary = resumed
+    && currentRottieWindow(entries, context.session)?.rottieTerminalId !== context.terminalId;
+  if ((!resumed && digest(last) !== context.startDigest) || start.role !== context.role || start.cwd !== context.cwd
+    || elsewhere || movedSecretary) {
     fail('카단 역할이 교체되거나 연결 정보가 바뀌었습니다. 옛 역할은 복원하지 않습니다.');
   }
-  const original = resumed ? entries.find(e => e.kind === 'start' && digest(e) === context.startDigest) : start;
+  const original = resumed ? contextLaunch(context, entries) : start;
   const originalIdentity = launchIdentityOf(original.cmd);
   if ((originalIdentity.ok ? originalIdentity.model : undefined) !== context.model) {
     fail('카단 역할의 원본 모델 정보가 다릅니다.');
@@ -198,6 +240,19 @@ function validateContext(context, home, entries, command) {
     fail('카단 역할의 원본 추론 강도가 다릅니다.');
   }
   return start;
+}
+
+// 요청 기록을 배타적으로 한 번만 남긴다(디스크까지 쓴다). 이미 있으면 message와 그 파일 경로로 실패한다.
+// 경로는 사실로만 붙인다. 이 문구는 비서 우편으로도 가므로 "옮기라"는 지시는 넣지 않는다(절차는 docs/recovery.md).
+function claimOnce(file, body, message) {
+  let fd;
+  try { fd = fs.openSync(file, 'wx', 0o600); }
+  catch (error) {
+    if (error.code === 'EEXIST') fail(`${message} 요청 기록: ${file}`);
+    throw error;
+  }
+  try { fs.writeFileSync(fd, JSON.stringify(body)); fs.fsyncSync(fd); }
+  finally { fs.closeSync(fd); }
 }
 
 export function restoreRecovery(flags, deps = {}) {
@@ -213,18 +268,21 @@ function restoreLocked(flags, deps) {
   // Rottie uses exec for standalone PTYs. The stored Kadan command starts at the executable
   // so existing AI identity/card checks continue to recognize the restored role.
   const requested = typeof flags.command === 'string' ? flags.command.replace(/^exec /, '') : flags.command;
-  // 비서는 저장된 체크포인트의 옵션으로 채우고, 실행 모델 설정에 비서 자리가 있으면 모델·강도 값을 그 값으로 바꾼다.
-  // saved.base는 설정값을 입히기 전 명령이고 command는 실제로 띄울 명령이다. 비서가 아니면 둘 다 받은 명령 그대로다.
-  const saved = savedSecretaryLaunch(home, context, requested);
-  const command = saved.command;
   const bin = flags['rottie-bin'];
-  if (typeof command !== 'string' || !command.trim() || !absolute(bin)) {
+  if (typeof requested !== 'string' || !requested.trim() || !absolute(bin)) {
     fail('정확한 대화 복원 명령과 Rottie 실행 파일이 필요합니다.');
   }
   assertWritable(home);
   const read = deps.read || (() => readSystemLedger(home));
   const entries = read();
-  const start = validateContext(context, home, entries, command);
+  const start = validateContext(context, home, entries, requested);
+  // 비서는 저장된 체크포인트의 옵션으로 채우고, 실행 모델 설정에 비서 자리가 있으면 모델·강도 값을 그 값으로 바꾼다.
+  // saved.base는 설정값을 입히기 전 명령이고 command는 실제로 띄울 명령이다. 비서가 아니면 둘 다 받은 명령 그대로다.
+  // 체크포인트는 지금 세대를 띄운 start(start)의 지문으로 적혀 있다. 복원 정보의 지문은 다시 친 기록이거나, 로티보다 먼저
+  // 자동 재개된 경우 그 앞 세대의 것이라 쓰지 않는다. 읽을 때와 새 세대로 넘길 때 같은 지문을 쓴다.
+  const generation = digest(start);
+  const saved = savedSecretaryLaunch(home, {...context, startDigest: generation}, requested);
+  const command = saved.command;
   const autostart = resumedSecretaryStart(context, entries, command);
   const resumedIdentity = launchIdentityOf(command);
   const originalIdentity = launchIdentityOf(start.cmd);
@@ -246,8 +304,19 @@ function restoreLocked(flags, deps) {
   }
   if (!fs.statSync(context.cwd).isDirectory()) fail('카단 작업 폴더를 찾을 수 없습니다.');
   const pane = (deps.livePane || livePane)(context.session);
+  // 직접 지정(--as) 세션을 새로 띄워 복원할 때는 그 값을 지금 설정으로 다시 검사한다(차단·목록). 막힌 모델로는 복원하지 않는다.
+  // --as가 아닌 세션은 설정을 읽지 않는다(지금 그대로).
+  if (!pane && isAsStart(start)) {
+    let settings = null;
+    try { settings = readSettings(home); } catch { /* 못 읽으면 아래에서 거절한다 */ }
+    try {
+      assertAsRelaunchAllowed(settings, start, () => settingsFallbackHint(settings, start,
+        `막힌 모델로는 복원하지 않습니다. kadan start ${context.role} --profile ${start.roleProfile ?? '<프로필>'}로 설정값으로 새로 띄우세요`));
+    } catch (error) { fail(error.message); }
+  }
+  // 자동 재개된 비서가 실제로 연 대화: codex는 rollout 파일, 그 밖의 실행기는 실행기 표의 대화 찾기로 읽는다.
   if (autostart && pane && (deps.secretaryConversation || (pid =>
-    transcriptIdentity(liveSecretaryTranscript(pid)).id))(pane.pid) !== start.secretaryConversation) {
+    liveSecretaryConversation({home, start, panePid: pid, lookup: conversationLookup()})))(pane.pid) !== start.secretaryConversation) {
     fail('자동 복원된 비서의 실제 대화가 다릅니다. 새 비서를 만들지 않습니다.');
   }
   if (pane && (pane.dead || (autostart
@@ -262,22 +331,30 @@ function restoreLocked(flags, deps) {
   const warn = deps.warn || (message => console.error(message));
   const launch = pane ? null : recoveryLaunch({command, start, home, warn});
   // 비서 자리 값을 적용하지 못했으면 저장된 명령 그대로 연다. 새로 띄울 때만 이유를 한 줄 알린다(막지 않는다).
-  if (!pane && saved.settings?.skipped) warn(`경고: ${secretarySkipNote(saved.settings.skipped)}`);
+  const settingsLine = pane ? null : secretarySettingsLine(saved.settings);
+  if (settingsLine) warn(settingsLine);
   const dir = path.join(home, 'recovery');
   fs.mkdirSync(dir, {recursive: true, mode: 0o700});
   const claim = path.join(dir, `${digest(context)}.json`);
-  let fd;
-  try { fd = fs.openSync(claim, 'wx', 0o600); }
-  catch (error) {
-    if (error.code === 'EEXIST') fail('이 역할 복원을 이미 요청했습니다. 새 탭을 먼저 확인하세요.');
-    throw error;
-  }
-  try { fs.writeFileSync(fd, JSON.stringify({state: 'claimed', context})); fs.fsyncSync(fd); }
-  finally { fs.closeSync(fd); }
-  // Recheck after claiming. A concurrent new-session also fails atomically on name collision.
+  const alreadyAsked = '이 역할 복원을 이미 요청했습니다. 새 탭을 먼저 확인하세요.';
+  // 살아 있는 pane을 다시 잇는 길: 복원 정보(탭 ID 포함)마다 한 번이다.
+  // 새 세션을 만드는 길: 탭별 기록은 끝난 뒤 영수증으로만 쓰고, 여기서는 이미 남아 있는지만 본다. 막는 것은 아래 세대 기록
+  // 하나라서, 실패를 확인한 사람이 그 파일 하나만 옮기면 같은 요청이 다시 돈다(막힌 요청이 파일을 더 쌓지도 않는다).
+  if (pane) claimOnce(claim, {state: 'claimed', context}, alreadyAsked);
+  else if (fs.existsSync(claim)) fail(`${alreadyAsked} 요청 기록: ${claim}`);
+  // Recheck right before acting. A concurrent new-session also fails atomically on name collision.
   validateContext(context, home, read(), command);
+  // 새 세션을 만드는 복원은 시작 세대(세션·시작 지문)마다 한 번뿐이다. 탭 ID가 신분 기준이 아니어서 같은 세대를 다른 탭 ID로
+  // 요청할 수 있으므로 키에 탭 ID를 넣지 않는다. 세션을 만들기 직전에 남긴다: 이 기록이 있으면 세션이 만들어졌을 수 있다는
+  // 뜻이고(만들기가 던져도 세션이 생긴 뒤일 수 있다), 그 뒤로는 pane이 사라져도 어느 탭의 요청으로도 다시 띄우지 않는다.
+  if (!pane) {
+    claimOnce(path.join(dir, `generation-${digest([context.session, context.startDigest])}.json`),
+      {state: 'claimed', context}, '이 역할 세대의 복원을 이미 요청했습니다. 역할과 탭을 먼저 확인하세요.');
+  }
   const evidence = pane ? {panePid: pane.pid} : (deps.create || tmuxFloor.create)({
     session: context.session, role: context.role, cwd: context.cwd, cmd: launch.launch,
+    // 세션 환경(KADAN_ROLE_PROFILE)은 만들 때 정해진다. 기록에만 적으면 복원한 자유 세션(solo)의 Stop 훅이 프로필을 모른다.
+    ...(start.roleProfile ? {roleProfile: start.roleProfile} : {}),
   });
   const attachedPane = (deps.livePane || livePane)(context.session);
   if (!attachedPane || attachedPane.dead || attachedPane.pid !== String(evidence.panePid)
@@ -295,6 +372,18 @@ function restoreLocked(flags, deps) {
     // 어려운 일 작업자 표시는 복원 대상 세대의 것을 그대로 잇는다(restart·reopen과 같다). 이 칸이 빠지면 발령 검사가
     // 이 세션을 보통 작업자 기본값과 대조해 "옛 세션"으로 거절한다. 실행 명령의 모델·강도는 바꾸지 않는다.
     ...(start.difficulty ? {difficulty: start.difficulty} : {}),
+    // 프리셋 출처 칸도 restart·reopen처럼 잇는다. 빠지면 발령 검사가 활성 프리셋 값과 대조해 "옛 세션"으로 거절한다.
+    // 실행 모델 설정 값을 입힌 복원(비서)은 위 settings.extra가 새 출처라 옛 칸을 잇지 않는다.
+    ...(start.presetSource && !saved.settings?.applied ? {
+      presetSource: start.presetSource,
+      ...(start.settingsPreset ? {settingsPreset: start.settingsPreset} : {}),
+      ...(start.presetWorkKey ? {presetWorkKey: start.presetWorkKey} : {}),
+    } : {}),
+    // `--as`(직접 지정)로 뜬 세션은 직접 지정 표시·검수 대상·프리셋 출처 칸을 잇는다(start-as.mjs). 복원한 명령의 실행기·모델이
+    // 직접 지정 값과 같을 때만이다. 이 칸이 빠지면 복원 뒤 발령이 프리셋 값과 대조돼 "옛 세션"으로 거절된다.
+    ...asCarryCells(start, resumedIdentity),
+    // 추가 검수자 목록에서 뜬 검수자: 같은 모델로 복원할 때 목록 번호·검수 대상을 잇는다(reviewer-launch.mjs).
+    ...extraReviewerCarryCells(start, resumedIdentity),
     ...(resumedIdentity.ok ? {
       harness: resumedIdentity.harness, model: resumedIdentity.model,
     } : {}),
@@ -312,12 +401,12 @@ function restoreLocked(flags, deps) {
   }
   if (!pane) {
     recordStart(terminal.id);
-    advanceSecretaryCheckpoint(home, context.startDigest, latest(read(), context.session), command, saved.checkpoint);
+    advanceSecretaryCheckpoint(home, generation, latest(read(), context.session).start, command, saved.checkpoint);
   }
   (deps.record || (entry => appendLedger(entry, home)))({kind: 'window', role: context.role,
     session: context.session, panePid: evidence.panePid, rottieTerminalId: terminal.id,
     restoredFrom: context.terminalId, by: '사람'});
-  const refreshed = inspectRecovery({terminal: terminal.id, cwd: context.cwd}, {
+  const refreshed = inspectRecovery({terminal: terminal.id, session: context.session, cwd: context.cwd}, {
     ...deps, home, entries: read(),
   });
   const receipt = {role: context.role, session: context.session, terminalId: terminal.id, context: refreshed};
@@ -393,7 +482,10 @@ export function recoveryBatchOutput(io = {}) {
   }
 }
 
+const USAGE = '사용법: kadan recovery inspect|restore|report (로티가 부르는 JSON 명령. 옵션은 docs/recovery.md)';
+
 export function recoveryCommand(argv, flags) {
+  if (flags.help) return console.log(USAGE);
   if (argv[0] === 'inspect' && flags.batch !== undefined) {
     const output = recoveryBatchOutput();
     console.log(JSON.stringify(output.body));

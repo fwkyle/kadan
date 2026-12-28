@@ -1,4 +1,6 @@
 // Why: 같은 카드의 두 주소를 화면·감시·완료가 함께 해석한다. 저장 원문은 바꾸지 않는다.
+import {createSeenCompletions} from './mail-routing.mjs';
+
 // 저장소/카드ID가 정식 주소이며 짧은 ID는 유일할 때만 별칭이다.
 // 같은 카드 배열은 주소 해석표가 같다. 감시 한 순회 안에서 소비자마다 다시 만들지 않는다.
 // 배열 동일성이나 길이만 믿지 않는다: 카드 객체나 원소가 제자리에서 바뀔 수 있으므로 key·id 목록 자체를 비교해 무효화한다
@@ -48,7 +50,9 @@ function buildTaskIdentity(cards) {
   };
   const projectEntry = entry => {
     if (entry?.kind === 'handover' && Array.isArray(entry.taskIds)) {
-      return {...entry, taskIds:entry.taskIds.map(id => resolve(id).taskId)};
+      // 줄인 주소만으로는 어느 저장소를 넘겼는지 알 수 없다. 투영한 줄을 다시 투영하는 쪽이 있어 원래 주소를 남긴다.
+      const taskIds = entry.taskIds.map(id => resolve(id).taskId), rawTaskIds = entry.rawTaskIds ?? entry.taskIds;
+      return {...entry, taskIds, ...(taskIds.some((id, index) => id !== rawTaskIds[index]) ? {rawTaskIds} : {})};
     }
     if (!entry?.taskId) return entry;
     const found = resolve(entry.taskId, entry.executionKey);
@@ -57,18 +61,18 @@ function buildTaskIdentity(cards) {
       taskConnection:{state:found.state, reason:found.reason, candidates:found.candidates}};
   };
   const project = entries => {
-    const seen = new Set();
-    return entries.map(projectEntry).filter(entry => {
+    const seen = createSeenCompletions();
+    // 중복은 해석한 주소로 가리고, 인계가 푸는 완료는 원래 적힌 주소로 가린다(다른 읽기와 같은 기준).
+    return entries.map(projectEntry).filter((entry, index) => {
+      seen.observe(entries[index]);
       const key = projectedCompletionKey(entry);
-      if (key === null) return true;
-      if (seen.has(key)) return false;
-      seen.add(key);return true;
+      return key === null || seen.add(entries[index], key);
     });
   };
   return {resolve,write,project,projectEntry,taskIdFor};
 }
 
-// 별칭 해석 뒤에 최초 완료만 남긴다. 역할이 다르면 별개 실행이다.
+// 별칭 해석 뒤에 최초 완료만 남긴다. 역할이 다르면 별개 실행이고, 확정 인계로 넘긴 실행은 넘긴 역할의 기억에서 지운다.
 export function projectedCompletionKey(entry) {
   if (entry?.kind !== 'done' || !entry.role || !entry.taskId) return null;
   const connection = entry.taskConnection;

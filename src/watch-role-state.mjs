@@ -7,8 +7,12 @@ import {taskIdentity} from './task-identity.mjs';
 import {encodeMailValue, decodeMailValue} from './mail-view-store.mjs';
 import {startDigest} from './secretary-resume.mjs';
 import {isGenerationOutputLog} from './output-log.mjs';
+import {hasLaunchCmd} from './lifecycle-tail.mjs';
 
 const verified = new Map();
+// 저장한 세대·발령을 만든 규칙의 판. 규칙이 바뀌면 올려서 옛 상태를 원장으로 다시 만들게 한다.
+// 2: 명령 있는 start는 PID가 같아도 새 세대다(2026-12-24).
+const STATE_VERSION = 2;
 
 // kadan reopen이 남긴 start가 "바로 앞에 꺼진 그 세대"를 잇는가. 부르는 쪽이 두 가지를 넘긴다:
 //   - lastStart: 그 세션의 문자 그대로 마지막 start 사건(이번 start 바로 앞의 것. 살아 있는 세션을 다시 연 start도 포함)
@@ -75,7 +79,8 @@ function applyStart(store, meta, entry, position) {
   const previous = sessionRow(store, entry.session);
   const generation = previous?.generation_position ? store.load(previous.generation_position) : null;
   const pid = entry.panePid ?? entry.rottiePid;
-  const reused = generation && pid != null && String(pid).trim() !== '' &&
+  // 배열 길(watch-roles.mjs collectRoles)과 같은 판정이다: 명령 있는 start는 언제나 새 세대다.
+  const reused = generation && !hasLaunchCmd(entry) && pid != null && String(pid).trim() !== '' &&
     String(pid) === String(generation.panePid ?? generation.rottiePid) && generation.role === entry.role &&
     (generation.floor ?? 'tmux') === (entry.floor ?? 'tmux') &&
     (entry.floor !== 'rottie' || generation.rottieTerminalId === entry.rottieTerminalId);
@@ -159,7 +164,7 @@ export function applyWatchRoleState(home, store, info, cards, metrics = null) {
   let meta;
   try {meta = saved ? JSON.parse(saved.value) : null;} catch {meta = null;}
   const key = path.resolve(home), stamp = value => JSON.stringify([info.generation, value?.revision]);
-  let rebuilt = !meta || meta.version !== 1 || meta.generation !== info.generation ||
+  let rebuilt = !meta || meta.version !== STATE_VERSION || meta.generation !== info.generation ||
     typeof meta.revision !== 'string' || !meta.revision || typeof meta.legacyRequired !== 'boolean' ||
     !['position','stateVersion','sessionCount','dispatchCount','nextRank']
       .every(name => Number.isSafeInteger(meta[name]) && meta[name] >= 0) ||
@@ -175,7 +180,7 @@ export function applyWatchRoleState(home, store, info, cards, metrics = null) {
   try {
     if (rebuilt) {
       store.db.exec('DELETE FROM watch_role_sessions; DELETE FROM watch_role_dispatches');
-      meta = {version:1, generation:info.generation, revision:randomUUID(), position:0,
+      meta = {version:STATE_VERSION, generation:info.generation, revision:randomUUID(), position:0,
         stateVersion:0, sessionCount:0, dispatchCount:0, nextRank:0, legacyRequired:false};
     }
     let identity;

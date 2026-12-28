@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url';
 const runnerFile = fileURLToPath(import.meta.url);
 const terminal = new Set(['complete', 'failed', 'timed-out', 'aborted']);
 const pidAlive = pid => { try { return Number.isInteger(Number(pid)) && Number(pid) > 0 && (process.kill(Number(pid), 0), true); } catch { return false; } };
+// 부른 역할이 선임 자신인가. 세션으로 비교한다: 옛 이름(`my.app-슈퍼감독`)의 선임은 세션 안 KADAN_ROLE이 정규화한 이름이라 글자가 다르다.
+// 정규화는 cli-basics.mjs canonicalRoleName과 같다. 이 파일은 맨 위에서 node 내장만 불러야 한다(다른 모듈을 못 불러와도 실패를 기록하는 약속).
+const sessionKey = role => String(role).trim().replace(/[^\p{L}\p{N}\p{Extended_Pictographic}_-]+/gu, '-').replace(/^-+|-+$/g, '');
+export const isSource = (caller, from) => Boolean(caller) && sessionKey(caller) === sessionKey(from);
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 function save(file, value) {
   const tmp = `${file}.${randomUUID()}.tmp`;
@@ -28,7 +32,7 @@ export class HandoverRunner {
       owner:path.join(dir, 'owner.json'), pid:path.join(dir, 'pid.json')};
   }
   prepare(from, {waitTimeout = 1800, notify = this.h.env.KADAN_ROLE || '비서'} = {}) {
-    if (this.h.env.KADAN_ROLE === from) throw new Error('선임 자기 종료 금지: 외부 지휘자가 자동 인계를 시작하거나 --manual 사용');
+    if (isSource(this.h.env.KADAN_ROLE, from)) throw new Error('선임 자기 종료 금지: 외부 지휘자가 자동 인계를 시작하거나 --manual 사용');
     const started = this.h.now(), deadline = started + waitTimeout * 1000;
     if (typeof waitTimeout !== 'number' || !Number.isFinite(waitTimeout) || waitTimeout <= 0 || !Number.isFinite(deadline) || deadline > 8.64e15)
       throw new Error('wait-timeout은 양의 유한 초: 인수와 watch 전체 대기 상한');
@@ -45,7 +49,7 @@ export class HandoverRunner {
   }
   start(id, config) {
     const s = this.h.status(id), p = this.paths(id);
-    if (config.initiator === s.from) throw new Error('선임 자기 종료 금지');
+    if (isSource(config.initiator, s.from)) throw new Error('선임 자기 종료 금지');
     if (s.phase !== 'prepared' || s.error) throw new Error(`자동 인계 시작 불가: ${s.phase}`);
     try { fs.mkdirSync(p.dir, {mode:0o700}); } catch (error) {
       if (error.code !== 'EEXIST') throw error;
@@ -119,7 +123,7 @@ export class HandoverRunner {
       while (true) {
         const s = this.h.status(id);
         result.phase = s.phase;
-        if (s.from === config.initiator) throw new Error('선임 자기 종료 금지');
+        if (isSource(config.initiator, s.from)) throw new Error('선임 자기 종료 금지');
         if (s.phase === 'complete' || s.phase === 'aborted') { result.status = s.phase; break; }
         if (!['prepared','accepted','routes-pending'].includes(s.phase) || s.error)
           throw new Error(`자동 재실행 불가: ${s.phase}; 현재 상태에서 수동 복구 필요`);

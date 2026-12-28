@@ -30,8 +30,15 @@ export function deliveredAt(mail, recipient, firstSent) {
 // 세대 필터 면제: 새 규칙의 보관 우편 중 (a) 한 번도 못 넣었거나 (b) 받는 역할의 가장 최근 새 대화가 시작된 뒤에 처음 넣은 우편.
 // (b)는 새 대화에 알림이 이미 나갔다는 뜻이라 그 대화의 우편으로 남긴다. 새 대화 앞에서 이미 넣은 우편(F2)은 면제가 아니다.
 // 비서·사람 앞 우편은 저장 전용 계약이라 옛 규칙 그대로다.
+// 일괄 우편(kadan solo mail)의 보관 줄: 묶음 번호와 함께 그때 고정한 받는 세대의 시작 기록 지문을 적는다.
+// 이 우편은 "그때의 그 세션" 앞으로만 보낸 것이라 위 면제를 받지 않는다. 같은 이름으로 새 대화가 시작되면
+// 창에 넣은 우편과 똑같이 이전 세대 우편이 된다(새 대화의 현재 미확인·감시 알림 0건). 단건 보관 우편은 그대로다.
+export const isPinnedBatchMail = mail => mail?.batchId != null && mail?.targetStartDigest != null;
+// 면제를 받을 수 있는 종류(받는 역할 조건은 따로 본다). 메모리 계산(mailbox-state)과 저장된 보기(mail-view)가 같이 쓴다.
+export const isExemptMailKind = mail => mail?.transport === 'mailbox' && isSimplifiedMail(mail) && !isPinnedBatchMail(mail);
+
 export function isGenerationExempt(mail, recipient, isUser, firstSent, isPreviousAt) {
-  if (mail.transport !== 'mailbox' || !isSimplifiedMail(mail) || recipient === '비서' || isUser(recipient)) return false;
+  if (!isExemptMailKind(mail) || recipient === '비서' || isUser(recipient)) return false;
   const at = deliveredAt(mail, recipient, firstSent);
   return at == null || !isPreviousAt(recipient, at);
 }

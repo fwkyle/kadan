@@ -84,7 +84,8 @@ test('HTTP·선행 수집에서 tmux와 화면 계산 전에 DB가 닫히고 진
   const exec=DatabaseSync.prototype.exec,list=floor.list;let active=0,checked=0,queries=0;
   DatabaseSync.prototype.exec=function(sql,...args){
     const result=exec.call(this,sql,...args);
-    if(sql==='BEGIN')active++;
+    // 조회 캐시 잠금(BEGIN IMMEDIATE)도 센다: 화면 수집은 원본 읽기 전에 캐시 잠금을 쥐었다 놓는다(2단계 잠금).
+    if(sql==='BEGIN'||sql==='BEGIN IMMEDIATE')active++;
     if(sql==='COMMIT'||sql==='ROLLBACK')active--;
     return result;
   };

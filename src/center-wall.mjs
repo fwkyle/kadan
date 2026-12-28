@@ -11,32 +11,41 @@ import {activityGuide,activityGuideStyle} from './activity-guide.mjs';
 import {watchOverviewStyle} from './watch-overview-wall.mjs';
 import {buildHumanBrief} from './human-brief.mjs';
 import {renderDashboardWorkspace,renderWorkspaceDetail} from './dashboard-workspace.mjs';
-import {readActiveHierarchy} from './hierarchy-register.mjs';
+import {activeHierarchyPath,readActiveHierarchy,readHierarchyAt} from './hierarchy-register.mjs';
 import {nearestSuper,superProfiles} from './super-role.mjs';
 import {dashboardWorkspaceStyle,dashboardMobileStyle} from './dashboard-workspace-style.mjs';
 import {dashboardWorkspaceScript} from './dashboard-workspace-client.mjs';
+import {cardCloseQuery} from './work-card-close.mjs';
 import {dashboardStyle} from './dashboard-home.mjs';
 import {renderDashboardStatus,dashboardStatusStyle} from './dashboard-status.mjs';
 import {statusPaletteCss} from './board-progress.mjs';
 import {decisionCommand,DecisionStore,withoutAuditFields} from './decisions.mjs';
 import {tokenEquals} from './remote-access.mjs';
-import {mailboxLetters} from './mailbox-state.mjs';
+import {mailboxLetters,countWaitingReplies} from './mailbox-state.mjs';
 import {applyTheme,themeToggleHtml,themeToggleStyle,themeToggleScript} from './theme.mjs';
 import {renderDecisions,renderActivity,decisionStyle,decisionScript} from './decision-wall.mjs';
 import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { CardStore } from './card-store.mjs';
 import {statusLabel} from './status-labels.mjs';
-import {appendLedger} from './ledger.mjs';
-import {readLedgerIncremental} from './ledger-incremental.mjs';
+import {appendLedger,readRecoveryLedger} from './ledger.mjs';
+import {effectiveWorkOwner} from './handover-state.mjs';
+import {dashFact} from './dashboard-state-store.mjs';
+import {previewAfterSettingsChange,settingsBefore} from './relaunch-preview.mjs';
 import {addPreset,changedRunnerFields,editFallback,readSettings,removePreset,removeRunnerModel,renamePreset,seniorList,setActivePreset,setFallback,setFavorites,setRole,setSeniors,setRunner,setRunnerModel} from './runner-settings.mjs';
 import {listRunnerModels} from './runner-model-list.mjs';
+import {saveMachine} from './runner-machine.mjs';
+import {slotHome} from './runner-slots.mjs';
 import {compareState, setCompare} from './runner-compare.mjs';
 import {setIdleHours} from './idle-roles-setting.mjs';
 import {compareReport} from './compare-report.mjs';
+import {refreshWorkStatusInBackground} from './work-status-refresh.mjs';
+import {announceAnswerInBackground} from './decision-answer-notice.mjs';
 import {renderRunnerSettings,runnerSettingsStyle} from './runner-settings-wall.mjs';
 import {sessionName} from './cli-basics.mjs';
+import {floor} from './floor.mjs';
 import {autopilotState} from './autopilot.mjs';
 import {listRepos, setRepoPolicy, AutopilotRepoPolicyError, autopilotRepoHttpMessage} from './autopilot-repo-policy.mjs';
 export const htmlEscape=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
@@ -61,25 +70,28 @@ export function registeredCenterWorks(snapshot){
 export function prepareCenterWall(snapshot){
  if(!snapshot||typeof snapshot!=='object')return {works:null,workError:null};
  const hit=worksBySnapshot.get(snapshot);if(hit)return hit;
- const {centerError,entries=[],home,ledgerState}=snapshot,center=centerError?null:snapshot.center;
+ // 상태표 사실로 수집한 snapshot(ledger)이면 업무 우편을 연결 칸으로 고르고 원장 배열·원장 상태를 쓰지 않는다
+ // (운영 흐름 재료는 수집 때 읽어 둔 snapshot.operationsInputs).
+ const {centerError,entries=[],home,ledgerState,ledger=null}=snapshot,center=centerError?null:snapshot.center;
  let {works,workError}=registeredCenterWorks(snapshot);
  // 카드 상태 키(snapshot.centerKey)가 같으면 업무 목록 계산(약 2.3초)도 같다. 키가 없으면(저장소 없는 홈·시험) 매번 계산한다.
  let builtAt=0;
  const compute=()=>{builtAt=Date.now();if(snapshot.operationsInputsError)throw new Error(snapshot.operationsInputsError);
   return workDashboardModel(works,center,entries,
   operationsFlowSummaries(home,works,{ledgerState:ledgerState??undefined,cards:center?.cards,
-   inputs:snapshot.operationsInputs}));};
+   inputs:snapshot.operationsInputs}),ledger);};
  const modelKey = center && snapshot.centerKey ? snapshot.workModelKey ?? snapshot.centerKey : null;
  if(works)try{works=wallCache.memo('works-model',modelKey,compute,{maxAge:TIME_DEPENDENT_MAX_AGE_MS,boundary:()=>nextTimeBoundary(center?.cards,builtAt)})}catch(error){works=null;workError=error.message;}
  const value={works,workError};worksBySnapshot.set(snapshot,value);return value;
 }
 export function renderCenterWall(snapshot, {token='',url=new URL('http://localhost')}={}) {
- let {center,centerError,collectedAt,error,resources,decisions=[],decisionError=null,entries=[],ledgerLines=0,home,runtime}=snapshot;
+ let {center,centerError,collectedAt,error,resources,decisions=[],decisionError=null,
+  decisionWarning=null,entries=[],ledgerLines=0,home,runtime}=snapshot;
  if(centerError)center=null;
  const briefs=buildHumanBrief(center,home,snapshot.briefInputs);
  // 위 메뉴의 우편함 배지: 답을 기다리는 질문 수(모든 역할). 원장을 못 읽으면 0이 아니라 모름.
  let waitingQuestions=null;
- try{if(ledgerLines!==null)waitingQuestions=mailboxLetters(entries).filter(m=>m.replyStatus==='waiting').length;}catch{waitingQuestions=null;}
+ try{if(ledgerLines!==null)waitingQuestions=countWaitingReplies(mailboxLetters(entries));}catch{waitingQuestions=null;}
  const {works,workError}=prepareCenterWall(snapshot);
  const workDetail=w=>renderWorkDetail(w,{token,center,models:works||[],home,url});
  // 관계도에 쓰는 직속 상위. 읽기 실패는 모름(null)으로 두고 화면이 담당별 묶음으로 내려간다.
@@ -129,7 +141,7 @@ ${dashboardWorkspaceStyle}
  ${renderDoneButOpen(center)}
  ${renderOperationsFlow()}
  ${renderWorkCreate(token)}
- ${renderDecisions(decisions,decisionError,token,url.searchParams.get('decisionAnswered'))}
+ ${renderDecisions(decisions,decisionError,token,url.searchParams.get('decisionAnswered'),decisionWarning)}
  ${renderRunnerSettings({home,entries,token,saved:url.searchParams.get('runnersSaved')})}
  <section class="panel" id="create" data-view="create"><h2>새 카드 만들기</h2><form method="post" action="/cards/create" class="edit"><input type="hidden" name="token" value="${e(token)}"><label>저장소 이름<input name="repo" required placeholder="my-repo"></label><label>저장소 절대경로<input name="repoPath" required></label><label>카드 ID<input name="id" required placeholder="card-product-search"></label><label>제목<input name="title" required></label><label>작업 내용<textarea name="body" rows="5" required></textarea></label><button>초안으로 저장</button></form></section>
  <section class="panel" id="sessions" data-view="sessions"><h2>담당자 세션</h2>${activityGuide('sessions')}${center&&!center.runtimeKnown?'<p role="alert">현재 세션 상태 모름</p>':''}<p class="muted">생존 여부와 카드 완료 여부는 별개입니다.</p><div class="scroll"><table><thead><tr><th>역할</th><th>생존</th><th>실행 도구 / 모델</th></tr></thead><tbody>${(center?.roles??[]).filter(r=>r.life.state==='alive').map(r=>`<tr><td>${e(r.role)}</td><td>${!center.runtimeKnown?'모름':r.life.pidState==='match'?'열려 있음':'PID 변경 — 확인 필요'}</td><td>${e([r.harness,r.model].filter(Boolean).join(' / ')||'모름')}</td></tr>`).join('')}</tbody></table></div></section>
@@ -155,7 +167,7 @@ export function renderDoneButOpen(center) {
 // 끌어오지 않는다. 카단의 숨김 금지는 로티 창 설정에서 감독이 무심코 숨기는 것을 막는 규칙이고, 이것은 사람이 누른 명시적 선택이다.
 // 서버가 기다리는 동안 다른 화면을 계속 응답하도록 비동기로 실행하고, 화면 저장 대기(30초)보다 먼저 끝낸다.
 // 사람이 누른 것이므로 대시보드 세션의 KADAN_ROLE을 비워 원장에 '사람'으로 남긴다.
-export async function startSecretaryDefault({cli=new URL('./cli.mjs',import.meta.url).pathname,env=process.env,run=promisify(execFile)}={}) {
+export async function startSecretaryDefault({cli=fileURLToPath(new URL('./cli.mjs',import.meta.url)),env=process.env,run=promisify(execFile)}={}) {
  try {
   const {stdout}=await run(process.execPath,[cli,'up','--hidden'],{env:{...env,KADAN_ROLE:'',KADAN_WINDOW:'none',KADAN_WINDOW_FORCE:'1'},encoding:'utf8',timeout:28_000});
   return {output:String(stdout||'').trim().split('\n').slice(0,6).join('\n')};
@@ -175,7 +187,7 @@ export async function startSecretaryDefault({cli=new URL('./cli.mjs',import.meta
 // - 화면 응답 상한(28초)과 자식 종료를 분리한다. 28초에 자식을 끊으면 stop만 남는 반쯤 끝난 상태가 실측됐다.
 //   화면은 28초에 '진행 중'으로 답하고, 자식은 최종 상한 120초까지 돌게 한다. 120초 근거: 실측 왕복 1-2초의 60배
 //   이상이고 검수가 주입한 60초 지연보다 길다. 이 상한은 영구 정지한 자식의 정리 장치이지 화면 응답이 아니다.
-export async function restartRoleDefault({role,reason,expectPid,cli=new URL('./cli.mjs',import.meta.url).pathname,env=process.env,run=promisify(execFile),responseTimeout=28_000}={}) {
+export async function restartRoleDefault({role,reason,expectPid,cli=fileURLToPath(new URL('./cli.mjs',import.meta.url)),env=process.env,run=promisify(execFile),responseTimeout=28_000}={}) {
  const settled=run(process.execPath,[cli,'restart',role],{env:{...env,KADAN_ROLE:'',KADAN_RESTART_REASON:reason,KADAN_RESTART_EXPECT_PID:String(expectPid),KADAN_RESTART_SCREEN_PID:String(process.pid)},encoding:'utf8',timeout:120_000}).then(
   ({stdout})=>({output:String(stdout||'').trim().split('\n').slice(0,6).join('\n')}),
   error=>{throw error.killed&&!error.stderr
@@ -197,9 +209,13 @@ export function askRecipient(unit, table, profiles = null) {
  if(!table)throw new Error('관계표를 읽을 수 없어 받는 사람을 확인하지 못했다');
  return nearestSuper(unit,table,profiles)??'비서';
 }
+// 받는 사람의 세션이 있는가: true·false·null(모름). 세션 목록 조회가 실패하면 모름이다 — 없다고 확인된 때만 질문을 막는다.
+export function recipientAliveDefault(role) {
+ try{return floor.list({strict:true}).some(s=>s.session===sessionName(role)&&s.alive!==false);}catch{return null;}
+}
 // 질문은 사용자 명의(KADAN_ROLE 비움)로 보낸다. 그래야 편지에 붙는 안내가 "사람 우편함으로 최종 답변" 명령을 적어 준다.
 // --raw를 쓰지 않는다 — 그 안내가 답이 돌아오는 길이다.
-export async function askDefault({to,message,cli=new URL('./cli.mjs',import.meta.url).pathname,env=process.env,run=promisify(execFile)}={}) {
+export async function askDefault({to,message,cli=fileURLToPath(new URL('./cli.mjs',import.meta.url)),env=process.env,run=promisify(execFile)}={}) {
  try {
   const {stdout}=await run(process.execPath,[cli,'send',to,'--expect-reply',message],{env:{...env,KADAN_ROLE:''},encoding:'utf8',timeout:28_000});
   const out=String(stdout||'');
@@ -212,7 +228,14 @@ export function askMessage({unit,text,context}) {
  return `[대시보드 질문 · ${unit}]\n${text}${context?`\n\n${context}`:''}\n\n이 편지는 사용자의 질문이다. 새 발령·승인이 아니다.`;
 }
 
-export function createCenterHandler(home, {notify,startSecretary=startSecretaryDefault,ask=askDefault,restart=restartRoleDefault,hierarchy=()=>readActiveHierarchy(readLedgerIncremental(home))}={}) {
+// 데이터가 10배면? 상태표의 관계표 경로 1건을 읽고 그 파일을 파싱한다(원장 크기와 무관, 상주 없음).
+const activeHierarchy=home=>readHierarchyAt(dashFact(home,v=>v.lastHierarchyPath(),activeHierarchyPath));
+// 저장 뒤 디스코드 업무 글을 맞추는 업무 동작. CLI(work-command.mjs STATUS_ACTIONS)와 같다.
+const STATUS_ACTIONS=new Set(['update','execute','complete','cancel','reopen']);
+const lastAutopilotOf=entries=>[...entries].reverse().find(e=>e?.kind==='autopilot')??null;
+
+export function createCenterHandler(home, {notify,startSecretary=startSecretaryDefault,ask=askDefault,restart=restartRoleDefault,hierarchy=()=>activeHierarchy(home),sessionAlive=recipientAliveDefault,
+ refreshStatus=refreshWorkStatusInBackground,announceAnswer=announceAnswerInBackground}={}) {
  let listing=false;
  const token=randomBytes(24).toString('hex'),store=new CardStore(home),works=new WorkStore(home);
  return {token,async handle(req,res,url,cache={}) {
@@ -243,7 +266,7 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
   }
   if(req.method!=='POST'||![
     '/ask','/secretary/start','/roles/restart','/cards/update','/cards/create','/decisions/answer',
-    '/runners/compare','/runners/set','/runners/preset-save','/runners/preset','/runners/fallback','/runners/favorite',
+    '/runners/compare','/runners/set','/runners/preset-save','/runners/machine-save','/runners/preset','/runners/fallback','/runners/favorite',
     '/runners/preset-add','/runners/preset-rename','/runners/preset-remove','/runners/preset-import','/runners/preset-export',
     '/runners/runner','/runners/model-add','/runners/model-remove','/runners/models-list','/runners/idle-hours','/api/autopilot/repos',
     ...['create','update','link','unlink','execute','mail','complete','cancel','reopen'].map(x=>'/works/'+x),
@@ -268,7 +291,10 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     // 이 경로의 오류 문구는 공통 catch로 넘기지 않고 여기서 정한다(error.message는 내보내지 않음).
     try{
      // Autopilot이 켜진 동안은 거절한다: 역할 세션이 curl로 대시보드를 거쳐 CLI 거절(autopilot-guard)을 우회하는 길을 막는다.
-     if(autopilotState(readLedgerIncremental(home),Date.now()).on)throw new AutopilotRepoPolicyError('Autopilot이 켜진 동안은 바꿀 수 없음');
+     // 데이터가 10배면? 상태표의 마지막 autopilot 1건만 읽는다(원장 크기와 무관). autopilotState는 마지막 autopilot만 본다.
+     const lastAutopilot=dashFact(home,v=>v.lastAutopilot(),lastAutopilotOf);
+     const autopilotNow=autopilotState(lastAutopilot?[lastAutopilot]:[],Date.now());
+     if(autopilotNow.on)throw new AutopilotRepoPolicyError('Autopilot이 켜진 동안은 바꿀 수 없음');
      const saved_=setRepoPolicy(home,{repo:String(f.repo||''),deployBranch:String(f.deployBranch||''),nightMerge:String(f.nightMerge||''),by:'사람',record:entry=>appendLedger(entry,home)});
      saved('/',{repo:saved_.repo,deployBranch:saved_.deployBranch,nightMerge:saved_.nightMerge});
     }catch(error){fail(409,autopilotRepoHttpMessage(error))}
@@ -283,7 +309,10 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     // 감시기·대시보드는 화면에서 다시 띄우지 않는다: 대시보드가 자기 세션을 끄면 이 요청을 처리하던 프로세스도 같이 죽는다(2026-11-11 검수). 터미널의 `kadan restart <대상>`만 쓴다.
     if(role==='watch'||role==='대시보드')throw new Error(`화면에서는 감시기·대시보드를 다시 띄울 수 없습니다 — 대시보드가 자기 자신을 끄게 됩니다. 터미널에서 \`kadan restart ${role}\`를 치세요`);
     // 별칭('-역할'·'역할-' 등)은 같은 세션을 가리켜도 거절한다 — 최근 시작이 기록한 정확한 이름만 받는다(2026-10-15 2라운드).
-    const latest=readLedgerIncremental(home).findLast(x=>x.kind==='start'&&x.session===sessionName(role));
+    // 데이터가 10배면? 상태표의 그 세션 마지막 start 1건만 읽는다.
+    const session=sessionName(role);
+    const latest=dashFact(home,v=>v.sessionStart(session),
+      entries=>entries.findLast(x=>x.kind==='start'&&x.session===session));
     if(!latest||latest.role!==role)throw new Error('역할 이름이 최근 시작 기록과 다르다 — 목록을 새로 읽고 정확한 이름으로 다시 시도하세요');
     saved('/#runner-settings',await restart({role,reason,expectPid}));return true;
    }
@@ -292,13 +321,18 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     if(!/^[\p{L}\p{N}_-]+$/u.test(unit))throw new Error('물을 유닛 이름이 올바르지 않다');
     if(!text)throw new Error('물어볼 내용을 적어 주세요');
     if(text.length>4000||context.length>2000)throw new Error('질문이 너무 길다(본문 4000자·유닛 정보 2000자 이하)');
-    let profiles=null;try{profiles=superProfiles(readLedgerIncremental(home));}catch{}
+    // 데이터가 10배면? 역할 수만큼의 start만 읽는다.
+    let profiles=null;try{profiles=dashFact(home,v=>v.roleProfiles(),superProfiles);}catch{}
     const to=askRecipient(unit,hierarchy(),profiles);
+    // 받을 세션이 없다고 확인되면 보내지 않는다 — 꺼진 역할의 우편함에 쌓이기만 하고 답이 오지 않는다(2026-11-26 [kyle]).
+    // 세션 상태를 모르면(조회 실패) 막지 않는다. 기준은 고른 유닛이 아니라 실제 받는 사람이다.
+    let alive=null;try{alive=sessionAlive(to);}catch{}
+    if(alive===false)throw new Error(`꺼져 있음 — 받을 세션 없음: ${to}`);
     saved('/#strategy-map',await ask({to,message:askMessage({unit,text,context})}));return true;
    }
    if(url.pathname==='/decisions/answer') {
-     const result=req.kadanRemote===true?new DecisionStore(home,{notify}).answer(f.id,{revision:f.revision,text:f.text,choice:f.choice,remote:req.kadanAnswerAudit},'사람')
-      :decisionCommand(['answer',f.id],{revision:f.revision,text:f.text,choice:f.choice},{home,by:'사람',notify});
+     const result=req.kadanRemote===true?new DecisionStore(home,{notify,announceAnswer}).answer(f.id,{revision:f.revision,text:f.text,choice:f.choice,remote:req.kadanAnswerAudit},'사람')
+      :decisionCommand(['answer',f.id],{revision:f.revision,text:f.text,choice:f.choice},{home,by:'사람',notify,announceAnswer});
      // 답한 결정은 접힌 '이전 결정' 안으로 옮겨진다. 그 조각 주소로 가면 브라우저가 접힘을 펼치므로 결정 영역 맨 위로 보낸다.
      saved('/?decisionAnswered='+encodeURIComponent(f.id)+'#decisions',withoutAuditFields(result));return true;
    }
@@ -332,9 +366,11 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
      if(op==='add'&&!f.model)throw new Error('추가할 모델을 고르세요');
      const current=readSettings(home);
      if(!current)throw new Error('실행 모델 설정이 없다 — kadan runners init 먼저');
-     const preset=current.presets[current.activePreset];
+     // 고칠 목록은 그 자리의 집에서 읽는다: machine 칸이 있으면 다섯 자리는 기계 공통 목록, 없으면 지금처럼 활성 프리셋(runner-slots.mjs).
+     // 프리셋에 남은 옛 목록을 고쳐 machine에 쓰지 않게 한다. 저장도 같은 갈래로 간다(setSeniors·setFallback).
+     const slot=slotHome(current,f.role);
      // 시니어는 폴백이 아니라 등록 목록(최대 2명)이다. 같은 추가·삭제·위로·아래로 조작을 쓰되 senior 칸에 저장한다.
-     const items=editFallback(f.role==='senior'?seniorList(preset.roles.senior):preset.fallback?.[f.role]??[],{op,index,item:{runner:f.runner,model:f.model,effort:f.effort||undefined}});
+     const items=editFallback(f.role==='senior'?seniorList(slot.roles.senior):slot.fallback[f.role]??[],{op,index,item:{runner:f.runner,model:f.model,effort:f.effort||undefined}});
      if(f.role==='senior')return setSeniors(home,{items,...meta});
      return setFallback(home,{role:f.role,items,...meta});
     };
@@ -354,10 +390,13 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
      return setRunnerModel(home,{runner:f.runner,model:f.model,efforts:f.efforts,newOnly:f.newOnly==='1',...meta});
     };
     // 표 편집: 화면이 보낸 칸 중 지금 값과 같은 것은 버리고, 바뀐 칸만 공통 함수(setRunner)로 저장한다.
+    // newOnly=1(새 실행기 추가)은 비교 없이 넘겨, 같은 값이어도 setRunner가 설정 잠금 안에서 이미 있는 이름을 거절하게 한다.
     const runnerEdit=()=>{
+     if(f.newOnly!==undefined&&f.newOnly!==''&&f.newOnly!=='1')throw new Error('새 이름만 값이 올바르지 않다');
      const current=readSettings(home);
      if(!current)throw new Error('실행 모델 설정이 없다 — kadan runners init 먼저');
      let table;if(f.table){try{table=JSON.parse(f.table);}catch{throw new Error('--table은 JSON 글이어야 한다');}}
+     if(f.newOnly==='1')return setRunner(home,{runner:f.runner,spawn:f.spawn,table,newOnly:true,...meta});
      const changed=changedRunnerFields(current.runners[f.runner],{spawn:f.spawn,table});
      if(!changed)throw new Error('바뀐 것이 없다');
      return setRunner(home,{runner:f.runner,...changed,...meta});
@@ -365,10 +404,17 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
     const presetSave = () => {
       let preset;
       try { preset = JSON.parse(f.value); } catch { throw new Error('프리셋은 JSON 글이어야 한다'); }
+      // machine 칸이 있는 파일에 다섯 자리가 든 한 벌이 오면 거절한다(옛 화면이 보낸 것 — 조용히 버리면 고친 값을 잃는다).
       return importPreset(home, {
         data: {format: EXPORT_FORMAT, version: EXPORT_VERSION, preset: {...preset, name: f.preset}},
-        replace: true, ...meta,
+        replace: true, machineSlots: 'reject', ...meta,
       });
+    };
+    // 기계 공통 한 벌 저장(machine 칸이 있는 파일에서만): 다섯 자리와 그 대체 후보를 한 번에 받는다. 비교 잠금이 없다(runner-machine.mjs).
+    const machineSave = () => {
+      let value;
+      try { value = JSON.parse(f.value); } catch { throw new Error('기계 공통 한 벌은 JSON 글이어야 한다'); }
+      return saveMachine(home, {value, ...meta});
     };
     // 가져오기: 파일 글을 CLI import와 같은 importPreset에 넘긴다. 같은 이름은 replace='1'(명시)일 때만 교체한다.
     const presetImport = () => {
@@ -377,7 +423,10 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
       if (f.replace !== undefined && f.replace !== '' && f.replace !== '1') throw new Error('같은 이름 바꾸기 값이 올바르지 않다');
       return importPreset(home, {data: parseExportText(text, MAX_UPLOAD_BYTES), as: f.as?.trim() || undefined, replace: f.replace === '1', ...meta});
     };
+    // 저장 뒤 "다시 띄워야 할 살아 있는 작업자·검수자"를 응답 데이터에 싣는다(CLI와 같은 계산, 화면 표시는 아직 없다).
+    const settingsWas = settingsBefore(home);
     const next = url.pathname === '/runners/preset-save' ? presetSave()
+      : url.pathname === '/runners/machine-save' ? machineSave()
       : url.pathname === '/runners/preset-add' ? addPreset(home, {name: f.preset, from: f.from || undefined, ...meta})
       : url.pathname === '/runners/preset-rename' ? renamePreset(home, {from: f.from, to: f.preset, ...meta})
       : url.pathname === '/runners/preset-remove' ? removePreset(home, {name: f.preset, ...meta})
@@ -393,8 +442,14 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
       : url.pathname === '/runners/model-remove'
         ? removeRunnerModel(home, {runner: f.runner, model: f.model, ...meta})
         : setActivePreset(home, {preset: f.preset, ...meta});
+    // 미리 보기 기본 판독기(start·stop·handover만 SQL로 좁게 읽음, 상주 없음)를 쓴다. 계산이 보는 종류가 같다.
+    // 데이터가 10배면? 그 세 종류 사건 수에 비례(설정 저장 때만 1번).
+    const relaunch = previewAfterSettingsChange(home, settingsWas, {floor});
     saved('/?runnersSaved='+next.revision+'#runner-settings',{
       revision: next.revision, warnings: next.warnings ?? [], ...(next.imported ? {imported: next.imported, next: next.next} : {}),
+      // 가져오기가 걸러 낸 기계 공통 자리(machine 칸이 있는 파일에서만 실린다).
+      ...(next.dropped ? {dropped: next.dropped} : {}),
+      ...(relaunch ? {relaunchPreview: relaunch} : {}),
     });return true;
    }
    if(url.pathname.startsWith('/works/')){
@@ -405,11 +460,28 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
      const fields={};
      for(const field of ['title','goal','scope','acceptance','owner','board','progress','nextAction','turnOwner','status','execution','phase','round','body','mail','result'])if(f[field]!==undefined)fields[field]=f[field];
      if(action==='update'&&fields.turnOwner===works.get(f.key.slice(5)).turnOwner)delete fields.turnOwner;
-     // 폼은 책임 감독을 매번 다시 보낸다. 값이 그대로면 명시 재지정이 아니다.
-     if(action==='update'&&fields.owner===works.get(f.key.slice(5)).owner)delete fields.owner;
+     // 폼은 책임 감독을 매번 다시 보낸다. 저장된 값이거나 인계로 이어받은 지금 책임이면 명시 재지정이 아니다.
+     // 저장할 때처럼 앞뒤 공백을 떼고 견준다(work-store.mjs change).
+     if(action==='update'&&fields.owner!==undefined){
+      fields.owner=typeof fields.owner==='string'?fields.owner.trim():fields.owner;
+      const stored=works.get(f.key.slice(5));
+      const current=()=>effectiveWorkOwner(stored,readRecoveryLedger(home,['handover']));
+      if(fields.owner===stored.owner||fields.owner===current())delete fields.owner;
+     }
      work=works.change(f.key.slice(5),action,fields,{revision:f.revision,by:'사람',note:f.note});
     }
-    saved(`/?collection=work&card=${encodeURIComponent('work:'+work.key)}&detail=1#detail`,{key:'work:'+work.key,revision:work.revision});return true;
+    // 마감·취소는 닫지 못한 실행 카드가 있어도 업무가 저장된 성공(200·303)이다. 응답에 닫은 수와 남은 카드·이유를 함께 싣는다.
+    const close=work.cardClose;
+    saved(`/?collection=work&card=${encodeURIComponent('work:'+work.key)}&detail=1${cardCloseQuery(close?.failed)}#detail`,
+     {key:'work:'+work.key,revision:work.revision,...(close?{cardClose:{closed:close.closed.length,failed:close.failed}}:{}),
+      ...(work.replyWaitClose?{replyWaitClose:{closed:work.replyWaitClose.closed.length,failed:work.replyWaitClose.failed}}:{}),
+      ...(work.presetWarning?{presetWarning:work.presetWarning}:{})});
+    // 응답을 끝낸 뒤 따로 띄운다. 여기서 난 오류는 이미 나간 저장 응답을 바꾸지 않는다.
+    if(STATUS_ACTIONS.has(action)){
+     try{refreshStatus(home,work.key);}
+     catch(error){console.error(`업무 글 상태 갱신 실패(${work.key}): ${error.code??'시작 오류'}`);}
+    }
+    return true;
    }
    const card=url.pathname.endsWith('create')?store.create({...f,by:'사람'}):store.update(f.key,{...(f.turnOwner?.trim()?{turnOwner:f.turnOwner.trim()}:{}),...(f.status==='superseded'&&f.replacedBy?{replacedBy:f.replacedBy}:{}),...(f.status==='superseded'&&f.replacedByText?{replacedByText:f.replacedByText}:{}),...(f.rallyId!==undefined?{rallyId:f.rallyId,rallyTitle:f.rallyTitle,rallyRound:f.rallyRound,rallyStep:f.rallyStep}:{}),title:f.title,status:f.status,scope:f.scope,...(f.statusReason?{statusReason:f.statusReason}:{}),...(f.resolutionOwner!==undefined?{resolutionOwner:f.resolutionOwner||null}:{}),...(f.nextAction!==undefined?{nextAction:f.nextAction||null}:{}),...(f.workType?{workType:f.workType}:{}),board:f.board||null,role:f.role||null},{revision:f.revision,by:'사람',noteKind:f.noteKind,note:f.note});
    saved(`/?card=${encodeURIComponent(card.key)}#detail`,{key:card.key,revision:card.revision});

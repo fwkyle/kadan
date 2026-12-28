@@ -10,6 +10,13 @@ import {DecisionStore} from './decisions.mjs';
 import {isUserActor} from './actors.mjs';
 import {latestPassReview} from './merge-check.mjs';
 import {closeWorkRoles} from './work-role-cleanup.mjs';
+import {cardCloseLines} from './work-card-close.mjs';
+import {replyWaitCloseLines} from './work-reply-wait-close.mjs';
+import {backfillCloseCards,backfillLines} from './work-card-backfill.mjs';
+import {relaunchPreview,relaunchLines} from './relaunch-preview.mjs';
+import {shellQuote} from './mail-instructions.mjs';
+import {assertNotSoloAssignee} from './solo-guard.mjs';
+import {isRoleName} from './role-name.mjs';
 
 const RALLY_STEPS=new Set(['implementation','fix','review','research']);
 
@@ -18,11 +25,11 @@ const RALLY_STEPS=new Set(['implementation','fix','review','research']);
 // --help는 모든 동작이 받는다. 자동 왕복(auto-*)도 같은 표를 쓴다. 표에 없는 동작은 기존 오류('알 수 없는 업무 변경')를 그대로 낸다.
 const REVISION_NOTE=['revision','note'];
 export const WORK_FLAGS={
- create:['title','goal','scope','acceptance','owner','repo-path','board'],
+ create:['title','goal','scope','acceptance','owner','repo-path','board','preset'],
  list:['repo','status','open'],
  show:[],
- update:[...REVISION_NOTE,'title','goal','scope','acceptance','owner','board','progress','next-action','turn-owner','status','wait-until'],
- execute:[...REVISION_NOTE,'phase','round','title','body-file','difficulty','assign','dispatch'],
+ update:[...REVISION_NOTE,'title','goal','scope','acceptance','owner','board','preset','progress','next-action','turn-owner','status','wait-until','waiting'],
+ execute:[...REVISION_NOTE,'phase','round','title','body-file','difficulty','assign','dispatch','allow-old-runner'],
  // unlink는 --phase·--round를 읽지 않지만 문서가 link와 묶어 적었다(docs 쪽 정리는 감독 판단) — 거절하지 않는다.
  link:[...REVISION_NOTE,'execution','phase','round'],
  unlink:[...REVISION_NOTE,'execution','phase','round'],
@@ -30,6 +37,7 @@ export const WORK_FLAGS={
  complete:[...REVISION_NOTE,'result','keep-roles'],
  cancel:[...REVISION_NOTE,'result'],
  reopen:[...REVISION_NOTE],
+ 'backfill-close':['apply'],
  'auto-configure':['revision','implementation','review','worker','reviewer','notify','deadline','next-block'],
  'auto-show':[],
  'auto-report':['execution','outcome','result-file'],
@@ -48,25 +56,58 @@ function rejectUnknownFlags(action,flags){
 // 수동 발령 1명령화(2026-10-05 점검 보고서 1-H2): 자동 경로의 prepare가 하던 "실행 생성 → 배정·묶음 → plan"을
 // 감독이 손으로 4명령에 나눠 치던 것을 `work execute … --assign <역할> [--dispatch "<지시>"]` 하나로 묶는다.
 // 전송은 자동 경로의 deliver와 같이 기존 send 검사(생존·PID·배정·범위·실행기)를 그대로 거친다.
+// 전송 오류의 delivery: sent(창에 들어감, 기록만 실패) · unknown(들어갔는지 모름) · not-sent 또는 없음(보내기 전 거절).
+const mayHaveArrived=delivery=>delivery==='sent'||delivery==='unknown';
+function dispatchFailure(delivery,role){
+ if(delivery==='sent')return `발령 기록 실패(화면에는 ${role}에게 전달됐고 원장 기록만 실패)`;
+ if(delivery==='unknown')return `발령 전달 불명확(${role} 화면에 들어갔는지 모름)`;
+ return `발령 전달 실패(카드는 assigned, send 없음 — ${role} 아직 일을 받지 못함)`;
+}
+
+// 보내기 전에 실패한 것이 확실할 때 출력의 마지막 줄: 지금 상태와 다시 보낼 명령. 카드는 되돌리지 않는다(이력·plan과
+// 엇갈린다). 실행기 검사 거절(2026-12-04 사고의 경로)이거나 원래 예외를 준 발령이면 예외 이유 옵션까지 넣는다.
+// dispatch는 plan을 남기지 않으므로, plan을 쓰기 전에 실패했으면 plan 명령을 앞에 붙인다.
+function notSentLine({role,workKey,board,planned,exception},key,code){
+ const command=['kadan dispatch',shellQuote(role),'--task',shellQuote(key),'--work',shellQuote(workKey),
+  ...(exception||code==='KADAN_STALE_RUNNER'?['--allow-old-runner','"<이유>"']:[]),"'<지시>'"].join(' ');
+ const plan=planned?'':`kadan plan ${shellQuote(board)} ${shellQuote(key)} && `;
+ return `오류: 전달 안 됨 — 카드 ${key}는 assigned로 남음(${role} 일을 받지 못함). 다시 보내기: ${plan}${command}`;
+}
+
 function assignAndDispatch(store,work,before,flags,{home,by,send}){
- const role=String(flags.assign||'').trim();
- if(!role)throw new Error('--dispatch는 --assign <역할>과 함께 쓴다');
+ const role=typeof flags.assign==='string'?flags.assign.trim():'';
+ if(!role)throw Object.assign(new Error('--dispatch는 --assign <역할>과 함께 쓴다'),{exitCode:2});
  if(!RALLY_STEPS.has(flags.phase))throw new Error(`--assign은 implementation|fix|review|research 실행에만 쓴다 (${flags.phase}는 묶음에 들어가지 않는다)`);
  const link=work.executions.find(x=>!before.has(x.key));
  if(!link)throw new Error('새 실행을 찾지 못했다');
  const cards=new CardStore(home),created=cards.get(link.key);
  const card=cards.update(link.key,{status:'assigned',scope:work.scope,board:work.board,role,rallyId:work.id,rallyTitle:work.title.slice(0,160),
   rallyRound:flags.phase==='research'?'0':String(link.round),rallyStep:flags.phase},{revision:created.revision,by,note:flags.note,manual:true});
- const identity=taskIdentity(cards.list());
- appendLedger({kind:'plan',board:work.board,...identity.write(card.key),by},home);
- let dispatch=null;
- if(flags.dispatch!=null){
-  const message=String(flags.dispatch);
-  if(!message.trim())throw new Error('--dispatch 지시문이 비어 있다');
-  if(typeof send!=='function')throw new Error('이 환경에서는 --dispatch 전송을 할 수 없다');
-  const session=`kadan-${role}`,start=readLedger(home).filter(e=>e.kind==='start'&&e.session===session).at(-1);
-  dispatch=send({role,pid:start?.panePid??start?.rottiePid??null,message,taskId:identity.taskIdFor(card),workKey:work.key,executionKey:card.key,
-   roleProfile:flags.phase==='review'?'reviewer':'worker',transmit:fn=>fn()});
+ // 카드를 assigned로 쓴 여기부터 send 결과까지가 한 경계다. 어디서 던져도(plan 기록·실행기·생존·전송) 같은 안내를 낸다.
+ let identity,dispatch=null,planned=false;
+ try{
+  identity=taskIdentity(cards.list());
+  appendLedger({kind:'plan',board:work.board,...identity.write(card.key),by},home);
+  planned=true;
+  if(flags.dispatch!=null){
+   if(typeof flags.dispatch!=='string'||!flags.dispatch.trim()){
+    throw Object.assign(new Error('--dispatch 지시문이 비어 있다'),{exitCode:2});
+   }
+   const message=flags.dispatch;
+   if(typeof send!=='function')throw new Error('이 환경에서는 --dispatch 전송을 할 수 없다');
+   const session=`kadan-${role}`,start=readLedger(home).filter(e=>e.kind==='start'&&e.session===session).at(-1);
+   dispatch=send({role,pid:start?.panePid??start?.rottiePid??null,message,taskId:identity.taskIdFor(card),workKey:work.key,executionKey:card.key,
+    roleProfile:flags.phase==='review'?'reviewer':'worker',
+    ...(flags['allow-old-runner']!==undefined?{allowOldRunner:flags['allow-old-runner']}:{}),
+    transmit:fn=>fn()});
+  }
+ }catch(error){
+  if(flags.dispatch==null)throw error;
+  // 2026-12-04 kadan/work-preset-split 검수자-2. 오류 줄 맨 앞에 무슨 일인지 박아 거른 출력에서도 눈에 띄게 한다.
+  // 화면에 들어간 뒤의 실패를 "못 받음"이라 하면 같은 일을 두 번 시키게 된다.
+  error.message=`${dispatchFailure(error.delivery,role)}: ${error.message}`;
+  error.dispatchTarget={role,workKey:work.key,board:work.board,planned,exception:flags['allow-old-runner']!==undefined};
+  throw error;
  }
  return {work:store.get(work.key),card,plan:{board:work.board,taskId:identity.taskIdFor(card)},dispatch};
 }
@@ -83,6 +124,10 @@ export function workCommand(args,flags,context){
  finally{if(STATUS_ACTIONS.has(args[0])&&args[1]&&!flags.help)refreshWorkStatus(context.home,args[1]);}
  chatDecisionsAfter(args,flags,context,revisionBefore,failure);
  if(failure)throw failure;
+ for(const line of cardCloseLines(result?.cardClose))process.stderr.write(`${line}\n`);
+ for(const line of replyWaitCloseLines(result?.replyWaitClose))process.stderr.write(`${line}\n`);
+ if(result?.presetWarning)process.stderr.write(`경고: ${result.presetWarning}\n`);
+ if(args[0]==='backfill-close'&&!flags.help)for(const line of backfillLines(result))process.stderr.write(`${line}\n`);
  return closeRolesAfterComplete(args,flags,context,result);
 }
 
@@ -105,9 +150,9 @@ function closeRolesAfterComplete([action],flags,context,result){
 // 규칙(차례 변경은 kyle이 답했다는 근거가 아니다): execute는 부른 역할이 요청한 결정만, complete·cancel은 모두, 그 밖은 닫지 않는다.
 // 명령이 실패해도 업무에 쓴 것이 있으면(revision이 달라짐) 알리되 닫지는 않는다. 읽기 명령은 내지 않는다.
 const CHAT_CLOSE={execute:['후속 발령으로 자동 닫힘','requester'],complete:['업무 완료로 자동 닫힘','all'],cancel:['업무 취소로 자동 닫힘','all']};
-// 안내·닫기 대상이 아닌 명령: 읽기(list·show)와 create, 그리고 자동 왕복(auto-*). auto-*는 프로그램·작업자가 부르고 결과가 비동기라 안내를 읽는 감독이 없다.
+// 안내·닫기 대상이 아닌 명령: 읽기(list·show)와 create, 업무를 쓰지 않는 backfill-close, 그리고 자동 왕복(auto-*). auto-*는 프로그램·작업자가 부르고 결과가 비동기라 안내를 읽는 감독이 없다.
 const READ_ACTIONS=new Set(['list','show']);
-const skipsChat=action=>READ_ACTIONS.has(action)||action==='create'||String(action).startsWith('auto-');
+const skipsChat=action=>READ_ACTIONS.has(action)||action==='create'||action==='backfill-close'||String(action).startsWith('auto-');
 const NOTICE_MAX=5;
 function revisionOf([action='list',key],flags,{home}){
  if(skipsChat(action)||!key||flags.help)return null;
@@ -140,7 +185,18 @@ const UNFINISHED=new Set(['open','hold']);
 function listWorks(store,flags){
  if(flags.open!==undefined&&flags.open!==true)throw Object.assign(new Error('--open은 값 없이 씁니다(끝나지 않은 업무 = open·hold)'),{exitCode:2});
  if(flags.open&&flags.status!==undefined)throw Object.assign(new Error('--open과 --status는 함께 쓸 수 없습니다(--open = open·hold, 한 상태만 보려면 --status)'),{exitCode:2});
- return store.list().filter(w=>(!flags.repo||w.repo===flags.repo)&&(!flags.status||w.status===flags.status)&&(!flags.open||UNFINISHED.has(w.status)));
+ // 거르는 칸(repo·status)은 현재값에 있으므로 고른 업무만 이력을 읽는다. 조건이 없으면 모든 업무를 읽는다.
+ return store.listMatching(w=>(!flags.repo||w.repo===flags.repo)&&(!flags.status||w.status===flags.status)&&
+  (!flags.open||UNFINISHED.has(w.status)));
+}
+
+// 되돌릴 수 없는 줄을 한꺼번에 쓰는 명령이라 인자를 엄격히 받는다. --apply는 값 없는 옵션이라 `--apply false`는
+// "적용 + 남는 인자 false"로 풀리고, 업무 키를 붙이면 그 업무만 닫는 줄 알고 전체를 닫게 된다. 둘 다 거절한다.
+function backfillClose(args,flags,{home,by}){
+ const usage='kadan work backfill-close [--apply] (--apply가 없으면 미리보기)';
+ if(args.length>1)throw Object.assign(new Error(`work backfill-close는 업무 키나 다른 인자를 받지 않습니다(남는 인자: ${args.slice(1).join(' ')}). 끝난 업무 전체가 대상입니다: ${usage}`),{exitCode:2});
+ if(flags.apply!==undefined&&flags.apply!==true)throw Object.assign(new Error(`--apply는 값 없이 씁니다: ${usage}`),{exitCode:2});
+ return backfillCloseCards(home,{apply:flags.apply===true,by});
 }
 
 function workCommandInner(args,flags,context){
@@ -148,35 +204,86 @@ function workCommandInner(args,flags,context){
  const [action='list',key]=args,store=new WorkStore(home);
  if(flags.help&&action.startsWith('auto-'))return 'kadan work auto-configure <업무키> --revision N --implementation 원본카드키 --review 검수원본키 --worker 작업자 --reviewer 검수자 [--notify 감독 --deadline 기존시한 --next-block] | auto-show <업무키> | auto-report <업무키> --execution 현재실행키 --outcome implemented|pass|changes|exception [--result-file 기존절대경로] | auto-step <업무키> | auto-run <업무키> [--interval 초]. 상세: docs/automatic-review.md';
  if(action.startsWith('auto-'))return automaticReviewCommand(args,flags,context);
- if(flags.help)return 'kadan work create <저장소/업무ID> --title 제목 --goal 결과 --scope 전체범위 --acceptance 완료조건 --owner 책임감독 --repo-path 절대경로 [--board 판] | list [--repo 저장소] [--status open|hold|done|cancelled | --open (끝나지 않은 업무 = open·hold, --status와 함께 쓰지 않음)] | show <키> | update <키> --revision N --note 이유 [--progress 처리수·남은항목·재개위치] [--next-action 다음행동] [--turn-owner 현재차례] [--wait-until 24시간 안의 ISO 시각|none (그 시각까지 이 업무를 감독의 할 일로 세지 않음)] | execute <키> --revision N --phase implementation|review|fix|release|research|other --round N --title 실행제목 --body-file 지시문 --note 이유 [--difficulty hard (작업자 단계 실행만)] [--assign <역할> [--dispatch "<지시>"]] | link/unlink <키> --execution 저장소/실행ID --revision N --note 이유 [--phase 단계 --round N] | mail <키> --mail 우편ID --revision N --note 이유 | complete <키> --revision N --result 결과와근거 --note 이유 [--keep-roles] | cancel <키> --revision N --result 결과와근거 --note 이유 | reopen <키> --revision N --note 이유. 실행은 별도 ID로 발령하며 업무 완료로 세지 않습니다.';
- if(action==='list'){const works=listWorks(store,flags),summaries=operationsFlowSummaries(home,works);return works.map(({key,title,owner,status,revision,executions})=>({key,title,owner,status,revision,executions:executions.length,followup:(({executions,...summary})=>summary)(summaries.get(key).followup),timing:summaries.get(key).timing}));}
- if(action==='show'){const work=store.get(key);return {...work,...operationsFlowSummaries(home,[work]).get(key),latestPassReviewSha:latestPassReview(home,work)};}
+ if(flags.help)return 'kadan work create <저장소/업무ID> --title 제목 --goal 결과 --scope 전체범위 --acceptance 완료조건 --owner 책임감독 --repo-path 절대경로 [--board 판] [--preset 프리셋] | list [--repo 저장소] [--status open|hold|done|cancelled | --open (끝나지 않은 업무 = open·hold, --status와 함께 쓰지 않음)] | show <키> | update <키> --revision N --note 이유 [--preset 프리셋|""] [--progress 처리수·남은항목·재개위치] [--next-action 다음행동] [--turn-owner 현재차례] [--wait-until 24시간 안의 ISO 시각|none (그 시각까지 이 업무를 감독의 할 일로 세지 않음)] [--waiting merge|deploy|verify|external:한 줄 120자까지|none (오늘 패널에 보이는 기다리는 것 한 칸)] | execute <키> --revision N --phase implementation|review|fix|release|research|other --round N --title 실행제목 --body-file 지시문 --note 이유 [--difficulty hard (작업자 단계 실행만)] [--assign <역할> [--dispatch "<지시>" [--allow-old-runner "<이유>"]]] | link/unlink <키> --execution 저장소/실행ID --revision N --note 이유 [--phase 단계 --round N] | mail <키> --mail 우편ID --revision N --note 이유 | complete <키> --revision N --result 결과와근거 --note 이유 [--keep-roles] | cancel <키> --revision N --result 결과와근거 --note 이유 | reopen <키> --revision N --note 이유 | backfill-close [--apply] (끝난 업무에 남은 실행 카드 소급 닫기. 업무 키를 받지 않고, --apply가 없으면 미리보기만). 실행은 별도 ID로 발령하며 업무 완료로 세지 않습니다.';
+ if(action==='list'){
+  const works=listWorks(store,flags),summaries=operationsFlowSummaries(home,works,{narrowLedger:true});
+  return works.map(({key,title,owner,status,revision,executions,preset,presetAuto})=>({key,title,owner,status,revision,
+   ...(preset?{preset,...(presetAuto?{presetAuto:true}:{})}:{}),executions:executions.length,
+   followup:(({executions,...summary})=>summary)(summaries.get(key).followup),timing:summaries.get(key).timing}));
+ }
+ if(action==='show'){
+  const work=store.get(key),summary=operationsFlowSummaries(home,[work],{narrowLedger:true}).get(key);
+  return {...work,...summary,latestPassReviewSha:latestPassReview(home,work)};
+ }
+ if(action==='backfill-close')return backfillClose(args,flags,context);
+ // 자유 세션(solo)은 업무 책임자·실행 담당이 될 수 없다(solo-guard.mjs). 책임자(--owner)는 저장소(work-store.mjs)가 쓰기 전에 막는다.
+ // 실행 배정(--assign)만 여기서 먼저 막는다: 저장소까지 가면 실행 초안이 만들어진 뒤라 배정되지 않은 초안이 남는다.
+ if(action==='execute'&&flags.assign!=null)assertNotSoloAssignee({home,role:flags.assign,what:'실행을 배정할'});
  if(action==='create'){
-  const work=store.create({key,title:flags.title,goal:flags.goal,scope:flags.scope,acceptance:flags.acceptance,owner:flags.owner,repoPath:flags['repo-path'],board:flags.board,by});
+  const work=store.create({key,title:flags.title,goal:flags.goal,scope:flags.scope,acceptance:flags.acceptance,owner:flags.owner,repoPath:flags['repo-path'],board:flags.board,preset:flags.preset,by});
   // 책임 감독에게 쌓인 열린 업무 수(방금 만든 업무 포함). 새 업무를 이 감독에게 줄지 고를 때 본다. JSON은 필드만 더한다.
-  return {...work,ownerOpenWorks:store.list().filter(w=>w.status==='open'&&w.owner===work.owner).length};
+  return {...work,ownerOpenWorks:store.listMatching(w=>w.status==='open'&&w.owner===work.owner).length};
  }
  const fields={};
- for(const [flag,field] of [['title','title'],['goal','goal'],['scope','scope'],['acceptance','acceptance'],['owner','owner'],['board','board'],['progress','progress'],['next-action','nextAction'],['turn-owner','turnOwner'],['status','status'],['wait-until','waitUntil'],['execution','execution'],['phase','phase'],['round','round'],['mail','mail'],['result','result'],['difficulty','difficulty']])if(flags[flag]!==undefined)fields[field]=flags[flag];
+ for(const [flag,field] of [['title','title'],['goal','goal'],['scope','scope'],['acceptance','acceptance'],['owner','owner'],['board','board'],['preset','preset'],['progress','progress'],['next-action','nextAction'],['turn-owner','turnOwner'],['status','status'],['wait-until','waitUntil'],['waiting','waiting'],['execution','execution'],['phase','phase'],['round','round'],['mail','mail'],['result','result'],['difficulty','difficulty']])if(flags[flag]!==undefined)fields[field]=flags[flag];
+ if(action==='execute'&&flags['allow-old-runner']!==undefined){
+  if(flags.dispatch==null){
+   throw Object.assign(new Error('--allow-old-runner는 --dispatch와 함께 쓴다'),{exitCode:2});
+  }
+  if(typeof flags.dispatch!=='string'||!flags.dispatch.trim()){
+   throw Object.assign(new Error('--dispatch 지시문이 비어 있다'),{exitCode:2});
+  }
+  if(typeof flags['allow-old-runner']!=='string'||!flags['allow-old-runner'].trim()){
+   throw Object.assign(new Error('--allow-old-runner에는 이유가 필요하다 — 빈 이유는 예외가 아니다'),{exitCode:2});
+  }
+ }
  if(flags['body-file'])fields.body=fs.readFileSync(flags['body-file'],'utf8');
  if(action==='execute'&&(flags.assign!=null||flags.dispatch!=null)){
-  if(flags.assign==null)throw new Error('--dispatch는 --assign <역할>과 함께 쓴다');
+  if(typeof flags.assign!=='string'||!flags.assign.trim()){
+   throw Object.assign(new Error('--dispatch는 --assign <역할>과 함께 쓴다'),{exitCode:2});
+  }
+  if(flags.dispatch!=null&&(typeof flags.dispatch!=='string'||!flags.dispatch.trim())){
+   throw Object.assign(new Error('--dispatch 지시문이 비어 있다'),{exitCode:2});
+  }
   if(!RALLY_STEPS.has(flags.phase))throw new Error(`--assign은 implementation|fix|review|research 실행에만 쓴다 (${flags.phase}는 묶음에 들어가지 않는다)`);
   // 배정에서 거절될 본문이면 실행을 만들기 전에 막는다. 만든 뒤 실패하면 초안이 남고, 같은 명령을 고쳐 다시 치면
   // 초안이 하나 더 생겼다(2026-10-05 실측).
   if(readFirstPaths(fields.body).length===0)throw new Error("--assign 발령에는 지시문 본문 '읽고 시작할 것'에 읽을 문서를 절대경로로 최소 1개 적어야 한다(실행은 만들지 않았다). 예: '## 읽고 시작할 것' 아래에 '- /절대경로/저장소/AGENTS.md — 저장소 공통 규칙'.");
-  const before=new Set(store.get(key).executions.map(x=>x.key));
+  const target=store.get(key);
+  // 카드 배정(cards.update)이 판·역할 이름에 거는 것과 같은 검사다. 거기까지 가면 초안이 이미 만들어진 뒤다.
+  if(!isRoleName(flags.assign.trim()))throw new Error(`--assign 역할 이름에는 글자·숫자·_·-만 쓸 수 있다(실행은 만들지 않았다): ${flags.assign.trim()}`);
+  if(!target.board)throw new Error(`업무에 판(--board)이 없어 --assign으로 배정할 수 없다(실행은 만들지 않았다). 먼저 판을 적는다: kadan work update ${key} --revision ${target.revision} --board <판> --note <이유>`);
+  if(!isRoleName(target.board))throw new Error(`업무의 판 이름에는 글자·숫자·_·-만 쓸 수 있다(실행은 만들지 않았다): ${target.board}`);
+  const before=new Set(target.executions.map(x=>x.key));
   const work=store.change(key,action,fields,{revision:flags.revision,by,note:flags.note});
   try{return assignAndDispatch(store,work,before,flags,context);}
   catch(error){
    // 실행은 이미 등록됐다. 주소와 현재 상태를 알려 같은 명령의 재실행(실행 중복) 대신 이어서 처리하게 한다.
    const created=work.executions.find(x=>!before.has(x.key));
    if(created){
-    const card=new CardStore(home).get(created.key);
-    error.message+=` — 새 실행 ${created.key}는 이미 등록됐다(상태 ${card?.status??'모름'}). 같은 명령을 다시 치면 실행이 하나 더 생긴다. 이 실행을 card update/send --task로 이어가거나 card update --status cancelled로 정리하라.`;
+    let card=null;try{card=new CardStore(home).get(created.key);}catch{}
+    const next=mayHaveArrived(error.delivery)
+     ?`지시를 다시 보내지 말고 kadan read ${error.dispatchTarget?.role}로 창을 먼저 확인하라.`
+     :'이 실행을 card update/send --task로 이어가거나 card update --status cancelled로 정리하라.';
+    error.message+=` — 새 실행 ${created.key}는 이미 등록됐다(상태 ${card?.status??'모름'}). 같은 명령을 다시 치면 실행이 하나 더 생긴다. ${next}`;
+    if(error.dispatchTarget&&!mayHaveArrived(error.delivery)){
+     error.message+=`\n${notSentLine(error.dispatchTarget,created.key,error.code)}`;
+    }
    }
    throw error;
   }
  }
- return store.change(key,action,fields,{revision:flags.revision,by,note:flags.note});
+ const changed=store.change(key,action,fields,{revision:flags.revision,by,note:flags.note});
+ return action==='update'&&flags.preset!==undefined?withRelaunchPreview(changed,context):changed;
+}
+
+// 업무 프리셋을 바꾼 뒤, 이 업무에 붙은 살아 있는 작업자·검수자 가운데 다시 띄워야 할 것을 덧붙인다(막지 않는다).
+// 업무 기록을 쓴 뒤(트랜잭션 밖)에 계산하고, 계산이 실패해도 업무 수정 결과는 그대로다. 바닥을 받은 호출(CLI)에서만 한다.
+function withRelaunchPreview(work,{home,floor}){
+ if(!floor||(work.history.at(-2)?.preset??null)===(work.preset??null))return work;
+ let preview;
+ try{preview=relaunchPreview({home,floor,workKey:work.key});}
+ catch(error){preview={error:error.message};}
+ for(const line of relaunchLines(preview))process.stderr.write(`${line}\n`);
+ return {...work,relaunchPreview:preview};
 }

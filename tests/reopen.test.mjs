@@ -15,6 +15,7 @@ import {collectRoles} from '../src/watch-roles.mjs';
 import {settingsWith, TABLE} from './helpers/runner-table.mjs';
 import {inspectDispatchRunnerGuard} from '../src/dispatch-runner-guard.mjs';
 import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
+import {writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 
 // 가짜 바닥으로 reopen 본체의 순서와 거절을 시험한다. 실제 tmux·CLI 왕복은 stop-reopen-tmux.test.mjs.
 const ID = '0197aaaa-1111-4222-8333-444455556666', OTHER = '0197bbbb-1111-4222-8333-444455556666';
@@ -50,7 +51,8 @@ test('reopen은 마지막 stop의 번호로 같은 대화·작업 폴더·실행
   const f = fixture();
   const result = f.run();
   assert.deepEqual(f.log.map(([kind]) => kind), ['create', 'window', 'record', 'register']);
-  assert.deepEqual(f.log[0][1], {session: 'kadan-w', role: 'w', cwd: f.cwd, cmd: `${CLAUDE} --resume ${ID}`});
+  assert.deepEqual(f.log[0][1], {session: 'kadan-w', role: 'w', home: f.home, cwd: f.cwd,
+    cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'worker'});
   const started = f.entries.at(-1);
   assert.equal(started.kind, 'start');
   assert.equal(started.cmd, `${CLAUDE} --resume ${ID}`);
@@ -403,4 +405,81 @@ test('난이도: reopen으로 연 어려운 일 세션은 worker-hard 자리와 
   const other = check('claude-opus-5-5');
   assert.equal(other.result, 'reject'); assert.equal(other.code, 'runner-or-model');
   assert.match(other.message, /어려운 일 작업자 자리/);
+});
+
+// 프리셋 분리 PR A: `--as`(띄울 때 직접 지정)로 뜬 세션의 다시 열기. 기대값 표 A13.
+test('A13 reopen은 --as 표시와 프리셋 출처 칸을 이어 적고, 다시 연 세션의 발령이 as-choice 경고로 통과한다', () => {
+  const choice = {runner: 'claude', model: MODEL, effort: 'low'}, reviewFor = {role: 'wk', model: 'gpt-6-sol', family: 'gpt'};
+  const f = fixture({role: 'rv', profile: 'reviewer', startExtra: {launchSource: 'override', overrideKind: 'as', runnerChoice: choice,
+    overrideReason: '둘째 검수자', reviewFor, settingsRevision: 3, settingsPreset: 'P', presetSource: 'review-for', presetWorkKey: 'repo/w1',
+    compareMode: undefined, pickId: undefined}});
+  const settings = settingsWith();
+  settings.runners.claude.models = [{model: MODEL, efforts: ['low']}];
+  f.run({settings});
+  const started = f.entries.at(-1);
+  assert.equal(started.cmd, `${CLAUDE} --resume ${ID}`);
+  const cells = Object.fromEntries(['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason', 'reviewFor', 'presetSource', 'settingsPreset',
+    'presetWorkKey'].filter(key => key in started).map(key => [key, started[key]]));
+  assert.deepEqual(cells, {launchSource: 'override', overrideKind: 'as', runnerChoice: choice, overrideReason: '둘째 검수자', reviewFor,
+    presetSource: 'review-for', settingsPreset: 'P', presetWorkKey: 'repo/w1'});
+  const identity = inspectCardSendIdentity({entries: f.entries, session: f.session, currentPid: '200'});
+  const verdict = inspectDispatchRunnerGuard({home: f.home, role: f.role, session: f.session, profile: 'reviewer', phaseProfile: 'reviewer', identity,
+    readSettingsFn: () => settings});
+  assert.deepEqual([verdict.result, verdict.code], ['warn', 'as-choice'], JSON.stringify(verdict));
+});
+
+test('A13 지금과 같다: --as가 아닌 세션의 reopen은 launchSource·runnerChoice를 적지 않는다', () => {
+  const f = fixture({startExtra: {launchSource: 'override', overrideReason: '손 명령', runnerChoice: {runner: 'claude', model: MODEL, effort: 'low'},
+    compareMode: undefined, pickId: undefined}});
+  f.run();
+  const started = f.entries.at(-1);
+  for (const key of ['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason']) assert.equal(key in started, false, key);
+});
+
+// PR A 1라운드 수정(기대값 표 B2)
+test('B2 reopen: --as 세션의 모델이 막혔으면 세션을 만들기 전에 거절한다', () => {
+  const choice = {runner: 'claude', model: MODEL, effort: 'low'};
+  const startExtra = {launchSource: 'override', overrideKind: 'as', runnerChoice: choice, settingsRevision: 3, compareMode: undefined, pickId: undefined};
+  const settings = settingsWith();
+  settings.runners.claude.models = [{model: MODEL, efforts: ['low']}, {model: 'claude-ok', efforts: ['low']}];
+  settings.blocked = [{model: MODEL, reason: '띄운 뒤 막음'}];
+  // 설정값(작업자 값)은 막히지 않은 다른 모델이다: 안내가 "설정값으로 새로 띄우세요"가 된다.
+  settings.presets.B.roles.worker = {runner: 'claude', model: 'claude-ok', effort: 'low'};
+  const f = fixture({startExtra});
+  assert.throws(() => f.run({settings}), error => /직접 지정\(--as\)/.test(error.message) && /정책으로 막은 모델/.test(error.message)
+    && /설정값으로/.test(error.message));
+  assert.equal(f.created(), false);
+  // 설정값도 같은 막힌 모델이면(C2) 설정값으로 새로 띄우라고 하지 않고 설정을 바꾸라고 안내한다.
+  const both = structuredClone(settings);
+  both.presets.B.roles.worker = choice;
+  assert.throws(() => fixture({startExtra}).run({settings: both}), error => /설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요/.test(error.message)
+    && !/설정값으로 새로 띄우세요/.test(error.message));
+  // --as가 아닌 세션은 지금처럼 다시 열린다.
+  const plain = fixture({startExtra: {compareMode: undefined, pickId: undefined}});
+  plain.run({settings});
+  assert.equal(plain.created(), true);
+});
+
+test('자유 세션(solo)을 다시 열면 Stop 훅을 붙이지 않고, 프로필은 세션 환경값으로 넘긴다', () => {
+  const worker = fixture();
+  writeClaudeSettings(worker.home);
+  worker.run();
+  assert.match(worker.log[0][1].cmd, /^claude --settings /, '대조: 작업자는 붙는다');
+  assert.equal(worker.log[0][1].roleProfile, 'worker');
+  const solo = fixture({role: 'memo-free', profile: 'solo'});
+  writeClaudeSettings(solo.home);
+  solo.run();
+  assert.deepEqual(solo.log[0][1], {session: 'kadan-memo-free', role: 'memo-free', home: solo.home, cwd: solo.cwd,
+    cmd: `${CLAUDE} --resume ${ID}`, roleProfile: 'solo'});
+  assert.equal(solo.entries.at(-1).roleProfile, 'solo');
+  assert.equal(solo.entries.at(-1).cmd, `${CLAUDE} --resume ${ID}`);
+});
+
+test('Stop 훅 설정은 넘긴 home의 것만 붙인다: 다른 홈에만 있으면 붙이지 않는다', t => {
+  const {path: file} = writeClaudeSettings(process.env.KADAN_HOME);
+  t.after(() => fs.rmSync(file, {force: true}));
+  const cmdOf = f => { f.run(); return f.log.find(([kind]) => kind === 'create')[1].cmd; };
+  assert.doesNotMatch(cmdOf(fixture()), /--settings/, '원장 홈의 설정을 붙이지 않는다');
+  const own = fixture(), {path: mine} = writeClaudeSettings(own.home);
+  assert.ok(cmdOf(own).startsWith(`claude --settings '${mine}' `));
 });

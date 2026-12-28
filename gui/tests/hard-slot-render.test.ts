@@ -45,7 +45,8 @@ const render = (child: unknown) => renderToStaticMarkup(React.createElement(AppC
 test("요약표: 값이 없는 설정(기본)도 예외 없이 그려지고 어려운 일 줄은 작업자와 같음으로 보인다", () => {
   const data = dataOf("empty");
   const html = render(React.createElement(RunnerSummary, { data }));
-  const order = [...html.matchAll(/<th>([^<]+)<\/th><td>/g)].map(m => m[1]);
+  // PR 3b: 표가 둘이다(위 기계 공통, 아래 업무 프리셋). 어려운 일 작업자 줄은 아래 표에서 작업자 줄 바로 다음이다.
+  const order = [...html.slice(html.indexOf('class="preset-section"')).matchAll(/<th>([^<]+)<\/th><td>/g)].map(m => m[1]);
   assert.deepEqual(order.slice(0, 3), ["작업자", "어려운 일 작업자", "검수자"], "작업자 줄 바로 다음");
   assert.match(html, /비어 있음 — 작업자와 같음/);
   assert.doesNotMatch(html, /폴백 없음/);
@@ -166,7 +167,8 @@ test("시니어 '지금 값'은 옆으로 잇지 않고 대체 후보와 같은 
   assert.equal(summaryCells(data, "worker").seniors, null);
   for (const html of [render(React.createElement(RunnerSummary, { data })), editor(data)]) {
     assert.match(html, /<td><ol><li>codex \/ gpt-test \/ high<\/li><li>codex \/ gpt-test2<\/li><\/ol><button type="button" class="row-command">/);
-    assert.doesNotMatch(html, /codex \/ gpt-test \/ high \+ codex/, "옆으로 이은 글은 없다");
+    // PR 3b: 접힌 기계 공통 요약 줄(한 줄)은 값을 옆으로 잇는다. 표의 '지금 값' 칸은 그대로 번호 목록이다.
+    assert.doesNotMatch(html.replace(/<summary>[\s\S]*?<\/summary>/g, ""), /codex \/ gpt-test \/ high \+ codex/, "표에는 옆으로 이은 글이 없다");
   }
 });
 
@@ -253,7 +255,9 @@ test("비서 줄: 값이 없으면 비어 있음으로 보이고 대체 후보�
   assert.equal(cells.note, "없음 (대체 후보를 두지 않습니다)");
   assert.equal(cells.commandTitle, "다시 열 때 동작 보기");
   const html = render(React.createElement(RunnerSummary, { data }));
-  assert.equal([...html.matchAll(/<th>([^<]+)<\/th><td>/g)].map(m => m[1]).at(-1), "비서", "표의 맨 아래 줄");
+  // PR 3b: 비서 줄은 위 표(기계 공통)의 맨 아래 줄이다.
+  const upper = html.slice(0, html.indexOf('class="preset-section"'));
+  assert.equal([...upper.matchAll(/<th>([^<]+)<\/th><td>/g)].map(m => m[1]).at(-1), "비서", "위 표의 맨 아래 줄");
   assert.match(html, /<button type="button" class="row-command">다시 열 때 동작 보기<\/button><dialog class="command-dialog" aria-label="비서 다시 열 때 동작 보기"><h3>비서 · 다시 열 때 동작<\/h3><h4>지금 값<\/h4><code>비어 있음 — 저장된 명령 그대로 다시 연다<\/code>/);
   assert.equal([...html.matchAll(/<button type="button" class="row-command">발령 명령 보기<\/button>/g)].length, Object.keys(roles).length, "다른 줄의 버튼 글은 그대로");
   assert.doesNotMatch(html, /undefined|NaN/);

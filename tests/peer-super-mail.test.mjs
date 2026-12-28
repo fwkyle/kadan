@@ -137,6 +137,7 @@ test('미연결 질문도 놓치지 않으며 최종 답변·취소 뒤에는 �
   for (const end of [
     {kind:'send', mailId:'a1', by:'k-super', role:'r-super', replyTo:'q1', replyFinal:true},
     {kind:'mail-cancel', mailId:'q1', by:'r-super', role:'k-super'},
+    {kind:'mail-resolve', mailId:'q1', by:'k-super', role:'k-super', mode:'manual', reason:'답 없이 닫음'},
   ]) assert.deepEqual(peerResponsibilities([plain, end], parents), []);
   assert.deepEqual(peerResponsibilities([{...q, by:'r-worker'}], parents), []);
 });

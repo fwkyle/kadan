@@ -2,7 +2,7 @@ import { useContext, useEffect, useId, useState } from "react";
 import { save } from "../resource";
 import { EMPTY_EFFORT_NOTE, NO_EFFORT_NOTE, afterModelChange, afterRunnerChange, effortNeeded, effortProblem, forRole, listProblem } from "../effort-keep";
 import { listOf, ownPart } from "../runner-draft";
-import { seniorPreview } from "../runner-preview";
+import { secretaryPreview, seniorPreview } from "../runner-preview";
 import { AppContext, ErrorMessage } from "../ui";
 import { ModelRegister } from "./ModelRegister";
 import type { Choice, Settings, RunnersData } from "./Runners";
@@ -29,6 +29,7 @@ export function RunnerForm({
   const context = useContext(AppContext),
     id = useId();
   // 감시 AI는 watch-judge.sh가, 시니어는 senior.sh가 codex exec로 부르므로 그 실행기만 보여 준다. 판정은 서버가 다시 한다.
+  // 비서 자리는 같은 대화로 다시 열 수 있는 실행기 목록(secretary.runners)을 보여 준다. 옛 서버 응답에는 목록이 없어 runner 하나로 대신한다.
   const runners =
     role === "watch" && data.watch
       ? [data.watch.runner]
@@ -37,7 +38,7 @@ export function RunnerForm({
         : role === "explain" && data.explain
           ? data.explain.runners
           : role === "secretary" && data.secretary
-            ? [data.secretary.runner]
+            ? (data.secretary.runners ?? [data.secretary.runner])
             : Object.keys(data.catalog);
   const initial = () =>
     fallback
@@ -53,6 +54,8 @@ export function RunnerForm({
     [dirty, setDirty] = useState(false),
     // 고치는 중인 줄의 자리(0부터). null이면 아래 선택 칸은 새 줄 추가용이다.
     [editing, setEditing] = useState<number | null>(null),
+    // 마지막으로 고른 즐겨찾기의 자리. 강도를 안 받는 줄에서 강도만 다른 즐겨찾기가 여럿이면 고른 쪽을 보이는 데만 쓴다.
+    [pickedFavorite, setPickedFavorite] = useState(-1),
     [busy, setBusy] = useState(false),
     [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -124,11 +127,13 @@ export function RunnerForm({
       (b) => b.model === model && blocks(b, role),
     );
   // 즐겨찾기로 세 칸을 함께 채운다. 프리셋 저장 전까지는 화면의 변경안이다.
+  // 강도를 넣을지는 서버와 같게 역할 기준으로 본다. 아니면 칸이 안 보이는 강도가 따라 들어가 저장이 거절된다.
   const pick = (fav: Choice) => {
+    setPickedFavorite(favorites.indexOf(fav));
     change({
       runner: fav.runner,
       model: fav.model,
-      effort: data.catalog[fav.runner]?.needsEffort ? fav.effort || "" : "",
+      effort: effortNeeded(data.catalog[fav.runner], role) ? fav.effort || "" : "",
     });
   };
   const usable = (fav: Choice) =>
@@ -136,12 +141,13 @@ export function RunnerForm({
     Boolean(
       data.catalog[fav.runner]?.models.some((m) => m.model === fav.model),
     ) && !blockedFor(fav.model);
-  const favoriteIndex = favorites.findIndex(
-      (f) =>
-        f.runner === choice.runner &&
-        f.model === choice.model &&
-        (f.effort || "") === (choice.effort || ""),
-    ),
+  // 강도를 안 받는 줄은 고를 때 강도를 뺐으므로(pick) 비교에서도 뺀다.
+  const matchesChoice = (f?: Choice) =>
+    f !== undefined &&
+    f.runner === choice.runner &&
+    f.model === choice.model &&
+    (!effortNeeded(data.catalog[f.runner], role) || (f.effort || "") === (choice.effort || ""));
+  const favoriteIndex = matchesChoice(favorites[pickedFavorite]) ? pickedFavorite : favorites.findIndex(matchesChoice),
     isFavorite = favoriteIndex >= 0;
   const addFavorite = async () => {
     setBusy(true);
@@ -385,8 +391,7 @@ export function RunnerForm({
                   : role === "explain"
                     ? "실행기 표의 exec 틀로 한 번 호출 (실행기 이름은 코드에 없음)"
                     : role === "secretary"
-                    ? "비서를 다시 열 때 저장된 명령의 모델·강도만 바꿈: " +
-                      `--model ${choice.model}${choice.effort ? ` -c model_reasoning_effort="${choice.effort}"` : ""}`
+                    ? secretaryPreview(choice, data.secretary?.runner ?? "")
                     : spec?.spawn
                     .replaceAll("{model}", choice.model)
                     .replaceAll("{effort}", choice.effort || "")}

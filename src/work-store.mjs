@@ -2,13 +2,52 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isUserActor} from './actors.mjs';
 import {randomUUID} from 'node:crypto';
-import {assertWritable,storageMode,storageSnapshot,transaction,readStream,appendStream,listStreams} from './storage.mjs';
+import {assertWritable,storageMode,storageSnapshot,storageVersion,transaction,readStream,appendStream,listStreams,
+ prepareOutsideLock} from './storage.mjs';
+import {rowsAffect} from './ledger-delta.mjs';
 import {CardStore, checkDifficulty} from './card-store.mjs';
 import {buildCardCenter} from './card-center.mjs';
 import {readLedger} from './ledger.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
 import {readWatchWorkSummaries} from './work-watch-summary.mjs';
 import {parseWaitUntil,WAIT_UNTIL_FORMAT} from './wait-until.mjs';
+import {hasLineBreak,parseWaiting,WAITING_FORMAT} from './work-waiting.mjs';
+import {planCardClose,closeWorkCards} from './work-card-close.mjs';
+import {planReplyWaitClose,closeReplyWaits} from './work-reply-wait-close.mjs';
+import {readSettings} from './runner-settings.mjs';
+import {assertNotSoloAssignee,soloStartEntries} from './solo-guard.mjs';
+
+function validatePreset(home,value){
+ if(typeof value!=='string'||!value.trim())throw Object.assign(new Error('프리셋 이름을 적어주세요'),{exitCode:2});
+ const name=value.trim();
+ let settings;
+ try{settings=readSettings(home);}
+ catch(error){throw Object.assign(new Error(`실행 모델 설정을 읽을 수 없다: ${error.message}`),{exitCode:2});}
+ if(!settings)throw Object.assign(new Error('실행 모델 설정이 없다 — kadan runners init 먼저'),{exitCode:2});
+ if(!Object.hasOwn(settings.presets,name))throw Object.assign(new Error(`없는 프리셋: ${name}`),{exitCode:2});
+ return name;
+}
+// 업무를 만들 때 프리셋을 안 주면 그 시점의 기본(활성) 프리셋 이름을 업무에 고정한다(2026-11-27 [kyle] "새 업무부터").
+// 기본 프리셋을 바꿔도 이미 만든 업무의 떠 있는 작업자·검수자는 그대로 쓰고, 새로 만드는 업무부터 새 기본을 따른다.
+// 고정하지 않는 경우(지금처럼 preset 없이 만든다): 설정 파일이 없다, 비교 모드가 켜져 있다(적으면 start --work가 비교 예약을
+// 건너뛴다), 설정을 읽지 못한다(고정 때문에 업무 생성이 새로 실패하면 안 된다), 기본 프리셋에 작업자·검수자 값이 다 있지 않다
+// (값이 빈 프리셋을 고정하면, 지금은 "역할 값 없음"으로 검사 없이 가던 발령이 지정 프리셋 규칙에 따라 거절된다).
+export function activePresetToPin(home){
+ let settings;
+ try{settings=readSettings(home);}catch{return null;}
+ if(!settings||settings.compare?.enabled===true)return null;
+ const roles=settings.presets[settings.activePreset].roles;
+ return roles.worker&&roles.reviewer?settings.activePreset:null;
+}
+
+// 업무가 적어 둔 프리셋이 지금 설정에 없으면 사람이 읽는 경고 한 줄, 있으면 null. 던지지 않는다.
+function missingPresetWarning(home,work){
+ if(!work.preset)return null;
+ let why=null;
+ try{const settings=readSettings(home);if(!settings)why='실행 모델 설정이 없다';else if(!Object.hasOwn(settings.presets,work.preset))why=`프리셋 ${work.preset}이(가) 없다`;}
+ catch(error){why=`실행 모델 설정을 읽을 수 없다(${error.message})`;}
+ return why&&`${why} — 이 업무의 발령은 프리셋 ${work.preset} 기준이라 거절된다. kadan work update ${work.key} --revision ${work.revision} --preset <이름|""> --note <이유>로 바꾼다`;
+}
 
 export const workPhases={implementation:'구현',review:'검수',fix:'수정',release:'배포·연결',research:'조사',other:'기타'};
 // 보류(archived)는 시작 전에 미뤄 둔 카드라 끝이 아니다(status-labels.mjs·docs/card-center.md).
@@ -43,6 +82,28 @@ export class WorkStore {
   if(storageMode(this.home)==='none')return [];
   return listStreams(this.home,'works/').filter(s=>s.endsWith('/events.jsonl')).map(s=>{const {history,...latest}=this.get(s.slice(6,-13));return latest;});
  });}
+ // list().filter(match)와 같은 업무를 같은 순서로 준다. 현재값(heads)으로 먼저 거르고, 고른 업무만 이력 전체를 검증해 읽는다.
+ // 모든 업무에서 확인하는 것: 현재값의 주소·순번·실행 목록·우편 목록, 이력 마지막 줄의 순번·내용과 같은지(기본키로 한 줄).
+ // 확인하지 않는 것은 하나다: 걸러진 업무의 이력 중간 손상. list()는 다른 업무 하나가 깨져도 멈추지만 여기서는 멈추지 않는다.
+ // work list와 work create(열린 업무 수)가 쓴다.
+ // 업무가 10배면: 현재값 읽기만 업무 수에 비례하고, 이력 읽기는 고른 업무에만 비례한다.
+ listMatching(match){return storageSnapshot(this.home,db=>{
+  if(!db)return [];
+  const damaged=()=>{throw new Error('업무 이력 손상');};
+  const parse=text=>{try{return JSON.parse(text);}catch{return damaged();}};
+  const valid=(head,row)=>head&&typeof head==='object'&&keyStream(head.key)===row.stream&&head.revision===row.seq&&
+   Array.isArray(head.executions)&&Array.isArray(head.mailRefs)&&row.current===1;
+  // 현재값은 이력의 마지막 줄 사본이다. 어긋나면 옛 상태로 걸러 목록에서 조용히 빠질 수 있으므로 거절한다.
+  // 대상 이름은 list()와 같다(works/로 시작하고 /events.jsonl로 끝남). 업무 주소가 아닌 이름도 골라 아래에서 거절한다.
+  return db.prepare(`SELECT h.stream,h.seq,h.payload,(SELECT e.seq=h.seq AND e.payload=h.payload FROM events e
+    WHERE e.stream=h.stream ORDER BY e.seq DESC LIMIT 1) AS current
+   FROM heads h WHERE h.stream>='works/' AND h.stream<'works0' AND h.stream GLOB '*/events.jsonl'
+   ORDER BY h.stream`).all().flatMap(row=>{
+   const head=parse(row.payload);
+   if(!valid(head,row))damaged();
+   return match(head)?[this.get(head.key)]:[];
+  });
+ });}
  // 감시 전용 요약: 판정에 필요한 이력만 남긴다. 상세 화면·변경 기록은 기존 list/get을 쓴다.
  listWatch(){
   return storageMode(this.home)==='none'?this.list():readWatchWorkSummaries(this.home,keyStream);
@@ -50,35 +111,78 @@ export class WorkStore {
  locked(fn){
   assertWritable(this.home);return transaction(this.home,fn);
  }
- create({key,title,goal,scope,acceptance,owner,repoPath,board='',by='사람'}){
+ create({key,title,goal,scope,acceptance,owner,repoPath,board='',preset,by='사람'}){
   return this.locked(()=>{
    const stream=keyStream(key);if(readStream(this.home,stream,{optional:true}).length)throw new Error('이미 있는 업무 ID');
    if(typeof repoPath!=='string'||!path.isAbsolute(repoPath)||!fs.statSync(repoPath).isDirectory())throw new Error('저장소 절대경로 필요');
-   const record={key,repo:key.split('/')[0],id:key.split('/')[1],repoPath,title:required(title,'업무 제목',200),goal:required(goal,'약속한 결과'),scope:required(scope,'전체 대상 범위'),acceptance:required(acceptance,'완료 조건'),owner:required(owner,'책임 감독',160),board:String(board),status:'open',executions:[],mailRefs:[],progress:'',nextAction:'',turnOwner:'',result:'',revision:1,at:new Date().toISOString(),by,note:'업무 등록',action:'create'};
+   const validatedPreset=preset===undefined?undefined:validatePreset(this.home,preset);
+   // 자동으로 고정한 것만 presetAuto를 남긴다(사람이 --preset으로 준 것과 구분). 이 칸은 저장소가 정하고 호출자 입력으로 받지 않는다.
+   const auto=validatedPreset?null:activePresetToPin(this.home);
+   const pinned=validatedPreset?{preset:validatedPreset}:auto?{preset:auto,presetAuto:true}:{};
+   const record={key,repo:key.split('/')[0],id:key.split('/')[1],repoPath,title:required(title,'업무 제목',200),goal:required(goal,'약속한 결과'),scope:required(scope,'전체 대상 범위'),acceptance:required(acceptance,'완료 조건'),owner:required(owner,'책임 감독',160),board:String(board),...pinned,status:'open',executions:[],mailRefs:[],progress:'',nextAction:'',turnOwner:'',result:'',revision:1,at:new Date().toISOString(),by,note:'업무 등록',action:'create'};
+   // 자유 세션(solo)은 업무 책임자가 될 수 없다. 명령·대시보드 폼이 모두 이 저장소를 지나므로 여기서 한 번 막는다(쓰기 전).
+   assertNotSoloAssignee({home:this.home,role:record.owner,what:'업무 책임(owner)을 맡길'});
    appendStream(this.home,stream,record);return this.get(key);
   });
  }
- change(key,action,fields,opts={}){return this.locked(()=>this.#change(this.get(key),action,fields,opts));}
+ // 마감(complete·cancel)은 업무 기록이 저장된 뒤, 잠금 밖에서 그 업무의 열린 실행 카드를 닫고 결과를 cardClose로 더한다.
+ // CLI와 대시보드 마감이 같은 길이다. 카드 닫기가 실패해도 마감은 되돌리지 않는다(cardClose.failed).
+ // 같은 경계에서 그 업무가 직접 소유한 답 대기 우편도 '답 없이 닫힘'으로 닫는다(replyWaitClose, work-reply-wait-close.mjs).
+ change(key,action,fields,opts={}){
+  let close=null;
+  const onClosePlan=(plan,version,reply)=>{close={plan,version,reply};};
+  let presetWarning=null;
+  const saved=this.locked(()=>{
+   const work=this.#change(this.get(key),action,fields,{...opts,onClosePlan,mailTurn:false});
+   // 다시 연 업무의 프리셋이 그사이 지워졌을 수 있다(닫힌 업무만 쓰는 프리셋은 지울 수 있다). 닫힌 업무는 수정할 수 없어
+   // 다시 열기를 거절하면 막다른 길이므로 그대로 열고, 같은 트랜잭션 안에서 확인해 경고만 남긴다.
+   if(action==='reopen')presetWarning=missingPresetWarning(this.home,work);
+   return work;
+  });
+  if(presetWarning)return {...saved,presetWarning};
+  if(!close)return saved;
+  const cardClose=closeWorkCards(this.home,close.plan,{workKey:key,action,by:opts.by??'사람',version:close.version});
+  // 답 대기 후보 고르기(우편 투영)는 쓰기 잠금이 풀린 뒤에 한다. 재료는 마감 관문이 이미 읽은 원장·카드다.
+  const {work,entries,cards,closedRevision}=close.reply;
+  const replyWaitClose=closeReplyWaits(this.home,planReplyWaitClose(work,entries,cards),
+   {workKey:key,action,by:opts.by??'사람',closedRevision});
+  return {...saved,cardClose,replyWaitClose};
+ }
  // 우편 차례 반환 전용: 잠금 안에서 읽은 최신 업무로 decide가 {turnOwner,by,note}를 정하면 그 revision을 명시해 turnOwner만 쓴다.
+ // prepare는 decide가 쓸 무거운 읽기(확정 인계)다. 잠금 밖에서 먼저 하고,
+ // 인계가 붙었을 때만 잠금 안에서 다시 한다(업무는 어차피 잠금 안에서 최신을 읽는다). 없으면 미리 할 일이 없다.
  // 던지면 쓰지 않는다. revision 검사를 건너뛰는 길이 아니라, 잠금 안에서 읽은 값으로 검사하는 꼴이다(공개 change를 잠금 안에 다시 부르면 이중 잠금).
- changeTurnOwner(key,decide){
+ // initial: 부르는 쪽이 이미 읽어 둔 prepare 결과(prepareOutsideLock의 initial과 같다).
+ changeTurnOwner(key,decide,prepare=null,{initial=null}={}){
+  const affects=(rows,context)=>rowsAffect(rows,context,{ignore:['start','stop']});
+  const prepared=prepare?prepareOutsideLock(this.home,prepare,{affects,initial}):()=>undefined;
   return this.locked(()=>{
-   const current=this.get(key),{turnOwner,by,note}=decide(current);
-   return this.#change(current,'update',{turnOwner},{revision:current.revision,by,note});
+   const current=this.get(key),{turnOwner,by,note}=decide(current,prepared());
+   // 우편 차례 반환은 solo 검사를 여기서 다시 하지 않는다: 업무 연결 우편은 보내기 전에 이미 읽은 원장으로 solo 수신자를 거절한다
+   // (commands/send.mjs·cli-guarded-send.mjs). 잠금 안에서 원장을 더 읽지 않는 이 길의 약속을 지킨다.
+   return this.#change(current,'update',{turnOwner},{revision:current.revision,by,note,mailTurn:true});
   });
  }
- #change(current,action,fields,{revision,by='사람',note}={}){
+ #change(current,action,fields,{revision,by='사람',note,onClosePlan,mailTurn=false}={}){
   {
    const {history,...old}=current,key=current.key;
    if(Number(revision)!==current.revision)throw new Error('업무가 변경됨: 새로 읽고 다시 저장');
    note=required(note,'변경 이유');
    const next={...old,executions:old.executions.map(x=>({...x})),mailRefs:[...old.mailRefs],revision:old.revision+1,at:new Date().toISOString(),by,note,action};
    if(['done','cancelled'].includes(old.status)&&action!=='reopen')throw new Error('종료한 업무입니다. 이유를 남기고 다시 열어주세요');
+   let closePlan=null,replyInput=null;
    if(action==='update'){
-    const {waitUntil,...plain}=fields;
+    const {waitUntil,preset,waiting,...plain}=fields;
     for(const [field,value] of Object.entries(plain)){
      if(!['title','goal','scope','acceptance','owner','board','progress','nextAction','turnOwner','status'].includes(field)||typeof value!=='string'||value.length>12000)throw new Error('잘못된 업무 수정 항목');
      next[field]=value.trim();
+    }
+    if(preset!==undefined){
+     if(typeof preset!=='string')throw Object.assign(new Error('--preset에는 프리셋 이름(비우려면 "")이 필요합니다'),{exitCode:2});
+     if(preset==='')delete next.preset;
+     else next.preset=validatePreset(this.home,preset);
+     // 사람이 프리셋을 바꾸거나 비웠으면 더는 자동 고정이 아니다.
+     delete next.presetAuto;
     }
     if(Object.hasOwn(fields,'turnOwner')){next.turnAt=next.at;next.turnBy=by;}
     // 대기 시각(보류와 별개의 칸): 열린 업무 하나가 그 시각까지 감독의 할 일이 아니게 한다. 틀리는 방향은 조용함이라 쓸 때도 엄격하다.
@@ -94,8 +198,32 @@ export class WorkStore {
       next.waitUntil=at.iso;next.waitUntilSetAt=next.at;
      }
     }
+    // 기다리는 것(--waiting): 업무당 한 칸. since는 적은 시각이다. 업무가 open을 벗어나면 비운다(complete·cancel·reopen은 아래에서).
+    // 검사는 모두 기록(appendStream) 앞이라 거절되면 revision도 그대로다.
+    if(next.status!=='open')delete next.waiting;
+    if(waiting!==undefined){
+     if(typeof waiting!=='string')throw Object.assign(new Error(`--waiting은 값이 필요합니다. ${WAITING_FORMAT}`),{exitCode:2});
+     // 비우기 값도 한 줄이어야 한다: none\n처럼 줄바꿈이 섞인 값이 trim에 지워져 칸을 비우지 않게 trim 전에 거절한다.
+     if(hasLineBreak(waiting)){
+      throw Object.assign(new Error(`--waiting은 한 줄이어야 합니다(줄바꿈 불가). ${WAITING_FORMAT}`),{exitCode:2});
+     }
+     if(waiting.trim()==='none')delete next.waiting;
+     else{
+      if(next.status!=='open')throw Object.assign(new Error('기다리는 것은 열린(open) 업무에만 적을 수 있습니다'),{exitCode:2});
+      const parsed=parseWaiting(waiting);
+      if(!parsed.ok)throw Object.assign(new Error(`${parsed.reason}. ${WAITING_FORMAT}`),{exitCode:2});
+      next.waiting={kind:parsed.kind,label:parsed.label,since:next.at};
+     }
+    }
     // 같은 이름으로 다시 지정해도 책임이 이 시각에 다시 붙은 사건이다(세대 판정, handover-state.mjs). 다른 수정은 올리지 않는다.
     if(Object.hasOwn(fields,'owner'))next.ownerAssignedAt=next.at;
+    // 자유 세션(solo)에게 책임·차례를 넘기지 않는다. 그 칸을 바꾸는 수정에서만 시작 기록을 한 번 좁게 읽는다(다른 수정은 읽지 않는다).
+    // 우편 차례 반환(mailTurn)은 보내는 쪽이 이미 막았으므로 읽지 않는다.
+    if(!mailTurn&&(Object.hasOwn(plain,'owner')||Object.hasOwn(plain,'turnOwner'))){
+     const starts=soloStartEntries(this.home);
+     if(Object.hasOwn(plain,'owner'))assertNotSoloAssignee({role:next.owner,entries:starts,what:'업무 책임(owner)을 맡길'});
+     if(Object.hasOwn(plain,'turnOwner'))assertNotSoloAssignee({role:next.turnOwner,entries:starts,what:'업무 차례(turnOwner)를 넘길'});
+    }
     for(const field of ['title','goal','scope','acceptance','owner'])required(next[field],field,['title','owner'].includes(field)?200:12000);
     if(!['open','hold'].includes(next.status))throw new Error('최종 완료는 업무 완료 확인으로 기록하세요');
    }else if(action==='link'||action==='execute'){
@@ -122,19 +250,28 @@ export class WorkStore {
     if(matches.length!==1)throw new Error('고유한 우편 ID 필요: 우편 없음 또는 같은 본문으로 여러 번 보냄');
     if(!next.mailRefs.includes(fields.mail))next.mailRefs.push(fields.mail);
    }else if(action==='complete'||action==='cancel'||action==='reopen'){
-    if(!(isUserActor(by)||by===effectiveWorkOwner(current,readLedger(this.home))))throw new Error('책임 감독 또는 사용자가 업무의 최종 결과를 확인해야 합니다');
+    // 담당 확인과 마감 관문이 같은 원장을 쓴다(마감 한 번에 원장 전체 읽기 한 번).
+    let ledger=null;const ledgerOnce=()=>ledger??=readLedger(this.home);
+    if(!(isUserActor(by)||by===effectiveWorkOwner(current,ledgerOnce())))throw new Error('책임 감독 또는 사용자가 업무의 최종 결과를 확인해야 합니다');
     if(action==='reopen'){
      if(!['done','cancelled'].includes(old.status))throw new Error('종료한 업무만 다시 열 수 있습니다');
-     next.status='open';next.result='';next.turnOwner=old.owner;delete next.waitUntil;delete next.waitUntilSetAt;next.turnAt=next.at;next.turnBy=by;
+     // 닫힌 동안 책임자 이름이 자유 세션(solo)이 됐으면 다시 열지 않는다(열면 solo가 책임·차례를 갖는다). 이미 읽은 원장만 본다.
+     for(const name of new Set([old.owner,effectiveWorkOwner(current,ledgerOnce())]))assertNotSoloAssignee({role:name,entries:ledgerOnce(),what:'업무 책임(owner)을 맡길'});
+     next.status='open';next.result='';next.turnOwner=effectiveWorkOwner(current,ledgerOnce());delete next.waitUntil;delete next.waitUntilSetAt;delete next.waiting;next.turnAt=next.at;next.turnBy=by;
     }else{
-     const cards=new CardStore(this.home).list(),entries=readLedger(this.home);
+     const cards=new CardStore(this.home).list(),entries=ledgerOnce();
      const center=buildCardCenter({cards,entries,tree:[],runtimeKnown:false});
      const unresolved=old.executions.filter(x=>{const card=center.cards.find(c=>c.key===x.key);return !card||card.ambiguous||!closableExecution(card);});
      if(unresolved.length)throw new Error(`끝나지 않은 실행 ${unresolved.length}건: ${unresolved.slice(0,3).map(x=>remainingText(x,center.cards.find(c=>c.key===x.key))).join(', ')}${unresolved.length>3?` 외 ${unresolved.length-3}건`:''}. 실행을 마치거나 취소하고, 담당을 바꿨다면 명시 인계 또는 완료 확정(kadan done)을 한 뒤 업무 결과를 확인하세요`);
-     next.result=required(fields.result,'최종 결과와 확인 근거');next.status=action==='complete'?'done':'cancelled';next.turnOwner='';delete next.waitUntil;delete next.waitUntilSetAt;
+     next.result=required(fields.result,'최종 결과와 확인 근거');next.status=action==='complete'?'done':'cancelled';next.turnOwner='';delete next.waitUntil;delete next.waitUntilSetAt;delete next.waiting;
+     closePlan=planCardClose(old.executions,center.cards);
+     replyInput={work:old,entries,cards};
     }
    }else throw new Error('알 수 없는 업무 변경');
-   appendStream(this.home,keyStream(key),next);return this.get(key);
+   appendStream(this.home,keyStream(key),next);
+   // 버전은 업무 기록을 쓴 뒤 같은 트랜잭션 안에서 적는다: 커밋 전에는 끼어들 수 없고, 그 뒤에 붙는 줄은 모두 버전을 올린다.
+   if(closePlan)onClosePlan?.(closePlan,storageVersion(this.home),{...replyInput,closedRevision:next.revision});
+   return this.get(key);
   }
  }
 }

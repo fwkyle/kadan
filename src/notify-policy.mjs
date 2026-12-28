@@ -7,7 +7,8 @@
 // 결정 요청·해결 고치기(decision-request|answer|cancel)는 항상 (a)다.
 const DECISION = /^decision-(request|answer|cancel)$/;
 // 되살리기(revive)에서 kyle 조치가 필요한 멈춤. 키는 revive.mjs가 붙인다. 조용한 '다시 띄움'(ring false, 키 없음)은 소식이라 뺀다.
-const REVIVE_STOP = /^revive-(corrupt|stuck|capped)(:|$)/;
+// held: 띄우기 직전 가드가 무인 복원을 보류한 대상(로그인 확인이 안 된 agy 비서). kyle이 확인하고 kadan up을 쳐야 풀린다.
+const REVIVE_STOP = /^revive-(corrupt|stuck|capped|held)(:|$)/;
 // 알림밀림(alertKind) 중 새 글을 만들지 않는 사유(holdCode). 사람이 그 창에서 입력 중이라 밀린 것이고,
 // 5번 밀리면 입력 보호를 건너뛰어(슈퍼감독 창은 마지막 입력 뒤 30초만 기다려) 스스로 풀린다. 그 밖의 사유(신뢰 승인 화면·herdr 준비 안 됨·스크롤·상태 모름)와
 // 사유를 모르는 밀림은 사람 조치가 필요할 수 있어 새 글로 유지한다(PR #192 검수 F1).
@@ -18,6 +19,13 @@ const SELF_RESOLVING_HOLDS = new Set([
 ]);
 // 알림밀림 경보가 새 글 대상인지. 감시기가 사유 변화를 새 경보로 볼지 정할 때도 같은 판단을 쓴다.
 export const holdPosts = alert => postPolicy({kind: 'alert', alertKind: '알림밀림', holdCode: alert?.holdCode}).post;
+
+// kyle에게 새 경보 알림이 나가도 비서 우편함 사본을 만들지 않는 경보 종류(alertKind). 기계 수치(프로세스·자원·기기 메모리)는
+// 비서가 kyle에게 설명할 거리가 아니라 kyle이 바로 보는 것이다. 알림 자체는 그대로 나간다.
+export const NO_SECRETARY_COPY_KINDS = new Set(['프로세스', '자원', '기기메모리']);
+// 놀고 있음은 최상위 감독(관계표 상위가 비서·@user)일 때만 사본이 없다. 호출하는 쪽이 opts.topSupervisor로 알린다.
+// 상위가 없어 kyle까지 올라온 일반 감독의 놀고 있음은 지금처럼 사본을 남긴다.
+export const NO_SECRETARY_COPY_TOP_KIND = '놀고 있음';
 
 // notifyUser를 부르는 모든 종류(kind). 새 종류를 쓰면 여기와 docs/user-notify.md 표에 올려야 한다(tests/notify-policy.test.mjs가 소스와 대조한다).
 export const KNOWN_KINDS = ['alert', 'alert-update', 'alert-resolved', 'decision-request', 'decision-answer', 'decision-cancel', 'decision-proceed', 'revive', 'mail', 'handover', 'autopilot-summary'];

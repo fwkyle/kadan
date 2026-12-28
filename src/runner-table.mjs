@@ -58,7 +58,13 @@ export function execCommand(settings, runner, {model, effort, prompt, cwd}) {
   return {command, stdin: inArgs ? '' : text, env: inArgs ? {[EXEC_PROMPT_ENV]: text} : {}, field: settings.runners[runner].execField || null};
 }
 
-const shellWord = word => /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
+// 낱말 하나를 셸에 다시 쓸 글로. 작은따옴표는 '"'"'로 잇는다(commandWords는 따옴표 밖 역슬래시를 읽지 못한다).
+// `이름=값`은 값만 감싼다: 앞붙임 환경 변수를 통째로 감싸면 셸이 실행할 명령 이름으로 읽는다(2026-12-26 F04).
+const shellWord = word => {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(word)) return word;
+  const name = word.match(/^[A-Za-z_][A-Za-z0-9_]*=/)?.[0] ?? '';
+  return `${name}'${word.slice(name.length).replaceAll("'", `'"'"'`)}'`;
+};
 
 // resume(또는 fork) 틀 = spawn 틀 + 뒤에 붙는 대화 인자. 그 꼬리(낱말 목록)를 돌려준다. 이 모양이 아니면 거절.
 export const resumeTail = (settings, runner) => tailOf(settings, runner, 'resume');
@@ -275,23 +281,57 @@ function expandHome(value, homeDir) {
   return value.startsWith('~/') ? path.join(homeDir, value.slice(2)) : value;
 }
 
-// 경로 한 칸(세그먼트)에만 `*`를 허용하는 존재 확인.
-function existsWithGlob(pattern) {
-  let current = ['/'];
+// open-file의 pattern·evidence 정규식이 `^~/`로 시작하면 그 자리를 사용자 홈 폴더(글자 그대로)로 바꾼다(stored·path의 `~/`와 같은 뜻).
+// 표에 개인 경로를 적지 않고도 "홈 아래 이 폴더의 파일만"으로 고정할 수 있다. 그렇게 시작하지 않는 정규식은 글자 하나 바뀌지 않는다.
+const HOME_ANCHOR = '^~/';
+function homePattern(pattern, homeDir) {
+  if (!pattern.startsWith(HOME_ANCHOR)) return pattern;
+  return `^${homeDir.replace(/\/+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/${pattern.slice(HOME_ANCHOR.length)}`;
+}
+
+// 경로 한 칸(세그먼트)에만 `*`를 허용하는 찾기. 맞는 경로를 모두 돌려준다(없으면 빈 배열).
+// 비용: `*` 칸마다 폴더 나열 1번 + 그 뒤 칸에서 후보마다 존재 확인 1번(후보 수 = 그 폴더의 항목 수).
+// strict: "없음이 확정"(ENOENT·ENOTDIR)만 없음으로 본다. 하나도 찾지 못했는데 그 밖의 오류(권한 없음 등)로 보지 못한
+// 자리가 있으면 처음 만난 그 오류를 그대로 던진다 — 부르는 쪽이 "없음"과 "확인 못 함"을 가른다. 하나라도 찾으면 던지지 않는다.
+// 기본(strict 아님)은 모든 오류를 없음으로 삼는다(끄기·재시작·인계의 대화 번호 조회가 이 기본을 쓴다).
+const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
+export function globPaths(pattern, {strict = false} = {}) {
+  let current = ['/'], blocked = null;
+  const missed = error => { if (strict && !ABSENT.has(error?.code)) blocked ??= error; };
   for (const segment of pattern.split('/').filter(Boolean)) {
     const next = [];
     for (const dir of current) {
-      if (!segment.includes('*')) { const full = path.join(dir, segment); if (fs.existsSync(full)) next.push(full); continue; }
-      const re = new RegExp(`^${segment.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);
+      if (!segment.includes('*')) {
+        const full = path.join(dir, segment);
+        if (!strict) { if (fs.existsSync(full)) next.push(full); continue; }
+        try { fs.statSync(full); next.push(full); } catch (error) { missed(error); }
+        continue;
+      }
+      const quoted = segment.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'));
+      const re = new RegExp(`^${quoted.join('[^/]*')}$`);
       let names = [];
-      try { names = fs.readdirSync(dir); } catch { /* 없는 폴더는 후보 없음 */ }
+      try { names = fs.readdirSync(dir); } catch (error) { missed(error); /* 없는 폴더는 후보 없음 */ }
       for (const name of names) if (re.test(name)) next.push(path.join(dir, name));
     }
-    if (!next.length) return false;
+    if (!next.length) {
+      if (blocked) throw blocked;
+      return [];
+    }
     current = next;
   }
-  return true;
+  return current;
 }
+// 경로 한 칸(세그먼트)에만 `*`를 허용하는 존재 확인.
+export const existsWithGlob = pattern => globPaths(pattern).length > 0;
+// 엄격한 존재 확인: 없음이 확정일 때만 false다. 권한 오류처럼 확인하지 못했으면 던진다(globPaths strict).
+export const existsWithGlobStrict = pattern => globPaths(pattern, {strict: true}).length > 0;
+
+// 대화가 아직 없어서(첫 입력 전·미저장) 못 찾은 거절에만 conversationAbsent 표시를 단다. 여러 개·형식 불일치 같은 다른 거절과
+// 가르려는 것이고(방금 띄운 비서의 kadan up 안내가 쓴다), 문구와 거절 자체는 그대로다.
+const notYet = message => Object.assign(new Error(message), {conversationAbsent: true});
+// 하나로 확정하지 못한 거절에 그때 본 대화 번호 묶음(seenConversations)을 실어 준다. 문구와 거절 자체는 그대로다.
+// 쓰는 곳: 밖에서 대화 번호로 가리킨 kadan take가 "이 역할이 연 흔적 가운데 그 번호가 있는가"를 가른다(solo-guard.mjs soloTakeConflict).
+const withSeen = (error, seen) => Object.assign(error, {seenConversations: [...new Set(seen)].filter(id => typeof id === 'string')});
 
 // deps: pids, openFiles(), readJson(경로), processStartedAt(pid)(Unix ms), tmuxLocation, homeDir, exists(패턴)
 // 0개·여러 개·형식 불일치는 모두 거절한다. "가장 최근" 같은 추측은 없다.
@@ -300,14 +340,14 @@ export function findConversation(spec, deps) {
   const homeDir = deps.homeDir ?? os.homedir();
   let id;
   if (spec.kind === 'open-file') {
-    const re = new RegExp(spec.pattern);
+    const re = new RegExp(homePattern(spec.pattern, homeDir));
     const files = deps.openFiles();
     const ids = [...new Set(files.map(file => re.exec(file)?.[1]).filter(Boolean))];
     const seen = new Set(ids);
-    for (const extra of spec.evidence ?? []) for (const file of files) { const hit = new RegExp(extra).exec(file)?.[1]; if (hit) seen.add(hit); }
-    if (seen.size > 1) throw new Error(`본체 사슬이 서로 다른 대화 ${seen.size}개의 흔적을 열고 있어 하나로 확정할 수 없다`);
-    if (ids.length === 0) throw new Error('이 역할이 열어 둔 대화 파일이 없다 — 첫 입력 전이거나 아직 저장되지 않았다');
-    if (ids.length > 1) throw new Error(`열린 대화 파일이 ${ids.length}개라 하나로 확정할 수 없다`);
+    for (const extra of spec.evidence ?? []) for (const file of files) { const hit = new RegExp(homePattern(extra, homeDir)).exec(file)?.[1]; if (hit) seen.add(hit); }
+    if (seen.size > 1) throw withSeen(new Error(`본체 사슬이 서로 다른 대화 ${seen.size}개의 흔적을 열고 있어 하나로 확정할 수 없다`), seen);
+    if (ids.length === 0) throw withSeen(notYet('이 역할이 열어 둔 대화 파일이 없다 — 첫 입력 전이거나 아직 저장되지 않았다'), seen);
+    if (ids.length > 1) throw withSeen(new Error(`열린 대화 파일이 ${ids.length}개라 하나로 확정할 수 없다`), seen);
     id = ids[0];
   } else {
     const found = [];
@@ -317,8 +357,8 @@ export function findConversation(spec, deps) {
       try { json = deps.readJson(file); } catch { continue; }
       if (json && typeof json === 'object') found.push({file, json, pid});
     }
-    if (found.length === 0) throw new Error('이 역할의 프로세스에 묶인 대화 정보 파일이 없다');
-    if (found.length > 1) throw new Error(`대화 정보 파일이 ${found.length}개라 하나로 확정할 수 없다`);
+    if (found.length === 0) throw notYet('이 역할의 프로세스에 묶인 대화 정보 파일이 없다');
+    if (found.length > 1) throw withSeen(new Error(`대화 정보 파일이 ${found.length}개라 하나로 확정할 수 없다`), found.map(item => item.json[spec.field]));
     const {json, file, pid} = found[0];
     let startedAt;
     try { startedAt = deps.processStartedAt(pid); }
@@ -342,12 +382,18 @@ export function findConversation(spec, deps) {
   }
   if (!CONVERSATION_ID.test(id)) throw new Error('찾은 대화 ID 형식이 안전하지 않다');
   if (spec.stored && !(deps.exists ?? existsWithGlob)(expandHome(spec.stored.replaceAll('{conversation}', id), homeDir)))
-    throw new Error('다시 열 대화가 아직 저장되지 않았다(첫 입력 전일 수 있다) — 기존 세션을 끄지 않는다');
+    throw withSeen(notYet('다시 열 대화가 아직 저장되지 않았다(첫 입력 전일 수 있다) — 기존 세션을 끄지 않는다'), [id]);
   return id;
 }
 
 // 저장된 대화가 지금도 남아 있는가(꺼진 역할을 다시 열기 전 확인). 표에 stored 칸이 없는 실행기는 확인할 수 없어 null이다.
-export function conversationStored(spec, id, {homeDir = os.homedir(), exists = existsWithGlob} = {}) {
-  if (!spec?.stored) return null;
-  return Boolean(exists(expandHome(spec.stored.replaceAll('{conversation}', id), homeDir)));
+// false는 "없음이 확정"일 때만이다. 권한 오류처럼 확인하지 못했으면 던진다 — 부르는 쪽(깨우기·재우기 판정)이
+// "확인 필요"(wake-check-failed, check: stored)로 가른다(2026-12-04 검수 1f9d86d2-1).
+export function conversationStored(spec, id, {homeDir = os.homedir(), exists = existsWithGlobStrict} = {}) {
+  const pattern = storedPattern(spec, id, homeDir);
+  return pattern === null ? null : Boolean(exists(pattern));
+}
+// 그 대화의 저장 경로 틀(`*`가 남아 있을 수 있다). 표에 stored 칸이 없는 실행기는 null.
+export function storedPattern(spec, id, homeDir = os.homedir()) {
+  return spec?.stored ? expandHome(spec.stored.replaceAll('{conversation}', id), homeDir) : null;
 }

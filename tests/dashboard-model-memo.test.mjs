@@ -155,8 +155,9 @@ function assertSame(f, snapshots, label, urls = urlsOf(f)) {
 const json = (map, url) => JSON.parse(map.get(url));
 const misses = names => Object.fromEntries(names.map(name => [name, dashboardPieces.counts()[name]?.miss ?? 0]));
 const hits = names => Object.fromEntries(names.map(name => [name, dashboardPieces.counts()[name]?.hit ?? 0]));
-const HEAVY = ['briefs', 'workspace-rows', 'rows', 'worktimes', 'review-flows', 'by-key', 'hierarchy-path', 'hierarchy',
-  'previous-generation', 'open-alerts', 'super-profiles', 'stale-cards', 'board-counts', 'waiting-questions'];
+// 관계표 경로(hierarchy-path)와 답 대기 수(waiting-questions)는 화면 수집이 상태표 사실로 이미 들고 와 조각 기억을 거치지 않는다.
+const HEAVY = ['briefs', 'workspace-rows', 'rows', 'worktimes', 'review-flows', 'by-key', 'hierarchy',
+  'previous-generation', 'open-alerts', 'super-profiles', 'stale-cards', 'board-counts'];
 const status = '/api/dashboard/status';
 
 test('사건 없는 두 번째 수집: 조각을 다시 계산하지 않고, 본문은 기억을 끈 계산과 같다', () => withClock(clock => {
@@ -169,7 +170,8 @@ test('사건 없는 두 번째 수집: 조각을 다시 계산하지 않고, 본
   const second = f.collect();
   assert.notEqual(second.full, first.full, '수집 결과는 새 객체다');
   assert.equal(second.full.center.cards, first.full.center.cards, '카드 상태는 같은 객체로 재사용된다');
-  assert.equal(second.full.entries, first.full.entries);
+  assert.equal(second.full.entries, undefined, '화면 수집은 원장 배열을 들지 않는다');
+  assert.equal(second.full.ledger.slimEntries, first.full.ledger.slimEntries, '슬림 입력은 같은 배열로 재사용된다');
   dashboardData(second.full, new URL(status, 'http://127.0.0.1'));
   assert.deepEqual(misses(HEAVY), before, '사건이 없으면 다시 계산한 조각이 없다');
   for (const name of HEAVY) assert.equal(hits(HEAVY)[name], hitsBefore[name] + 1, `재사용: ${name}`);

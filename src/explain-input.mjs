@@ -62,7 +62,8 @@ function rawInput(card, {progress, decisions}) {
     nextAction: cut(card.nextAction ?? '', NOTE_MAX), role: card.role ?? null,
     progress: cut(progress, NOTE_MAX), notes,
     result: card.result ? {outcome: card.result.outcome, sha256: card.result.sha256} : null,
-    decisions: decisions.map(d => ({status: d.status, question: cut(d.question ?? '', NOTE_MAX), options: (d.options ?? []).map(o => cut(o, 200)),
+    decisions: decisions.map(d => ({status: d.status, question: cut(d.question ?? '', NOTE_MAX),
+      options: (Array.isArray(d.options) ? d.options : []).map(o => cut(o, 200)),
       recommendation: cut(d.recommendation ?? '', 200), answer: d.answer ? cut(d.answer.text ?? d.answer.choice ?? '', NOTE_MAX) : null,
       cancelReason: d.cancelReason ? cut(d.cancelReason, NOTE_MAX) : null})),
   };

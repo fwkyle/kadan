@@ -3,9 +3,10 @@
 // 반환(전송 함수와 같은 모양): {outcome:'sent'|'failed'|'uncertain', attempts, status?, code?, reason?, skip?}
 //   skip: 봇 설정이 없는 것처럼 '요청이 나가지 않았고 다시 해도 같은' 실패(장애로 세지 않는다).
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {loadSecret} from './secrets.mjs';
 
-const CHILD = new URL('./discord-archive.mjs', import.meta.url).pathname;
+const CHILD = fileURLToPath(new URL('./discord-archive.mjs', import.meta.url));
 const PASS_ENV = ['KADAN_SECRET_DISCORD_BOT_FILE', 'KADAN_DISCORD_API_BASE', 'KADAN_NOTIFY'];
 
 export function setArchivedSync({home, env = process.env, threadId, archived, budgetMs = 12000}) {

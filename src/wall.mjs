@@ -6,10 +6,14 @@ import {storageObservation} from './storage-observation.mjs';
 import {sendDashboardData} from './dashboard-api.mjs';
 import {createResponseCache} from './response-cache.mjs';
 import {sendVersionedJson} from './versioned-response.mjs';
+import {createDashboardPresetsReader} from './dashboard-presets-reader.mjs';
+import {createDashboardTodayReader} from './dashboard-today.mjs';
+import {createDashboardSleepingReader} from './dashboard-sleeping.mjs';
+import {createDashboardRolesReader} from './dashboard-roles.mjs';
 import {serveDashboard} from './dashboard-static.mjs';
 import {howToData} from './dashboard-how-to.mjs';
 import {handleOperationsFlow} from './operations-flow.mjs';
-import {DecisionStore} from './decisions.mjs';
+import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
 import {createRunnerSettingsHistory} from './runner-settings-history.mjs';
 import {loadRemoteConfig, createRemoteGate, judgeRequest, sameOrigin, decisionToken, remoteOriginOk, remoteAudit} from './remote-access.mjs';
 import {centerSummary} from './center-summary.mjs';
@@ -342,7 +346,11 @@ function renderResources(resources, resourceError, judge, all, toggleHref) {
   if (resources) {
     const { current, ncpu } = resources;
     const memory = current.memory === "unknown" || current.memory == null ? "모름" : current.memory;
-    text = `자원 · 메모리 여유 ${number(current.freePercent, 0, "%")} (${memory}) · 스왑 ${number(current.swapUsed, 2, "MB")} · CPU 5분 ${number(current.load5, 2)}/${ncpu ?? "모름"}`;
+    const cpu = `CPU 5분 ${number(current.load5, 2)}/${ncpu ?? "모름"}`;
+    // 맥은 `kadan memory`와 같은 한 줄(judgeMemory)을 그대로 보인다. 판정이 없는 표본(Linux)은 여유율 문구 그대로다.
+    text = current.verdict?.line
+      ? `자원 · ${current.verdict.line} · ${cpu}`
+      : `자원 · 메모리 여유 ${number(current.freePercent, 0, "%")} (${memory}) · 스왑 ${number(current.swapUsed, 2, "MB")} · ${cpu}`;
     if (judge) {
       const alert = assessResources(null, current, ncpu).alerts[0];
       verdict = alert
@@ -439,7 +447,7 @@ main { flex:1; min-width:0; padding:30px 40px 60px; max-width:1480px; } h2 { mar
 <section class="page" id="boards"><h2>판</h2><div class="panel"><h3>판 나무</h3><p class="about">슈퍼감독 · 감독 · 작업자 · 검수자 순으로 접힌다. 카드를 열면 티키타카 왕복이 나온다.</p>${!known?'<p>모름</p>':currentTree.length===0?'<p class="about">지금 도는 판 없음</p>':currentTree.map(board=>`<details class="node board-node"${(board.roles??[]).some(r=>r.life?.state==='alive')?' open':''}><summary><strong>${escapeHtml(boardLabel(board.name))}</strong>${board.about?` <span class="about">${escapeHtml(board.about)}</span>`:''} <span class="about">끝남 ${boardProgress(board).done} · 진행 ${boardProgress(board).running} · 멈춤 ${boardProgress(board).stuck} · 앞으로 ${boardProgress(board).planned}</span></summary>${[...(board.roles??[])].sort((a,b)=>dutyRank(a.role,board.name)-dutyRank(b.role,board.name)||(a.role<b.role?-1:1)).map(role=>`<details class="node role-node"${role.life.state==='alive'?' open':''}><summary><span class="dot ${role.life.state==='alive'?'alive':'dead'}"></span><strong>${escapeHtml(role.role)}</strong> <span class="about">${escapeHtml([role.harness,role.model].filter(Boolean).join(' · ')||'실행기 모름')} · ${escapeHtml(role.life.state==='alive'?'살아있음':'세션 없음')}</span></summary>${(role.cards??[]).length?(role.cards??[]).map(card=>`<details class="node card-node"${cardState(card,role)==='진행'?' open':''}><summary><span class="pill ${cardPill(card,role)}">${escapeHtml(cardState(card,role))}</span> ${escapeHtml(card.taskId)}${card.title?` <span class="about">${escapeHtml(card.title)}</span>`:''} <span class="about">${card.at?shortStamp(card.at):''}</span></summary><ol class="round-list">${(history.get(role.role+'\u0000'+card.taskId)??[]).map((step,index)=>`<li><span class="pill">${escapeHtml(step.kind==='send'?'왕복 '+(index+1):'완료 '+(step.result??''))}</span> ${timeTag(step.at)} <span class="about">${escapeHtml(step.by)}</span>${step.preview?`<div class="about">${escapeHtml(step.preview)}</div>`:''}</li>`).join('')||'<li class="about">왕복 기록 없음</li>'}</ol></details>`).join(''):'<p class="about">카드 없음</p>'}</details>`).join('')}${(board.plannedCards??[]).length?`<p class="about">앞으로 할 카드: ${(board.plannedCards??[]).map(c=>escapeHtml(c.title?c.taskId+'('+c.title+')':c.taskId)).join(', ')}</p>`:''}</details>`).join('')}</div><div class="tabs">${visibleTree.map(board=>`<a href="#boards" data-board="${escapeHtml(board.name)}">${escapeHtml(board.name)}</a>`).join('')}<a href="${escapeHtml(query({all:'1'}))}#boards">지난 판 ▾</a></div>${!known?`<section class="board"><h2>판 모름</h2>${renderRoleTable({roles:[]},collectedAt,false)}<h3>이 판 우편</h3>${renderMailbox(null,collectedAt,false)}</section>`:visibleTree.map(boardPanel).join('')||'<p class="empty-page">표시할 판 기록 없음</p>'}</section><!-- end screen -->
 <section class="page" id="cards"><h2>카드</h2><p class="sub">지금 도는 것 · 앞으로 할 것 · 끝난 것</p>${!known?'<p>모름</p>':`<div class="panel"><div class="table-scroll"><table class="card-flow"><thead><tr><th>상태</th><th>판</th><th>카드</th><th>담당</th><th>시각</th><th>무엇을 보냈나</th></tr></thead><tbody>${flow.map(row=>`<tr data-state="${escapeHtml(row.state)}"><td><span class="pill ${row.state==='진행'?'changed':row.state==='과거'?(row.result==='ok'?'alive':'failed'):''}">${escapeHtml(row.state)}${row.state==='과거'&&row.result?` ${escapeHtml(row.result)}`:''}</span></td><td>${escapeHtml(boardLabel(row.board))}</td><td>${escapeHtml(row.taskId)}${row.title?`<div class="about">${escapeHtml(row.title)}</div>`:''}</td><td>${escapeHtml(row.role ?? '-')}</td><td>${row.at?timeTag(row.at):'-'}</td><td class="detail">${escapeHtml(row.preview ?? '-')}${cardFiles[row.taskId]?.text?`<details class="card-body"><summary>카드 본문 보기</summary><p class="about">${escapeHtml(cardFiles[row.taskId].path)}</p><pre>${escapeHtml(cardFiles[row.taskId].text)}</pre></details>`:''}${cardFiles[row.taskId]?.error?`<p class="about">카드 파일 ${escapeHtml(cardFiles[row.taskId].error)}: ${escapeHtml(cardFiles[row.taskId].path)}</p>`:''}</td></tr>`).join('')||'<tr><td colspan="6">카드 기록 없음</td></tr>'}</tbody></table></div></div>`}</section><!-- end screen -->
 <section class="page" id="mailbox"><h2>우편함</h2><div class="panel"><form class="toolbar" method="get" action="#mailbox">${hidden(['board','hideWatch','mailRole','mailView','mailReply','mailUnread'])}<label>판 <select name="board">${options([['','모든 판'],...Array.from(new Set(allMail.map(item=>boardFromRole(item.role)).filter(Boolean))).sort().map(name=>[name,name])],mailBoard)}</select></label><label>기준 역할<input name="mailRole" value="${escapeHtml(mailRole)}" placeholder="모든 역할"></label><label>보기<select name="mailView">${options(mailViews,mailView)}</select></label><label>답변 상태<select name="mailReply">${options(replyStates,mailReply)}</select></label><label><input type="checkbox" name="mailUnread" value="1"${mailUnread?' checked':''}>읽음 기록 없음만</label><label><input type="checkbox" name="hideWatch" value="1"${hideWatch?' checked':''}>watch 숨기기</label><button>적용</button></form>${renderMailbox(selectedMail.slice(0,20),collectedAt,known)}</div></section><!-- end screen -->
-<section class="page" id="ledger"><h2>원장</h2><p>${escapeHtml(ledgerPath ?? '모름')} · ${count(ledgerLines)}줄</p><div class="panel"><h3>최근 50줄</h3><p class="about">작업·우편·시스템은 같은 저장소 안에서 구분합니다. 과거 이력은 수정 없이 읽기용으로 분류합니다. 전체는 호환 조회이며 작업 발령의 send/dispatch를 중복 표시하지 않습니다.</p><form class="toolbar" method="get" action="#ledger">${hidden(['kind','ledgerDomain'])}<label>원장 구분<select name="ledgerDomain">${options(ledgerViews,ledgerDomain)}</select></label><label>종류 <select name="kind">${options([['','모든 종류'],...['plan','dispatch','start','send','mail-read','mail-cancel','done','stop','alert'].map(k=>[k,k])],kind)}</select></label><button>적용</button></form>${!known||ledgerError?'<p>모름 — 원장을 읽을 수 없습니다.</p>':`<div class="table-scroll"><table class="ledger-table"><thead><tr><th>시각</th><th>종류</th><th>대상</th><th>카드</th><th>누가</th><th>상세</th></tr></thead><tbody>${ledgerTail.map(item=>`<tr data-kind="${escapeHtml(item.kind)}"><td>${timeTag(item.t)}</td><td><span class="pill">${escapeHtml(item.kind)}</span></td><td>${escapeHtml(item.role ?? item.board ?? item.session ?? '-')}</td><td>${escapeHtml(item.taskId ?? '-')}</td><td>${escapeHtml(item.by ?? '모름')}</td><td class="detail">${escapeHtml(ledgerDetail(item)) || '-'}</td></tr>`).join('')||'<tr><td colspan="6">기록 없음</td></tr>'}</tbody></table></div><details><summary>원문 JSON 보기</summary><pre>${escapeHtml(ledgerTail.map(item=>JSON.stringify(item)).join('\n'))}</pre></details>`}</div></section><!-- end screen -->
+<section class="page" id="ledger"><h2>원장</h2><p>${escapeHtml(ledgerPath ?? '모름')} · ${count(ledgerLines)}줄</p><div class="panel"><h3>최근 50줄</h3><p class="about">작업·우편·시스템은 같은 저장소 안에서 구분합니다. 과거 이력은 수정 없이 읽기용으로 분류합니다. 전체는 호환 조회이며 작업 발령의 send/dispatch를 중복 표시하지 않습니다.</p><form class="toolbar" method="get" action="#ledger">${hidden(['kind','ledgerDomain'])}<label>원장 구분<select name="ledgerDomain">${options(ledgerViews,ledgerDomain)}</select></label><label>종류 <select name="kind">${options([['','모든 종류'],...['plan','dispatch','start','send','mail-read','mail-cancel','mail-resolve','done','stop','alert'].map(k=>[k,k])],kind)}</select></label><button>적용</button></form>${!known||ledgerError?'<p>모름 — 원장을 읽을 수 없습니다.</p>':`<div class="table-scroll"><table class="ledger-table"><thead><tr><th>시각</th><th>종류</th><th>대상</th><th>카드</th><th>누가</th><th>상세</th></tr></thead><tbody>${ledgerTail.map(item=>`<tr data-kind="${escapeHtml(item.kind)}"><td>${timeTag(item.t)}</td><td><span class="pill">${escapeHtml(item.kind)}</span></td><td>${escapeHtml(item.role ?? item.board ?? item.session ?? '-')}</td><td>${escapeHtml(item.taskId ?? '-')}</td><td>${escapeHtml(item.by ?? '모름')}</td><td class="detail">${escapeHtml(ledgerDetail(item)) || '-'}</td></tr>`).join('')||'<tr><td colspan="6">기록 없음</td></tr>'}</tbody></table></div><details><summary>원문 JSON 보기</summary><pre>${escapeHtml(ledgerTail.map(item=>JSON.stringify(item)).join('\n'))}</pre></details>`}</div></section><!-- end screen -->
 <section class="page" id="settings"><h2>설정</h2><p class="sub">전부 주소 파라미터. 쿠키·저장 없음.</p><div class="panel"><h3>카단 판정 표시</h3><a href="${escapeHtml(query({judge:judge?'':'1'}))}#settings">카단 판정 ${judge?'끄기':'켜기'}</a></div><div class="panel"><h3>지난 판도 보기</h3><a href="${escapeHtml(query({all:all?'':'1'}))}#settings">전체 판 ${all?'끄기':'켜기'}</a></div><div class="panel"><h3>새로고침</h3><form method="get" action="#settings">${hidden(['refresh'])}<label>주기 <select name="refresh">${options([['10','10초'],['30','30초'],['0','끔']],String(refresh))}</select></label> <button>적용</button></form></div></section><!-- end screen -->
 </main></div><script>
 function showPage(){const id=location.hash.slice(1);const page=['dashboard','boards','cards','mailbox','ledger','settings'].includes(id)?id:'dashboard';document.querySelectorAll('.page').forEach(el=>el.classList.toggle('on',el.id===page));document.querySelectorAll('[data-page]').forEach(el=>el.classList.toggle('active',el.dataset.page===page));}
@@ -462,10 +470,43 @@ export function needsDecisions(url){
   return !url.pathname.startsWith('/api/')&&url.searchParams.get('legacy')!=='1';
 }
 
+// 응답에 붙이는 결정 칸. 못 읽는 줄이 있는 결정만 빼고 싣고, 뺀 사실은 decisionWarning으로 알린다. 통째로 못 읽으면 decisionError다.
+function decisionFields(home){
+  try{
+    const {decisions,skipped}=new DecisionStore(home).readList({dashboard:true});
+    return {decisions,decisionError:null,decisionWarning:decisionSkipWarning(skipped)};
+  }catch(error){return {decisions:[],decisionError:error.message,decisionWarning:null};}
+}
+
+// 두 단계 loader의 DB 입력 읽기. prepare가 있는 loader(대시보드 화면 수집): 조회 캐시 잠금은 원본 snapshot 밖에서 먼저
+// 쥐었다 놓는다(prepare — 상태표 사실과 원본 상태 표식). snapshot 안의 read는 표식이 같을 때만 그 사실을 쓰고, 그 사이
+// 원본이 바뀌었으면 null을 돌린다. 3번 어긋나면 readLocked가 캐시 잠금 안에서 한 번에 읽는다(느리지만 같은 값).
+// 잠금 순서는 늘 조회 캐시 → 원본이다(원본 snapshot 안에서 캐시 잠금을 잡지 않는다).
+// 데이터가 10배면? 잠금 시간은 새 꼬리 행 수에 비례하고, 원장 배열은 프로세스에 올리지 않는다.
+export function readSnapshotData(loader,home){
+ if(!loader.prepare)return storageSnapshot(home,()=>loader.read());
+ for(let attempt=0;attempt<3;attempt++){
+  const pre=loader.prepare();
+  const data=storageSnapshot(home,db=>loader.read(pre,db));
+  if(data)return data;
+ }
+ return loader.readLocked();
+}
+
 export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date.now,warmAfterMs=12_000,runtime=null,
-  gui=false,guiRoot,startSecretary,ask,hierarchy,restart,remote,remoteOptions,loadSummary,loadListSnapshot,
-  loadLedger,loadMail,howToFile} = {}) {
-  const centerHandler=home?createCenterHandler(home,{notify,...(startSecretary?{startSecretary}:{}),...(ask?{ask}:{}),...(hierarchy?{hierarchy}:{}),...(restart?{restart}:{})}):null;
+  gui=false,guiRoot,startSecretary,ask,hierarchy,restart,sessionAlive,remote,remoteOptions,loadSummary,loadListSnapshot,
+  loadLedger,loadMail,howToFile,loadPresets,loadToday,loadTodayWork,loadTodayDecision,loadSleeping,loadRoles} = {}) {
+  const presetsLoader=loadPresets??(home?createDashboardPresetsReader(home,{now}):null);
+  // 넘겨받지 않은 서버(시험·옛 호출자)의 기본 판독기는 세션 목록을 조회하지 않는다(막힌 것 수는 모름으로 나간다).
+  const todayLoader=loadToday??(home?createDashboardTodayReader(home,{now}):null);
+  // 업무 라운드·결정 원문 창구는 목록 판독기와 기억을 같이 쓴다. 따로 넘기면 그것을 쓴다.
+  const todayWorkLoader=loadTodayWork??todayLoader?.work??(home?createDashboardTodayReader(home,{now}).work:null);
+  const todayDecisionLoader=loadTodayDecision??todayLoader?.decision??(home?createDashboardTodayReader(home,{now}).decision:null);
+  // 잠재움 목록 창구(docs/role-sleep-api.md). 넘겨받지 않은 서버의 기본 판독기는 세션 목록을 조회하지 않는다(children.live가 모름).
+  const sleepingLoader=loadSleeping??(home?createDashboardSleepingReader(home,{now}):null);
+  // 역할 트리 경량 창구(스냅숏 없이 살아 있는 역할·계층·메모리·잠든 역할 조회).
+  const rolesLoader=loadRoles??(home?createDashboardRolesReader(home,{now,loadSleeping:sleepingLoader}):null);
+  const centerHandler=home?createCenterHandler(home,{notify,...(startSecretary?{startSecretary}:{}),...(ask?{ask}:{}),...(hierarchy?{hierarchy}:{}),...(restart?{restart}:{}),...(sessionAlive?{sessionAlive}:{})}):null;
  // 같은 주소를 15초마다 다시 읽는 화면에서 원장 읽기와 렌더를 줄인다(2026-09-18). 수집 시각은 페이지에 그대로 남는다.
  // 원격 접속 설정(KADAN_HOME/remote-access.json)이 있을 때만 게이트를 만든다. 없으면 열쇠 조회도 타이머도 없다(2026-10-18).
  // remote를 직접 넘기면(시험) 파일 대신 그 설정을 쓴다.
@@ -478,9 +519,8 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
  // 두 단계 loader는 DB 입력만 확보하고 닫은 뒤 OS 조회·상태 계산을 한다.
  // 기존 함수 loader는 호출자가 DB 읽기/계산을 나누지 않은 호환 경로다.
  const load=loader=>{
-  const read=typeof loader==='function'?loader:loader.read;
-  const data=home?storageSnapshot(home,read):read();
-  return typeof loader==='function'?data:loader.build(data);
+  if(typeof loader==='function')return home?storageSnapshot(home,loader):loader();
+  return loader.build(home?readSnapshotData(loader,home):loader.read());
  };
  const clear=()=>{cache.clear();sharedSnapshots.clear();};
  // 키 앞의 구분(local/remote)은 서버가 판정 결과로 붙인다. URL 매개변수로는 바꿀 수 없다(2026-10-18 검수: 주소에 표시를 넣어 섞던 결함).
@@ -505,14 +545,17 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
   warming=null;
   const collect=()=>{
    const value=load(loader);
-   if(value.error||value.centerError)return;
+   if(value.transientFallback||value.error||value.centerError)return;
    if(centerHandler){value.home=home;prepareCenterWall(value);}
    sharedSnapshots.set(loader,{at:now(),value});
   };
   try{if(home&&typeof loader==='function')storageSnapshot(home,collect);else collect();}catch{}
  };
-  const server=http.createServer(async (request, response) => {
-    const url = new URL(request.url || "/", "http://127.0.0.1");
+  const handleRequest=async (request, response) => {
+    let url;
+    // `//`처럼 주소로 읽을 수 없는 요청. 접근 판정 전이라 고정 문구만 돌려준다.
+    try { url = new URL(request.url || "/", "http://127.0.0.1"); }
+    catch { response.writeHead(400,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}); response.end('잘못된 요청 주소'); return; }
     // 요청 판정 한 곳: 로컬 / 원격(허용 호스트 + 유효한 Access 토큰) / 거부. 원격은 조회만 한다.
     if (centerHandler) {
       const verdict=await judgeRequest(request,remoteGate);
@@ -544,6 +587,40 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
         response.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
         response.end(JSON.stringify(howToData(howToFile?{file:howToFile}:{})));return;
       }
+      // 프리셋 읽기 창구: 설정·업무·원장만 읽는다. 화면 수집(스냅숏)·미리 수집보다 앞에서 끝낸다.
+      if(url.pathname==='/api/dashboard/presets'){
+        try{sendVersionedJson(request,response,presetsLoader(url),{fresh:url.searchParams.has('fresh')});}
+        catch(error){
+          const status=error.status||503;
+          response.writeHead(status,{'content-type':'text/plain; charset=utf-8',
+            'cache-control':'no-store','x-content-type-options':'nosniff'});
+          response.end((status===400?'':'저장소 확인 불가: ')+error.message);
+        }
+        return;
+      }
+      // 오늘 패널의 두 창구(목록·업무 라운드, docs/today-panel-api.md)와 잠재움 목록 창구(docs/role-sleep-api.md):
+      // 이 기계에서 온 요청만 받는다. 화면 수집(스냅숏)·미리 수집·응답 캐시보다 앞에서 끝낸다.
+      const localOnly={'/api/dashboard/today':todayLoader,'/api/dashboard/today-work':todayWorkLoader,
+        '/api/dashboard/today-decision':todayDecisionLoader,'/api/dashboard/sleeping':sleepingLoader,
+        '/api/dashboard/roles':rolesLoader};
+      if(Object.hasOwn(localOnly,url.pathname)){
+        const plain={'content-type':'text/plain; charset=utf-8','cache-control':'no-store',
+          'x-content-type-options':'nosniff'};
+        if(remoteView){response.writeHead(403,plain);response.end('이 창구는 이 기계에서만 조회할 수 있습니다');return;}
+        // 원격 판정이 지우지 않은 fresh만 여기 온다(이 창구는 원격을 받지 않는다).
+        const load=localOnly[url.pathname];
+        // 로더는 동기 값이나 Promise를 돌려준다(roles는 OS 조회를 병렬로 기다려 이벤트 루프를 막지 않는다).
+        try{
+          const value=await load(url);
+          sendVersionedJson(request,response,value,{fresh:url.searchParams.has('fresh')});
+        }
+        catch(error){
+          const status=error.status||503;
+          response.writeHead(status,plain);
+          response.end((status===503?'저장소 확인 불가: ':'')+error.message);
+        }
+        return;
+      }
       if(url.pathname==='/api/dashboard/session'){response.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});response.end(JSON.stringify(remoteView?{token:'',readOnly:true,...(request.kadanDecisionToken?{decisionToken:request.kadanDecisionToken}:{})}:{token:centerHandler.token}));return;}
       // 수집 없이 답하는 화면(runners·create·decisions): 작은 snapshot을 만들어 같은 sendDashboardData로 답한다. 위의 접근·원격 판정을 이미 지났다.
       // collectedAt은 이 응답을 만든 시각이다. ?fresh는 지금까지처럼 응답 캐시와 공유 수집을 비운다.
@@ -554,8 +631,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
           const small={home,collectedAt:new Date(now()),runtime,error:null,centerError:null};
           if(route==='runners')small.entries=runnerHistory();
           if(route==='decisions'){
-            try{small.decisions=new DecisionStore(home).list({dashboard:true});small.decisionError=null;}
-            catch(error){small.decisionError=error.message;small.decisions=[];}
+            Object.assign(small,decisionFields(home));
           }
           sendDashboardData(small,url,response);
         }catch(error){
@@ -578,7 +654,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       : ['/api/dashboard/mail', '/api/dashboard/mail-body'].includes(url.pathname) ? loadMail : null;
     if (request.method === 'GET' && separateRead) {
       try {
-        sendVersionedJson(request, response, separateRead(url), {fresh:url.searchParams.has('fresh')});
+        sendVersionedJson(request, response, await separateRead(url), {fresh:url.searchParams.has('fresh')});
       } catch (error) {
         response.writeHead(error.status || 503, {'content-type':'text/plain; charset=utf-8',
           'cache-control':'no-store'});
@@ -588,7 +664,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     }
     if (request.method === 'GET' && loadSummary && url.pathname === '/api/dashboard/summary') {
       try {
-        sendVersionedJson(request, response, loadSummary(), {fresh: url.searchParams.has('fresh')});
+        sendVersionedJson(request, response, await loadSummary(), {fresh: url.searchParams.has('fresh')});
       } catch (error) {
         response.writeHead(error.status || 503, {'content-type': 'text/plain; charset=utf-8',
           'cache-control': 'no-store'});
@@ -625,33 +701,36 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     const serve=()=>{
     const reused=snapshotMatches();
     const snapshot=reused?shared().value:load(readSnapshot);
-    if(cacheSec&&!snapshot.error&&!snapshot.centerError)sharedSnapshots.set(readSnapshot,{
+    if(cacheSec&&!snapshot.transientFallback&&!snapshot.error&&!snapshot.centerError)sharedSnapshots.set(readSnapshot,{
       at:shared()?.value===snapshot?shared().at:now(),value:snapshot});
     if(centerHandler) {
       snapshot.home=home;
       // 결정 목록은 쓰는 응답에서만 읽는다(2026-10-14: 모든 요청이 매번 읽고 있었다).
       if(needsDecisions(url)&&(reused||typeof readSnapshot==='function')){
-        try{snapshot.decisions=new DecisionStore(home).list({dashboard:true});snapshot.decisionError=null;}
-        catch(error){snapshot.decisionError=error.message;snapshot.decisions=[];}
+        Object.assign(snapshot,decisionFields(home));
       }
     }
     if (url.pathname === '/api/cards') {
       const body=JSON.stringify({center:snapshot.center&&centerSummary(snapshot.center),error:snapshot.centerError});
-      if(!snapshot.centerError)remember(cacheUrl,body,'application/json; charset=utf-8',shared()?.at);
+      if(!snapshot.transientFallback && !snapshot.centerError)
+        remember(cacheUrl,body,'application/json; charset=utf-8',shared()?.at);
       response.writeHead(snapshot.centerError?503:200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-kadan-cache':'miss'});
       response.end(body); return;
     }
     if(centerHandler&&url.pathname.startsWith('/api/dashboard/')){sendDashboardData(snapshot,url,response);return;}
+    // 서버 렌더 HTML(새 화면 `/`·옛 화면 `?legacy=1`)만 원장 사건 배열을 직접 읽는다. 상태표 사실로 수집한 snapshot이면
+    // 이 요청에서만 원장을 한 번 읽어 얹은 사본으로 그리고 버린다(JSON 창구는 위에서 이미 끝났다).
+    const page=snapshot.withEntries?.()??snapshot;
     if (centerHandler && url.searchParams.get('legacy')!=='1') {
-      const html=renderCenterWall(snapshot,{token:remoteView?'':centerHandler.token,url});
-      remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
+      const html=renderCenterWall(page,{token:remoteView?'':centerHandler.token,url});
+      if(!snapshot.transientFallback) remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
       response.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-kadan-cache':'miss'});response.end(html);return;
     }
     // 대기 출력 꼬리는 옛 화면만 쓴다. 수집이 생략한 경우(waitSnapshotsApplied가 false)에만 여기서 붙인다.
     const legacyTree = home && snapshot.tree && snapshot.waitSnapshotsApplied === false
       ? withWaitSnapshots(snapshot.tree, home) : snapshot.tree;
     let html = renderWallHtml({
-      ...snapshot,
+      ...page,
       tree: legacyTree,
       all: url.searchParams.get("all") === "1",
       judge: url.searchParams.get("judge") === "1",
@@ -667,7 +746,7 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       kind: url.searchParams.get("kind") ?? "",
     });
     if(url.searchParams.get("legacy")=== "1") html=html.replace("<body>",'<body><div style="padding:16px;background:#fff0d0">참고용 옛 화면: 진행률은 현재 중앙 상태와 다를 수 있습니다. <a href="/">새 화면으로 돌아가기</a></div>');
-    remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
+    if(!snapshot.transientFallback) remember(cacheUrl,html,'text/html; charset=utf-8',shared()?.at);
     response.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -689,6 +768,16 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
         {'content-type':'text/plain; charset=utf-8','cache-control':'no-store'});
       response.end('저장소 확인 불가: ' + error.message);
     }
+  };
+  // 요청 하나의 예기치 않은 예외가 미처리 거절로 서버 전체를 끝내지 않게 한다. 원인은 서버 기록에만 남긴다.
+  const server=http.createServer((request,response)=>{
+    handleRequest(request,response).catch(error=>{
+      console.error('대시보드 요청 처리 실패:',error);
+      if(response.writableEnded)return;
+      if(response.headersSent){response.destroy();return;}
+      response.writeHead(500,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'});
+      response.end('요청을 처리하지 못했습니다');
+    });
   });
   // 요청을 다 보내고 쓰기 쪽만 닫은 클라이언트도 응답을 받는다(기본값은 상대가 닫으면 이쪽도 닫는다).
   server.httpAllowHalfOpen=true;

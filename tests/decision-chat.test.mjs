@@ -154,13 +154,20 @@ test('F1: 차례 외 update·link·cancel·reopen도 열린 채팅 결정이 남
   assert.equal(w(['update','repo/w1'],{progress:'3'}).lines.length,1);assert.equal(f.store.get(g.id).status,'open');
 });
 
-test('F2: 실행만 등록되고 배정이 실패해도 업무에 쓴 것이 있으면 안내하고 닫지 않으며 원래 오류를 그대로 던진다. 아무것도 안 쓴 실패는 조용하다',()=>{
-  const f=fixture();const d=f.store.request(null,{...chatInput,chat:true},SUPER);
+test('F2: 실행만 등록되고 배정이 실패해도 업무에 쓴 것이 있으면 안내하고 닫지 않으며 원래 오류를 그대로 던진다. 아무것도 안 쓴 실패는 조용하다',t=>{
+  const f=fixture();workCommand(['update','repo/w1'],{revision:1,note:'판 지정',board:'시험판'},{home:f.home,by:SUPER});
+  // 판·역할 이름은 실행을 만들기 전에 거절되므로(2026-12-24), 등록 뒤의 실패는 카드 배정 쓰기를 실패시켜 만든다.
+  const real=CardStore.prototype.update;
+  t.mock.method(CardStore.prototype,'update',function(key,fields,...rest){
+    if(fields?.status==='assigned')throw new Error('배정 쓰기 실패(시험)');
+    return real.call(this,key,fields,...rest);
+  });
+  const d=f.store.request(null,{...chatInput,chat:true},SUPER);
   const body=path.join(f.home,'body-read.md');fs.writeFileSync(body,`## 읽고 시작할 것\n\n- ${f.body} — 시험\n`);
   const lines=[],write=process.stderr.write;process.stderr.write=s=>{lines.push(String(s));return true;};
-  let error;try{workCommand(['execute','repo/w1'],{revision:1,phase:'implementation',round:1,title:'구현','body-file':body,note:'x',assign:'invalid/role'},{home:f.home,by:SUPER});}catch(e){error=e;}finally{process.stderr.write=write;}
-  assert.ok(error,'원래 오류가 그대로 던져진다');assert.match(error.message,/이미 등록됐다/);
-  assert.ok(f.works.get('repo/w1').revision>1,'업무에 실행이 등록됐다');
+  let error;try{workCommand(['execute','repo/w1'],{revision:2,phase:'implementation',round:1,title:'구현','body-file':body,note:'x',assign:'a-작업자'},{home:f.home,by:SUPER});}catch(e){error=e;}finally{process.stderr.write=write;}
+  assert.ok(error,'원래 오류가 그대로 던져진다');assert.match(error.message,/배정 쓰기 실패\(시험\)/);assert.match(error.message,/이미 등록됐다/);
+  assert.ok(f.works.get('repo/w1').revision>2,'업무에 실행이 등록됐다');
   assert.equal(f.store.get(d.id).status,'open','실패한 명령은 요청자 본인이어도 닫지 않는다');
   assert.equal(lines.length,1);assert.ok(lines[0].includes(d.id.slice(0,8)),lines[0]);
   const quiet=capture(()=>{try{workCommand(['update','repo/w1'],{revision:99,note:'x',progress:'1'},{home:f.home,by:'a-감독'});}catch{}});

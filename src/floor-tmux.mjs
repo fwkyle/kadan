@@ -11,6 +11,7 @@ import { assertNotLiveFloor } from "./live-floor-guard.mjs";
 import { assertRottieArgv } from "./rottie-cli.mjs";
 import { HUMAN_IDLE_MS, forcedIdleMsFor } from "./notification-guard.mjs";
 import { prepareOutputLog } from "./output-log.mjs";
+import { spoolHome } from "./stop-hook-spool.mjs";
 import {assertSessionPid} from './session-ownership.mjs';
 
 export const SOCKET = process.env.KADAN_SOCKET || process.env.KADAN_LITE_SOCKET || "kadan";
@@ -48,7 +49,10 @@ export function ensureTmuxConf(home = ledgerHome()) {
 export const TMUX_CLIENT_ENV_STRIP = ["KADAN_WINDOW", "KADAN_ROTTIE_BIN", "KADAN_WINDOW_FORCE",
   "KADAN_PANE_SOCKET", "KADAN_SERVER_RESTORE_ID", "KADAN_SERVER_RESTORE_OF",
   // 시험 실행기(tests/run.mjs)가 켜 둔 메모리 확인 끄기가 역할 세션에 새면 그 역할의 무거운 작업이 메모리를 안 잰다(2026-11-21). 끄려면 $KADAN_HOME/memory-check.off.
-  "KADAN_MEMORY_CHECK"];
+  "KADAN_MEMORY_CHECK",
+  // 자유 세션(solo) 창 안에서 처음 띄운 tmux 서버에 solo 표시가 전역으로 남으면, 그 뒤 프로필 없는 세션·기반 세션의 Stop 훅이 꺼진다.
+  // 세션마다 -e로 준 값만 쓴다(buildTmuxCreateArgv).
+  "KADAN_ROLE_PROFILE"];
 export function tmuxClientEnv(env = process.env) {
   const clean = { ...env };
   for (const name of TMUX_CLIENT_ENV_STRIP) delete clean[name];
@@ -57,7 +61,7 @@ export function tmuxClientEnv(env = process.env) {
 
 export function tmux(args, input = undefined, options = {}) {
   assertNotLiveFloor();
-  const conf = tmuxConfPath();
+  const conf = tmuxConfPath(options.home);
   const prefixArgs = fs.existsSync(conf) ? ["-f", conf] : [];
   // -u: LANG 없는 서버·컨테이너에서도 한글 세션 이름과 탭 구분자를 '_'로 바꾸지 않게 한다.
   return spawnSync("tmux", ["-u", "-L", currentSocket(), ...prefixArgs, ...args], {
@@ -76,12 +80,12 @@ function tmuxOut(args, input) {
   return result.stdout;
 }
 
-export function hasSession(session) {
-  return tmux(["has-session", "-t", `=${session}`]).status === 0;
+export function hasSession(session, { home } = {}) {
+  return tmux(["has-session", "-t", `=${session}`], undefined, { home }).status === 0;
 }
 
-function panePid(session) {
-  const result = tmux(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}"]);
+function panePid(session, { home } = {}) {
+  const result = tmux(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}"], undefined, { home });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
@@ -109,8 +113,9 @@ function captureSplit(session) {
 }
 
 // 판정용: 입력칸의 흐린 추천 문구를 뺀 화면. 감시기·완료 판정은 모두 이것만 읽는다.
+// 조회 실패는 null이다. 빈 글자는 "읽었는데 비어 있음"(막 띄운 세션)이라 둘을 섞지 않는다.
 export function capturePane(session) {
-  return captureSplit(session)?.judge ?? "";
+  return captureSplit(session)?.judge ?? null;
 }
 
 // 표시용(kadan read): 입력칸의 흐린 추천 문구를 `(추천 문구: …)`로 보인다.
@@ -123,7 +128,7 @@ export function outputLogPath(session, home = ledgerHome(), compressed = true) {
   return path.join(home, "out", `${session}.log${compressed?'.gz':''}`);
 }
 
-function attachOutputLog(session) {
+function attachOutputLog(session, home = ledgerHome()) {
   // 새 세션에만 붙인다. 실행 중인 로거와 기존 원문·압축 로그를 교체하지 않는다.
   const compressed=spawnSync("gzip",["--version"],{stdio:"ignore",timeout:1000}).status===0;
   const split=spawnSync("/bin/sh",["-c","command -v split >/dev/null && test -x /bin/bash"],{
@@ -133,12 +138,12 @@ function attachOutputLog(session) {
   if(!split)console.error("경고: 출력 분할 도구 사용 불가 — 이번 세션 출력은 크기 상한 없이 보존합니다");
   let log;
   try {
-    log = prepareOutputLog(session, ledgerHome(), {compressed, split});
+    log = prepareOutputLog(session, home, {compressed, split});
   } catch (error) {
     console.error(`경고: 출력 폴더 생성 실패: ${error.message}`);
     return null;
   }
-  const result = tmux(["pipe-pane", "-t", `=${session}:`, log.command]);
+  const result = tmux(["pipe-pane", "-t", `=${session}:`, log.command], undefined, { home });
   if (result.status !== 0) {
     console.error(`경고: 출력 로그 설정 실패: ${(result.stderr || "").trim()}`);
     return null;
@@ -434,15 +439,17 @@ export function openWindow(session, platform = process.platform, deps = {}) {
 
 // 역할 AI와 그 자식이 TMUX·TMUX_PANE을 갖지 않게 한다(2026-11-04 사고: pane 안 QA 스크립트가 소켓 없는 tmux로 운영 서버를 종료).
 // 셸이 부모로 남아도 PID일치·실행기 칸은 원장 기준이라 영향 없음(2026-11-04 재검수 확인).
-export function wrapNoTmux(cmd) {
-  return `unset TMUX TMUX_PANE; ${cmd || 'exec "${SHELL:-/bin/sh}" -l'}`;
+// keepProfile: 세션 환경(-e)으로 프로필 값을 받은 세션만 KADAN_ROLE_PROFILE을 남긴다. 프로필 없는 세션은 이미 떠 있는 tmux 서버의
+// 전역 환경에 남은 값(예: solo)을 물려받지 않게 지운다 — 남으면 그 세션의 Stop 훅이 자유 세션으로 알고 건너뛴다.
+export function wrapNoTmux(cmd, { keepProfile = false } = {}) {
+  return `unset TMUX TMUX_PANE${keepProfile ? "" : " KADAN_ROLE_PROFILE"}; ${cmd || 'exec "${SHELL:-/bin/sh}" -l'}`;
 }
 
 // 감시기·다리처럼 원장 start 없이 도는 기반 세션의 명령 앞에 붙인다: 이미 떠 있는 tmux 서버에 남은 역할·창 환경을 자식이 물려받지 않게 하고
 // 창 값을 launchd 되살리기와 같은 값(none + force)으로 고정한다. 운영 tmux 서버의 전역 환경은 건드리지 않는다.
 // keepRole: 세션 환경(-e)으로 자기 역할 값을 받는 세션(대시보드)은 KADAN_ROLE을 지우지 않는다.
 export function wrapInfraEnv(cmd, { keepRole = false } = {}) {
-  return `unset TMUX TMUX_PANE ${keepRole ? "" : "KADAN_ROLE "}KADAN_RESTART_REASON KADAN_RESTART_EXPECT_PID KADAN_RESTART_SCREEN_PID; export KADAN_WINDOW=none KADAN_WINDOW_FORCE=1; ${cmd}`;
+  return `unset TMUX TMUX_PANE ${keepRole ? "" : "KADAN_ROLE "}KADAN_ROLE_PROFILE KADAN_RESTART_REASON KADAN_RESTART_EXPECT_PID KADAN_RESTART_SCREEN_PID; export KADAN_WINDOW=none KADAN_WINDOW_FORCE=1; ${cmd}`;
 }
 
 // 재시작·자동 되살리기가 만드는 대시보드 세션만 자식 쪽 환경을 고정한다. 사람이 친 `kadan up`(창을 여는 경로)과 다른 역할은 지금 동작 그대로.
@@ -453,7 +460,8 @@ export const setCleanInfraDashboard = (on) => { cleanInfraDashboard = Boolean(on
 export const paneSocketEnv = (socket = currentSocket()) => `KADAN_PANE_SOCKET=${socket}`;
 
 // home: 역할 프로세스가 KADAN_HOME을 물려받게 한다(Stop 훅이 감시기와 같은 spool 폴더를 쓰도록). 없으면 넣지 않는다.
-export function buildTmuxCreateArgv({ session, role, cwd, cmd, home }) {
+// roleProfile: 시작 기록에 적을 프로필(있을 때만). Stop 훅이 원장을 읽지 않고 자유 세션(solo)을 알아보는 값이다(stop-hook.mjs).
+export function buildTmuxCreateArgv({ session, role, cwd, cmd, home, roleProfile }) {
   const environmentRole = session.startsWith("kadan-")
     ? session.slice("kadan-".length)
     : role;
@@ -467,10 +475,12 @@ export function buildTmuxCreateArgv({ session, role, cwd, cmd, home }) {
     "-e",
     `KADAN_ROLE=${environmentRole}`,
     ...(home ? ["-e", `KADAN_HOME=${home}`] : []),
+    ...(typeof roleProfile === "string" && roleProfile ? ["-e", `KADAN_ROLE_PROFILE=${roleProfile}`] : []),
     "-e",
     paneSocketEnv(),
     ...inlineScreenEnv(cmd).flatMap(value => ["-e", value]),
-    cleanInfraDashboard && session === "kadan-대시보드" ? wrapInfraEnv(cmd, { keepRole: true }) : wrapNoTmux(cmd),
+    cleanInfraDashboard && session === "kadan-대시보드" ? wrapInfraEnv(cmd, { keepRole: true })
+      : wrapNoTmux(cmd, { keepProfile: typeof roleProfile === "string" && Boolean(roleProfile) }),
   ];
 }
 
@@ -494,19 +504,24 @@ export function createFailureReason(result) {
   return `${known ?? "원인 미분류"}(tmux 종료 코드 ${result.status ?? "없음"}; 서버 오류 문구는 표시하지 않는다)`;
 }
 
-function create({ session, role, cwd, cmd }) {
-  ensureTmuxConf();
-  const result = tmux(buildTmuxCreateArgv({ session, role, cwd, cmd, home: process.env.KADAN_HOME }));
+// home: 부르는 쪽이 아는 원장 홈(설정·출력 기록 자리). 생략하면 환경의 홈이다.
+// 세션이 물려받는 KADAN_HOME은 환경의 값 그대로 두고, 받은 home이 세션이 스스로 풀 홈과 다를 때만 그 값으로 준다 —
+// 그러지 않으면 그 세션의 Stop 훅이 다른 홈에 기록한다(stop-hook-spool.mjs).
+function create({ session, role, cwd, cmd, roleProfile, home }) {
+  ensureTmuxConf(home);
+  const sessionHome = home && home !== spoolHome() ? home : process.env.KADAN_HOME;
+  const argv = buildTmuxCreateArgv({ session, role, cwd, cmd, home: sessionHome, roleProfile });
+  const result = tmux(argv, undefined, { home });
   if (result.status !== 0) {
     // tmux stderr는 싣지 않는다 — 명령 낱말을 어떤 꼴로 되풀이할지 알 수 없어 지우기로는 막을 수 없다.
     // 아는 사유는 고정 낱말로만 말하고, 그 밖은 종료 코드만 낸다.
     throw new Error(`세션 생성 실패: ${createFailureReason(result)}`);
   }
   spawnSync("sleep", ["0.3"]);
-  if (!hasSession(session)) throw new Error(sessionDiedMessage(cmd));
-  const outputLog = attachOutputLog(session);
+  if (!hasSession(session, { home })) throw new Error(sessionDiedMessage(cmd));
+  const outputLog = attachOutputLog(session, home);
   return {
-    panePid: panePid(session),
+    panePid: panePid(session, { home }),
     ...(outputLog ? { outputLog } : {}),
   };
 }
@@ -564,14 +579,27 @@ export function sendTmuxKey(session, key, { expectedPid, run = tmuxOut, humanIdl
 // 폴더 신뢰 창 통과 전용 키 한 개(Down·Enter만). `kadan start`가 새로 만든 세션에서만 쓴다(src/trust-accept.mjs) —
 // 우편·알림·발령이 지나는 sendTmux에는 키 절차를 넣지 않는다. 키마다 직전에 세션·pane PID·기록보기 모드·사람 입력을 다시 확인한다.
 export const TRUST_KEYS = new Set(["Down", "Enter"]);
-export function sendTmuxTrustKey(session, key, { expectedPid, run = tmuxOut, humanIdleMs } = {}) {
-  if (!/^kadan-[^\s:.]+$/u.test(session) || !TRUST_KEYS.has(key)) throw new Error("신뢰 창 키는 카단 세션 이름과 Down·Enter만 허용한다");
-  if (!expectedPid) throw new Error("신뢰 창 키 전송에는 기록된 pane PID가 필요하다");
+export function sendTmuxTrustKey(session, key, options = {}) {
+  return sendDialogKey(session, key, TRUST_KEYS, "신뢰 창", options);
+}
+// Claude 계정 창 자동 선택 전용 키 한 개(Up·Down·Enter). 감시기가 계정 창과 그 복사 확인 창에서만 쓴다(src/account-copy.mjs).
+// 위 신뢰 창 키와 같은 확인을 키마다 한다. 다른 선택 창에는 쓰지 않는다.
+// beforeKey는 필수다: 아래 검사(세션·pane PID·기록보기·사람 입력)를 모두 통과한 뒤, 키를 보내기 바로 앞에서 부른다. 부른 쪽은 거기서 화면을 다시 읽어
+// ❯ 줄이 기대한 줄이 아니면 던져서 그 키를 막는다(검사하는 사이에 선택 줄이 바뀌어 Exit·Change login에 Enter가 가던 구멍, 2026-12-01 검수).
+export const ACCOUNT_KEYS = new Set(["Up", "Down", "Enter"]);
+export function sendTmuxAccountKey(session, key, options = {}) {
+  if (typeof options.beforeKey !== "function") throw new Error("계정 창 키 전송에는 보내기 직전 화면 확인(beforeKey)이 필요하다");
+  return sendDialogKey(session, key, ACCOUNT_KEYS, "계정 창", options);
+}
+function sendDialogKey(session, key, allowed, label, { expectedPid, run = tmuxOut, humanIdleMs, beforeKey } = {}) {
+  if (!/^kadan-[^\s:.]+$/u.test(session) || !allowed.has(key)) throw new Error(`${label} 키는 카단 세션 이름과 ${[...allowed].join("·")}만 허용한다`);
+  if (!expectedPid) throw new Error(`${label} 키 전송에는 기록된 pane PID가 필요하다`);
   run(["has-session", "-t", `=${session}`]);
   const state = String(run(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}|#{pane_dead}"])).trim();
-  if (state !== `${expectedPid}|0`) throw new Error("신뢰 창 키 전송 직전 pane PID 불일치 또는 죽은 화면");
+  if (state !== `${expectedPid}|0`) throw new Error(`${label} 키 전송 직전 pane PID 불일치 또는 죽은 화면`);
   checkPaneMode(session, run);
   checkHumanIdle(session, run, { humanIdleMs });
+  beforeKey?.();
   try { run(["send-keys", "-t", `=${session}:`, key]); }
   catch (error) { error.delivery = "unknown"; throw error; }
   return { keyDelivery: "sent" };
@@ -670,7 +698,24 @@ function literalCommands(target, text) {
   return commands;
 }
 
-// tokens: [{text}|{key}]. 모르는 키 이름·큰 입력은 아무것도 보내기 전에 거절한다. guard는 호출 사이에 유지되는 {checkedAt} 상태다.
+// 붙여넣기 하나를 고유 임시 버퍼에 표준 입력으로 싣고 괄호 붙여넣기(-p)로 넣으며 바로 지운다(-d). 받는 쪽이 줄바꿈을 Enter로 읽지 않게 하려는 것이다.
+// 본문은 명령 인자·오류 문구에 싣지 않는다. 실패하면 버퍼를 지우고 원래 오류를 던진다.
+let humanPasteSeq = 0;
+function pasteHumanText(target, text, run) {
+  const buffer = `kadan-board-paste-${process.pid}-${process.hrtime.bigint().toString(36)}-${++humanPasteSeq}`;
+  let loaded = false;
+  try {
+    run(["load-buffer", "-b", buffer, "-"], text);
+    loaded = true;
+    run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target]);
+  } catch (error) {
+    try { run(["delete-buffer", "-b", buffer]); }
+    catch { if (loaded) error.message += " — 임시 버퍼 정리도 실패"; } // 싣기부터 실패했으면 지울 버퍼가 없는 것이 정상이다
+    throw error;
+  }
+}
+
+// tokens: [{text}|{paste}|{key}]. 모르는 키 이름·큰 입력은 아무것도 보내기 전에 거절한다. guard는 호출 사이에 유지되는 {checkedAt} 상태다.
 export function sendHumanKeys(session, tokens, {allowed, expectedPid, guard = {}, run = tmuxOut, clock = Date.now, markState} = {}) {
   if (!/^kadan-[^\s:.]+$/u.test(session)) humanKeysDeny("KADAN_BOARD_TARGET_DENIED", "입력 거절: 카단 세션 이름이 아님");
   if (!(allowed instanceof Set) || !allowed.has(session)) humanKeysDeny("KADAN_BOARD_TARGET_DENIED", "입력 거절: board 목록의 슈퍼감독 세션이 아님");
@@ -678,6 +723,7 @@ export function sendHumanKeys(session, tokens, {allowed, expectedPid, guard = {}
   let literalSize = 0;
   for (const token of tokens) {
     if (typeof token?.text === "string") literalSize += Buffer.byteLength(token.text);
+    else if (typeof token?.paste === "string") literalSize += Buffer.byteLength(token.paste);
     else if (typeof token?.key !== "string" || !HUMAN_KEY_NAME.test(token.key)) humanKeysDeny("KADAN_BOARD_KEY_UNKNOWN", "입력 거절: 모르는 키");
   }
   if (literalSize > HUMAN_KEYS_PASTE_MAX) humanKeysDeny("KADAN_BOARD_PASTE_TOO_LARGE", `입력 거절: 붙여넣기가 너무 큼(${HUMAN_KEYS_PASTE_LABEL} 초과)`);
@@ -703,11 +749,16 @@ export function sendHumanKeys(session, tokens, {allowed, expectedPid, guard = {}
   for (const token of tokens) {
     if (token.key) { keys.push(token.key); continue; }
     flushKeys();
-    commands.push(...literalCommands(target, token.text));
+    if (token.paste === undefined) { commands.push(...literalCommands(target, token.text)); continue; }
+    const paste = token.paste.replaceAll("\0", "");
+    if (paste) commands.push({paste});
   }
   flushKeys();
   for (const command of commands) {
-    try { run(command); } catch (error) { error.delivery = "unknown"; throw error; }
+    try {
+      if (command.paste) pasteHumanText(target, command.paste, run);
+      else run(command);
+    } catch (error) { error.delivery = "unknown"; throw error; }
   }
   return {sent: commands.length};
 }
@@ -720,7 +771,7 @@ function checkCardPane(session, identity, run, spawn, humanIdleMs) {
   const [pid, dead] = state.split("|");
   if (dead !== "0") deny("KADAN_PANE_DEAD", "카드 전송 불가: 종료된 pane");
   if (pid !== String(identity.currentPid)) deny("KADAN_PID_MISMATCH", "카드 전송 불가: 검사 중 pane 세대 변경");
-  const ps = spawn("ps", ["-ww", "-axo", "pid=,ppid=,pgid=,tpgid=,args="], {encoding:"utf8"});
+  const ps = spawn("ps", ["-ww", "-axo", "pid=,ppid=,pgid=,tpgid=,args="], {encoding:"utf8", maxBuffer: 16 << 20});
   if (ps.status !== 0 || typeof ps.stdout !== "string") deny("KADAN_AI_PROCESS_UNKNOWN", "카드 전송 불가: 현재 프로세스 조회 실패");
   const rows = ps.stdout.split("\n").map(line => line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(.+)$/)).filter(Boolean);
   const descendants = new Set([pid]);
@@ -799,19 +850,33 @@ export function hasTrustPrompt(screen) {
   return no >= 0 && group.lastIndexOf(TRUST_QUESTION, no) >= 0;
 }
 
-// agy(Antigravity CLI)의 폴더 신뢰 창(2026-11-24 실측 화면 꼴, 공백은 모두 걷고 비교한다):
+// agy(Antigravity CLI)의 폴더 신뢰 창(2026-11-24·11-26 실측 화면 꼴, 상태 글을 뺀 줄은 공백을 모두 걷고 비교한다):
 //   Accessing workspace: / <경로 한 줄> / Do you trust the contents of this project? / <설명 줄들> /
-//   > Yes, I trust this folder / No, exit / ↑/↓ Navigate · enter Confirm
-// 안내 줄(`↑/↓ Navigate · enter Confirm`)이 비지 않은 마지막 줄이고 그 바로 위 두 줄이 Yes·No 선택지일 때만 창이다 — 인용만 한 글은 아래에
-// 입력창·상태 줄이 이어지므로 창으로 보지 않는다. 기본 선택이 Yes라 여기에 우편이 들어가면 Enter가 신뢰를 승인한다(2026-11-24 검수).
+//   > Yes, I trust this folder / No, exit / ↑/↓ Navigate · enter Confirm / [상태 글]
+// 상태 글(2026-11-26 실행 기록 part-aaaaaa 재생 캡처, 고정 입력 tests/fixtures/agy-trust-screens.mjs): 안내 줄과 같은 줄이 아니라
+// 아래 줄에 오른쪽 정렬로 그린다(`auto · <모델> · high`, 그리는 중에는 `<모델> · high`). 11-24 꼴에는 없다.
+// 안내 줄(`↑/↓ Navigate · enter Confirm`)이 비지 않은 마지막 줄이거나 그 아래에 상태 글 꼴 한 줄만 있고, 안내 줄 바로 위 두 줄이
+// Yes·No 선택지일 때만 창이다 — 인용만 한 글은 아래에 입력창·대화가 이어지므로 창으로 보지 않는다.
+// 기본 선택이 Yes라 여기에 우편이 들어가면 Enter가 신뢰를 승인한다(2026-11-24 검수).
+// 상태 글 꼴은 모델 이름을 박지 않고 구조로 본다: 깊은 들여쓰기(8칸 이상) + `[auto · ]<모델> · <강도>`, 글자 80자 이하.
+// 앞의 모드 칸은 실측한 `auto`뿐이고, 마지막 칸은 강도 닫힌 목록이다 — 구조만 보면 들여쓴 일반 문장(`Review notes · See above`)도
+// 상태 글이 된다(2026-11-27 검수). 강도 근거: 카단이 띄운 agy 모델 이름 끝말(medium·high·xhigh)과 low(`gemini-3.8-flash-low`).
+// `mediu`는 2026-09-29 폭 80 신뢰 창에서 `Gemini 3.8 Flash · medium`의 끝 글자가 잘려 그려진 실측 꼴이다.
+// 입력창 바닥 줄(`? for shortcuts …`·`esc to cancel …`)은 줄 처음에서 시작해 들여쓰기에서 걸린다.
+// 한계: 폭이 `상태 글 길이 + 8`보다 좁거나, 새 모드·강도 낱말이나 다른 칸이 생기면 창을 못 알아본다(실측 최소 폭 80, 들여쓰기 55).
 // 반환: 창이 아니면 null, 맞으면 { path, pathAmbiguous, selected }(의미는 trust-accept.mjs의 readTrustSelection과 같다).
 const AGY_QUESTION = "Doyoutrustthecontentsofthisproject?", AGY_FOOTER = "↑/↓Navigate·enterConfirm", AGY_WORKSPACE = "Accessingworkspace:";
 const AGY_MARK = /^\s*[>❯]/u;
+const AGY_STATUS_CELL = String.raw`[A-Za-z0-9._()+/-]+(?: [A-Za-z0-9._()+/-]+)*`;
+const AGY_STATUS_EFFORT = "(?:low|medium|mediu|high|xhigh)";
+const AGY_STATUS = new RegExp(`^ {8,}(?:auto · )?${AGY_STATUS_CELL} · ${AGY_STATUS_EFFORT} *$`, "u");
+const AGY_STATUS_MAX = 80;
 export function readAgyTrustSelection(screen) {
   if (typeof screen !== "string") return null;
   const squash = text => text.replace(/\s+/gu, "");
   const rows = screen.replace(CONTROL_SEQUENCES, "").split("\n").filter(line => squash(line));
-  const footer = rows.length - 1;
+  const last = rows.length - 1;
+  const footer = AGY_STATUS.test(rows[last] ?? "") && rows[last].trim().length <= AGY_STATUS_MAX ? last - 1 : last;
   if (footer < 3 || squash(rows[footer]) !== AGY_FOOTER) return null;
   const option = line => squash(line).replace(/^[>❯]/u, "");
   const [first, second] = [rows[footer - 2], rows[footer - 1]].map(option);
@@ -889,7 +954,7 @@ function checkTrustPrompt(session, run) {
 }
 
 export function sendTmux(session, text, {run = tmuxOut, spawn = spawnSync, pid = process.pid,
-  hrtime = process.hrtime.bigint, cardIdentity, expectedPid, notificationGuard, humanIdleMs} = {}) {
+  hrtime = process.hrtime.bigint, cardIdentity, expectedPid, notificationGuard, humanIdleMs, beforeEnter} = {}) {
   const buffer = `kadan-send-${pid}-${hrtime().toString(36)}`;
   let stage = "not-started";
   let loaded = false;
@@ -943,6 +1008,9 @@ export function sendTmux(session, text, {run = tmuxOut, spawn = spawnSync, pid =
       if (cardIdentity || !notificationGuard) checkHumanIdle(session, run, {humanIdleMs});
       else checkNotificationPane(session, notificationGuard, run);
       checkOwner();
+      // 호출자가 준 Enter 직전 확인(감시기의 자동 계속 멈춤 재개와 비서의 깨움만 쓴다): 1초 사이 선택 창이 뜨면 Enter가 그 창의 기본 선택을 누른다.
+      // 던지면 위 검사들과 같이 본문은 붙은 채 Enter만 보내지 않는다. 다른 전송은 이 값을 주지 않으므로 지금과 같다.
+      beforeEnter?.();
     } catch (error) { error.enterWithheld = true; throw error; }
     stage = "enter-attempted";
     run(["send-keys", "-t", `=${session}:`, "Enter"]);
@@ -973,6 +1041,15 @@ function stop(session) {
   }
 }
 
+// 세션 목록을 못 읽은 까닭이 "tmux 서버가 없음"인가. 마지막 세션이 꺼지면 서버도 끝난다(소켓이 없거나 받는 쪽이 없다).
+// 그 밖의 실패(권한·시간 초과 등)는 false다 — 세션이 없다고 단정하지 않는다. `kadan sleep`·`stop`의 잠재움 전환이 쓴다.
+export function serverAbsent(run = tmux) {
+  const result = run(["list-sessions"]);
+  if (result.status === 0) return false;
+  return /no server running|error connecting to .*\((No such file or directory|Connection refused)\)/i
+    .test(String(result.stderr || ""));
+}
+
 function list({ strict = false, run = tmux, observeOutput = false } = {}) {
   const outputFormat = '\t#{window_activity}\t#{window_id}\t#{pane_width}\t#{pane_height}' +
     '\t#{alternate_on}\t#{pane_in_mode}\t#{pane_dead}';
@@ -983,7 +1060,12 @@ function list({ strict = false, run = tmux, observeOutput = false } = {}) {
       (observeOutput ? outputFormat : ''),
   ]);
   if (result.status !== 0) {
-    if (strict) throw new Error('tmux 세션 목록 조회 실패: 생존 상태 모름');
+    // serverAbsent: 이 한 번의 결과로 "서버가 없음"이 확인됐는가. 확인됐으면 세션이 없는 것이고, 아니면 모름이다(감시기가 가른다).
+    // why: 감시기 경보에 싣는 실패 이유 한 줄.
+    if (strict) throw Object.assign(new Error('tmux 세션 목록 조회 실패: 생존 상태 모름'), {
+      serverAbsent: serverAbsent(() => result),
+      why: String(result.stderr || result.error?.message
+        || (result.signal ? `신호 ${result.signal}로 끝남` : `종료 코드 ${result.status}`)).trim().split("\n")[0]});
     return [];
   }
   return result.stdout
@@ -1025,8 +1107,9 @@ export const tmuxFloor = {
   readView: capturePaneView,
   stop,
   list,
-  // 사람 입력 보호를 바닥 밖에서 한 번 확인한다(계정 전환 재시작의 끄기 직전 재확인). 최근 입력이면 던진다.
-  assertHumanIdle: session => checkHumanIdle(session, tmuxOut),
+  // 사람 입력 보호를 바닥 밖에서 한 번 확인한다(계정 전환 재시작의 끄기 직전 재확인·첫 안내 보류 재시도). 최근 입력이면 던진다.
+  // options.humanIdleMs로 받는 역할의 보호 시간을 넘긴다(안 넘기면 기본 30초).
+  assertHumanIdle: (session, options) => checkHumanIdle(session, tmuxOut, options),
   waitForChange,
   attach(session) {
     return `tmux -L ${currentSocket()} attach -t ${session}`;

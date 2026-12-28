@@ -4,7 +4,8 @@ import {assessRoles} from '../src/watch.mjs';
 import {NotifyHoldTracker} from '../src/watch-notify-hold.mjs';
 import {changeDigest} from '../src/watch-roles.mjs';
 import {parseClock, readStatusLine, isWorkingMoving, assessIdleStop, hasOpenQuestion, IDLE_STOP_AFTER_MS,
-  backgroundMarker, BACKGROUND_GRACE_MS} from '../src/watch-status-line.mjs';
+  backgroundMarker, BACKGROUND_GRACE_MS, workingClockText} from '../src/watch-status-line.mjs';
+import {ANSWERING_TAIL, INPUT_TAIL} from './fixtures/agy-trust-screens.mjs';
 
 // 아래 화면 조각은 감시AI 관찰 자료(~/.kadan/watch-ai/*/input.txt)의 실제 화면 아래쪽을 줄이고 경로를 지운 것이다.
 // 표본 위치·모양 표는 카드 result.md에 있다.
@@ -539,4 +540,145 @@ test('표시는 실행기 상태 줄 자리에서만 읽는다: 답 본문·인�
   // codex 머리줄 아래에 딸린 줄(들여 쓴 줄)이 있어도 읽는다.
   const withDetail = [codexWaitingBackground.split('\n')[0], '  └ npm test 실행 중', ...codexBox].join('\n');
   assert.equal(backgroundMarker(withDetail).count, 1);
+});
+
+// agy 1.5.10 화면 모양(tests/helpers/fake-agy-tui.mjs와 같다): 일하는 동안에도 빈 `>`가 보이고 바닥글 왼쪽만 `esc to cancel`로 바뀐다.
+const AGY_RULE = '─'.repeat(80), AGY_RIGHT = '                 auto · Fake Model · medium  /agents';
+const agyScreen = (footer, {composer = ['>'], above = ['⣟  Generating...'], below = []} = {}) =>
+  ['  앞 답 본문', '', ...above, AGY_RULE, ...composer, AGY_RULE, footer, ...below].join('\n');
+const AGY_WORKING = {kind: 'working', tool: 'agy', clockSec: null};
+
+test('agy: 입력칸 아래 가로줄 바로 다음 줄이 esc to cancel이면 일하는 중이다', () => {
+  for (const [label, screen] of [
+    ['저장소 표본: 답을 쓰는 중 화면 끝', ANSWERING_TAIL],
+    ['빈 입력칸', agyScreen('esc to cancel' + AGY_RIGHT)],
+    ['회전 줄 없음', agyScreen('esc to cancel' + AGY_RIGHT, {above: []})],
+    ['바닥글 오른쪽 글 없음', agyScreen('esc to cancel')],
+    ['일하는 동안 쓴 초안', agyScreen('esc to cancel' + AGY_RIGHT, {composer: ['> 다음 지시', '  이어진 줄']})],
+    ['끝의 빈 줄', agyScreen('esc to cancel' + AGY_RIGHT, {below: ['', '   ', '']})],
+  ]) assert.deepEqual(readStatusLine(screen), AGY_WORKING, label);
+});
+
+test('agy 반대 방향: 쉬는 바닥글·본문·붙여 넣은 글·완성 목록 안의 esc to cancel은 일하는 중이 아니다', () => {
+  const idle = '? for shortcuts' + AGY_RIGHT, pasted = agyScreen('esc to cancel' + AGY_RIGHT).split('\n');
+  for (const [label, screen, kind] of [
+    ['쉬는 agy', agyScreen(idle, {above: []}), 'idle'],
+    ['저장소 표본: 첫 기동 입력칸', INPUT_TAIL, 'unknown'],
+    ['본문에 문구', agyScreen(idle, {above: ['esc to cancel', '  esc to cancel을 누르세요']}), 'idle'],
+    ['본문에 일하는 화면을 붙여 넣음', agyScreen(idle, {above: pasted}), 'idle'],
+    ['입력칸에 문구를 붙여 넣음', agyScreen(AGY_RIGHT, {composer: ['> esc to cancel', '  esc to cancel']}), 'unknown'],
+    ['완성 목록(여러 줄)', agyScreen('  /agents   에이전트', {composer: ['> /a'], below: ['  /auth', 'esc to cancel' + AGY_RIGHT]}), 'unknown'],
+    ['바닥글 아래 다른 줄', agyScreen('esc to cancel' + AGY_RIGHT, {composer: ['> /a'], below: ['  /agents']}), 'unknown'],
+    ['가로줄과 바닥글 사이 빈 줄', agyScreen('', {composer: ['> a'], below: ['esc to cancel' + AGY_RIGHT]}), 'unknown'],
+    ['들여 쓴 문구', agyScreen('  esc to cancel', {composer: ['> a']}), 'unknown'],
+    ['낱말이 이어짐', agyScreen('esc to cancelled', {composer: ['> a']}), 'unknown'],
+    ['위 가로줄 없음', ['> a', AGY_RULE, 'esc to cancel'].join('\n'), 'unknown'],
+    ['입력칸이 > 로 시작하지 않음', agyScreen('esc to cancel', {composer: ['본문 글']}), 'unknown'],
+    ['선택 창(가로줄 없음)', ['> Yes, I trust this folder', '  No, exit', '', 'esc to cancel'].join('\n'), 'unknown'],
+  ]) assert.equal(readStatusLine(screen).kind, kind, label);
+});
+
+test('agy 일하는 화면은 멈춤 경보 0건이고, 시계가 없어 진행 근거로는 쓰지 않는다(codex·claude 판정은 그대로)', () => {
+  const working = agyScreen('esc to cancel' + AGY_RIGHT);
+  assert.equal(workingClockText(working), null);
+  for (const previous of [null, 0, 12]) assert.deepEqual(statusProgress(working, previous), {status: AGY_WORKING, moving: false});
+  const session = 'kadan-qa-agy', task = {role: 'qa-agy', taskId: 't', t: '2026-12-24T00:00:00Z'};
+  const alertsOf = screen => {
+    const seen = new Map([[session, {role: 'qa-agy', alive: true, screen, digest: 'same', doneMarker: null}]]);
+    let states = new Map(), alerts = [];
+    for (let i = 0; i < 6; i++) ({states, alerts} = assessIdleStop(states, seen, {elapsedMs: 60_000, intervalMs: 60_000, tasks: [task]}));
+    return alerts.length;
+  };
+  assert.deepEqual([alertsOf(working), alertsOf(agyScreen('? for shortcuts', {above: []}))], [0, 1]);
+  // agy 바닥글 모양이 화면에 있어도 codex·claude의 일하는 줄이 먼저다.
+  assert.equal(readStatusLine(codexWorking('5m 12s')).tool, 'codex');
+  assert.equal(readStatusLine(claudeWorkingReal('✢', '32s')).tool, 'claude');
+  assert.equal(readStatusLine(claudeIdle).kind, 'idle');
+});
+
+// --- 화면만 못 읽은 순회 (12-28 F03). screen null = 같은 PID가 살아 있는데 조회만 실패 ---
+// steps: 화면 글 또는 {screen, elapsedMs, open, ...관찰 칸}. 순회마다 {ids, held, state}를 돌려준다.
+const blindRun = steps => {
+  let states = new Map();
+  return steps.map(raw => {
+    const {screen, elapsedMs = 60_000, open, ...more} = raw !== null && typeof raw === 'object' ? raw : {screen: raw};
+    const seen = observe(screen ?? '', {screen, doneMarker: null,
+      ...(screen == null ? {digest: null, screenError: '빈 응답'} : {}), ...more});
+    const result = assessIdleStop(states, seen,
+      {elapsedMs, intervalMs: 60_000, tasks: [task], entries: [], openAlertIds: open ?? null});
+    states = result.states;
+    return {ids: result.alerts.map(a => a.id), held: result.held.has('kadan-worker'), state: states.get('kadan-worker')};
+  });
+};
+const idleFor = n => Array(n).fill(codexIdle);
+const stopMin = IDLE_STOP_AFTER_MS / 60_000;
+
+test('12-28 F03: 열린 멈춤은 화면을 못 읽은 순회에 그대로 있고, 같은 화면이 읽히면 그 순회만 빼고 이어 센다', () => {
+  const out = blindRun([...idleFor(stopMin + 1), null, null, codexIdle]);
+  const [open, first, second, back] = out.slice(stopMin);
+  assert.equal(open.ids.length, 1);
+  assert.deepEqual([first.ids, second.ids, back.ids], [open.ids, open.ids, open.ids], '같은 경보라 해소도 재알림도 없다');
+  assert.deepEqual([first.state.idleMs, second.state.idleMs, back.state.idleMs], [4, 4, 5].map(m => m * 60_000));
+});
+
+test('12-28 F03: 아직 안 열린 멈춤은 못 읽은 순회에 열리지 않고, 멈춘 시간은 잃지 않는다', () => {
+  const out = blindRun([...idleFor(stopMin), null, null, codexIdle]);
+  assert.deepEqual(out.map(r => r.ids.length), [...Array(stopMin + 2).fill(0), 1]);
+  // 판정은 났지만 알리지 않은(감독의 답 대기로 미룬) 멈춤도 못 읽은 순회에 새로 열지 않는다.
+  const deferral = {screen: null, open: new Set()};
+  const [deferred, reopened] = blindRun([...idleFor(stopMin + 1), deferral, codexIdle]).slice(-2);
+  assert.deepEqual([deferred.ids.length, reopened.ids.length], [0, 1]);
+});
+
+test('12-28 F03: 못 읽은 뒤 화면이 바뀌었으면 0부터 세고 멈춤을 해소한다', () => {
+  const back = blindRun([...idleFor(stopMin + 1), null, claudeIdle]).at(-1);
+  assert.deepEqual([back.ids, back.state.idleMs], [[], 0]);
+  const working = blindRun([...idleFor(stopMin + 1), null, codexWorking('1m 00s')]).at(-1);
+  assert.deepEqual([working.ids, working.state.idleMs], [[], 0]);
+});
+
+test('12-28 F03: 못 읽은 순회나 그 직후에 PID가 바뀌었거나 죽었으면 0부터 세고 멈춤을 해소한다', () => {
+  const swapped = {pid: 2, expectedPid: 2};
+  const during = blindRun([...idleFor(stopMin + 1),
+    {screen: null, ...swapped}, {screen: codexIdle, ...swapped}]).slice(-2);
+  assert.deepEqual(during.map(r => [r.ids, r.state.idleMs]), [[[], 0], [[], 0]]);
+  const after = blindRun([...idleFor(stopMin + 1), null, {screen: codexIdle, ...swapped}]).at(-1);
+  assert.deepEqual([after.ids, after.state.idleMs], [[], 0]);
+  for (const more of [{pid: 2}, {alive: false, pid: null}]) {
+    const gone = blindRun([...idleFor(stopMin + 1), {screen: null, ...more}]).at(-1);
+    assert.deepEqual([gone.ids, gone.state.idleMs], [[], 0], JSON.stringify(more));
+  }
+});
+
+test('12-28 F03: 백그라운드 유예 시간과 held도 못 읽은 순회에 그대로다', () => {
+  const out = blindRun([...Array(graceMin).fill(codexBackground), null, codexBackground, null]);
+  const [before, blind, back, blindOpen] = out.slice(graceMin - 1);
+  assert.deepEqual([before.held, blind.held, back.held], [true, true, false]);
+  assert.deepEqual([before, blind, back].map(r => r.state.backgroundMs), [29, 29, 30].map(m => m * 60_000));
+  assert.equal(blind.state.backgroundLine, before.state.backgroundLine);
+  assert.deepEqual([blind.ids.length, back.ids.length, blindOpen.ids], [0, 1, back.ids], '상한을 넘기면 멈춤이 나고 유지된다');
+});
+
+test('12-28 F03: 잠든 공백에 못 읽어도 시간을 더하지 않고 열린 멈춤을 둔다(읽힌 순회와 같다)', () => {
+  const long = 8 * 3_600_000;
+  for (const screen of [codexIdle, null]) {
+    const slept = blindRun([...idleFor(stopMin + 1), {screen, elapsedMs: long}]).at(-1);
+    assert.deepEqual([slept.ids.length, slept.state.idleMs], [1, 4 * 60_000], String(screen == null));
+  }
+});
+
+test('12-28 F03: 감시 범위에서 빠진 역할은 못 읽은 순회라도 멈춤을 잇지 않는다', () => {
+  const options = {elapsedMs: 60_000, intervalMs: 60_000, afterMs: 0};
+  const {states, alerts} = assessIdleStop(new Map(), observe(codexIdle), {...options, tasks: [task]});
+  assert.equal(alerts.length, 1);
+  const result = assessIdleStop(states, observe('', {screen: null, digest: null}), {...options, tasks: []});
+  assert.deepEqual([result.alerts, result.states.get('kadan-worker').idleMs], [[], 0]);
+});
+
+test('앞 상태에 pid가 없는 호출도 그대로 이어 센다', () => {
+  const states = new Map([['kadan-worker', {digest: changeDigest(codexIdle), idleMs: IDLE_STOP_AFTER_MS}]]);
+  const options = {elapsedMs: 60_000, intervalMs: 60_000, tasks: [task]};
+  assert.equal(assessIdleStop(states, observe(codexIdle), options).alerts.length, 1);
+  const blind = assessIdleStop(states, observe('', {screen: null, digest: null}), options);
+  assert.deepEqual([blind.alerts, blind.states.get('kadan-worker').idleMs], [[], IDLE_STOP_AFTER_MS]);
 });

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {runWatch} from '../src/watch-runner.mjs';
+import {taskIdentity} from '../src/task-identity.mjs';
 import {createOcxRefresher, ocxAlertLine, parseUsage} from '../src/ocx-refresh.mjs';
 
 const epoch=Date.parse('2026-10-18T00:00:00Z');
@@ -33,7 +34,7 @@ function fakeOcx(body){
 const okOcx=()=>fakeOcx(`echo "5h window: 12%"\necho "weekly: 3% token ${SECRET}"\necho "${SECRET}" >&2`);
 
 // roles: [{role, harness, screenAt(minute)}]
-async function run({roles,ocxBin,stopAt=6,seed=[]}){
+async function run({roles,ocxBin,stopAt=6,seed=[],lookup=null}){
  const prev=process.env.KADAN_OCX_BIN;
  if(ocxBin===undefined)delete process.env.KADAN_OCX_BIN;else process.env.KADAN_OCX_BIN=ocxBin;
  try{
@@ -47,6 +48,7 @@ async function run({roles,ocxBin,stopAt=6,seed=[]}){
    now:()=>epoch+minute*60_000,
    floor:{list:()=>starts.map(s=>({session:s.session,pid:s.panePid})),
     read:s=>roles.find(r=>'kadan-'+r.role===s)?.screenAt(minute)??'감독 화면',alive:()=>true},
+   ...(lookup?{projectEntries:(list,cards)=>lookup(taskIdentity(cards).project([...list]),minute)}:{}),
    readEntries:()=>entries,resume429:(role,msg)=>resumes.push([minute,role]),readCards:()=>cards,readWorks:()=>[],
    sendAlert:(role,msg)=>sent.push([minute,role,msg]),record:e=>{records.push(e);entries.push({...e,t:stamp(minute)});},
    print:l=>prints.push(l),notifyLog:null,spawn:()=>({status:0,stdout:''}),
@@ -208,6 +210,38 @@ test('R2: 이미 그 경보 뒤 새로고침 기록이 있으면 0번',async()=>
  await run({ocxBin:ocx.bin,stopAt:10,seed,roles:[{role:'p-작업자',harness:'codex',screenAt:m=>limitScreen(1)}]});
  assert.equal(ocx.calls().length,0);
 });
+
+// 복원 경보 확인이 쓰는 두 조회(그 경보의 마지막 기록, ocx 새로고침 기록)만 골라 세고, failAt이 참인 분에는 던진다.
+function flakyLookup(kind,failAt){
+ const id=restoredAlert('p-작업자').id,seen=[];
+ const wants={
+  alert:['findLast',pred=>pred({kind:'alert',id})&&!pred({kind:'alert',id:'다른 경보'})],
+  'ocx-refresh':['some',pred=>pred({kind:'ocx-refresh',at:epoch*2})&&!pred({kind:'ocx-refresh',at:0})&&!pred({kind:'alert',id,at:epoch*2})],
+ }[kind];
+ // 감시기는 주기마다 새로 투영한 배열을 쓰므로 그 배열의 조회 함수를 감싼다.
+ const lookup=(entries,minute)=>{
+  const [method,matches]=wants,original=entries[method];
+  entries[method]=function(pred,...rest){
+   let hit=false;try{hit=matches(pred);}catch{/* 다른 모양의 조회 */}
+   if(hit){seen.push(minute);if(failAt(minute))throw new Error('일시 조회 실패');}
+   return original.call(this,pred,...rest);
+  };
+  return entries;
+ };
+ return {lookup,seen};
+}
+
+for(const kind of ['alert','ocx-refresh']){
+ test(`복원 경보 확인: ${kind} 조회가 한 번 실패하면 다음 주기에 다시 확인하고, 성공한 뒤에는 다시 조회하지 않는다`,async()=>{
+  const ocx=okOcx(),flaky=flakyLookup(kind,m=>m===0);
+  const r=await run({ocxBin:ocx.bin,stopAt:10,seed:[restoredAlert('p-작업자')],lookup:flaky.lookup,
+   roles:[{role:'p-작업자',harness:'codex',screenAt:()=>limitScreen(1)}]});
+  assert.deepEqual(flaky.seen,[0,1],'실패한 주기와 다음 주기에만 조회한다');
+  assert.equal(refreshes(r).length,1);
+  assert.equal(ocx.calls().length,1);
+  assert.equal(limitMsgs(r.sent).length,0,'복원된 경보를 다시 알리지 않는다');
+ });
+}
 
 test('R4: openai라는 긍정 근거가 있을 때만 부른다 — 모르면 0번이고 경보에 대상 아님 한 줄',async()=>{
  const cases=[

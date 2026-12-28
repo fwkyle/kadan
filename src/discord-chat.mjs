@@ -7,7 +7,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {pidAlive} from './pid-alive.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
+import {pidAlive, pidReused} from './pid-alive.mjs';
 import {loadSecret} from './secrets.mjs';
 import {DiscordError, createApi, apiBase, splitDiscord, DISCORD_LIMIT, CONNECT_CODES} from './discord-bot.mjs';
 import {scrubSecrets} from './user-notify.mjs';
@@ -168,21 +169,32 @@ export function writeState(home, state) {
   fs.renameSync(tmp, file);
 }
 
+// 잠금에 적힌 pid가 아직 그 주인인가. 비정상 종료 뒤 그 번호를 다른 프로그램이 받았으면 죽은 주인이다(pidReused —
+// 확실하지 않으면 산 주인으로 둔다). 잠근 시각은 pid 파일의 수정 시각이다: 잠글 때 한 번만 쓰고, 옛 잠금에도 있다.
+function lockOwnerAlive(pid, pidFile, startedAtOf) {
+  if (!pidAlive(pid)) return false;
+  let lockedAt = NaN;
+  try { lockedAt = fs.statSync(pidFile).mtimeMs; } catch { /* 시각을 모르면 산 주인으로 둔다 */ }
+  return !pidReused(pid, lockedAt, startedAtOf);
+}
+
 // 잠금을 쥔 살아 있는 받기 프로세스의 {pid, mode, to}. 없거나 주인이 죽었으면 null(읽기만 한다 — 치우지 않는다).
 // mode: 'mail'(우편 모드, to=받는 역할) | 'stdout' | 'unknown'(모드 기록이 없는 옛 잠금 — 우편 모드로 믿지 않는다).
-export function watchLockInfo(home) {
+export function watchLockInfo(home, {startedAtOf} = {}) {
+  const pidFile = path.join(home, LOCK_DIR, 'pid');
   let pid = NaN;
-  try { pid = Number(fs.readFileSync(path.join(home, LOCK_DIR, 'pid'), 'utf8')); } catch { return null; }
+  try { pid = Number(fs.readFileSync(pidFile, 'utf8')); } catch { return null; }
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  if (!pidAlive(pid)) return null;
+  if (!lockOwnerAlive(pid, pidFile, startedAtOf)) return null;
   let info = {};
   try { info = JSON.parse(fs.readFileSync(path.join(home, LOCK_DIR, 'mode'), 'utf8')); } catch { /* 옛 잠금 */ }
   const mode = info.mode === 'mail' && typeof info.to === 'string' ? 'mail' : info.mode === 'stdout' ? 'stdout' : 'unknown';
   return {pid, mode, ...(mode === 'mail' ? {to: info.to} : {})};
 }
 
-// 받기 프로세스 하나만: mkdir 잠금 + pid. 주인이 죽었으면(ESRCH) 치우고 한 번 더 얻는다. 같은 상태 파일을 두 곳이 쓰면 중복 줄이 나온다.
-export function acquireWatchLock(home, info = {mode: 'stdout'}) {
+// 받기 프로세스 하나만: mkdir 잠금 + pid. 주인이 죽었으면(없는 pid·다른 프로그램이 받은 pid) 치우고 한 번 더 얻는다.
+// 같은 상태 파일을 두 곳이 쓰면 중복 줄이 나온다.
+export function acquireWatchLock(home, info = {mode: 'stdout'}, {startedAtOf} = {}) {
   const lock = path.join(home, LOCK_DIR), pidFile = path.join(lock, 'pid'), modeFile = path.join(lock, 'mode');
   fs.mkdirSync(home, {recursive: true, mode: 0o700});
   for (let tries = 0; tries < 2; tries++) {
@@ -190,7 +202,7 @@ export function acquireWatchLock(home, info = {mode: 'stdout'}) {
       if (error.code !== 'EEXIST') throw error;
       let pid = NaN;
       try { pid = Number(fs.readFileSync(pidFile, 'utf8')); } catch { /* pid 파일이 아직 없음 */ }
-      const alive = !(Number.isInteger(pid) && pid > 0) || pidAlive(pid);
+      const alive = !(Number.isInteger(pid) && pid > 0) || lockOwnerAlive(pid, pidFile, startedAtOf);
       if (alive || tries === 1) throw new Error('이미 다른 kadan discord watch가 돌고 있다(같은 상태 파일을 둘이 쓰면 중복 줄이 나온다)');
       fs.rmSync(pidFile, {force: true}); fs.rmSync(modeFile, {force: true}); fs.rmdirSync(lock);
     }
@@ -236,13 +248,26 @@ async function react(chat, channelId, messageId) {
 }
 
 // 한 번 조회(한 바퀴). 새 줄을 out(line)으로 낸다. 반환: {emitted, skipped, reactFailed, empty}
-export async function pollOnce(chat, state, {out, err = () => {}, initial, signal}) {
+// 출력 대기를 중단 신호로 끝낼 수 있게 한다. 신호가 이기면 그 줄은 출력된 것으로 보지 않는다(다음 실행에서 다시 나옴).
+// 조회가 끝나거나 던지면 붙인 abort 리스너를 뗀다. 안 떼면 오래 도는 받기에서 조회마다 쌓인다(2026-12-18).
+export async function pollOnce(chat, state, options) {
+  const {signal} = options;
+  let onAbort = null;
+  const aborted = new Promise(resolve => {
+    if (!signal) return;
+    if (signal.aborted) { resolve('aborted'); return; }
+    onAbort = () => resolve('aborted');
+    signal.addEventListener('abort', onAbort, {once: true});
+  });
+  try { return await pollRound(chat, state, options, aborted); }
+  finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
+}
+
+async function pollRound(chat, state, {out, err = () => {}, initial, signal}, aborted) {
   const {userId} = chat.cfg, channelId = await chat.channelIdOf();
   const result = {emitted: 0, reactFailed: 0, empty: 0};
   const hide = text => scrubSecrets(text, [chat.cfg.token, ...chat.cfg.secrets]);
   const halted = () => signal?.aborted === true;
-  // 출력 대기를 중단 신호로 끝낼 수 있게 한다. 신호가 이기면 그 줄은 출력된 것으로 보지 않는다(다음 실행에서 다시 나옴).
-  const aborted = new Promise(resolve => { if (signal) { if (signal.aborted) resolve('aborted'); else signal.addEventListener('abort', () => resolve('aborted'), {once: true}); } });
   const emit = async line => (signal ? (await Promise.race([Promise.resolve(out(line)).then(() => 'sent'), aborted])) === 'sent' : (await out(line), true));
   const handle = async (messages, where, threadId, meta = {}) => {
     let last = null;
@@ -401,7 +426,8 @@ const isConnectFailure = error => error instanceof DiscordError && error.kind ==
 // 반복 조회. 같은 지점 3회 소진(exhausted)·4xx·설정 오류는 멈추고 던진다. 반환은 종료 사유.
 // 예외: 연결 단계 실패가 이어지는 동안(CONNECT_OUTAGE_MS 안)은 기다렸다(조회 주기부터 최대 60초까지 두 배씩) 다시 시도한다. 한 번 성공하면 다시 센다.
 export async function runWatch(chat, {once = false, intervalS = DEFAULT_INTERVAL_S, out, err = () => {}, signal, sleep, lockInfo}) {
-  const wait = sleep ?? (ms => new Promise(resolve => { const t = setTimeout(resolve, ms); signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, {once: true}); }));
+  // 중단되면 예외 없이 곧 끝난다. timers/promises는 끝나면 abort 리스너를 떼므로 기다릴 때마다 쌓이지 않는다(2026-12-18).
+  const wait = sleep ?? (ms => delay(ms, undefined, {signal}).catch(error => { if (error?.name !== 'AbortError') throw error; }));
   const clock = () => (chat.now ?? Date.now)();
   let outageSince = null, failures = 0;
   // 반환: {value} 또는 {aborted:true}. once 모드는 기다리지 않고 그대로 던진다(짧게 끝나는 실행의 동작을 바꾸지 않는다).

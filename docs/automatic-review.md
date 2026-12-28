@@ -115,6 +115,11 @@ kadan work auto-report repo/work-id --execution repo/exec-현재UUID \
 발령 카드 본문(자동 전달이 만든 것)에는 `auto-report` 지시가 남아 있지만, 멈춘 뒤에는 `auto-report`가
 `자동 전달이 exception로 멈춰 있어 …`로 거절한다(2026-10-17 시험으로 확인). 이때 손으로 끝까지 가는 길은 아래 순서다.
 
+**완료가 이미 기록된 실행은 다시 발령하지 못한다**(2026-12-23). 담당이 `failed` 마커로 끝내 멈췄으면 `done`이 이미
+기록돼 있어 같은 실행의 재발령이 `새 실행 ID로 발령하라`로 거절된다(전에는 발령만 되고 아래 3단계에서 막혔다).
+`kadan work execute repo/work-id … --phase fix --assign <작업자> --dispatch '<지시>'`로 새 실행을 만들어 이은 뒤,
+아래 순서의 실행 ID를 그 새 ID로 읽는다. 완료 기록 없이 멈춘 실행(전달 실패 등)은 같은 실행을 그대로 다시 발령한다.
+
 ```sh
 kadan card report repo/execution-id --revision <최신 revision> --outcome implemented   # 1. 결과 파일 등록
 kadan mail <직속 감독> --execution repo/execution-id '<완료 통지 1회>' </dev/null     # 2. 완료 통지

@@ -262,3 +262,25 @@ test("main 동치 불변식: 따옴표 밖 낱말이 있으면 모델·실행기
     assert.equal(described.harness, MAIN_HARNESS(cmd), `harness: ${cmd}`);
   }
 });
+
+// -m(짧은 옵션)으로 띄운 역할도 원장 model 칸을 채운다. `--model`이 한 글자라도 있는 명령은 위 main 동치 규칙 그대로다.
+test("-m으로 띄운 명령은 모델 칸을 채우고, --model이 섞인 명령의 읽기는 그대로다", () => {
+  const table = [
+    ["codex -m gpt-6-sol", "gpt-6-sol", "codex"],
+    ["codex -p lite -m gpt-6-sol -c model_reasoning_effort=\"high\"", "gpt-6-sol", "codex"],
+    ["LC_ALL=C /opt/bin/codex -m 'kimi/k3[1m]'", "kimi/k3[1m]", "codex"],
+    [`'codex' '-m' 'gpt-6-sol' --no-alt-screen`, "gpt-6-sol", "codex"],
+    ["codex -p lite", undefined, "codex"],
+    ["codex -m", undefined, "codex"],
+    ["codex \"use -m x\"", undefined, "codex"],
+    ["python3 -m http.server", undefined, "python3"], // 등록 실행기가 아니면 -m은 모델이 아니다
+    ["codex -m gpt-6-sol; rm x", undefined, "codex"],
+    [`codex -m a "--model b"`, "b", "codex"],
+    [`codex '--model' 'gpt-x'`, undefined, "codex"],
+    [`codex "please say '--model' aloud" '--model' 'fixture-old'`, undefined, "codex"],
+  ];
+  for (const [cmd, model, harness] of table) {
+    const described = describeStartCmd(cmd);
+    assert.deepEqual([described.model, described.harness, described.cmd], [model, harness, cmd], cmd);
+  }
+});

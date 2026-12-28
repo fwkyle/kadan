@@ -7,8 +7,7 @@ import path from 'node:path';
 import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
-import {appendLedger} from '../src/ledger.mjs';
-import {projectLedger} from '../src/ledger-domains.mjs';
+import {appendLedger,readLedger} from '../src/ledger.mjs';
 import {loadWallSnapshot} from '../src/commands/tree-wall.mjs';
 import {prepareCenterWall} from '../src/center-wall.mjs';
 import {dashboardData} from '../src/dashboard-api.mjs';
@@ -33,7 +32,8 @@ test('한 수집 일관성: 완료 사건 직후에도 카드 done과 업무 후
  loadWallSnapshot();
  appendLedger({kind:'done',role:'worker',taskId:id,executionKey:key,result:'ok',t:new Date(t+1000).toISOString()},home);
  const snap={...loadWallSnapshot(),home};
- assert.equal(JSON.stringify(snap.entries),JSON.stringify(projectLedger(snap.ledgerState)));
+ // 화면 수집은 원장 배열을 들지 않는다(상태표 사실). 카드 상태와 업무 후속 판단이 같은 순번까지 본 것은 아래 값으로 확인한다.
+ assert.equal(snap.entries,undefined);assert.equal(snap.ledgerLines,readLedger(home).length);
  const model=prepareCenterWall(snap),work=model.works[0],card=snap.center.cards.find(c=>c.key===key);
  assert.equal(card.displayState,'done');
  assert.equal(work.ended.length,1);

@@ -34,7 +34,7 @@ export function processes(pid, {timeout = 1000} = {}) {
   });
 }
 
-const marked = (row, marker) => row.identity.split(/\s+/).includes(`${marker}=1`);
+export const marked = (row, marker) => row.identity.split(/\s+/).includes(`${marker}=1`);
 
 // 부모가 종료되어 PPID가 1로 바뀌어도 실행별 표지는 상속된다.
 export function markedChildren(marker) {

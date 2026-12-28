@@ -11,6 +11,7 @@ import {createWatchMailReader} from '../../src/watch-mail-reader.mjs';
 import {createWatchReplayMetrics} from '../../src/watch-replay-metrics.mjs';
 import {createLedgerArraySweep} from '../../src/watch-sweep.mjs';
 import {taskIdentity, taskConnectionError} from '../../src/task-identity.mjs';
+import {listOf} from './watch-entries.mjs';
 
 export const at = '2026-01-01T00:00:00Z';
 export const card = (id = 'one', repo = 'fixture') => ({key: `${repo}/${id}`, id});
@@ -31,10 +32,13 @@ export function fixture(events = [start, question], cards = [card()]) {
   };
   state.append = entry => appendLedger({t: at, ...entry}, home);
   state.read = () => {
-    const raw = state.reader.readEntries(), projected = state.reader.project(raw, state.cards);
-    const expected = taskIdentity(state.cards).project(raw).filter(entry => !taskConnectionError(entry));
+    // 판독기는 배열 대신 수집 손잡이를 준다. 비교는 그 손잡이로 전부 읽은 사건으로 한다.
+    const raw = state.reader.readEntries(), handle = state.reader.project(raw, state.cards);
+    const projected = listOf(handle);
+    const expected = taskIdentity(state.cards).project(listOf(raw)).filter(entry => !taskConnectionError(entry));
     assert.deepEqual(projected, expected);
-    return {raw, projected, saved: capture(home)};
+    assert.equal(handle.count, expected.length);
+    return {raw, projected, handle, saved: capture(home)};
   };
   state.sweep = () => createLedgerArraySweep({access: state.reader.sweepAccess, chunkRows: 3}).full();
   state.first = state.read();state.metrics.clear();
@@ -72,6 +76,10 @@ export function fullEquivalent(state, actual = state.read()) {
   assert.deepEqual(stable(actual.saved), stable(full.saved));
   assert.deepEqual(actual.projected, full.projected);
   return full;
+}
+// 판독기는 사건 객체를 들고 있지 않다. '과거를 다시 읽지 않았다'는 원문 재읽기 계수가 0인 것으로 본다.
+export function rawQuiet(state) {
+  assert.deepEqual(state.metrics.snapshot().replay.raw, {full: 0, generation: 0, retreat: 0, reset: 0});
 }
 export function replayIs(state, skipped, full) {
   const {replay} = state.metrics.snapshot();

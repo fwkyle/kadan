@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {withWatchMailboxViews} from '../src/mail-view.mjs';
 import {applyWatchMailProjection} from '../src/watch-mail-projection.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
-import {fixture, card, question, fullEquivalent, replayIs} from './helpers/watch-address-add.mjs';
+import {fixture, card, question, fullEquivalent, replayIs, rawQuiet} from './helpers/watch-address-add.mjs';
 
 test('건너뛰기 뒤 콜백 실패는 주소 근거와 지문을 함께 되돌리고 다음 호출에서 다시 판정한다', () => {
   const s = fixture(), original = s.first.saved.meta.watch_mail_projection;
@@ -84,7 +84,7 @@ test('원본 조회 DB 재생성은 SQL과 RAM 모두 세대를 바꾼다', () =
   for (const key of ['projection', 'role', 'work']) assert.equal(replay[key].full, 1);
   assert.equal(replay.mail.full, 2, '원본 우편과 해석 우편을 각각 다시 만든다');
   assert.equal(s.metrics.snapshot().replay.raw.generation, 1);
-  assert.notEqual(next.projected[1], s.first.projected[1]);
+  assert.equal(next.raw.from, null, '새 세대는 앞 수집을 잇지 않고 처음부터 읽는다');
   fullEquivalent(s, next);
 });
 
@@ -117,9 +117,11 @@ test('같은 캐시를 쓰는 다른 프로세스의 안전한 추가와 위험�
     assert.equal(result.status, 0, result.stderr);
   };
   s.cards = [...s.cards, card('two')];child();
-  const added = s.read();assert.equal(added.projected[1], old);replayIs(s, 0, 0);
+  const added = s.read();assert.deepEqual(added.projected[1], old);replayIs(s, 0, 0);rawQuiet(s);
   s.cards = [...s.cards, card('one', 'other')];child();
-  const changed = s.read();assert.notEqual(changed.projected[1], old);
+  const changed = s.read();
+  // 위험한 추가로 감시 투영이 다시 만들어지면 감시기도 주소 해석 뒤 상태를 처음부터 다시 접는다.
+  assert.equal(s.metrics.snapshot().replay.raw.reset, 1);assert.equal(changed.raw.from, null);
   assert.equal(changed.saved.meta.watch_mail_projection.revision ===
     added.saved.meta.watch_mail_projection.revision, false);
   fullEquivalent(s, changed);

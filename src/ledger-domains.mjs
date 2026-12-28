@@ -2,8 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
-import {appendStream,readStream,storageSnapshot,storageTransaction,assertWritable} from './storage.mjs';
-import {isMailTransfer} from './mail-routing.mjs';
+import {appendStream,readStream,storageSnapshot,storageTransaction,assertWritable,SEND_MAIL_ROWS} from './storage.mjs';
+import {isMailTransfer,createSeenCompletions,validTask,explicitTaskKey,COMPLETION_KINDS,
+  countsForCompletion} from './mail-routing.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {storeWatchRequestContext} from './watch-request-context.mjs';
 
@@ -11,7 +12,7 @@ export const ledgerStreams = Object.freeze({tasks:'tasks/events.jsonl',mail:'mai
 const taskKinds = new Set(['plan','dispatch','done']);
 const taskFields = ['t','role','taskId','rawTaskId','executionKey','workKey','board','by'];
 const own = (value,key) => Object.hasOwn(value,key);
-const taskSend = value => value.kind === 'send' && value.taskId != null && value.transport !== 'mailbox' && !value.completion && !value.systemGenerated && !value.replyFinal;
+export const taskSend = value => value.kind === 'send' && value.taskId != null && value.transport !== 'mailbox' && !value.completion && !value.systemGenerated && !value.replyFinal;
 // 감시AI 호출 기록의 관계표(parents)·경로표(routes)는 건당 약 2만 자라 시스템 영역의 2/3를 차지한다(2026-10-16 실측).
 // 상태 판정은 쓰지 않으므로 읽기에서 뺀다. 원장 원본은 그대로이고, 필요한 곳은 readWatchRequest로 단건을 읽는다.
 // 빼도 되는 필드의 허용 목록(이 밖의 필드는 어떤 경우에도 빼지 않는다). 검증기가 읽는 필드와 겹치면 시험이 실패한다.
@@ -47,7 +48,7 @@ export function validateDomainEvent(stream,value) {
     throw new Error(`도메인 원장 dispatch 연결 손상: ${stream}`);
 }
 
-function dispatchFor(send) {
+export function dispatchFor(send) {
   // 발령 대상/작업 연결은 dispatch가 원본. 전달 내용/전송 영수증은 send가 원본이다.
   return {...Object.fromEntries(taskFields.filter(key => own(send,key)).map(key => [key,send[key]])),
     kind:'dispatch',mailId:send.mailId,dispatchId:send.mailId,_ledgerOrder:send._ledgerOrder};
@@ -138,21 +139,20 @@ export function readLedgerState(home,{domain=null,slimWatch=false}={}) {
   });
 }
 
-const validTask = value => typeof value.taskId === 'string' && value.taskId &&
-  (!value.executionKey || (typeof value.executionKey === 'string' &&
-    (value.taskId === value.executionKey || value.taskId === value.executionKey.split('/').at(-1))));
 export const completionTaskShortId = value => validTask(value || {}) ? value.taskId.split('/').at(-1) : null;
-const explicitTaskKey = value => value.executionKey || (value.taskId?.includes('/') ? value.taskId : null);
 // 완료마다 전체 감시·우편 이력을 다시 훑지 않는다. 같은 짧은 ID의 다른 정식 주소도 함께
 // 보존해야 별칭 충돌을 판정할 수 있다. 인계는 다른 카드의 사건도 보존한다(중복 인계 ID).
 // 조회마다 새로 만들고 완료 이전 행만 넘기므로 미래 주소나 인계가 과거 판정을 바꾸지 않는다.
-function createCompletionIndex() {
+// 완료와 결과 우편은 비어 있지 않은 문자열 ID로만 잇는다. ID가 없는 옛 완료와 옛 우편이 서로 '없음'으로 이어지면 안 된다.
+export const linkedMailId = value => typeof value === 'string' && value !== '';
+export function createCompletionIndex() {
   const positions=new Map(),tasks=new Map(),transfers=[],doneByMail=new Map();
   let count=0;
   return {positions,doneByMail,add(entry){
     const index=count++;
     if(!positions.has(entry))positions.set(entry,index);
-    if(entry?.kind==='done'&&!doneByMail.has(entry.completionMailId))doneByMail.set(entry.completionMailId,entry);
+    if(entry?.kind==='done'&&linkedMailId(entry.completionMailId)&&!doneByMail.has(entry.completionMailId))
+      doneByMail.set(entry.completionMailId,entry);
     if(isMailTransfer(entry)&&Array.isArray(entry.taskIds))transfers.push({entry,index});
     else if(validTask(entry||{})){
       const id=entry.taskId.split('/').at(-1);
@@ -170,7 +170,8 @@ function completionHistory(history) {
   history.forEach(entry=>index.add(entry));
   return index;
 }
-function completionRequest(done,history) {
+export function completionRequest(done,rows) {
+  const history=rows.filter(countsForCompletion);
   // 우편 책임과 달리 작업은 확정 인계의 taskIds에 적힌 실행만 옮긴다.
   // 원장 안의 정식 주소로 같은 taskIdentity 별칭 규칙을 적용하며 모호하면 통지하지 않는다.
   const keys=new Set([done,...history].flatMap(row=>[
@@ -210,7 +211,8 @@ export function createTaskCompletionChecker(entries, saved = null) {
   let lookup = saved;
   return (mail,request)=>{
     if(!request||!taskSend(request)||mail.systemGenerated!=='task-completion'||mail.completion!==true||
-      mail.replyFinal!==true||mail.transport!=='mailbox'||own(mail,'taskId')||mail.replyTo!==request.mailId)return false;
+      mail.replyFinal!==true||mail.transport!=='mailbox'||own(mail,'taskId')||!linkedMailId(mail.mailId)||
+      mail.replyTo!==request.mailId)return false;
     lookup??=completionHistory(entries);
     const done=lookup.doneByMail.get(mail.mailId),mailIndex=lookup.positions.get(mail),doneIndex=lookup.positions.get(done);
     if(!done||mailIndex===undefined||doneIndex>=mailIndex)return false;
@@ -248,6 +250,17 @@ function completionFor(done,state,home) {
     completionTaskId:done.taskId,...refs,result:done.result,digest,bytes:Buffer.byteLength(body),_ledgerOrder:done._ledgerOrder+1};
 }
 
+// 같은 우편 ID의 send가 이미 있는가. 우편 ID 색인 단건 조회다(색인이 없으면 우편 전체를 훑지만 답은 같다).
+// before: 새 영역에서 이 순번 앞의 줄만 본다(과거 원문은 늘 앞이다).
+// ID는 JSON 글자로 넘겨 저장값과 같은 길(json_extract)로 푼다. 그대로 넘기면 짝 없는 서로게이트(\uD800 등)가
+// U+FFFD로 바뀌어 저장값과 어긋난다.
+export function mailIdExists(db, mailId, before = null) {
+  const earlier = before === null ? '' : " AND (stream='ledger.jsonl' OR seq<?)";
+  const find = db.prepare(`SELECT 1 FROM events WHERE ${SEND_MAIL_ROWS}
+    AND json_extract(payload,'$.mailId')=json_extract(?,'$')${earlier} LIMIT 1`);
+  return find.get(JSON.stringify(mailId), ...(before === null ? [] : [before])) !== undefined;
+}
+
 export function appendDomainLedger(entry,home) {
   assertWritable(home);
   fs.mkdirSync(home,{recursive:true,mode:0o700});
@@ -264,19 +277,21 @@ export function appendDomainLedger(entry,home) {
     value._ledgerOrder = lastOrder+1;
     if (value.kind === 'send') {
       value.mailId ??= randomUUID();
-      if (db.prepare("SELECT 1 FROM events WHERE stream IN ('ledger.jsonl','mail/events.jsonl') AND json_extract(payload,'$.kind')='send' AND json_extract(payload,'$.mailId')=? LIMIT 1").get(value.mailId))
+      if (mailIdExists(db,value.mailId))
         throw new Error('도메인 원장 중복 mailId');
       if (taskSend(value)) value.dispatchId = value.mailId;
     }
     if (value.kind === 'done' && value.role && validTask(value)) {
-      // 같은 작업 주소 후보와 확정 인계만 읽는다. 후임 완료는 선임 발령도 함께 확인한다.
+      // 같은 작업 주소 후보와 확정 인계만 읽는다(countsForCompletion과 같은 줄). 후임 완료는 선임 발령도 함께 확인한다.
+      // SQLite의 substr은 널 문자에서 글자를 끊어 뒤의 짧은 ID를 놓친다. 널 문자(JSON 글자 \u0000)가 든 줄은 모두 후보로 넘기고 JS가 가린다.
       const address=value.executionKey || value.taskId,shortId=value.taskId.split('/').at(-1);
       const rows=db.prepare(`SELECT stream,payload FROM events WHERE
         (stream IN ('ledger.jsonl','system/events.jsonl') AND json_extract(payload,'$.kind')='handover' AND json_extract(payload,'$.phase')='transferred')
         OR (stream IN ('ledger.jsonl','tasks/events.jsonl','mail/events.jsonl')
-          AND json_extract(payload,'$.kind') IN ('send','dispatch','done')
+          AND json_extract(payload,'$.kind') IN (${COMPLETION_KINDS.map(kind=>`'${kind}'`).join(',')})
           AND (json_extract(payload,'$.taskId') IN (?,?,?) OR json_extract(payload,'$.executionKey')=?
-            OR substr(json_extract(payload,'$.taskId'),-length(?)-1)='/'||?)) ORDER BY stream,seq`).all(value.taskId,address,shortId,address,shortId,shortId);
+            OR substr(json_extract(payload,'$.taskId'),-length(?)-1)='/'||?
+            OR instr(payload,'\\u0000')>0)) ORDER BY stream,seq`).all(value.taskId,address,shortId,address,shortId,shortId);
       state.legacy=rows.filter(row=>row.stream==='ledger.jsonl').map(row=>JSON.parse(row.payload));
       state.ordered=rows.filter(row=>row.stream!=='ledger.jsonl').map(row=>JSON.parse(row.payload)).sort((a,b)=>a._ledgerOrder-b._ledgerOrder);
     }
@@ -300,13 +315,14 @@ function publicEvent(value) {
 }
 
 // 완료 사건의 첫 줄만 인정하는 거르개. 호출마다 새로 만들어 쓴다(증분 투영은 영역마다 하나씩 들고 이어 쓴다).
+// 확정 인계를 지나면 넘긴 역할의 그 실행은 다시 첫 완료부터 센다(규칙은 mail-routing.mjs createTransferReleases).
+// 인계 줄이 없는 영역(작업 원장)은 푸는 일이 없다. 조회 캐시(ledger-view.mjs done_seen)도 영역마다 같은 규칙이다.
 export function createUniqueDone() {
-  const seen = new Set();
+  const seen = createSeenCompletions();
   return entry => {
+    seen.observe(entry);
     if (entry?.kind !== 'done' || !entry.role || !entry.taskId) return true;
-    const key = JSON.stringify([entry.role,entry.taskId,entry.executionKey || '']);
-    if (seen.has(key)) return false;
-    seen.add(key);return true;
+    return seen.add(entry,JSON.stringify([entry.role,entry.taskId,entry.executionKey || '']));
   };
 }
 export function uniqueDone(rows) {
@@ -318,7 +334,9 @@ export function domainProjector(domain) {
   // 'mailbox'는 우편 영역에 세대 판정 근거(start·stop)를 원래 순서로 더한 조회다. 우편함 계산용이고 영역 표시는 'mail' 그대로다.
   const inDomain=kind => domain === 'mailbox' ? ledgerDomain(kind) === 'mail' || kind === 'start' || kind === 'stop' : ledgerDomain(kind) === domain;
   const mailDomain = domain === 'mail' || domain === 'mailbox';
-  const mailEvidence=value=>isMailTransfer(value)||value?.kind==='done'&&value.completionMailId;
+  // 완료 우편이 없는 done도 넣는다. 원발령 판정(completionRequest)은 다른 역할·다른 저장소의 완료까지 세어 짧은 주소를 해석한다.
+  // 빼면 전체 읽기에서 답이 온 질문이 우편함에서만 답 대기로 남는다(2026-12-24).
+  const mailEvidence=value=>isMailTransfer(value)||value?.kind==='done';
   // 우편함 조회는 '알림이 실제로 들어간' 감시 사건(sent)의 최소 정보만 더한다. 감시기와 같은 넣은 시각(deliveredAt)·세대 판정을 하려는 것이다.
   const reminderSent=value=>domain==='mailbox'&&value?.kind==='watch-mail-reminder'&&value.action==='result'&&value.delivery==='sent'&&value.held!==true&&value.stage!=='escalate'&&value.mailId&&value.role;
   const slimReminder=({kind,t,mailId,role,action,delivery})=>({kind,t,mailId,role,action,delivery});
@@ -337,6 +355,15 @@ export function domainProjector(domain) {
 }
 
 export const legacyCorrupt = legacy => legacy.some(row=>!row || typeof row.kind!=='string' || row.broken);
+// 과거 원문을 거르거나 중복 완료를 접은 조회 결과에서는 손상 줄이 사라져 legacyCorrupt로 알 수 없다.
+// 읽을 때 원본에서 한 번 판정해 결과 배열에 붙여 두고, 우편함과 같은 거절이 필요한 곳이 배열을 훑지 않고 묻는다.
+const legacyFlags = new WeakMap();
+export const markLegacy = (entries,corrupt) => { legacyFlags.set(entries,corrupt); return entries; };
+export function hasLegacyCorrupt(entries) {
+  // 표지가 없는 배열(부르는 쪽이 직접 준 원장)은 배열 자체를 본다.
+  if (!legacyFlags.has(entries)) legacyFlags.set(entries,legacyCorrupt(entries));
+  return legacyFlags.get(entries);
+}
 
 export function projectLedger(state,domain) {
   if (domain && legacyCorrupt(state.legacy)) throw new Error('과거 원장 손상: 도메인 조회 불가');

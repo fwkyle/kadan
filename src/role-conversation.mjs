@@ -10,6 +10,10 @@ import {executorChain, processTree, openFilesOf, processStartedAt} from './proce
 import {findConversation, checkConversationSpec} from './runner-table.mjs';
 import {startDigest} from './secretary-resume.mjs';
 import {isGenerationOutputLog} from './output-log.mjs';
+import {launchStart, startPid as pidOf} from './lifecycle-tail.mjs';
+// 세대 규칙의 본문은 lifecycle-tail.mjs 한 곳에 있다: 이 파일은 바닥 모듈까지 이어지는 의존이 있어, 바닥이 부르는
+// 대시보드 계산(card-center.mjs)이 여기서 읽으면 import 순환으로 시작이 깨진다.
+export {launchStart};
 
 // stop 사건의 conversationMissing에 적는 낱말. 여기 없는 값은 쓰지 않는다(오류 문장을 원장에 옮기지 않는다).
 export const MISSING_REASONS = ['no-start', 'not-ai-runner', 'unsupported', 'non-tmux', 'pane-changed',
@@ -17,23 +21,12 @@ export const MISSING_REASONS = ['no-start', 'not-ai-runner', 'unsupported', 'non
 // 끄기가 조회 때문에 늦어지는 최대 시간. 평소 조회는 0.1~0.2초다. 부하로 ps·lsof가 늦으면 여기서 끊고 끈다.
 export const STOP_LOOKUP_BUDGET_MS = 3000;
 
-const pidOf = entry => entry?.panePid ?? entry?.rottiePid;
 const reasoned = (message, reason) => Object.assign(new Error(message), {reason});
 
-// 이 세션의 지금 세대를 실제로 띄운 start. 살아 있는 세션을 다시 연 start(같은 pane PID, 명령 없음, 부른 쪽 작업 폴더)는
-// 건너뛰고 실행 명령이 있는 start까지 거슬러 간다. events는 이 세션의 사건(끄기 전까지)이다. 없으면 null.
-export function launchStart(events) {
-  const last = events.findLastIndex(e => e.kind === 'start');
-  if (last < 0) return null;
-  const pid = pidOf(events[last]);
-  for (let i = last; i >= 0; i--) {
-    const entry = events[i];
-    if (entry.kind === 'stop') return null;
-    if (entry.kind !== 'start') continue;
-    if (i !== last && (pid == null || String(pidOf(entry)) !== String(pid))) return null;
-    if (typeof entry.cmd === 'string' && entry.cmd.trim()) return entry;
-  }
-  return null;
+// 이 start 기록이 속한 세대를 띄운 start. 지문으로 찾은 기록이 다시 연 기록일 수 있을 때 쓴다. record는 entries 안의 그 객체다. 없으면 null.
+export function launchStartOf(entries, record) {
+  const events = entries.filter(e => e.session === record.session);
+  return launchStart(events.slice(0, events.indexOf(record) + 1));
 }
 
 // 살아 있는 세션을 다시 연 start(kadan start를 한 번 더 친 기록)에 적을 reuseOf: 그 세대를 띄운 start의 지문. 없으면 null.
@@ -67,6 +60,21 @@ export function confirmPaneConversation({session, start, harness, model, spec, d
   } catch (error) {
     if (error && typeof error === 'object' && !error.reason) error.reason = 'undetermined';
     throw error;
+  }
+}
+
+// 던지지 않는 대조용 조회: 이 pane이 연 대화를 "확정 | 미확정(그때 본 번호 묶음) | 읽지 못함"으로 돌려준다.
+// 밖에서 대화 번호로 가리킨 kadan take가 살아 있는 자유 세션(solo)마다 부른다(solo-guard.mjs soloTakeConflict).
+//   {state:'confirmed', id} · {state:'undetermined', seen:[번호…]} · {state:'unreadable', reason}
+// 미확정은 대화 찾기(findConversation)가 하나로 정하지 못한 경우뿐이고, 그 거절이 실어 준 seenConversations를 그대로 넘긴다.
+// pane·실행기 사슬을 못 정했거나 설정 표에 찾는 방식이 없으면 읽지 못함이다(요청 번호와 이어 줄 근거가 없다).
+export function paneConversationTrace({session, start, harness, model, spec, deps}) {
+  try {
+    checkConversationSpec(spec);
+    return {state: 'confirmed', id: confirmPaneConversation({session, start, harness, model, spec, deps})};
+  } catch (error) {
+    if (error?.reason === 'undetermined') return {state: 'undetermined', seen: [...(error.seenConversations ?? [])]};
+    return {state: 'unreadable', reason: error?.reason ?? 'error'};
   }
 }
 

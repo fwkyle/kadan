@@ -60,6 +60,8 @@ test('--level autopilot: on 사건에 level, status, Autopilot 단계 문구, �
   assert.doesNotMatch(msg, /머지가 곧 운영 배포인 저장소의 머지/);
   for (const line of AUTO_CHECKLIST) assert.doesNotMatch(line, /머지를 아침으로 보류합니다/);
   assert.match(AUTO_CHECKLIST.join('\n'), /merge-gate[\s\S]*관문이 내준 머지 명령 그대로/);
+  // 등록 검사가 있는 저장소는 checkRuns를 더 넘겨야 관문이 판정한다.
+  for (const text of [msg, AUTO_CHECKLIST.join('\n')]) assert.match(text, /등록 검사[\s\S]*checkRuns[\s\S]*commits\/<head>\/check-runs/);
   assert.match(msg, /관문이 내준 머지 명령\(`gh pr merge … --match-head-commit … -R …`\)을 그대로 치고/);
   assert.doesNotMatch(msg, /새 일감을 시작하지 않습니다/);
   assert.match(msg, /위 \(1\)~\(6\) 줄/);
@@ -176,7 +178,8 @@ const GUARDED = [
   ['trash', ['set', '/tmp/x'], {reason: 'x'}],
   ['trash', ['clear'], {reason: 'x'}],
   ['trash', ['새쓰기명령'], {}],
-  ['stop', ['비서'], {}],
+  ['stop', ['대시보드'], {}],
+  ['stop', ['watch'], {}],
   ['stop', ['디코'], {}],
   ['autopilot', ['on', '밤'], {level: 'full'}],
 ];
@@ -195,7 +198,7 @@ test('켜진 동안 역할 세션의 보호 명령은 거절, 사람·꺼짐·�
   for (const [command, args, flags] of [['restart', ['x'], {}], ['stop', ['a-작업'], {}], ['window', ['show'], {}], ['runners', ['show'], {}], ['runners', ['report'], {}],
     ['runners', ['compare', 'show'], {}], ['runners', ['export', 'p'], {}], ['runners', [], {}], ['window', [], {}],
     ['trash', ['show'], {}], ['trash', [], {}],
-    ['stop', ['a-검수'], {}], ['restart', ['x', '--help'], {}]])
+    ['stop', ['a-검수'], {}], ['restart', ['x', '--help'], {}], ['stop', ['비서'], {}], ['restart', ['비서'], {}]])
     assert.equal(guardedReason(command, args, flags), null, `${command} ${args}`);
 });
 

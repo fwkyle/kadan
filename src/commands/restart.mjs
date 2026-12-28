@@ -3,16 +3,17 @@ import fs from "node:fs";
 import { taskIdentity } from "../task-identity.mjs";
 import { CardStore } from "../card-store.mjs";
 import { floor } from "../floor.mjs";
-import { appendLedger, ledgerHome, readLedger } from "../ledger.mjs";
+import { appendLedger, ledgerHome, readLedger, readRecoveryLedger } from "../ledger.mjs";
 import { tmux } from "../floor-tmux.mjs";
 import { currentRottieWindow } from "../restore.mjs";
 import { openSecretaryTab } from "../secretary-tab.mjs";
 import { readSettings } from "../runner-settings.mjs";
 import { restartRole, MODEL_FROM_SETTINGS } from "../restart.mjs";
-import { secretarySkipNote } from "../secretary-settings.mjs";
+import { secretarySettingsLine } from "../secretary-settings.mjs";
 import { readStatusLine } from "../watch-status-line.mjs";
 import { processTree, openFilesOf, processStartedAt } from "../process-tree.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
+import { legacySuperName } from "../session-ownership.mjs";
 import { cmdRestartInfra } from "./infra-restart.mjs";
 import { INFRA_RESTART_TARGETS } from "../infra-restart.mjs";
 import { pendingCardsFor, closeStartedWindow, openStartedWindow, requireWindowChoice } from "../cli-start-support.mjs";
@@ -45,6 +46,13 @@ export function confirmIdleScreen(screen, session, base = floor) {
   catch (error) { throw new Error(error?.code === "KADAN_HUMAN_ACTIVE" ? "입력 중: 사람이 최근 입력함" : `판정 불가: ${error?.message ?? error}`); }
 }
 
+// 살아 있는 pane이 연 대화를 실행기 표의 방식으로 찾을 때 쓰는 프로세스 조회 묶음(role-conversation.mjs confirmPaneConversation의 deps).
+// restart와, 비서 체크포인트(kadan up)·로티 탭 복원의 비서 대화 대조가 같은 것을 쓴다.
+export const conversationLookup = () => ({
+  paneInfo, processTree, processStartedAt, openFiles: openFilesOf,
+  readJson: file => JSON.parse(fs.readFileSync(file, "utf8")),
+});
+
 // restartRole이 쓰는 실제 의존성. `kadan claude refresh --yes`도 같은 것을 쓴다(복제하지 않는다).
 // windowDeps는 시험용 주입(가짜 창 실행기 spawnFn 등)이다. 동작은 바꾸지 않는다.
 export function restartDeps(home, { env = process.env, windowDeps = {} } = {}) {
@@ -58,11 +66,7 @@ export function restartDeps(home, { env = process.env, windowDeps = {} } = {}) {
       process.platform === "darwin" ? openStartedWindow(name, process.platform, { ...windowDeps, choice, role: who, cwd, panePid }) : { method: "manual" },
     openSecretaryTab: tab => openSecretaryTab({home, env, ...(windowDeps.secretaryTab ?? {}), ...tab}),
     beforeStop: session => confirmIdleBeforeStop(session),
-    paneInfo,
-    processTree,
-    processStartedAt,
-    openFiles: openFilesOf,
-    readJson: file => JSON.parse(fs.readFileSync(file, "utf8")),
+    ...conversationLookup(),
   };
 }
 
@@ -78,9 +82,20 @@ export const RESTART_USAGE = "사용법: kadan restart <역할> [--force] [--rea
 // 값을 받지 않는 restart 전용 옵션(뒤 낱말을 값으로 먹지 않게 한다).
 export const RESTART_BOOLEANS = [MODEL_FROM_SETTINGS];
 
+// --model-from-settings 결과 한 줄. `--as`(직접 지정)로 떠 있던 세션이면 설정값 세션이 됐다는 것("직접 지정 해제")을 덧붙인다 —
+// 모델 일괄 교체 때 이 명령이 직접 지정 세션을 조용히 되돌리지 않게 한다.
+export function modelFromSettingsLine(swap) {
+  const shown = (model, effort) => `${model} · ${effort ?? "강도 없음"}`;
+  const basis = `설정 revision ${swap.revision}, ${swap.scope === "machine" ? "기계 공통" : `프리셋 ${swap.preset}`}`;
+  const line = swap.changed
+    ? `설정 반영: ${shown(swap.previousModel, swap.previousEffort)} → ${shown(swap.model, swap.effort)} (${basis})`
+    : `설정과 같음: 바뀐 것 없음 — ${shown(swap.model, swap.effort)} (${basis})`;
+  return swap.asCleared ? `${line} — 직접 지정(--as) 해제` : line;
+}
+
 export function cmdRestart(argv, flags) {
   flags = cliRestartFlags(flags);
-  const role = argv[0];
+  let role = argv[0];
   if (!role) die(RESTART_USAGE);
   // 화면 '다시 띄우기'가 넘기는 환경값(KADAN_RESTART_*)이 있는 감시기·대시보드 호출은 끄기 전에 거절한다(대시보드가 자기 자신을 끄는 길 차단, 세대 대조·이유를 버리지 않는다).
   // 표식은 화면 처리부가 이 호출 하나에만 붙인 부모 pid(KADAN_RESTART_SCREEN_PID)와 내 부모 pid가 같을 때만 화면 요청이다 — 이전 호출에서 세션 환경에 남은 값에는 속지 않는다.
@@ -111,8 +126,14 @@ export function cmdRestart(argv, flags) {
   }
   // 앞뒤 하이픈 등 정규화 전후가 다른 별칭은 같은 세션을 가리켜도 거절한다 — sessionName은 앞뒤 하이픈을 지우는데
   // 미해결 카드·원장 기록은 원래 문자열을 써서 보호가 갈라졌다(2026-10-15 검수). 세 곳이 같은 이름을 쓰게 정확한 이름만 받는다.
+  // 예외 하나: 옛 `kadan super`가 정규화하지 않은 이름으로 띄운 슈퍼감독은 원장에 적힌 그 이름으로 다룬다(legacySuperName).
   const canonical = sessionName(role).slice("kadan-".length);
-  if (canonical !== role) die(`역할 이름이 정확하지 않다('${role}'는 정규화하면 '${canonical}') — 정확한 이름으로 다시 실행한다`);
+  const legacy = legacySuperName(readRecoveryLedger(ledgerHome(), ["start"]), role);
+  // 세션 안의 KADAN_ROLE은 정규화한 이름이라 restart.mjs의 자기 자신 비교(적힌 이름)에 걸리지 않는다. 여기서 먼저 막는다.
+  if (legacy && process.env.KADAN_ROLE === canonical)
+    die("자기 자신은 restart할 수 없다 — 다른 역할이나 사람이 실행한다(끄는 순간 이 명령도 같이 끝난다)");
+  if (legacy) role = legacy;
+  else if (canonical !== role) die(`역할 이름이 정확하지 않다('${role}'는 정규화하면 '${canonical}') — 정확한 이름으로 다시 실행한다`);
   if (flags.reason !== undefined && (typeof flags.reason !== "string" || !flags.reason.trim())) die("--reason에는 이유 글자가 필요하다(화면에서는 필수)");
   if (flags["expect-pid"] !== undefined && !/^\d+$/.test(String(flags["expect-pid"]))) die("--expect-pid는 pane PID 숫자다");
   if (flags[MODEL_FROM_SETTINGS] !== undefined && flags[MODEL_FROM_SETTINGS] !== true) die(`--${MODEL_FROM_SETTINGS}는 값을 받지 않는다`);
@@ -128,15 +149,9 @@ export function cmdRestart(argv, flags) {
   };
   try { result = restartRole({ home, role, session, flags, floor, settings: readRoleSettings(), deps }); }
   catch (error) { die(error.message); }
-  if (result.settingsSkipped) console.error(`경고: ${secretarySkipNote(result.settingsSkipped)}`);
+  const settingsLine = secretarySettingsLine({ skipped: result.settingsSkipped, notice: result.settingsNotice });
+  if (settingsLine) console.error(settingsLine);
   if (result.pending.length) console.error(`${result.forced ? "--force: 안전 지점 확인 없이, " : ""}끝나지 않은 카드 ${result.pending.length}건은 그대로 이어진다: ${result.pending.join(", ")}`);
-  const swap = result.modelFromSettings;
-  if (swap) {
-    const shown = (model, effort) => `${model} · ${effort ?? "강도 없음"}`;
-    const basis = `설정 revision ${swap.revision}, 프리셋 ${swap.preset}`;
-    console.log(swap.changed
-      ? `설정 반영: ${shown(swap.previousModel, swap.previousEffort)} → ${shown(swap.model, swap.effort)} (${basis})`
-      : `설정과 같음: 바뀐 것 없음 — ${shown(swap.model, swap.effort)} (${basis})`);
-  }
+  if (result.modelFromSettings) console.log(modelFromSettingsLine(result.modelFromSettings));
   console.log(`다시 띄움: ${session} (${result.harness ?? "?"} ${result.model ?? "?"}, 대화 ${result.conversation ?? "?"}, pane PID ${result.panePid ?? "?"}, 창: ${result.window})`);
 }

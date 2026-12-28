@@ -1,3 +1,6 @@
+import {watchLedgerFold, watchEntries} from './watch-ledger-handle.mjs';
+import {isUnsentRetry, releasesReservation, REREAD_FAILED, STATE_CHANGED} from './watch-cycle-folds.mjs';
+import {lastLifecycleOfRole} from './lifecycle-tail.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 import {isUserActor,DISCORD_BY} from './actors.mjs';
 import {taskIdentity} from './task-identity.mjs';
@@ -30,12 +33,13 @@ function escalateKind(stages, now) {
 }
 
 // 상위 한 명에게 가는 한 통. 우편마다 항목 이름을 붙인 블록이고 값은 모두 원장에서 온다(watch-notice-format.mjs).
-export const escalationMessage = items => escalationNotice(items, previewOf);
+// home: 본문 파일이 있는 홈. 생략하면 원장 홈이다.
+export const escalationMessage = (items, home) => escalationNotice(items, mail => previewOf(mail, home));
 // 첫 줄 글감: 일반 전송은 원장 preview가 있고, 우편함(mailbox) 우편은 preview 없이 본문 파일(digest)이 있다. 못 읽으면 빈 글(= 미리보기 없음).
-function previewOf(mail) {
+function previewOf(mail, home) {
   if (mail.preview) return mail.preview;
   try {
-    return mail.digest ? stripStoredHeader(readMailBody(mail.digest, ledgerHome()), mail) ?? '' : '';
+    return mail.digest ? stripStoredHeader(readMailBody(mail.digest, home || ledgerHome()), mail) ?? '' : '';
   } catch { return ''; }
 }
 
@@ -46,16 +50,21 @@ const failureCode = error => /^[A-Z][A-Z0-9_]*$/.test(String(error?.code ?? ''))
 
 // 새 규칙 우편의 알림 기록: 우편·수신자별로 단계(initial=한 번도 못 넣음, followup=넣은 뒤 5분)의 마지막 사건을 본다.
 // result 없이 reserved만 있으면(재시작 전에 죽음) 예약으로 보지 않고 다시 시도한다. held는 not-sent와 같다.
+// 원장이 10배여도 수집한 우편별 마지막 알림 상태를 바로 찾는다.
 function reminderHistory(entries) {
+  const folded = watchLedgerFold(entries, 'reminders');
+  if (folded) return {get:key => folded.get(key)?.stages};
   const history = new Map();
-  for (const e of entries) {
+  // 접힌 상태가 없는 입력의 폴백: 손잡이면 재알림 기록만 읽는다. 원장이 10배면 그 기록 수가 10배다.
+  for (const e of watchEntries(entries, ['watch-mail-reminder'])) {
     if (e.kind !== 'watch-mail-reminder' || !e.mailId || !e.role) continue;
     const key = reminderKey(e.mailId, e.role);
     const stages = history.get(key) ?? {};
     history.set(key, stages);
     const stage = e.stage ?? 'initial';
     if (e.action === 'reserved') stages[stage] = {result: null};
-    else if (e.action === 'result') stages[stage] = {result: e.held === true ? 'not-sent' : e.delivery, t: e.t, reason: e.reason, held: e.held === true};
+    else if (e.action === 'result') stages[stage] = {result: e.held === true ? 'not-sent' : e.delivery, t: e.t,
+      reason: e.reason, held: e.held === true, preSend: e.preSend === true};
   }
   return history;
 }
@@ -73,7 +82,9 @@ function simplifiedStage(stages, delivered, now, graceMs) {
 function eligibleLetters(entries, cards, works, now, graceMs, parents, letters = mailboxLetters(entries)) {
   const identity = taskIdentity(cards);
   const history = reminderHistory(entries);
-  const firstSent = firstReminderSent(entries);
+  const folded = watchLedgerFold(entries, 'reminders');
+  const firstSent = folded ? {get:key => folded.get(key)?.first}
+    : firstReminderSent(watchEntries(entries, ['watch-mail-reminder']));
   const out = [];
   for (const mail of letters) {
     // 발령 우편(taskId, 질문 아님)은 읽음 확인 안내가 없으니 재알림하지 않는다 — 미착수는 시작보고누락 경보가 잡는다(2026-10-05).
@@ -125,8 +136,7 @@ function eligibleLetters(entries, cards, works, now, graceMs, parents, letters =
 
 function currentPid(role, entries, live) {
   const session = `kadan-${role}`;
-  const event = entries.findLast(e => ['start','stop'].includes(e.kind)
-    && (e.session === session || e.role === role));
+  const event = lastLifecycleOfRole(entries, session, role);
   if (event?.kind !== 'start') return null;
   const expected = event.panePid ?? event.rottiePid;
   const seen = live.find(e => e.session === session && e.alive !== false);
@@ -134,9 +144,9 @@ function currentPid(role, entries, live) {
 }
 
 export class MailWatch {
-  constructor({record, send, hold = null, graceMs = 300_000, collections = null, readLetters = null}) {
+  constructor({record, send, hold = null, graceMs = 300_000, collections = null, readLetters = null, home}) {
     if (!Number.isFinite(graceMs) || graceMs < 0) throw new Error('우편 유예 시간은 0 이상이어야 합니다');
-    Object.assign(this, {record, send, hold, graceMs, readLetters});
+    Object.assign(this, {record, send, hold, graceMs, readLetters, home});
     this.collections = collections ?? createProcessCollections();
     this.ownsCollections = !collections;
     this.reserved = this.collections.set();
@@ -154,8 +164,15 @@ export class MailWatch {
 
   tick({entries, cards, works, now, floor, readEntries, readCards, readWorks, signal, parents}) {
     this.failed = false;
-    for (const e of entries) if (e.kind === 'watch-mail-reminder' && e.mailId && e.role && e.stage !== 'escalate') {
-      if (e.action === 'result' && e.held === true) this.reserved.delete(reminderKey(e.mailId, e.role));
+    const folded = watchLedgerFold(entries, 'reminders');
+    if (folded) {
+      for (const [key, state] of folded) {
+        if (state.reserved === true) this.reserved.add(key);
+        if (state.reserved === false) this.reserved.delete(key);
+      }
+    } else for (const e of watchEntries(entries, ['watch-mail-reminder'])) if (e.kind === 'watch-mail-reminder' &&
+        e.mailId && e.role && e.stage !== 'escalate') {
+      if (releasesReservation(e)) this.reserved.delete(reminderKey(e.mailId, e.role));
       else this.reserved.add(reminderKey(e.mailId, e.role));
     }
     const stageKey = (mailId, role, stage) => `${reminderKey(mailId, role)}|${stage}`;
@@ -199,35 +216,63 @@ export class MailWatch {
         role:roleOf.get(mailId),mailId,expectedPid,action,t:new Date(now).toISOString(),
         ...(stageOf.get(mailId) !== 'legacy' ? {stage: stageOf.get(mailId)} : {}),...(escalate ? {to: target} : {}),...details});
       // 옛 규칙 우편: 예약 실패/중단/전달 불명확은 재전송하지 않는다. 후임 수신자는 별도 예약이다.
+      // 단, 전송 시작 전에 멈춘 결과(state-changed·reread-failed) 뒤의 재시도(retrying)는 다시 읽어 보낼 수 있을 때만 예약을 쓰고, 쓴 뒤 한 번 더 읽는다.
+      // 다시 읽기에서 걸리면 아무것도 쓰지 않아 원장 줄이 순회마다 늘지 않고, 보내는 중에 죽으면 결과 없는 예약이 남아 재전송하지 않는다.
       // 새 규칙 우편: 못 넣은 결과(not-sent)와 result 없는 예약은 다음 순회에 다시 시도하고, sent·unknown만 영구 예약이다.
       // 새 규칙 우편은 그 단계의 첫 시도 때만 예약을 쓴다. 중간에 죽어 결과가 없으면 다음 순회에 다시 시도한다(알림은 inbox 확인 안내뿐).
+      const reserveLegacy = id => { this.reserved.add(reminderKey(id,roleOf.get(id))); emit(id,'reserved'); };
+      const retrying = new Set(ids.filter(id => {
+        // 옛 규칙 기록은 stage 칸이 없어 'initial' 칸에 접힌다(reminderHistory).
+        const prior = stageOf.get(id) === 'legacy' ? ledgerState.get(reminderKey(id,roleOf.get(id)))?.initial : null;
+        return prior != null && prior.held !== true && isUnsentRetry({...prior, delivery: prior.result});
+      }));
       for (const id of ids) {
         const stage = stageOf.get(id), role = roleOf.get(id);
-        if (stage === 'legacy') { this.reserved.add(reminderKey(id,role)); emit(id,'reserved'); continue; }
+        if (stage === 'legacy') { if (!retrying.has(id)) reserveLegacy(id); continue; }
         if (lastState(id,role,stage) !== undefined) continue;
         emit(id,'reserved');
         this.written.set(stageKey(id,role,stage),{result:null});
       }
-      let pending = [], attempted = false;
-      let delivery = 'not-sent', reason = 'state-changed', code = 'state-changed', heldHit = false;
+      let pending = [], attempted = false, reserving = false, rereadFailed = false;
+      let delivery = 'not-sent', reason = STATE_CHANGED, code = STATE_CHANGED, heldHit = false;
       if (parentGone) { pending = ids; reason = code = PARENT_UNAVAILABLE; }
       else try {
-        const currentCards = readCards(), currentWorks = readWorks(), live = floor.list();
         // 마지막 전달 직전 원장을 다시 읽는다. 예약 중 들어온 ack도 여기서 제외한다.
-        const fresh = readEntries();
-        const unreadItems = eligibleLetters(fresh,currentCards,currentWorks,now,this.graceMs,parents,
-          this.readLetters?.(fresh))
-          .filter(({mail, stage, to}) => roleOf.get(mail.mailId) === recipient(mail) && stageOf.get(mail.mailId) === stage && (!escalate || to === target));
-        const unread = new Set(unreadItems.map(({mail}) => mail.mailId));
-        pending = ids.filter(id => unread.has(id));
-        if (!signal?.aborted && String(currentPid(target,fresh,live)) === String(expectedPid) && pending.length) {
+        const reread = () => {
+          const currentCards = readCards(), currentWorks = readWorks(), live = floor.list();
+          const fresh = readEntries();
+          const items = eligibleLetters(fresh,currentCards,currentWorks,now,this.graceMs,parents,
+            this.readLetters?.(fresh))
+            .filter(({mail, stage, to}) => roleOf.get(mail.mailId) === recipient(mail)
+              && stageOf.get(mail.mailId) === stage && (!escalate || to === target));
+          const unread = new Set(items.map(({mail}) => mail.mailId));
+          return {items, ids: ids.filter(id => unread.has(id)),
+            ready: !signal?.aborted && String(currentPid(target,fresh,live)) === String(expectedPid)};
+        };
+        let seen = reread();
+        const reserveNow = seen.ready ? seen.ids.filter(id => retrying.has(id)) : [];
+        if (reserveNow.length) {
+          reserving = true;
+          // 예약을 쓴 우편은 더는 retrying이 아니다: 아래에서 못 보내게 되면 결과를 반드시 남긴다(결과 없는 예약으로 잠기지 않는다).
+          for (const id of reserveNow) { reserveLegacy(id); retrying.delete(id); }
+          reserving = false;
+          // 예약을 쓰는 동안 들어온 읽음·인계·보류·세션 변경을 첫 시도와 같게 제외한다.
+          seen = reread();
+        }
+        // 이 시점의 retrying은 예약하지 않은 우편이다. 그사이 다시 열렸어도 예약 없이 보내지 않고 다음 순회에 본다.
+        const unreadItems = seen.items;
+        pending = seen.ids.filter(id => !retrying.has(id));
+        if (seen.ready && pending.length) {
           attempted = true;
           const pendingIds = new Set(pending);
-          this.send(target,escalate ? escalationMessage(unreadItems)
-            : unreadMailMessage(unreadItems.filter(({mail}) => pendingIds.has(mail.mailId)).map(({mail}) => mail),target,previewOf),expectedPid);
+          this.send(target,escalate ? escalationMessage(unreadItems,this.home)
+            : unreadMailMessage(unreadItems.filter(({mail}) => pendingIds.has(mail.mailId)).map(({mail}) => mail),target,
+              mail => previewOf(mail,this.home)),expectedPid);
           delivery = 'sent'; reason = null; code = null; delivered.add(target);
         }
       } catch (error) {
+        // 재시도의 예약 쓰기 실패는 첫 시도와 같게 보내지 않고 던진다(전송 오류로 기록하지 않는다).
+        if (reserving) throw error;
         // 확인과 붙여넣기 사이에 사람이 입력을 시작한 경우. 붙여넣기 전 멈췄으므로 예약을 풀고 다음 순회에 다시 본다.
         // 결과 기록은 아래 공통 압축을 지난다(같은 고정 코드면 다시 쓰지 않는다).
         heldHit = isNotificationHold(error);
@@ -237,17 +282,27 @@ export class MailWatch {
           : error.delivery === 'sent' ? 'sent' : 'unknown';
         if (delivery === 'sent') delivered.add(target);
         reason = error.message; code = failureCode(error);
-        if (heldHit || !pending.length) pending = ids;
+        rereadFailed = !attempted && !heldHit;
+        // 보낼 대상을 정하기 전의 오류만 묶음 전체에 남긴다. 이미 제외한 우편은 아래에서 state-changed로 남는다.
+        if (!pending.length) pending = ids;
       }
       if (['sent','unknown'].includes(delivery)) for (const id of pending) {
         if (stageOf.get(id) !== 'legacy') this.attempted.add(stageKey(id,roleOf.get(id),stageOf.get(id)));
       }
       for (const id of ids) {
         const stage = stageOf.get(id), role = roleOf.get(id), key = stageKey(id,role,stage);
-        // 옛 규칙 우편의 기록 모양은 그대로(오류 문장), 새 규칙 우편만 고정 코드를 쓴다.
+        // 옛 규칙 우편의 기록 모양은 그대로(오류 문장), 새 규칙 우편만 고정 코드를 쓴다. 단, 옛 규칙도 전송 시작 전 읽기 실패는
+        // 전송이 거절된 not-sent(영구 예약)와 원장에서 갈리도록 고정 사유와 preSend 표지를 쓴다.
+        const why = stage !== 'legacy' ? {reason:code}
+          : rereadFailed ? {reason:REREAD_FAILED,preSend:true,detail:reason} : {reason};
         const outcome = pending.includes(id)
-          ? {delivery,reason:stage === 'legacy' ? reason : code,...(heldHit ? {held:true} : {}),
-            ...(delivery === 'unknown' ? {needsCheck:true} : {})} : {delivery:'not-sent',reason:'state-changed'};
+          ? {delivery,...why,...(heldHit ? {held:true} : {}),
+            ...(delivery === 'unknown' ? {needsCheck:true} : {})} : {delivery:'not-sent',reason:STATE_CHANGED};
+        if (stage === 'legacy' && releasesReservation({action:'result',...outcome})) {
+          // 전송 시작 전에 멈췄으면 예약을 풀어 다음 순회에 다시 본다. 원장 마지막 줄이 이미 그런 결과면 쓰지 않는다.
+          this.reserved.delete(reminderKey(id,role));
+          if (outcome.held !== true && retrying.has(id)) continue;
+        }
         if (stage !== 'legacy') {
           // 같은 우편·역할·단계에서 같은 고정 사유의 not-sent 재시도는 쓰지 않고 센다(입력 보호 held 포함). 첫 실패·사유 변경·sent·unknown만 쓴다.
           const prior = lastState(id,role,stage);

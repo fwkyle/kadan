@@ -9,18 +9,20 @@ const mailWork=flags=>{if(typeof flags.work==="string")return flags.work.replace
 // 편지에 레포 근거가 있을 때만(--execution 키 앞부분) 첫머리에 [레포]를 붙인다. 업무 키는 notifyUser가 알아서 쓴다.
 const mailRepo=flags=>typeof flags.execution==="string"&&flags.execution.includes("/")?flags.execution.split("/")[0]:undefined;
 import { isUserActor } from "../actors.mjs";
-import { Mailbox } from "../mailbox.mjs";
+import { Mailbox, SECRETARY, watchPath } from "../mailbox.mjs";
 import { CardStore } from "../card-store.mjs";
 import { resolveWorkMail, inferDispatchTask } from "../work-mail.mjs";
 import { planTurnReturn, claimTurnReturn, turnReturnTail, turnReturnReceipt, revertTurnReturn } from "../mail-turn-return.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { floor } from "../floor.mjs";
-import { ledgerHome, readSendLedger, resolveLedgerBy } from "../ledger.mjs";
-import { tmux } from "../floor-tmux.mjs";
+import { ledgerHome, readHandoverLedger, resolveLedgerBy } from "../ledger.mjs";
+import { createSendSnapshot } from "../send-snapshot.mjs";
+import { tmux, serverAbsent } from "../floor-tmux.mjs";
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
+import { sleepStop } from "../lifecycle-tail.mjs";
 import { readActiveHierarchy } from "../hierarchy-register.mjs";
 import { isPeerSuperMail } from "../peer-mail.mjs";
 import { humanIdleMsFor, isStorableMailHold } from "../notification-guard.mjs";
@@ -29,6 +31,7 @@ import {mailFailureExitCode} from '../mail-delivery-exit.mjs';
 import {printConductorLoadHint} from '../conductor-load-hint.mjs';
 import {canReopen} from '../reopen.mjs';
 import {stdinBodyConflict} from '../stdin-body.mjs';
+import {assertNotSoloLinkedMail} from '../solo-guard.mjs';
 
 export function cmdSend(argv, flags) {
   return deliverMessage(argv, flags, 'send');
@@ -41,6 +44,13 @@ export function cmdMail(argv, flags) {
 export function cmdDispatch(argv, flags) {
   return deliverMessage(argv, flags, 'dispatch');
 }
+
+export const SEND_USAGE =
+  '사용법: kadan send <역할> [--task <카드id>] [--work <업무키>] ' +
+    '[--execution <실행키>] [--allow-old-runner <이유>] [--raw] ' +
+    '[--expect-reply] [--reply-to <우편ID>] [--reply-final] [--keep-turn] <메시지...> (메시지 생략 시 표준 입력). ' +
+    '기존 호환 명령입니다. --execution도 조건에 따라 발령으로 추론합니다. ' +
+    '새 우편은 mail, 명시 발령은 dispatch --task를 사용하세요.';
 
 function usage(command) {
   if (command === 'mail') {
@@ -55,11 +65,7 @@ function usage(command) {
       '[--execution <실행키>] [--allow-old-runner <이유>] [--raw] <지시...> ' +
       '(지시 생략 시 표준 입력). 카드 발령 전용이며 질문·답장·저장 우편은 mail을 사용하세요.';
   }
-  return '사용법: kadan send <역할> [--task <카드id>] [--work <업무키>] ' +
-    '[--execution <실행키>] [--allow-old-runner <이유>] [--raw] ' +
-    '[--expect-reply] [--reply-to <우편ID>] [--reply-final] [--keep-turn] <메시지...> (메시지 생략 시 표준 입력). ' +
-    '기존 호환 명령입니다. --execution도 조건에 따라 발령으로 추론합니다. ' +
-    '새 우편은 mail, 명시 발령은 dispatch --task를 사용하세요.';
+  return SEND_USAGE;
 }
 
 function deliverMessage(argv, flags, command) {
@@ -102,43 +108,68 @@ function deliverMessage(argv, flags, command) {
   if(storeOnly){
     if (flags.raw) throw new Error('저장 우편함은 --raw 대상이 아닙니다. 원문은 항상 보존됩니다');
     const by=resolveLedgerBy({env:process.env});
-    const receipt=new Mailbox(ledgerHome(),role).send({
+    // 세션 확인은 저장 전에 한다(저장 뒤 실패로 보이면 다시 보내 중복 우편이 된다).
+    // 사용자 앞은 세션이 없는 게 정상이라 확인하지 않는다.
+    const state=role===SECRETARY?sessionState(floor,sessionName(role)):undefined;
+    const home=ledgerHome();
+    const receipt=new Mailbox(home,role).send({
       by,message,category:flags['mail-kind']||'report',replyTo:flags['reply-to'],workKey:flags.work,
-      executionKey:flags.execution,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true
+      executionKey:flags.execution,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true,
+      sessionState:state
     });
     // 사용자 우편함에 온 편지(대시보드 질문의 답 등)는 OS 알림으로도 알린다(2026-10-07 [kyle]). 알림 실패는 저장을 막지 않는다.
     // 시험은 KADAN_NOTIFY=off로 끈다(시험을 돌릴 때마다 진짜 알림이 뜨지 않게).
     if(isUserActor(role)&&!isUserActor(by)&&process.env.KADAN_NOTIFY!=='off')
-      notifyUser(`카단 · ${by}의 ${flags['reply-final']?'답':'편지'}: ${message.split('\n').find(line=>line.trim())?.trim().slice(0,120)??''}`,spawnSync,{kind:'mail',work:mailWork(flags),tagRepo:mailRepo(flags),key:receipt?.mailId?`mail:${receipt.mailId}`:undefined});
+      notifyUser(`카단 · ${by}의 ${flags['reply-final']?'답':'편지'}: ${message.split('\n').find(line=>line.trim())?.trim().slice(0,120)??''}`,spawnSync,{home,kind:'mail',work:mailWork(flags),tagRepo:mailRepo(flags),key:receipt?.mailId?`mail:${receipt.mailId}`:undefined});
+    console.error(receipt.note);
     console.log(JSON.stringify(receipt));return;
   }
 
   // 전송 함수를 부르기 전에 난 실패는 위치상 안 간 것이다(KADAN_MAIL_DELIVERY_EXIT 종료 코드 판정용).
+  const snapshot = createSendSnapshot(ledgerHome());
   let receipt, turnClaim = null, entries, sendCalled = false, loadHint = () => {}, reopenHint = () => {};
   try {
     // 기존 send만 --execution의 발령 추론을 유지한다. mail은 연결 주소로만 사용하며,
     // dispatch는 앞에서 검증한 명시 --task로 기존 발령 검사를 거친다.
-    // 준비 단계의 파생 계산(발령 추론·우편 연결·슈퍼 간 판정·마지막 시작·완료 안내)은 이 읽기 하나를 같이 쓴다.
-    // 전송 직전 소유·답장 수신자 판정은 이 값을 넘기지 않고 guardedSend가 새로 읽는다(#311 F2: 준비와 전송 사이의 세대 교체).
-    entries = readSendLedger();
+    // 원장·카드·업무를 한 번만 읽어 끝까지 넘긴다(발령 추론·우편 연결·차례 반환·전송·보관·완료 안내).
+    // 전송 직전 소유·답장 수신자 판정은 guardedSend가 그 뒤에 붙은 줄을 확인한 값으로 한다(#311 F2: 준비와 전송 사이의 세대 교체).
+    entries = snapshot.entries;
+    // 자유 세션(solo) 앞 우편은 업무·실행에 연결하지 않는다(solo-guard.mjs). 연결 없는 단건 우편과 --expect-reply는 그대로 보낸다.
+    // 보내는 쪽이 solo여도 같다(받은 쪽의 답장이 그 연결을 물려받아 거절되면 질문이 답 대기에 갇힌다).
+    const by = resolveLedgerBy({env:process.env});
+    assertNotSoloLinkedMail(entries, role, {work: flags.work, execution: flags.execution, by});
     let taskId=flags.task;
     if(command === 'send' && taskId==null){
-      const inferred=inferDispatchTask(ledgerHome(),{executionKey:flags.execution,role,replyTo:flags['reply-to'],expectReply:flags['expect-reply']===true,entries});
-      if(inferred){taskId=inferred;new CardStore(ledgerHome()).checkSend(taskId,role,undefined,entries);console.error(`실행 연결 ${flags.execution}은(는) ${role}의 발령 카드입니다 — taskId로 기록합니다. 명시 발령은 --task <카드id>를 사용하세요`);}
+      const inferred=inferDispatchTask(ledgerHome(),{executionKey:flags.execution,role,replyTo:flags['reply-to'],
+        expectReply:flags['expect-reply']===true,entries,snapshot});
+      if(inferred){
+        taskId=inferred;new CardStore(ledgerHome()).checkSend(taskId,role,snapshot.cards,entries);
+        console.error(`실행 연결 ${flags.execution}은(는) ${role}의 발령 카드입니다 — taskId로 기록합니다. ` +
+          '명시 발령은 --task <카드id>를 사용하세요');
+      }
     }
     const mailContext=resolveWorkMail(ledgerHome(),{
       workKey:flags.work,executionKey:flags.execution,replyTo:flags['reply-to'],taskId,
       by:resolveLedgerBy({env:process.env}),role,expectReply:flags['expect-reply']===true,replyFinal:flags['reply-final']===true
-    },{entries});
+    },snapshot);
     const recipient=mailContext.currentRecipient||role,session=sessionName(recipient);
-    const by = resolveLedgerBy({env:process.env});
+    // 최종 수신자와 최종 연결 값으로 다시 본다: 답장(--reply-to)이 원래 우편에서 물려받은 업무·실행 연결도 solo에게 저장하지 않는다.
+    // 카드 발령(taskId)은 전송 직전 문(cli-guarded-send.mjs)이 발령 문구로 거절한다.
+    if (taskId == null) assertNotSoloLinkedMail(entries, recipient, {work: mailContext.workKey, execution: mailContext.executionKey, by});
     const owner = sessionOwner(entries, session, recipient);
     // 받는 역할이 꺼져 있고(현재 세대 시작 기록 없음) stop 기록에 다시 열 대화 번호가 있으면, 보관·실패 결과는 그대로 두고
     // 다시 여는 명령 한 줄만 stderr에 더한다. 이미 읽은 원장 배열만 보고, 살아 있는 수신자에게는 아무 계산도 하지 않는다.
-    reopenHint = () => {
+    reopenHint = ({stored = false} = {}) => {
       try {
-        if (!owner.start && canReopen(entries, session, recipient))
-          console.error(`받는 역할 ${recipient}은(는) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan reopen ${recipient}`);
+        if (!owner.start && canReopen(entries, session, recipient)) {
+          // 잠든 역할(kadan sleep)은 깨우는 말로 알린다. 답을 기다리는 질문이 실제로 보관됐을 때만(stored) 감시기가
+          // 사용자에게 한 번 알린다는 것도 붙인다. 전송이 실패해 질문이 남지 않았으면(발령·--raw) 붙이지 않는다.
+          const asleep = sleepStop(entries, session) !== null;
+          const noticed = stored && flags['expect-reply'] === true ? ' · 답을 기다리는 질문은 kyle에게 한 번 알립니다' : '';
+          console.error(asleep
+            ? `받는 역할 ${recipient}은(는) 잠들어 있습니다 — 깨우기: kadan wake ${recipient}${noticed}`
+            : `받는 역할 ${recipient}은(는) 꺼져 있습니다 — 같은 대화로 다시 열기: kadan wake ${recipient}`);
+        }
       } catch { /* 안내는 선택이다 */ }
     };
     // 바로 넣을 수 없어 보관할 수 있는 우편: 발령(--task)·--raw는 보관하지 않는다.
@@ -153,14 +184,18 @@ function deliverMessage(argv, flags, command) {
     const peer = taskId == null && isPeerSuperMail(entries, readActiveHierarchy(entries), by, recipient);
     if (peer && flags.raw) throw new Error('슈퍼 간 우편은 입력 보호를 거쳐 전달하거나 보관해 안전하게 알립니다. --raw 없이 보내세요');
     const store = reason => {
-      console.error(`바로 넣지 못해 보관했습니다: ${reason}`);
+      const state = sessionState(floor, session);
+      // 보류 사유가 이미 '세션 없음'을 말하면 덧붙이지 않는다.
+      const missingTail = state === 'missing' && !reason.includes('세션 없음') ? ' — 받는 역할 세션 없음' : '';
+      console.error(`바로 넣지 못해 보관했습니다: ${reason}${missingTail}`);
       const stored = new Mailbox(ledgerHome(), recipient).send({
-        by, message, category:flags['mail-kind'] || 'report', ...mailContext,
-      });
-      console.log(JSON.stringify({...stored, wake:'watch-required',
-        note:'우편 보관됨. 감시기가 안전한 입력 대기 때 알립니다. 저장은 착수·완료가 아닙니다.'}));
+        by, message, category:flags['mail-kind'] || 'report', ...mailContext, sessionState: state,
+      }, {snapshot});
+      const note = state === 'missing' || state === 'unknown' ? stored.note
+        : `우편 보관됨. ${watchPath(recipient)} 저장은 착수·완료가 아닙니다.`;
+      console.log(JSON.stringify({...stored, wake:'watch-required', note}));
       loadHint();
-      reopenHint();
+      reopenHint({stored: true});
     };
     const expectedPid=recordedPid(owner.start);
     // 일반 우편도 현재 세대의 시작 PID가 없으면 기존 보관·감시기 안내 경로를 쓴다.
@@ -179,8 +214,10 @@ function deliverMessage(argv, flags, command) {
     // 위임받은 쪽이 업무 owner에게 보내는 결과 우편이면 보내기 전에 업무 잠금 안에서 판정·쓰기를 하고(놀고 있음 PR-3),
     // 쓰기가 성공했을 때만 실제 revision의 꼬리를 붙인다. 업무 잠금은 여기서 놓이고 우편은 그 뒤에 시작한다(잠금이 겹치지 않는다).
     const turnPlan = planTurnReturn(ledgerHome(), {sender: process.env.KADAN_ROLE, by, recipient, workKey: mailContext.workKey, taskId,
-      raw: flags.raw === true, keepTurn: flags['keep-turn'] === true});
-    turnClaim = claimTurnReturn(ledgerHome(), turnPlan);
+      raw: flags.raw === true, keepTurn: flags['keep-turn'] === true}, {readEntries: () => snapshot.entries});
+    // 책임자 계산은 확정 인계만 본다. 이미 읽은 원장을 준비값으로 넘기고, 그 뒤 인계가 붙었으면 잠금 안에서 인계 줄만 새로 읽는다.
+    turnClaim = turnPlan && claimTurnReturn(ledgerHome(), turnPlan,
+      {readEntries: readHandoverLedger, initial: snapshot.initial(() => snapshot.entries)});
     const outgoing = turnClaim ? message + turnReturnTail(turnClaim) : message;
     try {
       sendCalled = true;
@@ -195,7 +232,7 @@ function deliverMessage(argv, flags, command) {
         allowOldRunner:flags["allow-old-runner"],
         recordedPid: expectedPid,
         busyMail: true,
-        readEntries: readSendLedger,
+        snapshot,
         ...(peer ? {notificationGuard:{humanIdleMs:humanIdleMsFor(lastStartFor(session,entries))}} : {}),
       });
     } catch (error) {
@@ -222,14 +259,32 @@ function deliverMessage(argv, flags, command) {
   const sender=process.env.KADAN_ROLE;
   if(sender&&sessionName(sender)!==receipt.session&&flags['expect-reply']!==true){
     let pending=[];
-    try{pending=pendingCardsFor(taskIdentity(new CardStore(ledgerHome()).listSummaries()).project(entries),sender);}catch{}
+    try{pending=pendingCardsFor(taskIdentity(snapshot.cards).project(entries),sender);}catch{}
     const hint=doneHintFor(pending);
     if(hint)console.log(hint);
   }
   loadHint(receipt.roleProfile);
 }
 
-// 비서와 사람 앞 우편은 지금처럼 저장 전용이다(받는 세션이 없다).
+// 받는 역할의 세션을 바닥에서 한 번만 본다: 'present'(같은 이름이 있음) | 'missing' | 'unknown'(조회 실패·시간 초과).
+// herdr의 목록은 원장 전체를 다시 읽으므로 확인하지 않는다(undefined). 시간 상한은 응답 없는 tmux가 저장을 붙잡지 않게 한다.
+const SESSION_PROBE_MS = 3_000;
+const probeTmux = args => tmux(args, undefined, {timeout: SESSION_PROBE_MS});
+export function sessionState(target, session, {run = probeTmux} = {}) {
+  if (target.name !== 'tmux') return undefined;
+  let answer = null;
+  const once = args => (answer = run(args));
+  try {
+    const found = target.list({strict: true, run: once})
+      .some(item => item.session === session && item.alive !== false);
+    return found ? 'present' : 'missing';
+  } catch {
+    // 서버 없음은 같은 답에서 가린다(재조회하지 않는다). 시간 초과·실행 실패는 그 문구가 없어 'unknown'이다.
+    return answer && serverAbsent(() => answer) ? 'missing' : 'unknown';
+  }
+}
+
+// 비서와 사람 앞 우편은 지금처럼 저장 전용이다(바로 넣기를 하지 않는다).
 export const isStoreOnlyRecipient = role => role === '비서' || isUserActor(role);
 
 // 예전 --mailbox(보내는 쪽이 고르는 저장)는 더 이상 쓰지 않는다. 거절하면 옛 지침을 가진 에이전트의 보내기가 깨지므로

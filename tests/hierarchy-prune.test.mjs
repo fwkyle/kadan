@@ -55,6 +55,35 @@ test('오래된 시작은 종료 근거가 아니며 재시작·경보 해소 �
   }
 });
 
+test('종료 뒤 우편함 보관 우편은 종료 근거를 지우지 않고, 실제 세션 전달·완료 확정은 지운다', () => {
+  const after = new Date(now - PRUNE_GRACE_MS).toISOString();
+  const mail = {kind:'send',role:'leaf',by:'사람',transport:'mailbox',mailId:'m-1',t:after};
+  for (const death of [stop('leaf'), {kind:'alert',role:'leaf',alertKind:'죽음',t:old}]) {
+    const kept = plan({entries:[start('leaf'),death,mail]});
+    assert.deepEqual(kept.remove, [{role:'leaf',parent:'boss',observedDeadAt:old}], '꺼진 채 받은 보관 우편은 활동이 아니다');
+  }
+  // 짝: 세션에 실제로 들어간 전달(우편함 아님)과 다른 사람이 기록한 완료는 지금처럼 새 종료 관측을 기다리게 한다.
+  for (const activity of [{kind:'send',role:'leaf',by:'boss',t:after}, {kind:'send',role:'leaf',by:'boss',transport:'pane',t:after},
+    {kind:'done',role:'leaf',by:'boss',taskId:'x',result:'ok',t:after}]) {
+    assert.equal(reason(plan({entries:[start('leaf'),stop('leaf'),activity]})), '종료 시각 모름');
+  }
+  // 보관 우편 뒤에 실제 전달이 오면 그 전달이 근거를 지운다(우편이 뒤의 활동을 가리지 않는다).
+  assert.equal(reason(plan({entries:[start('leaf'),stop('leaf'),mail,{kind:'send',role:'leaf',by:'boss',t:after}]})), '종료 시각 모름');
+});
+
+test('정리로 빠진 역할을 다시 띄울 때 관계표 줄은 만든 쪽이 역할일 때만 되살아난다(24시간 유예를 두는 이유)', () => {
+  const f = fixture();
+  assert.equal(pruneHierarchy({...f.options,apply:true}).applied, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file)), {boss:'@user'});
+  // 사람이 직접 다시 띄우면(만든 쪽을 모름) 옛 상위 줄이 돌아오지 않아 감시 알림의 보고 경로가 끊긴다.
+  const byHuman = registerStartedRole({home:f.home,role:'leaf',creator:'사람',cmd:'claude',entries:f.snapshot.entries});
+  assert.deepEqual([byHuman.registered, byHuman.reason], [false, '만든 사람의 역할을 모름']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file)), {boss:'@user'});
+  const byRole = registerStartedRole({home:f.home,role:'leaf',creator:'boss',cmd:'claude',entries:f.snapshot.entries});
+  assert.equal(byRole.registered, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file)), {boss:'@user',leaf:'boss'});
+});
+
 test('마지막 시작 뒤 종료 관측부터 24시간을 센다', () => {
   for (const kind of ['stop','alert']) {
     const death = {kind,role:'leaf',alertKind:'죽음',t:new Date(now-PRUNE_GRACE_MS+1).toISOString()};
@@ -216,4 +245,30 @@ test('CLI add는 자동 등록이 빠진 역할을 표에 더하고 잘못된 �
   assert.throws(()=>hierarchyCommand(['add','역할만'],{},{home:f.home,floor:{list:()=>[]}}),/사용법/);
   assert.throws(()=>hierarchyCommand(['add','역할','상위'],{apply:true},{home:f.home,floor:{list:()=>[]}}),/사용법/);
   assert.throws(()=>hierarchyCommand(['add'],{},{home:f.home,floor:{list:()=>[]}}),/사용법/);
+});
+
+// 잠재우기 PR-1 기대값 표 56·57줄(2026-12-03).
+test('[56] 잠든 역할(마지막 종료 근거가 sleep: true인 stop)은 24시간이 지나도 남기고 reasons에 잠재움으로 센다', () => {
+  const asleep = [start('boss'), start('leaf'), stop('boss'), {...stop('leaf'), sleep: true, conversation: 'c-1'}];
+  const result = plan({entries: asleep});
+  assert.equal(reason(result), '잠재움');
+  assert.equal(result.reasons['잠재움'], 1);
+  assert.deepEqual(result.remove, []);
+  // 한참 지나도 같다(상한 없음).
+  assert.equal(reason(plan({entries: asleep, now: now + 400 * PRUNE_GRACE_MS})), '잠재움');
+  // 일반 종료는 지금처럼 정리된다(같은 표에서 sleep 칸만 뺀 것).
+  assert.deepEqual(plan().remove.map(r => r.role), ['leaf']);
+  // 새 칸을 모르는 옛 판독기처럼 sleep 칸이 없으면 평범한 stop으로 떨어진다.
+  assert.equal(plan({entries: asleep.map(({sleep, ...e}) => e)}).removeCount, 1);
+});
+
+test('[57] 잠든 역할을 kadan stop으로 종료 전환하면(sleepEnded) 그 시각부터 24시간 규칙을 탄다', () => {
+  const recent = new Date(now - PRUNE_GRACE_MS / 2).toISOString();
+  const base = [start('boss'), start('leaf'), stop('boss'), {...stop('leaf'), sleep: true, conversation: 'c-1'}];
+  const ended = t => ({kind: 'stop', role: 'leaf', t, sessionGone: true, sleepEnded: true, conversation: 'c-1'});
+  assert.equal(reason(plan({entries: [...base, ended(recent)]})), '종료 후 24시간 미경과');
+  assert.deepEqual(plan({entries: [...base, ended(old)]}).remove.map(r => r.role), ['leaf']);
+  // 깨우면(새 start) 잠재움이 풀려 보통 판정으로 돌아간다.
+  const woke = [...base, {...start('leaf'), t: recent}];
+  assert.equal(reason(plan({entries: woke, sessions: [{session: 'kadan-leaf', pid: 10}]})), '살아 있음');
 });

@@ -2,24 +2,24 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {notifyUser} from './user-notify.mjs';
 import {readMachineMemory, unknownMachineMemory as unknown} from './machine-memory.mjs';
+import {MACHINE_MEMORY_LIMITS, judgeMemory} from './memory-verdict.mjs';
 
 // 읽기 부분은 machine-memory.mjs로 옮겼다(무거운 명령의 메모리 보호가 알림·원장 모듈 없이 쓰게). 이름은 여기서 그대로 다시 내보낸다.
 export {MACHINE_MEMORY_KEYS, MACHINE_MEMORY_MAX_PCT, parseMachineMemory, readMachineMemory} from './machine-memory.mjs';
 
-// XNU vm_compressor.c의 공간 부족선은 약 98%. 90/97/80은 실측으로 최적화한 값이 아니다.
-// 공개 근거: apple-oss-distributions/xnu f6217f8, vm_compressor.c:903,918.
-export const MACHINE_MEMORY_LIMITS = Object.freeze({critical: 90, imminent: 97, recovery: 80});
+// 90/97/80과 단계 판정은 memory-verdict.mjs의 judgeMemory가 한다(관문·대시보드·`kadan memory`와 같은 함수). 이름은 여기서 다시 내보낸다.
+export {MACHINE_MEMORY_LIMITS} from './memory-verdict.mjs';
 // 정상 순회 간격 약190초는 허용하되 잠자기·감시 중단을 넘어 회복을 이어 세지 않는다.
 export const MACHINE_MEMORY_RECOVERY_GAP_MS = 10 * 60_000;
 const ID = 'machine:memory';
 const KIND = '기기메모리';
 
 export function assessMachineMemory(state, sample, now) {
-  const usage = Math.max(...[sample.segmentPct, sample.pagePct].filter(Number.isFinite));
-  const stage = usage >= MACHINE_MEMORY_LIMITS.imminent ? 2
-    : usage >= MACHINE_MEMORY_LIMITS.critical ? 1 : 0;
+  const verdict = judgeMemory(sample);
+  const usage = verdict.readMaxPct ?? -Infinity, stage = verdict.alarmStage;
   if (stage) {
-    const next = {...state, since: state.since ?? now,
+    // 이어받은 사고(stage 0)에서 다시 위급이면 이 감시기의 첫 위급이다: 새 사고로 울린다.
+    const next = {...state, since: state.stage ? state.since : now,
       stage: Math.max(state.stage ?? 0, stage), normalCycles: 0, lastRecoveryAt: null};
     return {state: next, ...(stage > (state.stage ?? 0) ? {alert: {...next, sample}} : {})};
   }
@@ -68,11 +68,17 @@ export function machineMemoryBody({stage, sample}, processes = []) {
 }
 
 // 이 경보의 사고 기억은 프로세스 안에만 둔다. 재시작·재부팅 뒤 첫 위급은 다시 울린다.
+// 예외 하나: 원장에 열린 채 남은 앞 감시기의 기록은 첫 관측 뒤 adopt로 이어받아, 정상으로 돌아오면 닫힘을 남긴다.
 // 원장 복원을 기다리지 않아 첫 관측·울림도 원장 읽기보다 앞선다.
 export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMachineMemory(spawn),
-  notify = notifyUser} = {}) {
+  notify = notifyUser, home} = {}) {
   let state = {};
   return {
+    // row: 원장에 열린 채 남은 마지막 기록. 이 감시기가 이미 자기 사고를 열었으면 그 사고가 같은 id를 닫으므로 이어받지 않는다.
+    adopt(row) {
+      if (!row || state.since != null) return;
+      state = {since: row.since ?? (Date.parse(row.t) || 0), stage: 0, openedStage: row.stage, normalCycles: 0, lastRecoveryAt: null};
+    },
     tick({now, record}) {
       let sample;
       try { sample = read(); } catch { sample = unknown('read'); }
@@ -80,23 +86,26 @@ export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMa
       state = assessed.state;
       if (assessed.alert || assessed.resolved) {
         const incident = assessed.alert ?? assessed.resolved;
-        let delivered = false;
+        let delivered = false, copyLater = null;
         let text;
         if (assessed.alert) {
           text = machineMemoryBody(incident, topMachineProcesses(spawn));
           const key = `alert:${ID}:${process.pid}:${incident.since}:${incident.stage}`;
           try {
-            const sent = notify(text, spawn, {kind: 'alert', alertKind: KIND, level: 'RED', ring: true,
-              key, decision: {id: key}});
+            const sent = notify(text, spawn, {...(home ? {home} : {}), kind: 'alert', alertKind: KIND, level: 'RED', ring: true,
+              key, decision: {id: key}, deferSecretaryCopy: true});
+            copyLater = sent?.secretaryCopy ?? null;
             delivered = sent?.error === null && !sent.skipped && !sent.duplicate
               && ['discord', 'system'].includes(sent.via);
           } catch { /* 알림 전달 실패도 나머지 감시를 막지 않는다. 같은 단계는 다시 울리지 않는다. */ }
         }
         try {
           record({kind: 'alert', id: ID, alertKind: KIND, level: 'RED', by: 'watch',
-            recipient: '@user', since: incident.since, stage: incident.stage, delivered,
+            recipient: '@user', since: incident.since, stage: incident.stage || incident.openedStage, delivered,
             ...(text ? {text} : {}), ...(assessed.resolved ? {resolved: true} : {})});
         } catch { /* 원장 잠금도 기기 경보·감시 순회를 멈추지 않는다. */ }
+        // 비서 우편함 사본은 원 경보 기록 뒤에 남긴다(사본 지연·실패가 기록을 밀지 않게). 실패는 사본 쪽이 삼킨다.
+        try { copyLater?.(); } catch { /* 사본 실패는 원 경보와 무관 */ }
       }
       return sample;
     },

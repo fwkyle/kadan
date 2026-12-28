@@ -9,10 +9,11 @@ import { Handover } from './handover.mjs';
 import { CardStore } from './card-store.mjs';
 import { buildCardCenter } from './card-center.mjs';
 import { WorkStore } from './work-store.mjs';
+import { isSleepStop } from './lifecycle-tail.mjs';
 import { readLedger } from './ledger.mjs';
 import { storageSnapshot, storageTransaction, storageVersion } from './storage.mjs';
 import { taskIdentity, taskConnectionError, taskEventKey } from './task-identity.mjs';
-import { effectiveWorkOwner, workEntries } from './handover-state.mjs';
+import { withEffectiveOwner, workEntries } from './handover-state.mjs';
 import { isEnded } from './status-labels.mjs';
 import { trashTarget } from './trash-dir.mjs';
 
@@ -34,17 +35,14 @@ function checkedSessions(sessions) {
   return new Map(sessions.map(s => [s.session, s]));
 }
 
-// 파일·프로세스 조회 없이 주어진 한 시점의 자료로만 판정한다.
-export function planHierarchyPrune({ table, entries, cards, works, sessions, now = Date.now() }) {
-  const parents = parseHierarchy(table), live = checkedSessions(sessions);
-  if (!Array.isArray(entries) || entries.some(e => !e || e.broken) ||
-      !Array.isArray(cards) || !Array.isArray(works) || !Number.isFinite(now)) {
-    throw new Error('카드·업무·원장 정보 모름: 정리하지 않음');
-  }
-  const identity = taskIdentity(cards), required = new Map(), pending = new Map();
+// 역할이 아직 들고 있는 일: 미완료 카드(담당·해결 담당) → 미완료 업무(책임 감독·다음 담당) → done 없는 발령 순서로 첫 이유만 남긴다.
+// 관계표 정리(아래 planHierarchyPrune)와 대시보드 지도(dashboard/status.mjs의 held)가 이 함수 하나를 같이 쓴다 —
+// 지도에서 "든 일 없음"으로 뺀 최상위 역할을 정리가 다른 기준으로 붙잡지 않게 하기 위해서다(2026-11-26).
+// displayed는 buildCardCenter가 만든 카드(status·displayState·role·resolutionOwner·key)다. 파일·프로세스 조회는 없다.
+// 비용: 카드·업무 목록 한 번 + 원장 사건 한 번 훑기(workEntries). 돌려주는 값: 역할 → 이유.
+export function heldRoles({ displayed, works, entries, identity }) {
+  const required = new Map(), pending = new Map();
   const keep = (role, reason) => { if (role && !required.has(role)) required.set(role, reason); };
-  const displayed = buildCardCenter({cards:cards.map(c => ({...c, history:c.history ?? []})), entries,
-    tree:[], runtimeKnown:false, now}).cards;
   // 이미 마감된 업무(done·cancelled)에 속한 옛 카드·발령은 역할을 붙잡지 않는다(감시 범위 inactive와 같은 기준).
   const closedWorkCards = new Set(works.filter(w => ['done', 'cancelled'].includes(w.status))
     .flatMap(w => (w.executions ?? []).map(e => e.key)));
@@ -56,8 +54,9 @@ export function planHierarchyPrune({ table, entries, cards, works, sessions, now
     }
   }
   for (const work of works) if (!['done', 'cancelled'].includes(work.status)) {
-    keep(effectiveWorkOwner(work, entries), '미완료 업무');
-    keep(work.turnOwner, '미완료 업무');
+    const current = withEffectiveOwner(work, entries);
+    keep(current.owner, '미완료 업무');
+    keep(current.turnOwner, '미완료 업무');
   }
   for (const entry of workEntries(entries, identity)) {
     if (!['send', 'done'].includes(entry.kind) || !entry.role || !entry.taskId || entry.transport === 'mailbox') continue;
@@ -68,7 +67,20 @@ export function planHierarchyPrune({ table, entries, cards, works, sessions, now
     else pending.delete(key);
   }
   for (const role of pending.values()) keep(role, '미완료 발령');
+  return required;
+}
 
+// 파일·프로세스 조회 없이 주어진 한 시점의 자료로만 판정한다.
+export function planHierarchyPrune({ table, entries, cards, works, sessions, now = Date.now() }) {
+  const parents = parseHierarchy(table), live = checkedSessions(sessions);
+  if (!Array.isArray(entries) || entries.some(e => !e || e.broken) ||
+      !Array.isArray(cards) || !Array.isArray(works) || !Number.isFinite(now)) {
+    throw new Error('카드·업무·원장 정보 모름: 정리하지 않음');
+  }
+  const identity = taskIdentity(cards);
+  const displayed = buildCardCenter({cards:cards.map(c => ({...c, history:c.history ?? []})), entries,
+    tree:[], runtimeKnown:false, now}).cards;
+  const required = heldRoles({displayed, works, entries, identity});
   const starts = new Map(), deaths = new Map();
   for (const entry of entries) {
     if (!entry.role) continue;
@@ -79,7 +91,10 @@ export function planHierarchyPrune({ table, entries, cards, works, sessions, now
       if (entry.resolved) deaths.delete(entry.role);
       else deaths.set(entry.role, entry);
     } else if (['send', 'done'].includes(entry.kind)) {
-      // 이전 죽음 관측 뒤 다시 활동한 흔적이 있으면 새 종료 관측을 기다린다.
+      // 우편함 보관(transport=mailbox)은 받는 쪽이 꺼져 있어도 쌓인다. 다시 활동한 흔적이 아니다.
+      // 2026-11-26 실측: 정상 종료 사흘 뒤 사람이 보낸 보관 우편 한 통이 종료 근거를 지워 역할이 관계표에 계속 남았다.
+      if (entry.kind === 'send' && entry.transport === 'mailbox') continue;
+      // 이전 죽음 관측 뒤 다시 활동한 흔적(세션에 실제로 들어간 전달·완료 확정)이 있으면 새 종료 관측을 기다린다.
       deaths.delete(entry.role);
     }
   }
@@ -91,6 +106,10 @@ export function planHierarchyPrune({ table, entries, cards, works, sessions, now
     if (session && session.alive !== false) {
       reason = pidOf(start) != null && String(pidOf(start)) === String(session.pid) ? '살아 있음' : 'PID 또는 시작 기록 모름';
     } else if (!start || pidOf(start) == null || !Number.isFinite(startedAt) || startedAt > now) reason = '시작 기록 모름';
+    // 잠재움(kadan sleep이 남긴 stop의 sleep: true)은 유예 없이 무기한 남긴다. 깨울 수 있는지는 여기서 보지 않는다(파일 조회 없음).
+    // `kadan stop <잠든 역할>`이 종료로 바꾸면(sleepEnded) 그 시각부터 아래 24시간 규칙을 탄다. 추가 읽기는 없다(이미 고른 종료 사건의 칸 하나).
+    // 미완료 업무·카드 이유보다 먼저 본다: 잠재울 때 보류한 업무가 남은 역할도 미리보기에서 잠재움으로 센다(검수 d18167ed-8).
+    else if (isSleepStop(death) && Number.isFinite(diedAt) && diedAt >= startedAt && diedAt <= now) reason = '잠재움';
     else if (required.has(role)) reason = required.get(role);
     else if (!Number.isFinite(diedAt) || diedAt < startedAt || diedAt > now) reason = '종료 시각 모름';
     else if (now - diedAt < PRUNE_GRACE_MS) reason = '종료 후 24시간 미경과';

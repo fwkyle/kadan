@@ -127,8 +127,10 @@ test('업무의 새 후속 판단을 표시하고 전체 완료는 별도 기록
  f.change('complete',{result:'전체 결과 확인'});assert.equal(f.detail().followup.state,'closed');assert.equal(f.detail().timing.pending,false);
 });
 
-test('근거 읽기 실패는 다음 행동 미지정으로 축소하지 않는다',()=>{
- const f=fixture();appendStream(f.home,'decisions/events.jsonl','{broken');
+test('근거 읽기 실패는 다음 행동 미지정으로 축소하지 않는다',t=>{
+ const f=fixture();
+ // 줄 하나가 깨진 것은 건너뛴다(decision-partial-read.test.mjs). 여기서는 결정 기록을 통째로 못 읽는 경우다.
+ t.mock.method(DecisionStore.prototype,'readList',()=>{throw new Error('통째로 실패');});
  assert.equal(f.detail().followup.state,'unknown');
 });
 
@@ -139,4 +141,20 @@ test('지난 실패는 보존하되 새 라운드의 합격과 명시 연결 감
  appendLedger({kind:'watch-ai-call',role:'review',requestId:'unlinked'},f.home);
  const d=f.detail();assert.equal(d.followup.state,'confirm');assert.equal(d.executions[0].reportState,'failed');
  assert.equal(d.timing.linkedWatchCalls,1);assert.equal(d.timing.watchCost,null);
+});
+
+test('다음 행동을 지우면 기록된 다음 행동으로 덮지 않고 원래 안내로 돌아간다',()=>{
+ const f=fixture();f.done();f.report('pass');
+ const plain=f.detail().followup;assert.equal(plain.state,'confirm');
+ f.change('update',{nextAction:'승인된 미리보기 적용'});assert.equal(f.detail().followup.label,'기록된 다음 행동');
+ for(const empty of ['','   ']){
+  f.change('update',{nextAction:empty});const cleared=f.detail().followup;
+  assert.deepEqual([cleared.state,cleared.label,cleared.next],[plain.state,plain.label,plain.next]);
+ }
+ // 실행이 없는 업무는 '다음 행동 미지정'으로 돌아간다(실제 명령 길).
+ f.works.create({key:'test/bare',title:'빈 업무',goal:'g',scope:'s',acceptance:'a',owner:'감독',repoPath:f.home});
+ const update=value=>workCommand(['update','test/bare'],{revision:String(f.works.get('test/bare').revision),note:'시험','next-action':value},{home:f.home,by:'감독'});
+ const show=()=>workCommand(['show','test/bare'],{},{home:f.home,by:'감독'}).followup;
+ update('담당 정하기');assert.equal(show().next,'담당 정하기');
+ update('');assert.equal(show().label,'다음 행동 미지정');assert.ok(show().next);
 });

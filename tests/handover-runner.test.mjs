@@ -10,6 +10,9 @@ import { Handover } from '../src/handover.mjs';
 import { HandoverRunner } from '../src/handover-runner.mjs';
 import { guardedSend } from '../src/cli.mjs';
 import { registerStartedRole } from '../src/hierarchy-register.mjs';
+import { notifySession } from '../src/commands/handover.mjs';
+import { Mailbox } from '../src/mailbox.mjs';
+import { readLedger } from '../src/ledger.mjs';
 
 function fixture(options = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-handover-runner-'));
@@ -28,7 +31,10 @@ function fixture(options = {}) {
   const f = {home,hierarchy,context,receipt,rows,live,sent,stopped,notifications,spawns,options};
   const floor = {name:'tmux',alive:s=>live.has(s),pid:s=>live.get(s),
     stop:s=>{stopped.push({session:s,pid:live.get(s)});if(!options.stopFails)live.delete(s);},
-    send:(s,message)=>{sent.push({session:s,message});if(options.activationFails&&message.includes('인계 전환 완료'))throw new Error('send uncertain');}};
+    send:(s,message)=>{
+      // 최종 통지 수신자 창만 바닥 단계에서 멈춘다(사람 입력·창 보류 재현).
+      if(options.hold&&s==='kadan-upper')throw Object.assign(new Error('전송 보류: 시험'),options.hold);
+      sent.push({session:s,message});if(options.activationFails&&message.includes('인계 전환 완료'))throw new Error('send uncertain');}};
   const h = new Handover({home,floor,env:{KADAN_ROLE:'upper',KADAN_HOME:home,PRIVATE_TOKEN:'runner-canary'},
     readEntries:()=>rows,record:e=>rows.push(e),now:()=>clock,watchAlive:()=>!options.watchDead,
     start:role=>{
@@ -47,9 +53,9 @@ function fixture(options = {}) {
       assert.equal(JSON.parse(fs.readFileSync(runner.paths(f.s.id).result)).notification.status,'sending');
       if(options.notifyFails){const e=new Error('delivery uncertain');e.delivery='unknown';throw e;}
       if(target.transport==='mailbox')return {status:'stored',mailId:'fixture-mail'};
-      guardedSend({floor,session:`kadan-${target.role}`,role:target.role,message,recordedPid:target.pid,
-        env:{KADAN_HOME:home},readEntries:()=>rows,record:e=>rows.push(e),saveBody:()=>{}});
-      return {status:'sent'};
+      // session 수신자는 운영과 같은 통지 함수를 지난다. 바닥·원장 읽기만 시험 것으로 바꾼다.
+      return notifySession(target,message,{env:h.env,home,
+        send:o=>guardedSend({...o,floor,readEntries:()=>rows,record:e=>rows.push(e),saveBody:()=>{}})});
     },
   });
   Object.assign(f,{h,runner});
@@ -191,6 +197,46 @@ test('최종 수신자의 같은 이름 새 PID에는 보내지 않고 실패를
   assert.equal(result.notification.pid,'12');assert.equal(result.notification.delivery,'not-sent');
   assert.equal(result.notification.error.code,'KADAN_PID_MISMATCH');
   assert.equal(f.sent.filter(x=>x.session==='kadan-upper').length,0);
+});
+
+const mailRows = home => readLedger(home).filter(e=>e.kind==='send'&&e.transport==='mailbox');
+
+for(const [code,ending] of [['KADAN_HUMAN_ACTIVE','complete'],['KADAN_PANE_IN_MODE','complete'],
+  ['KADAN_QUESTION_DIALOG','complete'],['KADAN_HUMAN_ACTIVE','timed-out']])
+test(`최종통지가 ${code}로 멈추면 ${ending} 결과를 받는 역할 우편함에 1건 보관한다`,()=>{
+  const f=fixture({hold:{code,delivery:'not-sent'}});
+  f.begin(ending==='complete'?{}:{waitTimeout:3});
+  if(ending==='complete')f.onSleep=f.flow;
+  const result=f.runner.run(f.s.id);assert.equal(result.status,ending);
+  assert.equal(result.notification.status,'stored');assert.equal(result.notification.delivery,'sent');
+  assert.equal(result.notification.error,undefined);
+  const rows=mailRows(f.home);assert.equal(rows.length,1);
+  assert.equal(rows[0].role,'upper');assert.equal(rows[0].mailId,result.notification.mailId);
+  assert.ok(rows[0].mailRule);
+  const mailbox=new Mailbox(f.home,'upper');
+  assert.deepEqual(mailbox.list({unread:true}).map(m=>m.mailId),[result.notification.mailId]);
+  assert.match(mailbox.read(result.notification.mailId).body,new RegExp(`인계 프로그램 종결: ${f.s.id}\\. ${ending}`));
+  assert.equal(f.sent.filter(x=>x.session==='kadan-upper').length,0);assert.equal(f.notifications.length,1);
+});
+
+for(const [name,hold,delivery] of [
+  ['붙인 뒤 Enter 보류(전달 불명확)',{code:'KADAN_HUMAN_ACTIVE',delivery:'unknown'},'unknown'],
+  ['PID 변경',{code:'KADAN_PID_MISMATCH',delivery:'not-sent'},'not-sent'],
+  ['세션 없음',{code:'KADAN_SESSION_MISSING',delivery:'not-sent'},'not-sent'],
+]) test(`최종통지 ${name}은 우편함으로 우회하지 않고 실패로 남긴다`,()=>{
+  const f=fixture({hold});f.begin();f.onSleep=f.flow;
+  const result=f.runner.run(f.s.id);assert.equal(result.status,'complete');
+  assert.equal(result.notification.status,'failed');assert.equal(result.notification.delivery,delivery);
+  assert.equal(result.notification.error.code,hold.code);assert.equal(mailRows(f.home).length,0);
+});
+
+test('보류 통지의 우편함 보관까지 실패하면 원래 보류를 not-sent 실패로 남긴다',()=>{
+  const f=fixture({hold:{code:'KADAN_HUMAN_ACTIVE',delivery:'not-sent'}});f.begin();f.onSleep=f.flow;
+  fs.writeFileSync(path.join(f.home,'mail'),'본문 폴더 자리를 파일로 막는다');
+  const result=f.runner.run(f.s.id);assert.equal(result.notification.status,'failed');
+  assert.equal(result.notification.delivery,'not-sent');
+  assert.equal(result.notification.error.code,'KADAN_HUMAN_ACTIVE');
+  assert.match(result.notification.error.message,/우편함 보관도 실패/);assert.equal(mailRows(f.home).length,0);
 });
 
 test('사람은 가상 비서 우편, 명시 notify는 지정 PID; 선임 자기종료/잘못된 상한은 생성 전 거절',()=>{

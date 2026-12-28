@@ -12,15 +12,16 @@ export function createDashboardMailReader(home, {runtime = null, now = Date.now,
     try {return (readCards ? readCards() : cards.read()).map(({key, id, title}) => ({key, id, title}));}
     catch {return [];}
   };
-  const body = mail => bodyOf({home}, mail);
-  return url => {
+  const body = mail => bodyOf({home}, mail), searches = new Map();
+  // 내용 검색이 묶음마다 양보하므로 늘 Promise를 돌려준다.
+  return async url => {
     const stamp = () => ({collectedAt:new Date(now()).toISOString(), runtime});
     if (url.pathname === '/api/dashboard/mail-body') {
       const found = queryDashboardMailBody(home, url, metadata), text = body(found.mail);
       return {...stamp(), mail:mailRow(found.mail, taskIdentity(found.cards)), body:text,
         error:text === null ? '본문 없음 또는 읽기 불가' : null};
     }
-    const {page, cards} = queryDashboardMail(home, url, {bodyOf:body, readCards:metadata});
+    const {page, cards} = await queryDashboardMail(home, url, {bodyOf:body, readCards:metadata, searches});
     const identity = taskIdentity(cards);
     return {...stamp(), ...page, items:page.items.map(mail => ({...mailRow(mail, identity),
       preview:mail.preview || String(stripStoredHeader(body(mail), mail) || '').replace(/\s+/g, ' ').slice(0, 120)}))};

@@ -6,6 +6,7 @@ import { ledgerHome, readLedger } from "./ledger.mjs";
 import { parseHierarchy, USER_RECIPIENT } from "./hierarchy.mjs";
 import { commandWords } from "./ai-identity.mjs";
 import { withHierarchyLock } from './hierarchy-lock.mjs';
+import { isSoloRole, soloHierarchyRefusal, soloStartEntries } from './solo-guard.mjs';
 
 // 감시기가 실제로 읽고 있는 관계표 경로. 원장의 마지막 hierarchy-loaded가 원본이다.
 export function activeHierarchyPath(entries) {
@@ -17,7 +18,12 @@ export function activeHierarchyPath(entries) {
 
 // 화면·표시용 읽기. 실패는 모름(null)이며 관계표를 고치지 않는다.
 export function readActiveHierarchy(entries) {
-  const hierarchyPath = activeHierarchyPath(entries ?? []);
+  return readHierarchyAt(activeHierarchyPath(entries ?? []));
+}
+
+// 관계표 경로(마지막 hierarchy-loaded의 path)에서 표를 읽는다. 경로가 없거나 읽지 못하면 null.
+// 대시보드 서버는 원장 배열 대신 상태표가 아는 경로로 이 함수를 부른다(dashboard-state-store.mjs).
+export function readHierarchyAt(hierarchyPath) {
   if (!hierarchyPath) return null;
   try {
     return Object.fromEntries(parseHierarchy(JSON.parse(fs.readFileSync(hierarchyPath, "utf8"))));
@@ -26,8 +32,16 @@ export function readActiveHierarchy(entries) {
   }
 }
 
-function readTable(hierarchyPath) {
-  const raw = fs.readFileSync(hierarchyPath, "utf8");
+// 판정용 읽기(`kadan sleep`의 살아 있는 하위 확인). 관계표가 한 번도 등록되지 않았으면 null이고,
+// 등록된 파일을 읽지 못하면 던진다 — "하위 없음"과 "모름"을 가른다(2026-12-03 검수 d18167ed-4).
+export function readActiveHierarchyStrict(entries) {
+  const hierarchyPath = activeHierarchyPath(entries ?? []);
+  if (!hierarchyPath) return null;
+  return Object.fromEntries(parseHierarchy(JSON.parse(fs.readFileSync(hierarchyPath, "utf8"))));
+}
+
+function readTable(file) {
+  const raw = fs.readFileSync(file, "utf8");
   const value = JSON.parse(raw);
   parseHierarchy(value);
   return value;
@@ -45,14 +59,16 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function withLock(hierarchyPath, run, waitMs = LOCK_WAIT_MS) {
+// 시간 초과 결과에도 hierarchyPath를 넣는다. 빠지면 start·reopen이 "관계표 없음"으로 보고
+// 경고 없이 역할을 관계표에서 빠뜨린다(2026-12-18). busy는 호출 쪽 결과 모양(registered/changed)이다.
+function withLock({ hierarchyPath, file }, run, waitMs = LOCK_WAIT_MS, busy = { registered: false }) {
   const deadline = Date.now() + waitMs;
   for (;;) {
-    try { return withHierarchyLock(hierarchyPath, run); }
+    try { return withHierarchyLock(file, run); }
     catch (error) {
       if (error.code !== 'HIERARCHY_LOCKED') throw error;
       const left = deadline - Date.now();
-      if (left <= 0) return { registered: false, reason: "다른 등록이 진행 중" };
+      if (left <= 0) return { ...busy, reason: "다른 등록이 진행 중", hierarchyPath };
       sleepSync(Math.min(LOCK_POLL_MS, left));
     }
   }
@@ -80,6 +96,9 @@ export function isKadanToolCommand(cmd) {
 }
 
 // 감시기가 실제로 읽는 관계표 경로를 찾는다. 모르면 등록 자체를 건너뛴다.
+// hierarchyPath는 감시기가 기록한 경로(결과·안내용), file은 심볼릭 링크를 푼 실제 경로다. 잠금·읽기·쓰기는 모두 file로 한다:
+// 링크 경로로 이름을 바꾸면 링크가 일반 파일로 바뀌어 원본과 갈라지고, 잠금 폴더도 인계·정리(실제 경로 기준)와 달라진다(2026-12-23).
+// 깨진 링크·없는 파일은 풀지 않은 경로로 두고, 뒤의 읽기가 이유를 알린다.
 function hierarchyPathFor(home, entries) {
   let hierarchyPath;
   try {
@@ -88,15 +107,18 @@ function hierarchyPathFor(home, entries) {
     return { error: "원장을 읽지 못함" };
   }
   if (!hierarchyPath) return { error: "감시기가 읽는 관계표를 모름" };
-  return { hierarchyPath };
+  let file = hierarchyPath;
+  try { file = fs.realpathSync(hierarchyPath); } catch { /* 읽을 때 이유를 알린다 */ }
+  return { hierarchyPath, file };
 }
 
 // 표에 한 줄을 더한다. 기존 줄은 고치거나 지우지 않는다(추가만).
-function addLine(hierarchyPath, role, parent, waitMs) {
-  return withLock(hierarchyPath, () => {
+function addLine(found, role, parent, waitMs) {
+  const { hierarchyPath, file } = found;
+  return withLock(found, () => {
     let table;
     try {
-      table = readTable(hierarchyPath);
+      table = readTable(file);
     } catch (error) {
       return { registered: false, reason: `관계표를 읽지 못함: ${error.message}`, hierarchyPath };
     }
@@ -113,10 +135,10 @@ function addLine(hierarchyPath, role, parent, waitMs) {
     } catch (error) {
       return { registered: false, reason: `추가하면 관계가 깨짐: ${error.message}`, hierarchyPath };
     }
-    const temporaryPath = `${hierarchyPath}.register-${process.pid}`;
+    const temporaryPath = `${file}.register-${process.pid}`;
     try {
       fs.writeFileSync(temporaryPath, `${JSON.stringify(next, null, 2)}\n`);
-      fs.renameSync(temporaryPath, hierarchyPath);
+      fs.renameSync(temporaryPath, file);
     } catch (error) {
       try { fs.unlinkSync(temporaryPath); } catch {}
       return { registered: false, reason: `관계표를 쓰지 못함: ${error.message}`, hierarchyPath };
@@ -132,9 +154,11 @@ export function registerStartedRole({ role, creator, cmd, home = ledgerHome(), e
     return { registered: false, reason: "만든 사람의 역할을 모름" };
   }
   if (creator === role) return { registered: false, reason: "자기 자신은 상위가 될 수 없음" };
+  // 자유 세션(solo) 창 안에서 띄운 역할을 그 solo 아래로 적지 않는다(solo는 관계표의 상위 자리에도 오르지 않는다).
+  if (isSoloRole(entries ?? soloStartEntries(home), creator)) return { registered: false, reason: soloHierarchyRefusal(creator) };
   const found = hierarchyPathFor(home, entries);
   if (found.error) return { registered: false, reason: found.error };
-  return addLine(found.hierarchyPath, role, creator, lockWaitMs);
+  return addLine(found, role, creator, lockWaitMs);
 }
 
 // 사람이 직접 띄웠거나 자동 등록이 빠진 역할을 표에 더한다(kadan hierarchy add).
@@ -146,9 +170,14 @@ export function registerRoleManually({ role, parent, home = ledgerHome(), entrie
   if (typeof parent !== "string" || !parent || /\s/.test(parent)) {
     return { registered: false, reason: "상위 이름이 올바르지 않음" };
   }
+  // 자유 세션(solo)은 역할 자리에도 상위 자리에도 올리지 않는다(start·wake의 자동 등록과 같은 규칙). 표는 고치지 않는다.
+  // 받은 원장이 있으면 그것을, 없으면 시작 기록만 좁게 한 번 읽는다.
+  const starts = entries ?? soloStartEntries(home);
+  const solo = [role, parent].find(name => isSoloRole(starts, name));
+  if (solo) return { registered: false, reason: soloHierarchyRefusal(solo) };
   const found = hierarchyPathFor(home, entries);
   if (found.error) return { registered: false, reason: found.error };
-  return addLine(found.hierarchyPath, role, parent, lockWaitMs);
+  return addLine(found, role, parent, lockWaitMs);
 }
 
 // 같은 이름을 새 대화가 다시 쓰는 start(세대 경계)에서 그 역할 자신의 상위 줄만 이번 start의 상위로 바꾼다.
@@ -157,12 +186,14 @@ export function registerRoleManually({ role, parent, home = ledgerHome(), entrie
 // parent가 null이면(만든 쪽을 모름) 바꾸지 않는다. isAlive(role)는 하위 중 살아 있는 수를 세는 데만 쓴다.
 export function reparentStartedRole({ role, parent, home = ledgerHome(), entries = null, isAlive = () => false, lockWaitMs } = {}) {
   if (!role) return { changed: false, reason: "역할 없음" };
+  // 새 상위가 자유 세션(solo)이면 바꾸지 않는다(등록과 같은 규칙).
+  if (parent != null && isSoloRole(entries ?? soloStartEntries(home), parent)) return { changed: false, reason: soloHierarchyRefusal(parent) };
   const found = hierarchyPathFor(home, entries);
   if (found.error) return { changed: false, reason: found.error };
-  const { hierarchyPath } = found;
-  return withLock(hierarchyPath, () => {
+  const { hierarchyPath, file } = found;
+  return withLock(found, () => {
     let table;
-    try { table = readTable(hierarchyPath); }
+    try { table = readTable(file); }
     catch (error) { return { changed: false, reason: `관계표를 읽지 못함: ${error.message}`, hierarchyPath }; }
     if (!Object.hasOwn(table, role)) return { changed: false, reason: "관계표에 없음", hierarchyPath };
     const from = table[role];
@@ -177,14 +208,14 @@ export function reparentStartedRole({ role, parent, home = ledgerHome(), entries
     const next = { ...table, [role]: parent };
     try { parseHierarchy(next); }
     catch (error) { return { changed: false, reason: `바꾸면 관계가 깨짐: ${error.message}`, from, ...kids, hierarchyPath }; }
-    const temporaryPath = `${hierarchyPath}.register-${process.pid}`;
+    const temporaryPath = `${file}.register-${process.pid}`;
     try {
       fs.writeFileSync(temporaryPath, `${JSON.stringify(next, null, 2)}\n`);
-      fs.renameSync(temporaryPath, hierarchyPath);
+      fs.renameSync(temporaryPath, file);
     } catch (error) {
       try { fs.unlinkSync(temporaryPath); } catch {}
       return { changed: false, reason: `관계표를 쓰지 못함: ${error.message}`, from, ...kids, hierarchyPath };
     }
     return { changed: true, from, to: parent, ...kids, hierarchyPath };
-  }, lockWaitMs);
+  }, lockWaitMs, { changed: false });
 }

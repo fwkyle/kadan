@@ -32,7 +32,7 @@ test('역할 프로필과 핵심 소통 명령이 흐름 지도에 있다', () =
   for (const profile of ROLE_PROFILES) assert.ok(section('1\\. 누가').includes(`--profile ${profile}`), `1절에 --profile ${profile} 없음`);
   const talk = section('3\\. 어떻게 주고받나');
   for (const command of ['kadan send', '--task', '--expect-reply', '--reply-final', 'kadan work execute', 'kadan card progress',
-    'kadan done', 'kadan inbox ack', '--keep-turn', 'kadan decision request', 'kadan decision request --chat', 'kadan autopilot on', 'kadan senior', 'kadan handover', 'kadan reopen', 'kadan idle-roles', 'kadan discord watch'])
+    'kadan done', 'kadan inbox ack', '--keep-turn', 'kadan decision request', 'kadan decision request --chat', 'kadan autopilot on', 'kadan senior', 'kadan swap', 'kadan refresh', 'kadan claude refresh', 'kadan take', 'kadan wake', 'kadan idle-roles', 'kadan discord watch'])
     assert.ok(talk.includes(command), `3절에 ${command} 없음`);
   assert.ok(talk.includes('성공했을 때만 꼬리') && talk.includes('전송이 실패하면 되돌린다'), '3절 우편 행에 차례 반환 순서(먼저 쓰기·성공 때만 꼬리·실패면 되돌림) 없음');
 });
@@ -55,6 +55,7 @@ test('기억 유지 재시작 줄에 화면 진입점(다시 띄우기 버튼)�
 
 test('흐름 지도가 문서 입구와 감독 지침에서 이어진다', () => {
   assert.match(read('README.md'), /\(docs\/flows\.md\)/);
+  assert.match(read('README.ko.md'), /\(docs\/flows\.md\)/);
   assert.match(read('docs/README.md'), /\(flows\.md\)/);
   assert.match(read('src/role-instructions.mjs'), /docs\/flows\.md/);
 });
@@ -81,9 +82,9 @@ test('일시정지 중 작업 감지가 흐름 지도·감시 문서·명령 문
     assert.ok(commands.includes(text), `commands.md에 ${text} 없음`);
 });
 
-test('상수로 이름을 정한 경보(오래된미확정·진행자격)도 흐름 지도 경보 표에 있다', () => {
+test('상수로 이름을 정한 경보(오래된미확정·진행자격·배정미전달)도 흐름 지도 경보 표에 있다', () => {
   const table = section('4\\. 감시가 잡는 것');
-  for (const file of ['watch-stale-notice.mjs', 'watch-proceed-notice.mjs'])
+  for (const file of ['watch-stale-notice.mjs', 'watch-proceed-notice.mjs', 'watch-not-sent-notice.mjs'])
     for (const [, kind] of read('src/' + file).matchAll(/_NOTICE_KIND\s*=\s*['"]([^'"]+)['"]/g))
       assert.ok(table.includes('`' + kind + '`'), `흐름 지도 4절에 ${kind} 없음`);
 });
@@ -104,4 +105,16 @@ test('대기 표시 실행의 시간 상한이 흐름 지도와 감시 문서에
   assert.ok(overview.includes('## 대기 표시 실행의 시간 상한 (`대기중장기정지`, 2026-11-20)'), 'watch-overview.md에 시간 상한 절 없음');
   for (const text of ['WAITING_CAP_MS', '재시작 직후 1시간은 새 경보가 늦게 울린다', '대기 세션 수'])
     assert.ok(overview.includes(text), `watch-overview.md에 ${text} 없음`);
+});
+
+test('답 대기 닫기(수동 inbox resolve·업무 마감 자동)가 흐름 지도 3절에 있다', () => {
+  const rows = section('3\\. 어떻게 주고받나').split('\n');
+  const ask = rows.find(line => line.startsWith('| 질문(답 대기)'));
+  assert.ok(ask, '3절에 질문(답 대기) 행이 없음');
+  for (const text of ['kadan inbox resolve', '--reason', '답 없이 닫힘', 'work complete'])
+    assert.ok(ask.includes(text), `질문(답 대기) 행에 "${text}" 없음`);
+  assert.ok(rows.find(line => line.startsWith('| 질문(비서 → 감독)'))?.includes('kadan inbox resolve'),
+    '질문(비서 → 감독) 행에 kadan inbox resolve 없음');
+  const close = rows.find(line => line.startsWith('| 합류·마감'));
+  assert.ok(close?.includes('replyWaitClose') && close.includes('mail-resolve'), '합류·마감 행에 답 대기 자동 닫기 없음');
 });

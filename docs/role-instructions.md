@@ -19,7 +19,7 @@
 
 ## 프로필 지정
 
-새 역할을 시작할 때 다음 다섯 프로필 중 하나를 지정한다.
+새 역할을 시작할 때 다음 다섯 프로필 중 하나를 지정한다. 지침이 없는 여섯째 값 `solo`는 아래 [자유 세션](#자유-세션-solo)에 따로 적는다.
 
 ```sh
 kadan start custom-role --profile conductor --cmd "<실행 명령>"
@@ -30,14 +30,14 @@ kadan start custom-role --profile conductor --cmd "<실행 명령>"
 [비서의 슈퍼 생성](../skills/kadan-secretary/SKILL.md#슈퍼감독-세우기-부트스트랩)에 프로필을 포함한다.
 새 역할을 만들 때만 사용하며 기존 세션을 프로필 적용 목적으로 재시작하지 않는다.
 
-| 프로필 | 기본 책임 | 자동 리마인더 원본 |
-|---|---|---|
-| 공통 | 최신 지시·승인·보류·교대 조건 우선, 정상 ACK·반복 조회 금지, 미확인 구분 | [common.md](../skills/kadan-conductor/references/role-templates/common.md) |
-| `secretary` | 사용자 의도를 맥락 우편으로 전달, 공식 보고 근거 확인·설명, 우편 read 후 필요한 ack | [secretary.md](../skills/kadan-conductor/references/role-templates/secretary.md) |
-| `super` | 맥락 우편 전달·담당 감독 연결·충돌·우선순위 조정, 하위 실행 미확정 해소, 공식회신 1회 | [super.md](../skills/kadan-conductor/references/role-templates/super.md) |
-| `conductor` | 설계·카드 작성·작업자 발령, 실행 근거·DONE 대조, 독립검수와 후속 연결, owner의 최종 업무 마감 | [conductor.md](../skills/kadan-conductor/references/role-templates/conductor.md) |
-| `worker` | 현재 실행의 시작 기록, 소유 범위 구현·검증, 지정 결과와 완료 보고 | [worker.md](../skills/kadan-conductor/references/role-templates/worker.md) |
-| `reviewer` | 현재 실행의 시작 기록, 독립 근거 검수, 직접 수정 없이 판정·완료 보고 | [reviewer.md](../skills/kadan-conductor/references/role-templates/reviewer.md) |
+| 프로필 | 기본 책임 | 자동 리마인더 원본(핵심) | 상세 원문 |
+|---|---|---|---|
+| 공통 | 최신 지시·승인·보류·교대 조건 우선, 정상 ACK·반복 조회 금지, 미확인 구분 | [common.md](../skills/kadan-conductor/references/role-templates/common.md) | [common-details.md](../skills/kadan-conductor/references/role-templates/reference/common-details.md) |
+| `secretary` | 사용자 의도를 맥락 우편으로 전달, 공식 보고 근거 확인·설명, 우편 read 후 필요한 ack | [secretary.md](../skills/kadan-conductor/references/role-templates/secretary.md) | [secretary-details.md](../skills/kadan-conductor/references/role-templates/reference/secretary-details.md) |
+| `super` | 맥락 우편 전달·담당 감독 연결·충돌·우선순위 조정, 하위 실행 미확정 해소, 공식회신 1회 | [super.md](../skills/kadan-conductor/references/role-templates/super.md) | [super-details.md](../skills/kadan-conductor/references/role-templates/reference/super-details.md) |
+| `conductor` | 설계·카드 작성·작업자 발령, 실행 근거·DONE 대조, 독립검수와 후속 연결, owner의 최종 업무 마감 | [conductor.md](../skills/kadan-conductor/references/role-templates/conductor.md) | [conductor-details.md](../skills/kadan-conductor/references/role-templates/reference/conductor-details.md) |
+| `worker` | 현재 실행의 시작 기록, 소유 범위 구현·검증, 지정 결과와 완료 보고 | [worker.md](../skills/kadan-conductor/references/role-templates/worker.md) | [worker-details.md](../skills/kadan-conductor/references/role-templates/reference/worker-details.md) |
+| `reviewer` | 현재 실행의 시작 기록, 독립 근거 검수, 직접 수정 없이 판정·완료 보고 | [reviewer.md](../skills/kadan-conductor/references/role-templates/reviewer.md) | [reviewer-details.md](../skills/kadan-conductor/references/role-templates/reference/reviewer-details.md) |
 
 `common`은 항상 프로필과 함께 읽는 템플릿이며 `start --profile` 값은 아니다.
 시작 때 정한 프로필은 그 역할 세대의 `start.roleProfile`에 기록한다. 살아 있는 세션을 재사용하며
@@ -48,6 +48,26 @@ kadan start custom-role --profile conductor --cmd "<실행 명령>"
 서로 다른 실행 단계가 충돌하면 적용하지 않는다. 역할 이름의 접두사·접미사로 업무나 책임을 추측하지 않는다.
 자동 발령은 현재 단계의 작업자·검수자 프로필을 명시한다. 자동 결과 통지는 수신자의 기존 프로필을 따르며
 명시된 `super`를 `conductor`로 덮지 않는다.
+
+## 자유 세션 (solo)
+
+Why: kyle이 조직 규칙 없이 AI와 바로 일하고 싶을 때, 카단의 바닥 기능(우편·읽기·끄기/깨우기·계정 창 자동 선택)만 받는 세션을 연다.
+
+```sh
+kadan start <이름> --profile solo --cmd "<실행 명령>"
+```
+
+- **지침·첫 안내 없음.** `solo`는 시작 기록에만 적는 여섯째 프로필이다. 지침 틀·요약·카드 계약이 없고(`solo.md`를 만들지 않는다), 우편에 역할 지침을 붙이지 않는다. 읽음 확인(`kadan inbox ack`) 안내와 질문 우편의 회신 안내는 다른 역할과 똑같이 붙는다. 끈 뒤 저장 우편을 읽을 때도 같다(설정 `roles`에 같은 이름이 있어도 지침이 붙지 않는다). 시작할 때 첫 안내 우편도 보내지 않는다.
+- **설정으로는 만들지 못한다.** `role-instructions.json`의 `roles`에 `solo`를 적으면 거절한다. 틀을 가진 프로필은 위 다섯 개 그대로다.
+- **`--cmd` 필수, `--parent` 거절.** 실행 모델 설정에서 명령을 고르지 않고, 관계표에 올리지 않는다(`kadan wake`로 깨워도 같다).
+- **이름 검사.** 글자·숫자·`_`·`-`만 쓴 이름이어야 한다(`qa.note`·`watch!`처럼 세션 이름에서 다른 이름으로 바뀌는 이름은 맨 먼저 거절한다). 조직으로 읽히는 이름도 받지 않는다: (1) `…감독`·`…슈퍼감독` 꼴 (2) `감독`·`작업자`·`검수자`·`비서`가 든 이름 (3) 사용자 주소 (4) 관계표에 상위나 하위로 있는 이름 (5) 다른 프로필로 쓴 적이 있는 이름 (6) 끝나지 않은 카드의 담당자·차례(`turnOwner`)나 열린 업무의 책임자·차례로 적힌 이름. 카단 기반 세션 이름(비서·대시보드·디코·watch)도 받지 않는다.
+- **거울 규칙.** 마지막 시작 기록이 `solo`인 이름은 `solo`로만 다시 띄운다. 끈 뒤 같은 이름을 다른 프로필이나 프로필 없이 띄우면 거절한다.
+- **조직 경계.** 카드·업무·발령을 받지 않는다. `work create --owner`·`work update --owner`·`work execute --assign`·`card update --role`·자동 전달 배정은 받는 이름의 최신 시작 기록이 `solo`면 쓰기 전에 거절하고, 전송 직전에도 한 번 더 막는다. 거절은 업무·카드 저장소가 하므로 대시보드 폼, `work reopen`(닫힌 업무의 책임자가 그사이 `solo`가 된 경우), `card update --status assigned`(담당을 다시 적지 않고 되살리는 경우), 차례(`turnOwner`) 넘기기도 같은 문에서 막힌다. 자동 전달은 작업자·검수자·통지 수신자(`--notify`) 모두 받지 않는다. `--work`·`--execution`을 붙인 우편, 답장(`--reply-to`)이 원래 우편에서 물려받은 업무·실행 연결, `kadan swap --existing`의 후임도 거절한다. 자유 세션이 보내는 쪽일 때도 `--work`·`--execution` 연결 우편은 거절한다(사용자·비서 앞 저장 우편 포함 — 답장이 그 연결을 물려받아 거절되면 질문이 답 대기에 갇히기 때문이다). 연결 없는 `kadan mail <이름> <본문>`과 `--expect-reply` 질문은 그대로 간다.
+- **Stop 훅 없음.** 시작·재시작·깨우기·복원 어느 길로 떠도 claude Stop 훅 설정을 붙이지 않는다. 세션 환경값 `KADAN_ROLE_PROFILE=solo`로 codex 전역 훅도 완료 기록·압축 재안내를 건너뛴다.
+- **승격은 한 방향이다(`solo` → 감독·슈퍼감독).** `solo` 창 안의 `kadan take`(`adopt`·`promote`)와 밖의 `kadan take --from <solo역할>`이 원본을 고정하고, 새 감독의 인수 확인 뒤 원본이 쉬고 있음이 확인될 때에만 원본을 끈다([자유 세션 승격](adopt.md#자유-세션solo을-감독슈퍼감독으로-승격)). 밖에서 `kadan take --resume <대화ID>`로 살아 있는 `solo`의 대화를 가리키면 계속 거절하고 `--from`을 안내한다(그 `solo`가 연 대화를 하나로 확정하지 못했더라도 본 흔적에 그 번호가 있으면 거절).
+- 감시 경보에서 빠지는 것은 [감시 안내](watch-overview.md)의 "자유 세션(solo)" 줄에 있다.
+
+판정과 거절 문구는 `src/solo-guard.mjs` 한 곳에 있다(승격의 원본 고정·끄기 직전 확인은 `src/solo-promote.mjs`).
 
 ## 로컬 설정과 템플릿 교체
 
@@ -94,9 +114,9 @@ kadan start custom-role --profile conductor --cmd "<실행 명령>"
 지침이 붙었다는 이유로 새 발령·권한을 얻거나 보류·교대 조건을 해제하지 않는다.
 수신자는 받은 본문과 현재 실행 원본·최신 카드/판단·저장소 지침을 읽고, 안내된 참조의 필요한 절만 다시 읽는다.
 
-비서·슈퍼·일반감독에게는 해당 역할의 SKILL과 발령·대기, 운영계약, 교대 문서를 안내한다.
-작업자·검수자에게는 카드 템플릿만 안내한다. 시작·대기 기록과 수동/자동 완료 순서는 역할 틀과 지침 본문에 이미 있고,
-발령·대기, 감독 결정 범위, 슈퍼감독 교대 문서는 감독용이라 읽으면 역할을 넘는 판단을 부를 수 있다(2026-09-24 [kyle] 결정).
+비서·슈퍼·일반감독에게는 공통·해당 프로필 상세 문서(`reference/*-details.md`), `docs/flows.md`, 해당 역할의 SKILL과 발령·대기, 운영계약, 교대 문서를 안내한다.
+작업자·검수자에게는 공통·자기 프로필 상세 문서(`common-details.md`·`worker-details.md`/`reviewer-details.md`)와 카드 템플릿만 안내한다. 시작·대기 기록과 수동/자동 완료 순서는 역할 틀과 지침 본문에 이미 있고,
+발령·대기, 감독 결정 범위, 슈퍼감독 교대 문서와 감독용 상세 문서(`conductor-details.md`·`super-details.md`)는 감독용이라 읽으면 역할을 넘는 판단을 부를 수 있다(2026-09-24 [kyle] 결정).
 실제 파일 경로는 실행 중인 카단 설치 위치에서 정한다.
 
 시작 기록은 `kadan card progress <키> --revision <현재revision> --activity running --note "시작: <현재 작업>"`으로 한 번 남긴다.
@@ -125,36 +145,34 @@ send의 바이트 수와 지문은 지침까지 포함한 실제 전달문 기�
 **프로그램을 새로 시작한 뒤 적용된다.** 저장소 업데이트만으로 기존 프로세스에 적용됐다고 보장하지 않는다.
 이 기능은 운영 프로세스를 자동 재시작하지 않는다. 기존 편지·과거 원장·카드를 소급 수정하지 않는다.
 
-## 요약 우편 (conductor·super 프로필, 모든 판)
+## 요약 우편 (5개 프로필 전체·모든 판)
 
-Why: 감독 창이 같은 규칙 전문의 반복으로 차서 압축이 잦았다. 결정 cc77fcc2, 시니어 자문 452d380f.
+Why: 일반 우편마다 같은 규칙 전문이 반복 첨부되어 에이전트 대화 문맥과 화면이 불필요하게 찼다. 핵심 규칙 한 줄과 상세 문서(`reference/*-details.md`)로 분리하고, 일반 우편은 요약 + 참고 파일 절대경로로, 발령·새 세대·재개·규칙 변경 등 꼭 필요한 때만 전문을 붙인다.
 
 `guardedSend`는 우편마다 전문(`full`)과 요약(`summary`) 중 하나를 고른다.
 요약은 템플릿 전문만 빼고, 수신 역할·회신 대상·연결 업무/실행·완료 방식·참고 파일 경로는 그대로 둔다.
-대신 `role-templates/<프로필>-summary.md`(`conductor-summary.md`·`super-summary.md`)가 붙는다. 전문 경로는 참고 파일 목록에 남는다.
+대신 `role-templates/<프로필>-summary.md`(`secretary`·`super`·`conductor`·`worker`·`reviewer` 5종)가 붙는다. 전문과 상세 문서 경로는 '참고할 실제 파일' 목록에 남는다.
 요약일 때도 템플릿 파일은 읽는다(지문 비교용). 줄어드는 것은 메시지뿐이다.
-`SUMMARY_PROFILES`·`FULL_INTERVAL_MS`(3시간)는 시험값 상수이며 설정·환경변수 스위치는 없다. 되돌리기는 PR 되돌리기다.
-현재 범위는 프로필 `conductor`·`super`, 모든 판이다(2026-10-24 슈퍼 승인, kyle 단계안 'c'의 2단계).
-역할 이름·판 조건은 보지 않는다. 비서·작업자·검수자는 전문이다. 프로필을 못 정한 역할은 지침을 붙이지 않는다(`mode=none`, 메타 `status=not-applied`, 사유 `unknown-role` 등 프로필 근거 값; 코드 `composeRoleInstructions`).
-전문 조건은 아래 표 그대로다. 요약 파일은 템플릿 지문에 들어가지 않아 나중에 고쳐도 전문 재전송이 없다.
+`SUMMARY_PROFILES`는 `ROLE_PROFILES` 5개 전체이며 설정·환경변수 스위치는 없다. 되돌리기는 PR 되돌리기다.
+시간 경과만으로 전문을 다시 붙이던 3시간 주기(`FULL_INTERVAL_MS`·`interval`)는 제거했다.
+역할 이름·판 조건은 보지 않는다. 프로필을 못 정한 역할은 지침을 붙이지 않는다(`mode=none`, 메타 `status=not-applied`, 사유 `unknown-role` 등 프로필 근거 값; 코드 `composeRoleInstructions`).
+전문 조건은 아래 표 그대로다. `templateDigest`는 핵심 본문 템플릿 두 파일(`common.md`·`<프로필>.md`)만 해시한다. 요약 파일(`*-summary.md`)과 경로 링크로만 첨부하는 상세 문서(`reference/*-details.md`)는 템플릿 지문에 들어가지 않으므로, 그 파일들을 고쳐도 전문 자동 재전송이 일어나지 않는다 — 행동 전에 '참고할 실제 파일'의 최신 상세 문서를 직접 읽는다.
 
 전문이 되는 이유와 기록 이름(`instructions.reason`):
 
 | 조건 | 이유 값 |
 |---|---|
-| 요약 프로필(conductor·super)이 아님(프로필은 있음. 프로필 없음은 지침 자체를 안 붙인다) | `profile-not-in-trial` |
 | 업무·카드 사실을 못 읽음 | `facts-unavailable` |
 | 이 세대 마지막 전문 시도 뒤에 이어 연 start가 있음(아래 목록) | `resumed-generation` |
 | 현재 발령(`--task`) | `dispatch` |
 | 이 세대에 전문이 없음(첫 안내·새 대화 첫 우편 포함) | `generation-first` |
 | 이 세대 마지막 전문이 `keyDelivery !== 'sent'` | `delivery-unclear` |
-| 프로필 또는 `templateDigest`가 마지막 전문과 다름 | `profile-changed` · `template-changed` |
-| 마지막 전달 성공 전문 뒤 3시간 이상 경과(정확히 180분 포함) | `interval` |
-| 위에 해당 없음 | 요약(`within-interval`) |
+| 프로필 또는 핵심 본문 `templateDigest`(`common.md`·`<프로필>.md`)가 마지막 전문과 다름 | `profile-changed` · `template-changed` |
+| 위에 해당 없음(같은 세대의 일반 우편, 시간 경과 무관) | 요약(`same-generation`) |
 
 - 이어 연 start는 세대 경계가 아니라서(우편 세대 그대로) 압축된 대화가 규칙을 잊었을 수 있는 자리만 따로 센다. 센다: `restartOf`, `conversationMode==='resume'`, `--inherit-mail`(`inheritMail`), `restoredFrom`, `secretaryResumeSource`. 안 센다: `sameProcess`(같은 pane PID로 다시 기록된 살아 있는 세션 재사용, 새 프로세스도 대화 재로드도 없음). new·fork는 이미 새 세대라 `generation-first`다. 전문이 한 번 시도되면(`sent`면 풀리고, 실패면 `delivery-unclear`) `resumed-generation`은 끝난다. 이유 우선순위는 resumed-generation → dispatch → generation-first → 나머지 순이며 어느 쪽이든 전문이다.
 - '전달 성공'은 `keyDelivery === 'sent'`만이다. 세대는 `mail-generation.mjs`의 start 경계를 그대로 쓴다. raw 전송은 `instructions`가 없어 건너뛴다.
-- 실제 바닥은 전송 실패를 영수증이 아니라 예외로 던진다. 전문 시도가 던져지면(`not-sent`·`unknown`) 원장에 별도 kind `send-failed`(시스템 영역, `mailId` 없음, `keyDelivery`·`instructions`만)를 남기고 원래 오류를 다시 던진다. `send`가 아니라서 발령·우편함·감시 재안내·디코 중복 방지(`findMailBySourceKeyAny`)가 전달로 보지 않는다. 그 세대의 마지막 전문 시도가 `sent`가 아니면 다음 우편은 `delivery-unclear`이고, 전문이 한 번 `sent`로 가면 풀린다. raw·요약 시도의 실패는 남기지 않으며 기록 실패가 원래 오류를 가리지 않는다. 자동 재전송은 없다.
+- 실제 바닥은 전송 실패를 영수증이 아니라 예외로 던진다. 전문 시도가 던져지면(`not-sent`·`unknown`) 원장에 별도 kind `send-failed`(시스템 영역, `mailId` 없음, `keyDelivery`·`instructions`와 구조화된 오류 코드가 있을 때만 `reason`=그 코드(예: `KADAN_HUMAN_ACTIVE`, 오류 문장은 넣지 않음))를 남기고 원래 오류를 다시 던진다. `send`가 아니라서 발령·우편함·감시 재안내·디코 중복 방지(`findMailBySourceKeyAny`)가 전달로 보지 않는다. 그 세대의 마지막 전문 시도가 `sent`가 아니면 다음 우편은 `delivery-unclear`이고, 전문이 한 번 `sent`로 가면 풀린다. raw·요약 시도의 실패는 남기지 않으며 기록 실패가 원래 오류를 가리지 않는다. 자동 재전송은 없다. 예외는 새 역할 첫 안내(`start`·`promote`) 하나다: 본문을 넣기 전 사람 최근 입력(`KADAN_HUMAN_ACTIVE`, `not-sent`)으로 보류되면 같은 보호 시간(일반 30초·슈퍼 2분)이 지난 뒤 같은 세대에만 최대 2번 다시 보낸다(전체 대기 보호 시간 + 5초, 기다리는 동안은 바닥의 사람 입력 확인만 해 `send-failed`를 쌓지 않음, `src/start-brief.mjs` `sendBriefWithHoldRetry`).
 - 이 기능 전의 send 줄에는 `instructions`가 없다. 그래서 적용 뒤 각 감독의 첫 우편은 전문이다(정상).
 - `mailbox read`가 보여 주는 지침은 요약하지 않고 항상 전문이다.
 

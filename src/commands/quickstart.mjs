@@ -1,5 +1,7 @@
-// kadan init·up·adopt·autostart (HW-3-impl: cli.mjs에서 옮김)
+// kadan init·up·take(옛 promote·adopt)·autostart (HW-3-impl: cli.mjs에서 옮김)
 import { ADOPT_UNCHECKED_HARNESSES, ADOPT_USAGE, detectForAdopt, runAdopt } from "../adopt.mjs";
+import { assertSoloTakeAllowed, assertSoloTakeChoice, resolveTake, takeNoticeRole } from "../take-plan.mjs";
+import { planSuper } from "./super.mjs";
 import { runInit, runUp, ensureWatch, ensureBridge, bridgeStatus, BRIDGE_ROLE } from "../quickstart.mjs";
 import { loadSecret } from "../secrets.mjs";
 import { loadChatConfig, watchLockInfo } from "../discord-chat.mjs";
@@ -13,26 +15,36 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { defaultProfilePath } from "../watch-profile.mjs";
 import { readWatchProcesses } from "../watch-overview.mjs";
 import { watchProcessName } from "../watch-system.mjs";
-import { autostartCommand, describeStale } from "../autostart.mjs";
+import { autostartCommand, AUTOSTART_USAGE, describeStale } from "../autostart.mjs";
 import { floor } from "../floor.mjs";
 import { notifyUser } from "../user-notify.mjs";
 import { readBridgeExit } from "../discord-bridge-exit.mjs";
 import { acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, changedOutput, clearForUp, finishRevive, prepareRevive } from "../revive.mjs";
-import { appendLedger, ledgerHome, readSystemLedger, readSessionLatestLifecycle } from "../ledger.mjs";
-import { readActiveHierarchy } from "../hierarchy-register.mjs";
+import { appendLedger, ledgerHome, readLedger, readSystemLedger, readSessionLatestLifecycle } from "../ledger.mjs";
+import { readActiveHierarchy, readActiveHierarchyStrict } from "../hierarchy-register.mjs";
+import { CardStore } from "../card-store.mjs";
+import { WorkStore } from "../work-store.mjs";
 import { runServerRestoreCycle } from "../server-restore-cycle.mjs";
 import { claimIdleRolesGate, runIdleRolesGate } from "./idle-roles.mjs";
 import { launchServerRole, sendRestoreNotice, systemBootTime } from "../server-restore-runtime.mjs";
 import { tmux, paneState, captureTail, wrapNoTmux, wrapInfraEnv, setCleanInfraDashboard, paneSocketEnv } from "../floor-tmux.mjs";
-import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
+import { die, sessionName } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
+import { briefRetryOptions, latestStartOf, promoteBriefSender } from "../start-brief.mjs";
 import { requireWindowChoice } from "../cli-start-support.mjs";
-import { cmdStart } from "./start.mjs";
+import { SESSION_EXISTS, cmdStart, lateAutopilotFor } from "./start.mjs";
 import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
-import { freshSecretarySettings, secretarySkipNote } from "../secretary-settings.mjs";
+import { secretaryAutoRestoreGuard } from "../agy-login.mjs";
+import { confirmIdleScreen, conversationLookup } from "./restart.mjs";
+import { soloTakeOutsideRefusal } from "../solo-take.mjs";
+import { SOLO_PROFILE } from "../solo-profile.mjs";
+import { readSoloLast } from "../solo-last.mjs";
+import { fixSoloSource, promoteInherit, promoteModel, promoteRequest, soloUnreadCount, stopPromotedSolo } from "../solo-promote.mjs";
+import { freshSecretarySettings, secretarySettingsLine } from "../secretary-settings.mjs";
 import { openSecretaryTab, attachHiddenSecretary, attachFailureLine } from "../secretary-tab.mjs";
 import { dashboardBuild } from "../dashboard-static.mjs";
 
@@ -43,7 +55,7 @@ export function cmdInit(_argv, flags) {
   }
   runInit({
     home: ledgerHome(),
-    repoRoot: new URL("../..", import.meta.url).pathname,
+    repoRoot: fileURLToPath(new URL("../..", import.meta.url)),
     flags,
     floorName: floor.name,
   });
@@ -54,6 +66,7 @@ export function cmdUp(_argv, flags) {
     console.log("사용법: kadan up [--cmd <실행기 명령>] [--port 8790] [--hidden] [--no-prompt] [--auto]  (비서 세션 + 대시보드 세션, 기본 감시 프로필이 있으면 감시기, 디코 비밀값이 있으면 다리)");
     console.log("  --auto는 server-sessions.json의 10분 이내 생존 감독만 복원한다. 관찰 이후 재부팅·기록 없음은 알림만, 60분 상한. server-restore.off로 끈다");
     console.log("  --auto: launchd가 1분마다 부르는 자동 실행. 사람이 kadan stop으로 끈 대상·1시간 3번 상한에 걸린 대상은 건너뛰고, 바뀐 것이 있을 때만 출력한다. --auto 없이 친 up은 그 멈춤을 모두 푼다");
+    console.log("  --auto는 agy 비서를 로그 파일로 로그인이 확인될 때만 다시 띄운다. 아니면 띄우지 않고 한 번 알린 뒤 멈춘다(사람이 친 kadan up이 푼다)");
     return;
   }
   const home = ledgerHome();
@@ -111,7 +124,7 @@ export function reviveOps(home) {
     },
     // 반환 {via, reason}. 조용한 알림(ring false)은 디코로만 보내고 맥 알림으로 대신하지 않는다. 울림(ring)은 놓치면 안 되므로 대신 보낸다.
     notify: (message, { ring = false, key } = {}) => {
-      const result = notifyUser(message, spawnSync, { kind: "revive", ring, ...(ring ? {} : { systemFallback: false }), ...(key ? { key, dedupWindowMs: 60 * 60 * 1000 } : {}) });
+      const result = notifyUser(message, spawnSync, { home, kind: "revive", ring, ...(ring ? {} : { systemFallback: false }), ...(key ? { key, dedupWindowMs: 60 * 60 * 1000 } : {}) });
       if (result.error) console.error(`알림 실패: ${result.error}`);
       return { via: result.via, error: result.error,
         reason: result.discord?.reason ?? (result.via === "none" ? "디코 알림 설정 없음 또는 실패" : "") };
@@ -140,7 +153,7 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
     flags,
     floor,
     sessionName,
-    cliPath: new URL("../cli.mjs", import.meta.url).pathname,
+    cliPath: fileURLToPath(new URL("../cli.mjs", import.meta.url)),
     start: (argv, startFlags) => cmdStart(argv, startFlags),
     skip: prepared.skip,
     log,
@@ -149,10 +162,13 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
     ...(auto ? {} : { dashboardBuild }),
     ...(tmuxFloor ? {
       // 실행 모델 설정의 비서 자리 값을 입힌 결과를 한 줄로 남긴다(자동 실행은 autostart.log, 사람이 친 up은 화면).
+      // 사람이 없는 자동 실행만 띄우기 직전 가드를 건다(agy 비서는 로그인 확인 뒤에만). 사람이 친 up은 가드 없이 연다.
       restoreSecretary: startNew => resumeSecretary({home, floor, startNew,
+        ...(auto ? { beforeLaunch: secretaryAutoRestoreGuard } : {}),
         openTab: tab => openSecretaryTab({home, auto, ...tab}),
         onSettings: result => {
-          if (result.skipped) log(`경고: ${secretarySkipNote(result.skipped)}`);
+          const line = secretarySettingsLine(result);
+          if (line) log(line);
           else if (result.applied?.changed) log(`비서 실행 모델 설정 반영: ${result.applied.model} · ${result.applied.effort ?? "강도 그대로"}`);
         }}),
       startWatch: () => startWatchSession(home),
@@ -160,7 +176,8 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
     } : {}),
   });
   if (auto && prepared.pending.size) {
-    lines.push(...finishRevive({ home, pending: prepared.pending, ops, results: {
+    lines.push(...finishRevive({ home, pending: prepared.pending, ops,
+      holds: result.secretaryHold ? { 비서: result.secretaryHold } : {}, results: {
       비서: reviveResult(result.secretary), 대시보드: reviveResult(result.dashboard),
       watch: reviveResult(result.watch), 디코: reviveResult(result.bridge) } }));
   }
@@ -189,7 +206,7 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
     try {
       withRecoveryLock(home, 'kadan-비서', () => {
         for (let attempt = 0; ; attempt++) {
-          try { return checkpointSecretary({home, floor}); }
+          try { return checkpointSecretary({home, floor, lookup: conversationLookup()}); }
           catch (error) {
             if (attempt >= 7) throw error;
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
@@ -197,8 +214,15 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
         }
       });
     } catch (error) {
-      lines.push(`비서 대화 복원 정보 저장 확인 필요: ${error.message}`);
-      if (!auto) { console.error(`비서 대화 복원 정보 저장 확인 필요: ${error.message}`); process.exitCode = 1; }
+      // codex가 아닌 비서를 방금 새로 띄웠으면 대화가 아직 디스크에 없는 것이 정상이다(첫 입력 전 — 실행기 표의 대화 찾기가 "아직 없음"으로 거절).
+      // 오류로 올리지 않고 사람에게만 한 줄 알린다. 대화가 여럿이라 못 정한 것 같은 다른 거절, 복원·재사용한 비서와 codex 비서의 실패는
+      // 지금처럼 그 이유를 적어 확인 필요로 남긴다(사람이 친 up은 종료 코드 1).
+      if (result.secretary === "started" && error?.conversationAbsent === true) {
+        if (!auto) console.log("비서 대화 복원 정보는 첫 대화 뒤에 저장된다(대화가 아직 없다) — 첫 대화 뒤 kadan up을 한 번 더 친다");
+      } else {
+        lines.push(`비서 대화 복원 정보 저장 확인 필요: ${error.message}`);
+        if (!auto) { console.error(`비서 대화 복원 정보 저장 확인 필요: ${error.message}`); process.exitCode = 1; }
+      }
     }
   }
   // 손상 상태는 prepareRevive가 이미 한 번 알렸다. 출력 중복 기록으로 손상 파일에 쓰지 않는다.
@@ -215,14 +239,14 @@ const KEEP_DEAD_PANE = (session) => [";", "set-option", "-t", `=${session}:`, "r
 // 감시기는 역할이 아니라 원장 기록 없이 tmux 세션 kadan-watch에서 돈다(사람이 띄우던 방식 그대로).
 export function startWatchSession(home) {
   const session = sessionName("watch");
-  const node = process.execPath, cli = new URL("../cli.mjs", import.meta.url).pathname;
+  const node = process.execPath, cli = fileURLToPath(new URL("../cli.mjs", import.meta.url));
   const env = ["-e", `KADAN_HOME=${home}`, "-e", paneSocketEnv(), ...(process.env.KADAN_SOCKET ? ["-e", `KADAN_SOCKET=${process.env.KADAN_SOCKET}`] : [])];
   return ensureWatch({
     profileExists: () => fs.existsSync(defaultProfilePath(home)),
     running: () => readWatchProcesses(spawnSync, watchProcessName(home)),
     alive: () => floor.alive(session),
     create: () => {
-      const result = tmux(["new-session", "-d", "-s", session, "-c", new URL("../..", import.meta.url).pathname, ...env, wrapInfraEnv(`'${node}' '${cli}' watch`), ...KEEP_DEAD_PANE(session)]);
+      const result = tmux(["new-session", "-d", "-s", session, "-c", fileURLToPath(new URL("../..", import.meta.url)), ...env, wrapInfraEnv(`'${node}' '${cli}' watch`), ...KEEP_DEAD_PANE(session)]);
       if (result.status !== 0) throw new Error((result.stderr || "tmux new-session 실패").trim());
     },
   });
@@ -260,12 +284,12 @@ export function readBridgeStatus(home) { return bridgeStatus(bridgeDeps(home)); 
 
 function startBridgeSession(home) {
   const session = sessionName(BRIDGE_ROLE);
-  const node = process.execPath, cli = new URL("../cli.mjs", import.meta.url).pathname;
+  const node = process.execPath, cli = fileURLToPath(new URL("../cli.mjs", import.meta.url));
   const env = ["-e", `KADAN_HOME=${home}`, "-e", paneSocketEnv(), ...BRIDGE_ENV.filter((k) => process.env[k]).flatMap((k) => ["-e", `${k}=${process.env[k]}`])];
   return ensureBridge({
     ...bridgeDeps(home),
     create: () => {
-      const result = tmux(["new-session", "-d", "-s", session, "-c", new URL("../..", import.meta.url).pathname, ...env,
+      const result = tmux(["new-session", "-d", "-s", session, "-c", fileURLToPath(new URL("../..", import.meta.url)), ...env,
         wrapNoTmux(`'${node}' '${cli}' discord watch --to-mail`), ...KEEP_DEAD_PANE(session)]);
       if (result.status !== 0) throw new Error((result.stderr || "tmux new-session 실패").trim());
     },
@@ -273,38 +297,102 @@ function startBridgeSession(home) {
 }
 
 // 앱·터미널에서 이야기하던 AI 대화를 복제해 카단 감독 세션으로 이어 연다(2026-10-06 [kyle]).
-export function cmdAdopt(argv, flags) {
+// kadan take(옛 이름 promote·adopt): 이름·프로필·상위·모델을 take-plan.mjs가 정한 뒤 같은 옮기기 본체(runAdopt)를 부른다(2026-12-11).
+// --profile solo: 카단 밖 대화를 자유 세션으로 들인다(take-plan.mjs resolveSoloTake). 슈퍼감독 조회·상위·승격 판정을 타지 않는다.
+// 이 데이터가 10배면? 원장은 지금 take처럼 한 번 읽고(크기에 비례), solo일 때만 카드 요약·업무 목록을 한 번씩 더 읽는다. 상주 경로에는 더하지 않는다.
+// stopRole(role-stop.mjs): 자유 세션(solo) 승격의 인수 확인이 원본을 끌 때 쓴다. cli.mjs가 넘긴다 — 이 파일이 role-stop.mjs를 직접
+// 불러오면 import 순환(이 파일 ↔ commands/restart.mjs)에 들어간다. 넘겨받지 못하면 원본을 끄지 않고 남긴다.
+export function cmdTake(argv, flags, {stopRole = null} = {}) {
   if (flags.help) {
-    console.log('kadan adopt <감독> --model <모델> [--resume <대화ID> --harness claude|codex|agy|omo]');
-    console.log('kadan adopt accept <인수ID> --summary <이어받은 목표·승인 범위와 다음 행동>');
-    console.log('kadan adopt status <인수ID>');
+    console.log('카단으로 승격 (take): 하던 대화를 기억째 카단으로 이어가기. 옛 이름 `kadan promote`·`kadan adopt`도 같다.');
+    console.log('kadan take [이름] [--model <모델>] [--profile conductor|super|solo] [--parent @user|<역할>] [--resume <대화ID> --harness claude|codex|agy|omo]');
+    console.log('  이 레포 슈퍼감독이 없으면 <레포>-슈퍼감독으로, 하나 있으면 그 아래 <레포>-감독으로 옮긴다. --model을 빼면 실행 모델 설정의 기본값(같은 실행기일 때만)');
+    console.log('kadan take [이름] --from <solo역할>   자유 세션(solo)을 감독·슈퍼감독으로 승격한다(claude·codex). 그 자유 세션 창 안에서는 --from 없이 kadan take');
+    console.log('  대화를 복제해 새 이름의 창을 열고, 새 감독이 인수를 확인하고 원래 창이 쉬고 있음이 확인될 때에만 원래 창을 끈다. 아니면 그대로 두고 이유를 알린다');
+    console.log('kadan take [이름] --profile solo   카단 밖 대화를 자유 세션(solo)으로 옮긴다(claude·codex). 이름은 <레포>-solo-N 자동, 상위·조직 규칙 없음');
+    console.log('  --model을 빼면 kadan solo로 같은 실행기에서 마지막에 고른 모델. 새 창이 인수를 확인하고 원래 탭을 로티에서 찾았을 때만 그 탭을 닫는다. 못 찾으면 그대로 둔다');
+    console.log('kadan take accept <인수ID> --summary <이어받은 목표·승인 범위와 다음 행동>');
+    console.log('kadan take status <인수ID>');
     return;
   }
   const home = ledgerHome();
+  // 비서가 자유 세션을 새 감독으로 읽지 않게 프로필을 함께 넘긴다. accept는 새 창 안에서 부르므로 그 창의 프로필 환경값을 본다.
+  const noticeProfile = argv[0] === 'accept' ? process.env.KADAN_ROLE_PROFILE : flags.profile;
   const notice = details => {
     try {
-      const receipt = notifyAdoption(home, details);
+      const receipt = notifyAdoption(home, {profile: noticeProfile, ...details});
       console.log(`비서 우편함에 확인 요청 저장: ${receipt.mailId}`);
     } catch { console.error('비서 확인 요청 저장 실패. 원본 탭을 보존하고 직접 상태를 확인하세요.'); }
   };
+  let role = argv[0];
   try {
     if (argv[0] === 'status') {
       console.log(JSON.stringify(transferStatus(home, argv[1]), null, 2));
       return;
     }
     if (argv[0] === 'accept') {
-      const result = acceptTransfer({home, id: argv[1], flags, floor});
+      const result = acceptTransfer({home, id: argv[1], flags, floor,
+        stopSolo: options => stopPromotedSolo({...options, stop: stopRole, confirmIdle: confirmIdleScreen, lookup: conversationLookup()})});
       console.log(JSON.stringify(result, null, 2));
-      if (['close-failed', 'remove-failed'].includes(result.source)) process.exitCode = 1;
+      if (['close-failed', 'remove-failed', 'solo-window-incomplete'].includes(result.source)) process.exitCode = 1;
       return;
     }
-    if (floor.name === "tmux" && !flags.hidden) requireWindowChoice();
+    // 창 설정 확인은 이름·모델을 정하기 전에 한다(origin/main과 같은 자리): 손상 설정은 다른 오류보다 먼저 WINDOW_SETTING_CORRUPT로 멈춘다.
+    // 값이 붙은 잘못된 --hidden(뒤에서 사용법 오류)은 숨김으로 보지 않아 이 확인을 건너뛰지 않는다.
+    if (floor.name === "tmux" && flags.hidden !== true) requireWindowChoice();
+    const detect = (env, harness) => detectForAdopt(env, harness, findAgyConversation);
+    const readSettingsOnce = () => readRunnerSettings(home);
+    let entries;
+    try { entries = readLedger(home); }
+    catch (error) { throw Object.assign(new Error(`원장을 읽지 못했다: ${error.message}`), {code: ADOPT_USAGE}); }
+    // 자유 세션(solo) 승격인가: 그 solo 창 안에서 부른 kadan take, 또는 밖에서 --from <solo역할>(take accept·status는 위에서 이미 돌아갔다).
+    // 승격이면 원본의 다섯 값을 먼저 고정하고(solo-promote.mjs), 하나라도 다르거나 확인하지 못하면 세션을 만들기 전에 사용법 거절로 끝낸다.
+    // --profile solo는 승격이 아니다: 카단 역할 안·--from·--parent를 승격 판정보다 먼저 거절하고, 슈퍼감독 조회도 하지 않는다.
+    const solo = flags.profile === SOLO_PROFILE;
+    if (solo) assertSoloTakeAllowed({flags, caller: process.env.KADAN_ROLE, entries});
+    const promoting = solo ? null : promoteRequest({flags, caller: process.env.KADAN_ROLE, entries});
+    const alive = name => floor.alive(name);
+    const plan = solo ? null : planSuper({cwd: process.cwd(), home, entries, alive, livePid: name => floor.pid(name)});
+    const resolved = resolveTake({argv, flags, plan, entries, alive, sessionName, env: process.env, detect, readSettings: readSettingsOnce,
+      solo: solo ? {cwd: process.cwd(), home, readLast: () => readSoloLast(home),
+        records: () => ({hierarchy: readActiveHierarchyStrict(entries),
+          cards: new CardStore(home).listSummaries(), works: new WorkStore(home).listLatest()})} : null,
+      promote: promoting && {
+        fix: () => fixSoloSource({...promoting, entries, floor, sessionName, readSettings: readSettingsOnce, lookup: conversationLookup()}),
+        model: options => promoteModel({flags, readSettings: readSettingsOnce, ...options}),
+      }});
+    role = resolved.role;
+    // --from은 원본을 고르는 값이라 옮기기 본체에는 넘기지 않는다.
+    const {from: _from, ...takeFlags} = resolved.flags;
+    flags = takeFlags;
+    const promoted = resolved.source ?? null;
+    // 밖에서 대화 번호로 가리킨 대화가 살아 있는 solo의 것이면 들이지 않는다(solo-take.mjs). 세션을 만들기 전이다.
+    // 승격은 원본 solo를 이미 고정했으므로 이 대조를 하지 않는다(자기 대화를 스스로 거절하게 된다).
+    const outside = promoted ? null : soloTakeOutsideRefusal({entries, conversation: resolved.conversation, alive, sessionName,
+      floorName: floor.name, readSettings: readSettingsOnce, lookup: conversationLookup()});
+    if (outside) throw Object.assign(new Error(outside), {code: ADOPT_USAGE});
+    const brief = promoteBriefSender({floor, sendGuarded: guardedSend, lastStart: session => latestStartOf(session),
+      retry: briefRetryOptions(), lateAutopilot: ({role, roleProfile}) => lateAutopilotFor({role, roleProfile, via: 'promote'})});
+    // 자유 세션은 늘 새 세션이다: 만들기 바로 앞에서 모델을 지금 설정으로 다시 검사하고, 그사이 이름이 쓰이기 시작했으면 남의 창에 붙지 않고 멈춘다.
+    const startSolo = (startArgv, startFlags) => {
+      const {harness, effort} = resolved.conversation;
+      assertSoloTakeChoice({runner: harness, model: flags.model, effort: flags.effort ?? effort, readSettings: readSettingsOnce});
+      try { return cmdStart(startArgv, startFlags, {createOnly: true, unusedOnly: resolved.autoNamed}); }
+      catch (error) {
+        if (error?.code !== SESSION_EXISTS) throw error;
+        throw Object.assign(new Error(`${role}은(는) 방금 다른 곳에서 쓰기 시작한 이름이다 — 다시 쳐라`), {code: ADOPT_USAGE});
+      }
+    };
     runAdopt({
-      role: argv[0], flags, floor, sessionName,
-            detect: (env, harness) => detectForAdopt(env, harness, findAgyConversation),
-      readRunnerSettings: () => readRunnerSettings(home),
+      role, flags, floor, sessionName,
+      // 대화는 resolveTake가 이미 정했다. 같은 대화를 다시 감지하지 않고 그대로 넘긴다.
+      detect: () => resolved.conversation,
+      readRunnerSettings: readSettingsOnce,
+      ...(promoted ? {promotion: {role: promoted.soloSource.role, unread: soloUnreadCount(entries, promoted.soloSource.role)}} : {}),
       inherit: conversation => {
         const cwd = process.cwd();
+        // 자유 세션 승격: 권한 물려받기와 실행 권한 옵션 검사는 solo-promote.mjs promoteInherit이 한다(로티 탭 직접 닫기는 쓰지 않는다).
+        if (promoted) return promoteInherit({conversation, source: promoted, cwd});
         // agy·omo는 새 창의 대화 ID·권한을 확인할 길이 없어 권한은 기본값으로 열고 원본 탭은 닫지 않는다.
         if (ADOPT_UNCHECKED_HARNESSES.includes(conversation.harness)) {
           const opened = conversation.harness === 'agy' ? '' : ' 기본 권한으로 열고';
@@ -325,25 +413,24 @@ export function cmdAdopt(argv, flags) {
       prepare: options => (ADOPT_UNCHECKED_HARNESSES.includes(options.conversation.harness) ? null : prepareTransfer({home, floor, ...options})),
       notice,
       monitor: id => startAdoptMonitor(home, id),
-      start: (startArgv, startFlags) => cmdStart(startArgv, startFlags),
-      send: ({ role, session, message, roleProfile, awaitingAcceptance }) => {
-        const receipt = guardedSend({floor, session, role, message, roleProfile,
-          recordedPid: recordedPid(lastStartFor(session))});
-        console.log(`첫 안내 전송됨: ${session} (${receipt.bytes}B, 우편ID ${receipt.mailId})${awaitingAcceptance ? ' — 인수 확인 대기' : ''}`);
-      },
+      // 첫 안내는 cmdStart 직후 고정한 세대에만 보내고, 사람 최근 입력 보류면 보호 시간 뒤 제한 재시도한다(start-brief.mjs).
+      start: brief.startWith(cmdStart, sessionName),
+      send: brief.send,
+      ...(solo ? {start: brief.startWith(startSolo, sessionName)} : {}),
     });
   } catch (error) {
     if (argv[0] !== 'status' && error.code !== ADOPT_USAGE) notice({id: error.adoptionId || (argv[0] === 'accept' ? argv[1] : undefined),
-      role: process.env.KADAN_ROLE || argv[0], reason: error.message});
+      role: takeNoticeRole({sub: argv[0], role, caller: process.env.KADAN_ROLE}), reason: error.message});
     die(error.message, 2);
   }
 }
 
 // 로그인 때와 60초마다 `kadan up --hidden --auto`를 창 없이 실행하는 macOS LaunchAgent(2026-10-06 [kyle], 주기는 2026-10-16). KeepAlive는 쓰지 않는다.
-export function cmdAutostart(argv) {
+export function cmdAutostart(argv, flags) {
+  if (flags.help) return console.log(AUTOSTART_USAGE);
   if (process.platform !== "darwin") die("autostart는 macOS LaunchAgent용이다");
   try {
-    const result = autostartCommand(argv[0], { home: ledgerHome(), cli: new URL("../cli.mjs", import.meta.url).pathname });
+    const result = autostartCommand(argv[0], { home: ledgerHome(), cli: fileURLToPath(new URL("../cli.mjs", import.meta.url)) });
     if (argv[0] === "show") { console.log(`# ${result.file} (${result.installed ? "설치돼 있음" : "아직 없음"})`); console.log(result.content); return; }
     console.log(JSON.stringify(result, null, 2));
     if (argv[0] === "status" && result.stale?.length) {

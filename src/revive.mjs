@@ -1,12 +1,13 @@
 // 기반 프로세스 4개(비서·대시보드·디코 다리·감시기)를 launchd 주기 `kadan up --auto`가 되살린다(2026-10-16 [kyle] 결정 f66a5b60).
 // 이 모듈은 기반 프로세스만 다룬다. 서버 전체 손실의 감독 복원 예외는 server-restore.mjs가 담당한다.
-// 멈춤 상태($KADAN_HOME/revive-state.json): 사람이 `kadan stop`으로 끈 대상('stopped')과 1시간 상한에 걸린 대상('capped')은 --auto가 건너뛴다.
+// 멈춤 상태($KADAN_HOME/revive-state.json): 사람이 `kadan stop`으로 끈 대상('stopped')과 1시간 상한에 걸린 대상('capped'),
+// 띄우기 직전 가드가 보류한 대상('held' — 로그인 확인이 안 된 agy 비서)은 --auto가 건너뛴다.
 // 사람이 친 `kadan up`(--auto 없음)이 모든 멈춤을 푼다. 감시기·다리는 역할이 아니라 start 기록이 없으므로 원장만으로는 수동 정지를 알 수 없다.
 // 다시 띄운 기록은 start가 아니라 `revive` 사건이다(start로 적으면 역할로 읽혀 감시 대상과 역할 사망 판정에 오른다).
 import fs from 'node:fs';
 import path from 'node:path';
 import { scrubSecrets } from './user-notify.mjs';
-import { pidAlive } from './pid-alive.mjs';
+import { pidAlive, pidReused } from './pid-alive.mjs';
 import { moveToTrash, describeTrash } from './trash-dir.mjs';
 
 export const TARGETS = ['비서', '대시보드', '디코', 'watch'];
@@ -93,6 +94,7 @@ export function clearForUp(home) {
 // 동시 실행 잠금: symlink 하나. 링크의 대상 문자열에 주인({pid, startedAt})을 담아 만들기와 주인 기록을 한 번에 한다.
 // 만들면 곧 주인이 적혀 있으므로 '주인 없는 잠금'이라는 중간 상태가 없다. 이미 있으면 EEXIST, 주인은 readlink 한 번으로 읽는다.
 // 1분마다 도는 일이라 멈춘 잠금이 영원히 남으면 안 되므로 주인(pid)이 죽은 잠금은 되찾는다. 되찾으면 onReclaim(이유)을 부른다.
+// 주인이 강제 종료된 뒤 그 pid를 다른 프로세스가 받은 잠금도 되찾는다(pidReused — 확실하지 않으면 산 주인으로 둔다).
 // 옛 방식(revive.lock 폴더)은 무시하고 지우지 않는다. 있으면 onLegacy(경로)로 알리기만 한다.
 // 사람이 친 명령이 잠금을 기다리는 시간(시험이 줄일 수 있다).
 export const lockWaitMs = (fallback = 15000) => {
@@ -104,7 +106,7 @@ export const legacyLog = (file) => console.log(`[${new Date().toISOString()}] �
 export const REVIVE_LOCK_NAME = 'revive.lock2';
 const RETRY_MAX = 3, RETRY_SLEEP_MS = 25;
 export function acquireReviveLock(home, { waitMs = 0, sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
-  isAlive = pidAlive, onReclaim = () => {}, onLegacy = () => {} } = {}) {
+  isAlive = pidAlive, startedAtOf, onReclaim = () => {}, onLegacy = () => {} } = {}) {
   const lock = path.join(home, REVIVE_LOCK_NAME);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const legacy = path.join(home, 'revive.lock');
@@ -138,10 +140,12 @@ export function acquireReviveLock(home, { waitMs = 0, sleep = (ms) => Atomics.wa
       if (error.code === 'EINVAL') return null; // 링크가 아닌 것이 자리를 차지했다. 건드리지 않는다.
       throw error;
     }
-    let pid = NaN;
-    try { pid = Number(JSON.parse(seen).pid); } catch { /* 깨진 주인 정보 */ }
+    let pid = NaN, startedAt;
+    try { const info = JSON.parse(seen); pid = Number(info.pid); startedAt = info.startedAt; } catch { /* 깨진 주인 정보 */ }
     const known = Number.isInteger(pid) && pid > 0;
-    if (known && isAlive(pid)) {
+    const alive = known && isAlive(pid);
+    const reused = alive && pidReused(pid, startedAt, startedAtOf);
+    if (alive && !reused) {
       if (Date.now() >= deadline) return null;
       sleep(200);
       continue;
@@ -153,7 +157,8 @@ export function acquireReviveLock(home, { waitMs = 0, sleep = (ms) => Atomics.wa
     try { moved = fs.readlinkSync(stale); } catch { /* 읽지 못함 */ }
     if (moved === seen) {
       try { fs.unlinkSync(stale); } catch { /* 이미 없음 */ }
-      onReclaim(known ? `주인(pid ${pid})이 죽었다` : '주인 정보가 깨졌다');
+      onReclaim(reused ? `주인(pid ${pid})이 죽고 그 번호를 다른 프로세스가 재사용한다`
+        : known ? `주인(pid ${pid})이 죽었다` : '주인 정보가 깨졌다');
       continue;
     }
     // 우리가 본 죽은 주인이 아니라, 그 사이 생긴 새 주인의 링크를 옮겨 버렸다. 같은 대상 문자열로 링크를 다시 만들어
@@ -253,10 +258,21 @@ export function prepareRevive({ home, auto, now = Date.now(), ops }) {
 }
 
 // 띄운 뒤 단계. results: target → 'started' | 'reused' | 'blocked' | 'failed' (runUp 결과를 옮긴 것).
-export function finishRevive({ home, pending, results, now = Date.now(), ops }) {
+// holds: target → {reason, message}. 띄우기 직전 가드가 무인 복원을 보류한 대상이다(지금은 로그인 확인이 안 된 agy 비서뿐).
+// 상한(capped)과 같은 꼴로 멈춤 표시('held')를 남겨 다음 주기부터 건너뛰고, kyle에게 한 번만 울린다. 사람이 친 `kadan up`이 푼다.
+export function finishRevive({ home, pending, results, holds = {}, now = Date.now(), ops }) {
   const state = readReviveState(home), lines = [];
   for (const [target, info] of pending) {
     const label = REVIVE_LABELS[target], result = results[target] ?? 'failed';
+    const hold = result === 'started' ? null : holds[target];
+    if (hold) {
+      state.targets[target] = { state: 'held', at: new Date(now).toISOString(), by: 'autostart', reason: hold.reason };
+      delete state.lastResult[target];
+      ops.record({ kind: 'revive', target, reason: info.reason, screenPath: info.screenPath, count: info.count - 1, result: 'held', detail: hold.reason, by: 'autostart' });
+      ops.notify(hold.message ?? `${label}를 자동으로 다시 띄우지 않았습니다. 확인 뒤 kadan up.`, { ring: true, key: `revive-held:${target}` });
+      lines.push(`${label}: 자동 복원 보류(${hold.reason}) — 멈춤`);
+      continue;
+    }
     if (result === 'started') {
       (state.history[target] ??= []).push(now);
       state.history[target] = state.history[target].filter((t) => now - t < REVIVE_WINDOW_MS);

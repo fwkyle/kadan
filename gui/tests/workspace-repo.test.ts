@@ -28,4 +28,10 @@ test("작업 종류 전환(양방향)은 ?repo=를 유지하고 필터 초기화
   assert.equal(current.searchParams.get("collection"), "work");
   press(filterResetPatch());
   assert.equal(current.searchParams.get("repo"), null, "필터 초기화는 의도적으로 전체로 푼다");
+  // 새 목록에 없는 실행 흐름·묶음 값이 남으면 선택칸은 '전체'인데 표가 0줄이 된다(발견 F10).
+  for (const key of ["work", "executions"]) {
+    press({ repo: "kadan", health: "멈춤", rally: "묶음 A" });
+    press(collectionSwitchPatch(key));
+    assert.deepEqual(["repo", "health", "rally"].map((name) => current.searchParams.get(name)), ["kadan", null, null], key);
+  }
 });

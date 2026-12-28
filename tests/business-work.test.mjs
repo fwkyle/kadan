@@ -170,6 +170,24 @@ for(const mode of ['sqlite'])test(`${mode}: 업무 owner는 owner를 정한 뒤 
  assert.equal(store.get(done.key).history.at(-1).by,'감독-3');
 });
 
+// 다시 연 업무의 차례는 저장된 옛 owner가 아니라 인계를 반영한 현재 책임 감독에게 간다. owner 원문은 그대로 둔다.
+for(const [label,chain,by] of [
+ ['단일 인계·현재 책임 감독',['감독-2'],'감독-2'],
+ ['연쇄 인계·현재 책임 감독',['감독-2','감독-3'],'감독-3'],
+ ['단일 인계·사용자',['감독-2'],'사람'],
+ ['연쇄 인계·사용자',['감독-2','감독-3'],'사람'],
+ ['인계 없음·감독',[],'감독'],
+ ['인계 없음·사용자',[],'사람'],
+])test(`다시 열기의 차례: ${label}`,()=>{
+ const {home,store,work,change}=fixture();
+ let from='감독';
+ chain.forEach((to,i)=>{appendLedger({kind:'handover',phase:'transferred',handoverId:`${from}-${to}`,from,to,taskIds:[],t:new Date(Date.now()+1000*(i+1)).toISOString()},home);from=to;});
+ change('complete',{result:'전체 결과 확인'},{by:from});
+ const opened=change('reopen',{},{by});
+ assert.deepEqual([opened.status,opened.turnOwner,opened.turnBy],['open',from,by]);
+ assert.equal(store.get(work.key).owner,'감독');
+});
+
 // 수동 발령 1명령화(2026-10-05 점검 보고서 1-H2): execute --assign [--dispatch]가 실행 생성·배정·묶음·plan·전송을 한 번에 한다.
 test('execute --assign은 실행 생성·배정·묶음·plan을 한 번에 하고, --dispatch는 기존 send 검사로 보낸다',()=>{
  const {home,store,cards,work}=fixture();

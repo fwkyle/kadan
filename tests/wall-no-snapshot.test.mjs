@@ -130,8 +130,8 @@ test('변경 이력은 새로 덧붙인 사건을 다음 호출에 이어 읽고
 
 test('decisions 읽기 오류는 지금과 같은 decisionError 모양으로 돌려준다', async () => {
   const home = sqliteHome();
-  const original = DecisionStore.prototype.list;
-  DecisionStore.prototype.list = function () { throw new Error('결정 기록 손상 시험'); };
+  const original = DecisionStore.prototype.readList;
+  DecisionStore.prototype.readList = function () { throw new Error('결정 기록 손상 시험'); };
   const server = createWallServer(never({n: 0}), {home, cacheSec: 10, gui: true});
   const base = await start(server);
   try {
@@ -142,7 +142,7 @@ test('decisions 읽기 오류는 지금과 같은 decisionError 모양으로 돌
     assert.equal(await r.text(), '저장소 확인 불가: 결정 기록 손상 시험');
     assert.equal(r.headers.get('cache-control'), 'no-store');
     assert.equal(r.headers.get('content-type'), 'text/plain; charset=utf-8');
-  } finally { DecisionStore.prototype.list = original; server.close(); }
+  } finally { DecisionStore.prototype.readList = original; server.close(); }
 });
 
 test('수집을 쓰지 않는 조회는 미리 수집을 걸지 않고, 공유 수집으로 답하는 조회는 적중이어도 건다', async () => {

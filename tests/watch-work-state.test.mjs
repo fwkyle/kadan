@@ -15,6 +15,7 @@ import {workEntries, withEffectiveOwner} from '../src/handover-state.mjs';
 import {buildWatchScope, buildSupervisorScope, previousGenerationExecutions} from '../src/watch-scope.mjs';
 import {watchScopeFacts} from '../src/watch-scope-facts.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
+import {listOf} from './helpers/watch-entries.mjs';
 
 const at = n => new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString();
 const a = 'fixture-state-a', b = 'fixture-state-b', lead = 'fixture-state-lead';
@@ -45,7 +46,7 @@ function fixture() {
     const expected = taskIdentity(state.cards).project(readLedgerIncremental(home))
       .filter(entry => !taskConnectionError(entry));
     const works = state.works.map(value => withEffectiveOwner(value, raw));
-    assert.deepEqual(entries, expected);
+    assert.deepEqual(listOf(entries), expected);
     const result = scopes(state.cards, entries, works);
     // 새 조회가 등록되지 않은 별도 배열로 기존 계산을 실행한다.
     assert.deepEqual(result, scopes(state.cards, [...expected], works));
@@ -106,10 +107,10 @@ test('세대·재시작·열린 업무의 발령 이력과 준비되지 않은 �
   ]) {state.append(event);state.check();}
   const {entries} = state.check();
   const newWorks = [{...work, executions:[{key:'fixture/other'}], owner:b}];
-  assert.deepEqual(scopes(state.cards, entries, newWorks), scopes(state.cards, [...entries], newWorks));
+  assert.deepEqual(scopes(state.cards, entries, newWorks), scopes(state.cards, listOf(entries), newWorks));
   const newCards = state.cards.map(value => ({...value, at:at(10)}));
   assert.equal(watchScopeFacts(entries, newCards), null);
-  assert.deepEqual(scopes(newCards, entries, state.works), scopes(newCards, [...entries], state.works));
+  assert.deepEqual(scopes(newCards, entries, state.works), scopes(newCards, listOf(entries), state.works));
   const custom = createWatchMailReader(state.home, () => [], {readCards:() => state.cards});
   const customEntries = custom.project(custom.readEntries(), state.cards);
   assert.equal(watchScopeFacts(customEntries, state.cards), null);
@@ -194,9 +195,9 @@ test('수집 중 다른 writer의 추가는 다음 수집부터 보이고 업무
   const next = read();assert.deepEqual([...buildWatchScope(state.cards, next).sessions], [`kadan-${b}`]);
   failWorks = true;
   const failed = read(), works = state.works.map(value => withEffectiveOwner(value, failed));
-  assert.deepEqual(scopes(state.cards, failed, works), scopes(state.cards, [...failed], works));
+  assert.deepEqual(scopes(state.cards, failed, works), scopes(state.cards, listOf(failed), works));
   assert.notStrictEqual(failed, next);
-  failWorks = false;assert.deepEqual(scopes(state.cards, read(), works), scopes(state.cards, [...failed], works));
+  failWorks = false;assert.deepEqual(scopes(state.cards, read(), works), scopes(state.cards, listOf(failed), works));
 });
 
 test('같은 카드 배열 안에서 metadata나 카드가 바뀌면 준비한 사실을 재사용하지 않는다', () => {
@@ -204,12 +205,12 @@ test('같은 카드 배열 안에서 metadata나 카드가 바뀌면 준비한 �
   const {entries} = state.check();
   state.cards[0].at = at(4);
   assert.equal(watchScopeFacts(entries, state.cards), null);
-  assert.deepEqual(scopes(state.cards, entries, state.works), scopes(state.cards, [...entries], state.works));
+  assert.deepEqual(scopes(state.cards, entries, state.works), scopes(state.cards, listOf(entries), state.works));
   const current = state.reader.project(state.reader.readEntries(), state.cards);
   assert.notStrictEqual(current, entries);assert.ok(watchScopeFacts(current, state.cards));
   state.cards.push({...card, key:'other/task'});
   assert.equal(watchScopeFacts(current, state.cards), null);
-  assert.deepEqual(scopes(state.cards, current, state.works), scopes(state.cards, [...current], state.works));
+  assert.deepEqual(scopes(state.cards, current, state.works), scopes(state.cards, listOf(current), state.works));
 });
 
 test('옛 인계의 실행 목록이 배열이 아니면 기존 계산의 오류와 정상 경계를 유지한다', () => {

@@ -46,16 +46,17 @@ export const holdReason = list => (list === null
   : list.length ? `이 업무에 풀리지 않은 보류·관문 거절 기록이 ${list.length}건 있습니다(${list.slice(0, 2).map(n => n.pr || n.holdKind || n.noteKind).join(', ')})` : null);
 
 // 요청한 역할 본인, 또는 관계표에서 그 역할의 가장 가까운 슈퍼감독 하나(요청자가 슈퍼감독이면 본인뿐). 사용자 행위자는 제외한다.
-// parents는 Map|객체|null(못 읽음 → 요청자 본인만).
-export function mayProceed(by, d, parents) {
+// parents는 Map|객체|null(못 읽음 → 요청자 본인만). profiles는 superProfiles(원장) 또는 null(이름 규칙만).
+// 요청자가 프로필로 슈퍼감독이 된 경우는 요청 때 행에 남긴 requestedProfile로 안다(그 뒤 프로필이 바뀌어도 요청 당시 기준).
+export function mayProceed(by, d, parents, profiles = null) {
   if (typeof by !== 'string' || !by || isUserActor(by)) return false;
   if (by === d?.requestedBy) return true;
-  if (isSupervisorActor(d?.requestedBy) || !parents) return false;
+  if (isSupervisorActor(d?.requestedBy) || d?.requestedProfile === 'super' || !parents) return false;
   const table = parents instanceof Map ? parents : new Map(Object.entries(parents));
   let role = d?.requestedBy;
   for (let i = 0; i < 64 && typeof role === 'string'; i++) {
     role = table.get(role);
-    if (isSupervisorActor(role)) return role === by;
+    if (isSupervisorActor(role, profiles)) return role === by;
   }
   return false;
 }

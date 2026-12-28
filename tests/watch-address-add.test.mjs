@@ -2,7 +2,7 @@ import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {fixture, card, start, question, at, fullEquivalent, replayIs} from './helpers/watch-address-add.mjs';
+import {fixture, card, start, question, at, fullEquivalent, replayIs, rawQuiet} from './helpers/watch-address-add.mjs';
 
 for (const [label, nextCards] of [
   ['하나 추가', [card(), card('two')]],
@@ -16,7 +16,8 @@ for (const [label, nextCards] of [
     s.cards = nextCards;
     const added = s.read();
     replayIs(s, 1, 0);
-    assert.equal(added.projected[1], before.projected[1], 'RAM도 과거 주소 해석 객체를 재사용한다');
+    assert.deepEqual(added.projected[1], before.projected[1]);
+    rawQuiet(s); // 감시기도 과거 사건을 다시 읽지 않는다.
     for (const table of Object.keys(before.saved.meta)) {
       assert.equal(added.saved.meta[table].revision, before.saved.meta[table].revision, table);
     }
@@ -26,7 +27,9 @@ for (const [label, nextCards] of [
     s.append({...question, mailId: 'fixture-new', taskId: 'two', executionKey: 'fixture/two'});
     s.append({kind: 'done', role: start.role, taskId: 'two', executionKey: 'fixture/two', result: 'ok'});
     const tail = s.read();replayIs(s, 0, 0);
-    assert.equal(tail.projected[1], before.projected[1]);
+    assert.deepEqual(tail.projected[1], before.projected[1]);
+    assert.equal(tail.raw.from, added.raw.position, '앞 수집 위치에서 이어 읽는다');
+    rawQuiet(s);
     assert.deepEqual(before.projected, snapshot, '이미 내준 snapshot은 바뀌지 않는다');
     fullEquivalent(s, tail);
     assert.equal((await s.sweep()).status, 'match');
@@ -77,12 +80,12 @@ test('카드 목록보다 plan/send를 먼저 읽으면 과거 prefix 참조로 
   const next = s.read();replayIs(s, 0, 1);fullEquivalent(s, next);
 });
 
-test('RAM 해석을 건너뛴 여러 수집도 같은 SQL revision이면 과거 객체를 유지한다', () => {
+test('해석을 건너뛴 여러 수집도 같은 SQL revision이면 과거 사건을 다시 읽지 않는다', () => {
   const s = fixture(), old = s.first.projected[1];
   s.cards = [...s.cards, card('two')];s.reader.readEntries();
   s.cards = [...s.cards, card('three')];s.reader.readEntries();
-  assert.equal(s.read().projected[1], old);
-  replayIs(s, 2, 0);
+  assert.deepEqual(s.read().projected[1], old);
+  replayIs(s, 2, 0);rawQuiet(s);
 });
 
 test('주소 배열을 제자리에서 바꾸어도 이전 snapshot의 해석은 바뀌지 않는다', () => {

@@ -13,9 +13,15 @@ import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
 import {assertExecBound} from './exec-agent.mjs';
 import {RUNNER_CANDIDATES} from './quickstart.mjs';
+import {openWorksUsingPresets} from './work-heads.mjs';
+import {transaction} from './storage.mjs';
 import {
-  NAME_PATTERN, TABLE_KEYS, checkConversationSpec, checkExecTemplate, runnerTemplate, tailOf,
+  NAME_PATTERN, TABLE_KEYS, checkConversationSpec, checkExecTemplate, fillTemplate, rebuildResumeCommand, runnerTemplate,
+  swapModelSlots, tailOf,
 } from './runner-table.mjs';
+import {launchIdentityOf} from './ai-identity.mjs';
+import {conversationOf} from './conversation-ref.mjs';
+import {MACHINE_ROLES, activeSlotHome, assertMachineShape, hasMachine, homeCells, machineWriteHome, presetSlotsOnly, slotHome, slotView} from './runner-slots.mjs';
 
 export const SETTINGS_FILE = 'runner-settings.json';
 // start --profile 값 → 설정의 역할 키. 비서는 start --profile 대상이 아니다(아래 SECRETARY_ROLE 자리는 다시 열 때만 쓴다).
@@ -29,9 +35,52 @@ export const HARD_ROLE = 'worker-hard';
 // 비서 자리(2026-11-19 [kyle]). 선택 칸이고 대체 후보가 없다. 비서를 새로 띄울 때가 아니라 같은 대화로 다시 열 때
 // (restart·up 복원·로티 탭 복원) 저장된 명령의 모델·강도 값만 이 값으로 바꾼다 — secretary-settings.mjs.
 export const SECRETARY_ROLE = 'secretary';
-// 비서를 같은 대화로 다시 여는 길(secretary-resume.json 체크포인트)이 codex 전용이라 이 자리도 codex만 받는다.
-// 손으로 고친 파일에 다른 실행기가 있으면 다시 열 때 그 값을 쓰지 않고 저장된 명령 그대로 연다.
+// 비서 자리에는 **같은 대화로 다시 열 수 있는 실행기**만 고를 수 있다(2026-12-02). 이름 목록이 아니라 실행기 표로 정한다:
+// resume 틀과 conversation 방식이 둘 다 있고(secretary-resume.mjs의 표 길이 쓰는 두 칸), 그 틀로 만든 명령이 실제 복원 경로의
+// 함수에서 같은 대화로 다시 읽혀야 한다(아래 secretaryRunnerProblem). 아니면 이유와 함께 거절한다.
+// SECRETARY_RUNNER(codex)는 표 칸과 무관하게 받는다: 옛 체크포인트 꼴(version 1, rollout 대화 파일)이 표를 쓰지 않아
+// resume·conversation 칸 없이 codex 자리를 쓰던 설치가 그대로 돌아야 한다. 대시보드 응답의 옛 칸(secretary.runner)도 이 값이다.
+// 자리 값은 **비서의 실행기와 같을 때만** 쓰인다. 다르면 모델도 실행기도 바꾸지 않고 저장된 명령 그대로 연다(secretary-settings.mjs).
 export const SECRETARY_RUNNER = 'codex';
+// 실행기 표가 이 실행기의 같은 대화 다시 열기를 지원하는가(resume 틀 + conversation 방식). 지원하면 conversation 방식, 아니면 null.
+export function resumableSpec(settings, runner) {
+  try {
+    runnerTemplate(settings, runner, 'resume');
+    return checkConversationSpec(settings.runners[runner].conversation);
+  } catch { return null; }
+}
+// 이 실행기를 비서 자리에 둘 수 없는 이유(둘 수 있으면 null). 저장 검사와 대시보드 선택 목록이 이 판정 하나를 쓴다.
+// 두 칸이 있어도 표의 틀로 만든 명령을 카단이 같은 대화로 읽지 못하는 실행기(대화 옵션 판독이 없는 실행기)는 자리를 저장해도
+// 체크포인트·자리 값 적용·기억 유지 재시작이 늘 실패한다(2026-12-02 검수 재현). 그래서 실제 복원 경로가 쓰는 함수를 가짜 값으로
+// 미리 돌려 본다: 시작 명령의 실행기·모델 판독(launchIdentityOf) → resume 명령 조립과 같은 대화 판독(rebuildResumeCommand) →
+// 자리 값 치환(swapModelSlots)과 그 뒤의 같은 대화 판독(conversationOf). 글자 계산뿐이고 프로세스·파일을 건드리지 않는다.
+const PROBE = {model: 'kadan-probe-a', nextModel: 'kadan-probe-b', effort: 'high', conversation: '00000000-0000-4000-8000-000000000000'};
+export function secretaryRunnerProblem(settings, runner) {
+  const spec = settings?.runners?.[runner];
+  if (!spec?.spawn) return `실행기 표에 ${runner}가 없다`;
+  if (runner === SECRETARY_RUNNER) return null;
+  if (!resumableSpec(settings, runner)) return `실행기 표(runners.${runner})에 resume 틀과 conversation 방식이 둘 다 있어야 한다`;
+  const unreadable = why => `실행기 표(runners.${runner})의 틀로 만든 명령을 카단이 같은 대화로 다시 읽지 못한다: ${why}`;
+  try {
+    const start = fillTemplate(spec.spawn, {...PROBE, prompt: 'P', cwd: '/'});
+    const identity = launchIdentityOf(start);
+    if (!identity.ok || identity.harness !== runner || identity.model !== PROBE.model) {
+      return unreadable('spawn 틀의 시작 명령에서 이 실행기와 모델을 읽을 수 없다');
+    }
+    const command = rebuildResumeCommand(settings, runner, start, PROBE.conversation);
+    const again = launchIdentityOf(command);
+    if (!again.ok || again.harness !== runner || again.model !== PROBE.model) return unreadable('resume 명령의 실행기·모델이 시작 명령과 다르다');
+    const swapped = swapModelSlots(settings, runner, command,
+      {model: PROBE.nextModel, effort: spec.spawn.includes('{effort}') ? PROBE.effort : null, expectModel: PROBE.model}).command;
+    const after = conversationOf(swapped);
+    if (launchIdentityOf(swapped).model !== PROBE.nextModel || after.conversationMode !== 'resume' || after.conversationRef !== PROBE.conversation) {
+      return unreadable('모델 자리 값을 바꾼 명령이 같은 대화로 읽히지 않는다');
+    }
+    return null;
+  } catch (error) { return unreadable(error.message); }
+}
+export const secretaryRunners = settings => Object.keys(settings?.runners ?? {})
+  .filter(name => secretaryRunnerProblem(settings, name) === null);
 // 비울 수 있는 자리(set --clear). 그 밖의 역할은 값을 바꿀 수만 있다.
 export const OPTIONAL_ROLES = [HARD_ROLE, SECRETARY_ROLE];
 // 감시 AI는 scripts/watch-judge.sh가, 시니어는 scripts/senior.sh가 `codex exec`로 부른다. 실행기별 비대화 명령을 만들지 않으려고 codex만 받는다.
@@ -76,6 +125,12 @@ export function modelFamily(model, families = DEFAULT_FAMILIES) {
 export function readSettings(home) {
   const file = settingsPath(home);
   if (!fs.existsSync(file)) return null;
+  return readSettingsFile(file);
+}
+
+// 설정 파일 한 개를 읽어 검사·정규화한다(옛 이름·옛 모양을 지금 모양으로). readSettings가 쓰는 그 읽기다 — 이주 직전 설정을 담은
+// 백업 파일도 같은 규칙으로 읽으려고 경로를 받는 꼴로 나눴다(runner-migrate.mjs).
+export function readSettingsFile(file) {
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   assertCompareShape(value.compare);
   if (value?.version !== 1 || !Number.isInteger(value.revision) || !value.presets?.[value.activePreset]?.roles || typeof value.runners !== 'object')
@@ -87,7 +142,27 @@ export function readSettings(home) {
     // 옛 단일 객체 senior는 1개짜리 목록으로 읽는다(2026-10-22). 다음 저장 때 목록으로 남는다.
     if (preset?.roles?.senior && !Array.isArray(preset.roles.senior)) preset.roles.senior = [preset.roles.senior];
   }
+  // 기계 공통(machine) 칸: 칸이 있으면 모양을 검사하고(말없이 비우지 않는다) 시니어 값은 프리셋 쪽과 같은 규칙으로 목록으로 읽는다.
+  // 칸이 없는 파일은 이 줄을 지나지 않는다 — 다섯 자리를 지금처럼 프리셋에서 읽는다(runner-slots.mjs).
+  if (Object.hasOwn(value, 'machine')) {
+    assertMachineShape(value.machine, file);
+    const roles = value.machine.roles;
+    if (roles.senior && !Array.isArray(roles.senior)) roles.senior = [roles.senior];
+  }
+  // 추가 검수자 공용 목록(프리셋 밖): 칸이 있으면 모양을 검사한다(말없이 비우지 않는다). 칸이 없는 파일은 이 줄을 지나지 않는다.
+  if (Object.hasOwn(value, 'extraReviewers')) assertExtraReviewersShape(value.extraReviewers, file);
   return value;
+}
+
+// 추가 검수자 목록의 모양: [{runner, model, effort?}, …]. 등록·차단·계열은 저장(setExtraReviewers)과 선택(reviewer-launch)이 따로 본다.
+function assertExtraReviewersShape(list, file) {
+  const broken = () => new Error(`실행 모델 설정 손상(extraReviewers 칸 모양): ${file}`);
+  if (!Array.isArray(list)) throw broken();
+  for (const item of list) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) throw broken();
+    if (![item.runner, item.model].every(v => typeof v === 'string' && VALUE.test(v))) throw broken();
+    if (item.effort !== undefined && !(typeof item.effort === 'string' && VALUE.test(item.effort))) throw broken();
+  }
 }
 
 // 실행기별 고를 수 있는 모델과 강도. codex는 모델 목록 파일, 그 밖은 설정에 적은 실측 목록만 쓴다.
@@ -106,8 +181,10 @@ export function runnerChoices(settings, runner, {readCodexModels = () => JSON.pa
 
 // 정책 차단(block)에 걸린 항목. roles가 없으면 전역 차단, 있으면 그 역할만.
 // worker-hard 자리는 worker 역할로 막은 모델도 막힌다.
+// 설정 자리가 없는 자유 세션(solo)은 역할 없이(null) 묻는다. 전역 차단에서 일부 역할만 풀고 남은 항목(fromGlobal)은 solo를 계속 막는다.
 export const findBlocked = (settings, role, model) => (settings.blocked ?? []).find(b => b.model === model
-  && (!b.roles || b.roles.includes(role) || (role === HARD_ROLE && b.roles.includes('worker'))));
+  && (!b.roles || (role == null ? Boolean(b.fromGlobal)
+    : b.roles.includes(role) || (role === HARD_ROLE && b.roles.includes('worker')))));
 
 // 시니어 목록의 모양 검사: 1..SENIOR_MAX명, 같은 실행기+모델 중복 없음. 저장(setSeniors)과 호출(kadan senior)이 같이 쓴다.
 export function assertSeniorShape(list) {
@@ -136,9 +213,18 @@ export function assertSeniorCallable(settings, list) {
     try { assertSeniorRunner(item.runner); } catch (error) { throw new Error(`시니어 ${i + 1}번(${item.runner}/${item.model}): ${error.message}${hint}`); }
     try { assertSeniorModel(item); } catch (error) { throw Object.assign(new Error(`시니어 ${i + 1}번: ${error.message}${hint}`), {reason: error.reason}); }
     const blocked = findBlocked(settings, 'senior', item.model);
-    if (blocked) throw new Error(`시니어 ${i + 1}번(${item.runner}/${item.model}): 정책으로 막은 모델 — ${blocked.reason}${hint} (차단은 block 설정이라 풀려면 kyle 승인으로 설정을 고친다)`);
+    if (blocked) throw new Error(`시니어 ${i + 1}번(${item.runner}/${item.model}): 정책으로 막은 모델 — ${blocked.reason}${hint} (차단을 풀려면 kyle 승인으로 kadan runners unblock ${item.model} --roles senior --revision N --reason …)`);
   });
 }
+
+// 이 자리의 명령 틀에 강도 자리({effort})가 있는가. 설명 AI는 한 번 호출(exec) 틀, 그 밖은 spawn 틀로 부른다.
+const takesEffort = (settings, role, runner) =>
+  Boolean(settings.runners[runner]?.[role === 'explain' ? 'exec' : 'spawn']?.includes('{effort}'));
+// 틀은 강도를 받는데 저장된 값에 강도가 없는가. 틀을 나중에 바꾸면 전에 저장한 값이 이렇게 남는다(2026-12-25 F15).
+// 명령을 만드는 fill은 던지지 않는다: 조회(show·대시보드)·발령 검사·restart --model-from-settings(옛 강도 유지)도 같은 함수를 쓴다.
+// 거절은 시작 명령(commands/start.mjs)이 띄우기 직전에 한다.
+export const lacksEffort = (settings, role, {runner, effort}) =>
+  takesEffort(settings, role, runner) && !String(effort ?? '').trim();
 
 export function checkChoice(settings, role, {runner, model, effort}, options, {checkBlocked = true} = {}) {
   if (![runner, model].every(v => typeof v === 'string' && VALUE.test(v)) || (effort != null && !VALUE.test(effort)))
@@ -146,13 +232,14 @@ export function checkChoice(settings, role, {runner, model, effort}, options, {c
   const choices = runnerChoices(settings, runner, options);
   if (role === 'senior') { assertSeniorRunner(runner); assertSeniorModel({runner, model}); }
   else if (ONE_SHOT_ROLES[role] && runner !== WATCH_RUNNER) throw new Error(`${ONE_SHOT_ROLES[role]}는 ${WATCH_RUNNER} 실행기만 고를 수 있다 — ${role === 'watch' ? 'watch-judge.sh' : 'senior.sh'}가 codex exec로 부른다`);
-  else if (role === SECRETARY_ROLE && runner !== SECRETARY_RUNNER)
-    throw new Error(`비서 자리는 ${SECRETARY_RUNNER} 실행기만 고를 수 있다 — 비서를 같은 대화로 다시 여는 길이 ${SECRETARY_RUNNER} 전용이다`);
+  else if (role === SECRETARY_ROLE && secretaryRunnerProblem(settings, runner))
+    throw new Error(`비서 자리는 같은 대화로 다시 열 수 있는 실행기만 고를 수 있다: ${runner} — ${secretaryRunnerProblem(settings, runner)}`
+      + `(지금 고를 수 있는 실행기: ${secretaryRunners(settings).join(', ') || '없음'})`);
   if (!choices.has(model)) throw new Error(`${runner}에서 고를 수 없는 모델: ${model}`);
   const efforts = choices.get(model);
   // 설명 AI는 대화형 spawn 틀이 아니라 한 번 호출(exec) 틀로 부른다. 틀이 없으면 이 실행기는 고를 수 없다.
   if (role === 'explain') runnerTemplate(settings, runner, 'exec');
-  const needsEffort = (role === 'explain' ? settings.runners[runner].exec : settings.runners[runner].spawn).includes('{effort}');
+  const needsEffort = takesEffort(settings, role, runner);
   if (needsEffort && !efforts.includes(effort)) throw new Error(`${model}이 지원하지 않는 강도: ${effort ?? '(없음)'} — 가능: ${efforts.join('/') || '없음'}`);
   if (!needsEffort && effort != null) throw new Error(`${runner}은 강도를 받지 않는다`);
   const blocked = checkBlocked && findBlocked(settings, role, model);
@@ -180,12 +267,17 @@ export function checkPresetFamilies(preset, families = DEFAULT_FAMILIES) {
 }
 
 // 현재 설정으로 역할의 실행 명령을 만든다. 설정이 없거나 역할 값이 없으면 null.
+// 슈퍼감독처럼 기계 공통 자리(machine 칸이 있을 때)는 프리셋 이름을 보지 않는다: 없는 프리셋 확인도 하지 않고 값은 machine에서 온다.
+// 반환의 preset은 프리셋 갈래면 지금 그대로이고, 기계 공통 갈래면 null에 scope: 'machine'이 붙는다(runner-slots.mjs homeCells).
+const isMachineSlot = (settings, role) => hasMachine(settings) && MACHINE_ROLES.includes(role);
 export function launchFor(settings, profile, preset = settings?.activePreset) {
   const role = PROFILE_ROLES[profile];
-  if (settings && !Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
-  const value = role && settings?.presets[preset].roles[role];
+  const machine = isMachineSlot(settings, role);
+  if (settings && !machine && !Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
+  const home = role && settings ? slotHome(settings, role, preset) : null;
+  const value = home?.roles[role];
   if (!value) return null;
-  return {cmd: fill(settings, value), role, preset, revision: settings.revision, ...value};
+  return {cmd: fill(settings, value), role, ...homeCells(home), revision: settings.revision, ...value};
 }
 
 // 어려운 일 작업자 자리로 만든 실행 명령. 자리가 비어 있으면 null — 호출부가 작업자 값으로 내려간다.
@@ -196,10 +288,31 @@ export function launchForHard(settings, preset = settings?.activePreset) {
   return {cmd: fill(settings, value), role: HARD_ROLE, preset, revision: settings.revision, ...value};
 }
 
-function fill(settings, value) {
+// 실행기 표의 spawn 틀에 모델·강도를 채운 실행 명령. 설정값 기동과 `--as` 기동(start-as.mjs)이 같은 함수를 써서 같은 값이면 글자까지 같다.
+// roleProfile: 띄울 세션의 프로필(선택). 'solo'면 Stop 훅을 붙이지 않는다. 주지 않으면 지금까지와 글자까지 같다.
+export const fillLaunchCommand = (settings, value, {roleProfile} = {}) => fill(settings, value, {roleProfile});
+function fill(settings, value, {roleProfile} = {}) {
   const spawn = settings.runners[value.runner]?.spawn;
   if (!spawn) throw new Error(`실행 모델 설정의 실행기 틀 없음: ${value.runner}`);
-  return withStopHook(withInlineScreen(spawn.replaceAll('{model}', value.model).replaceAll('{effort}', value.effort ?? '')));
+  return withStopHook(withInlineScreen(fillQuoted(spawn, value)), undefined, undefined, {roleProfile});
+}
+
+// 틀의 {model}·{effort}를 채운다. 값에 셸이 파일 이름 패턴으로 읽는 글자(대괄호 — 예: `claude-opus-5-5[1m]`)가 있고 그 자리가
+// 따옴표 밖이면 값만 작은따옴표로 감싼다. zsh는 맞는 파일이 없는 패턴을 `no matches found`로 거절한다(2026-12-23).
+// 틀의 다른 글자는 그대로 둔다: 틀 작성자가 자리에 친 따옴표는 겹치지 않고, `이름='값'` 앞머리도 깨지지 않으며,
+// 안전한 값이면 결과가 예전과 글자까지 같다(시작 명령 비교가 글자로 견준다). 값은 NAME_PATTERN이라 따옴표를 담지 못한다.
+function fillQuoted(spawn, {model, effort}) {
+  let quote = '', escaped = -1; // escaped: 역슬래시가 뜻을 없앤 글자의 자리. 작은따옴표 안의 역슬래시는 보통 글자다.
+  return spawn.replace(/\{(model|effort)\}|[\\'"]/g, (token, key, at) => {
+    if (key) {
+      const value = (key === 'model' ? model : effort) ?? '';
+      return quote || at === escaped || /^[A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value}'`;
+    }
+    if (at === escaped) return token;
+    if (token === '\\') { if (quote !== "'") escaped = at + 1; }
+    else quote = quote ? (quote === token ? '' : quote) : token;
+    return token;
+  });
 }
 
 // 활성 프리셋 역할의 N번째(1부터) 폴백으로 실행 명령을 만든다. 자동으로 고르지 않고 번호를 받은 경우에만 쓴다.
@@ -207,35 +320,46 @@ function fill(settings, value) {
 export function launchForFallback(settings, profile, n, preset = settings?.activePreset) {
   const role = profile === HARD_ROLE ? HARD_ROLE : PROFILE_ROLES[profile];
   if (!role || !settings) throw new Error('폴백 발령에는 실행 모델 설정과 역할 프로필이 필요하다');
-  if (!Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
+  // 기계 공통 자리(machine 칸이 있을 때의 슈퍼감독)는 1순위와 같은 집의 목록에서 번호를 읽는다. 프리셋 이름은 보지 않는다.
+  const machine = isMachineSlot(settings, role);
+  if (!machine && !Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
   if (role === HARD_ROLE && !settings.presets[preset].roles[HARD_ROLE])
     throw new Error('어려운 일 작업자 자리가 비어 있어 대체 후보를 쓸 수 없다 — 먼저 kadan runners set worker-hard로 자리를 채운다');
-  const list = settings.presets[preset].fallback?.[role] ?? [];
+  const home = slotHome(settings, role, preset);
+  const list = home.fallback[role] ?? [];
   const index = Number(n);
   if (!Number.isInteger(index) || index < 1 || index > list.length)
     throw new Error(`없는 폴백 번호: ${n} — 가능: ${list.length ? `1..${list.length}` : '없음(폴백 목록이 비어 있다)'}`);
   const value = list[index - 1];
-  return {cmd: fill(settings, value), role, preset, revision: settings.revision, fallbackIndex: index, ...value};
+  return {cmd: fill(settings, value), role, ...homeCells(home), revision: settings.revision, fallbackIndex: index, ...value};
 }
 
 // 감시 AI 호출 순서: 1순위 뒤에 폴백 목록, 최대 WATCH_MAX_ATTEMPTS개. 설정 파일이나 watch 값이 없으면 null(감시 프로필의 KADAN_JUDGE_MODEL을 쓴다).
+// 1순위와 대체 후보는 같은 집(machine 칸이 있으면 기계 공통, 없으면 활성 프리셋)에서 읽는다.
+// 정책으로 막은 후보는 건너뛴다(남은 후보가 없으면 null). fallbackIndex는 건너뛰기 전 번호라 0은 늘 1순위다.
 export function watchJudgeChain(settings) {
-  const preset = settings?.presets?.[settings.activePreset];
-  const primary = preset?.roles?.watch;
+  const home = activeSlotHome(settings, 'watch');
+  const primary = home?.roles?.watch;
   if (!primary) return null;
-  return [primary, ...(preset.fallback?.watch ?? [])].slice(0, WATCH_MAX_ATTEMPTS)
-    .map((value, i) => ({model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision, preset: settings.activePreset}));
+  const chain = [primary, ...(home.fallback?.watch ?? [])]
+    .map((value, i) => ({model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision, ...homeCells(home)}))
+    .filter(item => !findBlocked(settings, 'watch', item.model)).slice(0, WATCH_MAX_ATTEMPTS);
+  return chain.length ? chain : null;
 }
 
 // 설명 AI 호출 순서: 1순위 뒤에 폴백 목록, 최대 EXPLAIN_MAX_ATTEMPTS개. 칸이 비었거나 1순위 실행기에 exec 틀이 없으면 null(아무것도 안 한다).
 // 폴백 중 exec 틀이 없는 실행기는 건너뛴다(그 칸은 저장 때 막히지만 표를 나중에 비웠을 수 있다).
+// 정책으로 막은 후보도 건너뛴다(남은 후보가 없으면 null).
 export function explainChain(settings) {
-  const preset = settings?.presets?.[settings.activePreset];
-  const primary = preset?.roles?.explain;
+  const home = activeSlotHome(settings, 'explain');
+  const primary = home?.roles?.explain;
   const hasExec = value => typeof settings.runners?.[value?.runner]?.exec === 'string' && settings.runners[value.runner].exec.trim();
   if (!primary || !hasExec(primary)) return null;
-  return [primary, ...(preset.fallback?.explain ?? [])].filter(hasExec).slice(0, EXPLAIN_MAX_ATTEMPTS)
-    .map((value, i) => ({runner: value.runner, model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision, preset: settings.activePreset}));
+  const chain = [primary, ...(home.fallback?.explain ?? [])].filter(hasExec)
+    .map((value, i) => ({runner: value.runner, model: value.model, effort: value.effort ?? null, fallbackIndex: i, revision: settings.revision,
+      ...homeCells(home)}))
+    .filter(item => !findBlocked(settings, 'explain', item.model)).slice(0, EXPLAIN_MAX_ATTEMPTS);
+  return chain.length ? chain : null;
 }
 
 // 설명 AI 한 줄 보기. 화면·show에서 '호출 때 채워질 명령' 자리에 보여 준다.
@@ -250,10 +374,11 @@ export function explainCommand(settings, value) {
 // 감시 AI가 채울 호출 값. 화면·show에서 '발령 때 채워질 명령' 자리에 보여 준다.
 export const watchJudgeCommand = value => value ? `KADAN_JUDGE_MODEL=${value.model} KADAN_JUDGE_EFFORT=${value.effort ?? 'max'} watch-judge.sh (codex exec)` : null;
 
-// 활성 프리셋의 역할별 대체 후보 명령 글(순서대로). `kadan runners show`와 대시보드의 '발령 명령 보기'가 같은 값을 쓴다.
+// 지금 쓰이는 역할별 대체 후보 명령 글(순서대로). 목록은 자리별 집에서 모은다(slotView: machine 칸이 없으면 활성 프리셋 그대로).
+// `kadan runners show`와 대시보드의 '발령 명령 보기'가 같은 값을 쓴다.
 // 손으로 고친 설정 파일에 자리 없는 어려운 일 대체 후보가 남아 있어도 전체가 죽지 않게 그 줄만 '모름'으로 보인다.
 export function fallbackCommands(settings) {
-  const fallbacks = settings.presets[settings.activePreset].fallback ?? {};
+  const fallbacks = slotView(settings).fallback;
   return Object.fromEntries(Object.entries(fallbacks).map(([role, list]) => [role, list.map((item, i) => {
     if (role === 'watch') return watchJudgeCommand(item);
     if (role === 'explain') return explainCommand(settings, item);
@@ -285,9 +410,11 @@ export function editFallback(list, {op, index, item}) {
   return next;
 }
 
+// 설정 파일에 쓰는 글. write와 change의 beforeWrite가 같은 글을 쓴다(교체 뒤 파일 내용의 지문을 교체 전에 알 수 있게).
+const fileText = value => JSON.stringify(value, null, 2) + '\n';
 function write(home, value) {
   const file = settingsPath(home), tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', {mode: 0o600});
+  fs.writeFileSync(tmp, fileText(value), {mode: 0o600});
   fs.renameSync(tmp, file);
 }
 
@@ -296,7 +423,12 @@ export function lockedSettings(home, apply) {
   const lock = path.join(home, '.runner-settings-lock');
   if (!acquireDirLock(lock)) throw new Error('실행 모델 설정 저장 중: 잠시 뒤 상태를 다시 확인');
   try { return apply(); }
-  finally { fs.renameSync(lock, `${lock}.released-${randomUUID()}`); }
+  finally {
+    // 이름을 바꾸는 순간 풀린다. 남은 빈 폴더는 지우고, 못 지워도 해제는 성공이다.
+    const released = `${lock}.released-${randomUUID()}`;
+    fs.renameSync(lock, released);
+    try { fs.rmdirSync(released); } catch { /* 빈 폴더가 남을 뿐이다 */ }
+  }
 }
 
 // 설치 감지로 기본 프리셋 역할을 채우는 대상. 작업자·검수자는 다른 계열이어야 하므로 검수자는 늘 비워 둔다.
@@ -357,13 +489,16 @@ export function initSettings(home, {runnersFile = path.join(home, 'agent-runners
     if (detect && !detect.installed.length)
       throw new Error(`설치된 실행기(${RUNNER_CANDIDATES.join('·')})를 PATH에서 찾지 못했다 — 하나를 설치한 뒤 다시 kadan runners init`);
     if (!detect && !runners.codex) throw new Error('agent-runners.json에 codex 실행기 틀이 없다');
+    // 새로 만드는 파일은 처음부터 기계 공통 자리(슈퍼감독·감시 AI·시니어·설명 AI·비서)를 machine 칸에 둔다: 프리셋에는 네 자리만.
+    // 이미 있는 파일은 이 길을 타지 않는다(위에서 거절) — 옛 모양 파일을 나누는 것은 이주 명령(kadan runners migrate)이다.
     const value = {
-      version: 1, revision: 1, activePreset: '기본', presets: {'기본': {label: '처음 시작용', roles: {}}},
+      version: 1, revision: 1, activePreset: '기본', machine: {roles: {}}, presets: {'기본': {label: '처음 시작용', roles: {}}},
       runners, families: DEFAULT_FAMILIES, blocked: [],
     };
     if (detect) {
       const readCodexModels = detect.readCodexModels ?? (() => JSON.parse(fs.readFileSync(codexModelsCachePath(), 'utf8')));
-      value.presets['기본'].roles = defaultRoles(value, detect.installed, readCodexModels, detect.notes ?? []);
+      for (const [role, choice] of Object.entries(defaultRoles(value, detect.installed, readCodexModels, detect.notes ?? [])))
+        (MACHINE_ROLES.includes(role) ? value.machine : value.presets['기본']).roles[role] = choice;
     }
     write(home, value);
     record({kind: 'runner-settings', action: 'init', by, reason: reason.trim(), revision: 1, after: value});
@@ -371,8 +506,42 @@ export function initSettings(home, {runnersFile = path.join(home, 'agent-runners
   });
 }
 
-// 설정 한 곳을 고치는 공통 경로: revision 대조 → 변경 → 계열 확인 → 저장 → 원장 사건.
-export function change(home, {revision, by, reason, record, action}, apply) {
+// 열린 업무가 적어 둔 프리셋 이름은 사라질 수 없다(2026-11-27 [kyle] 업무 생성 때 기본 프리셋 고정).
+// 이름이 사라지면 그 업무의 다음 발령이 "없는 프리셋"으로 거절된다. 삭제·이름 변경을 따로 막지 않고 저장 공통 경로에서
+// "바뀌기 전에 있던 이름이 바뀐 뒤에 없는가"로 보므로, CLI·대시보드·가져오기 어느 길로 와도 같은 거절이 난다.
+// 이름이 사라지는 변경일 때만 업무를 읽는다(업무마다 최신 판 한 줄). 닫힌 업무(완료·취소)만 쓰면 허용한다.
+const SHOWN_WORKS = 5;
+function assertNoOpenWorkUses(home, gone) {
+  const users = openWorksUsingPresets(home, gone);
+  if (!users.length) return;
+  const name = users[0].preset, mine = users.filter(work => work.preset === name);
+  const keys = mine.slice(0, SHOWN_WORKS).map(work => work.key).join(', ')
+    + (mine.length > SHOWN_WORKS ? ` 외 ${mine.length - SHOWN_WORKS}건` : '');
+  throw new Error(`프리셋 ${name}은(는) 열린 업무 ${mine.length}건이 쓰고 있어 이름을 바꾸거나 지울 수 없다 — 쓰는 업무: ${keys}`
+    + ` — 푸는 법: 업무마다 kadan work update <업무> --revision N --preset <다른 이름> --note <이유>로 바꾸거나(비우려면 --preset "")`
+    + ` 업무를 마감한 뒤 다시 한다`);
+}
+
+// 설정 파일을 쓴다. 프리셋 이름이 사라지는 변경(삭제·이름 변경)이면 "열린 업무 확인 + 파일 쓰기"를 업무 저장소의 쓰기
+// 트랜잭션 하나 안에서 한다. 업무 생성·업무 프리셋 수정·업무 다시 열기는 같은 저장소의 쓰기 트랜잭션 안에서 설정 파일을 읽으므로
+// (work-store.mjs), 그 둘이 이 확인과 쓰기 사이에 끼어들 수 없다: 먼저 시작한 쪽이 끝난 뒤에 다른 쪽이 본다.
+//   업무 쪽이 먼저 → 여기서 그 업무를 보고 거절한다.  여기가 먼저 → 업무 쪽은 바뀐 설정을 읽는다(새 이름에 고정되거나 "없는 프리셋" 거절).
+// 잠금 순서는 언제나 설정 폴더 잠금 → 업무 저장소다(pickCompareLaunch도 같다). 업무 쪽은 설정 폴더 잠금을 쥐지 않는다:
+// 멈춘 설정 잠금이 업무 생성을 막는 새 실패를 만들지 않으려는 것이다.
+// 이름이 사라지지 않는 변경은 저장소를 열지 않는다.
+// 저장소가 아직 없는 홈에서도 이름이 사라지는 변경은 같은 트랜잭션을 연다(그 순간 저장소가 만들어진다). 건너뛰면 다른 프로세스의
+// 첫 업무 생성이 확인과 쓰기 사이에 끼어 사라질 이름을 적는다. 저장소 첫 생성은 여럿이 동시에 해도 SQLite 잠금에서 줄을 서고
+// (storage.mjs initDatabase), 설정 변경 바로 뒤의 원장 기록이 어차피 저장소를 만들므로 조금 먼저 만들 뿐이다.
+function writeKeepingOpenWorkPresets(home, current, next) {
+  const gone = Object.keys(current.presets).filter(name => !Object.hasOwn(next.presets, name));
+  if (!gone.length) return write(home, next);
+  return transaction(home, () => { assertNoOpenWorkUses(home, gone); write(home, next); });
+}
+
+// 설정 한 곳을 고치는 공통 경로: revision 대조 → 변경 → 계열 확인 → (이름이 사라지면 열린 업무 참조 확인과 함께) 저장 → 원장 사건.
+// beforeWrite(선택): 모든 검사가 끝나고 설정 파일을 바꾸기 바로 앞에, 원장에 적을 사건과 교체 뒤 설정 파일의 글(text)을 받아 부른다.
+// 던지면 설정을 바꾸지 않는다(이주 명령이 "아직 원장에 적지 못한 사건"과 교체 뒤 파일의 지문을 교체 전에 남기는 데 쓴다).
+export function change(home, {revision, by, reason, record, action, beforeWrite}, apply) {
   if (!reason?.trim()) throw new Error('이유가 필요하다 (--reason)');
   return lockedSettings(home, () => {
     const current = readSettings(home);
@@ -383,12 +552,15 @@ export function change(home, {revision, by, reason, record, action}, apply) {
     const next = structuredClone(current);
     const detail = apply(next);
     assertCompareUnchanged(current, next, action, detail);
-    const warnings = detail?.preset && next.presets[detail.preset]
-      ? checkPresetFamilies(next.presets[detail.preset], next.families) : [];
+    // detail.warnings: 변경 함수가 스스로 찾은 경고(실행기 틀 변경의 강도 빈 자리). 저장은 막지 않는다.
+    const warnings = [...(detail?.warnings ?? []), ...(detail?.preset && next.presets[detail.preset]
+      ? checkPresetFamilies(next.presets[detail.preset], next.families) : [])];
     next.revision = current.revision + 1;
-    write(home, next);
-    record({kind: 'runner-settings', action, by, reason: reason.trim(), revision: next.revision,
-      ...detail, ...(warnings.length ? {warnings} : {})});
+    const entry = {kind: 'runner-settings', action, by, reason: reason.trim(), revision: next.revision,
+      ...detail, ...(warnings.length ? {warnings} : {})};
+    beforeWrite?.(entry, {text: fileText(next)});
+    writeKeepingOpenWorkPresets(home, current, next);
+    record(entry);
     return warnings.length ? {...next, warnings} : next;
   });
 }
@@ -428,9 +600,12 @@ export function changedRunnerFields(before, {spawn, table}) {
   return Object.keys(out).length ? out : null;
 }
 
-export function setRunner(home, {runner, spawn, table, ...meta}) {
+// newOnly면 이미 등록된 실행기 이름을 설정 잠금 안에서 거절한다(화면의 '새 실행기 추가'가 늘 붙인다).
+export function setRunner(home, {runner, spawn, table, newOnly = false, ...meta}) {
   if (typeof runner !== 'string' || !VALUE.test(runner)) throw new Error('실행기 이름 필요');
   return change(home, {...meta, action: 'runner'}, next => {
+    if (newOnly && Object.hasOwn(next.runners, runner))
+      throw new Error(`이미 등록된 실행기 — 위 실행기 표에서 고치세요 (${runner})`);
     const before = next.runners[runner] ?? null;
     const nextSpawn = spawn ?? before?.spawn;
     if (typeof nextSpawn !== 'string' || !nextSpawn.includes('{model}')) throw new Error('실행기 틀에는 {model}이 있어야 한다 (--spawn)');
@@ -438,8 +613,19 @@ export function setRunner(home, {runner, spawn, table, ...meta}) {
     applyTable(next.runners[runner], table);
     // 묶기 대상 실행기 행은 저장할 때도 같은 문법으로 거절한다. 이번에 쓰는 그 행만 본다(다른 행의 옛 틀 때문에 저장이 막히면 안 된다).
     if (typeof next.runners[runner].exec === 'string') assertExecBound({runners: {[runner]: next.runners[runner]}}, runner);
-    return {runner, before, after: next.runners[runner]};
+    const warning = emptyEffortWarning(next, runner);
+    return {runner, before, after: next.runners[runner], ...(warning ? {warnings: [warning]} : {})};
   });
+}
+
+// 이 실행기의 틀이 강도를 받는데 강도가 비어 있는 자리를 한 줄로 알린다(없으면 null). 감시 AI·시니어는 틀을 쓰지 않고
+// 강도가 비면 max로 부르므로 빼고, 쓰이지 않는 값(machine 칸이 있는 파일의 프리셋에 남은 옛 값)과 즐겨찾기도 뺀다.
+function emptyEffortWarning(settings, runner) {
+  const presets = Object.fromEntries(Object.entries(settings.presets).map(([name, preset]) => [name, presetSlotsOnly(settings, preset)]));
+  const empty = slotsWhere({...settings, presets, favorites: []}, (value, role) => value?.runner === runner
+    && !Object.hasOwn(ONE_SHOT_ROLES, role) && lacksEffort(settings, role, value));
+  return empty.length ? `${runner} 틀에 {effort} 자리가 있는데 강도가 비어 있는 자리 ${empty.length}곳: ${empty.join(', ')}`
+    + ' — 강도를 채워야 그 자리로 띄울 수 있다. kadan runners set·fallback·extra-reviewers로 강도를 적어 다시 저장하라' : null;
 }
 
 // 목록 파일이 없는 실행기의 실측 모델·강도. 같은 이름이면 강도 목록을 교체한다(고급 설정 표의 동작).
@@ -460,18 +646,24 @@ export function setRunnerModel(home, {runner, model, efforts, newOnly = false, .
   });
 }
 
-// 등록된 모델을 쓰는 곳: 모든 프리셋의 역할 값·대체 후보와 즐겨찾기.
-function modelUsage(settings, runner, model) {
-  const hit = v => v?.runner === runner && v.model === model;
+// 조건(hit(값, 역할))에 맞는 값이 있는 곳: 모든 프리셋의 역할 값·대체 후보, 기계 공통(machine 칸)의 역할 값·대체 후보, 추가 검수자, 즐겨찾기.
+function slotsWhere(settings, hit) {
   const found = [];
   for (const [name, preset] of Object.entries(settings.presets)) {
-    for (const [role, value] of Object.entries(preset.roles ?? {})) if ([].concat(value).some(hit)) found.push(`프리셋 ${name} ${role} 값`);
+    for (const [role, value] of Object.entries(preset.roles ?? {})) if ([].concat(value).some(v => hit(v, role))) found.push(`프리셋 ${name} ${role} 값`);
     for (const [role, list] of Object.entries(preset.fallback ?? {}))
-      list.forEach((item, i) => { if (hit(item)) found.push(`프리셋 ${name} ${role} 대체 후보 ${i + 1}번`); });
+      list.forEach((item, i) => { if (hit(item, role)) found.push(`프리셋 ${name} ${role} 대체 후보 ${i + 1}번`); });
   }
-  (settings.favorites ?? []).forEach((item, i) => { if (hit(item)) found.push(`즐겨찾기 ${i + 1}번`); });
+  if (hasMachine(settings)) {
+    for (const [role, value] of Object.entries(settings.machine.roles ?? {})) if ([].concat(value).some(v => hit(v, role))) found.push(`기계 공통 ${role} 값`);
+    for (const [role, list] of Object.entries(settings.machine.fallback ?? {}))
+      [].concat(list).forEach((item, i) => { if (hit(item, role)) found.push(`기계 공통 ${role} 대체 후보 ${i + 1}번`); });
+  }
+  (settings.extraReviewers ?? []).forEach((item, i) => { if (hit(item, 'reviewer')) found.push(`추가 검수자 ${i + 1}번`); });
+  (settings.favorites ?? []).forEach((item, i) => { if (hit(item, null)) found.push(`즐겨찾기 ${i + 1}번`); });
   return found;
 }
+const modelUsage = (settings, runner, model) => slotsWhere(settings, v => v?.runner === runner && v.model === model);
 
 // 등록한 모델을 목록에서 뺀다. 어딘가에서 쓰고 있으면 거절한다(고른 칸이 목록에 없는 모델을 가리키지 않게).
 export function removeRunnerModel(home, {runner, model, ...meta}) {
@@ -489,15 +681,55 @@ export function removeRunnerModel(home, {runner, model, ...meta}) {
 }
 
 // 정책으로 막은 모델. roles를 비우면 모든 역할에서 막는다.
+// 이미 막은 모델을 또 막으면 역할을 합친다(2026-12-23 [kyle]). 한쪽이라도 전체(roles 없음)면 전체다.
+// 막는 명령이 앞의 차단을 말없이 풀거나 좁히지 않게 한다. 그래서 fromGlobal 표식도 지키고, 표식이 있는 채로 모든 역할이 다시 차면
+// 전체 차단으로 되돌린다. 표식 없이 역할을 모두 적은 항목은 역할별 차단 그대로다(solo는 막지 않는다).
 export function blockModel(home, {model, roles, ...meta}) {
   if (typeof model !== 'string' || !VALUE.test(model)) throw new Error('모델 이름 필요');
   const list = String(roles ?? '').split(',').map(v => v.trim()).filter(Boolean);
   if (list.some(r => !SETTINGS_ROLES.includes(r))) throw new Error(`역할은 ${SETTINGS_ROLES.join('|')}`);
   return change(home, {...meta, action: 'block'}, next => {
-    const entry = {model, ...(list.length ? {roles: list} : {}), reason: meta.reason.trim()};
+    const prior = (next.blocked ?? []).filter(b => b.model === model), before = prior[0] ?? null;
+    const fromGlobal = prior.some(b => b.fromGlobal);
+    const merged = [...new Set([...prior.flatMap(b => b.roles ?? []), ...list])];
+    const everyRole = !list.length || prior.some(b => !b.roles)
+      || (fromGlobal && SETTINGS_ROLES.every(r => merged.includes(r)));
+    const roleSet = everyRole ? {} : {roles: merged, ...(fromGlobal ? {fromGlobal: true} : {})};
+    const entry = {model, ...roleSet, reason: meta.reason.trim()};
+    const content = b => JSON.stringify([b.roles, Boolean(b.roles && b.fromGlobal), b.reason]);
+    if (before && content(before) === content(entry)) throw new Error('바뀐 것이 없다');
     next.blocked = [...(next.blocked ?? []).filter(b => b.model !== model), entry];
-    return {after: entry};
+    return {before, after: entry};
   });
+}
+
+// 정책 차단을 푼다. roles를 안 주면(null) 통째로, 주면 그 역할만 푼다. 남는 차단은 막은 이유를 그대로 두고, 푼 이유는 원장 사건에 남는다.
+// 전체 차단에서 일부만 풀면 나머지 역할을 모두 적은 항목이 되고, 자유 세션(solo)이 함께 풀리지 않게 fromGlobal 표식을 남긴다
+// (이어서 더 풀어도 유지, TODO:KDN-TODO-846). 빈 --roles는 전체 해제로 읽지 않고 거절한다.
+export function unblockModel(home, {model, roles, ...meta}) {
+  if (typeof model !== 'string' || !VALUE.test(model)) throw new Error('모델 이름 필요');
+  const list = String(roles ?? '').split(',').map(v => v.trim()).filter(Boolean);
+  if ((roles != null && !list.length) || list.some(r => !SETTINGS_ROLES.includes(r)))
+    throw new Error(`역할은 ${SETTINGS_ROLES.join('|')}`);
+  let summary;
+  const saved = change(home, {...meta, action: 'unblock'}, next => {
+    const prior = (next.blocked ?? []).filter(b => b.model === model), before = prior[0];
+    const everyRole = prior.some(b => !b.roles);
+    const held = everyRole ? SETTINGS_ROLES : [...new Set(prior.flatMap(b => b.roles))];
+    const freed = roles == null ? held : held.filter(r => list.includes(r));
+    if (!before || (roles != null && !freed.length)) throw new Error('바뀐 것이 없다');
+    const left = held.filter(r => !freed.includes(r));
+    const mark = everyRole || prior.some(b => b.fromGlobal) ? {fromGlobal: true} : {};
+    const after = left.length ? {model, roles: left, ...mark, reason: before.reason} : null;
+    next.blocked = [...next.blocked.filter(b => b.model !== model), ...(after ? [after] : [])];
+    // worker 차단은 worker-hard도 막는다(findBlocked). 풀렸다고 잘못 읽지 않게 적는다.
+    const stillHeld = freed.includes(HARD_ROLE) && left.includes('worker')
+      ? ` (${HARD_ROLE}는 worker 차단에 함께 막혀 있다)` : '';
+    summary = `${model} 차단 해제: 풀린 역할 ${everyRole && !left.length ? '모든 역할' : freed.join(', ') || '없음'}`
+      + ` · 남은 차단 ${left.join(', ') || '없음'}${stillHeld}`;
+    return {before, after};
+  });
+  return {...saved, summary};
 }
 
 // 활성 프리셋 전환. 있는 프리셋만 고를 수 있고, 전환도 같은 공통 경로로 기록한다.
@@ -541,7 +773,8 @@ export function addPreset(home, {name, from, ...meta}) {
     checkNewPresetName(next, name);
     const source = from ?? next.activePreset;
     if (!Object.hasOwn(next.presets, source)) throw new Error(`복사할 프리셋이 없다: ${source}`);
-    next.presets[name] = {...structuredClone(next.presets[source]), label: `${source} 복사`};
+    // machine 칸이 있는 파일에서는 원본에 다섯 자리 값이 남아 있어도 네 자리만 복제한다(runner-slots.mjs).
+    next.presets[name] = {...presetSlotsOnly(next, structuredClone(next.presets[source])), label: `${source} 복사`};
     return {preset: name, from: source, after: next.presets[name]};
   });
 }
@@ -576,25 +809,31 @@ export function setRole(home, {role, runner, model, effort, preset, clear = fals
   if (clear && !OPTIONAL_ROLES.includes(role)) throw new Error(`--clear는 ${OPTIONAL_ROLES.join('·')} 자리에만 쓴다 — 다른 역할은 비울 수 없다`);
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'set'}, next => {
-    const name = preset ?? next.activePreset;
-    assertComparePresetMutable(next, name);
+    // machine 칸이 있는 파일의 다섯 자리는 기계 공통에 쓴다: 프리셋 이름이 없고(주면 거절) 비교 잠금을 걸지 않으며,
+    // 사건에는 preset 칸 없이 scope: 'machine'만 남는다(runner-slots.mjs). 그 밖은 지금처럼 프리셋에 쓴다.
+    const machine = machineWriteHome(next, role, preset);
+    const name = machine ? null : preset ?? next.activePreset;
+    const where = machine ? {scope: 'machine'} : {preset: name};
+    if (!machine) assertComparePresetMutable(next, name);
     if (clear) {
-      if (!Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
-      const was = next.presets[name].roles[role] ?? null;
+      if (!machine && !Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
+      const slot = machine ?? next.presets[name];
+      const was = slot.roles[role] ?? null;
       if (!was) throw new Error('바뀐 것 없음 — 이미 비어 있다');
-      delete next.presets[name].roles[role];
+      delete slot.roles[role];
       // 1순위 없이 대체 후보만 남기지 않는다: 같은 변경(한 번의 revision)에서 목록도 지우고, 지운 목록은 기록에 남긴다.
-      const droppedFallback = next.presets[name].fallback?.[role] ?? null;
-      if (droppedFallback) delete next.presets[name].fallback[role];
-      return {preset: name, role, before: was, after: null, ...(droppedFallback ? {fallbackBefore: droppedFallback} : {})};
+      const droppedFallback = slot.fallback?.[role] ?? null;
+      if (droppedFallback) delete slot.fallback[role];
+      return {...where, role, before: was, after: null, ...(droppedFallback ? {fallbackBefore: droppedFallback} : {})};
     }
-    ensurePreset(next, name);
+    if (!machine) ensurePreset(next, name);
+    const slot = machine ?? next.presets[name];
     const value = {runner, model, ...(effort != null ? {effort} : {})};
     checkChoice(next, role, value, readCodexModels ? {readCodexModels} : {});
-    const before = next.presets[name].roles[role] ?? null;
+    const before = slot.roles[role] ?? null;
     // 시니어 칸은 목록이다: 한 명 등록은 목록을 그 한 명으로 바꾼다. 둘을 등록하려면 setSeniors(--set).
-    next.presets[name].roles[role] = role === 'senior' ? [value] : value;
-    return {preset: name, role, before, after: role === 'senior' ? [value] : value};
+    slot.roles[role] = role === 'senior' ? [value] : value;
+    return {...where, role, before, after: role === 'senior' ? [value] : value};
   });
 }
 
@@ -604,18 +843,20 @@ export function setSeniors(home, {items, preset, ...meta}) {
   assertSeniorShape(items);
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'set'}, next => {
-    const name = preset ?? next.activePreset;
-    assertComparePresetMutable(next, name);
-    ensurePreset(next, name);
+    // machine 칸이 있는 파일에서는 기계 공통의 시니어 목록에 쓴다(setRole과 같은 갈래).
+    const machine = machineWriteHome(next, 'senior', preset);
+    const name = machine ? null : preset ?? next.activePreset;
+    if (!machine) { assertComparePresetMutable(next, name); ensurePreset(next, name); }
+    const slot = machine ?? next.presets[name];
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
     list.forEach((item, i) => {
       try { checkChoice(next, 'senior', item, readCodexModels ? {readCodexModels} : {}); }
       catch (error) { throw new Error(`시니어 ${i + 1}번: ${error.message}`); }
     });
     assertSeniorShape(list);
-    const before = next.presets[name].roles.senior ?? null;
-    next.presets[name].roles.senior = list;
-    return {preset: name, role: 'senior', before, after: list};
+    const before = slot.roles.senior ?? null;
+    slot.roles.senior = list;
+    return {...(machine ? {scope: 'machine'} : {preset: name}), role: 'senior', before, after: list};
   });
 }
 
@@ -636,23 +877,54 @@ export function setFallback(home, {role, items, preset, ...meta}) {
   if (!Array.isArray(items)) throw new Error('폴백 목록 필요');
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'fallback'}, next => {
-    const name = preset ?? next.activePreset;
-    if (!Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
+    // machine 칸이 있는 파일에서 슈퍼감독·감시 AI·설명 AI의 대체 후보는 기계 공통 목록에 쓴다(1순위와 같은 집).
+    const machine = machineWriteHome(next, role, preset);
+    const name = machine ? null : preset ?? next.activePreset;
+    if (!machine && !Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
+    const slot = machine ?? next.presets[name];
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
-    if (role === HARD_ROLE) assertHardFallbackHasSlot(Boolean(next.presets[name].roles[HARD_ROLE]), list);
+    if (role === HARD_ROLE) assertHardFallbackHasSlot(Boolean(slot.roles[HARD_ROLE]), list);
     list.forEach((item, i) => {
       try { checkChoice(next, role, item, readCodexModels ? {readCodexModels} : {}); }
       catch (error) { throw new Error(`폴백 ${i + 1}번: ${error.message}`); }
     });
     const seen = new Set(list.map(item => JSON.stringify(item)));
     if (seen.size !== list.length) throw new Error('같은 폴백 항목이 두 번 있다');
-    const before = next.presets[name].fallback?.[role] ?? [];
+    const before = slot.fallback?.[role] ?? [];
     if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
-    next.presets[name].fallback = {...(next.presets[name].fallback ?? {}), [role]: list};
-    if (!list.length) delete next.presets[name].fallback[role];
-    return {preset: name, role, before, after: list};
+    slot.fallback = {...(slot.fallback ?? {}), [role]: list};
+    if (!list.length) delete slot.fallback[role];
+    return {...(machine ? {scope: 'machine'} : {preset: name}), role, before, after: list};
   });
 }
+
+// 추가 검수자 목록(2026-12-10 [kyle]): 프리셋 밖 공용. 둘째·셋째 검수자(`<판>-검수자-N`)를 `--as` 없이 띄울 때 앞에서부터 고른다.
+// 순서가 우선순위다. 항목마다 검수자 자리와 같은 검사(등록·강도·정책 차단)를 하고, 계열을 모르는 모델은 작업자와 다른 계열인지
+// 대조할 수 없으므로 저장 때 거절한다. 같은 실행기·모델 중복과 무변경도 거절한다. 빈 목록은 칸을 지운다.
+export function setExtraReviewers(home, {items, ...meta}) {
+  if (!Array.isArray(items)) throw new Error('추가 검수자 목록 필요');
+  const {readCodexModels, ...rest} = meta;
+  return change(home, {...rest, action: 'extra-reviewers'}, next => {
+    const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
+    list.forEach((item, i) => {
+      try {
+        checkChoice(next, 'reviewer', item, readCodexModels ? {readCodexModels} : {});
+        if (!modelFamily(item.model, next.families)) throw new Error(`${item.model}의 계열을 모른다 — 작업자와 다른 계열인지 확인할 수 없다(설정의 families 규칙에 없는 이름)`);
+      } catch (error) { throw new Error(`추가 검수자 ${i + 1}번: ${error.message}`); }
+    });
+    if (new Set(list.map(item => `${item.runner}:${item.model}`)).size !== list.length) throw new Error('같은 실행기·모델 추가 검수자가 두 번 있다');
+    const before = next.extraReviewers ?? [];
+    if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
+    next.extraReviewers = list;
+    if (!list.length) delete next.extraReviewers;
+    return {before, after: list};
+  });
+}
+
+// `runners show`용: 추가 검수자마다 발령 때 채워질 명령 글. 틀이 깨진 항목은 그 줄만 '모름'으로 보인다.
+export const extraReviewerCommands = settings => (settings.extraReviewers ?? []).map(item => {
+  try { return {...item, cmd: fill(settings, item)}; } catch (error) { return {...item, cmd: `모름: ${error.message}`}; }
+});
 
 // 즐겨찾기: 자주 고르는 실행기·모델·강도 조합 목록(2026-09-27 [kyle]). 발령에는 쓰지 않고, 화면에서 세 칸을 한 번에 채우는 데만 쓴다.
 // 역할과 무관한 목록이라 정책 차단은 여기서 보지 않는다 — 역할 값·폴백으로 저장할 때 그 역할 기준으로 다시 검사한다.

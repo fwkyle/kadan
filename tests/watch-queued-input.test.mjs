@@ -232,3 +232,12 @@ test("codex의 작업 중 큐 안내 문구는 경보 근거가 아니다", asyn
   assert.equal(queuedRecords(records).length, 0);
   assert.equal(sent.length, 0);
 });
+
+test("자유 세션(solo)의 큐 대기는 경보를 만들지 않는다(같은 화면의 작업자는 그대로 알린다)", async () => {
+  const screens = Array(6).fill(DEVIN_QUEUED);
+  const worker = await exercise({ entries: [start], screens, cycles: 6 });
+  assert.equal(queuedRecords(worker.records).length > 0, true, "대조: 작업자는 알린다");
+  const solo = await exercise({ entries: [{ ...start, roleProfile: "solo" }], screens, cycles: 6 });
+  assert.equal(queuedRecords(solo.records).length, 0);
+  assert.equal(solo.sent.length, 0);
+});

@@ -181,6 +181,8 @@ test('conductor 지침: 정상 발령 후 AI 반복 폴링·문맥 유입 금지
   assert.match(r.instructions,/이어가기 1회 → 실패면 교대/);
   assert.match(r.instructions,/kadan claude refresh --nudge --role <그 역할>/);
   assert.match(r.instructions,/예약을 먼저 기다린다/);
+  // 한도 교대는 그 역할 한 명 — 새 역할은 기본값부터(2026-12-18)
+  assert.match(r.instructions,/새 역할은 매번 `--fallback` 없이 기본값부터/);
   assert.doesNotMatch(f.compose({profile:'worker'}).instructions,/0\. 교대 전 확인/);
   // conductor 템플릿 전용 규칙 — 템플릿에서 문장이 빠지면 위 매칭이 실패한다
   assert.doesNotMatch(f.compose({profile:'worker'}).instructions,/대화 문맥으로 가져오지 않는다/);
@@ -204,17 +206,26 @@ test('카드 본문 유실·hierarchy 실패는 모름 표시, 원장 오류는 
   assert.equal(mailbox.read(stored.mailId).body,'sender → 비서\n\n카드 유실 보고');
 });
 
-test('09-24 작업자·검수자 안내에는 카드 양식만 붙고 감독용 발령·결정 범위·교대 문서는 붙지 않는다', () => {
+test('09-24 작업자·검수자 안내에는 공통·자기 상세와 카드 양식만 붙고 감독용 문서는 붙지 않는다', () => {
   const {compose} = fixture();
-  const supervisorDocs = /dispatch-wait\.md|operating-contract\.md|kadan-super\/references\/handover\.md/;
+  const supervisorDocs = /dispatch-wait\.md|operating-contract\.md|kadan-super\/references\/handover\.md|conductor-details\.md|super-details\.md|secretary-details\.md|SKILL\.md/;
   for (const profile of ['worker', 'reviewer']) {
     const {instructions, metadata} = compose({profile});
     assert.equal(metadata.profile, profile);
     assert.match(instructions, /skills\/kadan-conductor\/references\/card-template\.md/);
+    assert.match(instructions, /role-templates\/reference\/common-details\.md/);
+    assert.match(instructions, new RegExp(`role-templates/reference/${profile}-details\\.md`));
+    assert.match(instructions, /kadan memory/);
+    assert.match(instructions, /발송 전 원인 거절 중 자가 수정 가능할 때만 1회 재전송/);
+    assert.match(instructions, /수신 측 사정·전달 불명확은 재전송 없이 카드 메모/);
+    assert.match(instructions, /`resultPath`가 있는 새 카드는 `card report`/);
+    if (profile === 'reviewer') assert.match(instructions, /결과 등록\(`card report`\) 직후 `kadan slot release`/);
     assert.doesNotMatch(instructions, supervisorDocs);
   }
   for (const profile of ['conductor', 'super', 'secretary']) {
     const {instructions} = compose({profile});
+    assert.match(instructions, /role-templates\/reference\/common-details\.md/);
+    assert.match(instructions, new RegExp(`role-templates/reference/${profile}-details\\.md`));
     assert.match(instructions, /operating-contract\.md/);
     assert.match(instructions, /dispatch-wait\.md/);
     assert.match(instructions, /kadan-super\/references\/handover\.md/);

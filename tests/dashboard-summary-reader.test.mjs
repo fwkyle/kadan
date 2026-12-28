@@ -32,6 +32,9 @@ test('가벼운 요약은 본문을 읽지 않고 전체 화면 수집과 같은
     () => appendLedger({kind: 'watch-cycle', timing: {totalMs: 1}}, f.home),
     () => appendLedger({kind: 'send', by: 'reader', role: 'writer', expectReply: true,
       mailId: 'question-2', transport: 'mailbox'}, f.home),
+    // 답 없이 닫힘(mail-resolve): 빠른 경로와 전체 경로의 답 대기 수가 함께 준다.
+    () => appendLedger({kind: 'mail-resolve', mailId: 'question-2', role: 'writer', by: 'writer', mode: 'manual',
+      reason: '정리'}, f.home),
     () => {
       const d = f.decisions.list()[0];
       appendStream(f.home, 'decisions/events.jsonl', {...d, revision: d.revision + 1, status: 'cancelled'});

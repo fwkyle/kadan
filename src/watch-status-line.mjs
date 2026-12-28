@@ -4,7 +4,9 @@
 // 표본 근거: 감시AI 관찰 자료(codex 0.163 일하는 중·입력 대기·끊김, claude 입력 대기)와 claude 2.1.302 일하는 중 실제 화면 2장.
 // claude 일하는 중 모양은 감독이 자기 세션에서 뜬 실제 화면 두 장으로 맞췄다.
 import {waitingLetters} from './mailbox-queries.mjs';
+import {isAnswerWaiting} from './mailbox-state.mjs';
 import { anyStopWordInBottom, phraseOfLine } from "./watch-stop-phrases.mjs";
+import { CLAUDE_WORKING_WORDS } from "./claude-limit-line.mjs";
 
 // (b) 멈춤 경보의 코드 기본값. 감시 주기 60초, 정체 기본 5분보다 짧게 둔다. 프로필 키는 더하지 않는다.
 export const IDLE_STOP_AFTER_MS = 4 * 60_000;
@@ -25,7 +27,8 @@ const CODEX_WORKING = /^\s*•\s*Working\s*\(([^()•]*?)\s*•[^()]*esc to inte
 // claude 2.1.302 일하는 중(실제 표본 2장): `✢ Grooving… (32s · ↓ 1.7k tokens)` — 회전 기호 + 동사 + `…` + `(시계 · …)`.
 // `esc to interrupt`는 없고, 일하는 동안에도 빈 `❯` 입력창이 보인다. 회전 기호는 `✢`에서 `·`로 바뀌며 돈다.
 // 끝난 턴(`✻ Cogitated for 3m 44s`, `Brewed for 11s · done 1:48 AM`)은 `…`과 괄호가 없어 걸리지 않는다.
-const CLAUDE_WORKING = /^\s*[✻✶✳✢✽·*⏺]\s+\S+(?:…|\.\.\.)\s*\(([^()·]*?)\s*(?:·|\))/u;
+// 여기는 낱말 하나(120자까지)만 받는다. 낱말이 둘 이상인 줄은 CLAUDE_WORKING_WORDS가 더 좁은 모양으로 받는다.
+const CLAUDE_WORKING = /^\s*[✻✶✳✢✽·*⏺]\s+\S{1,120}(?:…|\.\.\.)\s*\(([^()·]*?)\s*(?:·|\))/u;
 // 도구 실행 줄 `⎿  Running… (4s)`: 도구가 도는 동안 회전 줄 없이 이 줄과 빈 `❯`만 보일 수 있다(검수 F1).
 // 시계가 늘면 (a) 일하는 중, 아니면 (c) 애매함이다. 이 줄이 있으면 빈 입력창만 보고 idle로 확정하지 않는다.
 const CLAUDE_TOOL_RUNNING = /^\s*⎿\s+Running(?:…|\.\.\.)\s*\(([^()·]*?)\s*(?:·|\))/u;
@@ -46,6 +49,10 @@ const BLANK_OR_RULE = /^[\s─━]*$/u;
 // claude가 요약 줄과 입력 줄 사이에 띄우는 세션 평가 설문 두 줄(실제 화면에서 확인한 문구 그대로). 답 본문이 아니라 화면 요소다.
 const CLAUDE_SURVEY = /^● How is Claude doing this session\?|^\s+1: Bad\s+2: Fine\s+3: Good\s+0: Dismiss\s*$/u;
 const CLAUDE_INPUT = /^\s*[❯>]\s*$/u;
+// agy 1.5.10: 일하는 동안에도 빈 `>` 입력칸이 보이고, 입력칸 아래 가로줄 바로 다음 줄(바닥글)의 왼쪽 글만
+// `? for shortcuts`에서 `esc to cancel`로 바뀐다(senior-agy-screen.mjs·agyQuotaLine과 같은 화면 규약). 경과 시계는 없다.
+const AGY_RULE = /^─{10,}\s*$/u;
+const AGY_WORKING_FOOTER = /^esc to cancel(?:\s|$)/u;
 
 // `12s` `5m 12s` `1h 02m 03s`를 초로. 다른 모양은 null이다.
 export function parseClock(text) {
@@ -70,11 +77,22 @@ function workingHit(all) {
   const workStart = anchor < 0 ? bottomStart : Math.min(bottomStart, Math.max(0, anchor - ABOVE_INPUT_LINES));
   for (let i = all.length - 1; i >= workStart; i--) {
     const codex = CODEX_WORKING.exec(all[i]);
-    const claude = codex ? null : CLAUDE_WORKING.exec(all[i]) ?? CLAUDE_TOOL_RUNNING.exec(all[i]);
+    const claude = codex ? null : CLAUDE_WORKING.exec(all[i]) ?? CLAUDE_WORKING_WORDS.exec(all[i])
+      ?? CLAUDE_TOOL_RUNNING.exec(all[i]);
     const hit = codex ?? claude;
     if (hit) return { tool: codex ? "codex" : "claude", clockText: hit[1] };
   }
   return null;
+}
+
+// 화면 끝이 agy의 일하는 바닥글인가: 가로줄 / `>`로 시작하는 입력칸(이어진 줄은 두 칸 들여쓰기) / 가로줄 / `esc to cancel …`(마지막 줄).
+// 본문·붙여 넣은 글·완성 목록(바닥글 여러 줄)에 같은 글자가 있어도 이 자리가 아니면 아니다.
+function agyWorking(all) {
+  const bottom = all.length - 2;
+  if (bottom < 0 || !AGY_WORKING_FOOTER.test(all[bottom + 1]) || !AGY_RULE.test(all[bottom])) return false;
+  const top = all.findLastIndex((line, i) => i < bottom && AGY_RULE.test(line));
+  const composer = top < 0 ? [] : all.slice(top + 1, bottom);
+  return /^>(?:\s|$)/u.test(composer[0] ?? "") && composer.slice(1).every((line) => /^(?:\s{2}|\s*$)/u.test(line));
 }
 
 // kind: working(일하는 표시 있음) | idle(일하는 표시 없음 + 빈 입력창) | unknown(그 밖)
@@ -83,11 +101,25 @@ export function readStatusLine(screenText) {
   const all = screenLines(screenText);
   const working = workingHit(all);
   if (working) return { kind: "working", tool: working.tool, clockSec: parseClock(working.clockText) };
+  if (agyWorking(all)) return { kind: "working", tool: "agy", clockSec: null };
   // idle 판정의 빈 입력 줄은 예전처럼 끝 14줄에서만 찾는다.
   const lines = all.slice(Math.max(0, all.length - BOTTOM_LINES));
   const input = lines.findLast((line) => CODEX_INPUT.test(line) || CLAUDE_INPUT.test(line));
   if (input != null) return { kind: "idle", tool: CODEX_INPUT.test(input) ? "codex" : "claude", clockSec: null };
   return { kind: "unknown", tool: null, clockSec: null };
+}
+
+// 화면 끝 14줄 안의 가장 아래 입력 기호 줄(자유 세션 승격의 끄기 직전 확인 전용, solo-promote.mjs). 없으면 null.
+// readStatusLine의 idle은 "끝 14줄 어딘가에 빈 입력 줄이 있다"까지만 본다 — 초안(`› draft`)·선택지 위의 본문 인용 `>` 줄도 빈 입력 줄로
+// 읽힌다. 감시·재시작 판정은 그대로 두고, 되돌릴 수 없는 끄기만 이 값으로 한 번 더 좁힌다.
+// empty: 그 줄 자체가 빈 입력창인가. above: 그 줄 위의 상태 줄 자리(backgroundMarker가 보는 범위와 같다).
+export function lastInputLine(screenText) {
+  const all = screenLines(screenText);
+  const bottomStart = Math.max(0, all.length - BOTTOM_LINES);
+  const anchor = all.findLastIndex((line, i) => i >= bottomStart && INPUT_SYMBOL.test(line));
+  if (anchor < 0) return null;
+  const start = Math.min(bottomStart, Math.max(0, anchor - ABOVE_INPUT_LINES));
+  return { empty: CODEX_INPUT.test(all[anchor]) || CLAUDE_INPUT.test(all[anchor]), above: all.slice(start, anchor) };
 }
 
 // 입력 한 번이면 이어가는 멈춤 줄(`resume`: 자동 계속 멈춤·로그인 시간 초과)은 그 줄 아래에 일하는 표시(스피너 줄, 들여쓴 `⎿  Running…`)가
@@ -167,9 +199,7 @@ export function hasOpenQuestion(entries, role, sinceIso) {
   try {
     return waitingLetters(entries, role).some(
       (letter) =>
-        letter.replyStatus === "waiting" &&
-        !letter.notificationOnly &&
-        !letter.systemGenerated &&
+        isAnswerWaiting(letter) &&
         (!Number.isFinite(since) || Date.parse(letter.t) >= since)
     );
   } catch {
@@ -189,19 +219,32 @@ export function hasOpenQuestion(entries, role, sinceIso) {
 //  - 백그라운드 셸 표시: 같은 표시 줄이 이어지는 동안 backgroundGraceMs(30분)까지는 멈춤을 내지 않는다. 지나면 지금처럼 내고
 //    표시가 이어진 시간을 경보에 싣는다. 표시가 사라지면 화면이 바뀐 것이라 빈 입력창 시간은 그때부터 다시 센다.
 //    표시가 이어진 시간은 감시기 메모리에서만 센다(재시작하면 0부터).
+// 살아 있는 같은 PID의 화면만 못 읽은 순회(screen null)는 판단하지 않는다: 앞 상태와 이미 연 경보를 그대로 두고 새로 열지 않는다
+// (assessWaitingCap과 같은 규칙). 다음에 읽힌 화면을 앞 지문과 견주고, 그 사이 PID가 바뀌었으면 0부터 센다.
+// openAlertIds: 지금 열려 있는 경보 id. 판정은 났지만 호출한 쪽이 미룬 멈춤을 못 읽은 순회에 새로 열지 않는 데 쓴다. 없으면 거르지 않는다.
 // held: 백그라운드 표시로 멈춤을 늦추는 중인 세션(호출한 쪽이 같은 화면의 정체 후보에서 빼는 데 쓴다).
 export function assessIdleStop(previousStates, observations, {
   elapsedMs, intervalMs, afterMs = IDLE_STOP_AFTER_MS, tasks = [], entries = [],
   excludedSessions = new Set(), queuedLine = () => null, backgroundGraceMs = BACKGROUND_GRACE_MS,
+  slept = elapsedMs > intervalMs * 3, // assessRoles(watch.mjs)와 같은 뜻
+  openAlertIds = null,
 }) {
   const states = new Map();
   const alerts = [];
   const held = new Set();
-  const slept = elapsedMs > intervalMs * 3;
   const taskOf = new Map(tasks.map((task) => [`kadan-${task.role}`, task]));
   for (const [session, current] of observations) {
     const task = taskOf.get(session);
-    const previous = previousStates.get(session);
+    const before = previousStates.get(session);
+    const samePid = before?.pid == null || String(before.pid) === String(current?.pid);
+    if (task != null && before && current?.alive === true && current.screen == null && samePid
+      && (current.expectedPid == null || String(current.pid) === String(current.expectedPid))) {
+      states.set(session, { ...before, unread: true });
+      if (before.backgroundLine && before.backgroundMs < backgroundGraceMs) held.add(session);
+      if (before.alert && (openAlertIds?.has(before.alert.id) ?? true)) alerts.push(before.alert);
+      continue;
+    }
+    const previous = before?.unread && !samePid ? undefined : before;
     const status = current?.alive === true && current.screen != null ? readStatusLine(current.screen) : null;
     const candidate =
       task != null &&
@@ -217,13 +260,14 @@ export function assessIdleStop(previousStates, observations, {
     // (다시 세면 상한이 없어진다). 일하는 중이 되거나 표시가 사라지면 그때 버린다.
     const marker = task != null && status?.kind === "idle" ? backgroundMarker(current.screen) : null;
     const backgroundMs = !marker ? 0 : previous?.backgroundLine === marker.line ? (previous.backgroundMs ?? 0) + (slept ? 0 : elapsedMs) : 0;
-    states.set(session, { idleMs, digest: candidate ? current.digest : null,
-      ...(marker ? { backgroundLine: marker.line, backgroundMs } : {}) });
+    const state = { idleMs, digest: candidate ? current.digest : null, pid: current?.pid ?? null,
+      ...(marker ? { backgroundLine: marker.line, backgroundMs } : {}) };
+    states.set(session, state);
     // held는 멈춤 후보 여부와 무관하게 "빈 입력창 + 표시 + 상한 전"이다. 후보에서 한 주기 빠진 사이(알림 밀림 등)에
     // 밀려 있던 정체 판정·진행 점검이 유예 안에서 나가지 않게 한다. 후보가 아닌 주기에는 어차피 멈춤이 나지 않는다.
     if (marker && backgroundMs < backgroundGraceMs) { held.add(session); continue; }
     if (candidate && idleMs >= afterMs) {
-      alerts.push({
+      state.alert = {
         id: `idle-stop:${session}:${current.digest}`,
         kind: "멈춤",
         level: "AMBER",
@@ -232,7 +276,8 @@ export function assessIdleStop(previousStates, observations, {
         idleMs,
         tool: status.tool,
         ...(marker ? { backgroundMs, backgroundCount: marker.count } : {}),
-      });
+      };
+      alerts.push(state.alert);
     }
   }
   return { states, alerts, held };

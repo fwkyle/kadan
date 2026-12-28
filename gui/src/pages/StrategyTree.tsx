@@ -3,7 +3,8 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { KIND_LABEL, STATE_LABEL, systemSessions, type MapModel, type Unit, type UnitState } from "../strategy-map";
 import type { LiveSession } from "../status-band";
 import {
-  arrange, buildForest, clip, depotLine, fitText, flatten, harnessName, isBranch, isOpen, isRunning, layoutTree, LONE_KEY, shapeOf, staleKey, stateCounts, TREE,
+  arrange, buildForest, clipUnits, depotLine, fitText, flatten, harnessName, isBranch, isOpen, layoutTree, LONE_KEY,
+  shapeOf, staleKey, stateCounts, TREE,
   type Box, type Cell, type Count, type Forest, type Group, type MoreCell, type TreeNode,
 } from "../strategy-tree";
 
@@ -22,7 +23,7 @@ const fitLine = (full: string, state: string, max: number) => (fitText(full, max
 const sessionLife = (s: LiveSession) => (s.pidState === "match" ? "살아 있음" : "PID 변경 · 확인 필요");
 const unitTitle = (unit: Unit) => `${unit.role} · ${KIND_LABEL[unit.kind]} · ${unitLine(unit)}${unit.alerts ? ` · 경보 ${unit.alerts}건` : ""}`;
 
-// 모양 = 실행 도구, 색 = 상태. 창 없음은 가운데 ✕ 금.
+// 모양 = 실행 도구, 색 = 상태. 세션 사라짐(dead)은 가운데 ✕ 금. 꺼짐(stopped)은 회색만 — 일부러 끈 것이라 ✕를 긋지 않는다.
 function ShapeMark({ harness, state, cx, cy, r }: { harness: string | null; state: UnitState; cx: number; cy: number; r: number }) {
   const shape = shapeOf(harness), cls = `smt-shape sm-s-${state}${shape === "none" ? " smt-nohar" : ""}`, k = r * 0.45;
   return <>
@@ -64,7 +65,8 @@ function UnitBox({ cell, variant, lines, selected, onSelect }: Common & { cell: 
     <rect className="smt-frame" x={x} y={y} width={w} height={h} rx={rx} />
     <ShapeMark harness={harnessName(unit)} state={unit.state} cx={x + (lines ? 16 : 14)} cy={lines ? first - 4 : y + h / 2} r={5.5} />
     {name.map((line, i) => <text key={i} className="smt-t1" x={tx} y={first + i * TREE.LINE}>{line}</text>)}
-    {tail.map((line, i) => <text key={i} className="smt-t2" x={tx} y={first + (name.length + i) * TREE.LINE}>
+    {tail.map((line, i) => <text key={i} x={tx} y={first + (name.length + i) * TREE.LINE}
+      className={i === 0 && unit.state === "sleeping" ? "smt-t2 smt-sleep-word" : "smt-t2"}>
       {fitLine(line, STATE_LABEL[unit.state], w - (lines ? 36 : variant === "director" ? 40 : 30))}</text>)}
     {on && <rect className="smt-sel" x={x - 3} y={y - 3} width={w + 6} height={h + 6} rx={rx + 2} />}
   </g>;
@@ -170,13 +172,16 @@ export function TreeList({ forest, model, sessions, fold, expanded, selected, on
   const pick = (unit: Unit, tag: string) => <button type="button" className={`smt-pick smt-k-${unit.kind}${selected === unit.role ? " smt-on" : ""}`}
     aria-pressed={selected === unit.role} title={unit.role} onClick={() => onSelect(unit.role)}>
     <ShapeIcon harness={harnessName(unit)} state={unit.state} /><span className="smt-nm">{unit.role}</span><span className="smt-tag">{tag}</span></button>;
-  const leaf = (unit: Unit) => <div key={unit.role} className="smt-row smt-leaf">{pick(unit, unitLine(unit))}</div>;
+  // 목록에는 툴팁의 종류 글자가 보이지 않으므로 자유 세션만 줄 안에 종류를 적는다. 다른 역할 줄은 그대로다.
+  const leafTag = (unit: Unit) => (unit.kind === "solo" ? `${KIND_LABEL.solo} · ` : "") + unitLine(unit);
+  const leaf = (unit: Unit) => <div key={unit.role} className="smt-row smt-leaf">{pick(unit, leafTag(unit))}</div>;
   // 감독 줄(가지)은 접지 않고 전부 보인다. 작업자·검수자(잎)는 그림의 한 줄과 같은 순서다(arrange):
   // 살아 있는 것 → "+N 더 보기" → 줄 끝의 "오래된 미확정 N" 묶음(누르면 그 자리에 펼침).
   // 하위 없는 슈퍼감독 묶음(bundle)은 그림처럼 전부를 넘침 대상으로만 본다.
   const kids = (key: string, nodes: TreeNode[], bundle = false) => {
     const branches = bundle ? [] : nodes.filter(isBranch), leaves = (bundle ? nodes : nodes.filter((n) => !isBranch(n))).map((n) => n.unit);
-    const { shown, more, old, oldOpen } = bundle ? { ...clip(leaves, LIST_LIMIT, LIST_KEEP, expanded.has(key), isRunning), old: [], oldOpen: false }
+    const { shown, more, old, oldOpen } = bundle
+      ? { ...clipUnits(leaves, LIST_LIMIT, LIST_KEEP, expanded.has(key)), old: [], oldOpen: false }
       : arrange(leaves, key, LIST_LIMIT, LIST_KEEP, expanded);
     return <>{branches.map(node)}{shown.map(leaf)}
       {more.length > 0 && <button type="button" className="smt-more-row" onClick={() => onMore(key)}>{moreLabel(more.length)}</button>}

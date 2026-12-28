@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {StatementSync} from 'node:sqlite';
 import {AutomaticReview} from '../src/automatic-review.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
-import {createDatabase,writeStorageMarker,appendStream} from '../src/storage.mjs';
+import {createDatabase,writeStorageMarker,appendStream,storagePath,storageVersion} from '../src/storage.mjs';
 import {appendLedger,readLedger,readMailLedger,readTaskLedger,readMailBody,saveMailBody} from '../src/ledger.mjs';
 import {guardedSend} from '../src/cli.mjs';
 import {workCommand} from '../src/work-command.mjs';
@@ -89,6 +91,16 @@ test('자동 최종 통지는 owner가 아닌 슈퍼 수신자의 명시 profile
  assert.equal(notice.role,'test-top');assert.equal(notice.roleProfile,'super');
  assert.match(f.sent.at(-1).message,/next action/);assert.match(f.sent.at(-1).message,/kadan work show test\/automatic/);
  assert.equal(f.works.get(f.key).status,'open');
+});
+
+test('도는 중에 실행 연결이 끊기면 멈추고, 끊어진 업무·실행 주소로 통지를 보내거나 저장하지 않는다',()=>{
+ const f=fixture();f.configure();const execution=f.auto.step(f.key).current.key;
+ const stored=()=>readMailLedger(f.home).filter(e=>e.kind==='send').length,before=[f.sent.length,stored()];
+ f.works.change(f.key,'unlink',{execution},{revision:f.works.get(f.key).revision,by:'test-super',note:'연결 해제'});
+ const s=f.auto.step(f.key);
+ assert.equal(s.status,'exception');assert.match(s.reason,/실행 연결 변경/);
+ assert.deepEqual([f.sent.length,stored()],before);
+ assert.equal(s.notification.status,'unknown');assert.match(s.notification.error.message,/업무와 실행 연결 불일치/);
 });
 
 test('3라운드 경계는 한번 통지, 4라운드는 새 두 세션 확인 후에만 시작',()=>{
@@ -228,4 +240,337 @@ test('exception 뒤 수동 경로 끝까지: 보고 → 완료 확정 → 검수
  assert.throws(()=>resolveWorkMail(f.home,{workKey:f.key,executionKey:own.key}),/연결된 실행이 아닙니다/);
  workCommand(['link',f.key],{revision:f.works.get(f.key).revision,execution:own.key,phase:'review',round:'10',note:'따로 만든 검수 카드 연결'},ctx);
  assert.deepEqual(resolveWorkMail(f.home,{workKey:f.key,executionKey:own.key}),{workKey:f.key,executionKey:own.key});
+});
+
+test('자유 세션(solo)에는 자동 전달 실행을 배정하지 않는다: 실행·발령이 생기지 않는다',()=>{
+ // 통지 수신자(--notify, 기본은 업무 책임자)도 받지 않는다(1차 검수 재현: 통지가 업무 연결을 달고 solo에게 갔다).
+ for(const role of ['test-worker','test-reviewer','test-super']){
+  const f=fixture();
+  appendLedger({kind:'start',role,session:`kadan-${role}`,floor:'tmux',panePid:f.pids[role],cmd:'codex --model test-model',roleProfile:'solo'},f.home);
+  const before=[f.works.get(f.key).executions.length,f.cards.listSummaries().length,f.works.get(f.key).revision];
+  assert.throws(()=>f.configure(),e=>e.code==='KADAN_SOLO_REFUSED'&&e.exitCode===2
+   &&e.message.includes(`자유 세션(solo) ${role}에게는 자동 전달 ${role==='test-super'?'통지를 보낼':'담당을 맡길'} 수 없다`),role);
+  assert.equal(f.auto.get(f.key),null,'설정을 저장하지 않는다');
+  assert.deepEqual([f.works.get(f.key).executions.length,f.cards.listSummaries().length,f.works.get(f.key).revision],before);
+  assert.deepEqual(f.sent,[]);
+ }
+});
+
+// 살아 있는 역할에 kadan start를 다시 친 기록: 명령·모델이 없고 폴더·시각이 다르다(PID는 그대로).
+const retype=(f,role,extra={})=>appendLedger({kind:'start',role,session:`kadan-${role}`,floor:'tmux',panePid:f.pids[role],cwd:'/retyped',...extra},f.home);
+const launch=(f,role,pid,cmd,extra={})=>{f.pids[role]=pid;appendLedger({kind:'start',role,session:`kadan-${role}`,floor:'tmux',panePid:pid,cmd,...extra},f.home);};
+const stop=(f,role)=>appendLedger({kind:'stop',role,session:`kadan-${role}`},f.home);
+
+test('자기 검수 거절: 모델을 -m으로 적었거나 start를 다시 쳐도 띄운 명령의 계열로 막는다',()=>{
+ const same='codex -m gpt-6-sol',other='claude --model claude-opus-5-5';
+ const cases={
+  '-m으로 적음':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',same);},true],
+  '작업자를 다시 침':[f=>{launch(f,'test-worker','1',same,{model:'gpt-6-sol'});retype(f,'test-worker');launch(f,'test-reviewer','2',same,{model:'gpt-6-sol'});},true],
+  '검수자를 다시 침(-m)':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',same);retype(f,'test-reviewer');retype(f,'test-reviewer');},true],
+  '다른 계열을 다시 침':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',other);retype(f,'test-reviewer');},false],
+  // 다른 세대의 모델은 빌리지 않는다. 띄운 기록에서도 모르면 모름이라 막지 않는다.
+  'stop 뒤 명령 없는 start':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',same);stop(f,'test-reviewer');retype(f,'test-reviewer');},false],
+  'PID가 바뀐 명령 없는 start':[f=>{launch(f,'test-worker','1',same);launch(f,'test-reviewer','2',same);f.pids['test-reviewer']='3';retype(f,'test-reviewer');},false],
+ };
+ for(const [name,[prepare,refused]] of Object.entries(cases)){
+  const f=fixture();prepare(f);
+  if(refused)assert.throws(()=>f.configure(),/같은 계열\(gpt\)/,name);
+  else assert.equal(f.configure().status,'ready',name);
+ }
+});
+
+test('자동 전달 중 start를 다시 쳐도 이어 가고, 세대가 바뀌면 멈춘다',()=>{
+ for(const role of ['test-worker','test-reviewer','test-super']){
+  const f=fixture();f.configure();f.auto.step(f.key);retype(f,role);
+  assert.equal(f.finish('implemented').phase,'review',role);
+ }
+ const changed={
+  'stop 뒤 새 start(PID 우연 일치)':f=>{stop(f,'test-worker');launch(f,'test-worker',f.pids['test-worker'],'codex --model test-model');},
+  'stop 뒤 명령 없는 start(PID 우연 일치)':f=>{stop(f,'test-worker');retype(f,'test-worker');},
+  'PID 변경':f=>launch(f,'test-worker','20001','codex --model test-model'),
+ };
+ for(const [name,act] of Object.entries(changed)){
+  const f=fixture(),before=f.configure().identities.worker.start;
+  retype(f,'test-worker');assert.equal(f.auto.identity('test-worker').start,before,name);
+  act(f);assert.notEqual(f.auto.identity('test-worker').start,before,name);
+  const s=f.auto.step(f.key);assert.equal(s.status,'exception',name);assert.match(s.reason,/시작 세대 변경/,name);
+ }
+});
+
+test('감독 인계: 확정 전에는 선임만, 확정 뒤에는 후임만 설정·실행하고 기본 통지 수신자도 후임이다',()=>{
+ const f=fixture(),as=by=>new AutomaticReview({...f.context,by});
+ const settings=()=>({revision:f.works.get(f.key).revision,implementation:'test/implementation',
+  review:'test/review',worker:'test-worker',reviewer:'test-reviewer'});
+ const phase=name=>appendLedger({kind:'handover',phase:name,handoverId:'h-1',
+  from:'test-super',to:'test-super-2',taskIds:[]},f.home);
+ f.start('test-super-2','10004');phase('prepared');phase('accepted');
+ assert.throws(()=>as('test-super-2').configure(f.key,settings()),/책임 감독이 자동 전달을 설정/);
+ phase('transferred');
+ assert.throws(()=>as('test-super').configure(f.key,settings()),/책임 감독이 자동 전달을 설정/);
+ assert.equal(as('test-super-2').configure(f.key,settings()).identities.notify.role,'test-super-2');
+ assert.throws(()=>as('test-super').step(f.key),/책임 감독이 전달 프로그램을 실행/);
+ assert.equal(as('test-super-2').step(f.key).status,'waiting');
+ assert.equal(f.works.get(f.key).owner,'test-super');
+});
+
+test('자동 전달이 도는 중에 감독을 인계해도 업무 범위 변경으로 멈추지 않고 후임이 이어서 돌린다',()=>{
+ const f=fixture();f.configure();assert.equal(f.auto.step(f.key).status,'waiting');
+ f.start('test-super-2','10004');
+ appendLedger({kind:'handover',phase:'transferred',handoverId:'h-1',
+  from:'test-super',to:'test-super-2',taskIds:[]},f.home);
+ f.report();f.done();
+ const s=new AutomaticReview({...f.context,by:'test-super-2'}).step(f.key);
+ assert.equal(s.status,'waiting',s.reason);assert.equal(s.phase,'review');
+});
+
+// ---- 자동 전달 도중 감독 인계(TODO-949): 최종 통지 수신자와 업무 차례 검사 ----
+// 실제 swap처럼 확정(transferred)을 먼저 적고 선임을 끈다.
+const handover=(f,from,to,...phases)=>{for(const phase of phases)appendLedger({kind:'handover',phase,
+ handoverId:`h-${from}-${to}`,from,to,taskIds:[]},f.home);};
+const leave=(f,role)=>{delete f.pids[role];stop(f,role);};
+const swap=(f,from,to,pid)=>{f.start(to,pid);handover(f,from,to,'prepared','accepted','transferred');leave(f,from);handover(f,from,to,'complete');};
+const SWAPS={
+ '인계 없음':[()=>{},'test-super'],
+ '진행 중(prepared)':[f=>{f.start('test-super-2','10004');handover(f,'test-super','test-super-2','prepared');},'test-super'],
+ '진행 중(accepted)':[f=>{f.start('test-super-2','10004');handover(f,'test-super','test-super-2','prepared','accepted');},'test-super'],
+ '되돌림(aborted)':[f=>{f.start('test-super-2','10004');handover(f,'test-super','test-super-2','prepared','accepted','aborted');},'test-super'],
+ '확정':[f=>swap(f,'test-super','test-super-2','10004'),'test-super-2'],
+ '연쇄 A→B→C':[f=>{swap(f,'test-super','test-super-2','10004');swap(f,'test-super-2','test-super-3','10005');},'test-super-3'],
+ '왕복 A→B→A':[f=>{swap(f,'test-super','test-super-2','10004');swap(f,'test-super-2','test-super','10006');},'test-super'],
+};
+const notices=f=>f.sent.filter(e=>e.message.includes('자동 전달 결과:')).map(e=>e.name.slice(6));
+const turn=(f,turnOwner,by)=>f.works.change(f.key,'update',{turnOwner},{revision:f.works.get(f.key).revision,by,note:'차례'});
+// 결과를 보고하고 그때의 책임 감독이 한 걸음 돌린다.
+const advance=(f,by,outcome)=>{f.report(outcome);f.done();return new AutomaticReview({...f.context,by}).step(f.key);};
+for(const [name,[act,owner]] of Object.entries(SWAPS))test(`자동 전달 도중 인계 ${name}: 최종 통지는 ${owner}에게 한 번`,()=>{
+ const f=fixture();f.configure();f.auto.step(f.key);act(f);
+ assert.equal(advance(f,owner,'implemented').phase,'review');
+ const s=advance(f,owner,'pass');
+ assert.equal(s.status,'pass',s.reason);
+ assert.deepEqual([s.notification.status,notices(f)],['sent',[owner]],JSON.stringify(s.notification));
+ new AutomaticReview({...f.context,by:owner}).step(f.key);
+ assert.deepEqual(notices(f),[owner],'다시 돌려도 한 번');
+});
+for(const [name,[act,owner]] of Object.entries(SWAPS))test(`자동 전달 도중 인계 ${name}: 업무 차례가 ${owner}이면 이어 간다`,()=>{
+ const f=fixture();f.configure();f.auto.step(f.key);act(f);turn(f,owner,owner);
+ const s=advance(f,owner,'implemented');
+ assert.deepEqual([s.status,s.phase],['waiting','review'],s.reason);
+});
+test('자동 전달 도중 인계: 확정 전 후임·인계와 무관한 역할이 차례를 쥐면 지금처럼 멈춘다',()=>{
+ for(const [name,holder] of [['진행 중(accepted)','test-super-2'],['되돌림(aborted)','test-super-2'],['확정','다른담당'],
+  ['연쇄 A→B→C','test-super-2'],['왕복 A→B→A','test-super-2']]){
+  const f=fixture();f.configure();f.auto.step(f.key);const [act,owner]=SWAPS[name];act(f);turn(f,holder,owner);
+  const s=advance(f,owner,'implemented');
+  assert.equal(s.status,'exception',name);assert.match(s.reason,/다른 담당이 업무 차례를 점유/,name);
+ }
+});
+test('자동 전달 통지: 따로 지정한 수신자도 자기 인계를 따라가고, 설정보다 앞선 인계는 따라가지 않는다',()=>{
+ const f=fixture();f.start('test-top','20003');
+ handover(f,'test-top','예전-후임','transferred');
+ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5); // 설정 시각이 앞선 인계보다 뒤가 되게
+ f.configure({notify:'test-top'});f.auto.step(f.key);
+ assert.equal(advance(f,'test-super','implemented').phase,'review');
+ swap(f,'test-top','test-top-2','20004');turn(f,'test-top-2','test-super');
+ const s=advance(f,'test-super','pass');
+ assert.deepEqual([s.status,s.notification.status,notices(f)],['pass','sent',['test-top-2']],s.reason);
+});
+test('자동 전달 통지: 후임이 자유 세션이거나 확인되지 않은 프로세스이거나 전송 직전 바뀌면 보내지 않는다',()=>{
+ const cases={
+  'solo 후임':f=>{swap(f,'test-super','test-super-2','10004');
+   appendLedger({kind:'start',role:'test-super-2',session:'kadan-test-super-2',floor:'tmux',panePid:'10004',cmd:'codex',roleProfile:'solo'},f.home);},
+  '원장에 없는 PID':f=>{swap(f,'test-super','test-super-2','10004');f.pids['test-super-2']='77777';},
+  '후임 세션 없음':f=>{swap(f,'test-super','test-super-2','10004');delete f.pids['test-super-2'];},
+  '전송 직전 PID 변경':f=>{swap(f,'test-super','test-super-2','10004');
+   f.before(({role})=>{if(role==='test-super-2')f.pids['test-super-2']='77777';});},
+  '전송 직전 인계 확정':f=>{f.start('test-super-2','10004');
+   f.before(({role})=>{if(role==='test-super')handover(f,'test-super','test-super-2','transferred');});},
+ };
+ for(const [name,act] of Object.entries(cases)){
+  const f=fixture();f.configure();f.auto.step(f.key);assert.equal(f.finish('implemented').phase,'review');
+  act(f);f.report('pass');f.done();
+  const s=new AutomaticReview({...f.context,by:'사람'}).step(f.key);
+  assert.deepEqual([s.status,s.notification.status,notices(f)],['pass','unknown',[]],name);
+ }
+});
+test('첫 설정 전에 제3자가 차례를 쥐고 있으면 저장소 오류가 아니라 차례 점유로 거절한다(a31cf522-1)',()=>{
+ const f=fixture();turn(f,'다른-감독','test-super');
+ assert.throws(()=>f.configure(),/다른 담당이 업무 차례를 점유/);
+ assert.equal(f.auto.get(f.key),null,'설정은 저장되지 않는다');
+ turn(f,'test-super','test-super');assert.equal(f.configure().status,'ready');
+});
+test('다음 블록의 새 통지 수신자가 설정 전에 했던 인계로는 제3자의 차례 점유가 풀리지 않는다(a31cf522-1)',()=>{
+ const f=fixture();f.start('top1','20011');f.start('old-top','20012');
+ handover(f,'top1','old-top','transferred');
+ f.configure();f.auto.step(f.key);
+ for(const outcome of ['implemented','changes','implemented','changes','implemented','changes'])f.finish(outcome);
+ assert.equal(f.auto.get(f.key).status,'boundary');
+ f.start('test-worker-2','20001');f.start('test-reviewer-2','20002');
+ const next=()=>f.configure({nextBlock:true,worker:'test-worker-2',reviewer:'test-reviewer-2',notify:'top1'});
+ turn(f,'old-top','test-super');
+ assert.throws(next,/다른 담당이 업무 차례를 점유/);
+ turn(f,'top1','test-super');assert.equal(next().block,2);
+});
+
+// ---- 원장 재사용(12-27 F01): 원장이 그대로면 앞서 읽은 것을 다시 쓰고, 한 줄이라도 붙으면 새로 읽는다 ----
+// 원장 전체 읽기 횟수: readLedger만 우편 영역을 순번 순서로 통째로 읽는다. onRead는 그 읽기가 도는 도중에 불린다.
+function countLedgerReads(t,fn,onRead=()=>{}){
+ let count=0;const original=StatementSync.prototype.iterate;
+ const mocked=t.mock.method(StatementSync.prototype,'iterate',function(...args){
+  if(args.at(-1)==='mail/events.jsonl'){count++;onRead(count);}
+  return original.apply(this,args);
+ });
+ try{fn();return count;}finally{mocked.mock.restore();}
+}
+// 다른 프로세스가 원장에 한 줄 붙인다(같은 프로세스의 열린 연결을 함께 쓰지 않는다).
+const appendElsewhere=(f,entry)=>{
+ const script=`import {appendLedger} from ${JSON.stringify(new URL('../src/ledger.mjs',import.meta.url).href)};`
+  +`appendLedger(${JSON.stringify(entry)},${JSON.stringify(f.home)});`;
+ const p=spawnSync(process.execPath,['--input-type=module','-e',script],{encoding:'utf8',timeout:20000});
+ assert.equal(p.status,0,p.stderr);
+};
+const freshEntries=f=>new AutomaticReview(f.context).entries();
+const note=(role,extra={})=>({kind:'stop',role,session:`kadan-${role}`,...extra});
+const doneElsewhere=(f,result)=>appendElsewhere(f,
+ {kind:'done',role:'test-worker',taskId:f.auto.get(f.key).current.key.split('/')[1],result});
+const otherTask=(f,role)=>appendElsewhere(f,
+ {kind:'send',role,session:`kadan-${role}`,taskId:'other-task',by:'test-super'});
+// 끄고 새로 띄웠는데 PID가 우연히 같다.
+const relaunch=(f,role)=>{
+ appendElsewhere(f,note(role));
+ appendElsewhere(f,{kind:'start',role,session:`kadan-${role}`,floor:'tmux',panePid:f.pids[role],
+  cmd:'codex --model test-model'});
+};
+// 발령을 마치고 완료를 기다리며, 원장을 이미 한 번 읽어 둔 상태.
+const waiting=()=>{
+ const f=fixture();f.configure();
+ assert.equal(f.auto.step(f.key).status,'waiting');f.auto.step(f.key);
+ return f;
+};
+
+test('완료를 기다리는 동안 원장이 그대로면 원장 전체를 다시 읽지 않는다',t=>{
+ const f=fixture();f.configure();f.auto.step(f.key);
+ appendLedger(note('무관한-역할'),f.home);
+ const step=()=>assert.equal(f.auto.step(f.key).status,'waiting');
+ assert.equal(countLedgerReads(t,step),1,'줄이 붙은 뒤 한 걸음은 한 번만 읽는다');
+ assert.equal(countLedgerReads(t,()=>{step();step();step();}),0,'그대로면 다시 읽지 않는다');
+ appendLedger(note('무관한-역할'),f.home);
+ assert.equal(countLedgerReads(t,()=>{step();step();}),1,'한 줄 붙으면 한 번 새로 읽는다');
+ assert.deepEqual(f.auto.entries(),freshEntries(f));
+});
+
+test('원장 재사용: 구현→검수→수정→PASS 내내 새로 읽은 원장과 같다',()=>{
+ const f=fixture(),same=when=>assert.deepEqual(f.auto.entries(),freshEntries(f),when);
+ f.configure();same('설정');f.auto.step(f.key);same('발령');
+ for(const outcome of ['implemented','changes','implemented','pass']){
+  f.auto.step(f.key);f.report(outcome);same('보고');f.done();same('완료');f.auto.step(f.key);same(outcome);
+ }
+ // 다른 저장소에 같은 짧은 ID의 카드가 생기면 원장 줄은 그대로여도 주소 해석이 바뀐다.
+ const id=f.auto.get(f.key).current.key.split('/')[1];
+ f.cards.create({repo:'other',id,repoPath:f.home,body:'# 같은 짧은 ID'});
+ same('짧은 ID 중복');
+});
+
+test('원장 재사용: 기다리는 동안 다른 프로세스가 붙인 완료·세대 변경·다른 발령을 놓치지 않는다',()=>{
+ const cases={
+  '완료 ok':[f=>{f.report();doneElsewhere(f,'ok');},
+   s=>assert.deepEqual([s.status,s.phase],['waiting','review'],s.reason)],
+  '완료 failed':[f=>doneElsewhere(f,'failed'),
+   s=>assert.match(s.reason,/실행 자체 실패/)],
+  '작업자 stop':[f=>appendElsewhere(f,note('test-worker')),s=>assert.match(s.reason,/시작 기록 확인 불가: test-worker/)],
+  '검수자 새 세대(같은 PID)':[f=>relaunch(f,'test-reviewer'),
+   s=>assert.match(s.reason,/시작 세대 변경: test-reviewer/)],
+  '검수자에게 다른 발령':[f=>otherTask(f,'test-reviewer'),
+   s=>assert.match(s.reason,/다른 미완료 발령이 담당을 점유: other-task/)],
+  '검수자에게 다른 실행 배정':[f=>{
+   f.cards.create({repo:'test',id:'other-run',repoPath:f.home,body:'# 다른 실행'});
+   f.cards.update('test/other-run',{status:'assigned',scope:'다른 범위',board:'test',role:'test-reviewer',
+    rallyId:'other',rallyTitle:'다른 업무',rallyRound:'1',rallyStep:'review'},{revision:1,note:'배정'});
+  },s=>assert.match(s.reason,/다른 실행이 담당을 점유: test\/other-run/)],
+ };
+ for(const [name,[act,check]] of Object.entries(cases)){
+  const f=waiting();act(f);const s=f.auto.step(f.key);
+  try{check(s);}catch(e){e.message=`${name}: ${e.message}`;throw e;}
+ }
+});
+
+test('원장 재사용: 읽는 도중 다른 프로세스가 붙인 줄은 다음 읽기에서 보인다',t=>{
+ const f=waiting(),late=()=>f.auto.entries().some(e=>e.role==='늦은-역할');
+ appendLedger(note('무관한-역할'),f.home); // 다음 읽기가 새로 읽게 한다
+ let during;
+ countLedgerReads(t,()=>{during=late();},n=>{if(n===1)appendElsewhere(f,note('늦은-역할'));});
+ assert.equal(during,false,'이미 시작한 읽기에는 보이지 않는다');
+ assert.equal(late(),true,'읽은 뒤의 번호를 붙여 두면 여기서 놓친다');
+});
+
+test('원장 재사용: 발령 예약 뒤 전송 직전에 붙은 줄이 있으면 보내지 않는다',()=>{
+ const cases={
+  '다른 발령 점유':[f=>otherTask(f,'test-worker'),/다른 미완료 발령/],
+  '세대 변경(같은 PID)':[f=>relaunch(f,'test-worker'),/시작 세대 변경/],
+ };
+ for(const [name,[act,reason]] of Object.entries(cases)){
+  const f=fixture();f.configure();
+  f.before(({taskId})=>{if(taskId)act(f);});
+  const s=f.auto.step(f.key);
+  assert.equal(s.status,'exception',name);assert.match(s.reason,reason,name);
+  assert.equal(f.sent.filter(e=>e.name==='kadan-test-worker').length,0,name);
+ }
+});
+
+test('원장 재사용: 되돌린 쓰기 안에서 읽은 것은 번호가 같아져도 쓰지 않는다',()=>{
+ const f=waiting(),roles=()=>f.auto.entries().map(e=>e.role);
+ assert.throws(()=>f.auto.locked(()=>{
+  appendLedger(note('취소된-역할'),f.home);
+  assert.ok(roles().includes('취소된-역할'),'잠금 안에서는 자기가 붙인 줄이 보인다');
+  throw new Error('되돌림');
+ }),/되돌림/);
+ appendElsewhere(f,note('실제-역할')); // 되돌린 줄과 같은 번호를 쓴다
+ assert.ok(roles().includes('실제-역할'));assert.ok(!roles().includes('취소된-역할'));
+});
+
+test('원장 재사용: DB 파일이 바뀌면 마지막 번호가 같아도 새로 읽는다',()=>{
+ const f=waiting(),file=storagePath(f.home),other=path.join(f.home,'other.sqlite');
+ fs.copyFileSync(file,other);
+ appendLedger(note('원래-역할'),f.home);
+ assert.ok(f.auto.entries().some(e=>e.role==='원래-역할'));
+ const version=storageVersion(f.home),kept=path.join(f.home,'kept.sqlite');
+ fs.renameSync(file,kept);fs.renameSync(other,file);
+ appendLedger(note('교체-역할'),f.home);
+ assert.equal(storageVersion(f.home),version,'번호만으로는 구별되지 않는 교체여야 한다');
+ const roles=f.auto.entries().map(e=>e.role);
+ assert.ok(roles.includes('교체-역할'));assert.ok(!roles.includes('원래-역할'));
+});
+
+test('원장 재사용: 파일 식별값이나 마지막 번호를 모르면 매번 새로 읽는다',t=>{
+ const f=waiting(),twice=()=>countLedgerReads(t,()=>{f.auto.entries();f.auto.entries();});
+ assert.equal(twice(),0);
+ const stat=fs.statSync;
+ const noIdentity=t.mock.method(fs,'statSync',(file,...rest)=>{
+  if(file===storagePath(f.home))throw new Error('식별값 확인 불가');
+  return stat(file,...rest);
+ });
+ assert.equal(twice(),2,'식별값');noIdentity.mock.restore();
+ const get=StatementSync.prototype.get;
+ const noVersion=t.mock.method(StatementSync.prototype,'get',function(...args){
+  if(this.sourceSQL.includes('max(rowid)'))throw new Error('번호 확인 불가');
+  return get.apply(this,args);
+ });
+ assert.equal(twice(),2,'마지막 번호');noVersion.mock.restore();
+ assert.equal(twice(),1,'다시 알게 되면 한 번 읽고 재사용한다');
+});
+
+test('원장 재사용: 손상 줄이 생기면 앞서 읽은 것을 쓰지 않고 멈추며 손상 결과를 남겨 두지 않는다',()=>{
+ const f=waiting();f.auto.entries();
+ appendStream(f.home,'ledger.jsonl',{broken:'손상 줄'});
+ for(let i=0;i<2;i++)assert.throws(()=>f.auto.entries(),/원장 손상: 자동 전달 중단/);
+ const s=f.auto.step(f.key);assert.equal(s.status,'exception');assert.match(s.reason,/원장 손상: 자동 전달 중단/);
+});
+
+test('원장 재사용: 원장이 그대로여도 카드 파일(card.md) 변경은 다음 걸음에서 잡는다',()=>{
+ for(const [name,target,reason] of [['원본',()=>'test/implementation',/원본 카드 범위 변경/],
+  ['현재 실행',f=>f.auto.get(f.key).current.key,/현재 실행 보류·취소·범위·담당 변경/]]){
+  const f=waiting(),version=storageVersion(f.home);
+  fs.appendFileSync(f.cards.get(target(f)).path,'\n몰래 바꾼 범위');
+  assert.equal(storageVersion(f.home),version);
+  const s=f.auto.step(f.key);assert.equal(s.status,'exception',name);assert.match(s.reason,reason,name);
+ }
 });

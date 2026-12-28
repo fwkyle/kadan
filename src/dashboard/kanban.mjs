@@ -4,10 +4,18 @@ import { isExecution } from "../human-brief.mjs";
 import { effectiveWorkOwner } from "../handover-state.mjs";
 import { superProfiles } from "../super-role.mjs";
 import { buildKanban } from "../dashboard-kanban.mjs";
+import { listFactsOf } from "../card-list-facts.mjs";
 import { repoOfRow, repoOfDecision } from "./repo-view.mjs";
+import { ledgerEntries } from "./shared.mjs";
+
+// 마지막 상태·담당 변경 시각. 카드 목록이 이미 든 사실에서 읽는다(이력을 다시 읽지 않는다). 모르면 null.
+const changedAtOf = (card) => {
+  const at = card ? (card.watchHistorySummary ?? listFactsOf(card).center).changedAt : null;
+  return at > 0 ? new Date(at).toISOString() : null;
+};
 
 export function kanbanData(snapshot, url, stamp, m) {
-  const entries = snapshot.entries ?? [];
+  const entries = ledgerEntries(snapshot);
   const works = (registeredCenterWorks(snapshot).works ?? []).map((w) => ({ ...w, owner: effectiveWorkOwner(w, entries) }));
   const profiles = snapshot.ledgerLines === null ? null : superProfiles(entries);
   const executions = m.rows.filter((r) => r.kind !== "work");
@@ -19,7 +27,8 @@ export function kanbanData(snapshot, url, stamp, m) {
   const inRepo = (r) => !repo || repoOfRow(r) === repo;
   const decisions = snapshot.decisionError ? null : snapshot.decisions ?? [];
   const kanban = buildKanban({
-    rows: executions.filter(isExecution).filter(inRepo),
+    rows: executions.filter(isExecution).filter(inRepo)
+      .map((r) => ({ ...r, changedAt: changedAtOf(m.byKey.get(r.key)) })),
     // 조율 카드는 판에 올리지 않지만 열린 결정의 출처로는 찾아야 한다.
     lookup: executions,
     works: works.filter(inRepo),

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {
   alertHeadline, alertText, assessProcesses, collectProcesses, exceededSignals, parseEtime, parsePs, processThresholds, DEFAULT_THRESHOLDS, DIRECT_GROUP, createProcessCache,
 } from '../src/process-watch.mjs';
@@ -479,4 +480,55 @@ test('경보가 없을 때 짧게 넘으면 0건(새로 여는 데는 지속 조
   r = assessProcesses(r.state, nodes(29), t, 6 * MIN);
   r = assessProcesses(r.state, nodes(31), t, 12 * MIN);
   assert.deepEqual(r.alerts, []);
+});
+
+// ── 12-27 F03 ── Linux의 Node 24는 comm이 node가 아니라 MainThread(뒤 버전은 node-MainThread)로 나온다.
+// 실행 파일은 늘 가짜로 준다(Linux CI에서 가짜 PID로 실제 /proc을 읽지 않게).
+const threadPs = (names) => [`100 1 1000 05:00:00 /usr/bin/tmux`, `200 100 1000 05:00:00 bash`,
+  ...names.map((name, i) => `${1000 + i} 200 1000 05:00:00 ${name}`)].join('\n');
+const collectThreads = (names, options) => collectProcesses(
+  fakeSpawn({tmux: {status: 0, stdout: '100 s 200\n'}, ps: {status: 0, stdout: threadPs(names)}}), {socket: 'k', ...options});
+const linux = (exe) => ({platform: 'linux', readExe: typeof exe === 'function' ? exe : () => exe});
+
+test('12-27 F03 Linux에서 MainThread로 나온 Node 프로세스를 node로 세고 개수 경보가 열린다', () => {
+  for (const exe of ['/home/u/.nvm/versions/node/v24.1.0/bin/node', '/usr/bin/node (deleted)']) {
+    const snapshot = collectThreads(['MainThread', 'node-MainThread', 'node', 'MainThread'], linux(exe));
+    assert.equal(snapshot.kinds.node, 4, exe);
+    assert.ok(snapshot.sessions[0].big.every(proc => ['node', 'bash'].includes(proc.name)), JSON.stringify(snapshot.sessions[0].big));
+    const limits = {...DEFAULT_THRESHOLDS, node: 3};
+    const first = assessProcesses(null, snapshot, limits, 0);
+    const later = assessProcesses(first.state, snapshot, limits, limits.processSustainMin * 60_000);
+    assert.deepEqual(later.alerts.map(a => a.signals), [['node']]);
+    assert.match(later.alerts[0].headline, /그 아래 node 프로세스 4개 \/ 기준 3개/);
+  }
+});
+
+test('12-27 F03 node가 아닌 프로그램의 MainThread는 node로 세지 않는다', () => {
+  for (const exe of ['/usr/bin/python3.14', '/opt/app/node/bin/other', '/opt/nodemon'])
+    assert.equal(collectThreads(['MainThread', 'node-MainThread'], linux(exe)).kinds.node, 0, exe);
+  // 실행 파일을 못 읽으면(끝난 프로세스·권한) 이름에 node가 적힌 것만 센다. 못 읽어도 수집은 실패하지 않는다.
+  const unreadable = linux(() => { throw Object.assign(new Error('EACCES'), {code: 'EACCES'}); });
+  const snapshot = collectThreads(['MainThread', 'node-MainThread'], unreadable);
+  assert.equal(snapshot.ok, true);
+  assert.equal(snapshot.kinds.node, 1);
+  assert.deepEqual(snapshot.sessions[0].big.map(proc => proc.name).sort(), ['MainThread', 'bash', 'node']);
+});
+
+test('12-27 F03 실행 파일은 Linux의 MainThread 행에만 읽고, macOS에서는 읽지 않고 분류도 그대로다', () => {
+  const read = [];
+  const readExe = pid => { read.push(pid); return '/usr/bin/node'; };
+  collectThreads(['node', 'MainThread', 'claude', 'node-MainThread'], {platform: 'linux', readExe});
+  assert.deepEqual(read, [1001, 1003]);
+  read.length = 0;
+  const mac = collectThreads(['/opt/homebrew/bin/node', 'MainThread', 'node-MainThread'], {platform: 'darwin', readExe});
+  assert.deepEqual([mac.kinds.node, mac.kinds['기타'], read], [1, 3, []]);
+});
+
+test('12-27 F03 실제 Linux에서 지금 이 node 프로세스가 node로 잡힌다', {skip: process.platform !== 'linux' && 'Linux 전용'}, () => {
+  const panes = `${process.pid} s ${process.pid}\n`;
+  const snapshot = collectProcesses((command, args, options) => (command === 'tmux'
+    ? {status: 0, stdout: panes} : spawnSync(command, args, options)), {socket: 'k'});
+  assert.equal(snapshot.ok, true, snapshot.reason);
+  assert.ok(snapshot.kinds.node >= 1, JSON.stringify(snapshot.kinds));
+  assert.ok(snapshot.sessions[0].big.some(proc => proc.pid === process.pid && proc.name === 'node'), JSON.stringify(snapshot.sessions));
 });

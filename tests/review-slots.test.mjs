@@ -3,10 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import {registerHooks} from 'node:module';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {slotCommand} from '../src/review-slots.mjs';
 import {CardStore} from '../src/card-store.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {startDigest} from '../src/secretary-resume.mjs';
 
 const env = {...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null'};
 function git(cwd, ...args) {
@@ -113,6 +116,202 @@ test('버려진 임차(세션 없음·너무 오래됨)는 회수하고 그렇�
   const later = () => Date.now() + 2 * 3600_000;
   const aged = await run(f, ['acquire', f.repo], {for: 'card-c', 'no-wait': true}, {now: later});
   assert.deepEqual(aged.reclaimed.map(r => r.reason), ['1시간 초과']);
+});
+
+// 다시 띄운 역할의 임차(12-28 F05). 격리 홈의 실제 원장에 start·stop을 쓰고 세션 PID만 가짜로 준다.
+// restartOf는 restart.mjs처럼 전체 읽기(readLedger)로 읽은 마지막 start의 지문이다. 좁은 읽기의 지문과 다르면 시험이 실패한다.
+function roleWorld(f, {slots = 2, hours = 12} = {}) {
+  fs.writeFileSync(path.join(f.home, 'resource-limits.json'), JSON.stringify({reviewSlots: slots, leaseMaxHours: hours}));
+  const sessions = new Map();
+  const floor = {alive: s => sessions.has(s), pid: s => sessions.get(s) ?? null};
+  const of = role => ({role, session: `kadan-${role}`});
+  const world = {
+    sessions, extra: {floor, sessionName: role => `kadan-${role}`},
+    digest: role => startDigest(readLedger(f.home).findLast(e => e.kind === 'start' && e.role === role)),
+    start(role, pid, extra = {}) {
+      sessions.set(`kadan-${role}`, String(pid));
+      appendLedger({kind: 'start', floor: 'tmux', ...of(role), by: '사람', cmd: 'claude --model fixture', panePid: String(pid), ...extra}, f.home);
+    },
+    // 살아 있는 세션에 kadan start를 다시 친 기록: 명령이 없고 PID가 그대로다.
+    retype(role) { world.start(role, sessions.get(`kadan-${role}`), {cmd: undefined, reused: true}); },
+    stop(role, extra = {}) {
+      sessions.delete(`kadan-${role}`);
+      appendLedger({kind: 'stop', ...of(role), by: '사람', ...extra}, f.home);
+    },
+    restart(role, pid, extra = {}) {
+      const restartOf = world.digest(role);
+      world.stop(role, {restart: true});
+      world.start(role, pid, {restartOf, ...extra});
+    },
+    acquire: (name, flags = {}) => run(f, ['acquire', f.repo], {for: name, 'no-wait': true, ...flags}, world.extra),
+    slots: async (more = {}) => (await run(f, ['status', f.repo], {}, {...world.extra, ...more})).pools[0].slots,
+  };
+  return world;
+}
+
+test('kadan restart로 다시 띄운 역할의 임차는 회수하지 않고 다른 빈 자리를 준다; 빈 자리가 없으면 모두 사용 중', async () => {
+  const f = fixture(), w = roleWorld(f);
+  w.start('r-검수자', 41);
+  const mine = await w.acquire('card-a', {role: 'r-검수자'});
+  w.restart('r-검수자', 42);
+  const other = await w.acquire('card-b');
+  assert.deepEqual([other.slot, other.reclaimed], ['slot-2', undefined]);
+  assert.equal('reclaimable' in (await w.slots())[0], false);
+  await assert.rejects(w.acquire('card-c'), e => e.exitCode === 3 && /검수 자리 모두 사용 중/.test(e.message));
+  assert.equal((await w.slots())[0].for, 'card-a');
+  assert.equal(git(mine.path, 'rev-parse', 'HEAD'), mine.sha);
+});
+
+test('restart를 두 번 거쳐도, 사이에 살아 있는 세션에 start를 다시 쳐도 임차가 이어진다', async () => {
+  const f = fixture(), w = roleWorld(f, {slots: 1});
+  w.start('r-검수자', 41);
+  await w.acquire('card-a', {role: 'r-검수자'});
+  w.restart('r-검수자', 42);
+  w.retype('r-검수자'); // 다음 restartOf는 이 기록의 지문이다(restart.mjs는 마지막 start의 지문을 적는다)
+  assert.equal('reclaimable' in (await w.slots())[0], false);
+  w.restart('r-검수자', 43);
+  await assert.rejects(w.acquire('card-b'), e => e.exitCode === 3);
+  assert.equal('reclaimable' in (await w.slots())[0], false);
+});
+
+test('빌리기 전에 이미 다시 띄운 세대, 빌린 뒤 start를 다시 친 세대도 restart로 이어진다', async () => {
+  const f = fixture(), w = roleWorld(f, {slots: 1});
+  w.start('r-검수자', 41);
+  w.restart('r-검수자', 42);
+  await w.acquire('card-a', {role: 'r-검수자'});
+  w.retype('r-검수자');
+  w.restart('r-검수자', 43);
+  await assert.rejects(w.acquire('card-b'), e => e.exitCode === 3);
+});
+
+test('다시 띄운 검수자는 자기 자리를 돌려주고 다시 빌릴 수 있다', async () => {
+  const f = fixture(), w = roleWorld(f, {slots: 1});
+  w.start('r-검수자', 41);
+  const mine = await w.acquire('card-a', {role: 'r-검수자'});
+  w.restart('r-검수자', 42);
+  await assert.rejects(w.acquire('card-b'), e => e.exitCode === 3);
+  const released = await run(f, ['release', mine.path], {}, w.extra);
+  assert.deepEqual(released.released.map(r => [r.slot, r.for]), [['slot-1', 'card-a']]);
+  const again = await w.acquire('card-a2', {role: 'r-검수자'});
+  assert.deepEqual([again.slot, again.reclaimed], ['slot-1', undefined]);
+  w.restart('r-검수자', 43);
+  await assert.rejects(w.acquire('card-b'), e => e.exitCode === 3);
+});
+
+// 이어지지 않은 세대는 예전처럼 회수한다. after는 card-a가 PID 41로 빌린 뒤 일어난 일이다.
+const PID_CHANGED = '세션 PID 바뀜(kadan-r-검수자)';
+const RECLAIMED = [
+  ['세션 없음', w => w.stop('r-검수자'), '세션 없음(kadan-r-검수자)'],
+  ['restart로 다시 띄운 뒤 세션 없음', w => { w.restart('r-검수자', 42); w.stop('r-검수자'); }, '세션 없음(kadan-r-검수자)'],
+  ['stop 뒤 새 start', w => { w.stop('r-검수자'); w.start('r-검수자', 42); }, PID_CHANGED],
+  ['stop 기록 없이 새 start', w => w.start('r-검수자', 42), PID_CHANGED],
+  ['stop 뒤 다시 연 세션(reopenOf)', w => {
+    const reopenOf = w.digest('r-검수자');
+    w.stop('r-검수자');
+    w.start('r-검수자', 42, {reopenOf});
+  }, PID_CHANGED],
+  ['restart 뒤 stop하고 다시 연 세션', w => {
+    w.restart('r-검수자', 42);
+    const reopenOf = w.digest('r-검수자');
+    w.stop('r-검수자');
+    w.start('r-검수자', 43, {reopenOf});
+  }, PID_CHANGED],
+  ['새 start 뒤의 restart(사이가 끊김)', w => {
+    w.stop('r-검수자');
+    w.start('r-검수자', 42);
+    w.restart('r-검수자', 43);
+  }, PID_CHANGED],
+  ['끊긴 뒤 restart로 옛 PID가 다시 쓰임', w => {
+    w.stop('r-검수자');
+    w.start('r-검수자', 42);
+    w.restart('r-검수자', 41);
+    w.restart('r-검수자', 43);
+  }, PID_CHANGED],
+  ['restartOf가 다른 역할의 start', w => {
+    w.start('r-다른이', 90);
+    const restartOf = w.digest('r-다른이');
+    w.stop('r-검수자');
+    w.start('r-검수자', 42, {restartOf});
+  }, PID_CHANGED],
+  ['다른 역할이 이 역할의 start를 restartOf로 적음', w => {
+    const restartOf = w.digest('r-검수자');
+    w.start('r-다른이', 42, {restartOf});
+    w.sessions.set('kadan-r-검수자', '42');
+  }, PID_CHANGED],
+  ['restartOf가 바로 앞이 아닌 더 옛 start', w => {
+    const restartOf = w.digest('r-검수자');
+    w.stop('r-검수자');
+    w.start('r-검수자', 42);
+    w.stop('r-검수자');
+    w.start('r-검수자', 43, {restartOf});
+  }, PID_CHANGED],
+  ['restart된 PID의 세션은 살아 있는데 원장에는 stop이 기록됨', w => {
+    w.restart('r-검수자', 42);
+    w.stop('r-검수자');
+    w.sessions.set('kadan-r-검수자', '42');
+  }, PID_CHANGED],
+  ['지금 PID가 원장의 마지막 세대와 다름', w => { w.restart('r-검수자', 42); w.sessions.set('kadan-r-검수자', '77'); }, PID_CHANGED],
+  ['원장을 읽지 못함', (w, f) => {
+    w.restart('r-검수자', 42);
+    for (const name of fs.readdirSync(f.home).filter(n => n.startsWith('kadan.sqlite'))) fs.writeFileSync(path.join(f.home, name), 'broken');
+  }, PID_CHANGED],
+];
+for (const [name, after, reason] of RECLAIMED) {
+  test(`이어지지 않은 임차는 예전처럼 회수한다: ${name}`, async () => {
+    const f = fixture(), w = roleWorld(f, {slots: 1});
+    w.start('r-검수자', 41);
+    await w.acquire('card-a', {role: 'r-검수자'});
+    after(w, f);
+    assert.equal((await w.slots())[0].reclaimable, reason);
+    const got = await w.acquire('card-b');
+    assert.deepEqual([got.slot, got.reclaimed.map(r => [r.holder, r.reason])], ['slot-1', [['card-a', reason]]]);
+  });
+}
+
+test('원장이 없으면 PID가 바뀐 임차를 예전처럼 회수한다', async () => {
+  const f = fixture(), w = roleWorld(f, {slots: 1});
+  w.sessions.set('kadan-r-검수자', '41');
+  await w.acquire('card-a', {role: 'r-검수자'});
+  w.sessions.set('kadan-r-검수자', '42');
+  assert.equal(fs.existsSync(path.join(f.home, 'kadan.sqlite')), false);
+  assert.deepEqual((await w.acquire('card-b')).reclaimed.map(r => r.reason), [PID_CHANGED]);
+});
+
+test('세대 지문 모듈은 PID가 바뀐 임차에서만 불러온다; 불러오지 못하면 예전처럼 회수한다', async () => {
+  const f = fixture(), w = roleWorld(f);
+  let asked = 0;
+  // review-slots.mjs가 그 모듈을 부르면 세고 실패시킨다. 시험 파일이 정적으로 불러온 것에는 걸리지 않는다.
+  const hooks = registerHooks({resolve(specifier, context, next) {
+    if (!specifier.endsWith('/secretary-resume.mjs') || !context.parentURL?.endsWith('/src/review-slots.mjs')) return next(specifier, context);
+    asked++;
+    throw new Error('시험: 불러오기 실패');
+  }});
+  try {
+    w.start('r-검수자', 41);
+    const mine = await w.acquire('card-a', {role: 'r-검수자'});
+    assert.equal((await w.acquire('card-b')).slot, 'slot-2');
+    await assert.rejects(w.acquire('card-c'), e => e.exitCode === 3);
+    assert.equal('reclaimable' in (await w.slots())[0], false);
+    assert.equal((await run(f, ['deps', mine.path], {cmd: 'true'}, w.extra)).installed, true);
+    await assert.rejects(run(f, ['없는동작'], {}, w.extra), /kadan slot acquire/);
+    await run(f, ['release'], {for: 'card-b'}, w.extra);
+    assert.equal(asked, 0);
+    w.restart('r-검수자', 42);
+    assert.equal((await w.slots())[0].reclaimable, PID_CHANGED);
+    assert.ok(asked > 0);
+    await run(f, ['release', mine.path], {}, w.extra);
+  } finally { hooks.deregister(); }
+});
+
+test('restart로 이어진 임차도 시간 상한을 넘으면 회수한다', async () => {
+  const f = fixture(), w = roleWorld(f, {slots: 1, hours: 1});
+  w.start('r-검수자', 41);
+  await w.acquire('card-a', {role: 'r-검수자'});
+  w.restart('r-검수자', 42);
+  const later = {now: () => Date.now() + 2 * 3600_000};
+  assert.equal((await w.slots(later))[0].reclaimable, '1시간 초과');
+  const got = await run(f, ['acquire', f.repo], {for: 'card-b', 'no-wait': true}, {...w.extra, ...later});
+  assert.deepEqual(got.reclaimed.map(r => r.reason), ['1시간 초과']);
 });
 
 // 메모리 읽기는 넣어 준다(실제 맥을 재지 않는다). readMachineMemory()와 같은 모양이다.
@@ -346,6 +545,33 @@ test('저장소 안에서 카드의 저장소 이름으로 빌려도 같은 자�
     assert.equal(status.pools.length, 1);
     assert.equal(status.pools[0].repo, f.repo);
   } finally { process.chdir(before); }
+});
+
+// git 실행 수를 센다: PATH 맨 앞에 부른 인자를 적고 진짜 git으로 넘기는 껍데기를 둔다.
+async function countGit(f, action) {
+  const bin = path.join(f.base, 'bin'), log = path.join(f.base, 'git.log'), before = process.env.PATH;
+  const real = spawnSync('/bin/sh', ['-c', 'command -v git'], {encoding: 'utf8'}).stdout.trim();
+  fs.mkdirSync(bin, {recursive: true});
+  fs.writeFileSync(log, '');
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho "$*" >> '${log}'\nexec '${real}' "$@"\n`, {mode: 0o755});
+  process.env.PATH = `${bin}${path.delimiter}${before}`;
+  try { await action(); } finally { process.env.PATH = before; }
+  return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+}
+
+test('같은 저장소 경로의 카드가 많아도 경로마다 한 번만 git으로 확인한다(없는 경로 포함)', async () => {
+  const f = fixture(), gone = path.join(f.base, 'gone');
+  fs.mkdirSync(gone);
+  for (let n = 0; n < 12; n++) { register(f, 'many', f.repo); register(f, 'many', gone); }
+  fs.renameSync(gone, path.join(f.base, 'moved')); // 등록한 뒤 옮겨진 경로
+  let status;
+  const calls = await countGit(f, async () => { status = await run(f, ['status', 'many']); });
+  const asked = (dir, flag) => calls.filter(line => line.startsWith(`-C ${dir} rev-parse`) && line.includes(flag)).length;
+  assert.equal(asked(f.repo, '--git-common-dir'), 1);
+  assert.equal(asked(f.repo, '--show-toplevel'), 1);
+  assert.equal(asked(gone, '--git-common-dir'), 1);
+  assert.ok(Array.isArray(status.pools));
+  assert.equal((await run(f, ['acquire', 'many'], {for: 'card-a'})).repo, f.repo);
 });
 
 test('모르는 이름은 자리를 만들지 않고 경로를 달라고 안내한다', async () => {

@@ -74,7 +74,8 @@ test('codex는 ocx 새로고침이 아직 한도일 때만: 가짜 한도·실�
   assert.equal(ocxStillLimited({outcome: 'ok', usage: {fiveHour: 89, weekly: 10}}), false);
 });
 
-test('감독·슈퍼감독·비서·프로필 기록 없는 세션에는 붙이지 않는다', () => {
+// 감독·슈퍼감독의 swap 줄은 tests/watch-supervisor-swap-line.test.mjs가 맡는다(여기 설정에는 감독 후보 목록이 없다).
+test('비서·프로필 기록 없는 세션, 감독 후보 목록이 없는 감독·슈퍼감독에는 붙이지 않는다', () => {
   const s = settings({fallback: {worker: [OPUS]}});
   for (const profile of ['conductor', 'super', 'secretary', undefined])
     assert.equal(limitFallbackLine({alert: alertOf('c'), entries: [start('c', SONNET, profile ? {roleProfile: profile} : {})], settings: s, ocx: null}), null, String(profile));
@@ -162,5 +163,28 @@ test('교대 순서(감독 지침과 같음): 화면 재확인·이어가기 →
     assert.ok(!line.includes('kadan stop'), '명령 줄에 선임 종료를 앞세우지 않는다');
     assert.ok(!/옛 세션 정리|선임 정리 뒤|정리 뒤/u.test(line), '선행 정리 문구 없음');
     assert.match(line, /cd <선임 작업 폴더> && kadan start <새 이름> /u, '선임 작업 폴더에서 start');
+  }
+});
+
+test('작업자 안내도 막은 후보를 건너뛰고 그다음 후보를 본다. 남은 후보가 없으면 붙이지 않는다', () => {
+  const at = (entry, value) => limitFallbackLine({alert: alertOf('w'), entries: [entry], settings: value, ocx: STILL});
+  const w = start('w', GPT, {roleProfile: 'worker'}), h = start('w', GPT, {roleProfile: 'worker', difficulty: 'hard'});
+  const block = (value, roles) => ({model: value.model, ...(roles ? {roles} : {}), reason: '시험 차단'});
+  const s = (list, blocked) => ({...settings({roles: {'worker-hard': GPT}, fallback: {worker: list, 'worker-hard': list}}), blocked});
+  // 모두 막음·작업자만 막음: 1번을 건너뛰고 2번. 작업자로 막은 모델은 어려운 일 자리에서도 막힌다.
+  for (const roles of [undefined, ['worker']]) {
+    assert.match(at(w, s([OPUS, GPT2], [block(OPUS, roles)])) ?? '(없음)', /^대체 후보 2번 있음 .* --profile worker --fallback 2 /);
+    assert.match(at(h, s([OPUS, GPT2], [block(OPUS, roles)])) ?? '(없음)', /^대체 후보 2번 있음 .* --difficulty hard --fallback 2 /);
+  }
+  // 어려운 일 자리만 막았으면 보통 작업자의 안내는 그대로다.
+  assert.match(at(w, s([OPUS, GPT2], [block(OPUS, ['worker-hard'])])), /--fallback 1 /);
+  assert.match(at(h, s([OPUS, GPT2], [block(OPUS, ['worker-hard'])])), /--fallback 2 /);
+  // 폴백 1번으로 뜬 세션: 막힌 2번을 건너뛰고 3번.
+  assert.match(at(start('w', GPT2, {roleProfile: 'worker', fallbackIndex: 1}), s([GPT2, OPUS, SONNET], [block(OPUS)])), /--fallback 3 /);
+  // 남은 후보가 모두 막혔거나, 건너뛴 다음 후보가 지금 세션과 같은 모델이면 붙이지 않는다.
+  for (const entry of [w, h]) {
+    assert.equal(at(entry, s([OPUS], [block(OPUS)])), null);
+    assert.equal(at(entry, s([OPUS, GPT2], [block(OPUS), block(GPT2)])), null);
+    assert.equal(at(entry, s([OPUS, GPT], [block(OPUS)])), null);
   }
 });

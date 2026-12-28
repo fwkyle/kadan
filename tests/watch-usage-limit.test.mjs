@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {assessRoles, screenDisconnects, disconnectKind} from '../src/watch.mjs';
 import {changeDigest} from '../src/watch-roles.mjs';
-import {STOP_PHRASES, WORKER_PHRASES, phraseOfLine, anyStopWordInBottom} from '../src/watch-stop-phrases.mjs';
+import {STOP_PHRASES, WORKER_PHRASES, SUPERVISOR_ERROR_PATTERN, phraseOfLine, anyStopWordInBottom} from '../src/watch-stop-phrases.mjs';
 import {terminal429} from '../src/watch-rate-limit.mjs';
 import {ledgerHome} from '../src/ledger.mjs';
 import {settingsPath} from '../src/runner-settings.mjs';
@@ -18,10 +18,12 @@ const CODEX_LINE = "■ You've hit your usage limit. Try again at Nov 20th, 2026
 // codex 화면: 도구 출력(들여쓴 줄) 뒤 빈 줄, 오류 줄, 빈 입력창.
 const codex = line => `• Ran npm test\n  └ ok 12 tests\n\n${line}\n\n${COMPOSER}\n\n  gpt-6.1-sol high · ~/Dev/kadan · Context 20% used`;
 
-test('낱말표: usage-limit은 한도 종류·report 행동·작업자 범위이고, 기존 429 자동 재개 항목은 그대로다', () => {
+test('낱말표: usage-limit은 한도 종류·report 행동·작업자/감독 범위이고, 감독 5분 오류 패턴에는 들지 않으며 429 자동 재개 항목은 그대로다', () => {
   const entry = STOP_PHRASES.find(p => p.id === 'usage-limit');
-  assert.deepEqual({kind: entry.kind, action: entry.action, scope: entry.scope}, {kind: '한도', action: 'report', scope: ['worker']});
+  assert.deepEqual({kind: entry.kind, action: entry.action, scope: entry.scope}, {kind: '한도', action: 'report', scope: ['worker', 'supervisor']});
   assert.ok(WORKER_PHRASES.includes(entry));
+  assert.equal(SUPERVISOR_ERROR_PATTERN.test("⎿  You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)"), false, '감독 5분 오류 낱말 오탐 방지');
+  assert.equal(SUPERVISOR_ERROR_PATTERN.test("■ You've hit your usage limit."), false);
   assert.equal(STOP_PHRASES.find(p => p.id === 'rate-limit-429').action, 'auto-resume');
   assert.equal(phraseOfLine("■ You've hit your usage limit.").id, 'usage-limit');
   assert.equal(disconnectKind("⎿  You've hit your session limit · resets 3pm"), '한도');

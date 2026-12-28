@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {RUNNER_SLOTS_LEVEL} from './runner-slots.mjs';
 export function captureRuntimeVersion(root=fileURLToPath(new URL('..',import.meta.url))) {
  const startedAt=new Date(Date.now()-process.uptime()*1000).toISOString();
  const run=args=>spawnSync('git',['-C',root,...args],{encoding:'utf8',timeout:1000});
@@ -15,5 +16,7 @@ export function captureRuntimeVersion(root=fileURLToPath(new URL('..',import.met
    if(status.status===0){commit=sha;dirty=Boolean(status.stdout.trim());}
   }
  }
- return Object.freeze({commit,dirty,startedAt});
+ // runnerSlots: 이 코드가 실행 모델 설정의 machine 칸을 어디까지 다루는가(숫자 단계, runner-slots.mjs). 감시기 주기 기록과
+ // 대시보드 요약 응답이 이 묶음을 통째로 싣는다 — 이주 명령이 떠 있는 프로세스의 단계를 여기서 읽는다.
+ return Object.freeze({commit,dirty,startedAt,runnerSlots:RUNNER_SLOTS_LEVEL});
 }

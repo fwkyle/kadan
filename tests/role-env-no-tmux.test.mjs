@@ -17,17 +17,22 @@ const socket = currentSocket();
 
 test('원문 앞에는 언제나 unset만 붙이고 명령이 없으면 로그인 셸을 실행한다', () => {
   for (const cmd of ['codex --model m', 'exec X=1 node', 'typeset X=v', 'a && b', '  X="a b" node  ']) {
-    assert.equal(wrapNoTmux(cmd), `unset TMUX TMUX_PANE; ${cmd}`);
+    // 프로필 없는 세션은 tmux 서버 전역 환경에 남은 프로필 표시(예: solo)도 지운다. 프로필을 받은 세션은 그 값을 남긴다.
+    assert.equal(wrapNoTmux(cmd), `unset TMUX TMUX_PANE KADAN_ROLE_PROFILE; ${cmd}`);
+    assert.equal(wrapNoTmux(cmd, {keepProfile: true}), `unset TMUX TMUX_PANE; ${cmd}`);
   }
   for (const cmd of [undefined, '']) {
-    assert.equal(wrapNoTmux(cmd), 'unset TMUX TMUX_PANE; exec "${SHELL:-/bin/sh}" -l');
+    assert.equal(wrapNoTmux(cmd), 'unset TMUX TMUX_PANE KADAN_ROLE_PROFILE; exec "${SHELL:-/bin/sh}" -l');
   }
 });
 
 test('buildTmuxCreateArgv: 감싼 명령과 KADAN_PANE_SOCKET 표시, 앞쪽 inlineScreenEnv는 그대로', () => {
   const claude = 'claude --model claude-fable-5-1';
   const argv = buildTmuxCreateArgv({session: 'kadan-x', role: 'x', cwd: '/tmp', cmd: claude});
-  assert.equal(argv.at(-1), `unset TMUX TMUX_PANE; ${claude}`);
+  assert.equal(argv.at(-1), `unset TMUX TMUX_PANE KADAN_ROLE_PROFILE; ${claude}`);
+  // 프로필을 받은 세션은 -e 값이 살아야 하므로 지우지 않는다.
+  assert.equal(buildTmuxCreateArgv({session: 'kadan-x', role: 'x', cwd: '/tmp', cmd: claude, roleProfile: 'worker'}).at(-1),
+    `unset TMUX TMUX_PANE; ${claude}`);
   assert.ok(argv.includes(`KADAN_PANE_SOCKET=${socket}`));
   assert.ok(argv.includes('CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1'));
   assert.equal(buildTmuxCreateArgv({session: 'kadan-x', role: 'x', cwd: '/tmp'}).at(-1), wrapNoTmux(undefined));

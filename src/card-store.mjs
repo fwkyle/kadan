@@ -1,11 +1,15 @@
 import {taskIdentity} from './task-identity.mjs';
-import {assertWritable,storageMode,transaction,readStream,appendStream,listStreams,prepareOutsideLock} from './storage.mjs';
+import {assertWritable,storageMode,storageVersion,transaction,readStream,appendStream,listStreams,prepareOutsideLock} from './storage.mjs';
+import {ledgerStreams} from './ledger-domains.mjs';
+import {rowsAffect} from './ledger-delta.mjs';
+import {isEnded} from './status-labels.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { readLedger } from './ledger.mjs';
-import { effectiveCardRole } from './handover-state.mjs';
+import { doneConfirmed, effectiveCardRole } from './handover-state.mjs';
 import { leaseShaFor } from './review-sha.mjs';
+import { assertNotSoloAssignee, isSoloRole, soloStartEntries } from './solo-guard.mjs';
 // 카드 센터가 이력으로 판정을 바꾸는 상태: 전환 시각(ready·draft·assigned)과 완료 뒤 변경(assigned·ready).
 const HISTORY_STATUSES = new Set(['assigned','ready','draft']);
 // 난이도 변경을 막는 닫힌 상태. 보류(archived)는 닫힌 것이 아니라 되살릴 수 있는 상태라 뺀다(docs/card-center.md).
@@ -18,6 +22,13 @@ export function checkDifficulty(value){
   throw new Error(`난이도는 normal 또는 hard: ${String(value).slice(0,40)}`);
 }
 const slug = value => typeof value === 'string' && /^[\p{L}\p{N}_-]+$/u.test(value);
+// closeDone만 쓰는 update의 안쪽 칸: 담당을 이미 계산한 호출이 원장을 다시 읽지 않게 한다. 이 파일 밖에서는 줄 수 없다.
+const KNOWN_ROLE=Symbol('known-role');
+// closeDone이 원장 버전이 어긋날 때 새 줄을 읽고 다시 들어가는 횟수(카드 한 장 기준).
+const CLOSE_RECHECKS=20;
+// 'ledger.jsonl'은 옛 원장 사건 영역이다(ledger-domains.mjs). 카드·업무 이력 영역은 원장이 아니라 뺀다.
+const LEDGER_STREAMS=['ledger.jsonl',...Object.values(ledgerStreams)];
+const shortId=key=>String(key).split('/').at(-1);
 // 카드 본문 '읽고 시작할 것'에 적힌 절대경로. 양식의 예시 문구(<>·…)는 세지 않는다.
 export function readFirstPaths(body) {
   const lines=String(body??'').split('\n');
@@ -77,6 +88,15 @@ export class CardStore {
   list() {
     if(storageMode(this.home)==='none')return [];
     return transaction(this.home,()=>listStreams(this.home,'cards/').filter(s=>s.endsWith('/events.jsonl')).map(s=>this.get(s.slice(6,-13))),{readOnly:true});
+  }
+  // 모든 카드의 주소만 낸다(본문·이력·현재값을 읽지 않는다). 카드 몇 장만 읽을 때 짧은 ID가 겹치는지 가리는 주소표다.
+  // GLOB의 *는 슬래시와 빈 칸도 받으므로 list()처럼 dir()로 주소 모양을 확인하고 잘못된 주소는 거절한다.
+  // 카드가 10배면 주소 줄 수만 10배다(스트림 이름은 heads의 기본키라 그 색인만 훑는다).
+  listAddresses() {
+    if(storageMode(this.home)==='none')return [];
+    return transaction(this.home,db=>db.prepare(
+      "SELECT stream FROM heads WHERE stream GLOB 'cards/*/events.jsonl' ORDER BY stream").all()
+      .map(({stream})=>{const key=stream.slice(6,-13);this.dir(key);return {key,id:shortId(key)};}),{readOnly:true});
   }
   // 목록/주소 확인에는 본문이 필요 없다. SQLite는 이력의 주소·순번을 SQL로 검증한다.
   listSummaries() {
@@ -150,7 +170,13 @@ export class CardStore {
   }
   // 담당 역할 계산(원장 전체 + 카드 목록)은 쓰기 잠금 밖에서 먼저 한다. 키·ID만 쓰므로 본문 없는 요약 목록이면 된다
   // (2026-09-24 실측: 잠금 안에서 모든 카드 본문까지 읽어 카드 기록이 잠금을 0.7~1초 쥐었다).
-  #roleOf(key){return prepareOutsideLock(this.home,()=>effectiveCardRole(this.get(key),readLedger(this.home),this.listSummaries()));}
+  // readLedger는 좁은 읽기로 바꾸지 않는다: 완료 사건과 자동 결과 우편의 연결 검사가 빠진다.
+  // 그 사이 붙은 줄 가운데 확정 인계·이 카드의 이력·새 카드 등록만 담당을 바꾼다. 그 밖의 줄에는 다시 읽지 않는다.
+  #roleOf(key){
+    const affects=(rows,context)=>rowsAffect(rows,context,{cards:[key],newCards:true,ignore:['start','stop']});
+    return prepareOutsideLock(this.home,
+      ()=>effectiveCardRole(this.get(key),readLedger(this.home),this.listSummaries()),{affects});
+  }
   // 진행 보고(activity)와 결과 등록은 뒤에 붙는 사건이라 revision 자체보다 "발령 조건"이 그대로인지가 중요하다.
   // 감독이 메모 한 줄만 남겨도 작업자의 시작 기록이 막히던 것(2026-10-05 점검)을 풀되, 범위·담당·상태·묶음이
   // 바뀐 뒤의 옛 보고는 지금처럼 거절한다(옛 범위의 결과가 지문까지 고정돼 붙는 것을 막는다).
@@ -161,8 +187,8 @@ export class CardStore {
     if(seen&&this.#dispatchFingerprint(seen)===this.#dispatchFingerprint(current))return;
     throw new Error(seen?'카드가 변경됨: 범위·담당·상태·묶음이 바뀌었다. 새로 읽고 다시 저장':'카드가 변경됨: 새로 읽고 다시 저장');
   }
-  update(key,patch,{revision,by='사람',noteKind='decision',note,manual=false}={}) {
-    const role=this.#roleOf(key);
+  update(key,patch,{revision,by='사람',noteKind='decision',note,manual=false,[KNOWN_ROLE]:knownRole}={}) {
+    const role=knownRole??this.#roleOf(key);
     return this.locked(()=>{
       const current=this.get(key);
       current.role=role();
@@ -205,6 +231,15 @@ export class CardStore {
       if(!['draft','ready','assigned','hold','done','cancelled','superseded','archived'].includes(next.status))throw new Error('잘못된 카드 상태');
       if(['ready','assigned'].includes(next.status)&&!next.scope?.trim())throw new Error('발령 가능한 범위를 먼저 적어야 한다');
       if(next.status==='assigned'&&(!slug(next.board)||!slug(next.role)))throw new Error('판과 담당 역할이 필요하다');
+      // 자유 세션(solo)은 카드 담당·차례 주인이 될 수 없다. 명령과 대시보드 폼이 모두 이 저장소를 지나므로 여기서 한 번 막는다.
+      // 담당을 적거나(어느 상태든), 배정 상태로 들어가거나(닫힌 카드를 --role 없이 되살리는 길 포함), 차례를 넘길 때만 시작 기록을 한 번 좁게 읽는다.
+      // 진행 보고·메모·닫기(done·cancelled·superseded)는 읽지 않고 막지도 않는다.
+      const assigning=next.status==='assigned'&&current.status!=='assigned';
+      if((Object.hasOwn(patch,'role')&&patch.role)||assigning||(Object.hasOwn(patch,'turnOwner')&&patch.turnOwner)){
+        const starts=soloStartEntries(this.home);
+        if((Object.hasOwn(patch,'role')&&patch.role)||assigning)assertNotSoloAssignee({role:next.role,entries:starts,what:'카드를 배정할'});
+        if(Object.hasOwn(patch,'turnOwner')&&patch.turnOwner)assertNotSoloAssignee({role:next.turnOwner,entries:starts,what:'카드 차례(turnOwner)를 넘길'});
+      }
       if(next.status==='assigned'&&current.status!=='assigned'&&next.workType==='execution'&&!next.rallyId)throw new Error('실행 카드 수동 발령에는 티키타카 묶음 정보가 필요하다. --rally-id --rally-title --rally-round --rally-step을 함께 적어라(작은 작업은 1라운드 구현 턴: --rally-round 1 --rally-step implementation). 업무 안의 실행은 work execute·자동 전달 경로를 쓴다.');
       // worktree 작업자는 상위 폴더 지침이 자동으로 걸리지 않는다. 읽을 문서를 카드가 직접 알려주게 한다.
       if(manual&&next.status==='assigned'&&current.status!=='assigned'&&next.workType==='execution'&&readFirstPaths(body).length===0)throw new Error("실행 카드 수동 발령에는 카드 본문 '읽고 시작할 것'에 읽을 문서를 절대경로로 최소 1개 적어야 한다. worktree는 저장소 루트 밑이 아닌 경우가 많아 작업자가 위로 올라가며 찾는 지침이 하나도 안 걸린다. 예: '## 읽고 시작할 것' 아래에 '- /절대경로/저장소/AGENTS.md — 저장소 공통 규칙'. 양식의 예시 문구(<>·…)는 적힌 것으로 보지 않는다.");
@@ -219,6 +254,9 @@ export class CardStore {
         else{delete next.completionChecks;delete next.completionChecksTotal;}
       }
       if(next.status==='ready'){next.board=null;next.role=null;}
+      // 닫힌 카드를 초안으로 되돌리면 이전 solo 담당만 비운다: 남기면 끝나지 않은 카드의 담당자로 읽혀 그 이름의 solo를 다시 띄우지 못한다.
+      if(next.status==='draft'&&CLOSED_STATUSES.includes(current.status)&&!Object.hasOwn(patch,'role')&&next.role
+        &&isSoloRole(soloStartEntries(this.home),next.role))next.role=null;
       if(Object.hasOwn(patch,'turnOwner')){
         const owner=patch.turnOwner?.trim()||null;
         if(owner&&(!slug(owner)||owner.length>160))throw new Error('현재 차례는 역할 이름 또는 사람 이름으로 적어주세요');
@@ -229,6 +267,55 @@ export class CardStore {
       appendStream(this.home,`cards/${key}/events.jsonl`,next);
       return this.get(key);
     });
+  }
+  // version 뒤에 원장 영역에 붙은 줄만 읽어, ids 가운데 어느 줄에든 글자로 들어 있는 것을 돌려준다. 원장 전체는 읽지 않아
+  // 비용은 새 줄 수에 비례한다. 돌려주는 version은 같은 읽기 스냅샷의 마지막 사건 번호라 다음 확인은 거기서 잇는다.
+  mentionedAfter(version,ids) {
+    return transaction(this.home,db=>{
+      const last=db.prepare('SELECT max(rowid) AS v FROM events').get().v??0,found=new Set();
+      // NOT INDEXED: 영역 색인을 타면 원장 영역 전체를 훑는다. rowid 범위로만 새 줄을 찾는다.
+      const rows=db.prepare(`SELECT payload FROM events NOT INDEXED WHERE rowid>? AND stream IN (${LEDGER_STREAMS.map(()=>'?').join(',')})`);
+      for(const {payload} of rows.iterate(version,...LEDGER_STREAMS))for(const id of ids)if(payload.includes(id))found.add(id);
+      return {version:last,ids:found};
+    },{readOnly:true});
+  }
+  // 업무 마감 전용: 여러 장을 done으로 닫는다. update를 장마다 부르면 담당 확인용 원장 전체 읽기가 장수만큼 든다.
+  // items [{key,revision,role,note}]의 role은 호출자가 닫을 카드를 정할 때 읽은 원장으로 계산한 담당(인계 반영)이고,
+  // version은 그 판정을 저장한 트랜잭션 안에서 적은 storageVersion이다. 그 뒤에 붙은 원장 줄에 카드의 짧은 ID가 있으면
+  // (새 발령·완료·인계 등) 닫지 않는다. 넓게 잡으므로 틀리면 카드가 열린 채 남는 쪽이다. version이 없으면 아무것도 닫지 않는다.
+  // 쓰기 잠금 안에서는 원장 버전만 비교한다. 다르면 아무것도 쓰지 않고 잠금을 놓은 뒤 새 줄만 읽고 다시 들어간다(7b7865de와 같은 방식).
+  // 카드마다 따로 저장해 한 장의 실패가 다른 장을 되돌리지 않는다. 저장하는 기록은 update와 같은 코드가 만든다. 던지지 않는다.
+  // guard(key)는 카드마다 쓰기 직전, 같은 쓰기 잠금 안에서 부른다. 던지면 그 이유로 닫지 않는다. 원장처럼 큰 것은 읽지 않는다.
+  closeDone(items,{version,by='사람',guard}={}) {
+    const out={closed:[],failed:[]},ids=items.map(item=>shortId(item.key)),mentioned=new Set();
+    let seen=version;
+    for(const {key,revision,role,note} of items) {
+      try {
+        if(!Number.isInteger(seen))throw new Error('마감 판정 시점의 원장 버전이 없어 닫지 않음');
+        let written=null;
+        for(let attempt=0;!written;attempt++) {
+          written=this.locked(()=>{
+            if(storageVersion(this.home)!==seen)return null;
+            const current=this.get(key,{body:false});
+            if(isEnded(current.status))return {closed:false,version:seen};
+            guard?.(key);
+            // 손으로 고친 카드는 update의 revision 거절이 먼저다.
+            if(current.revision===revision&&mentioned.has(shortId(key)))
+              throw new Error('마감 판정 뒤 이 카드의 새 원장 기록(발령·완료·인계·우편 등)이 생겨 닫지 않음');
+            this.update(key,{status:'done'},{revision,by,note,[KNOWN_ROLE]:()=>role});
+            return {closed:true,version:storageVersion(this.home)};
+          });
+          if(written)break;
+          if(attempt>=CLOSE_RECHECKS)throw new Error('원장에 새 기록이 계속 붙어 확인을 마치지 못해 닫지 않음');
+          const later=this.mentionedAfter(seen,ids);
+          seen=later.version;
+          for(const id of later.ids)mentioned.add(id);
+        }
+        seen=written.version;
+        if(written.closed)out.closed.push(key);
+      } catch(error) { out.failed.push({key,reason:error.message}); }
+    }
+    return out;
   }
   link(key) {
     return this.locked(()=>{
@@ -294,11 +381,14 @@ export class CardStore {
   }
   checkSend(id,role,cards=this.listSummaries(),entries=readLedger(this.home)) {
     const identity=taskIdentity(cards),found=identity.resolve(id);
-    identity.write(id);
-    if(!found.card)return null;
+    const {taskId}=identity.write(id);
+    // 완료 확정은 역할·카드마다 한 번뿐이라, 다시 발령하면 두 번째 완료를 확정할 길이 없다. 미등록 짧은 ID도 같다.
+    const assertNotDone=()=>{if(doneConfirmed(entries,role,taskId,identity))throw new Error(`이미 완료 확정된 실행은 다시 발령할 수 없다: 역할=${role} 카드=${id} — 새 실행 ID로 발령하라(업무 안의 일은 kadan work execute, 연락만 할 때는 kadan mail)`);};
+    if(!found.card){assertNotDone();return null;}
     if(entries.some(e=>e.broken))throw new Error('원장 손상: 발령 확인 불가');
     const c=this.get(found.card.key);c.role=effectiveCardRole(c,entries,identity);
     if(c.status!=='assigned'||c.role!==role||!c.scope.trim())throw new Error(`중앙 카드 발령 불가: ${c.key} (${c.status}, 담당 ${c.role??'미배정'})`);
+    assertNotDone();
     return c;
   }
 }

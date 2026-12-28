@@ -5,8 +5,10 @@ import {peerResponsibilities, isPeerSuperMail} from '../src/peer-mail.mjs';
 import {rememberMailboxQueries} from '../src/mailbox-queries.mjs';
 
 const parents = new Map([['fixture-peer-a','@user'], ['fixture-peer-b','@user']]);
+// 실제 waitingLetters(조회 캐시 storedMailLetter·원장 투영 mailboxLetters)는 답 대기 판정에 쓰는 두 칸을 늘 채운다.
 const question = n => ({mailId:`q-${n}`, currentSender:'fixture-peer-a',
-  currentRecipient:'fixture-peer-b', replyRecipients:[], t:'2026-01-01T00:00:00Z'});
+  currentRecipient:'fixture-peer-b', replyRecipients:[], t:'2026-01-01T00:00:00Z',
+  expectReply:true, replyStatus:'waiting'});
 
 test('같은 수집의 많은 질문도 프로필은 한 번 읽고 다음 호출은 바뀐 입력을 읽는다', () => {
   let reads = 0;

@@ -15,6 +15,7 @@ const DEFAULTS = {
   answer: 'ok',               // ok | marker-only | marker-twice | none | partial | working-forever | instant | limit | capacity
                               // | limit-in-answer | exit | big | symlink
   workMs: 1200,
+  workUntil: null,            // 파일 경로: 그 파일이 생길 때까지 일하는 화면을 끝내지 않는다(부른 쪽이 일하는 화면을 실제로 본 뒤 만든다)
 };
 
 const arg = name => { const at = process.argv.indexOf(name); return at > 0 ? process.argv[at + 1] : null; };
@@ -78,7 +79,8 @@ function answer() {
   workingSince = Date.now(); render();
   const tick = setInterval(() => { if (workingSince != null) render(); }, 200);
   if (c.answer === 'working-forever') { write(good); return; }
-  setTimeout(() => {
+  const end = () => {
+    if (c.workUntil && !fs.existsSync(c.workUntil)) { setTimeout(end, 50); return; }
     clearInterval(tick);
     if (c.answer === 'ok') write(good);
     else if (c.answer === 'marker-only') write(`${marker}\n`);
@@ -89,7 +91,8 @@ function answer() {
     else if (c.answer === 'symlink') { fs.writeFileSync('real.txt', good); fs.symlinkSync('real.txt', 'result.txt'); }
     const said = c.answer === 'limit-in-answer' ? ["• 답에 usage limit 과 429 Too Many Requests 낱말이 있다", ''] : ['• 끝', ''];
     finish(said);
-  }, c.workMs);
+  };
+  setTimeout(end, c.workMs);
 }
 
 function submit() {

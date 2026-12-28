@@ -3,9 +3,11 @@ import {createHash} from 'node:crypto';
 import {Mailbox} from './mailbox.mjs';
 import {readMailLedger} from './ledger.mjs';
 import {mailHeaderLine} from './mail-header.mjs';
+import {SOLO_PROFILE} from './solo-profile.mjs';
 
-export function notifyAdoption(home, {id, role, reason}, deps = {}) {
-  const message = [
+// profile: 'solo'면 자유 세션으로 들인 대화다. 비서가 감독으로 읽지 않게 부르는 말만 바꾼다.
+export function notifyAdoption(home, {id, role, reason, profile}, deps = {}) {
+  const lines = [
     '카단 대화 이전 확인 요청',
     `인수 ID: ${id || '생성 전'} / 새 감독: ${role}`,
     `확인할 점: ${reason}`,
@@ -16,6 +18,7 @@ export function notifyAdoption(home, {id, role, reason}, deps = {}) {
     '새 감독 중복 생성·일괄 바이패스·인수 전 원본 종료는 하지 마세요.',
     '인수는 새 감독이 adopt accept로 확인합니다. 원본 탭을 특정하지 못한 경우는 보존 이유를 알려 주세요.',
   ].join('\n');
+  const message = profile === SOLO_PROFILE ? lines.replaceAll('새 감독', '새 자유 세션') : lines;
   const digest = createHash('sha256').update(mailHeaderLine({by: 'kadan-adopt', role: '비서'}) + message).digest('hex');
   const previous = (deps.read || (() => readMailLedger(home)))().find(event =>
     event.kind === 'send' && event.role === '비서' && event.by === 'kadan-adopt' && event.digest === digest);

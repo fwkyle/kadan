@@ -10,6 +10,7 @@ import {createDatabase, writeStorageMarker, appendStream} from '../src/storage.m
 import {appendLedger} from '../src/ledger.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {withLedgerView} from '../src/ledger-view.mjs';
+import {withMailboxView} from '../src/mail-view.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createLedgerArraySweep, resetWatchSweep} from '../src/watch-sweep.mjs';
 import {createSweepPolicy} from '../src/watch-sweep-policy.mjs';
@@ -52,8 +53,9 @@ test('원장이 아직 없는 새 홈은 비교할 상태가 없으며 거짓 �
 for (const [key, sql] of [
   ['projection-state', "UPDATE views SET routine=1-routine WHERE domain='watch' AND position=(SELECT min(position) FROM views WHERE domain='watch')"],
   ['completion-state', 'DELETE FROM watch_mail_completions'],
-  ['mail-state', "UPDATE mail_current SET read=1 WHERE domain='watch'"],
+  ['mail-state', "UPDATE mail_current SET read=1 WHERE domain LIKE 'watch%'"],
   ['role-state', 'UPDATE watch_role_sessions SET dispatch_ready=1-dispatch_ready'],
+  ['kind-index', "UPDATE watch_kind_rows SET key='wrong' WHERE kind='start'"],
   ['work-state', "UPDATE watch_work_last SET kind='send'"],
 ]) {
   test(`${key}: 내용 손상을 잡고 진단 뒤 초기화해 다음 읽기에서 복구한다`, async () => {
@@ -79,6 +81,18 @@ for (const [key, sql] of [
     assert.equal((await s.sweep().full()).status, 'match');
   });
 }
+
+test('접힌 상태 단독 손상을 잡고 리셋 뒤 원본과 다시 일치한다', async () => {
+  const s = setup();
+  const {watchLedgerHandle} = await import('../src/watch-ledger-handle.mjs');
+  watchLedgerHandle(s.reader.readEntries()).fold('lifecycle').session.clear();
+  const found = await s.sweep().full();
+  assert.equal(found.status, 'diff');
+  assert.deepEqual(found.diffs.map(d => d.key), ['watch-folds']);
+  resetWatchSweep(s.reader, ['watch-folds']);
+  s.reader.readEntries();
+  assert.equal((await s.sweep().full()).status, 'match');
+});
 
 test('정상 자료·새 사건·카드 추가로 인한 기존 전체 재생은 거짓 차이를 만들지 않는다', async () => {
   const s = setup([start, send]);
@@ -149,6 +163,16 @@ test('원문 캐시만 앞선 경우 감시 투영의 적용 위치까지 비교
   assert.equal((await s.sweep().full()).status, 'match');
 });
 
+test('종류 색인이 다음 수집까지 먼저 전진하면 이전 투영과 비교해 교체하지 않는다', async () => {
+  const s = setup();
+  s.append({...start, panePid:2});
+  const {buildWatchKindState} = await import('../src/watch-kind-state.mjs');
+  buildWatchKindState(s.home);
+  assert.equal((await s.sweep().full()).status, 'moved');
+  s.reader.readEntries();
+  assert.equal((await s.sweep().full()).status, 'match');
+});
+
 test('카드 목록이 먼저 바뀌고 감시 투영은 아직 이전 목록이면 moved다', async () => {
   const s = setup();
   s.cards = [...s.cards, {key: 'other/one', id: 'one'}];
@@ -204,14 +228,23 @@ test('독립 재생 중 원본 읽기가 실패해도 임시 DB와 두 snapshot 
     return close.call(this);
   };
   try {
-    const access = {...s.reader.sweepAccess, states: {...s.reader.sweepAccess.states, open() {
+    const broken = {...s.reader.sweepAccess, states: {...s.reader.sweepAccess.states, open() {
       snapshot = original();
       return {...snapshot, source: {prepare() { throw new Error('fixture-source-read'); }}};
     }}};
+    // 접힌 상태 다시 접기도 같은 원본 snapshot을 먼저 읽는다. 그 단계를 건너뛰어 독립 재생(임시 DB)에서 실패하게 한다.
+    const access = {...broken, foldDiffs: async () => []};
     const result = await createLedgerArraySweep({access, chunkRows: 2}).full();
     assert.equal(result.status, 'error');
     assert.match(result.error, /fixture-source-read/u);
     assert.equal(closed.length, 3); // 임시 :memory: DB, 원본 snapshot, 현재 상태 snapshot
+    assert.ok(closed.includes(snapshot.db) && closed.includes(snapshot.source));
+    // 접힌 상태를 SQLite에서 다시 접다가 원본 읽기가 실패해도(임시 DB를 열기 전) 두 snapshot 연결을 닫는다.
+    closed.length = 0;snapshot = null;
+    const folded = await createLedgerArraySweep({access: broken, chunkRows: 2}).full();
+    assert.equal(folded.status, 'error');
+    assert.match(folded.error, /fixture-source-read/u);
+    assert.equal(closed.length, 2);
     assert.ok(closed.includes(snapshot.db) && closed.includes(snapshot.source));
   } finally { DatabaseSync.prototype.close = close; }
 });
@@ -328,7 +361,8 @@ test('F1: 같은 사용자 집합의 손상은 잡고, 집합 전환 중 손상�
     const during = await s.sweep({yieldNow: async () => {
       if (opened && !changed) {
         changed = true;process.env.KADAN_USER_NAMES = 'fixture-human';s.reader.readEntries();
-        s.edit("UPDATE mail_current SET read=0 WHERE domain='watch'");
+        // 이름을 바꾼 뒤 감시기가 쓰는 구획은 'watch\\0해시'다(F04). 감시 구획 전부를 손상시켜 쓰는 구획도 포함한다.
+        s.edit("UPDATE mail_current SET read=0 WHERE domain LIKE 'watch%'");
       }
     }}).full();
     assert.equal(during.status, 'moved');
@@ -337,9 +371,9 @@ test('F1: 같은 사용자 집합의 손상은 잡고, 집합 전환 중 손상�
   }));
 
 test('F1: 우편 사용자 메타가 없거나 해석할 수 없으면 diff 대신 moved다', async () => {
-  for (const sql of ["DELETE FROM mail_view_meta WHERE domain='watch'",
-    "UPDATE mail_view_meta SET value=json_set(value,'$.actors','invalid') WHERE domain='watch'",
-    "UPDATE mail_view_meta SET value='invalid' WHERE domain='watch'"]) {
+  for (const sql of ["DELETE FROM mail_view_meta WHERE domain LIKE 'watch%'",
+    "UPDATE mail_view_meta SET value=json_set(value,'$.actors','invalid') WHERE domain LIKE 'watch%'",
+    "UPDATE mail_view_meta SET value='invalid' WHERE domain LIKE 'watch%'"]) {
     const s = actorFixture();s.edit(sql);
     const result = await s.sweep().full();
     assert.equal(result.status, 'moved');
@@ -420,3 +454,27 @@ test('F2: 최장 시간은 누산하지 않고 최대를 유지하며 고정 크
   metrics.clear();
   assert.equal(metrics.snapshot().replay.sweep.slices, undefined);
 });
+
+// 12-26 발견 F04: 이름 묶음이 다르면 우편 상태 구획이 따로다. 대조는 감시기가 실제로 읽은 구획만 본다.
+test('F04: 사용자 이름을 쓰는 감시기도 읽고 대조하며, 자기 구획의 손상만 잡아 복구한다', async () => actorTest(async () => {
+  process.env.KADAN_USER_NAMES = 'fixture-human';
+  const s = actorFixture();
+  assert.equal((await s.sweep().full()).status, 'match');
+  // 다른 이름 묶음으로 읽는 프로세스가 끼어도 감시기의 구획은 그대로다.
+  const live = () => s.reader.sweepAccess.states.open();
+  const scope = (() => { const snapshot = live();try { return snapshot.mailScope; } finally { snapshot.close(); } })();
+  assert.ok(scope.startsWith('watch\0'));
+  process.env.KADAN_USER_NAMES = '';
+  withMailboxView(s.home, () => {}, {domain: 'watch', cards: s.cards});
+  process.env.KADAN_USER_NAMES = 'fixture-human';
+  assert.equal((await s.sweep().full()).status, 'match');
+  s.edit("UPDATE mail_current SET notification=1 WHERE domain='watch'");
+  assert.equal((await s.sweep().full()).status, 'match', '다른 구획의 손상은 이 감시기의 차이가 아니다');
+  const db = new DatabaseSync(ledgerViewPath(s.home));
+  try { db.prepare('UPDATE mail_current SET notification=1 WHERE domain=?').run(scope); } finally { db.close(); }
+  const damaged = await s.sweep().full();
+  assert.deepEqual(damaged.diffs.map(diff => diff.key), ['mail-state']);
+  resetWatchSweep(s.reader, ['mail-state']);
+  s.reader.readEntries();
+  assert.equal((await s.sweep().full()).status, 'match');
+}));

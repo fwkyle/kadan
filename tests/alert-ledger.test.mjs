@@ -98,10 +98,10 @@ test("해소는 resolved:true로 남는다 — 같은 규칙의 다른 줄이다
 test("완료후보의 카드 id와 AMBER 수준도 그대로 기록한다(card-64)", async () => {
   const result = await exercise({ screen: "KADAN:DONE card-64 ok" });
   const completed = result.records.filter(e => e.alertKind === "완료후보");
-  assert.ok(completed.length > 0);
-  for (const entry of completed) {
-    assert.deepEqual(withoutRoute(entry), { ...death, id: `complete-candidate:${session}:card-64|ok`, alertKind: "완료후보", level: "AMBER", taskId: "card-64" });
-  }
+  const open = { ...death, id: `complete-candidate:${session}:card-64|ok`, alertKind: "완료후보", level: "AMBER", taskId: "card-64" };
+  // 세션이 죽은 주기에는 죽음에 흡수된 닫힘 한 줄이 남고(12-25 F13), 돌아오면 다시 열린다.
+  assert.deepEqual(completed.map(withoutRoute), [open,
+    { ...open, recipient: null, delivered: false, escalatedTo: `death:${session}`, resolved: true }, open]);
 });
 
 test('새 경보는 선택 당시 경로를 보존하고 해소 경로를 현재 관계로 소급 추정하지 않는다',async()=>{

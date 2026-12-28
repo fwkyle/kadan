@@ -1,3 +1,4 @@
+import {watchEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {taskIdentity,taskConnectionError} from './task-identity.mjs';
 import {effectiveCardRole, workEntries, responsibilityTargets} from './handover-state.mjs';
 import {peerResponsibilities} from './peer-mail.mjs';
@@ -27,11 +28,14 @@ export function resultOfDispatch(card, role, sent) {
 
 // previous를 주면 이전 세대 소속이라 거른 발령을 거기 담는다(대시보드 "이전 세대 업무" 건수, owner-generation.mjs).
 // held를 주면 대기 표시라서 뺀 실행을 거기 담는다(같은 한 번의 훑기. 정지 화면 검사 전용: watch-waiting-stop.mjs).
+// 원장이 10배여도 정상 수집은 읽을 때 확인한 손상 여부와 배정 카드의 상태를 쓴다.
 function activeExecutions(cards, entries, parents, works, excludeWaiting, previous = null, held = null) {
-  if (entries.some(entry => entry?.broken)) throw new Error('감시 대상 원장 읽기 실패');
+  if (!watchLedgerHandle(entries)?.brokenChecked && entries.some(entry => entry?.broken)) throw new Error('감시 대상 원장 읽기 실패');
   const identity=taskIdentity(cards);
   const facts = watchScopeFacts(entries, cards);
-  const projected = facts ? [] : workEntries(entries,identity);
+  // 저장한 사실이 없을 때만(옛 자료·원문 조회로 부른 경우) 원장을 읽는다. 손잡이는 호출 동안만 전부 읽고 놓는다.
+  // 이 데이터가 10배면? 이 드문 길의 읽기 시간이 10배다. 정상 주기는 저장한 사실만 쓴다.
+  const projected = facts ? [] : workEntries(watchEntries(entries, null),identity);
   const pending = new Map();
   for (const entry of projected) {
     if (!entry.role || !entry.taskId || entry.transport === 'mailbox' || taskConnectionError(entry)) continue;
@@ -104,7 +108,7 @@ export function buildSupervisorScope(cards, entries, parents = new Map(), works 
   };
   for (const entry of active) add(parents.get(entry.role), entry);
   for (const request of peerResponsibilities(entries, parents, works, cards)) add(request.role, request);
-  const sent = watchSentTasks(works, facts) ?? new Set(workEntries(entries,cards)
+  const sent = watchSentTasks(works, facts) ?? new Set(workEntries(watchEntries(entries, null),cards)
     .filter(e => e.kind === 'send' && e.taskId && e.transport !== 'mailbox' && !taskConnectionError(e))
     .map(e => e.executionKey || e.taskId));
   for (const work of works) {

@@ -2,12 +2,14 @@
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {readSystemLedger} from './ledger.mjs';
 import {readWindowSetting} from './window-setting.mjs';
 import {rottieConnectivity} from './floor-tmux.mjs';
+import {readAsRestoreRefusal} from './start-as.mjs';
 
 export const restoreStartDigest = entry => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
-const cli = new URL('./cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 
 export function systemBootTime({platform = process.platform, run = spawnSync, now = Date.now(),
   uptime = os.uptime} = {}) {
@@ -34,7 +36,9 @@ export function launchServerRole({home, item, id, env = process.env, run = spawn
   const entries = read();
   const last = entries.findLast(e => e.kind === 'start' && e.session === item.session);
   const index = entries.indexOf(last);
-  if (!last || restoreStartDigest(last) !== restoreStartDigest(item.start)
+  // 세대 대조와 연결 지문은 준비 때의 마지막 start 기록으로 한다(item.start는 그 세대를 띄운 start라 다를 수 있다).
+  const expected = restoreStartDigest(item.lastStart ?? item.start);
+  if (!last || restoreStartDigest(last) !== expected
     || entries.slice(index + 1).some(e => (e.session === item.session || e.role === item.role)
       && e.kind === 'stop' && (!item.observedAt || !Number.isFinite(Date.parse(e.t))
         || Date.parse(e.t) > Date.parse(item.observedAt)))) {
@@ -48,7 +52,7 @@ export function launchServerRole({home, item, id, env = process.env, run = spawn
   }
   const childEnv = restoreEnvironment({home, setting, connected, env});
   childEnv.KADAN_SERVER_RESTORE_ID = id;
-  childEnv.KADAN_SERVER_RESTORE_OF = restoreStartDigest(item.start);
+  childEnv.KADAN_SERVER_RESTORE_OF = expected;
   const hidden = childEnv.KADAN_WINDOW === 'none';
   const args = [cli, 'start', item.role, '--cmd', item.command, '--profile', item.profile,
     '--reason', 'server-restore', '--no-prompt', ...(hidden ? ['--hidden'] : [])];
@@ -59,6 +63,11 @@ export function launchServerRole({home, item, id, env = process.env, run = spawn
   if (result.status !== 0 || result.error || !started || started.reused === true
     || started.serverRestoreId !== id || started.serverRestoreOf !== childEnv.KADAN_SERVER_RESTORE_OF
     || started.reason !== 'server-restore' || started.by !== 'autostart') {
+    // 자식 start가 "직접 지정(--as) 모델이 막혀 띄우지 않았다"고 알린 경우(표준 오류의 거절 사유 줄)만 구조화한 이유로 올린다.
+    // 분류는 자식이 낸 사유로만 한다: 여기서 설정을 다시 읽어 원인을 추정하지 않는다 — 자식이 거절한 뒤 설정이 허용으로 바뀌어도
+    // 막힘이고, 다른 이유로 실패한 뒤 설정이 막힘으로 바뀌어도 일반 실패다. 이 복원의 새 시작 기록이 있으면 떴을 수 있어 일반 실패다.
+    const refusal = started?.serverRestoreId !== id ? readAsRestoreRefusal(result.stderr) : null;
+    if (refusal) throw Object.assign(new Error(refusal.reason), {restoreBlock: refusal});
     throw new Error('서버 복원 시작 기록 확인 실패');
   }
   return {hidden};

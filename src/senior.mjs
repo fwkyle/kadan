@@ -13,12 +13,14 @@ import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {CardStore} from './card-store.mjs';
 import {SENIOR_SCRIPT_RUNNER, assertSeniorCallable, assertSeniorRunner, readSettings, runnerChoices, seniorList} from './runner-settings.mjs';
+import {activeSlotHome, homeCells, settingsCells} from './runner-slots.mjs';
 import {scrubForAI} from './explain-input.mjs';
 import {isReadDirValue} from './exec-agent.mjs';
 import {runJudgeProcess} from './watch-ai-process.mjs';
 import {appendLedger} from './ledger.mjs';
 import {assertWritable} from './storage.mjs';
-import {isUserActor} from './actors.mjs';
+import {isUserActor, isConductorActor} from './actors.mjs';
+import {homeSuperProfiles} from './super-role.mjs';
 import {closeKeptTab, closeOnSignal, closeSeniorTab, forgetOpenTab, openSeniorTab, rememberOpenTab, seniorAttachCommand, sweepOpenTabs,
   writeTabState} from './senior-tab.mjs';
 import {markerParts} from './senior-screen.mjs';
@@ -39,7 +41,8 @@ const SESSION_GRACE_MS = 30_000;
 const DEFAULT_SCRIPT = fileURLToPath(new URL('../scripts/senior.sh', import.meta.url));
 const FOLLOW_SCRIPT = fileURLToPath(new URL('../scripts/senior-follow.sh', import.meta.url));
 // 감독(일반감독·슈퍼감독)과 사람만 부른다. 작업자·검수자는 자기 카드의 판단을 감독에게 묻는다.
-const supervisor = by => typeof by === 'string' && /(^|-)(슈퍼)?감독(?:-\d+)?$/.test(by);
+// 감독 = 이름(…감독·…슈퍼감독) 또는 최신 start 프로필이 super·conductor. 원장을 못 읽으면 이름만 본다(docs/hierarchy.md 27절).
+const supervisor = (by, home) => isConductorActor(by, () => homeSuperProfiles(home));
 const quote = value => `'${String(value).replace(/'/g, "'\\''")}'`;
 const digest = text => createHash('sha256').update(text).digest('hex');
 
@@ -189,7 +192,7 @@ export function seniorCleanupCommand(argv, flags, {home, by, env = process.env, 
   const unknown = [...argv.slice(1), ...Object.keys(flags).filter(key => key !== 'dry-run').map(key => `--${key}`),
     ...(Object.hasOwn(flags, 'dry-run') && flags['dry-run'] !== true ? [`--dry-run ${flags['dry-run']}`] : [])];
   if (unknown.length) throw new Error(`kadan senior cleanup은 --dry-run 하나만 받는다 — 알 수 없는 인자: ${unknown.join(' ')}. 아무것도 끄지 않았다. 사용: kadan senior cleanup [--dry-run]`);
-  if (!supervisor(by) && !isUserActor(by)) throw new Error('시니어 세션 정리는 감독(일반감독·슈퍼감독) 또는 사람 명의로만 부른다 — KADAN_ROLE 확인');
+  if (!supervisor(by, home) && !isUserActor(by)) throw new Error('시니어 세션 정리는 감독(일반감독·슈퍼감독) 또는 사람 명의로만 부른다 — KADAN_ROLE 확인');
   const dryRun = flags['dry-run'] === true;
   if (!dryRun) assertWritable(home);
   // --dry-run은 파일을 하나도 만들지 않는다(tmux 설정 파일·표지 폴더·잠금 포함).
@@ -238,7 +241,7 @@ export async function seniorCommand(argv, flags, {home, by, spawn = runJudgeProc
   if (argv.length !== 1) throw new Error(SENIOR_USAGE);
   // 내보낸 세션과 그 탭 닫기 결과. 영수증·오류 글에 싣는다.
   const evicted = [];
-  if (!supervisor(by) && !isUserActor(by)) throw new Error('자문은 감독(일반감독·슈퍼감독) 또는 사람 명의로만 부른다 — KADAN_ROLE 확인');
+  if (!supervisor(by, home) && !isUserActor(by)) throw new Error('자문은 감독(일반감독·슈퍼감독) 또는 사람 명의로만 부른다 — KADAN_ROLE 확인');
   const question = flags.question;
   if (typeof question !== 'string' || !question.trim()) throw new Error('질문 필요 (--question)');
   const timeoutS = flags.timeout == null ? SENIOR_TIMEOUT_MS / 1000 : Number(flags.timeout);
@@ -248,7 +251,9 @@ export async function seniorCommand(argv, flags, {home, by, spawn = runJudgeProc
   // 호출 방식은 시작 때 한 번 읽어 고정한다. 파일이 없으면 대화형이다. 대화형이 실패해도 헤드리스로 넘어가지 않는다.
   const interactive = readSeniorMode(home) === 'interactive';
   const settings = read();
-  const configured = seniorList(settings?.presets?.[settings.activePreset]?.roles?.senior);
+  // 시니어 목록은 machine 칸이 있으면 기계 공통에서, 없으면 지금처럼 활성 프리셋에서 읽는다(runner-slots.mjs).
+  const seniorHome = activeSlotHome(settings, 'senior');
+  const configured = seniorList(seniorHome?.roles?.senior);
   if (!configured.length) throw new Error('시니어 모델 설정 없음 — kadan runners set senior --runner codex --model <모델> [--effort <강도>] --revision N --reason <이유> (둘이면 --set "실행기:모델[:강도],…")');
   // 호출 직전 검사는 저장 검사와 같은 함수다. 덮어쓰기로 한 명만 골라도 설정 목록 전체가 통과해야 한다(하나라도 걸리면 전원 거절).
   assertSeniorCallable(settings, configured);
@@ -308,7 +313,7 @@ export async function seniorCommand(argv, flags, {home, by, spawn = runJudgeProc
     question: question.trim().slice(0, QUESTION_PREVIEW), questionDigest: digest(question.trim()), ...(interactive ? {mode: 'interactive'} : {}),
     ...(picked ? {source: 'flag', runner: call.value.runner} : call.onScreen ? {runner: call.value.runner} : {}),
     model: call.value.model, ...effortOf(call),
-    ...(flags.effort == null || call.onScreen ? {} : {effortOverride: true, settingsEffort: call.base.effort ?? 'max'}), settingsRevision: settings.revision, settingsPreset: settings.activePreset,
+    ...(flags.effort == null || call.onScreen ? {} : {effortOverride: true, settingsEffort: call.base.effort ?? 'max'}), settingsRevision: settings.revision, ...settingsCells(homeCells(seniorHome)),
     files: attachments.map(a => a.file), evidencePath: call.dir, ...call.tab, ...(call.opened.tabKey ? {tabKey: call.opened.tabKey} : {}),
     ...(call.opened.rottieTerminalId ? {rottieTerminalId: call.opened.rottieTerminalId} : {}), t: new Date(started).toISOString(), ...fields});
   // 신호로 끝나도 아직 끝나지 않은 시니어마다 advice 사건 한 줄(reason: interrupted)을 남긴다. 모든 단계가 동기이고 실패해도 신호 종료 코드는 지킨다.

@@ -48,6 +48,18 @@ test('한 줄 판정은 설정 빠짐·없음·지연·정상을 구분하고 �
  assert.equal(watchVerdict({...base,process:{state:'unknown',instances:[],error:'ps 실패'},cycle:cycleStatus([],null,now)},now).level,'unknown');
  assert.equal(watchVerdict({...base,profilePath:null,configuration:{state:'missing'},cycle:cycleStatus([cycle(1,{hierarchy:null})],worker,now)},now).hints[0],'정식 명령에 --hierarchy와 --judge-cmd를 붙여 다시 띄우세요');
 });
+test('12-27 F05 마지막 주기가 관측 오류면 설정 확인이 아니라 관측 오류를 한 줄로 말하고, 다른 갈래의 순서는 그대로다',()=>{
+ const base={process:{state:'running',instances:[{pid:7}]},configuration:{state:'matched',reason:'현재 파일과 감시기가 읽은 지문 일치'},profilePath:'/p.json'};
+ const verdict=(extra={},minutes=3,more={})=>watchVerdict({...base,...more,cycle:cycleStatus([cycle(minutes,{ok:false,...extra})],worker,now)},now);
+ const error=verdict();
+ assert.equal(error.level,'warn');assert.equal(error.headline,'감시 관측 오류');assert.deepEqual(error.hints,[]);
+ assert.equal(error.text,'감시 관측 오류 · 마지막 주기에 관측 오류 · 마지막 주기 3분 전 · 감시기 코드 모름');
+ assert.equal(verdict({hierarchy:null}).headline,'감시 설정 빠짐');
+ assert.equal(verdict({},40).headline,'감시 주기 지연');
+ assert.equal(verdict({},3,{configuration:{state:'changed'}}).headline,'감시 관측 오류');
+ assert.equal(verdict({ok:true},3,{configuration:{state:'changed'}}).headline,'관계 파일 변경 후 반영 확인 전');
+ assert.equal(verdict({ok:true},3,{configuration:{state:'missing',reason:'없음'}}).headline,'감시 설정 확인 필요');
+});
 test('감시 프로필은 빈 옵션만 채우고 직접 준 옵션·환경을 덮지 않으며 형식 오류는 거부한다',()=>{
  const text=JSON.stringify({flags:{route:['p=p-감독'],super:'슈퍼감독',hierarchy:'rel.json','judge-cmd':'bash judge.sh','start-report-after':5,'user-notify':true},env:{KADAN_JUDGE_MODEL:'m1'}});
  const p=readWatchProfile('/tmp/kadan-profile/watch-profile.json',()=>text);

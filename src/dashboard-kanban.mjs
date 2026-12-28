@@ -23,13 +23,21 @@ export const UNKNOWN_REPO = "저장소 모름";
 const bareWork = (key) => String(key ?? "").replace(/^work:/, "");
 const sinceOf = (row) => row.signalAt || row.at || null;
 const time = (value) => (Number.isFinite(Date.parse(value)) ? Date.parse(value) : null);
+// 끝난 카드의 완료 줄 시각: 마지막 상태·담당 변경(changedAt)과 실행 신호(signalAt) 중 늦은 것이다. 오늘 닫은 옛 카드는 보이고,
+// 제목·본문만 고친 옛 카드(at만 새것)는 다시 올라오지 않는다. 둘 다 모를 때만 at을 쓴다.
+// 데이터가 10배면? 행마다 시각 두 개를 비교할 뿐이라 행 수에 비례하고, 원장·이력은 더 읽지 않는다.
+const endedSince = (row) => {
+  const changed = time(row.changedAt), signal = time(row.signalAt);
+  if (changed === null && signal === null) return row.at || null;
+  return changed !== null && (signal === null || changed > signal) ? row.changedAt : row.signalAt;
+};
 
 // 머지 요청 결정: 열린 결정이고, kyle 앞이고, 질문이나 이유에 GitHub PR 주소가 있다.
 // 결정 기록에 따로 필드를 두지 않고 이 세 조건으로만 가른다(우편 글에서 추측하지 않는다).
 // 호스트는 github.com 또는 www.github.com(대소문자 무시)이다. 앞은 문장 처음·공백·여는 괄호·`<`·따옴표이고,
 // 그 바로 뒤에 http(s)://가 올 수 있다. `//`만 단독으로 오는 것은 다른 호스트 경로 안일 수 있어 허용하지 않는다.
 // 번호 뒤에 숫자·영문자가 이어지면 PR 주소가 아니다.
-const PR_URL = /(?:^|[\s(\[<"'])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s/]+\/[^\s/]+\/pull\/(\d+)(?![0-9A-Za-z])/gi;
+export const PR_URL = /(?:^|[\s(\[<"'])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s/]+\/[^\s/]+\/pull\/(\d+)(?![0-9A-Za-z])/gi;
 export function prNumbers(decision) {
   const text = `${decision?.question ?? ""}\n${decision?.reason ?? ""}`;
   return [...new Set([...text.matchAll(PR_URL)].map((m) => m[1]))];
@@ -46,7 +54,7 @@ export function kanbanLine(row, { decided = false, mergeOnly = false, now = Date
   const bucket = statusBucket(row.state);
   if (decided) return mergeOnly ? "merge" : "decision";
   if (bucket === "end") {
-    const at = time(sinceOf(row));
+    const at = time(endedSince(row));
     return at !== null && at <= now && now - at <= RECENT_MS ? "done" : null;
   }
   if (row.bucket === "stuck") return "decision";
@@ -68,7 +76,8 @@ function marksOf(row, { byCard, byWork }) {
   return marks;
 }
 
-// rows: 실행 카드 행(model().rows 중 실행) · works: 업무(owner는 이미 현재 책임 감독) · decisions: 결정 목록 또는 null
+// rows: 실행 카드 행(model().rows 중 실행) + changedAt(마지막 상태·담당 변경 시각, dashboard/kanban.mjs가 붙인다)
+// works: 업무(owner는 이미 현재 책임 감독) · decisions: 결정 목록 또는 null
 // hierarchy: 역할 → 상위 역할 · profiles: superProfiles() 결과 또는 null
 // lookup: 판에 올리지 않지만 결정의 출처 카드를 찾는 데 쓰는 행(조율 카드 포함). 모르면 rows만 쓴다.
 // group: "owner"(기본, 감독별) | "project"(저장소별). 줄·묶음은 판을 나누기 전에 전체에서 정하고, 판 나누기 키만 바꾼다.
@@ -182,7 +191,7 @@ export function buildKanban({ rows = [], works = [], decisions = [], hierarchy =
       decisionIds: attached.map((d) => d.id),
       signalAt: row.signalAt || null,
       at: row.at || null,
-      since: sinceOf(row),
+      since: line === "done" ? endedSince(row) : sinceOf(row),
       ...(project ? projectBadges(owner, phase) : {}),
     });
   }

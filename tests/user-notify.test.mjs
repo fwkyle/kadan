@@ -522,11 +522,15 @@ test('심볼릭 링크인 비밀 파일도 그대로 읽힌다', async () => {
   } finally { w.stop(); }
 });
 
-// 두 시나리오는 각자 세계(가짜 포럼·홈)를 갖고 서로 닿지 않으며, 둘 다 첫 호출이 4.9초 지연+500을 받는 같은 상황이라
-// 한 시험 안에서 동시에 돌린다(예전에는 따로 두 시험이라 4.9초를 두 번 기다렸다). 두 시나리오의 단언은 그대로다.
+// 첫 호출: 2.5초 뒤 500 → 1초 쉬고 재시도 → 2.5초 뒤 성공. 합쳐서 6초 동안 잠금을 쥔다.
+// 한 응답을 5초 가까이 늦추지 않는다: 전송은 응답 하나를 5초까지만 기다리므로(discord-send.mjs RESPONSE_MS), 예전 4.9초 지연은
+// 러너가 0.1초만 밀려도 시간 초과가 돼 시스템 알림으로 내려갔다(2026-12-11·12-22 CI 실패).
+const SLOW_FIRST_CALL = [{status: 500, body: {}, delayMs: 2500}, {delayMs: 2500}];
+// 두 시나리오는 각자 세계(가짜 포럼·홈)를 갖고 서로 닿지 않으며, 둘 다 첫 호출이 같은 느린 응답을 받는 상황이라
+// 한 시험 안에서 동시에 돌린다(예전에는 따로 두 시험이라 그만큼 두 번 기다렸다). 두 시나리오의 단언은 그대로다.
 test('R1 첫 호출이 잠금을 5초 넘게 쥐고 있어도: 같은 업무는 글 하나, 다른 업무의 기록은 지워지지 않는다', async () => {
   const sameWork = async () => {
-    const w = await forumWorld([], ['kadan'], {steps: [{status: 500, body: {}, delayMs: 4900}]});
+    const w = await forumWorld([], ['kadan'], {steps: SLOW_FIRST_CALL});
     try {
       const a = {home: w.base.home, envFile: w.base.envFile, work: 'kadan/work-a', title: 't'};
       const [r1, r2] = await Promise.all([runChild({...a, key: 'k1'}), (async () => { await new Promise(r => setTimeout(r, 300)); return runChild({...a, key: 'k2'}); })()]);
@@ -534,10 +538,13 @@ test('R1 첫 호출이 잠금을 5초 넘게 쥐고 있어도: 같은 업무는 
       // thread_name 요청은 첫 호출의 500 + 재시도 성공 = 2건이고, 두 번째 호출은 thread_id로 이어 붙는다
       assert.equal(postCount(w, 'new'), 2); assert.equal(postCount(w, 'old'), 1);
       assert.deepEqual(w.threads(), {'kadan/work-a': 'T1'});
+      // 이 시험의 전제: 두 번째 호출이 실제로 5초 넘게 잠금을 기다렸다(첫 요청 도착 → 이어 붙인 요청 도착).
+      const arrived = w.forum.requests(), waited = arrived.find(r => /thread_id=/.test(r.url)).at - arrived[0].at;
+      assert.ok(waited > 5000, `첫 호출이 잠금을 5초 넘게 쥐었다: ${waited}ms`);
     } finally { w.stop(); }
   };
   const otherWork = async () => {
-    const w = await forumWorld([], ['kadan'], {steps: [{status: 500, body: {}, delayMs: 4900}]});
+    const w = await forumWorld([], ['kadan'], {steps: SLOW_FIRST_CALL});
     try {
       const a = {home: w.base.home, envFile: w.base.envFile, title: 't'};
       await Promise.all([runChild({...a, work: 'kadan/work-a', key: 'k1'}), (async () => { await new Promise(r => setTimeout(r, 300)); return runChild({...a, work: 'kadan/work-b', key: 'k2'}); })()]);

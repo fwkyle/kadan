@@ -37,6 +37,8 @@ export function lastLineMarker(message) {
 export function handleStopHook(raw, env = process.env, now = () => new Date()) {
   const role = env.KADAN_ROLE;
   if (!role) return 0;
+  // 자유 세션(solo)은 완료 판정이 없다. codex 전역 훅은 실행 명령과 무관하게 돌므로 세션 환경값으로 알아보고 바로 끝낸다(기록 0줄).
+  if (env.KADAN_ROLE_PROFILE === 'solo') return 0;
   let input;
   try { input = JSON.parse(raw); } catch { return 0; }
   if (!input || input.hook_event_name !== 'Stop' || typeof input.last_assistant_message !== 'string') return 0;

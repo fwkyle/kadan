@@ -156,6 +156,7 @@ test('git-env-exec·path-exec: 환경의 GIT_CONFIG_*·PATH 앞의 가짜 git은
  const prog=path.join(dir,'fake-prog');fs.writeFileSync(prog,`#!/bin/sh\necho y >> "${marker}"\n`,{mode:0o755});
  const saved={...process.env};
  Object.assign(process.env,{PATH:`${dir}:${process.env.PATH}`,GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'core.fsmonitor',GIT_CONFIG_VALUE_0:prog,GIT_EXTERNAL_DIFF:prog,GIT_ALLOW_PROTOCOL:'ext',RIPGREP_CONFIG_PATH:prog});
+ delete process.env.SSH_AUTH_SOCK; // 있으면 하나 더 간다(completion-checks-ssh-agent.test.mjs)
  const spawn=recording();
  try {
   const report=await cc.runChecks(card(repo),['git tidy .'],{spawn});

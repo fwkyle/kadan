@@ -10,22 +10,27 @@ import {CardStore} from './card-store.mjs';
 import {readStream} from './storage.mjs';
 import {activeHierarchyPath} from './hierarchy-register.mjs';
 import {parseHierarchy} from './hierarchy.mjs';
-import {effectiveCardRole,workEntries} from './handover-state.mjs';
+import {effectiveCardRole,effectiveWorkOwner,workEntries} from './handover-state.mjs';
+import {isMailTransfer} from './mail-routing.mjs';
 import {shellQuote} from './mail-instructions.mjs';
 import {createMailGenerations} from './mail-generation.mjs';
 import {isRoleName as roleName} from './role-name.mjs';
+import {SOLO_PROFILE} from './solo-profile.mjs';
 
 export const ROLE_PROFILES = ['secretary','super','conductor','worker','reviewer'];
+// 자유 세션(solo): 시작 기록에는 적지만 지침 틀·요약·설정 roles에는 없는 프로필이다(docs/role-instructions.md "자유 세션").
+// 시작할 때 받는 값은 START_ROLE_PROFILES(6종), 지침 틀이 있는 값은 ROLE_PROFILES(5종) 그대로다.
+export {SOLO_PROFILE};
+export const START_ROLE_PROFILES = [...ROLE_PROFILES,SOLO_PROFILE];
 const root = fileURLToPath(new URL('..',import.meta.url));
 const templateRoot = path.join(root,'skills/kadan-conductor/references/role-templates');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
-// 요약 우편 대상(kyle 결정 cc77fcc2, 단계안 'c' 2단계 2026-10-24 슈퍼 승인): 모든 판의 일반감독(conductor)·슈퍼감독(super).
-// 비서·작업자·검수자는 아직 전문이다. 마지막 전달 성공 전문 뒤 3시간이 지나면 전문을 다시 보낸다.
+// 요약 우편 대상: 5개 프로필 전체(ROLE_PROFILES). 일반 우편은 시간 경과만으로 전문을 다시 붙이지 않고
+// 같은 세대 요약(same-generation) + 참고 파일 절대경로로 보낸다.
 // 설정·환경변수 스위치는 두지 않는다(되돌리기는 PR 되돌리기). 요약 파일은 템플릿 지문에 들어가지 않으므로
 // 나중에 고쳐도 전문 재전송이 일어나지 않는다(알려진 성질).
-export const SUMMARY_PROFILES = new Set(['conductor','super']);
-export const FULL_INTERVAL_MS = 3*60*60*1000;
+export const SUMMARY_PROFILES = new Set(ROLE_PROFILES);
 const finishedMarker = /KADAN:DONE\s+\S+\s+(?:ok|failed)(?=\s|$)/u;
 // Markdown의 탭·LF·CRLF만 허용한다. ANSI/C0/C1과 단독 CR은 터미널 표시를 바꿀 수 있다.
 const terminalControl = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\r(?!\n)/u;
@@ -37,6 +42,11 @@ function failure(message) {
 }
 export function validateRoleProfile(profile) {
   if (!ROLE_PROFILES.includes(profile)) throw failure(`profile은 ${ROLE_PROFILES.join('|')} 중 하나여야 합니다`);
+  return profile;
+}
+// 시작 기록에 적을 수 있는 프로필(6종). 설정 파일 roles·지침 틀 이름은 위 5종 검사를 그대로 쓴다.
+export function validateStartProfile(profile) {
+  if (!START_ROLE_PROFILES.includes(profile)) throw failure(`profile은 ${START_ROLE_PROFILES.join('|')} 중 하나여야 합니다`);
   return profile;
 }
 function readFile(file, {template=false}={}) {
@@ -83,19 +93,22 @@ export function readRoleInstructionsConfig(home) {
 // 재사용은 같은 시작 세대의 명시 프로필을 보존한다. 프로필이 없던 세대에 소급 등록하지 않는다.
 export function startRoleProfile({home,role,profile,previous,reusing=false}) {
   const config=readRoleInstructionsConfig(home);
-  if (profile !== undefined) validateRoleProfile(profile);
+  if (profile !== undefined) validateStartProfile(profile);
   if (reusing) {
     if (profile !== undefined && profile !== previous?.roleProfile) throw failure('재사용 세션의 profile을 바꿀 수 없습니다. 기존 세대를 보존하세요');
-    return previous?.roleProfile == null ? undefined : validateRoleProfile(previous.roleProfile);
+    return previous?.roleProfile == null ? undefined : validateStartProfile(previous.roleProfile);
   }
   return profile ?? (Object.hasOwn(config.roles,role) ? config.roles[role] : undefined);
 }
 
-function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCards}) {
+// snapshot: 전송 길이 이미 읽은 카드·업무 목록(send-snapshot.mjs). 없으면 새로 읽는다.
+function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCards,snapshot,historical=false}) {
   const unavailable=[];
   const read=(label,fn,fallback)=>{try{return fn();}catch(error){unavailable.push(`${label}: ${error.message}`);return fallback;}};
-  const works=infer?read('업무 조회',()=>new WorkStore(home).listLatest(),[]):[];
-  const cards=providedCards?[...providedCards]:read('카드 조회',()=>new CardStore(home).listSummaries(),[]),identity=taskIdentity(cards);
+  const works=infer?read('업무 조회',()=>snapshot?[...snapshot.works]:new WorkStore(home).listLatest(),[]):[];
+  const cards=providedCards?[...providedCards]
+    :read('카드 조회',()=>snapshot?[...snapshot.cards]:new CardStore(home).listSummaries(),[]);
+  const identity=taskIdentity(cards);
   const {workKey,executionKey}=mailContext;
   let card=executionKey ? read('연결 실행',()=>new CardStore(home).get(executionKey),null) : null;
   if (taskId) {
@@ -105,8 +118,22 @@ function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCar
   }
   const linked=card ? works.filter(w=>w.executions.some(e=>e.key===card.key)) : [];
   let work=workKey ? read('연결 업무',()=>new WorkStore(home).get(workKey),null) : linked.length===1 ? linked[0] : null;
-  if (work && card && !work.executions.some(e=>e.key===card.key)) throw failure('업무와 실행 연결 불일치');
+  // 이미 저장된 우편 읽기(historical)와 발령이 아닌 답장만 보낼 때의 옛 연결을 잇는다. 새 우편·자동 통지·발령은 현재 연결이어야 한다.
+  const keepsOldLink=historical || (!taskId && Boolean(mailContext.replyTo));
+  if (!keepsOldLink && work && card && !work.executions.some(e=>e.key===card.key)) throw failure('업무와 실행 연결 불일치');
   if (work && !works.some(w=>w.key===work.key)) works.push(work);
+  // 업무 책임도 확정된 인계를 따라간다. 목록의 업무에는 책임이 붙은 시각(이력)이 없어 인계 뒤에 고친 업무가 옛 감독으로 돌아간다.
+  // 그래서 저장된 책임자가 인계한 업무만 이력째 다시 읽는다. 업무가 10배여도 읽는 것은 인계한 감독의 업무뿐이다.
+  const transfers=entries.filter(isMailTransfer),owners=new Map();
+  const ownerOf=w=>{
+    if (!transfers.some(e=>e.from===w.owner)) return w.owner;
+    if (!owners.has(w.key)) owners.set(w.key,effectiveWorkOwner(
+      w.history||w.workFacts?w:read('업무 책임',()=>new WorkStore(home).get(w.key),w),transfers));
+    return owners.get(w.key);
+  };
+  // 이 역할이 지금 책임인가. 이 역할이 끼지 않은 인계로는 답이 바뀌지 않으므로 이력을 읽지 않는다.
+  const owns=(w,role)=>(w.owner===role||transfers.some(e=>e.to===role))&&ownerOf(w)===role;
+  if (work) work={...work,owner:ownerOf(work)};
   if (card && !cards.some(c=>c.key===card.key)) cards.push(card);
   const hierarchyPath=activeHierarchyPath(entries);
   const parents=hierarchyPath?read('현재 hierarchy',()=>parseHierarchy(JSON.parse(fs.readFileSync(hierarchyPath,'utf8'))),new Map()):new Map();
@@ -132,12 +159,21 @@ function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCar
     // 동일 ID를 쓴 다른 역할의 완료는 이 담당의 완료가 아니다. 확정 인계는 투영한다.
     return lastKindOf(c.key,owner)!=='done';
   };
-  return {works,cards,card,work,parents,hierarchyPath,active,unavailable,identity};
+  return {works,cards,card,work,owns,parents,hierarchyPath,active,unavailable,identity};
 }
+// 자유 세션(solo)은 지침을 붙이지 않는다: 프로필 없음 + 근거 'solo'로 돌려 기존 "적용 안 됨" 길을 탄다.
+// 보내는 쪽이 다른 프로필을 넘겨도 받는 역할의 지금 시작 기록이 solo면 solo가 먼저다(직접 전송·저장 우편 읽기 공통).
+const SOLO_SELECTED={profile:null,source:SOLO_PROFILE};
 function explicitProfile({role,profile,entries,config}) {
-  if (profile !== undefined) return {profile:validateRoleProfile(profile),source:'explicit'};
+  if (profile !== undefined) validateStartProfile(profile);
   const latest=entries.filter(e=>e.role===role&&['start','stop'].includes(e.kind)).at(-1);
-  if (latest?.kind==='start' && latest.roleProfile != null) return {profile:validateRoleProfile(latest.roleProfile),source:'start'};
+  const started=latest?.kind==='start' && latest.roleProfile != null ? validateStartProfile(latest.roleProfile) : null;
+  // 꺼진 뒤에도 solo다: 마지막 사건이 stop이어도 가장 최근 시작 기록이 solo면 설정 roles의 프로필로 넘어가지 않는다
+  // (끈 solo가 저장 우편을 읽을 때 조직 지침이 붙던 길). 판정은 배정 입구와 같다(solo-guard.mjs isSoloRole과 같은 규칙).
+  const lastStart=entries.findLast(e=>e.role===role&&e.kind==='start');
+  if (profile === SOLO_PROFILE || started === SOLO_PROFILE || lastStart?.roleProfile === SOLO_PROFILE) return SOLO_SELECTED;
+  if (profile !== undefined) return {profile,source:'explicit'};
+  if (started) return {profile:started,source:'start'};
   if (Object.hasOwn(config.roles,role)) return {profile:config.roles[role],source:'roles'};
   if (role==='비서') return {profile:'secretary',source:'mailbox-role'};
   return null;
@@ -167,7 +203,9 @@ function phaseProfile({role,entries,context}) {
   return null;
 }
 function selectProfile({role,entries,context}) {
-  if (context.works.some(w=>w.owner===role&&['open','hold'].includes(w.status))) return {profile:'conductor',source:'work-owner'};
+  if (context.works.some(w=>['open','hold'].includes(w.status)&&context.owns(w,role))) {
+    return {profile:'conductor',source:'work-owner'};
+  }
   const byPhase=phaseProfile({role,entries,context});
   if (byPhase) return byPhase;
   const children=[...context.parents].filter(([,parent])=>parent===role).map(([child])=>child);
@@ -175,22 +213,29 @@ function selectProfile({role,entries,context}) {
   return {profile:null,source:'unknown-role'};
 }
 function referencePaths(profile) {
-  // 작업자·검수자는 자기 카드 양식만 본다. 발령·대기, 감독 결정 범위, 슈퍼감독 교대 문서는 감독용이라
+  const details = [
+    path.join(templateRoot,'reference','common-details.md'),
+    path.join(templateRoot,'reference',`${profile}-details.md`),
+  ];
+  // 작업자·검수자는 공통/자기 상세와 카드 양식만 본다. 발령·대기, 감독 결정 범위, 슈퍼감독 교대 문서는 감독용이라
   // 읽으면 자기 역할을 넘는 판단을 부를 수 있다. 완료 절차는 역할 틀에 이미 있다(2026-09-24 [kyle]).
-  if (['worker','reviewer'].includes(profile)) return [path.join(root,'skills/kadan-conductor/references/card-template.md')].filter(file=>fs.existsSync(file)&&fs.statSync(file).isFile());
+  if (['worker','reviewer'].includes(profile)) {
+    return [...details,path.join(root,'skills/kadan-conductor/references/card-template.md')]
+      .filter(file=>fs.existsSync(file)&&fs.statSync(file).isFile());
+  }
   const skill=profile==='secretary'?'kadan-secretary':profile==='super'?'kadan-super':'kadan-conductor';
   // 감독·슈퍼감독·비서는 역할·소통·감시 흐름 한 장(docs/flows.md)을 먼저 본다(2026-10-05 [kyle]: 흩어진 흐름을 일부만 읽고 틀린 판단).
-  return [path.join(root,'docs/flows.md'),path.join(root,`skills/${skill}/SKILL.md`),path.join(root,'skills/kadan-conductor/references/dispatch-wait.md'),
+  return [...details,path.join(root,'docs/flows.md'),path.join(root,`skills/${skill}/SKILL.md`),path.join(root,'skills/kadan-conductor/references/dispatch-wait.md'),
     path.join(root,'skills/kadan-conductor/references/operating-contract.md'),path.join(root,'skills/kadan-super/references/handover.md')]
     .filter(file=>fs.existsSync(file)&&fs.statSync(file).isFile());
 }
 
 // --raw는 역할 지침을 붙이지 않을 뿐 받는 역할의 프로필까지 없애지 않는다. 옛 세션 발령 막기(dispatch-runner-guard)가
 // raw 발령에서도 작업자·검수자를 알아보도록, 지침 없이 프로필 판정만 composeRoleInstructions와 같은 규칙으로 한다.
-export function inferDispatchProfile({home,role,profile,taskId,mailContext,entries=readLedger(home),cards}) {
+export function inferDispatchProfile({home,role,profile,taskId,mailContext,entries=readLedger(home),cards,snapshot}) {
   try {
     const explicit=explicitProfile({role,profile,entries,config:readRoleInstructionsConfig(home)});
-    const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards});
+    const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards,snapshot});
     return explicit||selectProfile({role,entries,context});
   } catch (error) {
     if (!error.delivery) error.delivery='not-sent';
@@ -201,9 +246,9 @@ export function inferDispatchProfile({home,role,profile,taskId,mailContext,entri
 // 발령하는 카드 자체가 요구하는 프로필(review→reviewer, 구현·수정 등→worker). 세션 시작 프로필과 상관없이
 // 카드 단계만 본다 — 작업자로 띄운 세션에 검수 카드가 가는 일을 발령 막기가 알아보게 한다(2026-10-02 [kyle]).
 // 판정이 안 되거나 자료가 어긋나면 null — 호출부는 기존 동작을 그대로 둔다.
-export function inferCardPhaseProfile({home,role,taskId,mailContext,entries=readLedger(home),cards}) {
+export function inferCardPhaseProfile({home,role,taskId,mailContext,entries=readLedger(home),cards,snapshot}) {
   try {
-    const context=facts(home,entries,{taskId,mailContext,infer:true,cards});
+    const context=facts(home,entries,{taskId,mailContext,infer:true,cards,snapshot});
     // 이 카드를 못 찾으면 그 역할의 다른 카드 단계로 대신 정하지 않는다
     if (!context.card) return null;
     const phase=phaseProfile({role,entries,context});
@@ -214,34 +259,39 @@ export function inferCardPhaseProfile({home,role,taskId,mailContext,entries=read
 
 // 전문(full)을 보낼지 요약(summary)을 보낼지 정한다. 이미 읽은 entries만 거르고 원장을 새로 읽지 않는다.
 // '전달 성공'은 keyDelivery==='sent'만이다. 세대는 mail-generation의 start 경계를 그대로 쓴다.
-function decideInstructionsMode({role,profile,templateDigest,entries,current,unavailable,now}) {
+// 일반 우편은 시간 경과만으로 전문을 다시 붙이지 않고 같은 세대 요약(same-generation)으로 보낸다.
+function decideInstructionsMode({role,profile,templateDigest,entries,current,unavailable}) {
   const gens=createMailGenerations();
   entries.forEach((e,i)=>gens.apply(e,i));
   const generation=gens.generationOf(role);
   const full=reason=>({mode:'full',reason,generation});
-  if (!SUMMARY_PROFILES.has(profile)) return full('profile-not-in-trial');
   if (unavailable.length) return full('facts-unavailable');
-  const fulls=entries.map((e,i)=>({e,i})).filter(({e,i})=>(e.kind==='send'||e.kind==='send-failed')&&e.role===role&&e.instructions?.mode==='full'&&!gens.isPrevious(role,i));
-  const lastAt=fulls.at(-1),last=lastAt?.e;
+  let last=null,lastIndex=-1;
+  for (let i=entries.length-1;i>=0;i--) {
+    const e=entries[i];
+    if ((e.kind==='send'||e.kind==='send-failed')&&e.role===role&&e.instructions?.mode==='full'&&!gens.isPrevious(role,i)) {
+      last=e; lastIndex=i; break;
+    }
+  }
   // 이어 연 start(restart·resume·inherit 등)가 마지막 전문 시도보다 늦으면 압축 뒤 규칙 기억을 모르므로 전문을 다시 보낸다.
-  if (last&&gens.resumedAfter(role,lastAt.i)) return full('resumed-generation');
+  if (last&&gens.resumedAfter(role,lastIndex)) return full('resumed-generation');
   if (current) return full('dispatch');
   if (!last) return full('generation-first');
   if (last.keyDelivery!=='sent') return full('delivery-unclear');
   if (last.instructions.profile!==profile) return full('profile-changed');
   if (last.instructions.templateDigest!==templateDigest) return full('template-changed');
-  const elapsed=now-Date.parse(last.t);
-  if (!Number.isFinite(elapsed)||elapsed>=FULL_INTERVAL_MS) return full('interval');
-  return {mode:'summary',reason:'within-interval',generation};
+  return {mode:'summary',reason:'same-generation',generation};
 }
 
-export function composeRoleInstructions({home,role,message='',profile,raw=false,taskId,mailContext,entries=readLedger(home),cards,slim=false,now=Date.now()}) {
+// historical: 이미 저장된 우편을 읽을 때만 true(Mailbox.read). 보내는 쪽은 주지 않는다.
+export function composeRoleInstructions({home,role,message='',profile,raw=false,taskId,mailContext,
+  entries=readLedger(home),cards,snapshot,slim=false,historical=false}) {
   try {
     const config=readRoleInstructionsConfig(home);
     if (raw) return {message,instructions:null,metadata:{status:'not-applied',reason:'explicit-raw',...(config.configDigest?{configDigest:config.configDigest}: {})}};
     {
       const explicit=explicitProfile({role,profile,entries,config});
-      const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards});
+      const context=facts(home,entries,{taskId,mailContext,infer:!explicit,cards,snapshot,historical});
       const selected=explicit||selectProfile({role,entries,context});
       if (!selected.profile) return {message,instructions:null,metadata:{status:'not-applied',reason:selected.source,...(context.unavailable.length?{unavailable:context.unavailable}: {})}};
       const templates=['common',selected.profile].map(name=>({name,...readFile(config.templates[name]||path.join(templateRoot,`${name}.md`),{template:true})}));
@@ -275,7 +325,7 @@ export function composeRoleInstructions({home,role,message='',profile,raw=false,
       } else lines.push('이 편지만으로 새 실행을 시작하거나 과거 완료 ID의 DONE을 다시 출력하지 않는다. 연결 ID는 조회 근거이며 현재 발령을 뜻하지 않는다.');
       if (['super','conductor'].includes(selected.profile)) lines.push('완료 수신 다음 행동: 근거 확인 → 아직 확정되지 않은 실행만 done 기록 → 빠진 검수·후속 연결. 전체 완료 조건 충족을 확인한 책임 owner만 최신 work show revision으로 work complete한다. PASS만으로 업무를 자동 종료하지 않는다.');
       const templateDigest=hash(JSON.stringify(templates.map(t=>[t.name,t.digest])));
-      const decision=slim?decideInstructionsMode({role,profile:selected.profile,templateDigest,entries,now,unavailable:context.unavailable,
+      const decision=slim?decideInstructionsMode({role,profile:selected.profile,templateDigest,entries,unavailable:context.unavailable,
         current:Boolean(current)}):{mode:'full',reason:'not-slim',generation:null};
       // 요약일 때도 템플릿은 위에서 읽었다(지문 비교용). 줄어드는 것은 메시지뿐이다.
       const body=decision.mode==='summary'?[readFile(path.join(templateRoot,`${selected.profile}-summary.md`),{template:true}).text]:templates.map(t=>t.text);

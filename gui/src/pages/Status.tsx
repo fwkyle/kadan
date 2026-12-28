@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { useResource } from "../resource";
+import { useMoves } from "../navigation";
 import type { Decision, Row, Stamp } from "../types";
 import { CardLink, DocumentContent, ErrorMessage, Freshness, Health, AppContext, Facts, Loading, time, Roll, Pulse, Spark, useSkin } from "../ui";
 import Radar from "../Radar";
@@ -8,13 +9,18 @@ import { AutopilotBand, AutopilotPolicyNotes, OtherGithub, RepoAutopilotHead, us
 import type { AutopilotStrip } from "../autopilot-repos";
 import { radarBlips } from "../radar-blips";
 import { ALERT_SHOWN, STOP_SHOWN, alertMore, firstLine, groupAskText, groupStopped, headRest, shortenTurn, type StopGroup } from "../stopped";
-import { bandChips, liveLabel, supervisorLife, supervisorLine, type FlowSummary, type LiveSession, type OpenAlerts, type Supervisors } from "../status-band";
+import {
+  bandChips, isIdleSuper, liveRowLabel, shownSupervisors, supervisorLife, supervisorLine, supervisorRowClass,
+  type FlowSummary, type LiveSession, type OpenAlerts, type Supervisors,
+} from "../status-band";
+import { buildMap } from "../strategy-map";
+import { roundLine } from "../round-line";
 
-// 일을 들고 있는데 창이 없는 담당(레이더의 창 없음 점). 세션 상태를 모르면 비워 둔다.
-function deadRoles(data: { live: { role: string }[] | null; rows: Row[] }) {
+// 일을 들고 있는데 stop 기록 없이 세션이 사라진 담당(레이더의 세션 사라짐 점). 일부러 끈 역할은 뺀다. 세션 상태를 모르면 비워 둔다.
+function deadRoles(data: { live: { role: string }[] | null; rows: Row[]; stopped?: string[] | null }) {
   if (!data.live) return [];
-  const alive = new Set(data.live.map((s) => s.role));
-  return [...new Set(data.rows.flatMap((r) => (r.owner && (r.bucket === "running" || r.bucket === "stuck") && !alive.has(r.owner) ? [r.owner] : [])))];
+  const alive = new Set(data.live.map((s) => s.role)), stopped = new Set(data.stopped ?? []);
+  return [...new Set(data.rows.flatMap((r) => (r.owner && (r.bucket === "running" || r.bucket === "stuck") && !alive.has(r.owner) && !stopped.has(r.owner) ? [r.owner] : [])))];
 }
 type FlowItem = {id: string; title: string; label: string; warnings: string[]};
 function FlowList({items}: {items: FlowItem[]}) {
@@ -47,15 +53,44 @@ function ProcessTable({processes}: {processes?: ProcessData | null}) {
     </tbody></table></div>
   </>;
 }
+// 맥은 `kadan memory`와 같은 판정(src/memory-verdict.mjs의 judgeMemory)이 verdict로 온다. Linux는 verdict 없이 여유율만 온다.
+// 숫자는 서버가 서식까지 끝낸 글(shown)로 온다. 화면에서 다시 반올림하면 `kadan memory`와 다른 숫자가 된다.
+type MemoryVerdict = {level: string; pressureName: string; shown: {space: string; free: string; swapUsed: string}};
+type Resources = {
+  current: {memory: string; freePercent: number | null; swapUsed: number | null; load5: number | null;
+    verdict?: MemoryVerdict};
+  ncpu: number | null;
+};
+function resourceFacts({current, ncpu}: Resources): [string, string][] {
+  const cpu: [string, string] = ["CPU 5분 부하",
+    current.load5 === null ? "모름" : current.load5.toFixed(2) + " / " + (ncpu ?? "모름")];
+  const verdict = current.verdict;
+  if (!verdict) return [
+    ["메모리 여유", current.freePercent === null ? "모름" : current.freePercent + "%"],
+    ["스왑 사용", current.swapUsed === null ? "모름" : current.swapUsed.toFixed(1) + " MB"],
+    cpu,
+  ];
+  return [
+    ["메모리 판정", verdict.level],
+    ["압축 공간", verdict.shown.space],
+    ["압박 단계", verdict.pressureName],
+    ["여유 메모리", verdict.shown.free],
+    ["스왑 사용량(참고)", verdict.shown.swapUsed],
+    cpu,
+  ];
+}
 type StatusData = Stamp & {
   rows: Row[]; works: Row[]; repo?: string | null; autopilot?: AutopilotStrip; sidebar?: {repo: string}[]; repoView?: {mergedToday: {id: string; prs: number[]; at: string}[] | null}; endedWorks?: {done: number; cancelled: number; total: number; included: boolean}; front?: FrontData; cleanupRequest: string; executionCount: number;
   waitingQuestions: number | null;
   // 쉬는 역할 정리 후보 수(마지막 실행 기준). 모르면 null 또는 없음.
   idleCandidates?: number | null;
   live: LiveSession[] | null; flow: FlowSummary; alerts: OpenAlerts | null; supervisors: Supervisors | null;
+  // 전략 맵과 같은 재료: 관계표, 일부러 끈 역할, 역할이 든 일의 이유(모르면 null).
+  hierarchy?: Record<string, string> | null; stopped?: string[] | null; held?: Record<string, string> | null;
+  sleeping?: string[] | null; // 잠든 역할 이름. 옛 서버는 이 칸이 없다
   boards: {name: string; state: string; total: number; counts: Record<string, number>; watchHtml?: string}[];
   watchHtml: string;
-  resources: {current: {memory: string; freePercent: number | null; swapUsed: number | null; load5: number | null}; ncpu: number | null} | null;
+  resources: Resources | null;
   resourceError: string | null; workError: string | null; decisions: Decision[] | null;
   processes?: ProcessData | null;
   recent: {at: string; kind: string; label: string; role: string; card: {key: string; title: string}}[];
@@ -70,9 +105,7 @@ const groups = [
   ["done", "완료"], ["closed", "취소·대체"],
 ];
 const OPEN_WORK_LIMIT = 8;
-// 저장소·열린 워크·작업중·막힘·결정·경보가 모두 0인 슈퍼감독 줄은 한 줄로 합친다. 하나라도 있으면 늘 보인다.
-const isIdleSuper = (s: Supervisors["items"][number]) =>
-  s.repos.length === 0 && s.openWorks === 0 && s.running === 0 && s.stuck === 0 && s.decisions === 0 && s.alerts === 0;
+// 저장소·열린 워크·작업중·막힘·결정·경보가 모두 0인 슈퍼감독 줄(status-band.ts isIdleSuper)은 한 줄로 합친다. 하나라도 있으면 늘 보인다.
 const busySupers = (items: Supervisors["items"]) => items.filter(s => !isIdleSuper(s));
 const idleSupers = (items: Supervisors["items"]) => items.filter(isIdleSuper);
 export default function Status({url}: {url: URL}) {
@@ -81,8 +114,10 @@ export default function Status({url}: {url: URL}) {
   const autopilotRes = useAutopilotRepos();
   const skin = useSkin(), [flowMore, setFlowMore] = useState(false);
   const context = useContext(AppContext), scrolled = useRef("");
+  // 이동 한 번에 한 번만 스크롤한다. 자동 갱신은 순번이 그대로라 다시 하지 않고, 같은 칩을 다시 누르면 순번이 올라 다시 한다.
+  const move = useMoves() + url.hash;
   useEffect(() => {
-    if (!data || !url.hash.startsWith("#status-") || scrolled.current === url.hash) return;
+    if (!data || !url.hash.startsWith("#status-") || scrolled.current === move) return;
     const target = document.getElementById(url.hash.slice(1));
     if (target) {
       // '전체 현황 더 보기' 접힘 안의 칸을 가리키는 주소면 접힘도 함께 연다.
@@ -90,9 +125,9 @@ export default function Status({url}: {url: URL}) {
       if (more instanceof HTMLDetailsElement) more.open = true;
       if (target instanceof HTMLDetailsElement) target.open = true;
       target.scrollIntoView({block:"start"});
-      scrolled.current = url.hash;
+      scrolled.current = move;
     }
-  }, [url.hash, data]);
+  }, [move, data]);
   const copy = async (text: string) => {
     try { await navigator.clipboard.writeText(text); context.notice("질문을 복사했습니다. 전달할 곳에 붙여 넣으세요."); }
     catch { context.notice("복사하지 못했습니다. 카드에서 내용을 확인하세요."); }
@@ -104,6 +139,13 @@ export default function Status({url}: {url: URL}) {
   const held = data?.works.filter(row => row.state === "hold") || [];
   const closed = data?.works.filter(row => ["done","cancelled"].includes(row.state)) || [];
   const closedCount = data?.endedWorks && !data.endedWorks.included ? data.endedWorks.total : closed.length;
+  // 슈퍼감독 줄은 전략 맵과 같은 계산(buildMap)으로 거른다: 일부러 껐고 지도에도 없는 슈퍼감독은 줄에서 뺀다. 기준을 여기서 다시 만들지 않는다.
+  // 잠든 슈퍼감독은 든 일이 없어도 지도에 있으므로 줄에서 빠지지 않는다(sleeping도 같이 넘긴다).
+  const onMap = new Set(data && !repo ? buildMap({
+    hierarchy: data.hierarchy ?? null, rows: data.rows, live: data.live, alerts: data.alerts,
+    stopped: data.stopped, sleeping: data.sleeping, held: data.held,
+  }).bases.flatMap(b => b.units.map(u => u.role)) : []);
+  const supers = data?.supervisors ? shownSupervisors(data.supervisors.items, onMap) : [];
   const execution = (row: Row) => <article className={row.healthKind === "attention" ? "st-attn-card" : "st-work"} key={row.key}>
     <div className="st-attn-head"><Health row={row}/><strong><CardLink row={row}/></strong></div>
     <p>{row.healthReason}</p>
@@ -145,6 +187,7 @@ export default function Status({url}: {url: URL}) {
   const work = (row: Row) => <article className="st-work" key={row.key}>
     <div className="st-work-top"><Health row={row}/><span className="st-work-board">{row.board || row.repo} · {row.flowLabel}</span><span className="st-work-prog">{row.flowPhase}</span></div>
     <h3 className="st-work-title"><CardLink row={row}/></h3>
+    {row.roundNow && <p className="st-work-round">{roundLine(row.roundNow)}</p>}
     {row.purpose && <p className="st-work-purpose">{row.purpose}</p>}
     <p>{row.healthReason}</p>
     <dl className="st-work-grid"><dt>지금 차례</dt><dd className="st-turn" title={shortenTurn(row.turnLabel).rest ? row.turnLabel : undefined}>{shortenTurn(row.turnLabel).text}</dd><dt>다음 행동</dt><dd>{row.next}</dd></dl>
@@ -200,19 +243,20 @@ export default function Status({url}: {url: URL}) {
       <ul id="status-live-list" className="st-live" aria-label="살아 있는 담당과 모델">
         {data.live === null ? <li className="st-live-row"><small>세션 상태 모름</small></li>
           : data.live.length === 0 ? <li className="st-live-row"><small>열린 담당 창이 없습니다.</small></li>
-          : data.live.map(s => <li key={s.role} data-fresh={`live:${s.role}:${s.pidState}`} className={"st-live-row" + (s.pidState === "changed" ? " st-live-changed" : "")} title={s.pidState === "changed" ? "PID가 바뀌었습니다. 확인이 필요합니다." : undefined}><strong>{s.role}</strong><small>{liveLabel(s)}</small><Spark values={data.activity?.[s.role]} /></li>)}
+          : data.live.map(s => <li key={s.role} data-fresh={`live:${s.role}:${s.pidState}`} className={"st-live-row" + (s.pidState === "changed" ? " st-live-changed" : "")} title={s.pidState === "changed" ? "PID가 바뀌었습니다. 확인이 필요합니다." : undefined}><strong>{s.role}</strong><small>{liveRowLabel(s)}</small><Spark values={data.activity?.[s.role]} /></li>)}
         <li className="st-live-row"><a href="#strategy-map">전략 맵에서 담당 전체 보기</a></li>
       </ul></details>
       <section id="status-supers" className="st-section">
-        <header className="st-sec-head"><h2>슈퍼감독별 현황</h2><span className="st-cnt">{data.supervisors ? data.supervisors.items.length + "명" : "모름"}</span><span className="st-hint">슈퍼감독(--profile super로 시작한 역할)마다 한 줄입니다. 그 아래 감독·담당의 실행을 가장 가까운 슈퍼감독 한 곳에만 묶어 세므로, 묻지 않아도 어디가 돌고 어디가 막혔는지 보입니다.</span></header>
+        <header className="st-sec-head"><h2>슈퍼감독별 현황</h2><span className="st-cnt">{data.supervisors ? supers.length + "명" : "모름"}</span><span className="st-hint">슈퍼감독(--profile super로 시작한 역할)마다 한 줄입니다. 그 아래 감독·담당의 실행을 가장 가까운 슈퍼감독 한 곳에만 묶어 세므로, 묻지 않아도 어디가 돌고 어디가 막혔는지 보입니다.</span></header>
         {data.supervisors === null ? <p className="st-error" role="alert">관계표를 읽지 못해 슈퍼감독별로 묶지 못했습니다. 감시기가 읽는 관계표 파일(원장의 마지막 hierarchy-loaded 기록이 가리키는 경로)을 확인하세요.</p>
-          : data.supervisors.items.length === 0 ? <p className="st-empty">슈퍼감독(--profile super)으로 시작한 역할이 관계표에 없습니다.</p>
-          : <><ul className="st-sup-list">{busySupers(data.supervisors.items).map(s => <li key={s.super} data-fresh={`sup:${s.super}:${s.stuck}:${s.alerts ?? 0}`} className={"st-sup-row" + (s.stuck || (s.alerts ?? 0) ? " st-sup-attn" : "") + (s.alive === false ? " st-sup-dead" : "")}>
+          : supers.length === 0 ? <p className="st-empty">슈퍼감독(--profile super)으로 시작한 역할이 관계표에 없습니다.</p>
+          : <><ul className="st-sup-list">{busySupers(supers).map(s => <li key={s.super}
+              className={supervisorRowClass(s)} data-fresh={`sup:${s.super}:${s.stuck}:${s.alerts ?? 0}`}>
               <strong>{s.super}</strong>
               <span className="st-sup-life">{supervisorLife(s)}</span>
               <small>{supervisorLine(s)} · 마지막 신호 {s.lastSignal ? time(s.lastSignal) : "없음"}</small>
             </li>)}</ul>
-            {idleSupers(data.supervisors.items).length > 0 && <details className="st-fold st-sup-idle"><summary>일 없는 슈퍼감독 {idleSupers(data.supervisors.items).length}명</summary><p>{idleSupers(data.supervisors.items).map(s => s.super + " (" + supervisorLife(s) + ")").join(" · ")}</p></details>}</>}
+            {idleSupers(supers).length > 0 && <details className="st-fold st-sup-idle"><summary>일 없는 슈퍼감독 {idleSupers(supers).length}명</summary><p>{idleSupers(supers).map(s => s.super + " (" + supervisorLife(s) + ")").join(" · ")}</p></details>}</>}
         {data.supervisors && data.supervisors.unassigned > 0 && <p className="st-hint">관계표에 없는 담당의 실행 {data.supervisors.unassigned}건은 어느 슈퍼감독에도 묶이지 않았습니다.</p>}
         {data.previousGeneration && data.previousGeneration.works + data.previousGeneration.executions > 0 && <p className="st-hint" id="status-previous-generation">이전 세대 업무 {data.previousGeneration.works + data.previousGeneration.executions}건(업무 {data.previousGeneration.works} · 발령 {data.previousGeneration.executions})은 같은 이름을 새 대화가 다시 쓰기 전에 붙은 책임이라 "놀고 있음" 할 일에서 뺐습니다. 새 대화가 이어받으려면 업무·발령을 다시 맡기거나 인계하세요.</p>}
         {data.supervisors && (data.supervisors.unowned ?? 0) > 0 && <p className="st-hint">담당이 아직 정해지지 않은 실행(진행 전·일시정지) {data.supervisors.unowned}건은 세지 않았습니다.</p>}
@@ -240,7 +284,7 @@ export default function Status({url}: {url: URL}) {
       <details className="st-fold"><summary>판별 진행 막대 {data.boards.filter(b=>b.state!=="done").length}개 판</summary><p className="st-hint">실제 일을 하는 카드만 한 번씩 셉니다(관리·조율 카드 제외). 위 숫자와 같은 기준입니다.</p>{data.boards.filter(b=>b.state!=="done").map(board=><section className="board-progress" key={board.name}><h3><a href={"/?board="+encodeURIComponent(board.name)+"&collection=executions&state=all#dashboard"}>{board.name}</a></h3><div className="progress-track">{groups.map(([key,label])=><span key={key} className={"progress-"+key} style={{flex:board.counts[key] || 0}} title={label+" "+(board.counts[key] || 0)}/>)}</div><div className="progress-legend">{groups.filter(([key])=>board.counts[key]).map(([key,label])=><span key={key}>{label} {board.counts[key]}</span>)}</div><DocumentContent html={board.watchHtml ?? ""}/></section>)}</details>
       <details className="st-fold"><summary>진행 전 카드 {bucket("planned").length}건</summary>{bucket("planned").map(row=><p key={row.key}><CardLink row={row}/> · {row.owner || "미배정"}</p>)}</details>
       <details className="st-fold"><summary>끝난 판 {data.boards.filter(b=>b.state==="done").length}개 · 끝난 워크 {closedCount}장</summary>{closed.length > 0 ? closed.map(row=><p key={row.key}><CardLink row={row}/> · {row.stateLabel}</p>) : closedCount > 0 && <p>완료 {data.endedWorks?.done ?? 0} · 취소 {data.endedWorks?.cancelled ?? 0}건은 응답에 싣지 않았습니다. <a href="/?collection=work&state=all#dashboard">워크 화면에서 상태로 거르기</a></p>}{data.boards.filter(b=>b.state==="done").map(board=><p key={board.name}>{board.name} · 실행 {board.total}장</p>)}</details>
-      <details className="st-fold"><summary>자원 사용</summary><ErrorMessage error={data.resourceError}/>{data.resources ? <Facts items={[["메모리 여유",data.resources.current.freePercent===null ? "모름" : data.resources.current.freePercent+"%"],["스왑 사용",data.resources.current.swapUsed===null ? "모름" : data.resources.current.swapUsed.toFixed(1)+" MB"],["CPU 5분 부하",data.resources.current.load5===null ? "모름" : data.resources.current.load5.toFixed(2)+" / "+(data.resources.ncpu ?? "모름")]]}/> : <p>자원 상태 모름</p>}</details>
+      <details className="st-fold"><summary>자원 사용</summary><ErrorMessage error={data.resourceError}/>{data.resources ? <Facts items={resourceFacts(data.resources)}/> : <p>자원 상태 모름</p>}</details>
       <details className="st-fold"><summary>프로세스·메모리 (카단 세션 아래)</summary><ProcessTable processes={data.processes}/></details>
       <p className="st-footnote">모든 수치는 카드 한 장을 한 번씩 센 값이며 관리·조율 카드는 제외합니다. 제품 완성률이 아닙니다. 상세 비교·정렬은 <a href="?collection=executions#dashboard">작업 표</a>에서 확인하세요.</p>
       </details>

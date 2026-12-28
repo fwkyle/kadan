@@ -33,10 +33,19 @@ const patch = (dir, fn) => {
 };
 
 // 홈 만들기. claudeModels: claude에 등록할 모델 {모델: [강도]}, null이면 claude 실행기를 등록하지 않는다.
+// 이 파일의 주제는 설정 파일의 모양이 아니다. 새 설치(initSettings)는 처음부터 machine 칸(기계 공통 자리)을 만들므로, 준비 단계에서
+// 그 칸을 걷어 옛 모양(다섯 자리가 프리셋 안)으로 되돌려 쓴다. machine 칸이 있는 파일의 동작은 runner-slots·runner-machine-write·
+// runner-migrate 시험이 본다.
+function oldShape(home) {
+  const file = path.join(home, 'runner-settings.json'), {machine, ...old} = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(old.presets[old.activePreset].roles, machine?.roles);
+  fs.writeFileSync(file, JSON.stringify(old, null, 2) + '\n');
+}
 function makeHome(claudeModels) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-export-'));
   fs.copyFileSync(example, path.join(dir, 'agent-runners.json'));
   initSettings(dir, {by: 'kyle', reason: '시험', record: () => {}, detect: {installed: claudeModels ? ['codex', 'claude'] : ['codex'], readCodexModels, notes: []}});
+  oldShape(dir);
   let revision = 1;
   for (const [model, efforts] of Object.entries(claudeModels ?? {}))
     setRunnerModel(dir, {runner: 'claude', model, efforts: efforts.join(','), ...meta(revision++)});
@@ -300,6 +309,25 @@ test('전역 규칙 불변: 파일의 families·blocked가 달라도 적용하�
     runners: {notRegisteredHere: ['ghost']},
     identical: false,
   });
+});
+
+test('전역 차단에서 일부만 푼 표식(fromGlobal)은 내보내기에 실리고, 역할이 같아도 표식이 다르면 차이로 보인다', () => {
+  const plain = {model: 'm', roles: ['worker', 'super'], reason: '이유'};
+  const marked = {...plain, fromGlobal: true};
+  const a = sender();
+  patch(a.dir, v => { v.blocked = [marked, {...plain, model: 'n'}]; });
+  const data = JSON.parse(JSON.stringify(exportPreset(a.dir, {name: '기본'})));
+  assert.deepEqual(data.blocked, [marked, {...plain, model: 'n'}]);
+  const diffWith = mine => {
+    const b = makeHome({'fake-claude-1': ['low', 'high'], 'fake-claude-2': ['medium']});
+    patch(b.dir, v => { v.blocked = mine; });
+    const {differences} = importPreset(b.dir, {data, as: 'team', ...meta(b.revision())});
+    assert.deepEqual(readSettings(b.dir).blocked, mine, '받는 쪽 차단은 그대로다');
+    return differences.blocked;
+  };
+  assert.deepEqual(diffWith([marked, {...plain, model: 'n'}]), {onlyInFile: [], onlyHere: []});
+  assert.deepEqual(diffWith([plain, {...plain, model: 'n'}]),
+    {onlyInFile: ['m@super,worker+fromGlobal'], onlyHere: ['m@super,worker']});
 });
 
 test('가져온 프리셋은 활성화하지 않는다: 쓰려면 사람이 preset 명령으로 바꾼다', () => {

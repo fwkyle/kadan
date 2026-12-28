@@ -54,6 +54,33 @@ test("?repo= 거르기: 행·워크·결정·front가 그 저장소만, 저장�
   } finally { f.server.close(); }
 });
 
+test("정리 요청 글: 카드의 실제 마지막 신호를 적고, ?repo=면 그 저장소의 오래된 카드만 싣는다", () => {
+  const f = twoRepos();
+  try {
+    const assign = (key, role, sentAt) => {
+      f.cards.update(key, { role, status: "assigned", board: "정리판", scope: "시험", rallyId: "r-" + role, rallyTitle: "묶음", rallyRound: "1", rallyStep: "implementation" },
+        { revision: f.cards.get(key).revision, by: "감독", note: "배정" });
+      if (sentAt) appendLedger({ kind: "send", role, by: "감독", taskId: key, executionKey: key, t: sentAt }, f.home);
+    };
+    assign("demo/card-1", "없는담당", new Date(Date.now() - 49 * 3600_000).toISOString());
+    assign("demo/card-2", "신호없는담당", null);
+    assign("other/o-1", "다른담당", new Date(Date.now() - 73 * 3600_000).toISOString());
+    const text = (query) => get(f, "status" + query).cleanupRequest;
+    const line = (body, key) => body.split("\n").find((l) => l.startsWith(`- ${key} `)) ?? null;
+    const all = text("");
+    assert.match(all, /오래된 미확정 실행 3장/);
+    assert.match(line(all, "demo/card-1"), /마지막 신호 (?!없음).* · 2일 전\)/);
+    assert.match(line(all, "other/o-1"), /마지막 신호 (?!없음).* · 3일 전\)/);
+    assert.match(line(all, "demo/card-2"), /마지막 신호 없음\)/, "신호가 없는 카드는 그대로 없음");
+    const demo = text("?repo=demo"), other = text("?repo=other");
+    assert.match(demo, /오래된 미확정 실행 2장/);
+    assert.equal(line(demo, "other/o-1"), null, "다른 저장소 카드는 싣지 않는다");
+    assert.match(other, /오래된 미확정 실행 1장/);
+    assert.ok(line(other, "other/o-1") && !line(other, "demo/card-1"));
+    assert.equal(line(text(""), "other/o-1"), line(all, "other/o-1"), "저장소를 고른 뒤에도 전체는 그대로");
+  } finally { f.server.close(); }
+});
+
 test("?super=와 ?repo=가 함께 오면 ?super=가 이기고 ?repo=는 무시된다", () => {
   const f = twoRepos();
   try {

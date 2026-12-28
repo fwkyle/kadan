@@ -2,6 +2,8 @@
 // 같은 대상에서 이어지거나 여러 대상이 잇달아 실패할 때만 올린다. 횟수는 새 저장 상태 없이 원장의 호출 기록(watch-ai-call)에서 센다.
 // 데이터가 10배여도: 주기마다 세지 않는다. 실패 결과가 도착한 주기에만, 이미 읽은 원장 배열을 뒤에서부터 최근 구간만 훑는다.
 
+import {watchEntries} from './watch-ledger-handle.mjs';
+
 // 같은 대상: 점검이 연속 2번 실패하고 첫 실패부터 30분이 지났을 때. 감독 응답 점검은 빨라야 1시간에 한 번이라 두 번째 실패는
 // 1시간 이상 뒤다(감독이 일하는 중이면 점검이 미뤄져 더 늦다). 그동안 그 대상의 점검 결과는 없는 채로 지나간다.
 // 화면이 바뀔 때마다 5분 간격으로 다시 불리는 작업 점검은 짧은 장애 한 번에 여러 번 실패해도 30분 전에는 올라가지 않는다.
@@ -28,7 +30,12 @@ export function aiFailureRuns(entries, now, extra = []) {
     if (call.requestId && continued.has(call.requestId)) return; // 같은 점검의 앞 시도
     if (NEUTRAL.has(call.reason)) return;
     const key = aiTargetKey(call), at = Date.parse(call.t), failed = call.reason !== 'reported';
-    if (!failed) { allOpen = false; closed.add(key); return; }
+    if (!failed) {
+      allOpen = false; closed.add(key);
+      // 진행 점검이 성공하면 감시기가 같은 역할의 정체 점검 오류도 닫는다. 그 앞의 실패를 이어 세면 한 번 실패로 바로 다시 열린다.
+      if (call.source === 'progress') closed.add(aiTargetKey({source: 'stall', role: call.role}));
+      return;
+    }
     if (allOpen) { all.count += 1; all.targets.add(key); if (Number.isFinite(at)) all.since = at; }
     if (!closed.has(key)) {
       const run = targets.get(key) ?? {count: 0, since: null};
@@ -37,8 +44,10 @@ export function aiFailureRuns(entries, now, extra = []) {
     }
   };
   for (let i = extra.length - 1; i >= 0; i--) visit(extra[i]);
-  for (let i = (entries?.length ?? 0) - 1; i >= 0; i--) {
-    const entry = entries[i];
+  // 감시 수집 손잡이면 호출 기록만 종류 색인으로 읽는다(판정 호출이 있을 때만 불린다). 이 데이터가 10배면 그 기록 수가 10배다.
+  const list = watchEntries(entries, ['watch-ai-call']);
+  for (let i = (list?.length ?? 0) - 1; i >= 0; i--) {
+    const entry = list[i];
     // 구간 끝은 호출 기록의 시각으로만 안다. 다른 사건은 옛 시각을 달고 뒤쪽에 섞여 있을 수 있다.
     if (entry?.kind !== 'watch-ai-call') continue;
     if (now - Date.parse(entry.t) > LOOKBACK_MS) break;

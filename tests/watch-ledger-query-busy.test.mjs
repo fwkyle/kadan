@@ -1,0 +1,81 @@
+// Why: 다른 프로세스가 조회 캐시를 여닫는 순간과 감시 손잡이 조회가 겹치면 잠금 대기 없이 곧바로
+// 'database is locked'로 실패했고, 3주기 이어지면 감시기가 멈췄다(TODO:KDN-TODO-825). 짧은 겹침은 기다렸다 읽어야 한다.
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendLedger} from '../src/ledger.mjs';
+import {ledgerViewPath} from '../src/ledger-view-store.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
+
+const helper = fileURLToPath(new URL('./helpers/view-cache-lock-child.mjs', import.meta.url));
+const ROWS = 3, CHURN = 150, HOLD_MS = 400;
+
+function fixture() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-query-busy-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  for (let n = 1; n <= ROWS; n++) {
+    appendLedger({kind: 'start', role: 'fixture-worker', session: 'kadan-fixture-worker', panePid: n,
+      t: new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString()}, home);
+  }
+  return {home, handle: createWatchMailReader(home, null, {readCards: () => []}).readEntries()};
+}
+
+// 자식이 첫 줄(ready·locked)을 낸 뒤에 돌려준다. 그 전에 끝나면 stderr를 붙여 던진다.
+async function startChild(...args) {
+  const child = spawn(process.execPath, [helper, ...args.map(String)], {stdio: ['ignore', 'pipe', 'pipe']});
+  let errors = '';
+  child.stderr.on('data', chunk => { errors += chunk; });
+  const exited = once(child, 'exit').then(([code]) => ({code, errors}));
+  await Promise.race([once(child.stdout, 'data'), exited.then(() => { throw new Error('자식이 먼저 끝남: ' + errors); })]);
+  return {child, exited};
+}
+
+test('다른 프로세스가 조회 캐시를 되풀이해 여닫아도 손잡이 조회가 실패하지 않는다', async t => {
+  const {home, handle} = fixture();
+  const {child, exited} = await startChild('churn', home, CHURN);
+  let done = false, reads = 0;
+  const failures = new Map(), opened = watchLedgerQueryStats.opens;
+  exited.then(() => { done = true; });
+  try {
+    while (!done) {
+      reads++;
+      try { assert.equal(handle.kind(['start']).length, ROWS); }
+      catch (error) {
+        const why = `${error.errcode ?? error.code}: ${error.message}`;
+        failures.set(why, (failures.get(why) ?? 0) + 1);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  } finally { child.kill('SIGKILL'); }
+  const {code, errors} = await exited;
+  t.diagnostic(`여닫기 ${CHURN}회 동안 조회 ${reads}회, 실패 ${JSON.stringify(Object.fromEntries(failures))}`);
+  assert.equal(code, 0, errors);
+  assert.ok(reads > 0);
+  assert.equal(watchLedgerQueryStats.opens - opened, reads, '조회 한 번에 연결 한 번');
+  assert.deepEqual(Object.fromEntries(failures), {});
+});
+
+test('조회 캐시가 잠깐 배타로 잠겨 있으면 풀릴 때까지 기다렸다 같은 답을 준다', async () => {
+  const {home, handle} = fixture();
+  const {child, exited} = await startChild('hold', home, HOLD_MS);
+  try {
+    // 대조: 대기 없는 연결은 지금 실제로 잠금에 걸린다(잠금이 안 잡힌 채 통과하는 시험이 되지 않게).
+    const plain = new DatabaseSync(ledgerViewPath(home), {readOnly: true});
+    try { assert.throws(() => plain.prepare('SELECT count(*) FROM meta').get(), {errcode: 5}); }
+    finally { plain.close(); }
+    assert.equal(handle.kind(['start']).length, ROWS);
+  } finally {
+    await exited;
+    child.kill('SIGKILL');
+  }
+  assert.equal((await exited).code, 0);
+});

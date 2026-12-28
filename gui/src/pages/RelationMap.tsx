@@ -105,7 +105,8 @@ export default function RelationMap({
           {role || "담당 미배정"} · 카드 {byOwner.get(role)?.length || 0}장
         </summary>
         <Cards rows={byOwner.get(role) || []} />
-        {children.get(role)?.map((child) => render(child, next))}
+        {/* 빈 이름 아래에는 맨 위 역할들이 모여 있다. 담당 미배정 묶음도 빈 이름이라 하위로 그리지 않는다. */}
+        {role && children.get(role)?.map((child) => render(child, next))}
       </details>
     );
   };

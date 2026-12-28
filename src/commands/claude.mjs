@@ -3,7 +3,7 @@
 import { taskIdentity } from "../task-identity.mjs";
 import { CardStore } from "../card-store.mjs";
 import { floor } from "../floor.mjs";
-import { ledgerHome, readLedger } from "../ledger.mjs";
+import { ledgerHome, readLedger, readRecoveryLedger } from "../ledger.mjs";
 import { die } from "../cli-basics.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
 import { readSettings } from "../runner-settings.mjs";
@@ -14,9 +14,12 @@ import { guardedSend } from '../cli-guarded-send.mjs';
 import { appendLedger } from '../ledger.mjs';
 import { humanIdleMsFor } from '../notification-guard.mjs';
 import { runNudge, formatNudgeResult } from '../claude-nudge.mjs';
+import { isSecretaryCaller, secretaryGuard } from '../secretary-nudge.mjs';
+import { AUTO_CONTINUE_RESUME_KIND } from '../watch-auto-continue-resume.mjs';
 import {
   buildPreview, formatPreview, previewJson, readAccounts, runRefresh, formatRefreshResult, parseRoleList, roleOfSession, HUMAN_ONLY_MESSAGE,
 } from "../claude-refresh.mjs";
+import { formatRefreshCompare } from "../command-help.mjs";
 
 const KNOWN_FLAGS = new Set(["select", "json", "no-accounts", "yes", "switch", "role", "reason", "interval", "nudge"]);
 const DEFAULT_INTERVAL_SEC = 8;
@@ -28,6 +31,8 @@ const USAGE = '사용법: kadan claude refresh [--select limit|all] [--json] [--
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 export function cmdClaude(argv, flags) {
+  // --help는 사용법과 두 refresh의 차이만 보이고 끝낸다(다른 옵션 검사보다 먼저).
+  if (flags.help === true) { console.log(`${USAGE}\n${formatRefreshCompare()}`); return; }
   const unknown = Object.keys(flags).find((name) => !KNOWN_FLAGS.has(name));
   if (unknown) die(`알 수 없는 옵션: --${unknown}`, 2);
   if (argv[0] !== "refresh" || argv.length > 1) die(USAGE, 2);
@@ -72,6 +77,9 @@ export function cmdClaude(argv, flags) {
   if (nudge) {
     const results = runNudge({ entriesOf: () => readLedger(home), floor, pendingCards, roles: chosen,
       intervalSec, sleep: sleepMs,
+      guard: isSecretaryCaller(entries, process.env.KADAN_ROLE) ? secretaryGuard({ by: process.env.KADAN_ROLE,
+        readRows: () => readRecoveryLedger(home, [AUTO_CONTINUE_RESUME_KIND]),
+        record: row => appendLedger(row, home) }) : null,
       pressKey: (session, key, options) => sendTmuxKey(session, key, { ...options,
         humanIdleMs: humanIdleMsFor(entries.findLast(e => e.kind === 'start' && e.session === session)) }),
       send: ({ escaped, ...options }) => guardedSend({ ...options,

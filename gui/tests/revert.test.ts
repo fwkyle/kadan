@@ -84,6 +84,10 @@ test('이전 값이 지금 차단된 모델이거나 이 기계에 없거나 강
   assert.match(reason(planOf(event, blockedAll)), /차단/);
   const blockedOther = base({}, {blocked: [{model: 'old', roles: ['reviewer'], reason: '검수자만 차단'}]});
   ready(planOf(event, blockedOther));
+  // 전역 차단에서 일부 역할만 풀고 남은 항목(fromGlobal): 풀린 역할은 막지 않고 남은 역할만 막는다.
+  const partly = (roles: string[]) => base({}, {blocked: [{model: 'old', roles, fromGlobal: true, reason: '전체 금지'}]});
+  ready(planOf(event, partly(['reviewer', 'super'])));
+  assert.match(reason(planOf(event, partly(['worker', 'super']))), /차단/);
   const missing: SettingsEvent = {...event, before: c('gone', 'low')};
   assert.match(reason(planOf(missing, base())), /고를 수 없습니다/);
   const badEffort: SettingsEvent = {...event, before: {runner: 'codex', model: 'old'}};
@@ -93,7 +97,7 @@ test('이전 값이 지금 차단된 모델이거나 이 기계에 없거나 강
 test('다른 프리셋의 변경과 역할 값이 아닌 변경(즐겨찾기·프리셋 전환)은 끈다', () => {
   const other: SettingsEvent = {action: 'set', preset: 'C', role: 'worker', revision: 4, before: c('old', 'low'), after: c('sol', 'high')};
   assert.match(reason(planOf(other, base())), /다른 프리셋\(C\)/);
-  for (const action of ['favorite', 'preset', 'block', 'init', 'preset-rename'])
+  for (const action of ['favorite', 'preset', 'block', 'unblock', 'init', 'preset-rename'])
     assert.match(reason(planOf({action, revision: 2, before: [], after: []}, base())), /역할 값·대체 후보가 아닌 변경/);
   const labelOnly: SettingsEvent = {action: 'preset-import', preset: 'B', revision: 6, before: {label: 'a', roles: {}}, after: {label: 'b', roles: {}}};
   assert.match(reason(planOf(labelOnly, base())), /되돌릴 역할 칸이 없습니다/);
@@ -191,4 +195,54 @@ test('여러 칸을 바꾼 사건을 되돌린 뒤 한 칸만 다시 고쳐도 �
   const oneSlotLeft = structuredClone(filled);
   oneSlotLeft.presets.B.roles.worker = c('sol', 'high');
   assert.equal(revertSaveBlock([event], saved, oneSlotLeft, true), REVERT_COMPARE_NOTE);
+});
+
+test('차단 해제(unblock)는 한글 이름과 풀린·남은 역할로 보인다(통째 해제·전역에서 일부 해제·빈 역할 이름표 포함)', () => {
+  const text = (before: unknown, after: unknown, names: Record<string, string> = roles) =>
+    describeEvent({action: 'unblock', revision: 3, before, after}, names);
+  const some = {model: 'sol', roles: ['reviewer', 'worker'], reason: '막음'}, all = {model: 'sol', reason: '막음'};
+  assert.deepEqual(text(some, null),
+    {what: '차단 해제', change: 'sol 차단 (검수자, 작업자) → 풀린 역할 검수자, 작업자 · 남은 차단 없음'});
+  assert.equal(text(some, {...some, roles: ['worker']}).change, 'sol 차단 (검수자, 작업자) → 풀린 역할 검수자 · 남은 차단 작업자');
+  assert.equal(text(all, null).change, 'sol 차단 (모든 역할) → 풀린 역할 모든 역할 · 남은 차단 없음');
+  const partly = {...all, roles: ['worker', 'conductor', 'super', 'watch', 'explain', 'worker-hard', 'secretary'], fromGlobal: true};
+  assert.equal(text(all, partly, {}).change, 'sol 차단 (모든 역할) → 풀린 역할 reviewer, senior'
+    + ' · 남은 차단 worker, conductor, super, watch, explain, worker-hard, secretary');
+  assert.deepEqual(text(undefined, undefined), {what: '차단 해제', change: ''}, '앞 내용이 없는 사건은 원문에서 본다');
+});
+
+test('읽을 수 없는 앞뒤 내용(손으로 고친 roles 글·배열·원시값·모델 이름 없음)의 차단 해제는 빈 글이라 원문에서 보게 한다', () => {
+  const change = (before: unknown, after: unknown) => describeEvent({action: 'unblock', revision: 3, before, after}, roles).change;
+  const good = {model: 'sol', roles: ['reviewer']};
+  for (const bad of [[], 'bad', 7, {roles: ['senior']}, {model: '', roles: ['senior']}, {model: 'sol', roles: 'reviewer'},
+    {model: 'sol', roles: 123}, {model: 'sol', roles: [{}]}]) {
+    assert.equal(change(bad, null), '', JSON.stringify(bad));
+    assert.equal(change(good, bad), '', JSON.stringify(bad));
+  }
+  assert.equal(change(good, undefined), '', '뒤 내용이 없으면 모두 풀렸다고 읽지 않는다');
+  assert.equal(change({model: 'sol', roles: null}, null), 'sol 차단 (모든 역할) → 풀린 역할 모든 역할 · 남은 차단 없음');
+});
+
+test('차단(block)은 앞뒤 차단 역할로 보인다(새 차단·역할 확대·전체 차단·이유만 바뀜·빈 역할 이름표 포함)', () => {
+  const text = (before: unknown, after: unknown, names: Record<string, string> = roles) =>
+    describeEvent({action: 'block', revision: 2, before, after}, names);
+  const some = {model: 'sol', roles: ['reviewer'], reason: '막음'}, all = {model: 'sol', reason: '막음'};
+  const more = {...some, roles: ['reviewer', 'worker']};
+  assert.deepEqual(text(null, some), {what: '차단 모델', change: '없음 → sol 차단 (검수자)'});
+  assert.equal(text(null, all).change, '없음 → sol 차단 (모든 역할)');
+  assert.equal(text(some, more).change, 'sol 차단 (검수자) → sol 차단 (검수자, 작업자)');
+  assert.equal(text(more, all).change, 'sol 차단 (검수자, 작업자) → sol 차단 (모든 역할)');
+  assert.equal(text(some, {...some, reason: '새 이유'}).change, 'sol 차단 (검수자) → sol 차단 (검수자) · 이유만 바뀜');
+  assert.equal(text(null, some, {}).change, '없음 → sol 차단 (reviewer)');
+});
+
+test('읽을 수 없는 앞뒤 내용의 차단은 빈 글이라 원문에서 보게 한다', () => {
+  const change = (before: unknown, after: unknown) => describeEvent({action: 'block', revision: 2, before, after}, roles).change;
+  const good = {model: 'sol', roles: ['reviewer']};
+  for (const bad of [undefined, [], 'bad', 7, {roles: ['senior']}, {model: '', roles: ['senior']}, {model: 'sol', roles: 'reviewer'},
+    {model: 'sol', roles: 123}, {model: 'sol', roles: [{}]}]) {
+    assert.equal(change(bad, good), '', JSON.stringify(bad));
+    assert.equal(change(null, bad), '', JSON.stringify(bad));
+  }
+  assert.equal(change(good, null), '', '뒤 내용이 없는 차단은 없다');
 });

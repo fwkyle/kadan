@@ -1,3 +1,4 @@
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 // 감시 경보 본문·해소 알림·경보 기록 (HW-3-impl: watch-runner.mjs에서 옮김)
 import { proceedHint } from "./decision-proceed.mjs";
 import { normalWatchVerdict } from "./watch-report.mjs";
@@ -6,6 +7,7 @@ import { phraseAction, phraseOfLine, parseResetInMs, resumeHint } from "./watch-
 import { idleCountsText, idleOwnText, idleRegisterHint, idleTurnHint, buildIdleNudge } from "./watch-supervisor.mjs";
 import { ocxAlertLine } from "./ocx-refresh.mjs";
 import { WATCH_ALERT_FOOTER } from "./watch-notice-format.mjs";
+import { ACCOUNT_USER_ALERT_ID } from "./watch-choice-dialog.mjs";
 
 export function clockTime(at) {
   const date = new Date(at);
@@ -32,6 +34,7 @@ const ALERT_LABELS = {
   "알림밀림": "알림이 계속 밀림",
   "보안필터": "보안 필터로 멈춤",
   "훅신뢰": "Stop 훅 신뢰 필요",
+  "선택창": "선택 창에서 사람 선택 대기",
 };
 const alertLabel = (kind) => ALERT_LABELS[kind] ?? kind;
 
@@ -113,21 +116,108 @@ function waitingCapBasis(alert) {
   return `대기 표시${when}${note}; 일하는 표시 없이 같은 화면${still}; 대기 표시 때문에 정체 감시 밖이었음`;
 }
 
+// 계정 창 자동 선택(account-copy.mjs)을 왜 안 했는지·왜 실패했는지 한 줄. 계정 주소는 싣지 않는다.
+const ACCOUNT_COPY_REASONS = {
+  "switch-off": "자동 선택 꺼짐(account-copy.off)",
+  "switch-off-midway": "누르는 도중 자동 선택이 꺼져 멈춤(account-copy.off)",
+  "not-account-login": "계정 로그인 창이 아님(조직·API 키)",
+  "footer-unknown": "창에 모르는 줄이 있거나 선택지가 다름(아는 계정 창 모양이 아님)",
+  "screen-unreadable": "누르기 전에 화면을 다시 읽지 못함",
+  "shape-unknown": "계정 창이 보이지만 모양을 확인하지 못함(덜 그려졌거나 아는 모양이 아님)",
+  "copy-account-mismatch": "Copy 줄의 계정이 지금 로그인 계정과 다름",
+  "continue-account-mismatch": "네 번째 선택지(다시 묻지 않기)의 계정이 창의 계정 줄과 다름",
+  "human-active": "사람이 그 창에서 최근 입력함",
+  "ledger-unavailable": "시도 기록을 남기지 못함",
+  "already-attempted": "이 세션에서 이미 한 번 자동 선택함",
+  "interrupted": "앞선 자동 선택이 도중에 끊김",
+  "key-refused": "키 전송이 거절됨",
+  "key-ignored": "화살표가 먹지 않음",
+  "enter-ignored": "Enter 뒤에도 계정 창이 그대로임",
+  "screen-changed": "누르는 도중 화면이 바뀜",
+  "confirm-account-mismatch": "확인 창의 계정이 다름",
+  "confirm-unrecognized": "선택지를 고른 뒤 확인 창을 알아보지 못함",
+  "returned-to-account-dialog": "확인 뒤 계정 창으로 돌아옴",
+  "prompt-remains": "누른 뒤에도 창이 남음",
+  "result-unconfirmed": "누른 뒤 입력창이 돌아온 것을 확인하지 못함",
+  "unverified-key": "키 전송이 화면 확인을 거치지 않음",
+  "pane-dead": "누른 뒤 세션이 끝남",
+};
+// 표에 있는 사유만 그 문구로 싣는다. 표에 없는 글(원장에 잘못 저장된 사유 등)은 원문을 싣지 않고 고정 글로 바꾼다 — 계정 주소가 섞여 있어도 본문에 안 나온다.
+const accountCopyWhy = (reason) => (typeof reason === "string" && Object.hasOwn(ACCOUNT_COPY_REASONS, reason)
+  ? ACCOUNT_COPY_REASONS[reason] : "알 수 없는 사유");
+function accountCopyNote(copy) {
+  if (!copy) return "자동 선택 안 함";
+  const why = accountCopyWhy(copy.reason);
+  return copy.result === "failed" ? `자동 선택 실패: ${why} — 더 누르지 않음` : `자동 선택 안 함: ${why}`;
+}
+// 선택 창 경보의 근거 한 줄(formatAlertBody·itemizedAlert 공용).
+function choiceDialogBasis(alert) {
+  if (alert.dialog === "account") return `${alert.line ?? "Claude 계정 창"}; ${accountCopyNote(alert.copy)}`;
+  if (alert.dialog === "generic") return `같은 선택 창 ${alert.cycles ?? 2}주기째: ${alert.line ?? ""}`;
+  return "";
+}
+const DIALOG_ROLE_LIST = 12;
+
+// 사용자 묶음 문구의 역할 목록. dialogReasons(역할 → reason)가 있으면 같은 사유끼리 묶어 `a, b(사유) · c(사유)`로 쓴다.
+// 칸이 없거나(옛 행·복원 경보) 객체가 아니면 사유 없이 역할만 쓴다 — 던지지 않는다. 반환: { text, reasoned }.
+function dialogRoleList(alert) {
+  const roles = Array.isArray(alert.dialogRoles) ? alert.dialogRoles : [];
+  const more = roles.length > DIALOG_ROLE_LIST ? ` 외 ${roles.length - DIALOG_ROLE_LIST}개` : "";
+  const shown = roles.slice(0, DIALOG_ROLE_LIST);
+  const reasons = alert.dialogReasons;
+  if (!reasons || typeof reasons !== "object" || Array.isArray(reasons)) {
+    return { roles, text: shown.join(", ") + more, reasoned: false };
+  }
+  const groups = new Map();
+  for (const role of shown) {
+    const reason = Object.hasOwn(reasons, role) && typeof reasons[role] === "string" ? reasons[role] : null;
+    const why = reason === null ? "자동 선택 안 함" : accountCopyWhy(reason);
+    groups.set(why, [...(groups.get(why) ?? []), role]);
+  }
+  const text = [...groups].map(([why, names]) => `${names.join(", ")}(${why})`).join(" · ") + more;
+  return { roles, text, reasoned: true };
+}
+
 // 멈춤 경보에 붙는 백그라운드 셸 표시 시간. 표시가 상한을 넘겨 이어진 경우에만 값이 있다(끝나지 않는 서버를 띄워 둔 것일 수 있다).
 const backgroundNote = (alert) => Number.isFinite(alert.backgroundMs)
   ? `, 백그라운드 셸 표시 ${Math.floor(alert.backgroundMs / 60_000)}분째(${alert.backgroundCount ?? "?"}개 — 끝나지 않는 백그라운드일 수 있음)` : "";
+
+// 상위가 받는 건 2단이다: 보통은 본인에게 먼저 알렸는데도 그대로인 것이다. 본인 창이 막히는 등으로 1단이 닿지 않았으면
+// (selfUntold, 감시 순회가 적는다) 알렸다고 쓰지 않는다.
+function idleSelfText(alert) {
+  if (alert.stage !== 2) return "";
+  if (alert.selfUntold) return "; 본인에게 알린 기록 없음";
+  return `; ${Math.floor(alert.idleMinutes / 2)}분 전에 본인에게 알렸으나 그대로`;
+}
 
 export function formatAlertBody(alert, now = null) {
   if (alert.kind === "감시AI오류") return watchAIErrorBody(alert);
   // 사용자에게는 결론 한 줄(headline)만 간다. 세션·PID 목록 전체(text)는 원장의 경보 기록에 남는다. 복원한 경보에는 headline이 없다.
   if (alert.kind === "프로세스") return alert.headline ?? alert.text ?? "카단 세션 아래 프로세스 메모리 기준 초과";
   if (alert.kind === "입력큐") {
-    return `입력 큐 대기 ${alert.session} (${alert.line})`;
+    // 재시작 뒤 원장에서 이어받은 경보에는 이유(line)가 없다.
+    return `입력 큐 대기 ${alert.session} (${alert.line ?? "화면 확인 필요"})`;
   }
   if (alert.kind === "전달실패") {
     return `전달실패 ${alert.sourceBody} (수신자 ${alert.failedRecipient} 없음: ${alert.deliveryError})`;
   }
-  if (alert.id === "hierarchy:unreadable") return "관계표 읽기 실패: 마지막 정상 관계 유지, 원본 설정 확인 필요";
+  if (alert.id === "hierarchy:unreadable") {
+    // 실패 이유(예: JSON 오류·파일 없음)를 함께 보인다. 복원한 옛 경보처럼 이유가 없으면 예전 문구 그대로다.
+    const detail = alert.reason ?? alert.message;
+    return `관계표 읽기 실패${detail ? `(${detail})` : ""}: 마지막 정상 관계 유지, 원본 설정 확인 필요`;
+  }
+  if (alert.id === "decisions:unreadable") {
+    return `모름 결정 목록 (연속 읽기 실패: ${alert.decisionError || "이유 모름"}) — `
+      + "열린 결정의 답 대기를 못 세는 중이라 놀고 있음 오탐이 날 수 있음";
+  }
+  if (alert.id === "decisions:skipped") {
+    return `모름 결정 기록 (${alert.skippedCount ?? "몇"}줄을 읽지 못해 건너뜀: ${alert.skippedWhy || "이유 모름"}) — `
+      + "나머지 결정은 정상으로 셈. 감시기·대시보드를 최신 코드로 재시작하고, 그래도 남으면 결정 이력을 확인";
+  }
+  if (alert.id === "sessions:unreadable") {
+    return `모름 세션 목록 (연속 조회 실패: ${alert.sessionError || "이유 모름"}) — `
+      + "역할이 살아 있는지 확인하지 못하는 중이라 종료·멈춤 판정과 자동 재개를 쉬고 있음";
+  }
   if (alert.id === "ledger:unreadable") {
     return `모름 원장 (읽기 실패: ${alert.ledgerError})`;
   }
@@ -141,7 +231,24 @@ export function formatAlertBody(alert, now = null) {
     }; 자동 중지 아님)`;
   }
   if (alert.kind === "알림밀림") {
-    return `알림이 ${alert.role} 창에 ${alert.holdCount}번 연속 밀림 (사유 ${alert.holdCode}, ${alert.heldSince}부터. 5번 밀린 다음 시도에 입력 보호 없이 넣음)`;
+    // 선택 창 보류는 입력 보호가 아니라서 5번 밀려도 넣지 않는다(사람이 창에서 고르거나 닫아야 풀린다).
+    const after = alert.holdCode === "KADAN_CHOICE_DIALOG" ? "그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음"
+      : alert.holdCode === "KADAN_CHOICE_SCREEN_UNREADABLE" ? "그 창의 화면을 읽지 못해 선택 창인지 확인될 때까지 넣지 않음"
+        : "5번 밀린 다음 시도에 입력 보호 없이 넣음";
+    return `알림이 ${alert.role} 창에 ${alert.holdCount}번 연속 밀림 (사유 ${alert.holdCode}, ${alert.heldSince}부터. ${after})`;
+  }
+  if (alert.kind === "선택창") {
+    if (alert.dialog === "account-user") {
+      const { roles, text, reasoned } = dialogRoleList(alert);
+      const unknownWhy = reasoned ? "" : "자동 선택이 꺼져 있거나 되지 않았다. ";
+      return `Claude 계정 창에서 멈춘 역할 ${roles.length}개: ${text} — ${unknownWhy}각 창에서 직접 고른다(kadan attach <역할>)`;
+    }
+    if (alert.dialog === "account") {
+      return `Claude 계정 창에서 멈춤 ${alert.session} (${choiceDialogBasis(alert)}) · 사람이 창에서 직접 고른다(kadan attach ${alertRole(alert)}) · 이 창에 우편·지시를 보내지 말 것(기본 선택이 Exit Claude Code)`;
+    }
+    if (alert.dialog === "generic") {
+      return `선택 창에서 멈춤 ${alert.session} (${choiceDialogBasis(alert)}) · 사람이 창에서 직접 고르거나 닫는다(kadan attach ${alertRole(alert)}) · 이 창에 우편·지시를 보내지 말 것`;
+    }
   }
   if (alert.kind === "훅신뢰") {
     if (alert.state === "unknown") return `Stop 훅 신뢰 확인 불가: ${alert.text}. 완료 판정은 화면 읽기로 계속된다 — codex 화면의 훅 검토 요청이 없는지 확인한다`;
@@ -149,10 +256,9 @@ export function formatAlertBody(alert, now = null) {
   }
   if (alert.kind === "시작보고누락") return `시작 보고 누락 ${alert.role} / ${alert.taskId} (발령 ${alert.waitMinutes}분 경과, 실제 착수 여부 확인 후 보고 보완 필요)`;
   if (alert.kind === "놀고 있음") {
-    // 상위가 받는 건 2단이다: 본인에게 먼저 알렸는데도 그대로였다.
-    const self = alert.stage === 2 ? `; ${Math.floor(alert.idleMinutes / 2)}분 전에 본인에게 알렸으나 그대로` : "";
     const own = idleOwnText(alert);
-    return `놀고 있음 ${alert.session} (${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음${self})${own && ` — ${own}`}`;
+    const basis = `${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음${idleSelfText(alert)}`;
+    return `놀고 있음 ${alert.session} (${basis})${own && ` — ${own}`}`;
   }
   if (alert.kind === "모름" && alert.screenError) {
     return `상태 확인 필요 ${alert.session} (화면 읽기 실패: ${alert.screenError})`;
@@ -227,6 +333,8 @@ export function resolvedBody(alert) {
   if (alert.kind === "시작보고누락") {
     return `시작 보고 누락 - 해소됨 ${alert.role} / ${alert.taskId}`;
   }
+  if (alert.id === "decisions:unreadable") return "모름 결정 목록 - 해소됨(다시 읽힘)";
+  if (alert.id === "decisions:skipped") return "모름 결정 기록 - 해소됨(건너뛴 줄 없음)";
   if (alert.kind === "모름") {
     return `상태 확인 필요 - 해소됨${alert.session ? ` ${alert.session}` : ''} (작업 완료를 뜻하지 않음)`;
   }
@@ -234,6 +342,16 @@ export function resolvedBody(alert) {
     return `세션 종료 의심 - 해소됨${alert.session ? ` ${alert.session}` : ''}`;
   }
   return `${alertLabel(alert.kind)} - 해소됨${alert.session ? ` ${alert.session}` : ''}`;
+}
+
+// 풀리지 않고 닫힌 경보의 사용자 디코 글. 해결된 것이 아니므로 ✅·'해소됨'을 쓰지 않는다.
+// closedBy: '감시제외'(감시 대상에서 빠짐)이거나 이어받은 경보 id(escalatedTo — `death:…` 또는 상위 단계).
+export function closedPostText(alert, closedBy) {
+  const word = closedBy === "감시제외" ? alertLabel(closedBy)
+    : closedBy.startsWith("death:") ? "세션 종료 경보로 넘어감" : "상위 경보로 넘어감";
+  const label = alert.kind === "모름" ? "상태 확인 필요" : alertLabel(alert.kind);
+  const target = alert.kind === "시작보고누락" ? `${alert.role} / ${alert.taskId}` : alert.session;
+  return `${word} — ${label}${target ? ` ${target}` : ""}`;
 }
 
 export function recordAlert(record, alert, recipient, delivered, resolved = false) {
@@ -256,6 +374,9 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
       ...(alert.kind === "프로세스" ? {signals:alert.signals,text:alert.text,...(alert.since!==undefined?{since:alert.since}:{})} : {}),
       ...(alert.kind === "훅신뢰" ? {hookTrustState:alert.state,hookTrustText:alert.text} : {}),
       ...(alert.holdCount !== undefined ? {holdCount:alert.holdCount,holdCode:alert.holdCode,heldSince:alert.heldSince} : {}),
+      ...(alert.dialogRoles ? {dialogRoles:alert.dialogRoles} : {}),
+      ...(alert.dialogReasons ? {dialogReasons:alert.dialogReasons} : {}),
+      ...(alert.copy ? {copyResult:alert.copy.result,copyReason:alert.copy.reason} : {}),
       recipient,
       ...(alert.route?{route:alert.route}:{}),
       ...(alert.idleItems ? {idleItems:alert.idleItems} : {}),
@@ -274,11 +395,32 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
 
 // 재시작 뒤 첫 순회의 재전송을 막는다. 원장의 경보 기록에서 배달됐지만 아직 해소되지 않은 경보를 직전 상태로 복원한다.
 // id가 없는 옛 기록(2026-09-12 이전)은 복원 재료가 없어 건너뛰며, 그 경보는 마지막으로 한 번만 더 울릴 수 있다.
+// 원장이 10배면 복원 비용은 색인에서 고른 경보 건수에 비례한다.
 export function seedAlertState(entries) {
   const latest = new Map();
-  for (const e of entries || []) {
+  // 슈퍼 먼저(watch-super-first.mjs): 슈퍼에게 전달된 열린 경보의 첫 시각과 15분 넘김 여부. 같은 순회에서 함께 모은다.
+  const superFirst = new Map();
+  for (const e of watchLedgerHandle(entries)?.kind(['alert']) ?? entries ?? []) {
     if (e?.kind !== 'alert' || typeof e.id !== 'string' || !e.id) continue;
     latest.set(e.id, e);
+    const basis = e.route?.basis, at = Date.parse(e.t);
+    if (e.resolved) superFirst.delete(e.id);
+    else if (basis === 'super-handoff' || basis === 'super-gone') {
+      const state = superFirst.get(e.id) ?? {superRole: null, since: Number.isFinite(at) ? at : null};
+      superFirst.set(e.id, {...state, handedOff: true, ...(e.route?.post ? {post: e.route.post} : {})});
+    } else if (basis === 'super-first') {
+      // 사고 시각은 감시기가 슈퍼에게 보낼 때 쓴 값(route.since)이 우선이다. 원장 행의 t는 그보다 늦게 찍혀 키가 어긋난다.
+      const since = Number.isFinite(e.route?.since) ? e.route.since : (Number.isFinite(at) ? at : null);
+      const state = {superRole: e.recipient, since, handedOff: false};
+      // 슈퍼 먼저 전달이 실패해 사용자에게 상신한 행: 넘김은 끝난 것이다(상신 글이 따로 나갔다).
+      if (e.route?.escalatedTo === '@user') {
+        superFirst.set(e.id, {...(superFirst.get(e.id) ?? state), handedOff: true});
+      } else if (e.delivered && !superFirst.has(e.id)) superFirst.set(e.id, state);
+    } else if (basis !== undefined && superFirst.has(e.id)) {
+      // 다른 길로 다시 알렸다. 사용자에게 간 경보는 넘긴 것으로 치고(두 번째 글 방지), 그 밖의 수신자면 슈퍼 시계에서 뺀다.
+      if (e.delivered && e.recipient === '@user') superFirst.get(e.id).handedOff = true;
+      else superFirst.delete(e.id);
+    }
   }
   const active = [], recipients = new Map();
   for (const e of latest.values()) {
@@ -290,10 +432,15 @@ export function seedAlertState(entries) {
       ...(e.judgeNotify ? {judgeNotify:true} : {}),
       ...(e.signals !== undefined ? {signals:e.signals,text:e.text,...(e.since!==undefined?{since:e.since}:{})} : {}),
       ...(e.holdCode !== undefined ? {holdCode:e.holdCode} : {}),   // 알림밀림 사유(재시작 뒤에도 사유 변화 판정이 같도록)
+      // 계정 창 사용자 묶음(재시작 뒤 같은 역할로 다시 알리지 않게). 종류는 저장 칸이 아니라 id로 채운다 — 옛 행에서도 묶음 문구가 나온다.
+      ...(e.id === ACCOUNT_USER_ALERT_ID ? {dialog:"account-user"} : {}),
+      ...(e.dialogRoles ? {dialogRoles:e.dialogRoles} : {}),
+      ...(e.dialogReasons ? {dialogReasons:e.dialogReasons} : {}),   // 역할별 사유(옛 행에는 없다 — 없으면 옛 문구)
     });
     if (e.delivered && e.recipient) recipients.set(e.id, e.recipient);
   }
-  return { active, recipients };
+  const openSuperFirst = new Map([...superFirst].filter(([id]) => latest.has(id) && !latest.get(id).resolved));
+  return { active, recipients, superFirst: openSuperFirst };
 }
 
 export function deliverResolution({
@@ -331,8 +478,7 @@ export function itemizedAlert(alert, clock, ctx = null) {
   const proceedHints = (ctx?.proceedable ?? []).slice(0, 3).map(proceedHint);
   let basis = "", todo = WATCH_ALERT_FOOTER;
   if (idle) {
-    basis = `${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음`
-      + (alert.stage === 2 ? `; ${Math.floor(alert.idleMinutes / 2)}분 전에 본인에게 알렸으나 그대로` : "");
+    basis = `${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음${idleSelfText(alert)}`;
     if (alert.stage !== 2) todo = `판을 확인하고 다음 행동을 정하라. 이대로 ${alert.idleMinutes}분 더 멈추면 상위에게 알린다.`;
   } else if (alert.kind === "정체") basis = `지문 무변화 ${alert.count}회`;
   else if (alert.kind === "일시정지중작업") basis = `카드 ${alert.cardKey ?? alert.taskId}가 일시정지인데 화면이 ${alert.streak ?? 2}순회 연속 일하는 중`;
@@ -340,7 +486,9 @@ export function itemizedAlert(alert, clock, ctx = null) {
   else if (alert.kind === "죽음") basis = "세션 없음 또는 PID 불일치";
   else if (alert.kind === "대기중정지") basis = waitingStopBasis(alert, ctx?.now ?? null);
   else if (alert.kind === "대기중장기정지") basis = waitingCapBasis(alert);
+  else if (alert.kind === "선택창") basis = choiceDialogBasis(alert);
   const summary = idle && alert.stage !== 2 ? buildIdleNudge(alert) : formatAlertBody(alert, ctx?.now ?? null);
-  return [`[감시sh ${clock}] ${summary}`, `대상: ${alert.session ?? alert.role}`, `상태: ${alertLabel(alert.kind)}`,
+  const target = alert.session ?? alert.role ?? alert.dialogRoles?.join(", ");
+  return [`[감시sh ${clock}] ${summary}`, ...(target ? [`대상: ${target}`] : []), `상태: ${alertLabel(alert.kind)}`,
     ...(basis ? [`근거: ${basis}`] : []), ...(own ? [own] : []), ...(register ? [register] : []), ...turnHint, ...proceedHints, `할 일: ${todo}`].join("\n");
 }

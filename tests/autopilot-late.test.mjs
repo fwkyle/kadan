@@ -7,7 +7,8 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {appendLedger, readLedger, readMailBody} from '../src/ledger.mjs';
 import {autopilotCommand} from '../src/commands/autopilot.mjs';
-import {autopilotState} from '../src/autopilot.mjs';
+import {lateAutopilotFor} from '../src/commands/start.mjs';
+import {autopilotState, watchAutopilotExpiry} from '../src/autopilot.mjs';
 import {autopilotGuard} from '../src/autopilot-guard.mjs';
 import {readPolicy, evaluateGithub} from '../src/autopilot-repo-policy.mjs';
 import {briefMessage, briefStartedRole} from '../src/start-brief.mjs';
@@ -356,4 +357,88 @@ test('3c. 격리 tmux: 같은 켜짐에 같은 이름의 슈퍼감독을 새로 
   assert.equal(bodies.filter(b => b.includes('[Autopilot] kyle이 자리를 비웠습니다')).length, 1);
   const events = readLedger(w.home).filter(e => e.kind === DELIVERY_KIND && e.role === role);
   assert.deepEqual(events.map(e => e.delivery), ['ok']); // 예약 사건 없이 결과 하나
+});
+
+// ---- 종료 우편(F05): 이번 켜짐 안내를 받은 슈퍼감독 모두에게 한 통씩 ----
+const endMails = (f, from = 0) => f.sent.slice(from).filter(m => m.message.startsWith('[Autopilot 종료]')).map(m => m.role).sort();
+const ENDINGS = {
+  off: f => f.run(['off']),
+  expired: f => {
+    f.setNow(T0 + 2 * 3600_000);
+    return watchAutopilotExpiry({entries: readLedger(f.home), now: T0 + 2 * 3600_000, home: f.home, deps: f.deps});
+  },
+};
+// 이번 deliver 한 번만 우편 결과를 바꾼다(보낸 기록은 남긴다).
+function deliverWith(f, role, result) {
+  const real = f.deps.sendMail;
+  f.deps.sendMail = (to, message) => { f.sent.push({role: to, message}); return result; };
+  try { return f.run(['deliver', role]); } finally { f.deps.sendMail = real; }
+}
+
+test('4-1. 켠 뒤 deliver로 안내받은(ok·sent) 슈퍼감독에게도 off·끝 시각 만료 때 종료 우편이 간다', () => {
+  for (const [how, finish] of Object.entries(ENDINGS)) for (const result of [{ok: true, mailId: 'm'}, {ok: false, delivery: 'sent'}]) {
+    const f = fixture(), name = `${how} ${result.delivery ?? 'ok'}`;
+    f.run(['on', '자리 비움'], {quote: 'x', for: '1h'});
+    deliverWith(f, 'b-슈퍼감독', result);
+    assert.deepEqual(f.deliveries().map(e => [e.role, e.via, e.delivery]), [['b-슈퍼감독', 'deliver', result.delivery ?? 'ok']], name);
+    assert.equal(finish(f).phase, how, name);
+    assert.deepEqual(endMails(f), ['a-슈퍼감독', 'b-슈퍼감독'], name);
+  }
+});
+
+test('4-2. 켠 뒤 새로 떠 첫 안내(via start)로 안내받은 슈퍼감독에게도 off·끝 시각 만료 때 종료 우편이 간다', () => {
+  for (const [how, finish] of Object.entries(ENDINGS)) {
+    const f = fixture(), role = 'c-슈퍼감독';
+    f.run(['on', '자리 비움'], {quote: 'x', for: '1h'});
+    const late = lateAutopilotFor({role, roleProfile: 'super', home: f.home, env: {}, now: f.deps.now});
+    const outcome = briefStartedRole({role, session: `kadan-${role}`, roleProfile: 'super', cmd: 'claude', reusing: false, sleep: () => {},
+      floor: {read: () => 'ready'}, isCurrent: () => true, log: () => {}, send: ({message}) => ({bytes: message.length, mailId: 'brief-1'}), ...late});
+    assert.equal(outcome, 'sent', how);
+    assert.deepEqual(f.deliveries().map(e => [e.role, e.via, e.delivery]), [[role, 'start', 'ok']], how);
+    assert.equal(finish(f).phase, how);
+    assert.deepEqual(endMails(f), ['a-슈퍼감독', role], how);
+  }
+});
+
+test('4-3. 앞선 켜짐 때 안내받은 역할은 이번 종료 우편을 받지 않는다', () => {
+  const f = fixture();
+  f.run(['on', '첫 번째'], {quote: 'x'});
+  f.run(['deliver', 'b-슈퍼감독']);
+  f.setNow(T0 + 3600_000);
+  f.run(['off']);
+  f.setNow(T0 + 2 * 3600_000);
+  const from = f.sent.length;
+  f.run(['on', '두 번째'], {quote: 'y'});
+  f.run(['off']);
+  assert.deepEqual(endMails(f, from), ['a-슈퍼감독']);
+});
+
+test('4-4. 이번 켜짐 안내가 가지 않았거나(not-sent) 갔는지 모르는(unknown) 역할은 종료 우편 대상에 더하지 않는다', () => {
+  for (const [how, finish] of Object.entries(ENDINGS)) for (const delivery of ['not-sent', 'unknown']) {
+    const f = fixture();
+    f.run(['on', '자리 비움'], {quote: 'x', for: '1h'});
+    deliverWith(f, 'b-슈퍼감독', {ok: false, delivery});
+    assert.deepEqual(f.deliveries().map(e => e.delivery), [delivery]);
+    finish(f);
+    assert.deepEqual(endMails(f), ['a-슈퍼감독'], `${how} ${delivery}`);
+  }
+});
+
+test('4-5. 켤 때 명단(start.to)과 전달 기록 양쪽에 있는 역할에게도 종료 우편은 한 통이다', () => {
+  for (const [how, finish] of Object.entries(ENDINGS)) {
+    // 켤 때 이미 받음: start.to와 start.delivered 양쪽
+    const early = fixture();
+    early.run(['on', '자리 비움'], {quote: 'x', for: '1h'});
+    finish(early);
+    assert.deepEqual(endMails(early), ['a-슈퍼감독'], how);
+    // 켤 때 실패해 deliver로 다시 받음: start.to와 autopilot-delivery 양쪽
+    const f = fixture(), real = f.deps.sendMail;
+    f.deps.sendMail = () => ({ok: false, delivery: 'not-sent'});
+    f.run(['on', '자리 비움'], {quote: 'x', for: '1h'});
+    f.deps.sendMail = real;
+    f.run(['deliver', 'a-슈퍼감독']);
+    assert.deepEqual(f.deliveries().map(e => [e.role, e.delivery]), [['a-슈퍼감독', 'ok']], how);
+    finish(f);
+    assert.deepEqual(endMails(f), ['a-슈퍼감독'], how);
+  }
 });

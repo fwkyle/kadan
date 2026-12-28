@@ -121,6 +121,8 @@ export function watchVerdict({process: proc, configuration, cycle, profilePath =
    hints.push(profilePath ? `정식 명령: kadan watch --profile ${profilePath}` : '정식 명령에 --hierarchy와 --judge-cmd를 붙여 다시 띄우세요');
   } else if (cycle?.state === 'stale') {
    level = 'warn'; headline = '감시 주기 지연'; parts.push(`마지막 주기 ${fmtAgo(cycle.ageMs)} · 프로세스는 살아 있음`);
+  } else if (cycle?.state === 'error') {
+   level = 'warn'; headline = '감시 관측 오류'; parts.push('마지막 주기에 관측 오류', `마지막 주기 ${fmtAgo(cycle.ageMs)}`);
   } else if (configuration.state === 'changed') {
    level = 'warn'; headline = '관계 파일 변경 후 반영 확인 전'; parts.push('다음 주기의 hierarchy-loaded 기록을 기다립니다');
   } else if (configuration.state === 'matched' && s?.judge && cycle.state === 'ok') {

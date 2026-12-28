@@ -2,16 +2,17 @@
 // 10배 이력: 첫 재생/검증은 N, 정상 반영은 새 사건, 목록 원문은 선택한 쪽만 보관한다.
 import path from 'node:path';
 import {beginWatchReplay} from './watch-replay-metrics.mjs';
-import {isUserActor, userActorNames} from './actors.mjs';
+import {isUserActor} from './actors.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
 import {createMailGenerations} from './mail-generation.mjs';
-import {firstReminderSent, isSimplifiedMail} from './mail-rule.mjs';
-import {createTaskCompletionChecker} from './ledger-domains.mjs';
+import {firstReminderSent, isExemptMailKind} from './mail-rule.mjs';
+import {createTaskCompletionChecker, linkedMailId} from './ledger-domains.mjs';
 import {withLedgerView} from './ledger-view.mjs';
+import {validMailResolve} from './mailbox-state.mjs';
 import {metaGet} from './ledger-view-store.mjs';
 import {applyWatchMailProjection} from './watch-mail-projection.mjs';
-import {createMailViewStore, encodeMailValue, decodeMailValue, storedMailLetter,
-  mailStateSelect, previousMailExpression} from './mail-view-store.mjs';
+import {createMailViewStore, mailActors, encodeMailValue, decodeMailValue, storedMailLetter,
+  mailStateSelect, previousMailExpression, MAIL_VIEW_VERSION} from './mail-view-store.mjs';
 
 const verified = new Map();
 const canAct = (by, role, env) => by === role || isUserActor(by, env);
@@ -65,7 +66,7 @@ function addLetter(store, entry, position, actorEnv) {
     entry.mailId ? Number(entry.deliveredRead === true) : null,
     Number(entry.expectReply === true),
     Number(entry.notificationOnly === true || entry.systemGenerated === 'task-completion'),
-    Number(entry.transport === 'mailbox' && isSimplifiedMail(entry)), exemptRecipient(recipient, actorEnv),
+    Number(isExemptMailKind(entry)), exemptRecipient(recipient, actorEnv),
     Number(entry.keyDelivery != null), Number.isFinite(time) ? time : null, reminderPart(entry.mailId),
     entry.expectReply === true ? 'waiting' : 'not-requested', null, Number(entry.by === 'watch'),
     key(entry.mailId || entry.digest),
@@ -105,6 +106,17 @@ function applyMail(store, entry, position, completionReply, actorEnv) {
       prepare("UPDATE mail_current SET reply_status='cancelled' WHERE domain=? AND position=?").run(scope, parentAt);
       return true;
     }
+  } else if (entry.kind === 'mail-resolve') {
+    // 답 없이 닫힘: 우편함 투영(mailbox-state.mjs)과 같은 검증을 쓴다. final_reply에는 닫은 사건 위치를 둔다
+    // (옛 판독기는 reply_status가 answered일 때만 final_reply를 읽는다).
+    const parentAt = ref('mail_ids', entry.mailId), owner = parentAt ? state(parentAt) : null;
+    if (!owner) return false;
+    const valid = validMailResolve(entry, {parent:load(parentAt), currentRecipient:decodeMailValue(owner.recipient_value),
+      waiting:owner.reply_status === 'waiting', canAct:(by, role) => canAct(by, role, actorEnv)});
+    if (!valid) return false;
+    prepare(`UPDATE mail_current SET reply_status='resolved',final_reply=?
+      WHERE domain=? AND position=?`).run(position, scope, parentAt);
+    return true;
   } else if (entry.kind === 'send' && entry.replyFinal === true) {
     // 참조 모호성은 새 답장의 자기 mailId/digest까지 반영한 뒤 판정한다.
     const parentAt = ref('mail_refs', entry.replyTo), owner = parentAt ? state(parentAt) : null;
@@ -124,8 +136,8 @@ function applyMail(store, entry, position, completionReply, actorEnv) {
 }
 
 function applyState(store, info, actors, cold, metrics, actorEnv) {
-  const {prepare, scope} = store;
-  let meta = store.metadata(), rebuilt = !meta || meta.version !== 1 ||
+  const {prepare, scope, viewDomain} = store;
+  let meta = store.metadata(), rebuilt = !meta || meta.version !== MAIL_VIEW_VERSION ||
     meta.generation !== info.generation || meta.actors !== actors ||
     !Number.isSafeInteger(meta.position) || meta.position < 0 || meta.position > info.position ||
     !Number.isSafeInteger(meta.count) || meta.count < 0 || typeof meta.revision !== 'string' || !meta.revision ||
@@ -133,20 +145,24 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
   const invalid = rebuilt;
   if (!rebuilt && cold) rebuilt = prepare('SELECT count(*) AS n FROM mail_current WHERE domain=?')
     .get(scope).n !== meta.count;
+  let others = store.siblings();
+  // 이름 묶음이 바뀌면 자기 구획은 아직 없고, 같은 세대의 다른 이름 구획만 있다.
+  const renamed = typeof meta?.actors === 'string' ? meta.actors !== actors
+    : !meta && others.some(other => other.meta?.generation === info.generation && other.meta.actors !== actors);
   const finishReplay = rebuilt ? beginWatchReplay(metrics, 'mail',
     !invalid ? 'count' : typeof meta?.generation === 'string' && meta.generation !== info.generation
-      ? 'generation' : typeof meta?.actors === 'string' && meta.actors !== actors
-        ? 'actors' : 'invalid') : null;
+      ? 'generation' : renamed ? 'actors' : 'invalid') : null;
   try {
-    if (rebuilt) meta = store.reset(info.generation, actors);
+    if (rebuilt || cold) others = store.prune(others);
+    if (rebuilt) meta = store.reset(info.generation);
     const generations = createMailGenerations(Object.fromEntries(
-      ['live', 'seen', 'bounds', 'resumes'].map(name => [name, store.map(name)])));
+      ['live', 'seen', 'bounds', 'resumes', 'conversations'].map(name => [name, store.map(name)])));
     const completionReply = createTaskCompletionChecker([], store.lookup);
     let applied = 0;
     const previousPosition = meta.position;
     while (true) {
       const rows = prepare(`SELECT position FROM views WHERE domain=? AND position>? AND position<=?
-        ORDER BY position LIMIT 256`).all(scope, meta.position, info.position);
+        ORDER BY position LIMIT 256`).all(viewDomain, meta.position, info.position);
       if (!rows.length) break;
       for (const {position} of rows) {
         const entry = store.load(position);
@@ -159,7 +175,7 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
             meta.stateVersion = position;
           }
         }
-        if (entry.kind === 'done') {
+        if (entry.kind === 'done' && linkedMailId(entry.completionMailId)) {
           prepare('INSERT OR IGNORE INTO mail_done_refs VALUES(?,?,?)')
             .run(scope, store.key(entry.completionMailId), position);
         }
@@ -170,7 +186,9 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
       store.clear();
     }
     meta.position = info.position;
-    if (applied || rebuilt || previousPosition !== meta.position) store.save(meta);
+    if (applied || rebuilt || previousPosition !== meta.position || store.needsStamp(meta, others)) {
+      store.save(meta, others);
+    }
     return {...info, mailApplied:applied, mailRebuilt:rebuilt, mailGeneration:meta.revision,
       mailStateVersion:meta.stateVersion, mailCount:meta.count};
   } finally { finishReplay?.(); }
@@ -186,8 +204,10 @@ export function withMailboxView(home, read, {domain = null, cards = null, metric
 }
 
 // 원문과 주소 해석 후의 상태를 같은 원본 snapshot/조회 DB transaction에서 얻는다.
-export function withWatchMailboxViews(home, read, readCards = null, metrics = null) {
+export function withWatchMailboxViews(home, read, readCards = null, metrics = null, ready = null) {
   return withLedgerView(home, (db, info, source) => {
+    // 원장이 10배여서 색인 생성이 여러 커밋을 써도, 카드는 완성된 수집의 snapshot에서 한 번만 읽는다.
+    if (ready && !ready(db, info, source)) return null;
     const raw = mailboxView(home, db, info, source, null, null, metrics);
     let cards = null;
     // 카드 읽기 실패는 기존 감시의 readCards 경계에서 보고한다. 원장 실패로 바꾸지 않는다.
@@ -198,14 +218,14 @@ export function withWatchMailboxViews(home, read, readCards = null, metrics = nu
 }
 
 export function mailboxView(home, db, info, source, domain, cards, metrics, userNames = null) {
-  const key = `${path.resolve(home)}:${domain ?? ''}`;
   if (!db) return {store:null, info:{...info, mailCount:0, mailStateVersion:0, mailGeneration:null}};
   if (domain && metaGet(db, 'legacyBad')) throw new Error('과거 원장 손상: 도메인 조회 불가');
   if (metaGet(db, 'mailboxError')) throw new Error(metaGet(db, 'mailboxError'));
   const projection = domain === 'watch' ? applyWatchMailProjection(home, db, source, info, cards, metrics) : null;
   if (projection) info = projection.info;
-  const store = createMailViewStore(db, source, domain, projection ?? undefined);
-  const actors = JSON.stringify([...new Set(userNames ?? userActorNames())].sort());
+  const actors = mailActors(userNames ?? undefined);
+  const store = createMailViewStore(db, source, domain, {...projection, actors});
+  const key = `${path.resolve(home)}:${store.scope}`;
   const actorEnv = userNames === null ? process.env : {KADAN_USER_NAMES: userNames.join(',')};
   const previous = store.metadata(), stamp = JSON.stringify([info.generation, actors, previous?.revision]);
   const value = applyState(store, info, actors, verified.get(key) !== stamp, metrics, actorEnv);

@@ -1,3 +1,4 @@
+import { watchEntries, watchLedgerHandle } from "./watch-ledger-handle.mjs";
 import { workEntries, currentResponsibility, turnState } from "./handover-state.mjs";
 import { expiredWaitUntil } from "./wait-until.mjs";
 import { isUserActor } from "./actors.mjs";
@@ -73,7 +74,9 @@ function filterExecutionEntries(entries, cards) {
     if (card.id) ids.add(card.id);
   }
   const relevant = [];
-  for (const entry of entries) {
+  // 감시 수집 손잡이면 그 카드들을 가리키는 사건과 확정 인계만 읽는다. 원장이 10배여도 대상 카드의 사건 수만큼이다.
+  const handle = watchLedgerHandle(entries);
+  for (const entry of handle ? handle.refs([...keys, ...ids], ['handover']) : entries) {
     if (entry?.broken) return null;
     if (entry?.kind === "handover" && entry.phase === "transferred") {
       relevant.push(entry);
@@ -169,7 +172,9 @@ export function assessSupervisorIdle(
   idleMs,
   ledgerError = null,
   parents = new Map(),
-  { works = [], cards = [], waits = [], roleWaits = new Set(), decisionReleases = [], peerEntries = entries, ownTurn = null, executionEntries = null, liveRoleSessions = null } = {}
+  { works = [], cards = [], waits = [], roleWaits = new Set(), decisionReleases = [], peerEntries = entries, ownTurn = null, executionEntries = null, liveRoleSessions = null,
+    // 잠든 역할(kadan sleep)의 세션 이름. 화면이 없는 것이 정상이라 "화면 없음" 모름 경보를 내지 않는다(일반 종료는 그대로 낸다).
+    sleepingSessions = new Set() } = {}
 ) {
   const excluded = waitingExcluder(waits, parents);
   if (ledgerError) {
@@ -183,7 +188,8 @@ export function assessSupervisorIdle(
     ];
   }
 
-  entries = workEntries(entries);
+  // 감시 범위를 못 만든 주기에는 원장 전체가 온다. 손잡이면 호출 동안만 전부 읽는다(이 드문 길의 읽기 시간이 원장 크기에 비례한다).
+  entries = workEntries(watchEntries(entries, null));
   // 명시한 역할은 이름 기반의 옛 판정과 중복하지 않는다.
   const mappedBoards = new Set([...parents.keys()].map(boardFromRole).filter(Boolean));
   const mappedTasks = new Set(entries.filter(entry => parents.has(entry?.role) && entry.taskId).map(entry => entry.taskId));
@@ -227,6 +233,7 @@ export function assessSupervisorIdle(
     const state = roleStates.get(session);
     if (state?.deathActive) continue;
     if (!state?.alive || state.digest == null) {
+      if (sleepingSessions.has(session)) continue;
       alerts.push({
         id: `idle:screen:${board}`,
         kind: "모름",
@@ -257,7 +264,8 @@ export function assessSupervisorIdle(
   waiting.questions = (id, role) => [id, ...(requests.find(r => r.taskId === id)?.linkedWorkIds ?? [])]
     .flatMap(key => excluded.questions(key, role));
   // 이전 세대 소속의 책임은 할 일에서 뺀다(owner-generation.mjs). 답 대기 요청(peerRequest)은 우편 세대 규칙을 따른다.
-  const generations = ownerGenerations(peerEntries);
+  // 원장이 10배여도 역할의 마지막 세대 경계 시각은 수집한 표에서 읽는다.
+  const generations = watchLedgerHandle(peerEntries)?.facts.bounds ?? ownerGenerations(peerEntries);
   const current = entry => entry.peerRequest || entry.kind !== "send" || !parents.has(entry.role)
     || !isPreviousOwner(generations, entry.role, Object.hasOwn(entry, "ownedAt") ? entry.ownedAt : entry.t);
   // 발령 이력이 있는가는 세대 필터 전 원본 기준이다. 이전 세대 발령을 뺐다고 그 plan을 미발령 할 일로 되살리지 않는다.
@@ -272,6 +280,7 @@ export function assessSupervisorIdle(
     roleStates, now, idleMs, parents, waiting,
     new Set(all.filter(e => e.kind === "send" && parents.has(e.role) && e.taskId).map(e => e.taskId)),
     ownTurn,
+    sleepingSessions,
   ));
   return alerts;
 }
@@ -370,7 +379,8 @@ export function idleRegisterHint(alert, ctx = {}) {
   return `상위·kyle의 답을 실제로 기다리는 중일 때만 등록한다: ${sup ? decision : mail}. ${tail}`;
 }
 
-export function assessHierarchyIdle(entries, states, now, idleMs, parents, excluded = () => false, assignedTaskIds = null, ownTurn = null) {
+export function assessHierarchyIdle(entries, states, now, idleMs, parents, excluded = () => false, assignedTaskIds = null, ownTurn = null,
+  sleepingSessions = new Set()) {
   const userWaiting = excluded.userWait ?? (() => false), answers = excluded.answers ?? (() => false);
   const questions = excluded.questions ?? (() => []);
   const pending = new Map();
@@ -417,14 +427,16 @@ export function assessHierarchyIdle(entries, states, now, idleMs, parents, exclu
     const state = states.get(session);
     if (state?.deathActive) continue;
     if (!state?.alive || state.digest == null) {
+      // 잠든 감독은 본인 차례 일이 남아 있어도 화면이 없는 것이 정상이다(재운 사람이 알고 넘겼다). 깨우면 다시 본다.
+      if (sleepingSessions.has(session)) continue;
       alerts.push({ id: `idle:hierarchy:screen:${role}`, kind: "모름", level: "AMBER",
         role, session, openCards: cards.length, screenError: state?.screenError ?? "화면 없음" });
       continue;
     }
-    // 하위 담당자가 실제로 진행하면 상위의 조용한 대기는 이상이 아니다.
+    // 하위 담당자가 실제로 진행하면 상위의 조용한 대기는 이상이 아니다. 화면을 못 읽은 하위도 마지막에 센 시간으로 함께 본다.
     const active = [state, ...cards.flatMap(entry => [entry.role, ...(entry.activityRoles ?? [])]
       .map(role => states.get(`kadan-${role}`)))]
-      .filter(item => item?.alive && item.digest != null);
+      .filter(item => item?.alive);
     const openedAt = Math.min(...cards.map(entry => Date.parse(entry.t)).filter(Number.isFinite));
     const idleFor = Math.min(now - openedAt, ...active.map(item => item.unchangedMs ?? 0));
     if (idleFor < idleMs) continue;

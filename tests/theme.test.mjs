@@ -44,3 +44,26 @@ test('09-24 대시보드 전체: 스타일 선언에 색이 직접 남지 않고
   assert.match(html, /<button type="button" class="dw-theme" data-theme-toggle aria-label="화면 테마 바꾸기">테마: 자동<\/button><details class="dw-more">/);
   assert.match(html, /localStorage\.setItem\('kadan-theme',next\)/);
 });
+
+// 잠든 역할 보이기(2026-12-04, 기대값 표 S11): 남보라는 대시보드 빌드와 같은 길(gui/styles.mjs)에서 테마 변수로 바뀐다.
+test('12-04 잠재움 남보라: 어두운·우주 테마 값은 색 계산(darkColor)으로 나오고 밝은 색이 직접 남지 않는다', async () => {
+  const fs = await import('node:fs');
+  const {dashboardStyles} = await import('../gui/styles.mjs');
+  const out = dashboardStyles(fs.readFileSync(new URL('../gui/src/style.css', import.meta.url), 'utf8'));
+  const rules = out.match(/[^{}]*(?:sm-s-sleeping|st-sup-sleeping|sm-t-sleeping|smt-sleep-word)[^{}]*\{[^}]*\}/g) || [];
+  // 점(범례·옆 칸), 칸 안 표시, 점선 표시, 둘째 줄 글자, 요약 숫자, 현황 줄 띠, 현황 줄 생존 칸.
+  assert.equal(rules.length, 7, rules.join('\n'));
+  for (const rule of rules) {
+    assert.match(rule, /var\(--kc-(6a72c1|444c9e)\)/, rule);
+    assert.doesNotMatch(rule, /#[0-9a-fA-F]{3,8}\b|rgb\(/, '선언에 색이 직접 남지 않는다: ' + rule);
+  }
+  // 변수 값: 밝은 테마는 적은 색 그대로, 어두운 테마(자동·직접 고름)는 darkColor 값. 우주 테마는 data-theme="dark" 위에
+  // 겉모습(data-skin)만 얹으므로 같은 변수를 쓴다 — 잠재움 색을 따로 덮는 우주 테마 규칙이 없어야 한다.
+  for (const hex of ['#6a72c1', '#444c9e']) {
+    const name = '--kc-' + hex.slice(1), dark = darkColor(hex);
+    assert.notEqual(dark, hex);
+    assert.ok(out.includes(`${name}:${hex}`), '밝은 값 ' + hex);
+    assert.equal(out.split(`${name}:${dark}`).length - 1, 2, '어두운 값은 자동(prefers-color-scheme)과 data-theme="dark" 두 곳');
+  }
+  assert.deepEqual(rules.filter(rule => /data-skin|data-theme/.test(rule)), []);
+});

@@ -87,7 +87,8 @@ test('날짜는 로컬 날짜다(UTC로 읽으면 오전 9시 전에 하루 어�
   assert.equal(localDate(() => MORNING), DAY);
   const out = spawnSync(process.execPath, ['--input-type=module', '-e',
     `import {localDate} from ${JSON.stringify(new URL('../src/trash-dir.mjs', import.meta.url).href)};`
-    + `console.log(localDate(Date.parse('2026-11-16T23:30:00Z')))`], {encoding: 'utf8', env: {PATH: process.env.PATH, TZ: 'Asia/Seoul'}});
+    + `console.log(localDate(Date.parse('2026-11-16T23:30:00Z')))`], {encoding: 'utf8',
+    env: {PATH: process.env.PATH, KADAN_HOME: tmp('tz'), TZ: 'Asia/Seoul'}});
   assert.equal(out.stdout.trim(), '2026-11-17', 'KST 08:30은 17일이다(UTC 날짜는 16일)');
 });
 

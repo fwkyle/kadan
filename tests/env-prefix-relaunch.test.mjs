@@ -1,0 +1,119 @@
+// 환경 변수를 앞에 붙여 띄운 역할(`이름=값 claude …`)을 다시 띄울 때, 셸이 그 낱말을 명령 이름이 아니라 환경 변수로 읽고
+// 값이 글자 그대로 실행기에 닿는지 본다. 재시작·깨우기·표 기반 비서 복원이 바닥에 넘긴 명령을 실제 /bin/sh와 가짜 claude로 돌린다.
+// 값에는 토큰이 들 수 있으므로 단언 실패 글에 값·명령줄을 싣지 않는다(이름만 적는다).
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {restartRole} from '../src/restart.mjs';
+import {reopenRole} from '../src/reopen.mjs';
+import {checkpointSecretary, resumeSecretary, startDigest} from '../src/secretary-resume.mjs';
+import {rebuildResumeCommand} from '../src/runner-table.mjs';
+import {commandWords} from '../src/ai-identity.mjs';
+import {quoteWord} from '../src/codex-option-merge.mjs';
+import {writeClaudeSettings, claudeSettingsPath} from '../src/stop-hook-settings.mjs';
+import {settingsWith} from './helpers/runner-table.mjs';
+
+const ID = '0197aaaa-1111-4222-8333-444455556666', MODEL = 'claude-haiku-5-5';
+const CLAUDE = `claude --model ${MODEL} --effort low --dangerously-skip-permissions`;
+const VALUES = {
+  '안전한 글자': '/plain/path', '공백': '/a b/c', '한글': '/설정/폴더', '작은따옴표': "it's 'x'", '큰따옴표': 'say "hi"',
+  '달러': '$HOME ${HOME} $(touch marker)', '백틱': '`touch marker`', '셸 연산': 'a; touch marker & b | c > marker *',
+  '역슬래시': 'a\\b\\', '섞음': `한글 'q' "d" $(touch marker) \`touch marker\``, '빈 값': '',
+};
+const tmp = name => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `kadan-env-prefix-${name}-`)));
+
+function fixture(cmd, role = 'w') {
+  const home = tmp('home'), userHome = tmp('user'), work = tmp('work'), session = `kadan-${role}`;
+  fs.mkdirSync(path.join(userHome, '.claude/sessions'), {recursive: true});
+  fs.mkdirSync(path.join(userHome, '.claude/projects/-x'), {recursive: true});
+  fs.writeFileSync(path.join(userHome, '.claude/sessions/150.json'), JSON.stringify({sessionId: ID, tmux: 'loc'}));
+  fs.writeFileSync(path.join(userHome, `.claude/projects/-x/${ID}.jsonl`), '{}');
+  writeClaudeSettings(home);
+  const entries = [{kind: 'start', floor: 'tmux', role, session, cmd, cwd: work, panePid: '100',
+    roleProfile: role === '비서' ? 'secretary' : 'worker', by: 'boss', t: '2026-11-10T00:00:00.000Z'}];
+  const calls = [];
+  let pid = '100', alive = true;
+  const floor = {name: 'tmux', alive: () => alive, pid: () => pid, stop: () => { calls.push('stop'); alive = false; },
+    create: options => { calls.push(options); pid = '200'; alive = true; return {panePid: '200'}; }};
+  const deps = {read: () => entries, record: e => entries.push({t: '2026-11-10T02:00:00.000Z', ...e}), pendingCards: () => [],
+    closeWindow: () => ({}), openWindow: () => ({method: 'manual'}), paneInfo: () => ({panePid: '100', location: 'loc'}),
+    // 실제 프로세스 인자에는 앞붙임이 없다(셸이 환경으로 옮긴다).
+    processTree: () => [{pid: '100', ppid: '1', args: '-zsh'}, {pid: '150', ppid: '100', args: CLAUDE}], openFiles: () => [],
+    processStartedAt: () => 1000, readJson: f => JSON.parse(fs.readFileSync(f, 'utf8')), homeDir: userHome, beforeStop: () => {},
+    modelChoices: () => new Map([[MODEL, ['low']]]), windowPolicy: () => ({}), exists: () => true,
+    register: () => ({registered: false, reason: '이미 등록됨'}), readSettings: () => settingsWith()};
+  const setAlive = value => { alive = value; };
+  return {home, role, session, entries, calls, floor, deps, setAlive, created: () => calls.find(c => typeof c === 'object')?.cmd};
+}
+
+// 바닥에 넘어간 명령을 진짜 셸로 돌린다. 가짜 claude는 받은 환경 변수와 인자를 파일에 그대로 적는다.
+function runInShell(cmd) {
+  const dir = tmp('shell'), bin = path.join(dir, 'bin'), cwd = path.join(dir, 'cwd');
+  fs.mkdirSync(bin); fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(bin, 'claude'),
+    `#!/bin/sh\nprintf '%s' "$KT_VALUE" > '${dir}/value'\nprintf '%s\\n' "$@" > '${dir}/args'\n`, {mode: 0o700});
+  const {status} = spawnSync('/bin/sh', ['-c', cmd], {cwd, env: {PATH: `${bin}:/usr/bin:/bin`, HOME: dir}, encoding: 'utf8'});
+  const read = name => { try { return fs.readFileSync(path.join(dir, name), 'utf8'); } catch { return null; } };
+  return {status, value: read('value'), args: read('args')?.split('\n').slice(0, -1), leftovers: fs.readdirSync(cwd)};
+}
+
+const ROUTES = {
+  재시작: cmd => {
+    const f = fixture(cmd);
+    restartRole({home: f.home, role: f.role, session: f.session, flags: {}, floor: f.floor, settings: settingsWith(), deps: f.deps});
+    return f;
+  },
+  깨우기: cmd => {
+    const f = fixture(cmd);
+    f.setAlive(false);
+    f.entries.push({kind: 'stop', role: f.role, session: f.session, by: 'boss', conversation: ID,
+      conversationStart: startDigest(f.entries[0]), t: '2026-11-10T01:00:00.000Z'});
+    reopenRole({home: f.home, role: f.role, session: f.session, floor: f.floor, settings: settingsWith(), deps: f.deps});
+    return f;
+  },
+  '비서 복원': cmd => {
+    const f = fixture(cmd, '비서');
+    const shared = {home: f.home, floor: f.floor, read: f.deps.read, readSettings: f.deps.readSettings};
+    checkpointSecretary({...shared, lookup: f.deps});
+    f.setAlive(false);
+    assert.equal(resumeSecretary({...shared, record: f.deps.record, startNew: () => assert.fail('새 비서'), onSettings() {}}), 'restored');
+    return f;
+  },
+};
+
+for (const [route, run] of Object.entries(ROUTES)) {
+  test(`${route}: \`이름=값\` 앞붙임 값이 셸을 거쳐 글자 그대로 실행기에 닿는다`, () => {
+    const failed = [], same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    for (const [name, value] of Object.entries(VALUES)) {
+      let f;
+      try { f = run(`KT_VALUE=${quoteWord(value)} ${CLAUDE}`); } catch { failed.push(`${name}: 거절됨`); continue; }
+      const args = ['--settings', claudeSettingsPath(f.home), ...commandWords(CLAUDE).slice(1), '--resume', ID];
+      const got = runInShell(f.created());
+      if (!same(commandWords(f.created()), [`KT_VALUE=${value}`, 'claude', ...args])) failed.push(`${name}: 낱말 해석기 왕복`);
+      if (got.status !== 0) failed.push(`${name}: 셸 종료 코드 ${got.status}`);
+      else if (got.value !== value) failed.push(`${name}: 값이 다름`);
+      else if (!same(got.args, args)) failed.push(`${name}: 인자가 다름`);
+      if (got.leftovers.length) failed.push(`${name}: 뜻밖의 명령이 실행됨`);
+    }
+    assert.deepEqual(failed, []);
+  });
+}
+
+test('재시작: 값에 줄바꿈이 있으면 기존 세션을 끄기 전에 거절한다', () => {
+  const f = fixture(`KT_VALUE='a\nb' ${CLAUDE}`);
+  assert.throws(() => restartRole({home: f.home, role: f.role, session: f.session, flags: {}, floor: f.floor, settings: settingsWith(),
+    deps: f.deps}), error => /마지막 시작 명령에서 등록 실행기·모델을 읽지 못했다/.test(error.message));
+  assert.ok(f.calls.length === 0, '끄지도 만들지도 않았다');
+  assert.equal(f.entries.length, 1);
+});
+
+test('다시 만든 명령: 작은따옴표가 든 옵션 값도 셸과 낱말 해석기가 같은 낱말로 읽는다', () => {
+  const cmd = rebuildResumeCommand(settingsWith(), 'claude', `${CLAUDE} --append-system-prompt "it's a=b c"`, ID);
+  const want = [...commandWords(CLAUDE).slice(1), '--append-system-prompt', "it's a=b c", '--resume', ID];
+  assert.deepEqual(commandWords(cmd)?.slice(1), want);
+  assert.deepEqual(runInShell(cmd).args, want);
+});

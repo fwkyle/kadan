@@ -3,7 +3,7 @@ import { createForm } from "../dashboard-forms.mjs";
 import { decisionContent } from "../decision-wall.mjs";
 import { withoutAuditFields } from "../decisions.mjs";
 import { decisionBodyContent } from "../decision-body.mjs";
-import { page } from "./shared.mjs";
+import { page, withLedgerEntries } from "./shared.mjs";
 import {
   readSettings,
   runnerChoices,
@@ -20,8 +20,10 @@ import {
   EXPLAIN_MAX_ATTEMPTS,
   SECRETARY_ROLE,
   SECRETARY_RUNNER,
+  secretaryRunners,
 } from "../runner-settings.mjs";
 import { secretaryCommandLabel } from "../secretary-settings.mjs";
+import { MACHINE_FALLBACK_ROLES, MACHINE_ROLES, hasMachine, slotView } from "../runner-slots.mjs";
 import { TABLE_KEYS } from "../runner-table.mjs";
 import { RUNNER_ROLE_LABELS } from "../runner-settings-wall.mjs";
 import { seniorCommandLabel, seniorCommandLines } from "../senior.mjs";
@@ -37,6 +39,8 @@ export function createData(snapshot, url, stamp) {
 export function decisionsData(snapshot, url, stamp) {
   if (snapshot.decisionError) throw new Error(snapshot.decisionError);
   const all = snapshot.decisions || [];
+  // 읽지 못해 건너뛴 결정이 있으면 그 사실을 함께 싣는다(없으면 칸도 없다).
+  const base = snapshot.decisionWarning ? { ...stamp, warning: snapshot.decisionWarning } : stamp;
   // 원격 답변의 감사 필드(이메일·sub·IP)는 기록에만 두고 화면 응답에는 싣지 않는다.
   const withContent = (d) => {
     return { ...withoutAuditFields(d), ...decisionContent(d) };
@@ -44,16 +48,16 @@ export function decisionsData(snapshot, url, stamp) {
   // ?id=<결정 ID>: 알림 링크가 연 결정 하나의 상태. 없으면 item이 null이다.
   if (url.searchParams.has("id")) {
     const found = all.find((d) => d.id === url.searchParams.get("id"));
-    return { ...stamp, item: found ? {...withContent(found), ...decisionBodyContent(snapshot.home, found)} : null };
+    return { ...base, item: found ? {...withContent(found), ...decisionBodyContent(snapshot.home, found)} : null };
   }
   if (url.searchParams.get("past") === "1") {
     const sign = url.searchParams.get("sort") === "newest" ? -1 : 1, at = (d) => Date.parse(d.at);
     const past = all.filter((d) => d.status !== "open").sort((x, y) => (at(x) - at(y)) * sign);
     const selected = page(past, url);
-    return { ...stamp, ...selected, items: selected.items.map(withContent) };
+    return { ...base, ...selected, items: selected.items.map(withContent) };
   }
   return {
-    ...stamp,
+    ...base,
     items: all.filter((d) => d.status === "open").map(withContent),
     answered: all.filter((d) => d.status === "answered").length,
     past: all.filter((d) => d.status !== "open").length,
@@ -124,18 +128,20 @@ export function runnersData(snapshot, url, stamp) {
     } catch (error) {
       commands["worker-hard"] = "모름: " + error.message;
     }
+  // 다섯 자리(슈퍼감독·감시 AI·시니어·설명 AI·비서)는 machine 칸이 있으면 기계 공통에서, 없으면 지금처럼 활성 프리셋에서 읽는다.
+  const view = slotView(settings);
   commands.watch =
-    watchJudgeCommand(settings.presets[settings.activePreset].roles.watch) ||
+    watchJudgeCommand(view.roles.watch) ||
     "미설정 — 감시 프로필의 KADAN_JUDGE_MODEL 사용";
   commands.senior =
-    seniorCommandLabel(settings.presets[settings.activePreset].roles.senior) ||
+    seniorCommandLabel(view.roles.senior) ||
     "미설정 — kadan senior가 거절한다";
   commands.explain =
-    explainCommand(settings, settings.presets[settings.activePreset].roles.explain) ||
+    explainCommand(settings, view.roles.explain) ||
     "미설정 — 설명 AI는 아무것도 하지 않는다";
   // 비서 자리는 띄우는 명령이 아니라 비서를 같은 대화로 다시 열 때 모델·강도만 바꾸는 값이다.
   commands[SECRETARY_ROLE] =
-    secretaryCommandLabel(settings.presets[settings.activePreset].roles[SECRETARY_ROLE]) ||
+    secretaryCommandLabel(view.roles[SECRETARY_ROLE]) ||
     "비어 있음 — 저장된 명령 그대로 다시 연다";
   return {
     ...stamp,
@@ -147,7 +153,16 @@ export function runnersData(snapshot, url, stamp) {
     commands,
     // 줄마다 여는 '발령 명령 보기' 팝업 재료: 역할별 대체 후보 명령(순서대로, kadan runners show와 같은 값)과 시니어 한 명씩의 명령.
     fallbackCommands: fallbackCommands(settings),
-    seniorCommands: seniorCommandLines(settings.presets[settings.activePreset].roles.senior),
+    seniorCommands: seniorCommandLines(view.roles.senior),
+    // 기계 공통 다섯 자리 묶음. present는 설정 파일에 machine 칸이 있는가다. 없으면(이주 전) 값은 활성 프리셋에서 읽은 것이다.
+    machine: {
+      present: hasMachine(settings),
+      roles: Object.fromEntries(MACHINE_ROLES.filter((role) => view.roles[role] != null).map((role) => [role, view.roles[role]])),
+      fallback: Object.fromEntries(
+        MACHINE_FALLBACK_ROLES.filter((role) => view.fallback[role] != null).map((role) => [role, view.fallback[role]]),
+      ),
+      commands: Object.fromEntries(MACHINE_ROLES.map((role) => [role, commands[role]])),
+    },
     // 감시 AI는 codex만 고를 수 있고, 1순위 포함 최대 N개를 자동으로 차례로 시도한다.
     watch: { runner: WATCH_RUNNER, maxAttempts: WATCH_MAX_ATTEMPTS },
     // 시니어는 안전 허용 목록의 실행기(codex·agy)에서 최대 N명을 등록하고, 질문하면 전원에게 동시에 묻는다. 폴백은 없다.
@@ -159,10 +174,11 @@ export function runnersData(snapshot, url, stamp) {
         .map(([name]) => name),
       maxAttempts: EXPLAIN_MAX_ATTEMPTS,
     },
-    // 비서 자리는 codex만 고를 수 있다(비서를 같은 대화로 다시 여는 길이 codex 전용). 대체 후보는 없다.
-    secretary: { runner: SECRETARY_RUNNER },
+    // 비서 자리는 같은 대화로 다시 열 수 있는 실행기(실행기 표에 resume 틀·conversation 방식이 있는 실행기)만 고를 수 있다.
+    // runners가 고를 수 있는 목록이다. runner는 옛 화면이 읽던 칸이라 그대로 둔다(늘 codex). 대체 후보는 없다.
+    secretary: { runner: SECRETARY_RUNNER, runners: secretaryRunners(settings) },
     roles: RUNNER_ROLE_LABELS,
-    history: (snapshot.entries || [])
+    history: (withLedgerEntries(snapshot).entries || [])
       .filter((e) => e.kind === "runner-settings")
       .slice(-10)
       .reverse(),

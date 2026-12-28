@@ -11,7 +11,7 @@ export const SHORT_LIST = [
   ["kadan init", "처음 한 번, 환경 확인하고 준비하기"],
   ["kadan up", "비서·대시보드 켜기 (매일)"],
   ["kadan attach 비서", "비서 창 열기 (창 설정 시)"],
-  ["kadan adopt <이름> --model <모델>", "지금 하던 대화를 감독으로 이어 열기"],
+  ["kadan take [이름]", "카단으로 승격: 하던 대화를 기억째 카단으로 이어가기"],
   ["kadan status", "지금 켜진 역할 보기"],
   ["kadan mail <역할> <말>", "역할에게 메시지 보내기"],
   ["kadan stop <역할>", "역할 끝내기"],
@@ -31,26 +31,29 @@ export const GROUPS = [
   ["역할 다루기", [
     ["start", "역할 세션 만들기"],
     ["super", "지금 폴더 레포의 슈퍼감독 열기 (없으면 띄움)"],
-    ["adopt", "하던 AI 대화를 감독으로 이어 열기"],
+    ["solo", "자유 세션 바로 열기 (실행기·모델만 고르면 이름은 자동) · solo mail은 자유 세션 여럿에 한 번에 보내기"],
+    ["take", "카단으로 승격: 하던 대화를 기억째 카단으로 이어가기 (슈퍼감독·감독 자동)"],
     ["attach", "역할 창 열기 (창 설정 시)"],
     ["read", "역할 화면 끝부분 읽기"],
     ["wait", "완료나 조용함 기다리기"],
     ["done", "확인한 완료를 원장에 적기"],
-    ["restore", "끊어진 로티 탭 다시 붙이기"],
+    ["restore", "끊긴 로티 탭 다시 붙이기"],
     ["restart", "역할 프로그램만 다시 띄우기"],
-    ["reopen", "꺼진 역할을 같은 대화로 다시 열기"],
+    ["sleep", "역할 재우기 (끄되 같은 대화로 깨울 수 있게)"],
+    ["wake", "잠들거나 꺼진 역할을 같은 대화로 깨우기"],
     ["idle-roles", "오래 쉬는 역할을 정리 후보로 알리기 (끄지 않음)"],
-    ["claude", "한도 걸린 Claude 세션 골라 보기 (미리보기만)"],
+    ["claude", "claude refresh: 같은 대화 유지 재시작·한도 화면 깨움 (감독 교대는 refresh)"],
+    ["refresh", "감독 교대: 원장 유지, 새 세션으로 (--as로 모델 변경, 같은 대화 재시작은 claude refresh)"],
     ["stop", "역할 끝내기"],
-    ["handover", "맡은 일을 후임에게 넘기기"],
+    ["swap", "새 세션 토스: 기억은 비우고 문서·카드만 새 세션에"],
     ["hierarchy", "끝난 역할의 관계 정리하기"],
   ]],
   ["판과 현황", [
     ["status", "지금 켜진 역할 보기"],
     ["tree", "판·카드·역할 요약 보기 (JSON)"],
     ["log", "원장 최근 기록 보기"],
-    ["wall", "관제 화면 열기 (대시보드)"],
-    ["board", "터미널 한 화면 세 칸: 슈퍼감독 보기·입력"],
+    ["dashboard", "관제 화면 열기 (대시보드)"],
+    ["board", "터미널 3칸 화면: 슈퍼감독 보기·입력"],
     ["plan", "판을 열고 카드 목록 적기"],
   ]],
   ["감시", [
@@ -68,6 +71,7 @@ export const GROUPS = [
     ["slot", "검수용 작업 폴더 빌려 쓰기"],
     ["merge-check", "머지 직전 검수 커밋과 PR head 나란히 보기"],
     ["merge-gate", "Autopilot 중 자동 머지 관문 판정하기"],
+    ["review-dismiss", "검수자 한 명의 changes를 근거와 함께 기각 기록하기"],
   ]],
   ["우편", [
     ["mail", "역할에게 메시지 보내기"],
@@ -84,6 +88,7 @@ export const GROUPS = [
   ]],
   ["자원과 저장", [
     ["limit", "무거운 명령 동시 개수 제한하기"],
+    ["memory", "맥 메모리 판정 한 줄 보기 (읽기 전용)"],
     ["storage", "원장 저장소 점검·전환하기"],
   ]],
   ["복구", [
@@ -91,12 +96,16 @@ export const GROUPS = [
   ]],
 ];
 
-// 다른 이름이나 옛 이름. COMMANDS 키가 GROUPS 줄이나 여기 중 정확히 한 곳에 있어야 한다.
-export const ALIASES = [
-  ["advise", "senior", "옛 이름"],
-  ["dashboard", "wall", "다른 이름"],
-  ["send", "mail·dispatch", "옛 호출 호환"],
+// 이름이 같은 두 refresh를 나란히 한 줄씩(2026-12-11 [kyle] 결정 ca85a4c9). refresh·claude 도움말과 문서가 같은 뜻을 쓴다.
+export const REFRESH_COMPARE = [
+  ["kadan refresh", "원장 유지, 새 세션으로 감독 교대 (--as로 실행기·모델 변경)"],
+  ["kadan claude refresh", "같은 대화 유지 재시작·한도 화면 깨움"],
 ];
+export const formatRefreshCompare = () => ["두 refresh의 차이:", ...table(REFRESH_COMPARE)].join("\n");
+
+// help에 보이지 않는 COMMANDS 키. 옛 호출 호환 처리기라 docs/commands.md의 구 명령어 호환 표에만 적는다.
+// 이름만 바뀐 옛 명령은 cli.mjs의 LEGACY_ALIASES에 있고 COMMANDS에 없다.
+export const HIDDEN_COMMANDS = ["send"];
 
 // 터미널 칸 수. 한글·전각은 2칸으로 센다.
 export function displayWidth(text) {
@@ -139,18 +148,17 @@ export function formatFullHelp() {
     for (const [name, text] of rows) lines.push(`  ${pad(`kadan ${name}`, width + 3)}${text}`);
     lines.push("");
   }
-  lines.push("다른 이름");
-  for (const [name, target, note] of ALIASES) lines.push(`  ${pad(`kadan ${name}`, width + 3)}${target}의 ${note}`);
-  lines.push("", "옵션은 `kadan <명령> --help`나 명령어 사전(docs/commands.md)에 있습니다.");
+  lines.push("옵션은 `kadan <명령> --help`나 명령어 사전(docs/commands.md)에 있습니다.");
+  lines.push("옛 명령 이름은 docs/commands.md의 '구 명령어 호환 표'에 있습니다.");
   return lines.join("\n");
 }
 
-// COMMANDS 키 전부가 묶음 줄이나 별칭 목록 중 정확히 한 곳에 있는지 본다. 어긋난 이름을 문장으로 돌려준다(시험이 쓴다).
-export function coverageProblems(keys, groups = GROUPS, aliases = ALIASES) {
+// COMMANDS 키 전부가 묶음 줄이나 숨김 목록 중 정확히 한 곳에 있는지 본다. 어긋난 이름을 문장으로 돌려준다(시험이 쓴다).
+export function coverageProblems(keys, groups = GROUPS, hidden = HIDDEN_COMMANDS) {
   const places = new Map();
   const put = (name, place) => places.set(name, [...(places.get(name) ?? []), place]);
   for (const [title, rows] of groups) for (const [name] of rows) put(name, title);
-  for (const [name] of aliases) put(name, "다른 이름");
+  for (const name of hidden) put(name, "숨김");
   const problems = [];
   for (const key of keys) {
     const found = places.get(key) ?? [];

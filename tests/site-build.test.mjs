@@ -268,7 +268,7 @@ test("사이트 빌드: 설정의 숨김 목록에 제목을 넣으면 길잡이
   const shown = build();
   assert.match(shown.html["use-cases.html"], /감독을 나눈다<\/h2>/);
   assert.match(shown.html["how-to.html"], /감독을 나눈다<\/h2>/);
-  assert.equal(shown.html["how-to.html"].match(/<h2 id=/g).length, 11, "Why·읽는 법 + 항목 아홉 개");
+  assert.equal(shown.html["how-to.html"].match(/<h2 id=/g).length, 12, "Why·읽는 법 + 항목 열 개");
   assert.equal(shown.html["use-cases.html"].match(/<h2 id=/g).length, 8);
   for (const file of ["how-to.html", "use-cases.html"])
     assert.ok(unwrapWords(shown.html[file]).includes("<code>kadan limit set conductor-works &lt;개수&gt;</code>"), file);
@@ -292,7 +292,7 @@ test("사이트 빌드: 설정의 숨김 목록에 제목을 넣으면 길잡이
   for (const file of PAGES.map((page) => page.file))
     assert.deepEqual(anchors(hidden.html[file]), anchors(shown.html[file]).filter((href) => !href.endsWith(`#${splitId}`)), file);
   assert.ok(anchors(shown.html["start.html"]).length - anchors(hidden.html["start.html"]).length === 4, "지도 두 벌 × (유즈케이스·길잡이)");
-  assert.equal(hidden.html["how-to.html"].match(/<h2 id=/g).length, 10);
+  assert.equal(hidden.html["how-to.html"].match(/<h2 id=/g).length, 11);
   assert.equal(hidden.html["use-cases.html"].match(/<h2 id=/g).length, 7);
   // 원본에 없는 제목은 아무것도 빼지 않고, 빠진 것이 없다고 알려 준다.
   assert.deepEqual(dropSections(read("docs/how-to.md"), ["없는 제목"]).dropped, []);

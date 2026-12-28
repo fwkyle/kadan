@@ -43,6 +43,18 @@ test('대상 무관 연속 실패: 어느 대상이든 성공이 끼면 끊긴�
   assert.deepEqual(target(key('a')), {count: 2, since: epoch});
 });
 
+test('진행 점검 성공은 같은 역할의 정체 점검 연속 실패도 끊는다. 다른 역할·다른 점검·진행 점검 실패는 끊지 않는다', () => {
+  const stall = (minute, role) => call(minute, role, 'timeout', {source: 'stall'});
+  const progress = (minute, role, reason) => call(minute, role, reason, {source: 'progress', taskId: 't'});
+  const run = entries => aiFailureRuns(entries, epoch + 90 * MIN).target('stall:a:');
+  assert.deepEqual(run([stall(0, 'a'), stall(30, 'a'), progress(60, 'a', 'reported'), stall(90, 'a')]), {count: 1, since: epoch + 90 * MIN});
+  for (const other of [progress(60, 'b', 'reported'), progress(60, 'a', 'timeout'), call(60, 'a', 'reported')])
+    assert.deepEqual(run([stall(0, 'a'), stall(30, 'a'), other, stall(90, 'a')]), {count: 3, since: epoch});
+  // 정체 점검 성공은 진행 점검의 연속 실패를 끊지 않는다.
+  const kept = [progress(0, 'a', 'timeout'), call(30, 'a', 'reported', {source: 'stall'}), progress(60, 'a', 'timeout')];
+  assert.equal(aiFailureRuns(kept, epoch + 90 * MIN).target('progress:a:t').count, 2);
+});
+
 test('아직 원장 배열에 없는 이번 호출 기록을 맨 뒤에 붙여 센다', () => {
   const entries = [call(0, 'a', 'timeout')];
   const extra = [{kind: 'watch-ai-call', source: 'supervisor-health', role: 'a', taskId: null, reason: 'report-error', requestId: null, t: at(60)}];

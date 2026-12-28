@@ -32,6 +32,14 @@ const CODEX_ANSWER = '결론: 가짜 답이다\n근거: input.txt를 읽었다';
 const digest = text => createHash('sha256').update(text).digest('hex');
 let seq = 0;
 
+// 이 파일의 주제는 설정 파일의 모양이 아니다. 새 설치(initSettings)는 처음부터 machine 칸(기계 공통 자리)을 만들므로, 준비 단계에서
+// 그 칸을 걷어 옛 모양(다섯 자리가 프리셋 안)으로 되돌려 쓴다. machine 칸이 있는 파일의 동작은 runner-slots·runner-machine-write·
+// runner-migrate 시험이 본다.
+function oldShape(home) {
+  const file = path.join(home, 'runner-settings.json'), {machine, ...old} = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(old.presets[old.activePreset].roles, machine?.roles);
+  fs.writeFileSync(file, JSON.stringify(old, null, 2) + '\n');
+}
 function fixture(t, {seniors = [ARGON], mode = null, agy = {}, codex = {}, git = false} = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ksc-')));
   const repo = path.join(home, 'repo'), bin = path.join(home, 'bin'), log = path.join(home, 'fake-log');
@@ -47,6 +55,7 @@ function fixture(t, {seniors = [ARGON], mode = null, agy = {}, codex = {}, git =
   fs.writeFileSync(path.join(home, 'agent-runners.json'), JSON.stringify({runners: [{id: 'codex', spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'}]}));
   const meta = revision => ({revision, by: 'kyle', reason: '시험', record: () => {}, readCodexModels});
   initSettings(home, {by: 'kyle', reason: '시작', record: () => {}});
+  oldShape(home);
   setRunner(home, {runner: 'agy', spawn: 'agy --model {model}', table: {execField: 'response'}, ...meta(1)});
   setRunnerModel(home, {runner: 'agy', model: ARGON.model, efforts: '', ...meta(2)});
   setRunnerModel(home, {runner: 'agy', model: HELIUM.model, efforts: '', ...meta(3)});

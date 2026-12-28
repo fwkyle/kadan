@@ -41,7 +41,9 @@ export function ModelRegister({ data, runner, revision, currentEffort, effortReq
     setError(null);
     try {
       // 등록으로 설정 버전이 올랐다. 작성 중인 변경안이 이 버전으로 이어서 저장되게 done으로 알린다.
-      const choice = await registerModel(save, context.token, { runner, model, efforts, revision, needsEffort: spec.needsEffort, currentEffort }, done);
+      // 강도를 이어 쓸지는 실행 틀(spec.needsEffort)이 아니라 역할 기준이다: 설명 AI처럼 강도를 안 받는 줄에 숨은 강도가 남으면 저장이 거절된다.
+      const choice = await registerModel(save, context.token,
+        { runner, model, efforts, revision, needsEffort: effortRequired, currentEffort }, done);
       setRegistered(choice.model);
       setModel("");
       setEfforts("");

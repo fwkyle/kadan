@@ -2,7 +2,9 @@
 // 터미널·tmux·HTTP를 직접 부르지 않는다(시험은 가짜 입력으로 한다). 1차(#341)의 목록·뱃지 코드를 가져왔고 창 밖으로 붙는 길(Enter 붙기·읽기 전용 보기)은 뺐다.
 
 // ---- 문자 폭: 칸 맞춤은 이 함수 하나로 한다 ----
-// 한글·한자·전각은 2칸, 이모지(🌙 등)는 2칸, 결합 문자·변형 선택자는 0칸이다.
+// 한글·한자·전각은 2칸, 이모지(🌙 ✅ 등)는 2칸, 결합 문자·변형 선택자는 0칸이다.
+// 국기는 지역 문자 두 개가 합쳐 2칸이라(tmux 실측) 하나를 1칸으로 센다.
+const EMOJI = /\p{Emoji_Presentation}/u, REGIONAL = /\p{Regional_Indicator}/u;
 export function cellWidth(text) {
   let width = 0;
   for (const ch of String(text)) {
@@ -11,7 +13,8 @@ export function cellWidth(text) {
     const wide = (code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) ||
       (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) ||
       (code >= 0xfe30 && code <= 0xfe6f) || (code >= 0xff00 && code <= 0xff60) ||
-      (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1faff);
+      (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1faff) ||
+      (EMOJI.test(ch) && !REGIONAL.test(ch));
     width += wide ? 2 : 1;
   }
   return width;

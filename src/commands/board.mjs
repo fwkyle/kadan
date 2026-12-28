@@ -6,7 +6,7 @@
 //   슈퍼감독 현황·Autopilot 정책은 시작과 r 때만. 원장·카드는 (대시보드가 꺼졌을 때의 시작·r 한 번 말고는) 읽지 않으므로 데이터가 10배여도 tick 비용은 같다.
 import { floor } from "../floor.mjs";
 import { sendHumanKeys, HUMAN_KEYS_PASTE_LABEL } from "../floor-tmux.mjs";
-import { DEFAULT_PORT, readConfig } from "../quickstart.mjs";
+import { TEST_PORT_UNSET, dashboardRequestPort } from "../quickstart.mjs";
 import { ledgerHome } from "../ledger.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
 import { buildEntries, reduceKey } from "../board-model.mjs";
@@ -26,10 +26,14 @@ export const INPUT_FLUSH_MS = 50;
 
 export const BOARD_USAGE = "사용법: kadan board [--port 8790]  (한 화면 세 칸: 사이드바 · 현재 세션 설명 · 터미널. 1 2 3 칸 켜고 끄기 · Enter/Tab 터미널 입력 · Ctrl-] 목록으로 · r 새로 읽기 · q 끝)";
 
-export function boardPort(flags, home = ledgerHome()) {
-  const port = String(flags.port ?? readConfig(home).port ?? DEFAULT_PORT);
-  if (!/^\d+$/.test(port) || Number(port) > 65535) die("--port는 0부터 65535까지의 정수여야 한다");
-  return port;
+// kadan board는 대시보드에 요청을 보낸다: 요청하는 쪽의 포트 풀기(dashboardRequestPort)를 쓴다. 시험 실행 중에 포트를 정하지 않은
+// 격리 홈이면 요청 전에 던진다(운영 대시보드의 기본 포트로 가지 않게). 잘못된 --port는 지금처럼 die로 끝낸다.
+export function boardPort(flags, home = ledgerHome(), env = process.env) {
+  try { return dashboardRequestPort({ home, flags, env }); }
+  catch (error) {
+    if (String(error?.message).startsWith(TEST_PORT_UNSET)) throw error;
+    die(error.message);
+  }
 }
 
 // 화면·입력·조회를 묶는 본체. 터미널·tmux·HTTP·시계는 모두 deps로 받아 가짜로 시험한다.
@@ -45,9 +49,18 @@ export function createBoard(deps) {
   const selected = () => entries[Math.min(state.sel, entries.length - 1)];
   const notice = (text) => { state = { ...state, notice: text }; };
 
+  // 목록이 바뀌어도 고른(입력 중이면 키가 가는) 세션을 순번이 아니라 이름으로 따라간다. 입력 중이던 세션이 없어졌으면 목록으로 돌아온다.
   const rebuild = () => {
+    const target = focusInfo?.session ?? selected()?.session;
     entries = buildEntries({ supers: data.supers, sessions: data.sessions, summary: data.summary,
       autopilotRepos: data.autopilotRepos, toSession });
+    const at = entries.findIndex((e) => e.session === target);
+    state = { ...state, sel: at === -1 ? Math.max(Math.min(state.sel, entries.length - 1), 0) : at };
+    if (at === -1) screen = null;
+    if (focus === "term" && !entries[at]?.alive) {
+      loseTerminal(`${target}: 목록에서 빠졌거나 세션이 사라져 입력을 멈췄습니다`);
+      screen = null;
+    }
   };
   const draw = () => {
     if (!term.active || closed) return;
@@ -59,7 +72,9 @@ export function createBoard(deps) {
   const readSessions = () => { try { data.sessions = new Set(listSessions()); } catch { data.sessions = new Set(); } };
 
   function loseTerminal(message) {
-    focus = "list"; focusInfo = null; pending = []; parser.reset(); clearHold();
+    focus = "list"; focusInfo = null; pending = [];
+    // 해석기와 대기 타이머는 그대로 둔다: 붙여넣기(시작 표시가 쪼개진 것 포함) 도중이면 끝까지 이어 받아 목록에서 버린다.
+    // 비우면 나머지 조각의 Enter·q가 목록 키로 읽힌다.
     if (flushTimer) { cancel(flushTimer); flushTimer = null; }
     notice(message);
   }
@@ -134,7 +149,7 @@ export function createBoard(deps) {
     if (!pid) { notice(`${entry.session}: pane PID를 읽지 못해 입력하지 않습니다`); return; }
     panes.term = true;
     focusInfo = { session: entry.session, pid, guard: {} };
-    focus = "term"; parser.reset(); clearHold(); pending = [];
+    focus = "term"; pending = []; // 해석기에 남은 것은 Enter 뒤에 온 붙여넣기 앞부분일 수 있어 비우지 않는다
     notice("");
   }
 
@@ -176,6 +191,7 @@ export function createBoard(deps) {
       if (next.action === "quit") { close(); return; }
       if (next.action === "refresh") refresh({ full: true }).catch(() => {});
       if (next.action === "focus-term") focusTerminal();
+      if (focus === "term") break; // 같은 조각의 남은 키로 목록을 옮기거나 끝내지 않는다
       if (next.action?.startsWith("toggle-")) {
         const name = { 1: "side", 2: "desc", 3: "term" }[next.action.slice(7)];
         panes[name] = !panes[name];

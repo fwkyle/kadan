@@ -92,6 +92,15 @@ test("실제 start/stop: 새 세대 start가 X의 상위 줄만 바꾼다. resum
     assert.equal(under.status, 0, under.stderr);
     assert.equal(read(file).S2, "P1");
     assert.equal(run("P1", ["stop", "S2"]).status, 0);
+    // 등록 잠금이 남아 2초 안에 못 얻으면 시작은 되지만 조용히 빠지지 않고 경고한다(2026-12-18).
+    const lock = path.join(home, "hierarchy-register.lock");
+    fs.writeFileSync(lock, "");
+    const locked = run("P1", ["start", "W", "--hidden", "--cmd", cmd]);
+    fs.unlinkSync(lock);
+    assert.equal(locked.status, 0, locked.stderr);
+    assert.match(locked.stderr, /감시 등록 안 됨\(다른 등록이 진행 중\)/);
+    assert.equal(Object.hasOwn(read(file), "W"), false);
+    assert.equal(run("P1", ["stop", "W"]).status, 0);
   } finally {
     spawnSync("tmux", ["-L", socket, "kill-server"]);
   }

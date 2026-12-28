@@ -11,14 +11,17 @@ import {startDigest, withRecoveryLock, checkpointSecretary, resumeSecretary} fro
 import {launchIdentityOf} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, checkConversationSpec, swapModelSlots} from './runner-table.mjs';
-import {launchFor, launchForHard} from './runner-settings.mjs';
-import {confirmPaneConversation} from './role-conversation.mjs';
+import {PROFILE_ROLES, launchFor, launchForHard} from './runner-settings.mjs';
+import {MACHINE_ROLES, hasMachine, settingsCells} from './runner-slots.mjs';
+import {asCarryCells, assertAsRelaunchAllowed, isAsStart, settingsValueProblem} from './start-as.mjs';
+import {extraReviewerCarryCells} from './reviewer-launch.mjs';
+import {confirmPaneConversation, launchStart} from './role-conversation.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
 import {buildStartLedgerEntry, buildStopLedgerEntry, workdirInsideHome, workdirInsideHomeMessage} from './cli-start-support.mjs';
 import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
 import {dedupeResumeCommand} from './codex-option-merge.mjs';
-import {secretaryCommandFromSettings, SECRETARY_SKIP_REASONS} from './secretary-settings.mjs';
+import {secretaryCommandFromSettings, secretarySlotWhere, SECRETARY_SKIP_REASONS} from './secretary-settings.mjs';
 
 const SECRETARY = '비서';
 export const MODEL_FROM_SETTINGS = 'model-from-settings';
@@ -100,6 +103,26 @@ function confirmBeforeStop(session, deps, accountRefresh) {
   }
 }
 
+// 새 세션을 만든 뒤 start 기록이 실패했을 때. 시작 기록 없는 세션은 감시에 잡히지 않고 다음 start를 막으므로 닫는다.
+// reopen.mjs와 같은 규칙이다: 이름만 보고 끄지 않고, 지금 pane PID가 방금 만든 것과 같을 때만 끈다. 다르거나 모르면 두고 알린다.
+// tmux는 없는 세션의 PID를 물으면 빈 글자를 준다. 양의 정수가 아닌 값은 서로 같아도 '모름'이다.
+const knownPid = value => (/^[1-9]\d*$/.test(String(value)) ? String(value) : null);
+function failUnrecorded({role, session, floor, evidence, error}) {
+  const createdPid = knownPid(evidence.panePid ?? evidence.rottiePid);
+  let currentPid = null, closed = false, outcome;
+  try { currentPid = knownPid(floor.pid(session)); } catch { /* 모름으로 둔다 */ }
+  if (!createdPid || !currentPid) {
+    outcome = `방금 만든 ${session}인지 확인하지 못해 닫지 않았다(만든 pane PID ${createdPid ?? '모름'}, 지금 ${currentPid ?? '모름'})`;
+  } else if (currentPid !== createdPid) {
+    outcome = `${session}은 이번 호출이 만든 프로세스(pane PID ${createdPid})가 아니라서(지금 ${currentPid}) 닫지 않았다`;
+  } else {
+    try { floor.stop(session); closed = true; outcome = `방금 만든 ${session}을 닫았다`; }
+    catch { outcome = `방금 만든 ${session}을 닫지 못했다`; }
+  }
+  fail(`기존 ${session}은 종료됐고 새 세션의 시작 기록 실패 — ${outcome}: ${error.message} — `
+    + `${closed ? '' : `남은 세션을 직접 확인해 정리한 뒤(kadan read ${role}) `}다시 열기: kadan wake ${role}`);
+}
+
 export function restartRole({home, role, session, flags = {}, floor, settings, deps}) {
   // 비서는 resumeSecretary가 같은 잠금을 스스로 잡으므로 겹쳐 잡지 않는다.
   // 이유(--reason)는 stop·start 두 사건에 같은 값으로 남긴다. 세대 표시(--expect-pid)는 화면의 두 번 재시작 방지다.
@@ -127,9 +150,13 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   const force = flags.force === true;
   const accountRefresh = flags.accountRefresh === true;
   const entries = deps.read();
-  const start = ensureReady({role, session, floor, entries, deps, expectPid});
+  // 세대 대조와 restartOf는 마지막 start 기록(last)으로 한다. 명령·폴더·프로필 같은 시작 속성은 이 세대를 실제로 띄운 start에서 읽는다:
+  // 살아 있는 역할에 kadan start를 다시 치면 명령이 없고 작업 폴더가 다른 기록이 마지막에 붙는다.
+  const last = ensureReady({role, session, floor, entries, deps, expectPid});
   const generation = restartGeneration(entries, role);
   const pending = guardRunning({role, entries, deps});
+  const start = launchStart(entries.filter(e => e.session === session));
+  if (!start) fail('마지막 시작 명령에서 등록 실행기·모델을 읽지 못했다(지금 세대를 띄운 실행 명령 기록이 없다)');
 
   const identity = launchIdentityOf(start.cmd);
   if (!identity.ok) fail(`마지막 시작 명령에서 등록 실행기·모델을 읽지 못했다(${identity.reason})`);
@@ -144,6 +171,23 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   const insideHome = workdirInsideHome(start.cwd, home);
   if (insideHome) fail(workdirInsideHomeMessage(insideHome));
   const launch = flags[MODEL_FROM_SETTINGS] === true ? settingsLaunch({start, settings, harness}) : null;
+  // 직접 지정(--as) 세션을 같은 모델로 다시 띄우기 전에 그 값을 지금 설정으로 다시 검사한다(끄기 전). 띄운 뒤 막았거나 목록에서 뺀 모델은
+  // 저장된 명령으로 다시 뜨지 않는다. 설정값으로 바꾸는 재시작(--model-from-settings)은 대상이 아니다.
+  if (!launch) {
+    try { assertAsRelaunchAllowed(settings, start, `kadan restart ${role} --${MODEL_FROM_SETTINGS}로 설정값으로 다시 띄우세요`); }
+    catch (error) {
+      // 안내하는 길(설정값 재시작)이 실제로 되는지 본다. 설정값도 막혀 있으면 그 길을 권하지 않고 설정을 바꾸라고 알린다.
+      let message = error.message;
+      try { settingsLaunch({start, settings, harness}); }
+      catch (settingsError) {
+        const hint = settingsError.message.startsWith('설정값 모델')
+          ? `설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요(${settingsError.message})`
+          : `설정값으로도 다시 띄울 수 없습니다(${settingsError.message})`;
+        message = message.replace(/ — kadan restart .*$/, ` — ${hint}`);
+      }
+      fail(message);
+    }
+  }
 
   // 1) 지금 이 pane이 실제로 연 대화를 표의 방식으로 확정한다. 확정 못 하면 끄지 않고 거절한다.
   // kadan stop도 같은 함수로 찾는다(role-conversation.mjs — 본체 사슬이 연 파일만 후보다).
@@ -154,7 +198,8 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   const kept = rebuildResumeCommand(settings, harness, start.cmd, conversation);
   const swap = launch ? settingsSwap({settings, harness, model, launch, kept}) : null;
   const expectedModel = swap?.changed ? launch.model : model;
-  const command = withStopHook(withInlineScreen(swap?.changed ? swap.command : kept));
+  const command = withStopHook(withInlineScreen(swap?.changed ? swap.command : kept), home, undefined,
+    {roleProfile: start.roleProfile});
   const again = launchIdentityOf(command), mode = conversationOf(command);
   if (!again.ok || again.harness !== harness || again.model !== expectedModel)
     fail(swap?.changed ? '다시 만든 명령의 실행기·모델이 설정값과 다르다' : '다시 만든 명령의 실행기·모델이 원본과 다르다');
@@ -171,40 +216,61 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
     forced: force ? pending : null, pending, reason, refresh, confirm,
     conversation: {conversation, conversationStart: startDigest(start)}});
   let evidence;
-  try { evidence = floor.create({session, role, cwd: start.cwd, cmd: command}); }
+  try {
+    evidence = floor.create({session, role, home, cwd: start.cwd, cmd: command,
+      ...(start.roleProfile ? {roleProfile: start.roleProfile} : {})});
+  }
   catch (error) {
     // 시작 명령 원문은 싣지 않는다(토큰·프롬프트가 실릴 수 있다). 바닥 오류 문구에서 원문을 뺐고(floor-tmux sessionDiedMessage),
     // stop 기록에 대화 번호가 남았으니 reopen이 같은 대화로 다시 연다.
-    fail(`기존 ${session}은 종료됐고 새 세션을 만들지 못했다: ${error.message} — 다시 열기: kadan reopen ${role}`);
+    fail(`기존 ${session}은 종료됐고 새 세션을 만들지 못했다: ${error.message} — 다시 열기: kadan wake ${role}`);
   }
   const window = deps.openWindow({session, role, cwd: start.cwd, panePid: evidence.panePid ?? evidence.rottiePid}) ?? {};
-  deps.record({
-    ...buildStartLedgerEntry({floorName: floor.name, role, session, evidence, window: window.method ?? 'hidden',
-      rottieTerminalId: window.rottieTerminalId, orcaTerminalHandle: window.orcaTerminalHandle, reused: window.reused,
-      cmd: command, cwd: start.cwd}),
-    ...(window.rottieBundleId ? {rottieBundleId: window.rottieBundleId, rottieConnect: window.rottieConnect, rottieConnectError: window.rottieConnectError} : {}),
-    ...(start.roleProfile ? {roleProfile: start.roleProfile} : {}),
-    ...(start.difficulty ? {difficulty: start.difficulty} : {}),
-    // 설정에서 값을 가져온 재시작: 설정 칸은 kadan start --profile과 같은 이름으로 남긴다. launchSource는 적지 않는다 —
-    // 명령이 설정 틀 그대로가 아니라 옛 명령에서 모델·강도 값만 바꾼 것이기 때문이다.
-    ...(swap ? {
-      modelFromSettings: true, settingsRevision: launch.revision, settingsPreset: launch.preset,
-      runnerChoice: {runner: launch.runner, model: launch.model, ...(launch.effort ? {effort: launch.effort} : {})},
-      ...(swap.previousModel ? {previousModel: swap.previousModel} : {}),
-      ...(swap.previousEffort ? {previousEffort: swap.previousEffort} : {}),
-    } : {}),
-    restartOf: startDigest(start), restartConversation: conversation,
-    ...(reason ? {reason} : {}),
-    ...(force ? {forced: true, forcedTasks: pending} : {}),
-    ...(refresh ? {accountRefresh: true, pendingTasks: pending, ...(reasonNote ? {reasonNote} : {})} : pending.length ? {pendingTasks: pending} : {}),
-  });
+  try {
+    deps.record({
+      ...buildStartLedgerEntry({floorName: floor.name, role, session, evidence, window: window.method ?? 'hidden',
+        rottieTerminalId: window.rottieTerminalId, orcaTerminalHandle: window.orcaTerminalHandle, reused: window.reused,
+        cmd: command, cwd: start.cwd}),
+      ...(window.rottieBundleId ? {rottieBundleId: window.rottieBundleId, rottieConnect: window.rottieConnect, rottieConnectError: window.rottieConnectError} : {}),
+      ...(start.roleProfile ? {roleProfile: start.roleProfile} : {}),
+      ...(start.difficulty ? {difficulty: start.difficulty} : {}),
+      // 기계 공통(machine 칸)에서 값을 읽은 재시작은 옛 프리셋 출처 칸을 잇지 않는다: 그 자리는 더는 프리셋을 보지 않는다.
+      ...(start.presetSource && !(swap && launch.scope === 'machine') ? {
+        presetSource: start.presetSource,
+        ...(start.settingsPreset ? {settingsPreset: start.settingsPreset} : {}),
+        ...(start.presetWorkKey ? {presetWorkKey: start.presetWorkKey} : {}),
+      } : {}),
+      // `--as`(직접 지정)로 뜬 세션: 모델을 바꾸지 않는 재시작은 직접 지정 표시와 프리셋 출처 칸을 잇는다(start-as.mjs).
+      // 설정값으로 바꾸는 재시작(--model-from-settings)은 잇지 않는다 — 그 세션은 설정값 세션이 된다.
+      ...(swap ? {} : asCarryCells(start, command)),
+      // 추가 검수자 목록에서 뜬 검수자: 같은 모델로 다시 뜰 때 목록 번호·검수 대상을 잇는다(reviewer-launch.mjs).
+      ...(swap ? {} : extraReviewerCarryCells(start, command)),
+      // 설정에서 값을 가져온 재시작: 설정 칸은 kadan start --profile과 같은 이름으로 남긴다. launchSource는 적지 않는다 —
+      // 명령이 설정 틀 그대로가 아니라 옛 명령에서 모델·강도 값만 바꾼 것이기 때문이다.
+      ...(swap ? {
+        modelFromSettings: true, settingsRevision: launch.revision, ...settingsCells(launch),
+        runnerChoice: {runner: launch.runner, model: launch.model, ...(launch.effort ? {effort: launch.effort} : {})},
+        ...(swap.previousModel ? {previousModel: swap.previousModel} : {}),
+        ...(swap.previousEffort ? {previousEffort: swap.previousEffort} : {}),
+      } : {}),
+      restartOf: startDigest(last), restartConversation: conversation,
+      ...(reason ? {reason} : {}),
+      ...(force ? {forced: true, forcedTasks: pending} : {}),
+      ...(refresh ? {accountRefresh: true, pendingTasks: pending, ...(reasonNote ? {reasonNote} : {})} : pending.length ? {pendingTasks: pending} : {}),
+    });
+  } catch (error) { failUnrecorded({role, session, floor, evidence, error}); }
   return {role, session, conversation, command, harness, model: expectedModel, panePid: evidence.panePid ?? null,
     forced: force, accountRefresh, pending, window: window.method ?? 'hidden',
     ...(swap ? {modelFromSettings: {changed: swap.changed, model: launch.model, effort: launch.effort ?? null,
-      previousModel: model, previousEffort: swap.oldEffort, revision: launch.revision, preset: launch.preset}} : {})};
+      previousModel: model, previousEffort: swap.oldEffort, revision: launch.revision, preset: launch.preset,
+      ...(launch.scope === 'machine' ? {scope: 'machine'} : {}),
+      // 직접 지정(--as) 세션이 설정값 세션으로 바뀌었다. 명령 출력이 "직접 지정 해제"를 알린다.
+      ...(isAsStart(start) ? {asCleared: true} : {})}} : {})};
 }
 
-// --model-from-settings가 쓸 설정값: 마지막 start의 프로필 + 지금 활성 프리셋의 모델·강도. 설정 명령(cmd)은 실행기 확인에만 쓴다.
+// --model-from-settings가 쓸 설정값: 마지막 start의 프로필 + 지정 프리셋(없으면 활성 프리셋)의 모델·강도. 설정 명령(cmd)은 실행기 확인에만 쓴다.
+// 기계 공통 자리(machine 칸이 있는 파일의 슈퍼감독)는 프리셋을 보지 않는다: 이주 전에 --preset·--work로 띄워 시작 기록에 프리셋 출처 칸이
+// 남았어도, 그 프리셋이 지워졌어도, 기계 공통 값으로 다시 뜬다.
 // 프로필을 추측하지 않고, 대화를 이어 열 수 없는 실행기 교체와 비교 보고서 귀속이 바뀌는 비교 모드 세션은 거절한다.
 function settingsLaunch({start, settings, harness}) {
   const option = `--${MODEL_FROM_SETTINGS}`;
@@ -212,13 +278,23 @@ function settingsLaunch({start, settings, harness}) {
   if (start.compareMode) fail(`비교 모드로 띄운 역할은 ${option}로 모델을 바꾸지 않는다 — 비교 보고서의 귀속(프리셋·예약)이 중간에 바뀐다`);
   if (!profile)
     fail(`이 역할은 시작 기록에 프로필이 없어 설정에서 모델을 정할 수 없다 — ${option} 없이 다시 띄우거나 kadan start --profile로 새로 띄운다`);
+  const machine = hasMachine(settings) && MACHINE_ROLES.includes(PROFILE_ROLES[profile]);
+  const pinnedPreset = !machine && start.presetSource && start.settingsPreset ? start.settingsPreset : null;
+  const preset = pinnedPreset ?? settings.activePreset;
+  if (pinnedPreset && !Object.hasOwn(settings.presets ?? {}, pinnedPreset))
+    fail(`실행 모델 설정에 지정 프리셋(${pinnedPreset})이 없다 — 설정에서 모델을 정할 수 없다`);
   // 어려운 일 작업자(시작 기록 difficulty: hard)는 어려운 일 자리 값을 쓴다. 자리가 비면 작업자 값이다.
-  const launch = (start.difficulty === 'hard' && profile === 'worker' ? launchForHard(settings) : null) ?? launchFor(settings, profile);
-  if (!launch) fail(`실행 모델 설정(활성 프리셋 ${settings.activePreset})에 ${profile} 역할 값이 없다 — 설정에서 모델을 정할 수 없다`);
+  const launch = (start.difficulty === 'hard' && profile === 'worker' ? launchForHard(settings, preset) : null) ?? launchFor(settings, profile, preset);
+  const where = machine ? '기계 공통' : pinnedPreset ? `지정 프리셋 ${preset}` : `활성 프리셋 ${preset}`;
+  if (!launch) fail(`실행 모델 설정(${where})에 ${profile} 역할 값이 없다 — 설정에서 모델을 정할 수 없다`);
   const want = launchIdentityOf(launch.cmd);
   if (!want.ok) fail(`설정 명령에서 등록 실행기·모델을 읽지 못했다(${want.reason})`);
   if (want.harness !== harness)
     fail(`설정의 ${profile} 실행기(${want.harness})가 이 역할의 실행기(${harness})와 다르다 — 실행기가 바뀌면 같은 대화를 이어 열 수 없다`);
+  // 설정값 모델이 정책으로 막혔거나 그 실행기의 모델 목록에 없으면 끄기 전에 거절한다(--as 세션이든 아니든). 막힌 모델을 설정값이라는
+  // 이유로 다시 띄우지 않는다 — 차단은 프리셋 값을 지우지 않으므로 프리셋이 막힌 모델을 계속 가리킬 수 있다.
+  const problem = settingsValueProblem(settings, launch);
+  if (problem) fail(`설정값 모델(${launch.runner} · ${launch.model})을 쓸 수 없습니다 — ${problem}. 실행 모델 설정을 바꾸세요(kadan runners set ${launch.role} …)`);
   return launch;
 }
 
@@ -240,22 +316,34 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
     const start = ensureReady({role, session, floor, entries, deps, expectPid});
     const generation = restartGeneration(entries, role);
     const open = guardRunning({role, entries, deps});
-    const checkpoint = checkpointSecretary({home, floor, read: deps.read, ...(deps.findTranscript ? {findTranscript: deps.findTranscript} : {})});
-    // 복원 정보를 못 만들면(codex가 아닌 비서·래퍼 명령 등) 지원하지 않는 역할을 끄지 않는다.
-    if (!checkpoint) fail('이 비서는 기억 유지 restart를 지원하지 않는다 — 복원 정보(secretary-resume.json)를 만들 수 없다(codex 비서만 지원). 기존 세션은 그대로 둔다');
+    // codex 비서는 rollout 대화 파일, 그 밖의 등록 실행기(claude·agy 등)는 실행기 표의 대화 찾기로 복원 정보를 만든다(deps가 조회 묶음이다).
+    const checkpoint = checkpointSecretary({home, floor, read: deps.read, lookup: deps,
+      ...(deps.readSettings ? {readSettings: deps.readSettings} : {}),
+      ...(deps.findTranscript ? {findTranscript: deps.findTranscript} : {})});
+    // 복원 정보를 못 만들면(등록 실행기·모델을 읽을 수 없는 명령·래퍼, 실행기 표에 resume·conversation 칸이 없는 실행기) 지원하지 않는 역할을 끄지 않는다.
+    if (!checkpoint) fail('이 비서는 기억 유지 restart를 지원하지 않는다 — 복원 정보(secretary-resume.json)를 만들 수 없다'
+      + '(시작 명령에서 등록 실행기·모델을 읽을 수 없거나, 실행 모델 설정의 실행기 표에 그 실행기의 resume·conversation 칸이 없다). 기존 세션은 그대로 둔다');
     // --model-from-settings: 다시 열 때와 같은 함수로 미리 입혀 보고, 설정값을 쓸 수 없으면 끄기 전에 거절한다.
+    // 비서 자리의 실행기가 이 비서의 실행기와 다르면(안내 대상) 자리 값을 쓸 수 없으므로 여기서도 끄기 전에 거절한다.
     // 여기서 확인한 자리 값과 설정 버전(planned.pinned)을 다시 여는 단계에 그대로 넘긴다. 끈 뒤 설정을 다시 읽으면
     // 그 사이 자리가 비워지거나 바뀌었을 때 옛 값으로 조용히 성공해 이 옵션의 약속이 깨진다(2026-11-19 검수 exec-7ecc53fa).
     // 끄기 직전에 한 번 더 읽어 거절하는 길은 쓰지 않는다: 안전 지점 확인과 floor.stop 사이에는 아무 단계도 두지 않는다.
     let planned = null;
     if (requireSettings) {
-      planned = secretaryCommandFromSettings({home, command: dedupeResumeCommand(checkpoint.command)});
+      // 겹쳐 쌓인 옵션을 걷는 것은 codex 꼴(version 1)뿐이다. 표 길(version 2)의 명령은 그대로 넘긴다(resumeSecretary와 같다).
+      planned = secretaryCommandFromSettings({home,
+        command: checkpoint.version === 1 ? dedupeResumeCommand(checkpoint.command) : checkpoint.command});
+      if (planned.notice) {
+        fail(`실행 모델 설정의 비서 자리 실행기(${planned.notice.slotRunner})가 이 비서의 실행기(${planned.notice.commandRunner})와 다르다 — `
+          + '실행기가 바뀌면 같은 대화를 이어 열 수 없어 자리 값을 쓰지 않는다. 자리 값을 이 실행기로 맞추거나 '
+          + `--${MODEL_FROM_SETTINGS} 없이 다시 실행한다. 기존 세션은 그대로 둔다`);
+      }
       if (planned.skipped) {
         const why = SECRETARY_SKIP_REASONS[planned.skipped] ?? planned.skipped;
         fail(`실행 모델 설정의 비서 자리 값을 적용할 수 없다(${why}) — 기존 세션은 그대로 둔다`);
       }
       if (!planned.applied) {
-        fail('실행 모델 설정(활성 프리셋)의 비서 자리가 비어 있다 — kadan runners set secretary --runner … --model … 로 채우거나 '
+        fail(`실행 모델 설정(${secretarySlotWhere(home, deps.readSettings)})의 비서 자리가 비어 있다 — kadan runners set secretary --runner … --model … 로 채우거나 `
           + `--${MODEL_FROM_SETTINGS} 없이 다시 실행한다. 기존 세션은 그대로 둔다`);
       }
     }
@@ -283,5 +371,6 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
   return {role, session, conversation: latest?.secretaryConversation ?? null, command: latest?.cmd ?? null, harness: latest?.harness ?? null,
     model: latest?.model ?? null, panePid: latest?.panePid ?? null, forced: force, pending, window: latest?.window ?? 'hidden',
     ...(fromSettings?.applied ? {modelFromSettings: fromSettings.applied} : {}),
-    ...(fromSettings?.skipped ? {settingsSkipped: fromSettings.skipped} : {})};
+    ...(fromSettings?.skipped ? {settingsSkipped: fromSettings.skipped} : {}),
+    ...(fromSettings?.notice ? {settingsNotice: fromSettings.notice} : {})};
 }

@@ -129,3 +129,14 @@ test('status: Rottie 키가 없는 것은 선택 항목이라 정상이다', () 
   fs.writeFileSync(file, autostartPlist({ node: touch(bins, 'node'), cli: touch(bins, 'cli.mjs'), cwd: '/work', env: { PATH: '/usr/bin' }, logPath: '/k/l' }));
   assert.deepEqual(autostartCommand('status', opts).stale, []);
 });
+
+test('로그인 시작에 사용자 이름·알림·디스코드 비밀 파일 위치·Codex 홈을 넘기고, 없거나 빈 값은 생략한다', () => {
+  const names = ['KADAN_USER_NAMES', 'KADAN_NOTIFY', 'KADAN_SECRET_DISCORD_FILE', 'KADAN_SECRET_DISCORD_BOT_FILE', 'CODEX_HOME'];
+  const make = extra => autostartPlist({ node: '/n', cli: '/c', cwd: '/w', env: { ...env, ...extra }, logPath: '/k/a.log' });
+  const plist = make(Object.fromEntries(names.map(name => [name, `/fake/${name}&1`])));
+  for (const name of names) {
+    assert.ok(plist.includes(`<key>${name}</key>\n\t\t<string>/fake/${name}&amp;1</string>`), `${name} 전달`);
+    assert.ok(!make({}).includes(name), `${name} 없으면 생략`);
+    assert.ok(!make({ [name]: '' }).includes(name), `${name} 비면 생략`);
+  }
+});

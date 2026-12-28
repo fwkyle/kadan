@@ -13,7 +13,8 @@ export const START_INTERVAL_S = 60;
 // 로그인 직후 launchd에는 PATH가 거의 없다. node·tmux·실행기(claude·codex)를 찾을 수 있게 설치 때의 값을 적어 둔다.
 const CARRIED_ENV = [
   'PATH', 'KADAN_HOME', 'KADAN_WINDOW', 'KADAN_WINDOW_FORCE', 'KADAN_FLOOR', 'KADAN_ROTTIE_BIN',
-  'KADAN_SOCKET', 'KADAN_CODEX_MODELS_CACHE',
+  'KADAN_SOCKET', 'KADAN_CODEX_MODELS_CACHE', 'KADAN_USER_NAMES', 'KADAN_NOTIFY',
+  'KADAN_SECRET_DISCORD_FILE', 'KADAN_SECRET_DISCORD_BOT_FILE', 'CODEX_HOME',
 ];
 
 export function autostartPath(userHome = os.homedir()) {
@@ -91,6 +92,8 @@ export function staleAutostartPaths(plistText) {
 // 경고 한 항목을 사람이 읽는 말로 바꾼다. 출력하는 쪽(quickstart.mjs)이 쓴다.
 export const describeStale = (s) => s.reason === NO_REQUIRED_ARG ? `${s.what}: ${NO_REQUIRED_ARG}` : `${s.what}=${s.path} (${s.reason ?? '없음'})`;
 
+export const AUTOSTART_USAGE = '사용법: kadan autostart show|status|install|remove';
+
 // show: 만들 파일을 보여 주기만 한다. install: 없을 때만 쓴다(다른 내용이 있으면 remove 먼저). remove: 지우지 않고 휴지통(기본 $KADAN_HOME/.trash)으로 옮긴다.
 export function autostartCommand(action, { home, cli, node = process.execPath, cwd = process.cwd(), env = process.env, userHome = os.homedir(), now = new Date() } = {}) {
   const file = autostartPath(userHome);
@@ -118,5 +121,5 @@ export function autostartCommand(action, { home, cli, node = process.execPath, c
     const movedTo = moveToTrash(home, file, path.join('autostart-' + now.toISOString().replace(/[:.]/g, '-'), path.basename(file)), { env, now });
     return { file, installed: false, changed: true, movedTo };
   }
-  throw new Error('사용법: kadan autostart show|status|install|remove');
+  throw new Error(AUTOSTART_USAGE);
 }

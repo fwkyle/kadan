@@ -1,10 +1,12 @@
+import {lastWatchEvent} from './watch-folds-core.mjs';
 // Why: 끝난 역할 줄이 관계표에 쌓이지 않게, 감시기가 하루 한 번 안전하게 정리한다.
 import {watchMetric} from './watch-replay-metrics.mjs';
 export const HIERARCHY_PRUNE_EVERY_MS = 24 * 60 * 60_000;
 
 // 하루 한 번 판단은 메모리가 아니라 원장의 마지막 hierarchy-prune 기록으로 한다(감시기 재시작 대비).
+// 원장이 10배여도 감시 손잡이는 마지막 정리 기록 한 건을 읽는다.
 export function hierarchyPruneDue(entries, now) {
-  const last = entries.findLast(entry => entry?.kind === 'hierarchy-prune');
+  const last = lastWatchEvent(entries, 'hierarchy-prune');
   const at = Date.parse(last?.t);
   // 현재보다 미래인 기록은 시계가 앞으로 틀렸던 흔적이라 경과 판단 근거로 쓰지 않는다(원장은 고치지 않는다).
   return !Number.isFinite(at) || at > now || now - at >= HIERARCHY_PRUNE_EVERY_MS;

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useResource } from "../resource";
 import { cardUrl, navigate, patchLocation } from "../navigation";
 import type { Row, Paged, Stamp, Summary } from "../types";
@@ -17,6 +17,7 @@ import WorktimeSummary from "./WorktimeSummary";
 import { durationLabel, workTitle } from "../worktime";
 import { usePaneScroll } from "../scroll";
 import { shortenTurn } from "../stopped";
+import { roundLine } from "../round-line";
 import { collectionHint, collectionSwitchPatch, columnLabel, filterResetPatch, showDoneButOpen } from "../workspace-labels";
 const Detail = lazy(() => import("./Detail"));
 // 상태 필터 이름. 서버 status-labels.mjs의 exactStatusLabel과 같게 둔다(2026-10-05 [kyle]).
@@ -58,6 +59,7 @@ const baseColumns: Column[] = [
       <>
         <CardLink row={row} />{row.difficulty === "hard" && <> <span className="kb-mark">어려움</span></>}
         <small title={row.purpose || row.summary}>{row.id || row.key}</small>
+        {row.roundNow && <small>{roundLine(row.roundNow)}</small>}
       </>
     ),
   },
@@ -185,13 +187,31 @@ export default function Workspace({ url }: { url: URL }) {
   }, [query, params.get("q")]);
   const patch = (values: Record<string, string | null>) =>
     patchLocation({ bucket: null, ...values, page: null });
+  // 목록·상세 보기에서 저절로 열린 카드. 목록에 있는 동안은 갱신으로 첫 줄이 바뀌어도 그대로 둔다.
+  // 쓰던 글이 있으면 목록에서 사라져도 그대로 둔다. 조건을 바꾼 이동은 이미 버리기를 확인받았으므로 여기서 빼 둔다.
+  const listKey = request.toString(),
+    autoOpened = useRef({ key: "", listKey: "" }),
+    drafts = useRef(new Set<string>());
+  const onDraft = useCallback((form: string, dirty: boolean) => {
+    if (dirty) drafts.current.add(form);
+    else drafts.current.delete(form);
+  }, []);
   const selected = params.get("card") || "",
     opened = Boolean(selected) && params.get("detail") !== "0",
-    detailKey = opened
+    auto = layout === "split" && !selected,
+    { key: autoKey, listKey: autoList } = autoOpened.current,
+    keepsAuto = Boolean(autoKey) &&
+      ((drafts.current.size > 0 && autoList === listKey) || data?.rows.some((row) => row.key === autoKey)),
+    detailKey = opened || (layout === "split" && selected)
       ? selected
-      : layout === "split"
-        ? selected || data?.rows[0]?.key || ""
+      : auto && data
+        ? keepsAuto ? autoKey : data.rows[0]?.key || ""
         : "";
+  useEffect(() => {
+    // 자료를 읽는 중에는 기억을 지우지 않는다.
+    if (!auto) autoOpened.current = { key: "", listKey: "" };
+    else if (data) autoOpened.current = { key: detailKey, listKey };
+  }, [auto, data, detailKey, listKey]);
   const available =
     collection === "work"
       ? baseColumns.filter((c) => c.key !== "workMs").map((c) =>
@@ -681,7 +701,7 @@ export default function Workspace({ url }: { url: URL }) {
             </div>
             {detailKey && (
               <Suspense fallback={<Loading />}>
-                <Detail key={detailKey} card={detailKey} url={url} />
+                <Detail key={detailKey} card={detailKey} url={url} onDraft={onDraft} />
               </Suspense>
             )}
           </div>
@@ -727,6 +747,7 @@ function Grouped({
               <h3>
                 <a href={cardUrl(row.key)}>{row.title}</a>{row.difficulty === "hard" && <> <span className="kb-mark">어려움</span></>}
               </h3>
+              {row.roundNow && <p>{roundLine(row.roundNow)}</p>}
               <p>{row.turnLabel}</p>
               <small>{row.reviewLabel || row.flowLabel}</small>
               {row.model && <small className="tile-model" title={row.modelTitle}>{row.owner ? row.owner + " · " : ""}{row.model}{row.effort ? " · " + row.effort : ""}</small>}

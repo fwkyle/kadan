@@ -10,6 +10,7 @@ import {ownerGenerations, isPreviousOwner} from '../src/owner-generation.mjs';
 import {createMailGenerations} from '../src/mail-generation.mjs';
 import {collectRoles} from '../src/watch-roles.mjs';
 import {TABLE, settingsWith} from './helpers/runner-table.mjs';
+import {writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const CLAUDE = 'claude --model claude-haiku-5-5 --effort low --dangerously-skip-permissions';
@@ -22,7 +23,10 @@ function fixture({cmd = CLAUDE, role = 'w', cwd, profile = 'worker', files = {},
   const dir = cwd ?? fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-restart-cwd-'));
   fs.mkdirSync(path.join(homeDir, '.claude/sessions'), {recursive: true});
   fs.mkdirSync(path.join(homeDir, '.claude/projects/-x'), {recursive: true});
-  for (const [name, value] of Object.entries(files)) fs.writeFileSync(path.join(homeDir, name), JSON.stringify(value));
+  for (const [name, value] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(homeDir, name)), {recursive: true});
+    fs.writeFileSync(path.join(homeDir, name), JSON.stringify(value));
+  }
   const session = `kadan-${role}`;
   const entries = [{kind: 'start', floor: 'tmux', role, session, cmd, cwd: dir, panePid: '100', roleProfile: profile, by: 'boss', t: '2026-10-14T00:00:00Z'}];
   const log = [];
@@ -115,6 +119,7 @@ test('claude: 같은 이름·작업 폴더·옵션으로 대화 인자만 바꿔
   const receipt = f.run();
   assert.equal(receipt.conversation, ID);
   assert.deepEqual(f.log.map(([kind]) => kind), ['beforeStop', 'stop', 'record', 'create', 'record']);
+  assert.equal(f.log[3][1].home, f.home, '바닥도 같은 홈에 기록한다');
   const [stop, start] = f.entries.slice(1);
   assert.equal(stop.kind, 'stop'); assert.equal(stop.restart, true);
   // restart의 stop에도 kadan stop과 같은 칸으로 확정한 대화와 그 세대가 남는다.
@@ -467,7 +472,11 @@ test('pid-json: 뿌리 본체의 PID 파일이 없고 자식 PID의 파일만 �
 });
 
 test('정상 모양: claude·agy 단일 프로세스, codex 래퍼→네이티브(대화 하나)는 진행한다', () => {
-  const agy = fixture({cmd: 'agy --model gemini-3.8-flash-low --dangerously-skip-permissions', held: {150: [`/h/.gemini/antigravity-cli/conversations/${ID}.db`, `/h/.gemini/antigravity-cli/conversations/${ID}.db-wal`]}});
+  // 쉬는 agy의 실제 모양: 대화 .db는 열어 두지 않고 presence 잠금만 쥔다. 저장된 .db는 디스크에 있다.
+  const agyHeld = {};
+  const agy = fixture({cmd: 'agy --model gemini-3.8-flash-low --dangerously-skip-permissions',
+    files: {[`.gemini/antigravity-cli/conversations/${ID}.db`]: {}}, held: agyHeld});
+  agyHeld[150] = [`${agy.homeDir}/.gemini/antigravity-cli/presence/${ID}.lock`];
   const settings = settingsWith();
   agy.run({}, settings);
   assert.match(agy.entries.at(-1).cmd, new RegExp(`--conversation ${ID}$`));
@@ -664,4 +673,103 @@ test('F1 호출 순서: 원장 읽기 → 확인 → stop이고, 확인과 stop 
     assert.equal(stopAt, confirmAt + 1, `${target}: 확인 바로 다음이 stop — ${trace.join(' → ')}`);
     assert.ok(trace.lastIndexOf('deps.read', confirmAt) >= 0 && !trace.slice(confirmAt, stopAt).includes('deps.read'), target);
   }
+});
+
+// 새 세션을 만든 뒤 start 기록이 실패하면 시작 기록 없는 세션이 남아 감시와 다음 start가 꼬인다.
+// 방금 만든 세션(pane PID가 같음)일 때만 닫고, 아니거나 모르면 두고 알린다(잠긴 규칙 4). 앞의 stop 기록은 성공한다.
+function startRecordFails(change = () => {}) {
+  const f = fixture({files: claudeFiles});
+  const record = f.deps.record;
+  f.deps.record = e => { if (e.kind === 'start') throw new Error('injected ledger failure'); record(e); };
+  // 창을 여는 때는 새 세션을 만든 뒤, 기록하기 전이다. 그 사이의 변화를 여기서 넣는다.
+  f.deps.openWindow = () => { change(f); return {method: 'manual'}; };
+  return f;
+}
+const kinds = f => f.log.map(([kind]) => kind).filter(kind => kind !== 'beforeStop');
+
+test('start 기록 실패: 방금 만든 세션을 닫고 다시 열기 안내와 함께 실패한다', () => {
+  const f = startRecordFails();
+  assert.throws(() => f.run(), /시작 기록 실패 — 방금 만든 kadan-w을 닫았다.*injected ledger failure.*kadan wake w/s);
+  assert.deepEqual(kinds(f), ['stop', 'record', 'create', 'stop'], '옛 세션 끄기 → stop 기록 → 새 세션 → 새 세션 닫기');
+  assert.deepEqual(f.entries.map(e => e.kind), ['start', 'stop']);
+  assert.equal(f.entries[1].conversation, ID, '다시 열 대화 번호는 stop 기록에 남아 있다');
+});
+
+for (const [name, change, reason] of [
+  ['현재 PID 조회 실패', f => { f.floor.pid = () => { throw new Error('tmux 조회 실패'); }; }, /확인하지 못해 닫지 않았다/],
+  ['현재 PID가 없음', f => { f.floor.pid = () => null; }, /확인하지 못해 닫지 않았다\(만든 pane PID 200, 지금 모름\)/],
+  ['같은 이름의 다른 프로세스', f => { f.floor.pid = () => '999'; }, /만든 프로세스\(pane PID 200\)가 아니라서\(지금 999\) 닫지 않았다/],
+]) {
+  test(`start 기록 실패: ${name}이면 끄지 않고 사유를 알린다`, () => {
+    const f = startRecordFails(change);
+    assert.throws(() => f.run(), error => {
+      assert.match(error.message, reason);
+      assert.match(error.message, /injected ledger failure/);
+      assert.match(error.message, /직접 확인.*kadan wake w/s);
+      return true;
+    });
+    assert.deepEqual(kinds(f), ['stop', 'record', 'create'], '끈 것은 옛 세션 하나뿐이다');
+  });
+}
+
+test('start 기록 실패: 만든 PID를 모르면 끄지 않는다', () => {
+  const f = startRecordFails();
+  const create = f.floor.create;
+  f.floor.create = o => { create(o); return {}; };
+  assert.throws(() => f.run(), /확인하지 못해 닫지 않았다\(만든 pane PID 모름, 지금 200\).*kadan wake w/s);
+  assert.deepEqual(kinds(f), ['stop', 'record', 'create']);
+});
+
+test('start 기록 실패: 닫기도 실패하면 닫지 못했다고 알리고 원래 원인을 남긴다', () => {
+  const f = startRecordFails(g => { g.floor.stop = s => { g.log.push(['stop', s]); throw new Error('stop 실패'); }; });
+  assert.throws(() => f.run(), /방금 만든 kadan-w을 닫지 못했다.*injected ledger failure.*직접 확인.*kadan wake w/s);
+  assert.deepEqual(kinds(f), ['stop', 'record', 'create', 'stop']);
+});
+
+// tmux는 없는 세션의 PID를 물으면 종료 0과 빈 글자를 준다. 빈 값끼리 같은 것은 소유의 근거가 아니다.
+test('start 기록 실패: 양의 정수가 아닌 PID는 서로 같아도 소유로 보지 않고 끄지 않는다', () => {
+  for (const bad of ['', ' ', '0', 0, '-1', -1, 'abc', '200 ', '1.5']) {
+    for (const [created, current] of [[bad, bad], [bad, '200'], ['200', bad]]) {
+      const f = startRecordFails(g => { g.floor.pid = () => current; });
+      const create = f.floor.create;
+      f.floor.create = o => { create(o); return {panePid: created}; };
+      const name = JSON.stringify([created, current]);
+      assert.throws(() => f.run(), /확인하지 못해 닫지 않았다.*injected ledger failure.*직접 확인.*kadan wake w/s, name);
+      assert.deepEqual(kinds(f), ['stop', 'record', 'create'], name);
+    }
+  }
+});
+
+test('start 기록 실패: 유효한 PID는 숫자·문자열, panePid·rottiePid 어느 쪽이든 같으면 닫는다', () => {
+  for (const [evidence, current] of [[{panePid: '200'}, 200], [{panePid: 200}, '200'], [{rottiePid: 200}, '200']]) {
+    const f = startRecordFails(g => { g.floor.pid = () => current; });
+    const create = f.floor.create;
+    f.floor.create = o => { create(o); return evidence; };
+    assert.throws(() => f.run(), /방금 만든 kadan-w을 닫았다.*kadan wake w/s);
+    assert.deepEqual(kinds(f), ['stop', 'record', 'create', 'stop']);
+  }
+});
+
+test('자유 세션(solo)을 재시작하면 Stop 훅을 붙이지 않고, 프로필은 세션 환경값으로 넘긴다', () => {
+  const created = f => f.log.find(([kind]) => kind === 'create')[1];
+  const worker = fixture({files: claudeFiles});
+  writeClaudeSettings(worker.home);
+  worker.run();
+  assert.match(created(worker).cmd, /^claude --settings /, '대조: 작업자는 붙는다');
+  assert.equal(created(worker).roleProfile, 'worker');
+  const solo = fixture({files: claudeFiles, profile: 'solo'});
+  writeClaudeSettings(solo.home);
+  solo.run();
+  assert.equal(created(solo).cmd, `${CLAUDE} --resume ${ID}`);
+  assert.equal(created(solo).roleProfile, 'solo');
+  assert.equal(solo.entries.at(-1).roleProfile, 'solo');
+});
+
+test('Stop 훅 설정은 넘긴 home의 것만 붙인다: 다른 홈에만 있으면 붙이지 않는다', t => {
+  const {path: file} = writeClaudeSettings(process.env.KADAN_HOME);
+  t.after(() => fs.rmSync(file, {force: true}));
+  const cmdOf = f => { f.run(); return f.log.find(([kind]) => kind === 'create')[1].cmd; };
+  assert.doesNotMatch(cmdOf(fixture({files: claudeFiles})), /--settings/, '원장 홈의 설정을 붙이지 않는다');
+  const own = fixture({files: claudeFiles}), {path: mine} = writeClaudeSettings(own.home);
+  assert.ok(cmdOf(own).startsWith(`claude --settings '${mine}' `));
 });

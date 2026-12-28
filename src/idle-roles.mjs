@@ -29,7 +29,7 @@ import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
 import {pendingCardsFor} from './cli-start-support.mjs';
 import {withEffectiveOwner} from './handover-state.mjs';
 import {TARGETS} from './revive.mjs';
-import {mailboxLetters} from './mailbox-state.mjs';
+import {mailboxLetters, isAnswerWaiting} from './mailbox-state.mjs';
 import {readActiveHierarchy} from './hierarchy-register.mjs';
 import {hierarchyRoute, isDescendant, USER_RECIPIENT} from './hierarchy.mjs';
 import {confirmIdleScreen, paneInfo} from './commands/restart.mjs';
@@ -69,7 +69,8 @@ export function claimIdleRolesRun(home, now = Date.now()) {
   writeIdleState(home, {...readIdleState(home), lastRunAt: now});
 }
 
-function handoverInProgress(home, role) {
+// 잠재우기 판정(sleep-check.mjs)도 같은 것을 쓴다.
+export function handoverInProgress(home, role) {
   let names = [];
   try { names = fs.readdirSync(path.join(home, 'handovers')).filter(name => name.endsWith('.json')); }
   catch (error) { if (error.code !== 'ENOENT') throw new Error('인계 상태를 읽지 못함'); }
@@ -96,7 +97,7 @@ function gather({home, deps, live}) {
     parents: hierarchy ? new Map(Object.entries(hierarchy)) : null,
     liveSessions: live.map(item => item.session),
     // 답을 기다리는 질문(감시기와 같은 범위: 기록용 알림·자동 생성 우편은 뺀다).
-    waiting: mailboxLetters(entries, undefined, {view: 'waiting'}).filter(letter => !letter.notificationOnly && !letter.systemGenerated),
+    waiting: mailboxLetters(entries, undefined, {view: 'waiting'}).filter(isAnswerWaiting),
   };
 }
 
@@ -180,7 +181,7 @@ export function candidateLine(candidate, now) {
 export function bundleMessage({candidates, hours, now}) {
   return [
     `[정리 후보] 화면이 ${hours}시간 넘게 그대로이고 맡은 일이 없는 하위 역할 ${candidates.length}개입니다. 카단은 아무것도 끄지 않습니다.`,
-    '더 쓰지 않을 역할은 아래 명령으로 끄고, 계속 쓸 역할은 그대로 두세요. 끈 역할은 kadan reopen <역할>로 같은 대화를 다시 엽니다(reopen 불가 표시는 다시 열 수 없음).',
+    '더 쓰지 않을 역할은 아래 명령으로 끄고, 계속 쓸 역할은 그대로 두세요. 끈 역할은 kadan wake <역할>로 같은 대화를 다시 엽니다(reopen 불가 표시는 다시 열 수 없음).',
     `같은 역할은 ${hours}시간 뒤에도 그대로면 다시 알립니다. 이 우편에 답장할 필요는 없습니다.`,
     ...candidates.map(candidate => candidateLine(candidate, now)),
   ].join('\n');

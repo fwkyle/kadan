@@ -1,13 +1,15 @@
 import {recentLetters} from './mailbox-queries.mjs';
 import {workEntries} from './handover-state.mjs';
 import {taskIdentity} from './task-identity.mjs';
-import {SUPERVISOR_ERROR_PATTERN} from './watch-stop-phrases.mjs';
+import {SUPERVISOR_ERROR_PATTERN, currentUsageLimit} from './watch-stop-phrases.mjs';
+import {SECRETARY} from './mailbox.mjs';
 import {statusProgress} from './watch-status-line.mjs';
 import {readToolTimeout} from './watch-tool-timeout.mjs';
 import {changeDigest} from './watch-roles.mjs';
 import {decisionFields} from './watch-waits.mjs';
 import {resultOfDispatch} from './watch-scope.mjs';
 import {intendedStop} from './lifecycle-tail.mjs';
+import {watchEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 // 감독의 정상 대기는 멈춤이 아니다. 시간·오류 지속 후보만 고르고 판단은 감시ai가 한다.
 export const SUPERVISOR_CHECK_MS = 60 * 60_000;
 export const SUPERVISOR_ERROR_MS = 5 * 60_000;
@@ -47,7 +49,9 @@ export function observationContext(role, observation, entries, cards, tasks, dec
     tasks:cards.filter(c => ids.has(identity.taskIdFor(c))).map(c => ({id:c.id,title:c.title,status:c.status,activity:c.activity,...outsideFields(c),
       ...(currentResult(c)?{resultReportedAt:c.result.at,resultOutcome:c.result.outcome}:{}),scope:c.scope?.slice(0,1000)})),
     responsibilities:tasks.filter(e => e.role === role),
-    recentTaskEvents:workEntries(entries,identity).filter(e => e.kind === 'done' && (e.role === role || e.by === role))
+    // 완료 기록과 확정 인계만 읽는다(인계는 완료의 담당을 옮긴다). 손잡이는 그 두 종류만 호출 동안 읽는다.
+    // 원장이 10배면 그 두 종류의 건수가 10배다(관찰 자료를 만들 때만 불린다).
+    recentTaskEvents:workEntries(watchEntries(entries,['done','handover']),identity).filter(e => e.kind === 'done' && (e.role === role || e.by === role))
       .slice(-12).map(e => ({at:e.t,kind:e.kind,role:e.role,by:e.by,taskId:e.taskId,executionKey:e.executionKey,result:e.result})),
     recentMail:recentLetters(entries, role).map(e => ({at:e.t,kind:e.kind,mailId:e.mailId,from:e.by,to:e.role,
         currentRecipient:e.currentRecipient || e.role,currentSender:e.currentSender || e.by,
@@ -61,14 +65,85 @@ export function observationContext(role, observation, entries, cards, tasks, dec
 // 그 세션의 마지막 감독 관찰AI 요청(원장)과 짝인 보고가 정상 판정이고, 그 요청의 화면 지문이 지금 화면과 같고, 마지막 요청 뒤 SUPERVISOR_REUSE_MS가 안 지났는가.
 // 요청의 observationDigest는 호출 때 화면의 changeDigest다(숫자·회전 표시만 바뀐 화면은 같은 화면으로 본다). 지문이 없는 옛 요청·보고 없음은 재사용하지 않는다.
 function sameAsJudgedNormal(entries, session, screen, now) {
-  const request = entries.findLast(e => e.kind === 'watch-ai-request' && e.source === 'supervisor-health' && e.session === session);
+  // 손잡이면 그 세션의 요청만 종류 색인으로 읽는다. 보고는 같은 세션 것부터 찾고, 세션 칸이 없는 옛 보고는 전체에서 찾는다.
+  // 원장이 10배여도 보통은 그 세션의 요청·보고 건수만큼이다.
+  const handle = watchLedgerHandle(entries);
+  const requests = handle ? handle.kind(['watch-ai-request'], {key:session}) : entries;
+  const request = requests.findLast(e => e.kind === 'watch-ai-request' && e.source === 'supervisor-health' && e.session === session);
   if (!request?.observationDigest || !(now - Date.parse(request.t) < SUPERVISOR_REUSE_MS)) return false;
-  const report = entries.findLast(e => e.kind === 'watch-ai-report' && e.requestId === request.requestId && e.accepted);
+  const answers = e => e.kind === 'watch-ai-report' && e.requestId === request.requestId && e.accepted;
+  const report = handle ? handle.kind(['watch-ai-report'], {key:session}).findLast(answers)
+    ?? handle.kind(['watch-ai-report']).findLast(answers) : entries.findLast(answers);
   return REUSABLE_VERDICTS.has(report?.verdict) && changeDigest(screen) === request.observationDigest;
+}
+
+// 살아 있는 감독 세션에 열린 한도 경보가 있을 때 일시 화면 읽기 실패(빈 화면·공백·예외)·PID 불일치를 이월하는 최대 연속 순회 수.
+// 이 상한을 넘겨 3순회 연속 이상 읽히지 않으면 이월을 멈추고 한도 경보를 해소해 기존 '모름'·감독 관찰 경로로 넘긴다.
+export const MAX_LIMIT_CARRY_CYCLES = 2;
+
+// 감독 화면이 판독 불가(세션 부재·생존 불명·읽기 예외·빈 문자열·공백 전용·PID 불일치)인지 판정한다.
+// assessSupervisorLimits(이월 판단)와 SupervisorHealth.select(모름 경보 전환)가 같은 기준을 공유한다.
+function unreadableSupervisorScreen(seen) {
+  return !seen
+    || seen.alive !== true
+    || Boolean(seen.screenError)
+    || typeof seen.screen !== 'string'
+    || seen.screen.trim() === ''
+    || (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid));
+}
+
+// 감독·슈퍼감독 화면 끝의 실제 사용 한도(Claude·Codex·agy)를 결정식으로 판정한다.
+// 인용·우편·하위 한도 경보를 화면에 띄운 정상 감독 화면은 currentUsageLimit이 거른다. 비서·제외 세션은 보지 않는다.
+// 경보 id는 세션 단위(`supervisor-limit:<session>`)로 고정해 같은 한도의 상세→바닥글 전환·카운트다운 단위 변동·재시작에서도 중복하지 않는다.
+// 살아 있는 감독 세션의 일시 화면 읽기 실패(예외·빈 문자열·공백 전용)·PID 불일치 순회에는 이미 열린 한도 경보를 최대 MAX_LIMIT_CARRY_CYCLES 순회까지만 이월해
+// 깜빡임·중복을 막고, 상한 초과·세션 종료(`alive === false`)·정상 복귀 시 해소한다.
+export function assessSupervisorLimits(sessions, observations, {excludedSessions = null, activeAlerts = null, carryCounts = null} = {}) {
+  const openBySession = new Map();
+  for (const alert of activeAlerts ?? []) {
+    if (alert?.session && alert.id === `supervisor-limit:${alert.session}`) openBySession.set(alert.session, alert);
+  }
+  if (carryCounts) {
+    for (const session of carryCounts.keys()) {
+      if (!sessions?.has(session)) carryCounts.delete(session);
+    }
+  }
+  const alerts = [];
+  for (const session of sessions ?? []) {
+    if (excludedSessions?.has(session)) { carryCounts?.delete(session); continue; }
+    const seen = observations.get(session);
+    if (!seen || seen.alive === false) { carryCounts?.delete(session); continue; }
+    const role = seen.role ?? session.slice(6);
+    if (role === SECRETARY) { carryCounts?.delete(session); continue; }
+    if (unreadableSupervisorScreen(seen)) {
+      const open = openBySession.get(session);
+      if (!open) { carryCounts?.delete(session); continue; }
+      const carried = (carryCounts?.get(session) ?? 0) + 1;
+      if (carried <= MAX_LIMIT_CARRY_CYCLES) {
+        carryCounts?.set(session, carried);
+        alerts.push(open);
+      } else {
+        carryCounts?.delete(session);
+      }
+      continue;
+    }
+    carryCounts?.delete(session);
+    const limit = currentUsageLimit(seen.screen);
+    if (!limit) continue;
+    alerts.push({
+      id: `supervisor-limit:${session}`,
+      kind: '한도',
+      level: 'AMBER',
+      role,
+      session,
+      line: limit.line,
+    });
+  }
+  return alerts;
 }
 
 export class SupervisorHealth {
   states = new Map();
+  blankStreaks = new Map();
   started(session,screen,now) {
     const state=this.states.get(session);
     if(!state)return;
@@ -76,12 +151,33 @@ export class SupervisorHealth {
     if(state.errorSince!=null)state.errorChecked=true;
   }
   // ownTurn: 본인 차례 항목이 있는 감독 역할 집합(놀고 있음 계산 결과). null이면 모르는 것이라 거르지 않는다.
-  select({scope,observations,entries,mailEntries=entries,cards,now,enabled,ownTurn=null,decisions}) {
+  // excludedSessions: 사용 한도·선택 창처럼 감시sh가 이미 결정식으로 잡은 세션. 후보를 내지 않고 다른 감독의 확인 자리를 막지 않는다.
+  select({scope,observations,entries,mailEntries=entries,cards,now,enabled,ownTurn=null,decisions,excludedSessions=null}) {
     for (const session of this.states.keys()) if (!scope.sessions.has(session)) this.states.delete(session);
+    for (const session of this.blankStreaks.keys()) if (!scope.sessions.has(session)) this.blankStreaks.delete(session);
     const candidates = [], alerts = [];
     for (const session of scope.sessions) {
       const seen = observations.get(session), role = session.slice(6);
-      if (!seen || !seen.alive || seen.screen == null || seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid)) {
+      const hardUnreadable = !seen || !seen.alive || Boolean(seen.screenError) || typeof seen.screen !== 'string'
+        || (seen.expectedPid != null && String(seen.pid) !== String(seen.expectedPid));
+      const blankScreen = !hardUnreadable && seen.screen.trim() === '';
+      // 한도 이월 중(excluded) 1~2순회 미판독은 streak를 누적하고, 비제외 상태의 hardUnreadable로
+      // 모름이 열리면 streak를 최소 MAX_LIMIT_CARRY_CYCLES + 1로 고정해 판독 복구·사망 전 빈 화면에서 해제되지 않게 한다.
+      const prev = this.blankStreaks.get(session) ?? 0;
+      const excluded = Boolean(seen && seen.alive !== false && excludedSessions?.has(session));
+      const streak = blankScreen
+        ? prev + 1
+        : hardUnreadable && seen && seen.alive !== false
+          ? (excluded ? prev + 1 : Math.max(prev + 1, MAX_LIMIT_CARRY_CYCLES + 1))
+          : 0;
+      if (streak > 0) this.blankStreaks.set(session, streak);
+      else this.blankStreaks.delete(session);
+      if (excluded) {
+        const paused = this.states.get(session);
+        if (paused) { paused.errorSince = null; paused.errorChecked = false; paused.working = false; paused.stillSince = null; }
+        continue;
+      }
+      if (hardUnreadable || (blankScreen && streak > MAX_LIMIT_CARRY_CYCLES)) {
         // 화면을 못 읽은 순회는 일하는 화면을 본 것이 아니다: '안 나아감' 연속 셈을 끊는다(복구 첫 순회가 새 시작점). lastCheck는 그대로다.
         const lost = this.states.get(session);
         if (lost) { lost.working = false; lost.stillSince = null; }
@@ -92,9 +188,17 @@ export class SupervisorHealth {
           screenError:!seen?'감독 시작 기록 없음':seen.screenError || (seen.alive?'감독 PID 또는 화면 확인 필요':'감독 세션 없음')});
         continue;
       }
+      if (blankScreen) {
+        // 1~2순회 일시 빈·공백 화면: 상위에 헛 '모름' 경보를 내지 않고, 진행·안 나아감 연속 셈만 끊는다.
+        const paused = this.states.get(session);
+        if (paused) { paused.working = false; paused.stillSince = null; }
+        continue;
+      }
       let state = this.states.get(session);
       if (!state || String(state.pid) !== String(seen.pid)) {
-        const previous = entries.findLast(e => e.kind === 'watch-ai-request' && e.source === 'supervisor-health' && e.session === session && Date.parse(e.t) >= Date.parse(seen.startedAt));
+        // 그 세션을 처음 본 주기에만 읽는다. 손잡이면 그 세션의 요청만 종류 색인으로 읽는다.
+        const previous = (watchLedgerHandle(entries)?.kind(['watch-ai-request'], {key:session}) ?? entries)
+          .findLast(e => e.kind === 'watch-ai-request' && e.source === 'supervisor-health' && e.session === session && Date.parse(e.t) >= Date.parse(seen.startedAt));
         state = {pid:seen.pid,at:now,screen:seen.screen.slice(-8000),lastCheck:Number.isFinite(Date.parse(previous?.t))?Date.parse(previous.t):now,errorSince:null,errorChecked:false,workClock:null,prevScreen:seen.screen.slice(-8000),tool:null,working:false,stillSince:null};
         this.states.set(session,state);
       }

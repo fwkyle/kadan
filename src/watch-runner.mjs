@@ -1,16 +1,20 @@
+import {watchCardEntries, watchEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchScopeFacts} from './watch-scope-facts.mjs';
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import {createWatchReplayMetrics, watchMetric} from './watch-replay-metrics.mjs';
 import {watchResourceStats, memoryMegabytes} from './watch-resource-stats.mjs';
 import {createProcessCollections} from './process-collections.mjs';
 import { ledgerHome } from "./ledger.mjs";
-import { isNotificationHold } from './notification-guard.mjs';
-import { runStaleNotices, STALE_NOTICE_EVERY_MS } from './watch-stale-notice.mjs';
+import { isNotificationHold, humanIdleMsFor } from './notification-guard.mjs';
+import { runStaleNotices, STALE_NOTICE_EVERY_MS, STALE_NOTICE_KIND } from './watch-stale-notice.mjs';
+import { runNotSentNotices, notSentState } from './watch-not-sent-notice.mjs';
 import { runProceedNotices } from './watch-proceed-notice.mjs';
 import { MailWatch } from "./watch-mail.mjs";
 import { taskIdentity, taskConnectionError } from "./task-identity.mjs";
 import { doneMarkerOf } from "./done-marker.mjs";
 import { RateLimitRetry, terminal429 } from "./watch-rate-limit.mjs";
-import { QueueResume, queuedInputBanner } from "./watch-queue-resume.mjs";
+import { QueueResume, queuedInputBanner, unreadableScreen } from "./watch-queue-resume.mjs";
 import {
   latestWatchReports,
   normalWatchVerdict,
@@ -20,8 +24,10 @@ import {
 import { OFFLINE_REASONS } from "./watch-ai.mjs";
 import { aiFailureRuns, targetFailureDue, allFailureDue } from "./watch-ai-failures.mjs";
 import { buildWatchScope, buildSupervisorScope } from "./watch-scope.mjs";
-import { SupervisorHealth, observationContext } from "./watch-supervisor-health.mjs";
+import { SupervisorHealth, observationContext, assessSupervisorLimits } from "./watch-supervisor-health.mjs";
 import { intendedStop } from "./lifecycle-tail.mjs";
+import { sleepingNoticeTick } from "./watch-sleeping-notice.mjs";
+import { isAnswerWaiting, createSleepingScanner, sleepingRolesOf } from "./sleeping-questions.mjs";
 import { ProgressWatch, WORKER_RECHECK_MS } from "./watch-progress.mjs";
 import { decisionList, decisionFields, waitFields, waitingCardKeys, waitsOfCard, waitOfExecution } from "./watch-waits.mjs";
 import { assessMissingStartReports, alertedStartReports } from "./watch-start-report.mjs";
@@ -35,6 +41,9 @@ import {
   accumulateMachineMemory,
 } from "./watch-cycle.mjs";
 import { USER_RECIPIENT } from "./hierarchy.mjs";
+import {
+  SuperHandoffs, handOffSuperFirst, observedAlerts, isTopRole, SUPER_FIRST_BASIS, SUPER_HANDOFF_BASIS,
+} from "./watch-super-first.mjs";
 import { applyWingmanRoute, WINGMAN_BASIS } from "./autopilot-wingman.mjs";
 import { runDailyHierarchyPrune } from "./watch-prune.mjs";
 import { createOcxRefresher, codexBasis, ocxAlertLine } from "./ocx-refresh.mjs";
@@ -53,30 +62,37 @@ import {
 } from "./watch.mjs";
 import { eligibleStallAlerts } from "./watch-judge.mjs";
 import { assessIdleStop, IDLE_STOP_AFTER_MS, hasOpenQuestion } from "./watch-status-line.mjs";
-import { assessHoldWorking } from "./watch-hold-working.mjs";
+import { assessHoldWorking, resumeBlockedRoles } from "./watch-hold-working.mjs";
 import { assessWaitingStops, assessWaitingCap } from "./watch-waiting-stop.mjs";
 import { assessSupervisorIdle, buildIdleNudge, waitingExcluder } from "./watch-supervisor.mjs";
 import { superProfiles } from "./super-role.mjs";
+import {
+  ChoiceDialogWatch, CHOICE_DIALOG_KIND, ACCOUNT_USER_ALERT_ID, dialogExclusion,
+} from "./watch-choice-dialog.mjs";
+import { AutoContinueResume, isAutoContinueStopLine } from "./watch-auto-continue-resume.mjs";
 import { assessProcesses, collectProcesses, processThresholds } from "./process-watch.mjs";
 import { readSettings } from "./runner-settings.mjs";
 import { limitFallbackLine } from "./watch-limit-fallback.mjs";
 import { currentSocket } from "./floor-tmux.mjs";
-import { assertSingleWatch, notifyUser, watchProcessName } from "./watch-system.mjs";
+import { assertSingleWatch, notifyUser } from "./watch-system.mjs";
+import { isWatchViewChanged } from "./watch-ledger-query.mjs";
+import { watchRunName } from "./watch-run-name.mjs";
 import { ALERT_DEDUP_WINDOW_MS } from "./user-notify.mjs";
 import { readDecisions as readUserPosts } from "./notify-threads.mjs";
-import { withEffectiveOwner, userTurnWaitList, effectiveCardRole } from "./handover-state.mjs";
+import { withEffectiveOwner, userTurnWaitList, effectiveCardRole, openTaskIds } from "./handover-state.mjs";
 import { waitUntilList } from "./wait-until.mjs";
 import { releasedFromWait, proceedEligibility, releaseTime } from "./decision-proceed.mjs";
 import {waitingLetters} from './mailbox-queries.mjs';
 import { claudeSettingsPath } from "./stop-hook-settings.mjs";
 import { codexStopHookTrust, assessStopHookTrust } from "./stop-hook-codex-trust.mjs";
-import { shortDigest, normalizeForChange, readText, collectRoles, absorbDeliveredScreens } from "./watch-roles.mjs";
+import { shortDigest, normalizeForChange, readText, listSessions, collectRoles, absorbDeliveredScreens } from "./watch-roles.mjs";
 import {createWatchScreenCache} from './watch-screen-cache.mjs';
 import {
   clockTime,
   formatAlertBody,
   itemizedAlert,
   resolvedBody,
+  closedPostText,
   recordAlert,
   seedAlertState,
   deliverResolution,
@@ -93,6 +109,23 @@ export {
 
 
 
+// 결정 목록을 이만큼 연속으로 못 읽으면 '모름' 경보를 낸다(원장 잠금 3주기 규칙과 같은 기준).
+const DECISION_UNREADABLE_CYCLES = 3;
+// 세션 목록도 같은 기준이다: 1~2순회는 관찰만 쉬고, 3순회째 이어지면 '모름' 경보 1회.
+const SESSIONS_UNREADABLE_CYCLES = 3;
+
+// 원장·카드를 못 읽은 주기에도 실제로 판정하거나 메모리에서 그대로 다시 내는, 세션 없는 경보인가. 이 경보는 그 주기 판정을 따른다.
+// 여기 없는 종류는 판정하지 않은 것으로 보고 이월한다(모르면 닫지 않는 쪽). 새 경보를 읽기 실패 주기에도 판정하게 만들면 여기에 넣는다.
+const JUDGED_ALWAYS = new Set(["process:memory", "hierarchy:unreadable", "decisions:unreadable", "decisions:skipped",
+  "ledger:unreadable", "sessions:unreadable"]);
+function judgedWithoutObservation(alert, {ledgerError}) {
+  if (JUDGED_ALWAYS.has(alert.id)) return true;
+  // 전달실패는 원 경보에 딸려 다시 붙고(deliveryFailures), 점검 호출 오류는 메모리(judgeFailures·toolDownAlert)에서 다시 낸다.
+  if (alert.kind === "전달실패" || alert.id.startsWith("ai-call:")) return true;
+  // 정기 대조와 카드 읽기는 원장을 읽은 주기에만 본다. 카드만 못 읽은 주기에는 둘 다 이미 판정했다.
+  return !ledgerError && (alert.id === "cards:unreadable" || alert.id.startsWith("sweep-"));
+}
+
 // 경보의 실행 키가 어느 업무 하나에 속하면 그 업무 키를 돌려준다(그 업무 글로 보내려고). 역할 단위 경보(실행 키 없음)나
 // 못 찾은 경우·여러 업무에 걸친 경우는 undefined → 기본 #브리핑.
 export function workKeyOfAlert(alert, identity, works) {
@@ -107,6 +140,16 @@ export function workKeyOfAlert(alert, identity, works) {
 // 열려 있는 동안 RED↔AMBER를 오가도 같은 글이다. 닫혔다 다시 열리면 since가 달라 새 글이 된다.
 export const processPostKey = alert => `alert:${alert.id}:${alert.since ?? ""}`;
 
+// 경보 전송의 중복 막기 키. 계정 창 사용자 묶음은 id가 늘 같아서 역할 집합의 짧은 지문을 덧붙인다: 10분 창 안에서도 새 구성은
+// 새로 보내고, 이미 보낸 구성(순서 무관)은 다시 보내지 않는다. 그 밖의 경보는 id와 등급(프로세스는 사고 키)이다.
+export function alertSendKey(alert) {
+  if (alert.kind === "프로세스") return processPostKey(alert);
+  const key = `alert:${alert.id}:${alert.level ?? ""}`;
+  if (alert.id !== ACCOUNT_USER_ALERT_ID) return key;
+  const roles = [...(alert.dialogRoles ?? [])].sort().join("\n");
+  return `${key}:${createHash("sha256").update(roles).digest("hex").slice(0, 12)}`;
+}
+
 export function repoOfAlert(alert, identity) {
   if (!alert?.taskId) return undefined;
   const key = identity.resolve(alert.taskId).key ?? alert.taskId;
@@ -114,6 +157,11 @@ export function repoOfAlert(alert, identity) {
 }
 
 export async function runWatch({
+  // 이 감시기의 홈. 프로세스 이름을 정한다(기본 홈이면 kadan-watch, 다른 홈이면 그 홈의 이름). 운영 이름은 이 인자를 받은 호출만
+  // 쓴다. 주지 않으면 env의 KADAN_HOME → KADAN_LITE_HOME을 보되, 그것이 없거나 기본 홈이면 운영 이름을 쓰지 않는다
+  // (watch-run-name.mjs의 watchRunName: 시험 실행은 시험용 이름, 그 밖은 이름을 바꾸기 전에 거절).
+  home,
+  env = process.env,
   runtime = null,
   collections = createProcessCollections(),
   measure = () => performance.now(),
@@ -121,7 +169,10 @@ export async function runWatch({
   readEntries,
   readMailLetters = null,
   rememberObservedRoles = null,
-  projectEntries = (entries, cards) => taskIdentity(cards).project(entries).filter(e => !taskConnectionError(e)),
+  // 판독기의 해석 함수를 안 넘긴 호출(시험·부분 조립)의 기본값. 수집 손잡이가 오면 그 주기 동안만 전부 읽어 해석한다
+  // (원장이 10배면 이 기본값의 주기 비용도 10배다. kadan watch는 판독기의 project를 넘겨 이 길을 타지 않는다).
+  projectEntries = (entries, cards) => taskIdentity(cards).project(watchEntries(entries, null))
+    .filter(e => !taskConnectionError(e)),
   readCards = null,
   readWorks = () => [],
   // 사용자 결정 요청 목록. 열린 결정을 올린 감독은 노는 게 아니라 답을 기다리는 것이다(2026-10-05 [kyle]).
@@ -137,13 +188,22 @@ export async function runWatch({
   sendNudge = null,
   resume429 = null,
   sendMailReminder = null,
+  // 잠든 역할 앞 답 대기 질문 알림(watch-sleeping-notice.mjs). (message) => 실패 글자 또는 null. 없으면 하지 않는다.
+  // 사용자 알림 통로(notifyUser)를 거치지 않는 별도 길이다: 디스코드로 보내지 않고 맥 알림만 낸다.
+  sleepingNotify = null,
   mailHold = null,
+  // 보류된 경보를 다시 보내기 전에 지금도 막혔는지 본다: role => {code} 또는 null(commands/watch.mjs watchAlertHold). 없으면 바로 보내 본다.
+  alertHold = null,
   // 받는 창별 입력 보호 연속 미룸 횟수(watch-notify-hold.mjs). 없으면 세지 않는다.
   holdTracker = null,
   // 정기 대조(watch-sweep-run.mjs). tick() => {holding, alerts}. 보류 중에는 한도 재개·큐 재개·우편 재알림을 하지 않는다.
   sweepTick = null,
   mailUnreadGraceMs = 300_000,
   sendQueueEnter = null,
+  // 계정 창 자동 선택용 키 전송 묶음(watch-choice-dialog.mjs). 없으면(tmux가 아닌 바닥·시험) 누르지 않고 알림만 한다.
+  accountCopy = null,
+  // 자동 계속 멈춤 1회 재개용 전송 묶음(watch-auto-continue-resume.mjs). 없으면(tmux가 아닌 바닥·시험) 보내지 않고 경보는 지금과 같다.
+  autoContinueResume = null,
   record = () => {},
   intervalMs,
   stallN,
@@ -151,6 +211,9 @@ export async function runWatch({
   superRole,
   parents = new Map(),
   loadHierarchy = null,
+  // 관계표 파일 바뀜 신호를 만드는 함수(watch-hierarchy-changes.mjs). (file) => 신호 또는 null. 주기 사이 쉬는 동안
+  // 바뀌면 다음 주기를 기다리지 않고 관계표만 다시 읽는다. 없으면(시험·--hierarchy 없음) 지금처럼 주기마다만 읽는다.
+  watchHierarchy = null,
   // 하루 한 번 관계표 정리. ({file, now}) => 정리 결과. 없으면(--hierarchy 없음·끔) 정리도 기록도 하지 않는다.
   pruneHierarchy = null,
   // Autopilot 끝 시각 확인. ({entries, now}) => 끝 사건 또는 null. 켠 적이 없으면 아무것도 읽지 않는다. 없으면 하지 않는다.
@@ -180,39 +243,59 @@ export async function runWatch({
   metrics = null,
 }) {
   if (judgeCmd && !ai) throw new Error("감시AI 보고 실행기가 필요합니다");
-  assertSingleWatch(spawn, watchProcessName(process.env.KADAN_HOME || process.env.KADAN_LITE_HOME));
+  // 이름을 정하지 못하면(home 없음) 여기서 던진다 — 프로세스 이름을 바꾸기 전이다.
+  const watchName = watchRunName({home, env});
+  assertSingleWatch(spawn, watchName);
   metrics ??= createWatchReplayMetrics({memoryUsage});
   // 기록 쓰기·알림 전송은 여러 단계에서 불리고 원장 잠금이나 바닥 전송을 기다릴 수 있다.
   // 단계 구간과 별도로 호출 수·총시간·최대시간을 모은다.
   const io = {record:ioCounter(), send:ioCounter()};
+  const rawRecord = record;
   record = timedCall(io.record, record, measure);
   sendAlert = timedCall(io.send, sendAlert, measure);
   const sendToRole = sendAlert;
   // 사용자에게 올라간 경보의 디코 글을 해결 때 '✅ 해결됨'으로 고치려고, 경보 id → 글 장부 id(발생마다 새 id)를 둔다.
   const userPosts = new Map();
+  // 받은 home을 알림에도 넘긴다. 빠지면 비서 사본·알림 기록·글 장부가 기본 홈(운영)에 적힌다(2026-12-24 유출).
+  // home을 받지 않은 호출은 지금처럼 ledgerHome()으로 정한다.
+  const notifyHome = home ? {home} : {};
   // 그 글 장부 id로 올린 디코 글이 있는가. 장부를 못 읽으면 없는 것으로 본다(새 글 길의 중복 막기 키가 다시 막는다).
-  const hasUserPost = post => { try { return Boolean(readUserPosts(ledgerHome())[post]); } catch { return false; } };
-  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level) => {
+  const homeNow = () => home || ledgerHome();
+  const hasUserPost = post => { try { return Boolean(readUserPosts(homeNow())[post]); } catch { return false; } };
+  // postId: 넘김 글처럼 호출하는 쪽이 글 장부 id를 정할 때(재시작 뒤에도 같은 id로 글을 찾는다). 사용자 알림이면 notifyUser 결과를 돌려준다.
+  sendAlert = (role, message, key, work, repo, alertKind, alertId, holdCode, level, targetRoles, postId,
+    copyOnlyIfSent) => {
     if (role !== USER_RECIPIENT) return sendToRole(role, message);
     // 프로세스·메모리 경보는 한 사고(경보가 열린 시각)가 글 하나다. 키가 곧 글 장부 id라서 재시작 뒤에도 같은 글을 찾는다.
     const episode = alertKind === "프로세스";
-    const post = alertId ? (episode ? key : `alert:${alertId}:${now()}`) : undefined;
+    const post = postId ?? (alertId ? (episode ? key : `alert:${alertId}:${now()}`) : undefined);
     if (episode && hasUserPost(post)) {
       // 이 사고의 글이 이미 있다: 등급·기준이 바뀌어도 그 글만 고친다(새 글·멘션·맥 알림 없음).
-      notifyUser(message, spawn, {kind: "alert-update", tagRepo: repo, systemFallback: false, decision: {id: post, edit: message}});
+      notifyUser(message, spawn, {...notifyHome, kind: "alert-update", tagRepo: repo, systemFallback: false, decision: {id: post, edit: message}});
       return;
     }
     // 사고 키는 한 번뿐이라 시간 창 없이 막는다. 다른 경보는 같은 id가 풀렸다 다시 뜰 수 있어 10분 창만 본다.
-    const sent = notifyUser(message, spawn, {kind: "alert", ring: true, key, work, tagRepo: repo, alertKind, holdCode, level,
+    // 최상위 감독의 놀고 있음은 비서 사본이 없다(kyle이 바로 보는 것). 그 밖의 놀고 있음은 사본을 남긴다.
+    const topSupervisor = alertKind === "놀고 있음" && Array.isArray(targetRoles) && targetRoles.length > 0
+      && targetRoles.every(target => isTopRole(parents, target));
+    const sent = notifyUser(message, spawn, {...notifyHome, kind: "alert", ring: true, key, work, tagRepo: repo, alertKind,
+      holdCode, level, targetRoles, topSupervisor, ...(copyOnlyIfSent ? {copyOnlyIfSent: true} : {}),
       dedupWindowMs: episode ? undefined : ALERT_DEDUP_WINDOW_MS, ...(post ? {decision: {id: post}} : {})});
     const errorText = sent.error;
     // 이번에 실제로 올린 메시지만 연결한다. 중복·정책 안 보냄 반환은 기존 연결(처음 올린 글)을 덮어쓰지 않는다.
-    if (!errorText && post && sent.posted === true) userPosts.set(alertId, {post, work, repo});
+    if (!errorText && post && sent.posted === true) {
+      // 같은 경보로 글이 또 올라가면(묶음이 커짐 등) 앞 글도 기억해 해소 때 모두 고친다.
+      const before = userPosts.get(alertId);
+      const earlier = [...(before?.earlier ?? [])];
+      if (before && before.post !== post) earlier.push({post: before.post, work: before.work, repo: before.repo});
+      userPosts.set(alertId, {post, work, repo, earlier});
+    }
     if (errorText) {
       const error = new Error(`사용자 알림 실패: ${errorText}`);
       error.delivery = "not-sent";
       throw error;
     }
+    return sent;
   };
   const ocxRefresh = createOcxRefresher({record});
   // 새로고침을 하고 감시 출력에 한 줄 남긴다. 경보를 보낼지와는 별개다. 대상은 'openai를 쓰는 codex'뿐이다(codexBasis).
@@ -228,7 +311,7 @@ export async function runWatch({
   // 자동 재개가 처음 예약될 때(최종 429 화면)도 사용량을 먼저 새로 받는다. 예약 중인 세션은 한도 경보를 보내지 않으므로 결과는 원장과 감시 출력에 남는다.
   const rateLimitRetry = new RateLimitRetry({record, resume:resume429, onSchedule:refreshOcxFor});
   const mailDelivered = new Set();
-  const mailWatch = sendMailReminder ? new MailWatch({record,collections,readLetters:readMailLetters,
+  const mailWatch = sendMailReminder ? new MailWatch({record,collections,home,readLetters:readMailLetters,
     graceMs:mailUnreadGraceMs,hold:mailHold,send:(role,message,pid)=>{
     try { sendMailReminder(role,message,pid); mailDelivered.add(role); }
     catch (error) {
@@ -238,6 +321,10 @@ export async function runWatch({
   }}) : null;
   const queueResume = new QueueResume({record, sendEnter:sendQueueEnter, sleep,
     readScreen: session => { try { return readText(floor.read(session)); } catch { return null; } }});
+  const choiceWatch = new ChoiceDialogWatch({record, copy:accountCopy, home:homeNow, now, print,
+    sleep:ms=>sleep(ms,signal)});
+  const dialogExcluded = dialogExclusion();
+  const autoResume = new AutoContinueResume({record, sender:autoContinueResume, home:homeNow, print});
   const restoredChecked = collections.set();
   let roleStates = new Map();
   // 감독 세션의 화면 지문·생존 추적. 작업자 상태와 분리해 둔다 — 같은 맵에 넣으면 감독이 정체 AI·완료후보
@@ -258,27 +345,83 @@ export async function runWatch({
   let processState = { processAlert: null, normalCycles: 0 };
   let lastProcessAt = -Infinity;
   const alertRecipients = new Map();
+  // 슈퍼에게 보낸 열린 경보와 15분 넘김 여부(watch-super-first.mjs). 열린 경보 수만큼만 두고 풀리면 지운다.
+  const superHandoffs = new SuperHandoffs();
+  // 닫히는 경보에 연결된 사용자 글을 꺼내고 연결(userPosts·슈퍼 장부)을 지운다. 같은 글은 한 번만 담는다.
+  // 프로세스 경보의 글은 사고 키로 장부에서 되찾는다(재시작으로 메모리의 연결이 사라져도 고친다).
+  // 슈퍼 먼저 넘김 글도 같다: 원장 넘김 행에 저장한 글 장부 id로 되찾는다(닫히는 순간 장부를 한 번 읽는다).
+  const takeUserPosts = (alert, where) => {
+    const latest = userPosts.get(alert.id), handoffPost = superHandoffs.postOf(alert.id);
+    userPosts.delete(alert.id);
+    superHandoffs.drop(alert.id);
+    // 넘김 글 뒤에 묶음이 커져 새 글이 올라간 경우의 앞 글(earlier)도 고친다.
+    const linked = latest ? [...(latest.earlier ?? []), latest] : [];
+    if (!latest && alert.kind === "프로세스" && hasUserPost(processPostKey(alert))) {
+      linked.push({post: processPostKey(alert)});
+    }
+    if (handoffPost && !linked.some(item => item.post === handoffPost) && hasUserPost(handoffPost)) {
+      linked.push({post: handoffPost, ...where()});
+    }
+    return linked;
+  };
   const deliveryFailures = new Map();
   const pendingAlerts = new Map();
+  // 보류 중인 경보(본인 알림 포함)의 마지막 기록: id → {recipient, code}. 같은 사람·같은 사유면 원장에 다시 쓰지 않는다.
+  const heldReasons = new Map();
+  const userRetries = new Map();
   const workerChecks = new Map();
+  const scanSleeping = createSleepingScanner();
   const judgeFailures = new Map();
   // 점검 도구 전체 장애 경보(여러 대상이 잇달아 실패). 세션이 없는 경보라 대상별 경보와 따로 둔다. 성공한 점검이 하나라도 오면 닫는다.
   const TOOL_DOWN_ID = "ai-call:all";
   let toolDownAlert = null;
   // 감시 보고 저장소 정리가 연속으로 실패한 주기 수. 한 주기 실패는 알리지 않는다(원장 잠금 3주기 규칙과 같은 기준).
   let aiStoreFailures = 0;
+  // 결정 목록을 못 읽은 연속 주기 수와 첫 실패 이유. 1~2주기는 조용하고 3주기째부터 '모름' 경보 1회(읽히면 해소).
+  // 못 읽는 동안에도 답 대기 판정은 아무것도 빼지 않는다(2026-12-04: 옛 상주 감시기가 새 결정 행을 손상으로 버려 8시간 조용히 오탐).
+  let decisionFailures = 0, decisionFailureWhy = "";
+  // 목록은 읽었지만 일부 줄을 건너뛴 연속 주기 수와 마지막 건수·사유. 규칙은 위와 같다(3주기째 1회, 건너뜀이 없어지면 해소).
+  // 목록을 통째로 못 읽은 주기는 건너뜀 여부를 모른다: 이미 연 경보는 그대로 두고(거짓 해소 방지),
+  // 아직 열지 않았으면 연속이 끊긴 것으로 보고 처음부터 센다.
+  let decisionSkips = 0, decisionSkipInfo = {};
+  // 세션 목록을 못 읽은 연속 순회 수와 첫 실패 이유. 원장·카드를 못 읽어 목록을 보지 않은 순회에는 그대로 둔다.
+  let sessionFailures = 0, sessionFailureWhy = "";
   // 감시 AI가 인터넷 없음으로 실패한 연속 횟수(호출 대상별). 깨어 있는 동안 3번 이어질 때만 알린다(잠긴 규칙 3, 2026-10-07).
   const offlineFailures = new Map();
   const progressWatch = new ProgressWatch();
   const supervisorHealth = new SupervisorHealth();
+  const supervisorLimitCarry = new Map();
   let lastCycleAt = now();
+  // lastCycleAt 뒤로 순회가 일한 시간(ms). 순회 시작 사이의 시간에서 빼야 순회 사이에 멈춰 있던 시간이 남는다.
+  let workedMs = 0;
   let lastCycleRecordedAt = null;
   // 감독 본인에게 보낼 놀고 있음 1단 알림 중 사람이 그 창에서 입력 중이라 미룬 것. 경보가 열려 있는 동안 다음 주기에 다시 시도한다.
   const pendingNudges = new Map();
   let lastStaleNoticeAt = 0;
   const pendingStaleHeld = [];
-  const proceedNoticeState = {seeded: false, keys: new Set()}, pendingProceedHeld = [];
+  const notSentNoticeState = notSentState(), pendingNotSentHeld = [];
+  const proceedNoticeState = {seeded: false, keys: new Set(), misses: new Map()}, pendingProceedHeld = [];
   let hierarchyHash = null;
+  // 다음 주기가 쓸 최신 관계. 즉시 읽기는 이것만 바꾸고, 주기마다 관계표를 읽기 직전에 parents로 옮긴다.
+  // 그래서 진행 중 주기의 parents는 그 주기 동안 바뀌지 않는다(새 Map으로 바꿔 끼우므로 붙잡힌 옛 Map도 그대로다).
+  let latestParents = parents;
+  const hierarchyChanges = loadHierarchy && hierarchyPath && watchHierarchy ? watchHierarchy(hierarchyPath) : null;
+  // 끝내라는 신호가 오면 감시 핸들·디바운스 타이머를 바로 닫는다(끝난 뒤 쌓인 변경을 기록하지 않는다).
+  const closeHierarchyChanges = () => hierarchyChanges?.close();
+  signal?.addEventListener("abort", closeHierarchyChanges, {once:true});
+  // 관계표가 바뀌면(디바운스 뒤) 주기를 기다리지 않고 관계표만 다시 읽는다. 대기 중이든 순회 중 await 사이든 같다.
+  // 화면 순회·감시AI·주기 기록은 하지 않는다. 기록 통계(io.record)를 섞지 않으려고 넘겨받은 record를 그대로 쓴다.
+  // 실패(깨진 표·원장 잠금)는 한 줄만 남기고 지문·관계를 바꾸지 않는다 — 다음 주기 읽기가 판정·경보한다.
+  hierarchyChanges?.onChange(() => {
+    if (signal?.aborted || !hierarchyChanges.take()) return;
+    try {
+      const loaded = loadHierarchy();
+      if (loaded.hash === hierarchyHash) return;
+      rawRecord({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"});
+      latestParents = loaded.parents;
+      hierarchyHash = loaded.hash;
+    } catch (error) { print(`[watch] 관계표 즉시 읽기 실패(다음 주기에 다시 본다): ${error.message}`); }
+  });
   let scopeSignature = null;
   const queuedAI = new Map();
   const completedAI = [];
@@ -292,12 +435,17 @@ export async function runWatch({
   // 이번 주기에 차례 칸 때문에 사용자 대기로 뺀 업무(주기 기록에 남는다).
   let userTurnWaits = [];
   try { while (!signal?.aborted) {
+    let began = null;
     // 원장 잠금(SQLITE_BUSY)은 원인이 식별된 실패다. 이번 주기만 건너뛰고 다음 주기에 다시 본다. 같은 오류가
     // 3주기 연속이면 멈추고 보고한다(잠긴 규칙 3). 2026-09-24 22:55: 잠금 오류 한 번에 감시가 종료됐다.
     try {
-    const cycleAt = now(),began=measure(),cpuAtStart=cpuUsage();
+    const cycleAt = now();
+    began = measure();
+    const cpuAtStart = cpuUsage();
     // 순회 사이가 크게 벌어졌으면 맥북이 잠들었던 것이다. 잠들기 전후의 인터넷 없음은 이어진 실패로 세지 않는다.
-    if (cycleAt - lastCycleAt > Math.max(60_000, intervalMs * 3)) offlineFailures.clear();
+    // 앞 순회가 일하느라 늦어진 것은 잠이 아니다(순회가 일하는 도중에 잠든 시간은 일한 시간과 가를 수 없어 함께 빠진다).
+    const pausedMs = cycleAt - lastCycleAt - workedMs, slept = pausedMs > intervalMs * 3;
+    if (pausedMs > Math.max(60_000, intervalMs * 3)) offlineFailures.clear();
     reads?.begin();
     holdTracker?.beginCycle();
     io.record.reset(); io.send.reset();
@@ -321,11 +469,41 @@ export async function runWatch({
     if (!alertsSeeded && !ledgerError) {
       // 기기 경보는 위의 전용 경로만 맡는다. 일반 경보의 승급·AI·해소 경로에는 넣지 않는다.
       const seeded = seedAlertState(entries);
-      activeAlerts = seeded.active.filter(a => a.id !== 'machine:memory');
+      // 원장이 실제로 깨진 채 시작했으면 그동안 보낸 원장 경보는 원장에 남지 못했다. 메모리의 것을 이어야 이 주기에 해소되고,
+      // 전달 실패 표시(deliveryFailures)도 지워져 다음 원장 장애를 다시 알린다.
+      const unsaved = activeAlerts.filter(a => a.id === "ledger:unreadable" && !seeded.active.some(s => s.id === a.id));
+      activeAlerts = [...seeded.active.filter(a => a.id !== 'machine:memory'), ...unsaved];
+      // 첫 측정·울림은 이미 끝났다. 앞 감시기가 열어 둔 기기 경보는 전용 경로가 이어받아 정상 관측 뒤 닫힘만 남긴다.
+      if (seeded.active.some(a => a.id === 'machine:memory')) {
+        const handle = watchLedgerHandle(entries);
+        machineMemory?.adopt?.(handle ? handle.lastOf('alert', 'machine:memory')
+          : entries.findLast(e => e?.kind === 'alert' && e.id === 'machine:memory'));
+      }
       processState = {processAlert: activeAlerts.find(a => a.id === 'process:memory') ?? null, normalCycles: 0};
       for (const [id, recipient] of seeded.recipients) if (id !== 'machine:memory') alertRecipients.set(id, recipient);
+      // 재시작 전에 슈퍼에게 보낸 경보의 15분 시계와 넘김 여부를 이어받는다(위 seedAlertState 결과만 쓴다. 새 원장 읽기 없음).
+      superHandoffs.seed(seeded.superFirst, cycleAt);
+      // 재시작 전에 발송한 결정 목록 경보가 해소 없이 남아 있으면 그 장애를 이어받는다: 실패 횟수를 문턱으로 시작해
+      // 실패가 이어지는 동안 경보가 후보에서 빠져 거짓 해소되거나 3주기 뒤 다시 발송되지 않게 한다.
+      // 해소는 결정 목록을 실제로 읽은 주기에서만 난다. 새 원장 읽기는 없다(위 seedAlertState 결과만 쓴다).
+      if (activeAlerts.some(a => a.id === "decisions:unreadable")) {
+        decisionFailures = Math.max(decisionFailures, DECISION_UNREADABLE_CYCLES);
+      }
+      if (activeAlerts.some(a => a.id === "decisions:skipped")) {
+        decisionSkips = Math.max(decisionSkips, DECISION_UNREADABLE_CYCLES);
+      }
+      if (activeAlerts.some(a => a.id === "sessions:unreadable")) {
+        sessionFailures = Math.max(sessionFailures, SESSIONS_UNREADABLE_CYCLES);
+      }
       for (const a of activeAlerts) {
-        if (a.held) pendingAlerts.set(a.id, a);
+        if (a.held) {
+          pendingAlerts.set(a.id, a);
+          // 재시작마다 보류 경보 수만큼만 조회한다. heldCode 칸이 없는 옛 줄은 처음 본 사유를 같은 사유로 받아들인다.
+          const handle = watchLedgerHandle(entries);
+          const row = handle ? handle.lastOf('alert', a.id)
+            : entries.findLast(e => e?.kind === 'alert' && e.id === a.id);
+          heldReasons.set(a.id, {recipient: row?.recipient, code: row?.heldCode});
+        }
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
         // 열려 있던 대기 시간 상한 경보는 재시작 뒤 처음 본 화면을 기준으로 이어 둔다(첫 순회에 닫혔다가 1시간 뒤 다시 울리지 않게).
         if (a.id.startsWith('waiting-cap:')) waitingCapStates.set(a.id, {digest:null, stillMs:0, clockText:null, alert:a});
@@ -335,6 +513,7 @@ export async function runWatch({
           else if (a.session) judgeFailures.set(a.id.slice('ai-call:'.length), a);
         }
       }
+      choiceWatch.seed(activeAlerts);
       alertsSeeded = true;
     }
     const sweepState = !ledgerError && sweepTick ? sweepTick() : {holding:false, alerts:[]};
@@ -347,15 +526,31 @@ export async function runWatch({
     if (checkAutopilotExpiry && !ledgerError) {
       try { checkAutopilotExpiry({entries, now:cycleAt}); } catch (error) { console.error(`Autopilot 끝 시각 확인 실패(다음 주기에 다시 본다): ${error.message}`); }
     }
+    // 즉시 읽기가 주기 사이에 바꾼 관계를 이번 주기의 관계로 가져온다.
+    parents = latestParents;
     if (loadHierarchy) {
-      try {
-        const loaded = loadHierarchy();
-        if (loaded.hash !== hierarchyHash) {
-          record({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"});
-          parents = loaded.parents;
+      let loaded = null;
+      try { loaded = loadHierarchy(); }
+      catch (error) {
+        // JSON 오류 문구는 파일 일부를 줄바꿈째 싣기도 한다. 원장·본문에는 한 줄 200자로 줄여 둔다.
+        const why = String(error?.message ?? error).replace(/\s+/g, " ").trim().slice(0, 200);
+        hierarchyError = {id:"hierarchy:unreadable",kind:"모름",level:"AMBER",message:why,reason:why};
+      }
+      // 기록은 읽기와 따로 둔다. 원장 잠금(SQLITE_BUSY)은 관계표 탓이 아니므로 바깥 잠금 경로가 이 주기를 건너뛰고
+      // 다음 주기에 다시 기록한다(2026-12-11 hierarchy:unreadable 오분류). 기록하기 전에는 지문·관계를 바꾸지 않는다.
+      if (loaded && loaded.hash !== hierarchyHash) {
+        let recorded = true;
+        try { record({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"}); }
+        catch (error) {
+          if (isDatabaseBusy(error)) throw error;
+          recorded = false;
+          print(`[watch] hierarchy-loaded 기록 실패(다음 주기에 다시 본다): ${error.message}`);
+        }
+        if (recorded) {
+          parents = latestParents = loaded.parents;
           hierarchyHash = loaded.hash;
         }
-      } catch (error) { hierarchyError = { id:"hierarchy:unreadable",kind:"모름",level:"AMBER",message:error.message }; }
+      }
     }
     let cards = null;
     let cardError = null;
@@ -373,15 +568,303 @@ export async function runWatch({
       }
       catch (error) { cardError = error; scope = null; supervisorScope = null; }
     }
-    const observationError = ledgerError || cardError;
+    let alertIdentity = null;
+    const workOfAlert = alert => workKeyOfAlert(alert, alertIdentity ??= taskIdentity(cards ?? []), works);
+    const repoOf = alert => repoOfAlert(alert, alertIdentity ??= taskIdentity(cards ?? []));
+    // 닫힌 경보에 연결된 사용자 디코 글을 모두 고친다(새 글·멘션 없음). 고칠 글이 없으면 아무것도 보내지 않는다.
+    // 열린 경보가 10배여도 이번 주기에 닫힌 경보와 거기 연결된 글 수만큼만 든다.
+    const closeUserPosts = (alert, text, edit = text) => {
+      const head = `[감시sh ${clockTime(cycleAt)}] `;
+      const where = () => ({work: workOfAlert(alert), repo: repoOf(alert)});
+      for (const posted of takeUserPosts(alert, where)) {
+        notifyUser(head + text, spawn, {...notifyHome, kind: "alert-resolved", work: posted.work, tagRepo: posted.repo,
+          systemFallback: false, decision: {id: posted.post, edit: head + edit}});
+      }
+    };
+    // 세션 목록 조회 실패는 '모두 죽음'이 아니라 모름이다. 카드를 못 읽은 순회와 같이 관찰을 통째로 쉰다(종료 의심·해소·재개 취소 없음).
+    let sessionError = null, liveItems = [];
+    if (!ledgerError && !cardError) {
+      try { liveItems = listSessions(floor, screenCache); sessionFailures = 0; sessionFailureWhy = ""; }
+      catch (error) {
+        if (isDatabaseBusy(error)) throw error;
+        sessionError = error; scope = null; supervisorScope = null;
+        sessionFailures++;
+        sessionFailureWhy ||= String(error?.why || (error?.message ?? error)).split("\n")[0].slice(0, 120);
+      }
+    }
+    const observationError = ledgerError || cardError || sessionError;
     const observedSessions = scope ? new Set([...scope.sessions,...supervisorScope.sessions]) : null;
     // 다음 수집은 실제 감시 역할의 문맥만 준비한다. 새 역할은 이번 수집의 기존 해석을 쓴다.
     if (observedSessions) rememberObservedRoles?.([...observedSessions].map(session => session.slice(6)));
     const currentAI = job => !observationError && (!observedSessions || observedSessions.has(job.candidate.session))
       && job.responsibility === watchResponsibility(job.candidate.role,cards??[],entries,parents,job.candidate.source,works);
+    if(!observationError) {
+      for(const [role,job] of queuedAI)if(!currentAI(job))queuedAI.delete(role);
+      if(activeAI&&!currentAI(activeAI))activeAI.controller.abort();
+    }
+    let aiStoreError=null;
+    let aiStoreFailed=false;
+    if (scope) {
+      const signature = JSON.stringify([[...scope.sessions].sort(),[...supervisorScope.sessions].sort()]);
+      if (signature !== scopeSignature) {
+        record({kind:'watch-scope',by:'watch',pid:process.pid,sessions:[...scope.sessions].sort(),supervisorSessions:[...supervisorScope.sessions].sort()});
+        scopeSignature = signature;
+      }
+      try {
+        ai?.reports.retire(entries,cards,parents,works);
+      }
+      // retryHeld는 감독 한도·선택 창 판정(suppressedSupervisorAI) 뒤에서 실행한다.
+      catch { aiStoreFailed=true; }
+      for (const [key,failure] of judgeFailures) if (!observedSessions.has(failure.session)) judgeFailures.delete(key);
+      // 끝났거나 다른 역할로 넘어간 카드는 다시 점검하지 않아 성공으로 닫힐 수 없다. 이 역할에 배정됐고
+      // 완료가 기록되지 않은 카드의 것만 남긴다(진행 점검이 카드를 고르는 기준과 같다: watch-progress.mjs).
+      // 감시 범위(scope)로 가르지 않는다: 진행 점검은 범위에서 빠진 카드도 부를 수 있어, 닫았다가 다시 울리게 된다.
+      // 복원한 경보에는 source가 없어 열쇠로 가른다. 데이터가 10배면? 열린 진행 점검 오류가 있는 순회에만 그 건수 × 카드 수만큼 비교하고,
+      // 저장한 사실을 못 쓸 때도 그 카드들을 가리키는 사건과 인계만 읽는다(원장 전체를 읽지 않는다).
+      const progressFailures = [...judgeFailures].filter(([key]) => key.startsWith('progress:'));
+      if (progressFailures.length) {
+        const names = (card, failure) => card.key === failure.taskId || card.id === failure.taskId;
+        const identity = taskIdentity(cards);
+        const assigned = cards.filter(card => card.status === 'assigned'
+          && progressFailures.some(([, f]) => names(card, f)));
+        const facts = watchLedgerHandle(entries)?.facts.mailboxTask ? null : watchScopeFacts(entries, cards);
+        const rows = facts ? null : identity.project(watchCardEntries(entries, assigned));
+        const openFor = (card, role) => {
+          const fact = facts?.cards.get(card); // 저장한 사실에는 배정된 카드가 모두 있다
+          if (facts) return fact?.role === role && Boolean(fact.sent);
+          return effectiveCardRole(card, rows, identity) === role
+            && openTaskIds(rows, role).includes(identity.taskIdFor(card));
+        };
+        for (const [key, failure] of progressFailures)
+          if (!assigned.some(card => names(card, failure) && openFor(card, failure.role))) judgeFailures.delete(key);
+      }
+      for (const key of offlineFailures.keys()) if (!observedSessions.has(`kadan-${key.split(':')[1]}`)) offlineFailures.delete(key);
+      // 대상 제외는 사망/회복이 아니다. 이전 비교·AI 결과와 알림을 조용히 퇴역시킨다.
+      for (const session of roleStates.keys()) if (!scope.sessions.has(session)) roleStates.delete(session);
+      for (const session of supervisorStates.keys()) if (!supervisorScope.sessions.has(session)) supervisorStates.delete(session);
+      for (const session of supervisorLimitCarry.keys()) if (!supervisorScope.sessions.has(session)) supervisorLimitCarry.delete(session);
+      // 재시작 뒤에도 실제 호출 시각을 재사용한다. 예전 지문 없는 기록은 추측하지 않는다.
+      const handle = watchLedgerHandle(entries), savedRequests = handle?.fold('requests');
+      // 원장이 10배여도 세션별 마지막 요청을 읽는다. 미래 시각 기록만 같은 세션 이력에서 다시 고른다.
+      const requests = savedRequests ? [...savedRequests].flatMap(([session, max]) =>
+        Date.parse(max.t) <= cycleAt ? [max] : handle.kind(['watch-ai-request'], {key:session})) : entries;
+      for(const request of requests)if(request.kind==='watch-ai-request'&&request.source!=='supervisor-health'&&request.evidenceDigest){
+        const at=Date.parse(request.t),previous=workerChecks.get(request.session);
+        if(Number.isFinite(at)&&at<=cycleAt&&(!previous||at>previous.at))workerChecks.set(request.session,
+          {at,responsibility:request.responsibility,evidenceDigest:request.evidenceDigest});
+      }
+      for (const session of workerChecks.keys()) if (!scope.sessions.has(session)) workerChecks.delete(session);
+      activeAlerts = activeAlerts.filter(alert => {
+        // 큐 대기 경보의 수명은 scope가 아니라 화면 문구가 정한다 — 여기서
+        // 퇴역시키면 scope 밖 세션에서 매 주기 알림이 다시 울린다.
+        if (alert.kind === '큐대기') return true;
+        // 일시정지 중 작업은 hold 역할이라 처음부터 scope 밖이다. 퇴역 기록(감시제외)을 남기지 않는다.
+        if (alert.kind === '일시정지중작업') return true;
+        // 대기 표시 실행은 처음부터 scope 밖이다. 이 경보의 수명은 화면·대기 표시가 정한다(아래 assessWaitingStops) —
+        // 여기서 퇴역시키면 같은 정지 화면이 매 주기 새 경보로 다시 울린다.
+        if (alert.kind === '대기중정지' || alert.kind === '대기중장기정지') return true;
+        // 선택 창은 감시 범위 밖 역할(대기 표시·미발령)의 화면에서도 본다. 수명은 화면이 정한다(watch-choice-dialog.mjs).
+        if (alert.kind === CHOICE_DIALOG_KIND) return true;
+        if (!alert.session || observedSessions.has(alert.session)) return true;
+        recordAlert(record, {...alert, kind:'감시제외'}, null, false, true);
+        alertRecipients.delete(alert.id); deliveryFailures.delete(alert.id);
+        // 새 글·우편은 없다. 이미 올라간 사용자 글만 열린 모양으로 남지 않게 고친다.
+        closeUserPosts(alert, closedPostText(alert, '감시제외'));
+        return false;
+      });
+    }
+    const preparedAt=measure();
+    const roles = observationError
+      ? { observations: new Map(), liveSessions: new Set(), screenAlerts: [] }
+      : collectRoles(floor, entries, observedSessions, cards, {screenCache, hookHome: home || null, liveItems,
+          supervisorSessions: supervisorScope?.sessions});
+    const observedAt=measure();
+    // otherMs를 단계별로 나눈다. 감시AI 응답은 주기가 기다리지 않으므로 여기 들어가지 않는다
+    // (응답 시간은 watch-ai-call의 durationMs에 따로 남는다).
+    const stages={};let lapAt=observedAt;
+    const lap=name=>{const at=measure();stages[name]=at-lapAt;lapAt=at;};
+    const scoped = scope ? [...roles.observations].filter(([s])=>scope.sessions.has(s)) : [...roles.observations];
+    // 죽은 세션만 확인한다: 일부러 끈 것이면 작업자 감시도 죽음 경보를 내지 않는다(감독 점검과 같은 판정).
+    const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}] : [s,o]));
+    // 사람 선택 창(watch-choice-dialog.mjs): 읽은 모든 역할 화면에 결정식 판정을 돌린다. 슈퍼감독·비서(excluded)는 계정 창만 다룬다.
+    // 계정 창은 조건이 맞으면 여기서 자동 선택한다(자동 행동 보류 중에는 누르지 않는다). 슈퍼감독 프로필 표는 창이 보인 주기에만 필요하고,
+    // 원장 길이가 그대로면 다시 만들지 않는다(dialogExclusion — 거르지 않은 원장 배열 mailEntries의 길이가 기준이다).
+    const choice = observationError ? {alerts:[], sessions:new Set(), handled:new Set()} : await choiceWatch.tick({
+      observations:roles.observations, entries, elapsedMs:cycleAt-lastCycleAt, intervalMs, slept, autoAllowed:!sweepState.holding,
+      at:cycleAt, excluded:role=>dialogExcluded(role,mailEntries,parents)});
+    // 선택 창이 보인 화면에는 재개 우편·큐 Enter를 넣지 않는다(전송 쪽 검사와 별개로 판정 대상에서도 뺀다).
+    const actionable = choice.sessions.size ? new Map([...workerObservations].filter(([s])=>!choice.sessions.has(s))) : workerObservations;
+    // 자유 세션(solo)의 429 재개 대상은 따로 넘긴다. 작업자 범위(actionable)에 섞으면 같은 값을 쓰는 큐 재개까지 solo에 닿는다.
+    // 이번 순회가 이미 읽은 원장의 접힌 프로필 표만 본다(새 원장 읽기·쓰기 없음).
+    let soloProfiles = null;
+    const isSoloRole = role => (soloProfiles ??= superProfiles(entries)).get(role) === 'solo';
+    const soloObservations = observationError || !scope ? new Map() : new Map([...roles.observations].filter(([s,o]) =>
+      o.alive && !scope.sessions.has(s) && !choice.sessions.has(s) && isSoloRole(o.role)));
+    const retrySessions = observationError || !scope || sweepState.holding ? new Set() : rateLimitRetry.tick({
+      observations:actionable, soloObservations, tasks:scope.entries, entries, retryEntries:mailEntries, now:cycleAt,
+      fresh:(session,seen,execution,fingerprint)=> {
+        const solo=soloObservations.has(session);
+        try {
+          // solo는 사람이 직접 쓰는 창이다: 최근 입력·기록보기 중이면 원장을 읽기 전에 미룬다(전송 직전 검사는 guardedSend가 또 한다).
+          // 보류 코드만 미룬다. 연결·프로세스 확인 실패 같은 다른 오류는 그대로 보내 보고 전달 실패로 닫는다(끝없이 미루지 않게).
+          const held=solo?floor.notificationHold?.(session,{humanIdleMs:humanIdleMsFor({roleProfile:'solo'})}):null;
+          if(held&&isNotificationHold({...held,delivery:'not-sent'}))return 'held';
+          const currentCards=readCards(), currentRaw=readEntries();
+          const currentEntries=projectEntries(currentRaw, currentCards);
+          if(solo){
+            if(superProfiles(currentEntries).get(seen.role)!=='solo')return false;
+          }else{
+            const currentScope=buildWatchScope(currentCards,currentEntries,parents,readWorks().map(w=>withEffectiveOwner(w,currentEntries)));
+            const currentTasks=currentScope.entries.filter(e=>e.role===seen.role);
+            // 실행 키로 대조한다: 그 사이 같은 짧은 ID의 카드가 생기면 같은 실행도 taskId 표기가 정식 키로 바뀐다.
+            if(currentTasks.length!==1||(currentTasks[0].executionKey??currentTasks[0].taskId)!==execution)return false;
+          }
+          // 손잡이면 재개를 실제로 확인하는 이 순간에만 발령 기록을 읽는다(주기마다 읽지 않는다).
+          // 원장이 10배면 이 확인 한 번이 읽는 발령 건수가 10배다.
+          const lastInput=list=>watchEntries(list,['send']).findLast(e=>e.kind==='send'&&e.transport!=='mailbox'&&e.role===seen.role);
+          // 주소 해석 전 원문으로 비교한다: 카드가 늘어 표기만 바뀐 같은 발령을 새 입력으로 읽지 않는다.
+          if(JSON.stringify(lastInput(mailEntries))!==JSON.stringify(lastInput(currentRaw)))return false;
+          const current=collectRoles(floor,currentEntries,new Set([session]),null,{hookHome:home||null})
+            .observations.get(session);
+          // 시작 시각까지 본다: 끈 뒤 새로 띄운 세션이 같은 PID를 받아도 이전 세대의 재개를 보내지 않는다.
+          if(!current?.alive || String(current.pid)!==String(seen.pid) || String(current.expectedPid)!==String(seen.pid) ||
+            current.startedAt!==seen.startedAt)return false;
+          // 같은 세션인데 화면만 못 읽었다. collectRoles는 읽기 실패를 screenError로 담고, 감독은 빈 글자로 둔다.
+          if(current.screenError!=null || typeof current.screen!=='string' || current.screen.trim()==='')return 'error';
+          return terminal429(current.screen,cycleAt)?.fingerprint===fingerprint;
+        // 확인 중 오류는 상태 변경(false)과 다르다: 보내지 않고 다음 순회에 다시 예약하게 한다(watch-rate-limit.mjs).
+        } catch { return 'error'; }
+      },
+    });
+    lap('rateLimit');
+    // 명시 큐 배너는 AI 판정 없이 결정식으로 먼저 처리한다. Enter를 보낸 세션은 이번 주기의 정체·AI 판정에서 뺀다.
+    const queueHandled = observationError || !scope || sweepState.holding ? new Set() : await queueResume.tick({
+      observations:actionable, tasks:scope.entries, cards:cards??[], entries, now:cycleAt, openAlerts:activeAlerts,
+      fresh:(session,seen,task,fingerprint)=> {
+        try {
+          const currentCards=readCards();
+          const currentEntries=projectEntries(readEntries(), currentCards);
+          const currentWorks=readWorks().map(w=>withEffectiveOwner(w,currentEntries));
+          const currentScope=buildWatchScope(currentCards,currentEntries,parents,currentWorks);
+          const currentTasks=currentScope.entries.filter(e=>e.role===seen.role);
+          // 실행 키로 대조한다: 그 사이 같은 짧은 ID의 카드가 생기면 같은 실행도 taskId 표기가 정식 키로 바뀐다.
+          const executionOf=e=>e.executionKey??e.taskId;
+          if(currentTasks.length!==1||executionOf(currentTasks[0])!==executionOf(task))return false;
+          // 모름·결과 확인 대기로 바뀐 카드도 감시 범위에는 남으므로 실행 중인지 따로 본다.
+          if(taskIdentity(currentCards).resolve(task.taskId,task.executionKey).card?.activity!=='running')return false;
+          const current=collectRoles(floor,currentEntries,new Set([session]),null,{hookHome:home||null})
+            .observations.get(session);
+          if(!current?.alive || String(current.pid)!==String(seen.pid) ||
+            String(current.expectedPid)!==String(seen.pid) || current.startedAt!==seen.startedAt)return false;
+          // 같은 세션인데 화면만 못 읽었다(429 재확인과 같은 구분).
+          if(current.screenError!=null || unreadableScreen(current.screen))return 'error';
+          return queuedInputBanner(current.screen)?.fingerprint===fingerprint;
+        // 확인 중 오류는 상태 변경(false)과 다르다: Enter도 기록도 없이 다음 순회에 다시 본다(watch-queue-resume.mjs).
+        } catch { return 'error'; }
+      },
+    });
+    lap('queueResume');
+    // 명시 큐 배너가 결정식으로 처리 중인 세션(Enter를 보냈거나 '입력큐' 경보를 낸 세션)은 같은 화면을 두고
+    // 정체 AI 판정·'큐대기'를 겹쳐 올리지 않는다. 한 배너에 경보 셋(입력큐·큐대기·정체)이 나가던 중복(2026-10-05).
+    const queueSessions = new Set([...queueHandled, ...(queueResume.alerts ?? []).map(a => a.session)]);
+    // 자동 계속 멈춤 1회 재개(watch-auto-continue-resume.mjs): 읽은 모든 역할 화면(감독·슈퍼감독·대기 표시 포함)에 결정식 판정을 돌려
+    // 같은 멈춤당 1회 재개 문구를 보낸다. 한 주기에 한 세션에는 재개 신호 하나만: 선택 창·429 재개·입력 큐가 걸린 세션은 뺀다.
+    // 보낸 세션(resumedSessions)은 이번 주기에 같은 멈춤 경보를 새로 열지 않고 정체·멈춤·감시AI 판정에서도 뺀다.
+    // 원장은 이미 읽은 배열(mailEntries)만 쓴다(새 원장 읽기 없음).
+    // 일시정지(hold) 카드만 맡은 역할은 사람이 세워 둔 것이라 보내지 않는다(일시정지 중 작업 감지와 같은 분류 holdOnlyRoles).
+    // 이 경로는 하위 역할을 둔 감독도 같이 본다(감독 집합을 비워 넘긴다 — 일시정지 중 작업 감지의 감독 제외는 그대로다).
+    // 인계받은 카드는 저장된 담당이 선임으로 남으므로 지금 담당도 함께 본다. 원장은 이번 순회가 이미 읽은 entries를 쓴다.
+    const currentRoleIn = list => {
+      const identity = taskIdentity(list ?? []);
+      return card => effectiveCardRole(card, entries, identity);
+    };
+    const holdSessions = [...resumeBlockedRoles(cards, currentRoleIn(cards))].map(role => `kadan-${role}`);
+    const resumedSessions = observationError ? new Set() : autoResume.tick({
+      observations:roles.observations, entries:mailEntries, now:cycleAt, autoAllowed:!sweepState.holding,
+      // 관찰 뒤 걸린 hold: 실제로 보내기로 정한 세션에만 카드 요약을 한 번 다시 읽는다(전송 주기에만, 429 재개의 재확인과 같은 읽기).
+      pausedNow:readCards ? role => {
+        const latest = readCards();
+        return resumeBlockedRoles(latest, currentRoleIn(latest)).has(role);
+      } : null,
+      blocked:new Set([...choice.sessions, ...retrySessions, ...queueSessions, ...holdSessions])});
+    // 재개 문구가 입력창에 남은 세션은 입력창을 비운 화면으로 경보 판정만 한다(같은 멈춤 경보가 닫히지 않게). 관찰 원본은 그대로 둔다.
+    const draftScreens = observationError ? new Map() : autoResume.drafts;
+    const withoutDrafts = map => draftScreens.size === 0 ? map
+      : new Map([...map].map(([s, o]) => draftScreens.has(s) ? [s, {...o, screen:draftScreens.get(s)}] : [s, o]));
+    const openAlertIds = new Set(activeAlerts.map(a => a.id));
+    // 이미 열려 있던 경보는 그대로 이어 둔다: 빼면 중복 막기가 해소로 읽어 '해소됨' 뒤 다시 울린다.
+    const resumedQuiet = a => resumedSessions.has(a.session) && !openAlertIds.has(a.id);
+    const roleAssessment = observationError
+      ? { states: roleStates, alerts: [] }
+      : assessRoles(
+          roleStates,
+          withoutDrafts(workerObservations),
+          cycleAt - lastCycleAt,
+          intervalMs,
+          stallN,
+          slept,
+          openAlertIds
+        );
+    roleStates = roleAssessment.states;
+    // 보안필터 경보에 현재 실행 연결을 붙인다: 이 역할의 열린 발령이 하나일 때만(여럿이면 추측하지 않는다).
+    if (scope) roleAssessment.alerts = roleAssessment.alerts.map(a => {
+      if (a.kind !== '보안필터') return a;
+      const tasks = [...new Set(scope.entries.filter(e => e.role === a.role && e.taskId).map(e => e.taskId))];
+      return tasks.length === 1 ? {...a, taskId: tasks[0]} : a;
+    });
+    // 감독 세션은 지문·생존만 추적한다. 여기서 나온 경보(죽음 등)는 쓰지 않는다 — 감독의 죽음·PID는
+    // supervisorHealth가, 유휴는 assessSupervisorIdle이 이 상태로 판단한다.
+    if (!observationError && supervisorScope) {
+      const supervisorObservations = new Map([...roles.observations].filter(([s]) => supervisorScope.sessions.has(s) && !scope.sessions.has(s)));
+      supervisorStates = assessRoles(supervisorStates, supervisorObservations, cycleAt - lastCycleAt, intervalMs, stallN, slept).states;
+    }
+    // 감독·슈퍼감독 사용 한도(Claude·Codex·agy) 결정식 판정:
+    // 한도가 잡힌 감독은 '한도' 경보 1회만 올리고 놀고 있음(1·2단)·감독 관찰AI를 억제한다(자동 재개·자동 교대 없음).
+    // 교대 명령 한 줄(`kadan swap`)은 아래 한도 경보 구간에서 안내로만 붙인다.
+    const supervisorLimitAlerts = observationError || !supervisorScope
+      ? []
+      : assessSupervisorLimits(supervisorScope.sessions, roles.observations, {
+          excludedSessions: new Set([...(scope?.sessions ?? []), ...choice.handled]),
+          activeAlerts,
+          carryCounts: supervisorLimitCarry,
+        });
+    const supervisorLimitSessions = new Set(supervisorLimitAlerts.map(a => a.session));
+    const suppressedSupervisorAI = new Set([...choice.handled, ...supervisorLimitSessions]);
+    // 보류된 감시AI 보고 재발송은 감독 한도·선택 창 판정 뒤 실행해, 이미 한도인 감독의 과거 응답장애 보고를 취소한다.
+    if (scope) {
+      if (!aiStoreFailed) {
+        try { ai?.reports.retryHeld?.(entries, parents, { suppressedSupervisorSessions: suppressedSupervisorAI }); }
+        catch { aiStoreFailed = true; }
+      }
+      // 한 주기 실패는 알리지 않고 다음 주기에 다시 한다. 3주기 연속이면 알린다.
+      if (aiStoreFailed) {
+        if (++aiStoreFailures >= 3) aiStoreError = { id: 'watch-ai:store', kind: '감시AI오류', level: 'AMBER', role: '감시 보고 저장소', reason: 'report-error' };
+      } else {
+        aiStoreFailures = 0;
+      }
+    }
+    // 한도·선택 창에 진입한 감독의 진행 중·대기 중 관찰AI를 즉시 중단하고, 뒤늦은 결과·기존 감시AI오류도 억제한다.
+    if (!observationError && suppressedSupervisorAI.size > 0) {
+      for (const [role, job] of queuedAI) {
+        if (job.candidate.source === 'supervisor-health' && suppressedSupervisorAI.has(job.candidate.session)) queuedAI.delete(role);
+      }
+      if (activeAI?.candidate.source === 'supervisor-health' && suppressedSupervisorAI.has(activeAI.candidate.session)) {
+        activeAI.suppressedByLimit = true;
+        activeAI.controller.abort();
+      }
+      for (const [key, failure] of judgeFailures) {
+        if ((failure.source === 'supervisor-health' || key.startsWith('supervisor-health:')) && suppressedSupervisorAI.has(failure.session)) {
+          judgeFailures.delete(key);
+        }
+      }
+      for (const key of offlineFailures.keys()) {
+        if (key.startsWith('supervisor-health:') && suppressedSupervisorAI.has(`kadan-${key.split(':')[1]}`)) offlineFailures.delete(key);
+      }
+    }
     const aiRecipients = new Set();
     for(const {job,result} of observationError?[]:completedAI.splice(0)) {
-      if(!currentAI(job)||result.reason==='cancelled')continue;
+      if(!currentAI(job)||result.reason==='cancelled'||job.suppressedByLimit
+        ||(job.candidate.source==='supervisor-health'&&suppressedSupervisorAI.has(job.candidate.session)))continue;
       for(const recipient of result.deliveredRecipients||[])aiRecipients.add(recipient);
       if(result.deliveredRecipients?.length)print(`[${watchAILabel(job.candidate.source)}] ${job.candidate.role} 보고 전달 → ${result.deliveredRecipients.join(', ')} (호출 ${result.requestId})`);
       const failure=(reason,run=null)=>judgeFailures.set(job.key,{id:`ai-call:${job.key}`,kind:'감시AI오류',level:'AMBER',role:job.candidate.role,
@@ -398,7 +881,11 @@ export async function runWatch({
       offlineFailures.delete(job.key);
       if(result.ok){
         // 건너뛴 점검(책임이 사라져 요청을 만들지 않음)은 성공한 점검이 아니다. 열린 경보를 닫지 않는다.
-        if(!result.skipped){judgeFailures.delete(job.key);toolDownAlert=null;}
+        if(!result.skipped){
+          judgeFailures.delete(job.key);toolDownAlert=null;
+          // 진행 점검은 정체가 풀린 역할에만 부른다. 성공했으면 더 부르지 않을 정체 점검의 오류도 함께 닫는다.
+          if(job.candidate.source==='progress')judgeFailures.delete(`stall:${job.candidate.role}:`);
+        }
         continue;
       }
       // 점검 도구 실패(watch-ai-failures.mjs): 한 번은 원장의 호출 기록과 감시 출력에만 남기고 사람에게 보내지 않는다.
@@ -426,122 +913,6 @@ export async function runWatch({
       // 이미 열린 대상별 경보는 사유가 바뀌어도 그대로 둔다(이어지는 장애에서 사유만 바뀔 때 다시 알리지 않는다).
       else if(targetFailureDue(run,cycleAt)&&!toolDownAlert){if(!judgeFailures.has(job.key))failure(result.reason,run);}
       else print(`[감시sh ${clockTime(cycleAt)}] 점검 도구 오류(기록만) ${job.candidate.role}: ${result.reason}, 연속 ${run.count}회 — 사람에게 알리지 않음`);
-    }
-    if(!observationError) {
-      for(const [role,job] of queuedAI)if(!currentAI(job))queuedAI.delete(role);
-      if(activeAI&&!currentAI(activeAI))activeAI.controller.abort();
-    }
-    let aiStoreError=null;
-    if (scope) {
-      const signature = JSON.stringify([[...scope.sessions].sort(),[...supervisorScope.sessions].sort()]);
-      if (signature !== scopeSignature) {
-        record({kind:'watch-scope',by:'watch',pid:process.pid,sessions:[...scope.sessions].sort(),supervisorSessions:[...supervisorScope.sessions].sort()});
-        scopeSignature = signature;
-      }
-      try {
-        ai?.reports.retire(entries,cards,parents,works);
-        ai?.reports.retryHeld?.(entries,parents);
-        aiStoreFailures=0;
-      }
-      // 한 주기 실패는 알리지 않고 다음 주기에 다시 한다. 3주기 연속이면 알린다.
-      catch { if(++aiStoreFailures>=3)aiStoreError={id:'watch-ai:store',kind:'감시AI오류',level:'AMBER',role:'감시 보고 저장소',reason:'report-error'}; }
-      for (const [key,failure] of judgeFailures) if (!observedSessions.has(failure.session)) judgeFailures.delete(key);
-      for (const key of offlineFailures.keys()) if (!observedSessions.has(`kadan-${key.split(':')[1]}`)) offlineFailures.delete(key);
-      // 대상 제외는 사망/회복이 아니다. 이전 비교·AI 결과와 알림을 조용히 퇴역시킨다.
-      for (const session of roleStates.keys()) if (!scope.sessions.has(session)) roleStates.delete(session);
-      for (const session of supervisorStates.keys()) if (!supervisorScope.sessions.has(session)) supervisorStates.delete(session);
-      // 재시작 뒤에도 실제 호출 시각을 재사용한다. 예전 지문 없는 기록은 추측하지 않는다.
-      for(const request of entries)if(request.kind==='watch-ai-request'&&request.source!=='supervisor-health'&&request.evidenceDigest){
-        const at=Date.parse(request.t),previous=workerChecks.get(request.session);
-        if(Number.isFinite(at)&&at<=cycleAt&&(!previous||at>previous.at))workerChecks.set(request.session,
-          {at,responsibility:request.responsibility,evidenceDigest:request.evidenceDigest});
-      }
-      for (const session of workerChecks.keys()) if (!scope.sessions.has(session)) workerChecks.delete(session);
-      activeAlerts = activeAlerts.filter(alert => {
-        // 큐 대기 경보의 수명은 scope가 아니라 화면 문구가 정한다 — 여기서
-        // 퇴역시키면 scope 밖 세션에서 매 주기 알림이 다시 울린다.
-        if (alert.kind === '큐대기') return true;
-        // 일시정지 중 작업은 hold 역할이라 처음부터 scope 밖이다. 퇴역 기록(감시제외)을 남기지 않는다.
-        if (alert.kind === '일시정지중작업') return true;
-        // 대기 표시 실행은 처음부터 scope 밖이다. 이 경보의 수명은 화면·대기 표시가 정한다(아래 assessWaitingStops) —
-        // 여기서 퇴역시키면 같은 정지 화면이 매 주기 새 경보로 다시 울린다.
-        if (alert.kind === '대기중정지' || alert.kind === '대기중장기정지') return true;
-        if (!alert.session || observedSessions.has(alert.session)) return true;
-        recordAlert(record, {...alert, kind:'감시제외'}, null, false, true);
-        alertRecipients.delete(alert.id); deliveryFailures.delete(alert.id);
-        return false;
-      });
-    }
-    const preparedAt=measure();
-    const roles = observationError
-      ? { observations: new Map(), liveSessions: new Set(), screenAlerts: [] }
-      : collectRoles(floor, entries, observedSessions, cards, {screenCache});
-    const observedAt=measure();
-    // otherMs를 단계별로 나눈다. 감시AI 응답은 주기가 기다리지 않으므로 여기 들어가지 않는다
-    // (응답 시간은 watch-ai-call의 durationMs에 따로 남는다).
-    const stages={};let lapAt=observedAt;
-    const lap=name=>{const at=measure();stages[name]=at-lapAt;lapAt=at;};
-    const scoped = scope ? [...roles.observations].filter(([s])=>scope.sessions.has(s)) : [...roles.observations];
-    // 죽은 세션만 확인한다: 일부러 끈 것이면 작업자 감시도 죽음 경보를 내지 않는다(감독 점검과 같은 판정).
-    const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}] : [s,o]));
-    const retrySessions = observationError || !scope || sweepState.holding ? new Set() : rateLimitRetry.tick({
-      observations:workerObservations, tasks:scope.entries, entries, now:cycleAt,
-      fresh:(session,seen,taskId,fingerprint)=> {
-        try {
-          const currentCards=readCards();
-          const currentEntries=projectEntries(readEntries(), currentCards);
-          const currentScope=buildWatchScope(currentCards,currentEntries,parents,readWorks().map(w=>withEffectiveOwner(w,currentEntries)));
-          const currentTasks=currentScope.entries.filter(e=>e.role===seen.role);
-          if(currentTasks.length!==1||currentTasks[0].taskId!==taskId)return false;
-          const lastInput=list=>list.findLast(e=>e.kind==='send'&&e.transport!=='mailbox'&&e.role===seen.role);
-          if(JSON.stringify(lastInput(entries))!==JSON.stringify(lastInput(currentEntries)))return false;
-          const current=collectRoles(floor,currentEntries,new Set([session])).observations.get(session);
-          return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
-            terminal429(current.screen,cycleAt)?.fingerprint===fingerprint;
-        } catch { return false; }
-      },
-    });
-    lap('rateLimit');
-    // 명시 큐 배너는 AI 판정 없이 결정식으로 먼저 처리한다. Enter를 보낸 세션은 이번 주기의 정체·AI 판정에서 뺀다.
-    const queueHandled = observationError || !scope || sweepState.holding ? new Set() : await queueResume.tick({
-      observations:workerObservations, tasks:scope.entries, cards:cards??[], entries, now:cycleAt,
-      fresh:(session,seen,taskId,fingerprint)=> {
-        try {
-          const currentEntries=readEntries();
-          const currentScope=buildWatchScope(readCards(),currentEntries,parents,readWorks().map(w=>withEffectiveOwner(w,currentEntries)));
-          const currentTasks=currentScope.entries.filter(e=>e.role===seen.role);
-          if(currentTasks.length!==1||currentTasks[0].taskId!==taskId)return false;
-          const current=collectRoles(floor,currentEntries,new Set([session])).observations.get(session);
-          return current?.alive && String(current.pid)===String(seen.pid) && String(current.expectedPid)===String(seen.pid) &&
-            queuedInputBanner(current.screen)?.fingerprint===fingerprint;
-        } catch { return false; }
-      },
-    });
-    lap('queueResume');
-    // 명시 큐 배너가 결정식으로 처리 중인 세션(Enter를 보냈거나 '입력큐' 경보를 낸 세션)은 같은 화면을 두고
-    // 정체 AI 판정·'큐대기'를 겹쳐 올리지 않는다. 한 배너에 경보 셋(입력큐·큐대기·정체)이 나가던 중복(2026-10-05).
-    const queueSessions = new Set([...queueHandled, ...(queueResume.alerts ?? []).map(a => a.session)]);
-    const roleAssessment = observationError
-      ? { states: roleStates, alerts: [] }
-      : assessRoles(
-          roleStates,
-          workerObservations,
-          cycleAt - lastCycleAt,
-          intervalMs,
-          stallN
-        );
-    roleStates = roleAssessment.states;
-    // 보안필터 경보에 현재 실행 연결을 붙인다: 이 역할의 열린 발령이 하나일 때만(여럿이면 추측하지 않는다).
-    if (scope) roleAssessment.alerts = roleAssessment.alerts.map(a => {
-      if (a.kind !== '보안필터') return a;
-      const tasks = [...new Set(scope.entries.filter(e => e.role === a.role && e.taskId).map(e => e.taskId))];
-      return tasks.length === 1 ? {...a, taskId: tasks[0]} : a;
-    });
-    // 감독 세션은 지문·생존만 추적한다. 여기서 나온 경보(죽음 등)는 쓰지 않는다 — 감독의 죽음·PID는
-    // supervisorHealth가, 유휴는 assessSupervisorIdle이 이 상태로 판단한다.
-    if (!observationError && supervisorScope) {
-      const supervisorObservations = new Map([...roles.observations].filter(([s]) => supervisorScope.sessions.has(s) && !scope.sessions.has(s)));
-      supervisorStates = assessRoles(supervisorStates, supervisorObservations, cycleAt - lastCycleAt, intervalMs, stallN).states;
     }
     // 완료후보는 정상 완료 처리에 시간을 준다. 화면에서 사라져도 done을 재확인한다.
     if (!observationError) {
@@ -581,6 +952,8 @@ export async function runWatch({
     }
     // 큐 대기는 scope 밖 세션까지 포함한 전체 관측으로 본다 — 발령이 없어 감시
     // 대상이 아니던 작업자가 큐가 쌓인 채 멈춘 사고(2026-09-15)를 잡기 위해서다.
+    // 자유 세션(solo)은 큐 대기·알림밀림 경보에서 뺀다. 이번 순회가 이미 읽은 원장의 접힌 프로필 표만 본다(새 원장 읽기·쓰기 없음).
+    // 계정 창 자동 선택·자동 계속 재개·우편 재알림·5회 강제 넣기는 이 값을 보지 않는다(그대로 남는다).
     const queuedAssessment = observationError
       ? { states: queuedStates, alerts: [] }
       : assessQueuedInput(
@@ -588,14 +961,34 @@ export async function runWatch({
           roles.observations,
           cycleAt - lastCycleAt,
           intervalMs,
-          queuedAfterMs
+          queuedAfterMs,
+          isSoloRole,
+          slept
         );
     queuedStates = queuedAssessment.states;
     lap('assess');
     // 설명 AI는 대기열에 넣기까지만 이 순회에서 하고, AI 호출은 뒤에서 따로 돈다. 실패해도 감시를 멈추지 않는다.
     // 결정 목록은 순회마다 한 번만 읽는다. 설명 AI·답 대기 계산·감시AI 입력이 같은 결과를 쓴다. 못 읽으면 null(없음 []과 구분).
     let decisionsNow = null;
-    try { decisionsNow = decisionList(readDecisions()); } catch { decisionsNow = null; }
+    let decisionReadError = null;
+    // 배열(전부 읽힘) 또는 {decisions, skipped}(못 읽은 결정만 건너뜀, DecisionStore.readList)를 받는다.
+    let decisionsSkipped = [];
+    try {
+      const read = readDecisions();
+      decisionsNow = decisionList(Array.isArray(read) ? read : read?.decisions);
+      decisionsSkipped = read?.skipped ?? [];
+    } catch (error) { decisionReadError = error; }
+    if (decisionsNow !== null) decisionSkips = decisionsSkipped.length ? decisionSkips + 1 : 0;
+    else if (!activeAlerts.some(a => a.id === "decisions:skipped")) decisionSkips = 0;
+    if (decisionsSkipped.length) {
+      decisionSkipInfo = {skippedCount: decisionsSkipped.length,
+        skippedWhy: [...new Set(decisionsSkipped.map(s => s.reason))].join("·").slice(0, 120)};
+    }
+    decisionFailures = decisionsNow === null ? decisionFailures + 1 : 0;
+    if (decisionsNow !== null) decisionFailureWhy = "";
+    else if (!decisionFailureWhy) {
+      decisionFailureWhy = String(decisionReadError?.message ?? "결정 목록 형식 아님").split("\n")[0].slice(0, 120);
+    }
     // 완전자율 스냅샷은 필요한 첫 결정에서 주기당 한 번만 만든다(실패도 캐시). 결정 수에 비례해 새로 읽는 것은 없다: 위에서 이미 읽은 결정 목록과 이 스냅샷 하나만 쓴다.
     let autopilotWingman, autopilotWingmanRead = false;
     const autopilotWingmanOnce = () => {
@@ -625,35 +1018,45 @@ export async function runWatch({
         catch (storeError) { print(`[watch] 우편 감시 실패 기록 오류: ${storeError.message}`); }
       }
     }
+    // 잠든 역할 앞으로 답을 기다리는 질문이 새로 있으면 사용자에게 한 번 알린다. 역할에게 무엇을 넣는 일이 아니라서
+    // 자동 행동 보류(정기 대조) 중에도 낸다. 이미 읽은 원장 배열만 본다(원장이 10배면 그 배열을 한 번 훑는 일이 10배).
+    // 잠든 역할은 이 주기에 한 번만 가린다: 아래 알림과 감독 놀고 있음 판정(화면 없음 경보 거름)이 같이 쓴다.
+    const sleepScan = observationError ? null : scanSleeping(mailEntries);
+    const sleepingSessions = new Set(sleepScan ? sleepingRolesOf(sleepScan).map(({entry}) => entry.session) : []);
+    if (sleepingNotify && sleepingSessions.size) {
+      // 우편 상태를 만들다 던질 수 있다(같은 우편 ID가 두 번 있는 원장 등). 알림을 못 내도 감시 주기는 이어 간다.
+      try { sleepingNoticeTick({entries: mailEntries, state: sleepScan, notify: sleepingNotify, record, print}); }
+      catch (error) { print(`[watch] 잠든 역할 질문 알림 실패: ${error.message}`); }
+    }
     // 계측 단계 이름·순서와 측정 호출 횟수는 그대로 둔다(시험이 고정). 앞당긴 우편 감시 시간은 다음 칸('ai')에 잡힌다.
     // 순서: 죽음 → 끊김·한도 → 완료후보 → 멈춤(상태 줄, AI 없음) → 정체. 앞 단계가 걸린 세션과 재개·큐 배너 처리 중인 세션은 멈춤에서 뺀다.
     // 알림이 밀리는 창(입력 보호·복사 모드 등 holdCode 무엇이든)도 정당한 대기라 멈춤에서 뺀다.
     const heldSessions=new Set([...workerObservations].filter(([,seen])=>holdTracker?.isHeld(seen.role)).map(([session])=>session));
-    const earlierSessions=new Set([...roleAssessment.alerts.filter(a=>a.kind!=='정체').map(a=>a.session),...retrySessions,...queueSessions,...heldSessions]);
+    const earlierSessions=new Set([...roleAssessment.alerts.filter(a=>a.kind!=='정체').map(a=>a.session),...retrySessions,...queueSessions,...heldSessions,...resumedSessions]);
     const idleStopAssessment=observationError||!scope
       ? {states:idleStopStates,alerts:[]}
       : assessIdleStop(idleStopStates,workerObservations,{
-          elapsedMs:cycleAt-lastCycleAt,intervalMs,afterMs:idleStopAfterMs,tasks:scope.entries,entries:mailEntries,
-          excludedSessions:earlierSessions,queuedLine:queuedInputLine,
+          elapsedMs:cycleAt-lastCycleAt,intervalMs,slept,afterMs:idleStopAfterMs,tasks:scope.entries,entries:mailEntries,
+          excludedSessions:earlierSessions,queuedLine:queuedInputLine,openAlertIds,
         });
     idleStopStates=idleStopAssessment.states;
     // hold인 역할은 작업자 범위(scope) 밖이라 workerObservations에 없다. 화면은 collectRoles가 이미 읽었으므로 roles.observations를 쓴다.
     const holdWorking=observationError||!cards
       ? {states:holdWorkingStates,alerts:[]}
       : assessHoldWorking(holdWorkingStates,roles.observations,cards,{now:cycleAt,alerted:holdWorkingAlerted,
-          isHeld:role=>holdTracker?.isHeld(role)??false,supervisors:new Set(parents.values())});
+          isHeld:role=>holdTracker?.isHeld(role)??false,supervisors:new Set(parents.values()),roleOf:currentRoleIn(cards)});
     holdWorkingStates=holdWorking.states;
     // 대기 표시로 감시 범위에서 빠진 실행도 이미 읽은 화면(roles.observations)에 결정식 정지 화면 검사만 한다.
     // 새 화면 읽기·AI 호출·키 전송이 없고, 자동 재개·큐 재개·정체 판정은 지금처럼 scope.sessions만 본다.
     // 원장도 읽지 않고 상태도 두지 않는다. 받는 쪽은 다른 경보와 같은 경로(아래 explainAlertRoute)가 고른다.
     // 관찰 실패 주기에는 판정하지 않는다(열린 경보는 아래 observationError 이월이 그대로 둔다).
-    const waitingStops=observationError||!scope ? [] : assessWaitingStops(scope.waitingSessions,roles.observations);
+    const waitingStops=observationError||!scope ? [] : assessWaitingStops(scope.waitingSessions,withoutDrafts(roles.observations));
     // 백그라운드 셸 표시로 멈춤을 늦추는 중인 세션(held)도 화면이 그대로라서 나는 정체 후보(경보·정체 판정 AI)에서 뺀다.
     // 멈춤이 4분에 먼저 나가 5분의 정체를 대신하던 자리라, 멈춤만 늦추면 정체가 그 자리를 채운다. 상한이 지나면 멈춤이 나가고
     // 정체는 지금처럼 멈춤 세션에서 빠진다. 죽음·끊김·한도·완료후보는 이 집합과 무관하다.
     const backgroundHeld=idleStopAssessment.held??new Set();
     const idleStopSessions=new Set([...idleStopAssessment.alerts.map(a=>a.session),...backgroundHeld]);
-    let stallAlerts=eligibleStallAlerts(roleAssessment.alerts,roleStates,stallAfterMs).filter(a=>!retrySessions.has(a.session)&&!queueSessions.has(a.session)&&!(a.id.startsWith('stall:')&&idleStopSessions.has(a.session)));
+    let stallAlerts=eligibleStallAlerts(roleAssessment.alerts,roleStates,stallAfterMs).filter(a=>!retrySessions.has(a.session)&&!queueSessions.has(a.session)&&!(a.id.startsWith('stall:')&&resumedSessions.has(a.session))&&!(a.id.startsWith('stall:')&&(idleStopSessions.has(a.session)||choice.handled.has(a.session))));
     let reportAlerts=[];
     const workerCheck=(candidate,seen)=>{
       const responsibility=watchResponsibility(candidate.role,cards??[],entries,parents,candidate.source,works);
@@ -667,7 +1070,10 @@ export async function runWatch({
       return {responsibility,evidenceDigest,due:!same||cycleAt-previous.at>=interval};
     };
     const invokeAI=candidate=>{
-      if(retrySessions.has(candidate.session)||queueSessions.has(candidate.session))return;
+      // 선택 창·감독 사용 한도로 잡힌 역할은 같은 화면을 감시AI(정체·진행·감독 점검)로 다시 보지 않는다.
+      if(retrySessions.has(candidate.session)||queueSessions.has(candidate.session)||choice.handled.has(candidate.session)||supervisorLimitSessions.has(candidate.session))return;
+      // 이번 주기에 자동 계속 멈춤 재개 문구를 보낸 역할은 같은 화면을 감시AI로 다시 보지 않는다(다음 주기에 평소대로 본다).
+      if(resumedSessions.has(candidate.session))return;
       const seen=roles.observations.get(candidate.session);
       if(candidate.source!=='supervisor-health'&&!workerCheck(candidate,seen).due)return;
       const previous=latestWatchReports(entries).find(e=>e.role===candidate.role&&e.source===candidate.source&&e.taskId===(candidate.taskId??null));
@@ -719,7 +1125,7 @@ export async function runWatch({
         waits.push({ ...item(d.card ?? null, null, d.work ?? null, released === "duty" ? d.requestedBy : "@user"), kind: "decision", ref: d.id });
       }
       for (const l of waitingLetters(entries))
-        if (l.expectReply && !l.replyFinal && !l.notificationOnly && !l.systemGenerated && l.currentRecipient) waits.push({ ...item(l.executionKey, l.taskId, l.workKey, l.currentRecipient), kind: "mail", ref: l.mailId, mailId: l.mailId, asker: l.currentSender || l.by });
+        if (isAnswerWaiting(l)) waits.push({ ...item(l.executionKey, l.taskId, l.workKey, l.currentRecipient), kind: "mail", ref: l.mailId, mailId: l.mailId, asker: l.currentSender || l.by });
       // 차례 칸이 사용자이고 기록이 current인 업무도 사용자 답 대기다(B4a). 카드를 못 읽었으면 current를 모르므로 빼지 않는다.
       if (cards) {
         userTurnWaits = userTurnWaitList(works, cards);
@@ -765,8 +1171,8 @@ export async function runWatch({
     const waitingCap = observationError || !scope
       ? {states: waitingCapStates, alerts: []}
       : assessWaitingCap(waitingCapStates, scope.waitingSessions, roles.observations, {
-          elapsedMs: cycleAt - lastCycleAt, intervalMs, canOpen: waitsRead,
-          excluded: e => stopSessions.has(e.session) || hasOpenQuestion(mailEntries, e.role, e.t)
+          elapsedMs: cycleAt - lastCycleAt, intervalMs, slept, canOpen: waitsRead,
+          excluded: e => stopSessions.has(e.session) || choice.handled.has(e.session) || hasOpenQuestion(mailEntries, e.role, e.t)
             || waitsOfCard(waits, e.card, e.taskId, works, e.role).some(w => waitOfExecution(w, e.executionKey))
             || supervisorWaitsOn(e),
         });
@@ -783,7 +1189,8 @@ export async function runWatch({
     let waitingKeys=new Set();
     if(cards&&!observationError){
       reportAlerts=assessMissingStartReports(cards,entries,workerObservations,cycleAt,startReportGraceMs,{
-        states:roleStates,alerted:alertedStartReports(entries),active:new Set(activeAlerts.map(a=>a.id))
+        states:roleStates,alerted:alertedStartReports(entries),active:new Set(activeAlerts.map(a=>a.id)),
+        hookHome:home||null
       });
       // 명확히 연결된 답 대기에 걸린 실행은 정체·입력대기 판정(progress)에서만 뺀다. 화면 오류·세션 죽음 경로(stall·생존 경보)와 그 감독의 다른 실행은 그대로다.
       // entries는 369행 projectEntries(entries, cards)에서 이미 투영했고 handover에는 taskConnectionError가 붙지 않아 그대로 재사용한다.
@@ -799,12 +1206,13 @@ export async function runWatch({
         // 백그라운드 셸 표시로 멈춤을 늦추는 세션은 그 유예 동안 진행 점검도 부르지 않는다. 그 화면을 본 점검이 '입력대기'로
         // 보고하면 보고 저장소가 "카드 미완인데 입력 대기"로 감독에게 올려, 늦춘 헛경보가 다른 이름으로 나간다.
         // 점검의 시간 상태는 그대로라 유예가 끝나면 지금처럼 불린다.
-        enabled:Boolean(judgeCmd),blockedSessions:new Set([...stallAlerts.map(a=>a.session),...backgroundHeld]),waiting:waitingKeys});
+        enabled:Boolean(judgeCmd),blockedSessions:new Set([...stallAlerts.map(a=>a.session),...backgroundHeld,...choice.handled]),waiting:waitingKeys});
       if(progress) invokeAI(progress);
     }
     // 놀고 있음 계산을 감독 정기 확인보다 먼저 한다: 같은 순회의 본인 차례(ownTurn)를 정기 확인이 그대로 재사용한다(원장을 다시 읽지 않는다).
     const ownTurn=new Set();
-    const idleAssessment=assessSupervisorIdle(
+    // 카드·세션 목록을 못 읽은 순회에는 부르지 않는다: 범위가 없어 원장 전체를 읽고 결과는 버리게 된다(원장이 10배면 그 읽기도 10배).
+    const idleAssessment=cardError||sessionError?[]:assessSupervisorIdle(
       scope?.entries ?? entries,
       new Map([...roleStates, ...supervisorStates]),
       cycleAt,
@@ -812,12 +1220,14 @@ export async function runWatch({
       ledgerError,
       parents,
       { works, cards: cards ?? [], waits, roleWaits, decisionReleases, peerEntries: observationError ? [] : mailEntries, ownTurn,
-        executionEntries: observationError || !cards ? null : entries, liveRoleSessions: observationError ? null : roles.liveSessions }
+        executionEntries: observationError || !cards ? null : entries, liveRoleSessions: observationError ? null : roles.liveSessions,
+        sleepingSessions }
     );
     const supervisorCheck=supervisorScope&&!observationError
       ? supervisorHealth.select({scope:supervisorScope,observations:roles.observations,entries,mailEntries,cards,now:cycleAt,enabled:Boolean(judgeCmd),
           // 원장·카드를 못 읽었으면 본인 차례를 모르는 것이라 거르지 않는다.
-          ownTurn:ledgerError||cardError||!cards?null:ownTurn,decisions:decisionsNow})
+          ownTurn:ledgerError||cardError||!cards?null:ownTurn,decisions:decisionsNow,
+          excludedSessions:new Set([...choice.handled,...supervisorLimitSessions])})
       : {candidate:null,alerts:[]};
     if(supervisorCheck.candidate)invokeAI(supervisorCheck.candidate);
     if(cardError) reportAlerts=[{id:'cards:unreadable',kind:'모름',level:'AMBER',screenError:'감시 대상 카드 읽기 실패'}];
@@ -842,6 +1252,8 @@ export async function runWatch({
       if(job.candidate.source==='progress'&&waitingKeys.has(identityNow.resolve(job.candidate.taskId).key))continue;
       // 대기열에 들어간 뒤 백그라운드 유예가 시작된 progress 작업도 실행 직전에 뺀다.
       if(job.candidate.source==='progress'&&backgroundHeld.has(job.candidate.session))continue;
+      // 대기열에 들어간 뒤 선택 창·감독 사용 한도로 잡힌 역할도 실행 직전에 뺀다.
+      if(choice.handled.has(job.candidate.session)||supervisorLimitSessions.has(job.candidate.session))continue;
       const {candidate}=job,seen=roles.observations.get(candidate.session);
       if(!seen?.alive||!seen.screen)continue;
       const check=candidate.source==='supervisor-health'?null:workerCheck(candidate,seen);
@@ -892,14 +1304,21 @@ export async function runWatch({
       const sinceMs=e=>Number.isFinite(e?.at)?e.at:Date.parse(e?.t);
       const known=new Set(activeAlerts.map(a=>a.id));
       for(const a of activeAlerts){
-        if(a.kind!=='한도'||restoredChecked.has(a.id))continue;
+        if(a.kind!=='한도'||a.id.startsWith('supervisor-limit:')||restoredChecked.has(a.id))continue;
         try{
           // 관찰하지 못했거나 한도 줄을 못 봤으면 '확인함'으로 표시하지 않는다. 한도 탐지와 같은 함수(끝 빈 줄 제거 + 훑는 범위)를 쓴다.
           const screen=roles.observations.get(a.session)?.screen;
           if(typeof screen!=='string'||![...screenDisconnects(screen).values()].some(l=>disconnectKind(l)==='한도'))continue;
+          // 감시 수집 손잡이면 그 경보와 ocx 새로고침 기록만 종류 색인으로 읽는다(복원한 한도 경보마다 한 번).
+          // 원장이 10배여도 그 경보 한 건과 새로고침 기록 수만큼이다.
+          const ledgerHandle=watchLedgerHandle(entries);
+          const shownAt=sinceMs(ledgerHandle?ledgerHandle.lastOf('alert',a.id):entries.findLast(e=>e?.kind==='alert'&&e.id===a.id));
+          const refreshed=(ledgerHandle?ledgerHandle.kind(['ocx-refresh']):entries).some(e=>e?.kind==='ocx-refresh'&&sinceMs(e)>=shownAt);
+          // 두 조회가 성공한 뒤에만 '확인함'으로 적는다. 일시 실패한 경보는 다음 주기에 아직 열려 있으면 다시 본다.
+          // 이 데이터가 10배면? 주기당 조회는 '아직 실패 중인 경보 수 × 최대 2번'이라 그 경보가 10배면 조회도 10배다.
+          // 성공한 경보는 다시 보지 않으므로 평소(실패 없음)에는 전과 같이 경보마다 한 번이다.
           restoredChecked.add(a.id);
-          const shownAt=sinceMs(entries.findLast(e=>e?.kind==='alert'&&e.id===a.id));
-          if(entries.some(e=>e?.kind==='ocx-refresh'&&sinceMs(e)>=shownAt))continue;
+          if(refreshed)continue;
           refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});
         }catch{}
       }
@@ -909,7 +1328,20 @@ export async function runWatch({
         try{a.ocx=refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});}catch{}
         // 교대 명령 한 줄: 경보를 만들 때마다 설정을 새로 읽고(작은 파일), 시작 기록은 이 순회가 이미 읽은 entries를 쓴다.
         // 경보 id에는 넣지 않는다 — 설정만 바뀌어 같은 경보가 다시 울리지 않는다. 읽기·계산 실패는 줄을 빼기만 한다.
-        try{a.fallbackLine=limitFallbackLine({alert:a,entries,settings:readSettings(ledgerHome()),ocx:a.ocx})??undefined;}catch{}
+        try{
+          a.fallbackLine=limitFallbackLine({alert:a,entries,settings:readSettings(homeNow()),ocx:a.ocx})??undefined;
+        }catch{}
+      }
+      // 감독·슈퍼감독 한도 경보의 교대 명령 한 줄(`kadan swap`, watch-limit-fallback.mjs). 새 경보와 입력 보호로 보류돼 다시 보내는 경보에만 계산한다 —
+      // 보류 재전송은 이번 순회의 새 경보 객체로 보내므로 줄을 다시 붙여야 유지된다. 설정은 순회당 최대 1번만 읽고(읽기 실패도 한 번), 경보가 없으면 읽지 않는다.
+      // 감시기는 세션을 바꾸지 않고(ocx 새로고침도 부르지 않는다) 안내 문장만 만든다. 읽기·계산 실패는 줄을 빼기만 한다.
+      let supSettings;
+      for(const a of supervisorLimitAlerts){
+        if(known.has(a.id)&&!pendingAlerts.has(a.id))continue;
+        try{
+          if(supSettings===undefined){try{supSettings=readSettings(homeNow());}catch{supSettings=null;}}
+          a.fallbackLine=limitFallbackLine({alert:a,entries,settings:supSettings,ocx:null})??undefined;
+        }catch{}
       }
     }
     // Stop 훅 빠른 길을 켠 기계(claude 설정 파일이 있음)에서만 codex 훅 신뢰 상태를 읽어 알린다. 읽기 전용이다.
@@ -918,7 +1350,7 @@ export async function runWatch({
       if (cycleAt - lastProcessAt >= processEveryMs) {
         lastProcessAt = cycleAt;
         let settings = null;
-        try { settings = readSettings(ledgerHome()); } catch { /* 설정이 손상돼도 시작값으로 돈다 */ }
+        try { settings = readSettings(homeNow()); } catch { /* 설정이 손상돼도 시작값으로 돈다 */ }
         const thresholds = processThresholds(settings);
         const collected = collectProcesses(spawn, { socket: currentSocket(), bigMb: thresholds.processGb * 1024 });
         const assessed = assessProcesses(processState, collected, thresholds, cycleAt);
@@ -928,7 +1360,8 @@ export async function runWatch({
     } catch { /* 프로세스 확인 실패가 감시를 멈추지 않는다 */ }
     let stopHookAlerts = [];
     try {
-      stopHookAlerts = assessStopHookTrust({ enabled: fs.existsSync(claudeSettingsPath(ledgerHome())), trust: codexStopHookTrust() });
+      stopHookAlerts = assessStopHookTrust({ enabled: fs.existsSync(claudeSettingsPath(homeNow())),
+        trust: codexStopHookTrust() });
     } catch { /* 신뢰 확인 실패가 감시를 멈추지 않는다 */ }
     // 감독의 답 대기가 등록된 확정 대기 실행의 완료후보·멈춤은 답이 닫힐 때까지 내지 않는다.
     // 완료후보는 실행 ID가 있으니 그 실행의 답 대기만 본다(같은 역할의 다른 실행과 무관하다). 멈춤은 실행을 특정할 수 없어
@@ -941,100 +1374,175 @@ export async function runWatch({
       const entry = candidateEntry(alert);
       return Boolean(entry?.awaitsConfirmation) && supervisorWaits(entry);
     };
+    // 원장·카드를 못 읽은 주기에 열려 있던 것으로 이월한 경보. 이번 주기에 관찰한 것이 아니다.
+    // 세션 없는 경보도 이 주기에 판정하지 않았으면 이월한다(안 하면 해소로 닫혔다가 다음 주기에 다시 울린다).
+    const carriedOver = !observationError ? []
+      : activeAlerts.filter(a=>a.session||!judgedWithoutObservation(a,{ledgerError}));
     const nextAlerts = [
       ...processAlerts,
       ...(observationError ? [] : stopHookAlerts),
       ...(hierarchyError ? [hierarchyError] : []),
+      // 앞 경보 복원(seed)이 끝난 뒤에만 낸다: 원장을 못 읽는 동안은 복원 전이라 같은 장애를 새로 본 것으로 판정해 다시 보내게 된다.
+      // 그동안은 ledger:unreadable이 상황을 알리고, 실패 횟수는 계속 센다(복원이 끝난 첫 주기에 문턱 이상이면 그 주기에 판정).
+      ...(alertsSeeded && decisionFailures >= DECISION_UNREADABLE_CYCLES
+        ? [{ id: "decisions:unreadable", kind: "모름", level: "AMBER", decisionError: decisionFailureWhy }] : []),
+      ...(alertsSeeded && decisionSkips >= DECISION_UNREADABLE_CYCLES
+        ? [{ id: "decisions:skipped", kind: "모름", level: "AMBER", ...decisionSkipInfo }] : []),
+      ...(alertsSeeded && sessionFailures >= SESSIONS_UNREADABLE_CYCLES
+        ? [{ id: "sessions:unreadable", kind: "모름", level: "AMBER", sessionError: sessionFailureWhy }] : []),
       ...sweepState.alerts,
       ...(aiStoreError ? [aiStoreError] : []),
       // 429 재개가 예약된 세션의 '한도' 경보는 새로 알리지 않는다. 다만 이미 알린 경보는 화면에 429가 남아 있는 동안
       // 통지 없이 그대로 이월한다 — 숨기면 dedup이 해소로 보고 '한도 → 해소됨'이 깜빡였다(2026-10-05 점검 보고서 2-M2).
-      ...roleAlerts.filter(a=>!(a.kind==='한도'&&(retrySessions.has(a.session)||rateLimitRetry.alerts?.some(r=>r.session===a.session)))&&!confirmationDeferred(a)),
+      // 자동 계속 멈춤에 재개 문구를 보낸 주기에는 그 멈춤 줄의 경보를 새로 열지 않는다(다음 주기에도 같은 멈춤이면 그때 난다).
+      ...roleAlerts.filter(a=>!(a.kind==='한도'&&(retrySessions.has(a.session)||rateLimitRetry.alerts?.some(r=>r.session===a.session)))&&!confirmationDeferred(a)
+        &&!(isAutoContinueStopLine(a.line)&&resumedQuiet(a))),
       ...activeAlerts.filter(a=>a.kind==='한도'&&retrySessions.has(a.session)&&roleAssessment.alerts.some(r=>r.id===a.id)),
       // 큐대기 상태 추적은 그대로 두고 경보만 거른다 — 배너 경로가 조용해지면 쌓인 시간으로 큐대기가 이어받는다.
       ...queuedAssessment.alerts.filter(a=>!queueSessions.has(a.session)),
       ...idleStopAssessment.alerts.filter(a=>!confirmationDeferred(a)),
       ...holdWorking.alerts,
-      ...waitingStops,
+      ...waitingStops.filter(a=>!(isAutoContinueStopLine(a.line)&&resumedQuiet(a))),
       ...waitingCap.alerts,
       ...(!observationError ? rateLimitRetry.alerts ?? [] : []),
-      ...(!observationError ? queueResume.alerts ?? [] : []),
+      ...(!observationError ? (queueResume.alerts ?? []).filter(a=>!choice.handled.has(a.session)) : []),
+      ...choice.alerts,
       // 알림이 3번 이상 연속 밀린 창. 지난 주기까지의 횟수이며 사용자에게만 간다.
-      ...(!observationError && holdTracker ? holdTracker.alerts() : []),
+      // 선택 창 경보가 이미 열린 역할의 밀림(감시기가 그 창에 글을 넣지 않아서 생긴 것)은 같은 일을 두 번 알리지 않는다.
+      ...(!observationError && holdTracker ? holdTracker.alerts(isSoloRole).filter(a=>!choice.handled.has(`kadan-${a.role}`)) : []),
       ...reportAlerts,
       ...judgeFailures.values(),
       ...(toolDownAlert ? [toolDownAlert] : []),
       ...roles.screenAlerts.filter(a=>!supervisorScope?.sessions.has(a.session)),
       ...supervisorCheck.alerts,
+      ...supervisorLimitAlerts,
       // 유휴 판정은 작업자뿐 아니라 감독 세션(상위가 있는 감독·최상위 감독)에도 닿는다.
       // 이전에는 작업 감시 범위로만 걸러 등록된 감독에게는 영원히 가지 않았다(2026-10-05, hierarchy.md 2-H1).
-      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session)) && (!cardError || a.id === 'ledger:unreadable') && (a.kind!=="놀고 있음"||!stallSessions.has(a.session))
-
+      // 사용 한도 중인 감독(일시 화면 읽기 실패 이월 포함)은 놀고 있음·화면 모름 경보를 겹쳐 올리지 않는다.
+      ...idleAssessment.filter(a=>(!observedSessions || !a.session || observedSessions.has(a.session))
+        && !supervisorLimitSessions.has(a.session)
+        && (a.kind!=="놀고 있음"||!(stallSessions.has(a.session)||choice.handled.has(a.session)||resumedQuiet(a)))
         // 감독의 세션 부재·화면 없음은 감독 점검이 이미 알린다. 같은 세션에 '모름'을 겹쳐 올리지 않는다.
         && !supervisorCheck.alerts.some(s=>s.session===a.session)),
-      ...(observationError ? activeAlerts.filter(a=>a.session) : []),
+      ...carriedOver,
     ];
     const sourceIds = new Set(nextAlerts.map(alert => alert.id));
     nextAlerts.push(...[...deliveryFailures.values()].filter(alert => sourceIds.has(alert.sourceAlertId)));
+    // 감독 멈춤 2단이 처음 뜬 순회에, 1단이 본인 창에 닿은 기록이 있는지 적어 둔다.
+    // 1단의 기록은 이 순회에 흡수되며 지워지므로 2단이 이어지는 동안은 앞 순회의 값을 잇는다.
+    for (const alert of nextAlerts) {
+      if (alert.kind !== "놀고 있음" || alert.stage !== 2) continue;
+      const before = activeAlerts.find(a => a.id === alert.id);
+      alert.selfUntold = before ? before.selfUntold : !alertRecipients.has(alert.id.replace(/:상위$/u, ""));
+    }
     const changes = dedupAlerts(activeAlerts, nextAlerts);
+    // 열려 있지 않은 경보는 슈퍼 장부에서 뺀다(감시 제외 등 해소 경로 밖으로 사라진 것). 다시 열리면 새 수명이다.
+    // 직전까지 열려 있던 경보(activeAlerts)는 뺀다: 재시작 직후 아직 다시 관찰되지 않은 경보의 복원한 장부를 지우지 않는다.
+    // 풀린 경보는 아래 해소 순회가 지운다.
+    if (!observationError && superHandoffs.open.size > 0) {
+      superHandoffs.prune(new Set([...sourceIds, ...activeAlerts.map(alert => alert.id)]));
+    }
     const deliveredRecipients = aiRecipients;
+    // 보류 줄에는 사유(heldCode)를 함께 남긴다. 쓰지 못했으면 기억하지 않아 다음 주기에 다시 쓴다.
+    const recordHeld = (row, recipient, code) => {
+      const saved = recordAlert(e => record({...e, heldCode: code}), {...row, held:true}, recipient, false);
+      if (saved) heldReasons.set(row.id, {recipient, code}); else heldReasons.delete(row.id);
+    };
+    // 보류된 경보의 재시도 전에 창을 먼저 본다. 아직 막혔으면 true이고 보내지 않는다. 받는 사람·사유가 바뀐 때만 한 줄 남긴다.
+    // 보류 경보가 10배여도 창 확인은 주기마다 받는 사람당 한 번이고, 같은 보류가 이어지는 동안 원장은 늘지 않는다.
+    const blockedNow = new Map();
+    const stillHeld = (row, recipient) => {
+      if (!alertHold || !recipient || recipient === USER_RECIPIENT) return false;
+      if (!blockedNow.has(recipient)) blockedNow.set(recipient, alertHold(recipient));
+      const held = blockedNow.get(recipient);
+      if (!held) return false;
+      const known = heldReasons.get(row.id);
+      if (known?.recipient === recipient && (known.code ?? held.code) === held.code) known.code = held.code;
+      else recordHeld(row, recipient, held.code);
+      return true;
+    };
     // 놀고 있음 1단은 상위가 아니라 감독 본인에게 간다(2026-10-05 [kyle]). 사람이 그 창에서 입력 중이면 미루고 다음 주기에 다시.
-    const sendIdleNudge = (alert, retry = false) => {
-      if (retry || pendingNudges.has(alert.id)) {
-        if (!recordAlert(record, {...alert, held:false}, alert.role, false)) {
-          pendingNudges.set(alert.id, alert);
-          return false;
-        }
+    const sendIdleNudge = (alert, retry) => {
+      const row = {...alert, route:{recipient:alert.role, basis:'본인'}};
+      if (retry && (stillHeld(row, alert.role) || !recordAlert(record, {...row, held:false}, alert.role, false))) {
+        pendingNudges.set(alert.id, alert);
+        return;
       }
       const message = `[감시sh ${clockTime(cycleAt)}] ${buildIdleNudge(alert)}`;
-      let target = alert.role, held = false, delivered = false;
+      let target = alert.role, held = null, delivered = false;
       try {
         (sendNudge ?? sendAlert)(alert.role, itemizedAlert(alert, clockTime(cycleAt), { parents, profiles: superProfiles(entries), cards, works, proceedable: proceedable.filter(d => d.requestedBy === alert.role) }));
         delivered = true;
         deliveredRecipients.add(alert.role);
+        alertRecipients.set(alert.id, alert.role);
       } catch (error) {
-        held = isNotificationHold(error);
+        if (isNotificationHold(error)) held = error;
+        // 창에는 들어갔고 영수증만 실패했다: 본인에게 닿은 것으로 본다(2단 글의 "본인에게 알렸으나").
+        else if (error.delivery === "sent") alertRecipients.set(alert.id, alert.role);
         target = `${alert.role} ${held ? '미룸' : '전달 실패'}(${error.message})`;
       }
       if (held) pendingNudges.set(alert.id, alert); else pendingNudges.delete(alert.id);
       print(`${message} → ${target}`);
-      return delivered;
+      if (held) recordHeld(row, alert.role, held.code); else recordAlert(record, row, alert.role, delivered);
     };
     // 오래된 미확정 재안내: 발령 감독에게 실행당 평생 1회. 느리게(10분에 한 번) 훑고, 실패해도 감시를 멈추지 않는다.
     if (cards && !observationError && !cardError && cycleAt - lastStaleNoticeAt >= STALE_NOTICE_EVERY_MS) {
       lastStaleNoticeAt = cycleAt;
       try {
         const out = runStaleNotices({cards, entries: readEntries(), works, now: cycleAt, record, liveSessions: roles.liveSessions, pendingHeld: pendingStaleHeld,
-          send: (role, message) => (sendNudge ?? sendAlert)(role, message)});
+          // 본인 알림 전송(sendNudge)은 역할 창만 안다. 사용자에게 갈 것은 경보와 같은 사용자 알림 길로 보낸다.
+          // 끝 인자 true(copyOnlyIfSent): 못 나간 알림은 다시 시도하므로, 실제로 나갔을 때만 비서 사본을 남긴다.
+          send: (role, message) => (role === USER_RECIPIENT
+            ? sendAlert(role, message, undefined, undefined, undefined, STALE_NOTICE_KIND,
+              undefined, undefined, undefined, undefined, undefined, true)
+            : (sendNudge ?? sendAlert)(role, message))});
         if (out.sent || out.held || out.failed || out.unknownRecipient) {
           print(`[감시sh ${clockTime(cycleAt)}] 오래된 미확정 재안내: 보냄 ${out.sent} · 미룸 ${out.held} · 실패 ${out.failed} · 받는 쪽 모름 ${out.unknownRecipient}`);
         }
       } catch (error) { print(`[감시sh ${clockTime(cycleAt)}] 오래된 미확정 재안내 실패: ${error.message}`); }
+    }
+    // 배정만 되고 전달 안 된 실행 재안내: 열린 업무의 책임 감독에게 실행당 평생 1회. 매 순회 이미 읽은 카드·업무와
+    // 메모리의 발령 사실·안내 상태로 거른다(정상 순회는 원장 조회·기록 없음).
+    if (cards && !observationError && !cardError) {
+      try {
+        const out = runNotSentNotices({cards, entries, works, now: cycleAt, record, liveSessions: roles.liveSessions,
+          state: notSentNoticeState, pendingHeld: pendingNotSentHeld,
+          send: (role, message) => (sendNudge ?? sendAlert)(role, message)});
+        if (out.sent || out.held || out.failed || out.unknownRecipient) {
+          print(`[감시sh ${clockTime(cycleAt)}] 배정미전달 재안내: 보냄 ${out.sent} · 미룸 ${out.held} · 실패 ${out.failed} · 받는 쪽 모름 ${out.unknownRecipient}`);
+        }
+      } catch (error) { print(`[감시sh ${clockTime(cycleAt)}] 배정미전달 재안내 실패: ${error.message}`); }
     }
     // 완전자율: 대기 시간이 지나 진행할 자격이 생긴 결정을 요청한 역할에게 따로 1회 알린다(놀고 있음·답 대기 가림과 무관).
     // 주기가 이미 만든 proceedable·스냅샷·관찰한 세션만 쓰고 새 읽기는 없다. 후보가 없으면 아무것도 하지 않는다.
     if (proceedable.length && !observationError) {
       try {
         const out = runProceedNotices({proceedable, ap: autopilotWingmanOnce(), parents, liveSessions: roles.liveSessions, entries,
-          state: proceedNoticeState, pendingHeld: pendingProceedHeld, clock: clockTime(cycleAt), record,
+          state: proceedNoticeState, pendingHeld: pendingProceedHeld, clock: clockTime(cycleAt), now: cycleAt, record,
           send: (role, message) => (sendNudge ?? sendAlert)(role, message)});
         if (out.sent || out.held || out.failed) print(`[감시sh ${clockTime(cycleAt)}] 추천대로 진행 자격 안내: 보냄 ${out.sent} · 미룸 ${out.held} · 실패 ${out.failed}`);
       } catch (error) { print(`[감시sh ${clockTime(cycleAt)}] 추천대로 진행 자격 안내 실패: ${error.message}`); }
     }
     // 이전 주기에 보류된 1단 알림. 이번 주기의 새 보류는 다음 주기에 다시 본다.
     const heldNudges = new Map(pendingNudges);
-    const retryAlerts = [...pendingAlerts.values()].filter(a => !observationError && sourceIds.has(a.id)
+    // 슈퍼 먼저 전송이 막혀 kyle 대체 알림을 보냈는데 그것도 실패한 경보(다음 주기에 같은 글로 다시 시도). 이번 주기의 새 실패는 다음 주기에 본다.
+    const heldFallbacks = new Map(userRetries);
+    // 결정 목록을 통째로 못 읽은 주기에는 건너뜀 건수·사유를 모르므로, 미룬 건너뜀 경보를 다음 부분 읽기까지 더 미룬다.
+    // 카드·세션 목록만 못 읽은 주기에도 그 주기에 판정한 경보는 다시 보낸다: 읽히면 바로 닫히는 경보라 미루면 영영 못 간다.
+    const retryable = a => !observationError || (!ledgerError && judgedWithoutObservation(a, {ledgerError}));
+    const retryAlerts = [...pendingAlerts.values()].filter(a => retryable(a) && sourceIds.has(a.id)
+      && !(a.id === "decisions:skipped" && decisionsNow === null)
       && !changes.notify.some(n => n.id === a.id)).map(a => nextAlerts.find(n => n.id === a.id));
-    let alertIdentity = null;
-    const workOfAlert = alert => workKeyOfAlert(alert, alertIdentity ??= taskIdentity(cards ?? []), works);
-    const repoOf = alert => repoOfAlert(alert, alertIdentity ??= taskIdentity(cards ?? []));
+    // 받는 창이 선택 창에 멈춰 있으면 그 창에 경보를 넣지 않는다: 살아 있지 않은 수신자처럼 건너뛰어 다음 상위(끝은 사용자)로 올린다.
+    const routeLive = observationError ? null
+      : choice.sessions.size ? new Set([...roles.liveSessions].filter(s => !choice.sessions.has(s))) : roles.liveSessions;
     for (const alert of [...changes.notify, ...retryAlerts]) {
       const retry = pendingAlerts.delete(alert.id);
-      if (deliveryFailures.has(alert.id)) continue;
+      // 새로 알릴 내용이다(보류됐던 새 내용 포함). 앞 내용의 전달실패 표시 때문에 건너뛰지 않고, 표시를 지우고 다시 보낸다.
+      // 내용이 그대로인 경보는 changes.notify에 없어 여기 오지 않는다.
+      deliveryFailures.delete(alert.id);
       if (alert.kind === "놀고 있음" && alert.stage !== 2) {
-        const delivered = sendIdleNudge(alert, retry);
-        if (delivered) alertRecipients.set(alert.id, alert.role);
-        recordAlert(record, {...alert, held:pendingNudges.has(alert.id), route:{recipient:alert.role, basis:'본인'}}, alert.role, delivered);
+        sendIdleNudge(alert, retry || pendingNudges.has(alert.id));
         continue;
       }
       const message = `[감시sh ${clockTime(cycleAt)}] ${formatAlertBody(alert, cycleAt)}`;
@@ -1042,30 +1550,50 @@ export async function runWatch({
         alert,
         routes,
         // 조회 실패(observationError)는 사망이 아니라 모름이다 — 생존 검사를 건너뛴다.
-        observationError ? null : roles.liveSessions,
+        routeLive,
         superRole,
-        parents
+        parents,
+        // 이미 kyle에게 넘긴 경보를 다시 슈퍼에게 돌리지 않는다.
+        !superHandoffs.handedOff(alert.id)
       );
       // Autopilot Wingman 경로(PR F): 사용자로 갈 놀고 있음 2단·정체만 Wingman으로 돌린다. 스냅샷은 필요한 첫 경보에서 주기당 한 번만 만든다.
       const route = baseRoute.recipient === USER_RECIPIENT && readAutopilotWingman && (alert.kind === "정체" || (alert.kind === "놀고 있음" && alert.stage === 2))
-        ? applyWingmanRoute({route: baseRoute, alert, autopilot: autopilotWingmanOnce(), liveSessions: observationError ? null : roles.liveSessions})
+        ? applyWingmanRoute({route: baseRoute, alert, autopilot: autopilotWingmanOnce(), liveSessions: routeLive})
         : baseRoute;
+      // 계정 창의 역할별 경보가 사용자에게 갈 차례면(상위가 없거나 모두 받을 수 없음) 따로 보내지 않는다 — 사용자 묶음 한 통이 그 역할을 담는다.
+      if (alert.dialog === 'account' && route.recipient === USER_RECIPIENT) {
+        recordAlert(record, {...alert, route:{...route, recipient:null, basis:'account-user-bundle'}}, null, false);
+        continue;
+      }
       const recipient=route.recipient;
       let target = "stdout";
       // Wingman은 사용자 대신 받는 자리다: Wingman 전달이 확실히 실패하면 상신 대상은 원래 수신자(사용자)다. 관계표에 Wingman이 없어도 같다.
-      const failureRecipient = route.basis === WINGMAN_BASIS ? USER_RECIPIENT : failureEscalation(recipient, routes, observationError ? null : roles.liveSessions, superRole, parents);
-      let delivered = false, held = false;
+      // 슈퍼 먼저 전달이 확실히 실패해도 같다: 비서를 거치지 않고 사용자에게 올린다(슈퍼 먼저가 없던 때 사용자가 받던 경보다).
+      const toUserOnFailure = route.basis === WINGMAN_BASIS || route.basis === SUPER_FIRST_BASIS;
+      const failureRecipient = toUserOnFailure ? USER_RECIPIENT
+        : failureEscalation(recipient, routes, routeLive, superRole, parents);
+      let delivered = false, held = null, escalatedToUser = false;
       if (recipient) {
+        // 내용이 달라져 다시 알리는 경보(changes.notify)는 새 내용이 원장에 남도록 그대로 보내 본다.
+        if (retry && !changes.notify.includes(alert) && stillHeld({...alert, route}, recipient)) {
+          pendingAlerts.set(alert.id, alert);
+          continue;
+        }
         if (retry && !recordAlert(record, {...alert,route,held:false}, recipient, false)) {
           pendingAlerts.set(alert.id, alert);
           continue;
         }
         try {
           sendAlert(recipient, recipient === USER_RECIPIENT ? message : itemizedAlert(alert, clockTime(cycleAt), { now: cycleAt }),
-            alert.kind === "프로세스" ? processPostKey(alert) : `alert:${alert.id}:${alert.level ?? ""}`,
-            workOfAlert(alert), repoOf(alert), alert.kind, alert.id, alert.holdCode, alert.level);
+            alertSendKey(alert),
+            workOfAlert(alert), repoOf(alert), alert.kind, alert.id, alert.holdCode, alert.level,
+            alert.dialogRoles ?? (alert.role ? [alert.role] : undefined));
           delivered = true;
           target = recipient;
+          userRetries.delete(alert.id);
+          if (route.basis === SUPER_FIRST_BASIS) superHandoffs.sent(alert.id, recipient, cycleAt);
+          // 어떤 길로든 사용자에게 간 경보는 더 넘기지 않는다(슈퍼 시계가 남아 두 번째 글이 나가는 것을 막는다).
+          else if (recipient === USER_RECIPIENT) superHandoffs.markHandedOff(alert.id);
           if (!alertRecipients.has(alert.id)) {
             alertRecipients.set(alert.id, recipient);
           }
@@ -1073,13 +1601,19 @@ export async function runWatch({
         } catch (error) {
           target = `${recipient} 전달 실패(${error.message})`;
           if (isNotificationHold(error)) {
-            held = true;
+            held = error;
             pendingAlerts.set(alert.id, alert);
             target = `${recipient} 알림 미룸(${error.message})`;
           } else if (error.delivery === "sent") {
             alertRecipients.set(alert.id, recipient);
             deliveredRecipients.add(recipient);
-          } else if (error.delivery === "not-sent" && failureRecipient && recipient !== failureRecipient && recipient !== USER_RECIPIENT) {
+            // 슈퍼 화면에는 들어갔고 영수증만 실패했다: 전달로 본다. 15분 시계를 걸고 장부 행도 전달로 남겨 재시작 때 첫 시각을 복원한다.
+            if (route.basis === SUPER_FIRST_BASIS) {
+              superHandoffs.sent(alert.id, recipient, cycleAt);
+              delivered = true;
+            }
+          } else if ((error.delivery === "not-sent" || (route.basis === SUPER_FIRST_BASIS && error.delivery !== "sent"))
+            && failureRecipient && recipient !== failureRecipient && recipient !== USER_RECIPIENT) {
             const escalation = {
               id: `delivery-failed:${alert.id}:${recipient}`,
               kind: "전달실패",
@@ -1094,50 +1628,70 @@ export async function runWatch({
             let escalationTarget = failureRecipient;
             let escalationDelivered = false;
             try {
-              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`);
+              // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게). 키·창은 기존대로 없다.
+              // 원 경보 id와 글 장부 id도 넘겨, 풀리면 이 글도 '✅ 해결됨'으로 고친다.
+              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, undefined, undefined, undefined,
+                undefined, alert.id, undefined, undefined,
+                alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), `alert:${alert.id}:${cycleAt}`,
+                route.basis === SUPER_FIRST_BASIS && failureRecipient === USER_RECIPIENT);
               escalationDelivered = true;
               alertRecipients.set(alert.id, failureRecipient);
               deliveryFailures.set(alert.id, escalation);
               deliveredRecipients.add(failureRecipient);
+              // 같은 경보가 다른 길로 kyle에게 갔다: 슈퍼 15분 넘김은 끝난 것으로 친다(두 번째 글 방지).
+              if (failureRecipient === USER_RECIPIENT) {
+                superHandoffs.handOffDone(alert.id, cycleAt);
+                escalatedToUser = true;
+              }
             } catch (escalationError) {
               escalationTarget = `${failureRecipient} 전달 실패(${escalationError.message})`;
+              // 슈퍼 먼저였던 경보는 사용자 대체까지 실패해도 사라지지 않게 다음 주기에 같은 글로 다시 시도한다.
+              if (route.basis === SUPER_FIRST_BASIS && failureRecipient === USER_RECIPIENT) {
+                userRetries.set(alert.id, {alert, route, escalation,
+                  message: `${escalationMessage} → ${failureRecipient}`,
+                  targetRoles: alert.dialogRoles ?? (alert.role ? [alert.role] : undefined)});
+              }
             }
             recordAlert(record, escalation, failureRecipient, escalationDelivered);
             print(`${escalationMessage} → ${escalationTarget}`);
           }
         }
       }
-      recordAlert(record, {...alert,route,held}, recipient ?? null, delivered);
+      // 사용자에게 상신한 경보는 원장 행에 표시해 재시작 뒤에도 슈퍼 15분 넘김을 다시 하지 않는다(seedAlertState).
+      // 슈퍼에게 보낸 행에는 사고 시각(since)을 함께 저장한다: 재시작 때 메모리 장부와 같은 값으로 복원한다.
+      const since = route.basis === SUPER_FIRST_BASIS ? superHandoffs.sinceOf(alert.id) : undefined;
+      const rowRoute = {...route, ...(since !== undefined ? {since} : {}),
+        ...(escalatedToUser ? {escalatedTo: USER_RECIPIENT} : {})};
+      if (held) recordHeld({...alert, route: rowRoute}, recipient, held.code);
+      else recordAlert(record, {...alert, route: rowRoute}, recipient ?? null, delivered);
       if (!held && recipient !== USER_RECIPIENT && userNotify && (alert.level === "RED" || alert.kind === "죽음")) {
-        const notifyError = notifyUser(message, spawn, {kind: "alert", ring: true, overlap: true, key: `alert:${alert.id}:${alert.level ?? ""}:겹알림`, work: workOfAlert(alert), tagRepo: repoOf(alert), dedupWindowMs: ALERT_DEDUP_WINDOW_MS}).error;
+        const notifyError = notifyUser(message, spawn, {...notifyHome, kind: "alert", ring: true, overlap: true, key: `alert:${alert.id}:${alert.level ?? ""}:겹알림`, work: workOfAlert(alert), tagRepo: repoOf(alert), dedupWindowMs: ALERT_DEDUP_WINDOW_MS}).error;
         if (notifyError) target += `; 사용자 알림 실패(${notifyError})`;
       }
       print(`${message} → ${target}`);
     }
     for (const alert of changes.absorbed) {
       alertRecipients.delete(alert.id);
+      userRetries.delete(alert.id);
       deliveryFailures.delete(alert.id);
       pendingNudges.delete(alert.id);
       pendingAlerts.delete(alert.id);
       // 감독 멈춤 1단이 2단으로 올라간 것: 풀린 게 아니므로 '해소됨'을 찍지 않는다. 다만 열린 경보로 남지 않게
       // escalatedTo를 붙여 닫힘 기록만 남긴다(대시보드는 마지막 기록이 resolved면 닫힌 것으로 센다).
-      if (alert.kind === "놀고 있음" && sourceIds.has(`${alert.id}:상위`)) recordAlert(record, {...alert, escalatedTo:`${alert.id}:상위`}, null, false, true);
+      // 세션 죽음에 흡수된 경보도 같다: 역할이 돌아와 종료 의심이 풀려도 앞 경보가 현황에 열린 채 남지 않게 한다.
+      const escalatedTo = alert.kind === "놀고 있음" && sourceIds.has(`${alert.id}:상위`) ? `${alert.id}:상위` : `death:${alert.session}`;
+      recordAlert(record, {...alert, escalatedTo}, null, false, true);
+      closeUserPosts(alert, closedPostText(alert, escalatedTo));
     }
     for (const alert of changes.resolved) {
       if (alert.kind === "전달실패") continue;
       deliveryFailures.delete(alert.id);
+      userRetries.delete(alert.id);
       pendingNudges.delete(alert.id);
       pendingAlerts.delete(alert.id);
       if (alert.kind === "감시AI오류") { recordAlert(record,alert,null,false,true); }
       // 사용자에게 새 글로 올라갔던 경보가 풀리면 그 글을 '✅ 해결됨'으로 고친다(새 글 아님). 글을 못 찾으면 아무것도 보내지 않는다.
-      // 프로세스 경보의 글은 사고 키로 장부에서 되찾는다(재시작으로 메모리의 연결이 사라져도 고친다).
-      const posted = userPosts.get(alert.id)
-        ?? (alert.kind === "프로세스" && hasUserPost(processPostKey(alert)) ? {post: processPostKey(alert)} : null);
-      if (posted) {
-        userPosts.delete(alert.id);
-        notifyUser(`[감시sh ${clockTime(cycleAt)}] 해결됨 — ${resolvedBody(alert)}`, spawn, {kind: "alert-resolved", work: posted.work, tagRepo: posted.repo, systemFallback: false,
-          decision: {id: posted.post, edit: `[감시sh ${clockTime(cycleAt)}] ✅ 해결됨 — ${resolvedBody(alert)}`}});
-      }
+      closeUserPosts(alert, `해결됨 — ${resolvedBody(alert)}`, `✅ 해결됨 — ${resolvedBody(alert)}`);
       if (alert.kind === "감시AI오류") continue;
       const recipient = deliverResolution({
         alert,
@@ -1149,14 +1703,51 @@ export async function runWatch({
       });
       if (recipient) deliveredRecipients.add(recipient);
     }
-    // 보류됐던 1단 알림 재시도: 경보가 아직 열려 있는 동안만. 전달되면 그때 기록한다.
-    for (const [id, alert] of heldNudges) {
-      if (observationError || !sourceIds.has(id)) { pendingNudges.delete(id); continue; }
-      const delivered = sendIdleNudge(alert);
-      if (delivered) alertRecipients.set(id, alert.role);
-      recordAlert(record, {...alert, held:pendingNudges.has(id),
-        route:{recipient:alert.role, basis:'본인'}}, alert.role, delivered);
+    // 슈퍼 먼저 전송이 막혀 사용자에게 대신 보내려다 실패한 경보는 다음 주기부터 같은 글로 다시 보낸다. 실패하는 동안 원장 기록은 늘리지 않는다.
+    for (const [id, held] of heldFallbacks) {
+      if (!sourceIds.has(id)) userRetries.delete(id);
+      if (!sourceIds.has(id) || userRetries.get(id) !== held) continue;
+      try {
+        sendAlert(USER_RECIPIENT, held.message, undefined, undefined, undefined, undefined, id, undefined,
+          undefined, held.targetRoles, `alert:${id}:${cycleAt}`, true);
+      } catch { continue; }
+      userRetries.delete(id);
+      alertRecipients.set(id, USER_RECIPIENT);
+      deliveryFailures.set(id, held.escalation);
+      deliveredRecipients.add(USER_RECIPIENT);
+      superHandoffs.handOffDone(id, cycleAt);
+      recordAlert(record, held.escalation, USER_RECIPIENT, true);
+      recordAlert(record, {...held.alert, route: {...held.route, escalatedTo: USER_RECIPIENT}}, USER_RECIPIENT, true);
+      print(`${held.message} → ${USER_RECIPIENT}(재시도)`);
     }
+    // 슈퍼에게 간 경보가 15분 안에 풀리지 않았거나 슈퍼 세션이 없어졌으면 kyle(+비서 사본)에게 경보당 한 번 넘긴다.
+    // 원장을 못 읽은 주기에도 메모리 장부와 이번 주기에 관찰한 경보로 판정한다. 이월한 경보와 관찰 자체가 없는 주기는 넘기지 않는다.
+    handOffSuperFirst({handoffs: superHandoffs, now: cycleAt, print,
+      openAlerts: () => observedAlerts(nextAlerts, carriedOver),
+      aliveSuper: name => (routeLive == null ? null : routeLive.has(`kadan-${name}`)),
+      send: (alert, note, post) => {
+        const sent = sendAlert(USER_RECIPIENT,
+          `[감시sh ${clockTime(cycleAt)}] ${formatAlertBody(alert, cycleAt)}\n${note}`,
+          post, workOfAlert(alert), repoOf(alert), alert.kind, alert.id,
+          alert.holdCode, alert.level, alert.dialogRoles ?? (alert.role ? [alert.role] : undefined), post, true);
+        // kyle이 이미 받았다(던지지 않고 돌아옴): 같은 경보의 대체 재시도는 끝낸다. 경보 수명당 kyle 1통.
+        userRetries.delete(alert.id);
+        return sent;
+      },
+      record: (alert, state, {basis, post}) => {
+        alertRecipients.set(alert.id, USER_RECIPIENT);
+        const why = basis === SUPER_HANDOFF_BASIS ? "15분 넘김" : "슈퍼 부재 넘김";
+        const route = {recipient: USER_RECIPIENT, basis, skipped: [`${state.superRole}(${why})`], post};
+        recordAlert(record, {...alert, route}, USER_RECIPIENT, true);
+      }});
+    // 보류됐던 1단 알림 재시도: 경보가 아직 열려 있는 동안만. 전달되면 그때 기록한다.
+    // 읽기 실패 순회에는 건너뛰기만 한다: 버리면 이어지는 경보라 새로 알릴 것에도 안 잡혀 본인 알림이 영영 빠진다.
+    for (const [id, alert] of heldNudges) {
+      if (!sourceIds.has(id)) { pendingNudges.delete(id); continue; }
+      if (observationError) continue;
+      sendIdleNudge(alert, true);
+    }
+    for (const id of heldReasons.keys()) if (!pendingAlerts.has(id) && !pendingNudges.has(id)) heldReasons.delete(id);
     lap('alerts');
     if (mailWatch && !observationError) {
       for (const role of mailDelivered) deliveredRecipients.add(role);
@@ -1217,12 +1808,18 @@ export async function runWatch({
       } catch (error) { console.error(`감시 주기 기록 실패: ${error.message}`); }
     }
     lastCycleAt = cycleAt;
+    workedMs = finished - began;
     lockFailures = 0;
     } catch (error) {
       watchMetric(metrics, 'sample');
-      if (!isDatabaseBusy(error)) throw error;
+      // 주기 도중 조회 캐시가 다시 만들어진 것도 원인이 식별된 실패다. 다음 주기는 새 손잡이로 읽는다. 연속 횟수는 잠금과 함께 센다.
+      const changed = isWatchViewChanged(error);
+      if (!changed && !isDatabaseBusy(error)) throw error;
+      // 건너뛴 순회는 lastCycleAt을 옮기지 않으므로 그 순회가 일한 시간도 더해 둔다.
+      if (began !== null) workedMs += measure() - began;
       lockFailures++;
-      print(`[watch] 원장 잠금으로 이번 주기를 건너뜀 (${lockFailures}/3): ${error.message}`);
+      const why = changed ? "감시 조회가 다시 만들어져" : "원장 잠금으로";
+      print(`[watch] ${why} 이번 주기를 건너뜀 (${lockFailures}/3): ${error.message}`);
       if (lockFailures >= 3) throw error;
     }
     // 재사용 자료를 대기 동안 붙잡아 두지 않는다(기존처럼 주기가 끝나면 버릴 수 있게).
@@ -1230,6 +1827,8 @@ export async function runWatch({
     try {await sleep(intervalMs,signal);}
     catch(error) {if(!signal?.aborted)throw error;}
   }} finally {
+    signal?.removeEventListener("abort", closeHierarchyChanges);
+    hierarchyChanges?.close();
     watchMetric(metrics, 'stop');
     queuedAI.clear();
     try {

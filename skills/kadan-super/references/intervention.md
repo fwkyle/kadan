@@ -19,7 +19,7 @@ watch의 AMBER·RED는 작업 이상을 확인할 입력 신호다. 화면·PID�
 답에는 다음 같은 유형을 일반감독이 처리할 공통 기준과 실제 예외를 남긴다. 구체적인
 위임은 [일반감독의 결정 범위](../../kadan-conductor/references/operating-contract.md#일반감독의-결정-범위)를 따른다.
 
-`kadan send <판>-감독 "답 <판> <카드>: 결정 / 이유 / 다음 행동"`
+`kadan mail <판>-감독 "답 <판> <카드>: 결정 / 이유 / 다음 행동"`
 
 - 감독 질문을 사용자에게 올리는 것은
   `../../kadan-conductor/references/tiki-taka.md`의 "감독의 질문 사다리" 5) 목록과,
@@ -28,7 +28,7 @@ watch의 AMBER·RED는 작업 이상을 확인할 입력 신호다. 화면·PID�
   쓰고 감독에게도 "사용자에게 올림"이라고 한 줄 보낸다. 감독의 질문은 우편으로만 온다.
   카드 메모(`card note --kind question`)는 기록이라 알림이 없으니 그것을 질문으로 기다리지 않는다.
 - 답 없이 방치하지 않는다. 질문 받은 주기 안에 답 또는 "보류 이유"를 보낸다.
-- 원장에는 이 우편이 `send` 줄로 남으므로 `wall` 우편함에서 `by=슈퍼감독`으로 보인다.
+- 원장에는 이 우편이 `send` 줄로 남으므로 대시보드(`kadan dashboard`) 우편함에서 `by=슈퍼감독`으로 보인다.
 - watch의 작업 이상·전달실패 상신은 별개이며 기존 규칙을 그대로 따른다.
 
 ## 반복 검증 판정 (AMBER의 "반복 검증 위험"을 재는 표, 2026-09-02 이식)
@@ -64,18 +64,20 @@ watch의 AMBER·RED는 작업 이상을 확인할 입력 신호다. 화면·PID�
 
 > 아래 표의 **화면 신호 낱말은 코드 목록 `src/watch-stop-phrases.mjs`(`STOP_PHRASES`)가 원본**이다. 감시기의 작업자·감독 감시가 같은 목록을 쓰며,
 > 표는 목록의 `id`를 괄호로 참조한다. 낱말을 더하거나 바꿀 때는 목록을 먼저 고치고 이 표의 처방을 맞춘다(`tests/watch-stop-phrases.test.mjs`가 어긋남을 잡는다).
-> 감시기는 목록에 걸리면 `행동`에 따라 움직인다: `auto-resume`(429 자동 재개), `alert-supervisor`(직속 감독 경보), `replace-runner`(실행기 교체 필요 — 같은 세션 재시도 금지).
+> 감시기는 목록에 걸리면 `행동`에 따라 움직인다: `auto-resume`(429 자동 재개), `alert-supervisor`(직속 감독 경보), `replace-runner`(실행기 교체 필요 — 같은 세션 재시도 금지). `auto-select`는 Claude 계정 창 하나에만 쓴다(정해진 선택지를 기본 세대당 1회, 같은 세대라도 직전 `accepted` 뒤 다른 `(from, to)` 전환이 새로 뜰 때마다 그 전환에 대해 1회 허용).
 
 | 화면 신호 | 뜻 | 처방 | 하면 안 되는 것 |
 |---|---|---|---|
 | `429`, `rate limit`, `exceeded retry limit` (`rate-limit-429`·`rate-limit-text`·`rate-limit-terminal`) | 호출 제한 후보 — 에이전트 실행기와 작업 중 외부 API를 구분 | 일반감독이 해당 호출만 보류·읽기 진단, 새 근거의 제한된 복구는 공통 기준 적용 | 원인 단정, 같은 근거 재호출, 새 ID 순회, 무단 계정·비용 변경 |
-| `You've hit your … limit` (일일·주간·사용 한도, `usage-limit`) | 실제 한도로 멈춤 — 자동 재개 안 함(행동 `report`) | 경보에 대체 후보 명령 한 줄이 붙으면 맡긴 감독이 감독 지침의 한도 교대 절차(후임 시작 → 폴더·브랜치 확인 → 선임 stop)대로 진행한다. 줄이 없으면 보고 | 같은 세션 재시도(감독 지침 한도 교대 0단계의 이어가기 1회는 예외), 남은 한도 숫자만 보고 미리 교대 |
+| `You've hit your … limit`, `⚠ Usage limit reached · limit resets …`, `⚠ Individual quota reached.` (일일·주간·사용·세션·개인 한도, `usage-limit`) | 실제 한도로 멈춤([실제 멈춤의 뜻](../../kadan-conductor/references/role-templates/reference/conductor-details.md#실제-멈춤의-뜻): 한도 오류 뒤 보낸 입력이 처리되지 않을 때, %·경고·429 글자만으로는 아님) — 자동 재개 안 함(행동 `report`). 감독·슈퍼감독도 화면 끝 구조 판정으로 1회 경보(일반감독→슈퍼감독, 슈퍼감독→`@user`)하고 풀릴 때까지 `놀고 있음`·`감독 관찰AI`를 억제한다 | 작업자·검수자 경보에 대체 후보 명령 한 줄이 붙으면 맡긴 감독이 감독 지침의 한도 교대 절차(후임 시작 → 폴더·브랜치 확인 → 선임 stop)대로 진행한다. 감독·슈퍼감독 한도 경보에는 대체 후보 목록(`fallback.conductor`·`machine.fallback.super`)이 있을 때만 맥락을 이어받는 `kadan swap … --cmd '<후보 실행 명령>'` 한 줄이 붙는다. 상위/사용자가 감독 지침의 [감독·슈퍼감독의 한도 교대](../../kadan-conductor/references/role-templates/reference/conductor-details.md#감독슈퍼감독의-한도-교대)대로 해제 시각·계정 전환을 확인한 뒤 교대한다(감시기는 교대하지 않는다). 후보가 없으면 문구만 간다 | 같은 세션 재시도(감독 지침 한도 교대 0단계의 이어가기 1회는 예외), 남은 한도 숫자만 보고 미리 교대, 감독 한도를 응답장애·놀고 있음으로 오판 |
 | `502`, `unreachable`, `ENOTFOUND`, `stream error`, `Reconnecting...`, `went to sleep mid-response` (`bad-gateway`·`dns`·`stream-error`·`reconnecting`·`sleep-interrupted`·`sse-timeout`·`compact-error`) | 끊김 | 재개 — SKILL.md "끊김을 만나면" 순서 | 새 카드 생성, 무한 재개 |
 | `can't be shown`, `cybersecurity`, `Trusted Access` (`security-filter`) | 안전 필터 차단 — 품질 실패가 아니라 가용성 사건 | 카드 문구에서 공격·위조·적대 어휘를 빼고 재발령. 그래도 막히면 다른 실행기로 교체를 올림 | 카드 failed 처리, 같은 문구 재시도 |
 | `oauth/token`, `Reconnecting 5/5` (`auth-token`·`reconnecting`) | 인증·세션 실패 | 하네스 장애와 실행기 장애를 나눠 확인한 뒤 교체를 올림 | 같은 세션 무한 재연결 대기 |
 | `No API key`, 모델 이름 오류 (`no-api-key`; 모델 이름 오류는 표본이 없어 목록에 아직 없음) | 설정 오류 | 즉시 중단, 정확한 이름으로 다시 세우도록 올림 | 재시도 반복 |
-| `Automatic continue stopped · your login changed or ended`, `Login reached its time limit · Please run /login` (`claude-auto-continue-stopped`·`claude-login-timeout`) | 한도 자동 계속이 로그인 변경으로 멈췄거나 로그인 시간 초과 — 입력 한 번이면 이어가는 상태(교대가 아님). 감시기는 알리기만 한다 | 계정 전환·로그인이 끝났는지 사람에게 확인한 뒤 `kadan claude refresh --nudge --role <역할>`로 한 번 보낸다. 보낸 뒤에도 같은 줄이면 재시도하지 않고 사용자에게 로그인을 올린다 | 감시기·AI의 자동 전송, 같은 줄이 남은 채 반복 전송, 한도 교대로 처리 |
+| `Automatic continue stopped · your login changed or ended`, `Login reached its time limit · Please run /login` (`claude-auto-continue-stopped`·`claude-login-timeout`) | 한도 자동 계속이 로그인 변경으로 멈췄거나 로그인 시간 초과 — 입력 한 번이면 이어가는 상태(교대가 아님). 자동 계속 멈춤 줄에는 감시기가 재개 문구를 같은 멈춤당 1회 보내고(2026-12-07), 안 풀리면 알린다. 로그인 시간 초과 줄은 알리기만 한다 | 계정 전환·로그인이 끝났는지 사람에게 확인한 뒤 `kadan claude refresh --nudge --role <역할>`로 한 번 보낸다. 보낸 뒤에도 같은 줄이면 재시도하지 않고 사용자에게 로그인을 올린다 | AI의 임의 자동 전송(감시기의 같은 멈춤당 1회 재개는 예외), 같은 줄이 남은 채 반복 전송, 한도 교대로 처리 |
 | `Selected model is at capacity` (`model-capacity`) | 모델 용량 초과로 턴이 끊김 — 한도·계정 문제가 아님. 감시기는 자동 재개하지 않고 알리기만 한다 | 맡긴 감독이 그 세션에 이어가라고 다시 보낼지 판단, 되풀이되면 다른 모델·실행기로 교대를 올림 | 알림 없이 풀리기를 기다리며 방치, 한도로 단정 |
+| `This session belongs to another account` 창이 화면 끝에 떠 있음 (`claude-account-switch`) | kyle이 Claude 로그인 계정을 바꿔 그 세션을 어느 계정으로 이을지 묻는 창. 감시기가 4번째 `Continue, and don't ask again for <처음> → <지금>`이 있으면 4번째(대화를 복사하지 않고 원래 대화를 새 계정으로 이어 가며 그 방향을 영구 저장), 없으면 `Copy to <지금 계정> and continue`를 기본 세대당 1회 자동 선택하며, 같은 세대라도 직전 `accepted`(또는 `result-unconfirmed`) 뒤 다른 `(from, to)` 전환이 새로 뜰 때마다 그 전환에 대해 1회 허용한다(`A→B→A` 왕복 포함; 그 밖의 `failed`·`skipped`·`interrupted`는 차단). 직전과 같은 `(from, to)`는 감시기의 "창 없음" 관찰이 직전 `accepted`보다 60분 이상 뒤일 때만 1회 허용한다. 어느 선택지든 대화 기록·읽은 파일이 새 계정에 공유된다. 끄기 `$KADAN_HOME/account-copy.off`(키마다 확인해 진행 중이어도 다음 키부터 멈춘다) — 단 4번째로 저장된 방향은 창이 다시 뜨지 않아 이 파일로 되돌릴 수 없다. 안 됐을 때만 `선택창` 경보를 낸다 | 경보를 받으면 사람이 그 창에서 직접 고른다(`kadan attach <역할>`). 개인↔회사 계정 전환이면 계정을 바꾸기 전에 끄기 파일을 둔다 | 그 창에 우편·지시·nudge 보내기(기본 선택이 `Exit Claude Code`다), 대신 눌러 주기 |
+| `❯` 선택 목록 + 바닥 줄 `Enter to confirm · Esc to exit\|cancel`이 화면 끝에 2주기 넘게 있음 (`choice-dialog`) | 사람의 선택을 기다리는 창(`/model`·`/resume` 목록, 로그인 방식 선택 등). 감시기는 알리기만 하고 키를 보내지 않는다 | 사람이 창에서 고르거나 닫는다 | 그 창에 우편·지시 보내기, 무진행으로 오판 |
 | 폴더 신뢰·명령 허용 창 뒤로 출력 정지 | 사람 승인 대기 | 승인 창임을 실측 → 그 판·그 CLI에 사전 신뢰 설정 → 재기동. `dispatch-wait.md` 2단계대로 자동 통과 금지 | 무진행으로 오판, 사람이 대신 눌러주고 원인 기록 안 함 |
 | 오류 없음, 화면은 도는데 카드가 제자리 | 논리 교착 | 판 감독에게 무엇을 기다리는지 한 번 묻고 답을 원장과 대조 | 화면 활동만 보고 정상 판정 |
 | 오류 없음, 도구 실행 줄 없음, 카드 진행 정상 | 정상 장고 | 개입하지 않는다 | 재주입, 정체 상신 |

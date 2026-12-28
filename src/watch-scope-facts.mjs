@@ -1,4 +1,5 @@
 // Why: 현재 감시 카드와 열린 업무에 필요한 책임 사실만 같은 수집에서 보관한다.
+import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {ownerGenerations} from './owner-generation.mjs';
 import {withEffectiveOwner} from './handover-state.mjs';
 import {taskIdentity} from './task-identity.mjs';
@@ -29,7 +30,8 @@ function effectiveRole(store, card) {
   return role;
 }
 
-export function captureWatchScopeFacts(store, cards, works, rawEntries) {
+// 원장이 10배여도 업무 주인은 확정 인계 목록에서, 카드 담당은 카드별 상태표에서 구한다.
+export function captureWatchScopeFacts(store, cards, works, transfers) {
   if (!store) return null;
   const facts = {cards:new Map(), bounds:new Map(), covered:new Set(), sent:new Set(),
     inputs:cards.map(card => [card, ...cardFields.map(field => card[field])])};
@@ -50,7 +52,7 @@ export function captureWatchScopeFacts(store, cards, works, rawEntries) {
   const sent = store.prepare('SELECT 1 FROM watch_work_sent WHERE task_key=?');
   for (const work of works ?? []) {
     if (work.status !== 'open') continue;
-    const current = withEffectiveOwner(work, rawEntries);
+    const current = withEffectiveOwner(work, transfers);
     includeRole(current.owner);includeRole(current.turnOwner);
     for (const execution of work.executions) {
       facts.covered.add(execution.key);
@@ -66,11 +68,14 @@ export function rememberWatchScopeFacts(entries, cards, facts) {
 
 export function watchScopeFacts(entries, cards) {
   const found = snapshots.get(entries);
-  return found?.length === entries.length && found.cards === cards && sameWatchCards(found.facts, cards)
+  // 손잡이는 길이가 없다(둘 다 undefined로 같다). 기억한 수집이 없는 경우를 먼저 가른다.
+  return found && found.length === entries.length && found.cards === cards && sameWatchCards(found.facts, cards)
     ? found.facts : null;
 }
 
 export function watchScopeGenerations(entries, facts) {
+  const bounds = watchLedgerHandle(entries)?.facts.bounds;
+  if (bounds) return bounds;
   if (!facts) return ownerGenerations(entries);
   let fallback;
   return {isPreviousAt(role, at) {

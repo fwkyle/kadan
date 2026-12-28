@@ -54,7 +54,7 @@ test('실측 agy 한도 화면 고정본: 한도 정지(usage-limit, report)로 
   assert.equal(disconnectKind(line), '한도');
   const phrase = phraseOfLine(line);
   assert.deepEqual({id: phrase.id, kind: phrase.kind, action: phrase.action, scope: phrase.scope},
-    {id: 'usage-limit', kind: '한도', action: 'report', scope: ['worker']});
+    {id: 'usage-limit', kind: '한도', action: 'report', scope: ['worker', 'supervisor']});
   assert.equal(STOP_PHRASES.find(p => p.id === 'rate-limit-429').action, 'auto-resume');
   assert.equal(terminal429(REAL_AGY_SCREEN, Date.now()), null, '최종 429 자동 재개 대상 아님');
   assert.equal(anyStopWordInBottom(REAL_AGY_SCREEN), true, '화면 아래 12줄 한도 문구로 일하는 중 오판 방지');
@@ -269,8 +269,8 @@ test('기존 claude·codex 한도 화면 판정은 그대로다(해제 시각 �
   assert.ok(terminal429(`■ Exceeded retry limit, last status: 429 Too Many Requests\n\n${CODEX_COMPOSER}`, now));
 });
 
-test('감독 관찰 경로(SUPERVISOR_ERROR_PATTERN): usage-limit은 작업자 범위라 감독 오류 패턴에 들지 않는다', () => {
-  // claude·codex usage-limit과 같은 규칙: 감독이 작업자 한도 경보 우편을 화면에 띄워도 오탐하지 않도록 작업자 범위만 둔다.
+test('감독 관찰 경로(SUPERVISOR_ERROR_PATTERN): usage-limit은 감독 5분 오류 낱말 패턴에 들지 않는다', () => {
+  // 감독 한도는 화면 끝 구조 판정(currentUsageLimit)으로만 잡는다: 하위 작업자 한도 경보 우편을 화면에 띄워도 5분 오류 오탐이 없어야 한다.
   assert.equal(SUPERVISOR_ERROR_PATTERN.test(REAL_AGY_SCREEN.split('\n').slice(-20).join('\n')), false);
 });
 

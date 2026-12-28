@@ -6,6 +6,7 @@ const notify = () => {
 };
 let accepted = location.href,
   index = Number(history.state?.kadanIndex) || 0,
+  moves = 0,
   restoring = false;
 history.replaceState(
   { ...history.state, kadanIndex: index },
@@ -34,16 +35,18 @@ window.addEventListener("popstate", (event) => {
   accepted = location.href;
   notify();
 });
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
 export function useLocation() {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => location.href,
-  );
+  return useSyncExternalStore(subscribe, () => location.href);
+}
+// 이동 순번. 같은 주소로 다시 이동해도 올라가므로, 주소가 그대로여도 다시 눌렀는지 알 수 있다.
+export function useMoves() {
+  return useSyncExternalStore(subscribe, () => moves);
 }
 let mayLeave: () => boolean = () => true;
 export function setNavigationGuard(guard: () => boolean) {
@@ -57,10 +60,13 @@ export function navigate(
   const url = new URL(to, location.href);
   if (url.origin !== location.origin || url.pathname !== "/") return false;
   if (!bypassGuard && !mayLeave()) return false;
-  if (!replace) index++;
+  // 지금과 같은 주소면 방문 기록을 새로 쌓지 않는다.
+  const stay = replace || url.href === location.href;
+  if (!stay) index++;
+  moves++;
   // 다른 화면으로 옮길 때만 본문이 살짝 겹쳐 넘어간다(2026-10-07 모션). 같은 화면의 필터·페이지 변경은 그대로.
   const changesView = new URL(accepted).hash !== url.hash;
-  history[replace ? "replaceState" : "pushState"](
+  history[stay ? "replaceState" : "pushState"](
     { ...history.state, kadanIndex: index },
     "",
     url,

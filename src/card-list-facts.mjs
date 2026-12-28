@@ -74,7 +74,10 @@ export function advanceListFacts(previous, previousRow, row, now = Date.now(), {
     facts.reopenMax = facts.reopenMax === null ? date(row.at) : Math.max(facts.reopenMax, date(row.at));
   }
   if (row.status === 'hold' && previousRow?.status !== 'hold') facts.lastHoldEntry = {at: row.at};
-  if (first || statusChanged || roleChanged) facts.boundary = {at: row.at};
+  if (first || statusChanged) facts.boundary = {at: row.at};
+  // 담당만 바뀐 줄: 재배정일 수도, 인계 뒤 첫 저장(메모 등)일 수도 있다. 차례 판정(card-turn.mjs)이 인계 시각과 대조하도록
+  // 바로 앞 줄의 시각(after)과 이 줄이 없었을 때의 경계(before)를 함께 남긴다.
+  else if (roleChanged) facts.boundary = {at: row.at, after: previousRow.at, before: facts.boundary.at};
   if (['question', 'answer'].includes(row.noteKind)) {
     facts.dialogue = {at: row.at, revision: row.revision, noteKind: row.noteKind};
   }

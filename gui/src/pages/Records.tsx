@@ -27,7 +27,8 @@ export function MailItem({ mail }: { mail: Mail }) {
       {open && <MailBody mail={mail} />}
       <small>
         {mail.mailId || mail.digest}
-        {mail.replyTo && " · 원본 " + mail.replyTo} · 열람해도 읽음 처리는 하지
+        {mail.replyTo && " · 원본 " + mail.replyTo}
+        {mail.resolvedReason && " · 닫힌 이유: " + mail.resolvedReason} · 열람해도 읽음 처리는 하지
         않습니다.
       </small>
     </details>
@@ -104,6 +105,8 @@ export function Mailbox({ url }: { url: URL }) {
       }
     >("mail?" + url.searchParams),
     data = resource.data;
+  // 자료가 오기 전이나 목록에 없는 역할이어도 주소의 역할은 선택지에 둔다. 없으면 선택칸이 '전체'로 풀려 다음 조회에서 조건이 빠진다.
+  const roles = [...new Set([...(data?.roles || []), url.searchParams.get("mailRole") || ""])].filter(Boolean);
   return (
     <section>
       <h1>우편함</h1>
@@ -121,7 +124,7 @@ export function Mailbox({ url }: { url: URL }) {
             label: "기준 역할",
             options: [
               ["", "전체"],
-              ...(data?.roles || []).map((r) => [r, r] as [string, string]),
+              ...roles.map((r) => [r, r] as [string, string]),
             ],
           },
           {
@@ -143,6 +146,7 @@ export function Mailbox({ url }: { url: URL }) {
               ["waiting", "답변 대기"],
               ["answered", "답변 완료"],
               ["cancelled", "질문 취소"],
+              ["resolved", "답 없이 닫힘"],
             ],
           },
           { name: "mailCard", label: "카드 주소" },
@@ -209,6 +213,8 @@ export function Ledger({ url }: { url: URL }) {
     previousCursor?: string | null;
   }>("ledger?" + url.searchParams),
     data = resource.data;
+  // 새 기록은 맨 위에 끼어들어 화면 순번을 민다. 가장 오래된 기록부터 센 순번은 그대로라 펼친 줄이 유지된다.
+  const fromOldest = data ? data.total - (data.page - 1) * (data.pageSize ?? 50) : 0;
   return (
     <section>
       <h1>활동 기록</h1>
@@ -256,7 +262,7 @@ export function Ledger({ url }: { url: URL }) {
       ) : (
         <>
           {data.items.map((event, i) => (
-            <details key={event.at + event.kind + i}>
+            <details key={[event.at, event.kind, event.target, fromOldest - i].join("|")}>
               <summary>
                 {time(event.at)} · {event.label} · {event.by} → {event.target}
                 <span className="preview">{event.summary}</span>

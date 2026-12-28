@@ -39,10 +39,13 @@ test('login resumes exact conversation/options without a new prompt and repeated
   const f = fixture(); f.setPane(null);
   assert.equal(resumeSecretary(f.deps), 'restored');
   assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].home, f.home, '바닥도 같은 홈에 기록한다');
   assert.match(f.calls[0].cmd, /'resume' 'exact-conversation'/);
   assert.match(f.calls[0].cmd, /model_reasoning_effort=high/);
   assert.match(f.calls[0].cmd, /--dangerously-bypass-approvals-and-sandbox/);
   assert.equal(f.entries.at(-1).roleProfile, 'secretary');
+  // 세션 환경값으로도 프로필을 넘긴다: 넘기지 않으면 tmux 서버 전역 환경에 남은 표시(예: solo)를 물려받아 Stop 훅이 꺼질 수 있다.
+  assert.equal(f.calls[0].roleProfile, 'secretary');
   assert.equal(f.entries.at(-1).secretaryResumeSource, f.context.startDigest);
   assert.equal(resumeSecretary(f.deps), 'reused');
   assert.equal(f.calls.length, 1);

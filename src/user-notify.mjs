@@ -6,18 +6,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome} from './ledger.mjs';
+import {isTestMain} from './test-home-guard.mjs';
 import {effectiveNotifyEnvFile, readDiscordSecrets} from './notify-setting.mjs';
 import {setThread, setArchived, setDecision, readDecisions, readThreads, withThreadLock} from './notify-threads.mjs';
 import {setArchivedSync, botSecrets} from './thread-archive.mjs';
 import {WorkStore} from './work-store.mjs';
 import {buildWorkStatus} from './work-status-message.mjs';
 import {postPolicy} from './notify-policy.mjs';
+import {copyToSecretary} from './secretary-copy.mjs';
 
 export const DISCORD_LIMIT = 2000;
 export const SUPPRESS_NOTIFICATIONS = 4096;
 export const NOTIFY_LOG_FILE = 'notify-log.jsonl';
-const SENDER = new URL('./discord-send.mjs', import.meta.url).pathname;
+const SENDER = fileURLToPath(new URL('./discord-send.mjs', import.meta.url));
 // 경보는 같은 id가 해소됐다가 다시 뜰 수 있어 짧은 창 안에서만 중복으로 본다. 결정·우편 id는 한 번뿐이라 창이 없다.
 export const ALERT_DEDUP_WINDOW_MS = 10 * 60 * 1000;
 export const TOTAL_BUDGET_MS = 12000; // 한 알림 전체의 공통 예산
@@ -110,9 +113,8 @@ function alreadySent(home, key, windowMs, nowMs) {
 // KADAN_TEST_RUN은 제한만 하고 켜는 일이 없어(실제 전송을 허용하는 쪽으로 바꾸지 못한다) 자식에게 상속돼도 안전하다.
 // 켜지는 곳: tests/run.mjs, 그리고 지금 프로세스가 시험으로 보일 때(NODE_TEST_CONTEXT 또는 주 스크립트가 tests/*.test.mjs) 여기서 process.env에 직접.
 export const TEST_REFUSED = 'test-refused';
-const TEST_MAIN = /[\\/]tests[\\/][^\\/]+\.test\.mjs$/;
 export function looksLikeTestProcess(env = process.env, main = process.argv[1]) {
-  return Boolean(env.NODE_TEST_CONTEXT) || (typeof main === 'string' && TEST_MAIN.test(main));
+  return Boolean(env.NODE_TEST_CONTEXT) || isTestMain(main);
 }
 const isLoopbackWebhook = webhook => {
   try { return ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(new URL(webhook).hostname.toLowerCase()); } catch { return false; }
@@ -419,13 +421,15 @@ function decisionSystemMessage(home, decision, message) {
 }
 
 // message: 시스템 알림에 쓰는 짧은 문구. discord: {content, mention} 또는 (사용자ID)=>{content, mention}을 주면 디스코드에는 그 본문을 쓴다.
-// opts: {systemFallback(false면 디코 실패 때 맥 알림으로 대신하지 않음), ring, kind, key, work, workTitle, repo, tagRepo, forumKey, forumTitle, decision, dedupWindowMs, home, env, discord}. work: 업무 키(없으면 기본 #브리핑),
+// opts: {targetRoles(경보가 가리키는 역할들 — 비서뿐이면 비서 우편함 사본 없음, 아래 "비서 우편함 사본"), systemFallback(false면 디코 실패 때 맥 알림으로 대신하지 않음), ring, kind, key, work, workTitle, repo, tagRepo, forumKey, forumTitle, decision, dedupWindowMs, home, env, discord}. work: 업무 키(없으면 기본 #브리핑),
 //   repo: 생략하면 업무 키의 저장소 앞부분. 레포 웹훅(DISCORD_WEBHOOK_URL_<레포>)이 있고 업무 키(또는 forumKey)가 있을 때만 포럼 글로 간다.
 //   tagRepo: 알림 첫머리 `[레포]`에 쓸 이름(생략하면 repo, 그것도 모르면 표시하지 않는다 — 추측 금지). discord 본문을 직접 주면 그쪽이 표시를 책임진다.
 //   forumKey·forumTitle: 업무가 없을 때 쓰는 포럼 글 키와 글 제목(결정의 레포 '결정' 글). decision: {id, edit?, latest?, resolvedContent?} — 요청은 메시지 id를 남기고(보내기 직전 latest()로 현재 상태를 다시 읽어 이미 해결됐으면 resolvedContent로 대신 보내거나 건너뜀), edit 본문이 있으면 남긴 메시지를 고친다.
+// topSupervisor: 놀고 있음 경보가 최상위 감독 것이면 true — 비서 우편함 사본이 없다(secretary-copy.mjs).
+// copyOnlyIfSent: 슈퍼 먼저 경보의 kyle 대체·넘김·재시도 호출이면 true — 알림이 어디로도 못 나갔으면 사본을 남기지 않는다.
 // 반환: {via:'discord'|'system', error, duplicate?, posted?(디코에 새로 올렸을 때만 true), discord:{outcome,reason}|null}
 //   error는 호출 쪽이 쓰던 "시스템 알림 실패 문구"(성공이면 null)다. 디스코드 성공이면 항상 null.
-export function notifyUser(message, spawn, opts = {}) {
+function deliverToUser(message, spawn, opts = {}) {
   const env = opts.env ?? process.env;
   const deadline = Date.now() + (opts.totalMs ?? TOTAL_BUDGET_MS);
   if (env.KADAN_TEST_RUN) process.env.KADAN_TEST_RUN = env.KADAN_TEST_RUN; // 제한만 하는 표시라 옮겨도 안전하다
@@ -502,5 +506,15 @@ export function notifyUser(message, spawn, opts = {}) {
   const sysMessage = decisionSystemMessage(home, opts.decision, message);
   if (sysMessage === null) return {...result, via: 'discord', discord: result.discord ?? {outcome: 'resolved-skip', reason: '이미 해결됨'}};
   result.error = systemNotify(tagged(sysMessage), spawn, env);
+  return result;
+}
+
+// 사용자에게 새 경보가 나가면 비서 우편함에도 사본 1통(secretary-copy.mjs). deferSecretaryCopy: 사본 저장을 부른 쪽이 원 기록을 쓴 뒤로 미룬다
+// (결과의 secretaryCopy()를 부른다. 사본 실패·지연이 원 기록을 막지 않게).
+export function notifyUser(message, spawn, opts = {}) {
+  const result = deliverToUser(message, spawn, opts);
+  const copy = () => { try { copyToSecretary(message, opts, result, {home: opts.home ?? ledgerHome()}); } catch { /* 홈 해석 실패도 원 경보를 바꾸지 않는다 */ } };
+  if (opts.deferSecretaryCopy === true) return {...result, secretaryCopy: copy};
+  copy();
   return result;
 }

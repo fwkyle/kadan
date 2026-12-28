@@ -13,6 +13,7 @@ import {appendLedger, readSystemLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {DASHBOARD_BUILD_COMMAND} from '../src/dashboard-static.mjs';
+import {TABLE} from './helpers/runner-table.mjs';
 
 const tmp = prefix => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
@@ -80,7 +81,7 @@ test('정상: 막힘이 없으면 종료 코드 0이고 정상·해당 없음만
   const report = runDoctor(w.deps);
   assert.equal(report.exitCode, 0);
   assert.deepEqual(report.checks.filter(c => !['ok', 'na'].includes(c.state)), []);
-  assert.equal(report.checks.length, 11, '기본이 아닌 홈이라 11개가 모두 보인다');
+  assert.equal(report.checks.length, 12, '기본이 아닌 홈이라 12개가 모두 보인다');
   assert.equal(byId(report, 'dashboard-build').state, 'ok');
   assert.equal(byId(report, 'secretary-checkpoint').state, 'na');
   assert.match(renderDoctor(report), /대시보드 화면 \| 정상 \| .+ \| -/);
@@ -120,6 +121,28 @@ test('복원 잠금이 남아 있으면 주의로 경로만 보이고 지우지 
   assert.ok(fs.existsSync(lock), 'doctor는 잠금을 지우지 않는다');
 });
 
+test('관계표 등록 잠금 파일이 남아 있으면 주의로 경로를 보이고 지우지 않으며, 없으면 정상·관계표 모르면 해당 없음', () => {
+  const w = world();
+  assert.equal(byId(runDoctor(w.deps), 'hierarchy-lock').state, 'na', '관계표가 아직 등록되지 않았다');
+  const tableDir = path.join(w.root, 'table');
+  fs.mkdirSync(tableDir);
+  const hierarchyPath = path.join(tableDir, 'hierarchy.json');
+  fs.writeFileSync(hierarchyPath, '{}');
+  appendLedger({kind: 'hierarchy-loaded', by: 'watch', path: hierarchyPath, t: new Date().toISOString()}, w.home);
+  assert.equal(byId(runDoctor(w.deps), 'hierarchy-lock').state, 'ok');
+  const lock = path.join(tableDir, 'hierarchy-register.lock');
+  fs.writeFileSync(lock, '');
+  const before = snapshot(w.root);
+  const report = runDoctor(w.deps);
+  const row = byId(report, 'hierarchy-lock');
+  assert.equal(row.state, 'warn');
+  assert.ok(row.reason.includes(lock), '경로를 보인다');
+  assert.match(row.fix, /잠금 파일을 직접 지운다/);
+  assert.equal(report.exitCode, 0, '주의는 종료 코드를 바꾸지 않는다');
+  assert.ok(fs.existsSync(lock), 'doctor는 잠금을 지우지 않는다');
+  assert.deepEqual(snapshot(w.root), before, '읽기 전용');
+});
+
 test('비서가 claude면 체크포인트는 해당 없음, codex인데 파일이 없으면 상태에 따라 주의/막힘', () => {
   const claude = world();
   startEntry(claude.home, 'claude --model x');
@@ -149,6 +172,24 @@ test('체크포인트가 맞으면 정상이다(복원 판정과 같은 함수�
     version: 1, startDigest: startDigest(stored), transcript, conversation: 'conv-1', cwd: w.home,
     command: "'codex' 'resume' 'conv-1'"}));
   assert.equal(byId(runDoctor(w.deps), 'secretary-checkpoint').state, 'ok');
+});
+
+// 비서 자리 실행기 고정을 푼 직후의 운영 상태: 비서 자리는 codex 값, 실제 비서는 agy(체크포인트 version 2).
+// 자리의 실행기가 비서와 달라도 점검은 새로 실패하지 않는다(자리 값은 같은 실행기일 때만 쓰이고, 다르면 안내만 한다).
+test('비서 자리가 codex이고 비서가 agy여도 체크포인트·설정 점검은 정상이다', () => {
+  const w = world({settings: false});
+  fs.writeFileSync(path.join(w.home, 'runner-settings.json'), JSON.stringify({version: 1, revision: 1, activePreset: 'p',
+    presets: {p: {roles: {secretary: {runner: 'codex', model: 'gpt-test', effort: 'medium'}}}}, runners: TABLE}));
+  const agy = 'agy --model gemini-test-high --dangerously-skip-permissions';
+  const conversation = '0197aaaa-1111-4222-8333-444455556666';
+  startEntry(w.home, agy);
+  const stored = readSystemLedger(w.home).find(e => e.kind === 'start');
+  fs.writeFileSync(path.join(w.home, 'secretary-resume.json'), JSON.stringify({version: 2, startDigest: startDigest(stored),
+    cwd: w.home, harness: 'agy', conversation, command: `${agy} --conversation ${conversation}`}));
+  const report = runDoctor(w.deps);
+  assert.equal(byId(report, 'secretary-checkpoint').state, 'ok');
+  assert.equal(byId(report, 'settings').state, 'ok');
+  assert.equal(report.blocked, 0);
 });
 
 test('디코 미설정은 해당 없음, 디코 설정 오류는 주의다', () => {
@@ -370,7 +411,7 @@ test('CLI: kadan doctor --json은 격리 홈에서 JSON을 내고, 막힘이 있
   const before = snapshot(root);
   const run = spawnSync(process.execPath, [cli, 'doctor', '--json'], {env, encoding: 'utf8', timeout: 30000});
   const json = JSON.parse(run.stdout);
-  assert.equal(json.checks.length, 11);
+  assert.equal(json.checks.length, 12);
   assert.equal(json.checks.find(c => c.id === 'base').state, 'blocked', '세션이 하나도 없다');
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.deepEqual(snapshot(root), before, '홈과 사용자 폴더의 데이터·상태가 같다');

@@ -1,4 +1,5 @@
 // 보내기 직전 점검(guardedSend)과 편지 카드 첨부·미리보기 (HW-3-impl: cli.mjs에서 옮김)
+import { hasLegacyCorrupt } from './ledger-domains.mjs';
 import { findDoneMarkers } from "./done-marker.mjs";
 import { taskIdentity } from "./task-identity.mjs";
 import { assertWritable, storageTransaction } from "./storage.mjs";
@@ -10,10 +11,13 @@ import {
 import { composeMailInstructions } from "./mail-instructions.mjs";
 import { mailHeaderLine } from "./mail-header.mjs";
 import { CardStore } from "./card-store.mjs";
+import { WorkStore } from "./work-store.mjs";
 import { resolveWorkMail } from "./work-mail.mjs";
-import { inspectCardSendIdentity } from "./ai-identity.mjs";
-import { inspectDispatchRunnerGuard } from "./dispatch-runner-guard.mjs";
+import { inspectCardSendIdentity, launchIdentityOf } from "./ai-identity.mjs";
+import { effectiveCardRole } from "./handover-state.mjs";
+import { inspectDispatchRunnerGuard, resolveGuardPreset } from "./dispatch-runner-guard.mjs";
 import { readSettings } from "./runner-settings.mjs";
+import { assertNotSoloDispatch, assertNotSoloLinkedMail } from "./solo-guard.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -48,27 +52,41 @@ export function guardedSend({
   source,
   allowOldRunner,
   env = process.env,
+  // 원장·우편 본문·역할 지침 설정이 있는 홈. 비었으면 본문 첫 줄에서 푼다. 아래 세 기본값도 이 홈을 쓴다(따로 풀면 기본 홈에 적힌다).
+  home,
   recordedPid: expectedPid,
-  record = appendLedger,
-  readEntries = readLedger,
-  saveBody = saveMailBody,
+  record = entry => appendLedger(entry, home),
+  readEntries = () => readLedger(home),
+  snapshot = null,
+  saveBody = (bodyDigest, body) => saveMailBody(bodyDigest, body, home),
+  // 묶음 전송(kadan solo mail)만 준다. 주지 않으면 원장 줄·판정·출력이 예전과 같다.
+  // batchId: 같은 묶음의 send 줄에 적는 선택 칸. targetCheck(entries, owner): 이 함수가 읽은 원장으로 받는 세대를 다시 맞춰 보고,
+  // 달라졌으면 던진다(바닥 PID 대조 바로 앞).
+  batchId,
+  targetCheck,
 }) {
-  assertWritable(env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome());
+  home = home||env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
+  assertWritable(home);
   if (typeof notificationOnly !== 'boolean') throw new Error('notificationOnly는 boolean이어야 합니다');
   if (taskId != null && (typeof taskId !== "string" || !/^\S+$/.test(taskId))) {
     throw new Error("taskId는 공백 없는 한 덩어리여야 한다");
   }
   if(raw&&mailContext?.expectReply)throw new Error('--raw는 원문 보존 옵션이므로 --expect-reply와 함께 사용할 수 없습니다');
   if(taskId!=null&&mailContext?.replyFinal)throw new Error('최종 답변은 --task 발령과 함께 사용할 수 없습니다');
-  const home=env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
   const by=resolveLedgerBy({source,env});
   // 이번 시도의 읽기 결과만 공유한다. 전송 직전 생존·답장 수신자 확인은 따로 한다.
+  // snapshot(send-snapshot.mjs): 부르는 쪽이 이미 읽은 값. 그 뒤에 붙은 줄을 여기서 확인해, 세대 교체·인계·우편 상태 변경이
+  // 끼었으면 전체를 다시 읽는다(#311 F2). 주지 않으면 예전처럼 새로 읽는다.
   let entries;
-  try { entries = readEntries(); }
-  catch (error) { entries = [{broken:`원장 읽기 실패: ${error.message}`}]; }
+  let readFailed = false;
+  snapshot?.refresh();
+  try { entries = snapshot ? snapshot.entries : readEntries(); }
+  catch (error) { readFailed = true; entries = [{broken:`원장 읽기 실패: ${error.message}`}]; }
   let cards;
-  const resolveReplyContext=(snapshot)=>{
-    const resolved=resolveWorkMail(home,{...mailContext,taskId,by,role},snapshot);
+  const readCards=()=>snapshot?snapshot.cards:new CardStore(home).listSummaries();
+  const readWorks=()=>snapshot?snapshot.works:new WorkStore(home).listLatest();
+  const resolveReplyContext=(read)=>{
+    const resolved=resolveWorkMail(home,{...mailContext,taskId,by,role},read);
     if (resolved.currentRecipient && resolved.currentRecipient !== role) {
       const error=new Error(`답장 수신 책임자가 ${role}에서 ${resolved.currentRecipient}(으)로 변경되었습니다. inbox read로 현재 주소를 확인하세요`);
       error.code='KADAN_MAIL_RECIPIENT_CHANGED';error.delivery='not-sent';
@@ -77,13 +95,21 @@ export function guardedSend({
     return resolved;
   };
   if(mailContext?.replyTo||mailContext?.replyFinal||mailContext?.expectReply){
-    cards=new CardStore(home).listSummaries();
-    mailContext=resolveReplyContext({cards,entries});
+    cards=readCards();
+    // 읽기에 실패했으면 snapshot이 비어 있다. 넘기면 같은 원장을 한 번 더 훑으므로 이미 얻은 값을 준다.
+    mailContext=resolveReplyContext(snapshot&&!readFailed?snapshot:{cards,entries});
   }
   const mailId=randomUUID();
   const originalTaskId=taskId;
+  // 두 번째 문: 배정 입구가 먼저 막지만, 배정과 전송 사이에 받는 이름이 자유 세션(solo)으로 바뀌었으면 여기서 보내지 않는다.
+  // 이미 읽은 원장만 본다(추가 읽기 없음). 일반 우편(taskId 없음)은 거치지 않는다.
+  if (taskId != null) assertNotSoloDispatch(entries, role);
+  // 발령이 아닌 우편도 최종 연결 값으로 본다: 답장(--reply-to)이 물려받은 업무·실행 연결, 자동 전달의 감독 통지처럼
+  // 부르는 쪽이 실어 준 연결이 solo에게 가지 않게 한다. 같은 원장 배열만 본다(추가 읽기 없음).
+  // 보내는 쪽(by)이 solo인 연결 우편도 같은 자리에서 거절한다.
+  else assertNotSoloLinkedMail(entries, role, {work: mailContext?.workKey, execution: mailContext?.executionKey, by});
   if (taskId != null) {
-    const store=new CardStore(home);cards??=store.listSummaries();
+    const store=new CardStore(home);cards??=readCards();
     const card = store.checkSend(mailContext?.executionKey||taskId,role,cards,entries);
     if (card) {
       if (taskId!==card.id&&taskId!==card.key) throw new Error('발령 대상과 실행 연결이 다릅니다');
@@ -97,8 +123,8 @@ export function guardedSend({
   // 다음 일반 전송의 전문·요약 판정(decideInstructionsMode)이 이 알림 때문에 달라지지 않는다.
   const composed = omitInstructions
     ? {message,instructions:null,metadata:{status:'not-applied',reason:'watch-notice'}}
-    : composeRoleInstructions({home:env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome(),
-      role,message,profile:roleProfile,raw,taskId,mailContext,entries,cards,slim:true});
+    : composeRoleInstructions({home,
+      role,message,profile:roleProfile,raw,taskId,mailContext,entries,cards,snapshot,slim:true});
   message = composed.message;
   // 머리말은 사용자 본문 앞 한 줄이다. preview·bytes는 머리말을 뺀 본문 기준으로 둬 목록에서 본문 앞부분이 밀리지 않게 한다.
   const previewSource = message;
@@ -122,6 +148,7 @@ export function guardedSend({
   }
   const currentPid = selectedFloor.pid(session);
   const owner = sessionOwner(entries, session, role);
+  targetCheck?.(entries, owner);
   const ownedPid = assertSessionOwner(owner, currentPid);
   if (expectedPid != null) assertSessionPid(expectedPid, currentPid, session);
   // 카드 연결 전송은 현재 세대의 AI 신원(등록 실행기+모델)이 확인될 때만 전달한다.
@@ -139,14 +166,79 @@ export function guardedSend({
     // 작업자·검수자 기본값이 바뀐 뒤에도 떠 있는 옛 실행기·모델 세션에는 카드를 보내지 않는다(2026-09-29 [kyle]).
     // --raw는 역할 지침만 뺀다 — 지침 없이도 프로필은 같은 규칙으로 정해, 프로필이 빈 옛 시작 기록이 raw로 검사를 피하지 못하게 한다.
     const guardProfile = identity.launch.roleProfile ?? roleProfile ?? composed.metadata.profile
-      ?? (raw ? inferDispatchProfile({ home, role, taskId, mailContext, entries, cards }).profile : undefined);
+      ?? (raw ? inferDispatchProfile({ home, role, taskId, mailContext, entries, cards, snapshot }).profile
+        : undefined);
     // 카드 단계가 요구하는 프로필도 함께 넘긴다 — 작업자로 띄운 세션에 검수 카드를 보내지 못하게(2026-10-02 [kyle]).
-    const phase = inferCardPhaseProfile({ home, role, taskId, mailContext, entries, cards });
+    const phase = inferCardPhaseProfile({ home, role, taskId, mailContext, entries, cards, snapshot });
     const phaseProfile = phase?.source === "execution-phase" ? phase.profile : undefined;
     // 발령 기록의 난이도: 발령 순간의 카드 값을 고정한다. 받는 쪽이 작업자 프로필일 때만 적고, 카드를 못 찾았으면 적지 않는다.
     // 카드는 위 카드 단계 대조가 이미 찾은 것이다(새 조회 없음).
     if (phase?.cardDifficulty === "hard" && guardProfile === "worker") cardDifficulty = "hard";
-    runnerGuard = inspectDispatchRunnerGuard({ home, role, session, identity, profile: guardProfile, phaseProfile, allowOldRunner });
+    // 연결된 업무가 지정한 프리셋을 구한다. workKey가 있으면 해당 업무 1건만 읽고(O(1)), executionKey만 있으면 연결 업무를 찾는다.
+    let workPreset = null, hasWork = false, linkedWork = null, workUnknown = null;
+    const multiLinked = linked => `실행 ${mailContext.executionKey}이(가) 업무 ${linked.length}개에 묶여 있다(${linked.map(w => w.key).join(", ")})`;
+    try {
+      const works = new WorkStore(home);
+      let work = null;
+      if (mailContext?.workKey) {
+        work = works.get(mailContext.workKey);
+      } else if (mailContext?.executionKey) {
+        const linked = readWorks().filter(w => w.executions.some(e => e.key === mailContext.executionKey));
+        if (linked.length === 1) work = linked[0];
+        else if (linked.length > 1) workUnknown = multiLinked(linked);
+      }
+      if (work) {
+        hasWork = true;
+        linkedWork = work;
+        if (work.preset) workPreset = work.preset;
+      }
+    } catch (error) {
+      // 업무를 못 읽으면 미연결로 두고 기존 검사를 따른다. 다만 "업무가 없음"을 확인한 것은 아니므로 이유를 남겨 둔다(아래 currentWorker).
+      workUnknown = `업무 저장소를 읽지 못했다(${error?.message ?? error})`;
+    }
+    // 직접 지정(--as) 검수자: 검수 대상 작업자의 지금 세대를 이미 읽은 원장과 바닥으로 확인해 넘긴다(원장을 새로 읽지 않는다).
+    const reviewWorker = reviewFor => {
+      const workerSession = typeof reviewFor?.session === "string" && reviewFor.session ? reviewFor.session : `kadan-${reviewFor?.role}`;
+      if (!selectedFloor.alive(workerSession)) return { alive: false };
+      const worker = inspectCardSendIdentity({ entries, session: workerSession, currentPid: selectedFloor.pid(workerSession) });
+      return { alive: true, model: worker.ok ? worker.model : null };
+    };
+    // 업무의 지금 작업자: 그 업무의 가장 최근 구현·수정 실행(초안·취소·대체 제외)의 담당(인계 반영). 새 이름으로 교대한 후임을 잡는다.
+    // 이미 읽은 업무·카드 요약·원장만 쓴다(새 조회 없음). 살아 있으면 지금 세대의 명령, 꺼졌으면 마지막 시작 기록의 명령에서 모델을 읽는다.
+    // "후임이 없음을 확인"한 것(null)과 "확인하지 못함"(던진다 → 검사 함수가 거절)을 가른다. 확인하지 못함: 업무 저장소 조회 실패,
+    // 실행이 업무 둘 이상에 묶임, 묶인 구현·수정 실행의 카드를 목록에서 못 읽음. 없음 확인: 업무 연결 없음, 구현·수정 실행 없음,
+    // 담당 없이 준비만 된 카드(건너뛰고 직전 유효 담당을 본다).
+    const currentWorker = () => {
+      if (workUnknown) throw new Error(workUnknown);
+      if (!linkedWork) return null;
+      // 업무 주소를 함께 받아 온 발령은 위에서 그 업무 1건만 읽었다. 그 실행이 다른 업무에도 묶여 있지 않은지는 여기서만 한 번 확인한다
+      // (직접 지정 검수자 발령 때만 업무 목록을 읽는다 — 그 밖의 발령은 지금처럼 1건만 읽는다).
+      if (mailContext?.workKey && mailContext?.executionKey) {
+        let linked;
+        try { linked = readWorks().filter(w => w.executions.some(e => e.key === mailContext.executionKey)); }
+        catch (error) { throw new Error(`업무 저장소를 읽지 못했다(${error?.message ?? error})`); }
+        if (linked.length > 1) throw new Error(multiLinked(linked));
+      }
+      if (!Array.isArray(cards)) throw new Error("카드 목록을 읽지 못했다");
+      const byKey = new Map(cards.map(card => [card.key, card]));
+      for (const link of [...(linkedWork.executions ?? [])].reverse()) {
+        if (link.phase !== "implementation" && link.phase !== "fix") continue;
+        const card = byKey.get(link.key);
+        if (!card) throw new Error(`구현·수정 실행 ${link.key}의 카드를 읽지 못했다`);
+        if (!card.role || ["draft", "cancelled", "superseded"].includes(card.status)) continue;
+        const workerRole = effectiveCardRole(card, entries, cards);
+        const workerSession = `kadan-${workerRole}`;
+        if (selectedFloor.alive(workerSession)) {
+          const worker = inspectCardSendIdentity({ entries, session: workerSession, currentPid: selectedFloor.pid(workerSession) });
+          return { role: workerRole, alive: true, model: worker.ok ? worker.model : null };
+        }
+        const last = entries.findLast(entry => entry?.kind === "start" && entry.session === workerSession && typeof entry.cmd === "string" && entry.cmd.trim());
+        const read = last ? launchIdentityOf(last.cmd) : null;
+        return { role: workerRole, alive: false, model: read?.ok ? read.model : null };
+      }
+      return null;
+    };
+    runnerGuard = inspectDispatchRunnerGuard({ home, role, session, identity, profile: guardProfile, phaseProfile, allowOldRunner, workPreset, hasWork, reviewWorker, currentWorker });
     if (runnerGuard.result === "reject") {
       const error = new Error(runnerGuard.message);
       error.code = "KADAN_STALE_RUNNER";
@@ -157,16 +249,27 @@ export function guardedSend({
     // 어려움 카드를 어려운 일 세션이 아닌 작업자에게 보낸다: 막지 않고 경고와 기록만 남긴다. 어려운 일 자리를 안 쓰면(비어 있으면) 정상이라 조용하다.
     // 이 경로(어려움 카드 + 보통 세션)에서만 설정 파일 하나를 읽는다. 발령 검사의 판정·문구는 건드리지 않는다.
     if (cardDifficulty === "hard" && identity.launch.difficulty !== "hard") {
-      let slotFilled = false;
-      try { const settings = readSettings(home); slotFilled = Boolean(settings?.presets?.[settings.activePreset]?.roles?.["worker-hard"]); } catch { /* 설정을 못 읽으면 경고하지 않는다 */ }
+      let slotFilled = false, presetFlag = "";
+      try {
+        const settings = readSettings(home);
+        const { preset, pinnedKind } = resolveGuardPreset({ settings, identity, workPreset, hasWork });
+        slotFilled = Boolean(preset && settings?.presets?.[preset]?.roles?.["worker-hard"]);
+        if ((pinnedKind === "work" || pinnedKind === "session") && preset) presetFlag = ` --preset ${preset}`;
+      } catch { /* 설정을 못 읽으면 경고하지 않는다 */ }
       if (slotFilled) {
         difficultyMismatch = true;
-        console.error(`경고: 어려움 카드(${taskId})를 어려운 일 작업자가 아닌 ${session}에 보낸다 — 조치: kadan start <새 역할> --profile worker --difficulty hard로 새 작업자를 띄워 보내라 (발령은 그대로 간다)`);
+        console.error(`경고: 어려움 카드(${taskId})를 어려운 일 작업자가 아닌 ${session}에 보낸다 — 조치: kadan start <새 역할> --profile worker --difficulty hard${presetFlag}로 새 작업자를 띄워 보내라 (발령은 그대로 간다)`);
       }
     }
   }
   // 위에서 읽은 원장은 여기까지만 쓴다. 답장 수신자 재확인이 우편 영역을 새로 읽으므로, 그 전에 놓아 두 읽기가 함께 남지 않게 한다.
-  if (mailContext?.replyTo) { entries = null; resolveReplyContext(); }
+  // snapshot이 있으면 그 사이 붙은 줄만 확인하고, 관련된 줄이 있을 때만 새로 읽는다.
+  // 과거 원문이 손상됐으면 넘겨받은 값을 쓰지 않는다. 우편 영역 새 읽기가 예전처럼 거절한다.
+  const recheckReply = () => {
+    snapshot?.refresh();
+    return resolveReplyContext(snapshot && !hasLegacyCorrupt(snapshot.entries) ? snapshot : undefined);
+  };
+  if (mailContext?.replyTo) { entries = null; recheckReply(); }
 
   let receipt;
   try {
@@ -182,7 +285,9 @@ export function guardedSend({
     const attempted = composed.metadata.status === "applied" && composed.metadata.instructionsMode === "full";
     if (attempted) {
       try {
-        record({kind: "send-failed", role, session, keyDelivery: error.delivery, floor: selectedFloor.name,
+        // 보류 이유는 구조화된 오류 코드만 남긴다(원인 집계용, 2026-12-11). 자유 문장(message)은 넣지 않는다.
+        const reason = typeof error?.code === "string" && error.code ? {reason: error.code} : {};
+        record({kind: "send-failed", role, session, keyDelivery: error.delivery, ...reason, floor: selectedFloor.name,
           instructions: {mode: "full", reason: composed.metadata.instructionsReason, profile: composed.metadata.profile,
             templateDigest: composed.metadata.templateDigest, generation: composed.metadata.generation}});
       } catch { /* 원래 오류를 던진다 */ }
@@ -195,6 +300,7 @@ export function guardedSend({
   const entry = {
     kind: "send",
     mailId,
+    ...(batchId != null ? {batchId} : {}),
     ...mailRuleField(),
     ...(notificationOnly?{notificationOnly:true}:{}),
     ...(deliveredRead?{deliveredRead:true}:{}),
@@ -254,9 +360,9 @@ export function guardedSend({
     console.error(`편지 본문 저장 실패(전달은 됨): ${error.message}`);
   }
   try {
-    const rejection=storageTransaction(home,()=>{
+    const write=()=>storageTransaction(home,()=>{
       if(entry.replyFinal){
-        try { resolveReplyContext(); }
+        try { recheckReply(); }
         catch(error){
           // 화면 전달 뒤 경쟁에서 밀려도 그 전달 사실은 남긴다. 최종 답변으로는 인정하지 않는다.
           record({...entry,replyFinal:false,replyFinalRejected:true});
@@ -266,6 +372,8 @@ export function guardedSend({
       record(entry);
       return null;
     });
+    // 묶음 전송은 방금 쓴 줄의 행 번호를 스냅샷에 적어 다음 수신자가 원장을 처음부터 다시 읽지 않게 한다(send-snapshot.mjs own).
+    const rejection=batchId!=null&&snapshot?snapshot.own(write):write();
     if(rejection)throw rejection;
   } catch (error) {
     error.delivery = "sent";

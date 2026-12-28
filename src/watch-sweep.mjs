@@ -1,5 +1,5 @@
 // Why: 감시가 RAM에 이어 붙인 상태가 처음부터 다시 만든 상태와 같은지 가끔 확인한다. 증분 상태의 안전망이다.
-// 원장 배열과 감시 투영·완료·우편·역할·업무 상태를 비교한다. 원본을 고정된 읽기 시점에서 읽고,
+// 감시기가 꼬리로 받은 구간의 지문과 감시 투영·완료·우편·역할·업무·종류 색인·접힌 상태를 비교한다. 원본을 고정된 읽기 시점에서 읽고,
 // 기존 감시 투영을 공유하지 않는 임시 메모리 DB에 정식 reducer를 처음부터 적용한다.
 // 원장 사건만 본다. tmux·PID·화면은 읽지 않는다. 조각 사이에 양보하되 인계 SQL 시간은 과거 우편 수에 비례한다.
 import {createHash} from 'node:crypto';
@@ -10,34 +10,37 @@ import {sourceViewValues} from './ledger-view.mjs';
 import {isWatchRoutine} from './ledger-table.mjs';
 import {isMailTransfer} from './mail-routing.mjs';
 import {mailboxView} from './mail-view.mjs';
+import {mailActors, mailScopeOf} from './mail-view-store.mjs';
 import {applyWatchRoleState} from './watch-role-state.mjs';
 import {applyWatchWorkState} from './watch-work-state.mjs';
 import {userActorNames} from './actors.mjs';
 
+import {applyWatchKindState, watchKindMeta} from './watch-kind-state.mjs';
+
 const yieldLoop = () => new Promise(resolve => setImmediate(resolve));
 export const ARRAY_KEY = 'ledger-array';
 export const ROLE_STATE_KEY = 'role-state';
-export const WATCH_STATE_KEYS = ['projection-state', 'completion-state', 'mail-state', ROLE_STATE_KEY, 'work-state'];
+export const WATCH_STATE_KEYS = ['projection-state', 'completion-state', 'mail-state', ROLE_STATE_KEY, 'work-state', 'kind-index', 'watch-folds'];
 
 export function resetWatchSweep(reader, keys) {
-  if (keys.includes(ARRAY_KEY)) reader.resetIncremental();
-  if (keys.some(key => WATCH_STATE_KEYS.includes(key) && key !== ROLE_STATE_KEY)) {
-    reader.sweepAccess.states.reset();
+  if (keys.includes(ARRAY_KEY) || keys.includes('watch-folds') || keys.includes('kind-index')) reader.resetIncremental();
+  if (keys.some(key => WATCH_STATE_KEYS.includes(key) && key !== ROLE_STATE_KEY && key !== 'watch-folds')) {
+    reader.sweepAccess.states.reset(keys);
   } else if (keys.includes(ROLE_STATE_KEY)) reader.sweepAccess.roleState.reset();
 }
 
 const addresses = cards => JSON.stringify(cards.map(card => ({key: card.key, id: card.id})));
-const metadata = (db, table, where = 'id=1') => {
-  const row = db.prepare(`SELECT value FROM ${table} WHERE ${where}`).get();
+const metadata = (db, table, where = 'id=1', ...params) => {
+  const row = db.prepare(`SELECT value FROM ${table} WHERE ${where}`).get(...params);
   return row ? JSON.parse(row.value) : null;
 };
-const savedActors = db => {
+const savedActors = (db, scope) => {
   try {
-    const signature = metadata(db, 'mail_view_meta', "domain='watch'")?.actors;
+    const signature = metadata(db, 'mail_view_meta', 'domain=?', scope)?.actors;
     const names = JSON.parse(signature);
     if (!Array.isArray(names) || names.some(name => typeof name !== 'string')) return null;
-    const canonical = JSON.stringify([...new Set(userActorNames({KADAN_USER_NAMES: names.join(',')}))].sort());
-    return canonical === signature ? {signature, names} : null;
+    const canonical = mailActors(userActorNames({KADAN_USER_NAMES: names.join(',')}));
+    return canonical === signature && mailScopeOf('watch', signature) === scope ? {signature, names} : null;
   } catch { return null; }
 };
 const baseInfo = db => Object.fromEntries(db.prepare(
@@ -45,7 +48,8 @@ const baseInfo = db => Object.fromEntries(db.prepare(
 ).all().map(row => [row.key, row.key === 'position' ? Number(row.value) : row.value]));
 
 // 두 읽기 연결을 pass가 끝날 때까지 고정한다. 현재 투영/하위 reducer를 먼저 실행하지 않는다.
-export function openWatchStateSnapshot(home, file, readCards) {
+// activeMailScope: 감시기가 지금 쓰는 우편 상태 구획. 다른 이름 묶음의 구획은 이 감시기의 상태가 아니라 비교하지 않는다.
+export function openWatchStateSnapshot(home, file, readCards, activeMailScope = () => mailScopeOf('watch')) {
   const cards = readCards();
   if (!Array.isArray(cards)) return null;
   const sourceIdentity = databaseIdentity(home);
@@ -67,33 +71,37 @@ export function openWatchStateSnapshot(home, file, readCards) {
     source.exec('BEGIN');source.prepare('SELECT 1 FROM events LIMIT 1').get();
     const cardsKey = addresses(cards), revision = projection.revision;
     const signature = createHash('sha256').update(cardsKey).digest('hex');
-    const actors = savedActors(db);
+    const mailScope = activeMailScope(), actors = savedActors(db, mailScope);
     return {
-      db, source, info, cards: cards.map(card => ({key: card.key, id: card.id})), actors, close,
+      db, source, info, cards: cards.map(card => ({key: card.key, id: card.id})), actors, mailScope, close,
       // 새 사건은 같은 prefix의 비교를 무효로 하지 않는다. 주소/세대/투영 교체는 무효다.
       current() {
-        if (addresses(readCards()) !== cardsKey || projection.signature !== signature ||
+        if (activeMailScope() !== mailScope || addresses(readCards()) !== cardsKey ||
+            projection.signature !== signature ||
             projection.generation !== base.generation || databaseIdentity(home) !== sourceIdentity) return false;
         const current = new DatabaseSync(file, {readOnly: true});
         try {
           current.exec('BEGIN');
           return baseInfo(current).generation === info.generation &&
             metadata(current, 'watch_mail_projection')?.revision === revision &&
-            actors !== null && savedActors(current)?.signature === actors.signature;
+            actors !== null && savedActors(current, mailScope)?.signature === actors.signature;
         } finally { current.close(); }
       },
     };
   } catch (error) { close();throw error; }
 }
 
-const stateGroups = [
+// 원장이 10배가 되면 전체 대조의 종류 색인 재생량도 증가한다. 가벼운 대조는 행 수만 읽는다.
+// 구획 이름에는 NUL이 들어가므로 SQL 글자로 끼우지 않고 값으로 묶는다(params).
+const stateGroupsOf = mailScope => [
+  {key:'kind-index', tables:['watch_kind_rows'], meta:'watch_kind_meta', fields:['version','count','position']},
   {key: 'projection-state', tables: ["views WHERE domain='watch'"],
     meta: 'watch_mail_projection', fields: ['version', 'signature', 'position', 'count']},
   {key: 'completion-state', tables: ['watch_mail_completions'],
     meta: 'watch_mail_projection', fields: ['completed']},
   {key: 'mail-state', tables: ['mail_current', 'mail_refs', 'mail_ids', 'mail_sender_roles',
     'mail_transfers', 'mail_reminders', 'mail_done_refs', 'mail_generation', 'mail_cards', 'mail_role_counts']
-    .map(table => `${table} WHERE domain='watch'`), meta: 'mail_view_meta', where: "domain='watch'",
+    .map(table => `${table} WHERE domain=?`), meta: 'mail_view_meta', where: 'domain=?', params: [mailScope],
     fields: ['version', 'actors', 'position', 'count', 'stateVersion']},
   {key: ROLE_STATE_KEY, tables: ['watch_role_sessions', 'watch_role_dispatches'],
     meta: 'watch_role_meta', fields: ['version', 'position', 'stateVersion', 'sessionCount',
@@ -103,10 +111,11 @@ const stateGroups = [
       'sentCount', 'transferCount', 'legacyRequired']},
 ];
 
-async function stateDigests(db, chunkRows, yieldNow) {
+async function stateDigests(db, mailScope, chunkRows, yieldNow) {
   const result = {};
-  for (const group of stateGroups) {
-    const hash = createHash('sha256'), meta = metadata(db, group.meta, group.where);
+  for (const group of stateGroupsOf(mailScope)) {
+    const {params = []} = group;
+    const hash = createHash('sha256'), meta = metadata(db, group.meta, group.where, ...params);
     hash.update(JSON.stringify(group.fields.map(field => meta?.[field])));
     let count = 0, chunk = 0;
     for (const table of group.tables) {
@@ -114,7 +123,7 @@ async function stateDigests(db, chunkRows, yieldNow) {
       const name = table.split(' ')[0];
       const order = db.prepare(`PRAGMA table_info(${name})`).all().filter(col => col.pk)
         .sort((a, b) => a.pk - b.pk).map(col => col.name).join(',');
-      for (const row of db.prepare(`SELECT * FROM ${table} ORDER BY ${order}`).iterate()) {
+      for (const row of db.prepare(`SELECT * FROM ${table} ORDER BY ${order}`).iterate(...params)) {
         hash.update(JSON.stringify(row)).update('\n');count++;
         if (++chunk === chunkRows) { chunk = 0;await yieldNow(); }
       }
@@ -153,10 +162,11 @@ export async function replayWatchStates(snapshot, chunkRows, yieldNow) {
       position = rows.at(-1)?.position ?? snapshot.info.position;
       const info = {...snapshot.info, position};
       // 모든 reducer는 새 DB의 원본 기반 views만 읽는다. 운영의 projected.store는 넘기지 않는다.
+      applyWatchKindState(db, snapshot.source, info);
       const projected = mailboxView(home, db, info, snapshot.source, 'watch', snapshot.cards,
         undefined, snapshot.actors.names);
-      applyWatchRoleState(home, projected.store, projected.info, snapshot.cards);
-      applyWatchWorkState(home, projected.store, projected.info, snapshot.cards);
+      applyWatchRoleState(home, projected.store.viewStore, projected.info, snapshot.cards);
+      applyWatchWorkState(home, projected.store.viewStore, projected.info, snapshot.cards);
     };
     do {
       const rows = query.all(position, snapshot.info.position, chunkRows);
@@ -176,24 +186,17 @@ export async function replayWatchStates(snapshot, chunkRows, yieldNow) {
         await yieldNow();
       }
     } while (position < snapshot.info.position);
-    return await stateDigests(db, chunkRows, yieldNow);
+    return await stateDigests(db, snapshot.mailScope, chunkRows, yieldNow);
   } finally { db.close(); }
 }
 
 export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yieldLoop}) {
-  async function digestArray(entries, pause) {
-    const hash = createHash('sha256');
-    for (let index = 0; index < entries.length; index += chunkRows) {
-      for (const entry of entries.slice(index, index + chunkRows)) hash.update(JSON.stringify(entry)).update('\n');
-      await pause();
-    }
-    return {digest: hash.digest('hex'), count: entries.length};
-  }
-  async function digestSource(upTo, generation, snapshot, pause) {
-    // 처음부터 새 투영기: 증분 읽기가 쌓은 투영기 상태(첫 완료 판정 등)와 독립이다.
+  // 구간 (from, upTo]를 처음부터 새 투영기로 다시 읽은 지문.
+  async function digestSource(from, upTo, generation, snapshot, pause) {
+    // 새 투영기: 증분 읽기가 쌓은 투영기 상태(첫 완료 판정 등)와 독립이다.
     const projector = access.newProjector();
     const hash = createHash('sha256');
-    let after = 0, count = 0, skipped = 0;
+    let after = from, count = 0, skipped = 0;
     while (true) {
       const chunk = snapshot.readChunk(after, upTo, projector, chunkRows);
       if (!chunk.rows) break;
@@ -205,29 +208,33 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
     return {digest: hash.digest('hex'), count, skipped};
   }
 
-  // 원장 배열 대조. 결과: match | diff | moved | error.
+  // 구간 지문 대조(열쇠 이름은 옛 그대로 ledger-array다). 감시기가 직전 대조 뒤로 꼬리로 받은 구간 (P0, P]의 누적 지문을,
+  // 고정 snapshot에서 같은 구간을 다시 읽은 지문과 비교한다. 일치하면 P0를 P로 옮긴다. P0 앞의 사건은 감시기 RAM에 없고
+  // 상태표·접힌 상태로만 남아, 아래 watchStates(독립 재생·다시 접기)가 맡는다.
+  // 이 데이터가 10배면? 첫 대조만 전체(처음 읽은 구간)를 다시 읽고, 그 뒤는 대조 사이에 붙은 사건 수만큼이다.
+  // 결과: match | diff | moved | error.
   async function ledgerArray(pause) {
-    const snapshot = access.peek();
-    if (!snapshot) return {status: 'match', diffs: [], note: '증분 상태 없음'};
-    const array = await digestArray(snapshot.entries, pause);
-    // 원본은 하나의 고정 snapshot에서만 읽는다. 같은 prefix를 보장하지 못하면 교체하지 않는다.
+    const mark = access.segment();
+    if (!mark) return {status: 'match', diffs: [], note: '증분 상태 없음'};
+    // 원본은 하나의 고정 snapshot에서만 읽는다. 같은 구간을 보장하지 못하면 교체하지 않는다.
     const pinned = access.openSnapshot();
     if (pinned === null) return {status: 'match', diffs: [], note: '저장소 없음'};
     let source;
-    try { source = await digestSource(snapshot.position, snapshot.generation, pinned, pause); }
+    try { source = await digestSource(mark.from, mark.position, mark.generation, pinned, pause); }
     finally { pinned.close(); }
-    if (source === null) return {status: 'moved', position: snapshot.position};
+    if (source === null) return {status: 'moved', position: mark.position};
     const after = access.info();
-    if (after.generation !== snapshot.generation) return {status: 'moved', position: after.position};
-    const evidence = {position: snapshot.position, generation: snapshot.generation, arrayDigest: array.digest,
-      sourceDigest: source.digest, arrayCount: array.count, sourceCount: source.count};
-    if (array.digest === source.digest && array.count === source.count && snapshot.skipped === source.skipped) {
-      return {status: 'match', diffs: [], count: array.count, ...evidence};
+    if (after.generation !== mark.generation) return {status: 'moved', position: after.position};
+    const evidence = {position: mark.position, generation: mark.generation, segmentFrom: mark.from,
+      arrayDigest: mark.digest, sourceDigest: source.digest, arrayCount: mark.count, sourceCount: source.count};
+    if (mark.digest === source.digest && mark.count === source.count && source.skipped === 0) {
+      access.confirmSegment(mark);
+      return {status: 'match', diffs: [], count: mark.count, ...evidence};
     }
-    // 비교는 고정 prefix(snapshot.position)와 고정 읽기 snapshot에서 했으므로, 그 사이 새 사건이 붙어도 비교는 유효하다.
-    const fingerprint = createHash('sha256').update(`${array.digest}|${source.digest}`).digest('hex').slice(0, 12);
+    // 비교는 고정 구간과 고정 읽기 snapshot에서 했으므로, 그 사이 새 사건이 붙어도 비교는 유효하다.
+    const fingerprint = createHash('sha256').update(`${mark.digest}|${source.digest}`).digest('hex').slice(0, 12);
     return {status: 'diff', ...evidence, diffs: [{key: ARRAY_KEY, fingerprint,
-      detail: `배열 ${array.count}건(제외 ${snapshot.skipped}) / 처음부터 ${source.count}건(제외 ${source.skipped})`}]};
+      detail: `구간 (${mark.from}, ${mark.position}] 받은 ${mark.count}건 / 다시 읽은 ${source.count}건(제외 ${source.skipped})`}]};
   }
 
   // 역할·발령 상태표 대조(독립검수 F7). 현재 상태표 지문 vs 정식 reducer를 처음부터 적용한 지문, 같은 위치·세대·카드 주소로 비교한다.
@@ -253,36 +260,46 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
     const snapshot = access.states.open();
     if (!snapshot) return {status: 'match', diffs: [], note: '감시 투영 상태 없음'};
     try {
-      if (!snapshot.actors) return {status: 'moved', position: snapshot.info.position};
-      const live = await stateDigests(snapshot.db, chunkRows, pause);
+      const kind = watchKindMeta(snapshot.db);
+      if (!snapshot.actors || (kind && (kind.generation !== snapshot.info.generation ||
+          kind.position !== snapshot.info.position))) return {status:'moved', position:snapshot.info.position};
+      const folds = await access.foldDiffs?.(snapshot, pause, chunkRows) ?? [];
+      const live = await stateDigests(snapshot.db, snapshot.mailScope, chunkRows, pause);
       const replayed = await replayWatchStates(snapshot, chunkRows, pause);
       if (!snapshot.current()) return {status: 'moved', position: snapshot.info.position};
-      const diffs = stateGroups.filter(group => live[group.key].digest !== replayed[group.key].digest)
+      const diffs = stateGroupsOf(snapshot.mailScope)
+        .filter(group => live[group.key].digest !== replayed[group.key].digest)
         .map(({key}) => ({key, fingerprint: createHash('sha256')
           .update(`${live[key].digest}|${replayed[key].digest}`).digest('hex').slice(0, 12),
         detail: `저장 상태 ${live[key].count}행 / 원본 독립 재생 ${replayed[key].count}행`}));
+      diffs.push(...folds);
       return {status: diffs.length ? 'diff' : 'match', diffs, statePosition: snapshot.info.position,
         stateDigests: {live, replayed}, roleStateDigest: live[ROLE_STATE_KEY].digest,
         roleStateReplayDigest: replayed[ROLE_STATE_KEY].digest};
     } finally { snapshot.close(); }
   }
 
-  // 같은 pass 결과 모양으로 합친다: error > moved > diff > match. diff는 키별로 모두 담는다.
+  // 같은 pass 결과 모양으로 합친다: error > diff > moved > match. diff는 키별로 모두 담는다.
+  // 한 검사가 고정 snapshot에서 확정한 차이는 다른 검사가 moved여도 유효하다. 대신 moved:true를 함께 남겨 비교하지 못한 쪽을
+  // 일치로 보지 않게 한다. 근거 필드(위치·지문)는 비교를 마친 검사의 것이 moved 쪽 것을 덮는다.
   function merge(results) {
     const diffs = results.flatMap(result => result.diffs ?? []);
     const first = status => results.find(result => result.status === status);
-    const status = first('error') ? 'error' : first('moved') ? 'moved' : diffs.length ? 'diff' : 'match';
-    return {...Object.assign({}, ...results), status, diffs,
+    const moved = results.filter(result => result.status === 'moved');
+    const status = first('error') ? 'error' : diffs.length ? 'diff' : moved.length ? 'moved' : 'match';
+    return {...Object.assign({}, ...moved, ...results.filter(result => result.status !== 'moved')), status, diffs,
+      ...(moved.length ? {moved: true} : {}),
       ...(status === 'error' ? {error: first('error').error, errorKey: first('error').errorKey} : {})};
   }
 
   return {
     // 매 바퀴 호출해도 되는 가벼운 대조. 이름 붙인 불변식 목록을 돌려준다(불일치만 mismatches).
     light() {
-      const snapshot = access.peek(), info = access.info(), total = access.total();
+      // 위치와 총건수는 한 번에 읽은 값이어야 한다. 따로 읽으면 그 사이 다른 명령이 쓴 줄이 어긋남으로 보인다.
+      const snapshot = access.peek(), {position, total} = access.positionAndTotal();
       const items = [];
-      if (snapshot && snapshot.position === info.position) {
-        items.push({name: '배열 건수 대 원본 총건수', incremental: snapshot.entries.length + snapshot.skipped, sql: total});
+      if (snapshot && snapshot.position === position) {
+        items.push({name: '배열 건수 대 원본 총건수', incremental: snapshot.count + snapshot.skipped, sql: total});
       }
       const streams = access.streamCursors();
       for (const [stream, cursor] of Object.entries(streams.cursor)) {
@@ -291,6 +308,8 @@ export function createLedgerArraySweep({access, chunkRows = 500, yieldNow = yiel
       const open = access.openCards?.();
       if (open) items.push({name: '열린 카드 수 대 카드 끝 사건 상태 수', incremental: open.incremental, sql: open.sql});
       // 상태 행 유실을 잡는 저렴한 수 대조: 기록된 계수 대 실제 행 수(규칙을 다시 쓰지 않는다).
+      const kinds = access.kindCounts?.();
+      if (kinds) items.push({name:'종류 색인 행 수 대 기록', incremental:kinds.meta, sql:kinds.rows});
       const counts = access.roleState?.counts();
       if (counts) {
         items.push({name: '역할 상태표 세션 수 대 기록', incremental: counts.metaSessions, sql: counts.sessions});

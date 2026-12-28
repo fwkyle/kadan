@@ -1,7 +1,15 @@
 // 현황 상단 띠: 다섯 질문에 숫자 하나씩 답한다. 화면은 이 결과를 그대로 그린다.
 // (1) 지금 도는가 → 작업중, (2) 막혔는가 → 지금 막힌 것 + 열린 경보, (3) 내 결정이 있는가,
 // (4) 흐름대로 가는가 → 연결 확인이 필요한 묶음, (5) 어느 모델인가 → 살아 있는 담당과 모델.
-export type LiveSession = { role: string; harness: string | null; model: string | null; effort: string | null; pidState: string | null; recordedPid?: string | null };
+export type LiveSession = {
+  role: string; harness: string | null; model: string | null; effort: string | null; pidState: string | null;
+  recordedPid?: string | null;
+  // 시작할 때 적힌 역할 프로필. 옛 서버 응답에는 칸이 없고, 프로필 없이 연 세션은 null이다.
+  profile?: string | null;
+};
+// 자유 세션(kadan solo)의 종류 글자. 전략 맵(KIND_LABEL)과 현황 목록이 이 값 하나를 같이 쓴다.
+export const SOLO_LABEL = "자유 세션";
+export const isSolo = (run: { profile?: string | null } | null | undefined) => run?.profile === "solo";
 export type FlowSummary = { total: number; unconfirmedCount: number; unconfirmed: { id: string; title: string; label: string; warnings: string[] }[] };
 export type OpenAlerts = { count: number; items: { id: string; kind: string; level: string; role: string; session: string; recipient: string; at: string; holdCount?: number | null; holdCode?: string; holdReason?: string; heldSince?: string; trustState?: string; trustText?: string }[] };
 export type BandInput = {
@@ -37,6 +45,10 @@ export function bandChips(input: BandInput): Chip[] {
 export type SupervisorSummary = {
   super: string; repos: string[]; running: number; stuck: number; openWorks: number;
   decisions: number | null; alerts: number | null; lastSignal: string | null; alive: boolean | null; model: string | null;
+  // 일부러 끈 역할인가(서버 판정). 세션이 없을 때만 참이다.
+  stopped?: boolean;
+  // 잠든 역할인가(kadan sleep, 서버 판정). 세션이 없을 때만 참이고 stopped와 함께 참일 수 있다. 옛 서버는 이 칸이 없다.
+  sleeping?: boolean;
 };
 export type Supervisors = { items: SupervisorSummary[]; unassigned: number; unowned?: number };
 
@@ -50,15 +62,36 @@ export function supervisorLine(s: SupervisorSummary): string {
   ].join(" · ");
 }
 
-// 생존 칸: 창이 열려 있으면 모델까지, 없으면 '창 없음', 세션 상태를 모르면 '세션 모름'.
+// 생존 칸: 세션이 열려 있으면 모델까지, 세션 상태를 모르면 '세션 모름'. 세션이 없으면 전략 맵과 같은 말로 가른다 —
+// 일부러 껐으면 '꺼짐 · 인계 필요', stop 기록 없이 사라졌으면 '세션 사라짐'(2026-11-26 [kyle]).
+// 재운 역할은 '잠재움'이 먼저다(2026-12-04 [kyle]). 세션이 살아 있으면 sleeping 칸이 참이어도 살아 있는 쪽을 따른다.
 export function supervisorLife(s: SupervisorSummary): string {
   if (s.alive === null) return "세션 모름";
-  if (!s.alive) return "창 없음";
+  if (!s.alive) return s.sleeping ? "잠재움" : s.stopped ? "꺼짐 · 인계 필요" : "세션 사라짐";
   return s.model ? `살아 있음 · ${s.model}` : "살아 있음";
+}
+// 줄의 class: 막힘·경보가 있으면 주황 띠, 세션이 없으면 잠재움(남보라)·꺼짐(회색)·세션 사라짐(빨강).
+// 세션이 있거나 세션 상태를 모르면 색을 더하지 않는다. 잠든 줄도 흐리게 하거나 옮기지 않는다.
+export function supervisorRowClass(s: SupervisorSummary): string {
+  const gone = s.alive !== false ? "" : s.sleeping ? "st-sup-sleeping" : s.stopped ? "st-sup-stopped" : "st-sup-dead";
+  return ["st-sup-row", s.stuck || (s.alerts ?? 0) ? "st-sup-attn" : "", gone].filter(Boolean).join(" ");
+}
+// 저장소·열린 워크·작업중·막힘·결정·경보가 모두 0인 슈퍼감독 줄. 현황 화면이 "일 없는 슈퍼감독" 한 줄로 합친다.
+export const isIdleSuper = (s: SupervisorSummary) =>
+  s.repos.length === 0 && s.openWorks === 0 && s.running === 0 && s.stuck === 0 && s.decisions === 0 && s.alerts === 0;
+// 슈퍼감독별 현황에 보일 줄: 일부러 껐고 전략 맵에도 없고(든 일·경보·보이는 하위가 없음) 줄의 숫자도 전부 0인 슈퍼감독만 뺀다.
+// 결정·하위의 열린 워크처럼 지도에 역할을 올리지 않는 것이 남아 있으면(숫자가 0이 아니면) 줄을 숨기지 않는다. 모르는 칸(null)도 숨기지 않는다.
+// onMap은 전략 맵(buildMap)에 오른 역할 이름이다 — "든 일" 기준을 여기서 다시 세지 않는다.
+export function shownSupervisors(items: SupervisorSummary[], onMap: ReadonlySet<string>): SupervisorSummary[] {
+  return items.filter((s) => !(s.alive === false && s.stopped && !onMap.has(s.super) && isIdleSuper(s)));
 }
 
 // 담당 한 줄: 역할 · 실행기/모델/강도. 모델을 모르면 '모델 기록 없음'.
 export function liveLabel(s: LiveSession): string {
   const parts = [s.harness, s.model, s.effort].filter((x): x is string => !!x);
   return parts.length ? parts.join(" · ") : "모델 기록 없음";
+}
+// 현황 '살아 있는 담당' 한 줄: 자유 세션이면 종류를 앞에 붙인다. 전략 맵 옆 칸은 종류 칸이 따로 있어 liveLabel을 그대로 쓴다.
+export function liveRowLabel(s: LiveSession): string {
+  return isSolo(s) ? `${SOLO_LABEL} · ${liveLabel(s)}` : liveLabel(s);
 }

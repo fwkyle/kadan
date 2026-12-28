@@ -1,7 +1,15 @@
 // Why: 우편 상태와 적용 위치를 원본과 분리한 재생용 DB에 보관한다.
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
+import {userActorNames} from './actors.mjs';
 import {domainProjector, completionTaskShortId} from './ledger-domains.mjs';
 import {sourceViewValues} from './ledger-view.mjs';
+import {resolvedFields} from './mailbox-state.mjs';
+
+// 저장 상태 판. 2: mail-resolve(답 없이 닫힘) 반영. 판이 바뀌면 mail-view.mjs가 저장된 상태를 버리고 다시 만든다
+// (restart watch·대시보드 뒤 한 번). 표의 열 구조는 판 1과 같다(옛 판독기와 같은 파일을 써도 열이 부딪치지 않는다).
+// 3: 역할별 마지막 대화 정체(mail_generation의 conversations)를 함께 저장한다. 다른 대화 번호로 재개한 start를 새 세대로 가르려면
+// 과거 start·stop부터 다시 훑어야 해서 저장된 상태를 한 번 버린다. 표의 열 구조는 그대로다.
+export const MAIL_VIEW_VERSION = 3;
 
 const tables = ['mail_current', 'mail_refs', 'mail_ids', 'mail_sender_roles', 'mail_transfers',
   'mail_reminders', 'mail_done_refs', 'mail_generation', 'mail_cards', 'mail_role_counts'];
@@ -44,13 +52,29 @@ const schema = `
   CREATE TABLE mail_role_counts (domain TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
     refs INTEGER NOT NULL, first_rank INTEGER NOT NULL, PRIMARY KEY(domain, key)) WITHOUT ROWID;
 `;
+
+// 우편 상태의 저장 구획(scope). 사용자 이름 묶음(KADAN_USER_NAMES)이 다르면 읽음·답장 판정이 달라 구획을 따로 둔다.
+// 한 칸만 두면 이름이 다른 감시기와 대시보드가 서로의 상태를 번갈아 지우고 처음부터 다시 만든다(2026-12-26 발견).
+// 기본 이름의 구획은 영역 이름 그대로라 옛 캐시를 다시 만들지 않고 이어 쓴다. views·원본 행은 이름과 무관해 영역으로만 나눈다.
+// 데이터가 10배면? 구획 하나의 크기는 우편 수에 비례하고, 영역마다 최근에 쓴 MAIL_SCOPE_LIMIT개까지만 둔다(디스크 최대 4배).
+// 이름이 같은 보통 설치는 구획이 하나라 비용이 그대로다. 메모리에는 구획을 올리지 않는다.
+export const MAIL_SCOPE_LIMIT = 4;
+// 최근 사용 시각을 다시 적는 간격. 구획이 둘 이상일 때만 적어, 새 사건 없는 조회가 매번 쓰지 않게 한다.
+const USED_STAMP_MS = 10 * 60_000;
+const SCOPE_SEPARATOR = '\0';
+export const mailActors = (names = userActorNames()) => JSON.stringify([...new Set(names)].sort());
+const defaultActors = mailActors(userActorNames({}));
+export const mailScopeOf = (domain, actors = mailActors()) => actors === defaultActors ? domain ?? ''
+  : (domain ?? '') + SCOPE_SEPARATOR + createHash('sha256').update(actors).digest('hex').slice(0, 16);
+
 export const encodeMailValue = value => JSON.stringify({value});
 export const decodeMailValue = value => JSON.parse(value).value;
 
 export function createMailViewStore(db, source, domain,
-  {projector = domainProjector(domain), projectEntry = entry => entry} = {}) {
+  {projector = domainProjector(domain), projectEntry = entry => entry, actors = mailActors()} = {}) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mail_view_meta'").get()) db.exec(schema);
-  const scope = domain ?? '', statements = new Map(), objects = new Map(), positions = new WeakMap();
+  const viewDomain = domain ?? '', scope = mailScopeOf(domain, actors);
+  const statements = new Map(), objects = new Map(), positions = new WeakMap();
   const objectKeys = new WeakMap(), project = projector;
   let unknown = 0;
   const prepare = sql => {
@@ -101,20 +125,47 @@ export function createMailViewStore(db, source, domain,
   const ref = (table, value) => prepare(`SELECT position FROM ${table} WHERE domain=? AND key=?`)
     .get(scope, key(value))?.position;
   const state = position => prepare('SELECT * FROM mail_current WHERE domain=? AND position=?').get(scope, position);
-  return {
-    db, source, scope, prepare, key, load, remember, map, ref, state,
+  const clearScope = name => {
+    for (const table of tables) prepare(`DELETE FROM ${table} WHERE domain=?`).run(name);
+  };
+  const dropScope = name => {
+    clearScope(name);prepare('DELETE FROM mail_view_meta WHERE domain=?').run(name);
+  };
+  // 같은 영역에 있는 다른 이름 묶음의 구획. 행은 영역 3개 × 상한이라 늘 몇 개뿐이다.
+  const siblings = () => prepare('SELECT domain,value FROM mail_view_meta').all()
+    .filter(row => row.domain !== scope && row.domain.split(SCOPE_SEPARATOR)[0] === viewDomain)
+    .map(row => {
+      let meta = null;
+      try { meta = JSON.parse(row.value); } catch { /* 손상된 남의 구획은 가장 오래된 것으로 본다. */ }
+      return {scope: row.domain, meta, usedAt: Number(meta?.usedAt) || 0};
+    });
+  const store = {
+    db, source, scope, viewDomain, prepare, key, load, remember, map, ref, state,
     position:entry => positions.get(entry), clear:() => objects.clear(),
     metadata() {
       const row = prepare('SELECT value FROM mail_view_meta WHERE domain=?').get(scope);
       return row ? JSON.parse(row.value) : null;
     },
-    save(meta) {
+    siblings,
+    // 옛 코드가 한 칸에 쓰던 다른 이름의 상태와, 상한을 넘겨 가장 오래 안 쓴 구획을 치운다. 자기 구획은 지우지 않는다.
+    prune(others = siblings()) {
+      const kept = others.filter(({scope: name, meta}) => {
+        const stale = name === viewDomain && typeof meta?.actors === 'string' && meta.actors !== defaultActors;
+        if (stale) dropScope(name);
+        return !stale;
+      }).sort((a, b) => b.usedAt - a.usedAt);
+      for (const old of kept.splice(MAIL_SCOPE_LIMIT - 1)) dropScope(old.scope);
+      return kept;
+    },
+    needsStamp: (meta, others) => others.length > 0 && !(Math.abs(Date.now() - meta.usedAt) < USED_STAMP_MS),
+    save(meta, others = []) {
+      if (others.length) meta.usedAt = Date.now();
       prepare(`INSERT INTO mail_view_meta VALUES(?,?) ON CONFLICT(domain)
         DO UPDATE SET value=excluded.value`).run(scope, JSON.stringify(meta));
     },
-    reset(generation, actors) {
-      for (const table of tables) prepare(`DELETE FROM ${table} WHERE domain=?`).run(scope);
-      return {version:1, generation, actors, revision:randomUUID(), position:0, count:0, stateVersion:0};
+    reset(generation) {
+      clearScope(scope);
+      return {version:MAIL_VIEW_VERSION, generation, actors, revision:randomUUID(), position:0, count:0, stateVersion:0};
     },
     lookup:{
       positions:{get:entry => positions.get(entry)},
@@ -128,10 +179,14 @@ export function createMailViewStore(db, source, domain,
           WHERE v.domain=? AND r.short_task=? AND r.position<?
           UNION ALL SELECT r.position FROM source_rows r JOIN views v USING(position)
           WHERE v.domain=? AND r.transfer=1 AND r.position<? ORDER BY position`)
-          .all(scope, task, end, scope, end).map(row => load(row.position));
+          .all(viewDomain, task, end, viewDomain, end).map(row => load(row.position));
       },
     },
   };
+  // views·원본을 영역으로 읽는 감시 상태표(watch-ledger-view·watch-role-state·watch-work-state)에 넘기는 같은 조회다.
+  // 그쪽은 scope를 영역 이름으로 확인하고 우편 상태 표는 읽지 않는다.
+  store.viewStore = {...store, scope: viewDomain};
+  return store;
 }
 
 // 저장된 값의 자료형을 보존한다. 원문에 없는 속성을 null로 바꾸지 않는다.
@@ -146,6 +201,7 @@ export function storedMailLetter(store, row) {
     expectReply:entry.expectReply === true, replyFinal:entry.replyFinal === true,
     replyStatus:row.reply_status, cancelled:row.reply_status === 'cancelled',
     ...(row.reply_status === 'answered' ? {finalReplyId:store.load(row.final_reply).mailId} : {}),
+    ...(row.reply_status === 'resolved' ? resolvedFields(store.load(row.final_reply)) : {}),
   };
 }
 

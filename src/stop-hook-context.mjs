@@ -148,6 +148,8 @@ export async function compactReminder(raw, env = process.env, {lookup = lookupEx
   try {
     const role = env.KADAN_ROLE;
     if (!role) return null;
+    // 자유 세션(solo)은 맡은 실행이 없다. 압축 경계 읽기·선점 파일·원장 조회보다 앞에서 끝낸다(원장 읽기 0건).
+    if (env.KADAN_ROLE_PROFILE === 'solo') return null;
     const input = JSON.parse(raw);
     if (!input || input.hook_event_name !== 'Stop' || input.stop_hook_active === true) return null;
     const boundary = lastCompactBoundary(input.transcript_path);

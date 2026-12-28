@@ -1,5 +1,5 @@
-import { useContext, useEffect, useState } from "react";
-import { save, useResource } from "../resource";
+import { useCallback, useContext, useEffect, useState } from "react";
+import { invalidateResources, save, useResource } from "../resource";
 import type { Stamp } from "../types";
 import { PresetEditor } from "./PresetEditor";
 import { PresetManager } from "./PresetManager";
@@ -8,6 +8,7 @@ import { RunnerTables } from "./RunnerTables";
 import { RunnerSummary } from "./RunnerSummary";
 import { RecentChanges } from "./RecentChanges";
 import type { OriginSession } from "../launch-origin";
+import { renameDone, resolveView, type View } from "../machine-draft";
 import {
   ActionForm,
   AppContext,
@@ -17,19 +18,23 @@ import {
   Loading,
 } from "../ui";
 export type Choice = { runner: string; model: string; effort?: string };
+// 자리 값 한 벌: 역할 값(roles)과 대체 후보 목록(fallback). 프리셋과 기계 공통(machine 칸)이 같은 모양이다.
+export type SlotSet = {
+  roles: Record<string, Choice | Choice[]>;
+  fallback?: Record<string, Choice[]>;
+};
 export type Settings = {
   revision: number;
   compare?: {enabled: boolean; presets: string[]; enabledAt: string | null};
   activePreset: string;
-  presets: Record<
-    string,
-    {
-      label?: string;
-      roles: Record<string, Choice | Choice[]>;
-      fallback?: Record<string, Choice[]>;
-    }
-  >;
-  blocked?: { model: string; roles?: string[]; reason: string }[];
+  presets: Record<string, SlotSet & { label?: string }>;
+  // 기계 공통 자리(슈퍼감독·감시 AI·시니어·설명 AI·비서)의 값. 이 칸이 있으면 다섯 자리는 프리셋이 아니라 여기서 읽고 쓴다
+  // (gui/src/machine-draft.ts). 지금 운영 설정에는 없다(이주 전).
+  machine?: SlotSet;
+  // 아래 표가 보고 있는 프리셋(화면이 얹는 칸 — 서버 응답·저장 요청에는 없다). 없으면 활성 프리셋이다.
+  viewPreset?: string;
+  // fromGlobal: 전역 차단에서 일부 역할만 풀고 남은 항목. 자유 세션(solo)만 보는 표식이라 이 화면의 역할 판정에는 쓰지 않는다.
+  blocked?: { model: string; roles?: string[]; fromGlobal?: boolean; reason: string }[];
   favorites?: Choice[];
 };
 const label = (c: Choice) =>
@@ -79,8 +84,9 @@ export type RunnersData = Stamp & {
   senior?: { runners: string[]; max: number };
   // 설명 AI는 실행기 표에 한 번 호출(exec) 틀이 있는 실행기만 고를 수 있고, 1순위 포함 최대 maxAttempts개를 시도한다.
   explain?: { runners: string[]; maxAttempts: number };
-  // 비서 자리는 이 실행기만 고를 수 있다(비서를 같은 대화로 다시 여는 길이 그 실행기 전용). 대체 후보는 없다.
-  secretary?: { runner: string };
+  // 비서 자리는 같은 대화로 다시 열 수 있는 실행기(runners)만 고를 수 있다. 대체 후보는 없다.
+  // runner는 옛 길의 실행기 하나로, 이전 화면이 읽던 칸이라 그대로 온다(runners가 없는 옛 서버에서는 이것만 고른다).
+  secretary?: { runner: string; runners?: string[] };
 };
 // 설정 화면은 설정만 둔다(2026-10-25 [kyle]). 지금 열린 창의 생존·모델·다시 띄우기는 전략 맵 옆 칸에 있다.
 // ready: 쓰기 토큰·원격 여부(session)를 읽었는가. 읽기 전에는 원격 읽기 전용일 수 있으므로 표만 보이고 쓰기 칸은 열지 않는다.
@@ -92,8 +98,30 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
     viewOnly = readOnly || !ready || resource.stored,
     // 열어 둔 고급 설정이 주기 새로고침·저장 뒤에도 닫히지 않도록 이 화면이 직접 들고 있는다.
     [advancedOpen, setAdvancedOpen] = useState(false),
+    // 아래 표(업무 프리셋)가 보려는 프리셋. 고르기는 보기만 바꾼다(활성 전환은 따로 있는 단추). 이 화면이 들고 있어 주기 새로고침·
+    // 저장 뒤에도 유지되고, 저장소에는 두지 않아 브라우저를 새로 고치면 활성 프리셋으로 돌아간다.
+    [view, setView] = useState<View>(null),
+    // 대시보드 요약 응답의 서버 단계(runtime.runnerSlots). 옛 코드로 떠 있는 대시보드에는 기계 공통 저장을 보내지 않는다.
+    // 요약은 모든 화면이 이미 읽는 조회라 같은 주소를 다시 보내지 않는다. 아직 못 읽었으면 모름(undefined)이다.
+    summary = useResource<{ runtime?: { runnerSlots?: unknown } | null }>("summary"),
     // 역할 줄의 '값의 출처'가 세는 살아 있는 세션 목록. 표를 그린 뒤에 따로 읽고(OriginFeed), 모르면 줄에 아무것도 보이지 않는다.
     [live, setLive] = useState<OriginSession[] | null>(null);
+  // 보던 프리셋이 목록에서 사라졌으면 활성 프리셋 보기로 돌아간다(편집 화면·읽기 전용 화면 모두). 한번 돌아가면 같은 이름이 다시
+  // 생겨도 그 프리셋으로 돌아가지 않는다 — 다른 프리셋일 수 있다. 그 프리셋의 변경안은 편집기가 버린다.
+  const lost = Boolean(data?.settings && resolveView(data.settings, view).lost);
+  useEffect(() => { if (lost) setView(null); }, [lost]);
+  // 프리셋 관리와 편집기 사이의 두 가지 잠금(둘 다 이름·요청 내용을 기억하지 않는다):
+  // renameLock — 아래 표에 저장 전 변경이 있어 이름 바꾸기를 막을 프리셋(편집기가 알린다).
+  // managerWriting — 프리셋 관리의 쓰기가 나가 있다(그동안 두 표의 바꾸기·저장을 잠근다).
+  const [renameLock, setRenameLock] = useState<string | null>(null),
+    [managerWriting, setManagerWriting] = useState(false);
+  // 프리셋 관리의 쓰기가 실패·끊겼을 때 부른다: 기존 다시 읽기를 걸고, 실행 모델 설정의 그 조회가 끝나면 풀린다(성공·실패 모두).
+  const reread = useCallback(async () => {
+    invalidateResources();
+    try { await resource.refresh(); } catch { /* 조회 실패는 화면의 오류 표시가 맡는다. */ }
+  }, [resource.refresh]);
+  // 아래 표가 따로 골라 보고 있는 프리셋의 이름(활성 프리셋을 따라가는 중이면 null).
+  const viewing = view && data?.settings && !lost ? resolveView(data.settings, view).name : null;
   return (
     <section>
       <h1>실행 모델 설정</h1>
@@ -133,11 +161,11 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
           {/* 값의 출처는 표를 그린 뒤 현황의 살아 있는 세션 자료를 따로 읽어 채운다. 보관 값으로 그리는 동안은 읽지 않는다. */}
           {ready && !resource.stored && <OriginFeed onLive={setLive} />}
           {viewOnly ? (
-            <RunnerSummary data={data} live={live} />
+            <RunnerSummary data={data} live={live} view={view} onView={setView} />
           ) : (
-            <PresetEditor data={data} settings={data.settings} live={live} />
+            <PresetEditor data={data} settings={data.settings} live={live} view={view} onView={setView}
+              runnerSlots={summary.data?.runtime?.runnerSlots} paused={managerWriting} onRenameLock={setRenameLock} />
           )}
-          {!viewOnly && <PresetSwitch settings={data.settings} />}
           {/* 비교 모드는 따로 조회(/runners/compare)를 보낸다. 표를 먼저 그리고, 최신 설정과 session을 읽은 뒤에 붙인다. */}
           {ready && !resource.stored && <CompareMode settings={data.settings} />}
           {viewOnly ? (
@@ -175,7 +203,12 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
                   exec 틀이 없으면 아무것도 하지 않고, 칸을 채운 시점 이후의 사건만 다룹니다.
                 </p>
               </details>
-              <PresetManager settings={data.settings} />
+              {/* 보던 프리셋의 이름을 여기서 바꾸면 아래 표가 새 이름을 따라간다. 근거는 그 요청의 2xx 응답과 그 버전뿐이다
+                  (조회·최근 변경으로 추측하지 않는다). 옛 이름은 그 버전보다 옛 설정에서만 쓴다. */}
+              <PresetManager settings={data.settings} viewing={viewing} renameLock={renameLock}
+                onWriting={setManagerWriting} reread={reread}
+                onRenamed={(from, to, revision, followed) =>
+                  setView((old) => renameDone(old, from, to, revision, followed))} />
               <Favorites settings={data.settings} />
               <RunnerTables catalog={data.catalog} revision={data.settings.revision} />
               {data.idleRoles && (
@@ -223,40 +256,6 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
         </>
       )}
     </section>
-  );
-}
-function PresetSwitch({ settings }: { settings: Settings }) {
-  return (
-    <details>
-      <summary>프리셋 전환</summary>
-      <ActionForm
-        revision={settings.revision}
-        spec={{
-          action: "/runners/preset",
-          title: "프리셋 전환",
-          fields: [
-            {
-              name: "preset",
-              label: "프리셋",
-              value: settings.activePreset,
-              type: "select",
-              options: Object.entries(settings.presets).map(
-                ([name, s]) => [name, s.label || name],
-              ),
-              required: true,
-            },
-            {
-              name: "reason",
-              label: "바꾸는 이유",
-              value: "",
-              type: "text",
-              options: null,
-              required: true,
-            },
-          ],
-        }}
-      />
-    </details>
   );
 }
 // 현황(status)의 살아 있는 세션 자료를 읽어 부모에 넘긴다. 이 화면의 첫 표시가 아니라 표를 그린 뒤에 마운트된다.

@@ -32,6 +32,7 @@ const SOURCE_DRAFT = "발령 전 카드 본문";
 // 남김: core.fsmonitor=false(감시 데몬을 띄우지 않음 — 무인 실행이 멈추거나 남는 프로세스를 만들지 않게),
 //       core.pager=cat(화면 없는 실행에서 pager 대기 방지), 환경 GIT_TERMINAL_PROMPT=0(입력 대기 방지),
 //       GIT_OPTIONAL_LOCKS=0(읽기 검사가 index를 쓰거나 잠그지 않음), 고정 git 경로·고정 PATH·최소 환경.
+//       SSH_AUTH_SOCK(있을 때만): 암호 걸린 키를 ssh-agent에 올려 쓰는 사람의 정상 인증. 값은 어디에도 출력하지 않는다.
 // 뺌: core.hooksPath·diff.external(이 읽기 명령들은 hook·외부 diff를 부르지 않아 필요 없고 사용자 설정만 덮음),
 //     protocol.ext.allow·환경 GIT_ALLOW_PROTOCOL(저장소 설정이 고른 전송만 막는 위협 대응이고, 로컬 경로 원격(file)을 깨뜨림),
 //     core.gitProxy·remote.origin.proxy·remote.origin.uploadpack(사용자 프록시·uploadpack을 깸),
@@ -49,9 +50,11 @@ export function gitBinary() {
   return gitBinCache;
 }
 export function gitEnv() {
+  const agent = process.env.SSH_AUTH_SOCK;
   return {
     PATH: GIT_PATH, HOME: process.env.HOME ?? "",
     GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0",
+    ...(agent ? { SSH_AUTH_SOCK: agent } : {}),
   };
 }
 // budget()은 지금 남은 ms(검사 마감과 전체 마감 중 이른 쪽)다. git을 부르기 직전마다 다시 계산하고, 없으면 부르지 않는다.

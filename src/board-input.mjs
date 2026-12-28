@@ -123,10 +123,11 @@ export function createInputParser({ pasteMax = HUMAN_KEYS_PASTE_MAX } = {}) {
     held = ""; paste = null; over = false; pasteBytes = 0;
     return out;
   }
-  return { feed, expire, waiting, reset() { held = ""; paste = null; over = false; pasteBytes = 0; } };
+  return { feed, expire, waiting };
 }
 
-// 해석 결과 → 바닥 전송 함수가 받는 {text}|{key} 목록. 붙여넣기가 상한을 넘으면 over를 알린다.
+// 해석 결과 → 바닥 전송 함수가 받는 {text}|{paste}|{key} 목록. 붙여넣기가 상한을 넘으면 over를 알린다.
+// 붙여넣기는 친 글자와 합치지 않는다: 합치면 줄바꿈이 Enter로 들어가 바로 실행된다.
 export function toSendTokens(parsed) {
   const out = [];
   let over = false;
@@ -134,7 +135,7 @@ export function toSendTokens(parsed) {
   for (const t of parsed) {
     if (t.type === "key") out.push({ key: t.key });
     else if (t.type === "text") pushText(t.text);
-    else if (t.type === "paste") { if (t.over) over = true; else if (t.text) pushText(t.text); }
+    else if (t.type === "paste") { if (t.over) over = true; else if (t.text) out.push({ paste: t.text }); }
   }
   return { tokens: out, over };
 }

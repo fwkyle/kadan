@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {CardStore} from '../src/card-store.mjs';
-import {appendLedger} from '../src/ledger.mjs';
+import {appendLedger,readLedger} from '../src/ledger.mjs';
 import {createDatabase,writeStorageMarker,appendStream} from '../src/storage.mjs';
 import {floor} from '../src/floor.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
@@ -46,7 +46,7 @@ test('데이터 버전이 같으면 원장·카드·카드 상태·업무 계산
  const before=misses();
  const second=loadWallSnapshot();
  assert.deepEqual(misses(),before,'바뀐 게 없으면 무거운 계산은 모두 재사용');
- assert.equal(second.entries,first.entries);assert.equal(second.center.cards,first.center.cards);
+ assert.equal(second.ledger.slimEntries,first.ledger.slimEntries);assert.equal(second.center.cards,first.center.cards);
  assert.deepEqual(strip(second),strip(first));
 });
 
@@ -58,8 +58,8 @@ test('원장에 사건이 추가되면 다음 조회에 반영된다 (놓치는 
   appendLedger({kind:'note',t:new Date(Date.now()+i).toISOString(),role:'x',text:'추가 '+i});
   assert.notEqual(dataVersion(home),version);
   const next=loadWallSnapshot();
-  assert.equal(next.entries.length,first.entries.length+i+1,'추가한 사건을 바로 읽는다');
-  assert.equal(next.ledgerLines,next.entries.length);
+  assert.equal(next.ledgerLines,first.ledgerLines+i+1,'추가한 사건을 바로 읽는다');
+  assert.equal(next.ledgerLines,readLedger(home).length);
  }
 });
 
@@ -93,8 +93,9 @@ test('재사용한 결과는 매번 새로 계산한 결과와 같다 (숫자 �
 test('JSONL 저장소는 버전을 만들지 못해 재사용하지 않는다',()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-snapcache-jsonl-'));process.env.KADAN_HOME=home;wallCache.clear();
  assert.equal(dataVersion(home),null);
- loadWallSnapshot();const before=misses();loadWallSnapshot();
- for(const name of ['ledger','cards'])assert.equal(misses()[name],before[name]+1,name+' 매번 새로 읽는다');
+ const first=loadWallSnapshot(),before=misses(),next=loadWallSnapshot();
+ assert.notEqual(next.entries,first.entries,'전체 원장 배열은 매번 새로 읽는다');
+ assert.equal(misses().cards,before.cards+1,'카드는 매번 새로 읽는다');
 });
 
 const snapshot=()=>({center:null,centerError:null,collectedAt:new Date().toISOString(),entries:[],ledgerLines:0,error:null,resources:null,tree:[]});
@@ -108,6 +109,24 @@ test('같은 시각에 온 요청 여러 개는 수집 한 번을 함께 쓴다'
   const responses=await Promise.all(Array.from({length:6},(_,i)=>fetch(base+'/api/cards?x='+i)));
   assert.ok(responses.every(r=>r.status===200));
   assert.equal(loads,1,'6개가 동시에 와도 수집은 1번');
+ }finally{server.close();}
+});
+
+test('같은 주소에서 폴백 응답 뒤 즉시 정상 상태를 읽고 정상 응답만 재사용한다',async()=>{
+ const home=sqliteHome();
+ let loads=0;
+ const server=createWallServer(()=>({...snapshot(),transientFallback:++loads===1}),{home,cacheSec:10});
+ const base=await start(server);
+ try{
+  const headers=[];
+  for(let i=0;i<3;i++){
+   const response=await fetch(base+'/api/cards');
+   assert.equal(response.status,200);
+   headers.push(response.headers.get('x-kadan-cache'));
+   await response.text();
+  }
+  assert.deepEqual(headers,['miss','miss','hit']);
+  assert.equal(loads,2);
  }finally{server.close();}
 });
 
@@ -152,7 +171,7 @@ test('진행 보고 시각이 지나면 같은 데이터여도 상태가 새 계
   tick(500);assert.equal(loadWallSnapshot().center.cards[0].displayState,'unconfirmed');
   tick(1500);
   const later=loadWallSnapshot();
-  const fresh=buildCardCenter({cards:new CardStore(home).list(),entries:later.entries,tree:later.tree});
+  const fresh=buildCardCenter({cards:new CardStore(home).list(),entries:readLedger(home),tree:later.tree});
   assert.equal(fresh.cards[0].displayState,'running');
   assert.equal(later.center.cards[0].displayState,'running','시각이 지나면 다시 계산');
  }finally{floor.list=list;}

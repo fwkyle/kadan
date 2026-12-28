@@ -9,10 +9,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {pathToFileURL} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
 import {launchIdentityOf} from '../src/ai-identity.mjs';
 import {conversationOf} from '../src/conversation-ref.mjs';
 import {shellQuote} from '../src/mail-instructions.mjs';
 import {describeCommand} from '../src/command-summary.mjs';
+import {launchStart} from '../src/role-conversation.mjs';
 
 const HOME = process.env.KADAN_HOME || path.join(os.homedir(), '.kadan');
 const SESSIONS = path.join(os.homedir(), '.codex', 'sessions');
@@ -24,21 +26,109 @@ const showCommands = args.includes('--show-commands');
 
 function die(message) { console.error('오류: ' + message); process.exit(1); }
 
-function startRecords() {
+// ── 원장 읽기: 원장 파일도 원장 폴더도 바꾸지 않는다 ──
+// 보조 파일(-wal·-shm)이 남은 모양에 따라 여는 방법이 다르다. 어느 하나로 모두 열 수는 없다(tests/recover-sessions-wal.test.mjs).
+//  - -wal 없음(정상 종료): macOS 기본 sqlite3 -readonly는 열지 못하고, node:sqlite의 readOnly는 -wal·-shm을 새로 만든다. immutable로 연다.
+//  - 둘 다 있음(쓰는 중·강제 종료): immutable은 -wal에만 있는 줄을 놓친다. sqlite3 -readonly로 연다.
+//  - -wal만 있음: sqlite3 -readonly도 -shm을 새로 만든다. 임시 사본을 떠서 읽는다.
+const ROLE_EVENTS_SQL = `SELECT payload FROM events WHERE instr(payload, '"kind":"start"') > 0 ` +
+  `OR instr(payload, '"kind":"stop"') > 0 ORDER BY rowid`;
+const READ_ATTEMPTS = 3;
+
+function keepRoleEvent(out, payload) {
+  try { const e = JSON.parse(payload); if (e.kind === 'start' || e.kind === 'stop') out.push(e); } catch {}
+}
+
+// 읽는 사이 다른 프로세스가 원장을 바꿨는지 가리는 지문. 본 파일은 SQLite 헤더의 변경 횟수(24~27번째 바이트)도 본다.
+function ledgerState(db) {
+  const mark = (file) => {
+    const s = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    return s ? [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':') : '';
+  };
+  const counter = Buffer.alloc(4);
+  const fd = fs.openSync(db, 'r');
+  try { fs.readSync(fd, counter, 0, 4, 24); } finally { fs.closeSync(fd); }
+  // -shm은 읽기만 해도 내용이 바뀌므로 있는지만 본다.
+  return { main: mark(db) + ':' + counter.toString('hex'), wal: mark(db + '-wal'), shm: fs.existsSync(db + '-shm') };
+}
+
+function readWithNode(location) {
   const out = [];
-  const db = path.join(HOME, 'kadan.sqlite');
-  if (fs.existsSync(db)) {
-    const res = spawnSync('sqlite3', ['-readonly', db, 'select payload from events'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-    if (res.status !== 0) die('sqlite3 읽기 실패: ' + (res.stderr || '').trim());
-    for (const line of (res.stdout || '').split('\n')) {
-      if (!line.includes('"kind":"start"')) continue;
-      try { const e = JSON.parse(line); if (e.kind === 'start') out.push(e); } catch {}
+  const conn = new DatabaseSync(location, { readOnly: true });
+  try { for (const row of conn.prepare(ROLE_EVENTS_SQL).iterate()) keepRoleEvent(out, row.payload); }
+  finally { conn.close(); }
+  return out;
+}
+
+function readWithCli(db) {
+  const res = spawnSync('sqlite3', ['-readonly', '-cmd', '.timeout 5000', db, ROLE_EVENTS_SQL],
+    { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  if (res.error) throw res.error;
+  if (res.status !== 0) throw new Error((res.stderr || '').trim() || 'sqlite3 종료 코드 ' + res.status);
+  const out = [];
+  for (const line of res.stdout.split('\n')) keepRoleEvent(out, line);
+  return out;
+}
+
+// 원장 사본에는 시작 명령·우편 기록이 들어 있다. 본인만 읽는 폴더에 두고 어떻게 끝나든 지운다.
+function readFromCopy(db, assertUnchanged) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-recover-'));
+  try {
+    const copy = path.join(dir, 'kadan.sqlite');
+    for (const suffix of ['', '-wal']) {
+      fs.copyFileSync(db + suffix, copy + suffix, fs.constants.COPYFILE_FICLONE); // 복제가 안 되는 디스크면 일반 복사
+      fs.chmodSync(copy + suffix, 0o600);
+    }
+    assertUnchanged();
+    return readWithNode(copy);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// start·stop 사건을 저장 순서대로 모두 돌려준다. 읽는 사이 원장이 바뀌었으면 버리고 다시 판정하고, 안 바뀐 실패는 그대로 던진다.
+export function readRoleEvents(file) {
+  const db = fs.realpathSync(file); // -wal·-shm은 링크가 아니라 실제 파일 옆에 있다
+  let failure;
+  for (let attempt = 0; attempt < READ_ATTEMPTS; attempt += 1) {
+    const before = ledgerState(db);
+    const changed = () => JSON.stringify(ledgerState(db)) !== JSON.stringify(before);
+    const moved = new Error('읽는 사이 원장이 바뀜');
+    const assertUnchanged = () => { if (changed()) throw moved; };
+    try {
+      if (before.wal && before.shm) return readWithCli(db);
+      if (before.wal) return readFromCopy(db, assertUnchanged);
+      const out = readWithNode(pathToFileURL(db).href + '?mode=ro&immutable=1');
+      assertUnchanged();
+      return out;
+    } catch (error) {
+      if (error !== moved && !changed()) throw error; // 잠깐 생겼다 사라진 보조 파일도 바뀐 것으로 친다
+      failure = error;
     }
   }
-  if (!out.length) die('start 기록을 찾지 못했다(kadan.sqlite 없음 또는 start 없음). KADAN_HOME 을 확인하라: ' + HOME);
-  const last = new Map();
-  for (const e of out.sort((a, b) => String(a.t).localeCompare(String(b.t)))) last.set(e.role, e);
-  return [...last.values()].filter((e) => String(e.t) >= since);
+  throw new Error('원장이 계속 바뀌어 ' + READ_ATTEMPTS + '번 만에 멈춤. 마지막 원인: ' + reasonOf(failure));
+}
+
+// 파일 오류의 원문에는 임시 사본의 경로가 실리므로 종류만 낸다.
+function reasonOf(error) { return error.syscall ? error.code + ' (' + error.syscall + ')' : error.message; }
+
+// 역할마다 지금 세대를 실제로 띄운 start를 낸다. 살아 있는 역할에 kadan start를 다시 친 기록에는 명령이 없고 폴더·시각도 다르다.
+// 띄운 기록이 없는 세대(stop 뒤나 PID가 바뀐 뒤의 명령 없는 start)는 마지막 start 그대로다. --since는 마지막 start의 시각으로 거른다.
+function startRecords() {
+  let out = [];
+  const db = path.join(HOME, 'kadan.sqlite');
+  if (fs.existsSync(db)) {
+    try { out = readRoleEvents(db); } catch (error) { die('원장 읽기 실패: ' + reasonOf(error)); }
+  }
+  if (!out.some((e) => e.kind === 'start')) die('start 기록을 찾지 못했다(kadan.sqlite 없음 또는 start 없음). KADAN_HOME 을 확인하라: ' + HOME);
+  const byRole = new Map();
+  // 원장에 저장된 순서를 그대로 쓴다. 시각으로 정렬하면 시계가 되돌아간 때 stop이 뒤 start보다 늦어져, 끈 세대의 명령을 빌린다.
+  for (const e of out) {
+    if (!byRole.has(e.role)) byRole.set(e.role, []);
+    byRole.get(e.role).push(e);
+  }
+  return [...byRole.values()].flatMap((events) => {
+    const last = events.findLast((e) => e.kind === 'start');
+    return last && String(last.t) >= since ? [launchStart(events) ?? last] : [];
+  });
 }
 
 export function conversationMetas(root = SESSIONS) {
@@ -110,16 +200,15 @@ function main() {
   console.log('역할 ' + starts.length + '개 / 대화파일 ' + metas.length + '개 / 살아있는 세션 ' + alive.size + '개');
   console.log('원장 ' + HOME + '  ·  대화 ' + SESSIONS);
   console.log('');
-  const lines = [];
+  const found = [], owners = new Map();
   let ready = 0, ambiguous = 0, missing = 0, skipped = 0, blocked = 0;
   for (const e of starts.sort((a, b) => String(a.t).localeCompare(String(b.t)))) {
     const session = e.session || ('kadan-' + e.role);
-    if (alive.has(session) && !showAll) { skipped += 1; continue; }
     const live = alive.has(session) ? '살아있음' : '죽음';
     const direct = conversationOf(e.cmd || '');
     let id = direct.conversationMode === 'resume' ? direct.conversationRef : null;
     let how = id ? '명령에 있음' : null;
-    let others = [];
+    let others = [], seen = id ? [id] : [];
     if (!id && e.cwd && e.t) {
       const st = Date.parse(e.t);
       const near = metas
@@ -127,11 +216,28 @@ function main() {
         .map((m) => Object.assign({}, m, { d: (Date.parse(m.ts) - st) / 1000 }))
         .filter((m) => m.d >= -5 && m.d <= 120)
         .sort((a, b) => Math.abs(a.d) - Math.abs(b.d));
+      const known = near.filter((m) => m.id); // 번호 없는 깨진 파일은 겹침으로 세지도 후보로 보이지도 않는다
+      seen = known.map((m) => m.id);
       if (near.length === 1) { id = near[0].id; how = '폴더+시각 유일'; }
-      else if (near.length > 1) { others = near.slice(0, 3); how = '후보 ' + near.length + '개 — 사람이 골라야 함'; }
+      else if (near.length > 1) { others = known.slice(0, 3); how = '후보 ' + near.length + '개 — 사람이 골라야 함'; }
       else how = '대화파일 못 찾음';
     }
-    const row = {role: e.role, t: e.t, live, cwd: e.cwd, cmd: e.cmd, id, how, others};
+    // 후보가 여럿이라 고르지 못한 역할의 후보도 모두 센다(화면에 보이는 3개로 자르기 전). 그중 하나가 그 역할의 대화일 수 있다.
+    for (const one of new Set(seen)) owners.set(one, [...(owners.get(one) ?? []), e.role]);
+    found.push({role: e.role, t: e.t, live, cwd: e.cwd, cmd: e.cmd, id, how, others, hidden: alive.has(session) && !showAll});
+  }
+  // 역할마다 따로 고르면 두 역할이 같은 대화의 복구 명령을 받는다. 모두 모은 뒤 겹친 대화는 어느 쪽 것인지 추측하지 않고
+  // 모두 보류한다(후보로만 보인다). 살아 있어 건너뛰는 역할이 연 대화도 겹침으로 센다.
+  const lines = [];
+  for (const row of found) {
+    if (row.hidden) { skipped += 1; continue; }
+    const rivals = (owners.get(row.id) ?? []).filter((role) => role !== row.role);
+    if (rivals.length) {
+      row.others = [{id: row.id}];
+      row.how = '같은 대화를 다른 역할도 가리킴(' + rivals.join(', ') + ') — 사람이 골라야 함';
+      row.id = null;
+    }
+    const {id, others} = row;
     try { row.recovery = recoveryLine(row); }
     catch (error) { row.error = error.message; blocked += 1; }
     if (id && row.recovery) ready += 1;
@@ -145,7 +251,7 @@ function main() {
     if (showCommands) console.log('    원래 ' + (r.cmd || '모름'));
     else console.log('    요약 ' + (r.cmd ? describeCommand(r.cmd) : '모름'));
     console.log('    대화 ' + (r.id || '모름') + '  [' + r.how + ']');
-    for (const o of r.others) console.log('      후보 ' + o.id + ' (' + o.d.toFixed(1) + '초)');
+    for (const o of r.others) console.log('      후보 ' + o.id + (o.d === undefined ? '' : ' (' + o.d.toFixed(1) + '초)'));
     if (r.recovery && showCommands) console.log('    복구> ' + r.recovery);
     else if (r.recovery) console.log('    복구 명령 있음(원문은 --show-commands를 붙여 다시 실행하면 보임)');
     else console.log('    복구 명령 보류: ' + r.error);

@@ -6,6 +6,9 @@ import {readSpool} from './stop-hook-spool.mjs';
 import {ledgerHome} from './ledger.mjs';
 import {watchRoleState} from './watch-role-facts.mjs';
 import {reopenContinues} from './watch-role-state.mjs';
+import {watchEntries} from './watch-ledger-handle.mjs';
+import {launchIdentityOf} from './ai-identity.mjs';
+import {hasLaunchCmd} from './lifecycle-tail.mjs';
 
 export function shortDigest(text) {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -41,15 +44,35 @@ function latestStarts(entries) {
   return starts;
 }
 
+// 세대를 띄운 기록의 실행기. 칸이 없으면 명령의 등록 실행기만 읽고, 그래도 모르면 null이다(추측하지 않는다).
+function harnessOf(start) {
+  if (start.harness) return start.harness;
+  const parsed = hasLaunchCmd(start) ? launchIdentityOf(start.cmd) : null;
+  return parsed?.ok || parsed?.reason === 'no-model' ? parsed.harness : null;
+}
+
 function startTimeMs(entry) {
   const at = Date.parse(entry?.t);
   return Number.isFinite(at) ? at : 0;
 }
 
+// 감시용 세션 목록. 못 읽으면 던진다: 빈 목록으로 읽으면 살아 있는 역할이 모두 죽은 것이 된다.
+// tmux 서버가 없다고 확인된 때만 세션 없음([])이다. 같은 결과로 판정하므로 tmux를 다시 부르지 않는다.
+export function listSessions(selectedFloor, screenCache = null) {
+  try { return selectedFloor.list({strict: true, ...(screenCache ? {observeOutput: true} : {})}); }
+  catch (error) { if (error?.serverAbsent === true) return []; throw error; }
+}
+
+// 감독 목록(supervisorSessions)을 받지 못한 호출만 이름으로 가린다. actors.mjs의 감독 이름 규칙과 같다
+// (`-감독-2`는 감독, `감독보조`는 아님).
+const SUPERVISOR_NAME = /(^|-)(슈퍼)?감독(?:-\d+)?$/u;
+
 // hookHome: Stop 훅 증거(spool) 폴더. 기본은 원장 홈이다(시험은 가짜 홈을 넘긴다).
+// liveItems: 부르는 쪽이 이미 읽은 세션 목록(listSessions). 없으면 여기서 읽고, 못 읽으면 던진다.
+// supervisorSessions: 관계표로 정한 감독 세션 Set(buildSupervisorScope). 있으면 이름은 보지 않는다.
 export function collectRoles(selectedFloor, entries, monitoredSessions = null, cards = null,
-  {hookHome = null, screenCache = null} = {}) {
-  const liveItems = selectedFloor.list(screenCache ? {observeOutput: true} : undefined);
+  {hookHome = null, screenCache = null, liveItems = listSessions(selectedFloor, screenCache),
+    supervisorSessions = null} = {}) {
   const liveBySession = new Map(
     liveItems
       .filter((item) => item.alive !== false)
@@ -57,7 +80,10 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
   );
   screenCache?.retain(new Set(liveBySession.keys()));
   const captured = watchRoleState(entries, cards);
-  const starts = captured?.starts ?? latestStarts(entries);
+  // 저장한 역할 상태가 없을 때만(카드 없이 부른 재확인·옛 자료) 원장을 읽는다. 손잡이는 호출 동안만 전부 읽고 놓는다.
+  // 이 데이터가 10배면? 이 드문 길의 읽기 시간이 10배다. 정상 주기는 저장한 상태만 쓴다.
+  const list = captured ? [] : watchEntries(entries, null);
+  const starts = captured?.starts ?? latestStarts(list);
   const identity = taskIdentity(cards ?? []);
   const taskKey = (id, key) => {
     const found = identity.resolve(id, key);
@@ -70,12 +96,13 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
   // 세션별 문자 그대로 마지막 start 사건(kadan- 세션만, stop이 지우지 않는다). 저장 상태의 start_position과 같은 값이다.
   // kadan reopen의 start가 바로 앞에 꺼진 세대를 가리키는지 대조하는 데만 쓴다(watch-role-state.mjs reopenContinues).
   const lastStarts = new Map();
-  for (const entry of captured ? [] : entries) {
+  for (const entry of list) {
     if (entry?.kind === 'start') {
       const previous = generations.get(entry.session);
       const pid = entry.panePid ?? entry.rottiePid;
       // start는 살아 있는 세션을 다시 열 때도 기록된다. 창의 reused 값과 프로세스 세대는 별개다.
-      const reused = previous && pid != null && String(pid).trim() !== '' &&
+      // 명령 있는 start는 PID가 같아도 언제나 새로 띄운 세대다(lifecycle-tail.mjs의 공통 세대 규칙).
+      const reused = previous && !hasLaunchCmd(entry) && pid != null && String(pid).trim() !== '' &&
         String(pid) === String(previous.panePid ?? previous.rottiePid) && previous.role === entry.role &&
         (previous.floor ?? 'tmux') === (entry.floor ?? 'tmux') &&
         (entry.floor !== 'rottie' || previous.rottieTerminalId === entry.rottieTerminalId);
@@ -130,6 +157,8 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
   const hookRows = [...dispatches.values()].some(items => items.size)
     ? readSpool(hookHome ?? ledgerHome()) : [];
   for (const [session, start] of starts) {
+    // 다시 친 start에는 실행기가 없고 시각도 다르다: 지금 세대를 띄운 기록에서 읽는다(세션마다 Map 조회 한 번, 원장 재읽기 없음).
+    const generation = generations.get(session) ?? start;
     const monitored =
       monitoredSessions == null || monitoredSessions.has(session);
     const live = liveBySession.get(session);
@@ -139,14 +168,17 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
     let screenError = null;
     // 카드가 없는 세션도 화면은 읽는다 — 큐에 쌓인 입력은 발령과 무관하게 생긴다.
     // 다만 화면 읽기 실패 경보의 표면은 그대로 두어 감시 대상에만 올린다.
+    const supervisor = supervisorSessions ? supervisorSessions.has(session) : SUPERVISOR_NAME.test(role);
     if (live) {
       try {
         const read = () => readText(selectedFloor.read(session));
         screen = screenCache ? screenCache.read(session, live, read) : read();
+        // 감독의 못 읽은 화면(tmux 조회 실패)은 빈 화면으로 둔다: 1~2순회 봐주는 감독 점검의 유예가 빈 화면 기준이다.
+        if (screen == null && supervisor) screen = "";
         if (screen == null) throw new Error("빈 응답");
       } catch (error) {
         screenError = error.message;
-        if (monitored && !/감독$/u.test(role)) {
+        if (monitored && !supervisor) {
           screenAlerts.push({
             id: `screen-read:${session}`,
             kind: "모름",
@@ -171,11 +203,11 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
       alive: Boolean(live),
       pid: live?.pid ?? null,
       expectedPid,
-      harness: start.harness ?? null,
+      harness: harnessOf(generation),
       digest: screen == null ? null : changeDigest(screen),
       screen,
       screenError,
-      startedAt: generations.get(session)?.t ?? start.t,
+      startedAt: generation.t ?? start.t,
       doneMarker: doneMarker ?? null,
       doneSource,
       completionDispatches,
@@ -210,7 +242,7 @@ export function absorbDeliveredScreens(floor, roleStates, deliveredRecipients) {
           digest: null,
           screenError: error.message,
         });
-        if (!/감독$/u.test(state.role)) {
+        if (!SUPERVISOR_NAME.test(state.role)) {
           screenAlerts.push({
             id: `screen-read:${session}`,
             kind: "모름",

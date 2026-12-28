@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { launchIdentityOf } from "./ai-identity.mjs";
+import { launchStart } from "./lifecycle-tail.mjs";
 import { readStatusLine } from "./watch-status-line.mjs";
 import { STATE_CHANGED_CODE } from "./restart.mjs";
 import { scrubForAI } from "./explain-input.mjs";
@@ -78,6 +79,9 @@ function currentStart(entries, session) {
   return events[index];
 }
 
+// 지금 세대를 띄운 기록. 다시 친 start에는 명령이 없다. 못 찾으면 받은 start 그대로다(다른 세대의 명령을 빌리지 않는다).
+const originStart = (entries, start) => launchStart(entries.filter((e) => e.session === start.session)) ?? start;
+
 const errText = (error) => safeText(String(error?.message ?? error).split("\n")[0], 80);
 
 // 세션 하나의 한 줄. floor.read(화면 읽기)·floor.alive·floor.pid만 쓴다. buildPreview와 runRefresh(직전 확인)가 같은 판정을 쓴다.
@@ -85,9 +89,10 @@ export function previewRow({ entries, floor, pendingCards, session, self = proce
   const start = currentStart(entries, session);
   const row = { role: start?.role ?? session.slice("kadan-".length), session, harness: null, model: null, cards: null, verdict: "excluded", reason: "", resetLine: null, screenTail: [], pending: [] };
   if (!start) { row.reason = "기반"; return row; }
-  if (start.role === SECRETARY || start.roleProfile === "secretary") { row.reason = "비서"; return row; }
+  const origin = originStart(entries, start);
+  if (start.role === SECRETARY || (start.roleProfile ?? origin.roleProfile) === "secretary") { row.reason = "비서"; return row; }
   if (self && start.role === self) { row.reason = "자기 자신"; return row; }
-  const identity = launchIdentityOf(start.cmd);
+  const identity = launchIdentityOf(origin.cmd);
   // not-ai: 등록 실행기가 아닌 명령(셸 등)이라 harness 칸에 든 이름은 실행기가 아니다.
   row.harness = identity.reason === "not-ai" ? null : identity.harness ?? null;
   row.model = identity.model ?? null;

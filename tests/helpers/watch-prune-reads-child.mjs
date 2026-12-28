@@ -9,8 +9,11 @@ import {spawnSync} from 'node:child_process';
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
 const [root, scenario, mode = 'current'] = process.argv.slice(2);
-const calls = [];
+const calls = [], scans = [], seen = [];
 let found = false;
+// 손잡이의 호출 시점 조회가 받은 종류 목록(null이면 전체 원장 배열)과, 정리 판정이 실제로 받은 사건의 종류.
+globalThis.__pruneScan = kinds => { scans.push(kinds ? [...kinds] : null); };
+globalThis.__pruneSeen = entries => seen.push(...new Set(entries.map(e => e.kind)));
 globalThis.__pruneCount = () => calls.push('full');
 registerHooks({load(url, context, next) {
   const loaded = next(url, context);
@@ -25,7 +28,13 @@ registerHooks({load(url, context, next) {
   if (url.endsWith('/hierarchy-prune.mjs')) {
     const before = 'const current = inspect(currentRead());';
     if (!source.includes(before)) throw new Error('locked snapshot entry not found');
-    source = source.replace(before, `globalThis.__beforePruneRead?.(home);\n    ${before}`);
+    source = source.replace(before,
+      `globalThis.__beforePruneRead?.(home);\n    ${before}\n    globalThis.__pruneSeen(current.snapshot.entries);`);
+  }
+  if (url.endsWith('/watch-ledger-query.mjs')) {
+    const before = '    scan: kinds => use(';
+    if (!source.includes(before)) throw new Error('scan entry not found');
+    source = source.replace(before, '    scan: kinds => (globalThis.__pruneScan(kinds), false) || use(');
   }
   if (url.endsWith('/watch-runner.mjs')) {
     source = 'export async function runWatch(options) { globalThis.__pruneWatchOptions = options; }';
@@ -60,6 +69,7 @@ async function execute(current) {
     {kind:'start', role, panePid:10, t:at(4)}, {kind:'stop', role, t:at(3)});
   events.push({kind:'watch-cycle', by:'watch', t:at(2), timing:{unused:'large'}});
   events.push({kind:'watch-scope', by:'watch', t:at(2), scope:{unused:true}});
+  events.push({kind:'watch-ai-request', by:'watch', role:'fixture-leaf', requestId:'fixture-request', t:at(2)});
   if (scenario === 'recent') events.push({kind:'start', role:'fixture-leaf', panePid:11, t:at(0.5)},
     {kind:'stop', role:'fixture-leaf', t:at(0.25)});
   if (scenario === 'pending') events.push({kind:'send', role:'fixture-leaf', taskId:'fixture/task',
@@ -114,7 +124,7 @@ async function execute(current) {
       home, JSON.stringify(event)], {encoding:'utf8', env:process.env});
     assert.equal(child.status, 0, child.stderr);
   };
-  calls.length = 0;
+  calls.length = scans.length = seen.length = 0;
   let result, detail;
   const legacy = options => pruneHierarchy({...options, home, floor, file, apply:true, now:() => now});
   if (['preview', 'no-file', 'cli'].includes(scenario)) {
@@ -132,7 +142,8 @@ async function execute(current) {
   if (!found) throw new Error('Full-read counter did not find its entry');
   const record = records[0];
   const backup = record?.backup ?? result?.backup;
-  const output = {reads:calls.length, result:canonical(result), records:records.map(canonical),
+  const output = {reads:calls.length, scans:[...scans], seen:[...new Set(seen)].sort(),
+    result:canonical(result), records:records.map(canonical),
     plan:detail ? canonical(detail) : null,
     backup:backup ? {content:fs.readFileSync(backup, 'utf8'), mode:fs.statSync(backup).mode & 0o777} : null,
     table:JSON.parse(fs.readFileSync(file, 'utf8')), pruneMetric:metrics.snapshot().replay.prune,
@@ -169,11 +180,21 @@ if (scenario === 'connection') {
     assert.ok(legacy.reads >= 1);
     assert.equal(current.reads, 0);
   } else {
-    const withoutCosts = ({reads, pruneMetric, ...rest}) => rest;
+    const withoutCosts = ({reads, scans, seen, pruneMetric, ...rest}) => rest;
     assert.deepEqual(withoutCosts(current), withoutCosts(legacy), `fresh/equivalent plan: ${scenario}`);
     const manual = ['preview', 'no-file', 'cli'].includes(scenario);
     assert.equal(legacy.reads, scenario === 'preview' ? 1 : 2);
     assert.equal(current.reads, manual ? legacy.reads : 0);
+    if (!manual && mode === 'current') {
+      // 검수 지적(라운드 14): 감시 정리는 종류를 주지 않는 조회로 원장 전체 배열을 만들지 않는다. 정리 판정이 읽는 종류만 읽는다.
+      const kinds = ['start', 'stop', 'alert', 'send', 'done', 'plan', 'handover'];
+      assert.deepEqual(current.scans, [kinds], `prune scan kinds: ${scenario}`);
+      assert.ok(current.seen.length > 0 && current.seen.every(name => kinds.includes(name)),
+        `prune seen: ${current.seen}`);
+      for (const name of ['watch-cycle', 'watch-scope', 'watch-ai-request']) {
+        assert.ok(legacy.seen.includes(name), name);
+      }
+    }
   }
   console.log(JSON.stringify({scenario, legacyReads:legacy.reads, currentReads:current.reads,
     table:current.table, metric:current.pruneMetric, records:current.records,

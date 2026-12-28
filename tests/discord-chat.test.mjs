@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {getEventListeners} from 'node:events';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {startFakeDiscord, FAKE} from './helpers/fake-discord-api.mjs';
 import {splitDiscord, apiBase, discordRequest, DiscordError} from '../src/discord-bot.mjs';
@@ -471,6 +472,42 @@ test('18b CLI: --quiet이 앞·뒤·--stdin 어디에 있어도 본문 순서를
   } finally { await fake.close(); }
 });
 
+// 옵션을 버리고 #비서 본문에 새 글을 올리면 안 된다(멘션으로 휴대폰까지 울린다). 값이 없는 옵션은 맨 끝이거나 다른 옵션 앞일 때 true가 된다.
+for (const name of ['thread', 'reply-to', 'edit']) {
+  for (const [label, args] of [
+    ['빈 값', [`--${name}`, '', '본문']],
+    ['공백 값', [`--${name}`, '   ', '본문']],
+    ['값 누락(맨 끝)', ['본문', `--${name}`]],
+    ['값 누락(다른 옵션 앞)', ['본문', `--${name}`, '--quiet']],
+    ['중복', [`--${name}`, '111', `--${name}`, '222', '본문']],
+  ]) {
+    test(`18c CLI: send --${name} ${label}은 사용법 오류(2)로 거절하고 요청을 보내지 않는다`, async () => {
+      const fake = await startFakeDiscord();
+      try {
+        const s = setup(fake);
+        const before = fake.requests.length;
+        const r = await runCli(['discord', 'send', ...args], {...s.env, KADAN_HOME: s.home});
+        const sent = fake.requests.slice(before).map(q => `${q.method} ${q.path.split('/')[1]}`);
+        assert.deepEqual({code: r.code, requests: sent.length}, {code: 2, requests: 0}, `요청 ${JSON.stringify(sent)}`);
+        assert.match(r.stderr, new RegExp(`--${name}`));
+        assert.equal(r.stdout, '');
+        assertNoSecrets(r.stderr, 'cli stderr');
+      } finally { await fake.close(); }
+    });
+  }
+}
+
+test('18d CLI: 대상 옵션이 없으면 지금처럼 #비서 본문에 올린다', async () => {
+  const fake = await startFakeDiscord();
+  try {
+    const s = setup(fake);
+    const r = await runCli(['discord', 'send', '본문', '글'], {...s.env, KADAN_HOME: s.home});
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout.trim()).channelId, FAKE.channelId);
+    assert.ok(posts(fake)[0].content.endsWith(' 본문 글'));
+  } finally { await fake.close(); }
+});
+
 test('19 CLI: 가짜 서버 주소 없이 시험 환경(KADAN_NOTIFY=off)이면 네트워크로 나가지 않는다', async () => {
   const fake = await startFakeDiscord();
   try {
@@ -749,4 +786,39 @@ test('30 N3 실제 CLI: 소비자가 끝까지 안 읽어도 SIGTERM으로 제�
   } finally {
     try { await stopChild(child); } finally { await fake.close(); }
   }
+});
+
+test('31 중단 신호의 abort 리스너가 조회·기본 대기마다 쌓이지 않고, 끝나거나 던져도 남지 않는다', async () => {
+  const fake = await startFakeDiscord();
+  try {
+    const {chat} = chatOf(fake);
+    await watchOnce(chat);
+    const listeners = signal => getEventListeners(signal, 'abort').length;
+    const state = () => ({...JSON.parse(fs.readFileSync(path.join(chat.home, STATE_FILE), 'utf8'))});
+    // pollOnce를 여러 번 불러도 끝나면 0이다.
+    const direct = new AbortController();
+    for (let i = 0; i < 5; i++) await pollOnce(chat, state(), {out() {}, signal: direct.signal});
+    assert.equal(listeners(direct.signal), 0);
+    // 조회가 던져도 남지 않는다.
+    fake.inject({match: /GET \/channels\/\d+\/messages/, status: 403, body: {code: 50001, message: 'Missing Access'}});
+    await assert.rejects(pollOnce(chat, state(), {out() {}, signal: direct.signal}));
+    assert.equal(listeners(direct.signal), 0, '던져도 뗀다');
+    // runWatch 기본 대기(sleep 미지정): 조회·대기가 여러 바퀴 도는 동안 리스너는 많아야 1개이고, 중단 뒤 예외 없이 끝나며 0이다.
+    const controller = new AbortController();
+    const polls = () => fake.count(/GET \/channels\/\d+\/messages/);
+    const from = polls();
+    let most = 0, settled = false;
+    const watching = runWatch(chat, {intervalS: 0.005, out() {}, err() {}, signal: controller.signal});
+    watching.finally(() => { settled = true; }).catch(() => {});
+    const deadline = Date.now() + 5000;
+    while (polls() - from < 6 && !settled && Date.now() < deadline) {
+      most = Math.max(most, listeners(controller.signal));
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    assert.ok(polls() - from >= 6, '기본 대기로 여러 바퀴 돌았다');
+    controller.abort();
+    assert.equal(await watching, 'done');
+    assert.ok(most <= 1, `바퀴마다 쌓이지 않는다(최대 ${most}개)`);
+    assert.equal(listeners(controller.signal), 0);
+  } finally { await fake.close(); }
 });

@@ -184,3 +184,58 @@ test('화면 경로: 빈 spawn은 조용히 무시하지 않고 CLI와 같은 �
     assert.equal(fs.readFileSync(path.join(f.home, 'runner-settings.json'), 'utf8'), before);
   } finally { server.close(); }
 });
+
+// 새 실행기 추가(newOnly=1)와 명령 표 편집은 같은 주소를 쓴다. 표시가 없던 때는 이미 있는 이름이 기존 spawn을 조용히 덮어썼다.
+test('새 실행기 추가 newOnly=1: 이미 있는 이름은 거절하고 설정·원장 그대로, 새 이름은 추가', async () => {
+  const f = fixture();
+  const {server, post} = await serve(f.home);
+  try {
+    const file = () => fs.readFileSync(path.join(f.home, 'runner-settings.json'), 'utf8');
+    const send = body => post('/runners/runner', {table: '{}', reason: '추가',
+      revision: String(readSettings(f.home).revision), ...body});
+    const refused = async (body, message) => {
+      const before = file(), ledger = JSON.stringify(readLedger(f.home));
+      const res = await send(body);
+      assert.equal(res.status, 409, JSON.stringify(body));
+      assert.equal(await res.text(), message);
+      assert.equal(file(), before, '설정 파일 바이트(revision 포함) 불변');
+      assert.equal(JSON.stringify(readLedger(f.home)), ledger, '원장 불변');
+    };
+    const taken = name => `이미 등록된 실행기 — 위 실행기 표에서 고치세요 (${name})`;
+    await refused({runner: 'agy', spawn: 'other --model {model}', newOnly: '1'}, taken('agy'));
+    await refused({runner: 'agy', spawn: readSettings(f.home).runners.agy.spawn, newOnly: '1'}, taken('agy'));
+    await refused({runner: 'agy', newOnly: '1'}, taken('agy'));
+    await refused({runner: 'fresh', spawn: 'fresh --model {model}', newOnly: 'yes'}, '새 이름만 값이 올바르지 않다');
+
+    const {revision} = readSettings(f.home), ledger = readLedger(f.home).length;
+    const added = await send({runner: 'fresh', spawn: 'fresh --model {model}', newOnly: '1'});
+    assert.equal(added.status, 200, await added.clone().text());
+    assert.deepEqual(readSettings(f.home).runners.fresh, {models: [], spawn: 'fresh --model {model}'});
+    assert.equal(readSettings(f.home).revision, revision + 1);
+    assert.equal(readLedger(f.home).length, ledger + 1);
+    // 방금 추가한 이름을 지금 revision으로 다시 추가해도 거절한다.
+    await refused({runner: 'fresh', spawn: 'again --model {model}', newOnly: '1'}, taken('fresh'));
+  } finally { server.close(); }
+});
+
+for (const [label, mark] of [['없음', {}], ["''", {newOnly: ''}]])
+  test(`명령 표 편집(newOnly ${label}): 저장·변경 없음·빈 spawn·빈 이유 동작이 그대로다`, async () => {
+    const f = fixture();
+    const {server, post} = await serve(f.home);
+    try {
+      const send = body => post('/runners/runner', {runner: 'agy', table: '{}', reason: '편집',
+        revision: String(readSettings(f.home).revision), ...mark, ...body});
+      const saved = await send({spawn: 'agy2 --model {model}'});
+      assert.equal(saved.status, 200, await saved.clone().text());
+      assert.equal(readSettings(f.home).runners.agy.spawn, 'agy2 --model {model}');
+      const before = fs.readFileSync(path.join(f.home, 'runner-settings.json'), 'utf8'), ledger = readLedger(f.home).length;
+      for (const [body, message] of [[{spawn: 'agy2 --model {model}'}, /^바뀐 것이 없다$/],
+        [{spawn: ''}, /\{model\}이 있어야 한다/], [{spawn: 'agy3 --model {model}', reason: ' '}, /이유가 필요/]]) {
+        const res = await send(body);
+        assert.equal(res.status, 409);
+        assert.match(await res.text(), message);
+      }
+      assert.equal(fs.readFileSync(path.join(f.home, 'runner-settings.json'), 'utf8'), before);
+      assert.equal(readLedger(f.home).length, ledger);
+    } finally { server.close(); }
+  });

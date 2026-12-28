@@ -1,7 +1,9 @@
-import {assertWritable,transaction,readStream,appendStream} from './storage.mjs';
+import {assertWritable,transaction,appendStream,prepareOutsideLock} from './storage.mjs';
+import {rowsAffect} from './ledger-delta.mjs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {CardStore} from './card-store.mjs';
 import {WorkStore} from './work-store.mjs';
 import {readLedger,appendLedger} from './ledger.mjs';
@@ -11,13 +13,15 @@ import {buildAutopilotNote} from './autopilot-note.mjs';
 import {proceedEligibility,mayProceed,gatedDecisionText,holdBlocks,holdReason,PROHIBITED_SUMMARY,WORD_HINT} from './decision-proceed.mjs';
 import {effectiveCardRole} from './handover-state.mjs';
 import {isUserActor,isSupervisorActor} from './actors.mjs';
+import {homeSuperProfiles,superProfiles} from './super-role.mjs';
 import {notifyUser,fitDiscord} from './user-notify.mjs';
 import {DEFAULT_PORT} from './quickstart.mjs';
 import {readDecisions} from './notify-threads.mjs';
 import {loadRemoteConfig} from './remote-access.mjs';
-import {dashboardDecisionRows} from './dashboard-decisions.mjs';
+import {readDecisionList} from './decision-reader.mjs';
 import {loadDecisionBodyFile, writeDecisionBody, decisionBodyContent} from './decision-body.mjs';
 import {isKnownRole} from './commands/send.mjs';
+export {decisionSkipWarning} from './decision-reader.mjs';
 const supervisor=isSupervisorActor;
 const human=by=>isUserActor(by);
 const UUID=/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
@@ -41,7 +45,7 @@ function postThreadNote(home,d,text){
  if(process.env.KADAN_NOTIFY==='off')return false;
  try{
   const threadId=readDecisions(home)[d.id]?.threadId;if(!threadId)return false;
-  const r=spawnSync(process.execPath,[new URL('./cli.mjs',import.meta.url).pathname,'discord','send','--thread',threadId,'--quiet',text],{env:{...process.env,KADAN_HOME:home},encoding:'utf8',timeout:15000});
+  const r=spawnSync(process.execPath,[fileURLToPath(new URL('./cli.mjs',import.meta.url)),'discord','send','--thread',threadId,'--quiet',text],{env:{...process.env,KADAN_HOME:home},encoding:'utf8',timeout:15000});
   return r.status===0;
  }catch{return false;}
 }
@@ -55,31 +59,28 @@ export function withoutAuditFields(d){
  if(!d?.answer||!('remote' in d.answer))return d;
  const {remote,...answer}=d.answer;return {...d,answer};
 }
-// 저장된 줄에서 결정마다 마지막 상태를 고른다. 형식이나 순번이 어긋난 줄이 하나라도 있으면 '결정 이력 손상'이다.
-function latestDecisions(rows){
- const latest=new Map();for(const e of rows){
-  const old=latest.get(e.id);if(!Array.isArray(e.options)||e.options.length<2||!e.options.every(x=>typeof x==='string')||typeof e.question!=='string'||typeof e.reason!=='string'||(e.chat!==undefined&&e.chat!==true)||(e.chat===true?(e.card!==null||typeof e.work!=='string'):typeof e.card!=='string')||(e.work!==undefined&&typeof e.work!=='string')||(e.reversible!==undefined&&(typeof e.reversible!=='string'||!e.reversible.trim()))||(e.notProhibited!==undefined&&(!e.notProhibited||typeof e.notProhibited.by!=='string'||typeof e.notProhibited.at!=='string'))||(e.proceeded!==undefined&&(!e.proceeded||typeof e.proceeded.by!=='string'||typeof e.proceeded.at!=='string'||typeof e.proceeded.recommendation!=='string'||typeof e.proceeded.reversible!=='string'))||!supervisor(e.requestedBy)||(e.status==='answered'&&typeof e.answer?.text!=='string')||(e.answer?.source!==undefined&&e.answer.source!=='discord')||(e.answer?.messageId!==undefined&&typeof e.answer.messageId!=='string')||!e.id||e.to!=='@user'||e.revision!==(old?.revision??0)+1||!['open','answered','cancelled'].includes(e.status))throw new Error('결정 이력 손상');latest.set(e.id,e);
- }return [...latest.values()];}
-// 대시보드 읽기 전용 목록(list({dashboard:true})). 결정 기록이 바뀌지 않았으면 DB를 다시 읽지 않고 직전 목록(같은 배열, 얼려 있음)을 돌려준다.
-const dashboardLists=new WeakMap();
-function dashboardDecisionList(home){
- const rows=dashboardDecisionRows(home);
- let list=dashboardLists.get(rows);
- if(!list){list=Object.freeze(latestDecisions(rows));dashboardLists.set(rows,list);}
- return list;
-}
 export class DecisionStore {
- constructor(home,{notify,userNotify,threadNote}={}){this.home=home;this.threadNote=threadNote??((d,text)=>postThreadNote(home,d,text));this.userNotify=userNotify??((message,opts)=>notifyUser(message,spawnSync,{home,...opts}));this.dir=path.join(home,'decisions');this.notify=notify??((role,message)=>{
-  const r=spawnSync(process.execPath,[new URL('./cli.mjs',import.meta.url).pathname,'send',role,message],{env:{...process.env,KADAN_HOME:home,KADAN_ROLE:'사람'},encoding:'utf8',timeout:15000});
+ // announceAnswer(home, 결정): 답변 알림을 부르는 쪽이 따로 보낼 때만 준다(대시보드는 자식 프로세스로 보낸다). 없으면 여기서 끝까지 보낸다.
+ constructor(home,{notify,userNotify,threadNote,announceAnswer}={}){
+  this.announceAnswer=announceAnswer??((_home,d)=>this.announce('answer',d));
+  this.home=home;this.threadNote=threadNote??((d,text)=>postThreadNote(home,d,text));this.userNotify=userNotify??((message,opts)=>notifyUser(message,spawnSync,{home,...opts}));this.dir=path.join(home,'decisions');this.notify=notify??((role,message)=>{
+  const r=spawnSync(process.execPath,[fileURLToPath(new URL('./cli.mjs',import.meta.url)),'send',role,message],{env:{...process.env,KADAN_HOME:home,KADAN_ROLE:'사람'},encoding:'utf8',timeout:15000});
   if(r.status!==0)throw new Error('통지 실패/불확실: 요청자 화면과 우편 원장을 확인하세요');
   // 보관 영수증은 새 replyTo의 결과에만 쓴다. 기존 delivery의 뜻은 바꾸지 않는다.
   try{return JSON.parse(r.stdout.trim().split('\n').at(-1));}catch{return undefined;}
  });}
  // 인자 없이 부르면 늘 DB를 읽는다. 결정을 쓰는 길(요청·답변·취소·추천대로 진행)의 revision 확인은 이 갈래만 쓴다.
  // dashboard:true는 대시보드(수집·응답) 읽기 전용이다: 결정 기록이 바뀌었을 때만 DB를 다시 읽는다(dashboard-decisions.mjs).
- list({dashboard=false}={}){
-  if(dashboard)return dashboardDecisionList(this.home);
-  return latestDecisions(readStream(this.home,'decisions/events.jsonl',{optional:true}));
+ // 못 읽는 줄이 하나라도 있으면 던진다(쓰는 길·이관·훅의 실패 닫힘).
+ list(options){
+  const {decisions,skipped}=this.readList(options);
+  if(skipped.length)throw new Error('결정 이력 손상');
+  return decisions;
+ }
+ // 감시기·대시보드 읽기 전용: 못 읽는 줄이 있는 결정만 빼고 {decisions, skipped}로 돌려준다. 부르는 쪽은 skipped를 드러내야 한다.
+ // 새 꼴 줄 하나로 옛 상주 프로세스가 목록 전체를 버린 사고(2026-12-04) 때문에 나눴다. 쓰는 길에는 쓰지 않는다.
+ readList({dashboard=false}={}){
+  return readDecisionList(this.home,{dashboard});
  }
  get(id){const d=this.list().find(d=>d.id===id);if(!d)throw new Error('결정 요청 없음');return d;}
  write(d){appendStream(this.home,'decisions/events.jsonl',d);return d;}
@@ -89,7 +90,9 @@ export class DecisionStore {
   question,options,recommendation,reason,work,chat,reversible,notProhibited,bodyFile,replyTo,
  },by){
  let created=false;const saved=this.locked(()=>{
-  if(!supervisor(by))throw new Error('사용자 결정 요청은 슈퍼감독만 작성');
+  // 슈퍼감독 = 이름 규칙 또는 최신 start 프로필 super. 프로필로만 인정된 요청자는 행에 requestedProfile을 남겨, 뒤에 프로필이 바뀌어도 이력 검사가 깨지지 않게 한다.
+  const byName=supervisor(by);
+  if(!byName&&!isSupervisorActor(by,()=>homeSuperProfiles(this.home)))throw new Error('사용자 결정 요청은 슈퍼감독만 작성');
   const body=bodyFile===undefined?undefined:loadDecisionBodyFile(bodyFile);
   if(replyTo!==undefined){
    replyTo=required(replyTo,'원 질문 감독');
@@ -112,7 +115,7 @@ export class DecisionStore {
    const candidates=open.some(w=>w.executions.some(x=>x.key===card))?[]:open.filter(w=>c.board&&w.board===c.board).map(w=>w.key);
    if(candidates.length)throw new Error(`업무 연결 필요: 이 카드는 업무의 실행이 아닙니다. 이 결정이 막는 업무를 --work로 적으세요: ${candidates.join(', ')}. 막는 업무가 없으면 --work 없음`);
   }
-  // 업무 없는 채팅 결정(2026-11-23): 저장 꼴은 work:''다. 옛 판독기(latestDecisions)는 chat:true에 work 문자열을 요구해, 칸이 없으면 목록 전체를 손상으로 버린다.
+  // 업무 없는 채팅 결정(2026-11-23): 저장 꼴은 work:''다. 옛 판독기는 chat:true에 work 문자열을 요구해, 칸이 없으면 목록 전체를 손상으로 버린다.
   if(chat)work??='';
   question=required(question,'질문');
   if(chat){ // 선택지를 안 주면 고정 선택지, 이유를 안 주면 고정 문구, 확인 경로가 없으면 '확인 경로 없음: 채팅 질문' 줄을 채운다.
@@ -143,14 +146,17 @@ export class DecisionStore {
    if(gatedDecisionText({question,reason,recommendation,options}))refuse(`금지 목록·관문·정책에 닿을 수 있는 낱말이 있습니다(${WORD_HINT})`);
   }
   const existing=this.list().find(d=>d.status==='open'&&d.requestedBy===by&&d.question===question&&(chat?d.chat===true&&d.work===work:d.card===card));
+  // 업무만 다른 재요청도 다른 내용이다. 기존 결정을 돌려주면 준 --work가 말없이 버려진다(채팅 결정은 위에서 업무로 찾는다).
   if(existing&&((existing.body?.sha256??null)!==(body?.sha256??null)
+    ||(existing.work??null)!==(work??null)
     ||(existing.replyTo??null)!==(replyTo??null)))throw new Error('같은 질문의 다른 내용: 기존 요청을 취소한 뒤 새 요청');
   if(existing){if(JSON.stringify(existing.options)!==JSON.stringify(options)||existing.reason!==reason||existing.recommendation!==recommendation||(existing.reversible??null)!==(reversible??null)||Boolean(existing.notProhibited)!==Boolean(notProhibited))throw new Error('같은 질문의 다른 내용: 기존 요청을 취소한 뒤 새 요청');return existing;}
   created=true;
   const d=this.write({
    id:randomUUID(),revision:1,card:chat?null:card,...(chat?{chat:true,work}:{}),...(!chat&&work?{work}:{}),
    ...(reversible?{reversible,notProhibited:{by,at:new Date().toISOString()}}:{}),
-   to:'@user',requestedBy:by,question,options,recommendation,reason,status:'open',at:new Date().toISOString(),
+   to:'@user',requestedBy:by,...(byName?{}:{requestedProfile:'super'}),
+   question,options,recommendation,reason,status:'open',at:new Date().toISOString(),
    ...(body?{body:{bytes:body.bytes,sha256:body.sha256}}:{}),...(replyTo?{replyTo}:{}),
   });
   if(body)writeDecisionBody(this.home,d,body);
@@ -225,7 +231,7 @@ export class DecisionStore {
     replyDelivery={status:reply?.status==='stored'?'stored':'sent',role:d.replyTo};
    }catch(error){replyDelivery={status:'failed',role:d.replyTo,error:error.message};}
   }
-  this.announce('answer',d);
+  this.announceAnswer(this.home,d);
   return this.locked(()=>{
    const current=this.get(id);
    if(current.revision!==saved.revision)throw new Error('통지 이후 결정 변경: 현재 상태 확인 필요');
@@ -234,9 +240,26 @@ export class DecisionStore {
  }
  // 디코 자유 답(choice 없음)은 관계없는 말이 답으로 굳을 수 있어 그 결정의 요청자만 answered 상태에서도 취소할 수 있다(2026-10-16 PR #173 검수).
  // 기록은 고치지 않고 취소 사건을 뒤에 쌓는다. 선택지 답과 디코 밖의 답은 지금처럼 취소하지 못한다. 취소하면 그 스레드에 조용한 글을 단다.
- cancel(id,{revision,reason,via},by){let freeAnswer=false;const cancelled=this.locked(()=>{const d=this.get(id);if(!human(by)&&by!==d.requestedBy&&!(by===AUTO_BY&&d.chat===true))throw new Error('요청자 또는 사용자만 취소');
+ // 결정 전체와 시작 기록은 잠금 밖에서 먼저 읽고, 그 뒤 결정 기록이나 역할 시작이 붙었으면 잠금 안에서 다시 읽는다.
+ cancel(id,{revision,reason,via},by){let freeAnswer=false;
+  // 이름만으로 정해지면 프로필은 읽지 않는다.
+  const byProfile=!human(by)&&!supervisor(by);let inLock=false;
+  const prepared=prepareOutsideLock(this.home,
+   ()=>({d:this.get(id),profiles:byProfile?homeSuperProfiles(this.home):null,fresh:inLock}),
+   {affects:(rows,context)=>rowsAffect(rows,context,{decisions:true,ignore:['stop']})});
+  const cancelled=this.locked(()=>{inLock=true;const {d,profiles,fresh}=prepared();
+  if(!human(by)&&by!==d.requestedBy&&!(by===AUTO_BY&&d.chat===true))throw new Error('요청자 또는 사용자만 취소');
   freeAnswer=d.status==='answered'&&d.answer.source==='discord'&&!d.answer.choice&&by===d.requestedBy;
-  if((d.status!=='open'&&!freeAnswer)||Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경');return this.write({...d,status:'cancelled',revision:d.revision+1,cancelReason:required(reason,'취소 이유'),cancelledBy:by,cancelledAt:new Date().toISOString(),...(via?{cancelledVia:via}:{}),...(freeAnswer?{cancelledAnswer:true}:{})});});this.announce('cancel',cancelled);
+  if((d.status!=='open'&&!freeAnswer)||Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경');
+  // 잠금 밖에서 프로필을 못 읽었으면(null) 일반 역할로 굳히지 않고 여기서 한 번 읽는다. 또 못 읽으면 이름 규칙만 쓴다.
+  // 이미 잠금 안에서 읽은 값(fresh)이면 못 읽었더라도 다시 읽지 않는다: 잠금 안 조회는 많아야 한 번이다.
+  const asSuper=byProfile&&isSupervisorActor(by,fresh?profiles:profiles??homeSuperProfiles(this.home));
+  // 취소한 쪽이 프로필로만 슈퍼감독이면(asSuper) 그 사실을 행에 남긴다:
+  // 요약이 끝난 구간을 나중의 start로 다시 세지 않게 한다(이름 규칙이면 필요 없다).
+  return this.write({...d,status:'cancelled',revision:d.revision+1,cancelReason:required(reason,'취소 이유'),cancelledBy:by,
+   ...(asSuper?{cancelledProfile:'super'}:{}),cancelledAt:new Date().toISOString(),
+   ...(via?{cancelledVia:via}:{}),...(freeAnswer?{cancelledAnswer:true}:{})});});
+  this.announce('cancel',cancelled);
   if(freeAnswer)this.threadNote(cancelled,'기타 답 기록 취소됨');return cancelled;}
  // 완전자율: 답 없는 결정을 추천대로 진행했다는 기록을 덧붙인다. 자격은 proceedEligibility 한 곳에서 검사하고(통과 못 하면 이유를 모두 모아 종료 코드 2, 아무것도 쓰지 않음),
  // 결정은 닫지 않는다: 상태는 그대로 열려 있고 kyle의 늦은 답이 정상 답으로 기록된다. 이미 진행했으면 기록 없이 already를 돌려준다.
@@ -252,7 +275,8 @@ export class DecisionStore {
   const reasons=rows?[...proceedEligibility(d,ap,at).reasons]:['원장을 읽지 못해 Autopilot 상태를 확인할 수 없습니다(진행하지 않음)'];
   if(ap?.on&&expectStartedAt!==undefined&&ap.startedAt!==expectStartedAt)reasons.push('명령을 받은 뒤 Autopilot 켜짐 구간이 바뀌었습니다(꺼졌다 다시 켜짐)');
   const held=holdReason(holdBlocks(rows,d.work));if(held)reasons.push(held);
-  if(!mayProceed(by,d,rows?readActiveHierarchy(rows):null))reasons.push(`요청한 역할(${d.requestedBy}) 또는 그 가장 가까운 슈퍼감독만 진행할 수 있습니다(부른 쪽: ${by})`);
+  const parents=rows?readActiveHierarchy(rows):null,profiles=rows?superProfiles(rows):null;
+  if(!mayProceed(by,d,parents,profiles))reasons.push(`요청한 역할(${d.requestedBy}) 또는 그 가장 가까운 슈퍼감독만 진행할 수 있습니다(부른 쪽: ${by})`);
   if(reasons.length)throw Object.assign(new Error(`추천대로 진행할 수 없습니다: ${reasons.join('; ')}`),{exitCode:2});
   if(Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경: 다시 확인');
   return this.write({...d,revision:d.revision+1,proceeded:{by,at:new Date(at).toISOString(),recommendation:d.recommendation,reversible:d.reversible,notProhibited:d.notProhibited}});
@@ -286,8 +310,8 @@ export class DecisionStore {
 // 진행 알림이 나갔는지: 디코에 새로 올렸거나(posted), 같은 키로 이미 보냈거나(duplicate), 디코 설정이 없어 맥 알림으로 갔을 때(via system, error 없음)만 참이다.
 // 정책 건너뜀(skipped)·보내지 않음(via none)·결과 없음은 '나갔다는 표시 없음'이다.
 const proceedNotified=r=>Boolean(r&&typeof r==='object'&&!r.skipped&&(r.posted===true||r.duplicate===true||(r.via==='system'&&!r.error)));
-export function decisionCommand(args,flags,{home,by,notify,now,userNotify}){
- const s=new DecisionStore(home,{notify,userNotify}),[cmd,key]=args;
+export function decisionCommand(args,flags,{home,by,notify,now,userNotify,announceAnswer}){
+ const s=new DecisionStore(home,{notify,userNotify,announceAnswer}),[cmd,key]=args;
  if(flags.help||!cmd)return 'kadan decision request <카드키> [--work <업무주소>|없음] --question 질문 --option 선택1 --option 선택2 --recommend 추천선택 --reason 이유 [--reversible 되돌리는방법한줄 --not-prohibited(둘은 함께만 준다)] | request --chat [--work <업무주소>] --question 질문 [--option 선택1 --option 선택2 --recommend 추천선택 --reason 이유] (kyle에게 채팅으로 이미 물은 질문 등록. 선택지 생략 시 추천대로 진행/보류. 알림 없음. --work를 생략하면 업무 없는 결정으로, 감시기는 요청 역할만 답 대기로 본다) | proceed <ID> --revision N (완전자율에서 대기 시간이 지난 --reversible을 붙인 결정만 추천대로 진행함 기록. 결정은 닫지 않음) | list [--status open] | show <ID> | answer <ID> --revision N (--text 답변 | --choice 선택) | cancel <ID> --revision N --reason 이유';
  if(cmd==='request'&&flags.chat){
   if(key)throw new Error('--chat 결정은 카드키 없이 등록(--work는 선택)');

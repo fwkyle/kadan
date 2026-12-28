@@ -24,6 +24,15 @@ export function isDefaultHome(home, defaultHome = path.join(os.homedir(), '.kada
   }
 }
 
+// 시험 실행기(tests/run.mjs)가 물려받은 홈을 임시 홈으로 바꿀지 정할 때만 쓴다. HOME만 가짜인 셸이 운영 KADAN_HOME을 물려줘도
+// 알아보도록 계정 정보의 ~/.kadan도 기본 홈으로 본다. 바닥 거절에는 쓰지 않는다: 기본 홈이면 허용이라, 넓히면 거절이 풀린다.
+export function isDefaultOrAccountHome(home) {
+  if (isDefaultHome(home)) return true;
+  let account;
+  try { account = os.userInfo().homedir; } catch { return false; }
+  return isDefaultHome(home, path.join(account, '.kadan'));
+}
+
 // 기본 홈이 아닌데 바닥의 대상이 기본값이면 이유 문장을, 아니면 null을 돌려준다.
 export function liveFloorReason(env = process.env, defaultHome) {
   if (env[ALLOW_LIVE_FLOOR_ENV] === '1') return null;

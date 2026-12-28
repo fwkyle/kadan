@@ -5,6 +5,7 @@ import { ledgerBy } from "./ledger.mjs";
 import { boardFromRole } from "./board.mjs";
 import { recordedPid } from "./cli-basics.mjs";
 import { launchOrigin, startDisplay } from "./cli-family.mjs";
+import { advanceStart, isIntendedStop, isLifecycle, isSleepStop, shownStart } from "./lifecycle-tail.mjs";
 
 export function roleFromSession(session) {
   return typeof session === "string" && session.startsWith("kadan-")
@@ -69,7 +70,9 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
         window: null,
         lastStart: null,
         originStart: null,
+        generation: null,
         lastStop: null,
+        lastLifecycle: null,
         lastActivityAt: null,
         untrackedSends: 0,
         cardsById: new Map(),
@@ -84,6 +87,12 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
     const item = ensureRole(role, entry.session || `kadan-${role}`);
     if (entry.t && (!item.lastActivityAt || entry.t > item.lastActivityAt)) {
       item.lastActivityAt = entry.t;
+    }
+    // 마지막 수명 사건(start·stop). 정상 종료 판정(lifecycle-tail.mjs)의 재료이며 이 한 번의 훑기에서 같이 챙긴다.
+    if (isLifecycle(entry)) {
+      item.lastLifecycle = entry;
+      // 세대 상태도 같은 훑기에서 전진한다. 원장이 10배여도 역할마다 이력을 되짚지 않는다.
+      item.generation = advanceStart(item.generation, entry);
     }
     if (entry.kind === "start") {
       item.lastStart = entry;
@@ -102,6 +111,9 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
         };
         card.sentAt = entry.t;
         card.by = ledgerBy(entry);
+        // 완료 뒤 다시 발령된 과거 기록은 미완료다(openTaskIds·operations-flow와 같은 판정).
+        delete card.doneAt;
+        delete card.result;
         item.cardsById.set(taskEventKey(entry), card);
       }
     } else if (entry.kind === "done" && entry.taskId) {
@@ -163,6 +175,8 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
             by: card.by ?? "모름",
           }
     );
+    // 실행기·모델·프로필은 지금 세대를 띄운 기록에서 읽는다. PID 대조(expectedPid)는 마지막 start 그대로다.
+    const displayStart = shownStart(item.generation);
     const boardName = boardFromRole(item.role) ?? "(없음)";
     if (!boards.has(boardName)) boards.set(boardName, { name: boardName, roles: [], plannedCards: [], plannedAt: null, about: null, titleById: {} });
     boards.get(boardName).roles.push({
@@ -173,9 +187,19 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
       untrackedSends: item.untrackedSends,
       life,
       cards,
-      roleProfile: item.lastStart?.roleProfile ?? null,
-      ...startDisplay(item.lastStart),
-      launch: launchOrigin(item.originStart),
+      // 일부러 끈 역할인가(감시의 intendedStop과 같은 판정식). life.state "dead"는 stop이 한 번이라도 있었다는 뜻일 뿐이라
+      // (재시작·뒤의 start를 가리지 않는다) 대시보드 지도는 이 값을 쓴다.
+      intendedStop: isIntendedStop(item.lastLifecycle),
+      // 잠재움(kadan sleep): 마지막 수명 사건이 잠재움 stop이면 그 시각·재운 쪽·대화 번호 유무, 아니면 null.
+      // 더하기만 한다 — life·intendedStop은 그대로라 이 칸을 모르는 화면은 "일부러 끈 역할"로 읽는다.
+      sleep: isSleepStop(item.lastLifecycle)
+        ? { at: item.lastLifecycle.t ?? null, by: ledgerBy(item.lastLifecycle),
+          hasConversation: Boolean(item.lastLifecycle.conversation) }
+        : null,
+      roleProfile: displayStart?.roleProfile ?? null,
+      ...startDisplay(displayStart),
+      // 명령 칸이 없는 옛 기록은 재사용 표시(reuseOf)로만 원래 시작을 안다.
+      launch: launchOrigin(item.generation?.launch ?? item.originStart),
     });
   }
   for (const board of boards.values()) {
@@ -241,7 +265,7 @@ export function renderTree(tree) {
             ? "살아있음 PID일치"
             : `살아있음 PID변경(${role.life.recordedPid ?? "?"}→${role.life.currentPid ?? "?"})`;
       } else if (role.life.state === "dead") {
-        state = `죽음(stop ${shortTime(role.life.stoppedAt)})`;
+        state = role.sleep ? `잠재움(${shortTime(role.sleep.at)})` : `죽음(stop ${shortTime(role.life.stoppedAt)})`;
       } else {
         state = role.life.startedAt
           ? `세션 없음(start ${shortTime(role.life.startedAt)})`
@@ -251,8 +275,10 @@ export function renderTree(tree) {
       const untracked = role.untrackedSends
         ? `  무표 send ${role.untrackedSends}건`
         : "";
+      // 자유 세션(kadan solo)만 줄 끝에 종류를 적는다. 다른 역할 줄의 모양은 그대로다.
+      const solo = role.roleProfile === "solo" ? "  자유 세션" : "";
       lines.push(
-        `  역할 ${role.role.padEnd(roleWidth + 2)}${state}${window}${untracked}  ${role.harness ?? "모름"} · ${role.model ?? "모름"} · ${role.family ?? "모름"}`
+        `  역할 ${role.role.padEnd(roleWidth + 2)}${state}${window}${untracked}  ${role.harness ?? "모름"} · ${role.model ?? "모름"} · ${role.family ?? "모름"}${solo}`
       );
       for (const card of role.cards) {
         const label = card.taskId.padEnd(cardWidth + 2);

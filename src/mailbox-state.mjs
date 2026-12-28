@@ -15,6 +15,30 @@ export const isNotificationOnly=e=>e.notificationOnly===true||e.systemGenerated=
 // 사람이 처리할 미확인 우편: 읽음 미확인이면서 기록용 알림이 아닌 편지. inbox --unread와 화면 미확인 건수가 같이 쓴다.
 // 이전 세대(같은 이름을 새 세션이 다시 쓰기 전) 앞으로 온 미확인은 현재 역할의 미확인이 아니다. mail-generation.mjs 참고.
 export const isUnreadLetter=e=>e.read===false&&!isNotificationOnly(e)&&e.previousGeneration!==true;
+// 답 대기 판독(2026-12-18 하나로 모음). 질문한 쪽 상태만 보는 셈과(isReplyWaiting) 답할 사람이 정해진 질문만 보는 셈(isAnswerWaiting)은
+// 뜻이 달라 둘 다 둔다. 'resolved'(답 없이 닫힘)·'answered'·'cancelled'는 모두 대기가 아니다.
+export const isReplyWaiting=letter=>letter?.replyStatus==='waiting';
+export const countWaitingReplies=letters=>letters.filter(isReplyWaiting).length;
+// 답을 기다리는 질문 우편: 답을 요청했고 답·취소·닫힘이 아직 없으며, 그 자체가 마지막 답이 아니고,
+// 기록용 알림·자동 생성 우편이 아니고, 답할 사람이 정해진 것. 감시기·sleep·잠든 질문이 같은 조건을 쓴다.
+export const isAnswerWaiting=letter=>letter?.expectReply===true&&letter.replyStatus==='waiting'&&
+ !letter.replyFinal&&!letter.notificationOnly&&!letter.systemGenerated&&Boolean(letter.currentRecipient);
+// 답 대기 닫기(mail-resolve): 답장 우편 없이 '답 없이 닫힘'으로 표시만 닫는다. 우편함 투영과 조회 캐시(mail-view.mjs)가
+// 이 검증을 함께 써서 같은 결과를 낸다. canAct는 부르는 쪽의 사용자 판정(환경 포함)을 넘긴다. 맞지 않는 줄은 무시한다(실패 닫힘).
+export const RESOLVE_WORK_ACTIONS=Object.freeze(['complete','cancel']);
+const filled=value=>typeof value==='string'&&value.trim()!=='';
+// 사람이 읽을 이유: 제어문자를 빈칸으로 바꾼 뒤 남는 글. 제어문자만 든 이유는 없는 것으로 본다(검수 96404b6d-5).
+export const readableReason=value=>typeof value==='string'?value.replace(/[\x00-\x1f\x7f]/g,' ').trim():'';
+export function validMailResolve(e,{parent,currentRecipient,waiting,canAct:allowed}){
+ if(!parent||parent.expectReply!==true||!waiting||e.role!==currentRecipient)return false;
+ if(!filled(e.by)||!readableReason(e.reason))return false;
+ if(e.mode==='manual')return allowed(e.by,currentRecipient);
+ if(e.mode==='work-close')return filled(e.workKey)&&RESOLVE_WORK_ACTIONS.includes(e.workAction)&&(!parent.workKey||parent.workKey===e.workKey);
+ return false;
+}
+// 닫힌 질문에 붙는 칸. finalReplyId는 두지 않는다(질문한 쪽에 '답이 왔다'로 보이지 않게).
+export const resolvedFields=e=>({replyStatus:'resolved',cancelled:false,resolvedBy:e.by,resolvedMode:e.mode,resolvedReason:e.reason,
+ ...(e.t?{resolvedAt:e.t}:{}),...(e.mode==='work-close'?{resolvedWorkKey:e.workKey,resolvedWorkAction:e.workAction}:{})});
 // previousGenerations: 'exclude'면 이전 세대 미확인을 빼고, 'only'면 그것만 남긴다. 생략하면 거르지 않는다.
 export function mailboxLetters(entries,role,{view='received',all=true,unread=false,previousGenerations}={}){
  if(entries.some(e=>e?.broken))throw new Error('원장 손상: 우편 상태 확인 불가');
@@ -50,6 +74,10 @@ function projectLetters(entries){
    const parent=byId.get(e.mailId);
    const owner=routing.get(parent);
    if(owner&&parent.expectReply===true&&e.role===owner.currentRecipient&&canAct(e.by,owner.currentSender)&&!claims.has(parent))claims.set(parent,{replyStatus:'cancelled',cancelled:true});
+  }else if(e.kind==='mail-resolve'){
+   const parent=byId.get(e.mailId);
+   const owner=routing.get(parent);
+   if(owner&&validMailResolve(e,{parent,currentRecipient:owner.currentRecipient,waiting:!claims.has(parent),canAct}))claims.set(parent,resolvedFields(e));
   }else if(e.kind==='send'&&e.replyFinal===true){
    const parent=refs.get(e.replyTo);
    const owner=routing.get(parent);

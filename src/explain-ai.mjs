@@ -13,6 +13,7 @@ import path from 'node:path';
 import {CardStore} from './card-store.mjs';
 import {buildCardCenter} from './card-center.mjs';
 import {BriefStore, briefInput} from './human-brief.mjs';
+import {readDecisionList} from './decision-reader.mjs';
 import {readStream, appendStream} from './storage.mjs';
 import {cardEvents, UNCONFIRMED_GRACE_MS} from './explain-events.mjs';
 import {explainChain, readSettings} from './runner-settings.mjs';
@@ -22,6 +23,10 @@ import {runJudgeProcess} from './watch-ai-process.mjs';
 import {EXPLAIN_BY} from './actors.mjs';
 import {answerText, buildExplainPrompt, decisionsByCard, envelopeState, parseBriefOutput} from './explain-input.mjs';
 import {ATTEMPT_RESULTS, buildDiag, errnoOf, pick} from './explain-diag.mjs';
+import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
+
+// 한 주기에 훑는 최근 사건 수. 감시 수집 손잡이의 꼬리 창 길이(watch-collection.mjs WATCH_WINDOW)와 같다.
+const EXPLAIN_WINDOW = 5000;
 
 export const EXPLAIN_FILE = 'explain-ai.jsonl';
 export const EXPLAIN_TIMEOUT_MS = 75_000;
@@ -125,7 +130,11 @@ export class ExplainAI {
       cardByKey.set(card.key, card);
       if (at(card.at) >= this.enabledAt) keys.add(card.key);
     }
-    const recentEntries = entries.slice(-5000);
+    // 마지막 5,000건 창. 감시 수집 손잡이(주소 해석 뒤 조회)는 고정 길이 꼬리 창을 들고 있어 원장을 읽지 않는다.
+    // 이 데이터가 10배면? 창 길이는 그대로다.
+    const ledgerHandle = watchLedgerHandle(entries);
+    const recentEntries = !ledgerHandle ? entries.slice(-EXPLAIN_WINDOW)
+      : ledgerHandle.view === 'projected' ? ledgerHandle.window : ledgerHandle.scan(null).slice(-EXPLAIN_WINDOW);
     const entrySummary = new Map();
     const handoverByTask = new Map();
     for (const e of recentEntries) {
@@ -221,7 +230,8 @@ export class ExplainAI {
     try {
       // 본문은 후보만 읽지만 짧은 ID 충돌 판정은 전체 카드 요약 기준이다(후보만 넘기면 충돌을 유일하다고 오판한다).
       const identity = identityCards ?? new CardStore(this.home).listSummaries();
-      return buildCardCenter({cards: full, identityCards: identity, entries: readEntries(), tree,
+      // 손잡이면 후보 카드를 가리키는 사건과 인계만 읽는다(원장 전체를 훑지 않는다).
+      return buildCardCenter({cards: full, identityCards: identity, entries: watchCardEntries(readEntries(), full), tree,
         runtimeKnown: Boolean(liveSessions), now}).cards;
     }
     catch { return []; }
@@ -256,7 +266,7 @@ export class ExplainAI {
   freshQueuedJob(job) {
     try {
       const now = this.now(), [card] = this.center([job.key], now);
-      const decisions = decisionsByCard(readStream(this.home, 'decisions/events.jsonl', {optional: true}));
+      const decisions = decisionsByCard(readDecisionList(this.home).decisions);
       if (!card) return null;
       const {input, hash} = briefInput(card, decisions.get(job.key) ?? [], now);
       if (hash !== job.hash) return null;
@@ -318,6 +328,9 @@ export class ExplainAI {
       const next = ['timeout', 'call-failed', 'template-error', 'not-json'].includes(attempt.result) || attempt.result.startsWith('field-rule:');
       if (!next) break;
     }
+    // 감시기를 끄면서(stop) 끊긴 호출은 실패가 아니다. 시도로 적지 않아야 다시 켰을 때 같은 입력을 부른다.
+    // 이미 받은 답(ok)은 아래에서 쓴다.
+    if (this.controller.signal.aborted && !parsed?.ok) return;
     if (parsed?.ok) {
       ({outcome, reason} = this.write(job, parsed.fields));
     } else reason = attempts.at(-1)?.result ?? 'no-attempt';
@@ -344,7 +357,7 @@ export class ExplainAI {
     }
     try {
       const [card] = this.center([job.key], this.now());
-      const decisions = decisionsByCard(readStream(this.home, 'decisions/events.jsonl', {optional: true})).get(job.key) ?? [];
+      const decisions = decisionsByCard(readDecisionList(this.home).decisions).get(job.key) ?? [];
       if (card && briefInput(card, decisions, this.now()).hash === job.hash) { attempt(card.revision); return {outcome: 'written', reason: 'rewrote-at-new-revision'}; }
     } catch { /* 다시 읽기 실패도 버림으로 둔다 */ }
     return {outcome: 'stale', reason: 'revision-changed'};

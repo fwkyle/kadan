@@ -1,0 +1,2350 @@
+{
+ "set super": {
+  "file": "373d81d3efbdfb6a0a4b368075af000ca167293acfa798ca971972073d2a76c7",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "super",
+    "before": {
+     "runner": "claude",
+     "model": "claude-t-opus",
+     "effort": "medium"
+    },
+    "after": {
+     "runner": "claude",
+     "model": "claude-t-sonnet",
+     "effort": "high"
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set watch": {
+  "file": "b51a75a4f2bd892d2f0a330a0d4c3205907a4be63f9c40bf7f2f5c4fc40ce139",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "watch",
+    "before": {
+     "runner": "codex",
+     "model": "gpt-t-terra",
+     "effort": "medium"
+    },
+    "after": {
+     "runner": "codex",
+     "model": "gpt-t-luna",
+     "effort": "low"
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set watch(codex 아님)": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "감시 AI는 codex 실행기만 고를 수 있다 — watch-judge.sh가 codex exec로 부른다"
+ },
+ "set watch(등록 밖 모델)": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "codex에서 고를 수 없는 모델: gpt-t-none"
+ },
+ "set senior 한 명": {
+  "file": "cef03b64c2a4837d26c97f589b13976f925857a36caccf24ab0dd1a8fc8c36da",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "senior",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-xhigh"
+     }
+    ],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set senior 목록": {
+  "file": "57181b5fc8714b1b2f8b773cb14206f4aba33ef5c70d533a8d696dcb3689d0ca",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "senior",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-xhigh"
+     }
+    ],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-high"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set senior 목록(같은 항목 둘)": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "같은 실행기·모델 시니어가 두 번 있다"
+ },
+ "set explain": {
+  "file": "6eaddd4d6a0674b3d1a88d73d0325961871a34359373998e75fd61a95de9228c",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "explain",
+    "before": {
+     "runner": "claude",
+     "model": "claude-t-haiku"
+    },
+    "after": {
+     "runner": "agy",
+     "model": "gem-t-high"
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set secretary": {
+  "file": "ba95dcb19486e83317c873016d617170c750e5ea554023828b75c4477afd60bf",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "secretary",
+    "before": {
+     "runner": "codex",
+     "model": "gpt-t-luna",
+     "effort": "medium"
+    },
+    "after": {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set secretary --clear": {
+  "file": "ba9485b3894f7e2302c12778ea7c466640b283640f5b39ef5d81b6074700d6f3",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "secretary",
+    "before": {
+     "runner": "codex",
+     "model": "gpt-t-luna",
+     "effort": "medium"
+    },
+    "after": null
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set super --clear": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "--clear는 worker-hard·secretary 자리에만 쓴다 — 다른 역할은 비울 수 없다"
+ },
+ "set super --preset B-x": {
+  "file": "96b527edd4760eff9cec033d9b7159fd83fc1212a25436b83434ace2b1211dce",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B-x",
+    "role": "super",
+    "before": {
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "high"
+    },
+    "after": {
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "high"
+    },
+    "warnings": [
+     "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+     "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음",
+  "warnings": [
+   "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+   "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+  ]
+ },
+ "set watch --preset 새이름": {
+  "file": "b1c562f26b36e3ccbf1e678bdc2e5f03812fcd779dc63ffcdc554f181f31719c",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "새이름",
+    "role": "watch",
+    "before": null,
+    "after": {
+     "runner": "codex",
+     "model": "gpt-t-luna",
+     "effort": "low"
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set senior 목록 --preset B-x": {
+  "file": "5c5d5ebee36d5479c3f1cf447815698b5ca23a7ae5565b7d897578bcfddf0304",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B-x",
+    "role": "senior",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high"
+     }
+    ],
+    "after": [
+     {
+      "runner": "agy",
+      "model": "gem-t-xhigh"
+     }
+    ],
+    "warnings": [
+     "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+     "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음",
+  "warnings": [
+   "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+   "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+  ]
+ },
+ "set conductor": {
+  "file": "27cc869dd47735f66cc57bfcf70a002708e9e29684d00f74e3d89ee25cdb8872",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "conductor",
+    "before": {
+     "runner": "claude",
+     "model": "claude-t-opus",
+     "effort": "high"
+    },
+    "after": {
+     "runner": "claude",
+     "model": "claude-t-sonnet",
+     "effort": "medium"
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set worker": {
+  "file": "e72c2d0f9d1b478ee8351ef5f88d5f5c4a7d396e8928df0276af55b6963ca77b",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "worker",
+    "before": {
+     "runner": "claude",
+     "model": "claude-t-sonnet",
+     "effort": "high"
+    },
+    "after": {
+     "runner": "claude",
+     "model": "claude-t-opus",
+     "effort": "medium"
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set worker(검수자와 같은 계열)": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "작업자와 검수자가 같은 계열(gpt)이다 — 자기 검수가 된다"
+ },
+ "set worker-hard": {
+  "file": "3d313aca53f7feb06bf9273a823805d62a1206b8f282612f4b667b76d8261f2d",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "worker-hard",
+    "before": {
+     "runner": "claude",
+     "model": "claude-t-fable",
+     "effort": "high"
+    },
+    "after": {
+     "runner": "claude",
+     "model": "claude-t-opus",
+     "effort": "high"
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set worker-hard --clear": {
+  "file": "c98b23655b4c905fedea91a013b7546366347f760b68e3342488a1a00a312b60",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "worker-hard",
+    "before": {
+     "runner": "claude",
+     "model": "claude-t-fable",
+     "effort": "high"
+    },
+    "after": null,
+    "fallbackBefore": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "set reviewer": {
+  "file": "f7fe948810e3a6ad59a0863913542ccacb44d6766fbe6e60f476077a01fcfb66",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "reviewer",
+    "before": {
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "high"
+    },
+    "after": {
+     "runner": "codex",
+     "model": "gpt-t-astra",
+     "effort": "high"
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "fallback super": {
+  "file": "251d7ec0196007a92d78e750ff0581f3334da862669f6f5f63765dfe4e2b9c50",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "super",
+    "before": [],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "fallback watch": {
+  "file": "94ec93ba9b56ffef5e39a43d5b835d5700830265f5b82c85a4affc7216d4fa73",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "watch",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m1",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     }
+    ],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m3",
+      "effort": "low"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-luna",
+      "effort": "high"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "fallback watch(비움)": {
+  "file": "c3f82a6ffaac84974f46844761eaa00da9af2ce0b987ebbcab065770d9978d0d",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "watch",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m1",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     }
+    ],
+    "after": []
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "fallback watch(codex 아님)": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "폴백 1번: 감시 AI는 codex 실행기만 고를 수 있다 — watch-judge.sh가 codex exec로 부른다"
+ },
+ "fallback explain": {
+  "file": "912b00ff443f7f4f4e580ff10a6b782a1fb1d6618cba2892a7b9a103809954ae",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "explain",
+    "before": [],
+    "after": [
+     {
+      "runner": "agy",
+      "model": "gem-t-xhigh"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "fallback explain(둘)": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "설명 AI는 1순위 포함 최대 2개 — 대체 후보는 1개까지"
+ },
+ "fallback senior": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "시니어는 폴백이 없다 — 등록된 시니어(최대 2명)가 동등하게 함께 불린다(docs/senior.md)"
+ },
+ "fallback secretary": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "비서는 대체 후보가 없다 — 비서 자리는 값 하나만 둔다(docs/runner-settings.md)"
+ },
+ "fallback watch --preset B-x": {
+  "file": "95754dc925f3cc067846280900b8134c0286418b2744df1a769669ac628e0eb2",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B-x",
+    "role": "watch",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m3",
+      "effort": "max"
+     }
+    ],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "low"
+     }
+    ],
+    "warnings": [
+     "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+     "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음",
+  "warnings": [
+   "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+   "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+  ]
+ },
+ "fallback reviewer": {
+  "file": "0d1b0f5f37d2440788ba4ab74c94ce9f41539330bbce53a33230527bef17d909",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "reviewer",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     },
+     {
+      "runner": "claude",
+      "model": "claude-t-fable",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-high"
+     }
+    ],
+    "after": [
+     {
+      "runner": "claude",
+      "model": "claude-t-fable",
+      "effort": "high"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "fallback worker-hard": {
+  "file": "22e46558a0cf73461b1e3fd5ee72d5d90c1b95fff62321afc091dd364f636df0",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "worker-hard",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     }
+    ],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "export B": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "result": {
+   "format": "kadan-runner-export",
+   "version": 1,
+   "preset": {
+    "name": "B",
+    "label": "시험 기본",
+    "roles": {
+     "conductor": {
+      "runner": "claude",
+      "model": "claude-t-opus",
+      "effort": "high"
+     },
+     "worker": {
+      "runner": "claude",
+      "model": "claude-t-sonnet",
+      "effort": "high"
+     },
+     "worker-hard": {
+      "runner": "claude",
+      "model": "claude-t-fable",
+      "effort": "high"
+     },
+     "reviewer": {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "high"
+     },
+     "super": {
+      "runner": "claude",
+      "model": "claude-t-opus",
+      "effort": "medium"
+     },
+     "watch": {
+      "runner": "codex",
+      "model": "gpt-t-terra",
+      "effort": "medium"
+     },
+     "senior": [
+      {
+       "runner": "codex",
+       "model": "gpt-t-astra",
+       "effort": "high"
+      },
+      {
+       "runner": "agy",
+       "model": "gem-t-xhigh"
+      }
+     ],
+     "explain": {
+      "runner": "claude",
+      "model": "claude-t-haiku"
+     },
+     "secretary": {
+      "runner": "codex",
+      "model": "gpt-t-luna",
+      "effort": "medium"
+     }
+    },
+    "fallback": {
+     "reviewer": [
+      {
+       "runner": "codex",
+       "model": "gpt-t-astra",
+       "effort": "high"
+      },
+      {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      {
+       "runner": "agy",
+       "model": "gem-t-high"
+      }
+     ],
+     "watch": [
+      {
+       "runner": "codex",
+       "model": "gpt-t-m1",
+       "effort": "max"
+      },
+      {
+       "runner": "codex",
+       "model": "gpt-t-m2",
+       "effort": "max"
+      }
+     ],
+     "worker-hard": [
+      {
+       "runner": "codex",
+       "model": "gpt-t-astra",
+       "effort": "high"
+      }
+     ]
+    }
+   },
+   "runners": [
+    "codex",
+    "claude",
+    "agy"
+   ],
+   "families": {
+    "gpt": [
+     "gpt-",
+     "openai-codex/gpt-"
+    ],
+    "claude": [
+     "claude-",
+     "anthropic/claude-"
+    ],
+    "grok": [
+     "xai/grok-"
+    ],
+    "glm": [
+     "zai/glm-"
+    ],
+    "kimi": [
+     "kimi/k3"
+    ],
+    "deepseek": [
+     "command-code/deepseek-"
+    ],
+    "gemini": [
+     "google/gemini-"
+    ],
+    "devin-swe": [
+     "swe-"
+    ]
+   },
+   "blocked": [
+    {
+     "model": "gpt-t-blocked",
+     "reason": "시험 차단"
+    },
+    {
+     "model": "gem-t-blocked",
+     "roles": [
+      "reviewer"
+     ],
+     "reason": "시험 차단"
+    }
+   ]
+  }
+ },
+ "preset add 복제 --from B": {
+  "file": "074665585dc841510d4781630131c7d856ee0f53af2aa85798a9542a77f369e4",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "preset-add",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "복제",
+    "from": "B",
+    "after": {
+     "label": "B 복사",
+     "roles": {
+      "conductor": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "high"
+      },
+      "worker": {
+       "runner": "claude",
+       "model": "claude-t-sonnet",
+       "effort": "high"
+      },
+      "worker-hard": {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      "reviewer": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "high"
+      },
+      "super": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "medium"
+      },
+      "watch": {
+       "runner": "codex",
+       "model": "gpt-t-terra",
+       "effort": "medium"
+      },
+      "senior": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       }
+      ],
+      "explain": {
+       "runner": "claude",
+       "model": "claude-t-haiku"
+      },
+      "secretary": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "medium"
+      }
+     },
+     "fallback": {
+      "reviewer": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-high"
+       }
+      ],
+      "watch": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m1",
+        "effort": "max"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       }
+      ],
+      "worker-hard": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      ]
+     }
+    }
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "import --as 새것": {
+  "file": "dd4bfc54d1d023bf6cbb7e567eaae22e583332f8d53572f2b40528200325735b",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "preset-import",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "새것",
+    "source": "B-x",
+    "replace": false,
+    "before": null,
+    "after": {
+     "label": "B 변형",
+     "roles": {
+      "conductor": {
+       "runner": "agy",
+       "model": "gem-t-xhigh"
+      },
+      "worker": {
+       "runner": "agy",
+       "model": "gem-t-high"
+      },
+      "worker-hard": {
+       "runner": "agy",
+       "model": "gem-t-xhigh"
+      },
+      "reviewer": {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      "super": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "high"
+      },
+      "watch": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "low"
+      },
+      "senior": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       }
+      ],
+      "explain": {
+       "runner": "agy",
+       "model": "gem-t-high"
+      },
+      "secretary": {
+       "runner": "codex",
+       "model": "gpt-t-astra",
+       "effort": "high"
+      }
+     },
+     "fallback": {
+      "reviewer": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "claude",
+        "model": "claude-t-sonnet",
+        "effort": "high"
+       }
+      ],
+      "watch": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-m3",
+        "effort": "max"
+       }
+      ],
+      "worker-hard": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      ],
+      "worker": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "medium"
+       }
+      ]
+     }
+    },
+    "warnings": [
+     "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+     "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+    ]
+   }
+  ],
+  "result": {
+   "imported": "새것",
+   "revision": 122,
+   "activePreset": "B",
+   "differences": {
+    "families": {
+     "onlyInFile": [],
+     "onlyHere": [],
+     "different": []
+    },
+    "blocked": {
+     "onlyInFile": [],
+     "onlyHere": []
+    },
+    "runners": {
+     "notRegisteredHere": []
+    },
+    "identical": true
+   },
+   "warnings": [
+    "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+    "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+   ],
+   "next": "활성 프리셋은 그대로다. 쓰려면 kadan runners preset 새것 --revision 122 --reason <이유>"
+  }
+ },
+ "import --replace": {
+  "file": "f200de01dad9ddbbe212dd59df9b8faf1b48f8f3d41a2db7329fbe04f0e2092c",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "preset-import",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B-x",
+    "source": "B-x",
+    "replace": true,
+    "before": {
+     "label": "B 변형",
+     "roles": {
+      "conductor": {
+       "runner": "agy",
+       "model": "gem-t-xhigh"
+      },
+      "worker": {
+       "runner": "agy",
+       "model": "gem-t-high"
+      },
+      "worker-hard": {
+       "runner": "agy",
+       "model": "gem-t-xhigh"
+      },
+      "reviewer": {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      "super": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "high"
+      },
+      "watch": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "low"
+      },
+      "senior": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       }
+      ],
+      "explain": {
+       "runner": "agy",
+       "model": "gem-t-high"
+      },
+      "secretary": {
+       "runner": "codex",
+       "model": "gpt-t-astra",
+       "effort": "high"
+      }
+     },
+     "fallback": {
+      "reviewer": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "claude",
+        "model": "claude-t-sonnet",
+        "effort": "high"
+       }
+      ],
+      "watch": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-m3",
+        "effort": "max"
+       }
+      ],
+      "worker-hard": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      ],
+      "worker": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "medium"
+       }
+      ]
+     }
+    },
+    "after": {
+     "label": "B 변형",
+     "roles": {
+      "conductor": {
+       "runner": "agy",
+       "model": "gem-t-xhigh"
+      },
+      "worker": {
+       "runner": "codex",
+       "model": "gpt-t-astra",
+       "effort": "high"
+      },
+      "worker-hard": {
+       "runner": "agy",
+       "model": "gem-t-xhigh"
+      },
+      "reviewer": {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      "super": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "high"
+      },
+      "watch": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "low"
+      },
+      "senior": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       }
+      ],
+      "explain": {
+       "runner": "agy",
+       "model": "gem-t-high"
+      },
+      "secretary": {
+       "runner": "codex",
+       "model": "gpt-t-astra",
+       "effort": "high"
+      }
+     },
+     "fallback": {
+      "reviewer": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "claude",
+        "model": "claude-t-sonnet",
+        "effort": "high"
+       }
+      ],
+      "watch": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-m3",
+        "effort": "max"
+       }
+      ],
+      "worker-hard": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      ],
+      "worker": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "medium"
+       }
+      ]
+     }
+    },
+    "warnings": [
+     "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+    ]
+   }
+  ],
+  "result": {
+   "imported": "B-x",
+   "revision": 122,
+   "activePreset": "B",
+   "differences": {
+    "families": {
+     "onlyInFile": [],
+     "onlyHere": [],
+     "different": []
+    },
+    "blocked": {
+     "onlyInFile": [],
+     "onlyHere": []
+    },
+    "runners": {
+     "notRegisteredHere": []
+    },
+    "identical": true
+   },
+   "warnings": [
+    "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+   ],
+   "next": "활성 프리셋은 그대로다. 쓰려면 kadan runners preset B-x --revision 122 --reason <이유>"
+  }
+ },
+ "import(이름 겹침)": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "이미 있는 프리셋: B-x (가져오려던 이름: B-x) — 다른 이름으로 가져오려면 --as <새 이름>"
+ },
+ "import(감시 AI 모델이 이 기계에 없음)": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "가져오기 거절: 이 기계에 아직 없는 것이 있다. 설정은 바뀌지 않았다. 아래를 모두 등록한 뒤 import를 다시 실행한다 (N은 그때그때 kadan runners show의 revision)\n- 등록되지 않은 모델: codex/gpt-t-elsewhere (쓰는 곳: watch)\n  → kadan runners model codex gpt-t-elsewhere --efforts low --revision N --reason <이유>"
+ },
+ "import(작업자 모델이 이 기계에 없음)": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "error": "가져오기 거절: 이 기계에 아직 없는 것이 있다. 설정은 바뀌지 않았다. 아래를 모두 등록한 뒤 import를 다시 실행한다 (N은 그때그때 kadan runners show의 revision)\n- 등록되지 않은 모델: codex/gpt-t-elsewhere (쓰는 곳: worker)\n  → kadan runners model codex gpt-t-elsewhere --efforts low --revision N --reason <이유>"
+ },
+ "비교 중 set watch": {
+  "file": "87fb158475028d392c995671538e44bcaad6ab56227e2760a0fcbea6d7879501",
+  "revision": 121,
+  "events": [],
+  "error": "비교 중인 프리셋 B은 바꿀 수 없다 — 먼저 `kadan runners compare off`"
+ },
+ "비교 중 set senior 목록": {
+  "file": "87fb158475028d392c995671538e44bcaad6ab56227e2760a0fcbea6d7879501",
+  "revision": 121,
+  "events": [],
+  "error": "비교 중인 프리셋 B은 바꿀 수 없다 — 먼저 `kadan runners compare off`"
+ },
+ "비교 중 set secretary --clear": {
+  "file": "87fb158475028d392c995671538e44bcaad6ab56227e2760a0fcbea6d7879501",
+  "revision": 121,
+  "events": [],
+  "error": "비교 중인 프리셋 B은 바꿀 수 없다 — 먼저 `kadan runners compare off`"
+ },
+ "비교 중 set worker": {
+  "file": "87fb158475028d392c995671538e44bcaad6ab56227e2760a0fcbea6d7879501",
+  "revision": 121,
+  "events": [],
+  "error": "비교 중인 프리셋 B은 바꿀 수 없다 — 먼저 `kadan runners compare off`"
+ },
+ "비교 중 fallback watch": {
+  "file": "63e6913d3547ac6a015b5feca9fae4a5d7d31e10f773a308cd98074760a9e84e",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "watch",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m1",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     }
+    ],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m3",
+      "effort": "low"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-luna",
+      "effort": "high"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "비교 중 fallback reviewer": {
+  "file": "974949a684cf4bfa407fe153502f983730d3c52a63cb2a512a33e19b57fc9181",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "reviewer",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     },
+     {
+      "runner": "claude",
+      "model": "claude-t-fable",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-high"
+     }
+    ],
+    "after": [
+     {
+      "runner": "claude",
+      "model": "claude-t-fable",
+      "effort": "high"
+     }
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음"
+ },
+ "비교 중 set super --preset x-루프": {
+  "file": "91e30172da046f701e27bb94f4662b18bb1271bf64a32c74d750855a49d8d524",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "tester",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "x-루프",
+    "role": "super",
+    "before": {
+     "runner": "agy",
+     "model": "gem-t-xhigh"
+    },
+    "after": {
+     "runner": "codex",
+     "model": "gpt-t-sol",
+     "effort": "high"
+    },
+    "warnings": [
+     "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+     "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+    ]
+   }
+  ],
+  "result": "저장한 설정과 같음",
+  "warnings": [
+   "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+   "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+  ]
+ },
+ "/runners/set watch": {
+  "file": "b51a75a4f2bd892d2f0a330a0d4c3205907a4be63f9c40bf7f2f5c4fc40ce139",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "watch",
+    "before": {
+     "runner": "codex",
+     "model": "gpt-t-terra",
+     "effort": "medium"
+    },
+    "after": {
+     "runner": "codex",
+     "model": "gpt-t-luna",
+     "effort": "low"
+    }
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": []
+    }
+   }
+  }
+ },
+ "/runners/set worker": {
+  "file": "e72c2d0f9d1b478ee8351ef5f88d5f5c4a7d396e8928df0276af55b6963ca77b",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "worker",
+    "before": {
+     "runner": "claude",
+     "model": "claude-t-sonnet",
+     "effort": "high"
+    },
+    "after": {
+     "runner": "claude",
+     "model": "claude-t-opus",
+     "effort": "medium"
+    }
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": [],
+     "relaunchPreview": {
+      "settingsRevision": 122,
+      "checked": 0,
+      "ok": 0,
+      "relaunch": [],
+      "fallbackOk": []
+     }
+    }
+   }
+  }
+ },
+ "/runners/fallback watch add": {
+  "file": "8d89ee8c1c82dad6eb5bc443e1163315297d2e28ec055694843472938aa5f6fd",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "watch",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m1",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     }
+    ],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m1",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-sol",
+      "effort": "low"
+     }
+    ]
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": []
+    }
+   }
+  }
+ },
+ "/runners/fallback watch remove:1": {
+  "file": "ca1802639a9398636a0a1bb8c57a00e25c2bb325a161d160f991ed04e8bfc0af",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "watch",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m1",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     }
+    ],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     }
+    ]
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": []
+    }
+   }
+  }
+ },
+ "/runners/fallback watch up:2": {
+  "file": "9a43bf3e543ab1b07e019cc57112de6d4fd00b33d04642f02cdf23c94357d220",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "watch",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m1",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     }
+    ],
+    "after": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-m2",
+      "effort": "max"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-m1",
+      "effort": "max"
+     }
+    ]
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": []
+    }
+   }
+  }
+ },
+ "/runners/fallback senior add": {
+  "file": "9e4b785ccd11a9fae1852fd6da7f11f4d68624280201f90c3d13df04481ee249",
+  "revision": 121,
+  "events": [],
+  "response": {
+   "status": 409,
+   "body": "시니어는 최대 2명이다: 3명을 받았다"
+  }
+ },
+ "/runners/fallback senior remove:1": {
+  "file": "4ad56b2135d20f784d8ab0f50730dc6bbb0984d399398b6b4272f705b89ff4a0",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "senior",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-xhigh"
+     }
+    ],
+    "after": [
+     {
+      "runner": "agy",
+      "model": "gem-t-xhigh"
+     }
+    ]
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": []
+    }
+   }
+  }
+ },
+ "/runners/fallback senior up:2": {
+  "file": "3e3ba64ffadb5ad5cbb92dd2eb218059aea8636fbe676a44419cca1f6417bced",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "set",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "senior",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-xhigh"
+     }
+    ],
+    "after": [
+     {
+      "runner": "agy",
+      "model": "gem-t-xhigh"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     }
+    ]
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": []
+    }
+   }
+  }
+ },
+ "/runners/fallback reviewer up:2": {
+  "file": "6db356f5e4e210e28bea20c91db9b598980fb78e2ed7830c8001631c8d654f1e",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "fallback",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "role": "reviewer",
+    "before": [
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     },
+     {
+      "runner": "claude",
+      "model": "claude-t-fable",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-high"
+     }
+    ],
+    "after": [
+     {
+      "runner": "claude",
+      "model": "claude-t-fable",
+      "effort": "high"
+     },
+     {
+      "runner": "codex",
+      "model": "gpt-t-astra",
+      "effort": "high"
+     },
+     {
+      "runner": "agy",
+      "model": "gem-t-high"
+     }
+    ]
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": [],
+     "relaunchPreview": {
+      "settingsRevision": 122,
+      "checked": 0,
+      "ok": 0,
+      "relaunch": [],
+      "fallbackOk": []
+     }
+    }
+   }
+  }
+ },
+ "/runners/preset-save 아홉 자리": {
+  "file": "12774322927327c21cdb31af3fd9fa7d7492409b516491e205d471b928b33b42",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "preset-import",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "B",
+    "source": "B",
+    "replace": true,
+    "before": {
+     "label": "시험 기본",
+     "roles": {
+      "conductor": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "high"
+      },
+      "worker": {
+       "runner": "claude",
+       "model": "claude-t-sonnet",
+       "effort": "high"
+      },
+      "worker-hard": {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      "reviewer": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "high"
+      },
+      "super": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "medium"
+      },
+      "watch": {
+       "runner": "codex",
+       "model": "gpt-t-terra",
+       "effort": "medium"
+      },
+      "senior": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       }
+      ],
+      "explain": {
+       "runner": "claude",
+       "model": "claude-t-haiku"
+      },
+      "secretary": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "medium"
+      }
+     },
+     "fallback": {
+      "reviewer": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-high"
+       }
+      ],
+      "watch": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m1",
+        "effort": "max"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       }
+      ],
+      "worker-hard": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      ]
+     }
+    },
+    "after": {
+     "label": "시험 기본",
+     "roles": {
+      "conductor": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "high"
+      },
+      "worker": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "medium"
+      },
+      "worker-hard": {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      "reviewer": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "high"
+      },
+      "super": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "medium"
+      },
+      "watch": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "high"
+      },
+      "senior": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       }
+      ],
+      "explain": {
+       "runner": "claude",
+       "model": "claude-t-haiku"
+      },
+      "secretary": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "medium"
+      }
+     },
+     "fallback": {
+      "reviewer": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-high"
+       }
+      ],
+      "watch": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m1",
+        "effort": "max"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       }
+      ],
+      "worker-hard": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      ]
+     }
+    }
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": [],
+     "imported": "B",
+     "next": "활성 프리셋을 교체했다. 다음 발령부터 적용된다.",
+     "relaunchPreview": {
+      "settingsRevision": 122,
+      "checked": 0,
+      "ok": 0,
+      "relaunch": [],
+      "fallbackOk": []
+     }
+    }
+   }
+  }
+ },
+ "/runners/preset-import": {
+  "file": "dd4bfc54d1d023bf6cbb7e567eaae22e583332f8d53572f2b40528200325735b",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "preset-import",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "새것",
+    "source": "B-x",
+    "replace": false,
+    "before": null,
+    "after": {
+     "label": "B 변형",
+     "roles": {
+      "conductor": {
+       "runner": "agy",
+       "model": "gem-t-xhigh"
+      },
+      "worker": {
+       "runner": "agy",
+       "model": "gem-t-high"
+      },
+      "worker-hard": {
+       "runner": "agy",
+       "model": "gem-t-xhigh"
+      },
+      "reviewer": {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      "super": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "high"
+      },
+      "watch": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "low"
+      },
+      "senior": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       }
+      ],
+      "explain": {
+       "runner": "agy",
+       "model": "gem-t-high"
+      },
+      "secretary": {
+       "runner": "codex",
+       "model": "gpt-t-astra",
+       "effort": "high"
+      }
+     },
+     "fallback": {
+      "reviewer": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "high"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "claude",
+        "model": "claude-t-sonnet",
+        "effort": "high"
+       }
+      ],
+      "watch": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-m3",
+        "effort": "max"
+       }
+      ],
+      "worker-hard": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      ],
+      "worker": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-sol",
+        "effort": "medium"
+       }
+      ]
+     }
+    },
+    "warnings": [
+     "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+     "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+    ]
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": [
+      "작업자 후보 gem-t-high에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요",
+      "작업자 후보 gem-t-xhigh에 맞는 다른 계열 검수자 없음 — 검수자 후보를 추가하세요"
+     ],
+     "imported": "새것",
+     "next": "활성 프리셋은 그대로다. 쓰려면 kadan runners preset 새것 --revision 122 --reason <이유>",
+     "relaunchPreview": {
+      "settingsRevision": 122,
+      "checked": 0,
+      "ok": 0,
+      "relaunch": [],
+      "fallbackOk": []
+     }
+    }
+   }
+  }
+ },
+ "/runners/preset-add": {
+  "file": "074665585dc841510d4781630131c7d856ee0f53af2aa85798a9542a77f369e4",
+  "revision": 122,
+  "events": [
+   {
+    "kind": "runner-settings",
+    "action": "preset-add",
+    "by": "사람",
+    "reason": "시험",
+    "revision": 122,
+    "preset": "복제",
+    "from": "B",
+    "after": {
+     "label": "B 복사",
+     "roles": {
+      "conductor": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "high"
+      },
+      "worker": {
+       "runner": "claude",
+       "model": "claude-t-sonnet",
+       "effort": "high"
+      },
+      "worker-hard": {
+       "runner": "claude",
+       "model": "claude-t-fable",
+       "effort": "high"
+      },
+      "reviewer": {
+       "runner": "codex",
+       "model": "gpt-t-sol",
+       "effort": "high"
+      },
+      "super": {
+       "runner": "claude",
+       "model": "claude-t-opus",
+       "effort": "medium"
+      },
+      "watch": {
+       "runner": "codex",
+       "model": "gpt-t-terra",
+       "effort": "medium"
+      },
+      "senior": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-xhigh"
+       }
+      ],
+      "explain": {
+       "runner": "claude",
+       "model": "claude-t-haiku"
+      },
+      "secretary": {
+       "runner": "codex",
+       "model": "gpt-t-luna",
+       "effort": "medium"
+      }
+     },
+     "fallback": {
+      "reviewer": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       },
+       {
+        "runner": "claude",
+        "model": "claude-t-fable",
+        "effort": "high"
+       },
+       {
+        "runner": "agy",
+        "model": "gem-t-high"
+       }
+      ],
+      "watch": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-m1",
+        "effort": "max"
+       },
+       {
+        "runner": "codex",
+        "model": "gpt-t-m2",
+        "effort": "max"
+       }
+      ],
+      "worker-hard": [
+       {
+        "runner": "codex",
+        "model": "gpt-t-astra",
+        "effort": "high"
+       }
+      ]
+     }
+    }
+   }
+  ],
+  "response": {
+   "status": 200,
+   "body": {
+    "location": "/?runnersSaved=122#runner-settings",
+    "result": {
+     "revision": 122,
+     "warnings": [],
+     "relaunchPreview": {
+      "settingsRevision": 122,
+      "checked": 0,
+      "ok": 0,
+      "relaunch": [],
+      "fallbackOk": []
+     }
+    }
+   }
+  }
+ }
+}
