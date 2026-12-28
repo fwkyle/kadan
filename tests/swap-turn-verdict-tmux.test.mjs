@@ -137,8 +137,7 @@ test('TODO-1010 실제 swap 왕복: 차례를 되받은 감독이 감시 범위�
 // 인계의 선임·후임은 늘 자유 세션이 아닌 시작 기록이 있어, 자유 세션 이름 검사는 업무 차례를 보기 전에 거절한다(TODO-1009).
 test('TODO-1009 실제 swap: 차례를 인계한 선임과 받은 후임의 이름으로는 자유 세션을 띄울 수 없다', options, async () => {
   const lead = 'qa-lead', heir = 'qa-lead-2', rig = swapRig({parents: {[lead]: TOP, [TOP]: '@user'}, by: TOP});
-  const refusal = role => rig.raw(['start', role, '--profile', 'solo', '--hidden', '--cwd', '/',
-    '--cmd', 'claude --model fake-model']);
+  const refusal = role => rig.raw(['solo', '--name', role, '--hidden', '--cmd', 'claude --model fake-model']);
   try {
     await rig.start(lead, IDLE, 'conductor');
     createWork(rig, TOP);

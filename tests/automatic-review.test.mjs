@@ -396,7 +396,7 @@ test('자동 전달: 차례가 배정과 무관한 역할에게 인계됐거나 
 test('자동 전달 도중 인계: 확정 전 후임·인계와 무관한 역할이 차례를 쥐면 지금처럼 멈춘다',()=>{
  for(const [name,holder] of [['진행 중(accepted)','test-super-2'],['되돌림(aborted)','test-super-2'],['확정','다른담당'],
   ['연쇄 A→B→C','test-super-2'],['왕복 A→B→A','test-super-2']]){
-  const f=fixture();f.configure();f.auto.step(f.key);const [act,owner]=SWAPS[name];act(f);turn(f,holder,owner);
+  const f=fixture();f.configure();f.auto.step(f.key);const [act,owner]=SWAPS[name];act(f);gap();turn(f,holder,owner);
   const s=advance(f,owner,'implemented');
   assert.equal(s.status,'exception',name);assert.match(s.reason,/다른 담당이 업무 차례를 점유/,name);
  }
