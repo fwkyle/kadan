@@ -119,22 +119,21 @@ test('전역 차단을 일부·통째로 푼 사건도 두 읽기 화면이 풀�
   assert.deepEqual(both(), Array(2).fill('gpt-6-sol 차단 (모든 역할) → 풀린 역할 모든 역할 · 남은 차단 없음'));
 });
 
-// 설정 파일을 손으로 고친 항목(TODO:KDN-TODO-838)은 block·unblock 사건의 before에 그대로 남고, 원장은 지울 수 없다.
+// 손으로 고친 항목(문자열 roles)은 지금은 설정 읽기에서 거절하지만(TODO:KDN-TODO-838), 그 전에 남은 block·unblock 사건의 before에는
+// 그대로 있고 원장은 지울 수 없다. 그래서 그때 남던 모양의 사건을 직접 만들어 두 읽기 화면을 본다.
 test('손으로 고친 차단 항목이 원장에 남아도 두 읽기 화면이 깨지거나 잘못 읽지 않는다', async () => {
   const {describeEvent} = await import(new URL('../gui/src/revert.ts', import.meta.url));
-  const model = 'gpt-6-astra', entries = [];
-  const run = (write, roles) => {
-    const f = fixture(), file = path.join(f.home, 'runner-settings.json');
-    const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
-    fs.writeFileSync(file, JSON.stringify({...settings, blocked: [{model, roles: 'reviewer', reason: '손으로 고침'}]}));
-    write(f.home, {model, roles, revision: settings.revision, by: 'kyle', reason: '시험', record: e => entries.push(e)});
-    assert.equal(entries.at(-1).before.roles, 'reviewer');
-    return [changeCells(f.home, entries.at(-1)), describeEvent(entries.at(-1), RUNNER_ROLE_LABELS).change];
+  const model = 'gpt-6-astra', {home} = fixture();
+  const past = (action, after) => {
+    const event = {kind: 'runner-settings', action, by: 'kyle', reason: '시험', revision: 8,
+      before: {model, roles: 'reviewer', reason: '손으로 고침'}, after};
+    return [changeCells(home, event), describeEvent(event, RUNNER_ROLE_LABELS).change];
   };
-  assert.deepEqual(run(blockModel, 'worker'), [{what: '정책 차단', change: '없음 → gpt-6-astra 차단 (검수자,작업자)'}, '']);
-  assert.deepEqual(run(unblockModel), [{what: '정책 차단 해제', change: '없음 → 모름'}, '']);
+  assert.deepEqual(past('block', {model, roles: ['reviewer', 'worker'], reason: '시험'}),
+    [{what: '정책 차단', change: '없음 → gpt-6-astra 차단 (검수자,작업자)'}, '']);
+  assert.deepEqual(past('unblock', null), [{what: '정책 차단 해제', change: '없음 → 모름'}, '']);
 
-  const {home} = fixture(), good = {model, roles: ['senior']}, shown = 'gpt-6-astra 차단 (시니어)';
+  const good = {model, roles: ['senior']}, shown = 'gpt-6-astra 차단 (시니어)';
   const change = (action, before, after) => changeCells(home, {kind: 'runner-settings', action, before, after}).change;
   for (const bad of [[], 'bad', 7, {roles: ['senior']}, {model: '', roles: ['senior']}, {model, roles: 'reviewer'},
     {model, roles: 123}, {model, roles: [{}]}]) {

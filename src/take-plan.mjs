@@ -8,6 +8,7 @@ import { REASON_TEXT } from './commands/super.mjs';
 import { canonicalRoleName, sessionName as roleSession } from './cli-basics.mjs';
 import { workdirInsideHome, workdirInsideHomeMessage } from './cli-start-support.mjs';
 import { PROFILE_ROLES, checkChoice, findBlocked, launchFor, runnerChoices } from './runner-settings.mjs';
+import { assertArrivalModel, readArrivalSettings } from './solo-promote.mjs';
 import { SOLO_PROFILE, soloNameRefusal, soloParentMessage } from './solo-guard.mjs';
 import { soloLastFor } from './solo-last.mjs';
 import { nextSoloName } from './solo-name.mjs';
@@ -152,12 +153,15 @@ export function takeConversation({ flags = {}, env = process.env, detect }) {
 }
 
 // --model 생략 시 실행 모델 설정의 그 프로필 기본값을 채운다. 설정이 지금 대화와 다른 실행기를 가리키면 넘기지 않고 멈춘다.
-// 돌려주는 값: {model, effort?} — effort는 채울 때만 있다.
+// --model을 직접 주면 도착 역할의 차단만 승격과 같은 함수로 확인하고(TODO:KDN-TODO-817) 입력 그대로 넘긴다. 등록 여부는 보지 않는다.
+// 설정을 읽지 못하면 --model을 줘도 차단을 확인할 수 없으므로 둘 다 멈춘다. 돌려주는 값: {model, effort?} — effort는 채울 때만 있다.
 export function takeModel({ flags = {}, conversation, profile, readSettings }) {
-  if (flags.model !== undefined) return { model: flags.model };
+  const settings = readArrivalSettings(readSettings);
+  if (flags.model !== undefined) {
+    assertArrivalModel(settings, profile, flags.model);
+    return { model: flags.model };
+  }
   const hint = '--model <모델>로 직접 적어라';
-  let settings;
-  try { settings = readSettings?.(); } catch (error) { throw usageError(`실행 모델 설정을 읽지 못했다(${error.message}) — ${hint}`); }
   if (!settings) throw usageError(`실행 모델 설정이 없어 ${profile} 기본 모델을 모른다 — ${hint}(또는 kadan runners init)`);
   let launch;
   try { launch = launchFor(settings, profile); }

@@ -13,6 +13,7 @@ import {readLedger, readMailLedger} from '../src/ledger.mjs';
 import {COMMANDS, LEGACY_ALIASES, WINDOW_NOTICE_COMMANDS} from '../src/cli.mjs';
 import {SUPER_EXISTS_REFRESH_HINT, TAKE_USAGE, nextUnusedConductorRole, planTake, resolveTake, takeModel}
   from '../src/take-plan.mjs';
+import {promoteModel} from '../src/solo-promote.mjs';
 import {planSuper} from '../src/commands/super.mjs';
 import {asHome, asSettings, c} from './helpers/start-as-fixture.mjs';
 import {promoteBriefSender} from '../src/start-brief.mjs';
@@ -99,10 +100,45 @@ test('--model 생략: 같은 실행기면 설정 기본 모델·강도를 채운
   assert.deepEqual(takeModel({conversation: {harness: 'omo', id: 'x'}, profile: 'conductor', readSettings: () => omo}), {model: 'omo-t-a'});
 });
 
-test('--model 명시: 설정을 읽지 않고 입력 그대로 넘긴다', () => {
-  let read = 0;
-  assert.deepEqual(takeModel({flags: {model: 'm-x'}, conversation: CLAUDE, profile: 'conductor', readSettings: () => { read++; return null; }}), {model: 'm-x'});
-  assert.equal(read, 0);
+test('--model 명시: 막히지 않은 모델은 입력 그대로 넘긴다(설정 없음·미등록·다른 역할만 차단)', () => {
+  const direct = (model, settings, profile = 'conductor') =>
+    takeModel({flags: {model}, conversation: CLAUDE, profile, readSettings: () => settings});
+  assert.deepEqual(direct('m-x', null), {model: 'm-x'}, '설정 파일 없음');
+  const settings = settingsOf();
+  for (const profile of ['conductor', 'super'])
+    for (const model of ['claude-t-opus', 'm-unregistered', 'gpt-t-revblock']) assert.deepEqual(direct(model, settings, profile), {model});
+});
+
+// 도착 역할마다 막는 설정: 전역 차단은 둘 다, 역할 차단은 그 역할만 막는다(TODO:KDN-TODO-817).
+const blockedFor = roles => value => { value.blocked.push({model: 'claude-t-fable', ...(roles ? {roles} : {}), reason: '시험 막음'}); };
+
+test('--model 명시: 도착 역할에서 막힌 모델은 승격과 같은 문구로 거절하고, 설정을 못 읽으면 실패 닫힘', () => {
+  const direct = (profile, settings) =>
+    takeModel({flags: {model: 'claude-t-fable'}, conversation: CLAUDE, profile, readSettings: () => settings});
+  for (const [roles, refused] of [[undefined, ['conductor', 'super']], [['conductor'], ['conductor']], [['super'], ['super']]]) {
+    const settings = settingsOf(blockedFor(roles));
+    for (const profile of ['conductor', 'super']) {
+      if (!refused.includes(profile)) { assert.deepEqual(direct(profile, settings), {model: 'claude-t-fable'}); continue; }
+      const message = `${profile} 자리에서 막힌 모델이다: claude-t-fable(시험 막음) — --model <모델>로 도착 역할에서 쓸 수 있는 모델을 직접 적어라`;
+      assert.throws(() => direct(profile, settings), error => error.code === ADOPT_USAGE && error.message === message);
+      assert.throws(() => promoteModel({flags: {model: 'claude-t-fable'}, profile, readSettings: () => settings,
+        source: {soloSource: {conversation: CLAUDE}}}), {message});
+    }
+  }
+  const broken = () => { throw new Error('깨짐'); };
+  for (const flags of [{model: 'claude-t-opus'}, {}])
+    usage(() => takeModel({flags, conversation: CLAUDE, profile: 'conductor', readSettings: broken}),
+      /^실행 모델 설정을 읽지 못했다\(깨짐\) — 도착 역할의 차단을 확인할 수 없어 승격하지 않는다$/u);
+});
+
+test('resolveTake: 막힌 --model은 자동으로 정한 도착 역할(super·conductor) 기준으로 거절한다', () => {
+  const resolve = (plan, settings) => resolveTake({argv: [], flags: {model: 'claude-t-fable'}, plan: PLAN[plan], entries: [],
+    alive: () => false, env: {}, detect: () => CLAUDE, readSettings: () => settings});
+  const superOnly = settingsOf(blockedFor(['super'])), conductorOnly = settingsOf(blockedFor(['conductor']));
+  usage(() => resolve('start', superOnly), /^super 자리에서 막힌 모델이다: claude-t-fable\(시험 막음\)/u);
+  usage(() => resolve('attach', conductorOnly), /^conductor 자리에서 막힌 모델이다: claude-t-fable\(시험 막음\)/u);
+  assert.equal(resolve('start', conductorOnly).flags.model, 'claude-t-fable');
+  assert.equal(resolve('attach', superOnly).flags.model, 'claude-t-fable');
 });
 
 test('--model 생략 실패 닫힘: 설정 없음·손상·프로필 값 없음·막은 모델·다른 실행기', () => {
@@ -185,6 +221,16 @@ for (const [name, args, pattern, settings] of [
   ['설정 없음(--model 생략)', ['take', '--resume', 'abc', '--harness', 'codex'], /설정이 없어 super 기본 모델/],
   ['다른 실행기 기본값', ['take', '--resume', 'abc', '--harness', 'codex'], /claude · claude-t-opus인데 지금 대화는 codex/, asSettings()],
   ['옛 이름 promote도 같다', ['promote', '--resume', 'abc', '--harness', 'codex'], /설정이 없어 super 기본 모델/],
+  ['막힌 --model(전역 차단 → super)', ['take', '--resume', 'abc', '--harness', 'codex', '--model', 'gpt-t-blocked'],
+    /super 자리에서 막힌 모델이다: gpt-t-blocked\(시험 차단\)/, asSettings()],
+  ['막힌 --model(감독만 차단 → conductor)', ['take', '--profile', 'conductor', '--resume', 'abc', '--harness', 'claude', '--model', 'claude-t-fable'],
+    /conductor 자리에서 막힌 모델이다: claude-t-fable\(감독 금지\)/,
+    {...asSettings(), blocked: [{model: 'claude-t-fable', roles: ['conductor'], reason: '감독 금지'}]}],
+  ['막히지 않은 --model은 차단을 지나 대화 확인에서 멈춘다', ['take', '--resume', 'abc', '--harness', 'claude', '--model', 'claude-t-fable'],
+    /대화 기록을 찾지 못했다: abc/, asSettings()],
+  ['손상된 차단 칸이면 --model을 줘도 멈춘다', ['take', '--resume', 'abc', '--harness', 'codex', '--model', 'gpt-t-sol'],
+    /실행 모델 설정 손상\(blocked 칸 모양\).*도착 역할의 차단을 확인할 수 없어/,
+    {...asSettings(), blocked: [{model: 'gpt-t-sol', roles: 'conductor,super', reason: '손으로 고침'}]}],
 ]) {
   test(`CLI 실패 닫힘(${name}): 종료 코드 2, 비서 우편 0, 시작 기록 없음`, () => {
     const {run, letters, starts} = runCli(args, {settings});
