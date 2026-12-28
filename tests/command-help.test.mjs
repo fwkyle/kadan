@@ -158,8 +158,7 @@ test("모든 명령의 --help는 새 홈을 만들지 않고, docs/commands.md�
   assert.match(sentence, /`kadan <명령> --help`는 실행하지 않고 사용법만 보인다/);
   const listed = sentence.match(/((?:`[a-z-]+`·?)+)는 `--help`를 받지 않는다/)?.[1] ?? "";
   assert.deepEqual([...listed.matchAll(/`([a-z-]+)`/g)].map(m => m[1]).sort(), ignored.sort());
-  // watch-report는 --help에도 새 홈에 저장소를 만든다(남은 일). 고치면 이 목록을 비운다.
-  assert.deepEqual(touched.sort(), ["watch-report"]);
+  assert.deepEqual(touched.sort(), []);
 });
 
 test("묶음 목록 줄은 정렬된 두 칸이다 — 한글을 2칸으로 센다", () => {
