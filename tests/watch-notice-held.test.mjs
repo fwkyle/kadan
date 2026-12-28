@@ -102,7 +102,8 @@ function unit(name) {
   w.sweep = minute => RUN[name](notice, {entries: [...notice.rows, ...log], now: epoch + minute * MIN, pendingHeld,
     ...(name === '배정 미전달' ? {state} : {holding}), hold: () => (w.blocked ? {code: 'KADAN_HUMAN_ACTIVE'} : null),
     send: () => { w.sends++; if (w.error) throw Object.assign(new Error('거절'), {code: w.error, delivery: 'not-sent'}); },
-    record: e => { if (w.broken && (e.held || e.notSent)) throw new Error('잠금'); log.push({...e, t: stamp(minute)}); }});
+    record: e => { if (w.broken && (e.held || e.notSent)) throw new Error('잠금');
+      log.push({t: stamp(minute), ...e}); }}); // 원장 저장과 같다: 줄에 시각이 있으면 그대로 두고, 없을 때만 쓴 시각을 붙인다
   // 감시기 재시작: 원장만 남고 메모리는 새것이다.
   w.restart = () => { state = notSentState(); holding.clear(); pendingHeld.length = 0; };
   w.delivered = () => log.filter(e => e.delivered).length;
@@ -167,6 +168,24 @@ for (const name of Object.keys(NOTICES)) {
     w.restart(); w.sweep(50);
     assert.equal(w.sends, 3, '재시작해도 원장에서 같은 횟수를 센다');
   });
+
+  for (const restart of [false, true]) {
+    const how = `${name}, ${restart ? '재시작' : '감시기 유지'}`;
+    test(`KDN-TODO-1107: 늦게 쓴 거둠 줄에도 실패한 시각이 남고, 하루는 쓴 시각이 아니라 그 시각부터 센다: ${how}`, () => {
+      const w = unit(name);
+      Object.assign(w, {error: 'KADAN_SESSION_MISSING', blocked: false});
+      w.sweep(0); w.sweep(1);
+      w.broken = true; for (let n = 2; n < 30; n++) w.sweep(n); // 3번째 거절(2분)의 거둠 줄을 30분에야 쓴다
+      w.broken = false; w.sweep(30);
+      assert.deepEqual([w.sends, w.log.length, w.pendingHeld.length], [3, 6, 0]);
+      assert.deepEqual(w.log.filter(e => e.notSent).map(e => e.t), [0, 1, 2].map(stamp), '실패한 시각');
+      if (restart) w.restart();
+      w.sweep(2 + DAY - 1);
+      assert.equal(w.sends, 3, '실패(2분) 뒤 하루가 지나기 전');
+      w.sweep(2 + DAY);
+      assert.deepEqual([w.sends, w.log.length], [4, 8], '쓴 시각(30분)으로 세면 아직 쉬는 때다');
+    });
+  }
 }
 test('KDN-TODO-1107: 감시 순회에서도 배정 미전달 거절은 3번에서 멈추고, 재시작해도 이어 센다', async () => {
   const w = world(NOTICES['배정 미전달'], () => ({code: 'KADAN_SESSION_MISSING'}));
