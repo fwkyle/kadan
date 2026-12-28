@@ -277,32 +277,40 @@ test('다른 대화 번호로 재개하면 저장된 보기도 새 세대로 가
   assert.deepEqual(['conv-a', 'conv-b', 'conv-c'].map(id => scenario(`claude --resume ${id}`, moved)), [1, 1, 0]);
 });
 
-test('TODO-917 판 3이 답 대기로 저장한 질문은 새 사건이 없어도 판 4가 한 번 다시 만들어 answered로 읽는다', () => {
-  assert.equal(MAIL_VIEW_VERSION, 4);
-  const home = homeOf(), address = {taskId:'r/x', executionKey:'r/x'};
-  const scope = {domain:'watch', cards:[{key:'r/x', id:'x'}]};
-  add(home, {kind:'send', mailId:'asked', role:'fixture-b', by:'fixture-a', expectReply:true, ...address});
-  add(home, {kind:'done', role:'fixture-b', result:'ok', ...address});
-  const read = () => withMailboxView(home, (store, info) => [info.mailRebuilt, store.metadata().version,
-    store.prepare('SELECT reply_status FROM mail_current WHERE domain=? ORDER BY position')
-      .get(store.scope).reply_status], scope);
-  assert.deepEqual(read(), [true, 4, 'answered']);
-  // 옛 판정이 남긴 저장 상태: 완료까지 다 읽은 위치에서 답 대기로 멈춰 있다.
-  const saveAs = version => {
-    const db = new DatabaseSync(ledgerViewPath(home));
-    try {
-      const meta = JSON.parse(db.prepare("SELECT value FROM mail_view_meta WHERE domain='watch'").get().value);
-      db.prepare("UPDATE mail_view_meta SET value=? WHERE domain='watch'").run(JSON.stringify({...meta, version}));
-      db.exec(`UPDATE mail_current SET reply_status='waiting',final_reply=NULL
-        WHERE domain='watch' AND reply_status='answered'`);
-    } finally { db.close(); }
-  };
-  saveAs(4);
-  assert.deepEqual(read(), [false, 4, 'waiting'], '같은 판이면 저장된 상태를 믿는다 — 판을 올려야 하는 이유');
-  saveAs(3);
-  assert.deepEqual(read(), [true, 4, 'answered']);
-  assert.deepEqual(read(), [false, 4, 'answered'], '다시 만드는 것은 한 번뿐이다');
-});
+const STALE = [['TODO-917 판 3이', 3, null], ['TODO-1116 판 4가', 4, ['r/x', 's/x']]];
+for (const [name, old, moved] of STALE) {
+  test(`${name} 답 대기로 저장한 질문은 새 사건이 없어도 판 5가 한 번 다시 만들어 answered로 읽는다`, () => {
+    assert.equal(MAIL_VIEW_VERSION, 5);
+    const home = homeOf(), address = {taskId:'r/x', executionKey:'r/x'};
+    const scope = {domain:'watch', cards:[{key:'r/x', id:'x'}]};
+    const done = {kind:'done', role:'fixture-b', result:'ok', ...address};
+    if (moved) {
+      add(home, done);
+      add(home, {kind:'handover', phase:'transferred', handoverId:'h1', from:'fixture-b', to:'fixture-c', taskIds:moved});
+    }
+    add(home, {kind:'send', mailId:'asked', role:'fixture-b', by:'fixture-a', expectReply:true, ...address});
+    add(home, done);
+    const read = () => withMailboxView(home, (store, info) => [info.mailRebuilt, store.metadata().version,
+      store.prepare('SELECT reply_status FROM mail_current WHERE domain=? ORDER BY position')
+        .get(store.scope).reply_status], scope);
+    assert.deepEqual(read(), [true, 5, 'answered']);
+    // 옛 판정이 남긴 저장 상태: 완료까지 다 읽은 위치에서 답 대기로 멈춰 있다.
+    const saveAs = version => {
+      const db = new DatabaseSync(ledgerViewPath(home));
+      try {
+        const meta = JSON.parse(db.prepare("SELECT value FROM mail_view_meta WHERE domain='watch'").get().value);
+        db.prepare("UPDATE mail_view_meta SET value=? WHERE domain='watch'").run(JSON.stringify({...meta, version}));
+        db.exec(`UPDATE mail_current SET reply_status='waiting',final_reply=NULL
+          WHERE domain='watch' AND reply_status='answered'`);
+      } finally { db.close(); }
+    };
+    saveAs(5);
+    assert.deepEqual(read(), [false, 5, 'waiting'], '같은 판이면 저장된 상태를 믿는다 — 판을 올려야 하는 이유');
+    saveAs(old);
+    assert.deepEqual(read(), [true, 5, 'answered']);
+    assert.deepEqual(read(), [false, 5, 'answered'], '다시 만드는 것은 한 번뿐이다');
+  });
+}
 
 test('저장된 보기도 실행기를 명령에서 정규화해 읽고, 다시 붙은 start의 실행기를 저장된 live에서 이어받는다', () => {
   const role = 'fixture-solo', session = 'kadan-fixture-solo';

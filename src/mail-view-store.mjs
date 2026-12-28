@@ -11,7 +11,8 @@ import {resolvedFields} from './mailbox-state.mjs';
 // 과거 start·stop부터 다시 훑어야 해서 저장된 상태를 한 번 버린다. 표의 열 구조는 그대로다.
 // 4: 카드로 해석한 완료를 우편의 저장 주소와 같은 카드로 견준다(TODO-917). 옛 판정이 답 대기로 저장한 질문은 새 사건이 없으면
 // 다시 계산되지 않으므로 저장된 상태를 한 번 버린다. 표의 열 구조는 그대로다.
-export const MAIL_VIEW_VERSION = 4;
+// 5: 인계가 낀 완료 요청을 인계 줄의 원래 주소로 찾는다(TODO-1116). 판 4와 같은 이유로 저장된 상태를 한 번 버린다. 열 구조는 그대로다.
+export const MAIL_VIEW_VERSION = 5;
 
 const tables = ['mail_current', 'mail_refs', 'mail_ids', 'mail_sender_roles', 'mail_transfers',
   'mail_reminders', 'mail_done_refs', 'mail_generation', 'mail_cards', 'mail_role_counts'];

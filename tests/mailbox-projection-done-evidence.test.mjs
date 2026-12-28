@@ -146,10 +146,10 @@ const SHAPES = {
   '정식 주소로 늘려 저장(rawTaskId 짧음)': {taskId: 'r/x', executionKey: 'r/x', rawTaskId: 'x'},
   '짧은 ID뿐': {taskId: 'x'},
 };
-const watched = (home, cards) => ({
-  '조회 캐시(watch)': replies(home, at => viewLetters(at, 'watch', cards)).A,
+const watched = (home, cards, mailId = 'A') => ({
+  '조회 캐시(watch)': replies(home, at => viewLetters(at, 'watch', cards))[mailId],
   '주소 투영': replies(home, at => mailboxLetters(taskIdentity(cards).project(readLedger(at))
-    .filter(row => !taskConnectionError(row)))).A,
+    .filter(row => !taskConnectionError(row))))[mailId],
 });
 const bothWatched = status => ({'조회 캐시(watch)': status, '주소 투영': status});
 for (const [shape, address] of Object.entries(SHAPES)) for (const [count, cards] of [['한 장', ONE], ['두 장', TWO]]) {
@@ -194,6 +194,26 @@ for (const [where, split] of [['새 원장', 0], ['과거 원장', 3]]) {
     const kept = ledgerOf(none.slice(split), {old: none.slice(0, split), warmAt: 1});
     assert.deepEqual(statuses(kept, 'second'), everywhere('waiting'));
     drop(kept);
+  });
+}
+
+// ── 카드 한 장(r/x)과 카드 없는 같은 이름의 s/x를 함께 넘김(TODO-1116) ──
+// 감시 투영은 인계의 r/x를 x로 줄인다. 줄인 주소로 원발령을 찾으면 x가 r/x인지 s/x인지 몰라 답이 온 질문이 답 대기로 남는다.
+const MOVED = {
+  'r/x와 s/x': [['r/x', 's/x'], 'answered'], 's/x와 r/x': [['s/x', 'r/x'], 'answered'],
+  '문자열이 아닌 주소가 섞임': [[...ODD, 'r/x', 's/x'], 'answered'],
+  // 넘기지 않은 r/x의 재완료는 여전히 답이 아니다.
+  's/x만': [['s/x'], 'waiting'],
+};
+for (const [name, [taskIds, status]] of Object.entries(MOVED)) for (const warm of [false, true]) {
+  test(`TODO-1116 카드 한 장, 인계 ${name}: 재완료한 질문은 모든 읽기에서 ${status}${warm ? ' (캐시에 이어 붙임)' : ''}`, () => {
+    const home = ledgerOf([...again(...taskIds), ask('second')], {warmAt: warm ? 3 : null});
+    if (warm) assert.deepEqual(watched(home, ONE, 'second'), bothWatched('waiting'));
+    appendLedger({t: T, ...finish()}, home);
+    // 카드 묶음이 다른 읽기(statuses)가 먼저 돌면 이어 붙인 캐시를 보지 못할 수 있어 감시 쪽을 먼저 읽는다.
+    assert.deepEqual(watched(home, ONE, 'second'), bothWatched(status));
+    assert.deepEqual(statuses(home, 'second'), everywhere(status));
+    drop(home);
   });
 }
 
