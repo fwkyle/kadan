@@ -11,7 +11,7 @@ import {ADOPT_USAGE} from '../src/adopt.mjs';
 import {CONDUCTOR_USAGE, cmdConductor, planConductor} from '../src/commands/conductor.mjs';
 import {SESSION_EXISTS} from '../src/commands/start.mjs';
 import {REASON_TEXT, planSuper} from '../src/commands/super.mjs';
-import {CONDUCTOR_NAME_LIMIT, planTake} from '../src/take-plan.mjs';
+import {CONDUCTOR_NAME_LIMIT, NAME_FAILURES, planTake} from '../src/take-plan.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {sessionName} from '../src/cli-basics.mjs';
 import {CMD, asHome, asSettings} from './helpers/start-as-fixture.mjs';
@@ -69,7 +69,9 @@ for (const [label, given, want, reason] of ROWS) {
       assert.deepEqual(take(), {role: conductor.role, profile: 'conductor', parent: conductor.parent});
       return;
     }
-    assert.throws(take, error => error.code === ADOPT_USAGE);
+    // 이름 실패 두 가지는 take 쪽 이유 코드까지 같아야 한다(그 밖의 멈춤에는 이유 코드가 없다).
+    const nameFailure = Object.values(NAME_FAILURES).includes(want) ? want : undefined;
+    assert.throws(take, error => error.code === ADOPT_USAGE && error.reason === nameFailure);
     assert.equal(conductor.action, want);
     assert.equal(conductor.parent, undefined, '멈춘 판정에는 상위가 없다');
     if (reason) assert.deepEqual([conductor.reason, plan.reason], [reason, reason]);
@@ -115,6 +117,32 @@ test('배선: 멈추는 판정은 start를 부르지 않고 종료 코드 1, 이
 
 test('배선: start의 이름 충돌이 아닌 실패는 삼키지 않는다', () => {
   assert.throws(() => call({}, {}, () => { throw new Error('다른 실패'); }), /다른 실패/);
+});
+
+test('배선: 잘못된 인자·옵션은 원장을 읽기 전에 사용법과 종료 2로 끝난다', () => {
+  // 읽으면 바로 던지는 깨진 원장을 기본 홈으로 둔다. 원장을 먼저 읽으면 사용법 대신 그 오류가 난다.
+  const broken = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-conductor-broken-'));
+  fs.writeFileSync(path.join(broken, 'kadan.sqlite'), '원장이 아닌 글'.repeat(100));
+  const keep = {home: process.env.KADAN_HOME, exit: process.exit, print: console.error};
+  const lines = [], started = [];
+  process.env.KADAN_HOME = broken;
+  process.exit = code => { throw Object.assign(new Error('종료'), {exit: code}); };
+  console.error = line => lines.push(line);
+  try {
+    const open = (argv, flags) => () => cmdConductor(argv, flags, {start: (...args) => started.push(args)});
+    for (const [argv, flags] of [[['내이름'], {}], [['-h'], {}], [['--', '--help'], {}], [[], {hidden: true}], [[], {parent: '@user'}], [[], {reason: '이유만'}]]) {
+      lines.length = 0;
+      assert.throws(open(argv, flags), error => error.exit === 2, JSON.stringify([argv, flags]));
+      assert.deepEqual(lines, [`오류: ${CONDUCTOR_USAGE}`]);
+    }
+    // 맞게 친 호출은 이 홈의 원장을 읽다가 멈춘다: 위 시험이 정말 깨진 원장 앞에서 돌았다.
+    assert.throws(open([], {}), error => error.exit === undefined);
+    assert.deepEqual(started, []);
+  } finally {
+    process.env.KADAN_HOME = keep.home;
+    process.exit = keep.exit;
+    console.error = keep.print;
+  }
 });
 
 // ---- 실제 CLI + 격리 tmux(-L 소켓, TMUX 제거, 창 none, 알림 off) ----

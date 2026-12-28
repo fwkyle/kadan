@@ -178,6 +178,7 @@ kadan stop worker-a      # 카단이 만든 세션만 종료
 | `kadan doctor` | 막힌 곳 한 번에 점검하기 |
 | `kadan help --all` | 전체 명령 목록 보기 |
 | `kadan super` | 지금 폴더 저장소의 슈퍼감독 열기 (없으면 띄움) |
+| `kadan conductor` | 지금 폴더 저장소의 감독 새로 열기 (칠 때마다 새 세션) |
 | `kadan refresh` | 감독 교대: 원장 유지, 새 세션으로 (`--as`로 실행기·모델 변경) |
 | `kadan claude refresh` | 같은 대화 유지 재시작·한도 화면 깨움 |
 | `kadan sleep <역할>` | 역할 재우기 (끄되 같은 대화로 깨울 수 있게) |

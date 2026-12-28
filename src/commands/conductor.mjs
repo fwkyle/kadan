@@ -33,10 +33,11 @@ const roleOfStart = start => start.role ?? String(start.session).replace(/^kadan
 const BY_HAND = "`kadan start <이름> --profile conductor --parent <역할 또는 @user>`";
 
 export function cmdConductor(argv, flags, deps = {}) {
-  const { start = cmdStart, alive = name => floor.alive(name), livePid = name => floor.pid(name), cwd = process.cwd(),
-    home = ledgerHome(), entries = readLedger(home), rootOf = gitRootOf } = deps;
+  // 잘못 친 호출은 원장을 읽기 전에 거절한다(아래 기본값이 원장 전체를 읽는다).
   const unknown = Object.keys(flags).filter(name => name !== "as" && name !== "reason");
   if (argv.length > 0 || unknown.length > 0 || (flags.reason !== undefined && flags.as === undefined)) die(CONDUCTOR_USAGE, 2);
+  const { start = cmdStart, alive = name => floor.alive(name), livePid = name => floor.pid(name), cwd = process.cwd(),
+    home = ledgerHome(), entries = readLedger(home), rootOf = gitRootOf } = deps;
   const plan = planConductor({ cwd, home, entries, alive, livePid, rootOf });
   const stop = (message, lines = []) => {
     console.error(`오류: ${message}`);
