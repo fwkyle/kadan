@@ -7,7 +7,7 @@ import {readSystemLedger, appendLedger} from './ledger.mjs';
 import {commandWords, launchIdentityOf} from './ai-identity.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
-import {buildStartLedgerEntry} from './cli-start-support.mjs';
+import {buildStartLedgerEntry} from './start-ledger-entry.mjs';
 import {currentRottieWindow} from './restore.mjs';
 import {descendantPids, openFilesOf} from './process-tree.mjs';
 import {mergeCodexOptions, dedupeResumeCommand, serializeWords} from './codex-option-merge.mjs';

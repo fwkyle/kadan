@@ -19,7 +19,7 @@ import { floor } from "../floor.mjs";
 import { ledgerHome, readHandoverLedger, resolveLedgerBy } from "../ledger.mjs";
 import { createSendSnapshot } from "../send-snapshot.mjs";
 import { tmux, serverAbsent } from "../floor-tmux.mjs";
-import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
+import { die, isKnownRole, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
 import { sleepStop } from "../lifecycle-tail.mjs";
@@ -294,12 +294,8 @@ export function mailboxFlagWarning(role, flags) {
   return '--mailbox는 더 이상 쓰지 않습니다 — 바로 넣기를 시도하고, 막히면 자동으로 보관합니다';
 }
 
-// 시작 기록이 한 번이라도 있거나 활성 책임 관계(계층표)에 있는 역할만 아는 역할이다. 오타를 조용히 저장하지 않으려는 구분.
-export function isKnownRole(entries, hierarchy, role) {
-  const session = sessionName(role);
-  if (entries.some(e => ['start', 'stop'].includes(e.kind) && (e.session === session || e.role === role))) return true;
-  return hierarchy != null && (Object.hasOwn(hierarchy, role) || Object.values(hierarchy).includes(role));
-}
+// 원본은 cli-basics.mjs. 결정(decisions.mjs)이 여기서 불러오면 우편함·알림이 바닥까지 끌고 온다.
+export { isKnownRole } from "../cli-basics.mjs";
 
 // 완료 통지를 보낸 작업자가 화면 DONE을 빠뜨리는 일이 잦다(2026-09-23 밤 작업자 10명 중 5명, 2026-09-24 kimi 검수자).
 // 완성된 마커는 쓰지 않는다 — 보낸 쪽 화면에 찍혀 입력 에코처럼 완료로 오판된다(잠긴 규칙 6).

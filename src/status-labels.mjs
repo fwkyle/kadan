@@ -27,3 +27,12 @@ export const storedStatusText=card=>{
  const by=card?.status==='superseded'?card.replacedByText||card.replacedBy:'';
  return by?`${label} · ${by}`:label;
 };
+// 세 묶음(진행 전·진행 중·끝)에 맞춘 막대 구간(2026-10-05 [kyle]). 결과 대기는 작업중에, 보류(archived)는 진행 전에 넣는다.
+export const progressGroups=[['done','완료','#158064'],['running','작업중','#e68a27'],['assigned','작업대기','#397ea7'],['hold','일시정지','#88729d'],['planned','진행 전','#cbd2cd'],['check','확인 필요','#b68625'],['failed','실패','#bc3737'],['closed','취소·대체','#e2e5e2']];
+export function progressGroup(state){
+ const bucket=statusBucket(state);
+ if(bucket==='before')return 'planned';
+ if(bucket==='end')return state==='done'?'done':'closed';
+ if(bucket==='active')return state==='waiting'?'running':state;
+ return state==='failed'?'failed':'check';
+}

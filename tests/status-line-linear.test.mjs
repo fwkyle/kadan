@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {isDeepStrictEqual} from 'node:util';
 import {readStatusLine, workingClockText, backgroundMarker, lastInputLine} from '../src/watch-status-line.mjs';
 import {CLAUDE_WORKING_WORDS, claudeLimitFooter, isClaudeTitleRule} from '../src/claude-limit-line.mjs';
-import {genericChoiceDialog} from '../src/choice-dialog.mjs';
+import {choiceDialog, dialogSample, genericChoiceDialog, scrubAccount} from '../src/choice-dialog.mjs';
 import {readToolTimeout} from '../src/watch-tool-timeout.mjs';
 
 // 화면 한 줄에 빈칸이 아주 길면 상태 줄 판정이 제곱 시간으로 느려졌다(KDN-TODO-1053). 이웃한 두 반복이 같은 빈칸을 나눠 갖던 식을
@@ -19,6 +19,7 @@ const OLD = {
   titleOverflow: /^ (\S.*?…)\s+[─━]+\s*$/u,
   limitFooter: /^\s*⚠\s+Usage limit reached\s+·\s+limit resets\s+[^·()]{1,40}\s*$/u,
   choiceMark: /^(\s*)([❯❭›>])\s+(\S.*?)\s*$/u,
+  email: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu, // KDN-TODO-1102
 };
 const RULE = '─'.repeat(40);
 const screenOf = line => [line, '', RULE, '❯ ', RULE].join('\n');
@@ -103,6 +104,29 @@ test('제목 가로선·한도 바닥글·선택 표시 판정은 식을 바꾸�
   }, line => genericChoiceDialog([line, '  2. b', '', 'Enter to confirm · Esc to exit'].join('\n'))?.line ?? null);
 });
 
+test('메일 주소 꼴을 가리는 자리는 식을 바꾸기 전과 같다', () => {
+  // 가릴 주소가 없는 줄은 null(거절)로 세어, 가린 줄과 그대로 둔 줄을 모두 대조한다.
+  const old = (line, mask) => (line.search(OLD.email) < 0 ? null : line.replace(OLD.email, mask));
+  const changed = (line, shown) => (shown === line ? null : shown);
+  // 주소 바로 뒤에 붙은 글자에서 다음 주소가 시작하는 줄(a@b.cc1@d.ee)까지 나오게 조각을 고른다.
+  const letters = ['a', '1', '@', '.', '-', '_', ' '], pieces = ['a@b.cc', '1', '@', '.', '-', 'a', 'dd', '%', ' ', '가'];
+  for (const [parts, depth] of [[letters, 6], [pieces, 5]]) {
+    same(linesOf([''], parts, depth), line => old(line, '<계정>'), line => changed(line, scrubAccount(line)));
+  }
+  assert.equal(scrubAccount('a@b.cc1@d.ee'), '<계정><계정>');
+  assert.equal(scrubAccount('a@b.cc@d.ee'), '<계정>@d.ee');
+
+  // 표본: 창이 아닌 화면은 주소를 가린 뒤 글자를 지운 모양만 남긴다. 뒤 빈칸은 원래 잘라 낸다.
+  const shape = (line, text) => text?.replace(/[\p{L}\p{N}]/gu, 'x').replace(/\u0000/gu, '<계정>') ?? null;
+  const masked = shown => (shown.includes('<계정>') ? shown : null);
+  same(linesOf(['', '  '], pieces, 4), line => shape(line, old(line.trimEnd(), '\u0000')), line => masked(dialogSample(line)));
+
+  // 창 판정: 경보에 싣는 줄(고른 글자)도 같은 꼴로 가린다.
+  const footer = 'Enter to confirm · Esc to exit';
+  same(linesOf(['❯ 1. x'], pieces, 4), line => old(`${line.trimEnd().slice(2)} / ${footer}`, '<계정>'),
+    line => masked(choiceDialog([line, '  2. b', '', footer].join('\n'))?.line ?? ''));
+});
+
 // 빈칸이 2배면 시간도 2배쯤이어야 한다. 제곱이면 4배다. 절대 시간은 단언하지 않는다: 한 번은 너무 짧아 잡음에 묻히므로
 // 짧은 줄이 BATCH_MS쯤 걸리는 횟수를 먼저 정하고, 두 길이를 같은 횟수로 묶어 번갈아 잰 가장 빠른 값끼리 견준다.
 const BATCH_MS = 8;
@@ -126,8 +150,18 @@ const GAPS = {
   '선택 표시 줄': [genericChoiceDialog, gap => `❯ 1. a${gap}x\n  2. b\n\nEnter to confirm · Esc to exit`],
   '도구 timeout 줄': [readToolTimeout, gap => `  ⎿  Running… (${gap}x\n\n${screenOf('✢ a… (3s)')}`],
 };
+// 메일 주소 꼴은 빈칸이 아니라 글자·숫자·점이 길게 이어진 줄에서 느렸다(KDN-TODO-1102). 위와 같은 방법으로 잰다.
+const letters = gap => 'a'.repeat(gap.length);
+Object.assign(GAPS, {
+  '창 표본: 글자@글자': [dialogSample, gap => `${letters(gap)}@${letters(gap)}`],
+  '계정 창 판정: 글자만': [choiceDialog, gap => `This session belongs to another account\n${letters(gap)}`],
+  '계정 가리기: 글자만': [scrubAccount, letters],
+  '계정 가리기: 한 글자 도메인 반복': [scrubAccount, gap => `a@${'b.'.repeat(gap.length / 2)}`],
+  '계정 가리기: 점 없는 도메인': [scrubAccount, gap => `a@${letters(gap)}1`],
+  '계정 가리기: 점으로 시작하는 도메인': [scrubAccount, gap => `a@.${letters(gap)}`],
+});
 for (const [name, [read, screen]] of Object.entries(GAPS)) {
-  test(`긴 빈칸 줄에서도 시간이 길이에 비례한다: ${name}`, t => {
+  test(`긴 줄에서도 시간이 길이에 비례한다: ${name}`, t => {
     const [short, long] = [4000, 8000].map(size => screen(' '.repeat(size)));
     const times = timesOf(() => read(short));
     let small = Infinity, big = Infinity;
@@ -136,6 +170,6 @@ for (const [name, [read, screen]] of Object.entries(GAPS)) {
       big = Math.min(big, elapsed(() => read(long), times));
     }
     t.diagnostic(`${times}번씩 ${small.toFixed(1)}ms → ${big.toFixed(1)}ms (${(big / small).toFixed(2)}배)`);
-    assert.ok(big / small < 3, `빈칸 4000칸 ${small.toFixed(2)}ms → 8000칸 ${big.toFixed(2)}ms (${times}번씩)`);
+    assert.ok(big / small < 3, `길이 4000 ${small.toFixed(2)}ms → 8000 ${big.toFixed(2)}ms (${times}번씩)`);
   });
 }

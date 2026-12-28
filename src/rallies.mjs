@@ -1,5 +1,4 @@
-import {progressGroup,progressGroups} from './board-progress.mjs';
-import {statusLabel} from './status-labels.mjs';
+import {progressGroup,progressGroups,statusLabel} from './status-labels.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
 import {rallyCard} from './work-close-note.mjs';
 const end=c=>['done','cancelled','superseded','archived'].includes(c.displayState);
