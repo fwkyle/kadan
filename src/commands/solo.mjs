@@ -251,7 +251,7 @@ export async function cmdSolo(argv, flags, deps = {}) {
     command = () => {
       const now = load(), problem = choiceProblem(now, choice);
       if (problem) throw refuse(`${label(choice)}로 열 수 없다 — ${problem}`);
-      return fillLaunchCommand(now, choice, { roleProfile: SOLO_PROFILE });
+      return fillLaunchCommand(now, choice, { roleProfile: SOLO_PROFILE, home });
     };
   }
 

@@ -7,6 +7,7 @@ import { commandWords, matchesAiProcess } from "./ai-identity.mjs";
 import { readLedger } from "./ledger.mjs";
 import { herdrNotificationGuard } from "./herdr-notification.mjs";
 import { forcedIdleMsFor } from "./notification-guard.mjs";
+import { spoolHome } from "./stop-hook-spool.mjs";
 
 // create가 사람 화면에 싣는 사유 낱말의 고정 목록이다. 서버가 돌려준 code가 여기 있을 때만 그 낱말을 쓰고,
 // 그 밖(코드 없음·모양만 맞는 낯선 문자열)은 일반 낱말 rpc-error다. 외부 문자열은 모양이 맞아도 싣지 않는다.
@@ -201,7 +202,7 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
   };
   return {
     name: "herdr",
-    create({ session, role, cwd, cmd, roleProfile }) {
+    create({ session, role, cwd, cmd, roleProfile, home }) {
       let command, workspaceId, tabId;
       try {
         socket();
@@ -217,6 +218,8 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
       try {
         const inherited = Object.fromEntries(Object.entries(env).filter(([k, v]) =>
           (k.startsWith("KADAN_") || ["PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME"].includes(k)) && k !== "KADAN_MEMORY_CHECK" && typeof v === "string"));
+        // 받은 home이 세션이 스스로 풀 홈과 다를 때만 그 값으로 준다(floor-tmux.mjs create와 같은 규칙).
+        if (home && home !== spoolHome(env)) inherited.KADAN_HOME = home;
         inherited.KADAN_ROLE = session.startsWith("kadan-") ? session.slice(6) : role;
         // 프로필 값도 역할처럼 자식 것으로 덮어쓴다(없으면 지운다). 물려받은 채 두면 자유 세션(solo)이 띄운 다른 역할의
         // Stop 훅이 완료 기록을 건너뛰고, 감독이 띄운 solo가 감독 값을 물려받는다.

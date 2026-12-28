@@ -280,36 +280,37 @@ export function checkPresetFamilies(preset, families = DEFAULT_FAMILIES) {
 // 슈퍼감독처럼 기계 공통 자리(machine 칸이 있을 때)는 프리셋 이름을 보지 않는다: 없는 프리셋 확인도 하지 않고 값은 machine에서 온다.
 // 반환의 preset은 프리셋 갈래면 지금 그대로이고, 기계 공통 갈래면 null에 scope: 'machine'이 붙는다(runner-slots.mjs homeCells).
 const isMachineSlot = (settings, role) => hasMachine(settings) && MACHINE_ROLES.includes(role);
-export function launchFor(settings, profile, preset = settings?.activePreset) {
+// home: 부르는 쪽이 아는 원장 홈(Stop 훅 설정 자리). 생략하면 환경의 홈이다. 아래 명령 만들기 함수가 모두 같다.
+export function launchFor(settings, profile, preset = settings?.activePreset, {home: ledger} = {}) {
   const role = PROFILE_ROLES[profile];
   const machine = isMachineSlot(settings, role);
   if (settings && !machine && !Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
   const home = role && settings ? slotHome(settings, role, preset) : null;
   const value = home?.roles[role];
   if (!value) return null;
-  return {cmd: fill(settings, value), role, ...homeCells(home), revision: settings.revision, ...value};
+  return {cmd: fill(settings, value, {home: ledger}), role, ...homeCells(home), revision: settings.revision, ...value};
 }
 
 // 어려운 일 작업자 자리로 만든 실행 명령. 자리가 비어 있으면 null — 호출부가 작업자 값으로 내려간다.
-export function launchForHard(settings, preset = settings?.activePreset) {
+export function launchForHard(settings, preset = settings?.activePreset, {home} = {}) {
   if (settings && !Object.hasOwn(settings.presets, preset)) throw new Error(`없는 프리셋: ${preset}`);
   const value = settings?.presets[preset].roles[HARD_ROLE];
   if (!value) return null;
-  return {cmd: fill(settings, value), role: HARD_ROLE, preset, revision: settings.revision, ...value};
+  return {cmd: fill(settings, value, {home}), role: HARD_ROLE, preset, revision: settings.revision, ...value};
 }
 
 // 실행기 표의 spawn 틀에 모델·강도를 채운 실행 명령. 설정값 기동과 `--as` 기동(start-as.mjs)이 같은 함수를 써서 같은 값이면 글자까지 같다.
 // roleProfile: 띄울 세션의 프로필(선택). 'solo'면 Stop 훅을 붙이지 않는다. 주지 않으면 지금까지와 글자까지 같다.
-export const fillLaunchCommand = (settings, value, {roleProfile} = {}) => fill(settings, value, {roleProfile});
-function fill(settings, value, {roleProfile} = {}) {
+export const fillLaunchCommand = (settings, value, {roleProfile, home} = {}) => fill(settings, value, {roleProfile, home});
+function fill(settings, value, {roleProfile, home} = {}) {
   const spawn = settings.runners[value.runner]?.spawn;
   if (!spawn) throw new Error(`실행 모델 설정의 실행기 틀 없음: ${value.runner}`);
-  return withStopHook(withInlineScreen(fillQuoted(spawn, value)), undefined, undefined, {roleProfile});
+  return withStopHook(withInlineScreen(fillQuoted(spawn, value)), home, undefined, {roleProfile});
 }
 
 // 활성 프리셋 역할의 N번째(1부터) 폴백으로 실행 명령을 만든다. 자동으로 고르지 않고 번호를 받은 경우에만 쓴다.
 // profile에 HARD_ROLE을 주면 어려운 일 작업자 자리의 대체 후보를 읽는다. 자리가 비어 있으면 작업자 목록으로 내려가지 않고 거절한다.
-export function launchForFallback(settings, profile, n, preset = settings?.activePreset) {
+export function launchForFallback(settings, profile, n, preset = settings?.activePreset, {home: ledger} = {}) {
   const role = profile === HARD_ROLE ? HARD_ROLE : PROFILE_ROLES[profile];
   if (!role || !settings) throw new Error('폴백 발령에는 실행 모델 설정과 역할 프로필이 필요하다');
   // 기계 공통 자리(machine 칸이 있을 때의 슈퍼감독)는 1순위와 같은 집의 목록에서 번호를 읽는다. 프리셋 이름은 보지 않는다.
@@ -323,7 +324,7 @@ export function launchForFallback(settings, profile, n, preset = settings?.activ
   if (!Number.isInteger(index) || index < 1 || index > list.length)
     throw new Error(`없는 폴백 번호: ${n} — 가능: ${list.length ? `1..${list.length}` : '없음(폴백 목록이 비어 있다)'}`);
   const value = list[index - 1];
-  return {cmd: fill(settings, value), role, ...homeCells(home), revision: settings.revision, fallbackIndex: index, ...value};
+  return {cmd: fill(settings, value, {home: ledger}), role, ...homeCells(home), revision: settings.revision, fallbackIndex: index, ...value};
 }
 
 // 감시 AI 호출 순서: 1순위 뒤에 폴백 목록, 최대 WATCH_MAX_ATTEMPTS개. 설정 파일이나 watch 값이 없으면 null(감시 프로필의 KADAN_JUDGE_MODEL을 쓴다).
@@ -368,12 +369,12 @@ export const watchJudgeCommand = value => value ? `KADAN_JUDGE_MODEL=${value.mod
 // 지금 쓰이는 역할별 대체 후보 명령 글(순서대로). 목록은 자리별 집에서 모은다(slotView: machine 칸이 없으면 활성 프리셋 그대로).
 // `kadan runners show`와 대시보드의 '발령 명령 보기'가 같은 값을 쓴다.
 // 손으로 고친 설정 파일에 자리 없는 어려운 일 대체 후보가 남아 있어도 전체가 죽지 않게 그 줄만 '모름'으로 보인다.
-export function fallbackCommands(settings) {
+export function fallbackCommands(settings, {home} = {}) {
   const fallbacks = slotView(settings).fallback;
   return Object.fromEntries(Object.entries(fallbacks).map(([role, list]) => [role, list.map((item, i) => {
     if (role === 'watch') return watchJudgeCommand(item);
     if (role === 'explain') return explainCommand(settings, item);
-    try { return launchForFallback(settings, role, i + 1).cmd; } catch (error) { return `모름: ${error.message}`; }
+    try { return launchForFallback(settings, role, i + 1, undefined, {home}).cmd; } catch (error) { return `모름: ${error.message}`; }
   })]));
 }
 
@@ -913,8 +914,8 @@ export function setExtraReviewers(home, {items, ...meta}) {
 }
 
 // `runners show`용: 추가 검수자마다 발령 때 채워질 명령 글. 틀이 깨진 항목은 그 줄만 '모름'으로 보인다.
-export const extraReviewerCommands = settings => (settings.extraReviewers ?? []).map(item => {
-  try { return {...item, cmd: fill(settings, item)}; } catch (error) { return {...item, cmd: `모름: ${error.message}`}; }
+export const extraReviewerCommands = (settings, {home} = {}) => (settings.extraReviewers ?? []).map(item => {
+  try { return {...item, cmd: fill(settings, item, {home})}; } catch (error) { return {...item, cmd: `모름: ${error.message}`}; }
 });
 
 // 즐겨찾기: 자주 고르는 실행기·모델·강도 조합 목록(2026-09-27 [kyle]). 발령에는 쓰지 않고, 화면에서 세 칸을 한 번에 채우는 데만 쓴다.

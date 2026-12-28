@@ -15,6 +15,8 @@ import {AUTO_CONTINUE_RESUME_OFF} from '../src/watch-auto-continue-resume.mjs';
 import {escalationMessage} from '../src/watch-mail.mjs';
 import {saveMailBody} from '../src/ledger.mjs';
 import {currentSocket, tmux, tmuxFloor} from '../src/floor-tmux.mjs';
+import {commandWords} from '../src/ai-identity.mjs';
+import {makeHerdrFloor} from '../src/floor-herdr.mjs';
 import {runWaitLoop} from '../src/cli-wait-done.mjs';
 
 const child = path.join(path.dirname(new URL(import.meta.url).pathname), 'helpers/home-passing-child.mjs');
@@ -129,7 +131,8 @@ test('쓰기 floor-tmux: 바닥이 받은 home에 tmux 설정·출력 기록을 
 function fakeTmux(f) {
   const file = path.join(f.user, 'bin', 'tmux');
   fs.writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${f.user}/tmux-argv.log'\n`
-    + `case "$*" in *display-message*) echo 4242;; esac\nexit 0\n`, {mode: 0o755});
+    + `case "$*" in *pane_in_mode*) echo 0;; *pane_dead*) echo '4242|0';; *display-message*) echo 4242;;\n`
+    + `*list-panes*) echo '100 s 200';; *capture-pane*) echo '화면';; esac\nexit 0\n`, {mode: 0o755});
 }
 const CREATE_CALLS = ['new-session', 'has-session', 'pipe-pane', 'display-message'];
 for (const [name, extraEnv] of [['시험 표시 없음', {}], ['KADAN_TEST_RUN=1', {KADAN_TEST_RUN: '1'}]]) {
@@ -154,6 +157,97 @@ for (const [name, extraEnv] of [['시험 표시 없음', {}], ['KADAN_TEST_RUN=1
     assert.ok(!omitted.argv[0].includes('-e KADAN_HOME='), omitted.argv[0]);
   });
 }
+
+// ---- 남은 네 자리(TODO:KDN-TODO-968) ----
+test('herdr create: 세션이 물려받는 KADAN_HOME은 넘긴 home이고, 생략과 운영 꼴은 환경의 값 그대로다', () => {
+  const applied = [], cwd = '/tmp/project';
+  const rpc = (_socket, method, params) => {
+    if (method === 'workspace.create') return {workspace: {workspace_id: 'ws'}, tab: {tab_id: 'tab'}};
+    if (method === 'layout.apply') { applied.push(params.root.env); return {layout: {tab_id: 'tab', root: {pane_id: 'pane'}}}; }
+    if (method === 'session.snapshot') return {snapshot: {panes: [{workspace_id: 'ws', tab_id: 'tab', pane_id: 'pane', terminal_id: 'term', cwd}]}};
+    if (method === 'pane.process_info') return {process_info: {shell_pid: 789}};
+    if (method === 'agent.get') return {agent: {agent_status: 'idle'}};
+    throw new Error(method);
+  };
+  const env = {KADAN_HOME: '/h/env', KADAN_HERDR_SOCKET: '/tmp/sessions/qa/herdr.sock', KADAN_ROLE: 'parent', PATH: '/bin'};
+  const create = extra => { makeHerdrFloor({env, rpc, entries: () => []}).create({session: 'kadan-qa', role: 'qa', cwd, cmd: 'sleep 1', ...extra});
+    return applied.at(-1); };
+  const omitted = create({});
+  assert.equal(omitted.KADAN_HOME, '/h/env');
+  assert.deepEqual(create({home: '/h/given'}), {...omitted, KADAN_HOME: '/h/given'}, '다른 값은 그대로다');
+  for (const home of ['/h/env', null, '']) assert.deepEqual(create({home}), omitted, String(home));
+  assert.equal(env.KADAN_HOME, '/h/env', '넘겨받은 환경은 고치지 않는다');
+});
+
+const confOf = line => / -f (\S+) /u.exec(line)?.[1] ?? null;
+for (const how of ['given', 'same']) {
+  test(`대시보드 비동기 tmux(${how}): 판독기가 받은 home의 설정만 쓰고 기본 홈은 보지 않는다`, t => {
+    const f = fakeUser(t); fakeTmux(f);
+    for (const dir of [f.live, f.home]) put(path.join(dir, 'tmux.conf'), '');
+    const {result: {mine, before, both, other}} = run(f, 'wall', how);
+    assert.ok(mine.some(line => line.includes(' list-sessions ')) && mine.some(line => line.includes(' list-panes ')), mine.join('\n'));
+    for (const line of mine) assert.equal(confOf(line), path.join(f.home, 'tmux.conf'), line);
+    // KADAN_HOME이 있으면 운영 바닥 보호(live-floor-guard.mjs)가 기본 홈과 같은 폴더인지만 본다. 파일은 읽지 않는다.
+    assert.deepEqual(before, how === 'same' ? ['statSync .'] : []);
+    // 두 홈의 판독기를 겹쳐 불러도 앞 홈의 진행 중인 조회나 기억한 값을 나눠 쓰지 않는다.
+    for (const call of [' list-sessions ', ' list-panes ']) {
+      const seen = both.filter(line => line.includes(call)).map(confOf);
+      assert.ok(seen.includes(path.join(other, 'tmux.conf')), `${call}: ${both.join('\n')}`);
+    }
+  });
+}
+test('대시보드 비동기 tmux: home을 생략하면 지금처럼 원장 홈의 설정을 쓴다', t => {
+  const f = fakeUser(t); fakeTmux(f);
+  put(path.join(f.home, 'tmux.conf'), '');
+  const {result: {omitted}} = run(f, 'wall', 'omit');
+  assert.deepEqual(omitted.map(confOf), [path.join(f.home, 'tmux.conf')]);
+});
+
+const claude = model => ({runner: 'claude', model, effort: 'high'});
+const claudeSettings = JSON.stringify({version: 1, revision: 1, activePreset: 'main', extraReviewers: [claude('m-extra')],
+  runners: {claude: {spawn: 'claude --model {model} --effort {effort}',
+    models: ['m-worker', 'm-hard', 'm-next', 'm-extra'].map(model => ({model, efforts: ['high']}))}},
+  presets: {main: {roles: {worker: claude('m-worker'), 'worker-hard': claude('m-hard')}, fallback: {worker: [claude('m-next')]}}}});
+test('설정값 실행 명령: Stop 훅 설정은 넘긴 home의 것이고, 생략과 운영 꼴은 글자까지 같다', t => {
+  const seen = {};
+  for (const how of ['given', 'omit', 'same']) {
+    const f = fakeUser(t), file = claudeSettingsPath(f.home);
+    for (const dir of [f.live, f.home]) put(claudeSettingsPath(dir), '{}');
+    put(settingsPath(f.home), claudeSettings);
+    const {result, touched} = run(f, 'launch', how);
+    assert.deepEqual(touched, [], how);
+    for (const [name, paths] of Object.entries(result.paths)) assert.deepEqual(paths, [file], `${how} ${name}`);
+    assert.deepEqual(commandWords(result.direct.worker), ['claude', '--settings', file, '--model', 'm-worker', '--effort', 'high']);
+    assert.equal(result.solo, 'claude --model m-worker --effort high', 'solo에는 붙이지 않는다');
+    // 발령 검사: 같은 홈에서 뜬 세션은 인자가 다르다고 경고하지 않는다.
+    assert.deepEqual(result.verdicts, ['pass', 'pass', 'fallback'], how);
+    seen[how] = JSON.stringify(result).replaceAll(f.home, '<home>');
+  }
+  assert.equal(seen.omit, seen.same);
+  assert.equal(seen.given, seen.same);
+});
+
+test('계정 창 자동 선택: tmux 호출이 넘긴 home의 설정만 쓰고, 키·순서·판정은 생략했을 때와 같다', t => {
+  const f = fakeUser(t); fakeTmux(f);
+  for (const dir of [f.live, f.home]) put(path.join(dir, 'tmux.conf'), '');
+  const {result: {mine, before, omitted, same}} = run(f, 'account');
+  assert.deepEqual(before, [], '기본 홈에 닿지 않았다');
+  const at = '=kadan-qa-worker', conf = dir => `-u -L kadan-home-passing-none -f ${path.join(dir, 'tmux.conf')} `;
+  const live = [`has-session -t ${at}`, `display-message -p -t ${at}: #{pane_pid}|#{pane_dead}`];
+  const key = name => [...live, `display-message -p -t ${at}: #{pane_in_mode}`,
+    `list-clients -t ${at} -F #{client_created} #{client_activity}`, `show-options -t ${at}: -qv @kadan_human_input`,
+    'beforeKey', `send-keys -t ${at}: ${name}`];
+  // 화면 읽기 → 생존 확인 두 번 → 키 셋 → 거절(허용 밖 키는 호출 없음, PID 불일치는 확인까지만, 화면 확인 없음은 호출 없음)
+  const want = [`capture-pane -p -J -t ${at}:`, live[1], live[1], ...['Up', 'Down', 'Enter'].flatMap(key), ...live];
+  const shape = dir => want.map(line => (line === 'beforeKey' ? line : conf(dir) + line));
+  assert.deepEqual(mine.argv, shape(f.home));
+  assert.deepEqual(omitted.argv, shape(f.live), '생략하면 지금처럼 원장 홈이다');
+  assert.deepEqual(same, omitted, '운영 꼴은 생략과 글자까지 같다');
+  assert.deepEqual(mine.seen, omitted.seen);
+  assert.deepEqual(mine.seen.slice(0, 6), ['화면\n', true, false, 'sent', 'sent', 'sent']);
+  assert.equal(mine.seen.length, 9);
+  assert.ok(!mine.seen.includes('보냄'), '거절 셋은 그대로 거절이다');
+});
 
 test('기록할 홈의 순서: 명시 home > env의 홈이고, 빈 home(null·빈 글자)은 생략과 같다', t => {
   const f = fakeUser(t), seen = run(f, 'priority'), rows = ['start', 'plan', 'done', 'send', 1];

@@ -72,8 +72,8 @@ export function tmux(args, input = undefined, options = {}) {
   });
 }
 
-function tmuxOut(args, input) {
-  const result = tmux(args, input);
+function tmuxOut(args, input, options) {
+  const result = tmux(args, input, options);
   if (result.status !== 0) {
     throw new Error(`tmux ${args.join(" ")} 실패: ${(result.stderr || "").trim()}`);
   }
@@ -583,7 +583,7 @@ export function sendTmuxTrustKey(session, key, options = {}) {
   return sendDialogKey(session, key, TRUST_KEYS, "신뢰 창", options);
 }
 // Claude 계정 창 자동 선택 전용 키 한 개(Up·Down·Enter). 감시기가 계정 창과 그 복사 확인 창에서만 쓴다(src/account-copy.mjs).
-// 위 신뢰 창 키와 같은 확인을 키마다 한다. 다른 선택 창에는 쓰지 않는다.
+// 위 신뢰 창 키와 같은 확인을 키마다 한다. 다른 선택 창에는 쓰지 않는다. home은 tmux 설정 파일을 읽을 홈이다(생략하면 원장 홈).
 // beforeKey는 필수다: 아래 검사(세션·pane PID·기록보기·사람 입력)를 모두 통과한 뒤, 키를 보내기 바로 앞에서 부른다. 부른 쪽은 거기서 화면을 다시 읽어
 // ❯ 줄이 기대한 줄이 아니면 던져서 그 키를 막는다(검사하는 사이에 선택 줄이 바뀌어 Exit·Change login에 Enter가 가던 구멍, 2026-12-01 검수).
 export const ACCOUNT_KEYS = new Set(["Up", "Down", "Enter"]);
@@ -591,7 +591,8 @@ export function sendTmuxAccountKey(session, key, options = {}) {
   if (typeof options.beforeKey !== "function") throw new Error("계정 창 키 전송에는 보내기 직전 화면 확인(beforeKey)이 필요하다");
   return sendDialogKey(session, key, ACCOUNT_KEYS, "계정 창", options);
 }
-function sendDialogKey(session, key, allowed, label, { expectedPid, run = tmuxOut, humanIdleMs, beforeKey } = {}) {
+function sendDialogKey(session, key, allowed, label, { expectedPid, home,
+  run = args => tmuxOut(args, undefined, { home }), humanIdleMs, beforeKey } = {}) {
   if (!/^kadan-[^\s:.]+$/u.test(session) || !allowed.has(key)) throw new Error(`${label} 키는 카단 세션 이름과 ${[...allowed].join("·")}만 허용한다`);
   if (!expectedPid) throw new Error(`${label} 키 전송에는 기록된 pane PID가 필요하다`);
   run(["has-session", "-t", `=${session}`]);
@@ -606,7 +607,7 @@ function sendDialogKey(session, key, allowed, label, { expectedPid, run = tmuxOu
 }
 
 // 신뢰 창 판정용 화면 읽기: 줄바꿈으로 잘린 경로를 이어 붙이려고 -J로 읽는다(checkTrustPrompt와 같은 방식). 실패하면 던진다.
-export function readTrustScreen(session, { run = tmuxOut } = {}) {
+export function readTrustScreen(session, { home, run = args => tmuxOut(args, undefined, { home }) } = {}) {
   return String(run(["capture-pane", "-p", "-J", "-t", `=${session}:`]));
 }
 

@@ -69,8 +69,8 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
   if (action === 'show') {
     const settings = readSettings(home);
     if (!settings) return {path: settingsPath(home), exists: false};
-    const launch = Object.fromEntries(Object.keys(PROFILE_ROLES).map(profile => [profile, launchFor(settings, profile)?.cmd ?? null]));
-    launch[HARD_ROLE] = launchForHard(settings)?.cmd ?? '비어 있음 — 작업자와 같다';
+    const launch = Object.fromEntries(Object.keys(PROFILE_ROLES).map(profile => [profile, launchFor(settings, profile, undefined, {home})?.cmd ?? null]));
+    launch[HARD_ROLE] = launchForHard(settings, undefined, {home})?.cmd ?? '비어 있음 — 작업자와 같다';
     // 값과 명령 글을 같은 집에서 읽는다: machine 칸이 있으면 다섯 자리는 기계 공통, 없으면 지금처럼 활성 프리셋(runner-slots.mjs).
     const view = slotView(settings);
     launch.watch = watchJudgeCommand(view.roles.watch);
@@ -80,11 +80,11 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
     launch[SECRETARY_ROLE] = secretaryCommandLabel(view.roles[SECRETARY_ROLE])
       ?? '비어 있음 — 저장된 명령 그대로 다시 연다';
     const fallbacks = view.fallback;
-    const commands = fallbackCommands(settings);
+    const commands = fallbackCommands(settings, {home});
     const fallback = Object.fromEntries(Object.entries(fallbacks).map(([r, list]) =>
       [r, list.map((item, i) => ({...item, cmd: commands[r][i]}))]));
     return {path: settingsPath(home), exists: true, revision: settings.revision, activePreset: settings.activePreset,
-      roles: view.roles, launch, fallback, favorites: settings.favorites ?? [], extraReviewers: extraReviewerCommands(settings),
+      roles: view.roles, launch, fallback, favorites: settings.favorites ?? [], extraReviewers: extraReviewerCommands(settings, {home}),
       // 자리마다 값이 사는 곳(machine: 기계 공통, preset: 활성 프리셋). machine 칸이 없는 파일은 모두 preset이다.
       scope: Object.fromEntries(SETTINGS_ROLES.map(slot => [slot, slotHome(settings, slot).scope])),
       ...(leftoverWarning(settings) ? {warnings: [leftoverWarning(settings)]} : {})};
