@@ -9,7 +9,8 @@ import {createDatabase,writeStorageMarker,readStream,appendStream} from '../src/
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger,saveMailBody} from '../src/ledger.mjs';
-import {operationsFlowIndex,operationsFlowDetail,operationsFlowMail} from '../src/operations-flow.mjs';
+import {operationsFlowIndex,operationsFlowDetail,operationsFlowMail,
+ operationsFlowSummaries} from '../src/operations-flow.mjs';
 import {createWallServer} from '../src/wall.mjs';
 import {renderCenterWall} from '../src/center-wall.mjs';
 
@@ -107,6 +108,14 @@ test('인수 파일을 못 읽으면 마지막 원장 상태와 미확인을 함
  const h=operationsFlowDetail(f.home,f.work.key).handovers[0];assert.equal(h.accepted,true);assert.equal(h.phase,'accepted');assert.match(h.error,/미확인/);
 });
 
+test('TODO-921 인계의 문자열이 아닌 작업 주소는 건너뛰고 나머지 실행에 인수를 연결한다',()=>{
+ const f=fixture(),handoverId=randomUUID(),before=operationsFlowSummaries(f.home,[f.work]);
+ f.record({kind:'handover',handoverId,from:'작업자',to:'후임-2',taskIds:[123,null,{},true,f.id],phase:'prepared'});
+ const detail=operationsFlowDetail(f.home,f.work.key),found=detail.handovers?.find(h=>h.id===handoverId);
+ assert.deepEqual([found?.executionKeys,found?.phase],[[f.execution],'prepared'],JSON.stringify(detail.handovers));
+ const errors=list=>JSON.stringify([...list.values()].map(x=>x.error??null));
+ assert.equal(errors(operationsFlowSummaries(f.home,[f.work])),errors(before));
+});
 test('우편 50통 페이지를 제공하고 본문을 응답에 선적재하지 않는다',()=>{
  const f=fixture();for(let i=0;i<103;i++)f.record({kind:'send',workKey:f.work.key,by:'작업자',role:'감독',mailId:randomUUID(),digest:'a'.repeat(12)});
  const a=operationsFlowDetail(f.home,f.work.key),b=operationsFlowDetail(f.home,f.work.key,{page:3});

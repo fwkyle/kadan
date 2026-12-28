@@ -36,13 +36,9 @@ function buildTaskIdentity(cards) {
   const taskIdFor = card => ids.get(card.id)?.length === 1 ? card.id : card.key;
   const resolve = (taskId, executionKey) => {
     const address = executionKey || taskId;
-    // 과거 인계 줄의 taskIds에는 문자열이 아닌 원소가 섞일 수 있다. 어느 카드도 가리키지 않는 주소로 본다.
-    const full = executionKey ? executionKey.includes('/') : typeof taskId === 'string' && taskId.includes('/');
-    const matches = full ? (keys.has(address) ? [keys.get(address)] : []) : (ids.get(address) || []);
-    if (matches.length !== 1) return {state:matches.length ? 'ambiguous' : full ? 'missing-address' : 'unregistered',
-      taskId, candidates:matches.map(c => c.key),
-      reason:matches.length ? '짧은 카드 ID가 여러 저장소에 있습니다. 정식 주소가 필요합니다.'
-        : full ? '해당 정식 주소의 중앙 카드가 없습니다.' : '중앙 카드 미등록'};
+    const matches = address?.includes('/') ? (keys.has(address) ? [keys.get(address)] : []) : (ids.get(address) || []);
+    if (matches.length !== 1) return {state:matches.length ? 'ambiguous' : address?.includes('/') ? 'missing-address' : 'unregistered',
+      taskId, candidates:matches.map(c => c.key), reason:matches.length ? '짧은 카드 ID가 여러 저장소에 있습니다. 정식 주소가 필요합니다.' : address?.includes('/') ? '해당 정식 주소의 중앙 카드가 없습니다.' : '중앙 카드 미등록'};
     const card = matches[0];
     if (executionKey && taskId && taskId !== card.id && taskId !== card.key) return {state:'conflict',taskId,candidates:[],reason:'taskId와 executionKey가 다른 카드입니다.'};
     return {state:'resolved',taskId:taskIdFor(card),key:card.key,card};
@@ -55,7 +51,9 @@ function buildTaskIdentity(cards) {
   const projectEntry = entry => {
     if (entry?.kind === 'handover' && Array.isArray(entry.taskIds)) {
       // 줄인 주소만으로는 어느 저장소를 넘겼는지 알 수 없다. 투영한 줄을 다시 투영하는 쪽이 있어 원래 주소를 남긴다.
-      const taskIds = entry.taskIds.map(id => resolve(id).taskId), rawTaskIds = entry.rawTaskIds ?? entry.taskIds;
+      // 과거 인계 줄에는 문자열이 아닌 원소가 섞일 수 있다. 해석하지 않고 제자리에 둔다(원문 목록과 순서로 견준다).
+      const taskIds = entry.taskIds.map(id => typeof id === 'string' ? resolve(id).taskId : id);
+      const rawTaskIds = entry.rawTaskIds ?? entry.taskIds;
       return {...entry, taskIds, ...(taskIds.some((id, index) => id !== rawTaskIds[index]) ? {rawTaskIds} : {})};
     }
     if (!entry?.taskId) return entry;

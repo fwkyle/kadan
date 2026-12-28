@@ -142,6 +142,15 @@ test('인계는 후임의 더 늦은 발령을 덮어쓰고 Map 순서·확정 �
   assert.equal(inherited.doneMarker.result, 'failed');
 });
 
+test('TODO-921 인계의 문자열이 아닌 작업 주소는 건너뛰고 나머지 발령만 후임에게 옮긴다', () => {
+  const state = fixture(), odd = [123, null, {}, true];
+  for (const entry of [start(a, 0), send(a, 1), start(b, 2), transfer(a, b, 3, {taskIds:odd})]) state.append(entry);
+  const dispatchesOf = role => [...state.check().value.observations.get(session(role)).completionDispatches.keys()];
+  assert.deepEqual([dispatchesOf(a), dispatchesOf(b)], [['fixture/task'], []]);
+  state.append(transfer(a, b, 4, {handoverId:'fixture-mixed', taskIds:[...odd, 'fixture/task']}));
+  assert.deepEqual([dispatchesOf(a), dispatchesOf(b)], [[], ['fixture/task']]);
+});
+
 test('주소 집합 변경·같은 카드 객체 변경·다른 배열·반환 Map 변경은 다음 조회를 오염시키지 않는다', () => {
   const state = fixture();
   for (const entry of [start(a, 0), send(a, 1), start(b, 2), transfer(a, b, 3)]) state.append(entry);

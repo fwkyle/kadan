@@ -11,7 +11,7 @@ import {readStream,createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {buildTree,guardedSend,planCards,confirmDone,runWaitLoop} from '../src/cli.mjs';
 import {buildWatchScope,buildSupervisorScope} from '../src/watch-scope.mjs';
-import {workEntries,effectiveCardRole,openTaskIds} from '../src/handover-state.mjs';
+import {workEntries,effectiveCardRole,openTaskIds,cardHandovers} from '../src/handover-state.mjs';
 import {resolveWorkMail,workLetters} from '../src/work-mail.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {watchResponsibility} from '../src/watch-report.mjs';
@@ -182,19 +182,34 @@ test('전체 주소 완료는 업무 최종 완료 검사에서도 종료로 연
  assert.equal(works.change(w.key,'complete',{result:'verified'},{revision:w.revision,by:'p-boss',note:'checked'}).status,'done');
 });
 
-test('TODO-921 문자열이 아닌 작업 주소는 던지지 않고 미등록으로 두며, 나머지 주소 판정은 그대로다', () => {
-  const identity = taskIdentity([{key: 'r/x', id: 'x'}]), odd = [123, null, undefined, {}, ['r/x'], true];
-  for (const id of odd) {
-    const found = identity.resolve(id);
-    assert.deepEqual([found.state, found.taskId, found.key], ['unregistered', id, undefined]);
-  }
-  const once = identity.projectEntry({kind: 'handover', phase: 'transferred', from: 'a', to: 'b',
-    taskIds: [...odd, 'r/x', 's/x']});
-  assert.deepEqual(once.taskIds, [...odd, 'x', 's/x']);
-  assert.deepEqual(once.rawTaskIds, [...odd, 'r/x', 's/x']);
+test('TODO-921 인계의 문자열이 아닌 작업 주소는 건너뛰고 나머지 주소는 그대로 판정한다', () => {
+  const cards = [{key: 'r/x', id: 'x'}], identity = taskIdentity(cards), odd = [123, null, {}, ['r/x'], true];
+  const move = {kind: 'handover', phase: 'transferred', from: 'a', to: 'b', t: '2026-01-02T00:00:00Z',
+    taskIds: [...odd, 'r/x', 's/x']};
+  const once = identity.projectEntry(move);
+  assert.deepEqual([once.taskIds, once.rawTaskIds], [[...odd, 'x', 's/x'], [...odd, 'r/x', 's/x']]);
   assert.deepEqual(identity.projectEntry(once), once, '다시 투영해도 같다');
-  // 실행 주소(executionKey)가 문자열이 아닌 줄은 지금처럼 거절한다: 짧은 ID만 조용히 저장하지 않는다.
-  assert.throws(() => identity.write('x', 5), TypeError);
+  const rows = [{kind: 'send', role: 'a', taskId: 'r/x', executionKey: 'r/x', mailId: 'm'}, move];
+  assert.deepEqual(identity.project(rows)[1], once);
+  assert.deepEqual(openTaskIds(rows, 'b', cards), ['x']);
+  const at = '2026-01-01T00:00:00Z', moved = [{from: 'a', to: 'b', at: move.t}];
+  assert.deepEqual(cardHandovers({key: 'r/x', role: 'a', at}, [move], cards), moved);
+  assert.deepEqual(cardHandovers({key: 'r/x', role: 'a', at}, [move]), moved, '카드 목록 없이');
+  assert.deepEqual(cardHandovers({key: 'r/x', role: 'a', at}, [{...move, taskIds: odd}], cards), [], '문자열 주소가 없는 인계');
+});
+
+test('TODO-921 인계가 아닌 줄의 문자열이 아닌 주소는 지금처럼 같은 문구로 거절한다', () => {
+  const identity = taskIdentity([{key: 'r/x', id: 'x'}]);
+  const rejects = run => assert.throws(run, {name: 'TypeError', message: 'address?.includes is not a function'});
+  for (const kind of ['plan', 'send', 'done', 'watch-cycle']) {
+    for (const bad of [{taskId: 42}, {taskId: {}}, {taskId: 'x', executionKey: 42}]) {
+      rejects(() => identity.projectEntry({kind, role: 'a', ...bad}));
+      rejects(() => identity.project([{kind, role: 'a', ...bad}]));
+    }
+  }
+  rejects(() => identity.resolve(42));
+  rejects(() => identity.resolve('x', 42));
+  rejects(() => identity.write('x', 42));
 });
 
 test('같은 카드 배열은 해석표를 재사용하고, 길이가 바뀌면 다시 만든다', () => {

@@ -191,7 +191,7 @@ export function completionRequest(done,rows) {
       const id=entry.handoverId||JSON.stringify([entry.from,entry.to]);
       if(transfers.has(id))continue;
       transfers.add(id);
-      const tasks=new Set(entry.taskIds.map(id=>address(id)));
+      const tasks=new Set(entry.taskIds.filter(id=>typeof id==='string').map(id=>address(id)));
       for(const item of projected)if(item.role===entry.from&&item.key&&tasks.has(item.key))item.role=entry.to;
     }else if((taskSend(entry||{})||entry?.kind==='done')&&validTask(entry)){
       projected.push({entry,role:entry.role,key:address(entry.taskId,entry.executionKey)});

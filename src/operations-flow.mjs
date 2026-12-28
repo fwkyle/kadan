@@ -209,7 +209,7 @@ function followupContext(home,{sources}){
   context.byAddress=index(context.sendDone,e=>[e.executionKey,e.taskId]);
   context.watchCallsByKey=watchCallCounts(context.watchCalls,context.identity);
   context.transfersByKey=index(context.transfers,e=>Array.isArray(e.taskIds)
-   ?e.taskIds.map(id=>context.identity.resolve(id).key):[null]);
+   ?e.taskIds.filter(id=>typeof id==='string').map(id=>context.identity.resolve(id).key):[null]);
   context.decisions=sources.decisions;context.error=sources.error;}
  catch{context.error='후속 근거 조회 실패: 실행·결정 기록을 확인하세요.';}
  return context;
@@ -423,7 +423,8 @@ function handoverModels(home,events,executions,cards){
  return [...new Set(events.map(e=>e.handoverId))].map(id=>{
   const rows=events.filter(e=>e.handoverId===id),base=rows.find(e=>e.taskIds?.length)||rows[0],last=rows.at(-1),accepted=rows.find(e=>e.phase==='accepted');
   const value={id,from:base.from,to:base.to,phase:last.phase,at:last.t||null,ref:ref(last),accepted:Boolean(accepted),acceptedAt:accepted?.t||null,acceptedRef:accepted?ref(accepted):null,
-   executionKeys:executions.filter(c=>!c.ambiguous&&base.taskIds?.some(id=>identity.resolve(id).key===c.key)).map(c=>c.key)};
+   executionKeys:executions.filter(c=>!c.ambiguous
+    &&base.taskIds?.some(id=>typeof id==='string'&&identity.resolve(id).key===c.key)).map(c=>c.key)};
   try{
    const current=new Handover({home}).status(id);
    if(current.id!==id||current.from!==base.from||current.to!==base.to||!Array.isArray(current.taskIds)||JSON.stringify([...current.taskIds].sort())!==JSON.stringify([...base.taskIds].sort()))throw failure('인계 파일과 연결 근거가 다릅니다.');
