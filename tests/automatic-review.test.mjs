@@ -401,6 +401,39 @@ test('자동 전달 도중 인계: 확정 전 후임·인계와 무관한 역할
   assert.equal(s.status,'exception',name);assert.match(s.reason,/다른 담당이 업무 차례를 점유/,name);
  }
 });
+// 통지 수신자도 인계로 떠났으면 그 이름은 배정 밖이다. 인계 뒤 옛 이름에 차례를 적으면(같은 이름을 새로 띄웠어도) 멈춘다.
+for(const [name,notify,act,holder,owner] of [
+ ['기본 수신자 A→B 뒤 떠난 A','test-super',SWAPS['확정'][0],'test-super','test-super-2'],
+ ['기본 수신자 A→B→C 뒤 떠난 A','test-super',SWAPS['연쇄 A→B→C'][0],'test-super','test-super-3'],
+ ['기본 수신자 A→B→C 뒤 떠난 B','test-super',SWAPS['연쇄 A→B→C'][0],'test-super-2','test-super-3'],
+ ['따로 둔 수신자가 떠난 뒤 옛 이름','test-top',f=>swap(f,'test-top','test-top-2','20002'),'test-top','test-super'],
+ ['따로 둔 수신자가 떠난 뒤 같은 이름을 새로 띄움','test-top',
+  f=>{swap(f,'test-top','test-top-2','20002');f.start('test-top','20003');},'test-top','test-super'],
+])test(`자동 전달 도중 인계: 떠난 통지 수신자 이름이 차례를 쥐면 멈춘다 — ${name}`,()=>{
+ const f=fixture();f.start('test-top','20001');f.configure({notify});f.auto.step(f.key);
+ act(f);gap();turn(f,holder,owner);
+ const s=advance(f,owner,'implemented');
+ assert.equal(s.status,'exception');assert.match(s.reason,/다른 담당이 업무 차례를 점유/);
+});
+// 통지 수신자를 따로 두면 책임 감독의 차례는 인계로 이어받은 뒤에만 통과한다. 되받아 이름이 처음과 같아도 이어받은 것이다.
+for(const [name,act,holder,owner,ok] of [
+ ['인계 없음: 책임 감독','인계 없음','test-super','test-super',false],
+ ['인계 없음: 통지 수신자','인계 없음','test-top','test-super',true],
+ ['미확정 인계: 책임 감독','진행 중(accepted)','test-super','test-super',false],
+ ['A→B: 이어받은 B','확정','test-super-2','test-super-2',true],
+ ['A→B→A: 되받은 A','왕복 A→B→A','test-super','test-super',true],
+ ['A→B→A: 떠난 B','왕복 A→B→A','test-super-2','test-super',false],
+])test(`자동 전달 도중, 통지 수신자를 따로 둔 업무의 차례 ${name} → ${ok?'이어 간다':'멈춘다'}`,()=>{
+ const f=fixture();f.start('test-top','20001');f.configure({notify:'test-top'});f.auto.step(f.key);
+ SWAPS[act][0](f);gap();turn(f,holder,owner);
+ const s=advance(f,owner,'implemented');
+ assert.deepEqual([s.status,/다른 담당이 업무 차례를 점유/.test(s.reason)],ok?['waiting',false]:['exception',true],s.reason);
+});
+test('통지 수신자를 따로 둔 설정: 지금 수신자의 차례면 설정되고, 인계 없는 책임 감독의 차례면 거절한다',()=>{
+ const f=fixture();f.start('test-top','20001');turn(f,'test-super','test-super');
+ assert.throws(()=>f.configure({notify:'test-top'}),/다른 담당이 업무 차례를 점유/);
+ turn(f,'test-top','test-super');assert.equal(f.configure({notify:'test-top'}).status,'ready');
+});
 test('자동 전달 통지: 따로 지정한 수신자도 자기 인계를 따라가고, 설정보다 앞선 인계는 따라가지 않는다',()=>{
  const f=fixture();f.start('test-top','20003');
  handover(f,'test-top','예전-후임','transferred');

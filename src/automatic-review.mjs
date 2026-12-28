@@ -83,14 +83,15 @@ export class AutomaticReview {
   return this.identity(role);
  }
  // 업무 차례가 이 자동 전달 밖의 역할에게 있는가. 차례는 적힌 이름이 아니라 확정된 인계를 반영한 지금 담당이다.
- // 배정된 세 역할과, 인계로 이어받은 책임 감독·통지 수신자의 차례는 밖이 아니다.
+ // 작업자·검수자와 지금 통지 수신자, 인계로 이어받은 책임 감독의 차례는 밖이 아니다. 설정 때의 수신자 이름은 인계로 떠났으면 밖이다.
+ // 되받아 이름이 처음과 같은 책임 감독도 이어받은 것이다. 이름이 아니라 책임이 붙은 시각까지 견준다.
  // 인계 줄은 차례가 적혀 있을 때만 종류 색인으로 읽는다(원장이 10배여도 확정 인계 수에만 비례).
  turnTaken(s,w){
   if(!w.turnOwner)return false;
   const handovers=this.handovers(),turn=effectiveTurnOwnership(w,handovers).owner;
-  if(Object.values(s.identities).some(x=>x.role===turn))return false;
-  const owner=this.ownerOf(w,handovers);
-  return !(owner!==w.owner&&turn===owner||turn===this.notifyHolder(s,handovers).role);
+  if([s.identities.worker,s.identities.reviewer].some(x=>x.role===turn))return false;
+  const {owner,at}=effectiveWorkOwnership(w,handovers),inherited=owner!==w.owner||at!==effectiveWorkOwnership(w,[]).at;
+  return !(inherited&&turn===owner||turn===this.notifyHolder(s,handovers).role);
  }
  identity(role){
   if(typeof role!=='string'||! /^[\p{L}\p{N}_-]+$/u.test(role))throw new Error('담당 역할 이름 필요');
