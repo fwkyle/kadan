@@ -198,6 +198,22 @@ test('두 감시 범위에 모두 든 감독도 돌아오지 않으면 다음 �
   assert.deepEqual((await watch(BOSS, upTo(BOSS, gone), {leaf: true})).alerts.sort(), both(AT));
 });
 
+test('직접 맡은 실행이 도중에 끝나 작업자 감시 범위에서 빠져도 유예가 되풀이되지 않는다(잠금이 남아 있어도)', async () => {
+  const stuck = restartMoments(BOSS)[GAPS[0]];
+  assert.equal(stuck.locked, true);
+  const done = {kind: 'done', role: BOSS, session: sessionOf(BOSS), taskId: 't2', outcome: 'ok', by: TOP, t: stamp(AT)};
+  const finished = state => ({...state, entries: [...state.entries, done]});
+  for (const [name, from] of [['사라지기 전 순회', AT - 1], ['사라진 순회', AT], ['다음 순회', AT + 1]]) {
+    const out = await watch(BOSS, minute => {
+      const state = minute < AT ? live(BOSS) : stuck;
+      return minute >= from ? finished(state) : state;
+    }, {leaf: true});
+    const health = out.alerts.filter(a => a.includes(HEALTH));
+    assert.equal(health.length, 1, `${name}: ${out.alerts.join(' | ')}`);
+    assert.ok([AT, AT + 1].some(minute => health[0] === `${minute}분 ${HEALTH} 죽음`), `${name}: ${health[0]}`);
+  }
+});
+
 test('근거 없이 사라졌거나 PID가 바뀐 감독은 그 순회에 바로 열린다(앞서 재시작을 끝낸 세대도)', async () => {
   opensAt(await watch(BOSS, upTo(BOSS, gone)), AT, '죽음', '사라짐');
   opensAt(await watch(BOSS, upTo(BOSS, {...alive, pid: '999'})), AT, '모름', 'PID 다름');
