@@ -37,6 +37,24 @@ export function fillTemplate(template, values) {
   });
 }
 
+// 틀의 {model}·{effort}를 채운다. 값에 셸이 파일 이름 패턴으로 읽는 글자(대괄호 — 예: `claude-opus-5-5[1m]`)가 있고 그 자리가
+// 따옴표 밖이면 값만 작은따옴표로 감싼다. zsh는 맞는 파일이 없는 패턴을 `no matches found`로 거절한다(2026-12-23).
+// 틀의 다른 글자는 그대로 둔다: 틀 작성자가 자리에 친 따옴표는 겹치지 않고, `이름='값'` 앞머리도 깨지지 않으며,
+// 안전한 값이면 결과가 예전과 글자까지 같다(시작 명령 비교가 글자로 견준다). 값은 NAME_PATTERN이라 따옴표를 담지 못한다.
+export function fillQuoted(spawn, {model, effort}) {
+  let quote = '', escaped = -1; // escaped: 역슬래시가 뜻을 없앤 글자의 자리. 작은따옴표 안의 역슬래시는 보통 글자다.
+  return spawn.replace(/\{(model|effort)\}|[\\'"]/g, (token, key, at) => {
+    if (key) {
+      const value = (key === 'model' ? model : effort) ?? '';
+      return quote || at === escaped || /^[A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value}'`;
+    }
+    if (at === escaped) return token;
+    if (token === '\\') { if (quote !== "'") escaped = at + 1; }
+    else quote = quote ? (quote === token ? '' : quote) : token;
+    return token;
+  });
+}
+
 // 카드 글(prompt)은 명령 문자열에 글자로 끼워 넣지 않는다. 따옴표 처리로 막는 방식은 틀 작성자가 "{prompt}"처럼 쓰면 깨진다.
 // {prompt} 자리에는 셸 변수 참조만 넣고 글 자체는 그 프로세스의 환경변수로 넘긴다. 셸은 변수 값을 다시 해석하지 않는다.
 export const EXEC_PROMPT_ENV = 'KADAN_EXPLAIN_PROMPT';
@@ -54,7 +72,9 @@ export function execCommand(settings, runner, {model, effort, prompt, cwd}) {
   checkExecTemplate(template);
   const inArgs = template.includes('{prompt}');
   const text = String(prompt ?? '').replaceAll('\0', '');
-  const command = fillTemplate(template, {model, effort, cwd, prompt: inArgs ? `"$${EXEC_PROMPT_ENV}"` : undefined});
+  if (!model && template.includes('{model}')) throw new Error('틀의 {model} 자리에 넣을 값이 없다');
+  // 모델·강도를 먼저 채운다: 폴더 값에 든 따옴표가 "이 자리가 따옴표 안인가" 판단에 섞이지 않는다.
+  const command = fillTemplate(fillQuoted(template, {model, effort}), {cwd, prompt: inArgs ? `"$${EXEC_PROMPT_ENV}"` : undefined});
   return {command, stdin: inArgs ? '' : text, env: inArgs ? {[EXEC_PROMPT_ENV]: text} : {}, field: settings.runners[runner].execField || null};
 }
 

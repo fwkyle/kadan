@@ -167,6 +167,19 @@ export function fixSoloSource({role, inside = false, entries, floor, sessionName
   };
 }
 
+// 도착 역할(conductor·super)의 차단 확인. 승격(promoteModel)과 kadan take --model(take-plan.mjs takeModel)이 같은 검사·같은 문구를 쓴다.
+// 설정이 없으면(null) 확인할 표가 없어 지나가고, 읽다 실패하면 거절한다.
+export function readArrivalSettings(readSettings) {
+  try { return readSettings?.(); } catch (error) {
+    throw usage(`실행 모델 설정을 읽지 못했다(${error.message}) — 도착 역할의 차단을 확인할 수 없어 승격하지 않는다`);
+  }
+}
+const ARRIVAL_HINT = '--model <모델>로 도착 역할에서 쓸 수 있는 모델을 직접 적어라';
+export function assertArrivalModel(settings, profile, model) {
+  const blocked = settings && findBlocked(settings, PROFILE_ROLES[profile], model);
+  if (blocked) throw usage(`${profile} 자리에서 막힌 모델이다: ${model}(${blocked.reason}) — ${ARRIVAL_HINT}`);
+}
+
 // 도착 자리의 모델: --model이 없으면 원본 명령의 모델·강도를 기본으로 한다(원본에 없으면 fallback = 실행 모델 설정 기본값).
 // 실행 모델 설정이 있으면 도착 역할(conductor·super)의 차단·등록·강도를 검사한다. 강도를 모르면 차단·등록만 본다.
 export function promoteModel({flags = {}, source, profile, readSettings, fallback, choiceOptions}) {
@@ -175,21 +188,15 @@ export function promoteModel({flags = {}, source, profile, readSettings, fallbac
   if (flags.model !== undefined) chosen = {model: flags.model, effort: flags.effort};
   else if (source.model) chosen = {model: source.model, effort: flags.effort ?? source.effort};
   else chosen = {...fallback(), ...(flags.effort !== undefined ? {effort: flags.effort} : {})};
-  let settings;
-  try { settings = readSettings?.(); } catch (error) {
-    throw usage(`실행 모델 설정을 읽지 못했다(${error.message}) — 도착 역할의 차단을 확인할 수 없어 승격하지 않는다`);
-  }
+  const settings = readArrivalSettings(readSettings);
   if (!settings) return chosen;
-  const role = PROFILE_ROLES[profile];
-  const hint = '--model <모델>로 도착 역할에서 쓸 수 있는 모델을 직접 적어라';
-  const blocked = findBlocked(settings, role, chosen.model);
-  if (blocked) throw usage(`${profile} 자리에서 막힌 모델이다: ${chosen.model}(${blocked.reason}) — ${hint}`);
+  assertArrivalModel(settings, profile, chosen.model);
   try {
-    if (chosen.effort !== undefined) checkChoice(settings, role, {runner: harness, ...chosen}, choiceOptions);
+    if (chosen.effort !== undefined) checkChoice(settings, PROFILE_ROLES[profile], {runner: harness, ...chosen}, choiceOptions);
     else if (!runnerChoices(settings, harness, choiceOptions).has(chosen.model)) {
       throw new Error(`${harness}에서 고를 수 없는 모델: ${chosen.model}`);
     }
-  } catch (error) { throw usage(`${profile} 자리에 쓸 수 없는 모델·강도다(${error.message}) — ${hint}`); }
+  } catch (error) { throw usage(`${profile} 자리에 쓸 수 없는 모델·강도다(${error.message}) — ${ARRIVAL_HINT}`); }
   return chosen;
 }
 

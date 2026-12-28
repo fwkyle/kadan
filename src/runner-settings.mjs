@@ -16,7 +16,7 @@ import {RUNNER_CANDIDATES} from './quickstart.mjs';
 import {openWorksUsingPresets} from './work-heads.mjs';
 import {transaction} from './storage.mjs';
 import {
-  NAME_PATTERN, TABLE_KEYS, checkConversationSpec, checkExecTemplate, fillTemplate, rebuildResumeCommand, runnerTemplate,
+  NAME_PATTERN, TABLE_KEYS, checkConversationSpec, checkExecTemplate, fillQuoted, fillTemplate, rebuildResumeCommand, runnerTemplate,
   swapModelSlots, tailOf,
 } from './runner-table.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
@@ -151,7 +151,16 @@ export function readSettingsFile(file) {
   }
   // 추가 검수자 공용 목록(프리셋 밖): 칸이 있으면 모양을 검사한다(말없이 비우지 않는다). 칸이 없는 파일은 이 줄을 지나지 않는다.
   if (Object.hasOwn(value, 'extraReviewers')) assertExtraReviewersShape(value.extraReviewers, file);
+  // 차단 목록: 칸이 있으면 모양을 검사한다. 문자열 roles를 그대로 읽으면 다음 block이 앞의 차단을 말없이 푼다(TODO:KDN-TODO-838).
+  if (Object.hasOwn(value, 'blocked')) assertBlockedShape(value.blocked, file);
   return value;
+}
+
+// 차단 목록의 모양: [{…, roles?: [문자열, …]}, …]. roles가 없으면 전역 차단이다. 고쳐 읽지 않고 거절한다.
+function assertBlockedShape(list, file) {
+  const sound = item => item !== null && typeof item === 'object' && !Array.isArray(item)
+    && (item.roles === undefined || (Array.isArray(item.roles) && item.roles.every(role => typeof role === 'string')));
+  if (!Array.isArray(list) || !list.every(sound)) throw new Error(`실행 모델 설정 손상(blocked 칸 모양): ${file}`);
 }
 
 // 추가 검수자 목록의 모양: [{runner, model, effort?}, …]. 등록·차단·계열은 저장(setExtraReviewers)과 선택(reviewer-launch)이 따로 본다.
@@ -298,24 +307,6 @@ function fill(settings, value, {roleProfile} = {}) {
   return withStopHook(withInlineScreen(fillQuoted(spawn, value)), undefined, undefined, {roleProfile});
 }
 
-// 틀의 {model}·{effort}를 채운다. 값에 셸이 파일 이름 패턴으로 읽는 글자(대괄호 — 예: `claude-opus-5-5[1m]`)가 있고 그 자리가
-// 따옴표 밖이면 값만 작은따옴표로 감싼다. zsh는 맞는 파일이 없는 패턴을 `no matches found`로 거절한다(2026-12-23).
-// 틀의 다른 글자는 그대로 둔다: 틀 작성자가 자리에 친 따옴표는 겹치지 않고, `이름='값'` 앞머리도 깨지지 않으며,
-// 안전한 값이면 결과가 예전과 글자까지 같다(시작 명령 비교가 글자로 견준다). 값은 NAME_PATTERN이라 따옴표를 담지 못한다.
-function fillQuoted(spawn, {model, effort}) {
-  let quote = '', escaped = -1; // escaped: 역슬래시가 뜻을 없앤 글자의 자리. 작은따옴표 안의 역슬래시는 보통 글자다.
-  return spawn.replace(/\{(model|effort)\}|[\\'"]/g, (token, key, at) => {
-    if (key) {
-      const value = (key === 'model' ? model : effort) ?? '';
-      return quote || at === escaped || /^[A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value}'`;
-    }
-    if (at === escaped) return token;
-    if (token === '\\') { if (quote !== "'") escaped = at + 1; }
-    else quote = quote ? (quote === token ? '' : quote) : token;
-    return token;
-  });
-}
-
 // 활성 프리셋 역할의 N번째(1부터) 폴백으로 실행 명령을 만든다. 자동으로 고르지 않고 번호를 받은 경우에만 쓴다.
 // profile에 HARD_ROLE을 주면 어려운 일 작업자 자리의 대체 후보를 읽는다. 자리가 비어 있으면 작업자 목록으로 내려가지 않고 거절한다.
 export function launchForFallback(settings, profile, n, preset = settings?.activePreset) {
@@ -367,8 +358,7 @@ export function explainChain(settings) {
 export function explainCommand(settings, value) {
   if (!value) return null;
   try {
-    const template = runnerTemplate(settings, value.runner, 'exec');
-    return template.replaceAll('{model}', value.model).replaceAll('{effort}', value.effort ?? '');
+    return fillQuoted(runnerTemplate(settings, value.runner, 'exec'), value);
   } catch (error) { return `모름: ${error.message}`; }
 }
 

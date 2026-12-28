@@ -246,6 +246,37 @@ test('손으로 고친 설정의 중복 항목은 모두 합치고, 빈 역할 �
   assert.deepEqual(readSettings(f.home).blocked, [{model: ASTRA, roles: ['worker'], reason: 'c'}]);
 });
 
+// 손으로 고친 차단 칸(TODO:KDN-TODO-838): 문자열 roles를 그대로 읽으면 다음 block이 '역할,역할'을 한 이름으로 합쳐 앞의 차단이 말없이 풀린다.
+test('blocked 칸 모양이 틀리면 읽기·차단·차단 풀기를 모두 거절하고 설정 파일과 원장은 그대로다', () => {
+  const f = fixture(); initialize(f);
+  const file = path.join(f.home, 'runner-settings.json'), good = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const meta = {revision: good.revision, by: 'kyle', reason: '시험', record: f.record};
+  const message = `실행 모델 설정 손상(blocked 칸 모양): ${file}`;
+  const item = roles => [{model: ASTRA, roles, reason: 'a'}];
+  for (const blocked of [null, {}, 'gpt-6-astra', 7, [null], ['gpt-6-astra'], [7], [[]],
+    item('reviewer,conductor'), item('reviewer'), item(''), item(null), item(7), item({}), item([123]), item(['reviewer', null])]) {
+    const label = JSON.stringify(blocked);
+    fs.writeFileSync(file, JSON.stringify({...good, blocked}));
+    const bytes = fs.readFileSync(file), count = f.records.length;
+    assert.throws(() => readSettings(f.home), {message}, label);
+    assert.throws(() => blockModel(f.home, {model: ASTRA, roles: 'worker', ...meta}), {message}, label);
+    assert.throws(() => unblockModel(f.home, {model: ASTRA, ...meta}), {message}, label);
+    assert.deepEqual(fs.readFileSync(file), bytes, label);
+    assert.equal(f.records.length, count, label);
+  }
+});
+
+test('정상 차단 칸(역할 없음·문자열 배열·빈 배열·칸 없음)은 적힌 그대로 읽는다', () => {
+  const f = fixture(); initialize(f);
+  const file = path.join(f.home, 'runner-settings.json'), {blocked: _blocked, ...rest} = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const blocked of [undefined, [], [{model: ASTRA, reason: 'a'}], [{model: ASTRA, roles: [], reason: 'a'}],
+    [{model: ASTRA, roles: ['reviewer', 'conductor'], fromGlobal: true, reason: 'a'}]]) {
+    const value = {...rest, ...(blocked ? {blocked} : {})};
+    fs.writeFileSync(file, JSON.stringify(value));
+    assert.deepEqual(readSettings(f.home), value);
+  }
+});
+
 // 차단 풀기(2026-12-23 [kyle], TODO:KDN-TODO-839): 설정 파일을 직접 고치지 않고 명령으로 풀거나 좁힌다.
 const unblocker = f => (roles, reason = '푸는 이유') =>
   unblockModel(f.home, {model: ASTRA, roles, revision: readSettings(f.home).revision,
