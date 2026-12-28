@@ -15,17 +15,22 @@ import {appendLedger} from '../src/ledger.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
+import {createLedgerArraySweep} from '../src/watch-sweep.mjs';
 
 const helper = fileURLToPath(new URL('./helpers/view-cache-lock-child.mjs', import.meta.url));
 const ROWS = 3, CHURN = 150, HOLD_MS = 400;
 
-function fixture() {
+function newHome() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-query-busy-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   for (let n = 1; n <= ROWS; n++) {
     appendLedger({kind: 'start', role: 'fixture-worker', session: 'kadan-fixture-worker', panePid: n,
       t: new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString()}, home);
   }
+  return home;
+}
+function fixture() {
+  const home = newHome();
   return {home, handle: createWatchMailReader(home, null, {readCards: () => []}).readEntries()};
 }
 
@@ -78,4 +83,63 @@ test('조회 캐시가 잠깐 배타로 잠겨 있으면 풀릴 때까지 기다
     child.kill('SIGKILL');
   }
   assert.equal((await exited).code, 0);
+});
+
+// 정기 대조(watch-sweep.mjs)의 조회 캐시 열기 두 자리(TODO:KDN-TODO-867). 잠금은 부모가 신호한 뒤에만 풀리기 시작한다.
+function sweepFixture() {
+  const home = newHome();
+  const cards = [{key: 'fixture/one', id: 'one', role: 'fixture-worker', status: 'assigned'}];
+  const reader = createWatchMailReader(home, null, {readCards: () => cards});
+  reader.readEntries();
+  return {home, reader, access: reader.sweepAccess};
+}
+
+async function whileLocked(home, run) {
+  const signal = path.join(home, 'fixture-release');
+  const {child, exited} = await startChild('hold', home, HOLD_MS, signal);
+  let busy = null;
+  try {
+    // 대조: 대기 없는 연결은 지금 실제로 잠금에 걸린다.
+    const plain = new DatabaseSync(ledgerViewPath(home), {readOnly: true});
+    try { plain.prepare('SELECT count(*) FROM meta').get(); } catch (error) { busy = error; } finally { plain.close(); }
+    assert.equal(busy?.errcode, 5);
+    await run({busy, release: () => fs.writeFileSync(signal, '')});
+  } finally {
+    fs.writeFileSync(signal, '');
+    await exited;
+    child.kill('SIGKILL');
+  }
+  assert.equal((await exited).code, 0);
+}
+
+test('정기 대조가 상태를 고정하려고 조회 캐시를 열 때 잠겨 있으면 풀릴 때까지 기다린다', async () => {
+  const {home, access} = sweepFixture();
+  await whileLocked(home, ({release}) => {
+    release();
+    const snapshot = access.states.open();
+    try { assert.equal(snapshot.current(), true); } finally { snapshot.close(); }
+  });
+});
+
+// 고정한 연결이 열려 있는 동안에는 다른 프로세스가 배타 잠금을 잡지 못한다. 그래서 연결을 닫은 뒤에 잠그고 이 자리만 따로 본다.
+test('정기 대조 끝의 재확인도 조회 캐시가 잠겨 있으면 풀릴 때까지 기다린다', async () => {
+  const {home, access} = sweepFixture(), snapshot = access.states.open();
+  snapshot.close();
+  await whileLocked(home, ({release}) => {
+    release();
+    assert.equal(snapshot.current(), true);
+  });
+});
+
+test('정기 대조가 한도 안에 조회 캐시를 못 열면 차이가 아니라 오류로 보류하고, 풀린 다음 대조는 정상이다', async () => {
+  const {home, reader, access} = sweepFixture();
+  await whileLocked(home, async ({busy}) => {
+    const states = {...access.states, open: () => { throw busy; }};
+    const result = await createLedgerArraySweep({access: {...access, states, segment: () => null}}).full();
+    assert.deepEqual([result.status, result.errorKey, result.diffs], ['error', 'watch-state', []]);
+    assert.match(result.error, /database is locked/);
+  });
+  reader.readEntries(); // 다음 순회의 읽기: 잠금 도우미가 캐시에 쓴 값 때문에 조회 세대가 새로 만들어진다.
+  const again = await createLedgerArraySweep({access}).full();
+  assert.equal(again.status, 'match', JSON.stringify(again));
 });
