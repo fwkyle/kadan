@@ -184,7 +184,7 @@ agy(Antigravity CLI)와 omo 대화도 감독·슈퍼감독 세션으로 이어 �
 
 | 실행기 | 이어 여는 명령 | 대화 ID | 권한·강도 | 원본 탭 |
 | --- | --- | --- | --- | --- |
-| agy | 실행 모델 설정 실행기 표 `agy`의 `resume` 틀(기본 `agy --model {model} --dangerously-skip-permissions --conversation {conversation}`)에 값을 채우고, `--effort`는 뒤에 덧붙인다. 복제 옵션이 없어 같은 대화를 이어 연다. 표를 못 읽거나 틀이 이어 열 꼴이 아니면 `agy --conversation <ID> --model <모델> [--effort <강도>]`(권한 옵션 없음)로 열고 화면에 사실대로 한 줄 알린다 | agy 안에서 실행하면 자동. 그 agy 프로세스가 열어 둔 `~/.gemini/antigravity-cli/presence/<ID>.lock`이 정확히 하나이고 같은 ID의 `conversations/<ID>.db`가 있을 때만 쓴다. 아니면 `--resume <ID>` 필수 | 원본 권한은 못 읽는다. 표의 resume 틀 권한을 따른다(위) | 닫지 않는다. 같은 대화이므로 직접 닫는다 |
+| agy | 실행 모델 설정 실행기 표 `agy`의 `resume` 틀(기본 `agy --model {model} --dangerously-skip-permissions --conversation {conversation}`)에 값을 채우고, `--effort`는 뒤에 덧붙인다. 복제 옵션이 없어 같은 대화를 이어 연다. 표를 못 읽거나 틀이 이어 열 꼴이 아니면 `agy --conversation <ID> --model <모델> [--effort <강도>]`(권한 옵션 없음)로 열고 화면에 사실대로 한 줄 알린다. 틀에 `{effort}` 자리가 있는데 강도가 없으면 기본 명령으로 열지 않고 시작 전에 거절한다(`--effort <강도>`를 적는다) | agy 안에서 실행하면 자동. 그 agy 프로세스가 열어 둔 `~/.gemini/antigravity-cli/presence/<ID>.lock`이 정확히 하나이고 같은 ID의 `conversations/<ID>.db`가 있을 때만 쓴다. 아니면 `--resume <ID>` 필수 | 원본 권한은 못 읽는다. 표의 resume 틀 권한을 따른다(위) | 닫지 않는다. 같은 대화이므로 직접 닫는다 |
 | omo | `omo --fork <ID> --model <provider/모델[:강도]>`. 새 세션으로 복제한다 | 알 방법이 없어 `--resume <ID>` 필수(세션 파일 이름의 UUID, 같은 폴더에서 실행) | 못 읽는다. `--effort`는 받지 않고 거절한다 — 강도는 `--model openai/모델:high`처럼 모델 이름에 적는다 | 닫지 않는다. omo는 bun으로 도는 스크립트라 프로세스 이름으로 원본을 찾지 못한다 |
 
 - agy·omo는 인수 확인(`take accept`)과 원본 Rottie 탭 닫기를 하지 않는다(새 창의 대화·권한을 원본과 대조할 수 없다). 첫 안내에 인수 명령이 없고, 원본 탭은 사용자가 직접 닫는다.

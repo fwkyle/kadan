@@ -7,6 +7,7 @@ import path from 'node:path';
 import { waitForSettled } from './quickstart.mjs';
 import { shellArg } from './adopt-permissions.mjs';
 import { resumeCommandFromTable } from './runner-table.mjs';
+import { lacksEffort } from './runner-settings.mjs';
 import { SOLO_PROFILE } from './solo-profile.mjs';
 
 // 조직 역할로 옮기기·자유 세션 승격이 도착할 수 있는 프로필. solo는 넣지 않는다(승격은 solo → 감독·슈퍼감독 한 방향이다).
@@ -49,7 +50,11 @@ export function adoptCommand({ harness, id, model, effort, permissionArgs = [], 
   // omo의 생각 강도는 모델 문자열의 `:<thinking>`이라 따로 붙이지 않는다 — 몰래 버리지 않고 거절한다.
   if (harness === 'agy' && runnerSettings) {
     checkResumeSlots(runnerSettings.runners?.agy?.resume);
-    return resumeCommandFromTable(runnerSettings, 'agy', { model, effort, conversation: id });
+    const command = resumeCommandFromTable(runnerSettings, harness, { model, effort, conversation: id });
+    // 틀은 이어 열 꼴인데 강도 자리에 넣을 값이 없으면 `--effort ''`가 된다. 사용법 거절로 던져 권한 옵션 없는 기본 명령으로 내려가지 않게 한다.
+    if (lacksEffort(runnerSettings, null, { runner: harness, effort }, 'resume'))
+      throw usageError(`강도가 비어 있다: ${harness} · ${model} — ${harness} 실행기 틀에 {effort} 자리가 있어 강도 없이 띄울 수 없다. --effort <강도>로 강도를 적어라`);
+    return command;
   }
   if (harness === 'agy') return `agy --conversation ${id} --model ${shellModel(model)}${effort ? ` --effort ${effort}` : ''}`;
   if (harness === 'omo') {

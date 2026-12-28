@@ -16,7 +16,7 @@ import {BriefStore, briefInput} from './human-brief.mjs';
 import {readDecisionList} from './decision-reader.mjs';
 import {readStream, appendStream} from './storage.mjs';
 import {cardEvents, UNCONFIRMED_GRACE_MS} from './explain-events.mjs';
-import {explainChain, readSettings} from './runner-settings.mjs';
+import {explainChain, lacksEffort, readSettings} from './runner-settings.mjs';
 import {execCommand} from './runner-table.mjs';
 import {bindExec} from './exec-agent.mjs';
 import {runJudgeProcess} from './watch-ai-process.mjs';
@@ -296,6 +296,12 @@ export class ExplainAI {
     let parsed = null, outcome = 'failed', reason = null;
     for (const judge of chain) {
       if (this.controller.signal.aborted) return;
+      // 틀이 강도를 받는데 저장된 강도가 비면 값이 빈 명령이 된다. 부르지 않고 원인(cause)만 남긴 뒤 다음 후보로 간다.
+      if (lacksEffort(settings, 'explain', judge)) {
+        attempts.push({runner: judge.runner, model: judge.model, fallbackIndex: judge.fallbackIndex,
+          result: 'template-error', cause: 'empty-effort', durationMs: 0});
+        continue;
+      }
       const started = this.now();
       let seen = null;
       let attempt = {runner: judge.runner, model: judge.model, fallbackIndex: judge.fallbackIndex, result: 'call-failed'};

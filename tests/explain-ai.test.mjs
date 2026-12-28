@@ -596,7 +596,7 @@ test('S2 결과 파일이 등록 뒤에 바뀌면 발췌를 빼고 그 사유를
 // 성질 1(도식): 원장을 다시 읽은 모든 시도의 문자열·숫자가 허용 집합 안에 있다.
 // 성질 2(누출): 어떤 비밀·포장을 넣어도 원장 시도 기록에 비밀의 5자 이상 부분 문자열이 없다.
 //   (숫자로만 된 4자리 이하는 길이·값 칸이 허용하는 값이라 검사에서 뺀다. 5자리 이상 숫자 조각은 검사한다.)
-const ATTEMPT_KEYS = ['runner', 'model', 'fallbackIndex', 'result', 'durationMs', 'diag'];
+const ATTEMPT_KEYS = ['runner', 'model', 'fallbackIndex', 'result', 'cause', 'durationMs', 'diag'];
 const DIAG_KEYS = ['envelope', 'shape', 'answerShape', 'words', 'stdoutBytes', 'stderrBytes', 'exitCode', 'signal'];
 const SHAPE_KEYS = ['t', 'n', 'v', 'keys', 'unknown', 'extra', 'k'];
 const count = v => Number.isInteger(v) && v >= 0;
@@ -625,6 +625,7 @@ function assertLedgerSchema(rows, where) {
   for (const a of attempts) {
     for (const k of Object.keys(a)) assert.ok(ATTEMPT_KEYS.includes(k), `${where}: 시도 칸 ${k}`);
     assert.match(a.result, /^(ok|timeout|output-limit|call-failed|template-error|not-json|field-rule:[a-z]+)$/, where);
+    if ('cause' in a) assert.equal(a.cause, 'empty-effort', where);
     if ('diag' in a) assertDiagSchema(a.diag, where);
   }
   return attempts;
@@ -1207,4 +1208,37 @@ test('설명 AI는 막은 후보를 건너뛰고, 모두 막히면 쉰다(호출
   const {result, done} = w.run(); await done;
   assert.equal(result.state, 'off');
   assert.equal(w.calls().length, 0);
+});
+
+// exec 틀에 {effort}가 있는데 저장된 강도가 비면 값이 빈 명령으로 부르지 않는다(TODO-1004).
+test('강도가 빈 후보는 부르지 않고 원인을 explain-call에 남기며, 강도가 있는 대체 후보로 이어 간다', async t => {
+  const exec = 'fake -p --model {model} --effort {effort}';
+  const visit = async (chain, template = exec) => {
+    const commands = [];
+    const w = world({chain, exec: template, spawn: async command => { commands.push(command); return {status: 0, stdout: brief, stderr: ''}; }});
+    t.after(() => w.ai.stop());
+    const card = w.makeCard();
+    await enable(w);
+    w.dispatch(card, 0);
+    await w.run().done;
+    const rows = w.rows().filter(row => row.kind === 'explain-call');
+    assertLedgerSchema(rows, template);
+    return {commands, row: rows.at(-1), count: rows.length};
+  };
+  for (const empty of [{}, {effort: null}, {effort: ''}]) {
+    const next = await visit([{runner: 'fake', model: 'm1', ...empty}, {runner: 'fake', model: 'm2', effort: 'low'}]);
+    assert.deepEqual(next.commands, ['fake -p --model m2 --effort low'], '빈 강도 명령은 부르지 않는다');
+    assert.equal(next.row.outcome, 'written');
+    assert.deepEqual(next.row.attempts.map(a => [a.model, a.fallbackIndex, a.result, a.cause]),
+      [['m1', 0, 'template-error', 'empty-effort'], ['m2', 1, 'ok', undefined]]);
+  }
+  const none = await visit([{runner: 'fake', model: 'm1'}, {runner: 'fake', model: 'm2'}]);
+  assert.deepEqual(none.commands, []);
+  assert.equal(none.count, 1);
+  assert.deepEqual([none.row.outcome, none.row.reason], ['failed', 'template-error']);
+  assert.deepEqual(none.row.attempts.map(a => a.cause), ['empty-effort', 'empty-effort']);
+  // 강도 자리가 없는 틀은 강도가 없어도 지금처럼 부른다.
+  const plain = await visit([{runner: 'fake', model: 'm1'}], 'fake -p --model {model}');
+  assert.deepEqual(plain.commands, ['fake -p --model m1']);
+  assert.equal('cause' in plain.row.attempts[0], false);
 });
