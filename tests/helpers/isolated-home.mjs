@@ -7,9 +7,10 @@ import path from 'node:path';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-test-home-'));
 process.env.KADAN_HOME = home;
 // 자기가 만든 홈만 시험 프로세스가 끝날 때 지운다(다시 만들 수 있는 임시 폴더, 2026-10-16 누수).
-// tmux kill-server는 화면 기록 자식(split)이 마지막 조각을 쓰기 전에 돌아온다. 그 사이에 지우면 ENOTEMPTY라 다시 지운다.
-// retryDelay는 1000 이상이어야 한다: Node 24는 sleep(회차 * retryDelay / 1000)을 정수로 계산해, 그보다 작으면
-// 앞쪽 재시도가 0초로 버려진다(20회×10ms·10회×50ms는 약 5ms 만에 실패, 2026-12-24 실측).
+// tmux kill-server가 돌아온 뒤에도 화면 기록 자식(split)이 홈에 쓰고 있을 수 있다. 그때 지우다 ENOTEMPTY로 실패한 적이
+// 한 번 있어(2026-12-24 solo-profile-cli) 다시 지운다. 늘 겹친다는 뜻은 아니다.
+// Node 24는 회차 * retryDelay를 초 단위로 내려 기다린다. 1000보다 작으면 앞쪽 회차가 0초가 된다.
+// 끝까지 못 지울 때 실측(v24.20.0): 20회×10ms·10회×50ms는 1ms 안팎, 3회×500ms는 4초, 3회×1000ms는 10초(1+2+3+4).
 process.once('exit', () => fs.rmSync(home, {recursive: true, force: true, maxRetries: 3, retryDelay: 1000}));
 delete process.env.KADAN_LITE_HOME;
 // 사용자 우편함 편지의 OS 알림을 시험 중에는 끈다(2026-10-07).

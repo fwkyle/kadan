@@ -23,7 +23,7 @@ const FILE_TIMEOUT_MS = 300_000;
 const options = [], selected = [];
 let concurrency = Math.max(1, os.availableParallelism() - 1);
 let all = false; // --all: 카단 역할 세션에서도 파일 없이 전체를 돈다
-let shard = null; // --shard=번호/전체: 시험 파일 목록의 한 조각만 돈다(CI 우분투 잡 분할용)
+let shard = null; // --shard=번호/전체: 시험 파일 목록의 한 조각만 돈다(CI 우분투·맥 잡 분할용)
 for (let i = 2; i < process.argv.length; i++) {
   const arg = process.argv[i];
   if (arg.startsWith('--test-concurrency')) {
@@ -55,10 +55,10 @@ delete env.KADAN_TEST_NOTIFY_SINK; // 시험 파일이 필요할 때 스스로 �
 env.KADAN_MEMORY_CHECK = 'off'; // 무거운 명령의 메모리 보호(kadan limit run의 시작 전 확인·실행 중 보호)를 끈다: 시험이 실제 맥 측정값에 걸려 멈추지 않게. 운영 기본은 켜짐(tests/heavy-limit.test.mjs)
 env.KADAN_ALT_CHECK_MS ??= '0'; // 시작 뒤 풀스크린 확인의 기다림을 끈다(전용 시험만 켠다)
 for (const name of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'KADAN_TRASH_DIR', 'KADAN_LITE_SOCKET', 'KADAN_LITE_HOME',
-  'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE', 'TMUX', 'TMUX_PANE']) {
+  'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE', 'KADAN_PANE_SOCKET', 'TMUX', 'TMUX_PANE']) {
   delete env[name];
 }
-// 이 실행의 표지. 소켓이 실행 폴더 밖(/tmp/ks-* 등)인 tmux 서버와 cwd가 저장소인 도우미도 끝에 가려낸다.
+// 이 실행의 표지. 소켓이 실행 폴더 밖(/tmp/kr-* 등)인 tmux 서버와 cwd가 저장소인 도우미도 끝에 가려낸다.
 const runMarker = `KADAN_TEST_RUN_OWNER_${randomUUID().replaceAll('-', '')}`;
 env[runMarker] = '1';
 // 실행별 폴더: 이 실행기가 만든 절대경로 하나만 지운다. 다시 만들 수 있는 캐시라 삭제 예외에 해당한다.

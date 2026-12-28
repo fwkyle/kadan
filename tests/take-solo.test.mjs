@@ -224,7 +224,8 @@ test('실물: 거절은 아무것도 만들지 않고, 들이면 관계표·Stop
     const home = ledgerHome(), cwd = repo('sample-repo'), bin = tmp('bin'), userHome = tmp('user');
     const prior = {KADAN_SOCKET: process.env.KADAN_SOCKET, TMUX_TMPDIR: process.env.TMUX_TMPDIR};
     process.env.KADAN_SOCKET = `s${process.pid}tsolo`;
-    const sockDir = fs.mkdtempSync('/tmp/ks-'); // 소켓 경로가 길면 tmux가 거절한다
+    // 실행 폴더 안에 둬 강제 종료 때도 함께 치운다(소켓 경로 한도 104바이트보다 짧다).
+    const sockDir = fs.mkdtempSync(path.join(process.env.TMUX_TMPDIR || '/tmp', 'ks-'));
     process.env.TMUX_TMPDIR = sockDir;
     // 3분 인수 감시는 분리된 프로세스다. 인수가 기록되면 스스로 끝나고, 시험이 실패해도 격리 홈보다 오래 남지 않게 한다.
     const monitors = () => spawnSync('pgrep', ['-f', `adopt-monitor.mjs ${home}`], {encoding: 'utf8'}).stdout.split('\n').filter(Boolean);

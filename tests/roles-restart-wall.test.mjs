@@ -183,6 +183,17 @@ test('화면 응답 상한을 넘기면 진행 중 안내로 답하고 자식은
   await new Promise(resolve => setTimeout(resolve, 60));
 });
 
+test('응답하거나 거절한 뒤에는 응답 상한 타이머가 남지 않는다', async () => {
+  // 남으면 프로세스가 할 일을 마치고도 상한(기본 28초)까지 끝나지 못한다.
+  const timers = () => process.getActiveResourcesInfo().filter(kind => kind === 'Timeout').length;
+  const before = timers();
+  const options = {role: 'w', reason: 'r', expectPid: '1', cli: '/c.mjs', env: {}, responseTimeout: 5_000};
+  assert.deepEqual(await restartRoleDefault({...options, run: async () => ({stdout: 'ok'})}), {output: 'ok'});
+  assert.equal(timers(), before, '응답 뒤');
+  await assert.rejects(restartRoleDefault({...options, run: async () => { throw new Error('거절'); }}), /거절/);
+  assert.equal(timers(), before, '거절 뒤');
+});
+
 test('최종 상한(120초)으로 끊긴 경우의 사유를 보인다', async () => {
   await assert.rejects(
     restartRoleDefault({role: 'w', reason: 'r', expectPid: '1', cli: '/c.mjs', env: {}, responseTimeout: 60_000,

@@ -30,7 +30,7 @@ const isActivation = message => message.includes('인계 전환 완료');
 function fixture({startFails = false, from = null} = {}) {
   const home = from?.home ?? fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-activation-'));
   const hierarchy = path.join(home, 'parents.json'), context = path.join(home, 'context.md');
-  if (from) restoreFiles(home, from.files);
+  if (from) restoreTree(home, from.tree);
   else {
     fs.writeFileSync(hierarchy, JSON.stringify({비서: '@user', [FROM]: '@user', [CHILD]: FROM}));
     fs.writeFileSync(context, '승인된 범위');
@@ -182,14 +182,24 @@ function replay(trail, options) {
   for (const op of trail) step(f, op);
   return f;
 }
-const readFiles = home => new Map(fs.readdirSync(home, {recursive: true, withFileTypes: true}).filter(e => e.isFile())
-  .map(e => path.join(e.parentPath, e.name)).map(file => [file, fs.readFileSync(file)]));
-function restoreFiles(home, files) {
-  const now = readFiles(home);
-  for (const file of now.keys()) if (!files.has(file)) fs.unlinkSync(file);
-  for (const [file, bytes] of files) if (!now.get(file)?.equals(bytes)) fs.writeFileSync(file, bytes, {mode: 0o600});
+function readTree(home) {
+  const entries = fs.readdirSync(home, {recursive: true, withFileTypes: true});
+  const paths = kept => entries.filter(kept).map(e => path.join(e.parentPath, e.name));
+  return {files: new Map(paths(e => e.isFile()).map(file => [file, fs.readFileSync(file)])),
+    dirs: new Set(paths(e => e.isDirectory()))};
 }
-const capture = f => ({home: f.home, files: readFiles(f.home), rows: structuredClone(f.rows), live: [...f.live],
+function restoreTree(home, {files, dirs}) {
+  const now = readTree(home);
+  for (const file of now.files.keys()) if (!files.has(file)) fs.unlinkSync(file);
+  // 담은 뒤 생긴 폴더는 비었으니 안쪽부터 지운다.
+  for (const dir of [...now.dirs].sort().reverse()) if (!dirs.has(dir)) fs.rmdirSync(dir);
+  // 담을 때 있던 폴더를 다른 갈래로 되돌리며 지웠으면 다시 만든다.
+  for (const dir of dirs) fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+  for (const [file, bytes] of files) {
+    if (!now.files.get(file)?.equals(bytes)) fs.writeFileSync(file, bytes, {mode: 0o600});
+  }
+}
+const capture = f => ({home: f.home, tree: readTree(f.home), rows: structuredClone(f.rows), live: [...f.live],
   delivered: structuredClone(f.delivered), id: f.id, held: f.held, stopFails: f.stopFails,
   successor: f.successor, mode: f.mode, source: f.source});
 function resume(from, options) {

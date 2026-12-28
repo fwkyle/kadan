@@ -1,3 +1,4 @@
+import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RateLimitRetry,terminal429} from '../src/watch-rate-limit.mjs';
