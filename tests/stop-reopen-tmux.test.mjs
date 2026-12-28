@@ -371,11 +371,16 @@ test('검수 F2 재현: 확인하는 사이 일반 start·stop으로 새 세대�
   const role = 'stalecase', session = stoppedRole(s, role);
   const {created, call} = reopenInProcess(s, role, session, {
     windowPolicy: () => {
-      for (const args of [['start', role, '--cmd', 'sleep 60', '--hidden', '--no-prompt'], ['stop', role]]) {
-        const done = run(s.work, ...args);
-        assert.equal(done.status, 0, done.stdout + done.stderr);
-      }
-      assert.equal(readLedger().findLast(e => e.kind === 'stop' && e.role === role).conversationMissing, 'not-ai-runner');
+      const started = run(s.work, 'start', role, '--cmd', 'sleep 60', '--hidden', '--no-prompt');
+      assert.equal(started.status, 0, started.stdout + started.stderr);
+      // kadan stop도 역할별 복원 잠금을 쥔다(2026-12-28): 다시 여는 도중에는 끼어들지 못하고 끄지 않는다.
+      const refused = run(s.work, 'stop', role);
+      assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+      assert.match(refused.stderr, /역할 복원이 진행 중입니다/);
+      assert.equal(tmuxFloor.alive(session), true);
+      // 잠금을 쥐지 않는 길(옛 버전의 stop 등)로 꺼져 기록까지 남은 경우에도 옛 세대로 열지 않아야 한다.
+      tmuxFloor.stop(session);
+      appendLedger({kind: 'stop', role, session, conversationMissing: 'not-ai-runner', by: 'test'});
       return {};
     }});
   assert.throws(call, /확인하는 사이 kadan-stalecase의 역할 세대가 바뀌었다/);

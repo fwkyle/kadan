@@ -163,7 +163,9 @@ export function repoOfAlert(alert, identity) {
 // 근거는 이미 있는 값 둘이다: 재시작이 끄기 전부터 시작 기록까지 쥐는 역할별 복원 잠금(끈 직후 멈춤 기록 전에는 이것뿐이다),
 // 원장의 마지막 수명 기록(restart: true인 stop, 또는 관찰한 것과 다른 PID로 재시작한 start — 순회가 원장을 읽은 뒤 끝난 재시작).
 // 잠금을 먼저 보고 원장을 다시 읽는다: 잠금이 이미 풀렸으면 그 재시작의 기록은 모두 원장에 있다. 확인하지 못하면 근거 없음이다(가리지 않는다).
-// 이 데이터가 10배면? 작업자가 새로 사라진 순회에만 세션마다 원장을 한 번 다시 읽는다(판독기는 그 순회에 붙은 줄만 읽는다). 원장 쓰기는 없다.
+// kadan sleep·kadan stop·교대 선임 종료도 끄기 전부터 기록까지 같은 잠금을 쥔다. 작업자 감시와 감독 응답 점검이 이 함수 하나를 같이 쓴다.
+// 이 데이터가 10배면? 작업자·감독이 새로 사라진 순회에만 세션마다 잠금 확인 한 번과 원장 재읽기 한 번이다
+// (판독기는 그 순회에 붙은 줄만 읽는다). 조용한 순회에는 읽기가 늘지 않고 원장 쓰기는 없다.
 function restartUnderway({session, expectedPid, home, readEntries}) {
   try {
     if (fs.existsSync(recoveryLockPath(home, session))) return true;
@@ -708,11 +710,24 @@ export async function runWatch({
     const scoped = scope ? [...roles.observations].filter(([s])=>scope.sessions.has(s)) : [...roles.observations];
     // 죽은 세션만 확인한다: 일부러 끈 것이면 작업자 감시도 죽음 경보를 내지 않는다(감독 점검과 같은 판정).
     // 방금까지 살아 있던 세션이 사라졌거나 PID가 어긋났으면 재시작 틈인지도 본다(assessRoles가 한 순회만 봐준다).
-    const vanished = (s,o) => roleStates.get(s)?.alive===true
+    // 직전 순회의 상태는 아래에서 이번 순회 값으로 바뀌므로 여기서 본다(감독의 상태는 supervisorStates에 있다).
+    const vanished = (s,o) => (roleStates.get(s)?.alive===true || supervisorStates.get(s)?.alive===true)
       && (o.alive===false || (o.expectedPid!=null && String(o.pid)!==String(o.expectedPid)));
+    const gapBySession = new Map();
+    const inRestartGap = (s,o) => {
+      if (!vanished(s,o)) return false;
+      if (!gapBySession.has(s)) gapBySession.set(s, restartUnderway({session:s, expectedPid:o.expectedPid, home:homeNow(), readEntries}));
+      return gapBySession.get(s);
+    };
     const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}]
-      : vanished(s,o) && restartUnderway({session:s, expectedPid:o.expectedPid, home:homeNow(), readEntries}) ? [s,{...o,restarting:true}]
+      : inRestartGap(s,o) ? [s,{...o,restarting:true}]
       : [s,o]));
+    // 감독 응답 점검도 같은 틈을 그 순회 한 번만 봐준다. 다음 순회에는 직전 상태가 살아 있음이 아니라서 저절로 빠진다.
+    // 이미 열린 감독 죽음·모름은 봐주지 않는다(봐주면 닫혔다 다시 울린다).
+    const supervisorGaps = new Set([...(supervisorScope?.sessions ?? [])].filter(s => {
+      const o = roles.observations.get(s);
+      return o && !activeAlerts.some(a => a.id === `supervisor-health:${s}`) && inRestartGap(s,o);
+    }));
     // 사람 선택 창(watch-choice-dialog.mjs): 읽은 모든 역할 화면에 결정식 판정을 돌린다. 슈퍼감독·비서(excluded)는 계정 창만 다룬다.
     // 계정 창은 조건이 맞으면 여기서 자동 선택한다(자동 행동 보류 중에는 누르지 않는다). 슈퍼감독 프로필 표는 창이 보인 주기에만 필요하고,
     // 원장 길이가 그대로면 다시 만들지 않는다(dialogExclusion — 거르지 않은 원장 배열 mailEntries의 길이가 기준이다).
@@ -1256,7 +1271,7 @@ export async function runWatch({
     const supervisorCheck=supervisorScope&&!observationError
       ? supervisorHealth.select({scope:supervisorScope,observations:roles.observations,entries,mailEntries,cards,now:cycleAt,enabled:Boolean(judgeCmd),
           // 원장·카드를 못 읽었으면 본인 차례를 모르는 것이라 거르지 않는다.
-          ownTurn:ledgerError||cardError||!cards?null:ownTurn,decisions:decisionsNow,
+          ownTurn:ledgerError||cardError||!cards?null:ownTurn,decisions:decisionsNow,restartGaps:supervisorGaps,
           excludedSessions:new Set([...choice.handled,...supervisorLimitSessions])})
       : {candidate:null,alerts:[]};
     if(supervisorCheck.candidate)invokeAI(supervisorCheck.candidate);

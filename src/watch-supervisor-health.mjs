@@ -152,7 +152,8 @@ export class SupervisorHealth {
   }
   // ownTurn: 본인 차례 항목이 있는 감독 역할 집합(놀고 있음 계산 결과). null이면 모르는 것이라 거르지 않는다.
   // excludedSessions: 사용 한도·선택 창처럼 감시sh가 이미 결정식으로 잡은 세션. 후보를 내지 않고 다른 감독의 확인 자리를 막지 않는다.
-  select({scope,observations,entries,mailEntries=entries,cards,now,enabled,ownTurn=null,decisions,excludedSessions=null}) {
+  // restartGaps: 방금까지 살아 있다가 재시작·끄기 도중에 걸린 세션(감시기가 근거를 확인한다). 이번 순회의 죽음·모름만 내지 않는다.
+  select({scope,observations,entries,mailEntries=entries,cards,now,enabled,ownTurn=null,decisions,excludedSessions=null,restartGaps=null}) {
     for (const session of this.states.keys()) if (!scope.sessions.has(session)) this.states.delete(session);
     for (const session of this.blankStreaks.keys()) if (!scope.sessions.has(session)) this.blankStreaks.delete(session);
     const candidates = [], alerts = [];
@@ -165,7 +166,9 @@ export class SupervisorHealth {
       // 모름이 열리면 streak를 최소 MAX_LIMIT_CARRY_CYCLES + 1로 고정해 판독 복구·사망 전 빈 화면에서 해제되지 않게 한다.
       const prev = this.blankStreaks.get(session) ?? 0;
       const excluded = Boolean(seen && seen.alive !== false && excludedSessions?.has(session));
-      const streak = blankScreen
+      // 재시작 틈은 끊김이 아니라 세대 교체다: 셈을 비워 새 세션의 빈 화면을 처음부터 센다(세션이 사라졌을 때와 같다).
+      const restartGap = hardUnreadable && restartGaps?.has(session) === true;
+      const streak = restartGap ? 0 : blankScreen
         ? prev + 1
         : hardUnreadable && seen && seen.alive !== false
           ? (excluded ? prev + 1 : Math.max(prev + 1, MAX_LIMIT_CARRY_CYCLES + 1))
@@ -181,6 +184,7 @@ export class SupervisorHealth {
         // 화면을 못 읽은 순회는 일하는 화면을 본 것이 아니다: '안 나아감' 연속 셈을 끊는다(복구 첫 순회가 새 시작점). lastCheck는 그대로다.
         const lost = this.states.get(session);
         if (lost) { lost.working = false; lost.stillSince = null; }
+        if (restartGap) continue;
         const kind = seen?.alive === false ? '죽음' : '모름';
         // 상위가 kadan stop으로 일부러 끈 감독은 알릴 일이 아니다. 예기치 않은 죽음만 알린다.
         if (kind === '죽음' && intendedStop(entries, session)) continue;
