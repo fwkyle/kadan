@@ -56,6 +56,7 @@ export function runProceedNotices({proceedable, ap, parents, liveSessions, entri
   if (!proceedable?.length || !ap?.startedAt || !liveSessions) return result;
   // 읽기가 성공한 뒤에만 복원했다고 표시한다. 실패하면 던지고 다음 주기에 다시 읽는다(빈 집합으로 굳으면 또 보낸다).
   if (!state.seeded) { Object.assign(state, restoreNotices(entries, now)); state.seeded = true; }
+  state.misses ??= new Map(); // misses 없이 직접 부르는 호출도 받는다
   for (const rec of pendingHeld.splice(0)) {
     try { record(rec); } catch { pendingHeld.push(rec); continue; }
     if (rec.notSent) for (const key of rec.noticeKeys) state.keys.delete(key);

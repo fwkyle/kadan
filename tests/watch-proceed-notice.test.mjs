@@ -223,3 +223,14 @@ test('12-28 F01: 입력 보류는 횟수 상한 없이 지금처럼 매 순회 �
   assert.deepEqual([s.calls, notices(s.sent).length], [7, 1]);
   assert.ok(noticeRecords(records).every(r => r.notSent === undefined && r.t === undefined), '보류 기록의 모양은 그대로다');
 });
+
+test('misses가 없는 상태를 직접 넘겨도 던지지 않고, 전송 전 거절은 같은 상한으로 묶인다', () => {
+  const state = {seeded: true, keys: new Set()}, rows = [];
+  let calls = 0;
+  const step = (i, send) => runProceedNotices({proceedable: [decision()], ap: apOf(), parents,
+    liveSessions: new Set([`kadan-${REQ}`]), entries: [], state, send, record: e => rows.push(e),
+    clock: '00:00', now: T0 + i * MIN});
+  for (let i = 0; i < 10; i++) step(i, () => { calls++; throw refusal('KADAN_SESSION_MISSING'); });
+  assert.deepEqual([calls, rows.length], [3, 6]);
+  assert.equal(step(2 + DAY / MIN, () => {}).sent, 1, '마지막 실패 뒤 하루가 지나면 다시 간다');
+});
