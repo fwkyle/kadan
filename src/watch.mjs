@@ -9,6 +9,7 @@ import { statusProgress, withoutWorkingResumeStops } from "./watch-status-line.m
 import { ACCOUNT_USER_ALERT_ID } from "./watch-choice-dialog.mjs";
 import { chainSuper, bundleSuper, lastKnownSuper, SUPER_FIRST_BASIS } from "./watch-super-first.mjs";
 import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {missedScreen} from './watch-roles.mjs';
 
 const JUDGE_INPUT_PREFIX = [
   "너는 터미널 화면 조각을 보고 에이전트 상태를 판정한다.",
@@ -144,7 +145,7 @@ export function assessRoles(
   stallN,
   // 순회 사이에 맥이 잠들었는가. 감시기는 앞 순회가 일한 시간을 뺀 값으로 정해 넘긴다(안 넘기면 순회 시작 사이의 시간으로 본다).
   slept = elapsedMs > intervalMs * 3,
-  // 지금 열려 있는 경보 id. 화면을 못 읽은 순회에 정체를 새로 열지 않고 열린 것만 잇는 데 쓴다. 없으면 거르지 않는다.
+  // 지금 열려 있는 경보 id. 화면을 못 읽은 순회에 정체·보안필터를 새로 열지 않고 열린 것만 잇는 데 쓴다. 없으면 거르지 않는다.
   openAlertIds = null
 ) {
   const states = new Map();
@@ -169,13 +170,16 @@ export function assessRoles(
     const alive = current.alive === true && pidMatches;
     // 살아 있는 같은 프로세스의 화면만 못 읽은 순회. 바뀌었는지 모르므로 정체 셈을 그대로 두고, 다음에 읽힌 화면을
     // 마지막으로 읽은 지문(lastDigest)과 견준다. digest는 비워 둔다(감독 점검이 못 읽음으로 본다).
-    const unread =
+    // 감독은 못 읽은 화면을 빈 글자로 두므로 screenMissed로 안다. 이때 digest는 빈 화면의 지문이라 견줄 기준으로 쓰지 않는다.
+    const screen = current.screenMissed ? null : current.screen;
+    const digest = current.screenMissed ? null : current.digest ?? null;
+    const blind =
       alive &&
       previous?.alive === true &&
-      !slept &&
       String(current.pid) === String(previous.pid) &&
-      (current.digest == null || current.screenError != null);
-    const lastDigest = previous?.digest ?? previous?.lastDigest ?? null;
+      (digest == null || current.screenError != null);
+    const unread = blind && !slept;
+    const lastDigest = (previous?.screenMissed ? null : previous?.digest) ?? previous?.lastDigest ?? null;
     let stallCount = unread ? previous.stallCount ?? 0 : 0;
     let unchangedMs = unread ? previous.unchangedMs ?? 0 : 0;
     const sameDigest =
@@ -183,11 +187,11 @@ export function assessRoles(
       previous?.alive === true &&
       !slept &&
       !unread &&
-      current.digest != null &&
-      current.digest === lastDigest;
+      digest != null &&
+      digest === lastDigest;
     const disconnects =
-      alive && current.screen != null
-        ? screenDisconnects(current.screen)
+      alive && screen != null
+        ? screenDisconnects(screen)
         : new Map(previous?.disconnects ?? []);
     // 현재 오류 덩어리 안의 낱말은 모두 새 경보 후보다(감시 시작 뒤 첫 주기 포함). 같은 줄은 숫자를 지운 키라 하나로 센다.
     const freshDisconnectKeys = alive
@@ -207,15 +211,18 @@ export function assessRoles(
         ? previousActiveDisconnect
         : strongerFresh ?? null;
     // 실행기가 codex일 때만 본다(kimi 등을 codex 경유로 띄워도 harness는 codex). 모르거나 claude면 보지 않는다.
-    const securityFilter = alive && /^(?:kadan-)?codex$/iu.test(String(current.harness ?? ""))
-      ? securityFilterNotice(current.screen)
+    // 화면만 못 읽은 순회는 앞 판정을 둔다. 시간을 세는 경보가 아니라 잠든 공백과는 무관하다.
+    const seenFilter = alive && /^(?:kadan-)?codex$/iu.test(String(current.harness ?? ""))
+      ? securityFilterNotice(screen)
       : null;
+    const securityFilter = seenFilter ?? (blind ? previous.securityFilter ?? null : null);
+    const securityFilterId = securityFilter ? `security-filter:${session}:${securityFilter.fingerprint}` : null;
     const doneMarker = alive ? (Object.hasOwn(current, 'doneMarker') ? current.doneMarker : screenDoneMarker(current.screen)) : null;
     const doneMarkerKey = doneMarker
       ? `${doneMarker.taskId}|${doneMarker.result}`
       : null;
     let completionDigest = previous?.completionDigest ?? null;
-    if (!unread && completionDigest != null && current.digest !== completionDigest) {
+    if (!unread && completionDigest != null && digest !== completionDigest) {
       completionDigest = null;
     }
     if (
@@ -223,15 +230,15 @@ export function assessRoles(
       doneMarkerKey != null &&
       doneMarkerKey !== previous?.doneMarkerKey
     ) {
-      completionDigest = current.digest;
+      completionDigest = digest;
     }
     const completionHeld =
-      completionDigest != null && current.digest === completionDigest;
+      completionDigest != null && digest === completionDigest;
 
     // (a) 화면 맨 아래 상태 줄의 경과 시계가 주기 사이에 움직이면 일하는 중이다(변화 지문은 숫자를 지워 못 본다).
     // 같은 아래쪽 영역에 끊김·429가 걸리면 일하는 중이 아니다 — #187의 14시간 Reconnecting이 다시 묻히지 않게.
     const { status, moving: workingMoving } = statusProgress(
-      alive && current.screen != null ? current.screen : null,
+      alive && screen != null ? screen : null,
       previous?.workClock ?? null
     );
 
@@ -259,7 +266,7 @@ export function assessRoles(
     const state = {
       ...current,
       alive,
-      lastDigest: unread ? lastDigest : current.digest ?? null,
+      lastDigest: unread ? lastDigest : digest,
       stallCount,
       unchangedMs,
       workClock: unread ? previous.workClock ?? null : status?.kind === "working" ? status.clockSec : null,
@@ -269,6 +276,7 @@ export function assessRoles(
       activeDisconnect,
       doneMarkerKey: unread ? previous.doneMarkerKey ?? null : doneMarkerKey,
       completionDigest,
+      securityFilter,
     };
     states.set(session, state);
 
@@ -289,10 +297,10 @@ export function assessRoles(
         session,
         line: disconnects.get(activeDisconnect),
       });
-    } else if (securityFilter) {
+    } else if (securityFilter && !(blind && openAlertIds && !openAlertIds.has(securityFilterId))) {
       // AI 호출·정체 시간 없이 첫 주기에 낸다. 429 재개·ocx 경로와 무관하다(kind가 '한도'가 아니다).
       alerts.push({
-        id: `security-filter:${session}:${securityFilter.fingerprint}`,
+        id: securityFilterId,
         kind: "보안필터",
         level: "AMBER",
         role: current.role,
@@ -327,6 +335,8 @@ export function assessRoles(
 // '입력이 큐에 쌓인 채 대기'는 카드 발령과 무관하게 생긴다 — 감시 대상(scope)에
 // 없는 세션도 같은 규칙으로 본다(2026-09-15 사고가 이 사각이었다). 문구가 기준
 // 시간 이상 계속 떠 있을 때만 경보로 올려, 정상적인 짧은 대기는 흘린다.
+// 살아 있는 같은 PID의 화면만 못 읽은 순회는 판단하지 않는다(assessIdleStop과 같은 규칙): 앞 상태와 이미 연 경보를 그대로 두고
+// 새로 열지 않는다. 다음에 읽힌 화면의 문구가 다르거나 그 사이 PID가 바뀌었으면 0부터 센다.
 export function assessQueuedInput(
   previousStates,
   currentObservations,
@@ -335,26 +345,35 @@ export function assessQueuedInput(
   queuedAfterMs,
   // excluded(role): 큐 대기 경보에서 빼는 역할. 자유 세션(solo)은 사람이 직접 쓰는 창이라 뺀다(감시기가 접어 둔 프로필 표로 판정한다).
   excluded = () => false,
-  slept = elapsedMs > intervalMs * 3 // assessRoles와 같은 뜻
+  slept = elapsedMs > intervalMs * 3, // assessRoles와 같은 뜻
+  openAlertIds = null // assessRoles와 같은 뜻
 ) {
   const states = new Map();
   const alerts = [];
   for (const [session, current] of currentObservations) {
     if (excluded(current?.role)) continue;
+    const before = previousStates.get(session);
+    const samePid = String(before?.pid ?? null) === String(current?.pid ?? null);
+    if (before && current?.alive === true && missedScreen(current) && samePid) {
+      states.set(session, { ...before, unread: true });
+      if (before.alert && (openAlertIds?.has(before.alert.id) ?? true)) alerts.push(before.alert);
+      continue;
+    }
     const line =
       current?.alive === true && current.screen != null
         ? queuedInputLine(current.screen)
         : null;
-    const previous = previousStates.get(session);
+    const previous = before?.unread && !samePid ? undefined : before;
     // 첫 발견은 0부터 센다 — 지금 떠 있다는 사실만 확실하고, 언제 쌓였는지는 모른다.
     // 잠든 공백(slept)도 정체 카운트와 같이 누적하지 않는다.
     const queuedMs =
       line == null || previous?.line !== line
         ? 0
         : (previous.queuedMs ?? 0) + (slept ? 0 : elapsedMs);
-    states.set(session, { queuedMs, line });
+    const state = { queuedMs, line, pid: current?.pid ?? null };
+    states.set(session, state);
     if (line != null && queuedMs >= queuedAfterMs) {
-      alerts.push({
+      state.alert = {
         id: `queued:${session}`,
         kind: "큐대기",
         level: "AMBER",
@@ -362,7 +381,8 @@ export function assessQueuedInput(
         session,
         line,
         queuedMs,
-      });
+      };
+      alerts.push(state.alert);
     }
   }
   return { states, alerts };

@@ -49,14 +49,16 @@ export function assessMissingStartReports(cards,entries,observations,now,graceMs
   if (['running','waiting'].includes(c.activity) && reported >= at && reported <= now
     && (c.activityRole === c.role || reported <= owned)) continue;
   const seen=observations.get('kadan-'+c.role);
-  if(!seen?.alive||seen.digest==null||seen.expectedPid!=null&&String(seen.pid)!==String(seen.expectedPid))continue;
+  if(!seen?.alive||seen.expectedPid!=null&&String(seen.pid)!==String(seen.expectedPid))continue;
   // 완료 증거는 감시기 완료 판정과 같은 함수로 본다(그 발령 이후·그 카드, 훅 우선 + 화면의 새 마커).
   // 관찰에 발령 목록이 없는 옛 호출은 이 발령(send)을 기준으로 삼는다.
   const dispatch=seen.completionDispatches?seen.completionDispatches.get(c.key):sent;
   if(dispatch&&doneEvidence({dispatches:new Map([[c.key,dispatch]]),screen:seen.screen,home:hookHome,
    role:c.role,taskKey:id=>identity.resolve(id).key}).marker)continue;
   const id=`start-report:${c.key}:${c.role}:${sent.t}`;
+  // 화면을 못 읽은 순회에는 새로 열지 않고, 이미 연 경보는 그대로 둔다(닫으면 alerted에 걸려 다시 열리지 않는다).
   if(!active?.has(id)){
+   if(seen.digest==null||seen.screenMissed)continue;
    if(states&&(states.get('kadan-'+c.role)?.unchangedMs??0)<graceMs)continue;
    if(alerted?.has(id))continue;
   }

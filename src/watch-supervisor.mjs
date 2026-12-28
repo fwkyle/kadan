@@ -174,7 +174,9 @@ export function assessSupervisorIdle(
   parents = new Map(),
   { works = [], cards = [], waits = [], roleWaits = new Set(), decisionReleases = [], peerEntries = entries, ownTurn = null, executionEntries = null, liveRoleSessions = null,
     // 잠든 역할(kadan sleep)의 세션 이름. 화면이 없는 것이 정상이라 "화면 없음" 모름 경보를 내지 않는다(일반 종료는 그대로 낸다).
-    sleepingSessions = new Set() } = {}
+    sleepingSessions = new Set(),
+    // 지금 열려 있는 경보 id(withoutNewOnMissed). 없으면 거르지 않는다.
+    openAlertIds = null } = {}
 ) {
   const excluded = waitingExcluder(waits, parents);
   if (ledgerError) {
@@ -282,13 +284,25 @@ export function assessSupervisorIdle(
     ownTurn,
     sleepingSessions,
   ));
-  return alerts;
+  return withoutNewOnMissed(alerts, roleStates, openAlertIds);
 }
 
 // 1단: 감독 본인에게. 예전 --wake(30분 타이머에 고정 점검 목록)를 대신한다 — 근거(할 일 수·멈춘 시간)가 있는
 // 문구만 보내고, 멈추지 않았으면 아무것도 보내지 않는다. 15분 더 멈추면 2단으로 상위에게 간다고 미리 알린다.
 export function buildIdleNudge(alert) {
   return `놀고 있음 ${alert.session} (${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음) — 판을 확인하고 다음 행동을 정하라. 이대로 ${alert.idleMinutes}분 더 멈추면 상위에게 알린다.${idleOwnText(alert) && ` ${idleOwnText(alert)}`}`;
+}
+
+// 감독 화면을 못 읽은 순회에는 놀고 있음을 새로 열지 않는다.
+// 1단이 열려 있는데 2단이 될 차례면 1단을 그대로 둔다(닫으면 풀린 것으로 읽힌다).
+function withoutNewOnMissed(alerts, states, openAlertIds) {
+  if (!openAlertIds) return alerts;
+  return alerts.flatMap(alert => {
+    const missed = alert.kind === "놀고 있음" && states.get(alert.session)?.screenMissed;
+    if (!missed || openAlertIds.has(alert.id)) return [alert];
+    const first = alert.id.replace(/:상위$/u, "");
+    return openAlertIds.has(first) ? [{ ...alert, id: first, stage: 1 }] : [];
+  });
 }
 
 // 센 항목을 세 가지로 가른다: 본인 차례 / 하위 역할 차례 / 사용자 답 대기. 앞의 하나만 재촉의 근거이고 나머지는 참고다.
