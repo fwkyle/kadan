@@ -9,6 +9,8 @@ import {createHash, randomUUID} from 'node:crypto';
 import {CardStore} from './card-store.mjs';
 import {createExclusive, readResourceConfig, reclaim, runLimitedResult, sleep} from './heavy-limit.mjs';
 import {MEMORY_WAIT_EXIT} from './memory-check.mjs';
+import {readRecoveryLedger} from './ledger.mjs';
+import {advanceStart} from './lifecycle-tail.mjs';
 
 export const SLOT_USAGE = 'kadan slot acquire <저장소 경로|저장소 이름> --for <카드|역할> [--ref <SHA|브랜치>] [--no-wait] [--wait-timeout 1800] [--temporary --reason <이유>] | deps <자리경로> [--cmd "<설치 명령>"] | release <자리경로> | release --for <카드|역할> | status [<저장소 경로|저장소 이름>]. `/`가 없고 `.`·`~`로 시작하지 않는 인자는 항상 카드 원장의 저장소 이름이다(경로는 ./이름). 저장소·worktree 꼭대기만 받는다. 위치 인자를 옵션보다 앞에 둔다. 상세: docs/review-slots.md';
 const BUSY_EXIT = 3;
@@ -82,13 +84,42 @@ const metaFile = (pool, name) => path.join(pool.dir, `${name}.meta.json`);
 const leasesOf = pool => fs.readdirSync(pool.dir).filter(n => n.endsWith('.lease.json'))
   .map(n => ({file: path.join(pool.dir, n), lease: readJson(path.join(pool.dir, n))})).filter(x => x.lease);
 
-// 임차가 버려졌는지: 빌린 역할 세션이 사라졌거나 PID가 바뀌었거나, 너무 오래됐다. slot 명령은 바로 끝나므로
-// 자기 PID 대신 카단 역할 세션(KADAN_ROLE)의 생존을 본다. 역할 밖에서 빌렸으면 나이만 본다.
-function staleReason(lease, {floor, home, now}) {
+// 빌린 세대부터 지금 세대(pid)까지 같은 세션이 kadan restart로만 이어졌는가. restart는 같은 대화와 카드를 잇지만 PID가 바뀐다.
+// 세대는 lifecycle-tail.mjs advanceStart로 가르고(살아 있는 세션에 다시 친 start는 같은 세대), 새 세대는 restartOf가
+// 바로 앞 start의 지문일 때만 잇는다. 빌린 세대는 PID가 같고 빌리기 전에 시작한 것이다(나중에 같은 PID가 다시 쓰여도 남이다).
+// 원장이 없거나 읽지 못하거나 지금 PID의 start가 아직 없으면 이어졌다고 하지 않는다: 예전처럼 회수한다.
+// 이 데이터가 10배면? PID가 다를 때만 부르고, 종류 색인으로 start·stop 줄만 읽는다. 그 줄 수에 비례한다.
+// 세대 지문(startDigest)은 여기서만 불러온다. 정적으로 불러오면 card-store → review-sha → 이 파일의 순환에 바닥(floor)
+// 모듈이 끌려 들어와, 감시 모듈을 단독으로 불러올 때 초기화 순서가 깨진다(2026-12-28 실측).
+async function restartedSince(lease, pid, home) {
+  let startDigest, entries;
+  try {
+    ({startDigest} = await import('./secretary-resume.mjs'));
+    entries = readRecoveryLedger(home, ['start', 'stop']);
+  } catch { return false; }
+  let state = null, held = false;
+  for (const entry of entries) {
+    if (entry.session !== lease.session) continue;
+    const before = state;
+    state = advanceStart(before, entry);
+    if (entry.kind !== 'start') continue;
+    const sameGeneration = state.launch !== null && state.launch === before?.launch;
+    const restarted = Boolean(entry.restartOf && before) && startDigest(before.last) === entry.restartOf;
+    if (!sameGeneration && !restarted) held = false;
+    if (state.pid === String(lease.panePid) && Date.parse(entry.t) <= Date.parse(lease.at)) held = true;
+  }
+  return held && !state.stopped && state.pid === String(pid);
+}
+
+// 임차가 버려졌는지: 빌린 역할 세션이 사라졌거나 PID가 바뀌었거나(restart로 이어진 세대는 제외), 너무 오래됐다. slot 명령은
+// 바로 끝나므로 자기 PID 대신 카단 역할 세션(KADAN_ROLE)의 생존을 본다. 역할 밖에서 빌렸으면 나이만 본다.
+async function staleReason(lease, {floor, home, now}) {
   if (lease.session && floor) {
     try {
       if (!floor.alive(lease.session)) return `세션 없음(${lease.session})`;
-      if (lease.panePid != null && String(floor.pid(lease.session)) !== String(lease.panePid)) return `세션 PID 바뀜(${lease.session})`;
+      const pid = floor.pid(lease.session);
+      const pidChanged = lease.panePid != null && String(pid) !== String(lease.panePid);
+      if (pidChanged && !await restartedSince(lease, pid, home)) return `세션 PID 바뀜(${lease.session})`;
     } catch {}
   }
   const hours = Number(readResourceConfig(home).leaseMaxHours);
@@ -141,13 +172,13 @@ function holderFor(flags, {env, floor, sessionName}) {
 }
 
 // 빈 자리 하나를 잡는다. 버려진 임차는 회수하고, 더러운 자리는 건너뛴다. 못 잡으면 slot 없이 사정만 돌려준다.
-function tryAcquire(pool, holder, sha, ctx) {
+async function tryAcquire(pool, holder, sha, ctx) {
   const cap = Number(readResourceConfig(ctx.home).reviewSlots);
   const dirty = [], reclaimed = [];
   for (let n = 1; n <= cap; n++) {
     const slot = `slot-${n}`, file = leaseFile(pool, slot), lease = {...holder, slot};
     if (!createExclusive(file, lease)) {
-      const old = readJson(file), reason = old && staleReason(old, ctx);
+      const old = readJson(file), reason = old && await staleReason(old, ctx);
       if (!reason || !reclaim(file) || !createExclusive(file, lease)) continue;
       reclaimed.push({slot, holder: old.for, role: old.role, reason});
     }
@@ -182,7 +213,7 @@ async function acquire(target, flags, ctx) {
   const started = ctx.now();
   let shown = '';
   for (;;) {
-    const got = tryAcquire(pool, holder, sha, ctx);
+    const got = await tryAcquire(pool, holder, sha, ctx);
     if (got.slot) return {path: got.slot.path, slot: got.slot.slot, sha: got.slot.sha, repo: pool.repo, for: holder.for, created: got.slot.created,
       ...(got.reclaimed.length ? {reclaimed: got.reclaimed} : {}), ...(got.dirty.length ? {skippedDirty: got.dirty.map(d => d.slot)} : {})};
     if (flags.temporary) return temporary(pool, holder, sha, flags.reason);
@@ -266,20 +297,21 @@ async function deps(target, flags, ctx) {
   return {path: dir, installed: true, reason: meta ? '잠금 파일 바뀜 또는 node_modules 없음' : '첫 설치', lockfile};
 }
 
-function status(target, ctx) {
+async function status(target, ctx) {
   const want = target ? resolveRepo(target, ctx.home) : null;
-  return {pools: allPools(ctx.home).filter(p => !want || p.repo === want).map(pool => {
+  const pools = allPools(ctx.home).filter(p => !want || p.repo === want);
+  return {pools: await Promise.all(pools.map(async pool => {
     const cap = Number(readResourceConfig(ctx.home).reviewSlots);
     const leases = new Map(leasesOf(pool).map(x => [x.lease.slot, x.lease]));
     const names = [...Array.from({length: cap}, (_, i) => `slot-${i + 1}`), ...[...leases.keys()].filter(n => n.startsWith('temp-'))];
-    return {repo: pool.repo, root: pool.root, slots: names.map(slot => {
+    return {repo: pool.repo, root: pool.root, slots: await Promise.all(names.map(async slot => {
       const lease = leases.get(slot), dir = path.join(pool.root, slot);
       if (!lease) return {slot, path: dir, exists: fs.existsSync(dir), free: true};
-      const stale = staleReason(lease, ctx);
+      const stale = await staleReason(lease, ctx);
       return {slot, path: dir, exists: fs.existsSync(dir), free: false, for: lease.for, role: lease.role, sha: lease.sha, ageMin: ageMin(lease, ctx.now),
         ...(lease.temporary ? {temporary: true, reason: lease.reason} : {}), ...(stale ? {reclaimable: stale} : {})};
-    })};
-  })};
+    }))};
+  }))};
 }
 
 // 공용 옵션 해석기는 값 없는 옵션 뒤의 위치 인자를 값으로 삼킨다. 여기서 되돌린다(handover --manual과 같은 방식).
