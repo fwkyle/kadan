@@ -224,8 +224,8 @@ const stampOf = minute => new Date(EPOCH + minute * 60_000).toISOString();
 
 // limitFrom: 역할 → 한도 화면이 뜨기 시작하는 분. settingsAt(분): 그 순회 직전에 쓸 설정 파일 글(null이면 그대로 둔다).
 // launch: 역할 → {value, ...시작 기록 칸}(기본은 claude opus). screens: 역할 → 한도 화면(기본 LIMIT_SCREEN).
-// heldUntil: 그 분 전까지는 감독 창에 사람이 입력 중이라 경보가 미뤄진다. restartAt: 그 분에 감시기를 껐다가 같은 원장으로 다시 띄운다.
-async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, screens = {}, heldUntil = 0, restartAt = null}) {
+// heldUntil: 그 분 전까지는 감독 창에 사람이 입력 중이라 경보가 미뤄진다.
+async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, screens = {}, heldUntil = 0}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-limit-settings-')), file = settingsPath(home);
   const write = minute => { const text = settingsAt(minute); if (text != null) fs.writeFileSync(file, text); };
   const profiles = {'qa-worker': 'worker', 'qa-worker-2': 'worker', 'qa-boss': 'conductor', 'qa-top': 'super'};
@@ -240,8 +240,7 @@ async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, sc
     taskId: `task-${i}`, executionKey: `qa/task-${i}`, by: 'qa-boss', t: stampOf(0)}))];
   let minute = 0;
   const reads = {}, sent = [], heldTries = [], prints = [], records = [], readFile = fs.readFileSync;
-  const holding = () => minute < heldUntil;
-  let controller;
+  const holding = () => minute < heldUntil, controller = new AbortController();
   const spy = t.mock.method(fs, 'readFileSync', (target, ...rest) => {
     if (target === file) reads[minute] = (reads[minute] ?? 0) + 1;
     return readFile(target, ...rest);
@@ -249,7 +248,7 @@ async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, sc
   write(0);
   try {
     // 프로세스 확인도 같은 파일을 읽는다. 간격을 무한으로 두면 시작 순회(0분)에 한 번만 읽으므로, 한도 화면은 1분부터 띄운다.
-    const watchUntil = stop => runWatch({home, signal: (controller = new AbortController()).signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000, processEveryMs: Infinity,
+    await runWatch({home, signal: controller.signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000, processEveryMs: Infinity,
       parents: new Map([['qa-worker', 'qa-boss'], ['qa-worker-2', 'qa-boss'], ['qa-boss', 'qa-top'], ['qa-top', '@user']]),
       routes: new Map(), superRole: 'qa-top', now: () => EPOCH + minute * 60_000,
       floor: {name: 'fake', alive: () => true, list: () => starts.map(s => ({session: s.session, pid: s.panePid})),
@@ -264,9 +263,7 @@ async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, sc
       },
       sendNudge: () => {}, record: e => { records.push(e); entries.push({...e, t: stampOf(minute)}); },
       spawn: () => ({status: 0, stdout: ''}), print: line => prints.push(line),
-      sleep: async () => { if (++minute >= stop) controller.abort(); else write(minute); }});
-    if (restartAt !== null) { await watchUntil(restartAt); write(minute); }
-    await watchUntil(until);
+      sleep: async () => { if (++minute >= until) controller.abort(); else write(minute); }});
   } finally { spy.mock.restore(); }
   const about = (role, list = sent) => list.filter(s => s.message.includes(`한도 kadan-${role} `));
   return {reads, sent, heldTries, prints, records, about};
@@ -354,15 +351,6 @@ test('runWatch: 미뤄진 codex 한도 경보는 처음 받은 ocx 결과와 교
   assert.deepEqual(delivered.map(s => s.minute), [35]);
   assert.equal(bodyOf(delivered[0]), bodyOf(first));
   assert.deepEqual(refreshes(r), [1, 1, 1], '30분 상한이 지나도 같은 경보에는 다시 부르지 않는다');
-});
-
-test('runWatch: 미뤄진 채 감시기가 다시 떠도 codex 한도 경보에 ocx 결과와 교대 줄이 있고 외부 호출은 늘지 않는다', async t => {
-  const r = await withOcx(t, 'echo "weekly: 98%"', () => watchLimits(t, {limitFrom: {'qa-worker': 1}, heldUntil: 5, restartAt: 3, until: 8,
-    settingsAt: m => (m ? null : settingsText([OPUS])), launch: {'qa-worker': {value: GPT}}, screens: {'qa-worker': CODEX_LIMIT}}));
-  const delivered = r.about('qa-worker');
-  assert.deepEqual(delivered.map(s => s.minute), [5]);
-  assert.match(delivered[0].message, /주간 98%.*대체 후보 1번 있음/u);
-  assert.deepEqual(refreshes(r).slice(0, 2), [1, 1]);
 });
 
 test('runWatch: 가짜 한도로 읽힌 codex 경보는 미뤄졌다 다시 보내도 ocx 줄만 있고 교대 줄은 없다', async t => {

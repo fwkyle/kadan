@@ -1383,9 +1383,8 @@ export async function runWatch({
           // 이 데이터가 10배면? 주기당 조회는 '아직 실패 중인 경보 수 × 최대 2번'이라 그 경보가 10배면 조회도 10배다.
           // 성공한 경보는 다시 보지 않으므로 평소(실패 없음)에는 전과 같이 경보마다 한 번이다.
           restoredChecked.add(a.id);
-          // 보류된 채 이어받은 경보는 아래 재전송이 이 결과를 이어 쓴다: 이미 받았어도 읽어 둔다(30분 안이면 앞 결과를 그대로 준다).
-          if(refreshed&&!pendingAlerts.has(a.id))continue;
-          a.ocx=refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});
+          if(refreshed)continue;
+          refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});
         }catch{}
       }
       for(const a of [...roleAlerts,...(!observationError?rateLimitRetry.alerts??[]:[])]){
