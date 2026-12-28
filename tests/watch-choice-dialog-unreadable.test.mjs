@@ -1,8 +1,14 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {runWatch} from '../src/watch-runner.mjs';
 import {ChoiceDialogWatch, ACCOUNT_USER_ALERT_ID} from '../src/watch-choice-dialog.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendLedger} from '../src/ledger.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
 
 // 선택 창 경보가 열린 채 화면만 잠깐 못 읽으면 경보가 '해결됨'으로 닫혔다가 같은 경보가 다시 울리던 문제(12-25 F11)의 재현 시험.
@@ -14,26 +20,36 @@ const parents = new Map([[W1, BOSS], [BOSS, TOP], [TOP, '@user']]);
 const IDLE = '⏺ 결과를 기다립니다.\n\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on';
 
 // screen(분) → 화면('' = 바닥이 못 읽음, 던지면 읽기 오류). live(분) → 작업자 세션의 pid(null이면 세션 없음).
-async function simulate({screen, live = () => 1, until}) {
-  let minute = 0;
+// before·from: 앞 감시기가 남긴 원장과 새 감시기가 시작하는 분(감시기 재시작). sqlite: 운영과 같은 수집 손잡이로 읽는다.
+async function simulate({screen, live = () => 1, until, before = null, from = 0, sqlite = false}) {
+  let minute = from;
   const starts = [W1, BOSS, TOP].map((role, i) => ({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1,
     harness: 'claude', model: 'm', t: stamp(0)}));
   const card = {id: 'task', key: 'qa/task', role: W1, board: 'qa', status: 'assigned', workType: 'execution',
     activity: 'running', activityRole: W1, activityAt: stamp(0), at: stamp(0)};
-  const entries = [...starts, {kind: 'send', role: W1, session: SESSION, taskId: 'task', executionKey: 'qa/task', by: BOSS, t: stamp(0)}];
+  const entries = before ? [...before] : [...starts, {kind: 'send', role: W1, session: SESSION, taskId: 'task', executionKey: 'qa/task', by: BOSS, t: stamp(0)}];
   const records = [], sent = [], notices = [], controller = new AbortController();
+  const home = sqlite ? fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-dialog-restart-')) : null;
+  if (home) {
+    createDatabase(home); writeStorageMarker(home, 'sqlite');
+    for (const entry of entries) appendLedger(entry, home);
+  }
+  const reader = home ? createWatchMailReader(home, null, {readCards: () => [card], readWorks: () => []}) : null;
   await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000, idleMs: 60 * 60_000,
     parents, routes: new Map(), superRole: TOP, now: () => epoch + minute * 60_000, userNotify: true,
     floor: {name: 'fake', alive: () => true,
       list: () => starts.map(s => ({session: s.session, pid: s.session === SESSION ? live(minute) : s.panePid})).filter(s => s.pid != null),
       read: session => (session === SESSION ? screen(minute) : IDLE)},
-    readEntries: () => entries, readCards: () => [card], readWorks: () => [],
+    readEntries: reader ? reader.readEntries : () => entries, ...(reader ? {projectEntries: reader.project} : {}), readCards: () => [card], readWorks: () => [],
     sendAlert: (role, message) => sent.push({role, message, minute}), sendNudge: () => {},
-    record: e => { records.push({...e, minute}); entries.push({...e, t: stamp(minute)}); },
+    record: e => {
+      records.push({...e, minute}); entries.push({...e, t: stamp(minute)});
+      if (home) appendLedger({...e, t: stamp(minute)}, home);
+    },
     spawn: (cmd, args) => { if (cmd === 'osascript') notices.push(args.join(' ')); return {status: 0, stdout: ''}; },
     print: () => {}, sleep: async () => { if (++minute >= until) controller.abort(); }});
   const dialog = records.filter(e => e.kind === 'alert' && e.alertKind === '선택창');
-  return {notices, sent: sent.filter(m => /선택 창|계정 창/u.test(m.message)),
+  return {entries, notices, sent: sent.filter(m => /선택 창|계정 창/u.test(m.message)),
     opened: dialog.filter(e => !e.resolved), closed: dialog.filter(e => e.resolved)};
 }
 
@@ -110,4 +126,48 @@ test('순회 단위: 슈퍼감독처럼 묶음에만 드는 역할도 못 읽은
   assert.equal((await accepted.tick({observations: seen(S.ACCOUNT_A)})).handled.size, 1);
   const after = await accepted.tick({observations: seen('')});
   assert.deepEqual([after.alerts, after.sessions.size, after.handled.size], [[], 0, 0]);
+});
+
+// KDN-TODO-1001: 경보가 열린 채 감시기를 다시 켰는데 첫 순회 화면을 못 읽는 경우.
+const DIALOGS = {'일반 선택 창': S.genericDialog(), '계정 창': S.ACCOUNT_A};
+for (const [name, unread] of Object.entries(UNREAD)) for (const [kind, dialog] of Object.entries(DIALOGS)) {
+  test(`감시기를 다시 켠 첫 순회들에 화면을 못 읽어도 열린 선택 창 경보는 닫히지도 다시 울리지도 않는다: ${kind}, ${name}`, async () => {
+    const first = await simulate({screen: () => dialog, until: 3});
+    assert.equal(first.opened.length, kind === '계정 창' ? 2 : 1);
+    for (const sqlite of [false, true]) {
+      const r = await simulate({screen: minute => (minute < 5 ? unread() : dialog), before: first.entries, from: 3, until: 8, sqlite});
+      assert.deepEqual([r.opened, r.closed, r.sent, r.notices], [[], [], [], []], `sqlite=${sqlite}`);
+    }
+    // 읽힌 순회에 창이 없으면 그때 닫는다.
+    const gone = await simulate({screen: minute => (minute < 5 ? unread() : IDLE), before: first.entries, from: 3, until: 8});
+    assert.deepEqual([gone.opened, [...new Set(gone.closed.map(e => e.minute))], gone.closed.length],
+      [[], [5], first.opened.length]);
+  });
+}
+
+test('감시기를 다시 켠 사이 세션이 사라졌거나 PID·세대가 바뀌었으면 첫 순회에 바로 닫는다', async () => {
+  for (const dialog of Object.values(DIALOGS)) {
+    const first = await simulate({screen: () => dialog, until: 3});
+    for (const pid of [null, 99]) {
+      const r = await simulate({screen: () => '', live: () => pid, before: first.entries, from: 3, until: 5});
+      assert.deepEqual([r.closed.length, r.closed[0].minute], [first.opened.length, 3], `pid=${pid}`);
+    }
+    const reborn = {kind: 'start', role: W1, session: SESSION, panePid: 99, harness: 'claude', model: 'm', cmd: 'claude --model m', t: stamp(2.5)};
+    const r = await simulate({screen: () => '', live: () => 99, before: [...first.entries, reborn], from: 3, until: 5});
+    assert.deepEqual([r.closed.length, r.closed[0].minute], [first.opened.length, 3], '새 세대');
+  }
+});
+
+test('순회 단위: 재시작 뒤 이어받은 사용자 묶음은 못 읽은 순회에도 같은 역할·사유로 남고, 첫 순회에 안 보인 세션은 이어받지 않는다', async () => {
+  const bundle = {id: ACCOUNT_USER_ALERT_ID, kind: '선택창', level: 'AMBER', dialog: 'account-user', dialogRoles: [W1], dialogReasons: {[W1]: 'switch-off'}};
+  const row = {kind: 'alert', id: ACCOUNT_USER_ALERT_ID, t: stamp(1)};
+  const watch = new ChoiceDialogWatch();
+  watch.seed([bundle], [row]);
+  const kept = await watch.tick({observations: seen(''), excluded: () => true});
+  assert.deepEqual(kept.alerts, [bundle]);
+  assert.deepEqual((await watch.tick({observations: seen('')})).alerts, [bundle], '이어지는 못 읽음도 같다');
+  const late = new ChoiceDialogWatch();
+  late.seed([bundle], [row]);
+  await late.tick({observations: new Map()});
+  assert.deepEqual((await late.tick({observations: seen('')})).alerts, []);
 });

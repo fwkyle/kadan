@@ -164,13 +164,15 @@ export function repoOfAlert(alert, identity) {
 // 원장의 마지막 수명 기록(restart: true인 stop, 또는 관찰한 것과 다른 PID로 재시작한 start — 순회가 원장을 읽은 뒤 끝난 재시작).
 // 잠금을 먼저 보고 원장을 다시 읽는다: 잠금이 이미 풀렸으면 그 재시작의 기록은 모두 원장에 있다. 확인하지 못하면 근거 없음이다(가리지 않는다).
 // kadan sleep·kadan stop·교대 선임 종료도 끄기 전부터 기록까지 같은 잠금을 쥔다. 작업자 감시와 감독 응답 점검이 이 함수 하나를 같이 쓴다.
+// 순회가 원장을 읽은 뒤 그 끄기가 기록까지 끝났으면 다시 읽은 원장의 일부러 끈 stop이 근거다. 세션이 없을 때만 본다(살아 있는 다른 PID는
+// 가리지 않는다). 다음 순회부터는 그 순회가 읽은 원장에 stop이 있어 일부러 끈 역할로 읽힌다.
 // 이 데이터가 10배면? 작업자·감독이 새로 사라진 순회에만 세션마다 잠금 확인 한 번과 원장 재읽기 한 번이다
 // (판독기는 그 순회에 붙은 줄만 읽는다). 조용한 순회에는 읽기가 늘지 않고 원장 쓰기는 없다.
-function restartUnderway({session, expectedPid, home, readEntries}) {
+function restartUnderway({session, alive, expectedPid, home, readEntries}) {
   try {
     if (fs.existsSync(recoveryLockPath(home, session))) return true;
     const last = lastLifecycle(readEntries(), session);
-    if (last?.kind === "stop") return last.restart === true;
+    if (last?.kind === "stop") return last.restart === true || !alive;
     return Boolean(last?.restartOf) && String(startPid(last)) !== String(expectedPid);
   } catch { return false; }
 }
@@ -535,7 +537,7 @@ export async function runWatch({
           else if (a.session) judgeFailures.set(a.id.slice('ai-call:'.length), a);
         }
       }
-      choiceWatch.seed(activeAlerts);
+      choiceWatch.seed(activeAlerts, entries);
       alertsSeeded = true;
     }
     const sweepState = !ledgerError && sweepTick ? sweepTick() : {holding:false, alerts:[]};
@@ -716,7 +718,8 @@ export async function runWatch({
     const gapBySession = new Map();
     const inRestartGap = (s,o) => {
       if (!vanished(s,o)) return false;
-      if (!gapBySession.has(s)) gapBySession.set(s, restartUnderway({session:s, expectedPid:o.expectedPid, home:homeNow(), readEntries}));
+      if (!gapBySession.has(s)) gapBySession.set(s, restartUnderway({session:s, alive:o.alive, expectedPid:o.expectedPid,
+        home:homeNow(), readEntries}));
       return gapBySession.get(s);
     };
     const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}]

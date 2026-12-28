@@ -11,6 +11,7 @@ import {assertWritable, transaction} from './storage.mjs';
 import {CardStore} from './card-store.mjs';
 import {WorkStore} from './work-store.mjs';
 import {buildWatchScope,buildSupervisorScope} from './watch-scope.mjs';
+import {listSessions} from './watch-roles.mjs';
 import {waitingLetters} from './mailbox-queries.mjs';
 import {isAnswerWaiting} from './mailbox-state.mjs';
 import {effectiveCardRole,openTaskIds,workEntries,withEffectiveOwner} from './handover-state.mjs';
@@ -265,15 +266,18 @@ export class WatchReports {
     }
     return null;
   }
-  liveSessions() { return new Set(this.floor.list().filter(x=>x.alive!==false).map(x=>x.session)); }
+  // 못 읽으면 던진다(listSessions): 빈 목록으로 읽으면 살아 있는 상위를 건너뛰고 그 위나 사용자에게 간다.
+  liveSessions() { return new Set(listSessions(this.floor).filter(x=>x.alive!==false).map(x=>x.session)); }
   // reported: 호출자가 보고를 방금 기록했음을 아는 경우. 전달 기록은 아래에서 직접 남기므로 완료 확인용 원장 읽기를 건너뛴다.
   deliver(request,report,message,parents,reported=false) {
     const {requestId} = request, {verdict} = report;
-    const live=this.liveSessions();
+    // 누가 살아 있는지 모르면 아무에게도 보내지 않고 보류로 남긴다. 목록이 읽히는 순회의 retryHeld가 보낸다.
+    let live=null;
+    try { live=this.liveSessions(); } catch { /* 모름 */ }
     const routes=new Map(request.routes);
-    let route=this.firstRoute(request,report,live,parents);
-    let recipient=route.recipient;
-    let delivery='no-recipient',escalation=null,held=false;
+    let route=live&&this.firstRoute(request,report,live,parents);
+    let recipient=route?.recipient??null;
+    let delivery=live?'no-recipient':'not-sent',escalation=null,held=!live;
     // 받을 감독의 창이 사람 선택 창에 멈춰 있으면(전송 쪽이 KADAN_CHOICE_DIALOG로 보내기 전에 거절) 그 창에 넣지 않고, 살아 있지 않은
     // 수신자처럼 건너뛰어 다음 상위(끝은 사용자)로 넘긴다 — 일반 순회 경보와 같다. 같은 수신자가 다시 나오거나 8번을 넘으면 보류로 남긴다.
     for (let hop=0;recipient;hop++) {
@@ -350,6 +354,8 @@ export class WatchReports {
     let seen={live:null,holds:new Map()};
     for(const pending of deliveries.values()) {
       if(!pending?.held)continue;
+      // 세션 목록을 못 읽은 순회는 보류를 그대로 둔다(예약도 기록도 없다). 보류가 있는 순회에만 목록을 읽는다.
+      try { seen.live??=this.liveSessions(); } catch { return; }
       if(this.stillHeld(pending,parents,suppressedSupervisorSessions,seen))continue;
       this.heldRetries.delete(pending.requestId);
       let request,report;
