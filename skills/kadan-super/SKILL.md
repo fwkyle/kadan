@@ -84,6 +84,7 @@ Claude 한도 대응은 [한도에 멈춘 역할 이어가기](references/claude
 pgrep -x kadan-watch
 ```
 
+이 명령은 기본 홈(`~/.kadan`) 감시기만 센다. 다른 홈은 `KADAN_HOME=<그 홈> kadan tree`의 `monitoring.process`로 센다.
 PID 0개면 원인보다 재가동이 먼저다. 2개 이상이면 RED 후보다. 순서와 route 설계는
 `references/watch-ops.md`, 브리핑 순서는 `references/briefing.md`. watch 자체 자동
 재시작 코드·데몬·폴백은 만들지 않는다.
@@ -154,7 +155,7 @@ wait/sleep/도구 poll 반복과 “대기 중” 중간 보고를 하지 않는
 2. 미확정 카드가 남았으면 `kadan stop`이 세어 알린다. 화면은 `stop`과 함께 사라지니 그 전에
    확정한다 (사고 09-01 미아 6건).
 3. 다른 판이 돌고 있으면 watch를 남긴다. 남은 판이 없을 때만 watch 터미널에서 끄고
-   `pgrep -x kadan-watch`가 0개인지 본다.
+   `pgrep -x kadan-watch`가 0개인지 본다(다른 홈은 `KADAN_HOME=<그 홈> kadan tree`의 `monitoring.process.state`가 `absent`).
 4. 잔여 자식 프로세스는 **자기 판 PID 범위만 읽기 전용으로** 확인하고, 남아 있으면 목록을
    보고한 뒤 사용자 승인 후 정리한다. 이름 기반 넓은 kill은 금지다 (사고 07-23).
 

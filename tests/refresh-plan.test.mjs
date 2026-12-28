@@ -244,7 +244,11 @@ test('CLI: refresh --help·claude --help는 종료 0이고 두 refresh를 나란
     assert.equal(run.status, 0, `${args.join(' ')}: ${run.stderr}`);
     for (const line of COMPARE) assert.match(run.stdout, line, args.join(' '));
   }
-  assert.match(runCli(box, ['refresh', '--help']).stdout, /^kadan refresh \[선임\]/);
+  const usage = runCli(box, ['refresh', '--help']).stdout.split('\n')[0];
+  assert.match(usage, /^kadan refresh \[선임\]/);
+  // swap에 맡기는 네 하위 명령과 그 확인 옵션이 사용법 줄에 보인다.
+  for (const part of ['accept <id>', 'finish <id> [--activation-confirmed]', 'status <id>', 'abort <id> [--source-gone]'])
+    assert.ok(usage.split(' | ').includes(part), `${part}\n${usage}`);
   assert.match(runCli(box, ['claude', '--help']).stdout, /^사용법: kadan claude refresh/);
 });
 

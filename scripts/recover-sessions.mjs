@@ -39,7 +39,9 @@ function keepRoleEvent(out, payload) {
   try { const e = JSON.parse(payload); if (e.kind === 'start' || e.kind === 'stop') out.push(e); } catch {}
 }
 
-// 읽는 사이 다른 프로세스가 원장을 바꿨는지 가리는 지문. 본 파일은 SQLite 헤더의 변경 횟수(24~27번째 바이트)도 본다.
+// 읽는 사이 다른 프로세스가 원장을 바꿨는지 가리는 지문. 본 파일은 SQLite 헤더의 변경 횟수(changeCounter, 24~27번째 바이트)도 본다.
+// 변경 횟수는 DELETE 저널용이다(쓰기·스키마 변경·VACUUM마다 는다). WAL 모드에서는 쓰기·체크포인트는 물론 스키마 변경·VACUUM에도
+// 그대로일 수 있어, 그때의 변경은 파일 정보(size·mtimeNs·ctimeNs)로만 알아챈다.
 function ledgerState(db) {
   const mark = (file) => {
     const s = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
@@ -70,6 +72,20 @@ function readWithCli(db) {
   return out;
 }
 
+// 사본을 쓰는 중 SIGINT·SIGTERM을 받으면 Node는 finally 없이 바로 죽어 사본이 남는다. 듣는 함수가 있으면 바로 죽지 않고,
+// 읽기는 모두 동기라 finally가 사본을 지운 다음에야 그 함수가 불린다. 그때 같은 신호를 다시 보내 원래대로 끝난다.
+// 직접 실행한 때(main)만 건다. import해 쓰는 쪽에는 듣는 함수를 남기지 않는다.
+const SIGNALS = ['SIGINT', 'SIGTERM'];
+const resend = (signal) => process.kill(process.pid, signal);
+function holdSignals() {
+  for (const signal of SIGNALS) if (!process.listeners(signal).includes(resend)) process.once(signal, resend);
+}
+async function releaseSignals() {
+  // 신호는 이벤트 루프가 돌아야 전달된다. 두 번 넘겨야 그 사이에 신호를 확인하는 단계가 반드시 한 번 들어간다.
+  await new Promise((done) => setImmediate(() => setImmediate(done)));
+  for (const signal of SIGNALS) process.off(signal, resend);
+}
+
 // 원장 사본에는 시작 명령·우편 기록이 들어 있다. 본인만 읽는 폴더에 두고 어떻게 끝나든 지운다.
 function readFromCopy(db, assertUnchanged) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-recover-'));
@@ -85,7 +101,8 @@ function readFromCopy(db, assertUnchanged) {
 }
 
 // start·stop 사건을 저장 순서대로 모두 돌려준다. 읽는 사이 원장이 바뀌었으면 버리고 다시 판정하고, 안 바뀐 실패는 그대로 던진다.
-export function readRoleEvents(file) {
+// beforeCopy는 임시 사본을 뜨기 직전에 부른다.
+export function readRoleEvents(file, beforeCopy = () => {}) {
   const db = fs.realpathSync(file); // -wal·-shm은 링크가 아니라 실제 파일 옆에 있다
   let failure;
   for (let attempt = 0; attempt < READ_ATTEMPTS; attempt += 1) {
@@ -95,7 +112,7 @@ export function readRoleEvents(file) {
     const assertUnchanged = () => { if (changed()) throw moved; };
     try {
       if (before.wal && before.shm) return readWithCli(db);
-      if (before.wal) return readFromCopy(db, assertUnchanged);
+      if (before.wal) { beforeCopy(); return readFromCopy(db, assertUnchanged); }
       const out = readWithNode(pathToFileURL(db).href + '?mode=ro&immutable=1');
       assertUnchanged();
       return out;
@@ -116,7 +133,7 @@ function startRecords() {
   let out = [];
   const db = path.join(HOME, 'kadan.sqlite');
   if (fs.existsSync(db)) {
-    try { out = readRoleEvents(db); } catch (error) { die('원장 읽기 실패: ' + reasonOf(error)); }
+    try { out = readRoleEvents(db, holdSignals); } catch (error) { die('원장 읽기 실패: ' + reasonOf(error)); }
   }
   if (!out.some((e) => e.kind === 'start')) die('start 기록을 찾지 못했다(kadan.sqlite 없음 또는 start 없음). KADAN_HOME 을 확인하라: ' + HOME);
   const byRole = new Map();
@@ -193,8 +210,9 @@ export function recoveryLine({role, cwd, cmd, id}) {
   return `cd ${shellQuote(cwd || '.')} && kadan start ${shellQuote(role)} --cmd ${shellQuote(command)}`;
 }
 
-function main() {
+async function main() {
   const starts = startRecords();
+  await releaseSignals();
   const metas = conversationMetas();
   const alive = aliveSessions();
   console.log('역할 ' + starts.length + '개 / 대화파일 ' + metas.length + '개 / 살아있는 세션 ' + alive.size + '개');
