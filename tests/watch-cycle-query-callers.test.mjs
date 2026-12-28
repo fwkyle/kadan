@@ -73,7 +73,8 @@ async function cycles({assigned = true, works = true, reports = 0, held = false,
   const floor = {name: 'fake', alive: () => true, list: live, read};
   const hold = Object.assign(new Error('입력 중'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent'});
   const watchReports = new WatchReports({home, floor, now, readEntries, projectEntries, readCards, readWorks,
-    record: add, send: () => { if (minute < freeAt) throw hold; }, alertHold: () => (minute < freeAt ? {code: hold.code} : null)});
+    record: add, send: () => { if (minute < freeAt) throw hold; },
+    alertHold: () => (minute < freeAt ? {code: hold.code} : null)});
   for (const card of cards.slice(0, reports)) {
     const request = watchReports.request({source: 'progress', role: card.role, taskId: card.id, parents,
       routes: new Map(), superRole: null});
