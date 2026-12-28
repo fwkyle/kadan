@@ -193,6 +193,8 @@ function restoreTree(home, {files, dirs}) {
   for (const file of now.files.keys()) if (!files.has(file)) fs.unlinkSync(file);
   // 담은 뒤 생긴 폴더는 비었으니 안쪽부터 지운다.
   for (const dir of [...now.dirs].sort().reverse()) if (!dirs.has(dir)) fs.rmdirSync(dir);
+  // 담을 때 있던 폴더를 다른 갈래로 되돌리며 지웠으면 다시 만든다.
+  for (const dir of dirs) fs.mkdirSync(dir, {recursive: true, mode: 0o700});
   for (const [file, bytes] of files) {
     if (!now.files.get(file)?.equals(bytes)) fs.writeFileSync(file, bytes, {mode: 0o600});
   }
