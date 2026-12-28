@@ -139,7 +139,9 @@ export function createMailViewStore(db, source, domain,
       try { meta = JSON.parse(row.value); } catch { /* 손상된 남의 구획은 가장 오래된 것으로 본다. */ }
       return {scope: row.domain, meta, usedAt: Number(meta?.usedAt) || 0};
     });
-  const store = {
+  // viewDomain은 views·원본 행의 영역, scope는 우편 상태 표의 구획이다. 감시 상태표(watch-ledger-view·watch-role-state·
+  // watch-work-state)는 우편 상태 표를 읽지 않으므로 viewDomain으로 확인한다.
+  return {
     db, source, scope, viewDomain, prepare, key, load, remember, map, ref, state,
     position:entry => positions.get(entry), clear:() => objects.clear(),
     metadata() {
@@ -183,10 +185,6 @@ export function createMailViewStore(db, source, domain,
       },
     },
   };
-  // views·원본을 영역으로 읽는 감시 상태표(watch-ledger-view·watch-role-state·watch-work-state)에 넘기는 같은 조회다.
-  // 그쪽은 scope를 영역 이름으로 확인하고 우편 상태 표는 읽지 않는다.
-  store.viewStore = {...store, scope: viewDomain};
-  return store;
 }
 
 // 저장된 값의 자료형을 보존한다. 원문에 없는 속성을 null로 바꾸지 않는다.

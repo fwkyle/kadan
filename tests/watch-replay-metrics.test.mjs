@@ -81,9 +81,9 @@ test('위치 후퇴로 다시 읽다가 검증 실패해도 원래 예외와 재
   const metrics = createWatchReplayMetrics({memoryUsage});
   const f = fixture();
   const view = createWatchLedgerView(metrics);
-  withMailboxView(f.home, (cache, info) => view(cache.viewStore, info)); metrics.clear();
+  withMailboxView(f.home, (cache, info) => view(cache, info)); metrics.clear();
   assert.throws(() => withMailboxView(f.home, (cache, info) =>
-    view(cache.viewStore, {...info, position: info.position - 1})), /개수 불일치/);
+    view(cache, {...info, position: info.position - 1})), /개수 불일치/);
   assert.deepEqual(metrics.snapshot().replay.raw, {full: 1, generation: 0, retreat: 1, reset: 0});
   assert.equal(metrics.snapshot().processMemory.samples, 1);
 });

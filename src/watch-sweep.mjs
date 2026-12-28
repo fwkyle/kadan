@@ -165,8 +165,8 @@ export async function replayWatchStates(snapshot, chunkRows, yieldNow) {
       applyWatchKindState(db, snapshot.source, info);
       const projected = mailboxView(home, db, info, snapshot.source, 'watch', snapshot.cards,
         undefined, snapshot.actors.names);
-      applyWatchRoleState(home, projected.store.viewStore, projected.info, snapshot.cards);
-      applyWatchWorkState(home, projected.store.viewStore, projected.info, snapshot.cards);
+      applyWatchRoleState(home, projected.store, projected.info, snapshot.cards);
+      applyWatchWorkState(home, projected.store, projected.info, snapshot.cards);
     };
     do {
       const rows = query.all(position, snapshot.info.position, chunkRows);

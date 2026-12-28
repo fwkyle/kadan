@@ -43,7 +43,7 @@ function fixture(events) {
   db.exec('CREATE TABLE views(position INTEGER PRIMARY KEY,domain TEXT)');
   const put = db.prepare("INSERT INTO views VALUES(?,'watch')");
   events.forEach((_, index) => put.run(index + 1));
-  const store = {scope: 'watch', db, key: encodeMailValue, load: position => events[position - 1] ?? null, clear() {}, prepare: sql => db.prepare(sql)};
+  const store = {viewDomain: 'watch', db, key: encodeMailValue, load: position => events[position - 1] ?? null, clear() {}, prepare: sql => db.prepare(sql)};
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-watch-reopen-state-'));
   return {db, store, home, events, apply: position => applyWatchRoleState(home, store, {generation: 'g1', position}, cards)};
 }

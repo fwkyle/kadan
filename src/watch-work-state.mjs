@@ -71,7 +71,7 @@ function transfer(store, meta, entry, position, identity) {
 
 export function applyWatchWorkState(home, store, info, cards, metrics = null) {
   if (!store) return null;
-  if (store.scope !== 'watch') throw new Error('감시 책임은 주소 해석 후 조회가 필요합니다');
+  if (store.viewDomain !== 'watch') throw new Error('감시 책임은 주소 해석 후 조회가 필요합니다');
   if (!store.prepare("SELECT 1 FROM sqlite_master WHERE name='watch_work_meta'").get()) store.db.exec(schema);
   const saved = store.prepare('SELECT value FROM watch_work_meta WHERE id=1').get();
   let meta;

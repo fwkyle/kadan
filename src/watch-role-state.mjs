@@ -158,7 +158,7 @@ function applyEntry(store, meta, entry, position, taskKey) {
 
 export function applyWatchRoleState(home, store, info, cards, metrics = null) {
   if (!store) return null;
-  if (store.scope !== 'watch') throw new Error('감시 역할 상태는 주소 해석 후 조회가 필요합니다');
+  if (store.viewDomain !== 'watch') throw new Error('감시 역할 상태는 주소 해석 후 조회가 필요합니다');
   if (!store.prepare("SELECT 1 FROM sqlite_master WHERE name='watch_role_meta'").get()) store.db.exec(schema);
   const saved = store.prepare('SELECT value FROM watch_role_meta WHERE id=1').get();
   let meta;
