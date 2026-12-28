@@ -174,9 +174,11 @@ export function completionRequest(done,rows) {
   const history=rows.filter(countsForCompletion);
   // 우편 책임과 달리 작업은 확정 인계의 taskIds에 적힌 실행만 옮긴다.
   // 원장 안의 정식 주소로 같은 taskIdentity 별칭 규칙을 적용하며 모호하면 통지하지 않는다.
+  // 카드 주소로 투영한 인계 줄은 줄인 taskIds 대신 원래 적힌 주소(rawTaskIds)로 읽는다.
+  const movedIds=row=>(row.rawTaskIds??row.taskIds).filter(id=>typeof id==='string');
   const keys=new Set([done,...history].flatMap(row=>[
     ...(validTask(row||{})&&explicitTaskKey(row)?[explicitTaskKey(row)]:[]),
-    ...(isMailTransfer(row)&&Array.isArray(row.taskIds)?row.taskIds.filter(id=>typeof id==='string'&&id.includes('/')):[]),
+    ...(isMailTransfer(row)&&Array.isArray(row.taskIds)?movedIds(row).filter(id=>id.includes('/')):[]),
   ]));
   const identity=taskIdentity([...keys].map(key=>({key,id:key.split('/').at(-1)})));
   const address=(taskId,executionKey)=>{
@@ -191,7 +193,7 @@ export function completionRequest(done,rows) {
       const id=entry.handoverId||JSON.stringify([entry.from,entry.to]);
       if(transfers.has(id))continue;
       transfers.add(id);
-      const tasks=new Set(entry.taskIds.filter(id=>typeof id==='string').map(id=>address(id)));
+      const tasks=new Set(movedIds(entry).map(id=>address(id)));
       for(const item of projected)if(item.role===entry.from&&item.key&&tasks.has(item.key))item.role=entry.to;
     }else if((taskSend(entry||{})||entry?.kind==='done')&&validTask(entry)){
       projected.push({entry,role:entry.role,key:address(entry.taskId,entry.executionKey)});
