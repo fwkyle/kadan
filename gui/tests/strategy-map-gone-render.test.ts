@@ -87,6 +87,32 @@ test("F06 다시 띄우기 응답 전에 역할이 지도에서 빠져도 실패
   assert.match(s.side(), /새 창을 띄우지 못했다/, "다음 갱신에도 남는다");
 });
 
+// 진행 카드가 있는 역할은 창이 죽어도 지도에 남아 세대(generation)만 사라진다. 위 시험은 지도에서 빠져 옛 세대가 남는 경우다.
+test("TODO-992 카드가 있는 역할이 지도에 남은 채 죽어도 다시 띄우기 실패 이유가 보이고 버튼·폼은 숨는다", async () => {
+  const s = await open();
+  const card = [{ key: "r/1", owner: ROLE, bucket: "running", title: "카드", healthLabel: "작업중" }];
+  let fail!: (error: Error) => void;
+  saving = () => new Promise((_, reject) => { fail = reject; });
+  await s.draw(status(ALL, card));
+  await gui.click(s.button(ROLE));
+  const side = s.all("aside")[0];
+  await gui.click(s.button("다시 띄우기", side));
+  await s.type(side.all("input").find((n) => n.nodeName === "INPUT")!, "응답 없음");
+  await s.fire(side.all("form")[0], "onSubmit");
+  await s.draw(status(WITHOUT, card));
+  assert.doesNotMatch(s.side(), new RegExp(GONE), "지도에는 남아 있다");
+  const restartForms = () => side.all("form").filter((f) => !f.all("textarea").length);
+  await React.act(async () => fail(new Error("새 창을 띄우지 못했다")));
+  for (const when of ["응답 직후", "다음 갱신"]) {
+    assert.match(s.side(), /새 창을 띄우지 못했다/, when);
+    assert.equal(s.button("다시 띄우기", side), undefined, when + ": 버튼은 숨는다");
+    assert.equal(restartForms().length, 0, when + ": 폼은 숨는다");
+    await s.draw(status(WITHOUT, card));
+  }
+  await s.draw(status(ALL, card));
+  assert.equal(restartForms().length, 1, "세대가 돌아오면 쓰던 폼이 다시 나온다");
+});
+
 test("F06 지도에서 빠진 역할의 옆 칸은 닫기나 다른 유닛 선택으로 닫힌다", async () => {
   for (const [label, act] of [["닫기", "닫기"], ["다른 유닛", OTHER]]) {
     const s = await open();

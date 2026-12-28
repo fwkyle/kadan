@@ -19,8 +19,10 @@ export function RestartRole({
     [outcome, setOutcome] = useState<{ ok: boolean; pending?: boolean; text: string } | null>(
       null,
     );
-  if (!generation || readOnly) return null;
+  // 창이 죽어 세대가 사라지면 버튼·폼은 숨기되, 이미 받은 결과(실패 이유)는 남긴다.
+  if (readOnly || (!generation && !outcome)) return null;
   const submit = async () => {
+    if (!generation) return;
     const text = reason.trim();
     if (!text) {
       setOutcome({ ok: false, text: "다시 띄우는 이유를 적어 주세요." });
@@ -52,7 +54,7 @@ export function RestartRole({
   };
   return (
     <div className="restart-cell">
-      {!open && (
+      {generation && !open && (
         <button
           type="button"
           disabled={busy || !token}
@@ -64,7 +66,7 @@ export function RestartRole({
           다시 띄우기
         </button>
       )}
-      {open && (
+      {generation && open && (
         <form
           className="restart-form"
           onSubmit={(e) => {

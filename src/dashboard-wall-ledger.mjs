@@ -126,8 +126,11 @@ export function createWallLedger(home, {now = () => Date.now(), log = console.er
     // 바뀐 경보가 있으면 해결뿐이어도 새 배열이라, 그 배열을 열쇠로 쓰는 화면 기억이 바로 다시 계산된다.
     // 데이터가 10배면? 남는 것은 열린 경보 수뿐이다(지난 경보 수와 무관). 처음 읽을 때만 id별 마지막 사건을 한 번 훑는다.
     if (changed.length) {
-      const map = new Map([...alertMemo.map, ...changed]);
-      for (const [id, entry] of changed) if (entry?.resolved === true) map.delete(id);
+      const map = new Map(alertMemo.map);
+      for (const [id, entry] of changed) {
+        if (entry?.resolved === true) map.delete(id);
+        else map.set(id, entry);
+      }
       alertMemo = {...alertMemo, map, list: [...map.values()]};
     }
     alertMemo.position = view.position;

@@ -193,6 +193,11 @@ test('F08 갱신 자식의 비정상 종료·시간 초과·설정 오류는 명
     assert.match(line, /kadan\/work-x/);
     assert.ok(!line.includes('\n') && !line.includes(HOOK_TOKEN) && !line.includes(home), line);
   }
+  // TODO-996: 홈이 빈 글이어도 가릴 것이 없을 뿐, 글자 사이에 [홈]이 끼지 않는다.
+  const plain = {file: script('plain.mjs', "process.stderr.write('보내기 실패\\n');process.exitCode = 3;")};
+  const bare = await new Promise(resolve => refreshWorkStatusInBackground('', WORK,
+    {env: {...process.env, KADAN_NOTIFY: ''}, ...plain, log: resolve}));
+  assert.equal(bare, `업무 글 상태 갱신 실패(${WORK}): 종료 코드 3 — 보내기 실패`);
   // 설정 오류는 notify-log에 남지 않으므로 진짜 자식이 부모에게 알린다. 글 장부를 폴더로 바꿔 읽기를 실패시킨다.
   const w = await world();
   fs.mkdirSync(path.join(w.home, 'notify-threads.json'));

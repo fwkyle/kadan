@@ -407,6 +407,28 @@ test('F12 해결된 경보는 현황 기억에서 빠지고, 닫힘·다시 열�
   noIncremental(home);
 });
 
+// TODO-996: 처음 읽을 때도 해결된 경보를 잠깐이라도 경보 기억에 넣지 않는다(지난 경보 수만큼 메모리가 튀지 않게).
+test('TODO-996 처음 읽기는 해결된 경보를 어떤 Map에도 넣지 않고, 열린 경보는 처음 본 순서와 마지막 사건을 지킨다', t => {
+  const {home} = stage(t);
+  const alert = (id, extra = {}) => {
+    t.mock.timers.tick(1000);
+    appendLedger({kind: 'alert', id, alertKind: '멈춤', by: 'watch', role: GA, recipient: SUP,
+      t: new Date().toISOString(), ...extra}, home);
+  };
+  for (const id of ['z-1', 'm-2', 'a-3', 'k-4']) alert(id);
+  alert('m-2', {resolved: true});alert('z-1', {level: 'WARN'});alert('k-4', {resolved: true});alert('k-4');
+  const put = Map.prototype.set, resolvedPuts = [];
+  t.mock.method(Map.prototype, 'set', function (key, value) {
+    if (value?.kind === 'alert' && value.resolved === true && value.id === key) resolvedPuts.push(key);
+    return put.call(this, key, value);
+  });
+  const {alerts} = createWallLedger(home).prepare().facts;
+  Map.prototype.set.mock.restore();
+  const mine = alerts.filter(entry => ['z-1', 'm-2', 'a-3', 'k-4'].includes(entry.id));
+  assert.deepEqual(mine.map(entry => [entry.id, entry.level ?? null]), [['z-1', 'WARN'], ['a-3', null], ['k-4', null]]);
+  assert.deepEqual(resolvedPuts, []);
+});
+
 test('[1b-2] 역할 활동 그래프: 60분 경계와 문자열 아닌 시각', t => {
   const {home, keys} = stage(t);
   const now = Date.now();

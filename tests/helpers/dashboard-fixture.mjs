@@ -11,8 +11,17 @@ import { appendLedger, readLedger, saveMailBody } from "../../src/ledger.mjs";
 import { createDatabase, writeStorageMarker } from "../../src/storage.mjs";
 import { createWallServer } from "../../src/wall.mjs";
 
+// 여기서 만든 홈만 기억했다가 프로세스가 끝날 때 지운다(시험은 서버를 닫은 뒤에도 홈을 읽는다). 이름으로 훑어 지우지 않는다:
+// 같은 임시 폴더에 다른 실행의 홈이 있을 수 있다. 다시 지우기 값의 까닭은 isolated-home.mjs에 있다.
+const homes = [];
+process.once("exit", () => {
+  for (const home of homes)
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 1000 });
+});
+
 export function dashboardFixture({ mode = "sqlite", count = 55, howToFile } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-react-"));
+  homes.push(home);
   if (mode === "sqlite") {
     createDatabase(home);
     writeStorageMarker(home, "sqlite");
