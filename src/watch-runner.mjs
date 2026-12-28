@@ -419,7 +419,7 @@ export async function runWatch({
   // 감독 본인에게 보낼 놀고 있음 1단 알림 중 사람이 그 창에서 입력 중이라 미룬 것. 경보가 열려 있는 동안 다음 주기에 다시 시도한다.
   const pendingNudges = new Map();
   let lastStaleNoticeAt = 0;
-  const pendingStaleHeld = [];
+  const pendingStaleHeld = [], staleHolding = new Set();
   const notSentNoticeState = notSentState(), pendingNotSentHeld = [];
   const proceedNoticeState = {seeded: false, keys: new Set(), misses: new Map()}, pendingProceedHeld = [];
   let hierarchyHash = null;
@@ -519,11 +519,8 @@ export async function runWatch({
       for (const a of activeAlerts) {
         if (a.held) {
           pendingAlerts.set(a.id, a);
-          // 재시작마다 보류 경보 수만큼만 조회한다. heldCode 칸이 없는 옛 줄은 처음 본 사유를 같은 사유로 받아들인다.
-          const handle = watchLedgerHandle(entries);
-          const row = handle ? handle.lastOf('alert', a.id)
-            : entries.findLast(e => e?.kind === 'alert' && e.id === a.id);
-          heldReasons.set(a.id, {recipient: row?.recipient, code: row?.heldCode});
+          // 위 seedAlertState 결과만 쓴다(새 원장 읽기 없음). heldCode 칸이 없는 옛 줄은 처음 본 사유를 같은 사유로 받아들인다.
+          heldReasons.set(a.id, {...seeded.held.get(a.id)});
           // 보류는 위 두 표로 옮겼다. 이어받은 경보에 남겨 두면 전달된 뒤의 기록에도 붙어 다음 재시작이 같은 경보를 또 보낸다.
           delete a.held;
         }
@@ -649,8 +646,11 @@ export async function runWatch({
       // 저장한 사실을 못 쓸 때도 그 카드들을 가리키는 사건과 인계만 읽는다(원장 전체를 읽지 않는다).
       const progressFailures = [...judgeFailures].filter(([key]) => key.startsWith('progress:'));
       if (progressFailures.length) {
-        const names = (card, failure) => card.key === failure.taskId || card.id === failure.taskId;
         const identity = taskIdentity(cards);
+        // 짧은 ID가 한 카드를 가리키는 동안 그 카드의 정식 주소를 적어 둔다. 뒤에 다른 저장소에 같은 짧은 ID 카드가 생겨도 그 카드로 읽지 않는다.
+        for (const [, failure] of progressFailures) failure.executionKey ??= identity.resolve(failure.taskId).key;
+        const names = (card, failure) => failure.executionKey ? card.key === failure.executionKey
+          : card.key === failure.taskId || card.id === failure.taskId;
         const assigned = cards.filter(card => card.status === 'assigned'
           && progressFailures.some(([, f]) => names(card, f)));
         const facts = watchLedgerHandle(entries)?.facts.mailboxTask ? null : watchScopeFacts(entries, cards);
@@ -1543,6 +1543,7 @@ export async function runWatch({
       lastStaleNoticeAt = cycleAt;
       try {
         const out = runStaleNotices({cards, entries: readEntries(), works, now: cycleAt, record, liveSessions: roles.liveSessions, pendingHeld: pendingStaleHeld,
+          holding: staleHolding, hold: holdNow,
           // 본인 알림 전송(sendNudge)은 역할 창만 안다. 사용자에게 갈 것은 경보와 같은 사용자 알림 길로 보낸다.
           // 끝 인자 true(copyOnlyIfSent): 못 나간 알림은 다시 시도하므로, 실제로 나갔을 때만 비서 사본을 남긴다.
           send: (role, message) => (role === USER_RECIPIENT
@@ -1559,7 +1560,7 @@ export async function runWatch({
     if (cards && !observationError && !cardError) {
       try {
         const out = runNotSentNotices({cards, entries, works, now: cycleAt, record, liveSessions: roles.liveSessions,
-          state: notSentNoticeState, pendingHeld: pendingNotSentHeld,
+          state: notSentNoticeState, pendingHeld: pendingNotSentHeld, hold: holdNow,
           send: (role, message) => (sendNudge ?? sendAlert)(role, message)});
         if (out.sent || out.held || out.failed || out.unknownRecipient) {
           print(`[감시sh ${clockTime(cycleAt)}] 배정미전달 재안내: 보냄 ${out.sent} · 미룸 ${out.held} · 실패 ${out.failed} · 받는 쪽 모름 ${out.unknownRecipient}`);

@@ -423,7 +423,8 @@ export function seedAlertState(entries) {
       else superFirst.delete(e.id);
     }
   }
-  const active = [], recipients = new Map();
+  // held: 보류 중인 경보의 마지막 기록에 적힌 받는 사람과 보류 사유. 부르는 쪽이 같은 줄을 원장에서 다시 찾지 않게 함께 준다.
+  const active = [], recipients = new Map(), held = new Map();
   for (const e of latest.values()) {
     if (e.resolved) continue;
     active.push({
@@ -439,9 +440,10 @@ export function seedAlertState(entries) {
       ...(e.dialogReasons ? {dialogReasons:e.dialogReasons} : {}),   // 역할별 사유(옛 행에는 없다 — 없으면 옛 문구)
     });
     if (e.delivered && e.recipient) recipients.set(e.id, e.recipient);
+    if (e.held) held.set(e.id, {recipient: e.recipient, code: e.heldCode});
   }
   const openSuperFirst = new Map([...superFirst].filter(([id]) => latest.has(id) && !latest.get(id).resolved));
-  return { active, recipients, superFirst: openSuperFirst };
+  return { active, recipients, held, superFirst: openSuperFirst };
 }
 
 export function deliverResolution({

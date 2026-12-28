@@ -55,6 +55,27 @@ test('진행 점검 성공은 같은 역할의 정체 점검 연속 실패도 �
   assert.equal(aiFailureRuns(kept, epoch + 90 * MIN).target('progress:a:t').count, 2);
 });
 
+test('KDN-TODO-1033: 카드가 완료되면 그 카드의 진행 점검 연속 실패를 끊는다. 다른 카드·다른 점검·전체 연속 실패는 그대로다', () => {
+  const fail = (minute, taskId, over = {}) => call(minute, 'a', 'timeout', {source: 'progress', taskId, ...over});
+  const done = (minute, taskId, over = {}) => ({kind: 'done', role: 'a', taskId, executionKey: `r/${taskId}`, result: 'failed', t: at(minute), ...over});
+  const runs = entries => aiFailureRuns(entries, epoch + 90 * MIN);
+  const cut = {count: 1, since: epoch + 90 * MIN}, kept = {count: 3, since: epoch};
+  const around = (row, id = 't') => [fail(0, id), fail(30, id), row, fail(90, id)];
+  assert.deepEqual(runs(around(done(60, 't'))).target('progress:a:t'), cut);
+  assert.deepEqual(runs(around(done(60, 't', {result: 'ok'}))).target('progress:a:t'), cut);
+  // 재배정받은 다른 역할이 완료한 뒤 이 역할에게 다시 발령된 카드도 같다.
+  assert.deepEqual(runs(around(done(60, 't', {role: 'b'}))).target('progress:a:t'), cut);
+  // 정식 주소로 부른 점검도 완료 줄의 실행 키로 맞춘다.
+  assert.deepEqual(runs(around(done(60, 't'), 'r/t')).target('progress:a:r/t'), cut);
+  assert.deepEqual(runs(around(done(60, 'u'))).target('progress:a:t'), kept);
+  assert.deepEqual(runs([fail(0, 't'), fail(30, 't'), fail(90, 't')]).target('progress:a:t'), kept);
+  const stall = minute => call(minute, 'a', 'timeout', {source: 'stall'});
+  assert.equal(runs([stall(0), done(60, 't'), stall(90)]).target('stall:a:').count, 2);
+  assert.equal(runs(around(done(60, 't'))).all.count, 3);
+  // 완료 줄의 시각은 하루 구간을 끊지 않는다.
+  assert.equal(runs([stall(0), done(-9999, 't'), stall(90)]).target('stall:a:').count, 2);
+});
+
 test('아직 원장 배열에 없는 이번 호출 기록을 맨 뒤에 붙여 센다', () => {
   const entries = [call(0, 'a', 'timeout')];
   const extra = [{kind: 'watch-ai-call', source: 'supervisor-health', role: 'a', taskId: null, reason: 'report-error', requestId: null, t: at(60)}];

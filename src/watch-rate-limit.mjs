@@ -74,8 +74,14 @@ export class RateLimitRetry {
     // 예약은 만든 그 세대의 것이다. 이름이 같아도 PID가 어긋났거나 새로 띄운 세션이면 그 주기에 바로 취소한다.
     const sameGeneration = (seen, last) => Boolean(seen?.alive && seen.pid) && String(seen.pid) === String(seen.expectedPid)
       && String(last.key).startsWith(`${last.session}:${seen.startedAt}:${seen.pid}:`);
+    // 세션 → 이 세대의 재개 기록이 기준으로 쓴 마지막 성공 시각. 성공 기준은 세대 안에서 뒤로 가지 않는다: 카드를 등록하지 않은 짧은 ID의
+    // 완료는 실행 키가 없어, 뒤에 같은 ID 카드가 두 저장소에 생기면 해석한 조회에서 빠지고 횟수가 0부터 다시 세졌다.
+    const bases = new Map();
     for(const last of latest.values()) {
-      const owned = sameGeneration((last.solo ? soloObservations : observations).get(last.session), last)
+      const seen = (last.solo ? soloObservations : observations).get(last.session), current = sameGeneration(seen, last);
+      const base = current && !last.solo ? last.key.slice(`${last.session}:${seen.startedAt}:${seen.pid}:`.length) : null;
+      if (Date.parse(base) > (Date.parse(bases.get(last.session)) || 0)) bases.set(last.session, base);
+      const owned = current
         && (last.solo || tasks.some(t=>t.role===last.role&&sameExecution(last,t)));
       if(last.action==='scheduled' && !owned)
         this.record({...last, action:'cancelled', at:now, reason:'no-active-owner'});
@@ -88,7 +94,9 @@ export class RateLimitRetry {
       if (!seen.alive || !seen.pid || String(seen.pid) !== String(seen.expectedPid)) continue;
       const success = solo ? null : successes ? successes.get(seen.role)
         : entries.findLast(e=>e.kind==='done'&&e.role===seen.role&&e.result==='ok');
-      const key = `${session}:${seen.startedAt}:${seen.pid}:${solo ? 'solo' : success?.t ?? 'no-success'}`;
+      const base = solo ? null : bases.get(session);
+      const successAt = base && !(Date.parse(success?.t) >= Date.parse(base)) ? base : success?.t;
+      const key = `${session}:${seen.startedAt}:${seen.pid}:${solo ? 'solo' : successAt ?? 'no-success'}`;
       const history = retries ? [] : retryEntries.filter(e => e.kind === 'rate-limit-retry' && e.key === key);
       const last = retries ? retries.get(key)?.last : history.at(-1);
       const used = retries ? retries.get(key)?.used ?? 0 : history.filter(e => e.action === 'attempt').length;

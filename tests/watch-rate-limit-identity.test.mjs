@@ -18,7 +18,7 @@ const mine = card('repo-b'), other = card('repo-a', 'other');
 const screenOf = count => Array(count).fill('■ exceeded retry limit, last status: 429 Too Many Requests').join('\n') + '\n\n›\n';
 
 // 재개를 보낼 때마다 새 429가 하나씩 쌓이는 화면이다. cardsAt(순회, 보낸 재개 수, 이 순회의 카드 읽기 횟수).
-async function watch({sqlite, cardsAt, cycles = 30, old = []}) {
+async function watch({sqlite, cardsAt, cycles = 30, old = [], key = KEY}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-429-key-'));
   createDatabase(home);writeStorageMarker(home, 'sqlite');
   const controller = new AbortController(), resumes = [], alerts = [];
@@ -43,8 +43,9 @@ async function watch({sqlite, cardsAt, cycles = 30, old = []}) {
     print: () => {}, signal: controller.signal,
     sleep: async ms => { if (ms === MINUTE) { reads = 0;if (++cycle >= cycles) controller.abort(); } },
   });
-  return {resumes, alerts: alerts.filter(e => e.id === `rate-limit:${KEY}`),
-    rows: readLedger(home).filter(e => e.kind === 'rate-limit-retry').slice(old.length)};
+  return {resumes, alerts: alerts.filter(e => e.id === `rate-limit:${key}`),
+    rows: readLedger(home).filter(e => e.kind === 'rate-limit-retry')
+      .slice(old.filter(e => e.kind === 'rate-limit-retry').length)};
 }
 const attempts = run => run.rows.filter(e => e.action === 'attempt').map(e => e.attempt);
 // 옛 판이 남긴 줄: 짧은 ID만 있다.
@@ -107,6 +108,28 @@ for (const sqlite of [true, false]) {
     const run = await watch({sqlite, cardsAt: cycle => (cycle >= 1 ? swapped : [mine]), cycles: 3});
     assert.equal(run.resumes.length, 0);
     assert.ok(run.rows.some(e => e.action === 'cancelled'));
+  });
+}
+
+// KDN-TODO-1013: 카드를 등록하지 않은 짧은 ID로 발령해 완료하면 done 줄에 실행 키가 없다(cli-wait-done.mjs confirmDone).
+// 그 뒤 같은 짧은 ID 카드가 두 저장소에 생기면 그 완료가 모호함으로 빠져, 재개 횟수의 기준(마지막 성공)이 뒤로 갔다.
+for (const sqlite of [true, false]) {
+  test(`${sqlite ? '수집 손잡이' : '배열'}: 실행 키 없는 완료의 짧은 ID가 뒤에 겹쳐도 재개는 합계 3번이고 소진 경보가 닫히지 않는다`, async () => {
+    const at = '1970-01-01T00:00:00.500Z', key = KEY.replace('no-success', at);
+    const foo = repo => ({id: 'foo', key: `${repo}/foo`, role: 'other', status: 'done', workType: 'execution'});
+    const old = [{kind: 'done', role: ROLE, session: SESSION, by: 'boss', taskId: 'foo', result: 'ok', t: at}];
+    for (const [name, minute] of Object.entries({'재개 도중': 3, '소진한 뒤': 15})) {
+      const run = await watch({sqlite, old, key, cardsAt: cycle => (cycle >= minute ? [mine, foo('repo-a'), foo('repo-c')] : [mine])});
+      assert.deepEqual(attempts(run), [1, 2, 3], name);
+      assert.ok(run.rows.every(e => e.key === key), name);
+      assert.deepEqual(run.alerts.map(e => Boolean(e.resolved)), [false], `${name}: 소진 경보는 한 번 열린 채다`);
+    }
+  });
+
+  test(`${sqlite ? '수집 손잡이' : '배열'}: 새 성공 완료가 있으면 지금처럼 새 횟수로 센다`, async () => {
+    const later = {kind: 'done', role: ROLE, session: SESSION, by: 'boss', taskId: 'bar', result: 'ok', t: '1970-01-01T00:00:01.000Z'};
+    const run = await watch({sqlite, cardsAt: () => [mine], old: [...oldUsed(3), later], key: KEY.replace('no-success', later.t)});
+    assert.deepEqual(attempts(run), [1, 2, 3]);
   });
 }
 
