@@ -177,7 +177,7 @@ test('인계로 푼 완료 기억: 조회 캐시의 영역별 줄이 전체 읽�
 const doneOf = (rows, key) => rows.filter(row => row?.kind === 'done' && (row.executionKey ?? row.taskId) === key).map(row => row.result);
 const pageOf = (home, domain) => readLedgerViewPage(home, {domain, limit: 200}).items.reverse();
 const watchRows = home => withMailboxView(home, store => store.prepare('SELECT position FROM views WHERE domain=? ORDER BY position')
-  .all(store.scope).map(({position}) => store.load(position)), {domain: 'watch', cards: CARDS});
+  .all(store.viewDomain).map(({position}) => store.load(position)), {domain: 'watch', cards: CARDS});
 const DONES = {
   readLedger, readMailLedger, readMailboxLedgerNarrow, readSendLedgerNarrow,
   '증분(통합)': home => readLedgerIncremental(home, {log: quiet}),

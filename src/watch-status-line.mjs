@@ -22,17 +22,19 @@ const BOTTOM_LINES = 14;
 const ABOVE_INPUT_LINES = 10;
 const INPUT_SYMBOL = /^\s*[❯›>]/u;
 const CLOCK_TEXT = /^(?:(\d+)h\s+)?(?:(\d+)m\s+)?(\d+)s$/u;
+// 아래 식들은 빈칸이 아주 긴 줄에서도 선형이어야 한다: 같은 빈칸을 나눠 가질 수 있는 두 반복을 이웃해 두지 않는다
+// (이웃하면 제곱 시간이 든다. tests/status-line-linear.test.mjs). 그래서 시계 묶음에는 뒤 공백이 남고, 쓰는 쪽이 뗀다.
 // codex 0.163: `• Working (5m 12s • esc to interrupt)` 뒤에 `· 1 background terminal running …`이 붙을 수 있다.
-const CODEX_WORKING = /^\s*•\s*Working\s*\(([^()•]*?)\s*•[^()]*esc to interrupt/iu;
+const CODEX_WORKING = /^\s*•\s*Working\s*\(([^()•]*)•[^()]*esc to interrupt/iu;
 // claude 2.1.302 일하는 중(실제 표본 2장): `✢ Grooving… (32s · ↓ 1.7k tokens)` — 회전 기호 + 동사 + `…` + `(시계 · …)`.
 // `esc to interrupt`는 없고, 일하는 동안에도 빈 `❯` 입력창이 보인다. 회전 기호는 `✢`에서 `·`로 바뀌며 돈다.
 // 끝난 턴(`✻ Cogitated for 3m 44s`, `Brewed for 11s · done 1:48 AM`)은 `…`과 괄호가 없어 걸리지 않는다.
 // 여기는 낱말 하나(120자까지)만 받는다. 낱말이 둘 이상인 줄은 CLAUDE_WORKING_WORDS가 더 좁은 모양으로 받는다.
-const CLAUDE_WORKING = /^\s*[✻✶✳✢✽·*⏺]\s+\S{1,120}(?:…|\.\.\.)\s*\(([^()·]*?)\s*(?:·|\))/u;
+const CLAUDE_WORKING = /^\s*[✻✶✳✢✽·*⏺]\s+\S{1,120}(?:…|\.\.\.)\s*\(([^()·]*)[·)]/u;
 // 도구 실행 줄 `⎿  Running… (4s)`: 도구가 도는 동안 회전 줄 없이 이 줄과 빈 `❯`만 보일 수 있다(검수 F1).
 // 시계가 늘면 (a) 일하는 중, 아니면 (c) 애매함이다. 이 줄이 있으면 빈 입력창만 보고 idle로 확정하지 않는다.
-const CLAUDE_TOOL_RUNNING = /^\s*⎿\s+Running(?:…|\.\.\.)\s*\(([^()·]*?)\s*(?:·|\))/u;
-const CODEX_INPUT = /^\s*›\s*(?:Ask Codex to do anything)?\s*$/u;
+const CLAUDE_TOOL_RUNNING = /^\s*⎿\s+Running(?:…|\.\.\.)\s*\(([^()·]*)[·)]/u;
+const CODEX_INPUT = /^\s*›\s*(?:Ask Codex to do anything\s*)?$/u;
 // 백그라운드 셸 표시(감시AI 관찰 자료의 실제 화면에서 확인한 모양만 둔다. 추측으로 넣지 않는다).
 // 표시는 실행기가 상태를 찍는 자리에서만 읽는다. 답 본문·인용·예시에 같은 글자가 있어도 표시가 아니다(애매하면 표시가 아닌 쪽 = 지금처럼 멈춤).
 // claude: 끝난 턴 요약 줄 `✻ Cooked for 24s · done 7:41 PM · 3 shells still running`. 줄 첫 칸에서 시작하고(답 본문은 들여 쓴다)
@@ -41,7 +43,7 @@ const CODEX_INPUT = /^\s*›\s*(?:Ask Codex to do anything)?\s*$/u;
 //        입력 줄까지 빈 줄뿐), 또는 줄 첫 칸의 상태 머리줄 `• Waiting for background terminal (5m 12s • esc to interrupt) · 1 background terminal running · …`
 //        (경과 시계 괄호 바로 뒤에 표시가 붙고, 그 아래에 다른 `•` 줄이 없다).
 // 실행기 문구가 바뀌어 못 읽으면 표시 없음으로 본다(지금처럼 멈춤이 나는 쪽).
-const CLAUDE_BACKGROUND = /^[✻✶✳✢✽]\s+\S+\s+for\s+[^·]+·\s*done\s[^·]*·\s*(\d+)\s+shells?\s+still\s+running\s*$/u;
+const CLAUDE_BACKGROUND = /^[✻✶✳✢✽]\s+\S+\s+for\s[^·]+·\s*done\s[^·]*·\s*(\d+)\s+shells?\s+still\s+running\s*$/u;
 // 실제 화면의 단독 줄은 모두 빈 줄 아래, 들여쓰기 2칸, 꼬리 전체였다. 그 모양만 읽는다(답 본문에 이어 적은 인용·잘린 인용은 표시가 아니다).
 const CODEX_BACKGROUND_LINE = /^ {2}(\d+)\s+background\s+terminals?\s+running\s+·\s+\/ps to view\s+·\s+\/stop to close\s*$/u;
 const CODEX_BACKGROUND_HEADER = /^•\s+\S.*\((?:\d+h\s+)?(?:\d+m\s+)?\d+s\s*•\s*esc to interrupt\)\s*·\s*(\d+)\s+background\s+terminals?\s+running\b/iu;

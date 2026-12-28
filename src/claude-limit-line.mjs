@@ -41,7 +41,8 @@ const LATER_OUTPUT = new RegExp(`^\\s*[•⏺]\\s|^[${CLAUDE_RESPONSE_HEADS}]\\s
 // - 폭 초과: 앞 공백 1칸 + 잘린 제목 + `…` + 공백 + 오른쪽 가로선(` <제목>… ─`)
 // 일반 본문·선택지(2칸 이상 들여쓰기)·대화 머리표(`⏺`/`•`/`⎿`)·입력 기호(`❯`/`›`/`>`)·코드 울타리·선택지 번호·바닥 안내 문구는 아니다.
 const TITLE_BAD_START = /^(?:[❯›>⏺•⎿]|```|~~~|\d+[.)]\s|Enter to confirm\b|Not answered yet\b)/u;
-const CLAUDE_TITLE_RULE_DASH = /^[─━]{2,}\s+(\S.*?)\s+[─━]+\s*$/u;
+// 제목은 빈칸으로 끝나지 않는다(`(?<=\S)`). 긴 빈칸의 자리마다 다시 훑지 않아 선형이다.
+const CLAUDE_TITLE_RULE_DASH = /^[─━]{2,}\s+(\S.*?)(?<=\S)\s+[─━]+\s*$/u;
 const CLAUDE_TITLE_RULE_OVERFLOW = /^ (\S.*?…)\s+[─━]+\s*$/u;
 export const isClaudeTitleRule = (line) => {
   const text = String(line ?? "");
@@ -49,8 +50,10 @@ export const isClaudeTitleRule = (line) => {
   return Boolean(hit && !TITLE_BAD_START.test(hit[1]) && /[^\s─━…]/u.test(hit[1]));
 };
 
-// Claude Code 2.1.334 실측 한도 바닥글 2줄 짝(빈 입력창 아래).
-const CLAUDE_LIMIT_FOOTER = /^\s*⚠\s+Usage limit reached\s+·\s+limit resets\s+[^·()]{1,40}\s*$/u;
+// Claude Code 2.1.334 실측 한도 바닥글 2줄 짝(빈 입력창 아래). 해제 시각은 앞뒤 빈칸을 빼고 40자까지다
+// (빈칸까지 세면 긴 빈칸에서 제곱 시간이 든다). 시각 자리에 빈칸만 둘 이상 있는 줄도 예전처럼 받는다.
+const CLAUDE_LIMIT_FOOTER = new RegExp("^\\s*⚠\\s+Usage limit reached\\s+·\\s+limit resets\\s+"
+  + "(?:[^\\s·()](?:[^·()]{0,38}[^\\s·()])?\\s*|(?<=\\s\\s))$", "u");
 const CLAUDE_CONTINUING_FOOTER = /^\s*Continuing automatically (?:at \S.{0,40}|shortly)\s*·\s*Esc to cancel\b/iu;
 // 말줄임표 앞 낱말이 둘 이상인 Claude 진행 줄: `✢ Compacting conversation… (12s · ↓ 0 tokens)`. 네 곳(이 파일, watch-status-line·
 // choice-dialog·watch-tool-timeout)이 한 낱말 식에 더해 같이 쓴다. 근거는 저장소 표본 한 줄(tests/supervisor-health.test.mjs)이고

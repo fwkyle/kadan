@@ -68,7 +68,7 @@ export function createWatchLedgerView(metrics = null) {
   let state = null, resetPending = false;
   const projector = domainProjector(null);
   const view = (store, info, {restart = null, start = previous => previous, step = acc => acc} = {}) => {
-    if (store && store.scope !== '') throw new Error('감시 사건은 원문 조회 영역이 필요합니다');
+    if (store && store.viewDomain !== '') throw new Error('감시 사건은 원문 조회 영역이 필요합니다');
     const counts = store?.prepare("SELECT value FROM meta WHERE key='counts'").get()?.value;
     const total = counts ? JSON.parse(counts)['']?.total ?? 0 : 0;
     const previous = !restart && state?.generation === info.generation && state.position <= info.position ? state : null;

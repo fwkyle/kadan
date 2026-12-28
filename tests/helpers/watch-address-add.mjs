@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createDatabase, writeStorageMarker, appendStream} from '../../src/storage.mjs';
 import {appendLedger} from '../../src/ledger.mjs';
+import {mailScopeOf} from '../../src/mail-view-store.mjs';
 import {ledgerViewPath} from '../../src/ledger-view-store.mjs';
 import {createWatchMailReader} from '../../src/watch-mail-reader.mjs';
 import {createWatchReplayMetrics} from '../../src/watch-replay-metrics.mjs';
@@ -55,14 +56,16 @@ export function capture(home) {
     const rows = {};
     for (const table of tables) {
       const cols = db.prepare(`PRAGMA table_info(${table})`).all();
-      const where = cols.some(col => col.name === 'domain') ? " WHERE domain='watch'" : '';
+      const where = cols.some(col => col.name === 'domain') ? ' WHERE domain=?' : '';
       const order = cols.filter(col => col.pk).sort((a, b) => a.pk - b.pk).map(col => col.name).join(',');
-      rows[table] = db.prepare(`SELECT * FROM ${table}${where} ORDER BY ${order}`).all();
+      rows[table] = db.prepare(`SELECT * FROM ${table}${where} ORDER BY ${order}`)
+        .all(...(where ? [table.startsWith('mail_') ? mailScopeOf('watch') : 'watch'] : []));
     }
     const meta = {};
     for (const table of ['watch_mail_projection', 'mail_view_meta', 'watch_role_meta', 'watch_work_meta']) {
-      const where = table === 'mail_view_meta' ? "domain='watch'" : 'id=1';
-      meta[table] = JSON.parse(db.prepare(`SELECT value FROM ${table} WHERE ${where}`).get().value);
+      const where = table === 'mail_view_meta' ? 'domain=?' : 'id=1';
+      meta[table] = JSON.parse(db.prepare(`SELECT value FROM ${table} WHERE ${where}`)
+        .get(...(table === 'mail_view_meta' ? [mailScopeOf('watch')] : [])).value);
     }
     return {rows, meta};
   } finally { db.close(); }

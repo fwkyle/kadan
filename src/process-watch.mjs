@@ -50,17 +50,19 @@ export function kindOf(name) {
 }
 
 // Linux의 Node 24는 comm이 node가 아니라 주 스레드 이름(MainThread, 뒤 버전은 node-MainThread)으로 나온다.
-// 다른 프로그램도 같은 스레드 이름을 쓸 수 있어 실행 파일 이름이 node일 때만 node로 본다. 명령줄 인자는 읽지 않는다.
+// 다른 프로그램도 같은 스레드 이름을 쓸 수 있어 실행 파일 이름이 node(Debian·Ubuntu 패키지는 nodejs)일 때만 node로 본다.
+// 명령줄 인자는 읽지 않는다.
 // 실행 파일을 못 읽으면(끝난 프로세스·권한) 이름에 node가 적힌 것만 node로 본다.
 // 이 데이터가 10배면? 링크 읽기는 MainThread 행 수만큼이다(다른 행은 읽지 않는다).
 const NODE_THREADS = ["MainThread", "node-MainThread"];
+const NODE_EXES = ["node", "nodejs"];
 const readProcExe = (pid) => readlinkSync(`/proc/${pid}/exe`);
 
 function isNodeThread(name, pid, readExe) {
   if (!NODE_THREADS.includes(name)) return false;
   try {
     // 실행 중에 파일이 바뀌거나 지워지면 커널이 경로 끝에 " (deleted)"를 붙인다.
-    return baseName(readExe(pid).replace(/ \(deleted\)$/, "")) === "node";
+    return NODE_EXES.includes(baseName(readExe(pid).replace(/ \(deleted\)$/, "")));
   } catch {
     return name === "node-MainThread";
   }

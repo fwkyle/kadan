@@ -503,6 +503,22 @@ test('12-27 F03 Linux에서 MainThread로 나온 Node 프로세스를 node로 �
   }
 });
 
+// Debian·Ubuntu 패키지의 실행 파일 이름은 nodejs다(KDN-TODO-1062).
+test('Linux에서 실행 파일 이름이 nodejs인 MainThread도 node로 센다(bun·deno는 아니다)', () => {
+  for (const exe of ['/usr/bin/nodejs', '/usr/bin/nodejs (deleted)']) {
+    const snapshot = collectThreads(['MainThread', 'node-MainThread'], linux(exe));
+    assert.equal(snapshot.kinds.node, 2, exe);
+    assert.deepEqual(snapshot.sessions[0].big.map(proc => proc.name).sort(), ['bash', 'node', 'node'], exe);
+  }
+  for (const exe of ['/usr/bin/bun', '/usr/bin/deno', '/usr/bin/nodejs18', '/usr/bin/nodejs-doc',
+    '/usr/lib/nodejs/other']) {
+    const {kinds} = collectThreads(['MainThread', 'node-MainThread'], linux(exe));
+    assert.deepEqual([kinds.node, kinds['기타']], [0, 3], exe); // tmux 하나 + 두 행
+  }
+  const mac = collectThreads(['MainThread', 'node-MainThread'], {platform: 'darwin', readExe: () => '/usr/bin/nodejs'});
+  assert.deepEqual([mac.kinds.node, mac.kinds['기타']], [0, 3]);
+});
+
 test('12-27 F03 node가 아닌 프로그램의 MainThread는 node로 세지 않는다', () => {
   for (const exe of ['/usr/bin/python3.14', '/opt/app/node/bin/other', '/opt/nodemon'])
     assert.equal(collectThreads(['MainThread', 'node-MainThread'], linux(exe)).kinds.node, 0, exe);

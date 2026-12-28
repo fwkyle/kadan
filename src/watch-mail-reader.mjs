@@ -85,7 +85,7 @@ export function createWatchMailReader(home, readEntries = null,
     const revision = projected?.info.generation ?? null, before = ledger.peek()?.extra ?? null;
     // 주소 해석기와 소속 조회는 새 사건이 있을 때만 만든다(변화 없는 주기에 카드 수만큼 일하지 않는다).
     let identity = null, member = null;
-    const led = ledger(raw.store?.viewStore ?? null, raw.info, {
+    const led = ledger(raw.store, raw.info, {
       // 감시 투영이 다시 만들어졌으면(주소 충돌 등) 주소 해석 뒤 상태를 이어 쓸 수 없다. 처음부터 다시 접는다.
       restart: before && before.revision !== revision ? 'reset' : null,
       start: previous => previous
@@ -142,14 +142,14 @@ export function createWatchMailReader(home, readEntries = null,
           const projectedBounds = led && projected &&
             capturedBounds(projected, last?.projectedBounds, last?.projectedKey);
           const roleState = !readEntries && projected &&
-            applyWatchRoleState(home, projected.store?.viewStore, projected.info, cards, metrics);
+            applyWatchRoleState(home, projected.store, projected.info, cards, metrics);
           const roleStateKey = roleState &&
             JSON.stringify([roleState.generation, roleState.revision, roleState.stateVersion]);
           const roleFacts = roleStateKey && last?.roleStateKey === roleStateKey &&
             last.cards === cards && sameRoleCards(last.roleFacts, cards) ? last.roleFacts :
             roleState && !roleState.legacyRequired ? captureWatchRoleState(projected.store, cards) : null;
           const state = !readEntries && projected &&
-            applyWatchWorkState(home, projected.store?.viewStore, projected.info, cards, metrics);
+            applyWatchWorkState(home, projected.store, projected.info, cards, metrics);
           const factsKey = state && JSON.stringify([state.generation, state.revision, state.stateVersion]);
           const scopeFacts = factsKey && last?.factsKey === factsKey &&
             last.cards === cards && last.works === works && sameWatchCards(last.scopeFacts, cards) ? last.scopeFacts :
@@ -304,7 +304,7 @@ export function createWatchMailReader(home, readEntries = null,
         // 저렴한 대조: 행 수와 기록된 계수. 상태 행 유실을 매 바퀴 가까운 주기로 잡는다.
         counts: () => withWatchMailboxViews(home, ({projected, cards}) => {
           if (!projected || !cards) return null;
-          const live = applyWatchRoleState(home, projected.store?.viewStore, projected.info, cards, metrics);
+          const live = applyWatchRoleState(home, projected.store, projected.info, cards, metrics);
           const db = projected.store;
           const count = table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
           return live && {sessions: count('watch_role_sessions'), metaSessions: live.sessionCount,
@@ -312,7 +312,7 @@ export function createWatchMailReader(home, readEntries = null,
         }, readCards, metrics),
         live: () => withWatchMailboxViews(home, ({projected, cards}) => {
           if (!projected || !cards) return null;
-          const live = applyWatchRoleState(home, projected.store?.viewStore, projected.info, cards, metrics);
+          const live = applyWatchRoleState(home, projected.store, projected.info, cards, metrics);
           const meta = roleMetaOf(projected.store.db);
           return live && meta && {position: meta.position, generation: meta.generation, digest: roleStateDigest(projected.store.db, meta),
             cardsKey: JSON.stringify(cards.map(card => [card.key, card.id])), cards};

@@ -13,7 +13,7 @@ import { CONTROL_SEQUENCES, hasTrustPrompt, hasAgyTrustPrompt } from "./floor-tm
 
 const FENCE = /^\s*(```|~~~)/u;
 const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/u;
-const MARK = /^(\s*)([❯❭›>])\s+(\S.*?)\s*$/u;
+const MARK = /^(\s*)([❯❭›>])\s+(\S.*?)(?<=\S)\s*$/u;
 // 일하는 중 표시가 창 덩어리 안에 있으면 선택 창이 아니다(일하는 화면의 목록·인용).
 const WORKING = /esc to interrupt|^\s*[✻✶✳✢✽·*⏺•]\s+\S{1,120}(?:…|\.\.\.)\s*\(|^\s*⎿\s+Running(?:…|\.\.\.)/iu;
 const isWorkingLine = (line) => WORKING.test(line) || CLAUDE_WORKING_WORDS.test(line);
@@ -29,7 +29,7 @@ export const scrubAccount = (text) => String(text ?? "").replace(EMAIL, "<계정
 
 function screenLines(screen) {
   if (typeof screen !== "string") return [];
-  const lines = screen.replace(CONTROL_SEQUENCES, "").split("\n").map((line) => line.replace(/\s+$/u, ""));
+  const lines = screen.replace(CONTROL_SEQUENCES, "").split("\n").map((line) => line.trimEnd());
   while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   return lines;
 }
