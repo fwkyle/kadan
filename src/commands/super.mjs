@@ -113,11 +113,12 @@ export function planSuper({ cwd, home, entries, alive, livePid = () => null, roo
 const roleOfStart = start => start.role ?? String(start.session).replace(/^kadan-/, "");
 
 export function cmdSuper(argv, flags, deps = {}) {
-  const { start = cmdStart, attach = cmdAttach, alive = name => floor.alive(name), livePid = name => floor.pid(name), cwd = process.cwd(),
-    home = ledgerHome(), entries = readLedger(home), rootOf = gitRootOf } = deps;
   // 받는 옵션은 `--as 실행기:모델[:강도]`(그날만 다른 모델로 띄우기)와 그 이유 `--reason`뿐이다. --reason만 단독으로는 받지 않는다.
+  // 잘못 친 호출은 원장을 읽기 전에 거절한다(아래 기본값이 원장 전체를 읽는다).
   const unknown = Object.keys(flags).filter(name => name !== "as" && name !== "reason");
   if (argv.length > 0 || unknown.length > 0 || (flags.reason !== undefined && flags.as === undefined)) die(SUPER_USAGE, 2);
+  const { start = cmdStart, attach = cmdAttach, alive = name => floor.alive(name), livePid = name => floor.pid(name), cwd = process.cwd(),
+    home = ledgerHome(), entries = readLedger(home), rootOf = gitRootOf } = deps;
   const plan = planSuper({ cwd, home, entries, alive, livePid, rootOf });
   // 살아 있는 슈퍼감독은 바꾸지 않는다: --as는 새로 띄울 때만 쓴다(붙지도 않고 멈춘다).
   if (flags.as !== undefined && plan.action === "attach") {

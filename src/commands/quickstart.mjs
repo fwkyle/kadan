@@ -426,7 +426,7 @@ export function cmdTake(argv, flags, {stopRole = null} = {}) {
 }
 
 // 로그인 때와 60초마다 `kadan up --hidden --auto`를 창 없이 실행하는 macOS LaunchAgent(2026-10-06 [kyle], 주기는 2026-10-16). KeepAlive는 쓰지 않는다.
-export function cmdAutostart(argv, flags) {
+export function cmdAutostart(argv, flags = {}) {
   if (flags.help) return console.log(AUTOSTART_USAGE);
   if (process.platform !== "darwin") die("autostart는 macOS LaunchAgent용이다");
   try {

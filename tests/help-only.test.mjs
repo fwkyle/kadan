@@ -8,6 +8,13 @@ import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
 import {appendLedger, ledgerHome, readLedger, readMailBody} from '../src/ledger.mjs';
 import {CONDUCTOR_USAGE} from '../src/commands/conductor.mjs';
+import {cmdSend, cmdMail, cmdDispatch} from '../src/commands/send.mjs';
+import {cmdAutostart} from '../src/commands/quickstart.mjs';
+import {cmdStopHook} from '../src/commands/stop-hook.mjs';
+import {cmdSecrets} from '../src/commands/secrets.mjs';
+import {cmdNotify} from '../src/commands/notify.mjs';
+import {cmdDiscord} from '../src/commands/discord.mjs';
+import {recoveryCommand} from '../src/recovery.mjs';
 
 // start·done·plan·wait에 --help를 붙이면 사용법만 보이고 아무것도 하지 않는다(12-27 F06: 역할이 실제로 뜨고 완료가 확정됐다).
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
@@ -129,7 +136,7 @@ function assertHelpOnly(result, before, usage, label) {
 
 const SECRETS = /^사용법: kadan secrets show /;
 const NOTIFY = /^사용법: kadan notify show /;
-const STOP_HOOK = /^kadan stop-hook claude-settings \| status /;
+const STOP_HOOK = /^사용법: kadan stop-hook claude-settings \| status /;
 const AUTOSTART = /^사용법: kadan autostart show\|status\|install\|remove$/m;
 const RECOVERY = /^사용법: kadan recovery inspect\|restore\|report /;
 const CONDUCTOR = new RegExp(`^${CONDUCTOR_USAGE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n$`);
@@ -202,14 +209,14 @@ for (const args of [['send', '도움말 시험 본문'], ['thread', '33', '--arc
       const label = `kadan discord ${argv.join(' ')}`;
       const result = await call(['discord', ...argv]);
       assert.deepEqual(hits, [], `${label}: 디스코드로 요청이 나갔다`);
-      assertHelpOnly(result, before, /^usage: kadan discord watch /, label);
+      assertHelpOnly(result, before, /^사용법: kadan discord watch /, label);
     }
   }));
 }
 
 test('비밀 파일이 없어도 kadan discord --help는 사용법을 낸다', () => {
   const none = {KADAN_SECRET_DISCORD_FILE: path.join(home, '없음.env'), KADAN_SECRET_DISCORD_BOT_FILE: path.join(home, '없음.env')};
-  assertHelpOnly(runWith(['discord', '--help'], none), state(), /^usage: kadan discord watch /, 'kadan discord --help');
+  assertHelpOnly(runWith(['discord', '--help'], none), state(), /^사용법: kadan discord watch /, 'kadan discord --help');
 });
 
 test('사용법 글은 인자 없이 칠 때 나오던 글과 같다', () => {
@@ -270,4 +277,121 @@ test('--help가 없으면 나머지 명령은 전처럼 실행된다', () => {
   assert.match(runWith(['recovery', 'restore']).stdout, /"ok":false.*카단 복원 역할 주소가 필요합니다/);
   assert.match(runWith(['restore']).stderr, /restore는 KADAN_WINDOW=rottie에서만 쓴다/);
   assert.match(runWith(['attach', 'h-없음']).stderr, /세션 없음: kadan-h-없음/);
+});
+
+// ---------- 쓰기 검사(assertWritable)를 지나는 명령(TODO-1075) ----------
+// 위 시험들의 홈에는 저장소가 이미 있어 "새로 만들었다"가 드러나지 않는다. 여기서는 부를 때마다 아직 없는 홈을 준다.
+const FRESH_CASES = [
+  {args: ['mail'], usage: /^사용법: kadan mail <역할> /},
+  {args: ['mail', '비서', '도움말 시험 본문', '--expect-reply'], usage: /^사용법: kadan mail <역할> /},
+  {args: ['dispatch'], usage: /^사용법: kadan dispatch <역할> /},
+  {args: ['dispatch', 'h-작업자', '--task', 'card-h', '지시'], usage: /^사용법: kadan dispatch <역할> /},
+  {args: ['init', '--runner', 'codex'], usage: /^사용법: kadan init /},
+  {args: ['up', '--hidden'], usage: /^사용법: kadan up /},
+  {args: ['up', '--auto'], usage: /^사용법: kadan up /},
+  {args: ['card'], usage: /^"kadan card list \| show /},
+  {args: ['card', 'create', 'r/c'], usage: /^"kadan card list \| show /},
+  {args: ['decision'], usage: /^"kadan decision request /},
+  {args: ['decision', 'request', 'r/c'], usage: /^"kadan decision request /},
+  {args: ['swap'], usage: /\nkadan swap <선임> /},
+  {args: ['swap', 'accept', 'x'], usage: /\nkadan swap <선임> /},
+  {args: ['handover', 'h-선임', '--to', 'h-후임', '--at-boundary'], usage: /\nkadan swap <선임> /},
+  {args: ['refresh', 'accept', 'x'], usage: /\nkadan swap <선임> /},
+  {args: ['claude', 'refresh', '--yes'], usage: /^사용법: kadan claude refresh /},
+];
+let freshCount = 0;
+for (const {args, usage} of FRESH_CASES) {
+  test(`새 홈에서 kadan ${args.join(' ')} --help는 저장소를 만들지 않고, 쓰기 제한 중에도 사용법을 낸다`, () => {
+    const [command, ...rest] = args;
+    for (const argv of [[...rest, '--help'], ['--help', ...rest]]) {
+      const label = `kadan ${command} ${argv.join(' ')}`;
+      const fresh = path.join(home, `fresh-${++freshCount}`);
+      const check = result => {
+        assert.deepEqual([result.status, result.stderr], [0, ''], label);
+        assert.match(result.stdout, usage, label);
+      };
+      const sessions = state().sessions;
+      check(runWith([command, ...argv], {KADAN_HOME: fresh, HOME: userHome}));
+      assert.equal(fs.existsSync(fresh), false, `${label}: 홈을 만들었다`);
+      assert.equal(state().sessions, sessions, `${label}: 세션이 바뀌었다`);
+      // 저장 전환 중(쓰기 제한) 표시가 있는 홈: 전에는 사용법 대신 거절됐다.
+      fs.mkdirSync(fresh);
+      fs.writeFileSync(path.join(fresh, 'storage-paused.json'), '{}');
+      check(runWith([command, ...argv], {KADAN_HOME: fresh, HOME: userHome}));
+      assert.deepEqual(fs.readdirSync(fresh), ['storage-paused.json'], label);
+    }
+  });
+}
+
+test('--help가 없으면 같은 명령은 전처럼 쓰기 검사를 지난다', () => {
+  const paused = path.join(home, 'paused');
+  fs.mkdirSync(paused);
+  fs.writeFileSync(path.join(paused, 'storage-paused.json'), '{}');
+  for (const args of [['mail', '비서', '본문'], ['mail', '비서', '--', '--help'], ['mail', '비서', '-h'], ['dispatch', 'h-작업자', '--task', 'c', '지시'],
+    ['init'], ['up'], ['card', 'create', 'r/c'], ['decision', 'request', 'r/c'], ['swap', 'accept', 'x'], ['refresh', 'accept', 'x'],
+    ['claude', 'refresh', '--yes']]) {
+    const result = runWith(args, {KADAN_HOME: paused, HOME: userHome});
+    assert.equal(result.status, 1, args.join(' '));
+    assert.match(result.stderr, /저장 전환 중: 쓰기와 외부 실행이 중지되었습니다/, args.join(' '));
+  }
+  // 읽기 하위 명령은 새 홈에서도 전처럼 저장소를 만들지 않고 읽는다.
+  const fresh = path.join(home, 'fresh-read');
+  for (const args of [['card', 'list'], ['decision', 'list'], ['work', 'list']]) {
+    assert.equal(runWith(args, {KADAN_HOME: fresh}).status, 0, args.join(' '));
+    assert.equal(fs.existsSync(path.join(fresh, 'kadan.sqlite')), false, args.join(' '));
+  }
+});
+
+// ---------- CLI 밖에서 함수를 직접 부를 때(TODO-1073) ----------
+// process.exit·출력을 가로채고 HOME을 격리 홈 안으로 바꾼 채 부른다. 돌려주는 값은 출력 줄과 종료 코드다.
+async function direct(work) {
+  const keep = {exit: process.exit, log: console.log, error: console.error, HOME: process.env.HOME, exitCode: process.exitCode};
+  const lines = [];
+  let exit = null;
+  process.exit = code => { throw Object.assign(new Error('종료'), {exit: code}); };
+  console.log = console.error = line => lines.push(line);
+  process.env.HOME = userHome;
+  try { await work(); } catch (error) {
+    if (error.exit === undefined) throw error;
+    exit = error.exit;
+  } finally {
+    Object.assign(process, {exit: keep.exit, exitCode: keep.exitCode});
+    Object.assign(console, {log: keep.log, error: keep.error});
+    process.env.HOME = keep.HOME;
+  }
+  return {lines, exit};
+}
+
+test('명령 함수를 flags 없이 직접 불러도 TypeError가 아니라 평소 거절·사용법으로 끝난다', async () => {
+  const before = state();
+  const none = {KADAN_SECRET_DISCORD_FILE: path.join(home, '없음.env'), KADAN_SECRET_DISCORD_BOT_FILE: path.join(home, '없음.env')};
+  for (const [name, call, expected] of [
+    ['cmdAutostart', () => cmdAutostart([]), mac ? /^오류: 사용법: kadan autostart / : /macOS/],
+    ['cmdStopHook', () => cmdStopHook([]), /^오류: 사용법: kadan stop-hook /],
+    ['cmdSecrets', () => cmdSecrets([]), /^오류: 사용법: kadan secrets /],
+    ['cmdNotify', () => cmdNotify([]), /^오류: 사용법: kadan notify /],
+    ['cmdDiscord', () => cmdDiscord([], undefined, {env: none}), /^오류: /],
+    ['recoveryCommand', () => recoveryCommand([]), /recovery inspect\|restore\|report가 필요합니다/],
+    ['cmdSend', () => cmdSend([]), /^오류: 사용법: kadan send /],
+    ['cmdMail', () => cmdMail([]), /^오류: 사용법: kadan mail /],
+    ['cmdDispatch', () => cmdDispatch([]), /^오류: 사용법: kadan dispatch /],
+  ]) {
+    const {lines} = await direct(call);
+    assert.equal(lines.length, 1, name);
+    assert.match(lines[0], expected, name);
+  }
+  assert.deepEqual(state(), before);
+});
+
+test('cmdSend·cmdMail·cmdDispatch를 {help: true}로 직접 불러도 우편을 저장하지 않고 사용법만 낸다', async () => {
+  const before = state();
+  for (const [name, fn] of [['send', cmdSend], ['mail', cmdMail], ['dispatch', cmdDispatch]]) {
+    for (const argv of [['비서', '도움말 시험 본문'], []]) {
+      const {lines, exit} = await direct(() => fn(argv, {help: true}));
+      assert.deepEqual(state(), before, `${name}: 우편이 저장됐다`);
+      assert.equal(exit, null, name);
+      assert.equal(lines.length, 1, name);
+      assert.match(lines[0], new RegExp(`^사용법: kadan ${name} <역할> `), name);
+    }
+  }
 });
