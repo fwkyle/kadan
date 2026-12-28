@@ -49,14 +49,17 @@ export const proceedNoticeMessage = (decision, clock) =>
 // 그 뒤에는 메모리 집합만 본다(주기마다 원장을 훑지 않는다). 후보가 없으면 아무것도 하지 않는다.
 // proceedable은 주기가 이미 만든 목록(열린·진행 기록 전·자격 있음)이고 ap는 이번 주기의 Autopilot 스냅샷이다.
 // 전송 전 거절(delivery not-sent: 세션 없음·PID 다름 등)은 거둠 기록을 남긴 뒤에만 다시 보낸다. 보냈거나(sent) 모르면(unknown·표시 없음) 1회로 친다.
+// 사람 입력 보류로 거둔 역할은 state.holding에 적어 두고, 다음 주기부터 보내기 전에 창을 먼저 본다(hold: 역할 → 막힌 사유 또는 null).
+// 아직 막혔으면 보내지도 적지도 않는다. 순회가 10배여도 원장은 늘지 않고, 기억은 막힌 역할 수만큼이다(재시작하면 다시 2줄 남는다).
 // 받는 쪽은 요청한 역할 하나. 관계표에 없거나 세션이 죽어 있거나 생존을 모르면 보내지 않고 기록도 남기지 않는다(다음 주기에 다시 본다).
 export function runProceedNotices({proceedable, ap, parents, liveSessions, entries, state, send, record, clock,
-  now = Date.now(), pendingHeld = []}) {
+  now = Date.now(), pendingHeld = [], hold = null}) {
   const result = {sent: 0, held: 0, failed: 0, skipped: 0};
   if (!proceedable?.length || !ap?.startedAt || !liveSessions) return result;
   // 읽기가 성공한 뒤에만 복원했다고 표시한다. 실패하면 던지고 다음 주기에 다시 읽는다(빈 집합으로 굳으면 또 보낸다).
   if (!state.seeded) { Object.assign(state, restoreNotices(entries, now)); state.seeded = true; }
   state.misses ??= new Map(); // misses 없이 직접 부르는 호출도 받는다
+  state.holding ??= new Set();
   for (const rec of pendingHeld.splice(0)) {
     try { record(rec); } catch { pendingHeld.push(rec); continue; }
     if (rec.notSent) for (const key of rec.noticeKeys) state.keys.delete(key);
@@ -65,6 +68,10 @@ export function runProceedNotices({proceedable, ap, parents, liveSessions, entri
     const key = proceedNoticeKey(decision, ap), role = decision.requestedBy;
     if (state.keys.has(key) || resting(state.misses.get(key), now)) continue;
     if (typeof role !== 'string' || !parents?.has(role) || !liveSessions.has(`kadan-${role}`)) { result.skipped++; continue; }
+    if (state.holding.has(role)) {
+      if (hold?.(role)) { result.skipped++; continue; }
+      state.holding.delete(role);
+    }
     const base = {
       kind: 'alert', by: 'watch', source: 'proceed-notice', alertKind: PROCEED_NOTICE_KIND, level: 'INFO',
       recipient: role, noticeKeys: [key], decisionId: decision.id, resolved: true,
@@ -75,6 +82,7 @@ export function runProceedNotices({proceedable, ap, parents, liveSessions, entri
     try { send(role, proceedNoticeMessage(decision, clock)); result.sent++; }
     catch (error) {
       if (isNotificationHold(error)) {
+        state.holding.add(role);
         state.keys.delete(key);
         const rec = {...base, delivered: false, held: true, reason: '알림 보류'};
         try { record(rec); result.held++; } catch { pendingHeld.push(rec); result.failed++; }

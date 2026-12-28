@@ -2,8 +2,12 @@ import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runWatch} from './helpers/watch-runner.mjs';
+import {runWatch as runRealWatch} from '../src/watch-runner.mjs';
 import {runProceedNotices, proceedNoticedKeys, PROCEED_NOTICE_KIND} from '../src/watch-proceed-notice.mjs';
 import {createWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
+import {createWatchSenders} from '../src/commands/watch.mjs';
+import {NotifyHoldTracker, NOTIFY_FORCE_AT} from '../src/watch-notify-hold.mjs';
+import {MULTI_CHOICE} from './fixtures/question-dialog-screens.mjs';
 
 // 자격이 생긴 순간의 본인 안내: 실제 감시 주기(runWatch)를 가짜 시계·가짜 전달로 돈다. 운영 홈·tmux·디코에 닿지 않는다.
 const MIN = 60_000;
@@ -233,4 +237,67 @@ test('misses가 없는 상태를 직접 넘겨도 던지지 않고, 전송 전 �
   for (let i = 0; i < 10; i++) step(i, () => { calls++; throw refusal('KADAN_SESSION_MISSING'); });
   assert.deepEqual([calls, rows.length], [3, 6]);
   assert.equal(step(2 + DAY / MIN, () => {}).sent, 1, '마지막 실패 뒤 하루가 지나면 다시 간다');
+});
+
+// --- 막힌 창 앞에서 원장이 늘지 않는다 (KDN-TODO-1082) ---
+// 전송 묶음은 운영과 같은 createWatchSenders이고, 바닥·붙여넣기·시계만 가짜다. 1주기 = 1분.
+// blockAt(분) → {trust, code} 붙여넣기 직전에 거절되는 창 / {hold, forceable} 입력 보호 / null 열린 창.
+function heldWorld({decisions = [decision()], blockAt, superWindow = false}) {
+  const starts = [{...startOf(REQ, 1), ...(superWindow ? {roleProfile: 'super'} : {})}, startOf(UP, 2)];
+  const w = {minute: 0, entries: [...starts], pasted: []};
+  const IDLE = '⏺ 끝\n\n❯ \n', now = () => T0 + (60 + w.minute) * MIN;
+  const state = session => (session === `kadan-${REQ}` ? blockAt(w.minute) : null) ?? {};
+  const floor = {name: 'fake', alive: () => true, list: () => starts.map(s => ({session: s.session, pid: s.panePid})), read: () => IDLE,
+    notificationHold: (session, guard) => {
+      const {hold, forceable} = state(session);
+      return hold && !(guard.force && forceable) ? {code: hold, message: '미룸'} : null;
+    }};
+  const send = ({session, message, notificationGuard}) => {
+    const code = state(session).code ?? floor.notificationHold(session, notificationGuard)?.code;
+    if (code) throw refusal(code);
+    if (/대기 시간이 지났습니다/.test(message)) w.pasted.push(w.minute);
+    return {};
+  };
+  // until 분까지 돌고 끈다. 다시 부르면 같은 원장으로 재시작한 것이다.
+  w.run = async until => {
+    const controller = new AbortController(), tracker = w.tracker = new NotifyHoldTracker();
+    const senders = createWatchSenders(() => w.entries, {selectedFloor: floor, tracker, send, readTrust: session => state(session).trust ?? IDLE});
+    await runRealWatch({signal: controller.signal, intervalMs: MIN, stallN: 100, stallAfterMs: DAY, idleMs: DAY,
+      parents, routes: new Map(), superRole: UP, now, floor, holdTracker: tracker, ...senders,
+      readEntries: () => w.entries, readCards: () => [], readWorks: () => [], readDecisions: () => decisions, readAutopilotWingman: () => apOf(),
+      record: e => w.entries.push({...e, t: new Date(now()).toISOString()}), print: () => {}, spawn: () => ({status: 0, stdout: ''}),
+      sleep: async () => { if (++w.minute >= until) controller.abort(); }});
+  };
+  w.rows = () => noticeRecords(w.entries).map(r => (r.attempt ? '시도' : r.held ? '보류' : r.delivered ? '전달' : '실패'));
+  return w;
+}
+const QUESTION = {trust: MULTI_CHOICE, code: 'KADAN_QUESTION_DIALOG'};
+
+for (const [name, block, options] of [['질문 창', QUESTION, {}],
+  ['강제 차례에도 막히는 슈퍼감독 창의 사람 입력', {hold: 'KADAN_HUMAN_ACTIVE'}, {superWindow: true}]]) {
+  test(`KDN-TODO-1082: 보류가 이어져도 처음 2줄만 남고, 풀리면 그 순회에 한 번 간다: ${name}`, async () => {
+    let open = false;
+    const w = heldWorld({...options, blockAt: () => (open ? null : block)});
+    await w.run(40);
+    assert.deepEqual([w.rows(), w.pasted], [['시도', '보류'], []]);
+    assert.ok(w.tracker.streaks.get(REQ).count >= NOTIFY_FORCE_AT, '밀림 횟수는 그대로 센다(알림밀림·강제 넣기가 이 값을 본다)');
+    await w.run(60);
+    assert.deepEqual(w.rows(), ['시도', '보류', '시도', '보류'], '재시작하면 기억이 없어 한 번만 더 남는다');
+    open = true;
+    await w.run(65);
+    assert.deepEqual([w.rows().slice(4), w.pasted], [['시도', '전달'], [60]]);
+  });
+}
+
+test('KDN-TODO-1082: 같은 감독의 결정이 여럿이어도 보류 중 원장은 늘지 않고, 풀리면 결정마다 한 번 간다', async () => {
+  const w = heldWorld({decisions: ['a', 'b', 'c'].map(id => decision({id})), blockAt: minute => (minute < 20 ? QUESTION : null)});
+  await w.run(25);
+  assert.deepEqual(w.rows(), ['시도', '보류', ...Array(3).fill(['시도', '전달']).flat()]);
+  assert.deepEqual(w.pasted, [20, 20, 20]);
+});
+
+test('KDN-TODO-1082: 일반 감독 창의 사람 입력은 지금처럼 5번 밀린 다음 순회에 넣는다', async () => {
+  const w = heldWorld({blockAt: () => ({hold: 'KADAN_HUMAN_ACTIVE', forceable: true})});
+  await w.run(12);
+  assert.deepEqual([w.rows(), w.pasted], [['시도', '보류', '시도', '전달'], [NOTIFY_FORCE_AT]]);
 });
