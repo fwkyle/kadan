@@ -67,7 +67,8 @@
 | 되살리기 횟수 창 | 1시간 | `revive.mjs:14` | 창 안 되살림 횟수 상한(`REVIVE_CAP` 3) |
 | 설명 AI 미확정 유예 | 10분 | `explain-events.mjs:9` | 위 '설명 AI 막힘 사건'(실행 이력 '완료 미확인' 표시와 무관) |
 | 경보 중복 제거 | 10분 | `user-notify.mjs:22` | 같은 경보 반복 억제 |
-| 오래된 알림 재안내 | 10분 | `watch-stale-notice.mjs:9` | 재안내 간격 |
+| 오래된 미확정 재안내 훑기 | 10분 | `watch-stale-notice.mjs` `STALE_NOTICE_EVERY_MS` | 훑는 간격. 안내 자체는 실행당 평생 1회다 |
+| 오래된 미확정 재안내 다시 시도 | 3회, 그 뒤 24시간 | `watch-stale-notice.mjs` `MISS_LIMIT`·`MISS_RETRY_MS` | 보내지 않은 것이 확실한 실패(`not-sent`)를 다시 시도하는 상한. 3회까지는 훑을 때마다, 그 뒤로는 마지막 실패에서 24시간이 지나야 한 번씩(훑을 때마다 원장에 2줄씩 쌓이지 않게). 보냈거나 불명확하면 다시 보내지 않는다 |
 | 배정만 되고 전달 안 됨 | 5분 | `watch-not-sent-notice.mjs` `NOT_SENT_MS` | assigned 뒤(배정 뒤에 끝난 시각 대기가 있으면 그 끝부터) send 없이 넘기는 시간. 매 순회 훑는다([근거](#배정만-되고-전달-안-됨-5분의-근거)) |
 | 정기 대조 다시 돌리기(보류 중) | 10분 | `watch-sweep-policy.mjs` `FULL_COOLDOWN_MS` | 자동 행동 보류는 전체 대조 일치로만 풀린다. 보류 중에는 마지막 전체 대조 뒤 이만큼 지나면 다시 돌린다(2026-12-22). 가벼운 대조가 어긋났을 때 전체 대조를 다시 돌리는 간격으로 이미 쓰던 값이라 새 숫자를 만들지 않았다. 전체 대조 한 번은 재확인에서 약 13.66초였다. 보류가 없으면 6시간(`DEFAULT_FULL_INTERVAL_MS`, `watch-sweep-run.mjs`) |
 | 감시 조회 캐시 읽기 잠금 대기 | 15초 | `watch-ledger-query.mjs` `WATCH_QUERY_BUSY_MS` | 다른 프로세스가 조회 캐시를 여닫는 짧은 잠금을 기다린다. 쓰는 쪽(`ledger-view-store.mjs` `openLedgerView`)과 같은 값([최악 지연](#감시-조회-캐시-읽기-잠금-대기-15초의-최악-지연)) |

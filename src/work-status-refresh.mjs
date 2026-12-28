@@ -16,7 +16,9 @@ export function refreshWorkStatusInBackground(home, work,
   if (env.KADAN_NOTIFY === 'off') return;
   // 오류 객체의 문구에는 명령줄이 들어 있어 쓰지 않는다.
   const report = (why, detail = '') => {
-    const reason = scrubSecrets(detail).split(home).join('[홈]').trim().split('\n').at(-1).slice(0, 200);
+    const text = scrubSecrets(detail);
+    // 빈 홈으로 나누면 글자마다 [홈]이 낀다.
+    const reason = (home ? text.split(home).join('[홈]') : text).trim().split('\n').at(-1).slice(0, 200);
     log(`업무 글 상태 갱신 실패(${work}): ${why}${reason ? ` — ${reason}` : ''}`);
   };
   try {

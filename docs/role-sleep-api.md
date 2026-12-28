@@ -108,8 +108,23 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | `children` | 객체 | 관계표에서 이 역할 아래의 모든 역할(직속이 아닌 것 포함) 수 `{total, live, sleeping}`. 각 수는 수 \| `null` |
 | `unreadMail` | 수 \| `null` | 이 역할 앞으로 보관된 채 아직 읽지 않은 우편 수 |
 | `waitingQuestions` | 수 \| `null` | 이 역할이 답해야 하는 열린 질문 수(답을 요청한 발령은 세지 않는다) |
-| `heldWorks` | 배열 | 재울 때 보류로 돌린 업무 `[{key, revision}]`(없으면 `[]`). 깨우면 그 업무만 다시 연다 |
+| `heldWorks` | 배열 | 재울 때 보류로 돌린 업무 `[{key, revision, waiting?, waitUntil?}]`(없으면 `[]`). 깨우면 그 업무만 다시 연다. 뒤의 두 칸은 [아래](#heldworks의-대기-칸) |
 | `leftoverTab` | 객체 \| `null` | 재울 때 탭 정리가 끝나지 않았으면 `{rottieTerminalId, closed, removed, error, message}`. 끝났거나 탭이 없었으면 `null` |
+
+### `heldWorks`의 대기 칸
+
+업무를 보류하면 그 업무에 적혀 있던 대기 값이 지워진다. 그래서 보류하는 순간 **유효하던 값만** 항목에 함께 싣고, 다시 열 때 되살린다.
+값이 없던 업무와 옛 기록에는 칸 자체가 없다(`null`이 아니다).
+
+| 칸 | 타입 | 뜻 |
+| --- | --- | --- |
+| `waiting` | 객체 | 기다리는 것 `{kind, label}`. `kind`는 `merge`·`deploy`·`verify`·`external`([뜻](business-work.md#기다리는-것---waiting)) |
+| `waitUntil` | 시각 | 대기 시각([뜻](business-work.md#대기-시각---wait-until)) |
+
+- 되살리는 때는 깨워서 그 업무를 다시 열 때와, 잠재움 기록에 실패해 보류를 되돌릴 때다.
+- 다시 여는 때 이미 지났거나 24시간보다 먼 `waitUntil`, 모양이 맞지 않는 값은 그 값만 버린다. 업무는 열리고 나머지 칸은 되살아난다.
+- 되살린 값의 적은 시각(`since`·`waitUntilSetAt`)은 처음 적은 시각이 아니라 다시 연 시각이다.
+- 그 사이 바뀐 업무는 열지 않으므로(`unheldSkipped`) 새로 적은 대기 값을 덮어쓰지 않는다.
 
 ### `wakeable`과 `wakeBlock`
 
@@ -316,7 +331,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | `also` | 배열 | 같이 걸린 다른 거절 `[{code, message, forceable, details}]`. 앞의 것이 `code`다 |
 | `sleptAt` | 시각 \| `null` | 잠든 시각. `handed-off`면 아직 `null`(판정 사이에 다른 요청이 먼저 재운 `already-asleep`도 `null`일 수 있다) |
 | `conversation` | 참·거짓 | 다시 열 대화 번호를 정했는가. 성공한 항목(`ok: true`)에 실린다. 번호 자체는 싣지 않는다 |
-| `heldWorks` | 배열 \| `null` | `--force`로 넘겨 보류로 돌린 업무 `[{key, revision}]`(없으면 `[]`). `already-asleep`·`recorded`는 앞선 잠재움 기록의 보류 목록. `handed-off`면 아직 몰라 `null` |
+| `heldWorks` | 배열 \| `null` | `--force`로 넘겨 보류로 돌린 업무 `[{key, revision, waiting?, waitUntil?}]`(없으면 `[]`, 뒤의 두 칸은 [2절](#heldworks의-대기-칸)). `already-asleep`·`recorded`는 앞선 잠재움 기록의 보류 목록. `handed-off`면 아직 몰라 `null` |
 | `holdSkipped` | 배열 \| `null` | 보류하지 않은 업무 `[{key, reason}]`(없으면 `[]`). `handed-off`면 `null` |
 | `warnings` | 배열 | 재우되 알릴 것 `[{code, message, …}]` |
 | `windowIncomplete` | 참·거짓 \| `null` | 탭 정리가 끝나지 않았는가(그 역할은 잠들었다). `handed-off`면 `null` |
@@ -422,7 +437,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | --- | --- | --- | --- |
 | `handoff-failed` | 재 | — | 자기 세션 끄기를 분리된 프로세스로 넘기지 못함. 바뀐 것 없음 |
 | `stop-failed` | 재 | `error` | 세션을 끄지 못함. 바뀐 것 없음 |
-| `record-failed` | 재 | 세션을 끈 뒤: `sessionStopped: true`·`heldWorks`(보류로 남은 업무)·`error`·`conversation`·`cwd`·`recover`(같은 대화로 다시 여는 명령). 이미 꺼져 있던 역할: `sessionStopped: false`·`heldWorks: []` 둘뿐 | 잠재움 기록을 못 씀 — 잠든 것으로 보이지 않는다(목록에 없다). `sessionStopped: true`면 세션은 꺼졌고, `false`면 이번 명령이 끈 것도 바꾼 것도 없다 |
+| `record-failed` | 재 | 세션을 끈 뒤: `sessionStopped: true`·`heldWorks`(보류로 남은 업무, 모양은 같다)·`error`·`conversation`·`cwd`·`recover`(같은 대화로 다시 여는 명령). 이미 꺼져 있던 역할: `sessionStopped: false`·`heldWorks: []` 둘뿐 | 잠재움 기록을 못 씀 — 잠든 것으로 보이지 않는다(목록에 없다). `sessionStopped: true`면 세션은 꺼졌고, `false`면 이번 명령이 끈 것도 바꾼 것도 없다 |
 | `record-failed` | 깨 | `sessionClosed`(닫음 `true` · 닫지 않음 `false` · 확인 못 함 `null`), `error` | 세션은 만들었는데 시작 기록을 못 씀 |
 | `start-failed` | 깨 | `error` | 새 세션을 만들지 못함 |
 | `usage` | 재·깨 | — | 인자 오류. `results` 없이 객체 하나(`kadan sleep --list`에 이름·`--force`를 같이 준 경우 포함) |
