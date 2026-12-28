@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import {registerHooks} from 'node:module';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {slotCommand} from '../src/review-slots.mjs';
@@ -244,6 +245,11 @@ const RECLAIMED = [
     w.stop('r-검수자');
     w.start('r-검수자', 43, {restartOf});
   }, PID_CHANGED],
+  ['restart된 PID의 세션은 살아 있는데 원장에는 stop이 기록됨', w => {
+    w.restart('r-검수자', 42);
+    w.stop('r-검수자');
+    w.sessions.set('kadan-r-검수자', '42');
+  }, PID_CHANGED],
   ['지금 PID가 원장의 마지막 세대와 다름', w => { w.restart('r-검수자', 42); w.sessions.set('kadan-r-검수자', '77'); }, PID_CHANGED],
   ['원장을 읽지 못함', (w, f) => {
     w.restart('r-검수자', 42);
@@ -269,6 +275,32 @@ test('원장이 없으면 PID가 바뀐 임차를 예전처럼 회수한다', as
   w.sessions.set('kadan-r-검수자', '42');
   assert.equal(fs.existsSync(path.join(f.home, 'kadan.sqlite')), false);
   assert.deepEqual((await w.acquire('card-b')).reclaimed.map(r => r.reason), [PID_CHANGED]);
+});
+
+test('세대 지문 모듈은 PID가 바뀐 임차에서만 불러온다; 불러오지 못하면 예전처럼 회수한다', async () => {
+  const f = fixture(), w = roleWorld(f);
+  let asked = 0;
+  // review-slots.mjs가 그 모듈을 부르면 세고 실패시킨다. 시험 파일이 정적으로 불러온 것에는 걸리지 않는다.
+  const hooks = registerHooks({resolve(specifier, context, next) {
+    if (!specifier.endsWith('/secretary-resume.mjs') || !context.parentURL?.endsWith('/src/review-slots.mjs')) return next(specifier, context);
+    asked++;
+    throw new Error('시험: 불러오기 실패');
+  }});
+  try {
+    w.start('r-검수자', 41);
+    const mine = await w.acquire('card-a', {role: 'r-검수자'});
+    assert.equal((await w.acquire('card-b')).slot, 'slot-2');
+    await assert.rejects(w.acquire('card-c'), e => e.exitCode === 3);
+    assert.equal('reclaimable' in (await w.slots())[0], false);
+    assert.equal((await run(f, ['deps', mine.path], {cmd: 'true'}, w.extra)).installed, true);
+    await assert.rejects(run(f, ['없는동작'], {}, w.extra), /kadan slot acquire/);
+    await run(f, ['release'], {for: 'card-b'}, w.extra);
+    assert.equal(asked, 0);
+    w.restart('r-검수자', 42);
+    assert.equal((await w.slots())[0].reclaimable, PID_CHANGED);
+    assert.ok(asked > 0);
+    await run(f, ['release', mine.path], {}, w.extra);
+  } finally { hooks.deregister(); }
 });
 
 test('restart로 이어진 임차도 시간 상한을 넘으면 회수한다', async () => {
