@@ -371,7 +371,8 @@ export function createRefreshCommand({ commandName, deps = liveRefreshDeps, hand
     if (typeof flags.manual === 'string') { argv = [flags.manual, ...argv]; flags = { ...flags, manual: true }; }
     if (flags.help) {
       log(`kadan ${commandName} [선임] [--to <후임>] [--as 실행기:모델[:강도] --reason <이유>] --at-boundary --context <절대문서> `
-        + '[--source-ended] [--manual | --wait-timeout 1800 --notify 수신자] | accept|finish|status|abort <id>');
+        + '[--source-ended] [--manual | --wait-timeout 1800 --notify 수신자] | '
+        + 'accept <id> | finish <id> [--activation-confirmed] | status <id> | abort <id> [--source-gone]');
       log(formatRefreshCompare());
       return;
     }

@@ -17,7 +17,8 @@ kadan status
 
 - `tree`에서 판별 역할과 카드 상태(보냄/done)를 읽는다.
 - `status`에서 세션 생존과 PID 일치를 읽는다.
-- watch가 떠 있어야 하는 판이면 `pgrep -x kadan-watch`로 감시 생존도 확인한다.
+- watch가 떠 있어야 하는 판이면 `pgrep -x kadan-watch`로 감시 생존도 확인한다. 이 명령은 기본 홈(`~/.kadan`)
+  감시기만 센다. 다른 홈은 `KADAN_HOME=<그 홈> kadan tree`의 `monitoring.process`로 확인한다.
 
 ## "이거 누가 시켰어?"
 
@@ -57,7 +58,7 @@ kadan status
 kadan read <조용한 역할> --lines 15
 ```
 
-- watch PID가 없으면 감시가 죽은 것이다. 현재 대시보드 운영에 필요한 기존 감시기라면
+- watch PID가 없으면 감시가 죽은 것이다(다른 홈은 위와 같이 `monitoring.process.state`가 `absent`일 때). 현재 대시보드 운영에 필요한 기존 감시기라면
   기록된 동일 설정으로 복구하고, 정확한 실행 설정을 확인할 수 없으면 슈퍼감독에게 전한다.
 - 세션이 죽었거나 PID가 바뀌었으면 그 사실을 그대로 보고한다.
 - 세션이 살아 있고 화면이 입력 대기면 정상 대기일 수 있다 — 감독·검수자의

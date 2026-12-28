@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
+import {once} from 'node:events';
+import {spawn, spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {appendLedger} from '../src/ledger.mjs';
 import * as recover from '../scripts/recover-sessions.mjs';
@@ -70,15 +71,18 @@ const states = {
   '비정상 종료(-wal·-shm 모두 남음)': (t, name) => crashed(t, ['-wal', '-shm'], name),
 };
 
+const options = f => ({cwd: f.root, encoding: 'utf8', timeout: 20000,
+  env: {...process.env, HOME: path.join(f.root, 'user'), KADAN_HOME: f.home, KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off',
+    TMPDIR: f.tmp, PATH: `${f.bin}:${process.env.PATH}`}});
 function investigate(f, ...args) {
-  return spawnSync(process.execPath, [script, '--show-commands', ...args], {cwd: f.root, encoding: 'utf8', timeout: 20000,
-    env: {...process.env, HOME: path.join(f.root, 'user'), KADAN_HOME: f.home, KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off',
-      TMPDIR: f.tmp, PATH: `${f.bin}:${process.env.PATH}`}});
+  return spawnSync(process.execPath, [script, '--show-commands', ...args], options(f));
 }
 function snapshot(home) {
-  const stat = fs.statSync(dbOf(home), {bigint: true});
-  return {files: fs.readdirSync(home).sort(), size: stat.size, mtime: stat.mtimeNs,
-    sha: createHash('sha256').update(fs.readFileSync(dbOf(home))).digest('hex')};
+  const mark = file => {
+    const stat = fs.statSync(file, {bigint: true, throwIfNoEntry: false});
+    return stat && {size: stat.size, mtime: stat.mtimeNs, sha: createHash('sha256').update(fs.readFileSync(file)).digest('hex')};
+  };
+  return {files: fs.readdirSync(home).sort(), main: mark(dbOf(home)), wal: mark(dbOf(home) + '-wal')};
 }
 const block = (out, role) => out.split('\n\n').find(part => part.includes(`] ${role}  (`)) ?? '';
 function assertComplete(result) {
@@ -298,3 +302,46 @@ test('사본은 본인만 읽을 수 있는 폴더·파일로 만든다', t => {
   assert.deepEqual(names(readHere(f)), ALL);
   assert.deepEqual(modes, [0o700, 0o600, 0o600]);
 });
+
+test('import해서 읽으면 -wal 사본을 써도 신호를 듣는 함수를 남기지 않는다', t => {
+  const f = crashed(t, ['-wal']), count = () => ['SIGINT', 'SIGTERM'].map(signal => process.listenerCount(signal));
+  const before = count();
+  let during;
+  patch(t, DatabaseSync.prototype, 'close', close => function () { during ??= count(); close.call(this); });
+  assert.deepEqual(names(readHere(f)), ALL);
+  assert.deepEqual([during, count()], [before, before]);
+});
+
+// 도구를 정해진 자리에서 멈춰 세우고 신호를 보낸 뒤 이어 가게 한다. 멈춘 동안 신호가 도착하므로 시간에 기대지 않는다.
+const HOLD = {
+  '본 파일만 복사한 때': `const copy = fs.copyFileSync; let n = 0;
+fs.copyFileSync = (...args) => { copy(...args); if (++n === 1) hold(); };`,
+  '사본을 읽는 때': `const close = DatabaseSync.prototype.close;
+DatabaseSync.prototype.close = function () { hold(); close.call(this); };`,
+};
+for (const [label, code] of Object.entries(HOLD)) for (const signal of ['SIGINT', 'SIGTERM']) {
+  test(`-wal 사본을 쓰는 중 ${signal}을 받으면 사본을 지우고 그 신호로 끝난다 — ${label}`, async t => {
+    const f = crashed(t, ['-wal']), before = snapshot(f.home);
+    const ready = path.join(f.root, 'ready'), go = path.join(f.root, 'go'), hold = path.join(f.root, 'hold.mjs');
+    fs.writeFileSync(hold, `import fs from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+const nap = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+function hold() {
+  fs.writeFileSync(${JSON.stringify(ready)}, '');
+  for (let i = 0; i < 1000 && !fs.existsSync(${JSON.stringify(go)}); i += 1) nap();
+}
+${code}\n`);
+    const child = spawn(process.execPath, ['--import', hold, script], {...options(f), stdio: ['ignore', 'pipe', 'pipe']});
+    let out = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', part => { out += part; });
+    const ended = once(child, 'close');
+    while (!fs.existsSync(ready) && child.exitCode === null) await new Promise(done => setTimeout(done, 10));
+    assert.equal(fs.readdirSync(f.tmp).length, 1, '준비: 신호를 보낼 때 임시 사본이 있어야 한다');
+    child.kill(signal);
+    fs.writeFileSync(go, '');
+    assert.deepEqual(await ended, [null, signal], '받은 신호로 끝난다');
+    assert.deepEqual(fs.readdirSync(f.tmp), [], '임시 사본이 남지 않는다');
+    assert.equal(out, '', '신호를 받은 뒤 결과를 내지 않는다');
+    assert.deepEqual(snapshot(f.home), before);
+  });
+}

@@ -9,7 +9,7 @@
 
 | 순서 | 명령 | 이상으로 보는 것 |
 |---|---|---|
-| watch 생존 | `pgrep -x kadan-watch` | PID 0개 또는 2개 이상 |
+| watch 생존 | `pgrep -x kadan-watch`(기본 홈). 다른 홈은 `KADAN_HOME=<그 홈> kadan tree`의 `monitoring.process` | PID 0개 또는 2개 이상(`absent`·`duplicate`). `unknown`은 못 읽은 것이라 0개로 보지 않는다 |
 | 전체 계층 | `kadan tree` | 죽음, PID 변경, 완료 없는 오래된 카드 |
 | 역할 생존 | `kadan status` | 세션 소실, `PID변경`, 예상 밖 역할 |
 | 자원 | `kadan memory` | 주의·위급·모름. 한 줄을 그대로 옮긴다(`sysctl`·`vm_stat`·`memory_pressure`·스왑 숫자로 직접 판단하지 않는다). watch는 자원을 보고하지 않으므로 대시보드 "자원 사용"과 대조 |
@@ -19,7 +19,7 @@
 
 ## 실행
 
-1. `pgrep -x kadan-watch`가 비면 `references/watch-ops.md`의 현재 승인 명령으로
+1. 위 표의 방법으로 센 그 홈의 감시기가 0개면(기본 홈은 `pgrep -x kadan-watch`가 빔) `references/watch-ops.md`의 현재 승인 명령으로
    별도 터미널에서 재가동한다. 재가동 뒤 원인을 본다.
 2. `kadan tree`, `kadan status`로 판·역할·카드와 PID를 대조한다.
 3. 자원은 `kadan memory` 판정을 먼저 읽고 그다음 CPU를 읽는다.
