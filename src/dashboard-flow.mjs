@@ -1,4 +1,4 @@
-import {buildRallies,countedCards} from './rallies.mjs';
+import {buildRallies} from './rallies.mjs';
 import {cardTurn} from './card-turn.mjs';
 import {stateText,cleanTitle} from './human-brief.mjs';
 import {instructionSections} from './dashboard-detail.mjs';
@@ -21,9 +21,7 @@ export function cardPurpose(c,brief) {
 }
 
 function groupFlow(g) {
- const latest=g.cards.filter(c=>Number(c.rallyRound)===g.round&&c.rallyStep!=='research');
- const work=countedCards(latest.filter(c=>['implementation','fix'].includes(c.rallyStep)));
- const review=countedCards(latest.filter(c=>c.rallyStep==='review')),current=[...work,...review];
+ const {work,review}=g,current=[...work,...review];
  const warnings=[...g.warnings];
  // 이전 검수 실패는 다음 수정 라운드의 이유다. 다시 진행 중인 카드와 구분한다.
  if(g.cards.some(c=>c.rallyStep!=='research'&&Number(c.rallyRound)<g.round&&!terminal(c)&&c.displayState!=='failed'))warnings.push('이전 라운드에 미완료 카드가 있습니다.');

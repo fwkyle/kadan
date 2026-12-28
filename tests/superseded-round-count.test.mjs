@@ -125,11 +125,104 @@ test('유지: 살아 있는 카드가 없는 단계는 예전 그대로다(묶�
   assert.deepEqual(look([impl(), closed('a', 'review'), closed('b', 'review')]).flowWarnings, [DUPLICATE]);
 });
 
-test('유지: 보류(archived)는 살아 있는 카드로 치지 않고, 중복에서 빼지도 않는다', () => {
-  const onlyArchived = look([impl(), closed('old', 'review'), card('kept', 1, 'review', 'archived', 'pass')]);
-  assert.deepEqual(onlyArchived.flowWarnings, [DUPLICATE]);
-  const withLive = look([impl(), card('kept', 1, 'review', 'archived'), card('next', 1, 'review', 'done', 'pass')]);
-  assert.deepEqual(withLive.flowWarnings, [DUPLICATE]);
+// 세 집계의 경고만 본다: 묶음(rallies), 검수 흐름(review-flow), 대시보드 카드 흐름(dashboard-flow).
+const warningsOf = cards => {
+  const once = list => [buildRallies(list)[0].warnings, buildReviewFlows(list)[0].warnings,
+    buildCardFlows(list).get(list[0].key).warnings];
+  const seen = once(cards);
+  assert.deepEqual(once([...cards].reverse()), seen, '카드 순서가 바뀌어도 같은 경고');
+  return seen;
+};
+const kept = (id, step, outcome = null, round = 1) => card(id, round, step, 'archived', outcome);
+const passed = (id = 'review', round = 1) => card(id, round, 'review', 'done', 'pass');
+const RALLY_DUPLICATE = '동일 라운드 카드 중복 확인';
+
+for (const state of ['superseded', 'cancelled']) {
+  test(`재현: ${state}로 닫은 옛 카드와 보류(archived) 카드만 남은 단계는 중복으로 경고하지 않는다`, () => {
+    const cases = {
+      검수: [impl(), closed('old', 'review', state, 'changes'), kept('kept', 'review')],
+      구현: [closed('old', 'implementation', state, 'implemented'), kept('kept', 'implementation'), passed()],
+      수정: [impl(), card('review', 1, 'review', 'done', 'changes'), closed('old', 'fix', state, null, 2),
+        kept('kept', 'fix', null, 2), passed('review2', 2)],
+      '이전 라운드': [impl(), closed('old', 'review', state), kept('kept', 'review'),
+        card('fix', 2, 'fix', 'done', 'implemented'), passed('review2', 2)],
+    };
+    const failed = Object.entries(cases).map(([name, cards]) => [name, warningsOf(cards)])
+      .filter(([, seen]) => seen.flat().length);
+    assert.deepEqual(failed, [], '경고가 남은 경우');
+  });
+}
+
+test('유지: 보류 2장, 보류와 살아 있는 카드, 닫은 카드만 2장은 계속 중복 경고가 난다', () => {
+  const stages = {
+    '보류 2장': [kept('a', 'review'), kept('b', 'review')],
+    '보류 2장과 닫은 카드': [kept('a', 'review'), kept('b', 'review'), closed('old', 'review')],
+    '보류와 완료': [kept('a', 'review'), passed()],
+    '보류와 작업중': [kept('a', 'review'), card('b', 1, 'review', 'running')],
+    '보류와 완료와 닫은 카드': [kept('a', 'review'), passed(), closed('old', 'review', 'cancelled')],
+    '닫은 카드만 2장': [closed('a', 'review'), closed('b', 'review', 'cancelled')],
+  };
+  for (const [name, cards] of Object.entries(stages))
+    assert.deepEqual(warningsOf([impl(), ...cards]), [[RALLY_DUPLICATE], [DUPLICATE], [RALLY_DUPLICATE]], name);
+});
+
+test('유지: 전부 닫거나 보류한 묶음은 종료로 보고, 완료로 세지 않는다', () => {
+  for (const cards of [
+    [closed('w', 'implementation'), closed('r', 'review', 'cancelled')],
+    [kept('w', 'implementation'), closed('r', 'review')],
+    [kept('w', 'implementation'), kept('r', 'review'), closed('s', 'research', 'superseded', null, 0)],
+  ]) {
+    const seen = look(cards);
+    assert.deepEqual([seen.done, seen.closed, seen.state, seen.phase], [false, true, 'closed', '묶음 종료']);
+  }
+});
+
+test('재현: 닫은 옛 카드가 섞여도 보류 카드만 있을 때와 같은 판정이고, 완료로 세지는 않는다', () => {
+  for (const outcome of [null, 'pass', 'changes']) {
+    const {counts: _, ...alone} = look([impl(), kept('kept', 'review', outcome)]);
+    const {counts: __, ...mixed} = look([impl(), closed('old', 'review', 'superseded', 'pass'), kept('kept', 'review', outcome)]);
+    assert.deepEqual(mixed, alone, `보류 검수 결과 ${outcome}`);
+    assert.equal(mixed.done, false);
+  }
+});
+
+test('유지: 보류 카드와 함께 닫은 옛 카드도 표·목록·횟수 기록에는 그대로 남는다', () => {
+  const cards = [impl(), closed('old', 'review', 'superseded', 'changes'), kept('kept', 'review')];
+  const [rally] = buildRallies(cards), [flow] = buildReviewFlows(cards);
+  assert.deepEqual(rally.cards.map(c => c.key), ['demo/impl', 'demo/old', 'demo/kept']);
+  assert.deepEqual(flow.rounds[0].review.map(r => [r.key, r.state, r.recordedOutcome]),
+    [['demo/old', 'superseded', 'changes'], ['demo/kept', 'archived', null]]);
+  assert.equal(flow.reviewCount, 1);
+  const table = renderRallyFlow(cards[0], buildCardFlows(cards).get('demo/impl'));
+  for (const html of [renderRallies(cards), table])
+    for (const id of ['old', 'kept']) assert.ok(html.includes(encodeURIComponent(`demo/${id}`)), id);
+});
+
+for (const state of ['superseded', 'cancelled']) {
+  test(`재현: ${state}로 닫은 관련 조사는 구현·검수가 끝난 묶음의 완료를 막지 않는다`, () => {
+    const cards = [impl(), passed(), closed('study', 'research', state, null, 0)];
+    const {counts, ...seen} = look(cards);
+    assert.deepEqual(seen, FINISHED);
+    assert.deepEqual(counts, [1, 0]);
+    // 닫은 조사도 카드 목록·이력·흐름 표에는 남는다.
+    assert.deepEqual(buildRallies(cards)[0].cards.map(c => c.key), ['demo/impl', 'demo/review', 'demo/study']);
+    const list = renderRallies(cards), table = renderRallyFlow(cards[0], buildCardFlows(cards).get('demo/impl'));
+    for (const html of [list, table]) assert.ok(html.includes(encodeURIComponent('demo/study')));
+    assert.match(list, /관련 카드 3장/);
+    assert.match(list, /완료 1\/1묶음/);
+    assert.match(table, /관련 조사 · 라운드 횟수에서 제외/);
+  });
+}
+
+test('유지: 남아 있는 조사(보류 포함)가 있으면 닫은 조사가 섞여도 관련 조사 남음이다', () => {
+  for (const state of ['running', 'assigned', 'hold', 'failed', 'archived']) {
+    const seen = look([impl(), passed(), closed('old-study', 'research', 'cancelled', null, 0),
+      card('study', 0, 'research', state)]);
+    assert.deepEqual([seen.done, seen.closed, seen.phase], [false, false, '구현·검수 끝 · 관련 조사 남음'], state);
+  }
+  assert.equal(look([impl(), passed(), card('study', 0, 'research')]).done, true, '끝난 조사');
+  // 조사만 닫혔다고 구현·검수가 끝난 것으로 보지 않는다.
+  assert.equal(look([impl(), closed('study', 'research', 'superseded', null, 0)]).done, false);
 });
 
 test('재현: 실제 카드 명령(create --supersedes)으로 검수를 다시 발령한 묶음이 대시보드 응답에서 완료로 보인다', () => {
@@ -178,10 +271,11 @@ function mergeFixture() {
   const works = new WorkStore(home), cards = new CardStore(home);
   works.create({key: 'repo/w', title: '업무', goal: '결과', scope: '범위', acceptance: '조건', owner: '감독', repoPath: repoDir});
   const add = (phase, role, outcome) => {
+    const round = phase === 'research' ? '0' : '1';
     works.change('repo/w', 'execute', {title: role, body: `# 실행\n\n## 읽고 시작할 것\n- ${home}/AGENTS.md — 규칙\n`, phase, round: '1'},
       {revision: works.get('repo/w').revision, by: '감독', note: '등록'});
     const key = works.get('repo/w').executions.at(-1).key;
-    cards.update(key, {status: 'assigned', scope: '범위', board: 'b', role, rallyId: 'w', rallyTitle: '업무', rallyRound: '1', rallyStep: phase},
+    cards.update(key, {status: 'assigned', scope: '범위', board: 'b', role, rallyId: 'w', rallyTitle: '업무', rallyRound: round, rallyStep: phase},
       {revision: cards.get(key).revision, by: '감독', note: '발령', manual: true});
     if (outcome) {
       fs.writeFileSync(cards.get(key).resultPath, `결과 ${role}`);
@@ -192,6 +286,9 @@ function mergeFixture() {
   };
   const replace = (key, by) => cards.update(key, {status: 'superseded', replacedBy: by},
     {revision: cards.get(key).revision, by: '감독', note: '새 카드로 대체'});
+  // superseded는 대체한 카드가 있어야 저장된다.
+  const close = (key, status, by) => (status === 'superseded' ? replace(key, by) : cards.update(key, {status},
+    {revision: cards.get(key).revision, by: '감독', note: '정리'}));
   const input = JSON.stringify({
     pr: {url: `https://github.com/${GH}/pull/7`, number: 7, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE',
       mergeStateStatus: 'CLEAN', headRefOid: HEAD, baseRefName: 'main', changedFiles: 1},
@@ -203,7 +300,7 @@ function mergeFixture() {
     const gate = mergeGate('repo/w', input, {home, by: '슈퍼', deps: {origin: () => GH}});
     return {check: check.result, by: check.review?.key ?? null, gate: gate.verdict, gateReview: gate.reviewResult};
   };
-  return {add, replace, judge};
+  return {add, replace, close, judge};
 }
 
 for (const [oldOutcome, newOutcome, check, gate] of [
@@ -229,3 +326,33 @@ test('불변: 구현 카드를 대체해도 merge-check·merge-gate 판정은 �
   f.replace(old, next);
   assert.deepEqual(f.judge(), {check: '같음', by: review, gate: 'pass', gateReview: '같음'});
 });
+
+// 보류(archived)와 닫은 카드가 섞인 묶음: 표시 집계는 바뀌지만 머지 판정은 고치기 전과 같은 값이어야 한다.
+for (const state of ['superseded', 'cancelled']) {
+  for (const [oldOutcome, keptOutcome, check, gate] of [
+    ['changes', 'pass', '같음', 'pass'],
+    ['pass', 'changes', '검수 pass 없음', 'reject'],
+    ['pass', null, '검수 pass 없음', 'reject'],
+  ]) {
+    test(`불변: ${state} 검수(${oldOutcome})와 보류 검수(${keptOutcome ?? '결과 없음'})의 머지 판정은 ${check}·${gate}`, () => {
+      const f = mergeFixture();
+      f.add('implementation', 'maker', 'implemented');
+      const old = f.add('review', 'rv-old', oldOutcome), held = f.add('review', 'rv-kept', keptOutcome);
+      f.close(old, state, held);
+      f.close(held, 'archived');
+      assert.deepEqual(f.judge(), {check, by: check === '같음' ? held : null, gate, gateReview: check});
+    });
+  }
+
+  test(`불변: 관련 조사를 ${state}로 닫아도 머지 판정은 검수 결과만 본다`, () => {
+    for (const [outcome, check, gate] of [['pass', '같음', 'pass'], ['changes', '검수 pass 없음', 'reject']]) {
+      const f = mergeFixture();
+      f.add('implementation', 'maker', 'implemented');
+      const study = f.add('research', 'study', null), review = f.add('review', 'rv', outcome);
+      const before = f.judge();
+      f.close(study, state, review);
+      assert.deepEqual(f.judge(), before);
+      assert.deepEqual(before, {check, by: check === '같음' ? review : null, gate, gateReview: check});
+    }
+  });
+}
