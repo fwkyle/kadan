@@ -12,7 +12,8 @@ export function describeStartCmd(cmd) {
   if (typeof cmd !== "string" || !cmd.trim()) return {};
   const text = cmd.trim();
   // 앞붙임 환경 변수는 원문에서 먼저 뗀다. 공백으로 쪼개면 `이름='값 조각'`의 값이 실행기 칸에 남는다(TODO-1035).
-  const {rest} = splitEnvPrefix(text);
+  // 끝에 공백을 더해 읽는다: 실행기 없이 앞붙임만 있는 명령도 마지막 값까지 떼어진다.
+  const rest = splitEnvPrefix(`${text} `).rest.trimEnd();
   const tokens = rest.split(/\s+/);
   let index = 0;
   while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
@@ -30,7 +31,7 @@ export function describeStartCmd(cmd) {
   const at = plain.indexOf("--model");
   const model = rest.match(/--model[=\s]+["']*([^\s"']+)["']*/)?.[1]
     ?? (cameFromKadan && at >= 0 ? plain[at + 1] : undefined)
-    ?? shortOptionModel(text);
+    ?? shortOptionModel(rest);
   return {
     ...(harness ? { harness } : {}),
     ...(model ? { model } : {}),

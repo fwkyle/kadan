@@ -231,7 +231,9 @@ export function prepareRevive({ home, auto, now = Date.now(), ops }) {
             : panes === 'unknown' ? '창 상태를 조회하지 못했습니다' : ops.stuck(target);
         } catch (error) {
           // 막힘 점검의 조회 실패(감시 프로세스 목록 등)는 막힘도 정상도 아니다. 세던 막힘 표시를 그대로 두고 나머지 대상을 이어 간다.
+          // 창은 살아 있으므로 이번 회차의 띄우기도 건너뛴다(같은 조회가 또 실패해 '시작 실패'로 적힌다). 멈춤은 남기지 않는다.
           lines.push(`${label}: ${error.message}`);
+          skip.add(target);
           continue;
         }
         if (stuck) {

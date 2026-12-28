@@ -294,3 +294,16 @@ test("앞붙임 환경 변수 값에 공백이 있어도 실행기·모델을 �
     }
   }
 });
+
+test("앞붙임 환경 변수 값에 --model이 있어도 -m 모델을 읽는다", () => {
+  const { harness, model } = describeStartCmd("KT_DIR='x --model wrong' codex -m gpt-6-sol");
+  assert.deepEqual([harness, model], ["codex", "gpt-6-sol"]);
+});
+
+test("실행기 없이 앞붙임 환경 변수만 있으면 실행기 칸을 비우고 값 조각을 남기지 않는다", () => {
+  for (const [name, cmd] of [["하나", "KT_DIR='/a KTPART'"], ["여럿", "KT_VALUE=/a KT_DIR='/a KTPART'"],
+    ["큰따옴표", 'KT_DIR="/a KTPART"'], ["뒤 공백", "KT_DIR='/a KTPART' "], ["값 안 --model", "KT_DIR='x --model KTPART'"]]) {
+    const { harness, model } = describeStartCmd(cmd);
+    assert.ok(harness === undefined && model === undefined, name);
+  }
+});

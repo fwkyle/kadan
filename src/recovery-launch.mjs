@@ -198,7 +198,8 @@ export function recoveryLaunch({command, start, home, warn = () => {}}) {
 // 값은 시작 기록의 것만 쓴다(지금 프로세스 환경은 읽지 않는다). 안전하게 읽지 못하면 null이다.
 function missingEnv(command, start) {
   const {prefix} = splitEnvPrefix(start?.cmd);
-  if (!prefix) return [];
+  // 대입으로 시작하는데 앞붙임으로 떼지 못했으면(따옴표 짝이 깨진 값 등) 없는 것이 아니라 못 읽은 것이다.
+  if (!prefix) return /^\s*[A-Za-z_][A-Za-z0-9_]*=/.test(start?.cmd ?? '') ? null : [];
   const env = commandWords(start.cmd) && commandWords(command) && quoteEnvPrefix(prefix);
   if (!env) return null;
   const present = new Set(commandWords(splitEnvPrefix(command).prefix).map(word => word.slice(0, word.indexOf('='))));

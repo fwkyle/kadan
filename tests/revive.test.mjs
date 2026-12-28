@@ -13,7 +13,7 @@ import {createChat, runWatch, CONNECT_OUTAGE_MS} from '../src/discord-chat.mjs';
 import {DiscordError} from '../src/discord-bot.mjs';
 import {readWatchProcesses} from '../src/watch-overview.mjs';
 import {reviveOps} from '../src/commands/quickstart.mjs';
-import {ensureWatch} from '../src/quickstart.mjs';
+import {ensureWatch, runUp} from '../src/quickstart.mjs';
 
 const tmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), `kadan-revive-${prefix}-`));
 const T0 = Date.parse('2026-10-16T09:00:00Z');
@@ -469,6 +469,16 @@ test('실제 점검 묶음(reviveOps): ps가 실패해도 회차가 이어지고
     const prep = prepareRevive({home, auto: true, now: T0, ops: {...ops, stuck}});
     assert.deepEqual([...prep.pending.keys()], ['디코']);
     assert.equal(calls.killed.length, 0);
+    // 이미 살아 있는 감시기를 같은 회차에 다시 띄우려 하지 않는다. 멈춤으로 적지 않아 다음 회차에 다시 점검한다.
+    const lines = [...prep.lines];
+    let watchStarts = 0;
+    const floor = {alive: () => true, attach: () => ''};
+    runUp({home, flags: {cmd: 'codex', 'no-prompt': true}, floor, cliPath: '/c', skip: prep.skip,
+      start: () => assert.fail('살아 있는 세션을 다시 만들었다'), send: () => {}, sessionName: role => `kadan-${role}`,
+      log: line => lines.push(line), startWatch: () => { watchStarts += 1; throw new Error('프로세스 목록 조회 실패'); }});
+    assert.equal(watchStarts, 0);
+    assert.deepEqual(lines.filter(line => /감시기/.test(line)), ['감시기: 프로세스 목록 조회 실패']);
+    assert.deepEqual(readReviveState(home).targets, {});
     assert.throws(() => ensureWatch({profileExists: () => true, running: () => readWatchProcesses(), alive: () => false,
       create: () => assert.fail('조회 실패를 없음으로 읽어 감시기를 하나 더 띄웠다')}), /프로세스 목록 조회 실패/);
   } finally { process.env.PATH = saved; }

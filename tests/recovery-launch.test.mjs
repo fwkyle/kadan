@@ -517,6 +517,20 @@ test('앞붙임 환경 변수: 셸이 푸는 글자·읽지 못하는 꼴은 잇
     assert.equal(warnings.length, 1, name);
     assert.equal(JSON.stringify([warnings, extra]).includes('KTSECRET'), false, name);
   }
+  // 앞붙임으로 떼지 못한 깨진 꼴도 알린다. 옵션 잇기가 원본을 읽지 않는 길(권한이 이미 있는 claude, 옵션을 잇지 않는 실행기)도 같다.
+  for (const [name, prefix] of [['닫히지 않은 따옴표', "KT_VALUE='KTSECRET"],
+    ['큰따옴표 안 이스케이프', 'KT_VALUE="KTSECRET\\"b"'], ['앞 공백', "  KT_VALUE='KTSECRET"]]) {
+    for (const restored of [rottieClaude('--dangerously-skip-permissions'), rottieClaude('--permission-mode', 'plan'),
+      `/tools/agy --conversation ${NOW} --model fixture-model`]) {
+      const warnings = [], label = `${name} · ${commandWords(restored)[0]}`;
+      const {launch, extra} = recoveryLaunch({command: restored, start: {cmd: prefix + tail},
+        warn: message => warnings.push(message)});
+      assert.equal(launch, restored, label);
+      assert.deepEqual(extra, {optionCarry: 'skipped', optionCarryReason: 'quote-failed'}, label);
+      assert.equal(warnings.length, 1, label);
+      assert.equal(JSON.stringify([warnings, extra]).includes('KTSECRET'), false, label);
+    }
+  }
   // 이름이 변수 이름이 아니거나 이름째 따옴표에 싸인 낱말은 셸도 환경 변수로 읽지 않는다.
   for (const prefix of ['1BAD=a', '-X=1', "'KT_VALUE=/a'"]) {
     assert.equal(recoveryLaunch({command, start: {cmd: prefix + tail}}).launch, command, prefix);
