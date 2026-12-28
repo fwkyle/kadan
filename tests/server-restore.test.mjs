@@ -571,7 +571,7 @@ test('앞붙임 환경 변수: claude·codex 복원 명령 맨 앞에 보존하�
       assert.deepEqual(launchIdentityOf(command), {ok: true, harness, model: 'test'}, label);
       const described = describeStartCmd(command);
       assert.deepEqual([described.harness, described.model, described.conversationRef], [harness, 'test', ID], label);
-      const env = {PATH: bin + ':/usr/bin:/bin'};
+      const env = {PATH: bin + ':/usr/bin:/bin', KADAN_HOME: f.home};
       assert.equal(spawnSync('/bin/sh', ['-c', command], {env, cwd: f.cwd}).status, 0, label + ': 셸');
       const value = key => want.find(word => word.startsWith(key + '='))?.slice(key.length + 1) ?? '';
       assert.ok(fs.readFileSync(out, 'utf8') === value('KT_VALUE') + '|' + value('KT_DIR'), label + ': 셸이 넘긴 값');
@@ -584,7 +584,7 @@ test('등호로 시작하는 옵션 값·환경 값: 감싸서 sh·zsh가 글자
   const f = fixture(), bin = path.join(f.home, 'bin'), out = path.join(f.home, 'out');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nprintf \'%s\\n\' "$KT_VALUE" "$@" > "' + out + '"\n', {mode: 0o700});
-  const env = {PATH: bin + ':/usr/bin:/bin'};
+  const env = {PATH: bin + ':/usr/bin:/bin', KADAN_HOME: f.home};
   for (const [value, text] of [['=kt-none', "'=kt-none'"], ['==', "'=='"], ['=', '='], ['key=value', 'key=value'], ['a==x', 'a==x']]) {
     for (const envValue of ['/a', '=kt-none', 'a:=kt-none']) {
       const {command} = restoreCommand({...f.options, start: f.start('test-lead', 'conductor',

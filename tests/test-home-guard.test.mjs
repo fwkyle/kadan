@@ -164,6 +164,26 @@ test('시험 가드: 시험 파일을 node로 직접 돌려도 기본 홈 쓰기
   assert.equal(fs.existsSync(live), false);
 });
 
+// 직접 돌린 시험 자신은 주 스크립트 이름으로 알아보지만, 그 시험이 띄운 src/cli.mjs는 이름으로 알 수 없다. 격리 홈 도우미가 표시를 물려준다.
+test('시험 가드: 직접 돌린 시험이 KADAN_HOME 없이 띄운 src/cli.mjs도 기본 홈 쓰기를 막고 0파일이다', () => {
+  const {user, live, script} = fakeRepo('repo', 'tests/direct-child.test.mjs');
+  const helper = new URL('./helpers/isolated-home.mjs', import.meta.url).href;
+  fs.writeFileSync(script, `
+    import ${JSON.stringify(helper)};
+    import {spawnSync} from 'node:child_process';
+    const plan = env => {
+      const r = spawnSync(process.execPath, [${JSON.stringify(`${src}cli.mjs`)}, 'plan', 'guard', 'guard-1'], {env, encoding:'utf8'});
+      return {status:r.status, stderr:r.stderr};
+    };
+    const {KADAN_HOME, ...bare} = process.env;
+    console.log(JSON.stringify({bare:plan(bare), isolated:plan(process.env)}));`);
+  const seen = runFile(user, script);
+  assert.equal(fs.existsSync(live), false, '기본 홈에 아무것도 생기지 않았다');
+  assert.notEqual(seen.bare.status, 0);
+  assert.match(seen.bare.stderr, /시험 중/);
+  assert.equal(seen.isolated.status, 0, seen.isolated.stderr);
+});
+
 test('시험 가드: 이름에 test가 든 작업 폴더의 src/cli.mjs(운영 모양)는 기본 홈에 그대로 쓴다', () => {
   const {user, live, repo, script} = fakeRepo('tests/kadan-test-wt', 'src/cli.mjs');
   fs.writeFileSync(script, writes(JSON.stringify(live), repo));
