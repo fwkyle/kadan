@@ -84,18 +84,34 @@ const metaFile = (pool, name) => path.join(pool.dir, `${name}.meta.json`);
 const leasesOf = pool => fs.readdirSync(pool.dir).filter(n => n.endsWith('.lease.json'))
   .map(n => ({file: path.join(pool.dir, n), lease: readJson(path.join(pool.dir, n))})).filter(x => x.lease);
 
+// 한 바퀴(acquire 순회 한 번, status·release 한 번)가 같이 쓰는 세대 원장. PID가 바뀐 임차를 처음 만났을 때 한 번만 읽고, 읽지
+// 못한 것도 기억한다. 읽기 직전에 나머지 임차의 PID를 먼저 적어 둔다: 읽은 뒤 restart를 마친 역할을 옛 원장으로 보면 이어진
+// 임차를 버려진 것으로 잘못 회수한다. 이 데이터가 10배면? 임차 수와 상관없이 start·stop 줄을 한 번 읽는다.
+function onePass(ctx, leases) {
+  let seen = null;
+  const read = () => {
+    const pids = new Map();
+    for (const {lease} of leases()) {
+      try { if (lease.session) pids.set(lease.session, ctx.floor.pid(lease.session)); } catch {}
+    }
+    try { return {pids, entries: ctx.readGenerations(ctx.home)}; } catch { return {pids, entries: null}; }
+  };
+  return {...ctx, generations: () => (seen ??= read()).entries,
+    pidOf: session => seen?.pids.has(session) ? seen.pids.get(session) : ctx.floor.pid(session)};
+}
+
 // 빌린 세대부터 지금 세대(pid)까지 같은 세션이 kadan restart로만 이어졌는가. restart는 같은 대화와 카드를 잇지만 PID가 바뀐다.
 // 세대는 lifecycle-tail.mjs advanceStart로 가르고(살아 있는 세션에 다시 친 start는 같은 세대), 새 세대는 restartOf가
 // 바로 앞 start의 지문일 때만 잇는다. 빌린 세대는 PID가 같고 빌리기 전에 시작한 것이다(나중에 같은 PID가 다시 쓰여도 남이다).
 // 원장이 없거나 읽지 못하거나 지금 PID의 start가 아직 없으면 이어졌다고 하지 않는다: 예전처럼 회수한다.
-// 이 데이터가 10배면? PID가 다를 때만 부르고, 종류 색인으로 start·stop 줄만 읽는다. 그 줄 수에 비례한다.
+// 이 데이터가 10배면? PID가 다를 때만 부르고, 한 바퀴에 한 번 읽은 start·stop 줄 수에 비례한다.
 // 세대 지문(startDigest)은 여기서만 불러온다. 정적으로 불러오면 card-store → review-sha → 이 파일의 순환에 바닥(floor)
 // 모듈이 끌려 들어와, 감시 모듈을 단독으로 불러올 때 초기화 순서가 깨진다(2026-12-28 실측).
-async function restartedSince(lease, pid, home) {
-  let startDigest, entries;
+async function restartedSince(lease, pid, entries) {
+  if (!entries) return false;
+  let startDigest;
   try {
     ({startDigest} = await import('./secretary-resume.mjs'));
-    entries = readRecoveryLedger(home, ['start', 'stop']);
   } catch { return false; }
   let state = null, held = false;
   for (const entry of entries) {
@@ -113,13 +129,14 @@ async function restartedSince(lease, pid, home) {
 
 // 임차가 버려졌는지: 빌린 역할 세션이 사라졌거나 PID가 바뀌었거나(restart로 이어진 세대는 제외), 너무 오래됐다. slot 명령은
 // 바로 끝나므로 자기 PID 대신 카단 역할 세션(KADAN_ROLE)의 생존을 본다. 역할 밖에서 빌렸으면 나이만 본다.
-async function staleReason(lease, {floor, home, now}) {
+async function staleReason(lease, ctx) {
+  const {floor, home, now, pidOf, generations} = ctx;
   if (lease.session && floor) {
     try {
       if (!floor.alive(lease.session)) return `세션 없음(${lease.session})`;
-      const pid = floor.pid(lease.session);
+      const pid = pidOf(lease.session);
       const pidChanged = lease.panePid != null && String(pid) !== String(lease.panePid);
-      if (pidChanged && !await restartedSince(lease, pid, home)) return `세션 PID 바뀜(${lease.session})`;
+      if (pidChanged && !await restartedSince(lease, pid, generations())) return `세션 PID 바뀜(${lease.session})`;
     } catch {}
   }
   const hours = Number(readResourceConfig(home).leaseMaxHours);
@@ -176,11 +193,11 @@ function holderFor(flags, {env, floor, sessionName}) {
 // 빈 자리 하나를 잡는다. 버려진 임차는 회수하고, 더러운 자리는 건너뛴다. 못 잡으면 slot 없이 사정만 돌려준다.
 async function tryAcquire(pool, holder, sha, ctx) {
   const cap = Number(readResourceConfig(ctx.home).reviewSlots);
-  const dirty = [], reclaimed = [];
+  const dirty = [], reclaimed = [], pass = onePass(ctx, () => leasesOf(pool));
   for (let n = 1; n <= cap; n++) {
     const slot = `slot-${n}`, file = leaseFile(pool, slot), lease = {...holder, slot};
     if (!createExclusive(file, lease)) {
-      const old = readJson(file), reason = old && await staleReason(old, ctx);
+      const old = readJson(file), reason = old && await staleReason(old, pass);
       if (!reason || !reclaim(file) || !createExclusive(file, lease)) continue;
       reclaimed.push({slot, holder: old.for, role: old.role, reason});
     }
@@ -250,8 +267,9 @@ async function refuseOthers(found, flags, ctx) {
   const role = callerRole(flags, ctx.env);
   if (!role) return;
   const same = other => other === role || Boolean(ctx.sessionName) && ctx.sessionName(other) === ctx.sessionName(role);
+  const pass = onePass(ctx, () => found);
   for (const {lease} of found) {
-    if (!lease.role || same(lease.role) || await staleReason(lease, ctx)) continue;
+    if (!lease.role || same(lease.role) || await staleReason(lease, pass)) continue;
     throw new Error(`다른 역할이 빌린 자리라 반납하지 않음: ${holderText(lease, ctx.now)}. 앞서 빌렸던 자리면 이미 회수된 것이니 그대로 둔다(확인: kadan slot status). 감독이 대신 돌려줄 때는 kadan slot release --for <카드|역할>`);
   }
 }
@@ -315,6 +333,7 @@ async function deps(target, flags, ctx) {
 async function status(target, ctx) {
   const want = target ? resolveRepo(target, ctx.home) : null;
   const pools = allPools(ctx.home).filter(p => !want || p.repo === want);
+  const pass = onePass(ctx, () => pools.flatMap(leasesOf));
   return {pools: await Promise.all(pools.map(async pool => {
     const cap = Number(readResourceConfig(ctx.home).reviewSlots);
     const leases = new Map(leasesOf(pool).map(x => [x.lease.slot, x.lease]));
@@ -322,7 +341,7 @@ async function status(target, ctx) {
     return {repo: pool.repo, root: pool.root, slots: await Promise.all(names.map(async slot => {
       const lease = leases.get(slot), dir = path.join(pool.root, slot);
       if (!lease) return {slot, path: dir, exists: fs.existsSync(dir), free: true};
-      const stale = await staleReason(lease, ctx);
+      const stale = await staleReason(lease, pass);
       return {slot, path: dir, exists: fs.existsSync(dir), free: false, for: lease.for, role: lease.role, sha: lease.sha, ageMin: ageMin(lease, ctx.now),
         ...(lease.temporary ? {temporary: true, reason: lease.reason} : {}), ...(stale ? {reclaimable: stale} : {})};
     }))};
@@ -336,11 +355,12 @@ function normalize(args, flags) {
   return {args: rest, flags: out};
 }
 
-export async function slotCommand(rawArgs, rawFlags, {home, floor = null, sessionName = null, env = process.env, now = () => Date.now(), pollMs = 5000, log = m => console.error(m), memory = {}}) {
+export async function slotCommand(rawArgs, rawFlags, {home, floor = null, sessionName = null, env = process.env, now = () => Date.now(), pollMs = 5000, log = m => console.error(m), memory = {},
+  readGenerations = dir => readRecoveryLedger(dir, ['start', 'stop'])}) {
   const {args, flags} = normalize(rawArgs, rawFlags);
   const [action, target] = args;
   if (flags.help || !action) return SLOT_USAGE;
-  const ctx = {home, floor, sessionName, env, now, pollMs, log, memory};
+  const ctx = {home, floor, sessionName, env, now, pollMs, log, memory, readGenerations};
   if (action === 'acquire') return acquire(target, flags, ctx);
   if (action === 'release') return release(target, flags, ctx);
   if (action === 'deps') return deps(target, flags, ctx);

@@ -8,7 +8,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {slotCommand} from '../src/review-slots.mjs';
 import {CardStore} from '../src/card-store.mjs';
-import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger, readRecoveryLedger} from '../src/ledger.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 
 const env = {...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null'};
@@ -312,6 +312,58 @@ test('restart로 이어진 임차도 시간 상한을 넘으면 회수한다', a
   assert.equal((await w.slots(later))[0].reclaimable, '1시간 초과');
   const got = await run(f, ['acquire', f.repo], {for: 'card-b', 'no-wait': true}, {...w.extra, ...later});
   assert.deepEqual(got.reclaimed.map(r => r.reason), ['1시간 초과']);
+});
+
+// 세대 원장(start·stop)은 한 바퀴에 많아야 한 번 읽는다(KDN-TODO-1087). 자리 넷을 역할 넷이 하나씩 빌린다.
+async function fourRoles(f, onRead = () => {}) {
+  const w = roleWorld(f, {slots: 4});
+  for (const n of [1, 2, 3, 4]) { w.start(`r-${n}`, 40 + n); await w.acquire(`card-${n}`, {role: `r-${n}`}); }
+  const seen = {reads: 0};
+  w.extra.readGenerations = home => {
+    seen.reads++;
+    const rows = readRecoveryLedger(home, ['start', 'stop']);
+    onRead(w, seen.reads); // 원장을 읽은 바로 뒤에 일어난 일
+    return rows;
+  };
+  const during = async work => { seen.reads = 0; const result = await work(); return [seen.reads, result]; };
+  return {w, during};
+}
+const restartAll = w => { for (const n of [1, 2, 3, 4]) w.restart(`r-${n}`, 50 + n); };
+const busy = e => e.exitCode === 3;
+
+test('PID가 바뀐 임차가 없으면 세대 원장을 읽지 않고, 넷이 바뀌어도 status·acquire 한 바퀴에 한 번만 읽는다', async () => {
+  const f = fixture(), {w, during} = await fourRoles(f);
+  assert.equal((await during(() => w.slots()))[0], 0);
+  assert.equal((await during(() => assert.rejects(w.acquire('card-x'), busy)))[0], 0);
+  restartAll(w);
+  const [reads, slots] = await during(() => w.slots());
+  assert.deepEqual([reads, slots.map(s => 'reclaimable' in s)], [1, [false, false, false, false]]);
+  assert.equal((await during(() => assert.rejects(w.acquire('card-x'), busy)))[0], 1);
+  // 경로 반납: 자기 자리는 읽지 않고, 남의 자리는 한 번 읽는다.
+  const dir = slots[1].path;
+  assert.equal((await during(() => assert.rejects(run(f, ['release', dir], {role: 'r-1'}, w.extra), /반납하지 않음/)))[0], 1);
+  assert.equal((await during(() => run(f, ['release', dir], {role: 'r-2'}, w.extra)))[0], 0);
+});
+
+test('세대 원장을 읽지 못해도 한 바퀴에 다시 읽지 않고, 예전처럼 회수할 수 있다고 본다', async () => {
+  const f = fixture(), {w, during} = await fourRoles(f, () => { throw new Error('시험: 읽기 실패'); });
+  restartAll(w);
+  const [reads, slots] = await during(() => w.slots());
+  assert.deepEqual([reads, slots.map(s => s.reclaimable)], [1, [1, 2, 3, 4].map(n => `세션 PID 바뀜(kadan-r-${n})`)]);
+});
+
+test('기다리는 acquire는 바퀴마다 원장을 새로 읽는다', async () => {
+  const f = fixture(), {w, during} = await fourRoles(f, (world, reads) => { if (reads === 2) world.stop('r-1'); });
+  restartAll(w);
+  const [reads, got] = await during(() => run(f, ['acquire', f.repo], {for: 'card-x'}, w.extra));
+  assert.deepEqual([reads, got.slot, got.reclaimed.map(r => r.reason)], [2, 'slot-1', ['세션 없음(kadan-r-1)']]);
+});
+
+test('원장을 읽은 뒤 같은 바퀴에서 다른 역할이 restart를 마쳐도 그 임차를 버려진 것으로 보지 않는다', async () => {
+  const f = fixture(), {w, during} = await fourRoles(f, (world, reads) => { if (reads === 1) world.restart('r-3', 53); });
+  w.restart('r-1', 51);
+  assert.equal((await during(() => assert.rejects(w.acquire('card-x'), busy)))[0], 1);
+  assert.deepEqual((await w.slots()).map(s => s.for), ['card-1', 'card-2', 'card-3', 'card-4']);
 });
 
 // 경로 반납의 소유자 확인(KDN-TODO-1088). 앞 검수자(r-앞)의 자리가 회수돼 새 검수자(r-새)가 빌린 상태에서 시작한다.
