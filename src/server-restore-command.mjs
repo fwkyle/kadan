@@ -117,9 +117,9 @@ export function restoreCommand({start, projectsDir, now = Date.now()}) {
   const head = parsed.harness === 'codex' ? ['resume', id] : ['--resume', id];
   const command = serializeWords([parsed.executable, ...head, ...parsed.options]);
   if (!command) throw new Error('복원 명령 직렬화 실패');
-  // start의 실행기·모델 표시도 읽을 수 있게 평범한 낱말은 인용 없이 둔다.
+  // start의 실행기·모델 표시도 읽을 수 있게 평범한 낱말은 인용 없이 둔다. 맨 앞이 `=이름`인 낱말은 zsh가 명령 경로로 풀어 감싼다.
   const normalized = commandWords(dedupeResumeCommand(command));
-  const readable = normalized.map(word => /^[\w./:@=-]+$/.test(word) ? word : quoteWord(word)).join(' ');
+  const readable = normalized.map(word => /^(?!=.)[\w./:@=-]+$/.test(word) ? word : quoteWord(word)).join(' ');
   // 앞붙임은 중복 걷기가 끝난 뒤 붙인다(dedupeResumeCommand는 둘째 낱말이 resume인 명령만 걷는다).
   // hasEnv: 값이 든 명령이라 알림·원장의 수동 안내에는 싣지 않는다(finishServerRestore).
   return {command: parsed.env ? `${parsed.env} ${readable}` : readable, ...(parsed.env ? {hasEnv: true} : {}),

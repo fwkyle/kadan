@@ -129,7 +129,9 @@ test('메일 주소 꼴을 가리는 자리는 식을 바꾸기 전과 같다', 
 
 // 빈칸이 2배면 시간도 2배쯤이어야 한다. 제곱이면 4배다. 절대 시간은 단언하지 않는다: 한 번은 너무 짧아 잡음에 묻히므로
 // 짧은 줄이 BATCH_MS쯤 걸리는 횟수를 먼저 정하고, 두 길이를 같은 횟수로 묶어 번갈아 잰 가장 빠른 값끼리 견준다.
-const BATCH_MS = 8;
+// 잡음은 시간을 늘리기만 하므로 가장 빠른 값은 잴수록 참값에 가까워진다. ROUNDS번 재서 3배 이상이면 바로 실패로 보지 않고
+// 잰 시간이 MORE_MS가 될 때까지 더 잰다(공용 CI 실행기에서 2배짜리가 3.02배로 나왔다, KDN-TODO-1111). 제곱이면 더 재도 4배 근처다.
+const BATCH_MS = 8, ROUNDS = 5, MORE_MS = 3000;
 const elapsed = (run, times) => {
   const started = process.hrtime.bigint();
   for (let n = 0; n < times; n++) run();
@@ -137,6 +139,18 @@ const elapsed = (run, times) => {
 };
 function timesOf(run) {
   for (let times = 1; ; times *= 2) if (elapsed(run, times) >= BATCH_MS) return times;
+}
+function growthOf(run, short, long) {
+  const times = timesOf(() => run(short));
+  let small = Infinity, big = Infinity, rounds = 0, spent = 0;
+  while (rounds < ROUNDS || (big / small >= 3 && spent < MORE_MS)) {
+    const pair = [short, long].map(text => elapsed(() => run(text), times));
+    small = Math.min(small, pair[0]);
+    big = Math.min(big, pair[1]);
+    spent += pair[0] + pair[1];
+    rounds++;
+  }
+  return {times, rounds, small, big};
 }
 const GAPS = {
   'codex 일하는 줄': [readStatusLine, gap => `• Working (${gap}x`],
@@ -163,13 +177,8 @@ Object.assign(GAPS, {
 for (const [name, [read, screen]] of Object.entries(GAPS)) {
   test(`긴 줄에서도 시간이 길이에 비례한다: ${name}`, t => {
     const [short, long] = [4000, 8000].map(size => screen(' '.repeat(size)));
-    const times = timesOf(() => read(short));
-    let small = Infinity, big = Infinity;
-    for (let n = 0; n < 5; n++) {
-      small = Math.min(small, elapsed(() => read(short), times));
-      big = Math.min(big, elapsed(() => read(long), times));
-    }
-    t.diagnostic(`${times}번씩 ${small.toFixed(1)}ms → ${big.toFixed(1)}ms (${(big / small).toFixed(2)}배)`);
-    assert.ok(big / small < 3, `길이 4000 ${small.toFixed(2)}ms → 8000 ${big.toFixed(2)}ms (${times}번씩)`);
+    const {times, rounds, small, big} = growthOf(read, short, long);
+    t.diagnostic(`${times}번씩 ${rounds}회 ${small.toFixed(1)}ms → ${big.toFixed(1)}ms (${(big / small).toFixed(2)}배)`);
+    assert.ok(big / small < 3, `길이 4000 ${small.toFixed(2)}ms → 8000 ${big.toFixed(2)}ms (${times}번씩 ${rounds}회)`);
   });
 }

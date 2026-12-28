@@ -60,9 +60,14 @@ export function execCommand(settings, runner, {model, effort, prompt, cwd}) {
 
 // 낱말 하나를 셸에 다시 쓸 글로. 작은따옴표는 '"'"'로 잇는다(commandWords는 따옴표 밖 역슬래시를 읽지 못한다).
 // `이름=값`은 값만 감싼다: 앞붙임 환경 변수를 통째로 감싸면 셸이 실행할 명령 이름으로 읽는다(2026-12-26 F04).
-const shellWord = word => {
-  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(word)) return word;
-  const name = word.match(/^[A-Za-z_][A-Za-z0-9_]*=/)?.[0] ?? '';
+// zsh(맥 tmux의 기본 셸)는 따옴표 없는 낱말 맨 앞의 `=이름`과 앞붙임 값 맨 앞·콜론 뒤의 `=이름`을 명령 경로로 풀다 실패해
+// 명령 전체를 실행하지 않는다. 그 꼴만 더 감싼다. 앞붙임 자리는 앞 낱말로 가르므로 명령 전체 낱말에 map으로만 쓴다.
+const ENV_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const shellWord = (word, at, words) => {
+  const expands = /^=./.test(word)
+    || (/^\w+=(?:.*:)?=./.test(word) && words.slice(0, at + 1).every(item => ENV_WORD.test(item)));
+  if (!expands && /^[A-Za-z0-9_@%+=:,./-]+$/.test(word)) return word;
+  const name = word.match(ENV_WORD)?.[0] ?? '';
   return `${name}'${word.slice(name.length).replaceAll("'", `'"'"'`)}'`;
 };
 

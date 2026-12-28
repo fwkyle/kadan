@@ -579,6 +579,28 @@ test('앞붙임 환경 변수: claude·codex 복원 명령 맨 앞에 보존하�
   }
 });
 
+// TODO-1109: zsh(맥 tmux 기본 셸)는 따옴표 없는 낱말 맨 앞의 =이름을 명령 경로로 풀다 실패해 명령 전체를 실행하지 않는다.
+test('등호로 시작하는 옵션 값·환경 값: 감싸서 sh·zsh가 글자 그대로 읽고, 평범한 낱말의 글자는 그대로다', () => {
+  const f = fixture(), bin = path.join(f.home, 'bin'), out = path.join(f.home, 'out');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nprintf \'%s\\n\' "$KT_VALUE" "$@" > "' + out + '"\n', {mode: 0o700});
+  const env = {PATH: bin + ':/usr/bin:/bin'};
+  for (const [value, text] of [['=kt-none', "'=kt-none'"], ['==', "'=='"], ['=', '='], ['key=value', 'key=value'], ['a==x', 'a==x']]) {
+    for (const envValue of ['/a', '=kt-none', 'a:=kt-none']) {
+      const {command} = restoreCommand({...f.options, start: f.start('test-lead', 'conductor',
+        {cmd: `KT_VALUE='${envValue}' claude --resume ${ID} --model test --append-system-prompt '${value}'`})});
+      assert.equal(command, `KT_VALUE='${envValue}' claude --resume ${ID} --model test --append-system-prompt ${text}`);
+      for (const [shell, flag] of [['/bin/sh', '-c'], ['/bin/zsh', '-fc']]) {
+        if (!fs.existsSync(shell)) continue;
+        fs.writeFileSync(out, '');
+        assert.equal(spawnSync(shell, [flag, command], {env, cwd: f.cwd}).status, 0, `${shell} ${envValue} ${value}`);
+        assert.deepEqual(fs.readFileSync(out, 'utf8').split('\n').slice(0, -1),
+          [envValue, '--resume', ID, '--model', 'test', '--append-system-prompt', value], `${shell} ${envValue} ${value}`);
+      }
+    }
+  }
+});
+
 test('앞붙임 환경 변수: 셸이 푸는 글자·읽지 못하는 꼴·실행기 없음은 기존 문구로 거절하고 값을 드러내지 않는다', () => {
   const tail = ' claude --resume ' + ID + ' --model test';
   for (const [name, cmd] of Object.entries({
