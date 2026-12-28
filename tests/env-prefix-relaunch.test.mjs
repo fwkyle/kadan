@@ -117,3 +117,34 @@ test('다시 만든 명령: 작은따옴표가 든 옵션 값도 셸과 낱말 �
   assert.deepEqual(commandWords(cmd)?.slice(1), want);
   assert.deepEqual(runInShell(cmd).args, want);
 });
+
+// TODO-1037: zsh(맥 tmux 기본 셸)는 따옴표 없는 낱말 맨 앞의 =이름을 명령 경로로 풀고, 없으면 명령 전체를 실행하지 않는다.
+// 카단 낱말 해석기·sh는 글자 그대로 읽는다. 다시 만든 명령에 그 꼴이 남으면 끄기 전에 거절한다.
+test('재시작: zsh가 다르게 푸는 등호 낱말이 다시 만든 명령에 남으면 기존 세션을 끄기 전에 거절한다', () => {
+  const prompt = '--append-system-prompt';
+  for (const [name, cmd] of [['옵션 값', CLAUDE + ' ' + prompt + " '=kt-none'"], ['등호 둘', CLAUDE + ' ' + prompt + " '=='"],
+    ['환경 값', "KT_VALUE='=kt-none' " + CLAUDE], ['콜론 뒤', "KT_VALUE='a:=kt-none' " + CLAUDE]]) {
+    for (const role of ['w', '비서']) {
+      const f = fixture(cmd, role), label = role + ' ' + name;
+      assert.throws(() => restartRole({home: f.home, role, session: f.session, flags: {}, floor: f.floor,
+        settings: settingsWith(), deps: f.deps}), error => /읽을 수 없다\(셸 결합·주석·확장이 있다\)/.test(error.message)
+        && !error.message.includes('kt-none'), label);
+      assert.ok(f.calls.length === 0, label + ': 끄지도 만들지도 않았다');
+      assert.equal(f.entries.length, 1, label);
+    }
+  }
+});
+
+test('재시작: 셸이 글자 그대로 읽는 등호 꼴은 막지 않는다', () => {
+  const prompt = '--append-system-prompt';
+  for (const cmd of [CLAUDE + ' ' + prompt + " '='", CLAUDE + ' ' + prompt + " 'a==x'", CLAUDE + ' ' + prompt + "='=x'",
+    CLAUDE + ' ' + prompt + " 'a =x b'", "KT_VALUE='=' " + CLAUDE, "KT_VALUE='a=x' " + CLAUDE,
+    "KT_VALUE='=x y' " + CLAUDE]) {
+    const f = fixture(cmd);
+    restartRole({home: f.home, role: f.role, session: f.session, flags: {}, floor: f.floor,
+      settings: settingsWith(), deps: f.deps});
+    assert.equal(f.calls.length, 2, cmd);
+    if (!fs.existsSync('/bin/zsh')) continue;
+    assert.equal(spawnSync('/bin/zsh', ['-fc', 'claude() { :; }; ' + f.created()]).status, 0, cmd);
+  }
+});

@@ -165,6 +165,7 @@ Claude 역할의 명시 `--effort`도 조회·복원한다. 초기 복원 버전
 
 - **Stop 훅**: Claude 역할이면 지금 저장 폴더의 `--settings <설정 파일>`을 다시 붙인다(`kadan start`·`restart`·`reopen`과 같은 처리). 옛 명령의 경로를 옮기지 않는다. 설정 파일이 없으면 붙이지 않는다.
 - **이어 주는 옵션**: Claude의 `--permission-mode <값>`·`--dangerously-skip-permissions`·`--allow-dangerously-skip-permissions`, Codex의 `-p`/`--profile`과 `-c`/`--config <키=값>`.
+- **앞붙임 환경 변수**: 시작 기록의 명령 맨 앞 `이름=값`(예: `CLAUDE_CONFIG_DIR='/a b' claude …`)은 복원 명령에 같은 이름이 없을 때만 맨 앞에 `이름='값'`으로 잇는다. 아래 옵션 표의 판정과 따로 본다(옵션을 잇지 못해도 잇는다). 값은 시작 기록의 것만 쓰고 지금 프로세스의 환경은 읽지 않는다. 값에 `$`·백틱이 있거나(따옴표 안이어도) 낱말로 읽지 못하면 잇지 않고 경고 한 줄을 낸다. 값은 경고에 싣지 않으며, 옵션을 이은 기록이 없을 때는 `optionCarryReason: quote-failed`가 남는다.
 - **언제 잇나**: 시작 기록에는 있는데 Rottie가 준 복원 명령에 없을 때만, 기록된 값 그대로 명령 끝에 띄어 쓴 꼴(`-c 값`)로 더한다. 시작 기록에 없던 값은 붙이지 않고, 복원 명령에 이미 있는 값은 바꾸지도 덧붙이지도 않는다(값이 달라도 그대로 둔다).
 - **"이미 있다"의 기준**: 표기와 상관없이 본다 — `-c 값`·`-c값`·`-c=값`·`--config 값`·`--config=값`, 프로필도 같다. Claude 권한은 한 묶음이라 복원 명령에 권한 옵션이 하나라도 있거나, 세션이 할 수 있는 일을 좁히는 옵션(`--restricted`·`--safe-mode`·`--bare`·`--tools`·`--allowedTools`·`--disallowedTools`·`--permission-prompts`)이 있으면 더하지 않는다. Codex 설정 값은 키의 첫 마디로 묶는다(`a={…}`와 `a.b=…`는 같은 설정). 승인(`approval…`)과 샌드박스(`sandbox…`) 키는 각각 한 묶음이고, 같은 설정을 바꾸는 전용 옵션(`--sandbox`·`--ask-for-approval`·`--dangerously-bypass-approvals-and-sandbox`·`--model`·`--enable`/`--disable` 등)이 복원 명령에 있으면 그 묶음도 이미 있는 것으로 본다.
 - **프로필이 다르면**: 복원 명령의 프로필이 시작 기록과 다르면(시작 기록에 없던 프로필이 생긴 경우와 `-c profile=…` 포함) 그 프로필이 무엇을 정하는지 알 수 없으므로 설정 값을 하나도 얹지 않는다(`profile-differs`).

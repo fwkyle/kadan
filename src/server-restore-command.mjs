@@ -1,8 +1,8 @@
 // Why: 서버 손실 뒤 옛 첫 프롬프트를 재전송하지 않고, 확인된 같은 대화만 이어 연다.
 import fs from 'node:fs';
 import path from 'node:path';
-import {commandWords} from './ai-identity.mjs';
-import {dedupeResumeCommand, quoteWord, serializeWords} from './codex-option-merge.mjs';
+import {commandWords, splitEnvPrefix} from './ai-identity.mjs';
+import {dedupeResumeCommand, quoteEnvPrefix, quoteWord, serializeWords} from './codex-option-merge.mjs';
 
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const WEEK = 7 * 24 * 60 * 60 * 1000;
@@ -22,11 +22,13 @@ const OPTIONS = {
   },
 };
 
+// env: 맨 앞 환경 변수 대입을 값만 인용해 다시 쓴 글(없으면 빈 글). 안전하게 읽지 못하면 명령 전체를 거절한다.
 export function parseRestoreCommand(command) {
-  const words = commandWords(command);
+  const {prefix, rest} = splitEnvPrefix(command);
+  const env = quoteEnvPrefix(prefix), words = commandWords(rest);
   const harness = words?.[0]?.split('/').pop()?.replace(/^kadan-/, '');
   const spec = OPTIONS[harness];
-  if (!spec) throw new Error('복원 명령의 실행기·인자 경계 불명');
+  if (!env || !spec) throw new Error('복원 명령의 실행기·인자 경계 불명');
   let args = words.slice(1), id = null;
   if (harness === 'codex') {
     if (args[0] !== 'resume' || !UUID.test(args[1] ?? '')) {
@@ -60,7 +62,7 @@ export function parseRestoreCommand(command) {
     } else if (eq < 0 && spec.flag.has(name)) options.push(name);
     else throw new Error('값 개수를 확인하지 못한 옵션');
   }
-  return {executable: words[0], harness, options, id};
+  return {executable: words[0], harness, options, id, env: env.map(item => item.text).join(' ')};
 }
 
 // 파일 전체를 메모리에 올리지 않는다. 표시는 청크 경계를 넘어도 찾는다. 원문은 반환·기록하지 않는다.
@@ -118,5 +120,8 @@ export function restoreCommand({start, projectsDir, now = Date.now()}) {
   // start의 실행기·모델 표시도 읽을 수 있게 평범한 낱말은 인용 없이 둔다.
   const normalized = commandWords(dedupeResumeCommand(command));
   const readable = normalized.map(word => /^[\w./:@=-]+$/.test(word) ? word : quoteWord(word)).join(' ');
-  return {command: readable, ...(transcript ? {transcript} : {})};
+  // 앞붙임은 중복 걷기가 끝난 뒤 붙인다(dedupeResumeCommand는 둘째 낱말이 resume인 명령만 걷는다).
+  // hasEnv: 값이 든 명령이라 알림·원장의 수동 안내에는 싣지 않는다(finishServerRestore).
+  return {command: parsed.env ? `${parsed.env} ${readable}` : readable, ...(parsed.env ? {hasEnv: true} : {}),
+    ...(transcript ? {transcript} : {})};
 }

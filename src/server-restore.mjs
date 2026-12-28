@@ -203,7 +203,8 @@ export function finishServerRestore(plan, {startRole, send, notify, record}, bas
       // 막힌 모델의 저장 명령을 수동 안내로도 권하지 않는다.
       result.manual = asManual;
     } else if (result.result !== 'started') {
-      result.manual = item.command
+      // 앞붙임 환경 변수의 값은 알림·원장에 남기지 않는다. 그런 명령은 명령 없는 안내를 쓴다.
+      result.manual = item.command && !item.hasEnv
         ? `cd ${shellQuote(item.start.cwd)} && kadan start '${item.role}'` +
           ` --cmd ${shellQuote(item.command)} --profile ${item.profile} --reason server-restore --no-prompt`
         : `kadan read '${item.role}' — 대화 ID·작업 폴더 확인 뒤 start --cmd '<실행기 resume 명령>' --no-prompt`;

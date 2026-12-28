@@ -449,3 +449,90 @@ test('복원: 세션을 만들 때 그 세대의 프로필을 넘기고, 자유 
   assert.equal(commandWords(launched).includes('--settings'), false);
   assert.equal(start.roleProfile, 'solo');
 });
+
+// TODO-1035: Rottie는 프로세스 인자로 명령을 다시 만들어, 셸이 환경으로 옮긴 앞붙임(이름=값)이 빠져 있다.
+// 값에는 토큰이 들 수 있으므로 단언 실패 글에는 사례 이름만 적는다.
+const envCase = (original, command) => {
+  const f = fixture(original), out = f.restore(command);
+  return {...out, f, words: commandWords(out.launched)};
+};
+
+test('앞붙임 환경 변수: 원본 시작 명령의 것을 복원 명령 맨 앞에 값만 인용해 잇는다', () => {
+  const options = '--model opus --effort medium';
+  for (const [name, prefix, want] of [
+    ['하나', 'KT_VALUE=/a', ['KT_VALUE=/a']],
+    ['여럿·공백·한글', "KT_VALUE=/a KT_DIR='/a b/한글'", ['KT_VALUE=/a', 'KT_DIR=/a b/한글']],
+    ['작은따옴표', 'KT_VALUE="it' + "'" + 's"', ["KT_VALUE=it's"]],
+    ['빈 값', "KT_VALUE=''", ['KT_VALUE=']],
+    ['등호로 시작', "KT_VALUE='=x' KT_DIR='a:=x'", ['KT_VALUE==x', 'KT_DIR=a:=x']],
+  ]) {
+    const {launched, words, start, f} = envCase(prefix + ' claude --dangerously-skip-permissions ' + options, rottieClaude());
+    const same = JSON.stringify(words) === JSON.stringify([...want, '/tools/claude', ...hookWords(f), '--resume', NOW,
+      '--model', 'opus', '--effort', 'medium', '--dangerously-skip-permissions']);
+    assert.ok(same, name);
+    assert.ok(want.every(word => launched.includes(word.slice(0, word.indexOf('=') + 1) + "'")), name + ': 값만 인용한다');
+    assert.equal(start.harness, 'claude', name + ': 시작 기록의 실행기');
+    assert.equal(start.model, 'opus', name);
+    assert.deepEqual(start.optionCarryKeys, ['skip-permissions'], name);
+    assert.deepEqual(f.warnings, [], name);
+  }
+});
+
+test('앞붙임 환경 변수: 이을 옵션이 없거나 이미 있는 길·codex에서도 잇는다', () => {
+  const plain = envCase('KT_VALUE=/a claude --model opus --effort medium', rottieClaude());
+  assert.equal(plain.words[0], 'KT_VALUE=/a');
+  assert.equal('optionCarry' in plain.start, false);
+  const kept = envCase('KT_VALUE=/a claude --permission-mode plan --model opus --effort medium',
+    rottieClaude('--permission-mode', 'plan'));
+  assert.equal(kept.words[0], 'KT_VALUE=/a');
+  const skipped = envCase('KT_VALUE=/a claude --mystery --model opus --effort medium', rottieClaude());
+  assert.equal(skipped.words[0], 'KT_VALUE=/a');
+  assert.equal(skipped.start.optionCarryReason, 'original-ambiguous');
+  const codex = envCase("KT_VALUE=/a codex -p lite --model fixture-model -c 'k=\"v\"'", rottieCodex());
+  assert.deepEqual(codex.words.slice(0, 4), ['KT_VALUE=/a', '/tools/codex', 'resume', NOW]);
+  assert.deepEqual(codex.start.optionCarryKeys, ['profile', 'c:k']);
+  assert.equal(codex.start.harness, 'codex');
+});
+
+test('앞붙임 환경 변수: 복원 명령에 이미 있는 이름은 바꾸지 않고, 원본에 없는 변수는 만들지 않는다', () => {
+  process.env.KT_OTHER = '/from-env';
+  try {
+    const {words} = envCase('KT_VALUE=/a KT_DIR=/d claude --model opus --effort medium',
+      "KT_VALUE='/b' " + rottieClaude());
+    assert.deepEqual(words.slice(0, 3), ['KT_DIR=/d', 'KT_VALUE=/b', '/tools/claude']);
+    const none = envCase('claude --model opus --effort medium', rottieClaude());
+    assert.equal(none.words[0], '/tools/claude');
+  } finally { delete process.env.KT_OTHER; }
+});
+
+test('앞붙임 환경 변수: 셸이 푸는 글자·읽지 못하는 꼴은 잇지 않고 값을 드러내지 않는다', () => {
+  const command = rottieClaude(), tail = ' claude --model opus --effort medium';
+  for (const [name, prefix] of [['달러', 'KT_VALUE=$KTSECRET'], ['따옴표 안 달러', "KT_VALUE='$KTSECRET'"],
+    ['백틱', "KT_VALUE='`KTSECRET`'"], ['명령 치환', 'KT_VALUE=$(KTSECRET)'], ['줄바꿈', "KT_VALUE='KTSECRET\nb'"],
+    ['역슬래시', 'KT_VALUE=KTSECRET\\ b'], ['따옴표 짝', "KT_VALUE='KTSECRET"]]) {
+    const warnings = [];
+    const {launch, extra} = recoveryLaunch({command, start: {cmd: prefix + tail}, warn: message => warnings.push(message)});
+    assert.equal(launch, command, name);
+    assert.equal(extra.optionCarry, 'skipped', name);
+    assert.equal(warnings.length, 1, name);
+    assert.equal(JSON.stringify([warnings, extra]).includes('KTSECRET'), false, name);
+  }
+  // 앞붙임으로 떼지 못한 깨진 꼴도 알린다. 옵션 잇기가 원본을 읽지 않는 길(권한이 이미 있는 claude, 옵션을 잇지 않는 실행기)도 같다.
+  for (const [name, prefix] of [['닫히지 않은 따옴표', "KT_VALUE='KTSECRET"],
+    ['큰따옴표 안 이스케이프', 'KT_VALUE="KTSECRET\\"b"'], ['앞 공백', "  KT_VALUE='KTSECRET"]]) {
+    for (const restored of [rottieClaude('--dangerously-skip-permissions'), rottieClaude('--permission-mode', 'plan'),
+      `/tools/agy --conversation ${NOW} --model fixture-model`]) {
+      const warnings = [], label = `${name} · ${commandWords(restored)[0]}`;
+      const {launch, extra} = recoveryLaunch({command: restored, start: {cmd: prefix + tail},
+        warn: message => warnings.push(message)});
+      assert.equal(launch, restored, label);
+      assert.deepEqual(extra, {optionCarry: 'skipped', optionCarryReason: 'quote-failed'}, label);
+      assert.equal(warnings.length, 1, label);
+      assert.equal(JSON.stringify([warnings, extra]).includes('KTSECRET'), false, label);
+    }
+  }
+  // 이름이 변수 이름이 아니거나 이름째 따옴표에 싸인 낱말은 셸도 환경 변수로 읽지 않는다.
+  for (const prefix of ['1BAD=a', '-X=1', "'KT_VALUE=/a'"]) {
+    assert.equal(recoveryLaunch({command, start: {cmd: prefix + tail}}).launch, command, prefix);
+  }
+});
