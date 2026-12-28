@@ -288,3 +288,16 @@ test('3R-2 비활성 고정 프리셋의 일반감독은 kadan runners show 대�
   const top = limitFallbackLine({alert: alertOf('top'), entries: [start('top', OPUS, {roleProfile: 'super', presetSource: 'preset', settingsPreset: 'B'})], settings: s, ocx: null});
   assert.match(top, /--cmd '<kadan runners show로 확인한 super 대체 후보 1번 명령>'$/u);
 });
+
+test('강도가 빈 후보는 건너뛰고 그다음 후보의 swap 줄을 낸다. 남은 후보가 없으면 줄 없음, 강도 자리가 없는 틀은 그대로다(TODO-1006)', () => {
+  const bare = value => ({runner: value.runner, model: value.model});
+  for (const [profile, slot] of [['conductor', 'conductor'], ['super', 'super']]) {
+    const at = list => conductorLine([start('boss', OPUS, {roleProfile: profile})], settings({fallback: {[slot]: list}}));
+    for (const empty of [bare(SONNET), {...SONNET, effort: ''}, bare(GPT2)])
+      assert.equal(at([empty, GPT]), swapLine('boss', 'codex --model gpt-6.1-sol -c model_reasoning_effort="high"', 2), `${profile} ${JSON.stringify(empty)}`);
+    assert.equal(at([bare(SONNET), bare(GPT2)]), null, `${profile}: 남은 후보 없음`);
+    assert.equal(at([bare(DEEP), GPT]), swapLine('boss', 'omo --model command-code/deepseek-v4.1-flash'), `${profile}: 강도 자리가 없는 틀`);
+  }
+  const machine = settings({machine: {roles: {super: OPUS}, fallback: {super: [bare(SONNET), GPT]}}});
+  assert.match(conductorLine([start('boss', OPUS, {roleProfile: 'super'})], machine) ?? '(없음)', /^대체 후보 2번 있음 /u, '기계 공통 목록');
+});

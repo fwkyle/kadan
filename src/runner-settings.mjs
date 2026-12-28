@@ -218,13 +218,14 @@ export function assertSeniorCallable(settings, list) {
 }
 
 // 이 자리의 명령 틀에 강도 자리({effort})가 있는가. 설명 AI는 한 번 호출(exec) 틀, 그 밖은 spawn 틀로 부른다.
-const takesEffort = (settings, role, runner) =>
-  Boolean(settings.runners[runner]?.[role === 'explain' ? 'exec' : 'spawn']?.includes('{effort}'));
+// 자리가 아니라 다른 틀로 여는 길(대화 이어 열기의 resume)은 틀 이름(key)을 직접 준다.
+const takesEffort = (settings, role, runner, key = role === 'explain' ? 'exec' : 'spawn') =>
+  Boolean(settings.runners[runner]?.[key]?.includes('{effort}'));
 // 틀은 강도를 받는데 저장된 값에 강도가 없는가. 틀을 나중에 바꾸면 전에 저장한 값이 이렇게 남는다(2026-12-25 F15).
 // 명령을 만드는 fill은 던지지 않는다: 조회(show·대시보드)·발령 검사·restart --model-from-settings(옛 강도 유지)도 같은 함수를 쓴다.
-// 거절은 시작 명령(commands/start.mjs)이 띄우기 직전에 한다.
-export const lacksEffort = (settings, role, {runner, effort}) =>
-  takesEffort(settings, role, runner) && !String(effort ?? '').trim();
+// 거절은 시작 명령(commands/start.mjs)과 대화 이어 열기(adopt.mjs)가 띄우기 직전에 한다. 설명 AI와 한도 교대 안내는 그 후보를 건너뛴다.
+export const lacksEffort = (settings, role, {runner, effort}, key) =>
+  takesEffort(settings, role, runner, key) && !String(effort ?? '').trim();
 
 export function checkChoice(settings, role, {runner, model, effort}, options, {checkBlocked = true} = {}) {
   if (![runner, model].every(v => typeof v === 'string' && VALUE.test(v)) || (effort != null && !VALUE.test(effort)))

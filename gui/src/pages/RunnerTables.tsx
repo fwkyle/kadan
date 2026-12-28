@@ -53,12 +53,14 @@ export function RunnerTables({ catalog, revision }: { catalog: RunnerCatalog; re
 function useSaver() {
   const context = useContext(AppContext);
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState<string | null>(null);
+    [error, setError] = useState<string | null>(null),
+    [warnings, setWarnings] = useState<string[]>([]);
   const run = async (action: string, fields: Record<string, string>, done: string) => {
     setBusy(true);
     setError(null);
     try {
-      await save(action, fields, context.token);
+      const saved = await save(action, fields, context.token);
+      setWarnings(saved.result.warnings ?? []);
       context.notice(done);
       return true;
     } catch (e) {
@@ -68,7 +70,7 @@ function useSaver() {
       setBusy(false);
     }
   };
-  return { busy, error, setError, setBusy, run, context };
+  return { busy, error, warnings, setError, setBusy, run, context };
 }
 
 function Models({ name, spec, revision }: { name: string; spec: RunnerCatalog[string]; revision: number }) {
@@ -167,7 +169,7 @@ function Models({ name, spec, revision }: { name: string; spec: RunnerCatalog[st
 }
 
 function TableForm({ name, spec, revision }: { name: string; spec: RunnerCatalog[string]; revision: number }) {
-  const { busy, error, run } = useSaver();
+  const { busy, error, warnings, run } = useSaver();
   // 건드린 칸만 따로 들고 나머지는 늘 지금 설정을 보인다. 화면을 열어 둔 사이 밖에서 바뀐 칸을 옛 값으로 되돌려 저장하지 않는다.
   // saved는 방금 저장한 값이다. 새 설정(다음 revision)을 받을 때까지만 보여, 저장 직후 옛 값이 잠깐 비치지 않게 한다.
   const [touched, setTouched] = useState<Record<string, string>>({}),
@@ -233,6 +235,7 @@ function TableForm({ name, spec, revision }: { name: string; spec: RunnerCatalog
         <button className="primary">{busy ? "저장 중…" : "명령 표 저장"}</button>
       </fieldset>
       <ErrorMessage error={local || error} />
+      {warnings.map((message) => <p className="warning" key={message}>{message}</p>)}
     </form>
   );
 }

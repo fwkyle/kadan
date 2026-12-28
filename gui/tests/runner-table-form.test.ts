@@ -79,6 +79,7 @@ g.IS_REACT_ACT_ENVIRONMENT = true;
 type Fields = Record<string, string>;
 let sent: { action: string; fields: Fields }[] = [];
 let failWith: string | null = null;
+let warnWith: string[] | undefined;
 const M = Module as unknown as {
   _load: (...args: unknown[]) => unknown;
   _extensions: Record<string, (m: { _compile: (code: string, file: string) => void }, file: string) => void>;
@@ -93,7 +94,7 @@ M._load = function (name: string, parent: { filename?: string } | null, isMain: 
         save: async (action: string, fields: Fields) => {
           sent.push({ action, fields });
           if (failWith) throw new Error(failWith);
-          return { location: "", result: {} };
+          return { location: "", result: warnWith ? { warnings: warnWith } : {} };
         },
       };
     if (/^\.\.?\/navigation$/.test(name))
@@ -126,6 +127,7 @@ const BEFORE: Spec = {
 async function open(spec: Spec = BEFORE) {
   sent = [];
   failWith = null;
+  warnWith = undefined;
   const container = new FakeNode(1, "div"), app = createRoot(container);
   let revision = 1;
   const draw = (next: Spec) => React.act(async () => app.render(
@@ -318,4 +320,23 @@ test("새 실행기 추가: 새 이름 표시(newOnly=1)를 보내고, 거절되
   await adder.submit();
   assert.deepEqual(adder.values(), ["", "", ""]);
   assert.ok(!adder.text().includes(refusal));
+});
+
+test("저장 응답의 경고: 저장한 실행기 표 아래에 그대로 보이고, 저장이 거절되면 남고, 경고 없는 저장이면 사라진다", async () => {
+  const f = await open();
+  const warning = "cli 틀에 {effort} 자리가 있는데 강도가 비어 있는 자리 1곳: 프리셋 A worker 값";
+  warnWith = [warning];
+  await f.type("spawn", "cli {model} --effort {effort}");
+  await f.submit();
+  assert.ok(f.text().includes(warning), f.text());
+  await f.outside({ ...BEFORE, spawn: "cli {model} --effort {effort}" });
+  assert.ok(f.text().includes(warning), "새 설정을 받은 뒤에도 보인다");
+  await f.type("version", "cli -V");
+  failWith = "다른 곳에서 먼저 바뀜";
+  await f.submit();
+  assert.ok(f.text().includes(warning), "저장되지 않았으면 앞 경고는 아직 맞다");
+  failWith = null;
+  warnWith = undefined;
+  await f.submit();
+  assert.ok(!f.text().includes(warning));
 });

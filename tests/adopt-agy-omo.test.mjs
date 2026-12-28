@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { adoptCommand, adoptPrompt, agySameConversationNotice, ADOPT_UNCHECKED_HARNESSES, detectConversation, detectForAdopt, runAdopt } from '../src/adopt.mjs';
+import { adoptCommand, adoptPrompt, agySameConversationNotice, ADOPT_UNCHECKED_HARNESSES, ADOPT_USAGE, detectConversation, detectForAdopt, runAdopt } from '../src/adopt.mjs';
 import { findAgyConversation } from '../src/adopt-process.mjs';
 import { commandWords, inspectCardSendIdentity } from '../src/ai-identity.mjs';
 
@@ -292,4 +292,40 @@ test('adopt agy: resume 틀에 {prompt}·{cwd} 같은 지원 밖 자리가 있�
     assert.deepEqual(commandWords(cmd).filter((w) => w === 'P' || w === '/'), [], '임시 값 없음');
     assert.equal(calls.log.filter((l) => l.includes('쓸 수 없는 자리') && l.includes('기본 명령으로 연다')).length, 1, resume);
   }
+});
+
+// 틀에 {effort}가 있는데 강도가 없으면 `--effort ''` 명령으로 열거나 권한 옵션 없는 기본 명령으로 내려가지 않고 시작 전에 거절한다(TODO-1003).
+test('adopt agy: resume 틀에 {effort}가 있는데 강도가 없으면 세션을 만들기 전에 이유를 남기고 거절한다', () => {
+  const inSpawn = 'agy --model {model} --effort {effort}';
+  const templates = [
+    [`${inSpawn} --conversation {conversation}`, inSpawn],
+    // 강도 자리가 뒤에 붙는 대화 인자 쪽에만 있는 틀. spawn 틀만 보면 놓친다.
+    ['agy --model {model} --conversation {conversation} --effort {effort}', 'agy --model {model}'],
+  ];
+  for (const [resume, spawn] of templates) {
+    const run = effort => {
+      const { calls, deps } = fakes();
+      const flags = { model: 'gemini-4-neon', resume: ID, harness: 'agy', ...(effort ? { effort } : {}) };
+      return { calls, go: () => runAdopt({ role: '감독', flags, env: {}, readRunnerSettings: tableOf(resume, spawn), ...deps }) };
+    };
+    const empty = run();
+    assert.throws(empty.go, error => {
+      assert.equal(error.code, ADOPT_USAGE, '사용법 거절(종료 코드 2, 비서 우편 없음)');
+      assert.match(error.message, /^강도가 비어 있다: agy · gemini-4-neon — .*\{effort\} 자리.*--effort <강도>/);
+      return true;
+    }, resume);
+    assert.equal(empty.calls.start.length, 0, `세션을 만들지 않는다: ${empty.calls.start[0]?.flags.cmd}`);
+    assert.ok(!empty.calls.log.some((l) => l.includes('기본 명령으로 연다')), '기본 명령으로 내려가지 않는다');
+    const filled = run('high');
+    filled.go();
+    assert.equal(filled.calls.start[0].flags.cmd, resume.replace('{model}', 'gemini-4-neon').replace('{effort}', 'high').replace('{conversation}', ID));
+  }
+});
+
+test('adopt agy: 이어 열 꼴이 아닌 resume 틀은 {effort}가 있고 강도가 없어도 지금처럼 기본 명령 + 경고다', () => {
+  const { calls, deps } = fakes();
+  runAdopt({ role: '감독', flags: { model: 'gemini-4-neon', resume: ID, harness: 'agy' }, env: {},
+    readRunnerSettings: tableOf('agy --effort {effort} --conversation {conversation}'), ...deps });
+  assert.equal(calls.start[0].flags.cmd, `agy --conversation ${ID} --model gemini-4-neon`);
+  assert.ok(calls.log.some((l) => l.includes('권한 옵션 없는 기본 명령으로 연다')));
 });

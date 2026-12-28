@@ -5,7 +5,7 @@
 // 경보 중복 판정 키(alert.id)에는 넣지 않는다 — 호출부가 경보 객체의 별도 칸으로만 붙인다.
 // 감독·슈퍼감독의 한도 경보(`supervisor-limit:`)에는 시작 명령이 아니라 맥락을 이어받는 `kadan swap` 한 줄을 붙인다(아래 supervisorSwapLine).
 import { launchIdentityOf } from "./ai-identity.mjs";
-import { HARD_ROLE, PROFILE_ROLES, findBlocked, launchForFallback, modelFamily } from "./runner-settings.mjs";
+import { HARD_ROLE, PROFILE_ROLES, findBlocked, lacksEffort, launchForFallback, modelFamily } from "./runner-settings.mjs";
 import { fillTemplate, runnerTemplate } from "./runner-table.mjs";
 import { describeCommand, summarizeCommand } from "./command-summary.mjs";
 import { findPrivate } from "./runner-export.mjs";
@@ -63,6 +63,8 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
     return { n, got, family: modelFamily(got.model, settings.families) };
   };
   const same = (got) => got.harness === mine.harness && got.model === mine.model;
+  // 틀이 강도를 받는데 강도가 빈 후보는 kadan start --fallback N이 거절하므로 권하지 않는다.
+  const noEffort = (n) => lacksEffort(settings, slot, list[n - 1] ?? {});
   let found = null;
   if (profile === "reviewer") {
     // 같은 판의 다른 활성 검수자가 쓰는 모델, 검수자 자리에서 막은 모델, 지금 세션과 같은 모델은 건너뛰고 다음 후보를 본다.
@@ -72,14 +74,14 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
       workerRole: reviewFor?.role, identityOf: ledgerIdentityOf });
     for (let n = first; n <= count && !found; n++) {
       const item = pick(n);
-      if (item && !same(item.got) && !usedModels.has(item.got.model) && !findBlocked(settings, "reviewer", item.got.model)
+      if (item && !same(item.got) && !usedModels.has(item.got.model) && !findBlocked(settings, "reviewer", item.got.model) && !noEffort(n)
         && (!reviewFor || (item.family && item.family !== reviewFor.family))) found = item;
     }
   } else {
-    // 이 자리에서 막은 모델을 건너뛴 첫 후보 하나만 본다. 지금 세션과 같은 실행기·모델이면 붙이지 않는다.
-    // 차단은 이미 받은 settings만 보고 거른다(명령을 만드는 pick은 예전처럼 한 번만 부른다).
+    // 이 자리에서 막은 모델과 강도가 빈 후보를 건너뛴 첫 후보 하나만 본다. 지금 세션과 같은 실행기·모델이면 붙이지 않는다.
+    // 차단·빈 강도는 이미 받은 settings만 보고 거른다(명령을 만드는 pick은 예전처럼 한 번만 부른다).
     let n = first;
-    while (n <= count && findBlocked(settings, slot, list[n - 1]?.model)) n++;
+    while (n <= count && (findBlocked(settings, slot, list[n - 1]?.model) || noEffort(n))) n++;
     const item = n <= count ? pick(n) : null;
     if (item && !same(item.got)) found = item;
   }
@@ -104,7 +106,8 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
 // - 시작 번호: 폴백 번호로 띄운 세션(fallbackIndex)이면 그다음 번호. 아니면 지금 세션의 (실행기, 모델, 강도)와 정확히 같은 마지막 후보
 //   다음 번호, 그런 후보가 없으면 같은 (실행기, 모델)의 마지막 후보 다음 번호(이미 swap --cmd로 후보로 바뀐 감독이 다시 걸려도 되돌아가지
 //   않는다), 둘 다 없으면 1번부터다.
-// - 지금 세션과 같은 실행기·모델, 이 자리에서 차단한 모델, 명령을 못 읽는 후보(값이 빠진 손편집 항목 포함)는 건너뛰고 다음을 본다.
+// - 지금 세션과 같은 실행기·모델, 이 자리에서 차단한 모델, 틀이 강도를 받는데 강도가 빈 후보,
+//   명령을 못 읽는 후보(값이 빠진 손편집 항목 포함)는 건너뛰고 다음을 본다.
 //   쓸 후보가 없으면 null(문구만).
 // - 지금 세션의 시작 명령에서 실행기·모델을 못 읽으면 같은 후보인지 가릴 수 없어 줄을 붙이지 않는다(실패 닫힘).
 // - --cmd는 설정의 spawn 틀을 채운 원본이다. stop 훅·인라인 화면 옵션은 `kadan swap`→`kadan start --cmd`가 직접 붙이므로 넣지 않는다
@@ -167,7 +170,8 @@ function supervisorSwapLine({ alert, entries, settings, ocx, start, profile }) {
   }
   for (let n = first; n <= list.length; n++) {
     const sum = sums[n - 1];
-    if (!known(sum) || sameModel(sum) || findBlocked(settings, slot, sum.model)) continue;
+    if (!known(sum) || sameModel(sum) || findBlocked(settings, slot, sum.model)
+      || lacksEffort(settings, slot, list[n - 1])) continue;
     const raw = raws[n - 1];
     const plain = sum.others.length === 0 && findPrivate(raw).length === 0;
     // 비활성 고정 프리셋(활성 프리셋과 다른 감독 고정값)은 `kadan runners show`(활성 프리셋만 보여 줌)로 못 찾으므로 그 프리셋을 가리킨다.

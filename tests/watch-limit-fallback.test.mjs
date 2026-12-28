@@ -188,3 +188,24 @@ test('작업자 안내도 막은 후보를 건너뛰고 그다음 후보를 본�
     assert.equal(at(entry, s([OPUS, GPT], [block(OPUS)])), null);
   }
 });
+
+// 틀에 {effort}가 있는데 강도가 빈 후보는 kadan start --fallback N이 거절한다(TODO-1006). 안내도 그 번호를 권하지 않는다.
+test('강도가 빈 후보는 건너뛰고 그다음 후보를 안내한다. 남은 후보가 없으면 붙이지 않고, 강도 자리가 없는 틀은 그대로다', () => {
+  const bare = value => ({runner: value.runner, model: value.model});
+  const at = (entry, list) => limitFallbackLine({alert: alertOf('w'), entries: [entry], ocx: STILL,
+    settings: settings({roles: {'worker-hard': GPT}, fallback: {worker: list, 'worker-hard': list, reviewer: list}})});
+  const rows = [
+    ['작업자', start('w', GPT, {roleProfile: 'worker'}), / --profile worker --fallback 2 /],
+    ['어려운 일 작업자', start('w', GPT, {roleProfile: 'worker', difficulty: 'hard'}), / --difficulty hard --fallback 2 /],
+    ['검수자', start('w', GPT, {roleProfile: 'reviewer'}), / --profile reviewer --fallback 2 /],
+    ['검수자(검수 대상 있음)', start('w', GPT, {roleProfile: 'reviewer', reviewFor: {role: 'x', model: 'gpt-6.1-sol', family: 'gpt'}}),
+      / --profile reviewer --fallback 2 /],
+  ];
+  for (const [name, entry, second] of rows) {
+    for (const empty of [bare(OPUS), {...OPUS, effort: null}, {...OPUS, effort: ''}, {...OPUS, effort: ' '}])
+      assert.match(at(entry, [empty, SONNET]) ?? '(없음)', second, `${name} ${JSON.stringify(empty)}`);
+    assert.equal(at(entry, [bare(OPUS), bare(SONNET)]), null, `${name}: 남은 후보 없음`);
+    assert.match(at(entry, [bare(DEEP), SONNET]) ?? '(없음)', /--fallback 1 /, `${name}: 강도 자리가 없는 틀`);
+    assert.match(at(entry, [OPUS, SONNET]) ?? '(없음)', /--fallback 1 /, `${name}: 강도가 있는 1번`);
+  }
+});
