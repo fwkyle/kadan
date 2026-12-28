@@ -104,7 +104,11 @@ export function noticeMessage(list, now = Date.now()) {
 // 받는 감독의 세션이 없으면(잠재움 포함) 보내지도 적지도 않고 다음 훑기에 다시 본다(배정미전달과 같은 규칙).
 // 시도를 먼저 남기므로, 확실히 못 갈 때 시도하면 한 번뿐인 안내를 헛되이 쓴다.
 // 감시기를 다시 켜면 pendingHeld가 사라진다(한계). 그 경우 그 실행은 평생 제외로 남는다.
-export function runStaleNotices({cards, entries, works, now = Date.now(), send, record, liveSessions = null, pendingHeld = []}) {
+// 알림 보류로 거둔 받는 쪽은 holding에 적어 두고, 다음 훑기부터 보내기 전에 창을 먼저 본다(hold: 역할 → 막힌 사유 또는 null).
+// 아직 막혔으면 보내지도 적지도 않는다(진행자격 watch-proceed-notice.mjs와 같은 규칙). 훑기가 10배여도 원장은 늘지 않고,
+// 기억은 막힌 받는 쪽 수만큼이다(재시작하면 다시 2줄 남는다).
+export function runStaleNotices({cards, entries, works, now = Date.now(), send, record, liveSessions = null, pendingHeld = [],
+  holding = new Set(), hold = null}) {
   const result = {sent: 0, unknownRecipient: 0, failed: 0, held: 0};
   const added = [];
   for (const rec of pendingHeld.splice(0)) {
@@ -121,11 +125,16 @@ export function runStaleNotices({cards, entries, works, now = Date.now(), send, 
       continue;
     }
     if (liveSessions && !isUserActor(plan.recipient) && !liveSessions.has(`kadan-${plan.recipient}`)) continue;
+    if (holding.has(plan.recipient)) {
+      if (hold?.(plan.recipient)) continue;
+      holding.delete(plan.recipient);
+    }
     try { record({...base, delivered: false, attempt: true, reason: '전달 시도'}); }
     catch { result.failed++; continue; }
     try { send(plan.recipient, plan.message); result.sent++; }
     catch (error) {
       if (isNotificationHold(error)) {
+        holding.add(plan.recipient);
         const rec = {...base, delivered: false, held: true, reason: '알림 보류'};
         try { record(rec); result.held++; }
         catch { pendingHeld.push(rec); result.failed++; }

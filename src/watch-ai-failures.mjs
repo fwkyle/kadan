@@ -20,9 +20,11 @@ export const aiTargetKey = call => `${call.source}:${call.role}:${call.taskId ||
 
 // entries: 이번 주기에 이미 읽은 원장(시간 순). extra: 아직 그 배열에 없는 이번 호출 기록(있으면 맨 뒤에 붙여 센다).
 // 점검 하나는 대체 후보 시도까지 묶어 한 번으로 센다: 뒤 시도의 previousRequestId가 가리키는 앞 시도는 세지 않는다.
+// 카드가 완료되면(done) 그 카드의 진행 점검 연속 실패를 거기서 끊는다: 다시 발령된 카드도 기준을 처음부터 센다. 완료한 역할은 가리지 않는다 —
+// 같은 역할의 재발령은 발령 검사가 막고(card-store.mjs checkSend), 다른 역할이 완료한 카드가 앞 역할로 돌아오는 길이 남는다.
 // 돌려주는 값: target(key) → {count, since} (그 대상의 끝에서부터 연속 실패), all → {count, targets, since} (대상 무관 연속 실패).
 export function aiFailureRuns(entries, now, extra = []) {
-  const targets = new Map(), closed = new Set(), continued = new Set();
+  const targets = new Map(), closed = new Set(), continued = new Set(), finished = new Set();
   const all = {count: 0, targets: new Set(), since: null};
   let allOpen = true;
   const visit = call => {
@@ -37,17 +39,18 @@ export function aiFailureRuns(entries, now, extra = []) {
       return;
     }
     if (allOpen) { all.count += 1; all.targets.add(key); if (Number.isFinite(at)) all.since = at; }
-    if (!closed.has(key)) {
+    if (!closed.has(key) && !(call.source === 'progress' && finished.has(call.taskId))) {
       const run = targets.get(key) ?? {count: 0, since: null};
       run.count += 1; if (Number.isFinite(at)) run.since = at;
       targets.set(key, run);
     }
   };
   for (let i = extra.length - 1; i >= 0; i--) visit(extra[i]);
-  // 감시 수집 손잡이면 호출 기록만 종류 색인으로 읽는다(판정 호출이 있을 때만 불린다). 이 데이터가 10배면 그 기록 수가 10배다.
-  const list = watchEntries(entries, ['watch-ai-call']);
+  // 감시 수집 손잡이면 호출·완료 기록만 종류 색인으로 읽는다(점검이 실패한 주기에만 불린다). 이 데이터가 10배면 그 기록 수가 10배다.
+  const list = watchEntries(entries, ['watch-ai-call', 'done']);
   for (let i = (list?.length ?? 0) - 1; i >= 0; i--) {
     const entry = list[i];
+    if (entry?.kind === 'done') for (const id of [entry.taskId, entry.executionKey]) if (id) finished.add(id);
     // 구간 끝은 호출 기록의 시각으로만 안다. 다른 사건은 옛 시각을 달고 뒤쪽에 섞여 있을 수 있다.
     if (entry?.kind !== 'watch-ai-call') continue;
     if (now - Date.parse(entry.t) > LOOKBACK_MS) break;

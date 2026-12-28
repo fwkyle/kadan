@@ -151,16 +151,70 @@ test('F02 완료 기록이 없는 카드는 판독기로 읽어도 닫지 않는
   }
 });
 
-test('F02 완료 기록된 카드의 복원한 오류도 닫히고, 같은 카드를 다시 발령한 뒤의 실패는 다시 알린다', async () => {
-  const world = makeWorld([card('a'), card('b')]);
-  await watch(world, {cycles: 80, outcome: failCard('a')});
-  assert.deepEqual(openKinds(world), ['감시AI오류']);
-  world.entries.push({kind: 'done', role: REV, taskId: 'a', executionKey: 'r/a', result: 'failed', t: new Date(epoch + 80 * MIN).toISOString()});
-  assert.deepEqual((await watch(world, {from: 80, cycles: 3, outcome: failCard('a')})).of('감시AI오류'), [[80, '닫힘']]);
-  world.entries.push({kind: 'send', role: REV, session: S, taskId: 'a', executionKey: 'r/a', by: BOSS, t: new Date(epoch + 83 * MIN).toISOString()});
-  const again = await watch(world, {from: 83, cycles: 100, outcome: failCard('a')});
-  assert.deepEqual(again.of('감시AI오류').map(r => r[1]), ['열림']);
-});
+for (const read of ['array', 'stored']) for (const finisher of [REV, 'q-other']) {
+  test(`F02 완료된 카드의 복원한 오류도 닫히고, 다시 발령하면 두 번·30분을 처음부터 센다: ${read}, 완료한 역할 ${finisher}`, async () => {
+    const world = makeWorld([card('a'), card('b')]), store = read === 'stored' ? stored(world) : null;
+    const add = (minute, row) => {
+      const entry = {...row, taskId: 'a', executionKey: 'r/a', t: new Date(epoch + minute * MIN).toISOString()};
+      world.entries.push(entry); if (store) appendLedger(entry, store.home);
+    };
+    const options = {outcome: failCard('a'), ...store?.options};
+    await watch(world, {cycles: 80, ...options});
+    assert.deepEqual(openKinds(world), ['감시AI오류']);
+    // 다른 역할이 완료하는 경우: 카드를 넘겨받아 완료하고, 카드가 다시 이 역할로 돌아온다(checkSend가 허용하는 길).
+    if (finisher !== REV) {
+      world.cards = [card('a', {role: finisher}), card('b')];
+      add(80, {kind: 'send', role: finisher, session: `kadan-${finisher}`, by: BOSS});
+    }
+    add(80, {kind: 'done', role: finisher, result: 'failed'});
+    assert.deepEqual((await watch(world, {from: 80, cycles: 3, ...options})).of('감시AI오류'), [[80, '닫힘']]);
+    world.cards = [card('a'), card('b')];
+    add(83, {kind: 'send', role: REV, session: S, by: BOSS});
+    const again = await watch(world, {from: 83, cycles: 130, ...options});
+    const rows = again.of('감시AI오류'), fails = again.checks.filter(c => c.taskId === 'a');
+    assert.deepEqual(rows.map(r => r[1]), ['열림'], JSON.stringify([rows, fails]));
+    assert.ok(fails.length >= 2 && fails[1].minute - fails[0].minute >= 30, JSON.stringify(fails));
+    assert.ok(rows[0][0] >= fails[1].minute, `첫 실패(${fails[0].minute}분)로 열리지 않는다: ${JSON.stringify(rows)}`);
+  });
+}
+
+// KDN-TODO-1032: 오류가 짧은 ID로 열린 뒤 다른 저장소에 같은 짧은 ID 카드가 생겨 같은 역할이 함께 맡는다.
+for (const read of ['array', 'stored']) {
+  test(`KDN-TODO-1032: 앞 카드가 끝나면 같은 짧은 ID의 다른 저장소 카드가 열려 있어도 앞 카드의 오류는 닫힌다: ${read}`, async () => {
+    const twin = card('a', {key: 'r2/a'}), world = makeWorld(), store = read === 'stored' ? stored(world) : null;
+    const add = (minute, row) => {
+      const entry = {role: REV, ...row, t: new Date(epoch + minute * MIN).toISOString()};
+      world.entries.push(entry); if (store) appendLedger(entry, store.home);
+    };
+    const out = await watch(world, {cycles: 140, outcome: failCard('a'), ...store?.options, onCycle: (m, w) => {
+      if (m === 100) { w.cards = [card('a'), twin]; add(m, {kind: 'send', session: S, taskId: 'r2/a', executionKey: 'r2/a', by: BOSS}); }
+      if (m === 105) add(m, {kind: 'done', taskId: 'r/a', executionKey: 'r/a', result: 'ok'});
+    }});
+    const rows = out.of('감시AI오류');
+    assert.deepEqual(rows.map(r => r[1]), ['열림', '닫힘'], JSON.stringify([rows, out.checks]));
+    assert.equal(rows[1][0], 105, '앞 카드가 열려 있는 동안(100~104분)은 그대로 둔다');
+  });
+}
+
+// 오류를 만든 순회(61분)와 바로 다음 순회 사이에 겹쳐도 닫힌다: 오류에는 점검을 고를 때의 정식 주소가 남아 있다.
+// 점검 호출 중(60~61분)에 겹치면 담당 지문이 바뀌어 그 결과를 버리므로 경보가 열리지 않는다.
+const OVERLAP = {'호출 중': [61, []], '다음 순회 전': [62, [[61, '열림'], [70, '닫힘']]]};
+for (const read of ['array', 'stored']) for (const [when, [at, expected]] of Object.entries(OVERLAP)) {
+  test(`KDN-TODO-1032: 오류가 생기는 순회 앞뒤에 같은 짧은 ID 카드가 생겨도 앞 카드의 오류가 남지 않는다: ${read}, ${when}`, async () => {
+    const twin = card('a', {key: 'r2/a'}), world = makeWorld(), store = read === 'stored' ? stored(world) : null;
+    const add = (minute, row) => {
+      const entry = {role: REV, ...row, t: new Date(epoch + minute * MIN).toISOString()};
+      world.entries.push(entry); if (store) appendLedger(entry, store.home);
+    };
+    const out = await watch(world, {cycles: 80, outcome: failCard('a'), ...store?.options, onCycle: (m, w) => {
+      if (m === at) w.cards = [card('a'), twin];
+      if (m === 65) add(m, {kind: 'send', session: S, taskId: 'r2/a', executionKey: 'r2/a', by: BOSS});
+      if (m === 70) add(m, {kind: 'done', taskId: 'r/a', executionKey: 'r/a', result: 'ok'});
+    }});
+    assert.deepEqual(out.of('감시AI오류'), expected, JSON.stringify(out.checks));
+    assert.ok(out.records.every(e => e.kind !== 'alert' || !Object.hasOwn(e, 'executionKey')), '경보 줄 모양은 그대로다');
+  });
+}
 
 test('F02 진행 점검 성공으로 닫힌 정체 점검 오류는 한 번 실패로 다시 열리지 않고, 두 번·30분을 채우면 열린다', async () => {
   const world = makeWorld();

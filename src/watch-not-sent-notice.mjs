@@ -4,6 +4,7 @@ import {taskIdentity} from './task-identity.mjs';
 import {taskSend} from './ledger-domains.mjs';
 import {activeWaitUntil, expiredWaitUntil} from './wait-until.mjs';
 import {shellQuote} from './mail-instructions.mjs';
+import {isNotificationHold} from './notification-guard.mjs';
 
 // 배정만 되고 전달(send)이 없는 실행 재안내(2026-12-08, kadan/work-assigned-not-sent-alert).
 // 12-04 kadan/work-preset-split 검수자-2 발령은 카드가 assigned가 되고 plan만 남은 채 send가 없었다.
@@ -31,7 +32,8 @@ export function notSentNoticedKeys(entries, extra = []) {
 
 // 감시기가 쥐는 상태: keys=이미 안내한 실행, sent=발령을 확인한 실행, generation=keys를 읽은 원장 조회의 세대.
 // 처음 필요할 때와 세대가 바뀐 때만 원장에서 채우고, 그 뒤에는 원장에 남긴 기록과 함께 메모리만 고친다.
-export const notSentState = () => ({seeded: false, generation: null, keys: new Set(), sent: new Set()});
+// holding=알림 보류로 거둔 받는 감독(막힌 감독 수만큼). 원장 세대와 상관없이 이어 둔다.
+export const notSentState = () => ({seeded: false, generation: null, keys: new Set(), sent: new Set(), holding: new Set()});
 
 function syncState(state, entries, extra) {
   const generation = watchLedgerHandle(entries)?.generation ?? null;
@@ -145,8 +147,10 @@ export function noticeMessage(list, now = Date.now()) {
 // 수 있는 글을 매 순회 다시 넣는 것보다 한 번 놓치는 편이 덜 나쁘다.
 // 받는 감독의 세션이 꺼져 있으면(잠재움 포함) 보내지도 적지도 않고 다음 훑기에 다시 본다 — 1회를 헛되이 쓰지 않는다.
 // state.keys는 원장에 실제로 남긴 줄만 따라간다: 시도·받는 쪽 모름을 남기면 더하고, held를 남기면 뺀다.
+// 알림 보류로 거둔 감독은 다음 훑기부터 보내기 전에 창을 먼저 보고(hold: 역할 → 막힌 사유 또는 null), 아직 막혔으면
+// 보내지도 적지도 않는다(진행자격 watch-proceed-notice.mjs와 같은 규칙). 순회가 10배여도 원장은 늘지 않는다(재시작하면 다시 2줄 남는다).
 export function runNotSentNotices({cards, entries, works, now = Date.now(), send, record, liveSessions = null,
-  pendingHeld = [], state = notSentState()}) {
+  pendingHeld = [], state = notSentState(), hold = null}) {
   const mark = keys => { for (const key of keys) state.keys.add(key); };
   const unmark = keys => { for (const key of keys) state.keys.delete(key); };
   const result = {sent: 0, unknownRecipient: 0, failed: 0, held: 0, offline: 0};
@@ -166,12 +170,17 @@ export function runNotSentNotices({cards, entries, works, now = Date.now(), send
       continue;
     }
     if (liveSessions && !liveSessions.has(`kadan-${plan.recipient}`)) { result.offline++; continue; }
+    if (state.holding.has(plan.recipient)) {
+      if (hold?.(plan.recipient)) continue;
+      state.holding.delete(plan.recipient);
+    }
     try { record({...base, delivered: false, attempt: true, reason: '전달 시도'}); }
     catch { result.failed++; continue; }
     mark(plan.keys);
     try { send(plan.recipient, plan.message); result.sent++; }
     catch (error) {
       if (error?.delivery === 'not-sent') {
+        if (isNotificationHold(error)) state.holding.add(plan.recipient);
         const rec = {...base, delivered: false, held: true, reason: `보내지 못함(${error.message})`};
         try { record(rec); result.held++; unmark(plan.keys); }
         catch { pendingHeld.push(rec); result.failed++; }
