@@ -90,7 +90,7 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     const lastRun=Math.max(0,...own.map(r=>Date.parse(r.at)||0));
     let state=card.status;
     // 완료/보류 결정은 과거 발송으로 지우지 않는다. 이후 새 발령은 다시 표시한다.
-    if(own.length&&state!=='superseded'&&(!['done','hold','cancelled','superseded'].includes(state)||lastRun>lastEdit)) {
+    if(own.length&&state!=='superseded'&&(!['done','hold','cancelled','superseded','archived'].includes(state)||lastRun>lastEdit)) {
       state=own.every(r=>r.state==='done')?'done':own.some(r=>r.state==='failed')?'failed':own.some(r=>r.state==='orphaned')?'orphaned':'unconfirmed';
     }
     const facts=card.watchHistorySummary??listFactsOf(card).center;
