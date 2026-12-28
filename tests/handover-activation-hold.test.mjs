@@ -15,6 +15,7 @@ import {HandoverRunner} from '../src/handover-runner.mjs';
 import {handoverInProgress} from '../src/idle-roles.mjs';
 import {guardedSend} from '../src/cli.mjs';
 import {WorkStore} from '../src/work-store.mjs';
+import {tmuxFloor} from '../src/floor-tmux.mjs';
 
 const FROM = 'p-감독', TO = 'p-감독-2', CHILD = 'p-작업자';
 const session = role => `kadan-${role}`;
@@ -346,6 +347,43 @@ for (const phase of Object.keys(REACH)) test(`TODO-924 ${phase}: 후임 세션�
   assert.equal(handoverInProgress(f.home, TO), false);
   f.h.abort(f.id); assert.throws(f.finish, /aborted/);
   assert.equal(f.rows.filter(e => e.phase === 'aborted').length, 1, '다시 불러도 한 번만 적는다');
+});
+// 저장·원장·관계표가 그대로인지 본 뒤, 같은 명령이 나중에 되는지도 본다.
+const refusesToClose = (f, phase, pattern) => {
+  const table = fs.readFileSync(f.hierarchy, 'utf8'), rows = f.rows.length, state = f.h.status(f.id);
+  assert.throws(() => f.h.abort(f.id), pattern);
+  assert.deepEqual([f.phase(), f.rows.length, fs.readFileSync(f.hierarchy, 'utf8')], [phase, rows, table]);
+  assert.deepEqual(f.h.status(f.id), state, '상태 파일도 그대로다');
+};
+const listing = result => ({strict}) => tmuxFloor.list({strict, run: () => ({stdout: '', stderr: '', ...result})});
+for (const phase of Object.keys(REACH)) test(`TODO-964 ${phase}: tmux 조회가 실패하면 후임이 없다고 보지 않고 거절한다. 서버가 없으면 닫는다`, () => {
+  for (const [name, result] of Object.entries({
+    '권한 없음': {status: 1, stderr: 'error connecting to /tmp/x (Permission denied)'},
+    '이유 없는 실패': {status: 1}, '시간 초과': {status: null, signal: 'SIGTERM'},
+    '실행 못 함': {status: null, error: new Error('spawnSync tmux ENOENT')},
+  })) {
+    const f = fixture().ready(); REACH[phase](f); SUCCESSOR.gone(f);
+    f.floor.list = listing(result);
+    refusesToClose(f, phase, /tmux 세션 목록 조회 실패: 생존 상태 모름/);
+    f.floor.list = listing({status: 0, stdout: `${session(CHILD)}\t0\t1\t20\n`});
+    assert.equal(f.h.abort(f.id).phase, 'aborted', `${name}: 조회가 되면 같은 명령으로 닫힌다`);
+  }
+  for (const stderr of ['no server running on /tmp/x', 'error connecting to /tmp/x (No such file or directory)']) {
+    const f = fixture().ready(); REACH[phase](f); SUCCESSOR.gone(f);
+    f.floor.list = listing({status: 1, stderr});
+    assert.equal(f.h.abort(f.id).phase, 'aborted', stderr);
+  }
+  // 이름 조회는 실패했지만 목록에는 후임이 있다: 살아 있는 것이다.
+  const f = fixture().ready(); REACH[phase](f); SUCCESSOR.gone(f);
+  f.floor.list = listing({status: 0, stdout: `${session(TO)}\t0\t1\t30\n`});
+  refusesToClose(f, phase, /후임이 살아 있어 닫지 않는다/);
+});
+for (const phase of Object.keys(REACH)) test(`TODO-964 ${phase}: 확인과 저장 사이에 후임이 뜨면 닫지 않는다`, () => {
+  const f = fixture().ready(); REACH[phase](f); SUCCESSOR.gone(f);
+  const read = f.h.readWorks;
+  f.h.readWorks = () => { SUCCESSOR.restart(f, {}, 31); f.rows.pop(); return read(); };
+  refusesToClose(f, phase, /후임이 살아 있어 닫지 않는다/);
+  assert.equal(f.live.get(session(TO)), 31, '뜬 후임은 그대로 둔다');
 });
 test('TODO-924 업무·관계표를 읽지 못해도 닫고, 모른다고 알린다', () => {
   const f = fixture().ready(); REACH.stopped(f); SUCCESSOR.gone(f);

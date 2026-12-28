@@ -254,7 +254,7 @@ test('답변 대기·미확인 재알림 조회는 영역 전체가 아니라 �
   });
 });
 
-test('다른 대화 번호로 재개하면 저장된 보기도 새 세대로 가른다 — 중간에 저장한 상태(판 3)에서 이어 계산한다', () => {
+test('다른 대화 번호로 재개하면 저장된 보기도 새 세대로 가른다 — 중간에 저장한 상태에서 이어 계산한다', () => {
   const role = 'fixture-solo', session = 'kadan-fixture-solo';
   const scenario = (second, stopped = {}) => {
     const home = homeOf();
@@ -269,13 +269,39 @@ test('다른 대화 번호로 재개하면 저장된 보기도 새 세대로 가
     equal(home);
     return withMailboxView(home, store => mailReminderCandidates(store).length);
   };
-  assert.equal(MAIL_VIEW_VERSION, 3);
   assert.equal(scenario('claude --resume conv-b'), 0, '다른 대화 번호');
   assert.equal(scenario('codex resume conv-a'), 0, '다른 실행기');
   assert.equal(scenario('claude --resume conv-a'), 1, '같은 대화');
   // 끌 때 찾은 번호(stop)가 처음 친 번호와 달라도 두 번호 모두 같은 대화다. 둘 다 아닌 번호만 가른다.
   const moved = {conversation:'conv-b'};
   assert.deepEqual(['conv-a', 'conv-b', 'conv-c'].map(id => scenario(`claude --resume ${id}`, moved)), [1, 1, 0]);
+});
+
+test('TODO-917 판 3이 답 대기로 저장한 질문은 새 사건이 없어도 판 4가 한 번 다시 만들어 answered로 읽는다', () => {
+  assert.equal(MAIL_VIEW_VERSION, 4);
+  const home = homeOf(), address = {taskId:'r/x', executionKey:'r/x'};
+  const scope = {domain:'watch', cards:[{key:'r/x', id:'x'}]};
+  add(home, {kind:'send', mailId:'asked', role:'fixture-b', by:'fixture-a', expectReply:true, ...address});
+  add(home, {kind:'done', role:'fixture-b', result:'ok', ...address});
+  const read = () => withMailboxView(home, (store, info) => [info.mailRebuilt, store.metadata().version,
+    store.prepare('SELECT reply_status FROM mail_current WHERE domain=? ORDER BY position')
+      .get(store.scope).reply_status], scope);
+  assert.deepEqual(read(), [true, 4, 'answered']);
+  // 옛 판정이 남긴 저장 상태: 완료까지 다 읽은 위치에서 답 대기로 멈춰 있다.
+  const saveAs = version => {
+    const db = new DatabaseSync(ledgerViewPath(home));
+    try {
+      const meta = JSON.parse(db.prepare("SELECT value FROM mail_view_meta WHERE domain='watch'").get().value);
+      db.prepare("UPDATE mail_view_meta SET value=? WHERE domain='watch'").run(JSON.stringify({...meta, version}));
+      db.exec(`UPDATE mail_current SET reply_status='waiting',final_reply=NULL
+        WHERE domain='watch' AND reply_status='answered'`);
+    } finally { db.close(); }
+  };
+  saveAs(4);
+  assert.deepEqual(read(), [false, 4, 'waiting'], '같은 판이면 저장된 상태를 믿는다 — 판을 올려야 하는 이유');
+  saveAs(3);
+  assert.deepEqual(read(), [true, 4, 'answered']);
+  assert.deepEqual(read(), [false, 4, 'answered'], '다시 만드는 것은 한 번뿐이다');
 });
 
 test('저장된 보기도 실행기를 명령에서 정규화해 읽고, 다시 붙은 start의 실행기를 저장된 live에서 이어받는다', () => {

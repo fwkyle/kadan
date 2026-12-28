@@ -36,9 +36,13 @@ function buildTaskIdentity(cards) {
   const taskIdFor = card => ids.get(card.id)?.length === 1 ? card.id : card.key;
   const resolve = (taskId, executionKey) => {
     const address = executionKey || taskId;
-    const matches = address?.includes('/') ? (keys.has(address) ? [keys.get(address)] : []) : (ids.get(address) || []);
-    if (matches.length !== 1) return {state:matches.length ? 'ambiguous' : address?.includes('/') ? 'missing-address' : 'unregistered',
-      taskId, candidates:matches.map(c => c.key), reason:matches.length ? '짧은 카드 ID가 여러 저장소에 있습니다. 정식 주소가 필요합니다.' : address?.includes('/') ? '해당 정식 주소의 중앙 카드가 없습니다.' : '중앙 카드 미등록'};
+    // 과거 인계 줄의 taskIds에는 문자열이 아닌 원소가 섞일 수 있다. 어느 카드도 가리키지 않는 주소로 본다.
+    const full = executionKey ? executionKey.includes('/') : typeof taskId === 'string' && taskId.includes('/');
+    const matches = full ? (keys.has(address) ? [keys.get(address)] : []) : (ids.get(address) || []);
+    if (matches.length !== 1) return {state:matches.length ? 'ambiguous' : full ? 'missing-address' : 'unregistered',
+      taskId, candidates:matches.map(c => c.key),
+      reason:matches.length ? '짧은 카드 ID가 여러 저장소에 있습니다. 정식 주소가 필요합니다.'
+        : full ? '해당 정식 주소의 중앙 카드가 없습니다.' : '중앙 카드 미등록'};
     const card = matches[0];
     if (executionKey && taskId && taskId !== card.id && taskId !== card.key) return {state:'conflict',taskId,candidates:[],reason:'taskId와 executionKey가 다른 카드입니다.'};
     return {state:'resolved',taskId:taskIdFor(card),key:card.key,card};

@@ -182,6 +182,21 @@ test('전체 주소 완료는 업무 최종 완료 검사에서도 종료로 연
  assert.equal(works.change(w.key,'complete',{result:'verified'},{revision:w.revision,by:'p-boss',note:'checked'}).status,'done');
 });
 
+test('TODO-921 문자열이 아닌 작업 주소는 던지지 않고 미등록으로 두며, 나머지 주소 판정은 그대로다', () => {
+  const identity = taskIdentity([{key: 'r/x', id: 'x'}]), odd = [123, null, undefined, {}, ['r/x'], true];
+  for (const id of odd) {
+    const found = identity.resolve(id);
+    assert.deepEqual([found.state, found.taskId, found.key], ['unregistered', id, undefined]);
+  }
+  const once = identity.projectEntry({kind: 'handover', phase: 'transferred', from: 'a', to: 'b',
+    taskIds: [...odd, 'r/x', 's/x']});
+  assert.deepEqual(once.taskIds, [...odd, 'x', 's/x']);
+  assert.deepEqual(once.rawTaskIds, [...odd, 'r/x', 's/x']);
+  assert.deepEqual(identity.projectEntry(once), once, '다시 투영해도 같다');
+  // 실행 주소(executionKey)가 문자열이 아닌 줄은 지금처럼 거절한다: 짧은 ID만 조용히 저장하지 않는다.
+  assert.throws(() => identity.write('x', 5), TypeError);
+});
+
 test('같은 카드 배열은 해석표를 재사용하고, 길이가 바뀌면 다시 만든다', () => {
   const cards = [{key:'a/x1', id:'x1'}];
   const first = taskIdentity(cards);

@@ -207,6 +207,16 @@ export function completionRequest(done,rows) {
 export function isTaskCompletionReply(entries,mail,request) {
   return createTaskCompletionChecker(entries)(mail,request);
 }
+// 카드로 해석한 완료(taskConnection)는 taskId·executionKey가 저장값과 다를 수 있고 완료 우편의 주소는 저장한 그대로다.
+// 그때만 우편 주소를 해석한 정식 주소와도 견준다. 해석하지 않은 줄은 저장이 적은 그대로 같아야 한다.
+function sameCompletionAddress(done,mail,request) {
+  const key=done.taskConnection?.state==='resolved'?done.executionKey:null;
+  const sameTask=done.taskId===mail.completionTaskId||
+    key!==null&&[key,key.split('/').at(-1)].includes(mail.completionTaskId);
+  // 완료·발령 모두 정식 주소 없이 저장됐으면 우편에도 없다. 해석이 완료에만 붙인 정식 주소를 다르다고 보지 않는다.
+  return sameTask&&(mail.executionKey===(done.executionKey??request.executionKey)||
+    key!==null&&mail.executionKey===undefined);
+}
 export function createTaskCompletionChecker(entries, saved = null) {
   let lookup = saved;
   return (mail,request)=>{
@@ -216,9 +226,9 @@ export function createTaskCompletionChecker(entries, saved = null) {
     lookup??=completionHistory(entries);
     const done=lookup.doneByMail.get(mail.mailId),mailIndex=lookup.positions.get(mail),doneIndex=lookup.positions.get(done);
     if(!done||mailIndex===undefined||doneIndex>=mailIndex)return false;
-    return validTask(done)&&['ok','failed'].includes(done.result)&&done.role===mail.by&&done.taskId===mail.completionTaskId&&
-      done.result===mail.result&&mail.role===request.by&&mail.workKey===request.workKey&&
-      mail.executionKey===(done.executionKey??request.executionKey)&&completionRequest(done,lookup.before(done))===request;
+    return validTask(done)&&['ok','failed'].includes(done.result)&&done.role===mail.by&&
+      sameCompletionAddress(done,mail,request)&&done.result===mail.result&&mail.role===request.by&&
+      mail.workKey===request.workKey&&completionRequest(done,lookup.before(done))===request;
   };
 }
 function completionFor(done,state,home) {
