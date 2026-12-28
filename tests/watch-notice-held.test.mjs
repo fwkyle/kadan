@@ -96,12 +96,17 @@ const RUN = {
   '배정 미전달': (notice, options) => runNotSentNotices({cards: notice.cards, works: notice.works, ...options}),
 };
 function unit(name) {
-  const notice = NOTICES[name], log = [], pendingHeld = [], state = notSentState(), holding = new Set();
+  const notice = NOTICES[name], log = [], pendingHeld = [], holding = new Set();
+  let state = notSentState();
   const w = {log, pendingHeld, sends: 0, blocked: true, error: 'KADAN_HUMAN_ACTIVE', broken: false};
   w.sweep = minute => RUN[name](notice, {entries: [...notice.rows, ...log], now: epoch + minute * MIN, pendingHeld,
     ...(name === '배정 미전달' ? {state} : {holding}), hold: () => (w.blocked ? {code: 'KADAN_HUMAN_ACTIVE'} : null),
     send: () => { w.sends++; if (w.error) throw Object.assign(new Error('거절'), {code: w.error, delivery: 'not-sent'}); },
-    record: e => { if (w.broken && e.held) throw new Error('잠금'); log.push({...e, t: stamp(minute)}); }});
+    record: e => { if (w.broken && (e.held || e.notSent)) throw new Error('잠금');
+      log.push({t: stamp(minute), ...e}); }}); // 원장 저장과 같다: 줄에 시각이 있으면 그대로 두고, 없을 때만 쓴 시각을 붙인다
+  // 감시기 재시작: 원장만 남고 메모리는 새것이다.
+  w.restart = () => { state = notSentState(); holding.clear(); pendingHeld.length = 0; };
+  w.delivered = () => log.filter(e => e.delivered).length;
   return w;
 }
 for (const name of Object.keys(NOTICES)) {
@@ -123,6 +128,72 @@ for (const name of Object.keys(NOTICES)) {
     assert.equal(w.sends, 3);
   });
 }
+
+// KDN-TODO-1107: 받는 세션이 전송 직전에 꺼지거나 PID가 바뀐 거절(보류 아님)이 이어지면 배정 미전달만 훑을 때마다 2줄씩 쌓이던 문제.
+const DAY = 24 * 60;
+for (const name of Object.keys(NOTICES)) for (const restart of [false, true]) {
+  const how = `${name}, ${restart ? '훑을 때마다 재시작' : '감시기 유지'}`;
+  test(`KDN-TODO-1107: 보류가 아닌 전송 전 거절은 50번 훑어도 3번·6줄에서 멈추고 하루마다 한 번 다시 보낸다: ${how}`, () => {
+    const w = unit(name), sweep = minute => { if (restart) w.restart(); w.sweep(minute); };
+    Object.assign(w, {error: 'KADAN_SESSION_MISSING', blocked: false});
+    for (let n = 0; n < 50; n++) sweep(n);
+    assert.deepEqual([w.sends, w.log.length], [3, 6], '전송 수·원장 줄 수');
+    sweep(2 + DAY - 1);
+    assert.equal(w.sends, 3, '마지막 실패(2분) 뒤 하루가 지나기 전');
+    for (let n = 0; n < 50; n++) sweep(2 + DAY + n);
+    assert.deepEqual([w.sends, w.log.length], [4, 8], '하루 뒤 한 번 더');
+    w.error = null;
+    for (let n = 0; n < 50; n++) sweep(2 + 2 * DAY + n);
+    assert.deepEqual([w.sends, w.delivered()], [5, 1], '풀리면 한 번 간다');
+  });
+
+  test(`KDN-TODO-1107: 입력 보류는 횟수로 세지 않고, 보류가 풀린 뒤의 거절만 3번까지 센다: ${how}`, () => {
+    const w = unit(name);
+    for (let n = 0; n < 4; n++) { if (restart) w.restart(); w.sweep(n); }
+    const held = restart ? 4 : 1; // 재시작하면 기억이 없어 보류마다 한 번 더 시도한다
+    assert.deepEqual([w.sends, w.log.length], [held, held * 2]);
+    Object.assign(w, {error: 'KADAN_PID_MISMATCH', blocked: false});
+    for (let n = 4; n < 50; n++) { if (restart) w.restart(); w.sweep(n); }
+    assert.deepEqual([w.sends, w.log.length], [held + 3, (held + 3) * 2]);
+  });
+}
+for (const name of Object.keys(NOTICES)) {
+  test(`KDN-TODO-1107: 거둠 줄을 못 쓴 거절도 한 번으로 세고, 밀린 줄은 한 번만 다시 쓴다: ${name}`, () => {
+    const w = unit(name);
+    Object.assign(w, {error: 'KADAN_SESSION_MISSING', blocked: false});
+    w.sweep(0); w.broken = true; w.sweep(1); w.sweep(2); w.broken = false;
+    assert.deepEqual([w.sends, w.log.length, w.pendingHeld.length], [2, 3, 1]);
+    for (let n = 3; n < 50; n++) w.sweep(n);
+    assert.deepEqual([w.sends, w.log.length, w.pendingHeld.length], [3, 6, 0]);
+    w.restart(); w.sweep(50);
+    assert.equal(w.sends, 3, '재시작해도 원장에서 같은 횟수를 센다');
+  });
+
+  for (const restart of [false, true]) {
+    const how = `${name}, ${restart ? '재시작' : '감시기 유지'}`;
+    test(`KDN-TODO-1107: 늦게 쓴 거둠 줄에도 실패한 시각이 남고, 하루는 쓴 시각이 아니라 그 시각부터 센다: ${how}`, () => {
+      const w = unit(name);
+      Object.assign(w, {error: 'KADAN_SESSION_MISSING', blocked: false});
+      w.sweep(0); w.sweep(1);
+      w.broken = true; for (let n = 2; n < 30; n++) w.sweep(n); // 3번째 거절(2분)의 거둠 줄을 30분에야 쓴다
+      w.broken = false; w.sweep(30);
+      assert.deepEqual([w.sends, w.log.length, w.pendingHeld.length], [3, 6, 0]);
+      assert.deepEqual(w.log.filter(e => e.notSent).map(e => e.t), [0, 1, 2].map(stamp), '실패한 시각');
+      if (restart) w.restart();
+      w.sweep(2 + DAY - 1);
+      assert.equal(w.sends, 3, '실패(2분) 뒤 하루가 지나기 전');
+      w.sweep(2 + DAY);
+      assert.deepEqual([w.sends, w.log.length], [4, 8], '쓴 시각(30분)으로 세면 아직 쉬는 때다');
+    });
+  }
+}
+test('KDN-TODO-1107: 감시 순회에서도 배정 미전달 거절은 3번에서 멈추고, 재시작해도 이어 센다', async () => {
+  const w = world(NOTICES['배정 미전달'], () => ({code: 'KADAN_SESSION_MISSING'}));
+  await w.run(50);
+  assert.deepEqual([w.rows(), w.pasted], [['시도', '보류', '시도', '보류', '시도', '보류'], []]);
+  await w.run(60);
+  assert.equal(w.rows().length, 6);
+});
 
 // KDN-TODO-998: 재시작 첫 순회가 보류 경보마다 마지막 기록을 원장에서 다시 찾던 조회. 운영과 같은 SQLite 수집 손잡이로 센다.
 async function restartOpens(heldCount) {

@@ -365,6 +365,7 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
       role: alert.role,
       session: alert.session,
       taskId: alert.taskId,
+      ...(alert.kind === "감시AI오류" && alert.executionKey ? {executionKey:alert.executionKey} : {}),
       ...(alert.source ? {source:alert.source} : {}),
       ...(alert.verdict !== undefined ? {verdict:alert.verdict} : {}),
       ...(alert.reason !== undefined ? {reason:alert.reason} : {}),
@@ -429,6 +430,7 @@ export function seedAlertState(entries) {
     if (e.resolved) continue;
     active.push({
       id: e.id, ...(e.held ? {held:true} : {}), kind: e.alertKind, level: e.level, role: e.role, session: e.session, taskId: e.taskId,
+      ...(e.alertKind === "감시AI오류" && e.executionKey ? {executionKey:e.executionKey} : {}),   // 옛 행에는 없다(러너가 채운다)
       verdict: e.verdict, reason: e.reason, judgeVerdict: e.judgeVerdict, judgeReason: e.judgeReason,
       ...(e.judgeDeliveredTo !== undefined ? {judgeDeliveredTo:e.judgeDeliveredTo} : {}),
       ...(e.judgeNotify ? {judgeNotify:true} : {}),

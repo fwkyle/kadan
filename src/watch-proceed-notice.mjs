@@ -1,14 +1,12 @@
 import {watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {isNotificationHold} from './notification-guard.mjs';
 import {proceedHint} from './decision-proceed.mjs';
+import {addMiss, resting} from './watch-notice-misses.mjs';
 
 // 자격이 생긴 순간의 본인 안내(완전자율). 대기 시간이 지나 추천대로 진행할 수 있게 된 결정을, 그 결정을 요청한 역할에게
 // 켜짐 구간당 한 번만 따로 알린다. '놀고 있음'과 분리된 안내라 화면이 변하는 중이어도, 업무 차례 칸이 사용자여도 나간다.
 // 답 대기 가림 규칙(waitingExcluder)은 건드리지 않는다. 감시기는 결정·결정 기록을 쓰지 않는다(진행은 요청한 역할이 명령으로 한다).
 export const PROCEED_NOTICE_KIND = '진행자격';
-// 전송 전에 거절된 실패(notSent)가 이만큼 쌓인 키는 마지막 실패 뒤 하루가 지나야 다시 시도한다.
-// 순회마다 원장에 2줄씩 쌓이지 않게 한다(오래된미확정 watch-stale-notice.mjs와 같은 값).
-const MISS_LIMIT = 3, MISS_RETRY_MS = 24 * 60 * 60_000;
 
 // 중복 방지 키 = 결정 ID + 켜짐 구간 시작 시각. 껐다 켜면 구간 시작이 달라져 다시 간다.
 export const proceedNoticeKey = (decision, ap) => `${decision.id}@${ap?.startedAt}`;
@@ -18,10 +16,7 @@ export const proceedNoticeKey = (decision, ap) => `${decision.id}@${ap?.startedA
 // 원장이 10배면 복원 때 색인에서 읽는 경보 건수에만 비례한다.
 export const proceedNoticedKeys = entries => restoreNotices(entries).keys;
 
-// misses: 키 → {count, at(마지막 실패 시각)}. 전송 전 거절(notSent)만 센다. 사람 입력 보류는 세지 않는다.
-const addMiss = (misses, key, at) => misses.set(key, {count: (misses.get(key)?.count ?? 0) + 1, at});
-const resting = (miss, now) => miss?.count >= MISS_LIMIT && now - miss.at < MISS_RETRY_MS;
-
+// misses에는 전송 전 거절(notSent)만 센다(상한은 watch-notice-misses.mjs).
 function restoreNotices(entries, now = Date.now()) {
   const keys = new Set(), misses = new Map();
   for (const e of watchLedgerHandle(entries)?.kind(['alert']) ?? entries ?? []) {

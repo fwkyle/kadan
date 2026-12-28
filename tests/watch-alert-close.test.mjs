@@ -39,17 +39,19 @@ function makeWorld(cards = [card('a')]) {
     ...cards.map(c => ({kind: 'send', role: REV, session: S, taskId: c.id, executionKey: c.key, by: BOSS, t}))]};
 }
 // alive·pid·screen(분): 작업자 세션. outcome({source, taskId, minute}) → 'ok' | 'fail': 점검 AI 결과.
+// legacyCalls: 호출 기록에 정식 실행 주소가 없던 옛 감시기.
 // work(순회)·pause(순회): 그 순회가 일한 시간·쉰 시간(ms). 둘 다 벽시계와 재는 시계를 같이 움직인다(실제 맥과 같다).
 async function watch(world, {from = 0, cycles, onCycle = () => {}, alive = () => true, pid = () => 1, screen = working,
-  outcome = () => 'ok', work = () => 0, pause = () => MIN, record = () => {}, judge = true, machineMemory = null, ...options}) {
+  outcome = () => 'ok', work = () => 0, pause = () => MIN, record = () => {}, judge = true, machineMemory = null, legacyCalls = false, ...options}) {
   const controller = new AbortController(), records = [], mails = [], user = [], checks = [];
   let at = epoch + from * MIN, cycle = 0;
   const minute = () => Math.round((at - epoch) / MIN);
   const write = e => { const row = {t: new Date(at).toISOString(), ...e}; records.push({...row, minute: minute()}); world.entries.push(row); record(row); };
-  const ai = {reports: {retire: () => {}}, run: async ({source, role, session, taskId}) => {
+  const ai = {reports: {retire: () => {}}, run: async ({source, role, session, taskId, executionKey}) => {
     const ok = outcome({source, taskId, minute: minute()}) === 'ok', requestId = `req-${world.entries.length}`;
     checks.push({minute: minute(), source, taskId, ok});
-    write({kind: 'watch-ai-call', by: 'watch', requestId, role, session, source, taskId: taskId ?? null, reason: ok ? 'reported' : 'call-failed'});
+    write({kind: 'watch-ai-call', by: 'watch', requestId, role, session, source, taskId: taskId ?? null, reason: ok ? 'reported' : 'call-failed',
+      ...(executionKey && !legacyCalls ? {executionKey} : {})});
     return {ok, reason: ok ? 'reported' : 'call-failed', requestId, deliveredRecipients: []};
   }};
   const load = os.loadavg; os.loadavg = () => [0, 0, 0];
@@ -212,9 +214,72 @@ for (const read of ['array', 'stored']) for (const [when, [at, expected]] of Obj
       if (m === 70) add(m, {kind: 'done', taskId: 'r/a', executionKey: 'r/a', result: 'ok'});
     }});
     assert.deepEqual(out.of('감시AI오류'), expected, JSON.stringify(out.checks));
-    assert.ok(out.records.every(e => e.kind !== 'alert' || !Object.hasOwn(e, 'executionKey')), '경보 줄 모양은 그대로다');
+    assert.ok(out.records.every(e => e.kind !== 'alert' || e.executionKey === (e.alertKind === '감시AI오류' ? 'r/a' : undefined)),
+      '정식 실행 주소는 점검 오류 줄에만 남는다');
   });
 }
+
+// KDN-TODO-1108: 겹친 뒤에는 앞 카드의 점검 대상 표기가 `a`에서 `r/a`로 바뀐다. 열린 오류와 실패 횟수는 같은 실행으로 이어져야 한다.
+const errorRows = out => out.alerts.filter(e => e.alertKind === '감시AI오류').map(e => [e.id, e.resolved === true ? '닫힘' : '열림']);
+const A_ERROR = `ai-call:progress:${REV}:a`, TWIN = card('a', {key: 'r2/a'});
+function overlap(read) {
+  const world = makeWorld(), store = read === 'stored' ? stored(world) : null;
+  const add = (minute, row) => {
+    const entry = {role: REV, ...row, t: new Date(epoch + minute * MIN).toISOString()};
+    world.entries.push(entry); if (store) appendLedger(entry, store.home);
+  };
+  const meet = minute => { world.cards = [card('a'), TWIN]; add(minute, {kind: 'send', session: S, taskId: 'r2/a', executionKey: 'r2/a', by: BOSS}); };
+  const finish = minute => add(minute, {kind: 'done', taskId: 'r/a', executionKey: 'r/a', result: 'ok'});
+  return {world, store, meet, finish};
+}
+const failBoth = ({source, taskId}) => source === 'progress' && ['a', 'r/a'].includes(taskId) ? 'fail' : 'ok';
+for (const read of ['array', 'stored']) {
+  test(`KDN-TODO-1108: 겹친 뒤에도 앞 카드가 계속 실패하면 대상 하나로 세고 전체 장애로 올리지 않는다: ${read}`, async () => {
+    const {world, store, meet} = overlap(read);
+    const out = await watch(world, {cycles: 260, outcome: failBoth, ...store?.options, onCycle: m => { if (m === 100) meet(m); }});
+    assert.ok(out.checks.some(c => c.taskId === 'r/a' && !c.ok), JSON.stringify(out.checks));
+    assert.deepEqual(errorRows(out), [[A_ERROR, '열림']], JSON.stringify(out.checks));
+  });
+
+  test(`KDN-TODO-1108: 겹친 뒤 앞 카드의 점검이 성공하면 겹치기 전에 연 오류가 닫힌다: ${read}`, async () => {
+    const {world, store, meet} = overlap(read);
+    const out = await watch(world, {cycles: 260, outcome: failCard('a'), ...store?.options, onCycle: m => { if (m === 100) meet(m); }});
+    assert.deepEqual(errorRows(out), [[A_ERROR, '열림'], [A_ERROR, '닫힘']], JSON.stringify(out.checks));
+  });
+
+  for (const when of ['겹치기 전 재시작', '겹친 뒤 재시작']) {
+    test(`KDN-TODO-1108: 재시작해도 앞 카드가 끝나면 그 오류가 닫힌다: ${read}, ${when}`, async () => {
+      const {world, store, meet, finish} = overlap(read), options = {outcome: failBoth, ...store?.options};
+      const first = await watch(world, {cycles: 80, ...options});
+      assert.deepEqual(errorRows(first), [[A_ERROR, '열림']]);
+      if (when === '겹친 뒤 재시작') meet(80);
+      const out = await watch(world, {from: 80, cycles: 80, ...options, onCycle: m => {
+        if (m === 85 && when === '겹치기 전 재시작') meet(m);
+        if (m === 90) finish(m);
+      }});
+      assert.deepEqual(out.of('감시AI오류'), [[90, '닫힘']], JSON.stringify([out.checks, errorRows(out)]));
+      assert.deepEqual(openKinds(world), []);
+    });
+  }
+}
+
+test('KDN-TODO-1108: 겹친 뒤 처음 실패한 카드는 저마다 자기 주소로 오류를 열고 자기 성공으로만 닫는다', async () => {
+  const {world, meet} = overlap('array');
+  world.cards = [card('a'), TWIN]; meet(0);
+  const out = await watch(world, {cycles: 400, onCycle: () => {},
+    outcome: ({source, taskId, minute}) => source === 'progress' && taskId === 'r/a' && minute < 250 ? 'fail' : 'ok'});
+  assert.deepEqual(errorRows(out), [[`ai-call:progress:${REV}:r/a`, '열림'], [`ai-call:progress:${REV}:r/a`, '닫힘']], JSON.stringify(out.checks));
+});
+
+test('KDN-TODO-1108: 업그레이드 전후 — 주소 칸이 없는 옛 줄로 열린 오류도 같은 대상으로 이어지고 성공하면 닫힌다', async () => {
+  const world = makeWorld(), fail = {outcome: failCard('a')};
+  await watch(world, {cycles: 40, legacyCalls: true, ...fail}); // 옛 감시기에서 한 번 실패
+  const upgraded = await watch(world, {from: 40, cycles: 160, ...fail});
+  assert.deepEqual(errorRows(upgraded), [[A_ERROR, '열림']], JSON.stringify(upgraded.checks));
+  for (const e of world.entries) if (e.kind === 'alert') delete e.executionKey; // 옛 감시기가 남긴 경보 줄
+  const later = await watch(world, {from: 200, cycles: 60});
+  assert.deepEqual(errorRows(later), [[A_ERROR, '닫힘']], JSON.stringify(later.checks));
+});
 
 test('F02 진행 점검 성공으로 닫힌 정체 점검 오류는 한 번 실패로 다시 열리지 않고, 두 번·30분을 채우면 열린다', async () => {
   const world = makeWorld();

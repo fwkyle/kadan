@@ -4,6 +4,7 @@ import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
 import {isUserActor} from './actors.mjs';
 import {USER_RECIPIENT} from './hierarchy.mjs';
+import {addMiss, resting} from './watch-notice-misses.mjs';
 
 // 오래된 미확정 재안내(2026-10-19). 역할이 다음 일로 넘어갔거나 같은 업무에 뒤 라운드가 생겼는데
 // 결과가 확정되지 않은 실행을, 발령한 감독에게 실행당 평생 1회 알려 판정을 받는다.
@@ -11,8 +12,6 @@ import {USER_RECIPIENT} from './hierarchy.mjs';
 export const STALE_NOTICE_KIND = '오래된미확정';
 export const STALE_NOTICE_LIMIT = 20;
 export const STALE_NOTICE_EVERY_MS = 10 * 60_000;
-// 확실히 안 보낸 실패(notSent)가 이만큼 쌓인 실행은 마지막 실패 뒤 하루가 지나야 다시 시도한다(훑기마다 원장에 2줄씩 쌓이지 않게).
-const MISS_LIMIT = 3, MISS_RETRY_MS = 24 * 60 * 60_000;
 
 // 결과가 확정되지 않았거나(unconfirmed·orphaned) 실패로 남아 확인 필요인 실행만 본다. 끝난 실행·보류는 제 칸에 둔다.
 const PENDING = new Set(['unconfirmed', 'orphaned', 'failed']);
@@ -27,13 +26,13 @@ export function noticedKeys(entries, extra = [], now = Date.now()) {
       for (const key of e.executionKeys) {
         e.held || e.notSent ? keys.delete(key) : keys.add(key);
         if (e.notSent) {
-          const before = misses.get(key), at = Date.parse(e.t);
-          misses.set(key, {count: (before?.count ?? 0) + 1, at: Number.isFinite(at) ? at : before?.at ?? now});
+          const at = Date.parse(e.t);
+          addMiss(misses, key, Number.isFinite(at) ? at : misses.get(key)?.at ?? now);
         }
       }
     }
   }
-  for (const [key, {count, at}] of misses) if (count >= MISS_LIMIT && now - at < MISS_RETRY_MS) keys.add(key);
+  for (const [key, miss] of misses) if (resting(miss, now)) keys.add(key);
   return keys;
 }
 

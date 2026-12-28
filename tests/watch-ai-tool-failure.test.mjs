@@ -223,3 +223,18 @@ test('대조: 같은 실패에서 판정이 정체여도 바로 올린다(기존
   assert.equal(out.userNotes.length, 1);
   assert.match(out.userNotes[0].text, /기록된 판정: 정체\(판정은 기록됐지만 따로 전달됐는지는 확인 안 됨\)/u);
 });
+
+test('KDN-TODO-1108: 진행 점검의 호출·경보 줄에는 정식 실행 주소가 남고, 감독 점검 줄의 모양은 그대로다', async () => {
+  const env = setup(), out = await watch(env, {until: 130, outcome: ({key}) => key === PROGRESS ? 'missing' : 'ok'});
+  const calls = out.ledger.filter(e => e.kind === 'watch-ai-call');
+  assert.ok(calls.some(e => e.source === 'progress') && calls.some(e => e.source === 'supervisor-health'));
+  for (const e of calls) assert.equal(e.executionKey, e.source === 'progress' ? 'r/a' : undefined);
+  assert.deepEqual(out.alerts.map(e => [e.id, e.taskId, e.executionKey]), [[`ai-call:${PROGRESS}`, 'a', 'r/a']]);
+  // 호출 기록을 남기지 못한 실패는 감시기가 같은 모양으로 남긴다.
+  const broken = {reports: {retire: () => {}}, run: async ({source}) => {
+    if (source === 'progress') throw new Error('저장 실패');
+    return {ok: true, reason: 'reported'};
+  }};
+  const own = (await watch(setup(), {until: 40, ai: broken})).ledger.filter(e => e.kind === 'watch-ai-call');
+  assert.deepEqual(own.map(e => [e.reason, e.taskId, e.executionKey]), [['report-error', 'a', 'r/a']]);
+});
