@@ -64,4 +64,6 @@ test('우편함과 업무 상태 메시지를 불러와도 바닥 모듈은 읽�
     assert.ok(files.includes('operations-flow.mjs'), `${file}: 후속 판정까지 읽은 목록이다`);
     assert.equal(files.includes('floor.mjs'), false, `${file}이 바닥을 불러온다`);
   }
+  // 우편함 쪽 모듈(watch-role-state·handover 등)이 잠금·지문을 가져다 쓰는 파일이다. 여기가 바닥을 부르면 위 경계가 다시 뚫린다.
+  assert.equal(loaded('secretary-resume.mjs').includes('floor.mjs'), false, 'secretary-resume.mjs가 바닥을 불러온다');
 });
