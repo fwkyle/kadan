@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Resource } from "../src/resource-core.ts";
+// 구독·미완료 요청의 해제는 t.after에 둔다. 시험 끝에만 두면 단언이 실패했을 때 폴링·제한 시간 타이머가 남아 프로세스가 끝나지 않는다.
 const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -9,13 +10,14 @@ function deferred<T>() {
   });
   return { resolve, promise };
 }
-test("같은 요청은 공유하고 늦은 옛 응답은 새 상태를 덮지 않는다", async () => {
+test("같은 요청은 공유하고 늦은 옛 응답은 새 상태를 덮지 않는다", async (t) => {
   const first = deferred<number>(),
     second = deferred<number>();
   let count = 0;
   const resource = new Resource(() =>
     ++count === 1 ? first.promise : second.promise,
   );
+  t.after(() => resource.cancel());
   const a = resource.refresh(),
     b = resource.refresh();
   assert.equal(a, b);
@@ -80,29 +82,28 @@ test("서버 오류·연결 실패는 이전 자료가 있어도 오류 띠를 �
     assert.equal(state.data, 7);
   }
 });
-test("앞 조회가 끝나기 전에는 자동 조회를 다시 보내지 않는다", async () => {
+test("앞 조회가 끝나기 전에는 자동 조회를 다시 보내지 않는다", async (t) => {
   const slow = deferred<number>();
   let count = 0;
   const resource = new Resource(
     () => (++count === 1 ? slow.promise : Promise.resolve(count)),
     { pollMs: 5, deadlineMs: 1000 },
   );
-  const stop = resource.subscribe(() => {});
+  t.after(resource.subscribe(() => {}));
   await wait(60);
   assert.equal(count, 1, "느린 조회가 진행 중이면 폴링 시간이 지나도 새 조회 없음");
   slow.resolve(1);
   await wait(30);
   assert.ok(count >= 2, "끝나면 다음 자동 조회가 이어진다");
-  stop();
 });
-test("시간 초과 뒤에도 다음 자동 조회는 앞 조회가 끝난 다음에만 간다", async () => {
+test("시간 초과 뒤에도 다음 자동 조회는 앞 조회가 끝난 다음에만 간다", async (t) => {
   let count = 0;
   const resource = new Resource(
     () =>
       ++count === 2 ? new Promise<number>(() => {}) : Promise.resolve(count),
     { pollMs: 20, deadlineMs: 30, staleMs: 0 },
   );
-  const stop = resource.subscribe(() => {});
+  t.after(resource.subscribe(() => {}));
   await wait(10);
   assert.equal(resource.getSnapshot().data, 1);
   await wait(30);
@@ -111,9 +112,8 @@ test("시간 초과 뒤에도 다음 자동 조회는 앞 조회가 끝난 다�
   assert.equal(resource.getSnapshot().timedOut || count >= 3, true);
   assert.ok(count >= 3);
   assert.equal(resource.getSnapshot().data !== undefined, true);
-  stop();
 });
-test("숨긴 화면·구독 종료는 취소하고 다시 열면 갱신한다", async () => {
+test("숨긴 화면·구독 종료는 취소하고 다시 열면 갱신한다", async (t) => {
   let count = 0;
   const signals: AbortSignal[] = [];
   const resource = new Resource(
@@ -125,6 +125,8 @@ test("숨긴 화면·구독 종료는 취소하고 다시 열면 갱신한다", 
   );
   const a = resource.subscribe(() => {}),
     b = resource.subscribe(() => {});
+  t.after(a);
+  t.after(b);
   await wait();
   assert.equal(count, 1);
   resource.setVisible(false);
@@ -141,11 +143,11 @@ test("숨긴 화면·구독 종료는 취소하고 다시 열면 갱신한다", 
   assert.equal(resource.subscribed, false);
   assert.equal(count, hidden + 1);
 });
-test("재표시 갱신을 끈 자료는 탭을 다시 봐도 읽지 않고, 수동 읽기와 첫 조회 복구는 한다", async () => {
+test("재표시 갱신을 끈 자료는 탭을 다시 봐도 읽지 않고, 수동 읽기와 첫 조회 복구는 한다", async (t) => {
   let count = 0;
   const options = { pollMs: 0, staleMs: 300_000, refreshOnResume: false };
   const resource = new Resource(() => Promise.resolve(++count), options);
-  const stop = resource.subscribe(() => {});
+  t.after(resource.subscribe(() => {}));
   await wait();
   assert.equal(count, 1);
   resource.setVisible(false);
@@ -154,7 +156,6 @@ test("재표시 갱신을 끈 자료는 탭을 다시 봐도 읽지 않고, 수�
   assert.equal(count, 1, "탭 재표시로 다시 읽었다");
   await resource.refresh(true);
   assert.equal(count, 2, "수동 다시 읽기는 된다");
-  stop();
   // 첫 조회가 끝나기 전에 숨겨 취소됐으면, 다시 볼 때 한 번 읽어 빈 화면으로 남지 않는다.
   let late = 0;
   const pending = deferred<number>();
@@ -162,34 +163,33 @@ test("재표시 갱신을 끈 자료는 탭을 다시 봐도 읽지 않고, 수�
     () => (++late === 1 ? pending.promise : Promise.resolve(late)),
     options,
   );
-  const stopCancelled = cancelled.subscribe(() => {});
+  t.after(cancelled.subscribe(() => {}));
   await wait();
   cancelled.setVisible(false);
   cancelled.setVisible(true);
   await wait();
   assert.equal(late, 2);
   assert.equal(cancelled.getSnapshot().data, 2);
-  stopCancelled();
 });
-test("구독 취소 후 살아난 요청도 새 요청과 섞이지 않는다", async () => {
+test("구독 취소 후 살아난 요청도 새 요청과 섞이지 않는다", async (t) => {
   const old = deferred<number>();
   let count = 0;
   const resource = new Resource(() =>
     ++count === 1 ? old.promise : Promise.resolve(9),
   );
   const unsubscribe = resource.subscribe(() => {});
+  t.after(unsubscribe);
   await wait();
   unsubscribe();
-  const next = resource.subscribe(() => {});
+  t.after(resource.subscribe(() => {}));
   await wait();
   old.resolve(1);
   await wait();
   assert.equal(resource.getSnapshot().data, 9);
-  next();
 });
 
 // 2026-11-20 실행 모델 설정 화면: 마지막으로 받은 값을 먼저 보이고 뒤에서 새로 읽는다.
-test("받아 둔 값(initial)은 첫 응답 전에 먼저 보이고(stored), 구독하면 바로 다시 읽어 새 값으로 바뀌며 onData로 보관한다", async () => {
+test("받아 둔 값(initial)은 첫 응답 전에 먼저 보이고(stored), 구독하면 바로 다시 읽어 새 값으로 바뀌며 onData로 보관한다", async (t) => {
   const next = deferred<string>();
   const kept: string[] = [];
   let count = 0;
@@ -198,7 +198,7 @@ test("받아 둔 값(initial)은 첫 응답 전에 먼저 보이고(stored), 구
   assert.equal(resource.getSnapshot().data, "지난 값");
   assert.equal(resource.getSnapshot().stored, true);
   assert.equal(resource.getSnapshot().updatedAt, 0, "낡은 값으로 친다");
-  const off = resource.subscribe(() => {});
+  t.after(resource.subscribe(() => {}));
   await wait();
   assert.equal(count, 1, "보관 값이 있어도 구독하면 바로 읽는다");
   assert.equal(resource.getSnapshot().data, "지난 값", "읽는 동안에도 보관 값이 보인다");
@@ -206,7 +206,6 @@ test("받아 둔 값(initial)은 첫 응답 전에 먼저 보이고(stored), 구
   await wait();
   assert.deepEqual([resource.getSnapshot().data, resource.getSnapshot().stored], ["새 값", false]);
   assert.deepEqual(kept, ["새 값"]);
-  off();
 });
 
 test("받아 둔 값이 없으면 지금처럼 자료 없이 시작하고 stored는 false다", () => {
@@ -215,21 +214,21 @@ test("받아 둔 값이 없으면 지금처럼 자료 없이 시작하고 stored
   assert.equal(resource.getSnapshot().stored, false);
 });
 
-test("먼저 보낸 조회(구독 전 refresh)는 나중 구독이 그대로 이어 쓴다 — 같은 주소를 두 번 부르지 않는다", async () => {
+test("먼저 보낸 조회(구독 전 refresh)는 나중 구독이 그대로 이어 쓴다 — 같은 주소를 두 번 부르지 않는다", async (t) => {
   const first = deferred<string>();
   let count = 0;
   const resource = new Resource<string>(() => { count++; return first.promise; }, { staleMs: 5000 });
+  t.after(() => resource.cancel());
   void resource.refresh(); // 화면을 그리기 전에 먼저 보낸 조회
   await wait();
-  const off = resource.subscribe(() => {});
+  t.after(resource.subscribe(() => {}));
   await wait();
   assert.equal(count, 1);
   first.resolve("값");
   await wait();
   assert.equal(resource.getSnapshot().data, "값");
   // 방금 받은 값은 낡지 않았으므로 또 구독해도 다시 읽지 않는다.
-  const off2 = resource.subscribe(() => {});
+  t.after(resource.subscribe(() => {}));
   await wait();
   assert.equal(count, 1);
-  off(); off2();
 });
