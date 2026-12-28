@@ -400,7 +400,7 @@ export async function runWatch({
   let lastStaleNoticeAt = 0;
   const pendingStaleHeld = [];
   const notSentNoticeState = notSentState(), pendingNotSentHeld = [];
-  const proceedNoticeState = {seeded: false, keys: new Set()}, pendingProceedHeld = [];
+  const proceedNoticeState = {seeded: false, keys: new Set(), misses: new Map()}, pendingProceedHeld = [];
   let hierarchyHash = null;
   // 다음 주기가 쓸 최신 관계. 즉시 읽기는 이것만 바꾸고, 주기마다 관계표를 읽기 직전에 parents로 옮긴다.
   // 그래서 진행 중 주기의 parents는 그 주기 동안 바뀌지 않는다(새 Map으로 바꿔 끼우므로 붙잡힌 옛 Map도 그대로다).
@@ -1037,7 +1037,7 @@ export async function runWatch({
       ? {states:idleStopStates,alerts:[]}
       : assessIdleStop(idleStopStates,workerObservations,{
           elapsedMs:cycleAt-lastCycleAt,intervalMs,slept,afterMs:idleStopAfterMs,tasks:scope.entries,entries:mailEntries,
-          excludedSessions:earlierSessions,queuedLine:queuedInputLine,
+          excludedSessions:earlierSessions,queuedLine:queuedInputLine,openAlertIds,
         });
     idleStopStates=idleStopAssessment.states;
     // hold인 역할은 작업자 범위(scope) 밖이라 workerObservations에 없다. 화면은 collectRoles가 이미 읽었으므로 roles.observations를 쓴다.
@@ -1518,7 +1518,7 @@ export async function runWatch({
     if (proceedable.length && !observationError) {
       try {
         const out = runProceedNotices({proceedable, ap: autopilotWingmanOnce(), parents, liveSessions: roles.liveSessions, entries,
-          state: proceedNoticeState, pendingHeld: pendingProceedHeld, clock: clockTime(cycleAt), record,
+          state: proceedNoticeState, pendingHeld: pendingProceedHeld, clock: clockTime(cycleAt), now: cycleAt, record,
           send: (role, message) => (sendNudge ?? sendAlert)(role, message)});
         if (out.sent || out.held || out.failed) print(`[감시sh ${clockTime(cycleAt)}] 추천대로 진행 자격 안내: 보냄 ${out.sent} · 미룸 ${out.held} · 실패 ${out.failed}`);
       } catch (error) { print(`[감시sh ${clockTime(cycleAt)}] 추천대로 진행 자격 안내 실패: ${error.message}`); }

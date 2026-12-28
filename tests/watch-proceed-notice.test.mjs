@@ -141,3 +141,85 @@ test('첫 복원 읽기가 한 번 실패해도 이미 안내한 결정을 다�
   assert.equal(records.length, 0);
   assert.equal(reads, 2, '복원에 성공한 뒤에는 원장을 다시 읽지 않는다');
 });
+
+// --- 전송 전 거절(delivery not-sent)과 횟수 상한 (12-28 F01) ---
+const refusal = (code, delivery = 'not-sent') =>
+  Object.assign(new Error('보내기 전 거절'), {code, ...(delivery ? {delivery} : {})});
+// 앞의 fails번은 error를 던지고 그 뒤는 보낸다. calls는 실제로 보내려 한 횟수다.
+const flakySend = (error, fails, sent = []) => {
+  const out = {sent, calls: 0, sendNudge: (role, message) => {
+    if (!/대기 시간이 지났습니다/.test(message)) return;
+    if (out.calls++ < fails) throw error;
+    sent.push({role, message});
+  }};
+  return out;
+};
+const DAY = 24 * 60 * MIN;
+
+for (const code of ['KADAN_SESSION_MISSING', 'KADAN_PID_MISMATCH']) {
+  test(`12-28 F01: 전송 전 거절(${code})은 시도를 거두고 다음 순회에 1회 간다`, async () => {
+    const s = flakySend(refusal(code), 1), records = [];
+    await cycles({cycles: 4, startAt: T0 + 31 * MIN, decisions: [decision()], sendNudge: s.sendNudge, records});
+    assert.equal(notices(s.sent).length, 1);
+    assert.deepEqual(noticeRecords(records).map(r => [r.attempt === true, r.held === true, r.delivered]),
+      [[true, false, false], [false, true, false], [true, false, false], [false, false, true]], '시도 → 거둠 → 시도 → 전달');
+  });
+}
+
+test('12-28 F01: 거둔 시도는 감시기를 다시 켜도 안 보낸 것으로 복원돼 다시 간다', async () => {
+  const s = flakySend(refusal('KADAN_SESSION_MISSING'), 1), records = [];
+  await cycles({cycles: 1, startAt: T0 + 31 * MIN, decisions: [decision()], sendNudge: s.sendNudge, records});
+  assert.deepEqual([s.calls, proceedNoticedKeys(records).size], [1, 0]);
+  await cycles({cycles: 2, startAt: T0 + 32 * MIN, decisions: [decision()], sendNudge: s.sendNudge, records});
+  assert.equal(notices(s.sent).length, 1);
+});
+
+test('12-28 F01: 거절이 이어지면 3번 뒤 하루를 쉰다. 재시작해도 원장 줄이 더 늘지 않는다', async () => {
+  const s = flakySend(refusal('KADAN_PID_MISMATCH'), 4), records = [];
+  const run = (startAt, n) => cycles({cycles: n, startAt, decisions: [decision()], sendNudge: s.sendNudge, records});
+  await run(T0 + 31 * MIN, 12);
+  assert.deepEqual([s.calls, noticeRecords(records).length], [3, 6], '한 번에 시도·거둠 2줄, 3번까지');
+  await run(T0 + 40 * MIN, 12);
+  assert.deepEqual([s.calls, noticeRecords(records).length], [3, 6], '재시작 뒤에도 상한을 잇는다');
+  await run(T0 + 32 * MIN + DAY, 12);
+  assert.deepEqual([s.calls, noticeRecords(records).length], [4, 8], '하루 뒤 한 번만 더 해 보고 다시 쉰다');
+  await run(T0 + 40 * MIN + 2 * DAY, 3);
+  assert.deepEqual([s.calls, notices(s.sent).length], [5, 1], '풀리면 1회 간다');
+});
+
+// 거둠 기록이 실패하는 원장. failHeld(n): n번째 거둠 기록을 실패시키는가.
+function direct({failHeld, error}) {
+  const rows = [], state = {seeded: false, keys: new Set()}, pendingHeld = [];
+  let held = 0, calls = 0;
+  const step = i => runProceedNotices({proceedable: [decision()], ap: apOf(), parents,
+    liveSessions: new Set([`kadan-${REQ}`]), entries: [], state, pendingHeld, clock: '00:00', now: T0 + i * MIN,
+    send: () => { calls++; throw error; },
+    record: e => { if (e.held && failHeld(held++)) throw new Error('쓰기 실패'); rows.push(e); }});
+  return {rows, step, pendingHeld, calls: () => calls};
+}
+
+test('12-28 F01: 거둠 기록이 실패하면 그 기록을 남길 때까지 다시 보내지 않고, 늦게 남겨도 상한은 같다', () => {
+  const broken = direct({failHeld: () => true, error: refusal('KADAN_SESSION_MISSING')});
+  for (let i = 0; i < 10; i++) broken.step(i);
+  assert.deepEqual([broken.calls(), broken.rows.length, broken.pendingHeld.length], [1, 1, 1]);
+  const late = direct({failHeld: n => n % 2 === 0, error: refusal('KADAN_SESSION_MISSING')});
+  for (let i = 0; i < 20; i++) late.step(i);
+  assert.deepEqual([late.calls(), late.rows.length, late.pendingHeld.length], [3, 6, 0]);
+  assert.equal(proceedNoticedKeys(late.rows).size, 0);
+});
+
+test('12-28 F01: 보냈거나(sent) 모르는 실패(unknown·표시 없음)는 지금처럼 1회로 친다', async () => {
+  for (const delivery of ['sent', 'unknown', null]) {
+    const s = flakySend(refusal('KADAN_SEND_FAILED', delivery), 1), records = [];
+    await cycles({cycles: 4, startAt: T0 + 31 * MIN, decisions: [decision()], sendNudge: s.sendNudge, records});
+    await cycles({cycles: 2, startAt: T0 + 33 * MIN, decisions: [decision()], sendNudge: s.sendNudge, records});
+    assert.deepEqual([s.calls, noticeRecords(records).length], [1, 2], String(delivery));
+  }
+});
+
+test('12-28 F01: 입력 보류는 횟수 상한 없이 지금처럼 매 순회 다시 본다', async () => {
+  const s = flakySend(refusal('KADAN_HUMAN_ACTIVE'), 6), records = [];
+  await cycles({cycles: 8, startAt: T0 + 31 * MIN, decisions: [decision()], sendNudge: s.sendNudge, records});
+  assert.deepEqual([s.calls, notices(s.sent).length], [7, 1]);
+  assert.ok(noticeRecords(records).every(r => r.notSent === undefined && r.t === undefined), '보류 기록의 모양은 그대로다');
+});

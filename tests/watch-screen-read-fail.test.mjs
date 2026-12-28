@@ -76,12 +76,17 @@ setInterval(() => {
     worker, boss, failSession: `kadan-${failRole}`,
     starts: [start(worker, tmuxFloor.pid(session)), start(boss, tmuxFloor.pid(bossSession))],
     fail: on => { if (on) fs.writeFileSync(failFlag, ''); else if (fs.existsSync(failFlag)) fs.renameSync(failFlag, `${failFlag}.off`); },
-    show: text => { fs.writeFileSync(textFile, `${text}\r\n`); waitFor(text); },
+    show: text => {
+      const lines = text.split('\n');
+      fs.writeFileSync(textFile, `${lines.join('\r\n')}\r\n`);
+      for (const line of lines) waitFor(line);
+    },
   };
 }
 
 // failing(cycle): 그 순회에 failRole의 화면 읽기를 실패시키는가. alerts는 그 역할의 경보만이다. show: {순회: 새 화면 글}.
-async function simulate(f, {cycles, intervalMs = MINUTE, activity = 'running', failing = () => false, show = {}} = {}) {
+async function simulate(f, {cycles, intervalMs = MINUTE, activity = 'running', failing = () => false, show = {},
+  stallN = 3} = {}) {
   const {worker, boss} = f, session = `kadan-${worker}`;
   let cycle = 0;
   const before = () => { if (show[cycle]) f.show(show[cycle]); f.fail(failing(cycle)); };
@@ -91,7 +96,7 @@ async function simulate(f, {cycles, intervalMs = MINUTE, activity = 'running', f
   const sent = [], rows = [];
   const controller = new AbortController();
   before();
-  await runWatch({signal: controller.signal, intervalMs, stallN: 3, stallAfterMs: 3 * intervalMs, idleMs: 1_000 * MINUTE,
+  await runWatch({signal: controller.signal, intervalMs, stallN, stallAfterMs: stallN * intervalMs, idleMs: 1_000 * MINUTE,
     parents: new Map([[worker, boss], [boss, '@user']]), routes: new Map(), superRole: null, now: () => epoch + cycle * intervalMs, floor: tmuxFloor,
     readEntries: () => entries, readCards: () => [card], readWorks: () => [], readDecisions: () => [],
     sendAlert: (role, message) => sent.push({cycle, role, message}), sendNudge: () => {},
@@ -121,6 +126,23 @@ test('F13: 열린 정체 경보는 한 번 못 읽어도 닫혔다 다시 울리
 test('F13: 정체가 열리기 전에 한 번 못 읽으면 그 순회만 빼고 이어 센다', {skip}, async t => {
   const run = await simulate(fixture(t), {cycles: 8, failing: cycle => cycle === 2});
   assert.deepEqual([run.opened('정체'), run.closed('정체')], [[4], []], '실패가 없으면 3, 한 순회 늦어진 4');
+});
+
+// 운영 기본처럼 정체 기준(5분)이 멈춤(4분)보다 길다. 화면은 codex의 빈 입력창이다.
+const idleScreen = head => `${head}\n› Ask Codex to do anything\n  gpt-6-astra medium · 63% used`;
+
+test('12-28 F03: 열린 멈춤은 한 번 못 읽어도 닫히거나 정체·멈춤으로 다시 울리지 않고, 화면이 바뀌면 해소된다', {skip}, async t => {
+  const run = await simulate(fixture(t), {cycles: 17, stallN: 5, failing: cycle => cycle === 8,
+    show: {0: idleScreen('answer one'), 15: idleScreen('answer two')}});
+  assert.deepEqual([run.opened('멈춤'), run.closed('멈춤')], [[4], [15]]);
+  assert.deepEqual(run.opened('정체'), []);
+  assert.deepEqual([run.opened('모름'), run.closed('모름')], [[8], [9]]);
+});
+
+test('12-28 F03: 멈춤이 열리기 전에 한 번 못 읽으면 그 순회만 빼고 이어 세고, 정체가 앞질러 울리지 않는다', {skip}, async t => {
+  const run = await simulate(fixture(t), {cycles: 10, stallN: 5, failing: cycle => cycle === 4,
+    show: {0: idleScreen('answer one')}});
+  assert.deepEqual([run.opened('멈춤'), run.closed('멈춤'), run.opened('정체')], [[5], [], []]);
 });
 
 const CAP_STEP = 5 * MINUTE, CAP_CYCLES = WAITING_CAP_MS / CAP_STEP;
