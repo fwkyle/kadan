@@ -9,6 +9,7 @@ import {reopenContinues} from './watch-role-state.mjs';
 import {watchEntries} from './watch-ledger-handle.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {hasLaunchCmd} from './lifecycle-tail.mjs';
+import {CONDUCTOR_NAME} from './actors.mjs';
 
 export function shortDigest(text) {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -63,9 +64,12 @@ export function listSessions(selectedFloor, screenCache = null) {
   catch (error) { if (error?.serverAbsent === true) return []; throw error; }
 }
 
-// 감독 목록(supervisorSessions)을 받지 못한 호출만 이름으로 가린다. actors.mjs의 감독 이름 규칙과 같다
-// (`-감독-2`는 감독, `감독보조`는 아님).
-const SUPERVISOR_NAME = /(^|-)(슈퍼)?감독(?:-\d+)?$/u;
+// 관계표로 정한 감독 세션 Set(buildSupervisorScope)이 있으면 그것만 보고, 받지 못한 호출만 이름으로 가린다.
+const isSupervisor = (session, role, supervisorSessions) =>
+  supervisorSessions ? supervisorSessions.has(session) : CONDUCTOR_NAME.test(role);
+
+// 이번 순회에 화면을 못 읽었는가. 감독의 못 읽은 화면은 빈 글자라 screenMissed로 가린다.
+export const missedScreen = (seen) => seen?.screen == null || seen.screenMissed === true;
 
 // hookHome: Stop 훅 증거(spool) 폴더. 기본은 원장 홈이다(시험은 가짜 홈을 넘긴다).
 // liveItems: 부르는 쪽이 이미 읽은 세션 목록(listSessions). 없으면 여기서 읽고, 못 읽으면 던진다.
@@ -168,13 +172,15 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
     let screenError = null;
     // 카드가 없는 세션도 화면은 읽는다 — 큐에 쌓인 입력은 발령과 무관하게 생긴다.
     // 다만 화면 읽기 실패 경보의 표면은 그대로 두어 감시 대상에만 올린다.
-    const supervisor = supervisorSessions ? supervisorSessions.has(session) : SUPERVISOR_NAME.test(role);
+    const supervisor = isSupervisor(session, role, supervisorSessions);
+    let screenMissed = false;
     if (live) {
       try {
         const read = () => readText(selectedFloor.read(session));
         screen = screenCache ? screenCache.read(session, live, read) : read();
         // 감독의 못 읽은 화면(tmux 조회 실패)은 빈 화면으로 둔다: 1~2순회 봐주는 감독 점검의 유예가 빈 화면 기준이다.
-        if (screen == null && supervisor) screen = "";
+        // 못 읽었다는 사실은 screenMissed로 남겨 놀고 있음 시간이 0으로 돌아가지 않게 한다(assessRoles).
+        if (screen == null && supervisor) { screen = ""; screenMissed = true; }
         if (screen == null) throw new Error("빈 응답");
       } catch (error) {
         screenError = error.message;
@@ -207,6 +213,7 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
       digest: screen == null ? null : changeDigest(screen),
       screen,
       screenError,
+      ...(screenMissed ? { screenMissed } : {}),
       startedAt: generation.t ?? start.t,
       doneMarker: doneMarker ?? null,
       doneSource,
@@ -222,7 +229,8 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
   return { observations, liveSessions, screenAlerts };
 }
 
-export function absorbDeliveredScreens(floor, roleStates, deliveredRecipients) {
+// supervisorSessions: collectRoles와 같다.
+export function absorbDeliveredScreens(floor, roleStates, deliveredRecipients, supervisorSessions = null) {
   const screenAlerts = [];
   for (const recipient of deliveredRecipients) {
     const session = `kadan-${recipient}`;
@@ -235,6 +243,7 @@ export function absorbDeliveredScreens(floor, roleStates, deliveredRecipients) {
           ...state,
           digest: changeDigest(screen),
           screenError: null,
+          screenMissed: false,
         });
       } catch (error) {
         roleStates.set(session, {
@@ -242,7 +251,7 @@ export function absorbDeliveredScreens(floor, roleStates, deliveredRecipients) {
           digest: null,
           screenError: error.message,
         });
-        if (!SUPERVISOR_NAME.test(state.role)) {
+        if (!isSupervisor(session, state.role, supervisorSessions)) {
           screenAlerts.push({
             id: `screen-read:${session}`,
             kind: "모름",

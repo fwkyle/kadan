@@ -85,7 +85,9 @@ import { releasedFromWait, proceedEligibility, releaseTime } from "./decision-pr
 import {waitingLetters} from './mailbox-queries.mjs';
 import { claudeSettingsPath } from "./stop-hook-settings.mjs";
 import { codexStopHookTrust, assessStopHookTrust } from "./stop-hook-codex-trust.mjs";
-import { shortDigest, normalizeForChange, readText, listSessions, collectRoles, absorbDeliveredScreens } from "./watch-roles.mjs";
+import {
+  shortDigest, normalizeForChange, readText, listSessions, collectRoles, absorbDeliveredScreens, missedScreen,
+} from "./watch-roles.mjs";
 import {createWatchScreenCache} from './watch-screen-cache.mjs';
 import {
   clockTime,
@@ -938,13 +940,15 @@ export async function runWatch({
       roleAssessment.alerts = roleAssessment.alerts.filter(a => a.kind !== '완료후보');
       for (const [id, pending] of pendingCompletions) {
         const {alert, at, startedAt} = pending;
-        if ((pending.emitted && !visible.has(id)) || !roleStates.get(alert.session)?.alive ||
+        // 화면을 못 읽은 순회는 마커가 사라진 것이 아니다: 연 경보를 닫지도, 새로 열지도 않는다.
+        const blind = !visible.has(id) && missedScreen(roles.observations.get(alert.session));
+        if ((pending.emitted && !visible.has(id) && !blind) || !roleStates.get(alert.session)?.alive ||
             !unconfirmed.has(id) || (scope && !scope.sessions.has(alert.session)) ||
             roles.observations.get(alert.session)?.startedAt !== startedAt) {
           pendingCompletions.delete(id);
           continue;
         }
-        if (cycleAt - at >= completionGraceMs) {
+        if (cycleAt - at >= completionGraceMs && (pending.emitted || !blind)) {
           roleAssessment.alerts.push(alert);
           pending.emitted = true;
         }
@@ -963,7 +967,8 @@ export async function runWatch({
           intervalMs,
           queuedAfterMs,
           isSoloRole,
-          slept
+          slept,
+          openAlertIds
         );
     queuedStates = queuedAssessment.states;
     lap('assess');
@@ -1221,7 +1226,7 @@ export async function runWatch({
       parents,
       { works, cards: cards ?? [], waits, roleWaits, decisionReleases, peerEntries: observationError ? [] : mailEntries, ownTurn,
         executionEntries: observationError || !cards ? null : entries, liveRoleSessions: observationError ? null : roles.liveSessions,
-        sleepingSessions }
+        sleepingSessions, openAlertIds }
     );
     const supervisorCheck=supervisorScope&&!observationError
       ? supervisorHealth.select({scope:supervisorScope,observations:roles.observations,entries,mailEntries,cards,now:cycleAt,enabled:Boolean(judgeCmd),
@@ -1756,11 +1761,13 @@ export async function runWatch({
     // 관찰 실패 주기에는 전송을 시도하지 않았으므로 연속 횟수를 건드리지 않는다.
     if (!observationError) holdTracker?.endCycle(cycleAt);
     lap('mail');
-    const absorbed = observationError ? {states:roleStates,screenAlerts:[]} : absorbDeliveredScreens(floor, roleStates, deliveredRecipients);
+    const absorbed = observationError ? {states:roleStates,screenAlerts:[]}
+      : absorbDeliveredScreens(floor, roleStates, deliveredRecipients, supervisorScope?.sessions);
     roleStates = absorbed.states;
     // 감독 창에 넣은 글(놀고 있음 1단 등)도 그 감독의 화면 변화로 세지 않는다. 안 그러면 알림 자체가 경보를 닫고
     // idleMs 뒤 다시 울리는 타이머가 된다(없앤 --wake와 같은 모양).
-    if (!observationError) supervisorStates = absorbDeliveredScreens(floor, supervisorStates, deliveredRecipients).states;
+    if (!observationError) supervisorStates = absorbDeliveredScreens(
+      floor, supervisorStates, deliveredRecipients, supervisorScope?.sessions).states;
     // Absorption belongs to this cycle's baseline, not a second delivery pass.
     activeAlerts = [...new Map(
       [...changes.active, ...deliveryFailures.values(), ...absorbed.screenAlerts].map(alert => [alert.id, alert])
