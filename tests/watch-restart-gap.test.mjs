@@ -7,7 +7,9 @@ import path from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {runWatch} from '../src/watch-runner.mjs';
 import {restartRole} from '../src/restart.mjs';
-import {recoveryLockPath} from '../src/secretary-resume.mjs';
+import {recoveryLockPath, startDigest} from '../src/secretary-resume.mjs';
+import {sleepOne, sleepDeps} from '../src/commands/sleep.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 
 // 계속 돌던 감시기가 `kadan restart`·`kadan claude refresh`의 끄고-켜는 틈에 걸릴 때의 작업자 `죽음`(KDN-TODO-1098).
@@ -24,7 +26,6 @@ afterEach(() => lock(false));
 
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-gap-cwd-'));
 const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-gap-user-'));
-process.once('exit', () => { for (const dir of [cwd, homeDir]) fs.rmSync(dir, {recursive: true, force: true}); });
 const base = () => [
   {kind: 'start', floor: 'tmux', role: W, session: SESSION, panePid: '1', cwd, roleProfile: 'worker', by: BOSS, t: stamp(0),
     cmd: 'claude --model claude-haiku-5-5 --effort low --dangerously-skip-permissions'},
@@ -55,6 +56,24 @@ function restartMoments({flags = {}, fail = false} = {}) {
     openFiles: () => [], processStartedAt: () => 1000, readJson: file => JSON.parse(fs.readFileSync(file, 'utf8')), homeDir};
   const run = () => restartRole({home: HOME, role: W, session: SESSION, flags, floor, settings: settingsWith(), deps});
   if (fail) assert.throws(run, /새 세션을 만들지 못했다/); else run();
+  shot('끝');
+  return moments;
+}
+// 실제 잠재우기(kadan sleep --force)를 한 번 돌리며 끈 직후와 끝을 떠 온다. 원장·끄기 본체·잠금은 진짜, 바닥·대화 조회는 가짜다.
+function sleepMoments() {
+  for (const entry of base()) appendLedger(entry, HOME);
+  const moments = {};
+  let pid = '1';
+  const shot = name => { moments[name] = {entries: readLedger(HOME), pid, locked: fs.existsSync(LOCK)}; };
+  const floor = {name: 'tmux', alive: () => pid !== null, pid: () => pid, read: () => '❯', list: () => [],
+    stop: () => { pid = null; shot('끈 직후, 기록 전'); }};
+  const start = readLedger(HOME).find(entry => entry.kind === 'start' && entry.session === SESSION);
+  const deps = {...sleepDeps(HOME, floor), settings: () => settingsWith(), stored: () => true, confirmIdle: () => {},
+    modelChoices: () => new Map([['claude-haiku-5-5', ['low']]]), hierarchy: () => null, liveSessions: () => [SESSION],
+    lookup: () => ({conversation: CONVERSATION, conversationStart: startDigest(start)}), handoverOpen: () => false,
+    decisions: () => [], selfStop: {isSelf: () => false}, repoRoot: dir => dir, autopilotOn: () => false};
+  const result = sleepOne({home: HOME, role: W, floor, force: true, deps, log() {}, warn() {}});
+  assert.equal(result.result, 'slept', JSON.stringify(result));
   shot('끝');
   return moments;
 }
@@ -138,6 +157,14 @@ test('일부러 끈 것(kadan stop·kadan sleep·교대한 선임 종료)은 그
     const entries = [...base(), {kind: 'stop', role: W, session: SESSION, by: BOSS, t: stamp(AT), ...extra}];
     assert.deepEqual(await watch(minute => (minute < AT ? alive : {entries, pid: null, locked: false})), quiet, JSON.stringify(extra));
   }
+});
+
+test('kadan sleep이 세션을 끈 직후 기록하기 전에 걸려도 죽음이 없다(재시작과 같은 잠금을 쥔다)', async () => {
+  const moments = sleepMoments(), gap = moments['끈 직후, 기록 전'];
+  assert.deepEqual([gap.locked, moments.끝.locked, moments.끝.entries.at(-1).sleep], [true, false, true]);
+  assert.deepEqual(await watch(minute => (minute < AT ? alive : minute === AT ? gap : moments.끝)), quiet);
+  // 기록하지 못하고 멈췄으면 다음 순회에 열린다.
+  opensAt(await watch(minute => (minute < AT ? alive : gap)), AT + 1);
 });
 
 test('이미 열린 죽음은 재시작 근거가 생겨도 닫히거나 다시 울리지 않고, 새 시작이 기록된 뒤에 닫힌다', async () => {
