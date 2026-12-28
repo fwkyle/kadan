@@ -318,6 +318,20 @@ test('명령 재조립: 명령 중간의 resume 꼬리도 떼고 끝에 새 대�
   assert.equal(rebuildResumeCommand(settings, 'codex', codexMid, ID), `codex -p lite --model gpt-6-sol resume ${ID}`);
 });
 
+test('명령 재조립: 등호로 풀리는 자리만 감싸고 평범한 낱말의 글자는 그대로 둔다', () => {
+  const option = "claude --model m --append-system-prompt '@' --resume old-id";
+  for (const [value, text] of [['=kt-none', "'=kt-none'"], ['==', "'=='"], ['=a=b', "'=a=b'"],
+    ['=', '='], ['a=', 'a='], ['key=value', 'key=value'], ['a==x', 'a==x'], ['a:=x', 'a:=x'], ['/a:b@c%d+e,f', '/a:b@c%d+e,f']]) {
+    assert.equal(rebuildResumeCommand(settings, 'claude', option.replace('@', value), ID),
+      `claude --model m --append-system-prompt ${text} --resume ${ID}`, value);
+  }
+  for (const [value, text] of [['=kt-none', "'=kt-none'"], ['==', "'=='"], ['a:=x', "'a:=x'"], ['a:b:=x:c', "'a:b:=x:c'"],
+    ['=', '='], ['a:=', 'a:='], ['a=x', 'a=x'], ['a==x', 'a==x'], ['/a:/b', '/a:/b'], ['', '']]) {
+    assert.equal(rebuildResumeCommand(settings, 'claude', `KT_A=1 KT_VALUE='${value}' claude --model=x`, ID),
+      `KT_A=1 KT_VALUE=${text} claude --model=x --resume ${ID}`, value);
+  }
+});
+
 test('명령 재조립: #351 복원 출력(restoreCommand)을 그대로 다시 열 수 있다', () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-restore-cwd-'));
   for (const [cmd, tailed] of [

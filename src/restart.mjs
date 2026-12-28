@@ -31,8 +31,9 @@ export const STATE_CHANGED_CODE = 'KADAN_REFRESH_STATE_CHANGED';
 const fail = message => { throw new Error(message); };
 
 // zsh(맥 tmux의 기본 셸)는 따옴표 없는 낱말 맨 앞의 `=이름`과 앞붙임 환경 변수 값 맨 앞·콜론 뒤의 `=이름`을 명령 경로로 풀고,
-// 없으면 명령 전체를 실행하지 않는다. 카단 낱말 해석기와 sh는 글자 그대로 읽어 다른 확인에 걸리지 않는다. 끄기 전에 거절한다.
-function assertNoEqualsExpansion(command) {
+// 없으면 명령 전체를 실행하지 않는다. 카단 낱말 해석기와 sh는 글자 그대로 읽어 다른 확인에 걸리지 않는다.
+// 다시 만든 명령은 그 꼴을 이미 감싸므로(runner-table.mjs shellWord) 정상 경로에서는 걸리지 않는다. 남으면 끄기 전에 거절하는 마지막 안전망이다.
+export function assertNoEqualsExpansion(command) {
   const {prefix, rest} = splitEnvPrefix(command);
   const bare = text => text.replace(/'[^']*'|"[^"]*"/g, "'");
   if (/(?:^|\s)=\S/.test(bare(rest)) || /(?:^|\s)\w+=(?:\S*:)?=\S/.test(bare(prefix))) {
