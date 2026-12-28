@@ -259,10 +259,14 @@ export function assessRoles(
     }
 
     // 일부러 끈 세션(stoppedOnPurpose: 마지막 수명 사건이 restart 아닌 stop)은 죽음이 아니다. 러너가 죽은 세션에만 붙인다.
+    // 재시작 틈(restarting: 러너가 근거를 확인한 세션에만 붙인다)은 살아 있는 것을 본 바로 다음 순회 한 번만 봐준다.
+    // 그다음 순회에도 돌아오지 않았으면 근거가 남아 있어도 죽음이다(실패한 재시작을 가리지 않는다).
+    const lost = !alive && current.stoppedOnPurpose !== true;
+    const restartGap = lost && current.restarting === true && previous?.alive === true;
     const deathActive =
-      !alive &&
-      current.stoppedOnPurpose !== true &&
-      (previous?.alive === true || previous?.deathActive === true);
+      lost &&
+      !restartGap &&
+      (previous?.alive === true || previous?.deathActive === true || previous?.restartGap === true);
     const state = {
       ...current,
       alive,
@@ -272,6 +276,7 @@ export function assessRoles(
       workClock: unread ? previous.workClock ?? null : status?.kind === "working" ? status.clockSec : null,
       workingMoving,
       deathActive,
+      restartGap,
       disconnects: [...disconnects],
       activeDisconnect,
       doneMarkerKey: unread ? previous.doneMarkerKey ?? null : doneMarkerKey,

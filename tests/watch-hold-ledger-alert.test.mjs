@@ -23,7 +23,7 @@ function world({dead = [], deadFrom = 0, workers = 1} = {}) {
   const starts = [...active, BOSS, TOP].map((role, i) => ({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1, t: stamp(0)}));
   const entries = [...starts, ...cards.flatMap(c => [{kind: 'send', role: c.role, by: BOSS, taskId: c.id, t: stamp(0)},
     {kind: 'plan', board: 'qa', taskId: c.id, t: stamp(0)}])];
-  const w = {entries, minute: 0, pasted: [], printed: [], notified: [], probes: 0, block: () => null,
+  const w = {entries, cards, minute: 0, pasted: [], printed: [], notified: [], probes: 0, block: () => null,
     unreadable: () => null};
   // unreadable(분) → 그 순회에 읽지 못하는 것: '원장' | '카드' | '세션 목록'. null이면 모두 읽힌다.
   const readable = what => { if (w.unreadable(w.minute) === what) throw new Error(`${what} 읽기 실패(시험)`); };
@@ -58,7 +58,7 @@ function world({dead = [], deadFrom = 0, workers = 1} = {}) {
         if (bin === 'osascript') w.notified.push({minute: w.minute, message: args.join(' ')});
         return {status: 0, stdout: ''};
       },
-      sleep: async () => { if (++w.minute >= until) controller.abort(); }});
+      sleep: async () => { if (++w.minute >= until) controller.abort(); else w.onMinute?.(w.minute); }});
   };
   // 그 경보의 원장 줄: [분, 상태, 보류 사유]
   w.rows = id => entries.filter(e => e.kind === 'alert' && e.id === id)
@@ -251,4 +251,23 @@ test('전달실패로 올린 뒤 바뀐 내용이 막힌 창 앞에서 미뤄져
   await w.run(14);
   assert.deepEqual(w.rows(DEATH).slice(1), [[6, '보류', MODE.hold], [9, '시도'], [9, '전달']]);
   assert.deepEqual(w.sent('세션 종료 의심').map(p => [p.minute, p.role]), [[9, TOP]]);
+});
+
+// KDN-TODO-1060: 보류된 채 감시 대상에서 빠진 경보가 메모리에 남아, 같은 경보가 새로 열릴 때 보류 재시도로 잘못 읽혔다('시도' 줄이 하나 더 남음).
+test('보류된 채 감시 대상에서 빠진 경보는 잊는다: 다시 발령받은 뒤 새로 열리면 첫 전달 한 줄뿐이다', async () => {
+  const dead = [W], w = world({dead, deadFrom: 1}), [card] = w.cards;
+  w.block = during(BOSS, 0, 5, {screen: ''});
+  w.onMinute = minute => {
+    if (minute === 3) card.status = 'cancelled';
+    if (minute === 6) {
+      card.status = 'assigned';
+      dead.length = 0;
+      w.entries.push({kind: 'send', role: W, by: BOSS, taskId: card.id, t: stamp(6)});
+    }
+    if (minute === 8) dead.push(W);
+  };
+  await w.run(12);
+  assert.deepEqual(w.rows(`death:kadan-${W}`),
+    [[1, '보류', 'KADAN_CHOICE_SCREEN_UNREADABLE'], [3, '해소'], [8, '전달']]);
+  assert.deepEqual(w.sent(`세션 종료 의심 kadan-${W}`).map(p => [p.minute, p.role]), [[8, BOSS]]);
 });
