@@ -359,7 +359,6 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     // 쓰기·종료 명령은 --help면 사용법만 보이고 아무것도 실행하지 않는다.
     if(flags.help&&HELP_ONLY[command]){console.log(soloMail?SOLO_MAIL_USAGE:HELP_ONLY[command]);return;}
     // --help는 명령 함수가 사용법만 내므로 저장소를 만들거나 쓰기 제한에 걸리지 않게 건너뛴다.
-    // autopilot·watch-report는 --help에도 아직 이 검사를 지난다(따로 정할 일).
     if(!flags.help&&(
       ['init','up','start','super','conductor','send','mail','dispatch','stop','done','plan','restore','restart'].includes(command)||
       command==='solo'&&!(soloMail&&flags['dry-run']===true)||
@@ -369,9 +368,9 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
         flags['at-boundary']===true&&typeof flags.context==='string'&&Boolean(flags.context.trim()))||
       command==='card'&&!['list','show'].includes(args[0])||
       command==='decision'&&!['list','show'].includes(args[0])||
-      command==='claude'&&flags.yes===true)||
+      command==='claude'&&flags.yes===true||
       command==='watch-report'||
-      command==='autopilot'&&(['on','off','deliver'].includes(args[0])||args[0]==='repo'&&![undefined,'list','show'].includes(args[1])||args[0]==='wingman'&&(args[1]!==undefined||flags.clear!==undefined))
+      command==='autopilot'&&(['on','off','deliver'].includes(args[0])||args[0]==='repo'&&![undefined,'list','show'].includes(args[1])||args[0]==='wingman'&&(args[1]!==undefined||flags.clear!==undefined)))
     )assertWritable(ledgerHome());
     const result=fn(args, flags);
     if(result?.catch)return result.catch(error=>{

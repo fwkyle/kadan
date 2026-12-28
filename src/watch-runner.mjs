@@ -506,6 +506,9 @@ export async function runWatch({
             : entries.findLast(e => e?.kind === 'alert' && e.id === a.id);
           heldReasons.set(a.id, {recipient: row?.recipient, code: row?.heldCode});
         }
+        // 열려 있던 작업자 죽음은 그 상태를 이어받는다. 비워 두면 여전히 죽어 있어도 첫 순회에 해소로 닫힌다(죽음은 산 것을 본 뒤에만 열린다).
+        // 다시 살아 있거나, 그 사이 일부러 껐거나, 감시 대상에서 빠졌으면 이번 순회의 기존 판정이 닫는다.
+        if (a.session && a.id === `death:${a.session}`) roleStates.set(a.session, {role: a.role, alive: false, deathActive: true});
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
         // 열려 있던 대기 시간 상한 경보는 재시작 뒤 처음 본 화면을 기준으로 이어 둔다(첫 순회에 닫혔다가 1시간 뒤 다시 울리지 않게).
         if (a.id.startsWith('waiting-cap:')) waitingCapStates.set(a.id, {digest:null, stillMs:0, clockText:null, alert:a});
@@ -1456,10 +1459,13 @@ export async function runWatch({
     // 보류된 경보의 재시도 전에 창을 먼저 본다. 아직 막혔으면 true이고 보내지 않는다. 받는 사람·사유가 바뀐 때만 한 줄 남긴다.
     // 보류 경보가 10배여도 창 확인은 주기마다 받는 사람당 한 번이고, 같은 보류가 이어지는 동안 원장은 늘지 않는다.
     const blockedNow = new Map();
-    const stillHeld = (row, recipient) => {
-      if (!alertHold || !recipient || recipient === USER_RECIPIENT) return false;
+    const holdNow = recipient => {
+      if (!alertHold || !recipient || recipient === USER_RECIPIENT) return null;
       if (!blockedNow.has(recipient)) blockedNow.set(recipient, alertHold(recipient));
-      const held = blockedNow.get(recipient);
+      return blockedNow.get(recipient);
+    };
+    const stillHeld = (row, recipient) => {
+      const held = holdNow(recipient);
       if (!held) return false;
       const known = heldReasons.get(row.id);
       if (known?.recipient === recipient && (known.code ?? held.code) === held.code) known.code = held.code;
@@ -1523,7 +1529,7 @@ export async function runWatch({
     if (proceedable.length && !observationError) {
       try {
         const out = runProceedNotices({proceedable, ap: autopilotWingmanOnce(), parents, liveSessions: roles.liveSessions, entries,
-          state: proceedNoticeState, pendingHeld: pendingProceedHeld, clock: clockTime(cycleAt), now: cycleAt, record,
+          state: proceedNoticeState, pendingHeld: pendingProceedHeld, clock: clockTime(cycleAt), now: cycleAt, record, hold: holdNow,
           send: (role, message) => (sendNudge ?? sendAlert)(role, message)});
         if (out.sent || out.held || out.failed) print(`[감시sh ${clockTime(cycleAt)}] 추천대로 진행 자격 안내: 보냄 ${out.sent} · 미룸 ${out.held} · 실패 ${out.failed}`);
       } catch (error) { print(`[감시sh ${clockTime(cycleAt)}] 추천대로 진행 자격 안내 실패: ${error.message}`); }

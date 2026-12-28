@@ -281,6 +281,8 @@ test('--help가 없으면 나머지 명령은 전처럼 실행된다', () => {
 
 // ---------- 쓰기 검사(assertWritable)를 지나는 명령(TODO-1075) ----------
 // 위 시험들의 홈에는 저장소가 이미 있어 "새로 만들었다"가 드러나지 않는다. 여기서는 부를 때마다 아직 없는 홈을 준다.
+const AUTOPILOT_WRITES = [['autopilot', 'on', '시험'], ['autopilot', 'off'], ['autopilot', 'deliver'],
+  ['autopilot', 'repo', 'h-저장소', 'on'], ['autopilot', 'wingman', 'h-감독'], ['autopilot', 'wingman', '--clear']];
 const FRESH_CASES = [
   {args: ['mail'], usage: /^사용법: kadan mail <역할> /},
   {args: ['mail', '비서', '도움말 시험 본문', '--expect-reply'], usage: /^사용법: kadan mail <역할> /},
@@ -298,6 +300,9 @@ const FRESH_CASES = [
   {args: ['handover', 'h-선임', '--to', 'h-후임', '--at-boundary'], usage: /\nkadan swap <선임> /},
   {args: ['refresh', 'accept', 'x'], usage: /\nkadan swap <선임> /},
   {args: ['claude', 'refresh', '--yes'], usage: /^사용법: kadan claude refresh /},
+  {args: ['watch-report'], usage: /^"kadan watch-report /},
+  {args: ['watch-report', 'h-호출', '--verdict', '모름', '--reason', '시험'], usage: /^"kadan watch-report /},
+  ...AUTOPILOT_WRITES.map(args => ({args, usage: /kadan autopilot on /})),
 ];
 let freshCount = 0;
 for (const {args, usage} of FRESH_CASES) {
@@ -329,7 +334,7 @@ test('--help가 없으면 같은 명령은 전처럼 쓰기 검사를 지난다'
   fs.writeFileSync(path.join(paused, 'storage-paused.json'), '{}');
   for (const args of [['mail', '비서', '본문'], ['mail', '비서', '--', '--help'], ['mail', '비서', '-h'], ['dispatch', 'h-작업자', '--task', 'c', '지시'],
     ['init'], ['up'], ['card', 'create', 'r/c'], ['decision', 'request', 'r/c'], ['swap', 'accept', 'x'], ['refresh', 'accept', 'x'],
-    ['claude', 'refresh', '--yes']]) {
+    ['claude', 'refresh', '--yes'], ['watch-report', 'h-호출', '--verdict', '모름', '--reason', '시험'], ...AUTOPILOT_WRITES]) {
     const result = runWith(args, {KADAN_HOME: paused, HOME: userHome});
     assert.equal(result.status, 1, args.join(' '));
     assert.match(result.stderr, /저장 전환 중: 쓰기와 외부 실행이 중지되었습니다/, args.join(' '));
@@ -340,6 +345,21 @@ test('--help가 없으면 같은 명령은 전처럼 쓰기 검사를 지난다'
     assert.equal(runWith(args, {KADAN_HOME: fresh}).status, 0, args.join(' '));
     assert.equal(fs.existsSync(path.join(fresh, 'kadan.sqlite')), false, args.join(' '));
   }
+});
+
+test('Autopilot이 켜진 역할 세션에서 막는 autopilot 쓰기는 --help를 붙여도 전처럼 거절된다', () => {
+  const on = path.join(home, 'autopilot-on');
+  fs.mkdirSync(on);
+  appendLedger({kind: 'autopilot', phase: 'on', by: '사람', text: '시험', viaChat: false, to: [], delivered: [],
+    until: new Date(Date.now() + 3_600_000).toISOString(), t: new Date().toISOString()}, on);
+  for (const args of [['on', '시험', '--level', 'full'], ['repo', 'h-저장소', 'on'], ['wingman', 'h-감독'], ['wingman', '--clear']]) {
+    for (const argv of [args, [...args, '--help']]) {
+      const result = runWith(['autopilot', ...argv], {KADAN_HOME: on, KADAN_ROLE: 'h-감독'});
+      assert.deepEqual([result.status, result.stdout], [2, ''], argv.join(' '));
+      assert.match(result.stderr, /Autopilot이 켜져 있어/, argv.join(' '));
+    }
+  }
+  assert.equal(readLedger(on).length, 1);
 });
 
 // ---------- CLI 밖에서 함수를 직접 부를 때(TODO-1073) ----------

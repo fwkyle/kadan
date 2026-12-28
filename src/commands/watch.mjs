@@ -133,7 +133,9 @@ export function sendWatchMailReminder(role,message,expectedPid,{
 // 사용자가 슈퍼감독과 직접 대화하는 창에 반쯤 쓴 문장 뒤에 붙지 않게 한다(2026-10-05). 읽음 재알림도 만들지 않는다.
 export function sendWatchNudge(role,message,{selectedFloor=floor,readStart=lastStartFor,send=guardedSend,tracker=null}={}) {
   const session=sessionName(role);
-  const start=readStart(session);
+  let start;
+  // 시작 기록을 못 읽으면 창에 넣기 전이다(sendWatchMessage와 같다). 1회뿐인 안내(진행자격·배정미전달·오래된미확정)가 소모되지 않게 한다.
+  try { start=readStart(session); } catch (error) { throw Object.assign(error,{delivery:'not-sent'}); }
   return guardedWatchSend(tracker,{send,floor:selectedFloor,session,role,message,source:'watch',
     recordedPid:recordedPid(start),notificationOnly:true,omitInstructions:true},role,{humanIdleMs:humanIdleMsFor(start)});
 }
