@@ -58,11 +58,12 @@ export default function StrategyMap({ url }: { url: URL }) {
   }) : null;
   // 고른 역할이 자동 갱신 때 지도에서 빠져도(예: 카드 없는 창이 꺼짐) 사용자가 닫을 때까지 마지막으로 본 모습으로 옆 칸을 둔다.
   // 옆 칸이 사라지면 쓰던 질문과 다시 띄우기 실패 이유도 말없이 사라진다. 돌아오면 최신 값으로 이어진다.
+  // 지난번에 받아 둔 현황에서만 본 역할은 기억하지 않는다. 며칠 전 모습이 지금 값처럼 남는다.
   const seen = useRef<{ unit: Unit; base: Base } | null>(null);
   const base = map?.bases.find((b) => b.units.some((u) => u.role === selected));
   const found = base?.units.find((u) => u.role === selected);
-  if (base && found) seen.current = { unit: found, base };
-  const shown = seen.current?.unit.role === selected ? seen.current : null;
+  if (base && found && !resource.stored) seen.current = { unit: found, base };
+  const shown = base && found ? { unit: found, base } : seen.current?.unit.role === selected ? seen.current : null;
   const unit = shown?.unit ?? null, gone = unit !== null && !found;
   const resting = map ? map.bases.reduce((n, b) => n + b.units.length - visibleUnits(b.units, false).length, 0) : 0;
   const tone = (n: number, cls: string) => (n > 0 ? cls : undefined);

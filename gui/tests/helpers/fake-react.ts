@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Module, { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 
 // 새 의존성(jsdom) 없이 실제 화면 소스를 실제 react-dom으로 그리고 조작하는 시험용 작은 DOM.
 // 자료(resource)와 이동(navigation)만 시험이 준 가짜로 바꾼다. runner-table-form.test.ts와 같은 방식이다.
@@ -90,8 +91,10 @@ export function loadGui(fakes: { resource: object; navigation: object }) {
   const compilerOptions = {
     module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
   };
+  // import.meta.url은 이렇게 바꾼 코드에서 쓸 수 없어 파일 주소로 채운다(chunk-reload.ts).
   for (const ext of [".ts", ".tsx"]) M._extensions[ext] = (module, filename) =>
-    module._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions }).outputText, filename);
+    module._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions }).outputText
+      .replaceAll("import.meta.url", JSON.stringify(pathToFileURL(filename).href)), filename);
   const React = req("react"), { createRoot } = req("react-dom/client");
   const props = (node: FakeNode) => {
     const key = Object.keys(node).find((k) => k.startsWith("__reactProps$"))!;
