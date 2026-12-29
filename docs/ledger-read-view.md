@@ -211,7 +211,7 @@ DB snapshot을 닫은 뒤 본문 파일을 읽는다. 선택한 쪽 외에 전�
   `tests/watch-cycle-query-callers.test.mjs`가 고정한다(한도 안내·진행 점검 오류 정리·옛 기록을 찾는 추가 조회는 시험에 없다).
   - `assessSupervisorIdle` → `endedExecutionKeys`: 열린 업무에 배정된 실행이 있으면 실행 수와 무관하게 1회.
   - `SupervisorHealth.select` → `sameAsJudgedNormal`: 본인 차례 일이 없는 감독(하위 감독이 일을 맡은 상위 감독 등)의 정기 확인 시각(60분)이
-    지났으면 감독마다 1회, 지난 점검 요청이 있으면 2회(세션 칸이 없는 옛 보고를 찾을 때는 3회). 감시AI를 꺼도 조회한다.
+    지났으면 감독마다 1회, 지난 점검 요청이 있으면 2회(세션 칸이 없는 옛 보고를 찾을 때는 3회). 감시AI를 끄면 0회다.
   - `WatchReports.retire` → `currentRequest`: 살아 있는 진행 점검(`progress`) 보고마다 1회.
   - `WatchReports.retryHeld` → `heldState`: 보류된 감시AI 보고마다 1회, 진행 점검 보고는 `currentRequest` 1회를 더해 2회.
   - `filterConfirmedCompletions`: 확정되지 않은 완료 표시가 있으면 1회와 후보 세션마다 1회.

@@ -229,8 +229,8 @@ export class SupervisorHealth {
       // 일하는 표시가 있는 화면이 아직 N분 안 나아갔다고 확인되지 않았으면 정기 후보를 미룬다. lastCheck는 건드리지 않아 N분이 차면 바로 나간다.
       // 오류 화면은 미루지 않는다(early·hourly가 그대로다).
       const stillWait = !error && working && now - state.stillSince < SUPERVISOR_STILL_MS;
-      // 같은 화면 재사용: 지난 관찰AI가 정상으로 판정한 그 화면(changeDigest 같음)이고 오류·본인 차례가 없으면 정기 확인을 부르지 않는다. 화면 모양은 해석하지 않는다. 하나라도 아니면 그대로 부른다.
-      const quiet = !error && now-state.lastCheck >= SUPERVISOR_CHECK_MS && ownTurn != null && !ownTurn.has(role) && sameAsJudgedNormal(entries, session, seen.screen, now);
+      // 같은 화면 재사용: 지난 관찰AI가 정상으로 판정한 그 화면(changeDigest 같음)이고 오류·본인 차례가 없으면 정기 확인을 부르지 않는다. 화면 모양은 해석하지 않는다. 하나라도 아니면 그대로 부른다. 감시AI를 껐으면(enabled 거짓) 부를 일이 없어 원장도 읽지 않는다.
+      const quiet = enabled && !error && now-state.lastCheck >= SUPERVISOR_CHECK_MS && ownTurn != null && !ownTurn.has(role) && sameAsJudgedNormal(entries, session, seen.screen, now);
       if (enabled && (early || (error || !progress.moving) && !stillWait && !inToolTimeout && !quiet && now-state.lastCheck >= SUPERVISOR_CHECK_MS)) {
         candidates.push({state,early,source:'supervisor-health',role,session,input:{
           ...observationContext(role,seen,mailEntries,cards,scope.entries,decisions),
