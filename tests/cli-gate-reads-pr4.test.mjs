@@ -402,6 +402,18 @@ const shownWorks = {
   '과거 원문의 더 늦은 발령': [f => {
     passed(f); appendStream(f.home, LEGACY, {kind: 'send', role: 'rv-old', taskId: 'repo/r1', by: OWNER, t: at(1e8)});
   }, null, 'unspecified', OWNER],
+  // other/r1의 발령은 후속 상태만 고르는 줄이다. 검수 쪽에 섞이면 짧은 ID r1이 모호해져 통과한 검수가 사라진다.
+  '카드 없는 실행과 짧은 ID가 같은 검수의 인계': [f => {
+    f.open('r1', 'rv-a'); done(f, 'repo/r1'); f.report('repo/r1', 'pass', A);
+    const {history, ...work} = f.work(), card = f.cards.get('repo/r1', {body: false}).history.at(-1);
+    // work link는 카드 없는 실행을 거절하므로 업무 줄을 직접 쓴다.
+    appendStream(f.home, `works/${WORK}/events.jsonl`, {...work, revision: work.revision + 1, action: 'link',
+      executions: [...work.executions, {key: 'other/r1', phase: 'review', round: 1}]});
+    appendStream(f.home, 'cards/repo/r1/events.jsonl', {...card, revision: card.revision + 1, status: 'cancelled'});
+    f.send('other/r1', 'x');
+    f.say(handover({from: 'rv-a', to: 'rv-b', taskIds: ['r1']}));
+    done(f, 'repo/r1');
+  }, 'repo/r1', 'unknown', OWNER],
 };
 for (const [name, [build, pass, state, owner]] of Object.entries(shownWorks)) {
   test(`work show: 원장을 한 번만 훑고 따로 읽던 때와 글자까지 같은 JSON을 낸다 — ${name}`, t => {
@@ -451,6 +463,15 @@ for (const [name, damage] of showRefusals) {
     assert.equal(now, printed(() => twoScans(f)));
   });
 }
+
+// 검수 쪽을 먼저 계산하므로 문구는 따로 읽던 때와 다를 수 있다. 거절하는 것은 같다.
+test('work show: 연결된 감시 호출의 실행 주소가 숫자여도 따로 읽던 때처럼 거절한다', () => {
+  const f = fixture();
+  passed(f);
+  f.say({kind: 'watch-ai-call', role: 'watch-ai', taskId: 'r1', executionKey: 42});
+  assert.match(printed(() => show(f)), /^거절: /);
+  assert.match(printed(() => twoScans(f)), /^거절: /);
+});
 
 test('work show: 읽는 사이에 다른 연결이 쓴 기록은 두 값 어느 쪽에도 섞이지 않고 다음 조회에 함께 보인다', t => {
   // 과거 원문의 이 한 줄이 두 값을 모두 바꾼다: 통과가 낡고, 후속 상태는 확인 대기에서 발령 뒤로 돌아간다.
