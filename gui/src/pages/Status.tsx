@@ -226,10 +226,9 @@ export default function Status({url}: {url: URL}) {
     </>;
   };
   return <section className="st-view">
-    <header className="st-lead"><h1>전체 현황</h1><p>내가 답할 요청과 막힌 일을 먼저 확인합니다. 맡긴 일의 자세한 진행 상황은 <a href="/?collection=work#dashboard">워크</a>에서 봅니다.</p><small>수집 {time(data?.collectedAt)}</small></header>
+    <header className="st-lead"><h1>전체 현황</h1><p>내가 답할 요청과 막힌 일을 먼저 확인합니다. 맡긴 일의 자세한 진행 상황은 <a href="/?collection=work#dashboard">워크</a>에서 봅니다.</p><small>수집 {time(data?.collectedAt)}<LastStatusNotice stored={resource.stored}/></small></header>
     <nav className="inline-nav" aria-label="현황 상세"><a href="#strategy-map">전략 맵(담당 상태)</a></nav>
     <ErrorMessage error={resource.error}/><Freshness collectedAt={data?.collectedAt} {...resource} refresh={rereadAll}/>
-    <LastStatusNotice stored={resource.stored}/>
     {!data ? <Loading/> : repo ? repoBody(data) : <>
       <div className="st-band" role="group" aria-label="지금 내가 볼 것 · 다섯 질문">
         {skin === "space" && <Radar blips={radarBlips({ alerts: data.alerts, rows: data.rows, deadRoles: deadRoles(data) })} />}

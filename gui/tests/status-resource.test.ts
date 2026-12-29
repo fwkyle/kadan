@@ -105,8 +105,7 @@ test("전체 현황: 둔 현황을 받은 시각과 함께 먼저 보이고, 새
   state = { data, stored: true };
   await draw(screen, Status, "status");
   const { time } = gui.source("ui.tsx"), text = () => screen.container.textContent;
-  assert.ok(text().includes(NOTICE));
-  assert.ok(text().includes("수집 " + time(data.collectedAt)), "언제 받은 값인지 보인다");
+  assert.ok(text().includes("수집 " + time(data.collectedAt) + " · " + NOTICE), "언제 받은 값인지 안내 바로 앞에 보인다");
   assert.ok(text().includes("머지할까요"), "빈 화면이 아니라 둔 내용이 보인다");
   state = { data, stored: false };
   await draw(screen, Status, "status");

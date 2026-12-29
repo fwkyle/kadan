@@ -55,8 +55,9 @@ export function useStatus<T>(repo: string | null = null) {
     repo ? {} : (overall ??= statusOptions()),
   );
 }
-// 보관 값을 보이는 동안의 안내. 언제 받은 값인지는 화면 머리의 '수집' 시각에 있다.
+// 보관 값을 보이는 동안의 안내. 언제 받은 값인지 보이는 머리의 '수집' 시각 바로 옆에 둔다. 줄을 따로 차지하면 새 응답이 와
+// 안내가 사라질 때 아래 내용이 밀려, 막 누르려던 단추가 어긋난다.
 export function LastStatusNotice({ stored }: { stored: boolean }) {
   if (!stored) return null;
-  return <p className="muted" role="status">마지막으로 받은 현황을 먼저 보입니다. 최신 값을 읽으면 바뀝니다.</p>;
+  return <strong role="status"> · 마지막으로 받은 현황을 먼저 보입니다. 최신 값을 읽으면 바뀝니다.</strong>;
 }
