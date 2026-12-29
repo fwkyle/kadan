@@ -16,14 +16,25 @@ const status = { rows: [], live: [], alerts: null, hierarchy: null, collectedAt:
 const M = Module as unknown as { _load: (...a: unknown[]) => unknown; _extensions: Record<string, (m: { _compile: (c: string, f: string) => void }, f: string) => void> };
 const original = M._load;
 const asked: { url: string; options: unknown }[] = [];
+const reread: { url: string; force?: boolean }[] = [];
+// 전체 현황의 '새로 읽기' 단추가 부르는 함수(서버 렌더로는 누를 수 없어 받은 값을 붙잡아 직접 부른다).
+let pressRefresh: ((force?: boolean) => void) | null = null;
+let empty = false; // 아직 아무 자료도 받지 못한 화면
 M._load = function (request: string, parent: { filename?: string } | null, isMain: boolean) {
   if (parent?.filename?.startsWith(path.join(root, "src") + path.sep) && /^\.\.?\/resource$/.test(request))
     return {
-      useResource: (url: string, options: unknown) => { asked.push({ url, options }); return { data: status, error: null, refresh: () => {} }; },
+      useResource: (url: string, options: unknown) => {
+        asked.push({ url, options });
+        return { data: empty ? undefined : status, error: null, refresh: (force?: boolean) => { reread.push({ url, force }); } };
+      },
       save: () => { throw new Error("writes disabled"); },
     };
   if (parent?.filename?.startsWith(path.join(root, "src") + path.sep) && /^\.\.?\/navigation$/.test(request))
     return new Proxy({}, { get: (_, key) => (key === "__esModule" ? false : () => "/") });
+  if (parent?.filename === path.join(root, "src/pages/Status.tsx") && request === "../ui") {
+    const ui = original.call(this, request, parent, isMain) as object;
+    return { ...ui, Freshness: (props: { refresh: (force?: boolean) => void }) => { pressRefresh = props.refresh; return null; } };
+  }
   return original.call(this, request, parent, isMain);
 };
 for (const ext of [".ts", ".tsx"]) M._extensions[ext] = (module, filename) => {
@@ -63,9 +74,19 @@ test("양식: 저장 성공 기록이 있으면 다시 그려도 '저장했습�
 });
 
 // 이 조회는 서버가 저장소마다 git을 불러 1초쯤 걸린다. 탭을 다시 볼 때마다 부르면 다른 조회가 그 뒤에 줄 선다(KDN-TODO-140).
-test("저장소별 정책: 타이머로 부르지 않고, 다른 탭에 갔다 와도 다시 읽지 않게 연다", () => {
+test("저장소별 정책: 타이머로 부르지 않고, 다른 탭에 갔다 오면 10분이 지났을 때만 다시 읽게 연다", () => {
   asked.length = 0;
   req("./src/AutopilotParts.tsx").useAutopilotRepos();
-  const options = { pollMs: 0, staleMs: 30_000, refreshOnResume: false };
+  const options = { pollMs: 0, staleMs: 30_000, resumeStaleMs: 600_000 };
   assert.deepEqual(asked, [{ url: "/api/autopilot/repos", options }]);
+});
+test("전체 현황의 '새로 읽기'는 현황과 저장소별 정책을 함께 다시 읽는다", () => {
+  const Status = req("./src/pages/Status.tsx").default;
+  empty = true;
+  renderToStaticMarkup(React.createElement(Status, { url: new URL("http://127.0.0.1/#status") }));
+  empty = false;
+  assert.ok(pressRefresh, "새로 읽기 단추가 없다");
+  reread.length = 0;
+  pressRefresh(true);
+  assert.deepEqual(reread, [{ url: "/api/autopilot/repos", force: true }, { url: "status", force: true }]);
 });

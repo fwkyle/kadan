@@ -171,6 +171,64 @@ test("재표시 갱신을 끈 자료는 탭을 다시 봐도 읽지 않고, 수�
   assert.equal(late, 2);
   assert.equal(cancelled.getSnapshot().data, 2);
 });
+test("재표시 간격을 둔 자료는 그 안에 제대로 받았으면 탭을 다시 봐도 읽지 않고, 지났으면 읽는다", async (t) => {
+  let count = 0;
+  const resource = new Resource(() => Promise.resolve(++count), {
+    pollMs: 0, staleMs: 0, resumeStaleMs: 60,
+  });
+  const back = async () => {
+    resource.setVisible(false);
+    resource.setVisible(true);
+    await wait();
+  };
+  t.after(resource.subscribe(() => {}));
+  await wait();
+  await back();
+  assert.equal(count, 1, "받은 지 얼마 안 됐는데 다시 읽었다");
+  await wait(80);
+  await back();
+  assert.equal(count, 2, "오래된 자료를 다시 읽지 않았다");
+  await back();
+  assert.equal(count, 2, "다시 받은 뒤에는 그때부터 센다");
+  // 숨긴 동안 저장해 자료가 무효가 되면 간격과 상관없이 읽는다.
+  resource.setVisible(false);
+  resource.invalidate();
+  resource.setVisible(true);
+  await wait();
+  assert.equal(count, 3);
+});
+test("재표시 간격 안이라도 끊기거나 실패한 조회는 탭을 다시 볼 때 이어서 읽는다", async (t) => {
+  let count = 0;
+  const resource = new Resource(
+    () => {
+      count++;
+      if (count === 2) return new Promise<number>(() => {});
+      return count === 4 ? Promise.reject(new Error("503")) : Promise.resolve(count);
+    },
+    { pollMs: 0, staleMs: 0, resumeStaleMs: 600_000 },
+  );
+  t.after(resource.subscribe(() => {}));
+  await wait();
+  void resource.refresh(true);
+  await wait();
+  assert.equal(count, 2);
+  resource.setVisible(false); // 두 번째 조회를 끊는다.
+  assert.equal(resource.getSnapshot().data, 1);
+  resource.setVisible(true);
+  await wait();
+  assert.equal(resource.getSnapshot().data, 3, "끊긴 조회를 다시 읽지 않았다");
+  await resource.refresh(true);
+  assert.equal(resource.getSnapshot().error, "503");
+  resource.setVisible(false);
+  resource.setVisible(true);
+  await wait();
+  assert.equal(resource.getSnapshot().data, 5, "실패한 조회를 다시 읽지 않았다");
+  assert.equal(resource.getSnapshot().error, null);
+  resource.setVisible(false);
+  resource.setVisible(true);
+  await wait();
+  assert.equal(count, 5, "제대로 받은 뒤에도 다시 읽었다");
+});
 test("구독 취소 후 살아난 요청도 새 요청과 섞이지 않는다", async (t) => {
   const old = deferred<number>();
   let count = 0;
