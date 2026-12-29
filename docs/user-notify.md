@@ -12,6 +12,7 @@
 |---|---|---|---|
 | **감시 경보의 `@user` 전달** | `watch-runner.mjs` | `alert:<경보 id>:<단계>` (10분 창). 계정 창 사용자 묶음(`choice-dialog:account:user`)만 끝에 `:<역할 구성 지문>`이 붙는다(새 구성은 10분 안에도 새로 보냄). `프로세스` 경보만 `alert:process:memory:<열린 시각>`(창 없음, 한 사고 1번). 단 kadan 사슬의 계정 창 묶음·관계표 못 읽음·역할 있는 감시AI오류는 슈퍼가 살아 있으면 여기 오지 않고 슈퍼에게 먼저 간다([슈퍼 먼저](#슈퍼-먼저-2026-12-06)) | **울림**(멘션) |
 | **슈퍼 먼저 15분 넘김**(슈퍼에게 간 경보가 안 풀림) | `watch-runner.mjs` `handOffSuperFirst`(`watch-super-first.mjs`) | `alert:<경보 id>:handoff:<슈퍼에게 처음 간 시각>`(글 장부 id이자 전송 키. 경보 수명(사고)마다 달라 풀렸다 다시 열린 새 사고가 이전 사고의 10분 창에 막히지 않는다) | **울림**(멘션) |
+| **tmux 전체 실패 10분**(역할 창으로 알릴 길이 없음) | `watch-runner.mjs`(`watch-tmux-down.mjs`) | `alert:sessions:unreadable:tmux-down:<알린 시각>`. 장애당 1회는 감시기 상태와 원장 경보 줄이 막는다 | **울림**(멘션) |
 | **RED·죽음 경보의 사용자 겹알림** | `watch-runner.mjs` | `alert:<경보 id>:<단계>:겹알림` (10분 창) | 새 글 정책으로 **안 보냄**(옛 동작: 울림) |
 | **감시 AI의 사용자 경보**(직행·상신. RED 사용자 사본은 안 보냄)와 일반 감시기의 `@user` 전달 | `commands/watch.mjs` `sendWatchMessage` (`watch-report.mjs` `WatchReports.deliver`가 부름) | 없음 | **울림**(멘션) |
 | 인계 사용자 통지 | `commands/handover.mjs` | 없음 | 조용히 |
@@ -95,6 +96,7 @@ kyle이 디코에서 볼 것과 안 볼 것을 구분하지 못했다. 발령·�
 |---|---|---|---|---|---|---|
 | 1 | `watch-runner.mjs` `sendAlert`(@user) → `notifyUser` | `alert` (감시 경보가 `@user`에 도착) | 새 글(업무 있으면 업무 글, 없으면 기본 채널). 첫 글만 업무 글 생성 | 울림 | **새 글 유지**(b) | 사슬 맨 위까지 올라온 경보라 kyle 말고 받을 사람이 없다 |
 | 1a | `watch-runner.mjs` 오래된 미확정 재안내(`runStaleNotices`) 중 **사용자가 직접 발령한 실행** → `sendAlert`(@user) | `alert`, alertKind `오래된미확정` | 새 글(기본 채널) + 비서 사본 1통. 알림이 어디로도 못 나갔으면 사본도 없다(`copyOnlyIfSent`). 감독이 발령한 실행은 그 감독 창으로만 가고 이 길을 지나지 않는다(디코 새 글 없음) | 울림 | **새 글 유지**(b) | 발령한 사용자만 결과를 판정할 수 있다. 실행당 평생 1회이고, 못 나간 시도는 3번까지 10분마다, 그 뒤 하루 한 번 다시 한다. 새 글을 막으면 디코를 쓰는 기계에서는 맥 알림도 나가지 않아 안내가 사라진다 |
+| 1b | `watch-runner.mjs` tmux 전체 실패 10분(`watch-tmux-down.mjs`) → `notifyUser` | `alert`, alertKind `모름` | 새 글(기본 채널) + 비서 사본 1통. 풀려도 글을 고치지 않는다(복구 알림 없음) | 울림 | **새 글**(b) | tmux가 죽으면 역할 창으로는 아무에게도 알릴 수 없다 |
 | 2 | `watch-runner.mjs` RED·죽음 겹알림 | `alert` + `overlap` | 새 글 | 울림 | **안 보냄** | 감독에게 이미 간 같은 경보의 사본이다. 감독이 응답하지 않으면 1번으로 올라온다 |
 | 3 | `commands/watch.mjs` `sendWatchMessage('@user')` | `alert` (감시 AI 직행·일반 감시기 전달) | 새 글 | 울림 | **새 글 유지**(b) | 라우팅이 `@user`로 정한 경보다 |
 | 4 | `watch-report.mjs` `deliver` RED 사용자 사본 | `alert` + `overlap` | 새 글 | 울림 | **안 보냄** | 2번과 같은 사본 |
