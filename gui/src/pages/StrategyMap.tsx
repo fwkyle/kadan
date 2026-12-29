@@ -1,5 +1,5 @@
 import { useContext, useRef, useState } from "react";
-import { useResource } from "../resource";
+import { LastStatusNotice, useStatus } from "../status-resource";
 import type { Row, Stamp } from "../types";
 import { AppContext, CardLink, ErrorMessage, Freshness, Loading, Pulse, Roll, Spark, time } from "../ui";
 import { liveLabel } from "../status-band";
@@ -46,8 +46,9 @@ function Depot({ rows, close }: { rows: Row[]; close: () => void }) {
 }
 
 export default function StrategyMap({ url }: { url: URL }) {
-  const { readOnly } = useContext(AppContext);
-  const resource = useResource<StatusData>("status"), data = resource.data;
+  const resource = useStatus<StatusData>(), data = resource.data;
+  // 지난번에 받아 둔 현황을 먼저 보이는 동안에는 보기만 한다. 그사이 꺼지거나 바뀐 역할일 수 있다.
+  const readOnly = useContext(AppContext).readOnly || resource.stored;
   const [selected, setSelected] = useState<string | null>(null);
   const [showResting, setShowResting] = useState(false);
   const pick = (key: string) => setSelected((now) => (now === key ? null : key));
@@ -72,6 +73,7 @@ export default function StrategyMap({ url }: { url: URL }) {
       <small>수집 {time(data?.collectedAt)}</small></header>
     {url.hash === "#sessions" && <p className="muted">담당자 상태는 전략 맵으로 옮겼습니다. 유닛을 누르면 옆 칸에 생존·실행 도구·모델과 다시 띄우기가 있습니다.</p>}
     <ErrorMessage error={resource.error} /><Freshness collectedAt={data?.collectedAt} {...resource} />
+    <LastStatusNotice stored={resource.stored} />
     {!data || !map || !forest ? <Loading /> : <>
       <p className="sm-totals" role="group" aria-label="지도 요약">
         <span><Roll value={forest.boards} /> 판</span>
@@ -118,7 +120,7 @@ export default function StrategyMap({ url }: { url: URL }) {
               <span className={"sm-dot sm-c-" + row.bucket} /><CardLink row={row} />
               <small><Pulse at={row.signalAt} />{row.healthLabel}{row.signalAt ? ` · 마지막 신호 ${time(row.signalAt)}` : ""}</small></li>)}</ul>
               : <p className="st-empty">진행 중인 카드가 없습니다.</p>}
-            {shown && <AskSuper key={"ask:" + unit.role} unit={unit} base={shown.base} gone={gone}
+            {shown && !resource.stored && <AskSuper key={"ask:" + unit.role} unit={unit} base={shown.base} gone={gone}
               to={askTarget(data.askTo, unit.role)} live={data.live} />}
           </>}
         </aside>

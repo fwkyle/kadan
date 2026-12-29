@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { useResource } from "../resource";
+import { LastStatusNotice, useStatus } from "../status-resource";
 import { useMoves } from "../navigation";
 import type { Decision, Row, Stamp } from "../types";
 import { CardLink, DocumentContent, ErrorMessage, Freshness, Health, AppContext, Facts, Loading, time, Roll, Pulse, Spark, useSkin } from "../ui";
@@ -110,7 +111,7 @@ const busySupers = (items: Supervisors["items"]) => items.filter(s => !isIdleSup
 const idleSupers = (items: Supervisors["items"]) => items.filter(isIdleSuper);
 export default function Status({url}: {url: URL}) {
   const repo = url.searchParams.get("repo") || null;
-  const resource = useResource<StatusData>("status" + (repo ? "?repo=" + encodeURIComponent(repo) : "")), data = resource.data;
+  const resource = useStatus<StatusData>(repo), data = resource.data;
   const autopilotRes = useAutopilotRepos();
   // '새로 읽기'는 현황을 다 읽은 뒤에 저장소별 정책을 읽는다. 서버는 한 번에 하나씩 처리해서, 함께 보내면 현황이 정책만큼(1~2.7초) 늦는다.
   // 현황의 다시 읽기가 서버에 남은 응답을 이미 비우므로 정책은 보통 조회로 새 값을 받는다(강제로 읽으면 방금 만든 수집까지 버린다).
@@ -228,6 +229,7 @@ export default function Status({url}: {url: URL}) {
     <header className="st-lead"><h1>전체 현황</h1><p>내가 답할 요청과 막힌 일을 먼저 확인합니다. 맡긴 일의 자세한 진행 상황은 <a href="/?collection=work#dashboard">워크</a>에서 봅니다.</p><small>수집 {time(data?.collectedAt)}</small></header>
     <nav className="inline-nav" aria-label="현황 상세"><a href="#strategy-map">전략 맵(담당 상태)</a></nav>
     <ErrorMessage error={resource.error}/><Freshness collectedAt={data?.collectedAt} {...resource} refresh={rereadAll}/>
+    <LastStatusNotice stored={resource.stored}/>
     {!data ? <Loading/> : repo ? repoBody(data) : <>
       <div className="st-band" role="group" aria-label="지금 내가 볼 것 · 다섯 질문">
         {skin === "space" && <Radar blips={radarBlips({ alerts: data.alerts, rows: data.rows, deadRoles: deadRoles(data) })} />}

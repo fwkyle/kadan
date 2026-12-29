@@ -1,0 +1,62 @@
+import { useResource, type UseOptions } from "./resource";
+
+// 현황(`status`)은 전체 현황·전략 맵·사이드 탭·실행 모델 설정이 함께 읽는다. 같은 주소는 먼저 부른 쪽의 옵션이 남으므로
+// (resource.ts) 부르는 곳마다 적지 않고 여기 한 곳에 둔다.
+//
+// 저장소를 고르지 않은 현황만 마지막 응답을 이 브라우저에 두었다가, 다음에 열 때 먼저 보인다(KDN-TODO-1126).
+// - 이 컴퓨터에서 연 화면만 둔다. 원격 보기에 두면 그 기기에 현황이 남는다.
+// - 화면 빌드가 바뀌면 버린다. 자료 모양이 달라졌을 수 있다.
+// - 15초마다 오는 응답을 모두 쓰면 시간당 40~76MB를 쓴다(2026-12-29 추정). 1분에 한 번만 쓴다.
+const KEY = "kadan:last-status:v1";
+const KEEP_EVERY_MS = 60_000;
+const LOCAL_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])$/;
+
+// 화면 빌드 표시: 진입 스크립트 주소(빌드마다 해시가 바뀌는 `index-XXXX.js`).
+const build = () => document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src ?? "";
+
+function readKept(): unknown {
+  try {
+    const kept = JSON.parse(localStorage.getItem(KEY) ?? "null") as { build: string; data: unknown } | null;
+    return kept?.build === build() ? kept.data : undefined;
+  } catch {
+    return undefined; // 보관 값이 깨졌거나 저장소를 못 쓰면 지금까지처럼 새 응답을 기다린다.
+  }
+}
+// 화면을 그리다 오류가 나면 부른다. 보관 값 때문이었다면 다시 열어도 같은 오류가 되풀이되므로 버린다.
+export function dropLastStatus() {
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    // 저장소를 못 쓰면 보관한 것도 없다.
+  }
+}
+export function statusOptions(): UseOptions {
+  if (typeof location === "undefined" || !LOCAL_HOST.test(location.hostname)) return {};
+  let keptAt = 0;
+  const options: UseOptions = {
+    initial: readKept(),
+    onData: (data) => {
+      options.initial = data; // 자료가 치워졌다 다시 만들어져도 페이지를 열 때의 옛 값으로 돌아가지 않는다.
+      if (Date.now() - keptAt < KEEP_EVERY_MS) return;
+      keptAt = Date.now();
+      try {
+        localStorage.setItem(KEY, JSON.stringify({ build: build(), data }));
+      } catch {
+        // 보관하지 못해도(용량·사생활 보호 모드) 화면은 그대로 동작한다.
+      }
+    },
+  };
+  return options;
+}
+let overall: UseOptions | undefined;
+export function useStatus<T>(repo: string | null = null) {
+  return useResource<T>(
+    "status" + (repo ? "?repo=" + encodeURIComponent(repo) : ""),
+    repo ? {} : (overall ??= statusOptions()),
+  );
+}
+// 보관 값을 보이는 동안의 안내. 언제 받은 값인지는 화면 머리의 '수집' 시각에 있다.
+export function LastStatusNotice({ stored }: { stored: boolean }) {
+  if (!stored) return null;
+  return <p className="muted" role="status">마지막으로 받은 현황을 먼저 보입니다. 최신 값을 읽으면 바뀝니다.</p>;
+}

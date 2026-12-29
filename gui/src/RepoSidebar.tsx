@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useResource } from "./resource";
+import { useStatus } from "./status-resource";
 import { repoSwitchUrl } from "./repo-nav";
 import { SideAutopilotBadge, useAutopilotRepos } from "./AutopilotParts";
 import { groupByRepo, type AutopilotStrip } from "./autopilot-repos";
@@ -13,7 +13,7 @@ const badge = (mark: string, label: string, n: number | null) =>
 const WIDE = "(min-width: 800px)";
 // 현황(#status) 화면에서만 status 응답을 읽는다(Status와 같은 주소라 요청이 늘지 않는다). 거기서만 슈퍼감독 이름을 알 수 있다.
 function StatusSupers({ repo, onSupers }: { repo: string | null; onSupers: (names: Record<string, string>) => void }) {
-  const { data } = useResource<{ sidebar?: SidebarRepo[] }>("status" + (repo ? "?repo=" + encodeURIComponent(repo) : ""));
+  const { data } = useStatus<{ sidebar?: SidebarRepo[] }>(repo);
   useEffect(() => {
     if (data?.sidebar) onSupers(Object.fromEntries(data.sidebar.flatMap((r) => (r.super ? [[r.repo, r.super]] : []))));
   }, [data, onSupers]);

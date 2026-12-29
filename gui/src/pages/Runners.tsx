@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useState } from "react";
 import { invalidateResources, save, useResource } from "../resource";
+import { useStatus } from "../status-resource";
 import type { Stamp } from "../types";
 import { PresetEditor } from "./PresetEditor";
 import { PresetManager } from "./PresetManager";
@@ -260,9 +261,10 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
 }
 // 현황(status)의 살아 있는 세션 자료를 읽어 부모에 넘긴다. 이 화면의 첫 표시가 아니라 표를 그린 뒤에 마운트된다.
 // 현황 응답은 다른 화면(사이드바·전략 맵)이 이미 구독하는 조회라 같은 주소는 한 번만 보낸다.
-function OriginFeed({ onLive }: { onLive: (live: OriginSession[] | null) => void }) {
-  const status = useResource<{ live?: OriginSession[] | null }>("status");
-  const live = status.data?.live ?? null;
+export function OriginFeed({ onLive }: { onLive: (live: OriginSession[] | null) => void }) {
+  const status = useStatus<{ live?: OriginSession[] | null }>();
+  // 받아 둔 현황의 세션은 지금 떠 있는 것이 아닐 수 있어, 새 응답이 올 때까지 모름으로 둔다.
+  const live = (!status.stored && status.data?.live) || null;
   useEffect(() => { onLive(live); }, [live, onLive]);
   return null;
 }
