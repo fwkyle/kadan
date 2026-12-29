@@ -24,8 +24,8 @@ import { SESSION_EXISTS, cmdStart } from "./start.mjs";
 import { SOLO_MAIL_USAGE, cmdSoloMail } from "../solo-mail.mjs";
 
 export { SOLO_MAIL_USAGE };
-export const SOLO_USAGE = "사용: kadan solo [<실행기> | <실행기>:<모델>[:<강도>] | --cmd '<실행 명령>'] [--name <이름>] [--hidden] [--json]"
-  + " — 자유 세션(solo)을 새로 연다. "
+export const SOLO_USAGE = "사용: kadan solo [<실행기> | <실행기>:<모델>[:<강도>] | --cmd '<실행 명령>']"
+  + " [--name <이름>] [--hidden] [--json] — 자유 세션(solo)을 새로 연다. "
   + "인자가 없으면 번호로 고른다(터미널에서만, 엔터는 직전 선택). 실행기만 적으면 그 실행기로 마지막에 고른 모델로 연다. "
   + "--cmd는 실행 모델 설정에 없는 명령을 그대로 쓰고 직전 선택으로 기억하지 않는다. "
   + "이름은 <레포>-solo-N으로 자동으로 짓고 --name으로 직접 정할 수 있다. "
@@ -69,7 +69,8 @@ export function parseSoloArgs(argv, flags) {
   if (flags.cmd !== undefined && !filled(flags.cmd)) throw refuse("--cmd에는 실행 명령 하나가 필요하다");
   if (flags.name !== undefined && !filled(flags.name)) throw refuse("--name에는 이름 하나가 필요하다");
   if (flags.cmd !== undefined && argv.length) throw refuse("--cmd와 실행기 지정은 함께 쓸 수 없다");
-  const out = { cmd: flags.cmd, name: flags.name, hidden: flags.hidden === true, json: flags.json === true, runner: null, choice: null };
+  const out = { cmd: flags.cmd, name: flags.name, hidden: flags.hidden === true, json: flags.json === true,
+    runner: null, choice: null };
   if (!argv.length) return out;
   if (!argv[0].includes(":")) return { ...out, runner: argv[0] };
   try { return { ...out, choice: parseAsSpec(argv[0]) }; }
@@ -134,9 +135,13 @@ function readOptions(home, settingsOf) {
 
 function optionsJson({ problem, saved, lastProblem, rows, notes }) {
   // 없는 값은 칸을 빼지 않고 null로 적는다.
-  const cells = ({ runner, model, effort }) => ({ runner: runner ?? null, model: model ?? null, effort: effort ?? null });
-  const items = rows.map(row => ({ group: JSON_GROUPS[row.group], ...cells(row), arg: row.efforts ? null : spec(row),
-    efforts: row.efforts?.map(effort => ({ effort, arg: spec({ ...row, effort }) })) ?? null, problem: row.problem ?? null }));
+  const cells = ({ runner, model, effort }) =>
+    ({ runner: runner ?? null, model: model ?? null, effort: effort ?? null });
+  const items = rows.map(row => ({
+    group: JSON_GROUPS[row.group], ...cells(row), arg: row.efforts ? null : spec(row),
+    efforts: row.efforts?.map(effort => ({ effort, arg: spec({ ...row, effort }) })) ?? null,
+    problem: row.problem ?? null,
+  }));
   const last = saved ? { ...cells(saved.last), arg: spec(saved.last), problem: lastProblem } : null;
   return { version: JSON_VERSION, problem, last, items, notes };
 }
@@ -144,7 +149,8 @@ function optionsJson({ problem, saved, lastProblem, rows, notes }) {
 function optionsText({ problem, dropped, rows, notes }) {
   if (problem) return problem;
   const lines = menuLines(rows, { tail: row => row.efforts ? ` (강도: ${row.efforts.join(", ")})` : "" });
-  return [...(dropped ? [dropped, ...lines] : lines.slice(1)), ...(rows.length ? [] : [NO_MODELS]), ...notes].join("\n");
+  const shown = dropped ? [dropped, ...lines] : lines.slice(1);
+  return [...shown, ...(rows.length ? [] : [NO_MODELS]), ...notes].join("\n");
 }
 
 function cmdSoloOptions(argv, flags, { home, settingsOf }) {
@@ -324,7 +330,8 @@ export async function cmdSolo(argv, flags, deps = {}) {
   const role = json ? withLogsOnStderr(open) : open();
   if (json) {
     const { runner = null, model = null, effort } = choice ?? {};
-    console.log(JSON.stringify({ version: JSON_VERSION, role, session: sessionName(role), runner, model, effort: effort ?? null }));
+    console.log(JSON.stringify({ version: JSON_VERSION, role, session: sessionName(role),
+      runner, model, effort: effort ?? null }));
   } else console.log(`자유 세션을 열었다: ${role}${choice ? ` (${label(choice)})` : ""}`);
   if (!choice) return;
   // 세션은 이미 떴다. 기억을 못 남겨도 실패로 만들지 않고 알리기만 한다.

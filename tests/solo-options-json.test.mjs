@@ -57,7 +57,7 @@ async function run(argv, flags = {}, opts = {}) {
   console.log = log; console.error = line => errors.push(line);
   let error = null, restored;
   try {
-    await cmdSolo(argv, flags, {home, stdin, stdout, cwd: opts.cwd ?? folder('memo'), alive: opts.alive ?? (() => false),
+    await cmdSolo(argv, flags, {home, stdin, stdout, cwd: opts.cwd ?? folder('memo'), alive: () => false,
       start: ([role], given) => {
         calls.push({role, cmd: given.cmd});
         console.log(`시작됨: kadan-${role}`);
@@ -125,14 +125,17 @@ test('목록: 모델 목록을 읽지 못한 실행기는 notes로 알리고 빼
     const settings = {...SETTINGS, runners: {...SETTINGS.runners, codex}};
     const missing = await options({settings});
     assert.match(missing.notes[0], /^codex: 모델 목록을 읽지 못해 뺐다\(/);
-    assert.deepEqual([missing.notes.length, missing.problem, missing.items.some(i => i.runner === 'codex')], [1, null, false]);
-    fs.writeFileSync(cache, JSON.stringify({models: [{slug: 'fake-c', supported_reasoning_levels: [{effort: 'max'}]}]}));
+    assert.deepEqual([missing.notes.length, missing.problem], [1, null]);
+    assert.equal(missing.items.some(i => i.runner === 'codex'), false);
+    const models = [{slug: 'fake-c', supported_reasoning_levels: [{effort: 'max'}]}];
+    fs.writeFileSync(cache, JSON.stringify({models}));
     const found = await options({settings});
     assert.deepEqual(found.notes, []);
     assert.deepEqual(found.items.at(-1),
       item('runner', 'codex', 'fake-c', {arg: null, efforts: [{effort: 'max', arg: 'codex:fake-c:max'}]}));
   } finally {
-    if (before === undefined) delete process.env.KADAN_CODEX_MODELS_CACHE; else process.env.KADAN_CODEX_MODELS_CACHE = before;
+    if (before === undefined) delete process.env.KADAN_CODEX_MODELS_CACHE;
+    else process.env.KADAN_CODEX_MODELS_CACHE = before;
   }
 });
 
@@ -160,7 +163,8 @@ test('목록: --json이 없으면 같은 내용을 사람이 읽는 줄로 낸�
   assert.match(await text({last: {runner: 'claude', model: 'model-x', effort: 'low'}}),
     /^직전 선택\(claude · model-x · low\)은 지금 쓸 수 없습니다\(정책으로 막은 모델/);
   assert.match(await text({settings: null}), /^실행 모델 설정이 없다/);
-  assert.match(await text({settings: {...SETTINGS, runners: {bad: {}}, favorites: []}}), /고를 수 있는 모델이 없다[\s\S]*bad: 모델 목록을/);
+  const none = await text({settings: {...SETTINGS, runners: {bad: {}}, favorites: []}});
+  assert.match(none, /고를 수 있는 모델이 없다[\s\S]*bad: 모델 목록을/);
 });
 
 test('목록: 받지 않는 옵션·남는 인자·값이 붙은 --json은 종료 코드 2', async () => {
@@ -178,7 +182,8 @@ test('목록: 이름을 지을 수 없는 폴더와 카단 기록 폴더 안에�
 
 // ---- 열기(--json) ----
 test('열기 --json: 표준 출력은 JSON 한 줄뿐이고 시작 안내는 표준 오류로 간다', async () => {
-  const cases = [[['claude:model-a:high'], {}, A], [['plain:model-p'], {}, {runner: 'plain', model: 'model-p', effort: null}],
+  const cases = [[['claude:model-a:high'], {}, A],
+    [['plain:model-p'], {}, {runner: 'plain', model: 'model-p', effort: null}],
     [['plain:kimi/k3[1m]'], {}, {runner: 'plain', model: 'kimi/k3[1m]', effort: null}],
     [['claude'], {last: A}, A]];
   for (const [argv, opts, choice] of cases) {
@@ -246,7 +251,8 @@ const cliEnv = (home, extra = {}) => {
   return env;
 };
 const cli = (args, {env, cwd}) => {
-  const r = spawnSync(process.execPath, [cliPath, 'solo', ...args], {env, cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
+  const r = spawnSync(process.execPath, [cliPath, 'solo', ...args],
+    {env, cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
   return {status: r.status, out: r.stdout, err: r.stderr};
 };
 const snapshot = dir => fs.existsSync(dir)
@@ -258,7 +264,9 @@ const snapshot = dir => fs.existsSync(dir)
 test('실물 목록: 홈을 건드리지 않고 tmux·ocx를 부르지 않으며 어떤 홈에서도 종료 코드 0이다', () => {
   // 부르면 흔적을 남기는 가짜 tmux·ocx.
   const bin = tmp('bin'), mark = path.join(tmp('mark'), 'called');
-  for (const name of ['tmux', 'ocx']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho ${name} >> '${mark}'\nexit 1\n`, {mode: 0o755});
+  for (const name of ['tmux', 'ocx']) {
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho ${name} >> '${mark}'\nexit 1\n`, {mode: 0o755});
+  }
   const call = (home, args = ['options', '--json'], cwd = folder('memo')) =>
     cli(args, {cwd, env: cliEnv(home, {PATH: `${bin}:${process.env.PATH}`})});
   const ready = () => {
@@ -290,14 +298,20 @@ test('실물 목록: 홈을 건드리지 않고 tmux·ocx를 부르지 않으며
     assert.deepEqual(snapshot(home), before);
   }
   assert.equal(fs.existsSync(mark), false, 'tmux·ocx를 부르지 않는다');
+  // 대조: 여는 명령은 같은 가짜 tmux를 부른다(흔적이 실제로 남는다). 실패한 열기는 표준 출력이 비어 있다.
+  const opened = call(ready(), ['plain:model-p', '--hidden', '--json']);
+  assert.notEqual(opened.status, 0);
+  assert.equal(opened.out, '');
+  assert.match(fs.readFileSync(mark, 'utf8'), /tmux/);
 });
 
 test('실물 거절: 옵션 순서와 상관없이 --json은 값을 받지 않고, 받지 않는 것은 표준 출력 없이 종료 코드 2', () => {
   const home = tmp('home'), env = cliEnv(home), cwd = folder('memo');
   fs.writeFileSync(settingsPath(home), JSON.stringify(SETTINGS));
   assert.equal(cli(['--json', 'options'], {env, cwd}).status, 0);
-  for (const args of [['options', '--json', 'x'], ['options', '--json=x'], ['options', '--hidden'], ['options', '--name', 'x'],
-    ['options', '--all'], ['options', '--dry-run'], ['options', '--cmd', 'x'], ['options', '--', 'x'], ['--json']]) {
+  for (const args of [['options', '--json', 'x'], ['options', '--json=x'], ['options', '--hidden'],
+    ['options', '--name', 'x'], ['options', '--all'], ['options', '--dry-run'],
+    ['options', '--cmd', 'x'], ['options', '--', 'x'], ['--json']]) {
     const r = cli(args, {env, cwd});
     assert.deepEqual([r.status, r.out], [2, ''], args.join(' '));
     assert.match(r.err, /^오류: /);
@@ -328,7 +342,8 @@ test('실물 왕복: 목록이 낸 arg를 인자 하나로 넘기면 그 실행�
     const list = JSON.parse(cli(['options', '--json'], {env, cwd}).out);
     const picks = list.items.filter(i => !i.problem).flatMap(({runner, model, effort, arg, efforts}) =>
       efforts ? efforts.map(level => ({runner, model, ...level})) : [{runner, model, effort, arg}]);
-    assert.deepEqual(picks.map(p => p.arg), ['plain:model-p', 'claude:model-a:low', 'claude:model-a:high', 'plain:kimi/k3[1m]']);
+    assert.deepEqual(picks.map(p => p.arg),
+      ['plain:model-p', 'claude:model-a:low', 'claude:model-a:high', 'plain:kimi/k3[1m]']);
     picks.forEach(({arg, ...choice}, i) => {
       const r = cli([arg, '--json'], {env, cwd}), role = `round-solo-${i + 1}`;
       assert.equal(r.status, 0, r.err);
