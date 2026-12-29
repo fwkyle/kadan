@@ -501,8 +501,9 @@ export function cmdWatch(argv, flags) {
   const metrics = createWatchReplayMetrics({top: createWatchProcessTop()});
   const stores = createWatchStoreReaders(ledgerHome(), metrics);
   let mailRoles = [];
+  // 수집도 아래 reads를 거쳐 카드·업무를 읽는다. 그래야 같은 주기의 범위 계산이 수집이 방금 읽은 목록을 다시 쓴다.
   const mailReader = createWatchMailReader(ledgerHome(), null, {
-    readCards:stores.cards.read, readWorks:stores.works.read, readRoles:() => mailRoles, metrics,
+    readCards:() => reads.readCards(), readWorks:() => reads.readWorks(), readRoles:() => mailRoles, metrics,
   });
   const reads=cycleReads({readEntries:mailReader.readEntries,readCards:stores.cards.read,
     readWorks:stores.works.read,version:()=>storageVersion(ledgerHome())});
