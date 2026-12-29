@@ -16,6 +16,7 @@ import {applyWatchWorkState} from './watch-work-state.mjs';
 import {userActorNames} from './actors.mjs';
 
 import {applyWatchKindState, watchKindMeta} from './watch-kind-state.mjs';
+import {WATCH_QUERY_BUSY_MS} from './watch-ledger-query.mjs';
 
 const yieldLoop = () => new Promise(resolve => setImmediate(resolve));
 export const ARRAY_KEY = 'ledger-array';
@@ -47,13 +48,17 @@ const baseInfo = db => Object.fromEntries(db.prepare(
   "SELECT key,value FROM meta WHERE key IN ('generation','position')",
 ).all().map(row => [row.key, row.key === 'position' ? Number(row.value) : row.value]));
 
+// 조회 캐시를 읽기 전용으로 연다. 다른 프로세스가 여닫는 짧은 잠금은 손잡이 조회와 같은 한도까지 기다린다.
+// 한도를 넘기면 던지고, 그 대조는 오류(status:'error')로 끝나 자동 행동을 보류하고 다음 대조에서 다시 본다.
+const openCache = file => new DatabaseSync(file, {readOnly: true, timeout: WATCH_QUERY_BUSY_MS});
+
 // 두 읽기 연결을 pass가 끝날 때까지 고정한다. 현재 투영/하위 reducer를 먼저 실행하지 않는다.
 // activeMailScope: 감시기가 지금 쓰는 우편 상태 구획. 다른 이름 묶음의 구획은 이 감시기의 상태가 아니라 비교하지 않는다.
 export function openWatchStateSnapshot(home, file, readCards, activeMailScope = () => mailScopeOf('watch')) {
   const cards = readCards();
   if (!Array.isArray(cards)) return null;
   const sourceIdentity = databaseIdentity(home);
-  const db = new DatabaseSync(file, {readOnly: true});
+  const db = openCache(file);
   let source;
   const close = () => {
     try { source?.close(); } finally { db.close(); }
@@ -79,7 +84,7 @@ export function openWatchStateSnapshot(home, file, readCards, activeMailScope = 
         if (activeMailScope() !== mailScope || addresses(readCards()) !== cardsKey ||
             projection.signature !== signature ||
             projection.generation !== base.generation || databaseIdentity(home) !== sourceIdentity) return false;
-        const current = new DatabaseSync(file, {readOnly: true});
+        const current = openCache(file);
         try {
           current.exec('BEGIN');
           return baseInfo(current).generation === info.generation &&

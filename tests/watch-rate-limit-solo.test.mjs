@@ -13,7 +13,10 @@ import {runWatch} from '../src/watch-runner.mjs';
 import {createWatchSenders} from '../src/commands/watch.mjs';
 import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
-import {watchLedgerHandle} from '../src/watch-ledger-handle.mjs';
+import {watchLedgerHandle, watchEntries} from '../src/watch-ledger-handle.mjs';
+import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
+import {collectRoles} from '../src/watch-roles.mjs';
+import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {cmdSoloMail} from '../src/solo-mail.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
@@ -321,7 +324,7 @@ const start = (role, roleProfile, pid, extra = {}) => ({kind: 'start', role, ses
 const CARD = {id: 'task', key: 'qa/task', role: WORKER, board: 'qa', status: 'assigned', activity: 'running', workType: 'execution', at: iso(0)};
 // pidOf: 바닥이 답하는 그 역할의 PID. null이면 목록에 없다(죽음).
 async function simulate({screens = {}, until = 3, onRead = () => {}, hold = () => null, soloExtra = {}, workerExtra = {}, resume = () => {},
-  pidOf = (role, pid) => pid} = {}) {
+  pidOf = (role, pid) => pid, projectWith = cards => cards} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-solo-429-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const cards = [CARD], roles = [[SOLO, 1], [WORKER, 2], [BOSS, 3]];
@@ -330,21 +333,24 @@ async function simulate({screens = {}, until = 3, onRead = () => {}, hold = () =
   add(start(SOLO, 'solo', 1, soloExtra)); add(start(WORKER, 'worker', 2, workerExtra)); add(start(BOSS, 'conductor', 3));
   add({kind: 'send', role: WORKER, session: `kadan-${WORKER}`, taskId: 'task', executionKey: 'qa/task', by: BOSS});
   const reader = createWatchMailReader(home, null, {readCards: () => cards, readWorks: () => []});
-  const resumes = [], alerts = [], enters = [], continues = [], controller = new AbortController();
+  const resumes = [], alerts = [], enters = [], continues = [], opens = [], controller = new AbortController();
+  let opened = watchLedgerQueryStats.opens;
   await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 100, routes: new Map(), superRole: BOSS,
     parents: new Map([[WORKER, BOSS], [BOSS, '@user']]), now: () => minute * 60_000,
     floor: {name: 'fake', alive: () => true, notificationHold: (session, guard) => hold({session, guard, minute}),
       list: () => roles.map(([role, pid]) => ({session: `kadan-${role}`, pid: pidOf(role, pid), alive: true})).filter(item => item.pid != null),
       read: session => { const read = screens[session.slice(6)]; return read ? read(minute) : '대기 화면'; }},
-    readEntries: () => { onRead({minute, nth: ++reads, add}); return reader.readEntries(); }, projectEntries: reader.project,
+    readEntries: () => { onRead({minute, nth: ++reads, add}); return reader.readEntries(); }, projectEntries: (raw, list) => reader.project(raw, projectWith(list)),
     readCards: () => cards, readWorks: () => [], record: add,
     resume429: (...args) => { resumes.push([minute, ...args]); return resume(); }, sendQueueEnter: role => enters.push(role),
     autoContinueResume: {hold: () => null, send: role => continues.push([minute, role])},
     sendAlert: (role, message) => alerts.push([role, message]), print: () => {},
-    spawn: () => ({status: 0, stdout: ''}), sleep: async () => { reads = 0; if (++minute >= until) controller.abort(); }});
+    spawn: () => ({status: 0, stdout: ''}), sleep: async () => {
+      opens.push(watchLedgerQueryStats.opens - opened); opened = watchLedgerQueryStats.opens;
+      reads = 0; if (++minute >= until) controller.abort(); }});
   assert.ok(watchLedgerHandle(reader.readEntries()), '수집 손잡이 길로 돌았다');
   const entries = readLedger(home);
-  return {resumes, alerts, enters, continues, entries, retries: entries.filter(e => e.kind === 'rate-limit-retry'),
+  return {resumes, alerts, enters, continues, opens, entries, retries: entries.filter(e => e.kind === 'rate-limit-retry'),
     limitAlerts: entries.filter(e => e.kind === 'alert' && e.alertKind === '한도')};
 }
 const solo429 = {[SOLO]: () => screen(1)};
@@ -757,4 +763,84 @@ test('실제 전송: 문구를 붙인 뒤 뜬 선택 창·바뀐 세대에는 En
   // 작업자·검수자 재개에는 이 확인을 얹지 않는다(지금 동작 그대로).
   const worker = senders(); worker.resume429(SOLO, TEXT(1), '1');
   assert.equal(worker.floor.sent.options.beforeEnter, undefined);
+});
+
+// TODO:KDN-TODO-878. 전송 직전 재확인이 이번 수집에 붙은 역할 상태를 쓰면 원장을 한 번 덜 훑는다.
+// 재개가 나간 순회(1분)와 예약만 있는 순회(0분 뒤 같은 화면)의 차이가 재확인이 쓴 조회 횟수다.
+test('감시 순회: 전송 직전 재확인의 호출 시점 조회는 발령 기록 비교 2회뿐이다(작업자도 같다)', async t => {
+  for (const role of [SOLO, WORKER]) {
+    const run = screens => simulate({screens, until: 2, soloExtra: OTHER, workerExtra: OTHER});
+    const [resumed, quiet] = [await run({[role]: () => screen(1)}), await run({})];
+    assert.deepEqual([resumed.resumes.map(r => [r[0], r[1]]), quiet.resumes], [[[1, role]], []], role);
+    const extra = resumed.opens[1] - quiet.opens[1];
+    t.diagnostic(`${role}: 재개 순회 ${resumed.opens[1]}회, 조용한 순회 ${quiet.opens[1]}회, 재확인 몫 ${extra}회`);
+    assert.equal(extra, 2, role);
+  }
+});
+
+test('감시 순회: 카드 목록 배열이 수집 때와 다르면 저장한 역할 상태를 쓰지 않고 원장으로 확인하며 판정은 같다(작업자도 같다)', async () => {
+  for (const role of [SOLO, WORKER]) {
+    // 내용이 같은 다른 배열로 해석한다: 저장한 상태의 열쇠(같은 배열)가 맞지 않는다.
+    const result = await simulate({screens: {[role]: () => screen(1)}, until: 3, soloExtra: OTHER, workerExtra: OTHER,
+      projectWith: cards => [...cards]});
+    assert.deepEqual(result.resumes.map(r => [r[0], r[1]]), [[1, role]], role);
+  }
+});
+
+// 재확인이 읽는 칸만 비교한다. doneMarker·발령 목록은 카드 목록 유무로 뜻이 달라 재확인이 쓰지 않는다.
+test('재확인이 읽는 관찰값은 원장을 훑을 때(cards=null)와 저장한 상태를 쓸 때가 같다: 시작·재사용·재시작·멈춤·새 세대·카드 변경', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-solo-429-same-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  let cards = [CARD], pids = new Map([[SOLO, 1], [WORKER, 2]]);
+  const reader = createWatchMailReader(home, null, {readCards: () => cards, readWorks: () => []});
+  const floor = {list: () => [...pids].map(([role, pid]) => ({session: `kadan-${role}`, pid, alive: true})),
+    read: session => (session === SESSION ? screen(1) : '대기 화면')};
+  const fields = ['alive', 'pid', 'expectedPid', 'startedAt', 'screen', 'screenError'];
+  const at = minute => ({t: iso(minute * 60_000)});
+  const steps = {
+    '시작': [start(SOLO, 'solo', 1), start(WORKER, 'worker', 2),
+      {kind: 'send', role: WORKER, session: `kadan-${WORKER}`, taskId: 'task', executionKey: 'qa/task', by: BOSS, ...at(0)}],
+    '살아 있는 세션을 다시 연 기록(같은 세대)': [WORKER, SOLO].map(role => ({kind: 'start', role, session: `kadan-${role}`, panePid: pids.get(role), ...at(1)})),
+    '멈춤': [SOLO, WORKER].map(role => ({kind: 'stop', role, session: `kadan-${role}`, ...at(2)})),
+    '같은 PID의 새 세대': [start(SOLO, 'solo', 1, {cmd: 'codex', ...at(3)}), start(WORKER, 'worker', 2, {cmd: 'codex', ...at(3)})],
+    '재시작(다른 PID)': [start(SOLO, 'solo', 11, {cmd: 'codex', restartOf: iso(180_000), ...at(4)}),
+      start(WORKER, 'worker', 12, {cmd: 'codex', restartOf: iso(180_000), ...at(4)})],
+  };
+  const seen = new Map();
+  const same = label => {
+    const raw = reader.readEntries(), entries = reader.project(raw, cards);
+    for (const role of [SOLO, WORKER]) {
+      const session = `kadan-${role}`, only = new Set([session]);
+      const pick = (list, given) => {
+        const found = collectRoles(floor, list, only, given, {hookHome: home}).observations.get(session);
+        return found && Object.fromEntries(fields.map(name => [name, found[name]]));
+      };
+      const before = watchLedgerQueryStats.opens, cached = pick(entries, cards);
+      assert.equal(watchLedgerQueryStats.opens - before, 0, `${label} ${role}: 저장한 상태를 썼다`);
+      const scanned = pick(entries, null);
+      assert.equal(watchLedgerQueryStats.opens - before, 1, `${label} ${role}: 대조는 원장을 훑었다`);
+      assert.ok(scanned, `${label} ${role}`);
+      assert.deepEqual(cached, scanned, `${label} ${role}`);
+      assert.deepEqual(pick(watchEntries(entries, null), cards), scanned, `${label} ${role}: 배열 길`);
+      seen.set(role, [...(seen.get(role) ?? []), `${cached.expectedPid}@${cached.startedAt}`]);
+    }
+  };
+  for (const [label, rows] of Object.entries(steps)) {
+    for (const row of rows) appendLedger(row, home);
+    if (label.startsWith('재시작')) pids = new Map([[SOLO, 11], [WORKER, 12]]);
+    same(label);
+  }
+  cards = [CARD, {...CARD, id: 'other', key: 'qa/other', status: 'hold'}]; same('카드 추가');
+  cards = [{...CARD, status: 'done'}]; same('카드 상태 변경');
+  // 값이 실제로 갈렸는지: 첫 세대, 멈춘 뒤(마지막 시작 기록), 같은 PID의 새 세대, 재시작. 같은 값만 되풀이해 통과한 시험이 아니다.
+  assert.equal(new Set(seen.get(SOLO)).size, 4, JSON.stringify(seen.get(SOLO)));
+});
+
+test('운영 조립의 카드 읽기는 바뀐 것이 없으면 같은 배열을 돌려준다(저장한 역할 상태의 열쇠)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-solo-429-cards-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  appendLedger(start(SOLO, 'solo', 1), home);
+  const {cards} = createWatchStoreReaders(home, null), first = cards.read();
+  appendLedger({kind: 'send', role: SOLO, session: SESSION, by: '사람', t: iso(1)}, home);
+  assert.equal(cards.read(), first);
 });

@@ -772,7 +772,9 @@ export async function runWatch({
           const lastInput=list=>watchEntries(list,['send']).findLast(e=>e.kind==='send'&&e.transport!=='mailbox'&&e.role===seen.role);
           // 주소 해석 전 원문으로 비교한다: 카드가 늘어 표기만 바뀐 같은 발령을 새 입력으로 읽지 않는다.
           if(JSON.stringify(lastInput(mailEntries))!==JSON.stringify(lastInput(currentRaw)))return false;
-          const current=collectRoles(floor,currentEntries,new Set([session]),null,{hookHome:home||null})
+          // 방금 다시 읽은 카드를 함께 넘겨 같은 수집에 붙은 역할 상태를 쓴다(원장을 한 번 덜 훑는다). 그 상태는 이 수집·이 카드 배열에만
+          // 맞고 하나라도 다르면 원장을 훑으므로 낡은 세대로 재개하지 않는다. 카드 목록은 여기서 읽는 칸(생존·PID·시작 시각·화면)을 바꾸지 않는다.
+          const current=collectRoles(floor,currentEntries,new Set([session]),currentCards,{hookHome:home||null})
             .observations.get(session);
           // 시작 시각까지 본다: 끈 뒤 새로 띄운 세션이 같은 PID를 받아도 이전 세대의 재개를 보내지 않는다.
           if(!current?.alive || String(current.pid)!==String(seen.pid) || String(current.expectedPid)!==String(seen.pid) ||
