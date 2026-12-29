@@ -723,6 +723,54 @@ tmux 서버가 통째로 사라진 뒤의 자동 복원도 같다: `--as`로 뜬
 - **명령**: 다른 역할과 같은 `spawn` 틀로 만들되 Stop 훅은 붙이지 않는다.
 - **직전 선택 파일**: `$KADAN_HOME/solo-last.json`(권한 600). 마지막 선택(`last`)과 실행기별 마지막 모델(`byRunner`)을 담는다. `kadan solo`가 새 세션을 실제로 만든 뒤에만 쓴다. `--cmd`로 연 세션, 실패, `kadan start --profile solo`는 쓰지 않는다. 파일이 깨졌으면 직전 선택이 없는 것으로 본다. 자주 바뀌는 기계 상태라 revision·이유를 받는 이 설정 파일에 넣지 않는다.
 
+### 다른 프로그램이 읽는 JSON (version 1)
+
+로티 같은 다른 프로그램은 카단 설정 파일을 직접 읽지 않고 아래 두 명령만 쓴다.
+
+버전 규칙: `version`이 `1`이면 아래 칸 이름과 뜻은 바뀌지 않는다. 칸을 없애거나 뜻을 바꿀 때만 `version`을 올린다. 읽는 쪽은 모르는 칸을 무시한다. 없는 값은 칸을 빼지 않고 `null`로 적는다.
+
+**목록: `kadan solo options --json`** — 표준 출력에 JSON 하나만 낸다. 고르는 화면과 같은 함수로 만들어 줄과 순서가 같다.
+
+```json
+{
+  "version": 1,
+  "problem": null,
+  "last": {"runner": "claude", "model": "claude-opus-5-5", "effort": "high", "arg": "claude:claude-opus-5-5:high", "problem": null},
+  "items": [
+    {"group": "last", "runner": "claude", "model": "claude-opus-5-5", "effort": "high", "arg": "claude:claude-opus-5-5:high", "efforts": null, "problem": null},
+    {"group": "favorite", "runner": "codex", "model": "gpt-6-sol", "effort": "xhigh", "arg": "codex:gpt-6-sol:xhigh", "efforts": null, "problem": "정책으로 막은 모델: …"},
+    {"group": "runner", "runner": "claude", "model": "claude-opus-5-5", "effort": null, "arg": null,
+     "efforts": [{"effort": "high", "arg": "claude:claude-opus-5-5:high"}, {"effort": "max", "arg": "claude:claude-opus-5-5:max"}], "problem": null}
+  ],
+  "notes": ["codex: 모델 목록을 읽지 못해 뺐다(…)"]
+}
+```
+
+| 칸 | 뜻 |
+|---|---|
+| `problem`(맨 위) | 목록 전체를 만들지 못한 이유(실행 모델 설정이 없음·손상). 이때 `last`는 `null`, `items`와 `notes`는 `[]`이다. 만들었으면 `null` |
+| `last` | 직전 선택. 기억이 없거나 파일이 깨졌으면 `null`. 지금 쓸 수 없으면 `last.problem`에 이유가 있고 `items`에는 싣지 않는다 |
+| `items[].group` | `last`(직전 선택) → `favorite`(즐겨찾기) → `runner`(실행기와 모델) 순서 |
+| `items[].arg` | `kadan solo <arg>`에 **인자 하나로** 넘기는 글. 모델 이름에 `[1m]` 같은 글자가 있으므로 셸 문자열로 이어 붙이지 않는다 |
+| `items[].efforts` | 강도를 골라야 하는 줄이면 `[{effort, arg}, …]`이고 그 줄의 `effort`와 `arg`는 `null`이다. 고를 강도가 없으면 `null` |
+| `items[].problem` | 지금 고를 수 없는 이유. 고를 수 있으면 `null` |
+| `notes` | 모델 목록을 읽지 못해 뺀 실행기의 안내 |
+
+- **종료 코드**: 설정이 없거나 깨져도 `0`이다(이유는 맨 위 `problem`). `--json` 말고 다른 옵션·남는 인자·`--json`에 붙인 값은 표준 출력 없이 `2`다.
+- **읽기 전용**: 실행 모델 설정, 실행기의 모델 목록 파일, `solo-last.json`만 읽고 아무것도 쓰지 않는다. 원장·카드·창 설정·tmux를 보지 않아 원장이 커져도 걸리는 시간이 같고, 터미널이나 tmux 서버가 없어도, 저장 전환 중(`storage-paused.json`)이어도, 기록 폴더가 아직 없어도 동작한다. 어느 폴더에서 불러도 목록은 같다.
+- `--json`을 빼면 같은 내용을 사람이 읽는 목록으로 낸다.
+
+**열기: `kadan solo <지정> --json`** — `<지정>`은 `<실행기>:<모델>[:<강도>]`, `<실행기>`, `--cmd '<실행 명령>'` 중 하나다. 성공하면 표준 출력에 JSON 한 줄만 내고, 그 밖의 안내는 모두 표준 오류로 간다.
+
+```json
+{"version": 1, "role": "sample-solo-3", "session": "kadan-sample-solo-3", "runner": "claude", "model": "claude-opus-5-5", "effort": "high"}
+```
+
+- 강도를 받지 않는 실행기는 `effort`가 `null`이고, `--cmd`로 열면 `runner`·`model`·`effort`가 모두 `null`이다.
+- 실패하면 표준 출력은 비어 있고 이유는 표준 오류에 있으며 종료 코드는 `0`이 아니다.
+- 고르는 화면은 띄우지 않는다. 지정 없이 `kadan solo --json`만 치면 터미널이어도 종료 코드 `2`로 거절한다.
+- 직전 선택을 기억하는 규칙은 `--json`이 없을 때와 같다.
+
 ## 스크롤백(인라인) 화면 고정
 
 Why: codex 0.157부터 대화형 화면이 풀스크린(alternate screen)이 기본이다. 풀스크린이면 죽은 창의 마지막 줄 보존(`captureTail`)·`pipe-pane` 출력 기록(DONE 마커를 여기서 찾는다)·tmux 위로 스크롤이 약해진다. 기본값이 언제 바뀔지 모르므로 사용자 설정에 기대지 않고 카단이 만드는 명령에 붙여 고정한다(2026-10-18 [kyle] 결정).
