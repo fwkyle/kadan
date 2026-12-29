@@ -1,6 +1,6 @@
 import {taskIdentity} from './task-identity.mjs';
 import {assertWritable,storageMode,storageVersion,transaction,readStream,appendStream,listStreams,prepareOutsideLock} from './storage.mjs';
-import {ledgerStreams} from './ledger-domains.mjs';
+import {ledgerStreams,taskSend} from './ledger-domains.mjs';
 import {rowsAffect} from './ledger-delta.mjs';
 import {isEnded} from './status-labels.mjs';
 import fs from 'node:fs';
@@ -29,6 +29,17 @@ const CLOSE_RECHECKS=20;
 // 'ledger.jsonl'은 옛 원장 사건 영역이다(ledger-domains.mjs). 카드·업무 이력 영역은 원장이 아니라 뺀다.
 const LEDGER_STREAMS=['ledger.jsonl',...Object.values(ledgerStreams)];
 const shortId=key=>String(key).split('/').at(-1);
+// 보류(archived)는 시작 전 카드를 미뤄 두는 상태다. 발령한 카드를 보류로 바꾸면 끝난 판이 진행 전으로 돌아가 보여 거절한다.
+// 문구는 [kyle]이 정한 글자 그대로다(2026-12-29).
+const ARCHIVE_ISSUED='발령한 카드는 보류(archived)로 바꿀 수 없다 — 잠시 멈추려면 --status hold, 그만두려면 --status cancelled를 써라';
+const issueRecord=e=>taskSend(e)||e.kind==='done'&&e.taskId!=null&&Boolean(e.role);
+// 이 카드를 보류로 바꾸지 못하는 이유(없으면 null). 배정만 하고 보내지 않은 카드·일반 우편·전송 실패는 발령이 아니다.
+// 깨진 줄이 있으면 발령이 없었다고 말할 수 없어 거절한다.
+function archiveRefusal(key,entries,cards){
+  const identity=taskIdentity(cards);
+  if(entries.some(e=>e&&!e.broken&&issueRecord(e)&&identity.resolve(e.taskId,e.executionKey).key===key))return ARCHIVE_ISSUED;
+  return entries.some(e=>e?.broken)?'원장 손상: 발령 확인 불가':null;
+}
 // 카드 본문 '읽고 시작할 것'에 적힌 절대경로. 양식의 예시 문구(<>·…)는 세지 않는다.
 export function readFirstPaths(body) {
   const lines=String(body??'').split('\n');
@@ -172,10 +183,17 @@ export class CardStore {
   // (2026-09-24 실측: 잠금 안에서 모든 카드 본문까지 읽어 카드 기록이 잠금을 0.7~1초 쥐었다).
   // readLedger는 좁은 읽기로 바꾸지 않는다: 완료 사건과 자동 결과 우편의 연결 검사가 빠진다.
   // 그 사이 붙은 줄 가운데 확정 인계·이 카드의 이력·새 카드 등록만 담당을 바꾼다. 그 밖의 줄에는 다시 읽지 않는다.
-  #roleOf(key){
-    const affects=(rows,context)=>rowsAffect(rows,context,{cards:[key],newCards:true,ignore:['start','stop']});
-    return prepareOutsideLock(this.home,
-      ()=>effectiveCardRole(this.get(key),readLedger(this.home),this.listSummaries()),{affects});
+  #roleOf(key){const prepared=this.#prepare(key);return ()=>prepared().role;}
+  // archiving(보류로 바꾸는 요청)이면 같은 원장 읽기로 보류를 거절할 이유도 구한다. 그때는 그 사이 붙은 발령·완료 줄도 다시 계산할 이유다.
+  // 이미 보류인 카드의 저장도 이 길을 지나므로 여기서 던지지 않고 이유만 돌려준다.
+  #prepare(key,{archiving=false}={}){
+    const issued=({stream,payload})=>LEDGER_STREAMS.includes(stream)&&['send','dispatch','done'].includes(JSON.parse(payload).kind);
+    const affects=(rows,context)=>archiving&&rows.some(issued)
+      ||rowsAffect(rows,context,{cards:[key],newCards:true,ignore:['start','stop']});
+    return prepareOutsideLock(this.home,()=>{
+      const card=this.get(key),entries=readLedger(this.home),cards=this.listSummaries();
+      return {role:effectiveCardRole(card,entries,cards),refusal:archiving?archiveRefusal(key,entries,cards):null};
+    },{affects});
   }
   // 진행 보고(activity)와 결과 등록은 뒤에 붙는 사건이라 revision 자체보다 "발령 조건"이 그대로인지가 중요하다.
   // 감독이 메모 한 줄만 남겨도 작업자의 시작 기록이 막히던 것(2026-10-05 점검)을 풀되, 범위·담당·상태·묶음이
@@ -188,10 +206,10 @@ export class CardStore {
     throw new Error(seen?'카드가 변경됨: 범위·담당·상태·묶음이 바뀌었다. 새로 읽고 다시 저장':'카드가 변경됨: 새로 읽고 다시 저장');
   }
   update(key,patch,{revision,by='사람',noteKind='decision',note,manual=false,[KNOWN_ROLE]:knownRole}={}) {
-    const role=knownRole??this.#roleOf(key);
+    const prepared=knownRole?()=>({role:knownRole(),refusal:null}):this.#prepare(key,{archiving:patch.status==='archived'});
     return this.locked(()=>{
-      const current=this.get(key);
-      current.role=role();
+      const current=this.get(key),{role,refusal}=prepared();
+      current.role=role;
       const activityOnly=Object.keys(patch).length===1&&Object.hasOwn(patch,'activity');
       this.#assertRevision(current,revision,{appendOnly:activityOnly});
       if(!note?.trim())throw new Error('변경 이유/질문/답변을 적어야 한다');
@@ -229,6 +247,8 @@ export class CardStore {
         if(next.rallyStep==='review')throw new Error('검수 단계 카드에는 난이도 hard를 둘 수 없다 — 작업자 단계(구현·수정·조사)에만 뜻이 있다. 검수 단계로 바꾸려면 먼저 --difficulty normal');
       }
       if(!['draft','ready','assigned','hold','done','cancelled','superseded','archived'].includes(next.status))throw new Error('잘못된 카드 상태');
+      // 이미 보류인 옛 카드의 메모·칸 저장은 그대로 받는다. 보류로 새로 바꾸는 것만 막는다.
+      if(next.status==='archived'&&current.status!=='archived'&&refusal)throw new Error(refusal);
       if(['ready','assigned'].includes(next.status)&&!next.scope?.trim())throw new Error('발령 가능한 범위를 먼저 적어야 한다');
       if(next.status==='assigned'&&(!slug(next.board)||!slug(next.role)))throw new Error('판과 담당 역할이 필요하다');
       // 자유 세션(solo)은 카드 담당·차례 주인이 될 수 없다. 명령과 대시보드 폼이 모두 이 저장소를 지나므로 여기서 한 번 막는다.

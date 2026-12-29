@@ -187,6 +187,15 @@ test('카드 저장소: 닫힌 카드를 보관(archived)으로 바꿔도 이전
   edit(plain, {status: 'done'});
   assert.equal(edit(plain, {status: 'archived'}).role, LEAD);
   assert.equal(edit(open, {status: 'archived', role: LEAD}).role, LEAD);
+  // 대조: 위 카드는 모두 배정만 하고 보내지 않은 카드다. 실제로 발령한 닫힌 카드는 담당과 상관없이 보관으로 바꿀 수 없다.
+  for (const [id, role] of [['card-sent-solo', SOLO], ['card-sent-lead', LEAD]]) {
+    const {key} = cards.create({repo: 'r', id, repoPath: home, body: cardBody(home)});
+    appendLedger({kind: 'send', role, taskId: id, executionKey: key, digest: 'd', by: '사람'}, home);
+    edit(key, {status: 'cancelled'});
+    const before = cards.get(key).revision;
+    assert.throws(() => edit(key, {status: 'archived'}), /^Error: 발령한 카드는 보류\(archived\)로 바꿀 수 없다/);
+    assert.deepEqual([cards.get(key).status, cards.get(key).revision], ['cancelled', before]);
+  }
 });
 
 test('대시보드 폼 직접 호출: 업무 만들기·업무 수정·카드 수정이 solo 배정을 409로 거절하고 저장소는 그대로다', async () => {

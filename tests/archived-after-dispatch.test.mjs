@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendStream, createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
@@ -18,6 +18,8 @@ import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 
 // Why: 한 번 발령한 카드를 보류(archived)로 바꿔도 옛 실행 기록이 앞서 '실패 확인 필요'·'세션 확인 필요'로 남고
 // '오래된 미확정'에 계속 세어졌다(2026-12-28). 저장 결정이 마지막 실행보다 나중이면 보류로 보여야 한다.
+// 2026-12-29부터 발령한 카드를 새로 보류로 바꾸는 것은 거절한다(tests/archived-reject-issued-card.test.mjs). 그 전에 저장된
+// 옛 보류 카드는 그대로 남아 있으므로, 아래 표시·집계 규칙은 옛 카드를 위해 지킨다.
 // 시각은 실제 순서(발령 → 결과 → 보류)의 현재 시각을 쓴다. 같은 밀리초면 순서를 가릴 수 없어 사이를 띄운다.
 const BOSS = '시험감독';
 const tick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
@@ -40,7 +42,16 @@ function ops(home) {
   };
   const send = (key, role) => ledger('send', key, role, {digest: `${role}-${key}`, board: '시험판'});
   const finish = (key, role, result) => ledger('done', key, role, {result});
-  return {cards, patch, assign, send, finish};
+  // 발령한 카드의 옛 보류: 새 전환은 거절되는 것을 확인하고, 거절이 생기기 전에 저장된 모양을 이력에 직접 적는다.
+  const oldArchive = key => {
+    assert.throws(() => patch(key, {status: 'archived'}), /^Error: 발령한 카드는 보류\(archived\)로 바꿀 수 없다/);
+    const {history, body, path: file, resultPath, evidenceDir, ...last} = cards.get(key), at = new Date().toISOString();
+    appendStream(home, `cards/${key}/events.jsonl`, {...last, status: 'archived', statusReason: '상태 설정',
+      resolutionOwner: null, nextAction: null, turnOwner: null, turnAt: null, turnBy: null, turnRevision: null,
+      revision: last.revision + 1, by: BOSS, at, noteKind: 'decision', note: '상태 설정'});
+    tick();
+  };
+  return {cards, patch, assign, send, finish, oldArchive};
 }
 
 function fixture() {
@@ -75,7 +86,7 @@ for (const [name, result, known, before] of CASES) {
     f.dispatched('next', 'A', null);
     assert.equal(f.view(key, known).displayState, before);
     assert.ok(['stuck', 'stale'].includes(executionBucket(f.view(key, known))));
-    f.patch(key, {status: 'archived'});
+    f.oldArchive(key);
     const card = f.view(key, known);
     assert.equal(card.displayState, 'archived');
     assert.equal(executionHealth(card).healthLabel, '보류');
@@ -87,7 +98,7 @@ for (const [name, result, known, before] of CASES) {
 test('표시: 보류 뒤 새 발령이 나가면 일시정지와 똑같이 다시 실행 상태로 보인다', () => {
   for (const status of ['hold', 'archived']) {
     const f = fixture(), key = f.dispatched('again', 'A', 'failed');
-    f.patch(key, {status});
+    if (status === 'archived') f.oldArchive(key); else f.patch(key, {status});
     f.send(key, 'A');
     assert.equal(f.view(key).displayState, 'orphaned', status);
     assert.equal(f.view(key, false).displayState, 'unconfirmed', status);
@@ -112,7 +123,7 @@ test('업무 마감: 실패 뒤 보류한 카드가 있으면 거절하고, 그 
   f.assign(key, 'A');
   f.send(key, 'A');
   f.finish(key, 'A', 'failed');
-  f.patch(key, {status: 'archived'});
+  f.oldArchive(key);
   assert.throws(() => change('complete', {result: '근거'}), error => {
     assert.ok(error.message.startsWith(`끝나지 않은 실행 1건: ${key}(archived)`), error.message);
     return true;
@@ -126,7 +137,7 @@ test('관계표 정리: 실패 뒤 보류한 카드는 그 역할을 더 붙잡�
   const f = fixture(), key = f.dispatched('held', 'A', 'failed');
   const held = () => heldRoles({displayed: f.center(false).cards, works: [], entries: readLedger(f.home), identity: taskIdentity(f.cards.list())});
   assert.equal(held().get('A'), '미완료 카드');
-  f.patch(key, {status: 'archived'});
+  f.oldArchive(key);
   assert.equal(held().has('A'), false);
 });
 
@@ -136,7 +147,7 @@ test('오래된 미확정 재안내: 담당이 다음 일로 넘어간 카드라
     f.dispatched('next', 'A', null);
     const keys = () => planStaleNotices({cards: f.cards.list(), entries: readLedger(f.home), liveSessions: new Set()}).flatMap(p => p.keys);
     assert.deepEqual(keys(), [key], '보류 전에는 안내 대상이다');
-    f.patch(key, {status: 'archived'});
+    f.oldArchive(key);
     assert.equal(f.view(key).movedOn, 'role', '넘어간 카드라는 표시는 남는다');
     assert.deepEqual(keys(), []);
   }
@@ -147,7 +158,7 @@ for (const [name, result, known, before] of CASES) {
     const f = fixture(), key = f.dispatched('old', 'A', result), later = Date.now() + 2 * UNCONFIRMED_GRACE_MS;
     const kinds = () => cardEvents(f.view(key, known), [], later).map(e => e.kind);
     assert.ok(kinds().includes('blocked'), `보류 전(${before})에는 막힘 사건이 있다`);
-    f.patch(key, {status: 'archived'});
+    f.oldArchive(key);
     assert.equal(kinds().includes('blocked'), false);
     assert.ok(kinds().includes('dispatch'), '발령 사건은 그대로다');
   });
@@ -164,7 +175,7 @@ test('대시보드 현황 응답: 발령 뒤 보류한 카드는 진행 전 보�
     return key;
   };
   const failed = dispatch(1, 'A', 'failed'), open = dispatch(2, 'A', null), left = dispatch(3, 'A', 'failed'), next = dispatch(4, 'A', null);
-  for (const key of [failed, open]) f.patch(key, {status: 'archived'});
+  for (const key of [failed, open]) f.oldArchive(key);
   await new Promise(resolve => d.server.listen(0, '127.0.0.1', resolve));
   const response = await fetch(`http://127.0.0.1:${d.server.address().port}/api/dashboard/status`);
   assert.equal(response.status, 200);

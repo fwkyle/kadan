@@ -42,7 +42,7 @@ function traceOpens(onOpen) {
 
 // 순회별 호출 목록. 0번(감시기를 켠 순회)은 복원 조회가 섞이므로 시험은 그 뒤 순회를 본다.
 async function cycles({assigned = true, works = true, reports = 0, held = false, freeAt = Infinity, screens = {},
-  extra = [], judged = false, step = 1, until = 4}) {
+  extra = [], judged = null, judgeOn = false, step = 1, until = 4}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-query-callers-'));
   createDatabase(home);writeStorageMarker(home, 'sqlite');
   let minute = 0;
@@ -58,7 +58,7 @@ async function cycles({assigned = true, works = true, reports = 0, held = false,
   if (judged) {
     const about = {requestId: 'health-1', source: 'supervisor-health', role: CHIEF, session: `kadan-${CHIEF}`};
     add({kind: 'watch-ai-request', ...about, observationDigest: changeDigest('대기 화면')});
-    add({kind: 'watch-ai-report', ...about, accepted: true, verdict: '진행중'});
+    add({kind: 'watch-ai-report', ...about, accepted: true, verdict: judged});
   }
   const list = works ? [{key: 'qa/work', owner: BOSS, status: 'open', at: iso(0), revision: 1,
     executions: cards.map(card => ({key: card.key}))}] : [];
@@ -81,13 +81,19 @@ async function cycles({assigned = true, works = true, reports = 0, held = false,
     const report = watchReports.submit(request.requestId, held ? '정체' : '진행중', '시험 보고');
     assert.deepEqual([report.accepted, report.notify], [true, held]);
   }
-  const seen = [], resumes = [], enters = [], controller = new AbortController();
+  const seen = [], resumes = [], enters = [], asked = [], controller = new AbortController();
   let current = [];
   const restore = traceOpens(names => current.push(names));
   try {
     await runWatch({signal: controller.signal, intervalMs: MIN, stallN: 100, idleMs: 1e10, routes: new Map(),
       superRole: BOSS, parents, now, floor, readEntries, projectEntries, readCards, readWorks,
-      rememberObservedRoles: () => {}, record: add, ai: {reports: watchReports},
+      rememberObservedRoles: () => {}, record: add,
+      // judgeOn이면 감시AI(--judge-cmd)를 켠 감시기다. 실제로 부르지 않고 누구를 물었는지만 적는다.
+      ...(judgeOn ? {judgeCmd: 'fake-judge'} : {}),
+      ai: {reports: watchReports, run: ({source, role}) => {
+        asked.push([minute, source, role]);
+        return {ok: false, reason: 'timeout'};
+      }},
       resume429: role => resumes.push([minute, role]),
       sendQueueEnter: role => enters.push([minute, role]),
       sendAlert: () => {}, print: () => {}, spawn: () => ({status: 0, stdout: ''}),
@@ -98,7 +104,7 @@ async function cycles({assigned = true, works = true, reports = 0, held = false,
         if (seen.length >= until) controller.abort();
       }});
   } finally { restore(); }
-  return {seen, resumes, enters};
+  return {seen, resumes, enters, asked};
 }
 // 문서에 적은 이름으로 줄인다: [순회 단계의 함수 → 원장을 읽은 함수]. 모르는 자리는 부른 함수 목록이 그대로 나와 시험이 실패한다.
 const STEPS = ['WatchReports.retire', 'WatchReports.retryHeld', 'assessSupervisorIdle', 'RateLimitRetry.tick',
@@ -138,15 +144,34 @@ test('보류가 풀려 다시 보내는 순회는 재확인을 두 번(밀림 �
   assert.deepEqual(summary(seen[3]), [IDLE, RETIRE].sort());
 });
 
-test('하위 감독이 일을 맡은 상위 감독은 60분마다의 확인 때가 되면 같은 화면인지 매 순회 읽는다(지난 요청이 없으면 1회, 있으면 2회)', async () => {
+// 60분마다의 확인 때가 된 상위 감독(하위 감독이 일을 맡음). 25분씩 나아가 3번 순회(75분)가 첫 확인 때다.
+// 10분마다의 재안내 훑기는 다른 자리라 뺀다.
+const chiefCheck = async options => {
+  const {seen, asked} = await cycles({step: 25, until: 6, ...options});
+  return {seen: seen.map(calls => summary(calls.filter(names => !names.includes('runStaleNotices')))),
+    asked: asked.filter(([, source, role]) => source === 'supervisor-health' && role === CHIEF).map(([minute]) => minute)};
+};
+
+test('감시AI를 끈 감시기는 상위 감독의 확인 때가 지나도 같은 화면인지 읽지 않는다(지난 요청 유무 모두 0회)', async () => {
+  for (const judged of [null, '진행중', '입력대기']) {
+    const {seen, asked} = await chiefCheck({judged});
+    assert.deepEqual(seen.slice(1), Array(5).fill([IDLE]), `지난 판정 ${judged}`);
+    assert.deepEqual(asked, []);
+  }
+});
+
+test('감시AI를 켠 감시기는 확인 때가 된 순회에 같은 화면인지 읽고(지난 요청이 없으면 1회, 있으면 2회), 정상으로 본 같은 화면이면 묻지 않는다', async () => {
   const SAME = 'SupervisorHealth.select → sameAsJudgedNormal';
-  for (const [judged, count] of [[false, 1], [true, 2]]) {
-    // 10분마다의 재안내 훑기는 다른 자리라 뺀다.
-    const seen = (await cycles({judged, step: 25, until: 6})).seen
-      .map(calls => calls.filter(names => !names.includes('runStaleNotices')));
-    assert.deepEqual(seen.slice(1, 3).map(summary), [[IDLE], [IDLE]], '60분 전');
-    const expected = [...Array(count).fill(SAME), IDLE].sort();
-    assert.deepEqual(seen.slice(3).map(summary), Array(3).fill(expected), `지난 요청 ${judged}`);
+  // 확인 때(75분)는 하위 감독과 겹치고 한 순회에 한 명만 묻는다. 상위 감독은 다음 순회(100분)에 묻고, 물은 뒤에는 다시 60분을 센다.
+  // [지난 판정, 상위 감독을 감시AI에게 물은 시각(분), 순회별 조회 수]
+  for (const [judged, askedAt, counts] of [
+    [null, [100], [0, 0, 1, 1, 0]],
+    ['진행중', [100], [0, 0, 2, 2, 0]],
+    ['입력대기', [], [0, 0, 2, 2, 2]],
+  ]) {
+    const {seen, asked} = await chiefCheck({judged, judgeOn: true});
+    assert.deepEqual(seen.slice(1).map(names => names.filter(name => name === SAME).length), counts, `지난 판정 ${judged}`);
+    assert.deepEqual(asked, askedAt, `지난 판정 ${judged}`);
   }
 });
 
