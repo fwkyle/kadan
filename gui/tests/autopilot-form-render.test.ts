@@ -15,9 +15,13 @@ g.window ??= { localStorage: { getItem: () => null, setItem: () => {} } };
 const status = { rows: [], live: [], alerts: null, hierarchy: null, collectedAt: new Date().toISOString() };
 const M = Module as unknown as { _load: (...a: unknown[]) => unknown; _extensions: Record<string, (m: { _compile: (c: string, f: string) => void }, f: string) => void> };
 const original = M._load;
+const asked: { url: string; options: unknown }[] = [];
 M._load = function (request: string, parent: { filename?: string } | null, isMain: boolean) {
   if (parent?.filename?.startsWith(path.join(root, "src") + path.sep) && /^\.\.?\/resource$/.test(request))
-    return { useResource: () => ({ data: status, error: null, refresh: () => {} }), save: () => { throw new Error("writes disabled"); } };
+    return {
+      useResource: (url: string, options: unknown) => { asked.push({ url, options }); return { data: status, error: null, refresh: () => {} }; },
+      save: () => { throw new Error("writes disabled"); },
+    };
   if (parent?.filename?.startsWith(path.join(root, "src") + path.sep) && /^\.\.?\/navigation$/.test(request))
     return new Proxy({}, { get: (_, key) => (key === "__esModule" ? false : () => "/") });
   return original.call(this, request, parent, isMain);
@@ -56,4 +60,12 @@ test("양식: 저장 성공 기록이 있으면 다시 그려도 '저장했습�
   assert.match(render({}, false), /저장했습니다 · 14:07/);
   forgetSaved("o/a");
   assert.doesNotMatch(render({}, false), /저장했습니다/);
+});
+
+// 이 조회는 서버가 저장소마다 git을 불러 1초쯤 걸린다. 탭을 다시 볼 때마다 부르면 다른 조회가 그 뒤에 줄 선다(KDN-TODO-140).
+test("저장소별 정책: 타이머로 부르지 않고, 다른 탭에 갔다 와도 다시 읽지 않게 연다", () => {
+  asked.length = 0;
+  req("./src/AutopilotParts.tsx").useAutopilotRepos();
+  const options = { pollMs: 0, staleMs: 30_000, refreshOnResume: false };
+  assert.deepEqual(asked, [{ url: "/api/autopilot/repos", options }]);
 });
