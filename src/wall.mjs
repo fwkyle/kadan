@@ -518,9 +518,11 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
  const sharedSnapshots=new Map();
  // 두 단계 loader는 DB 입력만 확보하고 닫은 뒤 OS 조회·상태 계산을 한다.
  // 기존 함수 loader는 호출자가 DB 읽기/계산을 나누지 않은 호환 경로다.
- const load=loader=>{
+ // loader.readOs가 있으면(대시보드 서버) 부르는 쪽이 tmux·ps 조회를 먼저 비동기로 기다려 os로 넘긴다. 기다리는 동안
+ // 다른 요청을 처리한다. DB 읽기와 계산은 그 뒤 한 번에 동기로 돌아, 끼어든 요청이 바꾼 기억과 섞이지 않는다.
+ const load=(loader,os)=>{
   if(typeof loader==='function')return home?storageSnapshot(home,loader):loader();
-  return loader.build(home?readSnapshotData(loader,home):loader.read());
+  return loader.build(home?readSnapshotData(loader,home):loader.read(),os);
  };
  const clear=()=>{cache.clear();sharedSnapshots.clear();};
  // 키 앞의 구분(local/remote)은 서버가 판정 결과로 붙인다. URL 매개변수로는 바꿀 수 없다(2026-10-18 검수: 주소에 표시를 넣어 섞던 결함).
@@ -541,15 +543,22 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
  // 그리기·전송 약 0.5초). 요청 뒤 12초에 한 번 미리 수집해 다음 요청이 새 수집을 바로 쓰게 한다. 수집은 멈춤 없이 돌아
  // 그 사이 온 요청은 기다리므로, 요청 직전에 끝나는 시점을 고른다. 요청이 끊기면 더 수집하지 않는다.
  let warming=null;
- const warm=(loader=loadSnapshot)=>{
+ const warm=async(loader=loadSnapshot)=>{
   warming=null;
+  let os;
   const collect=()=>{
-   const value=load(loader);
+   const value=load(loader,os);
    if(value.transientFallback||value.error||value.centerError)return;
    if(centerHandler){value.home=home;prepareCenterWall(value);}
    sharedSnapshots.set(loader,{at:now(),value});
   };
-  try{if(home&&typeof loader==='function')storageSnapshot(home,collect);else collect();}catch{}
+  try{
+   if(loader.readOs){
+    os=await loader.readOs();
+    if(!server.listening)return; // 기다리는 동안 서버가 닫혔다
+   }
+   if(home&&typeof loader==='function')storageSnapshot(home,collect);else collect();
+  }catch{}
  };
   const handleRequest=async (request, response) => {
     let url;
@@ -692,15 +701,25 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     // 끊긴 연결을 알아채고, 아무도 기다리지 않는 요청은 계산하지 않는다(2026-10-14: 11~41초 응답이 겹쳐 쌓였다).
     // 응답 쪽 연결이 실제로 닫혔을 때(소켓 파괴·응답 close)만 건너뛴다. 읽기 쪽만 끝난 연결은 응답을 기다릴 수 있어 건너뛰지 않는다.
     // 한계: 화면이 FIN만 보내고 닫으면 서버는 반쯤 닫힌 연결과 구별하지 못해 계산한다(RST·소켓 오류 때는 건너뛴다).
-    if(home&&request.method==='GET'&&!snapshotMatches()){
+    // 재사용하기로 정한 뒤에는 기다림 없이 바로 답한다: 그 사이 기한이 지나도 os 없이 새로 수집하지 않는다.
+    let matched=snapshotMatches(),os;
+    if(!matched){
       let closed=false;
       response.once('close',()=>{if(!response.writableFinished)closed=true;});
-      for(let i=0;i<3;i++)await new Promise(resolve=>setImmediate(resolve));
-      if(closed||response.destroyed||request.socket.destroyed)return;
+      const gone=()=>closed||response.destroyed||request.socket.destroyed;
+      if(home&&request.method==='GET'){
+        for(let i=0;i<3;i++)await new Promise(resolve=>setImmediate(resolve));
+        if(gone())return;
+      }
+      matched=snapshotMatches(); // 양보하는 동안 다른 요청이 수집을 끝냈을 수 있다
+      if(readSnapshot.readOs&&!matched){
+        os=await readSnapshot.readOs();
+        if(gone())return;
+      }
     }
     const serve=()=>{
-    const reused=snapshotMatches();
-    const snapshot=reused?shared().value:load(readSnapshot);
+    const reused=matched||snapshotMatches();
+    const snapshot=reused?shared().value:load(readSnapshot,os);
     if(cacheSec&&!snapshot.transientFallback&&!snapshot.error&&!snapshot.centerError)sharedSnapshots.set(readSnapshot,{
       at:shared()?.value===snapshot?shared().at:now(),value:snapshot});
     if(centerHandler) {
@@ -761,7 +780,9 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       catch (error) {
         if (!['KADAN_BODY_CHANGED', 'KADAN_HISTORY_CHANGED'].includes(error.code) || response.headersSent || request.method !== 'GET') throw error;
         // 원문과 요약의 지문이 달라졌을 때만 새 수집 한 번. 계속 바뀌면 아래 오류로 돌려준다.
-        clear();serveOnce();
+        clear();matched=false;
+        if(readSnapshot.readOs)os??=await readSnapshot.readOs();
+        serveOnce();
       }
     } catch (error) {
       if (!response.headersSent) response.writeHead(error.status || 503,

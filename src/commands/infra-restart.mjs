@@ -40,16 +40,19 @@ export function insideSession(target, { pidOf = (s) => floor.pid(s), alive = (s)
   try {
     const session = sessionName(target);
     if (!alive(session)) return false;
-    const pane = Number(pidOf(session));
-    if (!Number.isInteger(pane) || pane <= 0) return null;
-    for (let pid = self, hops = 0; pid > 1 && hops < 64; hops++) {
-      if (pid === pane) return true;
-      const parent = parentOf(pid);
-      if (!Number.isInteger(parent)) return null;
-      pid = parent;
-    }
-    return false;
+    return descendsFrom(self, Number(pidOf(session)), parentOf);
   } catch { return null; }
+}
+// self가 pane 프로세스이거나 그 아래 프로세스인지: true/false, 판정 못 하면 null.
+function descendsFrom(self, pane, parentOf) {
+  if (!Number.isInteger(pane) || pane <= 0) return null;
+  for (let pid = self, hops = 0; pid > 1 && hops < 64; hops++) {
+    if (pid === pane) return true;
+    const parent = parentOf(pid);
+    if (!Number.isInteger(parent)) return null;
+    pid = parent;
+  }
+  return false;
 }
 function defaultParentOf(pid) {
   const r = spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" });
@@ -60,12 +63,13 @@ function defaultParentOf(pid) {
 // port: 이 재시작이 쓸 대시보드 포트. 명령 본체(runRestartInfra)가 시작에서 한 번 풀어 넘기고, 새 세션을 띄우는 명령과 모든 확인
 // 요청이 그 값을 쓴다 — 설정(quickstart.json)을 다시 읽지 않는다. 그 사이 설정의 포트가 빠지거나 바뀌어도 두 시점의 값을 섞지 않는다.
 // 넘겨받지 못한 호출(시험이 이 묶음만 따로 쓰는 경우)은 처음 쓰일 때 한 번 풀어 끝까지 쓴다.
-// env·fetchFn·alive·pid는 시험이 넣는 것(포트 풀기의 환경과 연결, 세션 유무). 기본은 실제 환경·fetch·바닥이다.
+// env·fetchFn·alive·pid·parentOf는 시험이 넣는 것(포트 풀기의 환경과 연결, 세션 유무, 부모 프로세스). 기본은 실제 환경·fetch·바닥이다.
 // 감시기 재시작은 kadan up·자동 되살리기와 같은 띄우기를 그대로 쓴다: 같은 이름의 프로세스가 하나라도 보이면(kadan-watch 세션
 // 소속이든 아니든 가리지 않는다) 새 감시기를 띄우지 않는다. 감시기 둘은 하나 비는 것보다 나쁘다. 그때 남은 PID를 leftovers()로
 // 알려, 재시작 본체가 실패 글·알림·원장 기록에 "확인 뒤 끄고 다시"와 함께 싣게 한다. 그 프로세스에 신호는 보내지 않는다.
 // watchProcesses·stopSession·startWatch도 시험이 넣는 것(같은 이름 프로세스 목록, 세션 끄기, 감시기 세션 띄우기).
 export function infraDeps(home, { port = null, env = process.env, fetchFn = fetch, alive = (session) => floor.alive(session), pid = (session) => floor.pid(session),
+  parentOf = defaultParentOf,
   watchProcesses = () => readWatchProcesses(spawnSync, watchProcessName(home)),
   stopSession = (session) => floor.stop(session), startWatch = () => startWatchSession(home) } = {}) {
   const ops = reviveOps(home);
@@ -102,7 +106,7 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     },
     insideTarget: (target) => insideSession(target),
     leftovers: (target) => target === "watch" ? [...watchLeftPids] : [],
-    // 살아 있으면 프로세스 표식(같은 표식이 안정 구간 뒤에도 보여야 성공), 아니면 null.
+    // 살아 있으면 프로세스 표식(같은 표식이 안정 구간 뒤에도 보여야 성공), 아니면 null. 세션은 있는데 답이 아직 없으면 던진다.
     verify: async (target) => {
       const session = sessionName(target);
       if (!alive(session)) return null;
@@ -110,12 +114,17 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
       // 이 재시작의 포트(명령 시작에서 푼 값)로 확인한다. 넘겨받지 못했고 풀 수도 없으면(시험 실행 중 포트 미지정) 여기서 던지고
       // 요청을 보내지 않는다.
       const port = requestPort();
-      try {
-        const base = `http://127.0.0.1:${port}`;
-        const status = await fetchFn(`${base}/api/dashboard/status`, { signal: AbortSignal.timeout(3000) });
-        const page = await fetchFn(`${base}/`, { signal: AbortSignal.timeout(3000) });
-        return status.ok && page.status !== 503 ? String(pid(session)) : null;
-      } catch { return null; }
+      const get = (route) => fetchFn(`http://127.0.0.1:${port}${route}`, { signal: AbortSignal.timeout(3000) });
+      // 현황 창구는 보지 않는다: 원장 전체를 모아 답하므로 원장이 크거나 예열 중이면 3초를 넘기고, 끊긴 확인마다 새 수집이 쌓인다
+      // (떠 있는데도 "모름"으로 끝난 원인). 저장소 창구는 원장을 읽지 않고 답한 프로세스의 PID를 준다.
+      const storage = await get("/api/dashboard/storage");
+      const serving = storage.ok ? Number((await storage.json()).pid) : null;
+      const page = await get("/");
+      if (!Number.isInteger(serving) || serving <= 0 || page.status === 503) return null;
+      // 답한 프로세스가 새 세션에 속해야 한다: 옛 프로세스가 포트를 쥐고 답하는 것을 새 대시보드로 읽지 않는다.
+      const mine = descendsFrom(serving, Number(pid(session)), parentOf);
+      if (mine === null) throw new Error("답한 프로세스의 소속을 확인하지 못함");
+      return mine ? String(serving) : null;
     },
     notify: (message, opts) => ops.notify(message, opts),
     record: (entry) => appendLedger(entry, home),

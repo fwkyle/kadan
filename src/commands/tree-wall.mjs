@@ -147,8 +147,8 @@ function readWallData(runtime, listOnly, summaryBodies, includeWaitSnapshots, ce
 const cachedWatchProcesses = createCachedWatchProcesses();
 // 카단 tmux 서버 아래 프로세스. 대시보드 요청마다 ps를 부르지 않도록 15초 재사용한다.
 const cachedProcesses = createProcessCache(() => collectProcesses(spawnSync, { socket: currentSocket() }));
-function processSnapshot() {
-  const result = cachedProcesses();
+const processSnapshot = () => withThresholds(cachedProcesses());
+function withThresholds(result) {
   let settings = null;
   try { settings = readSettings(ledgerHome()); } catch { /* 시작값 */ }
   const thresholds = processThresholds(settings);
@@ -261,7 +261,9 @@ function tmuxServerMissing() {
   catch { return false; }
 }
 
-function buildWallData(data) {
+// os: 서버가 미리 비동기로 읽어 온 OS 조회 결과(createDashboardReaders의 readWallOs). 있으면 여기서 tmux·ps를 부르지 않는다.
+// 없으면(`kadan tree`·한 번 수집) 지금까지처럼 여기서 동기로 읽는다.
+function buildWallData(data, os = null) {
   const {runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,collectedAt,home,versions,version,file,entries,
     ledger=null,ledgerLines,ledgerState,cards,cardError,registeredWorks,workError,briefInputs,operationsInputs,
     operationsInputsError,decisions,decisionError,decisionWarning=null}=data;
@@ -273,10 +275,11 @@ function buildWallData(data) {
     // 엄격 모드: 목록 조회 실패를 빈 목록(= 모두 죽음)으로 읽지 않고 모름으로 넘긴다. 실패하면 아래 runtimeKnown이 거짓이 되어
     // 현황 응답의 live·stopped가 모름(null)이 되고, 지도·질문 칸은 아무도 숨기지 않고 막지 않는다(검수 exec-61aef215 발견 2:
     // 세션은 살아 있는데 list-sessions만 실패하자 살아 있는 역할이 "세션 사라짐"으로 보이고 질문이 막혔다).
-    sessions = floor.list({ strict: true });
+    sessions = os ? os.sessions() : floor.list({ strict: true });
   } catch (error) {
     // tmux 서버가 아예 없으면(빈 홈·처음 켠 기계) 세션이 없다고 확인된 것이라 빈 목록 그대로 둔다. 그 밖의 실패만 모름이다.
-    if (!tmuxServerMissing()) errors.push(`생존 못 읽음(죽음이 아니라 모름): ${error.message}`);
+    // 미리 읽은 결과는 서버 없음을 이미 빈 목록으로 가렸으므로, 실패면 다시 묻지 않고 모름이다.
+    if (os || !tmuxServerMissing()) errors.push(`생존 못 읽음(죽음이 아니라 모름): ${error.message}`);
   }
   const aliveBySession = Object.fromEntries(
     sessions
@@ -320,7 +323,7 @@ function buildWallData(data) {
       const watchName=watchProcessName(home),profilePath=defaultProfilePath(home);
       // 사실 경로: 슬림 입력 + 감시 개요가 더 읽는 사건만 든 배열(답 대기 우편은 그 배열에 미리 넣어 둔 현재 상태).
       center=attachWatchOverview(center,ledger?ledger.watchEntries:entries,{works:registeredWorks,watchName,
-        readProcesses:()=>cachedWatchProcesses(watchName),profilePath:fs.existsSync(profilePath)?profilePath:null});
+        readProcesses:os?os.watchProcesses:()=>cachedWatchProcesses(watchName),profilePath:fs.existsSync(profilePath)?profilePath:null});
     }
   } catch(error) { centerError=error.message; }
   let cardFiles = null;
@@ -344,7 +347,7 @@ function buildWallData(data) {
     registeredWorkError:workError?.message??null,
     briefInputs,operationsInputs,operationsInputsError,decisions,decisionError,decisionWarning,
     ...resourceSnapshot,
-    processes: listOnly || centerOnly ? null : processSnapshot(),
+    processes: listOnly || centerOnly ? null : os ? os.processes : processSnapshot(),
     entries,
     centerKey,
     // 업무 후속 판정에는 우편/흐름 등 더 넓은 입력이 필요하므로 기존 전체 버전을 유지한다.
@@ -377,10 +380,13 @@ export function wallLedgerOf(home) {
 }
 // includeWaitSnapshots: 대기 출력 꼬리를 tree에 붙일지. 기본은 옛 호출자와 같게 요약 본문 모드(대시보드 서버)만 끈다.
 // centerOnly: `kadan tree` 전용(위 readWallData 참고). 대기 출력 꼬리도 붙이지 않는다(요약에 없는 칸).
+// readOs: 서버가 수집 전에 먼저 기다릴 비동기 OS 조회(wall.mjs가 loader.readOs로 부르고 결과를 build에 넘긴다).
 export function createWallSnapshotLoader(runtime=null,
-  {listOnly=false,summaryBodies=false,centerOnly=false,includeWaitSnapshots=!summaryBodies&&!centerOnly}={}) {
+  {listOnly=false,summaryBodies=false,centerOnly=false,includeWaitSnapshots=!summaryBodies&&!centerOnly,
+    readOs=null}={}) {
   const read=(pre=null,db=null)=>readWallData(runtime,listOnly,summaryBodies,includeWaitSnapshots,centerOnly,pre,db);
   const loader={read,build:buildWallData};
+  if(readOs)loader.readOs=()=>readOs({listOnly});
   // `kadan tree`(centerOnly)는 한 번 쓰고 끝나는 프로세스라 조회 캐시를 열지 않는다(원장 한 번 읽기).
   if(centerOnly)return loader;
   loader.prepare=()=>{
@@ -412,6 +418,18 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
   // spentMs: 그 요청이 잠금 재시도에 이미 쓴 시간. 두 대기를 더해도 sessionWaitMs를 넘지 않게 뺀다.
   const asyncSessions = (spentMs = 0) => rolesSessions(Math.max(0, sessionWaitMs - spentMs), home);
   const watchProcesses = createAsyncWatchProcesses({run: runAsync, now});
+  // 화면 수집(현황·업무 목록·카드 상세·/api/cards)이 쓰는 OS 조회. 거절하지 않고, 실패는 꺼내 읽을 때 던지는 함수로 준다
+  // (모름과 "0개"를 가르는 곳은 buildWallData다). 목록 수집(listOnly)은 ps를 쓰지 않으므로 세션만 읽는다.
+  // 세션 목록은 맨 뒤에 읽는다: ps를 기다리는 동안 새로 뜬 역할이 원장에는 있고 목록에는 없어 죽은 것으로 보이지 않게.
+  const settled = async read => {
+    try { const value = await read();return () => value; } catch (error) { return () => { throw error; }; }
+  };
+  const readWallOs = async ({listOnly = false} = {}) => {
+    const [watch, processes] = listOnly ? [() => [], null] : await Promise.all([
+      settled(() => watchProcesses(watchProcessName(home))), settled(() => rolesProcesses(home))]);
+    const sessions = await settled(asyncSessions);
+    return {sessions, watchProcesses: watch, processes: processes && withThresholds(processes())};
+  };
   // 잠재움 목록 창구와 역할 창구가 판독기 하나(원장 훑기·우편 상태 기억 하나)를 같이 쓴다.
   // 기본 세션 조회면 비동기로 읽어, 느린 tmux가 같은 서버의 다른 창구를 막지 않게 한다.
   const loadSleeping = createDashboardSleepingReader(home, {now,
@@ -433,7 +451,7 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
     rolesInflight = result.finally(() => { rolesInflight = null; });
     return rolesInflight;
   };
-  return {readCards, readWorks, treeInputs,
+  return {readCards, readWorks, treeInputs, readWallOs,
     // 상단 요약: 세션 조회 실패를 '비서 꺼짐'으로 읽지 않게 엄격 조회하고, 기본이면 비동기라 Promise를 돌려준다.
     loadSummary: createDashboardSummaryReader(home, {runtime, now, readCards, readWorks, treeInputs,
       listSessions: defaultOs ? asyncSessions : listSessions}),
@@ -503,13 +521,15 @@ export function cmdWall(_argv, flags) {
   if(!Number.isInteger(cacheSec)||cacheSec<0)die('--cache-sec는 0 이상의 정수여야 한다');
   const runtime=captureRuntimeVersion();
   const home = ledgerHome();
-  const {loadSummary, loadMail, loadPresets, loadToday, loadSleeping, loadRoles} = createDashboardReaders(home, {runtime});
+  const {loadSummary, loadMail, loadPresets, loadToday, loadSleeping, loadRoles, readWallOs} =
+    createDashboardReaders(home, {runtime});
   // 업무 라운드 창구(today-work)는 loadToday.work로 같은 기억을 쓴다(wall.mjs가 꺼내 쓴다).
-  const server = createWallServer(createWallSnapshotLoader(runtime, {summaryBodies:true}),
+  const server = createWallServer(createWallSnapshotLoader(runtime, {summaryBodies:true,readOs:readWallOs}),
     {home,cacheSec,gui:true,loadSummary,loadPresets,loadToday,loadSleeping,loadRoles,runtime,
     loadLedger:createDashboardLedgerReader(home, {runtime}),
     loadMail,
-    loadListSnapshot: createWallSnapshotLoader(runtime, {listOnly:true,summaryBodies:true})});
+    loadListSnapshot: createWallSnapshotLoader(runtime,
+      {listOnly:true,summaryBodies:true,readOs:readWallOs})});
   server.on("error", (error) => {
     console.error(`오류: 관제 화면 서버 시작 실패: ${error.message}`);
     process.exitCode = 1;

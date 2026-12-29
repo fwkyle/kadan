@@ -20,7 +20,7 @@ const homeWithPort = port => { const home = emptyHome(); fs.writeFileSync(config
 // 주소만 기록하는 가짜 연결 함수.
 const recorder = () => {
   const urls = [];
-  return {urls, fetchFn: async url => { urls.push(String(url)); return {ok: true, status: 200, json: async () => ({})}; }};
+  return {urls, fetchFn: async url => { urls.push(String(url)); return {ok: true, status: 200, json: async () => ({pid: 4242})}; }};
 };
 
 test('T1 시험 실행 중 포트를 정하지 않은 격리 홈: 대시보드에 요청하는 쪽의 포트 풀기가 요청 전에 멈춘다(기본 포트로 가지 않는다)', async () => {
@@ -59,7 +59,7 @@ test('T2 시험 실행 중에도 격리 홈 quickstart.json의 포트나 --port�
   const restart = recorder();
   const deps = infraDeps(home, {env: TEST, fetchFn: restart.fetchFn, alive: () => true, pid: () => 4242});
   assert.equal(await deps.verify('대시보드'), '4242');
-  assert.deepEqual(restart.urls, ['http://127.0.0.1:4567/api/dashboard/status', 'http://127.0.0.1:4567/']);
+  assert.deepEqual(restart.urls, ['http://127.0.0.1:4567/api/dashboard/storage', 'http://127.0.0.1:4567/']);
 });
 
 test('T3 운영(KADAN_TEST_RUN 없음)에서는 포트 설정이 없으면 지금처럼 8790이다', async () => {
@@ -71,7 +71,7 @@ test('T3 운영(KADAN_TEST_RUN 없음)에서는 포트 설정이 없으면 지�
   const restart = recorder();
   const deps = infraDeps(home, {env: OPS, fetchFn: restart.fetchFn, alive: () => true, pid: () => 4242});
   assert.equal(await deps.verify('대시보드'), '4242');
-  assert.deepEqual(restart.urls, ['http://127.0.0.1:8790/api/dashboard/status', 'http://127.0.0.1:8790/']);
+  assert.deepEqual(restart.urls, ['http://127.0.0.1:8790/api/dashboard/storage', 'http://127.0.0.1:8790/']);
   // 대시보드를 띄우는 명령의 포트(서버가 자기 포트를 고르는 길)는 시험 실행 중에도 그대로다 — 요청이 아니다.
   assert.equal(dashboardCommand({home, cliPath: '/x/cli.mjs'}).port, '8790');
 });
@@ -84,13 +84,13 @@ test('U1 대시보드 재시작 한 번 안에서 첫 확인 뒤 quickstart.json
     const home = homeWithPort(24680);
     const calls = [], recorded = [];
     let startedPort = null, servingPid;
-    // 가짜 연결: 시작한 포트에서만 답한다. 첫 확인(상태·페이지 두 요청)이 끝나는 순간 설정의 포트가 바뀐다.
+    // 가짜 연결: 시작한 포트에서만 답한다. 첫 확인(저장소·페이지 두 요청)이 끝나는 순간 설정의 포트가 바뀐다.
     const fetchFn = async url => {
       const {port, pathname} = new URL(url);
       calls.push(port);
       if (port !== startedPort) throw new Error('가짜 연결 거부: 그 포트에는 새 세션이 없다');
       if (pathname === '/' && calls.length === 2) fs.writeFileSync(configPath(home), JSON.stringify({port: 24681}));
-      return {ok: true, status: 200};
+      return {ok: true, status: 200, json: async () => ({pid: servingPid})};
     };
     const result = await restartInfra({home, target: '대시보드', stableMs: 0, waitMs: 0, deps: {
       ...infraDeps(home, {env, fetchFn, alive: () => servingPid !== undefined, pid: () => servingPid}),
@@ -126,7 +126,7 @@ test('V1 재시작 명령은 포트를 시작에서 한 번만 풀어 정지·�
     try {
       result = await runRestartInfra('대시보드', {home, env, stableMs: 0, waitMs: 0, resolvePort,
         // 가짜 연결: 처음 푼 포트에서만 답한다.
-        fetchFn: async url => { const {port} = new URL(url); calls.push(port); if (port !== '24680') throw new Error('가짜 연결 거부'); return {ok: true, status: 200}; },
+        fetchFn: async url => { const {port} = new URL(url); calls.push(port); if (port !== '24680') throw new Error('가짜 연결 거부'); return {ok: true, status: 200, json: async () => ({pid: servingPid})}; },
         alive: () => servingPid !== undefined, pid: () => servingPid,
         deps: base => ({
           lock: () => () => {},
