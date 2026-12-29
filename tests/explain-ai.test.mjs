@@ -587,10 +587,10 @@ test('대기 건을 꺼낼 때는 카드 주소만 새로 읽고, 그사이 생�
     assert.equal(w.ai.queue.length, 1);
     const waiting = cards.find(card => card.key !== w.ai.active.key);
     if (overlap) w.store.create({repo: 'r2', id: waiting.id, repoPath: w.home, title: '다른 저장소', body: '# 다른 카드'});
-    const summaries = t.mock.method(CardStore.prototype, 'listSummaries');
+    const spies = ['list', 'listSummaries', 'listAddresses'].map(name => t.mock.method(CardStore.prototype, name));
     g.open(); await w.ai.drain();
-    assert.equal(summaries.mock.callCount(), 0, '전체 요약을 다시 읽지 않는다');
-    summaries.mock.restore();
+    assert.deepEqual(spies.map(spy => spy.mock.callCount()), [0, 0, 1], '카드 전체(list·요약)를 읽지 않고 주소만 한 번 읽는다');
+    for (const spy of spies) spy.mock.restore();
     assert.equal(spawned, overlap ? 1 : 2, overlap ? '겹치면 부르지 않는다' : '겹치지 않으면 부른다');
     assert.equal(w.ai.staleQueued, overlap ? 1 : 0);
   }

@@ -273,6 +273,14 @@ for (const stream of [LEGACY, SYSTEM]) {
     assert.equal(readSessionLatestLifecycle(after, SESSION), null, '호출한 쪽이 전체 검증으로 넘어간다');
     assert.throws(() => readSystemLedger(after), /JSON/, '그 전체 검증도 거절한다');
     assert.equal(readSessionLatestLifecycle(before, SESSION).length, 1, '마지막 시작보다 앞은 읽지 않는다');
+    // 감시 호출 한 건은 시스템 영역만 최신부터 본다.
+    const request = JSON.stringify({t: start.t, kind: 'watch-ai-request', by: 'watch', requestId: 'req-1'});
+    const early = homeWith([broken, request]), late = homeWith([request, broken]);
+    if (stream === SYSTEM) {
+      assert.equal(readWatchRequest(early, 'req-1').requestId, 'req-1', '찾는 기록보다 앞은 읽지 않는다');
+      assert.throws(() => readWatchRequest(late, 'req-1'), /malformed JSON/);
+      assert.throws(() => readWatchRequest(early, '없음'), /malformed JSON/);
+    } else assert.equal(readWatchRequest(late, 'req-1'), null, '과거 원문에서는 찾지 않는다');
   });
 }
 
