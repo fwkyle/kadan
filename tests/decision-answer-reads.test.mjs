@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync, StatementSync} from 'node:sqlite';
 import {appendStream, createDatabase, storagePath, writeStorageMarker} from '../src/storage.mjs';
-import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger, readSendLedgerNarrow} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {effectiveCardRole} from '../src/handover-state.mjs';
@@ -104,17 +104,20 @@ const rawRow = (home, stream, entry, step = 1) => tamper(home, db => {
 });
 const letter = {kind: 'send', role: 'q', by: 'q2', mailId: 'twice', transport: 'mailbox'};
 const damages = {
-  '순번 빠짐': home => rawRow(home, SYSTEM, {kind: 'alert'}, 2),
-  '영역과 다른 종류': home => rawRow(home, SYSTEM, {kind: 'done'}),
-  '우편 ID 중복': home => { appendLedger(letter, home); rawRow(home, MAIL, letter); },
-  '짝 없는 발령': home => rawRow(home, TASKS, {kind: 'dispatch', role: 'q', taskId: 'noise', mailId: 'm', dispatchId: 'm'}),
-  '완료 없는 완료 우편': home => rawRow(home, MAIL, {...letter, systemGenerated: 'task-completion'}),
+  '순번 빠짐': [home => rawRow(home, SYSTEM, {kind: 'alert'}, 2), /순번 누락/],
+  '영역과 다른 종류': [home => rawRow(home, SYSTEM, {kind: 'done'}), /종류 손상: system/],
+  '우편 ID 중복': [home => { appendLedger(letter, home); rawRow(home, MAIL, letter); }, /중복 mailId/],
+  '짝 없는 발령': [home => rawRow(home, TASKS, {kind: 'dispatch', role: 'q', taskId: 'noise', mailId: 'm', dispatchId: 'm'}),
+    /send\/dispatch 연결 손상/],
+  '완료 없는 완료 우편': [home => rawRow(home, MAIL, {...letter, systemGenerated: 'task-completion'}), /완료 사건 없는 우편/],
 };
-for (const [name, damage] of Object.entries(damages)) for (const chat of [false, true]) {
+for (const [name, [damage, refusal]] of Object.entries(damages)) for (const chat of [false, true]) {
   // 우편은 실제 kadan send로 보낸다. 원장을 여기서 다 읽지 않아도 그 명령이 같은 손상을 거절해야 한다.
   test(`손상된 원장 위에는 답 우편을 쓰지 않는다 — ${name}${chat ? ', 채팅 질문' : ''}`, () => {
     const f = fixture({chat});
     damage(f.home);
+    // 실패가 다른 이유(DB에 직접 넣은 줄과의 번호 충돌 등)로 나도 통과하지 않게, 보내기 전 읽기가 이 손상을 막는지 먼저 본다.
+    assert.throws(() => readSendLedgerNarrow(f.home), refusal);
     const letters = () => tamper(f.home, db => db.prepare('SELECT count(*) AS n FROM events WHERE stream=?').get(MAIL).n), before = letters();
     const saved = f.answer(new DecisionStore(f.home));
     assert.equal(saved.status, 'answered');
@@ -126,8 +129,9 @@ for (const [name, damage] of Object.entries(damages)) for (const chat of [false,
 for (const chat of [false, true]) {
   // 살아 있는 세션으로 바로 가는 kadan send는 이 줄을 보지 않는다. 보내기 전에 막아야 한다.
   test(`과거 원문에 깨진 줄이 있으면 우편을 보내 보지도 않는다${chat ? ' — 채팅 질문' : ''}`, () => {
-    const f = fixture({chat});
-    appendStream(f.home, LEGACY, {broken: true, raw: '{'});
+    const f = fixture({chat}), whole = {kind: 'alert', role: 'q'};
+    // 깨진 줄은 어디에 있어도 막는다: 앞뒤에 멀쩡한 줄을 둔다.
+    for (const row of [whole, {broken: true, raw: '{'}, whole]) appendStream(f.home, LEGACY, row);
     const saved = f.answer();
     assert.deepEqual([saved.status, saved.delivery], ['answered', {status: 'failed', error: '원장 손상'}]);
     assert.deepEqual(f.calls, []);

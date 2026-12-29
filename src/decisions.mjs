@@ -219,7 +219,7 @@ export class DecisionStore {
   const message=`[kyle] 결정 답변 ${id} / ${d.chat===true?(d.work?`업무 ${d.work}`:'업무 없음'):`카드 ${d.card}`}: ${text}${choice?` (선택: ${choice})`:''}.${late} decision show로 질문/답변을 확인하고 기존 승인 범위에서 후속 처리하라.`;
   try{
    // 과거 원문의 깨진 줄은 여기서 막는다: 살아 있는 세션으로 바로 가는 kadan send는 그 줄을 보지 않는다.
-   // 새 영역의 손상은 kadan send가 보내기 전에 모두 거절하므로 여기서 원장 전체를 다시 읽지 않는다.
+   // 새 영역의 손상은 kadan send가 보내기 전에 거절하므로 여기서 원장 전체를 다시 읽지 않는다(예외: docs/sqlite-storage.md).
    if(readStream(this.home,'ledger.jsonl',{optional:true}).some(e=>e?.broken))throw new Error('원장 손상');
    // 지금 담당은 확정 인계와 카드 주소로만 정해진다. 원장이 10배여도 인계 줄 수와 카드 수에만 비례한다.
    role=d.chat===true?d.requestedBy:effectiveCardRole({key:d.card,role:d.requestedBy,id:d.card.split('/')[1],at:d.at},
