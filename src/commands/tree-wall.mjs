@@ -148,9 +148,9 @@ const cachedWatchProcesses = createCachedWatchProcesses();
 // 카단 tmux 서버 아래 프로세스. 대시보드 요청마다 ps를 부르지 않도록 15초 재사용한다.
 const cachedProcesses = createProcessCache(() => collectProcesses(spawnSync, { socket: currentSocket() }));
 const processSnapshot = () => withThresholds(cachedProcesses());
-function withThresholds(result) {
+function withThresholds(result, home = ledgerHome()) {
   let settings = null;
-  try { settings = readSettings(ledgerHome()); } catch { /* 시작값 */ }
+  try { settings = readSettings(home); } catch { /* 시작값 */ }
   const thresholds = processThresholds(settings);
   return result.ok ? { ...result, thresholds, exceeded: exceededSignals(result, thresholds) } : result;
 }
@@ -418,17 +418,19 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
   // spentMs: 그 요청이 잠금 재시도에 이미 쓴 시간. 두 대기를 더해도 sessionWaitMs를 넘지 않게 뺀다.
   const asyncSessions = (spentMs = 0) => rolesSessions(Math.max(0, sessionWaitMs - spentMs), home);
   const watchProcesses = createAsyncWatchProcesses({run: runAsync, now});
-  // 화면 수집(현황·업무 목록·카드 상세·/api/cards)이 쓰는 OS 조회. 거절하지 않고, 실패는 꺼내 읽을 때 던지는 함수로 준다
-  // (모름과 "0개"를 가르는 곳은 buildWallData다). 목록 수집(listOnly)은 ps를 쓰지 않으므로 세션만 읽는다.
+  // 화면 수집(현황·업무 목록·카드 상세·/api/cards)이 쓰는 OS 조회. 거절하지 않고, 세션·감시기 조회의 실패는 꺼내 읽을 때
+  // 던지는 함수로 준다(모름과 "0개"를 가르는 곳은 buildWallData다). 프로세스 조회는 실패도 값({ok: false})이라 그대로 준다.
+  // 목록 수집(listOnly)은 ps를 쓰지 않으므로 세션만 읽는다. 시험이 넘긴 listSessions는 그대로 쓰고 ps도 동기로 읽는다.
   // 세션 목록은 맨 뒤에 읽는다: ps를 기다리는 동안 새로 뜬 역할이 원장에는 있고 목록에는 없어 죽은 것으로 보이지 않게.
   const settled = async read => {
     try { const value = await read();return () => value; } catch (error) { return () => { throw error; }; }
   };
   const readWallOs = async ({listOnly = false} = {}) => {
+    const readWatch = defaultOs ? watchProcesses : cachedWatchProcesses;
     const [watch, processes] = listOnly ? [() => [], null] : await Promise.all([
-      settled(() => watchProcesses(watchProcessName(home))), settled(() => rolesProcesses(home))]);
-    const sessions = await settled(asyncSessions);
-    return {sessions, watchProcesses: watch, processes: processes && withThresholds(processes())};
+      settled(() => readWatch(watchProcessName(home))), defaultOs ? rolesProcesses(home) : processSnapshot()]);
+    const sessions = await settled(defaultOs ? asyncSessions : listSessions);
+    return {sessions, watchProcesses: watch, processes: processes && withThresholds(processes, home)};
   };
   // 잠재움 목록 창구와 역할 창구가 판독기 하나(원장 훑기·우편 상태 기억 하나)를 같이 쓴다.
   // 기본 세션 조회면 비동기로 읽어, 느린 tmux가 같은 서버의 다른 창구를 막지 않게 한다.

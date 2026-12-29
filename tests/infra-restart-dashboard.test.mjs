@@ -129,6 +129,16 @@ test('883 안정 구간에 서버가 끝나거나 다른 프로세스로 바뀌�
   assert.equal(await deps.verify('대시보드'), '502');
   serving = 777;
   assert.equal(await deps.verify('대시보드'), null, '새 세션 밖의 프로세스');
+
+  // 저장소 창구가 실패했거나 PID를 주지 않으면 결과가 정해졌으므로 화면 주소까지 묻지 않는다.
+  for (const [name, answer] of [['503', {ok: false, status: 503}],
+    ['PID 없음', {ok: true, status: 200, json: async () => ({})}]]) {
+    const urls = [];
+    const failing = infraDeps(s.home, {port: '4567', env: {KADAN_TEST_RUN: '1'}, alive: () => true, pid: () => 500,
+      fetchFn: async url => { urls.push(new URL(url).pathname);return answer; }});
+    assert.equal(await failing.verify('대시보드'), null, name);
+    assert.deepEqual(urls, ['/api/dashboard/storage'], name);
+  }
 });
 
 test('883 안정 구간 뒤 한 번 답이 늦어도(확인 못 함) 시간 안에 같은 프로세스를 다시 보면 성공이고, 죽었으면 바로 모름이다', async () => {

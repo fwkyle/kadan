@@ -119,8 +119,8 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
       // (떠 있는데도 "모름"으로 끝난 원인). 저장소 창구는 원장을 읽지 않고 답한 프로세스의 PID를 준다.
       const storage = await get("/api/dashboard/storage");
       const serving = storage.ok ? Number((await storage.json()).pid) : null;
-      const page = await get("/");
-      if (!Number.isInteger(serving) || serving <= 0 || page.status === 503) return null;
+      if (!Number.isInteger(serving) || serving <= 0) return null;
+      if ((await get("/")).status === 503) return null;
       // 답한 프로세스가 새 세션에 속해야 한다: 옛 프로세스가 포트를 쥐고 답하는 것을 새 대시보드로 읽지 않는다.
       const mine = descendsFrom(serving, Number(pid(session)), parentOf);
       if (mine === null) throw new Error("답한 프로세스의 소속을 확인하지 못함");

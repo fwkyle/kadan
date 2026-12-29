@@ -163,6 +163,29 @@ test('1121 응답은 동기로 읽던 때와 같고, ps 실패는 감시기 없�
   assert.equal(collect(failed).center.monitoring.process.state, 'unknown');
   const list = await createDashboardReaders(home).readWallOs({listOnly: true});
   assert.deepEqual([list.sessions().length, list.processes], [1, null], '목록 수집은 세션만 읽는다');
+  // 다른 판독기와 같이, 넘겨받은 세션 조회가 있으면 그것을 쓴다.
+  bins.reset();
+  const given = [{session: 'kadan-넘겨받음', alive: true, pid: 7}];
+  const injected = await createDashboardReaders(home, {listSessions: () => given}).readWallOs();
+  assert.deepEqual([injected.sessions(), bins.count('tmux')], [given, 0], 'tmux 세션 목록을 따로 부르지 않는다');
+});
+
+test('1121 재사용한 자료의 본문이 바뀌어 다시 수집할 때도 OS 조회를 먼저 비동기로 읽어 넘긴다', needsSocket, async t => {
+  const bins = stage(t), {home} = bins, {readWallOs} = createDashboardReaders(home);
+  let reads = 0;
+  const given = [], real = createWallSnapshotLoader(null, {listOnly: true, summaryBodies: true,
+    readOs: options => { reads++;return readWallOs(options); }});
+  const loader = {...real, build: (data, os) => { given.push(Boolean(os));return real.build(data, os); }};
+  const port = await opened(t, createWallServer(loader, {home, loadListSnapshot: loader, warmAfterMs: 3_600_000})
+    .listen(0, '127.0.0.1'));
+  assert.equal((await request(port, '/api/dashboard/workspace?collection=executions')).status, 200);
+  assert.deepEqual([reads, given], [1, [true]]);
+  // 자료를 재사용하는 요청은 OS 조회 없이 시작하고, 카드 본문이 달라진 것을 보고 한 번 새로 수집한다.
+  const body = '# 새 원문\n## Why\n현재 목적';
+  fs.writeFileSync(path.join(home, 'cards', 'demo', 'card-1', 'card.md'), body);
+  const detail = await request(port, DETAIL);
+  assert.deepEqual([detail.status, JSON.parse(detail.body).instructions.body], [200, body]);
+  assert.deepEqual([reads, given], [2, [true, true]], '다시 수집도 비동기로 읽은 값을 받는다(동기 조회 없음)');
 });
 
 test('1121 요청 뒤의 미리 수집도 늦은 tmux를 기다리는 동안 다른 요청을 막지 않는다', needsSocket, async t => {
