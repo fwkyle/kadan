@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {ProgressWatch} from '../src/watch-progress.mjs';
 import {observationContext, SupervisorHealth} from '../src/watch-supervisor-health.mjs';
 import {buildWatchPrompt} from '../src/watch-ai.mjs';
+import {taskIdentity} from '../src/task-identity.mjs';
 import {decisionList, openDecisionContext, decisionFields, waitsOfCard, waitFields, waitingCardKeys} from '../src/watch-waits.mjs';
 
 // 사례 재현용 가짜 이름: 감독 S가 업무 A에 열린 채팅 결정을 올렸고, 막힌 실행은 업무 B에 있다.
@@ -59,6 +60,39 @@ test('명확히 연결된 답 대기만 진행 후보에서 뺀다. 업무가 �
   // 질문 우편은 작업자가 물은 것일 때만 센다: 작업자가 답할 쪽이면 작업자의 할 일이다.
   assert.equal(waitsOfCard([{ids: ['b1'], answerer: worker, asker: S}], card, 'b1', works, worker).length, 0);
   assert.equal(waitsOfCard([{ids: ['b1'], answerer: S, asker: worker}], card, 'b1', works, worker).length, 1);
+});
+
+// 카드마다 업무 전부를 훑으면 카드와 업무가 함께 늘 때 제곱으로 느려진다(KDN-TODO-1125).
+test('답 대기 카드 고르기는 카드마다 판정한 것과 같은 카드를 고르고, 업무는 걸린 카드에만 다시 훑는다', () => {
+  let scans = 0;
+  const other = '시험-작업자2';
+  const make = (key, role = worker) => ({key, id: key.split('/')[1], role});
+  // same은 저장소 두 곳에 있어 작업 주소가 정식 주소가 된다. norole은 담당이 없어 어느 대기에도 걸리지 않는다.
+  const all = [make('r/one'), make('r/two', other), make('r/same'), make('q/same', other), make('r/norole', null),
+    ...Array.from({length: 40}, (_, i) => make(`r/n${i}`))];
+  const linked = {'r/w1': ['r/one', 'r/n1'], 'r/w2': ['r/n1', 'r/n2', 'r/norole'], 'r/w3': ['r/missing'],
+    ...Object.fromEntries(Array.from({length: 30}, (_, i) => [`r/x${i}`, [`r/n${i + 5}`]]))};
+  const many = [{key: 'r/empty'}, ...Object.entries(linked).map(([key, keys]) => ({key,
+    get executions() { scans++; return keys.map(k => ({key: k})); }}))];
+  const roleOf = c => c.role;
+  const oneByOne = waits => all.filter(c => c.role
+    && waitsOfCard(waits, c, taskIdentity(all).taskIdFor(c), many, c.role).length).map(c => c.key);
+  for (const [name, waits, expected] of [
+    ['카드 주소', [{ids: ['r/one']}], ['r/one']],
+    ['짧은 ID', [{ids: ['two']}], ['r/two']],
+    ['겹친 짧은 ID', [{ids: ['same']}], ['r/same', 'q/same']],
+    ['겹친 카드의 정식 주소', [{ids: ['q/same']}], ['q/same']],
+    ['업무', [{ids: ['work:r/w2']}], ['r/n1', 'r/n2']],
+    ['여러 업무와 카드', [{ids: ['work:r/w1', 'r/two']}, {ids: ['work:r/w2'], asker: null}],
+      ['r/one', 'r/two', 'r/n1', 'r/n2']],
+    ['묻는 사람이 그 카드 담당일 때만', [{ids: ['r/one', 'r/two'], asker: other}], ['r/two']],
+    ['걸리는 카드 없음', [{ids: ['work:r/w3', 'r/none', 'work:r/empty']}, {ids: []}, {}], []],
+  ]) {
+    assert.deepEqual(oneByOne(waits), expected, `${name}: 카드마다 판정`);
+    scans = 0;
+    assert.deepEqual([...waitingCardKeys(all, many, waits, true, roleOf)], expected, name);
+    assert.ok(scans <= many.length * (expected.length + 2), `${name}: 업무를 ${scans}번 훑었다`);
+  }
 });
 
 test('답 대기에 걸린 카드는 후보가 안 나오고 감독의 다른 실행은 그대로 판정한다. 풀리면 바로 다시 나온다', () => {

@@ -48,13 +48,20 @@ export function waitFields(waits, waitsRead, card, taskId, works, role) {
 }
 
 // progress 후보에서 뺄 카드 key 집합. waits를 못 읽었으면 아무것도 빼지 않는다.
+// 답 대기가 가리키는 주소(카드 key·id·taskId·소속 업무)에 걸리지 않는 카드는 건너뛴다. 판정은 waitsOfCard 그대로다.
+// 카드와 업무가 10배면: 카드마다 업무 전부를 훑지 않고 각각 한 번씩만 훑어 약 10배에 그친다.
 export function waitingCardKeys(cards, works, waits, waitsRead, roleOf) {
   const keys = new Set();
   if (!waitsRead || !waits?.length) return keys;
   const identity = taskIdentity(cards);
+  const wanted = new Set(waits.flatMap(w => w.ids ?? []));
+  const inWaitingWork = new Set((works ?? []).filter(w => wanted.has(`work:${w.key}`))
+    .flatMap(w => (w.executions ?? []).map(x => x.key)));
   for (const card of cards) {
+    const taskId = identity.taskIdFor(card);
+    if (!inWaitingWork.has(card.key) && ![taskId, card.key, card.id].some(id => wanted.has(id))) continue;
     const role = roleOf(card);
-    if (role && waitsOfCard(waits, card, identity.taskIdFor(card), works, role).length) keys.add(card.key);
+    if (role && waitsOfCard(waits, card, taskId, works, role).length) keys.add(card.key);
   }
   return keys;
 }
