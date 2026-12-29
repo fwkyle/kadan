@@ -46,10 +46,16 @@ function fixture() {
   };
   const cli = (key, flags, command = 'update') =>
     cardCommand([command, key], {revision: String(cards.get(key).revision), note: '명령', ...flags}, {home, by: BOSS});
-  // 이 규칙 전에 발령 뒤 보류로 저장된 옛 카드. 지금은 저장소가 거절하므로 이력에 직접 적는다.
-  const oldArchived = id => {
+  // 원장 발령·완료 없이 결과만 등록한다(우편함으로 맡긴 검수 등).
+  const report = (key, outcome = 'pass') => {
+    fs.writeFileSync(cards.get(key).resultPath, '# 결과');
+    return cli(key, {outcome, sha: 'a'.repeat(40)}, 'report');
+  };
+  // 이 규칙 전에 발령(또는 결과 등록) 뒤 보류로 저장된 옛 카드. 지금은 저장소가 거절하므로 이력에 직접 적는다.
+  const oldArchived = (id, {reported = false} = {}) => {
     const key = create(id);
-    assign(key); send(key); done(key, 'failed');
+    assign(key);
+    if (reported) report(key); else { send(key); done(key, 'failed'); }
     const {history, body, path: file, resultPath, evidenceDir, ...last} = cards.get(key);
     appendStream(home, `cards/${key}/events.jsonl`, {...last, status: 'archived', revision: last.revision + 1,
       at: new Date().toISOString(), note: '옛 보류'});
@@ -65,7 +71,7 @@ function fixture() {
     const after = cards.get(key);
     assert.deepEqual([after.status, after.revision], [before.status, before.revision], label);
   };
-  return {home, cards, create, set, assign, ledger, send, done, post, cli, oldArchived, refusesEverywhere};
+  return {home, cards, create, set, assign, ledger, send, done, post, cli, report, oldArchived, refusesEverywhere};
 }
 
 test('거절: 발령한 카드는 지금 어떤 상태든 저장소·CLI·대시보드 모두 정한 문구로 거절하고 카드는 그대로다', async () => {
@@ -182,4 +188,55 @@ test('1099: 구현 완료 뒤 pass로 끝난 검수 카드를 보류로 바꾸�
   await f.refusesEverywhere(review, '카드 완료 뒤');
   const kept = f.cards.get(review);
   assert.deepEqual([kept.status, kept.result.outcome, kept.result.reviewedSha], ['done', 'pass', 'a'.repeat(40)]);
+});
+
+// ---- 결과만 등록된 카드(TODO:KDN-TODO-1122) ----
+// Why: 원장에 발령·완료가 없어도 결과가 등록됐으면 맡아서 끝낸 카드다. 보류한 검수의 pass가 머지 판정에 새로 세지는 틈을 막는다.
+test('1122 거절: 발령·완료 기록 없이 결과만 등록된 카드도 판정·상태와 상관없이 세 입구 모두 거절한다', async () => {
+  const f = fixture();
+  for (const outcome of ['implemented', 'pass', 'changes', 'exception', 'ok', 'failed']) {
+    const key = f.create('reported-' + outcome);
+    f.assign(key, 'review'); f.report(key, outcome);
+    await f.refusesEverywhere(key, outcome);
+    assert.equal(f.cards.get(key).result.outcome, outcome);
+  }
+  for (const status of ['draft', 'ready', 'hold', 'done', 'cancelled', 'superseded']) {
+    const key = f.create('reported-then-' + status);
+    f.assign(key, 'review'); f.report(key);
+    f.set(key, {status, ...(status === 'superseded' ? {replacedByText: '이어받은 일'} : {})});
+    await f.refusesEverywhere(key, status);
+  }
+  const unassigned = f.create('reported-draft');
+  f.report(unassigned);
+  await f.refusesEverywhere(unassigned, '배정 없이 결과만');
+});
+
+test('1122 경합: 잠금 직전에 등록된 결과도 놓치지 않고 정한 문구로 거절한다', () => {
+  const f = fixture(), key = f.create('race');
+  f.assign(key, 'review');
+  assert.throws(() => raced(f, () => f.report(key))(key), exactly(REFUSED));
+  const kept = f.cards.get(key);
+  assert.deepEqual([kept.status, kept.result.outcome], ['assigned', 'pass']);
+});
+
+test('1122 원장 손상: 결과가 등록된 카드는 발령 확인 불가가 아니라 정한 문구로 거절한다', async () => {
+  const f = fixture(), reported = f.create('reported'), fresh = f.create('fresh');
+  f.assign(reported, 'review'); f.report(reported);
+  appendStream(f.home, 'ledger.jsonl', {broken: true, raw: '{'});
+  await f.refusesEverywhere(reported, '결과 등록');
+  await f.refusesEverywhere(fresh, '결과·발령 없음', BROKEN);
+});
+
+test('1122 옛 보류: 결과 등록 뒤 보류된 옛 카드는 메모·칸 저장이 되고, 다른 상태로 바꾼 뒤 다시 보류로는 못 바꾼다', async () => {
+  for (const next of ['hold', 'cancelled', 'done']) {
+    const f = fixture(), key = f.oldArchived('old', {reported: true});
+    assert.equal(f.cards.get(key).result.outcome, 'pass');
+    assert.equal(f.cli(key, {}, 'note').status, 'archived');
+    assert.equal(f.cli(key, {status: 'archived', scope: '넓힌 범위'}).scope, '넓힌 범위');
+    const page = await f.post(key, {note: '화면 메모'});
+    assert.notEqual(page.status, 409, page.body);
+    assert.deepEqual([f.cards.get(key).status, f.cards.get(key).note], ['archived', '화면 메모']);
+    assert.equal(f.set(key, {status: next}).status, next);
+    await f.refusesEverywhere(key, next);
+  }
 });

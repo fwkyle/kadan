@@ -16,12 +16,15 @@ const waited = (at: string | null | undefined, now: number) => {
   const minutes = Math.floor((now - start) / 60000);
   return minutes < 60 ? `${Math.max(minutes, 1)}분째 기다림` : minutes < 2880 ? `${Math.floor(minutes / 60)}시간째 기다림` : `${Math.floor(minutes / 1440)}일째 기다림`;
 };
+const CHANGES_NO_SHA = "SHA 없는 changes가 막는 중";
+// 통과 SHA가 있는데 '검수 SHA 없음'이면 막는 것은 SHA 없는 changes다(화면만 먼저 빌드돼 옛 서버 값이 올 때).
+const changesNoSha = (m: MergeInfo) => m.match === CHANGES_NO_SHA || (m.match === "검수 SHA 없음" && Boolean(m.reviewSha));
 // 추측으로 ✔를 붙이지 않는다: 모르는 것은 모른다고 쓰고, 같음은 서버가 merge-check와 같은 규칙으로 판정했을 때만 보인다.
 function MergeDetail({ d, now }: { d: Dec; now: number }) {
   const m = d.mergeInfo;
   if (!m) return null;
   const sha = m.reviewSha ? `검수 통과 SHA ${m.reviewSha.slice(0, 7)}` : m.review === "pass" ? "검수 통과 SHA 모름" : m.review;
-  const same = m.match ? `커밋 ${m.match}` : "PR head 모름 — `kadan merge-check <업무> --head <SHA>`로 확인";
+  const same = changesNoSha(m) ? CHANGES_NO_SHA : m.match ? `커밋 ${m.match}` : "PR head 모름 — `kadan merge-check <업무> --head <SHA>`로 확인";
   const ci = m.ci ? `CI 기록: ${m.ci} (기록 ${m.ciAt ? time(m.ciAt) : "시각 모름"} · 현재 상태 미확인)` : "CI 기록 없음";
   return <small className="st-merge-detail">{[m.prs.length ? m.prs.map(p => "PR #" + p).join(", ") : null, waited(d.at, now) || null, sha, same, ci].filter(Boolean).join(" · ")}</small>;
 }

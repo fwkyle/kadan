@@ -8,6 +8,10 @@ import { effectiveCardRole } from './handover-state.mjs';
 import { readRecoveryLedger } from './ledger.mjs';
 import { taskIdentity } from './task-identity.mjs';
 
+// 문구는 2026-12-29에 정한 글자 그대로다.
+const CHANGES_WITHOUT_SHA="경고: 커밋 SHA 없이 changes를 등록했다 — 이 업무의 모든 PR 머지 판정이 '검수 SHA 없음'으로 막힌다. "
+  +'코드 검수라면 --sha <40자리 커밋>을 붙여 다시 등록하라\n';
+
 // 카드의 지금 담당: 저장된 담당에 확정된 인계를 얹어 읽는다(카드 기록은 고치지 않는다).
 // addresses: 주소표용 카드 목록({key,id})을 주는 함수. 확정된 인계가 하나도 없으면 부르지 않는다.
 // 원장을 읽지 못해도 카드 조회는 막지 않는다. 저장된 담당을 보이고 그 사실을 알린다.
@@ -38,7 +42,10 @@ export function cardCommand(args,flags,{home,by,floor}) {
       sha=normalizeSha(flags.sha);
       if(!sha)process.stderr.write(`경고: --sha는 7~40자리 16진 커밋이어야 해서 기록하지 않았습니다 (${String(flags.sha).slice(0,60)})\n`);
     }
-    return store.report(key,{revision:flags.revision,resultFile:flags['result-file'],outcome:flags.outcome,sha,by});
+    const reported=store.report(key,{revision:flags.revision,resultFile:flags['result-file'],outcome:flags.outcome,sha,by});
+    // 등록은 막지 않는다(반대 의견이 기록에서 빠지면 안 된다). 머지가 막힌다는 것만 알린다.
+    if(reported?.result?.outcome==='changes'&&!reported.result.reviewedSha)process.stderr.write(CHANGES_WITHOUT_SHA);
+    return reported;
   }
   if(command==='check')return checkCard(store,key,{home,by});
   if(command==='link')return store.link(key);

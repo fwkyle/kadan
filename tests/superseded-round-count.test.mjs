@@ -10,7 +10,7 @@ import {buildReviewFlows} from '../src/review-flow.mjs';
 import {buildCardFlows, renderRallyFlow} from '../src/dashboard-flow.mjs';
 import {dashboardData} from '../src/dashboard-api.mjs';
 import {cardCommand} from '../src/card-command.mjs';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendStream, createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {mergeCheck} from '../src/merge-check.mjs';
@@ -289,6 +289,12 @@ function mergeFixture() {
   // superseded는 대체한 카드가 있어야 저장된다.
   const close = (key, status, by) => (status === 'superseded' ? replace(key, by) : cards.update(key, {status},
     {revision: cards.get(key).revision, by: '감독', note: '정리'}));
+  // 결과를 등록한 뒤 보류로 저장된 옛 카드(2026-12-29 전). 지금은 저장소가 거절하므로 이력에 직접 적는다.
+  const oldArchive = key => {
+    const {history, body, path: file, resultPath, evidenceDir, ...last} = cards.get(key);
+    appendStream(home, `cards/${key}/events.jsonl`, {...last, status: 'archived', revision: last.revision + 1,
+      at: new Date().toISOString(), note: '옛 보류'});
+  };
   const input = JSON.stringify({
     pr: {url: `https://github.com/${GH}/pull/7`, number: 7, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE',
       mergeStateStatus: 'CLEAN', headRefOid: HEAD, baseRefName: 'main', changedFiles: 1},
@@ -300,7 +306,7 @@ function mergeFixture() {
     const gate = mergeGate('repo/w', input, {home, by: '슈퍼', deps: {origin: () => GH}});
     return {check: check.result, by: check.review?.key ?? null, gate: gate.verdict, gateReview: gate.reviewResult};
   };
-  return {add, replace, close, judge};
+  return {add, replace, close, oldArchive, judge};
 }
 
 for (const [oldOutcome, newOutcome, check, gate] of [
@@ -339,7 +345,7 @@ for (const state of ['superseded', 'cancelled']) {
       f.add('implementation', 'maker', 'implemented');
       const old = f.add('review', 'rv-old', oldOutcome), held = f.add('review', 'rv-kept', keptOutcome);
       f.close(old, state, held);
-      f.close(held, 'archived');
+      if (keptOutcome) f.oldArchive(held); else f.close(held, 'archived');
       assert.deepEqual(f.judge(), {check, by: check === '같음' ? held : null, gate, gateReview: check});
     });
   }
