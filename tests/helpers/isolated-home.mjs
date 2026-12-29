@@ -13,5 +13,8 @@ process.env.KADAN_HOME = home;
 // 끝까지 못 지울 때 실측(v24.20.0): 20회×10ms·10회×50ms는 1ms 안팎, 3회×500ms는 4초, 3회×1000ms는 10초(1+2+3+4).
 process.once('exit', () => fs.rmSync(home, {recursive: true, force: true, maxRetries: 3, retryDelay: 1000}));
 delete process.env.KADAN_LITE_HOME;
+// `node tests/x.test.mjs`로 직접 돌려도 시험이 띄운 자식(src/cli.mjs 등)이 저장 관문(src/test-home-guard.mjs)에 걸리게 표시를 물려준다.
+// 자식은 주 스크립트가 시험 파일이 아니어서 이 표시로만 알 수 있다. npm test에서는 tests/run.mjs가 이미 같은 값을 넣는다.
+process.env.KADAN_TEST_RUN = '1';
 // 사용자 우편함 편지의 OS 알림을 시험 중에는 끈다(2026-10-07).
 process.env.KADAN_NOTIFY = 'off';

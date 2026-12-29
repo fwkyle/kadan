@@ -89,7 +89,7 @@ test('ack 명령의 수신자 작은따옴표·명령 치환·세미콜론은 �
   appendLedger({kind:'start',role,session,panePid:'111'},f.home);
   const receipt=f.send({role,session});
   const command=f.sent.at(-1).message.split('\n').find(line=>line.startsWith('KADAN_ROLE='));
-  const result=spawnSync('/bin/sh',['-c',`kadan() { printf '%s\\n' "$KADAN_ROLE" "$@"; }\n${command}`],{encoding:'utf8',env:{PATH:'/usr/bin:/bin'}});
+  const result=spawnSync('/bin/sh',['-c',`kadan() { printf '%s\\n' "$KADAN_ROLE" "$@"; }\n${command}`],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',KADAN_HOME:f.home}});
   assert.equal(result.status,0,result.stderr);
   assert.equal(result.stdout,[role,'inbox','ack',receipt.mailId,'--role',role,''].join('\n'));
 });

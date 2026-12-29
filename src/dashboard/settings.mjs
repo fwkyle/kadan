@@ -115,7 +115,7 @@ export function runnersData(snapshot, url, stamp) {
   const commands = Object.fromEntries(
     Object.keys(PROFILE_ROLES).map((role) => {
       try {
-        return [role, launchFor(settings, role)?.cmd || "미설정"];
+        return [role, launchFor(settings, role, undefined, { home: snapshot.home })?.cmd || "미설정"];
       } catch (error) {
         return [role, "모름: " + error.message];
       }
@@ -124,7 +124,7 @@ export function runnersData(snapshot, url, stamp) {
   // 어려운 일 작업자 자리는 값이 있을 때만 명령을 채운다(비어 있으면 작업자와 같다).
   if (settings.presets[settings.activePreset].roles["worker-hard"])
     try {
-      commands["worker-hard"] = launchForHard(settings)?.cmd || "미설정";
+      commands["worker-hard"] = launchForHard(settings, undefined, { home: snapshot.home })?.cmd || "미설정";
     } catch (error) {
       commands["worker-hard"] = "모름: " + error.message;
     }
@@ -152,7 +152,7 @@ export function runnersData(snapshot, url, stamp) {
     catalog,
     commands,
     // 줄마다 여는 '발령 명령 보기' 팝업 재료: 역할별 대체 후보 명령(순서대로, kadan runners show와 같은 값)과 시니어 한 명씩의 명령.
-    fallbackCommands: fallbackCommands(settings),
+    fallbackCommands: fallbackCommands(settings, { home: snapshot.home }),
     seniorCommands: seniorCommandLines(view.roles.senior),
     // 기계 공통 다섯 자리 묶음. present는 설정 파일에 machine 칸이 있는가다. 없으면(이주 전) 값은 활성 프리셋에서 읽은 것이다.
     machine: {

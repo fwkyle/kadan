@@ -51,6 +51,51 @@ test('시험 가드: 시험 중 원장 위치가 없거나 실사용 경로(링�
   assert.doesNotThrow(() => assertTestHome(undefined, {env:{},execArgv:[],main:CLI,userHome:user}));
 });
 
+// 임시 폴더가 놓인 볼륨이 대소문자를 구분하지 않는가. 운영체제 이름으로 가르지 않는다(맥에도 구분하는 볼륨이 있다).
+const foldsCase = dir => {
+  fs.writeFileSync(path.join(dir, 'case-probe'), '');
+  return fs.existsSync(path.join(dir, 'CASE-PROBE'));
+};
+const ALIASES = ['.KADAN', '.Kadan', '.kadaN'], NEAR = ['.kadan2', '.KADAN2', '.kadan-x', 'kadan', '.kada'];
+
+for (const made of [true, false]) {
+  test(`시험 가드: 기본 홈이 ${made ? '있을' : '아직 없을'} 때 대소문자 별칭은 비구분 볼륨에서만 실사용 경로다`, () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-guard-case-'));
+    if (made) fs.mkdirSync(path.join(user, '.kadan'));
+    const inTest = {env:{KADAN_TEST_RUN:'1'},execArgv:[],main:CLI,userHome:user}, folds = foldsCase(user);
+    const check = (home, blocked) => (blocked ? assert.throws(() => assertTestHome(home, inTest), /실사용 원장 사용 금지/, home)
+      : assert.doesNotThrow(() => assertTestHome(home, inTest), home));
+    check(path.join(user, '.kadan'), true);
+    for (const name of ALIASES) check(path.join(user, name), folds);
+    // 홈 폴더 쪽 철자가 다른 경로와 링크를 거친 경로도 같은 폴더다.
+    check(path.join(path.dirname(user), path.basename(user).toUpperCase(), '.kadan'), folds);
+    fs.symlinkSync(user, path.join(user, 'self'));
+    check(path.join(user, 'self', '.kadan'), true);
+    for (const name of NEAR) check(path.join(user, name), false);
+    check(path.join(user, '.KADAN', 'sub'), false);
+    // 시험 밖(운영)에서는 별칭도 그대로 쓴다.
+    for (const name of ['.kadan', ...ALIASES])
+      assert.doesNotThrow(() => assertTestHome(path.join(user, name), {...inTest, env:{}}), name);
+    assert.equal(fs.existsSync(path.join(user, '.kadan')), made, '판정은 아무것도 만들지 않는다');
+  });
+
+  test(`시험 가드: 대소문자를 구분하는 볼륨에서는 기본 홈이 ${made ? '있어도' : '없어도'} .KADAN이 별개 폴더다`, t => {
+    // 맥에서도 구분하는 볼륨의 답을 보도록, 철자가 다른 이름은 없다고 답하는 stat으로 바꾼다.
+    const user = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-guard-exact-')));
+    if (made) fs.mkdirSync(path.join(user, '.kadan'));
+    const real = fs.statSync;
+    t.mock.method(fs, 'statSync', (file, ...rest) => {
+      const exact = user === file || user.startsWith(file === '/' ? file : file + path.sep)
+        || (path.dirname(file) === user && fs.readdirSync(user).includes(path.basename(file)));
+      if (!exact) throw Object.assign(new Error('ENOENT'), {code:'ENOENT'});
+      return real(file, ...rest);
+    });
+    const inTest = {env:{KADAN_TEST_RUN:'1'},execArgv:[],main:CLI,userHome:user};
+    assert.throws(() => assertTestHome(path.join(user, '.kadan'), inTest), /실사용 원장 사용 금지/);
+    for (const name of [...ALIASES, ...NEAR]) assert.doesNotThrow(() => assertTestHome(path.join(user, name), inTest), name);
+  });
+}
+
 test('시험 가드: KADAN_HOME 미지정이면 원장·우편 본문·카드·조회 캐시 쓰기가 실패하고 아무것도 남지 않는다', () => {
   const user = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-guard-e2e-'));
   const live = path.join(user, '.kadan');
@@ -71,6 +116,12 @@ test('시험 가드: KADAN_HOME 미지정이면 원장·우편 본문·카드·�
   const child = run({KADAN_TEST_RUN:'1'}, live);
   for (const name of NAMES) assert.match(child[name], /시험 중/, name);
   assert.equal(fs.existsSync(live), false);
+  // 대소문자 별칭으로 준 홈도 비구분 볼륨이면 기본 홈이다. 아직 없는 홈이라 이름으로만 알 수 있다.
+  if (foldsCase(repo)) {
+    const alias = path.join(user, '.KADAN'), aliased = run({KADAN_TEST_RUN:'1', KADAN_HOME:alias}, alias);
+    for (const name of NAMES) assert.match(aliased[name], /시험 중/, name);
+    assert.equal(fs.existsSync(live), false);
+  }
   const isolated = path.join(user, 'iso');
   const ok = run({NODE_TEST_CONTEXT:'child-v8', KADAN_HOME:isolated}, isolated);
   assert.deepEqual(ok, ALL_OK);
@@ -111,6 +162,26 @@ test('시험 가드: 시험 파일을 node로 직접 돌려도 기본 홈 쓰기
   }
   assert.deepEqual(runFile(user, script, {KADAN_HOME:path.join(user, 'iso')}), ALL_OK);
   assert.equal(fs.existsSync(live), false);
+});
+
+// 직접 돌린 시험 자신은 주 스크립트 이름으로 알아보지만, 그 시험이 띄운 src/cli.mjs는 이름으로 알 수 없다. 격리 홈 도우미가 표시를 물려준다.
+test('시험 가드: 직접 돌린 시험이 KADAN_HOME 없이 띄운 src/cli.mjs도 기본 홈 쓰기를 막고 0파일이다', () => {
+  const {user, live, script} = fakeRepo('repo', 'tests/direct-child.test.mjs');
+  const helper = new URL('./helpers/isolated-home.mjs', import.meta.url).href;
+  fs.writeFileSync(script, `
+    import ${JSON.stringify(helper)};
+    import {spawnSync} from 'node:child_process';
+    const plan = env => {
+      const r = spawnSync(process.execPath, [${JSON.stringify(`${src}cli.mjs`)}, 'plan', 'guard', 'guard-1'], {env, encoding:'utf8'});
+      return {status:r.status, stderr:r.stderr};
+    };
+    const {KADAN_HOME, ...bare} = process.env;
+    console.log(JSON.stringify({bare:plan(bare), isolated:plan(process.env)}));`);
+  const seen = runFile(user, script);
+  assert.equal(fs.existsSync(live), false, '기본 홈에 아무것도 생기지 않았다');
+  assert.notEqual(seen.bare.status, 0);
+  assert.match(seen.bare.stderr, /시험 중/);
+  assert.equal(seen.isolated.status, 0, seen.isolated.stderr);
 });
 
 test('시험 가드: 이름에 test가 든 작업 폴더의 src/cli.mjs(운영 모양)는 기본 홈에 그대로 쓴다', () => {

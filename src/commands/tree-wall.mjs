@@ -176,34 +176,37 @@ export function runAsync(cmd, args, options = {}) {
 }
 
 // floor-tmux.mjs tmux()와 같은 규칙: 운영 바닥 보호 확인, -u -L 소켓, 설정 파일, 창 선택 값을 뺀 환경, 5초 제한.
-function tmuxAsync(args) {
+// home: 부르는 쪽이 아는 원장 홈(설정 파일 자리). 생략하면 환경의 홈이다.
+function tmuxAsync(args, home) {
   assertNotLiveFloor();
-  const conf = tmuxConfPath();
+  const conf = tmuxConfPath(home);
   const prefixArgs = fs.existsSync(conf) ? ["-f", conf] : [];
   return runAsync("tmux", ["-u", "-L", currentSocket(), ...prefixArgs, ...args], {env: tmuxClientEnv()});
 }
 
 // strict-sessions.mjs strictSessions의 비동기판. 목록 형식은 floor.list가 고르는 인자를 먼저 받아 적어 그대로 쓴다.
 // 겹친 요청은 진행 중인 한 번을 같이 기다린다(TTL 없음: 끝나면 다음 요청은 새로 조회해 새 역할이 늦게 보이지 않는다).
-let inflightSessions = null;
-function strictSessionsAsync() {
-  inflightSessions ??= listSessionsOnce().finally(() => { inflightSessions = null; });
-  return inflightSessions;
+// 홈마다 따로 든다: 설정 파일이 다른 홈의 결과를 나눠 쓰지 않는다.
+const inflightSessions = new Map();
+function strictSessionsAsync(home) {
+  if (!inflightSessions.has(home))
+    inflightSessions.set(home, listSessionsOnce(home).finally(() => { inflightSessions.delete(home); }));
+  return inflightSessions.get(home);
 }
-async function listSessionsOnce() {
+async function listSessionsOnce(home) {
   let args = null;
   try { floor.list({strict: true, run: given => { args = given; return {status: 1}; }}); } catch { /* 인자만 받는다 */ }
   if (!args) throw new Error("tmux 세션 목록 인자를 만들지 못함");
-  const result = await tmuxAsync(args);
+  const result = await tmuxAsync(args, home);
   try { return floor.list({strict: true, run: () => result}); }
   catch (error) { if (serverState(result) === "missing") return []; throw error; }
 }
 
 // process-watch.mjs collectProcesses와 같은 두 명령을 병렬로 돌리고, 해석은 collectProcesses에 결과만 넘겨 맡긴다.
 // tmux 쪽은 tmuxAsync를 거친다(운영 바닥 보호·설정 파일·창 선택 값을 뺀 환경).
-export async function collectProcessesAsync() {
+export async function collectProcessesAsync(home) {
   const [panes, ps] = await Promise.all([
-    tmuxAsync(["list-panes", "-a", "-F", "#{pid} #{session_name} #{pane_pid}"]),
+    tmuxAsync(["list-panes", "-a", "-F", "#{pid} #{session_name} #{pane_pid}"], home),
     runAsync("ps", ["-axo", "pid=,ppid=,rss=,etime=,comm="]),
   ]);
   return collectProcesses(cmd => (cmd === "tmux" ? panes : ps), {socket: currentSocket()});
@@ -238,13 +241,17 @@ export function createAsyncProcessCache(collect, {ttlMs = 15_000, maxStaleMs = 6
     return withinMs(pending, waitMs, () => ({ok: false, reason: "시간 초과"}));
   };
 }
-const cachedProcessesAsync = createAsyncProcessCache(collectProcessesAsync);
+const processCaches = new Map(); // 홈 → 기억. 한 프로세스가 보는 홈 수만큼만 는다(대시보드는 하나)
+function cachedProcessesAsync(home) {
+  if (!processCaches.has(home)) processCaches.set(home, createAsyncProcessCache(() => collectProcessesAsync(home)));
+  return processCaches.get(home)();
+}
 // 세션 목록은 waitMs까지만 기다린다. 넘으면 거절해 sessionsOk: false·live: null(모름)이 된다. 0명이 아니다.
 const SESSION_WAIT_MS = 1500;
-const rolesSessions = waitMs => (floor.name === "tmux"
-  ? withinMs(strictSessionsAsync(), waitMs, () => { throw new Error("tmux 세션 목록 조회 시간 초과: 생존 상태 모름"); })
+const rolesSessions = (waitMs, home) => (floor.name === "tmux"
+  ? withinMs(strictSessionsAsync(home), waitMs, () => { throw new Error("tmux 세션 목록 조회 시간 초과: 생존 상태 모름"); })
   : strictSessions());
-const rolesProcesses = () => (floor.name === "tmux" ? cachedProcessesAsync() : processSnapshot());
+const rolesProcesses = home => (floor.name === "tmux" ? cachedProcessesAsync(home) : processSnapshot());
 
 // 세션 목록 조회가 실패했을 때만 부른다(추가 tmux 호출 1번). 판정은 up --auto의 서버 손실 판정과 같은 함수(serverState)다:
 // "no server running"·소켓 파일 없음만 '없음'이고, 그 밖의 실패·시간 초과는 모름이다. tmux가 아닌 바닥은 판정하지 않는다.
@@ -403,7 +410,7 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
   const readWorks = () => dashboardStores(home).works.readRows();
   const defaultOs = listSessions === defaultSessions;
   // spentMs: 그 요청이 잠금 재시도에 이미 쓴 시간. 두 대기를 더해도 sessionWaitMs를 넘지 않게 뺀다.
-  const asyncSessions = (spentMs = 0) => rolesSessions(Math.max(0, sessionWaitMs - spentMs));
+  const asyncSessions = (spentMs = 0) => rolesSessions(Math.max(0, sessionWaitMs - spentMs), home);
   const watchProcesses = createAsyncWatchProcesses({run: runAsync, now});
   // 잠재움 목록 창구와 역할 창구가 판독기 하나(원장 훑기·우편 상태 기억 하나)를 같이 쓴다.
   // 기본 세션 조회면 비동기로 읽어, 느린 tmux가 같은 서버의 다른 창구를 막지 않게 한다.
@@ -413,7 +420,7 @@ export function createDashboardReaders(home, {runtime = null, listSessions = def
   // 받은 세션 결과를 잠재움 판독기에 넘겨 같은 목록을 두 번 조회하지 않는다.
   const readRoles = createDashboardRolesReader(home, {now,
     listSessions: defaultOs ? asyncSessions : listSessions,
-    readProcesses: defaultOs ? rolesProcesses : processSnapshot,
+    readProcesses: defaultOs ? () => rolesProcesses(home) : processSnapshot,
     budgetMs: sessionWaitMs,
     loadSleeping: defaultOs ? (sessions, budget) => loadSleeping.withSessions(sessions, budget) : loadSleeping});
   // 겹친 역할 요청은 진행 중인 조립 하나를 같이 기다린다(끝나면 바로 놓는다. 재사용 시간 없음). 받는 쪽이 제한 시간 뒤

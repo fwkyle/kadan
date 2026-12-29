@@ -117,11 +117,11 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     expectedPreset = pinnedKind ? resolvedPreset : settings.activePreset;
     // 직접 지정·추가 검수자 세션은 프리셋 값과 대조하지 않는다. 프리셋 값은 아래 카드 단계 어긋남 글에만 쓰므로 못 읽어도 거절하지 않는다.
     if (asSession || extraSession) {
-      try { expected = launchFor(settings, target, expectedPreset); } catch { expected = null; }
+      try { expected = launchFor(settings, target, expectedPreset, { home }); } catch { expected = null; }
     } else {
-      expected = hardSession ? launchForHard(settings, expectedPreset) : null;
+      expected = hardSession ? launchForHard(settings, expectedPreset, { home }) : null;
       if (expected) slotName = "어려운 일 작업자 자리";
-      else expected = launchFor(settings, target, expectedPreset);
+      else expected = launchFor(settings, target, expectedPreset, { home });
       if (pinnedKind && !expected) {
         const missing = pinnedKind === "compare" ? `비교 프리셋 ${expectedPreset}의 역할 값 없음` : `프리셋 ${expectedPreset}의 ${target} 역할 값 없음`;
         // 고정 프리셋의 검수자 값이 비어 있어도 그 프리셋에 검수자 대체 후보가 있으면 아래에서 대체 후보와 먼저 대조하고,
@@ -145,12 +145,12 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     ], expected?.revision);
   }
   if (asSession) return inspectAsChoice({ settings, identity, session, role, profile, have, startInfo, stop, reviewWorker, currentWorker });
-  if (extraSession) return inspectExtraReviewer({ settings, identity, session, role, have, startInfo, stop, reviewWorker, currentWorker });
+  if (extraSession) return inspectExtraReviewer({ home, settings, identity, session, role, have, startInfo, stop, reviewWorker, currentWorker });
   if (!expected) {
     // 고정 프리셋의 검수자 값이 비었으면: 그 프리셋의 검수자 대체 후보와 맞는 세션은 경고로 통과, 아니면 지정 프리셋은 거절한다.
     // 활성 프리셋은 건너뛴다.
     if (missingRole) {
-      const fallback = matchingFallback(settings, target, identity, expectedPreset);
+      const fallback = matchingFallback(settings, target, identity, expectedPreset, home);
       if (!fallback) return unreadable(missingRole);
       return {
         result: "warn", code: "fallback",
@@ -181,7 +181,7 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     // 자리가 비어 기대값이 작업자 값이면 예전처럼 폴백 대조를 하지 않는다. 보통 세션은 작업자·검수자 목록만 본다.
     const hardSlot = hardSession && slotName === "어려운 일 작업자 자리";
     const fallback = !identity.launch?.compareMode && (!hardSession || hardSlot)
-      && matchingFallback(settings, hardSlot ? HARD_ROLE : target, identity, pinnedPreset ? expectedPreset : null);
+      && matchingFallback(settings, hardSlot ? HARD_ROLE : target, identity, pinnedPreset ? expectedPreset : null, home);
     if (fallback) {
       const label = hardSlot ? "어려운 일 작업자 자리 폴백" : `${target} 폴백`;
       return {
@@ -212,10 +212,10 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
 }
 
 // 추가 검수자 목록(extraReviewers)에서 뜬 검수자 세션(시작 기록에 목록 번호가 있음)의 발령 검사. 머리말의 "추가 검수자 목록" 그대로다.
-function inspectExtraReviewer({ settings, identity, session, role, have, startInfo, stop, reviewWorker, currentWorker }) {
+function inspectExtraReviewer({ home, settings, identity, session, role, have, startInfo, stop, reviewWorker, currentWorker }) {
   const forRole = identity.launch.reviewFor?.role ?? "<작업자>";
   const start = `kadan start ${role} --profile reviewer --for ${forRole}`;
-  const match = matchingExtraReviewer(settings, identity);
+  const match = matchingExtraReviewer(settings, identity, home);
   if (!match) return stop("extra-reviewer-invalid", [
     `카드 발령 거절: 추가 검수자 목록에서 뜬 검수자인데 지금 목록의 유효한 항목이 아니다 — 목록에서 빠졌거나 막은 모델·등록 해제·명령 불일치다`,
     `이 세션(${session}) 값 = ${have}${startInfo}`,
@@ -240,12 +240,12 @@ function inspectExtraReviewer({ settings, identity, session, role, have, startIn
 
 // 세션과 실행기·모델이 같은 목록 항목(번호 1부터). 항목은 지금도 유효해야 하고(등록·강도·차단 — 자리 저장과 같은 checkChoice),
 // 그 항목으로 만든 명령을 다시 읽은 실행기·모델도 세션과 같아야 한다. 맞는 것이 없으면 null.
-function matchingExtraReviewer(settings, identity) {
+function matchingExtraReviewer(settings, identity, home) {
   for (const [i, item] of (settings.extraReviewers ?? []).entries()) {
     if (item.runner !== identity.harness || item.model !== identity.model) continue;
     try {
       checkChoice(settings, "reviewer", item);
-      const cmd = fillLaunchCommand(settings, item);
+      const cmd = fillLaunchCommand(settings, item, { home });
       const got = launchIdentityOf(cmd);
       if (got.ok && got.harness === identity.harness && got.model === identity.model) return { item, index: i + 1, cmd };
     } catch { /* 읽지 못하는 항목은 건너뛴다 — 맞는 항목이 없으면 기존처럼 거절이다 */ }
@@ -325,7 +325,7 @@ function reviewFamilyProblem({ settings, identity, reviewWorker, currentWorker }
 // `kadan start --profile <p> --fallback N`으로 정식으로 띄운 세션을 옛 세션으로 거절하지 않게 한다(2026-10-02 [kyle]).
 // 읽지 못하는 폴백 항목은 건너뛴다 — 맞는 항목이 없으면 기존처럼 거절이다.
 // profile에는 작업자·검수자 프로필 또는 HARD_ROLE(어려운 일 작업자 자리의 목록)을 준다.
-function matchingFallback(settings, profile, identity, explicitPreset = null) {
+function matchingFallback(settings, profile, identity, explicitPreset = null, home = undefined) {
   // 지정 프리셋(업무·단독 세션)이면 그 프리셋의 폴백 목록을 본다.
   // 그 밖은 1순위 기대값과 같은 활성 프리셋의 목록을 본다.
   // 예외 하나: 비교 모드가 지금 켜져 있을 때 `start --for`로 뜬 검수자(지정 프리셋 아님)는 compareMode 표시 없이 그 비교 프리셋이 시작 기록에 남으므로 그 프리셋 목록을 본다.
@@ -336,7 +336,7 @@ function matchingFallback(settings, profile, identity, explicitPreset = null) {
   const count = settings.presets[preset]?.fallback?.[profile === HARD_ROLE ? HARD_ROLE : PROFILE_ROLES[profile]]?.length ?? 0;
   for (let index = 1; index <= count; index++) {
     let fallback;
-    try { fallback = launchForFallback(settings, profile, index, preset); } catch { continue; }
+    try { fallback = launchForFallback(settings, profile, index, preset, { home }); } catch { continue; }
     const got = launchIdentityOf(fallback.cmd);
     if (got.ok && got.harness === identity.harness && got.model === identity.model) return fallback;
   }

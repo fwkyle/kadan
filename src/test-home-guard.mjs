@@ -16,18 +16,47 @@ export function underTest({env=process.env,execArgv=process.execArgv,main=proces
   return env.KADAN_TEST_RUN === '1' || Boolean(env.NODE_TEST_CONTEXT) || execArgv.includes('--test') || isTestMain(main);
 }
 
-const real = p => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+const folderId = p => { const {dev, ino} = fs.statSync(p, {bigint: true}); return `${dev}:${ino}`; };
+
+// 있는 가장 깊은 상위 폴더의 신원(dev+ino)과 아직 없는 나머지 이름. 홈은 만들기 전일 수 있어 자기 신원만으로는 견줄 수 없다.
+function locate(p) {
+  let dir = path.resolve(p), rest = '';
+  for (;;) {
+    try { return {dir, id: folderId(dir), rest}; } catch { /* 없으면 한 칸 위를 본다 */ }
+    const up = path.dirname(dir);
+    if (up === dir) return {dir, id: null, rest};
+    rest = path.join(path.basename(dir), rest);
+    dir = up;
+  }
+}
+
+// 그 폴더의 볼륨이 대소문자를 구분하지 않는가: 폴더 이름의 철자를 바꿔도 같은 폴더가 나오는지 본다(아무것도 만들지 않는다).
+function foldsCase(dir) {
+  for (let at = dir; at !== path.dirname(at); at = path.dirname(at)) {
+    const name = path.basename(at), other = name === name.toUpperCase() ? name.toLowerCase() : name.toUpperCase();
+    if (other === name) continue; // 글자가 없는 이름(숫자 등)으로는 알 수 없다
+    try { return folderId(path.join(path.dirname(at), other)) === folderId(at); } catch { return false; }
+  }
+  return false;
+}
+
+// 맥 기본 볼륨에서는 ~/.KADAN도 ~/.kadan이다. 한쪽만 있으면 다른 폴더다(같은 폴더면 둘 다 있다).
+function sameFolder(a, b) {
+  const x = locate(a), y = locate(b);
+  if (x.id !== y.id) return false;
+  return x.rest === y.rest || (x.rest.toLowerCase() === y.rest.toLowerCase() && foldsCase(x.dir));
+}
 
 function liveHomes(userHome) {
   const homes = [userHome ?? os.homedir()];
   // HOME을 바꾼 시험도 진짜 사용자 폴더를 피해 가지 못하게 계정 정보의 홈도 함께 본다.
   if (userHome === undefined) try { homes.push(os.userInfo().homedir); } catch {}
-  return homes.map(home => real(path.join(home, '.kadan')));
+  return homes.map(home => path.join(home, '.kadan'));
 }
 
 export function assertTestHome(home, {env=process.env,execArgv=process.execArgv,main=process.argv[1],userHome}={}) {
   if (!underTest({env,execArgv,main})) return;
   const hint = 'KADAN_HOME을 임시 폴더로 지정하세요(시험 파일 첫 import로 tests/helpers/isolated-home.mjs)';
   if (!home) throw new Error(`시험 중 원장 위치 없음: ${hint}`);
-  if (liveHomes(userHome).includes(real(home))) throw new Error(`시험 중 실사용 원장 사용 금지(${home}): ${hint}`);
+  if (liveHomes(userHome).some(live => sameFolder(live, home))) throw new Error(`시험 중 실사용 원장 사용 금지(${home}): ${hint}`);
 }

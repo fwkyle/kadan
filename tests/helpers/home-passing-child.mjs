@@ -218,6 +218,64 @@ const readable = {
     if (process.env.KADAN_TEST_RUN) return {mine, before};
     return {mine, before, omitted: opened({}), same: opened({home: ledgerHome()})};
   },
+  // 대시보드 역할 창구가 비동기로 부르는 tmux 인자. 서로 다른 홈의 판독기 둘을 겹쳐 불러도 결과를 나눠 쓰지 않는다.
+  async wall() {
+    const {createDashboardReaders, collectProcessesAsync} = await import('../../src/commands/tree-wall.mjs');
+    const log = path.join(os.homedir(), 'tmux-argv.log'), other = path.join(os.homedir(), 'other-home');
+    fs.mkdirSync(other, {recursive: true});
+    fs.writeFileSync(path.join(other, 'tmux.conf'), '');
+    const argvOf = async call => { fs.writeFileSync(log, ''); await call();
+      return fs.readFileSync(log, 'utf8').trim().split('\n').sort(); };
+    const mine = createDashboardReaders(at, {sessionWaitMs: 10_000}), theirs = createDashboardReaders(other, {sessionWaitMs: 10_000});
+    const out = {mine: await argvOf(() => mine.loadRoles()), before: [...new Set(touched)],
+      both: await argvOf(() => Promise.all([createDashboardReaders(at, {sessionWaitMs: 10_000}).loadRoles(), theirs.loadRoles()])), other};
+    if (home === undefined) out.omitted = await argvOf(() => collectProcessesAsync());
+    return out;
+  },
+  // 설정값으로 만드는 실행 명령이 붙이는 Stop 훅 설정 경로. home을 아는 호출부를 모두 부른다.
+  async launch() {
+    const runners = await import('../../src/runner-settings.mjs');
+    const {runnersCommand} = await import('../../src/runners-command.mjs');
+    const {runnersData} = await import('../../src/dashboard/settings.mjs');
+    const {renderRunnerSettings} = await import('../../src/runner-settings-wall.mjs');
+    const {pickCompareLaunch} = await import('../../src/runner-compare.mjs');
+    const {inspectDispatchRunnerGuard} = await import('../../src/dispatch-runner-guard.mjs');
+    const s = runners.readSettings(at), item = s.presets.main.roles.worker;
+    const direct = {worker: runners.launchFor(s, 'worker', undefined, withHome).cmd,
+      hard: runners.launchForHard(s, undefined, withHome).cmd, fallback: runners.launchForFallback(s, 'worker', 1, undefined, withHome).cmd,
+      fill: runners.fillLaunchCommand(s, item, withHome), extra: runners.extraReviewerCommands(s, withHome)[0].cmd,
+      list: runners.fallbackCommands(s, withHome).worker[0]};
+    const solo = runners.fillLaunchCommand(s, item, {...withHome, roleProfile: 'solo'});
+    const guard = (cmd, profile, launch = {}) => inspectDispatchRunnerGuard({home: at, role: WORKER, session: `kadan-${WORKER}`, profile,
+      phaseProfile: profile, identity: {harness: 'claude', model: /--model (\S+)/.exec(cmd)[1], launch: {cmd, ...launch}}});
+    const verdicts = [guard(direct.worker, 'worker'), guard(direct.hard, 'worker', {difficulty: 'hard'}), guard(direct.fallback, 'worker')];
+    // 화면과 명령 글: 넘긴 홈의 경로만 나와야 한다.
+    const shown = {show: runnersCommand(['show'], {}, {home: at, by: '사람', kadanRole: null}),
+      data: runnersData({home: at}, new URL('http://127.0.0.1/'), {}), html: renderRunnerSettings({home: at}), pick: pickCompareLaunch(at, WORKER)};
+    const paths = Object.fromEntries(Object.entries({direct, ...shown}).map(([name, value]) =>
+      [name, [...new Set([...JSON.stringify(value).matchAll(/--settings (?:'|&#39;)?([^\s"'\\<&]+)/gu)].map(m => m[1]))]]));
+    return {direct, solo, paths, verdicts: verdicts.map(v => v.code ?? v.result)};
+  },
+  // 계정 창 자동 선택의 화면 읽기·생존 확인·키 세 개가 tmux에 넘기는 인자. 실제 바닥 함수와 가짜 tmux를 쓴다.
+  async account() {
+    const {createWatchSenders} = await import('../../src/commands/watch.mjs');
+    const {tmuxFloor} = await import('../../src/floor-tmux.mjs');
+    const {ledgerHome} = await import('../../src/ledger.mjs');
+    const log = path.join(os.homedir(), 'tmux-argv.log');
+    const calls = extra => {
+      fs.writeFileSync(log, '');
+      const {accountCopy} = createWatchSenders(() => [], {...extra, selectedFloor: tmuxFloor}), seen = [];
+      // 키 직전 확인이 불린 자리를 같은 기록에 남겨 순서까지 견준다.
+      const verify = () => fs.appendFileSync(log, 'beforeKey\n');
+      seen.push(accountCopy.read(WORKER), accountCopy.paneLive(WORKER, '4242'), accountCopy.paneLive(WORKER, '7'));
+      for (const key of ['Up', 'Down', 'Enter']) seen.push(accountCopy.key(WORKER, key, '4242', verify).keyDelivery);
+      for (const args of [['Escape', '4242', verify], ['Enter', '7', verify], ['Enter', '4242', undefined]])
+        try { accountCopy.key(WORKER, ...args); seen.push('보냄'); } catch (error) { seen.push(error.message); }
+      return {seen, argv: fs.readFileSync(log, 'utf8').trim().split('\n')};
+    };
+    const mine = calls({home: at}), before = [...new Set(touched)];
+    return {mine, before, omitted: calls({}), same: calls({home: ledgerHome()})};
+  },
   // 관계표 자동·수동 등록과 상위 바꾸기.
   async hierarchy() {
     const {registerStartedRole, reparentStartedRole} = await import('../../src/hierarchy-register.mjs');

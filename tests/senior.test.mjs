@@ -194,7 +194,7 @@ test('senior.sh: 카드 저장소에서 읽기 전용 샌드박스로 codex exec
   fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/bash\nprintf '%s\\n' "$@" > "${home}/args.txt"\npwd -P >> "${home}/args.txt"\ncat > "${home}/stdin.txt"\nwhile [[ $# -gt 0 ]]; do if [[ $1 == -o ]]; then printf '결론: 괜찮다\\n' > "$2"; fi; shift; done\n`, {mode:0o755});
   const script = new URL('../scripts/senior.sh', import.meta.url).pathname;
   const r = spawnSync('bash', [script], {input:'자문 입력', encoding:'utf8',
-    env:{PATH:`${bin}:${process.env.PATH}`, KADAN_SENIOR_DIR:dir, KADAN_SENIOR_REPO:repo, KADAN_SENIOR_MODEL:'gpt-6-sol', KADAN_SENIOR_EFFORT:'high'}});
+    env:{PATH:`${bin}:${process.env.PATH}`, KADAN_HOME:home, KADAN_SENIOR_DIR:dir, KADAN_SENIOR_REPO:repo, KADAN_SENIOR_MODEL:'gpt-6-sol', KADAN_SENIOR_EFFORT:'high'}});
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, '결론: 괜찮다\n');
   const args = fs.readFileSync(path.join(home, 'args.txt'), 'utf8').split('\n');
@@ -208,7 +208,7 @@ test('senior.sh: 카드 저장소에서 읽기 전용 샌드박스로 codex exec
   assert.equal(fs.readFileSync(path.join(dir, 'exit-code.txt'), 'utf8'), '0\n');
   assert.equal(fs.readFileSync(path.join(dir, 'result.txt'), 'utf8'), '결론: 괜찮다\n');
   // 모델이 없으면 돌지 않는다.
-  const none = spawnSync('bash', [script], {input:'', encoding:'utf8', env:{PATH:`${bin}:${process.env.PATH}`, KADAN_SENIOR_DIR:dir, KADAN_SENIOR_REPO:repo}});
+  const none = spawnSync('bash', [script], {input:'', encoding:'utf8', env:{PATH:`${bin}:${process.env.PATH}`, KADAN_HOME:home, KADAN_SENIOR_DIR:dir, KADAN_SENIOR_REPO:repo}});
   assert.notEqual(none.status, 0); assert.match(none.stderr, /KADAN_SENIOR_MODEL/);
 });
 

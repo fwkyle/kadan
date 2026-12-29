@@ -356,10 +356,10 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
     // 바닥은 키마다 세션 생존·pane PID·기록보기·사람 입력(30초)을 확인하고, 그 뒤 보내기 바로 앞에서 beforeKey(화면 재확인)를 부른다.
     // 계정 창 자동 선택 키는 슈퍼감독·비서 창도 30초 보호다(우편·경보 글의 2분 보호와 별개).
     accountCopy: selectedFloor.name === 'tmux' ? {
-      read: role => readTrustScreen(sessionName(role)),
-      key: (role, name, expectedPid, beforeKey) => sendTmuxAccountKey(sessionName(role), name, {expectedPid, beforeKey}),
+      read: role => readTrustScreen(sessionName(role), {home}),
+      key: (role, name, expectedPid, beforeKey) => sendTmuxAccountKey(sessionName(role), name, {expectedPid, beforeKey, home}),
       paneLive: (role, expectedPid) => {
-        const state = tmux(["display-message", "-p", "-t", `=${sessionName(role)}:`, "#{pane_pid}|#{pane_dead}"]);
+        const state = tmux(["display-message", "-p", "-t", `=${sessionName(role)}:`, "#{pane_pid}|#{pane_dead}"], undefined, {home});
         return state.status === 0 && state.stdout.trim() === `${expectedPid}|0`;
       },
     } : null,
