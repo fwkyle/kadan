@@ -6,11 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {runWatch} from '../src/watch-runner.mjs';
 import {tmuxFloor, notificationHold} from '../src/floor-tmux.mjs';
-import {createWatchSenders, watchAlertHold} from '../src/commands/watch.mjs';
+import {createWatchSenders, watchAlertHold, watchWindowHold} from '../src/commands/watch.mjs';
 import {explainAlertRoute} from '../src/watch.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {Mailbox, SECRETARY} from '../src/mailbox.mjs';
+import {seedAlertState} from '../src/watch-alert-body.mjs';
+import {NotifyHoldTracker, NOTIFY_FORCE_AT} from '../src/watch-notify-hold.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
 
@@ -307,11 +309,13 @@ test('429 재개 직전 확인에서 세션 목록을 못 읽으면 보내지 �
 // 전송·창 확인은 실제 감시기 코드(createWatchSenders)이고, tmux의 답만 가짜다. 맥 알림은 가짜 spawn이 받는다.
 const TMUX_DOWN = 'tmux 조회가 10분째 실패 중입니다 — 감시기가 역할 상태를 읽지 못하고 있습니다. 확인: kadan doctor';
 const span = (from, to) => minute => minute >= from && minute <= to;
-async function outage({until = 30, listDown = span(1, 99), windowDown = listDown, typing = () => false, popupFails = () => false, ...rest}) {
+async function outage({until = 30, listDown = span(1, 99), windowDown = listDown, typing = () => false, popupFails = () => false,
+  tracker = null, bossProfile, ...rest}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-tmux-down-'));
   createDatabase(home);writeStorageMarker(home, 'sqlite');
   let minute = 0;
-  const popups = [], typed = [], starts = ROLES.map((role, i) => ({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1, t: iso(0)}));
+  const popups = [], typed = [], starts = ROLES.map((role, i) => ({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1, t: iso(0),
+    ...(role === BOSS && bossProfile ? {roleProfile: bossProfile} : {})}));
   const pid = session => String(ROLES.indexOf(session.slice(6)) + 1);
   const tmuxAnswer = args => {
     if (windowDown(minute)) throw new Error('tmux 실패(시험)');
@@ -322,9 +326,9 @@ async function outage({until = 30, listDown = span(1, 99), windowDown = listDown
     pid: session => (windowDown(minute) ? null : pid(session)),
     notificationHold: (session, guard) => notificationHold(session, guard, {run: tmuxAnswer}),
     send: (session, body) => { typed.push([minute, session, body.split('\n')[0]]);return {}; }};
-  const senders = createWatchSenders(() => starts, {selectedFloor, home, readTrust: () => tmuxAnswer(['capture-pane'])});
+  const senders = createWatchSenders(() => starts, {selectedFloor, home, tracker, readTrust: () => tmuxAnswer(['capture-pane'])});
   const run = await watch({until, ...rest, list: now => { minute = now;return listDown(now) ? FAIL['권한 오류'] : ok; },
-    options: {home, sendAlert: (role, message) => senders.sendAlert(role, message), alertHold: senders.alertHold,
+    options: {home, ...(tracker ? {holdTracker: tracker} : {}), sendAlert: (role, message) => senders.sendAlert(role, message), alertHold: senders.alertHold,
       spawn: (bin, args = []) => {
         if (!/osascript/.test(bin)) return {status: 0, stdout: ''};
         const text = JSON.parse(args[1].match(/^display notification (".*") with title/su)[1]);
@@ -349,7 +353,8 @@ test('보류로 막힌 경보도 같다: 창 확인이 보류 사유로 답하�
   const run = await outage({options: {alertHold: () => hold,
     sendAlert: () => { throw Object.assign(new Error(hold.message), {code: hold.code, delivery: 'not-sent'}); }}});
   assert.deepEqual(run.told, [11]);
-  assert.equal(run.rows.findLast(e => e.id === UNREADABLE).held, true, '알린 뒤에도 원래 경보는 보류로 남는다');
+  assert.deepEqual(run.rows.filter(e => e.id === UNREADABLE).map(e => [e.minute, e.recipient, e.held === true]),
+    [[3, BOSS, true], [11, '@user', false]], '알림 뒤에 같은 보류 줄이 또 쌓이지 않는다');
 });
 
 test('중간에 목록이든 받는 창이든 한 번 읽히면 0부터 다시 센다', async () => {
@@ -402,4 +407,85 @@ test('사용자 알림이 실패하면 다음 순회에 다시 시도하고, 원
   const known = new Set(['kind', 'id', 'alertKind', 'level', 'role', 'session', 'taskId', 'recipient', 'route', 'delivered', 'held',
     'heldCode', 'by', 'resolved', 't', 'minute']);
   for (const row of run.rows.filter(e => e.id === UNREADABLE)) assert.deepEqual(Object.keys(row).filter(key => !known.has(key)), []);
+});
+
+// 1라운드 검수 지적 4건(620a0a44-1·2·3, 508e3df7-1)의 회귀 시험.
+const carried = run => run.rows.filter(e => e.kind === 'alert').map(({minute, ...e}) => ({...e, t: iso(0)}));
+const tmuxFails = () => { throw new Error('tmux 실패(시험)'); };
+function forcedTracker() {
+  const tracker = new NotifyHoldTracker();
+  for (let i = 0; i < NOTIFY_FORCE_AT; i++) {
+    tracker.beginCycle();
+    tracker.held(BOSS, {code: 'KADAN_HUMAN_ACTIVE', message: '사람이 입력 중'});
+    tracker.endCycle(i * MINUTE);
+  }
+  assert.equal(tracker.forced(BOSS), true);
+  return tracker;
+}
+
+test('강제 차례에 든 슈퍼감독 창도 tmux가 통째로 실패하면 창 확인 실패로 답하고, 10분 알림이 나간다', async () => {
+  for (const bossProfile of ['super', undefined]) {
+    const hold = (run, tracker = forcedTracker()) => watchAlertHold(BOSS, {tracker, readTrust: () => '',
+      readStart: () => ({roleProfile: bossProfile}), selectedFloor: {name: 'tmux', read: () => '작업 중',
+        notificationHold: (session, guard) => notificationHold(session, guard, {run})}});
+    assert.equal(hold(tmuxFails)?.code, 'KADAN_PANE_MODE_UNKNOWN', `${bossProfile}`);
+    const run = await outage({until: 20, listDown: () => true, tracker: forcedTracker(), bossProfile});
+    assert.deepEqual(run.told, [10], `${bossProfile}`);
+  }
+});
+
+test('강제 차례의 다른 답은 그대로다: 사람 입력은 보류, 창은 읽히는데 입력 시각만 못 읽으면 보류가 아니다', () => {
+  const floorWith = run => ({name: 'tmux', read: () => '작업 중',
+    notificationHold: (session, guard) => notificationHold(session, guard, {run})});
+  const options = run => ({tracker: forcedTracker(), readTrust: () => '', readStart: () => ({roleProfile: 'super'}),
+    selectedFloor: floorWith(run)});
+  const answer = clients => args => (args[0] === 'list-clients' ? clients() : args.includes('#{pane_in_mode}') ? '0\n' : '');
+  const typing = answer(() => `1 ${Math.floor(Date.now() / 1000)}\n`);
+  assert.equal(watchAlertHold(BOSS, options(typing)).code, 'KADAN_HUMAN_ACTIVE');
+  assert.equal(watchAlertHold(BOSS, options(answer(() => ''))), null, '비어 있는 창은 강제로 넣는다');
+  assert.equal(watchAlertHold(BOSS, options(answer(tmuxFails))), null);
+  assert.equal(watchWindowHold(BOSS, options(answer(tmuxFails))).code, 'KADAN_NOTIFY_CHECK_FAILED', '우편 쪽 답은 예전과 같다');
+});
+
+test('순회 간격이 길어 3순회 전에 알린 장애도, 목록이 읽히면 닫히고 다음 장애를 다시 알린다', async () => {
+  const slow = {intervalMs: 10 * MINUTE}, clock = cycle => cycle * 10 * MINUTE;
+  const two = minute => span(1, 2)(minute) || span(6, 7)(minute);
+  const run = await outage({until: 10, listDown: two, clock, options: slow});
+  assert.deepEqual([run.told, run.closed(UNREADABLE)], [[2, 7], [3, 8]]);
+  const seeded = seedAlertState(run.rows);
+  assert.deepEqual([seeded.active.filter(a => a.id === UNREADABLE), [...seeded.toldUser]], [[], []]);
+  assert.deepEqual(run.typed, [], '복구를 알리지 않는다');
+  const again = await outage({until: 10, listDown: span(1, 2), clock, options: slow, before: carried(run)});
+  assert.deepEqual(again.told, [2], '다시 켠 뒤의 새 장애도 알린다');
+  const three = await outage({until: 8, listDown: span(1, 3), clock, options: slow});
+  assert.deepEqual([three.told, three.closed(UNREADABLE)], [[2], [4]], '3순회를 채운 장애는 한 번만 닫힌다');
+});
+
+test('보류 중 알림 직후에 다시 켜도 보류를 이어받아, 받는 창이 먼저 풀리면 원래 경보를 보낸다', async () => {
+  const hold = {code: 'KADAN_PANE_MODE_UNKNOWN', message: '기록보기 모드 조회 실패'};
+  const first = await outage({until: 12, options: {alertHold: () => hold,
+    sendAlert: () => { throw Object.assign(new Error(hold.message), {code: hold.code, delivery: 'not-sent'}); }}});
+  assert.deepEqual([first.told, first.rows.findLast(e => e.id === UNREADABLE).recipient], [[11], '@user']);
+  const seeded = seedAlertState(carried(first));
+  assert.equal(seeded.active.find(a => a.id === UNREADABLE).held, true);
+  assert.deepEqual([...seeded.held], [[UNREADABLE, {recipient: BOSS, code: hold.code}]]);
+  assert.deepEqual([...seeded.toldUser], [UNREADABLE]);
+  const second = await outage({until: 8, listDown: () => true, windowDown: span(0, 2), before: carried(first)});
+  assert.deepEqual(second.typed.map(([at, session]) => [at, session]), [[3, `kadan-${BOSS}`]]);
+  assert.deepEqual(second.rows.filter(e => e.id === UNREADABLE && e.delivered).map(e => [e.minute, e.recipient]), [[3, BOSS]],
+    '들어간 글은 원래 세션 목록 경보다');
+  assert.deepEqual(second.told, []);
+});
+
+test('재시작이 이어받는 "이미 알림"은 tmux 전체 실패 줄뿐이다: 다른 길로 간 사용자 경보는 세지 않는다', async () => {
+  const row = (basis, more = {}) => ({kind: 'alert', id: UNREADABLE, alertKind: '모름', level: 'AMBER', delivered: true,
+    recipient: '@user', route: {recipient: '@user', basis}, t: iso(0), ...more});
+  const told = (...rows) => [...seedAlertState(rows).toldUser];
+  assert.deepEqual(told(row('parent')), []);
+  assert.deepEqual(told({...row('parent'), route: undefined}), []);
+  assert.deepEqual(told(row('tmux-down')), [UNREADABLE]);
+  assert.deepEqual(told(row('tmux-down'), row('parent')), [UNREADABLE]);
+  assert.deepEqual(told(row('tmux-down'), row('tmux-down', {delivered: false, resolved: true})), []);
+  const run = await outage({until: 14, listDown: () => true, before: [row('parent')]});
+  assert.deepEqual(run.told, [10]);
 });

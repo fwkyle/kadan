@@ -185,15 +185,18 @@ export function watchWindowHold(role,options={}) {
   const {selectedFloor=floor,tracker=null}=options;
   const session=sessionName(role);
   const held=dialogHold(role,options)??watchMailHold(role,options);
-  if (held) return held;
-  if (!tracker?.forced(role)) return null;
+  // 강제 차례의 슈퍼감독 창은 위 확인이 기록보기 조회를 건너뛴다. tmux가 통째로 실패하면 보류 사유가 아닌 '확인 실패'만 남으므로
+  // 강제 없이 한 번 더 봐서 사유를 가린다. 그래도 보류 사유가 아니면 처음 답(held)을 그대로 돌려준다.
+  const unclear=held&&selectedFloor.name==='tmux'&&!isNotificationHold({...held,delivery:'not-sent'});
+  if (held&&!unclear) return held;
+  if (!tracker?.forced(role)) return held;
   // 강제 차례는 위 확인이 건너뛴다. 강제로도 못 푸는 사유면 보내 봐야 또 밀리므로 강제 없이 한 번 더 본다.
   const humanIdleMs=humanIdleMsFor((options.readStart??lastStartFor)(session));
   // 슈퍼감독 창은 위에서 이미 강제 기준으로 확인했다. herdr는 그 확인이 기록 보기·신뢰 창까지 보므로 끝이다. 강제 없이
   // 또 보면 일하는 중이라는 이유로 화면 안정 기록이 지워져 전달이 끝없이 밀린다. tmux는 복사 모드 확인이 빠져 더 본다.
   if (selectedFloor.name!=='tmux'&&forcedIdleMsFor(humanIdleMs)!==null) return null;
   const stuck=selectedFloor.notificationHold?.(session,{humanIdleMs});
-  if (!stuck||forceFrees(selectedFloor,stuck)||!isNotificationHold({...stuck,delivery:'not-sent'})) return null;
+  if (!stuck||forceFrees(selectedFloor,stuck)||!isNotificationHold({...stuck,delivery:'not-sent'})) return held;
   tracker.heldIfGuard(role,{...stuck,delivery:'not-sent'});
   return stuck;
 }

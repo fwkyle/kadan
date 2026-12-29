@@ -8,6 +8,7 @@ import { idleCountsText, idleOwnText, idleRegisterHint, idleTurnHint, buildIdleN
 import { ocxAlertLine } from "./ocx-refresh.mjs";
 import { WATCH_ALERT_FOOTER } from "./watch-notice-format.mjs";
 import { ACCOUNT_USER_ALERT_ID } from "./watch-choice-dialog.mjs";
+import { TMUX_DOWN_BASIS } from "./watch-tmux-down.mjs";
 
 export function clockTime(at) {
   const date = new Date(at);
@@ -405,16 +406,18 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
 // 원장이 10배면 복원 비용은 색인에서 고른 경보 건수에 비례한다.
 export function seedAlertState(entries) {
   const latest = new Map();
-  // 이번 장애(풀리기 전)에 사용자가 이미 받은 경보 id. 그 뒤에 다른 줄이 붙어도 남고, 해소 줄이 지운다.
+  // 이번 장애(풀리기 전)에 tmux 전체 실패 알림을 이미 보낸 경보 id. 그 뒤에 다른 줄이 붙어도 남고, 해소 줄이 지운다.
   const toldUser = new Set();
   // 슈퍼 먼저(watch-super-first.mjs): 슈퍼에게 전달된 열린 경보의 첫 시각과 15분 넘김 여부. 같은 순회에서 함께 모은다.
   const superFirst = new Map();
   for (const e of watchLedgerHandle(entries)?.kind(['alert']) ?? entries ?? []) {
     if (e?.kind !== 'alert' || typeof e.id !== 'string' || !e.id) continue;
-    latest.set(e.id, e);
-    if (e.resolved) toldUser.delete(e.id);
-    else if (e.delivered && e.recipient === '@user') toldUser.add(e.id);
     const basis = e.route?.basis, at = Date.parse(e.t);
+    // tmux 전체 실패 알림 줄은 알렸다는 표시다. 이미 열린 원래 경보의 줄(보류·받는 사람)을 덮지 않는다.
+    const marksOpen = basis === TMUX_DOWN_BASIS && latest.get(e.id)?.resolved !== true && latest.has(e.id);
+    if (!marksOpen) latest.set(e.id, e);
+    if (e.resolved) toldUser.delete(e.id);
+    else if (basis === TMUX_DOWN_BASIS && e.delivered && e.recipient === '@user') toldUser.add(e.id);
     if (e.resolved) superFirst.delete(e.id);
     else if (basis === 'super-handoff' || basis === 'super-gone') {
       const state = superFirst.get(e.id) ?? {superRole: null, since: Number.isFinite(at) ? at : null};
