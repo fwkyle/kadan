@@ -261,6 +261,11 @@ export function formatAlertBody(alert, now = null) {
     const basis = `${idleCountsText(alert)}, ${alert.idleMinutes}분간 화면 변화 없음${idleSelfText(alert)}`;
     return `놀고 있음 ${alert.session} (${basis})${own && ` — ${own}`}`;
   }
+  if (alert.kind === "모름" && alert.stoppedLeft) {
+    const { runs, questions } = alert.stoppedLeft;
+    const left = [...(runs ? [`실행 ${runs}건`] : []), ...(questions ? [`답할 질문 ${questions}건`] : [])].join(" · ");
+    return `상태 확인 필요 ${alert.session} (맡은 일을 남기고 꺼짐${left && `: ${left}`})`;
+  }
   if (alert.kind === "모름" && alert.screenError) {
     return `상태 확인 필요 ${alert.session} (화면 읽기 실패: ${alert.screenError})`;
   }
@@ -400,11 +405,15 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
 // 원장이 10배면 복원 비용은 색인에서 고른 경보 건수에 비례한다.
 export function seedAlertState(entries) {
   const latest = new Map();
+  // 이번 장애(풀리기 전)에 사용자가 이미 받은 경보 id. 그 뒤에 다른 줄이 붙어도 남고, 해소 줄이 지운다.
+  const toldUser = new Set();
   // 슈퍼 먼저(watch-super-first.mjs): 슈퍼에게 전달된 열린 경보의 첫 시각과 15분 넘김 여부. 같은 순회에서 함께 모은다.
   const superFirst = new Map();
   for (const e of watchLedgerHandle(entries)?.kind(['alert']) ?? entries ?? []) {
     if (e?.kind !== 'alert' || typeof e.id !== 'string' || !e.id) continue;
     latest.set(e.id, e);
+    if (e.resolved) toldUser.delete(e.id);
+    else if (e.delivered && e.recipient === '@user') toldUser.add(e.id);
     const basis = e.route?.basis, at = Date.parse(e.t);
     if (e.resolved) superFirst.delete(e.id);
     else if (basis === 'super-handoff' || basis === 'super-gone') {
@@ -445,7 +454,7 @@ export function seedAlertState(entries) {
     if (e.held) held.set(e.id, {recipient: e.recipient, code: e.heldCode});
   }
   const openSuperFirst = new Map([...superFirst].filter(([id]) => latest.has(id) && !latest.get(id).resolved));
-  return { active, recipients, held, superFirst: openSuperFirst };
+  return { active, recipients, held, superFirst: openSuperFirst, toldUser };
 }
 
 export function deliverResolution({

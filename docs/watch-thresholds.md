@@ -66,6 +66,7 @@
 | 감독 정기 확인 | 1시간 | `watch-supervisor-health.mjs:8` | 위 계단 참조 |
 | 되살리기 횟수 창 | 1시간 | `revive.mjs:14` | 창 안 되살림 횟수 상한(`REVIVE_CAP` 3) |
 | 설명 AI 미확정 유예 | 10분 | `explain-events.mjs:9` | 위 '설명 AI 막힘 사건'(실행 이력 '완료 미확인' 표시와 무관) |
+| tmux 전체 실패 사용자 알림 | 10분 | `watch-tmux-down.mjs` `TMUX_DOWN_MS` | 세션 목록 조회와 받는 창 확인이 함께 이만큼 이어서 실패하면 사용자에게 장애당 1회. 한 번이라도 읽히면 0부터, 맥이 잠든 시간은 뺀다 |
 | 경보 중복 제거 | 10분 | `user-notify.mjs:22` | 같은 경보 반복 억제 |
 | 오래된 미확정 재안내 훑기 | 10분 | `watch-stale-notice.mjs` `STALE_NOTICE_EVERY_MS` | 훑는 간격. 안내 자체는 실행당 평생 1회다 |
 | 오래된 미확정 재안내 다시 시도 | 3회, 그 뒤 24시간 | `watch-stale-notice.mjs` `MISS_LIMIT`·`MISS_RETRY_MS` | 보내지 않은 것이 확실한 실패(`not-sent`)를 다시 시도하는 상한. 3회까지는 훑을 때마다, 그 뒤로는 마지막 실패에서 24시간이 지나야 한 번씩(훑을 때마다 원장에 2줄씩 쌓이지 않게). 보냈거나 불명확하면 다시 보내지 않는다 |

@@ -25,6 +25,7 @@ import { OFFLINE_REASONS } from "./watch-ai.mjs";
 import { aiFailureRuns, targetFailureDue, allFailureDue } from "./watch-ai-failures.mjs";
 import { buildWatchScope, buildSupervisorScope } from "./watch-scope.mjs";
 import { SupervisorHealth, observationContext, assessSupervisorLimits } from "./watch-supervisor-health.mjs";
+import { TMUX_DOWN_BASIS, TMUX_DOWN_TEXT, TmuxDown, windowUnread } from "./watch-tmux-down.mjs";
 import { intendedStop, lastLifecycle, startPid } from "./lifecycle-tail.mjs";
 import { recoveryLockPath } from "./secretary-resume.mjs";
 import { sleepingNoticeTick } from "./watch-sleeping-notice.mjs";
@@ -407,6 +408,8 @@ export async function runWatch({
   let decisionSkips = 0, decisionSkipInfo = {};
   // 세션 목록을 못 읽은 연속 순회 수와 첫 실패 이유. 원장·카드를 못 읽어 목록을 보지 않은 순회에는 그대로 둔다.
   let sessionFailures = 0, sessionFailureWhy = "";
+  // 목록과 받는 창 확인이 함께 실패한 시간(watch-tmux-down.mjs). 10분이면 사용자에게 장애당 한 번 알린다.
+  const tmuxDown = new TmuxDown();
   // 감시 AI가 인터넷 없음으로 실패한 연속 횟수(호출 대상별). 깨어 있는 동안 3번 이어질 때만 알린다(잠긴 규칙 3, 2026-10-07).
   const offlineFailures = new Map();
   const progressWatch = new ProgressWatch();
@@ -515,6 +518,7 @@ export async function runWatch({
       }
       if (activeAlerts.some(a => a.id === "sessions:unreadable")) {
         sessionFailures = Math.max(sessionFailures, SESSIONS_UNREADABLE_CYCLES);
+        tmuxDown.told = seeded.toldUser.has("sessions:unreadable");
       }
       for (const a of activeAlerts) {
         if (a.held) {
@@ -1281,7 +1285,9 @@ export async function runWatch({
       parents,
       { works, cards: cards ?? [], waits, roleWaits, decisionReleases, peerEntries: observationError ? [] : mailEntries, ownTurn,
         executionEntries: observationError || !cards ? null : entries, liveRoleSessions: observationError ? null : roles.liveSessions,
-        sleepingSessions, openAlertIds }
+        sleepingSessions, openAlertIds,
+        // 살아 있는 세션(다른 PID 포함)은 끈 것이 아니다. 이 경보가 날 때만 부르고, 접어 둔 마지막 수명 기록을 본다.
+        stoppedOnPurpose: session => roles.observations.get(session)?.alive !== true && intendedStop(entries, session) }
     );
     const supervisorCheck=supervisorScope&&!observationError
       ? supervisorHealth.select({scope:supervisorScope,observations:roles.observations,entries,mailEntries,cards,now:cycleAt,enabled:Boolean(judgeCmd),
@@ -1821,6 +1827,25 @@ export async function runWatch({
       if (!sourceIds.has(id)) { pendingNudges.delete(id); continue; }
       if (observationError) continue;
       sendIdleNudge(alert, true);
+    }
+    // tmux 전체 실패: 역할 창으로는 알릴 길이 없으므로 사용자에게 직접 알린다. 창 확인은 목록을 못 읽은 순회에만, 순회당 한 번이다.
+    // 보류된 경보가 있는지에 기대지 않는다: 정말 통째로 죽으면 첫 전송은 보류가 아니라 '세션 없음'으로 끝나 다시 시도되지 않는다.
+    // 원장·카드를 못 읽어 목록을 보지 않은 순회는 모름이라 세지도 지우지도 않는다. 원래 경보의 보류·닫힘은 건드리지 않는다.
+    if (floor.name === "tmux" && !ledgerError && !cardError) {
+      if (!sessionError || !windowUnread(holdNow(superRole))) tmuxDown.reset();
+      else if (tmuxDown.failed(cycleAt - lastCycleAt, slept)) {
+        const failure = notifyUser(TMUX_DOWN_TEXT, spawn, {...notifyHome, kind: "alert", ring: true, alertKind: "모름", level: "AMBER",
+          copyOnlyIfSent: true, key: `alert:sessions:unreadable:${TMUX_DOWN_BASIS}:${cycleAt}`}).error;
+        print(`[감시sh ${clockTime(cycleAt)}] ${TMUX_DOWN_TEXT} → ${USER_RECIPIENT}${failure ? ` 전달 실패(${failure})` : ""}`);
+        // 못 나갔으면 다음 순회에 다시 보낸다. 나갔으면 기존 경보 줄 하나로 남겨 감시기를 다시 켜도 또 알리지 않는다.
+        if (!failure) {
+          tmuxDown.told = true;
+          recordAlert(record, {id: "sessions:unreadable", kind: "모름", level: "AMBER",
+            route: {recipient: USER_RECIPIENT, basis: TMUX_DOWN_BASIS}}, USER_RECIPIENT, true);
+          // 마지막 줄이 보류가 아니게 됐다. 기억한 사유를 지워 다음 순회가 보류 줄을 다시 남기게 한다(재시작 뒤에도 이어 보낸다).
+          heldReasons.delete("sessions:unreadable");
+        }
+      }
     }
     for (const id of heldReasons.keys()) if (!pendingAlerts.has(id) && !pendingNudges.has(id)) heldReasons.delete(id);
     lap('alerts');
