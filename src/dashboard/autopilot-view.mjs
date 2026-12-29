@@ -62,6 +62,11 @@ export function ciLineOf(decision) {
   return line ? line.trim().slice(0, 160) : null;
 }
 
+// 줄에 보일 판정 글. 통과한 검수가 있는데 커밋 없는 changes가 막는 경우만 통과 검수의 커밋 누락과 구분한다(판정은 그대로).
+function matchText({ result, review }) {
+  return result === "검수 SHA 없음" && review?.outcome === "changes" ? "SHA 없는 changes가 막는 중" : result;
+}
+
 // 머지 요청 결정 하나의 줄 정보. work: 결정의 work, 없으면 결정이 걸린 카드를 연결한 업무.
 // 연결 업무를 못 찾으면 검수 기록을 모른다고 한다(추측으로 통과를 붙이지 않는다).
 export function mergeLineInfo(snapshot, decision, ctx = mergeContext(snapshot)) {
@@ -74,7 +79,7 @@ export function mergeLineInfo(snapshot, decision, ctx = mergeContext(snapshot)) 
   const pass = reviews.find((r) => r.outcome === "pass") ?? null;
   const reviewSha = pass?.sha ?? null;
   const review = !pass ? "검수 pass 없음" : reviewSha ? "pass" : "검수 SHA 없음";
-  return { ...base, work: work.key, reviewSha, review, match: head ? judgeHead(reviews, head) : null };
+  return { ...base, work: work.key, reviewSha, review, match: head ? matchText(judgeReviews(reviews, head)) : null };
 }
 
 // 한 응답 안에서 업무·카드 찾기를 한 번만 만든다.

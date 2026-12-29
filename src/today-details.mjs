@@ -56,7 +56,10 @@ export function repoNameOf(key) {
   return head || null;
 }
 
-function matchCode(result) {
+// judgeReviews의 판정을 읽기만 한다. 통과한 검수가 있는데 커밋 없는 changes가 막는 경우만 따로 부른다.
+const CHANGES_NO_SHA = 'changes-no-sha', CHANGES_NO_SHA_LABEL = 'SHA 없는 changes가 막는 중';
+function matchCode({result, review}) {
+  if (result === '검수 SHA 없음' && review?.outcome === 'changes') return CHANGES_NO_SHA;
   if (result === '같음' || result === '같음(기각 있음)') return 'same';
   if (result === '다름') return 'different';
   if (result === '같은 커밋 검수 changes') return 'changes';
@@ -77,18 +80,20 @@ export function createMergeInfoBuilder(center, workByKey) {
       ciAt: typeof decision.at === 'string' ? decision.at : null,
     };
     if (!work || !center) {
-      return {...base, reviewSha: null, review: 'unknown', match: null};
+      return {...base, reviewSha: null, review: 'unknown', match: null, matchLabel: null};
     }
     cardsByKey ??= indexCardsByKey(center.cards);
     const reviews = reviewsFromCenter(center, work, cardsByKey);
     const pass = reviews.find(item => item.outcome === 'pass') ?? null;
     const reviewSha = pass?.sha ?? null;
     const review = !pass ? 'no-pass' : reviewSha ? 'pass' : 'no-sha';
+    const match = head ? matchCode(judgeReviews(reviews, head)) : null;
     return {
       ...base,
       reviewSha,
       review,
-      match: head ? matchCode(judgeReviews(reviews, head).result) : null,
+      match,
+      matchLabel: match === CHANGES_NO_SHA ? CHANGES_NO_SHA_LABEL : null,
     };
   };
 }

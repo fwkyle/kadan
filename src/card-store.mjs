@@ -210,6 +210,8 @@ export class CardStore {
     return this.locked(()=>{
       const current=this.get(key),{role,refusal}=prepared();
       current.role=role;
+      // 결과가 등록된 카드도 발령한 카드다. 잠금 안의 최신 카드로 보고, 그 사이 결과가 등록돼 revision이 어긋나도 이 이유를 먼저 알린다.
+      if(patch.status==='archived'&&current.status!=='archived'&&current.result)throw new Error(ARCHIVE_ISSUED);
       const activityOnly=Object.keys(patch).length===1&&Object.hasOwn(patch,'activity');
       this.#assertRevision(current,revision,{appendOnly:activityOnly});
       if(!note?.trim())throw new Error('변경 이유/질문/답변을 적어야 한다');

@@ -1,0 +1,79 @@
+// Why: 결과를 등록한 뒤 새 발령 없이 담당을 다른 역할로 바꿨다가 되돌리면 기존 검수 판정이 되살아난다.
+// 2026-12-29 슈퍼감독 결정(kyle 위임)으로 이 동작을 그대로 두기로 해, 실제 CLI·원장·카드로 고정한다(TODO:KDN-TODO-1106).
+// 판정은 검수한 커밋에 묶여 있고 새 발령이 없으면 검수 대상도 바뀌지 않는다. 영구 무효로 닫으면 머지를 막던 changes까지 사라진다.
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {hasTmux, swapRig, IDLE} from './helpers/swap-rig.mjs';
+import {WorkStore} from '../src/work-store.mjs';
+import {operationsFlowDetail} from '../src/operations-flow.mjs';
+import {mergeCheck} from '../src/merge-check.mjs';
+
+delete process.env.TMUX;
+delete process.env.TMUX_PANE;
+
+const SUP = 'qa-감독', A = 'qa-검수자', B = 'qa-검수자-2', X = 'qa-검수자-9', OTHER = 'qa-다른검수자';
+const WORK = 'qa/work', HEAD = 'a'.repeat(40);
+
+for (const outcome of ['pass', 'changes']) {
+  for (const handed of [false, true]) {
+    const route = handed ? `인계 있음(${A}→${B}→${X}→${B})` : `인계 없음(${A}→${X}→${A})`;
+    test(`${outcome} · ${route}: 다른 역할에 있는 동안만 판정이 빠지고 되돌리면 되살아난다`,
+      {skip: !hasTmux, timeout: 120_000}, async () => {
+        const rig = swapRig({parents: {[A]: SUP, [OTHER]: SUP, [SUP]: '@user'}, by: SUP});
+        try {
+          await rig.start(A, IDLE, 'reviewer');
+          const works = new WorkStore(rig.home);
+          works.create({key: WORK, title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner: SUP,
+            repoPath: fs.realpathSync.native(rig.home)});
+          const review = (id, role) => {
+            const key = rig.assign(id, role);
+            works.change(WORK, 'link', {execution: key, phase: 'review', round: 1},
+              {revision: works.get(WORK).revision, by: SUP, note: '연결'});
+            return key;
+          };
+          const report = (key, role, result) => {
+            const card = rig.card(key);
+            fs.writeFileSync(card.resultPath, `검수 결과 ${key}`);
+            rig.json(['card', 'report', key, '--revision', String(card.revision), '--outcome', result, '--sha', HEAD], role);
+          };
+          // changes만 있으면 머지 판정이 늘 '검수 pass 없음'이라 빠졌는지 되살아났는지 가릴 수 없다. 다른 검수자의 pass를 함께 둔다.
+          if (outcome === 'changes') {
+            await rig.start(OTHER, IDLE, 'reviewer');
+            report(review('card-other', OTHER), OTHER, 'pass');
+          }
+          const key = review('card-review', A);
+          report(key, A, outcome);
+
+          const look = () => {
+            const row = operationsFlowDetail(rig.home, WORK).executions.find(item => item.key === key);
+            const judged = mergeCheck(WORK, {head: HEAD}, {home: rig.home});
+            return {role: row.role, quality: row.quality, merge: judged.result, by: judged.review?.key ?? null};
+          };
+          const reassign = role => rig.json(['card', 'update', key, '--revision', String(rig.card(key).revision),
+            '--role', role, '--note', '재배정']);
+          const standing = role => (outcome === 'pass'
+            ? {role, quality: 'pass', merge: '같음', by: key}
+            : {role, quality: 'changes', merge: '같은 커밋 검수 changes', by: key});
+          const absent = outcome === 'pass'
+            ? {role: X, quality: null, merge: '검수 pass 없음', by: null}
+            : {role: X, quality: null, merge: '같음', by: 'qa/card-other'};
+
+          assert.deepEqual(look(), standing(A), '등록 직후');
+          let holder = A;
+          if (handed) {
+            rig.finish(await rig.prepareSwap(A, B));
+            holder = B;
+            assert.deepEqual(look(), standing(B), '인계 뒤');
+          }
+          reassign(X);
+          assert.deepEqual(look(), absent, '다른 역할로 바꾼 동안');
+          reassign(holder);
+          assert.deepEqual(look(), standing(holder), '되돌린 뒤');
+        } finally {
+          rig.cleanup();
+        }
+      });
+  }
+}

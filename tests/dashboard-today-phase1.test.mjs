@@ -12,6 +12,7 @@ import {DecisionStore} from '../src/decisions.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {createWallServer} from '../src/wall.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
+import {createMergeInfoBuilder} from '../src/today-details.mjs';
 import {CYCLE_STALE_MS} from '../src/watch-cycle.mjs';
 import {TEAM, AUD, EMAIL, HOST, makeKey, sign} from './helpers/access-jwt-fixture.mjs';
 
@@ -198,6 +199,37 @@ test('today mergeInfo.match: 같은 커밋에 changes가 남았으면 changes, �
   assert.deepEqual(Object.fromEntries(Object.entries(asked).map(([name, id]) => [name, info(id).match])),
     {changes: 'changes', ambiguous: 'ambiguous', same: 'same', different: 'different', none: null});
   assert.equal(info(asked.changes).review, 'pass', 'review 칸의 뜻은 그대로다(통과한 검수가 있음)');
+});
+
+// Why: PR head를 통과한 검수가 있는데 커밋 없는 changes가 막는 경우를 'head 모름'·'통과 검수의 커밋 누락'과 구분한다(TODO:KDN-TODO-1026).
+test('today mergeInfo: SHA 없는 changes가 막으면 changes-no-sha와 전용 문구, 그 밖에는 matchLabel이 null', () => {
+  const H = 'a'.repeat(40), LABEL = 'SHA 없는 changes가 막는 중';
+  const rows = [
+    ['pass(H) 뒤 changes(null)', [['pass', H], ['changes', null]], H, 'changes-no-sha', LABEL],
+    ['pass(H)·pass(null) 뒤 changes(null)', [['pass', H], ['pass', null], ['changes', null]], H, 'changes-no-sha', LABEL],
+    ['pass(null)·pass(H) 뒤 changes(null)', [['pass', null], ['pass', H], ['changes', null]], H, 'changes-no-sha', LABEL],
+    ['같은 막힘이지만 결정 글에 head 없음', [['pass', H], ['changes', null]], null, null, null],
+    ['pass(null) 단독', [['pass', null]], H, null, null],
+    ['pass(null) 뒤 changes(null)', [['pass', null], ['changes', null]], H, null, null],
+    ['pass(H) 단독', [['pass', H]], H, 'same', null],
+    ['pass(H) 뒤 changes(H)', [['pass', H], ['changes', H]], H, 'changes', null],
+  ];
+  for (const [name, reviews, head, match, matchLabel] of rows) {
+    const home = makeHome(), repo = tmp('nosha'), work = addWork(home, repo, 'alpha', 'work-nosha');
+    const keys = reviews.map(([outcome, sha], i) => addExecution(home, repo, 'alpha', work, `rev-${i}`, 'review', 1,
+      {role: `alpha-검수자-${i}`, done: 'ok', outcome, sha}));
+    new DecisionStore(home, {notify: () => ({delivered: true})}).request(keys[0], {work,
+      question: `PR #1 머지할까요?\n- PR: https://github.com/example/alpha/pull/1${head ? `\n- head: ${head}` : ''}`,
+      options: ['합치기', '보류'], recommendation: '합치기', reason: '검수 결과\n- 확인 경로 없음: 시험'}, 'alpha-슈퍼감독');
+    const [item] = createDashboardTodayReader(home, {listSessions: () => []})(
+      new URL('http://localhost/api/dashboard/today?scope=all')).mine.decisions.items;
+    assert.deepEqual([item.mergeInfo.match, item.mergeInfo.matchLabel], [match, matchLabel], name);
+  }
+});
+
+test('today mergeInfo: 연결 업무를 모르면 match·matchLabel 모두 null로 늘 실린다', () => {
+  const info = createMergeInfoBuilder(null, new Map())({question: `PR head: ${'a'.repeat(40)}`}, null);
+  assert.deepEqual([info.review, info.match, info.matchLabel], ['unknown', null, null]);
 });
 
 test('today 1단계: system(autopilot·비서·감시기) 상태 판정과 감시 주기 ok→ok의 ETag·집계 불변', () => {

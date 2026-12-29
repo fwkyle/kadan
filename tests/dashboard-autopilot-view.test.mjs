@@ -152,6 +152,32 @@ test("mergeLineInfo: 연결 업무가 없으면 '검수 기록 모름', 있으�
   assert.equal(noHead.match, null, "PR head가 결정 글에 없으면 같음/다름을 말하지 않는다");
 });
 
+// Why: 이 head를 통과한 검수가 있는데 커밋 없는 changes가 막는 경우를 통과 검수의 커밋 누락과 구분해 보인다(TODO:KDN-TODO-1026).
+// 판정(judgeHead·mergeCheck)은 그대로 '검수 SHA 없음'이고 줄의 문구만 다르다.
+test("mergeLineInfo: SHA 없는 changes가 막을 때만 전용 문구, 판정은 mergeCheck와 같다", () => {
+  const LABEL = "SHA 없는 changes가 막는 중", NO_SHA = "검수 SHA 없음";
+  const rows = [
+    ["pass(A) 뒤 changes(null)", [["pass", A], ["changes", null]], NO_SHA, LABEL, A],
+    ["pass(A)·pass(null) 뒤 changes(null)", [["pass", A], ["pass", null], ["changes", null]], NO_SHA, LABEL, null],
+    ["pass(null)·pass(A) 뒤 changes(null)", [["pass", null], ["pass", A], ["changes", null]], NO_SHA, LABEL, A],
+    ["pass(null) 단독", [["pass", null]], NO_SHA, NO_SHA, null],
+    ["pass(null) 뒤 changes(null)", [["pass", null], ["changes", null]], NO_SHA, NO_SHA, null],
+    ["changes(null) 단독", [["changes", null]], "검수 pass 없음", "검수 pass 없음", null],
+  ];
+  for (const [name, reviews, judged, match, reviewSha] of rows) {
+    const f = fixture();
+    reviews.forEach(([outcome, sha], i) =>
+      f.report(f.addReview(i + 1, { role: `rv-${i}` }), outcome, sha ? { sha } : {}, `rv-${i}`));
+    const center = f.center(), work = f.store.get("repo/w");
+    assert.equal(mergeCheck("repo/w", { head: A }, { home: f.home }).result, judged, name);
+    assert.equal(judgeHead(reviewsOfWork(center, work), A), judged, name);
+    const shaped = { center, entries: [], ledgerLines: 0, decisions: [], home: f.home, registeredWorks: f.store.list() };
+    const line = mergeLineInfo(shaped, { id: "d", work: "repo/w", question: `PR head: ${A}`, at: iso(NOW) });
+    assert.deepEqual([line.match, line.reviewSha], [match, reviewSha], name);
+    assert.equal(mergeLineInfo(shaped, { id: "d", work: "repo/w", at: iso(NOW) }).match, null, `${name}: head 모름`);
+  }
+});
+
 test("PR-A 대시보드 동등 판정: 다중 검수자·같은 역할 재판정·교대 superseded·역할 없음이 mergeCheck와 일치한다", () => {
   const compare = (f, head) => {
     const expected = mergeCheck("repo/w", { head }, { home: f.home }).result;
