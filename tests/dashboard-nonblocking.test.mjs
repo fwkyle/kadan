@@ -11,6 +11,8 @@ import path from 'node:path';
 import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 import {cmdWall, createDashboardReaders, createWallSnapshotLoader} from '../src/commands/tree-wall.mjs';
 import {createWallServer} from '../src/wall.mjs';
+import {dashboardData} from '../src/dashboard-api.mjs';
+import {centerSummary} from '../src/center-summary.mjs';
 import {watchProcessName} from '../src/watch-system.mjs';
 
 const isolatedSocket = process.env.KADAN_SOCKET && process.env.KADAN_SOCKET !== 'kadan';
@@ -36,7 +38,7 @@ esac
 echo tmux >> '${LOG}'
 case "$(cat '${modeOf('tmux')}')" in
   ok) ${SESSIONS}; exit 0;;
-  slow) sleep 1; ${SESSIONS}; exit 0;;
+  slow) sleep 1; echo tmux-end >> '${LOG}'; ${SESSIONS}; exit 0;;
   late) sleep 3; ${SESSIONS}; exit 0;;
   missing) echo 'no server running on /tmp/fake-socket' >&2; exit 1;;
   *) echo 'server exited unexpectedly' >&2; exit 1;;
@@ -143,19 +145,22 @@ test('1121 응답은 동기로 읽던 때와 같고, ps 실패는 감시기 없�
   const bins = stage(t), {home} = bins;
   const {readWallOs} = createDashboardReaders(home);
   const loader = createWallSnapshotLoader(null, {summaryBodies: true});
-  const collect = os => {
-    const {center, processes, error} = loader.build(loader.read(), os);
-    const {monitoring} = center;
-    return JSON.parse(JSON.stringify({live: center.roles.map(r => [r.role, r.life?.state]), error,
-      processes, watch: monitoring.process.state, keys: Object.keys(monitoring).sort()}));
-  };
-  const later = collect(await readWallOs()), now = collect(null);
-  assert.deepEqual([now.processes.ok, now.watch], [true, 'running']);
-  assert.deepEqual(later, now, '비동기로 읽은 값으로 만든 자료 = 동기로 읽은 자료');
+  const data = loader.read();
+  const collect = os => Object.assign(loader.build(data, os), {home});
+  // 네 경로의 응답 본문. 같은 원장 자료로 만들고, 확인 시각 칸(checkedAt)만 뺀다.
+  const bodies = snapshot => JSON.parse(JSON.stringify([STATUS, KANBAN, DETAIL]
+    .map(route => dashboardData(snapshot, new URL(`http://local${route}`))).concat(centerSummary(snapshot.center)),
+  (key, value) => (key === 'checkedAt' ? undefined : value)));
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+  const plain = collect(null), later = collect(await readWallOs());
+  assert.deepEqual([plain.processes.ok, plain.center.monitoring.process.state, plain.error], [true, 'running', null]);
+  assert.deepEqual([later.processes, later.error], [plain.processes, plain.error]);
+  later.resources = plain.resources; // 맥 메모리·부하는 부를 때마다 바뀌는 측정값이다(이 조회와 무관)
+  assert.deepEqual(bodies(later), bodies(plain), '비동기로 읽은 값으로 만든 네 응답 = 동기로 읽은 응답');
   bins.set({ps: 'fail'});
   const failed = await createDashboardReaders(home).readWallOs();
   assert.throws(() => failed.watchProcesses(), /프로세스 목록 조회 실패/);
-  assert.equal(collect(failed).watch, 'unknown');
+  assert.equal(collect(failed).center.monitoring.process.state, 'unknown');
   const list = await createDashboardReaders(home).readWallOs({listOnly: true});
   assert.deepEqual([list.sessions().length, list.processes], [1, null], '목록 수집은 세션만 읽는다');
 });
@@ -167,14 +172,11 @@ test('1121 요청 뒤의 미리 수집도 늦은 tmux를 기다리는 동안 다
     .listen(0, '127.0.0.1'));
   await request(port, STATUS);
   bins.set({tmux: 'slow'});bins.reset();
-  // 미리 수집이 도는 동안(0.3초 뒤 시작, 1초 늦은 tmux) 가벼운 요청을 보낸다. 막히면 0.4초 기다림부터 늘어난다.
-  const from = performance.now();
-  await pause(400);
+  // 시계 대신 순서로 본다: 가벼운 요청의 답이 왔을 때 미리 수집의 tmux가 아직 돌고 있어야 한다. 막히면 tmux가 끝난 뒤에야 온다.
+  for (let i = 0; i < 200 && !bins.count('tmux'); i++) await pause(20);
   assert.equal(bins.count('tmux'), 1, '미리 수집이 시작됐다');
-  const other = await request(port, OTHER);
-  const otherMs = Math.round(other.at - from);
-  t.diagnostic(`미리 수집 중 가벼운 요청 ${otherMs}ms`);
-  assert.ok(otherMs < 900, `가벼운 요청이 막히지 않는다: ${otherMs}ms`);
+  await request(port, OTHER);
+  assert.equal(bins.count('tmux-end'), 0, '늦은 tmux가 끝나기 전에 가벼운 요청이 답했다');
   await pause(SLOW_MS + 300);
   await request(port, STATUS);
   assert.equal(bins.count('tmux'), 1, '다음 요청은 미리 수집한 자료를 쓴다');

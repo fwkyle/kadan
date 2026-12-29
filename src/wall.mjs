@@ -554,8 +554,10 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
   };
   try{
    if(loader.readOs){
+    const from=now();
     os=await loader.readOs();
-    if(!server.listening)return; // 기다리는 동안 서버가 닫혔다
+    // 기다리는 동안 서버가 닫혔거나, 들어온 요청이 이미 새로 수집했으면 또 하지 않는다.
+    if(!server.listening||sharedSnapshots.get(loader)?.at>=from)return;
    }
    if(home&&typeof loader==='function')storageSnapshot(home,collect);else collect();
   }catch{}
