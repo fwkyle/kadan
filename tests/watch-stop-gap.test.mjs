@@ -381,11 +381,12 @@ test('일부러 끈 감독만 새 사유를 쓴다: 갑작스러운 죽음·재�
   const stop = extra => ({...gone, entries: [...base(), {kind: 'stop', role: BOSS, session: sessionOf(BOSS), by: TOP, t: stamp(AT), ...extra}]});
   for (const [name, state] of [['갑작스러운 죽음', gone], ['restart: true stop 뒤 못 돌아옴', stop({restart: true})]]) {
     const out = await watch(BOSS, upTo(BOSS, state), {leaf: true});
-    assert.ok(out.alerts.length > 0, name);
+    assert.ok(out.alerts.some(line => line.endsWith(' 죽음')), `${name}: ${out.alerts.join(' / ')}`);
     none(out);
   }
   const unread = await watch(BOSS, upTo(BOSS, {...live(BOSS), screen: new Error('화면 읽기 실패(시험)')}), {leaf: true});
   none(unread);
+  assert.ok(screen(unread).length > 0, `읽기 실패는 여전히 알린다: ${unread.sent.join(' / ')}`);
   for (const line of screen(unread)) assert.match(line, /화면 읽기 실패/u);
   const slept = await watch(BOSS, upTo(BOSS, stop({sleep: true})), {leaf: true});
   assert.ok(!slept.alerts.some(line => line.includes(idle)), slept.alerts.join(' / '));
@@ -409,6 +410,8 @@ test('화면 확인 경보의 글: 남은 건수는 0이 아닌 쪽만 적고, �
   assert.equal(body([run('a'), ask('q'), ask('r')]), left(': 실행 1건 · 답할 질문 2건'));
   assert.equal(body([run('work:qa/w')]), left(''), '업무만 남으면 실행이라고 세지 않는다');
   assert.equal(body([run('a')], {stopped: false}), '상태 확인 필요 kadan-x (화면 읽기 실패: 화면 없음)');
+  assert.equal(body([run('a')], {stopped: false, state: {alive: true, digest: null, screenError: '읽기 오류'}}),
+    '상태 확인 필요 kadan-x (화면 읽기 실패: 읽기 오류)');
 });
 test('다시 읽은 원장의 마지막이 멈춤이어도 살아 있는 다른 PID는 가리지 않고 바로 모름이다', async () => {
   opensAt(await watch(BOSS, upTo(BOSS, {...late(stopMoments(BOSS)), pid: '999'})), AT, '모름', 'PID 다름');
