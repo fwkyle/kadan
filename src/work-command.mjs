@@ -1,9 +1,10 @@
-import {operationsFlowSummaries} from './operations-flow.mjs';
+import {operationsFlowSummaries,readOperationsFlowInputs} from './operations-flow.mjs';
 import fs from 'node:fs';
 import {WorkStore} from './work-store.mjs';
 import {refreshWorkStatus} from './user-notify.mjs';
 import {CardStore,readFirstPaths} from './card-store.mjs';
-import {appendLedger,readLedger} from './ledger.mjs';
+import {appendLedger,readLedger,readLinkedLedger} from './ledger.mjs';
+import {storageSnapshot} from './storage.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {automaticReviewCommand} from './automatic-review-command.mjs';
 import {DecisionStore} from './decisions.mjs';
@@ -190,6 +191,26 @@ function listWorks(store,flags){
   (!flags.open||UNFINISHED.has(w.status)));
 }
 
+// work show가 볼 것을 한 시점에서 읽는다: 업무, 후속 상태의 재료(inputs), 최근 통과 검수(review). 원장은 한 번만 훑는다.
+// 검수가 원장을 읽을 차례에 후속 상태의 재료를 먼저 읽는다. 그 한 번에 두 쪽이 고를 줄을 함께 받고, 각자 고르던 줄만 준다.
+// 원장을 못 읽으면 후속 상태는 모름으로 닫고, 검수 차례에 다시 읽어 같은 오류를 그대로 던진다(따로 읽던 때와 같다).
+// 원장이 10배면: 훑는 시간은 원장에 비례하되 한 번이다. 돌려받는 줄은 이 업무에 연결된 것과 인계뿐이다.
+function readForShow(store,home,key){
+ return storageSnapshot(home,()=>{
+  const work=store.get(key);
+  let inputs,read;
+  const review=latestPassReview(home,work,(home,forReview)=>{
+   const readLinked=(home,wanted)=>{
+    read??=readLinkedLedger(home,entry=>wanted(entry)||forReview(entry));
+    return {legacy:read.legacy,kept:read.kept.filter(({entry})=>wanted(entry))};
+   };
+   inputs=readOperationsFlowInputs(home,[work],{narrowLedger:true,readLinked});
+   return readLinked(home,forReview);
+  });
+  return {work,inputs,review};
+ });
+}
+
 // 되돌릴 수 없는 줄을 한꺼번에 쓰는 명령이라 인자를 엄격히 받는다. --apply는 값 없는 옵션이라 `--apply false`는
 // "적용 + 남는 인자 false"로 풀리고, 업무 키를 붙이면 그 업무만 닫는 줄 알고 전체를 닫게 된다. 둘 다 거절한다.
 function backfillClose(args,flags,{home,by}){
@@ -212,8 +233,8 @@ function workCommandInner(args,flags,context){
    followup:(({executions,...summary})=>summary)(summaries.get(key).followup),timing:summaries.get(key).timing}));
  }
  if(action==='show'){
-  const work=store.get(key),summary=operationsFlowSummaries(home,[work],{narrowLedger:true}).get(key);
-  return {...work,...summary,latestPassReviewSha:latestPassReview(home,work)};
+  const {work,inputs,review}=readForShow(store,home,key);
+  return {...work,...operationsFlowSummaries(home,[work],{inputs}).get(key),latestPassReviewSha:review};
  }
  if(action==='backfill-close')return backfillClose(args,flags,context);
  // 자유 세션(solo)은 업무 책임자·실행 담당이 될 수 없다(solo-guard.mjs). 책임자(--owner)는 저장소(work-store.mjs)가 쓰기 전에 막는다.

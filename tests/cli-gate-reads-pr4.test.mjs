@@ -12,9 +12,11 @@ import {DatabaseSync, StatementSync} from 'node:sqlite';
 import {appendStream, createDatabase, storagePath, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLastAutopilotEvent, readLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
+import {DecisionStore} from '../src/decisions.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {workCommand} from '../src/work-command.mjs';
 import {judgeWork, latestPassReview, loadCenter, mergeCheck, reviewsFromCenter} from '../src/merge-check.mjs';
+import {operationsFlowSummaries} from '../src/operations-flow.mjs';
 import {mergeGate} from '../src/merge-gate.mjs';
 import {DISMISSED_RESULT, appendDismissal} from '../src/review-dismissal.mjs';
 import {POLICY_FILE, setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
@@ -61,12 +63,12 @@ function fixture() {
     {revision: store.get(WORK).revision, by: OWNER, note: '연결'});
   const send = (key, role, more = {}) =>
     say({kind: 'send', role, taskId: key, executionKey: key, digest: 'd', ...more});
-  const open = (id, role, {repo = 'repo', deliver = true, linked = true} = {}) => {
+  const open = (id, role, {repo = 'repo', deliver = true, linked = true, step = 'review'} = {}) => {
     const key = `${repo}/${id}`;
     cards.create({repo, id, repoPath: home, body: `# ${id}`});
     cards.update(key, {status: 'assigned', scope: '범위', board: 'p', role, rallyId: 'w', rallyTitle: '업무',
-      rallyRound: '1', rallyStep: 'review'}, {revision: 1, note: '발령'});
-    if (linked) link(key);
+      rallyRound: '1', rallyStep: step}, {revision: 1, note: '발령'});
+    if (linked) link(key, step);
     if (deliver) send(key, role);
     return key;
   };
@@ -352,6 +354,124 @@ for (const [name, damage] of Object.entries(damages)) {
     assert.throws(() => gate(f), same);
   });
 }
+
+// ── work show ──
+const show = f => workCommand(['show', WORK], {}, {home: f.home});
+// 바꾸기 전 계산: 후속 상태와 최근 통과 검수가 원장을 따로 훑는다.
+function twoScans(f) {
+  const work = f.work(), summary = operationsFlowSummaries(f.home, [work], {narrowLedger: true}).get(WORK);
+  return {...work, ...summary, latestPassReviewSha: latestPassReview(f.home, work)};
+}
+// 찍히는 글자 그대로 견준다. 지금 시각으로 세는 elapsedMs 한 칸만 0으로 맞추고, 거절이면 그 문구를 견준다.
+function printed(run) {
+  let shown;
+  try { shown = run(); } catch (error) { return `거절: ${error.message}`; }
+  return JSON.stringify({...shown, timing: {...shown.timing, elapsedMs: 0}});
+}
+const done = (f, taskId, role = 'rv-a', more = {}) => f.say({kind: 'done', role, taskId, result: 'ok', ...more});
+const passed = f => done(f, f.review('r1', 'rv-a', 'pass', A));
+const handover = more => ({kind: 'handover', phase: 'transferred', handoverId: 'h1', ...more});
+// 이름: [기록 만들기, 최근 통과 검수의 실행, 후속 상태, 지금 책임 감독]
+const shownWorks = {
+  '실행 없음': [() => {}, null, 'unspecified', OWNER],
+  '검수 없음': [f => done(f, f.open('i1', 'wk', {step: 'implementation'}), 'wk'), null, 'review', OWNER],
+  '통과한 검수': [passed, 'repo/r1', 'confirm', OWNER],
+  '다시 발령해 낡은 통과': [f => { passed(f); f.send('repo/r1', 'rv-a'); }, null, 'unspecified', OWNER],
+  '통과 뒤의 changes': [f => { passed(f); done(f, f.review('r2', 'rv-b', 'changes', A), 'rv-b'); },
+    'repo/r1', 'fix', OWNER],
+  '짧은 ID로 적힌 완료·감시 호출': [f => {
+    f.review('r1', 'rv-a', 'pass', A); done(f, 'r1');
+    f.say({kind: 'watch-ai-call', role: 'watch-ai', taskId: 'r1'});
+  }, 'repo/r1', 'confirm', OWNER],
+  '다른 저장소에도 있는 짧은 ID': [f => {
+    passed(f); f.cards.create({repo: 'other', id: 'r1', repoPath: f.home, body: '# 남의 카드'});
+    f.say({kind: 'send', role: 'rv-a', taskId: 'r1', digest: 'again'});
+  }, 'repo/r1', 'unknown', OWNER],
+  '책임 감독 인계': [f => { passed(f); f.say(handover({from: OWNER, to: 'p-후임'})); }, 'repo/r1', 'confirm', 'p-후임'],
+  '검수 실행 인계': [f => {
+    f.review('r1', 'rv-a', 'pass', A); f.say(handover({from: 'rv-a', to: 'rv-b', taskIds: ['r1']}));
+    done(f, 'repo/r1', 'rv-b');
+  }, 'repo/r1', 'confirm', OWNER],
+  '과거 원문의 발령·완료·감시 호출·인계': [f => {
+    for (const row of [{kind: 'send', role: 'rv-a', taskId: 'r1', by: OWNER},
+      {kind: 'done', role: 'rv-a', taskId: 'r1', result: 'ok', by: 'rv-a'},
+      {kind: 'watch-ai-call', role: 'watch-ai', taskId: 'repo/r1'},
+      handover({from: OWNER, to: 'p-후임'})]) appendStream(f.home, LEGACY, {t: at(0), ...row});
+    f.review('r1', 'rv-a', 'pass', A, {deliver: false});
+  }, 'repo/r1', 'confirm', 'p-후임'],
+  '과거 원문의 더 늦은 발령': [f => {
+    passed(f); appendStream(f.home, LEGACY, {kind: 'send', role: 'rv-old', taskId: 'repo/r1', by: OWNER, t: at(1e8)});
+  }, null, 'unspecified', OWNER],
+};
+for (const [name, [build, pass, state, owner]] of Object.entries(shownWorks)) {
+  test(`work show: 원장을 한 번만 훑고 따로 읽던 때와 글자까지 같은 JSON을 낸다 — ${name}`, t => {
+    const f = fixture();
+    build(f);
+    const seen = reads(t, () => show(f)), shown = seen.value;
+    assert.deepEqual([shown.latestPassReviewSha?.key ?? null, shown.followup.state, shown.effectiveOwner],
+      [pass, state, owner]);
+    assert.equal(printed(() => shown), printed(() => twoScans(f)));
+    assert.deepEqual(ledgerScans(reads(t, () => twoScans(f))), [2, 2, 2, 2], '따로 읽으면 두 번 훑는다');
+    assert.deepEqual(ledgerScans(seen), ONE_READ);
+  });
+}
+
+// 후속 상태만 못 읽는 손상. 후속 상태는 모름으로 닫고 최근 통과 검수는 그대로 나온다.
+const followupDamages = {
+  '과거 원문의 종류 없는 줄': home => appendStream(home, LEGACY, {t: at(0), note: '종류 없음'}),
+  '과거 원문의 null 줄': home => appendStream(home, LEGACY, null),
+  '무관한 카드의 현재값': home => tamper(home, db => db.prepare(
+    "UPDATE heads SET payload=json_set(payload,'$.revision',99) WHERE stream='cards/other/noise/events.jsonl'").run()),
+};
+for (const [name, damage] of Object.entries(followupDamages)) {
+  test(`work show: 후속 상태만 모름이 되는 손상도 따로 읽던 때와 같은 JSON을 낸다 — ${name}`, t => {
+    const f = fixture();
+    passed(f);
+    damage(f.home);
+    const seen = reads(t, () => show(f)), shown = seen.value;
+    assert.deepEqual([shown.latestPassReviewSha.key, shown.followup.state], ['repo/r1', 'unknown']);
+    assert.equal(printed(() => shown), printed(() => twoScans(f)));
+    assert.deepEqual(ledgerScans(seen), ONE_READ);
+  });
+}
+const showRefusals = [
+  ...Object.entries(damages).map(([name, damage]) => [name, f => damage(f.home)]),
+  ...Object.entries(badAddresses).map(([name, entry]) => [`무관한 줄의 주소 ${name}`, f => f.say(entry)]),
+  ['연결된 완료의 실행 주소가 숫자', f => done(f, 'r1', 'rv-a', {executionKey: 42})],
+  ['깨진 JSON', f => { dropIndexes(f.home); rawRow(f.home, SYSTEM, '{"kind":"watch-cycle"'); }],
+  ['카드 주소 모양', f => appendStream(f.home, 'cards/x/sub/r1/events.jsonl', {key: 'x/sub/r1', id: 'r1', revision: 1})],
+];
+for (const [name, damage] of showRefusals) {
+  test(`work show: 최근 통과 검수를 못 읽는 손상은 따로 읽던 때와 같은 문구로 거절한다 — ${name}`, () => {
+    const f = fixture();
+    passed(f);
+    damage(f);
+    const now = printed(() => show(f));
+    assert.match(now, /^거절: /);
+    assert.equal(now, printed(() => twoScans(f)));
+  });
+}
+
+test('work show: 읽는 사이에 다른 연결이 쓴 기록은 두 값 어느 쪽에도 섞이지 않고 다음 조회에 함께 보인다', t => {
+  // 과거 원문의 이 한 줄이 두 값을 모두 바꾼다: 통과가 낡고, 후속 상태는 확인 대기에서 발령 뒤로 돌아간다.
+  const late = JSON.stringify({kind: 'send', role: 'rv-old', taskId: 'repo/r1', by: OWNER, t: at(1e8)});
+  // 업무를 읽은 바로 뒤, 그리고 후속 상태의 마지막 읽기(결정) 바로 뒤에 끼어든다.
+  for (const [target, name] of [[WorkStore.prototype, 'get'], [DecisionStore.prototype, 'readList']]) {
+    const f = fixture(), original = target[name];
+    const values = () => { const s = show(f); return [s.latestPassReviewSha?.key ?? null, s.followup.state]; };
+    passed(f);
+    let calls = 0;
+    t.mock.method(target, name, function (...args) {
+      const value = original.apply(this, args);
+      if (++calls === 1) rawRow(f.home, LEGACY, late);
+      return value;
+    });
+    const during = values();
+    t.mock.restoreAll();
+    assert.deepEqual([calls, during], [1, ['repo/r1', 'confirm']], name);
+    assert.deepEqual(values(), [null, 'unspecified'], name);
+  }
+});
 
 // ── merge-gate ──
 const gateInput = (over = {}) => JSON.stringify({
