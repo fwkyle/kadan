@@ -234,13 +234,13 @@ test('--json 없는 열기 출력과 고르는 화면은 글자까지 그대로�
   const settings = {...SETTINGS, runners: {...SETTINGS.runners, broken: {}}};
   const picked = await run([], {}, {tty: true, input: '3\n2\n', last: bad, settings});
   assert.equal(picked.error, null);
-  // 번호를 묻는 줄은 readline이 제어 글자와 입력을 되비춰 Node 판마다 다를 수 있다. 그 구간만 빼고 글자까지 견준다.
-  const [before, after] = picked.screen.split(/\x1b\[1G[\s\S]*\r\n2\r\n/);
-  assert.equal(before, [`직전 선택(claude · model-x · low)은 지금 쓸 수 없습니다(${BLOCKED}). 다시 고르세요.`,
+  // readline은 TERM에 따라 커서 이동·지우기 글자를 내기도 하고(xterm) 안 내기도 한다(dumb). 그 글자만 지우고 화면 전체를 견준다.
+  const screen = picked.screen.replace(/\x1b\[\d*[GJ]/g, '');
+  assert.equal(screen, [`직전 선택(claude · model-x · low)은 지금 쓸 수 없습니다(${BLOCKED}). 다시 고르세요.`,
     '자유 세션을 열 실행기와 모델을 고르세요.', '', '즐겨찾기', '  1) plain · model-p',
     `\x1b[2m  2) claude · model-x · low (고를 수 없음: ${BLOCKED})\x1b[0m`, '', '실행기와 모델', '  3) claude · model-a',
-    '  4) plain · kimi/k3[1m]', 'broken: 모델 목록을 읽지 못해 뺐다(등록되지 않은 실행기: broken)', ''].join('\n'));
-  assert.equal(after, '\nclaude · model-a의 강도를 고르세요.\n  1) low\n  2) high\n\n번호: ');
+    '  4) plain · kimi/k3[1m]', 'broken: 모델 목록을 읽지 못해 뺐다(등록되지 않은 실행기: broken)', '',
+    '번호: 3\r', '2\r', '', 'claude · model-a의 강도를 고르세요.', '  1) low', '  2) high', '', '번호: '].join('\n'));
 });
 
 // ---- 실물 CLI ----
