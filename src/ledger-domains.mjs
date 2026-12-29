@@ -216,7 +216,9 @@ function sameCompletionAddress(done,mail,request) {
   const sameTask=done.taskId===mail.completionTaskId||
     key!==null&&[key,key.split('/').at(-1)].includes(mail.completionTaskId);
   // 완료·발령 모두 정식 주소 없이 저장됐으면 우편에도 없다. 해석이 완료에만 붙인 정식 주소를 다르다고 보지 않는다.
-  return sameTask&&(mail.executionKey===(done.executionKey??request.executionKey)||
+  // 저장(completionFor)은 문자열이 아닌 실행 주소를 우편에 적지 않는다. 여기서도 같은 값을 고른 뒤 없는 것으로 읽는다.
+  const address=done.executionKey??request.executionKey;
+  return sameTask&&(mail.executionKey===(typeof address==='string'?address:undefined)||
     key!==null&&mail.executionKey===undefined);
 }
 export function createTaskCompletionChecker(entries, saved = null) {
@@ -267,6 +269,7 @@ function completionFor(done,state,home) {
 // ID는 JSON 글자로 넘겨 저장값과 같은 길(json_extract)로 푼다. 그대로 넘기면 짝 없는 서로게이트(\uD800 등)가
 // U+FFFD로 바뀌어 저장값과 어긋난다.
 export function mailIdExists(db, mailId, before = null) {
+  if (typeof mailId !== 'string') return false;
   const earlier = before === null ? '' : " AND (stream='ledger.jsonl' OR seq<?)";
   const find = db.prepare(`SELECT 1 FROM events WHERE ${SEND_MAIL_ROWS}
     AND json_extract(payload,'$.mailId')=json_extract(?,'$')${earlier} LIMIT 1`);

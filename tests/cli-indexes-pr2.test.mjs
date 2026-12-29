@@ -18,6 +18,8 @@ import {appendLedger, readLedger, readRecoveryLedger, readSendLedgerNarrow, read
 import {rowsAffect} from '../src/ledger-delta.mjs';
 import {mailIdExists} from '../src/ledger-domains.mjs';
 import {verifyStorage} from '../src/storage-migration.mjs';
+import {CHECKPOINT_EVERY, withLedgerView} from '../src/ledger-view.mjs';
+import {metaGet} from '../src/ledger-view-store.mjs';
 import {withDashState} from '../src/dashboard-state-store.mjs';
 import {readMailboxViewPage} from '../src/mail-view.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -393,6 +395,20 @@ test('우편 저장은 특이한 글자의 ID도 정확히 구분해 겹친 것�
   });
   check(); dropIndexes(home); check();
 });
+// 우편 ID는 문자열뿐이다. JSON 글자로 견주므로 객체·배열은 같은 글자의 문자열 ID와 맞아 버리고, undefined는 SQLite가 던진다.
+test('우편 ID 조회에 문자열이 아닌 값을 직접 넘기면 던지지 않고 없다고 답한다(색인이 없어도 같다)', () => {
+  const {home} = filledHome(), saved = ['{"a":1}', '[1]', '1', 'true', 'null', 'undefined'];
+  for (const mailId of saved) appendLedger({kind: 'send', role: 'q', by: 'q2', mailId, digest: 'd', bytes: 1}, home);
+  const check = label => raw(home, db => {
+    for (const before of [null, Number.MAX_SAFE_INTEGER]) {
+      for (const id of saved) assert.equal(mailIdExists(db, id, before), true, `${label} 문자열 ${id}`);
+      for (const id of [undefined, null, 0, 1, true, false, {a: 1}, [1], {}, []]) {
+        assert.equal(mailIdExists(db, id, before), false, `${label} ${typeof id} ${JSON.stringify(id)}`);
+      }
+    }
+  });
+  check('색인 있음'); dropIndexes(home); check('색인 없음');
+});
 for (const [name, run] of Object.entries(writers)) {
   test(`${name}: 짝 없는 서로게이트 우편 ID가 겹쳐 끼면 거절하고, U+FFFD와는 구분한다(색인이 없어도 같다)`, t => {
     for (const [past, added, same] of [['\uD800', '\uD800', true], ['\uFFFD', '\uFFFD', true], ['\uD800', '\uFFFD', false],
@@ -424,4 +440,46 @@ test('새 줄끼리 우편 ID가 겹쳐도 거절하고, 무관한 우편 뒤의
   const {home} = filledHome(), version = storageVersion(home);
   appendStream(home, 'explain-ai.jsonl', {kind: 'explain-call'});
   assert.equal(judge(home, version), false);
+});
+
+// 색인을 되돌린 뒤 상주 프로세스를 하나씩 다시 띄우는 상황(TODO:KDN-TODO-811). 새 프로세스의 첫 열기가 만든 SHA-256 수로
+// 전체 대조(원장 행 수 이상)와 체크포인트 빠른 길(CHECKPOINT_EVERY 미만)을 가른다.
+function openInNewProcess(home) {
+  const code = `import crypto from 'node:crypto';
+import {syncBuiltinESMExports} from 'node:module';
+const create=crypto.createHash;let hashes=0;
+crypto.createHash=(...args)=>{hashes++;return create(...args);};
+syncBuiltinESMExports();
+const {withLedgerView}=await import(${moduleUrl('ledger-view.mjs')});
+const {metaGet}=await import(${moduleUrl('ledger-view-store.mjs')});
+console.log(JSON.stringify(withLedgerView(process.argv[1],
+  (db,info)=>({...info,sourceSchema:metaGet(db,'sourceSchema'),hashes}))));`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', code, home], {encoding: 'utf8'});
+  assert.equal(child.status, 0, child.stderr);
+  return JSON.parse(child.stdout);
+}
+test('색인을 지운 뒤 새 프로세스의 첫 열기는 재생 없이 스키마 확인값만 고치고, 다음 새 프로세스는 빠른 길로 돌아온다', () => {
+  const home = newHome(), rows = CHECKPOINT_EVERY * 2 + 500;
+  transaction(home, db => {
+    for (let i = 1; i <= rows; i++) {
+      appendRow(db, SYSTEM, {t: '2026-01-01T00:00:00.000Z', kind: 'watch-cycle', _ledgerOrder: i});
+    }
+  });
+  const saved = () => withLedgerView(home, (db, info) => ({...info, sourceSchema: metaGet(db, 'sourceSchema')}));
+  const built = saved(), schema = () => String(pragma(home, 'schema_version')), before = schema();
+  assert.deepEqual([built.rebuilt, built.position, built.sourceSchema], [true, rows, before]);
+  assert.deepEqual(indexNames(home), [MAIL_INDEX, KIND_INDEX], '지울 색인이 있다');
+  dropIndexes(home);
+  const after = schema();
+  assert.notEqual(after, before, '색인을 지우면 원본 스키마 번호가 바뀐다');
+  assert.equal(saved().sourceSchema, before, '떠 있던 프로세스는 확인값을 고치지 않는다');
+
+  const first = openInNewProcess(home), second = openInNewProcess(home);
+  for (const [label, opened] of [['첫째', first], ['둘째', second]]) {
+    assert.deepEqual([opened.rebuilt, opened.applied, opened.generation, opened.position, opened.sourceSchema],
+      [false, 0, built.generation, rows, after], `${label} 프로세스`);
+  }
+  assert.ok(first.hashes >= rows, `첫째는 전체를 대조한다: SHA ${first.hashes}회`);
+  assert.ok(second.hashes < CHECKPOINT_EVERY, `둘째는 마지막 체크포인트 뒤만 대조한다: SHA ${second.hashes}회`);
+  assert.deepEqual([indexNames(home), schema()], [[], after], '조회는 색인을 다시 만들지 않는다');
 });
