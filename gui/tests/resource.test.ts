@@ -229,6 +229,22 @@ test("재표시 간격 안이라도 끊기거나 실패한 조회는 탭을 다�
   await wait();
   assert.equal(count, 5, "제대로 받은 뒤에도 다시 읽었다");
 });
+test("재표시 간격 안이라도 시간 초과로 끝난 조회는 탭을 다시 볼 때 이어서 읽는다", async (t) => {
+  let count = 0;
+  const resource = new Resource(
+    () => (++count === 2 ? new Promise<number>(() => {}) : Promise.resolve(count)),
+    { pollMs: 0, staleMs: 0, deadlineMs: 15, resumeStaleMs: 600_000 },
+  );
+  t.after(resource.subscribe(() => {}));
+  await wait();
+  await resource.refresh(true); // 두 번째 조회는 답이 오지 않아 시간 초과로 끝난다.
+  assert.equal(resource.getSnapshot().timedOut, true);
+  assert.equal(resource.getSnapshot().data, 1);
+  resource.setVisible(false);
+  resource.setVisible(true);
+  await wait();
+  assert.equal(resource.getSnapshot().data, 3, "시간 초과로 끝난 조회를 다시 읽지 않았다");
+});
 test("구독 취소 후 살아난 요청도 새 요청과 섞이지 않는다", async (t) => {
   const old = deferred<number>();
   let count = 0;
