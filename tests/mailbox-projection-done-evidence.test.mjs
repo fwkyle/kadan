@@ -29,6 +29,7 @@ const viewLetters = (home, domain, cards = null) => withMailboxView(home, store 
   ? store.prepare(`${mailStateSelect} WHERE m.domain=? ORDER BY m.position`).all(store.scope)
     .map(row => storedMailLetter(store, row)) : [], {domain, cards});
 const stored = home => { const {legacy, ordered} = readLedgerState(home); return [...legacy, ...ordered]; };
+const completionsOf = rows => rows.filter(row => row.systemGenerated === 'task-completion');
 const LETTERS = {
   '원본 저장 사건': home => mailboxLetters(stored(home)),
   readLedger: home => mailboxLetters(readLedger(home)),
@@ -180,6 +181,53 @@ test('TODO-917 완료 우편에 다른 카드 주소가 적혀 있으면 카드�
   }
 });
 
+// ── 완료의 실행 주소가 문자열이 아님(TODO:KDN-TODO-848, 직접 API로만 생긴다) ──
+// 저장은 그런 실행 주소를 받되 완료 우편에는 적지 않는다. 답장 판정도 '없는 것'으로 읽어야 답이 온 질문이 답 대기로 남지 않는다.
+const KEYLESS = {'false': false, '0': 0, 'null': null, '없음': undefined};
+const SENT = {'없는': {taskId: 'x'}, 'null인': {taskId: 'x', executionKey: null},
+  'r/x인': {taskId: 'x', executionKey: 'r/x'}};
+for (const [name, executionKey] of Object.entries(KEYLESS)) {
+  for (const [sent, address] of Object.entries(SENT)) {
+    for (const warm of [false, true]) {
+      const how = warm ? ' (캐시에 이어 붙임)' : '';
+      test(`TODO-848 완료의 executionKey가 ${name}, 발령은 ${sent} 경우: 모든 읽기에서 answered${how}`, () => {
+        const events = [ask('A', address), finish('w1', {taskId: 'x', executionKey})];
+        const home = ledgerOf(events, {warmAt: warm ? 1 : null});
+        const [mail] = completionsOf(stored(home));
+        // 저장하는 줄은 그대로다: 완료가 false·0이면 발령의 주소도 적지 않는다.
+        const kept = executionKey == null && address.executionKey ? 'r/x' : undefined;
+        assert.deepEqual([mail.replyTo, mail.executionKey, Object.hasOwn(mail, 'executionKey')],
+          ['A', kept, kept !== undefined]);
+        assert.deepEqual(watched(home, ONE), bothWatched('answered'));
+        const expected = everywhere('answered');
+        // 카드 두 장이면 짧은 x가 모호하다: 감시 투영은 짧은 발령을 빼 두고, 짧은 완료로는 정식 발령을 닫지 않는다.
+        expected['조회 캐시(watch)'] = address.executionKey ? 'waiting' : undefined;
+        assert.deepEqual(statuses(home, 'A'), expected);
+        drop(home);
+      });
+    }
+  }
+}
+test('TODO-848 완료 우편에 저장이 적지 않을 실행 주소가 있으면 완료의 executionKey가 false·0이어도 답으로 보지 않는다', () => {
+  for (const executionKey of [false, 0]) for (const wrong of ['r/x', 's/x', false, 0, null, '']) {
+    const home = ledgerOf([], {old: [ask('A', {taskId: 'x'}),
+      {...finish('w1', {taskId: 'x', executionKey}), completionMailId: 'c'},
+      forgedReply('A', {mailId: 'c', completionTaskId: 'x', executionKey: wrong})]});
+    assert.equal(statuses(home, 'A')['원본 저장 사건'], 'waiting', JSON.stringify([executionKey, wrong]));
+    drop(home);
+  }
+});
+// 빈 글자는 문자열이라 이 규칙 밖이다. 지금 동작(카드로 해석하지 않은 읽기는 답 대기)을 그대로 고정한다.
+test('TODO-848 완료의 executionKey가 빈 글자인 완료의 판정은 그대로다', () => {
+  for (const address of [{taskId: 'x'}, {taskId: 'x', executionKey: 'r/x'}]) {
+    const home = ledgerOf([ask('A', address), finish('w1', {taskId: 'x', executionKey: ''})]);
+    assert.deepEqual(statuses(home, 'A'), {...everywhere('waiting'),
+      '조회 캐시(watch)': address.executionKey ? 'waiting' : undefined});
+    assert.deepEqual(watched(home, ONE), bothWatched('answered'));
+    drop(home);
+  }
+});
+
 // ── 인계 줄에 문자열이 아닌 작업 주소가 섞임(TODO-921) ──
 const ODD = [123, null, {}, ['r/x'], true];
 for (const [where, split] of [['새 원장', 0], ['과거 원장', 3]]) {
@@ -217,7 +265,6 @@ for (const [name, [taskIds, status]] of Object.entries(MOVED)) for (const warm o
   });
 }
 
-const completionsOf = rows => rows.filter(row => row.systemGenerated === 'task-completion');
 test('인계 뒤 다시 발령하지 않고 완료하면 두 번째 완료 우편은 없다', () => {
   const home = ledgerOf([...again('r/x'), finish()]);
   assert.equal(completionsOf(stored(home)).length, 1);

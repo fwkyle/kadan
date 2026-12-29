@@ -362,8 +362,9 @@ export function readHandoverLedger(home = ledgerHome()) {
 // {legacy,kept:[{order,entry}]}로 준다. wanted는 NARROW_META의 칸만 보고 판단해야 한다.
 export function readLinkedLedger(home, wanted) {
   if (storageMode(home) === 'none') return {legacy: [], kept: []};
-  // 완료 우편도 받는다: 연결 검사가 칸의 유무까지 본다.
-  const pick = value => value.systemGenerated !== undefined || wanted(value);
+  // 완료 우편도 받는다: 연결 검사가 칸의 유무까지 본다. 인계도 받는다: 완료 우편의 원발령을 다시 찾는 데 쓴다.
+  // 부르는 쪽이 고르지 않은 줄은 아래에서 뺀다.
+  const pick = value => value.systemGenerated !== undefined || value.kind === 'handover' || wanted(value);
   const {legacy, kept} = readNarrow(home, null, {...LINKED_NARROW, pick});
   return {legacy, kept: kept.filter(({entry}) => wanted(entry))};
 }

@@ -21,6 +21,7 @@ const T = '2026-01-01T00:00:00.000Z';
 const {tasks: TASKS, mail: MAIL, system: SYSTEM} = ledgerStreams;
 const LINK_BROKEN = '도메인 원장 완료 우편 연결 손상', LINK_ORPHAN = '도메인 원장 완료 사건 없는 우편';
 const linkedKinds = entry => ['handover', 'send', 'done'].includes(entry.kind);
+const withoutHandover = entry => ['send', 'done'].includes(entry.kind);
 const drop = home => fs.rmSync(home, {recursive: true, force: true});
 const quiet = () => {};
 const viewRows = home => {
@@ -37,6 +38,7 @@ const READS = {
   '전체 읽기': readLedger, '전체 우편함': readMailboxLedger, '전체 전송 길': readSendLedger,
   '좁은 우편함': readMailboxLedgerNarrow, '좁은 전송 길': readSendLedgerNarrow,
   '연결 줄 읽기': home => readLinkedLedger(home, linkedKinds),
+  '연결 줄 읽기(인계를 고르지 않음)': home => readLinkedLedger(home, withoutHandover),
   '증분 읽기': home => readLedgerStateIncremental(home, {log: quiet}),
   '조회 캐시': viewRows, '저장소 검사': verifyStorage,
 };
@@ -60,6 +62,8 @@ function assertReadable(home, where) {
   const linked = readLinkedLedger(home, linkedKinds);
   assert.deepEqual(linked.legacy, state.legacy, `${where}: 연결 줄의 과거 원문`);
   assert.deepEqual(linked.kept.map(({order, entry}) => ({...entry, _ledgerOrder: order})), state.ordered.filter(linkedKinds), `${where}: 연결 줄`);
+  assert.deepEqual(readLinkedLedger(home, withoutHandover), {legacy: linked.legacy,
+    kept: linked.kept.filter(({entry}) => withoutHandover(entry))}, `${where}: 인계를 고르지 않은 연결 줄`);
   // 답장 판정은 저장된 사건 전부를 기준으로 하고, 중복 완료를 접은 통합 조회와 좁은 우편함도 같은 답을 내야 한다.
   const stored = [...state.legacy, ...state.ordered], accepts = createTaskCompletionChecker(stored);
   const byId = new Map(stored.filter(entry => entry?.mailId && entry.kind === 'send').map(entry => [entry.mailId, entry]));
@@ -182,6 +186,24 @@ test('저장이 세는 줄(우편의 작업 주소·다른 역할의 완료·확
     for (const each of [home, clean, broken]) drop(each);
     resetIncremental();
   }
+});
+
+// ── 연결 줄 읽기가 인계를 고르지 않음(TODO:KDN-TODO-849) ──
+test('인계받은 역할이 완료한 정상 원장은 부르는 쪽이 인계를 고르지 않아도 받고, 돌려주는 줄에는 인계가 섞이지 않는다', () => {
+  const home = freshHome();
+  appendLedger(request, home);
+  appendLedger({t: T, kind: 'handover', phase: 'transferred', handoverId: 'h',
+    from: 'fixture-worker', to: 'fixture-next', taskIds: ['x']}, home);
+  appendLedger({...finish, role: 'fixture-next'}, home);
+  const [mail] = completionsOf(readStream(home, MAIL));
+  assert.equal(mail?.replyTo, 'request', '인계를 세어야만 원발령을 찾는 완료다');
+  const read = wanted => readLinkedLedger(home, wanted).kept.map(({order, entry}) => [order, entry.kind]);
+  assert.deepEqual(read(linkedKinds), [[1, 'send'], [2, 'handover'], [3, 'done'], [4, 'send']]);
+  assert.deepEqual(read(withoutHandover), [[1, 'send'], [3, 'done'], [4, 'send']]);
+  assert.deepEqual(read(entry => entry.kind === 'done'), [[3, 'done']]);
+  assert.deepEqual(read(() => false), []);
+  assertReadable(home, '인계를 고르지 않음');
+  drop(home); resetIncremental();
 });
 
 // ── 시드를 고정한 무작위 원장 ──
