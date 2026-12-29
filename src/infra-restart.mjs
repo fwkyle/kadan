@@ -14,7 +14,8 @@ export const RESTART_STABLE_MS = 3_000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// deps: stop(target) · start(target) → 'started'|'restored'|'reused'|… · verify(target, sinceMs) → boolean · notify(message, opts) · record(entry) · lock(opts)
+// deps: stop(target) · start(target) → 'started'|'restored'|'reused'|… · verify(target, sinceMs) → 표식|null · notify(message, opts) · record(entry) · lock(opts)
+//   verify가 돌려주는 값: 살아 있는 프로세스의 표식, 살아 있지 않으면 null. 아직 모르면(답이 늦음) 던진다.
 //   leftovers(target)(선택) → 띄우지 못하게 막은 같은 이름 프로세스의 PID 목록. 있으면 실패 글에 싣고, 알림에 "자동으로 살아난다"를 붙이지 않는다.
 // byRole: 부른 역할 이름(역할 세션이면) 또는 null(사람). now: 시각 함수.
 // 반환 {ok, code, result, message}. 던지지 않는다. 재시도하지 않는다.
@@ -79,9 +80,15 @@ export async function restartInfra({ home, target, byRole = null, deps, now = Da
       try { first = await deps.verify(target, sinceMs); } catch { first = null; }
       if (first) {
         await sleep(stableMs);
-        let second = null;
-        try { second = await deps.verify(target, sinceMs); } catch { second = null; }
-        alive = Boolean(second) && String(first) === String(second);   // 같은 프로세스가 안정 구간 뒤에도 살아 있어야 한다
+        // 같은 프로세스가 안정 구간 뒤에도 살아 있어야 한다. 던진 것(예열로 답이 늦음)은 죽음이 아니라 아직 모름이라
+        // 남은 시간 동안 다시 본다. 없음(null)이나 다른 표식은 바로 실패다.
+        for (;;) {
+          let second = null, unknown = false;
+          try { second = await deps.verify(target, sinceMs); } catch { unknown = true; }
+          alive = Boolean(second) && String(first) === String(second);
+          if (!unknown || Date.now() >= deadline) break;
+          await sleep(pollMs);
+        }
         break;
       }
       if (Date.now() >= deadline) break;
