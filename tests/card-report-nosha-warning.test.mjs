@@ -1,4 +1,4 @@
-// Why: 커밋 SHA 없는 changes는 업무의 모든 PR 머지 판정을 막는데, 등록할 때 아무 말이 없어 검수자가 몰랐다(TODO:KDN-TODO-1024).
+// Why: 커밋 SHA 없는 changes는 업무의 PR 머지 판정을 막을 수 있는데, 등록할 때 아무 말이 없어 검수자가 몰랐다(TODO:KDN-TODO-1024).
 // 등록은 그대로 받고(반대 의견이 기록에서 빠지면 안 된다) stderr에만 알린다. 실제 CLI 프로세스로 stdout·stderr·종료 코드를 본다.
 // 문구는 2026-12-29에 정한 글자 그대로라 상수를 가져오지 않고 여기 다시 적는다.
 import './helpers/isolated-home.mjs';
@@ -10,9 +10,11 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
+import {WorkStore} from '../src/work-store.mjs';
+import {mergeCheck} from '../src/merge-check.mjs';
 
-const WARNING = "경고: 커밋 SHA 없이 changes를 등록했다 — 이 업무의 모든 PR 머지 판정이 '검수 SHA 없음'으로 막힌다. "
-  + '코드 검수라면 --sha <40자리 커밋>을 붙여 다시 등록하라\n';
+const WARNING = "경고: 커밋 SHA 없이 changes를 등록했다 — 이 업무의 PR 머지 판정이 '검수 SHA 없음'으로 막힐 수 있다. "
+  + '이 등록에는 SHA를 덧붙일 수 없다: 같은 검수자가 새 검수 실행에서 --sha <40자리 커밋>을 붙인 pass를 등록해야 풀린다\n';
 const badSha = text => `경고: --sha는 7~40자리 16진 커밋이어야 해서 기록하지 않았습니다 (${text})\n`;
 const SHA = 'a'.repeat(40), CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
 
@@ -40,7 +42,19 @@ function fixture() {
       cwd: os.tmpdir(), encoding: 'utf8', timeout: 20_000, input: ''});
     return {status: run.status, stderr: run.stderr, stdout: run.stdout};
   };
-  return {cards, create, lease, report};
+  // 업무에 연결한 검수 실행 하나를 그 담당에게 배정한다.
+  const works = new WorkStore(home), WORK = 'repo/w';
+  works.create({key: WORK, title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner: '감독', repoPath});
+  const review = (id, role) => {
+    const key = create(id);
+    cards.update(key, {status: 'assigned', scope: '범위', board: 'b', role, rallyId: 'r-' + id, rallyTitle: '묶음',
+      rallyRound: '1', rallyStep: 'review'}, {revision: cards.get(key).revision, by: '감독', note: '배정'});
+    works.change(WORK, 'link', {execution: key, phase: 'review', round: 1},
+      {revision: works.get(WORK).revision, by: '감독', note: '연결'});
+    return key;
+  };
+  const judge = head => mergeCheck(WORK, {head}, {home}).result;
+  return {cards, create, lease, report, review, judge};
 }
 
 test('SHA 없는 changes: 등록은 그대로 되고 stdout은 JSON, stderr에 정한 경고 한 줄이 나온다', () => {
@@ -80,4 +94,22 @@ test('등록이 실패하면 등록했다는 경고를 내지 않는다', () => 
   assert.notEqual(run.status, 0);
   assert.ok(!run.stderr.includes('커밋 SHA 없이 changes를 등록했다'), run.stderr);
   assert.equal(f.cards.get(key).result, undefined);
+});
+
+test('경고가 말하는 해소 경로: 같은 등록에는 SHA가 덧붙지 않고, 같은 검수자가 새 실행에서 --sha를 붙인 pass를 내야 풀린다', () => {
+  const f = fixture(), withSha = ['--sha', SHA];
+  assert.equal(f.report(f.review('x-1', '검수자-X'), 'pass', ...withSha).stderr, '');
+  assert.equal(f.judge(SHA), '같음');
+
+  const blocked = f.review('x-2', '검수자-X');
+  assert.deepEqual([f.report(blocked, 'changes').stderr, f.judge(SHA)], [WARNING, '검수 SHA 없음']);
+  const again = f.report(blocked, 'changes', ...withSha);
+  assert.deepEqual([again.status, again.stderr, f.cards.get(blocked).result.reviewedSha], [0, WARNING, null]);
+  assert.equal(f.judge(SHA), '검수 SHA 없음', '같은 실행에 다시 등록해도 그대로 막힌다');
+
+  assert.equal(f.report(f.review('y-1', '검수자-Y'), 'pass', ...withSha).stderr, '');
+  assert.equal(f.judge(SHA), '검수 SHA 없음', '다른 검수자의 pass로는 풀리지 않는다');
+
+  const solved = f.report(f.review('x-3', '검수자-X'), 'pass', ...withSha);
+  assert.deepEqual([solved.status, solved.stderr, f.judge(SHA)], [0, '', '같음']);
 });

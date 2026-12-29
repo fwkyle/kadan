@@ -9,8 +9,8 @@ import { readRecoveryLedger } from './ledger.mjs';
 import { taskIdentity } from './task-identity.mjs';
 
 // 문구는 2026-12-29에 정한 글자 그대로다.
-const CHANGES_WITHOUT_SHA="경고: 커밋 SHA 없이 changes를 등록했다 — 이 업무의 모든 PR 머지 판정이 '검수 SHA 없음'으로 막힌다. "
-  +'코드 검수라면 --sha <40자리 커밋>을 붙여 다시 등록하라\n';
+const CHANGES_WITHOUT_SHA="경고: 커밋 SHA 없이 changes를 등록했다 — 이 업무의 PR 머지 판정이 '검수 SHA 없음'으로 막힐 수 있다. "
+  +'이 등록에는 SHA를 덧붙일 수 없다: 같은 검수자가 새 검수 실행에서 --sha <40자리 커밋>을 붙인 pass를 등록해야 풀린다\n';
 
 // 카드의 지금 담당: 저장된 담당에 확정된 인계를 얹어 읽는다(카드 기록은 고치지 않는다).
 // addresses: 주소표용 카드 목록({key,id})을 주는 함수. 확정된 인계가 하나도 없으면 부르지 않는다.
