@@ -85,7 +85,7 @@ function closedToUserWorks({works, cards, waits, parents, env, now}) {
 
 // 지금 누군가 해야 할 일의 목록. 기다리는 것이 정당한 일(결정·사용자 차례·hold·대기 시각 등)은 처음부터 넣지 않는다.
 // offDuty(role): 비서·자유 세션·일부러 끈 역할·재운 역할. 그 역할의 실행은 업무 책임자의 일로 넘어간다.
-// 반환: {todos: [{id, repo, top, role, kind, at}], places}
+// 반환: {todos: [{id, repo, top, role, kind, at}], places, waitingRoles: 채팅 결정이나 맡은 실행이 답·hold를 기다리는 역할}
 export function collectTodos({parents, works, cards, letters, waits, roleWaits, now, env, offDuty, cardRole}) {
   const places = repoPlaces(parents, cards, cardRole);
   const excluded = waitingExcluder(waits, parents);
@@ -96,16 +96,17 @@ export function collectTodos({parents, works, cards, letters, waits, roleWaits, 
   const shut = work => Boolean(work) && (work.status !== 'open' || closed.has(work.key));
   const cardWaits = (card, role) => excluded(card.key, role) || excluded(card.id, role) || roleWaits.has(role);
   const todos = [], held = new Set(), taken = new Set(), assigned = new Set();
+  const waitingRoles = new Set(roleWaits);
   const add = (id, role, key, kind, at) => todos.push({id, role, kind, at: Date.parse(at), ...places.of(role, key)});
 
   for (const card of cards) {
     if (!['assigned', 'hold'].includes(card.status)) continue;
     const work = workOfCard.get(card.key), role = cardRole(card);
-    if (card.status === 'hold') { held.add(work?.key); continue; }
+    if (card.status === 'hold') { held.add(work?.key); waitingRoles.add(role); continue; }
     if (card.workType === 'coordination') continue;
     assigned.add(work?.key);
-    if (shut(work)) continue;
-    if (cardWaits(card, role)) { held.add(work?.key); continue; }
+    if (shut(work)) { waitingRoles.add(role); continue; }
+    if (cardWaits(card, role)) { held.add(work?.key); waitingRoles.add(role); continue; }
     if (offDuty(role)) continue;
     taken.add(work?.key);
     add(`card:${card.key}`, role, card.key, 'card', card.at);
@@ -142,7 +143,7 @@ export function collectTodos({parents, works, cards, letters, waits, roleWaits, 
     if (card?.status === 'done' || idle({card, work}, role)) continue;
     add(`mail:${letter.mailId}`, role, letter.workKey, 'mail', letter.t);
   }
-  return {todos, places};
+  return {todos, places, waitingRoles};
 }
 
 // 레포마다 "무엇이 움직였나"를 가르는 표지. 열린 업무·실행·우편만 담고 감시기가 만든 우편은 뺀다.
@@ -167,7 +168,9 @@ export function repoActivity({works, cards, letters, places, cardRole}) {
   for (const letter of letters) {
     if (letter.systemGenerated) continue;
     const place = places.ofRole(letter.currentRecipient ?? letter.role);
-    if (place) mark(place.repo, `m ${letter.mailId}`, letter.t);
+    // 우편을 읽거나 답한 것도 진행이다. 읽은 우편이 목록에서 빠지는 경우는 표지가 사라져 같은 결과가 된다.
+    const state = `${letter.read ? 1 : 0} ${letter.replyStatus ?? ''}`;
+    if (place) mark(place.repo, `m ${letter.mailId} ${state}`, letter.t);
   }
   return found;
 }

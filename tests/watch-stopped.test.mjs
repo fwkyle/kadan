@@ -442,6 +442,66 @@ test('쉬는 화면의 바닥글 숫자(남은 시간·ctx)만 바뀌는 것은 
   assert.equal(r.items()[0].reason, 'no-progress');
 });
 
+test('쉬는 화면의 바닥글 모양·업데이트 문구·자동 압축 안내는 활동이 아니고, 본문 출력과 도는 시계는 활동이다', () => {
+  const screen = ({left = '3h 6m left', extra = '', body = []} = {}) => auto.screen(auto.TOOL, auto.DONE, ...body, '',
+    auto.composer(' ', `${FOOT}${extra}\n  Opus 5.5 | effort:high | ${left} | ctx:25%`));
+  const notice = '⏺ Compacted while idle, before the prompt cache expired · turn off with "idleCompaction": false';
+  const same = {'남은 시간 모양': screen({left: '59m left'}),
+    '업데이트 문구': screen({extra: '      ✔ Update installed · /restart to apply'}),
+    '압축 안내': screen({body: [notice]}), '빈 줄이 붙은 압축 안내': screen({body: ['', notice]})};
+  const make = () => rig({...running('demo/exec-a', MAKER), screens: {[MAKER]: screen(), [BOSS]: IDLE}});
+  for (const [name, next] of Object.entries(same)) {
+    const before = make();
+    before.run(20);
+    before.data.screens[MAKER] = next;
+    assert.equal(before.run(10).length, 1, `${name}: 30분 시계가 이어진다`);
+    const after = make();
+    const [item] = after.run(31);
+    after.data.screens[MAKER] = next;
+    assert.equal(after.run(40)[0]?.id, item.id, `${name}: 열린 멈춤이 이어진다`);
+    assert.equal(after.sent.length, 1, name);
+  }
+  for (const [name, next] of [['본문 출력', screen({body: ['⏺ 새 출력']})], ['도는 시계', working(1)]]) {
+    const r = make();
+    assert.equal(r.run(31).length, 1);
+    r.data.screens[MAKER] = next;
+    assert.deepEqual(r.run(1), [], name);
+  }
+  const ticking = make();
+  assert.deepEqual(ticking.busy(MAKER, 60), []);
+});
+
+test('작업자가 일하는 동안 할 일 없는 감독·슈퍼감독이 한도·로그인·계정으로 막히면 role 멈춤이다', () => {
+  const make = (role, screen, extra = {}) =>
+    rig({...running('demo/exec-a', MAKER), screens: {[TOP]: IDLE, [BOSS]: IDLE, [role]: screen}, ...extra});
+  for (const role of [BOSS, TOP]) {
+    const stuck = [[limit(), 'usage-limit'], [LOGIN, 'login'], [ACCOUNT_A, 'account'], [TOKEN, 'account']];
+    for (const [screen, reason] of stuck) {
+      const r = make(role, screen);
+      assert.deepEqual(r.busy(MAKER, 30), [], `${role} ${reason} 30분 전`);
+      assert.deepEqual(r.busy(MAKER, 1).map(i => [i.kind, i.roles, i.reason]), [['role', [role], reason]]);
+      assert.equal(r.sent.length, 1);
+    }
+    for (const screen of [BROKEN, genericDialog()]) assert.deepEqual(make(role, screen).busy(MAKER, 60), []);
+  }
+  assert.deepEqual(rig({screens: {[TOP]: limit()}}).run(60), [], '할 일이 없는 레포는 세지 않는다');
+  assert.deepEqual(make(BOSS, limit(), {roleWaits: new Set([BOSS])}).busy(MAKER, 60), [], '채팅 결정을 기다리는 역할');
+  const held = make(CHECKER, limit());
+  held.data.cards = [...held.data.cards, card('demo/exec-h', CHECKER, {status: 'hold'})];
+  assert.deepEqual(held.busy(MAKER, 60), [], 'hold 실행만 맡은 역할');
+});
+
+test('일반 감독이 우편을 읽거나 답하면 진행이라 30분을 다시 센다', () => {
+  const base = letter('m1', BOSS, {replyStatus: 'waiting'});
+  for (const next of [[{...base, read: true}], [{...base, replyStatus: 'answered'}], []]) {
+    const r = rig({...running('demo/exec-a', MAKER), letters: [base], screens: {[MAKER]: IDLE, [BOSS]: IDLE}});
+    r.run(20);
+    r.data.letters = next;
+    assert.deepEqual(r.run(30), []);
+    assert.equal(r.run(1).length, 1);
+  }
+});
+
 test('못 읽은 순회: 코드 여섯 가지를 내고, 1~2회는 이월하고, 3회째에 problem을 채운다', () => {
   const breaks = [['sessions-unreadable', {errors: {sessions: '못 읽음'}}], ['ledger-unreadable', {letters: null}],
     ['cards-unreadable', {cards: null}], ['decisions-unreadable', {waits: null}],

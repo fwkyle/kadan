@@ -8,6 +8,7 @@
 // 사용자를 기다리는 일이 멈춤으로 나가고, 화면을 못 읽었다고 풀면 같은 멈춤이 새 멈춤으로 다시 울린다.
 import {createHash} from 'node:crypto';
 import {SECRETARY} from './mailbox.mjs';
+import {stableScreenText} from './idle-screen-clock.mjs';
 import {changeDigest, missedScreen} from './watch-roles.mjs';
 import {anyStopWordInBottom} from './watch-stop-phrases.mjs';
 import {statusProgress, workingClockText} from './watch-status-line.mjs';
@@ -47,13 +48,17 @@ function globalProblems(input, watched) {
   return found;
 }
 
+// 화면이 바뀌었는지 보는 지문. 쉬는 화면에서 저절로 바뀌는 바닥글·자동 압축 안내·숫자는 뺀다.
+// 안내 줄은 위에 빈 줄을 달고 나타나므로 빈 줄도 뺀다.
+const restingDigest = screen => changeDigest(stableScreenText(screen).replace(/\n(?:[^\S\n]*\n)+/gu, '\n'));
+
 // 역할 한 명의 지난 상태와 이번 화면을 비교한다. 반환값의 progressed는 "이번 순회에 움직였다"이다.
-function advanceRole(prev, seen, {now, delta, seed, recovering, timeZone}) {
+function advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZone}) {
   const screen = seen.screen, clockText = workingClockText(screen);
   const {status, moving} = statusProgress(screen, prev?.clockSec ?? null);
   const working = status?.kind === 'working' && !anyStopWordInBottom(screen);
   const running = moving || (working && (!prev || clockText !== prev.clockText));
-  const digest = seen.digest ?? changeDigest(screen);
+  const digest = restingDigest(screen);
   const found = running ? null : classifyScreen(screen, {recovering});
   // 감시기가 방금 이 창에 글을 넣었으면(absorb) 그 때문에 바뀐 글자는 활동이 아니다.
   const changed = Boolean(prev) && prev.digest !== digest && !prev.absorb;
@@ -63,7 +68,7 @@ function advanceRole(prev, seen, {now, delta, seed, recovering, timeZone}) {
     idleMs: progressed ? 0 : prev ? prev.idleMs + delta : now - seed, block: null};
   if (found) {
     const old = prev?.block;
-    const block = old ? {...old, ms: old.ms + delta} : {ms: now - seed, since: seed, reset: null};
+    const block = old ? {...old, ms: old.ms + delta} : {ms: now - blockSeed, since: blockSeed, reset: null};
     if (found.reason === 'usage-limit') {
       block.reset = pinReset(block.reset, findReset(screen, found.line, {now, base: block.since, timeZone}), now);
     }
@@ -167,7 +172,7 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
       const session = sessionOf(role);
       return solo(role) || sleepingSessions.has(session) || stoppedOnPurpose(session);
     };
-    const {todos, places} = collectTodos(
+    const {todos, places, waitingRoles} = collectTodos(
       {parents, works, cards, letters, waits, roleWaits, now, env, offDuty, cardRole});
     const activity = repoActivity({works, cards, letters, places, cardRole});
     const cold = !state.seeded;
@@ -178,6 +183,7 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
     for (const role of liveSessions ? parents.keys() : []) {
       if (!solo(role) && liveSessions.has(sessionOf(role))) live.add(role);
     }
+    const todoRoles = new Set(todos.map(todo => todo.role));
     for (const [session, seen] of watched) {
       const {role} = seen, prev = state.roles[role];
       if (missedScreen(seen)) {
@@ -186,8 +192,10 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
         continue;
       }
       const recovering = retrySessions.has(session) || resumedSessions.has(session);
-      const {next, progressed} = advanceRole(prev, seen,
-        {now, delta, seed: cold ? seeds.role(role) : now, recovering, timeZone});
+      const seed = cold ? seeds.role(role) : now;
+      // 자기 할 일이 없는 역할은 세션을 켠 시각밖에 모른다. 언제 막혔는지 알 수 없으니 처음 본 때부터 센다.
+      const blockSeed = todoRoles.has(role) ? seed : now;
+      const {next, progressed} = advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZone});
       if (progressed) moved.add(places.ofRole(role)?.repo);
       next.absorb = deliveredRecipients.has(role);
       roles[role] = next;
@@ -220,7 +228,8 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
       repos[repo] = {sign, since, idleMs};
       const previous = state.items.filter(item => item.repo === repo);
       const here = [...live].filter(role => places.ofRole(role)?.repo === repo);
-      const found = candidates({repo, list, here, missed, blind, idleMs, since, previous, progressed, mailAges, now});
+      const found = candidates(
+        {repo, list, here, missed, blind, idleMs, since, previous, progressed, mailAges, waitingRoles, now});
       const kept = found.carried.map(item => ({...item, sinceAlertMs: item.sinceAlertMs + delta, carried: true}));
       const rest = previous.filter(item => !found.carried.includes(item))
         .map(item => ({...item, stoppedMs: item.stoppedMs + delta, sinceAlertMs: item.sinceAlertMs + delta}));
@@ -241,7 +250,8 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
   }
 
   // 한 레포의 멈춤 후보. 레포 전체가 멈췄으면 하나, 다른 역할이 일하는 중이면 막힌 역할마다 하나다.
-  function candidates({repo, list, here, missed, blind, idleMs, since, previous, progressed, mailAges, now}) {
+  function candidates({repo, list, here, missed, blind, idleMs, since, previous, progressed, mailAges,
+    waitingRoles, now}) {
     const whole = previous.find(item => item.kind === 'repo');
     // 화면을 못 읽은 역할이 있으면 레포가 멈췄다고도 풀렸다고도 말하지 않는다. 다른 근거로 움직인 것이 보이면 푼다.
     if (blind && whole && !progressed) return {list: [], carried: previous};
@@ -259,7 +269,9 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
       // 이미 알린 멈춤에 들어 있던 역할은 막힌 지 30분이 안 됐어도 같은 멈춤이다(풀렸다가 새로 울리지 않게).
       const known = previous.some(item => item.kind === 'repo' ? item.roles.includes(role) : item.roles[0] === role);
       if (!block || busy.has(role) || (missed.has(role) && !known)) continue;
-      const long = owners.has(role) && (known || block.ms >= STOPPED_AFTER_MS);
+      // 한도·로그인·계정으로 막힌 역할은 자기 할 일이 없어도 곧 일을 받지 못한다. 결정이나 hold를 기다리는 역할은 뺀다.
+      const counts = owners.has(role) || (FROZEN_REASONS.has(block.reason) && !waitingRoles.has(role));
+      const long = counts && (known || block.ms >= STOPPED_AFTER_MS);
       if (stopped || long) note(role, block.reason, block.ms, block.since, block);
     }
     for (const todo of list) {
