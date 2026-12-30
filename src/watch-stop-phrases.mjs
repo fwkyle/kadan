@@ -430,13 +430,19 @@ export function agyQuotaLine(screen) {
   return lines[at].trim();
 }
 
+// 크레딧으로 계속 돈다는 경고(`■ Rate limit warning: weekly usage 100%, continuing with credits`)는 멈춤이 아니다(KDN-TODO-033). 덩어리 전체가
+// 이 경고 한 문장이고 `, continuing with … credits`로 끝날 때만 `rate limit` 낱말을 뺀다. 다른 말이 하나라도 더 있거나 실제 한도 낱말이 섞이면 그대로 알린다.
+const CREDIT_WARNING = /^[■✕×ⓘ]ratelimitwarning:(?!.*(?:429|toomanyrequests|exceeded)).*[,;.]continuing(?:with|on|using)\w*credits\.?$/u;
+const continuesOnCredits = (block) => CREDIT_WARNING.test(squeeze((block?.lines ?? []).join("")));
+
 // 현재 오류 덩어리 안의 목록 낱말: Map(줄 키 → 줄). 덩어리가 아니면 빈 Map.
 export function currentStopPhrases(screen) {
   const found = new Map();
   const collect = (block, signatures) => {
+    const warning = continuesOnCredits(block);
     for (const line of block?.lines ?? []) {
       signatures.lastIndex = 0;
-      for (const match of line.matchAll(signatures)) found.set(lineKey(match[0], line), line.trim());
+      for (const match of line.matchAll(signatures)) if (!(warning && /^rate limit$/iu.test(match[0]))) found.set(lineKey(match[0], line), line.trim());
     }
   };
   collect(currentErrorBlock(screen), WORKER_SIGNATURES);

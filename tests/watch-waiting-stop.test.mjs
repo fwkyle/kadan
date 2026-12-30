@@ -529,3 +529,41 @@ test('운영 읽기 경로: 감시 명령이 쓰는 원장·카드 읽기(지난
   for (const text of [made.key, WAIT_NOTE, CAPACITY, `발령 ${LEAD}`]) assert.ok(mails[0].message.includes(text), text);
   assert.deepEqual([keys, aiCalls.filter(([, role]) => role === WORKER)], [[], []]);
 });
+
+// ---- KDN-TODO-033: 크레딧으로 계속 돈다는 경고는 한도 멈춤이 아니다 ----
+const CREDIT_WARNING = '■ Rate limit warning: weekly usage 100%, continuing with credits';
+
+test('KDN-TODO-033: 크레딧으로 계속 진행한다는 경고 줄은 한도 경보·대기중정지·재개 입력이 모두 0건이다', async () => {
+  const warnings = [CREDIT_WARNING, `${CREDIT_WARNING}.`, CREDIT_WARNING.replace('100%', '99.5%'), CREDIT_WARNING.replace('weekly', '5-hour')];
+  for (const line of warnings) {
+    assert.equal(waitingStopScreen(errorScreen(line)), null, line);
+    assert.equal(screenDisconnects(errorScreen(line)).size, 0, line);
+  }
+  // 좁은 창에서 접힌 모양: 들여쓴 이어진 줄, 낱말 중간에서 잘린 줄.
+  for (const rows of [['■ Rate limit warning: weekly usage 100%, continuing with', '  credits'],
+    ['■ Rate limit warning: weekly usage 100%,', '  continuing with credits'], ['■ Rate limit warning: weekly usage 100%, contin', ' uing with credits']])
+    assert.equal(screenDisconnects(errorScreen(...rows)).size, 0, rows[1]);
+  for (const width of WIDTHS) assert.equal(screenDisconnects(wrap(errorScreen(CREDIT_WARNING), width)).size, 0, `${width}칸`);
+  for (const card of [waiting, running]) {
+    const r = await simulate({screen: () => errorScreen(CREDIT_WARNING), card: () => card, until: 4});
+    assert.deepEqual([r.alerts, r.keys, r.workerAI], [[], [], []], card.activity);
+  }
+});
+
+test('KDN-TODO-033: 진짜 한도 멈춤은 경고 낱말이 섞여도 하나도 빠지지 않는다', async () => {
+  const real = ['■ Rate limit exceeded', '■ Error: API rate limit reached', '■ rate limit reached, please try again later', '✕ Rate limit hit',
+    '■ 429 Too Many Requests', TERMINAL_429, "■ You've hit your usage limit. Try again at Nov 20th, 2026 3:00 PM.",
+    '■ Rate limit warning: weekly usage 100%', '■ Rate limit warning: weekly usage 100%, out of credits',
+    '■ Rate limit warning: weekly usage 100%, not continuing with credits', '■ Rate limit warning: weekly usage 100%, credits exhausted, stopped',
+    '■ Rate limit exceeded, continuing with credits', `${CREDIT_WARNING} failed`, '■ Rate limit warning: 429 Too Many Requests, continuing with credits'];
+  for (const line of real) {
+    assert.ok(waitingStopScreen(errorScreen(line)), line);
+    assert.ok(screenDisconnects(errorScreen(line)).size > 0, line);
+  }
+  // 경고 아래에 진짜 오류가 딸려 있거나 뒤이어 떴으면 그 오류로 알린다.
+  assert.ok(screenDisconnects(errorScreen(CREDIT_WARNING, '  429 Too Many Requests')).size > 0);
+  assert.ok(screenDisconnects(errorScreen(CREDIT_WARNING, '  rate limit reached')).size > 0);
+  assert.equal(waitingStopScreen(errorScreen(CREDIT_WARNING, '', '■ Rate limit exceeded'))?.line, '■ Rate limit exceeded');
+  const r = await simulate({screen: () => errorScreen('■ Rate limit exceeded'), card: () => running, until: 4});
+  assert.deepEqual(r.opened.map(e => e.alertKind), ['한도']);
+});
