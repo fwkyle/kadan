@@ -11,6 +11,7 @@ import {claudeLimitLine, isResumeStopLine} from '../src/claude-limit-line.mjs';
 import {currentStopPhrases, currentUsageLimit, phraseOfLine} from '../src/watch-stop-phrases.mjs';
 import {terminal429, USAGE_LIMIT_LINE} from '../src/watch-rate-limit.mjs';
 import {stableScreenText} from '../src/idle-screen-clock.mjs';
+import {withoutWorkingResumeStops} from '../src/watch-status-line.mjs';
 import {CLAUDE_RESPONSE_HEADS, doneMarkerOf, findDoneMarkers} from '../src/done-marker.mjs';
 import * as A from './fixtures/auto-continue-screens.mjs';
 import * as D from './fixtures/choice-dialog-screens.mjs';
@@ -32,12 +33,12 @@ function random(seed) {
 
 // 처음 보는 기호: 지금 쓰는 `∷`, 비슷한 점 기호, 도형·수학·기술·그림 기호, 글꼴 전용 자리, 아직 배정되지 않은 자리.
 const NEW_HEADS = ['∷', '∴', '∵', '⸬', '⁘', '⁙', '⁛', '※', '⁂', '◆', '◇', '★', '☆', '⬢', '⬣', '⧉', '⊙', '⊚', '⌁', '⏣', '⚑', '⚡', '☁', '⟡', '⌘',
-  '⛔', '🛑', '🔔', '⏰', '↻', '⚠', '⚠\uFE0F', '\uE0B0', '\u{F0E7}', '\u{1FAFF}', '\u{1F6DF}', '\u2E7F'];
+  '⛔', '🛑', '🔔', '⏰', '↻', '\uE0B0', '\u{F0E7}', '\u{1FAFF}', '\u{1F6DF}', '\u2E7F'];
 const RESPONSE_HEADS = ['⏺', '●'];
 // 뜻이 정해져 있어 알림 머리표로 보면 안 되는 기호: 입력·도구 출력·목록·표·인용·제목·울타리·회전 표시·오류 머리표·체크 칸·화살표·글자.
 const FIXED_HEADS = ['❯', '›', '>', '⎿', '•', '·', '-', '*', '+', '#', '|', '│', '└', '├', '┃', '▌', '▎', '`', '~', '"', "'", '“', '‘', '「', '(', '[', '{',
   '<', '$', '%', '&', '=', '/', '\\', '!', '?', ':', ';', ',', '.', '@', '^', '_', '—', '–', '…', '■', '✕', '×', '✖', 'ⓘ', 'ℹ', '✻', '✶', '✳', '✢', '✽',
-  '▸', '▶', '○', '☐', '☑', '☒', '✓', '✔', '◻', '◼', '→', '←', '➜', 'a', 'Z', '1', '가', '\u2460'];
+  '▸', '▶', '○', '☐', '☑', '☒', '✓', '✔', '◻', '◼', '→', '←', '➜', 'a', 'Z', '1', '가', '\u2460', '⚠', '⚠\uFE0F', '✗'];
 const GAPS = [' ', ' ', '  ', '\u00A0', '\t', '\u202F', '\u3000'];
 const DOTS = ['·', '•', '∙', '⋅', '‧', '|'];           // 점 꼴 구분자: 어느 머리표든 같은 알림이다
 const LOOSE = ['—', '–', '-', ':', '.', ';', ',', '('];  // 글에도 흔한 구분자: 응답과 헷갈리지 않는 새 머리표에서만 받는다
@@ -121,20 +122,28 @@ test('성질 1: 같은 멈춤을 다른 너비로 접어도 지문이 같다(같
 });
 
 test('성질 1: 사용 한도 화면도 머리표·따옴표·빈칸·줄바꿈이 달라도 같은 한도로 읽는다', t => {
-  const r = random(SEED + 2), seen = {상세줄접힘: 0, 배너짝: 0};
+  const r = random(SEED + 2), seen = {상세줄접힘: 0, 배너짝: 0, 배너짝_상세접힘: 0, 배너짝_새머리표상세: 0, 배너짝_다른구분점: 0, 제외_목록점접힘: 0};
   const failed = [];
   for (let n = 0; n < RUNS; n++) {
     const head = r.chance(0.7) ? r.pick(NEW_HEADS) : r.pick([...RESPONSE_HEADS, '✗']);
     const time = r.pick(['3pm', '10:30pm', '12:40am']), kind = r.pick(['5-hour', 'session', 'weekly', 'Fable', 'usage']);
-    const detail = `You${r.pick(QUOTES)}ve hit your ${kind} limit · resets ${time} (Asia/Seoul)`;
+    const dot = r.chance(0.5) ? '·' : r.pick(DOTS);
+    const detail = `You${r.pick(QUOTES)}ve hit your ${kind} limit ${dot} resets ${time} (Asia/Seoul)`;
+    const underTool = width => wrap(`⎿__${detail}`, width, '     ').map(row => row.replace('⎿__', '  ⎿  '));
     const width = r.pick([200, 80, 50, 40, 30]);
     let lines;
     if (r.chance(0.35)) { // 상세 줄 → 배너 → 입력창
       const banner = wrap(`${head} Usage limit reached · set to continue automatically at ${time}`, width);
-      lines = [`  ⎿  ${detail}`, '', ...banner, ''];
+      const fresh = r.chance(0.4), rows = fresh ? wrap(`${r.pick(NEW_HEADS)} ${detail}`, width) : underTool(width);
+      if (bulletRow(rows)) { seen.제외_목록점접힘++; continue; }
+      lines = [...rows, '', ...banner, ''];
       seen.배너짝++;
+      if (rows.length > 1) seen.배너짝_상세접힘++;
+      if (fresh) seen.배너짝_새머리표상세++;
+      if (dot !== '·') seen.배너짝_다른구분점++;
     } else {
-      const rows = r.chance(0.5) ? wrap(`  ⎿  ${detail}`.replace('  ⎿  ', '⎿__'), width, '     ').map(row => row.replace('⎿__', '  ⎿  ')) : wrap(`${head} ${detail}`, width);
+      const rows = r.chance(0.5) ? underTool(width) : wrap(`${head} ${detail}`, width);
+      if (bulletRow(rows)) { seen.제외_목록점접힘++; continue; }
       if (rows.length > 1) seen.상세줄접힘++;
       lines = [...(r.chance(0.5) ? ['❯ 계속', ''] : []), ...rows, ...(r.chance(0.5) ? ['     /upgrade or /usage-credits to finish what you’re working on.'] : []), ''];
     }
@@ -167,6 +176,15 @@ test('알려진 놓침: 한 줄 응답 바로 아래의 멈춤 줄과 터미널�
   }
 });
 
+test('일하는 표시: 멈춤 줄이 한 줄이든 접혔든 그 아래에 회전 표시가 있으면 지난 멈춤이라 경보에서 뺀다', () => {
+  const r = random(SEED + 8), spinner = '✻ Cogitating… (12s · esc to interrupt)';
+  for (const head of [...NEW_HEADS, ...RESPONSE_HEADS]) for (const width of [200, 60, 34, 24, 20]) {
+    const rows = wrap(`${head} Automatic continue stopped · your login changed or ended · send a prompt to continue`, width);
+    const left = foot => { const text = [...rows, '', ...composer(r, {foot})].join('\n'); return withoutWorkingResumeStops(text, currentStopPhrases(text)).size; };
+    assert.deepEqual([left([spinner]), left(['  Opus 5.6 · ctx 40%'])], [0, 1], rows.join('\n'));
+  }
+});
+
 // 멈춤 문구를 남의 글로 넣는 자리. 어느 것도 자동으로 글을 넣으면 안 된다.
 const QUOTED = {
   우편미리보기: (r, rows) => ['⏺ 대기 중이다.', '', '❯ watch → qa-boss', '', '  [감시sh 12:18] 끊김 kadan-qa-worker', ...rows.map(x => `  ${x}`), ...(r.chance(0.5) ? ['  할 일: 확인하라.'] : [])],
@@ -185,7 +203,12 @@ const QUOTED = {
   응답글이접힘: (r, rows) => ['⏺ 화면 끝에 남은 줄은 다음과 같다고 기록되어 있다', ...rows],
 };
 
-test('성질 2: 같은 문구가 남의 글(우편·들여쓰기·도구 출력·인용·울타리·지난 대화·접힌 입력) 안에 있으면 자동으로 글을 넣지 않는다', t => {
+// 새 머리표·뜻이 정해진 기호로 시작한 남의 글은 어느 판독기도 읽지 않는다. 자동 재개만 보면 경보·`refresh --nudge` 쪽 오탐을 놓친다.
+// (응답 머리표 `⏺`·`●`는 예전부터 들여쓴 줄도 경보로 읽어 자동 재개만 본다.)
+const readBy = text => [['자동 재개', autoContinueStop(text)], ['한도 줄', claudeLimitLine(text)], ['멈춤 경보', currentStopPhrases(text).size],
+  ['사용 한도', currentUsageLimit(text)]].filter(([, hit]) => hit).map(([name]) => name);
+
+test('성질 2: 같은 문구가 남의 글(우편·들여쓰기·도구 출력·인용·울타리·지난 대화·접힌 입력) 안에 있으면 자동으로 글을 넣지 않고 경보로도 읽지 않는다', t => {
   const r = random(SEED + 3), seen = {}, wrong = [];
   const kinds = Object.keys(QUOTED), total = RUNS * 2;
   for (let n = 0; n < total; n++) {
@@ -193,7 +216,19 @@ test('성질 2: 같은 문구가 남의 글(우편·들여쓰기·도구 출력�
     const {rows} = stopRows(r, head);
     const lines = [...QUOTED[kind](r, rows), ...Array(r.int(3)).fill(''), ...composer(r)];
     seen[kind] = (seen[kind] ?? 0) + 1;
-    if (autoContinueStop(lines.join('\n'))) wrong.push(`${kind} ${show(lines)}`);
+    const ownStop = kind === '턴끝줄아래';
+    // 응답 머리표와, 턴 끝 줄 위에서 목록 점으로 접힌 꼴(성질 1에서도 제외)은 자동 재개만 본다.
+    const resumeOnly = RESPONSE_HEADS.includes(head) || (ownStop && bulletRow(rows));
+    const read = readBy(lines.join('\n')).filter(name => name === '자동 재개' || !resumeOnly);
+    // 턴 끝 줄이 아래에 온 멈춤 줄은 남의 글이 아니라 Claude가 쓴 줄이다. 전부터 경보로는 읽고 글은 넣지 않는다.
+    const alarm = ownStop && !resumeOnly ? '한도 줄,멈춤 경보' : '';
+    if (alarm) seen.턴끝줄아래_경보 = (seen.턴끝줄아래_경보 ?? 0) + 1;
+    if (read.join() !== alarm) wrong.push(`${kind} ${read} ${show(lines)}`);
+  }
+  for (const head of FIXED_HEADS) for (const kind of kinds) {
+    const lines = [...QUOTED[kind](r, stopRows(r, head).rows), '', ...composer(r)], read = readBy(lines.join('\n'));
+    seen.정해진기호인용 = (seen.정해진기호인용 ?? 0) + 1;
+    if (read.length) wrong.push(`${kind} ${read} ${show(lines)}`);
   }
   // 입력창 안의 글과 뜻이 정해진 기호로 시작하는 줄.
   for (const typed of ['∷ Automatic continue stopped · your login changed', '이 줄을 설명해 줘']) {
@@ -203,9 +238,10 @@ test('성질 2: 같은 문구가 남의 글(우편·들여쓰기·도구 출력�
   for (const head of FIXED_HEADS) for (const gap of [' ', '  ', '\u00A0', '']) {
     const lines = [`${head}${gap}Automatic continue stopped · your login changed or ended · send a prompt to continue`, '', ...composer(r)];
     seen.뜻이정해진기호 = (seen.뜻이정해진기호 ?? 0) + 1;
-    if (autoContinueStop(lines.join('\n')) || isResumeStopLine(lines[0])) wrong.push(show(lines));
+    const read = readBy(lines.join('\n'));
+    if (read.length || isResumeStopLine(lines[0])) wrong.push(`${read} ${show(lines)}`);
   }
-  const count = Object.values(seen).reduce((a, b) => a + b, 2);
+  const count = Object.values(seen).reduce((a, b) => a + b, 2) - seen.턴끝줄아래_경보;
   t.diagnostic(`시드 ${SEED + 3} 음성 ${count}건 중 잘못 읽음 ${wrong.length} 자리별 ${JSON.stringify(seen)}`);
   assert.deepEqual(wrong.slice(0, 5), [], `${wrong.length}/${count}`);
 });
@@ -278,27 +314,34 @@ test('쉬는 화면·429: 새 기호로 시작하는 자동 압축 안내는 지
     const codex = line => `■ Exceeded retry limit, last status: 429 Too Many Requests\n${line}\n\n› \n`;
     assert.equal(terminal429(codex(''), 0)?.blocked, false);
     assert.equal(terminal429(codex(`${head} You've hit your usage limit.`), 0), null, head);
-    assert.equal(USAGE_LIMIT_LINE.test(`  ${head} You've hit your usage limit.`), head === '⚠', `들여쓴 ${head}`);
+    assert.equal(USAGE_LIMIT_LINE.test(`  ${head} You've hit your usage limit.`), false, `들여쓴 ${head}`);
   }
+  assert.equal(USAGE_LIMIT_LINE.test("  ⚠ You've hit your usage limit."), true, '예전부터 읽던 기호는 들여써도 읽는다');
 });
 
 test('성질 5: 아주 긴 줄에서도 걸리는 시간이 길이에 비례한다', t => {
   const pieces = {빈칸: ' ', 고정빈칸: '\u00A0', 구분점: '·', 섞임: ' ·', 글자: 'a', 낱말: 'Automatic ', 기호: '∷', 기호빈칸: '∷ '};
-  const heads = ['∷ ', '⏺ ', '∷ Automatic continue', '∷ Automatic continue stopped', "∷ You've hit your ", '  ⎿  You’ve hit your 5-hour limit · resets ', '∷ Usage limit reached', '∷ Login reached its time limit', ''];
+  const heads = ['∷ ', '⏺ ', '∷ Automatic continue', '∷ Automatic continue stopped', "∷ You've hit your ", '  ⎿  You’ve hit your 5-hour limit · resets ', '∷ Usage limit reached', '∷ Login reached its time limit',
+    '⚠ Usage limit reached · limit resets ', ''];
   const run = text => {
     const start = process.hrtime.bigint();
-    autoContinueStop(text); currentStopPhrases(text); claudeLimitLine(text); stableScreenText(text); terminal429(`■ 429 Too Many Requests\n${text}`, 0);
+    autoContinueStop(text); withoutWorkingResumeStops(text, currentStopPhrases(text)); claudeLimitLine(text); stableScreenText(text); terminal429(`■ 429 Too Many Requests\n${text}`, 0);
     return Number(process.hrtime.bigint() - start) / 1e6;
   };
   const best = text => Math.min(run(text), run(text), run(text));
   let worst = {ratio: 0}, longest = 0;
-  for (const head of heads) for (const [name, piece] of Object.entries(pieces)) {
-    const screen = size => `${head}${piece.repeat(Math.ceil(size / piece.length))}끝\n\n${A.composer()}`;
-    const small = best(screen(25_000)), large = best(screen(100_000));
+  for (const head of heads) for (const [name, piece] of Object.entries(pieces)) for (const end of ['끝', '·', '(']) {
+    const screen = size => `${head}${piece.repeat(Math.ceil(size / piece.length))}${end}\n\n${A.composer()}`;
+    // 제곱 시간이면 짧은 줄에서 먼저 걸러 시험이 몇 분씩 멈추지 않게 한다.
+    const [short, middle] = [best(screen(1_000)), best(screen(4_000))];
+    assert.ok(middle / Math.max(short, 1) < 10, `${head}+${name}+${end} ${short.toFixed(1)}→${middle.toFixed(1)}ms`);
+    let small = best(screen(25_000)), large = best(screen(100_000));
+    // 다른 일로 느려진 한 번에 속지 않게, 비율이 크면 다시 재서 가장 빠른 값을 쓴다.
+    for (let again = 0; again < 3 && large / Math.max(small, 1) > 6; again++) large = Math.min(large, best(screen(100_000)));
     longest = Math.max(longest, large);
     // 4배 길이: 비례하면 4배, 제곱이면 16배다. 아주 짧은 시간의 흔들림은 밑값 1ms로 누른다.
     const ratio = large / Math.max(small, 1);
-    if (ratio > worst.ratio) worst = {ratio, head, name, small, large};
+    if (ratio > worst.ratio) worst = {ratio, head, name: `${name}+${end}`, small, large};
   }
   // 접힌 줄이 아주 많은 화면(이어 붙이기)도 같다.
   const many = count => `${'∷ Automatic continue\n'.repeat(count)}${'  이어진 줄\n'.repeat(count)}\n${A.composer()}`;

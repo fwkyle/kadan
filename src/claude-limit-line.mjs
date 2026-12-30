@@ -17,10 +17,10 @@ export const CLAUDE_LIMIT_HEADS = [new RegExp(`^You${APOSTROPHE}ve\\s+hit\\s+you
 // 그래서 기호 목록이 아니라 모양으로 본다: 줄 첫 칸의 글자·숫자가 아닌 기호 하나 + 빈칸 + 아는 문구.
 // - 아는 문구가 바로 뒤에 올 때만 쓴다. 응답·완료 표시(`CLAUDE_RESPONSE_HEADS`)와 선택 창 판독에는 쓰지 않는다.
 // - 첫 칸에서만 받는다. 들여쓴 줄은 우편 미리보기·인용일 수 있다(예전부터 받던 기호의 들여쓰기 허용은 그대로다).
-// - 뜻이 정해진 기호는 뺀다: ASCII 전부, 응답 `⏺●`, 도구 출력 `⎿`, 오류 `■✕✖×ⓘℹ`, 목록 점, 고르는 칸·체크 표시, 회전 표시(별표 꼴),
+// - 뜻이 정해진 기호는 뺀다: ASCII 전부, 응답 `⏺●`, 도구 출력 `⎿`, 오류·경고 `■✕✖×✗⚠ⓘℹ`, 목록 점, 고르는 칸·체크 표시, 회전 표시(별표 꼴),
 //   화살표(되돌이 `↺↻`는 받는다), 표·인용 막대(선·블록 그림), 줄임표, 한중일 문장 부호·전각 글자.
 // - 글꼴 전용 자리와 Node가 아직 모르는 새 유니코드 자리도 받는다. 뒤에 그림·글자 모양 선택자가 붙어도 된다.
-const FIXED_MEANING = "\\x00-\\x7F⏺●⎿■✕✖×ⓘℹ·•‣‥…‧∙⋅▪▫◦○◉◌◍◎◯◻◼◽◾☐☑☒✓✔▶▷▸▹►▻⎯"
+const FIXED_MEANING = "\\x00-\\x7F⏺●⎿■✕✖×✗⚠ⓘℹ·•‣‥…‧∙⋅▪▫◦○◉◌◍◎◯◻◼◽◾☐☑☒✓✔▶▷▸▹►▻⎯"
   + "\\u2190-\\u21B9\\u21BC-\\u21FF\\u2500-\\u259F\\u2722-\\u274B\\u2794\\u2798-\\u27BE\\u3000-\\u303F・\\uFF00-\\uFFEF";
 export const NOTICE_HEAD = `(?![${FIXED_MEANING}])[\\p{S}\\p{Po}\\p{Co}\\p{Cn}][\\uFE0E\\uFE0F]?`;
 const NOTICE_ROW = new RegExp(`^${NOTICE_HEAD}\\s`, "u");
@@ -77,8 +77,10 @@ export const isClaudeTitleRule = (line) => {
 
 // Claude Code 2.1.334 실측 한도 바닥글 2줄 짝(빈 입력창 아래). 해제 시각은 앞뒤 빈칸을 빼고 40자까지다
 // (빈칸까지 세면 긴 빈칸에서 제곱 시간이 든다). 시각 자리에 빈칸만 둘 이상 있는 줄도 예전처럼 받는다.
-const CLAUDE_LIMIT_FOOTER = new RegExp("^\\s*⚠\\s+Usage limit reached\\s+·\\s+limit resets\\s+"
-  + "(?:[^\\s·()](?:[^·()]{0,38}[^\\s·()])?\\s*|(?<=\\s\\s))$", "u");
+// 감시기의 사용 한도 줄(USAGE_LIMIT_LINE)도 이 조각을 쓴다.
+export const LIMIT_FOOTER_ROW = "\\s*⚠\\s+Usage limit reached\\s+·\\s+limit resets\\s+"
+  + "(?:[^\\s·()](?:[^·()]{0,38}[^\\s·()])?\\s*|(?<=\\s\\s))$";
+const CLAUDE_LIMIT_FOOTER = new RegExp(`^${LIMIT_FOOTER_ROW}`, "u");
 const CLAUDE_CONTINUING_FOOTER = /^\s*Continuing automatically (?:at \S.{0,40}|shortly)\s*·\s*Esc to cancel\b/iu;
 // 말줄임표 앞 낱말이 둘 이상인 Claude 진행 줄: `✢ Compacting conversation… (12s · ↓ 0 tokens)`. 네 곳(이 파일, watch-status-line·
 // choice-dialog·watch-tool-timeout)이 한 낱말 식에 더해 같이 쓴다. 근거는 저장소 표본 한 줄(tests/supervisor-health.test.mjs)이고
@@ -139,11 +141,13 @@ export function joinNoticeRows(lines, at, { slash = false } = {}) {
 // lines[at]에서 시작하는 한도·멈춤 줄. 한 줄로 읽히면 그 줄 그대로, 문구 안에서 접혔으면 이어 붙인 한 줄을 준다.
 function limitHeadAt(lines, at) {
   const row = lines[at];
-  if (NOTICE_ROW.test(row) && !/^[✗⚠]\s/u.test(row) && !startsParagraph(lines, at)) return null;
+  if (NOTICE_ROW.test(row) && !startsParagraph(lines, at)) return null;
   const head = limitHeadOf(row);
   if (head) return { line: row.trim(), head, end: at };
   const joined = joinNoticeRows(lines, at, { slash: true });
-  const wrapped = joined && limitHeadOf(joined.line);
+  // 이어 붙이면 앞 빈칸이 사라진다. 들여쓴 멈춤 줄은 우편 미리보기·인용일 수 있어 잇지 않는다(들여쓴 `⎿` 한도 상세 줄은 잇는다).
+  const quotedStop = joined && /^\s/u.test(row) && isResumeStopLine(joined.line);
+  const wrapped = joined && !quotedStop && limitHeadOf(joined.line);
   return wrapped ? { line: joined.line, head: wrapped, end: joined.end } : null;
 }
 

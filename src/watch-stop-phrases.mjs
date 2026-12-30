@@ -153,7 +153,7 @@ function noticeEndingAt(lines, last) {
   }
   return last >= 0 ? whole(last, lines[last].trim()) : { line: "", at: last };
 }
-const INDENTED_NOTICE = new RegExp(`^\\s+(?![✗⚠]\\s)${NOTICE_HEAD}\\s`, "u");
+const INDENTED_NOTICE = new RegExp(`^\\s+${NOTICE_HEAD}\\s`, "u");
 function claudeLimitDetail(screen, found) {
   if (!CLAUDE_BANNER.test(found.line)) return found;
   const lines = screen.split("\n");
