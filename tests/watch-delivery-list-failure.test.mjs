@@ -127,11 +127,14 @@ async function queue({failures}) {
   return {enters, sent, queue: rows.filter(e => e.kind === 'queue-resume').map(e => [e.minute, e.action, e.reason ?? e.transition ?? null]),
     alerts: rows.filter(e => e.kind === 'alert').map(e => [e.minute, e.alertKind, Boolean(e.resolved)])};
 }
-test('입력 큐 재개: 전송 직전 목록 조회 실패는 취소 줄도 경보도 남기지 않고 다음 순회에 한 번 보낸다', async () => {
+test('입력 큐 재개: 전송 직전 목록 조회 실패는 취소 줄을 남기지 않고 다음 순회에 한 번 보낸다. 경보는 3회 이어질 때만 하나 연다', async () => {
   const steps = from => [[from, 'attempt', null], [from, 'sent', null], [from, 'transition', 'progress']];
   assert.deepEqual(await queue({failures: 0}), {enters: [0], sent: [], queue: steps(0), alerts: []});
   assert.deepEqual(await queue({failures: 1}), {enters: [1], sent: [], queue: steps(1), alerts: []});
-  assert.deepEqual(await queue({failures: 3}), {enters: [3], sent: [], queue: steps(3), alerts: []});
-  // 계속 실패하면 Enter 없이 기다리고, 그 창은 기존 '멈춤' 경보가 잡는다.
-  assert.deepEqual(await queue({failures: Infinity}), {enters: [], sent: [], queue: [], alerts: [[4, '멈춤', false]]});
+  assert.deepEqual(await queue({failures: 2}), {enters: [2], sent: [], queue: steps(2), alerts: []});
+  // 3회째(2분)에 입력큐 경보를 열고, 확인이 되면 Enter를 한 번 보내고 닫는다.
+  assert.deepEqual(await queue({failures: 3}), {enters: [3], sent: [], queue: steps(3),
+    alerts: [[2, '입력큐', false], [3, '입력큐', true]]});
+  // 계속 실패하면 Enter 없이 그 경보 하나를 열어 둔다. 같은 창에 '멈춤'을 겹쳐 올리지 않는다.
+  assert.deepEqual(await queue({failures: Infinity}), {enters: [], sent: [], queue: [], alerts: [[2, '입력큐', false]]});
 });

@@ -394,6 +394,35 @@ test('TODO-1142 시작 시각을 우편 때로 늦춰도, 우편보다 먼저 �
   assert.deepEqual(r.tick(91).status.items.map(item => item.resetsAt), [at(T0 + 30 * MIN)]);
 });
 
+test('TODO-1142 첫 화면에서 초기화 시각이 잘려 다음 순회에 처음 읽어도 같은 기준으로 읽는다', () => {
+  // 한국 시각 12:00에 시작, 12:30에 초기화, 13:00에 우편, 13:01에 처음 켠다. 첫 화면은 시각이 잘려 있다.
+  const open = store => rig({works: [work('demo/work-a', TOP, {status: 'hold'})], letters: [letter('m1', TOP, {t: at(T0 + HOUR)})],
+    screens: {[TOP]: limit('resets 12')}, ...(store ? {store} : {})});
+  const resets = r => r.items().map(item => [item.since, item.resetsAt]);
+  for (const restart of [false, true]) {
+    const r = open();
+    r.tick(61);
+    if (restart) r.restart();
+    r.data.screens[TOP] = limit('resets 12:30pm (Asia/Seoul)');
+    r.tick(1);
+    if (restart) r.restart();
+    r.run(28);
+    assert.deepEqual(resets(r), [[at(T0 + HOUR), at(T0 + 30 * MIN)]], `재시작 ${restart}`);
+  }
+  // 저장된 기준이 없거나(앞 판이 남긴 파일) 깨졌으면 상태를 버리지 않고 막힌 때를 기준으로 읽는다.
+  for (const broken of [undefined, null, 'x', 9e15]) {
+    const r = open();
+    r.tick(61);
+    const saved = r.store.load();
+    saved.roles[TOP].block.resetBase = broken;
+    r.store.save(saved);
+    r.restart();
+    r.data.screens[TOP] = limit('resets 12:30pm (Asia/Seoul)');
+    r.run(29);
+    assert.deepEqual(resets(r), [[at(T0 + HOUR), at(T0 + 24 * HOUR + 30 * MIN)]], String(broken));
+  }
+});
+
 test('레포 귀속: 대문자 업무 키와 최상위 감독을 한 레포로 묶고, 관계표 밖 업무만 키로 가른다', () => {
   const works = [work('Rottie/work-1', OTHER_BOSS), work('Rottie/work-2', '떠난-감독'), work('lost/work-3', '떠난-감독')];
   const r = rig({screens: {[OTHER_TOP]: IDLE}, works});

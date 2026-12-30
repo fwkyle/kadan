@@ -16,7 +16,7 @@ import {statusProgress, workingClockText} from './watch-status-line.mjs';
 import {classifyScreen, collectTodos, repoActivity, roleRecords, sessionOf} from './watch-stopped-judge.mjs';
 import {findReset, pinReset} from './watch-stopped-reset.mjs';
 import {itemText, noticeText} from './watch-stopped-text.mjs';
-import {fileStore, publicStatus, staleAfterSec, usableState, MAX_UNREADABLE_CARRY_CYCLES, REALERT_EVERY_MS,
+import {fileStore, isMoment, publicStatus, staleAfterSec, usableState, MAX_UNREADABLE_CARRY_CYCLES, REALERT_EVERY_MS,
   STOP_REASONS, STOPPED_AFTER_MS, STOPPED_VERSION, WAKE_GRACE_SEC} from './watch-stopped-store.mjs';
 
 export {MAX_UNREADABLE_CARRY_CYCLES, REALERT_EVERY_MS, staleAfterSec, STOPPED_AFTER_MS, WAKE_GRACE_SEC}
@@ -63,7 +63,8 @@ function firstMailAt(todos, role) {
 }
 
 // 역할 한 명의 지난 상태와 이번 화면을 비교한다. 반환값의 progressed는 "이번 순회에 움직였다"이다.
-// acted: 화면과 별개로 그 역할이 남긴 기록이 바뀌었다. resetBase: 처음 본 한도 줄의 날짜 없는 초기화 시각을 읽는 기준.
+// acted: 화면과 별개로 그 역할이 남긴 기록이 바뀌었다. resetBase: 날짜 없는 초기화 시각을 읽는 기준.
+// 막힌 때(since)와 다르면 block에 함께 적어 둔다: 첫 화면에서 시각이 잘려 다음 순회에 읽어도 기준이 같아야 한다.
 function advanceRole(prev, seen, {now, delta, seed, blockSeed, resetBase, recovering, timeZone, acted}) {
   const screen = seen.screen, clockText = workingClockText(screen);
   const {status, moving} = statusProgress(screen, prev?.clockSec ?? null);
@@ -79,9 +80,10 @@ function advanceRole(prev, seen, {now, delta, seed, blockSeed, resetBase, recove
     idleMs: progressed ? 0 : prev ? prev.idleMs + delta : now - seed, block: null};
   if (found) {
     const old = prev?.block;
-    const block = old ? {...old, ms: old.ms + delta} : {ms: now - blockSeed, since: blockSeed, reset: null};
+    const block = old ? {...old, ms: old.ms + delta} : {ms: now - blockSeed, since: blockSeed, reset: null,
+      ...(resetBase === blockSeed ? {} : {resetBase})};
     if (found.reason === 'usage-limit') {
-      const base = old ? block.since : resetBase;
+      const base = isMoment(block.resetBase) ? block.resetBase : block.since;
       block.reset = pinReset(block.reset, findReset(screen, found.line, {now, base, timeZone}), now);
     }
     next.block = {...block, reason: found.reason, detail: found.detail ?? null};
@@ -234,7 +236,7 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
       if (!row.block) continue;
       // paused: 지난 순회까지 세지 않았다. 풀린 순회도 0에서 시작해 기다린 시간이 섞이지 않게 한다.
       const paused = !blockCounts(role, row.block.reason);
-      if (paused || row.block.paused) row.block = {...row.block, ms: 0, since: now, paused};
+      if (paused || row.block.paused) row.block = {...row.block, ms: 0, since: now, resetBase: undefined, paused};
     }
     state.roles = roles;
 

@@ -212,6 +212,8 @@ async function watchRun({plan,failure=()=>new Error('capture failed'),cycles=6,e
   return {enters:enters.map(e=>e[0]),
     actions:records.filter(e=>e.kind==='queue-resume').map(e=>e.reason?`${e.action}:${e.reason}`:e.action),
     queue:records.filter(e=>e.kind==='alert'&&e.alertKind==='입력큐').map(e=>[e.cycle,e.resolved?'해소':'열림']),
+    // [순회, 열림·해소, 확인 실패 경보인가]
+    named:records.filter(e=>e.kind==='alert'&&e.alertKind==='입력큐').map(e=>[e.cycle,e.resolved?'해소':'열림',e.id.endsWith(':check')]),
     open:openKinds(records),prints,
     waits:records.filter(e=>e.kind==='alert'&&e.alertKind==='큐대기'&&!e.resolved).map(e=>e.cycle),
     mails:sent.filter(([,,m])=>m.includes('입력 큐 대기')).map(([c,to])=>[c,to]),
@@ -259,6 +261,44 @@ test('TODO-977 watch 순회: 확인 중 코드 예외는 오류 이름만 감시
   // 화면을 못 읽은 것('error')은 코드 예외가 아니라 이름을 적지 않는다.
   for(const recheck of FAILED)
     assert.deepEqual(lines(await watchRun({cycles:2,plan:()=>({screen:bannerScreen,recheck})})),[],JSON.stringify(recheck));
+});
+
+test('TODO-977 watch 순회: 확인이 한 번 되면 확인 실패 경보를 바로 닫고, 배너가 남은 실제 이유는 새 경보로 한 번 알린다',async()=>{
+  const moved=`다른 출력\n${bannerScreen}`,HELD='Enter 전달 뒤 진행 전환을 확인하지 못함',CHANGED='전송 직전 카드·세션·화면이 바뀜';
+  // 확인은 0~2번 순회에 실패하고 3번 순회에 된다. blind는 그 뒤 화면을 못 읽는 순회다.
+  for(const recheck of ['ledger','']) for(const blind of [null,'throw','']){
+    const at=c=>c<3?{screen:bannerScreen,recheck}:blind!==null&&(c===4||c===6)?{screen:blind}:null;
+    const both=[[2,'열림',true],[3,'해소',true],[3,'열림',false]],label=JSON.stringify([recheck,blind]);
+    const sorted=run=>run.named.toSorted((a,b)=>a[0]-b[0]||(a[1]==='해소'?-1:1));
+    // (가) Enter를 보냈는데 배너가 그대로다.
+    const held=await watchRun({cycles:8,plan:c=>at(c)??{screen:bannerScreen}});
+    assert.deepEqual([held.enters,sorted(held),held.mails],[[3],both,[[2,'boss'],[3,'boss']]],label);
+    // (나) 확인해 보니 화면이 바뀌어 있어 보내지 않았다.
+    const changed=await watchRun({cycles:8,plan:c=>at(c)??{screen:bannerScreen,...(c===3?{recheck:moved}:{})}});
+    assert.deepEqual([changed.enters,sorted(changed),changed.mails],[[],both,[[2,'boss'],[3,'boss']]],label);
+    for(const [run,reason] of [[held,HELD],[changed,CHANGED]]){
+      assert.ok(run.texts.some(m=>m.includes(reason)),`${label} ${reason}`);
+      assert.deepEqual(run.open.filter(kind=>kind==='입력큐'),['입력큐'],label);
+    }
+    // (다) Enter를 보내 배너가 사라졌다.
+    const clear=await watchRun({cycles:8,enter:()=>{healed_screen=idle;return {keyDelivery:'sent'};},
+      plan:c=>{if(c===0)healed_screen=bannerScreen;return at(c)??{screen:healed_screen};}});
+    assert.deepEqual([clear.enters,clear.named,clear.mails],[[3],both.slice(0,2),[[2,'boss']]],label);
+  }
+  // 확인 실패 경보가 열린 채 화면을 못 읽거나 감시기를 다시 켜도 그 경보 하나를 그대로 둔다.
+  const blind=await watchRun({cycles:7,plan:c=>c===3||c===5?{screen:''}:{screen:bannerScreen,recheck:''}});
+  assert.deepEqual([blind.named,blind.mails],[[[2,'열림',true]],[[2,'boss']]]);
+  const t=new Date(0).toISOString(),row={kind:'alert',id:`queue-resume:kadan-worker:${t}:1:repo/task:check`,alertKind:'입력큐',
+    level:'AMBER',role:'worker',session:'kadan-worker',recipient:'boss',delivered:true,t};
+  const resumed=await watchRun({cycles:5,before:[row],plan:c=>c===0?{screen:''}:{screen:bannerScreen,recheck:''}});
+  assert.deepEqual([resumed.named,resumed.mails,resumed.enters],[[],[],[]]);
+});
+
+test('TODO-977 다른 이유의 입력큐 경보가 이미 열려 있으면 확인이 이어서 실패해도 경보를 겹쳐 열지 않는다',async()=>{
+  // 0번 순회에 상태가 바뀌어 일반 경보가 열리고, 화면이 달라진 뒤로는 확인이 계속 실패한다.
+  const next=`새 출력\n${bannerScreen}`;
+  const run=await watchRun({cycles:7,plan:c=>c===0?{screen:bannerScreen,recheck:next}:{screen:next,recheck:''}});
+  assert.deepEqual([run.named,run.mails,run.enters],[[[0,'열림',false]],[[0,'boss']],[]]);
 });
 
 test('watch 순회: 입력큐 경보가 열린 채 화면을 못 읽은 순회에는 해소했다 다시 열지 않고, 실제로 풀리면 한 번 해소한다',async()=>{
@@ -384,12 +424,12 @@ test('TODO-977 오류 이름은 처음·바뀔 때·풀린 뒤 다시 날 때만
 
 test('못 읽은 순회에는 살아 있는 같은 세대·같은 실행의 열린 입력큐 경보만 잇는다',async()=>{
   const key='kadan-worker:start:1:task',open=(id,kind='입력큐')=>({id,kind,session:'kadan-worker'});
-  const mine=open(`queue-resume:${key}`);
+  const mine=open(`queue-resume:${key}`),check=open(`queue-resume:${key}:check`);
   const others=[open('queue-resume:kadan-worker:old:1:task'),open('queue-resume:kadan-worker:start:2:task'),
     open('queue-resume:kadan-worker:start:1:other'),open('queued:kadan-worker','큐대기')];
   // [화면, 살아 있음, 열린 경보, 이어질 경보]
   for(const [screen,alive,openAlerts,want] of [['',true,[mine,...others],[mine]],
-    [null,true,[mine],[mine]],['',true,others,[]],
+    [null,true,[mine],[mine]],['',true,[check,...others],[check]],[idle,true,[check],[]],['',true,others,[]],
     ['',true,[],[]],[null,false,[mine],[]],[idle,true,[mine],[]]]){
     const f=fixture();f.seen.screen=screen;f.seen.alive=alive;
     const q=new QueueResume(f.opts);

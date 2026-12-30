@@ -90,12 +90,14 @@ export class QueueResume {
       const emit = (action, more = {}) => this.record({kind:'queue-resume', by:'watch', key, role:seen.role, session, pid:seen.pid, at:now, action, ...more});
       // 배너가 떠 있는 동안은 경보 하나다. 지문을 id에 넣으면 배너가 남은 채 화면만 바뀌어도 새 경보 + 옛 경보 해소가
       // 주기마다 나갔다(2026-10-05 실측: 40초에 경보·해소 4쌍). 배너가 실제로 사라질 때 한 번 해소된다.
-      const alertOnce = reason => this.alerts.push({id:`queue-resume:${key}`, kind:'입력큐', level:'AMBER', role:seen.role, session, line:reason});
+      // 전송 직전 확인 실패만 id 끝에 ':check'를 붙인다. 확인이 되면 그 경보가 닫히고, 그래도 배너가 남은 이유는 새 경보로 간다.
+      const alertOnce = (reason, tail = '') => this.alerts.push({id:`queue-resume:${key}${tail}`, kind:'입력큐', level:'AMBER', role:seen.role, session, line:reason});
       // 배너가 사라진 것을 확인하지 못했으면 같은 세대·같은 실행의 열린 경보를 그대로 둔다. 빼면 해소로 닫혔다가 다음 순회에
       // 같은 경보가 감독에게 또 간다. 원장이 아니라 열린 경보로 본다: 보내지 않음·전달 실패는 배너가 사라진 기록이 없다.
       // 반환: 이어 둔 경보가 있는가.
       const keepOpen = () => {
-        const kept = openAlerts.filter(a => a.kind === '입력큐' && [exact, legacy].some(k => a.id === `queue-resume:${k}`));
+        const ids = [exact, legacy].flatMap(k => [`queue-resume:${k}`, `queue-resume:${k}:check`]);
+        const kept = openAlerts.filter(a => a.kind === '입력큐' && ids.includes(a.id));
         this.alerts.push(...kept);
         return kept.length > 0;
       };
@@ -151,7 +153,7 @@ export class QueueResume {
           failed.name = name;
         }
         this.failures.set(session, failed);
-        if (!keepOpen() && failed.count >= CHECK_FAILS) alertOnce(CHECK_FAILED);
+        if (!keepOpen() && failed.count >= CHECK_FAILS) alertOnce(CHECK_FAILED, ':check');
         continue;
       }
       if (!ready) {
