@@ -198,7 +198,8 @@ export function sendBriefWithHoldRetry({ send, session, floor, roleProfile, isCu
   const step = Math.max(1, canCheck ? pollMs : Math.ceil(budget / Math.max(1, maxRetries)));
   if (maxRetries > 0 && budget > 0) {
     warn(`첫 안내 보류(사람 최근 입력) — 보호 시간 ${Math.round(idleMs / 1000)}초가 지나면 다시 보낸다(최대 ${Math.ceil(budget / 1000)}초·${maxRetries}번). `
-      + "부른 쪽 시간 제한은 이보다 길어야 한다 — 끊기면 kadan read로 창을 보고 안내가 없을 때만 kadan send로 다시 보낸다");
+      + "부른 쪽 시간 제한은 이보다 길어야 한다 — 끊기면 전송 전에 멈춘 것이 확인될 때만 kadan send로 다시 보내고, "
+      + "불명확하면 다시 보내지 않는다(kadan read에 안 보여도 이미 갔을 수 있다)");
   }
   for (let retries = 0; retries < maxRetries;) {
     const left = deadline - now();
