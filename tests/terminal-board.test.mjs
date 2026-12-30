@@ -227,7 +227,7 @@ test("화면 읽기: 크기·커서·PID를 한 번에 읽고 세션이 없으�
 });
 
 // ---- 컨트롤러: 가짜 터미널·가짜 HTTP·가짜 tmux·가짜 시계 ----
-function harness({ alive = true, sendKeys, fetchJson } = {}) {
+function harness({ alive = true, sendKeys, fetchJson, panePid = () => "100" } = {}) {
   const timers = new Map();
   let nextId = 1, clock = 1_000_000;
   const flags = { gone: false, sessions: ["kadan-a", "kadan-b"] };
@@ -243,7 +243,7 @@ function harness({ alive = true, sendKeys, fetchJson } = {}) {
     }),
     toSession, local: () => [], listSessions: () => { if (flags.listError) throw flags.listError; return alive ? flags.sessions : []; },
     readScreen: (s) => { log.read.push(s); if (flags.gone) return null; return { lines: ["화면"], paneWidth: 80, paneHeight: 1, cursor: { x: 1, y: 0 }, pid: "100", dead: false }; },
-    panePid: (s) => { log.pid.push(s); return "100"; },
+    panePid: (s) => { log.pid.push(s); return panePid(s); },
     sendKeys: sendKeys ?? ((session, tokens, opts) => { log.send.push({ session, tokens, opts }); return { sent: 1 }; }),
     now: () => clock,
     schedule: (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; },
@@ -383,6 +383,19 @@ test("컨트롤러: 세션이 없는 줄은 포커스에 들어가지 않고, �
   assert.match(h.board.state.notice, /세션이 사라져 입력을 멈췄습니다/);
   h.board.onInput("a"); h.board.flush();
   assert.deepEqual(h.log.send, []);
+});
+
+test("컨트롤러: pane PID를 읽지 못하면(null) 목록에 머물며 한 줄 알리고, 이어 친 글자도 보내지 않는다", async () => {
+  const h = harness({ panePid: () => null });
+  await h.board.open();
+  h.board.onInput("\r");
+  assert.deepEqual(h.log.pid, ["kadan-a"], "살아 있는 줄이라 PID 조회까지는 간다");
+  assert.equal(h.board.state.focus, "list");
+  assert.equal(h.board.state.focusInfo, null);
+  assert.equal(h.board.state.notice, "kadan-a: pane PID를 읽지 못해 입력하지 않습니다");
+  h.board.onInput("abc"); h.board.flush();
+  assert.deepEqual(h.log.send, []);
+  assert.equal(h.log.closed, undefined);
 });
 
 test("board 코드는 새 세션·창·분할·크기 조절·붙기·종료 길이 없고 send-keys는 바닥 함수 한 곳에만 있다", () => {
