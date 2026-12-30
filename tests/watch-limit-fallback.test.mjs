@@ -253,7 +253,9 @@ const stampOf = minute => new Date(EPOCH + minute * 60_000).toISOString();
 // launch: 역할 → {value, ...시작 기록 칸}(기본은 claude opus). screens: 역할 → 한도 화면(기본 LIMIT_SCREEN).
 // heldUntil: 그 분 전까지는 감독 창에 사람이 입력 중이라 경보가 미뤄진다. restartAt: 그 분에 감시기를 껐다가 같은 원장으로 다시 띄운다.
 // dropRefresh: 새로고침 기록만 원장에 남지 못한 경우. rowDelayMs: 원장 행의 시각(t)이 순회 시각보다 늦게 찍히는 만큼. 실제 원장은 새로고침(at=순회 시각)보다 경보 행이 늦다.
-async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, screens = {}, heldUntil = 0, restartAt = null, rowDelayMs = 0, dropRefresh = false}) {
+// seed·atRestart: 시작할 때·다시 띄우기 직전에 원장에 더할 줄. holdCode(분): 그 분의 보류 사유(사유가 바뀌면 보류 줄이 한 번 더 남는다).
+async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, screens = {}, heldUntil = 0, restartAt = null, rowDelayMs = 0, dropRefresh = false,
+  seed = [], atRestart = [], holdCode = () => 'KADAN_HUMAN_ACTIVE'}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-limit-settings-')), file = settingsPath(home);
   const write = minute => { const text = settingsAt(minute); if (text != null) fs.writeFileSync(file, text); };
   const profiles = {'qa-worker': 'worker', 'qa-worker-2': 'worker', 'qa-boss': 'conductor', 'qa-top': 'super'};
@@ -264,7 +266,7 @@ async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, sc
   const workers = ['qa-worker', 'qa-worker-2'];
   const cards = workers.map((role, i) => ({id: `task-${i}`, key: `qa/task-${i}`, role, board: 'qa', status: 'assigned',
     workType: 'execution', activity: 'running', activityRole: role, activityAt: stampOf(0), at: stampOf(0)}));
-  const entries = [...starts, ...workers.map((role, i) => ({kind: 'send', role, session: `kadan-${role}`,
+  const entries = [...seed, ...starts, ...workers.map((role, i) => ({kind: 'send', role, session: `kadan-${role}`,
     taskId: `task-${i}`, executionKey: `qa/task-${i}`, by: 'qa-boss', t: stampOf(0)}))];
   let minute = 0;
   const reads = {}, refreshLookups = [], sent = [], heldTries = [], prints = [], records = [], readFile = fs.readFileSync;
@@ -275,7 +277,7 @@ async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, sc
       const original = list[method];
       list[method] = function (pred, ...rest) {
         let hit = false;
-        try { hit = pred({kind: 'ocx-refresh', at: EPOCH * 2}) && !pred({kind: 'alert', at: EPOCH * 2}); } catch { /* 다른 모양의 조회 */ }
+        try { const probe = {at: EPOCH * 2, t: new Date(0).toISOString()}; hit = pred({kind: 'ocx-refresh', ...probe}) && !pred({kind: 'alert', ...probe}); } catch { /* 다른 모양의 조회 */ }
         if (hit) refreshLookups.push(minute);
         return original.call(this, pred, ...rest);
       };
@@ -297,16 +299,16 @@ async function watchLimits(t, {limitFrom, settingsAt, until = 4, launch = {}, sc
         read: session => (minute >= (limitFrom[session.slice('kadan-'.length)] ?? Infinity)
           ? screens[session.slice('kadan-'.length)] ?? LIMIT_SCREEN : IDLE_SCREEN)},
       readEntries: () => [...entries], projectEntries: (list, held) => countLookups(taskIdentity(held).project([...list])), readCards: () => cards, readWorks: () => [],
-      alertHold: () => (holding() ? {code: 'KADAN_HUMAN_ACTIVE'} : null),
+      alertHold: () => (holding() ? {code: holdCode(minute)} : null),
       sendAlert: (role, message) => {
         if (!/한도/u.test(message) || /해소/u.test(message)) return;
         (holding() ? heldTries : sent).push({minute, role, message});
-        if (holding()) throw Object.assign(new Error('사람 입력 중'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent'});
+        if (holding()) throw Object.assign(new Error('사람 입력 중'), {code: holdCode(minute), delivery: 'not-sent'});
       },
       sendNudge: () => {}, record: e => { records.push(e); if (!(dropRefresh && e.kind === 'ocx-refresh')) entries.push({...e, t: new Date(EPOCH + minute * 60_000 + rowDelayMs).toISOString()}); },
       spawn: () => ({status: 0, stdout: ''}), print: line => prints.push(line),
       sleep: async () => { if (++minute >= stop) controller.abort(); else write(minute); }});
-    if (restartAt !== null) { await watchUntil(restartAt); write(minute); }
+    if (restartAt !== null) { await watchUntil(restartAt); entries.push(...atRestart); write(minute); }
     await watchUntil(until);
   } finally { spy.mock.restore(); }
   const about = (role, list = sent) => list.filter(s => s.message.includes(`한도 kadan-${role} `));
@@ -454,4 +456,45 @@ test('runWatch: 되살릴 ocx-refresh 기록이 없으면 외부 명령을 부�
   assert.equal(r.about('qa-worker').length, 1);
   assert.doesNotMatch(r.about('qa-worker')[0].message, /ocx|대체 후보/u);
   assert.equal(r.calls, 1);
+});
+
+// 되살릴 기록의 경계(PR 묶음 44 1차 검수 지적). 경보가 처음 뜬 순회는 1분이고 그 경보 행은 rowDelayMs만큼 늦게 찍힌다.
+const refreshRow = (minutes, weekly, name = 'qa-other') => ({kind: 'ocx-refresh', by: 'watch', provider: 'openai', outcome: 'ok', exitCode: 0,
+  usage: {weekly}, at: EPOCH + minutes * 60_000, t: stampOf(minutes), trigger: {role: name, session: `kadan-${name}`}});
+const restoredCase = async (t, weekly, extra) => {
+  const r = await withOcx(t, `echo "weekly: ${weekly}%"`, () => watchLimits(t, codexHeld({restartAt: 3, heldUntil: 5, until: 8, ...extra})));
+  const [delivered, ...rest] = r.about('qa-worker');
+  assert.deepEqual(rest, []);
+  return {calls: r.calls, held: r.records.filter(e => e.kind === 'alert' && e.held).length,
+    usage: delivered.message.match(/주간 \d+%/u)?.[0] ?? null, swap: delivered.message.includes('대체 후보 1번')};
+};
+
+test('runWatch: 다시 뜬 뒤 그 경보가 뜨기 훨씬 전의 기록은 같은 이름의 세션이 부른 것이어도 쓰지 않는다', async t => {
+  assert.deepEqual(await restoredCase(t, 3, {seed: [refreshRow(-60, 98, 'qa-worker')], dropRefresh: true}),
+    {calls: 1, held: 1, usage: null, swap: false});
+});
+
+test('runWatch: 다시 뜬 뒤 30분을 거의 채워 나눠 쓴 결과도 경보 행이 늦게 찍혔다고 버리지 않는다', async t => {
+  // 1분 순회 기준 29분 59초 전 결과. 4초와 기록된 최장 순회 130초만큼 늦은 경보 행.
+  for (const rowDelayMs of [4000, 130_000])
+    assert.deepEqual(await restoredCase(t, 3, {seed: [refreshRow(1 - 30 + 1 / 60, 98)], rowDelayMs}),
+      {calls: 0, held: 1, usage: '주간 98%', swap: true}, String(rowDelayMs));
+});
+
+test('runWatch: 다시 뜬 뒤 경보가 뜬 다음에 다른 역할이 받은 결과로 바뀌지 않는다', async t => {
+  assert.deepEqual(await restoredCase(t, 3, {restartAt: 33, heldUntil: 35, until: 38, atRestart: [refreshRow(32, 98)]}),
+    {calls: 1, held: 1, usage: '주간 3%', swap: false});
+});
+
+test('runWatch: 보류 사유가 바뀌어 보류 줄이 더 남아도 처음 뜬 때의 결과를 쓰고, 앞서 닫힌 같은 경보의 때는 보지 않는다', async t => {
+  const holdCode = minute => (minute < 34 ? 'KADAN_HUMAN_ACTIVE' : 'KADAN_HUMAN_ACTIVITY_UNKNOWN');
+  // 34분에 사유가 바뀌어 보류 줄이 하나 더 남고 40분에 다시 뜬다. 처음 결과는 그 줄에서 30분 넘게 앞이고, 32분에 다른 역할이 받은 결과는 그 줄보다 앞이다.
+  const later = {restartAt: 40, heldUntil: 42, until: 45, holdCode, atRestart: [refreshRow(32, 98)]};
+  const first = await restoredCase(t, 3, later);
+  assert.deepEqual(first, {calls: 1, held: 2, usage: '주간 3%', swap: false});
+  // 같은 id의 경보가 2시간 전에 떴다 닫혔다: 그때의 98%가 아니라 이번에 뜬 때의 3%다.
+  const {records} = await withOcx(t, 'echo "weekly: 3%"', () => watchLimits(t, codexHeld({restartAt: 3, heldUntil: 5, until: 8})));
+  const row = records.find(e => e.kind === 'alert' && e.held);
+  const closed = [refreshRow(-120, 98), {...row, t: stampOf(-119)}, {...row, held: undefined, resolved: true, t: stampOf(-118)}];
+  assert.deepEqual(await restoredCase(t, 3, {seed: closed}), {calls: 1, held: 1, usage: '주간 3%', swap: false});
 });

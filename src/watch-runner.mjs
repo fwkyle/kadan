@@ -117,6 +117,8 @@ export {
 const DECISION_UNREADABLE_CYCLES = 3;
 // 세션 목록도 같은 기준이다: 1~2순회는 관찰만 쉬고, 3순회째 이어지면 '모름' 경보 1회.
 const SESSIONS_UNREADABLE_CYCLES = 3;
+// 경보 행의 시각은 그 순회의 시작이 아니라 적은 때라 순회가 길면 그만큼 늦다. 기록된 가장 긴 순회 130초(2026-11-13)를 덮는 값.
+const ALERT_ROW_DELAY_MS = 3 * 60_000;
 
 // 원장·카드를 못 읽은 주기에도 실제로 판정하거나 메모리에서 그대로 다시 내는, 세션 없는 경보인가. 이 경보는 그 주기 판정을 따른다.
 // 여기 없는 종류는 판정하지 않은 것으로 보고 이월한다(모르면 닫지 않는 쪽). 새 경보를 읽기 실패 주기에도 판정하게 만들면 여기에 넣는다.
@@ -1410,18 +1412,19 @@ export async function runWatch({
         }catch{}
       }
       // 보류 중에 감시기가 다시 뜬 경보: 원장 경보 행에는 ocx 결과가 없어 이미 적힌 ocx-refresh 기록에서 되살린다.
-      // 새로고침 기록(at=순회 시각)은 그 경보 행보다 먼저 적히고, 30분 안의 앞 결과를 나눠 쓰기도 한다. 그래서 이 세션이 부른 기록이거나
-      // 마지막 경보 행의 30분 전 이후 기록 중 최신 1건을 쓴다. 없으면 줄 없이 나간다(외부 명령을 부르지 않는다).
-      // 원장이 10배여도 다시 뜬 뒤 경보마다 한 번, 그 경보 한 건과 새로고침 기록 수만큼만 읽는다.
+      // 처음 뜰 때 쓴 결과는 '이번에 열린 뒤 첫 경보 행'보다 먼저 적힌 마지막 기록이다. 보류 사유가 바뀌면 행이 더 쌓이므로 마지막 행을 쓰지 않는다.
+      // 그 기록이 나눠 쓰는 30분보다 오래됐으면 그때 쓴 결과가 아니다(기록이 남지 못한 경우). 없으면 줄 없이 나간다(외부 명령을 부르지 않는다).
+      // 원장이 10배여도 다시 뜬 뒤 경보마다 한 번, 그 경보 id의 행과 새로고침 기록 수만큼만 읽는다.
       const restoredOcx=(a,starts)=>{
         const basis=codexBasis(starts,a.role);
         if(!basis.target)return basis.reason==='not-codex'?null:{outcome:'skipped',reason:basis.reason};
         const handle=watchLedgerHandle(entries);
-        const shownAt=sinceMs(handle?handle.lastOf('alert',a.id):entries.findLast(e=>e?.kind==='alert'&&e.id===a.id));
-        const found=(handle?handle.kind(['ocx-refresh']):entries).findLast(e=>e?.kind==='ocx-refresh'
-          &&(e.trigger?.session===a.session||sinceMs(e)>=shownAt-OCX_REFRESH_INTERVAL_MS));
-        return found?{outcome:found.outcome,exitCode:found.exitCode??null,usage:found.usage??{},cached:true,
-          ageMs:Math.max(0,cycleAt-sinceMs(found))}:null;
+        const rows=(handle?handle.kind(['alert'],{key:a.id}):entries).filter(e=>e?.kind==='alert'&&e.id===a.id);
+        const openedAt=Date.parse(rows[rows.findLastIndex(e=>e.resolved)+1]?.t);
+        const found=(handle?handle.kind(['ocx-refresh']):entries).findLast(e=>e?.kind==='ocx-refresh'&&Date.parse(e.t)<=openedAt);
+        if(!found||!(openedAt-sinceMs(found)<OCX_REFRESH_INTERVAL_MS+ALERT_ROW_DELAY_MS))return null;
+        return {outcome:found.outcome,exitCode:found.exitCode??null,usage:found.usage??{},cached:true,
+          ageMs:Math.max(0,cycleAt-sinceMs(found))};
       };
       for(const a of [...roleAlerts,...(!observationError?rateLimitRetry.alerts??[]:[])]){
         const held=known.has(a.id)?pendingAlerts.get(a.id):null;
