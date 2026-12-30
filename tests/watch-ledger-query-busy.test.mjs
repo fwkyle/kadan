@@ -71,21 +71,13 @@ test('다른 프로세스가 조회 캐시를 되풀이해 여닫아도 손잡�
 
 test('조회 캐시가 잠깐 배타로 잠겨 있으면 풀릴 때까지 기다렸다 같은 답을 준다', async () => {
   const {home, handle} = fixture();
-  const {child, exited} = await startChild('hold', home, HOLD_MS);
-  try {
-    // 대조: 대기 없는 연결은 지금 실제로 잠금에 걸린다(잠금이 안 잡힌 채 통과하는 시험이 되지 않게).
-    const plain = new DatabaseSync(ledgerViewPath(home), {readOnly: true});
-    try { assert.throws(() => plain.prepare('SELECT count(*) FROM meta').get(), {errcode: 5}); }
-    finally { plain.close(); }
+  await whileLocked(home, ({release}) => {
+    release();
     assert.equal(handle.kind(['start']).length, ROWS);
-  } finally {
-    await exited;
-    child.kill('SIGKILL');
-  }
-  assert.equal((await exited).code, 0);
+  });
 });
 
-// 정기 대조(watch-sweep.mjs)의 조회 캐시 열기 두 자리(TODO:KDN-TODO-867). 잠금은 부모가 신호한 뒤에만 풀리기 시작한다.
+// 정기 대조(watch-sweep.mjs)의 조회 캐시 열기 두 자리(TODO:KDN-TODO-867).
 function sweepFixture() {
   const home = newHome();
   const cards = [{key: 'fixture/one', id: 'one', role: 'fixture-worker', status: 'assigned'}];
@@ -94,6 +86,7 @@ function sweepFixture() {
   return {home, reader, access: reader.sweepAccess};
 }
 
+// 잠금은 부모가 대조를 마치고 신호(release)한 뒤에만 풀리기 시작한다. 신호 바로 다음에 조회한다.
 async function whileLocked(home, run) {
   const signal = path.join(home, 'fixture-release');
   const {child, exited} = await startChild('hold', home, HOLD_MS, signal);
