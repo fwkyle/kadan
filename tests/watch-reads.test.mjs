@@ -1,6 +1,8 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {cycleReads} from '../src/watch-reads.mjs';
 import {QUEUE_BANNER} from '../src/watch-queue-resume.mjs';
 
@@ -27,6 +29,23 @@ test('읽기 실패는 저장하지 않고, 번호를 먼저 읽어 사이에 �
   // 읽는 도중 쓰기가 끼어 번호가 올라가도, 저장된 번호는 읽기 전 값이라 다음 호출이 다시 읽는다.
   const racing=cycleReads({readEntries:()=>{version++;return [++raw];},version:()=>version});
   racing.readEntries();racing.readEntries();assert.equal(racing.stats().entries,2);
+});
+
+test('감시기는 수집이 읽은 카드와 업무 목록을 같은 주기의 범위 계산에 다시 쓴다',()=>{
+  const child=fileURLToPath(new URL('./helpers/watch-cycle-reads-child.mjs',import.meta.url));
+  const result=spawnSync(process.execPath,[child],{env:process.env,encoding:'utf8',timeout:30000});
+  assert.equal(result.status,0,result.stderr);
+  const {quiet,again,written,damaged}=JSON.parse(result.stdout);
+  const same={entries:true,cards:['repo/a:draft'],works:['repo/w'],
+    scans:{cards:1,works:1},stats:{entries:1,cards:1,works:1,reused:2}};
+  assert.deepEqual(quiet,same);
+  assert.deepEqual(again,same,'다음 주기에는 새로 읽는다');
+  // 수집 뒤에 무엇이든 기록되면 다시 읽어 새 값을 본다.
+  assert.deepEqual(written,{...same,cards:['repo/a:ready'],
+    scans:{cards:2,works:2},stats:{entries:1,cards:2,works:2,reused:0}});
+  // 수집이 카드 읽기 실패를 삼켜도 그 실패는 남지 않는다. 범위 계산이 다시 읽어 같은 오류를 낸다.
+  assert.equal(damaged.entries,true);assert.match(damaged.cardError,/카드 이력 손상/);
+  assert.equal(damaged.cards,undefined);assert.deepEqual(damaged.works,['repo/w']);
 });
 
 async function runQueueCycles({cached,screenFor}) {
