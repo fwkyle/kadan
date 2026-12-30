@@ -160,18 +160,19 @@ export class WorkStore {
  // 원장·카드 전체를 보는 변경은 쓰기 잠금을 잡기 전에 읽어 둔다(read-ahead.mjs). 업무가 이미 바뀌었거나 이유가 없거나 끝난 업무라
  // 곧 거절될 요청이면 읽지 않아 예전처럼 바로 거절된다. 여기서 잘못 짚어도 결과는 같다: 검사와 판정은 잠금 안에서 하고,
  // 읽어 둔 것이 없으면 거기서 처음부터 읽는다.
- // 연결 변경은 카드가 검수로 보일 때만 원장을 읽어 둔다. 업무에만 검수로 연결된 드문 카드는 잠금 안에서 읽는다.
+ // 검수 연결을 없앨 수 있는 변경은 카드나 지금 연결이 검수로 보일 때만 원장을 읽어 둔다.
  #readAhead(key,action,fields,{revision,note}){
   const readers=createReadAhead(this.home);
   let work=null,names=READ_AHEAD[action];
   try{
-   if(leavesReview(action,fields)&&maybeReview(new CardStore(this.home).get(fields.execution,{body:false})))
-    names=['readEntries'];
-   if(names)work=this.get(key);
+   const leaving=leavesReview(action,fields);
+   if(names||leaving)work=this.get(key);
+   if(leaving&&maybeReview(new CardStore(this.home).get(fields.execution,{body:false}),
+    work.executions.find(x=>x.key===fields.execution)))names=['readEntries'];
   }catch{/* 잠금 안의 읽기가 같은 오류를 낸다 */}
   const refused=!work||Number(revision)!==work.revision||typeof note!=='string'||!note.trim()
    ||action!=='reopen'&&['done','cancelled'].includes(work.status);
-  if(!refused)readers.readAhead(names);
+  if(names&&!refused)readers.readAhead(names);
   return readers;
  }
  // 맡긴 검수를 업무에서 떼거나 다른 단계로 연결하면 막던 머지나 기각이 열린다(KDN-TODO-1147). 저장하기 전에 거절한다.

@@ -13,6 +13,10 @@ import {closeCardAfterDone} from '../src/card-command.mjs';
 import {indexCardsByKey, loadCenter, mergeCheck, reviewRoster} from '../src/merge-check.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {inferDispatchTask} from '../src/work-mail.mjs';
+import {guardedSend} from '../src/cli-guarded-send.mjs';
+import {mergeGate} from '../src/merge-gate.mjs';
+import {setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
+import {stage} from '../src/review-flow.mjs';
 import {A, B, HEAD, RALLY, SUP, WORK, X, cliRig, countReads, exactly, fixture, raced, typed}
   from './helpers/review-lock-fixture.mjs';
 import {hasTmux, until, IDLE} from './helpers/swap-rig.mjs';
@@ -378,6 +382,92 @@ test('재발령: 답장과 답을 기다리는 질문은 결과 뒤에도 발령
   assert.deepEqual([infer({expectReply: true}), infer({replyTo: 'm'})], [null, null]);
 });
 
+// 발령 검사 뒤 실제로 보내는 길(guardedSend). 창은 가짜다. onAlive·onSend: 보내기 전·보내는 도중에 끼는 일.
+const PID = '54321', SESSION = 'kadan-' + A;
+function sender(f, {onAlive = () => {}, onSend = () => {}} = {}) {
+  appendLedger({kind: 'start', role: A, session: SESSION, floor: 'tmux', panePid: PID, cmd: 'codex --model test-model'},
+    f.home);
+  const out = {sent: 0, rows: () => readLedger(f.home).filter(e => e.kind === 'send' && e.session === SESSION)};
+  const floor = {name: 'tmux', pid: () => PID, alive: () => { onAlive(); return true; },
+    send: () => { out.sent++; onSend(); return {}; }};
+  out.go = (key, {work = true} = {}) => guardedSend({floor, session: SESSION, role: A, taskId: key,
+    roleProfile: 'reviewer', recordedPid: PID, message: '검수하라', home: f.home,
+    env: {KADAN_HOME: f.home, KADAN_ROLE: SUP},
+    mailContext: {...(work ? {workKey: WORK} : {}), executionKey: key}});
+  return out;
+}
+const caught = act => { try { act(); } catch (error) { return error; } return null; };
+const PR = JSON.stringify({files: [{filename: 'src/a.mjs', status: 'modified'}],
+  requiredChecks: [{name: 'ci', state: 'SUCCESS', bucket: 'pass'}],
+  repo: {mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true},
+  pr: {url: 'https://github.com/acme/qa/pull/7', number: 7, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN', headRefOid: HEAD, baseRefName: 'main', changedFiles: 1}});
+
+// [결과가 등록된 때, 창에 보낸 횟수, 오류의 delivery(null이면 오류 없음)].
+for (const [when, sent, delivery] of [['before', 0, 'not-sent'], ['between', 0, 'not-sent'], ['delivery', 1, 'sent'],
+  ['after', 1, null]]) {
+  test(`재발령 경합: changes가 발령의 ${when}에 등록돼도 머지는 계속 막힌다`, t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.parse('2026-12-01T00:00:00Z')});
+    const f = fixture(), key = f.review('against');
+    agree(f);
+    setRepoPolicy(f.home, {repo: 'acme/qa', deployBranch: '없음', nightMerge: '허용', by: 'test', record: () => {}});
+    const report = () => { t.mock.timers.tick(100); f.report(key, 'changes'); t.mock.timers.tick(100); };
+    const at = name => () => { if (when === name) report(); };
+    const run = sender(f, {onAlive: at('between'), onSend: at('delivery')});
+    at('before')();
+    const error = caught(() => run.go(key));
+    at('after')();
+    assert.equal(run.sent, sent);
+    if (delivery === null) assert.equal(error, null);
+    else {
+      assert.equal(error.message, TEXT.resend(key, 'changes', `--work ${WORK}`, execute(f)));
+      assert.equal(error.delivery, delivery);
+    }
+    const rows = run.rows();
+    assert.equal(rows.length, sent);
+    if (when === 'delivery') {
+      // 전달 사실만 남는다: 발령 표시(taskId)가 없고, 정상 발령 줄에 없던 칸도 없다.
+      const g = fixture(), normal = g.review('against');
+      const known = Object.keys(sender(g).go(normal));
+      assert.deepEqual(['taskId', 'rawTaskId', 'dispatchId'].filter(name => name in rows[0]), []);
+      assert.deepEqual(Object.keys(rows[0]).filter(name => !known.includes(name) && name !== 't'), []);
+      assert.equal(rows[0].executionKey, key);
+    }
+    const {cards} = loadCenter(f.home).center;
+    assert.equal(stage(cards.find(c => c.key === key)).stale, false);
+    const gate = mergeGate(WORK, PR, {home: f.home, by: SUP, deps: {origin: () => 'acme/qa'}});
+    assert.deepEqual([gate.verdict, mergeCheck(WORK, {head: HEAD}, {home: f.home}).result],
+      ['reject', '같은 커밋 검수 changes']);
+  });
+}
+
+test('재발령 경합: 도중에 결과가 붙었는데 맡긴 검수인지 확인하지 못해도 발령으로 적지 않는다', () => {
+  const spoil = {
+    '원장 손상': f => appendStream(f.home, 'ledger.jsonl', {broken: true, raw: '{'}),
+    '업무 읽기 실패': f =>
+      appendStream(f.home, 'works/qa/bad/events.jsonl', {key: 'qa/bad', revision: 9, executions: [], mailRefs: []}),
+    '카드 이력 손상': (f, key) => appendStream(f.home, `cards/${key}/events.jsonl`, {key, revision: 99}),
+  };
+  for (const [name, act] of Object.entries(spoil)) for (const when of ['onAlive', 'onSend']) {
+    const f = fixture(), key = f.review('review');
+    const run = sender(f, {[when]: () => { f.report(key, 'exception'); act(f, key); }});
+    const error = caught(() => run.go(key));
+    assert.ok(error, `${name} ${when}`);
+    assert.deepEqual([run.sent, error.delivery], when === 'onAlive' ? [0, 'not-sent'] : [1, 'sent'], `${name} ${when}`);
+    const rows = run.rows();
+    assert.deepEqual([rows.length, rows.some(row => 'taskId' in row)], [run.sent, false], `${name} ${when}`);
+  }
+});
+
+test('재발령 경합: 비검수 카드는 도중에 결과가 붙어도 지금처럼 발령으로 적는다', () => {
+  for (const when of ['onAlive', 'onSend']) {
+    const f = fixture(), key = f.review('impl', {step: 'implementation', work: false});
+    const run = sender(f, {[when]: () => f.report(key, 'implemented')});
+    run.go(key, {work: false});
+    assert.deepEqual([run.sent, run.rows()[0].taskId], [1, 'impl'], when);
+  }
+});
+
 // ── 정상 마감 ──
 test('정상 마감: 결과가 있는 검수도 실행 확정과 함께 닫기, 업무 완료·취소의 카드 닫기가 된다', () => {
   for (const action of ['complete', 'cancel']) {
@@ -451,7 +541,52 @@ test('조회 횟수: 결과가 없는 발령 검사는 업무·원장을 더 읽
   const seen = look(open);
   assert.deepEqual([seen.works, seen.ledger], [0, 0]);
   assert.ok(!seen.sql.some(sql => /ledger|works/.test(sql)), seen.sql.join('\n'));
-  assert.equal(look(impl).ledger, 0);
+  // 검수였던 적이 없는 카드는 발령 때의 단계를 가리려고 원장의 발령 줄을 훑지 않는다.
+  const ordered = ({sql}) => sql.filter(text => text.includes('instr(payload,?)')).length;
+  const seenImpl = look(impl);
+  assert.deepEqual([seenImpl.ledger, ordered(seenImpl)], [0, 0]);
+  for (const fields of [{scope: '새 범위'}, {role: B}]) {
+    assert.equal(ordered(countReads(t, () => f.set(impl, fields))), 0, JSON.stringify(fields));
+  }
+  // 대조: 검수였던 적이 있고 연결·판정으로 가릴 수 없으면 훑는다.
+  const once = f.review('once', {at: 'reported', outcome: 'exception', work: false});
+  assert.equal(ordered(countReads(t, () => assert.throws(() => f.set(once, {scope: '새 범위'})))), 1);
+});
+
+test('조회 횟수: 결과가 없는 정상 발령은 보내기 직전과 기록 직전에 그 카드만 다시 본다', t => {
+  const f = fixture(), key = f.review('open'), run = sender(f);
+  const {works, ledger, sql} = countReads(t, () => run.go(key));
+  assert.deepEqual([run.sent, works, ledger], [1, 1, 1], '발령이 전부터 읽던 업무·원장 한 번씩뿐');
+  assert.equal(sql.filter(text => text.includes('instr(payload,?)')).length, 0);
+  // 보내는 도중 결과가 붙으면 원장을 한 번 더 읽는다. 기록하는 쓰기 잠금 안에서는 처음부터 다시 읽지 않는다.
+  // 시험이 끼워 넣은 결과 등록이 읽는 몫은 따로 세어 뺀다.
+  const late = f.review('late');
+  let reporting = null;
+  const racing = sender(f, {onSend: () => { reporting = countReads(t, () => f.report(late, 'changes')).ledger; }});
+  const racingReads = countReads(t, () => assert.throws(() => racing.go(late), /다시 발령할 수 없다/)).ledger;
+  assert.deepEqual([reporting, racingReads - reporting], [1, 2]);
+});
+
+test('조회 횟수: 업무에만 검수로 연결된 카드도 원장을 쓰기 잠금 밖에서 미리 읽는다', t => {
+  for (const [action, more] of [['unlink', {}], ['link', {phase: 'fix', round: 1}]]) {
+    for (const [at, refused] of [['sent', true], ['assigned', false]]) {
+      const f = fixture(), key = f.review('linked-only', {step: 'implementation', at});
+      const store = new WorkStore(f.home), {revision} = f.works.get(WORK);
+      const reads = {inside: null};
+      store.locked = fn => WorkStore.prototype.locked.call(store, () => {
+        let error = null, out;
+        reads.inside = countReads(t, () => { try { out = fn(); } catch (thrown) { error = thrown; } }).ledger;
+        if (error) throw error;
+        return out;
+      });
+      const {ledger} = countReads(t, () => {
+        const error = caught(() => store.change(WORK, action, {execution: key, ...more},
+          {revision, by: SUP, note: '미리 읽기'}));
+        assert.equal(Boolean(error), refused, `${action} ${at} ${error?.message}`);
+      });
+      assert.deepEqual([ledger, reads.inside], [1, 0], `${action} ${at}`);
+    }
+  }
 });
 
 // ── 거절 문구의 명령을 그대로 친다 ──

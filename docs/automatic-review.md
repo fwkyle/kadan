@@ -119,6 +119,8 @@ kadan work auto-report repo/work-id --execution repo/exec-현재UUID \
 기록돼 있어 같은 실행의 재발령이 `새 실행 ID로 발령하라`로 거절된다(전에는 발령만 되고 아래 3단계에서 막혔다).
 `kadan work execute repo/work-id … --phase fix --assign <작업자> --dispatch '<지시>'`로 새 실행을 만들어 이은 뒤,
 아래 순서의 실행 ID를 그 새 ID로 읽는다. 완료 기록 없이 멈춘 실행(전달 실패 등)은 같은 실행을 그대로 다시 발령한다.
+다만 결과가 이미 등록된 검수 카드는 완료 기록이 없어도 다시 발령할 수 없다. 새 검수 실행
+(`kadan work execute repo/work-id … --phase review --assign <검수자> --dispatch '<지시>'`)으로 맡긴다.
 
 ```sh
 kadan card report repo/execution-id --revision <최신 revision> --outcome implemented   # 1. 결과 파일 등록

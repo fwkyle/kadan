@@ -13,6 +13,8 @@ import { mailHeaderLine } from "./mail-header.mjs";
 import { CardStore } from "./card-store.mjs";
 import { WorkStore } from "./work-store.mjs";
 import { resolveWorkMail } from "./work-mail.mjs";
+import { resendRefusal, reviewLockFacts } from "./card-role-lock.mjs";
+import { createReadAhead } from "./read-ahead.mjs";
 import { inspectCardSendIdentity, launchIdentityOf } from "./ai-identity.mjs";
 import { effectiveCardRole } from "./handover-state.mjs";
 import { inspectDispatchRunnerGuard, resolveGuardPreset } from "./dispatch-runner-guard.mjs";
@@ -108,10 +110,23 @@ export function guardedSend({
   // 부르는 쪽이 실어 준 연결이 solo에게 가지 않게 한다. 같은 원장 배열만 본다(추가 읽기 없음).
   // 보내는 쪽(by)이 solo인 연결 우편도 같은 자리에서 거절한다.
   else assertNotSoloLinkedMail(entries, role, {work: mailContext?.workKey, execution: mailContext?.executionKey, by});
+  // 발령 검사 뒤에 등록된 검수 결과로 다시 보는 거절 이유(없으면 null). 중앙 카드 발령에서만 채운다.
+  let resendWhy = () => null;
   if (taskId != null) {
     const store=new CardStore(home);cards??=readCards();
-    const card = store.checkSend(mailContext?.executionKey||taskId,role,cards,entries);
+    let card;
+    try { card = store.checkSend(mailContext?.executionKey||taskId,role,cards,entries); }
+    catch (error) { error.delivery ??= 'not-sent'; throw error; }
     if (card) {
+      // 결과가 없으면 그 카드만 읽고 끝난다. 결과가 있으면 원장은 readers가 들고 있다가 그 뒤에 붙은 줄만 이어 읽는다.
+      const readers = createReadAhead(home);
+      resendWhy = () => {
+        try {
+          const fresh = store.get(card.key,{body:false});
+          return fresh.result
+            ? resendRefusal(reviewLockFacts(home,fresh,readers.readEntries(),store.listAddresses()),fresh,role) : null;
+        } catch (error) { return `발령 카드 확인 불가 (${card.key}): ${error.message}`; }
+      };
       if (taskId!==card.id&&taskId!==card.key) throw new Error('발령 대상과 실행 연결이 다릅니다');
       mailContext={...mailContext,executionKey:card.key};
       taskId=taskIdentity(cards).taskIdFor(card);
@@ -271,6 +286,10 @@ export function guardedSend({
   };
   if (mailContext?.replyTo) { entries = null; recheckReply(); }
 
+  // 검사하는 사이 결과가 등록됐으면 보내지 않는다.
+  const late = resendWhy();
+  if (late) throw Object.assign(new Error(late), {delivery: 'not-sent'});
+
   let receipt;
   try {
     // 카드·일반 우편의 사람 입력 보호 시간은 받는 역할의 시작 프로필로 고른다(슈퍼감독 2분). 알림은 호출자가 notificationGuard에 담는다.
@@ -360,7 +379,16 @@ export function guardedSend({
     console.error(`편지 본문 저장 실패(전달은 됨): ${error.message}`);
   }
   try {
+    // 보내는 도중 결과가 등록됐는지는 쓰기 잠금 안에서 정한다. 여기서는 그때 읽을 원장을 잠금 밖에서 미리 읽어 둘 뿐이다.
+    resendWhy();
     const write=()=>storageTransaction(home,()=>{
+      const why=resendWhy();
+      if(why){
+        // 발령으로 적으면 방금 등록된 판정이 낡아 머지가 열린다. 발령 표시만 빼고 전달한 사실은 남긴다.
+        const {taskId:_task,rawTaskId:_raw,...plain}=entry;
+        record(plain);
+        return new Error(why);
+      }
       if(entry.replyFinal){
         try { recheckReply(); }
         catch(error){

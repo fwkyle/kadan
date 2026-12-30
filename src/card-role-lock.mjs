@@ -93,9 +93,11 @@ export function reviewLockFacts(home,card,entries,cards,known){
     [work=null]=new WorkStore(home).listMatching(w=>w.executions.some(x=>x.key===card.key));
   }catch(error){workError=error.message;}
   const link=work?.executions.find(x=>x.key===card.key)??null;
+  // 검수였던 적이 없으면 맡긴 뒤에도 없으므로 저장된 순서를 읽지 않는다.
+  const wasReview=card.history.some(isReview);
   const review=link?.phase==='review'||VERDICTS.includes(card.result?.outcome)
-    ||issued&&reviewSinceIssue(storedOrder(home,card,identity));
-  return {issued,doubt,work,link,workError,review,wasReview:card.history.some(isReview)};
+    ||issued&&wasReview&&reviewSinceIssue(storedOrder(home,card,identity));
+  return {issued,doubt,work,link,workError,review,wasReview};
 }
 // 맡긴 검수면 true, 확인하지 못했으면 그 이유(글자), 자유롭게 바꿔도 되면 null.
 // 확인하지 못한 것을 "이미 맡겼다"고 말하지 않는다. 업무를 못 읽으면 검수인지도, 안내할 명령도 정할 수 없다.
