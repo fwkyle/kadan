@@ -108,7 +108,7 @@ function deliverMessage(argv, flags, command) {
   // 터미널에서 본문 없이 치면 입력을 기다리며 멈춘 것처럼 보인다. 읽지 않고 바로 알린다.
   if (!argText && tty.isatty(0)) die(`본문이 없습니다. 본문을 인자로 적거나 \`< 파일\`로 주세요.\n${usage(command)}`);
   const input = argText || readStdinBody();
-  const startedAt = performance.now();
+  const startedAt = Date.now();
   const message = flags.raw || argText ? input : input.replace(/\n+$/, "");
   if (!message) die("보낼 메시지가 비어 있다");
   // 인계가 끝난 옛 이름 앞 새 우편은 후임에게 가지 않는다. 대신 넘기지 않고 거절해 지금 담당을 알린다(KDN-TODO-538).
@@ -216,7 +216,7 @@ function deliverMessage(argv, flags, command) {
       const missingTail = state === 'missing' && !reason.includes('세션 없음') ? ' — 받는 역할 세션 없음' : '';
       const stored = new Mailbox(ledgerHome(), recipient).send({
         by, message, category:flags['mail-kind'] || 'report', ...mailContext, sessionState: state,
-        heldReason, sendMs: {total: Math.round(performance.now() - startedAt)},
+        heldReason, sendMs: {total: Math.max(0, Date.now() - startedAt)},
       }, {snapshot, beforeStore: recheckHandedOver});
       console.error(`바로 넣지 못해 보관했습니다: ${reason}${missingTail}`);
       const note = state === 'missing' || state === 'unknown' ? stored.note

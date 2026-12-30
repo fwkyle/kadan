@@ -76,7 +76,7 @@ export function guardedSend({
   recordRetries = 0,
   // 부르는 쪽이 일을 시작한 시각(now와 같은 시계). kadan send·mail·dispatch만 주고, 그때만 send 줄에 단계별 소요 시간(sendMs)을 적는다(KDN-TODO-396).
   startedAt = null,
-  now = () => performance.now(),
+  now = () => Date.now(),
   recordRetrySleep = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200),
 }) {
   const marks = [startedAt];
@@ -362,7 +362,8 @@ export function guardedSend({
   }
   mark();
   // 고정 다섯 칸(정수 ms): prepare 원장·카드 읽기 · instructions 지침 생성 · alive 생존·PID·연결 확인 · push 창에 밀어넣기(입력 보호 대기 포함).
-  const spent = (from, to) => Math.round(marks[to] - marks[from]);
+  // 원장 시각(t)과 같은 시계로 잰다. 재는 사이 맥 시계가 뒤로 맞춰지면 음수 대신 0을 적는다.
+  const spent = (from, to) => Math.max(0, Math.round(marks[to] - marks[from]));
   const sendMs = startedAt == null ? null
     : {prepare: spent(0, 1), instructions: spent(1, 2), alive: spent(2, 3), push: spent(3, 4), total: spent(0, 4)};
   // --raw는 우편 ID·ack 안내를 붙이지 않고 본문 전체를 창에 넣는다. 창 전달이 성공했으면 수신자 직접 ack와
