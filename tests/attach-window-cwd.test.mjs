@@ -119,7 +119,8 @@ test("창 설정이 none이면 attach는 창 열림이라 하지 않고 직접 �
   kadan(["start", role, "--cmd", "sleep 120", "--no-prompt", "--hidden"]);
   const unset = { ...env };
   delete unset.KADAN_WINDOW; // 환경변수가 없으면 기계 설정, 그것도 없으면 기본값 none이다
-  for (const [name, childEnv] of [["환경변수 none", env], ["설정 없음(기본값)", unset]]) {
+  for (const [name, childEnv] of [["환경변수 none", env], ["설정 없음(기본값)", unset], ["기계 설정 none", unset]]) {
+    if (name === "기계 설정 none") kadan(["window", "set", "none"], childEnv);
     const out = kadan(["attach", role], childEnv);
     assert.doesNotMatch(out, /창 열림/, name);
     assert.match(out, /창 설정이 none/, name);

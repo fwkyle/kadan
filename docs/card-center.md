@@ -111,7 +111,7 @@ kadan card report repo/exec-id --revision 3 --outcome implemented
 | `effectiveStatus` | 위 **실행 끝·카드 열림**에 드는 카드면 `done`, 아니면 `status`와 같다. 원장을 읽지 못하면 `assigned`·`ready` 카드는 `null`(모름)이다 |
 | `doneAt` | 실행 완료를 확정한 시각. `effectiveStatus`를 `done`으로 계산한 카드에만 나온다 |
 
-실패로 끝난 실행, 완료 뒤 다시 발령하거나 다시 연 카드는 `done`이 아니다. 세션이 살아 있는지는 보지 않으므로 작업 중·세션 없음은 대시보드나 `kadan tree`에서 본다. `--status`는 저장된 상태로 거른다. 조회는 카드를 닫지 않는다.
+발령·완료·인계 기록만 본다. 완료 뒤에 작업 ID가 달린 우편함 우편이 오면 대시보드는 다시 열린 실행으로 보지만 목록은 `done` 그대로다. 실패로 끝난 실행, 완료 뒤 다시 발령하거나 다시 연 카드는 `done`이 아니다. 세션이 살아 있는지는 보지 않으므로 작업 중·세션 없음은 대시보드나 `kadan tree`에서 본다. `--status`는 저장된 상태로 거른다. 조회는 카드를 닫지 않는다.
 
 ## 진행 보고
 

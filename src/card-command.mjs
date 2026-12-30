@@ -46,6 +46,7 @@ function readRunEntries(home) {
 const canBeDone=card=>['assigned','ready'].includes(card.status);
 // 목록의 계산 칸. effectiveStatus는 저장된 상태와 같고, 마지막 실행이 ok로 확정됐는데 카드가 열린 채면 'done'이다.
 // 판정은 대시보드 '실행 끝·카드 열림'(card-center doneButOpen)을 그대로 쓴다: 실패·재발령·다시 연 카드는 끝난 것이 아니다.
+// 입력은 발령·완료·인계 줄뿐이다. 완료 뒤에 온 작업 ID 달린 우편함 우편을 대시보드는 새 실행으로 세지만 여기서는 세지 않는다.
 // 원장을 읽지 못하면 목록은 막지 않는다. 담당은 저장된 값이고, 열린 카드의 완료 여부는 모름(null)이다.
 function listState(home,cards,shown) {
   try{

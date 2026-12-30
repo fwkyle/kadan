@@ -128,6 +128,14 @@ test('같은 짧은 ID를 가진 다른 저장소의 카드는 남의 완료를 
   assert.equal(f.run(['list'], {repo: 'other'})[0].effectiveStatus, 'assigned');
 });
 
+test('완료 뒤에 온 우편함 우편은 작업 ID가 달려 있어도 새 발령이 아니다', async () => {
+  const f = fixture(), key = f.add();
+  await f.send(key); await f.done(key);
+  const at = f.doneAt();
+  await f.log({kind: 'send', transport: 'mailbox', mailId: 'm-1', role: A, session: `kadan-${A}`, by: '감독', taskId: 'card-a', executionKey: key});
+  assert.deepEqual(shown(f.row(key)), ['assigned', 'done', at]);
+});
+
 test('옛 원장 영역에만 있는 발령·완료도 센다', () => {
   const f = fixture(), key = f.add(), t = new Date(Date.now() + 1000).toISOString();
   transaction(f.home, db => {
