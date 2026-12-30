@@ -8,6 +8,7 @@ import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
 import {readLedger,readRecoveryLedger,appendLedger} from './ledger.mjs';
 import {createReadAhead} from './read-ahead.mjs';
+import {appendDomainLedger,prepareCandidates} from './ledger-domains.mjs';
 import {effectiveCardRole,effectiveTurnOwnership,effectiveWorkOwner,effectiveWorkOwnership} from './handover-state.mjs';
 import {assertNotSoloAssignee} from './solo-guard.mjs';
 import {checkFamilies,readSettings} from './runner-settings.mjs';
@@ -38,28 +39,33 @@ export class AutomaticReview {
  stream(key){this.cards.dir(key);return `automatic-review/${key}/events.jsonl`;}
  locked(fn){
   if(storageMode(this.home)==='none')throw new Error('자동 전달에는 기존 SQLite 저장소가 필요합니다');
+  this.holding={}; // 이 잠금 안에서 본문까지 확인한 카드 목록(cardList)
   try{return transaction(this.home,fn);}
   // 되돌린 쓰기의 줄 번호는 다음 쓰기가 다시 쓴다. 그 안에서 읽어 둔 원장은 번호가 같아도 내용이 다르므로 버린다.
-  catch(e){this.forget();throw e;}
+  catch(e){this.forget();throw e;}finally{this.holding=null;}
  }
  forget(){this.ledgerCache=null;this.readers=createReadAhead(this.home);}
  // 원장과 카드 요약. 앞서 읽은 뒤에 붙은 줄만 이어 읽는다. 원장의 위치를 모르면 읽은 것을 버리고 매번 처음부터 읽는다.
  ledgerRows(){if(this.ledgerAt())return this.readers.readEntries();this.forget();return readLedger(this.home);}
  cardRows(){if(this.ledgerAt())return this.readers.readCards();this.forget();return this.cards.listSummaries();}
- // 작업 주소를 풀 카드 목록. 판정은 cards.list()와 같아야 한다: 이어 읽지 못했거나 본문 없는 카드가 있으면 그 읽기로 돌아가
- // 같은 결과나 오류를 낸다(무관한 카드의 손상이 중단 통지까지 막으면 안 된다). 본문은 걸음마다 잠금 전에 한 번 확인하고,
- // 잠금 안에서는 목록이 바뀐 때만 다시 확인한다. 카드가 10배면 이 확인도 10배다.
+ // 작업 주소를 풀 카드 목록. 판정은 cards.list()와 같아야 한다: 이어 읽지 못했거나, 요약이 고르지 않는 주소가 있거나,
+ // 본문을 읽을 수 없는 카드가 있으면 그 읽기로 돌아가 같은 결과나 오류를 낸다(무관한 카드의 손상이 중단 통지까지 막으면 안 된다).
+ // 본문은 DB 밖의 파일이라 카드 줄이 그대로여도 바뀐다. 잠금마다 새로 확인하고, 같은 잠금 안에서는 한 번만 한다.
+ // 카드가 10배면 잠금 안의 이 확인도 10배다(본문은 읽지 않는다).
  cardList(){
-  let cards;
-  try{cards=this.cardRows();}catch{return this.cards.list();}
-  if(cards===this.bodiesSeen)return cards;
-  if(!cards.every(card=>fs.existsSync(path.join(this.cards.dir(card.key),'card.md'))))return this.cards.list();
-  this.bodiesSeen=cards;
-  return cards;
+  try{
+   const cards=this.cardRows();
+   if(this.holding?.cards===cards)return cards;
+   if(this.cards.listAddresses().length===cards.length&&cards.every(card=>readable(card.path))){
+    if(this.holding)this.holding.cards=cards;
+    return cards;
+   }
+  }catch{/* 아래에서 같은 오류를 낸다 */}
+  return this.cards.list();
  }
  // 쓰기 잠금을 잡기 전에 원장·카드를 읽어 둔다. 잠금 안에서는 그 뒤에 붙은 줄만 이어 읽고 판정한다(read-ahead.mjs).
  // 바뀐 줄이 없으면 위치만 확인하고 끝난다. 읽지 못하면 넘어간다: 잠금 안의 읽기가 같은 오류를 낸다.
- readAhead(){this.bodiesSeen=null;try{this.cardList();this.entries();}catch{/* 잠금 안에서 다시 읽는다 */}}
+ readAhead(){try{this.entries();}catch{/* 잠금 안에서 다시 읽는다 */}}
  get(key){const rows=readStream(this.home,this.stream(key),{optional:true});return rows.at(-1)||null;}
  save(s,patch){const next={...s,...patch,revision:(s.revision||0)+1,at:new Date(this.now()).toISOString(),by:this.by};appendStream(this.home,this.stream(s.key),next);return next;}
  // 원장 전체를 카드 주소로 해석한 목록. DB 파일과 마지막 줄 번호가 그대로면 앞서 읽은 것을 다시 쓴다(12-27 F01).
@@ -234,10 +240,27 @@ export class AutomaticReview {
   appendLedger({kind:'plan',board:w.board,...taskIdentity(this.cardList()).write(card.key),by:this.by},this.home);
   return this.save(s,{status:'ready',links:next.executions,report:null,current:{key:card.key,role,stamp:cardStamp(card),path:card.path},claim:null});
  }
+ // 화면에서 완료를 처음 본 걸음은 아무것도 쓰지 않고 잠금을 놓는다. 원발령 후보는 원장 전체에서 찾으므로 잠금 밖에서 찾고,
+ // 다시 잡은 잠금에서 모든 조건을 처음부터 다시 본다. 화면은 한 번만 읽는다.
  step(key){
   // 전달 중이거나 끝난 업무의 걸음은 원장을 보지 않으므로 읽지 않는다.
   if(['ready','waiting'].includes(this.get(key)?.status))this.readAhead();
-  const action=this.locked(()=>{
+  let action=this.advance(key);
+  if(action.seen){
+   const seen={...action.seen,candidates:prepareCandidates(action.seen.entry,this.home)};
+   this.readAhead();
+   action=this.advance(key,seen);
+  }
+  if(!action.kind)return action.state;
+  const delivered=this.deliver(action);
+  if(terminal.includes(delivered.status)&&!delivered.notification){
+   const notice=this.locked(()=>this.reserveNotice(this.get(key)));
+   return notice.kind?this.deliver(notice):notice.state;
+  }
+  return delivered;
+ }
+ advance(key,seen=null){
+  return this.locked(()=>{
    let s=this.get(key);if(!s)throw new Error('자동 전달이 설정되지 않은 업무');
    if(!isUserActor(this.by)&&this.by!==this.ownerOf(this.works.get(key)))throw new Error('책임 감독이 전달 프로그램을 실행해야 합니다');
    if(['sending','notifying'].includes(s.status)){
@@ -254,8 +277,13 @@ export class AutomaticReview {
      if(sendIndex<0)throw new Error('현재 실행 전달 영수증 없음');
      let done=entries.slice(sendIndex+1).find(e=>e.kind==='done'&&!taskConnectionError(e)&&e.taskId===id&&e.role===s.current.role);
      if(!done){
-      const result=this.observeDone(s);
-      if(result){if(!['ok','failed'].includes(result))throw new Error('완료 마커 판정 불명확');appendLedger({kind:'done',role:s.current.role,...address,result,by:this.by},this.home);done={result};}
+      const known=seen?.execution===s.current.key,result=known?seen.entry.result:this.observeDone(s);
+      if(result){
+       if(!['ok','failed'].includes(result))throw new Error('완료 마커 판정 불명확');
+       const entry={kind:'done',role:s.current.role,...address,result,by:this.by};
+       if(!seen)return {seen:{execution:s.current.key,entry}};
+       appendDomainLedger(entry,this.home,seen.candidates);done={result};
+      }
      }
      if(!done)return {state:s};
      if(done.result!=='ok')return this.reserveNotice(this.stop(s,'실행 자체 실패 또는 완료 판정 불명확'));
@@ -285,13 +313,6 @@ export class AutomaticReview {
     return {state:s,kind:'execution'};
    }catch(e){return this.reserveNotice(this.stop(s,e.message));}
   });
-  if(!action.kind)return action.state;
-  const delivered=this.deliver(action);
-  if(terminal.includes(delivered.status)&&!delivered.notification){
-   const notice=this.locked(()=>this.reserveNotice(this.get(key)));
-   return notice.kind?this.deliver(notice):notice.state;
-  }
-  return delivered;
  }
  reserveNotice(s){
   if(s.notification)return {state:s};

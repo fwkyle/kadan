@@ -311,18 +311,22 @@ function completionCandidates(db,value,after=null) {
 // 후보 줄은 작업·우편 영역 전체를 훑어 찾으므로 쓰기 잠금을 잡기 전에 찾아 둔다. 원장 줄은 고치거나 지울 수 없어,
 // 그 뒤에 같은 조건의 줄이 붙지 않았으면 잠금 안에서 처음부터 찾은 것과 같다. 붙었으면 잠금 안에서 다시 찾는다.
 // 원장이 10배면 잠금 밖의 찾기가 10배고, 잠금 안은 그 사이 붙은 줄 수에 비례한다.
-function prepareCandidates(entry,home) {
+// 이미 연 쓰기 거래 안에서 완료를 저장할 쪽은 거래를 열기 전에 이것을 불러 appendDomainLedger에 넘긴다(automatic-review.mjs).
+export function prepareCandidates(entry,home) {
   if (entry?.kind !== 'done') return null;
   const value=JSON.parse(JSON.stringify({...entry}));
   if (!value.role || !validTask(value)) return null;
-  return prepareOutsideLock(home,()=>transaction(home,db=>completionCandidates(db,value),{readOnly:true}),
+  const read=prepareOutsideLock(home,()=>transaction(home,db=>completionCandidates(db,value),{readOnly:true}),
     {affects:(rows,{db,version})=>completionCandidates(db,value,version).length>0});
+  return {read,taskId:value.taskId,executionKey:value.executionKey};
 }
 
-export function appendDomainLedger(entry,home) {
+// prepared: 같은 작업 주소의 완료로 미리 찾아 둔 후보(prepareCandidates). 주소가 다르면 쓰지 않는다.
+export function appendDomainLedger(entry,home,prepared=null) {
   assertWritable(home);
   fs.mkdirSync(home,{recursive:true,mode:0o700});
-  const candidates=prepareCandidates(entry,home);
+  const same=prepared&&prepared.taskId===entry.taskId&&prepared.executionKey===entry.executionKey;
+  const candidates=same?prepared:prepareCandidates(entry,home);
   const write = db => {
     // 일반 사건 추가는 heads 세 행만 읽는다. 전체 이력 검증은 read/verify에 둔다.
     const state = {legacy:[],ordered:[]};
@@ -341,7 +345,7 @@ export function appendDomainLedger(entry,home) {
       if (taskSend(value)) value.dispatchId = value.mailId;
     }
     if (value.kind === 'done' && value.role && validTask(value)) {
-      const rows=candidates();
+      const rows=candidates.read();
       state.legacy=rows.filter(row=>row.stream==='ledger.jsonl').map(row=>JSON.parse(row.payload));
       state.ordered=rows.filter(row=>row.stream!=='ledger.jsonl').map(row=>JSON.parse(row.payload)).sort((a,b)=>a._ledgerOrder-b._ledgerOrder);
     }
