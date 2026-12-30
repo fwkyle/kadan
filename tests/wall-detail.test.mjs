@@ -17,6 +17,11 @@ test("원장 한 줄이 실행기·모델·결과·알림 종류까지 말한다
     "계열겹침 · AMBER · → 슈퍼"
   );
   // 옛 줄에는 없는 값이 많다. 그때는 빈 문자열이어야 한다(추측 금지).
+  // 닫는 줄(해소·흡수)은 보낼 대상이 없는 기록이라 실패가 아니다(TODO:KDN-TODO-1023).
+  const undelivered = { kind: "alert", alertKind: "끊김", level: "AMBER", recipient: null, delivered: false };
+  assert.equal(ledgerDetail({ ...undelivered, resolved: true }), "끊김 · AMBER · 닫힘");
+  assert.equal(ledgerDetail({ ...undelivered, resolved: true, escalatedTo: "death:kadan-a" }), "끊김 · AMBER · 닫힘");
+  assert.equal(ledgerDetail({ ...undelivered, recipient: "슈퍼" }), "끊김 · AMBER · → 슈퍼 · 전달 실패");
   assert.equal(ledgerDetail({ kind: "start" }), "");
   assert.equal(ledgerDetail({ kind: "stop", role: "a" }), "");
   assert.equal(ledgerDetail(null), "");

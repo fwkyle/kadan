@@ -67,6 +67,35 @@ function snapshot(home) {
   return hash.digest('hex');
 }
 
+// 같은 자리의 입력 거절은 모두 종료 코드 2다(TODO:KDN-TODO-942). 문구는 그대로이고 실행은 만들지 않는다.
+test('work execute --assign의 사전 입력 거절은 단계·읽을 문서·역할 이름·판 모두 종료 코드 2다', () => {
+  const {home, body} = fixture();
+  const bare = path.join(home, 'bare.md');
+  fs.writeFileSync(bare, '# 읽을 문서 없는 지시\n');
+  for (const [id, board] of [['work-no-board', undefined], ['work-bad-board', '나쁜 판']]) {
+    workCommand(['create', `repo-a/${id}`], {title: '업무', goal: '결과', scope: '범위', acceptance: '완료 조건',
+      owner: '감독', 'repo-path': home, board}, {home, by: '감독'});
+  }
+  const cases = [
+    ['단계', KEY, {phase: 'release'}, /^--assign은 implementation\|fix\|review\|research 실행에만 쓴다 \(release는 묶음에 들어가지 않는다\)$/],
+    ['읽을 문서', KEY, {'body-file': bare}, /^--assign 발령에는 지시문 본문 '읽고 시작할 것'에 .*실행은 만들지 않았다/],
+    ['역할 이름', KEY, {assign: '나쁜 이름'}, /^--assign 역할 이름에는 .*실행은 만들지 않았다\): 나쁜 이름$/],
+    ['판 없음', 'repo-a/work-no-board', {}, /^업무에 판\(--board\)이 없어 .*실행은 만들지 않았다/],
+    ['판 이름', 'repo-a/work-bad-board', {}, /^업무의 판 이름에는 .*실행은 만들지 않았다\): 나쁜 판$/],
+  ];
+  for (const [name, key, change, message] of cases) {
+    const flags = {revision: '1', phase: 'review', round: '1', title: '검수', 'body-file': body, note: '발령', assign: '검수자-1', ...change};
+    assert.throws(() => workCommand(['execute', key], flags, {home, by: '감독'}),
+      error => { assert.match(error.message, message, name); assert.equal(error.exitCode, 2, name); return true; });
+    assert.equal(new WorkStore(home).get(key).executions.length, 0, name);
+  }
+  const run = spawnSync(process.execPath, [cli, 'work', 'execute', KEY, '--revision', '1', '--phase', 'release', '--round', '1',
+    '--title', '배포', '--body-file', body, '--note', '배포', '--assign', '검수자-1'],
+  {encoding: 'utf8', env: {...process.env, KADAN_HOME: home, KADAN_ROLE: '감독'}});
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /묶음에 들어가지 않는다/);
+});
+
 test('workCommand: --allow-old-runner는 send로 전달되고 미지정 시 키를 붙이지 않는다', () => {
   const {home, body} = fixture();
   const sent = [];

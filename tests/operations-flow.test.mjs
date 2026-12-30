@@ -48,7 +48,7 @@ for(const mode of ['sqlite'])test(`${mode}: 완료 신호·미마감 업무·인
  assert.ok(!('goal'in index.works[0])&&!('executions'in index.works[0]));
  const detail=operationsFlowDetail(f.home,f.work.key);
  assert.equal(detail.work.status,'open');assert.equal(detail.executions[0].reportState,'ok');assert.equal(detail.executions[0].signals[0].by,null);
- assert.equal(detail.handovers[0].accepted,true);assert.equal(detail.handovers[0].phase,'accepted');assert.deepEqual(detail.handovers[0].executionKeys,[f.execution]);
+ assert.equal(detail.handovers[0].accepted,true);assert.equal(detail.handovers[0].phase,'accepted');assert.equal(detail.handovers[0].stage,'인수 수락');assert.deepEqual(detail.handovers[0].executionKeys,[f.execution]);
  const body=operationsFlowMail(f.home,f.work.key,f.letter.ref);assert.match(body.body,/<script>/);assert.equal(body.workKey,f.work.key);
  assert.deepEqual(streams.map(s=>readStream(f.home,s,{optional:true})),before);assert.equal(fs.readFileSync(handFile,'utf8'),handBefore);
  assert.ok(!JSON.stringify(detail).includes('완료 원문'));assert.ok(!JSON.stringify(detail).includes('카드 지시 원문'));
@@ -106,6 +106,19 @@ test('손상된 연결 원장은 모름이고 업무 저장 상태는 유지한�
 test('인수 파일을 못 읽으면 마지막 원장 상태와 미확인을 함께 표시한다',()=>{
  const f=fixture(),file=path.join(f.home,'handovers',`${f.handover.id}.json`);fs.renameSync(file,file+'.preserved');
  const h=operationsFlowDetail(f.home,f.work.key).handovers[0];assert.equal(h.accepted,true);assert.equal(h.phase,'accepted');assert.match(h.error,/미확인/);
+});
+
+test('책임 이전 뒤 후임 없이 닫은 인계는 파일로도 원장 기록만으로도 일반 취소와 구분된다(TODO:KDN-TODO-965)',()=>{
+ for(const [stage,row,file,expected] of [
+  ['후임 없이 닫음 · 책임은 후임 이름에 남음',{withoutSuccessor:true},{closedWithoutSuccessor:{sourceAlive:false}},true],
+  ['인계 취소',{},{},undefined],
+ ])for(const readable of [true,false]){
+  const f=fixture(),target=path.join(f.home,'handovers',`${f.handover.id}.json`);
+  f.record({kind:'handover',handoverId:f.handover.id,from:f.handover.from,to:f.handover.to,phase:'aborted',...row});
+  if(readable)fs.writeFileSync(target,JSON.stringify({...f.handover,phase:'aborted',...file}));else fs.renameSync(target,target+'.preserved');
+  const [h]=operationsFlowDetail(f.home,f.work.key).handovers;
+  assert.deepEqual([h.phase,h.withoutSuccessor,h.stage,Boolean(h.error)],['aborted',expected,stage,!readable],`${stage} · 파일 ${readable}`);
+ }
 });
 
 test('TODO-921 인계의 문자열이 아닌 작업 주소는 건너뛰고 나머지 실행에 인수를 연결한다',()=>{

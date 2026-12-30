@@ -90,3 +90,11 @@ test('send-failed 보류 코드(reason)는 내용 칸에 보이고 사고 판정
  assert.equal(isIncident(held),true);
  assert.deepEqual(filterLedgerRows([held],{kind:'incident'}),[held]);
 });
+
+test('닫힌 경보 줄은 세션 죽음에 합쳐진 것과 상위로 올라간 것을 구분한다(TODO:KDN-TODO-1023)',()=>{
+ const closed={kind:'alert',by:'watch',t:'2026-12-26T03:00:00Z',alertKind:'끊김',level:'AMBER',role:'qa-worker',recipient:null,delivered:false,resolved:true};
+ assert.equal(eventSummary({...closed,escalatedTo:'death:kadan-qa-worker'}),'끊김 · AMBER · 세션 죽음 경보에 합쳐져 닫힘');
+ assert.equal(eventSummary({...closed,escalatedTo:'idle:kadan-qa-boss:상위'}),'끊김 · AMBER · 상위로 올라가 닫힘');
+ assert.equal(eventSummary(closed),'끊김 · AMBER · 해소 기록');
+ assert.match(renderLedgerTable([{...closed,escalatedTo:'death:kadan-qa-worker'}]),/세션 죽음 경보에 합쳐져 닫힘/);
+});
