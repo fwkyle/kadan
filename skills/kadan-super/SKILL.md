@@ -73,7 +73,7 @@ GREEN·AMBER·RED 판정, RED 해제(AMBER로 내려 focused 검증 하나만 �
 | 파일 | 읽는 시점 |
 |---|---|
 | `references/briefing.md` | 시작·전체 브리핑 전 |
-| [`references/role-duties.md`](references/role-duties.md) | 권한·책임 경계, 보고·회신, 디코 포럼 우편·채팅 질문 |
+| [`references/role-duties.md`](references/role-duties.md) | 권한·책임 경계, 보고·회신, 기록 보고 형식, 일반감독의 진행 조정 상담, 디코 포럼 우편·채팅 질문 |
 | [`references/board-ops.md`](references/board-ops.md) | 일을 넘기거나 판을 열고 접기 전, 격리 실측, 명령 표 |
 | [`references/alert-response.md`](references/alert-response.md) | 끊김·한도·설정 알림을 받았을 때 |
 | `references/watch-ops.md` | watch 기동·라우팅·judge·알림 낱말 해석 전 |
