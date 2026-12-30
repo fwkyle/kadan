@@ -30,26 +30,33 @@ test('tmuxClientEnv는 창 값 둘만 빼고 나머지는 그대로 둔다', () 
 });
 
 test('서버를 처음 만드는 호출의 KADAN_WINDOW·KADAN_ROTTIE_BIN이 서버 전역과 두 번째 세션 pane에 남지 않는다', () => {
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-env-leak-')), 'env.txt');
-  try {
-    withEnv({KADAN_WINDOW: 'none', KADAN_ROTTIE_BIN: BIN}, () => {
-      const first = tmux(['new-session', '-d', '-s', 'leakprobe-a', 'sleep 30']);
-      assert.equal(first.status, 0, first.stderr);
-      const second = tmux(['new-session', '-d', '-s', 'leakprobe-b', `env > '${out}'; sleep 30`]);
-      assert.equal(second.status, 0, second.stderr);
-    });
-    for (const name of ['KADAN_WINDOW', 'KADAN_ROTTIE_BIN']) {
-      const shown = tmux(['show-environment', '-g', name]);
-      assert.doesNotMatch(shown.stdout, new RegExp(`^${name}=`), `${name}이 서버 전역 환경에 남았다: ${shown.stdout}`);
+  // 실행기가 준 소켓은 함께 도는 다른 시험 파일도 쓴다. 거기에 kill-server를 치면 남의 세션이 사라지고,
+  // 서버가 이미 떠 있으면 '처음 만드는 호출'도 아니게 된다. 이 시험만의 소켓을 쓴다.
+  const shared = currentSocket(), own = `kel${process.pid}`;
+  withEnv({KADAN_SOCKET: own}, () => {
+    assert.notEqual(currentSocket(), shared);
+    const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-env-leak-')), 'env.txt');
+    try {
+      withEnv({KADAN_WINDOW: 'none', KADAN_ROTTIE_BIN: BIN}, () => {
+        const first = tmux(['new-session', '-d', '-s', 'leakprobe-a', 'sleep 30']);
+        assert.equal(first.status, 0, first.stderr);
+        const second = tmux(['new-session', '-d', '-s', 'leakprobe-b', `env > '${out}'; sleep 30`]);
+        assert.equal(second.status, 0, second.stderr);
+      });
+      for (const name of ['KADAN_WINDOW', 'KADAN_ROTTIE_BIN']) {
+        const shown = tmux(['show-environment', '-g', name]);
+        assert.doesNotMatch(shown.stdout, new RegExp(`^${name}=`), `${name}이 서버 전역 환경에 남았다: ${shown.stdout}`);
+      }
+      const until = Date.now() + 3000;
+      while (!fs.existsSync(out) && Date.now() < until) spawnSync('sleep', ['0.1']);
+      const paneEnv = fs.readFileSync(out, 'utf8');
+      assert.doesNotMatch(paneEnv, /^KADAN_WINDOW=/m);
+      assert.doesNotMatch(paneEnv, /^KADAN_ROTTIE_BIN=/m);
+    } finally {
+      console.error(`격리 소켓 kill-server: -L ${currentSocket()}`);
+      tmux(['kill-server']); // 이 시험의 전용 소켓 서버만 끈다
     }
-    const until = Date.now() + 3000;
-    while (!fs.existsSync(out) && Date.now() < until) spawnSync('sleep', ['0.1']);
-    const paneEnv = fs.readFileSync(out, 'utf8');
-    assert.doesNotMatch(paneEnv, /^KADAN_WINDOW=/m);
-    assert.doesNotMatch(paneEnv, /^KADAN_ROTTIE_BIN=/m);
-  } finally {
-    tmux(['kill-server']); // 이 시험의 격리 소켓 서버만 끈다
-  }
+  });
 });
 
 test('사람이 준 none은 그 실행의 판단에 그대로 쓰인다(process.env는 건드리지 않는다)', () => {
