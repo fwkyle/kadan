@@ -555,6 +555,24 @@ test('안내 명령: 업무에 연결된 검수의 떼기·단계·범위·재�
       rig.run(['send', SUP, '--reply-to', question.mailId, '답'], A);
       assert.equal(verdict(), '같은 커밋 검수 changes');
       execute(refusedLine(rig, resends[0]), true);
+      // 7번, 업무 밖 검수: 실행 주소로 보내는 우편과, 옛 카드를 대체로 닫는 새 카드 명령.
+      const outside = rig.json(['card', 'create', 'qa/card-outside', '--repo-path', rig.home, '--source', rig.body]);
+      rig.json(rig.update(outside.key, '--status', 'assigned', '--scope', '범위', '--board', 'qa', '--role', A,
+        '--rally-id', 'r2', '--rally-title', '묶음', '--rally-round', '1', '--rally-step', 'review'));
+      rig.run(['dispatch', A, '--task', 'card-outside', '업무 밖 검수']);
+      fs.writeFileSync(outside.resultPath, '# 결과');
+      report(outside.key, 'changes', A);
+      for (const args of [['dispatch', A, '--task', 'card-outside', '또 하라'],
+        ['send', A, '--execution', outside.key, '또 하라']]) {
+        const text = refusedLine(rig, args), before = rig.card(outside.key);
+        rig.run(typed(text, `mail ${A} --execution ${outside.key}`, "'<내용>'", {...fill, 내용: '업무 밖에 묻는 말'}));
+        assert.deepEqual(rig.card(outside.key), before);
+      }
+      await until(() => rig.received(A).includes('업무 밖에 묻는 말'), '업무 밖 우편');
+      assert.ok(!rig.received(A).includes('또 하라'));
+      const replaced = rig.json(typed(refusedLine(rig, ['dispatch', A, '--task', 'card-outside', '또 하라']),
+        'card create', instead(outside.key).trim(), {...fill, 새ID: 'card-outside-next'}));
+      assert.equal(replaced.superseded.key, outside.key);
       // 4번 범위, 3번 단계(카드), 2번 단계(업무): 검수로 정정하는 명령과 새 실행 명령.
       execute(refusedLine(rig, rig.update(key, '--scope', '새 범위')), true);
       const step = execute(refusedLine(rig, rig.update(key, '--rally-id', 'r', '--rally-title', '묶음',
