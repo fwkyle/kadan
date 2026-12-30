@@ -323,3 +323,10 @@ test('업무 마감이 채팅 결정을 여럿 닫아도 시작 기록을 한 �
   assert.equal(closed.length,3);assert.equal(scans,0);
   for(const d of closed){assert.equal(d.cancelledBy,'자동');assert.equal('cancelledProfile' in d,false);}
 });
+test("이름이 '자동'인 프로필 슈퍼감독이 직접 취소하면 슈퍼감독의 취소로 남는다",()=>{
+  const f=fixture();appendLedger({kind:'start',role:'자동',session:'kadan-자동',roleProfile:'super'},f.home);
+  const d=f.store.request('repo/card-a',cardInput,'자동');
+  assert.equal(d.requestedProfile,'super');
+  const c=f.store.cancel(d.id,{revision:1,reason:'직접 취소'},'자동');
+  assert.deepEqual([c.status,c.cancelledBy,c.cancelledProfile],['cancelled','자동','super']);
+});

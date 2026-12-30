@@ -33,6 +33,8 @@ const shortIds=text=>String(text).split(/(\s+)/).map(tok=>keepWhole(tok)?tok:tok
 export const CHAT_OPTIONS=Object.freeze(['추천대로 진행','보류']);
 const CHAT_VERIFY_LINE='- 확인 경로 없음: 채팅 질문';
 export const AUTO_BY='자동';
+// 업무 명령이 채팅 결정을 닫을 때만 붙이는 내부 표시. 이름(AUTO_BY)은 역할도 쓸 수 있어 구분에 쓰지 않는다.
+const AUTO_CLOSE=Symbol('autoClose');
 const required=(v,name)=>{if(typeof v!=='string'||!v.trim())throw new Error(`${name} 필요`);return v.trim()};
 // 새 결정 요청은 사용자가 답하기 전에 열어 볼 주소·절대경로, 또는 '확인 경로 없음: 이유' 줄이 있어야 한다.
 export function assertVerifyPath(...texts){
@@ -285,9 +287,10 @@ export class DecisionStore {
  // 디코 자유 답(choice 없음)은 관계없는 말이 답으로 굳을 수 있어 그 결정의 요청자만 answered 상태에서도 취소할 수 있다(2026-10-16 PR #173 검수).
  // 기록은 고치지 않고 취소 사건을 뒤에 쌓는다. 선택지 답과 디코 밖의 답은 지금처럼 취소하지 못한다. 취소하면 그 스레드에 조용한 글을 단다.
  // 결정 전체와 시작 기록은 잠금 밖에서 먼저 읽고, 그 뒤 결정 기록이나 역할 시작이 붙었으면 잠금 안에서 다시 읽는다.
- cancel(id,{revision,reason,via},by){let freeAnswer=false;
-  // 이름만으로 정해지면 프로필은 읽지 않는다. 업무 명령이 닫는 '자동' 명의도 역할이 아니라 프로필이 없다.
-  const byProfile=!human(by)&&!supervisor(by)&&by!==AUTO_BY;let inLock=false;
+ cancel(id,{revision,reason,via,[AUTO_CLOSE]:autoClose=false},by){let freeAnswer=false;
+  // 이름만으로 정해지면 프로필은 읽지 않는다. 업무 명령이 닫는 것(autoClose)도 역할이 아니라 프로필이 없다.
+  // 이름이 '자동'인 역할의 직접 취소는 여기에 들지 않는다.
+  const byProfile=!human(by)&&!supervisor(by)&&!autoClose;let inLock=false;
   const prepared=prepareOutsideLock(this.home,
    ()=>({d:this.get(id),profiles:byProfile?homeSuperProfiles(this.home):null,fresh:inLock}),
    {affects:(rows,context)=>rowsAffect(rows,context,{decisions:true,ignore:['stop']})});
@@ -351,7 +354,7 @@ export class DecisionStore {
   // 진행 기록이 붙은 결정(완전자율이 추천대로 진행함)은 요청자 본인의 work execute로 자동 취소하지 않는다: 늦은 사람 답을 받을 수 있어야 한다. 완료·취소(rule all)는 그대로 닫는다.
   const shouldClose=d=>rule==='all'||(rule==='requester'&&by!==undefined&&d.requestedBy===by&&!d.proceeded);
   for(const d of this.list())if(d.status==='open'&&d.chat===true&&d.work===key)
-   (shouldClose(d)?closed.push(this.cancel(d.id,{revision:d.revision,reason,via},AUTO_BY)):kept.push(d));
+   (shouldClose(d)?closed.push(this.cancel(d.id,{revision:d.revision,reason,via,[AUTO_CLOSE]:true},AUTO_BY)):kept.push(d));
   return {closed,kept};}
 }
 // 진행 알림이 나갔는지: 디코에 새로 올렸거나(posted), 같은 키로 이미 보냈거나(duplicate), 디코 설정이 없어 맥 알림으로 갔을 때(via system, error 없음)만 참이다.
