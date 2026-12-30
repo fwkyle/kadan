@@ -339,6 +339,7 @@ const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,conductor:CONDUCTOR_USAGE,solo:
 // 값 없이 쓰는데 공용 해석기의 불리언 목록에 없는 옵션(cli-basics.mjs parseFlags의 switches). 바로 뒤의 -h를 값으로 삼키지 않게 한다.
 // autopilot의 --clear는 wingman에서만 값이 없다(repo --clear는 지울 칸 이름을 받는다). discord의 --to-mail은 값을 생략할 수 있다.
 const HELP_SWITCHES={runners:['clear','remove','replace','undo','json'],swap:['existing','source-gone','activation-confirmed'],
+  refresh:['source-gone','activation-confirmed'],
   claude:['nudge','switch'],slot:['no-wait','temporary'],init:['no-skills'],agy:['close-seniors'],doctor:['json'],
   recovery:['batch'],discord:['to-mail']};
 const switchesOf=(command,[sub])=>command==='autopilot'&&sub==='wingman'?['clear']:HELP_SWITCHES[command]??[];

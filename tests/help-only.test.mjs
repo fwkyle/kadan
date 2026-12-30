@@ -16,6 +16,7 @@ import {cmdSecrets} from '../src/commands/secrets.mjs';
 import {cmdNotify} from '../src/commands/notify.mjs';
 import {cmdDiscord} from '../src/commands/discord.mjs';
 import {recoveryCommand} from '../src/recovery.mjs';
+import {limitCommand} from '../src/heavy-limit.mjs';
 
 // `-h`는 `--help`와 똑같은 도움말이다(TODO-1074). `--` 뒤와 옵션 값 자리의 `-h`는 전처럼 글자 그대로 읽는다.
 // start·done·plan·wait에 --help를 붙이면 사용법만 보이고 아무것도 하지 않는다(12-27 F06: 역할이 실제로 뜨고 완료가 확정됐다).
@@ -278,6 +279,12 @@ test('kadan -h는 kadan --help와 같다', () => {
   assert.match(short.stdout, /kadan help --all/);
 });
 
+test('limitCommand를 직접 불러도 -h는 --help와 같은 사용법이다', async () => {
+  const [short, long] = await Promise.all(['-h', '--help'].map(help => limitCommand([help], {home})));
+  assert.match(short, /kadan limit run/);
+  assert.equal(short, long);
+});
+
 test('옵션 값 자리의 -h는 도움말이 아니라 값이다', () => {
   assert.deepEqual(parseFlags(['역할', '--reason', '-h', '--note', '-h', '끝']), {flags: {reason: '-h', note: '-h'}, rest: ['역할', '끝']});
   assert.deepEqual(parseFlags(['--reason', '-h', '-h']), {flags: {reason: '-h', help: true}, rest: []});
@@ -360,6 +367,8 @@ const SWITCH_CASES = [
   {args: ['swap', 'h-선임', '--to', 'h-후임', '--existing'], usage: /\nkadan swap <선임> /},
   {args: ['swap', 'finish', 'x', '--activation-confirmed'], usage: /\nkadan swap <선임> /},
   {args: ['swap', 'abort', 'x', '--source-gone'], usage: /\nkadan swap <선임> /},
+  {args: ['refresh', 'finish', 'x', '--activation-confirmed'], usage: /\nkadan swap <선임> /},
+  {args: ['refresh', 'abort', 'x', '--source-gone'], usage: /\nkadan swap <선임> /},
   {args: ['claude', 'refresh', '--nudge'], usage: /^사용법: kadan claude refresh /},
   {args: ['claude', 'refresh', '--switch'], usage: /^사용법: kadan claude refresh /},
   {args: ['slot', 'acquire', '/없음', '--no-wait'], usage: /kadan slot acquire /},
