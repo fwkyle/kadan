@@ -26,9 +26,12 @@ export function reportedActivity(card,own,{now=Date.now(),alive=true}={}) {
 export function reportFloor(r){const at=Date.parse(r.sentAt)||0,known=Date.parse(r.startReportAt);return known<=at?known:at;}
 
 // 살아 있는 세션 집합(kadan-<역할>)으로 buildCardCenter의 tree를 만든다. liveSessions가 null이면 생존을 모르는 것이라 tree도 비운다.
+// 카드 담당 칸에 없는 살아 있는 역할도 싣는다: 인계 직후의 후임은 첫 보고 전까지 어느 카드에도 없어, 빼면 세션이 사라진 것으로 읽힌다.
+// 이 데이터가 10배면? 카드 수 + 살아 있는 세션 수만큼 한 번 훑는다(원장과 무관).
 export function liveSessionTree(cards,liveSessions) {
   if(liveSessions==null)return [];
-  return [{roles:[...new Set(cards.map(c=>c.role).filter(Boolean))].map(role=>({
+  const live=[...liveSessions].filter(s=>typeof s==='string'&&s.startsWith('kadan-')).map(s=>s.slice(6));
+  return [{roles:[...new Set([...cards.map(c=>c.role),...live].filter(Boolean))].map(role=>({
     role,life:{state:liveSessions.has(`kadan-${role}`)?'alive':'absent',pidState:'match'},
   }))}];
 }
