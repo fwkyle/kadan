@@ -259,7 +259,10 @@ test('회복 잠금 디렉터리가 남아 있으면 거절하고, 사람이 지
   const f = fixture({files: claudeFiles});
   const lock = path.join(f.home, 'recovery', `role-${startDigest(f.session)}.lock`);
   fs.mkdirSync(lock, {recursive: true});
+  f.deps.lockWaitMs = 20; // 운영 기본은 5초다(dir-lock.mjs LOCK_WAIT_MS)
+  const began = Date.now();
   assert.throws(() => f.run(), /복원이 진행 중/);
+  assert.ok(Date.now() - began < 3000, '넘긴 시간만 기다린다');
   assert.deepEqual(f.log, [], '남은 잠금 앞에서 끄지 않는다');
   assert.equal(f.entries.length, 1);
   fs.rmdirSync(lock); // 멈춘 잠금은 사람이 확인하고 지우는 것이 기존 규칙(dir-lock.mjs 주석)

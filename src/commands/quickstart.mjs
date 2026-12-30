@@ -23,7 +23,8 @@ import { autostartCommand, AUTOSTART_USAGE, describeStale } from "../autostart.m
 import { floor } from "../floor.mjs";
 import { notifyUser } from "../user-notify.mjs";
 import { readBridgeExit } from "../discord-bridge-exit.mjs";
-import { acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, changedOutput, clearForUp, finishRevive, prepareRevive } from "../revive.mjs";
+import { acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, changedOutput, clearForUp, finishRevive, prepareRevive,
+  readReviveState } from "../revive.mjs";
 import { appendLedger, ledgerHome, readLedger, readSystemLedger, readSessionLatestLifecycle } from "../ledger.mjs";
 import { readActiveHierarchy, readActiveHierarchyStrict } from "../hierarchy-register.mjs";
 import { CardStore } from "../card-store.mjs";
@@ -37,7 +38,7 @@ import { guardedSend } from "../cli-guarded-send.mjs";
 import { briefRetryOptions, latestStartOf, promoteBriefSender } from "../start-brief.mjs";
 import { requireWindowChoice } from "../cli-start-support.mjs";
 import { SESSION_EXISTS, cmdStart, lateAutopilotFor } from "./start.mjs";
-import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
+import { checkpointSecretary, resumeSecretary, withRecoveryLock, STOPPED_SECRETARY } from "../secretary-resume.mjs";
 import { secretaryAutoRestoreGuard } from "../agy-login.mjs";
 import { confirmIdleScreen, conversationLookup } from "./restart.mjs";
 import { soloTakeOutsideRefusal } from "../solo-take.mjs";
@@ -146,6 +147,8 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
   if (tmuxFloor && !auto) clearForUp(home);
   const prepared = tmuxFloor ? prepareRevive({ home, auto, ops }) : { skip: new Set(), pending: new Map(), lines: [] };
   const lines = [...prepared.lines];
+  // 비서 탭 줄은 주기 전체 출력(감시기 안내 등)과 따로 "같으면 한 번"을 판정한다: 다른 줄이 끼는 주기에 같은 비서 줄이 다시 나오지 않게.
+  const secretaryLines = [];
   // 자동 실행은 매분 같은 안내(접속 주소·창 안내·이미 살아 있음)를 쓰지 않는다. 바뀐 것만 남긴다.
   const log = auto ? (line) => { if (line && !/이미 살아 있음|^대시보드: http|^비서 창:|^끄기:/.test(line)) lines.push(line); } : console.log;
   const result = runUp({
@@ -165,6 +168,14 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
       // 사람이 없는 자동 실행만 띄우기 직전 가드를 건다(agy 비서는 로그인 확인 뒤에만). 사람이 친 up은 가드 없이 연다.
       restoreSecretary: startNew => resumeSecretary({home, floor, startNew,
         ...(auto ? { beforeLaunch: secretaryAutoRestoreGuard } : {}),
+        // 사람이 직접 친 up만 `kadan stop 비서`로 끈 비서를 같은 대화로 다시 연다. 역할 창에서 친 up과 --auto는 거절한다.
+        resumeStopped: !auto && !process.env.KADAN_ROLE,
+        // 첫 재개에서 탭을 못 연 이유. 자동 주기는 아래 붙이기 재시도와 같은 줄 묶음이라 같은 이유가 한 번만 남는다.
+        onTab: tab => {
+          const line = attachFailureLine(tab);
+          if (line && auto) secretaryLines.push(line);
+          else if (line) console.log(line);
+        },
         openTab: tab => openSecretaryTab({home, auto, ...tab}),
         onSettings: result => {
           const line = secretarySettingsLine(result);
@@ -182,9 +193,10 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
       watch: reviveResult(result.watch), 디코: reviveResult(result.bridge) } }));
   }
   if (result.secretaryError && !auto) process.exitCode = 1;
+  // 사람이 끈 표시로 건너뛴 비서: 되살리는 명령을 한 번 알린다(같은 줄은 아래 changedOutput이 막는다). 손으로 다시 띄워 둔 비서면 조용하다.
+  if (auto && tmuxFloor && result.secretary === "skipped" && readReviveState(home).targets?.비서?.state === "stopped"
+    && !floor.alive(sessionName("비서"))) secretaryLines.push(`비서: ${STOPPED_SECRETARY}`);
   // 로티 없이 숨김으로 뜬 비서에 로티가 뜬 뒤 탭을 한 번 붙인다(자동 주기만). 실패는 기록·출력하지 않는다.
-  // 이 줄은 주기 전체 출력(감시기 안내 등)과 따로 "같으면 한 번"을 판정한다: 다른 줄이 끼는 주기에 같은 비서 줄이 다시 나오지 않게.
-  const secretaryLines = [];
   if (auto && tmuxFloor && result.secretary === "reused") {
     try {
       const sessionOfSecretary = sessionName("비서");

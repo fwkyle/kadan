@@ -1,7 +1,11 @@
 // 폴더 잠금(mkdir). 지금은 runner-settings·secretary-resume·watch-report가 쓴다(저장소 잠금은 SQLite 트랜잭션). 남이 쓰는 중이면 잠깐 기다렸다가 다시 얻는다(2026-10-08 [kyle]:
 // 감독이 작업자 5명을 동시에 띄우자 즉시 포기한 쪽이 세션만 남고 시작 기록이 빠졌다). 예산 안에 못 얻으면
 // 기존처럼 실패한다. 멈춘 잠금은 지우지 않는다 — 원인을 모르는 잠금은 사람이 확인한다.
+// 주인을 적는 잠금은 아래 acquireOwnedDirLock이 따로 맡는다(복원 잠금만 쓴다). acquireDirLock의 동작은 그대로다.
 import fs from 'node:fs';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {lockOwnerState, processStartToken} from './heavy-limit.mjs';
 
 export const LOCK_WAIT_MS = 5000;
 const LOCK_POLL_MS = 25;
@@ -33,4 +37,90 @@ export function waitDirUnlocked(lock, { waitMs = LOCK_WAIT_MS } = {}) {
     sleepSync(Math.min(LOCK_POLL_MS, left));
   }
   return true;
+}
+
+// ---- 주인을 적는 잠금(KDN-TODO-150) ----
+// 잠금 폴더 안에 owner-<고유 번호>.json({pid, startToken, bootTimeMs, bootId, startedAt}) 한 개를 둔다.
+// 재부팅으로 주인이 사라진 잠금만 되찾는다. 벽시계는 같은 부팅에서도 고쳐지므로(검수 exec-ac6de289 지적 1) 두 가지를 따로 본다.
+// (1) 주인: PID가 살아 있으면 시작 표지(heavy-limit.mjs processStartToken)가 다를 때만 다른 프로세스로 본다. 모르면 산 주인이다.
+// (2) 부팅: Linux는 부팅 식별값(boot_id)이 다를 때만 지난 부팅이다. macOS는 부팅 시각이 아래 여유보다 더 앞설 때다. 그 밖의 OS는 모른다.
+export const BOOT_MARGIN_MS = 60_000;
+const OWNER_FILE = /^owner-[0-9a-f-]{36}\.json$/, OWNER_MAX_BYTES = 4096;
+const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const bootIdOf = value => (typeof value === 'string' && BOOT_ID.test(value) ? value.toLowerCase() : null);
+const tokenBootId = token => (typeof token === 'string' ? bootIdOf(/^linux:([^:]+):\d+$/.exec(token)?.[1]) : null);
+const readBootId = () => fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+const attempt = read => { try { return read(); } catch { return null; } };
+const positive = value => Number.isFinite(value) && value > 0;
+
+// 잠금 폴더의 주인 상태(읽기만 한다). 되찾기와 doctor가 같은 판정을 쓴다. {state, pid, file}
+//   alive: 주인이 살아 있다(다른 프로세스라고 증명하지 못한 것 포함) · past-boot: 지난 부팅의 주인이고 지금 없다
+//   ended: 이번 부팅의 주인인데 끝났다 · unknown: 그 밖의 전부(주인 없음·깨짐·너무 큼·시각이 서로 맞지 않음·부팅을 모름)
+export function ownedLockState(lock, {platform = process.platform, bootTime, bootId = readBootId,
+  startToken = processStartToken}) {
+  const unknown = {state: 'unknown'};
+  let file, owner;
+  try {
+    const names = fs.readdirSync(lock);
+    if (names.length !== 1 || !OWNER_FILE.test(names[0])) return unknown;
+    file = path.join(lock, names[0]);
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > OWNER_MAX_BYTES) return unknown;
+    owner = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { return unknown; }
+  const pid = owner?.pid;
+  if (!Number.isInteger(pid) || pid <= 0) return unknown;
+  if (lockOwnerState(owner, {startToken}) === 'alive') return {state: 'alive', pid, file};
+  // 부팅 → 잡음 → 지금 차례가 맞아야 믿는다. 부팅 시각을 먼저 읽고 잡은 시각을 적으며,
+  // macOS의 부팅 시각은 초 아래를 버린 값이라 봐줄 오차가 없다.
+  const boot = attempt(bootTime), {bootTimeMs, startedAt} = owner, now = Date.now();
+  if (![boot, bootTimeMs, startedAt].every(positive) || startedAt < bootTimeMs || startedAt > now || boot > now) return unknown;
+  let past = null;   // true 지난 부팅 · false 이번 부팅 · null 모름
+  if (platform === 'linux') {
+    // 시작 표지에도 부팅 식별값이 들어 있다. 표지가 있는데 기록의 식별값과 다르거나 깨졌으면 믿지 않는다.
+    const current = bootIdOf(attempt(bootId)), owned = bootIdOf(owner.bootId);
+    const agrees = owner.startToken == null || tokenBootId(owner.startToken) === owned;
+    if (current && owned && agrees) past = current !== owned;
+  } else if (platform === 'darwin') {
+    if (bootTimeMs + BOOT_MARGIN_MS < boot) past = true;
+    else if (bootTimeMs <= boot + BOOT_MARGIN_MS) past = false;
+  }
+  if (past === false) return {state: 'ended', pid, file};
+  return past && startedAt <= boot ? {state: 'past-boot', pid, file} : unknown;
+}
+
+// 얻으면 푸는 함수, 예산 안에 못 얻으면 null.
+// bootTime(): 이번 부팅 시각(ms, 모르면 NaN). platform·bootId()·startToken(pid): 판정 근거(시험 주입).
+// discard(파일, 원래 이름): 그 파일을 휴지통으로 옮긴다. 못 옮기면 던진다.
+// 되찾기는 폴더가 아니라 주인 파일의 이름을 바꾸는 것(rename)으로 겨룬다. 파일 이름이 잠금마다 달라서, 판단한 뒤 다른 쪽이 먼저 되찾아
+// 새로 잡았으면 바꿀 파일이 없어 실패한다 — 새 주인의 잠금을 건드릴 길이 없다. 이긴 쪽만 옛 기록을 옮기고 비워진 폴더를 그대로 이어받는다.
+// 지우기(unlink)로 겨루지 않는다: macOS는 같은 파일을 동시에 지운 여럿에게 모두 성공을 준다(2026-12-31 실측, 300판 중 299판).
+// 옮기지 못하면 원래 이름으로 되돌린다. 이 사이에 죽으면 모르는 파일이 든 잠금으로 남아 사람이 확인한다.
+export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, platform = process.platform, bootTime,
+  bootId = readBootId, startToken = processStartToken }) {
+  const takeOver = () => {
+    const {state, file: stale} = ownedLockState(lock, { platform, bootTime, bootId, startToken });
+    if (state !== 'past-boot') return false;
+    const claimed = path.join(lock, `claimed-${randomUUID()}.json`);
+    try { fs.renameSync(stale, claimed); } catch { return false; }
+    try { discard(claimed, path.basename(stale)); return true; }
+    catch { try { fs.renameSync(claimed, stale); } catch { /* 모르는 파일이 든 잠금으로 남는다 */ } return false; }
+  };
+  if (!acquireDirLock(lock, { waitMs: 0 }) && !takeOver() && !acquireDirLock(lock, { waitMs })) return null;
+  const owner = path.join(lock, `owner-${randomUUID()}.json`);
+  const release = () => {
+    // 자기 주인 파일이 없으면 사람이 치웠거나 남의 잠금이다. 폴더를 건드리지 않는다.
+    try { fs.unlinkSync(owner); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    fs.rmdirSync(lock);
+  };
+  try {
+    // 읽지 못한 값은 null로 남긴다: 부팅을 모르면 되찾지 못하고, 시작 표지를 모르면 그 PID가 살아 있는 한 산 주인으로 본다.
+    const body = JSON.stringify({ pid: process.pid, startToken: attempt(() => startToken(process.pid)),
+      bootTimeMs: attempt(bootTime), ...(platform === 'linux' ? { bootId: attempt(bootId) } : {}), startedAt: Date.now() }) + '\n';
+    fs.writeFileSync(owner, body, { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    try { release(); } catch { /* 원래 오류를 알린다 */ }
+    throw error;
+  }
+  return release;
 }
