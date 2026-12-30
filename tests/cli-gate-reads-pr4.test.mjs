@@ -246,6 +246,22 @@ for (const [name, key] of [['세 칸', 'x/sub/same'], ['빈 저장소', '/same']
   });
 }
 
+// 저장소 칸조차 없는 이름. 예전 GLOB('cards/*/events.jsonl')은 이 줄을 건너뛰어 전체 목록과 답이 달랐다(TODO:KDN-TODO-840).
+test('카드 주소 목록은 cards/events.jsonl도 전체 목록과 똑같이 거절하고, 이름이 비슷한 다른 영역은 섞지 않는다', () => {
+  const f = fixture();
+  f.open('r1', 'rv-a');
+  const expected = f.cards.listAddresses();
+  for (const stream of ['cardsx/a/b/events.jsonl', 'cards0/a/events.jsonl', 'cards/repo/r1/briefs.jsonl']) {
+    appendStream(f.home, stream, {key: 'repo/r1', revision: 1});
+  }
+  assert.deepEqual(f.cards.listAddresses(), expected);
+  assert.deepEqual(f.cards.list().map(({key, id}) => ({key, id})), expected);
+  appendStream(f.home, 'cards/events.jsonl', {key: '', id: '', revision: 1});
+  for (const run of [() => f.cards.list(), () => f.cards.listAddresses()]) {
+    assert.throws(run, error => NOT_ADDRESS.test(error.message));
+  }
+});
+
 test('카드 주소 목록은 heads의 기본키 색인만 읽는다', t => {
   const f = fixture(), seen = reads(t, () => f.cards.listAddresses());
   const sql = seen.prepared.filter(text => /\bFROM heads\b/.test(text));

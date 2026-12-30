@@ -204,8 +204,10 @@ test('1122 거절: 발령·완료 기록 없이 결과만 등록된 카드도 �
   for (const status of ['draft', 'ready', 'hold', 'done', 'cancelled', 'superseded']) {
     const key = f.create('reported-then-' + status);
     f.assign(key, 'review'); f.report(key);
-    // 결과가 있는 검수를 설계완료로 되돌리는 것은 저장소가 막는다(KDN-TODO-1145). 그 전에 되돌린 옛 카드를 심는다.
-    if (status === 'ready') plantReassign(f.home, key, {status, board: null, role: null}, {by: BOSS});
+    // 결과가 있는 검수를 초안·설계완료로 되돌리는 것은 저장소가 막는다(KDN-TODO-1147). 그 전에 되돌린 옛 카드를 심는다.
+    if (['draft', 'ready'].includes(status)) {
+      plantReassign(f.home, key, {status, ...(status === 'ready' ? {board: null, role: null} : {})}, {by: BOSS});
+    }
     else f.set(key, {status, ...(status === 'superseded' ? {replacedByText: '이어받은 일'} : {})});
     await f.refusesEverywhere(key, status);
   }
@@ -235,7 +237,10 @@ test('1122 옛 보류: 결과 등록 뒤 보류된 옛 카드는 메모·칸 저
     const f = fixture(), key = f.oldArchived('old', {reported: true});
     assert.equal(f.cards.get(key).result.outcome, 'pass');
     assert.equal(f.cli(key, {}, 'note').status, 'archived');
-    assert.equal(f.cli(key, {status: 'archived', scope: '넓힌 범위'}).scope, '넓힌 범위');
+    assert.equal(f.cli(key, {status: 'archived', title: '고친 제목'}).title, '고친 제목');
+    // 결과가 있는 검수의 범위는 옛 보류 카드에서도 못 바꾼다(KDN-TODO-1147).
+    assert.throws(() => f.cli(key, {status: 'archived', scope: '넓힌 범위'}),
+      /^Error: 이미 맡겼거나 결과가 있는 검수는 범위를 바꿀 수 없다/);
     const page = await f.post(key, {note: '화면 메모'});
     assert.notEqual(page.status, 409, page.body);
     assert.deepEqual([f.cards.get(key).status, f.cards.get(key).note], ['archived', '화면 메모']);

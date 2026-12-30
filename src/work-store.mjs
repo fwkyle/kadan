@@ -6,6 +6,7 @@ import {assertWritable,storageMode,storageSnapshot,storageVersion,transaction,re
  prepareOutsideLock} from './storage.mjs';
 import {rowsAffect} from './ledger-delta.mjs';
 import {CardStore, checkDifficulty} from './card-store.mjs';
+import {linkRefusal,maybeReview,reviewLockFacts,unlinkRefusal} from './card-role-lock.mjs';
 import {buildCardCenter} from './card-center.mjs';
 import {createReadAhead} from './read-ahead.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
@@ -66,6 +67,8 @@ const READ_AHEAD={
  complete:['readEntries','readCards'],cancel:['readEntries','readCards'],
  reopen:['readEntries'],mail:['readEntries'],
 };
+// 검수 연결을 없앨 수 있는 변경: 떼기, 검수가 아닌 단계로 연결.
+const leavesReview=(action,fields)=>action==='unlink'||action==='link'&&fields.phase!=='review';
 const required=(value,label,max=12000)=>{if(typeof value!=='string'||!value.trim()||value.length>max)throw new Error(`${label}을(를) 적어주세요 (${max}자 이내)`);return value.trim();};
 const keyStream=key=>{if(typeof key!=='string'||!/^([\p{L}\p{N}_-]+)\/([\p{L}\p{N}_-]+)$/u.test(key))throw new Error('업무 주소는 저장소/업무ID');return `works/${key}/events.jsonl`;};
 
@@ -137,7 +140,7 @@ export class WorkStore {
   let close=null;
   const onClosePlan=(plan,version,reply)=>{close={plan,version,reply};};
   let presetWarning=null;
-  const readers=this.#readAhead(key,action,opts);
+  const readers=this.#readAhead(key,action,fields,opts);
   const saved=this.locked(()=>{
    const work=this.#change(this.get(key),action,fields,{...opts,onClosePlan,mailTurn:false,readers});
    // 다시 연 업무의 프리셋이 그사이 지워졌을 수 있다(닫힌 업무만 쓰는 프리셋은 지울 수 있다). 닫힌 업무는 수정할 수 없어
@@ -157,14 +160,36 @@ export class WorkStore {
  // 원장·카드 전체를 보는 변경은 쓰기 잠금을 잡기 전에 읽어 둔다(read-ahead.mjs). 업무가 이미 바뀌었거나 이유가 없거나 끝난 업무라
  // 곧 거절될 요청이면 읽지 않아 예전처럼 바로 거절된다. 여기서 잘못 짚어도 결과는 같다: 검사와 판정은 잠금 안에서 하고,
  // 읽어 둔 것이 없으면 거기서 처음부터 읽는다.
- #readAhead(key,action,{revision,note}){
-  const readers=createReadAhead(this.home),names=READ_AHEAD[action];
-  let work=null;
-  if(names)try{work=this.get(key);}catch{/* 잠금 안의 읽기가 같은 오류를 낸다 */}
+ // 연결 변경은 카드가 검수로 보일 때만 원장을 읽어 둔다. 업무에만 검수로 연결된 드문 카드는 잠금 안에서 읽는다.
+ #readAhead(key,action,fields,{revision,note}){
+  const readers=createReadAhead(this.home);
+  let work=null,names=READ_AHEAD[action];
+  try{
+   if(leavesReview(action,fields)&&maybeReview(new CardStore(this.home).get(fields.execution,{body:false})))
+    names=['readEntries'];
+   if(names)work=this.get(key);
+  }catch{/* 잠금 안의 읽기가 같은 오류를 낸다 */}
   const refused=!work||Number(revision)!==work.revision||typeof note!=='string'||!note.trim()
    ||action!=='reopen'&&['done','cancelled'].includes(work.status);
   if(!refused)readers.readAhead(names);
   return readers;
+ }
+ // 맡긴 검수를 업무에서 떼거나 다른 단계로 연결하면 막던 머지나 기각이 열린다(KDN-TODO-1147). 저장하기 전에 거절한다.
+ // 검수 연결·라운드 정정은 여기 오지 않고, 검수였던 적이 없는 카드는 원장을 읽지 않는다. work는 잠금 안에서 읽은 지금 업무다.
+ #assertKeepsReview(work,action,fields,readers){
+  if(!leavesReview(action,fields))return;
+  const link=work.executions.find(x=>x.key===fields.execution),store=new CardStore(this.home);
+  let card;
+  try{card=store.get(fields.execution,{body:false});}
+  catch(error){
+   // 검수였는지 가릴 수 없는 카드만 막는다. 다른 단계로 잘못 연결된 깨진 카드는 지금처럼 뗄 수 있어야 한다.
+   if(link?.phase==='review')throw new Error(`검수 카드 확인 불가 (${fields.execution}): ${error.message}`);
+   return;
+  }
+  if(!maybeReview(card,link))return;
+  const facts=reviewLockFacts(this.home,card,readers.readEntries(),store.listAddresses(),work);
+  const why=action==='unlink'?unlinkRefusal(facts,card):linkRefusal(facts,card,fields);
+  if(why)throw new Error(why);
  }
  // 우편 차례 반환 전용: 잠금 안에서 읽은 최신 업무로 decide가 {turnOwner,by,note}를 정하면 그 revision을 명시해 turnOwner만 쓴다.
  // prepare는 decide가 쓸 무거운 읽기(확정 인계)다. 잠금 밖에서 먼저 하고,
@@ -257,11 +282,13 @@ export class WorkStore {
      const card=store.create({repo:old.repo,id:`exec-${randomUUID()}`,repoPath:old.repoPath,title:fields.title,body:fields.body,difficulty:fields.difficulty,by});executionKey=card.key;
     }else store.get(executionKey);
     if(other)throw new Error(`다른 업무에 연결된 실행: ${other.key}`);
+    this.#assertKeepsReview(current,action,fields,readers);
     const link={key:executionKey,phase:fields.phase,round:Number(fields.round)};
     const index=next.executions.findIndex(x=>x.key===executionKey);
     if(index<0)next.executions.push(link);else next.executions[index]=link;
    }else if(action==='unlink'){
     if(!next.executions.some(x=>x.key===fields.execution))throw new Error('이 업무에 연결되지 않은 실행');
+    this.#assertKeepsReview(current,action,fields,readers);
     next.executions=next.executions.filter(x=>x.key!==fields.execution);
    }else if(action==='mail'){
     const entries=readers.readEntries();if(entries.some(x=>x.broken))throw new Error('원장 손상: 우편 연결 불가');
