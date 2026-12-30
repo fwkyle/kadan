@@ -59,10 +59,10 @@ for (const [name, [build, expected]] of Object.entries(recipients)) {
     assert.deepEqual(f.calls, [expected]);
   });
 }
-test('채팅 질문의 답은 인계와 상관없이 물은 역할이 받는다', () => {
+test('채팅 질문의 답은 물은 역할의 지금 담당이 받는다(KDN-TODO-538)', () => {
   const f = fixture({chat: true});
   f.say(f.handover(SUPER, NEXT, ['repo/a']));
-  assert.deepEqual(f.answer().delivery, {status: 'sent', role: SUPER});
+  assert.deepEqual(f.answer().delivery, {status: 'sent', role: NEXT});
 });
 
 test('받는 역할은 인계 기록과 카드 주소만 읽어 찾는다', t => {

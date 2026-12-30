@@ -11,7 +11,7 @@ import {autopilotWingmanSnapshot} from './autopilot.mjs';
 import {readActiveHierarchy} from './hierarchy-register.mjs';
 import {buildAutopilotNote} from './autopilot-note.mjs';
 import {proceedEligibility,mayProceed,gatedDecisionText,holdBlocks,holdReason,PROHIBITED_SUMMARY,WORD_HINT} from './decision-proceed.mjs';
-import {effectiveCardRole} from './handover-state.mjs';
+import {effectiveCardRole,effectiveWorkOwner} from './handover-state.mjs';
 import {isUserActor,isSupervisorActor} from './actors.mjs';
 import {homeSuperProfiles,superProfiles} from './super-role.mjs';
 import {notifyUser,fitDiscord} from './user-notify.mjs';
@@ -214,7 +214,7 @@ export class DecisionStore {
  });
  if(!newlyAnswered)return saved;
  const d=saved;
-  let delivery,replyDelivery,role,receipt;
+  let delivery,replyDelivery,role,receipt,replyTo=d.replyTo;
   const late=d.proceeded&&(choice??text)!==d.recommendation?` 추천대로 이미 진행됨 — 되돌리는 방법: ${d.proceeded.reversible}.`:'';
   const message=`[kyle] 결정 답변 ${id} / ${d.chat===true?(d.work?`업무 ${d.work}`:'업무 없음'):`카드 ${d.card}`}: ${text}${choice?` (선택: ${choice})`:''}.${late} decision show로 질문/답변을 확인하고 기존 승인 범위에서 후속 처리하라.`;
   try{
@@ -222,18 +222,21 @@ export class DecisionStore {
    // 새 영역의 손상은 kadan send가 보내기 전에 거절하므로 여기서 원장 전체를 다시 읽지 않는다(예외: docs/sqlite-storage.md).
    if(readStream(this.home,'ledger.jsonl',{optional:true}).some(e=>e?.broken))throw new Error('원장 손상');
    // 지금 담당은 확정 인계와 카드 주소로만 정해진다. 원장이 10배여도 인계 줄 수와 카드 수에만 비례한다.
-   role=d.chat===true?d.requestedBy:effectiveCardRole({key:d.card,role:d.requestedBy,id:d.card.split('/')[1],at:d.at},
-    readRecoveryLedger(this.home,['handover']),new CardStore(this.home).listAddresses());
+   // 채팅 질문의 요청자와 답을 기다리는 역할도 물은 뒤 확정된 인계를 따라간다: 옛 이름 앞 새 우편은 kadan send가 거절한다(KDN-TODO-538).
+   const handovers=readRecoveryLedger(this.home,['handover']),holder=name=>effectiveWorkOwner({owner:name,at:d.at},handovers);
+   if(d.replyTo)replyTo=holder(d.replyTo);
+   role=d.chat===true?holder(d.requestedBy):effectiveCardRole({key:d.card,role:d.requestedBy,id:d.card.split('/')[1],at:d.at},
+    handovers,new CardStore(this.home).listAddresses());
    receipt=this.notify(role,message);
    delivery={status:'sent',role};
   }catch(error){delivery={status:'failed',...(d.replyTo&&role?{role}:{}),error:error.message};}
   if(d.replyTo){
-   if(d.replyTo===role)replyDelivery={...delivery,
-    ...(receipt?.status==='stored'?{status:'stored'}:{}),role:d.replyTo};
+   if(replyTo===role)replyDelivery={...delivery,
+    ...(receipt?.status==='stored'?{status:'stored'}:{}),role:replyTo};
    else try{
-    const reply=this.notify(d.replyTo,`${message}\n원 질문: ${d.question.split(/\r?\n/)[0]}`);
-    replyDelivery={status:reply?.status==='stored'?'stored':'sent',role:d.replyTo};
-   }catch(error){replyDelivery={status:'failed',role:d.replyTo,error:error.message};}
+    const reply=this.notify(replyTo,`${message}\n원 질문: ${d.question.split(/\r?\n/)[0]}`);
+    replyDelivery={status:reply?.status==='stored'?'stored':'sent',role:replyTo};
+   }catch(error){replyDelivery={status:'failed',role:replyTo,error:error.message};}
   }
   this.announceAnswer(this.home,d);
   return this.locked(()=>{
