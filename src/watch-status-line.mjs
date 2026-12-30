@@ -134,7 +134,7 @@ function lastRowOf(lines, line) {
   return -1;
 }
 
-// 입력 한 번이면 이어가는 멈춤 줄(`resume`: 자동 계속 멈춤·로그인 시간 초과)은 그 줄 아래에 일하는 표시(스피너 줄, 들여쓴 `⎿  Running…`)가
+// 알림 줄 자리에서 읽는 멈춤 줄(`notice`: 자동 계속 멈춤·취소, 로그인 시간 초과)은 그 줄 아래에 일하는 표시(스피너 줄, 들여쓴 `⎿  Running…`)가
 // 있으면 정지가 아니다. 입력창 위를 훑는 claudeLimitLine이 들여쓴 줄을 이어진 본문처럼 건너뛰어 예전 정지 줄을 집기 때문에(PR #466 검수),
 // 일하는 중 판정(readStatusLine)을 그 줄 아래 화면에 다시 적용해 거른다. 다른 낱말(한도·429 등)은 건드리지 않는다.
 // found: currentStopPhrases(screen)의 결과(줄 키 → 줄). 걸러진 새 Map을 돌려준다.
@@ -143,7 +143,7 @@ export function withoutWorkingResumeStops(screenText, found) {
   const lines = screenText.split("\n");
   const kept = new Map();
   for (const [key, line] of found) {
-    if (phraseOfLine(line)?.resume) {
+    if (phraseOfLine(line)?.notice) {
       const at = lastRowOf(lines, line);
       if (at >= 0 && readStatusLine(lines.slice(at + 1).join("\n")).kind === "working") continue;
     }

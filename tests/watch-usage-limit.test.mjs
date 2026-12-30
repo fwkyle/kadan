@@ -167,7 +167,7 @@ test('감시기: 원장을 새로 읽는 호출이 늘지 않는다(한도 화�
 // ---- PR #434 검수 수정(exec-3a02d2ae): 우편 안내 블록·응답 한 줄 아래·Claude 오탐·지난 429 재개·같은 세대 시작 기록 ----
 import {unreadMailMessage} from '../src/watch-notice-format.mjs';
 import {RateLimitRetry} from '../src/watch-rate-limit.mjs';
-import {currentErrorBlock} from '../src/watch-stop-phrases.mjs';
+import {currentErrorBlock, currentUsageLimit} from '../src/watch-stop-phrases.mjs';
 import {codexBasis, generationStart} from '../src/ocx-refresh.mjs';
 
 const mailOf = preview => unreadMailMessage([{role: 'p-작업자', by: 'p-감독', mailId: 'mail-1', t: '2026-11-18T03:00:00Z', preview}], 'p-작업자');
@@ -329,6 +329,43 @@ test('상세 줄과 배너 사이에 `/` 안내 줄이 아닌 글이 끼거나 �
     assert.equal(screenDisconnects(bannerPair({head, between})).size, 0, `${name} ${head}`);
   assert.equal(screenDisconnects(bannerPair({detail: ["  ⎿  You've hit your 5-hour limit"]})).size, 0, '시각 없는 맨 문구');
   assert.equal(screenDisconnects(bannerPair({at: '9pm'})).size, 0, '배너와 시각이 다름');
+});
+
+// KDN-TODO-1140: 좁은 창에서 안내 줄 자체가 접힌 꼴(합성).
+const WRAPPED_HINT = ['     /usage-credits to finish what', '     you’re working on.'];
+test('상세 줄과 배너 사이의 `/` 안내 줄이 접혀 있어도 한도 1건이고, 그 자리에 다른 글이 섞이면 읽지 않는다', () => {
+  const hints = {두줄: WRAPPED_HINT, 세줄: ['     /usage-credits to', '     finish what you’re', '     working on.'], 또는: ['     /upgrade or', ...WRAPPED_HINT],
+    두안내: ['     /upgrade to increase your', '     usage limit.', ...WRAPPED_HINT],
+    추가사용: ['     /extra-usage to finish what', '     you’re working on.']};
+  const others = {뒤에글: [...WRAPPED_HINT, '     이어진 다른 글', ''], 뒤에영어글: [...WRAPPED_HINT, '     Some other text.', ''], 글로이어짐: [WRAPPED_HINT[0], '     다른 글이다.', ''],
+    앞에글: ['     다른 글', ...WRAPPED_HINT, ''], 뒤에응답: [...WRAPPED_HINT, '', '⏺ 이어서 정리했다.', ''], 빈줄뒤: ['', ...WRAPPED_HINT, ''],
+    다른명령: [HINT, '     /help to view', '     available commands.', ''], 마침표없는안내뒤문장: ['     /extra-usage to buy more', '     Next meeting is at noon.', ''],
+    소문자문장: ['     /extra-usage to buy more', '     next meeting is at noon.', '']};
+  for (const head of ['∷', '⏺', '◈']) {
+    for (const [name, hint] of Object.entries(hints)) for (const foot of [[], LIMIT_FOOT]) {
+      const found = [...screenDisconnects(bannerPair({head, between: [...hint, ''], foot})).values()];
+      assert.deepEqual(found, ["⎿  You've hit your 5-hour limit · resets 4pm (Asia/Seoul)"], `${head} ${name}`);
+    }
+    for (const [name, between] of Object.entries(others)) assert.equal(screenDisconnects(bannerPair({head, between})).size, 0, `${head} ${name}`);
+  }
+});
+
+// KDN-TODO-1141: 초기화 시각까지 끝난 상세 줄에는 시간대 표기만 잇는다(배너 머리표 3종). 대문자 글·괄호 안 시각은 시간대가 아니다.
+test('끝난 상세 줄 아래의 다른 글에 든 시각은 배너와 짝짓지 않고, 접힌 시간대·날짜 뒤 접힌 시각은 계속 잇는다', () => {
+  const pair = (top, [first, ...rest], head) => [top, `  ⎿  You've hit your Fable limit · ${first}`, ...rest, '     /usage-credits to finish the task.', '',
+    `${head} Usage limit reached · continuing automatically at 4pm · esc to cancel`, '', '─'.repeat(80), '❯ ', '─'.repeat(80), '  ~/Dev/demo[main]'].join('\n');
+  const real = [['resets 4pm'], ['resets 4pm KST'], ['resets 4pm', '     UTC'], ['resets Nov 17 at', '     4pm (Asia/Seoul)'], ['resets 4pm', '     (Asia/Seoul)'], ['resets 4pm', '     (GMT+9)']];
+  const quoted = [['resets 11pm'], ['resets 11pm', '     다음 일정은 내일'], ['resets 11pm', '     다음 일정은 5pm'], ['resets 11pm', '     다음 일정은 4pm'],
+    ['resets 11pm (Asia/Seoul)', '     다음 일정은 4pm'], ['resets 11pm', '     (4pm)'],
+    ['resets 4pm', '     DONE'], ['resets 11pm', '     DONE'], ['resets 4pm', '     TEST'], ['resets 11pm', '     (UTC-4pm)'], ['resets 11pm (UTC-4pm)'], ['resets 11pm (4pm)']];
+  for (const head of ['∷', '⏺', '◈']) {
+    for (const detail of real) assert.deepEqual(kinds(pair('❯ 계속', detail, head)), ['한도'], `${head} ${detail}`);
+    for (const detail of quoted) {
+      const text = pair('⏺ Bash(cat archived-example.txt)', detail, head);
+      assert.equal(currentUsageLimit(text), null, `${head} ${detail}`);
+      assert.equal(screenDisconnects(text).size, 0, `${head} ${detail}`);
+    }
+  }
 });
 
 test('배너만 있는 화면·배너 위가 맨 문구이거나 다른 문단이 낀 화면은 한도로 올리지 않는다(예전 동작 유지)', () => {
