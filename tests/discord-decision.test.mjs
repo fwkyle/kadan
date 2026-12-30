@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {startFakeDiscord, FAKE} from './helpers/fake-discord-api.mjs';
 import {createChat, runWatch, sendText} from '../src/discord-chat.mjs';
 import {createMailOut} from '../src/discord-mail.mjs';
@@ -320,7 +321,7 @@ test('11 옛 모양 상태 파일 위에 포럼을 새로 등록한 첫 회차: 
 });
 
 function runCli(args, env) {
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   return new Promise(resolve => {
     const child = spawn(process.execPath, [cli, ...args], {env: {PATH: process.env.PATH, ...env}, stdio: ['ignore', 'pipe', 'pipe']});
     let stdout = '', stderr = '';

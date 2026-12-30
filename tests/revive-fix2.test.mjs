@@ -7,12 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {startFakeDiscord, FAKE} from './helpers/fake-discord-api.mjs';
 import {acquireReviveLock, readReviveState} from '../src/revive.mjs';
 
 // PR #167 2라운드 검수가 격리 환경에서 재현한 세 건을 같은 모양으로 고정한다. 격리 tmux 소켓·격리 KADAN_HOME·가짜 디코 API.
 // 맥 알림은 KADAN_TEST_NOTIFY_SINK 파일에 적는다(osascript는 실행되지 않는다).
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function world(t) {

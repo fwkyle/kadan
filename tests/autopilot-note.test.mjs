@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {autopilotCommand} from '../src/commands/autopilot.mjs';
 import {autopilotState, finishAutopilot, COMMON_LINES} from '../src/autopilot.mjs';
@@ -13,7 +14,7 @@ import {buildAutopilotNote} from '../src/autopilot-note.mjs';
 
 // 가짜 시계·가짜 우편만 쓴다. 운영 홈·우편·디코·OS 알림에 닿지 않는다. 역할 이름도 시험용이다.
 const T0 = Date.parse('2026-11-02T14:00:00.000Z');
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
 function fixture({level = null} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-autopilot-note-'));

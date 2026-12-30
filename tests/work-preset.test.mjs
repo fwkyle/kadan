@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {WorkStore} from '../src/work-store.mjs';
 import {workCommand} from '../src/work-command.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -27,7 +28,7 @@ import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {TABLE, settingsWith} from './helpers/runner-table.mjs';
 import {generationLog} from './helpers/generation-log.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 
 function makeSettings() {

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {readLedger} from '../src/ledger.mjs';
 import {briefMessage, briefSkipReason, briefStartedRole, hasAgyInputLine, isAiRunnerCommand, SECRETARY_BRIEF,
   sendBriefWithHoldRetry, briefRetryOptions, promoteBriefSender, latestStartOf, BRIEF_GENERATION_CHANGED, BRIEF_GENERATION_UNKNOWN} from '../src/start-brief.mjs';
@@ -14,7 +15,7 @@ import {lateAutopilotWanted, lateAutopilotFor} from '../src/commands/start.mjs';
 import {failedResult, lateMessage} from '../src/autopilot-late.mjs';
 import {runAdopt} from '../src/adopt.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
 // 단위: 보낼지 말지의 판단과 본문.
 test('isAiRunnerCommand: 등록 실행기만 true, sh·카단 도구·셸 연산은 false', () => {

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {isDefaultHome, isDefaultOrAccountHome, liveFloorReason, assertNotLiveFloor, assertNotLiveRottie} from '../src/live-floor-guard.mjs';
 import {assertSeniorSocket} from '../src/senior-session.mjs';
 import {watchProcessName} from '../src/watch-system.mjs';
@@ -67,7 +68,7 @@ test('probe', () => { const k = ['KADAN_SOCKET', 'KADAN_WINDOW', 'KADAN_NOTIFY',
   const env = {...process.env, KADAN_SOCKET: 'kadan', KADAN_WINDOW: 'rottie', KADAN_ROLE: 'kadan-슈퍼감독',
     KADAN_ROTTIE_BIN: '/opt/rottie', KADAN_ROTTIE_AUTO_ATTACH: 'on', KADAN_ALLOW_LIVE_FLOOR: '1', KADAN_ALLOW_FAKE_ROTTIE: '1', KADAN_HOME: path.join(os.homedir(), '.kadan')};
   delete env.NODE_TEST_CONTEXT;
-  const r = spawnSync(process.execPath, [new URL('./run.mjs', import.meta.url).pathname, probe], {env, encoding: 'utf8'});
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('./run.mjs', import.meta.url)), probe], {env, encoding: 'utf8'});
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const seen = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.match(seen.KADAN_SOCKET, /^kadan-test-\d+-/);
@@ -89,7 +90,7 @@ import test from 'node:test';
 test('probe', () => fs.writeFileSync(${JSON.stringify(out)}, process.env.KADAN_HOME ?? ''));\n`);
   const env = {...process.env, HOME: user, KADAN_HOME: path.join(os.userInfo().homedir, '.kadan')};
   delete env.NODE_TEST_CONTEXT;
-  const r = spawnSync(process.execPath, [new URL('./run.mjs', import.meta.url).pathname, probe], {env, encoding: 'utf8'});
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('./run.mjs', import.meta.url)), probe], {env, encoding: 'utf8'});
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(fs.readFileSync(out, 'utf8'), /\/kadan-run-[^/]+\/default-home\/1$/);
   assert.equal(fs.existsSync(path.join(user, '.kadan')), false);

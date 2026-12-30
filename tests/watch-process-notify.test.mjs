@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {runWatch} from './helpers/watch-runner.mjs';
 import {resetDiscordBlock, NOTIFY_LOG_FILE} from '../src/user-notify.mjs';
 
 // 한 사고(경보가 열린 시각) = 디코 글 하나. 공통 notifyUser(정책·중복 막기·글 고치기)까지 지나게 하고,
 // 가짜 웹훅 서버가 받은 요청을 새 글(POST)·고치기(PATCH)·멘션으로 나눠 센다. 가짜 값만 쓴다.
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const live = [];
 const saved = {};
 const ENV = ['KADAN_NOTIFY', 'KADAN_NOTIFY_ENV_FILE', 'KADAN_HOME'];

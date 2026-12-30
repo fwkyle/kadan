@@ -8,11 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmux} from '../src/floor-tmux.mjs';
 import {writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 function until(check, what) {

@@ -7,11 +7,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {readLedger} from '../src/ledger.mjs';
 import {findBlocked, readSettings} from '../src/runner-settings.mjs';
 import {asHome, asSettings, c} from './helpers/start-as-fixture.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const OPUS = 'claude-t-opus', SONNET = 'claude-t-sonnet', GEM = 'gem-t-high';
 const LAST = '이 자리로 새로 시작하면 거절된다';
 const uses = (...slots) => slots.length ? [...slots.map(slot => `이 모델을 쓰는 자리: ${slot}`), LAST].map(line => `${line}\n`).join('') : '';

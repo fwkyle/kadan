@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {compareFixture} from './helpers/compare-fixture.mjs';
 import {setCompare} from '../src/runner-compare.mjs';
 import {readSettings} from '../src/runner-settings.mjs';
@@ -19,7 +20,7 @@ test('비교 꺼짐 CLI start 3회는 잠금 흔적 없이, 잠금이 있어도 
   const socket = `compare-disabled-test-${process.pid}`;
   const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, KADAN_HOME: f.home,
     KADAN_SOCKET: socket, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ALT_CHECK_MS: '0'};
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const run = (...args) => {
     const result = spawnSync(process.execPath, [cli, ...args], {env, encoding: 'utf8', timeout: 4000});
     assert.equal(result.status, 0, result.stderr);
@@ -44,7 +45,7 @@ test('격리 CLI: 10회 시작·재사용·명시 명령·폴백·검수자, 발
   const socket = `compare-test-${process.pid}`;
   const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, KADAN_HOME: f.home,
     KADAN_SOCKET: socket, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ALT_CHECK_MS: '0'};
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const run = (...args) => {
     const p = spawnSync(process.execPath, [cli, ...args], {env, encoding: 'utf8', timeout: 15000});
     assert.equal(p.status, 0, p.stderr); return p.stdout;

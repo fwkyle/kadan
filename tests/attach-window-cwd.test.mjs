@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { attachWindowCwd } from "../src/commands/inspect.mjs";
 import { ledgerHome, readLedger } from "../src/ledger.mjs";
 
@@ -73,7 +74,7 @@ require("child_process").spawn("/usr/bin/script", ["-q", "/dev/null", "/bin/sh",
   { detached: true, stdio: "ignore", env: { ...process.env, TERM: "xterm-256color" } }).unref();
 console.log(JSON.stringify({ ok: true, result: { terminal: { id: "t-new", pid: 1 } } }));
 `, { mode: 0o700 });
-  const cli = new URL("../src/cli.mjs", import.meta.url).pathname;
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
   const kadan = (args, cwd, extra = {}) => {
     const result = spawnSync(process.execPath, [cli, ...args],
       { cwd, encoding: "utf8", timeout: 60000, env: { ...env, ...extra } });

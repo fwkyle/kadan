@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {setImmediate} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {NOTIFY_LOG_FILE, resetDiscordBlock} from '../src/user-notify.mjs';
@@ -14,7 +15,7 @@ import {closedPostText, resolvedBody} from '../src/watch-alert-body.mjs';
 
 // 12-27 F10 · TODO-1040: 사용자에게 간 경보가 풀리지 않고 닫힐 때(감시제외·흡수) 디스코드 글을 고치는지 감시 순회로 본다.
 // 가짜 시계·가짜 화면·루프백 가짜 웹훅만 쓴다. 역할 이름은 운영 이름이 아닌 가짜다.
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const ENV = ['KADAN_NOTIFY', 'KADAN_NOTIFY_ENV_FILE', 'KADAN_HOME'], saved = {}, live = [];
 afterEach(async () => {
   await Promise.all(live.splice(0).map(child => stopChild(child)));

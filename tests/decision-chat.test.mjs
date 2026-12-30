@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {appendStream,readStream} from '../src/storage.mjs';
@@ -227,7 +228,7 @@ test('대시보드 폼(WorkStore.change)과 우편 차례 되돌림은 업무 �
 
 test('실제 CLI(자식 프로세스): 다른 역할의 차례 변경은 stdout JSON·종료 코드를 그대로 두고 stderr 한 줄만 낸다. 열린 결정이 없으면 stderr가 비어 있다',()=>{
   const f=fixture();const d=f.store.request(null,{...chatInput,chat:true},SUPER);
-  const cli=new URL('../src/cli.mjs',import.meta.url).pathname,env={...process.env,KADAN_HOME:f.home,KADAN_WINDOW:'none',KADAN_NOTIFY:'off'};
+  const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url)),env={...process.env,KADAN_HOME:f.home,KADAN_WINDOW:'none',KADAN_NOTIFY:'off'};
   const run=(args,by)=>spawnSync(process.execPath,[cli,...args],{env:{...env,KADAN_ROLE:by},encoding:'utf8'});
   const r=run(['work','update','repo/w1','--revision','1','--note','넘김','--turn-owner','b-감독'],'a-감독');
   assert.equal(r.status,0,r.stderr);assert.equal(JSON.parse(r.stdout).turnOwner,'b-감독');

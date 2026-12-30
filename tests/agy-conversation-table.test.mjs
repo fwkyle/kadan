@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {commandWords} from '../src/ai-identity.mjs';
 import {findConversation, conversationStored} from '../src/runner-table.mjs';
 import {readSettings, DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
 import {guardedReason} from '../src/autopilot-guard.mjs';
 import {AGY_CONVERSATION_PATTERN, AGY_CONVERSATION_STORED, UUID} from './helpers/runner-table.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const DOC = fs.readFileSync(new URL('../docs/runner-settings.md', import.meta.url), 'utf8');
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const OTHER = '0197bbbb-1111-4222-8333-444455556666';

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {doneHintFor,findDoneMarkers} from '../src/cli.mjs';
@@ -22,7 +23,7 @@ test('완료 표시 안내: 열린 카드가 있을 때만, 완성된 마커 없
 test('격리 실제 tmux: 열린 카드가 있는 작업자의 send 출력에만 완료 표시 안내가 붙고, 지침은 받는 쪽 것으로 표시한다', {skip:spawnSync('tmux',['-V']).status!==0}, () => {
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-done-hint-'));
   createDatabase(home);writeStorageMarker(home,'sqlite');
-  const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+  const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
   const env={...process.env,KADAN_HOME:home,KADAN_SOCKET:path.basename(home),KADAN_FLOOR:'tmux',KADAN_WINDOW:'none'};
   const run=(args,role)=>{const r=spawnSync(process.execPath,[cli,...args],{env:{...env,KADAN_ROLE:role},cwd:os.tmpdir(),encoding:'utf8',timeout:10000});assert.equal(r.status,0,r.stderr+r.stdout);return r.stdout;};
   const roles=['dh-감독','dh-작업자'];

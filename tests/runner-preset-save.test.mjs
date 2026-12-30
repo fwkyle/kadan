@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createWallServer} from '../src/wall.mjs';
 import {DEFAULT_FAMILIES, readSettings, setRole} from '../src/runner-settings.mjs';
 import {exportPreset} from '../src/runner-export.mjs';
@@ -34,7 +35,7 @@ test('실제 CLI import --replace는 1회 저장, 옵션 없으면 충돌 거절
   [data.preset.roles.worker, data.preset.roles.reviewer] =
     [data.preset.roles.reviewer, data.preset.roles.worker];
   const file = path.join(home, 'input.json'); fs.writeFileSync(file, JSON.stringify(data));
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const run = (...extra) => spawnSync(process.execPath,
     [cli, 'runners', 'import', file, '--revision', '1', '--reason', '교환', ...extra],
     {env: {...process.env, KADAN_HOME: home}, encoding: 'utf8', timeout: 15000});

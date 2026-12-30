@@ -8,10 +8,11 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger, readMailBody} from '../../src/ledger.mjs';
 
 export const hasTmux = spawnSync('tmux', ['-V']).status === 0;
-const cli = new URL('../../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../../src/cli.mjs', import.meta.url));
 export const IDLE = '작업을 마쳤습니다.\n❯ \n';
 export const working = (seconds = 75) => `✢ Grooving… (${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s · ↓ 1.7k tokens)\n❯ \n`;
 

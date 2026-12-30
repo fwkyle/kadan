@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {
   DEFAULT_FAMILIES, blockModel, checkPresetFamilies, launchFor, launchForFallback, launchForHard, readSettings, setFallback, setRole,
 } from '../src/runner-settings.mjs';
@@ -17,7 +18,7 @@ import {readLedger} from '../src/ledger.mjs';
 import {createWallServer} from '../src/wall.mjs';
 import {runnersData} from '../src/dashboard/settings.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const choice = (model, effort = 'high') => ({runner: 'codex', model, effort});
 const MODELS = ['gpt-norm', 'gpt-hard', 'gpt-hard-2', 'gpt-wfb', 'claude-rev', 'claude-rev-2', 'claude-hard'];
 

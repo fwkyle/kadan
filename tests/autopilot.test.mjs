@@ -368,7 +368,7 @@ test('요약: 재시작·우편·보류 집계, 대리 위임 원문이 첫 줄,
 
 test('CLI: 일반감독의 autopilot on은 거절되고, status는 읽기만 한다', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-autopilot-cli-'));
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const run = (args, role) => spawnSync(process.execPath, [cli, 'autopilot', ...args],
     {env: {...process.env, KADAN_HOME: home, KADAN_ROLE: role, KADAN_NOTIFY: 'off', KADAN_TEST_NOTIFY_SINK: path.join(home, 'notify-sink.log'), KADAN_WINDOW: 'none'}, encoding: 'utf8'});
   const denied = run(['on', '문구'], 'a-감독');
@@ -548,7 +548,7 @@ test('F4: 실제 CLI의 status stdout 전체가 JSON이고, 원문 줄바꿈은 
   const file = path.join(home, 'h.json');
   fs.writeFileSync(file, JSON.stringify(table));
   appendLedger({kind: 'hierarchy-loaded', path: file, hash: 'x', by: 'watch'}, home);
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   // 끝 처리의 사용자 알림이 진짜 osascript로 새지 않는지 본다: PATH 앞의 가짜 osascript가 불리면 기록이 남는다(2026-10-23 kyle 맥 알림 누출).
   const bin = path.join(home, 'bin'), osLog = path.join(home, 'osascript.log');
   fs.mkdirSync(bin);

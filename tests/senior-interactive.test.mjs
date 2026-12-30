@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync, spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {seniorCommand, seniorEvictedLine, seniorKeptLine} from '../src/senior.mjs';
 import {initSettings, setRunner, setRunnerModel, setSeniors} from '../src/runner-settings.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -17,7 +18,7 @@ import {runJudgeProcess} from '../src/watch-ai-process.mjs';
 
 // `kadan senior`의 대화형 길(senior-mode interactive)을 처음부터 끝까지: 설정 → 자리 → 관문 → 감싼 프로세스 → advice·영수증.
 // 진짜 codex·모델·로티·운영 tmux는 쓰지 않는다. 가짜 대화형 화면을 격리 소켓에 띄운다. MCP 이름은 모두 가짜다.
-const FAKE = new URL('./helpers/fake-codex-tui.mjs', import.meta.url).pathname;
+const FAKE = fileURLToPath(new URL('./helpers/fake-codex-tui.mjs', import.meta.url));
 const SENIOR = new URL('../src/senior.mjs', import.meta.url).href;
 const REAL_TMUX = spawnSync('which', ['tmux'], {encoding: 'utf8'}).stdout.trim();
 const skip = !REAL_TMUX;
@@ -29,7 +30,7 @@ const ASTRA = {runner: 'codex', model: 'gpt-6-astra', effort: 'high'}, SOL = {ru
 const ARGON = {runner: 'agy', model: 'gemini-4-argon-medium'};
 const BOUND = 'agy --agent kadan-noexec --model {model} --print-timeout 90s --output-format json --print {prompt}';
 const digest = text => createHash('sha256').update(text).digest('hex');
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 let seq = 0;
 // 호출이 끝나도 세션은 끄지 않고 남긴다(2026-11-19 [kyle]). 남은 세션이 이번 호출의 것이고 끝난 이유·남긴 시각이 적혔는지 본다.
 function assertKept(f, answers, reasons) {

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {readLedger,readTaskLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -14,7 +15,7 @@ import {inspectStartCmdPolicy,inspectCardSendIdentity} from '../src/ai-identity.
 // pane이 생기고, 이후 `send --task/--execution`이 역할 지침과 카드를 그 셸 프롬프트에
 // 붙여넣는다. 카드 연결 전송은 현재 세대를 시작한 명령이 등록 실행기+모델 지정으로
 // 확인될 때만 허용한다. 일반 우편·질문·답장은 이 경계를 거치지 않는다.
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 const pause=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
 const hasTmux=spawnSync('tmux',['-V']).status===0;

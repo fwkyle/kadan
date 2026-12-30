@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {readLedger} from '../src/ledger.mjs';
 import {looksLikeWorkDirective} from '../src/work-directive.mjs';
 
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 const pause=()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
 const GUARD=/작업 지시로 보입니다/;

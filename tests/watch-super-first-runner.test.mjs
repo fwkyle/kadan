@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {Mailbox, SECRETARY} from '../src/mailbox.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
@@ -16,7 +17,7 @@ import {SECRETARY_COPY_NOTE} from '../src/secretary-copy.mjs';
 // 슈퍼 먼저(T1·T2·T4·T6~T10·T16, 감독 카드 exec-edd05caa의 기대값 표). 감시기 한 판을 가짜 시계·가짜 화면으로 돌린다.
 // 역할 이름은 가짜다(`kadan-x-…`는 슈퍼 먼저가 걸리는 접두어를 맞춘 것이고, `other-x-…`는 다른 레포 사슬). 디코는 루프백 가짜 웹훅이다.
 // 감시기의 superRole은 일부러 다른 레포 슈퍼로 둔다: 운영 값이 그렇고, 슈퍼 먼저는 이 값을 쓰지 않는다.
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const live = [];
 const saved = {};
 const ENV = ['KADAN_NOTIFY', 'KADAN_NOTIFY_ENV_FILE', 'KADAN_HOME'];

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase, writeStorageMarker, openDatabase} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
@@ -167,7 +168,7 @@ test('받는 쪽(owner)을 모르면 보내지 않고 기록만 남기며, 사�
   assert.equal(attempts, 2);
 });
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 
 test('N10: 발령(--dispatch) 전달이 거절되면 종료 코드 1과 거른 출력에도 걸리는 `오류: 발령 전달 실패` 줄', {skip: !hasTmux}, () => {

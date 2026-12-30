@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {parseFlags} from '../src/cli-basics.mjs';
 import {appendLedger, ledgerHome, readLedger, readMailBody} from '../src/ledger.mjs';
 import {CONDUCTOR_USAGE} from '../src/commands/conductor.mjs';
@@ -20,7 +21,7 @@ import {limitCommand} from '../src/heavy-limit.mjs';
 
 // `-h`는 `--help`와 똑같은 도움말이다(TODO-1074). `--` 뒤와 옵션 값 자리의 `-h`는 전처럼 글자 그대로 읽는다.
 // start·done·plan·wait에 --help를 붙이면 사용법만 보이고 아무것도 하지 않는다(12-27 F06: 역할이 실제로 뜨고 완료가 확정됐다).
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const socket = `h${process.pid}`;
 const home = ledgerHome();
 const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none',

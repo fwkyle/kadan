@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {Mailbox, SECRETARY} from '../src/mailbox.mjs';
 import {NOTIFY_LOG_FILE} from '../src/user-notify.mjs';
 
 // 2026-12-24 사고: 임시 홈으로 돌린 감시기의 가짜 경보 사본이 운영 비서 우편함(~/.kadan)에 들어갔다.
 // 기본 홈 유출은 가짜 HOME의 `.kadan`이 생겼는지로만 본다. 진짜 ~/.kadan은 보지 않는다.
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = path.dirname(fileURLToPath(new URL(import.meta.url)));
 const realHome = os.userInfo().homedir;
 
 function fakeUser(t) {

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {launchServerRole, restoreEnvironment, restoreStartDigest, sendRestoreNotice,
   systemBootTime} from '../src/server-restore-runtime.mjs';
 import {buildStartLedgerEntry} from '../src/cli-start-support.mjs';
@@ -14,7 +15,7 @@ import {writeServerSessions} from '../src/server-sessions.mjs';
 import {tmuxClientEnv} from '../src/floor-tmux.mjs';
 
 const ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const root = () => fs.mkdtempSync(path.join(os.tmpdir(), 'server-restore-runtime-'));
 
 test('로티 연결 실패는 숨김, 성공은 기계 설정 창, launchd FORCE·TMUX는 전달 안 함', () => {

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
@@ -12,7 +13,7 @@ import {settingsWith} from './helpers/runner-table.mjs';
 // agy 1.5.10 화면 모양)이고 격리 홈·격리 tmux 서버만 쓴다(restart-tmux.test.mjs와 같은 틀). 쉬는 agy 대조군은 같은 명령이 통과한다.
 delete process.env.TMUX; delete process.env.TMUX_PANE;
 const ID = '0197aaaa-1111-4222-8333-444455556666';
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const tui = new URL('./helpers/fake-agy-tui.mjs', import.meta.url).href;
 const skip = spawnSync('tmux', ['-V']).status !== 0;
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

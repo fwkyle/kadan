@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {notifyUser as rawNotifyUser, fitDiscord, scrubSecrets, resetDiscordBlock, NOTIFY_LOG_FILE} from '../src/user-notify.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {parseEnvText, setNotifySetting, readNotifySetting, effectiveNotifyEnvFile} from '../src/notify-setting.mjs';
@@ -14,7 +15,7 @@ const notifyUser = (message, spawn, opts = {}) => rawNotifyUser(message, spawn, 
 // 가짜 값만 쓴다. 이 시험 파일의 어떤 값도 실제 주소·ID가 아니다.
 const TOKEN = 'FAKETOKEN-abc123', USER_ID = '424242424242';
 const FORUM_ID = '333000000000000333';
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const live = [];
 // world() 준비 중 실패해도 시험 종료 훅이 서버 종료를 기다리고 SIGKILL로 대체한다.
 afterEach(async () => {
@@ -406,7 +407,7 @@ test('kadan notify set은 기본 경로 하나만 고정하고 show는 레포 �
 
 
 // --- 2라운드: 포럼 상태 잠금·총시간 상한·장애 직후 건너뛰기·링크된 비밀 파일 ---
-const childScript = new URL('./helpers/notify-child.mjs', import.meta.url).pathname;
+const childScript = fileURLToPath(new URL('./helpers/notify-child.mjs', import.meta.url));
 const runChild = (args, env) => new Promise(resolve => {
   const c = spawn(process.execPath, [childScript, JSON.stringify(args)], {env: {...process.env, ...env}, stdio: ['ignore', 'pipe', 'inherit']});
   let out = ''; c.stdout.on('data', d => { out += d; });

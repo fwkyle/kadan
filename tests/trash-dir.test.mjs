@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {
   resolveTrash, describeTrash, moveToTrash, localDate, readTrashSetting, setTrashSetting, clearTrashSetting,
   trashSettingPath,
@@ -19,7 +20,7 @@ const tmp = prefix => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `kad
 // 로컬 시각 2026-11-17 08:00 — UTC로는 하루 전(한국 시간대)일 수 있는 시각이다.
 const MORNING = new Date(2026, 10, 17, 8, 0, 0).getTime();
 const DAY = '2026-11-17';
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const run = (home, args, env = {}) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8',
   env: {PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, TMUX_TMPDIR: process.env.TMUX_TMPDIR,
     KADAN_NOTIFY: 'off', KADAN_HOME: home, ...env}});

@@ -10,6 +10,7 @@ import {WorkStore} from '../src/work-store.mjs';
 import {workCommand} from '../src/work-command.mjs';
 import {cycleStatus} from '../src/watch-cycle.mjs';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {dashboardData} from '../src/dashboard-api.mjs';
 import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 
@@ -128,7 +129,7 @@ test('--turn-owner @user·사람 진입: 받아들여지고 원장에 남는다.
 // F1: 경보가 안내한 명령 문자열을 격리 홈의 실제 CLI로 그대로 실행한다.
 test('안내한 hold 명령은 실제 CLI에서 종료 0으로 hold를 저장하고, 오래된 revision은 거절한다',async()=>{
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-hold-hint-'));
-  const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+  const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
   const run=cmd=>spawnSync('sh',['-c',cmd.replace(/^kadan /,`${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} `)],
     {encoding:'utf8',env:{...process.env,KADAN_HOME:home,KADAN_ROLE:'p-감독',KADAN_NOTIFY:'off',KADAN_WINDOW:'none'}});
   try{

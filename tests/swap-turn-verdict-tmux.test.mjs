@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {appendLedger} from '../src/ledger.mjs';
@@ -189,7 +190,7 @@ for (const [name, close] of [
   });
 }
 
-const HEAD = 'a'.repeat(40), GH = 'acme/app', CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const HEAD = 'a'.repeat(40), GH = 'acme/app', CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 // 진짜 CLI로 [merge-check 결과, merge-gate 판정]을 읽는다. PR 자료는 고정한 가짜 입력이라 GitHub를 부르지 않는다.
 function mergeVerdicts(rig) {
   const input = JSON.stringify({files: [{filename: 'src/a.mjs', status: 'modified'}],

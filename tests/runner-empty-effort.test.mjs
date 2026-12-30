@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {readLedger} from '../src/ledger.mjs';
 import {DEFAULT_FAMILIES, extraReviewerCommands, fallbackCommands, readSettings, setRunner} from '../src/runner-settings.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
@@ -15,7 +16,7 @@ import {runnersData} from '../src/dashboard/settings.mjs';
 import {renderRunnerSettings} from '../src/runner-settings-wall.mjs';
 import {c, homeWith} from './helpers/runner-slots-fixture.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 const PLAIN = 'claude --model {model}', WITH_EFFORT = 'claude --model {model} --effort {effort}';
 const model = (name, efforts = ['low', 'high']) => ({model: name, efforts});

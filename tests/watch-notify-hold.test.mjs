@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {attachHuman} from './helpers/human-client.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {guardedSend} from '../src/cli-guarded-send.mjs';
@@ -187,7 +188,7 @@ test('강제 전달도 세션이 없으면 넣지 않는다 — 생존·PID 확�
 });
 
 // 슈퍼 간 우편: 실제 CLI와 격리 tmux 소켓. 창은 입력줄(› )을 그리는 무해한 수신 스크립트다.
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 test('슈퍼 간 우편: 입력 보호 통과면 바로 들어가고, 걸리면 보관하고, 세션이 없어도 보관한다', {skip: !hasTmux}, () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-peer-guard-'));

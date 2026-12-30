@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {notifyUser as rawNotifyUser, resetDiscordBlock, postDiscordWebhook, SUPPRESS_NOTIFICATIONS} from '../src/user-notify.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {WatchReports} from '../src/watch-report.mjs';
@@ -16,7 +17,7 @@ const notifyUser = (message, spawn, opts = {}) => rawNotifyUser(message, spawn, 
 // 울림 기준 시험: 사용자를 멘션하는 요청(결정 요청·경보)만 flags가 없고, 나머지는 모두 flags 4096이다.
 // 가짜 값과 로컬 가짜 웹훅 서버만 쓴다. 실제 디스코드 전송은 없다.
 const TOKEN = 'FAKETOKEN-quiet', USER_ID = '515151515151';
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const live = [];
 // world() 준비 중 실패해도 시험 종료 훅이 서버 종료를 기다리고 SIGKILL로 대체한다.
 afterEach(async () => {

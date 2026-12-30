@@ -9,6 +9,7 @@ import {spawn} from 'node:child_process';
 import {sanitize, setArchivedSync} from '../src/thread-archive.mjs';
 import {readDecisions} from '../src/notify-threads.mjs';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {notifyUser as rawNotifyUser, refreshWorkStatus, resetDiscordBlock, scrubSecrets, NOTIFY_LOG_FILE} from '../src/user-notify.mjs';
 import {readThreads} from '../src/notify-threads.mjs';
 import {botSecrets} from '../src/thread-archive.mjs';
@@ -19,7 +20,7 @@ import {startFakeDiscord, FAKE} from './helpers/fake-discord-api.mjs';
 const notifyUser = (message, spawn, opts = {}) => rawNotifyUser(message, spawn, {kind: 'alert', ...opts}); // 전송 시험은 새 글 대상 종류로 돌린다(정책은 notify-policy.test.mjs)
 
 // 끝난 업무의 디코 포럼 글 보관·재개. 가짜 서버(웹훅+봇)와 가짜 비밀 파일만 쓴다 — 실제 디코로는 나가지 않는다.
-const helper = new URL('./helpers/fake-forum-bot.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-forum-bot.mjs', import.meta.url));
 const TOKEN = 'FAKE-BOT-TOKEN-zz99', USER_ID = '424242424242', WORK = 'kadan/work-x';
 const live = [];
 // world() 준비 중 실패해도 시험 종료 훅이 서버 종료를 기다리고 SIGKILL로 대체한다.
@@ -351,7 +352,7 @@ test('17 토큰 반사: 비정상 code·message에 실린 토큰이 stdout·stde
   try {
     w.open(); w.finish();
     const threadId = w.record().threadId;
-    const child = spawnSync(process.execPath, [new URL('../src/discord-archive.mjs', import.meta.url).pathname],
+    const child = spawnSync(process.execPath, [fileURLToPath(new URL('../src/discord-archive.mjs', import.meta.url))],
       {input: JSON.stringify({home: w.home, env: w.env, threadId, archived: true, budgetMs: 5000}), encoding: 'utf8'});
     const out = JSON.parse(child.stdout.trim());
     assert.ok(!child.stdout.includes(TOKEN) && !child.stderr.includes(TOKEN), '자식 stdout·stderr');

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {Mailbox,mailboxLetters,inboxCommand} from '../src/mailbox.mjs';
 import {guardedSend,parseFlags} from '../src/cli.mjs';
 import {appendLedger,readLedger,readMailLedger,readTaskLedger,saveMailBody} from '../src/ledger.mjs';
@@ -157,7 +158,7 @@ test('raw 질문은 전송 전 거절하고 저장-only CLI는 모든 역할과 
  const floor={name:'fake',alive:()=>true,pid:()=> '42',send:()=>{delivered++;}};
  assert.throws(()=>guardedSend({floor,role:'receiver',session:'kadan-receiver',message:'원문',raw:true,mailContext:{expectReply:true},env:{KADAN_HOME:home}}),/--raw/);
  assert.equal(delivered,0);
- const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+ const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
  const call=(by,...args)=>spawnSync(process.execPath,[cli,...args],{env:{...process.env,KADAN_HOME:home,KADAN_ROLE:by,KADAN_SOCKET:path.basename(home),KADAN_WINDOW:'none',KADAN_NOTIFY:'off'},encoding:'utf8',timeout:3000});
  appendLedger({kind:'start',role:'receiver',session:'kadan-receiver',panePid:42,t:'2026-10-21T00:00:00Z'},home);
  const question=call('사람','send','receiver','--mailbox','--expect-reply','질문');

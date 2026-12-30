@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {notifyUser as rawNotifyUser, resetDiscordBlock, NOTIFY_LOG_FILE} from '../src/user-notify.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {repoOfAlert} from '../src/watch-runner.mjs';
@@ -13,8 +14,8 @@ const notifyUser = (message, spawn, opts = {}) => rawNotifyUser(message, spawn, 
 
 // 결정 알림 다듬기(레포 표시·레포 '결정' 글·원래 메시지 수정) 시험. 가짜 값만 쓴다.
 const TOKEN = 'FAKETOKEN-abc123', USER_ID = '424242424242';
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
-const childScript = new URL('./helpers/decision-child.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
+const childScript = fileURLToPath(new URL('./helpers/decision-child.mjs', import.meta.url));
 const live = [];
 // world() 준비 중 실패해도 시험 종료 훅이 서버 종료를 기다리고 SIGKILL로 대체한다.
 afterEach(async () => {

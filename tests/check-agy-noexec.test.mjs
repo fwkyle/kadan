@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 
 // 재확인 스크립트(scripts/check-agy-noexec.mjs)를 가짜 agy로 시험한다. 진짜 agy·인증·네트워크는 쓰지 않는다.
-const script = new URL('../scripts/check-agy-noexec.mjs', import.meta.url).pathname;
+const script = fileURLToPath(new URL('../scripts/check-agy-noexec.mjs', import.meta.url));
 const FAKE = `#!/usr/bin/env node
 const argv = process.argv.slice(2);
 if (argv[0] === '--version') { console.log('fake-agy 0.0'); process.exit(0); }

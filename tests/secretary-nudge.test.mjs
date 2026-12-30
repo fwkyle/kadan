@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { NUDGE_MESSAGE, runNudge } from '../src/claude-nudge.mjs';
 import { guardedSend } from '../src/cli-guarded-send.mjs';
 import { appendLedger, readLedger, readRecoveryLedger } from '../src/ledger.mjs';
@@ -462,7 +463,7 @@ if (command === 'send-keys') fs.writeFileSync(path.join(home, 'screen'), '❯ ')
   appendLedger(start({ t: undefined }), home);
   appendLedger({ kind: 'start', session: 'kadan-fixture-sec', role: 'fixture-sec', panePid: '5',
     cmd: 'agy', roleProfile: 'secretary' }, home);
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const refresh = (role, screen, args) => {
     fs.writeFileSync(screenFile, screen);
     const run = spawnSync(process.execPath, [cli, 'claude', 'refresh', ...args, '--role', 'aid-test', '--json'],

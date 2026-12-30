@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { appendLedger, readLedger } from '../src/ledger.mjs';
 import { Mailbox } from '../src/mailbox.mjs';
 import { MailWatch } from '../src/watch-mail.mjs';
@@ -33,7 +34,7 @@ test(`실제 ${command} CLI: 슈퍼끼리는 소켓 접속 없이 저장하고 �
   const file = path.join(home, 'hierarchy.json');
   fs.writeFileSync(file, JSON.stringify(table));
   appendLedger({ kind:'hierarchy-loaded', path:file }, home);
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const send = (by, args) => spawnSync(process.execPath, [cli, command, ...args], {
     env:{...process.env, KADAN_HOME:home, KADAN_ROLE:by, KADAN_FLOOR:'herdr',
       KADAN_HERDR_SOCKET:path.join(home, 'nonexistent.sock'), KADAN_NOTIFY:'off'}, encoding:'utf8',
@@ -76,7 +77,7 @@ for (const backend of ['sqlite']) {
       title: '격리 업무', goal: '위임한 문제 처리', scope: '우편 정책', acceptance: '처리 근거 확인'});
     const original = create('r/w1', 'r-boss');
     let linked = create('k/w2', 'k-boss');
-    const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+    const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
     const call = (by, ...args) => spawnSync(process.execPath, [cli, ...args], {
       env: {...process.env, KADAN_HOME: home, KADAN_ROLE: by, KADAN_FLOOR: 'herdr',
         KADAN_HERDR_SOCKET: path.join(home, 'nonexistent.sock'), KADAN_NOTIFY: 'off'},
@@ -196,7 +197,7 @@ test('일반 mail 보관 조건: 붙이기 전 입력 보호 보류와 세션 �
 
 test('모르는 역할(시작 기록·계층표 없음)·--raw·발령이면 보관하지 않고 실패한다', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-mail-nostore-'));
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const run = args => spawnSync(process.execPath, [cli, ...args], {
     env:{...process.env, KADAN_HOME:home, KADAN_ROLE:'r-boss', KADAN_FLOOR:'herdr',
       KADAN_HERDR_SOCKET:path.join(home, 'nonexistent.sock'), KADAN_NOTIFY:'off'}, encoding:'utf8',

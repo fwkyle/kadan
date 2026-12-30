@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {WHOLE_RUN_REFUSAL, wholeRunRefusal} from './helpers/whole-run.mjs';
 
-const here = new URL('./', import.meta.url).pathname;
+const here = fileURLToPath(new URL('./', import.meta.url));
 const IN_ROLE = [{KADAN_ROLE: 'qa-작업자'}, {KADAN_PANE_SOCKET: 'kadan'}, {TMUX: '/private/tmp/tmux-501/kadan,1,0'}];
 const OUTSIDE = [{}, {KADAN_ROLE: ''}, {CI: 'true'}, {TMUX: '/private/tmp/tmux-501/default,1,0'}];
 

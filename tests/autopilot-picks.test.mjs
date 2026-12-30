@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {autopilotCommand} from '../src/commands/autopilot.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {buildAutopilotMessage, AUTO_CHECKLIST} from '../src/autopilot.mjs';
 import {collectPicks} from '../src/autopilot-picks.mjs';
 
 // 가짜 TODO 파일·격리 홈만 쓴다. 서버·tmux·운영 홈에 닿지 않는다.
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const TODO = [
   '# TODO', // 1
   '', // 2

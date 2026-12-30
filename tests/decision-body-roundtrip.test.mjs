@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
@@ -24,7 +25,7 @@ test('11/16 사례: done 업무 원문 등록 → show → 사람 메모 → 슈
     const file = path.join(home, 'original.md');
     const text = '\uFEFFA1 첫 정책\r\nB3 두 번째 정책: 1번 현행 / 2번 변경\r\n';
     fs.writeFileSync(file, text);
-    const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+    const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
     const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: path.basename(home),
       KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_NOTIFY: 'off'};
     const run = (args, by = '사람') => {

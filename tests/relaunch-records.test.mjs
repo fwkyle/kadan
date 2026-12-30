@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
 import {restartRole} from '../src/restart.mjs';
 import {Handover} from '../src/handover.mjs';
 import {planRefresh, resolveFrom} from '../src/refresh-plan.mjs';
@@ -580,7 +581,7 @@ test('4 복구 조사: 다시 친 역할은 띄운 명령·폴더로 복구 줄�
   db.exec('CREATE TABLE events (payload TEXT NOT NULL)');
   for (const e of entries) db.prepare('INSERT INTO events (payload) VALUES (?)').run(JSON.stringify(e));
   db.close();
-  const run = (...args) => spawnSync(process.execPath, [new URL('../scripts/recover-sessions.mjs', import.meta.url).pathname, '--show-commands', ...args],
+  const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/recover-sessions.mjs', import.meta.url)), '--show-commands', ...args],
     {encoding: 'utf8', timeout: 10000, env: {...process.env, HOME: home, KADAN_HOME: kadan, PATH: `${bin}:${process.env.PATH}`}}).stdout;
   const block = (out, role) => out.split('\n\n').find(part => part.includes(`] ${role}  (`)) ?? '';
   const out = run();
