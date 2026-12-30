@@ -234,6 +234,10 @@ export class WorkStore {
     if(next.status!=='open'||(Object.hasOwn(plain,'turnOwner')&&next.turnOwner!==old.turnOwner)){delete next.waitUntil;delete next.waitUntilSetAt;}
     if(waitUntil!==undefined){
      if(typeof waitUntil!=='string')throw Object.assign(new Error(`--wait-until은 시각 값이 필요합니다. ${WAIT_UNTIL_FORMAT}`),{exitCode:2});
+     // --waiting과 같은 규칙: 줄바꿈이 섞인 값이 trim에 지워져 대기를 비우거나 바꾸지 않게 trim 전에 거절한다.
+     if(hasLineBreak(waitUntil)){
+      throw Object.assign(new Error(`--wait-until은 한 줄이어야 합니다(줄바꿈 불가). ${WAIT_UNTIL_FORMAT}`),{exitCode:2});
+     }
      if(waitUntil.trim()==='none'){delete next.waitUntil;delete next.waitUntilSetAt;}
      else{
       if(next.status!=='open')throw Object.assign(new Error('대기 시각은 열린(open) 업무에만 적을 수 있습니다'),{exitCode:2});

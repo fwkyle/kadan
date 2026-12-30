@@ -193,6 +193,27 @@ test('쓰기 거절(종료 코드 2·형식 안내), 지우기, 완료·취소·
   }finally{t.done();}
 });
 
+// KDN-TODO-053: 줄바꿈이 섞인 값이 trim에 지워져 대기를 비우거나 바꾸지 않는다(--waiting과 같은 규칙).
+test('줄바꿈이 섞인 --wait-until 값은 종료 코드 2로 거절하고 대기와 revision을 그대로 둔다',()=>{
+  const t=setup();
+  try{
+    const at=iso(Date.now()+30*MIN),later=iso(Date.now()+60*MIN);
+    assert.equal(t.update('repo/w1','--wait-until',at).status,0);
+    const before=t.store.get('repo/w1');
+    for(const bad of ['none\n','none\r','none\r\n','none\u2028','none\u2029','\nnone',`${later}\n`]){
+      const r=t.update('repo/w1','--wait-until',bad);
+      assert.equal(r.status,2,`${JSON.stringify(bad)}: ${r.stderr}`);
+      assert.match(r.stderr,/--wait-until은 한 줄이어야 합니다\(줄바꿈 불가\)\. 형식:/);
+      assert.deepEqual(t.store.get('repo/w1'),before,JSON.stringify(bad));
+    }
+    // 줄바꿈이 아닌 앞뒤 공백은 예전처럼 받는다.
+    assert.equal(t.update('repo/w1','--wait-until',` ${later} `).status,0);
+    assert.equal(t.store.get('repo/w1').waitUntil,later);
+    assert.equal(t.update('repo/w1','--wait-until',' none ').status,0);
+    assert.equal(t.store.get('repo/w1').waitUntil,undefined);
+  }finally{t.done();}
+});
+
 test('Autopilot 가드는 work update를 막지 않는다',async()=>{
   const {guardedReason}=await import('../src/autopilot-guard.mjs');
   assert.equal(guardedReason('work',['update','repo/w1'],{'wait-until':'2026-11-11T09:00Z'}),null);

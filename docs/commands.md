@@ -101,7 +101,23 @@
 - 기존 `send`는 호환 명령으로 남긴다. 터미널로 보내는 `send --execution`은 연결 카드가 수신자에게
   배정되어 있고 그 수신자가 아직 완료 확정하지 않았으며 `--reply-to`·`--expect-reply`가 없으면 발령으로 추론한다.
   이미 완료 확정한 카드면 발령이 아니라 실행에 연결된 우편으로 보낸다. 새 우편에 이 명령을 쓰지 않는다.
+  수신자가 지금 발령에 이미 착수(`running`·`waiting`)했으면 발령 줄에 그 보고 시각(`startReportAt`)을 함께 적어 `시작보고누락` 기준이 새로 잡히지 않는다.
+  새 세대·다시 배정·새 라운드·`dispatch --task` 재발령은 새 기준이다.
 - 전송·원장·읽음 확인·발령 감시는 기존 경로를 재사용한다. 원장의 `send` 사건 이름은 바뀌지 않는다.
+
+### 첫 안내 보류와 부른 쪽 시간 제한
+
+- 새로 띄운 창에 사람 입력(터미널이 보낸 응답 포함)이 막 들어왔으면 `start`·`super`·`conductor`·`take`는 첫 안내를 보류한다.
+  마지막 입력 뒤 보호 시간이 지나면 다시 보낸다. 최대 대기는 슈퍼감독 125초(보호 120초), 그 밖의 역할 35초(보호 30초)이고 화면 안정 대기는 따로 든다.
+- 화면 안정 대기는 최대 약 20초, 원장이 잠겼을 때의 대기는 한 번 보낼 때마다 최대 약 60초다. 보류 앞뒤로 두 번 겹칠 수 있다.
+- 이 명령을 AI 도구나 스크립트에서 부르면 시간 제한을 슈퍼감독 300초, 그 밖의 역할 180초 이상으로 준다(예: Claude Code Bash의 기본 제한은 120초다).
+- 기다리는 중에 끊기면 세션은 떠 있지만 첫 안내가 갔는지는 끊긴 때에 따라 다르다. 다시 보내기 전에 `kadan read <역할>`로 창을 본다.
+  - 창에 안내가 보이면 이미 간 것이다. 다시 보내지 않는다. 기록을 기다리다 끊겼으면 읽음 확인만 `우편 없음`으로 실패할 수 있다.
+  - 전송 전에 멈춘 것이 확인될 때만 `kadan send <역할> "<안내>"`로 다시 보낸다. 첫 우편에는 역할 지침 전문이 붙는다.
+  - 갔는지 불명확하면 다시 보내지 않는다. `kadan read`는 기본으로 마지막 30줄만 보이고 읽기에 실패하면 비어 있어, 안 보이는 것만으로는 안 갔다고 볼 수 없다.
+- 대기 상한을 120초 아래로 줄이지 않는다. 다시 보내기는 마지막 입력 뒤 보호 시간이 지나야 통과하므로, 줄이면 늦게 가던 안내가 아예 가지 않는다.
+- 원장이 이미 잠겨 있으면 풀릴 때까지 기다렸다가 화면에 붙인다. 끝내 안 풀리면 붙이지 않고 못 보냈다고 알린다.
+- 화면에 붙인 뒤 원장이 잠겨 기록하지 못하면 기록만 다시 한다(앞의 대기와 합쳐 두 번까지). 끝내 못 하면 화면에 들어갔고 기록만 실패했다고 알린다. 이때는 다시 보내지 않는다.
 
 ### `kadan stop`의 로티 탭 정리
 
@@ -150,7 +166,7 @@ tmux 세션을 종료한 뒤 원장의 최신 탭 ID를 조회하고, `terminal 
 
 | 명령 | 하는 일 | 자세히 |
 |---|---|---|
-| `kadan work` | 결과 중심 업무 한 장과 그 안의 실행. `create`·`list`·`show`·`update`(`--wait-until <24시간 안 ISO 시각|none>`: 그 시각까지 이 업무 하나를 감독의 할 일로 세지 않는다. 보류와 별개, [상세](business-work.md#대기-시각---wait-until))·`update --waiting <merge|deploy|verify|external>:<한 줄 120자까지>|none`(오늘 패널에 보이는 기다리는 것 한 칸, [상세](business-work.md#기다리는-것---waiting))·`execute`(`--assign <역할> [--dispatch "<지시>" [--allow-old-runner "<이유>"]]`로 생성·배정·묶음·plan·전송을 한 번에)·`link`/`unlink`·`mail`·`complete`(CLI는 마감 기록 뒤 그 업무의 작업자·검수자 중 띄운 뒤 한 번도 꺼졌다 켜지지 않은 세션만 함께 끈다. 다시 띄웠거나 이어 열었거나 인계에 관련되었거나 확인할 수 없는 세션은 이유와 `kadan stop` 안내만 낸다. `--keep-roles`면 끄지 않음)/`cancel`·`reopen`·`backfill-close [--apply]`(마감 때 자동 닫기가 생기기 전에 끝난 업무에 남은 실행 카드를 소급해 닫음. 업무 키를 받지 않고 `--apply`가 없으면 미리보기만, [상세](business-work.md#이미-마감한-업무의-카드-소급-닫기)) | [업무 카드와 실행](business-work.md) |
+| `kadan work` | 결과 중심 업무 한 장과 그 안의 실행. `create`(`--preset`을 안 적으면 그때의 기본 프리셋에 고정. 비교 모드가 꺼져 있고 기본 프리셋에 작업자·검수자가 다 정해졌을 때만, [상세](business-work.md#명령-사용))·`list`(`owner`와 인계를 따라간 지금 책임자 `effectiveOwner`를 함께 보임)·`show`·`update`(`--status open|hold`: 보류하거나 다시 진행. `--wait-until <24시간 안 ISO 시각|none>`: 그 시각까지 이 업무 하나를 감독의 할 일로 세지 않는다. 보류와 별개, [상세](business-work.md#대기-시각---wait-until))·`update --waiting <merge|deploy|verify|external>:<한 줄 120자까지>|none`(오늘 패널에 보이는 기다리는 것 한 칸, [상세](business-work.md#기다리는-것---waiting))·`execute`(`--assign <역할> [--dispatch "<지시>" [--allow-old-runner "<이유>"]]`로 생성·배정·묶음·plan·전송을 한 번에)·`link`/`unlink`·`mail`·`complete`(CLI는 마감 기록 뒤 그 업무의 작업자·검수자 중 띄운 뒤 한 번도 꺼졌다 켜지지 않은 세션만 함께 끈다. 다시 띄웠거나 이어 열었거나 인계에 관련되었거나 확인할 수 없는 세션은 이유와 `kadan stop` 안내만 낸다. `--keep-roles`면 끄지 않음)/`cancel`·`reopen`·`backfill-close [--apply]`(마감 때 자동 닫기가 생기기 전에 끝난 업무에 남은 실행 카드를 소급해 닫음. 업무 키를 받지 않고 `--apply`가 없으면 미리보기만, [상세](business-work.md#이미-마감한-업무의-카드-소급-닫기)) | [업무 카드와 실행](business-work.md) |
 | `kadan work auto-*` | 구현·검수 자동 전달. `auto-configure`·`auto-show`·`auto-run`·`auto-report` 등 | [자동 전달](automatic-review.md) |
 | `kadan card` | 중앙 카드. `list`·`show`·`create`·`update`·`note`·`brief`·`progress`·`report`·`link` 등. `create`·`update`는 `--difficulty hard`(`update`는 `normal`도: 칸을 지움)로 실행 카드의 난이도를 적는다. 작업자 단계 실행 카드에만 쓰고 검수 단계·조율·닫힌 카드는 거절한다([자세히](runner-settings.md#어려운-일-작업자-자리)). 검수자는 `report`에 `--sha <검수한 커밋>`(7~40자리, 선택)을 붙이면 결과에 `reviewedSha`·`reviewedShaSource`(`given`)로 남고, 옵션을 아예 안 붙이면 그 카드의 저장소(`repoPath`의 원본 저장소)에서 그 카드 이름으로 빌린 검수 자리의 커밋(`slot`)을 쓴다(다른 저장소의 같은 카드 id 임차는 보지 않고, 저장소를 정할 수 없으면 비운다). 잘못된 값을 명시하면 경고 뒤 SHA·출처를 비우고 자리에서 대신 가져오지 않는다(보고는 성공) | [중앙 카드](card-center.md) |
 | `kadan decision` | 사용자 결정 요청. `request`(kyle에게 채팅으로 이미 물었으면 `request --chat [--work <업무주소>] --question …`: 카드 없이 등록(`--work`를 생략하면 업무 없는 결정으로 요청 역할만 답 대기), 선택지 자동, 알림 없음, 같은 업무 키를 붙인 채팅 결정은 요청자 본인의 `work execute`와 `work complete`·`work cancel`에 자동 닫힘(차례 변경은 닫지 않음, 남긴 결정은 업무 명령 stderr로 안내. 업무 없는 결정은 `cancel`·답변으로만 닫힘) → [채팅 질문 등록](decisions.md#채팅-질문-등록---chat-2026-10-23))·`list`·`show`·`answer`·`cancel`·`proceed <ID> --revision N`(완전자율에서만: 요청할 때 `request --reversible "<되돌리는 방법>" --not-prohibited`(둘은 함께만 준다. 하나만 주면 종료 코드 2. 금지 목록에 닿지 않는다는 요청자 선언. 업무가 있고 그 업무에 풀리지 않은 보류·관문 거절 기록이 없어야 받는다)를 붙인 열린 결정이 대기 시간 뒤에도 답이 없으면 "추천대로 진행함" 기록을 덧붙이고 결정은 닫지 않는다. 조건이 하나라도 안 맞으면 이유를 모두 모아 종료 코드 2(요청한 역할 본인 또는 가장 가까운 슈퍼감독만, 판정은 쓰기 잠금 안에서 다시 읽음), 이미 진행했으면 기록 없이 종료 코드 0 → [완전자율](autopilot-levels.md#완전자율---level-full-2026-11-11)). 답은 디코 레포 포럼의 요청 글에 번호·정확한 문구로 답해도 다리가 같은 `answer` 경로로 기록한다(답에 `source`·`messageId`가 남는다) → [디코에서 결정 답하기](discord-chat.md#디코에서-결정-답하기) | [결정 기록](decisions.md) |

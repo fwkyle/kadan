@@ -760,3 +760,24 @@ test('autopilot note: 마지막 autopilot 줄이 깨졌으면 앞의 on으로 �
   refuse(SYSTEM, JSON.stringify(autopilot('on')), /도메인 원장 순번 손상/);
   refuse(LEGACY, JSON.stringify({...autopilot('on'), broken: true}), /과거 원장 손상/, [L(autopilot('on'))]);
 });
+
+// KDN-TODO-539: 지금 책임자(effectiveOwner)는 목록 요약이 이미 계산한 값을 쓴다. 업무가 늘어도 원장을 더 훑지 않는다.
+test('work list: 인계를 따라간 effectiveOwner를 보이고, 업무 수와 상관없이 원장 읽기 횟수가 같다', t => {
+  const f = fixture();
+  f.say(handover({from: OWNER, to: 'next-owner', taskIds: []}));
+  const list = () => reads(t, () => workCommand(['list'], {}, {home: f.home}));
+  // 전체 훑기뿐 아니라 한 줄 조회까지, 원장 네 영역에 간 문장을 모두 센다.
+  const ledgerQueries = seen => seen.queries.filter(({args}) => [LEGACY, TASKS, MAIL, SYSTEM].includes(args[0])).length;
+  const one = list();
+  assert.deepEqual(one.value.map(w => [w.owner, w.effectiveOwner]), [[OWNER, 'next-owner']]);
+  // 인계보다 먼저 맡은 업무로 만들려고 첫 업무의 줄을 주소만 바꿔 복제한다.
+  const [first] = f.work().history;
+  for (let i = 2; i <= 6; i++) {
+    appendStream(f.home, `works/repo/w${i}/events.jsonl`, {...first, key: `repo/w${i}`, repo: 'repo', id: `w${i}`});
+  }
+  const many = list();
+  assert.equal(many.value.length, 6);
+  for (const w of many.value) assert.deepEqual([w.owner, w.effectiveOwner], [OWNER, 'next-owner'], w.key);
+  assert.deepEqual([ledgerScans(one), ledgerScans(many)], [ONE_READ, ONE_READ]);
+  assert.equal(ledgerQueries(many), ledgerQueries(one));
+});
