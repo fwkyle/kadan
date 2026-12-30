@@ -1,0 +1,172 @@
+// Why: "사람을 기다리는 중"과 "할 일이 있는데 멈춘 것"을 가른다. 여기는 한 순회의 자료만 보는 계산이고 파일·원장을 읽지 않는다.
+// 이미 있는 판정 함수(결정 대기·사용자 차례·대기 시각·일부러 끔·화면 문구)를 그대로 쓰고 새 기준을 만들지 않는다.
+import {boardFromRole} from './board.mjs';
+import {repoOfKey} from './dashboard/front.mjs';
+import {accountSwitchDialog, genericChoiceDialog} from './choice-dialog.mjs';
+import {currentResponsibility, userTurnWaitList} from './handover-state.mjs';
+import {USER_RECIPIENT} from './hierarchy.mjs';
+import {SECRETARY} from './mailbox.mjs';
+import {canonicalRoleName} from './cli-basics.mjs';
+import {waitUntilList} from './wait-until.mjs';
+import {waitingExcluder} from './watch-supervisor.mjs';
+import {withoutWorkingResumeStops} from './watch-status-line.mjs';
+import {currentStopPhrases, currentUsageLimit, phraseOfLine} from './watch-stop-phrases.mjs';
+import {isTopRole} from './watch-super-first.mjs';
+import {writtenWaiting} from './work-waiting.mjs';
+
+export const sessionOf = role => `kadan-${canonicalRoleName(role)}`;
+const ACCOUNT_IDS = new Set(['auth-token', 'no-api-key', 'claude-auto-continue-stopped']);
+const LIVE_CARDS = new Set(['draft', 'ready', 'assigned', 'hold']);
+const PAUSED_CARDS = ['cancelled', 'hold'];
+
+// 사람이나 초기화를 기다리는 화면인가. recovering: 감시기가 이미 자동으로 이어 주고 있는 세션.
+// 로그인 문제인지 계정 문제인지 구분되지 않으면 늘 account다.
+export function classifyScreen(screen, {recovering = false} = {}) {
+  if (typeof screen !== 'string') return null;
+  const limit = currentUsageLimit(screen);
+  if (limit) return {reason: 'usage-limit', line: limit.line};
+  const lines = [...withoutWorkingResumeStops(screen, currentStopPhrases(screen)).values()];
+  const phrases = lines.map(line => ({id: phraseOfLine(line)?.id, line}));
+  if (!recovering && phrases.some(p => p.id === 'claude-login-timeout' && /\/login\b/u.test(p.line))) {
+    return {reason: 'login'};
+  }
+  if (accountSwitchDialog(screen)) return {reason: 'account', detail: 'dialog'};
+  if (!recovering && phrases.some(p => ACCOUNT_IDS.has(p.id) || p.id === 'claude-login-timeout')) {
+    return {reason: 'account', detail: 'unclear'};
+  }
+  if (!recovering && phrases.length) return {reason: 'api-error'};
+  return genericChoiceDialog(screen) ? {reason: 'unknown'} : null;
+}
+
+// 역할·업무가 어느 레포의 것인가. 관계표의 최상위 감독 이름으로 정해 `Rottie/…` 업무와 `rottie-슈퍼감독`을 한 레포로 묶는다.
+export function repoPlaces(parents, cards, cardRole) {
+  const known = new Map(), roleRepo = new Map();
+  const topOf = role => {
+    const seen = new Set();
+    let current = role;
+    while (parents.has(current) && !seen.has(current)) {
+      if (isTopRole(parents, current)) return current;
+      seen.add(current);
+      current = parents.get(current);
+    }
+    return null;
+  };
+  for (const role of parents.keys()) {
+    const top = topOf(role);
+    if (!top || role === SECRETARY) continue;
+    const repo = boardFromRole(top) ?? top;
+    roleRepo.set(role, {repo, top});
+    known.set(repo.toLowerCase(), {repo, top});
+  }
+  const ofKey = key => known.get(repoOfKey(key).toLowerCase()) ?? {repo: repoOfKey(key), top: null};
+  // 관계표에 없는 역할은 맡은 실행의 레포로 본다.
+  for (const card of cards) {
+    if (card?.status !== 'assigned') continue;
+    const role = cardRole(card);
+    if (role && !roleRepo.has(role)) roleRepo.set(role, ofKey(card.key));
+  }
+  return {ofKey, ofRole: role => roleRepo.get(role) ?? null,
+    of: (role, key) => roleRepo.get(role) ?? ofKey(key)};
+}
+
+function closedToUserWorks({works, cards, waits, parents, env, now}) {
+  const closed = new Set([...userTurnWaitList(works, cards, env), ...waitUntilList(works, now)].map(w => w.work));
+  for (const wait of waits) {
+    const ids = wait.ids ?? [];
+    // 답할 쪽이 관계표 안의 역할이면(완전자율로 풀린 결정 등) 그 역할의 할 일이지 사용자 대기가 아니다.
+    const outside = !parents.has(wait.answerer);
+    // 실행을 짚은 대기는 그 실행만 가린다. 같은 업무의 다른 실행이 멈춘 것은 따로 본다.
+    if (outside && ids.length && ids.every(id => id.startsWith('work:'))) {
+      for (const id of ids) closed.add(id.slice('work:'.length));
+    }
+  }
+  return closed;
+}
+
+// 지금 누군가 해야 할 일의 목록. 기다리는 것이 정당한 일(결정·사용자 차례·hold·대기 시각 등)은 처음부터 넣지 않는다.
+// offDuty(role): 비서·자유 세션·일부러 끈 역할·재운 역할. 그 역할의 실행은 업무 책임자의 일로 넘어간다.
+// 반환: {todos: [{id, repo, top, role, kind, at}], places}
+export function collectTodos({parents, works, cards, letters, waits, roleWaits, now, env, offDuty, cardRole}) {
+  const places = repoPlaces(parents, cards, cardRole);
+  const excluded = waitingExcluder(waits, parents);
+  const closed = closedToUserWorks({works, cards, waits, parents, env, now});
+  const workByKey = new Map(works.map(work => [work.key, work])), workOfCard = new Map();
+  for (const work of works) for (const run of work.executions ?? []) workOfCard.set(run.key, work);
+  const cardByKey = new Map(cards.map(card => [card.key, card]));
+  const shut = work => Boolean(work) && (work.status !== 'open' || closed.has(work.key));
+  const cardWaits = (card, role) => excluded(card.key, role) || excluded(card.id, role) || roleWaits.has(role);
+  const todos = [], held = new Set(), taken = new Set(), assigned = new Set();
+  const add = (id, role, key, kind, at) => todos.push({id, role, kind, at: Date.parse(at), ...places.of(role, key)});
+
+  for (const card of cards) {
+    if (!['assigned', 'hold'].includes(card.status)) continue;
+    const work = workOfCard.get(card.key), role = cardRole(card);
+    if (card.status === 'hold') { held.add(work?.key); continue; }
+    if (card.workType === 'coordination') continue;
+    assigned.add(work?.key);
+    if (shut(work)) continue;
+    if (cardWaits(card, role)) { held.add(work?.key); continue; }
+    if (offDuty(role)) continue;
+    taken.add(work?.key);
+    add(`card:${card.key}`, role, card.key, 'card', card.at);
+  }
+  for (const work of works) {
+    if (shut(work) || held.has(work.key) || taken.has(work.key)) continue;
+    const role = currentResponsibility(work, parents, cards).role;
+    if (!role || role === USER_RECIPIENT || offDuty(role) || roleWaits.has(role)) continue;
+    if (excluded(`work:${work.key}`, role) || (writtenWaiting(work) && !assigned.has(work.key))) continue;
+    add(`work:${work.key}`, role, work.key, 'work', work.at);
+  }
+  // 우편·질문이 이어진 업무가 끝났거나 멈춰 있거나 사람을 기다리면 그 우편도 지금 할 일이 아니다.
+  const idle = ({work, card}, role) => shut(work) || PAUSED_CARDS.includes(card?.status)
+    || (card && (excluded(card.key, role) || excluded(card.id, role)))
+    || (work && excluded(`work:${work.key}`, role));
+  // 답할 질문과, 완전자율로 풀려 요청한 역할이 진행할 차례가 된 결정.
+  for (const wait of waits) {
+    const role = wait.answerer;
+    if (!['mail', 'decision'].includes(wait.kind) || !parents.has(role)) continue;
+    if (offDuty(role) || roleWaits.has(role)) continue;
+    const ids = wait.ids ?? [], card = ids.map(id => cardByKey.get(id)).find(Boolean);
+    const workId = ids.find(id => id.startsWith('work:'))?.slice('work:'.length);
+    if (idle({card, work: workByKey.get(workId) ?? workOfCard.get(card?.key)}, role)) continue;
+    add(`answer:${wait.mailId ?? wait.ref}`, role, card?.key ?? workId, 'answer', null);
+  }
+  for (const letter of letters) {
+    const role = letter.currentRecipient ?? letter.role;
+    if (letter.read !== false || letter.previousGeneration) continue;
+    if (letter.notificationOnly || letter.systemGenerated) continue;
+    if (!parents.has(role) || !isTopRole(parents, role) || offDuty(role) || roleWaits.has(role)) continue;
+    const card = cardByKey.get(letter.executionKey);
+    // 끝난 실행의 우편은 감독이 이미 정리한 일이다.
+    if (card?.status === 'done' || idle({card, work: workByKey.get(letter.workKey) ?? workOfCard.get(card?.key)}, role)) continue;
+    add(`mail:${letter.mailId}`, role, letter.workKey, 'mail', letter.t);
+  }
+  return {todos, places};
+}
+
+// 레포마다 "무엇이 움직였나"를 가르는 표지. 열린 업무·실행·우편만 담고 감시기가 만든 우편은 뺀다.
+// 반환: Map(repo → {marks: [글자], at: 가장 늦은 기록 시각(ms)})
+export function repoActivity({works, cards, letters, places, cardRole}) {
+  const found = new Map();
+  const mark = (repo, text, ...times) => {
+    const row = found.get(repo) ?? {marks: [], at: 0};
+    row.marks.push(text);
+    for (const time of times) row.at = Math.max(row.at, Date.parse(time ?? '') || 0);
+    found.set(repo, row);
+  };
+  for (const work of works) {
+    if (work.status !== 'open') continue;
+    mark(places.of(work.owner, work.key).repo, `w ${work.key} ${work.revision ?? ''} ${work.at ?? ''}`, work.at);
+  }
+  for (const card of cards) {
+    if (!LIVE_CARDS.has(card.status)) continue;
+    const text = `c ${card.key} ${card.revision ?? ''} ${card.status} ${card.activityAt ?? ''}`;
+    mark(places.of(cardRole(card), card.key).repo, text, card.at, card.activityAt);
+  }
+  for (const letter of letters) {
+    if (letter.systemGenerated) continue;
+    const place = places.ofRole(letter.currentRecipient ?? letter.role);
+    if (place) mark(place.repo, `m ${letter.mailId}`, letter.t);
+  }
+  return found;
+}
