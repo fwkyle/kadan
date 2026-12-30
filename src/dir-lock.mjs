@@ -54,7 +54,8 @@ const positive = value => Number.isFinite(value) && value > 0;
 // 잠금 폴더의 주인 상태(읽기만 한다). 되찾기와 doctor가 같은 판정을 쓴다. {state, pid, file}
 //   alive: 주인이 살아 있다(다른 프로세스라고 증명하지 못한 것 포함) · past-boot: 지난 부팅의 주인이고 지금 없다
 //   ended: 이번 부팅의 주인인데 끝났다 · unknown: 그 밖의 전부(주인 없음·깨짐·너무 큼·시각이 서로 맞지 않음·부팅을 모름)
-export function ownedLockState(lock, {platform = process.platform, bootTime, bootId = readBootId, startToken = processStartToken}) {
+export function ownedLockState(lock, {platform = process.platform, bootTime, bootId = readBootId,
+  startToken = processStartToken}) {
   const unknown = {state: 'unknown'};
   let file, owner;
   try {
@@ -110,8 +111,8 @@ export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, plat
   };
   try {
     // 읽지 못한 값은 null로 남긴다: 부팅을 모르면 되찾지 못하고, 시작 표지를 모르면 그 PID가 살아 있는 한 산 주인으로 본다.
-    const body = JSON.stringify({ pid: process.pid, startToken: attempt(() => startToken(process.pid)), bootTimeMs: attempt(bootTime),
-      ...(platform === 'linux' ? { bootId: attempt(bootId) } : {}), startedAt: Date.now() }) + '\n';
+    const body = JSON.stringify({ pid: process.pid, startToken: attempt(() => startToken(process.pid)),
+      bootTimeMs: attempt(bootTime), ...(platform === 'linux' ? { bootId: attempt(bootId) } : {}), startedAt: Date.now() }) + '\n';
     fs.writeFileSync(owner, body, { flag: 'wx', mode: 0o600 });
   } catch (error) {
     try { release(); } catch { /* 원래 오류를 알린다 */ }

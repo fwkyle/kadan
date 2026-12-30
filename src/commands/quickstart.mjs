@@ -23,7 +23,8 @@ import { autostartCommand, AUTOSTART_USAGE, describeStale } from "../autostart.m
 import { floor } from "../floor.mjs";
 import { notifyUser } from "../user-notify.mjs";
 import { readBridgeExit } from "../discord-bridge-exit.mjs";
-import { acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, changedOutput, clearForUp, finishRevive, prepareRevive, readReviveState } from "../revive.mjs";
+import { acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, changedOutput, clearForUp, finishRevive, prepareRevive,
+  readReviveState } from "../revive.mjs";
 import { appendLedger, ledgerHome, readLedger, readSystemLedger, readSessionLatestLifecycle } from "../ledger.mjs";
 import { readActiveHierarchy, readActiveHierarchyStrict } from "../hierarchy-register.mjs";
 import { CardStore } from "../card-store.mjs";
