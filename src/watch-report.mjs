@@ -112,7 +112,7 @@ function currentRequest(request,cards,entries,parents,works=[]) {
 
 export class WatchReports {
   constructor({home, floor, send, now=Date.now, readEntries, readCards, readWorks, record, readRequest, readAutopilotWingman,
-    projectEntries=null, alertHold=null}) {
+    projectEntries=null, alertHold=null, readAhead=null}) {
     Object.assign(this,{home:path.resolve(home),floor,send,now});
     // 감시기 안에서는 수집 손잡이의 주소 해석 뒤 조회를 받아 책임 범위를 저장한 사실로 계산한다(원장을 다시 훑지 않는다).
     // 없으면(watch-report 명령·시험) 받은 원장 그대로 예전처럼 계산한다. 두 길의 책임 지문은 같다.
@@ -122,6 +122,8 @@ export class WatchReports {
     this.readRequest = readRequest ?? (id => readWatchRequest(this.home,id));
     this.readCards = readCards ?? (() => new CardStore(this.home).listWatch());
     this.readWorks = readWorks ?? (() => new WorkStore(this.home).list());
+    // 잠금을 잡기 전에 원장·카드·업무를 읽어 두는 일(read-ahead.mjs). watch-report 명령만 준다. 위 읽개들과 한 벌이어야 뜻이 있다.
+    this.readAhead = readAhead;
     this.alertHold = alertHold; // role → {code} 또는 null(commands/watch.mjs watchAlertHold). 감시기만 준다.
     this.heldRetries = new Map(); // 같은 사유로 이어지는 보류: requestId → {recipient, code, count}. 메모리에만 둔다.
     this.record = record ?? (e => appendLedger(e,this.home));
@@ -179,6 +181,7 @@ export class WatchReports {
     if (typeof reason!=='string'||!reason.trim()||reason.length>500) throw new Error('판단 이유는 1~500자로 입력하세요');
     reason=reason.replace(/[\x00-\x1f\x7f]/g,' ').trim();
     let request,parents,report,duplicate=false,complete=false;
+    this.readAhead?.();
     this.locked(()=>{
       const entries=this.entries(),ai=watchEntries(entries,AI_KINDS);
       request=ai.find(e=>e.kind==='watch-ai-request'&&e.requestId===requestId);

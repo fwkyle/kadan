@@ -14,8 +14,11 @@ import {ledgerStreams,slimWatchRequest,createDomainValidator,readLedgerState,pro
 
 const LEGACY = 'ledger.jsonl';
 const names = Object.values(ledgerStreams);
+// 이 프로세스가 계속 이어 쓰는 공용 자리. 한 번 쓰고 버릴 호출은 자기 Map을 held로 넘긴다(read-ahead.mjs).
 const states = new Map();
 const counts = {full:0,incremental:0,unchanged:0,drift:0,rejected:0};
+// 횟수는 공용 자리만 센다. 대시보드가 이 판독기를 올리지 않는지를 이 횟수로 확인한다(한 번 쓰고 버리는 읽기는 세지 않는다).
+const count = (held,name) => { if (held === states) counts[name]++; };
 const sha = text => createHash('sha256').update(text).digest('hex');
 const slimOf = stream => stream === ledgerStreams.system ? slimWatchRequest : null;
 
@@ -67,38 +70,37 @@ function advance(home,st) {
   return st;
 }
 
-function rebuild(home,key) {
+function rebuild(home,key,held) {
   // 파일 식별값을 읽기 전·후에 잰다. 읽는 도중 파일이 바뀌었으면 옛 데이터에 새 식별값이 붙으므로 한 번 더 읽고, 또 바뀌면 포기한다.
   for (let attempt = 0; attempt < 2; attempt++) {
     const identity = databaseIdentity(home);
     const st = storageSnapshot(home,() => build(home));
     if (databaseIdentity(home) !== identity) continue;
     st.identity = identity;
-    states.set(key,st);counts.full++;
+    held.set(key,st);count(held,'full');
     return st;
   }
   throw new Error('원장 DB 파일이 읽는 도중 바뀜: 잠시 뒤 다시 시도');
 }
 
-function current(home,log) {
-  const key = path.resolve(home),had = states.get(key);
-  if (!had) return rebuild(home,key);
+function current(home,log,held = states) {
+  const key = path.resolve(home),had = held.get(key);
+  if (!had) return rebuild(home,key,held);
   const before = had.view;
   let out;
   try { out = storageSnapshot(home,() => advance(home,had)); }
   catch {
     // (a) 검증 실패: 상태와 커서를 함께 버리고 전체 읽기로 확정한다. 전체 읽기도 실패하면 그 예외가 곧 전체 읽기의 예외다.
-    states.delete(key);counts.rejected++;
-    return rebuild(home,key);
+    held.delete(key);count(held,'rejected');
+    return rebuild(home,key,held);
   }
   if (out.drift) {
     // (b) 어긋남: 조용히 넘기지 않는다.
-    states.delete(key);counts.drift++;
+    held.delete(key);count(held,'drift');
     log(`[원장 증분 읽기] 전체 다시 읽기: ${out.drift}`);
-    return rebuild(home,key);
+    return rebuild(home,key,held);
   }
-  if (out.view === before) counts.unchanged++;
-  else counts.incremental++;
+  count(held,out.view === before ? 'unchanged' : 'incremental');
   return out;
 }
 
@@ -128,9 +130,9 @@ function projectUpTo(st,view,domain) {
 
 // readLedger / readTaskLedger / readMailLedger / readMailboxLedger / readSystemLedger와 같은 결과. 영역(domain)마다 투영 상태를 따로 둔다.
 // uniqueDone의 본 키 집합은 영역 사이에 공유하지 않는다 — 영역 필터를 거친 뒤의 첫 완료여야 한다.
-export function readLedgerIncremental(home,{domain = null,log = console.error} = {}) {
+export function readLedgerIncremental(home,{domain = null,log = console.error,held = states} = {}) {
   if (storageMode(home) === 'none') return projectLedger(readLedgerState(home,{domain}),domain);
-  const st = current(home,log);
+  const st = current(home,log,held);
   return projectUpTo(st,st.view,domain);
 }
 
