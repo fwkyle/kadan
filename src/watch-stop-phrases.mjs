@@ -315,7 +315,9 @@ export function linesWithFence(screen) {
 // wrappedRows: 좁은 창에서 tmux가 접은 줄은 들여쓰기 없이(낱말 중간에서도) 이어진다. 덩어리 끝에서 위로, 빈 줄 없이 붙은 줄
 // wrappedRows개 안에서 가장 가까운 오류 표시 줄을 머리줄로 삼는다. 용량 초과 문장 판정에만 쓴다(capacityStopLine) —
 // 기본값(0)은 main과 같은 판정이다. 나머지 조건(빈 입력창·바닥글·코드 울타리·위쪽 소개 문단)은 그대로 적용되고,
-// 위쪽 소개 문단은 바로 위 한 줄이 아니라 접힌 줄을 거슬러 올라간 논리 줄로 본다(responseParagraphAt).
+// 위쪽 소개 문단은 바로 위 한 줄이 아니라 접힌 줄을 거슬러 올라간 논리 줄로 본다(responseParagraphAt). 다만 바로 위가 줄 맨 앞 `• …` 한 줄이고
+// 머리줄이 첫 칸 `■`면 응답이 있어도 읽는다(KDN-TODO-479, 2026-12-31 감독 결정): codex 응답의 이어지는 줄은 두 칸 들여 써서 첫 칸 `■`는 진짜 오류 줄이다.
+// 문장이 고정된 용량 초과라서 가능한 예외다. 429 같은 가변 문구는 글자만으로 인용과 가를 수 없어 넣지 않는다.
 export function currentErrorBlock(screen, { claudeHead = false, afterResponse = false, wrappedRows = 0 } = {}) {
   // tmux는 floor.read에서 추천 문구를 뺀 판정용 화면을 준다. 표시용 readView를 넣지 않는다.
   const rows = linesWithFence(screen);
@@ -356,7 +358,8 @@ export function currentErrorBlock(screen, { claudeHead = false, afterResponse = 
     const intro = above >= 0 ? lines[above] : "";
     // 접힌 줄을 이어 붙여 읽을 때(wrappedRows)는 위쪽도 같은 기준으로 논리 줄을 본다: 좁은 창에서는 응답 줄의 끝 조각만
     // 바로 위 줄에 남고 머리표(`•`)는 그 위 줄에 있다. 한 줄만 보면 접힌 응답의 인용이 현재 오류로 읽힌다(2026-11-19 재검수 2).
-    const response = wrappedRows > 0 ? responseParagraphAt(lines, above) : (CLAUDE_ERROR_HEAD.test(lines[head]) ? RESPONSE_INTRO : RESPONSE_HEAD).test(intro);
+    const oneLineAbove = lines[head].startsWith("■") && /^•\s/u.test(intro);
+    const response = wrappedRows > 0 ? !oneLineAbove && responseParagraphAt(lines, above) : (CLAUDE_ERROR_HEAD.test(lines[head]) ? RESPONSE_INTRO : RESPONSE_HEAD).test(intro);
     if ((!afterResponse && response) || /[:：]\s*$/u.test(intro)) return null;
   }
   return { head: lines[head], lines: lines.slice(head, end + 1) };
