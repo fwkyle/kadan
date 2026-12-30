@@ -107,7 +107,7 @@ test('그 준비는 처음 쓸 때 하고, 두 번 써도 한 번만 한다', ()
     import {decisionContent} from ${at('decision-wall.mjs')};
     import {workDashboardModel} from ${at('work-dashboard.mjs')};
     import {createWallServer} from ${at('wall.mjs')};
-    const orca = {choice: {kind: 'orca'}, spawnFn: () => ({status: 1}), warn() {}};
+    const orca = {choice: {kind: 'orca'}, spawnFn: () => ({status: 1}), waitForClient: () => true, warn() {}};
     const work = {key: 'r/w', owner: '감독', status: 'open', at: '2026-12-29T00:00:00Z', executions: []};
     for (let i = 0; i < 2; i++) {
       cleanWindowMessage('가'.repeat(201));

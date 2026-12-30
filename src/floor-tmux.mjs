@@ -3,6 +3,8 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { matchesAiProcess } from "./ai-identity.mjs";
+// 서로 부르는 모듈이다(choice-dialog.mjs도 이 파일의 화면 판정을 쓴다). 양쪽 다 함수 안에서만 쓰므로 읽는 순서와 무관하다.
+import { accountCopyConfirm, choiceDialog } from "./choice-dialog.mjs";
 import { splitGhostText } from "./ghost-text.mjs";
 import { inlineScreenEnv } from "./inline-screen.mjs";
 import { describeCommand } from "./command-summary.mjs";
@@ -350,34 +352,44 @@ function orcaWindowCreate({ bin, role, session, cwd, socket, tmuxBin, spawnFn })
   return { ok: true, handle, reused: false };
 }
 
-// 창을 연 뒤 "탭이 붙었나"만 본다. 제어 모드(`tmux -C`) 연동 client도 일부러 센다: Rottie 연동 탭은 중계(제어 client)만 붙는다.
-// 사람 입력 판정은 이것이 아니라 checkHumanIdle이고, 제어 client는 거기서 입력으로 세지 않는다(tests/control-client-attach.test.mjs).
-export function clientAttached(session) {
-  const result = tmux(["list-clients", "-t", session, "-F", "#{client_pid}"]);
-  return result.status === 0 && result.stdout.trim().length > 0;
-}
-
 // 세션에 붙은 client 수를 "확실히 읽었을 때만" 숫자로 준다: {ok: true, count} | {ok: false, code}.
-// clientAttached는 list-clients 실패(서버 없음·세션 없음·시간 초과)도 false로 접지만 여기서는 "모름"으로 따로 둔다.
-// 제어 모드 client(로티 연동 탭의 중계)도 센다. `=`로 정확히 그 이름의 세션만 가리킨다.
-export function sessionClientCount(session, { run = tmux, timeoutMs = 5000 } = {}) {
+// list-clients 실패(서버 없음·세션 없음·시간 초과)는 0이 아니라 "모름"이다. `=`로 정확히 그 이름의 세션만 가리킨다.
+// 제어 모드(`tmux -C`) client도 일부러 센다: Rottie 연동 탭은 중계(제어 client)만 붙는다. 사람 입력 판정은 이것이 아니라
+// checkHumanIdle이고, 제어 client는 거기서 입력으로 세지 않는다(tests/control-client-attach.test.mjs).
+export function sessionClientCount(session, options) {
+  const read = sessionClientPids(session, options);
+  return read.ok ? { ok: true, count: read.pids.length } : read;
+}
+function sessionClientPids(session, { run = tmux, timeoutMs = 5000 } = {}) {
   try {
     const result = run(["list-clients", "-t", `=${session}`, "-F", "#{client_pid}"], undefined, { timeout: timeoutMs });
     if (result.status !== 0) return { ok: false, code: result.error?.code || `tmux-exit-${result.status}` };
     const lines = String(result.stdout ?? "").split("\n").map(line => line.trim()).filter(Boolean);
     if (lines.some(line => !/^\d+$/.test(line))) return { ok: false, code: "tmux-output-unreadable" };
-    return { ok: true, count: lines.length };
+    return { ok: true, pids: lines.map(Number) };
   } catch (error) {
     return { ok: false, code: error.code || "tmux-error" };
   }
 }
 
-function waitForClientDefault(session, tries = 12) {
-  for (let i = 0; i < tries; i++) {
-    if (clientAttached(session)) return true;
-    spawnSync("sleep", ["0.5"]);
+// 새 탭이 붙기를 기다리는 간격(초). 처음 0.5초만 0.1초씩 나눠 보고 그 뒤는 0.5초씩이다. 합은 예전(0.5초 × 12)과 같은 6초다.
+const CLIENT_WAITS = [...Array(5).fill(0.1), ...Array(11).fill(0.5)];
+
+// 탭을 만든 뒤 그 탭의 화면(tmux client)이 붙었는지: "attached" | "unknown" | "missing".
+// before는 탭을 만들기 직전의 목록이다. 거기 없던 client가 보여야 새 탭이 붙은 것이다(사람이 따로 붙인 화면은 before에 있다).
+// unknown: 붙은 화면은 있는데 새 탭의 것인지 가릴 수 없다(끝까지 전부터 있던 화면뿐이거나, before를 못 읽음).
+// existing: 이미 있던 탭을 돌려받았다. 그 탭의 화면은 before에 들어 있을 수 있어 하나라도 붙어 있으면 된다.
+// 받아들인 한계: 기다리는 사이 사람이 새로 붙으면 새 탭의 화면과 가리지 못해 attached다.
+function waitForTabClient(session, { before, existing, list, sleep }) {
+  let others = false;
+  for (const seconds of CLIENT_WAITS) {
+    const now = list(session);
+    others = now.ok && now.pids.length > 0;
+    if (others && (existing || (before.ok && now.pids.some((pid) => !before.pids.includes(pid))))) return "attached";
+    if (others && !before.ok) return "unknown";
+    sleep(seconds);
   }
-  return false;
+  return others ? "unknown" : "missing";
 }
 
 export function openWindow(session, platform = process.platform, deps = {}) {
@@ -387,7 +399,15 @@ export function openWindow(session, platform = process.platform, deps = {}) {
     return { method: "manual" };
   }
   const spawnFn = deps.spawnFn ?? spawnSync;
-  const waitForClient = deps.waitForClient ?? waitForClientDefault;
+  const list = deps.listClients ?? sessionClientPids;
+  const sleep = deps.sleep ?? ((seconds) => spawnSync("sleep", [String(seconds)]));
+  // 탭을 만들기 전에 붙어 있던 화면을 적어 둔다. waitForClient를 주는 쪽은 스스로 판정하므로 읽지 않는다.
+  const before = deps.waitForClient ? null : list(session);
+  const tabClient = (existing) => deps.waitForClient ? (deps.waitForClient(session) ? "attached" : "missing")
+    : waitForTabClient(session, { before, existing, list, sleep });
+  // unknown이어도 탭 번호는 돌려준다: 탭은 이미 만들어졌고, 번호를 버리면 복구·비서 탭 연결이 탭을 하나 더 연다.
+  const unclear = (name) => warn(`창 ${name}: 탭은 만들었지만 전부터 붙어 있던 화면과 가리지 못해 `
+    + "연결을 확인하지 못함 — 창 값을 unknown으로 적는다");
   if (choice?.kind === "rottie") {
     const create = (idempotencyKey) => rottieCreate(
       deps.rottieBin ?? process.env.KADAN_ROTTIE_BIN,
@@ -410,11 +430,17 @@ export function openWindow(session, platform = process.platform, deps = {}) {
       warn(`창 rottie 실패: ${result.code}`);
       return null;
     }
-    if (!waitForClient(session)) {
+    const client = tabClient(result.created === false);
+    if (client === "missing") {
       warn("창 rottie: 패널은 만들어졌으나 tmux 클라이언트 미접속");
       return null;
     }
-    return { method: "rottie", rottieTerminalId: result.id, ...(result.created === false ? { created: false } : {}) };
+    if (client === "unknown") unclear("rottie");
+    return {
+      method: client === "unknown" ? "unknown" : "rottie",
+      rottieTerminalId: result.id,
+      ...(result.created === false ? { created: false } : {}),
+    };
   }
 
   const result = orcaWindowCreate({
@@ -430,12 +456,14 @@ export function openWindow(session, platform = process.platform, deps = {}) {
     warn(`창 orca 실패: ${result.code}`);
     return null;
   }
-  if (!waitForClient(session)) {
+  const client = tabClient(result.reused);
+  if (client === "missing") {
     warn("창 orca: 탭은 만들어졌으나 tmux 클라이언트 미접속");
     return null;
   }
+  if (client === "unknown") unclear("orca");
   return {
-    method: "orca",
+    method: client === "unknown" ? "unknown" : "orca",
     orcaTerminalHandle: result.handle,
     reused: result.reused,
   };
@@ -599,11 +627,16 @@ function sendDialogKey(session, key, allowed, label, { expectedPid, home,
   run = args => tmuxOut(args, undefined, { home }), humanIdleMs, beforeKey } = {}) {
   if (!/^kadan-[^\s:.]+$/u.test(session) || !allowed.has(key)) throw new Error(`${label} 키는 카단 세션 이름과 ${[...allowed].join("·")}만 허용한다`);
   if (!expectedPid) throw new Error(`${label} 키 전송에는 기록된 pane PID가 필요하다`);
+  const checkPane = () => {
+    const state = String(run(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}|#{pane_dead}"])).trim();
+    if (state !== `${expectedPid}|0`) throw new Error(`${label} 키 전송 직전 pane PID 불일치 또는 죽은 화면`);
+  };
   run(["has-session", "-t", `=${session}`]);
-  const state = String(run(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}|#{pane_dead}"])).trim();
-  if (state !== `${expectedPid}|0`) throw new Error(`${label} 키 전송 직전 pane PID 불일치 또는 죽은 화면`);
+  checkPane();
   checkPaneMode(session, run);
   checkHumanIdle(session, run, { humanIdleMs });
+  // 사람 입력을 조회하는 사이 창 프로세스가 바뀌면 키가 새 프로세스로 간다(KDN-TODO-469). 다시 보고, 화면 확인(beforeKey)만 그 뒤에 둔다.
+  checkPane();
   beforeKey?.();
   try { run(["send-keys", "-t", `=${session}:`, key]); }
   catch (error) { error.delivery = "unknown"; throw error; }
@@ -632,12 +665,15 @@ function clientTypingState(session, run, at, humanIdleMs) {
 }
 
 export function checkHumanIdle(session, run, {humanIdleMs = HUMAN_IDLE_MS, now} = {}) {
-  const deny = (code, message) => { const error = new Error(message); error.code = code; throw error; };
+  // humanSource: 같은 보류(KADAN_HUMAN_ACTIVE)가 일반 창 입력(client) 때문인지 중계 표시(relay) 때문인지. 원인 집계용이고 문구는 같다.
+  const deny = (code, message, humanSource) => {
+    throw Object.assign(new Error(message), { code, ...(humanSource ? { humanSource } : {}) });
+  };
   const at = now ?? Date.now();
   const typing = clientTypingState(session, run, at, humanIdleMs);
   if (typing === "unknown") deny("KADAN_HUMAN_ACTIVITY_UNKNOWN", "전송 보류: 사람 입력 시각 미확인 — 잠시 뒤 다시 보내라");
-  if (typing === "active") deny("KADAN_HUMAN_ACTIVE", "전송 보류: 사람이 이 창에서 최근 입력함 — 잠시 뒤 다시 보내라");
-  if (relayedHumanInputRecent(session, run, at, humanIdleMs)) deny("KADAN_HUMAN_ACTIVE", "전송 보류: 사람이 이 창에서 최근 입력함 — 잠시 뒤 다시 보내라");
+  if (typing === "active") deny("KADAN_HUMAN_ACTIVE", "전송 보류: 사람이 이 창에서 최근 입력함 — 잠시 뒤 다시 보내라", "client");
+  if (relayedHumanInputRecent(session, run, at, humanIdleMs)) deny("KADAN_HUMAN_ACTIVE", "전송 보류: 사람이 이 창에서 최근 입력함 — 잠시 뒤 다시 보내라", "relay");
 }
 
 // 중계(Rottie H3 탭)가 사람 바이트를 받을 때 세션 옵션 `@kadan_human_input`(epoch 초)을 남긴다. 중계가 붙인 client의
@@ -910,7 +946,7 @@ export const hasAgyTrustPrompt = screen => readAgyTrustSelection(screen) !== nul
 //        Tab/Arrow keys to navigate` 묶음과 함께일 때만 참이다.
 //   (다) `Enter to select · ↑/↓ to navigate · Esc to cancel` — 질문 하나짜리 창(탭 줄 없음). 다른 창(권한 확인 등)도 쓸 수 있는 문구라
 //        바로 위 12줄 안에 이 창의 선택지 줄 `N. Chat about this`(줄 처음부터)가 있을 때만 질문 창으로 본다.
-// 받아들인 한계: 붙여넣기와 Enter 사이 1초 안에 창이 새로 뜨는 경우는 못 막는다(검사는 전송 시작 때 한 번이다).
+// 검사는 전송 시작 때와 Enter 직전, 두 번이다(checkTrustPrompt). 받아들인 한계: 마지막 화면 읽기와 Enter 사이의 아주 짧은 틈은 남는다.
 const QUESTION_FOOTER = /Entertoselect[·•](Tab\/Arrowkeys|↑\/↓)tonavigate[·•](?:ctrl\+gtoeditin[^·•]+[·•])?Esc(?:tocancel)?$/u;
 // 선택지 줄: 번호가 붙은 `N. Chat about this`(커서 글자 있거나 없이)가 줄 처음부터. 앞선 응답에서 이 말을 인용만 한 줄은 아니다.
 // 받아들인 한계: 앞선 응답이 번호 붙은 `N. Chat about this` 한 줄을 줄 처음부터 그대로 인용한 뒤 다른 방향키 창이 오면 보류한다.
@@ -932,7 +968,15 @@ export function hasQuestionDialog(screen) {
   return lines.slice(Math.max(0, row - QUESTION_ARROW_EVIDENCE_LINES), row).some(line => QUESTION_ARROW_EVIDENCE.test(line));
 }
 
-// 보내기 직전 화면을 한 번 읽는다(비용: tmux capture-pane 1회, 두 창 판정이 같은 화면을 쓴다). 읽기에 실패하면 지금까지처럼 보낸다 —
+// 사람 선택 창(Claude 계정 창과 그 확인 창·일반 선택 목록)으로 구조까지 읽힌 화면인가. choiceDialog는 계정 창 제목 글자만 보여도 창으로 보는데
+// (감시 경보용), 그 넓은 답은 여기서 쓰지 않는다: 제목을 인용한 본문이 여러 줄로 입력칸에 있으면 평소 우편까지 막힌다.
+// 한도 선택 메뉴와 권한 확인·계획 승인 창은 choiceDialog가 집지 않아 지금처럼 보낸다.
+function hasChoiceDialog(screen) {
+  const dialog = choiceDialog(screen);
+  return Boolean(dialog && (dialog.kind === "generic" || dialog.account || accountCopyConfirm(screen)));
+}
+
+// 보내기 직전 화면을 한 번 읽는다(비용: tmux capture-pane 1회, 모든 창 판정이 같은 화면을 쓴다). 읽기에 실패하면 지금까지처럼 보낸다 —
 // 이 검사가 새 전송 실패 원인이 되지 않게 하려는 것이다(실패 닫힘은 '확인 창이 보일 때'에만 적용한다).
 function checkTrustPrompt(session, run) {
   let screen;
@@ -951,7 +995,13 @@ function checkTrustPrompt(session, run) {
     error.code = "KADAN_TRUST_PROMPT";
     throw error;
   }
-  if (!hasTrustPrompt(screen)) return;
+  if (!hasTrustPrompt(screen)) {
+    if (!hasChoiceDialog(screen)) return;
+    const error = new Error("전송 보류: 받는 창이 사람 선택 창에 멈춰 있다 — 보내면 Enter가 그 창의 기본 선택을 누를 수 있다. " +
+      "사람이 창에서 고르거나 닫은 뒤 다시 보내라");
+    error.code = "KADAN_CHOICE_DIALOG";
+    throw error;
+  }
   const error = new Error("전송 보류: 받는 Claude가 폴더 신뢰 확인 창에 멈춰 있다 — 보내면 Enter가 \"No, exit\"를 눌러 역할이 종료된다. " +
     "사람이 창에서 직접 고르거나, 역할을 작업 저장소 폴더에서 다시 시작하라");
   error.code = "KADAN_TRUST_PROMPT";
@@ -1014,8 +1064,15 @@ export function sendTmux(session, text, {run = tmuxOut, spawn = spawnSync, pid =
       else checkNotificationPane(session, notificationGuard, run);
       checkOwner();
       // 호출자가 준 Enter 직전 확인(감시기의 자동 계속 멈춤 재개와 비서의 깨움만 쓴다): 1초 사이 선택 창이 뜨면 Enter가 그 창의 기본 선택을 누른다.
-      // 던지면 위 검사들과 같이 본문은 붙은 채 Enter만 보내지 않는다. 다른 전송은 이 값을 주지 않으므로 지금과 같다.
+      // 던지면 위 검사들과 같이 본문은 붙은 채 Enter만 보내지 않는다.
       beforeEnter?.();
+      // 모든 전송: 1초 사이 선택 창·질문 창·신뢰 창이 떴으면 Enter를 누르지 않는다(KDN-TODO-126). 붙여넣기 전 보류와 코드를 다르게 둔다 —
+      // KADAN_CHOICE_DIALOG를 '아무것도 안 넣음'으로 읽고 다음 상위에 다시 보내는 곳이 있다(watch-report.mjs).
+      try { checkTrustPrompt(session, run); }
+      catch (cause) {
+        const error = new Error("Enter 직전 받는 창에 사람의 답을 기다리는 창이 떴다", { cause });
+        throw Object.assign(error, { code: "KADAN_DIALOG_BEFORE_ENTER" });
+      }
     } catch (error) { error.enterWithheld = true; throw error; }
     stage = "enter-attempted";
     run(["send-keys", "-t", `=${session}:`, "Enter"]);
