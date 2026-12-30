@@ -163,6 +163,29 @@ test('오류 낱말이 아래에 있으면 시계가 늘어도 persistent-error 
  const c=f.check(SUPERVISOR_ERROR_MS,err('6m 0s')).candidate;
  assert.equal(c.input.check,'persistent-error');
 });
+// KDN-TODO-1136: tmux 화면 읽기에는 창 아래쪽 빈 줄도 들어 있다. 글이 위쪽에만 있으면 오류가 마지막 20줄 밖으로 밀렸다.
+const RETRYING='• Reconnecting... 2/5 (9m 34s • esc to interrupt)';
+const afterErrorWait=screen=>{const f=health();f.check(0,screen);return f.check(SUPERVISOR_ERROR_MS,screen).candidate;};
+test('글이 창 위쪽에만 있는 짧은 화면의 연결 오류도 5분 지속되면 persistent-error 후보가 난다',()=>{
+ const top=['› 하위 결과를 확인해 줘','',RETRYING,'› Ask Codex to do anything'];
+ for(const [name,blank] of [['빈 줄',''],['공백만 있는 줄',' '.repeat(80)],['U+00A0만 있는 줄','\u00a0']]){
+  for(const height of [24,50]){
+   const screen=[...top,...Array(height-top.length).fill(blank)].join('\n')+'\n';
+   const f=health();f.check(0,screen);
+   assert.equal(f.check(SUPERVISOR_ERROR_MS-1,screen).candidate,undefined,`${name} ${height}줄 5분 전`);
+   assert.equal(f.check(SUPERVISOR_ERROR_MS,screen).candidate?.input.check,'persistent-error',`${name} ${height}줄`);
+  }
+ }
+});
+test('오류 아래에 내용 줄이 20줄 이상 쌓인 옛 오류는 끝 빈 줄이 있어도 후보가 아니다(20줄 범위 그대로)',()=>{
+ const under=count=>[RETRYING,...Array.from({length:count},(_,i)=>`정상 출력 ${i+1}`)].join('\n');
+ for(const tail of ['','\n','\n'.repeat(24)]){
+  assert.equal(afterErrorWait(under(19)+tail)?.input.check,'persistent-error',`내용 19줄 + 끝 줄바꿈 ${tail.length}`);
+  assert.equal(afterErrorWait(under(20)+tail),undefined,`내용 20줄 + 끝 줄바꿈 ${tail.length}`);
+ }
+ // 글 사이의 빈 줄은 빼지 않고 그대로 센다: 빼면 범위가 20줄보다 넓어진다.
+ assert.equal(afterErrorWait(`${RETRYING}${'\n'.repeat(20)}정상 출력\n\n`),undefined,'가운데 빈 줄 19줄 + 내용 1줄');
+});
 test('감독 전용 오류(SSE·압축)는 시계가 늘어도 5분 지속되면 persistent-error 후보가 난다',()=>{
  for(const line of ['Error running remote compact task: idle timeout waiting for SSE','idle timeout waiting for SSE','Error running remote compact task']){
   const err=clock=>`${line}\n✢ Crafting… (${clock} · ↓ 1k tokens)\n❯ \n`;

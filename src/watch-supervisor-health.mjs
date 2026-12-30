@@ -206,7 +206,8 @@ export class SupervisorHealth {
         state = {pid:seen.pid,at:now,screen:seen.screen.slice(-8000),lastCheck:Number.isFinite(Date.parse(previous?.t))?Date.parse(previous.t):now,errorSince:null,errorChecked:false,workClock:null,prevScreen:seen.screen.slice(-8000),tool:null,working:false,stillSince:null};
         this.states.set(session,state);
       }
-      const error = errorPattern.test(seen.screen.split('\n').slice(-20).join('\n'));
+      // tmux 화면 읽기에는 창 아래쪽 빈 줄도 들어 있다. 끝의 빈 줄을 빼고 20줄을 본다(글이 위쪽에만 있는 짧은 화면).
+      const error = errorPattern.test(seen.screen.trimEnd().split('\n').slice(-20).join('\n'));
       if (!error) { state.errorSince=null;state.errorChecked=false; }
       else if (state.errorSince == null) state.errorSince=now;
       // 감독 오류(errorPattern)가 보이는 화면에서는 진행 중 판정을 쓰지 않는다(early·hourly 모두 main과 같다). 오류가 없을 때만 직전 순회 대비 진행 중이면 정기 후보를 내지 않는다(작업자 감시와 같은 공용 판정). 시계·화면은 후보 여부와 무관하게 매 순회 갱신한다.
