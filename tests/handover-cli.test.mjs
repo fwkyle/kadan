@@ -18,14 +18,18 @@ const ownerMarker=()=>`KADAN_HANDOVER_OWNER_${randomUUID().replaceAll('-','')}`;
 // 표지가 있는 프로세스와 서버가 모두 없는 것을 볼 때까지 되풀이한다. 끝내 남으면 무엇이 남았는지 알리고 실패한다.
 async function stopOwned({socket,marker,children=[]}) {
  const tmux=(...args)=>spawnSync('tmux',['-L',socket,...args],{encoding:'utf8'});
- for(const child of children)await stopChild(child,5000); // 감시기는 이름을 바꿔 표지가 안 보인다. 손잡이로 끈다
- const started=Date.now();let left,server;
- do {
-  for(const row of markedChildren(marker))signalChild(row,marker,Date.now()-started<5000?'SIGTERM':'SIGKILL');
-  tmux('kill-server'); // 이 시험이 띄운 서버만
-  await delay(100);
-  left=markedChildren(marker);server=tmux('list-sessions').status===0;
- } while((left.length||server)&&Date.now()-started<20000);
+ let left,server;
+ // 감시기는 이름을 바꿔 표지가 안 보인다. 손잡이로 끈다. 못 끄거나 조회가 실패해도 서버는 끄고 오류를 알린다.
+ try {
+  for(const child of children)await stopChild(child,5000);
+  const started=Date.now();
+  do {
+   for(const row of markedChildren(marker))signalChild(row,marker,Date.now()-started<5000?'SIGTERM':'SIGKILL');
+   tmux('kill-server'); // 이 시험이 띄운 서버만
+   await delay(100);
+   left=markedChildren(marker);server=tmux('list-sessions').status===0;
+  } while((left.length||server)&&Date.now()-started<20000);
+ } catch(error) {tmux('kill-server');throw error;}
  if(!left.length&&!server)return;
  // 명령줄에는 본문이 실릴 수 있어 프로그램 이름과 상태만 적는다.
  const pids=left.map(row=>row.pid).join(',');
