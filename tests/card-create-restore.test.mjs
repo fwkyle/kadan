@@ -59,6 +59,16 @@ test('되돌리기도 실패하면 처음 오류와 남은 폴더 경로를 함�
   assert.equal(fs.existsSync(path.join(f.target, 'card.md')), true);
 });
 
+test('이력은 들어가고 현재값만 실패해도, 거래 전체가 되돌려졌으면 폴더도 되돌린다', t => {
+  const f = fixture(t), db = openDatabase(f.home);
+  db.exec("CREATE TRIGGER fail_head BEFORE INSERT ON heads WHEN NEW.stream LIKE 'cards/%' BEGIN SELECT RAISE(ABORT, '가짜 현재값 실패'); END");
+  assert.throws(f.make, /^Error: 가짜 현재값 실패$/);
+  assert.equal(fs.existsSync(f.target), false);
+  assert.equal(f.creating().length, 1);
+  db.exec('DROP TRIGGER fail_head'); db.close();
+  assert.equal(f.make().revision, 1);
+});
+
 // 자동 전달은 쓰기 잠금 안에서 오류를 받아 멈춘 사실을 저장한다. 그때 이력이 이미 남은 카드의 폴더를 옮기면 이력만 남는다.
 test('이력이 저장된 뒤의 실패에는 폴더를 옮기지 않는다', t => {
   const f = fixture(t);

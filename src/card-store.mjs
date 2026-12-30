@@ -6,7 +6,7 @@ import {isEnded} from './status-labels.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { readLedger, readLinkedLedger } from './ledger.mjs';
+import { readLedger } from './ledger.mjs';
 import { doneConfirmed, effectiveCardRole } from './handover-state.mjs';
 import { leaseShaFor } from './review-sha.mjs';
 import { assertNotSoloAssignee, isSoloRole, soloStartEntries } from './solo-guard.mjs';
@@ -33,8 +33,6 @@ const LEDGER_STREAMS=['ledger.jsonl',...Object.values(ledgerStreams)];
 const shortId=key=>String(key).split('/').at(-1);
 // 보류(archived)는 시작 전 카드를 미뤄 두는 상태다. 발령한 카드를 보류로 바꾸면 끝난 판이 진행 전으로 돌아가 보여 거절한다.
 // 문구는 [kyle]이 정한 글자 그대로다(2026-12-29).
-// 맡긴 검수인지 가려야 하는 변경의 칸(card-role-lock.mjs lockedChange가 보는 것). 이 칸이 없는 저장은 담당만 구하면 된다.
-const LOCKABLE=['status','role','rallyStep','scope','workType'];
 const ARCHIVE_ISSUED='발령한 카드는 보류(archived)로 바꿀 수 없다 — 잠시 멈추려면 --status hold, 그만두려면 --status cancelled를 써라';
 // 이 카드를 보류로 바꾸지 못하는 이유(없으면 null). 배정만 하고 보내지 않은 카드·일반 우편·전송 실패는 발령이 아니다.
 // 깨진 줄이 있으면 발령이 없었다고 말할 수 없어 거절한다.
@@ -165,7 +163,8 @@ export class CardStore {
     return transaction(this.home,fn);
   }
   create({repo,id,repoPath,sourcePath,title,body,workType='execution',difficulty,by='사람'}) {
-    return this.locked(()=>{
+    let placed=null; // 제자리로 옮긴 폴더 {stream,target,dir}
+    try{return this.locked(()=>{
       if(!['execution','coordination'].includes(workType))throw new Error('잘못된 카드 종류');
       const level=checkDifficulty(difficulty);
       if(level&&workType==='coordination')throw new Error(DIFFICULTY_COORDINATION);
@@ -181,28 +180,22 @@ export class CardStore {
       const entry={key,repo,id,repoPath,sourcePath:sourcePath??null,title:title||text.match(/^#\s+(.+)$/m)?.[1]||id,
         status:'draft',workType,artifactLayout:'card-v1',scope:'',board:null,role:null,...(level?{difficulty:level}:{}),revision:1,by,at:new Date().toISOString(),note:'중앙 등록',noteKind:'decision'};
       fs.mkdirSync(path.dirname(target),{recursive:true});fs.renameSync(dir,target);
-      try{appendStream(this.home,`cards/${key}/events.jsonl`,entry);}
-      catch(error){
-        // 이력이 남지 않았으니 방금 만든 폴더도 임시 이름으로 되돌린다. 그대로 두면 같은 ID로 다시 만들 수 없다. 지우지는 않는다.
-        try{fs.renameSync(target,dir);}
-        catch(restore){error.message+=` — 이력 없는 카드 폴더를 되돌리지 못해 남았다: ${target} (${restore.message})`;}
-        throw error;
-      }
+      const stream=`cards/${key}/events.jsonl`;placed={stream,target,dir};
+      appendStream(this.home,stream,entry);
       return this.get(key);
-    });
+    });}catch(error){if(placed)this.#putBack(placed,error);throw error;}
+  }
+  // 이력이 한 줄도 없음을 확인한 때만 방금 만든 폴더를 임시 이름으로 되돌린다. 그대로 두면 같은 ID로 다시 만들 수 없다.
+  // 바깥 거래 안이면 이력만 들어가고 현재값(heads) 저장이 실패한 채 커밋될 수 있다. 그때는 본문을 제자리에 둔다. 지우지는 않는다.
+  #putBack({stream,target,dir},error){
+    try{if(readStream(this.home,stream,{optional:true}).length)return;}catch{return;}
+    try{fs.renameSync(target,dir);}
+    catch(restore){error.message+=` — 이력 없는 카드 폴더를 되돌리지 못해 남았다: ${target} (${restore.message})`;}
   }
   // 담당 역할 계산(원장 전체 + 카드 목록)은 쓰기 잠금 밖에서 먼저 한다. 키·ID만 쓰므로 본문 없는 요약 목록이면 된다
   // (2026-09-24 실측: 잠금 안에서 모든 카드 본문까지 읽어 카드 기록이 잠금을 0.7~1초 쥐었다).
-  // 원장은 완료 사건과 자동 결과 우편의 연결까지 검사하는 읽기만 쓴다(#roleLedger).
+  // readLedger는 좁은 읽기로 바꾸지 않는다: 완료 사건과 자동 결과 우편의 연결, 확정 인계의 주소 검사가 빠진다(KDN-TODO-058).
   // 그 사이 붙은 줄 가운데 확정 인계·이 카드의 이력·새 카드 등록만 담당을 바꾼다. 그 밖의 줄에는 다시 읽지 않는다.
-  // 담당은 확정 인계 줄만으로 정해진다. 발령·완료 줄까지 볼 일(issues)이 없으면 원장 전체를 같은 기준으로 검사하되 인계 줄만
-  // 본문째 받는다. 원장이 10배면 둘 다 시간은 10배지만, 이쪽은 줄마다 짧은 칸만 받아 메모리가 훨씬 적다.
-  #roleLedger(issues){
-    if(this.readers)return this.readers.readEntries();
-    if(issues)return readLedger(this.home);
-    const {legacy,kept}=readLinkedLedger(this.home,entry=>entry.kind==='handover');
-    return [...legacy,...kept.map(({entry})=>entry)];
-  }
   #roleOf(key){const prepared=this.#prepare(key);return ()=>prepared().role;}
   // archiving(보류로 바꾸는 요청)이면 같은 원장 읽기로 보류를 거절할 이유도 구한다. 그때는 그 사이 붙은 발령·완료 줄도 다시 계산할 이유다.
   // 이미 보류인 카드의 저장도 이 길을 지나므로 여기서 던지지 않고 이유만 돌려준다.
@@ -217,16 +210,12 @@ export class CardStore {
         ||rowsAffect(rows,context,{cards:[key],newCards:true,ignore:['start','stop']});
     };
     return prepareOutsideLock(this.home,()=>{
-      const card=this.get(key),whole=archiving||LOCKABLE.some(field=>Object.hasOwn(patch,field));
-      let entries=this.#roleLedger(whole);
+      const card=this.get(key),entries=this.readers?this.readers.readEntries():readLedger(this.home);
       const cards=this.readers?this.readers.readCards():this.listSummaries();
       const role=effectiveCardRole(card,entries,cards);
       card.role=role;
-      const locking=lockedChange(card,{...card,...patch});
-      // 담당이 남은 옛 설계완료 카드는 메모만 남겨도 담당이 비워진다. 맡긴 검수인지는 발령 줄까지 봐야 안다.
-      if(locking&&!whole&&!this.readers)entries=readLedger(this.home);
       return {role,refusal:archiving?archiveRefusal(key,entries,cards):null,
-        lock:locking?reviewLockFacts(this.home,card,entries,cards):undefined};
+        lock:lockedChange(card,{...card,...patch})?reviewLockFacts(this.home,card,entries,cards):undefined};
     },{affects});
   }
   // 진행 보고(activity)와 결과 등록은 뒤에 붙는 사건이라 revision 자체보다 "발령 조건"이 그대로인지가 중요하다.
