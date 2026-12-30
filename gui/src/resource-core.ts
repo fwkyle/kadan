@@ -14,6 +14,9 @@ export type ResourceOptions<T = unknown> = {
   staleMs?: number;
   // false면 숨겼던 탭을 다시 볼 때 자동으로 다시 읽지 않는다(기본은 다시 읽는다). 길잡이처럼 고정 문서용.
   refreshOnResume?: boolean;
+  // 숨겼던 탭을 다시 볼 때, 마지막으로 제대로 받은 지 이만큼 안 지났으면 다시 읽지 않는다(기본 0 = 늘 다시 읽는다).
+  // 드물게 바뀌지만 다른 곳에서 바뀔 수 있고 읽는 값이 비싼 자료용. 끊기거나 실패한 조회는 이 시간과 상관없이 다시 읽는다.
+  resumeStaleMs?: number;
   // 지난번에 받아 둔 값. 첫 응답이 오기 전에 먼저 보인다(낡은 값으로 치므로 구독하면 바로 다시 읽는다).
   initial?: T;
   // 새 응답을 받을 때마다 부른다(다음에 먼저 보일 값을 보관하는 데 쓴다).
@@ -39,6 +42,8 @@ export class Resource<T> {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private visible = true;
+  // 마지막으로 시작한 조회가 새 자료를 받고 끝났는가. 숨기느라 끊겼거나 실패했으면 false다.
+  private settled = false;
   private loader: (signal: AbortSignal, force?: boolean) => Promise<T>;
   private options: ResourceOptions<T>;
 
@@ -91,8 +96,12 @@ export class Resource<T> {
     this.visible = visible;
     if (!visible) this.cancel();
     // 재표시 갱신을 끈 자료도, 숨기는 바람에 첫 조회가 취소돼 보여 줄 자료가 없으면 읽는다.
+    const keep = this.options.resumeStaleMs ?? 0;
+    const fresh =
+      keep > 0 && this.settled && Date.now() - this.state.updatedAt < keep;
     const reload =
-      this.options.refreshOnResume !== false || !this.state.updatedAt;
+      !this.state.updatedAt ||
+      (this.options.refreshOnResume !== false && !fresh);
     if (resumed && this.subscribed && reload) void this.refresh();
     else this.schedule();
   }
@@ -110,6 +119,7 @@ export class Resource<T> {
     const controller = new AbortController(),
       generation = ++this.generation;
     this.controller = controller;
+    this.settled = false;
     this.publish({ ...this.state, refreshing: true });
     const promise = this.run(controller, generation, force);
     this.pending = promise;
@@ -142,6 +152,7 @@ export class Resource<T> {
         deadline,
       ]);
       if (generation === this.generation && !controller.signal.aborted) {
+        this.settled = true;
         this.publish({
           data,
           error: null,

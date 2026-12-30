@@ -5,9 +5,11 @@ import { badgeOf, badgeTitle, groupByRepo, headFacts, sidebarBadge, LEVEL_LABEL,
 
 // PR3: Autopilot 상태 띠 · 저장소별 'Autopilot 중 자동 머지' 뱃지와 머리 줄. 저장소 화면 머리의 양식만 쓰기다.
 // `/api/autopilot/repos`는 정책이 바뀔 때만 바뀐다(약 1초·5.5KB). 타이머로 반복해 부르지 않는다:
-// 페이지를 열 때와 저장소 화면을 열 때(30초 넘게 지났을 때)만 읽는다. 저장하면 save()가 한 번 다시 읽는다(PR3b).
+// 페이지를 열 때와 전체 현황에 들어올 때(30초 넘게 지났을 때) 읽는다. 다른 탭에 갔다 왔을 때는 마지막으로 받은 지
+// 10분이 지났거나 지난 조회를 끝내지 못했을 때만 읽는다(정책은 CLI로도 바뀌어 아예 끄지는 않는다).
+// 저장하면 save()가, 전체 현황의 '새로 읽기'를 누르면 그 단추가 한 번 다시 읽는다(PR3b).
 export function useAutopilotRepos() {
-  return useResource<AutopilotRepos>("/api/autopilot/repos", { pollMs: 0, staleMs: 30_000 });
+  return useResource<AutopilotRepos>("/api/autopilot/repos", { pollMs: 0, staleMs: 30_000, resumeStaleMs: 600_000 });
 }
 
 const END_TEXT: Record<string, string> = { off: "kyle이 껐음", expired: "끝 시각이 지났음", "ended-by-input": "kyle의 새 입력이 있었음" };

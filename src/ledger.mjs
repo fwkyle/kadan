@@ -423,11 +423,16 @@ export function readSessionLatestLifecycle(home = ledgerHome(), session) {
   } catch { return null; }
 }
 // 감시AI 호출 기록 한 건의 원본(관계표 parents·경로표 routes 포함). 일반 조회는 이 큰 필드를 뺀다.
-// requestId 글자 포함(instr)으로 먼저 걸러 해당 줄만 해석한다. 저장소가 없으면 null.
+// 찾는 것은 대개 방금 만든 요청이라 종류 색인(idx_events_system_kind)을 최신 쪽부터 타고 첫 일치에서 멈춘다.
+// requestId 글자 포함(instr)으로 먼저 걸러 해당 줄만 해석한다(색인이 없으면 종류를 보느라, 찾을 때까지 지나는 시스템 줄을 모두 해석한다).
+// 저장소가 없으면 null.
+// 원장이 10배면: 방금 만든 요청은 그대로 몇 줄이고, 없는 번호를 확인할 때만 호출 기록 수에 비례한다.
 export function readWatchRequest(home,requestId) {
   if (storageMode(home) === 'none') return null;
   return storageSnapshot(home,db => {
-    const row = db.prepare("SELECT payload FROM events NOT INDEXED WHERE stream='system/events.jsonl' AND instr(payload,?)>0 AND json_extract(payload,'$.kind')='watch-ai-request' AND json_extract(payload,'$.requestId')=? LIMIT 1").get(requestId,requestId);
+    const same = " AND instr(payload,?)>0 AND json_extract(payload,'$.requestId')=?";
+    const row = db.prepare(`${kindRows(1,same)} ORDER BY seq DESC LIMIT 1`)
+      .get(ledgerStreams.system,'watch-ai-request',requestId,requestId);
     return row ? hydrateWatchRequest(db,JSON.parse(row.payload)) : null;
   });
 }
