@@ -19,6 +19,8 @@ export const sessionOf = role => `kadan-${canonicalRoleName(role)}`;
 const ACCOUNT_IDS = new Set(['auth-token', 'no-api-key', 'claude-auto-continue-stopped']);
 const LIVE_CARDS = new Set(['draft', 'ready', 'assigned', 'hold']);
 const PAUSED_CARDS = ['cancelled', 'hold'];
+// 감시기가 보냈거나 기록용으로 저절로 생긴 우편. 멈춘 곳일수록 많이 가므로 할 일로도 활동으로도 세지 않는다.
+const automatic = letter => Boolean(letter.notificationOnly || letter.systemGenerated) || letter.by === 'watch';
 
 // 로그인 시간 초과 줄이 `/login`을 안내하는가. 좁은 창에서는 `/login`이 다음 줄로 접혀 있어 이어 붙여 본다.
 function asksLogin(screen, line) {
@@ -143,7 +145,7 @@ export function collectTodos({parents, works, cards, letters, waits, roleWaits, 
   for (const letter of letters) {
     const role = letter.currentRecipient ?? letter.role;
     if (letter.read !== false || letter.previousGeneration) continue;
-    if (letter.notificationOnly || letter.systemGenerated) continue;
+    if (automatic(letter)) continue;
     if (!parents.has(role) || !isTopRole(parents, role) || offDuty(role) || roleWaits.has(role)) continue;
     const card = cardByKey.get(letter.executionKey);
     const work = workByKey.get(letter.workKey) ?? workOfCard.get(card?.key);
@@ -174,7 +176,7 @@ export function repoActivity({works, cards, letters, places, cardRole}) {
     mark(places.of(cardRole(card), card.key).repo, text, card.at, card.activityAt);
   }
   for (const letter of letters) {
-    if (letter.systemGenerated) continue;
+    if (automatic(letter)) continue;
     const place = places.ofRole(letter.currentRecipient ?? letter.role);
     // 우편을 읽거나 답한 것도 진행이다. 읽은 우편이 목록에서 빠지는 경우는 표지가 사라져 같은 결과가 된다.
     const state = `${letter.read ? 1 : 0} ${letter.replyStatus ?? ''}`;

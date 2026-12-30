@@ -19,9 +19,10 @@ import {durationText, noticeText, safeName} from '../src/watch-stopped-text.mjs'
 import {STATE_FILE, STATUS_FILE} from '../src/watch-stopped-store.mjs';
 import {cmdStopped, STOPPED_USAGE} from '../src/commands/stopped.mjs';
 import {CardStore} from '../src/card-store.mjs';
+import {createWatchSenders} from '../src/commands/watch.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {appendLedger} from '../src/ledger.mjs';
-import {createDatabase, storageVersion, writeStorageMarker} from '../src/storage.mjs';
+import {createDatabase, storagePath, storageVersion, writeStorageMarker} from '../src/storage.mjs';
 import {systemNotify} from '../src/user-notify.mjs';
 import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
@@ -554,6 +555,18 @@ test('작업자가 일하는 동안 할 일 없는 감독·슈퍼감독이 한�
   assert.deepEqual(held.busy(MAKER, 60), [], 'hold 실행만 맡은 역할');
 });
 
+test('감시기가 보낸 우편과 기록용 우편은 활동도 최상위의 할 일도 아니다', () => {
+  for (const mark of [{by: 'watch'}, {notificationOnly: true}, {systemGenerated: 'task-completion'}]) {
+    const r = rig({screens: {[MAKER]: IDLE, [BOSS]: IDLE, [TOP]: IDLE}, ...running('demo/exec-a', MAKER)});
+    r.run(20);
+    r.data.letters = [letter('n1', BOSS, mark), letter('n2', TOP, mark)];
+    r.run(12);
+    assert.deepEqual(r.sent.map(s => s.message), ['[카단 멈춤] 1건 — demo: 진행 없음'], JSON.stringify(mark));
+    const top = rig({screens: {[TOP]: IDLE}, letters: [letter('n3', TOP, mark)]});
+    assert.deepEqual(top.run(40), [], JSON.stringify(mark));
+  }
+});
+
 test('일반 감독이 우편을 읽거나 답하면 진행이라 30분을 다시 센다', () => {
   const base = letter('m1', BOSS, {replyStatus: 'waiting'});
   for (const next of [[{...base, read: true}], [{...base, replyStatus: 'answered'}], []]) {
@@ -850,7 +863,16 @@ async function liveWatch(home, {cycles, stoppedWatch}) {
   const reads = cycleReads({readEntries: mail.readEntries, readCards: stores.cards.read, readWorks: stores.works.read,
     version: () => storageVersion(home)});
   const screens = {[MAKER]: claude("∷ You've hit your session limit · resets", '  3pm (Asia/Seoul)')};
-  const costs = [], printed = [];
+  const costs = [], printed = [], delivered = [];
+  // 경보·본인 알림은 운영 전송기로 보내 원장에 우편으로 남긴다. 창에 붙여 넣는 끝만 가짜다.
+  const floor = {name: 'fake', alive: () => true, list: () => ROLES.map((role, i) => ({session: session(role), pid: i + 1})),
+    read: name => screens[name.slice(6)] ?? IDLE};
+  const senders = createWatchSenders(reads.readEntries, {selectedFloor: floor, home,
+    send: ({role, message, notificationOnly}) => {
+      delivered.push(role);
+      appendLedger({kind: 'send', mailId: `w${delivered.length}`, role, session: session(role), by: 'watch', message,
+        notificationOnly, t: at(epoch + minute * MIN)}, home);
+    }});
   let minute = 0, opens = watchLedgerQueryStats.opens;
   const end = reads.end;
   reads.end = () => {
@@ -861,16 +883,15 @@ async function liveWatch(home, {cycles, stoppedWatch}) {
   await runWatch({
     home, signal: controller.signal, intervalMs: MIN, stallN: 5, stallAfterMs: 5 * MIN, parents: PARENTS,
     routes: new Map(), superRole: TOP, now: () => epoch + minute * MIN,
-    floor: {list: () => ROLES.map((role, i) => ({session: session(role), pid: i + 1})),
-      read: name => screens[name.slice(6)] ?? IDLE},
+    floor, sendAlert: senders.sendAlert, sendNudge: senders.sendNudge,
     readEntries: reads.readEntries, readMailLetters: mail.letters, projectEntries: mail.project, reads,
     readCards: reads.readCards, readWorks: reads.readWorks, readDecisions: () => [],
     record: entry => appendLedger({...entry, t: at(epoch + minute * MIN)}, home),
-    sendAlert: () => {}, print: line => printed.push(line),
+    print: line => printed.push(line),
     spawn: () => ({status: 0, stdout: '', stderr: ''}),
     sleep: async () => { await setImmediate(); if (++minute >= cycles) controller.abort(); }, stoppedWatch,
   });
-  return {costs, printed};
+  return {costs, printed, delivered};
 }
 
 test('감시기 연결: 실제 판독기로 순회하면 기록 파일과 맥 알림 한 통이 나오고 원장을 더 읽지 않는다', async t => {
@@ -887,6 +908,8 @@ test('감시기 연결: 실제 판독기로 순회하면 기록 파일과 맥 �
   assert.equal(results.length, cycles);
   for (const status of results) assert.deepEqual([status.problem, status.unreadable], [null, []]);
   assert.equal(wired.costs.length, cycles);
+  assert.ok(wired.delivered.includes(BOSS), '멈춘 동안 감시기 우편이 실제로 원장에 쌓였다');
+  assert.deepEqual(wired.delivered, plain.delivered);
   const total = ({costs}) => costs.reduce((sum, row) => {
     for (const [name, count] of Object.entries(row)) sum[name] = (sum[name] ?? 0) + count;
     return sum;
@@ -954,9 +977,11 @@ test('kadan stopped 실물: 홈이 없어도 한 줄 JSON·종료 0이고, 도�
   const typo = run(none, '--jsno');
   assert.deepEqual([typo.status, typo.stdout], [2, '']);
   assert.equal(fs.existsSync(none), false, '홈을 만들지 않는다');
-  // 창 설정이 깨져 있어도 읽지 않으므로 경고가 섞이지 않는다.
+  // 창 설정과 원장이 깨져 있어도 열지 않으므로 경고·오류·새 파일이 없다.
   const home = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'window-'));
   fs.writeFileSync(path.join(home, 'window-setting.json'), '{');
-  assert.equal(run(home, '--json').stderr, '');
-  assert.deepEqual(fs.readdirSync(home), ['window-setting.json']);
+  fs.writeFileSync(storagePath(home), 'SQLite가 아닌 내용');
+  const before = fs.readdirSync(home), blind = run(home, '--json');
+  assert.deepEqual([blind.status, blind.stderr, blind.stdout], [0, '', json.stdout]);
+  assert.deepEqual(fs.readdirSync(home), before);
 });
