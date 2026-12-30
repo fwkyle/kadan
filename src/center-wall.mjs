@@ -48,6 +48,7 @@ import {sessionName} from './cli-basics.mjs';
 import {floor} from './floor.mjs';
 import {autopilotState} from './autopilot.mjs';
 import {listRepos, setRepoPolicy, AutopilotRepoPolicyError, autopilotRepoHttpMessage} from './autopilot-repo-policy.mjs';
+import {createOriginReader} from './git-origins.mjs';
 export const htmlEscape=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const e=htmlEscape;
 // 상태 이름은 status-labels 한 곳에서 가져온다(2026-10-05 [kyle]).
@@ -239,7 +240,7 @@ const STATUS_ACTIONS=new Set(['update','execute','complete','cancel','reopen']);
 const lastAutopilotOf=entries=>[...entries].reverse().find(e=>e?.kind==='autopilot')??null;
 
 export function createCenterHandler(home, {notify,startSecretary=startSecretaryDefault,ask=askDefault,restart=restartRoleDefault,hierarchy=()=>activeHierarchy(home),sessionAlive=recipientAliveDefault,
- refreshStatus=refreshWorkStatusInBackground,announceAnswer=announceAnswerInBackground}={}) {
+ refreshStatus=refreshWorkStatusInBackground,announceAnswer=announceAnswerInBackground,readOrigins=createOriginReader()}={}) {
  let listing=false;
  const token=randomBytes(24).toString('hex'),store=new CardStore(home),works=new WorkStore(home);
  return {token,async handle(req,res,url,cache={}) {
@@ -258,7 +259,13 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
   }
   if (req.method === 'GET' && url.pathname === '/api/autopilot/repos') {
    try {
-    const body = JSON.stringify(listRepos(home, works.list()));
+    // 업무에서는 주소와 저장소 경로만 쓴다. 고르는 업무가 없으므로 현재값만 훑고 이력은 읽지 않는다.
+    const list = [];
+    works.listMatching(w => { list.push({key: w.key, repoPath: w.repoPath}); return false; });
+    // git을 기다리는 동안 서버는 다른 요청에 답한다. 정책과 문서는 그 뒤에 읽는다: 먼저 읽으면, 기다리는 사이 저장한 정책이
+    // 빠진 옛 목록이 응답 기억에 남는다.
+    const origins = await readOrigins(list.map(w => w.repoPath));
+    const body = JSON.stringify(listRepos(home, list, {origin: p => origins.get(p) ?? null}));
     res.writeHead(200, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'});
     res.end(body);
     cache.remember?.(body, 'application/json; charset=utf-8'); // 오류(409)는 기억하지 않는다
