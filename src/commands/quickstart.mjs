@@ -23,7 +23,7 @@ import { autostartCommand, AUTOSTART_USAGE, describeStale } from "../autostart.m
 import { floor } from "../floor.mjs";
 import { notifyUser } from "../user-notify.mjs";
 import { readBridgeExit } from "../discord-bridge-exit.mjs";
-import { acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, changedOutput, clearForUp, finishRevive, prepareRevive } from "../revive.mjs";
+import { acquireReviveLock, lockWaitMs, reclaimLog, legacyLog, changedOutput, clearForUp, finishRevive, prepareRevive, readReviveState } from "../revive.mjs";
 import { appendLedger, ledgerHome, readLedger, readSystemLedger, readSessionLatestLifecycle } from "../ledger.mjs";
 import { readActiveHierarchy, readActiveHierarchyStrict } from "../hierarchy-register.mjs";
 import { CardStore } from "../card-store.mjs";
@@ -37,7 +37,7 @@ import { guardedSend } from "../cli-guarded-send.mjs";
 import { briefRetryOptions, latestStartOf, promoteBriefSender } from "../start-brief.mjs";
 import { requireWindowChoice } from "../cli-start-support.mjs";
 import { SESSION_EXISTS, cmdStart, lateAutopilotFor } from "./start.mjs";
-import { checkpointSecretary, resumeSecretary, withRecoveryLock } from "../secretary-resume.mjs";
+import { checkpointSecretary, resumeSecretary, withRecoveryLock, STOPPED_SECRETARY } from "../secretary-resume.mjs";
 import { secretaryAutoRestoreGuard } from "../agy-login.mjs";
 import { confirmIdleScreen, conversationLookup } from "./restart.mjs";
 import { soloTakeOutsideRefusal } from "../solo-take.mjs";
@@ -192,6 +192,9 @@ function runUpOnce({ home, flags, auto, deferNotices }) {
       watch: reviveResult(result.watch), 디코: reviveResult(result.bridge) } }));
   }
   if (result.secretaryError && !auto) process.exitCode = 1;
+  // 사람이 끈 표시로 건너뛴 비서: 되살리는 명령을 한 번 알린다(같은 줄은 아래 changedOutput이 막는다). 손으로 다시 띄워 둔 비서면 조용하다.
+  if (auto && tmuxFloor && result.secretary === "skipped" && readReviveState(home).targets?.비서?.state === "stopped"
+    && !floor.alive(sessionName("비서"))) secretaryLines.push(`비서: ${STOPPED_SECRETARY}`);
   // 로티 없이 숨김으로 뜬 비서에 로티가 뜬 뒤 탭을 한 번 붙인다(자동 주기만). 실패는 기록·출력하지 않는다.
   if (auto && tmuxFloor && result.secretary === "reused") {
     try {

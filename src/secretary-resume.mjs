@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {acquireOwnedDirLock, LOCK_WAIT_MS} from './dir-lock.mjs';
+import {acquireOwnedDirLock, ownedLockState, LOCK_WAIT_MS} from './dir-lock.mjs';
 import {moveToTrash} from './trash-dir.mjs';
 import {systemBootTime} from './server-restore-runtime.mjs';
 import {readSystemLedger, appendLedger} from './ledger.mjs';
@@ -15,7 +15,7 @@ import {descendantPids, openFilesOf} from './process-tree.mjs';
 import {mergeCodexOptions, dedupeResumeCommand, serializeWords} from './codex-option-merge.mjs';
 import {secretaryCommandFromSettings, warnSecretarySkip} from './secretary-settings.mjs';
 import {conversationOf} from './conversation-ref.mjs';
-import {rebuildResumeCommand, conversationStored} from './runner-table.mjs';
+import {rebuildResumeCommand, conversationStored, existsFileWithGlobStrict} from './runner-table.mjs';
 import {confirmPaneConversation, launchStart} from './role-conversation.mjs';
 import {recoveryLockFile, startDigest} from './lifecycle-tail.mjs';
 import {readSettings as readRunnerSettings, resumableSpec} from './runner-settings.mjs';
@@ -24,6 +24,9 @@ export {startDigest}; // 원본은 lifecycle-tail.mjs. 여기서 불러오는 �
 const checkpointPath = home => path.join(home, 'secretary-resume.json');
 const NEW_SECRETARY = '새 비서를 몰래 만들지 않습니다. 새 대화로 시작하려면: '
   + 'kadan start 비서 --profile secretary --inherit-mail --cmd "<띄울 실행기 명령>"';
+// 직접 끈 비서를 열지 않을 때의 안내. 끝의 명령은 사람이 그대로 복사해 친다.
+export const STOPPED_SECRETARY = '직접 종료한 비서는 자동으로 복원하지 않습니다. '
+  + '같은 대화로 다시 띄우려면 사람이 카단 역할 창 밖의 터미널에서: kadan up';
 const executableName = words => words?.[0]?.split('/').pop();
 
 // 체크포인트는 두 꼴이다.
@@ -77,10 +80,10 @@ export function recoveryLockPath(home, session) {
 }
 
 // 역할별 복원 잠금을 잡는다. 얻으면 푸는 함수, 못 얻으면 null. kadan sleep도 이것을 쓴다(waitMs: 0).
-// 잠금에 주인(PID·부팅 시각)을 적고, 지난 부팅에 남은 것이 확실한 잠금만 주인 기록을 휴지통으로 옮기고 이어받는다(dir-lock.mjs).
+// 잠금에 주인(PID·시작 표지·부팅)을 적고, 지난 부팅에 남은 것이 확실한 잠금만 주인 기록을 휴지통으로 옮기고 이어받는다(dir-lock.mjs).
 // onReclaim(옮긴 경로): 되찾았을 때 한 번. onBlocked(이유): 되찾으려 했으나 휴지통으로 옮기지 못했을 때.
 export function acquireRecoveryLock(home, session, {waitMs = LOCK_WAIT_MS, bootTime = systemBootTime,
-  onBlocked = () => {}, onReclaim = dest => console.error(`지난 부팅에 남은 복원 잠금을 치웠다: ${dest}`)} = {}) {
+  onBlocked = () => {}, onReclaim = dest => console.error(`지난 부팅에 남은 복원 잠금을 치웠다: ${dest}`), ...identity} = {}) {
   const lock = recoveryLockPath(home, session);
   const discard = (file, name) => {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -89,8 +92,10 @@ export function acquireRecoveryLock(home, session, {waitMs = LOCK_WAIT_MS, bootT
     catch (error) { onBlocked(error.message); throw error; }
     onReclaim(dest);
   };
-  return acquireOwnedDirLock(lock, {waitMs, bootTime, discard});
+  return acquireOwnedDirLock(lock, {...identity, waitMs, bootTime, discard});
 }
+// 남은 복원 잠금의 주인 상태(읽기만 한다) — doctor의 안내가 되찾기와 같은 판정을 쓴다.
+export const recoveryLockState = lock => ownedLockState(lock, {bootTime: systemBootTime});
 
 export function withRecoveryLock(home, session, run, options = {}) {
   let blocked = '';
@@ -112,7 +117,7 @@ function secretaryStart(entries, {allowStopped = false} = {}) {
   if (index < 0) return null;
   // restart가 남긴 stop(restart:true)은 사용자가 직접 끈 것이 아니다 — 바로 이어서 같은 대화를 다시 연다.
   if (!allowStopped && events.slice(index + 1).some(e => e.kind === 'stop' && e.restart !== true)) {
-    throw new Error('직접 종료한 비서는 자동으로 복원하지 않습니다. 같은 대화로 다시 띄우려면 사람이 카단 역할 창 밖의 터미널에서: kadan up');
+    throw new Error(STOPPED_SECRETARY);
   }
   // 살아 있는 비서에 kadan start를 다시 친 기록에는 명령이 없고 작업 폴더가 다르다. 지금 세대를 실제로 띄운 start를 돌려준다.
   // 띄운 기록이 없는 세대(명령 없이 시작)는 마지막 기록 그대로라, 체크포인트 대상이 아닌 것으로 읽힌다.
@@ -156,14 +161,20 @@ function assertTableCheckpointMatches(saved, start) {
 }
 
 // 표 길: 세션을 만들기 전에 대화 파일이 디스크에 남아 있는지 본다(kadan wake와 같은 확인). 없거나 확인하지 못하면 던진다.
-// 표에 stored 칸이 없는 실행기는 확인할 길이 없어(null) 그대로 연다. codex 꼴은 assertCheckpointMatches가 대화 파일을 직접 읽는다.
+// 설정이나 그 실행기의 표가 없으면 확인할 근거가 없으니 던진다. 표는 온전한데 stored 칸만 없는 실행기는(null) 그대로 연다.
+// codex 꼴은 assertCheckpointMatches가 대화 파일을 직접 읽는다.
 function assertTableConversationStored({home, saved, readSettings, lookup}) {
-  let stored;
+  let spec, stored;
   try {
-    stored = conversationStored(readSettings(home)?.runners?.[saved.harness]?.conversation, saved.conversation,
-      {...(lookup?.homeDir ? {homeDir: lookup.homeDir} : {}), ...(lookup?.exists ? {exists: lookup.exists} : {})});
+    spec = tableSpec(readSettings(home), saved.harness);
+    stored = spec && conversationStored(spec, saved.conversation,
+      {...(lookup?.homeDir ? {homeDir: lookup.homeDir} : {}), exists: lookup?.exists ?? existsFileWithGlobStrict});
   } catch (error) {
     throw new Error(`비서 대화 파일이 남아 있는지 확인하지 못했습니다. 띄우지 않고 멈춥니다: ${error.message}`);
+  }
+  if (!spec) {
+    throw new Error(`실행 모델 설정에 ${saved.harness} 실행기의 다시 열기 표(resume·conversation)가 없어 대화 파일을 확인할 수 없습니다. `
+      + '띄우지 않고 멈춥니다. 설정 확인: kadan runners show');
   }
   if (stored === false) throw new Error(`비서 대화 ${saved.conversation}의 저장 파일이 없습니다. ${NEW_SECRETARY}`);
 }
@@ -214,7 +225,9 @@ export function inspectSecretaryCheckpoint({home, entries, readSettings = readRu
 // lookup: 프로세스 조회 묶음(paneInfo·processTree·openFiles·readJson·processStartedAt). 부르는 쪽이 넘긴다(commands/restart.mjs conversationLookup).
 function tableConversation({start, identity, spec, lookup}) {
   if (!lookup) throw new Error('비서 대화를 찾을 프로세스 조회 장치가 없습니다.');
-  return confirmPaneConversation({session: start.session, start, harness: identity.harness, model: identity.model, spec, deps: lookup});
+  // 대화 파일 자리의 폴더는 대화로 보지 않는다(아래 assertTableConversationStored와 같은 기준). 기억 유지 재시작이 비서를 끄기 전에 거절하게 한다.
+  const deps = {...lookup, exists: lookup.exists ?? existsFileWithGlobStrict};
+  return confirmPaneConversation({session: start.session, start, harness: identity.harness, model: identity.model, spec, deps});
 }
 
 // 반환: 체크포인트에 담을 {harness, conversation, command}, 또는 실행기 표가 이 실행기의 다시 열기를 지원하지 않으면 null.

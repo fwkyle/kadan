@@ -350,6 +350,8 @@ export function globPaths(pattern, {strict = false} = {}) {
 export const existsWithGlob = pattern => globPaths(pattern).length > 0;
 // 엄격한 존재 확인: 없음이 확정일 때만 false다. 권한 오류처럼 확인하지 못했으면 던진다(globPaths strict).
 export const existsWithGlobStrict = pattern => globPaths(pattern, {strict: true}).length > 0;
+// 위와 같되 일반 파일만 센다(비서 복원 — 대화 파일 자리에 폴더가 있으면 대화가 아니다).
+export const existsFileWithGlobStrict = pattern => globPaths(pattern, {strict: true}).some(file => fs.statSync(file).isFile());
 
 // 대화가 아직 없어서(첫 입력 전·미저장) 못 찾은 거절에만 conversationAbsent 표시를 단다. 여러 개·형식 불일치 같은 다른 거절과
 // 가르려는 것이고(방금 띄운 비서의 kadan up 안내가 쓴다), 문구와 거절 자체는 그대로다.

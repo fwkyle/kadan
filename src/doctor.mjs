@@ -9,8 +9,8 @@ import {readSystemLedger} from './ledger.mjs';
 import {activeHierarchyPath} from './hierarchy-register.mjs';
 import {dashboardBuild, DASHBOARD_BUILD_COMMAND} from './dashboard-static.mjs';
 import {readReviveState, TARGETS, REVIVE_LABELS} from './revive.mjs';
-import {describeTrash} from './trash-dir.mjs';
-import {inspectSecretaryCheckpoint} from './secretary-resume.mjs';
+import {describeTrash, resolveTrash, TRASH_RECOVERY_HINT} from './trash-dir.mjs';
+import {inspectSecretaryCheckpoint, recoveryLockState} from './secretary-resume.mjs';
 import {autostartCommand, describeStale} from './autostart.mjs';
 import {readWindowSetting} from './window-setting.mjs';
 import {readSettings} from './runner-settings.mjs';
@@ -215,20 +215,26 @@ function checkSkills({repoRoot, userHome}) {
   return result('warn', parts.join(' / '), missing.length ? 'kadan init' : `ls -l '${path.join(wrong[0].dir, wrong[0].name)}'`);
 }
 
+const LOCK_STATES = {alive: '주인 살아 있음', ended: '주인이 끝남', 'past-boot': '지난 부팅의 것', unknown: '주인 모름'};
+const LOCK_USERS_IDLE = '이 잠금을 쓰는 명령(kadan up·restart·wake·sleep·stop·recovery restore)이 하나도 돌고 있지 않은지 확인한 뒤';
 function checkRecoveryLocks({home}) {
   const dir = path.join(home, 'recovery');
   const locks = fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => /^role-.*\.lock$/.test(name)) : [];
   if (!locks.length) return result('ok', '남은 복원 잠금이 없다');
-  const first = path.join(dir, locks[0]);
-  const paths = locks.map(n => path.join(dir, n)).join(', ');
-  // 주인 기록이 든 잠금은 rmdir로 안 지워진다. 휴지통으로 옮기는 명령을 보인다. 지난 부팅의 것이면 다음 복원이 스스로 치운다(dir-lock.mjs).
-  let command = `rmdir '${first}'`;
-  if (fs.readdirSync(first).length) {
-    const trash = describeTrash(home);
-    command = `mkdir -p '${trash}' && mv -n '${first}' '${trash}/'`;
+  const found = locks.map(name => ({lock: path.join(dir, name), ...recoveryLockState(path.join(dir, name))}));
+  const reason = `복원 잠금 ${found.length}개가 남아 있다: `
+    + `${found.map(item => `${item.lock}(${LOCK_STATES[item.state]})`).join(', ')} (doctor는 지우지 않는다)`;
+  // 치우는 명령은 주인이 끝난 것이 확실한 잠금에만 보인다. 산 주인의 잠금을 옮기면 두 작업이 같은 역할을 동시에 다룬다.
+  const ended = found.find(item => item.state === 'ended' || item.state === 'past-boot');
+  if (ended) {
+    let trash;
+    try { trash = resolveTrash(home).dir; }
+    catch (error) { return result('warn', reason, `휴지통 설정부터 고친다(${error.message}): ${TRASH_RECOVERY_HINT}`); }
+    return result('warn', reason, `${LOCK_USERS_IDLE} 직접 치운다: mkdir -p '${trash}' && mv -n '${ended.lock}' '${trash}/'`);
   }
-  return result('warn', `복원 잠금 ${locks.length}개가 남아 있다: ${paths} (doctor는 지우지 않는다)`,
-    `진행 중인 kadan up·restart가 없는지 확인한 뒤 직접 치운다: ${command}`);
+  const unknown = found.find(item => item.state === 'unknown');
+  if (unknown) return result('warn', reason, `주인을 확인할 수 없다. ${LOCK_USERS_IDLE} 그 폴더를 직접 치운다: ${unknown.lock}`);
+  return result('warn', reason, `PID ${found[0].pid}이 아직 살아 있다. 그 작업이 끝나면 저절로 풀리니 손대지 않는다`);
 }
 
 // 관계표 등록 잠금은 감시기가 읽는 관계표 옆에 fs.openSync(lock, 'wx')로 만드는 파일이다(src/hierarchy-lock.mjs).

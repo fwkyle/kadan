@@ -159,6 +159,7 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   const alive = f.up('--auto');
   assert.equal(alive.status, 0, alive.stdout + alive.stderr);
   assert.equal(String(tmuxFloor.pid(SESSION)), String(first.panePid), '살아 있는 비서를 건드리지 않는다');
+  assert.doesNotMatch(alive.stdout, /직접 종료한 비서/, '멈춤 표시가 남았어도 비서가 떠 있으면 안내하지 않는다');
   f.killSecretary();
   const dead = f.up('--auto');
   assert.equal(dead.status, 0, dead.stdout + dead.stderr);
@@ -233,7 +234,12 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   // ── 6) 실행기 교체 뒤의 claude 비서: restart와 up --auto 복원이 같은 대화(--resume)와 Stop 훅 설정으로 열린다 ──
   assert.equal(f.kadan('stop', '비서').status, 0);
   // 직접 끈 비서(KDN-TODO-297): 자동 실행과 역할 창의 up은 열지 않고, 사람이 친 up은 같은 대화로 연다.
-  assert.equal(f.up('--auto').status, 0);
+  // 멈춤 표시로 건너뛰는 첫 자동 주기도 되살리는 명령을 한 번 알리고, 다음 주기에는 되풀이하지 않는다(검수 exec-ac6de289 지적 5).
+  const skipped = f.up('--auto');
+  assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr);
+  assert.match(skipped.stdout, /직접 종료한 비서는 자동으로 복원하지 않습니다.*: kadan up$/m);
+  assert.doesNotMatch(f.up('--auto').stdout, /직접 종료한 비서/);
+  assert.equal(readReviveState(f.home).targets.비서.state, 'stopped', '알려도 멈춤 표시는 그대로다');
   const byRole = f.upWith({KADAN_ROLE: '시험-역할'});
   assert.equal(byRole.status, 1, byRole.stdout + byRole.stderr);
   assert.match(byRole.stdout, /직접 종료한 비서는 자동으로 복원하지 않습니다.*: kadan up$/m);

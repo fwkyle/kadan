@@ -12,7 +12,7 @@ import {autostartCommand} from '../src/autostart.mjs';
 import {runDoctor, renderDoctor, doctorJson} from '../src/doctor.mjs';
 import {appendLedger, readSystemLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
-import {startDigest} from '../src/secretary-resume.mjs';
+import {acquireRecoveryLock, recoveryLockPath, startDigest} from '../src/secretary-resume.mjs';
 import {DASHBOARD_BUILD_COMMAND} from '../src/dashboard-static.mjs';
 import {TABLE} from './helpers/runner-table.mjs';
 
@@ -120,12 +120,42 @@ test('복원 잠금이 남아 있으면 주의로 경로만 보이고 지우지 
   assert.ok(row.reason.includes(lock), '경로를 보인다');
   assert.equal(report.exitCode, 0, '주의는 종료 코드를 바꾸지 않는다');
   assert.ok(fs.existsSync(lock), 'doctor는 잠금을 지우지 않는다');
-  assert.ok(JSON.stringify(row).includes(`rmdir '${lock}'`));
-  // 주인 기록이 든 잠금은 rmdir로 안 지워지므로 휴지통으로 옮기는 명령을 보인다.
+  // 주인을 모르는 잠금(빈 옛 잠금·읽을 수 없는 기록)에는 그대로 칠 수 있는 치우기 명령을 주지 않고, 확인할 명령을 모두 적는다.
+  assertOnlyWords(row, lock);
   fs.writeFileSync(path.join(lock, 'owner-x.json'), '{}');
-  const owned = byId(runDoctor(w.deps), 'recovery-locks');
-  assert.ok(JSON.stringify(owned).includes(`mv -n '${lock}' '${path.join(w.home, '.trash')}/'`), JSON.stringify(owned));
+  assertOnlyWords(byId(runDoctor(w.deps), 'recovery-locks'), lock);
   assert.deepEqual(fs.readdirSync(lock), ['owner-x.json']);
+});
+
+const LOCK_USERS = ['up', 'restart', 'wake', 'sleep', 'stop', 'recovery restore'];
+const assertAllUsers = row => { for (const name of LOCK_USERS) assert.ok(row.fix.includes(name), `${name}: ${row.fix}`); };
+function assertOnlyWords(row, lock) {
+  assert.match(row.fix, /주인을 확인할 수 없다/);
+  assert.ok(row.fix.includes(lock));
+  assert.doesNotMatch(row.fix, /\b(mv|mkdir|rmdir|rm)\b/);
+  assertAllUsers(row);
+}
+
+// 검수 exec-ac6de289 지적 3.
+test('복원 잠금: 산 주인의 잠금에는 옮기라고 하지 않고, 주인이 끝난 것이 확실할 때만 옮기는 명령을 보인다', () => {
+  const w = world(), session = 'kadan-doctor-lock', lock = recoveryLockPath(w.home, session);
+  const row = () => byId(runDoctor(w.deps), 'recovery-locks');
+  const release = acquireRecoveryLock(w.home, session, {waitMs: 0});
+  assert.match(row().fix, new RegExp(`PID ${process.pid}`));
+  assert.doesNotMatch(row().fix, /\b(mv|mkdir|rmdir|rm)\b/);
+  release();
+  // 잠금을 쥔 채 끝난 프로세스(같은 부팅).
+  const source = `import {acquireRecoveryLock} from ${JSON.stringify(new URL('../src/secretary-resume.mjs', import.meta.url).href)};
+    if (!acquireRecoveryLock(${JSON.stringify(w.home)}, ${JSON.stringify(session)}, {waitMs: 0})) process.exit(3);`;
+  assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', source]).status, 0);
+  const before = fs.readdirSync(lock);
+  assert.ok(row().fix.includes(`mv -n '${lock}' '${path.join(w.home, '.trash')}/'`), row().fix);
+  assertAllUsers(row());
+  // 휴지통 설정이 깨졌으면 오류 문장을 경로로 쓰지 않고 설정 복구부터 알린다.
+  fs.writeFileSync(path.join(w.home, 'trash-setting.json'), '{');
+  assert.match(row().fix, /TRASH_SETTING_CORRUPT.*kadan trash clear --reason/);
+  assert.doesNotMatch(row().fix, /\b(mv|mkdir|rmdir|rm)\b/);
+  assert.deepEqual(fs.readdirSync(lock), before, 'doctor는 잠금을 바꾸지 않는다');
 });
 
 test('관계표 등록 잠금 파일이 남아 있으면 주의로 경로를 보이고 지우지 않으며, 없으면 정상·관계표 모르면 해당 없음', () => {
