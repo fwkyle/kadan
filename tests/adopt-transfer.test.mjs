@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {prepareTransfer, acceptTransfer, transferStatus} from '../src/adopt-transfer.mjs';
-import {captureSource, verifySource, processIdentity} from '../src/adopt-process.mjs';
+import {captureSource, sourceAgent, verifySource, processIdentity} from '../src/adopt-process.mjs';
 import {createHash} from 'node:crypto';
 import {monitorAdoption} from '../src/adopt-monitor.mjs';
 import {notifyAdoption} from '../src/adopt-notice.mjs';
@@ -37,7 +37,7 @@ test('2026-10-13: only the receiving agent acknowledgement closes/removes source
   const {home, transfer, deps, calls} = fixture();
   assert.equal(transferStatus(home, transfer.id).status, 'awaiting-acceptance');
   assert.deepEqual(calls, [], 'creating a window or echoing the prompt is not acceptance');
-  assert.match(transfer.instruction, /adopt accept/);
+  assert.match(transfer.instruction, / take accept /);
   assert.equal(acceptTransfer(deps).source, 'removed');
   assert.deepEqual(calls, ['verify', 'accepted', 'verify', 'close', 'remove', 'finished']);
   assert.equal(acceptTransfer(deps).source, 'removed');
@@ -52,7 +52,6 @@ test('wrong actor, replaced PID, old conversation, wrong actual permissions and 
     d => { d.inspect = pid => ({...identity(pid), started: 'reused'}); },
     d => { d.env.CLAUDE_CODE_SESSION_ID = 'old'; },
     d => { d.readPermissions = () => ({args: ['--permission-mode', 'manual']}); },
-    d => { const read = d.readPermissions; d.readPermissions = f => ({...read(f), lastUser: 'new-instruction'}); },
     d => { d.verify = () => { throw new Error('source changed'); }; },
     d => { d.flags.summary = '이어받은 목표·승인 범위와 다음 행동'; },
   ]) {
@@ -77,7 +76,7 @@ test('ambiguous close does not remove or retry; an interrupted acknowledgement c
   const before = fs.readFileSync(receipt, 'utf8');
   assert.throws(() => acceptTransfer(other.deps), error => {
     assert.match(error.message, /이미 인수 기록이 있습니다/);
-    assert.match(error.message, new RegExp(`kadan adopt status ${other.transfer.id}`));
+    assert.match(error.message, new RegExp(`kadan take status ${other.transfer.id}`));
     assert.doesNotMatch(error.message, /EEXIST/);
     return true;
   });
@@ -250,7 +249,6 @@ test('solo 승격: 인수 검사가 하나라도 실패하면 원본 정리를 �
     d => { d.floor.pid = () => '22'; },
     d => { d.env.CLAUDE_CODE_SESSION_ID = 'old'; },
     d => { d.readPermissions = () => ({args: ['--permission-mode', 'manual']}); },
-    d => { const read = d.readPermissions; d.readPermissions = f => ({...read(f), lastUser: 'new-instruction'}); },
     d => { d.flags.summary = '이어받은 목표·승인 범위와 다음 행동'; },
   ]) {
     const {deps, calls} = soloFixture(() => STOPPED); modify(deps);
@@ -278,4 +276,125 @@ test('solo 승격: 인수 검사가 하나라도 실패하면 원본 정리를 �
   fs.writeFileSync(path.join(cut.home, 'adoptions', cut.transfer.id, 'accepted.json'), '{}');
   assert.throws(() => acceptTransfer(cut.deps), /이미 인수 기록이 있습니다/u);
   assert.equal(cut.calls.includes('stop-solo'), false);
+});
+
+// KDN-TODO-290: 원본 대화의 권한 값과 입력 기록(lastUser)을 가른다. 권한이 바뀌면 거절, 새 입력만 있으면 인수하고 원본을 남긴다.
+const CLAUDE_POLICY = {args: ['--permission-mode', 'plan'], mode: 'plan', sessionId: 'old', lastUser: 'original'};
+const CODEX_POLICY = {args: ['-c', 'approval_policy="on-request"', '-c', 'sandbox_mode="read-only"'],
+  approval: 'on-request', sandbox: {type: 'read-only'}, lastUser: 'original'};
+function policyFixture(harness, {source = true, soloSource = null, stopSolo} = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-adopt-policy-'));
+  const floor = {alive: () => true, pid: () => '20'};
+  const permissions = harness === 'claude' ? CLAUDE_POLICY : CODEX_POLICY;
+  const inspect = pid => identity(pid);
+  const transfer = prepareTransfer({home, role: 'new', session: 'kadan-new',
+    conversation: {harness, id: 'old', cwd: '/project', file: '/old.jsonl'}, permissions,
+    source: source ? {terminalId: 'old-tab', bin: '/test/rottie', shell: identity('10'), ai: identity('11', '10')} : null,
+    soloSource, floor, inspect});
+  const calls = [], events = [];
+  const state = {original: permissions, current: {...permissions, ...(harness === 'claude' ? {sessionId: 'new-conversation'} : {})}};
+  const deps = {home, id: transfer.id, flags: {summary: '승인된 로컬 수정을 이어받아 검사한다.'}, floor, inspect,
+    env: {KADAN_ROLE: 'new', [harness === 'claude' ? 'CLAUDE_CODE_SESSION_ID' : 'CODEX_THREAD_ID']: 'new-conversation'},
+    lineage: () => [identity('21', '20'), identity('20')], locate: () => '/new.jsonl',
+    readPermissions: file => file === '/old.jsonl' ? state.original : state.current,
+    verify: () => calls.push('verify'), record: event => { calls.push(event.phase); events.push(event); },
+    close: () => { calls.push('close'); return {closed: true}; },
+    remove: () => { calls.push('remove'); return {removed: true}; },
+    stopSolo: options => { calls.push('stop-solo'); return stopSolo?.(options); }};
+  const accepted = () => fs.existsSync(path.join(home, 'adoptions', transfer.id, 'accepted.json'));
+  return {home, transfer, deps, calls, events, state, accepted};
+}
+
+test('KDN-TODO-290: 원본에 새 입력만 생기면 인수를 기록하고 원본 탭은 닫지 않으며, 다시 불러도 같은 결과다', () => {
+  for (const harness of ['claude', 'codex']) {
+    const {home, transfer, deps, calls, events, state, accepted} = policyFixture(harness);
+    state.original = {...state.original, lastUser: 'new-instruction'};
+    const result = acceptTransfer(deps);
+    assert.deepEqual([result.status, result.source], ['accepted', 'retained'], harness);
+    assert.match(result.reason, /새 입력/, harness);
+    assert.equal(accepted(), true, harness);
+    assert.ok(!calls.includes('close') && !calls.includes('remove'), harness);
+    assert.deepEqual(events.map(event => event.phase), ['accepted', 'finished'], harness);
+    assert.deepEqual(events.at(-1).result, result, harness);
+    assert.deepEqual(acceptTransfer(deps), result, '저장된 결과를 돌려준다');
+    assert.equal(events.length, 2, '원장 기록을 되풀이하지 않는다');
+    assert.equal(transferStatus(home, transfer.id).source, 'retained');
+  }
+});
+
+test('KDN-TODO-290: 자유 세션 승격도 새 입력만 생기면 원본 창을 끄지 않고 남긴 이유를 알린다', () => {
+  const {deps, calls, state} = policyFixture('claude', {source: false, soloSource: SOLO_SOURCE, stopSolo: () => STOPPED});
+  state.original = {...state.original, lastUser: 'new-instruction'};
+  const result = acceptTransfer(deps);
+  assert.deepEqual([result.status, result.source, result.soloRole], ['accepted', 'solo-retained', 'memo-free']);
+  assert.match(result.reason, /새 입력/);
+  assert.match(result.message, /^감독 new이 이어받았습니다\. 원래 창 memo-free은 그대로 두었습니다\(.*새 입력.*\)\. 확인한 뒤 직접 끄세요$/u);
+  assert.deepEqual(calls, ['accepted', 'finished'], '원본 끄기를 부르지 않는다');
+  assert.deepEqual(acceptTransfer(deps), result);
+});
+
+test('KDN-TODO-290: 원본 권한 값이 하나라도 바뀌면 새 입력이 있든 없든 거절하고 인수 기록·원본 종료가 없다', () => {
+  const changes = {
+    claude: [{args: ['--permission-mode', 'bypassPermissions']}, {mode: 'bypassPermissions'}, {sessionId: 'other'}],
+    codex: [{args: ['-c', 'approval_policy="never"']}, {approval: 'never'}, {sandbox: {type: 'danger-full-access'}}],
+  };
+  for (const [harness, list] of Object.entries(changes)) for (const change of list)
+    for (const lastUser of ['original', 'new-instruction']) for (const soloSource of [null, SOLO_SOURCE]) {
+      const label = `${harness} ${Object.keys(change)[0]} ${lastUser} ${soloSource ? 'solo' : 'tab'}`;
+      const {deps, calls, state, accepted} = policyFixture(harness, {source: !soloSource, soloSource, stopSolo: () => STOPPED});
+      state.original = {...state.original, ...change, lastUser};
+      assert.throws(() => acceptTransfer(deps), /권한이 바뀌었습니다/, label);
+      assert.equal(accepted(), false, label);
+      assert.deepEqual(calls, [], label);
+    }
+});
+
+test('KDN-TODO-290: 새 감독의 실제 권한이 원본과 다르면 새 입력만 생긴 경우에도 계속 거절한다', () => {
+  for (const harness of ['claude', 'codex']) {
+    const {deps, calls, state, accepted} = policyFixture(harness);
+    state.original = {...state.original, lastUser: 'new-instruction'};
+    state.current = {...state.current, args: ['wider']};
+    assert.throws(() => acceptTransfer(deps), /실제 권한이 원본과 다릅니다/, harness);
+    assert.equal(accepted(), false, harness);
+    assert.deepEqual(calls, [], harness);
+  }
+});
+
+// KDN-TODO-288: 비서가 --resume으로 대신 승격할 때 명령을 실행한 쪽의 조상(비서 자신)을 원본으로 고르지 않는다.
+const PROXY_ROWS = {
+  50: {...identity('50', '40'), executable: '/bin/claude'}, 40: identity('40'),   // 비서 AI와 비서 탭의 셸
+  11: {...identity('11', '10'), executable: '/bin/claude'}, 10: identity('10'),   // 원본 AI와 원본 탭의 셸
+};
+const proxyOptions = pids => ({conversation: {harness: 'claude', id: 'old', file: '/old.jsonl'},
+  env: {CLAUDE_CODE_SESSION_ID: 'secretary', KADAN_ROTTIE_BIN: '/test/rottie'},
+  lineage: [PROXY_ROWS[50], PROXY_ROWS[40]], inspect: pid => PROXY_ROWS[pid],
+  run: () => ({status: 0, stdout: pids.join('\n') + '\n'}),
+  query: () => ({runtime: {bundleId: 'app', build: 'one'}, result: {terminals: [
+    {id: 'secretary-tab', pid: 40, state: 'running'}, {id: 'old-tab', pid: 10, state: 'running'}]}})});
+
+test('KDN-TODO-288: 대리 승격은 호출자 자신의 조상을 원본 후보에서 빼고, 남은 하나만 원본으로 쓴다', () => {
+  assert.equal(sourceAgent(proxyOptions(['50'])), null, '비서 자신만 파일을 열고 있으면 원본을 모른다');
+  assert.throws(() => captureSource(proxyOptions(['50'])), /프로세스 확인이 필요/);
+  assert.equal(sourceAgent(proxyOptions(['50', '11'])).pid, '11');
+  assert.equal(captureSource(proxyOptions(['50', '11'])).terminalId, 'old-tab');
+});
+
+test('KDN-TODO-288: 원본 AI가 호출자와 같은 탭 아래면 그 탭(호출자 조상)을 원본 탭으로 고르지 않는다', () => {
+  const rows = {...PROXY_ROWS, 11: {...PROXY_ROWS[11], parent: '40'}};
+  assert.throws(() => captureSource({...proxyOptions(['11']), inspect: pid => rows[pid]}), /원본 Rottie 탭을 찾지 못했습니다/);
+});
+
+test('KDN-TODO-288: 본인 대화 안에서의 승격은 자기 조상 탭을 그대로 원본으로 쓴다', () => {
+  const own = proxyOptions(['50']);
+  own.env.CLAUDE_CODE_SESSION_ID = 'old';
+  assert.equal(captureSource(own).terminalId, 'secretary-tab');
+});
+
+test('KDN-TODO-544: 비서 알림의 명령 이름은 take다(보내는 이름 kadan-adopt는 그대로)', () => {
+  let sent;
+  notifyAdoption('/test', {id: 'id', role: 'new', reason: 'r'}, {read: () => [], send: options => { sent = options; return {}; }});
+  assert.match(sent.message, /kadan take status id/);
+  assert.match(sent.message, /새 감독이 take accept로 확인합니다/);
+  assert.doesNotMatch(sent.message, /adopt (?:status|accept)/);
+  assert.equal(sent.by, 'kadan-adopt');
 });

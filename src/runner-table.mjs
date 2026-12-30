@@ -257,10 +257,15 @@ export function rebuildResumeCommand(settings, runner, oldCmd, conversation) {
 // 틀을 낱말로 읽어 자리 표식만 실제 값으로 바꾸고 shellWord로 다시 묶는다 — 틀 작성자가 자리에 친 따옴표가 값에 겹쳐 남지 않고,
 // 값 안의 글자(예: 모델 `x[1m]`)는 셸이 파일 이름 패턴으로 읽지 않게 필요한 때만 따옴표로 감싼다.
 // 틀에 {effort} 자리가 없으면 강도는 `--effort <값>`으로 뒤에 덧붙인다(effort가 있을 때만). {model} 자리는 정확히 한 번 있어야 한다.
+// 이 셋 밖의 자리({prompt}·{cwd} 등)는 채울 값이 없으므로 거절한다. resumeTail의 모양 검사는 그 자리를 임시 값('P'·'/')으로 채워 통과시킨다.
+const RESUME_SLOTS = ['{model}', '{effort}', '{conversation}'];
 export function resumeCommandFromTable(settings, runner, {model, effort, conversation}) {
+  const template = runnerTemplate(settings, runner, 'resume');
+  const unknown = [...new Set(template.match(/\{[^{}]*\}/g) ?? [])].filter(slot => !RESUME_SLOTS.includes(slot));
+  if (unknown.length) throw new Error(`${runner}.resume 틀에 쓸 수 없는 자리가 있다: ${unknown.join('·')} (${RESUME_SLOTS.join('·')}만 쓴다)`);
   resumeTail(settings, runner);
-  const words = commandWords(fillTemplate(runnerTemplate(settings, runner, 'resume'),
-    {model: SENTINEL.model, effort: SENTINEL.effort, conversation: SENTINEL.conversation, prompt: 'P', cwd: '/'}));
+  const words = commandWords(fillTemplate(template,
+    {model: SENTINEL.model, effort: SENTINEL.effort, conversation: SENTINEL.conversation}));
   const count = mark => words.filter(word => word.includes(mark)).length;
   if (count(SENTINEL.model) !== 1) throw new Error(`${runner}.resume 틀에는 {model}이 정확히 한 번 있어야 한다`);
   const hasEffortSlot = count(SENTINEL.effort) > 0;

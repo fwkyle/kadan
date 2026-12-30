@@ -148,7 +148,7 @@ export function takeConversation({ flags = {}, env = process.env, detect }) {
   if (!conversation && ['codex', 'omo'].includes(harness))
     throw usageError(`--harness ${harness}는 지금 대화 ID를 알 수 없다 — --resume <대화ID>를 함께 줘라`);
   if (!conversation)
-    throw usageError('옮길 대화를 모른다 — Claude Code·agy 안에서 실행하거나 --resume <대화ID> --harness codex|agy|omo로 알려 줘라');
+    throw usageError('옮길 대화를 모른다 — Claude Code·Codex·agy 안에서 실행하거나 --resume <대화ID> --harness codex|agy|omo로 알려 줘라');
   return conversation;
 }
 

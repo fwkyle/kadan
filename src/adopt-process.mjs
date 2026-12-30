@@ -53,10 +53,14 @@ export function findAgyConversation({lineage = ancestors(), run = spawnSync, use
   return fs.existsSync(path.join(root, 'conversations', `${ids[0]}.db`)) ? {harness: 'agy', id: ids[0]} : null;
 }
 
+// 이 명령이 그 대화 안에서 돌고 있는가. 아니면(비서 등이 --resume으로 대신 승격) 호출자 자신의 조상은 원본이 아니다(KDN-TODO-288).
+const insideConversation = (conversation, env) =>
+  (conversation.harness === 'claude' ? env.CLAUDE_CODE_SESSION_ID : env.CODEX_THREAD_ID) === conversation.id;
+
 export function sourceAgent({conversation, env = process.env, inspect = processIdentity,
   lineage = ancestors(process.pid, inspect), run = spawnSync}) {
-  const current = conversation.harness === 'claude' ? env.CLAUDE_CODE_SESSION_ID : env.CODEX_THREAD_ID;
-  if (current === conversation.id) {
+  const inside = insideConversation(conversation, env);
+  if (inside) {
     const ai = lineage.find(row => path.basename(row.executable) === conversation.harness);
     if (ai) return ai;
   }
@@ -65,6 +69,7 @@ export function sourceAgent({conversation, env = process.env, inspect = processI
   const result = run('lsof', ['-t', '--', conversation.file], {encoding: 'utf8', timeout: 3000});
   if (result.status !== 0) return null;
   const matches = [...new Set(result.stdout.trim().split(/\s+/))].filter(pid => /^\d+$/.test(pid))
+    .filter(pid => inside || !lineage.some(row => row.pid === pid))
     .map(pid => inspect(pid)).filter(row => path.basename(row.executable) === conversation.harness);
   return matches.length === 1 ? matches[0] : null;
 }
@@ -75,7 +80,8 @@ export function captureSource({conversation, env = process.env, inspect = proces
   const ai = sourceAgent({conversation, env, inspect, lineage, run});
   if (!ai) throw new Error('원본 대화 프로세스 확인이 필요합니다. 비서가 두 창을 확인할 동안 원본 탭은 보존합니다.');
   const reply = query(env.KADAN_ROTTIE_BIN, ['terminal', 'list']);
-  const parents = ancestors(ai.pid, inspect);
+  const inside = insideConversation(conversation, env);
+  const parents = ancestors(ai.pid, inspect).filter(row => inside || !lineage.some(own => own.pid === row.pid));
   const matches = reply.result?.terminals?.filter(tab => tab.state === 'running'
     && parents.some(row => row.pid === String(tab.pid)));
   if (!Array.isArray(matches) || matches.length > 1) throw new Error('원본 Rottie 탭을 하나로 확인하지 못했습니다.');

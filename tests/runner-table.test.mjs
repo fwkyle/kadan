@@ -478,3 +478,21 @@ test('[F2] globPaths strict: 없음이 확정일 때만 빈 배열, 권한 오�
     assert.equal(conversationStored(spec, ID), true, '권한을 되돌리면 다시 찾는다');
   } finally { for (const dir of [projects, a, b]) fs.chmodSync(dir, 0o700); }
 });
+
+// KDN-TODO-120: 이어 여는 명령에 표 검사용 임시 값('P'·'/')이 인자로 새지 않게, 채울 수 없는 자리가 있는 틀은 거절한다.
+import {resumeCommandFromTable} from '../src/runner-table.mjs';
+test('KDN-TODO-120: resumeCommandFromTable은 {model}·{effort}·{conversation} 밖의 자리를 거절한다', () => {
+  const values = {model: 'm', effort: 'high', conversation: ID};
+  const spawn = 'agy --model {model}';
+  for (const extra of ['{prompt}', '--add-dir {cwd}', '{other}', '"{prompt}"']) {
+    const table = settingsWith({agy: {spawn, resume: `${spawn} --conversation {conversation} ${extra}`}});
+    assert.throws(() => resumeCommandFromTable(table, 'agy', values), /agy\.resume 틀에 쓸 수 없는 자리가 있다: \{/, extra);
+  }
+  const inSpawn = settingsWith({agy: {spawn: `${spawn} {prompt}`, resume: `${spawn} {prompt} --conversation {conversation}`}});
+  assert.throws(() => resumeCommandFromTable(inSpawn, 'agy', values), /쓸 수 없는 자리가 있다: \{prompt\}/);
+  assert.equal(resumeCommandFromTable(settings, 'agy', values),
+    `agy --model m --dangerously-skip-permissions --conversation ${ID} --effort high`);
+  assert.equal(resumeCommandFromTable(settings, 'claude', values),
+    `claude --model m --effort high --dangerously-skip-permissions --resume ${ID}`);
+  assert.throws(() => resumeCommandFromTable(settings, 'zzz', values), /미지원/, '틀이 없는 실행기는 지금처럼 미지원으로 거절한다');
+});

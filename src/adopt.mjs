@@ -28,14 +28,6 @@ export const ADOPT_USAGE = 'KADAN_ADOPT_USAGE';
 const usageError = message => Object.assign(new Error(message), {code: ADOPT_USAGE});
 const shellModel = (model) => (/[[\]]/.test(model) ? `'${model}'` : model);
 
-// resume 틀의 자리는 {model}·{effort}·{conversation}만 쓴다(docs/runner-settings.md). 표의 구조 검사는 {prompt}·{cwd} 같은 다른 자리를
-// 검사용 임시 값으로 채워 통과시키므로 adopt가 먼저 거절한다 — 거절하면 runAdopt가 기본 명령 + 경고로 내려간다(PR #481 재검수).
-const RESUME_SLOTS = ['{model}', '{effort}', '{conversation}'];
-function checkResumeSlots(template) {
-  const unknown = typeof template === 'string' ? [...new Set(template.match(/\{[^{}]*\}/g) ?? [])].filter(slot => !RESUME_SLOTS.includes(slot)) : [];
-  if (unknown.length) throw new Error(`agy resume 틀에 쓸 수 없는 자리가 있다: ${unknown.join('·')} ({model}·{effort}·{conversation}만 쓴다)`);
-}
-
 // 실행기마다 "복제해서 이어 열기" 명령이 다르다. 모델은 꼭 적는다 — 모델이 안 적힌 창에는 카드 전송이 거부된다.
 export function adoptCommand({ harness, id, model, effort, permissionArgs = [], runnerSettings } = {}) {
   if (!id || !SAFE.test(id)) throw usageError('대화 ID가 비었거나 쓸 수 없는 글자가 있다');
@@ -49,7 +41,6 @@ export function adoptCommand({ harness, id, model, effort, permissionArgs = [], 
   // 틀 읽기·검사·자리 채우기는 restart·reopen과 같은 runner-table 함수가 맡고, 틀이 쓸 수 없으면 던진다(runAdopt가 기본 명령으로 내려간다).
   // omo의 생각 강도는 모델 문자열의 `:<thinking>`이라 따로 붙이지 않는다 — 몰래 버리지 않고 거절한다.
   if (harness === 'agy' && runnerSettings) {
-    checkResumeSlots(runnerSettings.runners?.agy?.resume);
     const command = resumeCommandFromTable(runnerSettings, harness, { model, effort, conversation: id });
     // 틀은 이어 열 꼴인데 강도 자리에 넣을 값이 없으면 `--effort ''`가 된다. 사용법 거절로 던져 권한 옵션 없는 기본 명령으로 내려가지 않게 한다.
     if (lacksEffort(runnerSettings, null, { runner: harness, effort }, 'resume'))
@@ -65,16 +56,26 @@ export function adoptCommand({ harness, id, model, effort, permissionArgs = [], 
 }
 
 // 지금 대화가 스스로 밝힌 ID와 생각 강도. Claude Code는 실행 중인 대화 ID를 CLAUDE_CODE_SESSION_ID로, 강도를 CLAUDE_EFFORT로
-// 넘겨준다(2026-10-06 실측 — 강도를 안 넘기면 복제본이 기본값 medium으로 떴다). Codex는 그런 값을 확인하지 못해 --resume으로 받는다.
-export function detectConversation(env = process.env) {
-  if (!env.CLAUDE_CODE_SESSION_ID) return null;
+// 넘겨준다(2026-10-06 실측 — 강도를 안 넘기면 복제본이 기본값 medium으로 떴다). Codex는 대화 ID만 CODEX_THREAD_ID로 넘겨준다.
+// 실행기를 지정하면 그 값만 본다. 지정이 없는데 둘 다 있으면(한쪽 안에서 다른 쪽을 띄운 경우) 어느 대화인지 몰라 null이다.
+const CODEX_ID = /^\w[\w-]*$/;
+export function detectConversation(env = process.env, harness) {
+  const claude = !harness || harness === 'claude' ? env.CLAUDE_CODE_SESSION_ID : undefined;
+  const codex = !harness || harness === 'codex' ? env.CODEX_THREAD_ID : undefined;
+  if (claude && codex) return null;
+  if (codex) return CODEX_ID.test(codex) ? { harness: 'codex', id: codex } : null;
+  if (!claude) return null;
   return { harness: 'claude', id: env.CLAUDE_CODE_SESSION_ID, ...(/^[a-z]+$/.test(env.CLAUDE_EFFORT ?? '') ? { effort: env.CLAUDE_EFFORT } : {}) };
 }
 
-// 실행기를 지정하면 그 실행기의 감지만 쓴다. 지정이 없으면 Claude Code 환경 → agy 순서다.
+// 실행기를 지정하면 그 실행기의 감지만 쓴다. 지정이 없으면 Claude Code 환경 → Codex 환경 → agy 순서다.
+// Codex 값이 있는데 고르지 못했거나(Claude와 함께 있음·꼴이 이상함) 상위에 agy도 있으면 추측하지 않고 null이다(--harness·--resume으로 받는다).
 export function detectForAdopt(env, harness, findAgy) {
-  return (!harness || harness === 'claude' ? detectConversation(env) : null)
-    ?? (!harness || harness === 'agy' ? findAgy() : null);
+  if (harness === 'agy') return findAgy();
+  const found = detectConversation(env, harness);
+  if (harness || found?.harness === 'claude') return found;
+  if (!env.CODEX_THREAD_ID) return findAgy();
+  return found && !findAgy() ? found : null;
 }
 
 // Claude Code는 대화 기록을 시작 폴더 이름(영문·숫자 밖의 글자는 모두 '-')으로 만든 폴더에 둔다(2026-10-06 실측).
@@ -113,15 +114,17 @@ export function soloAdoptPrompt(role) {
 
 // agy는 복제가 아니라 같은 대화를 이어 열어서, 새 창이 자기를 원래 탭으로 여기고 원래 탭의 "여기서 멈춘다"를 따랐다(2026-11-24 첫 실사용).
 // 그래서 agy일 때만 첫 안내 맨 앞에 이 창이 새 감독 창임을 밝힌다. claude·codex·omo는 새 세션이라 넣지 않는다.
+// 원래 탭의 kadan take가 백그라운드로 끝나면 그 완료 알림도 같은 대화에 섞여 새 감독의 첫 턴과 겹친다(2026-12-08 실측, KDN-TODO-037).
 export function agySameConversationNotice(session) {
-  return `지금 이 창(${session})이 kadan adopt로 이어 연 새 감독 창이다. 원래 탭이 아니며, 원래 탭에서 한 "멈춘다"는 말은 이 창에 해당하지 않는다. 맡은 범위를 이어서 진행하라.`;
+  return `지금 이 창(${session})이 kadan take로 이어 연 새 감독 창이다. 원래 탭이 아니며, 원래 탭에서 한 "멈춘다"는 말은 이 창에 해당하지 않는다. `
+    + '원래 탭에서 실행한 kadan take의 백그라운드 완료 알림이 이 대화에 뒤늦게 들어와도 자기를 원래 탭으로 여기거나 멈추지 말고 맡은 범위를 이어서 진행하라.';
 }
 
 export function runAdopt({role, flags = {}, env = process.env, floor, sessionName, start, send,
   log = console.log, sleep, findTranscript = findClaudeTranscript, inherit, prepare,
   notice = () => {}, monitor = () => {}, detect = detectConversation, readRunnerSettings, promotion = null} = {}) {
   // promotion: 자유 세션(solo) 승격일 때만 {role: 원본 solo 이름, unread: 그 이름 앞 미확인 우편 건수}. 안내 문구만 달라진다.
-  if (!role || /\s/.test(role)) throw usageError('사용법: kadan promote <감독이름> --model <모델> [--resume <대화ID> --harness claude|codex|agy|omo] [--effort high] [--parent @user|<역할>] [--profile conductor|super] [--hidden] [--no-prompt] [--inherit-mail]');
+  if (!role || /\s/.test(role)) throw usageError('사용법: kadan take <감독이름> --model <모델> [--resume <대화ID> --harness claude|codex|agy|omo] [--effort high] [--parent @user|<역할>] [--profile conductor|super] [--hidden] [--no-prompt] [--inherit-mail]');
   // 실행기를 지정했으면 이름부터 검증하고, 지정한 실행기와 다른 대화는 자동 감지로도 열지 않는다(검수 exec-b189a814).
   if (flags.harness !== undefined && typeof flags.harness !== 'string') throw usageError('--harness에는 값이 필요하다(claude·codex·agy·omo)');
   const harness = flags.harness;
@@ -130,7 +133,7 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
   let conversation = typeof flags.resume === 'string' ? { harness: harness ?? 'claude', id: flags.resume } : detect(env, harness);
   if (conversation && harness && conversation.harness !== harness) conversation = null;
   if (!conversation && ['codex', 'omo'].includes(harness)) throw usageError(`--harness ${harness}는 지금 대화 ID를 알 수 없다 — --resume <대화ID>를 함께 줘라`);
-  if (!conversation) throw usageError('옮길 대화를 모른다 — Claude Code·agy 안에서 실행하거나 --resume <대화ID> --harness codex|agy|omo로 알려 줘라');
+  if (!conversation) throw usageError('옮길 대화를 모른다 — Claude Code·Codex·agy 안에서 실행하거나 --resume <대화ID> --harness codex|agy|omo로 알려 줘라');
   const profile = typeof flags.profile === 'string' ? flags.profile : 'conductor';
   if (!TAKE_PROFILES.includes(profile)) throw usageError('--profile은 conductor(감독)·super(슈퍼감독)·solo(자유 세션) 중 하나다');
   const solo = profile === SOLO_PROFILE;
@@ -180,7 +183,6 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
   const transfer = prepare?.({role, session, conversation, ...inherited, ...(solo ? {profile} : {})});
   const out = { role, session, cmd, ...(solo ? {} : {parent}), profile, prompt: 'skipped', ...(nameCheck ?? {}),
     ...(transfer ? {adoptionId: transfer.id, status: 'awaiting-acceptance'} : {}) };
-  if (transfer && !flags['no-prompt']) monitor(transfer.id);
   const firstMessage = (conversation.harness === 'agy' ? `${agySameConversationNotice(session)}\n\n` : '')
     + (solo ? soloAdoptPrompt(role) : adoptPrompt(role, parent, profile, conversation.harness, promotion?.role))
     + (transfer ? `\n\n${transfer.instruction}` : '');
@@ -199,7 +201,9 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
     }
     else {
       out.prompt = 'not-ready';
-      log(`${solo ? '자유 세션' : '감독'} 화면이 아직 준비되지 않아 첫 안내를 보내지 않았습니다. 비서에게 확인을 맡깁니다.`);
+      // agy·omo는 인수 기록(transfer)이 없어 아래 비서 알림도 나가지 않는다. 맡겼다고 하지 않고 다음 행동을 알린다(KDN-TODO-120).
+      log(`${solo ? '자유 세션' : '감독'} 화면이 아직 준비되지 않아 첫 안내를 보내지 않았습니다. ` + (transfer ? '비서에게 확인을 맡깁니다.'
+        : `첫 안내 우편은 남지 않았습니다 — 창을 확인한 뒤 kadan mail ${role}로 맡길 일을 직접 보내세요.`));
     }
   }
   if (transfer) {
@@ -207,6 +211,11 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
       notice({id: transfer.id, role, reason: '새 감독의 첫 안내 입력 대기. 원본 탭을 보존했습니다.'});
     }
     if (inherited?.sourceWarning) notice({id: transfer.id, role, reason: inherited.sourceWarning});
+    // 인수 감시(180초)는 첫 안내를 보낸 뒤에 시작한다. 먼저 시작하면 보류 재시도(슈퍼감독 최대 125초)가 감시 시간을 깎는다(KDN-TODO-559).
+    if (!flags['no-prompt']) {
+      try { monitor(transfer.id); }
+      catch (error) { error.adoptionId = transfer.id; throw error; }
+    }
   }
   log('');
   log(conversation.harness === 'agy'

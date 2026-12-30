@@ -199,7 +199,7 @@ function runCli(args, {settings = null, repoName = 'sample-repo'} = {}) {
   if (settings) fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify(settings, null, 2));
   const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: `t-take-${process.pid}-${Math.random().toString(36).slice(2)}`,
     KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off'};
-  for (const key of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_EFFORT', 'TMUX', 'TMUX_PANE']) delete env[key];
+  for (const key of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_EFFORT', 'CODEX_THREAD_ID', 'TMUX', 'TMUX_PANE']) delete env[key];
   const run = spawnSync(process.execPath, [cli, ...args], {cwd: repo, env, encoding: 'utf8', timeout: 20000});
   const letters = readMailLedger(home).filter(event => event.kind === 'send' && event.role === '비서');
   return {run, letters, starts: readLedger(home).filter(event => event.kind === 'start')};

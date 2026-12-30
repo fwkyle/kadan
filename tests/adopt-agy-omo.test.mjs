@@ -64,7 +64,7 @@ for (const [harness, model, cmd] of [
     assert.ok(calls.log.some((l) => l.includes('권한·원본 탭을 확인할 수 없다')), '안내 한 줄');
     assert.equal(out.adoptionId, undefined, '인수 확인(원본 탭 닫기) 요청을 만들지 않는다');
     assert.equal(out.prompt, 'sent');
-    assert.doesNotMatch(calls.send[0].message, /adopt accept/);
+    assert.doesNotMatch(calls.send[0].message, /(?:adopt|take) accept/);
   });
 }
 
@@ -165,7 +165,7 @@ test('adopt 첫 안내: agy만 맨 앞에 "이 창이 새 감독 창" 한 줄과
   runAdopt({ role: '감독-agy', flags: { model: 'gemini-4-neon-xhigh', resume: ID, harness: 'agy' }, env: {}, ...agy.deps });
   const message = agy.calls.send[0].message;
   assert.ok(message.startsWith(agySameConversationNotice('kadan-감독-agy')));
-  assert.match(message.split('\n')[0], /^지금 이 창\(kadan-감독-agy\)이 kadan adopt로 이어 연 새 감독 창이다/);
+  assert.match(message.split('\n')[0], /^지금 이 창\(kadan-감독-agy\)이 kadan take로 이어 연 새 감독 창이다/);
   assert.ok(message.endsWith(adoptPrompt('감독-agy', '@user', 'conductor', 'agy')), '나머지 안내는 그대로');
   assert.match(message, /같은 대화로 이어 열어/);
   assert.doesNotMatch(message, /복제해/, 'agy는 복제가 아니라 이어 열기다');
@@ -328,4 +328,28 @@ test('adopt agy: 이어 열 꼴이 아닌 resume 틀은 {effort}가 있고 강�
     readRunnerSettings: tableOf('agy --effort {effort} --conversation {conversation}'), ...deps });
   assert.equal(calls.start[0].flags.cmd, `agy --conversation ${ID} --model gemini-4-neon`);
   assert.ok(calls.log.some((l) => l.includes('권한 옵션 없는 기본 명령으로 연다')));
+});
+
+// KDN-TODO-037: agy는 같은 대화를 함께 써서, 원래 탭에서 돌린 kadan take의 완료 알림이 새 감독의 첫 턴에 늦게 섞인다(2026-12-08 실측).
+test('KDN-TODO-037: agy 첫 줄이 원래 탭의 늦은 완료 알림을 이 창이 멈출 이유로 읽지 말라고 밝힌다', () => {
+  const notice = agySameConversationNotice('kadan-감독');
+  assert.equal(notice.split('\n').length, 1, '한 줄');
+  assert.match(notice, /원래 탭에서 실행한 kadan take의 백그라운드 완료 알림이 이 대화에 뒤늦게 들어/);
+  assert.match(notice, /자기를 원래 탭으로 여기거나 멈추지 말/);
+});
+
+// KDN-TODO-120: agy·omo는 인수 기록이 없어 비서 알림도 나가지 않는다. 맡겼다고 말하지 않고 다음 행동을 알린다.
+test('KDN-TODO-120: agy·omo 첫 안내를 못 보내면 비서에게 맡겼다고 하지 않고 우편이 남지 않았음과 다음 행동을 알린다', () => {
+  for (const [harness, model] of [['agy', 'gemini-4-neon-xhigh'], ['omo', 'openai/gpt-6:high']]) {
+    const { calls, deps } = fakes();
+    const notices = [];
+    let n = 0;
+    deps.floor.read = () => `frame ${n++}`;
+    const out = runAdopt({ role: '감독', flags: { model, resume: ID, harness }, env: {}, notice: note => notices.push(note), ...deps });
+    assert.equal(out.prompt, 'not-ready', harness);
+    assert.deepEqual([calls.send.length, notices.length], [0, 0], harness);
+    const line = calls.log.find((l) => l.includes('첫 안내를 보내지 않았습니다'));
+    assert.doesNotMatch(line, /비서에게 확인을 맡깁니다/, harness);
+    assert.match(line, /첫 안내 우편은 남지 않았습니다.*kadan mail 감독/, harness);
+  }
 });

@@ -121,7 +121,7 @@ test('표 1·5: 이미 떠 있는 후임은 생성 단계만 건너뛰고 인수
   assert.equal(s.command, TO_CMD); assert.equal(s.cwd, f.toCwd);
   assert.equal(f.starts.length, 0); assert.equal(f.stops.length, 0);
   assert.deepEqual(f.sends.map(x => x.role), ['p-감독-2']); assert.match(f.sends[0].message, /^인수 준비: /);
-  assert.match(fs.readFileSync(s.packet, 'utf8'), new RegExp(`KADAN_ROLE=p-감독-2 kadan handover accept ${s.id} --receipt`));
+  assert.match(fs.readFileSync(s.packet, 'utf8'), new RegExp(`KADAN_ROLE=p-감독-2 kadan swap accept ${s.id} --receipt`));
   assert.equal(f.rows.filter(e => e.kind === 'handover' && e.phase === 'prepared').length, 1);
   assert.throws(() => f.h.finish(s.id, { timeout: 0 }), /인수 확인/);
   f.accept(s);
@@ -159,7 +159,7 @@ test('표 1: 실행 명령 없이 시작한 후임은 거절하고 고칠 방법
   assert.throws(() => f.begin(), error => {
     assert.match(error.message, /--existing 후임 확인 실패/);
     assert.match(error.message, /실행 명령이 기록된 세션만 후임이 될 수 있다/);
-    assert.match(error.message, /kadan adopt 또는 kadan start --cmd로 띄운 세션/);
+    assert.match(error.message, /kadan take 또는 kadan start --cmd로 띄운 세션/);
     assert.equal(error.message.split('\n').length, 1);
     return true;
   });
@@ -219,7 +219,7 @@ for (const [name, options] of Object.entries(NOT_SUPER)) test(`표 6: 선임이 
   const f = fixture(options), before = fs.readFileSync(f.hierarchy, 'utf8');
   assert.throws(() => f.begin(), error => {
     assert.match(error.message, /슈퍼감독 자리를 받을 수 없음/);
-    assert.match(error.message, /kadan adopt <이름> --profile super/);
+    assert.match(error.message, /kadan take <이름> --profile super/);
     assert.match(error.message, /…슈퍼감독 또는 …슈퍼감독-숫자/);
     assert.equal(error.message.split('\n').length, 1);
     return true;
@@ -386,11 +386,11 @@ test('실제 CLI(표 1·5·7·8): 떠 있는 슈퍼감독 후임으로 인계하
     const state = JSON.parse(fs.readFileSync(path.join(home, 'handovers', `${s.id}.json`), 'utf8'));
     assert.equal(state.command, 'stty -echo; exec cat'); assert.equal(fs.realpathSync(state.cwd), fs.realpathSync(os.tmpdir()));
     // 인수 확인: 꾸러미에 적힌 명령 줄 그대로(kadan만 이 CLI로 바꿔) 실행한다. 부르는 쪽 환경의 KADAN_ROLE은 다른 역할이다.
-    const line = fs.readFileSync(state.packet, 'utf8').split('\n').find(text => text.includes('kadan handover accept'));
-    const [, role, id] = line.match(/^KADAN_ROLE=(\S+) kadan handover accept (\S+) --receipt <절대경로>/);
+    const line = fs.readFileSync(state.packet, 'utf8').split('\n').find(text => text.includes('kadan swap accept'));
+    const [, role, id] = line.match(/^KADAN_ROLE=(\S+) kadan swap accept (\S+) --receipt <절대경로>/);
     assert.equal(role, to); assert.equal(id, s.id);
     fs.writeFileSync(receipt, JSON.stringify({ taskIds: [], evidencePaths: [context], nextAction: '시험 종료' }));
-    const accepted = spawnSync('sh', ['-c', 'KADAN_ROLE="$1" "$2" "$3" handover accept "$4" --receipt "$5"', 'accept',
+    const accepted = spawnSync('sh', ['-c', 'KADAN_ROLE="$1" "$2" "$3" swap accept "$4" --receipt "$5"', 'accept',
       role, process.execPath, cli, id, receipt], { env: { ...env, KADAN_ROLE: '다른-역할' }, cwd: os.tmpdir(), encoding: 'utf8' });
     assert.equal(accepted.status, 0, accepted.stderr + accepted.stdout);
     assert.equal(JSON.parse(run(['handover', 'status', s.id])).phase, 'accepted');

@@ -60,6 +60,7 @@ function runIn(home, args, extra = {}) {
   // take가 이 시험을 돌리는 Claude 대화를 옮길 대화로 읽지 않게 한다(어차피 설정이 없어 시작 전에 멈추지만 입력부터 뺀다).
   delete env.CLAUDE_CODE_SESSION_ID;
   delete env.CLAUDE_EFFORT;
+  delete env.CODEX_THREAD_ID;
   Object.assign(env, extra);
   const { status, stdout, stderr } = spawnSync(process.execPath, [cliPath, ...args], { env, encoding: "utf8" });
   return { status, stdout, stderr };

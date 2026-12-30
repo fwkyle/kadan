@@ -23,6 +23,14 @@ export function conversationFile({harness, id, cwd = process.cwd(), userHome = o
   return file;
 }
 
+// 아래 함수가 돌려주는 값 가운데 권한 값. 나머지(lastUser)는 마지막 사용자 입력이 무엇이었는지의 기록이라 권한이 아니다.
+const PERMISSION_KEYS = {claude: ['args', 'mode', 'sessionId'], codex: ['args', 'approval', 'sandbox']};
+export function samePermissions(a, b, harness) {
+  const keys = PERMISSION_KEYS[harness];
+  if (!keys) throw new Error(`권한을 비교할 수 없는 실행기: ${harness}`);
+  return keys.every(key => JSON.stringify(a?.[key]) === JSON.stringify(b?.[key]));
+}
+
 export function readConversationPermissions(file, harness) {
   let mode, context, sessionId, lastUser = null;
   // Permission changes are events too; a later plan/default must override an earlier bypass.
