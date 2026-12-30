@@ -31,8 +31,10 @@ const tick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 
 // fn을 돌리며 첫 쓰기 잠금 직전에 gap을 한 번 부른다.
 // inLock: 첫 쓰기 잠금 안에서 events 표에서 넘어온 줄 수. whole: 원장 영역 하나를 처음부터 읽은 횟수(잠금 안·밖 따로).
 // 업무마다 현재값(heads) 한 줄을 이력 끝줄과 대조하는 조회(work-store.mjs listMatching)는 이력을 넘겨주지 않으므로 current로 따로 센다.
-// scans: 그 잠금 안에서 events 표를 처음부터 훑는 조회. 한 줄만 돌려줘도 표 크기만큼 걸리므로 줄 수로는 보이지 않는다.
+// scans: 그 잠금 안에서 events 표 전체나 원장 영역 하나를 처음부터 걷는 조회. 한 줄만 돌려줘도 원장 크기만큼 걸리므로
+// 줄 수로는 보이지 않는다. 영역만으로 찾는 조회는 색인을 써도 그 영역을 모두 걷는다(카드·업무 영역은 짧아 세지 않는다).
 const CURRENT = /\bFROM heads h WHERE h\.stream>='works\/'/;
+const WHOLE_TABLE = /^SCAN (events|e)\b/, WHOLE_AREA = /^SEARCH (events|e) USING (COVERING )?INDEX \S+ \(stream=\?\)/;
 function watchLock(t, fn, gap = null) {
   const {exec, prepare} = DatabaseSync.prototype, {all, iterate, get} = StatementSync.prototype;
   const sqlOf = new WeakMap(), dbOf = new WeakMap();
@@ -44,7 +46,8 @@ function watchLock(t, fn, gap = null) {
     if (locked && out.locks === 1) {
       out[CURRENT.test(sql) ? 'current' : 'inLock'] += rows;
       const plan = all.call(prepare.call(dbOf.get(statement), `EXPLAIN QUERY PLAN ${sql}`));
-      if (plan.some(step => /^SCAN (events|e)\b/.test(step.detail))) out.scans.push(sql);
+      const ledger = LEDGER.some(name => args.includes(name) || sql.includes(name));
+      if (plan.some(({detail}) => WHOLE_TABLE.test(detail) || (ledger && WHOLE_AREA.test(detail)))) out.scans.push(sql);
     }
     if (rows !== null && /FROM events WHERE stream=\? ORDER BY seq/.test(sql) && LEDGER.includes(args.at(-1))) {
       out.whole[locked ? 'inside' : 'outside']++;
@@ -170,7 +173,7 @@ for (const [name, {prepare, run, check}] of Object.entries(ACTIONS)) {
       assert.ifError(out.error);
       check(out.value, f);
       assert.equal(out.whole.inside, 0, '잠금 안에서 원장 영역을 처음부터 읽은 횟수');
-      assert.deepEqual(out.scans, [], '잠금 안에서 events 표를 처음부터 훑는 조회');
+      assert.deepEqual(out.scans, [], '잠금 안에서 events 표나 원장 영역을 처음부터 걷는 조회');
       assert.equal(out.current, works * perWork, '업무 현재값은 필요한 변경에서만 업무마다 한 줄');
       return out.inLock;
     });
@@ -288,8 +291,9 @@ const WORK_GAPS = {
   '업무 수정': [f => f.change('r/w', 'update', {progress: '그사이 진행'}), /업무가 변경됨/],
   '다른 실행을 연결함': [f => f.execution('r/w'), /업무가 변경됨/],
   '카드를 손으로 닫음': [f => f.patch(f.key, {status: 'done'}), null],
+  '카드를 보류로 바꿈': [f => f.patch(f.key, {status: 'hold'}), /끝나지 않은 실행 1건/, 'hold'],
 };
-for (const [name, [gap, refused]] of Object.entries(WORK_GAPS)) {
+for (const [name, [gap, refused, card = 'assigned']] of Object.entries(WORK_GAPS)) {
   test(`업무 마감 사이에 끼어든 기록: ${name} → ${refused ? '거절' : '마감'}`, t => {
     const f = fixture(); f.done(f.key);
     const before = f.works.get('r/w').revision;
@@ -305,7 +309,7 @@ for (const [name, [gap, refused]] of Object.entries(WORK_GAPS)) {
     assert.match(out.error?.message ?? '', refused);
     assert.equal(closed(f).status, 'open');
     assert.ok(closed(f).revision - before <= 1, '마감 기록을 남기지 않는다');
-    assert.equal(f.cards.get(f.key).status, 'assigned');
+    assert.equal(f.cards.get(f.key).status, card);
   });
 }
 
@@ -401,14 +405,16 @@ test('무관한 카드의 본문 파일(card.md)이 없어도 업무를 마감�
   assert.equal(f.change('r/w', 'complete', {result: '근거'}).status, 'done');
 });
 
-test('이 업무의 실행 카드 본문 파일이 없으면 예전처럼 마감하지 않고 아무것도 기록하지 않는다', () => {
-  for (const action of ['complete', 'cancel']) {
-    const f = fixture(); f.done(f.key);
-    const file = path.join(f.home, 'cards', ...f.key.split('/'), 'card.md');
+test('이 업무의 실행 카드 본문 파일이 하나라도 없으면 예전처럼 마감하지 않고 아무것도 기록하지 않는다', () => {
+  for (const action of ['complete', 'cancel']) for (const missing of [0, 1]) {
+    const f = fixture(), keys = [f.key, f.execution('r/w')];
+    f.send(keys[1]);
+    for (const key of keys) f.done(key);
+    const file = path.join(f.home, 'cards', ...keys[missing].split('/'), 'card.md');
     fs.renameSync(file, `${file}.moved`);
     assert.throws(() => f.change('r/w', action, {result: '근거'}), /ENOENT.*card\.md/);
     assert.equal(f.works.get('r/w').status, 'open');
-    assert.equal(f.cards.get(f.key, {body: false}).status, 'assigned');
+    for (const key of keys) assert.equal(f.cards.get(key, {body: false}).status, 'assigned');
   }
 });
 

@@ -54,7 +54,8 @@ function reader(home, kind, store, metrics) {
     // head를 바꿔도 원본 끝 행과 다르면 거절한다. payload는 JS로 복사하지 않는다.
     // heads만 읽어 (순번, payload 지문)을 기억한 값과 비교한다. 끝 행과 events의 대조는 처음·파일 교체 뒤
     // 전체, 그 밖에는 순번이나 지문이 달라진 스트림만 한다. payload는 JS에 보관하지 않는다.
-    // 한계: 같은 순번·같은 head인 채 과거 events만 고친 손상은 시작·파일 교체 때만 잡힌다.
+    // 한계: 같은 순번·같은 head인 채 과거 events만 고친 손상은 시작·파일 교체 때만 잡힌다. DB를 제자리에서 옛 사본으로
+    // 덮어쓴 뒤 읽어 둔 순번보다 많은 줄이 붙은 것도 그렇다(그 스트림은 옛 이력과 새 이력이 섞인다).
     const heads = [], prints = new Map();
     for (const row of db.prepare('SELECT stream, seq, payload FROM heads WHERE stream GLOB ? ORDER BY stream')
       .iterate(pattern)) {
