@@ -447,6 +447,10 @@ test('13c. 강도가 있는 실행기 항목: 고른 명령·저장·발령 검�
   const TALK = '0197aaaa-1111-4222-8333-444455556666';
   assert.equal(guard(settings, GLM, {cmd: `${sameCmd} resume ${TALK}`}).ledger.code, 'extra-reviewer');
   assert.equal(guard(settings, GLM, {cmd: `${fillLaunchCommand(settings, {...GLM, effort: 'high'})} resume ${TALK}`}).code, 'effort-or-args');
+  // 설정 명령 자체에 대화 번호가 있어도 설정 그대로 뜬 세션은 같은 명령이다(11240458-1).
+  const fixed = structuredClone(settings);
+  fixed.runners.codex.spawn += ` resume ${TALK}`;
+  assert.equal(guard(fixed, GLM, {cmd: fillLaunchCommand(fixed, {...GLM, effort: 'max'})}).ledger.code, 'extra-reviewer');
   const other = guard(settings, GLM, {cmd: fillLaunchCommand(settings, {...GLM, effort: 'high'})});
   assert.equal(other.result, 'warn');
   assert.equal(other.code, 'effort-or-args');
@@ -579,6 +583,39 @@ test('KDN-TODO-090: 동시에 뜨는 추가 검수자가 없으면 검수자 1�
   const empty = pickRig(baseSettings());
   assert.equal(chosen(empty), 'gpt-t-a');
   assert.deepEqual([empty.reserved(), empty.locked], [null, [false]]);
+});
+
+test('11240458-4: 검수자 1이 원장을 읽고 잠금을 얻는 사이 검수자-2가 시작 기록을 남기고 예약을 풀어도 다른 모델을 고른다', () => {
+  // between: 검수자 1의 첫 읽기 직후에 일어나는 일. 읽을 때마다 그때의 원장을 새 배열로 준다(실제 읽개와 같다).
+  const race = (rig, between) => {
+    let calls = 0;
+    try {
+      return rig.choose('t-검수자', {readEntries: () => {
+        const view = [...rig.entries];
+        if (++calls === 1) between(rig);
+        return view;
+      }});
+    } finally { releaseExtraReviewerPicks(); }
+  };
+  const startSecond = rig => {
+    const second = rig.choose('t-검수자-2');
+    assert.equal(second.model, 'gpt-t-a');
+    rig.entries.push(reviewerStart('t-검수자-2', GPT_A, {reviewFor: second.reviewFor, extraReviewerIndex: second.extraReviewerIndex}));
+    releaseExtraReviewerPicks();
+  };
+  const got = race(pickRig(), startSecond);
+  assert.deepEqual([got.model, got.fallbackIndex], ['gpt-t-b', 2]);
+  assert.match(got.reviewFor.skipped.join('; '), /gpt-t-a: 같은 판 검수자\(t-검수자-2\)가 이미 사용 중/);
+  // 그 사이 뜬 것이 다른 판·다른 작업자의 검수자이거나, 이미 떠 있던 검수자-2에 다시 친 start(명령 없음)거나, 뜨자마자 꺼졌으면 피하지 않는다.
+  const add = (...entries) => rig => { rig.entries.push(...entries); };
+  const again = {kind: 'start', session: 'kadan-t-검수자-2', role: 't-검수자-2', panePid: '7', roleProfile: 'reviewer'};
+  assert.equal(race(pickRig(), add(reviewerStart('x-검수자-2', GPT_A, {reviewFor: {role: 'x-작업자'}}))).model, 'gpt-t-a');
+  const running = pickRig(); running.entries.push(reviewerStart('t-검수자-2', GPT_A));
+  assert.equal(race(running, add(again)).model, 'gpt-t-a');
+  assert.equal(race(pickRig(), add(reviewerStart('t-검수자-2', GPT_A), {kind: 'stop', session: 'kadan-t-검수자-2', role: 't-검수자-2'})).model, 'gpt-t-a');
+  // 피할 다른 후보가 없으면 거절하지 않는다.
+  const only = overlap(); only.presets.A.fallback.reviewer = [];
+  assert.equal(race(pickRig(only), startSecond).model, 'gpt-t-a');
 });
 
 test('KDN-TODO-092: 원장은 예약 잠금 전에 읽어 두고, 잠금 안에서는 그 뒤에 붙은 줄만 이어 읽는다', () => {

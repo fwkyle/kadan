@@ -12,7 +12,8 @@ import {activeReviewerModels, floorIdentityOf, isExtraReviewerRole, reviewerBoar
 const FILE = '.extra-reviewer-picks.json';
 const LOCK = '.extra-reviewer-pick-lock';
 export const PICK_TTL_MS = 30_000;
-// 잠금 안에서는 미리 읽은 뒤에 붙은 줄만 읽는다(원장이 10배여도 잠금을 쥐는 시간은 그대로다). 동시 시작 여럿이 줄을 서도 포기하지 않을 만큼 기다린다.
+// 원장 DB 전체 읽기는 잠금 밖에서 끝내고 잠금 안에서는 새로 붙은 줄만 읽는다. 이미 읽은 사건을 메모리에서 훑는 일은 잠금 안에 남아
+// 원장 크기에 비례한다. 동시 시작 여럿이 줄을 서도 포기하지 않을 만큼 기다린다.
 const LOCK_WAIT_MS = 10_000;
 // 이보다 오래 남은 잠금은 쥔 프로세스가 죽은 것이다(정상 보유는 1초 안쪽이라 훨씬 넉넉하게 잡는다).
 export const STALE_LOCK_MS = 60_000;
@@ -82,18 +83,21 @@ export function reserveExtraReviewerPick({home, role, workerRole, board, pick, n
 
 // `start --for`(--as 없음)의 검수자 고르기. 추가 검수자 목록이 있으면 검수자 1도 둘째 이상과 같은 잠금 안에서 고르고 예약한다:
 // 둘을 동시에 띄우면 서로의 시작 기록이 아직 없어 같은 모델을 골랐다(KDN-TODO-090).
-// 검수자 1은 둘째 이상 검수자의 **예약**만 피한다. 이미 떠 있는 검수자의 모델은 지금처럼 보지 않는다(차례로 띄울 때의 값이 바뀌지 않는다).
+// 검수자 1은 함께 뜨는 둘째 이상 검수자의 모델만 피한다: 살아 있는 예약과, 첫 읽기 뒤에 시작 기록을 남기고 예약을 푼 것.
+// 첫 읽기 전부터 떠 있던 검수자의 모델은 지금처럼 보지 않는다(차례로 띄울 때의 값이 바뀌지 않는다).
 // readEntries는 이어 읽는 읽개여야 한다(read-ahead.mjs): 잠금 전에 한 번 읽어 두고 잠금 안에서는 그 뒤에 붙은 줄만 읽는다(KDN-TODO-092).
 export function pickReviewerLaunch({home, role, settings, readEntries, floor, workerRole, workerSession, currentPid, preset}) {
   const picking = {settings, workerRole, workerSession, currentPid, preset}, board = reviewerBoard(role);
-  const before = readEntries();
+  const before = readEntries(), seen = before.length;
   if (!(settings?.extraReviewers?.length > 0)) return reviewerLaunch({...picking, entries: before});
+  const active = entries => activeReviewerModels({entries, selfRole: role, board, workerRole, identityOf: floorIdentityOf(floor)});
   return reserveExtraReviewerPick({home, role, workerRole, board, pick: reserved => {
     const entries = readEntries();
     if (!isExtraReviewerRole(role)) {
-      return reviewerLaunch({...picking, entries, reservedModels: new Map([...reserved].filter(([, by]) => isExtraReviewerRole(by)))});
+      const joining = [...active(entries.slice(seen)), ...reserved].filter(([, by]) => isExtraReviewerRole(by));
+      return reviewerLaunch({...picking, entries, reservedModels: new Map(joining)});
     }
-    const usedModels = activeReviewerModels({entries, selfRole: role, board, workerRole, identityOf: floorIdentityOf(floor)});
+    const usedModels = active(entries);
     for (const [model, by] of reserved) if (!usedModels.has(model)) usedModels.set(model, by);
     return reviewerLaunchExtra({...picking, entries, usedModels});
   }});

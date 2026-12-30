@@ -80,6 +80,8 @@ function withoutResume(cmd) {
   return quoted.includes(null) ? cmd : quoted.join(" ");
 }
 const sameLaunch = (a, b) => withoutInlineScreen(a.trim()) === withoutInlineScreen(b.trim());
+// 설정 명령과 견줄 세션 명령. 이미 같으면 그대로 쓴다: 설정 명령 자체에 대화 번호가 있으면 세션 쪽만 지워 다른 명령이 되기 때문이다.
+const comparableCmd = (cmd, expected) => (sameLaunch(cmd, expected) ? cmd : withoutResume(cmd));
 
 // 발령 검사와 난이도 어긋남 경고가 같은 프리셋 우선순위를 본다:
 // (1) 업무 지정 프리셋(work) → (2) 비교 모드 세션(compare) → (3) 업무 밖 단독 카드 + 지정 프리셋 세션(session) → (4) 활성 프리셋(null).
@@ -180,6 +182,11 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
       `조치: 작업자와 다른 계열의 검수자를 새로 띄워 보내라 — kadan start <새 검수자> --profile reviewer --for ${identity.launch.reviewFor?.role ?? "<작업자>"} (의도한 예외면 --allow-old-runner "<이유>")`,
     ], settings.revision);
   };
+  // 대체 후보로 띄운 세션(시작 기록의 출처)과 --for 검수자는 그 모델이 1순위가 됐거나 1순위 값이 비었어도 다시 본다.
+  // 처음부터 1순위 설정값으로 뜬 보통 세션은 보지 않는다.
+  const fromFallback = identity.launch?.launchSource === "fallback" || Number.isInteger(identity.launch?.fallbackIndex);
+  const recheckLaunched = () => fromFallback || (target === "reviewer" && identity.launch?.reviewFor?.role)
+    ? recheck(hardSession ? HARD_ROLE : PROFILE_ROLES[target]) : null;
   if (!expected) {
     // 고정 프리셋의 검수자 값이 비었으면: 그 프리셋의 검수자 대체 후보와 맞는 세션은 경고로 통과, 아니면 지정 프리셋은 거절한다.
     // 활성 프리셋은 건너뛴다.
@@ -192,7 +199,7 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
         ledger: { result: "warn", code: "fallback", fallbackIndex: fallback.fallbackIndex, settingsRevision: settings.revision },
       };
     }
-    return { result: "skip", reason: "no-role-value" };
+    return recheckLaunched() ?? { result: "skip", reason: "no-role-value" };
   }
 
   const want = launchIdentityOf(expected.cmd);
@@ -230,10 +237,10 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
       `조치: ${command} (의도한 예외면 --allow-old-runner "<이유>")`,
     ], expected.revision);
   }
-  const rejected = target === "reviewer" && identity.launch.reviewFor?.role ? recheck(PROFILE_ROLES[target]) : null;
+  const rejected = recheckLaunched();
   if (rejected) return rejected;
   // 카단이 붙이는 --no-alt-screen만 다른 옛 세션은 같은 명령으로 본다(inline-screen.mjs).
-  const sessionCmd = withoutResume(identity.launch.cmd);
+  const sessionCmd = comparableCmd(identity.launch.cmd, expected.cmd);
   if (!sameLaunch(sessionCmd, expected.cmd)) {
     if (identity.launch.compareMode) return stop('compare-choice-changed', [
       '카드 발령 거절: 비교 세션을 띄운 프리셋의 강도·실행 인자가 바뀌었다',
@@ -265,7 +272,7 @@ function inspectExtraReviewer({ home, settings, identity, session, role, have, s
     `이 세션(${session}) 값 = ${have}${startInfo}`,
     `조치: 작업자와 다른 계열의 검수자를 새로 띄워 보내라 — ${start} (의도한 예외면 --allow-old-runner "<이유>")`,
   ], settings.revision);
-  const sessionCmd = withoutResume(identity.launch.cmd);
+  const sessionCmd = comparableCmd(identity.launch.cmd, match.cmd);
   if (!sameLaunch(sessionCmd, match.cmd)) {
     return {
       result: "warn", code: "effort-or-args",
@@ -388,8 +395,10 @@ function matchingFallback(settings, profile, identity, explicitPreset = null, ho
   // 지정 프리셋(업무·단독 세션)이면 그 프리셋의 폴백 목록을 본다.
   // 그 밖은 1순위 기대값과 같은 활성 프리셋의 목록을 본다.
   // 예외 하나: 비교 모드가 지금 켜져 있을 때 `start --for`로 뜬 검수자(지정 프리셋 아님)는 compareMode 표시 없이 그 비교 프리셋이 시작 기록에 남으므로 그 프리셋 목록을 본다.
-  const sessionPreset = identity.launch?.settingsPreset;
+  // 손으로 고른 대체 후보(--fallback)의 settingsPreset은 보고용이라 여기 들지 않는다.
+  const sessionPreset = identity.launch?.settingsPreset, source = identity.launch?.launchSource;
   const compareReviewer = !explicitPreset && !identity.launch?.presetSource && profile === "reviewer"
+    && (source === "review-for" || (source !== "fallback" && Boolean(identity.launch?.reviewFor?.role)))
     && settings.compare?.enabled === true && settings.compare.presets?.includes(sessionPreset);
   const preset = explicitPreset ?? (compareReviewer ? sessionPreset : settings.activePreset);
   const count = settings.presets[preset]?.fallback?.[profile === HARD_ROLE ? HARD_ROLE : PROFILE_ROLES[profile]]?.length ?? 0;

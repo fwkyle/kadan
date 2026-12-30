@@ -579,3 +579,56 @@ test('KDN-TODO-091: 검수자 값이 빈 고정 프리셋의 대체 후보에도
  assert.deepEqual(codes(verdict(blockOf(FB.model))),['reject','blocked-model']);
  assert.deepEqual(codes(verdict([],{currentWorker:worker('gpt-6-astra')})),['reject','reviewer-family']);
 });
+
+// 1라운드 검수 11240458-1: 설정 명령 자체에 대화 번호가 있으면 세션 쪽만 지워 "명령이 바뀌었다"가 되면 안 된다.
+test('11240458-1: 설정 명령에 대화 번호가 들어 있어도 설정 그대로 뜬 세션은 비교 모드까지 통과한다',()=>{
+ const settings=guardSettings();settings.runners={...RUNNERS,claude:{spawn:`${RUNNERS.claude.spawn} --resume ${TALK}`}};
+ const compare={compareMode:true,settingsPreset:'B',pickId:'p1'},same=`${WORKER_CMD} --resume ${TALK}`;
+ assert.deepEqual(quickGuard({cmd:same},{settings}),{result:'pass'});
+ assert.deepEqual(quickGuard({cmd:same,...compare},{settings}),{result:'pass'});
+ // 권한 옵션이 빠졌으면 대화 번호가 같아도 지금처럼 경고·거절이다.
+ const narrower=same.replace(' --dangerously-skip-permissions','');
+ assert.deepEqual(codes(quickGuard({cmd:narrower},{settings})),['warn','effort-or-args']);
+ assert.deepEqual(codes(quickGuard({cmd:narrower,...compare},{settings})),['reject','compare-choice-changed']);
+});
+
+// 11240458-2: 수동 --fallback 검수자의 settingsPreset은 보고용이다. 비교 작업자에 붙인 --for 검수자만 비교 프리셋 목록을 본다.
+test('11240458-2: 다시 연 수동 대체 후보 검수자는 비교 모드가 켜지고 활성 프리셋이 바뀌어도 활성 목록과 대조한다',()=>{
+ const withLists=(A,B)=>({...settingsDoc(),compare:{enabled:true,presets:['A']},
+  presets:{A:{roles:{worker:WORKER,reviewer:REVIEWER},fallback:{reviewer:A}},B:{roles:{worker:WORKER,reviewer:REVIEWER},fallback:{reviewer:B}}}});
+ const manual={cmd:`${cmdOf(FB)} resume ${TALK}`,launchSource:'fallback',settingsPreset:'A',reopenOf:'old'};
+ const seen=(launch,settings)=>codes(quickGuard(launch,{profile:'reviewer',settings,reviewWorker:alive('claude-sonnet-5-5')}));
+ assert.deepEqual(seen(manual,withLists([],[FB])),['warn','fallback']);
+ assert.deepEqual(seen({...manual,fallbackIndex:1},withLists([],[FB])),['warn','fallback']);
+ assert.deepEqual(seen(manual,withLists([FB],[])),['reject','runner-or-model'],'활성 목록에 없으면 지금처럼 거절');
+ // 비교 작업자에 붙인 --for 검수자는 대체 후보로 골랐어도 그 비교 프리셋 목록을 본다(지금 동작).
+ const chosen={...manual,launchSource:'review-for',reviewFor:FOR_CLAUDE,fallbackIndex:1};
+ assert.deepEqual(seen(chosen,withLists([FB],[])),['warn','fallback']);
+});
+
+// 11240458-3: 대체 후보로 띄운 뒤 그 모델이 1순위가 되거나 1순위 값이 비어도 막은 모델·같은 계열 검사는 빠지지 않는다.
+test('11240458-3: 대체 후보로 뜬 세션은 그 모델이 1순위가 된 뒤에도 막은 모델·같은 계열이면 거절한다',()=>{
+ for(const profile of ['worker','reviewer']){
+  const settings=(blocked=[])=>{const doc=guardSettings({blocked});doc.presets.B.roles[profile]=FB;return doc;};
+  const promoted=(blocked,extra={},launch={launchSource:'fallback'})=>quickGuard({cmd:cmdOf(FB),...launch},{profile,settings:settings(blocked),...extra});
+  assert.deepEqual(promoted([]),{result:'pass'},profile);
+  assert.deepEqual(codes(promoted(blockOf(FB.model,[profile]))),['reject','blocked-model'],profile);
+  assert.deepEqual(codes(promoted(blockOf(FB.model),{},{fallbackIndex:1})),['reject','blocked-model'],profile);
+  assert.deepEqual(codes(promoted(blockOf(FB.model),{allowOldRunner:'감독 확인'})),['allowed','blocked-model'],profile);
+  const sameFamily={currentWorker:worker('gpt-6-astra')};
+  assert.deepEqual(codes(promoted([],sameFamily)),profile==='reviewer'?['reject','reviewer-family']:['pass',undefined],profile);
+  assert.deepEqual(promoted([],{currentWorker:()=>{throw new Error('업무 조회 실패');}}),{result:'pass'},'확인하지 못한 것만으로는 막지 않는다');
+  // 처음부터 1순위 설정값으로 뜬 보통 세션은 지금처럼 통과한다.
+  assert.deepEqual(promoted(blockOf(FB.model),sameFamily,{launchSource:'settings'}),{result:'pass'},profile);
+ }
+});
+test('11240458-3: 활성 프리셋의 1순위가 비어도 대체 후보 세션은 다시 보고, 보통 세션은 지금처럼 건너뛴다',()=>{
+ const settings=(blocked=[])=>{const doc=guardSettings({blocked});delete doc.presets.B.roles.reviewer;return doc;};
+ const verdict=(blocked,launch={launchSource:'fallback'},extra={})=>quickGuard({cmd:cmdOf(FB),...launch},{profile:'reviewer',settings:settings(blocked),...extra});
+ const skipped={result:'skip',reason:'no-role-value'},sameFamily={currentWorker:worker('gpt-6-astra')};
+ assert.deepEqual(codes(verdict(blockOf(FB.model))),['reject','blocked-model']);
+ assert.deepEqual(codes(verdict([],undefined,sameFamily)),['reject','reviewer-family']);
+ assert.deepEqual(verdict([]),skipped);
+ assert.deepEqual(verdict(blockOf(FB.model),{launchSource:'settings'},sameFamily),skipped);
+ assert.deepEqual(verdict(blockOf(FB.model),{},sameFamily),skipped,'출처 기록이 없는 옛 세션');
+});

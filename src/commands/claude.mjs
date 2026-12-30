@@ -85,7 +85,7 @@ export function cmdClaude(argv, flags) {
         record: row => appendLedger(row, home) }) : null,
       pressKey: (session, key, options) => sendTmuxKey(session, key, { ...options,
         humanIdleMs: humanIdleMsFor(entries.findLast(e => e.kind === 'start' && e.session === session)) }),
-      send: ({ escaped, ...options }) => guardedSend({ ...options,
+      send: ({ escaped, ...options }) => guardedSend({ ...options, readEntries,
         record: entry => appendLedger(entry.kind === 'send'
           ? { ...entry, nudge: true, ...(escaped ? { escaped: true } : {}) } : entry, home) }),
     });
