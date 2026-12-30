@@ -10,6 +10,15 @@ import {SECRETARY} from './mailbox.mjs';
 import {waitingLetters} from './mailbox-queries.mjs';
 import {isAnswerWaiting} from './mailbox-state.mjs';
 import {superProfiles} from './super-role.mjs';
+import {reportFloor} from './card-center.mjs';
+
+// 대기 보고를 인정하기 시작하는 시각. 착수한 뒤 온 보충 글(startReportAt)은 대기 표시를 풀지 않는다. 명시 재발령은 푼다.
+// 담당이 결과를 등록한 실행은 마지막 전달 시각을 그대로 쓴다: 그 대기는 감독의 확정을 기다리는 것이라 보충 글이 와도 감시에 남아야 한다.
+// 발령 시각을 읽을 수 없으면 NaN이라 대기로 보지 않는다(감시에 남기는 쪽).
+function waitingFloor(card, role, sent) {
+  const at = Date.parse(sent.t);
+  return Number.isFinite(at) && card.result?.by !== role ? reportFloor({sentAt: sent.t, startReportAt: sent.startReportAt}) : at;
+}
 
 // 담당이 이번 발령 뒤에 결과를 등록했고 원장 done은 아직 없는 실행인가. 결과를 등록한 실행의 '대기 중'은
 // 답을 기다리는 것이 아니라 감독의 확정을 기다리는 것이라, 대기 표시로 감시에서 빼지 않는다.
@@ -65,7 +74,7 @@ function activeExecutions(cards, entries, parents, works, excludeWaiting, previo
     if (!sent || !['resolved','unregistered'].includes(sent.taskConnection?.state)) continue;
     // 새 세대가 시작되기 전에 이 이름에 붙은 책임은 새 세션의 할 일이 아니다. 인계·재배정으로 새 세대 뒤에 붙었으면 현재 세대다.
     if (isPreviousOwner(generations, role, Object.hasOwn(sent, 'ownedAt') ? sent.ownedAt : sent.t)) { previous?.push({kind:'execution', key:card.key, role}); continue; }
-    const waiting = card.activity === 'waiting' && card.activityRole === role && Date.parse(card.activityAt) >= Date.parse(sent.t);
+    const waiting = card.activity === 'waiting' && card.activityRole === role && Date.parse(card.activityAt) >= waitingFloor(card, role, sent);
     const awaitsConfirmation = waiting && resultAwaitsConfirmation(card, role, sent, handledBy(card, role, sent));
     if (excludeWaiting && waiting && !awaitsConfirmation) {
       held?.push({role, taskId:identity.taskIdFor(card), ...(card.key?{executionKey:card.key}:{}), by:sent.by ?? null, t:sent.t, card});

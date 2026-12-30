@@ -386,7 +386,7 @@ Why: 다른 경보는 감독에게 먼저 가서, 레포 전체가 사용 한도
 
 화면 읽기 전에 중앙 카드와 실행 원장에서 활성 assigned 카드의 미완료 실제 send를 찾는다. 관리 카드(`workType=coordination`)와 실제 보고 관계(`parents`)에서 하위 역할을 관리하는 상위는 제외한다. 현재 start 기록에는 별도 직무 종류 필드가 없으므로 이름이나 없는 필드를 추측하지 않는다. 과거 workType 필드가 없는 카드는 기존 실행 카드 구분을 유지하되 실제 send와 활성 assigned 조건을 모두 요구한다.
 
-같은 담당·실행의 send 뒤 done이 기록되면 중앙 카드가 assigned로 남아 있어도 제외한다. `activity=waiting`도 `activityRole`이 현재 담당이고 유효한 `activityAt`이 현재 send 시각 이후이면 제외한다. 이후 실제 새 send가 오면 옛 waiting은 적용하지 않는다.
+같은 담당·실행의 send 뒤 done이 기록되면 중앙 카드가 assigned로 남아 있어도 제외한다. `activity=waiting`도 `activityRole`이 현재 담당이고 유효한 `activityAt`이 현재 send 시각 이후이면 제외한다. 이후 명시 재발령(`dispatch --task`)·새 세대·다시 배정·새 라운드의 send가 오면 옛 waiting은 적용하지 않는다. 이미 대기를 표시한 실행에 온 보충 글(`send --execution`, 발령 줄의 `startReportAt`)은 대기 표시를 풀지 않는다(2026-12-31). 담당이 결과를 등록한 실행은 예외로, 보충 글이 오면 감시에 남는다.
 
 이렇게 `waiting`으로 빠진 실행도 **이미 아는 오류 화면에 멈췄는지는 본다**(2026-11-19). 정체 시간·감시 AI·자동 재개는 붙지 않고 결정식 화면 검사 하나만 한다 → [대기 표시 실행의 정지 화면 검사](#대기-표시-실행의-정지-화면-검사-대기중정지-2026-11-19).
 
