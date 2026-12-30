@@ -719,6 +719,13 @@ test('CLAUDE_CONFIG_DIR: 셸처럼 뒤에 적은 값이 이기고, 명시 ID·co
   assert.ok(at(`CLAUDE_CONFIG_DIR=none codex resume ${OTHER} --model test`).includes(`resume ${OTHER} `));
 });
 
+test('CLAUDE_CONFIG_DIR: 그 폴더의 파일을 읽지 못해도 오류 글에 경로가 없다', () => {
+  const f = configFixture();
+  f.put(f.custom, ID);
+  fs.chmodSync(path.join(f.custom, f.slug, `${ID}.jsonl`), 0);
+  f.refuses('Claude 대화 폴더 조회 실패', f.dir, '대화 파일 권한 없음');
+});
+
 test('CLAUDE_CONFIG_DIR 값은 알림·원장·우편·상태 파일·결과 어디에도 없다', () => {
   for (const [label, value, prepare] of [
     ['복원', null, f => f.put(f.custom, ID)],
@@ -726,6 +733,7 @@ test('CLAUDE_CONFIG_DIR 값은 알림·원장·우편·상태 파일·결과 어
     ['둘 이상', null, f => { f.put(f.custom, ID); f.put(f.projectsDir, OTHER); }],
     ['없는 폴더', '/none/KTSECRET', () => {}],
     ['읽을 수 없는 폴더', null, f => { f.put(f.custom, ID); fs.chmodSync(path.join(f.custom, f.slug), 0); }],
+    ['읽을 수 없는 대화 파일', null, f => { f.put(f.custom, ID); fs.chmodSync(path.join(f.custom, f.slug, `${ID}.jsonl`), 0); }],
     ['값이 기본 폴더의 위', 'root', f => f.put(f.projectsDir, ID)],
   ]) {
     const f = configFixture();

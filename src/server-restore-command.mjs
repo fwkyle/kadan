@@ -134,8 +134,11 @@ export function findClaudeRestore({start, projectsDir, now, configDir, uid = pro
   if (!Number.isFinite(since)) throw new Error('마지막 시작 시각 불명');
   const slug = start.cwd.replace(/[^a-zA-Z0-9]/g, '-');
   const extra = configDir === undefined ? null : configProjectDir({configDir, projectsDir, slug, uid});
-  const matches = [path.join(projectsDir, slug), ...(extra ? [extra] : [])]
-    .flatMap(dir => matchesIn(dir, {start, now, since}));
+  const matches = matchesIn(path.join(projectsDir, slug), {start, now, since});
+  if (extra) {
+    // 파일 오류의 원문에는 경로(값)가 들어 있다. 정해진 문구로만 던진다.
+    try { matches.push(...matchesIn(extra, {start, now, since})); } catch { throw new Error(UNREADABLE); }
+  }
   if (matches.length !== 1) throw new Error(matches.length ? 'Claude 일치 대화 둘 이상' : NO_MATCH);
   return matches[0];
 }
