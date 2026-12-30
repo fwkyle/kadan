@@ -87,7 +87,11 @@ function sweepFixture() {
 }
 
 // 잠금은 부모가 대조를 마치고 신호(release)한 뒤에만 풀리기 시작한다. 신호 바로 다음에 조회한다.
+// 신호 뒤에 부모가 밀리면 잠금이 먼저 풀려, 기다리지 않는 조회도 답을 준다. 그래서 신호 뒤에 쓴 조회 캐시 연결마다
+// 닫기 직전의 대기 설정이 잠금 유지 시간보다 긴지도 본다(시간을 재지 않아 어디서 밀려도 결과가 같다).
 async function whileLocked(home, run) {
+  const file = fs.realpathSync(ledgerViewPath(home)), {close} = DatabaseSync.prototype;
+  let waits = null;
   const signal = path.join(home, 'fixture-release');
   const {child, exited} = await startChild('hold', home, HOLD_MS, signal);
   let busy = null;
@@ -96,8 +100,19 @@ async function whileLocked(home, run) {
     const plain = new DatabaseSync(ledgerViewPath(home), {readOnly: true});
     try { plain.prepare('SELECT count(*) FROM meta').get(); } catch (error) { busy = error; } finally { plain.close(); }
     assert.equal(busy?.errcode, 5);
-    await run({busy, release: () => fs.writeFileSync(signal, '')});
+    await run({busy, release: () => {
+      waits = [];
+      DatabaseSync.prototype.close = function () {
+        if (this.location() === file) waits.push(this.prepare('PRAGMA busy_timeout').get().timeout);
+        return close.call(this);
+      };
+      fs.writeFileSync(signal, '');
+    }});
+    if (waits) {
+      assert.ok(waits.length > 0 && waits.every(ms => ms > HOLD_MS), `조회 연결의 잠금 대기(ms): ${JSON.stringify(waits)}`);
+    }
   } finally {
+    DatabaseSync.prototype.close = close;
     fs.writeFileSync(signal, '');
     await exited;
     child.kill('SIGKILL');
