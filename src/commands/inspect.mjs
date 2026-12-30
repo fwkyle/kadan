@@ -7,6 +7,7 @@ import { openWindow } from "../floor-tmux.mjs";
 import path from "node:path";
 import { die, digest, lastStartFor, sessionName, stripAnsi, tailLines, normalizeFloorRead } from "../cli-basics.mjs";
 import { requireWindowChoice } from "../cli-start-support.mjs";
+import { lastLaunchStart } from "../lifecycle-tail.mjs";
 
 export function cmdRead(argv, flags) {
   const role = argv[0];
@@ -66,7 +67,8 @@ export function cmdAttach(argv) {
     console.log(`macOS가 아니어서 창을 열지 않는다 — 직접: ${floor.attach(session)}`);
     return;
   }
-  const cwd = attachWindowCwd(lastStartFor(session));
+  // 살아 있는 역할에 다른 폴더에서 kadan start를 다시 치면 마지막 start의 폴더는 다시 친 쪽이다. 그 세대를 띄운 기록을 쓴다.
+  const cwd = attachWindowCwd(lastLaunchStart(readLedger(), session));
   const window = withRecoveryLock(ledgerHome(), session, () => {
     const pid = floor.pid(session);
     const result = openWindow(session, process.platform, {

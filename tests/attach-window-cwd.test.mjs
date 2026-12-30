@@ -1,6 +1,11 @@
+import "./helpers/isolated-home.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { attachWindowCwd } from "../src/commands/inspect.mjs";
+import { ledgerHome, readLedger } from "../src/ledger.mjs";
 
 test("attach 창은 역할의 시작 폴더로 연다", () => {
   assert.equal(attachWindowCwd({ cwd: "/work/kadan-worktrees/kyle/fix/x" }, "/caller"), "/work/kadan-worktrees/kyle/fix/x");
@@ -38,4 +43,50 @@ test("접미사가 없으면 키 충돌을 그대로 실패로 둔다", () => {
   });
   assert.equal(opened, null);
   assert.equal(calls.length, 1);
+});
+
+// 실제 CLI와 격리 tmux 서버로 본다. 로티는 가짜 실행 파일이다: 받은 인자를 적고, 진짜 탭처럼 받은 명령으로 client를 붙인다.
+// 운영 바닥 거절(live-floor-guard)은 KADAN_WINDOW=rottie를 막으므로 attach 자식 실행 하나에만 KADAN_ALLOW_LIVE_FLOOR=1을 준다
+// (소켓은 격리 이름, 로티는 가짜, KADAN_ROTTIE_AUTO_ATTACH=off — tests/start-register-order.test.mjs와 같은 방식).
+test("다른 폴더에서 kadan start를 다시 친 뒤에도 attach는 그 세대를 띄운 폴더로 창을 연다", {
+  skip: process.platform !== "darwin" || spawnSync("tmux", ["-V"]).status !== 0
+    || !fs.existsSync("/usr/bin/script"),
+}, (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMUX_TMPDIR || "/tmp", "kac-")));
+  const socket = `kac${process.pid}`, role = "attach-again", session = `kadan-${role}`;
+  const env = { ...process.env, KADAN_SOCKET: socket, TMUX_TMPDIR: root, KADAN_FLOOR: "tmux",
+    KADAN_WINDOW: "none", KADAN_ROTTIE_AUTO_ATTACH: "off", KADAN_NOTIFY: "off", KADAN_ROLE: "" };
+  delete env.TMUX; delete env.TMUX_PANE;
+  t.after(() => {
+    console.error(`격리 소켓 kill-server: -L ${socket} (TMUX_TMPDIR=${root})`);
+    spawnSync("tmux", ["-L", socket, "kill-server"], { env }); // 이 시험이 만든 격리 소켓만 끈다
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const [work, other, caller] = ["work", "other", "caller"].map(name => path.join(root, name));
+  for (const dir of [work, other, caller]) fs.mkdirSync(dir);
+  const calls = path.join(root, "calls.jsonl"), rottie = path.join(root, "rottie");
+  fs.writeFileSync(rottie, `#!${process.execPath}
+const args = process.argv.slice(2);
+require("fs").appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");
+require("child_process").spawn("/usr/bin/script", ["-q", "/dev/null", "/bin/sh", "-c", args[args.indexOf("--command") + 1]],
+  { detached: true, stdio: "ignore", env: { ...process.env, TERM: "xterm-256color" } }).unref();
+console.log(JSON.stringify({ ok: true, result: { terminal: { id: "t-new", pid: 1 } } }));
+`, { mode: 0o700 });
+  const cli = new URL("../src/cli.mjs", import.meta.url).pathname;
+  const kadan = (args, cwd, extra = {}) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", timeout: 60000, env: { ...env, ...extra } });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  };
+  kadan(["start", role, "--cmd", "sleep 120", "--no-prompt", "--hidden"], work);
+  kadan(["start", role, "--no-prompt"], other);
+  const starts = readLedger(ledgerHome()).filter(e => e.kind === "start" && e.session === session);
+  assert.deepEqual(starts.map(e => e.cwd), [work, other]);
+
+  kadan(["attach", role], caller, { KADAN_WINDOW: "rottie", KADAN_ROTTIE_BIN: rottie,
+    KADAN_ALLOW_FAKE_ROTTIE: "1", KADAN_ALLOW_LIVE_FLOOR: "1" });
+  const create = fs.readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line)).find(argv => argv[1] === "create");
+  assert.equal(create[create.indexOf("--workspace") + 1], work);
+  // 다시 친 기록에도 같은 PID가 있어 창 기록이 빠지지 않고, 창 기록의 폴더도 원래 폴더다.
+  const window = readLedger(ledgerHome()).findLast(e => e.kind === "window" && e.session === session);
+  assert.deepEqual([window?.cwd, String(window?.panePid), window?.rottieTerminalId], [work, String(starts[0].panePid), "t-new"]);
 });
