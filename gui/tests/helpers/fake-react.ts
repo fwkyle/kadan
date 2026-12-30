@@ -109,7 +109,13 @@ export function loadGui(fakes: { resource: object; navigation: object }) {
       props(node).onChange({ target: node });
     }),
     click: (node: FakeNode) => React.act(async () => { props(node).onClick({}); }),
-    submit: (form: FakeNode) => React.act(async () => { await props(form).onSubmit({ preventDefault: () => {} }); }),
+    // 브라우저처럼 양식에서 시작해 바깥 요소의 onSubmit까지 차례로 부른다.
+    submit: (form: FakeNode) => React.act(async () => {
+      const running: unknown[] = [];
+      for (let node: FakeNode | null = form; node; node = node.parentNode)
+        running.push(props(node)?.onSubmit?.({ preventDefault: () => {} }));
+      await Promise.all(running);
+    }),
     // 그려 둔 화면을 돌려준다. draw를 다시 부르면 같은 화면에 새 자료로 다시 그린다.
     mount: () => {
       const container = new FakeNode(1, "div"), app = createRoot(container);

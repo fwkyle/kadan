@@ -10,6 +10,8 @@ let state: State = {};
 const session: { data?: object } = { data: { token: "t" } }, asked = new Map<string, unknown>(); // 주소마다 마지막으로 받은 조회 설정
 const answers = new Map<string, object>(); // 현황·session 밖의 주소가 돌려줄 자료
 let saved: object | null = null; // 저장이 돌려줄 결과. 없으면 저장을 막는다.
+let onTheWay = () => {}; // 답을 보낸 뒤 결과가 오기 전에 부른다.
+const dropped: string[] = []; // 받아 둔 값을 비우라고 부른 주소
 const gui = loadGui({
   resource: {
     useResource: (path: string, options: unknown) => {
@@ -19,7 +21,8 @@ const gui = loadGui({
     },
     prime: () => {},
     setReadOnly: () => {},
-    save: async () => { if (!saved) throw new Error("writes disabled"); return saved; },
+    dropStored: (path: string) => { dropped.push(path); },
+    save: async () => { await null; onTheWay(); if (!saved) throw new Error("writes disabled"); return saved; },
   },
   navigation: new Proxy({ useLocation: () => "http://127.0.0.1/#status", viewOf: () => "status" } as object, {
     get: (own, key) => (key === "__esModule" ? false : Reflect.get(own, key) ?? (() => "/")),
@@ -40,10 +43,10 @@ const show = (visible: boolean) => { g.document.hidden = !visible; for (const ru
 let script = "", writes = 0, blocked = false;
 const kept = new Map<string, string>();
 g.document.querySelector = () => ({ src: script });
+const usable = () => { if (blocked) throw new Error("저장소를 쓸 수 없다"); };
 define("localStorage", {
-  getItem: (key: string) => kept.get(key) ?? null,
-  setItem: (key: string, value: string) => { if (blocked) throw new Error("QuotaExceededError"); writes++; kept.set(key, value); },
-  removeItem: (key: string) => { kept.delete(key); },
+  getItem: (key: string) => { usable(); return kept.get(key) ?? null; },
+  setItem: (key: string, value: string) => { usable(); writes++; kept.set(key, value); },
 });
 beforeEach(() => {
   kept.clear();
@@ -53,7 +56,8 @@ beforeEach(() => {
 });
 
 const { React } = gui;
-const { statusOptions, dropLastStatus } = gui.source("status-resource.tsx");
+const { statusOptions, dropLastStatus, forgetLastStatus } = gui.source("status-resource.tsx");
+const at = (hour: number) => ({ collectedAt: `2026-12-29T0${hour}:00:00.000Z` });
 // 새로 연 페이지처럼 그 파일들만 처음부터 다시 읽는다. 다른 시험이 쓰던 것은 제자리에 돌려놓는다.
 const reopened = (...files: string[]) => {
   const paths = files.map((file) => path.join(import.meta.dirname, "../src", file));
@@ -112,7 +116,6 @@ test("탭을 숨기거나 닫으면 아직 쓰지 않은 마지막 값을 써서
 });
 
 test("오래된 탭을 나중에 닫아도 다른 탭이 둔 더 새 현황을 덮지 않는다", () => {
-  const at = (hour: number) => ({ collectedAt: `2026-12-29T0${hour}:00:00.000Z` });
   const old = statusOptions(), recent = statusOptions();
   old.onData(at(1));
   old.onData(at(2)); // 1분이 안 지나 쓰지 않았다.
@@ -127,31 +130,41 @@ test("오래된 탭을 나중에 닫아도 다른 탭이 둔 더 새 현황을 �
   assert.deepEqual(statusOptions().initial, at(5));
 });
 
-test("화면 빌드가 바뀌었거나 둔 값이 깨졌으면 버리고, 화면 오류 뒤에는 지운다", () => {
+test("컴퓨터 시계가 앞서 있을 때 둔 현황은 더 새것으로 치지 않는다", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(at(5).collectedAt) });
+  statusOptions().onData(at(9)); // 지금은 5시인데 9시에 받았다고 적혀 있다.
+  statusOptions().onData(at(4));
+  assert.deepEqual(statusOptions().initial, at(4));
+});
+
+test("화면 빌드가 바뀌었거나 둔 값이 깨졌으면 버리고, 화면 오류 뒤에도 버린다", () => {
   statusOptions().onData({ n: 1 });
   script = script.replace("index-A", "index-B");
   assert.equal(statusOptions().initial, undefined, "다른 빌드의 값");
   script = script.replace("index-B", "index-A");
   assert.deepEqual(statusOptions().initial, { n: 1 });
   dropLastStatus();
-  assert.equal(statusOptions().initial, undefined, "지운 값");
+  assert.equal(statusOptions().initial, undefined, "버린 값");
   kept.set("kadan:last-status:v1", "{");
   assert.equal(statusOptions().initial, undefined, "깨진 값");
+  // 저장소를 쓰지도 읽지도 못해도 던지지 않는다.
   blocked = true;
-  statusOptions().onData({ n: 2 }); // 쓰지 못해도 던지지 않는다.
+  statusOptions().onData({ n: 2 });
+  forgetLastStatus();
+  dropLastStatus();
 });
 
 test("화면 오류가 난 뒤에는 그 페이지에서 다시 쓰지 않는다(왼쪽 목록이 같은 값을 계속 받는다)", (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(at(1).collectedAt) });
   const options = statusOptions();
-  options.onData({ broken: true });
+  options.onData(at(1));
   dropLastStatus();
   t.mock.timers.tick(61_000);
-  options.onData({ broken: true });
+  options.onData(at(2));
   show(false);
-  assert.equal(kept.size, 0);
-  statusOptions().onData({ n: 1 }); // 페이지를 다시 열면 다시 둔다.
-  assert.equal(kept.size, 1);
+  assert.equal(statusOptions().initial, undefined);
+  statusOptions().onData(at(2)); // 페이지를 다시 열면 다시 둔다.
+  assert.deepEqual(statusOptions().initial, at(2));
 });
 
 const ROLE = "a-작업1";
@@ -180,38 +193,57 @@ test("전체 현황: 둔 현황을 받은 시각과 함께 먼저 보이고, 새
   assert.ok(!text().includes(NOTICE));
 });
 
-test("'내 결정'에서 답하면 둔 현황을 지워, 다음에 열 때 답한 결정이 대기로 보이지 않는다", async (t) => {
+test("'내 결정'에서 답하면 둔 현황을 버려, 다음에 열 때 답한 결정이 대기로 보이지 않는다", async (t) => {
   const item = { id: "d1", question: "머지할까요", requestedBy: "a-슈퍼", recommendation: "네", reason: "이유",
     options: ["네"], status: "open", revision: 1, at: "2026-12-29T01:00:00.000Z" };
-  t.after(() => { answers.clear(); saved = null; });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(at(2).collectedAt) });
+  t.after(() => { answers.clear(); saved = null; onTheWay = () => {}; });
   answers.set("decisions", { items: [item], answered: 0, past: 0 });
-  for (const viaStatus of [true, false]) { // 현황을 보다가 넘어온 탭, 처음부터 '내 결정'으로 연 탭
+  // 현황을 보다가 넘어온 탭과 처음부터 '내 결정'으로 연 탭. 저장된 답과, 저장됐는지 모른 채 끝난 답(제한 시간 초과).
+  for (const viaStatus of [true, false]) for (const stored of [true, false]) {
     const [, status, decisions] = reopened("status-resource.tsx", "pages/Status.tsx", "pages/Decisions.tsx");
-    const screen = gui.mount(), before = { collectedAt: "2026-12-29T02:00:00.000Z", decisions: [item] };
+    const screen = gui.mount(), waiting = () => ({ collectedAt: new Date().toISOString(), decisions: [item] });
     t.after(screen.close);
-    let options = statusOptions();
+    const other = statusOptions(); // 현황을 보고 있는 다른 창
+    other.onData(waiting());
+    other.onData(waiting()); // 1분이 안 지나 아직 쓰지 않았다.
+    let options = other;
     if (viaStatus) {
       state = { data: undefined };
       await draw(screen, status.default, "status");
       options = asked.get("status");
-      options.onData(before);
+      options.onData(waiting());
+      options.onData(waiting());
     }
-    options.onData(before); // 현황을 보던 탭에서는 1분이 안 지나 아직 쓰지 않은 값이다.
+    assert.ok(statusOptions().initial, "시험이 되려면 둔 현황이 있어야 한다");
     await draw(screen, decisions.default, "decisions");
-    const answer = () => gui.submit(screen.container.all("form")[0]);
-    saved = null;
-    await answer();
-    assert.deepEqual(statusOptions().initial, before, "저장이 실패하면 그대로 둔다");
-    saved = { location: "", result: { revision: 2, delivery: { status: "sent" } } };
-    await answer();
-    if (viaStatus) show(false);
-    assert.equal(statusOptions().initial, undefined);
-    options.onData({ ...before, decisions: [] });
+    t.mock.timers.tick(1000);
+    saved = stored ? { location: "", result: { revision: 2, delivery: { status: "sent" } } } : null;
+    // 답을 보낸 뒤 저장되기 전에 다른 창이 받은 현황에는 그 결정이 아직 대기로 들어 있다.
+    onTheWay = () => { if (stored) { t.mock.timers.tick(1000); other.onData(waiting()); t.mock.timers.tick(1000); } };
+    dropped.length = 0;
+    await gui.submit(screen.container.all("form")[0]);
+    assert.ok(dropped.includes("status"), "이 창이 둔 값을 보이던 중이면 비운다");
+    if (viaStatus) assert.equal(options.initial, undefined, "이 창에서 자료가 치워졌다 다시 만들어질 때 쓸 값도 버린다");
     show(false);
-    assert.deepEqual(statusOptions().initial, { ...before, decisions: [] }, "새 응답이 오면 다시 둔다");
+    assert.equal(statusOptions().initial, undefined);
+    show(true);
+    t.mock.timers.tick(1000);
+    const after = { collectedAt: new Date().toISOString(), decisions: [] };
+    options.onData(after);
+    show(false);
+    assert.deepEqual(statusOptions().initial, after, "새 응답이 오면 다시 둔다");
     show(true);
     kept.clear();
+    onVisibility.length = 0;
   }
+});
+
+test("원격 보기의 '내 결정'에서 답해도 그 기기에 아무것도 적지 않는다", () => {
+  openAt("kadan.example.com");
+  forgetLastStatus();
+  dropLastStatus();
+  assert.equal(kept.size, 0);
 });
 
 test("현황을 읽는 화면과 왼쪽 목록은 같은 보관 설정을 쓰고, 저장소를 고른 현황은 두지 않는다", async (t) => {
@@ -302,8 +334,8 @@ test("실행 모델 설정의 떠 있는 세션 줄은 둔 현황을 쓰지 않�
   assert.deepEqual(seen.at(-1), [{ role: ROLE }]);
 });
 
-// 진짜 main.tsx와 App.tsx를 띄운다. 둔 현황 때문에 화면이 깨졌으면 지워야 다음에 열 때 되풀이되지 않는다.
-test("둔 현황 때문에 본문이나 왼쪽 목록에서 오류가 나면 지운다", async (t) => {
+// 진짜 main.tsx와 App.tsx를 띄운다. 둔 현황 때문에 화면이 깨졌으면 버려야 다음에 열 때 되풀이되지 않는다.
+test("둔 현황 때문에 본문이나 왼쪽 목록에서 오류가 나면 버린다", async (t) => {
   const errors = t.mock.method(console, "error", () => {});
   g.IS_REACT_ACT_ENVIRONMENT = false; // act 안에서는 React가 화면 전체를 내린 오류를 알려 주지 않는다.
   t.after(() => { g.IS_REACT_ACT_ENVIRONMENT = true; session.data = { token: "t" }; });
@@ -314,15 +346,17 @@ test("둔 현황 때문에 본문이나 왼쪽 목록에서 오류가 나면 지
     session.data = data;
     const container = g.document.createElement("div");
     g.document.getElementById = (id: string) => (id === "root" ? container : null);
-    statusOptions().onData({ n: 1 });
-    assert.equal(kept.size, 1);
+    kept.clear();
+    statusOptions().onData(at(1));
+    const remains = () => [...kept.values()].some((value) => value.includes(at(1).collectedAt));
+    assert.ok(remains());
     state = { data: { ...status(), ...part }, stored: true };
     delete req.cache[main];
     gui.source("main.tsx");
-    for (let i = 0; i < 300 && kept.size; i++) await new Promise((done) => setTimeout(done, 10));
+    for (let i = 0; i < 300 && remains(); i++) await new Promise((done) => setTimeout(done, 10));
     const thrown = errors.mock.calls.filter((call) => call.arguments[0] instanceof TypeError);
     assert.ok(thrown.length > 0, where + ": 오류가 나지 않아 시험이 되지 않는다");
-    assert.equal(kept.size, 0, where + ": 둔 값이 남아 다시 열어도 또 깨진다");
+    assert.ok(!remains(), where + ": 둔 값이 남아 다시 열어도 또 깨진다");
     errors.mock.resetCalls();
   }
 });

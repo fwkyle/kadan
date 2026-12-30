@@ -1,4 +1,4 @@
-import { useResource, type UseOptions } from "./resource";
+import { dropStored, useResource, type UseOptions } from "./resource";
 
 // 현황(`status`)은 전체 현황·전략 맵·사이드 탭·실행 모델 설정이 함께 읽는다. 같은 주소는 먼저 부른 쪽의 옵션이 남으므로
 // (resource.ts) 부르는 곳마다 적지 않고 여기 한 곳에 둔다.
@@ -11,6 +11,7 @@ import { useResource, type UseOptions } from "./resource";
 const KEY = "kadan:last-status:v1";
 const KEEP_EVERY_MS = 60_000;
 const LOCAL_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])$/;
+const isLocal = () => typeof location !== "undefined" && LOCAL_HOST.test(location.hostname);
 
 // 화면 빌드 표시: 진입 스크립트 주소(빌드마다 해시가 바뀌는 `index-XXXX.js`).
 const build = () => document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src ?? "";
@@ -23,15 +24,21 @@ function readKept() {
   }
 }
 const collectedAt = (data: unknown) => (data as { collectedAt?: string } | undefined)?.collectedAt ?? "";
-// '내 결정'에서 답하면 부른다. 그 화면은 현황을 읽지 않으므로, 답하고 바로 닫으면 답하기 전 현황이 남는다. 지워 두면 다음에
-// 열 때 새 응답을 기다린다. 결정은 응답의 여러 칸에 들어 있어, 골라 빼면 수와 목록이 어긋난다.
-export function forgetLastStatus() {
+// 둔 현황을 버리고 버린 시각을 적는다. 지우기만 하면, 그 전에 받은 현황을 들고 있던 다른 창이 닫힐 때 도로 쓴다.
+function forget() {
   overall?.onData?.(undefined); // 아직 쓰지 않은 값도 버린다. 새 응답이 오면 다시 둔다.
+  if (!isLocal()) return;
   try {
-    localStorage.removeItem(KEY);
+    localStorage.setItem(KEY, JSON.stringify({ data: { collectedAt: new Date().toISOString() } }));
   } catch {
     // 저장소를 못 쓰면 보관한 것도 없다.
   }
+}
+// '내 결정'에서 답을 보낼 때와 저장된 뒤에 부른다. 그 화면은 현황을 읽지 않으므로, 답하고 바로 닫으면 답하기 전 현황이
+// 남는다. 버려 두면 다음에 열 때 새 응답을 기다린다. 결정은 응답의 여러 칸에 들어 있어, 골라 빼면 수와 목록이 어긋난다.
+export function forgetLastStatus() {
+  forget();
+  dropStored("status"); // 이 창이 새 응답을 받기 전이면, 현황으로 돌아갔을 때 둔 값이 다시 보이지 않게 한다.
 }
 // 화면을 그리다 오류가 나면 부른다(본문은 App.tsx의 Boundary, 그 밖은 main.tsx). 보관 값 때문이었다면 다시 열어도 같은
 // 오류가 되풀이되므로 버린다. 오류 화면 옆의 왼쪽 목록은 같은 값을 계속 받으므로, 이 페이지에서는 더 쓰지 않는다
@@ -39,10 +46,10 @@ export function forgetLastStatus() {
 let crashed = false;
 export function dropLastStatus() {
   crashed = true;
-  forgetLastStatus();
+  forget();
 }
 export function statusOptions(): UseOptions {
-  if (typeof location === "undefined" || !LOCAL_HOST.test(location.hostname)) return {};
+  if (!isLocal()) return {};
   crashed = false;
   const last = readKept();
   let unsaved: unknown, keptAt = 0;
@@ -50,7 +57,9 @@ export function statusOptions(): UseOptions {
     if (crashed || unsaved === undefined) return;
     keptAt = Date.now();
     try {
-      if (collectedAt(readKept()?.data) <= collectedAt(unsaved))
+      const kept = collectedAt(readKept()?.data);
+      // 지금보다 뒤 시각은 컴퓨터 시계가 앞서 있던 때의 값이다. 더 새것으로 치면 그 시각이 될 때까지 아무것도 쓰지 못한다.
+      if (kept <= collectedAt(unsaved) || kept > new Date().toISOString())
         localStorage.setItem(KEY, JSON.stringify({ build: build(), data: unsaved }));
     } catch {
       // 보관하지 못해도(용량·사생활 보호 모드) 화면은 그대로 동작한다.
