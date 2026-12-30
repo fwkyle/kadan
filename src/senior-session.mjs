@@ -170,8 +170,14 @@ const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0,
 
 // 소켓의 세션 목록. 서버가 없으면 0개다. 그 밖의 조회 실패는 0개로 꾸미지 않고 던진다.
 // 서버가 꺼지는 순간의 답이면 정해진 횟수만 다시 묻고, 마지막 답을 같은 기준으로 읽는다(끝까지 그 답이면 던진다).
+// 종료 코드 0·빈 답은 한 번 더 묻는다: TERM을 받은 조회의 답이 정말 0개일 때의 답과 똑같다(tmux 3.6a, 2026-12-30 격리 실측
+// 10회 중 10회). 신호는 한 번만 오므로 다시 물은 답을 믿는다(paneAlive와 같은 방식).
 export function listSeniorSessions(run) {
-  const ask = () => run.try(['list-sessions', '-F', '#{session_name}\t#{pane_pid}\t#{@kadan_senior_dir}']);
+  const query = () => run.try(['list-sessions', '-F', '#{session_name}\t#{pane_pid}\t#{@kadan_senior_dir}']);
+  const ask = () => {
+    const answer = query();
+    return answer.status === 0 && !answer.stdout ? query() : answer;
+  };
   let result = ask();
   for (let n = 0; n < LIST_RETRIES && result.status !== 0 && SERVER_EXITING.test(String(result.stderr ?? '').trim()); n++) {
     pause(LIST_RETRY_GAP_MS);

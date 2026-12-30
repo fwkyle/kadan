@@ -843,6 +843,43 @@ test('세션 목록: 서버가 꺼지는 순간의 답이면 정해진 횟수만
   }
 });
 
+test('세션 목록: 종료 코드 0·빈 답은 한 번 더 물어, 신호로 끊긴 조회를 세션 0개로 읽지 않는다', () => {
+  const BLANK = {status: 0, signal: null, stdout: '', stderr: ''};
+  const ONE = {status: 0, signal: null, stdout: 'senior-a-1\t123\t/d\n', stderr: ''};
+  const failed = stderr => ({status: 1, stdout: '', stderr});
+  const ask = (...answers) => {
+    let asked = 0;
+    const run = {try: () => answers[Math.min(asked++, answers.length - 1)]};
+    let got;
+    try { got = listSeniorSessions(run).map(row => row.name); } catch (error) { got = error.message; }
+    return [got, asked];
+  };
+  assert.deepEqual(ask(BLANK, ONE), [['senior-a-1'], 2], '끊긴 답 뒤에 다시 물어 있는 세션을 센다');
+  assert.deepEqual(ask(BLANK), [[], 2], '두 번 다 비면 정말 0개다');
+  assert.deepEqual(ask(ONE), [['senior-a-1'], 1], '답이 있으면 다시 묻지 않는다');
+  assert.deepEqual(ask(BLANK, failed('no server running on /fake/socket')), [[], 2]);
+  assert.match(ask(BLANK, failed('error connecting to /fake/socket (Permission denied)'))[0], /조회 실패: .*Permission denied/);
+  assert.deepEqual(ask(failed('server exited unexpectedly'), BLANK, ONE), [['senior-a-1'], 3], '서버 종료 답 뒤의 빈 답도 같다');
+});
+
+test('세션 목록(진짜 tmux): 조회가 TERM으로 끊겨 빈 답이 와도 있는 세션을 센다', {skip}, t => {
+  const s = setup(t);
+  s.run(['new-session', '-d', '-s', 'kept', 'exec sleep 60']);
+  const pid = Number(s.run(['display-message', '-p', '#{pid}']));
+  // 서버를 멈춘 채 조회에 TERM을 보내고 서버를 다시 잇는다. 셸이 조회의 종료 코드를 그대로 돌려준다.
+  // 조회가 뜨기 전에 신호가 닿으면 다른 답이 오므로(느린 기계), 틈을 두 배씩 늘려 그 답을 받을 때까지 되풀이한다.
+  const script = 'tmux -L "$0" list-sessions & c=$!; sleep "$2"; kill -TERM $c; kill -CONT "$1"; wait $c';
+  let cut;
+  for (let gapS = 0.3; gapS < 5 && !(cut?.status === 0 && cut.stdout === ''); gapS *= 2) {
+    process.kill(pid, 'SIGSTOP');
+    cut = spawnSync('/bin/sh', ['-c', script, s.run.socket, String(pid), String(gapS)], {encoding: 'utf8', timeout: 15_000});
+  }
+  assert.deepEqual([cut.status, cut.stdout], [0, ''], '끊긴 조회의 답은 정상 0개와 똑같은 빈 답이다');
+  let asked = 0;
+  const run = {try: args => (asked++ ? s.run.try(args) : cut)};
+  assert.deepEqual([listSeniorSessions(run).map(row => row.name), asked], [['kept'], 2]);
+});
+
 // 진짜 tmux로 그 답을 만든다: 서버를 멈춰 세우고(SIGSTOP) 목록 조회를 걸어 둔 채 그 서버를 끝낸다(2026-12-24 격리 실측 20회 중 20회 그 답).
 // 조회가 늦게 붙으면 곧바로 '서버 없음'을 받으므로, 그 답을 실제로 받을 때까지 몇 번 되풀이한다.
 test('세션 목록(진짜 tmux): 조회하는 사이 서버가 꺼지면 던지지 않고 0개로 읽는다', {skip}, t => {
