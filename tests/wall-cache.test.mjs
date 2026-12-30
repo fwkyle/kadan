@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createWallServer} from '../src/wall.mjs';
+import {WorkStore} from '../src/work-store.mjs';
+import {policyPath} from '../src/autopilot-repo-policy.mjs';
 
 const snapshot=()=>({center:null,centerError:null,collectedAt:new Date().toISOString(),entries:[],ledgerLines:0,error:null,resources:null,tree:[]});
 const start=async server=>{await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));return 'http://127.0.0.1:'+server.address().port;};
@@ -11,7 +13,7 @@ const start=async server=>{await new Promise(resolve=>server.listen(0,'127.0.0.1
 test('같은 주소는 캐시로 돌려주고 fresh와 저장 요청은 캐시를 건너뛴다',async()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-cache-'));
  let loads=0;
- const server=createWallServer(()=>{loads++;return snapshot();},{home,cacheSec:10});
+ const server=createWallServer(()=>{loads++;return snapshot();},{home,cacheSec:10,now:()=>0}); // 느린 기기에서도 기한이 지나지 않게 시계를 세운다
  const base=await start(server);
  try{
   const first=await fetch(base+'/');
@@ -43,13 +45,14 @@ test('cacheSec 0은 캐시를 끄고 시간이 지나면 다시 읽는다',async
   assert.equal((await fetch(offBase+'/')).headers.get('x-kadan-cache'),'miss');
   assert.equal(loads,2,'0이면 매번 새로 읽는다');
  }finally{off.close();}
- let loads2=0;
- const short=createWallServer(()=>{loads2++;return snapshot();},{home,cacheSec:1});
+ let loads2=0,clock=0;
+ const short=createWallServer(()=>{loads2++;return snapshot();},{home,cacheSec:1,now:()=>clock});
  const shortBase=await start(short);
  try{
   assert.equal((await fetch(shortBase+'/')).headers.get('x-kadan-cache'),'miss');
+  clock=999;
   assert.equal((await fetch(shortBase+'/')).headers.get('x-kadan-cache'),'hit');
-  await new Promise(resolve=>setTimeout(resolve,1100));
+  clock=1000;
   assert.equal((await fetch(shortBase+'/')).headers.get('x-kadan-cache'),'miss');
   assert.equal(loads2,2,'보관 시간이 지나면 다시 읽는다');
  }finally{short.close();}
@@ -66,7 +69,7 @@ test('다른 화면의 응답 캐시는 원본 수집 시각보다 수명을 늘
 });
 test('업무 조회 캐시는 권한 검사 뒤에만 쓰고 원문·오류는 저장하지 않는다',async()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-cache-flow-'));
- const server=createWallServer(snapshot,{home,cacheSec:10});const base=await start(server);
+ const server=createWallServer(snapshot,{home,cacheSec:10,now:()=>0});const base=await start(server);
  try{
   assert.equal((await fetch(base+'/api/operations-flow')).headers.get('x-kadan-cache'),'miss');
   assert.equal((await fetch(base+'/api/operations-flow')).headers.get('x-kadan-cache'),'hit');
@@ -79,21 +82,36 @@ test('업무 조회 캐시는 권한 검사 뒤에만 쓰고 원문·오류는 �
  }finally{server.close();}
 });
 
-test('요청 뒤 한 번 미리 수집해 다음 요청이 수집을 기다리지 않고, 요청이 끊기면 더 수집하지 않는다',async()=>{
+// 서버의 미리 수집 예약만 지연값(WARM_MS)으로 가려 붙잡고, 시험이 fire할 때 울린다. 다른 타이머는 그대로 둔다
+// (setTimeout을 통째로 멈추면 fetch가 쓰는 타이머까지 멈춰 요청이 몇 초씩 걸린다).
+const WARM_MS=7_654_321;
+const holdWarm=t=>{
+ const booked=new Set(),set=globalThis.setTimeout,clear=globalThis.clearTimeout;
+ t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
+  if(ms!==WARM_MS)return set(fn,ms,...args);
+  const timer={fn};booked.add(timer);return timer;
+ });
+ t.mock.method(globalThis,'clearTimeout',timer=>{if(!booked.delete(timer))clear(timer);});
+ // fire는 붙잡은 예약 하나를 울리고 그 수집이 끝날 때까지 기다린다.
+ return {count:()=>booked.size,fire:async()=>{assert.equal(booked.size,1);const [timer]=booked;booked.delete(timer);await timer.fn();}};
+};
+test('요청 뒤 한 번 미리 수집해 다음 요청이 수집을 기다리지 않고, 요청이 끊기면 더 수집하지 않는다',async t=>{
+ const warm=holdWarm(t); // 실제 타이머면 바쁜 기기에서 단언보다 먼저 울려 횟수가 달라졌다(KDN-TODO-114)
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-cache-warm-'));
  let loads=0,clock=Date.now();
- const server=createWallServer(()=>{loads++;return snapshot();},{home,cacheSec:10,now:()=>clock,warmAfterMs:200});
+ const server=createWallServer(()=>{loads++;return snapshot();},{home,cacheSec:10,now:()=>clock,warmAfterMs:WARM_MS});
  const base=await start(server);
- const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  try{
   await fetch(base+'/');assert.equal(loads,1);
   clock+=12_000;
-  for(let i=0;i<50&&loads<2;i++)await wait(50);assert.equal(loads,2,'요청 뒤 정한 시간에 한 번 미리 수집한다');
+  assert.equal(warm.count(),1,'요청 뒤 한 번 예약한다');
+  await warm.fire();assert.equal(loads,2,'요청 뒤 정한 시간에 한 번 미리 수집한다');
   clock+=3_000;
   const next=await fetch(base+'/?layout=wall');
   assert.equal(next.status,200);assert.equal(loads,2,'다음 요청은 미리 만든 수집을 쓴다');
-  for(let i=0;i<50&&loads<3;i++)await wait(50);assert.equal(loads,3,'요청마다 다음 수집을 한 번 예약한다');
-  await wait(400);assert.equal(loads,3,'새 요청이 없으면 더 수집하지 않는다');
+  assert.equal(warm.count(),1,'요청마다 다음 수집을 한 번 예약한다');
+  await warm.fire();assert.equal(loads,3,'예약한 수집이 돈다');
+  assert.equal(warm.count(),0,'새 요청이 없으면 더 예약하지 않는다');
  }finally{server.close();}
 });
 
@@ -110,9 +128,9 @@ test('같은 공통 수집으로 여러 번 그려도 업무 목록은 한 번�
 });
 
 // ── 조회(GET)는 응답 캐시·공유 수집을 비우지 않는다 / /api/autopilot/repos 응답을 cacheSec 동안 기억한다 ──
-const withServer=async(fn,{cacheSec=10,now,center=null}={})=>{
+const withServer=async(fn,{cacheSec=10,now=()=>0,center=null}={})=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-cache-get-'));let loads=0;
- const server=createWallServer(()=>{loads++;return {...snapshot(),center};},{home,cacheSec,...(now?{now}:{})});const base=await start(server);
+ const server=createWallServer(()=>{loads++;return {...snapshot(),center};},{home,cacheSec,now});const base=await start(server);
  try{await fn({base,home,loads:()=>loads});}finally{server.close();}
 };
 const tokenOf=async base=>(await (await fetch(base+'/')).text()).match(/name="token" value="([a-f0-9]+)"/)[1];
@@ -122,6 +140,8 @@ test('조회(GET) 갈래 셋은 공통 수집을 비우지 않는다',async()=>{
  for(const p of ['/api/autopilot/repos','/runners/compare','/runners/compare-report'])await withServer(async({base,loads})=>{
   await fetch(base+'/');assert.equal(loads(),1);
   const r=await fetch(base+p);assert.equal(r.status,200,p);await r.text();
+  const same=await fetch(base+'/');await same.text();
+  assert.equal(same.headers.get('x-kadan-cache'),'hit',p+' 조회 뒤에도 같은 주소의 응답 캐시가 남는다');
   const next=await fetch(base+'/?layout=wall');
   assert.equal(next.headers.get('x-kadan-cache'),'miss');
   assert.equal(loads(),1,p+' 조회 뒤에도 방금 한 수집을 다시 쓴다');
@@ -146,6 +166,31 @@ test('autopilot/repos GET은 cacheSec 안에서 기억하고 fresh는 건너뛰�
  },{now:()=>clock});
 });
 
+// listRepos는 모듈 안에서 바로 불려 바꿔 끼울 수 없다. listRepos가 부를 때마다 하는 일 둘로 센다:
+// 넘겨받는 업무 목록 읽기(WorkStore.list)와 함수 안의 첫 일인 정책 파일 확인(readPolicy의 lstatSync).
+const countListRepos=(t,home)=>{
+ const calls={works:0,policy:0},file=policyPath(home),list=WorkStore.prototype.list,lstat=fs.lstatSync;
+ t.mock.method(WorkStore.prototype,'list',function(...args){calls.works++;return list.apply(this,args);});
+ t.mock.method(fs,'lstatSync',function(target,...args){if(target===file)calls.policy++;return lstat.call(this,target,...args);});
+ return calls;
+};
+test('autopilot/repos의 listRepos 호출 횟수: 기억한 응답은 0회, 기한·fresh·저장 거절(409) 뒤에는 1회씩',async t=>{
+ let clock=0;
+ await withServer(async({base,home})=>{
+  const token=await tokenOf(base),calls=countListRepos(t,home);
+  const get=async(query='')=>{const r=await fetch(base+'/api/autopilot/repos'+query);await r.text();return r.headers.get('x-kadan-cache');};
+  assert.equal(await get(),null);assert.deepEqual(calls,{works:1,policy:1},'첫 조회');
+  clock=9_999;assert.equal(await get(),'hit');assert.deepEqual(calls,{works:1,policy:1},'cacheSec 안에는 부르지 않는다');
+  clock=10_000;assert.equal(await get(),null);assert.deepEqual(calls,{works:2,policy:2},'cacheSec가 되면 다시 부른다');
+  assert.equal(await get('?fresh=1'),null);assert.deepEqual(calls,{works:3,policy:3},'fresh는 다시 부른다');
+  assert.equal(await get(),'hit');assert.deepEqual(calls,{works:3,policy:3},'fresh 결과를 기억한다');
+  assert.equal((await post(base,'/api/autopilot/repos',{token,repo:'bad'})).status,409);
+  const before={...calls}; // 저장 시도 자신의 정책 읽기는 세지 않는다
+  assert.equal(await get(),null);
+  assert.deepEqual(calls,{works:before.works+1,policy:before.policy+1},'409 뒤에는 다시 부른다');
+ },{now:()=>clock});
+});
+
 test('POST는 성공이든 실패(403)든 비우고, 저장 뒤 GET은 새 값이다',async()=>{
  await withServer(async({base,loads})=>{
   const token=await tokenOf(base);
@@ -160,6 +205,20 @@ test('POST는 성공이든 실패(403)든 비우고, 저장 뒤 GET은 새 값�
   const after=JSON.parse(await (await fetch(base+'/api/autopilot/repos')).text());
   assert.deepEqual(after.repos.map(r=>r.github),['acme/app'],'저장 직후 조회는 새 값');
   await fetch(base+'/');assert.equal(loads(),3,'성공한 저장도 수집을 비운다');
+ });
+});
+
+test('Autopilot 정책 저장이 409로 거절돼도 응답 캐시와 공통 수집을 비운다',async()=>{
+ await withServer(async({base,loads})=>{
+  const token=await tokenOf(base);assert.equal(loads(),1);
+  await (await fetch(base+'/api/autopilot/repos')).text();
+  assert.equal((await fetch(base+'/')).headers.get('x-kadan-cache'),'hit','저장 전에는 캐시가 남아 있다');
+  assert.equal((await fetch(base+'/api/autopilot/repos')).headers.get('x-kadan-cache'),'hit');
+  const refused=await post(base,'/api/autopilot/repos',{token,repo:'bad'});
+  assert.equal(refused.status,409);await refused.text();
+  assert.equal((await fetch(base+'/')).headers.get('x-kadan-cache'),'miss','응답 캐시를 비운다');
+  assert.equal(loads(),2,'공통 수집을 비운다');
+  assert.equal((await fetch(base+'/api/autopilot/repos')).headers.get('x-kadan-cache'),null,'기억한 저장소 목록도 비운다');
  });
 });
 
