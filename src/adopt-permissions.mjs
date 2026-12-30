@@ -23,6 +23,17 @@ export function conversationFile({harness, id, cwd = process.cwd(), userHome = o
   return file;
 }
 
+// 아래 함수가 돌려주는 값 가운데 권한 값. 나머지(lastUser)는 마지막 사용자 입력이 무엇이었는지의 기록이라 권한이 아니다.
+const PERMISSION_KEYS = {claude: ['args', 'mode', 'sessionId'], codex: ['args', 'approval', 'sandbox']};
+// 빠진 권한 값이나 모르는 항목이 한쪽에라도 있으면 같다고 보지 않는다(확인하지 못한 권한으로 인수하지 않는다).
+export function samePermissions(a, b, harness) {
+  const keys = PERMISSION_KEYS[harness];
+  if (!keys) throw new Error(`권한을 비교할 수 없는 실행기: ${harness}`);
+  const known = value => keys.every(key => value?.[key] !== undefined)
+    && Object.keys(value).every(key => key === 'lastUser' || keys.includes(key));
+  return known(a) && known(b) && keys.every(key => JSON.stringify(a[key]) === JSON.stringify(b[key]));
+}
+
 export function readConversationPermissions(file, harness) {
   let mode, context, sessionId, lastUser = null;
   // Permission changes are events too; a later plan/default must override an earlier bypass.
@@ -32,7 +43,8 @@ export function readConversationPermissions(file, harness) {
     try { event = JSON.parse(line); }
     catch { throw new Error('대화 기록이 쓰이는 중이거나 손상됐습니다. 원본은 보존합니다.'); }
     if (harness === 'claude') {
-      if (['user', 'permission-mode'].includes(event.type) && event.permissionMode) {
+      // 모드 변경 사건은 값이 비어도 반영한다: 바뀐 모드를 모르는 것이므로 앞의 모드를 쓰지 않고 아래에서 거절한다.
+      if (event.type === 'permission-mode' || (event.type === 'user' && event.permissionMode)) {
         mode = event.permissionMode; sessionId = event.sessionId;
       }
       if (event.type === 'user' && (typeof event.message?.content === 'string'

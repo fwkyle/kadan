@@ -113,7 +113,7 @@ Before asking, state the effects.
 - No → go to step 6. If the user only wants a tech lead for this repository without moving a conversation, `kadan super` from the repository folder starts it, or finds the one that already runs. No window opens by default, so give the person the command `tmux -L kadan attach -t <session>` with the session name that `kadan super` prints (a newly created one is named `kadan-<folder>-슈퍼감독`).
 - Yes → from the folder where this conversation started, run **take to Kadan** (`kadan take`; the old names `kadan promote` and `kadan adopt` still work). Kadan picks the role name.
   - Claude Code: `kadan take --model <current model>`
-  - Codex: `kadan take --model <current model> --resume <conversation ID> --harness codex` (Codex conversation IDs cannot be read automatically, so get it from the user)
+  - Codex: `kadan take --model <current model>` (Kadan reads the conversation ID from `CODEX_THREAD_ID`). If Kadan stops because it cannot tell which conversation to move, add `--harness codex`. If it still does not know the ID, get it from the user and add `--resume <conversation ID>` as well.
   - Pass `--model` with the model this conversation runs on. Without it Kadan uses the default in the runner settings and stops if that default belongs to a different AI CLI.
 - After the move, give this conversation no more instructions. Follow progress on the dashboard or with `kadan attach <role>` using the role name that `kadan take` prints; with the default window setting (`none`) and on Linux nothing opens, so run the printed `tmux -L kadan attach -t <session>` command instead.
 

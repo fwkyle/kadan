@@ -148,11 +148,11 @@ test('유일한 카드의 경보 ID/책임 지문/해소 기록은 주소를 바
  assert.deepEqual(assessMissingStartReports(cards,full,observations,now,1000,{alerted}),[]);
 });
 
-test('사용자 결정 답변은 무관한 인계를 따르지 않고 실제 카드의 인계만 따른다',()=>{
+test('사용자 결정 답변은 인계한 카드와 상관없이 요청한 역할의 지금 담당이 받는다(KDN-TODO-538)',()=>{
  const f=fixture(),notices=[],store=new DecisionStore(f.home,{notify:role=>notices.push(role)});
  const request=store.request('r/c',{question:'choose',options:['a','b'],recommendation:'a',reason:'needed /r/c/result.md'},'p-슈퍼감독');
  appendLedger({kind:'handover',phase:'transferred',from:'p-슈퍼감독',to:'wrong',taskIds:['unrelated'],t:'2099-01-01T00:00:00Z'},f.home);
- store.answer(request.id,{revision:1,choice:'a'},'사람');assert.deepEqual(notices,['p-슈퍼감독']);
+ store.answer(request.id,{revision:1,choice:'a'},'사람');assert.deepEqual(notices,['wrong']);
 });
 
 test('동명 카드의 전체 주소 쓰기와 같은 역할의 두 done은 원문에서도 분리한다',()=>{

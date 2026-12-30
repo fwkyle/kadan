@@ -192,7 +192,7 @@ for (const [name, source, expected, closes] of [
     const home = tmp('accept'), role = 'memo', session = 'kadan-memo';
     const inspect = pid => ({pid: String(pid), parent: '1', started: 's', executable: '/x'});
     const floor = {alive: () => true, pid: () => '20'};
-    const permissions = {args: [], lastUser: 'u'};
+    const permissions = {args: [], approval: 'never', sandbox: {type: 'read-only'}, lastUser: 'u'};
     const transfer = prepareTransfer({home, role, session, floor, inspect, source, permissions, profile: 'solo',
       conversation: {harness: 'codex', id: 'old', cwd: '/w', file: '/old'}});
     assert.match(transfer.instruction, new RegExp(`take accept ${transfer.id} --summary`));

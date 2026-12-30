@@ -30,3 +30,23 @@ export function stdinBodyConflict({stat = () => fs.fstatSync(0), offset = stdinO
   if (position === null) return 'offset-unknown';
   return position === 0 ? 'unread-file' : null;
 }
+
+// 표준 입력 본문의 크기 상한. 우편함 보관 상한(64KiB)의 16배라 정상 우편은 걸리지 않는다.
+// 끝없는 입력을 통째로 메모리에 담지 않으려는 것이다. 넘으면 잘라 보내지 않고 거절한다.
+export const STDIN_BODY_LIMIT = 1024 * 1024;
+export function readStdinBody({fd = 0, limit = STDIN_BODY_LIMIT, read = fs.readSync} = {}) {
+  const chunks = [], chunk = Buffer.alloc(64 * 1024);
+  let size = 0;
+  for (;;) {
+    const count = read(fd, chunk, 0, chunk.length, null);
+    if (count === 0) break;
+    size += count;
+    if (size > limit) {
+      throw new Error(`표준 입력 본문이 너무 큽니다(상한 ${limit}바이트). 자르지 않고 보내지 않았습니다. ` +
+        '긴 자료는 파일로 두고 본문에 경로를 적으세요');
+    }
+    chunks.push(Buffer.from(chunk.subarray(0, count)));
+  }
+  // 한글이 조각 경계에서 깨지지 않게 다 모은 뒤 한 번만 푼다.
+  return Buffer.concat(chunks).toString('utf8');
+}

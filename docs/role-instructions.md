@@ -172,7 +172,7 @@ Why: 일반 우편마다 같은 규칙 전문이 반복 첨부되어 에이전�
 
 - 이어 연 start는 세대 경계가 아니라서(우편 세대 그대로) 압축된 대화가 규칙을 잊었을 수 있는 자리만 따로 센다. 센다: `restartOf`, `conversationMode==='resume'`, `--inherit-mail`(`inheritMail`), `restoredFrom`, `secretaryResumeSource`. 안 센다: `sameProcess`(같은 pane PID로 다시 기록된 살아 있는 세션 재사용, 새 프로세스도 대화 재로드도 없음). new·fork는 이미 새 세대라 `generation-first`다. 전문이 한 번 시도되면(`sent`면 풀리고, 실패면 `delivery-unclear`) `resumed-generation`은 끝난다. 이유 우선순위는 resumed-generation → dispatch → generation-first → 나머지 순이며 어느 쪽이든 전문이다.
 - '전달 성공'은 `keyDelivery === 'sent'`만이다. 세대는 `mail-generation.mjs`의 start 경계를 그대로 쓴다. raw 전송은 `instructions`가 없어 건너뛴다.
-- 실제 바닥은 전송 실패를 영수증이 아니라 예외로 던진다. 전문 시도가 던져지면(`not-sent`·`unknown`) 원장에 별도 kind `send-failed`(시스템 영역, `mailId` 없음, `keyDelivery`·`instructions`와 구조화된 오류 코드가 있을 때만 `reason`=그 코드(예: `KADAN_HUMAN_ACTIVE`, 오류 문장은 넣지 않음))를 남기고 원래 오류를 다시 던진다. `send`가 아니라서 발령·우편함·감시 재안내·디코 중복 방지(`findMailBySourceKeyAny`)가 전달로 보지 않는다. 그 세대의 마지막 전문 시도가 `sent`가 아니면 다음 우편은 `delivery-unclear`이고, 전문이 한 번 `sent`로 가면 풀린다. raw·요약 시도의 실패는 남기지 않으며 기록 실패가 원래 오류를 가리지 않는다. 자동 재전송은 없다. 예외는 새 역할 첫 안내(`start`·`promote`) 하나다: 본문을 넣기 전 사람 최근 입력(`KADAN_HUMAN_ACTIVE`, `not-sent`)으로 보류되면 같은 보호 시간(일반 30초·슈퍼 2분)이 지난 뒤 같은 세대에만 최대 2번 다시 보낸다(전체 대기 보호 시간 + 5초, 기다리는 동안은 바닥의 사람 입력 확인만 해 `send-failed`를 쌓지 않음, `src/start-brief.mjs` `sendBriefWithHoldRetry`).
+- 실제 바닥은 전송 실패를 영수증이 아니라 예외로 던진다. 전문 시도가 던져지면(`not-sent`·`unknown`) 원장에 별도 kind `send-failed`(시스템 영역, `mailId` 없음, `keyDelivery`·`instructions`·보낸 사람 `by`와 구조화된 오류 코드가 있을 때만 `reason`=그 코드(예: `KADAN_HUMAN_ACTIVE`, 오류 문장은 넣지 않음))를 남기고 원래 오류를 다시 던진다. `send`가 아니라서 발령·우편함·감시 재안내·디코 중복 방지(`findMailBySourceKeyAny`)가 전달로 보지 않는다. 그 세대의 마지막 전문 시도가 `sent`가 아니면 다음 우편은 `delivery-unclear`이고, 전문이 한 번 `sent`로 가면 풀린다. raw·요약 시도의 실패는 남기지 않으며 기록 실패가 원래 오류를 가리지 않는다. 자동 재전송은 없다. 예외는 새 역할 첫 안내(`start`·`promote`) 하나다: 본문을 넣기 전 사람 최근 입력(`KADAN_HUMAN_ACTIVE`, `not-sent`)으로 보류되면 같은 보호 시간(일반 30초·슈퍼 2분)이 지난 뒤 같은 세대에만 최대 2번 다시 보낸다(전체 대기 보호 시간 + 5초, 기다리는 동안은 바닥의 사람 입력 확인만 해 `send-failed`를 쌓지 않음, `src/start-brief.mjs` `sendBriefWithHoldRetry`).
 - 이 기능 전의 send 줄에는 `instructions`가 없다. 그래서 적용 뒤 각 감독의 첫 우편은 전문이다(정상).
 - `mailbox read`가 보여 주는 지침은 요약하지 않고 항상 전문이다.
 
@@ -199,7 +199,7 @@ console.table(by);"
 - 역할 지침 템플릿 밖의 본문이다. 그래서 `templateDigest`·전문/요약 판정은 그대로다(머지 때 전문 일괄 재전송 없음).
 - 원장 `preview`와 `bytes`는 머리말을 뺀 사용자 본문 기준이다. 우편함 저장 본문과 화면에 넣는 문자열에만 머리말이 들어간다.
 - 감시기 알림(`omitInstructions`)은 보낸 사람이 `watch`로 머리말이 붙는다. `--raw`는 원문 그대로라 붙지 않는다.
-- 이미 손으로 쓴 머리말과 겹쳐도 막지 않는다. 우편함 우편의 감시 알림 첫 줄은 정확히 이 머리말일 때만 떼고 읽는다(`stripMailHeader`).
+- 이미 손으로 쓴 머리말과 겹쳐도 막지 않는다. 우편함 우편을 읽어 표시·판정할 때는 우편 기록에 `header: true` 표지가 있을 때만, 저장 당시의 보낸 사람(`by`)·받는 사람(`role`)·업무(`workKey`) 값으로 머리말을 다시 만들어 본문 첫머리가 정확히 같으면 뗀다(`src/mail-header.mjs`의 `stripStoredHeader`). 지금 주소(`currentRecipient`)는 쓰지 않으며, 표지 없는 옛 편지의 손으로 쓴 머리말은 그대로 둔다.
 - 중복 방지가 본문 지문을 비교하는 곳(`recovery-report.mjs`·`adopt-notice.mjs`)은 머리말을 붙인 본문의 지문으로 비교한다.
 
 | 우편 경로 | 본문을 만드는 곳 | 머리말 |

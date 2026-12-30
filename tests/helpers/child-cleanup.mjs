@@ -19,8 +19,9 @@ export async function stopChild(child, graceMs = 500) {
 }
 
 // 환경은 표지 확인에만 쓰고 출력/예외에 담지 않는다. ps 실패는 정리 대상을 늘리지 않는다.
-// 실행기 끝 정리(run-sweep.mjs)도 같은 조회를 쓴다 — 거기서는 부하 중에도 읽히게 timeout을 늘린다.
-export function processes(pid, {timeout = 1000} = {}) {
+// 실행기 끝 정리(run-sweep.mjs)도 같은 조회를 쓴다. 상한은 부하 중에도 읽히게 5초다: 1초일 때 ps가 늦으면
+// 자식 목록이 비어, 파일 상한에 걸린 시험의 자식을 알리지도 끄지도 못했다(2026-12-31, ps를 1.3초 늦춰 재현).
+export function processes(pid, {timeout = 5000} = {}) {
   const args = pid ? ['eww', '-p', String(pid)] : ['axeww'];
   const result = spawnSync('ps', [...args, '-o', 'pid=,lstart=,command='], {
     encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024,

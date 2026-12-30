@@ -5,6 +5,7 @@ import {readLedgerState} from './ledger-domains.mjs';
 import {corruptLedger,readLinkedLedgerRows} from './operations-flow-ledger.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
 import {taskIdentity} from './task-identity.mjs';
+import {reportFloor} from './card-center.mjs';
 import {workEntries,effectiveCardRole,cardHandovers,changedSinceReport,withEffectiveOwner} from './handover-state.mjs';
 import {listFactsOf,listFactsFromHistory} from './card-list-facts.mjs';
 import {workFactsOf} from './work-list-facts.mjs';
@@ -408,12 +409,16 @@ function executionModel(home,link,cardHeads,records,sharedIdentity=null,historie
   // 목록은 업무마다 한 번 모은 집합을 본다. 집합이 없는 호출(상세·시험)은 예전처럼 직접 훑는다.
   const ambiguous=records?.ambiguousIds?records.ambiguousIds.has(card.id)
    :records?.events.some(e=>identity.resolve(e.taskId,e.executionKey).state==='ambiguous'&&e.taskId===card.id)??false;
-  const runs=new Map(),sent=new Map(),seen=new Set();
+  // floors: 착수·대기 보고를 인정하기 시작하는 시각. 보충 글은 sent(마지막 전달)만 옮기고 착수는 그대로 둔다(card-center.mjs reportFloor).
+  const runs=new Map(),sent=new Map(),floors=new Map(),seen=new Set();
   const ordered=records?(records.ordered??[...records.events,...records.handovers].sort((a,b)=>a.seq-b.seq)):[];
   const own=records?.byExecution?.get(card.key)??(records?.byExecution?[]:
    workEntries(ordered,identity).filter(e=>e.taskConnection?.state==='resolved'&&e.executionKey===card.key&&e.role));
   if(records&&!ambiguous)for(const e of own){
-   if(e.kind==='send'&&classifyLedgerEntry(e).dispatch){runs.set(e.role,null);sent.set(e.role,e.t);}
+   if(e.kind==='send'&&classifyLedgerEntry(e).dispatch){
+    runs.set(e.role,null);sent.set(e.role,e.t);
+    floors.set(e.role,Date.parse(e.t)>0?reportFloor({sentAt:e.t,startReportAt:e.startReportAt}):NaN);
+   }
    else if(e.kind==='done'&&!seen.has(e.role)){seen.add(e.role);runs.set(e.role,e);}
   }
   const signals=[...runs.values()].filter(Boolean).map(e=>({ref:ref(e),role:e.role,by:e.by||null,result:e.result,at:e.t||null}));
@@ -427,7 +432,7 @@ function executionModel(home,link,cardHeads,records,sharedIdentity=null,historie
    runs:registered&&registered.role!==card.role
     ?[{handovers:cardHandovers({key:card.key,role:registered.role,at:result?.at},ordered,identity)}]:[]});
   const sameRun=result&&sentAt&&elapsed(sentAt,result.at)!==null&&!changedAfterResult&&!(transition&&['draft','ready','assigned'].includes(card.status)&&Date.parse(transition.at)>Date.parse(result.at));
-  const active=reportState==='unreported'&&card.status==='assigned'&&card.activityRole===role&&sent.has(role)&&elapsed(sent.get(role),card.activityAt)!==null;
+  const active=reportState==='unreported'&&card.status==='assigned'&&card.activityRole===role&&Date.parse(card.activityAt)>=floors.get(role);
   return {...base,...fields(card,['title','role','status','id','revision','at','nextAction','resolutionOwner','activityAt']),role,ambiguous,signals,reportState,sentAt,completedAt,
    quality:sameRun?result.outcome:null,resultAt:sameRun?result.at:null,
    running:active&&card.activity==='running',waiting:active&&card.activity==='waiting',

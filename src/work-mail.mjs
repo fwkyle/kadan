@@ -22,7 +22,7 @@ export function inferDispatchTask(home,{executionKey,role,replyTo,expectReply,en
 }
 
 // --execution으로 추론한 발령이 이미 착수(running·waiting 보고)한 실행에 보낸 보충 글이면 그 착수 보고 시각, 아니면 null.
-// 발령으로는 그대로 적되(대기 중 감시 재개 등은 유지), 이 시각을 함께 남겨 감시기가 앞선 착수 보고를 무시하지 않게 한다(KDN-TODO-319).
+// 발령으로는 그대로 적되(대기 표시는 명시 재발령만 푼다), 이 시각을 함께 남겨 감시기가 앞선 착수 보고를 무시하지 않게 한다(KDN-TODO-319).
 // 실제로 다시 맡긴 경우는 null이다: 보고 뒤의 명시 재발령(--task), 새 세대, 다시 배정·담당 변경·새 라운드.
 // 카드 이력은 착수 보고가 있을 때 그 카드 한 장만 읽는다.
 export function startReportBefore(home,{executionKey,role,taskId,entries,snapshot}={}){

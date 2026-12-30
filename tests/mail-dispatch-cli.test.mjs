@@ -162,7 +162,11 @@ for (const backend of ['sqlite']) {
       f.run('send', 'worker', '--execution', card.key, '기존 발령');
       assert.equal(sends().at(-1).taskId, card.id);
       assert.equal(sends().at(-1).startReportAt, f.store.get(card.key).activityAt, '이미 착수한 실행의 보고 시각을 함께 적는다');
-      assert.ok(buildWatchScope(f.store.list(), readLedger(f.home)).sessions.has('kadan-worker'));
+      const watched = () => buildWatchScope(f.store.list(), readLedger(f.home)).sessions.has('kadan-worker');
+      assert.equal(watched(), false, '보충 글은 대기 표시를 풀지 않는다(KDN-TODO-1153)');
+      f.run('dispatch', 'worker', '--task', card.key, '명시 재발령');
+      assert.equal(sends().at(-1).startReportAt, undefined);
+      assert.equal(watched(), true, '명시 재발령은 감시를 되살린다');
     } finally {
       spawnSync('tmux', ['-L', f.socket, 'kill-session', '-t', 'kadan-worker'], {env: f.env});
     }

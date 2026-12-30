@@ -65,3 +65,15 @@ test('Codex file lookup uses exact ID and cwd, never the latest unrelated conver
   assert.throws(() => conversationFile({harness: 'codex', id: 'abc', cwd: '/wrong', codexHome: root}), /시작 폴더/);
   assert.throws(() => conversationFile({harness: 'codex', id: 'unknown', cwd: '/project', codexHome: root}), /하나로/);
 });
+
+// 1라운드 검수 2639d641-2: 모드가 바뀌었다는 사건에 값이 없으면 지금 모드를 모르는 것이다. 앞의 모드를 그대로 쓰지 않는다.
+test('KDN-TODO-290: 값 없는 permission-mode 사건이 마지막이면 앞의 모드를 쓰지 않고 거절한다', () => {
+  const change = extra => ({type: 'permission-mode', sessionId: 'source', ...extra});
+  for (const extra of [{}, {permissionMode: null}, {permissionMode: ''}])
+    assert.throws(() => readConversationPermissions(transcript([user('bypassPermissions'), change(extra)]), 'claude'), /권한 모드/, JSON.stringify(extra));
+  // 그 뒤에 값이 있는 사건이 오면 그 값이 지금 모드다.
+  assert.equal(readConversationPermissions(transcript([user('bypassPermissions'), change({}), change({permissionMode: 'plan'})]), 'claude').mode, 'plan');
+  // user 사건(도구 결과 등)에 모드 칸이 없는 것은 평소 기록이라 앞의 모드를 유지한다.
+  const tool = {type: 'user', uuid: 'tool', message: {content: [{type: 'tool_result', content: 'ok'}]}};
+  assert.equal(readConversationPermissions(transcript([user('plan'), tool]), 'claude').mode, 'plan');
+});

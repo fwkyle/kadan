@@ -13,7 +13,7 @@ export function startAdoptMonitor(home, id) {
     const child = spawn(process.execPath, [self, home, id], {
       detached: true, stdio: ['ignore', log, log], env: process.env,
     });
-    child.on('error', () => console.error('인수 확인 대기 실행 실패. adopt status로 확인하세요.'));
+    child.on('error', () => console.error(`인수 확인 대기 실행 실패. kadan take status ${id} 로 확인하세요.`));
     child.unref();
   } finally { fs.closeSync(log); }
 }

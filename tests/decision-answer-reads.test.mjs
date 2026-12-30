@@ -36,33 +36,34 @@ function fixture({chat = false} = {}) {
 const wholeRead = f => effectiveCardRole({key: f.d.card, role: f.d.requestedBy, id: 'a', at: f.d.at},
   readLedger(f.home), new CardStore(f.home).list());
 
+// 셋째 값: 카드의 인계만 따르던 예전 계산의 답. 지금은 카드 결정도 요청한 역할의 인계를 따른다(KDN-TODO-538).
 const recipients = {
   '인계 없음': [() => {}, SUPER],
   '정식 주소로 넘김': [f => f.say(f.handover(SUPER, NEXT, ['repo/a'])), NEXT],
   '짧은 ID로 넘김': [f => f.say(f.handover(SUPER, NEXT, ['a'])), NEXT],
-  '다른 저장소에도 있는 짧은 ID': [f => { f.card('other', 'a'); f.say(f.handover(SUPER, NEXT, ['a'])); }, SUPER],
+  '다른 저장소에도 있는 짧은 ID': [f => { f.card('other', 'a'); f.say(f.handover(SUPER, NEXT, ['a'])); }, NEXT, SUPER],
   '두 번 이어 넘김': [f => {
     f.say(f.handover(SUPER, NEXT, ['repo/a'])); f.say(f.handover(NEXT, THIRD, ['repo/a'], {t: after(f.d, 120)}));
   }, THIRD],
   '과거 원문에 적힌 인계': [f => appendStream(f.home, LEGACY, f.handover(SUPER, NEXT, ['repo/a'])), NEXT],
   '묻기 전에 끝난 인계': [f => f.say(f.handover(SUPER, NEXT, ['repo/a'], {t: after(f.d, -60)})), SUPER],
   '확정되지 않은 인계': [f => f.say(f.handover(SUPER, NEXT, ['repo/a'], {phase: 'prepared'})), SUPER],
-  '다른 카드의 인계': [f => f.say(f.handover(SUPER, NEXT, ['other/b'])), SUPER],
+  '다른 카드의 인계': [f => f.say(f.handover(SUPER, NEXT, ['other/b'])), NEXT, SUPER],
   '문자열이 아닌 주소가 섞인 인계': [f => f.say(f.handover(SUPER, NEXT, [42, 'repo/a'])), NEXT],
 };
-for (const [name, [build, expected]] of Object.entries(recipients)) {
+for (const [name, [build, expected, byCard = expected]] of Object.entries(recipients)) {
   test(`답을 받을 역할은 원장 전체를 읽던 때와 같다 — ${name}`, () => {
     const f = fixture();
     build(f);
-    assert.equal(wholeRead(f), expected);
+    assert.equal(wholeRead(f), byCard);
     assert.deepEqual(f.answer().delivery, {status: 'sent', role: expected});
     assert.deepEqual(f.calls, [expected]);
   });
 }
-test('채팅 질문의 답은 인계와 상관없이 물은 역할이 받는다', () => {
+test('채팅 질문의 답은 물은 역할의 지금 담당이 받는다(KDN-TODO-538)', () => {
   const f = fixture({chat: true});
   f.say(f.handover(SUPER, NEXT, ['repo/a']));
-  assert.deepEqual(f.answer().delivery, {status: 'sent', role: SUPER});
+  assert.deepEqual(f.answer().delivery, {status: 'sent', role: NEXT});
 });
 
 test('받는 역할은 인계 기록과 카드 주소만 읽어 찾는다', t => {

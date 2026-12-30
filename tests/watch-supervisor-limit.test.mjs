@@ -16,6 +16,8 @@ import {isClaudeTitleRule, claudeLimitLine, claudeLimitFooter} from '../src/clau
 import {SupervisorHealth, SUPERVISOR_CHECK_MS, SUPERVISOR_ERROR_MS, MAX_LIMIT_CARRY_CYCLES, assessSupervisorLimits} from '../src/watch-supervisor-health.mjs';
 import {buildSupervisorScope} from '../src/watch-scope.mjs';
 import {clockTime, formatAlertBody, seedAlertState} from '../src/watch-alert-body.mjs';
+import {classifyScreen} from '../src/watch-stopped-judge.mjs';
+import {screenDisconnects} from '../src/watch.mjs';
 import {accountSwitchDialog, choiceDialog, dialogSample, normalPromptAtEnd} from '../src/choice-dialog.mjs';
 import {autoCopyAccount} from '../src/account-copy.mjs';
 import {ledgerHome} from '../src/ledger.mjs';
@@ -1065,4 +1067,23 @@ test('6라운드 회귀(2542118b-1·27eb947f-1): 비제외 hardUnreadable(예외
   const afterUnknown = rAfterOpen.records.filter(e => e.kind === 'alert' && e.alertKind === '모름' && e.role === 'qa-boss');
   assert.deepEqual(afterUnknown.map(e => [e.minute, Boolean(e.resolved)]), [[3, false], [7, true]], '이미 모름 열린 뒤 예외·빈 화면 연속에도 중간 해제 없이 7분 해소');
   assert.equal(rAfterOpen.sent.filter(s => s.role === 'qa-top').length, 2, '이미 모름 열린 뒤 예외: 상위 통지 2통(한도 1 + 모름 1)');
+});
+
+// ---- 검수 74a82ac8-1: 로그인 만료 줄이 같이 보여도 감독의 활성 한도 바닥글을 놓치지 않는다 ----
+test('로그인 만료 줄 + 활성 한도 바닥글: 감독·슈퍼감독은 한도 1건, 작업자는 끊김 1건, stopped는 login이다', () => {
+  const box = ['', RULE, '❯ ', RULE], footer = ['  ⚠ Usage limit reached · limit resets 4pm', '  Continuing automatically at 4pm · Esc to cancel'];
+  const limits = (role, screen) => assessSupervisorLimits(new Set([`kadan-${role}`]),
+    new Map([[`kadan-${role}`, {role, alive: true, pid: 1, expectedPid: 1, screen}]]));
+  for (const mark of ['', '⏺', '●', '∷']) {
+    const expired = mark ? `${mark} Login expired · Please run /login` : '';
+    const screen = ['❯ 계속', '', expired, ...box, ...footer].join('\n');
+    for (const role of ['qa-boss', 'qa-top'])
+      assert.deepEqual(limits(role, screen).map(a => [a.kind, a.line]), [['한도', footer[0].trim()]], `${role} ${mark}`);
+    assert.deepEqual([...screenDisconnects(screen).values()], [expired || footer[0].trim()], `작업자 ${mark}`);
+    assert.equal(classifyScreen(screen)?.reason, mark ? 'login' : 'usage-limit', `stopped ${mark}`);
+    if (!mark) continue;
+    // 바닥글이 없거나 한도가 풀려 다시 일하는 화면은 감독 한도가 아니다.
+    assert.deepEqual(limits('qa-boss', ['❯ 계속', '', expired, ...box].join('\n')), [], `바닥글 없음 ${mark}`);
+    assert.deepEqual(limits('qa-boss', ['❯ 계속', '', expired, '', '✻ Cogitating… (12s · esc to interrupt)', ...box, ...footer].join('\n')), [], `일하는 중 ${mark}`);
+  }
 });

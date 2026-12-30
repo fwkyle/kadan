@@ -120,7 +120,9 @@ test('인계된 업무는 이어받은 감독으로 센다', () => {
   const heir = mail({...scenario, argv: ['lh-감독2', '새 일']});
   assert.match(heir.stderr.at(-1), /받는 감독 lh-감독2: 진행 중 업무 3건/);
   const old = mail({...scenario, argv: ['lh-감독', '새 일']});
-  assert.match(old.stderr.at(-1), /받는 감독 lh-감독: 진행 중 업무 0건 · 보류 0건/);
+  // 인계가 끝난 옛 이름 앞 새 우편은 보내지 않으므로 안내도 없다(KDN-TODO-538).
+  assert.equal(old.status, 1);
+  assert.ok(!old.stderr.some(line => HINT.test(line)), old.stderr.join('\n'));
 });
 
 test('최근 12시간 새 우편 수: 슈퍼가 맡긴 새 우편만 세고 답장·발령·알림·작업자 통지·12시간 넘은 것은 뺀다', () => {

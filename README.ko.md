@@ -52,10 +52,10 @@ kadan super --as codex:<모델> --reason "코덱스 리드 시험"
 ### 2. `kadan take` — 새 IDE로 갈아타지 않고, 하던 대화를 그대로 넘기기
 
 ```bash
-# Claude Code·agy 안에서는 대화 ID를 자동으로 읽습니다
+# Claude Code·Codex·agy 안에서는 대화 ID를 자동으로 읽습니다
 kadan take
 
-# Codex·OmO는 대화 ID를 함께 적습니다
+# OmO이거나 어느 대화인지 몰라 멈추면 대화 ID를 함께 적습니다(--harness claude|codex|agy|omo)
 kadan take --model <모델> --resume <대화ID> --harness codex
 ```
 
