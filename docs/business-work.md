@@ -138,9 +138,9 @@ kadan work execute 저장소/work-product-photos \
   --note '전체 업무 안의 생성 실행'
 ```
 
-`execute --assign`은 실행 등록 → 배정 → plan → (`--dispatch`면) 전송 순서로 저장한다. 등록 뒤에 실패하면(예: `database is locked`) 같은 명령을 다시 치지 않는다. 실행이 하나 더 생긴다. 출력의 마지막 줄이 무엇이 남았는지(초안인지 `assigned`인지)와 이어 갈 명령 한 줄을 알려 준다. `--dispatch`를 함께 줬으면 그 줄의 `<지시>`만 채워 친다.
+`execute --assign`은 실행 등록 → 배정 → plan → (`--dispatch`면) 전송 순서로 저장한다. 등록 뒤에 실패하면(예: `database is locked`) 같은 명령을 다시 치지 않는다. 실행이 하나 더 생긴다. 출력의 마지막 줄이 무엇이 남았는지(초안인지 `assigned`인지)와 이어 갈 명령 한 줄을 알려 준다. `--dispatch`를 함께 줬으면 그 줄의 `<지시>`를 채워 친다(`--allow-old-runner`가 들어 있으면 `<이유>`도).
 
-업무를 잠시 멈출 때는 `kadan work update <키> --revision N --status hold --note <이유>`, 다시 진행할 때는 `--status open`이다. `update --status`는 이 둘만 받는다(끝내기는 `complete`·`cancel`). 정해진 시각까지만 기다리면 보류 대신 [`--wait-until`](#대기-시각---wait-until)을 쓴다.
+업무를 잠시 멈출 때는 `kadan work update <키> --revision N --status hold --note <이유>`, 다시 진행할 때는 `--status open`이다. `update --status`는 이 둘만 받는다(끝내기는 `complete`·`cancel`). 24시간 안의 정해진 시각까지만 기다리면 보류 대신 [`--wait-until`](#대기-시각---wait-until)을 쓴다.
 
 특정 프리셋으로 돌릴 업무는 `create`나 `update`에 `--preset <프리셋>`을 적는다(`runner-settings.json`에 없는 프리셋이나 빈 값은 종료 코드 2로 거절, `work update ... --preset ""`은 지정 비우기). 지정된 업무의 역할은 `kadan start ... --work <업무키>`(또는 `--preset <프리셋>`)로 그 프리셋 값으로 띄우며 발령 검사(`runnerGuard`)도 그 프리셋을 기준으로 본다([업무별 프리셋 지정](runner-settings.md#업무별-프리셋-지정)).
 

@@ -44,7 +44,10 @@ const next = error => lastLine(error).split('이어가기: ')[1];
 test('다른 쓰기가 잠금을 쥐어 배정이 database is locked로 실패하면 초안과 이어 갈 한 줄을 알리고, 그 줄로 배정이 끝난다', t => {
   const f = fixture(t), {update} = CardStore.prototype, wait = process.env.KADAN_BUSY_TIMEOUT_MS;
   process.env.KADAN_BUSY_TIMEOUT_MS = '50';
-  t.after(() => { if (wait === undefined) delete process.env.KADAN_BUSY_TIMEOUT_MS; else process.env.KADAN_BUSY_TIMEOUT_MS = wait; });
+  t.after(() => {
+    if (wait === undefined) delete process.env.KADAN_BUSY_TIMEOUT_MS;
+    else process.env.KADAN_BUSY_TIMEOUT_MS = wait;
+  });
   t.mock.method(CardStore.prototype, 'update', function (...args) {
     const other = openDatabase(f.home);
     other.exec('BEGIN IMMEDIATE');
@@ -64,8 +67,8 @@ test('다른 쓰기가 잠금을 쥐어 배정이 database is locked로 실패�
   assert.equal(f.cards.list().length, 1, '실행이 늘지 않는다');
   // 한 번에 성공한 배정과 같은 칸이 남는다(줄바꿈·따옴표가 든 범위도 글자 그대로).
   const resumed = f.cards.get(draft.key), {out} = f.execute();
-  const fields = c => ['status', 'scope', 'board', 'role', 'rallyId', 'rallyTitle', 'rallyRound', 'rallyStep', 'note', 'by', 'revision']
-    .map(k => c[k]);
+  const fields = c => ['status', 'scope', 'board', 'role', 'rallyId', 'rallyTitle', 'rallyRound', 'rallyStep',
+    'note', 'by', 'revision'].map(k => c[k]);
   assert.deepEqual(fields(resumed), fields(out.card));
   assert.equal(resumed.scope, SCOPE);
   assert.equal(f.plans(draft.key), 1);
