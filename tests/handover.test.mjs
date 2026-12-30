@@ -376,3 +376,39 @@ test('인계 잠금 해제: 정상·오류 경로 모두 .released-* 빈 폴더�
  f.h.locked(()=>fs.writeFileSync(path.join(dir,'.lock','note'),'증거'));
  assert.equal(left().filter(name=>fs.existsSync(path.join(dir,name,'note'))).length,1);
 });
+
+// ---- 직접 kadan swap(--cmd·--existing 생략)은 선임 명령의 대화 지정을 떼고 넘긴다(KDN-TODO-876) ----
+const CONV='0197aaaa-1111-4222-8333-444455556666';
+const withCmd=cmd=>{const f=fixture();f.rows[0].cmd=cmd;return f;};
+for(const [name,cmd,want] of [
+ ['claude resume',`claude --resume ${CONV} --model m-1 --permission-mode plan`,'claude --model m-1 --permission-mode plan'],
+ ['claude fork',`claude --resume ${CONV} --fork-session --model m-1`,'claude --model m-1'],
+ ['codex resume',`codex resume ${CONV} --model m-1`,'codex --model m-1'],
+ ['codex fork',`codex fork ${CONV} --model m-1`,'codex --model m-1'],
+ ['환경 변수 앞붙임',`KT_DIR='/a b' claude --resume ${CONV} --model m-1`,"KT_DIR='/a b' claude --model m-1"],
+ ['대화 지정 없음','claude --model m-1','claude --model m-1'],
+ ['대화 지정 없는 셸 결합','stty -echo; exec cat','stty -echo; exec cat'],
+]) test(`swap 후임 명령: ${name}`,()=>{
+ const f=withCmd(cmd),s=f.begin();
+ assert.equal(s.command,want);
+ assert.equal(f.rows.findLast(e=>e.kind==='start'&&e.role===f.to).cmd,want,'후임을 띄우는 명령도 같다');
+});
+test('swap 후임 명령: 살아 있는 선임에 start를 다시 쳐도 띄운 명령에서 대화 지정을 뗀다',()=>{
+ const f=withCmd(`claude --resume ${CONV} --model m-1`);
+ f.rows.push({kind:'start',role:f.from,session:`kadan-${f.from}`,panePid:10,floor:'tmux',cwd:f.home,reused:true});
+ assert.equal(f.begin().command,'claude --model m-1');
+});
+test('swap 후임 명령: 대화 지정을 떼지 못하면 기존 문구로 거절하고 원장·상태 파일·선임·관계표를 건드리지 않는다',()=>{
+ for(const cmd of [`cd /w && claude --resume ${CONV} --model m-1`,'codex resume --last --model m-1','omo --fork --model p/m-1']){
+  const f=withCmd(cmd),rows=structuredClone(f.rows),table=fs.readFileSync(f.hierarchy,'utf8');
+  assert.throws(f.begin,e=>/^선임 실행 명령의 대화 지정을 떼지 못했다\(/.test(e.message)&&e.exitCode===2,cmd);
+  assert.deepEqual(f.rows,rows,cmd);
+  assert.deepEqual(fs.readdirSync(path.join(f.home,'handovers')),[],cmd);
+  assert.deepEqual([f.stops.length,f.sends.length,f.live.has('kadan-p-감독-2')],[0,0,false],cmd);
+  assert.equal(fs.readFileSync(f.hierarchy,'utf8'),table,cmd);
+ }
+});
+test('swap 후임 명령: --cmd를 주면 대화 지정이 있어도 준 그대로 쓴다',()=>{
+ const f=withCmd('cd /w && claude --continue'),cmd=`claude --resume ${CONV} --model m-2`;
+ assert.equal(f.h.begin(f.from,{to:f.to,cmd,hierarchy:f.statePath,context:f.context,atBoundary:true}).command,cmd);
+});

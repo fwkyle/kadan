@@ -4,6 +4,7 @@
 // 새 start가 붙어 길이가 같아지면 새 start를 건너뛰어 진짜 죽음을 숨긴다(검수 exec-62bf4611). 넘어온 배열에서 매번 뒤에서 찾는다.
 // 비용: 죽은 세션이 범위에 있을 때만 부르고, 그 세션의 마지막 수명 사건까지의 거리만큼 훑는다(원장이 10배면 그 거리가 10배까지).
 // 판정식은 하나다: 감시(아래 intendedStop)·대시보드 지도(cli-tree.mjs buildTree)·세션 없는 역할의 stop 기록(role-stop.mjs)이 같이 쓴다.
+import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {watchLedgerFold} from './watch-ledger-handle.mjs';
 
@@ -16,6 +17,8 @@ export const isSleepStop = e => isIntendedStop(e) && e.sleep === true;
 // ---- 세대 규칙(이 파일 한 곳에만 둔다. role-conversation.mjs는 launchStart를 다시 내보낸다) ----
 // 세대 지문: start 원문 전체의 sha256. restartOf·reopenOf가 이 값으로 앞 세대를 가리킨다. 바닥을 부르지 않는 이 파일에 둔다.
 export const startDigest = entry => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
+// 역할별 복원 잠금(재시작·깨우기·재우기·복원이 세션을 끄고 띄우는 동안 쥔다)의 경로. 조회하는 쪽도 쓰므로 폴더를 만들지 않는다.
+export const recoveryLockFile = (home, session) => path.join(home, 'recovery', `role-${startDigest(session)}.lock`);
 export const startPid = entry => entry?.panePid ?? entry?.rottiePid;
 // 실행 명령이 있는 start는 언제나 새로 띄운 것이다. 살아 있는 세션을 다시 연 start에는 명령이 없다(commands/start.mjs).
 export function hasLaunchCmd(entry) {

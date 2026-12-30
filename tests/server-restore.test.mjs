@@ -632,3 +632,146 @@ test('앞붙임 환경 변수: 띄우는 명령에만 싣고 알림·원장의 �
     assert.match(event.results.find(each => each.role === 'test-super').manual, /--cmd 'claude --resume/, '앞붙임 없는 안내는 그대로');
   }
 });
+
+// ---- 앞붙임 CLAUDE_CONFIG_DIR 아래 대화 폴더(KDN-TODO-1110) ----
+// 합성 폴더만 쓴다. 값(폴더 이름 KTSECRET)은 단언 실패 글에도 싣지 않는다.
+const NONE = '역할 표시가 있는 Claude 대화 없음', MANY = 'Claude 일치 대화 둘 이상';
+function configFixture() {
+  const f = fixture(), root = path.dirname(f.home), dir = path.join(root, 'KTSECRET dir');
+  const slug = f.cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  fs.mkdirSync(dir);
+  const put = (projects, id, role = 'test-lead') => {
+    fs.mkdirSync(path.join(projects, slug), {recursive: true});
+    const file = path.join(projects, slug, `${id}.jsonl`);
+    fs.writeFileSync(file, JSON.stringify({message: `수신 역할: ${role}; 안내`}) + '\n');
+    fs.utimesSync(file, (NOW - 1000) / 1000, (NOW - 1000) / 1000);
+  };
+  const run = (value = dir, more = {}) => restoreCommand({...f.options, ...more,
+    start: f.start('test-lead', 'conductor', {cmd: `CLAUDE_CONFIG_DIR='${value}' claude --model test`})});
+  // 거절: 정해진 문구뿐이고 값이 없다.
+  const refuses = (reason, value, label, more) => assert.throws(() => run(value, more),
+    error => error.message === reason && !JSON.stringify([error.message, error.stack]).includes('KTSECRET'), label);
+  return {...f, root, dir, slug, put, run, refuses, custom: path.join(dir, 'projects')};
+}
+
+test('CLAUDE_CONFIG_DIR: 그 폴더에만 있는 대화를 찾아 같은 앞붙임으로 잇는다(기본 폴더 유무와 상관없이)', () => {
+  for (const withDefault of [false, true]) {
+    const f = configFixture();
+    f.put(f.custom, ID);
+    if (withDefault) f.put(f.projectsDir, OTHER, '다른-역할');
+    const found = f.run();
+    assert.ok(found.command === `CLAUDE_CONFIG_DIR='${f.dir}' claude --resume ${ID} --model test`, `명령 ${withDefault}`);
+    assert.equal('transcript' in found, false, '대화 파일 경로에는 값이 들어 있어 돌려주지 않는다');
+  }
+});
+
+test('CLAUDE_CONFIG_DIR: 기본 폴더에만 있으면 전처럼 잇고, 두 폴더에 하나씩이면 둘 이상으로 거절한다', () => {
+  const f = configFixture();
+  f.put(f.projectsDir, ID);
+  assert.ok(f.run().command.includes(`--resume ${ID} `), 'projects가 없는 폴더');
+  fs.mkdirSync(f.custom);
+  assert.ok(f.run().command.includes(`--resume ${ID} `), '빈 projects');
+  f.put(f.custom, OTHER);
+  f.refuses(MANY, f.dir, '다른 ID');
+  const same = configFixture();
+  same.put(same.projectsDir, ID); same.put(same.custom, ID);
+  same.refuses(MANY, same.dir, '같은 ID라도 다른 파일이면 어느 것인지 모른다');
+});
+
+test('CLAUDE_CONFIG_DIR: 기본 대화 폴더와 같은 실제 폴더면 한 번만 센다(위쪽 경로가 링크여도)', () => {
+  const f = configFixture();
+  f.put(f.projectsDir, ID);
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'server-restore-up-')), up = path.join(outer, 'KTSECRET-up');
+  fs.symlinkSync(path.dirname(f.root), up); // /tmp ↔ /private/tmp 꼴: 값 폴더 자체는 링크가 아니다
+  for (const value of [f.root, `${f.root}/`, path.join(up, path.basename(f.root))]) {
+    const found = f.run(value);
+    assert.ok(found.command.includes(`--resume ${ID} `));
+    assert.equal('transcript' in found, false);
+  }
+});
+
+// 검수 6f9b9c5d-2: 기본 폴더와 같은 곳인지 먼저 보면 링크·소유자 확인을 건너뛴다.
+test('CLAUDE_CONFIG_DIR: 기본 대화 폴더로 가는 링크·타인 소유 폴더도 거절한다', () => {
+  const f = configFixture(), link = path.join(f.root, 'KTSECRET-link'), other = {uid: process.getuid() + 1};
+  f.put(f.projectsDir, ID);
+  fs.symlinkSync(f.root, link); // <링크>/projects = 기본 projectsDir
+  fs.symlinkSync(f.projectsDir, f.custom);
+  f.refuses(NONE, link, '값 폴더가 링크');
+  f.refuses(NONE, f.dir, 'projects가 링크');
+  f.refuses(NONE, f.root, '실제 폴더지만 타인 소유', other);
+  f.refuses(NONE, link, '링크이고 타인 소유', other);
+});
+
+// 검수 6f9b9c5d-1: 경로 끝에 /나 /.이 붙으면 lstat이 링크를 따라간다.
+test('CLAUDE_CONFIG_DIR: 끝 슬래시·점 조각으로 링크 확인을 비켜 가지 못하고, 실제 폴더의 끝·겹친 슬래시는 그대로 읽는다', () => {
+  const f = configFixture(), link = path.join(f.root, 'KTSECRET-link');
+  f.put(f.custom, ID);
+  fs.symlinkSync(f.dir, link);
+  for (const tail of ['', '/', '//', '/.', '/./', '/projects/..', '/../KTSECRET-link/'])
+    f.refuses(NONE, link + tail, `링크 ${tail}`);
+  for (const tail of ['/.', '/projects/..']) f.refuses(NONE, f.dir + tail, `실제 폴더 ${tail}`);
+  f.refuses(NONE, '/', '루트');
+  for (const value of [`${f.dir}/`, `${f.dir}//`, f.dir.replace('/KTSECRET', '//KTSECRET')])
+    assert.ok(f.run(value).command.includes(`--resume ${ID} `), '실제 폴더');
+});
+
+test('CLAUDE_CONFIG_DIR: 조건에 안 맞는 폴더는 기본 폴더에 맞는 대화가 있어도 기존 문구로 거절한다', () => {
+  const f = configFixture();
+  f.put(f.projectsDir, OTHER); f.put(f.custom, ID);
+  const file = path.join(f.root, 'KTSECRET-file'), link = path.join(f.root, 'KTSECRET-link');
+  fs.writeFileSync(file, ''); fs.symlinkSync(f.dir, link);
+  for (const [label, value] of Object.entries({'상대 경로': path.relative(process.cwd(), f.dir), 물결표: '~/KTSECRET', '빈 값': '',
+    없음: path.join(f.root, 'KTSECRET-none'), 파일: file, '파일 아래': path.join(file, 'x'), '다른 폴더로 가는 링크': link}))
+    f.refuses(NONE, value, label);
+  f.refuses(NONE, f.dir, '타인 소유', {uid: process.getuid() + 1});
+  for (const level of ['projects', 'slug']) { // 안쪽 폴더가 다른 곳으로 가는 링크
+    const g = configFixture(), away = path.join(g.root, 'away');
+    g.put(g.projectsDir, OTHER); g.put(away, ID);
+    if (level === 'projects') fs.symlinkSync(away, g.custom);
+    else { fs.mkdirSync(g.custom); fs.symlinkSync(path.join(away, g.slug), path.join(g.custom, g.slug)); }
+    g.refuses(NONE, g.dir, level);
+  }
+});
+
+test('CLAUDE_CONFIG_DIR: 셸처럼 뒤에 적은 값이 이기고, 명시 ID·codex 명령은 폴더를 보지 않는다', () => {
+  const f = configFixture();
+  f.put(f.custom, ID);
+  const at = cmd => restoreCommand({...f.options, start: f.start('test-lead', 'conductor', {cmd})}).command;
+  assert.ok(at(`CLAUDE_CONFIG_DIR=/none CLAUDE_CONFIG_DIR='${f.dir}' claude --model test`).includes(`--resume ${ID} `));
+  assert.ok(at(`CLAUDE_CONFIG_DIR=none claude --resume ${OTHER} --model test`).includes(`--resume ${OTHER} `));
+  assert.ok(at(`CLAUDE_CONFIG_DIR=none codex resume ${OTHER} --model test`).includes(`resume ${OTHER} `));
+});
+
+test('CLAUDE_CONFIG_DIR: 그 폴더의 파일을 읽지 못해도 오류 글에 경로가 없다', () => {
+  const f = configFixture();
+  f.put(f.custom, ID);
+  fs.chmodSync(path.join(f.custom, f.slug, `${ID}.jsonl`), 0);
+  f.refuses('Claude 대화 폴더 조회 실패', f.dir, '대화 파일 권한 없음');
+});
+
+test('CLAUDE_CONFIG_DIR 값은 알림·원장·우편·상태 파일·결과 어디에도 없다', () => {
+  for (const [label, value, prepare] of [
+    ['복원', null, f => f.put(f.custom, ID)],
+    ['시작 실패', null, f => { f.put(f.custom, ID); f.ops.startRole = () => { throw new Error('fixture'); }; }],
+    ['둘 이상', null, f => { f.put(f.custom, ID); f.put(f.projectsDir, OTHER); }],
+    ['없는 폴더', '/none/KTSECRET', () => {}],
+    ['읽을 수 없는 폴더', null, f => { f.put(f.custom, ID); fs.chmodSync(path.join(f.custom, f.slug), 0); }],
+    ['읽을 수 없는 대화 파일', null, f => { f.put(f.custom, ID); fs.chmodSync(path.join(f.custom, f.slug, `${ID}.jsonl`), 0); }],
+    ['값이 기본 폴더의 위', 'root', f => f.put(f.projectsDir, ID)],
+  ]) {
+    const f = configFixture();
+    prepare(f);
+    f.entries[1] = f.start('test-lead', 'conductor', {cmd: `CLAUDE_CONFIG_DIR='${value === 'root' ? f.root : value ?? f.dir}' claude --model test`});
+    f.snapshot();
+    const plan = prepareServerRestore(f.options), event = finishServerRestore(plan, f.ops);
+    const slugDir = path.join(f.custom, f.slug);
+    if (fs.existsSync(slugDir)) fs.chmodSync(slugDir, 0o700);
+    const lead = event.results.find(each => each.role === 'test-lead');
+    assert.equal(lead.result, {복원: 'started', '시작 실패': 'failed', '값이 기본 폴더의 위': 'started'}[label] ?? 'skipped', label);
+    const files = fs.readdirSync(f.home).map(name => path.join(f.home, name)).filter(file => fs.statSync(file).isFile())
+      .map(file => fs.readFileSync(file, 'utf8'));
+    const out = JSON.stringify([event, f.calls.notices, f.calls.records, f.calls.sends, files]);
+    assert.equal(out.includes('KTSECRET'), false, label);
+    if (value === 'root') assert.equal(JSON.stringify(lead).includes(path.join(f.root, 'projects')), false, label);
+  }
+});

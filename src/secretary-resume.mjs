@@ -15,7 +15,7 @@ import {secretaryCommandFromSettings, warnSecretarySkip} from './secretary-setti
 import {conversationOf} from './conversation-ref.mjs';
 import {rebuildResumeCommand} from './runner-table.mjs';
 import {confirmPaneConversation, launchStart} from './role-conversation.mjs';
-import {startDigest} from './lifecycle-tail.mjs';
+import {recoveryLockFile, startDigest} from './lifecycle-tail.mjs';
 import {readSettings as readRunnerSettings, resumableSpec} from './runner-settings.mjs';
 
 export {startDigest}; // 원본은 lifecycle-tail.mjs. 여기서 불러오는 곳(감시·시험)을 위해 다시 내보낸다.
@@ -67,9 +67,9 @@ function conversationOptions(file) {
 
 // 역할별 복원 잠금의 경로(폴더가 없으면 만든다). kadan sleep은 기다리지 않고 잡아야 해서 경로만 받아 간다.
 export function recoveryLockPath(home, session) {
-  const dir = path.join(home, 'recovery');
-  fs.mkdirSync(dir, {recursive: true, mode: 0o700});
-  return path.join(dir, `role-${startDigest(session)}.lock`);
+  const lock = recoveryLockFile(home, session);
+  fs.mkdirSync(path.dirname(lock), {recursive: true, mode: 0o700});
+  return lock;
 }
 
 export function withRecoveryLock(home, session, run) {
