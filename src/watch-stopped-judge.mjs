@@ -95,7 +95,7 @@ function closedToUserWorks({works, cards, waits, parents, env, now}) {
 
 // 지금 누군가 해야 할 일의 목록. 기다리는 것이 정당한 일(결정·사용자 차례·hold·대기 시각 등)은 처음부터 넣지 않는다.
 // offDuty(role): 비서·자유 세션·일부러 끈 역할·재운 역할. 그 역할의 실행은 업무 책임자의 일로 넘어간다.
-// 반환: {todos: [{id, repo, top, role, kind, at}], places, waitingRoles: 채팅 결정이나 맡은 실행이 답·hold를 기다리는 역할}
+// 반환: {todos: [{id, repo, top, role, kind, at}], places, waitingRoles: 채팅 결정이나 맡은 실행·업무가 답·hold·시각을 기다리는 역할}
 export function collectTodos({parents, works, cards, letters, waits, roleWaits, now, env, offDuty, cardRole}) {
   const places = repoPlaces(parents, cards, cardRole);
   const excluded = waitingExcluder(waits, parents);
@@ -140,17 +140,25 @@ export function collectTodos({parents, works, cards, letters, waits, roleWaits, 
     taken.add(work?.key);
     add(`card:${card.key}`, role, card.key, 'card', card.at, work);
   }
+  // resting: 맡은 업무가 기다리는 책임자. leading: 작업자가 지금 하고 있는 업무의 책임자(결과를 받아야 하므로 쉬는 것이 아니다).
+  const resting = new Set(), leading = new Set();
   for (const work of works) {
-    if (shut(work) || held.has(work.key) || taken.has(work.key)) continue;
-    const role = currentResponsibility(work, parents, cards).role;
-    if (!role || role === USER_RECIPIENT || offDuty(role) || roleWaits.has(role)) continue;
-    if (excluded(`work:${work.key}`, role)) continue;
+    if (!['open', 'hold'].includes(work.status)) continue;
+    const holder = currentResponsibility(work, parents, cards).role;
+    const role = holder === USER_RECIPIENT ? work.owner : holder;
+    if (!role || role === USER_RECIPIENT) continue;
+    if (taken.has(work.key)) { leading.add(role); continue; }
     // 기다린다고 적은 업무는 맡긴 실행도 안 읽은 우편도 없을 때만 뺀다. 우편 때문에 남은 일은 그 우편이 온 때부터다.
     const waiting = writtenWaiting(work) && !assigned.has(work.key);
-    if (waiting && !mailed.has(work.key)) continue;
+    if (shut(work) || held.has(work.key) || excluded(`work:${work.key}`, role) || (waiting && !mailed.has(work.key))) {
+      resting.add(role);
+      continue;
+    }
+    if (holder === USER_RECIPIENT || offDuty(role) || roleWaits.has(role)) continue;
     const at = waiting ? Math.max(Date.parse(work.at) || 0, mailed.get(work.key)) : null;
     add(`work:${work.key}`, role, work.key, 'work', at ? new Date(at).toISOString() : work.at, work);
   }
+  for (const role of resting) if (!leading.has(role)) waitingRoles.add(role);
   // 답할 질문과, 완전자율로 풀려 요청한 역할이 진행할 차례가 된 결정.
   for (const wait of waits) {
     const role = wait.answerer;

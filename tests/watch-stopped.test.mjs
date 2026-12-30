@@ -703,7 +703,8 @@ test('kadan stopped: 정상·없음·깨짐·버전 다름은 한 줄 JSON, 모�
   fs.writeFileSync(file, JSON.stringify({...saved, items: future}));
   assert.deepEqual([json().problem, json().items[0].reason], [null, '새-사유']);
   assert.match(cmdStopped([], {}, {home, env: {}, now: T0}), /demo · 일이 남았는데 켜진 역할 없음/u, '모르는 사유는 text를 보인다');
-  for (const text of ['{}', '{"items":[]}', JSON.stringify({...saved, items: [], checkedAt: null, problem: null})]) {
+  for (const text of ['{}', '{"items":[]}', JSON.stringify({...saved, items: [], checkedAt: null, problem: null}),
+    JSON.stringify({...saved, version: undefined}), JSON.stringify({...saved, items: [], version: undefined})]) {
     fs.writeFileSync(file, text);
     assert.equal(json().problem, '멈춤 기록 파일이 깨졌습니다', text.slice(0, 30));
   }
@@ -864,6 +865,59 @@ test('기다린 시간은 30분에 넣지 않는다: 대기 시각 만료·hold 
   assert.deepEqual(late.busy(MAKER, 3).map(i => [i.reason, i.roles[0]]), [['api-error', BOSS]]);
 });
 
+// 실행 없이 업무에만 걸린 대기. 같은 레포에는 최상위 감독이 맡은 다른 일이 있다. free는 대기가 풀린 뒤의 자료다.
+const WORK_WAITS = (() => {
+  const KEY = 'demo/exec-w', one = (extra = {}, more = {}) => ({works: [work('demo/work-a', BOSS, extra),
+    work('demo/work-b', TOP)], cards: [], waits: [], ...more});
+  const ids = ['work:demo/work-a'], executions = [{key: KEY}], free = one({revision: 2});
+  return {
+    '사용자 결정': [one({}, {waits: [{answerer: '@user', kind: 'decision', ids}]}), one()],
+    '사용자 차례': [one({turnOwner: '@user', turnAt: at(T0)}),
+      one({revision: 2, turnOwner: BOSS, turnAt: at(T0 + 25 * MIN)})],
+    '업무 hold': [one({status: 'hold'}), free],
+    '대기 시각': [one({waitUntil: at(T0 + 25 * MIN), waitUntilSetAt: at(T0)}), null],
+    '--waiting': [one({waiting: {kind: 'external', label: '답', since: at(T0)}}), free],
+    '실행 hold': [one({executions}, {cards: [card(KEY, MAKER, {status: 'hold'})]}),
+      one({executions}, {cards: [card(KEY, MAKER, {status: 'done', revision: 2})]})],
+  };
+})();
+
+test('업무에만 걸린 대기: 책임 감독은 풀릴 때까지 멈춤이 아니고, 풀린 뒤 30분을 새로 센다', () => {
+  const TOP_BUSY = {[BOSS]: limit(), [TOP]: IDLE};
+  for (const [name, [held, free]] of Object.entries(WORK_WAITS)) {
+    // 대기 시각은 25분에 끝나므로, 계속 기다리는 경우는 만료를 뒤로 미룬 자료로 본다.
+    const long = {...held, works: held.works.map(w => w.waitUntil ? {...w, waitUntil: at(T0 + 20 * HOUR)} : w)};
+    const quiet = rig({...long, screens: {...TOP_BUSY}});
+    assert.deepEqual(quiet.busy(TOP, 90), [], `${name}: 다른 일이 진행 중`);
+    const whole = rig({...long, screens: {...TOP_BUSY}}).run(31);
+    assert.deepEqual(whole.map(i => [i.kind, i.reason, i.roles]), [['repo', 'no-progress', [TOP]]],
+      `${name}: 다른 일이 멈춤`);
+
+    const r = rig({...held, screens: {...TOP_BUSY}});
+    r.busy(TOP, 25);
+    Object.assign(r.data, free);
+    assert.deepEqual(r.busy(TOP, 29), [], `${name}: 풀린 지 30분 전`);
+    assert.deepEqual(r.busy(TOP, 3).map(i => [i.kind, i.reason, i.roles]), [['role', 'usage-limit', [BOSS]]], name);
+  }
+});
+
+test('업무 하나가 기다려도 다른 일을 맡은 감독은 그대로 본다: 직접 할 일이든 작업자에게 맡긴 업무든', () => {
+  const run = running('demo/exec-m', MAKER, 'demo/work-m');
+  for (const [name, [held]] of Object.entries(WORK_WAITS)) {
+    const works = held.works.map(w => w.waitUntil ? {...w, waitUntil: at(T0 + 20 * HOUR)} : w);
+    const own = rig({...held, works: [...works, work('demo/work-c', BOSS)],
+      screens: {[BOSS]: limit(), [TOP]: IDLE}});
+    assert.deepEqual(own.busy(TOP, 31).map(i => [i.reason, i.roles]), [['usage-limit', [BOSS]]], `${name} · 직접 할 일`);
+    const lead = rig({...held, works: [...works, ...run.works], cards: [...held.cards, ...run.cards],
+      screens: {[BOSS]: limit(), [MAKER]: IDLE, [TOP]: IDLE}});
+    assert.deepEqual(lead.busy(MAKER, 31).map(i => [i.reason, i.roles]), [['usage-limit', [BOSS]]],
+      `${name} · 맡긴 업무`);
+  }
+  const done = rig({works: [work('demo/work-a', BOSS, {status: 'done'}), work('demo/work-b', TOP)],
+    screens: {[BOSS]: limit(), [TOP]: IDLE}});
+  assert.equal(done.busy(TOP, 31).length, 1, '끝난 업무는 대기가 아니다');
+});
+
 test('내부 상태 파일이 일부만 깨져도 던지지 않고 처음 켠 것처럼 다시 시작한다', () => {
   const store = memoryStore();
   const r = rig({store, ...running('demo/exec-a', MAKER), letters: [letter('m1', TOP)],
@@ -1007,9 +1061,18 @@ test(`생성기 불변식 1: 다른 일이 멈춘 레포에서도 기다리는 �
     until: {works: [other, work(WORK, BOSS,
       {executions: [{key: KEY}], waitUntil: at(T0 + 20 * HOUR), waitUntilSetAt: at(T0)})]},
   };
+  // 실행 없이 업무에만 걸린 대기. 책임자가 곧 기다리는 역할이다.
+  const own = (extra = {}, more = {}) => ({works: [other, work(WORK, MAKER, extra)], cards: [], ...more});
+  const ownWaits = {
+    '업무 결정': own({}, {waits: [{answerer: '@user', kind: 'decision', ids: [`work:${WORK}`]}]}),
+    '업무 차례': own({turnOwner: '@user', turnAt: at(T0)}), '업무 hold': own({status: 'hold'}),
+    '업무 시각': own({waitUntil: at(T0 + 20 * HOUR), waitUntilSetAt: at(T0)}),
+    '업무 waiting': own({waiting: {kind: 'external', label: '답', since: at(T0)}}),
+  };
+  Object.assign(waits, ownWaits);
   for (let seed = 1; seed <= SEEDS; seed++) {
-    const r = rng(seed * 43 + 9), kind = Object.keys(waits)[seed % 4];
-    const free = {works: [work(WORK, BOSS, {executions: [{key: KEY}]}), other], cards: [card(KEY, MAKER)], waits: []};
+    const r = rng(seed * 43 + 9), kind = Object.keys(waits)[seed % Object.keys(waits).length];
+    const free = ownWaits[kind] ? own({}, {waits: []}) : {works: [work(WORK, BOSS, {executions: [{key: KEY}]}), other], cards: [card(KEY, MAKER)], waits: []};
     const stuck = pick(r, [limit(), LOGIN, TOKEN, BROKEN]);
     const {roleWaits, ...parts} = {...free, ...waits[kind]};
     const g = rig({...parts, screens: {[MAKER]: stuck, [BOSS]: IDLE}}), more = roleWaits ? {roleWaits} : {};

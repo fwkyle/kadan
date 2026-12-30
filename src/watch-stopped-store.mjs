@@ -57,9 +57,11 @@ const validItem = item => isObject(item) && isText(item.id) && isText(item.repo)
   && (item.resetsAt === null || isTime(item.resetsAt)) && Array.isArray(item.roles) && item.roles.every(isText)
   && isText(item.text) && Number.isInteger(item.alertSeq) && item.alertSeq > 0 && isTime(item.alertedAt);
 const validUnreadable = row => isObject(row) && isText(row.repo) && UNREADABLE_REASONS.includes(row.reason);
-const validStatus = value => isObject(value) && (value.problem === null || isText(value.problem))
+const validStatus = value => isObject(value) && value.version === STOPPED_VERSION
+  && (value.problem === null || isText(value.problem))
   && (value.checkedAt === null ? value.problem !== null : isTime(value.checkedAt))
-  && Number.isFinite(value.staleAfterSec) && Number.isFinite(value.wakeGraceSec) && Array.isArray(value.items) && value.items.every(validItem)
+  && Number.isFinite(value.staleAfterSec) && Number.isFinite(value.wakeGraceSec)
+  && Array.isArray(value.items) && value.items.every(validItem)
   && Array.isArray(value.unreadable) && value.unreadable.every(validUnreadable);
 
 // 밖에 내는 칸만 골라 담는다. 내부 상태나 모르는 칸이 섞여 나가지 않는다.
@@ -89,8 +91,9 @@ const isBlock = value => value === null || (isObject(value) && Number.isFinite(v
   && STOP_REASONS.includes(value.reason) && isReset(value.reset));
 const stateItem = item => isObject(item) && isText(item.id) && isText(item.repo) && ['repo', 'role'].includes(item.kind)
   && STOP_REASONS.includes(item.reason) && Array.isArray(item.roles) && item.roles.length > 0
-  && item.roles.every(isText) && (item.resetsAt === null || isTime(item.resetsAt)) && isMoment(item.startedMs) && Number.isFinite(item.stoppedMs)
-  && Number.isFinite(item.sinceAlertMs) && isCount(item.seq) && isCount(item.alertSeq) && isTime(item.alertedAt);
+  && item.roles.every(isText) && (item.resetsAt === null || isTime(item.resetsAt))
+  && isMoment(item.startedMs) && Number.isFinite(item.stoppedMs) && Number.isFinite(item.sinceAlertMs)
+  && isCount(item.seq) && isCount(item.alertSeq) && isTime(item.alertedAt);
 const stateRepo = row => isObject(row) && isText(row.sign) && isMoment(row.since) && Number.isFinite(row.idleMs);
 const stateRole = row => isObject(row) && isText(row.digest) && Number.isFinite(row.idleMs) && isBlock(row.block)
   && Number.isFinite(row.recordAt) && Array.isArray(row.inbox) && row.inbox.every(isText);
