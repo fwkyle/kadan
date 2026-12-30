@@ -3,12 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 
 // 숨은 인자 `--self-stop-tail`은 일반 `kadan stop <역할>`보다 힘이 세면 안 된다.
 // 꾸민 JSON으로 불러도 일반 stop처럼 거절돼야 한다(세션은 살아 있고 stop 기록이 없다). 격리 홈·격리 tmux 서버만 쓴다.
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const skip = spawnSync('tmux', ['-V']).status !== 0;
 const DEAD_PARENT = 2 ** 22 + 4321; // 없는 PID라 앞쪽 종료 대기는 바로 통과한다
 

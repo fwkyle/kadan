@@ -12,6 +12,7 @@ import {MailWatch} from '../src/watch-mail.mjs';
 import {notifyUser, resetDiscordBlock} from '../src/user-notify.mjs';
 import {shouldCopyToSecretary, SECRETARY_COPY_NOTE} from '../src/secretary-copy.mjs';
 import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
 import {formatAlertBody} from '../src/watch-alert-body.mjs';
 import {createMachineMemoryWatch} from '../src/watch-machine-memory.mjs';
 import {sendWatchMessage} from '../src/commands/watch.mjs';
@@ -22,7 +23,7 @@ import * as S from './fixtures/choice-dialog-screens.mjs';
 
 // kyle에게 새 경보 알림이 나갈 때마다 비서 우편함에 사본 1통. 기대값 표는 카드 본문과 docs/user-notify.md "비서 우편함 사본".
 // 역할 이름은 모두 가짜다. 디코는 루프백 가짜 웹훅만 쓴다(실제 발송 없음).
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const live = [];
 const saved = {};
 const ENV = ['KADAN_NOTIFY', 'KADAN_NOTIFY_ENV_FILE', 'KADAN_HOME', 'KADAN_TEST_NOTIFY_SINK'];

@@ -6,12 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync,spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {attachHuman} from './helpers/human-client.mjs';
 import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {readLedger,readMailLedger,readTaskLedger,readMailBody} from '../src/ledger.mjs';
 import {digest,findDoneMarkers} from '../src/cli.mjs';
 
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 
 test('자동 발령도 사람이 창에 붙어 최근 입력했으면 paste·Enter·발령을 거부한다',()=>{

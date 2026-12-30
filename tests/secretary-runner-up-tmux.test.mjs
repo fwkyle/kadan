@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
@@ -14,7 +15,7 @@ import {readReviveState} from '../src/revive.mjs';
 import {writeClaudeSettings, claudeSettingsPath} from '../src/stop-hook-settings.mjs';
 import {AGY_CONVERSATION_PATTERN, AGY_CONVERSATION_STORED} from './helpers/runner-table.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const skip = spawnSync('tmux', ['-V']).status !== 0;
 const SESSION = 'kadan-비서';
 const AGY_ID = '0197aaaa-1111-4222-8333-444455556666';

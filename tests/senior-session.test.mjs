@@ -6,13 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ASK_LINE, SENIOR_KEPT, SESSION_ENTRY, SESSION_TIMING, askSeat, cleanupSeniorSessions, codexArgv, confirmOwn, keepSeat, killOwn, listSeniorSessions,
   markKept, openSeats, passGate, readRecord, readSeniorMode, readSubmitted, sendLine, seniorSessionStates, seniorSocket, seniorTmux, submittedTabCheck} from '../src/senior-session.mjs';
 import {markerOf, markerParts} from '../src/senior-screen.mjs';
 
 // 시니어 대화형 세션(2026-11-17 설계): 진짜 codex 없이 가짜 대화형 화면(tests/helpers/fake-codex-tui.mjs)을 격리 소켓에 띄운다.
 // 모델·네트워크·운영 tmux·로티는 쓰지 않는다. MCP 이름은 모두 가짜다.
-const FAKE = new URL('./helpers/fake-codex-tui.mjs', import.meta.url).pathname;
+const FAKE = fileURLToPath(new URL('./helpers/fake-codex-tui.mjs', import.meta.url));
 const REAL_TMUX = spawnSync('which', ['tmux'], {encoding: 'utf8'}).stdout.trim();
 const skip = !REAL_TMUX;
 // 여유는 넉넉히 둔다: CI는 시험 파일을 병렬로 돌려 가짜 화면이 늦게 그릴 수 있다. 기다리는 값은 정상 경로의 시간을 늘리지 않는다.

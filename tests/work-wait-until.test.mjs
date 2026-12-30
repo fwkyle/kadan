@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {runWatch} from '../src/watch-runner.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {activeWaitUntil, parseWaitUntil, waitUntilLabel, showCycleWaits, WAIT_UNTIL_TAG} from '../src/wait-until.mjs';
@@ -13,7 +14,7 @@ import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 
 // 업무 대기 시각(--wait-until): 쓰기는 실제 CLI(자식 프로세스)로, 읽기는 감시기가 쓰는 WorkStore.listWatch로,
 // 판정은 실제 감시 주기(runWatch, 가짜 시계)로 한다. 업무 기록을 손으로 만들지 않는 길이 이 파일의 중심이다.
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 const parents=new Map([['p-작업자','p-감독'],['p-감독','p-슈퍼감독'],['p-슈퍼감독','@user']]);
 const MIN=60_000;
 

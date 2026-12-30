@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger,readLedger,readTaskLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -11,7 +12,7 @@ import {WorkStore} from '../src/work-store.mjs';
 import {inferDispatchTask,resolveWorkMail} from '../src/work-mail.mjs';
 import {buildWatchScope} from '../src/watch-scope.mjs';
 
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 const pause=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
 function waitForReceiver(home,role) {

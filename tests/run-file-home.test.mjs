@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 
-const runner = new URL('./run.mjs', import.meta.url).pathname;
+const runner = fileURLToPath(new URL('./run.mjs', import.meta.url));
 
 test('실행기: 홈이 없으면 시험 파일마다 빈 임시 홈을 따로 주고, 따로 준 홈은 그대로 넘긴다', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-file-home-'));

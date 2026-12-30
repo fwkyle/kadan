@@ -10,6 +10,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {Readable} from 'node:stream';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
@@ -22,7 +23,7 @@ import {registerRoleManually, registerStartedRole, reparentStartedRole} from '..
 import {hierarchyCommand} from '../src/hierarchy-prune.mjs';
 import {SOLO_REFUSED, soloNameRefusal} from '../src/solo-guard.mjs';
 
-const cliPath = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cliPath = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const tmp = name => fs.mkdtempSync(path.join(os.tmpdir(), `kadan-solo-b-${name}-`));
 const SOLO = 'memo-free', LEAD = 'p-lead', KEY = 'r/work-demo';
 const session = role => `kadan-${role}`;

@@ -12,6 +12,7 @@ import {normalizeForRevive, callWithoutExit, insideSession} from '../src/command
 import {wrapInfraEnv} from '../src/floor-tmux.mjs';
 import {secretaryStopHint} from '../src/commands/stop.mjs';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {summarizeAutopilot} from '../src/autopilot-summary.mjs';
 
 // 가짜 끄기·시작·생존 확인·알림만 쓴다. 운영 홈·tmux·창·알림에 닿지 않는다.
@@ -210,7 +211,7 @@ test('10 시작 명령이 die()로 프로세스를 끝내려 해도 오류로 �
   rel();
 });
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
 test('11 화면 버튼: 감시기·대시보드는 HTTP 처리부와 CLI 둘 다 아무것도 끄기 전에 거절한다', async () => {
   const {createWallServer} = await import('../src/wall.mjs');

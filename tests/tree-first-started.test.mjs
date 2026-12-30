@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { appendLedger } from '../src/ledger.mjs';
 import { floor } from '../src/floor.mjs';
 import { centerSummary } from '../src/center-summary.mjs';
@@ -93,7 +94,7 @@ function cliSummary(home, liveSessions = sessions) {
     `  ? { status: 1, stdout: '', stderr: 'fixture: tmux disabled' } : spawn(cmd, ...args);\n` +
     `syncBuiltinESMExports();\n` +
     `floor.list = () => ${JSON.stringify(liveSessions)};\n`);
-  const result = spawnSync(process.execPath, ['--import', preload, cli.pathname, 'tree'], {
+  const result = spawnSync(process.execPath, ['--import', preload, fileURLToPath(cli), 'tree'], {
     env: { ...process.env, KADAN_HOME: home, KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off' },
     encoding: 'utf8', timeout: 20_000,
   });

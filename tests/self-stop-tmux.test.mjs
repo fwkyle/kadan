@@ -4,13 +4,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 
 // 실제 tmux·ps·CLI로 "역할이 자기 세션 안에서 kadan stop을 치면" 끝까지 정리되는지 본다.
 // pane 안의 스크립트가 자기 역할을 kadan stop한다. 로티는 호출을 기록만 하는 가짜 실행 파일이고,
 // 격리 홈·격리 tmux 서버만 쓴다(운영 홈·소켓에 닿으면 pane 스크립트가 실행을 거절한다).
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 function until(check, what, ms = 15000) {
   for (let i = 0; i < ms / 50 && !check(); i++) wait(50);

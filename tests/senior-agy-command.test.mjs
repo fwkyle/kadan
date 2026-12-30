@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {EFFORT_FROM_MODEL, seniorCommand, seniorEffortLabel} from '../src/senior.mjs';
 import {initSettings, readSettings, setRunner, setRunnerModel, setSeniors} from '../src/runner-settings.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -16,8 +17,8 @@ import {runJudgeProcess} from '../src/watch-ai-process.mjs';
 
 // `kadan senior`의 agy 대화창 길을 처음부터 끝까지(설계 2026-11-18 v2.1): 설정 → 자리(고정 작업 폴더) → 관문(신뢰 창) → 감싼 프로세스 → advice·영수증.
 // 진짜 agy·codex·모델·로티·운영 tmux는 쓰지 않는다. 가짜 대화창 화면 둘(codex·agy)을 격리 소켓에 띄운다.
-const FAKE_CODEX = new URL('./helpers/fake-codex-tui.mjs', import.meta.url).pathname;
-const FAKE_AGY = new URL('./helpers/fake-agy-tui.mjs', import.meta.url).pathname;
+const FAKE_CODEX = fileURLToPath(new URL('./helpers/fake-codex-tui.mjs', import.meta.url));
+const FAKE_AGY = fileURLToPath(new URL('./helpers/fake-agy-tui.mjs', import.meta.url));
 const REAL_TMUX = spawnSync('which', ['tmux'], {encoding: 'utf8'}).stdout.trim();
 const skip = !REAL_TMUX;
 const TIMING = {...SESSION_TIMING, pollMs: 100, settleMs: 50, startupMs: 30_000, submitGraceMs: 4000, keyGapS: '0.3'};

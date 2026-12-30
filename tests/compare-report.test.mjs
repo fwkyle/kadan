@@ -2,6 +2,7 @@ import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {compareFixture, choice} from './helpers/compare-fixture.mjs';
 import {calculateCompareReport, compareReport, formatCompareReport, relativeRounds} from '../src/compare-report.mjs';
 import {readCompareData, ORDER_SLACK_MS, REPORT_SQL, REPORT_HEAD_SQL, REPORT_PROBE_SQL,
@@ -364,7 +365,7 @@ test('SQLite 범위 조회와 실제 report CLI: 기간 앞 원장을 읽지 않
       assert.equal(plan.some(s => /SCAN events/.test(s)), false);
     }
   });
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const run = (...args) => spawnSync(process.execPath, [cli, 'runners', 'report', ...args],
     {env: {...process.env, KADAN_HOME: f.home}, encoding: 'utf8', timeout: 15000});
   const json = run('--json', '--since', epoch); assert.equal(json.status, 0, json.stderr);

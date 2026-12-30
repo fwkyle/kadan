@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {
   SECRET_NAMES, secretEnvVar, resolveSecret, loadSecret, setSecretFile, unsetSecretFile,
   readSecretsSetting, initSecretsDir, defaultSecretPath, secretsSettingPath,
@@ -121,10 +122,10 @@ test('5 알 수 없는 이름·상대경로를 거절하고 링크된 비밀 파
   assert.throws(() => resolveSecret({}, home, 'nope'), /알 수 없는 비밀 이름/);
   assert.match(resolveSecret({KADAN_SECRET_DISCORD_FILE: 'rel.env'}, home, 'discord').error, /절대경로/);
   assert.ok(!fs.existsSync(secretsSettingPath(home)));
-  const exit = spawnSync(process.execPath, [new URL('../src/cli.mjs', import.meta.url).pathname, 'secrets', 'set', 'discord', '--file', 'rel.env'],
+  const exit = spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.mjs', import.meta.url)), 'secrets', 'set', 'discord', '--file', 'rel.env'],
     {env: {...process.env, KADAN_HOME: home, KADAN_WINDOW: 'none'}, encoding: 'utf8'});
   assert.notEqual(exit.status, 0); assert.match(exit.stderr, /절대경로/);
-  const exit2 = spawnSync(process.execPath, [new URL('../src/cli.mjs', import.meta.url).pathname, 'secrets', 'show', 'nope'],
+  const exit2 = spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.mjs', import.meta.url)), 'secrets', 'show', 'nope'],
     {env: {...process.env, KADAN_HOME: home, KADAN_WINDOW: 'none'}, encoding: 'utf8'});
   assert.notEqual(exit2.status, 0); assert.match(exit2.stderr, /알 수 없는 비밀 이름/);
   // 링크
@@ -184,7 +185,7 @@ test('quickstart init은 빈 secrets/(700)만 만들고 값 파일은 만들지 
 
 test('CLI: kadan secrets set/show/unset/init이 격리 홈에서 끝까지 돈다', () => {
   const home = tmp('cli'), file = fakeEnv(home, 'cli.env');
-  const cli = args => spawnSync(process.execPath, [new URL('../src/cli.mjs', import.meta.url).pathname, 'secrets', ...args],
+  const cli = args => spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.mjs', import.meta.url)), 'secrets', ...args],
     {env: {...process.env, KADAN_HOME: home, KADAN_WINDOW: 'none', KADAN_SECRET_DISCORD_FILE: '', KADAN_NOTIFY_ENV_FILE: ''}, encoding: 'utf8'});
   assert.equal(cli(['init']).status, 0);
   const set = cli(['set', 'discord', '--file', file]);

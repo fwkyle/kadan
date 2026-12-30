@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {reviewerLaunch} from '../src/reviewer-launch.mjs';
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
 import {readLedger} from '../src/ledger.mjs';
@@ -57,7 +58,7 @@ test('실제 CLI --for: 가짜 실행기·격리 소켓에서 선택 기록, 무
   const socket = `review-for-${process.pid}-${Date.now()}`;
   const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, KADAN_HOME: home,
     KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none'};
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], {env, encoding: 'utf8', timeout: 15000});
   const ok = (...args) => { const p = run(...args); assert.equal(p.status, 0, p.stderr); return p; };
   const args = role => ['start', role, '--hidden', '--no-prompt', '--profile', 'reviewer'];

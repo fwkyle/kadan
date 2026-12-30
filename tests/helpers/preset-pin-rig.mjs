@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {WorkStore} from '../../src/work-store.mjs';
 import {CardStore} from '../../src/card-store.mjs';
 import {DEFAULT_FAMILIES} from '../../src/runner-settings.mjs';
 import {guardedSend} from '../../src/cli-guarded-send.mjs';
 import {appendLedger, readLedger} from '../../src/ledger.mjs';
 
-const CLI = new URL('../../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../../src/cli.mjs', import.meta.url));
 export const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 export const SETTINGS_FILE = 'runner-settings.json';
 

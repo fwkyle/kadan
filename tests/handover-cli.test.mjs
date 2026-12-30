@@ -6,13 +6,14 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { appendLedger, readLedger, readMailBody } from '../src/ledger.mjs';
 import { createDatabase, writeStorageMarker } from '../src/storage.mjs';
 import { MailWatch } from '../src/watch-mail.mjs';
 
 for (const profileSource of ['start','roles']) test(`09-07 실제 CLI 인계: ${profileSource} 프로필 승계와 이름 접두사가 겹치는 후임 보존`, {skip:spawnSync('tmux',['-V']).status!==0}, ()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-handover-cli-test-'));
- const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+ const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
  const env={...process.env,KADAN_HOME:home,KADAN_SOCKET:path.basename(home),KADAN_WINDOW:'none',KADAN_FLOOR:'tmux',KADAN_ROLE:'비서'};
  const run=(args,role='비서')=>{
   const r=spawnSync(process.execPath,[cli,...args],{env:{...env,KADAN_ROLE:role},cwd:os.tmpdir(),encoding:'utf8'});
@@ -55,8 +56,8 @@ for (const profileSource of ['start','roles']) test(`09-07 실제 CLI 인계: ${
 });
 
 const hasTmux=spawnSync('tmux',['-V']).status===0;
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
-const runnerFile=new URL('../src/handover-runner.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
+const runnerFile=fileURLToPath(new URL('../src/handover-runner.mjs',import.meta.url));
 const isAlive=pid=>{try{process.kill(Number(pid),0);return true;}catch{return false;}};
 async function until(check, timeout=12000) {
  const end=Date.now()+timeout;

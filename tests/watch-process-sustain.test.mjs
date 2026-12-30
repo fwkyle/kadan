@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {runWatch} from './helpers/watch-runner.mjs';
 
 // 큰 프로세스 경보는 같은 PID가 오래 넘을 때만. 가짜 시계(60초 간격)·가짜 ps/tmux·격리 홈만 쓴다.
@@ -127,7 +128,7 @@ test('같은 지속 PID가 이어지는 동안은 원장에 다시 쓰지 않는
 
 // 디코 글 게시 성공 대역이 필요한 양성 대조는 모듈 대역 플래그가 있는 자식 프로세스에서 돈다.
 test('양성 대조: 긴 PID는 alert→alert-resolved 각 1건, 짧은 PID 교대는 둘 다 0건', () => {
-  const script = new URL('./helpers/process-sustain-posted.mjs', import.meta.url).pathname;
+  const script = fileURLToPath(new URL('./helpers/process-sustain-posted.mjs', import.meta.url));
   const run = spawnSync(process.execPath, ['--experimental-test-module-mocks', script], {encoding: 'utf8', env: process.env});
   assert.equal(run.status, 0, run.stderr);
   const out = JSON.parse(run.stdout.trim().split('\n').pop());

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {settingsPath} from '../src/runner-settings.mjs';
 import {claudeSettingsPath} from '../src/stop-hook-settings.mjs';
 import {SPOOL_FILE} from '../src/stop-hook-spool.mjs';
@@ -19,7 +20,7 @@ import {commandWords} from '../src/ai-identity.mjs';
 import {makeHerdrFloor} from '../src/floor-herdr.mjs';
 import {runWaitLoop} from '../src/cli-wait-done.mjs';
 
-const child = path.join(path.dirname(new URL(import.meta.url).pathname), 'helpers/home-passing-child.mjs');
+const child = path.join(path.dirname(fileURLToPath(new URL(import.meta.url))), 'helpers/home-passing-child.mjs');
 
 function fakeUser(t) {
   const user = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-home-passing-')));

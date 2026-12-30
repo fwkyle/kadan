@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ADOPT_USAGE, runAdopt} from '../src/adopt.mjs';
 import {readSettings} from '../src/runner-settings.mjs';
 import {readLedger, readMailLedger} from '../src/ledger.mjs';
@@ -187,7 +188,7 @@ test('CLI: take가 정식 이름이고 promote·adopt는 옛 이름(창 안내�
 });
 
 // 실물 CLI: 가짜 레포 폴더(sample-repo)·격리 홈·창 없음·Claude 대화 환경 없음. 모두 시작 전에 멈춰야 한다.
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 function runCli(args, {settings = null, repoName = 'sample-repo'} = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-take-cli-')));
   const repo = path.join(base, repoName);

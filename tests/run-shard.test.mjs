@@ -5,10 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {parseShard, selectShard} from './helpers/shard.mjs';
 
 // CI 우분투·맥 시험을 조각으로 나누는 계산(tests/helpers/shard.mjs)과, 실행기(tests/run.mjs)가 그 조각만 도는지 본다.
-const here = new URL('./', import.meta.url).pathname;
+const here = fileURLToPath(new URL('./', import.meta.url));
 const runner = path.join(here, 'run.mjs');
 const listAll = () => fs.readdirSync(here).filter(f => f.endsWith('.test.mjs')).sort().map(f => `tests/${f}`);
 

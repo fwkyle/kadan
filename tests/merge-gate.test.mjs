@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -201,7 +202,7 @@ test('입력이 JSON이 아니거나 칸이 틀리면 사용 오류(종료 코�
 });
 
 test('14. 옛 문구 "밤 저장소 정책"이 src/와 gui/src/에 남아 있지 않다', () => {
-  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = path.resolve(path.dirname(fileURLToPath(new URL(import.meta.url))), '..');
   const walk = dir => fs.existsSync(dir) ? fs.readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]) : [];
   const hits = [...walk(path.join(root, 'src')), ...walk(path.join(root, 'gui', 'src'))].filter(f => fs.readFileSync(f, 'utf8').includes('밤 저장소 정책'));
   assert.deepEqual(hits, []);
@@ -304,7 +305,7 @@ test('R2. 중복 filename은 changedFiles를 맞춰도 사용 오류(종료 코�
 });
 
 test('R3. merge-gate --help와 JSON 오류 안내가 {pr, files, requiredChecks} 모양을 말한다', () => {
-  const cli = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'src', 'cli.mjs');
+  const cli = path.resolve(path.dirname(fileURLToPath(new URL(import.meta.url))), '..', 'src', 'cli.mjs');
   const env = {...process.env, KADAN_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-mg-help-')), KADAN_NOTIFY: 'off', KADAN_WINDOW: 'none'};
   const help = spawnSync(process.execPath, [cli, 'merge-gate', '--help'], {env, encoding: 'utf8'});
   assert.equal(help.status, 0);
@@ -341,7 +342,7 @@ test('M3. repo가 없거나 칸 타입이 틀리면 사용 오류(종료 코드 
 });
 
 test('M4. src/·docs/·README.md에 --squash 고정 문구가 남지 않는다(고르는 방식 설명은 예외)', () => {
-  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = path.resolve(path.dirname(fileURLToPath(new URL(import.meta.url))), '..');
   const walk = d => fs.readdirSync(d, {withFileTypes: true}).flatMap(e => e.isDirectory() ? (e.name === 'daily' || e.name === 'node_modules' ? [] : walk(path.join(d, e.name))) : [path.join(d, e.name)]);
   const files = [...walk(path.join(root, 'src')), ...walk(path.join(root, 'docs')), path.join(root, 'README.md'), path.join(root, 'README.ko.md')].filter(p => fs.existsSync(p) && /\.(mjs|md)$/.test(p));
   const hits = files.flatMap(p => fs.readFileSync(p, 'utf8').split('\n').map((l, i) => [p, i + 1, l]).filter(([, , l]) => /gh pr merge[^`\n]*--squash/.test(l)));

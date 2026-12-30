@@ -9,13 +9,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {SOLO_MAIL_MAX, SOLO_MAIL_USAGE, cmdSoloMail, matchesPin, repoKeyOf, soloGeneration} from '../src/solo-mail.mjs';
 import {appendLedger, readLedger, readSendLedgerNarrow} from '../src/ledger.mjs';
 import {createSendSnapshot} from '../src/send-snapshot.mjs';
 import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
 
-const cliPath = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cliPath = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const tmp = name => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `ksmail-${name}-`)));
 const git = (cwd, ...args) => {
   const who = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];

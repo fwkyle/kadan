@@ -7,6 +7,7 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import crypto from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {autostartCommand} from '../src/autostart.mjs';
 import {runDoctor, renderDoctor, doctorJson} from '../src/doctor.mjs';
 import {appendLedger, readSystemLedger} from '../src/ledger.mjs';
@@ -402,7 +403,7 @@ test('CLI: kadan doctor --json은 격리 홈에서 JSON을 내고, 막힘이 있
   const root = tmp('kadan-doctor-cli-');
   const home = path.join(root, 'home'), user = path.join(root, 'user');
   fs.mkdirSync(home); fs.mkdirSync(user);
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const tmuxTmp = path.join(root, 'tmuxtmp');
   fs.mkdirSync(tmuxTmp);
   const env = {...process.env, HOME: user, KADAN_HOME: home, KADAN_SOCKET: `kadan-doctor-${process.pid}`,

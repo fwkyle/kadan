@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {sweepRun, ownership, cwdOwned} from './helpers/run-sweep.mjs';
 
 // 실행기(tests/run.mjs)가 실행별 임시 폴더와 자기 tmux 서버를 성공·실패·중단(SIGINT) 모두에서 정리하는지 본다.
 // 가짜 시험 파일이 TMPDIR 아래에 폴더를 만들고 tmux 서버를 띄운 뒤 그 값을 info 파일에 적는다.
-const runner = new URL('./run.mjs', import.meta.url).pathname;
+const runner = fileURLToPath(new URL('./run.mjs', import.meta.url));
 const skip = spawnSync('tmux', ['-V']).status !== 0;
 
 function fixture(t, body) {
@@ -256,7 +257,7 @@ test('실행기 그물(경로 경계): 실제 sweepRun이 이름이 겹치는 �
 });
 
 test('실행기 그물(정적): kill-server는 -S 절대경로나 실행기 자기 소켓에만 쓰고 운영 이름 kadan을 넣지 않는다', () => {
-  for (const file of [runner, new URL('./helpers/run-sweep.mjs', import.meta.url).pathname]) {
+  for (const file of [runner, fileURLToPath(new URL('./helpers/run-sweep.mjs', import.meta.url))]) {
     const source = fs.readFileSync(file, 'utf8');
     const lines = source.split('\n').filter(line => line.includes("'kill-server'"));
     assert.ok(lines.length >= 1, file);

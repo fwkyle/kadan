@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {cmdSoloMail} from '../src/solo-mail.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createSendSnapshot} from '../src/send-snapshot.mjs';
@@ -19,7 +20,7 @@ import {makeHerdrFloor} from '../src/floor-herdr.mjs';
 import {mailReminderCandidates, withMailboxView} from '../src/mail-view.mjs';
 import {setWindowSetting} from '../src/window-setting.mjs';
 
-const cliPath = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cliPath = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const tmp = name => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `ksmail-${name}-`)));
 const role = 'proj-solo-1', session = `kadan-${role}`;
 const hold = () => { throw Object.assign(new Error('전송 보류: 사람이 이 창에서 최근 입력함'), {code: 'KADAN_HUMAN_ACTIVE', delivery: 'not-sent'}); };

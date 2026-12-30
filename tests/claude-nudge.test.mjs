@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { runNudge, formatNudgeResult } from '../src/claude-nudge.mjs';
 import { claudeLimitMenu } from '../src/claude-limit-menu.mjs';
 import { buildPreview, formatPreview } from '../src/claude-refresh.mjs';
@@ -208,7 +209,7 @@ test('tmux 키 도우미: 정확 주소·Escape만, 사람/복사모드/세대 �
 
 test('격리 CLI: 역할 안 nudge 허용, 충돌 옵션과 yes 사람 전용 유지', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nudge-cli-'));
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const call = args => spawnSync(process.execPath, [cli, 'claude', 'refresh', ...args], {
     encoding: 'utf8', timeout: 10000,
     env: { ...process.env, KADAN_HOME: home, KADAN_ROLE: 'nudge-test-sender',
@@ -250,7 +251,7 @@ if (command === 'send-keys') fs.writeFileSync(path.join(home, 'screen'),
 `, { mode: 0o755 });
   appendLedger({ kind: 'start', session: 'kadan-nudge-test', role: 'nudge-test', panePid: '101',
     cmd: 'claude --model claude-haiku-5-5', roleProfile: 'worker' }, home);
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const result = spawnSync(process.execPath, [cli, 'claude', 'refresh', '--nudge', '--interval', '0', '--json'], {
     encoding: 'utf8', timeout: 15000,
     env: { ...process.env, KADAN_HOME: home, KADAN_ROLE: 'nudge-test-sender',

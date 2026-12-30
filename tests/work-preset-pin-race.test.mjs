@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {workCommand} from '../src/work-command.mjs';
@@ -22,7 +23,7 @@ import {readWorkHeads, isOpenWork} from '../src/work-heads.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {SETTINGS_FILE, makeCard, makeHome, sendCard, startOf, workFields} from './helpers/preset-pin-rig.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const meta = home => ({revision: readSettings(home).revision, by: 'test', reason: '시험', record: () => {}});
 const pairs = list => list.map(item => `${item.role}@${item.work ?? '-'}`).sort();
 const create = (home, repo, key, fields = {}) => workCommand(['create', key], {...workFields(repo), ...fields}, {home, by: 'boss'});

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {readLedger} from '../src/ledger.mjs';
 import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
 import {boardFromRole} from '../src/board.mjs';
@@ -539,7 +540,7 @@ test('15. 실제 CLI: 검수자 1·2·3·4가 목록·대체 후보를 따라 �
   const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none',
     KADAN_ALT_CHECK_MS: '0'};
   delete env.TMUX; delete env.TMUX_PANE;
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], {env, encoding: 'utf8', timeout: 20000});
   const ok = (...args) => { const result = run(...args); assert.equal(result.status, 0, result.stderr); return result; };
   const reviewer = (role, ...more) => ok('start', role, '--hidden', '--no-prompt', '--profile', 'reviewer', '--for', WORKER, ...more);
@@ -604,7 +605,7 @@ test('15b. 실제 CLI(d604a3d9-1): 검수자-2·검수자-3·검수자-4를 동�
   const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none',
     KADAN_ALT_CHECK_MS: '0'};
   delete env.TMUX; delete env.TMUX_PANE;
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const sync = (...args) => spawnSync(process.execPath, [cli, ...args], {env, encoding: 'utf8', timeout: 20000});
   const later = (...args) => new Promise(resolve => {
     const child = spawn(process.execPath, [cli, ...args], {env, stdio: ['ignore', 'pipe', 'pipe']});

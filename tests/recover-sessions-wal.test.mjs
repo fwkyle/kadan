@@ -11,10 +11,11 @@ import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {spawn, spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
 import {appendLedger} from '../src/ledger.mjs';
 import * as recover from '../scripts/recover-sessions.mjs';
 
-const script = new URL('../scripts/recover-sessions.mjs', import.meta.url).pathname;
+const script = fileURLToPath(new URL('../scripts/recover-sessions.mjs', import.meta.url));
 const ID = '00000000-0000-4000-8000-000000000001', WAL_ID = '00000000-0000-4000-8000-000000000002';
 const start = (role, cmd) => ({kind: 'start', role, session: `kadan-${role}`, floor: 'tmux', panePid: '17', cwd: `/fixture/${role}`,
   ...(cmd ? {cmd} : {})});

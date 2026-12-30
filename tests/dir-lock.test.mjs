@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {acquireDirLock, waitDirUnlocked} from '../src/dir-lock.mjs';
 import {readSystemLedger} from '../src/ledger.mjs';
 
@@ -25,7 +26,7 @@ test('잠금이 곧 풀리면 기다렸다가 얻고, 풀리지 않으면 예산
 });
 
 test('JSONL 저장소에서 같은 상위가 작업자를 동시에 띄워도 모두 시작 기록이 남는다', {skip: spawnSync('tmux', ['-V']).status !== 0}, async () => {
-  const home = tmp('kadan-start-race-'), socket = `kadan-race-${process.pid}`, cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const home = tmp('kadan-start-race-'), socket = `kadan-race-${process.pid}`, cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none'};
   delete env.KADAN_ROLE;
   const run = (args, role) => new Promise(resolve => {
