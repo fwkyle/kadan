@@ -25,6 +25,14 @@ function gitRepo(root, name, url) {
   if (url) execFileSync('git', ['-C', dir, 'config', 'remote.origin.url', url]);
   return dir;
 }
+// PATH 앞에 가짜 git을 두고 fn을 돌린 뒤, 실패해도 되돌린다. 가짜 git은 폴더를 $FAKE_GIT로 안다.
+async function withGit(lines, fn) {
+  const root = tmp('kadan-fake-git-'), saved = process.env.PATH;
+  fs.mkdirSync(path.join(root, 'bin'));
+  fs.writeFileSync(path.join(root, 'bin/git'), ['#!/bin/sh', ...lines, ''].join('\n'), {mode: 0o755});
+  Object.assign(process.env, {PATH: `${path.join(root, 'bin')}:${saved}`, FAKE_GIT: root});
+  try { return await fn(root); } finally { process.env.PATH = saved; delete process.env.FAKE_GIT; }
+}
 // 화면이 부르는 그대로 창구를 부른다. 응답과 기억한 본문을 돌려준다.
 async function getRepos(handler) {
   const out = {status: null, body: '', remembered: []};
@@ -86,18 +94,36 @@ test('겹친 조회는 도는 읽기를 나눠 쓰고, 끝난 뒤와 경로가 �
   assert.equal(reads.length, 3, '끝난 값도 실패도 붙들지 않는다');
 });
 
+test('서버가 제한 시간보다 오래 막혀도 그 사이 끝난 git의 값을 잃지 않는다', async () => {
+  // 신호로는 끝나지 않는 가짜 git이라, 값이 빠지면 끝난 뒤에 출력을 버린 것이다.
+  await withGit(['trap "" TERM', 'echo "https://github.com/acme/${2##*/}.git"', ': > "$2.done"'], async root => {
+    const paths = ['r1', 'r2', 'r3'].map(name => path.join(root, name));
+    const reading = readGitOrigins(paths, {timeoutMs: 100});
+    // 현황 계산처럼 입출력 콜백 안에서 서버를 붙잡는다(타이머 안에서 막으면 이 순서가 생기지 않는다).
+    await new Promise(resolve => fs.readFile(path.join(root, 'bin/git'), () => {
+      const nap = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), until = Date.now() + 10_000;
+      while (Date.now() < until && !paths.every(p => fs.existsSync(`${p}.done`))) nap(20);
+      nap(200);
+      resolve();
+    }));
+    const found = await reading;
+    assert.deepEqual(paths.map(p => found.get(p)), ['acme/r1', 'acme/r2', 'acme/r3']);
+  });
+});
+
+test('끝나지 않는 git은 제한 시간에 끊고 그 저장소만 비운다', async () => {
+  await withGit(['case "$2" in */hang) exec sleep 20;; esac', 'echo https://github.com/acme/app.git'], async root => {
+    const started = Date.now(), hang = path.join(root, 'hang'), app = path.join(root, 'app');
+    const found = await readGitOrigins([hang, app], {timeoutMs: 1000});
+    assert.deepEqual([found.get(hang), found.get(app)], [null, 'acme/app']);
+    assert.ok(Date.now() - started < 15_000, '제한 시간이 듣지 않는다');
+  });
+});
+
 test('git이 끝나지 않은 동안 현황 요청이 먼저 답을 받고, 겹친 목록 조회는 git을 한 번만 띄운다', async () => {
-  const root = tmp('kadan-origins-gate-'), home = path.join(root, 'home'), bin = path.join(root, 'bin');
-  const gate = path.join(root, 'gate'), log = path.join(root, 'log');
-  fs.mkdirSync(home); fs.mkdirSync(bin);
-  newWork(home, 'site/w1', path.join(root, 'site'));
-  // 문(gate) 파일이 생겨야 끝나는 git. 하나씩 기다리던 코드에서는 현황 요청이 3초 제한에 걸릴 때까지 답을 받지 못했다.
-  const script = ['#!/bin/sh', 'echo call >> "$GATE_LOG"', 'while [ ! -f "$GATE" ]; do sleep 0.02; done',
-    'echo https://github.com/acme/site.git', ''];
-  fs.writeFileSync(path.join(bin, 'git'), script.join('\n'), {mode: 0o755});
-  const saved = process.env.PATH;
-  Object.assign(process.env, {PATH: `${bin}:${saved}`, GATE: gate, GATE_LOG: log});
+  const home = tmp('kadan-origins-gate-');
   const center = {cards: [], roles: [], boards: [], unregistered: [], runtimeKnown: true};
+  newWork(home, 'site/w1', tmp('kadan-origins-site-'));
   const snapshot = () => ({center, centerError: null, collectedAt: new Date().toISOString(), entries: [],
     ledgerLines: 0, error: null, resources: null, tree: []});
   const server = createWallServer(snapshot, {home, cacheSec: 10});
@@ -108,19 +134,26 @@ test('git이 끝나지 않은 동안 현황 요청이 먼저 답을 받고, 겹�
     order.push('목록');
     return (await response.json()).repos.map(r => [r.github, r.repo]);
   };
+  // gate 파일이 생겨야 끝나는 git(시험이 중간에 실패해도 10초면 끝난다). 하나씩 기다리던 코드에서는 현황도 같이 기다렸다.
+  const waitForGate = ['echo call >> "$FAKE_GIT/log"', 'i=0', 'while [ ! -f "$FAKE_GIT/gate" ] && [ $i -lt 500 ]; do',
+    '  sleep 0.02; i=$((i+1))', 'done', 'echo https://github.com/acme/site.git'];
   try {
-    const lists = [list(), list()];
-    while (!fs.existsSync(log)) await new Promise(resolve => setTimeout(resolve, 5)); // git이 떴다
-    const status = await fetch(`${base}/api/dashboard/status`);
-    order.push('현황');
-    assert.equal(status.status, 200); await status.text();
-    fs.writeFileSync(gate, '');
-    assert.deepEqual(await Promise.all(lists), [[['acme/site', 'site']], [['acme/site', 'site']]]);
-    assert.deepEqual(order, ['현황', '목록', '목록']);
-    assert.equal(fs.readFileSync(log, 'utf8'), 'call\n');
-  } finally {
-    server.close(); process.env.PATH = saved; delete process.env.GATE; delete process.env.GATE_LOG;
-  }
+    await withGit(waitForGate, async root => {
+      const lists = Promise.all([list(), list()]), log = path.join(root, 'log'), until = Date.now() + 10_000;
+      lists.catch(() => {}); // 먼저 실패해도 아래에서 이 시험의 실패로 끝난다
+      while (!fs.existsSync(log)) {
+        assert.ok(Date.now() < until, 'git이 뜨지 않는다');
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      const status = await fetch(`${base}/api/dashboard/status`);
+      order.push('현황');
+      assert.equal(status.status, 200); await status.text();
+      fs.writeFileSync(path.join(root, 'gate'), '');
+      assert.deepEqual(await lists, [[['acme/site', 'site']], [['acme/site', 'site']]]);
+      assert.deepEqual(order, ['현황', '목록', '목록']);
+      assert.equal(fs.readFileSync(log, 'utf8'), 'call\n');
+    });
+  } finally { server.close(); }
 });
 
 test('창구의 본문은 업무 전체를 읽어 만들던 목록과 같다', async () => {
@@ -130,12 +163,14 @@ test('창구의 본문은 업무 전체를 읽어 만들던 목록과 같다', a
   const web = gitRepo(root, 'web', 'git@github.com:acme/web.git');
   newWork(home, 'zeta/w1', app); newWork(home, 'alpha/w2', app); newWork(home, 'web/w3', web);
   newWork(home, 'none/w4', gitRepo(root, 'none', null));
+  newWork(home, 'gone/w5', gitRepo(root, 'gone', 'https://github.com/acme/gone.git'));
+  new WorkStore(home).change('gone/w5', 'cancel', {result: '끝'}, {revision: 1, by: '사람', note: '취소'}); // 닫힌 업무도 센다
   setRepoPolicy(home, {repo: 'acme/saved', deployBranch: 'main', by: '사람'});
   const before = JSON.stringify(listRepos(home, new WorkStore(home).list()));
   const {status, body, remembered} = await getRepos(createCenterHandler(home));
   assert.equal(status, 200); assert.equal(body, before);
   assert.deepEqual(JSON.parse(body).repos.map(r => [r.github, r.repo]),
-    [['acme/app', 'alpha'], ['acme/saved', null], ['acme/web', 'web']]);
+    [['acme/app', 'alpha'], ['acme/gone', 'gone'], ['acme/saved', null], ['acme/web', 'web']]);
   assert.deepEqual(remembered, [before]);
 });
 

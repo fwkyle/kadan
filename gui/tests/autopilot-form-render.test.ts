@@ -81,7 +81,7 @@ test("양식: 저장 성공 기록이 있으면 다시 그려도 '저장했습�
   assert.doesNotMatch(render({}, false), /저장했습니다/);
 });
 
-// 이 조회는 서버가 저장소마다 git을 불러 1초쯤 걸린다. 탭을 다시 볼 때마다 부르면 다른 조회가 그 뒤에 줄 선다(KDN-TODO-140).
+// 이 조회는 서버가 저장소마다 git을 부른다. 정책은 드물게 바뀌므로 탭을 다시 볼 때마다 부르지 않는다(KDN-TODO-140).
 test("저장소별 정책: 타이머로 부르지 않고, 다른 탭에 갔다 오면 10분이 지났을 때만 다시 읽게 연다", () => {
   asked.length = 0;
   req("./src/AutopilotParts.tsx").useAutopilotRepos();
@@ -97,7 +97,7 @@ test("전체 현황의 '새로 읽기'는 현황을 다 읽은 뒤 저장소별 
   reread.length = 0;
   pressRefresh(true);
   await new Promise((done) => setImmediate(done));
-  assert.deepEqual(reread, [{ url: "status", force: true }], "정책을 먼저 읽으면 현황이 그만큼 늦게 온다");
+  assert.deepEqual(reread, [{ url: "status", force: true }], "정책은 현황의 다시 읽기가 서버에 남은 응답을 비운 뒤에 읽는다");
   finish();
   await new Promise((done) => setImmediate(done));
   assert.deepEqual(reread, [{ url: "status", force: true }, { url: "/api/autopilot/repos", force: undefined }]);
