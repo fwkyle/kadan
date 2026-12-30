@@ -119,16 +119,7 @@ export class WatchReports {
     this.scopeEntries = (entries, cards) => projectEntries && watchLedgerHandle(entries) ? projectEntries(entries, cards) : entries;
     this.readEntries = readEntries ?? (() => readLedger(this.home));
     // 일반 읽기는 호출 기록의 큰 필드(parents·routes)를 뺀다. 읽기를 주입해도 원본 단건 조회는 항상 저장소에서 한다. 저장소에 없으면 받은 기록을 그대로 쓴다.
-    // 호출 기록은 한 번 적히면 바뀌지 않는데, 한 건을 찾는 조회가 events 표 전체를 훑는다. 마지막에 찾은 한 건을 기억해
-    // 호출ID 확인·저장·재전송이 같은 줄을 다시 찾지 않고, 쓰기 잠금 안에서는 훑지 않게 한다. 못 찾은 것은 기억하지 않는다.
-    const findRequest = readRequest ?? (id => readWatchRequest(this.home,id));
-    let last = null;
-    this.readRequest = id => {
-      if (last?.id === id) return last.found;
-      const found = findRequest(id);
-      if (found) last = {id,found};
-      return found;
-    };
+    this.readRequest = readRequest ?? (id => readWatchRequest(this.home,id));
     this.readCards = readCards ?? (() => new CardStore(this.home).listWatch());
     this.readWorks = readWorks ?? (() => new WorkStore(this.home).list());
     // 잠금을 잡기 전에 원장·카드·업무를 읽어 두는 일(read-ahead.mjs). watch-report 명령만 준다. 위 읽개들과 한 벌이어야 뜻이 있다.
@@ -191,7 +182,6 @@ export class WatchReports {
     reason=reason.replace(/[\x00-\x1f\x7f]/g,' ').trim();
     let request,parents,report,duplicate=false,complete=false;
     this.readAhead?.();
-    this.readRequest(requestId); // 아래 fullRequest가 잠금 안에서 표를 훑지 않게 먼저 찾아 둔다.
     this.locked(()=>{
       const entries=this.entries(),ai=watchEntries(entries,AI_KINDS);
       request=ai.find(e=>e.kind==='watch-ai-request'&&e.requestId===requestId);
