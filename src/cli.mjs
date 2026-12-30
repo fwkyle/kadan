@@ -336,11 +336,18 @@ const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,conductor:CONDUCTOR_USAGE,solo:
   start:START_USAGE,done:DONE_USAGE,plan:PLAN_USAGE,wait:WAIT_USAGE,
   send:SEND_USAGE,restore:RESTORE_USAGE,attach:ATTACH_USAGE};
 
+// 값 없이 쓰는데 공용 해석기의 불리언 목록에 없는 옵션(cli-basics.mjs parseFlags의 switches). 바로 뒤의 -h를 값으로 삼키지 않게 한다.
+// autopilot의 --clear는 wingman에서만 값이 없다(repo --clear는 지울 칸 이름을 받는다). discord의 --to-mail은 값을 생략할 수 있다.
+const HELP_SWITCHES={runners:['clear','remove','replace','undo','json'],swap:['existing','source-gone','activation-confirmed'],
+  claude:['nudge','switch'],slot:['no-wait','temporary'],init:['no-skills'],agy:['close-seniors'],doctor:['json'],
+  recovery:['batch'],discord:['to-mail']};
+const switchesOf=(command,[sub])=>command==='autopilot'&&sub==='wingman'?['clear']:HELP_SWITCHES[command]??[];
+
 export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
   const [typed, ...rest] = argv;
   const command = Object.hasOwn(aliases, typed) ? aliases[typed] : typed;
   const fn = COMMANDS[command];
-  if (!command || command === "--help") {
+  if (!command || command === "--help" || command === "-h") {
     console.log(formatShortHelp());
     process.exit(0);
   }
@@ -348,7 +355,7 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     console.error(`모르는 명령: ${typed}\n\n${formatShortHelp()}`);
     process.exit(1);
   }
-  const { flags, rest: args } = parseFlags(rest, command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : command === 'wake' || command === 'solo' ? {booleans: ['json']} : undefined);
+  const { flags, rest: args } = parseFlags(rest, {switches: switchesOf(command, rest), ...(command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : command === 'wake' || command === 'solo' ? {booleans: ['json']} : undefined)});
   try {
     // 환경변수에 없는 창 선택·로티 경로는 기계 설정으로 채운다. window 명령은 둘을 따로 보여 주려고, 도움말은 홈을 읽을 이유가 없어 건너뛴다.
     // 일괄 우편(solo mail)은 solo의 하위 명령이지만 창을 열지 않는다. 창 안내를 내지 않고, 미리보기(--dry-run)는 쓰기 검사도 하지 않는다.
@@ -358,7 +365,7 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     if (command !== 'window' && command !== 'help' && !flags.help && !soloOptions) adoptWindowForCommand(soloMail ? 'solo mail' : command, process.env, ledgerHome(), {socket: currentSocket()});
     // 거절 검사는 --help와 상관없이 먼저 한다(명령 함수가 --help를 무시하고 실행하는 길이 새지 않게).
     autopilotGuard({command,args,flags});
-    // 쓰기·종료 명령은 --help면 사용법만 보이고 아무것도 실행하지 않는다.
+    // 쓰기·종료 명령은 --help(-h도 같다)면 사용법만 보이고 아무것도 실행하지 않는다.
     if(flags.help&&HELP_ONLY[command]){console.log(soloMail?SOLO_MAIL_USAGE:HELP_ONLY[command]);return;}
     // --help는 명령 함수가 사용법만 내므로 저장소를 만들거나 쓰기 제한에 걸리지 않게 건너뛴다.
     if(!flags.help&&(

@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
+import {parseFlags} from '../src/cli-basics.mjs';
 import {appendLedger, ledgerHome, readLedger, readMailBody} from '../src/ledger.mjs';
 import {CONDUCTOR_USAGE} from '../src/commands/conductor.mjs';
 import {cmdSend, cmdMail, cmdDispatch} from '../src/commands/send.mjs';
@@ -16,6 +17,7 @@ import {cmdNotify} from '../src/commands/notify.mjs';
 import {cmdDiscord} from '../src/commands/discord.mjs';
 import {recoveryCommand} from '../src/recovery.mjs';
 
+// `-h`는 `--help`와 똑같은 도움말이다(TODO-1074). `--` 뒤와 옵션 값 자리의 `-h`는 전처럼 글자 그대로 읽는다.
 // start·done·plan·wait에 --help를 붙이면 사용법만 보이고 아무것도 하지 않는다(12-27 F06: 역할이 실제로 뜨고 완료가 확정됐다).
 const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
 const socket = `h${process.pid}`;
@@ -23,6 +25,8 @@ const home = ledgerHome();
 const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none',
   KADAN_NOTIFY: 'off', KADAN_ALT_CHECK_MS: '0'};
 for (const name of ['KADAN_ROLE', 'TMUX', 'TMUX_PANE']) delete env[name];
+// 도움말 옵션을 맨 뒤와 맨 앞에 붙인 꼴 넷.
+const withHelp = args => ['--help', '-h'].flatMap(help => [[...args, help], [help, ...args]]);
 const run = (args, cwd = process.cwd()) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8', cwd, env, timeout: 60_000});
 // 완료를 확정할 수 있는 발령 상태(시작·발령 기록)를 격리 원장에 만든다.
 function dispatched(role, taskId) {
@@ -52,7 +56,7 @@ const HELP_CASES = {
 };
 
 for (const [command, cases] of Object.entries(HELP_CASES)) {
-  test(`kadan ${command} --help는 인자가 있어도 사용법만 표준 출력에 내고 원장·카드·세션을 바꾸지 않는다`, () => {
+  test(`kadan ${command} --help·-h는 인자가 있어도 사용법만 표준 출력에 내고 원장·카드·세션을 바꾸지 않는다`, () => {
     // 발령 기록이 있어, --help가 새면 done이 실제로 확정되는 상태다.
     dispatched('h-작업자', 'card-h');
     const bare = run([command]);
@@ -62,7 +66,7 @@ for (const [command, cases] of Object.entries(HELP_CASES)) {
     const usage = bare.stderr.replace('오류: ', '');
     const before = state();
     for (const args of cases) {
-      for (const argv of [[...args, '--help'], ['--help', ...args]]) {
+      for (const argv of withHelp(args)) {
         const result = run([command, ...argv]);
         const label = `kadan ${command} ${argv.join(' ')}`;
         assert.deepEqual(state(), before, `${label}: 원장·카드·세션이 바뀌었다`);
@@ -74,12 +78,12 @@ for (const [command, cases] of Object.entries(HELP_CASES)) {
   });
 }
 
-test('-h와 `--` 뒤의 --help는 start·done·plan·wait에서도 stop·restart·wake·sleep처럼 도움말로 보지 않는다', () => {
+test('`--` 뒤의 --help·-h는 start·done·plan·wait에서도 stop·restart·wake·sleep처럼 도움말로 보지 않는다', () => {
   // start는 기록 폴더 안에서 거절되므로 세션을 띄우지 않고 "명령 본문까지 갔다"를 확인할 수 있다.
   const inside = path.join(home, 'inside');
   fs.mkdirSync(inside, {recursive: true});
   for (const command of ['stop', 'restart', 'wake', 'sleep', 'start', 'done', 'plan', 'wait']) {
-    for (const args of [['h-없음', '-h'], ['h-없음', '--', '--help']]) {
+    for (const args of [['h-없음', '--', '-h'], ['h-없음', '--', '--help']]) {
       const result = run([command, ...args], inside);
       assert.doesNotMatch(result.stdout, /사용법/, `kadan ${command} ${args.join(' ')}`);
       if (command !== 'plan') assert.notEqual(result.status, 0, `kadan ${command} ${args.join(' ')}`);
@@ -87,15 +91,15 @@ test('-h와 `--` 뒤의 --help는 start·done·plan·wait에서도 stop·restart
   }
   assert.match(run(['start', 'h-없음', '--', '--help'], inside).stderr, /작업 폴더가 카단 기록 폴더/);
   assert.match(run(['wait', 'h-없음', '--', '--help']).stderr, /세션 없음: kadan-h-없음/);
-  assert.deepEqual(readLedger().filter(e => e.kind === 'plan' && e.board === 'h-없음').map(e => e.taskId), ['-h', '--', '--help']);
+  assert.deepEqual(readLedger().filter(e => e.kind === 'plan' && e.board === 'h-없음').map(e => e.taskId), ['--', '-h', '--', '--help']);
 });
 
-test('kadan conductor의 -h와 `--` 뒤의 --help는 도움말이 아니라 사용법 거절이다(종료 2, 표준 오류, 아무것도 안 바뀜)', () => {
+test('kadan conductor의 `--` 뒤의 --help·-h는 도움말이 아니라 사용법 거절이다(종료 2, 표준 오류, 아무것도 안 바뀜)', () => {
   // 새면 새 감독이 뜨는 명령이라, 새더라도 거절되는 기록 폴더 안에서 친다.
   const inside = path.join(home, 'inside');
   fs.mkdirSync(inside, {recursive: true});
   const before = state();
-  for (const args of [['-h'], ['--', '--help']]) {
+  for (const args of [['--', '-h'], ['--', '--help']]) {
     const result = run(['conductor', ...args], inside);
     assert.deepEqual([result.status, result.stdout, result.stderr], [2, '', `오류: ${CONDUCTOR_USAGE}\n`], args.join(' '));
     assert.deepEqual(state(), before, args.join(' '));
@@ -170,11 +174,11 @@ const REST_CASES = [
   {args: ['conductor', '추가-인자'], usage: CONDUCTOR},
 ];
 for (const {args, usage, extra, setup} of REST_CASES) {
-  test(`kadan ${args.slice(0, 2).join(' ')} … --help는 사용법만 표준 출력에 내고 아무것도 바꾸지 않는다 (${args.length}개 인자)`, () => {
+  test(`kadan ${args.slice(0, 2).join(' ')} … --help·-h는 사용법만 표준 출력에 내고 아무것도 바꾸지 않는다 (${args.length}개 인자)`, () => {
     setup?.();
     const before = state();
     const [command, ...rest] = args;
-    for (const argv of [[...rest, '--help'], ['--help', ...rest]]) {
+    for (const argv of withHelp(rest)) {
       assertHelpOnly(runWith([command, ...argv], extra), before, usage, `kadan ${command} ${argv.join(' ')}`);
     }
   });
@@ -203,9 +207,9 @@ async function withFakeDiscord(work) {
   try { await work({call, hits}); } finally { await new Promise(done => server.close(done)); }
 }
 for (const args of [['send', '도움말 시험 본문'], ['thread', '33', '--archive'], ['watch', '--once']]) {
-  test(`kadan discord ${args[0]} … --help는 디스코드에 요청하지 않고 사용법만 낸다`, () => withFakeDiscord(async ({call, hits}) => {
+  test(`kadan discord ${args[0]} … --help·-h는 디스코드에 요청하지 않고 사용법만 낸다`, () => withFakeDiscord(async ({call, hits}) => {
     const before = state();
-    for (const argv of [[...args, '--help'], [args[0], '--help', ...args.slice(1)]]) {
+    for (const argv of ['--help', '-h'].flatMap(help => [[...args, help], [args[0], help, ...args.slice(1)]])) {
       const label = `kadan discord ${argv.join(' ')}`;
       const result = await call(['discord', ...argv]);
       assert.deepEqual(hits, [], `${label}: 디스코드로 요청이 나갔다`);
@@ -234,10 +238,13 @@ function storedBody(result) {
   const entry = readLedger().find(e => e.kind === 'send' && e.mailId === mailId);
   return Buffer.from(readMailBody(entry.digest, home)).subarray(-entry.bytes).toString();
 }
-test('send 본문 안의 --help는 도움말이 아니라 본문이다: `--` 뒤·따옴표 글 안·표준 입력·파일 — mail과 같다', () => {
+test('send 본문 안의 --help·-h는 도움말이 아니라 본문이다: `--` 뒤·따옴표 글 안·표준 입력·파일 — mail과 같다', () => {
   const bodyFile = path.join(home, 'body.txt');
   fs.writeFileSync(bodyFile, '첫 줄\n--help\n파일 본문\n');
   const cases = [
+    {args: ['--', '-h'], body: '-- -h'},
+    {args: ['kadan start -h 를 쳐 보세요'], body: 'kadan start -h 를 쳐 보세요'},
+    {args: [], input: '-h\n', body: '-h'},
     {args: ['--', '--help'], body: '-- --help'},
     {args: ['--', 'kadan', 'start', '--help'], body: '-- kadan start --help'},
     {args: ['kadan start --help 를 쳐 보세요'], body: 'kadan start --help 를 쳐 보세요'},
@@ -257,14 +264,27 @@ test('send 본문 안의 --help는 도움말이 아니라 본문이다: `--` 뒤
   }
 });
 
-test('-h는 나머지 명령에서도 도움말로 보지 않는다', () => {
-  for (const args of [['secrets', 'init'], ['stop-hook', 'claude-settings'], ['notify', 'unset'], ['recovery', 'x'],
-    ['attach', 'h-없음'], ['restore']]) {
-    const result = runWith([...args, '-h']);
-    assert.notEqual(result.status, 0, args.join(' '));
-    assert.doesNotMatch(result.stdout, /사용법/, args.join(' '));
+test('kadan send·mail <역할> -h는 우편을 보내지 않고 사용법만 낸다', () => {
+  const before = state();
+  for (const [command, usage] of [['send', /^사용법: kadan send <역할> /], ['mail', /^사용법: kadan mail <역할> /]]) {
+    for (const args of [['비서', '-h'], ['-h'], ['비서', '--expect-reply', '-h'], ['비서', '본문', '-h', '더']])
+      assertHelpOnly(runWith([command, ...args]), before, usage, `kadan ${command} ${args.join(' ')}`);
   }
-  assert.equal(storedBody(runWith(['send', '비서', '-h'])), '-h');
+});
+
+test('kadan -h는 kadan --help와 같다', () => {
+  const [short, long] = ['-h', '--help'].map(help => runWith([help]));
+  assert.deepEqual([short.status, short.stdout, short.stderr], [0, long.stdout, '']);
+  assert.match(short.stdout, /kadan help --all/);
+});
+
+test('옵션 값 자리의 -h는 도움말이 아니라 값이다', () => {
+  assert.deepEqual(parseFlags(['역할', '--reason', '-h', '--note', '-h', '끝']), {flags: {reason: '-h', note: '-h'}, rest: ['역할', '끝']});
+  assert.deepEqual(parseFlags(['--reason', '-h', '-h']), {flags: {reason: '-h', help: true}, rest: []});
+  assert.deepEqual(parseFlags(['run', '--', 'ls', '-h']), {flags: {}, rest: ['run', '--', 'ls', '-h']});
+  // 실물: 판 설명이 -h로 저장된다.
+  assert.equal(runWith(['plan', 'h-값', 'card-v', '--about', '-h']).status, 0);
+  assert.equal(readLedger().findLast(e => e.kind === 'plan' && e.board === 'h-값').about, '-h');
 });
 
 test('--help가 없으면 나머지 명령은 전처럼 실행된다', () => {
@@ -306,9 +326,9 @@ const FRESH_CASES = [
 ];
 let freshCount = 0;
 for (const {args, usage} of FRESH_CASES) {
-  test(`새 홈에서 kadan ${args.join(' ')} --help는 저장소를 만들지 않고, 쓰기 제한 중에도 사용법을 낸다`, () => {
+  test(`새 홈에서 kadan ${args.join(' ')} --help·-h는 저장소를 만들지 않고, 쓰기 제한 중에도 사용법을 낸다`, () => {
     const [command, ...rest] = args;
-    for (const argv of [[...rest, '--help'], ['--help', ...rest]]) {
+    for (const argv of withHelp(rest)) {
       const label = `kadan ${command} ${argv.join(' ')}`;
       const fresh = path.join(home, `fresh-${++freshCount}`);
       const check = result => {
@@ -328,11 +348,57 @@ for (const {args, usage} of FRESH_CASES) {
   });
 }
 
+// 값 없이 쓰는 옵션 바로 뒤의 -h. 공용 해석기가 모르는 옵션은 뒤 낱말을 값으로 삼켜, --help와 달리 명령이 실행되거나 거절됐다.
+const SWITCH_CASES = [
+  {args: ['runners', 'set', 'worker-hard', '--clear'], usage: /kadan runners show/},
+  {args: ['runners', 'model', 'claude', 'm', '--remove'], usage: /kadan runners show/},
+  {args: ['runners', 'import', '/없음', '--replace'], usage: /kadan runners show/},
+  {args: ['runners', 'migrate', '--undo'], usage: /kadan runners show/},
+  {args: ['runners', 'migrate', '--dry-run'], usage: /kadan runners show/},
+  {args: ['runners', 'report', '--json'], usage: /kadan runners show/},
+  {args: ['autopilot', 'wingman', '--clear'], usage: /kadan autopilot on /},
+  {args: ['swap', 'h-선임', '--to', 'h-후임', '--existing'], usage: /\nkadan swap <선임> /},
+  {args: ['swap', 'finish', 'x', '--activation-confirmed'], usage: /\nkadan swap <선임> /},
+  {args: ['swap', 'abort', 'x', '--source-gone'], usage: /\nkadan swap <선임> /},
+  {args: ['claude', 'refresh', '--nudge'], usage: /^사용법: kadan claude refresh /},
+  {args: ['claude', 'refresh', '--switch'], usage: /^사용법: kadan claude refresh /},
+  {args: ['slot', 'acquire', '/없음', '--no-wait'], usage: /kadan slot acquire /},
+  {args: ['slot', 'acquire', '/없음', '--temporary'], usage: /kadan slot acquire /},
+  {args: ['init', '--no-skills'], usage: /^사용법: kadan init /},
+  {args: ['agy', 'accounts', '--close-seniors'], usage: /kadan agy accounts/},
+  {args: ['doctor', '--json'], usage: /kadan doctor/},
+  {args: ['recovery', 'inspect', '--batch'], usage: RECOVERY},
+  {args: ['discord', 'watch', '--to-mail'], usage: /^사용법: kadan discord watch /},
+  {args: ['start', 'h-역할', '--hidden'], usage: /^사용법: kadan start /},
+  {args: ['memory', '--json'], usage: /kadan memory/},
+  {args: ['sleep', '--list'], usage: /kadan sleep /},
+  {args: ['work', 'complete', 'r/w', '--keep-roles'], usage: /kadan work create /},
+];
+for (const {args, usage} of SWITCH_CASES) {
+  test(`값 없는 옵션 바로 뒤의 -h도 도움말이다: kadan ${args.join(' ')} -h`, () => {
+    const fresh = path.join(home, `fresh-${++freshCount}`);
+    const [short, long] = ['-h', '--help'].map(help => runWith([...args, help], {KADAN_HOME: fresh, HOME: userHome}));
+    assert.deepEqual([short.status, short.stderr], [0, '']);
+    assert.match(short.stdout, usage);
+    assert.equal(short.stdout, long.stdout);
+    assert.equal(fs.existsSync(fresh), false, '홈을 만들었다');
+  });
+}
+
+test('--clear가 값을 받는 autopilot repo에서는 바로 뒤의 -h가 전처럼 값이고, 값 없는 옵션 뒤의 다른 낱말은 전처럼 거절된다', () => {
+  const fresh = {KADAN_HOME: path.join(home, `fresh-${++freshCount}`), HOME: userHome};
+  const repo = runWith(['autopilot', 'repo', 'h-저장소', '--clear', '-h'], fresh);
+  assert.notEqual(repo.status, 0);
+  assert.equal(repo.stdout, '');
+  assert.match(runWith(['runners', 'set', 'worker-hard', '--clear', '값'], fresh).stderr, /--clear는 값 없이 쓴다/);
+  assert.match(runWith(['claude', 'refresh', '--nudge', '값'], fresh).stderr, /--nudge는 값 없이 쓴다/);
+});
+
 test('--help가 없으면 같은 명령은 전처럼 쓰기 검사를 지난다', () => {
   const paused = path.join(home, 'paused');
   fs.mkdirSync(paused);
   fs.writeFileSync(path.join(paused, 'storage-paused.json'), '{}');
-  for (const args of [['mail', '비서', '본문'], ['mail', '비서', '--', '--help'], ['mail', '비서', '-h'], ['dispatch', 'h-작업자', '--task', 'c', '지시'],
+  for (const args of [['mail', '비서', '본문'], ['mail', '비서', '--', '--help'], ['mail', '비서', '--', '-h'], ['dispatch', 'h-작업자', '--task', 'c', '지시'],
     ['init'], ['up'], ['card', 'create', 'r/c'], ['decision', 'request', 'r/c'], ['swap', 'accept', 'x'], ['refresh', 'accept', 'x'],
     ['claude', 'refresh', '--yes'], ['watch-report', 'h-호출', '--verdict', '모름', '--reason', '시험'], ...AUTOPILOT_WRITES]) {
     const result = runWith(args, {KADAN_HOME: paused, HOME: userHome});
@@ -347,13 +413,13 @@ test('--help가 없으면 같은 명령은 전처럼 쓰기 검사를 지난다'
   }
 });
 
-test('Autopilot이 켜진 역할 세션에서 막는 autopilot 쓰기는 --help를 붙여도 전처럼 거절된다', () => {
+test('Autopilot이 켜진 역할 세션에서 막는 autopilot 쓰기는 --help나 -h를 붙여도 전처럼 거절된다', () => {
   const on = path.join(home, 'autopilot-on');
   fs.mkdirSync(on);
   appendLedger({kind: 'autopilot', phase: 'on', by: '사람', text: '시험', viaChat: false, to: [], delivered: [],
     until: new Date(Date.now() + 3_600_000).toISOString(), t: new Date().toISOString()}, on);
   for (const args of [['on', '시험', '--level', 'full'], ['repo', 'h-저장소', 'on'], ['wingman', 'h-감독'], ['wingman', '--clear']]) {
-    for (const argv of [args, [...args, '--help']]) {
+    for (const argv of [args, [...args, '--help'], [...args, '-h']]) {
       const result = runWith(['autopilot', ...argv], {KADAN_HOME: on, KADAN_ROLE: 'h-감독'});
       assert.deepEqual([result.status, result.stdout], [2, ''], argv.join(' '));
       assert.match(result.stderr, /Autopilot이 켜져 있어/, argv.join(' '));

@@ -409,7 +409,7 @@ export async function runLimitedResult(home, kind, command, {cwd = process.cwd()
 export async function limitCommand(args, {home, env = process.env, platform = process.platform,
   measure = () => readMachineMemory(undefined, platform)}) {
   const [action, kind] = args;
-  if (!action || action === '--help') return LIMIT_USAGE;
+  if (!action || action === '--help' || action === '-h') return LIMIT_USAGE;
   if (action === 'status') {
     const config = readResourceConfig(home);
     return {heavy: config.heavy, holders: limitHolders(home), conductorOpenWorks: readConductorOpenWorks(home),
