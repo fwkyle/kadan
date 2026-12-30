@@ -203,7 +203,7 @@ test('KDN-TODO-208: Codex 안의 take는 --resume 없이 그 대화를 복제하
   assert.equal(one.calls.start[0].flags.cmd, 'codex fork codex-1 --model gpt-6');
   const two = fakes();
   assert.throws(() => runAdopt({ role: 'a', flags: { model: 'gpt-6' }, detect, ...two.deps,
-    env: { CODEX_THREAD_ID: 'codex-1', CLAUDE_CODE_SESSION_ID: 'claude-1' } }), /옮길 대화를 모른다/);
+    env: { CODEX_THREAD_ID: 'codex-1', CLAUDE_CODE_SESSION_ID: 'claude-1' } }), /옮길 대화를 모른다.*--harness claude 또는 codex/);
   assert.equal(two.calls.start.length, 0);
 });
 

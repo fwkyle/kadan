@@ -133,7 +133,7 @@ export function runAdopt({role, flags = {}, env = process.env, floor, sessionNam
   let conversation = typeof flags.resume === 'string' ? { harness: harness ?? 'claude', id: flags.resume } : detect(env, harness);
   if (conversation && harness && conversation.harness !== harness) conversation = null;
   if (!conversation && ['codex', 'omo'].includes(harness)) throw usageError(`--harness ${harness}는 지금 대화 ID를 알 수 없다 — --resume <대화ID>를 함께 줘라`);
-  if (!conversation) throw usageError('옮길 대화를 모른다 — Claude Code·Codex·agy 안에서 실행하거나 --resume <대화ID> --harness codex|agy|omo로 알려 줘라');
+  if (!conversation) throw usageError('옮길 대화를 모른다 — Claude Code·Codex·agy 안에서 실행하거나 --resume <대화ID> --harness codex|agy|omo로 알려 줘라(Claude Code와 Codex가 함께 보이면 --harness claude 또는 codex로 고른다)');
   const profile = typeof flags.profile === 'string' ? flags.profile : 'conductor';
   if (!TAKE_PROFILES.includes(profile)) throw usageError('--profile은 conductor(감독)·super(슈퍼감독)·solo(자유 세션) 중 하나다');
   const solo = profile === SOLO_PROFILE;
