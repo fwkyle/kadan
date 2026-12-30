@@ -15,7 +15,7 @@ import {createStoppedWatch, staleAfterSec, MAX_UNREADABLE_CARRY_CYCLES, REALERT_
   WAKE_GRACE_SEC} from '../src/watch-stopped.mjs';
 import {classifyScreen} from '../src/watch-stopped-judge.mjs';
 import {findReset, parseReset, pinReset} from '../src/watch-stopped-reset.mjs';
-import {durationText, noticeText, safeName} from '../src/watch-stopped-text.mjs';
+import {durationText, itemText, noticeText, safeName} from '../src/watch-stopped-text.mjs';
 import {STATE_FILE, STATUS_FILE} from '../src/watch-stopped-store.mjs';
 import {cmdStopped, STOPPED_USAGE} from '../src/commands/stopped.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -257,12 +257,12 @@ test('오류·모르는 선택 창·진행 없음·켜진 역할 없음', () => 
   assert.deepEqual(error.sent, [`[카단 멈춤] 1건 — demo: ${MAKER} 오류로 멈춤`]);
   const quiet = stop({[MAKER]: IDLE, [BOSS]: IDLE});
   assert.equal(quiet.item.reason, 'no-progress');
-  assert.deepEqual(quiet.sent, ['[카단 멈춤] 1건 — demo: 진행 없음']);
+  assert.deepEqual(quiet.sent, [`[카단 멈춤] demo · 진행 없음 — ${quiet.item.roles[0]} 창 확인`]);
   const retried = stop({[MAKER]: BROKEN, [BOSS]: IDLE}, {retrySessions: new Set([session(MAKER)])});
   assert.equal(retried.item.reason, 'no-progress', '자동 재시도 중인 오류는 오류로 알리지 않는다');
   const dialog = stop({[MAKER]: genericDialog(), [BOSS]: IDLE});
   assert.equal(dialog.item.reason, 'unknown');
-  assert.deepEqual(dialog.sent, ['[카단 멈춤] demo · 30분째 멈춤 (사유 모름)']);
+  assert.deepEqual(dialog.sent, [`[카단 멈춤] demo · 30분째 멈춤 (사유 모름) — ${dialog.item.roles[0]} 창 확인`]);
   const dead = stop({});
   assert.equal(dead.item.reason, 'session-dead');
   assert.deepEqual(dead.sent, ['[카단 멈춤] 1건 — demo: 일이 남았는데 켜진 역할 없음']);
@@ -647,7 +647,8 @@ test('감시기가 보낸 우편과 기록용 우편은 활동도 최상위의 �
     r.run(20);
     r.data.letters = [letter('n1', BOSS, mark), letter('n2', TOP, mark)];
     r.run(12);
-    assert.deepEqual(r.sent.map(s => s.message), ['[카단 멈춤] 1건 — demo: 진행 없음'], JSON.stringify(mark));
+    assert.deepEqual(r.sent.map(s => s.message), [`[카단 멈춤] demo · 진행 없음 — ${r.items()[0].roles[0]} 창 확인`],
+      JSON.stringify(mark));
     const top = rig({screens: {[TOP]: IDLE}, letters: [letter('n3', TOP, mark)]});
     assert.deepEqual(top.run(40), [], JSON.stringify(mark));
   }
@@ -749,13 +750,45 @@ test('잠금 화면 안전: 주소·경로·우편 본문·명령 인자가 글�
   assert.equal(safeName('demo-감독\n둘째 줄'), 'demo-감독 둘째 줄');
 });
 
+test('문구: 진행 없음·사유 모름은 열어 볼 첫 역할의 창을 붙이고, 역할이 없거나 다른 이유면 붙이지 않는다', () => {
+  const context = {now: T0, timeZone: ZONE};
+  const item = (repo, reason, role, stoppedMs = 31 * MIN) =>
+    ({repo, reason, roles: role ? [role, '둘째-역할'] : [], resetsAt: null, stoppedMs});
+  const first = x => noticeText([x], [], context), again = x => noticeText([], [x], context), LONG = 150 * MIN;
+  const quiet = (...more) => item('shop_app', 'no-progress', 'shop_app-슈퍼감독', ...more);
+  const unknown = (...more) => item('blog', 'unknown', 'blog-슈퍼감독-2', ...more);
+  assert.equal(first(quiet()), '[카단 멈춤] shop_app · 진행 없음 — shop_app-슈퍼감독 창 확인');
+  assert.equal(again(quiet(LONG)), '[카단 멈춤 · 재알림] shop_app · 진행 없음 (2시간 30분째) — shop_app-슈퍼감독 창 확인');
+  assert.equal(first(unknown()), '[카단 멈춤] blog · 30분째 멈춤 (사유 모름) — blog-슈퍼감독-2 창 확인');
+  assert.equal(again(unknown(LONG)),
+    '[카단 멈춤 · 재알림] blog · 멈춤 (사유 모름) (2시간 30분째) — blog-슈퍼감독-2 창 확인');
+  assert.equal(itemText(quiet(), context), 'shop_app · 진행 없음 — shop_app-슈퍼감독 창 확인', 'stopped --json의 text');
+  assert.equal(noticeText([quiet(), unknown()], [item('c', 'no-progress')], context), '[카단 멈춤] 3건 — '
+    + 'shop_app: 진행 없음 — shop_app-슈퍼감독 창 확인 / blog: 멈춤 (사유 모름) — blog-슈퍼감독-2 창 확인 / c: 진행 없음');
+  // 역할이 없으면 전과 같은 글이다.
+  assert.equal(first(item('a', 'no-progress')), '[카단 멈춤] 1건 — a: 진행 없음');
+  assert.equal(again(item('a', 'no-progress', null, LONG)), '[카단 멈춤 · 재알림] a · 진행 없음 (2시간 30분째)');
+  assert.equal(first(item('a', 'unknown')), '[카단 멈춤] a · 30분째 멈춤 (사유 모름)');
+  assert.equal(again(item('a', 'unknown', null, LONG)), '[카단 멈춤 · 재알림] a · 멈춤 (사유 모름) (2시간 30분째)');
+  // 나중에 늘 이유와 이미 역할을 적는 이유에는 붙이지 않는다.
+  for (const reason of ['usage-limit', 'login', 'account', 'api-error', 'session-dead', 'unread-mail', 'new-reason']) {
+    for (const text of [first(item('a', reason, 'a-감독')), again(item('a', reason, 'a-감독'))]) {
+      assert.doesNotMatch(text, /창 확인/u, reason);
+    }
+  }
+  // 잠금 화면에 뜨는 글이라 이름은 safeName을 거친다.
+  const place = ['', 'Users', 'someone', 'secret'].join('/');
+  assert.equal(first(item('a', 'no-progress', place)), '[카단 멈춤] a · 진행 없음 — 이름 숨김 창 확인');
+});
+
 test('문구: 섞인 여러 건은 네 건까지 적고 나머지는 수로, 하루 넘게 남은 초기화는 날짜를 붙인다', () => {
   const context = {now: T0, timeZone: ZONE};
   const item = (repo, reason, extra = {}) =>
     ({repo, reason, roles: [`${repo}-감독`], resetsAt: null, stoppedMs: 31 * MIN, ...extra});
   const many = ['a', 'b', 'c', 'd', 'e', 'f'].map(repo => item(repo, 'no-progress'));
   assert.equal(noticeText(many, [], context),
-    '[카단 멈춤] 6건 — a: 진행 없음 / b: 진행 없음 / c: 진행 없음 / d: 진행 없음 / 외 2건');
+    '[카단 멈춤] 6건 — a: 진행 없음 — a-감독 창 확인 / b: 진행 없음 — b-감독 창 확인'
+    + ' / c: 진행 없음 — c-감독 창 확인 / d: 진행 없음 — d-감독 창 확인 / 외 2건');
   const far = item('a', 'usage-limit', {resetsAt: at(T0 + 72 * HOUR)});
   assert.equal(noticeText([far], [], context), '[카단 멈춤] a · a-감독 사용 한도 소진 (11월 20일 12:00 초기화)');
   assert.equal(noticeText([item('a', 'usage-limit')], [], context),
@@ -904,7 +937,7 @@ test('레포가 멈췄을 때 기다리는 역할은 사유도 첫 창도 되지
   };
   for (const [name, item] of Object.entries(waiting)) {
     assert.deepEqual([item.kind, item.reason, item.roles], ['repo', 'no-progress', [BOSS, TOP]], name);
-    assert.equal(item.text, 'demo · 진행 없음', name);
+    assert.equal(item.text, `demo · 진행 없음 — ${BOSS} 창 확인`, name);
   }
   const busy = one({});
   assert.deepEqual([busy.reason, busy.roles[0]], ['usage-limit', MAKER], '기다리지 않으면 그대로 사유다');
