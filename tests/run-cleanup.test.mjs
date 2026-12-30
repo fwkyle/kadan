@@ -284,13 +284,13 @@ test('시험 파일(정적): 실행기와 함께 쓰는 소켓에 kill-server를
   const dir = fileURLToPath(new URL('./', import.meta.url));
   const read = name => fs.readFileSync(path.join(dir, name), 'utf8');
   assert.deepEqual(fs.readdirSync(dir).filter(file => file.endsWith('.test.mjs') && killsSharedServer(read(file))), []);
-  // 대조: 변수 이름만 다른 전용 소켓은 두고, 위험한 두 꼴은 잡는다.
-  const good = read('window-env-leak.test.mjs'), set = 'withEnv({KADAN_SOCKET: own}';
-  assert.ok(good.includes(set));
-  assert.equal(killsSharedServer(good.replaceAll(/\bown\b/g, 'privateName')), false, '전용 소켓의 다른 변수 이름');
-  assert.equal(killsSharedServer(good.replace(set, 'withEnv({}')), true, '공용 소켓 그대로');
-  assert.equal(killsSharedServer(good.replace(set, 'withEnv({KADAN_SOCKET: shared}')), true, '물려받은 소켓을 담은 변수');
-  // 이 파일도 검사 대상이라 예시를 한 줄로 이어 적지 않는다.
-  const shared = 'currentSocket()';
-  assert.equal(killsSharedServer(`const socket = ${shared}; run('tmux', ['-L', socket, 'kill-server']);`), true, '-L로 직접');
+  // 대조: 변수 이름만 다른 전용 소켓은 두고, 위험한 두 꼴은 잡는다. 실제 시험 파일의 글자에 기대지 않는 예시다.
+  // 이 파일도 검사 대상이라 위험한 글을 한 줄로 이어 적지 않는다.
+  const kill = "'kill-server'", inherited = 'currentSocket()';
+  const floor = (declared, env) => `import {tmux} from '../src/floor-tmux.mjs';
+const ${declared}; withEnv({${env}}, () => tmux([${kill}]));`;
+  assert.equal(killsSharedServer(floor("privateName = 'x1'", 'KADAN_SOCKET: privateName')), false, '전용 소켓의 다른 변수 이름');
+  assert.equal(killsSharedServer(floor("privateName = 'x1'", '')), true, '공용 소켓 그대로');
+  assert.equal(killsSharedServer(floor(`shared = ${inherited}`, 'KADAN_SOCKET: shared')), true, '물려받은 소켓을 담은 변수');
+  assert.equal(killsSharedServer(`const socket = ${inherited}; run('tmux', ['-L', socket, ${kill}]);`), true, '-L로 직접');
 });
