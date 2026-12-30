@@ -22,6 +22,16 @@ const FAKE = fileURLToPath(new URL('./helpers/fake-codex-tui.mjs', import.meta.u
 const SENIOR = new URL('../src/senior.mjs', import.meta.url).href;
 const REAL_TMUX = spawnSync('which', ['tmux'], {encoding: 'utf8'}).stdout.trim();
 const skip = !REAL_TMUX;
+// 붙여넣기는 화면이 바뀐 뒤에 돌아온다: 제품은 붙인 뒤 정해진 시간(시험은 0.3초)만 쉬고 Enter 직전에 입력칸을 읽는다.
+// 느린 기계에서 가짜 화면이 그 안에 못 그리면 composer-not-own-line으로 끝났다. 제품 tmux 호출 상한(15초)보다 먼저 포기한다.
+const PASTE_WAIT = `case " $* " in *' paste-buffer '*)
+  for target; do :; done
+  shown() { '${REAL_TMUX}' -u -L "$3" capture-pane -p -t "$target"; }
+  before=$(shown "$@"); '${REAL_TMUX}' "$@" || exit
+  tries=0
+  while [ $tries -lt 120 ] && [ "$(shown "$@")" = "$before" ]; do sleep 0.05; tries=$((tries + 1)); done
+  exit 0;;
+esac`;
 // 여유는 넉넉히 둔다: CI는 시험 파일을 병렬로 돌려 가짜 화면이 늦게 그릴 수 있다. 기다리는 값은 정상 경로의 시간을 늘리지 않는다.
 const TIMING = {...SESSION_TIMING, pollMs: 100, settleMs: 50, startupMs: 30_000, submitGraceMs: 4000, keyGapS: '0.3'};
 const models = ['gpt-6-astra', 'gpt-6-sol'].map(slug => ({slug, supported_reasoning_levels: ['low', 'high'].map(effort => ({effort}))}));
@@ -50,7 +60,7 @@ function fixture(t, {seniors = [ASTRA, SOL], mode = null, plan = {}} = {}) {
   const slowTmux = path.join(home, 'slow-tmux');
   // blind-tmux 파일이 있는 동안은 세션 소유 조회(이름 칸이 든 display-message)가 실패한다(작은 실패 주입: 호출 끝의 확인을 못 하는 경우).
   const blindTmux = path.join(home, 'blind-tmux');
-  fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${tmuxLog}'\nif [ -e '${blindTmux}' ]; then case "$*" in *display-message*session_name*) echo '조회 실패(주입)' >&2; exit 1;; esac; fi\nif [ -e '${slowTmux}' ]; then\n  [ "$(cat '${slowTmux}')" = trap ] && trap 'exit 0' TERM\n  sleep 0.5\nfi\nexec '${REAL_TMUX}' "$@"\n`, {mode: 0o755});
+  fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${tmuxLog}'\nif [ -e '${blindTmux}' ]; then case "$*" in *display-message*session_name*) echo '조회 실패(주입)' >&2; exit 1;; esac; fi\nif [ -e '${slowTmux}' ]; then\n  [ "$(cat '${slowTmux}')" = trap ] && trap 'exit 0' TERM\n  sleep 0.5\nfi\n${PASTE_WAIT}\nexec '${REAL_TMUX}' "$@"\n`, {mode: 0o755});
   const planFile = path.join(home, 'plan.json');
   fs.writeFileSync(planFile, JSON.stringify({log, default: {}, models: {}, ...plan}));
   fs.writeFileSync(path.join(home, 'agent-runners.json'), JSON.stringify({runners: [{id: 'codex', spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'}]}));
@@ -752,12 +762,19 @@ await seniorCommand(['qa/card-a'], {question: '바꿀까?', timeout: '120'}, {ho
   for (let i = 0; i < 200 && f.fakeLog('gpt-6-astra', 'submitted').length < 1; i++) await new Promise(r => setTimeout(r, 100));
   assert.deepEqual(f.fakeLog('gpt-6-astra', 'submitted'), [ASK_LINE]);
   assert.equal(f.sessions().length, 1);
+  const dir = path.join(f.home, 'advice', fs.readdirSync(path.join(f.home, 'advice'))[0], '1-codex-gpt-6-astra');
+  const wrapped = () => spawnSync('pgrep', ['-f', `senior-session-run\\.mjs'? ask '?${dir}`]).status;
+  assert.equal(wrapped(), 0, '감싼 프로세스가 돌고 있다');
   child.kill('SIGTERM');
   assert.deepEqual(await exited, {code: 143, signal: null});
   assert.deepEqual(f.advices().map(e => [e.reason, e.mode]), [['interrupted', 'interactive']]);
-  // 중단된 호출의 세션도 남는다. 끝남·남긴 시각은 신호 처리기가 기록에만 적는다(감싼 프로세스가 정리될 시간을 조금 준다).
-  await new Promise(r => setTimeout(r, 1500));
-  const record = readRecord(f.advices()[0].evidencePath);
+  // 중단된 호출의 세션도 남는다. 끝남·남긴 시각은 신호 처리기가 기록에만 적는다. 감싼 프로세스가 모두 끝난 뒤에 본다:
+  // 아래 단언(키·끄기 0회)은 그 프로세스가 더 할 일이 없을 때만 뜻이 있다.
+  const until = Date.now() + 20_000;
+  while (wrapped() === 0 && Date.now() < until) await new Promise(r => setTimeout(r, 50));
+  assert.equal(wrapped(), 1, '감싼 프로세스가 끝났다');
+  assert.equal(f.advices()[0].evidencePath, dir);
+  const record = readRecord(dir);
   assert.deepEqual(f.sessions(), [record.session]);
   assert.deepEqual([record.endReason, Boolean(record.endedAt), Boolean(record.keptAt)], ['interrupted', true, true]);
   assert.deepEqual(f.fakeLog('gpt-6-astra', 'submitted'), [ASK_LINE], '중단 뒤에도 더 넣은 것이 없다');
