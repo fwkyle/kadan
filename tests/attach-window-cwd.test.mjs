@@ -68,13 +68,15 @@ test("다른 폴더에서 kadan start를 다시 친 뒤에도 attach는 그 세�
   fs.writeFileSync(rottie, `#!${process.execPath}
 const args = process.argv.slice(2);
 require("fs").appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");
-require("child_process").spawn("/usr/bin/script", ["-q", "/dev/null", "/bin/sh", "-c", args[args.indexOf("--command") + 1]],
+const command = args[args.indexOf("--command") + 1];
+require("child_process").spawn("/usr/bin/script", ["-q", "/dev/null", "/bin/sh", "-c", command],
   { detached: true, stdio: "ignore", env: { ...process.env, TERM: "xterm-256color" } }).unref();
 console.log(JSON.stringify({ ok: true, result: { terminal: { id: "t-new", pid: 1 } } }));
 `, { mode: 0o700 });
   const cli = new URL("../src/cli.mjs", import.meta.url).pathname;
   const kadan = (args, cwd, extra = {}) => {
-    const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", timeout: 60000, env: { ...env, ...extra } });
+    const result = spawnSync(process.execPath, [cli, ...args],
+      { cwd, encoding: "utf8", timeout: 60000, env: { ...env, ...extra } });
     assert.equal(result.status, 0, result.stdout + result.stderr);
   };
   kadan(["start", role, "--cmd", "sleep 120", "--no-prompt", "--hidden"], work);
@@ -84,9 +86,11 @@ console.log(JSON.stringify({ ok: true, result: { terminal: { id: "t-new", pid: 1
 
   kadan(["attach", role], caller, { KADAN_WINDOW: "rottie", KADAN_ROTTIE_BIN: rottie,
     KADAN_ALLOW_FAKE_ROTTIE: "1", KADAN_ALLOW_LIVE_FLOOR: "1" });
-  const create = fs.readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line)).find(argv => argv[1] === "create");
+  const argvs = fs.readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const create = argvs.find(argv => argv[1] === "create");
   assert.equal(create[create.indexOf("--workspace") + 1], work);
   // 다시 친 기록에도 같은 PID가 있어 창 기록이 빠지지 않고, 창 기록의 폴더도 원래 폴더다.
   const window = readLedger(ledgerHome()).findLast(e => e.kind === "window" && e.session === session);
-  assert.deepEqual([window?.cwd, String(window?.panePid), window?.rottieTerminalId], [work, String(starts[0].panePid), "t-new"]);
+  assert.deepEqual([window?.cwd, String(window?.panePid), window?.rottieTerminalId],
+    [work, String(starts[0].panePid), "t-new"]);
 });
