@@ -295,6 +295,42 @@ test('실제 사고 화면(일반화 표본): 배너가 상세 줄 아래든 위
   }
 });
 
+// 2026-12-30 실제 순서(KDN-TODO-1131, 값은 합성): 상세 줄 → `/` 안내 줄 → 빈 줄 → 요약 배너. 안내 줄에서 멈춰 한도 경보가 빠졌다.
+const HINT = '     /usage-credits to finish what you’re working on.';
+const bannerPair = ({head = '∷', detail = ["  ⎿  You've hit your 5-hour limit · resets 4pm (Asia/Seoul)"], between = [HINT, ''], at = '4pm', foot = []}) =>
+  ['❯ 이어서 해 줘', ...detail, ...between, `${head} Usage limit reached · set to continue automatically at ${at}`, '',
+    '─'.repeat(80), '❯ ', '─'.repeat(80), '  ~/Dev/demo[main]', '  Opus 5.6 · ctx 40%', ...foot].join('\n');
+const LIMIT_FOOT = ['  ⚠ Usage limit reached · limit resets 4pm', '  Continuing automatically at 4pm · Esc to cancel'];
+
+test('상세 줄 바로 아래에 `/` 안내 줄이 끼고 그 아래 배너가 와도 한도 1건이고, 한도 줄은 상세 줄이다', () => {
+  const details = {
+    한줄: ["  ⎿  You've hit your 5-hour limit · resets 4pm (Asia/Seoul)"],
+    접힘: ["  ⎿  You've hit your 5-hour limit ·", '     resets 4pm (Asia/Seoul)'],
+    새머리표: ['', "◈ You've hit your 5-hour limit · resets 4pm (Asia/Seoul)"],
+  };
+  const hints = [[HINT], ['  /upgrade to increase your usage limit.'], ['     /upgrade to increase your usage limit.', HINT]];
+  for (const head of ['∷', '⏺', '◈']) for (const [name, detail] of Object.entries(details)) for (const hint of hints) for (const foot of [[], LIMIT_FOOT]) {
+    const screen = bannerPair({head, detail, between: [...hint, ''], foot}), label = `${head} ${name} ${hint.length} ${foot.length}`;
+    const found = [...screenDisconnects(screen).values()];
+    assert.equal(found.length, 1, label);
+    assert.match(found[0], /You've hit your 5-hour limit · resets 4pm \(Asia\/Seoul\)$/u, label);
+    assert.deepEqual(kinds(screen), ['한도'], label);
+  }
+});
+
+test('상세 줄과 배너 사이에 `/` 안내 줄이 아닌 글이 끼거나 안내 줄이 상세 줄 바로 아래가 아니면 한도로 읽지 않는다', () => {
+  const others = {
+    들여쓴글: ['     계속하려면 기다리세요.', ''], 첫칸글: ['다른 글', ''], 응답: ['', '⏺ 이어서 정리했다.', ''],
+    도구출력: ['', '⏺ Bash(npm test)', '  ⎿  12 passed', ''], 안내뒤글: [HINT, '     이어진 다른 글', ''], 글뒤안내: ['     다른 글', HINT, ''],
+    안내뒤응답: [HINT, '', '⏺ 이어서 정리했다.', ''], 첫칸슬래시: ['/usage-credits to finish', ''], 빈줄뒤안내: ['', HINT, ''],
+    안내위배너: ['', '∷ Usage limit reached · set to continue automatically at 4pm', HINT, ''],
+  };
+  for (const [name, between] of Object.entries(others)) for (const head of ['∷', '⏺'])
+    assert.equal(screenDisconnects(bannerPair({head, between})).size, 0, `${name} ${head}`);
+  assert.equal(screenDisconnects(bannerPair({detail: ["  ⎿  You've hit your 5-hour limit"]})).size, 0, '시각 없는 맨 문구');
+  assert.equal(screenDisconnects(bannerPair({at: '9pm'})).size, 0, '배너와 시각이 다름');
+});
+
 test('배너만 있는 화면·배너 위가 맨 문구이거나 다른 문단이 낀 화면은 한도로 올리지 않는다(예전 동작 유지)', () => {
   for (const name of ['neg-banner-only', 'neg-banner-after-bare-detail', 'neg-banner-detail-separated'])
     assert.equal(screenDisconnects(incident[name]).size, 0, name);

@@ -157,12 +157,13 @@ function handoverFixture({cmd = `claude --resume ${ID} --model claude-test`, pro
   return {home, work, other, from, session, entries, live, started, reads, begin, relaunch, plan};
 }
 
-test('1 교대(swap): 다시 친 뒤에도 후임은 선임을 띄운 명령·폴더·프로필로 뜨고 선임 PID는 마지막 기록이다', () => {
+// 옛 단언(선임 명령 그대로)을 KDN-TODO-876으로 바꿨다: 직접 교대도 refresh처럼 대화 지정(--resume)만 떼고 나머지 명령을 잇는다.
+test('1 교대(swap): 다시 친 뒤에도 후임은 선임을 띄운 명령(대화 지정만 뗌)·폴더·프로필로 뜨고 선임 PID는 마지막 기록이다', () => {
   for (const profile of ['conductor', 'solo']) {
     const f = handoverFixture({profile});
     f.relaunch();
     const state = f.begin();
-    assert.deepEqual(f.started, [{role: 'p-감독-2', command: f.entries[0].cmd, cwd: f.work, roleProfile: profile}]);
+    assert.deepEqual(f.started, [{role: 'p-감독-2', command: 'claude --model claude-test', cwd: f.work, roleProfile: profile}]);
     assert.equal(state.oldPid, '10');
   }
 });

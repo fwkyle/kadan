@@ -51,7 +51,7 @@ const ri=process.argv.indexOf('resume');if(ri>0&&process.argv[ri+1]){const id=pr
 const child=process.env.IS_SAME_CHILD==='1';
 if(process.env.SPAWN_SAME)cp.spawn(process.execPath,[__filename,'--model','test-model','-c','e=low'],{env:{...process.env,HOLD:process.env.SAME_HOLD,SPAWN_SAME:'',IS_SAME_CHILD:'1'},stdio:'ignore'});
 if(process.env.CHILD_FILES)cp.spawn(process.execPath,[${JSON.stringify(path.join(dir, 'child.js'))},...process.env.CHILD_FILES.split(',')],{stdio:'ignore'});
-if(!child)console.log('›');fs.writeFileSync(${JSON.stringify(ready)}+(child?'.child':''),'ok');${WATCH_PARENT}`, {mode: 0o700});
+if(!child){try{console.log(fs.readFileSync(${JSON.stringify(path.join(dir, 'screen.txt'))},'utf8'))}catch{console.log('›')}}fs.writeFileSync(${JSON.stringify(ready)}+(child?'.child':''),'ok');${WATCH_PARENT}`, {mode: 0o700});
   const settings = settingsWith({codex: {
     spawn: `${fake} --model {model} -c e={effort}`, resume: `${fake} --model {model} -c e={effort} resume {conversation}`,
     conversation: {kind: 'open-file', pattern: '/sessions/.+/rollout-[0-9T-]+-([0-9a-f-]{36})\\.jsonl$',
@@ -61,10 +61,10 @@ if(!child)console.log('›');fs.writeFileSync(${JSON.stringify(ready)}+(child?'.
 }
 
 // 역할의 작업 폴더는 KADAN_HOME 밖이어야 한다(restart가 안쪽이면 거절한다, 2026-10-23). 소켓 폴더가 이미 홈 밖의 정리 대상이라 그것을 쓴다.
-function launch(env, {home, dir, fake, ready, work}, session, role) {
+function launch(env, {home, dir, fake, ready, work}, session, role, extra = {}) {
   const cmd = `${fake} --model test-model -c e=low`;
   const created = tmuxFloor.create({session, role, cwd: work, cmd: `env ${Object.entries(env).map(([k, v]) => `${k}=${v}`).join(' ')} ${cmd}`});
-  appendLedger({kind: 'start', floor: 'tmux', role, session, cwd: work, cmd, by: 'test', ...created});
+  appendLedger({kind: 'start', floor: 'tmux', role, session, cwd: work, cmd, by: 'test', ...created, ...extra});
   for (let i = 0; i < 100 && !(fs.existsSync(ready) && (!(env.CHILD_FILES || env.SPAWN_SAME) || fs.existsSync(ready + '.child'))); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   assert.ok(fs.existsSync(ready), '가짜 실행기가 파일을 열었다');
   return created;
@@ -228,4 +228,22 @@ test('실제 CLI: 본체와 하위 프로세스가 같은 대화 하나만 열�
   const result = restart('chaincase');
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(readLedger().filter(e => e.session === 'kadan-chaincase' && e.kind === 'start').at(-1).cmd, new RegExp(`resume ${B} --no-alt-screen$`));
+});
+
+// KDN-TODO-814: 대시보드 '다시 띄우기'(restartRoleDefault → 실제 CLI)에서도 두 문구가 화면 글로 온다.
+test('화면 경로: 백그라운드 작업 표시가 있으면 작업자는 거절 문구, 감독은 다시 띄우고 경고 문구가 보인다', {skip}, async t => {
+  const s = setup(t, 'bg');
+  fs.writeFileSync(path.join(s.dir, 'screen.txt'), '─ Worked for 1m 2s ─────\n\n  2 background terminals running · /ps to view · /stop to close\n\n\n›');
+  const env = {...process.env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux'};
+  const press = (role, created) => restartRoleDefault({role, reason: '화면에서 누름', expectPid: String(created.panePid), env});
+  const worker = launch({HOLD: `${s.lock(A)},${s.rollout(A)}`}, s, 'kadan-bgwork', 'bgwork', {roleProfile: 'worker'});
+  await assert.rejects(press('bgwork', worker), error => error.message.includes('백그라운드 작업이 도는 중: 끝난 뒤 다시 하거나 --force로 끊어라')
+    && !error.message.includes('응답 생성 중'));
+  assert.equal(String(tmuxFloor.pid('kadan-bgwork')), String(worker.panePid), '작업자 창은 그대로다');
+  assert.equal(readLedger().some(e => e.session === 'kadan-bgwork' && e.kind === 'stop'), false);
+  fs.renameSync(s.ready, `${s.ready}.old`);
+  const lead = launch({HOLD: `${s.lock(B)},${s.rollout(B)}`}, s, 'kadan-bglead', 'bglead', {roleProfile: 'conductor'});
+  const {output} = await press('bglead', lead);
+  assert.deepEqual(output.split('\n').filter(line => line.startsWith('경고:')), ['경고: 백그라운드 작업 표시가 있다 — 다시 켜면 그 작업은 끊긴다']);
+  assert.match(output, /다시 띄움: kadan-bglead /);
 });

@@ -2,16 +2,18 @@ import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
 import {isNotificationHold} from './notification-guard.mjs';
 import {checkFailures} from './watch-cycle-folds.mjs';
-import {agyInputBelow} from './claude-limit-line.mjs';
+import {agyInputBelow, APOSTROPHE, LIMIT_FOOTER_ROW, NOTICE_HEAD} from './claude-limit-line.mjs';
 
 export const RETRY_DELAYS = [60_000, 120_000, 180_000];
 const hardLimit = /insufficient_quota|billing_hard_limit|(?:daily|weekly).{0,30}(quota|limit)|individual quota reached|requests per day|\bRPD\b|credit.{0,20}(exhausted|insufficient)|잔액 부족|(?:일일|주간).{0,10}한도/iu;
 
 // 실제 사용 한도 줄(일일·주간·세션·사용·agy 개인 한도·Claude 2.1.334 한도 바닥글).
 // 낱말표의 usage-limit이 이 식을 그대로 쓴다(watch-stop-phrases.mjs) — 줄 맨 앞(표시 기호 하나 허용)만 본다.
+// 아는 기호는 들여써도 받고, 처음 보는 알림 머리표(NOTICE_HEAD)는 첫 칸에서만 받는다. 많이 읽을수록 429 자동 재개는 줄어든다.
 export const USAGE_LIMIT_LINE = new RegExp(
-  "^(?:\\s*(?:[■✕×⏺⎿●✗⚠]\\s+)?(?:You['’]ve hit your (?:[\\w-]+ ){0,2}limit\\b|Individual quota reached\\b)"
-  + "|\\s*⚠\\s+Usage limit reached\\s+·\\s+limit resets\\s+[^·()]{1,40}\\s*$)",
+  `^(?:(?:${NOTICE_HEAD}\\s+|\\s*(?:[■✕×⏺⎿●✗⚠]\\s+)?)`
+  + `(?:You${APOSTROPHE}ve\\s+hit\\s+your\\s+(?:[\\w-]+\\s+){0,2}limit\\b|Individual\\s+quota\\s+reached\\b)`
+  + `|${LIMIT_FOOTER_ROW})`,
   "iu"
 );
 
