@@ -22,7 +22,8 @@ const STARTED = '<계정A>', NOW = '<계정B>';
 
 // 가짜 Claude: 실행 파일(2.1.333)의 계정 창 코드와 같은 순서로 그린다. 기본 선택은 Exit(1단계)·Go Back(2단계)이고,
 // Continue는 확인 창이 뜬 뒤 0.5초 동안 눌리지 않는다. Exit에서 Enter면 종료한다(실제 창과 같은 결과).
-function writeFakeClaude(dir) {
+// late면 화살표를 받은 즉시 기록만 하고, 시험이 놓아 줄 때(log.release 파일)까지 ❯를 옮기지 않는다(늦게 먹는 화살표).
+function writeFakeClaude(dir, {late = false} = {}) {
   const log = path.join(dir, 'keys.log'), file = path.join(dir, 'fake-claude.cjs');
   fs.writeFileSync(file, `
 const fs = require('fs');
@@ -45,6 +46,15 @@ process.stdin.on('data', chunk => {
   const text = chunk.toString('latin1');
   const name = /^\\x1b(\\[|O)B$/.test(text) ? 'Down' : /^\\x1b(\\[|O)A$/.test(text) ? 'Up' : text === '\\r' ? 'Enter' : JSON.stringify(text);
   fs.appendFileSync(log, name + '@' + stage + ':' + marked + '\\n');
+  if (!${late} || name === 'Enter') return apply(name);
+  const timer = setInterval(() => {
+    if (!fs.existsSync(log + '.release')) return;
+    clearInterval(timer);
+    fs.unlinkSync(log + '.release');
+    apply(name);
+  }, 10);
+});
+const apply = name => {
   const size = stage === 'account' ? 3 : 2;
   if (stage === 'done') return;
   if (name === 'Down') marked = Math.min(size - 1, marked + 1);
@@ -58,16 +68,16 @@ process.stdin.on('data', chunk => {
   }
   draw();
   fs.appendFileSync(log + '.drawn', '.');
-});
+};
 setInterval(() => {}, 1000);
 `);
   return {log, file};
 }
 const readKeys = log => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
 
-async function world(t, role) {
+async function world(t, role, {late = false} = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-acct-')));
-  const {log, file} = writeFakeClaude(dir);
+  const {log, file} = writeFakeClaude(dir, {late});
   const session = `kadan-${role}`;
   assert.equal(tmux('new-session', '-d', '-x', '120', '-y', '40', '-s', session, process.execPath, file).status, 0);
   t.after(() => { tmux('kill-session', '-t', `=${session}`); });
@@ -81,10 +91,27 @@ async function world(t, role) {
   assert.ok(accountSwitchDialog(screen), '가짜 계정 창이 그려졌다');
   const records = [];
   // 느린 기계에서는 가짜 Claude가 키를 늦게 처리한다. 보낸 키만큼 다 그린 뒤에 다음 화면을 읽게 해, 이 시험은 키가 닿는지만 본다.
-  let sent = 0;
-  const copy = {...senders.accountCopy, key: (...args) => { const out = senders.accountCopy.key(...args); sent += 1; return out; }};
+  let sent = 0, lastKey = null;
+  const copy = {...senders.accountCopy, key: (...args) => {
+    const out = senders.accountCopy.key(...args);
+    sent += 1;
+    lastKey = args[1];
+    return out;
+  }};
   const drawn = () => (fs.existsSync(`${log}.drawn`) ? fs.statSync(`${log}.drawn`).size : 0);
+  // 늦은 장면: 화살표 뒤 첫 기다림(stepMs 300)에는 아직 안 옮겨진 화면을 그대로 읽게 두고, 다시 보내기 전 대기(retryMs 1200)의
+  // 0.4초 시점에 놓아 준다(키를 보낸 지 약 0.7초). 시각이 아니라 순서로 정해 느린 기계에서도 같은 장면이 된다.
+  const heldScreens = [];
   const sleep = async ms => {
+    if (late && lastKey !== 'Enter' && drawn() < sent) {
+      if (ms === 300) return delay(ms);
+      if (ms === 1200) {
+        await delay(400);
+        heldScreens.push(senders.accountCopy.read(role).split('\n').find(line => line.includes('❯')).trim());
+        fs.writeFileSync(`${log}.release`, '');
+        ms -= 400;
+      }
+    }
     await delay(ms);
     if (drawn() >= sent) return;
     for (let i = 0; i < 100 && drawn() < sent; i++) await delay(50);
@@ -93,7 +120,7 @@ async function world(t, role) {
   const watch = new ChoiceDialogWatch({copy, home: process.env.KADAN_HOME, record: e => records.push(e), sleep});
   const observations = () => new Map([[session, {role, alive: true, pid: panePid, expectedPid: panePid, harness: 'claude',
     screen: senders.accountCopy.read(role), startedAt}]]);
-  return {log, session, role, senders, watch, records, observations, panePid};
+  return {log, session, role, senders, watch, records, observations, panePid, heldScreens};
 }
 
 test('격리 tmux: 전용 키 길로 Down·Down·Enter·Up·Enter가 닿아 계정 창과 확인 창을 지나고 accepted를 남긴다', async t => {
@@ -110,6 +137,19 @@ test('격리 tmux: 전용 키 길로 Down·Down·Enter·Up·Enter가 닿아 계�
   // 같은 세대에 다시 돌려도 키는 더 가지 않는다.
   await w.watch.tick({observations: w.observations(), entries: []});
   assert.equal(readKeys(w.log).length, 5);
+});
+
+test('격리 tmux: 화살표가 0.3초 넘어 늦게 먹어도 다시 보내지 않고 계정 창과 확인 창을 지나 accepted를 남긴다', async t => {
+  if (!hasTmux()) return t.skip('tmux 없음');
+  const w = await world(t, 'qa-acct-late', {late: true});
+  const out = await w.watch.tick({observations: w.observations(), entries: []});
+  // 화살표마다 한 번만 닿았고(재전송 없음) Exit·Change login·Go Back 줄에서는 Enter가 없다.
+  assert.deepEqual(readKeys(w.log), ['Down@account:0', 'Down@account:1', 'Enter@account:2', 'Up@confirm:1', 'Enter@confirm:0']);
+  assert.deepEqual(w.records.map(e => e.phase ?? `${e.result}:${e.reason}`), ['attempt', 'accepted:copy-continue']);
+  assert.equal(w.records[1].keys.length, 5);
+  assert.deepEqual(out.alerts, []);
+  // 세 화살표 모두 다시 보내기 전 대기에 들어간 뒤에 먹었다(놓기 직전 ❯는 아직 앞 줄이었다).
+  assert.deepEqual(w.heldScreens, ['❯ Exit Claude Code', '❯ Change login', '❯ Go Back']);
 });
 
 test('격리 tmux: 끄기 파일이 있으면 키가 하나도 가지 않고 창이 그대로 남는다', async t => {
