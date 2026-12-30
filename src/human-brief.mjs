@@ -9,6 +9,7 @@ import {BRIEF_STAGES,buildExplainInput,explainInputHash,decisionsByCard} from '.
 import {createDashboardBriefReader} from './dashboard-brief-reader.mjs';
 import {readDecisionList} from './decision-reader.mjs';
 import {listFactsOf,progressQuery} from './card-list-facts.mjs';
+import {reportFloor} from './card-center.mjs';
 
 export const isExecution=c=>c.workType!=='coordination';
 // 보류(archived)는 시작 전에 미뤄 둔 카드라 남은 일로 센다. 끝은 완료·취소·대체뿐이다(2026-10-05 [kyle]).
@@ -43,6 +44,7 @@ export class BriefStore {
 }
 
 // 마지막 보고는 현재 담당의 최신 발령에 연결한다. 카드 수정 시각은 보고가 아니다.
+// 착수한 뒤 온 보충 글은 새 발령이 아니라서 그 앞의 착수 보고부터 인정한다(reportFloor).
 // activityAt은 메모마다 복사되는 원래 활동 보고 시각이며, 새 메모의 at으로 대체하지 않는다.
 export function currentProgressReport(card,now=Date.now()){
  const empty=(state,reason)=>({state,at:null,by:null,note:'',source:null,reason});
@@ -51,9 +53,10 @@ export function currentProgressReport(card,now=Date.now()){
  if(!card.role)return empty(hasReports||activity?'unknown':'none',hasReports||activity?'role-unknown':'no-report');
  const run=(card.runs??[]).filter(r=>r.role===card.role).at(-1);
  if(!run)return empty('none','no-dispatch');
- const sent=Date.parse(run.sentAt);
- if(!Number.isFinite(sent))return empty('unknown','dispatch-time');
- if(sent>now)return empty('unknown','future-time');
+ const lastSent=Date.parse(run.sentAt);
+ if(!Number.isFinite(lastSent))return empty('unknown','dispatch-time');
+ if(lastSent>now)return empty('unknown','future-time');
+ const sent=reportFloor(run);
  const assignment=facts.assignments.get(card.role);
  let since=sent;
  if(assignment){

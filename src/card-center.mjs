@@ -22,8 +22,8 @@ export function reportedActivity(card,own,{now=Date.now(),alive=true}={}) {
   return own.some(r=>r.role===card.activityRole&&r.role===card.role&&r.state==='unconfirmed'&&(!alive||r.sessionState==='alive')&&activityAt>=reportFloor(r))?card.activity:null;
 }
 // 보고를 인정하기 시작하는 시각: 마지막 발령. 착수한 뒤 온 보충 글(startReportAt)은 발령 시각을 뒤로 밀지만 착수는 그대로라
-// 그 보고 시각부터 인정한다(시작 보고 누락 판정 watch-start-report.mjs와 같은 기준).
-const reportFloor=r=>{const at=Date.parse(r.sentAt)||0,known=Date.parse(r.startReportAt);return known<=at?known:at;};
+// 그 보고 시각부터 인정한다(시작 보고 누락 판정 watch-start-report.mjs와 같은 기준. 진행 보고 human-brief.mjs도 이 값을 쓴다).
+export function reportFloor(r){const at=Date.parse(r.sentAt)||0,known=Date.parse(r.startReportAt);return known<=at?known:at;}
 
 // 살아 있는 세션 집합(kadan-<역할>)으로 buildCardCenter의 tree를 만든다. liveSessions가 null이면 생존을 모르는 것이라 tree도 비운다.
 export function liveSessionTree(cards,liveSessions) {

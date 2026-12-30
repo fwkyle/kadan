@@ -14,7 +14,7 @@ import {incrementalCounts, incrementalInfo, readLedgerIncremental, resetIncremen
   from '../src/ledger-incremental.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {DASH_STATE_VERSION, prewarmDashState, withDashState} from '../src/dashboard-state-store.mjs';
-import {prewarmSlimInputs, readTreeInputs, resetSlimInputs, slimInputsInfo, slimTree}
+import {prewarmSlimInputs, readTreeInputs, resetSlimInputs, slimInputsInfo, slimTree, transientTreeInputs}
   from '../src/dashboard-ledger-inputs.mjs';
 import {ledgerStreams} from '../src/ledger-domains.mjs';
 import {createTreeInputCache} from '../src/dashboard-tree-inputs.mjs';
@@ -24,6 +24,7 @@ import {createDashboardSummaryReader} from '../src/dashboard-summary-reader.mjs'
 import {mailWaitingLetters, withMailboxView} from '../src/mail-view.mjs';
 import {buildTree} from '../src/cli-tree.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
+import {currentProgressReport} from '../src/human-brief.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 
@@ -157,6 +158,47 @@ test('[1b-1] 슬림 트리 입력의 역할 트리·카드 센터는 옛 전체 
     by: '사람'});
   assert.deepEqual(newWay(home), oldWay(home));
   assert.equal(slimInputsInfo(home).revision, before.revision);
+});
+
+// d798ec87-1: 착수 뒤 보충 글(startReportAt)은 오늘 패널에서도 착수와 순서를 바꾸지 않는다. 명시 재발령은 새 기준이다.
+test('보충 글을 받은 앞 실행은 오늘 패널에서 막힘이 아니고 뒤 실행도 순서를 지키며, 요약 입력과 전체 입력이 같다', () => {
+  for (const mode of ['그대로', '함께 인계']) {
+    resetSlimInputs();
+    const home = makeHome(), store = new CardStore(home), first = 'demo-가', owner = mode === '그대로' ? first : 'demo-나';
+    const tick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3);
+    const put = entry => { tick();appendLedger(entry, home); };
+    const make = (id, role, rallyId, rallyRound) => {
+      const card = store.create({repo: 'demo', id, repoPath: repoDir(home, 'demo'), title: id, body: '# 실행', by: '사람'});
+      store.update(card.key, {status: 'assigned', scope: '범위', board: 'board', role, rallyId, rallyTitle: '묶음', rallyRound,
+        rallyStep: 'implementation'}, {revision: card.revision, by: SUP, note: '배정'});
+      return card.key;
+    };
+    const front = make('front', first, 'w1', '1'), queued = make('queued', first, 'w2', '1'), later = make('later', 'demo-다', 'w2', '2');
+    const live = [first, 'demo-나', 'demo-다'].map((role, i) => ({session: `kadan-${role}`, alive: true, pid: i + 1}));
+    for (const {session, pid} of live) put({kind: 'start', role: session.slice(6), session, cmd: 'claude', panePid: pid});
+    const send = (taskId, role, extra = {}) => put({kind: 'send', role, session: `kadan-${role}`, by: SUP, taskId, ...extra});
+    const report = () => { tick();store.update(front, {activity: 'running'}, {revision: store.get(front).revision, by: owner, noteKind: 'progress', note: '시작'}); };
+    const supplement = () => send(front, owner, {startReportAt: store.get(front).activityAt});
+    const today = createDashboardTodayReader(home, {listSessions: () => live});
+    const seen = label => {
+      const cards = cardsOf(home), byName = Object.fromEntries(live.map(item => [item.session, item])), now = Date.now();
+      const center = inputs => buildCardCenter({cards, entries: inputs.entries, tree: slimTree(inputs, byName, cards), now});
+      const slim = center(readTreeInputs(home));
+      assert.deepEqual(slim, center(transientTreeInputs(readLedger(home))), `${mode} ${label}: 요약 입력과 전체 입력`);
+      const buckets = Object.fromEntries(today(url).attention.stuck.items.map(item => [item.executionKey, item.bucket]));
+      return [buckets[front], buckets[queued], currentProgressReport(slim.cards.find(card => card.key === front), now).reason];
+    };
+    send(front, first);send(queued, first);
+    if (owner !== first) put({kind: 'handover', phase: 'transferred', handoverId: 'h', from: first, to: owner, taskIds: ['front', 'queued']});
+    report();supplement();
+    assert.deepEqual(seen('보충'), [undefined, 'stuck', null], `${mode} 보충`);
+    supplement();send(later, 'demo-다');
+    assert.deepEqual(seen('연속 보충'), [undefined, 'stuck', null], `${mode} 연속 보충과 뒤 라운드`);
+    send(front, owner);
+    assert.deepEqual(seen('재발령'), ['stuck', 'stale', 'before-dispatch'], `${mode} 명시 재발령`);
+    report();supplement();
+    assert.deepEqual(seen('재발령 뒤 보충'), [undefined, 'stale', null], `${mode} 재발령 뒤 다시 착수하고 보충`);
+  }
 });
 
 test('[1b-1] 꼬리 증분: 새 사건이 붙어도 전체와 같고, 바뀐 것이 없으면 같은 배열·같은 revision이다', () => {
