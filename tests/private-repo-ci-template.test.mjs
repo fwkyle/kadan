@@ -20,6 +20,8 @@ const CARDS = read('docs/autopilot-repo-cards.md');
 const SUPER = read('skills/kadan-super/SKILL.md');
 // 등록 검사 절 1단계의 선확인 셸 블록(목록 안이라 세 칸 들여쓴 ```bash 블록). 들여쓰기를 걷어 낸 본문.
 const PRECHECK = (/\n {3}```bash\n([\s\S]*?)\n {3}```\n/.exec(CARDS)?.[1] ?? '').replace(/^ {3}/gm, '');
+// 같은 절의 관문 입력 셸 블록(들여쓰기 없는 ```bash 블록, 끝에서 kadan merge-gate를 부른다).
+const GATE_INPUT = /\n```bash\n(repo=[\s\S]*?kadan merge-gate "\$work"[^\n]*)\n```\n/.exec(CARDS)?.[1] ?? '';
 const lines = TEMPLATE.split('\n');
 const code = lines.filter(line => !/^\s*#/.test(line)); // 주석 줄을 뺀 실제 설정
 const comments = lines.filter(line => /^\s*#/.test(line)).join('\n');
@@ -113,6 +115,75 @@ test('등록 검사 절의 선확인 블록을 가짜 gh로 그대로 돌리면 
   assert.equal(run({GH_NAMES: 'lint\ntest (ubuntu-latest, 22)\n'}), 'test 없음: 2로');
   assert.equal(run({GH_NAMES: ''}), 'test 없음: 2로');
   assert.equal(run({GH_FAIL: '1'}), '조회 실패(권한·네트워크): 없음으로 보지 말고 다시 확인');
+});
+
+test('관문 입력 블록을 가짜 gh로 그대로 돌리면 필수 검사 없음만 빈 목록으로 넘기고, 조회 오류·깨진 출력이면 관문을 한 번도 부르지 않는다', {
+  skip: spawnSync('jq', ['--version']).status === 0 ? false : 'jq가 없다(예시가 jq를 쓴다)'}, () => {
+  assert.ok(GATE_INPUT.startsWith('repo="소유자/이름"; n="PR 번호"; work="저장소/업무ID"\n'), GATE_INPUT);
+  const bin = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'fake-gate-'));
+  const calls = path.join(bin, 'gate-calls'), seen = path.join(bin, 'gate-input.json');
+  // 가짜 gh: pr checks는 CHECKS_OUT·CHECKS_ERR·CHECKS_CODE를, pr view는 PR_VIEW를 따르고 나머지 조회는 늘 성공한다.
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/bash
+case "$1 $2" in
+  "pr checks") printf "%s" "$CHECKS_OUT"; printf "%s" "$CHECKS_ERR" >&2; exit "$CHECKS_CODE" ;;
+  "pr view") printf "%s" "$PR_VIEW" ;;
+  "repo view") echo '{"mergeCommitAllowed":true}' ;;
+  *) echo '[]' ;;
+esac
+`, {mode: 0o755});
+  // 가짜 kadan: 빈 입력으로 불려도 드러나게 부른 횟수를 입력과 따로 남긴다.
+  fs.writeFileSync(path.join(bin, 'kadan'), '#!/bin/bash\necho "$*" >> "$GATE_CALLS"\ncat > "$GATE_SEEN"\n', {mode: 0o755});
+  const script = GATE_INPUT.replace(/^.*\n/, 'repo="owner/repo"; n="7"; work="repo/w"\n');
+  const run = (code, out, err, prView = '{"headRefOid":"cccc"}') => {
+    fs.writeFileSync(calls, ''); fs.writeFileSync(seen, '');
+    const r = spawnSync('bash', ['-c', script], {encoding: 'utf8', timeout: 10_000, env: {...process.env,
+      PATH: `${bin}:${process.env.PATH}`, GATE_CALLS: calls, GATE_SEEN: seen, PR_VIEW: prView,
+      CHECKS_CODE: String(code), CHECKS_OUT: out, CHECKS_ERR: err}});
+    return {status: r.status, stderr: r.stderr, input: fs.readFileSync(seen, 'utf8'),
+      calls: fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean)};
+  };
+  const checks = JSON.stringify([{name: 'ci', state: 'FAILURE', bucket: 'fail'}]);
+  // "없음" 문구는 gh 2.83.2에서 읽기 조회로 받은 그대로다(브랜치 이름만 시험용).
+  const none = "no required checks reported on the 'feat/x' branch";
+  const noChecks = "no checks reported on the 'feat/x' branch";
+  for (const [label, code, out, err, required] of [
+    ['필수 검사 있음', 0, `${checks}\n`, '', checks],
+    ['정상 목록 + stderr 진단(GH_DEBUG 등)', 0, `${checks}\n`, '* Request at 2026-12-31\n* Request took 300ms\n', checks],
+    ['필수 검사 없음', 1, '', `${none}\n`, '[]'],
+    ['검사 자체가 없음', 1, '', `${noChecks}\n`, '[]'],
+  ]) {
+    const r = run(code, out, err);
+    assert.deepEqual([r.status, r.calls], [0, ['merge-gate repo/w']], `${label}: ${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.input), {pr: {headRefOid: 'cccc'}, files: [], requiredChecks: JSON.parse(required),
+      checkRuns: [], repo: {mergeCommitAllowed: true}}, label);
+  }
+  for (const [label, code, out, err] of [
+    ['네트워크 오류', 1, '', 'Post "https://api.github.com/graphql": proxyconnect tcp: connect: connection refused\n'],
+    ['인증 오류', 1, '', 'HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login\n'],
+    ['로그인 없음', 4, '', 'To get started with GitHub CLI, please run:  gh auth login\n'],
+    ['문구 없는 실패', 1, '', ''],
+    ['종료 4 + 없음 문구', 4, '', none],
+    ['종료 8 + 없음 문구', 8, '', none],
+    ['없음 문구가 stdout에만', 1, none, ''],
+    ['stdout이 차 있는데 없음 문구', 1, checks, none],
+    ['없음 문구 뒤 401', 1, '', `${none}\nHTTP 401`],
+    ['두 문구 사이 401', 1, '', `${none}\nHTTP 401\n${none}`],
+    ['성공인데 빈 출력', 0, '', ''],
+    ['성공인데 공백', 0, '   ', ''],
+    ['성공인데 깨진 JSON', 0, '[{"name":', ''],
+    ['성공인데 null', 0, 'null', ''],
+    ['성공인데 객체', 0, '{}', ''],
+    ['성공인데 배열 둘', 0, '[] []', ''],
+  ]) {
+    const r = run(code, out, err);
+    assert.deepEqual(r.calls, [], `${label}: 관문을 부르지 않는다`);
+    assert.notEqual(r.status, 0, label);
+    assert.notEqual(r.stderr.trim(), '', `${label}: 이유가 보인다`);
+    if (code) assert.ok(r.stderr.includes(`필수 검사 조회 실패(관문을 부르지 않음, 종료 ${code}): ${out ? '' : err.trimEnd()}`), r.stderr);
+  }
+  // 필수 검사 말고 다른 조회가 비어도 전체 입력을 만들지 못했으니 부르지 않는다.
+  const broken = run(0, checks, '', '');
+  assert.deepEqual([broken.calls, broken.status === 0], [[], false]);
 });
 
 test('kadan-super 지침: 검사 이름이 없으면 test, PR의 test Check Run 선확인, 없으면 틀부터', () => {
