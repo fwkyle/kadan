@@ -132,32 +132,33 @@ test("docs/commands.md에 최상위 명령이 모두 나온다", () => {
   }
 });
 
-// 새 홈에서 모든 명령에 --help를 붙여 본다. 문서의 "--help를 받지 않는" 목록은 이 실제 동작과 같아야 한다.
+// 새 홈에서 모든 명령에 --help와 -h를 붙여 본다. 문서의 "--help를 받지 않는" 목록은 이 실제 동작과 같아야 한다.
 // 새 명령이 --help를 무시하거나 홈을 만들면 여기서 걸린다.
-test("모든 명령의 --help는 새 홈을 만들지 않고, docs/commands.md의 --help 안내가 실제 동작과 같다", async () => {
+test("모든 명령의 --help와 -h는 새 홈을 만들지 않고, docs/commands.md의 --help 안내가 실제 동작과 같다", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-help-all-"));
-  const ignored = [], touched = [];
-  const check = key => new Promise((done, fail) => {
-    const home = path.join(base, key);
+  const ignored = { "--help": [], "-h": [] }, touched = [];
+  const check = ([key, help]) => new Promise((done, fail) => {
+    const home = path.join(base, `${key}${help}`);
     const env = { ...process.env, HOME: base, KADAN_HOME: home, KADAN_WINDOW: "none", KADAN_NOTIFY: "off" };
     delete env.KADAN_ROLE;
-    const child = spawn(process.execPath, [cliPath, key, "--help"], { env, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+    const child = spawn(process.execPath, [cliPath, key, help], { env, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
     let stdout = "", stderr = "";
     child.stdout.on("data", chunk => { stdout += chunk; });
     child.stderr.on("data", chunk => { stderr += chunk; });
     child.on("error", fail);
     child.on("close", status => {
-      if (status !== 0 || stderr || !new RegExp(`kadan ${key}(?![a-z-])`).test(stdout)) ignored.push(key);
-      if (fs.existsSync(home)) touched.push(key);
+      if (status !== 0 || stderr || !new RegExp(`kadan ${key}(?![a-z-])`).test(stdout)) ignored[help].push(key);
+      if (fs.existsSync(home)) touched.push(`${key} ${help}`);
       done();
     });
   });
-  const queue = [...keys];
+  const queue = keys.flatMap(key => [[key, "--help"], [key, "-h"]]);
   await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await check(queue.shift()); }));
   const sentence = commandsDoc.match(/^- 모든 옵션은 명령이 직접 알려 준다\..*$/m)?.[0] ?? "";
-  assert.match(sentence, /`kadan <명령> --help`는 실행하지 않고 사용법만 보인다/);
+  assert.match(sentence, /`kadan <명령> --help`\(짧게 `-h`\)는 실행하지 않고 사용법만 보인다/);
   const listed = sentence.match(/((?:`[a-z-]+`·?)+)는 `--help`를 받지 않는다/)?.[1] ?? "";
-  assert.deepEqual([...listed.matchAll(/`([a-z-]+)`/g)].map(m => m[1]).sort(), ignored.sort());
+  const documented = [...listed.matchAll(/`([a-z-]+)`/g)].map(m => m[1]).sort();
+  for (const [help, names] of Object.entries(ignored)) assert.deepEqual(names.sort(), documented, help);
   assert.deepEqual(touched.sort(), []);
 });
 
@@ -177,9 +178,9 @@ function run(args) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-test("종료 코드와 출력 경로: help·--help·인자 없음은 stdout 0, --all도 stdout 0", () => {
+test("종료 코드와 출력 경로: help·--help·-h·인자 없음은 stdout 0, --all도 stdout 0", () => {
   const shortLines = SHORT_LIST.map(([command]) => command);
-  for (const args of [["help"], ["--help"], []]) {
+  for (const args of [["help"], ["--help"], ["-h"], []]) {
     const result = run(args);
     assert.equal(result.status, 0, args.join(" "));
     assert.equal(result.stderr, "");

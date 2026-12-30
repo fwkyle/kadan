@@ -1,4 +1,4 @@
-import {addPreset, blockModel, unblockModel, initSettings, PRESET_ACTIONS, removePreset, renamePreset, removeRunnerModel, launchFor, fallbackCommands, parseFallbackSpec, readSettings, setActivePreset, setFallback, setRole, setSeniors, setFavorites, setExtraReviewers, extraReviewerCommands, setRunner, setRunnerModel, settingsPath, watchJudgeCommand, explainCommand, launchForHard, HARD_ROLE, PROFILE_ROLES, SECRETARY_ROLE, SETTINGS_ROLES} from './runner-settings.mjs';
+import {addPreset, blockModel, blockedUseLines, unblockModel, initSettings, PRESET_ACTIONS, removePreset, renamePreset, removeRunnerModel, launchFor, fallbackCommands, parseFallbackSpec, readSettings, setActivePreset, setFallback, setRole, setSeniors, setFavorites, setExtraReviewers, extraReviewerCommands, setRunner, setRunnerModel, settingsPath, watchJudgeCommand, explainCommand, launchForHard, HARD_ROLE, PROFILE_ROLES, SECRETARY_ROLE, SETTINGS_ROLES} from './runner-settings.mjs';
 import {secretaryCommandLabel} from './secretary-settings.mjs';
 import {leftoverWarning, slotHome, slotView} from './runner-slots.mjs';
 import {exportPreset, importPreset, readExportFile, writeExportFile} from './runner-export.mjs';
@@ -124,7 +124,9 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
     // blockModel은 빈 글을 '모든 역할'로 읽는다. 명령에서는 빈 --roles(빈 변수 등)를 전체 차단으로 읽지 않는다.
     if (typeof flags.roles === 'string' && !flags.roles.split(',').some(name => name.trim()))
       throw new Error(`--roles가 비어 있다 — ${hint}`);
-    return blockModel(home, {model: role, roles: flags.roles, ...meta});
+    const saved = blockModel(home, {model: role, roles: flags.roles, ...meta});
+    for (const line of blockedUseLines(saved, role, flags.roles)) process.stderr.write(`${line}\n`);
+    return saved;
   }
   if (action === 'unblock') {
     assertBlockArgs(action, model, flags, '일부 역할만 풀려면 --roles <역할,…>로 준다(통째로 풀려면 --roles 없이 모델 이름만)');

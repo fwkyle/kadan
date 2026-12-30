@@ -3,7 +3,7 @@ import { startRoleProfile } from "../role-instructions.mjs";
 import { activeReviewerModels, floorIdentityOf, isExtraReviewerRole, reviewerBoard, reviewerLaunch, reviewerLaunchAs, reviewerLaunchExtra } from "../reviewer-launch.mjs";
 import { releaseExtraReviewerPicks, reserveExtraReviewerPick } from "../extra-reviewer-picks.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
-import { findBlocked, lacksEffort, launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
+import { findAllBlocked, lacksEffort, launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
 import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, asRestoreRefusalLine, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec, settingsFallbackHint } from "../start-as.mjs";
 import { WorkStore } from "../work-store.mjs";
@@ -128,17 +128,20 @@ function emptyEffortMessage(settings, { role, runner, model, effort, fallbackInd
 // 어려운 일은 그 자리가 비어 작업자 값으로 내려가도 어려운 일 자리의 차단으로 본다.
 function blockedLaunchMessage(settings, launch, hard) {
   const { model, fallbackIndex, preset } = launch, role = hard ? HARD_ROLE : launch.role;
-  const blocked = findBlocked(settings, role, model);
-  if (!blocked) return null;
-  const { at, compareOff } = presetFix(settings, preset);
-  const change = fallbackIndex ? `다른 번호를 고르거나, kadan runners fallback ${role}${at}로 목록을 바꾸거나`
-    : `${compareOff}kadan runners set ${role}${at}로 설정값을 바꾸거나`;
+  const hits = findAllBlocked(settings, role, model);
+  if (!hits.length) return null;
+  const { at, compareOff } = presetFix(settings, preset), save = "--revision N --reason <이유>";
+  const change = fallbackIndex
+    ? `다른 번호를 고르거나, kadan runners fallback ${role}${at} --set '<실행기:모델[:강도],…>' ${save}로 목록을 바꾸거나`
+    : `${compareOff}kadan runners set ${role}${at} --runner <실행기> --model <모델> [--effort <강도>] ${save}로 설정값을 바꾸거나`;
   // 이 자리를 막은 역할만 푼다. 어려운 일 자리는 worker 차단에도 막히므로 둘 다 풀어야 뜬다. 모든 역할 차단이면 --roles를 적지 않는다.
-  const held = blocked.roles?.filter(name => name === role || (hard && name === "worker"));
-  const unblock = `kadan runners unblock ${model}${held ? ` --roles ${held.join(",")}` : ""} --revision N --reason <이유>`;
+  // 같은 모델의 항목이 둘 이상이면(손으로 고친 설정) 걸리는 항목들의 역할을 합친다. 하나라도 모든 역할 차단이면 통째로 푼다.
+  const held = hits.every(b => b.roles)
+    && [...new Set(hits.flatMap(b => b.roles))].filter(name => name === role || (hard && name === "worker"));
+  const unblock = `kadan runners unblock ${model}${held ? ` --roles ${held.join(",")}` : ""} ${save}`;
   // 검수자의 --as는 --for와 함께여야 하고, 어려운 일 자리의 --difficulty hard는 --as와 함께 쓸 수 없다.
   const as = role === "reviewer" ? "--for <작업자> --as" : role === HARD_ROLE ? "--difficulty hard 없이 --as" : "--as";
-  return `정책으로 막은 모델: ${model} — ${blocked.reason} (${role} ${fallbackIndex ? `폴백 ${fallbackIndex}번` : "설정값"}). `
+  return `정책으로 막은 모델: ${model} — ${hits[0].reason} (${role} ${fallbackIndex ? `폴백 ${fallbackIndex}번` : "설정값"}). `
     + `${change}, ${unblock}로 차단을 풀거나, ${as} 실행기:모델[:강도]로 다른 모델을 지정하라`;
 }
 
