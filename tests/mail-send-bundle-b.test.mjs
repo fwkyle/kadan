@@ -8,14 +8,14 @@ import path from 'node:path';
 import {setImmediate, setTimeout as pause} from 'node:timers/promises';
 import {buildCardCenter, liveSessionTree} from '../src/card-center.mjs';
 import {CardStore} from '../src/card-store.mjs';
-import {appendLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {readLedgerState} from '../src/ledger-domains.mjs';
 import {operationsFlowDetail, operationsFlowIndex, operationsFlowSummaries} from '../src/operations-flow.mjs';
 import {createDatabase, storageVersion, writeStorageMarker} from '../src/storage.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {cycleReads} from '../src/watch-reads.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
-import {buildWatchScope} from '../src/watch-scope.mjs';
+import {buildSupervisorScope, buildWatchScope} from '../src/watch-scope.mjs';
 import {watchScopeFacts} from '../src/watch-scope-facts.mjs';
 import {planStaleNotices} from '../src/watch-stale-notice.mjs';
 import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
@@ -155,9 +155,10 @@ test('1153 확정 대기: 이번 발령의 결과를 등록한 실행은 보충 
   ]) assert.deepEqual(scopeOf(card, rows), expected, name);
   // 감시 AI 입력도 같은 기준이다: 확정 대기로 표시한 실행에는 결과를 등록한 시각이 실린다.
   const cards = [{...waited(2, 5), title: 't'}], rows = [task(0), extraNote(10)];
-  const {entries: tasks} = buildWatchScope(cards, rows, parents);
-  const context = observationContext('w', {screen: '', alive: true}, rows, cards, tasks);
-  assert.equal(context.tasks[0].resultReportedAt, iso(5));
+  for (const [role, scope] of [['w', buildWatchScope(cards, rows, parents)], ['boss', buildSupervisorScope(cards, rows, parents)]]) {
+    const context = observationContext(role, {screen: '', alive: true}, rows, cards, scope.entries);
+    assert.equal(context.tasks[0]?.resultReportedAt, iso(5), role);
+  }
 });
 
 // 실제 카드·업무 저장소와 감시 주기(가짜 시계·가짜 화면)로 결과를 등록한 실행의 완료후보를 본다. 모두 사용자 결정이 열린 상태다.
@@ -186,6 +187,9 @@ async function candidates(order, {decided = true} = {}) {
   };
   send();
   for (const step of order) { await pause(3); steps[step](); }
+  // 감시에서 빠져도 완료후보는 0건이므로, 확정 대기로 감시에 남아 있는지 먼저 본다.
+  const {entries: watched} = buildWatchScope(cards.listSummaries(), readLedger(home), upper, works.listLatest());
+  assert.deepEqual(watched.map(e => [e.role, e.awaitsConfirmation === true]), [['w', true]], order.join(' → '));
   const stores = createWatchStoreReaders(home), controller = new AbortController(), epoch = Date.now() + 1_000, alerts = [];
   let observed = [], minute = 0;
   const mail = createWatchMailReader(home, null, {readCards: stores.cards.read, readWorks: stores.works.read, readRoles: () => observed});
@@ -210,7 +214,7 @@ async function candidates(order, {decided = true} = {}) {
   return alerts;
 }
 
-test('1153 확정 대기: 사용자 결정이 열려 있으면 보충 글이 어느 순서로 와도 완료후보를 보내지 않는다', async () => {
+test('1153 확정 대기: 사용자 결정이 열려 있으면 보충 글이 결과 앞에 오든 뒤에 오든 완료후보를 보내지 않는다', async () => {
   assert.deepEqual(await candidates(['대기', '보충', '결과'], {decided: false}), [[15, 'boss']], '대조: 결정이 없으면 15분에 완료후보가 간다');
   for (const order of [['대기', '결과'], ['대기', '보충', '대기', '결과'], ['대기', '보충', '결과'], ['대기', '결과', '보충']]) {
     assert.deepEqual(await candidates(order), [], order.join(' → '));
