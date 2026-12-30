@@ -1,5 +1,5 @@
 // KDN-TODO-538: 묻고 나서 일을 넘긴 역할 앞 결정 답변은 옛 이름이 아니라 지금 담당에게 가야 한다.
-// 옛 이름 앞 새 우편은 kadan send가 거절하므로, 이름을 바꾸지 않으면 답이 아무에게도 가지 않는다. 실제 kadan send로 확인한다.
+// 옛 이름 앞 새 우편은 kadan send가 거절하므로, 이름을 바꾸지 않으면 답이 아무에게도 가지 않는다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,34 +8,104 @@ import os from 'node:os';
 import path from 'node:path';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
-import {DecisionStore} from '../src/decisions.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {currentHolder, DecisionStore} from '../src/decisions.mjs';
 
 const SUPER = 'p-슈퍼감독', NEXT = 'p-슈퍼감독2', THIRD = 'p-슈퍼감독3', ASKER = 'p-감독', HEIR = 'p-감독2';
+const MOVED = /원래 .* 역할: /;
 
-test('538: 채팅 결정의 답은 물은 역할과 답을 기다리는 역할의 지금 담당에게 간다(연쇄 인계 포함, 묻기 전 인계 제외)', t => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-answer-handover-'));
-  createDatabase(home); writeStorageMarker(home, 'sqlite');
-  const saved = {...process.env};
+// notify를 주지 않으면 실제 kadan send를 띄운다. 세션은 띄우지 않으므로 우편은 받는 이름의 우편함에 보관된다.
+function fixture(t, notify) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-answer-handover-')), saved = {...process.env};
   t.after(() => { process.env = saved; });
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
   Object.assign(process.env, {KADAN_NOTIFY: 'off', KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_SOCKET: path.basename(home)});
   delete process.env.TMUX; delete process.env.TMUX_PANE;
-  // 세션은 띄우지 않는다: 우편은 받는 이름의 우편함에 보관된다.
   for (const role of [SUPER, NEXT, THIRD, ASKER, HEIR]) {
     appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: '4242'}, home);
   }
-  const store = new DecisionStore(home, {userNotify: () => null, threadNote: () => null});
-  const ask = question => store.request(null, {question, chat: true, replyTo: ASKER}, SUPER);
-  const mailed = () => readLedger(home).filter(entry => entry.kind === 'send').map(entry => entry.role);
-  const hand = (from, to, seconds) => appendLedger({kind: 'handover', phase: 'transferred', from, to, taskIds: [],
-    handoverId: `${from}-${to}`, t: new Date(Date.now() + seconds * 1000).toISOString()}, home);
+  new CardStore(home).create({repo: 'repo', id: 'a', repoPath: home, body: '# a'});
+  const calls = [];
+  const record = notify ?? ((role, message) => { calls.push({role, message}); });
+  const store = new DecisionStore(home, {userNotify: () => null, threadNote: () => null, ...(notify === 'real' ? {} : {notify: record})});
+  const chat = (question, replyTo) => store.request(null, {question, chat: true, ...(replyTo ? {replyTo} : {})}, SUPER);
+  const card = (question, replyTo) => store.request('repo/a', {question, options: ['예', '아니오'], recommendation: '예',
+    reason: '이유\n- 확인 경로 없음: 시험', work: '없음', ...(replyTo ? {replyTo} : {})}, SUPER);
+  const hand = (from, to, seconds, more = {}) => appendLedger({kind: 'handover', phase: 'transferred', from, to, taskIds: [],
+    handoverId: `${from}-${to}-${seconds}`, t: new Date(Date.now() + seconds * 1000).toISOString(), ...more}, home);
+  const answer = d => store.answer(d.id, {revision: 1, text: '예'}, '사람');
+  return {home, calls, store, chat, card, hand, answer};
+}
 
-  const before = store.answer(ask('넘기기 전 답').id, {revision: 1, text: '합치세요'}, '사람');
-  assert.deepEqual([before.delivery.role, before.replyDelivery.role], [SUPER, ASKER]);
+test('538: 실제 kadan send — 채팅·카드 결정의 답과 replyTo 통지가 마지막 후임에게 한 통씩 가고, 다시 답해도 더 보내지 않는다', t => {
+  const f = fixture(t, 'real');
+  const mailed = () => readLedger(f.home).filter(entry => entry.kind === 'send').map(entry => entry.role);
+  const chat = f.chat('채팅으로 물음', ASKER), card = f.card('카드로 물음');
+  f.hand(SUPER, NEXT, 60); f.hand(NEXT, THIRD, 120); f.hand(ASKER, HEIR, 60);
+  const answered = f.answer(chat);
+  assert.deepEqual(answered.delivery, {status: 'sent', role: THIRD});
+  assert.deepEqual(answered.replyDelivery, {status: 'stored', role: HEIR});
+  assert.deepEqual(f.answer(card).delivery, {status: 'sent', role: THIRD});
+  assert.deepEqual(mailed(), [THIRD, HEIR, THIRD]);
+  f.answer(chat); f.answer(card);
+  assert.equal(mailed().length, 3);
+});
 
-  const d = ask('넘긴 뒤 답');
-  hand(SUPER, NEXT, 60); hand(NEXT, THIRD, 120); hand(ASKER, HEIR, 60);
-  const after = store.answer(d.id, {revision: 1, text: '합치세요'}, '사람');
-  assert.deepEqual(after.delivery, {status: 'sent', role: THIRD});
-  assert.deepEqual(after.replyDelivery, {status: 'stored', role: HEIR});
-  assert.deepEqual(mailed(), [SUPER, ASKER, THIRD, HEIR]);
+test('538: 후임이 받는 글에는 원래 역할 이름이 있고, 원래 이름으로 갈 때는 글이 그대로다', t => {
+  const f = fixture(t), before = f.chat('넘기기 전', ASKER), after = f.chat('넘긴 뒤', ASKER);
+  f.answer(before);
+  assert.deepEqual(f.calls.map(call => call.role), [SUPER, ASKER]);
+  assert.ok(f.calls.every(call => !MOVED.test(call.message)));
+  f.calls.length = 0;
+  f.hand(SUPER, NEXT, 60); f.hand(ASKER, HEIR, 60);
+  f.answer(after);
+  assert.deepEqual(f.calls.map(call => call.role), [NEXT, HEIR]);
+  assert.match(f.calls[0].message, /\n원래 요청한 역할: p-슈퍼감독 \(인계되어 지금 담당인 p-슈퍼감독2에게 보냅니다\)$/);
+  assert.match(f.calls[1].message, /\n원 질문: 넘긴 뒤\n원래 답을 기다리던 역할: p-감독 \(인계되어 지금 담당인 p-감독2에게 보냅니다\)$/);
+});
+
+test('538: 두 통지의 지금 담당이 같으면 한 통만 가고 원래 이름이 둘 다 보인다', t => {
+  const f = fixture(t), d = f.card('같은 후임', ASKER);
+  f.hand(SUPER, NEXT, 60); f.hand(ASKER, NEXT, 60);
+  const saved = f.answer(d);
+  assert.deepEqual(f.calls.map(call => call.role), [NEXT]);
+  assert.match(f.calls[0].message, /원래 요청한 역할: p-슈퍼감독 .*\n원래 답을 기다리던 역할: p-감독 /);
+  assert.equal(saved.replyDelivery.role, NEXT);
+});
+
+test('538: 진행 중·취소된 인계는 따르지 않는다', t => {
+  const f = fixture(t), d = f.card('아직 안 넘김');
+  for (const phase of ['prepared', 'accepted', 'aborted']) f.hand(SUPER, NEXT, 60, {phase, handoverId: 'h'});
+  assert.equal(f.answer(d).delivery.role, SUPER);
+  assert.ok(!MOVED.test(f.calls[0].message));
+});
+
+test('538: 후임을 정할 수 없으면 답은 저장하고 그 통지만 전달 실패로 남긴다', t => {
+  const f = fixture(t), d = f.chat('두 갈래', ASKER), other = f.chat('답 대기 쪽만 두 갈래', HEIR);
+  f.hand(SUPER, NEXT, 60); f.hand(SUPER, THIRD, 120);
+  const saved = f.answer(d);
+  assert.equal(saved.status, 'answered'); assert.equal(saved.answer.text, '예');
+  assert.equal(saved.delivery.status, 'failed');
+  assert.match(saved.delivery.error, /지금 담당을 하나로 정할 수 없습니다/);
+  assert.deepEqual(f.calls.map(call => call.role), [ASKER], '다른 통지는 막지 않는다');
+  f.hand(HEIR, ASKER, 60); f.hand(HEIR, THIRD, 120);
+  const reply = f.answer(other).replyDelivery;
+  assert.equal(reply.status, 'failed'); assert.equal(reply.role, HEIR);
+  assert.equal(f.calls.length, 1);
+});
+
+test('538: 지금 담당 찾기 — 되돌려받기·같은 인계 재등장·묻기 전 인계·깨진 줄', () => {
+  const at = '2026-01-01T00:00:00Z', move = (from, to, minute, more = {}) => ({kind: 'handover', phase: 'transferred', from, to,
+    handoverId: `${from}${to}${minute}`, t: `2026-01-01T00:${String(minute).padStart(2, '0')}:00Z`, ...more});
+  const holder = (...rows) => currentHolder('a', at, rows);
+  assert.equal(holder(), 'a');
+  assert.equal(holder(move('a', 'b', 1), move('b', 'a', 2)), 'a');
+  assert.equal(holder(move('a', 'b', 1), move('b', 'a', 2), move('a', 'c', 3)), 'c');
+  assert.equal(holder(move('a', 'b', 1), move('a', 'b', 1), move('b', 'c', 2)), 'c');
+  assert.equal(holder(move('a', 'b', 1, {t: '2025-12-31T00:00:00Z'})), 'a');
+  assert.equal(holder(move('x', undefined, 1)), 'a', '무관한 역할의 깨진 줄은 보지 않는다');
+  for (const to of [undefined, '', 42]) assert.throws(() => holder(move('a', to, 1)), /이름 없음/);
+  assert.throws(() => holder(move('a', 'b', 1, {t: undefined})), /시각 없음/);
+  assert.throws(() => holder(move('a', 'b', 1), move('a', 'c', 2)), /두 갈래/);
+  assert.equal(holder(move('a', 'b', 1), move('a', 'b', 2)), 'b', '도착한 이름이 같으면 두 갈래가 아니다');
 });
