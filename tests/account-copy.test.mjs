@@ -333,6 +333,101 @@ test('먹지 않은 화살표는 한 번만 기다렸다 다시 보내고, 두 �
   assert.deepEqual(twice.pane.entered, []);
 });
 
+// ---- 다시 보내기 전 재확인(KDN-TODO-1117) ----
+// nth번째 키(1·2 = 계정 창의 Down 둘, 4 = 확인 창의 Up)를 붙잡아 두고, 다시 보내기 전 대기(retryMs) 동안 onRetry(pane, screen)로 화면을 바꾼다.
+// calls는 전용 키 함수를 부른 횟수다: 보내기 직전 확인(verify)에서 막힌 재전송 시도까지 센다.
+const RETRY_MS = 1200;
+const ARROWS = [[1, '계정 창 첫 Down'], [2, '계정 창 둘째 Down'], [4, '확인 창 Up']];
+const ALL_KEYS = ['Down', 'Down', 'Enter', 'Up', 'Enter'];
+function heldArrow(nth, onRetry) {
+  const screen = {override: undefined};
+  let held = false, retries = 0;
+  const {pane, deps} = fakePane({onSleep: (p, ms) => {
+    if (ms !== RETRY_MS) return;
+    retries += 1;
+    if (held) { held = false; onRetry(p, screen); }
+  }});
+  const {key, read} = deps;
+  pane.calls = 0;
+  pane.retries = () => retries;
+  deps.read = () => (screen.override === undefined ? read() : screen.override);
+  deps.key = (name, verify) => {
+    pane.calls += 1;
+    if (pane.calls !== nth) return key(name, verify);
+    verify();
+    pane.keys.push(name);
+    held = true;
+  };
+  return {pane, deps};
+}
+// 붙잡아 둔 화살표가 이제 먹는다: 계정 창은 한 줄 아래로, 확인 창은 한 줄 위로.
+const landLate = pane => { if (pane.stage === 'account') pane.marked += 1; else pane.confirmMarked -= 1; };
+
+test('늦게 먹은 화살표: 다시 보내기 전 대기 중에 목표 줄로 옮겨졌으면 재전송 없이 accepted(1단계·2단계)', async () => {
+  for (const [nth, name] of ARROWS) {
+    const {pane, deps} = heldArrow(nth, landLate);
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason, result.keys], ['accepted', 'copy-continue', ALL_KEYS], name);
+    assert.deepEqual([pane.keys, pane.calls, pane.retries()], [ALL_KEYS, ALL_KEYS.length, 1], `${name}: 재전송 시도 없음`);
+    assert.deepEqual(pane.entered, [COPY, 'Continue'], name);
+    onlySafeEnters(pane);
+  }
+});
+
+test('대기 뒤에도 ❯가 그대로면 같은 화살표를 한 번만 다시 보내고 accepted(1단계·2단계)', async () => {
+  for (const [nth, name] of ARROWS) {
+    const {pane, deps} = heldArrow(nth, () => {});
+    const result = await autoCopyAccount(deps);
+    const wanted = [...ALL_KEYS.slice(0, nth), ...ALL_KEYS.slice(nth - 1)];
+    assert.deepEqual([result.result, result.keys, pane.keys], ['accepted', wanted, wanted], name);
+    onlySafeEnters(pane);
+  }
+});
+
+test('대기 중 화면이 그 밖의 것(다른 창·다른 줄·읽기 실패)으로 바뀌면 재전송 시도 없이 failed(screen-changed)', async () => {
+  const other = {
+    '다른 선택 창': (pane, screen) => { screen.override = S.genericDialog(); },
+    '읽기 실패': (pane, screen) => { screen.override = null; },
+    '다른 줄 또는 앞 창': pane => {
+      if (pane.stage === 'account') pane.marked = pane.marked === 0 ? 2 : 0;
+      else { pane.stage = 'account'; pane.marked = 0; }
+    },
+  };
+  for (const [nth, name] of ARROWS) for (const [change, onRetry] of Object.entries(other)) {
+    const {pane, deps} = heldArrow(nth, onRetry);
+    const result = await autoCopyAccount(deps);
+    const label = `${name} / ${change}`;
+    assert.deepEqual([result.result, result.reason], ['failed', 'screen-changed'], label);
+    assert.deepEqual([result.keys, pane.keys, pane.calls], [ALL_KEYS.slice(0, nth), ALL_KEYS.slice(0, nth), nth], label);
+    assert.deepEqual(pane.entered, nth === 4 ? [COPY] : [], label);
+  }
+});
+
+test('재확인에서 그대로였어도 보내기 바로 앞에서 ❯가 옮겨졌으면 다시 보내지 않는다(보내기 직전 확인은 그대로)', async () => {
+  for (const [nth, name] of ARROWS) {
+    const {pane, deps} = heldArrow(nth, () => {});
+    const key = deps.key;
+    deps.key = (keyName, verify) => { if (pane.calls === nth) landLate(pane); return key(keyName, verify); };
+    const result = await autoCopyAccount(deps);
+    assert.deepEqual([result.result, result.reason, pane.keys], ['failed', 'screen-changed', ALL_KEYS.slice(0, nth)], name);
+    onlySafeEnters(pane);
+  }
+});
+
+test('대기 중 끄기 파일이 생기면 늦게 먹었든 그대로든 그 뒤 키를 보내지 않는다', async t => {
+  const off = path.join(HOME, ACCOUNT_COPY_OFF);
+  t.after(() => fs.rmSync(off, {force: true}));
+  for (const [nth, name] of ARROWS) for (const late of [true, false]) {
+    const {pane, deps} = heldArrow(nth, p => { fs.writeFileSync(off, ''); if (late) landLate(p); });
+    const result = await autoCopyAccount(deps);
+    fs.rmSync(off, {force: true});
+    const label = `${name} / ${late ? '늦게 먹음' : '그대로'}`;
+    assert.deepEqual([result.result, result.reason, pane.keys],
+      ['failed', 'switch-off-midway', ALL_KEYS.slice(0, nth)], label);
+    onlySafeEnters(pane);
+  }
+});
+
 test('화살표 뒤 화면이 다른 것으로 바뀌면 Enter 없이 failed(screen-changed)', async () => {
   const {pane, deps} = fakePane({replaceAfterKey: S.genericDialog()});
   const result = await autoCopyAccount(deps);
