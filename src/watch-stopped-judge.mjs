@@ -17,12 +17,13 @@ import {writtenWaiting} from './work-waiting.mjs';
 
 export const sessionOf = role => `kadan-${canonicalRoleName(role)}`;
 const ACCOUNT_IDS = new Set(['auth-token', 'no-api-key', 'claude-auto-continue-stopped']);
+const LOGIN_IDS = new Set(['claude-login-timeout', 'claude-login-expired']);
 const LIVE_CARDS = new Set(['draft', 'ready', 'assigned', 'hold']);
 const PAUSED_CARDS = ['cancelled', 'hold'];
 // 감시기가 보냈거나 기록용으로 저절로 생긴 우편. 멈춘 곳일수록 많이 가므로 할 일로도 활동으로도 세지 않는다.
 const automatic = letter => Boolean(letter.notificationOnly || letter.systemGenerated) || letter.by === 'watch';
 
-// 로그인 시간 초과 줄이 `/login`을 안내하는가. 좁은 창에서는 `/login`이 다음 줄로 접혀 있어 이어 붙여 본다.
+// 로그인 시간 초과·만료 줄이 `/login`을 안내하는가. 좁은 창에서는 `/login`이 다음 줄로 접혀 있어 이어 붙여 본다.
 function asksLogin(screen, line) {
   if (/\/login\b/u.test(line)) return true;
   const rows = screen.split('\n'), at = rows.findLastIndex(row => row.trim() === line);
@@ -37,11 +38,11 @@ export function classifyScreen(screen, {recovering = false} = {}) {
   if (limit) return {reason: 'usage-limit', line: limit.line};
   const lines = [...withoutWorkingResumeStops(screen, currentStopPhrases(screen)).values()];
   const phrases = lines.map(line => ({id: phraseOfLine(line)?.id, line}));
-  if (!recovering && phrases.some(p => p.id === 'claude-login-timeout' && asksLogin(screen, p.line))) {
+  if (!recovering && phrases.some(p => LOGIN_IDS.has(p.id) && asksLogin(screen, p.line))) {
     return {reason: 'login'};
   }
   if (accountSwitchDialog(screen)) return {reason: 'account', detail: 'dialog'};
-  if (!recovering && phrases.some(p => ACCOUNT_IDS.has(p.id) || p.id === 'claude-login-timeout')) {
+  if (!recovering && phrases.some(p => ACCOUNT_IDS.has(p.id) || LOGIN_IDS.has(p.id))) {
     return {reason: 'account', detail: 'unclear'};
   }
   if (!recovering && phrases.length) return {reason: 'api-error'};

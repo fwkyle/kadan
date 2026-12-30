@@ -13,8 +13,8 @@
 import { terminal429, USAGE_LIMIT_LINE } from "./watch-rate-limit.mjs";
 import { securityFilterNotice } from "./watch-security-filter.mjs";
 import {
-  claudeLimitLine, claudeCancelledLine, claudeLimitFooter, joinNoticeRows, APOSTROPHE, DOT, NOTICE_HEAD,
-  CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_AUTO_CONTINUE_CANCELLED, CLAUDE_LOGIN_TIMEOUT,
+  claudeLimitLine, claudeCancelledLine, claudeLoginExpiredLine, claudeLimitFooter, joinNoticeRows, APOSTROPHE, DOT, NOTICE_HEAD,
+  CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_AUTO_CONTINUE_CANCELLED, CLAUDE_LOGIN_TIMEOUT, CLAUDE_LOGIN_EXPIRED,
 } from "./claude-limit-line.mjs";
 import { CLAUDE_RESPONSE_HEADS, RESPONSE_HEADS } from "./done-marker.mjs";
 import { accountSwitchDialog, genericChoiceDialog } from "./choice-dialog.mjs";
@@ -80,6 +80,11 @@ export const STOP_PHRASES = [
   { id: "claude-login-timeout", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
     pattern: CLAUDE_LOGIN_TIMEOUT, notice: true, resume: true,
     sample: "없음(TODO 원문 `Login reached its time limit · Please run /login`로 재구성, tests/claude-resume-stop.test.mjs)" },
+  // 로그인이 만료된 줄(KDN-TODO-489). 로그인 시간 초과와 같은 종류로 직속 감독에게 알리고 `kadan stopped`에서는 `login`이다.
+  // `/login`은 사람이 해야 하므로 감시기 자동 재개도 `--nudge` 대상·안내도 아니다(`resume` 없음, claudeLoginExpiredLine).
+  { id: "claude-login-expired", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
+    pattern: CLAUDE_LOGIN_EXPIRED, notice: true,
+    sample: "claude `⏺ Login expired · Please run /login` (KDN-TODO-489에 적힌 실측 줄, tests/claude-resume-stop.test.mjs)" },
   // 한도 대기 중 Claude Code가 다시 켜져 자동 계속이 취소된 줄. 풀려도 혼자 이어가지 않아 직속 감독에게 알리기만 한다(KDN-TODO-1138, 2026-12-30 결정).
   // 감시기 자동 재개와 `--nudge` 대상이 아니라서 경보에 `--nudge` 안내를 붙이지 않는다(`resume` 없음, claudeCancelledLine).
   // 감독·슈퍼감독 화면에서는 5분 오류 점검(watch-supervisor-health.mjs)이 같은 자리 판정으로 읽는다. 낱말 검사에는 넣지 않는다(KDN-TODO-1146).
@@ -120,7 +125,7 @@ export const WORKER_PHRASES = withPattern("worker");
 // 줄 하나씩 읽는 낱말(현재 오류 덩어리의 각 줄, 일하는 중 거부용 넓은 검사). 용량 초과 문장은 여기 없다: 덩어리 전체를 이어 붙여
 // 따로 읽고(capacityStopLine), 넓은 검사에는 넣지 않는다 — 넣으면 문장이 화면 아래에 보이는 동안 시계가 도는 정상 작업이
 // '일하는 중 아님'이 되어 정체 판정 AI가 불린다(2026-11-19 검수).
-// 알림 줄 자리에서만 읽는 항목(`notice`: claude 멈춤 줄 셋, currentStopPhrases)도 여기 없다: 일하는 중 거부에 넣으면 화면 아래에 보이는 동안
+// 알림 줄 자리에서만 읽는 항목(`notice`: claude 멈춤 줄 넷, currentStopPhrases)도 여기 없다: 일하는 중 거부에 넣으면 화면 아래에 보이는 동안
 // 정상 작업이 정체 경로로 새고, 오류 덩어리 낱말 판정에 넣으면 다른 덩어리가 인용한 문장까지 읽는다.
 export const WORKER_SIGNATURES = new RegExp(sourceOf(WORKER_PHRASES.filter((p) => p.id !== "model-capacity" && !p.notice)), "giu");
 // 감독 5분 오류 낱말 검사에는 usage-limit을 섞지 않는다: 감독이 하위 작업자 한도 경보 우편이나 인용 문구를 화면에 띄웠을 때
@@ -454,7 +459,10 @@ export function currentStopPhrases(screen) {
     found.set(lineKey(claude.head.slice(0, 40), claude.line), claude.line);
     claudeMatched = true;
   }
-  if (!isResume && !claudeMatched) {
+  // 로그인 만료 줄은 로그인 시간 초과처럼 입력창에 가장 가까운 새 줄이라 아래 한도 바닥글보다 먼저다.
+  const expired = isResume || claudeMatched ? null : claudeLoginExpiredLine(screen);
+  if (expired) found.set(lineKey(expired.head.slice(0, 40), expired.line), expired.line);
+  if (!isResume && !claudeMatched && !expired) {
     const footerLimit = claudeLimitFooter(screen);
     // 활성 한도 바닥글이 보이면 지금의 멈춤은 한도다. 그 위에 남은 취소 줄은 따로 알리지 않는다.
     const cancelled = footerLimit ? null : claudeCancelledLine(screen);

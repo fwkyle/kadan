@@ -49,6 +49,10 @@ export const isResumeStopLine = (line) => RESUME_STOP_LINES.some((pattern) => pa
 // 한도 대기 중 Claude Code가 다시 켜져 혼자 이어가지 않는 줄(KDN-TODO-1138, 2026-12-30 실측 `∷ Automatic continue cancelled · Claude Code relaunched
 // during the wait, …`). 경보만 낸다: claudeLimitLine은 이 줄을 주지 않으므로 감시기 자동 재개와 `--nudge`·미리보기의 대상이 아니다.
 export const CLAUDE_AUTO_CONTINUE_CANCELLED = resumeStop(["Automatic", "continue", "cancelled"]);
+// 로그인이 만료돼 `/login`이 필요한 줄(KDN-TODO-489, 실측 `⏺ Login expired · Please run /login`). 위 취소 줄처럼 경보만 낸다: 글을 넣어도 풀리지 않으므로
+// RESUME_STOP_LINES에 넣지 않는다(넣으면 `--nudge`가 보낸다).
+export const CLAUDE_LOGIN_EXPIRED = resumeStop(["Login", "expired"], "\\s*Please\\s+run\\s+/login\\b");
+const isAlertOnlyLine = (line) => [CLAUDE_AUTO_CONTINUE_CANCELLED, CLAUDE_LOGIN_EXPIRED].some((pattern) => pattern.test(line));
 
 const CLAUDE_INPUT = /^\s*[❯>]\s*$/u;
 const ANY_COMPOSER = /^\s*[›❯]/u;
@@ -167,7 +171,7 @@ const EMPTY_PROMPT = /^\s*[❯›>]\s*$/u;
 export const startsParagraph = (lines, at) => at <= 0
   || [RULE_OR_BLANK, TURN_DONE, EMPTY_PROMPT].some((boundary) => boundary.test(lines[at - 1]));
 // lines[at]에서 시작한 line이 멈춤 문구인데 들여썼거나 바로 위에 글이 붙어 있으면 우편 미리보기·접힌 입력 안의 인용이다. 한도 줄에는 쓰지 않는다.
-const quotedStop = (lines, at, line) => (isResumeStopLine(line) || CLAUDE_AUTO_CONTINUE_CANCELLED.test(line))
+const quotedStop = (lines, at, line) => (isResumeStopLine(line) || isAlertOnlyLine(line))
   && (/^\s/u.test(lines[at]) || !startsParagraph(lines, at));
 
 // 창이 좁아 Claude가 접은 알림 줄을 한 줄로 잇는다. 이어진 줄은 들여 쓰고 자기 기호(회전 표시 포함)가 없다.
@@ -241,13 +245,14 @@ function limitHeadAt(lines, at, headOf = limitHeadOf) {
 // 반환: {line, head, at} — at은 화면(줄 나눔)에서 그 한도 줄의 번호다.
 export const claudeLimitLine = (screen) => lineAboveComposer(screen, limitHeadOf);
 
-// 같은 자리(빈 입력창 바로 위)의 `Automatic continue cancelled` 줄. 경보(currentStopPhrases)만 부른다. 없으면 null.
+// 같은 자리(빈 입력창 바로 위)의 경보만 내는 줄. 경보(currentStopPhrases)만 부른다. 없으면 null.
 // 한도·멈춤 줄도 함께 훑는 까닭은 바로 위의 `⏺ Usage limit reached …` 배너를 AI 응답으로 잘못 보지 않기 위해서다.
-export function claudeCancelledLine(screen) {
-  const found = lineAboveComposer(screen, (line) =>
-    (CLAUDE_AUTO_CONTINUE_CANCELLED.test(line) ? line.replace(LEAD_SYMBOL, "") : limitHeadOf(line)));
-  return found && CLAUDE_AUTO_CONTINUE_CANCELLED.test(found.line) ? found : null;
+function alertOnlyLine(screen, pattern) {
+  const found = lineAboveComposer(screen, (line) => (isAlertOnlyLine(line) ? line.replace(LEAD_SYMBOL, "") : limitHeadOf(line)));
+  return found && pattern.test(found.line) ? found : null;
 }
+export const claudeCancelledLine = (screen) => alertOnlyLine(screen, CLAUDE_AUTO_CONTINUE_CANCELLED);
+export const claudeLoginExpiredLine = (screen) => alertOnlyLine(screen, CLAUDE_LOGIN_EXPIRED);
 
 function lineAboveComposer(screen, headOf) {
   const menu = claudeLimitMenu(screen);
