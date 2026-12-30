@@ -765,8 +765,9 @@ for(const [name,gap,check] of [
  });
 }
 
-test('구현→검수→수정→PASS 내내 쓰기 잠금 안에서 원장을 처음부터 읽지 않는다',t=>{
+test('구현→검수→수정→PASS 내내 쓰기 잠금 안에서 원장과 모든 카드의 본문을 처음부터 읽지 않는다',t=>{
  const f=fixture();
+ f.auto.cards.list=()=>{throw new Error('정상 자료에서는 모든 카드의 본문을 읽지 않는다');};
  const quiet=fn=>{const {state,whole}=atLock(t,fn);assert.equal(whole,0);return state;};
  quiet(()=>f.configure());quiet(()=>f.auto.step(f.key));
  let s;

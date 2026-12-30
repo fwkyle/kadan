@@ -21,6 +21,9 @@ const workStamp=w=>hash(JSON.stringify([w.goal,w.scope,w.acceptance,w.owner,w.bo
 const cardStamp=c=>hash(JSON.stringify([c.body,c.scope,c.repoPath]));
 const terminal=['pass','exception','boundary','limit'];
 const closed=['done','cancelled','superseded','archived'];
+// 열어 보지 않고 읽을 수 있음이 분명한가: 내 소유의 일반 파일이고 읽기가 허용됐다. 분명하지 않으면 부르는 쪽이 실제로 읽어 본다.
+// 열거나 access로 물으면 카드 1만 장에 0.15초라 잠금 안에서는 stat 한 번(0.03초)만 쓴다(2026-12-31 실측).
+const readable=file=>{const s=fs.statSync(file);return s.isFile()&&s.uid===process.getuid?.()&&(s.mode&0o400)!==0;};
 const actorOK=(by,owner)=>isUserActor(by)||by===owner;
 const session=role=>`kadan-${role}`;
 // 그 역할의 지금 세대를 띄운 start. 다시 친 start(명령·모델 없음, 시각 다름)는 건너뛴다. 못 찾으면 마지막 start 그대로다.
