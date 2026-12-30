@@ -103,6 +103,11 @@ const NOT_WORKING = {
   '깊게 들여쓴 이음': ['· Fixing the login bug in the', '      parser…'],
   '낱말에 붙은 말줄임표 아래에 다른 글': ['· Fixing the login bug…', '  다른 글'],
   '긴 문장': [`· ${'고치는 중 '.repeat(40)}…`],
+  '끝난 턴이 시간 앞에서 접힘': ['✻ Baked for', '  9s · done …'],
+  '우편·입력 글이 접혀 첫 칸에 온 줄': ['❯ qa-top → qa-boss 진행 문구 예시', '· Grooving…'],
+  '응답 바로 아래에 붙은 예시': ['⏺ 예시', '· Grooving…'],
+  '도구 줄 바로 아래에 붙은 예시': ['⏺ Bash(cat example)', '· Fixing the login bug in the', '  parser…'],
+  '코드 울타리 안': ['⏺ 예:', '', '```', '', '· Grooving…'],
 };
 test('끝난 턴·본문·인용·과거 진행 줄은 시계 없는 진행 줄이 아니다', () => {
   for (const [name, rows] of Object.entries(NOT_WORKING)) {
@@ -120,6 +125,21 @@ test('입력칸 바로 위 자리를 확인하지 못하면 시계 없는 줄을
   // 입력칸에 쓰는 중인 글과 사람이 붙여 넣은 화면.
   assert.equal(readStatusLine(box([DONE], {input: `❯ 쓰던 글\n  ${row}`})).kind, 'unknown');
   assert.equal(readStatusLine(box(['❯ 이 화면을 봐 줘', `  ${row}`])).kind, 'idle');
+});
+
+test('마지막 입력칸 아래에 새 출력이 있으면 그 위의 진행 줄은 지난 줄이다', () => {
+  const past = below => ['· Grooving…', '', RULE, '❯ ', RULE, ...below].join('\n');
+  for (const [name, below] of Object.entries({
+    '새 응답과 끝난 턴': ['', '⏺ 이어진 응답', '', DONE], '끝난 턴만': ['', DONE], '접힌 끝난 턴': ['', '✻ Baked for', '  9s · done 1:02 PM'],
+    '새 알림 줄': ['', '∷ Automatic continue cancelled · note'], '코드 울타리': ['', '```', '  글', '```'],
+    '바닥글보다 긴 글': Array.from({length: 9}, (_, i) => `  이어진 글 ${i}`),
+    'agy 화면에 인용된 Claude 입력칸': ['  ? for shortcuts', RULE, '>', RULE, '? for shortcuts'],
+  })) assert.notEqual(readStatusLine(past(below)).kind, 'working', name);
+  // 바닥글과 여러 줄 초안은 새 출력이 아니다.
+  const footer = ['  ⚠ 안내', ...FOOT, '  Opus 5.5 | effort:medium | ctx:19%', '      ✔ Update installed · /restart to apply'];
+  assert.deepEqual(readStatusLine(past(footer)), WORKING);
+  const draft = ['❯ 쓰던 글', ...Array.from({length: 10}, (_, i) => `  이어 쓰는 글 ${i}`)].join('\n');
+  assert.deepEqual(readStatusLine(box(['· Grooving…'], {input: draft, foot: ['  ~/Dev/demo[main]']})).kind, 'working');
 });
 
 test('시계 없는 진행 줄: 4분 멈춤은 내지 않고, 글이 그대로인 채 30분이면 멈춤으로 잡힌다', () => {
@@ -164,7 +184,8 @@ test('시계 없는 진행 줄: 4분 멈춤은 내지 않고, 글이 그대로�
 test('한도 바닥글: 입력칸 위가 시계 없는 진행 줄이면 시계 있는 줄과 같이 한도가 아니다', () => {
   const foot = ['  ⚠ Usage limit reached · limit resets 3:10pm', '  Continuing automatically at 3:10pm · Esc to cancel'];
   for (const [name, rows] of Object.entries(CLOCKLESS)) assert.equal(claudeLimitFooter(box(rows, {foot})), null, name);
-  for (const [name, rows] of Object.entries(NOT_WORKING)) assert.ok(claudeLimitFooter(box(rows, {foot})), name);
+  // 울타리가 열린 채인 화면은 입력칸도 인용이라 바닥글 판정이 먼저 거른다.
+  for (const [name, rows] of Object.entries(NOT_WORKING)) if (name !== '코드 울타리 안') assert.ok(claudeLimitFooter(box(rows, {foot})), name);
 });
 
 // ---- KDN-TODO-1144: 접힌 취소·멈춤 줄 바로 아래의 들여쓴 진행 줄 ----
@@ -187,7 +208,35 @@ test('접힌 취소·멈춤 줄 바로 아래의 들여쓴 `·`·`*` 진행 줄�
   }
 });
 
+test('들여쓴 진행 줄이 두 줄로 접히거나 한 줄짜리 알림 아래에 와도 경보·자동 재개·5분 점검이 없다', () => {
+  const folds = [['Fixing the login bug in the', 'parser…'], ['Fixing the login bug in the …', 'parser'], ['Fixing the login bug in the', 'parser… (4s)'],
+    ['Fixing the login bug in the', 'parser and adding regression', 'tests for it… (1m 4s · ↓ 2k tokens)'], ['Grooving…'], ['Grooving… (4s)']];
+  for (const head of HEADS) for (const word of ['cancelled', 'stopped']) {
+    const note = `${word} · Claude Code relaunched during the wait`;
+    for (const notice of [[`${head} Automatic continue ${note}`], [`${head} Automatic continue`, `  ${note}`]]) {
+      assert.deepEqual(idsOf(after(notice)), [`claude-auto-continue-${word}`], `${notice}`);
+      for (const mark of ['·', '*', '✻', '✽']) for (const [first, ...rest] of folds) {
+        const rows = [...notice, `  ${mark} ${first}`, ...rest.map(row => `    ${row}`)], label = rows.join(' / ');
+        // 이어진 줄이 기호와 같은 깊이여도 말줄임표가 낱말에 붙어 끝나면 진행 줄이다(한 줄짜리와 같은 기준).
+        if (/\S…/u.test(rest.at(-1) ?? '')) assert.deepEqual(idsOf(after([...notice, `  ${mark} ${first}`, ...rest.map(row => `  ${row}`)])), [], label);
+        assert.deepEqual(idsOf(after(rows)), [], label);
+        assert.equal(autoContinueStop(after(rows)), null, label);
+        if (word === 'cancelled' && head === '∷') assert.deepEqual(checks('qa-boss', () => after(rows), HALF_HOUR), [], label);
+      }
+    }
+  }
+});
+
 test('`·` 구분자에서 접힌 줄은 그대로 잇는다: 취소·멈춤·한도 줄', () => {
+  // 알림 자체의 이어진 줄은 기호와 같은 깊이다. 더 깊게 들여쓴 줄만 진행 줄의 접힌 줄로 본다.
+  for (const head of HEADS) for (const word of ['cancelled', 'stopped']) for (const rest of [['  · your login changed or', '  ended …'],
+    ['  · your login changed …', '  · send a prompt …', '  to continue'], ['  · resets 3pm …', '  (Asia/Seoul)']]) {
+    const rows = [`${head} Automatic continue`, `  ${word} · note`, ...rest];
+    assert.deepEqual(idsOf(after(rows)), [`claude-auto-continue-${word}`], rows.join(' / '));
+    assert.equal(joinNoticeRows(rows, 0, {slash: true}).end, rows.length - 1, rows.join(' / '));
+  }
+  const hinted = ["∷ You've hit your 5-hour limit", '  · resets 3pm …', '     /upgrade to increase your usage limit.'];
+  assert.equal(joinNoticeRows(hinted, 0).end, 1);
   const tails = ['· your login changed or ended', '· send a prompt to continue', '· Claude Code relaunched …', '· your login changed …',
     '· resets 3pm …', '· 3 tasks (4s)', '· see… (docs)', '* send a prompt to continue'];
   for (const head of HEADS) for (const tail of tails) for (const word of ['cancelled', 'stopped']) {
@@ -256,6 +305,8 @@ test('취소 문구가 우편·입력·도구 출력·응답 안에 있거나 �
     '코드 울타리': ['⏺ 예:', '', '```', `∷ ${CANCELLED}`, '```'],
     '지난 취소 줄 아래 새 응답': [`∷ ${CANCELLED}`, '', '⏺ 이어서 했다.'],
     '지난 취소 줄 아래 끝난 도구': [`∷ ${CANCELLED}`, '', '❯ 계속', '', '⏺ 다 했다.', '', DONE],
+    '응답 첫 줄로 인용하고 끝난 턴': ['❯ 어떤 문구였어?', '', `⏺ ${CANCELLED}`, '', DONE],
+    '접힌 인용과 끝난 턴': ['❯ 어떤 문구였어?', '', '⏺ Automatic continue', '  cancelled · Claude Code relaunched', '', DONE],
     '일하는 중': [`∷ ${CANCELLED}`, '', '✢ Baking… (12s)'],
     '시계 없는 진행 줄': [`∷ ${CANCELLED}`, '', '· Fixing the login bug…'],
     '도구가 도는 중': [`∷ ${CANCELLED}`, '  ⎿  Running… (12s)'],
@@ -268,6 +319,20 @@ test('취소 문구가 우편·입력·도구 출력·응답 안에 있거나 �
     // 활성 한도 바닥글이 함께 보이면 한도 경보가 맡는다.
     const foot = ['  ⚠ Usage limit reached · limit resets 4pm', '  Continuing automatically at 4pm · Esc to cancel'];
     assert.deepEqual(checks(role, () => after([`∷ ${CANCELLED}`], {foot}), HALF_HOUR), [], role);
+  }
+});
+
+test('연결 오류와 자동 계속 취소는 따로 5분을 센다', () => {
+  const minute = 60_000, broken = '• Reconnecting... 2/5 (9m 34s • esc to interrupt)', cancelled = after([`∷ ${CANCELLED}`]);
+  const from = at => ms => ms < at * minute ? broken : cancelled;
+  for (const role of ['qa-boss', 'qa-top']) {
+    // 4분에 취소로 바뀌면 1분 만에 부르지 않고, 5분 점검 뒤에 바뀌어도 취소가 5분 이어지면 다시 부른다.
+    assert.deepEqual(checks(role, from(4), HALF_HOUR), [[9 * minute, 'persistent-error']], role);
+    assert.deepEqual(checks(role, from(6), HALF_HOUR), [[5 * minute, 'persistent-error'], [11 * minute, 'persistent-error']], role);
+    // 반대 방향(취소 뒤 연결 오류)도 같고, 같은 종류가 이어지면 예전처럼 한 번이다.
+    assert.deepEqual(checks(role, ms => ms < 6 * minute ? cancelled : broken, HALF_HOUR),
+      [[5 * minute, 'persistent-error'], [11 * minute, 'persistent-error']], role);
+    assert.deepEqual(checks(role, () => broken, HALF_HOUR), [[5 * minute, 'persistent-error']], role);
   }
 });
 
