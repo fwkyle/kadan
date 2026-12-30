@@ -186,7 +186,7 @@ function indentedProgressAt(lines, at) {
   const head = lines[at];
   if (!PROGRESS_ROW_HEAD.test(head)) return false;
   if (PROGRESS_ROW.test(head)) return true;
-  const folded = (row) => CONTINUED_ROW.test(row) && !/^\s+[·*/]/u.test(row) && indentOf(row) >= indentOf(head);
+  const folded = (row) => CONTINUED_ROW.test(row) && !/^\s+(?:[·*]|\/(?:login|upgrade|usage-credits|extra-usage)(?:\s|$))/u.test(row) && indentOf(row) >= indentOf(head);
   if (SPACED_ELLIPSIS_END.test(head)) return folded(lines[at + 1] ?? "") && indentOf(lines[at + 1]) > indentOf(head);
   let text = head.trimEnd();
   for (let next = at + 1; next <= at + JOINED_ROWS && folded(lines[next] ?? ""); next++) {

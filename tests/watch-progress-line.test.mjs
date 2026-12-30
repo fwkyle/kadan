@@ -210,7 +210,9 @@ test('접힌 취소·멈춤 줄 바로 아래의 들여쓴 `·`·`*` 진행 줄�
 
 test('들여쓴 진행 줄이 두 줄로 접히거나 한 줄짜리 알림 아래에 와도 경보·자동 재개·5분 점검이 없다', () => {
   const folds = [['Fixing the login bug in the', 'parser…'], ['Fixing the login bug in the …', 'parser'], ['Fixing the login bug in the', 'parser… (4s)'],
-    ['Fixing the login bug in the', 'parser and adding regression', 'tests for it… (1m 4s · ↓ 2k tokens)'], ['Grooving…'], ['Grooving… (4s)']];
+    ['Fixing the login bug in the', 'parser and adding regression', 'tests for it… (1m 4s · ↓ 2k tokens)'], ['Grooving…'], ['Grooving… (4s)'],
+    // 접힌 뒷부분이 경로라 `/`로 시작해도 진행 줄이다.
+    ['Fixing the login bug in the', '/parser…'], ['Fixing the login bug in the', '/parser… (4s)'], ['Fixing the login bug in the …', '/parser']];
   for (const head of HEADS) for (const word of ['cancelled', 'stopped']) {
     const note = `${word} · Claude Code relaunched during the wait`;
     for (const notice of [[`${head} Automatic continue ${note}`], [`${head} Automatic continue`, `  ${note}`]]) {
@@ -237,6 +239,14 @@ test('`·` 구분자에서 접힌 줄은 그대로 잇는다: 취소·멈춤·�
   }
   const hinted = ["∷ You've hit your 5-hour limit", '  · resets 3pm …', '     /upgrade to increase your usage limit.'];
   assert.equal(joinNoticeRows(hinted, 0).end, 1);
+  // 명령 안내(`/login`·`/upgrade`·`/usage-credits`)는 더 깊게 들여써도 경로가 아니다.
+  for (const hint of ['/login', '/upgrade to increase your usage limit.', '/usage-credits to finish what you’re working on.']) {
+    for (const word of ['cancelled', 'stopped']) {
+      const rows = ['∷ Automatic continue', `  ${word} · note`, '  · resets 3pm …', `     ${hint}`];
+      assert.deepEqual(idsOf(after(rows)), [`claude-auto-continue-${word}`], rows.join(' / '));
+      assert.equal(joinNoticeRows(rows, 0, {slash: true}).end, 3, rows.join(' / '));
+    }
+  }
   const tails = ['· your login changed or ended', '· send a prompt to continue', '· Claude Code relaunched …', '· your login changed …',
     '· resets 3pm …', '· 3 tasks (4s)', '· see… (docs)', '* send a prompt to continue'];
   for (const head of HEADS) for (const tail of tails) for (const word of ['cancelled', 'stopped']) {
@@ -333,6 +343,14 @@ test('연결 오류와 자동 계속 취소는 따로 5분을 센다', () => {
     assert.deepEqual(checks(role, ms => ms < 6 * minute ? cancelled : broken, HALF_HOUR),
       [[5 * minute, 'persistent-error'], [11 * minute, 'persistent-error']], role);
     assert.deepEqual(checks(role, () => broken, HALF_HOUR), [[5 * minute, 'persistent-error']], role);
+    // 앞 오류 줄이 새 취소 줄 위에 남아 있어도 취소로 바뀐 때부터 센다. 취소 줄 아래에 새 오류가 뜨면 다시 오류로 센다.
+    for (const old of ['⏺ API Error: Your computer went to sleep mid-response', '• Reconnecting... 2/5', '502 Bad Gateway']) {
+      const left = after([old, '', '❯ 계속', '', `∷ ${CANCELLED}`]), next = after([`∷ ${CANCELLED}`, '', old]);
+      assert.deepEqual(checks(role, ms => ms < 4 * minute ? after([old]) : left, HALF_HOUR), [[9 * minute, 'persistent-error']], old);
+      assert.deepEqual(checks(role, ms => ms < 6 * minute ? after([old]) : left, HALF_HOUR),
+        [[5 * minute, 'persistent-error'], [11 * minute, 'persistent-error']], old);
+      assert.deepEqual(checks(role, ms => ms < 4 * minute ? left : next, HALF_HOUR), [[9 * minute, 'persistent-error']], old);
+    }
   }
 });
 

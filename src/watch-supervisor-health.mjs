@@ -215,8 +215,8 @@ export class SupervisorHealth {
       }
       // tmux 화면 읽기에는 창 아래쪽 빈 줄도 들어 있다. 끝의 빈 줄을 빼고 20줄을 본다(글이 위쪽에만 있는 짧은 화면).
       // 오류 낱말과 자동 계속 취소는 다른 멈춤이라 종류가 바뀌면 5분과 '이미 확인함'을 새로 센다(감시기 메모리에만 둔다).
-      const errorKind = errorPattern.test(seen.screen.trimEnd().split('\n').slice(-20).join('\n')) ? 'pattern'
-        : autoContinueCancelled(seen.screen) ? 'cancelled' : null;
+      const errorKind = autoContinueCancelled(seen.screen) ? 'cancelled'
+        : errorPattern.test(seen.screen.trimEnd().split('\n').slice(-20).join('\n')) ? 'pattern' : null;
       const error = errorKind != null;
       if (!error || errorKind !== state.errorKind) { state.errorSince=null;state.errorChecked=false; }
       state.errorKind = errorKind;
