@@ -1,8 +1,10 @@
 // Why: 감시 보고 저장과 업무 마감이 쓰기 잠금을 쥔 채 원장·카드·업무를 처음부터 읽어, 바쁠 때 다른 쓰기가 대기 한도(15초)를 넘겨
 // 실패할 수 있었다(TODO:KDN-TODO-259·484). 이제 잠금 전에 한 번 읽어 두고 잠금 안에서는 그 뒤에 붙은 줄만 읽는다. 여기서 보는 것:
-// (1) 잠금 안에서 읽는 줄 수가 원장·카드·업무 크기와 상관없다, (2) 읽어 둔 뒤 잠금 전에 끼어든 기록도 처음부터 읽은 것과 같은 판정을 낸다,
+// (1) 잠금 안에서 읽는 이력(events) 줄 수가 원장·카드·업무 크기와 상관없고 그 표를 처음부터 훑는 조회도 없다,
+// (2) 읽어 둔 뒤 잠금 전에 끼어든 기록도 처음부터 읽은 것과 같은 판정을 낸다,
 // (3) 손상은 예전과 같은 오류이고 아무것도 기록하지 않는다, (4) 곧 거절될 요청은 큰 읽기를 하지 않는다.
 // 방법: 제품 코드에 시험용 고리를 두지 않는다. 첫 BEGIN IMMEDIATE 직전에 줄을 붙이고, 잠금 안에서 events 표에서 넘어온 줄을 센다.
+// 카드·업무의 현재값(heads)은 카드·업무마다 한 줄씩 읽으므로 그 수에 비례한다. 여기서는 세지 않는다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,15 +31,21 @@ const tick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 
 // fn을 돌리며 첫 쓰기 잠금 직전에 gap을 한 번 부른다.
 // inLock: 첫 쓰기 잠금 안에서 events 표에서 넘어온 줄 수. whole: 원장 영역 하나를 처음부터 읽은 횟수(잠금 안·밖 따로).
 // 업무마다 현재값(heads) 한 줄을 이력 끝줄과 대조하는 조회(work-store.mjs listMatching)는 이력을 넘겨주지 않으므로 current로 따로 센다.
+// scans: 그 잠금 안에서 events 표를 처음부터 훑는 조회. 한 줄만 돌려줘도 표 크기만큼 걸리므로 줄 수로는 보이지 않는다.
 const CURRENT = /\bFROM heads h WHERE h\.stream>='works\/'/;
 function watchLock(t, fn, gap = null) {
   const {exec, prepare} = DatabaseSync.prototype, {all, iterate, get} = StatementSync.prototype;
-  const sqlOf = new WeakMap(), out = {inLock: 0, current: 0, whole: {inside: 0, outside: 0}, locks: 0};
+  const sqlOf = new WeakMap(), dbOf = new WeakMap();
+  const out = {inLock: 0, current: 0, scans: [], whole: {inside: 0, outside: 0}, locks: 0};
   let pending = gap, locked = false, muted = false;
   const seen = (statement, args, rows) => {
     const sql = sqlOf.get(statement) ?? '';
     if (muted || !/\bevents\b/.test(sql)) return;
-    if (locked && out.locks === 1) out[CURRENT.test(sql) ? 'current' : 'inLock'] += rows;
+    if (locked && out.locks === 1) {
+      out[CURRENT.test(sql) ? 'current' : 'inLock'] += rows;
+      const plan = all.call(prepare.call(dbOf.get(statement), `EXPLAIN QUERY PLAN ${sql}`));
+      if (plan.some(step => /^SCAN (events|e)\b/.test(step.detail))) out.scans.push(sql);
+    }
     if (rows !== null && /FROM events WHERE stream=\? ORDER BY seq/.test(sql) && LEDGER.includes(args.at(-1))) {
       out.whole[locked ? 'inside' : 'outside']++;
     }
@@ -53,7 +61,9 @@ function watchLock(t, fn, gap = null) {
     return exec.call(this, sql);
   });
   t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
-    const statement = prepare.call(this, sql, ...rest); sqlOf.set(statement, sql); return statement;
+    const statement = prepare.call(this, sql, ...rest);
+    sqlOf.set(statement, sql); dbOf.set(statement, this);
+    return statement;
   });
   t.mock.method(StatementSync.prototype, 'all', function (...args) {
     const rows = all.apply(this, args); seen(this, args, rows.length); return rows;
@@ -151,15 +161,16 @@ const ACTIONS = {
     check: value => assert.equal(value.executions.length, 2)},
 };
 for (const [name, {prepare, run, check}] of Object.entries(ACTIONS)) {
-  test(`${name}: 쓰기 잠금 안에서 원장을 처음부터 읽지 않고, 읽는 줄 수가 원장·카드·업무 수와 상관없다`, t => {
+  test(`${name}: 쓰기 잠금 안에서 원장을 처음부터 읽지 않고, 읽는 이력 줄 수가 원장·카드·업무 수와 상관없다`, t => {
     const [small, large] = [2, 12].map(size => {
-      const works = size + 1, perWork = ['실행 만들기', '실행 연결'].includes(name) ? 1 : 0;
+      const works = size + 1, perWork = name === '실행 연결' ? 1 : 0;
       const f = fixture({size});
       prepare(f);
       const out = watchLock(t, () => run(f));
       assert.ifError(out.error);
       check(out.value, f);
       assert.equal(out.whole.inside, 0, '잠금 안에서 원장 영역을 처음부터 읽은 횟수');
+      assert.deepEqual(out.scans, [], '잠금 안에서 events 표를 처음부터 훑는 조회');
       assert.equal(out.current, works * perWork, '업무 현재값은 필요한 변경에서만 업무마다 한 줄');
       return out.inLock;
     });
@@ -362,7 +373,7 @@ for (const [name, harm] of Object.entries(DAMAGE)) for (const when of ['읽어 �
     const old = attempt(f => f.before().submit(f.job.requestId, '정체', '멈춤'), ask);
     assert.match(old ?? '', /손상|순번 누락/);
     assert.equal(attempt(f => f.now().submit(f.job.requestId, '정체', '멈춤'), ask), old);
-    assert.match(attempt(f => f.change('r/w', 'complete', {result: '근거'})) ?? '', /손상|순번 누락/);
+    assert.equal(attempt(f => f.change('r/w', 'complete', {result: '근거'})), old, '업무 마감도 같은 오류');
   });
 }
 
@@ -390,6 +401,22 @@ test('무관한 카드의 본문 파일(card.md)이 없어도 업무를 마감�
   assert.equal(f.change('r/w', 'complete', {result: '근거'}).status, 'done');
 });
 
+test('이 업무의 실행 카드 본문 파일이 없으면 예전처럼 마감하지 않고 아무것도 기록하지 않는다', () => {
+  for (const action of ['complete', 'cancel']) {
+    const f = fixture(); f.done(f.key);
+    const file = path.join(f.home, 'cards', ...f.key.split('/'), 'card.md');
+    fs.renameSync(file, `${file}.moved`);
+    assert.throws(() => f.change('r/w', action, {result: '근거'}), /ENOENT.*card\.md/);
+    assert.equal(f.works.get('r/w').status, 'open');
+    assert.equal(f.cards.get(f.key, {body: false}).status, 'assigned');
+  }
+});
+
+test('실행 연결: 이 업무에 이미 연결한 실행은 라운드를 고쳐 다시 연결할 수 있다', () => {
+  const f = fixture(), again = f.change('r/w', 'link', {execution: f.key, phase: 'fix', round: '2'});
+  assert.deepEqual(again.executions.map(x => [x.key, x.phase, x.round]), [[f.key, 'fix', 2]]);
+});
+
 // ── 4. 곧 거절될 요청·오래 사는 프로세스 ────────────────────────────────────
 for (const [name, fields, opts, message] of [
   ['업무가 이미 바뀜', {result: '근거'}, {revision: 1}, /업무가 변경됨/],
@@ -411,6 +438,13 @@ test('이미 끝난 업무의 마감과 규약에 맞지 않는 보고도 원장
   assert.match(bad.error?.message ?? '', /판단 이유는/);
   assert.deepEqual(bad.whole, {inside: 0, outside: 0});
 });
+test('쓰기가 멈춘 홈의 마감은 원장을 읽지 않고 거절한다', t => {
+  const f = fixture(); f.done(f.key);
+  fs.writeFileSync(path.join(f.home, 'storage-paused.json'), '{}');
+  const out = watchLock(t, () => f.change('r/w', 'complete', {result: '근거'}));
+  assert.ok(out.error, '거절한다');
+  assert.deepEqual(out.whole, {inside: 0, outside: 0});
+});
 test('열린 업무를 다시 열려는 요청도 잠금 안에서 원장을 처음부터 읽지 않는다', t => {
   const f = fixture();
   const out = watchLock(t, () => f.change('r/w', 'reopen'));
@@ -418,33 +452,43 @@ test('열린 업무를 다시 열려는 요청도 잠금 안에서 원장을 처
   assert.equal(out.whole.inside, 0);
 });
 
-test('마감이 끝나면 읽어 둔 원장이 프로세스에 남지 않는다(대시보드에서 마감해도 메모리가 그대로다)', () => {
+test('마감이 끝나면 읽어 둔 원장이 프로세스에 남지 않는다(대시보드에서 마감해도 메모리가 그대로다)', t => {
   resetIncremental();
   const f = fixture(); f.done(f.key);
   f.change('r/w', 'complete', {result: '근거'});
   assert.equal(incrementalInfo(f.home), null);
+  // 공용 자리가 아닌 곳에 남겨 두었어도 드러난다: 남은 것이 없으면 다음 변경은 다시 처음부터 읽는다.
+  const again = watchLock(t, () => f.change('r/w', 'reopen'));
+  assert.ifError(again.error);
+  assert.deepEqual(again.whole, {inside: 0, outside: LEDGER.length});
 });
 
 // ── 5. 알림 전송 ───────────────────────────────────────────────────────────
 // 실제 명령 입구(cli.mjs)를 부른다. 바닥만 가짜로 바꾼다.
 test('kadan watch-report: 판정부터 알림 전송까지 원장 전체 읽기는 잠금 밖에서 한 번이다', t => {
-  const f = fixture(), job = f.request(), delivered = [], printed = [];
-  const fake = {list: f.options.floor.list, alive: () => true, read: () => '⏺ 화면\n\n❯ ', notificationHold: () => null,
-    pid: session => f.live.findIndex(role => session === `kadan-${role}`) + 1,
-    send: (session, message) => { delivered.push([session, message]); return {keyDelivery: 'sent'}; }};
-  const kept = Object.fromEntries(Object.keys(fake).map(name => [name, floor[name]])), home = process.env.KADAN_HOME;
-  const log = console.log;
-  Object.assign(floor, fake); process.env.KADAN_HOME = f.home; console.log = line => printed.push(line);
-  let out;
-  try {
-    out = watchLock(t, () => COMMANDS['watch-report']([job.requestId], {verdict: '정체', reason: '멈춤'}),
-      () => f.say({kind: 'alert', by: 'watch', alertKind: '무관', role: 'q-무관'}));
-  } finally { Object.assign(floor, kept); process.env.KADAN_HOME = home; console.log = log; }
-  assert.ifError(out.error);
-  assert.equal(JSON.parse(printed.join('\n')).delivery, 'sent');
-  assert.deepEqual(delivered.map(([session]) => session), [`kadan-${BOSS}`]);
-  assert.match(delivered[0][1], /작업 정체 확인 필요/);
-  assert.deepEqual(f.rows('watch-ai-delivery').map(e => [e.recipient, e.delivery]), [[BOSS, 'sent']]);
-  // 영역 네 개를 한 번씩 읽는 것이 원장 전체 읽기 한 번이다.
-  assert.deepEqual(out.whole, {inside: 0, outside: LEDGER.length});
+  // 무관한 카드·업무가 늘어도 잠금 안에서 읽는 이력 줄 수가 같아야 한다. 명령이 카드·업무 읽개를 빠뜨리면 늘어난다.
+  const [small, large] = [2, 12].map(size => {
+    const f = fixture({size}), job = f.request(), delivered = [], printed = [];
+    const fake = {list: f.options.floor.list, alive: () => true, read: () => '⏺ 화면\n\n❯ ', notificationHold: () => null,
+      pid: session => f.live.findIndex(role => session === `kadan-${role}`) + 1,
+      send: (session, message) => { delivered.push([session, message]); return {keyDelivery: 'sent'}; }};
+    const kept = Object.fromEntries(Object.keys(fake).map(name => [name, floor[name]])), home = process.env.KADAN_HOME;
+    const log = console.log;
+    Object.assign(floor, fake); process.env.KADAN_HOME = f.home; console.log = line => printed.push(line);
+    let out;
+    try {
+      out = watchLock(t, () => COMMANDS['watch-report']([job.requestId], {verdict: '정체', reason: '멈춤'}),
+        () => f.say({kind: 'alert', by: 'watch', alertKind: '무관', role: 'q-무관'}));
+    } finally { Object.assign(floor, kept); process.env.KADAN_HOME = home; console.log = log; }
+    assert.ifError(out.error);
+    assert.equal(JSON.parse(printed.join('\n')).delivery, 'sent');
+    assert.deepEqual(delivered.map(([session]) => session), [`kadan-${BOSS}`]);
+    assert.match(delivered[0][1], /작업 정체 확인 필요/);
+    assert.deepEqual(f.rows('watch-ai-delivery').map(e => [e.recipient, e.delivery]), [[BOSS, 'sent']]);
+    // 영역 네 개를 한 번씩 읽는 것이 원장 전체 읽기 한 번이다.
+    assert.deepEqual(out.whole, {inside: 0, outside: LEDGER.length});
+    assert.deepEqual(out.scans, []);
+    return out.inLock;
+  });
+  assert.equal(large, small);
 });

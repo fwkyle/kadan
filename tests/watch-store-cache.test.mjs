@@ -121,6 +121,27 @@ test('파일 교체는 같은 순번이어도 전체 검증으로 복구한다',
   assert.equal(a.readers.cards.info().full, 2);
 });
 
+test('같은 파일을 제자리에서 덮어써 순번은 같고 내용만 다르면 읽어 둔 값을 쓰지 않는다', () => {
+  for (const kind of ['cards', 'works']) {
+    const {home, readers} = setup(), patch = kind === 'cards' ? cardPatch : workPatch;
+    const saved = path.join(home, 'saved.sqlite');
+    append(home, kind, 'r/a', patch); append(home, kind, 'r/b', patch);
+    transaction(home, db => db.prepare('SELECT 1').get()); // 닫힌 연결이 WAL을 본문에 합친 뒤에 사본을 뜬다
+    fs.copyFileSync(storagePath(home), saved);
+    append(home, kind, 'r/a', {...patch, status: 'done'});
+    const inode = fs.statSync(storagePath(home)).ino;
+    assert.deepEqual(readers[kind].read().map(x => x.status), ['done', patch.status]);
+    // 되돌린 사본에 다른 내용이 같은 순번으로 이어진다. 파일 번호는 그대로라 파일 교체로는 보이지 않는다.
+    fs.copyFileSync(saved, storagePath(home));
+    append(home, kind, 'r/a', {...patch, status: 'hold'});
+    assert.equal(fs.statSync(storagePath(home)).ino, inode);
+    assert.deepEqual(readers[kind].read().map(x => [x.status, x.revision]), [['hold', 2], [patch.status, 1]]);
+    assert.equal(readers[kind].info().full, 2, '처음부터 다시 읽는다');
+    assert.equal(readers[kind].read()[0].status, 'hold');
+    assert.equal(readers[kind].info().full, 2, '한 번만 다시 읽는다');
+  }
+});
+
 test('빈 홈에서 시작해 첫 쓰기를 발견하며 읽기 때문에 DB를 만들지 않는다', () => {
   const {home, readers} = setup();
   assert.deepEqual(readers.cards.read(), []); assert.deepEqual(readers.works.read(), []);
