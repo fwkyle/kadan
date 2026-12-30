@@ -27,7 +27,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { claudeLimitLine, claudeLimitFooter, CLAUDE_AUTO_CONTINUE_STOPPED, isClaudeTitleRule } from "./claude-limit-line.mjs";
+import { claudeLimitLine, claudeLimitFooter, CLAUDE_AUTO_CONTINUE_STOPPED, isClaudeTitleRule, startsParagraph, NOTICE_HEAD } from "./claude-limit-line.mjs";
 import { claudeLimitMenu, hasLimitMenuText } from "./claude-limit-menu.mjs";
 import { inputReady, NUDGE_MESSAGE } from "./claude-nudge.mjs";
 import { choiceDialog } from "./choice-dialog.mjs";
@@ -48,7 +48,11 @@ const FINGERPRINT_CHARS = 400;
 const RULE = /^\s*[─━]{8,}\s*$/u;
 const TURN_DONE = /^✻\s+\S+\s+for\s+\d/u;
 const EMPTY_COMPOSER = /^\s*[❯>]\s*$/u;
-const RESPONSE_AT_START = new RegExp(`^[${CLAUDE_RESPONSE_HEADS}]\\s`, "u");
+const NOTICE_AT_START = new RegExp(`^(?:[${CLAUDE_RESPONSE_HEADS}]|${NOTICE_HEAD})\\s`, "u");
+// 활성 한도 바닥글의 둘째 줄(`Continuing automatically at … · Esc to cancel`). 창이 좁아 접히거나 둘레 기호가 바뀌어도 이 말이 있으면
+// 한도가 아직 걸려 있다. claudeLimitFooter의 실측 두 줄 짝에 더해 보내지 않는 쪽으로만 쓴다.
+const CONTINUING = /\bContinuing\s+automatically\b/iu;
+const waitingForLimit = (screen, lines, composer) => Boolean(claudeLimitFooter(screen)) || CONTINUING.test(lines.slice(composer + 1).join(" "));
 const isRule = (line) => RULE.test(line) || isClaudeTitleRule(line);
 
 // 입력창: 가로선(제목 가로선) 바로 아래의 마지막 `❯` 줄. 없으면 -1.
@@ -82,17 +86,18 @@ export function autoContinueStop(screen) {
   const found = claudeLimitLine(screen);
   if (!found || !isAutoContinueStopLine(found.line)) return null;
   if (!inputReady(screen) || choiceDialog(screen)) return null;
-  // 실제 한도 바닥글 2줄 짝(활성 한도 + 자동 계속 예약)이 보이면 한도가 아직 걸려 있다. 옛 멈춤 줄이 남아 있어도 보내지 않는다.
-  if (claudeLimitFooter(screen)) return null;
   const lines = screen.split("\n");
-  // 응답 줄은 첫 칸에서 시작한다(머리표 `⏺`, 리눅스는 `●`).
+  // 멈춤 줄은 첫 칸에서 시작하고(머리표 `⏺`, 리눅스는 `●`, 2.1.357부터 `∷` — 모양은 claude-limit-line.mjs의 NOTICE_HEAD) 바로 위가 비어 있다.
+  // 바로 위에 글이 붙어 있으면 긴 입력·우편 글이 접혀 첫 칸에 온 인용이다.
   // 들여쓴 머리표 줄은 사람 입력·우편 본문(`❯ 보낸이 → 받는이` 아래 두 칸 들여쓴 미리보기)에
   // 인용된 글일 수 있어 보내지 않는다(claudeLimitLine은 머리표가 있으면 들여쓴 줄도 받는다 — 경보 판정은 그대로 둔다).
-  if (!RESPONSE_AT_START.test(lines[found.at] ?? "")) return null;
+  if (!NOTICE_AT_START.test(lines[found.at] ?? "") || !startsParagraph(lines, found.at)) return null;
   // 멈춤 줄 아래에 일하는 표시가 있으면 지난 멈춤이다(경보 쪽 withoutWorkingResumeStops와 같은 기준).
   if (readStatusLine(lines.slice(found.at + 1).join("\n")).kind === "working") return null;
   const composer = composerAt(lines);
   if (composer <= found.at) return null;
+  // 실제 한도 바닥글(활성 한도 + 자동 계속 예약)이 보이면 한도가 아직 걸려 있다. 옛 멈춤 줄이 남아 있어도 보내지 않는다.
+  if (waitingForLimit(screen, lines, composer)) return null;
   // 실측 멈춤(2026-12-07)은 멈춤 줄 → 가로선 → 빈 입력창이다. 그 사이에 턴 끝 줄이 있으면 AI가 응답 글에 그 문구를 적고
   // 턴을 끝낸 화면이라 보내지 않는다(턴 끝 줄이 멈춤 줄 위에 있는 것은 실측 꼴이라 그대로 대상이다).
   if (lines.slice(found.at + 1, composer).some((line) => TURN_DONE.test(line))) return null;
@@ -128,7 +133,7 @@ export function enterSafe(screen, fingerprint) {
   const lines = screen.split("\n");
   const composer = composerAt(lines);
   if (composer < 0 || fingerprintAbove(lines, composer) !== fingerprint) return false;
-  return !claudeLimitFooter(screen) && !claudeLimitFooter(withEmptyComposer(lines, composer));
+  return !waitingForLimit(screen, lines, composer) && !claudeLimitFooter(withEmptyComposer(lines, composer));
 }
 
 export const rowAt = (row) => (Number.isFinite(row?.at) ? row.at : Date.parse(row?.t));

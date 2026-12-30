@@ -15,12 +15,13 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {composerIndex} from './ghost-text.mjs';
 import {CLAUDE_RESPONSE_HEADS} from './done-marker.mjs';
+import {NOTICE_HEAD} from './claude-limit-line.mjs';
 
 export const IDLE_STATE_FILE = 'idle-roles-state.json';
 const STATE_VERSION = 1;
 const CLAUDE_RULE = /^─{3,}\s*$/u;
-// claude 2.1.323 실측: `⏺ Compacted while idle, before the prompt cache expired · turn off with "idleCompaction": false in settings.json`(리눅스 머리표는 `●`)
-const IDLE_COMPACTION = new RegExp(`^\\s*[${CLAUDE_RESPONSE_HEADS}]\\s+Compacted while idle\\b`, 'u');
+// claude 2.1.323 실측: `⏺ Compacted while idle, before the prompt cache expired · turn off with "idleCompaction": false in settings.json`(리눅스 머리표는 `●`, 2.1.357부터 알림 줄은 `∷`)
+const IDLE_COMPACTION = new RegExp(`^(?:\\s*[${CLAUDE_RESPONSE_HEADS}]|${NOTICE_HEAD})\\s+Compacted\\s+while\\s+idle\\b`, 'u');
 
 // 지문에 넣을 글자. 끝의 빈 줄, 확인된 입력칸 아래 바닥글, 자동 압축 안내 줄을 뺀다.
 export function stableScreenText(screen) {
