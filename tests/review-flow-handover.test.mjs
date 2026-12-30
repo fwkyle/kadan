@@ -75,7 +75,10 @@ const EXPECT = {
   pass: {유효: ['같음', 'pass'], 낡음: ['검수 pass 없음', 'reject']},
   changes: {유효: ['같은 커밋 검수 changes', 'reject'], 낡음: ['같음', 'pass']},
 };
-// [장면, 고치기 전, 지금, 등록한 역할(null이면 장면이 직접 등록), 등록(02:00) 뒤에 일어난 일]. 발령은 01:05에 A에게 했다.
+// 발령·확정 인계 없이 담당만 바뀐 행의 지금 값: pass는 빠지고 changes는 계속 막는다(TODO:KDN-TODO-1124).
+const 재배정 = {pass: '낡음', changes: '유효'};
+// [장면, 고치기 전, 지금(문자열이면 pass·changes 공통), 등록한 역할(null이면 장면이 직접 등록), 등록(02:00) 뒤에 일어난 일].
+// 발령은 01:05에 A에게 했다.
 const close = (r, k) => r.change('04:00', k, {status: 'done'}), note = (r, k) => r.change('04:00', k, {});
 const ROWS = [
   ['인계 없음', '유효', '유효', A, () => {}],
@@ -101,13 +104,16 @@ const ROWS = [
     r.done('03:20', k, C);close(r, k); }],
   ...['preparing', 'prepared', 'accepted', 'routes-pending', 'aborted'].flatMap(phase => [
     [`미확정·중단 인계(${phase}): 선임 그대로`, '유효', '유효', A, (r, k) => { r.handover('03:00', k, A, B, phase);note(r, k); }],
-    [`미확정·중단 인계(${phase}) 뒤 후임 이름으로 변경`, '낡음', '낡음', A, (r, k) => {
+    [`미확정·중단 인계(${phase}) 뒤 후임 이름으로 변경`, '낡음', 재배정, A, (r, k) => {
       r.handover('03:00', k, A, B, phase);r.change('04:00', k, {role: B}); }],
   ]),
-  ['재배정: 새 발령 전', '낡음', '낡음', A, (r, k) => r.change('03:00', k, {role: B})],
+  ['재배정: 새 발령 전', '낡음', 재배정, A, (r, k) => r.change('03:00', k, {role: B})],
   ['재배정: 새 발령 뒤', '낡음', '낡음', A, (r, k) => { r.change('03:00', k, {role: B});r.send('03:05', k, B); }],
-  ['인계 뒤 제3 역할로 재배정', '낡음', '낡음', A, (r, k) => { r.handover('03:00', k, A, B);r.change('04:00', k, {role: D}); }],
-  ['A→B→C 인계 뒤 지나간 B로 재배정', '낡음', '낡음', A, (r, k) => {
+  ['재배정 + 범위 변경', '낡음', '낡음', A, (r, k) => r.change('03:00', k, {role: B, scope: '다른 범위'})],
+  ['재배정 + 카드 닫힘 뒤 재오픈', '낡음', '낡음', A, (r, k) => {
+    r.change('03:00', k, {role: B});r.done('03:10', k, A);close(r, k);r.change('04:30', k, {status: 'assigned'}); }],
+  ['인계 뒤 제3 역할로 재배정', '낡음', 재배정, A, (r, k) => { r.handover('03:00', k, A, B);r.change('04:00', k, {role: D}); }],
+  ['A→B→C 인계 뒤 지나간 B로 재배정', '낡음', 재배정, A, (r, k) => {
     r.handover('03:00', k, A, B);r.handover('03:10', k, B, C);r.change('04:00', k, {role: B}); }],
   ['인계 뒤 D로 재배정했다가 후임 B로 되돌림(새 발령 없음)', '낡음', '유효', A, (r, k) => {
     r.handover('03:00', k, A, B);r.change('04:00', k, {role: D});r.change('04:10', k, {role: B}); }],
@@ -115,10 +121,10 @@ const ROWS = [
     r.change('03:00', k, {role: B});r.handover('03:10', k, A, B); }],
   ['A→B 인계, C로 재배정, 그 뒤 B→C 인계가 확정됨', '낡음', '유효', A, (r, k) => {
     r.handover('03:00', k, A, B);r.change('03:10', k, {role: C});r.handover('03:20', k, B, C); }],
-  ['재배정 뒤 새 담당이 인계', '낡음', '낡음', A, (r, k) => { r.change('03:00', k, {role: C});r.handover('03:10', k, C, D); }],
-  ['재배정 뒤 새 담당이 인계: 카드 닫힘', '낡음', '낡음', A, (r, k) => {
+  ['재배정 뒤 새 담당이 인계', '낡음', 재배정, A, (r, k) => { r.change('03:00', k, {role: C});r.handover('03:10', k, C, D); }],
+  ['재배정 뒤 새 담당이 인계: 카드 닫힘', '낡음', 재배정, A, (r, k) => {
     r.change('03:00', k, {role: C});r.handover('03:10', k, C, D);close(r, k); }],
-  ['등록 전에 끝난 옛 인계 A→B 뒤, 등록하고 B로 재배정', '낡음', '낡음', null, (r, k, o) => {
+  ['등록 전에 끝난 옛 인계 A→B 뒤, 등록하고 B로 재배정', '낡음', 재배정, null, (r, k, o) => {
     r.handover('01:10', k, A, B);r.change('01:20', k, {role: A});r.send('01:30', k, A);r.report('02:00', k, A, o);
     r.change('03:00', k, {role: B}); }],
   ['인계 + 범위 변경', '낡음', '낡음', A, (r, k) => {
@@ -131,7 +137,8 @@ const ROWS = [
   ['인계 + 카드 대체', '낡음', '낡음', A, (r, k) => { r.handover('03:00', k, A, B);r.supersede(k); }],
 ];
 
-for (const [name, before, now, reporter, act] of ROWS) for (const outcome of ['pass', 'changes']) {
+for (const [name, before, after, reporter, act] of ROWS) for (const outcome of ['pass', 'changes']) {
+  const now = after[outcome] ?? after;
   test(`12-25 F17 표 ${name} | ${outcome} | 고치기 전 ${before} → 지금 ${now}`, t => {
     const r = rig(t), key = r.review('01:00', 'exec-review', A);
     r.supersede = target => {

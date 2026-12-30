@@ -289,12 +289,13 @@ test('today 1a5bfbe2-1 완료 시각이 발령 시각보다 앞선 실패(시계
 });
 
 // ── 12-25 F14: 결과 등록 뒤 담당만 달라졌을 때, 등록 뒤 확정된 인계면 같은 실행의 판정이고 재배정이면 낡은 결과다 ──
+// 다만 새 발령 없이 담당만 바꾼 동안 changes는 남고 pass만 낡는다(2026-12-29 결정, TODO:KDN-TODO-1124).
 const C = 'app-검수자-3', D = 'app-검수자-4';
-const reviewed = (t, reporter = A) => {
+const reviewed = (t, reporter = A, outcome = 'changes') => {
   const r = rig(t);r.implemented();
   const key = r.execution('01:00', 'exec-review', 'review', A);
   r.send('01:05', key, A);
-  if (reporter) r.report('02:00', key, reporter, 'changes');
+  if (reporter) r.report('02:00', key, reporter, outcome);
   return {r, key};
 };
 const KEPT = {today: ['ok', 'changes', '02:00'], label: '수정 필요', flow: ['ok', 'changes'], display: 'done'};
@@ -345,15 +346,24 @@ test('12-25 F14 유지: pass도 인계·카드 닫기 뒤에 남는다', t => {
 const lost = {
   '(d) 재배정한 담당에게 새로 발령': (r, key) => {
     r.role('02:10', key, B);r.send('02:15', key, B);r.done('02:20', key, A);r.done('02:21', key, B);r.note('02:30', key); },
+  '(g) 인계와 범위 변경': (r, key) => {
+    r.handover('02:10', key, A, B);r.done('02:20', key, B);r.scope('02:30', key, '다른 범위'); },
+};
+const reassigned = {
   '(e) 인계 뒤 제3 역할로 재배정': (r, key) => {
     r.handover('02:10', key, A, B);r.done('02:20', key, B);r.role('02:30', key, D); },
   '(e) 인계 뒤 앞선 담당으로 재배정(A→B→C 뒤 B)': (r, key) => {
     r.handover('02:10', key, A, B);r.handover('02:15', key, B, C);r.done('02:20', key, C);r.role('02:30', key, B); },
   '(f) 재배정 뒤 새 담당이 인계(등록한 담당과 이어지지 않음)': (r, key) => {
     r.role('02:10', key, C);r.handover('02:15', key, C, D);r.done('02:20', key, A);r.note('02:30', key); },
-  '(g) 인계와 범위 변경': (r, key) => {
-    r.handover('02:10', key, A, B);r.done('02:20', key, B);r.scope('02:30', key, '다른 범위'); },
 };
+const REASSIGNED = [['changes', KEPT], ['pass', LOST]];
+for (const [name, act] of Object.entries(reassigned)) for (const [outcome, expected] of REASSIGNED) {
+  test(`12-25 F14 재배정 ${name} | ${outcome}`, t => {
+    const {r, key} = reviewed(t, A, outcome);act(r, key);
+    check(t, name, r.observe('02:35', key), expected);
+  });
+}
 for (const [name, act] of Object.entries(lost)) {
   test(`12-25 F14 낡음 ${name}`, t => {
     const {r, key} = reviewed(t);act(r, key);
@@ -361,11 +371,11 @@ for (const [name, act] of Object.entries(lost)) {
   });
 }
 
-test('12-25 F14 낡음: 등록 전에 끝난 옛 인계는 등록 뒤 재배정을 덮지 않는다', t => {
+for (const [outcome, expected] of REASSIGNED) test(`12-25 F14 등록 전에 끝난 옛 인계는 등록 뒤 재배정을 덮지 않는다 | ${outcome}`, t => {
   const {r, key} = reviewed(t, null);
   r.handover('01:10', key, A, B);r.done('01:15', key, B);r.role('01:20', key, A);r.send('01:30', key, A);
-  r.report('02:00', key, A, 'changes');r.done('02:20', key, A);r.role('02:30', key, B);
-  check(t, '옛 A→B 인계 뒤 A 등록 → B로 재배정', r.observe('02:35', key), LOST);
+  r.report('02:00', key, A, outcome);r.done('02:20', key, A);r.role('02:30', key, B);
+  check(t, '옛 A→B 인계 뒤 A 등록 → B로 재배정', r.observe('02:35', key), expected);
 });
 
 test('12-25 F14 낡음 (h) 인계 뒤 카드를 다시 열거나 다시 발령', t => {
@@ -383,6 +393,11 @@ for (const phase of ['preparing', 'prepared', 'accepted', 'routes-pending', 'abo
     r.handover('02:10', key, A, B, phase);r.done('02:20', key, A);r.note('02:30', key);
     check(t, '선임 그대로', r.observe('02:35', key), KEPT);
     r.role('02:40', key, B);
+    check(t, '후임 이름으로 변경', r.observe('02:45', key), KEPT);
+  });
+  test(`12-25 F14 (i) 미확정·중단 인계(${phase}) 뒤 후임 이름으로 바꾸면 pass는 낡는다`, t => {
+    const {r, key} = reviewed(t, A, 'pass');
+    r.handover('02:10', key, A, B, phase);r.done('02:20', key, A);r.role('02:40', key, B);
     check(t, '후임 이름으로 변경', r.observe('02:45', key), LOST);
   });
 }

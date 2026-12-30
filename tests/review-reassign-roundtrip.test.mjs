@@ -1,4 +1,5 @@
 // Why: 결과를 등록한 뒤 새 발령 없이 담당을 다른 역할로 바꿨다가 되돌리면 기존 검수 판정이 되살아난다.
+// 바꾼 동안 pass는 빠지지만 changes는 계속 머지를 막는다(2026-12-29 결정, TODO:KDN-TODO-1124).
 // 2026-12-29 슈퍼감독 결정(kyle 위임)으로 이 동작을 그대로 두기로 해, 실제 CLI·원장·카드로 고정한다(TODO:KDN-TODO-1106).
 // 판정은 검수한 커밋에 묶여 있고 새 발령이 없으면 검수 대상도 바뀌지 않는다. 영구 무효로 닫으면 머지를 막던 changes까지 사라진다.
 import './helpers/isolated-home.mjs';
@@ -19,7 +20,7 @@ const WORK = 'qa/work', HEAD = 'a'.repeat(40);
 for (const outcome of ['pass', 'changes']) {
   for (const handed of [false, true]) {
     const route = handed ? `인계 있음(${A}→${B}→${X}→${B})` : `인계 없음(${A}→${X}→${A})`;
-    test(`${outcome} · ${route}: 다른 역할에 있는 동안만 판정이 빠지고 되돌리면 되살아난다`,
+    test(`${outcome} · ${route}: ${outcome === 'pass' ? '다른 역할에 있는 동안만 판정이 빠진다' : '다른 역할에 있는 동안에도 막는다'}`,
       {skip: !hasTmux, timeout: 120_000}, async () => {
         const rig = swapRig({parents: {[A]: SUP, [OTHER]: SUP, [SUP]: '@user'}, by: SUP});
         try {
@@ -58,7 +59,7 @@ for (const outcome of ['pass', 'changes']) {
             : {role, quality: 'changes', merge: '같은 커밋 검수 changes', by: key});
           const absent = outcome === 'pass'
             ? {role: X, quality: null, merge: '검수 pass 없음', by: null}
-            : {role: X, quality: null, merge: '같음', by: 'qa/card-other'};
+            : standing(X);
 
           assert.deepEqual(look(), standing(A), '등록 직후');
           let holder = A;

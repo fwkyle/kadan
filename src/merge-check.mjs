@@ -101,8 +101,10 @@ export function reviewRoster(work, byKey) {
   (work?.executions ?? []).forEach((link, index) => {
     const card = byKey.get(link.key);
     if (!card || (link.phase !== 'review' && card.rallyStep !== 'review') || ENDED.has(card.displayState)) return;
-    const outcome = ['pass', 'changes'].includes(stage(card).outcome) ? stage(card).outcome : null;
-    const role = typeof card.role === 'string' && card.role.trim() ? card.role.trim() : null;
+    const s = stage(card), outcome = ['pass', 'changes'].includes(s.outcome) ? s.outcome : null;
+    // 새 발령·확정 인계 없이 담당만 바뀐 changes도 담당을 비운다: 지금 담당의 판정으로 세면 그 담당의 pass·changes에 가려진다.
+    const named = !(outcome === 'changes' && s.reassigned) && typeof card.role === 'string';
+    const role = named && card.role.trim() ? card.role.trim() : null;
     // 실제 전달 시각: 원장 send 중 이 실행 키로 이 역할에 간 첫 전달. 배정·결과만 있으면 null(반박 증명이 거절된다).
     const sends = (card.runs ?? []).filter(r => r.role === role && r.taskConnection?.state === 'resolved'
       && r.executionKey === card.key).map(r => Date.parse(r.firstSentAt));
@@ -110,7 +112,7 @@ export function reviewRoster(work, byKey) {
     roster.push({
       key: card.key, role, ...(outcome ? handedOver(card, role) : {}), outcome,
       sha: outcome ? normalizeSha(card.result?.reviewedSha) : null,
-      at: outcome ? stage(card).resultAt : null, sentAt, index,
+      at: outcome ? s.resultAt : null, sentAt, index,
     });
   });
   const clashes = (a, b) => a.role === b.role && a.outcome && b.outcome && [a.outcome, b.outcome].includes('changes')
