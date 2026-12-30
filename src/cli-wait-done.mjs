@@ -200,6 +200,15 @@ export function screenDoneResult({ text, entries = [], role, taskId, cards = [],
   return { result: markers.at(-1)?.result ?? null, dispatch: dispatch ?? null, count: markers.length };
 }
 
+// 화면 마커가 같은 카드인지 가르는 키. 카드 목록에서 하나로 확인된 주소만 정식 주소로 묶고, 미등록·모호한 주소는 원문 그대로 둔다.
+export function markerCardKey(cards = []) {
+  const identity = taskIdentity(cards);
+  return (taskId) => {
+    const found = identity.resolve(taskId);
+    return found.state === "resolved" ? found.key : taskId;
+  };
+}
+
 function lastPerTask(markers, keyOf) {
   const last = new Map();
   markers.forEach((marker, index) => last.set(keyOf(marker), index));
@@ -245,6 +254,7 @@ export function runWaitLoop({
   snapshotHome = null, // 화면 저장·카드 조회·완료 기록의 홈
   record = entry => appendLedger(entry, snapshotHome || ledgerHome()),
   cards = null,
+  cardKey = (taskId) => taskId, // 다른 카드·시작 전 마커를 카드별로 묶는 키(markerCardKey). 완료 기록의 주소 해석에는 쓰지 않는다
   hook = null, // {home, since, taskMatches}: 이 시각 뒤 같은 역할·같은 카드의 Stop 훅 DONE 증거를 화면보다 먼저 본다
   snapshotAt = () => new Date(),
   noteExisting = false, // 끝내 완료를 못 찾으면, 시작할 때 화면에 이미 있던 마커(카드별 마지막 하나)를 existing으로 함께 돌려준다
@@ -272,7 +282,7 @@ export function runWaitLoop({
   }
 
   const onScreen = findDoneMarkers(stripAnsi(observation.text));
-  if (noteExisting) existing = lastPerTask(onScreen, (marker) => marker.taskId);
+  if (noteExisting) existing = lastPerTask(onScreen, (marker) => cardKey(marker.taskId));
   const baseline = baselineMarkers ?? onScreen;
   let accumulated = baselineMarkers ? observation.text : "";
   let lastHash = digest(observation.text);
@@ -322,7 +332,7 @@ export function runWaitLoop({
   const withOthers = (outcome) => {
     const others = !hook?.taskMatches ? [] : lastPerTask(
       [...existing, ...findDoneMarkers(stripAnsi(accumulated))].filter((marker) => !hook.taskMatches(marker.taskId)),
-      (marker) => marker.taskId
+      (marker) => cardKey(marker.taskId)
     );
     return others.length ? { ...outcome, others } : outcome;
   };

@@ -53,15 +53,21 @@ function waitForScreen(socket, env, screen) {
   assert.fail(`화면이 5초 안에 준비되지 않음(조회 종료 ${shown.status}): ${shown.stdout}${shown.stderr}`);
 }
 // 화면에 screen을 찍고 멈춘 역할 하나를 격리 tmux에 띄우고, 원장 줄을 직접 넣은 뒤 실제 wait 명령을 돌린다.
-function waitCase(screen, rows, {spool = [], timeout = '4', quiet = '1'} = {}) {
+// cards: 미리 등록할 카드의 정식 주소(저장소/ID). later: 화면이 뜨고 3초 뒤(대기 중)에 더 나오는 글.
+function waitCase(screen, rows, {spool = [], timeout = '4', quiet = '1', cards = [], later = ''} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-wait-base-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
+  const store = new CardStore(home);
+  for (const key of cards) {
+    const [repo, id] = key.split('/');
+    store.create({repo, id, repoPath: os.tmpdir(), title: id, body: '# 시험', by: '사람'});
+  }
   const socket = `wait-base-${process.pid}-${path.basename(home).slice(-6)}`;
   const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_ROLE: ''};
   delete env.TMUX; delete env.TMUX_PANE;
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], {env, cwd: os.tmpdir(), encoding: 'utf8', timeout: 20_000});
   const file = path.join(home, 'screen.sh');
-  fs.writeFileSync(file, `#!/bin/sh\nprintf '${screen}'\nexec sleep 60\n`, {mode: 0o755});
+  fs.writeFileSync(file, `#!/bin/sh\nprintf '${screen}'\nsleep 3\nprintf '${later}'\nexec sleep 60\n`, {mode: 0o755});
   try {
     const started = run('start', role, '--hidden', '--cmd', file);
     assert.equal(started.status, 0, started.stderr);
@@ -259,6 +265,51 @@ test('wait: 다른 카드의 표시가 많으면 최근 3개만 적고 나머지
   assert.deepEqual(said(many, TIMED_OUT, []), [3, short], '제한 시간 도달');
   assert.deepEqual(said(many, TIMED_OUT, undefined), [3, short], '기준선이 없어도 줄인 카드가 시작 전 마커로 새지 않는다');
   assert.deepEqual(said(['b1', 'b2', 'b3'], TIMED_OUT, []), [3, ['b1', 'b2', 'b3'].map(line)], '3개까지는 그대로다');
+});
+
+// 독립검수 421d22d1-1: 유일한 짧은 ID와 정식 주소를 두 장으로 세어 옛 결과까지 보이고 다른 카드 하나를 밀어냈다.
+const otherLine = ([id, result]) => `다른 카드 마커: taskId=${id} 결과=${result} — 대기 대상이 아님, 완료로 기록하지 않음`;
+const shownOthers = (marks, baselineMarkers, options) => {
+  const screen = marks.map(([id, result]) => `KADAN:DONE ${id} ${result}\\n`).join('') + '일하는 중\\n';
+  const r = waitCase(screen, [{kind: 'send', taskId: 'focus', baselineMarkers, t: at(1)}], options);
+  assert.equal(r.done.length, 0, '알리기만 하고 완료로 기록하지 않는다');
+  return [r.status, r.stdout.trim().split('\n').slice(1)];
+};
+test('wait: 유일한 짧은 ID와 정식 주소는 같은 카드 하나로 세고 마지막 표기와 결과만 적는다', tmux, () => {
+  const cards = ['demo/a', 'demo/b', 'demo/c', 'demo/focus'], a = ['a', 'ok'], b = ['b', 'ok'];
+  for (const [first, last] of [[['c', 'failed'], ['demo/c', 'ok']], [['demo/c', 'failed'], ['c', 'ok']]]) {
+    for (const baselineMarkers of [[], undefined]) {
+      for (const [status, options] of [[2, {}], [3, TIMED_OUT]]) {
+        assert.deepEqual(shownOthers([a, b, first, last], baselineMarkers, {...options, cards}),
+          [status, [a, b, last].map(otherLine)], JSON.stringify({first, baselineMarkers, status}));
+      }
+    }
+  }
+  // 줄인 카드가 두 주소로 남아 있어도 한 장으로 세고, 시작 전 마커로 다시 적지 않는다.
+  const many = [['c', 'failed'], ['demo/c', 'ok'], a, b, ['x', 'ok']];
+  assert.deepEqual(shownOthers(many, undefined, {...TIMED_OUT, cards}),
+    [3, [...[a, b, ['x', 'ok']].map(otherLine), '다른 카드 마커: 외 1개']]);
+});
+
+test('wait: 시작 전 마커와 같은 카드가 대기 중에 다른 표기로 새로 끝나면 새 결과 한 줄만 적는다', tmux, () => {
+  const options = {timeout: '5', quiet: '60', cards: ['demo/c', 'demo/focus'], later: 'KADAN:DONE demo/c ok\\n'};
+  assert.deepEqual(shownOthers([['c', 'failed']], undefined, options), [3, [otherLine(['demo/c', 'ok'])]]);
+});
+
+test('wait: 기다리는 카드의 시작 전 마커도 두 표기를 한 장으로 세고 마지막 하나만 적는다', tmux, () => {
+  const r = waitCase('KADAN:DONE focus failed\\nKADAN:DONE demo/focus ok\\n일하는 중\\n',
+    [{kind: 'send', taskId: 'focus', t: at(1)}], {...TIMED_OUT, cards: ['demo/focus']});
+  assert.deepEqual([r.status, r.stdout.trim().split('\n').slice(1), r.done.length],
+    [3, ['시작 전부터 있던 마커: taskId=demo/focus 결과=ok — 이번 대기에서 새로 나온 것이 아님, 완료로 기록하지 않음'], 0]);
+});
+
+test('wait: 다른 저장소의 같은 이름 카드와 어느 카드인지 모르는 짧은 ID는 합치지 않는다', tmux, () => {
+  const marks = [['demo/c', 'failed'], ['other/c', 'ok'], ['c', 'ok']];
+  assert.deepEqual(shownOthers(marks, undefined, {...TIMED_OUT, cards: ['demo/c', 'other/c', 'demo/focus']}),
+    [3, marks.map(otherLine)], '짧은 ID가 두 저장소에 있으면 모호하다');
+  const unknown = [['none/c', 'failed'], ['c', 'ok']];
+  assert.deepEqual(shownOthers(unknown, undefined, {...TIMED_OUT, cards: ['demo/c', 'demo/focus']}),
+    [3, unknown.map(otherLine)], '등록되지 않은 주소는 원문 그대로 구분한다');
 });
 
 test('wait 기준: 연결이 끊긴 정식 주소의 발령은 같은 짧은 ID의 정상 발령을 가리지 않는다', () => {
