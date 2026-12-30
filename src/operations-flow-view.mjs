@@ -118,7 +118,6 @@ export function installOperationsFlow(summarize){
  const when=value=>Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('ko-KR',{hour12:false}):'시각 모름';
  const workStatus={open:'진행 중 · 미마감',hold:'보류 · 미마감',done:'업무 완료',cancelled:'업무 취소'};
  const reportStatus={ok:'완료 보고 있음',failed:'실패 보고 있음',partial:'일부 완료 보고',unreported:'완료 미확인',unknown:'상태 모름'};
- const handoverStatus={preparing:'인수 준비 중',prepared:'인수 준비',accepted:'인수 수락', 'routes-pending':'보고 관계 반영 대기',transferred:'담당 이전 기록',stopped:'선임 종료 기록','activation-pending':'후임 활성화 확인 중',complete:'전환 완료',aborted:'인계 취소'};
  let works=null,selected='',data=null,node='work',mailScope='',listRequest=null,request=null,bodyRequest=null,started=false;
  const active=()=>location.hash==='#operations-flow';
  const status=(message,tone='')=>{$('of-status').textContent=message;$('of-status').dataset.tone=tone;};
@@ -144,7 +143,7 @@ export function installOperationsFlow(summarize){
  function render(){
   if(!data)return;
   const w=data.work,s=summarize(data),h=data.handovers;
-  const handoverDetail=h===null?'조회에 실패했습니다.':h.length===1?`${handoverStatus[h[0].phase]||'단계 모름'} · ${h[0].error?'현재 상태 미확인':h[0].to+'에게 인계'}`:h.length?`연결된 인계 ${h.length}건 · 각 단계는 근거에서 확인`:'이 업무와 연결된 인수 근거가 없습니다.';
+  const handoverDetail=h===null?'조회에 실패했습니다.':h.length===1?`${h[0].stage||'단계 모름'} · ${h[0].error?'현재 상태 미확인':h[0].to+'에게 인계'}`:h.length?`연결된 인계 ${h.length}건 · 각 단계는 근거에서 확인`:'이 업무와 연결된 인수 근거가 없습니다.';
   $('of-content').innerHTML=`<div class="of-work-heading"><h2>${escape(w.title)}</h2><p class="of-subtitle">${escape(w.key.split('/')[0])} · 책임 감독 ${escape(w.owner||'모름')}</p></div>
   <div class="of-situation" data-tone="${s.tone}"><strong>${escape(data.followup?.label||s.title)}</strong><p>${escape(data.followup?.next||s.description)}</p>${data.followup?.owner?`<p>다음 담당 · ${escape(data.followup.owner==='@user'?'사용자':data.followup.owner)}</p>`:''}<div class="of-state-strip"><span>작업자<b>${escape(s.report)}</b></span><span>중앙<b>${escape(s.central)}</b></span><span>인수<b>${escape(s.handover)}</b></span></div></div>
   ${data.errors.map(message=>`<div class="of-partial" role="status">${escape(message)}</div>`).join('')}
@@ -164,7 +163,7 @@ export function installOperationsFlow(summarize){
  const back=(target,label)=>`<button type="button" class="of-back" data-of-node="${target}">← ${label}</button>`;
  const recordDetails=content=>`<details><summary>기록 주소·시각 확인</summary>${content}</details>`;
  function handoverEvidence(h){
-  return `<h3>인수 수락과 전환 상태</h3>${pill(h.accepted?'인수 수락 기록 있음':'인수 수락 미확인',h.accepted?'ok':'')}<p>현재 단계 · <strong>${escape(handoverStatus[h.phase]||'모름')}</strong></p>${h.error?`<p class="of-partial">${escape(h.error)}</p>`:''}${facts([['넘긴 사람',h.from],['받는 사람',h.to]])}<p>인수를 수락한 것과 전체 업무를 마감한 것은 별도 기록입니다.</p>${h.accepted?`<p>수락 기록 시각 · ${escape(when(h.acceptedAt))}</p>`:''}${recordDetails(facts([['인계 ID',h.id],['연결 실행',h.executionKeys.join('\n')],['현재 상태 출처',h.fileRef||'마지막 원장 기록']])+(h.accepted?proof(h.acceptedRef||h.fileRef,h.acceptedAt,h.to):'')+proof(h.ref,h.at,null))}`;
+  return `<h3>인수 수락과 전환 상태</h3>${pill(h.accepted?'인수 수락 기록 있음':'인수 수락 미확인',h.accepted?'ok':'')}<p>현재 단계 · <strong>${escape(h.stage||'모름')}</strong></p>${h.error?`<p class="of-partial">${escape(h.error)}</p>`:''}${facts([['넘긴 사람',h.from],['받는 사람',h.to]])}<p>인수를 수락한 것과 전체 업무를 마감한 것은 별도 기록입니다.</p>${h.accepted?`<p>수락 기록 시각 · ${escape(when(h.acceptedAt))}</p>`:''}${recordDetails(facts([['인계 ID',h.id],['연결 실행',h.executionKeys.join('\n')],['현재 상태 출처',h.fileRef||'마지막 원장 기록']])+(h.accepted?proof(h.acceptedRef||h.fileRef,h.acceptedAt,h.to):'')+proof(h.ref,h.at,null))}`;
  }
  function renderEvidence(){
   if(!data)return;const w=data.work,s=summarize(data);let content='';
@@ -178,7 +177,7 @@ export function installOperationsFlow(summarize){
    content=back('reports','실행 목록')+`<h3>${escape(c.title)}</h3>${pill(reportStatus[c.reportState]||'상태 모름',reportTone(c))}${facts([['담당',c.role],['단계',`${({implementation:'구현',review:'검수',fix:'수정',release:'배포'})[c.phase]||c.phase} · ${c.round}라운드`]])}${facts([['다음 행동',data.followup?.executions.find(x=>x.key===c.key)?.next],['다음 담당',data.followup?.executions.find(x=>x.key===c.key)?.owner],['품질 판정',({pass:'검수 합격',changes:'수정 필요',implemented:'구현 결과 등록',exception:'예외 보고'})[c.quality]||'미확인']])}${c.error?`<p class="of-partial">${escape(c.error)}</p>`:''}${c.signals.length?c.signals.map(signal=>`<p>${escape(signal.role)} · ${escape(signal.result==='ok'?'성공 종료 신호':signal.result==='failed'?'실패 종료 신호':'결과 모름')}<br>${escape(when(signal.at))}</p>`).join(''):'<p>유효한 완료 신호가 아직 확인되지 않았습니다.</p>'}<button type="button" data-of-mail-execution="${escape(c.key)}">관련 우편 보기 →</button><p>실행 종료는 전체 업무의 마감과 별개입니다.</p>${c.timing?`<details><summary>실행 경과 시간</summary>${facts([['발령→결과 등록',c.timing.dispatchToResultMs===null?'미측정':Math.floor(c.timing.dispatchToResultMs/60000)+'분'],['발령→DONE 확정',c.timing.dispatchToDoneMs===null?'미측정':Math.floor(c.timing.dispatchToDoneMs/60000)+'분'],['완료 관측→DONE 확정','미측정']])}</details>`:''}${recordDetails(facts([['실행 주소',c.key],['카드 저장 상태',c.status],['버전',c.revision]])+c.signals.map(signal=>proof(signal.ref,signal.at,signal.by)).join(''))}`;
   }else if(node==='handovers'){
    if(data.handovers?.length===1)content=handoverEvidence(data.handovers[0]);
-   else content=`<h3>인수 상태</h3>${pill(s.handover,s.handoverUnknown?'warning':'')}<p>${data.handovers===null?'인수 기록을 조회하지 못했습니다.':!data.handovers.length?'이 업무와 연결된 인수 근거가 없습니다. 담당자 이름만으로 인수 관계를 추측하지 않습니다.':'인계를 선택해 수락 기록과 현재 전환 단계를 확인하세요.'}</p><div class="of-record-list">${(data.handovers||[]).map(h=>`<button type="button" class="of-record" data-of-node="handover:${escape(h.id)}"><strong>${escape(h.from)} → ${escape(h.to)}</strong><small>${escape(handoverStatus[h.phase]||'단계 모름')}</small>${pill(h.accepted?'인수 수락 기록 있음':'인수 수락 미확인',h.error?'warning':h.accepted?'ok':'')}</button>`).join('')}</div>`;
+   else content=`<h3>인수 상태</h3>${pill(s.handover,s.handoverUnknown?'warning':'')}<p>${data.handovers===null?'인수 기록을 조회하지 못했습니다.':!data.handovers.length?'이 업무와 연결된 인수 근거가 없습니다. 담당자 이름만으로 인수 관계를 추측하지 않습니다.':'인계를 선택해 수락 기록과 현재 전환 단계를 확인하세요.'}</p><div class="of-record-list">${(data.handovers||[]).map(h=>`<button type="button" class="of-record" data-of-node="handover:${escape(h.id)}"><strong>${escape(h.from)} → ${escape(h.to)}</strong><small>${escape(h.stage||'단계 모름')}</small>${pill(h.accepted?'인수 수락 기록 있음':'인수 수락 미확인',h.error?'warning':h.accepted?'ok':'')}</button>`).join('')}</div>`;
   }else if(node.startsWith('handover:')){
    const h=(data.handovers||[]).find(h=>`handover:${h.id}`===node);if(!h){node='handovers';return renderEvidence();}content=back('handovers','인수 목록')+handoverEvidence(h);
   }else if(node==='mails'){

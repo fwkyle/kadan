@@ -42,6 +42,11 @@ export function eventLabel(entry){
  if(entry.kind?.startsWith('watch-ai-'))return watchAILabel(entry.source);
  return kinds[entry.kind]||text(entry.kind)||'종류 모름';
 }
+// 경보 줄의 닫힘 꼴. 세션 죽음에 흡수된 닫힘(`death:<세션>`)은 상위로 올라간 것이 아니다.
+function alertClosing(entry){
+ if(entry.escalatedTo)return text(entry.escalatedTo).startsWith('death:')?'세션 죽음 경보에 합쳐져 닫힘':'상위로 올라가 닫힘';
+ return entry.resolved===true?'해소 기록':'';
+}
 export function eventSummary(entry){
  const parts=[text(entry.completion?entry.executionKey||entry.completionTaskId:entry.taskId)];
  if(entry.kind?.startsWith('watch-ai-')){
@@ -50,7 +55,7 @@ export function eventSummary(entry){
   return [step,entry.verdict,reason,entry.delivery,entry.taskId].filter(Boolean).join(' · ');
  }
  if(entry.preview)parts.push(text(entry.preview));
- else if(entry.kind==='alert')parts.push([entry.alertKind,entry.level,entry.escalatedTo?'상위로 올라가 닫힘':entry.resolved===true?'해소 기록':'',entry.recipient?'알림 대상 '+entry.recipient:''].filter(Boolean).join(' · '));
+ else if(entry.kind==='alert')parts.push([entry.alertKind,entry.level,alertClosing(entry),entry.recipient?'알림 대상 '+entry.recipient:''].filter(Boolean).join(' · '));
  else if(entry.kind==='handover')parts.push([entry.from&&entry.to?`${entry.from} → ${entry.to}`:'',entry.phase].filter(Boolean).join(' · '));
  else parts.push(text(entry.note)||text(entry.reason)||text(entry.result)||[entry.harness,entry.model].filter(Boolean).join(' · '));
  return parts.filter(Boolean).join(' · ')||'상세 내용은 원문에서 확인';

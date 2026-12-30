@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {summarizeOperationsFlow} from '../src/operations-flow-view.mjs';
+import {installOperationsFlow,summarizeOperationsFlow} from '../src/operations-flow-view.mjs';
 
 const snapshot=(states,status='open',handovers=[{accepted:true,phase:'accepted'}])=>({
  work:{status},executions:states.map(reportState=>({reportState})),handovers,errors:[],
@@ -34,6 +34,12 @@ test('연결 부재는 오류가 아니며 수락 기록으로 전환 완료를 
  assert.equal(aborted.accepted,1);assert.doesNotMatch(aborted.title+aborted.handover,/인수 완료|전환 완료/);
  const stale=summarizeOperationsFlow(snapshot(['ok'],'open',[{accepted:true,error:'인수 파일 없음'}]));
  assert.equal(stale.handoverUnknown,true);assert.match(stale.title,/확인하지 못했습니다/);
+});
+
+test('인계 단계는 서버가 준 문구를 그대로 보이고 화면이 따로 이름 짓지 않는다(TODO:KDN-TODO-965)',()=>{
+ const source=installOperationsFlow.toString();
+ assert.equal(source.match(/\.stage\|\|'(?:단계 )?모름'/g)?.length,3,'요약 칸·목록·근거 세 자리');
+ assert.doesNotMatch(source,/인계 취소|handoverStatus/);
 });
 
 test('보류와 취소를 마감 대기 또는 실패로 바꾸지 않는다',()=>{

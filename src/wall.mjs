@@ -273,6 +273,9 @@ export function cardFlow(tree = [], entries = []) {
   return rows.sort((a, b) => order[a.state] - order[b.state] || new Date(b.at ?? 0) - new Date(a.at ?? 0));
 }
 
+// 경보를 닫는 줄(해소·흡수)은 보낼 대상이 없는 기록이다. delivered:false여도 전달 실패가 아니다.
+const closesAlert = (entry) => entry.resolved === true || Boolean(entry.escalatedTo);
+
 export function ledgerDetail(entry) {
   if (!entry) return "";
   const parts = [];
@@ -292,7 +295,8 @@ export function ledgerDetail(entry) {
     if (entry.alertKind) parts.push(entry.alertKind);
     if (entry.level) parts.push(entry.level);
     if (entry.recipient) parts.push(`→ ${entry.recipient}`);
-    if (entry.delivered === false) parts.push("전달 실패");
+    if (closesAlert(entry)) parts.push("닫힘");
+    else if (entry.delivered === false) parts.push("전달 실패");
   }
   return parts.join(" · ");
 }
@@ -402,7 +406,9 @@ export function renderWallHtml({ tree, mailbox = [], entries = [], collectedAt, 
   const status = !known || !resources ? '모름' : missing || (judge && assessResources(null,resources.current,resources.ncpu).alerts.length) ? '주의' : '정상';
   const stats = [['상태',status],['살아있는 역할',count(alive)],['도는 판',count(liveTree.length)],['안 끝난 카드',count(currentTree.reduce((n,b)=>n+pending(b),0))],['발령 전',count(currentTree.reduce((n,b)=>n+planned(b),0))],['멈춤 카드',count(liveTree.concat(recentTree).reduce((n,b)=>n+boardProgress(b).stuck,0))],['세션 없음',count(missing)]];
   const alerts = entries.filter(item=>item.kind==='alert').slice(-10).reverse();
-  const alertPanel = `<section class="panel" id="recent-alerts"><h3>최근 알림</h3>${!known ? '<p>모름</p>' : !alerts.length ? '<p>알림 없음</p>' : `<div class="table-scroll"><table><thead><tr><th>시각</th><th>종류</th><th>대상</th><th>수신자</th><th>전달</th></tr></thead><tbody>${alerts.map(item=>`<tr data-alert="${escapeHtml(item.alertKind)}"><td>${timeTag(item.t)}</td><td>${escapeHtml(item.alertKind)}${item.resolved?' · 해소':''}</td><td>${escapeHtml(item.role ?? item.session ?? '-')}</td><td>${escapeHtml(item.recipient ?? '-')}</td><td><span class="pill ${item.delivered?'alive':'changed'}">${item.delivered?'전달됨':'실패'}</span></td></tr>`).join('')}</tbody></table></div>`}</section>`;
+  const alertDelivery = item => closesAlert(item) ? ['dead','닫힘'] : item.delivered ? ['alive','전달됨'] : ['changed','실패'];
+  const alertPill = item => { const [tone,label] = alertDelivery(item); return `<span class="pill ${tone}">${label}</span>`; };
+  const alertPanel = `<section class="panel" id="recent-alerts"><h3>최근 알림</h3>${!known ? '<p>모름</p>' : !alerts.length ? '<p>알림 없음</p>' : `<div class="table-scroll"><table><thead><tr><th>시각</th><th>종류</th><th>대상</th><th>수신자</th><th>전달</th></tr></thead><tbody>${alerts.map(item=>`<tr data-alert="${escapeHtml(item.alertKind)}"><td>${timeTag(item.t)}</td><td>${escapeHtml(item.alertKind)}${item.resolved?' · 해소':''}</td><td>${escapeHtml(item.role ?? item.session ?? '-')}</td><td>${escapeHtml(item.recipient ?? '-')}</td><td>${alertPill(item)}</td></tr>`).join('')}</tbody></table></div>`}</section>`;
   const boardPanel = board => {
     const boardRoles = board.roles.map(role=>{
       const latest = entries.filter(entry=>entry.role===role.role && ['start','stop'].includes(entry.kind)).at(-1);

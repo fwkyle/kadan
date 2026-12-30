@@ -25,17 +25,18 @@ test('새 세션 출력은 압축 보존하고 기존 로그·화면 완료 마�
    const end=Date.now()+4000;let screen='';
    while(Date.now()<end){screen=tmuxFloor.read(session);if(screen.includes('KADAN:DONE compressed-proof ok'))break;await delay(50);}
    assert.match(screen,/KADAN:DONE compressed-proof ok/);tmuxFloor.stop(session);
-   let text;const until=Date.now()+2000;
+   // 압축 파일이 다 써질 때까지 기다린다: gzip은 끝맺음(길이·검사값)까지 있어야 풀리고, 덜 써졌으면 gunzipSync가 던진다.
+   // 상한은 부하가 큰 CI에서도 넉넉하게 둔다(2초에서는 쓰기가 끝나기 전에 단언했다). 끝나면 바로 넘어간다.
+   let text;const until=Date.now()+60_000;
    let parts=[];const directory=path.dirname(started.outputLog);
-   while(Date.now()<until){
+   while(text===undefined&&Date.now()<until){
     try{
      parts=fs.readdirSync(directory).filter(n=>/^part-[a-z]{6}$/.test(n)).sort()
       .map(n=>fs.readFileSync(path.join(directory,n)));
      text=gunzipSync(Buffer.concat(parts)).toString();
-     if(text.includes('KADAN:DONE compressed-proof ok'))break;
-    }catch{}
-    await delay(30);
+    }catch{await delay(30);}
    }
+   assert.notEqual(text,undefined,'60초 안에 압축 파일이 다 써지지 않았다');
    assert.equal((text?.match(/KADAN:DONE compressed-proof ok/g)||[]).length,1);
    assert.ok(parts.reduce((sum,p)=>sum+p.length,0)<Buffer.byteLength(text)/4);
   }

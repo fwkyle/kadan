@@ -435,6 +435,16 @@ function executionModel(home,link,cardHeads,records,sharedIdentity=null,historie
  }catch(error){return {...base,error:error.message};}
 }
 
+// 인계 단계 문구. 모르는 단계는 null이다. 옛 화면과 새 화면(워크 진행 이력의 인계 기록)이 이 문구를 그대로 보인다.
+// 책임 이전 뒤 후임 없이 닫은 인계는 책임이 선임에게 돌아오지 않아 `인계 취소`와 다르게 적는다.
+function handoverStageLabel(h){
+ if(h.phase==='aborted'&&h.withoutSuccessor===true)return '후임 없이 닫음 · 책임은 후임 이름에 남음';
+ const labels={preparing:'인수 준비 중',prepared:'인수 준비',
+  accepted:'인수 수락','routes-pending':'보고 관계 반영 대기',transferred:'담당 이전 기록',
+  stopped:'선임 종료 기록','activation-pending':'후임 활성화 확인 중',complete:'전환 완료',aborted:'인계 취소'};
+ return Object.hasOwn(labels,h.phase)?labels[h.phase]:null;
+}
+
 function handoverModels(home,events,executions,cards){
  const identity=taskIdentity(cards);
  return [...new Set(events.map(e=>e.handoverId))].map(id=>{
@@ -442,15 +452,20 @@ function handoverModels(home,events,executions,cards){
   const value={id,from:base.from,to:base.to,phase:last.phase,at:last.t||null,ref:ref(last),accepted:Boolean(accepted),acceptedAt:accepted?.t||null,acceptedRef:accepted?ref(accepted):null,
    executionKeys:executions.filter(c=>!c.ambiguous
     &&base.taskIds?.some(id=>typeof id==='string'&&identity.resolve(id).key===c.key)).map(c=>c.key)};
+  // 책임 이전 뒤 후임 없이 닫은 인계(handover.mjs closeWithoutSuccessor). 파일을 못 읽으면 원장 줄의 표시만으로 안다.
+  let withoutSuccessor=last.withoutSuccessor===true;
   try{
    const current=new Handover({home}).status(id);
    if(current.id!==id||current.from!==base.from||current.to!==base.to||!Array.isArray(current.taskIds)||JSON.stringify([...current.taskIds].sort())!==JSON.stringify([...base.taskIds].sort()))throw failure('인계 파일과 연결 근거가 다릅니다.');
    const phases=['preparing','prepared','accepted','routes-pending','transferred','stopped','activation-pending','complete','aborted'];
    if(!phases.includes(current.phase))throw failure('인계 단계 확인 필요');
    value.phase=current.phase;value.fileRef=`handovers/${id}.json`;
+   if(current.closedWithoutSuccessor)withoutSuccessor=true;
    value.accepted||=['accepted','routes-pending','transferred','stopped','activation-pending','complete'].includes(current.phase)&&Boolean(current.receipt);
    if(current.error)value.error='인계 처리 오류가 기록되어 있습니다.';
   }catch{value.error='현재 인계 파일 미확인 · 마지막 원장 기록을 표시합니다.';}
+  if(value.phase==='aborted'&&withoutSuccessor)value.withoutSuccessor=true;
+  value.stage=handoverStageLabel(value);
   return value;
  });
 }

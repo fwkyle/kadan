@@ -48,7 +48,7 @@ import {
 } from "./watch-super-first.mjs";
 import { applyWingmanRoute, WINGMAN_BASIS } from "./autopilot-wingman.mjs";
 import { runDailyHierarchyPrune } from "./watch-prune.mjs";
-import { createOcxRefresher, codexBasis, ocxAlertLine } from "./ocx-refresh.mjs";
+import { createOcxRefresher, codexBasis, generationStart, ocxAlertLine, OCX_REFRESH_INTERVAL_MS } from "./ocx-refresh.mjs";
 import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -117,6 +117,8 @@ export {
 const DECISION_UNREADABLE_CYCLES = 3;
 // 세션 목록도 같은 기준이다: 1~2순회는 관찰만 쉬고, 3순회째 이어지면 '모름' 경보 1회.
 const SESSIONS_UNREADABLE_CYCLES = 3;
+// 경보 행의 시각은 그 순회의 시작이 아니라 적은 때라 순회가 길면 그만큼 늦다. 기록된 가장 긴 순회 130초(2026-11-13)를 덮는 값.
+const ALERT_ROW_DELAY_MS = 3 * 60_000;
 
 // 원장·카드를 못 읽은 주기에도 실제로 판정하거나 메모리에서 그대로 다시 내는, 세션 없는 경보인가. 이 경보는 그 주기 판정을 따른다.
 // 여기 없는 종류는 판정하지 않은 것으로 보고 이월한다(모르면 닫지 않는 쪽). 새 경보를 읽기 실패 주기에도 판정하게 만들면 여기에 넣는다.
@@ -1378,6 +1380,7 @@ export async function runWatch({
     // 새 경보: 처음 생길 때 부르고 결과를 경보 본문에 붙인다.
     // 복원된 활성 경보(감시기 재시작): 화면에 한도 줄이 그대로면 경보는 첫 순회에 해소로 닫히고 다시 뜨지 않는다. 그래서 경보가 닫히기 전에
     // 그 경보 뒤 ocx-refresh 기록이 없으면 한 번만 부른다(경보를 다시 알리지는 않는다).
+    // 보류된 채 이어받은 경보는 여기서 부르지 않는다: 아래 재전송이 이미 적힌 ocx-refresh 기록에서 결과를 되살린다(외부 재호출 0).
     // 순회 안에서 동기로 부른다: 30분에 1번·30초 상한이다. 실패·없음이어도 경보 전달과 429 재개 예약은 그대로다.
     if(!ledgerError){
       const sinceMs=e=>Number.isFinite(e?.at)?e.at:Date.parse(e?.t);
@@ -1390,7 +1393,7 @@ export async function runWatch({
         return limitSettings;
       };
       for(const a of activeAlerts){
-        if(a.kind!=='한도'||a.id.startsWith('supervisor-limit:')||restoredChecked.has(a.id))continue;
+        if(a.kind!=='한도'||a.id.startsWith('supervisor-limit:')||restoredChecked.has(a.id)||pendingAlerts.has(a.id))continue;
         try{
           // 관찰하지 못했거나 한도 줄을 못 봤으면 '확인함'으로 표시하지 않는다. 한도 탐지와 같은 함수(끝 빈 줄 제거 + 훑는 범위)를 쓴다.
           const screen=roles.observations.get(a.session)?.screen;
@@ -1408,18 +1411,41 @@ export async function runWatch({
           refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});
         }catch{}
       }
+      // 보류 중에 감시기가 다시 뜬 경보: 원장 경보 행에는 ocx 결과가 없어 이미 적힌 ocx-refresh 기록에서 되살린다.
+      // 처음 뜰 때 쓴 결과는 '이번에 열린 뒤 첫 경보 행'보다 먼저 적힌 마지막 기록이다. 보류 사유가 바뀌면 행이 더 쌓이므로 마지막 행을 쓰지 않는다.
+      // 그 기록이 나눠 쓰는 30분보다 오래됐으면 그때 쓴 결과가 아니다(기록이 남지 못한 경우). 없으면 줄 없이 나간다(외부 명령을 부르지 않는다).
+      // 원장이 10배여도 다시 뜬 뒤 경보마다 한 번, 그 경보 id의 행과 새로고침 기록 수만큼만 읽는다.
+      const restoredOcx=(a,starts)=>{
+        const basis=codexBasis(starts,a.role);
+        if(!basis.target)return basis.reason==='not-codex'?null:{outcome:'skipped',reason:basis.reason};
+        const handle=watchLedgerHandle(entries);
+        const rows=(handle?handle.kind(['alert'],{key:a.id}):entries).filter(e=>e?.kind==='alert'&&e.id===a.id);
+        const openedAt=Date.parse(rows[rows.findLastIndex(e=>e.resolved)+1]?.t);
+        const found=(handle?handle.kind(['ocx-refresh']):entries).findLast(e=>e?.kind==='ocx-refresh'&&Date.parse(e.t)<=openedAt);
+        if(!found||!(openedAt-sinceMs(found)<OCX_REFRESH_INTERVAL_MS+ALERT_ROW_DELAY_MS))return null;
+        // 경보가 뜬 세션이 시작할 때 이미 30분이 지난 기록은 나눠 썼을 수 없다. 시작 시각을 모르면 위 기준만 쓴다.
+        const startedAt=Date.parse(generationStart(starts.filter(e=>Date.parse(e?.t)<=openedAt),a.role)?.t);
+        if(startedAt-sinceMs(found)>=OCX_REFRESH_INTERVAL_MS)return null;
+        return {outcome:found.outcome,exitCode:found.exitCode??null,usage:found.usage??{},cached:true,
+          ageMs:Math.max(0,cycleAt-sinceMs(found))};
+      };
       for(const a of [...roleAlerts,...(!observationError?rateLimitRetry.alerts??[]:[])]){
         const held=known.has(a.id)?pendingAlerts.get(a.id):null;
         if(a.kind!=='한도'||a.ocx||(known.has(a.id)&&!held)||retrySessions.has(a.session))continue;
-        restoredChecked.add(a.id);
+        // 이 감시기가 처음 보는 보류 경보(재시작 뒤)만 원장에서 되살린다. 읽기가 실패하면 표시하지 않아 다음 주기에 다시 본다.
+        let history=entries,ocx=held?.ocx;
+        if(held&&!restoredChecked.has(a.id)){
+          // 교대 줄 계산(limitFallbackLine)이 읽는 것과 같은 목록이다. 한 번 읽어 둘이 함께 쓴다.
+          try{history=watchEntries(entries,['start','stop','handover']);ocx=restoredOcx(a,history);restoredChecked.add(a.id);}catch{}
+        }else restoredChecked.add(a.id);
         // 입력 보호로 보류돼 다시 보내는 경보는 이번 순회의 새 객체로 나간다: 새로고침을 다시 부르지 않고 처음 받은 결과를 이어 쓴다.
         // 보류 중에는 순회마다 줄을 다시 계산한다(보류된 한도 경보 수에 비례, 설정은 순회당 한 번).
-        if(held)a.ocx=held.ocx;
+        if(held)a.ocx=ocx;
         else try{a.ocx=refreshOcxFor({role:a.role,session:a.session,entries,now:cycleAt});}catch{}
         // 교대 명령 한 줄: 설정은 위 settingsForLimit이 순회당 한 번 읽고, 시작 기록은 이 순회가 이미 읽은 entries를 쓴다.
         // 경보 id에는 넣지 않는다 — 설정만 바뀌어 같은 경보가 다시 울리지 않는다. 읽기·계산 실패는 줄을 빼기만 한다.
         try{
-          a.fallbackLine=limitFallbackLine({alert:a,entries,settings:settingsForLimit(),ocx:a.ocx})??undefined;
+          a.fallbackLine=limitFallbackLine({alert:a,entries:history,settings:settingsForLimit(),ocx:a.ocx})??undefined;
         }catch{}
       }
       // 감독·슈퍼감독 한도 경보의 교대 명령 한 줄(`kadan swap`, watch-limit-fallback.mjs). 새 경보와 입력 보호로 보류돼 다시 보내는 경보에만 계산한다 —

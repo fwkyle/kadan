@@ -29,6 +29,17 @@ test('최근 알림은 원장 alert 줄에서 온다 — 알림이 화면에만 
  assert.doesNotMatch(panel,/data-alert="alert-1"/); assert.match(panel,/해소/); assert.match(panel,/전달됨/); assert.match(panel,/실패/);
  assert.match(renderWallHtml(snapshot({entries:[]})),/알림 없음/);
 });
+test('닫는 알림 줄은 전달 칸에 닫힘으로, 실제 전달 실패는 실패로 보인다(TODO:KDN-TODO-1023)',()=>{
+ const alert={kind:'alert',alertKind:'끊김',role:'p-작업자',by:'watch',delivered:false,t};
+ const cell=item=>renderWallHtml(snapshot({entries:[{...alert,...item}]})).split('id="recent-alerts"')[1].split('</section>')[0]
+  .match(/<span class="pill ([a-z]+)">([^<]+)<\/span>/).slice(1);
+ assert.deepEqual(cell({resolved:true}),['dead','닫힘']);
+ assert.deepEqual(cell({resolved:true,escalatedTo:'death:kadan-p-작업자'}),['dead','닫힘']);
+ assert.deepEqual(cell({escalatedTo:'death:kadan-p-작업자'}),['dead','닫힘']);
+ assert.deepEqual(cell({recipient:'p-감독'}),['changed','실패']);
+ assert.deepEqual(cell({recipient:'p-감독',route:{escalatedTo:'@user'}}),['changed','실패']);
+ assert.deepEqual(cell({recipient:'p-감독',delivered:true}),['alive','전달됨']);
+});
 test('시각은 한 형식이다 — 오늘이면 시간만이라 섞여 읽혔다(2026-09-05)(card-63)',()=>{
  const html=renderWallHtml(snapshot()); const times=[...html.matchAll(/<time title="([^"]+)"[^>]*>([^<]+)<\/time>/g)];
  assert.ok(times.length>10);
