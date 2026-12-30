@@ -443,6 +443,10 @@ test('13c. 강도가 있는 실행기 항목: 고른 명령·저장·발령 검�
   // 발령 검사: 같은 강도 명령이면 통과(기록), 목록과 강도만 다르면 경고, 강도가 없는 명령 틀이었던 옛 세션은 그대로 경고다.
   const sameCmd = fillLaunchCommand(settings, {...GLM, effort: 'max'});
   assert.equal(guard(settings, GLM, {cmd: sameCmd}).ledger.code, 'extra-reviewer');
+  // 다시 연 세션(KDN-TODO-428): 대화 이어 열기 인자만 더 붙었으면 틀에 따옴표가 있어도 같은 명령이다. 강도가 다르면 그대로 경고다.
+  const TALK = '0197aaaa-1111-4222-8333-444455556666';
+  assert.equal(guard(settings, GLM, {cmd: `${sameCmd} resume ${TALK}`}).ledger.code, 'extra-reviewer');
+  assert.equal(guard(settings, GLM, {cmd: `${fillLaunchCommand(settings, {...GLM, effort: 'high'})} resume ${TALK}`}).code, 'effort-or-args');
   const other = guard(settings, GLM, {cmd: fillLaunchCommand(settings, {...GLM, effort: 'high'})});
   assert.equal(other.result, 'warn');
   assert.equal(other.code, 'effort-or-args');
