@@ -245,3 +245,19 @@ test('KDN-TODO-544: 사용법 문구의 명령 이름은 take다', () => {
   const { deps } = fakes();
   assert.throws(() => runAdopt({ flags: {}, env: {}, ...deps }), error => /사용법: kadan take /.test(error.message) && !/promote|adopt/.test(error.message));
 });
+
+// 1라운드 검수 2639d641-3: 빈 CODEX_THREAD_ID는 설정하지 않은 것과 다르다. 다른 대화로 넘어가지 않는다.
+test('KDN-TODO-208: CODEX_THREAD_ID가 빈 값이면 Claude·agy 대화로 넘어가지 않고 null이다', () => {
+  const agy = () => ({ harness: 'agy', id: 'agy-1' }), none = () => null;
+  const empty = { CODEX_THREAD_ID: '' }, withClaude = { ...empty, CLAUDE_CODE_SESSION_ID: 'claude-1' };
+  assert.equal(detectConversation(withClaude), null);
+  assert.equal(detectForAdopt(withClaude, undefined, none), null);
+  assert.equal(detectForAdopt(empty, undefined, agy), null);
+  assert.equal(detectForAdopt(withClaude, 'codex', agy), null);
+  // 실행기를 지정하면 그 실행기의 값만 본다.
+  assert.equal(detectForAdopt(withClaude, 'claude', none).id, 'claude-1');
+  assert.equal(detectForAdopt(empty, 'agy', agy).id, 'agy-1');
+  // 설정하지 않았으면 지금처럼 찾는다.
+  assert.equal(detectForAdopt({ CLAUDE_CODE_SESSION_ID: 'claude-1' }, undefined, agy).id, 'claude-1');
+  assert.equal(detectForAdopt({ CODEX_THREAD_ID: undefined }, undefined, agy).id, 'agy-1');
+});

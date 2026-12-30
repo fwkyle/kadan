@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {prepareTransfer, acceptTransfer, transferStatus} from '../src/adopt-transfer.mjs';
-import {captureSource, sourceAgent, verifySource, processIdentity} from '../src/adopt-process.mjs';
+import {captureSource, checkLaunchPermissions, sourceAgent, verifySource, processIdentity} from '../src/adopt-process.mjs';
 import {createHash} from 'node:crypto';
-import {monitorAdoption} from '../src/adopt-monitor.mjs';
+import {monitorAdoption, startAdoptMonitor} from '../src/adopt-monitor.mjs';
+import {runAdopt} from '../src/adopt.mjs';
 import {notifyAdoption} from '../src/adopt-notice.mjs';
 
 const identity = (pid, parent = '1') => ({pid: String(pid), parent, started: 'Tue Oct 13 10:00:00 2026',
@@ -15,7 +16,7 @@ const identity = (pid, parent = '1') => ({pid: String(pid), parent, started: 'Tu
 function fixture() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-adopt-transfer-'));
   const floor = {alive: () => true, pid: () => '20'};
-  const permissions = {args: ['--permission-mode', 'bypassPermissions'], sessionId: 'old', lastUser: 'original'};
+  const permissions = {args: ['--permission-mode', 'bypassPermissions'], mode: 'bypassPermissions', sessionId: 'old', lastUser: 'original'};
   const source = {terminalId: 'old-tab', bin: '/test/rottie', shell: identity('10'), ai: identity('11', '10')};
   const inspect = pid => identity(pid);
   const transfer = prepareTransfer({home, role: 'new', session: 'kadan-new',
@@ -188,7 +189,7 @@ const SOLO_SOURCE = {role: 'memo-free', session: 'kadan-memo-free', startDigest:
 function soloFixture(stopSolo) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-adopt-solo-'));
   const floor = {alive: () => true, pid: () => '20'};
-  const permissions = {args: ['--permission-mode', 'bypassPermissions'], sessionId: 'old', lastUser: 'original'};
+  const permissions = {args: ['--permission-mode', 'bypassPermissions'], mode: 'bypassPermissions', sessionId: 'old', lastUser: 'original'};
   const inspect = pid => identity(pid);
   const transfer = prepareTransfer({home, role: 'new', session: 'kadan-new',
     conversation: {harness: 'claude', id: 'old', cwd: '/project', file: '/old.jsonl'},
@@ -373,7 +374,7 @@ const proxyOptions = pids => ({conversation: {harness: 'claude', id: 'old', file
     {id: 'secretary-tab', pid: 40, state: 'running'}, {id: 'old-tab', pid: 10, state: 'running'}]}})});
 
 test('KDN-TODO-288: 대리 승격은 호출자 자신의 조상을 원본 후보에서 빼고, 남은 하나만 원본으로 쓴다', () => {
-  assert.equal(sourceAgent(proxyOptions(['50'])), null, '비서 자신만 파일을 열고 있으면 원본을 모른다');
+  assert.throws(() => sourceAgent(proxyOptions(['50'])), /프로세스 확인이 필요/, '비서 자신만 파일을 열고 있으면 원본을 모른다');
   assert.throws(() => captureSource(proxyOptions(['50'])), /프로세스 확인이 필요/);
   assert.equal(sourceAgent(proxyOptions(['50', '11'])).pid, '11');
   assert.equal(captureSource(proxyOptions(['50', '11'])).terminalId, 'old-tab');
@@ -397,4 +398,77 @@ test('KDN-TODO-544: 비서 알림의 명령 이름은 take다(보내는 이름 k
   assert.match(sent.message, /새 감독이 take accept로 확인합니다/);
   assert.doesNotMatch(sent.message, /adopt (?:status|accept)/);
   assert.equal(sent.by, 'kadan-adopt');
+});
+
+// 1라운드 검수 2639d641-1: 호출자 조상만 대화 파일을 열고 있으면 원본의 실행 권한 옵션을 볼 수 없다. 검사를 건너뛰지 않고 시작 전에 거절한다.
+test('KDN-TODO-288: 호출자 조상만 대화 파일을 열고 있으면 실행 권한 검사를 건너뛰지 않고 새 감독을 띄우기 전에 거절한다', () => {
+  const take = (pids, env, reply = {}) => {
+    const calls = [];
+    const options = {...proxyOptions(pids), ...reply, env: {...env, KADAN_ROTTIE_BIN: '/test/rottie'}};
+    // src/commands/quickstart.mjs의 inherit과 같은 순서: 원본 프로세스를 찾아 실행 권한 옵션을 본 다음에만 시작한다.
+    const run = () => runAdopt({role: 'new', flags: {model: 'opus', resume: 'old', harness: 'claude'}, env: options.env,
+      sessionName: role => `kadan-${role}`, floor: {alive: () => false, read: () => 'ready'}, sleep: () => {}, log: () => {},
+      findTranscript: () => ({ok: true}), send: () => calls.push('send'), start: () => { calls.push('start'); },
+      inherit: () => {
+        checkLaunchPermissions(sourceAgent(options), () => { calls.push('check'); return {status: 0, stdout: 'claude --model opus'}; });
+        return {permissions: {args: []}};
+      }});
+    return {run, calls};
+  };
+  for (const env of [{}, {CLAUDE_CODE_SESSION_ID: 'secretary'}]) {
+    const {run, calls} = take(['50'], env);
+    assert.throws(run, /원본 대화 프로세스 확인이 필요합니다.*실행 권한 옵션/u);
+    assert.deepEqual(calls, [], '시작도 발송도 없다');
+  }
+  const own = take(['50'], {CLAUDE_CODE_SESSION_ID: 'old'}); own.run();
+  assert.deepEqual(own.calls, ['check', 'start', 'send'], '본인 대화면 자기 조상을 검사하고 연다');
+  const other = take(['50', '11'], {}); other.run();
+  assert.deepEqual(other.calls, ['check', 'start', 'send'], '원본이 따로 있으면 그 프로세스를 검사하고 연다');
+  // 아무도 파일을 열고 있지 않은 평소의 대리 승격은 지금처럼 원본 모름(null)으로 이어 간다.
+  assert.equal(sourceAgent({...proxyOptions([]), run: () => ({status: 1, stdout: ''})}), null);
+  // 파일을 연 조상이 그 실행기가 아니면(셸·편집기 등) 원본 후보가 아니므로 거절할 까닭도 아니다.
+  assert.equal(sourceAgent(proxyOptions(['40'])), null);
+  // Codex는 실행 옵션 검사가 없다(권한은 대화 기록에서 읽는다). 지금처럼 원본 모름으로 두고 원본 탭만 보존한다.
+  const codex = {...proxyOptions(['50']), conversation: {harness: 'codex', id: 'old', file: '/old.jsonl'},
+    inspect: pid => ({...PROXY_ROWS[pid], executable: '/bin/codex'})};
+  assert.equal(sourceAgent(codex), null);
+});
+
+// 1라운드 검수 2639d641-2: 모르는 권한 항목이나 빠진 권한 값이 있으면 같다고 보지 않는다.
+test('KDN-TODO-290: 모르는 권한 항목이나 빠진 권한 값이 있으면 인수를 기록하지 않고 원본도 닫지 않는다', () => {
+  const required = {claude: ['args', 'mode', 'sessionId'], codex: ['args', 'approval', 'sandbox']};
+  for (const harness of ['claude', 'codex']) {
+    const refuse = (label, change) => {
+      const {home, transfer, deps, calls, state, accepted} = policyFixture(harness);
+      const file = path.join(home, 'adoptions', transfer.id, 'request.json');
+      const request = JSON.parse(fs.readFileSync(file, 'utf8'));
+      change(request.permissions, state);
+      fs.writeFileSync(file, JSON.stringify(request));
+      assert.throws(() => acceptTransfer(deps), /권한/, `${harness} ${label}`);
+      assert.equal(accepted(), false, `${harness} ${label}`);
+      assert.deepEqual(calls, [], `${harness} ${label}`);
+    };
+    refuse('요청에만 모르는 항목', permissions => { permissions.extraRestriction = true; });
+    refuse('원본에만 모르는 항목', (_, state) => { state.original = {...state.original, extraRestriction: true}; });
+    for (const key of required[harness]) refuse(`양쪽 ${key} 누락`, (permissions, state) => {
+      delete permissions[key];
+      state.original = {...state.original}; delete state.original[key];
+      if (key === 'args') { state.current = {...state.current}; delete state.current.args; }
+    });
+  }
+});
+
+// 1라운드 검수 2639d641-5: 감시 자식의 비동기 시작 오류에도 인수 ID가 남는다. 실행 파일 경로를 없는 곳으로 바꿔 실제 감시는 뜨지 않는다.
+test('KDN-TODO-339: 인수 감시 자식이 비동기로 시작에 실패하면 경고에 인수 ID가 든 확인 명령이 나온다', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-adopt-monitor-'));
+  fs.mkdirSync(path.join(home, 'adoptions', 'fake-id'), {recursive: true});
+  const {execPath} = process, {error} = console, lines = [];
+  try {
+    process.execPath = path.join(home, 'no-such-node');
+    console.error = (...parts) => lines.push(parts.join(' '));
+    startAdoptMonitor(home, 'fake-id');
+    for (let i = 0; i < 100 && !lines.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  } finally { process.execPath = execPath; console.error = error; }
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /kadan take status fake-id/);
 });

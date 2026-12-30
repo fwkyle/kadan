@@ -58,23 +58,23 @@ export function adoptCommand({ harness, id, model, effort, permissionArgs = [], 
 // 지금 대화가 스스로 밝힌 ID와 생각 강도. Claude Code는 실행 중인 대화 ID를 CLAUDE_CODE_SESSION_ID로, 강도를 CLAUDE_EFFORT로
 // 넘겨준다(2026-10-06 실측 — 강도를 안 넘기면 복제본이 기본값 medium으로 떴다). Codex는 대화 ID만 CODEX_THREAD_ID로 넘겨준다.
 // 실행기를 지정하면 그 값만 본다. 지정이 없는데 둘 다 있으면(한쪽 안에서 다른 쪽을 띄운 경우) 어느 대화인지 몰라 null이다.
+// CODEX_THREAD_ID가 빈 값인 것은 설정하지 않은 것(undefined)과 다르다: Codex 안인데 ID를 모르는 것이라 역시 null이다.
 const CODEX_ID = /^\w[\w-]*$/;
 export function detectConversation(env = process.env, harness) {
   const claude = !harness || harness === 'claude' ? env.CLAUDE_CODE_SESSION_ID : undefined;
   const codex = !harness || harness === 'codex' ? env.CODEX_THREAD_ID : undefined;
-  if (claude && codex) return null;
-  if (codex) return CODEX_ID.test(codex) ? { harness: 'codex', id: codex } : null;
+  if (codex !== undefined) return !claude && CODEX_ID.test(codex) ? { harness: 'codex', id: codex } : null;
   if (!claude) return null;
   return { harness: 'claude', id: env.CLAUDE_CODE_SESSION_ID, ...(/^[a-z]+$/.test(env.CLAUDE_EFFORT ?? '') ? { effort: env.CLAUDE_EFFORT } : {}) };
 }
 
 // 실행기를 지정하면 그 실행기의 감지만 쓴다. 지정이 없으면 Claude Code 환경 → Codex 환경 → agy 순서다.
-// Codex 값이 있는데 고르지 못했거나(Claude와 함께 있음·꼴이 이상함) 상위에 agy도 있으면 추측하지 않고 null이다(--harness·--resume으로 받는다).
+// Codex 값이 있는데 고르지 못했거나(Claude와 함께 있음·비었거나 꼴이 이상함) 상위에 agy도 있으면 추측하지 않고 null이다(--harness·--resume으로 받는다).
 export function detectForAdopt(env, harness, findAgy) {
   if (harness === 'agy') return findAgy();
   const found = detectConversation(env, harness);
   if (harness || found?.harness === 'claude') return found;
-  if (!env.CODEX_THREAD_ID) return findAgy();
+  if (env.CODEX_THREAD_ID === undefined) return findAgy();
   return found && !findAgy() ? found : null;
 }
 

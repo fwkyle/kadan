@@ -28,9 +28,10 @@ export function runnerTemplate(settings, runner, key) {
 }
 
 // {model}·{effort}·{conversation}·{prompt}·{cwd} 자리를 한 번에 채운다. 값이 없는 자리는 만들지 않고 거절한다(effort만 빈 글).
+// `${이름}`은 자리가 아니라 틀 작성자가 쓴 글자라 그대로 둔다. fillQuoted·resumeTail도 같은 규칙이다(다르면 검사를 지난 틀에 임시 값이 남는다).
 // 함수로 대입하므로 값 안의 `$&`·`$`` 같은 글자가 치환 문법으로 읽히지 않고, 채운 값 안의 `{cwd}` 같은 글자는 다시 채우지 않는다.
 export function fillTemplate(template, values) {
-  return template.replace(/\{(effort|model|conversation|prompt|cwd)\}/g, (_, key) => {
+  return template.replace(/(?<!\$)\{(effort|model|conversation|prompt|cwd)\}/g, (_, key) => {
     if (key === 'effort') return values.effort ?? '';
     if (values[key] == null || values[key] === '') throw new Error(`틀의 {${key}} 자리에 넣을 값이 없다`);
     return values[key];
@@ -43,7 +44,7 @@ export function fillTemplate(template, values) {
 // 안전한 값이면 결과가 예전과 글자까지 같다(시작 명령 비교가 글자로 견준다). 값은 NAME_PATTERN이라 따옴표를 담지 못한다.
 export function fillQuoted(spawn, {model, effort}) {
   let quote = '', escaped = -1; // escaped: 역슬래시가 뜻을 없앤 글자의 자리. 작은따옴표 안의 역슬래시는 보통 글자다.
-  return spawn.replace(/\{(model|effort)\}|[\\'"]/g, (token, key, at) => {
+  return spawn.replace(/(?<!\$)\{(model|effort)\}|[\\'"]/g, (token, key, at) => {
     if (key) {
       const value = (key === 'model' ? model : effort) ?? '';
       return quote || at === escaped || /^[A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value}'`;
