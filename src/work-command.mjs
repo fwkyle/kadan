@@ -80,16 +80,27 @@ function notSentLine({role,workKey,board,planned,exception},key,code){
 // 줄바꿈이 든 값(업무 범위 등)도 한 줄로 붙여 넣을 수 있게 $'…'로 적는다(bash·zsh).
 const oneLineQuote=value=>/[\r\n]/.test(value)
  ?`$'${value.replace(/[\\']/g,'\\$&').replace(/\r/g,'\\r').replace(/\n/g,'\\n')}'`:shellQuote(value);
-function unfinishedLine({role,workKey,patch,note,dispatching,exception},card){
+// 배정 명령에 붙는 옵션과 값.
+const assignOptions=({patch,note})=>[['status',patch.status],['scope',patch.scope],['board',patch.board],
+ ['role',patch.role],['rally-id',patch.rallyId],['rally-title',patch.rallyTitle],['rally-round',patch.rallyRound],
+ ['rally-step',patch.rallyStep],['note',note]];
+// 이어 갈 명령을 짐작하면 안 되는 이유(없으면 null). 실패한 순간의 카드(expected)와 지금 카드가 다르면 그사이 다른 사람이 바꾼
+// 것이라, 옛 값을 붙인 명령은 그 변경을 덮어쓴다. --로 시작하거나 -h인 값은 따옴표로 감싸도 CLI가 옵션으로 읽는다.
+function resumeBlocked(expected,unfinished,card){
+ if(!Object.entries(expected).every(([field,value])=>card?.[field]===value))return '그사이 바뀌었거나 읽히지 않음';
+ const flags=expected.status==='draft'
+  ?assignOptions(unfinished).filter(([,value])=>value.startsWith('--')||value==='-h').map(([flag])=>`--${flag}`):[];
+ return flags.length?`초안(draft)으로 남음. ${flags.join('·')} 값이 --로 시작하거나 -h라 명령에 넣을 수 없음`:null;
+}
+function unfinishedLine(unfinished,card){
+ const {role,workKey,patch,dispatching,exception}=unfinished;
  const key=shellQuote(card.key),plan=`kadan plan ${shellQuote(patch.board)} ${key}`;
  const send=dispatching?` && kadan dispatch ${shellQuote(role)} --task ${key} --work ${shellQuote(workKey)}${
   exception?' --allow-old-runner "<이유>"':''} '<지시>'`:'';
  if(card.status==='assigned')return `오류: plan 기록 안 됨 — 카드 ${card.key}는 assigned로 남음. 이어가기: ${plan}${send}`;
- const options=[['status','status'],['scope','scope'],['board','board'],['role','role'],['rally-id','rallyId'],
-  ['rally-title','rallyTitle'],['rally-round','rallyRound'],['rally-step','rallyStep']]
-  .map(([flag,field])=>`--${flag} ${oneLineQuote(patch[field])}`).join(' ');
+ const options=assignOptions(unfinished).map(([flag,value])=>`--${flag} ${oneLineQuote(value)}`).join(' ');
  return `오류: 배정 안 됨 — 카드 ${card.key}는 초안(draft)으로 남음(${role} 일을 받지 못함). 이어가기: `+
-  `kadan card update ${key} --revision ${card.revision} ${options} --note ${oneLineQuote(note)} && ${plan}${send}`;
+  `kadan card update ${key} --revision ${card.revision} ${options} && ${plan}${send}`;
 }
 
 function assignAndDispatch(store,work,before,flags,{home,by,send}){
@@ -105,7 +116,11 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
   exception:flags['allow-old-runner']!==undefined};
  let card;
  try{card=cards.update(link.key,patch,{revision:cards.get(link.key).revision,by,note:flags.note,manual:true});}
- catch(error){error.unfinished=unfinished;throw error;}
+ catch(error){
+  // 등록 직후의 초안은 늘 revision 1이다(CardStore.create).
+  error.unfinished=unfinished;error.expected={status:'draft',revision:1};
+  throw error;
+ }
  // 카드를 assigned로 쓴 여기부터 send 결과까지가 한 경계다. 어디서 던져도(plan 기록·실행기·생존·전송) 같은 안내를 낸다.
  let identity,dispatch=null,planned=false;
  try{
@@ -125,6 +140,7 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
     transmit:fn=>fn()});
   }
  }catch(error){
+  if(!planned)error.expected={status:'assigned',revision:card.revision,board:card.board,role:card.role};
   if(flags.dispatch==null){
    if(!planned)error.unfinished=unfinished;
    throw error;
@@ -250,7 +266,7 @@ function workCommandInner(args,flags,context){
  const [action='list',key]=args,store=new WorkStore(home);
  if(flags.help&&action.startsWith('auto-'))return 'kadan work auto-configure <업무키> --revision N --implementation 원본카드키 --review 검수원본키 --worker 작업자 --reviewer 검수자 [--notify 감독 --deadline 기존시한 --next-block] | auto-show <업무키> | auto-report <업무키> --execution 현재실행키 --outcome implemented|pass|changes|exception [--result-file 기존절대경로] | auto-step <업무키> | auto-run <업무키> [--interval 초]. 상세: docs/automatic-review.md';
  if(action.startsWith('auto-'))return automaticReviewCommand(args,flags,context);
- if(flags.help)return 'kadan work create <저장소/업무ID> --title 제목 --goal 결과 --scope 전체범위 --acceptance 완료조건 --owner 책임감독 --repo-path 절대경로 [--board 판] [--preset 프리셋 (안 적으면 그때의 기본 프리셋에 고정)] | list [--repo 저장소] [--status open|hold|done|cancelled | --open (끝나지 않은 업무 = open·hold, --status와 함께 쓰지 않음)] | show <키> | update <키> --revision N --note 이유 [--preset 프리셋|""] [--progress 처리수·남은항목·재개위치] [--next-action 다음행동] [--turn-owner 현재차례] [--status open|hold (hold=보류, open=다시 진행. 24시간 안의 시각까지만 기다리면 --wait-until)] [--wait-until 24시간 안의 ISO 시각|none (그 시각까지 이 업무를 감독의 할 일로 세지 않음)] [--waiting merge|deploy|verify|external:한 줄 120자까지|none (오늘 패널에 보이는 기다리는 것 한 칸)] | execute <키> --revision N --phase implementation|review|fix|release|research|other --round N --title 실행제목 --body-file 지시문 --note 이유 [--difficulty hard (작업자 단계 실행만)] [--assign <역할> [--dispatch "<지시>" [--allow-old-runner "<이유>"]]] | link/unlink <키> --execution 저장소/실행ID --revision N --note 이유 [--phase 단계 --round N] | mail <키> --mail 우편ID --revision N --note 이유 | complete <키> --revision N --result 결과와근거 --note 이유 [--keep-roles] | cancel <키> --revision N --result 결과와근거 --note 이유 | reopen <키> --revision N --note 이유 | backfill-close [--apply] (끝난 업무에 남은 실행 카드 소급 닫기. 업무 키를 받지 않고, --apply가 없으면 미리보기만). 실행은 별도 ID로 발령하며 업무 완료로 세지 않습니다.';
+ if(flags.help)return 'kadan work create <저장소/업무ID> --title 제목 --goal 결과 --scope 전체범위 --acceptance 완료조건 --owner 책임감독 --repo-path 절대경로 [--board 판] [--preset 프리셋 (안 적으면 그때의 기본 프리셋에 고정. 비교 모드가 꺼져 있고 기본 프리셋에 작업자·검수자가 다 정해졌을 때만)] | list [--repo 저장소] [--status open|hold|done|cancelled | --open (끝나지 않은 업무 = open·hold, --status와 함께 쓰지 않음)] | show <키> | update <키> --revision N --note 이유 [--preset 프리셋|""] [--progress 처리수·남은항목·재개위치] [--next-action 다음행동] [--turn-owner 현재차례] [--status open|hold (hold=보류, open=다시 진행. 24시간 안의 시각까지만 기다리면 --wait-until)] [--wait-until 24시간 안의 ISO 시각|none (그 시각까지 이 업무를 감독의 할 일로 세지 않음)] [--waiting merge|deploy|verify|external:한 줄 120자까지|none (오늘 패널에 보이는 기다리는 것 한 칸)] | execute <키> --revision N --phase implementation|review|fix|release|research|other --round N --title 실행제목 --body-file 지시문 --note 이유 [--difficulty hard (작업자 단계 실행만)] [--assign <역할> [--dispatch "<지시>" [--allow-old-runner "<이유>"]]] | link/unlink <키> --execution 저장소/실행ID --revision N --note 이유 [--phase 단계 --round N] | mail <키> --mail 우편ID --revision N --note 이유 | complete <키> --revision N --result 결과와근거 --note 이유 [--keep-roles] | cancel <키> --revision N --result 결과와근거 --note 이유 | reopen <키> --revision N --note 이유 | backfill-close [--apply] (끝난 업무에 남은 실행 카드 소급 닫기. 업무 키를 받지 않고, --apply가 없으면 미리보기만). 실행은 별도 ID로 발령하며 업무 완료로 세지 않습니다.';
  if(action==='list'){
   const works=listWorks(store,flags),summaries=operationsFlowSummaries(home,works,{narrowLedger:true});
   return works.map(({key,title,owner,status,revision,executions,preset,presetAuto})=>({key,title,owner,status,revision,
@@ -324,17 +340,20 @@ function workCommandInner(args,flags,context){
    const created=work.executions.find(x=>!before.has(x.key));
    if(created){
     let card=null;try{card=new CardStore(home).get(created.key);}catch{}
-    // 카드가 그사이 다른 상태로 바뀌었거나 읽히지 않으면 명령을 짐작하지 않고 예전 안내만 낸다.
-    const resumable=error.unfinished&&['draft','assigned'].includes(card?.status);
+    const blocked=error.expected?resumeBlocked(error.expected,error.unfinished,card):null;
     const next=mayHaveArrived(error.delivery)
      ?`지시를 다시 보내지 말고 kadan read ${error.dispatchTarget?.role}로 창을 먼저 확인하라.`
-     :resumable?'마지막 줄의 명령으로 이어가거나 card update --status cancelled로 정리하라.'
+     :blocked?'마지막 줄의 명령으로 지금 상태를 먼저 확인하라.'
+     :error.unfinished?'마지막 줄의 명령으로 이어가거나 card update --status cancelled로 정리하라.'
      :'이 실행을 card update/send --task로 이어가거나 card update --status cancelled로 정리하라.';
     error.message+=` — 새 실행 ${created.key}는 이미 등록됐다(상태 ${card?.status??'모름'}). 같은 명령을 다시 치면 실행이 하나 더 생긴다. ${next}`;
-    if(error.dispatchTarget&&!mayHaveArrived(error.delivery)){
+    if(blocked){
+     const what=error.dispatchTarget?'전달 안 됨':error.expected.status==='draft'?'배정 안 됨':'plan 기록 안 됨';
+     error.message+=`\n오류: ${what} — 카드 ${created.key}는 ${blocked}. 먼저 확인: kadan card show ${shellQuote(created.key)}`;
+    }else if(error.unfinished)error.message+=`\n${unfinishedLine(error.unfinished,card)}`;
+    else if(error.dispatchTarget&&!mayHaveArrived(error.delivery)){
      error.message+=`\n${notSentLine(error.dispatchTarget,created.key,error.code)}`;
     }
-    if(resumable)error.message+=`\n${unfinishedLine(error.unfinished,card)}`;
    }
    throw error;
   }

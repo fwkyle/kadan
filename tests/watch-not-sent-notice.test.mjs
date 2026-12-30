@@ -477,7 +477,9 @@ test('N18: 배정(assigned 쓰기) 자체가 실패하면 카드는 draft이고 
   assert.equal(f.card.status, 'draft');
   assert.match(f.run.stderr, /가짜 쓰기 실패/);
   assert.doesNotMatch(f.run.stderr, /전달 안 됨|발령 전달 실패|다시 보내기:/);
-  assert.match(f.last, /새 실행 .*는 이미 등록됐다\(상태 draft\)/);
+  assert.match(f.run.stderr, /새 실행 .*는 이미 등록됐다\(상태 draft\)/);
+  assert.ok(f.last.startsWith(`오류: 배정 안 됨 — 카드 ${f.card.key}는 초안(draft)으로 남음(검수자-없음 일을 받지 못함). ` +
+    `이어가기: kadan card update '${f.card.key}' --revision 1 `), f.last);
 });
 
 test('N19: 대기 시각(waitUntil)이 살아 있으면 빼고, 끝난 뒤에는 끝난 시각부터 5분을 다시 센다', () => {

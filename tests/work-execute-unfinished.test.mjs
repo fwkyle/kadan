@@ -25,10 +25,11 @@ function fixture(t, scope = SCOPE) {
   workCommand(['create', KEY], {title: "업무 '하나'", goal: '결과', scope, acceptance: '조건', owner: '감독',
     'repo-path': home, board: '시험판'}, context);
   fs.writeFileSync(body, '# 구현\n\n## 읽고 시작할 것\n- /abs/AGENTS.md — 규칙\n');
-  const execute = () => {
+  const execute = (extra = {}, send) => {
     try {
       return {out: workCommand(['execute', KEY], {revision: String(new WorkStore(home).get(KEY).revision),
-        phase: 'implementation', round: '2', title: '구현', 'body-file': body, note: '2라운드 발령', assign: '작업자'}, context)};
+        phase: 'implementation', round: '2', title: '구현', 'body-file': body, note: '2라운드 발령', assign: '작업자', ...extra},
+        {...context, send})};
     } catch (error) { return {error}; }
   };
   // 안내한 줄을 붙여 넣은 그대로 셸에서 친다.
@@ -87,4 +88,103 @@ test('배정은 됐고 plan 기록만 실패하면 assigned로 남았다고 알�
   const pasted = f.paste(next(error));
   assert.equal(pasted.status, 0, pasted.stderr);
   assert.equal(f.plans(card.key), 1);
+});
+
+// 특정 쓰기 하나만 실패시킨다. 돌려준 함수를 부르면 다시 쓸 수 있다.
+const ASSIGN = "NEW.stream LIKE 'cards/%' AND json_extract(NEW.payload,'$.role')='작업자'";
+const PLAN = "NEW.stream='tasks/events.jsonl' AND json_extract(NEW.payload,'$.kind')='plan'";
+function failWrite(home, when) {
+  const run = sql => { const db = openDatabase(home); try { db.exec(sql); } finally { db.close(); } };
+  run(`CREATE TRIGGER fail_write BEFORE INSERT ON events WHEN ${when} BEGIN SELECT RAISE(ABORT, '가짜 쓰기 실패'); END`);
+  return () => run('DROP TRIGGER fail_write');
+}
+const OTHER = {status: 'assigned', scope: 'A만', board: '다른판', role: '다른작업자', rallyId: 'other', rallyTitle: '다른 일',
+  rallyRound: '1', rallyStep: 'implementation'};
+// 짐작한 명령 대신 지금 카드를 먼저 보라는 줄인지, 그 줄을 쳐도 카드와 plan이 그대로인지 본다.
+function assertShowOnly(f, error, head) {
+  const [card] = f.cards.list(), line = lastLine(error), plans = f.plans(card.key);
+  assert.ok(line.startsWith(`오류: ${head} — 카드 ${card.key}`), line);
+  assert.ok(line.endsWith(`먼저 확인: kadan card show '${card.key}'`), line);
+  // 정리(cancelled)도 권하지 않는다. 그사이 다른 담당의 카드가 됐을 수 있다.
+  assert.doesNotMatch(error.message, /card update|kadan plan|dispatch/);
+  assert.match(error.message, /같은 명령을 다시 치면 실행이 하나 더 생긴다/);
+  const shown = f.paste(line.split('먼저 확인: ')[1]);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.equal(JSON.parse(shown.stdout).revision, card.revision);
+  assert.deepEqual([f.cards.get(card.key).revision, f.plans(card.key)], [card.revision, plans]);
+  return card;
+}
+
+for (const [name, patch] of [['범위를 줄임', {scope: 'A만'}], ['다른 담당에게 배정', OTHER], ['취소', {status: 'cancelled'}]]) {
+  test(`배정 도중 다른 사람이 초안을 바꾸면(${name}) 옛 값으로 덮어쓰는 명령을 내지 않는다`, t => {
+    const f = fixture(t), {update} = CardStore.prototype;
+    t.mock.method(CardStore.prototype, 'update', function (key, ...args) {
+      update.call(this, key, patch, {revision: 1, by: '다른감독', note: '먼저 바꿈'});
+      return update.call(this, key, ...args);
+    });
+    const {error} = f.execute({dispatch: '지시'}, () => assert.fail('전송하지 않는다'));
+    t.mock.restoreAll();
+    const card = assertShowOnly(f, error, '배정 안 됨');
+    assert.equal(card.revision, 2);
+    for (const [field, value] of Object.entries(patch)) assert.equal(card[field], value, field);
+  });
+}
+
+test('등록과 배정 사이에 초안이 바뀌고 배정도 실패하면, 옛 값으로 덮어쓰는 명령을 내지 않는다', t => {
+  const f = fixture(t), {change} = WorkStore.prototype, restore = failWrite(f.home, ASSIGN);
+  t.mock.method(WorkStore.prototype, 'change', function (...args) {
+    const work = change.apply(this, args);
+    new CardStore(f.home).update(work.executions.at(-1).key, {scope: 'A만'}, {revision: 1, by: '다른감독', note: '범위 줄임'});
+    return work;
+  });
+  const {error} = f.execute();
+  t.mock.restoreAll();
+  restore();
+  const card = assertShowOnly(f, error, '배정 안 됨');
+  assert.deepEqual([card.status, card.scope, card.revision], ['draft', 'A만', 2]);
+});
+
+// 배정은 저장됐고, 그 뒤 실패를 알리기 전에 다른 사람이 담당과 판을 바꾼 경우.
+for (const [name, head, extra] of [
+  ['plan 실패', 'plan 기록 안 됨', {}],
+  ['plan 실패(--dispatch)', '전달 안 됨', {dispatch: '지시'}],
+]) {
+  test(`배정 뒤 ${name} 사이에 담당이 바뀌면 옛 판·역할의 명령을 내지 않는다`, t => {
+    const f = fixture(t), {list} = CardStore.prototype, restore = failWrite(f.home, PLAN);
+    t.mock.method(CardStore.prototype, 'list', function () {
+      const cards = list.call(this);
+      f.cards.update(cards[0].key, OTHER, {revision: cards[0].revision, by: '다른감독', note: '담당 바꿈'});
+      return cards;
+    });
+    const {error} = f.execute(extra, () => assert.fail('전송하지 않는다'));
+    t.mock.restoreAll();
+    restore();
+    const card = assertShowOnly(f, error, head);
+    assert.deepEqual([card.status, card.role, card.board], ['assigned', '다른작업자', '다른판']);
+  });
+}
+
+// CLI는 --로 시작하는 값을 따옴표로 감싸도 옵션으로 읽는다. --help면 배정 없이 종료 0이 되어 plan만 남았다.
+for (const [name, scope, extra] of [
+  ['범위 --help', ' --help', {}], ['범위 --status …', ' --status 옵션 점검', {}],
+  ['이유 -h', '범위', {note: '-h'}], ['이유 --note', '범위', {note: '--note'}],
+]) {
+  test(`옵션처럼 읽히는 값(${name})이 있으면 실행 명령을 내지 않는다`, t => {
+    const f = fixture(t, scope), restore = failWrite(f.home, ASSIGN);
+    const {error} = f.execute(extra);
+    restore();
+    const card = assertShowOnly(f, error, '배정 안 됨');
+    assert.deepEqual([card.status, card.revision, f.plans(card.key)], ['draft', 1, 0]);
+    assert.match(lastLine(error), /--로 시작/);
+  });
+}
+
+test('대조군: --가 앞이 아닌 값은 지금처럼 한 줄로 배정과 plan이 끝난다', t => {
+  const f = fixture(t, '옵션 --help 점검 -h'), restore = failWrite(f.home, ASSIGN);
+  const {error} = f.execute();
+  restore();
+  const pasted = f.paste(next(error));
+  assert.equal(pasted.status, 0, pasted.stderr);
+  const [card] = f.cards.list();
+  assert.deepEqual([card.status, card.revision, card.scope, f.plans(card.key)], ['assigned', 2, '옵션 --help 점검 -h', 1]);
 });
