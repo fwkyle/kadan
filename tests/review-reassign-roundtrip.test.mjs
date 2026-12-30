@@ -2,6 +2,7 @@
 // 바꾼 동안 pass는 빠지지만 changes는 계속 머지를 막는다(2026-12-29 결정, TODO:KDN-TODO-1124).
 // 2026-12-29 슈퍼감독 결정(kyle 위임)으로 이 동작을 그대로 두기로 해, 실제 CLI·원장·카드로 고정한다(TODO:KDN-TODO-1106).
 // 판정은 검수한 커밋에 묶여 있고 새 발령이 없으면 검수 대상도 바뀌지 않는다. 영구 무효로 닫으면 머지를 막던 changes까지 사라진다.
+// 지금 명령은 그런 담당 변경을 거절한다(KDN-TODO-1145). 옛 카드는 이력을 심어 보고, 거절과 kadan swap 인계는 실제 CLI로 본다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
