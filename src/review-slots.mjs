@@ -99,7 +99,8 @@ function onePass(ctx, leases) {
       // PID를 적은 뒤에 본다: 이때 풀려 있으면 그 PID의 start는 이미 기록됐고, 아래에서 읽는 원장에 들어 있다.
       if (locks(lease.session)) locked.add(lease.session);
     }
-    try { return {pids, locked, entries: ctx.readGenerations(ctx.home)}; } catch { return {pids, locked, entries: null}; }
+    try { return {pids, locked, entries: ctx.readGenerations(ctx.home)}; }
+    catch { return {pids, locked, entries: null}; }
   };
   return {...ctx, generations: () => (seen ??= read()).entries,
     restoring: session => Boolean(seen?.locked.has(session)) || locks(session),
@@ -121,7 +122,8 @@ function sameWork(lease, stop) {
 function reopenedAfterRestart(entry, before, stop, lease) {
   if (stop?.restart !== true || !before || !entry.reopenOf || entry.reopenOf !== startDigest(before.last)) return false;
   if (entry.reopenStopAt != null && entry.reopenStopAt !== stop.t) return false;
-  if (stop.conversationStart != null && !(before.launch && startDigest(before.launch) === stop.conversationStart)) return false;
+  const launched = before.launch && startDigest(before.launch);
+  if (stop.conversationStart != null && stop.conversationStart !== launched) return false;
   return Boolean(stop.conversation) && entry.reopenConversation === stop.conversation && sameWork(lease, stop);
 }
 

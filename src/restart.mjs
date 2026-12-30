@@ -235,7 +235,8 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   // 3) 여기까지 거절 사유가 없다. 안전 지점 확인(화면 idle + 사람 입력 보호)은 stopForRestart 안에서, 원장 다시 읽기와
   // 세대·PID·소유 검사가 끝난 뒤 floor.stop 바로 앞에서 한다. 위 확인(대화 찾기 등)과 원장 읽기가 오래 걸려 그 사이
   // 응답이 시작되거나 사람이 입력했을 수 있어서다. 모든 restart가 확인하고 --force만 건너뛴다(계정 전환은 --force여도 확인한다).
-  const confirm = accountRefresh || !force ? () => confirmBeforeStop(session, deps, accountRefresh, start.roleProfile) : null;
+  const confirm = accountRefresh || !force
+    ? () => confirmBeforeStop(session, deps, accountRefresh, start.roleProfile) : null;
   // 이제 끄고 같은 정체로 다시 띄운다.
   const slot = Number.isInteger(flags.accountSlot) ? flags.accountSlot : null;
   const refresh = accountRefresh ? {pending, reasonNote, accountSlot: slot} : null;
@@ -378,7 +379,8 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
     // 비서도 같은 안전 지점 확인을 같은 자리(stopForRestart 안, floor.stop 바로 앞)에서 한다 — confirmIdleBeforeStop은
     // 화면 상태 줄(claude·codex 둘 다 읽음)만 보고 실행기에 묶이지 않는다. 거절되면 위에서 만든 체크포인트 파일만 남는다.
     stopForRestart({role, session, floor, entries, deps, generation, forced: force ? open : null, pending: open, reason,
-      confirm: force ? null : () => confirmBeforeStop(session, deps, false, 'secretary'), conversation: {conversationSkipped: 'infrastructure'}});
+      confirm: force ? null : () => confirmBeforeStop(session, deps, false, 'secretary'),
+      conversation: {conversationSkipped: 'infrastructure'}});
     return {pending: open, previous: startDigest(start), pinned: planned?.pinned ?? null};
   });
   // 새 start에도 restartOf(·forced)를 남겨 감시 발령·우편·책임이 일반 역할과 같게 이어진다(kadan up 복원 경로는 그대로).

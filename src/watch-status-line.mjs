@@ -188,7 +188,8 @@ export function hasBackgroundMarker(screenText) {
   while (above.length && (BLANK_OR_RULE.test(above.at(-1)) || CLAUDE_SURVEY.test(above.at(-1)))) above.pop();
   const squeezed = lines => lines.join("").replace(/\s+/gu, "");
   const last = above.slice(above.findLastIndex(line => BLANK_OR_RULE.test(line)) + 1); // 입력 줄 바로 위 문단
-  if (FOLDED_CLAUDE.test(squeezed(last)) || (/^ {2}\d/u.test(last[0] ?? "") && FOLDED_CODEX_LINE.test(squeezed(last)))) return true;
+  if (FOLDED_CLAUDE.test(squeezed(last))) return true;
+  if (/^ {2}\d/u.test(last[0] ?? "") && FOLDED_CODEX_LINE.test(squeezed(last))) return true;
   const header = above.findLastIndex(line => /^•\s/u.test(line)); // 더 위의 `•` 줄은 지나간 글이다
   return header >= 0 && FOLDED_CODEX_HEADER.test(squeezed(above.slice(header)));
 }
