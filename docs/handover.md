@@ -4,7 +4,7 @@
 
 [kyle]이 문맥이 찬 감독을 교대할 때 후임의 인수 확인부터 담당 이전까지 한 번에 이어가고, 상위 AI가 그동안 상태를 반복 조회하며 기다리지 않도록 한다. 후임이 준비되기 전에는 선임을 종료하지 않는다.
 
-명령은 `kadan swap`이다. 기억은 비우고 문서·카드만 새 세션에 넘긴다. 옛 이름 `kadan handover`도 똑같이 동작한다. 후임에게 가는 안내문과 일부 오류에는 옛 이름(`kadan handover accept`·`kadan adopt`)이 그대로 찍히며 그대로 실행하면 된다. 원장 사건 이름(`handover/transferred`)과 데이터 폴더(`handovers/`)는 바뀌지 않는다.
+명령은 `kadan swap`이다. 기억은 비우고 문서·카드만 새 세션에 넘긴다. 옛 이름 `kadan handover`도 똑같이 동작한다. 후임에게 가는 안내문과 오류에 찍히는 명령도 `kadan swap accept`·`kadan take`다. 원장 사건 이름(`handover/transferred`)과 데이터 폴더(`handovers/`)는 바뀌지 않는다.
 
 감독 교대는 앞단 `kadan refresh`로 하면 선임·후임·관계표를 직접 적지 않아도 된다([아래](#kadan-refresh-앞단)). 이름이 비슷한 두 명령의 차이: `kadan refresh`는 원장을 유지한 채 새 세션으로 감독을 교대하고(`--as`로 실행기·모델 변경), `kadan claude refresh`는 같은 대화를 유지한 채 다시 켜거나 한도 화면을 깨운다.
 

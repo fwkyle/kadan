@@ -480,7 +480,7 @@ test('[F2] globPaths strict: 없음이 확정일 때만 빈 배열, 권한 오�
 });
 
 // KDN-TODO-120: 이어 여는 명령에 표 검사용 임시 값('P'·'/')이 인자로 새지 않게, 채울 수 없는 자리가 있는 틀은 거절한다.
-import {resumeCommandFromTable} from '../src/runner-table.mjs';
+import {resumeCommandFromTable, swapModelSlots} from '../src/runner-table.mjs';
 test('KDN-TODO-120: resumeCommandFromTable은 {model}·{effort}·{conversation} 밖의 자리를 거절한다', () => {
   const values = {model: 'm', effort: 'high', conversation: ID};
   const spawn = 'agy --model {model}';
@@ -495,4 +495,23 @@ test('KDN-TODO-120: resumeCommandFromTable은 {model}·{effort}·{conversation} 
   assert.equal(resumeCommandFromTable(settings, 'claude', values),
     `claude --model m --effort high --dangerously-skip-permissions --resume ${ID}`);
   assert.throws(() => resumeCommandFromTable(settings, 'zzz', values), /미지원/, '틀이 없는 실행기는 지금처럼 미지원으로 거절한다');
+});
+
+test('KDN-TODO-120: 다시 시작 명령(rebuildResumeCommand·resumeTail·swapModelSlots)도 채울 수 없는 자리가 있는 resume 틀을 거절한다', () => {
+  const spawn = 'agy --model {model}';
+  for (const extra of ['{prompt}', '--add-dir {cwd}', '{other}']) {
+    const table = settingsWith({agy: {spawn, resume: `${spawn} --conversation {conversation} ${extra}`}});
+    const refused = /agy\.resume 틀에 쓸 수 없는 자리가 있다: \{/;
+    assert.throws(() => rebuildResumeCommand(table, 'agy', 'agy --model m', ID), refused, extra);
+    assert.throws(() => resumeTail(table, 'agy'), refused, extra);
+    assert.throws(() => swapModelSlots(table, 'agy', `agy --model m --conversation ${ID}`, {model: 'n', expectModel: 'm'}), refused, extra);
+  }
+});
+
+test('KDN-TODO-120: 자리가 아닌 중괄호(JSON 값 등)가 든 resume 틀은 지금처럼 다시 시작된다', () => {
+  const spawn = `claude --model {model} --settings '{"hooks":{},"a":{"b":1}}'`;
+  const table = settingsWith({claude: {spawn, resume: `${spawn} --resume {conversation}`}});
+  const old = spawn.replace('{model}', 'm');
+  assert.equal(rebuildResumeCommand(table, 'claude', old, ID), `${old} --resume ${ID}`);
+  assert.equal(resumeCommandFromTable(table, 'claude', {model: 'm', conversation: ID}), `${old} --resume ${ID}`);
 });

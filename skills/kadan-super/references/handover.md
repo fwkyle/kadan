@@ -72,7 +72,7 @@
    선임이 직접 시작하려면 `kadan refresh --at-boundary --context <절대경로> --manual`로 하고, 후임 `accept` 뒤의
    `kadan refresh finish <인계ID> --timeout 90`은 비서나 사용자에게 맡긴다.
 5. **인수(`accept`).** 후임이 스스로 카드·원장·결과를 읽고 `accept <인계ID> --receipt <절대JSON>`을 한다(후임 역할에서만 된다.
-   후임 안내문에는 옛 이름 `kadan handover accept`로 찍히며 그대로 실행하면 된다). 선임은 그동안 새 발령을 하지 않고
+   후임 안내문에 찍힌 `kadan swap accept` 줄을 그대로 실행한다). 선임은 그동안 새 발령을 하지 않고
    `status`를 반복 조회하지 않는다.
 6. **`finish`와 확인.** `finish`는 인수 확인 → 관계표 전환 → `watch` 반영 확인 → 책임 이전 → 선임 종료 → 후임 활성화 순서다.
    선임은 여기서 꺼진다. 완료 통지 뒤 비서·사용자가 [슈퍼감독 교대 기준](../../../docs/super-swap-guide.md)의
