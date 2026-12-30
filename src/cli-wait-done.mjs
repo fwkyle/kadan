@@ -319,10 +319,13 @@ export function runWaitLoop({
   }
 
   // 기다리는 카드가 정해져 있을 때, 화면에서 본 다른 카드의 표시(카드별 마지막 하나). 알리기만 하고 완료로 기록하지 않는다.
-  const otherMarkers = () => !hook?.taskMatches ? [] : lastPerTask(
-    [...existing, ...findDoneMarkers(stripAnsi(accumulated))].filter((marker) => !hook.taskMatches(marker.taskId)),
-    (marker) => marker.taskId
-  );
+  const withOthers = (outcome) => {
+    const others = !hook?.taskMatches ? [] : lastPerTask(
+      [...existing, ...findDoneMarkers(stripAnsi(accumulated))].filter((marker) => !hook.taskMatches(marker.taskId)),
+      (marker) => marker.taskId
+    );
+    return others.length ? { ...outcome, others } : outcome;
+  };
 
   while (now() - started < timeoutMs) {
     selectedFloor.waitForChange(session, intervalMs, observation.cursor);
@@ -346,11 +349,10 @@ export function runWaitLoop({
     const completed = inspect();
     if (completed) return completed;
     if (now() - lastChange >= quietMs) {
-      const others = otherMarkers();
-      return incomplete({ code: 2, reason: "quiet", ...(others.length ? { others } : {}) });
+      return incomplete(withOthers({ code: 2, reason: "quiet" }));
     }
   }
-  return incomplete({ code: 3, reason: "timeout" });
+  return incomplete(withOthers({ code: 3, reason: "timeout" }));
 }
 
 // --from-screen --wait <초>: 완료 편지가 화면 마커보다 먼저 도착하는 구조(응답 중간의 send, 응답 마지막 줄의 마커)라

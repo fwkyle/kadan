@@ -53,7 +53,7 @@ function waitForScreen(socket, env, screen) {
   assert.fail(`화면이 5초 안에 준비되지 않음(조회 종료 ${shown.status}): ${shown.stdout}${shown.stderr}`);
 }
 // 화면에 screen을 찍고 멈춘 역할 하나를 격리 tmux에 띄우고, 원장 줄을 직접 넣은 뒤 실제 wait 명령을 돌린다.
-function waitCase(screen, rows, {spool = []} = {}) {
+function waitCase(screen, rows, {spool = [], timeout = '4', quiet = '1'} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-wait-base-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const socket = `wait-base-${process.pid}-${path.basename(home).slice(-6)}`;
@@ -68,7 +68,7 @@ function waitCase(screen, rows, {spool = []} = {}) {
     waitForScreen(socket, env, screen);
     for (const entry of rows) appendLedger({role, session, by: 'p-감독', ...entry}, home);
     for (const entry of spool) appendSpool(home, {role, harness: 'claude', sessionId: 's', ...entry});
-    const result = run('wait', role, '--timeout', '4', '--quiet', '1', '--interval', '1');
+    const result = run('wait', role, '--timeout', timeout, '--quiet', quiet, '--interval', '1');
     return {...result, done: readLedger(home).filter(e => e.kind === 'done')};
   } finally {
     spawnSync('tmux', ['-L', socket, 'kill-server'], {env});
@@ -226,6 +226,23 @@ test('wait: 다른 카드의 표시만 있으면 정지 보고 문구는 그대�
   const own = waitCase('KADAN:DONE c ok\\n', [{kind: 'send', taskId: 'c', t: at(1)}]);
   assert.match(own.stdout, /시작 전부터 있던 마커: taskId=c 결과=ok/);
   assert.doesNotMatch(own.stdout, /다른 카드 마커/);
+});
+
+// 조용함 기준을 제한 시간보다 길게 줘, 멈춘 화면으로도 늘 제한 시간 도달(종료 3)로 끝나게 한다.
+const TIMED_OUT = {timeout: '2', quiet: '60'};
+test('wait: 제한 시간에 닿았을 때도 화면에 남은 다른 카드의 표시를 같은 줄로 알리고 종료 코드는 3이다', tmux, () => {
+  const other = /^다른 카드 마커: taskId=b 결과=ok — 대기 대상이 아님, 완료로 기록하지 않음$/gm;
+  for (const [name, baselineMarkers] of [['기준선 있음', []], ['기준선 없음', undefined]]) {
+    const r = waitCase('앞 일\\nKADAN:DONE b ok\\n새 일을 하는 중\\n',
+      [{kind: 'send', taskId: 'c', baselineMarkers, t: at(1)}], TIMED_OUT);
+    assert.equal(r.status, 3, name + r.stdout + r.stderr);
+    assert.match(r.stdout, /^제한 시간 도달: 아직 진행 중일 수 있음$/m, name);
+    assert.equal(r.stdout.match(other)?.length, 1, `${name}: ${r.stdout}`);
+    assert.doesNotMatch(r.stdout, /시작 전부터 있던 마커/, '같은 표시를 두 줄로 말하지 않는다');
+    assert.equal(r.done.length, 0, name);
+  }
+  const none = waitCase('하는 중\\n', [{kind: 'send', taskId: 'c', baselineMarkers: [], t: at(1)}], TIMED_OUT);
+  assert.deepEqual([none.status, none.stdout], [3, '제한 시간 도달: 아직 진행 중일 수 있음\n'], '표시가 없으면 전과 같다');
 });
 
 test('wait 기준: 연결이 끊긴 정식 주소의 발령은 같은 짧은 ID의 정상 발령을 가리지 않는다', () => {
