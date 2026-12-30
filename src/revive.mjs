@@ -151,6 +151,7 @@ export function acquireReviveLock(home, { waitMs = 0, sleep = (ms) => Atomics.wa
       continue;
     }
     // 되찾기는 rename 하나로 한다: 두 프로세스가 같이 시도해도 한 쪽만 이기고, 진 쪽은 ENOENT를 받아 다시 시도한다.
+    // 두 되찾기와 새 주인이 겹치는 틈은 받아들인 위험이다(드문 경합에 두 단계 잠금을 만들지 않는다, 2026-10-02 [kyle]).
     const stale = `${lock}.stale-${process.pid}-${Math.random().toString(36).slice(2)}`;
     try { fs.renameSync(lock, stale); } catch { if (retry()) continue; return null; }
     let moved = null;
