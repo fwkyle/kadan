@@ -92,8 +92,8 @@ const COMMANDS = {
   '결과 등록': (store, f) => store.report(KEY, {revision: latest(f), outcome: 'implemented', by: HEIR}),
   '원본 다시 읽기': store => store.refresh('r/draft', {by: BOSS}),
 };
-const DAMAGED_TRANSFER = {kind: 'handover', phase: 'transferred', handoverId: 'h', from: 'b-갑', to: 'b-을', taskIds: ['r/draft'],
-  rawTaskIds: 42, t: new Date().toISOString()};
+const DAMAGED_TRANSFER = {kind: 'handover', phase: 'transferred', handoverId: 'h', from: 'b-갑', to: 'b-을',
+  taskIds: ['r/draft'], rawTaskIds: 42, t: new Date().toISOString()};
 Object.assign(DAMAGE, {
   '다른 실행의 확정 인계 주소가 깨짐': [f => f.say(DAMAGED_TRANSFER), /number 42 is not iterable/],
   '옛 원장의 확정 인계 주소가 깨짐': [f => appendStream(f.home, 'ledger.jsonl', DAMAGED_TRANSFER), /number 42 is not iterable/],
@@ -104,7 +104,9 @@ const prepared = state => {
   fs.writeFileSync(f.cards.get(KEY, {body: false}).resultPath, '결과');
   return f;
 };
-const attempt = (f, label) => { try { COMMANDS[label](f.cards, f); return '저장'; } catch (error) { return error.message; } };
+const attempt = (f, label) => {
+  try { COMMANDS[label](f.cards, f); return '저장'; } catch (error) { return error.message; }
+};
 
 const NOT_MINE = '진행 보고는 배정된 역할에서만 가능';
 for (const [name, worker, heir] of [
@@ -121,10 +123,11 @@ test('담당이 남은 옛 설계완료 검수에는 메모만 남겨도 맡긴 
 for (const [name, [damage, pattern]] of Object.entries(DAMAGE)) {
   test(`원장·카드가 손상되면 담당만 보는 명령도 거절하고 아무것도 저장하지 않는다: ${name}`, () => {
     const f = prepared(damage);
+    const lengths = () => ['r/card', 'r/draft'].map(key => readStream(f.home, `cards/${key}/events.jsonl`).length);
     for (const label of Object.keys(COMMANDS)) {
-      const before = ['r/card', 'r/draft'].map(key => readStream(f.home, `cards/${key}/events.jsonl`).length);
+      const before = lengths();
       assert.match(attempt(f, label), pattern, label);
-      assert.deepEqual(['r/card', 'r/draft'].map(key => readStream(f.home, `cards/${key}/events.jsonl`).length), before, label);
+      assert.deepEqual(lengths(), before, label);
     }
   });
 }

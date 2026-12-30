@@ -353,8 +353,9 @@ export class DecisionStore {
  closeChatForWork(work,reason,via,{rule='all',by}={}){const key=String(work).replace(/^work:/,'');const closed=[],kept=[];
   // 진행 기록이 붙은 결정(완전자율이 추천대로 진행함)은 요청자 본인의 work execute로 자동 취소하지 않는다: 늦은 사람 답을 받을 수 있어야 한다. 완료·취소(rule all)는 그대로 닫는다.
   const shouldClose=d=>rule==='all'||(rule==='requester'&&by!==undefined&&d.requestedBy===by&&!d.proceeded);
+  const close=d=>this.cancel(d.id,{revision:d.revision,reason,via,[AUTO_CLOSE]:true},AUTO_BY);
   for(const d of this.list())if(d.status==='open'&&d.chat===true&&d.work===key)
-   (shouldClose(d)?closed.push(this.cancel(d.id,{revision:d.revision,reason,via,[AUTO_CLOSE]:true},AUTO_BY)):kept.push(d));
+   (shouldClose(d)?closed.push(close(d)):kept.push(d));
   return {closed,kept};}
 }
 // 진행 알림이 나갔는지: 디코에 새로 올렸거나(posted), 같은 키로 이미 보냈거나(duplicate), 디코 설정이 없어 맥 알림으로 갔을 때(via system, error 없음)만 참이다.

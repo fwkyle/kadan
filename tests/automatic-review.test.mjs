@@ -784,7 +784,10 @@ function screenStep(t,f,between=()=>{}){
  const {state,whole}=atLock(t,()=>{
   const inner=DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec=function(sql){
-   if(/^BEGIN IMMEDIATE/.test(sql)&&++locks===2){DatabaseSync.prototype.exec=exec;try{between();}finally{DatabaseSync.prototype.exec=inner===exec?exec:inner;}}
+   if(/^BEGIN IMMEDIATE/.test(sql)&&++locks===2){
+    DatabaseSync.prototype.exec=exec;
+    try{between();}finally{DatabaseSync.prototype.exec=inner;}
+   }
    return inner.call(this,sql);
   };
   try{return f.auto.step(f.key);}finally{DatabaseSync.prototype.exec=inner;}
@@ -804,17 +807,23 @@ for(const reported of [false,true]){
 }
 test('완료를 기다리는 걸음은 원발령 후보를 찾지 않는다',t=>{
  const f=waiting(),{prepare}=DatabaseSync.prototype;let finds=0;
- t.mock.method(DatabaseSync.prototype,'prepare',function(sql){if(/FROM events\s+WHERE \(/.test(sql)&&sql.includes('$.executionKey'))finds++;return prepare.call(this,sql);});
+ t.mock.method(DatabaseSync.prototype,'prepare',function(sql){
+  if(/FROM events\s+WHERE \(/.test(sql)&&sql.includes('$.executionKey'))finds++;
+  return prepare.call(this,sql);
+ });
  assert.equal(f.auto.step(f.key).status,'waiting');assert.equal(finds,0);
 });
 for(const [name,between,check] of [
  ['다른 쪽이 완료를 먼저 기록',f=>doneElsewhere(f,'ok'),({state,dones,mails})=>{
-  assert.deepEqual([state.status,state.phase],['waiting','review'],state.reason);assert.equal(dones.length,1);assert.equal(mails.length,1);}],
+  assert.deepEqual([state.status,state.phase],['waiting','review'],state.reason);
+  assert.deepEqual([dones.length,mails.length],[1,1]);}],
  ['다른 쪽이 실패로 먼저 기록',f=>doneElsewhere(f,'failed'),({state,dones})=>{
   assert.match(state.reason,/실행 자체 실패/);assert.deepEqual(dones.map(d=>d.result),['failed']);}],
- ['같은 실행을 다시 발령',f=>appendElsewhere(f,{kind:'send',role:'test-worker',session:'kadan-test-worker',by:'test-super',
-  taskId:f.auto.get(f.key).current.key.split('/')[1],executionKey:f.auto.get(f.key).current.key,mailId:'again',digest:'again'}),
- ({state,mails})=>{assert.equal(state.phase,'review',state.reason);assert.deepEqual(mails.map(m=>m.replyTo),['again']);}],
+ ['같은 실행을 다시 발령',f=>{const {key}=f.auto.get(f.key).current;
+  appendElsewhere(f,{kind:'send',role:'test-worker',session:'kadan-test-worker',by:'test-super',
+   taskId:key.split('/')[1],executionKey:key,mailId:'again',digest:'again'});},
+ ({state,mails})=>{
+  assert.equal(state.phase,'review',state.reason);assert.deepEqual(mails.map(m=>m.replyTo),['again']);}],
  ['인계',f=>appendElsewhere(f,{kind:'handover',phase:'transferred',handoverId:'h1',from:'test-worker',to:'test-heir',
   taskIds:[f.auto.get(f.key).current.key],by:'test-super'}),
  ({state,dones})=>{assert.match(state.reason,/현재 실행 보류·취소·범위·담당 변경/);assert.equal(dones.length,0);}],
@@ -832,7 +841,8 @@ for(const [name,between,check] of [
 test('카드 이력만 남고 현재값 저장이 실패해 멈춘 실행의 본문은 제자리에 있다',()=>{
  const f=fixture();f.configure();
  const db=new DatabaseSync(path.join(f.home,'kadan.sqlite'));
- db.exec("CREATE TRIGGER fail_head BEFORE INSERT ON heads WHEN NEW.stream LIKE 'cards/test/exec-%' BEGIN SELECT RAISE(ABORT,'가짜 현재값 실패'); END");
+ db.exec(`CREATE TRIGGER fail_head BEFORE INSERT ON heads WHEN NEW.stream LIKE 'cards/test/exec-%'
+  BEGIN SELECT RAISE(ABORT,'가짜 현재값 실패'); END`);
  const s=f.auto.step(f.key);assert.equal(s.status,'exception');assert.match(s.reason,/^가짜 현재값 실패$/);
  const rows=db.prepare("SELECT stream FROM events WHERE stream LIKE 'cards/test/exec-%'").all();db.close();
  assert.equal(rows.length,1);

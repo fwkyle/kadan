@@ -61,7 +61,8 @@ test('되돌리기도 실패하면 처음 오류와 남은 폴더 경로를 함�
 
 test('이력은 들어가고 현재값만 실패해도, 거래 전체가 되돌려졌으면 폴더도 되돌린다', t => {
   const f = fixture(t), db = openDatabase(f.home);
-  db.exec("CREATE TRIGGER fail_head BEFORE INSERT ON heads WHEN NEW.stream LIKE 'cards/%' BEGIN SELECT RAISE(ABORT, '가짜 현재값 실패'); END");
+  db.exec(`CREATE TRIGGER fail_head BEFORE INSERT ON heads WHEN NEW.stream LIKE 'cards/%'
+    BEGIN SELECT RAISE(ABORT, '가짜 현재값 실패'); END`);
   assert.throws(f.make, /^Error: 가짜 현재값 실패$/);
   assert.equal(fs.existsSync(f.target), false);
   assert.equal(f.creating().length, 1);

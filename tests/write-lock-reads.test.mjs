@@ -154,7 +154,10 @@ test('결정 등록: 다른 업무의 현재값만 이력과 어긋난 때는 �
 
 // 새 줄은 이력(events)에 남았는데 현재값(heads)만 옛 순번에 머문 손상. 현재값만 보고 이어 읽으면 그 줄을 놓친다.
 function staleHead(f, stream, fn) {
-  const db = sql => { const d = new DatabaseSync(path.join(f.home, 'kadan.sqlite')); try { d.exec(sql); } finally { d.close(); } };
+  const db = sql => {
+    const connection = new DatabaseSync(path.join(f.home, 'kadan.sqlite'));
+    try { connection.exec(sql); } finally { connection.close(); }
+  };
   db(`CREATE TRIGGER stale_head BEFORE INSERT ON heads WHEN NEW.stream='${stream}' BEGIN SELECT RAISE(IGNORE); END`);
   try { fn(); } finally { db('DROP TRIGGER stale_head'); }
 }
@@ -200,7 +203,8 @@ for (const [name, gap, check, extra] of [
 test('추천대로 진행: 끈 기록이 이력에만 남고 현재값이 뒤처져도 거절하고 저장하지 않는다', t => {
   const f = fixture();
   Object.assign(f, proceed.prepare(f));
-  const out = watchLock(t, () => proceed.run(f), () => staleHead(f, 'system/events.jsonl', () => autopilot(f, ['off'])));
+  const turnOff = () => staleHead(f, 'system/events.jsonl', () => autopilot(f, ['off']));
+  const out = watchLock(t, () => proceed.run(f), turnOff);
   refused(/Autopilot이 꺼져 있습니다/)(out);
   assert.deepEqual(f.store.list().map(d => [d.revision, 'proceeded' in d]), [[1, false]]);
 });
