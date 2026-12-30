@@ -169,7 +169,8 @@ export function restartRole({home, role, session, flags = {}, floor, settings, d
     return restartSecretary({home, role, session, floor, force: flags.force === true, reason, expectPid, deps,
       requireSettings: fromSettings === true});
   }
-  return withRecoveryLock(home, session, () => restartLocked({home, role, session, flags, floor, settings, deps, reason, reasonNote, expectPid}));
+  const run = () => restartLocked({home, role, session, flags, floor, settings, deps, reason, reasonNote, expectPid});
+  return withRecoveryLock(home, session, run, {waitMs: deps.lockWaitMs});
 }
 
 function restartLocked({home, role, session, flags, floor, settings, deps, reason, reasonNote, expectPid}) {
@@ -382,7 +383,7 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
       confirm: force ? null : () => confirmBeforeStop(session, deps, false, 'secretary'),
       conversation: {conversationSkipped: 'infrastructure'}});
     return {pending: open, previous: startDigest(start), pinned: planned?.pinned ?? null};
-  });
+  }, {waitMs: deps.lockWaitMs});
   // 새 start에도 restartOf(·forced)를 남겨 감시 발령·우편·책임이 일반 역할과 같게 이어진다(kadan up 복원 경로는 그대로).
   // 다시 여는 명령에는 실행 모델 설정의 비서 자리 값이 입혀진다(resumeSecretary). 그 결과를 받아 호출자에게 알린다.
   let fromSettings = null;
@@ -391,6 +392,7 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
     result = resumeSecretary({home, floor, read: deps.read, record: deps.record,
       startExtra: {restartOf: previous, ...(reason ? {reason} : {}), ...(force ? {forced: true, forcedTasks: pending} : {}), ...(pending.length ? {pendingTasks: pending} : {})}, startNew: () => fail('비서 대화 정보가 없어 새로 만들지 않는다'),
       onSettings: value => { fromSettings = value; }, settingsPinned: pinned,
+      waitMs: deps.lockWaitMs, lookup: deps, ...(deps.readSettings ? {readSettings: deps.readSettings} : {}),
       ...(deps.openSecretaryTab ? {openTab: deps.openSecretaryTab} : {})});
   } catch (error) {
     // 바닥 오류 문구에는 시작 명령 원문이 없다(floor-tmux sessionDiedMessage). 이미 끈 비서는 kadan up이 체크포인트로 복원한다.

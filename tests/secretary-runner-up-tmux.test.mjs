@@ -100,12 +100,14 @@ console.log('›');${WATCH_PARENT}`, {mode: 0o700});
   };
   const env = {...process.env, KADAN_HOME: home, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_NOTIFY: 'off', HOME: userHome,
     KADAN_TEST_NOTIFY_SINK: notices, KADAN_TEST_SYSTEM_NOTIFY_TIMEOUT_MS: '30000'};
-  const kadan = (...args) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8', timeout: 60000, env});
-  const up = (...extra) => kadan('up', ...(extra.includes('--cmd') ? [] : ['--cmd', 'sh']), '--port', String(port), '--hidden', '--no-prompt', ...extra);
+  const kadanWith = (extra, ...args) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8', timeout: 60000, env: {...env, ...extra}});
+  const kadan = (...args) => kadanWith({}, ...args);
+  const upWith = (vars, ...extra) => kadanWith(vars, 'up', ...(extra.includes('--cmd') ? [] : ['--cmd', 'sh']), '--port', String(port), '--hidden', '--no-prompt', ...extra);
+  const up = (...extra) => upWith({}, ...extra);
   // 사람이 손으로 띄운 비서와 같은 원장 꼴: 세션을 만들고 start 한 줄을 남긴다.
   const startSecretary = (name, cmd) => {
-    const created = tmuxFloor.create({session: SESSION, role: '비서', cwd, cmd});
-    appendLedger({kind: 'start', floor: 'tmux', role: '비서', session: SESSION, cwd, cmd, by: 'test', roleProfile: 'secretary', ...created});
+    const created = tmuxFloor.create({session: SESSION, role: '비서', home, cwd, cmd});
+    appendLedger({kind: 'start', floor: 'tmux', role: '비서', session: SESSION, cwd, cmd, by: 'test', roleProfile: 'secretary', ...created}, home);
     return created;
   };
   const killSecretary = () => {
@@ -125,7 +127,7 @@ console.log('›');${WATCH_PARENT}`, {mode: 0o700});
     fs.writeFileSync(path.join(agyLogs, `cli-${at.getFullYear()}${day}_${time.replaceAll(':', '')}.log`),
       `I${day} ${time}.000001       1 auth.go:120] ChainedAuth: authenticated via keyring (effective: keyring)\n`);
   };
-  return {home, dir, cwd, kadan, up, startSecretary, killSecretary, launches, waitLaunch, secretaryStarts, secretaryRevives,
+  return {home, dir, cwd, kadan, up, upWith, startSecretary, killSecretary, launches, waitLaunch, secretaryStarts, secretaryRevives,
     noticeLines, checkpoint, writeLoggedInLog};
 }
 
@@ -230,6 +232,21 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
 
   // ── 6) 실행기 교체 뒤의 claude 비서: restart와 up --auto 복원이 같은 대화(--resume)와 Stop 훅 설정으로 열린다 ──
   assert.equal(f.kadan('stop', '비서').status, 0);
+  // 직접 끈 비서(KDN-TODO-297): 자동 실행과 역할 창의 up은 열지 않고, 사람이 친 up은 같은 대화로 연다.
+  assert.equal(f.up('--auto').status, 0);
+  const byRole = f.upWith({KADAN_ROLE: '시험-역할'});
+  assert.equal(byRole.status, 1, byRole.stdout + byRole.stderr);
+  assert.match(byRole.stdout, /직접 종료한 비서는 자동으로 복원하지 않습니다.*: kadan up$/m);
+  // 역할 창의 up이 "사람이 끔" 표시를 풀었어도 자동 실행은 원장의 stop을 보고 거절한다.
+  assert.match(f.up('--auto').stdout, /직접 종료한 비서는 자동으로 복원하지 않습니다/);
+  assert.equal(tmuxFloor.alive(SESSION), false);
+  assert.equal(f.launches('agy').length, 4);
+  const byHuman = f.up();
+  assert.equal(byHuman.status, 0, byHuman.stdout + byHuman.stderr);
+  assert.match(byHuman.stdout, /이전 비서 대화 복원됨/);
+  assert.deepEqual(f.waitLaunch('agy', 5), resumeArgs);
+  assert.equal(f.secretaryStarts().at(-1).secretaryConversation, AGY_ID);
+  assert.equal(f.kadan('stop', '비서').status, 0);
   writeClaudeSettings(f.home);
   const claudeCmd = `${path.join(f.dir, 'claude')} --model fake-claude --effort low --dangerously-skip-permissions`;
   f.startSecretary('claude', claudeCmd);
@@ -272,3 +289,26 @@ test('실제 CLI: 새로 띄운 agy 비서가 대화 둘을 열고 있으면 첫
   assert.equal(again.status, 1, again.stdout + again.stderr);
   assert.match(again.stderr, /서로 다른 대화 2개/);
 });
+
+// KDN-TODO-154: 첫 재개에서 로티 탭을 못 연 이유가 autostart.log(up --auto의 표준 출력)에 한 번 남는다. 로티는 가짜 실행 파일이다.
+test('실제 CLI: up --auto의 첫 재개가 탭을 못 열면 이유를 한 번 남기고, 다음 주기에 되풀이하지 않는다',
+  {skip: skip || process.platform !== 'darwin'}, async t => {
+    const home = fs.mkdtempSync(path.join(ledgerHome(), 'tab-home-'));
+    const f = setup(t, await freePort(), {home, socket: 'tab'});
+    f.startSecretary('claude', `${path.join(f.dir, 'claude')} --model fake-claude --effort low --dangerously-skip-permissions`);
+    f.waitLaunch('claude', 1);
+    const first = f.up();
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    f.killSecretary();
+    const rottieBin = path.join(f.dir, 'rottie');
+    fs.writeFileSync(rottieBin, '#!/bin/sh\necho \'{"ok":false,"error":{"code":"FAKE_DOWN","message":"down"}}\'\nexit 1\n', {mode: 0o700});
+    fs.writeFileSync(path.join(home, 'window-setting.json'), JSON.stringify({version: 1, window: 'rottie', rottieBin}));
+    const lines = result => result.stdout.split('\n').filter(line => /비서 로티 탭 붙이기/.test(line));
+    const resumed = f.up('--auto');
+    assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr);
+    assert.match(resumed.stdout, /이전 비서 대화 복원됨/, resumed.stdout + resumed.stderr);
+    f.waitLaunch('claude', 2);
+    assert.equal(lines(resumed).length, 1, resumed.stdout);
+    assert.match(lines(resumed)[0], /건너뜀: 로티가 응답하지 않음/);
+    assert.deepEqual(lines(f.up('--auto')), []);
+  });

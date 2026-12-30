@@ -348,3 +348,52 @@ test('savedSecretaryCommand keeps a mixed-quote setting and one --model on the R
   assert.deepEqual(words.slice(0, 7), ['codex', 'resume', 'exact-conversation', '--model', 'gpt-x', '-c', MIXED]);
   assert.equal(words.filter(w => w === '--model').length, 1);
 });
+
+// ---- KDN-TODO-297: 사람이 끈 비서 ----
+test('직접 끈 비서: 사람이 친 up(resumeStopped)만 같은 대화로 열고, 그 밖은 거절하며 칠 명령을 알린다', () => {
+  const f = fixture(); f.setPane(null);
+  // 살아 있을 때 kadan start를 다시 친 기록(명령 없음)이 끼어 있어도 띄운 세대를 찾는다.
+  f.entries.push({kind: 'start', floor: 'tmux', role: '비서', session: 'kadan-비서', panePid: '20', cwd: '/other'},
+    {kind: 'stop', role: '비서', session: 'kadan-비서'});
+  assert.throws(() => resumeSecretary(f.deps), /직접 종료한 비서.*: kadan up$/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(resumeSecretary({...f.deps, resumeStopped: true}), 'restored');
+  assert.equal(f.calls.length, 1);
+  assert.match(f.calls[0].cmd, /'resume' 'exact-conversation'/);
+  assert.equal(f.calls[0].cwd, f.home);
+  // 다시 연 세대는 보통 비서다: 다음 자동 복원이 그대로 된다.
+  f.setPane(null);
+  assert.equal(resumeSecretary(f.deps), 'restored');
+});
+
+test('직접 끈 비서라도 저장된 대화가 지금 기록과 다르면 사람이 친 up도 새로 만들지 않고 거절한다', () => {
+  const f = fixture(); f.setPane(null);
+  f.entries.push({...f.entries[0], panePid: '99'}, {kind: 'stop', role: '비서', session: 'kadan-비서'});
+  assert.throws(() => resumeSecretary({...f.deps, resumeStopped: true}), /현재 역할 기록이 다릅니다/);
+  assert.deepEqual(f.calls, []);
+});
+
+// ---- KDN-TODO-504: 대화 파일이 없으면 띄우기 전에 거절 ----
+test('codex 비서: 저장된 대화 파일이 사라졌으면 날것의 ENOENT가 아니라 이유를 알리고 띄우지 않는다', () => {
+  const f = fixture(); f.setPane(null);
+  fs.renameSync(f.transcript, `${f.transcript}.moved`);
+  assert.throws(() => resumeSecretary(f.deps), error => /대화 파일이 없습니다/.test(error.message) && !/ENOENT/.test(error.message));
+  assert.deepEqual(f.calls, []);
+});
+
+// ---- KDN-TODO-772: 시작 기록 저장 실패 ----
+for (const [label, livePid, createdPid, closes] of [['PID 일치', '30', '30', true], ['PID 불일치', '31', '30', false],
+  ['지금 PID 모름', '', '30', false], ['만든 PID 모름', '30', undefined, false], ['둘 다 모름', '', '', false]]) {
+  test(`시작 기록 저장이 실패하면 이번에 만든 세션일 때만 닫는다: ${label}`, () => {
+    const f = fixture(); f.setPane(null);
+    const stopped = [];
+    let created = false;
+    const floor = {...f.deps.floor, alive: () => created && !stopped.length, pid: () => livePid,
+      create: () => { created = true; return {panePid: createdPid}; }, stop: session => stopped.push(session)};
+    const before = fs.readFileSync(path.join(f.home, 'secretary-resume.json'), 'utf8');
+    assert.throws(() => resumeSecretary({...f.deps, floor, record: () => { throw new Error('디스크 가득'); }}),
+      closes ? /시작 기록 실패.*닫았다.*디스크 가득/ : /시작 기록 실패.*닫지 않았다.*디스크 가득/);
+    assert.deepEqual(stopped, closes ? ['kadan-비서'] : []);
+    assert.equal(fs.readFileSync(path.join(f.home, 'secretary-resume.json'), 'utf8'), before, '복원 정보는 그대로라 다시 열 수 있다');
+  });
+}

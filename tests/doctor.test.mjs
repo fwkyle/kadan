@@ -120,6 +120,12 @@ test('복원 잠금이 남아 있으면 주의로 경로만 보이고 지우지 
   assert.ok(row.reason.includes(lock), '경로를 보인다');
   assert.equal(report.exitCode, 0, '주의는 종료 코드를 바꾸지 않는다');
   assert.ok(fs.existsSync(lock), 'doctor는 잠금을 지우지 않는다');
+  assert.ok(JSON.stringify(row).includes(`rmdir '${lock}'`));
+  // 주인 기록이 든 잠금은 rmdir로 안 지워지므로 휴지통으로 옮기는 명령을 보인다.
+  fs.writeFileSync(path.join(lock, 'owner-x.json'), '{}');
+  const owned = byId(runDoctor(w.deps), 'recovery-locks');
+  assert.ok(JSON.stringify(owned).includes(`mv -n '${lock}' '${path.join(w.home, '.trash')}/'`), JSON.stringify(owned));
+  assert.deepEqual(fs.readdirSync(lock), ['owner-x.json']);
 });
 
 test('관계표 등록 잠금 파일이 남아 있으면 주의로 경로를 보이고 지우지 않으며, 없으면 정상·관계표 모르면 해당 없음', () => {

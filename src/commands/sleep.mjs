@@ -33,8 +33,7 @@ import {
 import { ownedOpenWorksOf, holdWorksForSleep, revertHolds } from "../sleep-hold.mjs";
 import { repoRootOf } from "../today-project-scope.mjs";
 import { autopilotState } from "../autopilot.mjs";
-import { recoveryLockPath } from "../secretary-resume.mjs";
-import { acquireDirLock } from "../dir-lock.mjs";
+import { acquireRecoveryLock, recoveryLockPath } from "../secretary-resume.mjs";
 import { createDashboardSleepingReader, sleepTabOf } from "../dashboard-sleeping.mjs";
 import { strictSessions } from "../strict-sessions.mjs";
 import fs from "node:fs";
@@ -115,10 +114,7 @@ export function sleepDeps(home, floor = defaultFloor, { force = false } = {}) {
     confirmIdle: (session, screen) => confirmIdleScreen(screen, session, floor),
     handoverOpen: handoverInProgress,
     // 역할별 잠금: kadan reopen·restart와 같은 잠금이다. 기다리지 않는다 — 못 잡으면 in-progress로 거절한다.
-    lock: session => {
-      const lock = recoveryLockPath(home, session);
-      return acquireDirLock(lock, { waitMs: 0 }) ? () => fs.rmdirSync(lock) : null;
-    },
+    lock: session => acquireRecoveryLock(home, session, { waitMs: 0 }),
     lockPath: session => recoveryLockPath(home, session),
     selfStop: createSelfStop(home, {}, { command: "sleep", extraArgs: force ? ["--force"] : [] }),
     stop: stopRole,

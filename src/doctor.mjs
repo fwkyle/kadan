@@ -221,8 +221,14 @@ function checkRecoveryLocks({home}) {
   if (!locks.length) return result('ok', '남은 복원 잠금이 없다');
   const first = path.join(dir, locks[0]);
   const paths = locks.map(n => path.join(dir, n)).join(', ');
+  // 주인 기록이 든 잠금은 rmdir로 안 지워진다. 휴지통으로 옮기는 명령을 보인다. 지난 부팅의 것이면 다음 복원이 스스로 치운다(dir-lock.mjs).
+  let command = `rmdir '${first}'`;
+  if (fs.readdirSync(first).length) {
+    const trash = describeTrash(home);
+    command = `mkdir -p '${trash}' && mv -n '${first}' '${trash}/'`;
+  }
   return result('warn', `복원 잠금 ${locks.length}개가 남아 있다: ${paths} (doctor는 지우지 않는다)`,
-    `진행 중인 kadan up·restart가 없는지 확인한 뒤 직접 지운다: rmdir '${first}'`);
+    `진행 중인 kadan up·restart가 없는지 확인한 뒤 직접 치운다: ${command}`);
 }
 
 // 관계표 등록 잠금은 감시기가 읽는 관계표 옆에 fs.openSync(lock, 'wx')로 만드는 파일이다(src/hierarchy-lock.mjs).

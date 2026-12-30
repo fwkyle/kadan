@@ -710,3 +710,20 @@ test('agy 로그인 기록이 같은 시각에 엇갈리면 로그 파일을 고
     assert.deepEqual(records.map(e => [e.result, e.detail]), [['held', 'agy-login-conflicting-evidence']]);
   }
 });
+
+// KDN-TODO-504: 표 길(version 2)도 세션을 만들기 전에 대화 파일이 남아 있는지 본다.
+test('대화 파일이 사라졌거나 확인하지 못하면 띄우기 전에 거절한다. stored 칸이 없는 표는 지금처럼 연다', () => {
+  for (const [cmd, file] of [[CLAUDE, `.claude/projects/-x/${ID}.jsonl`], [AGY, `.gemini/antigravity-cli/conversations/${ID}.db`]]) {
+    const f = fixture(cmd);
+    checkpointSecretary(f.deps);
+    f.setPane(null);
+    fs.renameSync(path.join(f.userHome, file), path.join(f.userHome, 'moved'));
+    assert.throws(() => resumeSecretary(f.deps), new RegExp(`대화 ${ID}의 저장 파일이 없습니다`));
+    assert.throws(() => resumeSecretary({...f.deps, lookup: {...f.deps.lookup, exists: () => { throw new Error('권한 없음'); }}}),
+      /확인하지 못했습니다.*권한 없음/);
+    assert.deepEqual(f.calls, []);
+    const settings = settingsWith();
+    for (const runner of Object.values(settings.runners)) delete runner.conversation?.stored;
+    assert.equal(resumeSecretary({...f.deps, readSettings: () => settings}), 'restored');
+  }
+});

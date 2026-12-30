@@ -704,3 +704,20 @@ test('W7: the secretary line is deduplicated on its own, not together with the r
   fs.writeFileSync(path.join(home, 'revive-state.json'), JSON.stringify({lastSecretaryOutput: 5}));
   assert.equal(readReviveState(home).corrupt, true);
 });
+
+// KDN-TODO-154: 첫 재개에서 탭을 못 연 이유를 버리지 않는다.
+test('resume: the tab result (reason/detail, or a thrown error) reaches onTab, and onTab never blocks the start', () => {
+  const detail = 'show 실패 code=X';
+  for (const [openTab, want] of [
+    [() => ({window: 'hidden', reason: 'tab-unknown', detail}), {window: 'hidden', reason: 'tab-unknown', detail}],
+    [() => { throw new Error('boom'); }, {window: 'hidden', reason: 'error: boom'}],
+    [() => ({window: 'rottie', rottieTerminalId: 'new', reason: 'opened'}), {window: 'rottie', rottieTerminalId: 'new', reason: 'opened'}],
+  ]) {
+    const f = fixture(); f.setPane(null);
+    const seen = [];
+    assert.equal(resumeSecretary({...f.deps, openTab, onTab: tab => { seen.push(tab); throw new Error('log failed'); }}), 'restored');
+    assert.deepEqual(seen, [want]);
+  }
+  const f = fixture(); f.setPane(null);
+  assert.equal(resumeSecretary({...f.deps, onTab: () => assert.fail('탭을 열지 않는 호출')}), 'restored');
+});

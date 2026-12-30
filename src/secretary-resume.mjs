@@ -2,7 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {acquireDirLock} from './dir-lock.mjs';
+import {acquireOwnedDirLock, LOCK_WAIT_MS} from './dir-lock.mjs';
+import {moveToTrash} from './trash-dir.mjs';
+import {systemBootTime} from './server-restore-runtime.mjs';
 import {readSystemLedger, appendLedger} from './ledger.mjs';
 import {commandWords, launchIdentityOf} from './ai-identity.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
@@ -13,13 +15,15 @@ import {descendantPids, openFilesOf} from './process-tree.mjs';
 import {mergeCodexOptions, dedupeResumeCommand, serializeWords} from './codex-option-merge.mjs';
 import {secretaryCommandFromSettings, warnSecretarySkip} from './secretary-settings.mjs';
 import {conversationOf} from './conversation-ref.mjs';
-import {rebuildResumeCommand} from './runner-table.mjs';
+import {rebuildResumeCommand, conversationStored} from './runner-table.mjs';
 import {confirmPaneConversation, launchStart} from './role-conversation.mjs';
 import {recoveryLockFile, startDigest} from './lifecycle-tail.mjs';
 import {readSettings as readRunnerSettings, resumableSpec} from './runner-settings.mjs';
 
 export {startDigest}; // 원본은 lifecycle-tail.mjs. 여기서 불러오는 곳(감시·시험)을 위해 다시 내보낸다.
 const checkpointPath = home => path.join(home, 'secretary-resume.json');
+const NEW_SECRETARY = '새 비서를 몰래 만들지 않습니다. 새 대화로 시작하려면: '
+  + 'kadan start 비서 --profile secretary --inherit-mail --cmd "<띄울 실행기 명령>"';
 const executableName = words => words?.[0]?.split('/').pop();
 
 // 체크포인트는 두 꼴이다.
@@ -72,24 +76,43 @@ export function recoveryLockPath(home, session) {
   return lock;
 }
 
-export function withRecoveryLock(home, session, run) {
+// 역할별 복원 잠금을 잡는다. 얻으면 푸는 함수, 못 얻으면 null. kadan sleep도 이것을 쓴다(waitMs: 0).
+// 잠금에 주인(PID·부팅 시각)을 적고, 지난 부팅에 남은 것이 확실한 잠금만 주인 기록을 휴지통으로 옮기고 이어받는다(dir-lock.mjs).
+// onReclaim(옮긴 경로): 되찾았을 때 한 번. onBlocked(이유): 되찾으려 했으나 휴지통으로 옮기지 못했을 때.
+export function acquireRecoveryLock(home, session, {waitMs = LOCK_WAIT_MS, bootTime = systemBootTime,
+  onBlocked = () => {}, onReclaim = dest => console.error(`지난 부팅에 남은 복원 잠금을 치웠다: ${dest}`)} = {}) {
   const lock = recoveryLockPath(home, session);
-  // 멈춘 잠금(도중에 죽은 restart 등)을 자동으로 지우지 않는다 — 사람이 확인하고 지우게 경로를 보인다(dir-lock 규칙).
-  // lockBusy: 잠금을 못 잡았다는 표시(문장을 대조하지 않고 가르게 — kadan wake --json의 in-progress).
-  if (!acquireDirLock(lock)) {
-    throw Object.assign(new Error(`역할 복원이 진행 중입니다. 중복 실행하지 않습니다. 멈춘 잠금이면 확인 뒤 지운다: ${lock}`),
-      {lockBusy: true});
-  }
-  try { return run(); } finally { fs.rmdirSync(lock); }
+  const discard = (file, name) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    let dest;
+    try { dest = moveToTrash(home, file, `recovery-lock-${stamp}-${process.pid}-${name}`); }
+    catch (error) { onBlocked(error.message); throw error; }
+    onReclaim(dest);
+  };
+  return acquireOwnedDirLock(lock, {waitMs, bootTime, discard});
 }
 
-function secretaryStart(entries) {
+export function withRecoveryLock(home, session, run, options = {}) {
+  let blocked = '';
+  const onBlocked = why => { blocked = ` (지난 부팅의 잠금을 치우지 못함: ${why})`; };
+  const release = acquireRecoveryLock(home, session, {...options, onBlocked});
+  // 그 밖의 멈춘 잠금(도중에 죽은 restart 등)은 자동으로 치우지 않는다 — 사람이 확인하고 치우게 경로를 보인다.
+  // lockBusy: 잠금을 못 잡았다는 표시(문장을 대조하지 않고 가르게 — kadan wake --json의 in-progress).
+  if (!release) {
+    throw Object.assign(new Error(`역할 복원이 진행 중입니다. 중복 실행하지 않습니다. 멈춘 잠금이면 확인 뒤 지운다: ${
+      recoveryLockPath(home, session)}${blocked}`), {lockBusy: true});
+  }
+  try { return run(); } finally { release(); }
+}
+
+// allowStopped: 사람이 직접 친 `kadan up`만 켠다. 직접 끈 비서도 그 마지막 세대를 돌려준다.
+function secretaryStart(entries, {allowStopped = false} = {}) {
   const events = entries.filter(e => e.session === 'kadan-비서');
   const index = events.findLastIndex(e => e.kind === 'start');
   if (index < 0) return null;
   // restart가 남긴 stop(restart:true)은 사용자가 직접 끈 것이 아니다 — 바로 이어서 같은 대화를 다시 연다.
-  if (events.slice(index + 1).some(e => e.kind === 'stop' && e.restart !== true)) {
-    throw new Error('직접 종료한 비서는 자동으로 복원하지 않습니다.');
+  if (!allowStopped && events.slice(index + 1).some(e => e.kind === 'stop' && e.restart !== true)) {
+    throw new Error('직접 종료한 비서는 자동으로 복원하지 않습니다. 같은 대화로 다시 띄우려면 사람이 카단 역할 창 밖의 터미널에서: kadan up');
   }
   // 살아 있는 비서에 kadan start를 다시 친 기록에는 명령이 없고 작업 폴더가 다르다. 지금 세대를 실제로 띄운 start를 돌려준다.
   // 띄운 기록이 없는 세대(명령 없이 시작)는 마지막 기록 그대로라, 체크포인트 대상이 아닌 것으로 읽힌다.
@@ -132,10 +155,28 @@ function assertTableCheckpointMatches(saved, start) {
   }
 }
 
+// 표 길: 세션을 만들기 전에 대화 파일이 디스크에 남아 있는지 본다(kadan wake와 같은 확인). 없거나 확인하지 못하면 던진다.
+// 표에 stored 칸이 없는 실행기는 확인할 길이 없어(null) 그대로 연다. codex 꼴은 assertCheckpointMatches가 대화 파일을 직접 읽는다.
+function assertTableConversationStored({home, saved, readSettings, lookup}) {
+  let stored;
+  try {
+    stored = conversationStored(readSettings(home)?.runners?.[saved.harness]?.conversation, saved.conversation,
+      {...(lookup?.homeDir ? {homeDir: lookup.homeDir} : {}), ...(lookup?.exists ? {exists: lookup.exists} : {})});
+  } catch (error) {
+    throw new Error(`비서 대화 파일이 남아 있는지 확인하지 못했습니다. 띄우지 않고 멈춥니다: ${error.message}`);
+  }
+  if (stored === false) throw new Error(`비서 대화 ${saved.conversation}의 저장 파일이 없습니다. ${NEW_SECRETARY}`);
+}
+
 // 저장된 체크포인트가 지금 비서 시작 기록·대화 파일과 맞는지 본다. 복원(resumeSecretary)과 doctor가 같은 판정을 쓴다. 읽기만 한다.
 function assertCheckpointMatches(saved, start) {
   if (saved.version === TABLE_VERSION) return assertTableCheckpointMatches(saved, start);
-  const identity = transcriptIdentity(saved.transcript);
+  let identity;
+  try { identity = transcriptIdentity(saved.transcript); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    throw new Error(`저장된 비서 대화 파일이 없습니다: ${saved.transcript}. ${NEW_SECRETARY}`);
+  }
   const resumeWords = commandWords(saved.command);
   if (saved.version !== 1 || saved.startDigest !== startDigest(start)
     || saved.conversation !== identity.id || saved.cwd !== identity.cwd || saved.cwd !== start.cwd
@@ -247,6 +288,22 @@ function publishCheckpoint({home, floor, read, start, checkpoint}) {
   return checkpoint;
 }
 
+// 새 세션을 만든 뒤 시작 기록 저장이 실패했을 때(restart.mjs failUnrecorded와 같은 규칙 — 그 파일이 이 파일을 불러와 함께 쓰지 못한다).
+// 지금 pane PID가 이번에 만든 것과 같을 때만 닫는다. 다르거나 모르면(양의 정수가 아님) 닫지 않고 알린다. 던질 오류를 돌려준다.
+function unrecordedError({floor, session, createdPid, error}) {
+  const known = value => (/^[1-9]\d*$/.test(String(value)) ? String(value) : null);
+  const created = known(createdPid);
+  let current = null, outcome;
+  try { current = known(floor.pid(session)); } catch { /* 모름 */ }
+  if (!created || current !== created) {
+    outcome = `이번에 만든 세션인지 확인하지 못해 닫지 않았다(만든 pane PID ${created ?? '모름'}, 지금 ${current ?? '모름'}). 직접 확인: kadan read 비서`;
+  } else {
+    try { floor.stop(session); outcome = '방금 만든 세션을 닫았다'; }
+    catch { outcome = '방금 만든 세션을 닫지 못했다. 직접 확인: kadan read 비서'; }
+  }
+  return new Error(`비서 시작 기록 실패 — ${outcome}: ${error.message}`, {cause: error});
+}
+
 // openTab({entries, session, role, cwd, panePid})은 로티 탭을 열고 {window, rottieTerminalId, ...}를 돌려준다(던지지 않음).
 // 세션을 먼저 만든 뒤에만 부르고, 탭이 안 열려도(없음·실패·시간 초과) 시작은 성공이며 숨김으로 기록한다.
 // 실행 모델 설정에 비서 자리가 있으면 저장된 명령의 모델·강도 값만 그 값으로 바꿔 연다(secretary-settings.mjs).
@@ -256,18 +313,23 @@ function publishCheckpoint({home, floor, read, start, checkpoint}) {
 // beforeLaunch({harness, command}): 체크포인트 대조를 마치고 세션을 만들기 바로 앞에서 한 번 부르는 무인 복원 가드(up --auto만 넘긴다).
 //   {ok: false, reason, message}를 돌려주면 띄우지 않고 던진다. 그 오류의 hold 칸({reason, message})을 부르는 쪽이 읽어
 //   자동 되살리기를 보류하고 한 번 알린다. 비서가 살아 있거나 새로 만드는 길에서는 부르지 않는다.
+// onTab(openTab의 결과): 세션을 만든 뒤 탭을 열려고 했을 때 한 번. 던진 오류도 {window: 'hidden', reason: 'error: …'}로 넘긴다.
+// resumeStopped: 사람이 직접 친 kadan up만 켠다 — `kadan stop 비서`로 끈 비서도 저장된 대화가 맞으면 연다.
+// readSettings·lookup(homeDir·exists): 대화 파일이 남아 있는지 볼 실행기 표와 홈. waitMs: 역할 잠금을 기다리는 시간.
 export function resumeSecretary({home, floor, startNew, read = () => readSystemLedger(home),
   record = entry => appendLedger(entry, home), startExtra = {}, openTab = null, onSettings = warnSecretarySkip,
-  settingsPinned = null, beforeLaunch = null} = {}) {
+  settingsPinned = null, beforeLaunch = null, onTab = null, resumeStopped = false, readSettings = readRunnerSettings,
+  lookup = null, waitMs = LOCK_WAIT_MS} = {}) {
   return withRecoveryLock(home, 'kadan-비서', () => {
     if (floor.alive('kadan-비서')) return 'reused';
     const entries = read();
-    const start = secretaryStart(entries);
+    const start = secretaryStart(entries, {allowStopped: resumeStopped});
     if (!start) { startNew(); return 'started'; }
     const file = checkpointPath(home);
     if (!fs.existsSync(file)) throw new Error('이전 비서 대화 정보가 없습니다. 새 비서를 중복 생성하지 않습니다.');
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assertCheckpointMatches(saved, start);
+    if (saved.version === TABLE_VERSION) assertTableConversationStored({home, saved, readSettings, lookup});
     const window = currentRottieWindow(entries, start.session);
     // 비서 자리 값은 저장된 명령의 실행기와 같은 실행기일 때만 입힌다(secretary-settings.mjs가 명령의 실행기를 보고 가른다):
     // codex 꼴(version 1)은 codex 옵션 치환, 표 길(version 2)은 실행기 표의 모델·강도 자리 치환이다. 실행기가 다르면 명령은
@@ -288,14 +350,18 @@ export function resumeSecretary({home, floor, startNew, read = () => readSystemL
     try { onSettings(fromSettings); } catch { /* 알림 실패는 시작을 막지 않는다 */ }
     let tab = null;
     try { tab = openTab?.({entries, session: start.session, role: start.role, cwd: saved.cwd,
-      panePid: evidence.panePid}) ?? null; } catch { /* 탭을 못 열어도 시작은 성공(숨김) */ }
+      panePid: evidence.panePid}) ?? null; }
+    catch (error) { tab = {window: 'hidden', reason: `error: ${error.message}`}; /* 탭을 못 열어도 시작은 성공(숨김) */ }
+    try { if (tab) onTab?.(tab); } catch { /* 알림 실패는 시작을 막지 않는다 */ }
     const tabOpened = tab?.window === 'rottie' && Boolean(tab.rottieTerminalId);
-    record({...buildStartLedgerEntry({floorName: 'tmux', role: start.role, session: start.session,
+    const entry = {...buildStartLedgerEntry({floorName: 'tmux', role: start.role, session: start.session,
       evidence, window: tabOpened ? 'rottie' : 'hidden', cmd: command, cwd: saved.cwd,
       rottieTerminalId: tabOpened ? tab.rottieTerminalId : window?.rottieTerminalId}),
       ...(tabOpened ? {rottieBundleId: tab.rottieBundleId, rottieConnect: tab.rottieConnect} : {}), roleProfile: start.roleProfile || 'secretary',
       by: start.by || '사람', secretaryResumeSource: saved.startDigest,
-      secretaryConversation: saved.conversation, ...fromSettings.extra, ...startExtra});
+      secretaryConversation: saved.conversation, ...fromSettings.extra, ...startExtra};
+    try { record(entry); }
+    catch (error) { throw unrecordedError({floor, session: start.session, createdPid: evidence.panePid, error}); }
     // Same conversation, new pane generation. Preserve the checkpoint if UI startup is later.
     const current = secretaryStart(read());
     if (!current || String(current.panePid) !== String(evidence.panePid)) {
@@ -307,7 +373,7 @@ export function resumeSecretary({home, floor, startNew, read = () => readSystemL
     fs.writeFileSync(file + '.tmp', JSON.stringify(advanced) + '\n', {mode: 0o600});
     fs.renameSync(file + '.tmp', file);
     return 'restored';
-  });
+  }, {waitMs});
 }
 
 // launched: 이번에 실제로 띄운 명령(인라인 화면 옵션 앞). 설정값을 입혀 띄웠을 때만 주고, 체크포인트의 명령도 그것으로 바꾼다.
