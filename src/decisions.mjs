@@ -6,7 +6,8 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {CardStore} from './card-store.mjs';
 import {WorkStore} from './work-store.mjs';
-import {readLedger,readRecoveryLedger,appendLedger} from './ledger.mjs';
+import {createReadAhead} from './read-ahead.mjs';
+import {readRecoveryLedger,appendLedger} from './ledger.mjs';
 import {autopilotWingmanSnapshot} from './autopilot.mjs';
 import {readActiveHierarchy} from './hierarchy-register.mjs';
 import {buildAutopilotNote} from './autopilot-note.mjs';
@@ -111,6 +112,11 @@ export class DecisionStore {
  request(card,{
   question,options,recommendation,reason,work,chat,reversible,notProhibited,bodyFile,replyTo,
  },by){
+ // 원장·업무 전체가 필요한 요청은 잠금 전에 읽어 두고, 잠금 안에서는 그 뒤에 붙은 줄만 읽는다(read-ahead.mjs). 검사와 순서는 그대로다.
+ const readers=createReadAhead(this.home),ahead=[];
+ if(replyTo!==undefined||reversible!==undefined&&notProhibited===true&&work!==undefined)ahead.push('readEntries');
+ if(chat!==true&&work===undefined)ahead.push('readWorks');
+ if(ahead.length)readers.readAhead(ahead);
  let created=false;const saved=this.locked(()=>{
   // 슈퍼감독 = 이름 규칙 또는 최신 start 프로필 super. 프로필로만 인정된 요청자는 행에 requestedProfile을 남겨, 뒤에 프로필이 바뀌어도 이력 검사가 깨지지 않게 한다.
   const byName=supervisor(by);
@@ -118,7 +124,7 @@ export class DecisionStore {
   const body=bodyFile===undefined?undefined:loadDecisionBodyFile(bodyFile);
   if(replyTo!==undefined){
    replyTo=required(replyTo,'원 질문 감독');
-   const rows=readLedger(this.home);
+   const rows=readers.readEntries();
    if(rows.some(e=>e?.broken))throw new Error('원장 손상: 원 질문 감독을 확인할 수 없습니다');
    if(!/[\p{L}\p{N}\p{Extended_Pictographic}_]/u.test(replyTo)
      ||!isKnownRole(rows,readActiveHierarchy(rows),replyTo))throw new Error(`알 수 없는 역할: ${replyTo}`);
@@ -133,7 +139,7 @@ export class DecisionStore {
   }
   else if(!chat){
    // 업무 밖 카드의 결정은 막는 업무를 밝혀야 저장한다(2026-10-08 [kyle]: 지침만으로는 --work 누락이 반복돼 감독이 15분마다 깨워졌다).
-   const open=new WorkStore(this.home).list().filter(w=>w.status==='open');
+   const open=readers.readWorks().filter(w=>w.status==='open');
    const candidates=open.some(w=>w.executions.some(x=>x.key===card))?[]:open.filter(w=>c.board&&w.board===c.board).map(w=>w.key);
    if(candidates.length)throw new Error(`업무 연결 필요: 이 카드는 업무의 실행이 아닙니다. 이 결정이 막는 업무를 --work로 적으세요: ${candidates.join(', ')}. 막는 업무가 없으면 --work 없음`);
   }
@@ -163,7 +169,7 @@ export class DecisionStore {
    const refuse=m=>{throw Object.assign(new Error(`--reversible을 받지 않았습니다: ${m}`),{exitCode:2});};
    if(notProhibited!==true)refuse(`--not-prohibited로 이 결정이 금지 목록(${PROHIBITED_SUMMARY})에 닿지 않는다고 밝혀야 합니다`);
    if(!work)refuse('업무가 없는 결정은 보류·관문 거절 기록을 대조할 수 없습니다(--work 필요)');
-   let rows=null;try{rows=readLedger(this.home);if(rows.some(e=>e?.broken))rows=null;}catch{rows=null;}
+   let rows=null;try{rows=readers.readEntries();if(rows.some(e=>e?.broken))rows=null;}catch{rows=null;}
    const held=holdReason(holdBlocks(rows,work));if(held)refuse(held);
    if(gatedDecisionText({question,reason,recommendation,options}))refuse(`금지 목록·관문·정책에 닿을 수 있는 낱말이 있습니다(${WORD_HINT})`);
   }
@@ -278,8 +284,8 @@ export class DecisionStore {
  // 기록은 고치지 않고 취소 사건을 뒤에 쌓는다. 선택지 답과 디코 밖의 답은 지금처럼 취소하지 못한다. 취소하면 그 스레드에 조용한 글을 단다.
  // 결정 전체와 시작 기록은 잠금 밖에서 먼저 읽고, 그 뒤 결정 기록이나 역할 시작이 붙었으면 잠금 안에서 다시 읽는다.
  cancel(id,{revision,reason,via},by){let freeAnswer=false;
-  // 이름만으로 정해지면 프로필은 읽지 않는다.
-  const byProfile=!human(by)&&!supervisor(by);let inLock=false;
+  // 이름만으로 정해지면 프로필은 읽지 않는다. 업무 명령이 닫는 '자동' 명의도 역할이 아니라 프로필이 없다.
+  const byProfile=!human(by)&&!supervisor(by)&&by!==AUTO_BY;let inLock=false;
   const prepared=prepareOutsideLock(this.home,
    ()=>({d:this.get(id),profiles:byProfile?homeSuperProfiles(this.home):null,fresh:inLock}),
    {affects:(rows,context)=>rowsAffect(rows,context,{decisions:true,ignore:['stop']})});
@@ -300,13 +306,16 @@ export class DecisionStore {
  // 완전자율: 답 없는 결정을 추천대로 진행했다는 기록을 덧붙인다. 자격은 proceedEligibility 한 곳에서 검사하고(통과 못 하면 이유를 모두 모아 종료 코드 2, 아무것도 쓰지 않음),
  // 결정은 닫지 않는다: 상태는 그대로 열려 있고 kyle의 늦은 답이 정상 답으로 기록된다. 이미 진행했으면 기록 없이 already를 돌려준다.
  // by는 역할 명의다(사용자 행위자가 아니다). 알림·요약 기록이 실패해도 진행 기록은 남고 경고로 드러낸다.
- proceed(id,{revision},by,{now,expectStartedAt}){let already=false,at=0;const saved=this.locked(()=>{
+ // readers: 명령이 먼저 읽은 읽개. 잠금 안에서는 그 뒤에 붙은 줄만 이어 읽는다(read-ahead.mjs).
+ proceed(id,{revision},by,{now,expectStartedAt,readers=createReadAhead(this.home)}){
+ readers.readAhead(['readEntries']);
+ let already=false,at=0;const saved=this.locked(()=>{
   // 판정은 쓰기 잠금 안에서 다시 읽는다(검수 F3): Autopilot 켜짐 구간·단계·대기 시간·경과 시간·부른 쪽의 권한·업무의 보류 기록을 잠금 안의 원장에서 새로 읽고,
   // 잠금을 기다리는 사이 꺼졌거나 다시 켜졌으면(켜짐 구간 시작이 바뀌었으면) 거절한다. 시계도 잠금 안에서 다시 읽는다.
   const d=this.get(id);
   if(d.proceeded){already=true;return d;}
   at=now();
-  let rows=null;try{rows=readLedger(this.home);if(rows.some(e=>e?.broken))rows=null;}catch{rows=null;}
+  let rows=null;try{rows=readers.readEntries();if(rows.some(e=>e?.broken))rows=null;}catch{rows=null;}
   const ap=rows?autopilotWingmanSnapshot(rows,at):null;
   const reasons=rows?[...proceedEligibility(d,ap,at).reasons]:['원장을 읽지 못해 Autopilot 상태를 확인할 수 없습니다(진행하지 않음)'];
   if(ap?.on&&expectStartedAt!==undefined&&ap.startedAt!==expectStartedAt)reasons.push('명령을 받은 뒤 Autopilot 켜짐 구간이 바뀌었습니다(꺼졌다 다시 켜짐)');
@@ -365,9 +374,10 @@ export function decisionCommand(args,flags,{home,by,notify,now,userNotify,announ
  },by);
  if(cmd==='proceed'){
   // 명령을 받을 때의 켜짐 구간 시작을 기억해 두고, 잠금 안에서 다시 읽은 값과 다르면 거절한다.
-  const first=(now??Date.now)(),rows=readLedger(home);
+  const first=(now??Date.now)(),readers=createReadAhead(home),rows=readers.readEntries();
   if(rows.some(e=>e?.broken))throw new Error('원장 손상: 진행 자격을 확인할 수 없습니다');
-  return s.proceed(key,{revision:flags.revision},by,{now:now??Date.now,expectStartedAt:autopilotWingmanSnapshot(rows,first).startedAt});
+  return s.proceed(key,{revision:flags.revision},by,{now:now??Date.now,readers,
+   expectStartedAt:autopilotWingmanSnapshot(rows,first).startedAt});
  }
  if(cmd==='list')return s.list().filter(d=>!flags.status||d.status===flags.status);
  if(cmd==='show'){const d=s.get(key);return {...d,...decisionBodyContent(home,d)};}

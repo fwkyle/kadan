@@ -2,7 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
-import {appendStream,readStream,storageSnapshot,storageTransaction,assertWritable,SEND_MAIL_ROWS} from './storage.mjs';
+import {appendStream,readStream,storageSnapshot,storageTransaction,transaction,prepareOutsideLock,
+  assertWritable,SEND_MAIL_ROWS} from './storage.mjs';
 import {isMailTransfer,createSeenCompletions,validTask,explicitTaskKey,COMPLETION_KINDS,
   countsForCompletion} from './mail-routing.mjs';
 import {taskIdentity} from './task-identity.mjs';
@@ -292,9 +293,36 @@ export function mailIdExists(db, mailId, before = null) {
   return find.get(JSON.stringify(mailId), ...(before === null ? [] : [before])) !== undefined;
 }
 
+// 완료의 원발령을 찾는 데 쓸 줄: 같은 작업 주소 후보와 확정 인계만 읽는다(countsForCompletion과 같은 줄).
+// 후임 완료는 선임 발령도 함께 확인한다.
+// SQLite의 substr은 널 문자에서 글자를 끊어 뒤의 짧은 ID를 놓친다. 널 문자(JSON 글자 \u0000)가 든 줄은 모두 후보로 넘기고 JS가 가린다.
+// after: 이 저장 번호(rowid) 뒤에 붙은 줄만 본다. 새 줄 수만큼만 읽는다.
+function completionCandidates(db,value,after=null) {
+  const address=value.executionKey || value.taskId,shortId=value.taskId.split('/').at(-1);
+  return db.prepare(`SELECT stream,payload FROM events ${after===null?'WHERE':'NOT INDEXED WHERE rowid>? AND'} (
+    (stream IN ('ledger.jsonl','system/events.jsonl') AND json_extract(payload,'$.kind')='handover' AND json_extract(payload,'$.phase')='transferred')
+    OR (stream IN ('ledger.jsonl','tasks/events.jsonl','mail/events.jsonl')
+      AND json_extract(payload,'$.kind') IN (${COMPLETION_KINDS.map(kind=>`'${kind}'`).join(',')})
+      AND (json_extract(payload,'$.taskId') IN (?,?,?) OR json_extract(payload,'$.executionKey')=?
+        OR substr(json_extract(payload,'$.taskId'),-length(?)-1)='/'||?
+        OR instr(payload,'\\u0000')>0))) ORDER BY stream,seq`)
+    .all(...(after===null?[]:[after]),value.taskId,address,shortId,address,shortId,shortId);
+}
+// 후보 줄은 작업·우편 영역 전체를 훑어 찾으므로 쓰기 잠금을 잡기 전에 찾아 둔다. 원장 줄은 고치거나 지울 수 없어,
+// 그 뒤에 같은 조건의 줄이 붙지 않았으면 잠금 안에서 처음부터 찾은 것과 같다. 붙었으면 잠금 안에서 다시 찾는다.
+// 원장이 10배면 잠금 밖의 찾기가 10배고, 잠금 안은 그 사이 붙은 줄 수에 비례한다.
+function prepareCandidates(entry,home) {
+  if (entry?.kind !== 'done') return null;
+  const value=JSON.parse(JSON.stringify({...entry}));
+  if (!value.role || !validTask(value)) return null;
+  return prepareOutsideLock(home,()=>transaction(home,db=>completionCandidates(db,value),{readOnly:true}),
+    {affects:(rows,{db,version})=>completionCandidates(db,value,version).length>0});
+}
+
 export function appendDomainLedger(entry,home) {
   assertWritable(home);
   fs.mkdirSync(home,{recursive:true,mode:0o700});
+  const candidates=prepareCandidates(entry,home);
   const write = db => {
     // 일반 사건 추가는 heads 세 행만 읽는다. 전체 이력 검증은 read/verify에 둔다.
     const state = {legacy:[],ordered:[]};
@@ -313,16 +341,7 @@ export function appendDomainLedger(entry,home) {
       if (taskSend(value)) value.dispatchId = value.mailId;
     }
     if (value.kind === 'done' && value.role && validTask(value)) {
-      // 같은 작업 주소 후보와 확정 인계만 읽는다(countsForCompletion과 같은 줄). 후임 완료는 선임 발령도 함께 확인한다.
-      // SQLite의 substr은 널 문자에서 글자를 끊어 뒤의 짧은 ID를 놓친다. 널 문자(JSON 글자 \u0000)가 든 줄은 모두 후보로 넘기고 JS가 가린다.
-      const address=value.executionKey || value.taskId,shortId=value.taskId.split('/').at(-1);
-      const rows=db.prepare(`SELECT stream,payload FROM events WHERE
-        (stream IN ('ledger.jsonl','system/events.jsonl') AND json_extract(payload,'$.kind')='handover' AND json_extract(payload,'$.phase')='transferred')
-        OR (stream IN ('ledger.jsonl','tasks/events.jsonl','mail/events.jsonl')
-          AND json_extract(payload,'$.kind') IN (${COMPLETION_KINDS.map(kind=>`'${kind}'`).join(',')})
-          AND (json_extract(payload,'$.taskId') IN (?,?,?) OR json_extract(payload,'$.executionKey')=?
-            OR substr(json_extract(payload,'$.taskId'),-length(?)-1)='/'||?
-            OR instr(payload,'\\u0000')>0)) ORDER BY stream,seq`).all(value.taskId,address,shortId,address,shortId,shortId);
+      const rows=candidates();
       state.legacy=rows.filter(row=>row.stream==='ledger.jsonl').map(row=>JSON.parse(row.payload));
       state.ordered=rows.filter(row=>row.stream!=='ledger.jsonl').map(row=>JSON.parse(row.payload)).sort((a,b)=>a._ledgerOrder-b._ledgerOrder);
     }
