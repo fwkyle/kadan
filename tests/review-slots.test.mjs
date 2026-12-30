@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {slotCommand} from '../src/review-slots.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger, readLedger, readRecoveryLedger} from '../src/ledger.mjs';
-import {startDigest} from '../src/secretary-resume.mjs';
+import {recoveryLockPath, startDigest} from '../src/secretary-resume.mjs';
 import {sessionName} from '../src/cli-basics.mjs';
 
 const env = {...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null'};
@@ -126,7 +126,7 @@ function roleWorld(f, {slots = 2, hours = 12} = {}) {
   const floor = {alive: s => sessions.has(s), pid: s => sessions.get(s) ?? null};
   const of = role => ({role, session: `kadan-${role}`});
   const world = {
-    sessions, extra: {floor, sessionName: role => `kadan-${role}`},
+    home: f.home, sessions, extra: {floor, sessionName: role => `kadan-${role}`},
     digest: role => startDigest(readLedger(f.home).findLast(e => e.kind === 'start' && e.role === role)),
     start(role, pid, extra = {}) {
       sessions.set(`kadan-${role}`, String(pid));
@@ -286,6 +286,119 @@ test('restart로 이어진 임차도 시간 상한을 넘으면 회수한다', a
   assert.equal((await w.slots(later))[0].reclaimable, '1시간 초과');
   const got = await run(f, ['acquire', f.repo], {for: 'card-b', 'no-wait': true}, {...w.extra, ...later});
   assert.deepEqual(got.reclaimed.map(r => r.reason), ['1시간 초과']);
+});
+
+// ---- 재시작·복원 도중과 재시작 실패 뒤 다시 열기(KDN-TODO-1089) ----
+const lockDir = f => path.join(f.home, 'recovery', `role-${startDigest('kadan-r-검수자')}.lock`);
+const hold = f => fs.mkdirSync(lockDir(f), {recursive: true});
+const letGo = f => fs.rmdirSync(lockDir(f));
+async function lent(options = {}, forKey = 'card-a') {
+  const f = fixture(), w = roleWorld(f, {slots: 1, ...options});
+  w.start('r-검수자', 41);
+  await w.acquire(forKey, {role: 'r-검수자'});
+  return {f, w};
+}
+// 재시작이 옛 세션을 끄고 새 세션을 못 만든 상태, 그리고 kadan wake가 같은 대화로 다시 연 상태(reopen.mjs가 남기는 칸).
+const failRestart = (w, more = {}) => w.stop('r-검수자', {restart: true, conversation: 'conv-1',
+  conversationStart: w.digest('r-검수자'), pendingTasks: ['card-a'], ...more});
+const wake = (w, pid = 42, more = {}) => {
+  const stop = readLedger(w.home).findLast(e => e.kind === 'stop');
+  w.start('r-검수자', pid, {reopenOf: w.digest('r-검수자'), reopenStopAt: stop.t, reopenConversation: 'conv-1', ...more});
+};
+
+test('재시작이 잠금을 쥔 동안에는 세션이 없거나 PID가 바뀌어도 회수하지 않고, 풀린 뒤 이어졌으면 그대로 둔다', async () => {
+  const {f, w} = await lent();
+  hold(f);
+  failRestart(w); // 옛 세션이 꺼지고 새 세션은 아직 없다
+  assert.equal('reclaimable' in (await w.slots())[0], false, '세션 없음 구간');
+  await assert.rejects(w.acquire('card-b'), e => e.exitCode === 3);
+  w.sessions.set('kadan-r-검수자', '42'); // 새 세션은 떴고 start 기록은 아직이다
+  assert.equal('reclaimable' in (await w.slots())[0], false, 'start 기록 전 구간');
+  await assert.rejects(w.acquire('card-b'), e => e.exitCode === 3);
+  w.start('r-검수자', 42, {restartOf: w.digest('r-검수자')});
+  letGo(f);
+  assert.equal('reclaimable' in (await w.slots())[0], false, '이어진 세대');
+});
+
+test('잠금이 풀렸는데 세션이 끝내 없으면 회수하고, 다른 역할의 잠금은 막지 않는다', async () => {
+  const {f, w} = await lent();
+  hold(f); failRestart(w); letGo(f);
+  fs.mkdirSync(path.join(f.home, 'recovery', `role-${startDigest('kadan-r-다른이')}.lock`));
+  assert.equal((await w.slots())[0].reclaimable, '세션 없음(kadan-r-검수자)');
+  assert.deepEqual((await w.acquire('card-b')).reclaimed.map(r => r.reason), ['세션 없음(kadan-r-검수자)']);
+});
+
+test('잠금이 남아 있어도 시간 상한은 그대로 적용한다', async () => {
+  const {f, w} = await lent({hours: 1});
+  hold(f); failRestart(w);
+  assert.equal((await w.slots({now: () => Date.now() + 2 * 3600_000}))[0].reclaimable, '1시간 초과');
+});
+
+test('다른 임차 때문에 원장을 읽는 사이 재시작이 끝나 잠금이 풀려도, 그 바퀴에는 회수하지 않는다', async () => {
+  const f = fixture(), w = roleWorld(f, {slots: 2});
+  w.start('r-다른이', 90);
+  await w.acquire('card-z', {role: 'r-다른이'});
+  w.start('r-검수자', 41);
+  await w.acquire('card-a', {role: 'r-검수자'});
+  w.restart('r-다른이', 91); // slot-1이 이 바퀴의 원장 읽기를 일으킨다
+  hold(f); failRestart(w); w.sessions.set('kadan-r-검수자', '42');
+  let reads = 0;
+  w.extra.readGenerations = home => {
+    const rows = readRecoveryLedger(home, ['start', 'stop']);
+    if (++reads === 1) { w.start('r-검수자', 42, {restartOf: w.digest('r-검수자')}); letGo(f); }
+    return rows;
+  };
+  const free = async () => (await w.slots()).map(slot => 'reclaimable' in slot);
+  assert.deepEqual([await free(), reads], [[false, false], 1]);
+  assert.deepEqual(await free(), [false, false], '다음 바퀴');
+});
+
+test('잠금 조회는 recovery 폴더를 만들지 않고, 재시작이 쓰는 잠금과 같은 경로를 본다', async () => {
+  const {f, w} = await lent();
+  w.stop('r-검수자');
+  await w.slots();
+  assert.equal(fs.existsSync(path.join(f.home, 'recovery')), false);
+  const {recoveryLockFile} = await import('../src/lifecycle-tail.mjs');
+  assert.equal(recoveryLockFile(f.home, 'kadan-r-검수자'), lockDir(f));
+  assert.equal(recoveryLockPath(f.home, 'kadan-r-검수자'), lockDir(f));
+});
+
+// 재시작 실패 뒤 wake: 같은 대화이고 임차한 카드가 그 재시작의 미완료 카드일 때만 잇는다(감독 결정 2026-12-30).
+for (const [name, forKey, stopMore] of [
+  ['카드 id', 'card-a', {}],
+  ['저장소/카드 id로 적힌 미완료 카드', 'card-a', {pendingTasks: ['app/card-a']}],
+  ['비교용 자리(-before)', 'card-a-before', {}],
+  ['저장소까지 적은 임차', 'app/card-a', {pendingTasks: ['app/card-a']}],
+  ['미완료 카드 칸 없이 forcedTasks', 'card-a', {pendingTasks: undefined, forcedTasks: ['card-a']}],
+  ['역할 이름으로 빌린 자리', 'r-검수자', {pendingTasks: undefined}],
+]) test(`재시작 실패 뒤 wake로 이은 임차는 회수하지 않는다: ${name}`, async () => {
+  const {w} = await lent({}, forKey);
+  failRestart(w, stopMore);
+  wake(w);
+  assert.equal('reclaimable' in (await w.slots())[0], false);
+  await assert.rejects(w.acquire('card-b'), e => e.exitCode === 3);
+  w.restart('r-검수자', 43);
+  assert.equal('reclaimable' in (await w.slots())[0], false, '그 뒤 restart');
+});
+for (const [name, after, forKey] of [
+  ['일반 stop 뒤 wake', w => { failRestart(w, {restart: undefined}); wake(w); }],
+  ['다른 대화', w => { failRestart(w); wake(w, 42, {reopenConversation: 'conv-2'}); }],
+  ['stop에 대화 번호 없음', w => { failRestart(w, {conversation: undefined}); wake(w, 42, {reopenConversation: undefined}); }],
+  ['다른 카드', w => { failRestart(w, {pendingTasks: ['card-z']}); wake(w); }],
+  ['미완료 카드 없음', w => { failRestart(w, {pendingTasks: undefined}); wake(w); }],
+  ['다른 저장소의 같은 카드 id', w => { failRestart(w, {pendingTasks: ['other/card-a']}); wake(w); }, 'app/card-a'],
+  ['저장소를 적은 임차와 짧은 미완료 카드', w => { failRestart(w); wake(w); }, 'app/card-a'],
+  ['다른 역할 이름으로 빌린 자리', w => { failRestart(w, {pendingTasks: undefined}); wake(w); }, 'r-다른이'],
+  ['reopenOf가 바로 앞 start가 아님', w => { failRestart(w); wake(w, 42, {reopenOf: 'x'}); }],
+  ['다른 stop을 가리키는 reopenStopAt', w => { failRestart(w); wake(w, 42, {reopenStopAt: '2020-01-01T00:00:00.000Z'}); }],
+  ['stop의 대화가 다른 세대의 것', w => { failRestart(w, {conversationStart: 'x'}); wake(w); }],
+  ['재시작 실패 뒤 다시 stop하고 wake', w => { failRestart(w); w.stop('r-검수자', {conversation: 'conv-1'}); wake(w); }],
+  ['재시작 실패 뒤 새 start', w => { failRestart(w); w.start('r-검수자', 42); }],
+]) test(`재시작 실패 뒤에도 이어지지 않은 임차는 회수한다: ${name}`, async () => {
+  const {w} = await lent({}, forKey);
+  after(w);
+  assert.equal((await w.slots())[0].reclaimable, PID_CHANGED);
+  assert.deepEqual((await w.acquire('card-b')).reclaimed.map(r => r.reason), [PID_CHANGED]);
 });
 
 // 세대 원장(start·stop)은 한 바퀴에 많아야 한 번 읽는다(KDN-TODO-1087). 자리 넷을 역할 넷이 하나씩 빌린다.
