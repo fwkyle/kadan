@@ -16,7 +16,7 @@ export const CLAUDE_LIMIT_HEADS = [new RegExp(`^You${APOSTROPHE}ve\\s+hit\\s+you
 // 알림 줄의 머리표(KDN-TODO-1131). Claude Code 2.1.357~358이 알림 줄만 `⏺`에서 `∷`로 바꾸자 멈춤 줄을 모두 놓쳤다.
 // 그래서 기호 목록이 아니라 모양으로 본다: 줄 첫 칸의 글자·숫자가 아닌 기호 하나 + 빈칸 + 아는 문구.
 // - 아는 문구가 바로 뒤에 올 때만 쓴다. 응답·완료 표시(`CLAUDE_RESPONSE_HEADS`)와 선택 창 판독에는 쓰지 않는다.
-// - 첫 칸에서만 받는다. 들여쓴 줄은 우편 미리보기·인용일 수 있다(예전부터 받던 기호의 들여쓰기 허용은 그대로다).
+// - 첫 칸에서만 받는다. 들여쓴 줄은 우편 미리보기·인용일 수 있다(한도 줄에서 예전부터 받던 기호의 들여쓰기 허용은 그대로다).
 // - 뜻이 정해진 기호는 뺀다: ASCII 전부, 응답 `⏺●`, 도구 출력 `⎿`, 오류·경고 `■✕✖×✗⚠ⓘℹ`, 목록 점, 고르는 칸·체크 표시, 회전 표시(별표 꼴),
 //   화살표(되돌이 `↺↻`는 받는다), 표·인용 막대(선·블록 그림), 줄임표, 한중일 문장 부호·전각 글자.
 // - 글꼴 전용 자리와 Node가 아직 모르는 새 유니코드 자리도 받는다. 뒤에 그림·글자 모양 선택자가 붙어도 된다.
@@ -31,20 +31,24 @@ const LEAD_SYMBOL = new RegExp(`^(?:${NOTICE_HEAD}\\s+|\\s*(?:[⏺⎿●✗⚠]\
 // 뜻이 되는 앞 문구만 보고 뒤 안내는 달라도 받는다. 문구 뒤 구분자는 머리표에 따라 다르다:
 // - 응답 머리표는 AI 글과 같은 기호라 점 꼴 구분자(`·` 등)가 있어야 한다(`⏺ Automatic continue stopped 문구를 …`는 설명 글이다).
 // - 알림 머리표는 글자·숫자·따옴표가 아닌 구분자면 되고, 문구에서 줄이 끝나도 된다.
-// `Automatic continue cancelled`·`paused`는 뜻이 달라 받지 않는다.
+// 어느 머리표든 첫 칸이고 문단이 시작하는 자리일 때만 받는다(아래 quotedStop). 들여쓴 줄·접힌 입력 글은 인용이다(KDN-TODO-1139).
+// `Automatic continue cancelled`는 경보만 내는 줄이라 여기 넣지 않는다(아래 CLAUDE_AUTO_CONTINUE_CANCELLED). `paused`는 뜻이 달라 받지 않는다.
 // 실측: `⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue`(2026-11-23).
 // 로그인 줄은 실측 화면을 못 찾아 TODO 원문 `Login reached its time limit · Please run /login`으로 재구성했다.
 export const DOT = "[·•∙⋅‧・|]";
 const NOTICE_END = "\\s*(?:$|[^\\s\\p{L}\\p{M}\\p{N}\"'’‘“”`´)\\]}])";
 const resumeStop = (words, afterDot = "") => {
   const phrase = words.join("\\s+");
-  const asResponse = `\\s*[${CLAUDE_RESPONSE_HEADS}]\\s+${phrase}\\s*${DOT}${afterDot}`;
+  const asResponse = `[${CLAUDE_RESPONSE_HEADS}]\\s+${phrase}\\s*${DOT}${afterDot}`;
   return new RegExp(`^(?:${asResponse}|${NOTICE_HEAD}\\s+${phrase}${NOTICE_END})`, "u");
 };
 export const CLAUDE_AUTO_CONTINUE_STOPPED = resumeStop(["Automatic", "continue", "stopped"]);
 export const CLAUDE_LOGIN_TIMEOUT = resumeStop(["Login", "reached", "its", "time", "limit"], "\\s*Please\\s+run\\s+/login\\b");
 const RESUME_STOP_LINES = [CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT];
 export const isResumeStopLine = (line) => RESUME_STOP_LINES.some((pattern) => pattern.test(String(line ?? "")));
+// 한도 대기 중 Claude Code가 다시 켜져 혼자 이어가지 않는 줄(KDN-TODO-1138, 2026-12-30 실측 `∷ Automatic continue cancelled · Claude Code relaunched
+// during the wait, …`). 경보만 낸다: claudeLimitLine은 이 줄을 주지 않으므로 감시기 자동 재개와 `--nudge`·미리보기의 대상이 아니다.
+export const CLAUDE_AUTO_CONTINUE_CANCELLED = resumeStop(["Automatic", "continue", "cancelled"]);
 
 const CLAUDE_INPUT = /^\s*[❯>]\s*$/u;
 const ANY_COMPOSER = /^\s*[›❯]/u;
@@ -122,6 +126,9 @@ const limitHeadOf = (line) => {
 const EMPTY_PROMPT = /^\s*[❯›>]\s*$/u;
 export const startsParagraph = (lines, at) => at <= 0
   || [RULE_OR_BLANK, TURN_DONE, EMPTY_PROMPT].some((boundary) => boundary.test(lines[at - 1]));
+// lines[at]에서 시작한 line이 멈춤 문구인데 들여썼거나 바로 위에 글이 붙어 있으면 우편 미리보기·접힌 입력 안의 인용이다. 한도 줄에는 쓰지 않는다.
+const quotedStop = (lines, at, line) => (isResumeStopLine(line) || CLAUDE_AUTO_CONTINUE_CANCELLED.test(line))
+  && (/^\s/u.test(lines[at]) || !startsParagraph(lines, at));
 
 // 창이 좁아 Claude가 접은 알림 줄을 한 줄로 잇는다. 이어진 줄은 들여 쓰고 자기 기호가 없다.
 // slash: `/`로 시작하는 줄도 잇는다. 멈춤 줄의 뒤 안내(`… Please run` / `/login`)에는 쓰고, 한도 줄에는 쓰지 않는다(`/upgrade …`는 따로 온 안내 줄이다).
@@ -130,24 +137,34 @@ const CONTINUED_ROW = /^\s+(?![⏺⎿●•✗⚠❯›>])\S/u;
 const SLASH_ROW = /^\s+\//u;
 const MARKED_ROW = new RegExp(`^(?:${NOTICE_HEAD}|\\s*[⏺⎿●✗⚠])\\s`, "u");
 const JOINED_ROWS = 8;
+// 한도 상세 줄은 초기화 시각(`resets 11pm`)이 나오면 끝난다. 그 아래에는 접힌 시간대 표기(`(Asia/Seoul)`·`UTC`)만 잇고 다른 글은 잇지 않는다:
+// 이어 붙인 글의 시각(`다음 일정은 4pm`)을 초기화 시각으로 읽어 다른 배너와 짝짓게 된다(KDN-TODO-1141).
+const RESET_CLOCK = /\b\d{1,2}(?::\d{2})?\s*[ap]m\b/iu;
+const ZONE_ROW = /^\s+(?:\([\w/+-]+\)|[A-Z]{2,5}(?:[+-]\d{1,2}(?::\d{2})?)?)\s*$/u;
+function resetDone(text) {
+  const resets = text.search(/\bresets\s/iu);
+  return resets >= 0 && RESET_CLOCK.test(text.slice(resets));
+}
 export function joinNoticeRows(lines, at, { slash = false } = {}) {
   const continued = (row) => CONTINUED_ROW.test(row) && (slash || !SLASH_ROW.test(row));
   if (!MARKED_ROW.test(lines[at] ?? "")) return null;
-  let end = at;
-  while (end - at < JOINED_ROWS && continued(lines[end + 1] ?? "")) end++;
-  return end === at ? null : { line: lines.slice(at, end + 1).map((row) => row.trim()).join(" "), end };
+  let end = at, line = lines[at].trim();
+  while (end - at < JOINED_ROWS && continued(lines[end + 1] ?? "")) {
+    if (!slash && resetDone(line) && !ZONE_ROW.test(lines[end + 1])) break;
+    line += ` ${lines[++end].trim()}`;
+  }
+  return end === at ? null : { line, end };
 }
 
 // lines[at]에서 시작하는 한도·멈춤 줄. 한 줄로 읽히면 그 줄 그대로, 문구 안에서 접혔으면 이어 붙인 한 줄을 준다.
-function limitHeadAt(lines, at) {
+function limitHeadAt(lines, at, headOf = limitHeadOf) {
   const row = lines[at];
   if (NOTICE_ROW.test(row) && !startsParagraph(lines, at)) return null;
-  const head = limitHeadOf(row);
-  if (head) return { line: row.trim(), head, end: at };
+  const head = headOf(row);
+  if (head) return quotedStop(lines, at, row) ? null : { line: row.trim(), head, end: at };
   const joined = joinNoticeRows(lines, at, { slash: true });
-  // 이어 붙이면 앞 빈칸이 사라진다. 들여쓴 멈춤 줄은 우편 미리보기·인용일 수 있어 잇지 않는다(들여쓴 `⎿` 한도 상세 줄은 잇는다).
-  const quotedStop = joined && /^\s/u.test(row) && isResumeStopLine(joined.line);
-  const wrapped = joined && !quotedStop && limitHeadOf(joined.line);
+  // 이어 붙이면 앞 빈칸이 사라지므로 인용 여부는 원래 줄로 본다(들여쓴 `⎿` 한도 상세 줄은 잇는다).
+  const wrapped = joined && !quotedStop(lines, at, joined.line) && headOf(joined.line);
   return wrapped ? { line: joined.line, head: wrapped, end: joined.end } : null;
 }
 
@@ -158,7 +175,17 @@ function limitHeadAt(lines, at) {
 // 알려진 한계(고치지 않음, 판정은 추천이다): 여러 줄 응답·도구 출력 뒤 빈 줄을 건너 나온 문구(F5), 문구로 시작하는 응답 첫 줄
 // `⏺ You've hit your …`(F7)은 한도로 잘못 보일 수 있다. 실제 표본이 2.1.308 이미지 전사 1장뿐이라 규칙을 더 다듬지 않는다.
 // 반환: {line, head, at} — at은 화면(줄 나눔)에서 그 한도 줄의 번호다.
-export function claudeLimitLine(screen) {
+export const claudeLimitLine = (screen) => lineAboveComposer(screen, limitHeadOf);
+
+// 같은 자리(빈 입력창 바로 위)의 `Automatic continue cancelled` 줄. 경보(currentStopPhrases)만 부른다. 없으면 null.
+// 한도·멈춤 줄도 함께 훑는 까닭은 바로 위의 `⏺ Usage limit reached …` 배너를 AI 응답으로 잘못 보지 않기 위해서다.
+export function claudeCancelledLine(screen) {
+  const found = lineAboveComposer(screen, (line) =>
+    (CLAUDE_AUTO_CONTINUE_CANCELLED.test(line) ? line.replace(LEAD_SYMBOL, "") : limitHeadOf(line)));
+  return found && CLAUDE_AUTO_CONTINUE_CANCELLED.test(found.line) ? found : null;
+}
+
+function lineAboveComposer(screen, headOf) {
   const menu = claudeLimitMenu(screen);
   if (menu) {
     const above = screen.split('\n').slice(0, menu.title);
@@ -169,11 +196,11 @@ export function claudeLimitLine(screen) {
       let at = command - 1;
       while (at >= 0 && (RULE_OR_BLANK.test(above[at]) || TURN_DONE.test(above[at]))) at--;
       const line = above[at];
-      const head = line == null ? null : limitHeadOf(line);
+      const head = line == null || quotedStop(above, at, line) ? null : headOf(line);
       // 실제 메뉴와 정확한 명령이 바로 뒤따른 한도는 앞선 도구 응답의 들여쓰기 문맥과 구분한다.
       return head && !insideFence(above, at) ? { line: line.trim(), head, at } : null;
     }
-    return claudeLimitLine(above.join('\n') + '\n❯');
+    return lineAboveComposer(above.join('\n') + '\n❯', headOf);
   }
   const lines = trimmedLines(screen);
   const composer = lines.findLastIndex((line) => ANY_COMPOSER.test(line));
@@ -185,13 +212,13 @@ export function claudeLimitLine(screen) {
     const line = lines[at];
     if (RULE_OR_BLANK.test(line) || TURN_DONE.test(line) || (at === composer - 1 && isClaudeTitleRule(line))) continue;
     if (FENCE.test(line) || USER_INPUT_LINE.test(line)) return null;
-    const found = limitHeadAt(lines, at);
+    const found = limitHeadAt(lines, at, headOf);
     if (found) {
       // 접힌 줄을 이은 경우에는 그 아래 입력창까지 다른 글이 없어야 한다(들여쓴 `⎿  Running…` 등이 끼면 읽지 않는다).
       const below = found.end === at ? [] : lines.slice(found.end + 1, composer);
       const clear = below.every((row, i) => RULE_OR_BLANK.test(row) || TURN_DONE.test(row)
         || (i === below.length - 1 && isClaudeTitleRule(row)));
-      return !clear || precededByResponse(lines, at) || insideUserInputParagraph(lines, at) || insideFence(lines, at)
+      return !clear || precededByResponse(lines, at, headOf) || insideUserInputParagraph(lines, at) || insideFence(lines, at)
         ? null
         : { line: found.line, head: found.head, at };
     }
@@ -244,9 +271,9 @@ function insideUserInputParagraph(lines, at) {
 // 위로 훑다가 사용자 입력 줄(`❯ 글`)이나 턴 끝 줄(`✻ … for …`)을 만나면 거기서 멈춘다 — 그 앞의 응답은 이전 턴이다(F6).
 // 응답 머리표 줄이 그 자체로 한도 머리말이면(실측 2.1.308: `⏺ Usage limit reached again · continuing automatically …`) 응답 문맥이 아니라
 // 한도 덩어리의 일부로 본다.
-function precededByResponse(lines, at) {
+function precededByResponse(lines, at, headOf) {
   const boundary = (line) => USER_INPUT_LINE.test(line) || TURN_DONE.test(line);
-  const response = (row) => RESPONSE_LINE.test(lines[row]) && !limitHeadAt(lines, row);
+  const response = (row) => RESPONSE_LINE.test(lines[row]) && !limitHeadAt(lines, row, headOf);
   let above = at - 1;
   while (above >= 0 && !RULE_OR_BLANK.test(lines[above])) {
     if (boundary(lines[above])) return false;

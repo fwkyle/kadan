@@ -12,7 +12,10 @@
 // 구조로 판정하는 항목(detect)은 마지막 입력창 주변 덩어리만 본다 — 인용·설명·오래된 스크롤 줄을 멈춤으로 읽지 않는다.
 import { terminal429, USAGE_LIMIT_LINE } from "./watch-rate-limit.mjs";
 import { securityFilterNotice } from "./watch-security-filter.mjs";
-import { claudeLimitLine, claudeLimitFooter, joinNoticeRows, APOSTROPHE, DOT, NOTICE_HEAD, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT } from "./claude-limit-line.mjs";
+import {
+  claudeLimitLine, claudeCancelledLine, claudeLimitFooter, joinNoticeRows, APOSTROPHE, DOT, NOTICE_HEAD,
+  CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_AUTO_CONTINUE_CANCELLED, CLAUDE_LOGIN_TIMEOUT,
+} from "./claude-limit-line.mjs";
 import { CLAUDE_RESPONSE_HEADS, RESPONSE_HEADS } from "./done-marker.mjs";
 import { accountSwitchDialog, genericChoiceDialog } from "./choice-dialog.mjs";
 
@@ -66,16 +69,22 @@ export const STOP_PHRASES = [
   // 자동 계속 멈춤 줄(`claude-auto-continue-stopped`)에는 감시기가 재개 문구를 같은 멈춤당 1회 보낸다(2026-12-07 승인,
   // watch-auto-continue-resume.mjs: 감독·슈퍼감독 화면 포함, 보낸 주기에는 이 경보를 새로 내지 않는다). 보내지 않았거나 다음 주기에도
   // 같은 멈춤이 남으면 이 경보가 그대로 난다. 로그인 시간 초과 줄은 `/login`이 필요해 감시기가 보내지 않는다(경보만).
-  // 아래 `resume` 표시는 경보 안내 줄과 일하는 중 거름에만 쓴다. 자동 재개 대상은 이 표시가 아니라 줄 식 하나로 정한다.
+  // `notice` 표시는 '알림 줄 자리에서만 읽는 줄'이다: 낱말 검사에서 빼고, 아래에 일하는 표시가 있으면 거른다. `resume` 표시는 `--nudge` 안내에만 쓴다.
+  // 자동 재개 대상은 이 표시들이 아니라 줄 식 하나로 정한다.
   // 읽는 자리는 응답 줄(`⏺ …`)이 빈 입력창 바로 위(빈 줄·가로선·턴 끝 줄만 사이에)일 때뿐이다(claudeLimitLine, currentStopPhrases).
   // 일하는 중 거부(WORKER_SIGNATURES)와 감독 화면(SUPERVISOR_ERROR_PATTERN)에는 넣지 않는다: 감독이 이 문구를 인용한 우편·카드를
   // 화면에 띄워도 오류로 읽히지 않고, 도구 timeout 억제(#463)가 꺼지지 않는다.
   { id: "claude-auto-continue-stopped", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
-    pattern: CLAUDE_AUTO_CONTINUE_STOPPED, resume: true,
+    pattern: CLAUDE_AUTO_CONTINUE_STOPPED, notice: true, resume: true,
     sample: "claude `⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue` (tests/claude-resume-stop.test.mjs, 2026-11-23 실측 줄. 2026-12-29 실측은 머리표가 `∷`)" },
   { id: "claude-login-timeout", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
-    pattern: CLAUDE_LOGIN_TIMEOUT, resume: true,
+    pattern: CLAUDE_LOGIN_TIMEOUT, notice: true, resume: true,
     sample: "없음(TODO 원문 `Login reached its time limit · Please run /login`로 재구성, tests/claude-resume-stop.test.mjs)" },
+  // 한도 대기 중 Claude Code가 다시 켜져 자동 계속이 취소된 줄. 풀려도 혼자 이어가지 않아 직속 감독에게 알리기만 한다(KDN-TODO-1138, 2026-12-30 결정).
+  // 감시기 자동 재개와 `--nudge` 대상이 아니라서 경보에 `--nudge` 안내를 붙이지 않는다(`resume` 없음, claudeCancelledLine).
+  { id: "claude-auto-continue-cancelled", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
+    pattern: CLAUDE_AUTO_CONTINUE_CANCELLED, notice: true,
+    sample: "claude `∷ Automatic continue cancelled · Claude Code relaunched during the wait, so the task will not resume on its own …` (2026-12-30 실측 줄, tests/claude-resume-stop.test.mjs)" },
   { id: "sse-timeout", kind: "끊김", action: "alert-supervisor", scope: ["supervisor"],
     pattern: /idle timeout waiting for SSE/iu, sample: "없음" },
   { id: "compact-error", kind: "끊김", action: "alert-supervisor", scope: ["supervisor"],
@@ -110,9 +119,9 @@ export const WORKER_PHRASES = withPattern("worker");
 // 줄 하나씩 읽는 낱말(현재 오류 덩어리의 각 줄, 일하는 중 거부용 넓은 검사). 용량 초과 문장은 여기 없다: 덩어리 전체를 이어 붙여
 // 따로 읽고(capacityStopLine), 넓은 검사에는 넣지 않는다 — 넣으면 문장이 화면 아래에 보이는 동안 시계가 도는 정상 작업이
 // '일하는 중 아님'이 되어 정체 판정 AI가 불린다(2026-11-19 검수).
-// 응답 줄 구조로만 읽는 항목(claude 멈춤 줄 둘, currentStopPhrases의 claudeLimitLine 자리)도 여기 없다: 일하는 중 거부에 넣으면 화면 아래에 보이는 동안
+// 알림 줄 자리에서만 읽는 항목(`notice`: claude 멈춤 줄 셋, currentStopPhrases)도 여기 없다: 일하는 중 거부에 넣으면 화면 아래에 보이는 동안
 // 정상 작업이 정체 경로로 새고, 오류 덩어리 낱말 판정에 넣으면 다른 덩어리가 인용한 문장까지 읽는다.
-export const WORKER_SIGNATURES = new RegExp(sourceOf(WORKER_PHRASES.filter((p) => p.id !== "model-capacity" && !p.resume)), "giu");
+export const WORKER_SIGNATURES = new RegExp(sourceOf(WORKER_PHRASES.filter((p) => p.id !== "model-capacity" && !p.notice)), "giu");
 // 감독 5분 오류 낱말 검사에는 usage-limit을 섞지 않는다: 감독이 하위 작업자 한도 경보 우편이나 인용 문구를 화면에 띄웠을 때
 // SupervisorHealth가 5분 오류로 오탐하지 않게 하기 위함이다. 감독 한도는 화면 끝 구조 판정(currentUsageLimit)으로만 잡는다.
 export const SUPERVISOR_ERROR_PATTERN = new RegExp(
@@ -131,6 +140,9 @@ const CLAUDE_LIMIT_SHAPE = new RegExp(`${HIT_LIMIT}\\s+${DOT}\\s+resets\\s+(?=\\
 // 도구 출력 안의 맨 문구(known-f5)·설명 문장(known-f7)에는 그 안내가 없다.
 const CLAUDE_LIMIT_BARE = new RegExp(`${HIT_LIMIT}\\.?\\s*$`, "u");
 const SLASH_HINT = /^\s+\/[\w-]+\b/u;
+// 좁은 창에서 접힌 안내 줄을 이어 붙인 한 문장: `/usage-credits to finish what you’re working on.`(영어, 마침표는 끝에 하나).
+const HINT_SENTENCE = /^\/[\w-]+(?:\s+or\s+\/[\w-]+)*\s+to\s+(?=\S)[\p{Script=Latin}\d\s,'’‘ʼ-]+\.$/u;
+const HINT_ROWS = 8;
 
 // 또는 바로 위(빈 줄·가로선 건너뜀)가 턴 끝 줄(`✻ Baked for 10s · done …`)이라 턴이 끝난 뒤 처음 나온 시스템 줄일 때.
 // 요약 배너(`⏺ Usage limit reached · continuing automatically at …`)는 한도 줄이 아니라 안내다. claudeLimitLine이 입력창 바로 위의 이 배너를 고르면
@@ -153,6 +165,18 @@ function noticeEndingAt(lines, last) {
   }
   return last >= 0 ? whole(last, lines[last].trim()) : { line: "", at: last };
 }
+// lines[last]에서 끝나는 `/` 안내 줄들(한 줄이거나, 접힌 줄을 이으면 안내 한 문장)을 건너뛴 바로 위 줄 번호. 안내가 아니면 last 그대로.
+function aboveSlashHints(lines, last) {
+  let at = last;
+  while (at >= 0) {
+    let top = at;
+    while (top > 0 && at - top < HINT_ROWS - 1 && /^\s+\S/u.test(lines[top]) && !SLASH_HINT.test(lines[top])) top--;
+    if (!SLASH_HINT.test(lines[top])) break;
+    if (top < at && !HINT_SENTENCE.test(lines.slice(top, at + 1).map((row) => row.trim()).join(" "))) break;
+    at = top - 1;
+  }
+  return at;
+}
 const INDENTED_NOTICE = new RegExp(`^\\s+${NOTICE_HEAD}\\s`, "u");
 function claudeLimitDetail(screen, found) {
   if (!CLAUDE_BANNER.test(found.line)) return found;
@@ -164,9 +188,9 @@ function claudeLimitDetail(screen, found) {
     if (above < 0 || !CLAUDE_BANNER.test(detail.line)) break;
     above = detail.at - 1;
   }
-  // 상세 줄 바로 아래에 붙은 `/` 안내 줄(`     /usage-credits to …`, 여러 줄 가능)만 건너뛴다. 안내 줄 위가 빈 줄·배너·다른 글이면 읽지 않는다.
+  // 상세 줄 바로 아래에 붙은 `/` 안내 줄(`     /usage-credits to …`, 여러 줄·접힌 줄 가능)만 건너뛴다. 안내 줄 위가 빈 줄·배너·다른 글이면 읽지 않는다.
   const hint = above;
-  while (above >= 0 && SLASH_HINT.test(lines[above])) above--;
+  above = aboveSlashHints(lines, above);
   if (above < hint) detail = noticeEndingAt(lines, above);
   const { line } = detail;
   if (!CLAUDE_LIMIT_SHAPE.test(line)) return found;
@@ -426,7 +450,10 @@ export function currentStopPhrases(screen) {
   }
   if (!isResume && !claudeMatched) {
     const footerLimit = claudeLimitFooter(screen);
+    // 활성 한도 바닥글이 보이면 지금의 멈춤은 한도다. 그 위에 남은 취소 줄은 따로 알리지 않는다.
+    const cancelled = footerLimit ? null : claudeCancelledLine(screen);
     if (footerLimit) found.set(lineKey("usage limit reached", footerLimit), footerLimit);
+    if (cancelled) found.set(lineKey(cancelled.head.slice(0, 40), cancelled.line), cancelled.line);
   }
   const agy = agyQuotaLine(screen);
   if (agy) found.set(lineKey("individual quota reached", agy), agy);

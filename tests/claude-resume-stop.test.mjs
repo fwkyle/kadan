@@ -5,7 +5,9 @@ import {assessRoles, screenDisconnects, disconnectKind} from '../src/watch.mjs';
 import {changeDigest} from '../src/watch-roles.mjs';
 import {assessWaitingStops} from '../src/watch-waiting-stop.mjs';
 import {formatAlertBody} from '../src/watch-alert-body.mjs';
-import {STOP_PHRASES, WORKER_PHRASES, SUPERVISOR_ERROR_PATTERN, phraseOfLine, anyStopWordInBottom} from '../src/watch-stop-phrases.mjs';
+import {STOP_PHRASES, WORKER_PHRASES, WORKER_SIGNATURES, SUPERVISOR_ERROR_PATTERN, currentUsageLimit, phraseOfLine, anyStopWordInBottom} from '../src/watch-stop-phrases.mjs';
+import {claudeLimitLine} from '../src/claude-limit-line.mjs';
+import {autoContinueStop} from '../src/watch-auto-continue-resume.mjs';
 import {buildPreview, previewRow} from '../src/claude-refresh.mjs';
 import {runNudge} from '../src/claude-nudge.mjs';
 
@@ -161,17 +163,19 @@ test('표 8행: 새 문구가 위에 있어도 그 아래에 일하는 표시(�
   }
 });
 
+// 가짜 바닥에서 `--nudge`를 한 번 돌린 결과와 보낸 글.
+function run(text) {
+  const w = floorOf(text);
+  const sends = [];
+  w.floor.send = (session, message) => { sends.push({session, message}); return {keyDelivery: 'sent', inputAcceptance: 'unconfirmed'}; };
+  let clock = 0;
+  const results = runNudge({entriesOf: () => w.entries, floor: w.floor, pendingCards: () => [], self: 'me', intervalSec: 2,
+    sleep: ms => { clock += ms; }, now: () => clock, pressKey: () => assert.fail('Escape는 메뉴가 있을 때만'),
+    send: ({floor, session, message}) => floor.send(session, message)});
+  return {results, sends};
+}
+
 test('표 9행: 입력창에 보내지 않은 글자가 있으면 --nudge는 보내지 않고, 빈 입력창이면 한 번만 보내고 화면이 그대로여도 다시 보내지 않는다', () => {
-  const run = text => {
-    const w = floorOf(text);
-    const sends = [];
-    w.floor.send = (session, message) => { sends.push({session, message}); return {keyDelivery: 'sent', inputAcceptance: 'unconfirmed'}; };
-    let clock = 0;
-    const results = runNudge({entriesOf: () => w.entries, floor: w.floor, pendingCards: () => [], self: 'me', intervalSec: 2,
-      sleep: ms => { clock += ms; }, now: () => clock, pressKey: () => assert.fail('Escape는 메뉴가 있을 때만'),
-      send: ({floor, session, message}) => floor.send(session, message)});
-    return {results, sends};
-  };
   for (const [name, text] of Object.entries(STOP_SCREENS)) {
     const typed = text.replace('❯ ', '❯ 이 줄을 설명해 줘');
     const blocked = run(typed);
@@ -204,4 +208,98 @@ test('표 11행: 표에 없는 문구로 waiting 중이면 main과 같다(대기
 test('새 정지 줄은 일하는 중 거부(넓은 검사)에 들어가지 않는다: 화면 아래에 보여도 정체 경로로 새지 않는다', () => {
   for (const text of Object.values(STOP_SCREENS)) assert.equal(anyStopWordInBottom(text), false);
   assert.equal(previewRow({...floorOf(INCIDENT), pendingCards: () => [], session: 'kadan-qa-target', self: 'me', select: 'limit'}).verdict, 'target');
+});
+
+// ---- KDN-TODO-1139: 인용된 `⏺`·`●` 멈춤 문구는 경보도 `--nudge`도 자동 재개도 아니다 ----
+const MAIL_TOP = ['⏺ 대기 중이다.', '', '❯ watch → qa-boss', '', '  [감시sh 12:18] 끊김 kadan-qa-worker'];
+test('우편 미리보기·들여쓴 줄·접힌 입력 안의 멈춤 문구는 경보 0건, --nudge 전송 0건, 자동 재개 없음', () => {
+  const phrases = {
+    stopped: ['Automatic continue stopped · your login changed', ['Automatic continue', 'stopped · your login changed']],
+    login: ['Login reached its time limit · Please run /login', ['Login reached its', 'time limit · Please run /login']],
+  };
+  for (const head of ['⏺', '●']) for (const [name, [line, [first, rest]]] of Object.entries(phrases)) {
+    const quoted = {
+      우편: [...MAIL_TOP, `  ${head} ${line}`, '  할 일: 확인하라.'],
+      우편_접힘: [...MAIL_TOP, `  ${head} ${first}`, `    ${rest}`, '  할 일: 확인하라.'],
+      들여쓴줄: [DONE, '', `  ${head} ${line}`],
+      접힌입력: ['❯ 이 화면을 봐 줘', `${head} ${line}`],
+      접힌입력_접힘: ['❯ 이 화면을 봐 줘', `${head} ${first}`, `  ${rest}`],
+    };
+    for (const [kind, rows] of Object.entries(quoted)) {
+      const text = screen(...rows, '', composer()), label = `${head} ${name} ${kind}`;
+      assert.equal(claudeLimitLine(text), null, label);
+      assert.equal(screenDisconnects(text).size, 0, label);
+      assert.equal(stopAlerts(text).length + waitingAlerts(text).length, 0, label);
+      assert.equal(autoContinueStop(text), null, label);
+      assert.notEqual(previewOf(text).verdict, 'target', label);
+      assert.equal(run(text).sends.length, 0, label);
+    }
+    const real = screen('❯ 계속', '', `${head} ${line}`, '', composer());
+    assert.equal(claudeLimitLine(real)?.line, `${head} ${line}`);
+    assert.equal(stopAlerts(real).length, 1);
+    assert.equal(run(real).sends.length, 1);
+  }
+});
+
+test('한도 줄은 예전처럼 들여쓴 `⎿`·`⚠`·`✗`·`⏺` 머리표로도 읽는다', () => {
+  for (const head of ['⎿ ', '⚠', '✗', '⏺']) {
+    const text = screen('❯ 계속', '', `  ${head} You've hit your session limit · resets 3pm (Asia/Seoul)`, '', composer());
+    assert.ok(claudeLimitLine(text), head);
+    assert.ok(currentUsageLimit(text), head);
+  }
+});
+
+// ---- KDN-TODO-1138: 자동 계속 취소 줄은 경보만 낸다 ----
+// 2026-12-30 실측 줄(뒤 안내는 화면에서 잘려 있었다). 위쪽 줄 순서도 그 화면과 같다.
+const CANCELLED = 'Automatic continue cancelled · Claude Code relaunched during the wait, so the task will not resume on its own when the usage limit resets';
+const RELAUNCHED = head => screen("  ⎿  You've hit your Fable limit · resets 4pm (Asia/Seoul)", '     /usage-credits to finish what you’re working on.', '',
+  `${head} Usage limit reached · set to continue automatically at 4pm`, '', '❯ /model', '  ⎿  Kept model as Fable 5.2', '', `${head} ${CANCELLED}`, '', composer());
+
+test('자동 계속 취소 줄: 작업자·대기중정지 끊김 경보 1건이고 --nudge 안내·전송·자동 재개·미리보기 대상은 없다', () => {
+  for (const head of ['∷', '⏺', '●', '◈']) {
+    const screens = {
+      실측: RELAUNCHED(head),
+      배너아래: screen(TOOL, `${head} Usage limit reached · set to continue automatically at 4pm`, '', `${head} ${CANCELLED}`, '', composer()),
+      접힘: screen('❯ 계속', '', `${head} Automatic continue`, '  cancelled · Claude Code relaunched', '  during the wait', '', composer()),
+      두번: screen('❯ 계속', '', `${head} ${CANCELLED}`, '', `${head} ${CANCELLED}`, '', composer()),
+    };
+    for (const [name, text] of Object.entries(screens)) {
+      const label = `${head} ${name}`, alerts = [...stopAlerts(text), ...waitingAlerts(text)];
+      assert.deepEqual(alerts.map(a => a.kind), ['끊김', '대기중정지'], label);
+      assert.match(formatAlertBody(alerts[0]), /^끊김 kadan-qa-worker \(\S Automatic continue cancelled · /u, label);
+      assert.match(formatAlertBody(alerts[1]), /^대기 표시 중 오류 화면으로 멈춤 kadan-qa-worker .*Automatic continue cancelled/u, label);
+      for (const alert of alerts) assert.doesNotMatch(formatAlertBody(alert), /--nudge|이어감|교대/u, label);
+      assert.equal(claudeLimitLine(text), null, label);
+      assert.equal(autoContinueStop(text), null, label);
+      assert.notEqual(previewOf(text).verdict, 'target', label);
+      assert.equal(run(text).sends.length, 0, label);
+    }
+  }
+});
+
+test('자동 계속 취소 줄: 일하는 중이거나 남의 글이면 경보가 없다', () => {
+  for (const head of ['∷', '⏺', '●']) {
+    const line = `${head} ${CANCELLED}`;
+    const quiet = {
+      running: [line, '', '  ⎿  Running… (12s)'], running_tight: [line, '  ⎿  Running… (12s)'], spinner: [line, '', '✻ Cogitating… (12s · esc to interrupt)'],
+      mail: [...MAIL_TOP, `  ${line}`, '  할 일: 확인하라.'], indented: [`  ${line}`], wrapped_input: ['❯ 이 화면을 봐 줘', line],
+      tool_output: ['⏺ Bash(tail screen.log)', `  ⎿  ${line}`], fenced: ['⏺ 예:', '', '```', line, '```'],
+      later_response: [line, '', '⏺ 이어서 했다.'], prose: [`⏺ 화면에 "${CANCELLED}" 줄이 있었다.`],
+    };
+    for (const [name, rows] of Object.entries(quiet)) {
+      const text = screen(...rows, '', composer());
+      assert.equal(stopAlerts(text).length + waitingAlerts(text).length, 0, `${head} ${name}`);
+      assert.equal(run(text).sends.length, 0, `${head} ${name}`);
+    }
+  }
+});
+
+test('자동 계속 취소 줄: 감독 오류 낱말·일하는 중 거부에 들어가지 않고, 활성 한도 바닥글이 같이 보이면 예전처럼 한도 1건이다', () => {
+  const text = RELAUNCHED('∷'), entry = STOP_PHRASES.find(p => p.id === 'claude-auto-continue-cancelled');
+  assert.deepEqual([entry.kind, entry.action, entry.scope, entry.resume], ['끊김', 'alert-supervisor', ['worker'], undefined]);
+  assert.equal(SUPERVISOR_ERROR_PATTERN.test(text), false);
+  assert.equal(new RegExp(WORKER_SIGNATURES.source, 'iu').test(`∷ ${CANCELLED}`), false);
+  assert.equal(anyStopWordInBottom(text), false);
+  const active = ['❯ 계속', '', `∷ ${CANCELLED}`, '', RULE, '❯ ', RULE, '  ⚠ Usage limit reached · limit resets 4pm', '  Continuing automatically at 4pm · Esc to cancel'].join('\n');
+  assert.deepEqual([...screenDisconnects(active).values()], ['⚠ Usage limit reached · limit resets 4pm']);
 });
