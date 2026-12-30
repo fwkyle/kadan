@@ -13,6 +13,8 @@ const readUrl = (repoPath, timeoutMs) => new Promise((resolve, reject) => {
     if (error) reject(error); else resolve(stdout);
   });
   const timer = setTimeout(() => child.kill(), timeoutMs);
+  // 신호로 끝났는데 git이 띄운 자식이 출력을 쥐고 있으면, 그 자식까지 기다리지 않는다.
+  child.on('exit', (code, signal) => { if (signal) { child.stdout.destroy(); child.stderr.destroy(); } });
 });
 // 주소 다듬기는 gitOriginGithub와 같다. 머지 관문이 쓰는 그 파일은 건드리지 않고, 둘이 같은지는 시험이 본다.
 const toGithub = url =>

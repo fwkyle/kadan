@@ -91,7 +91,11 @@ test('겹친 조회는 도는 읽기를 나눠 쓰고, 끝난 뒤와 경로가 �
   assert.equal(await a, first); assert.equal(await b, first);
   await assert.rejects(c, /실패/);
   void origins(['/a', '/c']);
-  assert.equal(reads.length, 3, '끝난 값도 실패도 붙들지 않는다');
+  assert.equal(reads.length, 3, '실패를 붙들지 않는다');
+  const d = origins(['/d']);
+  reads[3].resolve(first); await d;
+  void origins(['/d']);
+  assert.equal(reads.length, 5, '끝난 값을 붙들지 않는다');
 });
 
 test('서버가 제한 시간보다 오래 막혀도 그 사이 끝난 git의 값을 잃지 않는다', async () => {
@@ -112,10 +116,13 @@ test('서버가 제한 시간보다 오래 막혀도 그 사이 끝난 git의 �
 });
 
 test('끝나지 않는 git은 제한 시간에 끊고 그 저장소만 비운다', async () => {
-  await withGit(['case "$2" in */hang) exec sleep 20;; esac', 'echo https://github.com/acme/app.git'], async root => {
-    const started = Date.now(), hang = path.join(root, 'hang'), app = path.join(root, 'app');
-    const found = await readGitOrigins([hang, app], {timeoutMs: 1000});
-    assert.deepEqual([found.get(hang), found.get(app)], [null, 'acme/app']);
+  // child는 git이 띄운 자식이 출력을 쥔 채 멈춘 경우다.
+  const script = ['case "$2" in */hang) exec sleep 20;; */child) sleep 20;; esac',
+    'echo https://github.com/acme/app.git'];
+  await withGit(script, async root => {
+    const started = Date.now(), paths = ['hang', 'child', 'app'].map(name => path.join(root, name));
+    const found = await readGitOrigins(paths, {timeoutMs: 1000});
+    assert.deepEqual(paths.map(p => found.get(p)), [null, null, 'acme/app']);
     assert.ok(Date.now() - started < 15_000, '제한 시간이 듣지 않는다');
   });
 });
