@@ -15,6 +15,20 @@ import {stopChild} from './helpers/child-cleanup.mjs';
 import {probeDuring, startWall} from './helpers/wall-probe.mjs';
 
 const urlOf = query => new URL('http://local/api/dashboard/mail?' + (query ?? ''));
+// 본문을 읽는 순간 DB 묶음이 열려 있었는지 적어 두고, 조회가 끝난 뒤 단언한다. 읽기 함수 안에서 단언하면
+// 제품의 bodyOf·readMailBody가 그 예외를 삼켜 시험이 통과해 버린다(KDN-TODO-571).
+function bodyReads() {
+  const databases = new Set(), reads = [];
+  return {databases,
+    record:file => reads.push({file:path.basename(String(file)),
+      open:[...databases].filter(db => db.isOpen).map(db => db.isTransaction)}),
+    check:label => {
+      assert.ok(databases.size > 0, `${label}: 지켜본 DB 연결이 없다`);
+      for (const db of databases) assert.equal(typeof db.isOpen, 'boolean', label);
+      assert.ok(reads.length > 0, `${label}: 본문을 읽지 않았다`);
+      assert.deepEqual(reads.filter(read => read.open.some(state => state !== false)), [], `${label} 때 열린 DB snapshot`);
+    }};
+}
 const content = value => Object.fromEntries(Object.entries(value)
   .filter(([key]) => !['collectedAt', 'runtime', 'cursorReset', 'nextCursor', 'previousCursor'].includes(key)));
 function fixture() {
@@ -226,14 +240,10 @@ test('F03 손댄 커서는 400이고 조회 세대·조건이 바뀌면 첫 쪽�
 
 test('본문 검색은 DB 밖에서 읽으며 커서 왕복과 빈 검색·숫자 마지막 쪽도 같다', async () => {
   const f = fixture();await f.read(urlOf());
-  const original = fs.readFileSync, prepare = DatabaseSync.prototype.prepare, databases = new Set();
-  DatabaseSync.prototype.prepare = function(sql) {
-    assert.equal(typeof this.isOpen, 'boolean');databases.add(this);return prepare.call(this, sql);
-  };
+  const original = fs.readFileSync, prepare = DatabaseSync.prototype.prepare, seen = bodyReads();
+  DatabaseSync.prototype.prepare = function(sql) {seen.databases.add(this);return prepare.call(this, sql);};
   fs.readFileSync = function(file, ...rest) {
-    if (String(file).endsWith('/mail/body-a.txt')) {
-      for (const db of databases) if (db.isOpen) assert.equal(db.isTransaction, false, '본문 검색 때 열린 DB snapshot');
-    }
+    if (String(file).endsWith('/mail/body-a.txt')) seen.record(file);
     return original.call(this, file, ...rest);
   };
   try {
@@ -244,6 +254,7 @@ test('본문 검색은 DB 밖에서 읽으며 커서 왕복과 빈 검색·숫�
     assert.equal((await f.read(urlOf('mailQ=not-found-anywhere'))).total, 0);
     assert.ok((await f.read(urlOf('mailQ=beta'))).total > 0);
   } finally {fs.readFileSync = original;DatabaseSync.prototype.prepare = prepare;}
+  seen.check('본문 검색');
 });
 
 test('본문 단건·본문 없음·없는 주소와 HTTP 출처/방법/304 경계가 같다', async () => {
@@ -516,24 +527,22 @@ test('종류 거름 단계는 본문을 열지 않고 한 쪽만 해석하며 �
   try {
     await f.read(urlOf('mailKind=report'));
     const parse = JSON.parse, read = fs.readFileSync, prepare = DatabaseSync.prototype.prepare;
-    const databases = new Set(), opened = [];
+    const seen = bodyReads(), opened = [];
     let decoded = 0;
     // 특정 mailId 접두가 아니라 모든 send 원문 해석을 센다(UUID 자동 결과 통지 포함).
     JSON.parse = function(value, ...rest) {
       if (typeof value === 'string' && /"kind":"send"/.test(value)) decoded++;
       return parse(value, ...rest);
     };
-    DatabaseSync.prototype.prepare = function(sql) {databases.add(this);return prepare.call(this, sql);};
+    DatabaseSync.prototype.prepare = function(sql) {seen.databases.add(this);return prepare.call(this, sql);};
     fs.readFileSync = function(file, ...rest) {
-      if (String(file).includes('/mail/')) {
-        opened.push(path.basename(String(file)));
-        for (const db of databases) if (db.isOpen) assert.equal(db.isTransaction, false, '미리보기 때 열린 DB snapshot');
-      }
+      if (String(file).includes('/mail/')) {opened.push(path.basename(String(file)));seen.record(file);}
       return read.call(this, file, ...rest);
     };
     let page;
     try {page = await f.read(urlOf('mailKind=report'));}
     finally {JSON.parse = parse;fs.readFileSync = read;DatabaseSync.prototype.prepare = prepare;}
+    seen.check('미리보기');
     assert.equal(page.items.length, 50);
     assert.equal(page.total, Array.from({length:140}, (_, i) => kindOf(i)).filter(k => k === 'report').length + 1);
     // 거름에서 빠진 편지 본문은 0회. 선택 쪽의 미리보기 없는 자동 결과 통지 1통만 DB를 닫은 뒤 연다.
@@ -548,16 +557,12 @@ test('종류 거름 단계는 본문을 열지 않고 한 쪽만 해석하며 �
 
 test('종류·사람 별칭과 본문 검색을 함께 써도 본문 파일은 DB snapshot 밖에서 읽는다', async () => {
   const f = kindFixture();
-  const original = fs.readFileSync, prepare = DatabaseSync.prototype.prepare, databases = new Set();
-  let bodies = 0;
+  const original = fs.readFileSync, prepare = DatabaseSync.prototype.prepare, seen = bodyReads();
   try {
     await f.read(urlOf());
-    DatabaseSync.prototype.prepare = function(sql) {databases.add(this);return prepare.call(this, sql);};
+    DatabaseSync.prototype.prepare = function(sql) {seen.databases.add(this);return prepare.call(this, sql);};
     fs.readFileSync = function(file, ...rest) {
-      if (String(file).endsWith('/mail/body-a.txt')) {
-        bodies++;
-        for (const db of databases) if (db.isOpen) assert.equal(db.isTransaction, false, '본문 검색 때 열린 DB snapshot');
-      }
+      if (String(file).endsWith('/mail/body-a.txt')) seen.record(file);
       return original.call(this, file, ...rest);
     };
     for (const query of ['mailKind=report&mailQ=beta', 'mailRole=@user&mailQ=beta',
@@ -565,7 +570,7 @@ test('종류·사람 별칭과 본문 검색을 함께 써도 본문 파일은 D
       assert.ok((await f.read(urlOf(query))).total > 0, query);
     }
   } finally {fs.readFileSync = original;DatabaseSync.prototype.prepare = prepare;f.restore();}
-  assert.ok(bodies > 0);
+  seen.check('종류·별칭 본문 검색');
 });
 
 test('실물 HTTP 우편 목록이 mailKind·종류 거름·사람 별칭을 싣는다(운영 8790 아님)', async () => {

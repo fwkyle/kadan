@@ -343,8 +343,9 @@ export function idleOwnText(alert) {
   const shown = why.slice(0, BODY_ITEMS);
   const names = shown.map(w => `${w.id} (${w.reason}${w.questions?.length ? ` ${w.questions.map(q => `${q.mailId} ← ${q.asker ?? "질문자 미상"}`).join(", ")}` : ""})`);
   const rest = (alert.openCards ?? why.length) - shown.length;
-  const closes = shown.flatMap(w => w.questions ?? [])
-    .map(q => `kadan send ${q.asker ?? "<질문자>"} --reply-to ${q.mailId} --reply-final '답'`);
+  // 같은 질문이 업무 항목과 동료 요청 항목에 함께 걸릴 수 있다. (질문자, 우편ID)가 같으면 명령도 같으므로 한 번만 적는다.
+  const closes = [...new Set(shown.flatMap(w => w.questions ?? [])
+    .map(q => `kadan send ${q.asker ?? "<질문자>"} --reply-to ${q.mailId} --reply-final '답'`))];
   const hint = closes.length ? ` 답했으면 질문마다 닫는다: ${closes.join(" ; ")}` : "";
   return `본인 차례: ${names.join(", ")}${rest > 0 ? ` 외 ${rest}건` : ""}.${hint}`;
 }

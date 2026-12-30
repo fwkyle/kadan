@@ -1,5 +1,6 @@
 import {taskIdentity,taskEventKey} from './task-identity.mjs';
 import {movedOnReasons} from './execution-moved-on.mjs';
+import {ownerGenerations} from './owner-generation.mjs';
 import {buildRallies} from './rallies.mjs';
 import { workEntries, effectiveCardRole, cardHandovers } from './handover-state.mjs';
 import {isEnded} from './status-labels.mjs';
@@ -18,8 +19,11 @@ export const effortOfCmd=cmd=>typeof cmd==='string'?(cmd.match(/model_reasoning_
 export function reportedActivity(card,own,{now=Date.now(),alive=true}={}) {
   const activityAt=Date.parse(card.activityAt);
   if(!['running','waiting'].includes(card.activity)||!Number.isFinite(activityAt)||now<activityAt)return null;
-  return own.some(r=>r.role===card.activityRole&&r.role===card.role&&r.state==='unconfirmed'&&(!alive||r.sessionState==='alive')&&activityAt>=(Date.parse(r.sentAt)||0))?card.activity:null;
+  return own.some(r=>r.role===card.activityRole&&r.role===card.role&&r.state==='unconfirmed'&&(!alive||r.sessionState==='alive')&&activityAt>=reportFloor(r))?card.activity:null;
 }
+// 보고를 인정하기 시작하는 시각: 마지막 발령. 착수한 뒤 온 보충 글(startReportAt)은 발령 시각을 뒤로 밀지만 착수는 그대로라
+// 그 보고 시각부터 인정한다(시작 보고 누락 판정 watch-start-report.mjs와 같은 기준. 진행 보고 human-brief.mjs도 이 값을 쓴다).
+export function reportFloor(r){const at=Date.parse(r.sentAt)||0,known=Date.parse(r.startReportAt);return known<=at?known:at;}
 
 // 살아 있는 세션 집합(kadan-<역할>)으로 buildCardCenter의 tree를 만든다. liveSessions가 null이면 생존을 모르는 것이라 tree도 비운다.
 export function liveSessionTree(cards,liveSessions) {
@@ -43,10 +47,17 @@ function changedAfterDone(facts,run,doneAt) {
   const changedAt=inherited?change.before:facts.changedAt;
   return changedAt!==null&&changedAt>doneAt;
 }
+// 착수한 실행에 온 보충 글이면 그 앞의 명시 발령 시각(explicit)을 이어 싣는다. 순서 판단(execution-moved-on.mjs)만 쓴다.
+// sentAt은 지금처럼 마지막 전달 시각이다. 표시가 없는 발령(명시 재발령)과 끝난 실행에 온 발령은 새 기준이라 싣지 않는다.
+const supplementOf=(old,e)=>e.startReportAt===undefined?{}:{startReportAt:e.startReportAt,...(old?.state==='unconfirmed'
+  ?{explicit:old.explicit??{sentAt:old.sentAt,...(Object.hasOwn(old,'ownedAt')?{ownedAt:old.ownedAt}:{})}}:{})};
 
 // 카드 한 장과 그 카드에 대한 여러 역할의 실행을 분리한다.
+// generationsOf: 역할 이름의 세대 판정({isPreviousAt})을 주는 함수. 넘어간 실행 표시가 필요할 때만 부른다. entries에 시작·종료 기록이
+// 없는 곳(감시 손잡이로 카드 사건만 읽은 곳)은 따로 넘긴다.
 // identityCards: 짧은 ID 충돌 판정에 쓰는 주소표 카드. 일부 카드(cards)만 읽어 넘겨도 전체 카드 목록을 주면 해석이 달라지지 않는다.
-export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.now(),identityCards=cards}) {
+export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.now(),identityCards=cards,generationsOf=null}) {
+  const ledger=entries; // 세대 계산은 받은 배열마다 한 번만 하고 기억한다(아래 해석한 배열은 부를 때마다 새것이다)
   if(entries.some(e=>e?.broken))throw new Error('원장 손상: 카드 실행 상태 모름');
   const identity=taskIdentity(identityCards);
   entries=identity.project(entries);
@@ -64,7 +75,7 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     if(!['send','done'].includes(e.kind)||!e.role)continue;
     const key=`${e.role}\0${taskEventKey(e)}`;
     const old=runs.get(key),inheritedAt=inheritedAtOf(old,e);
-    if(e.kind==='send')runs.set(key,{...(inheritedAt?{inheritedAt}:{}),role:e.role,taskId:e.taskId,by:e.by??'모름',sentAt:e.t,firstSentAt:firstSentAtOf(old,e),...(Object.hasOwn(e,'ownedAt')?{ownedAt:e.ownedAt,inheritedFrom:e.inheritedFrom}:{}),at:e.t,state:'unconfirmed',board:e.board??null,executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
+    if(e.kind==='send')runs.set(key,{...(inheritedAt?{inheritedAt}:{}),role:e.role,taskId:e.taskId,by:e.by??'모름',sentAt:e.t,firstSentAt:firstSentAtOf(old,e),...(Object.hasOwn(e,'ownedAt')?{ownedAt:e.ownedAt,inheritedFrom:e.inheritedFrom}:{}),...supplementOf(old,e),at:e.t,state:'unconfirmed',board:e.board??null,executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
     else runs.set(key,{...old,role:e.role,taskId:e.taskId,at:e.t,state:e.result==='ok'?'done':'failed',result:e.result,doneBy:e.by??'모름',executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
   }
   // 역할별 지금(끈 역할은 마지막) 세대를 띄운 기록의 실행기·모델. 다시 친 start는 그 세대의 모델을 지키고,
@@ -116,7 +127,7 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     const answer=facts.answer;
     return {...card,board,runs:own,displayState:state,ambiguous:connectionErrors.length>0,connectionErrors,pendingQuestion:!!question&&(!answer||question.revision>answer.revision)};
   });
-  const moved=movedOnReasons(result);
+  const moved=movedOnReasons(result,generationsOf??(()=>ownerGenerations(ledger)));
   for(const c of result)if(moved.has(c.key))c.movedOn=moved.get(c.key);
   const order=['running','waiting','unconfirmed','orphaned','failed','ready','assigned','draft','hold','done','cancelled','superseded','archived'];
   result.sort((a,b)=>order.indexOf(a.displayState)-order.indexOf(b.displayState)||(Date.parse(b.at)-Date.parse(a.at))||a.key.localeCompare(b.key));

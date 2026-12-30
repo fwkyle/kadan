@@ -216,7 +216,10 @@ function world(t, tag) {
   for (const d of [home, work, bin]) fs.mkdirSync(d);
   const socket = `kat${process.pid}${tag}`;
   const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux',
-    KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off', KADAN_ALT_CHECK_MS: '0', KADAN_TRUST_INTERVAL_MS: '200'};
+    KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off', KADAN_ALT_CHECK_MS: '0',
+    // 간격만 줄이면 창을 기다리는 시간이 제품의 5초(10회×500ms)에서 2초로 준다. 바쁜 기계에서는 가짜 claude가 그 안에 화면을 못 그려
+    // 신뢰 창을 못 본 것으로 끝났다. 창이 보이면 바로 끝나는 확인이라 횟수를 늘려도 정상 때 시간은 같다.
+    KADAN_TRUST_INTERVAL_MS: '200', KADAN_TRUST_TRIES: '150'};
   for (const name of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'TMUX', 'TMUX_PANE']) delete env[name];
   const tmux = (...args) => spawnSync('tmux', ['-u', '-L', socket, ...args], {encoding: 'utf8'});
   t.after(() => { tmux('kill-server'); });

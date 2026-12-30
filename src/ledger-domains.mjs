@@ -54,6 +54,22 @@ export function dispatchFor(send) {
     kind:'dispatch',mailId:send.mailId,dispatchId:send.mailId,_ledgerOrder:send._ledgerOrder};
 }
 
+// 원장 일부만 읽은 곳(readRoleLedger)이 names(역할 이름들) 앞 발령의 짝만 확인한다. 우편(send)과 발령(dispatch)이 같은 순번에
+// 하나씩 있고 내용이 같아야 한다. 하나라도 어긋나면 전체 검증과 같은 오류로 멈춘다.
+export function assertDispatchPairs(rows, names) {
+  const pairs = new Map();
+  for (const row of rows) {
+    if (!names.includes(row.role) || !(row.kind === 'dispatch' || taskSend(row))) continue;
+    pairs.set(row._ledgerOrder, [...(pairs.get(row._ledgerOrder) ?? []), row]);
+  }
+  for (const pair of pairs.values()) {
+    const send = pair.find(row => row.kind === 'send'), dispatch = pair.find(row => row.kind === 'dispatch');
+    if (pair.length !== 2 || !send || !dispatch
+      || JSON.stringify(dispatchFor(send)) !== JSON.stringify(dispatchFor({...dispatch,kind:'send'})))
+      throw new Error('도메인 원장 send/dispatch 연결 손상');
+  }
+}
+
 // 검증 상태를 들고 있다가 새 사건 묶음(add)만 이어서 검증한다. 전체 읽기는 한 번의 add이고, 증분 읽기는 커서 뒤 묶음마다 add한다.
 // add가 예외를 던지면 이 검증기는 중간 상태이므로 버려야 한다(재사용 금지).
 export function createDomainValidator(legacy = [], saved = null) {

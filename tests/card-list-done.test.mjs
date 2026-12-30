@@ -328,6 +328,31 @@ for (const last of [B, C]) for (const how of ['일반 메모', '자동 메모'])
   });
 }
 
+// 후임에게 온 보충 글(startReportAt)은 순서 판단용 명시 발령(explicit)을 싣고, 완료 판정용 인계 시각(inheritedAt)은 그대로 이어진다.
+for (const reported of [true, false]) {
+  test(`후임이 보충 글을 받고 끝낸 카드도 메모와 재배정을 가른다${reported ? '' : ' (후임이 카드에 저장한 적 없음)'}`, async () => {
+    const f = fixture(), key = f.add();
+    const logged = async step => { await step; return readLedger(f.home).at(-1); };
+    const first = await logged(f.send(key)), swap = await logged(f.handover(key));
+    if (reported) report(f, key, B);
+    const startReportAt = reported ? f.store.get(key).activityAt : swap.t;
+    const extra = () => f.log({kind: 'send', role: B, session: `kadan-${B}`, by: '감독', startReportAt,
+      taskId: key.split('/')[1], executionKey: key});
+    await extra();
+    const last = await logged(extra());
+    const [run] = buildCardCenter({cards: f.store.list(), entries: readLedger(f.home), tree: [],
+      runtimeKnown: false}).cards[0].runs;
+    assert.deepEqual([run.sentAt, run.startReportAt, run.inheritedAt, run.explicit],
+      [last.t, startReportAt, swap.t, {sentAt: first.t, ownedAt: swap.t}]);
+    await f.done(key, B);
+    const at = f.doneAt();
+    await memo(f, key);
+    assertDone(f, key, at, B, '메모');
+    await f.update(key, {role: A});
+    assertOpen(f, key, 'assigned', A, '그 뒤 진짜 재배정');
+  });
+}
+
 for (const role of [A, B]) test(`가운데 후임에게 추가 발령한 뒤 또 인계한 실행도 되돌림과 메모를 가른다: ${role}`, async () => {
   const f = fixture(), key = f.add();
   await f.send(key); await f.handover(key); await f.send(key, B); await f.handover(key, B, C); await f.done(key, C);
