@@ -16,6 +16,9 @@ import {appendLedger, readLedger, saveMailBody} from '../src/ledger.mjs';
 import {guardedSend, confirmDone} from '../src/cli.mjs';
 import {inferDispatchTask, startReportBefore} from '../src/work-mail.mjs';
 import {assessMissingStartReports} from '../src/watch-start-report.mjs';
+import {createSendSnapshot} from '../src/send-snapshot.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {watchScopeFacts} from '../src/watch-scope-facts.mjs';
 
 const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const boss = 'test-super', worker = 'test-worker';
@@ -29,8 +32,8 @@ function fixture() {
     appendLedger({kind: 'start', role, session: `kadan-${role}`, floor: 'tmux', panePid: pid, cmd: 'codex --model test-model'}, home);
   }
   const cards = new CardStore(home), works = new WorkStore(home);
-  const send = ({role = worker, taskId, message = '지시', mailContext = {}, transmit = fn => fn(), roleProfile = 'worker', raw = false, startReportAt}) =>
-    guardedSend({floor: {...floor, send: (n, m) => transmit(() => floor.send(n, m))}, role, session: `kadan-${role}`, message, taskId, startReportAt,
+  const send = ({role = worker, taskId, message = '지시', mailContext = {}, transmit = fn => fn(), roleProfile = 'worker', raw = false, startReportAt, snapshot}) =>
+    guardedSend({floor: {...floor, send: (n, m) => transmit(() => floor.send(n, m))}, role, session: `kadan-${role}`, message, taskId, startReportAt, snapshot,
       raw, roleProfile, recordedPid: pids[role], env: {KADAN_HOME: home, KADAN_ROLE: boss}, readEntries: () => readLedger(home),
       record: e => appendLedger(e, home), saveBody: (d, b) => saveMailBody(d, b, home), mailContext});
   const done = (taskId, result = 'ok', role = worker) => confirmDone({entries: readLedger(home), role, taskId, result,
@@ -166,9 +169,9 @@ function supplement(f, role = worker) {
   return startReportAt;
 }
 const GRACE = 5 * 60_000;
-function startAlerts(f, role = worker) {
+function startAlerts(f, entries = readLedger(f.home), role = worker) {
   const seen = new Map([[`kadan-${role}`, {alive: true, pid: '1', expectedPid: '1', digest: 'x', screen: '멈춘 화면'}]]);
-  return assessMissingStartReports(f.cards.list(), readLedger(f.home), seen, Date.now() + GRACE + 60_000, GRACE).length;
+  return assessMissingStartReports(f.cards.list(), entries, seen, Date.now() + GRACE + 60_000, GRACE).length;
 }
 const report = (f, activity = 'running', role = worker) => f.cards.update('test/c', {activity},
   {revision: f.cards.get('test/c').revision, note: '진행', noteKind: 'progress', by: role});
@@ -220,6 +223,33 @@ test('319: 착수 뒤 새 세대로 다시 뜬 역할, 다시 배정·새 라운
     assert.equal(startAlerts(f), 1, name);
   }
 });
+
+// 보충 글을 준비한 뒤(착수 시각 계산 끝) 저장하기 전에 다시 맡기는 일이 끼는 순서. between은 화면에 붙이는 동안 돈다.
+const INTERRUPTS = {
+  '명시 재발령': f => f.send({taskId: 'c'}),
+  '새 라운드': f => f.cards.update('test/c', {rallyRound: '2'}, {revision: f.cards.get('test/c').revision, note: '새 라운드'}),
+  '다시 배정': f => { for (const status of ['hold', 'assigned']) f.cards.update('test/c', {status}, {revision: f.cards.get('test/c').revision, note: '다시 배정'}); },
+};
+for (const [name, interrupt] of [...Object.entries(INTERRUPTS), ['끼어든 일 없음', () => {}]]) {
+  test(`319: 보충 글을 준비하는 사이 끼어든 일(${name})을 저장할 때 다시 확인한다 — 두 읽기 길`, () => {
+    for (const withSnapshot of [true, false]) {
+      const f = fixture(); f.assign('c'); f.send({taskId: 'c'}); tick();
+      report(f); tick();
+      const snapshot = withSnapshot ? createSendSnapshot(f.home) : undefined;
+      const startReportAt = startReportBefore(f.home, {executionKey: 'test/c', role: worker, taskId: 'c', entries: snapshot?.entries, snapshot});
+      assert.ok(startReportAt);
+      f.send({taskId: 'c', startReportAt, snapshot, message: '보충', mailContext: {executionKey: 'test/c'},
+        transmit: fn => { interrupt(f); tick(); return fn(); }});
+      tick();
+      const kept = name === '끼어든 일 없음', last = readLedger(f.home).at(-1), cards = f.cards.list();
+      assert.equal(last.startReportAt, kept ? startReportAt : undefined, `${name} snapshot=${withSnapshot}`);
+      const reader = createWatchMailReader(f.home, null, {readCards: () => cards, readWorks: () => [], readRoles: () => []});
+      const facts = reader.project(reader.readEntries(), cards);
+      assert.ok(watchScopeFacts(facts, cards), '저장된 사실로 읽는 길');
+      assert.deepEqual([startAlerts(f, facts), startAlerts(f)], kept ? [0, 0] : [1, 1], name);
+    }
+  });
+}
 
 test('CLI: 완료 확정 뒤 send·dispatch --task는 거절되고, send --execution은 연결 우편으로 전달된다', {skip: spawnSync('tmux', ['-V']).status !== 0}, () => {
   const f = fixture(), role = 'cli-worker', socket = `redispatch-${process.pid}-${path.basename(f.home).slice(-6)}`;

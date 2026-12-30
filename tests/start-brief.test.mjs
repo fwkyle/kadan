@@ -320,7 +320,7 @@ test('KDN-TODO-557: 보류 안내는 부른 쪽 시간 제한과 끊겼을 때 �
     sendBriefWithHoldRetry({send: s.send, session: 'x', floor, roleProfile: profile, isCurrent: () => true, now: c.now,
       sleep: ms => { assert.equal(warns.length, 1, '기다리기 전에 알린다'); c.sleep(ms); }, warn: line => warns.push(line)});
     assert.match(warns[0], new RegExp(`최대 ${seconds}초`));
-    assert.match(warns[0], /부른 쪽 시간 제한.*끊기면.*kadan send/);
+    assert.match(warns[0], /부른 쪽 시간 제한.*끊기면 kadan read.*안내가 없을 때만 kadan send/);
   }
 });
 

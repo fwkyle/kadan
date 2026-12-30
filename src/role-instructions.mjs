@@ -288,8 +288,6 @@ export function composeRoleInstructions({home,role,message='',profile,raw=false,
   entries=readLedger(home),cards,snapshot,slim=false,historical=false}) {
   try {
     const config=readRoleInstructionsConfig(home);
-    // 원문 그대로 보내도 업무·실행 연결 검사는 같다. 주소를 확인한 뒤 실행이 옮겨졌으면 여기서 거절한다(보내지도 저장하지도 않는다).
-    if (raw&&mailContext?.workKey&&mailContext.executionKey) facts(home,entries,{taskId,mailContext,cards,snapshot,historical});
     if (raw) return {message,instructions:null,metadata:{status:'not-applied',reason:'explicit-raw',...(config.configDigest?{configDigest:config.configDigest}: {})}};
     {
       const explicit=explicitProfile({role,profile,entries,config});
