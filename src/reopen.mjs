@@ -28,6 +28,7 @@ import {sessionOwner} from './session-ownership.mjs';
 import {launchStart} from './role-conversation.mjs';
 import {generationDistinct} from './watch-role-state.mjs';
 import {TARGETS} from './revive.mjs';
+import {knownPid} from './restart.mjs';
 
 // 거절·실패는 문장과 함께 분류 칸(wake)을 싣는다: {result: 'refused'|'failed', code, details}.
 // `kadan wake --json`의 코드는 이 칸에서만 나온다(문장을 대조하지 않는다 — 문장은 바뀔 수 있다).
@@ -236,15 +237,17 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
       // 시작 기록이 없는 세션은 다음 start에서 재사용으로 읽혀 막히고 감시에도 잡히지 않는다. 그래서 방금 만든 것을 닫는다.
       // 다만 이름만 보고 끄지 않는다(카단은 자기가 만든 것만 끈다): 창을 여는 사이 방금 만든 프로세스가 사라지고 같은 이름에
       // 다른 세션이 떴을 수 있다. 끄기 직전의 실제 pane PID가 이번에 만든 것과 같을 때만 끄고, 다르거나 확인할 수 없으면 두고 알린다.
-      const createdPid = evidence.panePid ?? evidence.rottiePid;
-      let currentPid, known = true;
-      try { currentPid = floor.pid(session); } catch { known = false; }
+      // 양의 정수가 아닌 PID(빈 글자 등)는 서로 같아도 '모름'이다(restart와 같은 기준).
+      const createdPid = knownPid(evidence.panePid ?? evidence.rottiePid);
+      let currentPid = null;
+      try { currentPid = knownPid(floor.pid(session)); } catch { /* 모름으로 둔다 */ }
+      const known = Boolean(createdPid && currentPid);
       // sessionClosed: true 닫음 · false 닫지 않음(닫지 못했거나 이번에 만든 것이 아님) · null 확인하지 못함.
       let outcome, sessionClosed = false;
       if (!known) sessionClosed = null;
       if (!known) outcome = `방금 만든 ${session}인지 확인하지 못해 닫지 않았다(직접 확인: kadan read ${role})`;
-      else if (createdPid == null || currentPid == null || String(currentPid) !== String(createdPid)) {
-        outcome = `${session}은 이번 호출이 만든 프로세스(pane PID ${createdPid ?? '?'})가 아니라서(지금 ${currentPid ?? '없음'}) 닫지 않았다(직접 확인)`;
+      else if (currentPid !== createdPid) {
+        outcome = `${session}은 이번 호출이 만든 프로세스(pane PID ${createdPid})가 아니라서(지금 ${currentPid}) 닫지 않았다(직접 확인)`;
       } else {
         try { floor.stop(session); outcome = `방금 만든 ${session}을 닫았다`; sessionClosed = true; }
         catch { outcome = `방금 만든 ${session}을 닫지 못했다(직접 확인)`; }

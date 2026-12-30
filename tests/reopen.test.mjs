@@ -137,6 +137,32 @@ test('기록 실패 정리: 그사이 같은 이름으로 뜬 다른 프로세�
   }
 });
 
+// tmux는 없는 세션의 PID를 물으면 종료 0과 빈 글자를 준다. 빈 값끼리 같은 것은 소유의 근거가 아니다(restart와 같은 기준).
+test('기록 실패 정리: 양의 정수가 아닌 PID는 서로 같아도 소유로 보지 않고 끄지 않는다', () => {
+  const attempt = (created, current) => {
+    const f = fixture(), create = f.floor.create;
+    f.deps.record = () => { throw new Error('injected ledger failure'); };
+    f.floor.create = options => { create(options); return {panePid: created}; };
+    f.floor.pid = () => current;
+    let error;
+    try { f.run(); } catch (caught) { error = caught; }
+    return {error, stops: f.log.filter(([kind]) => kind === 'stop').length};
+  };
+  for (const bad of ['', ' ', '0', 0, '-1', -1, 'abc', '200 ', '1.5', null, undefined]) {
+    for (const [created, current] of [[bad, bad], [bad, '200'], ['200', bad]]) {
+      const name = JSON.stringify([created, current]), {error, stops} = attempt(created, current);
+      assert.equal(stops, 0, `${name}: 끄지 않는다`);
+      assert.match(error.message, /확인하지 못해 닫지 않았다\(직접 확인: kadan read w\): injected ledger failure/, name);
+      assert.equal(error.wake.details.sessionClosed, null, name);
+    }
+  }
+  for (const [created, current] of [['200', 200], [200, '200']]) {
+    const {error, stops} = attempt(created, current);
+    assert.equal(stops, 1, '대조: 유효한 PID가 같으면 숫자·문자열과 상관없이 닫는다');
+    assert.equal(error.wake.details.sessionClosed, true);
+  }
+});
+
 // 검수 F2: 확인하는 사이 새 세대가 떴다 꺼지면 옛 세대 대화로 열지 않는다.
 test('세션을 만들기 직전 원장을 다시 읽어, 처음 고른 세대가 마지막 세대가 아니면 거절한다', () => {
   const newer = cwd => [

@@ -132,7 +132,7 @@ function confirmBeforeStop(session, deps, accountRefresh, profile) {
 // 새 세션을 만든 뒤 start 기록이 실패했을 때. 시작 기록 없는 세션은 감시에 잡히지 않고 다음 start를 막으므로 닫는다.
 // reopen.mjs와 같은 규칙이다: 이름만 보고 끄지 않고, 지금 pane PID가 방금 만든 것과 같을 때만 끈다. 다르거나 모르면 두고 알린다.
 // tmux는 없는 세션의 PID를 물으면 빈 글자를 준다. 양의 정수가 아닌 값은 서로 같아도 '모름'이다.
-const knownPid = value => (/^[1-9]\d*$/.test(String(value)) ? String(value) : null);
+export const knownPid = value => (/^[1-9]\d*$/.test(String(value)) ? String(value) : null);
 function failUnrecorded({role, session, floor, evidence, error}) {
   const createdPid = knownPid(evidence.panePid ?? evidence.rottiePid);
   let currentPid = null, closed = false, outcome;
