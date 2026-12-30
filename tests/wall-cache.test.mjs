@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createWallServer} from '../src/wall.mjs';
-import {WorkStore} from '../src/work-store.mjs';
 import {policyPath} from '../src/autopilot-repo-policy.mjs';
 
 const snapshot=()=>({center:null,centerError:null,collectedAt:new Date().toISOString(),entries:[],ledgerLines:0,error:null,resources:null,tree:[]});
@@ -168,28 +167,27 @@ test('autopilot/repos GET은 cacheSec 안에서 기억하고 fresh는 건너뛰�
  },{now:()=>clock});
 });
 
-// listRepos는 모듈 안에서 바로 불려 바꿔 끼울 수 없다. listRepos가 부를 때마다 하는 일 둘로 센다:
-// 넘겨받는 업무 목록 읽기(WorkStore.list)와 함수 안의 첫 일인 정책 파일 확인(readPolicy의 lstatSync).
+// listRepos는 모듈 안에서 바로 불려 바꿔 끼울 수 없다. 부를 때마다 맨 먼저 꼭 한 번 하는 일, 곧 정책 파일이 있는지 보는 일로 센다.
+// 업무 목록을 어떤 메서드로 읽는지는 세지 않는다(구현이 바뀌면 동작이 같아도 실패했다).
 const countListRepos=(t,home)=>{
- const calls={works:0,policy:0},file=policyPath(home),list=WorkStore.prototype.list,lstat=fs.lstatSync;
- t.mock.method(WorkStore.prototype,'list',function(...args){calls.works++;return list.apply(this,args);});
- t.mock.method(fs,'lstatSync',function(target,...args){if(target===file)calls.policy++;return lstat.call(this,target,...args);});
- return calls;
+ let calls=0;const file=policyPath(home),lstat=fs.lstatSync;
+ t.mock.method(fs,'lstatSync',function(target,...args){if(target===file)calls++;return lstat.call(this,target,...args);});
+ return ()=>calls;
 };
 test('autopilot/repos의 listRepos 호출 횟수: 기억한 응답은 0회, 기한·fresh·저장 거절(409) 뒤에는 1회씩',async t=>{
  let clock=0;
  await withServer(async({base,home})=>{
   const token=await tokenOf(base),calls=countListRepos(t,home);
   const get=async(query='')=>{const r=await fetch(base+'/api/autopilot/repos'+query);await r.text();return r.headers.get('x-kadan-cache');};
-  assert.equal(await get(),null);assert.deepEqual(calls,{works:1,policy:1},'첫 조회');
-  clock=9_999;assert.equal(await get(),'hit');assert.deepEqual(calls,{works:1,policy:1},'cacheSec 안에는 부르지 않는다');
-  clock=10_000;assert.equal(await get(),null);assert.deepEqual(calls,{works:2,policy:2},'cacheSec가 되면 다시 부른다');
-  assert.equal(await get('?fresh=1'),null);assert.deepEqual(calls,{works:3,policy:3},'fresh는 다시 부른다');
-  assert.equal(await get(),'hit');assert.deepEqual(calls,{works:3,policy:3},'fresh 결과를 기억한다');
+  assert.equal(await get(),null);assert.equal(calls(),1,'첫 조회');
+  clock=9_999;assert.equal(await get(),'hit');assert.equal(calls(),1,'cacheSec 안에는 부르지 않는다');
+  clock=10_000;assert.equal(await get(),null);assert.equal(calls(),2,'cacheSec가 되면 다시 부른다');
+  assert.equal(await get('?fresh=1'),null);assert.equal(calls(),3,'fresh는 다시 부른다');
+  assert.equal(await get(),'hit');assert.equal(calls(),3,'fresh 결과를 기억한다');
   assert.equal((await post(base,'/api/autopilot/repos',{token,repo:'bad'})).status,409);
-  const before={...calls}; // 저장 시도 자신의 정책 읽기는 세지 않는다
+  const before=calls(); // 저장 시도 자신의 정책 읽기는 세지 않는다
   assert.equal(await get(),null);
-  assert.deepEqual(calls,{works:before.works+1,policy:before.policy+1},'409 뒤에는 다시 부른다');
+  assert.equal(calls()-before,1,'409 뒤에는 다시 부른다');
  },{now:()=>clock});
 });
 
