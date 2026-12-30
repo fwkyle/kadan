@@ -62,8 +62,12 @@ function reader(home, kind, store, metrics) {
       prints.set(row.stream, `${row.seq}:${createHash('sha256').update(row.payload).digest('base64')}`);
     }
     const streams = new Set(heads.map(h => h.stream));
-    if (state?.identity !== identity || heads.some(h => h.seq < (state?.seqs.get(h.stream) ?? 0))
-        || (state && [...state.seqs.keys()].some(s => !streams.has(s)))) state = null;
+    // 이어 읽을 수 없으면 처음부터 다시 읽는다: 파일 교체, 끝 순번 감소, 사라진 스트림, 그리고 순번은 같은데 내용이 다른 현재값.
+    // 마지막 것은 DB를 제자리에서 덮어썼을 때만 생긴다. 순번만 보면 읽어 둔 옛 값을 그대로 돌려준다.
+    const rewritten = h => h.seq < (state.seqs.get(h.stream) ?? 0)
+      || (h.seq === state.seqs.get(h.stream) && prints.get(h.stream) !== state.prints.get(h.stream));
+    if (state && (state.identity !== identity || heads.some(rewritten)
+        || [...state.seqs.keys()].some(s => !streams.has(s)))) state = null;
     const unverified = state ? heads.filter(h => state.prints.get(h.stream) !== prints.get(h.stream)) : heads;
     if (unverified.length) {
       const bad = db.prepare(`SELECT count(*) AS n FROM json_each(?) c JOIN heads h ON h.stream=c.value

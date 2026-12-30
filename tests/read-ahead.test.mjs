@@ -373,7 +373,7 @@ for (const [name, harm] of Object.entries(DAMAGE)) for (const when of ['읽어 �
     const old = attempt(f => f.before().submit(f.job.requestId, '정체', '멈춤'), ask);
     assert.match(old ?? '', /손상|순번 누락/);
     assert.equal(attempt(f => f.now().submit(f.job.requestId, '정체', '멈춤'), ask), old);
-    assert.match(attempt(f => f.change('r/w', 'complete', {result: '근거'})) ?? '', /손상|순번 누락/);
+    assert.equal(attempt(f => f.change('r/w', 'complete', {result: '근거'})), old, '업무 마감도 같은 오류');
   });
 }
 
@@ -401,6 +401,22 @@ test('무관한 카드의 본문 파일(card.md)이 없어도 업무를 마감�
   assert.equal(f.change('r/w', 'complete', {result: '근거'}).status, 'done');
 });
 
+test('이 업무의 실행 카드 본문 파일이 없으면 예전처럼 마감하지 않고 아무것도 기록하지 않는다', () => {
+  for (const action of ['complete', 'cancel']) {
+    const f = fixture(); f.done(f.key);
+    const file = path.join(f.home, 'cards', ...f.key.split('/'), 'card.md');
+    fs.renameSync(file, `${file}.moved`);
+    assert.throws(() => f.change('r/w', action, {result: '근거'}), /ENOENT.*card\.md/);
+    assert.equal(f.works.get('r/w').status, 'open');
+    assert.equal(f.cards.get(f.key, {body: false}).status, 'assigned');
+  }
+});
+
+test('실행 연결: 이 업무에 이미 연결한 실행은 라운드를 고쳐 다시 연결할 수 있다', () => {
+  const f = fixture(), again = f.change('r/w', 'link', {execution: f.key, phase: 'fix', round: '2'});
+  assert.deepEqual(again.executions.map(x => [x.key, x.phase, x.round]), [[f.key, 'fix', 2]]);
+});
+
 // ── 4. 곧 거절될 요청·오래 사는 프로세스 ────────────────────────────────────
 for (const [name, fields, opts, message] of [
   ['업무가 이미 바뀜', {result: '근거'}, {revision: 1}, /업무가 변경됨/],
@@ -422,6 +438,13 @@ test('이미 끝난 업무의 마감과 규약에 맞지 않는 보고도 원장
   assert.match(bad.error?.message ?? '', /판단 이유는/);
   assert.deepEqual(bad.whole, {inside: 0, outside: 0});
 });
+test('쓰기가 멈춘 홈의 마감은 원장을 읽지 않고 거절한다', t => {
+  const f = fixture(); f.done(f.key);
+  fs.writeFileSync(path.join(f.home, 'storage-paused.json'), '{}');
+  const out = watchLock(t, () => f.change('r/w', 'complete', {result: '근거'}));
+  assert.ok(out.error, '거절한다');
+  assert.deepEqual(out.whole, {inside: 0, outside: 0});
+});
 test('열린 업무를 다시 열려는 요청도 잠금 안에서 원장을 처음부터 읽지 않는다', t => {
   const f = fixture();
   const out = watchLock(t, () => f.change('r/w', 'reopen'));
@@ -429,33 +452,43 @@ test('열린 업무를 다시 열려는 요청도 잠금 안에서 원장을 처
   assert.equal(out.whole.inside, 0);
 });
 
-test('마감이 끝나면 읽어 둔 원장이 프로세스에 남지 않는다(대시보드에서 마감해도 메모리가 그대로다)', () => {
+test('마감이 끝나면 읽어 둔 원장이 프로세스에 남지 않는다(대시보드에서 마감해도 메모리가 그대로다)', t => {
   resetIncremental();
   const f = fixture(); f.done(f.key);
   f.change('r/w', 'complete', {result: '근거'});
   assert.equal(incrementalInfo(f.home), null);
+  // 공용 자리가 아닌 곳에 남겨 두었어도 드러난다: 남은 것이 없으면 다음 변경은 다시 처음부터 읽는다.
+  const again = watchLock(t, () => f.change('r/w', 'reopen'));
+  assert.ifError(again.error);
+  assert.deepEqual(again.whole, {inside: 0, outside: LEDGER.length});
 });
 
 // ── 5. 알림 전송 ───────────────────────────────────────────────────────────
 // 실제 명령 입구(cli.mjs)를 부른다. 바닥만 가짜로 바꾼다.
 test('kadan watch-report: 판정부터 알림 전송까지 원장 전체 읽기는 잠금 밖에서 한 번이다', t => {
-  const f = fixture(), job = f.request(), delivered = [], printed = [];
-  const fake = {list: f.options.floor.list, alive: () => true, read: () => '⏺ 화면\n\n❯ ', notificationHold: () => null,
-    pid: session => f.live.findIndex(role => session === `kadan-${role}`) + 1,
-    send: (session, message) => { delivered.push([session, message]); return {keyDelivery: 'sent'}; }};
-  const kept = Object.fromEntries(Object.keys(fake).map(name => [name, floor[name]])), home = process.env.KADAN_HOME;
-  const log = console.log;
-  Object.assign(floor, fake); process.env.KADAN_HOME = f.home; console.log = line => printed.push(line);
-  let out;
-  try {
-    out = watchLock(t, () => COMMANDS['watch-report']([job.requestId], {verdict: '정체', reason: '멈춤'}),
-      () => f.say({kind: 'alert', by: 'watch', alertKind: '무관', role: 'q-무관'}));
-  } finally { Object.assign(floor, kept); process.env.KADAN_HOME = home; console.log = log; }
-  assert.ifError(out.error);
-  assert.equal(JSON.parse(printed.join('\n')).delivery, 'sent');
-  assert.deepEqual(delivered.map(([session]) => session), [`kadan-${BOSS}`]);
-  assert.match(delivered[0][1], /작업 정체 확인 필요/);
-  assert.deepEqual(f.rows('watch-ai-delivery').map(e => [e.recipient, e.delivery]), [[BOSS, 'sent']]);
-  // 영역 네 개를 한 번씩 읽는 것이 원장 전체 읽기 한 번이다.
-  assert.deepEqual(out.whole, {inside: 0, outside: LEDGER.length});
+  // 무관한 카드·업무가 늘어도 잠금 안에서 읽는 이력 줄 수가 같아야 한다. 명령이 카드·업무 읽개를 빠뜨리면 늘어난다.
+  const [small, large] = [2, 12].map(size => {
+    const f = fixture({size}), job = f.request(), delivered = [], printed = [];
+    const fake = {list: f.options.floor.list, alive: () => true, read: () => '⏺ 화면\n\n❯ ', notificationHold: () => null,
+      pid: session => f.live.findIndex(role => session === `kadan-${role}`) + 1,
+      send: (session, message) => { delivered.push([session, message]); return {keyDelivery: 'sent'}; }};
+    const kept = Object.fromEntries(Object.keys(fake).map(name => [name, floor[name]])), home = process.env.KADAN_HOME;
+    const log = console.log;
+    Object.assign(floor, fake); process.env.KADAN_HOME = f.home; console.log = line => printed.push(line);
+    let out;
+    try {
+      out = watchLock(t, () => COMMANDS['watch-report']([job.requestId], {verdict: '정체', reason: '멈춤'}),
+        () => f.say({kind: 'alert', by: 'watch', alertKind: '무관', role: 'q-무관'}));
+    } finally { Object.assign(floor, kept); process.env.KADAN_HOME = home; console.log = log; }
+    assert.ifError(out.error);
+    assert.equal(JSON.parse(printed.join('\n')).delivery, 'sent');
+    assert.deepEqual(delivered.map(([session]) => session), [`kadan-${BOSS}`]);
+    assert.match(delivered[0][1], /작업 정체 확인 필요/);
+    assert.deepEqual(f.rows('watch-ai-delivery').map(e => [e.recipient, e.delivery]), [[BOSS, 'sent']]);
+    // 영역 네 개를 한 번씩 읽는 것이 원장 전체 읽기 한 번이다.
+    assert.deepEqual(out.whole, {inside: 0, outside: LEDGER.length});
+    assert.deepEqual(out.scans, []);
+    return out.inLock;
+  });
+  assert.equal(large, small);
 });
