@@ -245,6 +245,22 @@ test('wait: 제한 시간에 닿았을 때도 화면에 남은 다른 카드의 
   assert.deepEqual([none.status, none.stdout], [3, '제한 시간 도달: 아직 진행 중일 수 있음\n'], '표시가 없으면 전과 같다');
 });
 
+test('wait: 다른 카드의 표시가 많으면 최근 3개만 적고 나머지는 수로 줄인다', tmux, () => {
+  const line = id => `다른 카드 마커: taskId=${id} 결과=ok — 대기 대상이 아님, 완료로 기록하지 않음`;
+  // b1이 맨 뒤에 다시 나왔으므로 최근 것이다. 화면 순서의 뒤쪽이 최근이다.
+  const screen = ids => ids.map(id => `KADAN:DONE ${id} ok\\n`).join('') + '새 일을 하는 중\\n';
+  const said = (ids, options, baselineMarkers) => {
+    const r = waitCase(screen(ids), [{kind: 'send', taskId: 'c', baselineMarkers, t: at(1)}], options);
+    assert.equal(r.done.length, 0);
+    return [r.status, r.stdout.trim().split('\n').slice(1)];
+  };
+  const many = ['b1', 'b2', 'b3', 'b4', 'b5', 'b1'], short = [line('b4'), line('b5'), line('b1'), '다른 카드 마커: 외 2개'];
+  assert.deepEqual(said(many, {}, []), [2, short], '조용한 정지');
+  assert.deepEqual(said(many, TIMED_OUT, []), [3, short], '제한 시간 도달');
+  assert.deepEqual(said(many, TIMED_OUT, undefined), [3, short], '기준선이 없어도 줄인 카드가 시작 전 마커로 새지 않는다');
+  assert.deepEqual(said(['b1', 'b2', 'b3'], TIMED_OUT, []), [3, ['b1', 'b2', 'b3'].map(line)], '3개까지는 그대로다');
+});
+
 test('wait 기준: 연결이 끊긴 정식 주소의 발령은 같은 짧은 ID의 정상 발령을 가리지 않는다', () => {
   const cards = [{key: 'r/c', id: 'c'}], pick = entries => waitBaseSend({entries, session, role, cards});
   const valid = row('send', 1, {executionKey: 'r/c'}), broken = row('send', 2, {executionKey: 'missing/c'});

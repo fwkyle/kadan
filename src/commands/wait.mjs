@@ -9,6 +9,9 @@ import { taskSend } from "../ledger-domains.mjs";
 export const WAIT_USAGE =
   "사용법: kadan wait <역할> [--timeout 초] [--quiet 초] [--interval 초]";
 
+// 오래 쓴 세션에는 끝난 카드의 표시가 여럿 남는다. 최근 것 몇 개만 적고 나머지는 수로 줄인다.
+const OTHERS_SHOWN = 3;
+
 export function cmdWait(argv, flags) {
   const role = argv[0];
   if (!role) {
@@ -62,8 +65,9 @@ export function cmdWait(argv, flags) {
     if (others.some((marker) => marker.taskId === taskId)) continue;
     console.log(`시작 전부터 있던 마커: taskId=${taskId} 결과=${outcome} — 이번 대기에서 새로 나온 것이 아님, 완료로 기록하지 않음`);
   }
-  for (const { taskId, result: outcome } of others) {
+  for (const { taskId, result: outcome } of others.slice(-OTHERS_SHOWN)) {
     console.log(`다른 카드 마커: taskId=${taskId} 결과=${outcome} — 대기 대상이 아님, 완료로 기록하지 않음`);
   }
+  if (others.length > OTHERS_SHOWN) console.log(`다른 카드 마커: 외 ${others.length - OTHERS_SHOWN}개`);
   process.exit(result.code);
 }
