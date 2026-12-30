@@ -65,16 +65,28 @@ export function assessWaitingStops(waitingSessions, observations) {
 // 경보가 났다(2026-11-20 검수). 지금의 오류 화면은 위 정지 화면 검사(`대기중정지`)가 맡는다.
 // 이미 읽은 화면만 쓴다. 화면 새로 읽기·원장 읽기·AI 호출·키 전송이 없다.
 //
-// previous: 지난 순회의 states(경보 id → {digest, stillMs, clockText, alert}). 감시기 메모리에만 둔다. 재시작하면 0부터 다시 잰다.
+// previous: 지난 순회의 states(경보 id → {digest, stillMs, clockText, alert}). 감시기 메모리에만 둔다.
+// seedAt: 감시기가 켜진 뒤 첫 판정이면 지금 시각, 그 뒤에는 null이다(KDN-TODO-488). 첫 판정에서 상태가 없는 실행은 대기 표시 시각(card.activityAt)부터
+//   지난 시간을 seedMs로 이어받는다. 다시 켜기 전의 화면은 모르므로, 켠 뒤 그대로인 화면을 두 번 더 보고(looks) 1분 넘게 지켜본 뒤에만 연다.
+//   화면이 바뀌거나 제외됐거나 첫 판정 뒤에 들어온 실행은 seedMs가 없어 0부터 잰다. 시각을 믿을 수 없을 때도 0부터다(seedOf).
 //   재시작 때 원장에서 복원한 열린 경보는 {digest:null, alert}로 심는다: 처음 본 화면을 기준으로 삼아 그 화면이 그대로인 동안
 //   경보를 그대로 내보낸다(같은 id라 다시 알리지 않는다). 심지 않으면 첫 순회에 해소로 닫히고 capMs 뒤 같은 경보가 또 울린다.
 // excluded(entry): 다른 경로가 맡는 대기(등록된 답 대기·업무 대기 시각·이번 순회 `대기중정지` 세션)면 true. 상태를 버린다.
 // canOpen: 답 대기 목록을 읽지 못한 순회에는 false. 시간은 세되 새 경보는 열지 않는다(정당한 대기를 모르고 알리지 않는다).
 // 경보 id에는 화면 지문이 없다(세션 + 실행). 화면이 바뀌어 닫힌 뒤 다시 capMs 동안 그대로면 같은 id로 다시 열려 한 번 알린다.
+const SEED_LOOKS = 2;
+// 분만 보이는 일하는 시계(`2h 06m`)는 1분 안에는 멈춘 것처럼 보인다. 감시 주기가 짧아도 이 시간은 넘겨야 한다.
+const SEED_WATCH_MS = 60_000;
+// 믿을 수 있는 대기 표시 시각: 글자로 적혀 있고, 지금보다 늦지 않고, 지금 세션이 시작된 뒤다. 하나라도 모르면 0.
+function seedOf(entry, seen, now) {
+  const at = entry.card?.activityAt;
+  const time = typeof at === "string" ? Date.parse(at) : NaN;
+  return time <= now && time >= Date.parse(seen.startedAt) ? now - time : 0;
+}
 const capId = (entry) => `waiting-cap:${entry.session}:${entry.executionKey ?? entry.taskId}`;
 
 export function assessWaitingCap(previous, waitingSessions, observations, {
-  elapsedMs, intervalMs, capMs = WAITING_CAP_MS, excluded = () => false, canOpen = true,
+  elapsedMs, intervalMs, capMs = WAITING_CAP_MS, excluded = () => false, canOpen = true, seedAt = null,
   // 맥북이 잠든 공백은 세지 않는다(assessIdleStop과 같은 기준). 세면 깨어난 순간 모든 대기 세션이 한꺼번에 울린다.
   slept = elapsedMs > intervalMs * 3,
 } = {}) {
@@ -98,13 +110,17 @@ export function assessWaitingCap(previous, waitingSessions, observations, {
     const digest = seen.digest ?? changeDigest(seen.screen);
     const still = before != null && !moving && (before.digest == null || before.digest === digest);
     const stillMs = still ? (before.stillMs ?? 0) + (slept ? 0 : elapsedMs) : 0;
-    const open = still && (before.alert != null || (canOpen && stillMs >= capMs));
+    const looks = still ? (before.looks ?? 0) + (slept ? 0 : 1) : 0;
+    const seedMs = before ? (still ? before.seedMs ?? 0 : 0) : (seedAt == null ? 0 : seedOf(entry, seen, seedAt));
+    const seeded = seedMs > 0 && looks >= SEED_LOOKS && stillMs > SEED_WATCH_MS && seedMs + stillMs >= capMs;
+    const open = still && (before.alert != null || (canOpen && (stillMs >= capMs || seeded)));
     const alert = !open ? null : {
       id, kind: "대기중장기정지", level: "AMBER", role: entry.role, session: entry.session, taskId: entry.taskId,
       executionKey: entry.executionKey ?? null, dispatcher: entry.by, waitingAt: entry.card.activityAt,
-      waitingNote: waitingNote(entry.card), stillMs,
+      // 이어받은 시간으로 열렸으면 화면을 본 시간은 몇 분뿐이다. "같은 화면 N분째"로 읽히지 않게 비운다(본문이 뺀다).
+      waitingNote: waitingNote(entry.card), stillMs: seedMs > 0 && stillMs < capMs ? null : stillMs,
     };
-    states.set(id, { digest, stillMs, clockText, alert });
+    states.set(id, { digest, stillMs, looks, seedMs, clockText, alert });
     if (alert) alerts.push(alert);
   }
   return { states, alerts };

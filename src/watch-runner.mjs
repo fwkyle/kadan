@@ -363,6 +363,7 @@ export async function runWatch({
   const holdWorkingAlerted = new Set();
   // 대기 시간 상한: 대기 실행마다 화면이 그대로인 시간(경보 id → 상태). 메모리에만 둔다(재시작하면 0부터 다시 잰다).
   let waitingCapStates = new Map();
+  let waitingCapJudged = false; // 켜진 뒤 대기 시간 상한을 한 번이라도 판정했는가(첫 판정만 대기 표시 시각부터 이어 센다)
   const pendingCompletions = new Map();
   // 재시작 첫 순회에 같은 경보를 다시 본내지 않게, 원장의 미해소 경보를 직전 상태로 복원한다.
   // 복원용 첫 원장 읽기도 기기 메모리 관측·울림 뒤로 둔다.
@@ -1247,12 +1248,13 @@ export async function runWatch({
     const waitingCap = observationError || !scope
       ? {states: waitingCapStates, alerts: []}
       : assessWaitingCap(waitingCapStates, scope.waitingSessions, roles.observations, {
-          elapsedMs: cycleAt - lastCycleAt, intervalMs, slept, canOpen: waitsRead,
+          elapsedMs: cycleAt - lastCycleAt, intervalMs, slept, canOpen: waitsRead, seedAt: waitingCapJudged ? null : cycleAt,
           excluded: e => stopSessions.has(e.session) || choice.handled.has(e.session) || hasOpenQuestion(mailEntries, e.role, e.t)
             || waitsOfCard(waits, e.card, e.taskId, works, e.role).some(w => waitOfExecution(w, e.executionKey))
             || supervisorWaitsOn(e),
         });
     waitingCapStates = waitingCap.states;
+    if (!observationError && scope) waitingCapJudged = true;
     const settledSessions = settled => {
       const byRole = new Map();
       for (const e of scope?.entries ?? []) byRole.set(e.role, (byRole.get(e.role) ?? true) && Boolean(e.awaitsConfirmation) && settled(e));
