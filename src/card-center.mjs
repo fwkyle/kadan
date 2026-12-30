@@ -33,6 +33,17 @@ export function liveSessionTree(cards,liveSessions) {
 // 첫 발령에 유효한 시각이 없으면 null로 남는다 — 뒤 재발령의 시각으로 메우면 먼저·나중 순서를 지어내게 된다.
 const firstSentAtOf=(old,e)=>old&&Object.hasOwn(old,'firstSentAt')?old.firstSentAt:Date.parse(e.t)?e.t:null;
 
+// 완료(doneAt) 뒤에 상태·담당을 바꿨는가. 저장은 언제나 지금 담당을 함께 적으므로, 인계받은 후임이 끝낸 카드는 완료 뒤 첫 메모가
+// 담당이 바뀐 줄이 된다. 그 줄이 완료 전에 확정된 이 실행의 인계(ownedAt)를 뒤늦게 적은 것이면 그 줄이 없었을 때로 읽는다
+// (card-turn.mjs turnBoundary와 같은 원리). 인계 시각을 모르거나 그 밖의 재배정이면 바뀐 것이다.
+function changedAfterDone(facts,run,doneAt) {
+  const change=facts.roleChange,owned=Date.parse(run.ownedAt);
+  const inherited=change&&change.role===run.role&&owned<=doneAt
+    &&owned>=Date.parse(change.after)&&owned<=Date.parse(change.at);
+  const changedAt=inherited?change.before:facts.changedAt;
+  return changedAt!==null&&changedAt>doneAt;
+}
+
 // 카드 한 장과 그 카드에 대한 여러 역할의 실행을 분리한다.
 // identityCards: 짧은 ID 충돌 판정에 쓰는 주소표 카드. 일부 카드(cards)만 읽어 넘겨도 전체 카드 목록을 주면 해석이 달라지지 않는다.
 export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.now(),identityCards=cards}) {
@@ -122,9 +133,7 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     const last=[...c.runs].sort((a,b)=>(Date.parse(a.sentAt??a.at)||0)-(Date.parse(b.sentAt??b.at)||0)).at(-1);
     if(last?.state!=='done')return [];
     const doneAt=Date.parse(last.at)||0;
-    const changedAt=(c.watchHistorySummary??listFactsOf(c).center).changedAt;
-    const changed=changedAt!==null&&changedAt>doneAt;
-    if(changed)return [];
+    if(changedAfterDone(c.watchHistorySummary??listFactsOf(c).center,last,doneAt))return [];
     return [{key:c.key,title:c.title,status:c.status,role:last.role,doneAt:last.at,doneBy:last.doneBy??'모름',revision:c.revision}];
   });
   const execution=result.filter(c=>c.workType!=='coordination');

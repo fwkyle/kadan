@@ -35,7 +35,7 @@ function advanceGroup(group, report, index) {
 export function emptyListFacts() {
   return {
     n: 0, last: null, firstKey: null, keyConsistent: true, contiguous: true,
-    center: {transition: null, question: null, answer: null, changedAt: null},
+    center: {transition: null, question: null, answer: null, changedAt: null, roleChange: null},
     firstAssigned: null, firstRunning: null,
     registered: null, reopenMax: null,
     lastHoldEntry: null, boundary: null, dialogue: null, explicit: [], explicitDropped: false,

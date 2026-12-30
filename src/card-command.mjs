@@ -6,7 +6,7 @@ import { normalizeSha } from './review-sha.mjs';
 import { formatReport, loadChecks, runCardChecks } from './completion-checks.mjs';
 import { effectiveCardRole } from './handover-state.mjs';
 import { readRecoveryLedger } from './ledger.mjs';
-import { ledgerStreams, taskSend } from './ledger-domains.mjs';
+import { ledgerStreams, taskSend, validateDomainEvent } from './ledger-domains.mjs';
 import { buildCardCenter } from './card-center.mjs';
 import { storageSnapshot, SYSTEM_ROWS } from './storage.mjs';
 import { taskIdentity } from './task-identity.mjs';
@@ -30,7 +30,17 @@ function currentRoles(home,addresses) {
 // card list용: 발령·완료·인계 줄만 저장된 순서로 한 번에 읽는다. 발령(dispatch)과 완료(done)는 작업 영역에, 인계는 시스템 영역에 있고
 // 과거 영역에는 셋이 섞여 있다. 인계는 앞선 발령의 담당을 옮기므로 두 영역을 저장 순번으로 합친다(시각으로 정렬하지 않는다).
 // 원장이 10배면: 읽기는 카드 수와 상관없이 한 번이고, 작업 영역 줄 수와 과거·시스템 영역의 해당 종류 줄 수(종류 색인)에 비례한다.
-// 감시·우편 줄은 읽지 않는다. 그래서 원장 전체의 손상(순번·연결)은 여기서 알리지 않는다.
+// 감시·우편 줄은 읽지 않는다. 그래서 원장 전체의 손상(빠진 순번·연결)은 여기서 알리지 않는다.
+// 다만 합치는 데 쓰는 순번이 없거나 겹치거나 거꾸로면 앞뒤를 알 수 없으므로 전체 조회처럼 던진다. 읽지 않은 줄 때문에 생긴 간격은 정상이다.
+function inOrder(stream,rows) {
+  let previous=0;
+  for(const row of rows){
+    validateDomainEvent(stream,row);
+    if(row._ledgerOrder<=previous)throw new Error(`도메인 원장 순서 손상: ${stream}`);
+    previous=row._ledgerOrder;
+  }
+  return rows;
+}
 function readRunEntries(home) {
   return storageSnapshot(home,db=>{
     if(!db)return [];
@@ -38,8 +48,10 @@ function readRunEntries(home) {
     const ofKind=`SELECT seq,payload FROM events WHERE ${SYSTEM_ROWS} AND stream=? AND json_extract(payload,'$.kind')=?`;
     const legacy=rows(`${ofKind} UNION ALL ${ofKind} UNION ALL ${ofKind} ORDER BY seq`,
       ...['send','done','handover'].flatMap(kind=>['ledger.jsonl',kind]));
-    const later=[...rows('SELECT payload FROM events WHERE stream=? ORDER BY seq',ledgerStreams.tasks),
-      ...rows(`${ofKind} ORDER BY seq`,ledgerStreams.system,'handover')].sort((a,b)=>a._ledgerOrder-b._ledgerOrder);
+    const {tasks,system}=ledgerStreams;
+    const later=[...inOrder(tasks,rows('SELECT payload FROM events WHERE stream=? ORDER BY seq',tasks)),
+      ...inOrder(system,rows(`${ofKind} ORDER BY seq`,system,'handover'))].sort((a,b)=>a._ledgerOrder-b._ledgerOrder);
+    if(later.some((e,i)=>i>0&&e._ledgerOrder===later[i-1]._ledgerOrder))throw new Error('도메인 원장 순번 중복');
     return [...legacy.filter(e=>e.kind!=='send'||taskSend(e)),...later.map(e=>e.kind==='dispatch'?{...e,kind:'send'}:e)];
   });
 }
