@@ -74,8 +74,13 @@ export function guardedSend({
   // 앞뒤가 횟수를 나눠 써 대기는 한 통에 최대 (횟수+2)번 × 15초다. 화면에는 다시 붙이지 않는다.
   // 첫 안내만 준다(start-brief.mjs BRIEF_RECORD_RETRIES). 저장 한 번이 잠금을 최대 15초 기다리므로 감시기 전송에는 켜지 않는다.
   recordRetries = 0,
+  // 부르는 쪽이 일을 시작한 시각(now와 같은 시계). kadan send·mail·dispatch만 주고, 그때만 send 줄에 단계별 소요 시간(sendMs)을 적는다(KDN-TODO-396).
+  startedAt = null,
+  now = () => Date.now(),
   recordRetrySleep = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200),
 }) {
+  const marks = [startedAt];
+  const mark = () => marks.push(now());
   home = home||env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
   assertWritable(home);
   if (typeof notificationOnly !== 'boolean') throw new Error('notificationOnly는 boolean이어야 합니다');
@@ -145,6 +150,7 @@ export function guardedSend({
   const originalCardPath = extractCardPath(message,sourceCwd);
   // omitInstructions는 감시기 알림용이다: 역할 지침만 뺀다. 원장에 지침 기록(instructions)이 남지 않아
   // 다음 일반 전송의 전문·요약 판정(decideInstructionsMode)이 이 알림 때문에 달라지지 않는다.
+  mark();
   const composed = omitInstructions
     ? {message,instructions:null,metadata:{status:'not-applied',reason:'watch-notice'}}
     : composeRoleInstructions({home,
@@ -158,6 +164,7 @@ export function guardedSend({
     const instructions=composeMailInstructions({mailId,recipient:role,notificationOnly,dispatch:taskId!=null,expectReply:mailContext?.expectReply===true,sender:by,env});
     if (instructions) message+=`\n\n${instructions}`;
   }
+  mark();
   const conflicts = familyConflictAlerts({role,session,entries,source,env});
   for (const conflict of conflicts) {
     console.error(conflict.warning);
@@ -317,9 +324,9 @@ export function guardedSend({
   // 검사하는 사이 결과가 등록됐으면 보내지 않는다.
   const late = resendWhy();
   if (late) throw Object.assign(new Error(late), {delivery: 'not-sent'});
-  // --raw는 지침 조립의 업무·실행 연결 검사를 거치지 않으므로 전송 바로 앞에서 본다. 읽지 못해도 보내지 않는다.
-  // 발령이 아닌 답장은 질문 시점의 옛 연결을 잇는다(resolveWorkMail과 같은 규칙).
-  if (raw && mailContext?.workKey && mailContext.executionKey && (taskId != null || !mailContext.replyTo)) {
+  // 새 우편은 전송 바로 앞에서 업무·실행 연결을 다시 본다: 지침 조립이 확인한 뒤 PID를 확인하는 사이 끊길 수 있다. 읽지 못해도 보내지 않는다.
+  // 발령은 지침 조립의 검사를 거치지 않는 --raw만 여기서 본다. 발령이 아닌 답장은 질문 시점의 옛 연결을 잇는다(resolveWorkMail과 같은 규칙).
+  if (mailContext?.workKey && mailContext.executionKey && (taskId != null ? raw : !mailContext.replyTo)) {
     const refuse = why => Object.assign(new Error(why), {delivery: 'not-sent'});
     let linked;
     try {
@@ -329,6 +336,7 @@ export function guardedSend({
     if (!linked) throw refuse('업무와 실행 연결 불일치');
   }
 
+  mark();
   let receipt;
   try {
     // 카드·일반 우편의 사람 입력 보호 시간은 받는 역할의 시작 프로필로 고른다(슈퍼감독 2분). 알림은 호출자가 notificationGuard에 담는다.
@@ -345,13 +353,19 @@ export function guardedSend({
       try {
         // 보류 이유는 구조화된 오류 코드만 남긴다(원인 집계용, 2026-12-11). 자유 문장(message)은 넣지 않는다.
         const reason = typeof error?.code === "string" && error.code ? {reason: error.code} : {};
-        record({kind: "send-failed", role, session, keyDelivery: error.delivery, ...reason, floor: selectedFloor.name,
+        record({kind: "send-failed", role, session, by, keyDelivery: error.delivery, ...reason, floor: selectedFloor.name,
           instructions: {mode: "full", reason: composed.metadata.instructionsReason, profile: composed.metadata.profile,
             templateDigest: composed.metadata.templateDigest, generation: composed.metadata.generation}});
       } catch { /* 원래 오류를 던진다 */ }
     }
     throw error;
   }
+  mark();
+  // 고정 다섯 칸(정수 ms): prepare 원장·카드 읽기 · instructions 지침 생성 · alive 생존·PID·연결 확인 · push 창에 밀어넣기(입력 보호 대기 포함).
+  // 원장 시각(t)과 같은 시계로 잰다. 재는 사이 맥 시계가 뒤로 맞춰지면 음수 대신 0을 적는다.
+  const spent = (from, to) => Math.max(0, Math.round(marks[to] - marks[from]));
+  const sendMs = startedAt == null ? null
+    : {prepare: spent(0, 1), instructions: spent(1, 2), alive: spent(2, 3), push: spent(3, 4), total: spent(0, 4)};
   // --raw는 우편 ID·ack 안내를 붙이지 않고 본문 전체를 창에 넣는다. 창 전달이 성공했으면 수신자 직접 ack와
   // 구분되는 전달 읽음으로 남겨 감시기 재알림 대상에서 뺀다(2026-09-27 [kyle]). 전달 불명확은 안 읽음 그대로다.
   const deliveredRead = raw && !notificationOnly && receipt.keyDelivery === "sent";
@@ -360,6 +374,7 @@ export function guardedSend({
     mailId,
     ...(batchId != null ? {batchId} : {}),
     ...mailRuleField(),
+    ...(sendMs ? {sendMs} : {}),
     ...(notificationOnly?{notificationOnly:true}:{}),
     ...(deliveredRead?{deliveredRead:true}:{}),
     ...(header?{header:true}:{}),

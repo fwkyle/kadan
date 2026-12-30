@@ -99,6 +99,20 @@ export function normalizeFloorRead(value) {
     incremental: value?.incremental === true,
   };
 }
+// `--옵션=값` 표기는 받지 않는다. parseFlags가 `옵션=값`을 통째로 옵션 이름으로 읽고 뒤 인자까지 삼켜, 모르는 옵션을 거르지 않는
+// 명령에서 조용히 넘어가거나 엉뚱한 본문이 나갔다(KDN-TODO-765). `--` 뒤는 다른 명령의 인자라 보지 않는다.
+// 이미 자기 문구와 종료 코드로 거절하는 명령은 그대로 둔다. 값은 비밀일 수 있어 문구에 넣지 않는다.
+const refusesEqualsItself = (command, sub) => command === "work" ||
+  (command === "runners" && ["block", "unblock"].includes(sub)) || (command === "senior" && sub === "cleanup");
+export function rejectEqualsFlags(command, argv) {
+  if (refusesEqualsItself(command, argv[0])) return;
+  const end = argv.indexOf("--");
+  const found = (end < 0 ? argv : argv.slice(0, end)).find(arg => /^--[^\s=]*=/.test(arg));
+  if (found === undefined) return;
+  const flag = found.slice(0, found.indexOf("="));
+  die(`${flag}=값 형태는 받지 않습니다. 띄어 쓰세요: ${flag} <값> (값이 없는 옵션은 ${flag}만)`, 2);
+}
+
 export function sleepMs(ms) { if (ms > 0) spawnSync("sleep", [String(ms / 1000)]); }
 
 // booleans: 명령별로만 불리언인 옵션 이름(예: discord send의 quiet). 같은 이름이 다른 명령에서는 값을 받는다(wait --quiet 초).

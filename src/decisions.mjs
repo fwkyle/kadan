@@ -11,7 +11,7 @@ import {autopilotWingmanSnapshot} from './autopilot.mjs';
 import {readActiveHierarchy} from './hierarchy-register.mjs';
 import {buildAutopilotNote} from './autopilot-note.mjs';
 import {proceedEligibility,mayProceed,gatedDecisionText,holdBlocks,holdReason,PROHIBITED_SUMMARY,WORD_HINT} from './decision-proceed.mjs';
-import {effectiveCardRole} from './handover-state.mjs';
+import {isMailTransfer} from './mail-routing.mjs';
 import {isUserActor,isSupervisorActor} from './actors.mjs';
 import {homeSuperProfiles,superProfiles} from './super-role.mjs';
 import {notifyUser,fitDiscord} from './user-notify.mjs';
@@ -58,6 +58,28 @@ export function decisionLink(home,id){
 export function withoutAuditFields(d){
  if(!d?.answer||!('remote' in d.answer))return d;
  const {remote,...answer}=d.answer;return {...d,answer};
+}
+// 물은 시각(at) 뒤에 확정된 인계를 원장 순서로 따라간 지금 담당. 옛 이름 앞 새 우편은 kadan send가 거절한다(KDN-TODO-538).
+// 카드 결정도 요청한 역할의 인계를 따른다: 인계의 taskIds는 선임이 직접 맡은 카드라, 슈퍼감독이 작업자 카드로 물은 결정은 들어 있지 않다.
+// 하나로 정할 수 없으면 짐작하지 않고 던진다. 같은 인계의 재등장은 한 번만 센다. 비용은 인계 줄 수에만 비례한다.
+export function currentHolder(name,at,handovers){
+ const unclear=why=>new Error(`${name}의 지금 담당을 하나로 정할 수 없습니다: ${why}`);
+ const seen=new Map(),passed=new Set(),asked=Date.parse(at);let holder=name;
+ for(const e of handovers){
+  if(!isMailTransfer(e))continue;
+  const move=JSON.stringify([e.from,e.to]),id=e.handoverId||move+e.t,known=seen.get(id),mine=e.from===holder||passed.has(e.from);
+  if(known?.move===move)continue;
+  if(known&&(mine||known.mine))throw unclear('같은 인계 ID에 서로 다른 대상');
+  if(!known)seen.set(id,{move,mine});
+  if(!mine)continue;
+  if(Number.isNaN(asked))throw unclear('요청 시각 없음');
+  const time=Date.parse(e.t);if(Number.isNaN(time))throw unclear('인계 시각 없음');
+  if(time<asked)continue;
+  if(typeof e.to!=='string'||!e.to.trim())throw unclear('인계받은 역할 이름 없음');
+  if(e.from!==holder){if(e.to===holder)continue;throw unclear(`${e.from}의 인계가 두 갈래`);}
+  passed.add(holder);holder=e.to;passed.delete(holder);
+ }
+ return holder;
 }
 export class DecisionStore {
  // announceAnswer(home, 결정): 답변 알림을 부르는 쪽이 따로 보낼 때만 준다(대시보드는 자식 프로세스로 보낸다). 없으면 여기서 끝까지 보낸다.
@@ -214,26 +236,36 @@ export class DecisionStore {
  });
  if(!newlyAnswered)return saved;
  const d=saved;
-  let delivery,replyDelivery,role,receipt;
+  let delivery,replyDelivery,role,receipt,handovers;
   const late=d.proceeded&&(choice??text)!==d.recommendation?` 추천대로 이미 진행됨 — 되돌리는 방법: ${d.proceeded.reversible}.`:'';
   const message=`[kyle] 결정 답변 ${id} / ${d.chat===true?(d.work?`업무 ${d.work}`:'업무 없음'):`카드 ${d.card}`}: ${text}${choice?` (선택: ${choice})`:''}.${late} decision show로 질문/답변을 확인하고 기존 승인 범위에서 후속 처리하라.`;
+  // 후임이 받는 글에만 원래 누구에게 온 답인지 적는다.
+  const movedNote=(what,from,to)=>from===to?'':`\n원래 ${what} 역할: ${from} (인계되어 지금 담당인 ${to}에게 보냅니다)`;
+  let replyError;
+  const replyRole=()=>{
+   if(!d.replyTo)return undefined;
+   try{if(!handovers)throw new Error('인계 기록을 읽지 못해 지금 담당을 정하지 못했습니다');return currentHolder(d.replyTo,d.at,handovers);}
+   catch(error){replyError=error.message;return null;}
+  };
   try{
    // 과거 원문의 깨진 줄은 여기서 막는다: 살아 있는 세션으로 바로 가는 kadan send는 그 줄을 보지 않는다.
    // 새 영역의 손상은 kadan send가 보내기 전에 거절하므로 여기서 원장 전체를 다시 읽지 않는다(예외: docs/sqlite-storage.md).
    if(readStream(this.home,'ledger.jsonl',{optional:true}).some(e=>e?.broken))throw new Error('원장 손상');
-   // 지금 담당은 확정 인계와 카드 주소로만 정해진다. 원장이 10배여도 인계 줄 수와 카드 수에만 비례한다.
-   role=d.chat===true?d.requestedBy:effectiveCardRole({key:d.card,role:d.requestedBy,id:d.card.split('/')[1],at:d.at},
-    readRecoveryLedger(this.home,['handover']),new CardStore(this.home).listAddresses());
-   receipt=this.notify(role,message);
+   handovers=readRecoveryLedger(this.home,['handover']);
+   role=currentHolder(d.requestedBy,d.at,handovers);
+   // 두 통지의 지금 담당이 같으면 한 통만 보내므로, 답을 기다리던 원래 이름도 이 글에 함께 적는다.
+   receipt=this.notify(role,message+movedNote('요청한',d.requestedBy,role)+(replyRole()===role?movedNote('답을 기다리던',d.replyTo,role):''));
    delivery={status:'sent',role};
   }catch(error){delivery={status:'failed',...(d.replyTo&&role?{role}:{}),error:error.message};}
   if(d.replyTo){
-   if(d.replyTo===role)replyDelivery={...delivery,
-    ...(receipt?.status==='stored'?{status:'stored'}:{}),role:d.replyTo};
+   const replyTo=replyRole();
+   if(replyTo===null)replyDelivery={status:'failed',role:d.replyTo,error:replyError};
+   else if(replyTo===role)replyDelivery={...delivery,
+    ...(receipt?.status==='stored'?{status:'stored'}:{}),role:replyTo};
    else try{
-    const reply=this.notify(d.replyTo,`${message}\n원 질문: ${d.question.split(/\r?\n/)[0]}`);
-    replyDelivery={status:reply?.status==='stored'?'stored':'sent',role:d.replyTo};
-   }catch(error){replyDelivery={status:'failed',role:d.replyTo,error:error.message};}
+    const reply=this.notify(replyTo,`${message}\n원 질문: ${d.question.split(/\r?\n/)[0]}${movedNote('답을 기다리던',d.replyTo,replyTo)}`);
+    replyDelivery={status:reply?.status==='stored'?'stored':'sent',role:replyTo};
+   }catch(error){replyDelivery={status:'failed',role:replyTo,error:error.message};}
   }
   this.announceAnswer(this.home,d);
   return this.locked(()=>{
