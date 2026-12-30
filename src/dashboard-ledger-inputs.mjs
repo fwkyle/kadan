@@ -31,7 +31,7 @@ import {storageMode} from './storage.mjs';
 // workEntries, task-identity.mjs project·projectedCompletionKey). 큰 칸(본문 미리보기·역할 지침 등)은 남기지 않는다.
 // 새 소비자가 다른 칸을 읽으면 여기에 더하고 동등성 시험(tests/dashboard-ledger-inputs.test.mjs)을 늘린다.
 const TASK_FIELDS = ['kind', 'role', 'session', 'taskId', 'executionKey', 'rawTaskId', 'taskConnection', 't', 'by',
-  'result', 'board', 'about', 'title', 'transport', 'inheritedFrom', 'handoverId', 'ownedAt', 'broken'];
+  'result', 'board', 'about', 'title', 'transport', 'inheritedFrom', 'handoverId', 'ownedAt', 'startReportAt', 'broken'];
 const TREE_BITS = [ROW.task, ROW.lifecycle, ROW.transferred, ROW.lineage];
 const isTask = entry => ['plan', 'send', 'done'].includes(entry?.kind) && Boolean(entry.taskId);
 function slimTask(entry) {

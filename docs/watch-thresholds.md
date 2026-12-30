@@ -63,7 +63,7 @@
 | 작업자 재확인 | 30분 | `watch-progress.mjs:4` | 같은 실행 근거 재확인 |
 | 사용량 새로 받기 | 30분 | `ocx-refresh.mjs:7` | ocx 새로고침 간격 |
 | 경보 행이 늦게 찍히는 몫 | 3분 | `watch-runner.mjs` `ALERT_ROW_DELAY_MS` | 재시작 뒤 보류된 한도 경보의 사용량을 되살릴 때 위 30분에 더한다. 기록된 가장 긴 순회 130초를 덮는다 |
-| 훅 경계 신선도 | 30분 | `stop-hook-context.mjs:13` | 오래된 경계는 이미 지난 일 |
+| 훅 경계 신선도 | 30분 | `stop-hook-context.mjs:17` | 오래된 경계는 이미 지난 일 |
 | 감독 정기 확인 | 1시간 | `watch-supervisor-health.mjs:8` | 위 계단 참조 |
 | 되살리기 횟수 창 | 1시간 | `revive.mjs:14` | 창 안 되살림 횟수 상한(`REVIVE_CAP` 3) |
 | 설명 AI 미확정 유예 | 10분 | `explain-events.mjs:9` | 위 '설명 AI 막힘 사건'(실행 이력 '완료 미확인' 표시와 무관) |
