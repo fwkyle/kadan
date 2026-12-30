@@ -20,6 +20,8 @@ const CARDS = read('docs/autopilot-repo-cards.md');
 const SUPER = read('skills/kadan-super/SKILL.md');
 // 등록 검사 절 1단계의 선확인 셸 블록(목록 안이라 세 칸 들여쓴 ```bash 블록). 들여쓰기를 걷어 낸 본문.
 const PRECHECK = (/\n {3}```bash\n([\s\S]*?)\n {3}```\n/.exec(CARDS)?.[1] ?? '').replace(/^ {3}/gm, '');
+// 같은 절의 관문 입력 셸 블록(들여쓰기 없는 ```bash 블록, 끝에서 kadan merge-gate를 부른다).
+const GATE_INPUT = /\n```bash\n(repo=[\s\S]*?kadan merge-gate "\$work")\n```\n/.exec(CARDS)?.[1] ?? '';
 const lines = TEMPLATE.split('\n');
 const code = lines.filter(line => !/^\s*#/.test(line)); // 주석 줄을 뺀 실제 설정
 const comments = lines.filter(line => /^\s*#/.test(line)).join('\n');
@@ -113,6 +115,51 @@ test('등록 검사 절의 선확인 블록을 가짜 gh로 그대로 돌리면 
   assert.equal(run({GH_NAMES: 'lint\ntest (ubuntu-latest, 22)\n'}), 'test 없음: 2로');
   assert.equal(run({GH_NAMES: ''}), 'test 없음: 2로');
   assert.equal(run({GH_FAIL: '1'}), '조회 실패(권한·네트워크): 없음으로 보지 말고 다시 확인');
+});
+
+test('관문 입력 블록을 가짜 gh로 그대로 돌리면 필수 검사 없음만 빈 목록으로 넘기고, 조회 오류는 관문을 부르지 않고 멈춘다', {
+  skip: spawnSync('jq', ['--version']).status === 0 ? false : 'jq가 없다(예시가 jq를 쓴다)'}, () => {
+  assert.ok(GATE_INPUT.startsWith('repo="소유자/이름"; n="PR 번호"; work="저장소/업무ID"\n'), GATE_INPUT);
+  const bin = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'fake-gate-'));
+  const seen = path.join(bin, 'gate-input.json');
+  // 가짜 gh: pr checks만 CHECKS_OUT·CHECKS_ERR·CHECKS_CODE를 따르고 나머지 조회는 늘 성공한다. 가짜 kadan은 받은 입력을 남긴다.
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/bash
+case "$1 $2" in
+  "pr checks") printf "%s" "$CHECKS_OUT"; [ -z "$CHECKS_ERR" ] || echo "$CHECKS_ERR" >&2; exit "$CHECKS_CODE" ;;
+  "pr view") echo '{"headRefOid":"cccc"}' ;;
+  "repo view") echo '{"mergeCommitAllowed":true}' ;;
+  *) echo '[]' ;;
+esac
+`, {mode: 0o755});
+  fs.writeFileSync(path.join(bin, 'kadan'), '#!/bin/bash\ncat > "$GATE_SEEN"\n', {mode: 0o755});
+  const script = GATE_INPUT.replace(/^.*\n/, 'repo="owner/repo"; n="7"; work="repo/w"\n');
+  const run = (code, out, err) => {
+    fs.writeFileSync(seen, '');
+    const r = spawnSync('bash', ['-c', script], {encoding: 'utf8', timeout: 10_000, env: {...process.env,
+      PATH: `${bin}:${process.env.PATH}`, GATE_SEEN: seen, CHECKS_CODE: String(code), CHECKS_OUT: out, CHECKS_ERR: err}});
+    const input = fs.readFileSync(seen, 'utf8');
+    return {status: r.status, stderr: r.stderr, required: input ? JSON.parse(input).requiredChecks : '관문 안 부름'};
+  };
+  const checks = [{name: 'ci', state: 'FAILURE', bucket: 'fail'}];
+  const found = run(0, JSON.stringify(checks), '');
+  assert.deepEqual([found.status, found.required], [0, checks]);
+  // 아래 문구는 gh 2.83.2에서 읽기 조회로 받은 그대로다(저장소·브랜치 이름만 시험용).
+  for (const none of ["no required checks reported on the 'feat/x' branch", "no checks reported on the 'feat/x' branch"]) {
+    const r = run(1, '', none);
+    assert.deepEqual([r.status, r.required], [0, []], none);
+  }
+  for (const [code, error] of [
+    [1, 'Post "https://api.github.com/graphql": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused'],
+    [1, 'HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login'],
+    [4, 'To get started with GitHub CLI, please run:  gh auth login'],
+    [1, "GraphQL: Could not resolve to a Repository with the name 'owner/repo'. (repository)"],
+    [1, ''],
+  ]) {
+    const r = run(code, '', error);
+    assert.equal(r.required, '관문 안 부름', error);
+    assert.notEqual(r.status, 0, error);
+    assert.ok(r.stderr.includes(`필수 검사 조회 실패(관문을 부르지 않음): ${error}`), r.stderr);
+  }
 });
 
 test('kadan-super 지침: 검사 이름이 없으면 test, PR의 test Check Run 선확인, 없으면 틀부터', () => {
