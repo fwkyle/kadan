@@ -642,10 +642,21 @@ test('A13 평소 restart는 --as 표시와 프리셋 출처 칸을 이어 적고
   assert.deepEqual([guardOf(again, settings).result, guardOf(again, settings).code], ['warn', 'as-choice']);
 });
 
-test('A13 지금과 같다: --as가 아닌 세션의 평소 restart는 launchSource·runnerChoice를 적지 않는다', () => {
-  const f = fixture({extra: {launchSource: 'override', overrideReason: '손 명령', settingsCmd: NEW, runnerChoice: AS_CHOICE, reviewFor: AS_REVIEW_FOR}});
+test('KDN-TODO-240-(5): --as가 아닌 세션의 평소 restart는 비교 군 정보만 잇고, --model-from-settings는 옛 값을 잇지 않는다', () => {
+  const extra = {launchSource: 'settings', runnerChoice: AS_CHOICE, settingsPreset: 'B', reviewFor: AS_REVIEW_FOR, settingsCmd: NEW, compareMode: undefined};
+  const kept = {launchSource: 'settings', runnerChoice: AS_CHOICE, reviewFor: AS_REVIEW_FOR, settingsPreset: 'B'};
+  const f = fixture({extra});
   f.run({});
-  assert.deepEqual(pick(f.entries.at(-1), [...AS_CELLS, 'settingsCmd']), {});
+  assert.deepEqual(pick(f.entries.at(-1), [...AS_CELLS, 'settingsCmd']), kept);
+  // 두 번째 재시작에서도 그대로다.
+  const again = fixture({cmd: `${OLD} --resume ${ID}`, extra: {...extra, restartOf: 'earlier'}});
+  again.run({});
+  assert.deepEqual(pick(again.entries.at(-1), AS_CELLS), kept);
+  // 설정값으로 바꾸는 재시작은 새 조합을 적고 옛 launchSource·검수 대상은 잇지 않는다(지금 동작).
+  const swapped = fixture({extra});
+  swapped.run(OPTION, asSettingsOf());
+  assert.deepEqual(pick(swapped.entries.at(-1), [...AS_CELLS, 'modelFromSettings']),
+    {runnerChoice: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'}, settingsPreset: 'B', modelFromSettings: true});
 });
 
 test('A14 restart --model-from-settings: --as 세션은 설정값으로 뜨고 --as 표시가 지워지며 결과에 직접 지정 해제가 실린다', async () => {

@@ -528,7 +528,7 @@ test('KDN-TODO-097: 설정값 --for 검수자는 작업자가 같은 계열이 �
  // 새 이름 후임이 검수자와 같은 계열(gpt).
  const swapped=reviewerGuard({},{reviewWorker:()=>({alive:false}),currentWorker:worker('gpt-6-astra')});
  assert.deepEqual(codes(swapped),['reject','reviewer-family']);
- assert.match(swapped.message,/검수 대상 작업자와 같은 계열이다 — 업무의 지금 작업자 wk2 gpt-6-astra\(gpt\).*같은 계열이다 — 자기 검수가 된다/);
+ assert.match(swapped.message,/검수 대상 작업자와 다른 계열인지 확인하지 못했다 — 업무의 지금 작업자 wk2 gpt-6-astra\(gpt\).*같은 계열이다 — 자기 검수가 된다/);
  assert.match(swapped.message,/조치: .*--allow-old-runner "<이유>"/);
  // 같은 이름으로 다시 뜬 작업자가 같은 계열.
  assert.deepEqual(codes(reviewerGuard({},{reviewWorker:alive('gpt-6-astra')})),['reject','reviewer-family']);

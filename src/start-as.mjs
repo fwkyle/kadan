@@ -51,17 +51,23 @@ export function launchAs(settings, profile, choice, options) {
   return {cmd, role, revision: settings.revision, runner: choice.runner, model: choice.model, ...(choice.effort ? {effort: choice.effort} : {})};
 }
 
-// 재시작·다시 열기·복원이 새 시작 기록에 이어 적는 칸. --as 세션이 아니면 아무것도 더하지 않는다.
+// 재시작·다시 열기·복원이 새 시작 기록에 이어 적는 칸. --as 세션은 아래 칸을 모두, 설정값·대체 후보로 뜬 작업자·검수자는 비교 군 정보만 잇는다.
 // 다시 만든 명령(또는 이미 읽은 신원)의 실행기·모델이 runnerChoice와 같을 때만 잇는다: 모델이 바뀐 다시 띄우기에 표시가 남으면
 // 발령 검사의 신원 대조(dispatch-runner-guard.mjs)가 그 세션을 거절한다. 설정값으로 바꾸는 재시작은 부르는 쪽이 이 함수를 쓰지 않는다.
 // - overrideKind·runnerChoice: 발령 검사의 --as 갈래가 다시 띄운 뒤에도 먹는다.
 // - launchSource·overrideReason: 발령 기록이 시작 기록의 값을 옮겨 적는다. 비면 보고서가 "귀속 불명"으로 뺀다.
 // - reviewFor·프리셋 출처 칸: 검수가 어느 작업자의 것인지, 한도 안내가 어느 프리셋의 대체 후보를 볼지.
 const CARRIED = ['settingsRevision', 'settingsCmd', 'overrideReason', 'reviewFor', 'presetSource', 'settingsPreset', 'presetWorkKey'];
+// --as가 아닌 작업자·검수자(KDN-TODO-240): 어느 조합·어느 경로로 뜬 세션인지(비교 보고서 귀속)와 검수 대상(발령 때 계열 대조)만 잇는다.
+// - 잇지 않는 칸: 비교 모드 예약(compareMode·pickId)과 대체 후보 번호(fallbackIndex). 발령 검사·한도 안내가 그 칸으로 다르게 움직인다.
+// - 비서·감독은 잇지 않는다: 비서 복원은 설정값을 새로 적으므로(recovery.mjs) 옛 값이 덮으면 안 되고, 비교 군도 아니다.
+const GROUP_CELLS = ['launchSource', 'runnerChoice', 'settingsRevision', 'settingsPreset', 'reviewFor'];
 export function asCarryCells(start, relaunched) {
-  if (!isAsStart(start) || !start.runnerChoice) return {};
+  const as = isAsStart(start);
+  if (!start?.runnerChoice || (!as && !['worker', 'reviewer'].includes(start.roleProfile))) return {};
   const read = typeof relaunched === 'string' ? launchIdentityOf(relaunched) : relaunched;
   if (!read?.ok || read.harness !== start.runnerChoice.runner || read.model !== start.runnerChoice.model) return {};
+  if (!as) return Object.fromEntries(GROUP_CELLS.filter(key => start[key] != null).map(key => [key, start[key]]));
   return {launchSource: 'override', overrideKind: AS_KIND, runnerChoice: start.runnerChoice,
     ...Object.fromEntries(CARRIED.filter(key => start[key] != null).map(key => [key, start[key]]))};
 }

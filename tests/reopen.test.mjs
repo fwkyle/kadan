@@ -453,12 +453,13 @@ test('A13 reopen은 --as 표시와 프리셋 출처 칸을 이어 적고, 다시
   assert.deepEqual([verdict.result, verdict.code], ['warn', 'as-choice'], JSON.stringify(verdict));
 });
 
-test('A13 지금과 같다: --as가 아닌 세션의 reopen은 launchSource·runnerChoice를 적지 않는다', () => {
-  const f = fixture({startExtra: {launchSource: 'override', overrideReason: '손 명령', runnerChoice: {runner: 'claude', model: MODEL, effort: 'low'},
-    compareMode: undefined, pickId: undefined}});
+test('KDN-TODO-240-(5): --as가 아닌 세션의 reopen은 비교 군 정보를 잇고 직접 지정·비교 예약 표시는 붙이지 않는다', () => {
+  const runnerChoice = {runner: 'claude', model: MODEL, effort: 'low'};
+  const f = fixture({startExtra: {runnerChoice, settingsRevision: 3}});
   f.run();
   const started = f.entries.at(-1);
-  for (const key of ['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason']) assert.equal(key in started, false, key);
+  assert.deepEqual([started.launchSource, started.runnerChoice, started.settingsPreset, started.settingsRevision], ['settings', runnerChoice, 'B', 3]);
+  for (const key of ['overrideKind', 'overrideReason', 'compareMode', 'pickId', 'presetSource']) assert.equal(key in started, false, key);
 });
 
 // PR A 1라운드 수정(기대값 표 B2)

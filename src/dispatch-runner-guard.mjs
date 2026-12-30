@@ -175,7 +175,7 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
     ], settings.revision);
     const problem = target === "reviewer" ? sameFamilyProblem({ settings, identity, reviewWorker, currentWorker }) : null;
     return problem && stop("reviewer-family", [
-      `카드 발령 거절: 검수자가 검수 대상 작업자와 같은 계열이다 — ${problem}`,
+      `카드 발령 거절: 설정값·대체 후보로 뜬 검수자가 검수 대상 작업자와 다른 계열인지 확인하지 못했다 — ${problem}`,
       `이 세션(${session}) 값 = ${have}${startInfo}`,
       `조치: 작업자와 다른 계열의 검수자를 새로 띄워 보내라 — kadan start <새 검수자> --profile reviewer --for ${identity.launch.reviewFor?.role ?? "<작업자>"} (의도한 예외면 --allow-old-runner "<이유>")`,
     ], settings.revision);

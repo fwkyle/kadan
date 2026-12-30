@@ -224,6 +224,19 @@ test('격리 CLI: 역할 안 nudge 허용, 충돌 옵션과 yes 사람 전용 �
   assert.deepEqual(JSON.parse(result.stdout), { results: [] });
 });
 
+test('KDN-TODO-402: claude refresh --nudge는 원장을 처음부터 한 번만 읽고 그 뒤에는 붙은 줄만 읽는다', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nudge-reads-')), reads = path.join(home, 'reads');
+  appendLedger({ kind: 'start', session: 'kadan-nudge-test', role: 'nudge-test', panePid: '101', cmd: 'claude --model claude-haiku-5-5' }, home);
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const counter = new URL('./helpers/count-full-ledger-reads.mjs', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--import', counter, cli, 'claude', 'refresh', '--nudge', '--json', '--interval', '0'], {
+    encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, KADAN_HOME: home, KADAN_ROLE: 'nudge-test-sender', KADAN_SOCKET: `nudge-reads-${process.pid}`, KADAN_TEST_READS: reads },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(reads, 'utf8'), '1');
+});
+
 test('가짜 tmux의 실제 CLI 왕복: Escape·Enter·send 표시·결과 JSON, 재시작 없음', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nudge-roundtrip-'));
   const bin = path.join(home, 'bin');

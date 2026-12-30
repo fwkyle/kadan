@@ -8,7 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {readLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {createReadAhead} from '../src/read-ahead.mjs';
 import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
 import {boardFromRole} from '../src/board.mjs';
 import {guardedReason} from '../src/autopilot-guard.mjs';
@@ -21,7 +22,7 @@ import {generationLog} from './helpers/generation-log.mjs';
 import {
   activeReviewerModels, extraReviewerCarryCells, isExtraReviewerRole, ledgerIdentityOf, reviewerBoard, reviewerLaunch, reviewerLaunchExtra,
 } from '../src/reviewer-launch.mjs';
-import {PICK_TTL_MS, STALE_LOCK_MS, releaseExtraReviewerPicks, reserveExtraReviewerPick} from '../src/extra-reviewer-picks.mjs';
+import {PICK_TTL_MS, STALE_LOCK_MS, pickReviewerLaunch, releaseExtraReviewerPicks, reserveExtraReviewerPick} from '../src/extra-reviewer-picks.mjs';
 import {DEFAULT_FAMILIES, fillLaunchCommand, readSettings, removeRunnerModel, setExtraReviewers} from '../src/runner-settings.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 import {limitFallbackLine} from '../src/watch-limit-fallback.mjs';
@@ -526,6 +527,86 @@ test('14c. 예약(d604a3d9-1): 같은 판·같은 작업자의 살아 있는 예
   releaseExtraReviewerPicks();
 });
 
+// 검수자 1과 둘째 이상 검수자를 같은 잠금·예약으로 고른다. 추가 목록의 첫 항목이 검수자 1의 1순위(gpt-t-a)와 같은 설정이다.
+const overlap = (patch = {}) => withExtra({extraReviewers: [GPT_A, GEMINI], ...patch});
+function pickRig(settings = overlap(), workerExtra = {}) {
+  const home = homeWith(settings), entries = [workerStart(workerExtra)], lock = path.join(home, '.extra-reviewer-pick-lock');
+  const file = path.join(home, '.extra-reviewer-picks.json'), locked = [];
+  const floor = {alive: () => true, pid: session => entries.findLast(entry => entry.session === session)?.panePid};
+  const choose = (role, more = {}) => pickReviewerLaunch({home, role, settings, floor, workerRole: WORKER, workerSession: `kadan-${WORKER}`, currentPid: '41',
+    readEntries: () => { locked.push(fs.existsSync(lock)); return entries; }, ...more});
+  const reserve = (...list) => fs.writeFileSync(file, JSON.stringify(list.map(([role, model]) =>
+    ({role, workerRole: WORKER, model, pid: process.pid, at: Date.now()}))));
+  const reserved = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).map(({role, model}) => [role, model]) : null);
+  return {home, entries, locked, choose, reserve, reserved};
+}
+
+test('KDN-TODO-090: 동시에 뜨는 검수자 1과 검수자-2는 누가 먼저 골라도 서로 다른 모델을 고른다', () => {
+  // 둘 다 아직 시작 기록이 없는 사이: 예약만으로 서로를 본다.
+  const first = pickRig();
+  assert.equal(first.choose('t-검수자').model, 'gpt-t-a');
+  assert.deepEqual(first.reserved(), [['t-검수자', 'gpt-t-a']]);
+  assert.equal(first.choose('t-검수자-2').model, 'google/gemini-t-a');
+  releaseExtraReviewerPicks();
+  const second = pickRig();
+  assert.equal(second.choose('t-검수자-2').model, 'gpt-t-a');
+  const basic = second.choose('t-검수자');
+  assert.deepEqual([basic.model, basic.fallbackIndex], ['gpt-t-b', 2]);
+  assert.match(basic.reviewFor.skipped.join('; '), /gpt-t-a: 같은 판 검수자\(t-검수자-2\)가 이미 사용 중/);
+  releaseExtraReviewerPicks();
+});
+
+test('KDN-TODO-090: 동시에 뜨는 추가 검수자가 없으면 검수자 1은 지금과 같은 값을 고르고 새로 거절되지 않는다', () => {
+  const chosen = (rig, more) => { try { return rig.choose('t-검수자', more).model; } finally { releaseExtraReviewerPicks(); } };
+  // 이미 떠 있는 검수자-2가 같은 모델을 쓰는 것(차례로 띄우기)은 지금처럼 보지 않는다.
+  const running = pickRig(); running.entries.push(reviewerStart('t-검수자-2', GPT_A));
+  assert.equal(chosen(running), 'gpt-t-a');
+  // 다른 이름의 기본 검수자 예약, 다른 판의 예약은 무시한다.
+  const others = pickRig(); others.reserve(['t-검수자-1', 'gpt-t-a']);
+  assert.equal(chosen(others), 'gpt-t-a');
+  // 피할 다른 후보가 없으면 거절하지 않고 1순위를 그대로 쓴다.
+  const settings = overlap(); settings.presets.A.fallback.reviewer = [GPT_A];
+  const only = pickRig(settings); only.reserve(['t-검수자-2', 'gpt-t-a']);
+  assert.equal(chosen(only), 'gpt-t-a');
+  // 비교 모드 작업자의 검수자는 비교 프리셋 1순위여야 귀속이 남는다: 예약이 있어도 바꾸지 않는다.
+  const compare = pickRig(overlap(), {compareMode: true, settingsPreset: 'A', pickId: 'p1'}); compare.reserve(['t-검수자-2', 'gpt-t-a']);
+  assert.equal(chosen(compare), 'gpt-t-a');
+  // 추가 목록이 비었으면 예약·잠금을 쓰지 않는다.
+  const empty = pickRig(baseSettings());
+  assert.equal(chosen(empty), 'gpt-t-a');
+  assert.deepEqual([empty.reserved(), empty.locked], [null, [false]]);
+});
+
+test('KDN-TODO-092: 원장은 예약 잠금 전에 읽어 두고, 잠금 안에서는 그 뒤에 붙은 줄만 이어 읽는다', () => {
+  for (const role of ['t-검수자', 't-검수자-2']) {
+    const rig = pickRig();
+    rig.choose(role);
+    assert.deepEqual(rig.locked, [false, true], role);
+    releaseExtraReviewerPicks();
+  }
+  // 실제 원장: 잠금 안의 두 번째 읽기는 앞서 읽은 사건 객체를 그대로 쓰고(다시 해석하지 않음) 그 사이 붙은 시작 기록도 본다.
+  const rig = pickRig(), reader = createReadAhead(rig.home), views = [];
+  appendLedger(rig.entries[0], rig.home);
+  const got = rig.choose('t-검수자-2', {readEntries: () => {
+    views.push(reader.readEntries());
+    if (views.length === 1) appendLedger(reviewerStart('t-검수자', GPT_A), rig.home);
+    return views.at(-1);
+  }, floor: {alive: () => true, pid: session => (session === 'kadan-t-검수자' ? '7' : '41')}});
+  releaseExtraReviewerPicks();
+  assert.deepEqual(views.map(view => view.length), [1, 2]);
+  assert.equal(views[1][0], views[0][0]);
+  assert.equal(got.model, 'google/gemini-t-a', '읽어 둔 뒤 뜬 검수자 1의 모델을 피한다');
+});
+
+test('KDN-TODO-092: 예약 파일을 쓰다 죽은 프로세스의 임시 파일만 치운다', () => {
+  const rig = pickRig(), dead = spawnSync(process.execPath, ['-e', '0']).pid, name = pid => `.extra-reviewer-picks.json.${pid}.tmp`;
+  const keep = [name(process.ppid), name('abc'), `.runner-settings.json.${dead}.tmp`, 'other.tmp'];
+  for (const file of [name(dead), ...keep]) fs.writeFileSync(path.join(rig.home, file), '[');
+  rig.choose('t-검수자-2');
+  releaseExtraReviewerPicks();
+  assert.deepEqual(fs.readdirSync(rig.home).filter(file => file.endsWith('.tmp')).sort(), [...keep].sort());
+});
+
 // 실제 CLI: 가짜 실행기(sleep)와 격리 tmux 소켓. 운영 홈·소켓에 닿지 않고, 끝나면 만든 소켓만 닫는다.
 test('15. 실제 CLI: 검수자 1·2·3·4가 목록·대체 후보를 따라 뜨고, 종료 검수자 제외·--as 우선·빈 목록 유지·전부 탈락 시 세션 0', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'extra-reviewers-cli-'));
@@ -624,6 +705,38 @@ test('15b. 실제 CLI(d604a3d9-1): 검수자-2·검수자-3·검수자-4를 동�
     const picked = roles.map(role => readLedger(home).findLast(entry => entry.kind === 'start' && entry.role === role).model);
     assert.equal(new Set(picked).size, 3, `서로 다른 모델이어야 한다: ${picked}`);
     assert.deepEqual([...picked].sort(), ['google/gemini-t-a', 'gpt-t-b', 'zai/glm-t-a']);
+    const left = path.join(home, '.extra-reviewer-picks.json');
+    assert.deepEqual(fs.existsSync(left) ? JSON.parse(fs.readFileSync(left, 'utf8')) : [], [], '시작이 끝나면 예약은 남지 않는다');
+    assert.equal(fs.existsSync(path.join(home, '.extra-reviewer-pick-lock')), false);
+  } finally { spawnSync('tmux', ['-L', socket, 'kill-server'], {env}); }
+});
+
+test('15c. 실제 CLI(KDN-TODO-090): 검수자 1과 검수자-2를 동시에 띄워도 서로 다른 모델을 고른다', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'extra-reviewers-one-two-'));
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin);
+  for (const name of ['codex', 'claude', 'agy']) fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexec sleep 60\n', {mode: 0o755});
+  fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify(overlap()));
+  const socket = `extra-reviewers-one-two-${process.pid}-${Date.now()}`;
+  const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none',
+    KADAN_ALT_CHECK_MS: '0'};
+  delete env.TMUX; delete env.TMUX_PANE;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const sync = (...args) => spawnSync(process.execPath, [cli, ...args], {env, encoding: 'utf8', timeout: 20000});
+  const later = (...args) => new Promise(resolve => {
+    const child = spawn(process.execPath, [cli, ...args], {env, stdio: ['ignore', 'pipe', 'pipe']});
+    let err = '';
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('close', status => resolve({status, err}));
+  });
+  try {
+    const worker = sync('start', WORKER, '--profile', 'worker', '--hidden', '--no-prompt');
+    assert.equal(worker.status, 0, worker.stderr);
+    const roles = ['t-검수자', 't-검수자-2'];
+    const results = await Promise.all(roles.map(role => later('start', role, '--hidden', '--no-prompt', '--profile', 'reviewer', '--for', WORKER)));
+    results.forEach(result => assert.equal(result.status, 0, result.err));
+    const picked = roles.map(role => readLedger(home).findLast(entry => entry.kind === 'start' && entry.role === role).model);
+    assert.equal(new Set(picked).size, 2, `서로 다른 모델이어야 한다: ${picked}`);
     const left = path.join(home, '.extra-reviewer-picks.json');
     assert.deepEqual(fs.existsSync(left) ? JSON.parse(fs.readFileSync(left, 'utf8')) : [], [], '시작이 끝나면 예약은 남지 않는다');
     assert.equal(fs.existsSync(path.join(home, '.extra-reviewer-pick-lock')), false);

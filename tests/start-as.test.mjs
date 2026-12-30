@@ -304,9 +304,26 @@ test('A13 이어 적기 도우미: 모델을 바꾸지 않은 다시 띄우기�
   // 모델·실행기가 바뀐 다시 띄우기(한도 교대 등)는 --as 표시를 잇지 않는다 — 이으면 발령 검사의 신원 대조가 그 세션을 거절한다.
   assert.deepEqual(asCarryCells(start, CMD.workerB), {});
   assert.deepEqual(asCarryCells(start, CMD.astra), {});
-  // --as가 아닌 세션에는 아무것도 더하지 않는다.
+  // --as가 아니고 작업자·검수자 프로필도 아니거나, 실제 조합(runnerChoice)이 기록되지 않은 세션에는 아무것도 더하지 않는다.
   assert.deepEqual(asCarryCells({kind: 'start', cmd: CMD.fable, launchSource: 'override', overrideReason: 'x', runnerChoice: c('claude', 'claude-t-fable', 'high')}, CMD.fable), {});
   assert.deepEqual(asCarryCells({kind: 'start', cmd: CMD.workerB, launchSource: 'settings'}, CMD.workerB), {});
+});
+
+test('KDN-TODO-240-(5) 이어 적기 도우미: 설정값·대체 후보로 뜬 작업자·검수자는 같은 모델로 다시 뜰 때 비교 군 정보만 잇는다', async () => {
+  const {asCarryCells} = await startAs();
+  const choice = c('claude', 'claude-t-sonnet', 'high'), resumed = `${CMD.workerB} --resume 0197aaaa-1111-4222-8333-444455556666`;
+  const base = {kind: 'start', cmd: CMD.workerB, roleProfile: 'worker', launchSource: 'settings', settingsRevision: 9, settingsPreset: 'B', runnerChoice: choice};
+  const kept = {launchSource: 'settings', runnerChoice: choice, settingsRevision: 9, settingsPreset: 'B'};
+  assert.deepEqual(asCarryCells(base, resumed), kept);
+  // 비교 모드 예약·대체 후보 번호·직접 명령의 이유 등 다른 칸은 잇지 않는다: 발령 검사와 한도 안내가 그 칸으로 다르게 움직인다.
+  assert.deepEqual(asCarryCells({...base, launchSource: 'fallback', fallbackIndex: 1, fallbackReason: 'x', compareMode: true, pickId: 'p', settingsCmd: 'y',
+    overrideReason: 'z'}, resumed), {...kept, launchSource: 'fallback'});
+  assert.deepEqual(asCarryCells({...base, roleProfile: 'reviewer', launchSource: 'review-for', reviewFor: REVIEW_FOR}, resumed),
+    {...kept, launchSource: 'review-for', reviewFor: REVIEW_FOR});
+  // 모델이 바뀐 다시 띄우기, 비서(복원이 설정값을 새로 적는다)·감독, 조합 기록이 없는 옛 세션은 잇지 않는다.
+  assert.deepEqual(asCarryCells(base, CMD.fable), {});
+  for (const roleProfile of ['secretary', 'conductor', undefined]) assert.deepEqual(asCarryCells({...base, roleProfile}, resumed), {});
+  assert.deepEqual(asCarryCells({...base, runnerChoice: undefined}, resumed), {});
 });
 
 const previewFloor = {name: 'fake', alive: () => true, pid: session => (session === 'kadan-w' ? '111' : '222')};

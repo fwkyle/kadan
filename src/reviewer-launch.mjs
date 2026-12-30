@@ -22,6 +22,8 @@ function workerBasis({settings, entries, workerRole, workerSession, currentPid, 
   return {identity, family, workerPinned};
 }
 
+const usedBy = role => `같은 판 검수자(${role})가 이미 사용 중`;
+
 // 후보 하나를 작업자 기준으로 훑는다. 통과하면 {parsed, other}, 건너뛰면 {why}.
 // usedModels(모델 → 역할)를 주면 같은 판의 다른 검수자가 이미 쓰는 모델도 건너뛴다(추가 검수자 길).
 function screenCandidate(settings, candidate, family, usedModels = null) {
@@ -36,11 +38,13 @@ function screenCandidate(settings, candidate, family, usedModels = null) {
   try { checkChoice(settings, 'reviewer', candidate); }
   catch (error) { return {why: error.message}; }
   const user = usedModels?.get(parsed.model);
-  if (user !== undefined) return {why: `같은 판 검수자(${user})가 이미 사용 중`};
+  if (user !== undefined) return {why: usedBy(user)};
   return {parsed, other};
 }
 
-export function reviewerLaunch({settings, entries, workerRole, workerSession, currentPid, preset: explicitPreset}) {
+// reservedModels(모델 → 역할): 지금 함께 뜨고 있는 둘째 이상 검수자가 예약한 모델. 다른 후보가 있으면 피하고, 없으면 거절하지 않고 앞선
+// 후보를 그대로 쓴다. 비교 모드 작업자의 검수자는 비교 프리셋 1순위여야 귀속이 남으므로 피하지 않는다.
+export function reviewerLaunch({settings, entries, workerRole, workerSession, currentPid, preset: explicitPreset, reservedModels = null}) {
   const {identity, family, workerPinned} = workerBasis({settings, entries, workerRole, workerSession, currentPid, explicitPreset});
   const presetName = explicitPreset ?? workerPinned ?? settings?.activePreset;
   const preset = presetName && settings?.presets && Object.hasOwn(settings.presets, presetName)
@@ -54,6 +58,7 @@ export function reviewerLaunch({settings, entries, workerRole, workerSession, cu
     && Boolean(identity.launch.presetSource && workerPinned);
   const candidates = [preset.roles.reviewer, ...(preset.fallback?.reviewer ?? [])];
   const skipped = [];
+  let taken = null;
   for (const [index, value] of candidates.entries()) {
     let candidate;
     try {
@@ -62,7 +67,7 @@ export function reviewerLaunch({settings, entries, workerRole, workerSession, cu
     } catch (error) { skipped.push(`${value.model}: ${error.message}`); continue; }
     const {parsed, other, why} = screenCandidate(settings, candidate, family);
     if (why) { skipped.push(`${candidate.model}: ${why}`); continue; }
-    return {
+    const selection = {
       ...candidate,
       ...(identity.launch.compareMode && !explicitPreset && index === 0
         ? {compareMode: true, pickId: identity.launch.pickId} : {}),
@@ -74,7 +79,12 @@ export function reviewerLaunch({settings, entries, workerRole, workerSession, cu
         model: identity.model, family, reviewerModel: parsed.model, reviewerFamily: other,
         reason: `작업자 ${identity.model}(${family})와 다른 계열 ${other} 선택`, skipped},
     };
+    const user = identity.launch.compareMode ? undefined : reservedModels?.get(parsed.model);
+    if (user === undefined) return selection;
+    taken ??= {...selection, reviewFor: {...selection.reviewFor, skipped: [...skipped]}};
+    skipped.push(`${candidate.model}: ${usedBy(user)}`);
   }
+  if (taken) return taken;
   throw new Error(`검수자 시작 거절: 작업자 ${identity.model}(${family})에 맞는 다른 계열 검수자 없음 — ${skipped.join('; ')}`);
 }
 
