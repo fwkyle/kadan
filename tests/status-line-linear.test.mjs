@@ -6,6 +6,7 @@ import {readStatusLine, workingClockText, backgroundMarker, lastInputLine} from 
 import {CLAUDE_WORKING_WORDS, claudeLimitFooter, isClaudeTitleRule} from '../src/claude-limit-line.mjs';
 import {choiceDialog, dialogSample, genericChoiceDialog, scrubAccount} from '../src/choice-dialog.mjs';
 import {readToolTimeout} from '../src/watch-tool-timeout.mjs';
+import {currentStopPhrases} from '../src/watch-stop-phrases.mjs';
 
 // 화면 한 줄에 빈칸이 아주 길면 상태 줄 판정이 제곱 시간으로 느려졌다(KDN-TODO-1053). 이웃한 두 반복이 같은 빈칸을 나눠 갖던 식을
 // 선형으로 바꾸되 판정은 그대로여야 한다. 아래 OLD는 바꾸기 전 식 그대로이고, 제품 판정과 짧은 줄 전부를 대조하는 기준이다.
@@ -155,6 +156,12 @@ function growthOf(run, short, long) {
 const GAPS = {
   'codex 일하는 줄': [readStatusLine, gap => `• Working (${gap}x`],
   'claude 일하는 줄': [readStatusLine, gap => screenOf(`✢ a… (${gap}x`)],
+  '시계 없는 진행 줄': [readStatusLine, gap => screenOf(`✢ a b${gap}x…`)],
+  '시계 없는 진행 줄의 접힌 줄': [readStatusLine, gap => screenOf(`✢ a b\n  c${gap}x…`)],
+  '시계 없는 진행 줄의 끝 빈칸': [readStatusLine, gap => screenOf(`✢ a b…${gap}`)],
+  '진행 줄 아래 팁': [readStatusLine, gap => screenOf(`✢ a b…\n  ⎿ ${gap}Tip:${gap}x`)],
+  '진행 줄 위 입력칸 가로선': [readStatusLine, gap => `✢ a b…\n\n──${gap}─\n❯ \n${RULE}`],
+  '접힌 알림 아래 진행 줄': [currentStopPhrases, gap => screenOf(`∷ Automatic continue\n  cancelled\n  · a…${gap}x`)],
   '도구 실행 줄': [readStatusLine, gap => screenOf(`  ⎿  Running… (${gap}x`)],
   'codex 입력 줄': [readStatusLine, gap => `›${gap}x`],
   '백그라운드 표시 줄': [backgroundMarker, gap => screenOf(`✻ Cooked for${gap}x`)],

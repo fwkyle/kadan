@@ -1,9 +1,9 @@
 import {recentLetters} from './mailbox-queries.mjs';
 import {workEntries} from './handover-state.mjs';
 import {taskIdentity} from './task-identity.mjs';
-import {SUPERVISOR_ERROR_PATTERN, currentUsageLimit} from './watch-stop-phrases.mjs';
+import {SUPERVISOR_ERROR_PATTERN, currentStopPhrases, currentUsageLimit, phraseOfLine} from './watch-stop-phrases.mjs';
 import {SECRETARY} from './mailbox.mjs';
-import {statusProgress} from './watch-status-line.mjs';
+import {statusProgress, withoutWorkingResumeStops} from './watch-status-line.mjs';
 import {readToolTimeout} from './watch-tool-timeout.mjs';
 import {changeDigest} from './watch-roles.mjs';
 import {decisionFields} from './watch-waits.mjs';
@@ -23,6 +23,10 @@ export const SUPERVISOR_REUSE_MS = 4 * 60 * 60_000;
 export const SUPERVISOR_TOOL_GRACE_MS = 60_000;
 const REUSABLE_VERDICTS = new Set(['입력대기', '실행완료']);
 const errorPattern = SUPERVISOR_ERROR_PATTERN; // 작업자 감시와 같은 목록(watch-stop-phrases.mjs)
+// 자동 계속이 취소돼 혼자 이어가지 않는 화면인가(KDN-TODO-1146). 낱말이 아니라 작업자 경보와 같은 자리 판정으로 읽는다:
+// 감독 화면에는 이 문구가 든 우편·카드가 자주 떠 있어 낱말로 보면 헛점검이 난다. 화면 글자만 보므로 비용은 화면 길이에 비례한다.
+const autoContinueCancelled = screen => [...withoutWorkingResumeStops(screen, currentStopPhrases(screen)).values()]
+  .some(line => phraseOfLine(line)?.id === 'claude-auto-continue-cancelled');
 
 // decisions: 이번 순회에 한 번 읽은 결정 목록(못 읽었으면 null, 안 넘기면 결정 필드를 싣지 않는다).
 // outside: 감독 점검의 AI 호출 직전(watch-runner.mjs)에만 넘긴다. {keys, now} — 대기 표시로 작업자 화면 감시에서 빠진
@@ -207,7 +211,8 @@ export class SupervisorHealth {
         this.states.set(session,state);
       }
       // tmux 화면 읽기에는 창 아래쪽 빈 줄도 들어 있다. 끝의 빈 줄을 빼고 20줄을 본다(글이 위쪽에만 있는 짧은 화면).
-      const error = errorPattern.test(seen.screen.trimEnd().split('\n').slice(-20).join('\n'));
+      const error = errorPattern.test(seen.screen.trimEnd().split('\n').slice(-20).join('\n'))
+        || autoContinueCancelled(seen.screen);
       if (!error) { state.errorSince=null;state.errorChecked=false; }
       else if (state.errorSince == null) state.errorSince=now;
       // 감독 오류(errorPattern)가 보이는 화면에서는 진행 중 판정을 쓰지 않는다(early·hourly 모두 main과 같다). 오류가 없을 때만 직전 순회 대비 진행 중이면 정기 후보를 내지 않는다(작업자 감시와 같은 공용 판정). 시계·화면은 후보 여부와 무관하게 매 순회 갱신한다.

@@ -171,3 +171,43 @@ test('TODO-980 agy 인용 화면은 재개 예약·전송·경보를 만들지 �
  // agy 입력칸이 429보다 위(지난 인용)에 있으면 지금 Codex의 429다.
  assert.ok(terminal429([...AGY_BOX,'',failure,'','› '].join('\n'),0));
 });
+
+// ---- KDN-TODO-879: 예약 중에 선택 창이 한 순회 떴다 닫히면 같은 429는 다시 예약하지 않는다(지금 정책) ----
+// 풀지 않는 까닭은 docs/rate-limit-retry.md "선택 창이 떴다 닫힌 뒤": 이 모듈이 받는 값만으로는 계정 창과 다른 이유를 가르지 못한다.
+test('TODO-879 관찰에서 한 순회 빠졌다 돌아온 같은 429는 재개 0회이고 줄은 둘뿐이며, 새 429는 정상 예약한다(작업자·자유 세션)',()=>{
+ for(const solo of [false,true]){
+  const entries=[],sent=[],seen={role:'worker',alive:true,pid:1,expectedPid:1,startedAt:'start',screen:screen(1)};
+  const run=(now,visible)=>{
+   const map=visible?new Map([['kadan-worker',seen]]):new Map();
+   new RateLimitRetry({record:e=>entries.push(e),resume:(...args)=>sent.push(args)}).tick({entries,now,fresh:()=>true,
+    tasks:solo?[]:[{role:'worker',taskId:'task'}],observations:solo?new Map():map,soloObservations:solo?map:new Map()});
+  };
+  run(0,true);run(30000,false);
+  const cancelled=entries.at(-1);
+  assert.deepEqual([cancelled.action,cancelled.reason,cancelled.fingerprint],
+   ['cancelled','no-active-owner',terminal429(screen(1),0).fingerprint],`solo=${solo}`);
+  // 창이 여러 번 들락날락해도 예약·취소 줄이 늘지 않는다.
+  for(let now=60000;now<=1200000;now+=30000)run(now,now%60000===0);
+  assert.deepEqual([entries.length,sent.length],[2,0],`solo=${solo}`);
+  seen.screen=screen(2);run(1230000,true);
+  assert.deepEqual([entries.at(-1).action,entries.at(-1).attempt,entries.at(-1).dueAt],['scheduled',1,1290000],`solo=${solo}`);
+ }
+});
+test('TODO-879 감시 루프: 429 예약 중 선택 창이 한 순회 뜨면 취소되고, 닫힌 뒤 같은 429에는 보내지 않는다',async()=>{
+ const {runWatch}=await import('../src/watch-runner.mjs');
+ const {genericDialog,accountDialog}=await import('./fixtures/choice-dialog-screens.mjs');
+ for(const [name,dialog] of [['계정 창',accountDialog()],['일반 선택 창',genericDialog()],['창 없음',null]]){
+  const controller=new AbortController();let now=0,cycle=0;
+  const role='worker',session='kadan-worker',records=[],resumes=[];
+  const entries=[{kind:'start',role,session,panePid:1,t:new Date(0).toISOString()},
+   {kind:'send',role,taskId:'task',t:new Date(0).toISOString()}];
+  await runWatch({floor:{list:()=>[{session,pid:1,alive:true}],read:()=>dialog&&cycle===1?dialog:screen(1)},
+   readEntries:()=>[...entries],readCards:()=>[{id:'task',key:'repo/task',role,status:'assigned',workType:'execution'}],readWorks:()=>[],
+   record:e=>{records.push(e);entries.push({...e,t:new Date(now).toISOString()});},
+   resume429:(...args)=>resumes.push(args),sendAlert:()=>{},intervalMs:60000,stallN:100,routes:new Map(),superRole:'boss',
+   now:()=>now,spawn:()=>({status:0,stdout:String(process.pid)}),signal:controller.signal,print:()=>{},
+   sleep:async()=>{now+=60000;if(++cycle===8)controller.abort();}});
+  const rows=records.filter(e=>e.kind==='rate-limit-retry').map(e=>e.reason??e.action);
+  assert.deepEqual([rows,resumes.length],dialog?[['scheduled','no-active-owner'],0]:[['scheduled','attempt'],1],name);
+ }
+});
