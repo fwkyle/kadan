@@ -42,9 +42,11 @@ function fixture({cmd = CLAUDE, role = 'w', cwd, profile = 'worker', files = {},
     processStartedAt: () => 1000,
     readJson: f => JSON.parse(fs.readFileSync(f, 'utf8')), homeDir};
   let beforeStop = () => {};
-  deps.beforeStop = session => { log.push(['beforeStop', session]); beforeStop(session); };
+  deps.beforeStop = session => { log.push(['beforeStop', session]); return beforeStop(session); };
+  const told = [];
+  deps.tell = line => told.push(line);
   const run = (flags = {}, settings = settingsWith()) => restartRole({home, role, session, flags, floor, settings, deps});
-  return {home, dir, entries, log, run, session, role, deps, floor, homeDir, setBeforeStop: fn => { beforeStop = fn; }};
+  return {home, dir, entries, log, told, run, session, role, deps, floor, homeDir, setBeforeStop: fn => { beforeStop = fn; }};
 }
 const claudeFiles = {'.claude/sessions/150.json': {sessionId: ID, tmux: 'kadan-w:@3.%3'}, [`.claude/projects/-x/${ID}.jsonl`]: {}};
 
@@ -772,4 +774,98 @@ test('Stop 훅 설정은 넘긴 home의 것만 붙인다: 다른 홈에만 있�
   assert.doesNotMatch(cmdOf(fixture({files: claudeFiles})), /--settings/, '원장 홈의 설정을 붙이지 않는다');
   const own = fixture({files: claudeFiles}), {path: mine} = writeClaudeSettings(own.home);
   assert.ok(cmdOf(own).startsWith(`claude --settings '${mine}' `));
+});
+
+// ---- 백그라운드 작업 표시(KDN-TODO-814): 작업자·검수자는 거절, 그 밖은 경고 한 줄. kadan restart 경로에서만 본다 ----
+const BG_REFUSAL = '백그라운드 작업이 도는 중: 끝난 뒤 다시 하거나 --force로 끊어라';
+const BG_WARNING = '경고: 백그라운드 작업 표시가 있다 — 다시 켜면 그 작업은 끊긴다';
+const LINE = '─'.repeat(40);
+const claudeWith = (...lines) => ['⏺ 결과를 등록했습니다.', '', ...lines, '', LINE, '❯ ', LINE, '  ~/Dev/example'].join('\n');
+const codexWith = (...lines) => ['─ Worked for 17m 42s ─────', '', ...lines, '', '', '›', '', '  gpt-example medium · ~/Dev/example'].join('\n');
+const BG_SCREENS = {
+  claude: claudeWith('✻ Cooked for 24s · done 7:41 PM · 2 shells still running'),
+  codex: codexWith('  2 background terminals running · /ps to view · /stop to close'),
+  'codex 머리줄': codexWith('• Waiting for background terminal (5m 12s • esc to interrupt) · 1 background terminal running · /ps to view'),
+  'claude 접힘(낱말 중간)': claudeWith('✻ Cooked for 24s · done 7:41 PM · 2 she', 'lls still running'),
+  'claude 접힘(들여쓰기)': claudeWith('✻ Cooked for 24s · done 7:41 PM · 2 shells', '  still running'),
+  'codex 접힘': codexWith('  2 background terminals running · /ps to view ·', ' /stop to close'),
+  'codex 접힘(낱말 중간)': codexWith('  2 background termi', 'nals running · /ps to view · /stop to close'),
+  'codex 머리줄 접힘': codexWith('• Waiting for background terminal (5m 12s • esc to', 'interrupt) · 1 background terminal', '  running · /ps to view'),
+};
+// 표시가 아닌 화면: 답 본문·인용에 같은 글자가 있거나, 표시가 지나간 글이다.
+const PLAIN_SCREENS = {
+  '표시 없음(claude)': claudeWith('✻ Cooked for 24s · done 7:41 PM'),
+  '본문 끝 문장(claude)': claudeWith('⏺ 아까는 2 shells still running 이었고 지금은 끝났습니다.'),
+  '본문 뒤 표시 없는 요약(claude)': claudeWith('⏺ 로그: 2 shells still running', '', '✻ Cooked for 24s · done 7:41 PM'),
+  '본문 끝 문장(codex)': codexWith('• 로그에 3 background terminals running 이라고 나왔습니다.'),
+  '본문 접힌 인용(codex)': codexWith('• 로그에', '  3 background terminals', '  running 이라고 나왔습니다.'),
+  '글자만 돌려받음': undefined,
+};
+const seen = (f, screen) => f.setBeforeStop(() => screen);
+
+for (const [name, screen] of Object.entries(BG_SCREENS)) {
+  test(`백그라운드 표시 ${name}: 작업자·검수자는 정해진 문구로 거절하고 아무것도 끄지 않는다`, () => {
+    for (const profile of ['worker', 'reviewer']) {
+      const f = fixture({files: claudeFiles, profile});
+      seen(f, screen);
+      assert.throws(() => f.run(), error => error.message === BG_REFUSAL && error.code !== STATE_CHANGED_CODE, profile);
+      assert.deepEqual([f.log.map(([kind]) => kind), f.entries.length, f.told], [['beforeStop'], 1, []], profile);
+    }
+  });
+  test(`백그라운드 표시 ${name}: 감독·슈퍼감독은 막지 않고 경고 한 줄만 낸다`, () => {
+    for (const profile of ['conductor', 'super', null]) { // null: 프로필 없는 옛 시작 기록
+      const f = fixture({files: claudeFiles, profile});
+      seen(f, screen);
+      f.run();
+      assert.deepEqual(f.told, [BG_WARNING], String(profile));
+      assert.deepEqual(f.log.map(([kind]) => kind), ['beforeStop', 'stop', 'record', 'create', 'record']);
+    }
+  });
+}
+test('백그라운드 표시가 아닌 화면은 거절도 경고도 하지 않는다', () => {
+  for (const [name, screen] of Object.entries(PLAIN_SCREENS)) for (const profile of ['worker', 'conductor']) {
+    const f = fixture({files: claudeFiles, profile});
+    seen(f, screen);
+    f.run();
+    assert.deepEqual([f.told, f.log.filter(([kind]) => kind === 'stop').length], [[], 1], `${name} ${profile}`);
+  }
+});
+test('백그라운드 표시: 이름이 아니라 띄운 start의 프로필로 가른다(start를 다시 친 뒤에도)', () => {
+  const f = fixture({files: claudeFiles, role: 'p-감독', profile: 'worker', tmux: 'kadan-p-감독:@3.%3'});
+  f.deps.readJson = () => ({sessionId: ID, tmux: 'kadan-p-감독:@3.%3'});
+  f.entries.push({...f.entries[0], cmd: undefined, roleProfile: undefined, reused: true});
+  f.deps.processTree = () => [{pid: '100', ppid: '1', args: '-zsh'}, {pid: '150', ppid: '100', args: CLAUDE}];
+  seen(f, BG_SCREENS.claude);
+  assert.throws(() => f.run(), error => error.message === BG_REFUSAL);
+});
+test('백그라운드 표시: --force는 지금처럼 화면을 보지 않고 진행한다', () => {
+  const f = fixture({files: claudeFiles});
+  seen(f, BG_SCREENS.claude);
+  f.run({force: true});
+  assert.deepEqual([f.told, f.log.map(([kind]) => kind)], [[], ['stop', 'record', 'create', 'record']]);
+});
+test('백그라운드 표시: 계정 전환 재시작(kadan claude refresh --yes)은 거절도 경고도 하지 않는다', () => {
+  const f = fixture({files: claudeFiles});
+  seen(f, BG_SCREENS.claude);
+  f.run({accountRefresh: true});
+  assert.deepEqual([f.told, f.log.map(([kind]) => kind)], [[], ['beforeStop', 'stop', 'record', 'create', 'record']]);
+});
+test('백그라운드 표시: 응답 중이면 기존 거절이 먼저다', () => {
+  const f = fixture({files: claudeFiles});
+  f.setBeforeStop(() => { throw new Error('working: 응답 생성 중'); });
+  assert.throws(() => f.run(), /응답 생성 중\(또는 최근 사람 입력\)이라 끄지 않았다/);
+});
+test('백그라운드 표시: 비서도 막지 않고 경고 한 줄을 낸다', () => {
+  const f = secretaryFixture(), told = [];
+  f.deps.beforeStop = () => BG_SCREENS.codex;
+  f.deps.tell = line => told.push(line);
+  restartRole({home: f.home, role: '비서', session: 'kadan-비서', flags: {}, floor: f.floor, settings: null, deps: f.deps});
+  assert.deepEqual([told, f.calls[0]], [[BG_WARNING], 'stop']);
+});
+test('confirmIdleBeforeStop은 판정을 바꾸지 않고 읽은 화면만 돌려준다(백그라운드 표시가 있어도 통과)', async () => {
+  const {confirmIdleBeforeStop} = await import('../src/commands/restart.mjs');
+  let reads = 0;
+  const base = {read: () => { reads++; return BG_SCREENS.claude; }, assertHumanIdle: () => {}};
+  assert.equal(confirmIdleBeforeStop('fixture', base), BG_SCREENS.claude);
+  assert.equal(reads, 1);
 });

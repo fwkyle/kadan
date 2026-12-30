@@ -31,8 +31,11 @@ export function paneInfo(session, { timeout } = {}) {
 
 // restart가 끄기 바로 앞에서 부른다: 화면을 다시 읽어 idle이고, 사람이 최근 입력하지 않았을 때만 통과한다.
 // 하나라도 아니면 던져서 끄지 않는다. 모든 restart가 끄기 직전에 부른다(--force만 건너뜀).
+// 판정에 쓴 화면을 돌려준다: restart.mjs가 같은 화면에서 백그라운드 작업 표시를 본다(여기서는 판정하지 않는다 — 다른 호출자는 그대로).
 export function confirmIdleBeforeStop(session, base = floor) {
-  confirmIdleScreen(base.read(session), session, base);
+  const screen = base.read(session);
+  confirmIdleScreen(screen, session, base);
+  return screen;
 }
 
 // 이미 읽은 화면으로 같은 판정을 한다. 화면을 한 번만 읽고 다른 판정(화면 지문 등)과 같이 써야 하는 호출자용이다(idle-roles.mjs).
@@ -66,6 +69,8 @@ export function restartDeps(home, { env = process.env, windowDeps = {} } = {}) {
       process.platform === "darwin" ? openStartedWindow(name, process.platform, { ...windowDeps, choice, role: who, cwd, panePid }) : { method: "manual" },
     openSecretaryTab: tab => openSecretaryTab({home, env, ...(windowDeps.secretaryTab ?? {}), ...tab}),
     beforeStop: session => confirmIdleBeforeStop(session),
+    // 끈 뒤 사람에게 알릴 한 줄. 대시보드 '다시 띄우기'는 성공하면 표준 출력만 보여 주므로 표준 출력으로 낸다.
+    tell: line => console.log(line),
     ...conversationLookup(),
   };
 }

@@ -175,6 +175,24 @@ export function backgroundMarker(screenText) {
   return null;
 }
 
+// 좁은 창에서 여러 줄로 접힌 표시(빈칸·줄바꿈을 모두 뺀 꼴). 낱말 중간에서 접혀도 같다. 앞뒤를 고정해 답 본문 인용은 걸리지 않는다.
+const FOLDED_CLAUDE = /^[✻✶✳✢✽][^·]+·done[^·]*·\d+shells?stillrunning$/u;
+const FOLDED_CODEX_LINE = /^\d+backgroundterminals?running·\/pstoview·\/stoptoclose$/u;
+const FOLDED_CODEX_HEADER = /^•[^•]+\((?:\d+h)?(?:\d+m)?\d+s•esctointerrupt\)·\d+backgroundterminals?running/iu;
+
+// 백그라운드 작업 표시가 있는가(재시작의 끄기 직전 확인 전용, restart.mjs). backgroundMarker에 더해, 같은 자리의 접힌 표시도 읽는다.
+// 감시의 멈춤 판정은 backgroundMarker만 쓴다(그 판정은 그대로다).
+export function hasBackgroundMarker(screenText) {
+  if (backgroundMarker(screenText)) return true;
+  const above = lastInputLine(screenText)?.above ?? [];
+  while (above.length && (BLANK_OR_RULE.test(above.at(-1)) || CLAUDE_SURVEY.test(above.at(-1)))) above.pop();
+  const squeezed = lines => lines.join("").replace(/\s+/gu, "");
+  const last = above.slice(above.findLastIndex(line => BLANK_OR_RULE.test(line)) + 1); // 입력 줄 바로 위 문단
+  if (FOLDED_CLAUDE.test(squeezed(last)) || (/^ {2}\d/u.test(last[0] ?? "") && FOLDED_CODEX_LINE.test(squeezed(last)))) return true;
+  const header = above.findLastIndex(line => /^•\s/u.test(line)); // 더 위의 `•` 줄은 지나간 글이다
+  return header >= 0 && FOLDED_CODEX_HEADER.test(squeezed(above.slice(header)));
+}
+
 // (a) 일하는 중: 일하는 표시가 있고 시계가 지난 주기와 다르다(늘었거나 새 턴으로 줄었다).
 // 시계가 같거나 처음 본 화면은 근거가 아니다. 호출한 쪽이 오류(끊김·429·보안 필터)가 걸린 화면을 먼저 걸러야 한다.
 export function isWorkingMoving(status, previousClockSec) {
