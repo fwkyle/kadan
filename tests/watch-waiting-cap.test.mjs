@@ -461,3 +461,108 @@ test('화면만 못 읽은 순회는 판단하지 않는다: 시간과 열린 �
   const dead = assessWaitingCap(open.states, [entry], new Map([[SESSION, {alive: false}]]), {elapsedMs: 60_000, intervalMs: 60_000});
   assert.deepEqual([dead.alerts, dead.states.size], [[], 0]);
 });
+
+// ---- KDN-TODO-488: 감시기를 다시 켜도 대기 표시 시각부터 이어 센다. 다시 켠 뒤 그대로인 화면을 두 번 확인한 뒤에만 알린다 ----
+// waiting의 대기 표시 시각은 1분(stamp(1))이다. from: 감시기를 다시 켠 분. 열린 경보가 없는 원장이라 상태는 메모리와 함께 사라진 뒤다.
+test('KDN-TODO-488: 대기 표시 뒤 1시간이 지나 다시 켠 감시기는 화면 확인 두 번 만에 1회 알리고, 입력·AI는 0건이다', async () => {
+  const r = await simulate({screen: () => QUIET, from: 200, until: 200 + CAP + 10});
+  assert.deepEqual([r.cap.map(e => e.t), r.capMails.length, r.capResolved], [[stamp(202)], 1, []]);
+  assert.deepEqual([r.keys, r.workerAI], [[], []]);
+  // 화면을 본 시간은 2분뿐이라 "같은 화면 N분째"를 지어내지 않는다. 대기 표시 시각은 적는다.
+  assert.match(r.capMails[0].message, /대기 표시 \d+\/\d+ /u);
+  assert.doesNotMatch(r.capMails[0].message, /같은 화면 \d+분째|NaN|undefined/u);
+  // 상한 전에 다시 켰으면 대기 표시부터 1시간이 되는 때에 알린다(다시 켠 때부터 1시간이 아니다).
+  const early = await simulate({screen: () => QUIET, from: 30, until: 30 + CAP + 5});
+  assert.deepEqual(early.cap.map(e => e.t), [stamp(1 + CAP)]);
+});
+
+test('KDN-TODO-488: 다시 켠 뒤 화면이 바뀌거나 시계가 돌면 옛 시각을 버리고 0부터 센다', async () => {
+  const other = QUIET.replace('돌리겠습니다', '다시 확인합니다');
+  for (const at of [201, 202]) {
+    const changed = await simulate({screen: minute => minute < at ? QUIET : other, from: 200, until: at + CAP + 5});
+    assert.deepEqual(changed.cap.map(e => e.t), [stamp(at + CAP)], `${at}분에 바뀜`);
+  }
+  for (const turn of [claudeTurn, codexTurn])
+    assert.deepEqual((await simulate({screen: minute => turn(minute - 200), from: 200, until: 200 + CAP + 10})).cap, [], '턴이 도는 중');
+  const ended = await simulate({screen: minute => minute < 210 ? codexTurn(minute - 200) : QUIET, from: 200, until: 210 + CAP + 5});
+  assert.deepEqual(ended.cap.map(e => e.t), [stamp(210 + CAP)]);
+});
+
+test('KDN-TODO-488: 다시 켤 때 빠져 있던 실행과 실행 도중 새로 대기한 실행은 옛 시각으로 세지 않는다', async () => {
+  const asked = [{...mailFrom(150, KEY)}];
+  const lifted = await simulate({screen: () => QUIET, from: 200, until: 210 + CAP + 5, extra: minute => minute < 210 ? asked : []});
+  assert.deepEqual(lifted.cap.map(e => e.t), [stamp(210 + CAP)], '답 대기가 풀린 때부터');
+  const later = await simulate({screen: () => QUIET, from: 200, until: 210 + CAP + 5, card: minute => minute < 210 ? running : waiting});
+  assert.deepEqual(later.cap.map(e => e.t), [stamp(210 + CAP)], '켠 뒤 목록에 들어온 실행');
+});
+
+test('KDN-TODO-488: 이미 열린 경보는 다시 켜도 그대로 이어지고 다시 알리지 않는다', async () => {
+  const first = await simulate({screen: () => QUIET, from: 200, until: 206});
+  assert.equal(first.cap.length, 1);
+  const again = await simulate({screen: () => QUIET, seed: first.entries, from: 206, until: 206 + CAP + 10});
+  assert.deepEqual([again.cap, again.capResolved, again.capMails], [[], [], []]);
+});
+
+test('KDN-TODO-488: 판정 함수 — 믿을 수 없는 대기 표시 시각·잠든 순회·못 읽은 목록·짧은 주기', () => {
+  const now = epoch + 200 * 60_000, id = `waiting-cap:${SESSION}:${KEY}`;
+  const started = {startedAt: stamp(0)};
+  // 처음 한 순회만 seedAt을 준다(감시기가 켜진 뒤 첫 판정). 그 뒤 steps만큼 그대로인 화면을 더 본다.
+  const run = (card, {more = started, steps = [{}, {}], first = {seedAt: now}} = {}) => {
+    const look = (states, options) => assessWaitingCap(states, [{...entry, card}], seenOf(QUIET, more), {elapsedMs: 60_000, intervalMs: 60_000, ...options});
+    let result = look(new Map(), first);
+    const opened = [result.alerts.length];
+    for (const options of steps) { result = look(result.states, options); opened.push(result.alerts.length); }
+    return {opened, state: result.states.get(id)};
+  };
+  assert.deepEqual(run(waiting).opened, [0, 0, 1], '기준선 + 그대로 두 번');
+  const untrusted = {누락: undefined, 빈값: null, 숫자: epoch, 파싱불가: '어제', 미래: stamp(201), '세션 시작 전': stamp(-1)};
+  for (const [name, activityAt] of Object.entries(untrusted)) assert.deepEqual(run({...waiting, activityAt}).opened, [0, 0, 0], name);
+  assert.deepEqual(run(waiting, {more: {}}).opened, [0, 0, 0], '세션 시작 시각을 모름');
+  assert.deepEqual(run(waiting, {first: {}}).opened, [0, 0, 0], '켠 뒤 첫 판정이 아님');
+  // 잠든 순회는 횟수에도 시간에도 세지 않는다.
+  const slept = {slept: true, elapsedMs: 8 * 3_600_000};
+  assert.deepEqual(run(waiting, {steps: [slept, slept, {}, {}]}).opened, [0, 0, 0, 0, 1]);
+  // 답 대기 목록을 못 읽는 동안은 열지 않고, 읽게 되면 연다.
+  assert.deepEqual(run(waiting, {steps: [{canOpen: false}, {canOpen: false}, {}]}).opened, [0, 0, 0, 1]);
+  // 분만 보이는 시계(`2h 06m`)는 1분 안에는 멈춘 것처럼 보인다. 주기가 짧으면 1분 넘게 지켜본 뒤에 연다.
+  const quick = {elapsedMs: 10_000, intervalMs: 10_000};
+  assert.deepEqual(run(waiting, {steps: Array(7).fill(quick)}).opened, [0, 0, 0, 0, 0, 0, 0, 1]);
+});
+
+// ---- 검수 74a82ac8-3·4 ----
+test('검수 74a82ac8-3: 화면을 못 읽은 순회에 확인된 답 대기도 센 시간을 버린다. 단순 미판독은 시간과 열린 경보를 그대로 둔다', async () => {
+  const now = epoch + 200 * 60_000, started = {startedAt: stamp(0)};
+  const firstAlert = ({missed, asked}) => {
+    let states = new Map();
+    for (let minute = 0; minute <= 70; minute++) {
+      const screen = missed && minute === 1 ? null : QUIET;
+      const r = step(states, screen, {seedAt: minute === 0 ? now : null, excluded: () => asked && minute === 1}, started);
+      states = r.states;
+      if (r.alerts.length) return minute;
+    }
+    return null;
+  };
+  assert.deepEqual([false, true].map(missed => firstAlert({missed, asked: true})), [2 + CAP, 2 + CAP], '제외가 풀린 때부터 1시간');
+  assert.deepEqual([false, true].map(missed => firstAlert({missed, asked: false})), [2, 3], '단순 미판독은 그 순회만 빼고 이어 센다');
+  // 열린 경보: 못 읽은 순회에 답 대기가 확인되면 닫히고, 확인된 것이 없으면 그대로 이어진다. PID가 달라 못 믿는 화면도 같다.
+  const open = repeat(CAP + 1, QUIET);
+  for (const [screen, more] of [[null, {}], [QUIET, {pid: 9}]]) {
+    assert.equal(step(open.states, screen, {}, more).alerts.length, 1);
+    const asked = step(open.states, screen, {excluded: () => true}, more);
+    assert.deepEqual([asked.alerts, asked.states.size], [[], 0]);
+  }
+});
+
+test('검수 74a82ac8-4: 이어받은 시간이 있으면 감시 주기가 1시간이어도 그대로인 화면을 두 번 본 뒤에 알린다', () => {
+  const now = epoch + 200 * 60_000, hour = {elapsedMs: 60 * 60_000, intervalMs: 60 * 60_000};
+  const opened = first => {
+    let states = new Map();
+    return [0, 1, 2].map(cycle => {
+      const r = step(states, QUIET, {...hour, ...(cycle === 0 ? first : {})}, {startedAt: stamp(0)});
+      states = r.states;
+      return r.alerts.length;
+    });
+  };
+  assert.deepEqual(opened({seedAt: now}), [0, 0, 1]);
+  assert.deepEqual(opened({}), [0, 1, 1], '이어받은 시간이 없으면 지금처럼 직접 본 1시간으로 연다');
+});

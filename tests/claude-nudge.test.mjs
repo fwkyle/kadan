@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { runNudge, formatNudgeResult } from '../src/claude-nudge.mjs';
 import { claudeLimitMenu } from '../src/claude-limit-menu.mjs';
 import { buildPreview, formatPreview } from '../src/claude-refresh.mjs';
+import { secretaryGuard } from '../src/secretary-nudge.mjs';
+import { currentStopPhrases, phraseOfLine } from '../src/watch-stop-phrases.mjs';
+import { foldedFenceAbove } from './fixtures/choice-dialog-screens.mjs';
 import { sendTmuxKey } from '../src/floor-tmux.mjs';
 import { guardedSend } from '../src/cli-guarded-send.mjs';
 import { appendLedger, readLedger } from '../src/ledger.mjs';
@@ -265,4 +268,30 @@ if (command === 'send-keys') fs.writeFileSync(path.join(home, 'screen'),
   assert.equal(events[1].escaped, true);
   const calls = fs.readFileSync(path.join(home, 'calls'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(calls.filter(call => call.includes('send-keys')).map(call => call.at(-1)), ['Escape', 'Enter']);
+});
+
+test('검수 cf06955c-1: 접힌 우편 아래의 진짜 한도·멈춤 줄은 경보만 내고 일반·비서 --nudge는 보내지 않는다', () => {
+  const box = ['', '─'.repeat(80), '❯ ', '─'.repeat(80)];
+  const sends = (screen, secretary) => {
+    const w = world(screen);
+    w.entries[0].t = '2026-12-01T12:00:00Z';
+    const guard = secretary ? secretaryGuard({ by: 'test-sender', readRows: () => w.entries, record: row => w.entries.push(row) }) : null;
+    runNudge({ ...w.args, guard });
+    assert.deepEqual(w.keys, []);
+    return w.sends.length;
+  };
+  const lines = {
+    'usage-limit': "⏺ You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)",
+    'claude-auto-continue-stopped': '⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue',
+  };
+  for (const [id, line] of Object.entries(lines)) {
+    const tail = [line, ...box].join('\n');
+    const heads = { plain: `❯ 계속\n\n${tail}`, folded: foldedFenceAbove(tail, { response: false }),
+      closed: ['❯ qa mail', '', '  ```text', '  … +12 lines (ctrl+o to expand)', '  ```', '', tail].join('\n') };
+    for (const [name, screen] of Object.entries(heads)) {
+      const count = name === 'folded' ? 0 : 1;
+      assert.deepEqual([sends(screen, false), sends(screen, true)], [count, count], `${id} ${name}`);
+      assert.deepEqual([...currentStopPhrases(screen).values()].map(row => phraseOfLine(row)?.id), [id], `경보 ${id} ${name}`);
+    }
+  }
 });
