@@ -200,6 +200,105 @@ test('인계 없이 완료 뒤 담당만 바꾼 카드는 메모가 붙어도 �
   assertOpen(f, key, 'assigned', B);
 });
 
+// 인계는 카드에 저장되지 않아, 선임으로 되돌린 줄은 이력에서 앞 줄과 담당이 같다. 그래도 완료 뒤의 재배정이다.
+const chain = async (f, key) => { await f.send(key); await f.handover(key); await f.handover(key, B, C); };
+const RETURNED = {
+  '선임에게 재배정': [B, async (f, key) => { await f.update(key, {role: A}); }, A],
+  '선임에게 재배정한 뒤 메모': [B, async (f, key) => { await f.update(key, {role: A}); await memo(f, key); }, A],
+  '선임을 거쳐 다시 후임에게': [B, async (f, key) => { await f.update(key, {role: A}); await f.update(key, {role: B}); }, B],
+  '선임에게 재배정한 뒤 다시 인계': [B, async (f, key) => { await f.update(key, {role: A}); await f.handover(key); }, B],
+  '연쇄 인계 뒤 첫 선임에게': [C, async (f, key) => { await f.update(key, {role: A}); }, A],
+  '연쇄 인계 뒤 가운데 선임에게': [C, async (f, key) => { await f.update(key, {role: B}); }, B],
+};
+for (const again of [false, true]) for (const [name, [last, act, role]] of Object.entries(RETURNED)) {
+  test(`후임이 끝낸 뒤 메모 없이 되돌린 카드는 끝난 카드가 아니다: ${name}${again ? ' (후임에게 추가 발령)' : ''}`, async () => {
+    const f = fixture(), key = f.add();
+    if (last === C) await chain(f, key);
+    else { await f.send(key); await f.handover(key); }
+    if (again) await f.send(key, last);
+    await f.done(key, last);
+    assertDone(f, key, f.doneAt(), last, '되돌리기 전');
+    await act(f, key);
+    assertOpen(f, key, 'assigned', role);
+  });
+}
+
+// 인계받은 후임에게 같은 실행을 한 번 더 발령해도 그 뒤 첫 메모는 여전히 인계를 뒤늦게 적은 줄이다.
+for (const last of [B, C]) for (const how of ['일반 메모', '자동 메모']) {
+  test(`인계 뒤 추가 발령을 받은 후임이 끝낸 카드도 메모로 다시 열리지 않는다: ${last === C ? '연쇄 인계, ' : ''}${how}`, async () => {
+    const f = fixture(), key = f.add('card-a', {checks: '\n## 완료 검사\n- file ok.txt exists\n'});
+    fs.writeFileSync(path.join(f.home, 'ok.txt'), 'ok');
+    if (last === C) await chain(f, key);
+    else { await f.send(key); await f.handover(key); }
+    await f.send(key, last); await f.done(key, last);
+    const at = f.doneAt();
+    if (how === '일반 메모') await memo(f, key);
+    else assert.equal((await runCardChecks(f.home, key, {by: '감독'})).recorded, 'recorded');
+    assertDone(f, key, at, last);
+    await f.update(key, {role: A});
+    assertOpen(f, key, 'assigned', A, '그 뒤 진짜 재배정');
+  });
+}
+
+for (const role of [A, B]) test(`가운데 후임에게 추가 발령한 뒤 또 인계한 실행도 되돌림과 메모를 가른다: ${role}`, async () => {
+  const f = fixture(), key = f.add();
+  await f.send(key); await f.handover(key); await f.send(key, B); await f.handover(key, B, C); await f.done(key, C);
+  await f.update(key, {role});
+  assertOpen(f, key, 'assigned', role, '메모 없이 되돌림');
+  const g = fixture(), other = g.add();
+  await g.send(other); await g.handover(other); await g.send(other, B); await g.handover(other, B, C);
+  await g.done(other, C);
+  await memo(g, other);
+  assertDone(g, other, g.doneAt(), C, '메모');
+});
+
+// 되돌림 판정은 어떤 저장이든 인계를 반영한 담당을 적는다는 데 기댄다. 선임 이름을 그대로 적는 길이 생기면 여기서 걸린다.
+for (const again of [false, true]) test(`후임이 끝낸 뒤의 결과 등록·진행 보고는 되돌림이 아니다${again ? ' (추가 발령)' : ''}`, async () => {
+  const saves = {
+    '결과 등록': (f, key, revision) => {
+      fs.writeFileSync(f.store.get(key).resultPath, '# 결과\n');
+      cardCommand(['report', key], {revision, outcome: 'ok'}, {home: f.home, by: B});
+    },
+    '진행 보고': (f, key, revision) => cardCommand(['progress', key], {activity: 'waiting', revision, note: '대기'},
+      {home: f.home, by: B}),
+  };
+  for (const [name, save] of Object.entries(saves)) {
+    const f = fixture(), key = f.add();
+    await f.send(key); await f.handover(key); if (again) await f.send(key, B);
+    await f.done(key, B);
+    const at = f.doneAt(), {revision} = f.store.get(key);
+    save(f, key, revision);
+    assert.deepEqual([f.store.get(key).revision, f.store.get(key).role], [revision + 1, B], name);
+    assertDone(f, key, at, B, name);
+  }
+});
+
+test('인계받은 후임에게 완료 뒤 다시 발령하면 끝난 카드가 아니다', async () => {
+  const f = fixture(), key = f.add();
+  await f.send(key); await f.handover(key); await f.done(key, B); await f.send(key, B);
+  assertOpen(f, key, 'assigned', B);
+});
+
+test('카드 담당이 아닌 역할이 인계받아 끝낸 실행은 메모가 붙어도 그대로 끝난 것이다', async () => {
+  const f = fixture(), key = f.add('card-a', {role: 'other'});
+  await f.send(key); await f.handover(key); await f.done(key, B);
+  const at = f.doneAt();
+  await memo(f, key);
+  assertDone(f, key, at, 'other');
+});
+
+// 다음 라운드가 나간 뒤 후임에게 다시 발령한 실행은 넘어간 것이 아니다(execution-moved-on). 추가 발령의 시각이 인계 시각에 가리면 안 된다.
+test('추가 발령을 받은 실행은 그 발령 시각부터 맡은 것이다', async () => {
+  const f = fixture(), key = f.add(), next = f.add('card-b', {role: C});
+  await f.update(next, {rallyRound: '2'});
+  const card = () => buildCardCenter({cards: f.store.list(), entries: readLedger(f.home), tree: [],
+    runtimeKnown: false}).cards.find(c => c.key === key);
+  await f.send(key); await f.handover(key); await f.send(next, C);
+  assert.equal(card().movedOn, 'round', '다시 발령하기 전');
+  await f.send(key, B);
+  assert.equal(card().movedOn, undefined);
+});
+
 test('같은 짧은 ID를 가진 다른 저장소의 카드는 남의 완료를 따라가지 않는다', async () => {
   const f = fixture(), key = f.add(), other = f.add('card-a', {repo: 'other'});
   await f.send(key); await f.done(key);
