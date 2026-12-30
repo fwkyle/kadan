@@ -1,6 +1,7 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {assessRoles, screenDisconnects, disconnectKind} from '../src/watch.mjs';
 import {changeDigest} from '../src/watch-roles.mjs';
 import {assessWaitingStops} from '../src/watch-waiting-stop.mjs';
@@ -273,6 +274,38 @@ test('자동 계속 취소 줄: 작업자·대기중정지 끊김 경보 1건이
       assert.equal(autoContinueStop(text), null, label);
       assert.notEqual(previewOf(text).verdict, 'target', label);
       assert.equal(run(text).sends.length, 0, label);
+    }
+  }
+});
+
+// 실제 한도 메뉴(3·4지선다) 바로 위의 `❯ /rate-limit-options` 앞에서 접힌 줄. 메뉴 경로는 한때 마지막 한 줄만 봤다.
+test('한도 메뉴 명령 바로 위의 접힌 취소·멈춤 줄도 경보 1건이고, 같은 자리의 인용은 0건이다', () => {
+  const real = JSON.parse(fs.readFileSync(new URL('./fixtures/claude-real-limit-menu.json', import.meta.url), 'utf8'));
+  for (const key of ['threeOptions', 'fourOptions']) for (const head of ['∷', '⏺', '●', '◈']) {
+    const menu = real[key].slice(real[key].indexOf('❯ /rate-limit-options'));
+    const fold = [`${head} Automatic continue`, '  cancelled · Claude Code relaunched', '  during the wait'];
+    const stop = [`${head} Automatic continue`, '  stopped · your login changed'];
+    const text = screen('❯ 계속', '', ...fold, '', menu), label = `${key} ${head}`;
+    assert.deepEqual([...stopAlerts(text), ...waitingAlerts(text)].map(a => a.kind), ['끊김', '대기중정지'], label);
+    assert.equal(claudeLimitLine(text), null, label);
+    assert.equal(claudeLimitLine(screen('❯ 계속', '', ...stop, '', menu))?.line, `${head} Automatic continue stopped · your login changed`, label);
+    for (const rows of [fold, stop]) for (const [name, quoted] of Object.entries({
+      접힌입력: ['❯ 이 화면을 봐 줘', ...rows], 우편: [...MAIL_TOP, ...rows.map(row => `  ${row}`)], 울타리: ['⏺ 예:', '```', '', ...rows],
+    })) {
+      const copy = screen(...quoted, '', menu);
+      assert.equal(stopAlerts(copy).length + waitingAlerts(copy).length, 0, `${label} ${name}`);
+      assert.equal(claudeLimitLine(copy), null, `${label} ${name}`);
+    }
+  }
+});
+
+test('자동 계속 취소 줄: 접힌 줄 바로 아래에 들여쓴 회전 표시가 붙으면 일하는 중이라 경보가 없다', () => {
+  for (const head of ['∷', '⏺', '●', '◈']) {
+    const fold = ['❯ 계속', '', `${head} Automatic continue`, '  cancelled · Claude Code relaunched during the wait'];
+    assert.equal(stopAlerts(screen(...fold, '', composer())).length, 1, head);
+    for (const mark of '✻✶✳✢✽') {
+      const text = screen(...fold, `  ${mark} Baking… (4s)`, '', composer());
+      assert.equal(stopAlerts(text).length + waitingAlerts(text).length, 0, `${head} ${mark}`);
     }
   }
 });

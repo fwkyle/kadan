@@ -130,17 +130,19 @@ export const startsParagraph = (lines, at) => at <= 0
 const quotedStop = (lines, at, line) => (isResumeStopLine(line) || CLAUDE_AUTO_CONTINUE_CANCELLED.test(line))
   && (/^\s/u.test(lines[at]) || !startsParagraph(lines, at));
 
-// 창이 좁아 Claude가 접은 알림 줄을 한 줄로 잇는다. 이어진 줄은 들여 쓰고 자기 기호가 없다.
+// 창이 좁아 Claude가 접은 알림 줄을 한 줄로 잇는다. 이어진 줄은 들여 쓰고 자기 기호(회전 표시 포함)가 없다.
 // slash: `/`로 시작하는 줄도 잇는다. 멈춤 줄의 뒤 안내(`… Please run` / `/login`)에는 쓰고, 한도 줄에는 쓰지 않는다(`/upgrade …`는 따로 온 안내 줄이다).
 // 반환: {line, end} — end는 마지막으로 이은 줄 번호. 이을 줄이 없으면 null. 14칸 창에서도 문구가 들어오도록 8줄까지만 본다.
-const CONTINUED_ROW = /^\s+(?![⏺⎿●•✗⚠❯›>])\S/u;
+const CONTINUED_ROW = /^\s+(?![⏺⎿●•✗⚠❯›>✻✶✳✢✽])\S/u;
 const SLASH_ROW = /^\s+\//u;
 const MARKED_ROW = new RegExp(`^(?:${NOTICE_HEAD}|\\s*[⏺⎿●✗⚠])\\s`, "u");
 const JOINED_ROWS = 8;
 // 한도 상세 줄은 초기화 시각(`resets 11pm`)이 나오면 끝난다. 그 아래에는 접힌 시간대 표기(`(Asia/Seoul)`·`UTC`)만 잇고 다른 글은 잇지 않는다:
 // 이어 붙인 글의 시각(`다음 일정은 4pm`)을 초기화 시각으로 읽어 다른 배너와 짝짓게 된다(KDN-TODO-1141).
 const RESET_CLOCK = /\b\d{1,2}(?::\d{2})?\s*[ap]m\b/iu;
-const ZONE_ROW = /^\s+(?:\([A-Za-z][\w/+-]*\)|[A-Z]{2,5}(?:[+-]\d{1,2}(?::\d{2})?)?)\s*$/u;
+// 시간대는 `(지역/도시)`이거나 아는 약어(`UTC` `KST` `(GMT+9)`)다. `DONE` 같은 대문자 글과 `(UTC-4pm)`은 아니다.
+const ZONE_CODE = "(?:UTC|GMT|KST|JST|IST|SGT|HKT|HST|BST|CET|CEST|MSK|AK[SD]T|AE[SD]T|NZ[SD]T|[ECMP][SD]T)(?:[+-]\\d{1,2}(?::\\d{2})?)?";
+const ZONE_ROW = new RegExp(`^\\s+(?:${ZONE_CODE}|\\((?:${ZONE_CODE}|[A-Za-z_]+(?:/[\\w+-]+)+)\\))\\s*$`, "u");
 function resetDone(text) {
   const resets = text.search(/\bresets\s/iu);
   return resets >= 0 && RESET_CLOCK.test(text.slice(resets));
@@ -166,6 +168,18 @@ function limitHeadAt(lines, at, headOf = limitHeadOf) {
   // 이어 붙이면 앞 빈칸이 사라지므로 인용 여부는 원래 줄로 본다(들여쓴 `⎿` 한도 상세 줄은 잇는다).
   const wrapped = joined && !quotedStop(lines, at, joined.line) && headOf(joined.line);
   return wrapped ? { line: joined.line, head: wrapped, end: joined.end } : null;
+}
+
+// lines[last]에서 끝나는 접힌 한도·멈춤 줄. 이어진 줄을 거슬러 올라가 만난 머리표 줄에서 이은 끝이 last일 때만 준다.
+// 한도 줄은 첫 줄만으로 머리가 맞으므로, 초기화 시각까지 이어 붙인 끝으로 본다.
+function foldedHeadEndingAt(lines, last, headOf) {
+  let at = last;
+  while (at > 0 && last - at < JOINED_ROWS && CONTINUED_ROW.test(lines[at])) at--;
+  const found = at < last ? limitHeadAt(lines, at, headOf) : null;
+  if (!found) return null;
+  const detail = found.end === at ? joinNoticeRows(lines, at) : null;
+  const end = detail && resetDone(detail.line) ? detail.end : found.end;
+  return end === last ? { line: found.line, head: found.head, at } : null;
 }
 
 // 한도 줄 찾기. 마지막 빈 입력창(또는 그 위 턴 끝 줄) 위쪽에서, 입력창과의 사이에 빈 줄·가로선·턴 끝 줄·들여쓴 이어진 줄만 있는
@@ -197,8 +211,9 @@ function lineAboveComposer(screen, headOf) {
       while (at >= 0 && (RULE_OR_BLANK.test(above[at]) || TURN_DONE.test(above[at]))) at--;
       const line = above[at];
       const head = line == null || quotedStop(above, at, line) ? null : headOf(line);
+      const found = head ? { line: line.trim(), head, at } : foldedHeadEndingAt(above, at, headOf);
       // 실제 메뉴와 정확한 명령이 바로 뒤따른 한도는 앞선 도구 응답의 들여쓰기 문맥과 구분한다.
-      return head && !insideFence(above, at) ? { line: line.trim(), head, at } : null;
+      return found && !insideFence(above, found.at) ? found : null;
     }
     return lineAboveComposer(above.join('\n') + '\n❯', headOf);
   }

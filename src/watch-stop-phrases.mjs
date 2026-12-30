@@ -140,8 +140,11 @@ const CLAUDE_LIMIT_SHAPE = new RegExp(`${HIT_LIMIT}\\s+${DOT}\\s+resets\\s+(?=\\
 // 도구 출력 안의 맨 문구(known-f5)·설명 문장(known-f7)에는 그 안내가 없다.
 const CLAUDE_LIMIT_BARE = new RegExp(`${HIT_LIMIT}\\.?\\s*$`, "u");
 const SLASH_HINT = /^\s+\/[\w-]+\b/u;
-// 좁은 창에서 접힌 안내 줄을 이어 붙인 한 문장: `/usage-credits to finish what you’re working on.`(영어, 마침표는 끝에 하나).
-const HINT_SENTENCE = /^\/[\w-]+(?:\s+or\s+\/[\w-]+)*\s+to\s+(?=\S)[\p{Script=Latin}\d\s,'’‘ʼ-]+\.$/u;
+// 좁은 창에서 접힌 안내 줄을 이어 붙인 한 문장: `/usage-credits to finish what you’re working on.`. 아는 한도 안내 명령과 아는 문구만 받는다.
+// 모양만 보면 `/help to view` / `available commands.`나 마침표 없는 안내 뒤의 다른 문장까지 건너뛴다.
+const HINT_COMMAND = "/(?:upgrade|usage-credits|extra-usage)";
+const HINT_SENTENCE = new RegExp(`^${HINT_COMMAND}(?:\\s+or\\s+${HINT_COMMAND})*\\s+to\\s+`
+  + `(?:increase your usage limit|finish what you${APOSTROPHE}re working on|finish the task|buy more|continue now|keep using Claude Code)\\.$`, "u");
 const HINT_ROWS = 8;
 
 // 또는 바로 위(빈 줄·가로선 건너뜀)가 턴 끝 줄(`✻ Baked for 10s · done …`)이라 턴이 끝난 뒤 처음 나온 시스템 줄일 때.
@@ -196,7 +199,8 @@ function claudeLimitDetail(screen, found) {
   if (!CLAUDE_LIMIT_SHAPE.test(line)) return found;
   // 짝짓기 조건: 상세 줄의 복귀 시각(`resets 11pm`)이 배너 줄과 그 아래 화면(자동 계속 안내 포함)의 `continuing|set to continue automatically at 11pm`과 같을 때만.
   // 응답·도구 출력에 인용된 옛 상세 줄(다른 시각)이 무관한 배너와 짝지어 오탐을 만들지 않게 한다. 비교할 시각이 없거나 다르면 짝짓지 않는다.
-  const detailTime = lastClockTime(line.split(/\bresets\s+/iu)[1] ?? "");
+  // 괄호 안은 시간대라 시각으로 읽지 않는다(`resets 11pm (UTC-4pm)`은 11pm이다).
+  const detailTime = lastClockTime((line.split(/\bresets\s+/iu)[1] ?? "").replace(/\([^()]*\)/gu, " "));
   if (!detailTime) return found;
   const resumes = new Set([...lines.slice(found.at).join("\n").matchAll(CONTINUING_AT)].map((m) => clockKey(m[1], m[2])));
   return resumes.has(detailTime) ? { line, head: line.replace(LEAD_SYMBOL, ""), at: detail.at } : found;
