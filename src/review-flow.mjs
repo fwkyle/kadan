@@ -11,7 +11,8 @@ const date=value=>Date.parse(value)||0;
 
 // 결과 판정과 실행 종료는 별개다. 새 발령 뒤에는 이전 결과를 현재 검수로 세지 않는다.
 // 등록 뒤 담당만 달라졌으면, 이 실행의 확정 인계로 등록한 담당에서 지금 담당까지 이어질 때만 그 결과를 유지한다(12-25 F17).
-// 예외: 인계 없이 담당만 바뀐 changes는 유지하고 reassigned로 알린다(reviewRoster가 기각 길을 닫는 데 쓴다).
+// 예외: 인계 없이 담당만 바뀐 changes는 유지하고 reassigned로 알린다(머지 판정이 그 changes를 따로 세는 데 쓴다).
+// reassigned는 취소·대체로 닫은 카드에도 남긴다: 닫힌 유일한 구현·수정 카드도 "재검수 필요"를 판단하는 데 쓴다.
 export function stage(card){
  const result=card.result,latestSend=Math.max(0,...(card.runs||[]).map(r=>date(r.sentAt)));
  const facts=listFactsOf(card);
@@ -25,7 +26,7 @@ export function stage(card){
   recordedOutcome:result?.outcome||null,
   outcome:current?result.outcome:null,outcomeLabel:current?(outcomes[result.outcome]||'판정 모름'):result?'이전 판정 · '+(outcomes[result.outcome]||'모름'):'결과 미등록',
   resultAt:result?.at||null,resultBy:result?.by||null,hasResult:!!result,stale,
-  reassigned:current&&roleReassignedSinceReport(since)};
+  reassigned:!!result&&!stale&&roleReassignedSinceReport(since)};
 }
 
 export function buildReviewFlows(cards=[]){

@@ -44,10 +44,14 @@ export function reviewsFromCenter(center, work, cardsByKey = null) {
     const s = stage(card);
     if (s.outcome !== 'pass' && s.outcome !== 'changes') continue;
     const role = typeof card.role === 'string' && card.role.trim() ? card.role.trim() : null;
+    // 새 발령·확정 인계 없이 담당만 바뀐 changes는 담당을 비워 카드별로 센다: 지금 담당으로 묶으면 다른 카드의 pass에 가려진다.
+    // 등록한 담당은 담당이 비워진 카드에서도 남긴다(커밋 없는 changes를 누가 냈는지 가릴 때 쓴다).
+    const moved = s.outcome === 'changes' && s.reassigned;
+    const reportedRole = moved ? listFactsOf(card).registered?.role?.trim() : null;
     picks.push({
       key: card.key,
-      role,
-      ...handedOver(card, role),
+      role: moved ? null : role,
+      ...(moved ? (reportedRole ? {reportedRole} : {}) : handedOver(card, role)),
       at: s.resultAt,
       outcome: s.outcome,
       index,
