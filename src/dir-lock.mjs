@@ -46,7 +46,9 @@ export function waitDirUnlocked(lock, { waitMs = LOCK_WAIT_MS } = {}) {
 // (2) 부팅: Linux는 부팅 식별값(boot_id)이 다를 때만 지난 부팅이다. macOS는 부팅 시각이 아래 여유보다 더 앞설 때다. 그 밖의 OS는 모른다.
 export const BOOT_MARGIN_MS = 60_000;
 const OWNER_FILE = /^owner-[0-9a-f-]{36}\.json$/, OWNER_MAX_BYTES = 4096;
-const BOOT_ID = /^[0-9a-f-]{8,64}$/i;
+const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const bootIdOf = value => (typeof value === 'string' && BOOT_ID.test(value) ? value.toLowerCase() : null);
+const tokenBootId = token => (typeof token === 'string' ? bootIdOf(/^linux:([^:]+):\d+$/.exec(token)?.[1]) : null);
 const readBootId = () => fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
 const attempt = read => { try { return read(); } catch { return null; } };
 const positive = value => Number.isFinite(value) && value > 0;
@@ -71,12 +73,14 @@ export function ownedLockState(lock, {platform = process.platform, bootTime, boo
   if (lockOwnerState(owner, {startToken}) === 'alive') return {state: 'alive', pid, file};
   // 부팅 → 잡음 → 지금 차례가 맞아야 믿는다. 부팅 시각을 먼저 읽고 잡은 시각을 적으며,
   // macOS의 부팅 시각은 초 아래를 버린 값이라 봐줄 오차가 없다.
-  const boot = attempt(bootTime), {bootTimeMs, startedAt} = owner;
-  if (![boot, bootTimeMs, startedAt].every(positive) || startedAt < bootTimeMs || startedAt > Date.now()) return unknown;
+  const boot = attempt(bootTime), {bootTimeMs, startedAt} = owner, now = Date.now();
+  if (![boot, bootTimeMs, startedAt].every(positive) || startedAt < bootTimeMs || startedAt > now || boot > now) return unknown;
   let past = null;   // true 지난 부팅 · false 이번 부팅 · null 모름
   if (platform === 'linux') {
-    const now = attempt(bootId);
-    if (BOOT_ID.test(now ?? '') && BOOT_ID.test(owner.bootId ?? '')) past = now !== owner.bootId;
+    // 시작 표지에도 부팅 식별값이 들어 있다. 표지가 있는데 기록의 식별값과 다르거나 깨졌으면 믿지 않는다.
+    const current = bootIdOf(attempt(bootId)), owned = bootIdOf(owner.bootId);
+    const agrees = owner.startToken == null || tokenBootId(owner.startToken) === owned;
+    if (current && owned && agrees) past = current !== owned;
   } else if (platform === 'darwin') {
     if (bootTimeMs + BOOT_MARGIN_MS < boot) past = true;
     else if (bootTimeMs <= boot + BOOT_MARGIN_MS) past = false;

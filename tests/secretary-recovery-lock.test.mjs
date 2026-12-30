@@ -31,6 +31,7 @@ const snapshot = lock => fs.readdirSync(lock).map(name => [name, fs.readFileSync
 // 판정 근거는 OS마다 다르다. CI(우분투)와 맥에서 같은 시험이 돌도록 갈래를 직접 정하고, 다른 갈래는 주입으로만 본다.
 const quiet = {waitMs: 30, platform: 'darwin', bootTime: () => BOOT, onReclaim: () => {}};
 const OLD_BOOT_ID = '11111111-1111-4111-8111-111111111111', NOW_BOOT_ID = '22222222-2222-4222-8222-222222222222';
+const LETTER_BOOT_ID = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
 const linux = {...quiet, platform: 'linux', bootId: () => NOW_BOOT_ID};
 // 번호만 같은 다른 프로세스: 잠금의 표지와 지금 그 번호의 표지가 다르다.
 const TOKEN_THEN = 'ps:Tue Nov 14 20:00:00 2023', TOKEN_NOW = 'ps:Wed Nov 15 09:00:00 2023';
@@ -85,7 +86,7 @@ test('지난 부팅의 것이 확실하지 않은 잠금은 손대지 않고 거
     '부팅하기 직전에 잡았다는 기록': [{...past, startedAt: EARLIER - 1}],
     '이번 부팅 뒤에 잡았다는 지난 부팅 기록': [{...past, startedAt: BOOT + 1000}],
     '아직 오지 않은 시각에 잡았다는 기록': [{...past, startedAt: Date.now() + 3_600_000}],
-    '지금보다 늦은 부팅 시각': [{...past, startedAt: Date.now() + 3_600_000}, {}, {bootTime: () => Date.now() + 7_200_000}],
+    '기록과 지금 부팅 시각이 모두 미래': [{...past, startedAt: Date.now() + 3_600_000}, {}, {bootTime: () => Date.now() + 7_200_000}],
     '너무 큰 주인 기록': [{...past, padding: 'x'.repeat(5000)}],
     '부팅 시각을 못 읽고 잡은 잠금': [{...past, bootTimeMs: null}],
     '현재 부팅(같은 부팅에서 죽은 주인)': [{...past, bootTimeMs: BOOT}],
@@ -101,6 +102,19 @@ test('지난 부팅의 것이 확실하지 않은 잠금은 손대지 않고 거
     'Linux: 부팅 식별값 조회가 던짐': [linuxPast, {}, {...linux, bootId: () => { throw new Error('x'); }}],
     'Linux: 산 프로세스의 잠금': [{...linuxPast, pid: process.pid, startToken: processStartToken(process.pid)}, {}, linux],
     '근거를 확인하지 않은 다른 OS': [linuxPast, {}, {...linux, platform: 'freebsd'}],
+    // 검수 exec-3207c813 지적 1·2: 주인이 죽었고 시각이 맞아도 부팅 근거가 깨졌거나 서로 어긋나면 보존한다.
+    '지금 부팅 시각만 미래': [past, {}, {bootTime: () => Date.now() + 3_600_000}],
+    'Linux: 지금 부팅 시각만 미래': [linuxPast, {}, {...linux, bootTime: () => Date.now() + 3_600_000}],
+    'Linux: 잘린 부팅 식별값': [{...linuxPast, bootId: OLD_BOOT_ID.slice(0, 8)}, {}, linux],
+    'Linux: 숫자 부팅 식별값': [{...linuxPast, bootId: 12345678}, {}, linux],
+    'Linux: 배열에 든 지금 부팅 식별값': [{...linuxPast, bootId: [NOW_BOOT_ID]}, {}, linux],
+    'Linux: 하이픈뿐인 부팅 식별값': [{...linuxPast, bootId: '--------'}, {}, linux],
+    'Linux: 대소문자만 다른 같은 부팅': [{...linuxPast, bootId: LETTER_BOOT_ID.toUpperCase()}, {},
+      {...linux, bootId: () => LETTER_BOOT_ID}],
+    'Linux: 지금 부팅 식별값이 깨짐': [linuxPast, {}, {...linux, bootId: () => NOW_BOOT_ID.slice(0, 8)}],
+    'Linux: 시작 표지의 부팅과 어긋남': [{...linuxPast, startToken: `linux:${NOW_BOOT_ID}:35`}, {}, linux],
+    'Linux: 시작 표지 모양이 깨짐': [{...linuxPast, startToken: `linux:${OLD_BOOT_ID}:`}, {}, linux],
+    'Linux: 시작 표지가 글자가 아님': [{...linuxPast, startToken: [`linux:${OLD_BOOT_ID}:35`]}, {}, linux],
     '산 프로세스인데 잡은 시각이 없음': [{pid: process.pid, bootTimeMs: EARLIER}],
     '모르는 이름의 파일': [past, {name: 'other.json'}],
     '지금 부팅 시각을 못 읽음': [past, {}, {bootTime: () => NaN}],
@@ -163,12 +177,15 @@ test('지난 부팅의 PID를 지금 다른 프로세스가 쓰고 있어도, �
 });
 
 test('Linux는 부팅 식별값이 다를 때만 지난 부팅으로 본다', () => {
-  const home = newHome();
-  leave(home, {pid: deadPid(), bootId: OLD_BOOT_ID, bootTimeMs: EARLIER, startedAt: EARLIER + 1000});
-  assert.equal(withRecoveryLock(home, SESSION, () => {
-    assert.equal(JSON.parse(snapshot(recoveryLockPath(home, SESSION))[0][1]).bootId, NOW_BOOT_ID, '새 주인도 식별값을 남긴다');
-    return 'ran';
-  }, linux), 'ran');
+  // 시작 표지는 없거나(읽지 못함) 같은 부팅을 가리킬 때 믿는다.
+  for (const token of [undefined, null, `linux:${OLD_BOOT_ID}:35`]) {
+    const home = newHome();
+    leave(home, {pid: deadPid(), startToken: token, bootId: OLD_BOOT_ID, bootTimeMs: EARLIER, startedAt: EARLIER + 1000});
+    assert.equal(withRecoveryLock(home, SESSION, () => {
+      assert.equal(JSON.parse(snapshot(recoveryLockPath(home, SESSION))[0][1]).bootId, NOW_BOOT_ID, '새 주인도 식별값을 남긴다');
+      return 'ran';
+    }, linux), 'ran', String(token));
+  }
 });
 
 test('휴지통으로 옮기지 못하면 되찾지 않고 이유를 붙여 거절한다', () => {
