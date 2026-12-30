@@ -246,6 +246,14 @@ test('성질 2: 같은 문구가 남의 글(우편·들여쓰기·도구 출력�
   assert.deepEqual(wrong.slice(0, 5), [], `${wrong.length}/${count}`);
 });
 
+test('성질 2: 들여쓴 멈춤 줄이 문구 안에서 접혀 있으면 어느 머리표든 이어 붙여 첫 칸 줄로 읽지 않는다', () => {
+  const r = random(SEED + 9);
+  for (const head of [...NEW_HEADS, ...RESPONSE_HEADS, ...FIXED_HEADS]) for (const indent of [' ', '  ', '\t']) {
+    const rows = [`${indent}${head} Automatic continue`, `${indent}  stopped · your login changed or ended`];
+    assert.deepEqual(readBy(['❯ watch → qa-boss', '', '  [감시sh 12:18] 끊김', ...rows, '', ...composer(r)].join('\n')), [], rows[0]);
+  }
+});
+
 test('성질 2: 뜻이 다른 문구와 이어 쓴 글은 멈춤 문구가 아니다', () => {
   const r = random(SEED + 4);
   const others = ['Automatic continue cancelled · Claude Code relaunched during the wait', 'Automatic continue paused · something else', 'Automatic continue resumed · ok',
