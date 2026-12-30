@@ -20,6 +20,7 @@ import {mergeGate} from '../src/merge-gate.mjs';
 import {appendDismissal, execPrefix} from '../src/review-dismissal.mjs';
 import {recordDismissal} from '../src/review-dismiss-command.mjs';
 import {buildReviewFlows, stage} from '../src/review-flow.mjs';
+import {plantReassign} from './helpers/old-reassign.mjs';
 
 const A = 'app-검수자', X = 'app-다른검수자', Z = 'app-셋째검수자', SUP = 'app-감독', GH = 'acme/app';
 const PLACE = 'src/x.mjs:10', OLD = 'b'.repeat(40);
@@ -94,7 +95,8 @@ function rig(t) {
     review: (role, outcome, sha) => r.report(r.open(role), role, outcome, sha),
     done: (key, role) => appendLedger({kind: 'done', role, taskId: key, result: 'ok', t: tick()}, home),
     close: (key, status) => change(key, {status, ...(status === 'superseded' ? {replacedByText: '다른 업무가 이어받음'} : {})}),
-    reassign: (key, role) => change(key, {role}),
+    // 저장소가 막기 전에 담당만 바꾼 옛 카드(KDN-TODO-1145).
+    reassign: (key, role) => { tick();plantReassign(home, key, {role}, {by: SUP}); },
     hand: (from, to, key) => appendLedger({kind: 'handover', phase: 'transferred',
       handoverId: `h-${now}`, from, to, taskIds: [key], t: tick()}, home),
     // 검증 없이 기각 기록을 심는다: 관문이 기록만 믿지 않는지 본다.
@@ -328,31 +330,37 @@ for (const step of ['implementation', 'fix']) for (const status of ['cancelled',
   });
 }
 
-// ── 아직 막지 않는 자리(KDN-TODO-1145): pass나 결과 없는 카드의 담당 변경 ──
-// 지금 동작을 그대로 고정한다. KDN-TODO-1145를 고치면 마지막 기대값을 거절로 뒤집는다.
-test('KDN-TODO-1145 현행: A의 pass 담당을 X로 바꾸면 A의 커밋 없는 changes가 풀린다', t => {
-  const r = rig(t).begin(), key = r.review(A, 'pass');
+// ── 담당을 쓰는 길을 막은 자리(KDN-TODO-1145): pass나 결과 없는 카드의 담당 변경 ──
+// 맡긴 검수의 담당 변경은 저장소가 거절해 판정이 그대로다. 막기 전에 바꾼 옛 카드의 판정은 전과 같다(읽는 쪽은 고치지 않았다).
+const LOCKED = /^이미 맡겼거나 결과가 있는 검수라 담당을 바꿀 수 없다/;
+test('KDN-TODO-1145: A의 pass 담당을 X로 바꿀 수 없어 A의 커밋 없는 changes가 풀리지 않는다', t => {
+  const r = rig(t).begin(), key = r.review(A, 'pass'), before = ['검수 SHA 없음', 'reject'];
   r.review(A, 'changes', null);r.review(X, 'pass');
-  assert.deepEqual(r.judge(), ['검수 SHA 없음', 'reject']);
+  assert.deepEqual(r.judge(), before);
+  assert.throws(() => r.change(key, {role: X}), error => LOCKED.test(error.message));
+  assert.deepEqual([r.card(key).role, r.judge()], [A, before]);
   r.reassign(key, X);
-  assert.deepEqual(r.judge(), SAME);
+  assert.deepEqual(r.judge(), SAME, '막기 전에 바꾼 옛 카드');
 });
 const PENDING_REVIEWER = [
-  ['옛 커밋 pass의 담당을 X로 바꾸면', r => r.review(A, 'pass', OLD), X, /다른 검수자 전원이 같은 40자리 head의 pass가 아님/],
-  ['결과 없는 카드의 담당을 X로 바꾸면', r => r.open(A), X, /판정을 낸 적 없는 검수자가 있음/],
-  ['결과 없는 카드의 담당을 비우면', r => r.open(A), null, /판정을 낸 적 없는 검수자가 있음/],
+  ['옛 커밋 pass의 담당을 X로 바꿀', r => r.review(A, 'pass', OLD), X, /다른 검수자 전원이 같은 40자리 head의 pass가 아님/],
+  ['결과 없는 카드의 담당을 X로 바꿀', r => r.open(A), X, /판정을 낸 적 없는 검수자가 있음/],
+  ['결과 없는 카드의 담당을 비울', r => r.open(A), null, /판정을 낸 적 없는 검수자가 있음/],
 ];
 for (const [name, open, to, refusal] of PENDING_REVIEWER) {
-  test(`KDN-TODO-1145 현행: ${name} Z의 changes를 정식으로 기각할 수 있다`, t => {
+  test(`KDN-TODO-1145: ${name} 수 없어 Z의 changes를 정식으로 기각할 수 없다`, t => {
     const r = rig(t).begin(), key = open(r);
     r.review(X, 'pass');
     const last = [r.review(Z, 'changes'), r.review(Z, 'changes')].at(-1);
     if (to === null) r.change(key, {status: 'done'});
     assert.throws(() => r.dismiss(last), refusal);
     assert.deepEqual(r.judge(), CHANGES);
+    assert.throws(() => r.change(key, {role: to}), error => LOCKED.test(error.message));
+    assert.throws(() => r.dismiss(last), refusal);
+    assert.deepEqual([r.card(key).role, r.judge()], [A, CHANGES]);
     r.reassign(key, to);
     r.dismiss(last);
-    assert.deepEqual(r.judge(), DISMISSED);
+    assert.deepEqual(r.judge(), DISMISSED, '막기 전에 바꾼 옛 카드');
   });
 }
 

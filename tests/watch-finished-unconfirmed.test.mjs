@@ -17,6 +17,7 @@ import {buildSupervisorScope, buildWatchScope} from '../src/watch-scope.mjs';
 import {watchScopeFacts} from '../src/watch-scope-facts.mjs';
 import {observationContext} from '../src/watch-supervisor-health.mjs';
 import {buildWatchPrompt} from '../src/watch-ai.mjs';
+import {plantReassign} from './helpers/old-reassign.mjs';
 
 // 끝난 실행을 감독이 모른 채 쉬는 경우의 재현. 실제 카드·업무 저장소(결과 등록·진행 보고)를 거치고,
 // 감시 주기는 가짜 시계·가짜 화면으로 돌린다. 원장·카드·업무 읽기는 감시 명령(src/commands/watch.mjs)과 같은 배선이다.
@@ -290,7 +291,8 @@ test('그 실행에 사용자 결정이 열려 있는 동안은 화면에 완료
 test('F3: 재발령 전 담당의 결과는 감시 AI 입력에 지금 결과로 실리지 않는다', () => {
   const env = setup({finalActivity: null}), REV2 = 'p-rev2', lineage = new Map([...parents, [REV2, BOSS]]);
   appendLedger({kind: 'start', role: REV2, session: `kadan-${REV2}`, panePid: 4, t: new Date().toISOString()}, env.home);
-  env.cards.update(KEY, {role: REV2}, {revision: env.cards.get(KEY).revision, by: BOSS, note: '다른 검수자로 재발령'});
+  // 저장소가 막기 전에 담당을 바꿔 재발령한 옛 카드(KDN-TODO-1145).
+  plantReassign(env.home, KEY, {role: REV2}, {by: BOSS, note: '다른 검수자로 재발령'});
   appendLedger({kind: 'send', role: REV2, session: `kadan-${REV2}`, taskId: 'exec-1', executionKey: KEY, by: BOSS, t: new Date().toISOString()}, env.home);
   env.cards.update(KEY, {activity: 'running'}, {revision: env.cards.get(KEY).revision, by: REV2, noteKind: 'progress', note: '시작'});
   const readers = createWatchStoreReaders(env.home), cards = readers.cards.read(), entries = readLedger(env.home);

@@ -393,11 +393,13 @@ const shownWorks = {
     done(f, 'repo/r1', 'rv-b');
   }, 'repo/r1', 'confirm', OWNER],
   '과거 원문의 발령·완료·감시 호출·인계': [f => {
+    // 맡긴 검수의 담당은 바꿀 수 없으므로(KDN-TODO-1145) 담당을 정한 뒤에 발령·완료 기록을 심는다.
+    const key = f.open('r1', 'rv-a', {deliver: false});
     for (const row of [{kind: 'send', role: 'rv-a', taskId: 'r1', by: OWNER},
       {kind: 'done', role: 'rv-a', taskId: 'r1', result: 'ok', by: 'rv-a'},
       {kind: 'watch-ai-call', role: 'watch-ai', taskId: 'repo/r1'},
       handover({from: OWNER, to: 'p-후임'})]) appendStream(f.home, LEGACY, {t: at(0), ...row});
-    f.review('r1', 'rv-a', 'pass', A, {deliver: false});
+    f.report(key, 'pass', A);
   }, 'repo/r1', 'confirm', 'p-후임'],
   '과거 원문의 더 늦은 발령': [f => {
     passed(f); appendStream(f.home, LEGACY, {kind: 'send', role: 'rv-old', taskId: 'repo/r1', by: OWNER, t: at(1e8)});

@@ -10,6 +10,7 @@ import {hasTmux, swapRig, IDLE} from './helpers/swap-rig.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {operationsFlowDetail} from '../src/operations-flow.mjs';
 import {mergeCheck} from '../src/merge-check.mjs';
+import {plantReassign} from './helpers/old-reassign.mjs';
 
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
@@ -52,8 +53,8 @@ for (const outcome of ['pass', 'changes']) {
             const judged = mergeCheck(WORK, {head: HEAD}, {home: rig.home});
             return {role: row.role, quality: row.quality, merge: judged.result, by: judged.review?.key ?? null};
           };
-          const reassign = role => rig.json(['card', 'update', key, '--revision', String(rig.card(key).revision),
-            '--role', role, '--note', '재배정']);
+          // 저장소가 막기 전에 담당만 바꾼 옛 카드(KDN-TODO-1145). 지금 명령은 아래 시험처럼 거절한다.
+          const reassign = role => plantReassign(rig.home, key, {role}, {by: SUP, note: '재배정'});
           const standing = role => (outcome === 'pass'
             ? {role, quality: 'pass', merge: '같음', by: key}
             : {role, quality: 'changes', merge: '같은 커밋 검수 changes', by: key});
@@ -61,13 +62,23 @@ for (const outcome of ['pass', 'changes']) {
             ? {role: X, quality: null, merge: '검수 pass 없음', by: null}
             : standing(X);
 
+          // 지금 명령은 새 발령·인계 없이 담당만 바꾸는 것을 거절하고 판정은 그대로다(KDN-TODO-1145).
+          const locked = (role, label) => {
+            const revision = String(rig.card(key).revision), before = look();
+            const out = rig.raw(['card', 'update', key, '--revision', revision, '--role', role, '--note', '재배정']);
+            assert.notEqual(out.status, 0, label);
+            assert.match(out.stderr, new RegExp(`이미 맡겼거나 결과가 있는 검수라 담당을 바꿀 수 없다 \\(${key}, 담당 ${holder}\\)`));
+            assert.deepEqual([String(rig.card(key).revision), look()], [revision, before], label);
+          };
           assert.deepEqual(look(), standing(A), '등록 직후');
           let holder = A;
           if (handed) {
             rig.finish(await rig.prepareSwap(A, B));
             holder = B;
             assert.deepEqual(look(), standing(B), '인계 뒤');
+            locked(A, '인계 뒤 선임으로 되돌리기');
           }
+          locked(X, '제3 역할로 바꾸기');
           reassign(X);
           assert.deepEqual(look(), absent, '다른 역할로 바꾼 동안');
           reassign(holder);
