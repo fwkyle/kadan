@@ -7,6 +7,9 @@ import {watchScopeFacts, watchScopeGenerations, watchSentTasks} from './watch-sc
 import {isDescendant} from './hierarchy.mjs';
 import {isUserActor} from './actors.mjs';
 import {SECRETARY} from './mailbox.mjs';
+import {waitingLetters} from './mailbox-queries.mjs';
+import {isAnswerWaiting} from './mailbox-state.mjs';
+import {superProfiles} from './super-role.mjs';
 
 // 담당이 이번 발령 뒤에 결과를 등록했고 원장 done은 아직 없는 실행인가. 결과를 등록한 실행의 '대기 중'은
 // 답을 기다리는 것이 아니라 감독의 확정을 기다리는 것이라, 대기 표시로 감시에서 빼지 않는다.
@@ -87,6 +90,27 @@ export function buildWatchScope(cards, entries, parents = new Map(), works = [],
     waitingSessions:held.map(e => ({session:`kadan-${e.role}`, ...e})).filter(e => !sessions.has(e.session))};
 }
 
+// 아래 감독이 직속 상위에게 보내 아직 답을 못 받은 질문. 발령된 실행이 하나도 없어도 그 상위는 답할 수 있어야 한다(KDN-TODO-1132:
+// 답할 최상위 감독이 한도로 멈췄는데 점검 범위 밖이라 14시간 동안 경보가 없었다). 점검 범위에만 쓴다: 답할 책임 목록(peerResponsibilities)과
+// 놀고 있음은 바꾸지 않는다. 감독인지는 시작 기록의 프로필로 보고, 프로필이 없는 옛 역할만 관계표에서 하위를 둔 상위인지로 본다.
+// 업무 조건은 슈퍼 간 질문과 같다: 붙인 업무가 열려 있지 않거나, 이 우편을 받아 만든 업무가 일시정지면 뺀다.
+// 이 데이터가 10배면? 수집 때 준비한 답 대기 우편과 접힌 프로필 표만 읽는다. 남은 질문 수 × 업무 수만큼 비교하고 지난 우편 수와는 무관하다.
+function upwardQuestions(entries, parents, works) {
+  const asked = waitingLetters(entries).filter(q => isAnswerWaiting(q) && q.mailId && q.previousGeneration !== true
+    && parents.get(q.currentSender) === q.currentRecipient);
+  if (!asked.length) return [];
+  const profiles = superProfiles(entries), managers = new Set(parents.values());
+  return asked.filter(q => {
+    const profile = profiles.get(q.currentSender);
+    if (profile ? !['conductor', 'super'].includes(profile) : !managers.has(q.currentSender)) return false;
+    const original = works.find(w => w.key === q.workKey
+      || (q.executionKey && w.executions?.some(e => e.key === q.executionKey)));
+    return !(original && original.status !== 'open')
+      && !works.some(w => w.status === 'hold' && w.mailRefs?.some(ref => ref === q.mailId || ref === q.digest));
+  }).map(q => ({kind:'send', role:q.currentRecipient, taskId:`mail:${q.mailId}`, t:q.t,
+    mailId:q.mailId, asker:q.currentSender}));
+}
+
 export function buildSupervisorScope(cards, entries, parents = new Map(), works = []) {
   const active = activeExecutions(cards, entries, parents, works, false);
   const tasks = [];
@@ -120,6 +144,11 @@ export function buildSupervisorScope(cards, entries, parents = new Map(), works 
       if (since && isPreviousOwner(generations, role, since)) continue;
       add(role, {role, taskId:`work:${work.key}`, t:opened?.at ?? null, workKey:work.key});
     }
+  }
+  // 다른 일로 이미 범위에 든 감독에게는 더하지 않는다: 질문이 오갈 때마다 책임 지문(watchResponsibility)이 바뀌어 진행 중인 관찰이 버려진다.
+  const covered = new Set(tasks.map(e => e.role));
+  for (const question of upwardQuestions(entries, parents, works)) {
+    if (!covered.has(question.role)) add(question.role, question);
   }
   return {sessions:new Set(tasks.map(e => `kadan-${e.role}`)), entries:tasks};
 }
