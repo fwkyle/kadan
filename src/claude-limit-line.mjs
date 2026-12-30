@@ -140,7 +140,7 @@ const JOINED_ROWS = 8;
 // 한도 상세 줄은 초기화 시각(`resets 11pm`)이 나오면 끝난다. 그 아래에는 접힌 시간대 표기(`(Asia/Seoul)`·`UTC`)만 잇고 다른 글은 잇지 않는다:
 // 이어 붙인 글의 시각(`다음 일정은 4pm`)을 초기화 시각으로 읽어 다른 배너와 짝짓게 된다(KDN-TODO-1141).
 const RESET_CLOCK = /\b\d{1,2}(?::\d{2})?\s*[ap]m\b/iu;
-const ZONE_ROW = /^\s+(?:\([\w/+-]+\)|[A-Z]{2,5}(?:[+-]\d{1,2}(?::\d{2})?)?)\s*$/u;
+const ZONE_ROW = /^\s+(?:\([A-Za-z][\w/+-]*\)|[A-Z]{2,5}(?:[+-]\d{1,2}(?::\d{2})?)?)\s*$/u;
 function resetDone(text) {
   const resets = text.search(/\bresets\s/iu);
   return resets >= 0 && RESET_CLOCK.test(text.slice(resets));

@@ -347,13 +347,13 @@ test('상세 줄과 배너 사이의 `/` 안내 줄이 접혀 있어도 한도 1
   }
 });
 
-// KDN-TODO-1141: 초기화 시각까지 끝난 상세 줄에는 시간대 표기만 잇는다(배너 머리표 3 × 정상 5·인용 5).
+// KDN-TODO-1141: 초기화 시각까지 끝난 상세 줄에는 시간대 표기만 잇는다(배너 머리표 3 × 정상 5·인용 5 + 괄호 안 시각).
 test('끝난 상세 줄 아래의 다른 글에 든 시각은 배너와 짝짓지 않고, 접힌 시간대·날짜 뒤 접힌 시각은 계속 잇는다', () => {
   const pair = (top, [first, ...rest], head) => [top, `  ⎿  You've hit your Fable limit · ${first}`, ...rest, '     /usage-credits to finish the task.', '',
     `${head} Usage limit reached · continuing automatically at 4pm · esc to cancel`, '', '─'.repeat(80), '❯ ', '─'.repeat(80), '  ~/Dev/demo[main]'].join('\n');
   const real = [['resets 4pm'], ['resets 4pm KST'], ['resets 4pm', '     UTC'], ['resets Nov 17 at', '     4pm (Asia/Seoul)'], ['resets 4pm', '     (Asia/Seoul)']];
   const quoted = [['resets 11pm'], ['resets 11pm', '     다음 일정은 내일'], ['resets 11pm', '     다음 일정은 5pm'], ['resets 11pm', '     다음 일정은 4pm'],
-    ['resets 11pm (Asia/Seoul)', '     다음 일정은 4pm']];
+    ['resets 11pm (Asia/Seoul)', '     다음 일정은 4pm'], ['resets 11pm', '     (4pm)']];
   for (const head of ['∷', '⏺', '◈']) {
     for (const detail of real) assert.deepEqual(kinds(pair('❯ 계속', detail, head)), ['한도'], `${head} ${detail}`);
     for (const detail of quoted) {
