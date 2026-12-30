@@ -589,7 +589,8 @@ test('못 읽은 순회: 코드 여섯 가지를 내고, 1~2회는 이월하고,
       const {status} = r.tick(1, broken);
       assert.deepEqual(status.unreadable, [{repo: '*', reason}]);
       assert.equal(status.items[0].id, item.id, `${reason} ${i}회째에도 목록이 남는다`);
-      assert.equal(status.problem === null, i <= 2, `${reason} ${i}회째`);
+      assert.equal(status.problem, i <= 2 ? null : '감시 자료를 3회 연속 읽지 못해 멈춤 여부를 알 수 없습니다',
+        `${reason} ${i}회째`);
     }
     const {status} = r.tick();
     assert.deepEqual([status.problem, status.unreadable, status.items[0].id], [null, [], item.id]);
@@ -698,6 +699,16 @@ test('kadan stopped: 정상·없음·깨짐·버전 다름은 한 줄 JSON, 모�
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify({...saved, needsHuman: true}));
   assert.equal(Object.hasOwn(json(), 'needsHuman'), false);
+  const future = [{...saved.items[0], reason: '새-사유'}];
+  fs.writeFileSync(file, JSON.stringify({...saved, items: future}));
+  assert.deepEqual([json().problem, json().items[0].reason], [null, '새-사유']);
+  assert.match(cmdStopped([], {}, {home, env: {}, now: T0}), /demo · 일이 남았는데 켜진 역할 없음/u, '모르는 사유는 text를 보인다');
+  for (const text of ['{}', '{"items":[]}', JSON.stringify({...saved, items: [], checkedAt: null, problem: null})]) {
+    fs.writeFileSync(file, text);
+    assert.equal(json().problem, '멈춤 기록 파일이 깨졌습니다', text.slice(0, 30));
+  }
+  fs.writeFileSync(file, '{"version":2}');
+  assert.equal(json().problem, '멈춤 기록 파일의 버전이 다릅니다');
   const bad = ['{', '[]', 'null', '{"version":1}', JSON.stringify({...saved, version: 2}),
     JSON.stringify({...saved, items: [{id: 'x'}]}),
     JSON.stringify({...saved, unreadable: [{repo: '*', reason: '몰라'}]})];
@@ -714,8 +725,241 @@ test('kadan stopped: 정상·없음·깨짐·버전 다름은 한 줄 JSON, 모�
   assert.deepEqual(fs.readdirSync(home).sort(), [STATE_FILE, STATUS_FILE].sort(), '명령은 파일을 만들지 않는다');
 });
 
+test('최상위 화면만 놓친 순회에 다른 역할이 움직여도 같은 우편 멈춤은 같은 id이고 다시 울리지 않는다', () => {
+  for (const missed of [0, 1, 2, 5]) {
+    const r = rig({letters: [letter('m1', TOP)], screens: {[TOP]: IDLE, [BOSS]: IDLE}});
+    const [item] = r.run(31);
+    assert.equal(item.reason, 'unread-mail');
+    if (missed) r.data.screens[TOP] = null;
+    for (let i = 0; i < missed; i++) assert.deepEqual(r.busy(BOSS, 1).map(x => x.id), [item.id], `${missed}회 중 ${i}`);
+    r.data.screens[TOP] = IDLE;
+    assert.deepEqual(r.busy(BOSS, 3).map(x => [x.id, x.kind, x.alertSeq]), [[item.id, 'role', 1]], `${missed}회 놓침`);
+    assert.equal(r.sent.length, 1);
+  }
+  // 못 본 순회에는 2시간이 지나도 다시 알리지 않고, 읽힌 순회에 알린다.
+  const late = rig({letters: [letter('m1', TOP)], screens: {[TOP]: IDLE, [BOSS]: IDLE}});
+  late.run(31);
+  late.data.screens[TOP] = null;
+  late.busy(BOSS, 125);
+  assert.equal(late.sent.length, 1);
+  late.data.screens[TOP] = IDLE;
+  assert.equal(late.busy(BOSS, 1)[0].alertSeq, 2);
+  // 못 본 사이에 우편을 읽었으면 그 순회에 풀린다.
+  const read = rig({letters: [letter('m1', TOP)], screens: {[TOP]: IDLE, [BOSS]: IDLE}});
+  read.run(31);
+  Object.assign(read.data, {letters: [], screens: {[TOP]: null, [BOSS]: IDLE}});
+  assert.deepEqual(read.busy(BOSS, 1), []);
+  // 한 레포 멈춤에 막힌 작업자도 함께 있었으면 둘 다 같은 알림에서 갈라진다.
+  const both = rig({...running('demo/exec-a', MAKER), letters: [letter('m1', TOP)],
+    screens: {[TOP]: IDLE, [BOSS]: IDLE, [MAKER]: limit()}});
+  const [whole] = both.run(31);
+  both.data.screens[TOP] = null;
+  both.busy(BOSS, 1);
+  both.data.screens[TOP] = IDLE;
+  const split = both.busy(BOSS, 2);
+  assert.deepEqual(split.map(x => x.roles[0]).sort(), [MAKER, TOP].sort());
+  assert.ok(split.some(x => x.id === whole.id));
+  assert.equal(both.sent.length, 1);
+});
+
+test('최상위가 업무를 갱신하거나 우편을 읽고 답하고 보내면 화면이 그대로여도 나아간 것이다', () => {
+  const start = () => rig({screens: {[TOP]: IDLE, [BOSS]: IDLE}, letters: [letter('m1', TOP), letter('m2', TOP)],
+    works: [work('demo/work-t', TOP, {by: TOP}), work('demo/work-b', BOSS, {by: BOSS})]});
+  const now = r => at(r.now);
+  const change = (r, index, extra) => {
+    r.data.works = r.data.works.map((w, i) => i === index ? {...w, ...extra} : w);
+  };
+  const acts = {
+    '업무 갱신': r => change(r, 0, {revision: 2, at: now(r)}),
+    '남의 업무 갱신': r => change(r, 1, {revision: 2, at: now(r), by: TOP}),
+    '차례 넘김': r => change(r, 1, {revision: 2, at: now(r), by: BOSS, turnBy: TOP, turnAt: now(r), turnOwner: BOSS}),
+    '실행 기록': r => { r.data.cards = [card('demo/exec-n', MAKER, {by: TOP, at: now(r)})]; },
+    '우편 읽음': r => { r.data.letters = r.data.letters.slice(0, 1); },
+    '우편 답함': r => { r.data.letters = [r.data.letters[0], {...r.data.letters[1], replyStatus: 'answered'}]; },
+    '우편 보냄': r => { r.data.letters = [...r.data.letters, letter('m3', BOSS, {by: TOP, t: now(r)})]; },
+  };
+  for (const [name, act] of Object.entries(acts)) {
+    const r = start();
+    r.run(29);
+    act(r);
+    assert.deepEqual(r.run(29), [], name);
+    assert.equal(r.run(3).length, 1, `${name}: 그 뒤로 30분이 지나면 알린다`);
+    // 화면을 못 읽은 순회에 남긴 기록도 센다.
+    const blind = start();
+    blind.run(29);
+    act(blind);
+    blind.data.screens[TOP] = null;
+    blind.run(1);
+    blind.data.screens[TOP] = IDLE;
+    assert.deepEqual(blind.run(25), [], `${name}: 화면을 놓친 순회`);
+  }
+  // 다른 역할의 기록과 새로 도착한 우편은 최상위가 나아간 것이 아니다.
+  const others = {
+    '책임자가 아닌 역할의 갱신': r => change(r, 0, {revision: 2, at: now(r), by: BOSS}),
+    '감시기의 갱신': r => change(r, 0, {revision: 2, at: now(r), by: 'watch'}),
+    '우편 도착': r => { r.data.letters = [...r.data.letters, letter(`n${r.now}`, TOP, {by: BOSS, t: now(r)})]; },
+  };
+  for (const [name, act] of Object.entries(others)) {
+    const r = start();
+    for (let i = 0; i < 30; i++) { r.tick(); if (i % 5 === 3) act(r); }
+    r.run(1);
+    assert.deepEqual(r.items().map(i => [i.kind, i.reason, i.roles[0]]), [['role', 'unread-mail', TOP]], name);
+  }
+});
+
+test('레포가 멈췄을 때 기다리는 역할은 사유도 첫 창도 되지 않는다', () => {
+  const KEY = 'demo/exec-w', other = work('demo/work-b', BOSS), screens = {[MAKER]: limit(), [BOSS]: IDLE};
+  const one = (extra, more) => rig({screens, works: [other], cards: [card(KEY, MAKER)], ...extra}).run(31, more)[0];
+  const waiting = {
+    hold: one({cards: [card(KEY, MAKER, {status: 'hold'})]}),
+    '사용자 결정': one({waits: [{answerer: '@user', kind: 'decision', ids: [KEY, 'exec-w']}]}),
+    '채팅 대기': one({}, {roleWaits: new Set([MAKER])}),
+  };
+  for (const [name, item] of Object.entries(waiting)) {
+    assert.deepEqual([item.kind, item.reason, item.roles], ['repo', 'no-progress', [BOSS, TOP]], name);
+    assert.equal(item.text, 'demo · 진행 없음', name);
+  }
+  const busy = one({});
+  assert.deepEqual([busy.reason, busy.roles[0]], ['usage-limit', MAKER], '기다리지 않으면 그대로 사유다');
+  const owns = one({cards: [card(KEY, MAKER), card('demo/exec-h', MAKER, {status: 'hold'})]});
+  assert.deepEqual([owns.reason, owns.roles[0]], ['usage-limit', MAKER], '다른 할 일이 있으면 사유다');
+  const boss = rig({...running(KEY, MAKER), screens: {[MAKER]: IDLE, [BOSS]: BROKEN}}).run(31)[0];
+  assert.deepEqual([boss.reason, boss.roles[0]], ['api-error', BOSS], '할 일 없는 감독의 오류도 레포가 멈춘 까닭이다');
+});
+
+test('기다린 시간은 30분에 넣지 않는다: 대기 시각 만료·hold 해제·새로 맡은 일', () => {
+  const until = {waitUntil: at(T0 + HOUR), waitUntilSetAt: at(T0)};
+  const works = [work('demo/work-a', BOSS, until)];
+  for (const [name, screen] of [['쉬는 화면', IDLE], ['한도 화면', limit()]]) {
+    const cold = rig({works, screens: {[BOSS]: screen}});
+    cold.tick(61);
+    assert.deepEqual(cold.items(), [], `${name}: 처음 켠 순회`);
+    assert.deepEqual(cold.run(28), [], name);
+    assert.equal(cold.run(2).length, 1, name);
+    const live = rig({works, screens: {[BOSS]: screen}});
+    assert.deepEqual(live.run(89), [], `${name}: 계속 켜 둠`);
+    assert.equal(live.run(3).length, 1, name);
+  }
+  const mail = rig({works, letters: [letter('m1', TOP, {workKey: 'demo/work-a'})], screens: {[TOP]: IDLE}});
+  mail.tick(61);
+  assert.deepEqual(mail.items(), [], '대기 중이던 업무의 우편');
+
+  const KEY = 'demo/exec-a', held = [card(KEY, MAKER, {status: 'hold'})];
+  for (const extra of [[], [work('demo/work-b', BOSS)]]) for (const minutes of [2, 45]) {
+    const r = rig({works: extra, cards: [card(KEY, MAKER)], screens: {[MAKER]: limit(), [BOSS]: IDLE}});
+    assert.equal(r.run(31).length, 1);
+    r.data.cards = held;
+    r.run(minutes);
+    r.data.cards = [card(KEY, MAKER, {revision: 3})];
+    const before = r.sent.length, name = `다른 일 ${extra.length} · hold ${minutes}분`;
+    assert.deepEqual(r.run(29), [], name);
+    assert.equal(r.sent.length, before, name);
+    assert.equal(r.run(3)[0]?.roles[0], MAKER, name);
+  }
+  // 할 일이 없을 때 뜬 오류 화면도, 일을 받은 때부터 센다.
+  const late = rig({...running(KEY, MAKER), screens: {[MAKER]: IDLE, [BOSS]: BROKEN}});
+  late.busy(MAKER, 60);
+  late.data.works = [...late.data.works, work('demo/work-b', BOSS)];
+  assert.deepEqual(late.busy(MAKER, 29), []);
+  assert.deepEqual(late.busy(MAKER, 3).map(i => [i.reason, i.roles[0]]), [['api-error', BOSS]]);
+});
+
+test('내부 상태 파일이 일부만 깨져도 던지지 않고 처음 켠 것처럼 다시 시작한다', () => {
+  const store = memoryStore();
+  const r = rig({store, ...running('demo/exec-a', MAKER), letters: [letter('m1', TOP)],
+    screens: {[MAKER]: limit(), [BOSS]: IDLE, [TOP]: IDLE}});
+  const [item] = r.run(160), good = store.box.state;
+  assert.equal(item.alertSeq, 2);
+  const damage = {
+    '빈 항목': s => { s.items = [null]; },
+    '역할 목록 없음': s => { delete s.items[0].roles; },
+    '시작 시각 글자': s => { s.items[0].startedMs = '어제'; },
+    '시작 시각 범위 밖': s => { s.items[0].startedMs = 1e300; },
+    '모르는 사유': s => { s.items[0].reason = '몰라'; },
+    '알림 셈 없음': s => { delete s.items[0].sinceAlertMs; },
+    '초기화 시각 깨짐': s => { s.items[0].resetsAt = '곧'; },
+    '레포 칸': s => { s.repos.demo = null; },
+    '레포 시각 범위 밖': s => { s.repos.demo.since = 1e300; },
+    '역할 칸': s => { s.roles[MAKER] = null; },
+    '막힘 칸': s => { s.roles[MAKER].block = {}; },
+    '막힌 시각 범위 밖': s => { s.roles[MAKER].block.since = 1e300; },
+    '붙잡은 초기화 시각': s => { s.roles[MAKER].block.reset = {resetsAt: '곧'}; },
+    '우편 셈': s => { s.letters.m1 = '오래'; },
+    '못 읽은 횟수': s => { delete s.misses; },
+  };
+  for (const [name, breakIt] of Object.entries(damage)) {
+    const state = JSON.parse(good);
+    breakIt(state);
+    store.box.state = JSON.stringify(state);
+    r.restart();
+    const items = r.run(3);
+    assert.deepEqual(items.map(i => [i.reason, i.roles[0], i.alertSeq]), [['usage-limit', MAKER, 1]], name);
+  }
+  store.box.state = good;
+  r.restart();
+  const [kept] = r.run(1);
+  assert.deepEqual([kept.id, kept.alertSeq], [item.id, 2], '멀쩡한 상태는 그대로 잇는다');
+});
+
+test('--waiting 업무라도 거기 이어진 우편을 켜진 역할이 읽지 않으면 멈춤이다', () => {
+  const WORK = 'demo/work-a', waiting = {kind: 'external', label: '외부 답', since: at(T0)};
+  const run = (mail, extra = {}, more = {}) => rig({works: [work(WORK, BOSS, {waiting})],
+    screens: {[BOSS]: IDLE, [TOP]: IDLE}, letters: mail ? [letter('m1', BOSS, {workKey: WORK, by: MAKER, ...mail})] : [], ...extra}).run(31, more);
+  assert.deepEqual(run({}).map(i => [i.kind, i.reason]), [['repo', 'no-progress']]);
+  const done = {cards: [card('demo/exec-a', MAKER, {status: 'done'})]};
+  const quiet = {'우편 없음': run(null), '감시기 우편': run({by: 'watch'}), '기록용': run({notificationOnly: true}),
+    '읽음': run({read: true}), '이전 세대': run({previousGeneration: true}), '다른 업무': run({workKey: 'demo/work-z'}),
+    '사용자 앞': run({role: '@user', currentRecipient: '@user'}),
+    '관계표 밖': run({role: '떠난-감독', currentRecipient: '떠난-감독'}),
+    '끝난 실행': run({executionKey: 'demo/exec-a'}, done),
+    '자유 세션': run({}, {}, {profiles: new Map([[BOSS, 'solo']])}),
+    '채팅 대기': run({}, {}, {roleWaits: new Set([BOSS])})};
+  for (const [name, items] of Object.entries(quiet)) assert.deepEqual(items, [], name);
+  // 방금 온 우편 때문에 오래전에 적은 업무가 처음 켠 순회에 바로 울리지 않는다.
+  const fresh = rig({works: [work(WORK, BOSS, {waiting})], screens: {[BOSS]: limit()},
+    letters: [letter('m1', BOSS, {workKey: WORK, t: at(T0 + 3 * HOUR)})]});
+  fresh.tick(181);
+  assert.deepEqual(fresh.items(), []);
+});
+
+test('초기화 시각: 이전 안내에서 가져오지 않고, 찌꺼기·너무 큰 값은 모름이다', () => {
+  const old = '  └ 도구 출력: limit resets 5pm', options = {now: T0, timeZone: ZONE};
+  const reset = (...rows) => {
+    const screen = [old, '', ...rows, '', '› Ask Codex to do anything', ''].join('\n'), found = classifyScreen(screen);
+    assert.equal(found?.reason, 'usage-limit', rows.join('/'));
+    const value = findReset(screen, found.line, options);
+    return value && at(value.at);
+  };
+  const HIT = "■ You've hit your usage limit.", three = '2026-11-17T06:00:00.000Z';
+  assert.equal(reset(`${HIT} Try again later.`), null, '현재 줄에 시각이 없다');
+  assert.equal(reset(`${HIT} resets soon`), null, '첫 resets를 못 읽었다');
+  assert.equal(reset(`${HIT} resets soon`, '  limit resets 5pm'), null, '다음 줄로 넘어가지 않는다');
+  assert.equal(reset(`${HIT} resets 3pm`), three);
+  assert.equal(reset(`${HIT} resets`, '  3pm'), three, '줄 끝에서 접힌 시각');
+  assert.equal(reset(HIT, '  Try again at 3:00 PM.'), three, '바로 이어진 줄');
+  const above = claude('  ⚠ Usage limit reached · limit resets 5pm', "∷ You've hit your session limit.");
+  assert.equal(findReset(above, "∷ You've hit your session limit.", options), null, '위쪽 안내');
+
+  const read = text => { const value = parseReset(text, options); return value && at(value.at); };
+  for (const text of ['Resets in 20m:garbage.', 'Resets in 1h15m:garbage', 'Resets in 1h 20m:garbage',
+    'Resets in 20m/5', 'Resets in 9999999999999h', 'Resets in 366d', `Resets in ${'9'.repeat(400)}h`, 'Retry-After: 99999999999999999999',
+    'try again in 20m:garbage']) assert.equal(read(text), null, text.slice(0, 40));
+  for (const [text, ms] of [['Resets in 365d', 365 * 24 * HOUR], ['Resets in 1h15m59s.', 75 * MIN + 59_000],
+    ['Resets in 20m · /upgrade', 20 * MIN], ['Resets in 2 hours, 5 minutes', 125 * MIN]]) {
+    assert.equal(read(text), at(T0 + ms), text);
+  }
+  for (const bad of [NaN, Infinity, 9e15]) {
+    assert.equal(pinReset(null, {key: 'x', relative: true, at: bad}, T0), null);
+  }
+  const r = rig({...running('demo/exec-a', MAKER), screens: {[BOSS]: IDLE,
+    [MAKER]: codex(`${HIT} Resets in 9999999999999h`)}});
+  assert.equal(r.run(31)[0].resetsAt, null);
+  assert.match(r.sent[0].message, /초기화 시각 모름/u);
+});
+
 // ---- 시드 고정 생성기 ----
 // 판정을 다시 구현해 비교하지 않는다. 알림 기록과 id만 보고 아래 다섯 가지가 깨지지 않는지 본다.
+// 멈춤이 이어지는지·풀렸는지는 제품이 준 id가 아니라 생성기가 만든 화면·기록으로 안다.
 const SEEDS = 400;
 const pick = (r, list) => list[Math.floor(r() * list.length)];
 const WAITERS = ['decision', 'user-turn', 'chat', 'hold-card', 'hold-work', 'wait-until', 'waiting'];
@@ -753,8 +997,52 @@ test(`생성기 불변식 1: 기다리는 일은 화면·절전·재시작·읽�
   }
 });
 
+test(`생성기 불변식 1: 다른 일이 멈춘 레포에서도 기다리는 역할은 탓하지 않고, 풀린 뒤 30분을 새로 센다 (${SEEDS} 시드)`, () => {
+  let blamedOthers = 0, afterRelease = 0;
+  const KEY = 'demo/exec-a', WORK = 'demo/work-a', other = work('demo/work-b', BOSS);
+  const waits = {
+    hold: {cards: [card(KEY, MAKER, {status: 'hold'})]},
+    decision: {waits: [{answerer: '@user', kind: 'decision', ids: [KEY, 'exec-a']}]},
+    chat: {roleWaits: new Set([MAKER])},
+    until: {works: [other, work(WORK, BOSS,
+      {executions: [{key: KEY}], waitUntil: at(T0 + 20 * HOUR), waitUntilSetAt: at(T0)})]},
+  };
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const r = rng(seed * 43 + 9), kind = Object.keys(waits)[seed % 4];
+    const free = {works: [work(WORK, BOSS, {executions: [{key: KEY}]}), other], cards: [card(KEY, MAKER)], waits: []};
+    const stuck = pick(r, [limit(), LOGIN, TOKEN, BROKEN]);
+    const {roleWaits, ...parts} = {...free, ...waits[kind]};
+    const g = rig({...parts, screens: {[MAKER]: stuck, [BOSS]: IDLE}}), more = roleWaits ? {roleWaits} : {};
+    let sec = 1, bossBusy = false;
+    for (let i = 0; i < 50; i++) {
+      if (r() < 0.05) bossBusy = !bossBusy;
+      g.data.screens[BOSS] = bossBusy ? working(++sec) : IDLE;
+      g.data.screens[MAKER] = r() < 0.05 ? null : stuck;
+      if (r() < 0.04) g.restart();
+      g.tick(pick(r, [1, 2, 3]), {slept: i > 0 && r() < 0.03, ...more});
+      for (const item of g.items()) {
+        blamedOthers++;
+        assert.equal(item.roles.includes(MAKER), false, `시드 ${seed} ${kind} 순회 ${i}`);
+      }
+    }
+    Object.assign(g.data, free);
+    g.data.screens[MAKER] = stuck;
+    let since = 0;
+    while (since < 40) {
+      const minutes = pick(r, [1, 2, 3]);
+      g.data.screens[BOSS] = bossBusy ? working(++sec) : IDLE;
+      g.tick(minutes);
+      since += minutes;
+      if (since < 30) assert.deepEqual(g.items(), [], `시드 ${seed} ${kind} 풀린 지 ${since}분`);
+    }
+    if (g.items()[0]?.roles[0] === MAKER) afterRelease++;
+  }
+  assert.ok(blamedOthers > 1000, `${blamedOthers}`);
+  assert.equal(afterRelease, SEEDS, '풀린 뒤 30분이 지나면 그 역할을 알린다');
+});
+
 test(`생성기 불변식 2·3·4: 이어지는 멈춤은 2시간 안에 다시 울리지 않고 먼저 시작한 값을 잇는다 (${SEEDS} 시드)`, () => {
-  let alerts = 0, merges = 0, splits = 0, renewed = 0, restarts = 0;
+  let alerts = 0, merges = 0, splits = 0, grown = 0, renewed = 0, restarts = 0;
   for (let seed = 1; seed <= SEEDS; seed++) {
     const r = rng(seed * 101 + 3);
     const works = [work('demo/work-a', BOSS, {executions: [{key: 'demo/exec-a'}, {key: 'demo/exec-b'}]})];
@@ -787,8 +1075,8 @@ test(`생성기 불변식 2·3·4: 이어지는 멈춤은 2시간 안에 다시 
       for (const item of items) {
         const same = old.get(item.id);
         if (same) assert.equal(item.since, same.since, `${where} 시작 시각이 바뀜`);
-        else if (before.length === 0) {
-          assert.equal(seen.has(item.id), false, `${where} 풀린 id를 다시 씀`);
+        else assert.equal(seen.has(item.id), false, `${where} 풀린 id를 다시 씀`);
+        if (!same && before.length === 0) {
           assert.equal(item.alertSeq, 1, where);
           if (seen.size) renewed++;
         }
@@ -799,6 +1087,10 @@ test(`생성기 불변식 2·3·4: 이어지는 멈춤은 2시간 안에 다시 
         assert.equal(items[0].id, before[0].id, `${where} 먼저 시작한 항목을 잇지 않음`);
         assert.ok(!alerted.length || items[0].alertSeq === before[0].alertSeq + 1, where);
       }
+      if (before.length === 1 && before[0].kind === 'role' && items.length === 1 && items[0].kind === 'repo') {
+        grown++;
+        assert.equal(items[0].id, before[0].id, `${where} 역할 멈춤이 레포로 커지며 id가 바뀜`);
+      }
       if (before.length === 1 && before[0].kind === 'repo' && items.length && items[0].kind === 'role') {
         splits++;
         assert.ok(items.some(x => x.id === before[0].id), `${where} 줄어들며 id를 잃음`);
@@ -808,28 +1100,88 @@ test(`생성기 불변식 2·3·4: 이어지는 멈춤은 2시간 안에 다시 
     }
   }
   // 생성기가 실제로 그 경우들을 만들었는지 확인한다(빈 시험 방지).
-  for (const [name, count] of Object.entries({alerts, merges, splits, renewed, restarts})) {
+  for (const [name, count] of Object.entries({alerts, merges, splits, grown, renewed, restarts})) {
     assert.ok(count > 20, `${name} ${count}번뿐`);
+  }
+});
+
+// 한 역할의 멈춤이 끊기지 않고 이어지는 동안만 본다. 그래서 id와 무관하게 "같은 멈춤"을 시험이 안다.
+test(`생성기 불변식 2·4: 끊기지 않은 멈춤 하나는 화면을 놓쳐도 id가 하나이고, 실제로 풀리면 바로 사라진다 (${SEEDS} 시드)`, () => {
+  let reminded = 0, missed = 0, freed = 0, moves = 0;
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const r = rng(seed * 73 + 5), byMail = seed % 2 === 0, stuck = byMail ? TOP : MAKER;
+    const shown = byMail ? IDLE : pick(r, [limit(), LOGIN, TOKEN]);
+    const base = byMail ? {letters: [letter('m1', TOP)]} : running('demo/exec-a', MAKER);
+    const g = rig({...base, screens: {[stuck]: shown, [BOSS]: IDLE}});
+    let sec = 1, bossBusy = false, awake = 0, last = null, id = null, kind = null;
+    g.tick();
+    for (let i = 0; i < 110; i++) {
+      if (r() < 0.12) bossBusy = !bossBusy;
+      g.data.screens[BOSS] = bossBusy ? working(++sec) : IDLE;
+      g.data.screens[stuck] = r() < 0.12 ? null : shown;
+      if (g.data.screens[stuck] === null) missed++;
+      if (r() < 0.04) g.restart();
+      const minutes = pick(r, [1, 2, 3]), where = `시드 ${seed} 순회 ${i}`;
+      const {status: {items}, alerted} = g.tick(minutes, r() < 0.04 ? {works: null} : {});
+      awake += minutes * MIN;
+      if (alerted.length) {
+        assert.equal(alerted.length, 1, where);
+        if (last !== null) { reminded++; assert.ok(awake - last >= REALERT_EVERY_MS, `${where} 2시간 안 중복`); }
+        last = awake;
+      }
+      if (id === null && !items.length) continue;
+      id ??= items[0].id;
+      assert.deepEqual(items.map(x => x.id), [id], `${where} 이어지는 멈춤이 사라지거나 id가 바뀜`);
+      if (kind && kind !== items[0].kind) moves++;
+      kind = items[0].kind;
+    }
+    assert.ok(id, `시드 ${seed} 멈춤을 잡지 못함`);
+    // 실제로 풀린다: 우편을 읽거나 막힌 역할이 다시 일한다. 다른 역할의 화면은 놓쳐도 된다.
+    g.data.screens[stuck] = byMail ? shown : working(++sec);
+    if (byMail) g.data.letters = [];
+    g.data.screens[BOSS] = pick(r, [IDLE, null, working(++sec)]);
+    assert.deepEqual(g.tick().status.items, [], `시드 ${seed} 풀렸는데 남음`);
+    freed++;
+    Object.assign(g.data, {letters: byMail ? [letter('m2', TOP, {t: at(g.now)})] : []});
+    Object.assign(g.data.screens, {[stuck]: shown, [BOSS]: IDLE});
+    assert.deepEqual(g.run(29), [], `시드 ${seed} 풀린 뒤 30분 전`);
+    assert.notEqual(g.run(3)[0].id, id, `시드 ${seed} 풀린 id를 다시 씀`);
+  }
+  for (const [name, count] of Object.entries({reminded, missed, freed, moves})) {
+    assert.ok(count > 100, `${name} ${count}번뿐`);
   }
 });
 
 test(`생성기 불변식 5: 최상위 역할이 일하는 중이면 우편이 오래 쌓여도 멈춤이 아니다 (${SEEDS} 시드)`, () => {
   let quiet = 0;
+  const did = {screen: 0, work: 0, read: 0, send: 0, blind: 0};
   for (let seed = 1; seed <= SEEDS; seed++) {
-    const r = rng(seed * 57 + 11), g = rig({letters: [letter('m0', TOP)], screens: {[TOP]: working(1)}});
+    const r = rng(seed * 57 + 11), g = rig({letters: [letter('m0', TOP)], screens: {[TOP]: working(1), [BOSS]: IDLE},
+      works: seed % 2 ? [work('demo/work-t', TOP, {by: TOP})] : []});
     let sec = 1, still = 0;
     for (let i = 0; i < 70; i++) {
       if (r() < 0.1) g.data.letters = [...g.data.letters, letter(`m${i + 1}`, TOP, {t: at(g.now)})];
       // 일하는 화면 사이에 최대 25분까지 조용한 구간을 섞는다.
       const minutes = pick(r, [1, 2, 3]);
       if (still + minutes <= 25 && r() < 0.6) { still += minutes; g.data.screens[TOP] = IDLE; quiet++; }
-      else { still = 0; g.data.screens[TOP] = working(++sec); }
+      else {
+        still = 0;
+        // 나아간 증거는 일하는 화면이거나, 화면은 그대로인 채 남긴 업무·우편 기록이다. 그 순회의 화면은 놓칠 수도 있다.
+        const mine = g.data.letters.filter(l => l.role === TOP);
+        const act = pick(r, ['screen', 'send', ...(seed % 2 ? ['work'] : []), ...(mine.length > 1 && i ? ['read'] : [])]);
+        did[act]++;
+        g.data.screens[TOP] = act === 'screen' ? working(++sec) : i && r() < 0.2 ? (did.blind++, null) : IDLE;
+        if (act === 'work') g.data.works = [work('demo/work-t', TOP, {by: TOP, revision: i + 2, at: at(g.now + MIN)})];
+        if (act === 'read') g.data.letters = g.data.letters.filter(l => l !== mine[0]);
+        if (act === 'send') g.data.letters = [...g.data.letters, letter(`s${i}`, BOSS, {by: TOP, t: at(g.now + MIN)})];
+      }
       if (r() < 0.03) g.restart();
       g.tick(minutes);
       assert.deepEqual(g.items(), [], `시드 ${seed} 순회 ${i}`);
     }
   }
   assert.ok(quiet > 1000);
+  for (const [name, count] of Object.entries(did)) assert.ok(count > 200, `${name} ${count}번뿐`);
 });
 
 // ---- 감시기·명령 연결 ----
@@ -856,7 +1208,7 @@ function liveHome(name) {
 }
 
 // 1분 순회를 cycles번 돈다. 순회마다 전체 읽기 횟수와 원장 조회 연결 수를 모은다.
-async function liveWatch(home, {cycles, stoppedWatch}) {
+async function liveWatch(home, {cycles, stoppedWatch, readDecisions = () => []}) {
   const stores = createWatchStoreReaders(home), controller = new AbortController(), epoch = Date.now() + 1_000;
   const mail = createWatchMailReader(home, null,
     {readCards: stores.cards.read, readWorks: stores.works.read, readRoles: () => []});
@@ -885,7 +1237,7 @@ async function liveWatch(home, {cycles, stoppedWatch}) {
     routes: new Map(), superRole: TOP, now: () => epoch + minute * MIN,
     floor, sendAlert: senders.sendAlert, sendNudge: senders.sendNudge,
     readEntries: reads.readEntries, readMailLetters: mail.letters, projectEntries: mail.project, reads,
-    readCards: reads.readCards, readWorks: reads.readWorks, readDecisions: () => [],
+    readCards: reads.readCards, readWorks: reads.readWorks, readDecisions,
     record: entry => appendLedger({...entry, t: at(epoch + minute * MIN)}, home),
     print: line => printed.push(line),
     spawn: () => ({status: 0, stdout: '', stderr: ''}),
@@ -944,6 +1296,20 @@ test('감시기 연결: 판정이 던지거나 저장·알림이 실패해도 �
   assert.deepEqual([calls, costs.length], [3, 3]);
   assert.deepEqual(printed.filter(line => line.includes('멈춤 판정') || line.includes('멈춤 알림')),
     ['[watch] 멈춤 판정 실패(다음 주기에 다시 본다): 시험 오류', '[watch] 멈춤 알림 실패: 기록 ENOSPC, 알림 시스템 알림 시간 초과']);
+});
+
+test('감시기 연결: 못 읽어 건너뛴 결정이 있으면 멈춤으로 알리지 않고 결정을 못 읽었다고 적는다', async () => {
+  const home = liveHome('skipped'), sent = [], unreadable = [];
+  const watch = createStoppedWatch({home, intervalMs: MIN, timeZone: ZONE,
+    notify: m => { sent.push(m); return null; }});
+  const skipped = [{index: 0, id: 'd-open', revision: 1, reason: '모르는 칸 꼴'}];
+  await liveWatch(home, {cycles: 33, readDecisions: () => ({decisions: [], skipped}), stoppedWatch: {tick(input) {
+    const result = watch.tick(input);
+    unreadable.push(...result.status.unreadable);
+    return result;
+  }}});
+  assert.deepEqual(sent, []);
+  assert.deepEqual([...new Set(unreadable.map(row => row.reason))], ['decisions-unreadable']);
 });
 
 test('우편 판독기 없이 부른 순회는 받은 원장 배열에서 우편을 만들고, 손상되면 못 읽은 것으로 본다', () => {

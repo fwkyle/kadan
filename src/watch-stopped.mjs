@@ -13,16 +13,16 @@ import {stableScreenText} from './idle-screen-clock.mjs';
 import {changeDigest, missedScreen} from './watch-roles.mjs';
 import {anyStopWordInBottom} from './watch-stop-phrases.mjs';
 import {statusProgress, workingClockText} from './watch-status-line.mjs';
-import {classifyScreen, collectTodos, repoActivity, sessionOf} from './watch-stopped-judge.mjs';
+import {classifyScreen, collectTodos, repoActivity, roleRecords, sessionOf} from './watch-stopped-judge.mjs';
 import {findReset, pinReset} from './watch-stopped-reset.mjs';
 import {itemText, noticeText} from './watch-stopped-text.mjs';
-import {fileStore, publicStatus, staleAfterSec, MAX_UNREADABLE_CARRY_CYCLES, REALERT_EVERY_MS, STOP_REASONS,
-  STOPPED_AFTER_MS, STOPPED_VERSION, WAKE_GRACE_SEC} from './watch-stopped-store.mjs';
+import {fileStore, publicStatus, staleAfterSec, usableState, MAX_UNREADABLE_CARRY_CYCLES, REALERT_EVERY_MS,
+  STOP_REASONS, STOPPED_AFTER_MS, STOPPED_VERSION, WAKE_GRACE_SEC} from './watch-stopped-store.mjs';
 
 export {MAX_UNREADABLE_CARRY_CYCLES, REALERT_EVERY_MS, staleAfterSec, STOPPED_AFTER_MS, WAKE_GRACE_SEC}
   from './watch-stopped-store.mjs';
 
-const UNREADABLE_PROBLEM = '감시 자료를 3회 넘게 읽지 못해 멈춤 여부를 알 수 없습니다';
+const UNREADABLE_PROBLEM = '감시 자료를 3회 연속 읽지 못해 멈춤 여부를 알 수 없습니다';
 // 이 사유의 역할은 화면 글자가 바뀌어도(남은 시간 표시 등) 일한 것으로 치지 않는다.
 const FROZEN_REASONS = new Set(['usage-limit', 'login', 'account']);
 const rank = reason => STOP_REASONS.indexOf(reason);
@@ -31,12 +31,6 @@ const isMap = value => value instanceof Map;
 
 const freshState = () => ({version: STOPPED_VERSION, seq: 0, lastAt: null, seeded: false, misses: 0,
   repos: {}, roles: {}, letters: {}, items: []});
-function usableState(value) {
-  const plain = part => Boolean(part) && typeof part === 'object' && !Array.isArray(part);
-  return plain(value) && value.version === STOPPED_VERSION && Number.isFinite(value.lastAt)
-    && Number.isInteger(value.seq) && plain(value.repos) && plain(value.roles) && plain(value.letters)
-    && Array.isArray(value.items) ? value : null;
-}
 
 // 감시기는 판독기가 추린 우편을 넘긴다. 판독기 없이 부른 순회(시험·부분 조립)만 받은 원장 배열에서 우편을 만든다.
 function lettersOf({letters, fallbackEntries = null, errors = {}}) {
@@ -61,7 +55,8 @@ function globalProblems(input, watched) {
 const restingDigest = screen => changeDigest(stableScreenText(screen).replace(/\n(?:[^\S\n]*\n)+/gu, '\n'));
 
 // 역할 한 명의 지난 상태와 이번 화면을 비교한다. 반환값의 progressed는 "이번 순회에 움직였다"이다.
-function advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZone}) {
+// acted: 화면과 별개로 그 역할이 남긴 기록이 바뀌었다.
+function advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZone, acted}) {
   const screen = seen.screen, clockText = workingClockText(screen);
   const {status, moving} = statusProgress(screen, prev?.clockSec ?? null);
   const working = status?.kind === 'working' && !anyStopWordInBottom(screen);
@@ -71,7 +66,7 @@ function advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZ
   // 감시기가 방금 이 창에 글을 넣었으면(absorb) 그 때문에 바뀐 글자는 활동이 아니다.
   const changed = Boolean(prev) && prev.digest !== digest && !prev.absorb;
   const restarted = prev ? prev.startedAt !== (seen.startedAt ?? null) : seed === now;
-  const progressed = !FROZEN_REASONS.has(found?.reason) && (running || changed || restarted);
+  const progressed = !FROZEN_REASONS.has(found?.reason) && (running || changed || restarted || acted);
   const next = {digest, clockSec: status?.clockSec ?? null, clockText, startedAt: seen.startedAt ?? null, absorb: false,
     idleMs: progressed ? 0 : prev ? prev.idleMs + delta : now - seed, block: null};
   if (found) {
@@ -145,10 +140,13 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
   }
 
   // 역할·레포의 마지막 기록 시각. 처음 켰을 때 "이미 30분 넘게 멈춰 있었나"를 여기서 센다.
-  function seedTimes({todos, activity, places, watched, cards, cardRole}, now) {
+  function seedTimes({todos, activity, places, watched, cards, cardRole, records}, now) {
     const roles = new Map();
     const note = (role, time) => { if (time <= now && time > (roles.get(role) ?? 0)) roles.set(role, time); };
-    for (const [, seen] of watched) note(seen.role, Date.parse(seen.startedAt ?? '') || 0);
+    for (const [, seen] of watched) {
+      note(seen.role, Date.parse(seen.startedAt ?? '') || 0);
+      note(seen.role, records(seen.role).recordAt);
+    }
     for (const todo of todos) if (todo.kind !== 'mail') note(todo.role, todo.at || 0);
     for (const card of cards) {
       if (card.status === 'assigned') note(cardRole(card), Date.parse(card.activityAt ?? '') || 0);
@@ -183,31 +181,48 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
     };
     const {todos, places, waitingRoles} = collectTodos(
       {parents, works, cards, letters, waits, roleWaits, now, env, offDuty, cardRole});
-    const activity = repoActivity({works, cards, letters, places, cardRole});
+    const activity = repoActivity({works, cards, letters, places, cardRole, now});
+    const records = roleRecords({works, cards, letters, now});
     const cold = !state.seeded;
-    const seeds = cold ? seedTimes({todos, activity, places, watched, cards, cardRole}, now) : null;
+    const seeds = cold ? seedTimes({todos, activity, places, watched, cards, cardRole, records}, now) : null;
 
     const live = new Set(watched.map(([, seen]) => seen.role)), missed = new Set(), moved = new Set(), roles = {};
     // 관찰 대상이 아니어도 켜져 있는 역할은 "켜진 역할 없음"에서 뺀다.
     for (const role of liveSessions ? parents.keys() : []) {
       if (!solo(role) && liveSessions.has(sessionOf(role))) live.add(role);
     }
-    const todoRoles = new Set(todos.map(todo => todo.role));
+    const todoRoles = new Set(todos.map(todo => todo.role)), byRepo = Map.groupBy(todos, todo => todo.repo);
+    // 이 역할이 막힌 것을 멈춤으로 세는가. 한도·로그인·계정으로 막힌 역할은 자기 할 일이 없어도 곧 일을 받지 못한다.
+    // 결정·hold를 기다리거나 레포에 할 일이 없는 동안은 세지 않고, 막힌 시간도 쌓지 않는다.
+    const blockCounts = (role, reason) => todoRoles.has(role) || (FROZEN_REASONS.has(reason)
+      && !waitingRoles.has(role) && byRepo.has(places.ofRole(role)?.repo));
     for (const [session, seen] of watched) {
-      const {role} = seen, prev = state.roles[role];
+      const {role} = seen, prev = state.roles[role], {recordAt, inbox} = records(role);
+      // 새 기록을 남겼거나, 지난 순회에 있던 우편을 읽거나 답했다.
+      const unread = new Set(inbox);
+      const acted = Boolean(prev) && (recordAt > prev.recordAt || prev.inbox.some(id => !unread.has(id)));
       if (missedScreen(seen)) {
         missed.add(role);
-        if (prev) roles[role] = {...prev, absorb: prev.absorb || deliveredRecipients.has(role)};
+        if (!prev) continue;
+        const moves = acted && !FROZEN_REASONS.has(prev.block?.reason);
+        if (moves) moved.add(places.ofRole(role)?.repo);
+        roles[role] = {...prev, idleMs: moves ? 0 : prev.idleMs, recordAt, inbox,
+          absorb: prev.absorb || deliveredRecipients.has(role)};
         continue;
       }
       const recovering = retrySessions.has(session) || resumedSessions.has(session);
       const seed = cold ? seeds.role(role) : now;
       // 자기 할 일이 없는 역할은 세션을 켠 시각밖에 모른다. 언제 막혔는지 알 수 없으니 처음 본 때부터 센다.
       const blockSeed = todoRoles.has(role) ? seed : now;
-      const {next, progressed} = advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZone});
+      const {next, progressed} = advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZone, acted});
       if (progressed) moved.add(places.ofRole(role)?.repo);
-      next.absorb = deliveredRecipients.has(role);
-      roles[role] = next;
+      roles[role] = {...next, recordAt, inbox, absorb: deliveredRecipients.has(role)};
+    }
+    for (const [role, row] of Object.entries(roles)) {
+      if (!row.block) continue;
+      // paused: 지난 순회까지 세지 않았다. 풀린 순회도 0에서 시작해 기다린 시간이 섞이지 않게 한다.
+      const paused = !blockCounts(role, row.block.reason);
+      if (paused || row.block.paused) row.block = {...row.block, ms: 0, since: now, paused};
     }
     state.roles = roles;
 
@@ -219,7 +234,6 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
     }
     state.letters = mailAges;
 
-    const byRepo = Map.groupBy(todos, todo => todo.repo);
     const missedRepos = new Set([...missed].map(role => places.ofRole(role)?.repo));
     const repos = {}, items = [];
     const create = (found, startedMs = found.startedMs) => {
@@ -238,7 +252,8 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
       const previous = state.items.filter(item => item.repo === repo);
       const here = [...live].filter(role => places.ofRole(role)?.repo === repo);
       const found = candidates(
-        {repo, list, here, missed, blind, idleMs, since, previous, progressed, mailAges, waitingRoles, now});
+        {repo, list, here, missed, blind, idleMs, since, previous, progressed, mailAges, waitingRoles, blockCounts,
+          now});
       const kept = found.carried.map(item => ({...item, sinceAlertMs: item.sinceAlertMs + delta, carried: true}));
       const rest = previous.filter(item => !found.carried.includes(item))
         .map(item => ({...item, stoppedMs: item.stoppedMs + delta, sinceAlertMs: item.sinceAlertMs + delta}));
@@ -260,14 +275,18 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
 
   // 한 레포의 멈춤 후보. 레포 전체가 멈췄으면 하나, 다른 역할이 일하는 중이면 막힌 역할마다 하나다.
   function candidates({repo, list, here, missed, blind, idleMs, since, previous, progressed, mailAges,
-    waitingRoles, now}) {
+    waitingRoles, blockCounts, now}) {
     const whole = previous.find(item => item.kind === 'repo');
     // 화면을 못 읽은 역할이 있으면 레포가 멈췄다고도 풀렸다고도 말하지 않는다. 다른 근거로 움직인 것이 보이면 푼다.
     if (blind && whole && !progressed) return {list: [], carried: previous};
-    const carried = blind ? previous.filter(item => item.kind === 'role' && missed.has(item.roles[0])) : [];
-    const busy = new Set(carried.map(item => item.roles[0]));
+    // 이미 알린 멈춤에 들어 있던 역할은 막힌 지 30분이 안 됐어도, 이번에 화면을 못 읽었어도 같은 멈춤이다
+    // (풀렸다가 새로 울리지 않게). 못 읽은 역할은 지난 순회의 상태로 본다.
+    const known = role => previous.some(
+      item => item.kind === 'repo' ? item.roles.includes(role) : item.roles[0] === role);
     const owners = new Set(list.map(todo => todo.role)), top = list.find(todo => todo.top)?.top ?? null;
     const stopped = !blind && idleMs >= STOPPED_AFTER_MS;
+    // 결정·hold·채팅 답을 기다릴 뿐 다른 할 일은 없는 역할.
+    const waits = role => waitingRoles.has(role) && !owners.has(role);
     const reasons = new Map();
     const note = (role, reason, stoppedMs, startedMs, block = null) => {
       const old = reasons.get(role);
@@ -275,16 +294,12 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
     };
     for (const role of here) {
       const block = state.roles[role]?.block;
-      // 이미 알린 멈춤에 들어 있던 역할은 막힌 지 30분이 안 됐어도 같은 멈춤이다(풀렸다가 새로 울리지 않게).
-      const known = previous.some(item => item.kind === 'repo' ? item.roles.includes(role) : item.roles[0] === role);
-      if (!block || busy.has(role) || (missed.has(role) && !known)) continue;
-      // 한도·로그인·계정으로 막힌 역할은 자기 할 일이 없어도 곧 일을 받지 못한다. 결정이나 hold를 기다리는 역할은 뺀다.
-      const counts = owners.has(role) || (FROZEN_REASONS.has(block.reason) && !waitingRoles.has(role));
-      const long = counts && (known || block.ms >= STOPPED_AFTER_MS);
+      if (!block || waits(role) || (missed.has(role) && !known(role))) continue;
+      const long = blockCounts(role, block.reason) && (known(role) || block.ms >= STOPPED_AFTER_MS);
       if (stopped || long) note(role, block.reason, block.ms, block.since, block);
     }
     for (const todo of list) {
-      if (todo.kind !== 'mail' || missed.has(todo.role) || busy.has(todo.role)) continue;
+      if (todo.kind !== 'mail' || (missed.has(todo.role) && !known(todo.role))) continue;
       const age = mailAges[todo.id], role = state.roles[todo.role];
       const idle = role ? role.idleMs : here.includes(todo.role) ? 0 : age;
       if (age < STOPPED_AFTER_MS || idle < STOPPED_AFTER_MS) continue;
@@ -292,9 +307,9 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
     }
     const asItem = ({role, reason, stoppedMs, startedMs, block}) => ({repo, kind: 'role', roles: [role], reason,
       detail: block?.detail ?? null, resetsAt: reason === 'usage-limit' ? block.reset?.resetsAt ?? null : null,
-      stoppedMs, startedMs});
+      stoppedMs, startedMs, carried: missed.has(role)});
     const ranked = [...reasons.values()].sort((a, b) => rank(a.reason) - rank(b.reason) || (a.role < b.role ? -1 : 1));
-    if (!stopped) return {list: ranked.map(asItem), carried};
+    if (!stopped) return {list: ranked.map(asItem), carried: []};
 
     const everyone = [...new Set([top, ...owners])].filter(Boolean);
     const awake = everyone.filter(role => here.includes(role));
@@ -302,7 +317,9 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
     const rest = !here.length ? 'session-dead' : plain ? 'no-progress' : 'unknown';
     const first = ranked[0] && rank(ranked[0].reason) <= rank(rest) ? asItem(ranked[0]) : null;
     // 로티가 여는 첫 역할: 막힌 역할 → 우편을 안 읽은 최상위 → 최상위 감독 → 그 밖에 살아 있는 역할.
-    const roles = [...new Set([...(first ? ranked.map(row => row.role) : []), ...awake, ...here, ...everyone])];
+    // 기다리기만 하는 역할은 이 멈춤의 관련 역할이 아니다.
+    const roles = [...new Set([...(first ? ranked.map(row => row.role) : []), ...awake, ...here, ...everyone])]
+      .filter(role => !waits(role));
     return {list: [{repo, kind: 'repo', roles, reason: first?.reason ?? rest, detail: first?.detail ?? null,
       resetsAt: first?.resetsAt ?? null, stoppedMs: idleMs, startedMs: since}], carried: []};
   }

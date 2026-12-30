@@ -8,7 +8,7 @@ import {currentResponsibility, userTurnWaitList} from './handover-state.mjs';
 import {USER_RECIPIENT} from './hierarchy.mjs';
 import {SECRETARY} from './mailbox.mjs';
 import {canonicalRoleName} from './cli-basics.mjs';
-import {waitUntilList} from './wait-until.mjs';
+import {expiredWaitUntil, waitUntilList} from './wait-until.mjs';
 import {waitingExcluder} from './watch-supervisor.mjs';
 import {withoutWorkingResumeStops} from './watch-status-line.mjs';
 import {currentStopPhrases, currentUsageLimit, phraseOfLine} from './watch-stop-phrases.mjs';
@@ -107,7 +107,26 @@ export function collectTodos({parents, works, cards, letters, waits, roleWaits, 
   const cardWaits = (card, role) => excluded(card.key, role) || excluded(card.id, role) || roleWaits.has(role);
   const todos = [], held = new Set(), taken = new Set(), assigned = new Set();
   const waitingRoles = new Set(roleWaits);
-  const add = (id, role, key, kind, at) => todos.push({id, role, kind, at: Date.parse(at), ...places.of(role, key)});
+  // at: 이 일이 시작된 시각. 대기 시각이 막 지난 업무는 그때부터다(기다린 시간은 멈춘 시간이 아니다).
+  const add = (id, role, key, kind, at, work = null) => todos.push({id, role, kind, ...places.of(role, key),
+    at: Math.max(Date.parse(at ?? '') || 0, work ? expiredWaitUntil(work, now) ?? 0 : 0)});
+  // 우편·질문이 이어진 업무가 끝났거나 멈춰 있거나 사람을 기다리면 그 우편도 지금 할 일이 아니다.
+  const idle = ({work, card}, role) => shut(work) || PAUSED_CARDS.includes(card?.status)
+    || (card && (excluded(card.key, role) || excluded(card.id, role)))
+    || (work && excluded(`work:${work.key}`, role));
+  // 켜져 있어야 할 역할이 아직 읽지 않은 우편. 끝난 실행의 우편은 감독이 이미 정리한 일이다.
+  const unread = letters.flatMap(letter => {
+    const role = letter.currentRecipient ?? letter.role;
+    if (letter.read !== false || letter.previousGeneration || automatic(letter)) return [];
+    if (!parents.has(role) || role === USER_RECIPIENT || offDuty(role) || roleWaits.has(role)) return [];
+    const card = cardByKey.get(letter.executionKey);
+    const work = workByKey.get(letter.workKey) ?? workOfCard.get(card?.key);
+    return card?.status === 'done' || idle({card, work}, role) ? [] : [{letter, role, work}];
+  });
+  const mailed = new Map();
+  for (const {letter, work} of unread) {
+    if (work) mailed.set(work.key, Math.max(mailed.get(work.key) ?? 0, Date.parse(letter.t) || 0));
+  }
 
   for (const card of cards) {
     if (!['assigned', 'hold'].includes(card.status)) continue;
@@ -119,19 +138,19 @@ export function collectTodos({parents, works, cards, letters, waits, roleWaits, 
     if (cardWaits(card, role)) { held.add(work?.key); waitingRoles.add(role); continue; }
     if (offDuty(role)) continue;
     taken.add(work?.key);
-    add(`card:${card.key}`, role, card.key, 'card', card.at);
+    add(`card:${card.key}`, role, card.key, 'card', card.at, work);
   }
   for (const work of works) {
     if (shut(work) || held.has(work.key) || taken.has(work.key)) continue;
     const role = currentResponsibility(work, parents, cards).role;
     if (!role || role === USER_RECIPIENT || offDuty(role) || roleWaits.has(role)) continue;
-    if (excluded(`work:${work.key}`, role) || (writtenWaiting(work) && !assigned.has(work.key))) continue;
-    add(`work:${work.key}`, role, work.key, 'work', work.at);
+    if (excluded(`work:${work.key}`, role)) continue;
+    // 기다린다고 적은 업무는 맡긴 실행도 안 읽은 우편도 없을 때만 뺀다. 우편 때문에 남은 일은 그 우편이 온 때부터다.
+    const waiting = writtenWaiting(work) && !assigned.has(work.key);
+    if (waiting && !mailed.has(work.key)) continue;
+    const at = waiting ? Math.max(Date.parse(work.at) || 0, mailed.get(work.key)) : null;
+    add(`work:${work.key}`, role, work.key, 'work', at ? new Date(at).toISOString() : work.at, work);
   }
-  // 우편·질문이 이어진 업무가 끝났거나 멈춰 있거나 사람을 기다리면 그 우편도 지금 할 일이 아니다.
-  const idle = ({work, card}, role) => shut(work) || PAUSED_CARDS.includes(card?.status)
-    || (card && (excluded(card.key, role) || excluded(card.id, role)))
-    || (work && excluded(`work:${work.key}`, role));
   // 답할 질문과, 완전자율로 풀려 요청한 역할이 진행할 차례가 된 결정.
   for (const wait of waits) {
     const role = wait.answerer;
@@ -142,23 +161,16 @@ export function collectTodos({parents, works, cards, letters, waits, roleWaits, 
     if (idle({card, work: workByKey.get(workId) ?? workOfCard.get(card?.key)}, role)) continue;
     add(`answer:${wait.mailId ?? wait.ref}`, role, card?.key ?? workId, 'answer', null);
   }
-  for (const letter of letters) {
-    const role = letter.currentRecipient ?? letter.role;
-    if (letter.read !== false || letter.previousGeneration) continue;
-    if (automatic(letter)) continue;
-    if (!parents.has(role) || !isTopRole(parents, role) || offDuty(role) || roleWaits.has(role)) continue;
-    const card = cardByKey.get(letter.executionKey);
-    const work = workByKey.get(letter.workKey) ?? workOfCard.get(card?.key);
-    // 끝난 실행의 우편은 감독이 이미 정리한 일이다.
-    if (card?.status === 'done' || idle({card, work}, role)) continue;
-    add(`mail:${letter.mailId}`, role, letter.workKey, 'mail', letter.t);
+  // 우편만으로 멈춤이 되는 것은 최상위 감독뿐이다.
+  for (const {letter, role, work} of unread) {
+    if (isTopRole(parents, role)) add(`mail:${letter.mailId}`, role, letter.workKey, 'mail', letter.t, work);
   }
   return {todos, places, waitingRoles};
 }
 
 // 레포마다 "무엇이 움직였나"를 가르는 표지. 열린 업무·실행·우편만 담고 감시기가 만든 우편은 뺀다.
 // 반환: Map(repo → {marks: [글자], at: 가장 늦은 기록 시각(ms)})
-export function repoActivity({works, cards, letters, places, cardRole}) {
+export function repoActivity({works, cards, letters, places, cardRole, now}) {
   const found = new Map();
   const mark = (repo, text, ...times) => {
     const row = found.get(repo) ?? {marks: [], at: 0};
@@ -168,7 +180,9 @@ export function repoActivity({works, cards, letters, places, cardRole}) {
   };
   for (const work of works) {
     if (work.status !== 'open') continue;
-    mark(places.of(work.owner, work.key).repo, `w ${work.key} ${work.revision ?? ''} ${work.at ?? ''}`, work.at);
+    const repo = places.of(work.owner, work.key).repo, expired = expiredWaitUntil(work, now);
+    mark(repo, `w ${work.key} ${work.revision ?? ''} ${work.at ?? ''}`, work.at,
+      expired === null ? null : new Date(expired).toISOString());
   }
   for (const card of cards) {
     if (!LIVE_CARDS.has(card.status)) continue;
@@ -183,4 +197,25 @@ export function repoActivity({works, cards, letters, places, cardRole}) {
     if (place) mark(place.repo, `m ${letter.mailId} ${state}`, letter.t);
   }
   return found;
+}
+
+// 역할마다 "그 역할이 직접 남긴 것". 화면이 그대로여도 여기가 바뀌면 나아간 것이다.
+// recordAt: 그 역할 이름으로 적힌 마지막 업무·실행 기록이나 보낸 우편의 시각. inbox: 아직 읽거나 답하지 않은 우편.
+// 새 우편이 온 것은 받는 역할이 한 일이 아니므로, 부르는 쪽은 inbox에서 사라진 것만 활동으로 본다.
+export function roleRecords({works, cards, letters, now}) {
+  const found = new Map();
+  const of = role => found.get(role) ?? found.set(role, {recordAt: 0, inbox: []}).get(role);
+  const note = (role, time) => {
+    const at = role ? Date.parse(time ?? '') : NaN;
+    if (at <= now && at > of(role).recordAt) of(role).recordAt = at;
+  };
+  for (const work of works) { note(work.by ?? work.owner, work.at); note(work.turnBy, work.turnAt); }
+  for (const card of cards) { note(card.by, card.at); note(card.activityRole, card.activityAt); }
+  for (const letter of letters) {
+    if (automatic(letter)) continue;
+    note(letter.by, letter.t);
+    const role = letter.currentRecipient ?? letter.role;
+    if (role && letter.read === false && letter.replyStatus !== 'answered') of(role).inbox.push(String(letter.mailId));
+  }
+  return role => found.get(role) ?? {recordAt: 0, inbox: []};
 }

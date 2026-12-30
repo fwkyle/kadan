@@ -1,7 +1,7 @@
 // Why: 사용 한도가 언제 풀리는지를 화면 글자에서 읽어 한 시각(UTC)으로 바꾼다. 못 읽으면 null(모름)이다.
 // 화면에는 날짜 없이 "3pm"만 적힌 경우가 많다. 그 시각이 지난 뒤 다시 계산하면 내일로 넘어가므로,
 // 처음 읽은 값을 pinReset으로 붙잡아 같은 글자가 보이는 동안 그대로 쓴다.
-import {parseResetInMs} from './watch-stop-phrases.mjs';
+import {isMoment} from './watch-stopped-store.mjs';
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const LEAD = '(?:resets?(?:\\s+at)?|continu(?:e|ing)\\s+automatically\\s+at|try\\s+again\\s+at)';
@@ -11,11 +11,16 @@ const ABSOLUTE = new RegExp(`${LEAD}\\s+${DAY}${CLOCK}(?:\\s*\\(([A-Za-z_]+(?:/[
 const RELATIVE = /(?:resets?|try\s+again)\s+in\s+((?:\d+\s*[a-z]+[\s,]*(?:and\s+)?)+)/iu;
 const FIRST_RESETS = /\bresets\b/iu;
 const RETRY_AFTER = /Retry-After[^\S\n]*:[^\S\n]*([^\n]+)/iu;
-const RESET_HINT = /limit\s+resets|continu(?:e|ing)\s+automatically\s+at|Retry-After/iu;
 const UNIT_MS = {d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000};
 // 한도 줄이 시각 직전에 찍히고 직후에 읽힌 경우를 "방금 지난 시각"으로 본다.
 const JUST_PASSED_MS = 10 * 60_000;
-const HINT_LINES = 15;
+// 이보다 먼 초기화는 잘못 읽은 값으로 본다.
+const MAX_SPAN_MS = 365 * 86_400_000;
+// 남은 시간 바로 뒤에 올 수 있는 것: 끝·빈칸·문장 부호. `20m:garbage`처럼 붙은 글이 있으면 시각이 아니다.
+const SPAN_END = /^[.,;)\]!]*(?:\s|·|$)/u;
+// 한도 줄에서 접혀 내려온 줄은 글자·숫자·괄호·`·`·`/`로 시작한다. 빈 줄이나 다른 기호로 시작하면 새 항목이다.
+const CONTINUED = /^\s*[\p{L}\p{N}(·/]/u;
+const JOINED_ROWS = 8;
 
 const formatters = new Map();
 function wallClock(ms, timeZone) {
@@ -78,10 +83,9 @@ function absolute(text, base, timeZone, {first = false} = {}) {
 }
 
 function relativeMs(text, {first = false} = {}) {
-  const agy = first ? null : parseResetInMs(text);
-  if (agy !== null) return agy;
   const hit = RELATIVE.exec(text), span = hit?.[1];
   if (!span || (first && hit.index !== 0)) return null;
+  if (!/[\s,]$/u.test(span) && !SPAN_END.test(text.slice(hit.index + hit[0].length))) return null;
   let total = 0;
   for (const [, amount, unit] of span.matchAll(/(\d+)\s*([a-z]+)/giu)) {
     const ms = /^(?:d(?:ays?)?|h(?:(?:ou)?rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)$/iu.test(unit)
@@ -89,7 +93,7 @@ function relativeMs(text, {first = false} = {}) {
     if (ms === null) return null;
     total += Number(amount) * ms;
   }
-  return total > 0 ? total : null;
+  return total > 0 && total <= MAX_SPAN_MS ? total : null;
 }
 
 // base: 이 한도가 시작된 것으로 보는 시각. 날짜 없는 시각은 base 다음에 오는 첫 시각이다.
@@ -105,7 +109,10 @@ export function parseReset(text, {now, base = now, timeZone}) {
   }
   const retry = RETRY_AFTER.exec(text)?.[1].trim();
   if (retry !== undefined) {
-    if (/^\d+(?:\.\d+)?$/u.test(retry)) return {key: `after ${retry}`, relative: true, at: now + Number(retry) * 1000};
+    if (/^\d+(?:\.\d+)?$/u.test(retry)) {
+      const span = Number(retry) * 1000;
+      return span <= MAX_SPAN_MS ? {key: `after ${retry}`, relative: true, at: now + span} : null;
+    }
     const at = Date.parse(retry);
     if (Number.isFinite(at)) return {key: `after ${at}`, relative: false, at};
   }
@@ -115,22 +122,21 @@ export function parseReset(text, {now, base = now, timeZone}) {
   return span === null ? null : {key: `in ${span}`, relative: true, at: now + span};
 }
 
-// 한도 줄 → 그 줄과 이어진 두 줄 → 화면 아래쪽의 한도 안내 줄 순서로 찾는다.
+// 지금 한도 줄과 거기서 접혀 내려온 줄만 읽는다. 위쪽이나 떨어진 줄의 시각은 다른 한도의 것일 수 있어 쓰지 않는다.
+// 기존 판독기가 이미 이어 붙인 줄이면 화면에 그대로 있지 않으므로(at < 0) 그 줄만 본다.
 export function findReset(screen, line, options) {
-  const lines = String(screen ?? '').split('\n');
-  const at = lines.findLastIndex(text => text.trim() === line);
-  const joined = at < 0 ? '' : lines.slice(at, at + 3).map(text => text.trim()).join(' ');
-  const hints = lines.slice(-HINT_LINES).filter(text => RESET_HINT.test(text)).reverse();
-  for (const text of [line, joined, ...hints]) {
-    const found = parseReset(text, options);
-    if (found) return found;
-  }
-  return null;
+  const lines = String(screen ?? '').split('\n'), at = lines.findLastIndex(text => text.trim() === line);
+  let end = at + 1;
+  while (at >= 0 && end <= at + JOINED_ROWS && CONTINUED.test(lines[end] ?? '')) end++;
+  const joined = at < 0 ? line : lines.slice(at, end).map(text => text.trim()).join(' ');
+  const found = parseReset(joined, options);
+  // 이어 붙인 글을 못 읽었으면 한도 줄만 다시 본다. `resets`가 다음 줄에 있으면 그것이 첫 자리이므로 모름이다.
+  return found || FIRST_RESETS.test(line) !== FIRST_RESETS.test(joined) ? found : parseReset(line, options);
 }
 
 // pinned·반환: {resetSourceLine, resetsAt} 또는 null. resetSourceLine에는 시각 부분만 담는다(화면 원문을 저장하지 않는다).
 export function pinReset(pinned, found, now) {
-  if (!found) return pinned ?? null;
+  if (!found || !isMoment(found.at)) return pinned ?? null;
   const fresh = {resetSourceLine: found.key, resetsAt: new Date(found.at).toISOString()};
   if (!pinned) return fresh;
   if (pinned.resetSourceLine === found.key) return pinned;

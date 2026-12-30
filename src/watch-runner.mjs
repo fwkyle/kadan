@@ -1888,7 +1888,7 @@ export async function runWatch({
           stoppedOnPurpose: session => roles.observations.get(session)?.alive !== true && intendedStop(mailEntries, session),
           cardRole: card => effectiveCardRole(card, entries, identityNow),
           errors: {sessions: sessionError, ledger: ledgerError, cards: cardError,
-            decisions: !waitsRead || decisionsNow === null, hierarchy: hierarchyError}});
+            decisions: !waitsRead || decisionsNow === null || decisionsSkipped.length > 0, hierarchy: hierarchyError}});
         const failed = [stopped.writeError && `기록 ${stopped.writeError}`, stopped.notifyError && `알림 ${stopped.notifyError}`];
         if (failed.some(Boolean)) print(`[watch] 멈춤 알림 실패: ${failed.filter(Boolean).join(', ')}`);
       } catch (error) { print(`[watch] 멈춤 판정 실패(다음 주기에 다시 본다): ${error.message}`); }
