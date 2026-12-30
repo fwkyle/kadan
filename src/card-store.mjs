@@ -237,6 +237,8 @@ export class CardStore {
       for(const k of Object.keys(patch))if(!allowed.has(k)||!(typeof patch[k]==='string'||patch[k]===null))throw new Error('잘못된 수정 항목');
       const {history,body,path:bodyPath,resultPath,evidenceDir,...previous}=current;
       const next={...previous,...patch,revision:current.revision+1,by,at:new Date().toISOString(),noteKind,note};
+      // 담당 없음을 다른 글자(null·빈 글자·공백)로 다시 적은 것은 저장된 글자를 지킨다. 글자가 달라지면 등록한 결과가 낡은 것으로 읽힌다.
+      if(sameRole(next.role,current.role))next.role=current.role;
       if(next.status!==current.status||(patch.activity!==undefined&&patch.activity!==current.activity)){
         next.statusReason=patch.statusReason?.trim()||note;next.resolutionOwner=patch.resolutionOwner??null;next.nextAction=patch.nextAction??null;
       }

@@ -10,7 +10,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {DatabaseSync, StatementSync} from 'node:sqlite';
-import {appendStream, createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendRow, appendStream, createDatabase, storageTransaction, writeStorageMarker} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {cardCommand} from '../src/card-command.mjs';
@@ -293,6 +293,53 @@ test('허용: 담당이 그대로인 메모·범위·멈춤·닫기는 맡긴 �
   assert.equal(f.set(blank, {status: 'ready', scope: '범위'}).status, 'ready', '비울 담당이 없다');
 });
 
+// ── 발령 당시의 단계 (검수 지적 230212fc-2) ──
+// 시각이 아니라 저장된 순서로 가린다. steps는 [시각(ms), 단계 또는 발령]이고 그 순서대로 저장한다.
+const LIVE = (f, key) => f.send(key);
+const LEGACY = (f, key, t = new Date().toISOString()) =>
+  appendStream(f.home, 'ledger.jsonl', {t, kind: 'send', role: A, taskId: key, by: SUP});
+// 옛 파일에서 옮겨 온 줄에는 출처가 적혀 있고, 카드와 원장이 옮겨진 순서는 실제 순서가 아니다.
+const imported = (f, stream, value) =>
+  storageTransaction(f.home, db => appendRow(db, stream, value, {source: stream, line: 1, raw: JSON.stringify(value)}));
+const ORDERS = [
+  ['발령 뒤 시계가 거꾸로 간 구현 전환', true, [[0, 'review'], [100, LIVE], [50, 'implementation']]],
+  ['같은 ms에 구현으로 고친 뒤 발령', false, [[0, 'review'], [100, 'implementation'], [100, LIVE]]],
+  ['같은 ms에 발령한 뒤 구현 전환', true, [[0, 'review'], [100, LIVE], [100, 'implementation']]],
+  ['시계가 거꾸로 간 뒤 구현으로 발령', false, [[100, 'review'], [50, 'implementation'], [50, LIVE]]],
+  ['구현으로 두 번 발령한 사이의 검수', true,
+    [[0, 'implementation'], [10, LIVE], [20, 'review'], [30, 'implementation'], [40, LIVE]]],
+  ['옛 원장: 구현으로 고친 뒤 발령', false, [[0, 'review'], [50, 'implementation'], [100, LEGACY]]],
+  ['옛 원장: 같은 ms는 검수로 본다', true, [[0, 'review'], [100, 'implementation'], [100, LEGACY]]],
+  ['옛 원장: 발령 뒤 시계가 거꾸로 간 구현 전환', true, [[0, 'review'], [100, LEGACY], [50, 'implementation']]],
+  ['옛 원장: 카드 시각이 역행', true, [[60, 'review'], [50, 'implementation'], [100, LEGACY]]],
+  ['옛 원장: 발령 시각을 모름', true, [[0, 'review'], [50, 'implementation'], [100, (f, key) => LEGACY(f, key, '모름')]]],
+];
+for (const [name, locked, steps] of ORDERS) {
+  test(`발령 당시의 단계: ${name} → ${locked ? '거절' : '허용'}`, t => {
+    const start = Date.parse('2026-12-01T00:00:00.000Z');
+    t.mock.timers.enable({apis: ['Date'], now: start});
+    const f = fixture(), key = f.create('order');
+    for (const [at, step] of steps) {
+      t.mock.timers.setTime(start + at);
+      if (typeof step === 'string') f.assign(key, {step});
+      else step(f, key);
+    }
+    if (locked) assert.throws(() => f.set(key, {role: X}), exactly(f.aloneText(key)));
+    else assert.equal(f.set(key, {role: X}).role, X);
+  });
+}
+test('발령 당시의 단계: 옮겨 온 원장이 카드보다 뒤에 저장됐어도 발령을 그 시각의 검수로 본다', () => {
+  const f = fixture(), key = f.create('moved-in'), at = ms => new Date(Date.now() + ms).toISOString();
+  const {history} = f.cards.get(key), stream = `cards/${key}/events.jsonl`;
+  const row = (revision, ms, rallyStep) => ({...history[0], ...RALLY, revision, at: at(ms), status: 'assigned',
+    scope: '범위', board: 'qa', role: A, rallyStep});
+  imported(f, stream, row(2, 1000, 'review'));
+  imported(f, stream, row(3, 3000, 'implementation'));
+  imported(f, ledgerStreams.tasks,
+    {kind: 'done', role: A, by: A, taskId: key, result: 'ok', t: at(2000), _ledgerOrder: 1});
+  assert.throws(() => f.set(key, {role: X}), exactly(f.aloneText(key)));
+});
+
 // ── 확인할 수 없을 때 ──
 test('확인 불가: 깨진 원장 줄은 결과가 있으면 정한 문구로, 없으면 확인하지 못했다고 거절한다', async () => {
   const f = fixture();
@@ -463,6 +510,45 @@ test('안내 명령: 업무에 연결된 검수는 work execute로 새 검수자
       const later = rig.refused(first, '--role', B);
       assert.equal(rig.json(typed(later, 'work reopen', '--note <이유>', rig.fill)).status, 'open');
       assert.equal(rig.json(typed(later, 'work execute', '--note <이유>', rig.fill)).card.role, B);
+    } finally { rig.cleanup(); }
+  });
+
+// 판이 없거나 판 이름에 쓸 수 없는 글자가 있으면 work execute가 배정을 거절한다. 판부터 적는 명령을 안내한다(지적 65af694a-1).
+const BOARDS = [['blank', '', false], ['odd', 'my board', false], ['blank-closed', '', true]];
+const boardText = (work, revision, closed) => '다른 검수자에게 맡기려면 새로 발령하고 이 카드는 대체로 닫아라: '
+  + (closed ? `kadan work reopen ${work} --revision ${revision} --note <이유> 다음에 ` : '')
+  + `kadan work update ${work} --revision ${revision + closed} --board <판> --note <이유> 다음에 `
+  + `kadan work execute ${work} --revision ${revision + closed + 1} --phase review --round 1 --title <제목> `
+  + '--body-file <파일> --assign <새 검수자> --dispatch <지시> --note <이유>';
+test('안내 명령: 판이 없거나 쓸 수 없는 업무는 판부터 적고 새로 맡긴다. 끝난 업무는 reopen이 먼저다',
+  {skip: !hasTmux, timeout: 240_000}, async () => {
+    const rig = cliRig({[A]: SUP, [B]: SUP, [SUP]: '@user'});
+    try {
+      for (const role of [SUP, B]) await rig.start(role, IDLE, role === SUP ? 'conductor' : 'reviewer');
+      for (const [id, board, closed] of BOARDS) {
+        const work = `qa/${id}`, revision = () => String(rig.json(['work', 'show', work]).revision);
+        rig.json(['work', 'create', work, '--title', '업무', '--goal', '목표', '--scope', '범위', '--acceptance', '조건',
+          '--owner', SUP, '--repo-path', rig.home, ...(board ? ['--board', board] : [])]);
+        const {key, resultPath} = rig.json(['card', 'create', `qa/card-${id}`, '--repo-path', rig.home,
+          '--source', rig.body]);
+        rig.json(rig.update(key, '--status', 'assigned', '--scope', '범위', '--board', 'qa', '--role', A,
+          '--rally-id', 'r1', '--rally-title', '묶음', '--rally-round', '1', '--rally-step', 'review'));
+        rig.json(['work', 'link', work, '--execution', key, '--phase', 'review', '--round', '1', '--revision', '1',
+          '--note', '연결']);
+        fs.writeFileSync(resultPath, '# 결과');
+        rig.json(['card', 'report', key, '--revision', '2', '--outcome', 'pass', '--sha', HEAD], A);
+        if (closed) {
+          rig.json(rig.update(key, '--status', 'done'));
+          rig.json(['work', 'cancel', work, '--revision', revision(), '--result', '그만둠', '--note', '취소']);
+        }
+        const text = rig.refused(key, '--role', B);
+        assert.ok(text.includes(boardText(work, Number(revision()), closed)), text);
+        const fill = {...rig.fill, 판: 'qa'};
+        if (closed) assert.equal(rig.json(typed(text, 'work reopen', '--note <이유>', fill)).status, 'open');
+        assert.equal(rig.json(typed(text, 'work update', '--note <이유>', fill)).board, 'qa');
+        const {card} = rig.json(typed(text, 'work execute', '--note <이유>', fill));
+        assert.deepEqual([card.role, card.status, card.board], [B, 'assigned', 'qa'], id);
+      }
     } finally { rig.cleanup(); }
   });
 
