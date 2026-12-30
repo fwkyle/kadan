@@ -775,8 +775,15 @@ await seniorCommand(['qa/card-a'], {question: '바꿀까?', timeout: '120'}, {ho
   assert.equal(wrapped(), 1, '감싼 프로세스가 끝났다');
   assert.equal(f.advices()[0].evidencePath, dir);
   const record = readRecord(dir);
+  // 2026-11-18 CI에서 이 기록이 null로 읽혔다. 또 나면 그 순간의 폴더와 기록 원문이 남게 한다.
+  const seen = () => {
+    let raw; try { raw = fs.readFileSync(path.join(dir, 'session.json'), 'utf8'); } catch (error) { raw = error.code; }
+    return `폴더: ${fs.readdirSync(dir).join(', ')}\n기록 원문: ${raw}`;
+  };
+  assert.ok(record, `기록을 못 읽었다. ${seen()}`);
   assert.deepEqual(f.sessions(), [record.session]);
-  assert.deepEqual([record.endReason, Boolean(record.endedAt), Boolean(record.keptAt)], ['interrupted', true, true]);
+  assert.deepEqual([record.endReason, Boolean(record.endedAt), Boolean(record.keptAt)], ['interrupted', true, true],
+    `끝남·남긴 시각이 기록에 없다. ${seen()}`);
   assert.deepEqual(f.fakeLog('gpt-6-astra', 'submitted'), [ASK_LINE], '중단 뒤에도 더 넣은 것이 없다');
   const lines = fs.readFileSync(f.tmuxLog, 'utf8').split('\n').filter(Boolean);
   assert.deepEqual([lines.filter(line => / paste-buffer /u.test(line)).length, lines.filter(line => / send-keys /u.test(line)).length], [1, 1]);
