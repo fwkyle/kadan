@@ -7,7 +7,7 @@ import {assertWritable,storageMode,storageSnapshot,storageVersion,transaction,re
 import {rowsAffect} from './ledger-delta.mjs';
 import {CardStore, checkDifficulty} from './card-store.mjs';
 import {buildCardCenter} from './card-center.mjs';
-import {readLedger} from './ledger.mjs';
+import {createReadAhead} from './read-ahead.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
 import {readWatchWorkSummaries} from './work-watch-summary.mjs';
 import {parseWaitUntil,WAIT_UNTIL_FORMAT} from './wait-until.mjs';
@@ -61,6 +61,11 @@ const remainingText=(x,card)=>{
  const open=openRuns(card);
  return `${x.key}(${open.length&&card.displayState==='failed'?`failed 뒤 미완료 ${open.map(r=>`${r.role} ${r.state}`).join('·')}`:card.displayState})`;
 };
+// 잠금 안에서 원장·카드 전체를 보고 정하는 변경과, 그때 읽는 것.
+const READ_AHEAD={
+ complete:['readEntries','readCards'],cancel:['readEntries','readCards'],
+ reopen:['readEntries'],mail:['readEntries'],
+};
 const required=(value,label,max=12000)=>{if(typeof value!=='string'||!value.trim()||value.length>max)throw new Error(`${label}을(를) 적어주세요 (${max}자 이내)`);return value.trim();};
 const keyStream=key=>{if(typeof key!=='string'||!/^([\p{L}\p{N}_-]+)\/([\p{L}\p{N}_-]+)$/u.test(key))throw new Error('업무 주소는 저장소/업무ID');return `works/${key}/events.jsonl`;};
 
@@ -85,7 +90,7 @@ export class WorkStore {
  // list().filter(match)와 같은 업무를 같은 순서로 준다. 현재값(heads)으로 먼저 거르고, 고른 업무만 이력 전체를 검증해 읽는다.
  // 모든 업무에서 확인하는 것: 현재값의 주소·순번·실행 목록·우편 목록, 이력 마지막 줄의 순번·내용과 같은지(기본키로 한 줄).
  // 확인하지 않는 것은 하나다: 걸러진 업무의 이력 중간 손상. list()는 다른 업무 하나가 깨져도 멈추지만 여기서는 멈추지 않는다.
- // work list와 work create(열린 업무 수)가 쓴다.
+ // work list와 work create(열린 업무 수), 실행 만들기·연결(다른 업무에 이미 연결됐는지)이 쓴다.
  // 업무가 10배면: 현재값 읽기만 업무 수에 비례하고, 이력 읽기는 고른 업무에만 비례한다.
  listMatching(match){return storageSnapshot(this.home,db=>{
   if(!db)return [];
@@ -132,8 +137,9 @@ export class WorkStore {
   let close=null;
   const onClosePlan=(plan,version,reply)=>{close={plan,version,reply};};
   let presetWarning=null;
+  const readers=this.#readAhead(key,action,opts);
   const saved=this.locked(()=>{
-   const work=this.#change(this.get(key),action,fields,{...opts,onClosePlan,mailTurn:false});
+   const work=this.#change(this.get(key),action,fields,{...opts,onClosePlan,mailTurn:false,readers});
    // 다시 연 업무의 프리셋이 그사이 지워졌을 수 있다(닫힌 업무만 쓰는 프리셋은 지울 수 있다). 닫힌 업무는 수정할 수 없어
    // 다시 열기를 거절하면 막다른 길이므로 그대로 열고, 같은 트랜잭션 안에서 확인해 경고만 남긴다.
    if(action==='reopen')presetWarning=missingPresetWarning(this.home,work);
@@ -147,6 +153,18 @@ export class WorkStore {
   const replyWaitClose=closeReplyWaits(this.home,planReplyWaitClose(work,entries,cards),
    {workKey:key,action,by:opts.by??'사람',closedRevision});
   return {...saved,cardClose,replyWaitClose};
+ }
+ // 원장·카드 전체를 보는 변경은 쓰기 잠금을 잡기 전에 읽어 둔다(read-ahead.mjs). 업무가 이미 바뀌었거나 이유가 없거나 끝난 업무라
+ // 곧 거절될 요청이면 읽지 않아 예전처럼 바로 거절된다. 여기서 잘못 짚어도 결과는 같다: 검사와 판정은 잠금 안에서 하고,
+ // 읽어 둔 것이 없으면 거기서 처음부터 읽는다.
+ #readAhead(key,action,{revision,note}){
+  const readers=createReadAhead(this.home),names=READ_AHEAD[action];
+  let work=null;
+  if(names)try{work=this.get(key);}catch{/* 잠금 안의 읽기가 같은 오류를 낸다 */}
+  const refused=!work||Number(revision)!==work.revision||typeof note!=='string'||!note.trim()
+   ||action!=='reopen'&&['done','cancelled'].includes(work.status);
+  if(!refused)readers.readAhead(names);
+  return readers;
  }
  // 우편 차례 반환 전용: 잠금 안에서 읽은 최신 업무로 decide가 {turnOwner,by,note}를 정하면 그 revision을 명시해 turnOwner만 쓴다.
  // prepare는 decide가 쓸 무거운 읽기(확정 인계)다. 잠금 밖에서 먼저 하고,
@@ -163,7 +181,7 @@ export class WorkStore {
    return this.#change(current,'update',{turnOwner},{revision:current.revision,by,note,mailTurn:true});
   });
  }
- #change(current,action,fields,{revision,by='사람',note,onClosePlan,mailTurn=false}={}){
+ #change(current,action,fields,{revision,by='사람',note,onClosePlan,mailTurn=false,readers}={}){
   {
    const {history,...old}=current,key=current.key;
    if(Number(revision)!==current.revision)throw new Error('업무가 변경됨: 새로 읽고 다시 저장');
@@ -228,15 +246,16 @@ export class WorkStore {
     if(!['open','hold'].includes(next.status))throw new Error('최종 완료는 업무 완료 확인으로 기록하세요');
    }else if(action==='link'||action==='execute'){
     if(!Object.hasOwn(workPhases,fields.phase)||!/^([1-9]\d*)$/.test(String(fields.round))||Number(fields.round)>999)throw new Error('실행 단계와 라운드(1~999)를 확인하세요');
-    const store=new CardStore(this.home),registered=this.list();
+    const store=new CardStore(this.home);
     let executionKey=fields.execution;
+    // 이 실행을 이미 연결한 다른 업무. 새로 만드는 실행은 아직 주소가 없어 늘 비지만, 업무 현재값 확인은 카드를 만들기 전에 한다.
+    const [other]=this.listMatching(w=>w.key!==key&&action==='link'&&w.executions.some(x=>x.key===executionKey));
     if(action==='execute'){
      required(fields.title,'실행 제목',200);required(fields.body,'실행 지시');
      if(checkDifficulty(fields.difficulty)&&fields.phase==='review')throw new Error('검수 실행에는 난이도 hard를 둘 수 없다 — 작업자 단계(implementation·fix·research) 실행에만 뜻이 있다');
      // 한 번 끝낸 실행 ID를 재사용하지 않는다. 발령은 기존 card/send 명령으로 한다.
      const card=store.create({repo:old.repo,id:`exec-${randomUUID()}`,repoPath:old.repoPath,title:fields.title,body:fields.body,difficulty:fields.difficulty,by});executionKey=card.key;
     }else store.get(executionKey);
-    const other=registered.find(w=>w.key!==key&&w.executions.some(x=>x.key===executionKey));
     if(other)throw new Error(`다른 업무에 연결된 실행: ${other.key}`);
     const link={key:executionKey,phase:fields.phase,round:Number(fields.round)};
     const index=next.executions.findIndex(x=>x.key===executionKey);
@@ -245,13 +264,13 @@ export class WorkStore {
     if(!next.executions.some(x=>x.key===fields.execution))throw new Error('이 업무에 연결되지 않은 실행');
     next.executions=next.executions.filter(x=>x.key!==fields.execution);
    }else if(action==='mail'){
-    const entries=readLedger(this.home);if(entries.some(x=>x.broken))throw new Error('원장 손상: 우편 연결 불가');
+    const entries=readers.readEntries();if(entries.some(x=>x.broken))throw new Error('원장 손상: 우편 연결 불가');
     const matches=entries.filter(x=>x.kind==='send'&&(x.mailId===fields.mail||x.digest===fields.mail));
     if(matches.length!==1)throw new Error('고유한 우편 ID 필요: 우편 없음 또는 같은 본문으로 여러 번 보냄');
     if(!next.mailRefs.includes(fields.mail))next.mailRefs.push(fields.mail);
    }else if(action==='complete'||action==='cancel'||action==='reopen'){
     // 담당 확인과 마감 관문이 같은 원장을 쓴다(마감 한 번에 원장 전체 읽기 한 번).
-    let ledger=null;const ledgerOnce=()=>ledger??=readLedger(this.home);
+    let ledger=null;const ledgerOnce=()=>ledger??=readers.readEntries();
     if(!(isUserActor(by)||by===effectiveWorkOwner(current,ledgerOnce())))throw new Error('책임 감독 또는 사용자가 업무의 최종 결과를 확인해야 합니다');
     if(action==='reopen'){
      if(!['done','cancelled'].includes(old.status))throw new Error('종료한 업무만 다시 열 수 있습니다');
@@ -259,7 +278,7 @@ export class WorkStore {
      for(const name of new Set([old.owner,effectiveWorkOwner(current,ledgerOnce())]))assertNotSoloAssignee({role:name,entries:ledgerOnce(),what:'업무 책임(owner)을 맡길'});
      next.status='open';next.result='';next.turnOwner=effectiveWorkOwner(current,ledgerOnce());delete next.waitUntil;delete next.waitUntilSetAt;delete next.waiting;next.turnAt=next.at;next.turnBy=by;
     }else{
-     const cards=new CardStore(this.home).list(),entries=ledgerOnce();
+     const cards=readers.readCards(),entries=ledgerOnce();
      const center=buildCardCenter({cards,entries,tree:[],runtimeKnown:false});
      const unresolved=old.executions.filter(x=>{const card=center.cards.find(c=>c.key===x.key);return !card||card.ambiguous||!closableExecution(card);});
      if(unresolved.length)throw new Error(`끝나지 않은 실행 ${unresolved.length}건: ${unresolved.slice(0,3).map(x=>remainingText(x,center.cards.find(c=>c.key===x.key))).join(', ')}${unresolved.length>3?` 외 ${unresolved.length-3}건`:''}. 실행을 마치거나 취소하고, 담당을 바꿨다면 명시 인계 또는 완료 확정(kadan done)을 한 뒤 업무 결과를 확인하세요`);
