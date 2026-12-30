@@ -155,6 +155,11 @@ export function createWallLedger(home, {now = () => Date.now(), log = console.er
       const keep = new Set(positions);
       for (const position of rows.keys()) if (!keep.has(position)) rows.delete(position);
     }
+    // 마지막 주기였다가 다음 주기에 밀려 창으로 내려온 줄은 원문을 놓고 작은 칸만 남긴다.
+    for (const position of window) {
+      const row = rows.get(position);
+      if (row.full) rows.set(position, {full: false, entry: slimWatch(row.entry)});
+    }
     // 고정한 주기(첫 주기·pid별 마지막)가 지금보다 미래거나, 같은 pid의 창 안 주기보다 이르면(시계가 거꾸로 감) 옛 계산은
     // 다른 주기를 고를 수 있다. 그때는 이 경로를 쓰지 않는다.
     const latest = new Map();

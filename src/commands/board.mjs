@@ -9,6 +9,7 @@ import { sendHumanKeys, HUMAN_KEYS_PASTE_LABEL } from "../floor-tmux.mjs";
 import { TEST_PORT_UNSET, dashboardRequestPort } from "../quickstart.mjs";
 import { ledgerHome } from "../ledger.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
+import { strictSessions } from "../strict-sessions.mjs";
 import { buildEntries, reduceKey } from "../board-model.mjs";
 import { createInputParser, listKeys, toSendTokens, ESC_WAIT_MS, PASTE_IDLE_MS } from "../board-input.mjs";
 import { renderFrame } from "../board-view.mjs";
@@ -23,6 +24,7 @@ export const SUMMARY_MIN_MS = 15_000;
 export const DESC_MIN_MS = 15_000;
 export const DESC_SETTLE_MS = 400;
 export const INPUT_FLUSH_MS = 50;
+export const ENTER_QUIET_MS = 1000; // 입력이 끊긴 뒤 손이 이만큼 멎기 전의 Enter·Tab은 치던 글의 나머지로 본다
 
 export const BOARD_USAGE = "사용법: kadan board [--port 8790]  (한 화면 세 칸: 사이드바 · 현재 세션 설명 · 터미널. 1 2 3 칸 켜고 끄기 · Enter/Tab 터미널 입력 · Ctrl-] 목록으로 · r 새로 읽기 · q 끝)";
 
@@ -36,6 +38,9 @@ export function boardPort(flags, home = ledgerHome(), env = process.env) {
   }
 }
 
+// tmux 서버가 없으면 빈 목록이고, 그 밖의 조회 실패는 던진다("세션 0개"로 접지 않는다).
+export const boardSessions = () => strictSessions().map((s) => s.session);
+
 // 화면·입력·조회를 묶는 본체. 터미널·tmux·HTTP·시계는 모두 deps로 받아 가짜로 시험한다.
 export function createBoard(deps) {
   const { fetchJson, term, toSession, local, listSessions, now = Date.now, schedule = setTimeout, cancel = clearTimeout } = deps;
@@ -46,6 +51,7 @@ export function createBoard(deps) {
   const panes = { side: true, desc: true, term: true };
   let state = { sel: 0, notice: "" }, entries = [], focus = "list", screen = null, loading = false;
   let focusInfo = null, pending = [], flushTimer = null, holdTimer = null, descTimer = null, tickTimer = null, lastSummaryAt = 0, busy = false, closed = false;
+  let enterFrom = 0; // 이 시각 전의 목록 Enter·Tab은 받지 않는다(입력이 끊긴 줄 모르고 치던 글의 나머지)
   const selected = () => entries[Math.min(state.sel, entries.length - 1)];
   const notice = (text) => { state = { ...state, notice: text }; };
 
@@ -69,10 +75,12 @@ export function createBoard(deps) {
     term.write(renderFrame({ entries, state, focus, panes, cols, rows, term: screen, dashboard: data.dashboard,
       desc: { status: entry ? desc.get(entry.role)?.status ?? null : null, loading } }));
   };
-  const readSessions = () => { try { data.sessions = new Set(listSessions()); } catch { data.sessions = new Set(); } };
+  // 조회가 실패하면 앞서 읽은 목록을 그대로 둔다(일시적 오류로 입력 포커스가 풀리지 않게).
+  const readSessions = () => { try { data.sessions = new Set(listSessions()); } catch {} };
 
   function loseTerminal(message) {
     focus = "list"; focusInfo = null; pending = [];
+    if (message) enterFrom = now() + ENTER_QUIET_MS; // Ctrl-]로 스스로 나온 때는 막지 않는다
     // 해석기와 대기 타이머는 그대로 둔다: 붙여넣기(시작 표시가 쪼개진 것 포함) 도중이면 끝까지 이어 받아 목록에서 버린다.
     // 비우면 나머지 조각의 Enter·q가 목록 키로 읽힌다.
     if (flushTimer) { cancel(flushTimer); flushTimer = null; }
@@ -183,7 +191,10 @@ export function createBoard(deps) {
       if (pending.length && !flushTimer) flushTimer = schedule(flush, INPUT_FLUSH_MS);
       return;
     }
+    const quiet = parsed.length > 0 && now() < enterFrom;
+    if (quiet) enterFrom = now() + ENTER_QUIET_MS; // 계속 치는 동안은 이어서 막는다
     for (const key of listKeys(parsed)) {
+      if (quiet && key === "enter") continue;
       const next = reduceKey(state, key, entries);
       const moved = next.state.sel !== state.sel;
       state = next.state;
@@ -227,7 +238,7 @@ export async function cmdBoard(_argv, flags) {
   const finished = new Promise((resolve) => { done = resolve; });
   const board = createBoard({
     fetchJson: httpJson(boardPort(flags)), term, local: () => localSupers(), toSession: sessionName,
-    listSessions: () => floor.list().map((s) => s.session),
+    listSessions: boardSessions,
     onClose: () => done(),
   });
   const onData = (chunk) => board.onInput(chunk);
