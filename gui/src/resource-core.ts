@@ -169,10 +169,10 @@ export class Resource<T> {
         (!controller.signal.aborted || timedOut)
       )
         // 시간 초과만 조용히 넘긴다. 연결 거부·서버 오류·깨진 응답은 이전 자료가 있어도 오류로 알린다.
-        // 첫 조회라 보여 줄 자료가 없으면 시간 초과도 오류다.
+        // 이번에 읽은 자료가 없으면(첫 조회이거나 지난번에 받아 둔 값만 보이는 중) 시간 초과도 오류다.
         this.publish({
           ...this.state,
-          ...(timedOut && this.state.data !== undefined
+          ...(timedOut && this.state.data !== undefined && !this.state.stored
             ? { error: null, timedOut: true }
             : {
                 error: error instanceof Error ? error.message : "조회 실패",
@@ -192,5 +192,8 @@ export class Resource<T> {
   invalidate() {
     this.state = { ...this.state, updatedAt: 0 };
     if (this.subscribed && this.visible) void this.refresh(true);
+  }
+  dropStored() {
+    if (this.state.stored) this.publish({ ...this.state, data: undefined, stored: false });
   }
 }

@@ -282,6 +282,37 @@ test("받아 둔 값(initial)은 첫 응답 전에 먼저 보이고(stored), 구
   assert.deepEqual(kept, ["새 값"]);
 });
 
+test("받아 둔 값만 보이는 동안 시간이 넘으면 첫 조회처럼 오류로 알리고, 받아 둔 값은 계속 보인다", async () => {
+  let count = 0;
+  const resource = new Resource<string>(
+    () => (++count === 2 ? Promise.resolve("새 값") : new Promise(() => {})),
+    { initial: "지난 값", deadlineMs: 15 },
+  );
+  await resource.refresh();
+  let state = resource.getSnapshot();
+  assert.match(state.error!, /초과/);
+  assert.deepEqual([state.data, state.stored, state.timedOut], ["지난 값", true, false]);
+  await resource.refresh();
+  await resource.refresh();
+  state = resource.getSnapshot();
+  assert.deepEqual([state.data, state.error, state.timedOut], ["새 값", null, true], "새 값을 받은 뒤에는 작은 표시만 켠다");
+});
+
+test("dropStored는 받아 둔 값만 비우고 보고 있는 화면에 알린다. 이번에 읽은 값은 그대로 둔다", async (t) => {
+  const next = deferred<string>();
+  let told = 0;
+  const resource = new Resource<string>(() => next.promise, { initial: "지난 값" });
+  t.after(resource.subscribe(() => { told++; }));
+  await wait();
+  const before = told;
+  resource.dropStored();
+  assert.deepEqual([resource.getSnapshot().data, resource.getSnapshot().stored, told], [undefined, false, before + 1]);
+  next.resolve("새 값");
+  await wait();
+  resource.dropStored();
+  assert.equal(resource.getSnapshot().data, "새 값");
+});
+
 test("받아 둔 값이 없으면 지금처럼 자료 없이 시작하고 stored는 false다", () => {
   const resource = new Resource<string>(() => new Promise(() => {}), { initial: undefined });
   assert.equal(resource.getSnapshot().data, undefined);

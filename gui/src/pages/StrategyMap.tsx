@@ -1,5 +1,5 @@
 import { useContext, useRef, useState } from "react";
-import { useResource } from "../resource";
+import { LastStatusNotice, useStatus } from "../status-resource";
 import type { Row, Stamp } from "../types";
 import { AppContext, CardLink, ErrorMessage, Freshness, Loading, Pulse, Roll, Spark, time } from "../ui";
 import { liveLabel } from "../status-band";
@@ -46,8 +46,9 @@ function Depot({ rows, close }: { rows: Row[]; close: () => void }) {
 }
 
 export default function StrategyMap({ url }: { url: URL }) {
-  const { readOnly } = useContext(AppContext);
-  const resource = useResource<StatusData>("status"), data = resource.data;
+  const resource = useStatus<StatusData>(), data = resource.data;
+  // 지난번에 받아 둔 현황을 먼저 보이는 동안에는 보기만 한다. 그사이 꺼지거나 바뀐 역할일 수 있다.
+  const readOnly = useContext(AppContext).readOnly || resource.stored;
   const [selected, setSelected] = useState<string | null>(null);
   const [showResting, setShowResting] = useState(false);
   const pick = (key: string) => setSelected((now) => (now === key ? null : key));
@@ -57,11 +58,12 @@ export default function StrategyMap({ url }: { url: URL }) {
   }) : null;
   // 고른 역할이 자동 갱신 때 지도에서 빠져도(예: 카드 없는 창이 꺼짐) 사용자가 닫을 때까지 마지막으로 본 모습으로 옆 칸을 둔다.
   // 옆 칸이 사라지면 쓰던 질문과 다시 띄우기 실패 이유도 말없이 사라진다. 돌아오면 최신 값으로 이어진다.
+  // 지난번에 받아 둔 현황에서만 본 역할은 기억하지 않는다. 며칠 전 모습이 지금 값처럼 남는다.
   const seen = useRef<{ unit: Unit; base: Base } | null>(null);
   const base = map?.bases.find((b) => b.units.some((u) => u.role === selected));
   const found = base?.units.find((u) => u.role === selected);
-  if (base && found) seen.current = { unit: found, base };
-  const shown = seen.current?.unit.role === selected ? seen.current : null;
+  if (base && found && !resource.stored) seen.current = { unit: found, base };
+  const shown = base && found ? { unit: found, base } : seen.current?.unit.role === selected ? seen.current : null;
   const unit = shown?.unit ?? null, gone = unit !== null && !found;
   const resting = map ? map.bases.reduce((n, b) => n + b.units.length - visibleUnits(b.units, false).length, 0) : 0;
   const tone = (n: number, cls: string) => (n > 0 ? cls : undefined);
@@ -69,7 +71,7 @@ export default function StrategyMap({ url }: { url: URL }) {
   return <section className="sm-view">
     <header className="st-lead"><h1>전략 맵</h1>
       <p>슈퍼감독마다 판 하나, 그 아래 감독과 작업자·검수자가 이어집니다. 칸을 누르면 옆 칸(좁은 화면에서는 아래)에 그 역할의 카드가 보입니다.</p>
-      <small>수집 {time(data?.collectedAt)}</small></header>
+      <small>수집 {time(data?.collectedAt)}<LastStatusNotice stored={resource.stored} /></small></header>
     {url.hash === "#sessions" && <p className="muted">담당자 상태는 전략 맵으로 옮겼습니다. 유닛을 누르면 옆 칸에 생존·실행 도구·모델과 다시 띄우기가 있습니다.</p>}
     <ErrorMessage error={resource.error} /><Freshness collectedAt={data?.collectedAt} {...resource} />
     {!data || !map || !forest ? <Loading /> : <>
@@ -118,7 +120,7 @@ export default function StrategyMap({ url }: { url: URL }) {
               <span className={"sm-dot sm-c-" + row.bucket} /><CardLink row={row} />
               <small><Pulse at={row.signalAt} />{row.healthLabel}{row.signalAt ? ` · 마지막 신호 ${time(row.signalAt)}` : ""}</small></li>)}</ul>
               : <p className="st-empty">진행 중인 카드가 없습니다.</p>}
-            {shown && <AskSuper key={"ask:" + unit.role} unit={unit} base={shown.base} gone={gone}
+            {shown && !resource.stored && <AskSuper key={"ask:" + unit.role} unit={unit} base={shown.base} gone={gone}
               to={askTarget(data.askTo, unit.role)} live={data.live} />}
           </>}
         </aside>

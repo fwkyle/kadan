@@ -66,6 +66,10 @@ export function useResource<T>(path: string, options: UseOptions = {}) {
 export function prime(path: string, options: UseOptions = {}) {
   void resourceFor(path, options).refresh();
 }
+// 지난번에 받아 둔 값(stored)을 보이던 중이면 비운다. 이번에 읽은 값은 그대로 둔다.
+export function dropStored(path: string) {
+  resources.get(api + path)?.dropStored();
+}
 export function invalidateResources() {
   for (const resource of resources.values()) resource.invalidate();
 }
