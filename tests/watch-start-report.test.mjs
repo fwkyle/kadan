@@ -110,6 +110,14 @@ test('12-27 F08 인계하지 않은 카드와 인계 시각을 모르는 카드�
  const alerts=assessMissingStartReports(cards,unknown,look,base+306*MIN,grace);
  assert.equal(alerts.length,1);assert.equal(alerts[0].waitMinutes,306);
 });
+test('KDN-TODO-319 착수 뒤 보충 우편(startReportAt)은 두 읽기 길에서 모두 시작 보고 기준을 옮기지 않는다',async()=>{
+ const worker={role:'worker'},later={...task,t:iso(10)},kept={...later,startReportAt:iso(2)};
+ assert.equal((await both([task,later],report(2),16,worker)).length,1,'표시가 없는 재발령은 새 기준이다');
+ for(const activity of ['running','waiting'])assert.deepEqual(await both([task,kept],report(2,'worker',activity),16,worker),[],activity);
+ assert.deepEqual(await both([task,kept,moved(300)],report(2),306),[],'인계 뒤에도 같다');
+ assert.equal((await both([task,kept],report(1),16,worker)).length,1,'적힌 시각보다 앞선 보고는 착수가 아니다');
+ assert.equal((await both([task,kept,{...task,t:iso(20)}],report(2),26,worker)).length,1,'그 뒤의 명시 재발령은 새 기준이다');
+});
 test('12-27 F08 선임의 착수 보고로 시작 보고 누락이 없어도, 멈춘 후임은 정체·멈춤이 잡는다',async()=>{
  const {runWatch}=await import('../src/watch-runner.mjs');
  const input='────────\n❯\n────────\nworkspace\nmodel\npermissions';

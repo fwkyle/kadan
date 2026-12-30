@@ -11,7 +11,7 @@ const mailRepo=flags=>typeof flags.execution==="string"&&flags.execution.include
 import { isUserActor } from "../actors.mjs";
 import { Mailbox, SECRETARY, watchPath } from "../mailbox.mjs";
 import { CardStore } from "../card-store.mjs";
-import { resolveWorkMail, inferDispatchTask } from "../work-mail.mjs";
+import { resolveWorkMail, inferDispatchTask, startReportBefore } from "../work-mail.mjs";
 import { planTurnReturn, claimTurnReturn, turnReturnTail, turnReturnReceipt, revertTurnReturn } from "../mail-turn-return.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -127,7 +127,7 @@ function deliverMessage(argv, flags, command) {
 
   // 전송 함수를 부르기 전에 난 실패는 위치상 안 간 것이다(KADAN_MAIL_DELIVERY_EXIT 종료 코드 판정용).
   const snapshot = createSendSnapshot(ledgerHome());
-  let receipt, turnClaim = null, entries, sendCalled = false, loadHint = () => {}, reopenHint = () => {};
+  let receipt, turnClaim = null, entries, startReportAt = null, sendCalled = false, loadHint = () => {}, reopenHint = () => {};
   try {
     // 기존 send만 --execution의 발령 추론을 유지한다. mail은 연결 주소로만 사용하며,
     // dispatch는 앞에서 검증한 명시 --task로 기존 발령 검사를 거친다.
@@ -144,6 +144,7 @@ function deliverMessage(argv, flags, command) {
         expectReply:flags['expect-reply']===true,entries,snapshot});
       if(inferred){
         taskId=inferred;new CardStore(ledgerHome()).checkSend(taskId,role,snapshot.cards,entries);
+        startReportAt=startReportBefore(ledgerHome(),{executionKey:flags.execution,role,taskId,entries,snapshot});
         console.error(`실행 연결 ${flags.execution}은(는) ${role}의 발령 카드입니다 — taskId로 기록합니다. ` +
           '명시 발령은 --task <카드id>를 사용하세요');
       }
@@ -227,6 +228,7 @@ function deliverMessage(argv, flags, command) {
         role:recipient,
         message: outgoing,
         taskId,
+        startReportAt,
         mailContext,
         raw:flags.raw===true,
         allowOldRunner:flags["allow-old-runner"],

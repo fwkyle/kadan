@@ -1,10 +1,11 @@
-import {taskIdentity} from './task-identity.mjs';
+import {taskIdentity,taskConnectionError} from './task-identity.mjs';
 import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
 import {readMailboxLedgerNarrow,readLedger} from './ledger.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 import {isUserActor} from './actors.mjs';
-import {doneConfirmed,effectiveCardRole} from './handover-state.mjs';
+import {doneConfirmed,effectiveCardRole,workEntries} from './handover-state.mjs';
+import {ownerGenerations} from './owner-generation.mjs';
 
 // --task는 발령, --work/--execution은 우편의 연결 주소다. 원문에서 대상을 추측하지 않는다.
 // --execution만 썼는데 그 주소가 수신 역할에 발령된 중앙 카드이면 카드 없는 발령이 되어
@@ -18,6 +19,22 @@ export function inferDispatchTask(home,{executionKey,role,replyTo,expectReply,en
  const taskId=identity.taskIdFor(card);
  if(effectiveCardRole(card,rows,identity)!==role||doneConfirmed(rows,role,taskId,identity))return null;
  return taskId;
+}
+
+// --execution으로 추론한 발령이 이미 착수(running·waiting 보고)한 실행에 보낸 보충 글이면 그 착수 보고 시각, 아니면 null.
+// 발령으로는 그대로 적되(대기 중 감시 재개 등은 유지), 이 시각을 함께 남겨 감시기가 앞선 착수 보고를 무시하지 않게 한다(KDN-TODO-319).
+// 실제로 다시 맡긴 경우는 null이다: 보고 뒤의 명시 재발령(--task), 새 세대, 다시 배정·담당 변경·새 라운드.
+// 카드 이력은 착수 보고가 있을 때 그 카드 한 장만 읽는다.
+export function startReportBefore(home,{executionKey,role,taskId,entries,snapshot}={}){
+ const cards=snapshot?.cards??new CardStore(home).listSummaries(),card=cards.find(c=>c.key===executionKey);
+ if(!card||!['running','waiting'].includes(card.activity)||card.activityRole!==role)return null;
+ const rows=entries??readLedger(home),at=Date.parse(card.activityAt);
+ const sent=workEntries(rows,taskIdentity(cards)).findLast(e=>e.kind==='send'&&e.role===role&&e.taskId===taskId
+  &&e.transport!=='mailbox'&&!taskConnectionError(e));
+ if(!(at>=Date.parse(sent?.startReportAt??sent?.t))||ownerGenerations(rows).isPreviousAt(role,at))return null;
+ const history=new CardStore(home).get(card.key,{body:false}).history;
+ const assigned=history.findLast((h,i)=>h.status==='assigned'&&['status','role','rallyRound'].some(key=>h[key]!==history[i-1]?.[key]));
+ return at>=Date.parse(assigned?.at)?card.activityAt:null;
 }
 
 // snapshot: 이미 읽은 {entries,cards,works}. 빠진 것만 새로 읽는다.

@@ -3,6 +3,7 @@ import { hasLegacyCorrupt } from './ledger-domains.mjs';
 import { findDoneMarkers } from "./done-marker.mjs";
 import { taskIdentity } from "./task-identity.mjs";
 import { assertWritable, storageTransaction } from "./storage.mjs";
+import { isBusy } from "./source-tail.mjs";
 import {
   composeRoleInstructions,
   inferCardPhaseProfile,
@@ -12,7 +13,7 @@ import { composeMailInstructions } from "./mail-instructions.mjs";
 import { mailHeaderLine } from "./mail-header.mjs";
 import { CardStore } from "./card-store.mjs";
 import { WorkStore } from "./work-store.mjs";
-import { resolveWorkMail } from "./work-mail.mjs";
+import { resolveWorkMail, startReportBefore } from "./work-mail.mjs";
 import { resendRefusal, reviewLockFacts } from "./card-role-lock.mjs";
 import { createReadAhead } from "./read-ahead.mjs";
 import { inspectCardSendIdentity, launchIdentityOf } from "./ai-identity.mjs";
@@ -66,6 +67,14 @@ export function guardedSend({
   // 달라졌으면 던진다(바닥 PID 대조 바로 앞).
   batchId,
   targetCheck,
+  // 이미 착수한 실행에 보낸 보충 글이면 그 착수 보고 시각(work-mail.mjs startReportBefore). 발령 줄에만 적고 감시기가 시작 보고 기준으로 쓴다.
+  // 준비하는 사이 다시 맡겼을 수 있어, 적을 값은 저장할 때 최신 상태로 다시 구한다(아래 currentStartReport).
+  startReportAt = null,
+  // 원장이 잠겼을 때(SQLITE_BUSY) 다시 해 보는 횟수. 주면 화면에 붙이기 전에 쓸 수 있는지 먼저 확인하고, 붙인 뒤에는 저장만 다시 한다.
+  // 앞뒤가 횟수를 나눠 써 대기는 한 통에 최대 (횟수+2)번 × 15초다. 화면에는 다시 붙이지 않는다.
+  // 첫 안내만 준다(start-brief.mjs BRIEF_RECORD_RETRIES). 저장 한 번이 잠금을 최대 15초 기다리므로 감시기 전송에는 켜지 않는다.
+  recordRetries = 0,
+  recordRetrySleep = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200),
 }) {
   home = home||env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
   assertWritable(home);
@@ -284,11 +293,41 @@ export function guardedSend({
     snapshot?.refresh();
     return resolveReplyContext(snapshot && !hasLegacyCorrupt(snapshot.entries) ? snapshot : undefined);
   };
+  let busyLeft = recordRetries;
+  const retryBusy = run => {
+    for (;;) {
+      try { return run(); }
+      catch (error) { if (busyLeft <= 0 || !isBusy(error)) throw error; }
+      busyLeft--;
+      recordRetrySleep();
+    }
+  };
+  // 이미 잠긴 원장이면 화면에 붙이지 않는다. 붙인 뒤 저장이 밀리면 수신자의 읽음 확인이 먼저 와 '우편 없음'이 된다(KDN-TODO-785).
+  // 붙이는 동안에는 잠금을 쥐지 않는다(느린 화면 입출력이 다른 쓰기를 막는다). 오래 기다릴 수 있어 아래 전송 직전 확인들보다 먼저 한다.
+  if (recordRetries > 0) {
+    try { retryBusy(() => storageTransaction(home, () => {})); }
+    catch (error) {
+      error.message = `원장에 쓸 수 없어 보내지 않음(${error.message})`;
+      error.delivery = 'not-sent';
+      throw error;
+    }
+  }
   if (mailContext?.replyTo) { entries = null; recheckReply(); }
 
   // 검사하는 사이 결과가 등록됐으면 보내지 않는다.
   const late = resendWhy();
   if (late) throw Object.assign(new Error(late), {delivery: 'not-sent'});
+  // --raw는 지침 조립의 업무·실행 연결 검사를 거치지 않으므로 전송 바로 앞에서 본다. 읽지 못해도 보내지 않는다.
+  // 발령이 아닌 답장은 질문 시점의 옛 연결을 잇는다(resolveWorkMail과 같은 규칙).
+  if (raw && mailContext?.workKey && mailContext.executionKey && (taskId != null || !mailContext.replyTo)) {
+    const refuse = why => Object.assign(new Error(why), {delivery: 'not-sent'});
+    let linked;
+    try {
+      const card = new CardStore(home).get(mailContext.executionKey);
+      linked = new WorkStore(home).get(mailContext.workKey).executions.some(e => e.key === card.key);
+    } catch (error) { throw refuse(`업무와 실행 연결 확인 불가: ${error.message}`); }
+    if (!linked) throw refuse('업무와 실행 연결 불일치');
+  }
 
   let receipt;
   try {
@@ -378,9 +417,25 @@ export function guardedSend({
   } catch (error) {
     console.error(`편지 본문 저장 실패(전달은 됨): ${error.message}`);
   }
+  // 준비한 뒤 낀 명시 재발령·새 라운드·새 세대·다시 배정이 있으면 null이다. 확인하지 못해도 null이다(경보를 살리는 쪽).
+  // snapshot이 그대로면 앞서 구한 값을 쓴다. 저장 잠금 안에서는 그 사이 붙은 줄만 확인한다.
+  let reportSeen = null;
+  const currentStartReport = () => {
+    if (!startReportAt || taskId == null) return null;
+    try {
+      snapshot?.refresh();
+      const rows = snapshot ? snapshot.entries : readEntries(), list = readCards();
+      if (reportSeen?.rows !== rows || reportSeen.list !== list) {
+        reportSeen = {rows, list, at: startReportBefore(home,
+          {executionKey: mailContext?.executionKey, role, taskId, entries: rows, snapshot: {cards: list}})};
+      }
+      return reportSeen.at;
+    } catch { return null; }
+  };
   try {
     // 보내는 도중 결과가 등록됐는지는 쓰기 잠금 안에서 정한다. 여기서는 그때 읽을 원장을 잠금 밖에서 미리 읽어 둘 뿐이다.
     resendWhy();
+    currentStartReport();
     const write=()=>storageTransaction(home,()=>{
       const why=resendWhy();
       if(why){
@@ -397,11 +452,15 @@ export function guardedSend({
           return error;
         }
       }
+      const reportAt=currentStartReport();
+      if(reportAt)entry.startReportAt=reportAt;else delete entry.startReportAt;
       record(entry);
       return null;
     });
     // 묶음 전송은 방금 쓴 줄의 행 번호를 스냅샷에 적어 다음 수신자가 원장을 처음부터 다시 읽지 않게 한다(send-snapshot.mjs own).
-    const rejection=batchId!=null&&snapshot?snapshot.own(write):write();
+    const save=()=>batchId!=null&&snapshot?snapshot.own(write):write();
+    // 잠금 실패는 묶음이 통째로 되돌려진 것이라 같은 줄(같은 우편 ID)을 다시 써도 두 줄이 되지 않는다.
+    const rejection=retryBusy(save);
     if(rejection)throw rejection;
   } catch (error) {
     error.delivery = "sent";

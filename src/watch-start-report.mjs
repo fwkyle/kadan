@@ -45,8 +45,10 @@ export function assessMissingStartReports(cards,entries,observations,now,graceMs
   const owned = Date.parse(sent?.ownedAt), since = owned >= at ? owned : at;
   if (!Number.isFinite(at) || now-since < graceMs) continue;
   // 발령 뒤 착수 보고: 지금 담당의 것이거나, 인계 전에 남긴 선임의 것이다(이어받은 일은 이미 시작됐다).
+  // 착수한 뒤 온 보충 글(startReportAt)은 발령 시각을 뒤로 밀지만 착수는 그대로다. 그 보고 시각부터 인정한다.
+  const known = Date.parse(sent.startReportAt), base = known <= at ? known : at;
   const reported = Date.parse(c.activityAt);
-  if (['running','waiting'].includes(c.activity) && reported >= at && reported <= now
+  if (['running','waiting'].includes(c.activity) && reported >= base && reported <= now
     && (c.activityRole === c.role || reported <= owned)) continue;
   const seen=observations.get('kadan-'+c.role);
   if(!seen?.alive||seen.expectedPid!=null&&String(seen.pid)!==String(seen.expectedPid))continue;
