@@ -33,6 +33,7 @@ const tick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 
 // 업무마다 현재값(heads) 한 줄을 이력 끝줄과 대조하는 조회(work-store.mjs listMatching)는 이력을 넘겨주지 않으므로 current로 따로 센다.
 // scans: 그 잠금 안에서 events 표 전체나 원장 영역 하나를 처음부터 걷는 조회. 한 줄만 돌려줘도 원장 크기만큼 걸리므로
 // 줄 수로는 보이지 않는다. 영역만으로 찾는 조회는 색인을 써도 그 영역을 모두 걷는다(카드·업무 영역은 짧아 세지 않는다).
+// 원장 영역의 끝값(max(seq))이나 앞 몇 줄(LIMIT)만 보는 조회는 걷지 않지만 실행 계획이 같아 함께 잡힌다(지금 잠금 안에는 없다).
 const CURRENT = /\bFROM heads h WHERE h\.stream>='works\/'/;
 const WHOLE_TABLE = /^SCAN (events|e)\b/, WHOLE_AREA = /^SEARCH (events|e) USING (COVERING )?INDEX \S+ \(stream=\?\)/;
 function watchLock(t, fn, gap = null) {
