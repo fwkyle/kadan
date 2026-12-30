@@ -142,7 +142,7 @@ test('인계 뒤에는 effective owner로 판정한다', opts, () => {
   const f = shared; f.mkWork('h1'); f.setTurn('h1', WORKER);
   appendLedger({kind: 'handover', phase: 'transferred', from: OWNER, to: HEIR, taskIds: [], handoverId: 'h-1', t: new Date().toISOString()}, f.home);
   const old = f.call(WORKER, 'mail', OWNER, '--work', 'repo/h1', '옛 이름으로');
-  assert.equal(old.status, 0, old.stderr); assert.equal(f.turn('h1'), WORKER);
+  assert.equal(old.status, 1, old.stdout); assert.match(old.stderr, /지금 담당은 p-후임/); assert.equal(f.turn('h1'), WORKER);
   const heir = f.call(WORKER, 'mail', HEIR, '--work', 'repo/h1', '후임에게');
   assert.equal(heir.status, 0, heir.stderr); assert.equal(f.turn('h1'), HEIR);
 });

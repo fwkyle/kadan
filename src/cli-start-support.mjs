@@ -220,8 +220,9 @@ export { buildStartLedgerEntry, describeStartCmd, serverRestoreStartFields } fro
 
 // 종료 전에 그 역할이 받았지만 done이 없는 카드를 센다. 화면은 stop과 함께 사라지므로
 // 그 뒤엔 아무도 결과를 증언할 수 없다 (2026-09-01 c31·c32·c34 미아 6건). 막지 않고 알린다.
-export function pendingCardsFor(entries, role) {
-  return openTaskIds(entries, role);
+// cards를 주면 짧은 카드 주소까지 해석한다. 답에 쓰는 줄만 먼저 거르므로 원장 전체를 다시 만들지 않는다.
+export function pendingCardsFor(entries, role, cards = null) {
+  return openTaskIds(entries, role, cards);
 }
 
 export function buildStopLedgerEntry({ role, session, env = process.env }) {

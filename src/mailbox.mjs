@@ -124,7 +124,9 @@ export class Mailbox {
   assertWritable(this.home);
   return storageTransaction(this.home,()=>this.#store({by,message,category},{}));
  }
- #store({by,message:body,category='report',sourceKey,workKey,sessionState,batchId,targetStartDigest},context){
+ #store({by,message:body,category='report',sourceKey,workKey,sessionState,batchId,targetStartDigest,heldReason,sendMs},context){
+  // 바로 넣지 못해 보관한 우편에만: 왜 보관했는지(오류 코드, 문장 아님)와 그때까지 걸린 시간. 입력 거절과 세션 없음을 가른다(KDN-TODO-430).
+  const held={...(heldReason?{heldReason}:{}),...(sendMs?{sendMs}:{})};
   // 묶음 보관 줄에만 적는 칸: 묶음 번호와 그때 고정한 받는 세대의 시작 기록 지문(mail-rule.mjs isPinnedBatchMail).
   const batch=batchId!=null?{batchId,...(targetStartDigest!=null?{targetStartDigest}:{})}:{};
   assertWritable(this.home);
@@ -135,7 +137,7 @@ export class Mailbox {
   if(fs.existsSync(file)){if(fs.readFileSync(file,'utf8')!==message)throw new Error('우편 본문 지문 충돌');}
   else fs.writeFileSync(file,message,{mode:0o600,flag:'wx'});
   const {currentRecipient,...connection}=context;
-  ledger.appendLedger({kind:'send',transport:'mailbox',role:this.role,by,mailId,mailKind:category,header:true,digest,bytes:Buffer.byteLength(body),...mailRuleField(),...(sourceKey!==undefined?{sourceKey}:{}),...batch,...connection},this.home);
+  ledger.appendLedger({kind:'send',transport:'mailbox',role:this.role,by,mailId,mailKind:category,header:true,digest,bytes:Buffer.byteLength(body),...mailRuleField(),...(sourceKey!==undefined?{sourceKey}:{}),...batch,...held,...connection},this.home);
   const recipient=currentRecipient||this.role;
   const note=storedNote(recipient,{linked:Boolean(connection.workKey||connection.executionKey),sessionState});
   return {mailId,recipient,currentRecipient:recipient,status:'stored',wake:'not-connected',note};

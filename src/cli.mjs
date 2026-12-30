@@ -69,6 +69,7 @@ import {
   recordedPid,
   normalizeFloorRead,
   parseFlags,
+  rejectEqualsFlags,
 } from "./cli-basics.mjs";
 import { guardedSend } from "./cli-guarded-send.mjs";
 import { cmdStart, START_USAGE } from "./commands/start.mjs";
@@ -363,6 +364,7 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     console.error(`모르는 명령: ${typed}\n\n${formatShortHelp()}`);
     process.exit(1);
   }
+  rejectEqualsFlags(command, rest);
   const { flags, rest: args } = parseFlags(rest, {switches: switchesOf(command, rest), ...(command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' || command === 'stopped' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : command === 'wake' || command === 'solo' ? {booleans: ['json']} : undefined)});
   try {
     // 환경변수에 없는 창 선택·로티 경로는 기계 설정으로 채운다. window 명령은 둘을 따로 보여 주려고, 도움말은 홈을 읽을 이유가 없어 건너뛴다.

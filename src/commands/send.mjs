@@ -1,5 +1,4 @@
 // kadan send (HW-3-impl: cli.mjs에서 옮김)
-import { taskIdentity } from "../task-identity.mjs";
 import { notifyUser } from "../watch-system.mjs";
 import { WorkStore } from "../work-store.mjs";
 // 업무 키를 알 때만 레포 포럼 글로 간다: --work, 없으면 --execution이 속한 업무. 못 찾으면 기본 채널.
@@ -14,12 +13,15 @@ import { CardStore } from "../card-store.mjs";
 import { resolveWorkMail, inferDispatchTask, startReportBefore } from "../work-mail.mjs";
 import { planTurnReturn, claimTurnReturn, turnReturnTail, turnReturnReceipt, revertTurnReturn } from "../mail-turn-return.mjs";
 import { spawnSync } from "node:child_process";
-import fs from "node:fs";
+import tty from "node:tty";
 import { floor } from "../floor.mjs";
 import { ledgerHome, readHandoverLedger, resolveLedgerBy } from "../ledger.mjs";
 import { createSendSnapshot } from "../send-snapshot.mjs";
 import { tmux, serverAbsent } from "../floor-tmux.mjs";
-import { die, isKnownRole, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
+import { canonicalRoleName, die, isKnownRole, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
+import { findDoneMarkers } from "../done-marker.mjs";
+import { shellQuote } from "../mail-instructions.mjs";
+import { isMailTransfer } from "../mail-routing.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
 import { sleepStop } from "../lifecycle-tail.mjs";
@@ -30,7 +32,7 @@ import {sessionOwner} from '../session-ownership.mjs';
 import {mailFailureExitCode} from '../mail-delivery-exit.mjs';
 import {printConductorLoadHint} from '../conductor-load-hint.mjs';
 import {canReopen} from '../reopen.mjs';
-import {stdinBodyConflict} from '../stdin-body.mjs';
+import {readStdinBody,stdinBodyConflict} from '../stdin-body.mjs';
 import {assertNotSoloLinkedMail} from '../solo-guard.mjs';
 
 export function cmdSend(argv, flags = {}) {
@@ -102,7 +104,10 @@ function deliverMessage(argv, flags, command) {
       '질문을 본문 첫 줄에 쓰고 위치 인자 없이 `< 파일`로 보내거나, 위치 인자만 쓴다. ' +
       '파일을 준 적이 없다면 부모 프로세스의 표준 입력을 물려받은 것이다 — 명령 끝에 `</dev/null`을 붙여 다시 보낸다');
   }
-  const input = argText || fs.readFileSync(0, "utf8");
+  // 터미널에서 본문 없이 치면 입력을 기다리며 멈춘 것처럼 보인다. 읽지 않고 바로 알린다.
+  if (!argText && tty.isatty(0)) die(`본문이 없습니다. 본문을 인자로 적거나 \`< 파일\`로 주세요.\n${usage(command)}`);
+  const input = argText || readStdinBody();
+  const startedAt = performance.now();
   const message = flags.raw || argText ? input : input.replace(/\n+$/, "");
   if (!message) die("보낼 메시지가 비어 있다");
   if(storeOnly){
@@ -134,6 +139,14 @@ function deliverMessage(argv, flags, command) {
     // 원장·카드·업무를 한 번만 읽어 끝까지 넘긴다(발령 추론·우편 연결·차례 반환·전송·보관·완료 안내).
     // 전송 직전 소유·답장 수신자 판정은 guardedSend가 그 뒤에 붙은 줄을 확인한 값으로 한다(#311 F2: 준비와 전송 사이의 세대 교체).
     entries = snapshot.entries;
+    // 인계가 끝난 옛 이름 앞 새 우편은 후임에게 가지 않는다. 대신 넘기지 않고, 보내기 전에 거절해 지금 담당을 알린다(KDN-TODO-538).
+    // 답장(--reply-to)은 아래에서 지금 책임자로 이어지고, 발령(--task)은 카드 담당 검사가 따로 본다.
+    const refuseHandedOver = rows => {
+      if (flags.task != null || flags['reply-to'] !== undefined) return;
+      const successor = successorOf(rows, role);
+      if (successor) throw Object.assign(new Error(handedOverMessage(role, successor, {argText, flags})), {delivery: 'not-sent'});
+    };
+    refuseHandedOver(entries);
     // 자유 세션(solo) 앞 우편은 업무·실행에 연결하지 않는다(solo-guard.mjs). 연결 없는 단건 우편과 --expect-reply는 그대로 보낸다.
     // 보내는 쪽이 solo여도 같다(받은 쪽의 답장이 그 연결을 물려받아 거절되면 질문이 답 대기에 갇힌다).
     const by = resolveLedgerBy({env:process.env});
@@ -184,13 +197,17 @@ function deliverMessage(argv, flags, command) {
     // 모두에게 붙이면 응답 중인 수신자 앞 즉시 전달이 사라져 '바로 넣기 vs 저장 우선'(kyle 미결정)을 바꾸므로 붙이지 않았다.
     const peer = taskId == null && isPeerSuperMail(entries, readActiveHierarchy(entries), by, recipient);
     if (peer && flags.raw) throw new Error('슈퍼 간 우편은 입력 보호를 거쳐 전달하거나 보관해 안전하게 알립니다. --raw 없이 보내세요');
-    const store = reason => {
+    const store = (reason, heldReason) => {
+      // 보내는 사이 인계가 확정됐으면 옛 이름으로 보관하지 않는다(그 뒤에 붙은 줄만 확인한다).
+      snapshot.refresh({ignore: ['send-failed', 'alert']});
+      refuseHandedOver(snapshot.entries);
       const state = sessionState(floor, session);
       // 보류 사유가 이미 '세션 없음'을 말하면 덧붙이지 않는다.
       const missingTail = state === 'missing' && !reason.includes('세션 없음') ? ' — 받는 역할 세션 없음' : '';
       console.error(`바로 넣지 못해 보관했습니다: ${reason}${missingTail}`);
       const stored = new Mailbox(ledgerHome(), recipient).send({
         by, message, category:flags['mail-kind'] || 'report', ...mailContext, sessionState: state,
+        heldReason, sendMs: {total: Math.round(performance.now() - startedAt)},
       }, {snapshot});
       const note = state === 'missing' || state === 'unknown' ? stored.note
         : `우편 보관됨. ${watchPath(recipient)} 저장은 착수·완료가 아닙니다.`;
@@ -202,13 +219,13 @@ function deliverMessage(argv, flags, command) {
     // 일반 우편도 현재 세대의 시작 PID가 없으면 기존 보관·감시기 안내 경로를 쓴다.
     if (!expectedPid) {
       // 인계 전 주소로 온 슈퍼 답장도 확인된 현재 책임자에게 보관한다.
-      if (peer) return store(`시작 PID 기록 없음: ${session}`);
+      if (peer) return store(`시작 PID 기록 없음: ${session}`, 'KADAN_PID_MISSING');
       if (recipient!==role) {
         const error=new Error(`답장 수신 책임자 ${recipient}의 시작 기록/PID가 없습니다`);
         error.delivery='not-sent';throw error;
       }
       if (storable) {
-        if (isKnownRole(entries, readActiveHierarchy(entries), recipient)) return store(`시작 PID 기록 없음: ${session}`);
+        if (isKnownRole(entries, readActiveHierarchy(entries), recipient)) return store(`시작 PID 기록 없음: ${session}`, 'KADAN_PID_MISSING');
         throw new Error(`알 수 없는 역할: ${recipient} — 시작 기록도 책임 관계도 없습니다. 역할 이름을 확인하세요`);
       }
     }
@@ -235,6 +252,7 @@ function deliverMessage(argv, flags, command) {
         recordedPid: expectedPid,
         busyMail: true,
         snapshot,
+        startedAt,
         ...(peer ? {notificationGuard:{humanIdleMs:humanIdleMsFor(lastStartFor(session,entries))}} : {}),
       });
     } catch (error) {
@@ -242,7 +260,7 @@ function deliverMessage(argv, flags, command) {
       if (turnClaim && error.delivery !== 'sent') { revertTurnReturn(ledgerHome(), turnClaim); turnClaim = null; }
       // 붙여넣기 전에 멈춘 실패(입력 보호 보류·세션 없음·PID 변경)는 보관으로 돌린다(종료 0).
       // 전달이 됐거나 불명확하면(sent·unknown) 중복 방지를 위해, 수신자 변경·역할 지침 오류·발령·--raw는 보관할 수 없어 그대로 실패다.
-      if (storable && isStorableMailHold(error)) return store(error.message);
+      if (storable && isStorableMailHold(error)) return store(error.message, error.code);
       throw error;
     }
   } catch (error) {
@@ -261,11 +279,38 @@ function deliverMessage(argv, flags, command) {
   const sender=process.env.KADAN_ROLE;
   if(sender&&sessionName(sender)!==receipt.session&&flags['expect-reply']!==true){
     let pending=[];
-    try{pending=pendingCardsFor(taskIdentity(snapshot.cards).project(entries),sender);}catch{}
+    try{pending=pendingCardsFor(entries,sender,snapshot.cards);}catch{}
     const hint=doneHintFor(pending);
     if(hint)console.log(hint);
   }
   loadHint(receipt.roleProfile);
+}
+
+// 이 이름의 일이 확정 인계로 넘어갔으면 지금 담당 이름, 아니면 null. 인계 뒤 다시 시작했거나 되돌려받은 이름은 옛 이름이 아니다.
+// 시각이 아니라 원장 순서로 보고, 같은 인계의 재등장은 한 번만 센다(mail-routing.mjs와 같은 기준). 이미 읽은 원장을 한 번만 훑는다.
+export function successorOf(entries, role) {
+  const name = canonicalRoleName(role), same = other => canonicalRoleName(other) === name, seen = new Set();
+  let holder = null;
+  for (const entry of entries) {
+    if (entry?.kind === 'start' && same(entry.role)) holder = null;
+    if (!isMailTransfer(entry)) continue;
+    const id = entry.handoverId || JSON.stringify([entry.from, entry.to]);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (holder === null ? same(entry.from) : entry.from === holder) holder = same(entry.to) ? null : entry.to;
+  }
+  return holder;
+}
+
+// 같은 옵션·같은 본문으로 후임에게 다시 보내는 명령. 발령이 아닌 새 우편이므로 늘 mail이다.
+// 표준 입력 본문은 되살릴 수 없고, 완성된 완료 표시가 든 본문은 보낸 쪽 화면에서 완료로 읽힐 수 있어 자리만 남긴다.
+function handedOverMessage(role, successor, {argText, flags}) {
+  const options = ['work', 'execution', 'mail-kind', 'expect-reply', 'keep-turn', 'raw'].flatMap(name =>
+    flags[name] === true ? [`--${name}`] : typeof flags[name] === 'string' ? [`--${name} ${shellQuote(flags[name])}`] : []);
+  const inline = argText && !argText.startsWith('--') && findDoneMarkers(argText).length === 0;
+  const body = inline ? shellQuote(argText) : '< 본문파일';
+  return `${role}은(는) 인계가 끝난 옛 이름입니다. 지금 담당은 ${successor}입니다. 보내지도 저장하지도 않았습니다. 다시 보내기:\n` +
+    ['kadan mail', shellQuote(successor), ...options, body].join(' ');
 }
 
 // 받는 역할의 세션을 바닥에서 한 번만 본다: 'present'(같은 이름이 있음) | 'missing' | 'unknown'(조회 실패·시간 초과).
