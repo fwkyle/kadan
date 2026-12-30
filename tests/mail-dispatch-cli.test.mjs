@@ -160,6 +160,7 @@ for (const backend of ['sqlite']) {
       // 기존 send의 자동 발령 추론은 호환을 위해 유지한다.
       f.run('send', 'worker', '--execution', card.key, '기존 발령');
       assert.equal(sends().at(-1).taskId, card.id);
+      assert.equal(sends().at(-1).startReportAt, f.store.get(card.key).activityAt, '이미 착수한 실행의 보고 시각을 함께 적는다');
       assert.ok(buildWatchScope(f.store.list(), readLedger(f.home)).sessions.has('kadan-worker'));
     } finally {
       spawnSync('tmux', ['-L', f.socket, 'kill-session', '-t', 'kadan-worker'], {env: f.env});

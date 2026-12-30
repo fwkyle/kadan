@@ -3,6 +3,7 @@ import { hasLegacyCorrupt } from './ledger-domains.mjs';
 import { findDoneMarkers } from "./done-marker.mjs";
 import { taskIdentity } from "./task-identity.mjs";
 import { assertWritable, storageTransaction } from "./storage.mjs";
+import { isBusy } from "./source-tail.mjs";
 import {
   composeRoleInstructions,
   inferCardPhaseProfile,
@@ -66,6 +67,12 @@ export function guardedSend({
   // 달라졌으면 던진다(바닥 PID 대조 바로 앞).
   batchId,
   targetCheck,
+  // 이미 착수한 실행에 보낸 보충 글이면 그 착수 보고 시각(work-mail.mjs startReportBefore). 발령 줄에만 적고 감시기가 시작 보고 기준으로 쓴다.
+  startReportAt = null,
+  // 화면에 붙인 뒤 원장 저장이 잠금(SQLITE_BUSY)으로만 실패했을 때 저장만 다시 하는 횟수. 화면에는 다시 붙이지 않는다.
+  // 첫 안내만 준다(start-brief.mjs BRIEF_RECORD_RETRIES). 저장 한 번이 잠금을 최대 15초 기다리므로 감시기 전송에는 켜지 않는다.
+  recordRetries = 0,
+  recordRetrySleep = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200),
 }) {
   home = home||env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
   assertWritable(home);
@@ -341,7 +348,7 @@ export function guardedSend({
     ...(composed.metadata.profile ? {roleProfile:composed.metadata.profile} : {}),
     ...(runnerGuard?.ledger ? {runnerGuard:runnerGuard.ledger} : {}),
     by: resolveLedgerBy({ source, env }),
-    ...(taskId != null ? { taskId } : {}),
+    ...(taskId != null ? { taskId, ...(startReportAt ? { startReportAt } : {}) } : {}),
     ...(cardIdentity ? {
       settingsPreset: cardIdentity.launch.settingsPreset ?? null,
       compareMode: cardIdentity.launch.compareMode === true,
@@ -385,7 +392,7 @@ export function guardedSend({
       const why=resendWhy();
       if(why){
         // 발령으로 적으면 방금 등록된 판정이 낡아 머지가 열린다. 발령 표시만 빼고 전달한 사실은 남긴다.
-        const {taskId:_task,rawTaskId:_raw,...plain}=entry;
+        const {taskId:_task,rawTaskId:_raw,startReportAt:_start,...plain}=entry;
         record(plain);
         return new Error(why);
       }
@@ -401,7 +408,13 @@ export function guardedSend({
       return null;
     });
     // 묶음 전송은 방금 쓴 줄의 행 번호를 스냅샷에 적어 다음 수신자가 원장을 처음부터 다시 읽지 않게 한다(send-snapshot.mjs own).
-    const rejection=batchId!=null&&snapshot?snapshot.own(write):write();
+    const save=()=>batchId!=null&&snapshot?snapshot.own(write):write();
+    let rejection;
+    for(let left=recordRetries;;left--){
+      // 잠금 실패는 묶음이 통째로 되돌려진 것이라 같은 줄(같은 우편 ID)을 다시 써도 두 줄이 되지 않는다.
+      try{rejection=save();break;}catch(error){if(left<=0||!isBusy(error))throw error;}
+      recordRetrySleep();
+    }
     if(rejection)throw rejection;
   } catch (error) {
     error.delivery = "sent";

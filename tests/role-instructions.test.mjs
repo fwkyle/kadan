@@ -231,3 +231,12 @@ test('09-24 작업자·검수자 안내에는 공통·자기 상세와 카드 �
     assert.match(instructions, /kadan-super\/references\/handover\.md/);
   }
 });
+
+test('KDN-TODO-076: 발령 안내의 근거 폴더 금지 목록에 원장·홈 사본·큰 sqlite·.env·.git·venv가 있다',()=>{
+  const f=fixture();card(f,{id:'evidence'});
+  const {instructions}=f.compose({profile:'worker',taskId:'evidence'});
+  const line=instructions.split('\n').find(text=>text.includes('evidenceDir 밖'));
+  for(const item of ['원장','KADAN_HOME','10MB 넘는 sqlite','.env','.git','worktree','node_modules','venv','빌드 캐시'])assert.ok(line.includes(item),`${item}: ${line}`);
+  assert.match(line,/사본은 카드 밖 임시 폴더/);
+  assert.ok(Buffer.byteLength(line)<950,`한 줄 ${Buffer.byteLength(line)}B`);
+});

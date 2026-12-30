@@ -14,7 +14,8 @@ import {CardStore} from '../src/card-store.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger, saveMailBody} from '../src/ledger.mjs';
 import {guardedSend, confirmDone} from '../src/cli.mjs';
-import {inferDispatchTask} from '../src/work-mail.mjs';
+import {inferDispatchTask, startReportBefore} from '../src/work-mail.mjs';
+import {assessMissingStartReports} from '../src/watch-start-report.mjs';
 
 const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const boss = 'test-super', worker = 'test-worker';
@@ -28,8 +29,8 @@ function fixture() {
     appendLedger({kind: 'start', role, session: `kadan-${role}`, floor: 'tmux', panePid: pid, cmd: 'codex --model test-model'}, home);
   }
   const cards = new CardStore(home), works = new WorkStore(home);
-  const send = ({role = worker, taskId, message = '지시', mailContext = {}, transmit = fn => fn(), roleProfile = 'worker', raw = false}) =>
-    guardedSend({floor: {...floor, send: (n, m) => transmit(() => floor.send(n, m))}, role, session: `kadan-${role}`, message, taskId,
+  const send = ({role = worker, taskId, message = '지시', mailContext = {}, transmit = fn => fn(), roleProfile = 'worker', raw = false, startReportAt}) =>
+    guardedSend({floor: {...floor, send: (n, m) => transmit(() => floor.send(n, m))}, role, session: `kadan-${role}`, message, taskId, startReportAt,
       raw, roleProfile, recordedPid: pids[role], env: {KADAN_HOME: home, KADAN_ROLE: boss}, readEntries: () => readLedger(home),
       record: e => appendLedger(e, home), saveBody: (d, b) => saveMailBody(d, b, home), mailContext});
   const done = (taskId, result = 'ok', role = worker) => confirmDone({entries: readLedger(home), role, taskId, result,
@@ -154,6 +155,70 @@ test('동명 카드가 있으면 --execution의 정식 주소로 추론해 발�
   assert.equal(f.cards.checkSend(taskId, worker).key, 'test/c');
   f.send({taskId, mailContext: {executionKey: 'test/c'}});
   assert.equal(readLedger(f.home).at(-1).taskId, 'test/c');
+});
+
+// KDN-TODO-319: 이미 착수한 실행에 보낸 보충 우편이 발령 시각을 뒤로 밀면 감시기가 앞선 착수 보고를 무시해 '시작보고누락'을 냈다.
+// kadan send --execution과 같은 순서(추론 → 전송)로 보내고, 유예가 지난 뒤의 시작 보고 경보를 센다.
+function supplement(f, role = worker) {
+  const taskId = inferDispatchTask(f.home, {executionKey: 'test/c', role}) ?? undefined;
+  const startReportAt = startReportBefore(f.home, {executionKey: 'test/c', role, taskId});
+  f.send({role, taskId, startReportAt, message: '보충', mailContext: {executionKey: 'test/c'}});
+  return startReportAt;
+}
+const GRACE = 5 * 60_000;
+function startAlerts(f, role = worker) {
+  const seen = new Map([[`kadan-${role}`, {alive: true, pid: '1', expectedPid: '1', digest: 'x', screen: '멈춘 화면'}]]);
+  return assessMissingStartReports(f.cards.list(), readLedger(f.home), seen, Date.now() + GRACE + 60_000, GRACE).length;
+}
+const report = (f, activity = 'running', role = worker) => f.cards.update('test/c', {activity},
+  {revision: f.cards.get('test/c').revision, note: '진행', noteKind: 'progress', by: role});
+// 사건 시각은 밀리초다. 앞뒤가 같은 시각이 되지 않게 띄운다.
+const tick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+
+for (const activity of ['running', 'waiting']) {
+  test(`319: 착수(${activity})한 실행의 보충 우편은 발령 기록을 남기되 시작보고누락을 내지 않는다`, () => {
+    const f = fixture(); f.assign('c'); f.send({taskId: 'c'}); tick();
+    report(f, activity); tick();
+    const {activityAt} = f.cards.get('test/c');
+    assert.equal(startAlerts(f), 0, '보충 전');
+    for (const nth of ['첫 보충', '두 번째 보충']) {
+      const kept = supplement(f), last = readLedger(f.home).at(-1); tick();
+      assert.equal(startAlerts(f), 0, `${nth} 뒤 시작보고누락`);
+      assert.deepEqual([kept, last.startReportAt, last.taskId, last.executionKey], [activityAt, activityAt, 'c', 'test/c'], nth);
+    }
+    assert.equal(f.done('c').result, 'ok');
+  });
+}
+
+test('319: 착수 전 --execution, 명시 --task 재발령 뒤에는 지금처럼 새 기준으로 시작 보고를 본다', () => {
+  const f = fixture(); f.assign('c');
+  assert.equal(supplement(f), null, '첫 발령'); tick();
+  assert.equal(supplement(f), null, '착수 보고가 없다');
+  assert.equal(startAlerts(f), 1);
+  tick(); report(f); tick();
+  assert.equal(startAlerts(f), 0);
+  f.send({taskId: 'c'}); tick();
+  assert.equal(readLedger(f.home).at(-1).startReportAt, undefined);
+  assert.equal(startAlerts(f), 1, '명시 재발령은 새 기준이다');
+  assert.equal(supplement(f), null, '재발령 뒤 아직 착수하지 않았다');
+  assert.equal(startAlerts(f), 1);
+});
+
+test('319: 착수 뒤 새 세대로 다시 뜬 역할, 다시 배정·새 라운드가 된 카드에는 --execution도 새 기준이다', () => {
+  const restarted = fixture(); restarted.assign('c'); restarted.send({taskId: 'c'}); tick();
+  report(restarted); tick();
+  appendLedger({kind: 'stop', role: worker, session: `kadan-${worker}`}, restarted.home); tick();
+  appendLedger({kind: 'start', role: worker, session: `kadan-${worker}`, floor: 'tmux', panePid: '10001', cmd: 'codex --model test-model'}, restarted.home); tick();
+  assert.equal(supplement(restarted), null, '새 세대');
+  assert.equal(startAlerts(restarted), 1);
+  for (const [name, patches] of [['새 라운드', [{rallyRound: '2'}]], ['다시 배정', [{status: 'hold'}, {status: 'assigned'}]]]) {
+    const f = fixture(); f.assign('c'); f.send({taskId: 'c'}); tick();
+    report(f); tick();
+    for (const patch of patches) f.cards.update('test/c', patch, {revision: f.cards.get('test/c').revision, note: name});
+    tick();
+    assert.equal(supplement(f), null, name);
+    assert.equal(startAlerts(f), 1, name);
+  }
 });
 
 test('CLI: 완료 확정 뒤 send·dispatch --task는 거절되고, send --execution은 연결 우편으로 전달된다', {skip: spawnSync('tmux', ['-V']).status !== 0}, () => {

@@ -65,7 +65,7 @@ export function briefSkipReason({ reusing, roleProfile, noPrompt, cmd, known }) 
 }
 
 // 새로 만든 세션에 첫 안내를 보낸다. 실패해도 던지지 않는다(start는 성공으로 끝난다, 세션도 닫지 않는다).
-// 반환: 'sent' | 'not-ready' | 'failed' | 'skipped:<이유>'. tries·intervalMs·sleep은 시험에서 주입한다.
+// 반환: 'sent' | 'sent-unrecorded'(화면 전달·기록 실패) | 'not-ready' | 'failed' | 'skipped:<이유>'. tries·intervalMs·sleep은 시험에서 주입한다.
 // autopilot: 켜진 Autopilot 안내 본문(슈퍼감독일 때만 start가 준다). wanted(): 보내기 직전에 부르고 false면 안내를 붙이지 않는다(같은 켜짐·같은 역할에 이미 받음).
 // onSent(receipt)·onFailed(error): 붙여 보낸 결과를 한 번 부른다(전달 기록용, 던져도 start는 성공). onFailed는 보내기 오류를 그대로 받는다.
 export function briefStartedRole({ role, session, roleProfile, noPrompt, cmd, reusing, floor, send,
@@ -114,6 +114,11 @@ export function briefStartedRole({ role, session, roleProfile, noPrompt, cmd, re
     if (attach && onFailed) { try { onFailed(error); } catch { /* 기록 실패여도 start는 성공이다(deliver로 채움) */ } }
     if (error?.code === BRIEF_GENERATION_CHANGED) { warn("첫 안내 건너뜀 — 보류를 기다리는 동안 세대가 바뀜"); return "skipped:generation-changed"; }
     if (error?.code === BRIEF_GENERATION_UNKNOWN) { warn("첫 안내 건너뜀 — 보류를 기다리는 동안 세대 확인 실패"); return "skipped:generation-unknown"; }
+    // 화면에는 이미 붙었다. '못 보냄'이라고 하면 같은 안내를 다시 보내게 된다.
+    if (error?.delivery === "sent") {
+      warn(`첫 안내는 화면에는 들어갔다(원장 기록 실패: ${error.message}) — 안내에 적힌 읽음 확인은 '우편 없음'으로 실패한다. 다시 보내지 않는다`);
+      return "sent-unrecorded";
+    }
     warn(`첫 안내 못 보냄(${error.message}) — ${hint}`);
     return "failed";
   }
@@ -127,6 +132,9 @@ export function briefStartedRole({ role, session, roleProfile, noPrompt, cmd, re
 // 같은 세대에만 상한 있게 다시 보낸다. 진짜 사람 입력이 이어지면 끝까지 보류로 끝낸다(강제 전송 없음).
 export const BRIEF_RETRY_POLL_MS = 2_000;
 export const BRIEF_MAX_SEND_RETRIES = 2;
+// 화면에 붙은 첫 안내의 원장 저장이 잠금으로 실패하면 저장만 이만큼 다시 한다(cli-guarded-send.mjs recordRetries).
+// 기록이 없으면 안내가 시킨 읽음 확인(inbox ack)이 '우편 없음'으로 실패한다.
+export const BRIEF_RECORD_RETRIES = 2;
 const BRIEF_RETRY_MARGIN_MS = 5_000;
 export const BRIEF_GENERATION_CHANGED = "KADAN_BRIEF_GENERATION_CHANGED";
 export const BRIEF_GENERATION_UNKNOWN = "KADAN_BRIEF_GENERATION_UNKNOWN";
@@ -186,7 +194,8 @@ export function sendBriefWithHoldRetry({ send, session, floor, roleProfile, isCu
   const canCheck = typeof floor?.assertHumanIdle === "function";
   const step = Math.max(1, canCheck ? pollMs : Math.ceil(budget / Math.max(1, maxRetries)));
   if (maxRetries > 0 && budget > 0) {
-    warn(`첫 안내 보류(사람 최근 입력) — 보호 시간 ${Math.round(idleMs / 1000)}초가 지나면 다시 보낸다(최대 ${Math.ceil(budget / 1000)}초·${maxRetries}번)`);
+    warn(`첫 안내 보류(사람 최근 입력) — 보호 시간 ${Math.round(idleMs / 1000)}초가 지나면 다시 보낸다(최대 ${Math.ceil(budget / 1000)}초·${maxRetries}번). `
+      + "부른 쪽 시간 제한은 이보다 길어야 한다 — 끊기면 첫 안내가 가지 않으니 kadan send로 다시 보낸다");
   }
   for (let retries = 0; retries < maxRetries;) {
     const left = deadline - now();
@@ -264,7 +273,7 @@ export function promoteBriefSender({ floor, sendGuarded, lastStart, retry = {}, 
       let receipt;
       try {
         receipt = sendBriefWithHoldRetry({ session, floor, roleProfile, warn, ...retry, isCurrent, beforeRetry: recheckWanted,
-          send: () => sendGuarded({ floor, session, role, roleProfile, recordedPid: pinnedPid,
+          send: () => sendGuarded({ floor, session, role, roleProfile, recordedPid: pinnedPid, recordRetries: BRIEF_RECORD_RETRIES,
             message: attach ? `${message}\n\n${attach}` : message }) });
       } catch (error) {
         if (attach && late.onFailed) { try { late.onFailed(error); } catch { /* 기록 실패가 승격 오류를 가리지 않는다 */ } }

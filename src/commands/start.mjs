@@ -27,7 +27,7 @@ import { startConversationCertainty } from "../conversation-ref.mjs";
 import { die, sessionName, lastStartFor } from "../cli-basics.mjs";
 import {sessionOwner} from '../session-ownership.mjs';
 import { guardedSend } from "../cli-guarded-send.mjs";
-import { briefStartedRole, briefRetryOptions, latestStartOf, sameGenerationCheck } from "../start-brief.mjs";
+import { BRIEF_RECORD_RETRIES, briefStartedRole, briefRetryOptions, latestStartOf, sameGenerationCheck } from "../start-brief.mjs";
 import { autopilotState } from "../autopilot.mjs";
 import { lateMessage, receivedRoles, finishDelivery, failedResult } from "../autopilot-late.mjs";
 import { reuseOfFor } from "../role-conversation.mjs";
@@ -649,7 +649,8 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     ...briefRetryOptions(env),
     isCurrent: sameGenerationCheck({ floor, session, pinnedPid, pinnedTerminal, lastStart: latestStartOf }),
     send: ({ role: to, session: target, message, roleProfile: profile }) =>
-      guardedSend({ floor, session: target, role: to, message, roleProfile: profile, recordedPid: pinnedPid }),
+      guardedSend({ floor, session: target, role: to, message, roleProfile: profile, recordedPid: pinnedPid,
+        recordRetries: BRIEF_RECORD_RETRIES }),
   });
   return nameCheck;
 }

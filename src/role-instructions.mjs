@@ -288,6 +288,8 @@ export function composeRoleInstructions({home,role,message='',profile,raw=false,
   entries=readLedger(home),cards,snapshot,slim=false,historical=false}) {
   try {
     const config=readRoleInstructionsConfig(home);
+    // 원문 그대로 보내도 업무·실행 연결 검사는 같다. 주소를 확인한 뒤 실행이 옮겨졌으면 여기서 거절한다(보내지도 저장하지도 않는다).
+    if (raw&&mailContext?.workKey&&mailContext.executionKey) facts(home,entries,{taskId,mailContext,cards,snapshot,historical});
     if (raw) return {message,instructions:null,metadata:{status:'not-applied',reason:'explicit-raw',...(config.configDigest?{configDigest:config.configDigest}: {})}};
     {
       const explicit=explicitProfile({role,profile,entries,config});
@@ -305,7 +307,7 @@ export function composeRoleInstructions({home,role,message='',profile,raw=false,
       if (card) lines.push(`연결 실행: ${card.key}; 상태: ${card.status}; 확인 revision: ${card.revision}. 최신 확인: kadan card show ${card.key}.`);
       const current=taskId&&card&&identity.resolve(taskId,mailContext?.executionKey).key===card.key&&active(card)&&effectiveCardRole(card,entries,identity)===role&&(!work||work.status==='open');
       if (current) {
-        if(card.resultPath)lines.push(`현재 실행 결과 파일: ${card.resultPath}\n검증 자료 폴더: ${card.evidenceDir}\n보고서·검수 로그는 이 카드 저장소에, 제품 코드·설계·사용 설명서는 대상 레포에 둔다. Git 체크아웃·worktree·node_modules·빌드 캐시는 evidenceDir 밖의 작업 공간에 두고 경로·커밋·검증 명령만 근거에 남긴다. 원본 카드나 이전 실행의 결과 파일을 덮어쓰지 않는다.`);
+        if(card.resultPath)lines.push(`현재 실행 결과 파일: ${card.resultPath}\n검증 자료 폴더: ${card.evidenceDir}\n보고서·검수 로그는 이 카드 저장소에, 제품 코드·설계·사용 설명서는 대상 레포에 둔다. Git 체크아웃·worktree·node_modules·빌드 캐시는 evidenceDir 밖의 작업 공간에 두고 경로·커밋·검증 명령만 근거에 남긴다. 원장·KADAN_HOME 사본, 10MB 넘는 sqlite, .env·.git·venv도 evidenceDir에 두지 않는다(사본은 카드 밖 임시 폴더). 원본 카드나 이전 실행의 결과 파일을 덮어쓰지 않는다.`);
         const questionRecipient = reply && reply !== '@user' ? shellQuote(reply) : '<확인된 직속 상위>';
         lines.push(
           `현재 실행에 관한 질문으로 답변을 기다릴 때는 기존 질문에 --execution ${shellQuote(card.key)} ` +
