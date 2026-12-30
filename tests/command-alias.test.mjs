@@ -129,27 +129,44 @@ test("Autopilot 거절은 옛 이름을 바꾼 정식 이름으로 판정한다"
   assert.match(guarded.stderr, /Autopilot이 켜져 있어 .*`kadan limit set`/);
 });
 
-test("저장 전환 중 쓰기 검사: swap은 옛 handover처럼 show·list만 입구 검사를 건너뛴다", (t) => {
+test("저장 전환 중 쓰기 검사: swap은 읽기만 하는 status만 통과하고 나머지는 모두 막는다", (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-rename-paused-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.writeFileSync(path.join(home, "storage-paused.json"), "{}");
-  // 모르는 옵션을 붙인다: 입구 검사를 건너뛰면 명령 안쪽 저장 검사 전에 옵션 오류로 끝나, 입구 규칙만 드러난다.
-  for (const args of [["--nope"], ["선임", "--nope"], ["accept", "--nope"], ["abort", "--nope"]]) {
+  const id = "11111111-2222-4333-8444-555555555555", dir = path.join(home, "handovers");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, from: "선임", to: "후임", phase: "prepared" }));
+  const files = () => fs.readdirSync(home, { recursive: true }).sort()
+    .map((name) => [name, fs.statSync(path.join(home, name)).isFile() ? fs.readFileSync(path.join(home, name), "utf8") : null]);
+  const before = files();
+  const both = (args) => {
     const result = runIn(home, ["swap", ...args]);
+    assert.deepEqual(runIn(home, ["handover", ...args]), result, args.join(" "));
+    return result;
+  };
+  const shown = both(["status", id]);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.equal(JSON.parse(shown.stdout).phase, "prepared");
+  // show·list는 없는 하위 명령이라 선임 이름으로 읽힌다: 뒤에 --to를 붙이면 새 인계가 시작되므로 막는다.
+  const start = ["--to", "후임", "--at-boundary", "--hierarchy", "/tmp/h.json", "--context", "/tmp/c.md"];
+  for (const args of [["선임"], ["선임", ...start], ["show"], ["list"], ["show", ...start], ["list", ...start],
+    ["accept", id, "--receipt", "/tmp/r.json"], ["finish", id], ["abort", id], ["--nope"], ["선임", "--nope"], ["show", "--nope"]]) {
+    const result = both(args);
     assert.equal(result.status, 1, args.join(" "));
     assert.match(result.stderr, /저장 전환 중/, args.join(" "));
-    assert.deepEqual(runIn(home, ["handover", ...args]), result, args.join(" "));
   }
-  for (const args of [["show", "--nope"], ["list", "--nope"]]) {
-    const result = runIn(home, ["swap", ...args]);
-    assert.match(result.stderr, /사용할 수 없는 옵션: nope/, args.join(" "));
-    assert.deepEqual(runIn(home, ["handover", ...args]), result, args.join(" "));
+  // status에 인계 시작 옵션이나 --manual을 붙여도 새 인계로 흐르지 않고 명령 안에서 거절된다.
+  for (const args of [["status", ...start], ["status", id, ...start], ["status", "--manual", ...start], ["--manual", "status", ...start],
+    ["status", id, "accept"], ["status"]]) {
+    const result = both(args);
+    assert.equal(result.status, 1, args.join(" "));
+    assert.doesNotMatch(result.stderr, /저장 전환 중/, args.join(" "));
   }
+  assert.deepEqual(files(), before, "어느 호출도 홈에 아무것도 쓰지 않는다");
   // --help는 어느 꼴이든 쓰기 검사를 건너뛰고 사용법을 낸다.
   for (const args of [["--help"], ["선임", "--help"], ["accept", "--help"], ["show", "--help"], ["list", "--help"]]) {
-    const result = runIn(home, ["swap", ...args]);
+    const result = both(args);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(runIn(home, ["handover", ...args]), result, args.join(" "));
   }
 });
 

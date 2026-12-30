@@ -32,8 +32,11 @@ export function cmdStatus() {
       : recorded === item.pid
         ? "PID일치"
         : `PID변경(${recorded}→${item.pid})`;
-    const shown = startDisplay(shownStart(generation));
-    const modelBit = `  ${shown.harness} · ${shown.model} · ${shown.family}`;
+    const started = shownStart(generation);
+    const shown = startDisplay(started);
+    // 띄울 때 적은 값이다. 창에서 /model로 바꾼 것은 원장에 없어 지금 모델과 다를 수 있다.
+    const basis = started ? " (시작 기록 기준)" : "";
+    const modelBit = `  ${shown.harness} · ${shown.model} · ${shown.family}${basis}`;
     if (floor.name === "herdr") {
       console.log(
         `${item.session}  herdr=${item.terminalId}  상태=${item.state}  ${pidState}${modelBit}`

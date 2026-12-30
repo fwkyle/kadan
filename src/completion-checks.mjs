@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { CardStore, checkLines } from "./card-store.mjs";
+import { CardStore, checkLines, scanChecks } from "./card-store.mjs";
 
 export { checkLines };
 export const PER_CHECK_MS = 30_000;
@@ -168,6 +168,8 @@ async function runOne(parsed, ctx) {
   if (parsed.kind === "head") return localSha.startsWith(parsed.sha) ? out("pass", "", label) : out("fail", "sha 다름", label);
   // pushed
   const format = git(["check-ref-format", "--branch", parsed.branch]);
+  const formatLate = gitFailure(format);
+  if (formatLate) return { ...formatLate, label };
   if (format.error || format.status !== 0 || String(format.stdout ?? "").trim() !== parsed.branch) return out("unreadable", "형식 오류", label);
   const remote = git(["ls-remote", "origin", `refs/heads/${parsed.branch}`]);
   const remoteFail = bad(remote);
@@ -253,8 +255,8 @@ export function loadChecks(home, key) {
       return lines.length ? { card, lines, total, source: SOURCE_STORED } : null;
     }
     if (!["draft", "ready"].includes(card.status)) return null;
-    const lines = checkLines(store.get(key).body);
-    return lines.length ? { card, lines, source: SOURCE_DRAFT } : null;
+    const { lines, total } = scanChecks(store.get(key).body);
+    return lines.length ? { card, lines, total, source: SOURCE_DRAFT } : null;
   } catch { return null; }
 }
 
