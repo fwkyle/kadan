@@ -361,13 +361,18 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
     alertRowsRaw.push(buildAlertItem(alert, {workKey: ctx.workKey, repo: ctx.repo, sessionOf, iso, cut}));
   }
   const alertRows = sortBy(alertRowsRaw, item => (item.at ? Date.parse(item.at) : null), item => item.id, -1);
-  const stuckResult = runtimeKnown
-    ? buildStuckItems(live, {workOfExecution, sessionOf, time, iso, cut, sortBy})
+  // 실행 상태는 카드마다 한 번만 계산해 막힘 목록·저장소별 수·다음 경계가 같이 쓴다. 세션 상태를 모르면 계산하지 않는다.
+  const states = runtimeKnown ? live.map(card => {
+    const health = executionHealth(card, time);
+    return {card, health, bucket: executionBucket({...card, ...health}, time)};
+  }) : null;
+  const stuckResult = states
+    ? buildStuckItems(states, {workOfExecution, sessionOf, iso, cut, sortBy})
     : {count: null, items: []};
   // repos 요약에는 잘리지 않은 전체 보류·막힘을 센다.
-  const stuckForRepos = runtimeKnown
-    ? live.filter(card => ['stuck', 'stale'].includes(executionBucket(card, time)))
-      .map(card => ({repo: repoNameOf(workOfExecution.get(card.key) ?? card.key)}))
+  const stuckForRepos = states
+    ? states.filter(({bucket}) => ['stuck', 'stale'].includes(bucket))
+      .map(({card}) => ({repo: repoNameOf(workOfExecution.get(card.key) ?? card.key)}))
     : null;
   const pausedForRepos = scoped.filter(work => work.status === 'hold').map(work => ({repo: repoNameOf(work.key)}));
   const repos = buildReposSummary({
@@ -389,7 +394,7 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
   }
 
   // 막힘이 오래됨으로 바뀌는 다음 시각. 화면에 싣는 30건이 아니라 범위 안 전부에서 구한다. 세션 상태를 모르면 묶음을 세지 않는다.
-  const staleAt = (runtimeKnown ? staleBoundary(live.map(card => executionHealth(card, time)), time) : null) ?? Infinity;
+  const staleAt = (states ? staleBoundary(states.map(({health}) => health), time) : null) ?? Infinity;
 
   return {matchedRoots, staleAt,
     sections: {

@@ -47,10 +47,15 @@ function summary(item, context) {
   }
 }
 
-export const itemText = (item, context) => `${safeName(item.repo)} · ${summary(item, context)}`;
+// 이유만으로는 무엇을 할지 모르는 멈춤(진행 없음·사유 모름)에만 열어 볼 창을 붙인다. 역할을 모르면 붙이지 않는다.
+const windowText = item => (['no-progress', 'unknown'].includes(item.reason) && item.roles[0]
+  ? ` — ${safeName(item.roles[0])} 창 확인` : '');
+
+const bareText = (item, context) => `${safeName(item.repo)} · ${summary(item, context)}`;
+export const itemText = (item, context) => bareText(item, context) + windowText(item);
 
 function listText(items, context) {
-  const listed = items.slice(0, LISTED).map(item => `${safeName(item.repo)}: ${summary(item, context)}`);
+  const listed = items.slice(0, LISTED).map(item => `${safeName(item.repo)}: ${summary(item, context)}${windowText(item)}`);
   const rest = items.length - listed.length;
   return `${items.length}건 — ${listed.join(' / ')}${rest > 0 ? ` / 외 ${rest}건` : ''}`;
 }
@@ -72,7 +77,8 @@ function singleText(item, context) {
     case 'login': return `${repo} · ${role} 재로그인 필요 (${spent} 멈춤)`;
     case 'account': return `${repo} · ${role} ${accountText(item)} (${spent} 멈춤)`;
     case 'unread-mail': return `${repo} · ${role} 미확인 우편 30분 넘게 방치`;
-    case 'unknown': return `${repo} · ${spent}째 멈춤 (사유 모름)`;
+    case 'unknown': return `${repo} · ${spent}째 멈춤 (사유 모름)${windowText(item)}`;
+    case 'no-progress': return item.roles[0] ? itemText(item, context) : listText([item], context);
     default: return listText([item], context);
   }
 }
@@ -83,7 +89,8 @@ export function noticeText(fresh, again, context) {
   if (!items.length) return null;
   if (!fresh.length) {
     const body = items.length === 1
-      ? `${itemText(items[0], context)} (${durationText(items[0].stoppedMs)}째)` : listText(items, context);
+      ? `${bareText(items[0], context)} (${durationText(items[0].stoppedMs)}째)${windowText(items[0])}`
+      : listText(items, context);
     return `[카단 멈춤 · 재알림] ${body}`;
   }
   if (items.length === 1) return `[카단 멈춤] ${singleText(items[0], context)}`;

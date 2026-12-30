@@ -4,7 +4,6 @@ import path from 'node:path';
 import {autopilotState, storedDecideAfterMs} from './autopilot.mjs';
 import {ciLineOf, prHeadOf} from './dashboard/autopilot-view.mjs';
 import {HOLD_REASONS} from './dashboard-band.mjs';
-import {executionBucket, executionHealth} from './dashboard-execution.mjs';
 import {prNumbers} from './dashboard-kanban.mjs';
 import {decisionBodyContent} from './decision-body.mjs';
 import {indexCardsByKey, judgeReviews, reviewsFromCenter} from './merge-check.mjs';
@@ -167,12 +166,11 @@ export function buildAlertItem(alert, {workKey, repo, sessionOf, iso, cut}) {
   };
 }
 
-export function buildStuckItems(liveCards, {workOfExecution, sessionOf, time, iso, cut, sortBy}) {
+// states: 끝나지 않은 실행마다 {card, health, bucket}(상태 계산은 부르는 쪽이 카드당 한 번 한다).
+export function buildStuckItems(states, {workOfExecution, sessionOf, iso, cut, sortBy}) {
   const rows = [];
-  for (const card of liveCards) {
-    const bucket = executionBucket(card, time);
+  for (const {card, health, bucket} of states) {
     if (bucket !== 'stuck' && bucket !== 'stale') continue;
-    const health = executionHealth(card, time);
     const workKey = workOfExecution.get(card.key) ?? null;
     const role = typeof card.role === 'string' && card.role ? card.role : null;
     rows.push({
