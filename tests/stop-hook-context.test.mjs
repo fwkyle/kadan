@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {compactReminder, lastCompactBoundary, reminderText, lookupExecutions, ownsPane, processTable} from '../src/stop-hook-context.mjs';
 import {scenario} from './helpers/responsibility-scenario.mjs';
@@ -333,6 +334,34 @@ test('326 좁은 조회: 전체 원장에서 이 역할 줄을 빠뜨리지 않�
   const readAll = readLedger(moved.home);
   assert.equal(lookupExecutions(moved.home, 'r-후임').keys.length, hasOpenQuestion(readAll, 'r-후임', readAll[0].t) ? 0 : 1);
   narrowIsComplete(moved, ['r-후임', 'r-작업자']);
+});
+
+test('326 발령 짝(57657629-4): 이 역할의 발령 원본이 손상·누락됐거나 우편과 담당이 다르면 안내하지 않는다', () => {
+  const damage = {
+    정상: null,
+    '발령 손상': "UPDATE events SET payload=json_set(payload,'$.broken',json('true'))",
+    '발령 누락': 'DELETE FROM events',
+    '발령 담당 다름': "UPDATE events SET payload=json_set(payload,'$.role','r-다른이')",
+    '우편 담당 다름': "UPDATE events SET payload=json_set(payload,'$.role','r-다른이')",
+    '우편 누락': 'DELETE FROM events',
+  };
+  for (const [name, sql] of Object.entries(damage)) {
+    const s = assigned({startFields: PANE});
+    if (sql) {
+      const stream = name.startsWith('우편') ? 'mail/events.jsonl' : 'tasks/events.jsonl';
+      const db = new DatabaseSync(path.join(s.home, 'kadan.sqlite'));
+      try {
+        // 손상을 만들려고 이 시험 홈에서만 보호 장치를 걷는다
+        db.exec('PRAGMA foreign_keys=OFF; DROP TRIGGER events_no_update; DROP TRIGGER events_no_delete;');
+        assert.equal(Number(db.prepare(`${sql} WHERE stream=?`).run(stream).changes), 1, name);
+      } finally { db.close(); }
+      assert.throws(() => readLedger(s.home), /손상/, `${name}: 전체 읽기도 거절한다`);
+    }
+    const out = runHook(s.home, hookInput(transcriptFile(s.home)));
+    const dir = path.join(s.home, 'stop-hook', 'compact-reminders'), [once] = fs.readdirSync(dir);
+    const {outcome} = JSON.parse(fs.readFileSync(path.join(dir, once), 'utf8'));
+    assert.deepEqual([blocked(out), outcome], sql ? [false, 'lookup-failed'] : [true, 'reminded'], name);
+  }
 });
 
 test('독립검수 probe 이관: 담당이 없거나 실행이 끝났거나 대기 중이면 조회가 비어 있다', () => {

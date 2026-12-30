@@ -1,7 +1,8 @@
 import {buildCardCenter, liveSessionTree} from './card-center.mjs';
 import {isNotificationHold} from './notification-guard.mjs';
-import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
+import {watchCardEntries, watchEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 import {effectiveWorkOwner} from './handover-state.mjs';
+import {ownerGenerations} from './owner-generation.mjs';
 import {isUserActor} from './actors.mjs';
 import {USER_RECIPIENT} from './hierarchy.mjs';
 import {addMiss, resting} from './watch-notice-misses.mjs';
@@ -58,6 +59,8 @@ export function planStaleNotices({cards, entries, works = [], now = Date.now(), 
   const center = buildCardCenter({
     cards: cards.map(c => ({...c, history: c.history ?? []})), entries: watchCardEntries(entries, cards),
     tree, runtimeKnown: known, now,
+    // 손잡이로 읽은 카드 사건에는 시작·종료 기록이 없다. 수집 때 접어 둔 세대 경계를 쓴다.
+    generationsOf: () => watchLedgerHandle(entries)?.facts.bounds ?? ownerGenerations(watchEntries(entries, ['start', 'stop'])),
   }).cards;
   const done = noticedKeys(entries, extra, now);
   const groups = new Map();

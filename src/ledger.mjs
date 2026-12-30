@@ -1,7 +1,7 @@
 import {storageMode,storagePath,storageSnapshot,readStream,SYSTEM_ROWS} from './storage.mjs';
 import {appendDomainLedger,readLedgerState,projectLedger,domainProjector,ledgerStreams,validateDomainEvent,uniqueDone,legacyCorrupt,
   markLegacy,hasLegacyCorrupt,
-  taskSend,dispatchFor,createCompletionIndex,completionRequest,SLIM_DROPPABLE} from './ledger-domains.mjs';
+  taskSend,dispatchFor,assertDispatchPairs,createCompletionIndex,completionRequest,SLIM_DROPPABLE} from './ledger-domains.mjs';
 import {assertTestHome} from './test-home-guard.mjs';
 import {hydrateWatchRequest} from './watch-request-context.mjs';
 export {classifyLedgerEntry} from './ledger-domains.mjs';
@@ -153,7 +153,8 @@ export function readRecoveryLedger(home = ledgerHome(), kinds = RECOVERY_KINDS) 
 }
 // 압축 뒤 재안내(stop-hook-context.mjs)용: names(역할 이름들)가 적힌 발령·완료·우편 줄과 모든 start·stop·인계 줄만
 // readLedger와 같은 순서·같은 모양으로 낸다. 질문을 닫는 줄(mail-cancel·mail-resolve)은 묻는 역할이 안 적힐 수 있어 모두 읽는다.
-// 원장 전체를 검증하지 않는다(순번·발령 짝·완료 우편 연결). 남의 done 줄이 빠지므로 완료 통지로만 닫힌 질문은 답 대기로 남는다.
+// 읽은 줄의 모양과 names 앞 발령의 짝(send·dispatch)은 확인하고, 어긋나면 던진다. 나머지는 검증하지 않는다(다른 역할 줄·전체 순번·
+// 완료 우편 연결). 남의 done 줄이 빠지므로 완료 통지로만 닫힌 질문은 답 대기로 남는다.
 // 원장에 쓰는 판정에는 쓰지 않는다.
 // 원장이 10배면: JSON으로 푸는 줄은 그 역할의 줄 수에 비례하고, 글자 찾기만 우편·작업 영역 크기에 비례한다.
 export function readRoleLedger(home, names) {
@@ -163,9 +164,15 @@ export function readRoleLedger(home, names) {
     const closing = `json_extract(payload,'$.kind') IN ('mail-cancel','mail-resolve')`;
     const touching = db.prepare(`SELECT payload FROM events WHERE stream=?`
       + ` AND (${words.map(() => 'instr(payload,?)>0 OR ').join('')}${closing}) ORDER BY seq`);
-    const rows = [...db.prepare(kindRows(kinds.length)).all(...kinds.flatMap(kind => [ledgerStreams.system, kind])),
-      ...[ledgerStreams.tasks, ledgerStreams.mail].flatMap(stream => touching.all(stream, ...words))];
-    const ordered = rows.map(row => JSON.parse(row.payload)).sort((a, b) => a._ledgerOrder - b._ledgerOrder);
+    const parse = (stream, rows) => rows.map(row => {
+      const value = JSON.parse(row.payload);
+      validateDomainEvent(stream, value);
+      return value;
+    });
+    const rows = [...parse(ledgerStreams.system, db.prepare(kindRows(kinds.length)).all(...kinds.flatMap(kind => [ledgerStreams.system, kind]))),
+      ...[ledgerStreams.tasks, ledgerStreams.mail].flatMap(stream => parse(stream, touching.all(stream, ...words)))];
+    assertDispatchPairs(rows, names);
+    const ordered = rows.sort((a, b) => a._ledgerOrder - b._ledgerOrder);
     return projectLedger({legacy: readStream(home, 'ledger.jsonl', {optional: true}), ordered});
   });
 }

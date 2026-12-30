@@ -7,7 +7,10 @@ import path from 'node:path';
 import {CardStore} from '../src/card-store.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {executionBucket} from '../src/dashboard-execution.mjs';
+import {appendLedger} from '../src/ledger.mjs';
 import {Mailbox, SECRETARY} from '../src/mailbox.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {planStaleNotices, runStaleNotices, STALE_NOTICE_KIND, STALE_NOTICE_LIMIT} from '../src/watch-stale-notice.mjs';
 
@@ -481,6 +484,70 @@ test('순서 대기(168): 앞 실행이 끝났거나 세션이 사라졌거나 �
   const a = card('a', '검수자-1', {round: '1'}), b = card('b', '검수자-1', {round: '2'}), c = card('c', '작업자-2', {round: '3'});
   assert.deepEqual(noticed([a, b, c], [send('a', '검수자-1', '2026-10-19T04:00:00Z'), send('b', '검수자-1', '2026-10-19T04:10:00Z'),
     send('c', '작업자-2', '2026-10-19T05:00:00Z')]).sort(), ['repo/a', 'repo/b']);
+});
+
+const startOf = (role, t, panePid, extra = {}) => ({kind: 'start', role, session: `kadan-${role}`, cmd: 'claude', conversationMode: 'new', panePid, t, ...extra});
+const byTime = rows => rows.toSorted((a, b) => a.t.localeCompare(b.t));
+
+test('순서 대기(168, 57657629-1): 이전 세대가 두고 간 열린 실행은 새 대화의 실행을 가리지 않고, 이어 연 세션이면 지금처럼 가린다', () => {
+  const {front, queued, later, entries} = queueSetup(), cards = [front, queued, later];
+  const restarted = extra => byTime([startOf('검수자-1', '2026-10-19T03:50:00Z', 1), ...entries,
+    {kind: 'stop', role: '검수자-1', session: 'kadan-검수자-1', t: '2026-10-19T04:04:00Z'},
+    startOf('검수자-1', '2026-10-19T04:05:00Z', 2, extra)]);
+  for (const [name, extra, expected] of [['새 대화', {}, ['repo/queued']], ['우편 이어받기', {inheritMail: true}, []],
+    ['재개', {conversationMode: 'resume'}, []]]) {
+    const rows = restarted(extra);
+    assert.deepEqual(noticed(cards, rows), expected, name);
+    assert.equal(center(cards, rows).find(c => c.id === 'queued').movedOn, expected.length ? 'round' : undefined, `${name} 대시보드`);
+    // 감시기는 배열이 아니라 수집 손잡이를 넘긴다. 실제 원장을 거친 답도 같아야 한다.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-stale-handle-'));
+    createDatabase(home); writeStorageMarker(home, 'sqlite');
+    for (const row of rows) appendLedger(row, home);
+    const reader = createWatchMailReader(home, null, {readCards: () => cards});
+    const raw = reader.readEntries();
+    assert.equal(Array.isArray(raw), false);
+    assert.deepEqual(noticed(cards, raw), expected, `${name} 손잡이`);
+    assert.deepEqual(noticed(cards, reader.project(raw, cards)), expected, `${name} 해석한 손잡이`);
+  }
+});
+
+test('순서 대기(168, 57657629-2): 앞뒤 실행을 한 번에 넘겨받은 후임이 앞 실행을 하는 중이면 안내하지 않고, 끝나면 안내한다', () => {
+  const {front, queued, later, entries} = queueSetup();
+  const swap = {kind: 'handover', phase: 'transferred', from: '검수자-1', to: '검수자-2', taskIds: ['front', 'queued'], handoverId: 'h1', t: '2026-10-19T04:20:00Z'};
+  const live = new Set(['kadan-검수자-2', 'kadan-작업자-2']);
+  const old = c => ({...c, at: '2026-10-19T03:50:00Z'});
+  const active = {...running({...front, role: '검수자-2'}, '2026-10-19T04:30:00Z'), at: '2026-10-19T04:30:00Z'};
+  const cards = [active, old(queued), old(later)], rows = byTime([...entries, swap]);
+  assert.deepEqual(noticed(cards, rows, live), []);
+  const done = {kind: 'done', taskId: 'front', role: '검수자-2', by: '감독-A', result: 'ok', t: '2026-10-19T05:10:00Z', board: 'b'};
+  assert.deepEqual(noticed(cards, [...rows, done], live), ['repo/queued'], '앞 실행 완료');
+  // 뒤에 발령된 실행을 하는 중이면 먼저 발령된 실행은 순서를 기다리는 것이 아니다.
+  const reversed = byTime([send('queued', '검수자-1', '2026-10-19T04:00:00Z'), send('front', '검수자-1', '2026-10-19T04:10:00Z'), entries[2], swap]);
+  assert.deepEqual(noticed(cards, reversed, live), ['repo/queued'], '발령 순서가 반대');
+});
+
+test('순서 대기(168, 57657629-3): 앞 실행에 보낸 보충 글은 착수와 순서를 바꾸지 않고, 명시 재발령은 새 기준이다', () => {
+  const {front, queued, later, entries} = queueSetup();
+  const cards = [running(front, '2026-10-19T04:05:00Z'), queued, later];
+  const extra = (t, more) => ({...send('front', '검수자-1', t), ...more}), note = {startReportAt: '2026-10-19T04:05:00Z'};
+  const supplemented = byTime([...entries, extra('2026-10-19T04:20:00Z', note), extra('2026-10-19T04:30:00Z', note)]);
+  const tree = [{roles: [{role: '검수자-1', life: {state: 'alive', pidState: 'match'}}]}];
+  const stateOf = rows => buildCardCenter({cards, entries: rows, tree, now: NOW}).cards.find(c => c.id === 'front').displayState;
+  assert.equal(stateOf(supplemented), 'running');
+  assert.deepEqual(noticed(cards, supplemented), []);
+  const again = [...supplemented, extra('2026-10-19T04:40:00Z')].toSorted((a, b) => a.t.localeCompare(b.t));
+  assert.equal(stateOf(again), 'unconfirmed');
+  assert.deepEqual(noticed(cards, again), ['repo/queued'], '명시 재발령');
+  // 재발령 뒤에 새로 착수하고 받은 보충 글은 그 재발령의 순서를 따른다.
+  const restarted = [running(front, '2026-10-19T04:45:00Z'), queued, later];
+  const after = byTime([...again, extra('2026-10-19T04:50:00Z', {startReportAt: '2026-10-19T04:45:00Z'})]);
+  assert.deepEqual(noticed(restarted, after), ['repo/queued'], '재발령 뒤 보충 글');
+  // 두 실행을 함께 넘긴 뒤 후임에게 온 보충 글도 원 발령 순서를 지킨다.
+  const swap = {kind: 'handover', phase: 'transferred', from: '검수자-1', to: '검수자-2', taskIds: ['front', 'queued'], handoverId: 'h1', t: '2026-10-19T04:20:00Z'};
+  const heir = {...running({...front, role: '검수자-2'}, '2026-10-19T04:30:00Z'), at: '2026-10-19T04:30:00Z'};
+  const moved = byTime([...entries, swap, {...send('front', '검수자-2', '2026-10-19T04:35:00Z'), startReportAt: '2026-10-19T04:30:00Z'}]);
+  assert.deepEqual(noticed([heir, ...[queued, later].map(c => ({...c, at: '2026-10-19T03:50:00Z'}))], moved,
+    new Set(['kadan-검수자-2', 'kadan-작업자-2'])), [], '인계 뒤 보충 글');
 });
 
 test('경계: 10/19 새 발령 직후 현재 실행은 지금 막힘으로 남는다', () => {

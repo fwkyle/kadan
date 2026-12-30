@@ -286,17 +286,20 @@ test('같은 질문이 두 항목에 걸려도 닫는 명령은 한 번이고, �
     `kadan send q-슈퍼감독 --reply-to ${MAIL_ID} --reply-final '답'`]);
 });
 
-test('본인 차례 글의 길이 상한: 항목 5개 × 질문 3개를 넘지 않는다',()=>{
+// 묶는 것은 개수다: 항목 5개 × 질문 3개 = 닫는 명령 최대 15개. 글자 수 상한은 없다 — 역할 이름과 항목 주소가 길수록 글도 길어진다.
+test('본인 차례 글의 개수 상한: 역할 이름이 길어도 항목 5개·닫는 명령 15개를 넘지 않는다',()=>{
   const states=new Map([...parents.keys()].map(r=>[`kadan-${r}`,{alive:true,digest:'x',unchangedMs:3600e3}]));
   const id=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
   const works=Array.from({length:9},(_,i)=>({kind:'send',role:'p-감독',taskId:`work:repo/w${i}`,t:stamp(0)}));
-  const excluded=Object.assign(()=>false,{answers:(_,role)=>role==='p-슈퍼감독',userWait:()=>false,
-    questions:task=>Array.from({length:7},(_,k)=>({mailId:id(Number(task.at(-1))*10+k),asker:'p-감독'}))});
-  const [alert]=assessHierarchyIdle(works,states,epoch+3600e3,60e3,parents,excluded).filter(a=>a.role==='p-슈퍼감독');
-  const text=idleOwnText(alert);
-  assert.equal(closesOf(text).length,15);
-  assert.match(text,/ 외 4건\./);
-  assert.ok(text.length<3000,`${text.length}자`);
+  for(const asker of ['p-감독','p-'+'a'.repeat(38)]){
+    const excluded=Object.assign(()=>false,{answers:(_,role)=>role==='p-슈퍼감독',userWait:()=>false,
+      questions:task=>Array.from({length:7},(_,k)=>({mailId:id(Number(task.at(-1))*10+k),asker}))});
+    const [alert]=assessHierarchyIdle(works,states,epoch+3600e3,60e3,parents,excluded).filter(a=>a.role==='p-슈퍼감독');
+    const text=idleOwnText(alert);
+    assert.equal(closesOf(text).length,15,asker);
+    assert.equal(text.match(/work:repo\/w\d \(답할 질문/g).length,5,asker);
+    assert.match(text,/ 외 4건\./);
+  }
 });
 
 test('같은 상황에서 --reply-final 답장이 있으면 슈퍼감독 알림이 없다',async()=>{
