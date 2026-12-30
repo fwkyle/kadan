@@ -6,7 +6,7 @@ import {isEnded} from './status-labels.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { readLedger } from './ledger.mjs';
+import { readLedger, readLinkedLedger } from './ledger.mjs';
 import { doneConfirmed, effectiveCardRole } from './handover-state.mjs';
 import { leaseShaFor } from './review-sha.mjs';
 import { assertNotSoloAssignee, isSoloRole, soloStartEntries } from './solo-guard.mjs';
@@ -33,6 +33,8 @@ const LEDGER_STREAMS=['ledger.jsonl',...Object.values(ledgerStreams)];
 const shortId=key=>String(key).split('/').at(-1);
 // 보류(archived)는 시작 전 카드를 미뤄 두는 상태다. 발령한 카드를 보류로 바꾸면 끝난 판이 진행 전으로 돌아가 보여 거절한다.
 // 문구는 [kyle]이 정한 글자 그대로다(2026-12-29).
+// 맡긴 검수인지 가려야 하는 변경의 칸(card-role-lock.mjs lockedChange가 보는 것). 이 칸이 없는 저장은 담당만 구하면 된다.
+const LOCKABLE=['status','role','rallyStep','scope','workType'];
 const ARCHIVE_ISSUED='발령한 카드는 보류(archived)로 바꿀 수 없다 — 잠시 멈추려면 --status hold, 그만두려면 --status cancelled를 써라';
 // 이 카드를 보류로 바꾸지 못하는 이유(없으면 null). 배정만 하고 보내지 않은 카드·일반 우편·전송 실패는 발령이 아니다.
 // 깨진 줄이 있으면 발령이 없었다고 말할 수 없어 거절한다.
@@ -83,7 +85,8 @@ export function scanChecks(body) {
 }
 export const checkLines=body=>scanChecks(body).lines;
 export class CardStore {
-  constructor(home) { this.home=home; this.root=path.join(home,'cards'); }
+  // readers: 부르는 쪽이 이어 읽는 원장·카드 읽개(read-ahead.mjs). 없으면 담당을 구할 때마다 처음부터 읽는다.
+  constructor(home,{readers=null}={}) { this.home=home; this.root=path.join(home,'cards'); this.readers=readers; }
   dir(key) {
     const parts=String(key).split('/');
     if(parts.length!==2||!parts.every(slug))throw new Error('카드 주소는 저장소/카드ID');
@@ -178,14 +181,28 @@ export class CardStore {
       const entry={key,repo,id,repoPath,sourcePath:sourcePath??null,title:title||text.match(/^#\s+(.+)$/m)?.[1]||id,
         status:'draft',workType,artifactLayout:'card-v1',scope:'',board:null,role:null,...(level?{difficulty:level}:{}),revision:1,by,at:new Date().toISOString(),note:'중앙 등록',noteKind:'decision'};
       fs.mkdirSync(path.dirname(target),{recursive:true});fs.renameSync(dir,target);
-      appendStream(this.home,`cards/${key}/events.jsonl`,entry);
+      try{appendStream(this.home,`cards/${key}/events.jsonl`,entry);}
+      catch(error){
+        // 이력이 남지 않았으니 방금 만든 폴더도 임시 이름으로 되돌린다. 그대로 두면 같은 ID로 다시 만들 수 없다. 지우지는 않는다.
+        try{fs.renameSync(target,dir);}
+        catch(restore){error.message+=` — 이력 없는 카드 폴더를 되돌리지 못해 남았다: ${target} (${restore.message})`;}
+        throw error;
+      }
       return this.get(key);
     });
   }
   // 담당 역할 계산(원장 전체 + 카드 목록)은 쓰기 잠금 밖에서 먼저 한다. 키·ID만 쓰므로 본문 없는 요약 목록이면 된다
   // (2026-09-24 실측: 잠금 안에서 모든 카드 본문까지 읽어 카드 기록이 잠금을 0.7~1초 쥐었다).
-  // readLedger는 좁은 읽기로 바꾸지 않는다: 완료 사건과 자동 결과 우편의 연결 검사가 빠진다.
+  // 원장은 완료 사건과 자동 결과 우편의 연결까지 검사하는 읽기만 쓴다(#roleLedger).
   // 그 사이 붙은 줄 가운데 확정 인계·이 카드의 이력·새 카드 등록만 담당을 바꾼다. 그 밖의 줄에는 다시 읽지 않는다.
+  // 담당은 확정 인계 줄만으로 정해진다. 발령·완료 줄까지 볼 일(issues)이 없으면 원장 전체를 같은 기준으로 검사하되 인계 줄만
+  // 본문째 받는다. 원장이 10배면 둘 다 시간은 10배지만, 이쪽은 줄마다 짧은 칸만 받아 메모리가 훨씬 적다.
+  #roleLedger(issues){
+    if(this.readers)return this.readers.readEntries();
+    if(issues)return readLedger(this.home);
+    const {legacy,kept}=readLinkedLedger(this.home,entry=>entry.kind==='handover');
+    return [...legacy,...kept.map(({entry})=>entry)];
+  }
   #roleOf(key){const prepared=this.#prepare(key);return ()=>prepared().role;}
   // archiving(보류로 바꾸는 요청)이면 같은 원장 읽기로 보류를 거절할 이유도 구한다. 그때는 그 사이 붙은 발령·완료 줄도 다시 계산할 이유다.
   // 이미 보류인 카드의 저장도 이 길을 지나므로 여기서 던지지 않고 이유만 돌려준다.
@@ -200,7 +217,8 @@ export class CardStore {
         ||rowsAffect(rows,context,{cards:[key],newCards:true,ignore:['start','stop']});
     };
     return prepareOutsideLock(this.home,()=>{
-      const card=this.get(key),entries=readLedger(this.home),cards=this.listSummaries();
+      const card=this.get(key),entries=this.#roleLedger(archiving||LOCKABLE.some(field=>Object.hasOwn(patch,field)));
+      const cards=this.readers?this.readers.readCards():this.listSummaries();
       const role=effectiveCardRole(card,entries,cards);
       card.role=role;
       return {role,refusal:archiving?archiveRefusal(key,entries,cards):null,
