@@ -78,7 +78,8 @@ import { cmdSend, cmdMail, cmdDispatch, SEND_USAGE } from "./commands/send.mjs";
 import { cmdPlan, PLAN_USAGE } from "./commands/plan.mjs";
 import { cmdDone, DONE_USAGE } from "./commands/done.mjs";
 import { cmdWait, WAIT_USAGE } from "./commands/wait.mjs";
-import { sendWatchMessage, cmdWatch } from "./commands/watch.mjs";
+import { createWatchSenders, cmdWatch } from "./commands/watch.mjs";
+import { createReadAhead } from "./read-ahead.mjs";
 import { cmdStop, STOP_USAGE } from "./commands/stop.mjs";
 import { stopRole } from "./role-stop.mjs";
 import { cmdRestore, RESTORE_USAGE } from "./commands/restore.mjs";
@@ -230,8 +231,12 @@ export const COMMANDS = {
       return markers[0]?.result||null;
     },
   })),
-  'watch-report':(args,flags)=>console.log(JSON.stringify(watchReportCommand(args,flags,{home:ledgerHome(),floor,
-    send:(role,message,options)=>sendWatchMessage(role,message,{home:ledgerHome(),...options})}),null,2)),
+  'watch-report':(args,flags)=>{
+    // 판정과 알림 전송이 같은 읽개를 쓴다: 원장 전체는 쓰기 잠금 밖에서 한 번만 읽고, 그 뒤로는 새로 붙은 줄만 읽는다.
+    const home=ledgerHome(),readers=createReadAhead(home);
+    const {sendAlert:send}=createWatchSenders(readers.readEntries,{home});
+    console.log(JSON.stringify(watchReportCommand(args,flags,{home,floor,...readers,send}),null,2));
+  },
   storage:(args,flags)=>console.log(JSON.stringify(storageCommand(args,flags,{home:ledgerHome()}),null,2)),
   inbox:(args,flags)=>console.log(JSON.stringify(inboxCommand(args,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env})}),null,2)),
   decision: (argv,flags) => console.log(JSON.stringify(decisionCommand(argv,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env})}),null,2)),
@@ -336,11 +341,19 @@ const HELP_ONLY={agy:AGY_USAGE,super:SUPER_USAGE,conductor:CONDUCTOR_USAGE,solo:
   start:START_USAGE,done:DONE_USAGE,plan:PLAN_USAGE,wait:WAIT_USAGE,
   send:SEND_USAGE,restore:RESTORE_USAGE,attach:ATTACH_USAGE};
 
+// 값 없이 쓰는데 공용 해석기의 불리언 목록에 없는 옵션(cli-basics.mjs parseFlags의 switches). 바로 뒤의 -h를 값으로 삼키지 않게 한다.
+// autopilot의 --clear는 wingman에서만 값이 없다(repo --clear는 지울 칸 이름을 받는다). discord의 --to-mail은 값을 생략할 수 있다.
+const HELP_SWITCHES={runners:['clear','remove','replace','undo','json'],swap:['existing','source-gone','activation-confirmed'],
+  refresh:['source-gone','activation-confirmed'],
+  claude:['nudge','switch'],slot:['no-wait','temporary'],init:['no-skills'],agy:['close-seniors'],doctor:['json'],
+  recovery:['batch'],discord:['to-mail']};
+const switchesOf=(command,[sub])=>command==='autopilot'&&sub==='wingman'?['clear']:HELP_SWITCHES[command]??[];
+
 export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
   const [typed, ...rest] = argv;
   const command = Object.hasOwn(aliases, typed) ? aliases[typed] : typed;
   const fn = COMMANDS[command];
-  if (!command || command === "--help") {
+  if (!command || command === "--help" || command === "-h") {
     console.log(formatShortHelp());
     process.exit(0);
   }
@@ -348,20 +361,22 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     console.error(`모르는 명령: ${typed}\n\n${formatShortHelp()}`);
     process.exit(1);
   }
-  const { flags, rest: args } = parseFlags(rest, command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : command === 'wake' ? {booleans: ['json']} : undefined);
+  const { flags, rest: args } = parseFlags(rest, {switches: switchesOf(command, rest), ...(command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : command === 'wake' || command === 'solo' ? {booleans: ['json']} : undefined)});
   try {
     // 환경변수에 없는 창 선택·로티 경로는 기계 설정으로 채운다. window 명령은 둘을 따로 보여 주려고, 도움말은 홈을 읽을 이유가 없어 건너뛴다.
     // 일괄 우편(solo mail)은 solo의 하위 명령이지만 창을 열지 않는다. 창 안내를 내지 않고, 미리보기(--dry-run)는 쓰기 검사도 하지 않는다.
     const soloMail = command === 'solo' && args[0] === 'mail';
-    if (command !== 'window' && command !== 'help' && !flags.help) adoptWindowForCommand(soloMail ? 'solo mail' : command, process.env, ledgerHome(), {socket: currentSocket()});
+    // 고를 수 있는 목록(solo options)은 읽기 전용이다. 창 설정도 저장소도 건드리지 않는다.
+    const soloOptions = command === 'solo' && args[0] === 'options';
+    if (command !== 'window' && command !== 'help' && !flags.help && !soloOptions) adoptWindowForCommand(soloMail ? 'solo mail' : command, process.env, ledgerHome(), {socket: currentSocket()});
     // 거절 검사는 --help와 상관없이 먼저 한다(명령 함수가 --help를 무시하고 실행하는 길이 새지 않게).
     autopilotGuard({command,args,flags});
-    // 쓰기·종료 명령은 --help면 사용법만 보이고 아무것도 실행하지 않는다.
+    // 쓰기·종료 명령은 --help(-h도 같다)면 사용법만 보이고 아무것도 실행하지 않는다.
     if(flags.help&&HELP_ONLY[command]){console.log(soloMail?SOLO_MAIL_USAGE:HELP_ONLY[command]);return;}
     // --help는 명령 함수가 사용법만 내므로 저장소를 만들거나 쓰기 제한에 걸리지 않게 건너뛴다.
     if(!flags.help&&(
       ['init','up','start','super','conductor','send','mail','dispatch','stop','done','plan','restore','restart'].includes(command)||
-      command==='solo'&&!(soloMail&&flags['dry-run']===true)||
+      command==='solo'&&!soloOptions&&!(soloMail&&flags['dry-run']===true)||
       command==='swap'&&!['show','list'].includes(args[0])||
       // refresh는 실제로 쓰는 호출(인계 시작·accept·finish·abort)만 막는다. status·확인 미리보기는 읽기만 한다.
       command==='refresh'&&(['accept','finish','abort'].includes(args[0])||

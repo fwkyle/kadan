@@ -6,7 +6,7 @@
 import {waitingLetters} from './mailbox-queries.mjs';
 import {isAnswerWaiting} from './mailbox-state.mjs';
 import { anyStopWordInBottom, phraseOfLine } from "./watch-stop-phrases.mjs";
-import { CLAUDE_WORKING_WORDS } from "./claude-limit-line.mjs";
+import { CLAUDE_WORKING_WORDS, joinNoticeRows } from "./claude-limit-line.mjs";
 
 // (b) 멈춤 경보의 코드 기본값. 감시 주기 60초, 정체 기본 5분보다 짧게 둔다. 프로필 키는 더하지 않는다.
 export const IDLE_STOP_AFTER_MS = 4 * 60_000;
@@ -124,6 +124,16 @@ export function lastInputLine(screenText) {
   return { empty: CODEX_INPUT.test(all[anchor]) || CLAUDE_INPUT.test(all[anchor]), above: all.slice(start, anchor) };
 }
 
+// 창이 좁아 접힌 줄은 이어 붙인 한 줄로 오므로, 원 화면에서도 이어 붙여 견주고 마지막 이은 줄의 번호를 쓴다. 못 찾으면 -1.
+function lastRowOf(lines, line) {
+  for (let at = lines.length - 1; at >= 0; at--) {
+    if (lines[at].trim() === line) return at;
+    const joined = joinNoticeRows(lines, at, { slash: true });
+    if (joined?.line === line) return joined.end;
+  }
+  return -1;
+}
+
 // 입력 한 번이면 이어가는 멈춤 줄(`resume`: 자동 계속 멈춤·로그인 시간 초과)은 그 줄 아래에 일하는 표시(스피너 줄, 들여쓴 `⎿  Running…`)가
 // 있으면 정지가 아니다. 입력창 위를 훑는 claudeLimitLine이 들여쓴 줄을 이어진 본문처럼 건너뛰어 예전 정지 줄을 집기 때문에(PR #466 검수),
 // 일하는 중 판정(readStatusLine)을 그 줄 아래 화면에 다시 적용해 거른다. 다른 낱말(한도·429 등)은 건드리지 않는다.
@@ -134,7 +144,7 @@ export function withoutWorkingResumeStops(screenText, found) {
   const kept = new Map();
   for (const [key, line] of found) {
     if (phraseOfLine(line)?.resume) {
-      const at = lines.findLastIndex((text) => text.trim() === line);
+      const at = lastRowOf(lines, line);
       if (at >= 0 && readStatusLine(lines.slice(at + 1).join("\n")).kind === "working") continue;
     }
     kept.set(key, line);
@@ -173,6 +183,36 @@ export function backgroundMarker(screenText) {
     return hit ? { line: all[i].replace(/\([^()]*esc to interrupt[^()]*\)/iu, "").trim(), count: Number(hit[1]) } : null;
   }
   return null;
+}
+
+// 좁은 창에서 여러 줄로 접힌 표시(빈칸·줄바꿈을 모두 뺀 꼴). 낱말 중간에서 접혀도 같다. 앞뒤를 고정해 답 본문 인용은 걸리지 않는다.
+const FOLDED_CLAUDE = /^[✻✶✳✢✽][^·]+·done[^·]*·\d+shells?stillrunning$/u;
+const FOLDED_CODEX_LINE = /^\d+backgroundterminals?running·\/pstoview·\/stoptoclose$/u;
+const FOLDED_CODEX_HEADER = /^•[^•]+\((?:\d+h)?(?:\d+m)?\d+s•esctointerrupt\)·\d+backgroundterminals?running/iu;
+
+// 백그라운드 작업 표시가 있는가(재시작의 끄기 직전 확인 전용, restart.mjs). backgroundMarker에 더해, 같은 자리의 접힌 표시도 읽는다.
+// 감시의 멈춤 판정은 backgroundMarker만 쓴다(그 판정은 그대로다).
+export function hasBackgroundMarker(screenText) {
+  if (backgroundMarker(screenText)) return true;
+  const above = lastInputLine(screenText)?.above ?? [];
+  while (above.length && (BLANK_OR_RULE.test(above.at(-1)) || CLAUDE_SURVEY.test(above.at(-1)))) above.pop();
+  const squeezed = lines => lines.join("").replace(/\s+/gu, "");
+  const last = above.slice(above.findLastIndex(line => BLANK_OR_RULE.test(line)) + 1); // 입력 줄 바로 위 문단
+  if (/^[✻✶✳✢✽]\s/u.test(last[0] ?? "") && FOLDED_CLAUDE.test(squeezed(last))) return true; // 들여쓴 인용은 표시가 아니다
+  if (/^ {2}\d/u.test(last[0] ?? "") && FOLDED_CODEX_LINE.test(squeezed(last))) return true;
+  // 가장 아래의 `•` 글만 본다(더 위는 지나간 글이다). 머리줄의 `• esc to interrupt)` 앞에서 접히면 이어진 줄도 `•`로 시작하므로,
+  // 같은 문단의 바로 앞 `•` 줄부터 읽는다.
+  const bullet = line => /^•\s/u.test(line);
+  const textFrom = at => {
+    const blank = above.findIndex((line, i) => i > at && !line.trim());
+    return squeezed(above.slice(at, blank < 0 ? above.length : blank));
+  };
+  let header = above.findLastIndex(bullet);
+  if (header > 0 && /^•esctointerrupt\)/iu.test(textFrom(header))) {
+    const next = header;
+    header = above.findLastIndex((line, i) => i < next && (bullet(line) || !line.trim())); // 빈 줄을 만나면 다른 글이다
+  }
+  return header >= 0 && FOLDED_CODEX_HEADER.test(textFrom(header));
 }
 
 // (a) 일하는 중: 일하는 표시가 있고 시계가 지난 주기와 다르다(늘었거나 새 턴으로 줄었다).

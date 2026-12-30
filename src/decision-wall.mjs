@@ -9,8 +9,10 @@ import {stripStoredHeader} from './mail-header.mjs';
 import {documentLink} from './card-content.mjs';
 const e=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 // 한 줄로 작성된 설명도 문장별로 읽는다. 주소는 linked에서 분리해 원형을 보존한다.
-const sentences=new Intl.Segmenter('ko',{granularity:'sentence'});
-const readable=value=>{const parts=[...sentences.segment(value)];return parts.map(({segment},i)=>
+// 나누는 도구는 처음 쓸 때 한 번 만든다. 맨 위에서 만들면 이 화면을 쓰지 않는 명령의 시작도 늦어진다.
+let sentences;
+const readable=value=>{sentences??=new Intl.Segmenter('ko',{granularity:'sentence'});
+ const parts=[...sentences.segment(value)];return parts.map(({segment},i)=>
  i<parts.length-1&&!/^\s*(?:[-*•]\s*)?\d+\.\s*$/.test(segment)?segment.replace(/[ \t]+$/,'\n'):segment).join('');};
 // 글 속 맨 주소의 자리와 주소. 짝이 맞는 괄호(…/Foo_(bar))는 주소로 보고, 바깥 괄호는 뺀다.
 // 끝의 문장부호와 영문·숫자·닫는 괄호 바로 뒤에 붙은 조사(…/pull/3을)는 뗀다.

@@ -11,7 +11,7 @@ import {canonicalRoleName} from './cli-basics.mjs';
 import {createExclusive, readResourceConfig, reclaim, runLimitedResult, sleep} from './heavy-limit.mjs';
 import {MEMORY_WAIT_EXIT} from './memory-check.mjs';
 import {readRecoveryLedger} from './ledger.mjs';
-import {advanceStart, startDigest} from './lifecycle-tail.mjs';
+import {advanceStart, recoveryLockFile, startDigest} from './lifecycle-tail.mjs';
 
 export const SLOT_USAGE = 'kadan slot acquire <저장소 경로|저장소 이름> --for <카드|역할> [--ref <SHA|브랜치>] [--no-wait] [--wait-timeout 1800] [--temporary --reason <이유>] | deps <자리경로> [--cmd "<설치 명령>"] | release <자리경로> | release --for <카드|역할> | status [<저장소 경로|저장소 이름>]. `/`가 없고 `.`·`~`로 시작하지 않는 인자는 항상 카드 원장의 저장소 이름이다(경로는 ./이름). 저장소·worktree 꼭대기만 받는다. 위치 인자를 옵션보다 앞에 둔다. 상세: docs/review-slots.md';
 const BUSY_EXIT = 3;
@@ -90,18 +90,44 @@ const leasesOf = pool => fs.readdirSync(pool.dir).filter(n => n.endsWith('.lease
 // 임차를 버려진 것으로 잘못 회수한다. 이 데이터가 10배면? 임차 수와 상관없이 start·stop 줄을 한 번 읽는다.
 function onePass(ctx, leases) {
   let seen = null;
+  const locks = session => fs.existsSync(recoveryLockFile(ctx.home, session));
   const read = () => {
-    const pids = new Map();
+    const pids = new Map(), locked = new Set();
     for (const {lease} of leases()) {
-      try { if (lease.session) pids.set(lease.session, ctx.floor.pid(lease.session)); } catch {}
+      if (!lease.session) continue;
+      try { pids.set(lease.session, ctx.floor.pid(lease.session)); } catch {}
+      // PID를 적은 뒤에 본다: 이때 풀려 있으면 그 PID의 start는 이미 기록됐고, 아래에서 읽는 원장에 들어 있다.
+      if (locks(lease.session)) locked.add(lease.session);
     }
-    try { return {pids, entries: ctx.readGenerations(ctx.home)}; } catch { return {pids, entries: null}; }
+    try { return {pids, locked, entries: ctx.readGenerations(ctx.home)}; }
+    catch { return {pids, locked, entries: null}; }
   };
   return {...ctx, generations: () => (seen ??= read()).entries,
+    restoring: session => Boolean(seen?.locked.has(session)) || locks(session),
     pidOf: session => seen?.pids.has(session) ? seen.pids.get(session) : ctx.floor.pid(session)};
 }
 
-// 빌린 세대부터 지금 세대(pid)까지 같은 세션이 kadan restart로만 이어졌는가. restart는 같은 대화와 카드를 잇지만 PID가 바뀐다.
+// 임차한 카드(또는 빌린 역할 자신)가 그 재시작의 미완료 카드인가. 임차의 `-before`(비교용 자리)는 떼고 본다.
+// 임차에 저장소까지 적혀 있으면 정확히 같을 때만, 짧은 id면 `저장소/id`의 id와도 맞춘다.
+function sameWork(lease, stop) {
+  const name = canonicalRoleName(lease.role ?? '');
+  if (lease.role && (lease.for === lease.role || name !== '' && canonicalRoleName(lease.for) === name)) return true;
+  const base = lease.for.replace(/-before$/, '');
+  return (stop.pendingTasks ?? stop.forcedTasks ?? [])
+    .some(card => card === base || !base.includes('/') && card.split('/').pop() === base);
+}
+
+// 재시작이 옛 세션을 끄고 새 세션을 못 만든 뒤 kadan wake로 같은 대화를 다시 열었는가(감독 결정 2026-12-30).
+// 바로 앞 기록이 restart의 stop이고, 가리키는 start·stop·대화·카드가 모두 맞을 때만 잇는다. 일반 stop 뒤의 wake는 잇지 않는다.
+function reopenedAfterRestart(entry, before, stop, lease) {
+  if (stop?.restart !== true || !before || !entry.reopenOf || entry.reopenOf !== startDigest(before.last)) return false;
+  if (entry.reopenStopAt != null && entry.reopenStopAt !== stop.t) return false;
+  const launched = before.launch && startDigest(before.launch);
+  if (stop.conversationStart != null && stop.conversationStart !== launched) return false;
+  return Boolean(stop.conversation) && entry.reopenConversation === stop.conversation && sameWork(lease, stop);
+}
+
+// 빌린 세대부터 지금 세대(pid)까지 같은 세션이 kadan restart로(실패했으면 그 뒤의 wake까지) 이어졌는가. restart는 같은 대화와 카드를 잇지만 PID가 바뀐다.
 // 세대는 lifecycle-tail.mjs advanceStart로 가르고(살아 있는 세션에 다시 친 start는 같은 세대), 새 세대는 restartOf가
 // 바로 앞 start의 지문일 때만 잇는다. 빌린 세대는 PID가 같고 빌리기 전에 시작한 것이다(나중에 같은 PID가 다시 쓰여도 남이다).
 // 원장이 없거나 읽지 못하거나 지금 PID의 start가 아직 없으면 이어졌다고 하지 않는다: 예전처럼 회수한다.
@@ -110,30 +136,40 @@ function onePass(ctx, leases) {
 // 순환에 바닥(floor) 모듈이 끌려 들어와, 감시 모듈을 단독으로 불러올 때 초기화 순서가 깨진다(2026-12-28 실측).
 function restartedSince(lease, pid, entries) {
   if (!entries) return false;
-  let state = null, held = false;
+  let state = null, held = false, lastStop = null;
   for (const entry of entries) {
     if (entry.session !== lease.session) continue;
-    const before = state;
+    const before = state, stop = lastStop;
     state = advanceStart(before, entry);
+    lastStop = entry.kind === 'stop' ? entry : null;
     if (entry.kind !== 'start') continue;
     const sameGeneration = state.launch !== null && state.launch === before?.launch;
-    const restarted = Boolean(entry.restartOf && before) && startDigest(before.last) === entry.restartOf;
+    const restarted = Boolean(entry.restartOf && before) && startDigest(before.last) === entry.restartOf
+      || held && reopenedAfterRestart(entry, before, stop, lease);
     if (!sameGeneration && !restarted) held = false;
     if (state.pid === String(lease.panePid) && Date.parse(entry.t) <= Date.parse(lease.at)) held = true;
   }
   return held && !state.stopped && state.pid === String(pid);
 }
 
+// 빌린 역할 세션이 사라졌거나 다른 세대가 됐으면 그 이유. 이어져 있거나 알 수 없으면 null.
+function sessionGone(lease, {floor, pidOf, generations}) {
+  if (!floor.alive(lease.session)) return `세션 없음(${lease.session})`;
+  const pid = pidOf(lease.session);
+  const pidChanged = lease.panePid != null && String(pid) !== String(lease.panePid);
+  return pidChanged && !restartedSince(lease, pid, generations()) ? `세션 PID 바뀜(${lease.session})` : null;
+}
+
 // 임차가 버려졌는지: 빌린 역할 세션이 사라졌거나 PID가 바뀌었거나(restart로 이어진 세대는 제외), 너무 오래됐다. slot 명령은
 // 바로 끝나므로 자기 PID 대신 카단 역할 세션(KADAN_ROLE)의 생존을 본다. 역할 밖에서 빌렸으면 나이만 본다.
 function staleReason(lease, ctx) {
-  const {floor, home, now, pidOf, generations} = ctx;
+  const {floor, home, now, restoring} = ctx;
   if (lease.session && floor) {
     try {
-      if (!floor.alive(lease.session)) return `세션 없음(${lease.session})`;
-      const pid = pidOf(lease.session);
-      const pidChanged = lease.panePid != null && String(pid) !== String(lease.panePid);
-      if (pidChanged && !restartedSince(lease, pid, generations())) return `세션 PID 바뀜(${lease.session})`;
+      // 재시작·복원이 잠금을 쥔 동안은 세션이 잠깐 없거나 start 기록 전일 수 있어 세션을 이유로 회수하지 않는다(아래 시간 상한은 본다).
+      // 판정 앞뒤로 본다: 앞은 판정하는 사이 잠금이 풀리는 경우, 뒤는 그 사이 시작된 경우다.
+      const before = restoring(lease.session), reason = before ? null : sessionGone(lease, ctx);
+      if (reason && !restoring(lease.session)) return reason;
     } catch {}
   }
   const hours = Number(readResourceConfig(home).leaseMaxHours);

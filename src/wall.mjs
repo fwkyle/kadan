@@ -21,7 +21,6 @@ import { renderCenterWall, createCenterHandler, prepareCenterWall } from "./cent
 import fs from "node:fs";
 import {randomBytes} from "node:crypto";
 import { dutyHead, renderRound } from "./cli.mjs";
-import http from "node:http";
 import path from "node:path";
 import { assessResources } from "./watch.mjs";
 import { boardFromRole } from "./board.mjs";
@@ -793,7 +792,8 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
     }
   };
   // 요청 하나의 예기치 않은 예외가 미처리 거절로 서버 전체를 끝내지 않게 한다. 원인은 서버 기록에만 남긴다.
-  const server=http.createServer((request,response)=>{
+  // node:http는 서버를 만들 때 받는다. 맨 위에서 import하면 모든 명령이 시작할 때 undici까지 싣느라 약 10ms를 쓴다.
+  const server=process.getBuiltinModule('node:http').createServer((request,response)=>{
     handleRequest(request,response).catch(error=>{
       console.error('대시보드 요청 처리 실패:',error);
       if(response.writableEnded)return;

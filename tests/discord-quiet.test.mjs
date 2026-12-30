@@ -156,9 +156,10 @@ test('감시 AI 경로: 사용자 직행과 RED 겹알림(WatchReports.deliver �
   }
 });
 
-test('울림 표시(ring: true)는 감시기 두 곳과 watch @user 한 곳에만 있다', () => {
+test('울림 표시(ring: true)는 감시기 세 곳과 watch @user 한 곳에만 있다', () => {
+  // watch-runner.mjs 세 곳: 일반 @user 경보 알림(303줄), RED·죽음 겹알림(1749줄), tmux 전체 실패 10분 사용자 알림(1843줄).
   const count = f => fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8').match(/ring:\s*true/g)?.length ?? 0;
-  assert.equal(count('watch-runner.mjs'), 2);
+  assert.equal(count('watch-runner.mjs'), 3);
   assert.equal(count('commands/watch.mjs'), 1);
   for (const f of ['commands/handover.mjs', 'commands/send.mjs', 'decisions.mjs']) assert.equal(count(f), 0, f);
 });

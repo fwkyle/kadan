@@ -21,6 +21,7 @@ import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
 import {buildStartLedgerEntry, buildStopLedgerEntry, workdirInsideHome, workdirInsideHomeMessage} from './cli-start-support.mjs';
 import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
+import {hasBackgroundMarker} from './watch-status-line.mjs';
 import {dedupeResumeCommand} from './codex-option-merge.mjs';
 import {secretaryCommandFromSettings, secretarySlotWhere, SECRETARY_SKIP_REASONS} from './secretary-settings.mjs';
 
@@ -94,25 +95,38 @@ function stopForRestart({role, session, floor, entries, deps, generation, forced
     fail('대화를 확인한 뒤 역할 세대가 바뀌었습니다 — 새 상태를 확인하고 다시 시도하세요');
   }
   assertSessionOwner(sessionOwner(latest, session, role), floor.pid(session));
-  if (confirm) confirm();
+  const warning = confirm ? confirm() : null;
   floor.stop(session);
   const windowFields = deps.closeWindow(entries, session) ?? {};
   deps.record({...buildStopLedgerEntry({role, session}), restart: true, ...conversation, ...(reason ? {reason} : {}), ...(forced ? {forced: true, forcedTasks: forced} : {}),
     ...(!refresh && pending.length ? {pendingTasks: pending} : {}),
     ...(refresh ? {accountRefresh: true, pendingTasks: refresh.pending, ...(refresh.reasonNote ? {reasonNote: refresh.reasonNote} : {}), ...(refresh.accountSlot != null ? {accountSlot: refresh.accountSlot} : {})} : {}), ...windowFields});
+  if (warning) deps.tell?.(warning);
   return windowFields;
 }
 
+// 백그라운드 작업 표시가 있을 때(KDN-TODO-814): 작업자·검수자는 끄지 않는다 — 돌던 시험·빌드가 끊기면 카드 일이 사라진다.
+// 감독·슈퍼감독·비서 등 나머지는 막지 않고 경고 한 줄만 낸다. 이름이 아니라 띄운 start의 프로필로 가른다.
+const BACKGROUND_BLOCKED = new Set(['worker', 'reviewer']);
+const BACKGROUND_REFUSAL = '백그라운드 작업이 도는 중: 끝난 뒤 다시 하거나 --force로 끊어라';
+const BACKGROUND_WARNING = '경고: 백그라운드 작업 표시가 있다 — 다시 켜면 그 작업은 끊긴다';
+
 // 끄기 직전 안전 지점 확인. 모든 restart가 쓴다(--force만 건너뜀). 계정 전환 재시작은 기존 '건너뜀' 코드·문구를 그대로 쓴다.
-function confirmBeforeStop(session, deps, accountRefresh) {
+// deps.beforeStop이 판정에 쓴 화면을 돌려주면 그 화면에서 백그라운드 표시도 본다(다시 읽지 않는다. 계정 전환은 보지 않는다).
+// 돌려주는 값은 끈 뒤 알릴 경고 문구(없으면 null)다.
+function confirmBeforeStop(session, deps, accountRefresh, profile) {
   if (typeof deps.beforeStop !== 'function') fail(`끄기 직전 재확인 장치(deps.beforeStop)가 없어 ${accountRefresh ? '계정 전환 ' : ''}재시작을 하지 않는다`);
-  try { deps.beforeStop(session); }
+  let screen;
+  try { screen = deps.beforeStop(session); }
   catch (error) {
     if (!accountRefresh) fail(`응답 생성 중(또는 최근 사람 입력)이라 끄지 않았다 — 잠시 뒤 다시 하거나, 사람이 확인했으면 --force (확인 결과: ${error?.message ?? error})`);
     const stale = new Error(`건너뜀: 확인 뒤 상태 바뀜(${error?.message ?? error})`);
     stale.code = STATE_CHANGED_CODE;
     throw stale;
   }
+  if (accountRefresh || !hasBackgroundMarker(screen)) return null;
+  if (BACKGROUND_BLOCKED.has(profile)) fail(BACKGROUND_REFUSAL);
+  return BACKGROUND_WARNING;
 }
 
 // 새 세션을 만든 뒤 start 기록이 실패했을 때. 시작 기록 없는 세션은 감시에 잡히지 않고 다음 start를 막으므로 닫는다.
@@ -221,7 +235,8 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   // 3) 여기까지 거절 사유가 없다. 안전 지점 확인(화면 idle + 사람 입력 보호)은 stopForRestart 안에서, 원장 다시 읽기와
   // 세대·PID·소유 검사가 끝난 뒤 floor.stop 바로 앞에서 한다. 위 확인(대화 찾기 등)과 원장 읽기가 오래 걸려 그 사이
   // 응답이 시작되거나 사람이 입력했을 수 있어서다. 모든 restart가 확인하고 --force만 건너뛴다(계정 전환은 --force여도 확인한다).
-  const confirm = accountRefresh || !force ? () => confirmBeforeStop(session, deps, accountRefresh) : null;
+  const confirm = accountRefresh || !force
+    ? () => confirmBeforeStop(session, deps, accountRefresh, start.roleProfile) : null;
   // 이제 끄고 같은 정체로 다시 띄운다.
   const slot = Number.isInteger(flags.accountSlot) ? flags.accountSlot : null;
   const refresh = accountRefresh ? {pending, reasonNote, accountSlot: slot} : null;
@@ -364,7 +379,8 @@ function restartSecretary({home, role, session, floor, force, reason, expectPid,
     // 비서도 같은 안전 지점 확인을 같은 자리(stopForRestart 안, floor.stop 바로 앞)에서 한다 — confirmIdleBeforeStop은
     // 화면 상태 줄(claude·codex 둘 다 읽음)만 보고 실행기에 묶이지 않는다. 거절되면 위에서 만든 체크포인트 파일만 남는다.
     stopForRestart({role, session, floor, entries, deps, generation, forced: force ? open : null, pending: open, reason,
-      confirm: force ? null : () => confirmBeforeStop(session, deps, false), conversation: {conversationSkipped: 'infrastructure'}});
+      confirm: force ? null : () => confirmBeforeStop(session, deps, false, 'secretary'),
+      conversation: {conversationSkipped: 'infrastructure'}});
     return {pending: open, previous: startDigest(start), pinned: planned?.pinned ?? null};
   });
   // 새 start에도 restartOf(·forced)를 남겨 감시 발령·우편·책임이 일반 역할과 같게 이어진다(kadan up 복원 경로는 그대로).

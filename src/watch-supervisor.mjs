@@ -175,6 +175,8 @@ export function assessSupervisorIdle(
   { works = [], cards = [], waits = [], roleWaits = new Set(), decisionReleases = [], peerEntries = entries, ownTurn = null, executionEntries = null, liveRoleSessions = null,
     // 잠든 역할(kadan sleep)의 세션 이름. 화면이 없는 것이 정상이라 "화면 없음" 모름 경보를 내지 않는다(일반 종료는 그대로 낸다).
     sleepingSessions = new Set(),
+    // 세션을 일부러 껐는가(kadan stop). 화면 없음 경보의 사유 글만 바꾼다.
+    stoppedOnPurpose = () => false,
     // 지금 열려 있는 경보 id(withoutNewOnMissed). 없으면 거르지 않는다.
     openAlertIds = null } = {}
 ) {
@@ -284,6 +286,7 @@ export function assessSupervisorIdle(
     new Set(all.filter(e => e.kind === "send" && parents.has(e.role) && e.taskId).map(e => e.taskId)),
     ownTurn,
     sleepingSessions,
+    stoppedOnPurpose,
   ));
   return withoutNewOnMissed(alerts, roleStates, openAlertIds);
 }
@@ -394,8 +397,22 @@ export function idleRegisterHint(alert, ctx = {}) {
   return `상위·kyle의 답을 실제로 기다리는 중일 때만 등록한다: ${sup ? decision : mail}. ${tail}`;
 }
 
+// 일부러 끈 감독이 남긴 본인 차례 일의 수. 이미 모은 항목만 센다(원장을 다시 읽지 않는다). 질문은 우편 ID로 한 번만 세고,
+// 업무(work:)와 미발령 계획은 실행이 아니므로 세지 않는다.
+function leftBehind(cards, role, dutyOf, answers, questions) {
+  const runs = new Set(), asked = new Set();
+  for (const entry of cards) {
+    if (entry.peerRequest) { asked.add(entry.mailId ?? entry.taskId); continue; }
+    if (entry.kind === "send" && dutyOf(entry) === role && !entry.taskId.startsWith("work:")) runs.add(entry.taskId);
+    if (!answers(entry.taskId, role)) continue;
+    const mails = questions(entry.taskId, role);
+    for (const id of mails.length ? mails.map(m => m.mailId) : [entry.taskId]) asked.add(id);
+  }
+  return { runs: runs.size, questions: asked.size };
+}
+
 export function assessHierarchyIdle(entries, states, now, idleMs, parents, excluded = () => false, assignedTaskIds = null, ownTurn = null,
-  sleepingSessions = new Set()) {
+  sleepingSessions = new Set(), stoppedOnPurpose = () => false) {
   const userWaiting = excluded.userWait ?? (() => false), answers = excluded.answers ?? (() => false);
   const questions = excluded.questions ?? (() => []);
   const pending = new Map();
@@ -445,7 +462,8 @@ export function assessHierarchyIdle(entries, states, now, idleMs, parents, exclu
       // 잠든 감독은 본인 차례 일이 남아 있어도 화면이 없는 것이 정상이다(재운 사람이 알고 넘겼다). 깨우면 다시 본다.
       if (sleepingSessions.has(session)) continue;
       alerts.push({ id: `idle:hierarchy:screen:${role}`, kind: "모름", level: "AMBER",
-        role, session, openCards: cards.length, screenError: state?.screenError ?? "화면 없음" });
+        role, session, openCards: cards.length, screenError: state?.screenError ?? "화면 없음",
+        ...(stoppedOnPurpose(session) ? { stoppedLeft: leftBehind(cards, role, dutyOf, answers, questions) } : {}) });
       continue;
     }
     // 하위 담당자가 실제로 진행하면 상위의 조용한 대기는 이상이 아니다. 화면을 못 읽은 하위도 마지막에 센 시간으로 함께 본다.

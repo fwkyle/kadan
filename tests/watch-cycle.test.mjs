@@ -113,7 +113,7 @@ test('순회 계측은 기존 주기 사건에만 기록하며 잠든 시간과 
  const {stages,window,replay,processMemory,...timing}=cycles[0].timing;
  assert.equal(replay.raw.full,0);assert.equal(processMemory.samples,2);
  // 기존 네 구간은 그대로 남고, 나머지(otherMs)는 단계별 합과 같다.
- assert.deepEqual(timing,{totalMs:110,ledgerMs:10,prepareMs:10,screenMs:10,otherMs:80,observedSessions:1,
+ assert.deepEqual(timing,{totalMs:190,ledgerMs:10,prepareMs:10,screenMs:10,otherMs:160,observedSessions:1,
   cpuMs:{user:2.5,system:1.5},record:{count:0,ms:0,maxMs:0},send:{count:0,ms:0,maxMs:0},
   screens:{entries:0,bytes:0,reads:1,hits:0},
   collections:{mail:null,explain:null,
@@ -123,7 +123,11 @@ test('순회 계측은 기존 주기 사건에만 기록하며 잠든 시간과 
   memoryMb:{rss:100,heapUsed:25}});
  assert.deepEqual(Object.keys(stages),['rateLimit','queueResume','assess','ai','alerts','mail','absorb']);
  assert.equal(Object.values(stages).reduce((a,b)=>a+b,0)+10,timing.otherMs); // 마지막 10은 absorb 뒤 종료 측정
- assert.equal(window.cycles,1);assert.deepEqual(window.otherMs,{sum:80,max:80});
+ assert.equal(window.cycles,1);assert.deepEqual(window.otherMs,{sum:160,max:160});
+ // 'ai' 단계의 속 시간은 원장에 덜 쌓이게 5분치 묶음에만 싣고, 모두 더하면 그 단계다(마지막 10은 단계를 닫는 측정).
+ assert.deepEqual(Object.keys(window.aiParts),
+  ['decisions','explain','mailWatch','stops','waits','progress','idle','judge']);
+ assert.equal(Object.values(window.aiParts).reduce((a,part)=>a+part.sum,0)+10,stages.ai);
 });
 
 test('주기 기록 사이의 주기들은 합계·최대로 모으고 기록·전송 시간은 호출 단위 최대를 남긴다',async()=>{

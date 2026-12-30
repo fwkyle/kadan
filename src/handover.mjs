@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { parseHierarchy } from './hierarchy.mjs';
 import { effectiveWorkOwner, openTaskIds } from './handover-state.mjs';
 import {startRoleProfile} from './role-instructions.mjs';
+import { freshSessionCommand } from './fresh-session-command.mjs';
 import { withHierarchyLock } from './hierarchy-lock.mjs';
 import { launchStart } from './role-conversation.mjs';
 import { withRecoveryLock } from './secretary-resume.mjs';
@@ -269,7 +270,8 @@ export class Handover {
         throw new Error(`--existing 후임이 슈퍼감독 자리를 받을 수 없음(프로필 ${successor.roleProfile ?? '없음'}, 이름 ${to}): ` +
           '후임을 kadan adopt <이름> --profile super 로 띄우고, 이름은 …슈퍼감독 또는 …슈퍼감독-숫자 꼴로 한다');
       // 기존 세션 후임의 명령·폴더는 그 세션 자신의 start 값이다. 선임 값이나 옵션으로 덮지 않는다.
-      const command = successor ? successor.cmd : cmd ?? launched.cmd;
+      // 선임 명령을 이어받을 때만 대화 지정을 뗀다(kadan refresh와 같은 함수). 떼지 못하면 여기서 던진다: 아직 아무것도 쓰지 않았다.
+      const command = successor ? successor.cmd : cmd ?? freshSessionCommand(launched.cmd)?.cmd ?? launched.cmd;
       const directory = successor ? successor.cwd : cwd ?? launched.cwd;
       if (!command || typeof command !== 'string') throw new Error('--cmd 필요: 실행 명령을 추측하지 않는다');
       if (!successor && (!directory || !path.isAbsolute(directory) || !fs.statSync(directory).isDirectory()))

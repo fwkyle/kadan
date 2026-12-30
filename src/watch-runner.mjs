@@ -25,6 +25,7 @@ import { OFFLINE_REASONS } from "./watch-ai.mjs";
 import { aiFailureRuns, targetFailureDue, allFailureDue } from "./watch-ai-failures.mjs";
 import { buildWatchScope, buildSupervisorScope } from "./watch-scope.mjs";
 import { SupervisorHealth, observationContext, assessSupervisorLimits } from "./watch-supervisor-health.mjs";
+import { TMUX_DOWN_BASIS, TMUX_DOWN_TEXT, TmuxDown, windowUnread } from "./watch-tmux-down.mjs";
 import { intendedStop, lastLifecycle, startPid } from "./lifecycle-tail.mjs";
 import { recoveryLockPath } from "./secretary-resume.mjs";
 import { sleepingNoticeTick } from "./watch-sleeping-notice.mjs";
@@ -407,6 +408,8 @@ export async function runWatch({
   let decisionSkips = 0, decisionSkipInfo = {};
   // 세션 목록을 못 읽은 연속 순회 수와 첫 실패 이유. 원장·카드를 못 읽어 목록을 보지 않은 순회에는 그대로 둔다.
   let sessionFailures = 0, sessionFailureWhy = "";
+  // 목록과 받는 창 확인이 함께 실패한 시간(watch-tmux-down.mjs). 10분이면 사용자에게 장애당 한 번 알린다.
+  const tmuxDown = new TmuxDown();
   // 감시 AI가 인터넷 없음으로 실패한 연속 횟수(호출 대상별). 깨어 있는 동안 3번 이어질 때만 알린다(잠긴 규칙 3, 2026-10-07).
   const offlineFailures = new Map();
   const progressWatch = new ProgressWatch();
@@ -515,6 +518,7 @@ export async function runWatch({
       }
       if (activeAlerts.some(a => a.id === "sessions:unreadable")) {
         sessionFailures = Math.max(sessionFailures, SESSIONS_UNREADABLE_CYCLES);
+        tmuxDown.told = seeded.toldUser.has("sessions:unreadable");
       }
       for (const a of activeAlerts) {
         if (a.held) {
@@ -1027,6 +1031,10 @@ export async function runWatch({
         );
     queuedStates = queuedAssessment.states;
     lap('assess');
+    // 'ai' 구간의 속 시간: 주기에서 가장 큰 구간인데 여러 일이 들어 있어 어느 것이 큰지 기록만으로 알 수 없었다.
+    // 원장에 덜 쌓이게 5분치 합계·최대(window)에만 싣는다. 합계(sum)를 모두 더하면 stages.ai의 합계다(최대는 아니다).
+    const aiParts={};let partAt=lapAt;
+    const part=name=>{const at=measure();aiParts[name]=at-partAt;partAt=at;};
     // 설명 AI는 대기열에 넣기까지만 이 순회에서 하고, AI 호출은 뒤에서 따로 돈다. 실패해도 감시를 멈추지 않는다.
     // 결정 목록은 순회마다 한 번만 읽는다. 설명 AI·답 대기 계산·감시AI 입력이 같은 결과를 쓴다. 못 읽으면 null(없음 []과 구분).
     let decisionsNow = null;
@@ -1057,10 +1065,12 @@ export async function runWatch({
     };
     const proceedable = [];
     const decisionReleases = []; // 답 대기에서 풀린 결정의 업무 키와 풀린 시각: 놀고 있음이 그 시각부터 멈춤을 센다
+    part('decisions');
     if (explain && !observationError && cards) {
       try { if (decisionsNow === null) throw new Error('결정 목록 읽기 실패'); explain.tick({cards, entries, readEntries, decisions: decisionsNow, liveSessions: roles.liveSessions, now: cycleAt}); }
       catch (error) { print(`[watch] 설명 AI 점검 실패: ${error.message}`); }
     }
+    part('explain');
 
     // 미확인 우편 감시(알림 전달 시도와 입력 보호 보류 관측)는 멈춤 판정과 모든 경보 전달보다 앞서 한 번 돈다.
     // 늦게 돌면 처음 보류되는 주기에 isHeld가 비어 있어 감독에게 헛멈춤이 간다(검수 3라운드). 우편 보류 정책·유예 값은 그대로다.
@@ -1078,6 +1088,7 @@ export async function runWatch({
         catch (storeError) { print(`[watch] 우편 감시 실패 기록 오류: ${storeError.message}`); }
       }
     }
+    part('mailWatch');
     // 잠든 역할 앞으로 답을 기다리는 질문이 새로 있으면 사용자에게 한 번 알린다. 역할에게 무엇을 넣는 일이 아니라서
     // 자동 행동 보류(정기 대조) 중에도 낸다. 이미 읽은 원장 배열만 본다(원장이 10배면 그 배열을 한 번 훑는 일이 10배).
     // 잠든 역할은 이 주기에 한 번만 가린다: 아래 알림과 감독 놀고 있음 판정(화면 없음 경보 거름)이 같이 쓴다.
@@ -1088,7 +1099,7 @@ export async function runWatch({
       try { sleepingNoticeTick({entries: mailEntries, state: sleepScan, notify: sleepingNotify, record, print}); }
       catch (error) { print(`[watch] 잠든 역할 질문 알림 실패: ${error.message}`); }
     }
-    // 계측 단계 이름·순서와 측정 호출 횟수는 그대로 둔다(시험이 고정). 앞당긴 우편 감시 시간은 다음 칸('ai')에 잡힌다.
+    // 계측 단계 이름·순서와 측정 호출 횟수는 시험이 고정한다. 앞당긴 우편 감시 시간은 'ai' 단계의 mailWatch 칸에 잡힌다.
     // 순서: 죽음 → 끊김·한도 → 완료후보 → 멈춤(상태 줄, AI 없음) → 정체. 앞 단계가 걸린 세션과 재개·큐 배너 처리 중인 세션은 멈춤에서 뺀다.
     // 알림이 밀리는 창(입력 보호·복사 모드 등 holdCode 무엇이든)도 정당한 대기라 멈춤에서 뺀다.
     const heldSessions=new Set([...workerObservations].filter(([,seen])=>holdTracker?.isHeld(seen.role)).map(([session])=>session));
@@ -1148,6 +1159,7 @@ export async function runWatch({
       queuedAI.set(candidate.role,{key,candidate,
         responsibility:watchResponsibility(candidate.role,cards??[],entries,parents,candidate.source,works)});
     };
+    part('stops');
     // 답을 기다리는 일(2026-10-05 [kyle]): 사용자 결정을 기다리는 카드는 모두에게, 감독이 상위에게 물은 질문 우편(답 대기)이
     // 걸린 카드·워크는 묻는 쪽에게 할 일이 아니다. 답할 쪽에게는 그대로 할 일이다. 감독을 통째로 빼지 않는다 — 다른 일은 그대로 판정한다.
     // 목록을 못 읽으면 아무것도 빼지 않는다(판정을 숨기지 않는다).
@@ -1245,6 +1257,7 @@ export async function runWatch({
     const supervisorWaitSessions = settledSessions(supervisorWaits);
     const answerWaitSessions = settledSessions(e => supervisorWaits(e) || workerAsks(e));
     stallAlerts = stallAlerts.filter(a => !(a.id.startsWith('stall:') && answerWaitSessions.has(a.session)));
+    part('waits');
     const identityNow=taskIdentity(cards??[]);
     let waitingKeys=new Set();
     if(cards&&!observationError){
@@ -1269,6 +1282,7 @@ export async function runWatch({
         enabled:Boolean(judgeCmd),blockedSessions:new Set([...stallAlerts.map(a=>a.session),...backgroundHeld,...choice.handled]),waiting:waitingKeys});
       if(progress) invokeAI(progress);
     }
+    part('progress');
     // 놀고 있음 계산을 감독 정기 확인보다 먼저 한다: 같은 순회의 본인 차례(ownTurn)를 정기 확인이 그대로 재사용한다(원장을 다시 읽지 않는다).
     const ownTurn=new Set();
     // 카드·세션 목록을 못 읽은 순회에는 부르지 않는다: 범위가 없어 원장 전체를 읽고 결과는 버리게 된다(원장이 10배면 그 읽기도 10배).
@@ -1281,8 +1295,11 @@ export async function runWatch({
       parents,
       { works, cards: cards ?? [], waits, roleWaits, decisionReleases, peerEntries: observationError ? [] : mailEntries, ownTurn,
         executionEntries: observationError || !cards ? null : entries, liveRoleSessions: observationError ? null : roles.liveSessions,
-        sleepingSessions, openAlertIds }
+        sleepingSessions, openAlertIds,
+        // 살아 있는 세션(다른 PID 포함)은 끈 것이 아니다. 이 경보가 날 때만 부르고, 접어 둔 마지막 수명 기록을 본다.
+        stoppedOnPurpose: session => roles.observations.get(session)?.alive !== true && intendedStop(entries, session) }
     );
+    part('idle');
     const supervisorCheck=supervisorScope&&!observationError
       ? supervisorHealth.select({scope:supervisorScope,observations:roles.observations,entries,mailEntries,cards,now:cycleAt,enabled:Boolean(judgeCmd),
           // 원장·카드를 못 읽었으면 본인 차례를 모르는 것이라 거르지 않는다.
@@ -1352,7 +1369,7 @@ export async function runWatch({
       });
       break;
     }
-    lap('ai');
+    part('judge');lap('ai');
     const roleAlerts=judgeCmd?stallAlerts.filter(a=>!a.id.startsWith('stall:')):stallAlerts;
     const stallSessions=new Set(stallAlerts.filter(a=>a.id.startsWith('stall:')).map(a=>a.session));
     // 한도 경보의 새로고침(ocx-refresh.mjs). 호출 여부는 경보를 보낼지와 따로 판단한다.
@@ -1822,6 +1839,30 @@ export async function runWatch({
       if (observationError) continue;
       sendIdleNudge(alert, true);
     }
+    // tmux 전체 실패: 역할 창으로는 알릴 길이 없으므로 사용자에게 직접 알린다. 창 확인은 목록을 못 읽은 순회에만, 순회당 한 번이다.
+    // 보류된 경보가 있는지에 기대지 않는다: 정말 통째로 죽으면 첫 전송은 보류가 아니라 '세션 없음'으로 끝나 다시 시도되지 않는다.
+    // 원장·카드를 못 읽어 목록을 보지 않은 순회는 모름이라 세지도 지우지도 않는다. 원래 경보의 보류·닫힘은 건드리지 않는다.
+    if (floor.name === "tmux" && !ledgerError && !cardError) {
+      if (!sessionError || !windowUnread(holdNow(superRole))) {
+        // 3순회가 되기 전에 알린 장애(순회 간격이 길 때)는 열린 경보가 없어 위 해소 순회가 못 닫는다. 목록이 읽히면 여기서 닫는다.
+        if (!sessionError && tmuxDown.told && !activeAlerts.some(a => a.id === "sessions:unreadable")) {
+          deliverResolution({alert: {id: "sessions:unreadable", kind: "모름", level: "AMBER"},
+            recipients: alertRecipients, cycleAt, sendAlert, print, record});
+        }
+        tmuxDown.reset();
+      } else if (tmuxDown.failed(cycleAt - lastCycleAt, slept)) {
+        const failure = notifyUser(TMUX_DOWN_TEXT, spawn, {...notifyHome, kind: "alert", ring: true, alertKind: "모름", level: "AMBER",
+          copyOnlyIfSent: true, key: `alert:sessions:unreadable:${TMUX_DOWN_BASIS}:${cycleAt}`}).error;
+        print(`[감시sh ${clockTime(cycleAt)}] ${TMUX_DOWN_TEXT} → ${USER_RECIPIENT}${failure ? ` 전달 실패(${failure})` : ""}`);
+        // 못 나갔으면 다음 순회에 다시 보낸다. 나갔으면 기존 경보 줄 하나로 남겨 감시기를 다시 켜도 또 알리지 않는다.
+        // 이 줄은 원래 경보의 보류 기록을 덮지 않는다(seedAlertState).
+        if (!failure) {
+          tmuxDown.told = true;
+          recordAlert(record, {id: "sessions:unreadable", kind: "모름", level: "AMBER",
+            route: {recipient: USER_RECIPIENT, basis: TMUX_DOWN_BASIS}}, USER_RECIPIENT, true);
+        }
+      }
+    }
     for (const id of heldReasons.keys()) if (!pendingAlerts.has(id) && !pendingNudges.has(id)) heldReasons.delete(id);
     lap('alerts');
     if (mailWatch && !observationError) {
@@ -1853,7 +1894,8 @@ export async function runWatch({
       prepareMs: preparedAt - ledgerReadAt,
       screenMs: observedAt - preparedAt,
       otherMs: finished - observedAt,
-      stages: roundAll(stages), cpuMs: roundAll({user: cpu.user / 1000, system: cpu.system / 1000}),
+      stages: roundAll(stages), aiParts: roundAll(aiParts),
+      cpuMs: roundAll({user: cpu.user / 1000, system: cpu.system / 1000}),
       ...(reads ? {reads: reads.stats()} : {}), record: io.record.stats(), send: io.send.stats(),
     };
     timingWindow=accumulateTiming(timingWindow,sample);

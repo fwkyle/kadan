@@ -67,3 +67,55 @@ test('우편함과 업무 상태 메시지를 불러와도 바닥 모듈은 읽�
   // 우편함 쪽 모듈(watch-role-state·handover 등)이 잠금·지문을 가져다 쓰는 파일이다. 여기가 바닥을 부르면 위 경계가 다시 뚫린다.
   assert.equal(loaded('secretary-resume.mjs').includes('floor.mjs'), false, 'secretary-resume.mjs가 바닥을 불러온다');
 });
+
+// 명령은 시간당 수백 번 시작한다. 쓰지 않는 준비를 시작할 때 하면 모든 명령이 늦어진다(네 가지에 약 25ms, KDN-TODO-1127).
+// 명령보다 먼저 읽혀 띄운 프로세스와 만든 날짜·글자 도구를 모으고, 끝날 때 실린 내장 모듈과 함께 stderr 마지막 줄에 적는다.
+const PROBE = `data:text/javascript,${encodeURIComponent(`
+  import fs from 'node:fs';
+  import cp from 'node:child_process';
+  import {syncBuiltinESMExports} from 'node:module';
+  const made = [], spawnSync = cp.spawnSync;
+  cp.spawnSync = (file, ...rest) => { made.push(file); return spawnSync(file, ...rest); };
+  syncBuiltinESMExports();
+  for (const name of ['Segmenter', 'DateTimeFormat']) {
+    const construct = (target, args) => { made.push(name); return new target(...args); };
+    Intl[name] = new Proxy(Intl[name], {construct});
+  }
+  process.on('exit', () => {
+    const builtins = ['child_process', 'http', 'internal/deps/undici/undici']
+      .filter(name => process.moduleLoadList.includes('NativeModule ' + name));
+    fs.writeSync(2, JSON.stringify({made: made.sort(), builtins}));
+  });
+`)}`;
+const probed = args => {
+  const child = spawnSync(process.execPath, ['--import', PROBE, ...args],
+    {encoding: 'utf8', cwd: KADAN_HOME, env, timeout: 60_000});
+  assert.equal(child.status, 0, child.stderr);
+  return JSON.parse(child.stderr.split('\n').at(-1));
+};
+
+test('명령을 시작하기만 해서는 웹 서버 모듈을 싣거나 tmux 위치를 찾거나 날짜·글자 도구를 만들지 않는다', () => {
+  // child_process는 늘 실린다. 목록의 이름 꼴이 바뀌어 http를 못 알아보게 되면 여기서 함께 걸린다.
+  assert.deepEqual(probed([path.join(src, 'cli.mjs'), 'help']), {made: [], builtins: ['child_process']});
+});
+
+test('그 준비는 처음 쓸 때 하고, 두 번 써도 한 번만 한다', () => {
+  const at = file => JSON.stringify(pathToFileURL(path.join(src, file)).href);
+  const script = `
+    import {cleanWindowMessage} from ${at('cli-start-support.mjs')};
+    import {openWindow} from ${at('floor-tmux.mjs')};
+    import {decisionContent} from ${at('decision-wall.mjs')};
+    import {workDashboardModel} from ${at('work-dashboard.mjs')};
+    import {createWallServer} from ${at('wall.mjs')};
+    const orca = {choice: {kind: 'orca'}, spawnFn: () => ({status: 1}), warn() {}};
+    const work = {key: 'r/w', owner: '감독', status: 'open', at: '2026-12-29T00:00:00Z', executions: []};
+    for (let i = 0; i < 2; i++) {
+      cleanWindowMessage('가'.repeat(201));
+      openWindow('kadan-시험', 'darwin', orca);
+      decisionContent({question: '질문?', reason: '이유'});
+      workDashboardModel([work], null, []);
+      createWallServer(() => ({}));
+    }`;
+  assert.deepEqual(probed(['--input-type=module', '-e', script]),
+    {made: ['DateTimeFormat', 'Segmenter', 'Segmenter', 'which'], builtins: ['child_process', 'http']});
+});

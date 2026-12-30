@@ -165,7 +165,7 @@ test('F28: 어려운 일 자리가 비어 작업자 값으로 내려가도, 어�
   settings.blocked = [{model: 'claude-t-sonnet', roles: ['worker-hard'], reason: '어려운 일 금지'}];
   const r = rig('hardempty', settings);
   try {
-    r.refused(r.start('e-h', '--profile', 'worker', '--difficulty', 'hard'), 'e-h', /정책으로 막은 모델: claude-t-sonnet — 어려운 일 금지 \(worker-hard 설정값\)\. kadan runners set worker-hard로/);
+    r.refused(r.start('e-h', '--profile', 'worker', '--difficulty', 'hard'), 'e-h', /정책으로 막은 모델: claude-t-sonnet — 어려운 일 금지 \(worker-hard 설정값\)\. kadan runners set worker-hard --runner <실행기> --model <모델> \[--effort <강도>\] --revision N --reason <이유>로 설정값을/);
     r.ok(r.start('e-w', '--profile', 'worker'), '보통 작업자는 그대로');
   } finally { r.cleanup(); }
 });
@@ -219,6 +219,82 @@ test('cd5d01e3-1: 거절 문구의 unblock 명령은 필수 옵션과 막은 역
   }
 });
 
+// 거절 문구에서 명령을 그대로 떼어 내 자리 표식(<…>·N)만 실제 값으로 바꾸고, 셸처럼 따옴표를 벗겨 친다.
+// [--effort <강도>]는 고른 실행기의 틀이 강도를 받으면 괄호만 벗기고, 안 받으면 뺀다.
+const printed = (text, action) => text.match(new RegExp(`kadan runners ${action} .*?--reason <이유>`))?.[0]
+  ?? assert.fail(`안내에 필수 옵션까지 적힌 runners ${action}가 없다: ${text}`);
+function typeAs(r, command, {runner, model, effort} = {}) {
+  const filled = command.replace(/^kadan /, '').replace(' [--effort <강도>]', effort ? ` --effort ${effort}` : '')
+    .replace('<실행기:모델[:강도],…>', [runner, model, effort].filter(Boolean).join(':'))
+    .replace('<실행기>', runner).replace('<모델>', model).replace('--revision N', `--revision ${revisionOf(r.home)}`).replace('<이유>', '시험');
+  assert.doesNotMatch(filled, /[<>[\]…]/, `남은 자리 표식: ${filled}`);
+  return r.run(...[...filled.matchAll(/'([^']*)'|(\S+)/g)].map(([, quoted, word]) => quoted ?? word));
+}
+
+test('TODO-947: 거절 문구의 set·fallback·unblock 명령은 자리 표식만 채워 그대로 치면 저장되고, 그 뒤 시작된다', {skip: !hasTmux}, () => {
+  const W = ['--profile', 'worker'], HARD = [...W, '--difficulty', 'hard'], FB = ['--fallback', '1', '--reason', '시험'];
+  const fable = c('claude', 'claude-t-fable', 'high'), agy = c('agy', 'gem-t-high');
+  const machine = settings => {
+    settings.machine = {roles: {super: settings.presets.B.roles.super}, fallback: {super: [c('claude', 'claude-t-opus', 'high')]}};
+    delete settings.presets.B.roles.super;
+  };
+  const table = [
+    // [이름, 시작 옵션, 명령, 적을 값, 설정 바꾸기]
+    ['p-set', W, 'set', fable],
+    ['p-agy', ['--profile', 'conductor'], 'set', agy],
+    ['p-hard', HARD, 'set', fable],
+    ['p-preset', [...W, '--preset', 'P'], 'set', fable, s => { s.blocked = [{model: 'gpt-t-astra', reason: '막음'}]; }],
+    ['p-슈퍼감독', ['--profile', 'super'], 'set', fable, machine],
+    ['p-fb', [...W, ...FB], 'fallback', fable],
+    ['p-fbagy', ['--profile', 'reviewer', ...FB], 'fallback', c('codex', 'gpt-t-astra', 'high')],
+    ['p-fbhard', [...HARD, ...FB], 'fallback', fable],
+    ['f-슈퍼감독', ['--profile', 'super', ...FB], 'fallback', fable, machine],
+    ['p-un', W, 'unblock'],
+    ['p-unfb', [...HARD, ...FB], 'unblock'],
+  ];
+  for (const [role, args, action, value, edit] of table) {
+    const settings = blockedSettings();
+    edit?.(settings);
+    const r = rig('printed', settings);
+    try {
+      const no = r.start(role, ...args);
+      r.refused(no, role, /정책으로 막은 모델/);
+      const command = printed(no.stderr, action);
+      r.ok(typeAs(r, command, value), `${role}: ${command}`);
+      r.ok(r.start(role, ...args), `${role}: ${action} 뒤 시작`);
+    } finally { r.cleanup(); }
+  }
+});
+
+test('TODO-947: 같은 모델의 차단 항목이 둘 이상이면 이 자리에 걸리는 역할을 합쳐 적고, 그대로 치면 풀린다', {skip: !hasTmux}, () => {
+  const b = roles => ({model: 'claude-t-sonnet', ...(roles ? {roles} : {}), reason: `막음 ${roles ?? '전체'}`});
+  const table = [
+    // [이름, 차단 항목들(손편집), 어려운 일인가, 문구에 적힐 역할, 풀린 뒤에도 남는 차단]
+    ['d-two', [b(['worker']), b(['worker-hard'])], true, ' --roles worker,worker-hard'],
+    ['d-order', [b(['worker-hard', 'reviewer']), b(['conductor', 'worker'])], true, ' --roles worker-hard,worker', 'reviewer'],
+    ['d-dup', [b(['worker', 'worker-hard']), b(['worker']), b(['worker', 'worker'])], true, ' --roles worker,worker-hard'],
+    ['d-worker', [b(['reviewer']), b(['worker', 'worker-hard'])], false, ' --roles worker', 'reviewer'],
+    ['d-mixed', [b(['worker']), b()], false, ''],
+    ['d-mixed2', [b(), b(['worker-hard'])], true, ''],
+  ];
+  for (const [role, blocked, hard, option, left] of table) {
+    const settings = asSettings();
+    settings.presets.B.roles['worker-hard'] = c('claude', 'claude-t-sonnet', 'high');
+    settings.blocked = blocked;
+    const r = rig('dup', settings);
+    try {
+      const args = ['--profile', 'worker', ...(hard ? ['--difficulty', 'hard'] : [])];
+      const no = r.start(role, ...args);
+      r.refused(no, role, /정책으로 막은 모델/);
+      const command = printed(no.stderr, 'unblock');
+      assert.equal(command, `kadan runners unblock claude-t-sonnet${option} --revision N --reason <이유>`, role);
+      r.ok(typeAs(r, command), command);
+      if (left) assert.ok(findBlocked(readSettings(r.home), left, 'claude-t-sonnet'), `${role}: ${left} 차단은 남는다`);
+      r.ok(r.start(role, ...args), `${role}: 푼 뒤`);
+    } finally { r.cleanup(); }
+  }
+});
+
 test('b7f18453-1: 비교 모드에서 막은 모델이면 예약(compare-pick)을 남기지 않고, 비교 모드에서 할 수 있는 일을 알려 준다', {skip: !hasTmux}, () => {
   const settings = asSettings();
   settings.presets.C1 = structuredClone(settings.presets.B);
@@ -232,14 +308,14 @@ test('b7f18453-1: 비교 모드에서 막은 모델이면 예약(compare-pick)�
       const no = r.start('m-h', ...HARD);
       r.refused(no, 'm-h', /정책으로 막은 모델: claude-t-sonnet — 어려운 일 금지/);
       const line = no.stderr.split('\n').find(text => text.includes('정책으로 막은 모델'));
-      for (const part of [`${OFF}로 비교 모드를 끈 뒤 kadan runners set worker-hard --preset C1로 설정값을 바꾸거나`,
+      for (const part of [`${OFF}로 비교 모드를 끈 뒤 kadan runners set worker-hard --preset C1 --runner <실행기> --model <모델> [--effort <강도>] --revision N --reason <이유>로 설정값을 바꾸거나`,
         'kadan runners unblock claude-t-sonnet --roles worker-hard --revision N --reason <이유>', '--difficulty hard 없이 --as'])
         assert.ok(line.includes(part), `한 줄에 ${part} — ${line}`);
       assert.doesNotMatch(no.stderr, HARD_NOTICE);
       assert.equal(picksOf(r.home), 0, '거절은 예약을 남기지 않는다');
     }
     // 비교 중인 프리셋의 다른 자리도 바꿀 수 없으므로 같은 안내다.
-    r.refused(r.start('m-c', '--profile', 'conductor'), 'm-c', /compare off .*끈 뒤 kadan runners set conductor로/);
+    r.refused(r.start('m-c', '--profile', 'conductor'), 'm-c', /compare off .*끈 뒤 kadan runners set conductor --runner /);
     // 막지 않은 보통 작업자는 예전처럼 예약 하나를 만들고 뜬다.
     r.ok(r.start('m-w', '--profile', 'worker'), '보통 작업자');
     assert.equal(picksOf(r.home), 1);

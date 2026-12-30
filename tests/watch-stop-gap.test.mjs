@@ -13,6 +13,8 @@ import {Handover} from '../src/handover.mjs';
 import {recoveryLockPath} from '../src/secretary-resume.mjs';
 import {launchStart, startDigest} from '../src/lifecycle-tail.mjs';
 import {currentUsageLimit} from '../src/watch-stop-phrases.mjs';
+import {assessHierarchyIdle} from '../src/watch-supervisor.mjs';
+import {formatAlertBody} from '../src/watch-alert-body.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {readReviveState} from '../src/revive.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
@@ -365,6 +367,51 @@ test('늦게 끝난 끄기는 업무 owner인 감독에게도 조용하고, 두 
   assert.deepEqual(kinds(plain), [`idle:hierarchy:screen:${BOSS} 모름`]);
   const out = await watch(BOSS, upTo(BOSS, late(moments), moments.끝), {leaf: true});
   assert.deepEqual([kinds(out), out.sent.length, out.popups], [kinds(plain), 1, 0]);
+  // KDN-TODO-1105: 일부러 끈 것이므로 화면 고장이 아니라 남긴 일을 적는다. 횟수·id·받는 사람은 그대로다.
+  for (const [name, run] of [['틈 없음', plain], ['늦게 끝남', out]]) {
+    assert.equal(run.sent.length, 1, name);
+    assert.match(run.sent[0], new RegExp(`분 ${TOP} .*상태 확인 필요 ${sessionOf(BOSS)} `
+      + String.raw`\(맡은 일을 남기고 꺼짐: 실행 1건 · 답할 질문 1건\)$`, 'u'), name);
+  }
+});
+// 일부러 끈 것이 확인되지 않으면 예전 글 그대로다. 근거는 그 세션의 마지막 수명 기록이다.
+test('일부러 끈 감독만 새 사유를 쓴다: 갑작스러운 죽음·재시작 실패·읽기 실패는 그대로, 잠재움은 조용하다', async () => {
+  const idle = `idle:hierarchy:screen:${BOSS} 모름`, screen = out => out.sent.filter(line => line.includes('상태 확인 필요'));
+  const none = out => assert.ok(!out.sent.some(line => line.includes('맡은 일을 남기고 꺼짐')), out.sent.join(' / '));
+  const stop = extra => ({...gone, entries: [...base(), {kind: 'stop', role: BOSS, session: sessionOf(BOSS), by: TOP, t: stamp(AT), ...extra}]});
+  for (const [name, state] of [['갑작스러운 죽음', gone], ['restart: true stop 뒤 못 돌아옴', stop({restart: true})]]) {
+    const out = await watch(BOSS, upTo(BOSS, state), {leaf: true});
+    assert.ok(out.alerts.some(line => line.endsWith(' 죽음')), `${name}: ${out.alerts.join(' / ')}`);
+    none(out);
+  }
+  const unread = await watch(BOSS, upTo(BOSS, {...live(BOSS), screen: new Error('화면 읽기 실패(시험)')}), {leaf: true});
+  none(unread);
+  assert.ok(screen(unread).length > 0, `읽기 실패는 여전히 알린다: ${unread.sent.join(' / ')}`);
+  for (const line of screen(unread)) assert.match(line, /화면 읽기 실패/u);
+  const slept = await watch(BOSS, upTo(BOSS, stop({sleep: true})), {leaf: true});
+  assert.ok(!slept.alerts.some(line => line.includes(idle)), slept.alerts.join(' / '));
+  none(slept);
+});
+test('화면 확인 경보의 글: 남은 건수는 0이 아닌 쪽만 적고, 일부러 끈 것이 아니면 예전 글이다', () => {
+  const parents = new Map([['x', 'top'], ['top', '@user']]), send = {kind: 'send', role: 'x', t: stamp(0)};
+  const body = (entries, {state, stopped = true} = {}) => {
+    const excluded = Object.assign(() => false, {answers: () => false, questions: () => [], userWait: () => false});
+    const alerts = assessHierarchyIdle(entries, new Map(state ? [['kadan-x', state]] : []), T0, MIN, parents, excluded, null, null,
+      new Set(), () => stopped);
+    assert.deepEqual(alerts.map(a => [a.id, a.kind, a.session]), [['idle:hierarchy:screen:x', '모름', 'kadan-x']]);
+    return formatAlertBody(alerts[0]);
+  };
+  const run = id => ({...send, taskId: id}), ask = id => ({...send, taskId: `mail:${id}`, peerRequest: true, mailId: id, asker: 'top'});
+  const left = tail => `상태 확인 필요 kadan-x (맡은 일을 남기고 꺼짐${tail})`;
+  // peerRequest가 있어야 하위 없는 역할도 감독으로 친다. 실행만 남은 경우는 하위가 있는 감독으로 본다.
+  parents.set('y', 'x');
+  assert.equal(body([run('a'), run('b')]), left(': 실행 2건'));
+  assert.equal(body([ask('q')]), left(': 답할 질문 1건'));
+  assert.equal(body([run('a'), ask('q'), ask('r')]), left(': 실행 1건 · 답할 질문 2건'));
+  assert.equal(body([run('work:qa/w')]), left(''), '업무만 남으면 실행이라고 세지 않는다');
+  assert.equal(body([run('a')], {stopped: false}), '상태 확인 필요 kadan-x (화면 읽기 실패: 화면 없음)');
+  assert.equal(body([run('a')], {stopped: false, state: {alive: true, digest: null, screenError: '읽기 오류'}}),
+    '상태 확인 필요 kadan-x (화면 읽기 실패: 읽기 오류)');
 });
 test('다시 읽은 원장의 마지막이 멈춤이어도 살아 있는 다른 PID는 가리지 않고 바로 모름이다', async () => {
   opensAt(await watch(BOSS, upTo(BOSS, {...late(stopMoments(BOSS)), pid: '999'})), AT, '모름', 'PID 다름');

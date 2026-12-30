@@ -14,7 +14,7 @@ import {CardStore} from '../src/card-store.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {taskIdentity} from '../src/task-identity.mjs';
 import {
-  operationsFlowSummaries, operationsFlowDetail, operationsFlowIndex, watchCallCounts, ambiguousTaskIds,
+  operationsFlowSummaries, operationsFlowDetail, operationsFlowIndex, watchCallCounts, ambiguousTaskIds, decisionLinks,
 } from '../src/operations-flow.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {
@@ -33,6 +33,9 @@ const oracleLinkedWatchCalls = (context, identity, keys) =>
 const oracleAmbiguous = (records, identity, card) =>
   records?.events.some(e => identity.resolve(e.taskId, e.executionKey).state === 'ambiguous' && e.taskId === card.id)
     ?? false;
+// 결정 고르기의 바꾸기 전 식(43ed75a의 followupFor).
+const oracleDecisions = (decisions, work) =>
+  decisions.filter(d => d.work === work.key || work.executions.some(c => c.key === d.card));
 // ── 바꾼 뒤 식(목록 경로가 쓰는 조회). 색인은 src의 내보낸 함수로 만든다.
 const indexedLinkedWatchCalls = (counts, keys) => [...keys].reduce((n, key) => n + (counts.get(key) ?? 0), 0);
 
@@ -161,6 +164,41 @@ test('K1 무작위 대조: 카드·사건·실행 묶음을 바꿔 가며 두 �
   // 빈 증명이 아닌지: 참인 모호 판정, 0이 아닌 감시 호출 수, 못 푼 감시 호출이 모두 여러 번 나왔다.
   assert.ok(trueSeen > 20 && linkedSeen > 20 && unresolvedSeen > 20,
     `참 ${trueSeen} · 연결 ${linkedSeen} · 못 풂 ${unresolvedSeen}`);
+});
+
+test('결정 고르기: 한 번 묶은 표가 업무마다 전체를 거르던 식과 결정·순서까지 같다(씨앗 3개 × 60단계)', () => {
+  let many = 0, both = 0;
+  for (const seed of [5, 2026, 90210]) {
+    const rand = rng(seed), pick = list => list[Math.floor(rand() * list.length)];
+    // 업무와 카드가 같은 주소를 쓰는 경우(앞/겹침)도 넣는다. 업무 없는 채팅 결정은 work가 빈 글자고 card가 없다.
+    const workKeys = ['앞/업무-1', '앞/업무-2', '뒤/업무-3', '앞/겹침'];
+    const cardKeys = ['앞/X-1', '뒤/X-1', '가나/한글-3', '앞/겹침'];
+    for (let step = 0; step < 60; step++) {
+      const decisions = Array.from({length: Math.floor(rand() * 14)}, (_, id) => ({id, status: 'open',
+        ...(rand() < 0.7 ? {work: pick([...workKeys, ''])} : {}),
+        ...(rand() < 0.7 ? {card: pick([...cardKeys, null])} : {})}));
+      const linked = decisionLinks(decisions);
+      for (const key of workKeys) {
+        const work = {key, executions: cardKeys.filter(() => rand() < 0.5).map(k => ({key: k}))};
+        const want = oracleDecisions(decisions, work);
+        assert.deepEqual(linked(work).map(d => d.id), want.map(d => d.id), `씨앗 ${seed} 단계 ${step} ${key}`);
+        if (want.length > 1) many++;
+        if (want.some(d => d.work === key && work.executions.some(c => c.key === d.card))) both++;
+      }
+    }
+  }
+  assert.ok(many > 20 && both > 20, `둘 이상 ${many} · 업무와 카드가 함께 맞음 ${both}`);
+});
+
+test('결정 고르기: 목록은 결정의 주소를 업무 수만큼 되풀이해 읽지 않는다', () => {
+  const f = flowHome();
+  for (const n of [1, 2, 3, 4, 5]) f.make(`앞/업무-${n}`, `업무 ${n}`, ['실행 하나', '실행 둘']);
+  const works = f.works.list();
+  let reads = 0;
+  const decisions = Array.from({length: 200}, (_, id) => ({id, status: 'cancelled',
+    get work() {reads++;return '뒤/다른업무';}, get card() {reads++;return '뒤/다른카드';}}));
+  assert.equal(operationsFlowSummaries(f.home, works, {decisions}).size, 5);
+  assert.equal(reads, 400, '결정마다 업무 주소와 카드 주소를 한 번씩만 읽는다');
 });
 
 // ── 실제 저장소를 거친 대조: 목록(색인 경로)과 상세(색인 없는 예전 식 경로)가 같은 후속 판정을 낸다.
