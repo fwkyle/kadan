@@ -632,3 +632,12 @@ test('11240458-3: 활성 프리셋의 1순위가 비어도 대체 후보 세션�
  assert.deepEqual(verdict(blockOf(FB.model),{launchSource:'settings'},sameFamily),skipped);
  assert.deepEqual(verdict(blockOf(FB.model),{},sameFamily),skipped,'출처 기록이 없는 옛 세션');
 });
+test('11240458-3: 어려운 일 세션은 견준 자리로 막은 모델을 본다(자리가 비면 작업자 자리)',()=>{
+ const verdict=(roles,blocked)=>{const doc=guardSettings({blocked});Object.assign(doc.presets.B.roles,roles);
+  return codes(quickGuard({cmd:cmdOf(FB),difficulty:'hard',launchSource:'fallback'},{settings:doc}));};
+ const filled={'worker-hard':FB},empty={worker:FB};
+ assert.deepEqual(verdict(filled,[]),['pass',undefined]);
+ for(const slot of ['worker-hard','worker'])assert.deepEqual(verdict(filled,blockOf(FB.model,[slot])),['reject','blocked-model'],slot);
+ assert.deepEqual(verdict(empty,blockOf(FB.model,['worker-hard'])),['pass',undefined],'빈 자리의 차단은 작업자 값에 걸지 않는다');
+ assert.deepEqual(verdict(empty,blockOf(FB.model,['worker'])),['reject','blocked-model']);
+});

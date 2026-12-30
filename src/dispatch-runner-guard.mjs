@@ -186,7 +186,7 @@ export function inspectDispatchRunnerGuard({ home, role, session, profile, phase
   // 처음부터 1순위 설정값으로 뜬 보통 세션은 보지 않는다.
   const fromFallback = identity.launch?.launchSource === "fallback" || Number.isInteger(identity.launch?.fallbackIndex);
   const recheckLaunched = () => fromFallback || (target === "reviewer" && identity.launch?.reviewFor?.role)
-    ? recheck(hardSession ? HARD_ROLE : PROFILE_ROLES[target]) : null;
+    ? recheck(slotName === "어려운 일 작업자 자리" ? HARD_ROLE : PROFILE_ROLES[target]) : null;
   if (!expected) {
     // 고정 프리셋의 검수자 값이 비었으면: 그 프리셋의 검수자 대체 후보와 맞는 세션은 경고로 통과, 아니면 지정 프리셋은 거절한다.
     // 활성 프리셋은 건너뛴다.
