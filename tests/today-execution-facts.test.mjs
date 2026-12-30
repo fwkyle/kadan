@@ -55,7 +55,8 @@ function rig(t) {
       fs.writeFileSync(card.resultPath, '결과');
       cards.report(key, {revision: card.revision, outcome, by: role});
     },
-    // 담당을 바꾸는 줄은 저장소가 막기 전의 옛 카드다(KDN-TODO-1145).
+    // 담당을 적은 줄과 reassign으로 범위를 바꾸는 줄은
+    // 저장소가 막기 전의 옛 카드다(담당 KDN-TODO-1145, 결과 뒤 재개·범위 KDN-TODO-1147).
     status(clock, key, status, role) {
       if (role) return api.reassign(clock, key, {status, role});
       at(clock);change(key, {status});
@@ -63,7 +64,6 @@ function rig(t) {
     role: (clock, key, role) => api.reassign(clock, key, {role}),
     reassign(clock, key, patch) { at(clock);plantReassign(home, key, patch, {by: SUP}); },
     note(clock, key) { at(clock);change(key, {}); },
-    scope(clock, key, scope) { at(clock);change(key, {scope}); },
     handover: (clock, key, from, to, phase = 'transferred') => appendLedger({kind: 'handover', phase,
       handoverId: `${from}-${to}`, from, to, taskIds: [key], t: iso(clock)}, home),
     // 끝난 구현 실행 하나(검수 줄이 단계 문구를 정하게 하는 바탕).
@@ -118,7 +118,7 @@ test('today 사례 표 f0455ac9-1a 같은 역할 재배정: 새 발령 전·같�
   r.send('01:05', key, A);r.report('02:00', key, A, 'pass');r.done('02:01', key, A);
   check(t, '대조: 끝난 검수', r.observe('02:10', key),
     {today: ['ok', 'pass', '02:00'], label: '최종 검수 통과', flow: ['ok', 'pass'], display: 'done'});
-  r.status('02:30', key, 'done');r.status('03:00', key, 'assigned');
+  r.status('02:30', key, 'done');r.status('03:00', key, 'assigned', A);
   check(t, 'done → assigned(새 발령 없음)', r.observe('03:05', key),
     {today: [null, null, null], label: '검수 중', flow: ['unreported', null], display: 'assigned'});
   r.send('03:10', key, A);
@@ -224,7 +224,7 @@ for (const [name, closing] of [['다시 hold', 'hold'], ['상태만 done', 'done
     const r = rig(t);r.implemented();
     const key = r.execution('01:00', 'exec-review', 'review', A);
     r.send('01:05', key, A);r.report('02:00', key, A, 'pass');r.done('02:01', key, A);
-    r.status('02:30', key, 'done');r.status('03:00', key, 'assigned');
+    r.status('02:30', key, 'done');r.status('03:00', key, 'assigned', A);
     check(t, '같은 A로 assigned 직후', r.observe('03:05', key),
       {today: [null, null, null], label: '검수 중', flow: ['unreported', null], display: 'assigned'});
     r.status('03:30', key, closing);
@@ -353,7 +353,8 @@ const lost = {
   '(d) 재배정한 담당에게 새로 발령': (r, key) => {
     r.role('02:10', key, B);r.send('02:15', key, B);r.done('02:20', key, A);r.done('02:21', key, B);r.note('02:30', key); },
   '(g) 인계와 범위 변경': (r, key) => {
-    r.handover('02:10', key, A, B);r.done('02:20', key, B);r.scope('02:30', key, '다른 범위'); },
+    r.handover('02:10', key, A, B);r.done('02:20', key, B);
+    r.reassign('02:30', key, {role: B, scope: '다른 범위'}); },
 };
 const reassigned = {
   '(e) 인계 뒤 제3 역할로 재배정': (r, key) => {
@@ -386,7 +387,8 @@ for (const [outcome, expected] of REASSIGNED) test(`12-25 F14 등록 전에 끝�
 
 test('12-25 F14 낡음 (h) 인계 뒤 카드를 다시 열거나 다시 발령', t => {
   const {r, key} = reviewed(t);
-  r.handover('02:10', key, A, B);r.done('02:20', key, B);r.status('02:30', key, 'done');r.status('02:40', key, 'assigned');
+  r.handover('02:10', key, A, B);r.done('02:20', key, B);r.status('02:30', key, 'done');
+  r.status('02:40', key, 'assigned', B);
   const open = {today: [null, null, null], label: '검수 중', flow: ['unreported', null]};
   check(t, '재오픈', r.observe('02:45', key), {...open, display: 'assigned'});
   r.send('02:50', key, B);

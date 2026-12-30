@@ -41,7 +41,7 @@ function rig(t) {
       mergeStateStatus: 'CLEAN', headRefOid: H, baseRefName: 'main', changedFiles: 1}});
   const r = {
     home, cards, change,
-    // 저장소가 막기 전에 담당만 바꾼 옛 카드(KDN-TODO-1145).
+    // 저장소가 막기 전에 담당(KDN-TODO-1145)이나 범위·상태(KDN-TODO-1147)를 바꾼 옛 카드.
     reassign: (clock, key, patch) => { at(clock);plantReassign(home, key, patch, {by: SUP}); },
     review(clock, id, role) {
       at(clock);
@@ -114,7 +114,7 @@ const ROWS = [
   ['재배정: 새 발령 뒤', '낡음', '낡음', A, (r, k) => { r.reassign('03:00', k, {role: B});r.send('03:05', k, B); }],
   ['재배정 + 범위 변경', '낡음', '낡음', A, (r, k) => r.reassign('03:00', k, {role: B, scope: '다른 범위'})],
   ['재배정 + 카드 닫힘 뒤 재오픈', '낡음', '낡음', A, (r, k) => {
-    r.reassign('03:00', k, {role: B});r.done('03:10', k, A);close(r, k);r.change('04:30', k, {status: 'assigned'}); }],
+    r.reassign('03:00', k, {role: B});r.done('03:10', k, A);close(r, k);r.reassign('04:30', k, {status: 'assigned'}); }],
   ['인계 뒤 제3 역할로 재배정', '낡음', 재배정, A, (r, k) => { r.handover('03:00', k, A, B);r.reassign('04:00', k, {role: D}); }],
   ['A→B→C 인계 뒤 지나간 B로 재배정', '낡음', 재배정, A, (r, k) => {
     r.handover('03:00', k, A, B);r.handover('03:10', k, B, C);r.reassign('04:00', k, {role: B}); }],
@@ -131,10 +131,10 @@ const ROWS = [
     r.handover('01:10', k, A, B);r.reassign('01:20', k, {role: A});r.send('01:30', k, A);r.report('02:00', k, A, o);
     r.reassign('03:00', k, {role: B}); }],
   ['인계 + 범위 변경', '낡음', '낡음', A, (r, k) => {
-    r.handover('03:00', k, A, B);r.change('04:00', k, {scope: '다른 범위'}); }],
+    r.handover('03:00', k, A, B);r.reassign('04:00', k, {role: B, scope: '다른 범위'}); }],
   ['인계 뒤 재발령', '낡음', '낡음', A, (r, k) => { r.handover('03:00', k, A, B);r.send('03:30', k, B); }],
   ['인계·카드 닫힘 뒤 재오픈', '낡음', '낡음', A, (r, k) => {
-    r.handover('03:00', k, A, B);r.done('03:10', k, B);close(r, k);r.change('04:30', k, {status: 'assigned'}); }],
+    r.handover('03:00', k, A, B);r.done('03:10', k, B);close(r, k);r.reassign('04:30', k, {status: 'assigned'}); }],
   ['인계 + 카드 취소', '낡음', '낡음', A, (r, k) => {
     r.handover('03:00', k, A, B);r.change('04:00', k, {status: 'cancelled'}); }],
   ['인계 + 카드 대체', '낡음', '낡음', A, (r, k) => { r.handover('03:00', k, A, B);r.supersede(k); }],

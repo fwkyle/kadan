@@ -5,114 +5,23 @@ import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
-import {Readable} from 'node:stream';
-import {DatabaseSync, StatementSync} from 'node:sqlite';
-import {appendRow, appendStream, createDatabase, storageTransaction, writeStorageMarker} from '../src/storage.mjs';
-import {CardStore} from '../src/card-store.mjs';
-import {WorkStore} from '../src/work-store.mjs';
-import {cardCommand} from '../src/card-command.mjs';
+import {appendRow, appendStream, storageTransaction} from '../src/storage.mjs';
 import {workCommand} from '../src/work-command.mjs';
-import {createCenterHandler} from '../src/center-wall.mjs';
-import {buildCardCenter} from '../src/card-center.mjs';
-import {cardForms} from '../src/dashboard-forms.mjs';
-import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {cardCommand} from '../src/card-command.mjs';
+import {appendLedger} from '../src/ledger.mjs';
 import {ledgerStreams} from '../src/ledger-domains.mjs';
-import {hasTmux, swapRig, until, IDLE} from './helpers/swap-rig.mjs';
+import {A, B, HEAD, RALLY, SUP, WORK, X, cliRig, countReads, exactly, fixture, raced, typed}
+  from './helpers/review-lock-fixture.mjs';
+import {hasTmux, until, IDLE} from './helpers/swap-rig.mjs';
 
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
 
-const SUP = 'qa-감독', A = 'qa-검수자', B = 'qa-검수자-2', X = 'qa-검수자-9', WORK = 'qa/work';
 const BROKEN = '원장 손상: 발령 확인 불가', WORK_BROKEN = '업무 연결 확인 불가: 업무 이력 손상';
-const HEAD = 'a'.repeat(40), RALLY = {rallyId: 'r', rallyTitle: '묶음', rallyRound: '1'};
-const READY = key => `이미 맡겼거나 결과가 있는 검수라 설계완료로 되돌릴 수 없다 (${key}). `
-  + '잠시 멈추려면 --status hold, 그만두려면 --status cancelled';
-const exactly = text => error => { assert.equal(error.message, text); return true; };
-
-function fixture() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-role-lock-'));
-  createDatabase(home); writeStorageMarker(home, 'sqlite');
-  const cards = new CardStore(home), works = new WorkStore(home), handler = createCenterHandler(home);
-  works.create({key: WORK, title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner: SUP, repoPath: home,
-    board: 'qa'});
-  const change = (action, fields) =>
-    works.change(WORK, action, fields, {revision: works.get(WORK).revision, by: SUP, note: '시험'});
-  const create = (id, repo = 'qa') => cards.create({repo, id, repoPath: home, body: '# ' + id, by: SUP}).key;
-  const set = (key, fields) => cards.update(key, fields, {revision: cards.get(key).revision, by: SUP, note: '시험'});
-  const ledger = (key, entry) =>
-    appendLedger({by: SUP, role: A, taskId: key.split('/')[1], executionKey: key, ...entry}, home);
-  const f = {
-    home, cards, works, change, create, set, ledger,
-    assign: (key, {step = 'review', role = A} = {}) => set(key, {status: 'assigned', scope: '범위', board: 'qa', role,
-      rallyId: 'r-' + key.split('/')[1], rallyTitle: '묶음', rallyRound: '1', rallyStep: step}),
-    link: (key, phase = 'review', round = 1) => change('link', {execution: key, phase, round}),
-    send: (key, extra = {}) => ledger(key, {kind: 'send', digest: 'd', board: 'qa', ...extra}),
-    done: key => ledger(key, {kind: 'done', result: 'ok'}),
-    hand: (key, from, to) => appendLedger({kind: 'handover', phase: 'transferred', handoverId: `${from}-${to}`,
-      from, to, taskIds: [key], by: SUP}, home),
-    report(key, outcome = 'pass') {
-      fs.writeFileSync(cards.get(key).resultPath, '# 결과');
-      return cards.report(key, {revision: cards.get(key).revision, outcome, sha: HEAD, by: A});
-    },
-    // 배정한 검수 카드. at: 발령(sent)·결과까지(reported)·발령 전(assigned). work: 업무에 검수로 연결한다.
-    review(id, {at = 'sent', work = true, step = 'review', outcome = 'pass'} = {}) {
-      const key = create(id);
-      f.assign(key, {step});
-      if (work) f.link(key);
-      if (at !== 'assigned') f.send(key);
-      if (at === 'reported') f.report(key, outcome);
-      return key;
-    },
-    cli: (key, flags, command = 'update') =>
-      cardCommand([command, key], {revision: String(cards.get(key).revision), note: '명령', ...flags}, {home, by: SUP}),
-    // 화면이 실제로 채우는 폼 값(담당은 확정 인계를 반영한 지금 담당이다)에서 고친 칸만 바꿔 보낸다.
-    async post(key, fields) {
-      const entries = readLedger(home), stored = cards.get(key);
-      // 원장이 깨지면 화면은 실행 상태를 계산하지 못한다. 그때는 그 전에 열어 둔 화면(저장된 담당)에서 보낸 것으로 본다.
-      const card = entries.some(e => e.broken) ? stored
-        : buildCardCenter({cards: cards.list(), entries, tree: [], runtimeKnown: false}).cards.find(c => c.key === key);
-      const form = cardForms(card).find(item => item.action === '/cards/update');
-      const values = Object.fromEntries(form.fields.map(field => [field.name, String(field.value ?? '')]));
-      const body = new URLSearchParams({...values, key, revision: String(stored.revision), note: '화면 저장',
-        token: handler.token, ...fields});
-      const req = Readable.from([Buffer.from(body.toString())]);
-      req.method = 'POST';
-      req.headers = {accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded'};
-      const out = {status: null, body: ''};
-      await handler.handle(req, {writeHead(status) { out.status = status; }, end(text = '') { out.body += text; }},
-        new URL('http://127.0.0.1/cards/update'));
-      return out;
-    },
-    // 업무에 연결된 카드의 거절 문구.
-    linkedText(key, holder = A, round = 1) {
-      return `이미 맡겼거나 결과가 있는 검수라 담당을 바꿀 수 없다 (${key}, 담당 ${holder ?? '없음'}). `
-        + '다른 검수자에게 맡기려면 새로 발령하고 이 카드는 대체로 닫아라: '
-        + `kadan work execute ${WORK} --revision ${works.get(WORK).revision} --phase review --round ${round} `
-        + '--title <제목> --body-file <파일> --assign <새 검수자> --dispatch <지시> --note <이유>' + swapText(holder);
-    },
-    // 업무 밖 카드의 거절 문구. 이미 끝난 카드에는 --supersedes를 붙이지 않는다.
-    aloneText: (key, holder = A, {closed = false} = {}) =>
-      `이미 맡겼거나 결과가 있는 검수라 담당을 바꿀 수 없다 (${key}, 담당 ${holder ?? '없음'}). 새 카드로 맡겨라: `
-        + `kadan card create qa/<새ID> --repo-path '${home}' --source <파일>${closed ? '' : ` --supersedes ${key}`}`
-        + swapText(holder),
-    // 세 입구(저장소·명령·대시보드 폼)가 같은 글자로 거절하고 카드는 그대로다. fields의 null은 명령·폼에서 빈 글자다.
-    async refuses(key, fields, text, label = JSON.stringify(fields)) {
-      const before = cards.get(key);
-      const typed = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v ?? '']));
-      assert.throws(() => set(key, fields), exactly(text), label);
-      assert.throws(() => f.cli(key, typed), exactly(text), label);
-      const page = await f.post(key, typed);
-      assert.deepEqual([page.status, page.body], [409, text], label);
-      assert.deepEqual(cards.get(key), before, label);
-    },
-  };
-  return f;
-}
-const swapText = holder => (holder
-  ? ` 담당 세션을 넘기려면 kadan swap ${holder} --to <후임> --at-boundary --hierarchy <관계표> --context <문서>` : '');
+const READY = (key, revision) => `이미 맡겼거나 결과가 있는 검수라 설계완료로 되돌릴 수 없다 (${key}). `
+  + `잠시 멈추려면 kadan card update ${key} --revision ${revision} --status hold --note <이유>, `
+  + `그만두려면 kadan card update ${key} --revision ${revision} --status cancelled --note <이유>`;
 
 // ── 거절 ──
 test('KDN-TODO-1145 네 장면: 발령했거나 결과가 있는 검수의 담당은 세 입구 모두 바꾸거나 비울 수 없다', async () => {
@@ -170,7 +79,8 @@ test('거절: 카드 단계가 구현·수정이어도 업무에 검수로 연�
 test('거절: 단계를 먼저 바꾸고 담당을 바꾸는 두 걸음도 맡긴 때 검수였으면 막는다', async () => {
   for (const at of ['sent', 'reported']) for (const step of ['fix', 'implementation', null]) {
     const f = fixture(), key = f.review('two-step', {at, work: false, outcome: 'exception'});
-    f.set(key, step ? {...RALLY, rallyStep: step}
+    // 단계 바꾸기는 이제 그 자체로 거절된다(review-side-paths.test.mjs). 그 전에 바꿔 둔 옛 카드도 담당은 못 바꾼다.
+    f.old(key, step ? {...RALLY, rallyStep: step}
       : {rallyId: null, rallyTitle: null, rallyRound: null, rallyStep: null});
     await f.refuses(key, {role: X}, f.aloneText(key), `${at} → ${step}`);
   }
@@ -181,8 +91,9 @@ test('거절: 설계완료(ready)로 바꾸면 담당이 비므로 맡긴 검수
   const sent = f.review('sent'), reported = f.review('reported', {at: 'reported'});
   const alone = f.review('alone', {work: false});
   for (const key of [sent, reported, alone]) {
-    await f.refuses(key, {status: 'ready'}, READY(key));
-    await f.refuses(key, {status: 'ready', role: X}, READY(key));
+    const text = READY(key, f.cards.get(key).revision);
+    await f.refuses(key, {status: 'ready'}, text);
+    await f.refuses(key, {status: 'ready', role: X}, text);
   }
 });
 
@@ -278,11 +189,11 @@ test('허용: 확정 인계 뒤 메모·진행·대시보드 저장·닫기는 �
   assert.equal(f.set(memo, {status: 'done'}).role, B);
 });
 
-test('허용: 담당이 그대로인 메모·범위·멈춤·닫기는 맡긴 검수에서도 된다', () => {
+test('허용: 담당이 그대로인 메모·같은 범위·멈춤·닫기는 맡긴 검수에서도 된다', () => {
   for (const status of ['hold', 'done', 'cancelled', 'superseded']) {
     const f = fixture(), key = f.review(status, {at: 'reported'});
     assert.equal(f.cli(key, {}, 'note').role, A);
-    assert.equal(f.set(key, {scope: '넓힌 범위', role: A}).role, A);
+    assert.equal(f.set(key, {scope: '범위', role: A}).role, A);
     const closed = f.set(key, {status, ...(status === 'superseded' ? {replacedByText: '이어받은 일'} : {})});
     assert.deepEqual([closed.status, closed.role], [status, A]);
   }
@@ -290,7 +201,6 @@ test('허용: 담당이 그대로인 메모·범위·멈춤·닫기는 맡긴 �
   f.link(blank); f.report(blank, 'changes');
   assert.equal(f.cli(blank, {role: ''}).revision, 3, '담당 없음을 빈 글자로 다시 적는 것은 바꾸는 것이 아니다');
   assert.equal(f.set(blank, {role: null}).role, null);
-  assert.equal(f.set(blank, {status: 'ready', scope: '범위'}).status, 'ready', '비울 담당이 없다');
 });
 
 // ── 발령 당시의 단계 (검수 지적 230212fc-2) ──
@@ -321,7 +231,8 @@ for (const [name, locked, steps] of ORDERS) {
     const f = fixture(), key = f.create('order');
     for (const [at, step] of steps) {
       t.mock.timers.setTime(start + at);
-      if (typeof step === 'string') f.assign(key, {step});
+      // 발령 뒤의 단계 변경은 이제 거절되므로 옛 이력 줄로 만든다.
+      if (typeof step === 'string') (f.cards.get(key).role ? f.old(key, {rallyStep: step}) : f.assign(key, {step}));
       else step(f, key);
     }
     if (locked) assert.throws(() => f.set(key, {role: X}), exactly(f.aloneText(key)));
@@ -385,17 +296,12 @@ test('확인 불가: 업무 기록을 읽지 못하면 이미 맡겼다고 하�
 });
 
 // ── 경합 ──
-// 준비(잠금 밖 읽기)를 마치고 쓰기 잠금을 잡기 직전에 다른 프로세스가 적는 경우를 만든다.
-const raced = (f, key, write, fields = {role: X}) => {
-  const store = new CardStore(f.home), {revision} = f.cards.get(key);
-  store.locked = fn => { write(); return CardStore.prototype.locked.call(store, fn); };
-  return store.update(key, fields, {revision, by: SUP, note: '경합'});
-};
 test('경합: 준비한 뒤 붙은 발령·완료·업무 연결도 놓치지 않고, 무관한 줄이면 그대로 바뀐다', () => {
   const cases = [['send', {role: X}, null], ['done', {role: X}, null], ['send', {status: 'ready'}, READY]];
   for (const [kind, fields, text] of cases) {
     const f = fixture(), key = f.review('race', {at: 'assigned'}), before = f.cards.get(key);
-    assert.throws(() => raced(f, key, () => f[kind](key), fields), exactly(text ? text(key) : f.linkedText(key)), kind);
+    assert.throws(() => raced(f, key, () => f[kind](key), fields),
+      exactly(text ? text(key, before.revision) : f.linkedText(key)), kind);
     assert.deepEqual(f.cards.get(key), before);
   }
   const f = fixture(), linked = f.review('linked', {step: 'implementation', work: false}), before = f.cards.get(linked);
@@ -414,22 +320,6 @@ test('경합: 준비한 뒤 결과가 등록되면 옛 revision이라 거절하�
 });
 
 // ── 조회 횟수 ──
-// 저장 한 번이 만드는 SQL 문장(sql), 원장 작업 영역을 처음부터 읽은 횟수(ledger), 업무 저장소를 부른 횟수(works)를 센다.
-function countReads(t, act) {
-  const {prepare} = DatabaseSync.prototype, {iterate} = StatementSync.prototype, out = {sql: [], ledger: 0, works: 0};
-  const spies = [t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
-    out.sql.push(sql);
-    return prepare.call(this, sql);
-  }),
-    t.mock.method(StatementSync.prototype, 'iterate', function (...args) {
-      if (args[0] === ledgerStreams.tasks) out.ledger++;
-      return iterate.apply(this, args);
-    })];
-  const store = ['list', 'listLatest', 'listMatching'].map(name => t.mock.method(WorkStore.prototype, name));
-  try { act(); } finally { for (const spy of [...spies, ...store]) spy.mock.restore(); }
-  out.works = store.reduce((sum, spy) => sum + spy.mock.callCount(), 0);
-  return out;
-}
 test('조회 횟수: 담당이 그대로인 저장은 업무·원장을 더 읽지 않고, 담당이 바뀔 때만 업무를 한 번 읽는다', t => {
   const same = {
     메모: {}, 진행: {activity: 'waiting'}, '화면처럼 같은 담당': {role: A, scope: '범위'},
@@ -459,35 +349,6 @@ test('조회 횟수: 담당이 그대로인 저장은 업무·원장을 더 읽�
 });
 
 // ── 거절 문구의 명령을 그대로 친다 ──
-// 문구에서 명령 하나를 떼어 자리표시자만 채운 인자로 만든다. 못 채운 자리표시자가 남으면 실패한다.
-function typed(text, start, end, values) {
-  const from = text.indexOf(`kadan ${start}`), to = end ? text.indexOf(end, from) + end.length : text.length;
-  assert.ok(from >= 0 && to > from, `${start}: ${text}`);
-  const filled = (_, name) => { assert.ok(Object.hasOwn(values, name), `모르는 자리: ${name}`); return values[name]; };
-  return text.slice(from + 'kadan '.length, to).match(/'[^']*'|(?:[^\s<]|<[^>]*>)+/g)
-    .map(token => token.replace(/^'(.*)'$/, '$1').replace(/<([^>]*)>/g, filled));
-}
-function cliRig(parents) {
-  const rig = swapRig({parents, by: SUP}), body = path.join(rig.home, 'body.md');
-  fs.writeFileSync(body, `# 검수\n\n## 읽고 시작할 것\n- ${rig.context} — 기준\n`);
-  rig.body = body;
-  // 감시기가 새 관계표를 읽었다는 기록(swap-rig.mjs prepareSwap과 같은 줄).
-  rig.loaded = () => appendLedger({kind: 'hierarchy-loaded', path: rig.graph,
-    hash: createHash('sha256').update(fs.readFileSync(rig.graph)).digest('hex'), pid: process.pid}, rig.home);
-  rig.update = (key, ...flags) =>
-    ['card', 'update', key, '--revision', String(rig.card(key).revision), '--note', '시험', ...flags];
-  // 거절된 명령의 오류 문구. 카드가 그대로인지도 본다.
-  rig.refused = (key, ...flags) => {
-    const before = rig.card(key), out = rig.raw(rig.update(key, ...flags));
-    assert.notEqual(out.status, 0, out.stdout);
-    assert.deepEqual(rig.card(key), before);
-    return out.stderr.split('\n').find(line => line.includes('이미 맡겼거나'));
-  };
-  rig.fill = {제목: '재검수', 파일: body, '새 검수자': B, 지시: '새로 맡기는 검수', 이유: '검수자 교체', 후임: B,
-    관계표: rig.graph, 문서: rig.context, 새ID: 'card-next'};
-  return rig;
-}
-
 test('안내 명령: 업무에 연결된 검수는 work execute로 새 검수자에게 맡기고 옛 카드를 대체로 닫는다. 끝난 업무는 reopen부터',
   {skip: !hasTmux, timeout: 180_000}, async () => {
     const rig = cliRig({[A]: SUP, [B]: SUP, [SUP]: '@user'});
@@ -552,15 +413,20 @@ test('안내 명령: 판이 없거나 쓸 수 없는 업무는 판부터 적고 
     } finally { rig.cleanup(); }
   });
 
-test('안내 명령: kadan swap은 적힌 그대로 담당 세션을 넘기고, 넘긴 뒤 메모·닫기가 된다',
+test('안내 명령: kadan swap은 적힌 그대로 담당 세션을 넘기고, 넘긴 뒤 메모·닫기가 된다. 결과를 낸 검수도 함께 넘어간다',
   {skip: !hasTmux, timeout: 180_000}, async () => {
     const rig = cliRig({[A]: SUP, [SUP]: '@user'});
     let id = null;
     try {
       for (const role of [SUP, A]) await rig.start(role, IDLE, role === SUP ? 'conductor' : 'reviewer');
-      const key = rig.assign('card-review', A);
-      rig.json(rig.update(key, '--rally-id', 'r1', '--rally-title', '묶음', '--rally-round', '1',
-        '--rally-step', 'review'));
+      const [key, judged] = ['card-review', 'card-judged'].map(id => rig.assign(id, A));
+      for (const each of [key, judged]) {
+        rig.json(rig.update(each, '--rally-id', 'r1', '--rally-title', '묶음', '--rally-round', '1',
+          '--rally-step', 'review'));
+      }
+      fs.writeFileSync(rig.card(judged).resultPath, '# 결과');
+      rig.json(['card', 'report', judged, '--revision', String(rig.card(judged).revision), '--outcome', 'changes',
+        '--sha', HEAD], A);
       fs.writeFileSync(path.join(rig.home, 'screens', `${B}.txt`), IDLE);
       const s = rig.json(typed(rig.refused(key, '--role', B), 'swap', null, rig.fill));
       id = s.id;
@@ -573,7 +439,10 @@ test('안내 명령: kadan swap은 적힌 그대로 담당 세션을 넘기고, 
       await until(() => status().phase === 'routes-pending', '관계표 반영 대기', 30_000);
       rig.loaded();
       await until(() => status().phase === 'complete' && !status().runner.pidAlive, '자동 인계 완료', 60_000);
-      assert.equal(rig.card(key).role, B);
+      assert.deepEqual([key, judged].map(each => rig.card(each).role), [B, B]);
+      const memo = rig.json(rig.update(judged, '--title', '인계 뒤 메모'));
+      assert.deepEqual([memo.role, memo.result.outcome], [B, 'changes']);
+      assert.equal(rig.json(rig.update(judged, '--status', 'done')).status, 'done');
       assert.equal(rig.json(rig.update(key, '--title', '인계 뒤 고친 제목')).role, B);
       assert.match(rig.refused(key, '--role', A), new RegExp(`담당 ${B}\\)`));
       assert.equal(rig.json(rig.update(key, '--status', 'done')).status, 'done');
@@ -608,7 +477,7 @@ test('안내 명령: 업무 밖 검수는 card create로 새로 맡기고, 되�
       const after = typed(text, 'card create', '--source <파일>', {...rig.fill, 새ID: 'card-after'});
       assert.equal(rig.json(after).key, 'qa/card-after');
       const back = review('card-back');
-      assert.ok(rig.refused(back, '--status', 'ready').endsWith(READY(back)));
+      assert.ok(rig.refused(back, '--status', 'ready').endsWith(READY(back, rig.card(back).revision)));
       assert.equal(rig.json(rig.update(back, '--status', 'hold')).status, 'hold');
       assert.equal(rig.json(rig.update(back, '--status', 'cancelled')).status, 'cancelled');
     } finally { rig.cleanup(); }

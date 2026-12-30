@@ -162,6 +162,8 @@ kadan work complete 저장소/work-product-photos --revision 4 \
 
 버전(`revision`)은 최신 `work show` 값으로 바꾼다. 오래된 화면의 쓰기는 거절하며 화면의 작성 내용은 유지한다. 일시정지(hold)는 기록일 뿐 실행 중인 역할을 멈추지 않는다. 완료한 업무를 고쳐야 하면 `work reopen`에 이유를 남긴 뒤 새 실행을 연결한다. 이전 완료 판단도 이력에 남는다.
 
+이미 맡겼거나 결과가 있는 검수 실행은 `work unlink`로 떼거나 `work link`로 다른 단계에 연결할 수 없다(KDN-TODO-1147). 떼면 그 검수의 판정이 머지 판정에서 빠지기 때문이다. 대시보드도 같다. 잘못 적은 라운드는 `work link … --phase review --round <라운드>`로 고친다. 그만둘 검수는 카드를 `cancelled`로 닫고 연결은 그대로 둔다. 맡기지 않은 검수와 구현·수정·조사 실행은 전과 같이 떼고 바꿀 수 있다. [전체 거절 기준](card-center.md#설계와-영향-범위)
+
 ## 기존 SQLite 우편함 재사용
 
 ```sh
