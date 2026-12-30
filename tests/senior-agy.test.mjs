@@ -18,6 +18,16 @@ import {markerOf, markerParts} from '../src/senior-screen.mjs';
 const FAKE = fileURLToPath(new URL('./helpers/fake-agy-tui.mjs', import.meta.url));
 const REAL_TMUX = spawnSync('which', ['tmux'], {encoding: 'utf8'}).stdout.trim();
 const skip = !REAL_TMUX;
+// 붙여넣기는 화면이 바뀐 뒤에 돌아온다: 제품은 붙인 뒤 정해진 시간(시험은 0.3초)만 쉬고 Enter 직전에 입력칸을 읽는다.
+// 느린 기계에서 가짜 화면이 그 안에 못 그리면 composer-not-own-line으로 끝났다. 제품 tmux 호출 상한(15초)보다 먼저 포기한다.
+const PASTE_WAIT = `case " $* " in *' paste-buffer '*)
+  for target; do :; done
+  shown() { '${REAL_TMUX}' -u -L "$3" capture-pane -p -t "$target"; }
+  before=$(shown "$@"); '${REAL_TMUX}' "$@" || exit
+  tries=0
+  while [ $tries -lt 120 ] && [ "$(shown "$@")" = "$before" ]; do sleep 0.05; tries=$((tries + 1)); done
+  exit 0;;
+esac`;
 const TIMING = {...SESSION_TIMING, pollMs: 100, settleMs: 50, startupMs: 30_000, submitGraceMs: 4000, keyGapS: '0.3'};
 const TOKEN = '0a1b2c3d';
 const PROMPT = `질문\n끝 표지 조각: ${markerParts(TOKEN).map(part => JSON.stringify(part)).join(' ')}\n`;
@@ -33,7 +43,7 @@ function setup(t, plan = {}, {conf = null} = {}) {
   fs.mkdirSync(bin); fs.mkdirSync(log);
   fs.writeFileSync(path.join(bin, 'agy'), `#!/bin/sh\nexec '${process.execPath}' '${FAKE}' "$@"\n`, {mode: 0o755});
   const tmuxLog = path.join(home, 'tmux-calls.log');
-  fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${tmuxLog}'\nexec '${REAL_TMUX}' "$@"\n`, {mode: 0o755});
+  fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${tmuxLog}'\n${PASTE_WAIT}\nexec '${REAL_TMUX}' "$@"\n`, {mode: 0o755});
   // 스크롤 한도를 줄여 보는 시험만 카단 tmux 설정 파일을 먼저 둔다(없으면 제품이 기본 설정을 쓴다).
   if (conf) fs.writeFileSync(path.join(home, 'tmux.conf'), conf);
   const planFile = path.join(home, 'plan.json');
@@ -215,8 +225,17 @@ test('회수를 믿을 수 없으면 call-failed다: 시작 경계가 스크롤�
   const s = setup(t, {default: {startup: 'composer'}, models: {clear: {answer: 'clear'}, exit: {answer: 'exit'}, forever: {answer: 'working-forever'}}});
   const [clear, exit, forever, tiny] = s.open(['clear', 'exit', 'forever', 'tiny']);
   await Promise.all([clear, exit, forever, tiny].map(seat => passGate(seat, s.deps)));
-  const late = {...forever, deadlineAt: Date.now() + 4000};
-  const [cleared, died, timedOut, overflow] = await Promise.all([askSeat(clear, s.deps), askSeat(exit, s.deps), askSeat(late, s.deps),
+  // 상한은 실제 시간으로 재지 않는다: 질문을 낸 뒤 일하는 화면을 본 순간 시계가 상한을 넘긴다. 느린 기계에서도 제출 전에 끝나지 않는다.
+  const late = {...forever, deadlineAt: Date.now() + 3_600_000};
+  let asked = false, worked = false;
+  const watching = Object.assign((args, input) => {
+    const out = s.run(args, input);
+    if (asked && args[0] === 'capture-pane' && out.includes('Generating...')) worked = true;
+    return out;
+  }, {...s.run});
+  const lateDeps = {...s.deps, run: watching, onSubmitted: () => { asked = true; },
+    now: () => Date.now() + (worked ? 7_200_000 : 0)};
+  const [cleared, died, timedOut, overflow] = await Promise.all([askSeat(clear, s.deps), askSeat(exit, s.deps), askSeat(late, lateDeps),
     askSeat(tiny, {...s.deps, captureMaxBytes: 64})]);
   assert.deepEqual(cleared, {reason: 'call-failed', detail: 'boundary-lost'});
   assert.deepEqual(died, {reason: 'call-failed', detail: 'pane-dead'});

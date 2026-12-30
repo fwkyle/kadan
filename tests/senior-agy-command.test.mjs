@@ -21,6 +21,16 @@ const FAKE_CODEX = fileURLToPath(new URL('./helpers/fake-codex-tui.mjs', import.
 const FAKE_AGY = fileURLToPath(new URL('./helpers/fake-agy-tui.mjs', import.meta.url));
 const REAL_TMUX = spawnSync('which', ['tmux'], {encoding: 'utf8'}).stdout.trim();
 const skip = !REAL_TMUX;
+// 붙여넣기는 화면이 바뀐 뒤에 돌아온다: 제품은 붙인 뒤 정해진 시간(시험은 0.3초)만 쉬고 Enter 직전에 입력칸을 읽는다.
+// 느린 기계에서 가짜 화면이 그 안에 못 그리면 composer-not-own-line으로 끝났다. 제품 tmux 호출 상한(15초)보다 먼저 포기한다.
+const PASTE_WAIT = `case " $* " in *' paste-buffer '*)
+  for target; do :; done
+  shown() { '${REAL_TMUX}' -u -L "$3" capture-pane -p -t "$target"; }
+  before=$(shown "$@"); '${REAL_TMUX}' "$@" || exit
+  tries=0
+  while [ $tries -lt 120 ] && [ "$(shown "$@")" = "$before" ]; do sleep 0.05; tries=$((tries + 1)); done
+  exit 0;;
+esac`;
 const TIMING = {...SESSION_TIMING, pollMs: 100, settleMs: 50, startupMs: 30_000, submitGraceMs: 4000, keyGapS: '0.3'};
 const models = ['gpt-6-astra', 'gpt-6-sol'].map(slug => ({slug, supported_reasoning_levels: ['low', 'high'].map(effort => ({effort}))}));
 const readCodexModels = () => ({models});
@@ -49,7 +59,7 @@ function fixture(t, {seniors = [ARGON], mode = null, agy = {}, codex = {}, git =
   fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CODEX}' "$@"\n`, {mode: 0o755});
   fs.writeFileSync(path.join(bin, 'agy'), `#!/bin/sh\nexec '${process.execPath}' '${FAKE_AGY}' "$@"\n`, {mode: 0o755});
   const tmuxLog = path.join(home, 'tmux-calls.log');
-  fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${tmuxLog}'\nexec '${REAL_TMUX}' "$@"\n`, {mode: 0o755});
+  fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${tmuxLog}'\n${PASTE_WAIT}\nexec '${REAL_TMUX}' "$@"\n`, {mode: 0o755});
   const agyPlan = path.join(home, 'agy-plan.json'), codexPlan = path.join(home, 'codex-plan.json');
   fs.writeFileSync(agyPlan, JSON.stringify({log, default: {}, models: {}, ...agy}));
   fs.writeFileSync(codexPlan, JSON.stringify({log, default: {}, models: {}, ...codex}));

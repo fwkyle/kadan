@@ -18,6 +18,9 @@ import {WAITING_CAP_MS} from '../src/watch-waiting-stop.mjs';
 // 시계·전송기는 가짜다. 감시기는 실제 바닥(tmuxFloor)과 capturePane을 그대로 쓴다.
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
+// 실행기가 준 소켓은 모든 시험 파일이 함께 쓴다. 다른 파일이 거기에 kill-server를 치면 이 시험의 세션이 도중에 죽어
+// '모름' 대신 '죽음'이 나온다(2026-12-31 main CI 52798596315). 이 파일만의 소켓을 쓴다.
+process.env.KADAN_SOCKET = `krf${process.pid}`;
 const realTmux = spawnSync('/bin/sh', ['-c', 'command -v tmux'], {encoding: 'utf8'}).stdout.trim();
 const skip = !realTmux;
 
@@ -173,9 +176,9 @@ for (const boss of [BOSS, 'qa-감독-2', 'qa-슈퍼감독-2', 'qa-boss']) {
   test(`감독 ${boss}: 화면을 두 순회까지 못 읽어도 모름으로 알리지 않고, 세 번째에 알린다`, {skip}, async t => {
     const f = fixture(t, {boss, failRole: boss});
     const brief = await simulate(f, {cycles: 6, failing: cycle => cycle === 2 || cycle === 3});
-    assert.deepEqual([brief.opened('모름'), brief.closed('모름')], [[], []]);
+    assert.deepEqual([brief.opened('모름'), brief.closed('모름'), brief.opened('죽음')], [[], [], []]);
     const long = await simulate(f, {cycles: 7, failing: cycle => cycle >= 2 && cycle <= 4});
-    assert.deepEqual([long.opened('모름'), long.closed('모름')], [[4], [5]]);
+    assert.deepEqual([long.opened('모름'), long.closed('모름'), long.opened('죽음')], [[4], [5], []]);
   });
 }
 
