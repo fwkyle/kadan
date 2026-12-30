@@ -1,14 +1,20 @@
 // 로티 데몬을 다시 켜면 tmux 세션(에이전트)은 살고 그 세션을 보여 주던 로티 탭만 죽는다.
 // 기록된 로티 탭이 죽은 세션에만 새 탭을 붙인다 (2026-09-23 [kyle] 결정: 연결 수가 아니라 탭 상태로 판단).
+import { advanceStart, shownStart } from "./lifecycle-tail.mjs";
+
 const ALIVE_STATES = new Set(["running", "created"]);
 
 // 세션이 지금 쓰는 로티 탭. 마지막 start에 탭이 있어야 로티 창 세션이고, 그 뒤 restore가 남긴
 // window 기록이 탭 번호를 갈아 끼운다. 마지막 start에 탭이 없으면 숨김이거나 로티 밖에서 띄운 세션이다.
+// 폴더(cwd)만 그 세대를 띄운 start에서 읽는다: 살아 있는 역할에 다른 폴더에서 start를 다시 치면 마지막 start의 폴더는 다시 친 쪽이다.
+// 띄운 기록이 entries에 없으면(마지막 start부터만 읽은 빠른 길 등) 마지막 start의 폴더다.
 export function currentRottieWindow(entries, session) {
   let window = null;
   let hiddenStart = null;
+  let generation = null;
   for (const entry of entries ?? []) {
     if (entry?.session !== session) continue;
+    generation = advanceStart(generation, entry);
     if (entry.kind === "start") {
       hiddenStart = entry.rottieTerminalId ? null : entry;
       window = entry.rottieTerminalId
@@ -22,7 +28,7 @@ export function currentRottieWindow(entries, session) {
       }
     }
   }
-  return window;
+  return window && { ...window, cwd: shownStart(generation)?.cwd ?? window.cwd };
 }
 
 // 복구 대상을 고른다. 탭 조회가 하나라도 실패하면 아무것도 고르지 않는다(모르면 판단하지 않는다).
