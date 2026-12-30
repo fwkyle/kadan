@@ -82,7 +82,8 @@ export const STOP_PHRASES = [
     sample: "없음(TODO 원문 `Login reached its time limit · Please run /login`로 재구성, tests/claude-resume-stop.test.mjs)" },
   // 한도 대기 중 Claude Code가 다시 켜져 자동 계속이 취소된 줄. 풀려도 혼자 이어가지 않아 직속 감독에게 알리기만 한다(KDN-TODO-1138, 2026-12-30 결정).
   // 감시기 자동 재개와 `--nudge` 대상이 아니라서 경보에 `--nudge` 안내를 붙이지 않는다(`resume` 없음, claudeCancelledLine).
-  { id: "claude-auto-continue-cancelled", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
+  // 감독·슈퍼감독 화면에서는 5분 오류 점검(watch-supervisor-health.mjs)이 같은 자리 판정으로 읽는다. 낱말 검사에는 넣지 않는다(KDN-TODO-1146).
+  { id: "claude-auto-continue-cancelled", kind: "끊김", action: "alert-supervisor", scope: ["worker", "supervisor"],
     pattern: CLAUDE_AUTO_CONTINUE_CANCELLED, notice: true,
     sample: "claude `∷ Automatic continue cancelled · Claude Code relaunched during the wait, so the task will not resume on its own …` (2026-12-30 실측 줄, tests/claude-resume-stop.test.mjs)" },
   { id: "sse-timeout", kind: "끊김", action: "alert-supervisor", scope: ["supervisor"],
@@ -124,8 +125,9 @@ export const WORKER_PHRASES = withPattern("worker");
 export const WORKER_SIGNATURES = new RegExp(sourceOf(WORKER_PHRASES.filter((p) => p.id !== "model-capacity" && !p.notice)), "giu");
 // 감독 5분 오류 낱말 검사에는 usage-limit을 섞지 않는다: 감독이 하위 작업자 한도 경보 우편이나 인용 문구를 화면에 띄웠을 때
 // SupervisorHealth가 5분 오류로 오탐하지 않게 하기 위함이다. 감독 한도는 화면 끝 구조 판정(currentUsageLimit)으로만 잡는다.
+// 알림 줄 자리에서만 읽는 항목(`notice`)도 같은 까닭으로 뺀다.
 export const SUPERVISOR_ERROR_PATTERN = new RegExp(
-  sourceOf(withPattern("supervisor").filter((p) => p.id !== "usage-limit")),
+  sourceOf(withPattern("supervisor").filter((p) => p.id !== "usage-limit" && !p.notice)),
   "iu"
 );
 

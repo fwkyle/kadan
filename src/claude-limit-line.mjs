@@ -54,7 +54,7 @@ const CLAUDE_INPUT = /^\s*[❯>]\s*$/u;
 const ANY_COMPOSER = /^\s*[›❯]/u;
 const USER_INPUT_LINE = /^\s*[❯>]\s+\S/u;
 const RESPONSE_LINE = new RegExp(`^\\s*[${CLAUDE_RESPONSE_HEADS}](?:\\s|$)`, "u");
-const TURN_DONE = /^✻\s+\S+\s+for\s+\d/u;
+export const TURN_DONE = /^✻\s+\S+\s+for\s+\d/u;
 const FENCE = /^\s*(```|~~~)/u;
 const RULE_OR_BLANK = /^[\s─━—-]*$/u;
 const COMPOSER_RULE = /^\s*[─━]{8,}\s*$/u;
@@ -96,6 +96,46 @@ const CLAUDE_CONTINUING_FOOTER = /^\s*Continuing automatically (?:at \S.{0,40}|s
 // 첫 묶음은 시계 글자다.
 export const CLAUDE_WORKING_WORDS = new RegExp("^[✻✶✳✢✽·]\\s+\\S.{0,119}?(?:…|\\.\\.\\.)\\s*"
   + "\\((\\d+h(?:\\s\\d+m)?(?:\\s\\d+s)?|\\d+m(?:\\s\\d+s)?|\\d+s)\\s*(?:·[^()]*)?\\)\\s*$", "u");
+// 시계 없는 진행 줄(KDN-TODO-1103): 창이 좁으면 Claude가 `(시계 · …)`를 통째로 빼고 `· Fixing the login bug…`만 남긴다(폭 32·60 실측,
+// tests/fixtures/claude-progress-fold-screens.json). 글자만으로는 본문과 가를 수 없어 자리와 모양을 모두 본다:
+// - 자리: 첫 칸 `❯` 입력 줄 → 바로 위 가로선(제목 가로선 포함) → 빈 줄 → (있으면) `  ⎿  Tip: …` 덩어리 → 진행 줄. 사이에 다른 글이 있으면 과거 줄이다.
+// - 모양: 첫 칸 회전 기호 + 말줄임표로 끝나는 글. 접히면 이어진 줄은 두 칸 들여 쓰고, 말줄임표가 마지막 줄 끝이나 첫 줄 끝(`in the …`)에 온다.
+// - 끝난 턴(`✻ Baked for 9s · done …`, 접힌 꼴도), `⏺`·`*` 줄, 120자가 넘는 글은 아니다. 표본에 없는 모양은 읽지 않는다.
+// - 경계: 진행 줄은 문단이 시작하는 자리이고 코드 울타리 밖이다(접힌 입력·응답 글이 아니다). 입력칸 아래에는 바닥글만 있다(새 출력이 있으면 지난 입력칸이다).
+const PROGRESS_HEAD = /^[✻✶✳✢✽·]\s+(?!…|\.\.\.)\S/u;
+const PROGRESS_FOLD = /^ {2}(?![⏺⎿●•✗⚠❯›>✻✶✳✢✽·*])\S/u;
+const ENDED_TURN = /^[✻✶✳✢✽]\s+\S+\s+for\s+\d/u;
+const TIP_HEAD = /^ {2}⎿\s+Tip:\s/u;
+const TIP_FOLD = /^ {5}\S/u;
+const ELLIPSIS_END = /(?:…|\.\.\.)$/u;
+const PROGRESS_TEXT = 125; // 기호와 빈칸 2자 + 글 120자 + 말줄임표(`...` 3자)
+const PROGRESS_ROWS = 12;  // 입력 줄 위로 이만큼만 본다(표본의 가장 긴 꼴은 Tip 다섯 줄을 더해 8줄)
+const ruleAbove = (line) => (/^[─━]/u.test(line) && /[─━]/u.test(line.trimEnd().at(-1))) || isClaudeTitleRule(line);
+// 입력칸(여러 줄 초안은 들여 쓴다)을 닫는 가로선 아래에 바닥글만 있는가. 닫는 가로선이 없으면 입력 줄 아래를 모두 바닥글로 본다.
+const SPINNER_ROW = /^[✻✶✳✢✽]\s/u;
+function onlyFooterBelow(lines, composer) {
+  let end = composer + 1;
+  while (end < lines.length && /^(?: {2}|\s*$)/u.test(lines[end])) end++;
+  const footer = lines.slice(COMPOSER_RULE.test(lines[end] ?? "") ? end + 1 : composer + 1).filter((line) => !RULE_OR_BLANK.test(line));
+  return footer.length <= FOOTER_LINES && !quotedByAgy(lines, composer)
+    && !footer.some((line) => [ANY_COMPOSER, FENCE, LATER_OUTPUT, SPINNER_ROW].some((other) => other.test(line)));
+}
+// composer: 마지막 입력 줄 번호. 그 바로 위 자리에 시계 없는 진행 줄이 있는가.
+export function clocklessProgressAbove(lines, composer) {
+  if (composer < 2 || !/^❯/u.test(lines[composer]) || !ruleAbove(lines[composer - 1]) || !onlyFooterBelow(lines, composer)) return false;
+  const top = Math.max(0, composer - PROGRESS_ROWS);
+  let last = composer - 2;
+  while (last >= top && lines[last].trim() === "") last--;
+  let tip = last;
+  while (tip > top && TIP_FOLD.test(lines[tip])) tip--;
+  if (tip > top && TIP_HEAD.test(lines[tip])) last = tip - 1;
+  let at = last;
+  while (at > top && PROGRESS_FOLD.test(lines[at])) at--;
+  if (at < top || !PROGRESS_HEAD.test(lines[at]) || !startsParagraph(lines, at) || insideFence(lines, at)) return false;
+  const rows = lines.slice(at, last + 1).map((line) => line.trim()), text = rows.join(" ");
+  if (text.length > PROGRESS_TEXT || ENDED_TURN.test(text)) return false;
+  return ELLIPSIS_END.test(rows.at(-1)) || (rows.length > 1 && /\s(?:…|\.\.\.)$/u.test(rows[0]));
+}
 const WORKING_ABOVE_COMPOSER = /^\s*(?:[✻✶✳✢✽·*⏺]\s+\S{1,120}(?:…|\.\.\.)\s*\(|⎿\s+Running(?:…|\.\.\.))/u;
 
 // 입력창으로 고른 `❯` 아래에 가로선으로 위아래가 닫힌 `>` 입력칸이 있으면, 그 `❯`는 agy가 도구 출력으로 인용한 Claude 화면의 것이다
@@ -134,6 +174,27 @@ const quotedStop = (lines, at, line) => (isResumeStopLine(line) || CLAUDE_AUTO_C
 // slash: `/`로 시작하는 줄도 잇는다. 멈춤 줄의 뒤 안내(`… Please run` / `/login`)에는 쓰고, 한도 줄에는 쓰지 않는다(`/upgrade …`는 따로 온 안내 줄이다).
 // 반환: {line, end} — end는 마지막으로 이은 줄 번호. 이을 줄이 없으면 null. 14칸 창에서도 문구가 들어오도록 8줄까지만 본다.
 const CONTINUED_ROW = /^\s+(?![⏺⎿●•✗⚠❯›>✻✶✳✢✽])\S/u;
+// 들여쓴 `·`·`*` 진행 줄(`  · Baking… (4s)`, 시계 없는 `  · Baking…`)은 이어진 줄이 아니다(KDN-TODO-1144). `·`는 알림 줄의 구분자이기도 해서
+// 말줄임표가 낱말에 붙고 그 뒤가 줄 끝이거나 시계 괄호일 때만 진행 줄로 본다. `  · your login changed …`·`  · resets 3pm …`은 그대로 잇는다.
+const PROGRESS_ROW = /^\s+[·*✻✶✳✢✽]\s+\S.{0,119}?(?<=\S)(?:…|\.\.\.)\s*(?:\(\d|$)/u;
+const PROGRESS_ROW_HEAD = /^\s+[·*✻✶✳✢✽]\s+(?!…|\.\.\.)\S/u;
+const SPACED_ELLIPSIS_END = /\s(?:…|\.\.\.)\s*$/u;
+const indentOf = (row) => row.length - row.trimStart().length;
+// lines[at]에서 들여쓴 진행 줄이 시작하는가. 두 줄 이상으로 접힌 꼴(`  · Fixing the login bug in the` / `    parser…`)은 이어서 본다.
+// 첫 줄 끝에 떨어진 말줄임표가 남은 꼴(`in the …` / `    parser`)은 이어진 줄이 더 깊을 때만이다: 알림의 접힌 줄은 기호와 같은 깊이다.
+function indentedProgressAt(lines, at) {
+  const head = lines[at];
+  if (!PROGRESS_ROW_HEAD.test(head)) return false;
+  if (PROGRESS_ROW.test(head)) return true;
+  const folded = (row) => CONTINUED_ROW.test(row) && !/^\s+(?:[·*]|\/(?:login|upgrade|usage-credits|extra-usage)(?:\s|$))/u.test(row) && indentOf(row) >= indentOf(head);
+  if (SPACED_ELLIPSIS_END.test(head)) return folded(lines[at + 1] ?? "") && indentOf(lines[at + 1]) > indentOf(head);
+  let text = head.trimEnd();
+  for (let next = at + 1; next <= at + JOINED_ROWS && folded(lines[next] ?? ""); next++) {
+    text += ` ${lines[next].trim()}`;
+    if (PROGRESS_ROW.test(text)) return true;
+  }
+  return false;
+}
 const SLASH_ROW = /^\s+\//u;
 const MARKED_ROW = new RegExp(`^(?:${NOTICE_HEAD}|\\s*[⏺⎿●✗⚠])\\s`, "u");
 const JOINED_ROWS = 8;
@@ -148,10 +209,11 @@ function resetDone(text) {
   return resets >= 0 && RESET_CLOCK.test(text.slice(resets));
 }
 export function joinNoticeRows(lines, at, { slash = false } = {}) {
-  const continued = (row) => CONTINUED_ROW.test(row) && (slash || !SLASH_ROW.test(row));
+  const continued = (next) => CONTINUED_ROW.test(lines[next] ?? "") && !indentedProgressAt(lines, next)
+    && (slash || !SLASH_ROW.test(lines[next]));
   if (!MARKED_ROW.test(lines[at] ?? "")) return null;
   let end = at, line = lines[at].trim();
-  while (end - at < JOINED_ROWS && continued(lines[end + 1] ?? "")) {
+  while (end - at < JOINED_ROWS && continued(end + 1)) {
     if (!slash && resetDone(line) && !ZONE_ROW.test(lines[end + 1])) break;
     line += ` ${lines[++end].trim()}`;
   }
@@ -213,7 +275,8 @@ function lineAboveComposer(screen, headOf) {
   for (let at = composer - 1; at >= 0; at--) {
     const line = lines[at];
     if (RULE_OR_BLANK.test(line) || TURN_DONE.test(line) || (at === composer - 1 && isClaudeTitleRule(line))) continue;
-    if (FENCE.test(line) || USER_INPUT_LINE.test(line)) return null;
+    // 들여쓴 진행 줄이 아래에 있으면 그 위의 알림은 지난 것이다(시계가 없으면 상태 줄 판정이 읽지 않으므로 여기서 가른다).
+    if (FENCE.test(line) || USER_INPUT_LINE.test(line) || indentedProgressAt(lines, at)) return null;
     const found = limitHeadAt(lines, at, headOf);
     if (found) {
       // 접힌 줄을 이은 경우에는 그 아래 입력창까지 다른 글이 없어야 한다(들여쓴 `⎿  Running…` 등이 끼면 읽지 않는다).
@@ -243,6 +306,7 @@ export function claudeLimitFooter(screen) {
   // 여기는 `●`로 넓히지 않는다: 이 판정은 "한도가 아직 걸려 있으니 재개하지 마라"의 근거라, 놓치면 자동 재개가 넓어진다.
   if (footer.some((line) => ANY_COMPOSER.test(line) || FENCE.test(line) || /^\s*[•⏺]\s/u.test(line))) return null;
   if (!CLAUDE_LIMIT_FOOTER.test(footer[0]) || !CLAUDE_CONTINUING_FOOTER.test(footer[1])) return null;
+  if (clocklessProgressAbove(lines, composer)) return null;
   for (let at = composer - 2; at >= Math.max(0, composer - 6); at--) {
     if (RULE_OR_BLANK.test(lines[at])) continue;
     if (WORKING_ABOVE_COMPOSER.test(lines[at]) || CLAUDE_WORKING_WORDS.test(lines[at])) return null;

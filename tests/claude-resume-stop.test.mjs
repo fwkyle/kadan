@@ -333,7 +333,7 @@ test('자동 계속 취소 줄: 일하는 중이거나 남의 글이면 경보�
 
 test('자동 계속 취소 줄: 감독 오류 낱말·일하는 중 거부에 들어가지 않고, 활성 한도 바닥글이 같이 보이면 예전처럼 한도 1건이다', () => {
   const text = RELAUNCHED('∷'), entry = STOP_PHRASES.find(p => p.id === 'claude-auto-continue-cancelled');
-  assert.deepEqual([entry.kind, entry.action, entry.scope, entry.resume], ['끊김', 'alert-supervisor', ['worker'], undefined]);
+  assert.deepEqual([entry.kind, entry.action, entry.scope, entry.resume], ['끊김', 'alert-supervisor', ['worker', 'supervisor'], undefined]);
   assert.equal(SUPERVISOR_ERROR_PATTERN.test(text), false);
   assert.equal(new RegExp(WORKER_SIGNATURES.source, 'iu').test(`∷ ${CANCELLED}`), false);
   assert.equal(anyStopWordInBottom(text), false);

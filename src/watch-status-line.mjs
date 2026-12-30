@@ -6,7 +6,7 @@
 import {waitingLetters} from './mailbox-queries.mjs';
 import {isAnswerWaiting} from './mailbox-state.mjs';
 import { anyStopWordInBottom, phraseOfLine } from "./watch-stop-phrases.mjs";
-import { CLAUDE_WORKING_WORDS, joinNoticeRows } from "./claude-limit-line.mjs";
+import { CLAUDE_WORKING_WORDS, clocklessProgressAbove, joinNoticeRows } from "./claude-limit-line.mjs";
 
 // (b) 멈춤 경보의 코드 기본값. 감시 주기 60초, 정체 기본 5분보다 짧게 둔다. 프로필 키는 더하지 않는다.
 export const IDLE_STOP_AFTER_MS = 4 * 60_000;
@@ -72,6 +72,7 @@ function screenLines(screenText) {
 }
 
 // 화면 아래쪽의 일하는 줄(readStatusLine·workingClockText 공용). tool과 그 줄의 시계 글자 원문을 준다. 없으면 null.
+// 시계가 보이는 줄을 먼저 찾고, 없을 때만 입력칸 바로 위의 시계 없는 진행 줄을 본다(clockText null: 일하는 중이되 시계는 모른다).
 function workingHit(all) {
   const bottomStart = Math.max(0, all.length - BOTTOM_LINES);
   // 끝 14줄 안의 마지막 입력 기호 줄(글이 있어도 된다). 없으면 예전과 똑같이 끝 14줄만 본다.
@@ -84,7 +85,7 @@ function workingHit(all) {
     const hit = codex ?? claude;
     if (hit) return { tool: codex ? "codex" : "claude", clockText: hit[1] };
   }
-  return null;
+  return anchor >= 0 && clocklessProgressAbove(all, anchor) ? { tool: "claude", clockText: null } : null;
 }
 
 // 화면 끝이 agy의 일하는 바닥글인가: 가로줄 / `>`로 시작하는 입력칸(이어진 줄은 두 칸 들여쓰기) / 가로줄 / `esc to cancel …`(마지막 줄).
@@ -152,10 +153,10 @@ export function withoutWorkingResumeStops(screenText, found) {
   return kept;
 }
 
-// 일하는 줄의 시계 글자 원문(앞뒤 공백 뗌). 일하는 줄이 없으면 null.
+// 일하는 줄의 시계 글자 원문(앞뒤 공백 뗌). 일하는 줄이 없거나 그 줄에 시계가 없으면 null.
 // 초 없이 분만 보이는 시계(`2h 06m`)는 clockSec이 null이지만 글자는 순회마다 바뀐다. 그 변화를 보려는 쪽이 쓴다.
 export function workingClockText(screenText) {
-  return workingHit(screenLines(screenText))?.clockText.trim() ?? null;
+  return workingHit(screenLines(screenText))?.clockText?.trim() ?? null;
 }
 
 // 화면 아래쪽(일하는 표시를 찾는 것과 같은 범위)의 백그라운드 셸 표시. 없으면 null.
