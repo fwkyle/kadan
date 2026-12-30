@@ -1,6 +1,7 @@
 // Why: "사람을 기다리는 중"과 "할 일이 있는데 멈춘 것"을 가른다. 여기는 한 순회의 자료만 보는 계산이고 파일·원장을 읽지 않는다.
 // 이미 있는 판정 함수(결정 대기·사용자 차례·대기 시각·일부러 끔·화면 문구)를 그대로 쓰고 새 기준을 만들지 않는다.
 import {boardFromRole} from './board.mjs';
+import {joinNoticeRows} from './claude-limit-line.mjs';
 import {repoOfKey} from './dashboard/front.mjs';
 import {accountSwitchDialog, genericChoiceDialog} from './choice-dialog.mjs';
 import {currentResponsibility, userTurnWaitList} from './handover-state.mjs';
@@ -19,6 +20,13 @@ const ACCOUNT_IDS = new Set(['auth-token', 'no-api-key', 'claude-auto-continue-s
 const LIVE_CARDS = new Set(['draft', 'ready', 'assigned', 'hold']);
 const PAUSED_CARDS = ['cancelled', 'hold'];
 
+// 로그인 시간 초과 줄이 `/login`을 안내하는가. 좁은 창에서는 `/login`이 다음 줄로 접혀 있어 이어 붙여 본다.
+function asksLogin(screen, line) {
+  if (/\/login\b/u.test(line)) return true;
+  const rows = screen.split('\n'), at = rows.findLastIndex(row => row.trim() === line);
+  return at >= 0 && /\/login\b/u.test(joinNoticeRows(rows, at, {slash: true})?.line ?? '');
+}
+
 // 사람이나 초기화를 기다리는 화면인가. recovering: 감시기가 이미 자동으로 이어 주고 있는 세션.
 // 로그인 문제인지 계정 문제인지 구분되지 않으면 늘 account다.
 export function classifyScreen(screen, {recovering = false} = {}) {
@@ -27,7 +35,7 @@ export function classifyScreen(screen, {recovering = false} = {}) {
   if (limit) return {reason: 'usage-limit', line: limit.line};
   const lines = [...withoutWorkingResumeStops(screen, currentStopPhrases(screen)).values()];
   const phrases = lines.map(line => ({id: phraseOfLine(line)?.id, line}));
-  if (!recovering && phrases.some(p => p.id === 'claude-login-timeout' && /\/login\b/u.test(p.line))) {
+  if (!recovering && phrases.some(p => p.id === 'claude-login-timeout' && asksLogin(screen, p.line))) {
     return {reason: 'login'};
   }
   if (accountSwitchDialog(screen)) return {reason: 'account', detail: 'dialog'};

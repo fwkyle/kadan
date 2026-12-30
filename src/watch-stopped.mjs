@@ -8,6 +8,7 @@
 // 사용자를 기다리는 일이 멈춤으로 나가고, 화면을 못 읽었다고 풀면 같은 멈춤이 새 멈춤으로 다시 울린다.
 import {createHash} from 'node:crypto';
 import {SECRETARY} from './mailbox.mjs';
+import {mailboxLetters} from './mailbox-state.mjs';
 import {stableScreenText} from './idle-screen-clock.mjs';
 import {changeDigest, missedScreen} from './watch-roles.mjs';
 import {anyStopWordInBottom} from './watch-stop-phrases.mjs';
@@ -35,6 +36,13 @@ function usableState(value) {
   return plain(value) && value.version === STOPPED_VERSION && Number.isFinite(value.lastAt)
     && Number.isInteger(value.seq) && plain(value.repos) && plain(value.roles) && plain(value.letters)
     && Array.isArray(value.items) ? value : null;
+}
+
+// 감시기는 판독기가 추린 우편을 넘긴다. 판독기 없이 부른 순회(시험·부분 조립)만 받은 원장 배열에서 우편을 만든다.
+function lettersOf({letters, fallbackEntries = null, errors = {}}) {
+  if (Array.isArray(letters)) return letters;
+  if (errors.ledger || !Array.isArray(fallbackEntries)) return null;
+  try { return mailboxLetters(fallbackEntries); } catch { return null; }
 }
 
 function globalProblems(input, watched) {
@@ -158,13 +166,14 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
     const {now, slept = false, parents, observations, liveSessions = null, profiles = new Map(), waits,
       roleWaits = new Set(), sleepingSessions = new Set(), stoppedOnPurpose = () => false,
       retrySessions = new Set(), resumedSessions = new Set(), deliveredRecipients = new Set(),
-      cardRole = card => card.role, works, cards, letters} = input;
+      cardRole = card => card.role, works, cards} = input;
+    const letters = lettersOf(input);
     state ??= usableState(store.load()) ?? freshState();
     const delta = passedMs(now, slept);
     const solo = role => role === SECRETARY || profiles.get(role) === 'solo';
     const watched = isMap(observations)
       ? [...observations].filter(([, seen]) => seen?.role && seen.alive !== false && !solo(seen.role)) : [];
-    const failed = globalProblems(input, watched);
+    const failed = globalProblems({...input, letters}, watched);
     if (failed.length) return carryAll(failed, deliveredRecipients, now, delta);
     state.misses = 0;
 

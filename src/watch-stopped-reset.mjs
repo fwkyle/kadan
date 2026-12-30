@@ -9,6 +9,7 @@ const DAY = `(?:(${MONTHS.join('|')})[a-z]*\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:
 const CLOCK = '(\\d{1,2})(?::(\\d{2}))?(?::\\d{2})?\\s*([ap]m)?(?![\\d:])';
 const ABSOLUTE = new RegExp(`${LEAD}\\s+${DAY}${CLOCK}(?:\\s*\\(([A-Za-z_]+(?:/[A-Za-z_+-]+)*)\\))?`, 'iu');
 const RELATIVE = /(?:resets?|try\s+again)\s+in\s+((?:\d+\s*[a-z]+[\s,]*(?:and\s+)?)+)/iu;
+const FIRST_RESETS = /\bresets\b/iu;
 const RETRY_AFTER = /Retry-After[^\S\n]*:[^\S\n]*([^\n]+)/iu;
 const RESET_HINT = /limit\s+resets|continu(?:e|ing)\s+automatically\s+at|Retry-After/iu;
 const UNIT_MS = {d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000};
@@ -49,9 +50,10 @@ function hourOf(text, half) {
   return (hour % 12) + (half.toLowerCase() === 'pm' ? 12 : 0);
 }
 
-function absolute(text, base, timeZone) {
+// first: 글 맨 앞에서 시작한 시각만 받는다.
+function absolute(text, base, timeZone, {first = false} = {}) {
   const hit = ABSOLUTE.exec(text);
-  if (!hit) return null;
+  if (!hit || (first && hit.index !== 0)) return null;
   const [, monthName, dayText, yearText, hourText, minuteText, half, zoneText] = hit;
   // "3" 하나만 있는 줄은 시각인지 알 수 없다.
   if (!half && !minuteText) return null;
@@ -75,11 +77,11 @@ function absolute(text, base, timeZone) {
   return {key, relative: false, at: choices.sort((a, b) => Math.abs(a - base) - Math.abs(b - base))[0]};
 }
 
-function relativeMs(text) {
-  const agy = parseResetInMs(text);
+function relativeMs(text, {first = false} = {}) {
+  const agy = first ? null : parseResetInMs(text);
   if (agy !== null) return agy;
-  const span = RELATIVE.exec(text)?.[1];
-  if (!span) return null;
+  const hit = RELATIVE.exec(text), span = hit?.[1];
+  if (!span || (first && hit.index !== 0)) return null;
   let total = 0;
   for (const [, amount, unit] of span.matchAll(/(\d+)\s*([a-z]+)/giu)) {
     const ms = /^(?:d(?:ays?)?|h(?:(?:ou)?rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)$/iu.test(unit)
@@ -91,7 +93,16 @@ function relativeMs(text) {
 }
 
 // base: 이 한도가 시작된 것으로 보는 시각. 날짜 없는 시각은 base 다음에 오는 첫 시각이다.
+// 접힌 한도 줄은 한 줄로 이어져 올 수 있어 시각이 여럿일 수 있다. `resets`가 있으면 첫 `resets` 바로 뒤만 읽는다:
+// 그 앞뒤의 자동 계속 시각이나 뒤에 또 나오는 `resets`로 넘어가지 않고, 첫 자리를 못 읽으면 모름이다.
 export function parseReset(text, {now, base = now, timeZone}) {
+  const at = text.search(FIRST_RESETS);
+  if (at >= 0) {
+    const tail = text.slice(at), fixed = absolute(tail, base, timeZone, {first: true});
+    if (fixed) return fixed;
+    const span = relativeMs(tail, {first: true});
+    return span === null ? null : {key: `in ${span}`, relative: true, at: now + span};
+  }
   const retry = RETRY_AFTER.exec(text)?.[1].trim();
   if (retry !== undefined) {
     if (/^\d+(?:\.\d+)?$/u.test(retry)) return {key: `after ${retry}`, relative: true, at: now + Number(retry) * 1000};

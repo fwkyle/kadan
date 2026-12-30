@@ -5,6 +5,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {setImmediate} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
 import {rng} from './helpers/history-generator.mjs';
 import * as auto from './fixtures/auto-continue-screens.mjs';
 import {ACCOUNT_A, genericDialog} from './fixtures/choice-dialog-screens.mjs';
@@ -15,6 +18,16 @@ import {findReset, parseReset, pinReset} from '../src/watch-stopped-reset.mjs';
 import {durationText, noticeText, safeName} from '../src/watch-stopped-text.mjs';
 import {STATE_FILE, STATUS_FILE} from '../src/watch-stopped-store.mjs';
 import {cmdStopped, STOPPED_USAGE} from '../src/commands/stopped.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {WorkStore} from '../src/work-store.mjs';
+import {appendLedger} from '../src/ledger.mjs';
+import {createDatabase, storageVersion, writeStorageMarker} from '../src/storage.mjs';
+import {systemNotify} from '../src/user-notify.mjs';
+import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {cycleReads} from '../src/watch-reads.mjs';
+import {runWatch} from '../src/watch-runner.mjs';
+import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 10, 17, 3, 0, 0); // 한국 시각 12:00
 const ZONE = 'Asia/Seoul';
@@ -134,6 +147,56 @@ test('초기화 시각: Claude·Codex·agy·Retry-After를 UTC로 읽고, 모르
   const split = claude("⎿  You've hit your session limit", '   resets 3pm (Asia/Seoul)');
   assert.equal(at(findReset(split, "⎿  You've hit your session limit", {now: T0, timeZone: ZONE}).at),
     '2026-11-17T06:00:00.000Z', '다음 줄에 적힌 시각');
+});
+
+test('초기화 시각: 한 줄에 여럿이면 첫 resets 뒤만 읽고, 그 자리를 못 읽으면 모름이다', () => {
+  const read = text => {
+    const found = parseReset(text, {now: T0, timeZone: ZONE});
+    return found && at(found.at);
+  };
+  const three = '2026-11-17T06:00:00.000Z';
+  for (const text of [
+    "You've hit your session limit · resets 3pm (Asia/Seoul) You've hit your weekly limit · resets Nov 20 at 9am",
+    'Usage limit reached · continuing automatically at 2:30pm · limit resets 3pm',
+    "You've hit your session limit · resets 3pm (Asia/Seoul) Usage limit reached · continuing automatically at 5pm",
+    'Retry-After: 120 · resets 3pm', 'try again at 5pm · resets 3pm']) assert.equal(read(text), three, text);
+  assert.equal(read('Individual quota reached. Resets in 1h0m. resets 9pm'), at(T0 + HOUR));
+  for (const text of ['resets soon · resets 5pm', 'resets soon · continuing automatically at 5pm',
+    'resets · Resets in 1h0m.', 'resets later. Retry-After: 120']) assert.equal(read(text), null, text);
+  assert.equal(read('Usage limit reached · continuing automatically at 2:30pm'), '2026-11-17T05:30:00.000Z',
+    'resets가 없을 때만 자동 계속 시각을 쓴다');
+});
+
+// Claude Code 2.1.357부터 알림 줄 머리표가 `∷`이고 창이 좁으면 접힌다. 읽는 규칙은 기존 판독기의 것이다.
+test('새 알림 머리표와 접힌 줄: 한도·로그인 시간 초과·자동 계속 멈춤을 읽고 첫 resets 시각을 낸다', () => {
+  const limits = {
+    '한 줄': ["∷ You've hit your session limit · resets 3pm (Asia/Seoul)"],
+    '시각 앞에서 접힘': ["∷ You've hit your session limit · resets", '  3pm (Asia/Seoul)'],
+    '세 줄로 접힘': ["∷ You've hit your", '  session limit · resets', '  3pm (Asia/Seoul)'],
+    '상세 줄 아래 배너': ["  ⎿  You've hit your session limit · resets 3pm (Asia/Seoul)", '',
+      '∷ Usage limit reached · set to continue automatically at 3pm'],
+    '접힌 상세 줄 아래 배너': ["  ⎿  You've hit your session limit ·", '     resets 3pm (Asia/Seoul)', '',
+      '∷ Usage limit reached · set to continue', '  automatically at 3pm'],
+  };
+  for (const [name, rows] of Object.entries(limits)) {
+    const screen = claude(...rows), found = classifyScreen(screen);
+    assert.equal(found?.reason, 'usage-limit', name);
+    assert.equal(at(findReset(screen, found.line, {now: T0, timeZone: ZONE}).at), '2026-11-17T06:00:00.000Z', name);
+  }
+  const stop = 'Automatic continue stopped · your login changed or ended · send a prompt to continue';
+  for (const rows of [[`∷ ${stop}`], ['∷ Automatic continue', `  ${stop.slice(19)}`]]) {
+    assert.deepEqual(classifyScreen(claude(...rows)), {reason: 'account', detail: 'unclear'}, rows.join('/'));
+    assert.equal(classifyScreen(claude(...rows), {recovering: true}), null, '감시기가 이어 주는 중');
+  }
+  for (const rows of [['∷ Login reached its time limit · Please run /login'],
+    ['∷ Login reached its time limit · Please run', '  /login'], ['∷ Login reached its', '  time limit · Please run /login']]) {
+    assert.deepEqual(classifyScreen(claude(...rows)), {reason: 'login'}, rows.join('/'));
+  }
+  const r = rig({screens: {[MAKER]: claude(...limits['세 줄로 접힘']), [BOSS]: IDLE, [TOP]: IDLE},
+    ...running('demo/exec-a', MAKER)});
+  r.run(31);
+  assert.deepEqual(r.sent.map(s => s.message), ['[카단 멈춤] demo · demo-가-작업자 사용 한도 소진 (15:00 초기화)']);
+  assert.equal(r.items()[0].resetsAt, '2026-11-17T06:00:00.000Z');
 });
 
 test('초기화 시각 붙잡기: 지나도 그대로, 줄어드는 남은 시간은 처음 값, 새 한도는 새 값', () => {
@@ -754,4 +817,146 @@ test(`생성기 불변식 5: 최상위 역할이 일하는 중이면 우편이 �
     }
   }
   assert.ok(quiet > 1000);
+});
+
+// ---- 감시기·명령 연결 ----
+// 실제 원장(SQLite)·카드·업무 저장소와 감시기의 판독기를 그대로 쓰고, 화면·시계만 가짜다.
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+const ROLES = [TOP, BOSS, MAKER, OTHER_TOP];
+
+function liveHome(name) {
+  const home = fs.mkdtempSync(path.join(process.env.KADAN_HOME, `${name}-`)), t = new Date().toISOString();
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  ROLES.forEach((role, i) => appendLedger({kind: 'start', role, session: session(role), panePid: i + 1, t}, home));
+  const works = new WorkStore(home), cards = new CardStore(home), KEY = 'demo/exec-1', WORK = 'demo/w1';
+  works.create({key: WORK, title: '업무', goal: '결과', scope: '범위', acceptance: '기준', owner: BOSS, repoPath: home,
+    board: 'demo', by: BOSS});
+  cards.create({repo: 'demo', id: 'exec-1', repoPath: home, body: '# exec-1', by: BOSS});
+  works.change(WORK, 'link', {execution: KEY, phase: 'implementation', round: 1}, {revision: 1, by: BOSS, note: '연결'});
+  const ready = cards.update(KEY, {status: 'ready', scope: '범위'}, {revision: 1, by: BOSS, note: '승인'});
+  cards.update(KEY, {status: 'assigned', role: MAKER, board: 'demo', rallyId: 'w1', rallyTitle: '묶음', rallyRound: '1',
+    rallyStep: 'implementation'}, {revision: ready.revision, by: BOSS, note: '발령'});
+  appendLedger({kind: 'send', role: MAKER, session: session(MAKER), taskId: 'exec-1', executionKey: KEY, by: BOSS, t}, home);
+  // 다른 레포에는 최상위 감독이 읽지 않은 편지만 있다.
+  appendLedger({kind: 'send', mailId: 'm1', role: OTHER_TOP, by: '비서', transport: 'mailbox', message: '본문비밀', t}, home);
+  return home;
+}
+
+// 1분 순회를 cycles번 돈다. 순회마다 전체 읽기 횟수와 원장 조회 연결 수를 모은다.
+async function liveWatch(home, {cycles, stoppedWatch}) {
+  const stores = createWatchStoreReaders(home), controller = new AbortController(), epoch = Date.now() + 1_000;
+  const mail = createWatchMailReader(home, null,
+    {readCards: stores.cards.read, readWorks: stores.works.read, readRoles: () => []});
+  const reads = cycleReads({readEntries: mail.readEntries, readCards: stores.cards.read, readWorks: stores.works.read,
+    version: () => storageVersion(home)});
+  const screens = {[MAKER]: claude("∷ You've hit your session limit · resets", '  3pm (Asia/Seoul)')};
+  const costs = [], printed = [];
+  let minute = 0, opens = watchLedgerQueryStats.opens;
+  const end = reads.end;
+  reads.end = () => {
+    costs.push({...reads.stats(), opens: watchLedgerQueryStats.opens - opens});
+    opens = watchLedgerQueryStats.opens;
+    end();
+  };
+  await runWatch({
+    home, signal: controller.signal, intervalMs: MIN, stallN: 5, stallAfterMs: 5 * MIN, parents: PARENTS,
+    routes: new Map(), superRole: TOP, now: () => epoch + minute * MIN,
+    floor: {list: () => ROLES.map((role, i) => ({session: session(role), pid: i + 1})),
+      read: name => screens[name.slice(6)] ?? IDLE},
+    readEntries: reads.readEntries, readMailLetters: mail.letters, projectEntries: mail.project, reads,
+    readCards: reads.readCards, readWorks: reads.readWorks, readDecisions: () => [],
+    record: entry => appendLedger({...entry, t: at(epoch + minute * MIN)}, home),
+    sendAlert: () => {}, print: line => printed.push(line),
+    spawn: () => ({status: 0, stdout: '', stderr: ''}),
+    sleep: async () => { await setImmediate(); if (++minute >= cycles) controller.abort(); }, stoppedWatch,
+  });
+  return {costs, printed};
+}
+
+test('감시기 연결: 실제 판독기로 순회하면 기록 파일과 맥 알림 한 통이 나오고 원장을 더 읽지 않는다', async t => {
+  const cycles = 33, plain = await liveWatch(liveHome('plain'), {cycles, stoppedWatch: null});
+  const home = liveHome('wired'), sink = path.join(home, 'sink.jsonl'), env = {KADAN_NOTIFY: 'off', KADAN_TEST_NOTIFY_SINK: sink};
+  const watch = createStoppedWatch({home, intervalMs: MIN, timeZone: ZONE, notify: m => systemNotify(m, spawnSync, env)});
+  const results = [];
+  const wired = await liveWatch(home, {cycles, stoppedWatch: {tick(input) {
+    const result = watch.tick(input);
+    results.push(result.status);
+    return result;
+  }}});
+  assert.deepEqual(wired.printed.filter(line => line.includes('멈춤 판정') || line.includes('멈춤 알림')), []);
+  assert.equal(results.length, cycles);
+  for (const status of results) assert.deepEqual([status.problem, status.unreadable], [null, []]);
+  assert.equal(wired.costs.length, cycles);
+  const total = ({costs}) => costs.reduce((sum, row) => {
+    for (const [name, count] of Object.entries(row)) sum[name] = (sum[name] ?? 0) + count;
+    return sum;
+  }, {});
+  t.diagnostic(`${cycles}순회 읽기 합계 연결 전 ${JSON.stringify(total(plain))} 연결 뒤 ${JSON.stringify(total(wired))}`);
+  assert.ok(total(plain).entries > 0, '읽기 횟수를 실제로 셌다');
+  assert.deepEqual(wired.costs, plain.costs, '순회마다 전체 읽기·원장 조회 연결 수가 연결 전과 같다');
+
+  const sent = fs.readFileSync(sink, 'utf8').trim().split('\n').map(line => JSON.parse(line).message);
+  assert.deepEqual(sent, ['[카단 멈춤] 2건 — demo: demo-가-작업자 사용 한도 소진 (15:00 초기화)'
+    + ' / rottie: rottie-슈퍼감독 미확인 우편 방치']);
+  assert.equal(fs.existsSync(path.join(home, 'notify-log.jsonl')), false, '사용자 알림 통로를 타지 않는다');
+
+  const out = spawnSync(process.execPath, [CLI, 'stopped', '--json'], {encoding: 'utf8',
+    env: {...process.env, KADAN_HOME: home, KADAN_WINDOW: ''}});
+  assert.deepEqual([out.status, out.stderr, out.stdout.trimEnd().includes('\n')], [0, '', false]);
+  const status = JSON.parse(out.stdout);
+  assert.deepEqual(status, JSON.parse(fs.readFileSync(path.join(home, STATUS_FILE), 'utf8')));
+  assert.deepEqual(status.items.map(i => [i.repo, i.kind, i.reason, i.roles[0], i.alertSeq]).sort(),
+    [['demo', 'repo', 'usage-limit', MAKER, 1], ['rottie', 'repo', 'unread-mail', OTHER_TOP, 1]]);
+  assert.match(status.items.find(i => i.repo === 'demo').resetsAt, /T06:00:00\.000Z$/u);
+  assert.equal(out.stdout.includes('본문비밀'), false);
+});
+
+test('감시기 연결: 판정이 던지거나 저장·알림이 실패해도 순회는 이어지고 한 줄로 남긴다', async () => {
+  const home = liveHome('broken');
+  let calls = 0;
+  const {printed, costs} = await liveWatch(home, {cycles: 3, stoppedWatch: {tick() {
+    if (++calls === 1) throw new Error('시험 오류');
+    return calls === 2 ? {writeError: 'ENOSPC', notifyError: '시스템 알림 시간 초과'} : {writeError: null, notifyError: null};
+  }}});
+  assert.deepEqual([calls, costs.length], [3, 3]);
+  assert.deepEqual(printed.filter(line => line.includes('멈춤 판정') || line.includes('멈춤 알림')),
+    ['[watch] 멈춤 판정 실패(다음 주기에 다시 본다): 시험 오류', '[watch] 멈춤 알림 실패: 기록 ENOSPC, 알림 시스템 알림 시간 초과']);
+});
+
+test('우편 판독기 없이 부른 순회는 받은 원장 배열에서 우편을 만들고, 손상되면 못 읽은 것으로 본다', () => {
+  const mail = {kind: 'send', mailId: 'm1', role: TOP, by: '비서', transport: 'mailbox', t: at(T0)};
+  const r = rig({screens: {[TOP]: IDLE}});
+  r.run(31, {letters: null, fallbackEntries: [mail]});
+  assert.deepEqual(r.items().map(i => i.reason), ['unread-mail']);
+  for (const more of [{fallbackEntries: [{broken: true}]}, {fallbackEntries: null},
+    {fallbackEntries: [mail], errors: {ledger: new Error('x')}}]) {
+    assert.deepEqual(r.tick(1, {letters: null, ...more}).status.unreadable, [{repo: '*', reason: 'ledger-unreadable'}]);
+  }
+});
+
+test('배선: 감시 명령은 맥 알림 함수만 넘기고 spawnSync를 감싸지 않는다', () => {
+  const source = fs.readFileSync(new URL('../src/commands/watch.mjs', import.meta.url), 'utf8');
+  assert.match(source, /stoppedWatch: createStoppedWatch\(\{home: ledgerHome\(\), intervalMs: intervalSeconds \* 1000,\s+notify: message => systemNotify\(message, spawnSync\)\}\),/u);
+});
+
+test('kadan stopped 실물: 홈이 없어도 한 줄 JSON·종료 0이고, 도움말도 조회도 홈을 만들지 않는다', () => {
+  const run = (home, ...args) => spawnSync(process.execPath, [CLI, 'stopped', ...args], {encoding: 'utf8',
+    env: {...process.env, KADAN_HOME: home, KADAN_WINDOW: ''}});
+  const none = path.join(process.env.KADAN_HOME, 'no-such-home');
+  const json = run(none, '--json');
+  assert.deepEqual([json.status, json.stderr], [0, '']);
+  assert.match(json.stdout, /^\{[^\n]+\}\n$/u);
+  assert.match(JSON.parse(json.stdout).problem, /감시기가 켜져 있는지/u);
+  for (const help of ['--help', '-h']) {
+    const shown = run(none, help);
+    assert.deepEqual([shown.status, shown.stderr, shown.stdout], [0, '', `${STOPPED_USAGE}\n`], help);
+  }
+  const typo = run(none, '--jsno');
+  assert.deepEqual([typo.status, typo.stdout], [2, '']);
+  assert.equal(fs.existsSync(none), false, '홈을 만들지 않는다');
+  // 창 설정이 깨져 있어도 읽지 않으므로 경고가 섞이지 않는다.
+  const home = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'window-'));
+  fs.writeFileSync(path.join(home, 'window-setting.json'), '{');
+  assert.equal(run(home, '--json').stderr, '');
+  assert.deepEqual(fs.readdirSync(home), ['window-setting.json']);
 });

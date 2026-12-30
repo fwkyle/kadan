@@ -143,6 +143,7 @@ tmux 세션을 종료한 뒤 원장의 최신 탭 ID를 조회하고, `terminal 
 | 명령 | 하는 일 | 자세히 |
 |---|---|---|
 | `kadan watch` | 정체·끊김·완료 후보를 감독에게 알리는 감시를 돌린다. `--hierarchy`가 있으면 하루 한 번 관계표를 자동 정리한다(`--hierarchy-prune off`로 끔) | [감시 기준](watch-overview.md), [제한 재개](rate-limit-retry.md), [책임 관계](hierarchy.md#감시기의-하루-한-번-자동-정리-2026-10-12) |
+| `kadan stopped [--json]` | 30분 넘게 멈춘 레포·역할을 보인다(읽기 전용). 감시기가 순회마다 써 두는 `$KADAN_HOME/stopped-status.json` 하나만 읽고, 원장·대시보드·tmux·창 설정은 열지 않는다. `--json`은 한 줄 JSON이다. 기록이 없거나 깨졌어도 끝값은 0이고 `problem` 칸에 이유를 적는다. 모르는 인자·옵션만 끝값 2다 | [칸 설명](user-notify.md#멈춤-전용-알림-kadan-stopped---json-2026-12-30), [판정 기준](watch-overview.md#멈춤-전용-알림-watch-stopped-2026-12-30) |
 | `kadan watch-report [호출ID]` | 감시 AI가 판정 결과를 돌려준다 | `--verdict 진행중\|입력대기\|실행완료\|응답장애\|정체\|모름\|조정 --reason <이유>` (`죽음`은 옛 규약 호환으로 받되 새 보고에서는 거절). 호출ID는 생략하면 환경·점검 폴더에서 읽고, 넘긴 ID가 원장에 없는 값(오타)일 때만 그 값으로 복구한다 |
 
 ## 업무·카드·결정
