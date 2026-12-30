@@ -284,10 +284,14 @@ function rottieCreate(bin, argv, spawnFn) {
   return parsed;
 }
 
-const TMUX_BIN = (() => {
+// Orca 창을 열 때만 쓴다. 맨 위에서 찾으면 모든 명령이 시작할 때 which를 띄우므로, 처음 쓸 때 한 번 찾아 기억한다.
+let foundTmuxBin;
+function findTmuxBin() {
+  if (foundTmuxBin) return foundTmuxBin;
   const result = spawnSync("which", ["tmux"], { encoding: "utf8" });
-  return result.status === 0 && result.stdout.trim() ? result.stdout.trim() : "tmux";
-})();
+  foundTmuxBin = result.status === 0 && result.stdout.trim() ? result.stdout.trim() : "tmux";
+  return foundTmuxBin;
+}
 
 export function buildOrcaCreateArgv({ role, session, cwd, socket, tmuxBin }) {
   return [
@@ -419,7 +423,7 @@ export function openWindow(session, platform = process.platform, deps = {}) {
     session,
     cwd: deps.cwd ?? process.cwd(),
     socket: deps.socket ?? SOCKET,
-    tmuxBin: deps.tmuxBin ?? TMUX_BIN,
+    tmuxBin: deps.tmuxBin ?? findTmuxBin(),
     spawnFn,
   });
   if (!result.ok) {

@@ -248,7 +248,8 @@ export function openStartedWindow(session, platform = process.platform, deps = {
 
 const WINDOW_MESSAGE_MAX = 200;
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// 처음 쓸 때 한 번 만든다. 맨 위에서 만들면 모든 명령의 시작이 약 8ms 늦어진다.
+let graphemes;
 
 // 로티가 준 원인 문구를 원장에 한 줄로 남기려고 줄바꿈·제어 문자(C0·DEL·C1)를 공백 하나로 줄이고
 // 글자(grapheme) 200개에서 자르고 잘렸으면 끝에 …를 붙인다. 이모지·분해 한글을 반으로 끊지 않는다.
@@ -256,6 +257,7 @@ export function cleanWindowMessage(message) {
   const text = String(message ?? "").replace(/[\p{Cc}\s]+/gu, " ").trim();
   if (text.length <= WINDOW_MESSAGE_MAX) return text;
   const kept = [];
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const { segment } of graphemes.segment(text)) {
     if (kept.length === WINDOW_MESSAGE_MAX) return `${kept.join("")}…`;
     kept.push(segment);
