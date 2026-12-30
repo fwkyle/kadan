@@ -54,9 +54,17 @@ function globalProblems(input, watched) {
 // 안내 줄은 위에 빈 줄을 달고 나타나므로 빈 줄도 뺀다.
 const restingDigest = screen => changeDigest(stableScreenText(screen).replace(/\n(?:[^\S\n]*\n)+/gu, '\n'));
 
+// 할 일이 우편뿐인 역할에게 가장 먼저 온 우편의 시각. 그 우편에 답하는 일은 따로 세지 않는다. 다른 할 일이 있으면 0이다.
+function firstMailAt(todos, role) {
+  const mine = todos.filter(todo => todo.role === role), mails = mine.filter(todo => todo.kind === 'mail');
+  const answers = new Set(mails.map(todo => todo.id.replace(/^mail:/u, 'answer:')));
+  const onlyMail = mails.length > 0 && mine.every(todo => todo.kind === 'mail' || answers.has(todo.id));
+  return onlyMail ? Math.min(...mails.map(todo => todo.at)) : 0;
+}
+
 // 역할 한 명의 지난 상태와 이번 화면을 비교한다. 반환값의 progressed는 "이번 순회에 움직였다"이다.
-// acted: 화면과 별개로 그 역할이 남긴 기록이 바뀌었다.
-function advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZone, acted}) {
+// acted: 화면과 별개로 그 역할이 남긴 기록이 바뀌었다. resetBase: 처음 본 한도 줄의 날짜 없는 초기화 시각을 읽는 기준.
+function advanceRole(prev, seen, {now, delta, seed, blockSeed, resetBase, recovering, timeZone, acted}) {
   const screen = seen.screen, clockText = workingClockText(screen);
   const {status, moving} = statusProgress(screen, prev?.clockSec ?? null);
   const working = status?.kind === 'working' && !anyStopWordInBottom(screen);
@@ -73,7 +81,8 @@ function advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZ
     const old = prev?.block;
     const block = old ? {...old, ms: old.ms + delta} : {ms: now - blockSeed, since: blockSeed, reset: null};
     if (found.reason === 'usage-limit') {
-      block.reset = pinReset(block.reset, findReset(screen, found.line, {now, base: block.since, timeZone}), now);
+      const base = old ? block.since : resetBase;
+      block.reset = pinReset(block.reset, findReset(screen, found.line, {now, base, timeZone}), now);
     }
     next.block = {...block, reason: found.reason, detail: found.detail ?? null};
   }
@@ -213,8 +222,11 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
       const recovering = retrySessions.has(session) || resumedSessions.has(session);
       const seed = cold ? seeds.role(role) : now;
       // 자기 할 일이 없는 역할은 세션을 켠 시각밖에 모른다. 언제 막혔는지 알 수 없으니 처음 본 때부터 센다.
-      const blockSeed = todoRoles.has(role) ? seed : now;
-      const {next, progressed} = advanceRole(prev, seen, {now, delta, seed, blockSeed, recovering, timeZone, acted});
+      const resetBase = todoRoles.has(role) ? seed : now;
+      // 처음 켠 순회에 할 일이 우편뿐이면 그 우편이 온 때부터 센다. 그 전에 막혀 있던 시간은 멈춘 시간이 아니다.
+      const blockSeed = cold ? Math.max(resetBase, Math.min(now, firstMailAt(todos, role))) : resetBase;
+      const {next, progressed} = advanceRole(prev, seen,
+        {now, delta, seed, blockSeed, resetBase, recovering, timeZone, acted});
       if (progressed) moved.add(places.ofRole(role)?.repo);
       roles[role] = {...next, recordAt, inbox, absorb: deliveredRecipients.has(role)};
     }

@@ -7,6 +7,8 @@ import path from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {runWatch} from '../src/watch-runner.mjs';
 import {WatchAI} from '../src/watch-ai.mjs';
+import {formatAlertBody} from '../src/watch-alert-body.mjs';
+import {eventSummary} from '../src/ledger-table.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker, storageVersion} from '../src/storage.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
@@ -34,13 +36,15 @@ function setup() {
 
 // outcome({key, n, minute}) → 'ok' | 'missing' | 'failed' | 'timeout'. key는 `종류:역할:실행`, n은 그 대상의 몇 번째 점검인지(1부터).
 // 같은 env로 from을 바꿔 다시 부르면 감시기 재시작이다.
-async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = null}) {
+// settings: {key, n, minute} → 그 점검이 읽을 실행 모델 설정(없으면 WatchAI가 격리 홈을 읽어 설정 없음이 된다).
+// spawns에는 점검 프로세스를 부른 대상(key)이 쌓인다.
+async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = null, settings = null}) {
   const {home, epoch, cards} = env, controller = new AbortController();
-  const userNotes = [], roleMessages = [], prints = [], counts = env.counts ??= new Map();
+  const userNotes = [], roleMessages = [], prints = [], spawns = [], counts = env.counts ??= new Map();
   let minute = from;
   const clock = () => epoch + minute * 60_000, iso = () => new Date(clock()).toISOString();
   // breakDelivery가 켜진 동안은 보고의 전달과 전달 기록 쓰기가 실패한다(판정 기록은 이미 원장에 남은 뒤다).
-  let breakDelivery = false;
+  let breakDelivery = false, asked = null;
   const record = entry => {
     if (breakDelivery && entry.kind === 'watch-ai-delivery') throw new Error('전달 기록 쓰기 실패');
     return appendLedger({...entry, t: entry.t ?? iso()}, home);
@@ -53,6 +57,7 @@ async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = n
     read: session => session === `kadan-${REV}` ? `⏺ 작업 ${letters(minute)}\n\n✻ Working… (${minute}m 0s · esc to interrupt)\n\n${IDLE}`
       : `⏺ 기다리는 중 ${letters(Math.floor(minute / 60))}\n\n${IDLE}`};
   const ai = fakeAI ?? new WatchAI({home, now: clock, readCards: () => cards, readWorks: () => [], floor, record,
+    ...(settings ? {readSettings: () => settings(asked)} : {}),
     send: (role, message) => {
       if (breakDelivery) throw Object.assign(new Error('전달 실패'), {delivery: 'not-sent'});
       roleMessages.push({role, message, minute});
@@ -62,6 +67,7 @@ async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = n
       const request = readLedger(home).find(e => e.kind === 'watch-ai-request' && e.requestId === id);
       const key = `${request.source}:${request.role}:${request.taskId || ''}`, n = (counts.get(key) ?? 0) + 1;
       counts.set(key, n);
+      spawns.push(key);
       const result = outcome({key, n, minute});
       // 정상 판정: 일하는 작업자는 진행중, 기다리는 감독은 입력대기.
       if (result === 'ok') { ai.reports.submit(id, request.source === 'progress' ? '진행중' : '입력대기', '정상'); return {status: 0, stdout: ''}; }
@@ -75,6 +81,16 @@ async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = n
       if (result === 'failed') return {status: 1, stdout: ''};
       return {status: null, error: {code: 'ETIMEDOUT'}};
     }});
+  if (settings) {
+    // 설정은 점검을 부르는 순간 바로 읽는다. 어느 대상의 몇 번째 점검인지 먼저 적어 둔다.
+    const run = ai.run.bind(ai), times = new Map();
+    ai.run = options => {
+      const key = `${options.source}:${options.role}:${options.taskId || ''}`, n = (times.get(key) ?? 0) + 1;
+      times.set(key, n);
+      asked = {key, n, minute};
+      return run(options);
+    };
+  }
   const load = os.loadavg; os.loadavg = () => [0, 0, 0];
   try {
     await runWatch({
@@ -90,7 +106,7 @@ async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = n
     });
   } finally { os.loadavg = load; }
   const ledger = readLedger(home);
-  return {userNotes, roleMessages, prints, ledger,
+  return {userNotes, roleMessages, prints, ledger, spawns,
     calls: ledger.filter(e => e.kind === 'watch-ai-call').map(e => `${e.source}:${e.role}:${e.taskId || ''}=${e.reason}`),
     alerts: ledger.filter(e => e.kind === 'alert' && e.alertKind === '감시AI오류')};
 }
@@ -192,6 +208,48 @@ test('호출 기록을 남기지 못한 실패(준비·저장 단계 오류)도 
   const out = await watch(setup(), {until: 200, ai});
   assert.deepEqual(out.calls.filter(c => c.startsWith(HEALTH_BOSS)), [`${HEALTH_BOSS}=report-error`, `${HEALTH_BOSS}=report-error`]);
   assert.equal(out.userNotes.length, 1, '두 번째 실패에서 한 번');
+});
+
+// 감시 AI 후보 둘이 있는 설정. blocked({key, n, minute})가 참인 점검에서는 둘 다 정책으로 막혀 있다.
+const ALL_BLOCKED = '감시 AI 후보가 모두 막힘';
+const watchSettings = blocked => call => ({version: 1, revision: 1, activePreset: 'main',
+  presets: {main: {roles: {watch: {runner: 'codex', model: 'gpt-t-1', effort: 'low'}},
+    fallback: {watch: [{runner: 'codex', model: 'gpt-t-2', effort: 'low'}]}}},
+  blocked: blocked(call) ? ['gpt-t-1', 'gpt-t-2'].map(model => ({model, roles: ['watch'], reason: '시험 차단'})) : []});
+const blockedCall = `${HEALTH_BOSS}=all-blocked`;
+
+test('TODO-943 감시 AI 후보가 모두 막힌 점검 1회: 아무것도 부르지 않고 기록만 남긴다', async () => {
+  const out = await watch(setup(), {until: 200, settings: watchSettings(({key, n}) => key === HEALTH_BOSS && n === 1)});
+  assert.deepEqual([out.userNotes, out.alerts, out.roleMessages], [[], [], []]);
+  const own = out.calls.filter(call => call.startsWith(HEALTH_BOSS));
+  assert.equal(own.filter(call => call === blockedCall).length, 1);
+  assert.equal(out.spawns.filter(key => key === HEALTH_BOSS).length, own.length - 1, '막힌 점검은 프로세스를 부르지 않는다');
+  assert.ok(out.prints.some(line => line.includes('점검 도구 오류(기록만)') && line.includes(BOSS)), '감시 출력에 한 줄');
+});
+
+test('TODO-943 같은 대상이 연속으로 막히면 두 번째에 1회만 올리고, 차단이 풀려 점검이 되면 닫는다', async () => {
+  const out = await watch(setup(), {until: 400, settings: watchSettings(({key, n}) => key === HEALTH_BOSS && n <= 4)});
+  assert.equal(out.calls.filter(call => call === blockedCall).length, 4);
+  assert.equal(out.userNotes.length, 1, JSON.stringify(out.userNotes));
+  const [note] = out.userNotes;
+  assert.ok(note.minute >= 120 && note.minute <= 125, `두 번째 실패(약 2시간째) 때: ${note.minute}분`);
+  assert.ok(note.text.includes(`점검을 끝내지 못함(${ALL_BLOCKED}, 연속 2회`), note.text);
+  assert.deepEqual(out.alerts.map(a => [a.id, a.resolved === true]), [[`ai-call:${HEALTH_BOSS}`, false], [`ai-call:${HEALTH_BOSS}`, true]]);
+});
+
+test('TODO-943 여러 대상이 잇달아 막히면 기존 도구 전체 장애 경보 하나로 올리고, 점검이 되면 닫는다', async () => {
+  const out = await watch(setup(), {until: 330, settings: watchSettings(({minute}) => minute >= 60 && minute < 200)});
+  assert.equal(out.userNotes.length, 1, JSON.stringify(out.userNotes));
+  assert.match(out.userNotes[0].text, /여러 대상\(\d+개\)에서 잇달아 실패\(마지막: 감시 AI 후보가 모두 막힘, 연속 \d+회/u);
+  assert.deepEqual(out.alerts.map(a => [a.id, a.resolved === true]), [['ai-call:all', false], ['ai-call:all', true]]);
+  assert.equal(out.spawns.length, out.calls.filter(call => !call.endsWith('=all-blocked')).length);
+});
+
+test('TODO-943 대상별 경보 본문과 원장 한 줄 보기에 정해진 문구가 글자 그대로 들어간다', () => {
+  const body = formatAlertBody({id: `ai-call:${HEALTH_BOSS}`, kind: '감시AI오류', role: BOSS, source: 'supervisor-health',
+    reason: 'all-blocked', failCount: 2, failMinutes: 60});
+  assert.ok(body.includes(`점검을 끝내지 못함(${ALL_BLOCKED}, 연속 2회·60분째)`), body);
+  assert.ok(eventSummary({kind: 'watch-ai-call', reason: 'all-blocked'}).includes(ALL_BLOCKED));
 });
 
 test('감시 보고 저장소 정리 실패는 한 주기면 조용하고 3주기 연속이면 올린다', async () => {

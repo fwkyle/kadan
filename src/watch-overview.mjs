@@ -45,7 +45,7 @@ export function readWatchProcesses(spawn=spawnSync,name='kadan-watch'){
 // 담는 것은 원장에서 뽑은 값뿐이다. 프로세스·관계 파일·살아 있는 역할·시각에 달린 값은 조회 때마다 계산한다.
 const DAY_MS=24*60*60_000,RECENT_ALERTS=3;
 const AI_SOURCES=['worker','supervisor-health'],AI_COUNTS=['requests','reported','timeouts','failed','offline'];
-const AI_CALL_COUNT=new Map([['reported',1],['timeout',2],['call-failed',3],['report-missing',3],
+const AI_CALL_COUNT=new Map([['reported',1],['timeout',2],['call-failed',3],['all-blocked',3],['report-missing',3],
  ['report-incomplete',3],['report-error',3],['network',4],['slept',4]]);
 function buildLedgerIndex(entries){
  const index={entries,length:entries.length,broken:false,cycles:[],hierarchyLoaded:[],

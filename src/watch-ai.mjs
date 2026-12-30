@@ -14,6 +14,8 @@ const digest = text => createHash('sha256').update(text).digest('hex');
 const UNAVAILABLE = new Set(['timeout','call-failed']);
 // 인터넷 없음·잠자기는 모델 탓이 아니다. 모든 모델이 같은 연결을 쓰므로 다음 모델로 내려가지 않고 멈춘다(2026-10-07).
 export const OFFLINE_REASONS = new Set(['network','slept']);
+// 설정의 감시 AI 후보가 정책으로 모두 막혔다. 아무 모델도 부르지 않고 호출 실패로 센다.
+const ALL_BLOCKED = 'all-blocked';
 // 감시AI 지시문. 결정식 판정(watch.mjs·watch-status-line.mjs)이 '애매함'으로 넘긴 화면을 사람처럼 같은 기준으로 보게 한다.
 // 판정 7종·보고 명령 형식·불신 문장·허용 행동은 그대로 둔다. 실행기 이름이 아니라 화면 모양으로 설명한다.
 export function buildWatchPrompt({source,command,input}) {
@@ -58,10 +60,12 @@ export class WatchAI {
     this.readSettings=options.readSettings??(()=>readSettings(this.reports.home));
   }
   // 감시 AI 모델 순서는 호출마다 실행 모델 설정을 새로 읽는다. 설정·watch 값이 없으면 감시 프로필의 KADAN_JUDGE_MODEL 한 번만 부른다.
+  // 후보가 모두 막혔으면(빈 목록) 프로필 값도 부르지 않는다: 막아 둔 모델이 다른 길로 불리면 차단의 뜻이 없다.
   // 시도마다 새 호출 기록을 만든다: 앞 시도의 만료·종료 기록이 뒤 시도의 보고를 막지 않고, 시도별 증거 폴더가 따로 남는다.
   async run(options) {
     let chain=null,settingsError=null;
     try { chain=watchJudgeChain(this.readSettings()); } catch(error) { settingsError=error.message; }
+    if (chain?.length===0) return this.attempt(options,null,{settingsError,allBlocked:true});
     let result;
     for (const [i,judge] of (chain??[null]).entries()) {
       if (i>0&&options.signal?.aborted) break;
@@ -72,7 +76,7 @@ export class WatchAI {
     }
     return result;
   }
-  async attempt({judgeCmd,input,signal,...context},judge,{settingsError,previous}) {
+  async attempt({judgeCmd,input,signal,...context},judge,{settingsError,previous,allBlocked=false}) {
     const request=this.reports.request(context);
     if (!request) return {ok:true,skipped:true,deliveredRecipients:[]};
     const command=`KADAN_HOME=${quote(this.reports.home)} KADAN_FLOOR=${quote(process.env.KADAN_FLOOR||'tmux')} KADAN_SOCKET=${quote(process.env.KADAN_SOCKET||process.env.KADAN_LITE_SOCKET||'kadan')} ${quote(process.execPath)} ${quote(this.cli)} watch-report`;
@@ -81,7 +85,7 @@ export class WatchAI {
     fs.writeFileSync(file('input.txt'),prompt,{mode:0o600});
     const started=Date.now();
     let result;
-    try { result=await this.spawn(judgeCmd,{input:prompt,timeout:context.timeoutMs??WATCH_AI_TIMEOUT_MS,signal,
+    try { result=allBlocked?{}:await this.spawn(judgeCmd,{input:prompt,timeout:context.timeoutMs??WATCH_AI_TIMEOUT_MS,signal,
       reportComplete:()=>fs.existsSync(file('report-complete'))&&this.reports.receipt(request.requestId)?.complete,
       env:{...process.env,KADAN_HOME:this.reports.home,KADAN_JUDGE_DIR:request.evidencePath,KADAN_JUDGE_REQUEST:request.requestId,
         ...(judge?{KADAN_JUDGE_MODEL:judge.model,KADAN_JUDGE_EFFORT:judge.effort??'max'}:{})}}); }
@@ -90,7 +94,7 @@ export class WatchAI {
     fs.writeFileSync(file('stdout.txt'),stdout,{mode:0o600});
     fs.writeFileSync(file('stderr.txt'),stderr,{mode:0o600});
     const receipt=this.reports.receipt(request.requestId);
-    const reason=receipt?.complete?'reported':signal?.aborted||stderr.includes('KADAN_JUDGE_CANCELLED=1')?'cancelled'
+    const reason=allBlocked?ALL_BLOCKED:receipt?.complete?'reported':signal?.aborted||stderr.includes('KADAN_JUDGE_CANCELLED=1')?'cancelled'
       :stderr.includes('KADAN_JUDGE_SLEPT=1')?'slept':stderr.includes('KADAN_JUDGE_NETWORK=1')?'network'
       :result.error?.code==='ETIMEDOUT'||stderr.includes('KADAN_JUDGE_TIMEOUT=1')?'timeout'
       :result.error||result.status!==0?'call-failed':receipt?'report-incomplete':'report-missing';
@@ -98,7 +102,7 @@ export class WatchAI {
       source:request.source,taskId:request.taskId,reason,exitCode:result.status??null,signal:result.signal??null,
       durationMs:Date.now()-started,inputDigest:digest(prompt),outputDigest:digest(stdout),outputBytes:Buffer.byteLength(stdout),
       model:fs.existsSync(file('model.txt'))?fs.readFileSync(file('model.txt'),'utf8').trim():null,evidencePath:request.evidencePath,
-      judgeSource:judge?'settings':'profile',
+      judgeSource:judge||allBlocked?'settings':'profile',
       // 기계 공통(machine 칸)에서 읽은 값이면 settingsPreset은 null이고 settingsScope: 'machine'이 붙는다. 프리셋 값이면 지금 그대로다.
       ...(judge?{fallbackIndex:judge.fallbackIndex,settingsRevision:judge.revision,...settingsCells(judge)}:{}),
       ...(settingsError?{settingsError}:{}),...(previous?{previousRequestId:previous.requestId,previousReason:previous.reason}:{}),

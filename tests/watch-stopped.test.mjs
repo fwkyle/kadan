@@ -337,6 +337,63 @@ test('최상위 미확인 우편: 역할 무진행 30분과 우편 30분이 함�
   }
 });
 
+// 할 일이 없던 최상위 감독에게 60분에 우편이 온다(until은 대기 시각이 60분에 끝난 업무의 우편). 켜진 채 본 감시기·재시작한 감시기·
+// 상태 파일 없이 61분에 처음 켠 감시기가 모두 같은 때(60분 + 30분)에 알려야 한다. 반환: 처음 알린 분.
+function firstAlert(mode, scenario, {late = 'm1', screen = mode === 'login' ? LOGIN : limit()} = {}) {
+  const waiting = {kind: 'external', label: '답', since: at(T0)}, B = 'demo/work-b';
+  const own = {hold: {status: 'hold'}, login: {status: 'hold'}, until: {status: 'hold'}, old: {status: 'hold'},
+    question: {status: 'hold'}, noMail: {status: 'hold'}, idle: {status: 'hold'},
+    waiting: {waiting}, linked: {waiting}}[mode] ?? {};
+  const works = mode === 'none' ? [] : [work('demo/work-a', TOP, own)];
+  if (mode === 'until') works.push(work(B, BOSS, {waitUntil: at(T0 + HOUR), waitUntilSetAt: at(T0)}));
+  const decision = {answerer: '@user', kind: 'decision', ids: ['work:demo/work-a'], ref: 'd', execution: null};
+  const r = rig({works, screens: {[TOP]: mode === 'idle' ? IDLE : screen}});
+  let last = 0;
+  for (const minute of scenario === 'cold' ? [61, 89, 90] : [1, 30, 59, 60, 61, 89, 90]) {
+    if (scenario === 'restart' && minute === 61) r.restart();
+    const letters = [], waits = mode === 'decision' ? [decision] : [];
+    if (mode === 'until') letters.push(letter(late, TOP, {workKey: B}));
+    else if (minute >= 60 && mode !== 'noMail') letters.push(letter(late, TOP, {t: at(T0 + HOUR),
+      ...(mode === 'linked' ? {workKey: 'demo/work-a'} : {})}));
+    if (mode === 'old' && minute >= 30) letters.push(letter('m0', TOP, {t: at(T0 + 30 * MIN)}));
+    if (mode === 'question' && minute >= 60) waits.push({answerer: TOP, kind: 'mail', ids: [], ref: late, mailId: late, asker: BOSS});
+    Object.assign(r.data, {letters, waits});
+    r.tick(minute - last);
+    last = minute;
+    if (r.sent.length) return minute;
+  }
+  return null;
+}
+
+test('TODO-1142 우편만으로 할 일이 생긴 최상위 감독의 한도·로그인은 처음 켠 감시기도 우편이 온 때부터 30분을 센다', () => {
+  const found = {}, want = {};
+  for (const mode of ['hold', 'decision', 'waiting', 'until', 'none', 'login', 'question', 'linked', 'idle']) {
+    for (const scenario of ['live', 'restart', 'cold']) {
+      found[`${mode} ${scenario}`] = firstAlert(mode, scenario);
+      want[`${mode} ${scenario}`] = 90;
+    }
+  }
+  assert.deepEqual(found, want);
+  for (const scenario of ['live', 'restart', 'cold']) {
+    // 이미 30분 넘게 기다린 우편에 새 우편이 더해져도 앞 우편의 기다린 시간은 그대로다.
+    assert.ok(firstAlert('old', scenario) <= 61, `앞 우편의 셈 유지: ${scenario}`);
+    assert.equal(firstAlert('noMail', scenario), null, `우편이 없으면 조용하다: ${scenario}`);
+  }
+});
+
+test('TODO-1142 우편 말고도 할 일이 있던 최상위 감독은 처음 켠 순회에 지금처럼 마지막 기록부터 센다', () => {
+  const r = rig({works: [work('demo/work-a', TOP)], letters: [letter('m1', TOP, {t: at(T0 + HOUR)})],
+    screens: {[TOP]: limit()}});
+  assert.deepEqual(r.tick(61).status.items.map(item => [item.reason, item.since]), [['usage-limit', at(T0)]]);
+});
+
+test('TODO-1142 시작 시각을 우편 때로 늦춰도, 우편보다 먼저 지난 초기화 시각을 내일로 넘기지 않는다', () => {
+  // 한국 시각 12:00에 시작, 12:30에 초기화, 13:00에 우편, 13:31에 처음 켠다.
+  const r = rig({works: [work('demo/work-a', TOP, {status: 'hold'})], letters: [letter('m1', TOP, {t: at(T0 + HOUR)})],
+    screens: {[TOP]: limit('resets 12:30pm (Asia/Seoul)')}});
+  assert.deepEqual(r.tick(91).status.items.map(item => item.resetsAt), [at(T0 + 30 * MIN)]);
+});
+
 test('레포 귀속: 대문자 업무 키와 최상위 감독을 한 레포로 묶고, 관계표 밖 업무만 키로 가른다', () => {
   const works = [work('Rottie/work-1', OTHER_BOSS), work('Rottie/work-2', '떠난-감독'), work('lost/work-3', '떠난-감독')];
   const r = rig({screens: {[OTHER_TOP]: IDLE}, works});

@@ -101,7 +101,7 @@ const oldActivity=(entries,names,at)=>['worker','supervisor-health'].map(source=
   reported:count(e=>e.kind==='watch-ai-call'&&e.reason==='reported'),
   timeouts:count(e=>e.kind==='watch-ai-call'&&e.reason==='timeout'),
   failed:count(e=>e.kind==='watch-ai-call'&&
-   ['call-failed','report-missing','report-incomplete','report-error'].includes(e.reason)),
+   ['call-failed','all-blocked','report-missing','report-incomplete','report-error'].includes(e.reason)),
   offline:count(e=>e.kind==='watch-ai-call'&&['network','slept'].includes(e.reason))};
 });
 const oldAlerts=(entries,names)=>entries
@@ -166,7 +166,7 @@ test('감시 AI 호출 수의 24시간 창은 조회 시각 기준이고 양 끝
   ai('worker','stall','watch-ai-request',{t:'시각 아님'}),
   ai('worker','stall','watch-ai-request',{t:undefined}),
   ai('worker','stall','watch-ai-call',{reason:'network'}),ai('worker','stall','watch-ai-call',{reason:'slept'}),
-  ai('worker','stall','watch-ai-call',{reason:'report-missing'}),
+  ai('worker','stall','watch-ai-call',{reason:'report-missing'}),ai('worker','stall','watch-ai-call',{reason:'all-blocked'}),
   ai('worker','stall','watch-ai-call',{reason:'constructor'}), // 모르는 이유는 어느 칸에도 세지 않는다
   ai('worker','other','watch-ai-request'), // 모르는 호출 이유(source)
   ai('worker','stall','start'), // 감시 AI 사건이 아님
@@ -175,7 +175,7 @@ test('감시 AI 호출 수의 24시간 창은 조회 시각 기준이고 양 끝
   ai('unrelated','stall','watch-ai-request')];
  const m=watchOverview({...base,entries});
  assert.deepEqual(m.boards[0].aiActivity,[
-  {source:'worker',label:'작업 감시AI',requests:3,reported:0,timeouts:0,failed:1,offline:2},
+  {source:'worker',label:'작업 감시AI',requests:3,reported:0,timeouts:0,failed:2,offline:2},
   {source:'supervisor-health',label:'감독 관찰AI',requests:0,reported:1,timeouts:0,failed:0,offline:0}]);
  sameAsOld(m,entries);
  // 같은 원장을 하루 뒤에 보면 창만 옮겨 간다. 색인은 시각을 담고 있을 뿐이라 다시 만들지 않는다.

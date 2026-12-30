@@ -23,7 +23,7 @@ import {MACHINE, SECRETARY_CMD, c, homeWith, machineShaped, opsShaped} from './h
 const parents = new Map([['p-작업자', 'p-감독'], ['p-감독', '@user']]);
 
 // 감시 AI를 실제 호출 함수(WatchAI.run)로 돌린다. 가짜 호출은 늘 시간 초과라 대체 후보 끝까지 내려간다.
-async function runWatchAI(settingsHome) {
+async function runWatchAI(settingsHome, more = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-slots-watch-'));
   createDatabase(home);
   fs.writeFileSync(path.join(home, 'storage.json'), JSON.stringify({version: 1, backend: 'sqlite'}));
@@ -39,8 +39,8 @@ async function runWatchAI(settingsHome) {
       tried.push([options.env.KADAN_JUDGE_MODEL, options.env.KADAN_JUDGE_EFFORT]);
       return {status: 124, stdout: '', stderr: 'KADAN_JUDGE_TIMEOUT=1'};
     }});
-  await ai.run({source: 'stall', role: 'p-작업자', parents, judgeCmd: 'fake-judge', input: {}});
-  return {tried, calls};
+  const result = await ai.run({source: 'stall', role: 'p-작업자', parents, judgeCmd: 'fake-judge', input: {}, ...more});
+  return {tried, calls, result};
 }
 const settingsCells = call => Object.fromEntries(['judgeSource', 'fallbackIndex', 'settingsRevision', 'settingsPreset', 'settingsScope']
   .filter(key => key in call).map(key => [key, call[key]]));
@@ -170,13 +170,33 @@ test('감시 AI는 막은 후보를 부르지 않고 건너뛴다. fallbackIndex
   assert.deepEqual(middle.calls.slice(0, 2).map(call => call.fallbackIndex), [0, 2]);
 });
 
-test('감시 AI 후보가 모두 막히면 순서는 null이고, 호출은 설정이 없을 때와 같은 감시 프로필 길 한 번이다', async () => {
+test('TODO-943 감시 AI 후보가 모두 막히면 순서는 빈 목록이고, 아무 모델도 부르지 않은 채 호출 실패 한 줄만 남긴다', async () => {
   const value = opsShaped('B');
   const every = [value.presets.B.roles.watch, ...value.presets.B.fallback.watch].map(item => item.model);
   const settings = blockedWatch(every);
-  assert.equal(watchJudgeChain(settings), null);
-  const {tried, calls} = await runWatchAI(homeWith(settings));
-  assert.equal(tried.length, 1);
-  assert.equal(every.includes(tried[0][0]), false);
-  assert.deepEqual(calls.map(settingsCells), [{judgeSource: 'profile'}]);
+  assert.deepEqual(watchJudgeChain(settings), []);
+  const {tried, calls, result} = await runWatchAI(homeWith(settings));
+  assert.deepEqual(tried, [], '프로필의 KADAN_JUDGE_MODEL도 부르지 않는다');
+  assert.deepEqual([result.ok, result.reason, result.deliveredRecipients], [false, 'all-blocked', []]);
+  assert.deepEqual(calls.map(call => [call.reason, call.requestId, call.exitCode, call.model]),
+    [['all-blocked', result.requestId, null, null]]);
+  assert.deepEqual(calls.map(settingsCells), [{judgeSource: 'settings'}]);
+  // 새 칸을 만들지 않는다: 부른 호출의 줄에 있던 칸만 쓴다.
+  const normal = await runWatchAI(homeWith(opsShaped('B')));
+  assert.deepEqual(Object.keys(calls[0]).filter(key => !(key in normal.calls[0])), []);
+  // 책임이 사라져 점검할 것이 없으면 실패로 남기지 않고 지금처럼 건너뛴다.
+  const gone = await runWatchAI(homeWith(settings), {role: '없는-역할'});
+  assert.deepEqual([gone.result.skipped, gone.calls, gone.tried], [true, [], []]);
+});
+
+test('TODO-943 감시 AI 설정이 없거나 자리가 비었으면 지금처럼 감시 프로필 길 한 번이다', async () => {
+  const empty = opsShaped('B');
+  delete empty.presets.B.roles.watch;
+  assert.equal(watchJudgeChain(empty), null);
+  const none = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-slots-none-'));
+  for (const home of [homeWith(empty), none]) {
+    const {tried, calls} = await runWatchAI(home);
+    assert.equal(tried.length, 1);
+    assert.deepEqual(calls.map(settingsCells), [{judgeSource: 'profile'}]);
+  }
 });

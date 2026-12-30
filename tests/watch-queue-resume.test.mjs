@@ -176,10 +176,12 @@ test('watch 순회에서 큐 배너는 AI 판정 없이 Enter를 보내고 timeo
 // 감시 순회(가짜 시계·가짜 바닥): plan(순회)이 그 순회의 {screen, recheck}를 정한다. recheck는 전송 직전 재확인만 바꾼다.
 // 재확인은 그 순회의 두 번째 원장 읽기 뒤 첫 화면 읽기다. 'throw'는 화면 읽기 오류, 'ledger'는 원장 읽기 오류다.
 const FAILED=['throw',null,'','  \n'];
+const CHECK_FAILED='큐 전송 직전 확인이 3회 연속 실패 — 자동 Enter를 보내지 않음';
+let healed_screen=bannerScreen; // Enter를 받은 뒤 배너가 사라지는 창
 // 끝났을 때 열려 있는 경보 종류: id마다 마지막 줄이 해소·흡수·감시제외가 아닌 것.
 const openKinds=records=>[...new Map(records.filter(e=>e.kind==='alert').map(e=>[e.id,e])).values()]
   .filter(e=>!e.resolved).map(e=>e.alertKind);
-async function watchRun({plan,cycles=6,enter=()=>({keyDelivery:'sent'}),cardAt=()=>({}),liveAt=()=>true,before=[]}){
+async function watchRun({plan,failure=()=>new Error('capture failed'),cycles=6,enter=()=>({keyDelivery:'sent'}),cardAt=()=>({}),liveAt=()=>true,before=[]}){
   const {runWatch}=await import('../src/watch-runner.mjs');
   const controller=new AbortController(),session='kadan-worker',records=[],enters=[],sent=[],prints=[];
   let cycle=0,reads=0,cardReads=0,armed=false;
@@ -191,12 +193,12 @@ async function watchRun({plan,cycles=6,enter=()=>({keyDelivery:'sent'}),cardAt=(
      {session:'kadan-boss',pid:2,alive:true}],read:name=>{
      if(name!==session)return '감독 화면';
      const step=plan(cycle),value=armed&&'recheck' in step?step.recheck:step.screen;armed=false;
-     if(value==='throw')throw new Error('capture failed');
+     if(value==='throw')throw failure(cycle);
      return value;}},
    readEntries:()=>{
      if(++reads===2){
        armed=plan(cycle).recheck!=='ledger';
-       if(!armed)throw new Error('ledger locked');
+       if(!armed)throw failure(cycle);
      }
      return entries;},
    readCards:()=>[{id:'task',key:'repo/task',role:'worker',status:'assigned',workType:'execution',
@@ -210,7 +212,7 @@ async function watchRun({plan,cycles=6,enter=()=>({keyDelivery:'sent'}),cardAt=(
   return {enters:enters.map(e=>e[0]),
     actions:records.filter(e=>e.kind==='queue-resume').map(e=>e.reason?`${e.action}:${e.reason}`:e.action),
     queue:records.filter(e=>e.kind==='alert'&&e.alertKind==='입력큐').map(e=>[e.cycle,e.resolved?'해소':'열림']),
-    open:openKinds(records),
+    open:openKinds(records),prints,
     waits:records.filter(e=>e.kind==='alert'&&e.alertKind==='큐대기'&&!e.resolved).map(e=>e.cycle),
     mails:sent.filter(([,,m])=>m.includes('입력 큐 대기')).map(([c,to])=>[c,to]),
     texts:[...sent.map(([,,m])=>String(m)),...prints].filter(m=>m.includes('입력 큐 대기'))};
@@ -224,9 +226,17 @@ test('watch 순회: 전송 직전 재확인의 읽기 실패는 상태 변경이
     const once=await watchRun({plan:c=>c===0?{screen:bannerScreen,recheck}:{screen:bannerScreen}});
     assert.deepEqual(once.enters,[1],label);
     assert.equal(once.actions.some(a=>a.startsWith('not-sent')),false,label);
-    // 이어지면 Enter는 0번이고, devin 입력줄 꼴의 배너는 '큐대기'(5분)가 이어받는다.
+    // 이어지면 Enter는 0번이고, 3번째 순회에 입력큐 경보 하나가 직속 감독에게 간다. 같은 배너로 '큐대기'(5분)를 겹쳐 올리지 않는다.
     const stuck=await watchRun({cycles:9,plan:()=>({screen:devin,recheck})});
-    assert.deepEqual([stuck.enters,stuck.actions,stuck.waits],[[],[],[5]],label);
+    assert.deepEqual([stuck.enters,stuck.actions,stuck.waits,stuck.queue,stuck.mails],
+      [[],[],[],[[2,'열림']],[[2,'boss']]],label);
+    assert.ok(stuck.texts.some(m=>m.includes(CHECK_FAILED)),label);
+    // 2번까지는 조용하고, 확인이 되면 Enter를 한 번 보내고 경보를 닫는다.
+    const short=await watchRun({cycles:5,plan:c=>c<2?{screen:bannerScreen,recheck}:{screen:bannerScreen}});
+    assert.deepEqual([short.enters,short.queue[0]?.[0]],[[2],2],label);
+    const healed=await watchRun({cycles:7,enter:()=>{healed_screen=idle;return {keyDelivery:'sent'};},
+      plan:c=>{if(c===0)healed_screen=bannerScreen;return c<4?{screen:bannerScreen,recheck}:{screen:healed_screen};}});
+    assert.deepEqual([healed.enters,healed.queue],[[4],[[2,'열림'],[4,'해소']]],label);
   }
   // 읽힌 화면이 달라졌으면 기존대로 상태 변경이다.
   const changed=await watchRun({cycles:1,plan:()=>({screen:bannerScreen,recheck:gone})});
@@ -236,6 +246,19 @@ test('watch 순회: 전송 직전 재확인의 읽기 실패는 상태 변경이
   const card=await watchRun({cycles:1,plan:()=>({screen:bannerScreen,recheck:''}),
     cardAt:(c,nth)=>nth>1?{activity:'waiting'}:{}});
   for(const run of [dead,card])assert.deepEqual([run.enters,run.actions],[[],['not-sent:전송 직전 상태 변경']]);
+});
+
+test('TODO-977 watch 순회: 확인 중 코드 예외는 오류 이름만 감시기 화면에 한 줄 남기고, 이어지는 동안 되풀이하지 않는다',async()=>{
+  class SecretLeakError extends TypeError{constructor(){super('비밀값 abc123 /tmp/secret');this.name='SecretLeakError';}}
+  const lines=run=>run.prints.filter(m=>m.includes('큐 전송 직전 확인 오류'));
+  const run=await watchRun({cycles:9,plan:()=>({screen:bannerScreen,recheck:'ledger'}),
+    failure:c=>c<4?new SecretLeakError():c<6?new RangeError('다른 값'):new SecretLeakError()});
+  assert.deepEqual([run.enters,run.actions,run.queue,run.mails],[[],[],[[2,'열림']],[[2,'boss']]]);
+  assert.deepEqual(lines(run).map(m=>/(SecretLeakError|RangeError)/u.exec(m)?.[1]),['SecretLeakError','RangeError','SecretLeakError']);
+  assert.ok(![...run.prints,...run.texts].some(m=>/비밀값|abc123|다른 값|\/tmp\/secret/u.test(m)),'값·메시지는 싣지 않는다');
+  // 화면을 못 읽은 것('error')은 코드 예외가 아니라 이름을 적지 않는다.
+  for(const recheck of FAILED)
+    assert.deepEqual(lines(await watchRun({cycles:2,plan:()=>({screen:bannerScreen,recheck})})),[],JSON.stringify(recheck));
 });
 
 test('watch 순회: 입력큐 경보가 열린 채 화면을 못 읽은 순회에는 해소했다 다시 열지 않고, 실제로 풀리면 한 번 해소한다',async()=>{
@@ -288,6 +311,75 @@ test('TODO-979 watch 순회: 보류된 입력큐 경보를 이어받은 첫 순�
   // 이유를 아는 경보는 그 이유를 그대로 쓴다.
   const known=await watchRun({cycles:1,plan:()=>({screen:`${bannerScreen}Do you want to proceed? [Y/n]\n`})});
   assert.match(known.texts[0],/입력 큐 대기 kadan-worker \(승인 질문이 함께 표시됨\)/);
+});
+
+// 같은 QueueResume 하나로 순회를 이어 돈다(감시기와 같다). step: 확인 결과 값, 함수면 부른다. undefined면 배너가 없는 순회다.
+function checker(){
+  const f=fixture(),prints=[],q=new QueueResume({...f.opts,print:m=>prints.push(String(m))});
+  let open=[];
+  return {f,q,prints,async tick(step,{screen=bannerScreen,tasks=[{role:'worker',taskId:'task'}],sessions=['kadan-worker'],
+    activity='running'}={}){
+    f.seen.screen=screen;
+    await q.tick({entries:f.entries,now:0,tasks,openAlerts:open,
+      cards:[{id:'task',key:'repo/task',role:'worker',status:'assigned',activity}],
+      observations:new Map(sessions.map(s=>[s,{...f.seen}])),fresh:()=>typeof step==='function'?step():step});
+    open=q.alerts;
+    return q.alerts.map(a=>a.line);
+  }};
+}
+
+test('TODO-977 확인이 3회 연속 실패하면 입력큐 경보를 한 번 열어 두고, Enter·원장 줄은 0이다',async()=>{
+  const boom=()=>{throw new TypeError('값');};
+  for(const [name,step] of [['error','error'],['오류 이름',{error:'TypeError'}],['예외',boom]]){
+    const c=checker(),seen=[],ids=new Set();
+    for(let i=0;i<8;i++){seen.push(await c.tick(step));for(const a of c.q.alerts)ids.add(a.id);}
+    assert.deepEqual(seen,[[],[],...Array(6).fill([CHECK_FAILED])],name);
+    assert.deepEqual([ids.size,c.f.sent.length,c.f.entries.length],[1,0,0],name);
+    assert.ok(c.prints.length<=1&&!c.prints.some(m=>m.includes('값')),name);
+  }
+});
+
+test('TODO-977 확인이 한 번 되거나 배너가 사라지거나 볼 것이 없어지면 연속 횟수를 0으로 돌린다',async()=>{
+  for(const [name,break_] of [['상태 변경',c=>c.tick(false,{screen:`다른 출력\n${bannerScreen}`})],
+    ['배너 사라짐',c=>c.tick('error',{screen:idle})],['카드가 쉬는 중',c=>c.tick('error',{activity:'waiting'})],
+    ['세션이 목록에서 빠짐',c=>c.tick('error',{sessions:[]})],['다른 실행',c=>c.tick('error',{tasks:[{role:'worker',taskId:'other'}]})]]){
+    const c=checker();
+    await c.tick('error');await c.tick('error');await break_(c);
+    for(const step of ['error','error'])
+      assert.ok(!(await c.tick(step)).includes(CHECK_FAILED),name);
+  }
+  // 확인이 되면 Enter를 한 번 보내고 확인 실패 경보는 남지 않는다.
+  const c=checker();
+  c.f.screens.push('›\n Thinking…');
+  for(let i=0;i<4;i++)await c.tick('error');
+  assert.deepEqual([await c.tick(true),c.f.sent.length],[[],1]);
+  // 화면을 못 읽은 순회는 확인이 아니다: 횟수도 열린 경보도 그대로 잇는다.
+  const blind=checker();
+  await blind.tick('error');await blind.tick('error');
+  assert.deepEqual(await blind.tick('error',{screen:''}),[]);
+  assert.deepEqual(await blind.tick('error'),[CHECK_FAILED]);
+  assert.deepEqual(await blind.tick('error',{screen:''}),[CHECK_FAILED]);
+});
+
+test('TODO-977 오류 이름은 처음·바뀔 때·풀린 뒤 다시 날 때만 한 줄이고, 이름 꼴이 아니면 싣지 않는다',async()=>{
+  const c=checker(),type={error:'TypeError'},range={error:'RangeError'};
+  for(const step of [type,type,'error',type,range,range])await c.tick(step);
+  assert.deepEqual(c.prints.map(m=>/[A-Z]\w+Error/u.exec(m)?.[0]),['TypeError','RangeError']);
+  await c.tick('error',{screen:idle});
+  await c.tick(range);
+  assert.equal(c.prints.length,3,'풀린 뒤 다시 나면 새로 적는다');
+  for(const name of ['비밀값 abc','/tmp/secret','a'.repeat(200),undefined,null,42,'Type\nError']){
+    const odd=checker();
+    await odd.tick({error:name});
+    assert.equal(odd.prints.length,1);
+    assert.ok(!/비밀값|secret|aaaa|42|undefined|null|\n/u.test(odd.prints[0]),odd.prints[0]);
+  }
+  // 세션이 많고 오래 이어져도 기억은 지금 실패 중인 세션 수만큼이다.
+  const many=checker(),names=Array.from({length:50},(_,i)=>`kadan-w${i}`);
+  for(let i=0;i<20;i++)await many.tick('error',{sessions:names});
+  assert.deepEqual([many.q.failures.size,many.f.entries.length],[50,0]);
+  await many.tick('error',{sessions:names.slice(0,3)});
+  assert.equal(many.q.failures.size,3);
 });
 
 test('못 읽은 순회에는 살아 있는 같은 세대·같은 실행의 열린 입력큐 경보만 잇는다',async()=>{
