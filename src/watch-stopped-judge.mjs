@@ -137,8 +137,9 @@ export function collectTodos({parents, works, cards, letters, waits, roleWaits, 
     if (letter.notificationOnly || letter.systemGenerated) continue;
     if (!parents.has(role) || !isTopRole(parents, role) || offDuty(role) || roleWaits.has(role)) continue;
     const card = cardByKey.get(letter.executionKey);
+    const work = workByKey.get(letter.workKey) ?? workOfCard.get(card?.key);
     // 끝난 실행의 우편은 감독이 이미 정리한 일이다.
-    if (card?.status === 'done' || idle({card, work: workByKey.get(letter.workKey) ?? workOfCard.get(card?.key)}, role)) continue;
+    if (card?.status === 'done' || idle({card, work}, role)) continue;
     add(`mail:${letter.mailId}`, role, letter.workKey, 'mail', letter.t);
   }
   return {todos, places};

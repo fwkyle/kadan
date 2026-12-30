@@ -434,6 +434,14 @@ test('감시기가 넣은 글로 바뀐 화면은 활동이 아니고, 다른 �
   assert.deepEqual(moved.run(10), []);
 });
 
+test('쉬는 화면의 바닥글 숫자(남은 시간·ctx)만 바뀌는 것은 활동이 아니다', () => {
+  const resting = i => auto.screen(auto.TOOL, auto.DONE, '', auto.composer(' ', [FOOT,
+    `  Opus 5.5 | effort:high | ${3 - Math.floor(i / 60)}h ${59 - i % 60}m left | ctx:${20 + i}%`].join('\n')));
+  const r = rig({...running('demo/exec-a', MAKER), screens: {[MAKER]: resting(0), [BOSS]: IDLE}});
+  for (let i = 1; i <= 31; i++) { r.data.screens[MAKER] = resting(i); r.tick(); }
+  assert.equal(r.items()[0].reason, 'no-progress');
+});
+
 test('못 읽은 순회: 코드 여섯 가지를 내고, 1~2회는 이월하고, 3회째에 problem을 채운다', () => {
   const breaks = [['sessions-unreadable', {errors: {sessions: '못 읽음'}}], ['ledger-unreadable', {letters: null}],
     ['cards-unreadable', {cards: null}], ['decisions-unreadable', {waits: null}],
