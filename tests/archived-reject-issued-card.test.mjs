@@ -10,6 +10,7 @@ import {CardStore} from '../src/card-store.mjs';
 import {cardCommand} from '../src/card-command.mjs';
 import {createCenterHandler} from '../src/center-wall.mjs';
 import {appendLedger} from '../src/ledger.mjs';
+import {plantReassign} from './helpers/old-reassign.mjs';
 
 // Why: 보류(archived)는 시작 전 카드를 미뤄 두는 상태인데 발령한 카드에도 걸 수 있어, 끝난 판이 진행 전으로 돌아가 보였다
 // (TODO:KDN-TODO-1079·1099). 발령 이력이 있는 카드의 보류 전환만 거절한다. 문구는 2026-12-29 [kyle]이 정한 글자 그대로라
@@ -203,7 +204,9 @@ test('1122 거절: 발령·완료 기록 없이 결과만 등록된 카드도 �
   for (const status of ['draft', 'ready', 'hold', 'done', 'cancelled', 'superseded']) {
     const key = f.create('reported-then-' + status);
     f.assign(key, 'review'); f.report(key);
-    f.set(key, {status, ...(status === 'superseded' ? {replacedByText: '이어받은 일'} : {})});
+    // 결과가 있는 검수를 설계완료로 되돌리는 것은 저장소가 막는다(KDN-TODO-1145). 그 전에 되돌린 옛 카드를 심는다.
+    if (status === 'ready') plantReassign(f.home, key, {status, board: null, role: null}, {by: BOSS});
+    else f.set(key, {status, ...(status === 'superseded' ? {replacedByText: '이어받은 일'} : {})});
     await f.refusesEverywhere(key, status);
   }
   const unassigned = f.create('reported-draft');

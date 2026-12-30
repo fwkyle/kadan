@@ -15,6 +15,7 @@ import {setRepoPolicy} from '../src/autopilot-repo-policy.mjs';
 import {mergeCheck} from '../src/merge-check.mjs';
 import {mergeGate} from '../src/merge-gate.mjs';
 import {buildReviewFlows, stage} from '../src/review-flow.mjs';
+import {plantReassign} from './helpers/old-reassign.mjs';
 
 const A = 'app-검수자', B = 'app-검수자-2', C = 'app-검수자-3', D = 'app-검수자-4', OTHER = 'app-다른검수자', SUP = 'app-감독';
 const H = 'a'.repeat(40), GH = 'acme/app', WORK = 'app/work-1';
@@ -40,6 +41,8 @@ function rig(t) {
       mergeStateStatus: 'CLEAN', headRefOid: H, baseRefName: 'main', changedFiles: 1}});
   const r = {
     home, cards, change,
+    // 저장소가 막기 전에 담당만 바꾼 옛 카드(KDN-TODO-1145).
+    reassign: (clock, key, patch) => { at(clock);plantReassign(home, key, patch, {by: SUP}); },
     review(clock, id, role) {
       at(clock);
       const {key} = cards.create({repo: 'app', id, repoPath: repo, title: id, by: '사람',
@@ -105,28 +108,28 @@ const ROWS = [
   ...['preparing', 'prepared', 'accepted', 'routes-pending', 'aborted'].flatMap(phase => [
     [`미확정·중단 인계(${phase}): 선임 그대로`, '유효', '유효', A, (r, k) => { r.handover('03:00', k, A, B, phase);note(r, k); }],
     [`미확정·중단 인계(${phase}) 뒤 후임 이름으로 변경`, '낡음', 재배정, A, (r, k) => {
-      r.handover('03:00', k, A, B, phase);r.change('04:00', k, {role: B}); }],
+      r.handover('03:00', k, A, B, phase);r.reassign('04:00', k, {role: B}); }],
   ]),
-  ['재배정: 새 발령 전', '낡음', 재배정, A, (r, k) => r.change('03:00', k, {role: B})],
-  ['재배정: 새 발령 뒤', '낡음', '낡음', A, (r, k) => { r.change('03:00', k, {role: B});r.send('03:05', k, B); }],
-  ['재배정 + 범위 변경', '낡음', '낡음', A, (r, k) => r.change('03:00', k, {role: B, scope: '다른 범위'})],
+  ['재배정: 새 발령 전', '낡음', 재배정, A, (r, k) => r.reassign('03:00', k, {role: B})],
+  ['재배정: 새 발령 뒤', '낡음', '낡음', A, (r, k) => { r.reassign('03:00', k, {role: B});r.send('03:05', k, B); }],
+  ['재배정 + 범위 변경', '낡음', '낡음', A, (r, k) => r.reassign('03:00', k, {role: B, scope: '다른 범위'})],
   ['재배정 + 카드 닫힘 뒤 재오픈', '낡음', '낡음', A, (r, k) => {
-    r.change('03:00', k, {role: B});r.done('03:10', k, A);close(r, k);r.change('04:30', k, {status: 'assigned'}); }],
-  ['인계 뒤 제3 역할로 재배정', '낡음', 재배정, A, (r, k) => { r.handover('03:00', k, A, B);r.change('04:00', k, {role: D}); }],
+    r.reassign('03:00', k, {role: B});r.done('03:10', k, A);close(r, k);r.change('04:30', k, {status: 'assigned'}); }],
+  ['인계 뒤 제3 역할로 재배정', '낡음', 재배정, A, (r, k) => { r.handover('03:00', k, A, B);r.reassign('04:00', k, {role: D}); }],
   ['A→B→C 인계 뒤 지나간 B로 재배정', '낡음', 재배정, A, (r, k) => {
-    r.handover('03:00', k, A, B);r.handover('03:10', k, B, C);r.change('04:00', k, {role: B}); }],
+    r.handover('03:00', k, A, B);r.handover('03:10', k, B, C);r.reassign('04:00', k, {role: B}); }],
   ['인계 뒤 D로 재배정했다가 후임 B로 되돌림(새 발령 없음)', '낡음', '유효', A, (r, k) => {
-    r.handover('03:00', k, A, B);r.change('04:00', k, {role: D});r.change('04:10', k, {role: B}); }],
+    r.handover('03:00', k, A, B);r.reassign('04:00', k, {role: D});r.reassign('04:10', k, {role: B}); }],
   ['B로 재배정(새 발령 없음)한 뒤 A→B 인계가 확정됨', '낡음', '유효', A, (r, k) => {
-    r.change('03:00', k, {role: B});r.handover('03:10', k, A, B); }],
+    r.reassign('03:00', k, {role: B});r.handover('03:10', k, A, B); }],
   ['A→B 인계, C로 재배정, 그 뒤 B→C 인계가 확정됨', '낡음', '유효', A, (r, k) => {
-    r.handover('03:00', k, A, B);r.change('03:10', k, {role: C});r.handover('03:20', k, B, C); }],
-  ['재배정 뒤 새 담당이 인계', '낡음', 재배정, A, (r, k) => { r.change('03:00', k, {role: C});r.handover('03:10', k, C, D); }],
+    r.handover('03:00', k, A, B);r.reassign('03:10', k, {role: C});r.handover('03:20', k, B, C); }],
+  ['재배정 뒤 새 담당이 인계', '낡음', 재배정, A, (r, k) => { r.reassign('03:00', k, {role: C});r.handover('03:10', k, C, D); }],
   ['재배정 뒤 새 담당이 인계: 카드 닫힘', '낡음', 재배정, A, (r, k) => {
-    r.change('03:00', k, {role: C});r.handover('03:10', k, C, D);close(r, k); }],
+    r.reassign('03:00', k, {role: C});r.handover('03:10', k, C, D);close(r, k); }],
   ['등록 전에 끝난 옛 인계 A→B 뒤, 등록하고 B로 재배정', '낡음', 재배정, null, (r, k, o) => {
-    r.handover('01:10', k, A, B);r.change('01:20', k, {role: A});r.send('01:30', k, A);r.report('02:00', k, A, o);
-    r.change('03:00', k, {role: B}); }],
+    r.handover('01:10', k, A, B);r.reassign('01:20', k, {role: A});r.send('01:30', k, A);r.report('02:00', k, A, o);
+    r.reassign('03:00', k, {role: B}); }],
   ['인계 + 범위 변경', '낡음', '낡음', A, (r, k) => {
     r.handover('03:00', k, A, B);r.change('04:00', k, {scope: '다른 범위'}); }],
   ['인계 뒤 재발령', '낡음', '낡음', A, (r, k) => { r.handover('03:00', k, A, B);r.send('03:30', k, B); }],

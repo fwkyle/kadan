@@ -17,6 +17,7 @@ import {operationsFlowDetail} from '../src/operations-flow.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
 import {executionFacts} from '../src/today-stage.mjs';
 import {changedSinceReport} from '../src/handover-state.mjs';
+import {plantReassign} from './helpers/old-reassign.mjs';
 
 const A = 'app-검수자', B = 'app-검수자-2', WORKER = 'app-작업자', SUP = 'app-감독';
 const ms = clock => Date.parse(`2026-12-01T${clock.length === 5 ? `${clock}:00.000` : clock}Z`);
@@ -54,8 +55,13 @@ function rig(t) {
       fs.writeFileSync(card.resultPath, '결과');
       cards.report(key, {revision: card.revision, outcome, by: role});
     },
-    status(clock, key, status, role) { at(clock);change(key, {status, ...(role ? {role} : {})}); },
-    role(clock, key, role) { at(clock);change(key, {role}); },
+    // 담당을 바꾸는 줄은 저장소가 막기 전의 옛 카드다(KDN-TODO-1145).
+    status(clock, key, status, role) {
+      if (role) return api.reassign(clock, key, {status, role});
+      at(clock);change(key, {status});
+    },
+    role: (clock, key, role) => api.reassign(clock, key, {role}),
+    reassign(clock, key, patch) { at(clock);plantReassign(home, key, patch, {by: SUP}); },
     note(clock, key) { at(clock);change(key, {}); },
     scope(clock, key, scope) { at(clock);change(key, {scope}); },
     handover: (clock, key, from, to, phase = 'transferred') => appendLedger({kind: 'handover', phase,

@@ -1,6 +1,6 @@
 import {taskIdentity} from './task-identity.mjs';
 import {assertWritable,storageMode,storageVersion,transaction,readStream,appendStream,listStreams,prepareOutsideLock} from './storage.mjs';
-import {ledgerStreams,taskSend} from './ledger-domains.mjs';
+import {ledgerStreams} from './ledger-domains.mjs';
 import {rowsAffect} from './ledger-delta.mjs';
 import {isEnded} from './status-labels.mjs';
 import fs from 'node:fs';
@@ -10,6 +10,7 @@ import { readLedger } from './ledger.mjs';
 import { doneConfirmed, effectiveCardRole } from './handover-state.mjs';
 import { leaseShaFor } from './review-sha.mjs';
 import { assertNotSoloAssignee, isSoloRole, soloStartEntries } from './solo-guard.mjs';
+import { issueRecord, roleLockFacts, roleLockRefusal, sameRole } from './card-role-lock.mjs';
 // 카드 센터가 이력으로 판정을 바꾸는 상태: 전환 시각(ready·draft·assigned)과 완료 뒤 변경(assigned·ready).
 const HISTORY_STATUSES = new Set(['assigned','ready','draft']);
 // 난이도 변경을 막는 닫힌 상태. 보류(archived)는 닫힌 것이 아니라 되살릴 수 있는 상태라 뺀다(docs/card-center.md).
@@ -32,7 +33,6 @@ const shortId=key=>String(key).split('/').at(-1);
 // 보류(archived)는 시작 전 카드를 미뤄 두는 상태다. 발령한 카드를 보류로 바꾸면 끝난 판이 진행 전으로 돌아가 보여 거절한다.
 // 문구는 [kyle]이 정한 글자 그대로다(2026-12-29).
 const ARCHIVE_ISSUED='발령한 카드는 보류(archived)로 바꿀 수 없다 — 잠시 멈추려면 --status hold, 그만두려면 --status cancelled를 써라';
-const issueRecord=e=>taskSend(e)||e.kind==='done'&&e.taskId!=null&&Boolean(e.role);
 // 이 카드를 보류로 바꾸지 못하는 이유(없으면 null). 배정만 하고 보내지 않은 카드·일반 우편·전송 실패는 발령이 아니다.
 // 깨진 줄이 있으면 발령이 없었다고 말할 수 없어 거절한다.
 function archiveRefusal(key,entries,cards){
@@ -186,13 +186,21 @@ export class CardStore {
   #roleOf(key){const prepared=this.#prepare(key);return ()=>prepared().role;}
   // archiving(보류로 바꾸는 요청)이면 같은 원장 읽기로 보류를 거절할 이유도 구한다. 그때는 그 사이 붙은 발령·완료 줄도 다시 계산할 이유다.
   // 이미 보류인 카드의 저장도 이 길을 지나므로 여기서 던지지 않고 이유만 돌려준다.
-  #prepare(key,{archiving=false}={}){
+  // patch가 담당을 실제로 바꾸면 맡긴 검수인지 가릴 사실(lock)도 구한다. 그때는 그 사이 붙은 발령·완료·업무 줄도 다시 계산할 이유다.
+  // lock이 undefined면 담당이 그대로라 구하지 않은 것이고, null이면 맡긴 적이 없는 카드다.
+  #prepare(key,{archiving=false,patch={}}={}){
     const issued=({stream,payload})=>LEDGER_STREAMS.includes(stream)&&['send','dispatch','done'].includes(JSON.parse(payload).kind);
-    const affects=(rows,context)=>archiving&&rows.some(issued)
-      ||rowsAffect(rows,context,{cards:[key],newCards:true,ignore:['start','stop']});
+    const affects=(rows,context)=>{
+      const locking=context.value.lock!==undefined;
+      return (archiving||locking)&&rows.some(issued)||locking&&rows.some(({stream})=>stream.startsWith('works/'))
+        ||rowsAffect(rows,context,{cards:[key],newCards:true,ignore:['start','stop']});
+    };
     return prepareOutsideLock(this.home,()=>{
       const card=this.get(key),entries=readLedger(this.home),cards=this.listSummaries();
-      return {role:effectiveCardRole(card,entries,cards),refusal:archiving?archiveRefusal(key,entries,cards):null};
+      const role=effectiveCardRole(card,entries,cards);
+      const wanted=(patch.status??card.status)==='ready'?null:Object.hasOwn(patch,'role')?patch.role:role;
+      return {role,refusal:archiving?archiveRefusal(key,entries,cards):null,
+        lock:sameRole(wanted,role)?undefined:roleLockFacts(this.home,card,entries,cards)};
     },{affects});
   }
   // 진행 보고(activity)와 결과 등록은 뒤에 붙는 사건이라 revision 자체보다 "발령 조건"이 그대로인지가 중요하다.
@@ -206,10 +214,19 @@ export class CardStore {
     throw new Error(seen?'카드가 변경됨: 범위·담당·상태·묶음이 바뀌었다. 새로 읽고 다시 저장':'카드가 변경됨: 새로 읽고 다시 저장');
   }
   update(key,patch,{revision,by='사람',noteKind='decision',note,manual=false,[KNOWN_ROLE]:knownRole}={}) {
-    const prepared=knownRole?()=>({role:knownRole(),refusal:null}):this.#prepare(key,{archiving:patch.status==='archived'});
+    const prepared=knownRole?()=>({role:knownRole(),refusal:null})
+      :this.#prepare(key,{archiving:patch.status==='archived',patch});
     return this.locked(()=>{
-      const current=this.get(key),{role,refusal}=prepared();
+      const current=this.get(key),{role,refusal,lock}=prepared();
       current.role=role;
+      // 담당을 to로 바꾸는 저장이면 맡긴 검수인지 보고 거절한다. 그대로면 아무것도 더 읽지 않는다.
+      // 잠금 밖에서 구하지 않은 드문 길(닫힌 카드를 다시 열며 solo 담당을 비움)만 여기서 읽는다.
+      const assertRoleUnlocked=(to,next)=>{
+        if(sameRole(to,current.role))return;
+        const facts=lock!==undefined?lock:roleLockFacts(this.home,current,readLedger(this.home),this.listSummaries());
+        const why=roleLockRefusal(facts,current,next);
+        if(why)throw new Error(why);
+      };
       // 결과가 등록된 카드도 발령한 카드다. 잠금 안의 최신 카드로 보고, 그 사이 결과가 등록돼 revision이 어긋나도 이 이유를 먼저 알린다.
       if(patch.status==='archived'&&current.status!=='archived'&&current.result)throw new Error(ARCHIVE_ISSUED);
       const activityOnly=Object.keys(patch).length===1&&Object.hasOwn(patch,'activity');
@@ -220,6 +237,8 @@ export class CardStore {
       for(const k of Object.keys(patch))if(!allowed.has(k)||!(typeof patch[k]==='string'||patch[k]===null))throw new Error('잘못된 수정 항목');
       const {history,body,path:bodyPath,resultPath,evidenceDir,...previous}=current;
       const next={...previous,...patch,revision:current.revision+1,by,at:new Date().toISOString(),noteKind,note};
+      // 담당 없음을 다른 글자(null·빈 글자·공백)로 다시 적은 것은 저장된 글자를 지킨다. 글자가 달라지면 등록한 결과가 낡은 것으로 읽힌다.
+      if(sameRole(next.role,current.role))next.role=current.role;
       if(next.status!==current.status||(patch.activity!==undefined&&patch.activity!==current.activity)){
         next.statusReason=patch.statusReason?.trim()||note;next.resolutionOwner=patch.resolutionOwner??null;next.nextAction=patch.nextAction??null;
       }
@@ -251,6 +270,8 @@ export class CardStore {
       if(!['draft','ready','assigned','hold','done','cancelled','superseded','archived'].includes(next.status))throw new Error('잘못된 카드 상태');
       // 이미 보류인 옛 카드의 메모·칸 저장은 그대로 받는다. 보류로 새로 바꾸는 것만 막는다.
       if(next.status==='archived'&&current.status!=='archived'&&refusal)throw new Error(refusal);
+      // 맡긴 검수의 담당은 새 발령이나 확정 인계로만 바뀐다(KDN-TODO-1145). 설계완료(ready)는 아래에서 담당을 비운다.
+      assertRoleUnlocked(next.status==='ready'?null:next.role,next);
       if(['ready','assigned'].includes(next.status)&&!next.scope?.trim())throw new Error('발령 가능한 범위를 먼저 적어야 한다');
       if(next.status==='assigned'&&(!slug(next.board)||!slug(next.role)))throw new Error('판과 담당 역할이 필요하다');
       // 자유 세션(solo)은 카드 담당·차례 주인이 될 수 없다. 명령과 대시보드 폼이 모두 이 저장소를 지나므로 여기서 한 번 막는다.
@@ -278,7 +299,7 @@ export class CardStore {
       if(next.status==='ready'){next.board=null;next.role=null;}
       // 닫힌 카드를 초안·보류(hold)·보관(archived)으로 바꾸면 이전 solo 담당만 비운다: 남기면 끝나지 않은 카드의 담당자로 읽혀 그 이름의 solo를 다시 띄우지 못한다.
       if(['draft','hold','archived'].includes(next.status)&&CLOSED_STATUSES.includes(current.status)&&!Object.hasOwn(patch,'role')&&next.role
-        &&isSoloRole(soloStartEntries(this.home),next.role))next.role=null;
+        &&isSoloRole(soloStartEntries(this.home),next.role)){assertRoleUnlocked(null,next);next.role=null;}
       if(Object.hasOwn(patch,'turnOwner')){
         const owner=patch.turnOwner?.trim()||null;
         if(owner&&(!slug(owner)||owner.length>160))throw new Error('현재 차례는 역할 이름 또는 사람 이름으로 적어주세요');
