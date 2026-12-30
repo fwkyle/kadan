@@ -97,3 +97,30 @@ test('[556] send-failed 기록에 출처가 남고, 사람 입력이 아닌 실�
   assert.equal(other.reason, 'KADAN_PANE_IN_MODE');
   assert.equal('humanSource' in other, false);
 });
+
+// e4c76ce8-1: Enter 직전 화면 읽기(선택 창 검사)도 창이 바뀔 수 있는 틈이다. 읽은 뒤 창 PID·생존을 다시 본다.
+test('[우편] Enter 직전 화면을 읽는 사이 창 프로세스가 바뀌거나 죽으면 Enter 0회, 전달 불명확', () => {
+  const variants = {'일반 우편': {}, '감시 알림': {notificationGuard: {humanIdleMs: 30_000}},
+    '강제 알림': {notificationGuard: {force: true, humanIdleMs: 30_000}}, '부르는 쪽 확인이 있는 전송': {beforeEnter: () => {}}};
+  for (const [name, extra] of Object.entries(variants)) {
+    for (const [after, code] of [['202|0', 'KADAN_PID_MISMATCH'], ['101|1', 'KADAN_PANE_DEAD'], ['101|0', null]]) {
+      const calls = [];
+      let state = '101|0', reads = 0;
+      const run = args => {
+        calls.push(args[0]);
+        if (args[0] === 'capture-pane') { if (++reads === 2) state = after; return '❯ 본문'; }
+        if (args[0] === 'display-message') return args.at(-1) === '#{pane_in_mode}' ? '0' : state;
+        return '';
+      };
+      let error = null;
+      try { sendTmux('kadan-w', '본문', {run, spawn: () => ({status: 0}), pid: 1, hrtime: () => 1n, expectedPid: '101', ...extra}); }
+      catch (caught) { error = caught; }
+      const at = `${name} ${after}`;
+      assert.equal(reads, 2, at);
+      assert.equal(calls.filter(c => c === 'paste-buffer').length, 1, at);
+      assert.equal(error?.code ?? null, code, at);
+      assert.equal(calls.filter(c => c === 'send-keys').length, code ? 0 : 1, at);
+      if (code) assert.deepEqual([error.delivery, error.sendStage, error.enterWithheld], ['unknown', 'body-pasted', true], at);
+    }
+  }
+});

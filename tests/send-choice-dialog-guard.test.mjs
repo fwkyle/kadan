@@ -11,6 +11,8 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {sendTmux} from '../src/floor-tmux.mjs';
+import {claudeLimitMenu} from '../src/claude-limit-menu.mjs';
+import {choiceDialog, genericChoiceDialog} from '../src/choice-dialog.mjs';
 import {isNotificationHold, isStorableMailHold} from '../src/notification-guard.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {readLedger} from '../src/ledger.mjs';
@@ -23,12 +25,16 @@ const claude = (above, draft = ['']) => [...above, '', RULE, `❯ ${draft[0]}`, 
 const codex = (above, draft = ['']) => [...above, '', `› ${draft[0]}`, ...draft.slice(1).map(l => `  ${l}`), '', '  gpt-6.1-sol high · 82% left · ~/work'].join('\n');
 const NUMBERED = ['❯ 1. 첫째 안', '  2. 둘째 안', '  3. 셋째 안'];
 
+const ACCOUNT_TITLE = 'This session belongs to another account';
 const DIALOGS = {
   '계정 창(실측 A)': C.ACCOUNT_A,
   '계정 창(발췌 B)': C.ACCOUNT_B,
   '복사 확인 창': C.copyConfirm(),
   '4번째 선택지 확인 창': C.rememberConfirm(),
   '일반 선택 창': C.genericDialog(),
+  // 계정 창으로는 모양이 확인되지 않지만 그 아래 선택 목록은 확인되는 화면(e4c76ce8-2).
+  '계정 창 제목 아래 일반 선택 목록': C.genericDialog().replace('⏺ 앞선 응답 한 줄', `  ${ACCOUNT_TITLE}`),
+  '한 줄이 빠진 계정 창': C.ACCOUNT_B.split('\n').filter(line => !line.includes('Started as')).join('\n'),
 };
 // 정상 화면과, 창 문구·번호 목록이 본문에 있는 화면. 모두 지금처럼 보낸다.
 const NORMAL = {
@@ -48,6 +54,7 @@ const PASTED = {
   'Claude 입력칸에 번호 목록 본문': claude(['⏺ 네.'], ['고를 것:', ...NUMBERED]),
   'Claude 입력칸에 창 제목을 인용한 본문': claude(['⏺ 네.'], ['이 창이 떴다:', 'This session belongs to another account', '확인 바람']),
   'Claude 입력칸에 일반 선택 창을 인용한 본문': claude(['⏺ 네.'], ['이 창이 떴다:', ...C.genericDialog().split('\n')]),
+  'Claude 입력칸에 계정 창 제목과 선택 목록을 인용한 본문': claude(['⏺ 네.'], [ACCOUNT_TITLE, ...C.genericDialog().split('\n')]),
   'Claude 입력칸에 질문 창 안내를 인용한 본문': claude(['⏺ 네.'], Q.SINGLE_ARROW.trimEnd().split('\n')),
   'Claude 접힌 붙여넣기': claude(['⏺ 네.'], ['[Pasted text #1 +40 lines]']),
   'codex 입력칸에 번호 목록 본문': codex(['• 네.'], ['고를 것:', ...NUMBERED]),
@@ -128,6 +135,16 @@ for (const [variant, extra] of Object.entries(VARIANTS)) {
 
 test('[회귀] 제목 글자만 있고 창 모양이 확인되지 않는 화면은 지금처럼 보낸다', () => {
   const p = pane(['⏺ 앞 응답', '', '  This session belongs to another account', '  그리다 만 줄'].join('\n'));
+  assert.equal(caught(() => send(p)), null);
+  assert.equal(p.count('send-keys'), 1);
+});
+
+test('[회귀] 계정 창 제목 아래가 한도 선택 메뉴면 지금처럼 보낸다', () => {
+  const screen = [`  ${ACCOUNT_TITLE}`, '', 'What do you want to do?', '', '❯ 1. Stop and wait for limit to reset',
+    '  2. Wait here, then continue automatically at Oct 28, 11pm', '', 'Enter to confirm · Esc to cancel'].join('\n');
+  // 이 표본이 한도 메뉴 제외를 실제로 지나는지 먼저 본다.
+  assert.ok(claudeLimitMenu(screen) && genericChoiceDialog(screen) && choiceDialog(screen)?.kind === 'account');
+  const p = pane(screen);
   assert.equal(caught(() => send(p)), null);
   assert.equal(p.count('send-keys'), 1);
 });
