@@ -64,12 +64,17 @@ export function withoutAuditFields(d){
 // 하나로 정할 수 없으면 짐작하지 않고 던진다. 같은 인계의 재등장은 한 번만 센다. 비용은 인계 줄 수에만 비례한다.
 export function currentHolder(name,at,handovers){
  const unclear=why=>new Error(`${name}의 지금 담당을 하나로 정할 수 없습니다: ${why}`);
- const seen=new Set(),passed=new Set();let holder=name;
+ const seen=new Map(),passed=new Set(),asked=Date.parse(at);let holder=name;
  for(const e of handovers){
-  if(!isMailTransfer(e)||(e.from!==holder&&!passed.has(e.from)))continue;
-  const id=e.handoverId||JSON.stringify([e.from,e.to,e.t]);if(seen.has(id))continue;seen.add(id);
+  if(!isMailTransfer(e))continue;
+  const move=JSON.stringify([e.from,e.to]),id=e.handoverId||move+e.t,known=seen.get(id),mine=e.from===holder||passed.has(e.from);
+  if(known?.move===move)continue;
+  if(known&&(mine||known.mine))throw unclear('같은 인계 ID에 서로 다른 대상');
+  if(!known)seen.set(id,{move,mine});
+  if(!mine)continue;
+  if(Number.isNaN(asked))throw unclear('요청 시각 없음');
   const time=Date.parse(e.t);if(Number.isNaN(time))throw unclear('인계 시각 없음');
-  if(time<Date.parse(at))continue;
+  if(time<asked)continue;
   if(typeof e.to!=='string'||!e.to.trim())throw unclear('인계받은 역할 이름 없음');
   if(e.from!==holder){if(e.to===holder)continue;throw unclear(`${e.from}의 인계가 두 갈래`);}
   passed.add(holder);holder=e.to;passed.delete(holder);

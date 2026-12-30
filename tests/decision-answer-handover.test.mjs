@@ -94,6 +94,20 @@ test('538: 후임을 정할 수 없으면 답은 저장하고 그 통지만 전�
   assert.equal(f.calls.length, 1);
 });
 
+test('538: 요청 시각이 없거나 같은 인계 ID의 대상이 다르면 답은 저장하고 통지는 0건이다', t => {
+  const f = fixture(t), d = f.chat('시각 없음'), {at, ...timeless} = f.store.get(d.id);
+  f.store.write({...timeless, revision: 2});
+  assert.equal(f.store.get(d.id).at, undefined);
+  f.hand(SUPER, NEXT, -3600);
+  const saved = f.store.answer(d.id, {revision: 2, text: '예'}, '사람');
+  assert.deepEqual([saved.status, saved.delivery.status], ['answered', 'failed']);
+  assert.match(saved.delivery.error, /요청 시각 없음/);
+  const g = fixture(t), other = g.chat('같은 ID');
+  g.hand(SUPER, NEXT, 60, {handoverId: 'h'}); g.hand(SUPER, THIRD, 120, {handoverId: 'h'});
+  assert.match(g.answer(other).delivery.error, /같은 인계 ID에 서로 다른 대상/);
+  assert.equal(f.calls.length + g.calls.length, 0);
+});
+
 test('538: 지금 담당 찾기 — 되돌려받기·같은 인계 재등장·묻기 전 인계·깨진 줄', () => {
   const at = '2026-01-01T00:00:00Z', move = (from, to, minute, more = {}) => ({kind: 'handover', phase: 'transferred', from, to,
     handoverId: `${from}${to}${minute}`, t: `2026-01-01T00:${String(minute).padStart(2, '0')}:00Z`, ...more});
@@ -107,5 +121,14 @@ test('538: 지금 담당 찾기 — 되돌려받기·같은 인계 재등장·�
   for (const to of [undefined, '', 42]) assert.throws(() => holder(move('a', to, 1)), /이름 없음/);
   assert.throws(() => holder(move('a', 'b', 1, {t: undefined})), /시각 없음/);
   assert.throws(() => holder(move('a', 'b', 1), move('a', 'c', 2)), /두 갈래/);
+  for (const other of [move('a', 'c', 2, {handoverId: 'h'}), move('b', 'c', 2, {handoverId: 'h'}), move('x', 'c', 2, {handoverId: 'h'})]) {
+    assert.throws(() => holder(move('a', 'b', 1, {handoverId: 'h'}), other), /같은 인계 ID에 서로 다른 대상/);
+  }
+  assert.throws(() => holder(move('x', 'c', 1, {handoverId: 'h'}), move('a', 'b', 2, {handoverId: 'h'})), /같은 인계 ID/, '줄 순서와 상관없다');
+  assert.equal(holder(move('x', 'y', 1, {handoverId: 'h'}), move('x', 'z', 2, {handoverId: 'h'})), 'a', '무관한 역할의 충돌은 보지 않는다');
+  for (const asked of [undefined, null, '', '모름']) {
+    assert.throws(() => currentHolder('a', asked, [move('a', 'b', 1)]), /요청 시각 없음/);
+    assert.equal(currentHolder('a', asked, [move('x', 'y', 1)]), 'a', '넘긴 적이 없으면 시각을 몰라도 원래 이름이다');
+  }
   assert.equal(holder(move('a', 'b', 1), move('a', 'b', 2)), 'b', '도착한 이름이 같으면 두 갈래가 아니다');
 });

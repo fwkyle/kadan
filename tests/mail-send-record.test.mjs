@@ -99,7 +99,7 @@ test('396: 칸이 없는 옛 줄과 있는 새 줄이 섞여도 우편함·작�
 // cmdMail을 이 프로세스에서 부른다(보관은 정상 반환이라 process.exit에 닿지 않는다).
 function mailInProcess(home, patch) {
   const kept = {KADAN_HOME: process.env.KADAN_HOME, KADAN_ROLE: process.env.KADAN_ROLE};
-  const original = {alive: floor.alive, pid: floor.pid, send: floor.send}, {log, error} = console;
+  const original = {alive: floor.alive, pid: floor.pid, send: floor.send, list: floor.list}, {log, error} = console;
   Object.assign(process.env, {KADAN_HOME: home, KADAN_ROLE: 'sender'});
   Object.assign(floor, {alive: () => true, pid: () => '11'}, patch);
   console.log = console.error = () => {};
@@ -131,16 +131,23 @@ test('430: 시작 PID가 없어 보관된 우편도 이유가 남고, 바로 저
   assert.deepEqual([Object.hasOwn(row, 'heldReason'), Object.hasOwn(row, 'sendMs')], [false, false]);
 });
 
-test('538: 보내는 사이 인계가 확정되면 옛 이름으로 보관하지 않는다', t => {
-  const home = fixture();
-  // die()가 시험 프로세스를 끝내지 않게 던지는 것으로 바꾼다. 보내기 전에 읽은 원장에는 인계가 없다.
-  t.mock.method(process, 'exit', code => { throw new Error(`종료 ${code}`); });
-  const alive = () => {
-    appendLedger({kind: 'handover', phase: 'transferred', from: 'receiver', to: 'heir', taskIds: [], handoverId: 'h1'}, home);
-    return false;
-  };
-  assert.throws(() => mailInProcess(home, {alive}), /종료 1/);
-  assert.equal(sendsOf(home).length, 0);
+// 첫 확인 뒤에 인계가 확정되는 자리 셋: PID 확인 중(바로 넣기 직전), 생존 확인 중(보관 앞), 보관 준비의 세션 목록 확인 중.
+test('538: 보내는 사이 인계가 확정되면 옛 이름으로 넣지도 보관하지도 않는다', () => {
+  for (const at of ['pid', 'alive', 'list']) {
+    const home = fixture();
+    let pushes = 0;
+    const transfer = result => () => {
+      appendLedger({kind: 'handover', phase: 'transferred', from: 'receiver', to: 'heir', taskIds: [], handoverId: 'h1'}, home);
+      return result;
+    };
+    const patch = {send: () => { pushes++; return {keyDelivery: 'sent'}; }, ...{
+      pid: {pid: transfer('11')},
+      alive: {alive: transfer(false)},
+      list: {alive: () => false, list: transfer([])},
+    }[at]};
+    assert.throws(() => mailInProcess(home, patch), /지금 담당은 heir/, at);
+    assert.deepEqual([pushes, sendsOf(home).length], [0, 0], at);
+  }
 });
 
 test('312: send-failed에 보낸 사람이 남아 기록 화면과 역할 거르기에 보인다', () => {

@@ -22,14 +22,15 @@ function fixture() {
     KADAN_FLOOR: 'tmux', KADAN_ROLE: 'boss', KADAN_NOTIFY: 'off'};
   delete env.TMUX; delete env.TMUX_PANE;
   const record = entry => appendLedger(entry, home);
-  const start = role => record({kind: 'start', role, session: `kadan-${role}`, panePid: 4242});
+  const start = (role, extra = {}) => record({kind: 'start', role, session: `kadan-${role}`, panePid: 4242, ...extra});
+  const stop = (role, extra = {}) => record({kind: 'stop', role, session: `kadan-${role}`, ...extra});
   const transfer = (from, to, id = `${from}-${to}`) => record({kind: 'handover', phase: 'transferred', from, to, taskIds: [], handoverId: id});
   const run = (args, {input = '', role = 'boss'} = {}) => spawnSync(process.execPath, [cli, ...args],
     {env: {...env, KADAN_ROLE: role}, cwd: os.tmpdir(), encoding: 'utf8', input, timeout: 20_000});
   const sends = () => readLedger(home).filter(e => e.kind === 'send');
   const bodies = () => sends().map(e => readMailBody(e.digest, home));
   start('worker');
-  return {home, env, record, start, transfer, run, sends, bodies};
+  return {home, env, record, start, stop, transfer, run, sends, bodies};
 }
 
 // ── 538 ──
@@ -78,7 +79,10 @@ test('538: 표준 입력 본문은 다시 넣으라고 알리고, 본문의 완�
 
 test('538: 다시 띄운 이름·되돌려받은 이름·끝나지 않은 인계는 지금처럼 보관 1건', () => {
   const cases = {
-    '새 세대로 다시 띄움': f => { f.start('old'); f.start('now'); f.transfer('old', 'now'); f.start('old'); },
+    '새 대화로 다시 띄움': f => {
+      f.start('old', {cmd: 'codex resume abc'}); f.start('now'); f.transfer('old', 'now');
+      f.stop('old', {conversation: 'abc'}); f.start('old', {panePid: 5151, cmd: 'codex'});
+    },
     '되돌려받음': f => { f.start('old'); f.start('now'); f.transfer('old', 'now', 'h1'); f.transfer('now', 'old', 'h2'); },
     '준비만 됨': f => { f.start('old'); f.record({kind: 'handover', phase: 'prepared', from: 'old', to: 'now', taskIds: [], handoverId: 'h'}); },
     '취소됨': f => { f.start('old'); f.record({kind: 'handover', phase: 'aborted', from: 'old', to: 'now', taskIds: [], handoverId: 'h'}); },
@@ -89,6 +93,59 @@ test('538: 다시 띄운 이름·되돌려받은 이름·끝나지 않은 인계
     assert.equal(r.status, 0, `${name}: ${r.stderr}`);
     assert.deepEqual(f.sends().map(e => e.role), ['old'], name);
   }
+});
+
+test('538: 같은 세대로 이어진 start(살아 있는 세션 재접속·같은 대화 resume)는 거절을 풀지 않는다', () => {
+  const cases = {
+    '재접속': f => f.start('old'),
+    '같은 대화 resume': f => { f.stop('old', {conversation: 'abc'}); f.start('old', {panePid: 5151, cmd: 'codex resume abc'}); },
+  };
+  for (const [name, again] of Object.entries(cases)) {
+    const f = fixture();
+    f.start('old', {cmd: 'codex resume abc'}); f.start('now'); f.transfer('old', 'now'); again(f);
+    const r = f.run(['mail', 'old', '새 일']);
+    assert.equal(r.status, 1, `${name}: ${r.stdout}`);
+    assert.match(r.stderr, /지금 담당은 now/, name);
+    assert.equal(f.sends().length, 0, name);
+  }
+});
+
+test('538: 비었거나 값이 없거나 원본이 없는 --reply-to와 빈 --task는 거절을 피하지 못한다', () => {
+  const f = fixture();
+  f.start('old'); f.start('now'); f.transfer('old', 'now');
+  for (const args of [['mail', 'old', '--reply-to', '', '새 일'], ['mail', 'old', '--reply-to', '', '--expect-reply', '질문'],
+    ['mail', 'old', '--reply-to', ' ', '새 일'], ['mail', 'old', '새 일', '--reply-to'], ['mail', 'old', '--reply-to', '없는-id', '새 일'],
+    ['send', 'old', '--task', '', '새 일']]) {
+    const r = f.run(args);
+    assert.equal(r.status, 1, `${args.join(' ')}: ${r.stdout}`);
+    assert.equal(f.sends().length, 0, args.join(' '));
+  }
+});
+
+test('538: 인계가 끝난 비서 앞 새 우편도 거절하고, 새 대화로 다시 띄운 비서·답장·사용자 앞 우편은 그대로다', () => {
+  const f = fixture(), secretary = '비서';
+  f.start(secretary, {cmd: 'codex resume abc'});
+  const question = new Mailbox(f.home, 'boss').send({by: secretary, message: '질문', expectReply: true}).mailId;
+  assert.equal(f.run(['mail', secretary, '넘기기 전']).status, 0);
+  f.start('now'); f.transfer(secretary, 'now');
+  const before = f.sends().length, refused = f.run(['mail', secretary, '새 일']);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /지금 담당은 now/);
+  assert.equal(f.sends().length, before);
+  const reply = f.run(['mail', secretary, '--reply-to', question, '--reply-final', '답']);
+  assert.equal(reply.status, 0, reply.stderr);
+  assert.equal(JSON.parse(reply.stdout).currentRecipient, 'now');
+  assert.equal(f.run(['mail', '@user', '보고']).status, 0);
+  f.stop(secretary, {conversation: 'abc'}); f.start(secretary, {panePid: 5151, cmd: 'codex'});
+  assert.equal(f.run(['mail', secretary, '새 일']).status, 0);
+  assert.equal(f.sends().length, before + 3);
+});
+
+test('538: 거절도 전달 상태 종료 코드 약속(확실히 안 감 = 3)을 지킨다', () => {
+  const f = fixture();
+  f.start('old'); f.start('비서'); f.start('now'); f.transfer('old', 'now', 'h1'); f.transfer('비서', 'now', 'h2');
+  f.env.KADAN_MAIL_DELIVERY_EXIT = '1';
+  for (const role of ['old', '비서']) assert.equal(f.run(['mail', role, '새 일']).status, 3, role);
 });
 
 test('538: 이미 열린 질문의 답장(옛 이름·후임 이름)과 완료 확정의 자동 결과 우편은 그대로다', () => {
