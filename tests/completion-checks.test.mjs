@@ -258,6 +258,12 @@ test('git pushed: 고정 argv로 원격 끝과 로컬 HEAD를 비교하고, 없�
  assert.deepEqual([failed.status,failed.detail],['fail','실행 실패']);assert.doesNotMatch(JSON.stringify(failed),/secret/);
  const hung=recording({'ls-remote':()=>({error:{code:'ETIMEDOUT'},status:null})});
  assert.equal((await cc.runChecks(card(repo),['git pushed . feat/x'],{spawn:hung})).results[0].status,'timeout');
+ // 브랜치 이름 형식 검사가 시간 초과로 끝난 것은 이름이 틀렸다는 뜻이 아니다(KDN-TODO-411).
+ const slowFormat=recording({'check-ref-format':()=>({error:{code:'ETIMEDOUT'},status:null})});
+ const late=(await cc.runChecks(card(repo),['git pushed . feat/x'],{spawn:slowFormat})).results[0];
+ assert.deepEqual([late.status,late.detail,late.label],['timeout','시간 초과','git pushed . feat/x']);
+ const badName=recording({'check-ref-format':()=>({status:1,stdout:''})});
+ assert.equal((await cc.runChecks(card(repo),['git pushed . feat/x'],{spawn:badName})).results[0].detail,'형식 오류');
 });
 
 test('git pushed: 형식 검사를 통과한 브랜치 이름만 받고, 나쁜 이름은 원격을 부르지 않는다',async()=>{
@@ -384,6 +390,21 @@ test('time-budget: worktree 조회가 마감을 넘기면 그 검사는 시간 �
  const res=await cc.runChecks(card(repo),['git tidy .','file a.txt exists'],{spawn,now:()=>clock});
  assert.equal(res.results[0].status,'timeout');
  assert.equal(spawn.calls.filter(c=>c.args.includes('status')).length,0);
+});
+
+test('발령 전 카드(초안·설계완료)의 card check도 생략 수를 전체 줄 수로 센다 (25줄·100줄)',()=>{
+ for(const [count,status] of [[25,'draft'],[100,'draft'],[25,'ready'],[100,'ready']]){
+  const home=tmp('kadan-cc-home-'),repo=repoDir(),store=new CardStore(home);
+  const lines=Array.from({length:count},(_,i)=>`- file f${i}.txt exists`).join('\n');
+  const made=store.create({repo:'repo',id:'card-d',repoPath:repo,body:`# 초안\n\n## 완료 검사\n${lines}\n`,by:'사람'});
+  if(status==='ready')store.update(made.key,{status,scope:'로컬'},{revision:1,note:'설계 끝'});
+  const r=spawnSync(process.execPath,[cli,'card','check',made.key],
+   {env:{...process.env,KADAN_HOME:home,KADAN_LITE_HOME:'',KADAN_ROLE:'p-감독'},encoding:'utf8',timeout:30000});
+  assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.source,'발령 전 카드 본문');
+  assert.match(out.text,new RegExp(`20개 상한으로 ${count-20}개 생략`),`${status} ${count}줄`);
+ }
 });
 
 test('count-and-cap: 발령 때 전체 줄 수를 저장해 생략 수가 정확하고, 메모는 생략 안내를 더해도 상한을 넘지 않는다',async()=>{

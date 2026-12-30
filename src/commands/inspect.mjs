@@ -84,6 +84,7 @@ export function cmdAttach(argv) {
   });
   const name = window ? window.method : null;
   if (!name) console.log(`창 열기 실패 — 직접: ${floor.attach(session)}`);
+  else if (name === "manual") console.log(`창 설정이 none이라 창을 열지 않았다 — 직접: ${floor.attach(session)}`);
   else console.log(`창 열림(${name}): ${session}`);
 }
 

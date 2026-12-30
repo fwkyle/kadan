@@ -48,7 +48,7 @@ test('ai-install.md가 확인 불가 보류와 기본 창 설정의 비서 접�
 
 // CLI가 아직 한국어로 출력하는 토큰은 번역하지 않고 원문 그대로 영문 설명 안에 있어야 AI가 출력과 대조할 수 있다.
 test('ai-install.md가 CLI의 실제 한국어 출력 토큰을 원문 그대로 영문 설명에 담는다', () => {
-  for (const text of ['`정상`', '`해당 없음`', '`주의`', '`막힘`', '`확인 불가`', '`풀려면:`', '`창 열림(manual)`',
+  for (const text of ['`정상`', '`해당 없음`', '`주의`', '`막힘`', '`확인 불가`', '`풀려면:`', '`창 설정이 none이라 창을 열지 않았다 — 직접:`',
     '대시보드: http://127.0.0.1:8790', 'kadan stop 비서', 'kadan stop 대시보드', 'kadan attach 비서'])
     assert.ok(doc.includes(text), `ai-install.md에 "${text}" 없음`);
   assert.doesNotMatch(doc.split('\n').slice(0, 6).join('\n'), /The steps are in Korean/, '단계가 영문이라는 안내로 바뀌어야 한다');

@@ -380,7 +380,8 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     if(!flags.help&&(
       ['init','up','start','super','conductor','send','mail','dispatch','stop','done','plan','restore','restart'].includes(command)||
       command==='solo'&&!soloOptions&&!(soloMail&&flags['dry-run']===true)||
-      command==='swap'&&!['show','list'].includes(args[0])||
+      // swap은 읽기만 하는 status만 통과한다. 그 밖의 첫 낱말은 accept·finish·abort이거나 선임 이름(새 인계 시작)이다.
+      command==='swap'&&args[0]!=='status'||
       // refresh는 실제로 쓰는 호출(인계 시작·accept·finish·abort)만 막는다. status·확인 미리보기는 읽기만 한다.
       command==='refresh'&&(['accept','finish','abort'].includes(args[0])||
         flags['at-boundary']===true&&typeof flags.context==='string'&&Boolean(flags.context.trim()))||
