@@ -1,7 +1,13 @@
 // Why: 우편 상태와 적용 위치를 원본과 분리한 재생용 DB에 보관한다.
+import fs from 'node:fs';
+import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 import {userActorNames} from './actors.mjs';
-import {domainProjector, completionTaskShortId} from './ledger-domains.mjs';
+import {domainProjector, completionTaskShortId, ledgerStreams} from './ledger-domains.mjs';
+import {rowsAffect} from './ledger-delta.mjs';
+import {databaseIdentity, storageMode, storageSnapshot} from './storage.mjs';
+import {ledgerViewPath, LEDGER_VIEW_VERSION, metaGet} from './ledger-view-store.mjs';
 import {sourceViewValues} from './ledger-view.mjs';
 import {resolvedFields} from './mailbox-state.mjs';
 
@@ -218,3 +224,89 @@ export const previousMailExpression = `COALESCE(json_extract(g.value,'$.value.in
     OR json_extract(g.value,'$.value.time') <=
       CASE WHEN m.direct=1 THEN m.delivered_time ELSE reminder.time END))`;
 export const mailStateSelect = `SELECT m.*,(${previousMailExpression}) AS previous ${mailStateFrom}`;
+
+// 일회성 우편 명령(inbox·ack 등)이 감시기·대시보드가 만들어 둔 보기를 읽기 전용으로 본다. 만들거나 고치지 않으므로 조회 캐시의
+// 쓰기 잠금을 잡지도 기다리지도 않는다. 원장과 맞는지 확인하지 못하면 모두 null이고, 부르는 쪽이 원장을 직접 읽는다
+// (우편을 빠뜨리는 것보다 느린 것이 낫다).
+// 데이터가 10배면? 행 번호 합 확인(색인만 훑는다)과 우편 수 세기가 10배고, 편지 원문은 고른 것만 읽는다.
+const LEGACY = 'ledger.jsonl';
+const TAIL_MAX = 1000;
+// 우편함 계산이 읽지 않는 원장 줄. 여기 없는 종류가 보기 뒤에 하나라도 붙었으면 목록은 보기를 쓰지 않는다.
+const UNREAD_KINDS = ['watch-cycle', 'watch-scope', 'watch-ai-request', 'watch-ai-call', 'watch-ai-report',
+  'watch-ai-retired', 'watch-ai-delivery', 'watch-mail-held', 'alert', 'hierarchy-loaded', 'autopilot-note'];
+
+// 보기가 지금 원장의 앞부분을 그대로 담고 있으면 그 뒤에 붙은 원장 줄, 아니면 null.
+function rowsAfterView(home, cache, source) {
+  const pragma = (db, name) => db.prepare(`PRAGMA ${name}`).get()[name];
+  if (pragma(cache, 'user_version') !== LEDGER_VIEW_VERSION || metaGet(cache, 'identity') !== databaseIdentity(home) ||
+    metaGet(cache, 'legacyBad') || metaGet(cache, 'mailboxError') ||
+    metaGet(cache, 'sourceSchema') !== String(pragma(source, 'schema_version'))) return null;
+  // 원장 줄은 이 두 보호 장치 때문에 고치거나 지울 수 없다. 지웠다 다시 만들면 schema_version이 달라진다.
+  // 보호 장치를 거치지 않는 덮어쓰기(INSERT OR REPLACE)는 새 행 번호를 받으므로 합이 달라진다.
+  const guards = source.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND tbl_name='events'
+    AND name IN ('events_no_update','events_no_delete') AND sql LIKE '%RAISE(ABORT,%'`).get().n;
+  if (guards !== 2) return null;
+  const saved = cache.prepare(`SELECT seq,hash,rowid_sum+(SELECT COALESCE(sum(p.rowid_sum),0)
+    FROM prefix_checkpoints p WHERE p.stream=c.stream) AS sum FROM cursors c WHERE stream=?`);
+  const actual = source.prepare('SELECT COALESCE(sum(rowid),0) AS sum FROM events WHERE stream=? AND seq<=?');
+  const payload = source.prepare('SELECT payload FROM events WHERE stream=? AND seq=?');
+  const added = source.prepare('SELECT stream,seq,payload FROM events WHERE stream=? AND seq>? ORDER BY seq LIMIT ?');
+  const tail = [];
+  for (const stream of [LEGACY, ...Object.values(ledgerStreams)]) {
+    const cursor = saved.get(stream);
+    if (!cursor || cursor.sum !== actual.get(stream, cursor.seq).sum) return null;
+    const last = payload.get(stream, cursor.seq)?.payload;
+    if (cursor.seq && (last === undefined || createHash('sha256').update(last).digest('hex') !== cursor.hash)) return null;
+    const rows = added.all(stream, cursor.seq, TAIL_MAX + 1);
+    if (rows.length > TAIL_MAX || rows.length && stream === LEGACY) return null;
+    tail.push(...rows);
+  }
+  return tail;
+}
+
+// 우편 상태가 보기의 원장 위치까지 모두 적용됐는가. 뒤에 이 영역의 줄이 없으면 위치가 뒤여도 같은 상태다.
+function appliedMail(cache, store) {
+  const meta = store.metadata();
+  return meta?.version === MAIL_VIEW_VERSION && meta.generation === metaGet(cache, 'generation') &&
+    meta.actors === mailActors() && Number.isSafeInteger(meta.position) &&
+    !store.prepare('SELECT 1 FROM views WHERE domain=? AND position>? LIMIT 1').get(store.viewDomain, meta.position) &&
+    store.prepare('SELECT count(*) AS n FROM mail_current WHERE domain=?').get(store.scope).n === meta.count;
+}
+
+// read(store, unaffected)의 값. unaffected(needs)는 보기 뒤에 붙은 줄이 모두 무관한가(ledger-delta.mjs)다.
+function readCurrentView(home, read) {
+  let cache;
+  try {
+    const file = ledgerViewPath(home);
+    if (storageMode(home) === 'none' ||
+      [path.dirname(file), file].some(at => fs.lstatSync(at).isSymbolicLink())) return null;
+    cache = new DatabaseSync(file, {readOnly: true});
+    cache.exec('BEGIN');
+    metaGet(cache, 'generation'); // 보기의 시점을 먼저 고정한다. 원장이 앞서는 것은 붙은 줄로 가린다.
+    return storageSnapshot(home, source => {
+      const tail = rowsAfterView(home, cache, source);
+      if (!tail) return null;
+      // 대시보드는 'mailbox' 영역을, 감시기는 통합 영역을 갱신한다. 편지 상태는 둘이 같다.
+      const store = ['mailbox', null].map(domain => createMailViewStore(cache, source, domain))
+        .find(found => appliedMail(cache, found));
+      return store ? read(store, needs => rowsAffect(tail, {db: source}, needs) === false) : null;
+    });
+  } catch { return null; } finally { cache?.close(); }
+}
+
+// 한 역할이 받은(sent면 보낸) 편지를 저장 순서대로. wanted는 편지 원문을 읽기 전에 상태 행으로 먼저 거른다.
+export const currentMailLetters = (home, role, {sent = false, wanted = () => true} = {}) =>
+  readCurrentView(home, (store, unaffected) => {
+    if (!unaffected({only: UNREAD_KINDS})) return null;
+    return store.prepare(`${mailStateSelect} WHERE m.domain=? AND m.${sent ? 'sender' : 'recipient'}_key=?
+      ORDER BY m.position`).all(store.scope, store.key(role)).filter(wanted).map(row => storedMailLetter(store, row));
+  });
+
+// 우편 하나의 상태. 보기에 없거나 그 우편·담당에 닿는 줄이 붙었으면 null이다.
+// 넣은 알림(watch-mail-reminder)만 붙었으면 previousGeneration이 뒤처질 수 있다. 읽음·취소·닫기는 그 값을 보지 않는다.
+export const currentMailLetter = (home, mailId) => readCurrentView(home, (store, unaffected) => {
+  const row = store.prepare(`${mailStateSelect} WHERE m.domain=? AND m.position=?`)
+    .get(store.scope, store.ref('mail_ids', mailId) ?? null);
+  const letter = row && storedMailLetter(store, row);
+  return letter && unaffected({mails: [mailId, letter.digest]}) ? letter : null;
+});

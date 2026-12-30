@@ -212,15 +212,31 @@ export function storageVersion(home){return storageMode(home)==='none'?null:tran
 // 정확히 false를 돌려줄 때만 미리 한 계산을 쓴다. 주지 않으면 무엇이든 붙었을 때 다시 계산한다.
 // initial: 부르는 쪽이 이미 한 계산 {identity,version,value}. 있으면 잠금 밖 계산을 건너뛴다(send-snapshot.mjs).
 //  identity·version은 value가 기대는 읽기보다 먼저 얻은 값이어야 한다. 늦게 얻으면 그 사이 붙은 줄이 보이지 않는다.
-export function prepareOutsideLock(home,compute,{affects=null,initial=null}={}){
- if(initial)return ()=>stillValid(home,{...initial,affects})?initial.value:compute();
- // 식별값을 번호보다 먼저 읽는다: 그 사이나 뒤에 파일이 교체되면 잠금 안의 식별값과 어긋난다.
- const identity=identityOrNull(home),version=storageVersion(home);
+// retries: 계산하는 사이 관련된 줄이 붙었으면 잠그기 전에 이 횟수까지 다시 계산한다(기본 0: 예전과 같다). 계속 겹치면
+//  잠금 안에서 다시 계산한다. 계산은 원장 길이에 비례하므로 겹칠 때마다 잠금을 쥔 채 하지 않으려는 것이다.
+// compute가 refusal()로 만든 오류를 던지고 그 뒤 관련된 줄이 없으면 잠그지 않고 그 오류로 끝낸다.
+export function prepareOutsideLock(home,compute,{affects=null,initial=null,retries=0}={}){
+ if(initial&&(!retries||stillValid(home,{...initial,affects})))
+  return ()=>stillValid(home,{...initial,affects})?initial.value:compute();
  let early=null;
- if(version!==null){try{early={value:compute()};}catch{early=null;}}
+ for(let left=retries;;left--){
+  // 식별값을 번호보다 먼저 읽는다: 그 사이나 뒤에 파일이 교체되면 잠금 안의 식별값과 어긋난다.
+  const identity=identityOrNull(home),version=storageVersion(home),at={identity,version,affects};
+  early=null;
+  if(version!==null){
+   try{early={...at,value:compute()};}
+   catch(error){if(error?.[REFUSAL])early={...at,value:error[REFUSAL],error};}
+  }
+  if(!early||!early.error&&left<=0)break;
+  if(stillValid(home,early)){if(early.error)throw early.error;break;}
+  if(left<=0){early=null;break;}
+ }
  // 잠금 안에서 부른다: 미리 계산한 값이 아직 맞으면 그 값, 아니면 다시 계산.
- return ()=>early&&stillValid(home,{identity,version,affects,value:early.value})?early.value:compute();
+ return ()=>early&&stillValid(home,early)?early.value:compute();
 }
+// 계산이 끝까지 가서 낸 거절. value는 affects가 "이 거절에 영향을 주는 줄인가"를 볼 때 받는 값이다.
+const REFUSAL=Symbol('refusal');
+export const refusal=(message,value)=>Object.assign(new Error(message),{[REFUSAL]:value});
 // 이보다 많이 붙었으면 하나씩 가리지 않고 다시 계산한다(평소에는 10초에 한 줄쯤 붙는다).
 const DELTA_MAX=1000;
 const identityOrNull=home=>{try{return databaseIdentity(home)}catch{return null}};
