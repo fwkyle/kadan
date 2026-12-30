@@ -11,6 +11,7 @@ import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {guardedSend} from '../src/cli.mjs';
 import {inspectDispatchRunnerGuard} from '../src/dispatch-runner-guard.mjs';
+import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
 import {withStopHook,writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 
 // 2026-09-29: 작업자·검수자 기본값이 바뀐 뒤에도 옛 실행기·모델로 떠 있던 세션에 새 카드가 갔다(9/23, 9/29).
@@ -472,4 +473,109 @@ test('claude Stop 훅 --settings만 다른 옛 세션은 기본값과 같은 명
  }finally{
   if(previous===undefined)delete process.env.KADAN_HOME;else process.env.KADAN_HOME=previous;
  }
+});
+
+// KDN-TODO-428: 같은 대화를 다시 연(reopen·restart) 세션은 명령에 대화 이어 열기 인자만 더 붙는다. 그 인자는 강도·실행 인자 차이가 아니다.
+const TALK='0197aaaa-1111-4222-8333-444455556666';
+const quickGuard=(launch,{profile='worker',settings=settingsDoc(),...extra}={})=>{
+ const entry={kind:'start',role:'r',session:'kadan-r',panePid:'111',roleProfile:profile,...launch};
+ const identity=inspectCardSendIdentity({entries:[entry],session:'kadan-r',currentPid:'111'});
+ assert.equal(identity.ok,true,identity.message);
+ return inspectDispatchRunnerGuard({home:'unused',role:'r',session:'kadan-r',profile,phaseProfile:profile,identity,readSettingsFn:()=>settings,...extra});
+};
+test('KDN-TODO-428: 대화 이어 열기 인자만 더 붙은 세션은 경고 없이 통과한다',()=>{
+ for(const [profile,cmd] of [
+  ['worker',`${WORKER_CMD} --resume ${TALK}`],['worker',`${WORKER_CMD} --resume=${TALK}`],['worker',`${WORKER_CMD} -r ${TALK}`],
+  ['worker',`claude --resume ${TALK} --model claude-sonnet-5-5 --effort xhigh --dangerously-skip-permissions`],
+  ['reviewer',`${REVIEWER_CMD} resume ${TALK}`],['reviewer',`${REVIEWER_CMD} resume ${TALK} --no-alt-screen`],
+ ])assert.deepEqual(quickGuard({cmd},{profile}),{result:'pass'},cmd);
+});
+test('KDN-TODO-428: 다시 연 세션이라도 강도·권한·다른 인자가 다르면 지금처럼 경고하고 모델이 다르면 거절한다',()=>{
+ const warned=cmd=>{const verdict=quickGuard({cmd});assert.deepEqual([verdict.result,verdict.code],['warn','effort-or-args'],cmd);return verdict.warning;};
+ const effort=warned(`claude --model claude-sonnet-5-5 --effort high --dangerously-skip-permissions --resume ${TALK}`);
+ assert.match(effort,/강도 세션 high ↔ 기본값 xhigh/);
+ assert.doesNotMatch(effort,/--resume|그 밖 낱말/,'이어 열기 인자는 다른 점으로 적지 않는다');
+ assert.match(warned(`claude --model claude-sonnet-5-5 --effort xhigh --resume ${TALK}`),/기본값에만 있는 옵션 이름 --dangerously-skip-permissions/);
+ assert.match(warned(`${WORKER_CMD} --add-dir /x --resume ${TALK}`),/세션에만 있는 옵션 이름 --add-dir/);
+ // 갈라 연 대화·가장 최근 대화 열기는 "같은 대화 이어 열기"가 아니라 그대로 다른 인자로 본다.
+ warned(`${WORKER_CMD} --resume ${TALK} --fork-session`);warned(`${WORKER_CMD} --continue`);
+ // 옵션 값 안에 든 같은 글자는 대화 지정이 아니다.
+ warned(`${WORKER_CMD} --append-system-prompt "--resume ${TALK}"`);
+ assert.equal(quickGuard({cmd:`${OLD_OPUS_CMD} --resume ${TALK}`}).code,'runner-or-model');
+});
+
+// KDN-TODO-097·091: 설정값 --for 검수자와 대체 후보로 뜬 세션도 발령 때 작업자 계열·막은 모델을 다시 본다.
+const FB={runner:'codex',model:'gpt-6-luna',effort:'high'},FB_CLAUDE={runner:'claude',model:'claude-opus-5-5',effort:'high'};
+const cmdOf=({runner,model,effort})=>RUNNERS[runner].spawn.replace('{model}',model).replace('{effort}',effort);
+const FOR_CLAUDE={role:'wk',session:'kadan-wk',model:'claude-sonnet-5-5',family:'claude'};
+const alive=model=>()=>({alive:true,model}),worker=(model,role='wk2')=>()=>({role,alive:true,model});
+const guardSettings=({blocked=[],fallback={worker:[FB],reviewer:[FB,FB_CLAUDE]}}={})=>
+ ({...settingsDoc(),blocked,presets:{B:{roles:{worker:WORKER,reviewer:REVIEWER},fallback}}});
+const reviewerGuard=(launch={},extra={})=>quickGuard({cmd:REVIEWER_CMD,launchSource:'review-for',reviewFor:FOR_CLAUDE,...launch},
+ {profile:'reviewer',settings:guardSettings(),reviewWorker:alive('claude-sonnet-5-5'),...extra});
+const codes=verdict=>[verdict.result,verdict.code];
+const blockOf=(model,roles)=>[{model,...(roles?{roles}:{}),reason:'시험 차단'}];
+
+test('KDN-TODO-097: 설정값 --for 검수자는 작업자가 같은 계열이 되면 거절하고, 다른 계열이면 예전 그대로 통과한다',()=>{
+ assert.deepEqual(reviewerGuard(),{result:'pass'},'정상 발령');
+ assert.deepEqual(reviewerGuard({},{currentWorker:()=>null}),{result:'pass'},'업무 연결 없음');
+ assert.deepEqual(reviewerGuard({},{reviewWorker:()=>({alive:false})}),{result:'pass'},'작업자가 꺼졌으면 시작 때 기록한 계열');
+ assert.deepEqual(reviewerGuard({},{currentWorker:worker('claude-opus-5-5')}),{result:'pass'},'후임도 다른 계열');
+ // 확인하지 못한 것만으로는 지금 되는 발령을 새로 막지 않는다.
+ const failing=()=>{throw new Error('조회 실패');};
+ for(const extra of [{reviewWorker:failing},{currentWorker:failing},{reviewWorker:alive(null)},{reviewWorker:alive('mystery-x')},{currentWorker:worker(null)},{currentWorker:worker('mystery-x')}])
+  assert.deepEqual(reviewerGuard({},extra),{result:'pass'});
+ // 새 이름 후임이 검수자와 같은 계열(gpt).
+ const swapped=reviewerGuard({},{reviewWorker:()=>({alive:false}),currentWorker:worker('gpt-6-astra')});
+ assert.deepEqual(codes(swapped),['reject','reviewer-family']);
+ assert.match(swapped.message,/검수 대상 작업자와 같은 계열이다 — 업무의 지금 작업자 wk2 gpt-6-astra\(gpt\).*같은 계열이다 — 자기 검수가 된다/);
+ assert.match(swapped.message,/조치: .*--allow-old-runner "<이유>"/);
+ // 같은 이름으로 다시 뜬 작업자가 같은 계열.
+ assert.deepEqual(codes(reviewerGuard({},{reviewWorker:alive('gpt-6-astra')})),['reject','reviewer-family']);
+ // 강도만 다른 검수자도 계열을 먼저 본다.
+ assert.deepEqual(codes(reviewerGuard({cmd:cmdOf({...REVIEWER,effort:'low'})},{reviewWorker:alive('gpt-6-astra')})),['reject','reviewer-family']);
+ assert.deepEqual(codes(reviewerGuard({cmd:cmdOf({...REVIEWER,effort:'low'})})),['warn','effort-or-args']);
+ // 예외는 같은 옵션 하나다.
+ assert.deepEqual(codes(reviewerGuard({},{reviewWorker:alive('gpt-6-astra'),allowOldRunner:'감독 확인'})),['allowed','reviewer-family']);
+ // --for 없이 뜬 설정값 검수자(검수 대상 기록 없음)는 지금처럼 통과한다.
+ assert.deepEqual(reviewerGuard({reviewFor:undefined,launchSource:'settings'},{currentWorker:worker('gpt-6-astra')}),{result:'pass'});
+});
+
+test('KDN-TODO-097: 띄운 뒤 막은 모델의 설정값 --for 검수자는 거절하고, 다른 자리에서만 막은 모델은 통과한다',()=>{
+ const blocked=(roles)=>reviewerGuard({},{settings:guardSettings({blocked:blockOf('gpt-6-sol',roles)})});
+ for(const roles of [undefined,['reviewer']]){
+  assert.deepEqual(codes(blocked(roles)),['reject','blocked-model']);
+  assert.match(blocked(roles).message,/정책으로 막은 모델: gpt-6-sol — 시험 차단/);
+ }
+ assert.deepEqual(blocked(['worker']),{result:'pass'});
+ assert.deepEqual(codes(reviewerGuard({},{settings:guardSettings({blocked:blockOf('gpt-6-sol')}),allowOldRunner:'감독 확인'})),['allowed','blocked-model']);
+});
+
+test('KDN-TODO-091: 대체 후보로 뜬 세션도 막은 모델이면 거절하고, 아니면 예전처럼 폴백 경고로 통과한다',()=>{
+ const byFallback=(profile,value,extra={})=>quickGuard({cmd:cmdOf(value),launchSource:'fallback',fallbackIndex:1},{profile,settings:guardSettings(),...extra});
+ for(const profile of ['worker','reviewer']){
+  // 수동 --fallback에는 검수 대상 기록이 없다. 확인할 수 없다는 이유로 새로 거절하지 않는다.
+  for(const currentWorker of [undefined,()=>null,()=>{throw new Error('업무 조회 실패');},worker(null),worker('mystery-x'),worker('claude-opus-5-5')])
+   assert.deepEqual(codes(byFallback(profile,FB,{currentWorker})),['warn','fallback'],profile);
+  assert.deepEqual(codes(byFallback(profile,FB,{settings:guardSettings({blocked:blockOf(FB.model,[profile])})})),['reject','blocked-model'],profile);
+  assert.deepEqual(codes(byFallback(profile,FB,{settings:guardSettings({blocked:blockOf(FB.model)}),allowOldRunner:'감독 확인'})),['allowed','blocked-model'],profile);
+ }
+ // 업무의 지금 작업자가 검수자와 같은 계열임을 확인한 경우만 거절한다. 작업자 세션에는 계열을 보지 않는다.
+ const same=byFallback('reviewer',FB,{currentWorker:worker('gpt-6-astra')});
+ assert.deepEqual(codes(same),['reject','reviewer-family']);
+ assert.match(same.message,/업무의 지금 작업자 wk2 gpt-6-astra\(gpt\).*같은 계열이다 — 자기 검수가 된다/);
+ assert.deepEqual(codes(byFallback('worker',FB,{currentWorker:worker('gpt-6-astra')})),['warn','fallback']);
+ // --for가 고른 대체 후보(검수 대상 기록 있음)는 설정값 --for 검수자와 같은 대조를 한다.
+ const chosen=extra=>reviewerGuard({cmd:cmdOf(FB),fallbackIndex:1},extra);
+ assert.deepEqual(codes(chosen({})),['warn','fallback']);
+ assert.deepEqual(codes(chosen({reviewWorker:alive('gpt-6-astra')})),['reject','reviewer-family']);
+});
+
+test('KDN-TODO-091: 검수자 값이 빈 고정 프리셋의 대체 후보에도 같은 검사를 한다',()=>{
+ const settings=blocked=>{const doc=guardSettings({blocked});delete doc.presets.B.roles.reviewer;return doc;};
+ const verdict=(blocked=[],extra={})=>quickGuard({cmd:cmdOf(FB),launchSource:'fallback',fallbackIndex:1},
+  {profile:'reviewer',settings:settings(blocked),workPreset:'B',hasWork:true,...extra});
+ assert.deepEqual(codes(verdict()),['warn','fallback']);
+ assert.deepEqual(codes(verdict(blockOf(FB.model))),['reject','blocked-model']);
+ assert.deepEqual(codes(verdict([],{currentWorker:worker('gpt-6-astra')})),['reject','reviewer-family']);
 });

@@ -456,6 +456,16 @@ test('B2 다시 띄우기 전 재검사 도우미: --as 세션의 모델이 막�
   assert.doesNotThrow(() => assertAsRelaunchAllowed(read(blocked), {kind: 'start', cmd: CMD.fable, roleProfile: 'worker', launchSource: 'override'}, '안내'));
 });
 
+test('KDN-TODO-098: 프로필 이름이 상속 속성(constructor 등)이면 역할로 읽지 않고 거절한다', async () => {
+  const {assertAsRelaunchAllowed, launchAs} = await startAs();
+  const settings = settingsOf();
+  for (const roleProfile of ['constructor', 'toString', '__proto__']) {
+    assert.throws(() => launchAs(settings, roleProfile, c('claude', 'claude-t-fable', 'high')), /--profile worker\|reviewer\|conductor\|super/, roleProfile);
+    assert.throws(() => assertAsRelaunchAllowed(settings, asStart({extra: {roleProfile}}), '안내'),
+      /시작 기록의 프로필\(.*\)로는 검사할 수 없다/, roleProfile);
+  }
+});
+
 test('B3 --as의 빈 칸은 모두 문법 오류다: 끝의 빈 강도 칸(모델:), 빈 실행기, 빈 모델', async () => {
   const {parseAsSpec} = await startAs();
   for (const bad of ['agy:gem-t-high:', 'codex:gpt-t-sol:', ':gem-t-high', ':gpt-t-sol:high', 'codex::high', 'agy::', 'codex: :high', 'agy:gem-t-high: '])
@@ -508,7 +518,7 @@ test('C1 --as 검수자 발령: 업무의 지금 작업자가 검수 대상과 �
 });
 
 // 업무 W: 구현(선임 wk) → 수정(후임, 새 이름) → 검수(rv). 실제 발령 함수로 검수 카드를 보낸다.
-function handoffRig({successor, successorAlive = true, extraFix = null, handover = null, noImpl = false, bareFix = false, unlinkedReview = false} = {}) {
+function handoffRig({successor, successorAlive = true, extraFix = null, handover = null, noImpl = false, bareFix = false, unlinkedReview = false, reviewer = null} = {}) {
   const home = asHome();
   const store = new CardStore(home), works = new WorkStore(home);
   const work = works.create({key: 'test/w', title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner: 'lead', repoPath: home, board: 'test'});
@@ -524,7 +534,8 @@ function handoffRig({successor, successorAlive = true, extraFix = null, handover
   const reviewFor = {...REVIEW_FOR, model: 'claude-t-sonnet', family: 'claude', reviewerModel: 'gpt-t-astra', reviewerFamily: 'gpt'};
   // 선임 wk(claude)는 한도로 꺼졌다.
   appendLedger({kind: 'start', floor: 'tmux', role: 'wk', session: 'kadan-wk', panePid: '50', cmd: CMD.workerB, roleProfile: 'worker', launchSource: 'settings'}, home);
-  appendLedger(asStart({role: 'rv', profile: 'reviewer', choice: c('codex', 'gpt-t-astra', 'high'), cmd: CMD.astra, extra: {reviewFor}}), home);
+  appendLedger(reviewer ? {kind: 'start', floor: 'tmux', role: 'rv', session: 'kadan-rv', panePid: '111', roleProfile: 'reviewer', ...reviewer(reviewFor)}
+    : asStart({role: 'rv', profile: 'reviewer', choice: c('codex', 'gpt-t-astra', 'high'), cmd: CMD.astra, extra: {reviewFor}}), home);
   appendLedger({kind: 'stop', role: 'wk', session: 'kadan-wk'}, home);
   const impl = noImpl ? null : link('impl-1', 'wk', 'implementation');
   // 인계: 구현 카드의 담당 칸은 선임 wk 그대로이고, 인계 기록이 그 카드를 후임에게 넘긴다(새 실행 없음).
@@ -578,6 +589,20 @@ test('C1 선임(claude) 작업자가 새 이름 후임(codex)으로 교대된 �
   // 후임이 꺼져 있어도 마지막 시작 기록으로 판단해 거절한다.
   const off = handoffRig({successor: {role: 'wk2', cmd: CMD.reviewerB}, successorAlive: false});
   assert.throws(() => off.send(), /지금 작업자 wk2.*같은 계열/);
+});
+
+test('KDN-TODO-097 새 이름 교대: 설정값 --for 검수자도 후임이 같은 계열이면 거절하고 다른 계열이면 그대로 통과한다(실제 발령 경로)', () => {
+  const reviewer = reviewFor => ({cmd: CMD.reviewerB, launchSource: 'review-for', settingsPreset: 'B', reviewFor});
+  const r = handoffRig({reviewer, successor: {role: 'wk2', cmd: CMD.astra}});
+  assert.throws(() => r.send(), error => error.code === 'KADAN_STALE_RUNNER' && /지금 작업자 wk2.*gpt-t-astra\(gpt\).*같은 계열/.test(error.message));
+  assert.equal(r.sent().length, 0);
+  r.send({allowOldRunner: '감독이 확인함'});
+  assert.deepEqual([r.sent()[0].runnerGuard.result, r.sent()[0].runnerGuard.code], ['allowed', 'reviewer-family']);
+  for (const input of [{successor: {role: 'wk2', cmd: CMD.fable}}, {}, {noImpl: true}, {unlinkedReview: true}]) {
+    const ok = handoffRig({reviewer, ...input});
+    ok.send(input.unlinkedReview ? {mailContext: undefined} : {});
+    assert.equal('runnerGuard' in ok.sent()[0], false, JSON.stringify(input));
+  }
 });
 
 test('C1 후임도 검수자와 다른 계열(claude)이면 지금처럼 as-choice 경고로 통과하고, 초안·취소 실행의 담당은 지금 작업자로 보지 않는다', () => {

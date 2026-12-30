@@ -17,6 +17,8 @@ export const AS_KIND = 'as';
 export const AS_PROFILES_MESSAGE = '--as는 --profile worker|reviewer|conductor|super에서만 쓴다';
 // 이 시작 기록이 --as로 띄운(또는 그것을 이어 적은) 세션의 것인가.
 export const isAsStart = start => start?.overrideKind === AS_KIND;
+// 프로필 대응표는 자기 속성만 본다: 손상된 기록의 constructor·toString 같은 상속 속성 이름이 역할로 읽히지 않게 한다.
+const roleOfProfile = profile => typeof profile === 'string' && Object.hasOwn(PROFILE_ROLES, profile) ? PROFILE_ROLES[profile] : null;
 const shown = value => [value?.runner, value?.model, value?.effort ?? '강도 없음'].join(' · ');
 
 // '실행기:모델[:강도]' 하나 → {runner, model, effort?}. 쉼표로 여러 개, 빈 칸, 남는 칸은 거절한다.
@@ -35,7 +37,7 @@ export function parseAsSpec(text) {
 
 // 고른 값을 검사하고 실행 명령을 만든다. 반환 꼴은 설정값 기동(launchFor)과 같되 프리셋 칸이 없다.
 export function launchAs(settings, profile, choice, options) {
-  const role = PROFILE_ROLES[profile];
+  const role = roleOfProfile(profile);
   if (!role) throw new Error(AS_PROFILES_MESSAGE);
   if (!settings) throw new Error('실행 모델 설정이 없다 — kadan runners init 먼저');
   checkChoice(settings, role, choice, options);
@@ -73,7 +75,7 @@ export function assertAsRelaunchAllowed(settings, start, hint) {
   if (!settings) refuse('실행 모델 설정을 읽지 못해 다시 검사할 수 없다');
   const choice = start.runnerChoice;
   if (!choice || typeof choice.runner !== 'string' || typeof choice.model !== 'string') refuse('직접 지정 값(runnerChoice)이 시작 기록에 없다');
-  const role = PROFILE_ROLES[start.roleProfile];
+  const role = roleOfProfile(start.roleProfile);
   if (!role) refuse(`시작 기록의 프로필(${start.roleProfile ?? '없음'})로는 검사할 수 없다`);
   try { checkChoice(settings, role, choice); } catch (error) { refuse(error.message); }
 }
@@ -95,9 +97,8 @@ export function settingsFallbackHint(settings, start, otherwise) {
   if (!settings) return '실행 모델 설정을 읽을 수 있게 고친 뒤 새로 띄우세요';
   try {
     const profile = start.roleProfile;
-    // 프로필 대응표는 자기 속성만 본다: constructor·toString 같은 상속 속성 이름이 프로필로 와도 함수가 역할 이름이 되지 않는다.
     // 모르는 프로필이면 설정값을 찾지 않고 입력값(글자가 아니거나 비면 "역할")으로 안내한다.
-    const role = typeof profile === 'string' && Object.hasOwn(PROFILE_ROLES, profile) ? PROFILE_ROLES[profile] : null;
+    const role = roleOfProfile(profile);
     const preset = start.presetSource && start.settingsPreset && Object.hasOwn(settings?.presets ?? {}, start.settingsPreset) ? start.settingsPreset : undefined;
     const launch = role ? (start.difficulty === 'hard' && role === 'worker' ? launchForHard(settings, preset) : null) ?? launchFor(settings, profile, preset) : null;
     if (!launch) {

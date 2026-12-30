@@ -203,8 +203,8 @@ test('발령 경계: 옵션으로 다시 띄운 worker 세션은 옛 실행기·
   f.run();
   const result = guard(f);
   assert.notEqual(result.result, 'reject');
-  // 실행기·모델은 같다. resume 꼬리가 붙어 명령 글자가 기본값과 달라 경고 한 줄이 붙는다(평소 restart와 같은 기존 동작).
-  assert.deepEqual([result.result, result.code], ['warn', 'effort-or-args']);
+  // 실행기·모델·강도가 같고 대화 이어 열기 인자만 더 붙었다: 경고 없이 통과한다(KDN-TODO-428).
+  assert.deepEqual(result, {result: 'pass'});
 });
 
 test('안전 지점 확인이 거절하면(응답 중) 옵션이 있어도 끄지 않는다', () => {
@@ -508,9 +508,8 @@ test('난이도: 재시작한 어려운 일 세션은 다음 발령 검사를 �
   const identity = inspectCardSendIdentity({entries: f.entries, session: f.session, currentPid: '200'});
   const verdict = inspectDispatchRunnerGuard({home: f.home, role: f.role, session: f.session, profile: 'worker',
     phaseProfile: 'worker', identity, readSettingsFn: () => settings});
-  // 실행기·모델은 어려운 일 자리와 같다. resume 꼬리 때문에 경고 한 줄이 붙는 것은 평소 restart와 같은 기존 동작이다.
-  assert.deepEqual([verdict.result, verdict.code], ['warn', 'effort-or-args'], JSON.stringify(verdict));
-  assert.match(verdict.warning, /어려운 일 작업자 자리/);
+  // 어려운 일 자리와 값이 같고 대화 이어 열기 인자만 더 붙었다: 경고 없이 통과한다(KDN-TODO-428).
+  assert.deepEqual(verdict, {result: 'pass'});
 });
 
 // 어려운 일 작업자 자리의 대체 후보로 띄운 세션(difficulty: hard + launchSource: fallback)도 작업자 폴백 세션과 같은 방식으로 다룬다.

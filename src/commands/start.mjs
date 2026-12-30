@@ -26,6 +26,7 @@ import { normalizeAiCommand } from "../ai-identity.mjs";
 import { startConversationCertainty } from "../conversation-ref.mjs";
 import { die, sessionName, lastStartFor } from "../cli-basics.mjs";
 import {sessionOwner} from '../session-ownership.mjs';
+import { knownPid } from "../restart.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { BRIEF_RECORD_RETRIES, briefStartedRole, briefRetryOptions, latestStartOf, sameGenerationCheck } from "../start-brief.mjs";
 import { autopilotState } from "../autopilot.mjs";
@@ -143,6 +144,18 @@ function blockedLaunchMessage(settings, launch, hard) {
   const as = role === "reviewer" ? "--for <작업자> --as" : role === HARD_ROLE ? "--difficulty hard 없이 --as" : "--as";
   return `정책으로 막은 모델: ${model} — ${hits[0].reason} (${role} ${fallbackIndex ? `폴백 ${fallbackIndex}번` : "설정값"}). `
     + `${change}, ${unblock}로 차단을 풀거나, ${as} 실행기:모델[:강도]로 다른 모델을 지정하라`;
+}
+
+// 시작 기록을 남기지 못한 세션을 닫고 결과 글을 돌려준다. 이름만 보고 끄지 않는다: 창을 여는 사이 방금 만든 프로세스가 사라지고
+// 같은 이름에 다른 세션이 떴을 수 있다. 지금 pane PID가 이번에 만든 것과 같을 때만 끄고, 다르거나 모르면 두고 알린다(reopen.mjs와 같은 기준).
+export function closeUnrecordedStart({ floor, session, evidence }) {
+  const created = knownPid(evidence?.panePid ?? evidence?.rottiePid);
+  let current = null;
+  try { current = knownPid(floor.pid(session)); } catch { /* 모름으로 둔다 */ }
+  if (!created || !current) return `방금 만든 ${session}인지 확인하지 못해 닫지 않았다(직접 확인: kadan read ${session.replace(/^kadan-/, "")})`;
+  if (current !== created) return `${session}은 이번 호출이 만든 프로세스(pane PID ${created})가 아니라서(지금 ${current}) 닫지 않았다(직접 확인)`;
+  try { floor.stop(session); return `방금 만든 ${session}을 닫았다`; }
+  catch { return `방금 만든 ${session}을 닫지 못했다(직접 확인)`; }
 }
 
 export const START_USAGE =
@@ -561,9 +574,7 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     // 시작 기록이 없는 세션은 다음 start에서 재사용으로 읽혀 막히고 감시에도 잡히지 않는다(2026-10-08).
     // 방금 만든 세션만 닫는다. 재사용한 세션은 남의 세대라 건드리지 않는다.
     if (reusing) throw error;
-    let closed = true;
-    try { floor.stop(session); } catch { closed = false; }
-    die(`시작 기록 실패 — ${closed ? `방금 만든 ${session}을 닫았다` : `방금 만든 ${session}을 닫지 못했다(직접 확인)`}: ${error.message}`);
+    die(`시작 기록 실패 — ${closeUnrecordedStart({ floor, session, evidence })}: ${error.message}`);
   }
   // 시작 기록이 원장에 남았으니 추가 검수자 예약은 더 필요 없다(실패로 끝나면 프로세스 종료 때 지운다).
   releaseExtraReviewerPicks();
