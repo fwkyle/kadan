@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { EventEmitter } from "node:events";
 import { badgesOf, buildEntries, cellWidth, fit, autopilotFor, autopilotWord, reduceKey } from "../src/board-model.mjs";
 import { cropAnsi, describeLines, layoutPanes, renderFrame, termWindow } from "../src/board-view.mjs";
 import { createTerminal, SCREEN_SEQUENCES } from "../src/board-tui.mjs";
 import { loadDashboard, loadSuperStatus, loadSupers, readPanePid, readScreen } from "../src/board-data.mjs";
-import { createBoard, httpJson } from "../src/commands/board.mjs";
+import { boardSessions, createBoard, ENTER_QUIET_MS, httpJson } from "../src/commands/board.mjs";
 
 const strip = (text) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 const toSession = (role) => `kadan-${role}`;
@@ -239,7 +241,7 @@ function harness({ alive = true, sendKeys, fetchJson } = {}) {
       if (p === "/api/autopilot/repos") return { repos: [] };
       return { works: [], rows: [], decisions: [], alerts: { count: 0, items: [] }, recent: [] };
     }),
-    toSession, local: () => [], listSessions: () => (alive ? flags.sessions : []),
+    toSession, local: () => [], listSessions: () => { if (flags.listError) throw flags.listError; return alive ? flags.sessions : []; },
     readScreen: (s) => { log.read.push(s); if (flags.gone) return null; return { lines: ["화면"], paneWidth: 80, paneHeight: 1, cursor: { x: 1, y: 0 }, pid: "100", dead: false }; },
     panePid: (s) => { log.pid.push(s); return "100"; },
     sendKeys: sendKeys ?? ((session, tokens, opts) => { log.send.push({ session, tokens, opts }); return { sent: 1 }; }),
@@ -599,4 +601,65 @@ test("컨트롤러: 목록 포커스에서 새로 읽어도 고른 역할을 따
   h.board.onInput("r");
   await h.answer(["x"], ["kadan-x"]);
   assert.deepEqual([h.shown(), h.board.state.sel, h.board.state.screen], ["x", 0, null]);
+});
+
+test("KDN-TODO-860 (3) 세션 목록 조회: 일시적 실패는 던지고, tmux 서버가 없을 때만 빈 목록이다", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-fake-tmux-")), before = process.env.PATH;
+  const answer = (body) => fs.writeFileSync(path.join(dir, "tmux"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  process.env.PATH = `${dir}:${before}`; // 가짜 tmux만 부른다
+  try {
+    answer("printf 'kadan-a\\t0\\t1\\t100\\n'");
+    assert.deepEqual(boardSessions(), ["kadan-a"]);
+    answer("echo 'server exited unexpectedly' >&2; exit 1");
+    assert.throws(() => boardSessions(), /생존 상태 모름/);
+    answer("echo 'no server running on /tmp/x' >&2; exit 1");
+    assert.deepEqual(boardSessions(), []);
+  } finally { process.env.PATH = before; }
+});
+
+test("KDN-TODO-860 (3) 컨트롤러: 세션 조회가 한 번 실패해도 앞서 읽은 목록과 입력 포커스를 지키고, 빈 목록을 읽으면 비운다", async () => {
+  const h = refreshHarness();
+  await h.board.open();
+  h.board.onInput("j"); h.board.onInput("r"); h.board.onInput("\r");
+  h.flags.listError = new Error("조회 실패");
+  await h.answer(["a", "b"], ["kadan-a", "kadan-b"]);
+  assert.deepEqual([h.board.state.focus, h.board.state.focusInfo?.session], ["term", "kadan-b"]);
+  assert.deepEqual(h.board.state.entries.map((e) => e.alive), [true, true]);
+  h.board.onInput("hi"); h.board.flush();
+  assert.equal(h.log.send.at(-1).session, "kadan-b");
+  h.board.onInput("\x1d"); h.board.onInput("r");
+  h.flags.listError = null;
+  await h.answer(["a", "b"], []);
+  assert.deepEqual(h.board.state.entries.map((e) => e.alive), [false, false]);
+});
+
+// 입력 중이던 b가 목록에서 빠져 선택이 a로 옮겨 간 상태를 만든다.
+async function lostFocus() {
+  const h = refreshHarness();
+  await h.board.open();
+  h.board.onInput("j"); h.board.onInput("r"); h.board.onInput("\r"); h.board.onInput("y");
+  await h.answer(["x", "a"], ["kadan-x", "kadan-a"]);
+  assert.deepEqual([h.board.state.focus, h.shown()], ["list", "a"]);
+  return h;
+}
+
+for (const [name, chunks] of [["Enter", ["\r"]], ["Tab", ["\t"]], ["치던 글자와 Enter", ["o", "k", "\r"]], ["한 조각", ["ok\r"]]]) {
+  test(`KDN-TODO-860 (2) 컨트롤러: 입력이 끊긴 직후의 ${name}는 새로 골라진 다른 세션 입력을 열지 않는다`, async () => {
+    const h = await lostFocus();
+    for (const chunk of chunks) { h.advance(ENTER_QUIET_MS - 1); h.board.onInput(chunk); }
+    assert.deepEqual([h.board.state.focus, h.board.state.focusInfo], ["list", null]);
+    h.board.onInput("rm\r"); h.board.flush();
+    assert.deepEqual(h.log.send, []);
+  });
+}
+
+test("KDN-TODO-860 (2) 컨트롤러: 손을 멈췄다가 누른 Enter와 Ctrl-] 뒤의 Enter는 그대로 입력을 연다", async () => {
+  const h = await lostFocus();
+  h.board.onInput("\r");
+  assert.match(h.board.state.notice, /입력을 멈췄습니다/, "막은 Enter는 안내를 지우지 않는다");
+  h.advance(ENTER_QUIET_MS);
+  h.board.onInput("\r");
+  assert.equal(h.board.state.focusInfo?.session, "kadan-a");
+  h.board.onInput("\x1d"); h.board.onInput("\r");
+  assert.equal(h.board.state.focus, "term");
 });

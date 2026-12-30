@@ -213,6 +213,8 @@ export async function runWatch({
   // 잠든 역할 앞 답 대기 질문 알림(watch-sleeping-notice.mjs). (message) => 실패 글자 또는 null. 없으면 하지 않는다.
   // 사용자 알림 통로(notifyUser)를 거치지 않는 별도 길이다: 디스코드로 보내지 않고 맥 알림만 낸다.
   sleepingNotify = null,
+  // 30분 넘게 멈춘 곳만 고르는 판정(watch-stopped.mjs). 순회 끝에 이미 읽은 값만 넘긴다. 없으면 하지 않는다.
+  stoppedWatch = null,
   mailHold = null,
   // 보류된 경보를 다시 보내기 전에 지금도 막혔는지 본다: role => {code} 또는 null(commands/watch.mjs watchAlertHold). 없으면 바로 보내 본다.
   alertHold = null,
@@ -1884,6 +1886,24 @@ export async function runWatch({
       [...changes.active, ...deliveryFailures.values(), ...absorbed.screenAlerts].map(alert => [alert.id, alert])
     ).values()];
     lap('absorb');
+    if (stoppedWatch) {
+      try {
+        // 우편은 투영 전 원장(mailEntries)으로 묻는다(판독기가 그 손잡이로 이번 수집을 알아본다).
+        const stopped = stoppedWatch.tick({now: cycleAt, slept, parents,
+          observations: observationError ? null : roles.observations,
+          liveSessions: observationError ? null : roles.liveSessions,
+          works: ledgerError || cardError ? null : works, cards: ledgerError || cardError ? null : cards,
+          letters: ledgerError || !readMailLetters ? null : readMailLetters(mailEntries), fallbackEntries: mailEntries,
+          waits: waitsRead ? waits : null, roleWaits, sleepingSessions, retrySessions, resumedSessions, deliveredRecipients,
+          profiles: ledgerError ? new Map() : superProfiles(mailEntries),
+          stoppedOnPurpose: session => roles.observations.get(session)?.alive !== true && intendedStop(mailEntries, session),
+          cardRole: card => effectiveCardRole(card, entries, identityNow),
+          errors: {sessions: sessionError, ledger: ledgerError, cards: cardError,
+            decisions: !waitsRead || decisionsNow === null || decisionsSkipped.length > 0, hierarchy: hierarchyError}});
+        const failed = [stopped.writeError && `기록 ${stopped.writeError}`, stopped.notifyError && `알림 ${stopped.notifyError}`];
+        if (failed.some(Boolean)) print(`[watch] 멈춤 알림 실패: ${failed.filter(Boolean).join(', ')}`);
+      } catch (error) { print(`[watch] 멈춤 판정 실패(다음 주기에 다시 본다): ${error.message}`); }
+    }
     const finished=measure();
     const cpu=cpuUsage(cpuAtStart);
     // 주기 사건 자신의 기록 쓰기는 이 시간에 들어가지 않는다(쓰기 전에 계산한다).
