@@ -9,7 +9,11 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {findDoneMarkers} from './done-marker.mjs';
 import {spoolHome} from './stop-hook-spool.mjs';
 
-const TAIL_BYTES = 256 * 1024; // 압축 경계는 끝 근처에 있다. 큰 기록 전체를 읽지 않는다
+// 압축 뒤 첫 응답이 끝날 때 경계는 끝에서 중앙값 1.5MB, 상위 10% 7.7MB 앞에 있다(2026-12-29 실측 175번).
+// 끝에서 거꾸로 CHUNK_BYTES씩 읽어 처음 만난 경계에서 멈추고, SCAN_BYTES까지 없으면 이번 압축이 없는 것으로 본다.
+// 대화가 10배여도 한 번에 SCAN_BYTES를 넘겨 읽지 않는다.
+const CHUNK_BYTES = 1024 * 1024;
+const SCAN_BYTES = 32 * CHUNK_BYTES;
 const FRESH_MS = 30 * 60 * 1000; // 이보다 오래된 경계는 이미 지난 일이다(훅을 처음 켠 세션의 옛 압축 방지)
 // 원장 조회 전체 상한. 넘기면 재안내 없이 통과한다(훅 제한시간은 10초). 카드는 1초를 제안했으나 실제 원장(원장 5.6만 줄)
 // 조회가 부하 20에서 1.9~2.9초라 1초면 거의 항상 포기한다 → 3초로 두고 결과에 실측과 함께 보고한다.
@@ -21,6 +25,18 @@ const DB_WAIT_MS = '800'; // 원장 잠금 대기 상한. 기본 15초는 훅 �
 const BOUNDARY_WORD = /compacted|compact_boundary/;
 const jsonLine = line => { try { const row = JSON.parse(line); return row && typeof row === 'object' ? row : null; } catch { return null; } };
 
+// 한 줄이 마지막 경계를 정하는가: 경계면 {id, at}, 모호하면 null(옛 경계로 대신하지 않는다), 상관없는 줄이면 undefined.
+function boundaryOf(line) {
+  if (!BOUNDARY_WORD.test(line)) return undefined;
+  const row = jsonLine(line);
+  if (!row) return null; // 읽을 수 없는 줄이 경계 낱말을 담았다
+  const claude = row.type === 'system' && row.subtype === 'compact_boundary';
+  if (!claude && row.type !== 'compacted') return undefined;
+  const id = claude ? row.uuid : (row.window_id ?? row.payload?.window_id ?? row.timestamp);
+  const at = Date.parse(row.timestamp ?? row.payload?.timestamp);
+  return typeof id === 'string' && id && Number.isFinite(at) ? {id, at} : null;
+}
+
 // transcript 끝에서 마지막 압축 경계 하나. claude: system/compact_boundary(uuid), codex: compacted(window_id).
 // 형식이 안정된 계약이 아니라서 못 읽거나 모호하면 null이다.
 export function lastCompactBoundary(transcriptPath) {
@@ -28,29 +44,25 @@ export function lastCompactBoundary(transcriptPath) {
   let fd;
   try {
     fd = fs.openSync(transcriptPath, 'r');
-    const size = fs.fstatSync(fd).size, start = Math.max(0, size - TAIL_BYTES);
-    const buffer = Buffer.alloc(size - start);
-    fs.readSync(fd, buffer, 0, buffer.length, start);
-    const text = buffer.toString('utf8');
-    const lines = text.split('\n');
-    if (start > 0) lines.shift(); // 잘린 첫 줄
-    const unfinished = !text.endsWith('\n'); // 끝에 줄바꿈이 없으면 마지막 줄은 쓰는 중일 수 있다
-    let found = null;
-    lines.forEach((line, index) => {
-      if (!line) return;
-      const row = jsonLine(line);
-      if (!row) {
-        // 읽을 수 없는 줄이 경계 낱말을 담았거나 쓰다 만 마지막 줄이면 마지막 경계를 확정할 수 없다 → 옛 경계로 대신하지 않는다
-        if (BOUNDARY_WORD.test(line) || (unfinished && index === lines.length - 1)) found = null;
-        return;
+    const size = fs.fstatSync(fd).size, floor = Math.max(0, size - SCAN_BYTES);
+    let rest = Buffer.alloc(0), newest = true; // rest: 앞 조각에서 시작한 줄의 뒷부분(줄바꿈 바이트로 잘라 글자가 깨지지 않는다)
+    for (let end = size; end > floor;) {
+      const start = Math.max(floor, end - CHUNK_BYTES), chunk = Buffer.alloc(end - start);
+      fs.readSync(fd, chunk, 0, chunk.length, start);
+      const block = Buffer.concat([chunk, rest]), cut = start > 0 ? block.indexOf(10) + 1 : 0;
+      end = start;
+      rest = start > 0 && !cut ? block : block.subarray(0, cut);
+      if (start > 0 && !cut) continue; // 아직 줄의 시작을 못 만났다
+      const lines = block.subarray(cut).toString('utf8').split('\n');
+      // 끝에 줄바꿈이 없으면 마지막 줄은 쓰는 중일 수 있다: 읽을 수 없으면 마지막 경계를 확정할 수 없다
+      if (newest && lines.at(-1) && !jsonLine(lines.at(-1))) return null;
+      newest = false;
+      for (const line of lines.reverse()) {
+        const found = boundaryOf(line);
+        if (found !== undefined) return found;
       }
-      const claude = row.type === 'system' && row.subtype === 'compact_boundary';
-      if (!claude && row.type !== 'compacted') return;
-      const id = claude ? row.uuid : (row.window_id ?? row.payload?.window_id ?? row.timestamp);
-      const at = Date.parse(row.timestamp ?? row.payload?.timestamp);
-      found = typeof id === 'string' && id && Number.isFinite(at) ? {id, at} : null; // 마지막 경계가 모호하면 옛 경계로 대신하지 않는다
-    });
-    return found;
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -61,16 +73,23 @@ export function lastCompactBoundary(transcriptPath) {
 // 이 역할이 지금 맡은 미완료 실행 키 목록과 그 역할 pane의 PID(없으면 {keys: []}). 닫힌 업무·이전 세대·`waiting` 활동은 buildWatchScope가 이미 뺀다.
 // 열린 질문(우편 답 대기)이 붙은 실행도 뺀다. 우편 상태를 못 읽으면 hasOpenQuestion이 true라 빠진다(재안내하지 않는 쪽).
 // 열린 사용자 결정(감시기와 같은 DecisionStore 자료·같은 연결: 카드 또는 소속 업무)이 하나라도 있으면 통째로 비운다. 결정 저장소를 못 읽어도 비운다.
+// 원장·업무 전체를 읽지 않는다(원장 890MB 가짜 홈에서 전체 읽기는 4.3~5.5초로 제한 3초를 넘었다, 2026-12-31 실측): 배정 카드로 이 역할의
+// 실행 후보를 먼저 고르고, 후보가 있을 때만 이 역할(과 일을 넘겨준 앞 역할) 이름이 적힌 줄과 그 실행이 든 업무를 읽는다.
 export async function currentExecutionsOf(home, role) {
-  const [{readLedger}, {CardStore}, {WorkStore}, scope, identity, handover, status, {DecisionStore}] = await Promise.all([
+  const [{readRoleLedger, readRecoveryLedger}, {CardStore}, {WorkStore}, scope, identity, handover, status, {DecisionStore}] = await Promise.all([
     import('./ledger.mjs'), import('./card-store.mjs'), import('./work-store.mjs'), import('./watch-scope.mjs'),
     import('./task-identity.mjs'), import('./handover-state.mjs'), import('./watch-status-line.mjs'), import('./decisions.mjs')]);
-  let entries = readLedger(home);
+  const cards = new CardStore(home).listSummaries(), moves = readRecoveryLedger(home, ['handover']);
+  const mine = new Set(cards.filter(card => card.status === 'assigned'
+    && handover.effectiveCardRole(card, moves, cards) === role).map(card => card.key));
+  if (!mine.size) return {keys: [], why: 'no-execution'};
+  const names = new Set([role]);
+  for (const name of names) for (const move of moves) if (move.to === name && move.from) names.add(move.from); // Set은 도는 중에 더한 이름도 돈다
+  let entries = readRoleLedger(home, [...names]);
   if (entries.some(entry => entry?.broken)) return {keys: [], why: 'ledger-broken'};
   const launch = entries.filter(entry => entry?.role === role && (entry.kind === 'start' || entry.kind === 'stop')).at(-1);
   const panePid = launch?.kind === 'start' && launch.floor === 'tmux' && Number.isInteger(Number(launch.panePid)) ? String(launch.panePid) : null;
-  const cards = new CardStore(home).listSummaries();
-  const workList = new WorkStore(home).list();
+  const workList = new WorkStore(home).listMatching(work => work.executions.some(x => mine.has(x.key)));
   const works = workList.map(work => handover.withEffectiveOwner(work, entries));
   entries = identity.taskIdentity(cards).project(entries).filter(entry => !identity.taskConnectionError(entry));
   const keys = scope.buildWatchScope(cards, entries, new Map(), works).entries

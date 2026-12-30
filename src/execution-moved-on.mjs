@@ -2,6 +2,7 @@
 //   role  — 실패·세션 소실로 끝난 실행의 역할이, 그 뒤 다른 실행을 받았다(역할이 다음 일로 넘어감).
 //   round — 같은 업무에 더 뒤 라운드가 이 실행이 담당에게 붙은 뒤에 실제로 발령됐다(2026-11-20).
 //           더 큰 라운드가 먼저 발령된 뒤 새로 발령한 실행은, 번호만 작을 뿐 넘어간 것이 아니다.
+//           담당이 앞서 받은 실행을 아직 하는 중이면 순서를 기다리는 것이라 역시 아니다(아래 queued).
 // 애매하면 표시하지 않는다. 지금 맡은 실행의 진짜 막힘을 숨기는 쪽이 더 위험하다.
 const time = value => Date.parse(value) || 0;
 // 그 실행이 지금 담당에게 붙은 시각. 인계받았으면 인계 시각이고(모르면 0=모름), 아니면 발령 시각이다.
@@ -44,12 +45,22 @@ export function movedOnReasons(cards) {
   // 이 실행이 담당에게 붙은 시각(at)보다 뒤에 발령된 더 큰 라운드가 있는가. at을 모르면(0) 없다고 본다.
   const laterRound = (c, round, at) => at > 0 && [...(rounds.get(`${c.repo}/${c.rallyId}`) ?? [])]
     .some(([r, first]) => r > round && first > at);
+  const overtaken = c => {
+    const round = Number(c.rallyRound);
+    return Boolean(c.rallyId) && Number.isFinite(round) && laterRound(c, round, heldSince(c));
+  };
+  // 순서를 기다리는 실행(KDN-TODO-168): 같은 담당이 앞서 받은 실행을 아직 하는 중이면 뒤 라운드가 있어도 넘어간 것이 아니다.
+  // 앞 실행이 끝나거나(완료·결과 등록·보류) 세션이 사라지면 다시 넘어간 것으로 본다. 시작 보고도 없이 뒤 라운드에 밀린
+  // 앞 실행은 그것도 잊힌 것이라 근거로 치지 않는다. 실행이 10배여도 뒤 라운드에 밀린 배정 실행끼리만 견준다.
+  const open = executions.filter(c => c.status === 'assigned' && ownRuns(c).some(r => r.state === 'unconfirmed')
+    && !(c.result?.by === c.role && time(c.result.at) >= heldSince(c)));
+  const queued = c => open.includes(c) && open.some(front => front.role === c.role && heldSince(front) > 0
+    && heldSince(front) < heldSince(c) && (['running', 'waiting'].includes(front.displayState) || !overtaken(front)));
   const reasons = new Map();
   for (const c of executions) {
     const at = heldSince(c), top = newest.get(c.role);
     if (at && top && top.key !== c.key && top.at > at && ended(c)) { reasons.set(c.key, 'role'); continue; }
-    const round = Number(c.rallyRound);
-    if (c.rallyId && Number.isFinite(round) && laterRound(c, round, at)) reasons.set(c.key, 'round');
+    if (overtaken(c) && !queued(c)) reasons.set(c.key, 'round');
   }
   return reasons;
 }

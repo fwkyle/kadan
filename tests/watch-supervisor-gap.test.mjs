@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 // 가짜 시계 시뮬레이션: sleep이 분을 올리고 끝에서 중단한다(helpers/watch-runner는 sleep을 덮어써 쓰지 않는다).
 import {runWatch} from '../src/watch-runner.mjs';
-import {assessHierarchyIdle} from '../src/watch-supervisor.mjs';
+import {assessHierarchyIdle,idleOwnText} from '../src/watch-supervisor.mjs';
 const lt=n=>[...String(n)].map(d=>'ghijklmnop'[d]).join(''); // 숫자만 바뀐 화면은 변화로 치지 않으므로 글자로 바꾼다
 
 // 점검 보고서(2026-10-05) 시뮬레이션에서 둘 다 0회였다: 최상위 감독의 죽음, 등록된 감독의 놀고 있음.
@@ -269,6 +269,34 @@ test('한 업무에 질문자가 둘이면 우편 ID마다 질문자 짝과 닫�
   assert.ok(body.includes(`kadan send p-다른감독 --reply-to ${id2} --reply-final '답'`));
   const rec=r.records.find(e=>e.kind==='alert'&&e.id==='idle:hierarchy:p-슈퍼감독'&&!e.resolved);
   assert.deepEqual(rec.idleItems.ownWhy[0].questions,[{mailId:id1,asker:'p-감독'},{mailId:id2,asker:'p-다른감독'}]);
+});
+
+// KDN-TODO-334: 동료 슈퍼감독이 업무에 붙여 물으면 같은 질문이 업무 항목과 동료 요청 항목에 함께 걸린다.
+const closesOf=body=>body.match(/kadan send \S+ --reply-to \S+ --reply-final '답'/g)??[];
+test('같은 질문이 두 항목에 걸려도 닫는 명령은 한 번이고, 다른 질문의 명령은 각각 남는다',async()=>{
+  const hier=new Map([...parents,['q-슈퍼감독','@user']]);
+  const sts=[...hier.keys()].map((role,i)=>({kind:'start',role,session:'kadan-'+role,panePid:i+1,t:stamp(0)}));
+  const other='49edd535-0000-4000-8000-000000000002';
+  const qs=[question({by:'q-슈퍼감독'}),question({mailId:other})];
+  const r=await simulate({minutes:20,hier,starts:sts,cards:[doneCard],works:[ownedBySub(1)],entries:[...finishedEntries,...qs]});
+  const rec=r.records.find(e=>e.kind==='alert'&&e.id==='idle:hierarchy:p-슈퍼감독'&&!e.resolved);
+  assert.deepEqual(rec.idleItems.own.toSorted(),[`mail:${MAIL_ID}`,'work:repo/w1'],'두 항목에 함께 걸린 장면이다');
+  const own=r.nudges.find(([,role])=>role==='p-슈퍼감독')[2].split('\n').find(l=>l.startsWith('본인 차례: '));
+  assert.deepEqual(closesOf(own).toSorted(),[`kadan send p-감독 --reply-to ${other} --reply-final '답'`,
+    `kadan send q-슈퍼감독 --reply-to ${MAIL_ID} --reply-final '답'`]);
+});
+
+test('본인 차례 글의 길이 상한: 항목 5개 × 질문 3개를 넘지 않는다',()=>{
+  const states=new Map([...parents.keys()].map(r=>[`kadan-${r}`,{alive:true,digest:'x',unchangedMs:3600e3}]));
+  const id=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
+  const works=Array.from({length:9},(_,i)=>({kind:'send',role:'p-감독',taskId:`work:repo/w${i}`,t:stamp(0)}));
+  const excluded=Object.assign(()=>false,{answers:(_,role)=>role==='p-슈퍼감독',userWait:()=>false,
+    questions:task=>Array.from({length:7},(_,k)=>({mailId:id(Number(task.at(-1))*10+k),asker:'p-감독'}))});
+  const [alert]=assessHierarchyIdle(works,states,epoch+3600e3,60e3,parents,excluded).filter(a=>a.role==='p-슈퍼감독');
+  const text=idleOwnText(alert);
+  assert.equal(closesOf(text).length,15);
+  assert.match(text,/ 외 4건\./);
+  assert.ok(text.length<3000,`${text.length}자`);
 });
 
 test('같은 상황에서 --reply-final 답장이 있으면 슈퍼감독 알림이 없다',async()=>{

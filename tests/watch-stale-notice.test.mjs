@@ -437,6 +437,52 @@ test('경계(F2): 발령하지 않은 뒤 라운드(준비·취소·초안·보�
   assert.equal(bucketOf(center([a, b], [send('ax', 'w', '2026-10-19T05:00:00Z'), send('bx', 'r', '2026-10-19T05:10:00Z')]), 'ax'), 'stuck');
 });
 
+// KDN-TODO-168: 같은 검수자에게 "앞 검수 뒤 시작"으로 발령한 실행은 같은 업무에 뒤 라운드가 생겨도 순서를 기다리는 중이다.
+const queueSetup = () => {
+  const {card, store} = mk();
+  const front = card('front', '검수자-1', {work: 'w1'}), queued = card('queued', '검수자-1', {work: 'w2', round: '1'});
+  const later = card('later', '작업자-2', {work: 'w2', round: '2'});
+  const entries = [send('front', '검수자-1', '2026-10-19T04:00:00Z'), send('queued', '검수자-1', '2026-10-19T04:10:00Z'),
+    send('later', '작업자-2', '2026-10-19T05:00:00Z')];
+  return {store, front, queued, later, entries};
+};
+const ALIVE = new Set(['kadan-검수자-1', 'kadan-작업자-2']);
+const noticed = (cards, entries, liveSessions = ALIVE) => planStaleNotices({cards, entries, now: NOW, liveSessions}).flatMap(p => p.keys);
+const running = (c, at) => ({...c, activity: 'running', activityRole: c.role, activityAt: at});
+
+test('순서 대기(168): 담당이 앞서 받은 실행을 하는 중이면 뒤 라운드가 있어도 넘어간 실행으로 안내하지 않는다', () => {
+  const {front, queued, later, entries} = queueSetup();
+  for (const first of [front, running(front, '2026-10-19T04:05:00Z')]) {
+    assert.deepEqual(noticed([first, queued, later], entries), []);
+    assert.equal(center([first, queued, later], entries).find(c => c.id === 'queued').movedOn, undefined);
+  }
+  // 같은 업무 안에서 앞 라운드 검수를 하는 중이어도 같다(앞 검수도 뒤 라운드에 걸리지만 시작 보고가 있다).
+  const {card} = mk();
+  const r1 = running(card('r1', '검수자-1', {round: '1'}), '2026-10-19T04:05:00Z'), r2 = card('r2', '검수자-1', {round: '2'});
+  const r3 = card('r3', '작업자-2', {round: '3'});
+  assert.deepEqual(noticed([r1, r2, r3], [send('r1', '검수자-1', '2026-10-19T04:00:00Z'), send('r2', '검수자-1', '2026-10-19T04:10:00Z'),
+    send('r3', '작업자-2', '2026-10-19T05:00:00Z')]), []);
+});
+
+test('순서 대기(168): 앞 실행이 끝났거나 세션이 사라졌거나 앞 실행도 잊혔으면 지금처럼 안내한다', () => {
+  const {store, front, queued, later, entries} = queueSetup(), cards = [front, queued, later];
+  const done = {kind: 'done', taskId: 'front', role: '검수자-1', by: '감독-A', result: 'ok', t: '2026-10-19T05:10:00Z', board: 'b'};
+  assert.deepEqual(noticed(cards, [...entries, done]), ['repo/queued'], '앞 실행 완료');
+  assert.ok(noticed(cards, entries, new Set(['kadan-작업자-2'])).includes('repo/queued'), '세션 소실');
+  assert.deepEqual(noticed([{...front, result: {by: '검수자-1', at: '2026-10-19T04:50:00Z', outcome: 'pass'}}, queued, later], entries),
+    ['repo/queued'], '앞 실행 결과 등록');
+  const held = store.update(front.key, {status: 'hold'}, {revision: front.revision, note: '보류'});
+  assert.deepEqual(noticed([held, queued, later], entries), ['repo/queued'], '앞 실행 보류');
+  // 앞 실행이 나중에 발령됐거나 다른 담당의 것이면 순서를 기다리는 것이 아니다.
+  const swapped = [send('queued', '검수자-1', '2026-10-19T04:00:00Z'), send('front', '검수자-1', '2026-10-19T04:10:00Z'), entries[2]];
+  assert.deepEqual(noticed(cards, swapped), ['repo/queued'], '뒤에 받은 실행');
+  // 시작 보고도 없이 뒤 라운드에 밀린 실행은 앞 실행으로 치지 않는다: 둘 다 잊힌 것이다.
+  const {card} = mk();
+  const a = card('a', '검수자-1', {round: '1'}), b = card('b', '검수자-1', {round: '2'}), c = card('c', '작업자-2', {round: '3'});
+  assert.deepEqual(noticed([a, b, c], [send('a', '검수자-1', '2026-10-19T04:00:00Z'), send('b', '검수자-1', '2026-10-19T04:10:00Z'),
+    send('c', '작업자-2', '2026-10-19T05:00:00Z')]).sort(), ['repo/a', 'repo/b']);
+});
+
 test('경계: 10/19 새 발령 직후 현재 실행은 지금 막힘으로 남는다', () => {
   const {card} = mk();
   const older = card('older', 'impl-3', {work: 'x'}), cur = card('cur', 'impl-3', {work: 'y'});

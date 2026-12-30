@@ -11,7 +11,8 @@ import {scenario} from './helpers/responsibility-scenario.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
-import {appendLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger, readRoleLedger} from '../src/ledger.mjs';
+import {hasOpenQuestion} from '../src/watch-status-line.mjs';
 import {createDatabase, writeStorageMarker, openDatabase} from '../src/storage.mjs';
 
 process.env.KADAN_HOOK_TIMEOUT_MS = '60000'; // 부하가 높아도 훅 시간 상한 때문에 흔들리지 않게(운영 상한은 그대로 3초·1초)
@@ -261,6 +262,77 @@ test('F3 꼬리 읽기 범위의 잘린 첫 줄은 손상으로 보지 않는다
   fs.writeFileSync(file, `${JSON.stringify(claudeBoundary('old', NOW - 9000))}\n${Array(300).fill(filler).join('\n')}\n${tail}\n`);
   assert.ok(fs.statSync(file).size > 256 * 1024);
   assert.equal(lastCompactBoundary(file).id, 'b9');
+});
+
+// ---- KDN-TODO-326: 큰 대화 기록과 큰 원장 ----
+const MB = 1024 * 1024;
+const fillerLine = JSON.stringify({type: 'assistant', text: '가나다 compacted 라는 말 '.repeat(40)});
+const filler = bytes => `${fillerLine}\n`.repeat(Math.ceil(bytes / (Buffer.byteLength(fillerLine) + 1)));
+
+test('326 큰 대화 기록: 압축 표시가 끝에서 1.6MB·8MB 앞에 있어도 찾고, 32MB보다 앞이면 없는 것으로 본다', () => {
+  const {file} = setup([]), old = JSON.stringify(claudeBoundary('old', NOW - 9000)), last = JSON.stringify(claudeBoundary('b9', NOW - 1000));
+  for (const [gap, expected] of [[1.6, 'b9'], [8, 'b9'], [33, null]]) {
+    fs.writeFileSync(file, `${old}\n${filler(0.6 * MB)}${last}\n${filler(gap * MB)}`);
+    assert.ok(fs.statSync(file).size > 2 * MB);
+    assert.equal(lastCompactBoundary(file)?.id ?? null, expected, `${gap}MB 앞`);
+  }
+});
+
+test('326 조각 경계: 표시 줄이나 한글이 1MB 경계에 걸치거나 한 줄이 1MB를 넘어도 같은 답이다', () => {
+  const {file} = setup([]), last = JSON.stringify({...claudeBoundary('b9', NOW - 1000), note: '한글 설명'.repeat(20)});
+  const size = Buffer.byteLength(last) + 1;
+  for (let shift = -3; shift <= size + 3; shift += 7) { // 표시 줄의 앞·가운데·뒤가 차례로 경계에 놓인다
+    const tail = 'x'.repeat(MB - shift - 1);
+    fs.writeFileSync(file, `${filler(2000)}${last}\n${tail}\n`);
+    assert.equal(lastCompactBoundary(file)?.id, 'b9', `경계에서 ${shift}바이트`);
+  }
+  fs.writeFileSync(file, `${last}\n${JSON.stringify({type: 'user', text: '가'.repeat(MB)})}\n`); // 3MB 한 줄
+  assert.equal(lastCompactBoundary(file)?.id, 'b9');
+  // 큰 기록에서도 마지막 표시가 깨졌거나 쓰는 중이면 앞 표시로 대신하지 않는다
+  fs.writeFileSync(file, `${last}\n${filler(MB)}{"type":"compacted","payload":\n${filler(1.6 * MB)}`);
+  assert.equal(lastCompactBoundary(file), null);
+  fs.writeFileSync(file, `${last}\n${filler(1.6 * MB)}{"type":"assistant","messa`);
+  assert.equal(lastCompactBoundary(file), null);
+});
+
+test('326 실제 훅: 2MB가 넘는 기록에서 표시가 1.6MB 앞에 있어도 재안내하고 결과를 남긴다', () => {
+  const s = assigned({startFields: PANE}), file = transcriptFile(s.home, 'far', 1000);
+  fs.writeFileSync(file, filler(0.6 * MB) + fs.readFileSync(file, 'utf8') + filler(1.6 * MB));
+  assert.equal(blocked(runHook(s.home, hookInput(file))), true);
+  const dir = path.join(s.home, 'stop-hook', 'compact-reminders'), [once] = fs.readdirSync(dir);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, once), 'utf8')).outcome, 'reminded');
+});
+
+test('326 좁은 조회: 전체 원장에서 이 역할 줄을 빠뜨리지 않고, 남이 닫은 질문도 닫힌 것으로 본다', () => {
+  const ask = (s, by = 'r-작업자') => appendLedger({kind: 'send', transport: 'mailbox', role: 'r-감독', by, expectReply: true,
+    mailId: 'q1', executionKey: s.execution, workKey: 'r/w1'}, s.home);
+  const narrowIsComplete = (s, names) => {
+    const narrow = readRoleLedger(s.home, names), full = readLedger(s.home);
+    const needed = e => ['start', 'stop', 'handover', 'mail-cancel', 'mail-resolve'].includes(e.kind)
+      || (e.kind !== 'plan' && [e.role, e.by].some(name => names.includes(name)));
+    assert.deepEqual(narrow.filter(needed), full.filter(needed));
+  };
+  const closers = {
+    cancel: {kind: 'mail-cancel', role: 'r-감독', by: 'r-작업자', mailId: 'q1'},
+    // 업무 마감이 닫은 줄에는 묻는 역할 이름이 없다
+    resolve: {kind: 'mail-resolve', role: 'r-감독', by: 'r-감독', mailId: 'q1', mode: 'work-close', workKey: 'r/w1', workAction: 'complete', reason: '업무 마감'},
+    reply: {kind: 'send', transport: 'mailbox', role: 'r-작업자', by: 'r-감독', mailId: 'a1', replyTo: 'q1', replyFinal: true},
+  };
+  for (const [name, closer] of Object.entries(closers)) {
+    const s = assigned({startFields: PANE});
+    ask(s);
+    assert.deepEqual(lookupExecutions(s.home, 'r-작업자').keys, [], `${name} 전`);
+    appendLedger(name === 'reply' ? {...closer, executionKey: s.execution, workKey: 'r/w1'} : closer, s.home);
+    assert.deepEqual(lookupExecutions(s.home, 'r-작업자').keys, [s.execution], `${name} 뒤`);
+    narrowIsComplete(s, ['r-작업자']);
+  }
+  // 앞 역할이 물은 질문은 일을 넘겨받은 역할의 답 대기다
+  const moved = assigned({startFields: PANE});
+  appendLedger({kind: 'handover', phase: 'transferred', from: 'r-작업자', to: 'r-후임', taskIds: [moved.execution], handoverId: 'h1'}, moved.home);
+  ask(moved);
+  const readAll = readLedger(moved.home);
+  assert.equal(lookupExecutions(moved.home, 'r-후임').keys.length, hasOpenQuestion(readAll, 'r-후임', readAll[0].t) ? 0 : 1);
+  narrowIsComplete(moved, ['r-후임', 'r-작업자']);
 });
 
 test('독립검수 probe 이관: 담당이 없거나 실행이 끝났거나 대기 중이면 조회가 비어 있다', () => {

@@ -151,6 +151,23 @@ export function readRecoveryLedger(home = ledgerHome(), kinds = RECOVERY_KINDS) 
     return [...project.legacy(rows('ledger.jsonl')),...project.rows(rows(ledgerStreams.system))];
   });
 }
+// 압축 뒤 재안내(stop-hook-context.mjs)용: names(역할 이름들)가 적힌 발령·완료·우편 줄과 모든 start·stop·인계 줄만
+// readLedger와 같은 순서·같은 모양으로 낸다. 질문을 닫는 줄(mail-cancel·mail-resolve)은 묻는 역할이 안 적힐 수 있어 모두 읽는다.
+// 원장 전체를 검증하지 않는다(순번·발령 짝·완료 우편 연결). 원장에 쓰는 판정에는 쓰지 않는다.
+// 원장이 10배면: JSON으로 푸는 줄은 그 역할의 줄 수에 비례하고, 글자 찾기만 우편·작업 영역 크기에 비례한다.
+export function readRoleLedger(home, names) {
+  if (storageMode(home) === 'none') return [];
+  return storageSnapshot(home, db => {
+    const kinds = ['start','stop','handover'], words = names.map(name => JSON.stringify(name));
+    const closing = `json_extract(payload,'$.kind') IN ('mail-cancel','mail-resolve')`;
+    const touching = db.prepare(`SELECT payload FROM events WHERE stream=?`
+      + ` AND (${words.map(() => 'instr(payload,?)>0 OR ').join('')}${closing}) ORDER BY seq`);
+    const rows = [...db.prepare(kindRows(kinds.length)).all(...kinds.flatMap(kind => [ledgerStreams.system, kind])),
+      ...[ledgerStreams.tasks, ledgerStreams.mail].flatMap(stream => touching.all(stream, ...words))];
+    const ordered = rows.map(row => JSON.parse(row.payload)).sort((a, b) => a._ledgerOrder - b._ledgerOrder);
+    return projectLedger({legacy: readStream(home, 'ledger.jsonl', {optional: true}), ordered});
+  });
+}
 // ── 좁은 읽기(2026-11-27 D1): 우편함 명령(inbox·mail·send)이 판정에 쓰는 줄만 JS로 풀어 읽는다 ──
 // Why: 역할 수십 개가 명령을 칠 때마다 원장 네 영역 17만 줄을 읽고 검증해 명령 하나가 0.5GB 넘게 썼다(2026-11-21 패닉 2회).
 // 결과는 위의 전체 읽기(readMailboxLedger·readSendLedger)와 같은 줄·같은 순서다. 전체 읽기 함수는 비교 기준으로 그대로 둔다
