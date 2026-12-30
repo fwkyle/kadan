@@ -570,6 +570,32 @@ test('실행 직전 입력이 달라진 대기 건은 호출하지 않고 다음
   assert.equal(inputs.length, 2);assert.ok(inputs[1].includes('대기 중 변경된 결정'));
 });
 
+// 꺼낼 때마다 전체 카드 요약(카드마다 이력 대조)을 읽던 것을 주소만 읽게 줄였다(KDN-TODO-1125).
+test('대기 건을 꺼낼 때는 카드 주소만 새로 읽고, 그사이 생긴 같은 짧은 ID는 지금처럼 알아챈다', async t => {
+  for (const overlap of [false, true]) {
+    const g = gate();
+    let spawned = 0;
+    const w = world({spawn: async () => {
+      if (++spawned === 1) await g.wait;
+      return {status: 0, stdout: brief, stderr: ''};
+    }});
+    const cards = ['a', 'b'].map(id => w.makeCard(`card-${id}`));
+    await enable(w);
+    // 정식 주소 없이 짧은 ID만 적힌 발령이라, 같은 짧은 ID가 생기면 어느 카드의 것인지 알 수 없게 된다.
+    for (const card of cards) w.raw.push({kind: 'send', role: 'worker', taskId: card.id, t: w.iso(0)});
+    w.run();
+    assert.equal(w.ai.queue.length, 1);
+    const waiting = cards.find(card => card.key !== w.ai.active.key);
+    if (overlap) w.store.create({repo: 'r2', id: waiting.id, repoPath: w.home, title: '다른 저장소', body: '# 다른 카드'});
+    const spies = ['list', 'listSummaries', 'listAddresses'].map(name => t.mock.method(CardStore.prototype, name));
+    g.open(); await w.ai.drain();
+    assert.deepEqual(spies.map(spy => spy.mock.callCount()), [0, 0, 1], '카드 전체(list·요약)를 읽지 않고 주소만 한 번 읽는다');
+    for (const spy of spies) spy.mock.restore();
+    assert.equal(spawned, overlap ? 1 : 2, overlap ? '겹치면 부르지 않는다' : '겹치지 않으면 부른다');
+    assert.equal(w.ai.staleQueued, overlap ? 1 : 0);
+  }
+});
+
 test('S1 자리 채우기는 한 번에 처리해 $& 같은 치환 문법과 값 안의 {cwd}를 원문 그대로 둔다', () => {
   const out = fillTemplate('run {model} {prompt} {cwd}', {model: 'm', prompt: '$& $` $\' $$ {cwd} {model}', cwd: '/w'});
   assert.equal(out, 'run m $& $` $\' $$ {cwd} {model} /w');

@@ -89,6 +89,19 @@ export function ambiguousTaskIds(events,identity){
  return ids;
 }
 
+// 업무마다 결정 전체를 다시 거르지 않게, 결정을 업무 주소와 카드 주소로 한 번 묶고 업무에 걸린 것만 고르는 함수를 준다
+// (업무 수 × 결정 수 → 결정 수 + 업무의 실행 수). 고른 결정과 순서는 바꾸기 전 식과 같다(업무나 실행 카드가 맞는 것, 목록 순서).
+export function decisionLinks(decisions){
+ const byWork=new Map(),byCard=new Map();
+ const add=(map,key,item)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(item);};
+ for(const item of decisions.entries()){add(byWork,item[1].work,item);add(byCard,item[1].card,item);}
+ return work=>{
+  const found=new Map(byWork.get(work.key));
+  for(const {key} of work.executions)for(const [at,decision] of byCard.get(key)??[])found.set(at,decision);
+  return [...found].sort((a,b)=>a[0]-b[0]).map(([,decision])=>decision);
+ };
+}
+
 function workAt(home,key){
  if(!validKey(key))throw failure('업무 주소는 저장소/업무ID입니다.',400);
  const work=new WorkStore(home).get(key);
@@ -99,13 +112,14 @@ function workAt(home,key){
 // given: 대시보드 목록이 캐시 잠금 안에서 넘긴 상태표 행({rows}). 호출자가 원장 상태(ledgerState)를 주면 그것을 쓴다.
 // ledgerState가 null이면 부르는 쪽이 이미 읽기에 실패한 것이다(tree-wall). 다시 읽지 않고 모름으로 닫는다.
 // narrowLedger: 단발 CLI(work list·show)만 켠다. 이 업무들에 연결된 줄만 원본에서 읽는다. 아무것도 없으면 전체 읽기다.
+// readLinked: 그 줄을 읽는 방법. work show만 넘긴다(최근 통과 검수와 원장을 한 번에 읽는다).
 function readFollowupSources(home,works,snapshot,given=null){
  const sources={cards:[],ledgerState:null,ledgerRows:null,decisions:[],error:null};
  try{
   sources.cards=snapshot.cards??heads(home,'cards');
   if(given)sources.ledgerRows=given.rows;
   else if(snapshot.ledgerState===null)throw new Error(corruptLedger);
-  else if(snapshot.narrowLedger)sources.ledgerRows=readLinkedLedgerRows(home,works,sources.cards);
+  else if(snapshot.narrowLedger)sources.ledgerRows=readLinkedLedgerRows(home,works,sources.cards,snapshot.readLinked);
   else sources.ledgerState=snapshot.ledgerState??readLedgerState(home);
   if(snapshot.decisionError)throw new Error(snapshot.decisionError);
   sources.decisions=snapshot.decisions??new DecisionStore(home).readList({dashboard:true}).decisions;
@@ -210,6 +224,7 @@ function followupContext(home,{sources}){
   context.watchCallsByKey=watchCallCounts(context.watchCalls,context.identity);
   context.transfersByKey=index(context.transfers,e=>Array.isArray(e.taskIds)
    ?e.taskIds.filter(id=>typeof id==='string').map(id=>context.identity.resolve(id).key):[null]);
+  context.linkedDecisions=decisionLinks(sources.decisions);
   context.decisions=sources.decisions;context.error=sources.error;}
  catch{context.error='후속 근거 조회 실패: 실행·결정 기록을 확인하세요.';}
  return context;
@@ -243,7 +258,9 @@ function followupFor(home,work,executions,context,now=stamp()){
    ['pass','boundary','limit','exception'].includes(e.status))?.at||null;
  }
  catch{error='자동 왕복 기록 조회 실패';}
- const decisions=context.decisions.filter(d=>d.work===work.key||work.executions.some(c=>c.key===d.card));
+ // 목록은 문맥에서 한 번 묶은 표로 고른다. 표가 없는 문맥(상세·시험·원장을 못 읽은 목록)은 예전처럼 직접 거른다.
+ const decisions=context.linkedDecisions?.(work)
+  ??context.decisions.filter(d=>d.work===work.key||work.executions.some(c=>c.key===d.card));
  const transfers=context.transfers??[];
  const followup=workFollowup(work,executions.map(c=>({...c,resolutionOwnerAt:resolutionOwnerAt(home,c,transfers)})),
   {automatic,decisions,error,transfers});

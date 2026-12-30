@@ -79,7 +79,8 @@ import { cmdSend, cmdMail, cmdDispatch, SEND_USAGE } from "./commands/send.mjs";
 import { cmdPlan, PLAN_USAGE } from "./commands/plan.mjs";
 import { cmdDone, DONE_USAGE } from "./commands/done.mjs";
 import { cmdWait, WAIT_USAGE } from "./commands/wait.mjs";
-import { sendWatchMessage, cmdWatch } from "./commands/watch.mjs";
+import { createWatchSenders, cmdWatch } from "./commands/watch.mjs";
+import { createReadAhead } from "./read-ahead.mjs";
 import { cmdStop, STOP_USAGE } from "./commands/stop.mjs";
 import { stopRole } from "./role-stop.mjs";
 import { cmdRestore, RESTORE_USAGE } from "./commands/restore.mjs";
@@ -231,8 +232,12 @@ export const COMMANDS = {
       return markers[0]?.result||null;
     },
   })),
-  'watch-report':(args,flags)=>console.log(JSON.stringify(watchReportCommand(args,flags,{home:ledgerHome(),floor,
-    send:(role,message,options)=>sendWatchMessage(role,message,{home:ledgerHome(),...options})}),null,2)),
+  'watch-report':(args,flags)=>{
+    // 판정과 알림 전송이 같은 읽개를 쓴다: 원장 전체는 쓰기 잠금 밖에서 한 번만 읽고, 그 뒤로는 새로 붙은 줄만 읽는다.
+    const home=ledgerHome(),readers=createReadAhead(home);
+    const {sendAlert:send}=createWatchSenders(readers.readEntries,{home});
+    console.log(JSON.stringify(watchReportCommand(args,flags,{home,floor,...readers,send}),null,2));
+  },
   storage:(args,flags)=>console.log(JSON.stringify(storageCommand(args,flags,{home:ledgerHome()}),null,2)),
   inbox:(args,flags)=>console.log(JSON.stringify(inboxCommand(args,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env})}),null,2)),
   decision: (argv,flags) => console.log(JSON.stringify(decisionCommand(argv,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env})}),null,2)),
