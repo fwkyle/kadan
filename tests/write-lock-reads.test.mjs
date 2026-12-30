@@ -141,6 +141,17 @@ for (const [name, action, gap, check] of [
 ]) test(`결정 등록 사이에 끼어든 기록: ${name}`, t => sameAsBefore(t, action, gap, check));
 
 // ── 추천대로 진행 ────────────────────────────────────────────────────────────
+test('결정 등록: 다른 업무의 현재값만 이력과 어긋난 때는 손상이 아니라 예전 판정이 나온다', () => {
+  const f = fixture();
+  const db = new DatabaseSync(path.join(f.home, 'kadan.sqlite'));
+  try {
+    const {changes} = db.prepare("UPDATE heads SET payload = json_set(payload, '$.title', '어긋남') WHERE stream = ?")
+      .run('works/r/w/events.jsonl');
+    assert.equal(changes, 1);
+  } finally { db.close(); }
+  assert.throws(() => ask(f), /업무 연결 필요: .*r\/w/);
+});
+
 const deps = {now: () => Date.now() - 1000, sendMail: () => ({ok: true, mailId: 'm'}), notify: () => {}};
 const autopilot = (f, args, flags = {}) => autopilotCommand(args, flags, {home: f.home, by: '사람', deps});
 const proceed = {

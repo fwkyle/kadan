@@ -139,7 +139,9 @@ export class DecisionStore {
   }
   else if(!chat){
    // 업무 밖 카드의 결정은 막는 업무를 밝혀야 저장한다(2026-10-08 [kyle]: 지침만으로는 --work 누락이 반복돼 감독이 15분마다 깨워졌다).
-   const open=readers.readWorks().filter(w=>w.status==='open');
+   // 이어 읽는 길은 현재값이 어긋난 업무에서도 멈춘다. 그때는 이력만 보는 예전 읽기로 판정한다.
+   let works;try{works=readers.readWorks();}catch{works=new WorkStore(this.home).list();}
+   const open=works.filter(w=>w.status==='open');
    const candidates=open.some(w=>w.executions.some(x=>x.key===card))?[]:open.filter(w=>c.board&&w.board===c.board).map(w=>w.key);
    if(candidates.length)throw new Error(`업무 연결 필요: 이 카드는 업무의 실행이 아닙니다. 이 결정이 막는 업무를 --work로 적으세요: ${candidates.join(', ')}. 막는 업무가 없으면 --work 없음`);
   }

@@ -62,6 +62,12 @@ const STATES = {
   '완료': f => { f.send(); f.done(); },
   '인계 뒤 후임이 완료': f => { f.send(); f.handover(WORKER, HEIR); f.done(HEIR); },
   '취소': f => f.update({status: 'cancelled'}),
+  // 지금은 설계완료로 바꾸면 담당을 비우지만, 담당이 남은 옛 줄에 메모만 남겨도 담당이 비워진다(맡긴 검수면 거절해야 한다).
+  '담당이 남은 설계완료 검수': f => {
+    f.update({rallyStep: 'review'}); f.send();
+    const {history, body, path: file, resultPath, evidenceDir, ...row} = f.cards.get(KEY);
+    appendStream(f.home, `cards/${KEY}/events.jsonl`, {...row, status: 'ready', revision: row.revision + 1});
+  },
   '옛 원장의 인계': f => appendStream(f.home, 'ledger.jsonl', {kind: 'handover', phase: 'transferred', from: WORKER, to: HEIR,
     taskIds: [KEY], t: new Date().toISOString()}),
   '옛 원장의 손상 줄': f => { appendStream(f.home, 'ledger.jsonl', {broken: '손상'}); f.handover(WORKER, HEIR); },

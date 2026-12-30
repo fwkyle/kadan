@@ -114,6 +114,23 @@ for(const [name,relink] of [['연결 해제',false],['다른 업무로 이동',t
  });
 }
 
+// 잠금 전에 카드 요약을 이어 읽어도, 무관한 카드가 손상됐을 때의 판정과 통지는 모든 카드를 읽던 때와 같아야 한다(KDN-TODO-259).
+for(const [name,reason,damage] of [
+ ['본문이 없으면',/ENOENT.*far\/card\.md/,f=>fs.renameSync(f.cards.get('test/far').path,path.join(f.home,'moved.md'))],
+ ['현재값이 이력과 어긋나면',/카드 이력 손상/,f=>{
+  const db=new DatabaseSync(path.join(f.home,'kadan.sqlite'));
+  try{db.exec(`UPDATE heads SET payload=json_set(payload,'$.title','어긋남') WHERE stream='cards/test/far/events.jsonl'`);}
+  finally{db.close();}
+ }],
+])test(`무관한 카드의 ${name} 자동 전달이 멈춘다`,()=>{
+ const f=fixture();f.cards.create({repo:'test',id:'far',repoPath:f.home,body:'# 무관'});
+ f.configure();f.auto.step(f.key);f.report('implemented');f.done();damage(f);
+ const s=f.auto.step(f.key);
+ assert.equal(s.status,'exception');assert.match(s.reason,reason);
+ // 본문이 없으면 통지의 작업 주소도 풀지 못한다(예전과 같다). 현재값만 어긋난 때는 중단 통지가 나간다.
+ assert.equal(f.sent.filter(e=>e.message.includes('자동 전달 결과:')).length,name.startsWith('본문')?0:1);
+});
+
 test('3라운드 경계는 한번 통지, 4라운드는 새 두 세션 확인 후에만 시작',()=>{
  const f=fixture();f.configure();f.auto.step(f.key);
  for(let i=1;i<=3;i++){f.finish('implemented');const s=f.finish('changes');assert.equal(s.status,i===3?'boundary':'waiting');}

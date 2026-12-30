@@ -46,9 +46,20 @@ export class AutomaticReview {
  // 원장과 카드 요약. 앞서 읽은 뒤에 붙은 줄만 이어 읽는다. 원장의 위치를 모르면 읽은 것을 버리고 매번 처음부터 읽는다.
  ledgerRows(){if(this.ledgerAt())return this.readers.readEntries();this.forget();return readLedger(this.home);}
  cardRows(){if(this.ledgerAt())return this.readers.readCards();this.forget();return this.cards.listSummaries();}
+ // 작업 주소를 풀 카드 목록. 판정은 cards.list()와 같아야 한다: 이어 읽지 못했거나 본문 없는 카드가 있으면 그 읽기로 돌아가
+ // 같은 결과나 오류를 낸다(무관한 카드의 손상이 중단 통지까지 막으면 안 된다). 본문은 걸음마다 잠금 전에 한 번 확인하고,
+ // 잠금 안에서는 목록이 바뀐 때만 다시 확인한다. 카드가 10배면 이 확인도 10배다.
+ cardList(){
+  let cards;
+  try{cards=this.cardRows();}catch{return this.cards.list();}
+  if(cards===this.bodiesSeen)return cards;
+  if(!cards.every(card=>fs.existsSync(path.join(this.cards.dir(card.key),'card.md'))))return this.cards.list();
+  this.bodiesSeen=cards;
+  return cards;
+ }
  // 쓰기 잠금을 잡기 전에 원장·카드를 읽어 둔다. 잠금 안에서는 그 뒤에 붙은 줄만 이어 읽고 판정한다(read-ahead.mjs).
  // 바뀐 줄이 없으면 위치만 확인하고 끝난다. 읽지 못하면 넘어간다: 잠금 안의 읽기가 같은 오류를 낸다.
- readAhead(){try{this.cardRows();this.entries();}catch{/* 잠금 안에서 다시 읽는다 */}}
+ readAhead(){this.bodiesSeen=null;try{this.cardList();this.entries();}catch{/* 잠금 안에서 다시 읽는다 */}}
  get(key){const rows=readStream(this.home,this.stream(key),{optional:true});return rows.at(-1)||null;}
  save(s,patch){const next={...s,...patch,revision:(s.revision||0)+1,at:new Date(this.now()).toISOString(),by:this.by};appendStream(this.home,this.stream(s.key),next);return next;}
  // 원장 전체를 카드 주소로 해석한 목록. DB 파일과 마지막 줄 번호가 그대로면 앞서 읽은 것을 다시 쓴다(12-27 F01).
@@ -58,7 +69,7 @@ export class AutomaticReview {
   const at=this.ledgerAt(),kept=this.ledgerCache;
   if(at&&kept?.identity===at.identity&&kept.version===at.version)return kept.rows;
   this.ledgerCache=null; // 새로 해석하는 동안 옛 목록까지 함께 쥐지 않는다
-  const raw=this.ledgerRows(),cards=this.cardRows();
+  const raw=this.ledgerRows(),cards=this.cardList();
   // 원장도 카드도 그대로면(이 흐름의 상태 줄만 붙은 때) 앞서 해석한 목록이 맞다.
   let rows=kept?.raw===raw&&kept.cards===cards?kept.rows:null;
   if(!rows){
@@ -163,7 +174,7 @@ export class AutomaticReview {
   if(s.deadline&&this.now()>=Date.parse(s.deadline))throw new Error('기존 시한 도달');
   if(s.previous?.sha256&&hash(fs.readFileSync(s.previous.resultFile))!==s.previous.sha256)throw new Error('확인 뒤 결과 파일 변경');
   for(const ref of Object.values(s.references))if(JSON.stringify(this.reference(ref.key))!==JSON.stringify(ref))throw new Error('원본 카드 범위 변경');
-  const entries=this.entries(),cards=this.cardRows(),identity=taskIdentity(cards);
+  const entries=this.entries(),cards=this.cardList(),identity=taskIdentity(cards);
   for(const kind of ['worker','reviewer']){
    const expected=s.identities[kind];
    if(JSON.stringify(this.identity(expected.role))!==JSON.stringify(expected))throw new Error(`시작 세대 변경: ${expected.role}`);
@@ -220,7 +231,7 @@ export class AutomaticReview {
   // 구현·수정 실행은 자동 설정이 가리키는 원본 작업 카드의 '지금' 난이도를 이어받는다(감독이 블록 사이에 올릴 수 있다). 검수 실행에는 적지 않는다.
   const level=s.phase==='review'?null:this.cards.get(s.references.implementation.key,{body:false}).difficulty;
   const card=this.cards.update(link.key,{status:'assigned',scope:w.scope,board:w.board,role,rallyId:w.id,rallyTitle:w.title.slice(0,160),rallyRound:String(s.round),rallyStep:s.phase,...(level==='hard'?{difficulty:'hard'}:{})},{revision:created.revision,by:this.by,note:'기존 원본 기준과 자동 전달 설정으로 배정'});
-  appendLedger({kind:'plan',board:w.board,...taskIdentity(this.cardRows()).write(card.key),by:this.by},this.home);
+  appendLedger({kind:'plan',board:w.board,...taskIdentity(this.cardList()).write(card.key),by:this.by},this.home);
   return this.save(s,{status:'ready',links:next.executions,report:null,current:{key:card.key,role,stamp:cardStamp(card),path:card.path},claim:null});
  }
  step(key){
@@ -238,7 +249,7 @@ export class AutomaticReview {
    try{
     this.guard(s,{allowCurrentDone:s.status==='waiting'});
     if(s.status==='waiting'){
-     const entries=this.entries(),address=taskIdentity(this.cardRows()).write(s.current.key),id=address.taskId;
+     const entries=this.entries(),address=taskIdentity(this.cardList()).write(s.current.key),id=address.taskId;
      const sendIndex=entries.findIndex(e=>e.kind==='send'&&!taskConnectionError(e)&&e.taskId===id&&e.role===s.current.role);
      if(sendIndex<0)throw new Error('현재 실행 전달 영수증 없음');
      let done=entries.slice(sendIndex+1).find(e=>e.kind==='done'&&!taskConnectionError(e)&&e.taskId===id&&e.role===s.current.role);
@@ -300,7 +311,7 @@ export class AutomaticReview {
    // 업무에서 떼거나 옮긴 실행의 주소를 통지에 붙이면 전송이 거절된다. 업무만 연결하고 끊어진 실행은 본문에 적는다.
    const cut=kind==='notice'&&s.current&&!this.works.get(s.key).executions.some(e=>e.key===s.current.key);
    if(JSON.stringify(this.identity(identity.role))!==JSON.stringify(identity))throw new Error('통지 또는 발령 수신 세대 변경');
-   receipt=this.send({role:identity.role,pid:identity.pid,taskId:kind==='execution'?taskIdentity(this.cardRows()).taskIdFor(this.cards.get(s.current.key)):undefined,
+   receipt=this.send({role:identity.role,pid:identity.pid,taskId:kind==='execution'?taskIdentity(this.cardList()).taskIdFor(this.cards.get(s.current.key)):undefined,
     ...(kind==='execution'?{roleProfile:s.phase==='review'?'reviewer':'worker'}:{}),
     executionKey:cut?undefined:s.current?.key,workKey:s.key,
     transmit:fn=>this.locked(()=>{

@@ -217,12 +217,16 @@ export class CardStore {
         ||rowsAffect(rows,context,{cards:[key],newCards:true,ignore:['start','stop']});
     };
     return prepareOutsideLock(this.home,()=>{
-      const card=this.get(key),entries=this.#roleLedger(archiving||LOCKABLE.some(field=>Object.hasOwn(patch,field)));
+      const card=this.get(key),whole=archiving||LOCKABLE.some(field=>Object.hasOwn(patch,field));
+      let entries=this.#roleLedger(whole);
       const cards=this.readers?this.readers.readCards():this.listSummaries();
       const role=effectiveCardRole(card,entries,cards);
       card.role=role;
+      const locking=lockedChange(card,{...card,...patch});
+      // 담당이 남은 옛 설계완료 카드는 메모만 남겨도 담당이 비워진다. 맡긴 검수인지는 발령 줄까지 봐야 안다.
+      if(locking&&!whole&&!this.readers)entries=readLedger(this.home);
       return {role,refusal:archiving?archiveRefusal(key,entries,cards):null,
-        lock:lockedChange(card,{...card,...patch})?reviewLockFacts(this.home,card,entries,cards):undefined};
+        lock:locking?reviewLockFacts(this.home,card,entries,cards):undefined};
     },{affects});
   }
   // 진행 보고(activity)와 결과 등록은 뒤에 붙는 사건이라 revision 자체보다 "발령 조건"이 그대로인지가 중요하다.
