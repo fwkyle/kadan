@@ -16,7 +16,7 @@ function adopt(...args) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-adopt-usage-'));
   const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: `t-${process.pid}-${Math.random().toString(36).slice(2)}`,
     KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off'};
-  for (const key of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_EFFORT']) delete env[key];
+  for (const key of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_EFFORT', 'CODEX_THREAD_ID']) delete env[key];
   const run = spawnSync(process.execPath, [cli, 'adopt', ...args], {env, encoding: 'utf8', timeout: 20000});
   const letters = readMailLedger(home).filter(event => event.kind === 'send' && event.role === '비서');
   return {run, letters};

@@ -206,7 +206,7 @@ export class Handover {
     const start = launchStart(events);
     // 명령 없이 다시 연 기록(kadan start <역할>만 친 것)으로는 그 세대의 실행 명령·폴더를 알 수 없다.
     if (!start) refuse('이 세대를 띄운 start 기록 없음 — 실행 명령이 기록된 세션만 후임이 될 수 있다: ' +
-      'kadan adopt 또는 kadan start --cmd로 띄운 세션');
+      'kadan take 또는 kadan start --cmd로 띄운 세션');
     const pid = start.panePid ?? start.rottiePid;
     if (pid == null || String(pid) !== String(this.floor.pid(name)))
       refuse('start 기록의 PID가 지금 pane PID와 다름');
@@ -268,7 +268,7 @@ export class Handover {
       // 슈퍼감독 자리는 프로필과 이름 꼴로 판정하는 곳이 있다(결정 요청 권한 등). 둘 중 하나라도 아니면 넘기지 않는다.
       if (successor && roleProfile === 'super' && (successor.roleProfile !== 'super' || !isSupervisorActor(to)))
         throw new Error(`--existing 후임이 슈퍼감독 자리를 받을 수 없음(프로필 ${successor.roleProfile ?? '없음'}, 이름 ${to}): ` +
-          '후임을 kadan adopt <이름> --profile super 로 띄우고, 이름은 …슈퍼감독 또는 …슈퍼감독-숫자 꼴로 한다');
+          '후임을 kadan take <이름> --profile super 로 띄우고, 이름은 …슈퍼감독 또는 …슈퍼감독-숫자 꼴로 한다');
       // 기존 세션 후임의 명령·폴더는 그 세션 자신의 start 값이다. 선임 값이나 옵션으로 덮지 않는다.
       // 선임 명령을 이어받을 때만 대화 지정을 뗀다(kadan refresh와 같은 함수). 떼지 못하면 여기서 던진다: 아직 아무것도 쓰지 않았다.
       const command = successor ? successor.cmd : cmd ?? freshSessionCommand(launched.cmd)?.cmd ?? launched.cmd;
@@ -311,7 +311,7 @@ export class Handover {
         `인계할 미완료 카드: ${JSON.stringify(state.taskIds)}\n관계표: ${hierarchy}\n\n` +
         '카드·결과·원장을 읽고 다음 행동을 확인하라. 이 문서는 새 구현/배포 승인이 아니다.\n' +
         '독립적으로 확인한 근거 파일 경로와 다음 행동을 JSON에 적어라: {"taskIds":[],"evidencePaths":[],"nextAction":"..."}.\n' +
-        `KADAN_ROLE=${to} kadan handover accept ${id} --receipt <절대경로> 로 인수를 확인한 뒤 응답을 끝내라.\n` +
+        `KADAN_ROLE=${to} kadan swap accept ${id} --receipt <절대경로> 로 인수를 확인한 뒤 응답을 끝내라.\n` +
         '전환 완료 편지 전에는 카드 발령·구현·관계 변경·선임 종료를 하지 않는다.\n', { mode: 0o600 });
       try {
       if (successor) state.newPid = String(successor.panePid ?? successor.rottiePid);

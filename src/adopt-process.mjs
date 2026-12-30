@@ -53,10 +53,16 @@ export function findAgyConversation({lineage = ancestors(), run = spawnSync, use
   return fs.existsSync(path.join(root, 'conversations', `${ids[0]}.db`)) ? {harness: 'agy', id: ids[0]} : null;
 }
 
+// 이 명령이 그 대화 안에서 돌고 있는가. 아니면(비서 등이 --resume으로 대신 승격) 호출자 자신의 조상은 원본이 아니다(KDN-TODO-288).
+const insideConversation = (conversation, env) =>
+  (conversation.harness === 'claude' ? env.CLAUDE_CODE_SESSION_ID : env.CODEX_THREAD_ID) === conversation.id;
+
+// 원본을 모르면 null이다(파일을 연 프로세스가 없거나 둘 이상). 다만 파일을 연 Claude가 호출자 조상뿐이면 던진다: 그 조상은 원본으로 쓰지
+// 않으므로 null로 넘기면 부르는 쪽의 실행 권한 옵션 검사(checkLaunchPermissions, Claude만 한다)가 조용히 빠진다.
 export function sourceAgent({conversation, env = process.env, inspect = processIdentity,
   lineage = ancestors(process.pid, inspect), run = spawnSync}) {
-  const current = conversation.harness === 'claude' ? env.CLAUDE_CODE_SESSION_ID : env.CODEX_THREAD_ID;
-  if (current === conversation.id) {
+  const inside = insideConversation(conversation, env);
+  if (inside) {
     const ai = lineage.find(row => path.basename(row.executable) === conversation.harness);
     if (ai) return ai;
   }
@@ -64,8 +70,13 @@ export function sourceAgent({conversation, env = process.env, inspect = processI
   if (!conversation.file) return null;
   const result = run('lsof', ['-t', '--', conversation.file], {encoding: 'utf8', timeout: 3000});
   if (result.status !== 0) return null;
-  const matches = [...new Set(result.stdout.trim().split(/\s+/))].filter(pid => /^\d+$/.test(pid))
+  const holders = [...new Set(result.stdout.trim().split(/\s+/))].filter(pid => /^\d+$/.test(pid))
     .map(pid => inspect(pid)).filter(row => path.basename(row.executable) === conversation.harness);
+  const matches = holders.filter(row => inside || !lineage.some(own => own.pid === row.pid));
+  if (conversation.harness === 'claude' && holders.length && !matches.length) {
+    throw new Error('원본 대화 프로세스 확인이 필요합니다. 대화 파일을 연 AI가 이 명령을 실행한 쪽뿐이라 원본의 실행 권한 옵션을 알 수 없습니다. '
+      + '원본 대화 안에서 kadan take를 실행하세요.');
+  }
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -75,7 +86,8 @@ export function captureSource({conversation, env = process.env, inspect = proces
   const ai = sourceAgent({conversation, env, inspect, lineage, run});
   if (!ai) throw new Error('원본 대화 프로세스 확인이 필요합니다. 비서가 두 창을 확인할 동안 원본 탭은 보존합니다.');
   const reply = query(env.KADAN_ROTTIE_BIN, ['terminal', 'list']);
-  const parents = ancestors(ai.pid, inspect);
+  const inside = insideConversation(conversation, env);
+  const parents = ancestors(ai.pid, inspect).filter(row => inside || !lineage.some(own => own.pid === row.pid));
   const matches = reply.result?.terminals?.filter(tab => tab.state === 'running'
     && parents.some(row => row.pid === String(tab.pid)));
   if (!Array.isArray(matches) || matches.length > 1) throw new Error('원본 Rottie 탭을 하나로 확인하지 못했습니다.');

@@ -3,13 +3,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {conversationFile, readConversationPermissions, shellArg} from './adopt-permissions.mjs';
+import {conversationFile, readConversationPermissions, samePermissions, shellArg} from './adopt-permissions.mjs';
 import {ancestors, processIdentity, verifySource} from './adopt-process.mjs';
 import {closeRottieWindow, removeRottieWindow} from './floor-tmux.mjs';
 import {appendLedger} from './ledger.mjs';
 import {cleanWindowMessage} from './cli-start-support.mjs';
 import {SOLO_PROFILE} from './solo-profile.mjs';
 
+// 인수 요청 뒤 원본 대화에 새 입력이 들어왔을 때 원본을 남기는 이유. 그 입력은 복제본에 없으므로 원본을 닫으면 잃는다.
+const NEW_INPUT = '인수 요청 뒤 원본 대화에 새 입력이 있음 — 그 입력은 새 창으로 넘어오지 않았다';
+// 자유 세션 승격에서 원본을 끄지 않고 남긴 결과(solo-promote.mjs의 문구와 같은 꼴).
+const soloRetained = (request, reason) => ({source: 'solo-retained', soloRole: request.soloSource.role, reason,
+  message: `감독 ${request.role}이 이어받았습니다. 원래 창 ${request.soloSource.role}은 그대로 두었습니다(${reason}). 확인한 뒤 직접 끄세요`});
 // 로티가 준 원인 문구는 코드 옆 `message`에 남긴다(#314 cleanWindowMessage 꼴). 문구가 비면 칸이 없다.
 const messageField = message => { const text = cleanWindowMessage(message); return text ? {message: text} : {}; };
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n',
@@ -43,11 +48,12 @@ export function prepareTransfer({home, role, session, conversation, permissions,
   return {id, instruction: '대화에서 맡긴 목표·승인 범위·다음 행동을 먼저 확인하세요. '
     + '확인할 수 없으면 인수 명령을 실행하지 말고 막힌 점을 보고하세요. '
     + '확인했으면 이 새 감독 창에서 다음 명령의 설명을 실제 내용으로 바꾸어 한 번 실행하세요: '
-    + `${shellArg(process.execPath)} ${shellArg(cli)} adopt accept ${id} `
+    + `${shellArg(process.execPath)} ${shellArg(cli)} take accept ${id} `
     + '--summary "이어받은 목표·승인 범위와 다음 행동". '
     + (soloSource
       ? `성공하면 원래 자유 세션 창 '${soloSource.role}'은 쉬고 있음이 확인된 경우에만 꺼집니다. 결과의 message를 사용자에게 그대로 알린 뒤 맡은 일을 이어가세요.`
-      : '성공하면 원본 Rottie 탭이 닫힐 수 있습니다. 성공 결과를 확인한 뒤 맡은 일을 이어가세요.')};
+      : '성공하면 원본 Rottie 탭이 닫힐 수 있습니다. 결과의 source가 retained면 원본 탭이 남아 있다는 것과 reason을 사용자에게 알리세요. '
+        + '성공 결과를 확인한 뒤 맡은 일을 이어가세요.')};
 }
 
 export function acceptTransfer({home, id, flags, floor, env = process.env, inspect = processIdentity,
@@ -84,9 +90,11 @@ export function acceptTransfer({home, id, flags, floor, env = process.env, inspe
     throw new Error('새 감독의 실제 권한이 원본과 다릅니다. 원본 탭을 보존합니다.');
   }
   const original = readPermissions(request.conversation.file, harness);
-  if (JSON.stringify(original) !== JSON.stringify(request.permissions)) {
-    throw new Error('원본 대화의 지시 또는 권한이 바뀌었습니다. 원본 탭을 보존합니다.');
+  if (!samePermissions(original, request.permissions, harness)) {
+    throw new Error('원본 대화의 권한이 바뀌었습니다. 원본 탭을 보존합니다.');
   }
+  // 권한은 같고 새 입력만 생겼으면 인수는 기록하되 원본은 닫지 않는다(KDN-TODO-290). 거절하면 다시 불러도 늘 거절돼 끝나지 않는다.
+  const newInput = JSON.stringify(original.lastUser) !== JSON.stringify(request.permissions.lastUser);
   if (request.source) {
     verify(request.source);
     if (lineage().some(row => row.pid === request.source.shell.pid)) {
@@ -99,12 +107,14 @@ export function acceptTransfer({home, id, flags, floor, env = process.env, inspe
       summary: flags.summary, at: new Date().toISOString()});
   } catch (error) {
     if (error?.code !== 'EEXIST') throw error;
-    throw new Error(`이미 인수 기록이 있습니다. 기록은 덮어쓰지 않습니다. kadan adopt status ${id} 로 상태를 확인하세요.`);
+    throw new Error(`이미 인수 기록이 있습니다. 기록은 덮어쓰지 않습니다. kadan take status ${id} 로 상태를 확인하세요.`);
   }
   record({kind: 'adopt', phase: 'accepted', adoptionId: id, role: request.role, session: request.session,
     by: request.role, sourceTerminalId: request.source?.terminalId ?? null});
   let result = {id, status: 'accepted', source: 'retained', reason: '자동 종료할 원본 Rottie 탭 없음'};
-  if (request.soloSource) {
+  if (newInput) {
+    result = {id, status: 'accepted', ...(request.soloSource ? soloRetained(request, NEW_INPUT) : {source: 'retained', reason: NEW_INPUT})};
+  } else if (request.soloSource) {
     // 자유 세션 승격: 인수를 기록한 뒤에만, 새 감독을 한 번 더 확인하고 원본 solo를 끈다. 끄기 직전 재대조(다섯 값·쉬는지·백그라운드 표시)는
     // stopSolo(부르는 쪽이 solo-promote.mjs stopPromotedSolo를 넘긴다)가 끄기 함수의 beforeStop으로 넘긴다. 못 끄면 인수는 그대로 두고
     // 원본을 남긴다. stopSolo가 없으면(연결되지 않은 호출) 끄지 않는다.
@@ -114,10 +124,7 @@ export function acceptTransfer({home, id, flags, floor, env = process.env, inspe
       if (typeof stopSolo !== 'function') throw new Error('원본을 끄는 확인 절차가 연결되지 않음');
       cleanup = stopSolo({home, request, floor});
     }
-    catch (error) {
-      cleanup = {source: 'solo-retained', soloRole: request.soloSource.role, reason: error.message,
-        message: `감독 ${request.role}이 이어받았습니다. 원래 창 ${request.soloSource.role}은 그대로 두었습니다(${error.message}). 확인한 뒤 직접 끄세요`};
-    }
+    catch (error) { cleanup = soloRetained(request, error.message); }
     result = {id, status: 'accepted', ...cleanup};
   } else if (request.source) {
     // Recheck both ends after recording acceptance, immediately before closing the source.

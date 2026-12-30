@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { adoptCommand, adoptPrompt, detectConversation, findClaudeTranscript, runAdopt } from '../src/adopt.mjs';
+import { adoptCommand, adoptPrompt, detectConversation, detectForAdopt, findClaudeTranscript, runAdopt } from '../src/adopt.mjs';
 import { inspectCardSendIdentity } from '../src/ai-identity.mjs';
 
 test('실행기별 복제 이어 열기 명령: 모델은 필수이고 카드 전송 신원 확인을 통과한다', () => {
@@ -168,4 +168,96 @@ test('adopt 병합: 권한과 우편 이어받기 옵션 및 이름 경고를 �
   assert.equal(out.nameWarning, '기존 이름 확인');
   assert.equal(out.adoptionId, 'transfer');
   assert.match(calls.send[0].message, /인수 확인 요청/);
+});
+
+// KDN-TODO-208: Codex가 밝힌 대화 ID(CODEX_THREAD_ID)도 자동으로 읽는다. 모호하거나 꼴이 이상하면 추측하지 않는다.
+test('KDN-TODO-208: CODEX_THREAD_ID로 Codex 대화를 자동 인식하고, 모호하거나 형식이 이상하면 null이다', () => {
+  const codex = '019a2b3c-uuid';
+  const none = () => null;
+  assert.deepEqual(detectConversation({ CODEX_THREAD_ID: codex }), { harness: 'codex', id: codex });
+  assert.deepEqual(detectForAdopt({ CODEX_THREAD_ID: codex }, undefined, none), { harness: 'codex', id: codex });
+  assert.deepEqual(detectForAdopt({ CODEX_THREAD_ID: codex }, 'codex', none), { harness: 'codex', id: codex });
+  for (const bad of ['', 'a b', 'x;id', '../x', '-c', '$(id)', 'a\nb'])
+    for (const harness of [undefined, 'codex']) assert.equal(detectForAdopt({ CODEX_THREAD_ID: bad }, harness, none), null, JSON.stringify(bad));
+  const both = { CLAUDE_CODE_SESSION_ID: 'claude-1', CODEX_THREAD_ID: codex };
+  assert.equal(detectConversation(both), null);
+  assert.equal(detectForAdopt(both, 'claude', none).id, 'claude-1');
+  assert.equal(detectForAdopt(both, 'codex', none).id, codex);
+  assert.equal(detectForAdopt({ CODEX_THREAD_ID: codex }, 'claude', none), null, 'claude를 지정하면 Codex 값을 쓰지 않는다');
+  assert.equal(detectForAdopt({ CLAUDE_CODE_SESSION_ID: 'claude-1' }, 'codex', none), null, 'codex를 지정하면 Claude 값을 쓰지 않는다');
+});
+
+test('KDN-TODO-208: 모호하면 agy 감지로도 넘어가지 않고, Codex와 agy가 함께 보여도 고르지 않는다', () => {
+  const agy = () => ({ harness: 'agy', id: 'agy-1' });
+  assert.equal(detectForAdopt({ CLAUDE_CODE_SESSION_ID: 'claude-1', CODEX_THREAD_ID: 'codex-1' }, undefined, agy), null);
+  assert.equal(detectForAdopt({ CODEX_THREAD_ID: 'codex-1' }, undefined, agy), null);
+  assert.equal(detectForAdopt({ CODEX_THREAD_ID: 'x;id' }, undefined, agy), null, '꼴이 이상한 값을 못 본 척하지 않는다');
+  assert.equal(detectForAdopt({ CODEX_THREAD_ID: 'codex-1' }, 'agy', agy).id, 'agy-1');
+  assert.equal(detectForAdopt({}, undefined, agy).id, 'agy-1');
+});
+
+test('KDN-TODO-208: Codex 안의 take는 --resume 없이 그 대화를 복제하고, 모호하면 아무것도 띄우지 않는다', () => {
+  const detect = (env, harness) => detectForAdopt(env, harness, () => null);
+  const one = fakes();
+  runAdopt({ role: 'a', flags: { model: 'gpt-6' }, env: { CODEX_THREAD_ID: 'codex-1' }, detect, ...one.deps });
+  assert.equal(one.calls.start[0].flags.cmd, 'codex fork codex-1 --model gpt-6');
+  const two = fakes();
+  assert.throws(() => runAdopt({ role: 'a', flags: { model: 'gpt-6' }, detect, ...two.deps,
+    env: { CODEX_THREAD_ID: 'codex-1', CLAUDE_CODE_SESSION_ID: 'claude-1' } }), /옮길 대화를 모른다.*--harness claude 또는 codex/);
+  assert.equal(two.calls.start.length, 0);
+});
+
+// KDN-TODO-559·339: 인수 감시(180초)는 첫 안내를 보낸 뒤에 시작하고, 감시 시작이 실패해도 인수 ID가 오류에 남는다.
+function transferRun(over = {}) {
+  const { calls, deps } = fakes(over.screen ? { screen: over.screen } : {});
+  const order = [];
+  const run = () => runAdopt({ role: 'new', flags: { model: 'opus', ...over.flags }, env: { CLAUDE_CODE_SESSION_ID: 'original' }, ...deps,
+    prepare: () => ({ id: 'transfer', instruction: '인수 확인' }),
+    inherit: () => ({ permissions: { args: [] }, ...(over.sourceWarning ? { sourceWarning: over.sourceWarning } : {}) }),
+    send: () => { order.push('send'); over.onSend?.(); },
+    notice: () => order.push('notice'),
+    monitor: id => { order.push(`monitor:${id}`); over.onMonitor?.(); } });
+  return { calls, order, run };
+}
+
+test('KDN-TODO-559: 인수 감시는 첫 안내 전송 뒤에 시작하고, 전송이 실패하면 시작하지 않는다', () => {
+  const sent = transferRun();
+  sent.run();
+  assert.deepEqual(sent.order, ['send', 'monitor:transfer']);
+  const failed = transferRun({ onSend: () => { throw new Error('전송 실패'); } });
+  assert.throws(failed.run, error => error.adoptionId === 'transfer');
+  assert.deepEqual(failed.order, ['send']);
+  const notReady = transferRun({ screen: 'Yes, I trust this folder' });
+  assert.equal(notReady.run().prompt, 'not-ready');
+  assert.deepEqual(notReady.order, ['notice', 'monitor:transfer'], '첫 안내를 못 보내도 비서 알림과 감시는 그대로다');
+  const silent = transferRun({ flags: { 'no-prompt': true } });
+  silent.run();
+  assert.deepEqual(silent.order, [], '--no-prompt는 감시도 하지 않는다');
+});
+
+test('KDN-TODO-339: 인수 감시 시작이 실패하면 오류에 인수 ID가 붙고, 앞선 비서 알림은 이미 나가 있다', () => {
+  const { order, run } = transferRun({ sourceWarning: '원본 탭 확인 필요', onMonitor: () => { throw new Error('감시 실패'); } });
+  assert.throws(run, error => error.message === '감시 실패' && error.adoptionId === 'transfer');
+  assert.deepEqual(order, ['send', 'notice', 'monitor:transfer']);
+});
+
+test('KDN-TODO-544: 사용법 문구의 명령 이름은 take다', () => {
+  const { deps } = fakes();
+  assert.throws(() => runAdopt({ flags: {}, env: {}, ...deps }), error => /사용법: kadan take /.test(error.message) && !/promote|adopt/.test(error.message));
+});
+
+// 1라운드 검수 2639d641-3: 빈 CODEX_THREAD_ID는 설정하지 않은 것과 다르다. 다른 대화로 넘어가지 않는다.
+test('KDN-TODO-208: CODEX_THREAD_ID가 빈 값이면 Claude·agy 대화로 넘어가지 않고 null이다', () => {
+  const agy = () => ({ harness: 'agy', id: 'agy-1' }), none = () => null;
+  const empty = { CODEX_THREAD_ID: '' }, withClaude = { ...empty, CLAUDE_CODE_SESSION_ID: 'claude-1' };
+  assert.equal(detectConversation(withClaude), null);
+  assert.equal(detectForAdopt(withClaude, undefined, none), null);
+  assert.equal(detectForAdopt(empty, undefined, agy), null);
+  assert.equal(detectForAdopt(withClaude, 'codex', agy), null);
+  // 실행기를 지정하면 그 실행기의 값만 본다.
+  assert.equal(detectForAdopt(withClaude, 'claude', none).id, 'claude-1');
+  assert.equal(detectForAdopt(empty, 'agy', agy).id, 'agy-1');
+  // 설정하지 않았으면 지금처럼 찾는다.
+  assert.equal(detectForAdopt({ CLAUDE_CODE_SESSION_ID: 'claude-1' }, undefined, agy).id, 'claude-1');
+  assert.equal(detectForAdopt({ CODEX_THREAD_ID: undefined }, undefined, agy).id, 'agy-1');
 });
