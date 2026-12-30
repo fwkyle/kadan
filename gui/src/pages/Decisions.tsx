@@ -4,6 +4,7 @@ import { navigate } from "../navigation";
 import type { Decision, Stamp } from "../types";
 import { ActionForm, AppContext, CardLink, DocumentContent, ErrorMessage, Freshness, Loading, time } from "../ui";
 import { chatAge } from "../chat-age";
+import { forgetLastStatus } from "../status-resource";
 import { readFolded, saveFolded, toggleFolded, unfoldTarget } from "../decision-fold";
 import { focusLinkedField, linkMode, linkOutcome, linkTarget } from "../decision-link";
 
@@ -137,6 +138,7 @@ function DecisionRequest({decision, draft, folded, onToggleFold}: {decision: Dec
         {name:"text",label:"메모 (선택) · 선택지 없이 보내려면 여기에 답을 적으세요.",value:"",type:"textarea",options:null,required:false},
       ],
     }} onSaved={result=>{
+      forgetLastStatus();
       const delivery=result.result.delivery;
       if(delivery?.status!=="sent") alert("답변은 저장됐지만 전달 상태를 확인해야 합니다: "+(delivery?.error || delivery?.status || "모름"));
     }}/>

@@ -7,7 +7,7 @@ import { useResource, type UseOptions } from "./resource";
 // - 이 컴퓨터에서 연 화면만 둔다. 원격 보기에 두면 그 기기에 현황이 남는다.
 // - 화면 빌드가 바뀌면 버린다. 자료 모양이 달라졌을 수 있다.
 // - 15초마다 오는 응답을 모두 쓰면 시간당 40~76MB를 쓴다(2026-12-29 추정). 1분에 한 번만 쓰고, 탭을 숨기거나 닫을 때
-//   아직 쓰지 않은 마지막 값을 쓴다. 답하고 바로 닫아도 방금 본 현황이 남는다.
+//   아직 쓰지 않은 마지막 값을 쓴다. 다른 탭이 더 새 현황을 두었으면 덮지 않는다.
 const KEY = "kadan:last-status:v1";
 const KEEP_EVERY_MS = 60_000;
 const LOCAL_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])$/;
@@ -15,41 +15,50 @@ const LOCAL_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])$/;
 // 화면 빌드 표시: 진입 스크립트 주소(빌드마다 해시가 바뀌는 `index-XXXX.js`).
 const build = () => document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src ?? "";
 
-function readKept(): unknown {
+function readKept() {
   try {
-    const kept = JSON.parse(localStorage.getItem(KEY) ?? "null") as { build: string; data: unknown } | null;
-    return kept?.build === build() ? kept.data : undefined;
+    return JSON.parse(localStorage.getItem(KEY) ?? "null") as { build: string; data: unknown } | null;
   } catch {
-    return undefined; // 보관 값이 깨졌거나 저장소를 못 쓰면 지금까지처럼 새 응답을 기다린다.
+    return null; // 보관 값이 깨졌거나 저장소를 못 쓰면 지금까지처럼 새 응답을 기다린다.
   }
 }
-// 화면을 그리다 오류가 나면 부른다(본문은 App.tsx의 Boundary, 그 밖은 main.tsx). 보관 값 때문이었다면 다시 열어도 같은
-// 오류가 되풀이되므로 버린다. 오류 화면 옆의 왼쪽 목록은 같은 값을 계속 받으므로, 이 페이지에서는 더 쓰지 않는다.
-let crashed = false;
-export function dropLastStatus() {
-  crashed = true;
+const collectedAt = (data: unknown) => (data as { collectedAt?: string } | undefined)?.collectedAt ?? "";
+// '내 결정'에서 답하면 부른다. 그 화면은 현황을 읽지 않으므로, 답하고 바로 닫으면 답하기 전 현황이 남는다. 지워 두면 다음에
+// 열 때 새 응답을 기다린다. 결정은 응답의 여러 칸에 들어 있어, 골라 빼면 수와 목록이 어긋난다.
+export function forgetLastStatus() {
+  overall?.onData?.(undefined); // 아직 쓰지 않은 값도 버린다. 새 응답이 오면 다시 둔다.
   try {
     localStorage.removeItem(KEY);
   } catch {
     // 저장소를 못 쓰면 보관한 것도 없다.
   }
 }
+// 화면을 그리다 오류가 나면 부른다(본문은 App.tsx의 Boundary, 그 밖은 main.tsx). 보관 값 때문이었다면 다시 열어도 같은
+// 오류가 되풀이되므로 버린다. 오류 화면 옆의 왼쪽 목록은 같은 값을 계속 받으므로, 이 페이지에서는 더 쓰지 않는다
+// (다른 탭까지 막지는 못한다).
+let crashed = false;
+export function dropLastStatus() {
+  crashed = true;
+  forgetLastStatus();
+}
 export function statusOptions(): UseOptions {
   if (typeof location === "undefined" || !LOCAL_HOST.test(location.hostname)) return {};
   crashed = false;
+  const last = readKept();
   let unsaved: unknown, keptAt = 0;
   const keep = () => {
     if (crashed || unsaved === undefined) return;
     keptAt = Date.now();
     try {
-      localStorage.setItem(KEY, JSON.stringify({ build: build(), data: unsaved }));
+      if (collectedAt(readKept()?.data) <= collectedAt(unsaved))
+        localStorage.setItem(KEY, JSON.stringify({ build: build(), data: unsaved }));
     } catch {
       // 보관하지 못해도(용량·사생활 보호 모드) 화면은 그대로 동작한다.
     }
     unsaved = undefined;
   };
   const options: UseOptions = {
-    initial: readKept(),
+    initial: last?.build === build() ? last.data : undefined,
     onData: (data) => {
       options.initial = unsaved = data; // 자료가 치워졌다 다시 만들어져도 페이지를 열 때의 옛 값으로 돌아가지 않는다.
       if (Date.now() - keptAt >= KEEP_EVERY_MS) keep();

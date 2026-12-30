@@ -8,16 +8,18 @@ import { loadGui } from "./helpers/fake-react.ts";
 type State = { data?: object; stored?: boolean };
 let state: State = {};
 const session: { data?: object } = { data: { token: "t" } }, asked = new Map<string, unknown>(); // 주소마다 마지막으로 받은 조회 설정
+const answers = new Map<string, object>(); // 현황·session 밖의 주소가 돌려줄 자료
+let saved: object | null = null; // 저장이 돌려줄 결과. 없으면 저장을 막는다.
 const gui = loadGui({
   resource: {
     useResource: (path: string, options: unknown) => {
       asked.set(path, options);
       return { error: null, refreshing: false, refresh: async () => {},
-        ...(path === "status" ? state : path === "session" ? session : { data: undefined }) };
+        ...(path === "status" ? state : path === "session" ? session : { data: answers.get(path) }) };
     },
     prime: () => {},
     setReadOnly: () => {},
-    save: () => { throw new Error("writes disabled"); },
+    save: async () => { if (!saved) throw new Error("writes disabled"); return saved; },
   },
   navigation: new Proxy({ useLocation: () => "http://127.0.0.1/#status", viewOf: () => "status" } as object, {
     get: (own, key) => (key === "__esModule" ? false : Reflect.get(own, key) ?? (() => "/")),
@@ -52,6 +54,15 @@ beforeEach(() => {
 
 const { React } = gui;
 const { statusOptions, dropLastStatus } = gui.source("status-resource.tsx");
+// 새로 연 페이지처럼 그 파일들만 처음부터 다시 읽는다. 다른 시험이 쓰던 것은 제자리에 돌려놓는다.
+const reopened = (...files: string[]) => {
+  const paths = files.map((file) => path.join(import.meta.dirname, "../src", file));
+  const used = paths.map((file) => req.cache[file]);
+  for (const file of paths) delete req.cache[file];
+  const pages = files.map((file) => gui.source(file));
+  paths.forEach((file, i) => { req.cache[file] = used[i]; if (!used[i]) delete req.cache[file]; });
+  return pages;
+};
 const { AppContext } = gui.source("ui.tsx");
 const NOTICE = "마지막으로 받은 현황을 먼저 보입니다. 최신 값을 읽으면 바뀝니다.";
 
@@ -87,7 +98,7 @@ test("응답이 자주 와도 1분에 한 번만 쓰고, 그사이 값은 화면
   assert.deepEqual(statusOptions().initial, { n: 5 });
 });
 
-test("탭을 숨기거나 닫으면 아직 쓰지 않은 마지막 값을 써서, 답하고 바로 닫아도 방금 본 현황이 남는다", () => {
+test("탭을 숨기거나 닫으면 아직 쓰지 않은 마지막 값을 써서, 방금 본 현황이 남는다", () => {
   const options = statusOptions();
   options.onData({ waiting: 1 });
   options.onData({ waiting: 0 }); // 1분이 안 지나 쓰지 않았다.
@@ -98,6 +109,22 @@ test("탭을 숨기거나 닫으면 아직 쓰지 않은 마지막 값을 써서
   show(true);
   show(false);
   assert.equal(writes, 2, "새로 받은 것이 없으면 다시 쓰지 않는다");
+});
+
+test("오래된 탭을 나중에 닫아도 다른 탭이 둔 더 새 현황을 덮지 않는다", () => {
+  const at = (hour: number) => ({ collectedAt: `2026-12-29T0${hour}:00:00.000Z` });
+  const old = statusOptions(), recent = statusOptions();
+  old.onData(at(1));
+  old.onData(at(2)); // 1분이 안 지나 쓰지 않았다.
+  recent.onData(at(5));
+  show(false);
+  assert.deepEqual(statusOptions().initial, at(5));
+  // 화면 빌드가 다른 탭의 값이라도 더 새것이면 둔다.
+  script = script.replace("index-A", "index-B");
+  old.onData(at(3));
+  show(false);
+  script = script.replace("index-B", "index-A");
+  assert.deepEqual(statusOptions().initial, at(5));
 });
 
 test("화면 빌드가 바뀌었거나 둔 값이 깨졌으면 버리고, 화면 오류 뒤에는 지운다", () => {
@@ -153,6 +180,40 @@ test("전체 현황: 둔 현황을 받은 시각과 함께 먼저 보이고, 새
   assert.ok(!text().includes(NOTICE));
 });
 
+test("'내 결정'에서 답하면 둔 현황을 지워, 다음에 열 때 답한 결정이 대기로 보이지 않는다", async (t) => {
+  const item = { id: "d1", question: "머지할까요", requestedBy: "a-슈퍼", recommendation: "네", reason: "이유",
+    options: ["네"], status: "open", revision: 1, at: "2026-12-29T01:00:00.000Z" };
+  t.after(() => { answers.clear(); saved = null; });
+  answers.set("decisions", { items: [item], answered: 0, past: 0 });
+  for (const viaStatus of [true, false]) { // 현황을 보다가 넘어온 탭, 처음부터 '내 결정'으로 연 탭
+    const [, status, decisions] = reopened("status-resource.tsx", "pages/Status.tsx", "pages/Decisions.tsx");
+    const screen = gui.mount(), before = { collectedAt: "2026-12-29T02:00:00.000Z", decisions: [item] };
+    t.after(screen.close);
+    let options = statusOptions();
+    if (viaStatus) {
+      state = { data: undefined };
+      await draw(screen, status.default, "status");
+      options = asked.get("status");
+      options.onData(before);
+    }
+    options.onData(before); // 현황을 보던 탭에서는 1분이 안 지나 아직 쓰지 않은 값이다.
+    await draw(screen, decisions.default, "decisions");
+    const answer = () => gui.submit(screen.container.all("form")[0]);
+    saved = null;
+    await answer();
+    assert.deepEqual(statusOptions().initial, before, "저장이 실패하면 그대로 둔다");
+    saved = { location: "", result: { revision: 2, delivery: { status: "sent" } } };
+    await answer();
+    if (viaStatus) show(false);
+    assert.equal(statusOptions().initial, undefined);
+    options.onData({ ...before, decisions: [] });
+    show(false);
+    assert.deepEqual(statusOptions().initial, { ...before, decisions: [] }, "새 응답이 오면 다시 둔다");
+    show(true);
+    kept.clear();
+  }
+});
+
 test("현황을 읽는 화면과 왼쪽 목록은 같은 보관 설정을 쓰고, 저장소를 고른 현황은 두지 않는다", async (t) => {
   const screen = gui.mount(), none = () => {};
   t.after(screen.close);
@@ -172,6 +233,23 @@ test("현황을 읽는 화면과 왼쪽 목록은 같은 보관 설정을 쓰고
   const shop = { url: new URL("http://127.0.0.1/?repo=shop#status") };
   assert.deepEqual(await optionsOf(Status, shop, "status?repo=shop"), {});
   assert.deepEqual(await optionsOf(Sidebar, { repo: "shop", view: "status" }, "status?repo=shop"), {});
+});
+
+test("왼쪽 목록: 둔 현황에서 본 슈퍼감독 이름은 현황 화면을 떠나면 지운다", async (t) => {
+  const Sidebar = gui.source("RepoSidebar.tsx").default, screen = gui.mount();
+  t.after(screen.close);
+  const row = { repo: "shop", decisions: 0, merges: 0 }, url = new URL("http://127.0.0.1/#status");
+  const at = (view: string) =>
+    screen.draw(React.createElement(Sidebar, { url, repo: null, view, repos: [{ ...row, super: null }] }));
+  const named = () => screen.container.textContent.includes("shop-슈퍼");
+  for (const stored of [true, false]) {
+    state = { data: { sidebar: [{ ...row, super: "shop-슈퍼" }] }, stored };
+    await at("status");
+    assert.ok(named(), "현황 화면에서는 보인다");
+    await at("kanban");
+    assert.equal(named(), !stored, stored ? "옛 이름이 안내 없이 남았다" : "새 응답에서 본 이름은 남긴다");
+    await at("status");
+  }
 });
 
 test("전략 맵: 둔 현황에서만 본 역할은 새 응답에 없으면 옆 칸에서도 사라진다", async (t) => {

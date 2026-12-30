@@ -13,10 +13,12 @@ const badge = (mark: string, label: string, n: number | null) =>
 const WIDE = "(min-width: 800px)";
 // 현황(#status) 화면에서만 status 응답을 읽는다(Status와 같은 주소라 요청이 늘지 않는다). 거기서만 슈퍼감독 이름을 알 수 있다.
 function StatusSupers({ repo, onSupers }: { repo: string | null; onSupers: (names: Record<string, string>) => void }) {
-  const { data } = useStatus<{ sidebar?: SidebarRepo[] }>(repo);
+  const { data, stored } = useStatus<{ sidebar?: SidebarRepo[] }>(repo);
   useEffect(() => {
     if (data?.sidebar) onSupers(Object.fromEntries(data.sidebar.flatMap((r) => (r.super ? [[r.repo, r.super]] : []))));
-  }, [data, onSupers]);
+    // 둔 현황의 이름은 현황 화면을 떠나면 지운다. 다른 화면에는 마지막으로 받은 값이라는 안내가 없다.
+    return stored ? () => onSupers({}) : undefined;
+  }, [data, stored, onSupers]);
   return null;
 }
 // 목록과 뱃지 수는 모든 화면이 이미 읽는 summary 응답의 sidebar 칸에서 온다(PR2 검수 S2). 그 밖의 화면에서는 status를 부르지 않는다.
