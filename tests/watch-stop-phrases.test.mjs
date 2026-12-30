@@ -71,7 +71,7 @@ const CAPACITY_LINE = '■ Selected model is at capacity. Please try a different
 const ids = screen => [...currentStopPhrases(screen).values()].map(line => phraseOfLine(line)?.id);
 // 이름 → [화면 아래쪽 줄, 그 화면을 멈춤으로 읽었는가]
 const TAILS = {
-  'Claude 한도 줄': [[LIMIT, '', ...CLAUDE_BOX], s => Boolean(claudeLimitLine(s)) && ids(s).includes('usage-limit')],
+  'Claude 한도 줄': [[LIMIT, '', ...CLAUDE_BOX], s => Boolean(claudeLimitLine(s, {alert: true})) && ids(s).includes('usage-limit')],
   'Claude 로그인 만료 줄': [['⏺ Login expired · Please run /login', '', ...CLAUDE_BOX], s => ids(s).includes('claude-login-expired')],
   'Claude 한도 바닥글': [[RULE, '❯ ', RULE, ...FOOTER_PAIR], s => Boolean(claudeLimitFooter(s)) && ids(s).includes('usage-limit')],
   '오류 덩어리': [['■ stream error', '', ...CODEX_BOX], s => Boolean(currentErrorBlock(s)) && ids(s).includes('stream-error')],
@@ -122,5 +122,28 @@ test('검수 74a82ac8-2: 들여쓴 코드 블록 안에 첫 칸 대화 기호가
     assert.deepEqual([screenDisconnects(screen).size, Boolean(waitingStopScreen(screen))], [1, true], `${indent.length}칸 ${mid}`);
     for (const [name, [tail, read]] of Object.entries(TAILS))
       assert.equal(read([...block, '', '❯ 계속', '', ...tail].join('\n')), true, `${name}: ${indent.length}칸 ${mid}`);
+  }
+});
+
+test('검수 cf06955c-2: 우편 속 닫힌 코드 블록이 `… +N lines`를 인용해도 그 아래 진짜 멈춤을 읽는다', () => {
+  const quote = (row, more = []) => ['❯ qa mail', '', '  ```text', '  command output', row, '  ```', ...more, ''];
+  for (const row of ['  ordinary', '  … +106 lines', '     … +12 lines (ctrl+o to expand)']) {
+    const heads = {
+      '바로 아래': quote(row), '새 입력 뒤': [...quote(row), '❯ 계속', ''],
+      '블록 두 개': quote(row, ['', '  ```', row, '  ```']),
+      '뒤 블록은 접힘': quote(row, ['', '  ```', '  결과', '  … +20 lines']),
+      '앞 블록은 접힘, 뒤 블록은 보임': ['❯ qa mail', '', '  ```', '  … +20 lines', '  ```text', row, '  ```', ''],
+    };
+    for (const [where, head] of Object.entries(heads)) {
+      for (const [name, [tail, read]] of Object.entries(TAILS))
+        assert.equal(read([...head, ...tail].join('\n')), true, `${name}: ${where} ${row}`);
+      const error = [...head, '■ Rate limit exceeded', '', '› '].join('\n');
+      assert.deepEqual([screenDisconnects(error).size, Boolean(waitingStopScreen(error))], [1, true], `${where} ${row}`);
+    }
+    // 닫는 줄이 없는 인용 안의 멈춤 글은 접힘 줄이 있어도 새로 연 울타리면 그대로 거른다.
+    for (const [name, [tail, read]] of Object.entries(TAILS)) {
+      if (name === 'Claude 한도 바닥글') continue; // 입력창 아래 줄이라 위쪽 울타리와 무관하다
+      assert.equal(read([...quote(row), '⏺ 예시', '', '  ```text', ...tail].join('\n')), false, `${name}: 새로 연 인용 ${row}`);
+    }
   }
 });

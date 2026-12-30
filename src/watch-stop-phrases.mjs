@@ -301,9 +301,10 @@ function trimmedLines(screen) {
 
 // 각 줄이 코드 울타리 안인지 함께 돌려준다(울타리 줄 자신도 안으로 본다). 여닫는 규칙은 한도 줄 판독과 같다(fenceTracker).
 export function linesWithFence(screen) {
-  const track = fenceTracker();
-  return trimmedLines(screen).map((line) => {
-    const open = track(line) !== null;
+  const lines = trimmedLines(screen);
+  const track = fenceTracker(lines);
+  return lines.map((line, at) => {
+    const open = track(at) !== null;
     return { line, inFence: open || FENCE.test(line) };
   });
 }
