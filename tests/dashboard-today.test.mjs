@@ -1,5 +1,5 @@
 import './helpers/isolated-home.mjs';
-import test from 'node:test';
+import test, {afterEach, beforeEach, mock} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -20,6 +20,14 @@ import {createProjectScope} from '../src/today-project-scope.mjs';
 import {isMergeRequest} from '../src/dashboard-kanban.mjs';
 import {STALE_MS} from '../src/dashboard-execution.mjs';
 import {TEAM, AUD, EMAIL, HOST, makeKey, sign} from './helpers/access-jwt-fixture.mjs';
+
+// 이 파일의 시계는 멈춰 있고 tick할 때만 간다(저장소가 찍는 시각도 같다). 실제 시계로는 KST 자정 앞뒤에 날짜 경계가 끼어들고,
+// 같은 밀리초에 만든 업무의 순서가 바뀌었다(KDN-TODO-043). 정오 KST에서 시작해 시험마다 1분씩 앞으로 간다:
+// 제품이 프로세스에서 본 가장 늦은 시각(listFactsClockHigh)을 기억해, 시험끼리 시계가 뒤로 가면 다시 계산한다.
+let clockStart = Date.parse('2026-12-02T03:00:00.000Z');
+const tick = ms => mock.timers.tick(ms);
+beforeEach(() => mock.timers.enable({apis: ['Date'], now: clockStart}));
+afterEach(() => { clockStart = Date.now() + 60_000;mock.timers.reset(); });
 
 const tmp = name => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `kadan-today-${name}-`)));
 function makeHome() {
@@ -375,7 +383,7 @@ test('today §6-4 scope.projects는 보낸 순서·중복 그대로이고 ETag�
     const {scope: scopeA, collectedAt: atA, ...restA} = JSON.parse(a.text);
     const {scope: scopeB, collectedAt: atB, ...restB} = JSON.parse(b.text);
     assert.deepEqual(restA, restB, '범위 집계는 같다');
-    await new Promise(resolve => setTimeout(resolve, 5));
+    tick(5);
     const again = await server.call(pathOf(repo, missing, repo));
     assert.equal(again.headers.etag, a.headers.etag);
     assert.deepEqual(bodyOf(JSON.parse(again.text)), bodyOf(JSON.parse(a.text)));
@@ -468,8 +476,9 @@ test('today §6-6 세션 목록을 못 읽으면 200이고 막힌 것 수만 모
 
 test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(왜 보임), 검수 통과, 실행 없는 업무', async () => {
   const home = makeHome(), repo = tmp('repo');
-  const login = addWork(home, repo, 'work-login'), search = addWork(home, repo, 'work-search');
-  const docs = addWork(home, repo, 'work-docs');
+  // 목록은 연 시각의 내림차순이고 같은 시각이면 이름순이다. 1초씩 벌려 만든 순서가 드러나게 한다.
+  const open = id => { tick(1000);return addWork(home, repo, id); };
+  const login = open('work-login'), search = open('work-search'), docs = open('work-docs');
   addExecution(home, repo, login, 'exec-impl', 'implementation', 3, {done: 'ok', outcome: 'implemented'});
   addExecution(home, repo, login, 'exec-review', 'review', 3, {role: REVIEWER, done: 'ok', outcome: 'changes'});
   addExecution(home, repo, login, 'exec-fix', 'fix', 4);
@@ -482,9 +491,9 @@ test('today §6-7 대표 사례와 응답 모양: 4라운드 수정 진행 중(�
   addExecution(home, repo, search, 'exec-s-review', 'review', 1, {role: REVIEWER, done: 'ok', outcome: 'pass'});
   patchWork(home, search, 'update', {progress: '통과', turnOwner: '사람'});
   patchWork(home, docs, 'complete', {result: '끝냄'});
-  const held = addWork(home, repo, 'work-held');
+  const held = open('work-held');
   patchWork(home, held, 'update', {status: 'hold'});
-  addWork(home, repo, 'work-empty');
+  open('work-empty');
   appendLedger({kind: 'alert', id: 'alert-1', alertKind: '멈춤', by: 'watch', role: WORKER,
     t: new Date().toISOString()}, home);
   new DecisionStore(home, {notify: () => ({delivered: true})}).request('demo/exec-fix',

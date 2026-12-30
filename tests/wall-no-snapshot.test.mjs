@@ -145,33 +145,52 @@ test('decisions 읽기 오류는 지금과 같은 decisionError 모양으로 돌
   } finally { DecisionStore.prototype.readList = original; server.close(); }
 });
 
-test('수집을 쓰지 않는 조회는 미리 수집을 걸지 않고, 공유 수집으로 답하는 조회는 적중이어도 건다', async () => {
+// 서버의 미리 수집 예약만 지연값(WARM_MS)으로 가려 붙잡고, 시험이 fire할 때 울린다. 다른 타이머(fetch가 쓰는 것 등)는 그대로다.
+// 실제 40ms 타이머는 바쁜 기기에서 단언보다 먼저 울렸다(KDN-TODO-518). "걸지 않는다"는 시간을 기다려 보지 않고,
+// 응답이 끝날 때마다 잡힌 예약이 0개인 것으로 본다(예약은 응답보다 먼저 걸린다).
+const WARM_MS = 7_654_321;
+function holdWarm(t) {
+  const booked = new Set(), set = globalThis.setTimeout, clear = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms !== WARM_MS) return set(fn, ms, ...args);
+    const timer = {fn};booked.add(timer);return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', timer => { if (!booked.delete(timer)) clear(timer); });
+  return {timers: () => [...booked], fire: async () => {
+    assert.equal(booked.size, 1);
+    const [timer] = booked;booked.delete(timer);await timer.fn();
+  }};
+}
+test('수집을 쓰지 않는 조회는 미리 수집을 걸지 않고, 공유 수집으로 답하는 조회는 적중이어도 건다', async t => {
+  const warm = holdWarm(t);
   const home = sqliteHome(); let loads = 0;
-  const server = createWallServer(() => { loads++; return emptySnapshot(); }, {home, cacheSec: 10, warmAfterMs: 40, gui: true});
+  const server = createWallServer(() => { loads++; return emptySnapshot(); }, {home, cacheSec: 10, warmAfterMs: WARM_MS, gui: true});
   const base = await start(server);
   try {
     for (const url of ['/runners/compare', '/runners/compare-report', '/api/autopilot/repos', '/api/operations-flow', '/api/dashboard/runners', '/api/dashboard/create', '/api/dashboard/decisions']) {
       await (await fetch(base + url)).text();
+      assert.equal(warm.timers().length, 0, url + '는 미리 수집을 걸지 않는다');
     }
-    await wait(250);
     assert.equal(loads, 0, '수집을 쓰지 않는 조회는 미리 수집을 걸지 않는다');
     await (await fetch(base + '/api/cards')).text(); assert.equal(loads, 1);
-    for (let i = 0; i < 50 && loads < 2; i++) await wait(20);
+    await warm.fire();
     assert.equal(loads, 2, '공유 수집으로 답하는 조회는 미리 수집을 건다');
   } finally { server.close(); }
 });
 
-test('응답 캐시 적중도 미리 수집을 다시 건다(공유 수집으로 나온 응답)', async () => {
+test('응답 캐시 적중도 미리 수집을 다시 건다(공유 수집으로 나온 응답)', async t => {
+  const warm = holdWarm(t);
   const home = sqliteHome(); let loads = 0;
-  const server = createWallServer(() => { loads++; return emptySnapshot(); }, {home, cacheSec: 10, warmAfterMs: 300, gui: true});
+  const server = createWallServer(() => { loads++; return emptySnapshot(); }, {home, cacheSec: 10, now: () => 0, warmAfterMs: WARM_MS, gui: true});
   const base = await start(server);
   try {
     await (await fetch(base + '/api/cards')).text(); assert.equal(loads, 1);
-    await wait(150);
+    const [first] = warm.timers(); assert.ok(first, '첫 요청이 예약을 건다');
     const hit = await fetch(base + '/api/cards'); await hit.text(); assert.equal(hit.headers.get('x-kadan-cache'), 'hit');
-    await wait(200); // 처음 예약(300ms)이었다면 이미 돌았을 시각. 적중이 다시 걸었으면 아직이다.
-    assert.equal(loads, 1, '적중이 예약을 다시 걸어 아직 돌지 않았다');
-    for (let i = 0; i < 40 && loads < 2; i++) await wait(25);
+    assert.equal(warm.timers().length, 1, '앞 예약을 거두고 하나만 남긴다');
+    assert.notEqual(warm.timers()[0], first, '적중이 예약을 다시 걸었다');
+    assert.equal(loads, 1, '적중은 수집하지 않는다');
+    await warm.fire();
     assert.equal(loads, 2);
   } finally { server.close(); }
 });

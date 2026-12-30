@@ -10,6 +10,13 @@ import {guardedSend,parseFlags} from '../src/cli.mjs';
 import {appendLedger,readLedger,readMailLedger,readTaskLedger,saveMailBody} from '../src/ledger.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {createDatabase,writeStorageMarker,appendStream} from '../src/storage.mjs';
+// 자식 명령이 멈췄는지만 가르는 상한이다(빠르기를 재지 않는다). 2~3초로는 바쁜 기기에서 node가 뜨는 데만 넘겼다(KDN-TODO-317).
+const HANG_MS=60_000;
+const ended=(child,name)=>{
+ assert.equal(child.error,undefined,`${name}: ${HANG_MS}ms 안에 끝나지 않았거나 실행하지 못함(${child.error?.code})`);
+ assert.equal(child.signal,null,`${name}: 신호로 끝남`);
+ return child;
+};
 const fixture=(mode='sqlite')=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-mailbox-'));
  if(mode==='sqlite'){createDatabase(home);writeStorageMarker(home,'sqlite');}
@@ -142,8 +149,8 @@ test('전달 중 취소 경쟁은 외부전달 완료와 최종 반영 실패를
  const module=new URL('../src/mailbox.mjs',import.meta.url).href;
  const floor={name:'fake',alive:()=>true,pid:()=> '42',send:()=>{
   delivered++;
-  const child=spawnSync(process.execPath,['--input-type=module','-e',`import {Mailbox} from ${JSON.stringify(module)};new Mailbox(process.argv[1],'sender').cancel(process.argv[2],'sender');`,home,q.mailId],{env:{...process.env,KADAN_HOME:home},encoding:'utf8',timeout:2000});
-  assert.equal(child.status,0,child.stderr);
+  const child=spawnSync(process.execPath,['--input-type=module','-e',`import {Mailbox} from ${JSON.stringify(module)};new Mailbox(process.argv[1],'sender').cancel(process.argv[2],'sender');`,home,q.mailId],{env:{...process.env,KADAN_HOME:home},encoding:'utf8',timeout:HANG_MS});
+  ended(child,'취소');assert.equal(child.status,0,child.stderr);
   return {};
  }};
  const options={floor,role:'sender',session:'kadan-sender',message:'답변',mailContext:{replyTo:q.mailId,replyFinal:true},recordedPid:'42',env:{KADAN_HOME:home,KADAN_ROLE:'receiver'},readEntries:()=>readLedger(home),record:e=>appendLedger(e,home),saveBody:(d,b)=>saveMailBody(d,b,home)};
@@ -159,7 +166,7 @@ test('raw 질문은 전송 전 거절하고 저장-only CLI는 모든 역할과 
  assert.throws(()=>guardedSend({floor,role:'receiver',session:'kadan-receiver',message:'원문',raw:true,mailContext:{expectReply:true},env:{KADAN_HOME:home}}),/--raw/);
  assert.equal(delivered,0);
  const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
- const call=(by,...args)=>spawnSync(process.execPath,[cli,...args],{env:{...process.env,KADAN_HOME:home,KADAN_ROLE:by,KADAN_SOCKET:path.basename(home),KADAN_WINDOW:'none',KADAN_NOTIFY:'off'},encoding:'utf8',timeout:3000});
+ const call=(by,...args)=>ended(spawnSync(process.execPath,[cli,...args],{env:{...process.env,KADAN_HOME:home,KADAN_ROLE:by,KADAN_SOCKET:path.basename(home),KADAN_WINDOW:'none',KADAN_NOTIFY:'off'},encoding:'utf8',timeout:HANG_MS}),args[0]);
  appendLedger({kind:'start',role:'receiver',session:'kadan-receiver',panePid:42,t:'2026-10-21T00:00:00Z'},home);
  const question=call('사람','send','receiver','--mailbox','--expect-reply','질문');
  assert.equal(question.status,0,question.stderr);const q=JSON.parse(question.stdout);

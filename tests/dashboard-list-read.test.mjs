@@ -61,15 +61,21 @@ test('목록 HTTP는 별도 수집을 쓰며 현황 캐시와 섞지 않는다',
 });
 
 test('목록 뒤의 선행 수집은 전체 현황 대신 가벼운 목록 경로를 쓴다', async () => {
+  // 실제 타이머로 선행 수집이 도는지 본다. 바쁜 기기에서는 5ms 선행 수집이 요청 자신의 수집보다 먼저 끝나 요청이 그 결과를
+  // 재사용할 수 있다(횟수가 끝까지 1이라 오래 기다려도 풀리지 않는다. KDN-TODO-393·238). 볼 때마다 1분씩 가는 시계를 줘
+  // 어느 쪽이 먼저든 재사용하지 않게 한다: 요청 1회 + 선행 수집 1회 = 2회.
+  let clock = Date.now();const now = () => clock += 60_000;
   const f = dashboardFixture({count: 2});let full = 0, lists = 0;
   const server = createWallServer(() => {full++;throw new Error('전체 수집 금지');}, {
-    home: f.home, warmAfterMs: 5, loadListSnapshot: () => {lists++;return f.snapshot();},
+    home: f.home, now, warmAfterMs: 5, loadListSnapshot: () => {lists++;return f.snapshot();},
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const url = `http://127.0.0.1:${server.address().port}/api/dashboard/workspace?collection=executions`;
     const response = await fetch(url);assert.equal(response.status, 200);await response.text();
-    await new Promise(resolve => setTimeout(resolve, 15));
+    // 선행 수집이 끝나기를 기다린다. 30초는 멈췄는지만 가르는 상한이다.
+    const limit = performance.now() + 30_000;
+    while (lists < 2 && full === 0 && performance.now() < limit) await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(full, 0);assert.equal(lists, 2);
   } finally {await new Promise(resolve => server.close(resolve));}
 });
