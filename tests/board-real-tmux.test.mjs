@@ -20,7 +20,13 @@ async function until(check, label) {
   assert.fail(`시간 초과: ${label}`);
 }
 const screenOf = (session) => tmux(['capture-pane', '-p', '-t', `=${session}:`]).stdout;
-const buffers = () => tmux(['list-buffers', '-F', '#{buffer_name}']).stdout.trim();
+const titleOf = (session) => tmux(['display-message', '-p', '-t', `=${session}:`, '#{pane_title}']).stdout.trim();
+// 버퍼가 없으면 종료 0에 빈 출력이다. 조회 실패도 빈 출력이라, 종료 코드를 봐야 "남은 버퍼 없음"과 갈린다.
+function buffers() {
+  const listed = tmux(['list-buffers', '-F', '#{buffer_name}']);
+  assert.equal(listed.status, 0, `버퍼 목록 조회 실패: ${listed.stderr || listed.error}`);
+  return listed.stdout.trim();
+}
 
 async function withPane(session, command, body) {
   const created = tmux(['new-session', '-d', '-s', session, '-x', '80', '-y', '12', ...command]);
@@ -59,9 +65,12 @@ for (const [name, newline] of [['LF', '\n'], ['CR', '\r']]) {
   test(`격리 tmux: zsh에 여러 줄(${name})을 붙여넣어도 실행되지 않고 입력 줄에 남는다`, { skip }, async () => {
     const session = `kadan-board-paste-zsh-${name}`, dir = tempDir('board-zsh-');
     const first = path.join(dir, '1'), second = path.join(dir, '2');
-    await withPane(session, ['env', 'PS1=READY> ', 'zsh', '-f', '-i'], async () => {
-      await until(() => screenOf(session).includes('READY>'), 'zsh 준비');
-      await wait(200); // 프롬프트 뒤 줄 편집기가 괄호 붙여넣기를 켤 때까지
+    // 줄 편집기는 프롬프트를 그린 뒤에 괄호 붙여넣기를 켠다. 켜는 출력 바로 뒤에 창 제목을 붙여, 제목이 보이면 켜진 것이 되게 한다.
+    // 모듈을 먼저 불러야 zsh 기본값이 들어 있는 배열에 덧붙는다(-d: 시스템 전역 설정은 읽지 않는다).
+    fs.writeFileSync(path.join(dir, '.zshrc'),
+      `zmodload zsh/zle\nPS1='READY> '\nzle_bracketed_paste[1]+=$'\\e]2;PASTE-ON\\a'\n`);
+    await withPane(session, ['env', `ZDOTDIR=${dir}`, 'zsh', '-d', '-i'], async () => {
+      await until(() => titleOf(session) === 'PASTE-ON', 'zsh 괄호 붙여넣기 켜짐');
       typeInto(session, `\x1b[200~: >${first}${newline}: >${second}\x1b[201~`);
       await until(() => screenOf(session).replace(/\n/g, '').includes(second), '붙여넣은 글자 표시');
       await wait(300);
@@ -115,7 +124,7 @@ test('격리 tmux 80x12: 2칸 이모지가 든 화면이 줄을 넘기지 않고
 process.stdout.write(fs.readFileSync(${JSON.stringify(file)}, 'utf8') + '\\x1b]2;DRAWN\\x07');
 setInterval(() => {}, 1000);\n`);
   await withPane(session, [process.execPath, script], async () => {
-    await until(() => tmux(['display-message', '-p', '-t', `=${session}:`, '#{pane_title}']).stdout.trim() === 'DRAWN', '화면 그리기');
+    await until(() => titleOf(session) === 'DRAWN', '화면 그리기');
     const shown = screenOf(session).split('\n').slice(0, 12).map((l) => l.trimEnd());
     assert.deepEqual(shown, strip(frame).split('\r\n').map((l) => l.trimEnd()));
   });

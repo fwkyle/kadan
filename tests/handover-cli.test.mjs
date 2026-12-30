@@ -99,7 +99,10 @@ function backgroundFixture({human=false,sqlite=false}={}) {
   if(f.watch?.exitCode===null)f.watch.kill('SIGTERM');
   if(f.s?.runner.pid){
    const command=spawnSync('ps',['-p',String(f.s.runner.pid),'-o','command='],{encoding:'utf8'}).stdout;
-   if(command.includes(runnerFile)&&command.includes(f.s.id))process.kill(f.s.runner.pid,'SIGTERM');
+   if(command.includes(runnerFile)&&command.includes(f.s.id)){
+    // ps로 본 뒤 스스로 끝났으면 치울 것이 없다. 권한 없음 같은 다른 오류는 그대로 던진다.
+    try{process.kill(f.s.runner.pid,'SIGTERM');}catch(error){if(error.code!=='ESRCH')throw error;}
+   }
   }
   for(const role of [...roles,'qa-감독-2'])spawnSync('tmux',['-L',env.KADAN_SOCKET,'kill-session','-t',`=kadan-${role}`],{encoding:'utf8'});
   spawnSync('tmux',['-L',env.KADAN_SOCKET,'kill-server'],{encoding:'utf8'}); // 이 시험이 띄운 서버만

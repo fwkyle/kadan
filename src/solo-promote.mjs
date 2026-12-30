@@ -7,14 +7,16 @@
 // 끄기 함수(stopRole)·쉬는지 확인(confirmIdleScreen)·프로세스 조회 묶음(conversationLookup)은 부르는 쪽(commands/quickstart.mjs)이
 // 넘긴다. 이 파일이 commands/restart.mjs·role-stop.mjs를 직접 불러오면 import 순환(quickstart ↔ commands/restart)에 들어간다.
 // 이 데이터가 10배면? 원본 고정은 take가 이미 읽은 원장 배열만 본다(추가 읽기 0). 끄기 직전 재대조는 인수 확인 한 번에
-// 원장을 한 번 더 읽는다(원장 크기에 비례, 10배면 약 10배). 감시기·대시보드 같은 상주 경로에는 읽기·쓰기를 더하지 않는다.
+// 원장의 start·stop만 한 번 더 읽는다(색인으로 고른 그 두 종류의 줄 수에 비례하고, 우편·감시 기록이 늘어도 그대로다).
+// 이 좁은 읽기는 원장 손상(순번·연결)을 보고하지 않는다. 손상은 끄기 함수(stopRole)가 재대조 전에 하는 전체 읽기에서 걸려 끄지 않는다.
+// 감시기·대시보드 같은 상주 경로에는 읽기·쓰기를 더하지 않는다.
 import fs from 'node:fs';
 import {ADOPT_USAGE} from './adopt.mjs';
 import {conversationFile, readConversationPermissions} from './adopt-permissions.mjs';
 import {checkLaunchPermissions} from './adopt-process.mjs';
 import {commandWords, identityOfWords, matchesAiProcess, normalizeAiCommand} from './ai-identity.mjs';
 import {canonicalRoleName} from './cli-basics.mjs';
-import {readLedger} from './ledger.mjs';
+import {readRecoveryLedger} from './ledger.mjs';
 import {unreadForRole} from './mail-generation.mjs';
 import {mailboxLetters} from './mailbox-state.mjs';
 import {composerIndex} from './ghost-text.mjs';
@@ -269,7 +271,8 @@ const SOLO_MESSAGES = {
 // 인수를 기록한 뒤 원본 solo를 정리한다. 던지지 않는다 — 인수는 되돌리지 않고, 못 끄면 남긴 이유를 돌려준다(자동 재시도 없음).
 // 돌려주는 값은 인수 결과(result.json)에 그대로 합쳐진다: source가 solo-stopped · solo-retained · solo-window-incomplete 중 하나.
 // stop: role-stop.mjs stopRole. 넘겨받지 못했거나 확인 함수가 빠졌으면 끄지 않고 남긴다.
-export function stopPromotedSolo({home, request, floor, stop, confirmIdle, lookup, read = () => readLedger(home),
+export function stopPromotedSolo({home, request, floor, stop, confirmIdle, lookup,
+  read = () => readRecoveryLedger(home, ['start', 'stop']),
   readSettings = () => readRunnerSettings(home)}) {
   const soloSource = request.soloSource, solo = soloSource.role, role = request.role;
   const retained = reason => ({source: 'solo-retained', soloRole: solo, reason,

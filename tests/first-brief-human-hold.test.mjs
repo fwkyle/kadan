@@ -94,11 +94,11 @@ test('보류 → 보호 시간 뒤 재시도로 첫 안내가 실제로 닿는�
     // 본문이 길어 앞부분은 화면 위로 밀린다. 끝에 붙는 이 우편의 읽음 확인 줄(우편 ID)로 본문이 창에 들어갔는지 본다.
     const ackLine = `kadan inbox ack '${sent[0].mailId}'`;
     // 확인 줄은 창 폭(붙은 client의 80칸)에 꼭 차서, 역할 이름의 PID가 한 자리만 길어도 접힌다. 접힌 줄은 이어서(-J) 읽는다.
-    let screen = '';
-    for (let i = 0; i < 50 && !screen.includes(ackLine); i++) {
-      sleep(100);
-      screen = run(['capture-pane', '-p', '-J', '-t', `=${w.session}:`]);
-    }
+    // 이미 찍혔으면 기다리지 않는다. 상한은 바쁜 기계(병렬 CI)용이라 넉넉히 둔다(5초로는 맥 CI에서 1회 모자랐다, 2026-12-23).
+    const capture = () => run(['capture-pane', '-p', '-J', '-t', `=${w.session}:`]);
+    const deadline = Date.now() + 15_000;
+    let screen = capture();
+    while (!screen.includes(ackLine) && Date.now() < deadline) { sleep(100); screen = capture(); }
     assert.ok(screen.includes(ackLine), `첫 안내 본문이 창에 들어갔다: ${ackLine}`);
   } finally { human?.kill(); w.end(); }
 });

@@ -10,8 +10,6 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SRC = path.join(ROOT, 'src');
-// Autopilot 관문이 막는 파일이라 따로 고친다. 이 꼴이 남아 있어도, 없어져도 통과한다.
-const ALLOWED = new Set(['autopilot.mjs']);
 const ENCODED_PATH = /import\.meta\.url\s*,?\s*\)\s*\??\.\s*pathname\b/g;
 
 // 링크가 아니라 복사한다: node가 링크를 실제 경로로 풀면 import.meta.url에 공백·한글이 남지 않는다.
@@ -68,7 +66,7 @@ test('src에는 import.meta.url 주소의 pathname을 파일 경로로 쓰는 �
 
   const files = fs.readdirSync(SRC, {recursive: true}).filter(file => /\.(mjs|js|cjs)$/.test(file));
   assert.ok(files.includes('cli.mjs'), 'src 파일 목록을 읽지 못했다');
-  const found = files.filter(file => !ALLOWED.has(file)).flatMap(file => {
+  const found = files.flatMap(file => {
     const text = fs.readFileSync(path.join(SRC, file), 'utf8');
     return [...text.matchAll(ENCODED_PATH)].map(m => `src/${file}:${text.slice(0, m.index).split('\n').length}`);
   });

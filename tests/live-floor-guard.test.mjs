@@ -62,10 +62,10 @@ test('npm test 실행기(tests/run.mjs)가 격리 환경을 만들고 시험 프
   const probe = path.join(tmp, 'probe.test.mjs');
   fs.writeFileSync(probe, `import fs from 'node:fs';
 import test from 'node:test';
-test('probe', () => { const k = ['KADAN_SOCKET', 'KADAN_WINDOW', 'KADAN_NOTIFY', 'KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'KADAN_HOME', 'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE'];
+test('probe', () => { const k = ['KADAN_SOCKET', 'KADAN_WINDOW', 'KADAN_NOTIFY', 'KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'KADAN_HOME', 'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE', 'KADAN_ROTTIE_AUTO_ATTACH'];
   fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify(Object.fromEntries(k.map(n => [n, process.env[n] ?? null])))); });\n`);
   const env = {...process.env, KADAN_SOCKET: 'kadan', KADAN_WINDOW: 'rottie', KADAN_ROLE: 'kadan-슈퍼감독',
-    KADAN_ROTTIE_BIN: '/opt/rottie', KADAN_ALLOW_LIVE_FLOOR: '1', KADAN_ALLOW_FAKE_ROTTIE: '1', KADAN_HOME: path.join(os.homedir(), '.kadan')};
+    KADAN_ROTTIE_BIN: '/opt/rottie', KADAN_ROTTIE_AUTO_ATTACH: 'on', KADAN_ALLOW_LIVE_FLOOR: '1', KADAN_ALLOW_FAKE_ROTTIE: '1', KADAN_HOME: path.join(os.homedir(), '.kadan')};
   delete env.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, [new URL('./run.mjs', import.meta.url).pathname, probe], {env, encoding: 'utf8'});
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -73,6 +73,7 @@ test('probe', () => { const k = ['KADAN_SOCKET', 'KADAN_WINDOW', 'KADAN_NOTIFY',
   assert.match(seen.KADAN_SOCKET, /^kadan-test-\d+-/);
   assert.deepEqual([seen.KADAN_WINDOW, seen.KADAN_NOTIFY, seen.KADAN_ROLE, seen.KADAN_ROTTIE_BIN],
     ['none', 'off', null, null]);
+  assert.equal(seen.KADAN_ROTTIE_AUTO_ATTACH, 'off', '부모 셸이 켜 두었어도 켜진 로티에 저절로 붙지 않는다');
   // 운영 홈 값은 지우기만 하지 않고 실행별 임시 홈으로 바꾼다(비워 두면 자식이 ~/.kadan으로 풀린다).
   assert.match(seen.KADAN_HOME, /\/kadan-run-[^/]+\/default-home\/1$/);
   // 부모 셸에 허용값이 남아 있어도 시험 자식에는 가지 않는다.
