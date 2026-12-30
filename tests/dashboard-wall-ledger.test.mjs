@@ -720,3 +720,18 @@ test('[1b-2] 손상 원장(null·빈 객체·broken·빈 종류)은 옛 계산�
     noIncremental(home);
   }
 });
+
+test('KDN-TODO-1135 마지막 주기였던 줄은 다음 주기가 오면 새로 켠 것처럼 작은 칸만 남는다', () => {
+  const home = makeHome();
+  const cycle = minutes => appendLedger({kind: 'watch-cycle', pid: WATCH_PID, ok: true, t: ago(minutes * MIN),
+    detail: '원문에만 있는 칸'}, home);
+  const reader = createWallLedger(home, {now: () => NOW});
+  const read = () => reader.prepare().facts.watchEntries.filter(entry => entry.kind === 'watch-cycle');
+  // 같은 판독기로 주기가 하나씩 붙을 때마다 읽는다(처음 읽을 때 마지막 주기라 원문으로 들어온다).
+  for (const minutes of [25, 20, 15, 10]) { cycle(minutes);read(); }
+  const kept = read();
+  assert.deepEqual(kept.map(entry => 'detail' in entry), [true, false, false, true], '첫 주기와 마지막 주기만 원문');
+  assert.deepEqual(kept.slice(1, 3), [20, 15].map(minutes => ({kind: 'watch-cycle', t: ago(minutes * MIN), pid: WATCH_PID})));
+  const fresh = createWallLedger(home, {now: () => NOW}).prepare().facts.watchEntries;
+  assert.deepEqual(reader.prepare().facts.watchEntries, fresh, '새로 켠 판독기와 같은 값');
+});
