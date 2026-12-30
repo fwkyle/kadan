@@ -201,7 +201,7 @@ kadan runners show                          # 역할별 값과 채워질 실행 
 kadan runners runner claude --spawn '<명령 틀>' --revision N --reason <이유>      # 실행기 명령 틀(래퍼 포함)
 kadan runners model claude <모델> --efforts <강도,…> --revision N --reason <이유>  # 목록 파일이 없는 실행기의 실측 모델
 kadan runners model claude <모델> --remove --revision N --reason <이유>  # 등록 모델 빼기(역할 값·대체 후보·추가 검수자·즐겨찾기가 쓰는 모델은 거절하고 쓰는 곳을 모두 적는다. codex는 목록 파일이라 거절)
-kadan runners block <모델> --roles reviewer --revision N --reason <이유>      # 정책 차단(역할 생략 시 모든 역할)
+kadan runners block <모델> --roles reviewer --revision N --reason <이유>      # 정책 차단(역할 생략 시 모든 역할). 막은 범위에서 그 모델을 쓰는 자리를 표준 오류로 알린다
 #   이미 막은 모델을 또 막으면 역할을 합친다(reviewer 뒤 worker → 둘 다). 모든 역할로 막은 모델은 역할을 줘도 좁아지지 않는다.
 #   block·unblock은 모르는 옵션(--roles=reviewer, --role, --dry-run 등)·모델 이름 뒤의 남은 값·두 번 준 --roles·빈 --roles를 저장 전에 거절한다.
 kadan runners unblock <모델> [--roles reviewer] --revision N --reason <이유>  # 차단 풀기(역할 생략 시 통째로). 출력의 summary에 풀린 역할과 남은 차단이 한 줄로 나온다

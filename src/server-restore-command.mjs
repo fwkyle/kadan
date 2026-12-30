@@ -5,6 +5,7 @@ import {commandWords, splitEnvPrefix} from './ai-identity.mjs';
 import {dedupeResumeCommand, quoteEnvPrefix, quoteWord, serializeWords} from './codex-option-merge.mjs';
 
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const CONFIG_DIR = 'CLAUDE_CONFIG_DIR=';
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 // 값 개수가 확실한 옵션만 보존한다. 가변 개수·선택 값·실행 방식 변경 옵션은 자동 복원하지 않는다.
 const OPTIONS = {
@@ -62,7 +63,11 @@ export function parseRestoreCommand(command) {
     } else if (eq < 0 && spec.flag.has(name)) options.push(name);
     else throw new Error('값 개수를 확인하지 못한 옵션');
   }
-  return {executable: words[0], harness, options, id, env: env.map(item => item.text).join(' ')};
+  // 셸처럼 같은 이름은 뒤의 값이 이긴다. 대화 폴더를 찾는 데만 쓰고 어디에도 알리지 않는다.
+  const configDir = harness === 'claude'
+    ? commandWords(prefix).findLast(word => word.startsWith(CONFIG_DIR))?.slice(CONFIG_DIR.length) : undefined;
+  return {executable: words[0], harness, options, id, env: env.map(item => item.text).join(' '),
+    ...(configDir === undefined ? {} : {configDir})};
 }
 
 // 파일 전체를 메모리에 올리지 않는다. 표시는 청크 경계를 넘어도 찾는다. 원문은 반환·기록하지 않는다.
@@ -81,15 +86,38 @@ function containsMarker(file, marker) {
   } finally { fs.closeSync(fd); }
 }
 
-export function findClaudeRestore({start, projectsDir, now}) {
-  const since = Date.parse(start.t);
-  if (!Number.isFinite(since)) throw new Error('마지막 시작 시각 불명');
-  const dir = path.join(projectsDir, start.cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+const NO_MATCH = '역할 표시가 있는 Claude 대화 없음', UNREADABLE = 'Claude 대화 폴더 조회 실패';
+const absent = error => ['ENOENT', 'ENOTDIR'].includes(error.code);
+
+// 띄울 때 CLAUDE_CONFIG_DIR을 준 역할의 대화는 그 폴더의 projects에 있다. 함께 찾아볼 대화 폴더를 돌려준다(읽기만 한다).
+// 절대 경로이고, 값 폴더부터 대화 폴더까지 링크가 아닌 실제 폴더이며 모두 지금 사용자 소유여야 한다. 하나라도 아니면 거절한다:
+// 기본 폴더의 대화만 보고 이으면 다른 계정의 대화를 고를 수 있다. 기본 폴더와 같은 곳이거나 아직 대화가 없으면 null이다.
+// 확인을 모두 마친 뒤에 기본 폴더와 같은 곳인지 본다: 먼저 보면 기본 폴더로 가는 링크·타인 소유 폴더가 확인을 건너뛴다.
+// 오류 글에 값(경로)을 싣지 않는다.
+function configProjectDir({configDir, projectsDir, slug, uid}) {
+  // 끝에 `/`나 `/.`이 붙은 경로는 lstat이 링크를 따라간다. 점 조각은 거절하고, 끝·겹친 슬래시는 정리한 경로로 본다.
+  const dotted = configDir.split('/').some(part => part === '.' || part === '..');
+  if (!path.isAbsolute(configDir) || dotted) throw new Error(NO_MATCH);
+  const top = path.resolve(configDir), projects = path.join(top, 'projects');
+  for (const dir of [top, projects, path.join(projects, slug)]) {
+    let st;
+    try { st = fs.lstatSync(dir); }
+    catch (error) {
+      if (absent(error) && dir !== top) return null;
+      throw new Error(absent(error) ? NO_MATCH : UNREADABLE);
+    }
+    if (!st.isDirectory() || st.uid !== uid) throw new Error(NO_MATCH);
+  }
+  const real = dir => { try { return fs.realpathSync(dir); } catch { return null; } };
+  return real(projects) === real(projectsDir) ? null : path.join(projects, slug);
+}
+
+function matchesIn(dir, {start, now, since}) {
   let names;
   try { names = fs.readdirSync(dir); }
   catch (error) {
-    if (error.code === 'ENOENT') throw new Error('역할 표시가 있는 Claude 대화 없음');
-    throw new Error('Claude 대화 폴더 조회 실패');
+    if (error.code === 'ENOENT') return [];
+    throw new Error(UNREADABLE);
   }
   const matches = [];
   for (const name of names) {
@@ -100,11 +128,24 @@ export function findClaudeRestore({start, projectsDir, now}) {
       matches.push({id: name.slice(0, -6), path: file, mtime: st.mtimeMs});
     }
   }
-  if (matches.length !== 1) throw new Error(matches.length ? 'Claude 일치 대화 둘 이상' : '역할 표시가 있는 Claude 대화 없음');
+  return matches;
+}
+
+export function findClaudeRestore({start, projectsDir, now, configDir, uid = process.getuid()}) {
+  const since = Date.parse(start.t);
+  if (!Number.isFinite(since)) throw new Error('마지막 시작 시각 불명');
+  const slug = start.cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  const extra = configDir === undefined ? null : configProjectDir({configDir, projectsDir, slug, uid});
+  const matches = matchesIn(path.join(projectsDir, slug), {start, now, since});
+  if (extra) {
+    // 파일 오류의 원문에는 경로(값)가 들어 있다. 정해진 문구로만 던진다.
+    try { matches.push(...matchesIn(extra, {start, now, since})); } catch { throw new Error(UNREADABLE); }
+  }
+  if (matches.length !== 1) throw new Error(matches.length ? 'Claude 일치 대화 둘 이상' : NO_MATCH);
   return matches[0];
 }
 
-export function restoreCommand({start, projectsDir, now = Date.now()}) {
+export function restoreCommand({start, projectsDir, now = Date.now(), uid}) {
   try {
     if (!start.cwd || !fs.statSync(start.cwd).isDirectory()) throw new Error('작업 폴더 없음');
   } catch (error) {
@@ -112,7 +153,7 @@ export function restoreCommand({start, projectsDir, now = Date.now()}) {
     throw error;
   }
   const parsed = parseRestoreCommand(start.cmd);
-  const transcript = !parsed.id ? findClaudeRestore({start, projectsDir, now}) : null;
+  const transcript = !parsed.id ? findClaudeRestore({start, projectsDir, now, configDir: parsed.configDir, uid}) : null;
   const id = parsed.id ?? transcript.id;
   const head = parsed.harness === 'codex' ? ['resume', id] : ['--resume', id];
   const command = serializeWords([parsed.executable, ...head, ...parsed.options]);
@@ -121,7 +162,8 @@ export function restoreCommand({start, projectsDir, now = Date.now()}) {
   const normalized = commandWords(dedupeResumeCommand(command));
   const readable = normalized.map(word => /^(?!=.)[\w./:@=-]+$/.test(word) ? word : quoteWord(word)).join(' ');
   // 앞붙임은 중복 걷기가 끝난 뒤 붙인다(dedupeResumeCommand는 둘째 낱말이 resume인 명령만 걷는다).
+  // transcript는 원장에 경로로 남는다. CLAUDE_CONFIG_DIR을 준 명령이면 그 경로에 값이 들어 있을 수 있어 싣지 않는다.
   // hasEnv: 값이 든 명령이라 알림·원장의 수동 안내에는 싣지 않는다(finishServerRestore).
   return {command: parsed.env ? `${parsed.env} ${readable}` : readable, ...(parsed.env ? {hasEnv: true} : {}),
-    ...(transcript ? {transcript} : {})};
+    ...(transcript && parsed.configDir === undefined ? {transcript} : {})};
 }

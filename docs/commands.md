@@ -7,7 +7,7 @@
 
 ## 읽는 법
 
-- 모든 옵션은 명령이 직접 알려 준다. `kadan <명령> --help`는 실행하지 않고 사용법만 보인다. `status`·`tree`·`read`·`log`는 `--help`를 받지 않는다: 붙여도 평소처럼 조회만 한다(`read`는 대상 없이 치면 사용법이 나온다).
+- 모든 옵션은 명령이 직접 알려 준다. `kadan <명령> --help`(짧게 `-h`)는 실행하지 않고 사용법만 보인다. `status`·`tree`·`read`·`log`는 `--help`를 받지 않는다: 붙여도 평소처럼 조회만 한다(`read`는 대상 없이 치면 사용법이 나온다). `--` 뒤나 옵션 값 자리(`--reason -h`)의 `-h`는 도움말이 아니라 글자 그대로 읽는다.
 - `<역할>`은 세션 이름에서 `kadan-`을 뺀 부분이다(`kadan-비서` → `비서`).
 - 명령이 PATH에 없으면 `node <저장소>/src/cli.mjs <명령>`으로 같은 일을 한다.
 - 새 명령을 추가하면 이 표와 `src/command-help.mjs`의 묶음 목록(`kadan help --all`)을 같은 커밋에서 고친다. 시험이 빠진 명령을 잡는다.
@@ -89,7 +89,7 @@
 ### 우편과 발령 선택
 
 - 맥락·질문·답장·보고는 `mail`, 실행 카드 발령은 `dispatch --task`를 쓴다.
-- 두 명령은 인자에 본문이 없으면 표준 입력을 읽고, `--help`로 사용법을 보여 준다.
+- 두 명령은 인자에 본문이 없으면 표준 입력을 읽고, `--help`나 `-h`로 사용법을 보여 준다(`-h` 한 낱말을 본문으로 보내려면 표준 입력으로 준다).
 - 본문을 위치 인자로 주면서 아직 아무도 읽지 않은 파일(읽기 위치 0)을 표준 입력으로 함께 주면 거절한다(`send`도 같다).
   `--expect-reply '질문' < 파일`처럼 파일 본문이 조용히 버려지는 꼴을 막는다.
   부모가 이미 읽은 표준 입력을 물려받은 호출(heredoc으로 띄운 스크립트 안, `while read … done < 파일` 안)은 위치 인자만 보낸다.
@@ -172,7 +172,7 @@ tmux 세션을 종료한 뒤 원장의 최신 탭 ID를 조회하고, `terminal 
 
 | 명령 | 하는 일 | 자세히 |
 |---|---|---|
-| `kadan runners` | 역할별 실행기·모델·폴백 순서 설정. `show`·`init`·`set`·`runner`·`model`·`block`·`unblock`(차단 풀기, `--roles`를 주면 그 역할만. 모든 역할로 막은 모델은 일부 역할만 풀어도 자유 세션(`solo`)은 계속 막히고, 통째로 풀어야 풀린다)·`preset`·`fallback`. 설정에 `machine` 칸이 있으면 슈퍼감독·감시 AI·시니어·설명 AI·비서의 `set`·`fallback`은 기계 공통에 쓰이고 `--preset`을 붙이면 거절한다("기계 공통 자리(…)는 프리셋을 받지 않는다"), `import`는 파일의 그 다섯 자리를 걸러 내고 `dropped`로 알린다([runner-settings.md](runner-settings.md)의 "`machine` 칸이 있는 파일의 쓰기"). `migrate --dry-run`(미리 보기) · `migrate --revision N --reason <이유>`(다섯 자리를 `machine` 칸으로 나눔) · `migrate --undo …`(되돌리기): 이주는 비교 모드가 켜져 있거나 옛 코드로 떠 있는 감시기·대시보드가 있으면 거절한다. 되돌리기는 감시기·대시보드를 확인하지 않고(코드를 되돌린 뒤에도 칠 수 있게) 비교 모드만 본다. 둘 다 역할 세션(`KADAN_ROLE` 있음)은 Autopilot과 무관하게 `--quote`가 필요하며 슈퍼감독만 치고, 위치 인자(`migrate undo` 등)는 거절한다([이주](runner-settings.md#이주-kadan-runners-migrate)). Autopilot이 켜진 동안 역할 세션의 쓰기는 `--quote "<kyle 원문>"`이 있을 때만 통하고 원장에 원문·역할이 남는다(`export --out` 제외) | [실행 모델 설정](runner-settings.md) |
+| `kadan runners` | 역할별 실행기·모델·폴백 순서 설정. `show`·`init`·`set`·`runner`·`model`·`block`(막은 범위에서 그 모델을 쓰는 프리셋·기계 공통 자리를 표준 오류로 알린다)·`unblock`(차단 풀기, `--roles`를 주면 그 역할만. 모든 역할로 막은 모델은 일부 역할만 풀어도 자유 세션(`solo`)은 계속 막히고, 통째로 풀어야 풀린다)·`preset`·`fallback`. 설정에 `machine` 칸이 있으면 슈퍼감독·감시 AI·시니어·설명 AI·비서의 `set`·`fallback`은 기계 공통에 쓰이고 `--preset`을 붙이면 거절한다("기계 공통 자리(…)는 프리셋을 받지 않는다"), `import`는 파일의 그 다섯 자리를 걸러 내고 `dropped`로 알린다([runner-settings.md](runner-settings.md)의 "`machine` 칸이 있는 파일의 쓰기"). `migrate --dry-run`(미리 보기) · `migrate --revision N --reason <이유>`(다섯 자리를 `machine` 칸으로 나눔) · `migrate --undo …`(되돌리기): 이주는 비교 모드가 켜져 있거나 옛 코드로 떠 있는 감시기·대시보드가 있으면 거절한다. 되돌리기는 감시기·대시보드를 확인하지 않고(코드를 되돌린 뒤에도 칠 수 있게) 비교 모드만 본다. 둘 다 역할 세션(`KADAN_ROLE` 있음)은 Autopilot과 무관하게 `--quote`가 필요하며 슈퍼감독만 치고, 위치 인자(`migrate undo` 등)는 거절한다([이주](runner-settings.md#이주-kadan-runners-migrate)). Autopilot이 켜진 동안 역할 세션의 쓰기는 `--quote "<kyle 원문>"`이 있을 때만 통하고 원장에 원문·역할이 남는다(`export --out` 제외) | [실행 모델 설정](runner-settings.md) |
 | `kadan refresh [선임]` | **감독 교대**(원장 유지, 새 세션으로). `kadan swap` 앞단: 선임을 빼면 이 레포의 살아 있는 슈퍼감독 하나(`kadan super`와 같은 판정, 여럿·없음·확인 불가면 멈춤), 후임은 안 쓴 다음 이름(`…-2`, `-3` …, 슈퍼감독 자리는 `…슈퍼감독-N` 꼴 유지), 관계표는 지금 살아 있는 감시기가 읽은 표로 정한다. **`--at-boundary`와 `--context`는 자동으로 채우지 않는다**: 둘 중 하나라도 빠지면 인계를 시작하지 않고 정한 값·참고 문서 후보(최대 5건, 고르지 않음)·바로 칠 명령 한 줄만 보이고 종료 코드 2다. `--as 실행기:모델[:강도] --reason <이유>`면 후임을 그 등록 모델로 띄운다(`kadan start --as`와 같은 검사, `--reason` 필수). `accept`·`finish`·`status`·`abort`는 `kadan swap`과 같다. 저장 전환 중에는 실제 인계·`accept`·`finish`·`abort`만 막고 `--help`·`status`·미리보기는 된다. 차이: `kadan refresh`는 원장을 유지한 채 새 세션으로 감독을 교대하고(`--as`로 실행기·모델 변경), `kadan claude refresh`는 같은 대화를 유지한 채 다시 켜거나 한도 화면을 깨운다 → [인계 안내](handover.md#kadan-refresh-앞단) | `--to`, `--as --reason`, `--at-boundary`, `--context <절대문서>`, `--source-ended`, `--manual \| --wait-timeout --notify` |
 | `kadan swap <선임> --to <후임> …` | **새 세션 토스**(옛 이름 `kadan handover`도 같다): 담당 인계. `accept`·`finish`·`status`·`abort`. 갇힌 인계는 사람이 확인한 뒤 `abort <id> --source-gone`(책임 이전 전에 선임이 끝남)·`finish <id> --activation-confirmed`(전환 완료 편지가 도착해 있음)로 닫는다([상태별 표](handover.md#실패-시)). `--existing`이면 후임을 새로 띄우지 않고 이미 떠 있는 카단 세션에 넘긴다 | [인계 안내](handover.md) |
 | `kadan storage` | 원장 저장소 점검. `verify`·`pause`·`resume` (옛 JSONL 홈 변환은 태그 `jsonl-last` 버전에서) | [SQLite 저장](sqlite-storage.md) |
@@ -196,6 +196,7 @@ tmux 세션을 종료한 뒤 원장의 최신 탭 ID를 조회하고, `terminal 
 
 1. 역할 잠금 → 마지막 `start` 기록 확인(이미 `stop`된 역할·죽은 pane·기록과 다른 PID·자기 자신은 거절).
 2. 끝나지 않은 카드(`stop`이 알리는 것과 같은 판정)가 있어도 거절하지 않는다(2026-11-10 [kyle] "카드있을때 리스타트할수도있자나" — restart는 대화·우편 세대·카드 책임·감시 발령을 이어받아 카드가 끊기지 않는다). 목록은 stop·start 기록의 `pendingTasks`로 남긴다(카드가 없으면 칸 자체가 없다). 대신 대화 확인(3~4)과 마지막 원장 다시 읽기·세대 검사가 모두 끝난 뒤 **끄기 바로 앞에서**(확인 다음 단계가 곧 세션 종료다) 화면이 쉬는 중이고 최근 사람 입력이 없는지 확인한다(비서·계정 전환 재시작도 같은 자리). 응답 생성 중이거나 판정할 수 없으면 끄지 않고 거절한다("응답 생성 중(또는 최근 사람 입력)이라 끄지 않았다 — 잠시 뒤 다시 하거나, 사람이 확인했으면 --force"). `--force`는 이 확인만 건너뛰고 stop·start 기록에 `forced`·`forcedTasks`를 더 남긴다. 역할은 `--force`를 쓰지 않는다(스스로 밝힌 신분이라 사람인지 검증할 수 없다 — 역할 지침에 한 줄).
+   같은 화면에 백그라운드 작업 표시(claude `… shells still running`, codex `… background terminals running`, 좁은 창에서 접힌 꼴 포함)가 있으면 시작 기록의 프로필로 가른다. 작업자·검수자는 "백그라운드 작업이 도는 중: 끝난 뒤 다시 하거나 --force로 끊어라"로 거절하고, 감독·슈퍼감독·비서 등 나머지는 막지 않고 "경고: 백그라운드 작업 표시가 있다 — 다시 켜면 그 작업은 끊긴다" 한 줄을 낸다(대시보드 '다시 띄우기'도 같은 글을 보인다). 계정 전환 재시작(`kadan claude refresh --yes`)은 이 표시를 보지 않는다.
 3. 이 pane의 **실행기 본체 사슬**이 **지금 실제로** 연 대화를 표의 `conversation`으로 확정한다. 본체 사슬 = 트리에서 마지막 `start` 명령의 실행기·모델과 `ps` 인자가 맞는 프로세스 중 조상에 맞는 것이 없는 **뿌리 1개**와, 그 아래로 맞는 프로세스가 하나씩 이어진 것(codex의 node 래퍼→네이티브 바이너리). 뿌리가 0·2개 이상이거나 사슬이 갈리면 거절한다(같은 실행기의 하위 에이전트와 구분할 수 없다). `open-file`은 사슬이 연 파일에서, `pid-json`은 **뿌리 PID의 파일만** 읽는다. 표의 `conversation.evidence`(lock 등 저장 여부와 무관하게 ID를 드러내는 파일의 정규식)까지 합쳐 서로 다른 대화 ID가 둘 이상 보이면 거절한다. 자식 도구가 연 파일은 후보가 아니다(2026-10-14 실측: 열린 rollout·lock은 네이티브 codex가 가진다).
    `pid-json`의 `match`는 없는 키는 건너뛰고 있는 키는 틀 값과 같아야 한다. 키 유무와 관계없이
    파일 수정 시각이 살아 있는 뿌리 프로세스 시작 시각 이상이어야 한다(`ps lstart`가 초 단위라 같은 초는 허용).

@@ -102,7 +102,9 @@ export function normalizeFloorRead(value) {
 export function sleepMs(ms) { if (ms > 0) spawnSync("sleep", [String(ms / 1000)]); }
 
 // booleans: 명령별로만 불리언인 옵션 이름(예: discord send의 quiet). 같은 이름이 다른 명령에서는 값을 받는다(wait --quiet 초).
-export function parseFlags(argv, {booleans = []} = {}) {
+// switches: 값 없이 쓰는데 위 불리언 목록에는 없는 옵션 이름. 뒤 낱말을 값으로 읽는 것은 그대로 두고, 바로 뒤의 `-h`만 삼키지 않는다
+// (`runners model … --remove -h`가 도움말이 아니라 실제로 지우지 않게). 값을 받는 옵션 뒤의 `-h`(`--reason -h`)는 값이다.
+export function parseFlags(argv, {booleans = [], switches = []} = {}) {
   const flags = {};
   const rest = [];
   for (let index = 0; index < argv.length; index++) {
@@ -120,10 +122,12 @@ export function parseFlags(argv, {booleans = []} = {}) {
       booleans.some(name => arg === `--${name}`)
     ) {
       flags[arg.slice(2)] = true;
+    } else if (arg === "-h") {
+      flags.help = true;
     } else if (arg.startsWith("--")) {
       const name = arg.slice(2);
       let value;
-      if (index + 1 < argv.length && !argv[index + 1].startsWith("--")) {
+      if (index + 1 < argv.length && !argv[index + 1].startsWith("--") && !(argv[index + 1] === "-h" && switches.includes(name))) {
         value = argv[++index];
       } else {
         value = true;
