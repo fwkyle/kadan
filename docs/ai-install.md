@@ -30,7 +30,7 @@ The CLI is not translated yet. These strings appear in real output and mean the 
 | `풀려면:` | "To fix:" followed by the command to run |
 | `비서` | The secretary role, the default AI session |
 | `대시보드` | The dashboard |
-| `창 열림(manual)` | "Window: manual", meaning no window was opened for you |
+| `창 설정이 none이라 창을 열지 않았다 — 직접:` | "The window setting is none, so no window was opened. Attach yourself with:" followed by the tmux command to run |
 
 ## 0. What not to do
 
@@ -78,7 +78,7 @@ kadan up                                                # start the secretary an
 
 - If both `codex` and `claude` exist, `kadan init` picks `codex` for the secretary. If the user wants the other one, redo it with `kadan init --runner claude` or `--runner codex`.
 - With Codex, when a readable model list exists, worker and supervisor defaults are filled in. If there is no model list, or only Claude is installed, some role values may stay empty. Pass the message from the command output to the user and do not pick a model on your own. The reviewer role is always empty. Fill empty roles later as described in [runner settings](runner-settings.md).
-- On macOS, with the default window setting (`none`), `kadan up` does not open a window by itself. `kadan attach 비서` behaves the same and prints only a `창 열림(manual)` line. The person attaches to the secretary from a terminal with the command `kadan up` printed: `tmux -L kadan attach -t kadan-비서`. If the socket name was changed (`KADAN_SOCKET`), use the printed value. To use the Rottie window app on macOS, set it with `kadan window set rottie --rottie-bin <absolute path>` ([command reference](commands.md)). On Linux no window is opened automatically either, so attach with the printed tmux command. If something is blocked, go to step 4.
+- On macOS, with the default window setting (`none`), `kadan up` does not open a window by itself. `kadan attach 비서` does not open one either; it prints the command to attach with. The person attaches to the secretary from a terminal with the command either of them printed: `tmux -L kadan attach -t kadan-비서`. If the socket name was changed (`KADAN_SOCKET`), use the printed value. To use the Rottie window app on macOS, set it with `kadan window set rottie --rottie-bin <absolute path>` ([command reference](commands.md)). On Linux no window is opened automatically either, so attach with the printed tmux command. If something is blocked, go to step 4.
 
 **Success looks like:** `kadan up` prints an address such as `대시보드: http://127.0.0.1:8790`.
 

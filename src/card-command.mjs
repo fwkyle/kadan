@@ -6,6 +6,9 @@ import { normalizeSha } from './review-sha.mjs';
 import { formatReport, loadChecks, runCardChecks } from './completion-checks.mjs';
 import { effectiveCardRole } from './handover-state.mjs';
 import { readRecoveryLedger } from './ledger.mjs';
+import { ledgerStreams, taskSend, validateDomainEvent } from './ledger-domains.mjs';
+import { buildCardCenter } from './card-center.mjs';
+import { storageSnapshot, SYSTEM_ROWS } from './storage.mjs';
 import { taskIdentity } from './task-identity.mjs';
 
 // 문구는 2026-12-29에 정한 글자 그대로다.
@@ -24,13 +27,65 @@ function currentRoles(home,addresses) {
   const identity=taskIdentity(addresses());
   return card=>effectiveCardRole(card,entries,identity);
 }
+// card list용: 발령·완료·인계 줄만 저장된 순서로 한 번에 읽는다. 발령(dispatch)과 완료(done)는 작업 영역에, 인계는 시스템 영역에 있고
+// 과거 영역에는 셋이 섞여 있다. 인계는 앞선 발령의 담당을 옮기므로 두 영역을 저장 순번으로 합친다(시각으로 정렬하지 않는다).
+// 원장이 10배면: 읽기는 카드 수와 상관없이 한 번이고, 작업 영역 줄 수와 과거·시스템 영역의 해당 종류 줄 수(종류 색인)에 비례한다.
+// 감시·우편 줄은 읽지 않는다. 그래서 원장 전체의 손상(빠진 순번·연결)은 여기서 알리지 않는다.
+// 다만 합치는 데 쓰는 순번이 없거나 겹치거나 거꾸로면 앞뒤를 알 수 없으므로 전체 조회처럼 던진다. 읽지 않은 줄 때문에 생긴 간격은 정상이다.
+function inOrder(stream,rows) {
+  let previous=0;
+  for(const row of rows){
+    validateDomainEvent(stream,row);
+    if(row._ledgerOrder<=previous)throw new Error(`도메인 원장 순서 손상: ${stream}`);
+    previous=row._ledgerOrder;
+  }
+  return rows;
+}
+function readRunEntries(home) {
+  return storageSnapshot(home,db=>{
+    if(!db)return [];
+    const rows=(sql,...values)=>db.prepare(sql).all(...values).map(row=>JSON.parse(row.payload));
+    const ofKind=`SELECT seq,payload FROM events WHERE ${SYSTEM_ROWS} AND stream=? AND json_extract(payload,'$.kind')=?`;
+    const legacy=rows(`${ofKind} UNION ALL ${ofKind} UNION ALL ${ofKind} ORDER BY seq`,
+      ...['send','done','handover'].flatMap(kind=>['ledger.jsonl',kind]));
+    const {tasks,system}=ledgerStreams;
+    const later=[...inOrder(tasks,rows('SELECT payload FROM events WHERE stream=? ORDER BY seq',tasks)),
+      ...inOrder(system,rows(`${ofKind} ORDER BY seq`,system,'handover'))].sort((a,b)=>a._ledgerOrder-b._ledgerOrder);
+    if(later.some((e,i)=>i>0&&e._ledgerOrder===later[i-1]._ledgerOrder))throw new Error('도메인 원장 순번 중복');
+    return [...legacy.filter(e=>e.kind!=='send'||taskSend(e)),...later.map(e=>e.kind==='dispatch'?{...e,kind:'send'}:e)];
+  });
+}
+const canBeDone=card=>['assigned','ready'].includes(card.status);
+// 목록의 계산 칸. effectiveStatus는 저장된 상태와 같고, 마지막 실행이 ok로 확정됐는데 카드가 열린 채면 'done'이다.
+// 판정은 대시보드 '실행 끝·카드 열림'(card-center doneButOpen)을 그대로 쓴다: 실패·재발령·다시 연 카드는 끝난 것이 아니다.
+// 입력은 발령·완료·인계 줄뿐이다. 완료 뒤에 온 작업 ID 달린 우편함 우편을 대시보드는 새 실행으로 세지만 여기서는 세지 않는다.
+// 원장을 읽지 못하면 목록은 막지 않는다. 담당은 저장된 값이고, 열린 카드의 완료 여부는 모름(null)이다.
+function listState(home,cards,shown) {
+  try{
+    const entries=readRunEntries(home),identity=taskIdentity(cards);
+    const {doneButOpen}=buildCardCenter({cards:shown.filter(canBeDone),identityCards:cards,
+      entries,tree:[],runtimeKnown:false});
+    const doneAt=new Map(doneButOpen.map(c=>[c.key,c.doneAt]));
+    return card=>({role:effectiveCardRole(card,entries,identity),
+      effectiveStatus:doneAt.has(card.key)?'done':card.status,...(doneAt.has(card.key)?{doneAt:doneAt.get(card.key)}:{})});
+  }catch(error){
+    process.stderr.write(`경고: 원장을 읽지 못해 인계와 완료를 반영하지 못했습니다. 저장된 담당을 보이고 완료 여부는 모름(null)입니다 — ${error.message}\n`);
+    return card=>({role:card.role,effectiveStatus:canBeDone(card)?null:card.status});
+  }
+}
 export function cardCommand(args,flags,{home,by,floor}) {
   const store=new CardStore(home),[command,key]=args;
   if(flags.help||!command)return 'kadan card list | show <저장소/ID> | create <저장소/ID> --repo-path <절대경로> --source <파일> [--title 제목] [--work-type execution|coordination] [--difficulty hard] [--supersedes <저장소/옛카드> [--note 이유]] | update <키> --revision N --status draft|ready|assigned|hold|done|cancelled|superseded|archived --scope <승인범위> --board <판> --role <역할> --note <이유> [--status-reason <상태이유>] [--resolution-owner <후속담당>] [--next-action <다음행동>] [--rally-id 묶음 --rally-title 제목 --rally-round N --rally-step implementation|fix|review|research] [--rally-from 저장소/앞카드 --rally-round N --rally-step 단계] [--replaced-by 저장소/후속카드 | --replaced-by-text "이어받은 업무 키 또는 짧은 설명"] [--turn-owner 현재차례] [--difficulty hard|normal (작업자 단계 실행 카드만. normal은 칸을 지운다)] | note <키> --revision N --kind decision|question|answer|progress --note <내용> [--turn-owner 현재차례] | brief <키> --revision N --title <쉬운제목> --workstream <작업묶음> [--stage 구현|검수|통합|프리뷰 확인|조율|조사|기타] [--goal 목표] [--summary 설명] [--next 다음일] [--blocker 막힌이유] | report <키> --revision N --outcome implemented|pass|changes|exception|ok|failed [--result-file 기존절대경로] [--sha 검수한커밋(7~40자리, 검수자 권장)] | check <키>(카드 「## 완료 검사」 줄(발령 때 저장한 것)을 다시 돌려 보이고 카드 메모에 남김. 막지 않음) | link <키> | refresh <키>(발령 전 초안의 원본 파일을 다시 읽음). 실행 카드를 assigned로 바꿀 때는 티키타카 묶음(--rally-*)이 필수다(작은 작업은 1라운드 구현 턴). --supersedes는 같은 일을 새 카드로 다시 발령할 때 옛 카드를 대체로 함께 정리한다(옛 카드가 첫 화면 오래된 미확정에 남지 않게). 완료=이 카드로 해냄, 대체=다른 카드나 업무가 이어받아 끝냄(후속 카드가 하나가 아니면 --replaced-by-text), 취소=안 하기로 함.';
   if(command==='brief')return new BriefStore(home).write(key,flags,by);
   if(command==='list'){
-    const cards=store.listSummaries(),roleOf=currentRoles(home,()=>cards);
-    return cards.filter(c=>(!flags.status||c.status===flags.status)&&(!flags.repo||c.repo===flags.repo)).map(c=>({key:c.key,title:c.title,status:c.status,board:c.board,role:roleOf(c),workType:c.workType||'execution',...(c.difficulty?{difficulty:c.difficulty}:{}),revision:c.revision}));
+    // 다시 연 카드인지는 이력의 상태·담당 변경 시각으로 가리므로 열린 카드의 이력까지 읽는다(이것도 SQL 한 번).
+    const cards=store.listWatch(),shown=cards.filter(c=>(!flags.status||c.status===flags.status)&&(!flags.repo||c.repo===flags.repo));
+    const stateOf=listState(home,cards,shown);
+    return shown.map(c=>{
+      const {role,...state}=stateOf(c);
+      return {key:c.key,title:c.title,status:c.status,board:c.board,role,workType:c.workType||'execution',
+        ...(c.difficulty?{difficulty:c.difficulty}:{}),revision:c.revision,at:c.at,...(c.activityAt?{activityAt:c.activityAt}:{}),...state};
+    });
   }
   if(command==='show'){
     const card=store.get(key);

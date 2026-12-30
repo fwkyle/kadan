@@ -3,18 +3,55 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import cp, { spawn, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { appendLedger, readLedger, readMailBody } from '../src/ledger.mjs';
 import { createDatabase, writeStorageMarker } from '../src/storage.mjs';
 import { MailWatch } from '../src/watch-mail.mjs';
+import { markedChildren, signalChild, stopChild } from './helpers/child-cleanup.mjs';
 
-for (const profileSource of ['start','roles']) test(`09-07 실제 CLI 인계: ${profileSource} 프로필 승계와 이름 접두사가 겹치는 후임 보존`, {skip:spawnSync('tmux',['-V']).status!==0}, ()=>{
+// 이 시험이 띄운 것(CLI·분리된 인계 실행기·tmux)은 환경의 표지를 물려받는다. 부모가 바뀌어도 표지로 찾는다.
+const ownerMarker=()=>`KADAN_HANDOVER_OWNER_${randomUUID().replaceAll('-','')}`;
+// 서버 없음은 끝까지 실행된 조회의 종료 코드 1뿐이다. 실행 오류나 신호는 서버가 있는지 모르는 것이라 실패시킨다.
+function serverAlive(socket) {
+ const r=spawnSync('tmux',['-L',socket,'list-sessions'],{encoding:'utf8'});
+ if(r.error||r.signal||![0,1].includes(r.status))
+  throw new Error(`tmux -L ${socket} 조회 실패: ${r.error?.message??r.signal??`종료 ${r.status}`}`);
+ return r.status===0;
+}
+// 끄라는 신호만 보내고 돌아가지 않는다. 서버를 만들 수 있는 프로세스가 남아 있으면 kill-server 뒤에 서버가 다시 생기므로,
+// 표지가 있는 프로세스와 서버가 모두 없는 것을 볼 때까지 되풀이한다. 끝내 남으면 무엇이 남았는지 알리고 실패한다.
+async function stopOwned({socket,marker,children=[]}) {
+ const tmux=(...args)=>spawnSync('tmux',['-L',socket,...args],{encoding:'utf8'});
+ let left,server;
+ // 감시기는 이름을 바꿔 표지가 안 보인다. 손잡이로 끈다. 못 끄거나 조회가 실패해도 서버는 끄고 오류를 알린다.
+ try {
+  for(const child of children)await stopChild(child,5000);
+  const started=Date.now();
+  do {
+   for(const row of markedChildren(marker))signalChild(row,marker,Date.now()-started<5000?'SIGTERM':'SIGKILL');
+   tmux('kill-server'); // 이 시험이 띄운 서버만
+   await delay(100);
+   left=markedChildren(marker);server=serverAlive(socket);
+  } while((left.length||server)&&Date.now()-started<20000);
+ } catch(error) {tmux('kill-server');throw error;}
+ if(!left.length&&!server)return;
+ // 명령줄에는 본문이 실릴 수 있어 프로그램 이름과 상태만 적는다.
+ const pids=left.map(row=>row.pid).join(',');
+ const rows=pids?spawnSync('ps',['-o','pid=,ppid=,stat=,etime=,comm=','-p',pids],{encoding:'utf8'}).stdout.trim():'없음';
+ const sessions=server?tmux('list-sessions','-F','#{session_name} pid=#{pid}').stdout.trim():'없음';
+ assert.fail(`정리 뒤 20초가 지나도 남음 — tmux -L ${socket}: ${sessions}; `+
+  `프로세스(PID·부모·상태·경과·이름): ${rows}`);
+}
+
+for (const profileSource of ['start','roles']) test(`09-07 실제 CLI 인계: ${profileSource} 프로필 승계와 이름 접두사가 겹치는 후임 보존`, {skip:spawnSync('tmux',['-V']).status!==0}, async()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-handover-cli-test-'));
  const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
  const env={...process.env,KADAN_HOME:home,KADAN_SOCKET:path.basename(home),KADAN_WINDOW:'none',KADAN_FLOOR:'tmux',KADAN_ROLE:'비서'};
+ const marker=ownerMarker();env[marker]='1';
  const run=(args,role='비서')=>{
   const r=spawnSync(process.execPath,[cli,...args],{env:{...env,KADAN_ROLE:role},cwd:os.tmpdir(),encoding:'utf8'});
   assert.equal(r.status,0,r.stderr+r.stdout);return r.stdout;
@@ -52,6 +89,7 @@ for (const profileSource of ['start','roles']) test(`09-07 실제 CLI 인계: ${
   assert.equal(spawnSync('tmux',['-L',env.KADAN_SOCKET,'has-session','-t','=kadan-qa-감독-2']).status,0);
  } finally {
   for(const role of ['qa-감독','qa-감독-2'])spawnSync(process.execPath,[cli,'stop',role],{env,cwd:os.tmpdir(),encoding:'utf8'});
+  await stopOwned({socket:env.KADAN_SOCKET,marker});
  }
 });
 
@@ -75,6 +113,7 @@ function backgroundFixture({human=false,sqlite=false}={}) {
  const env={PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,TMUX_TMPDIR:process.env.TMUX_TMPDIR,LANG:'en_US.UTF-8',
   KADAN_ALT_CHECK_MS:process.env.KADAN_ALT_CHECK_MS,
   KADAN_HOME:home,KADAN_SOCKET:path.basename(home),KADAN_WINDOW:'none',KADAN_FLOOR:'tmux',KADAN_ROLE:human?'':'qa-상위'};
+ const marker=ownerMarker();env[marker]='1';
  const graph=path.join(home,'parents.json'),context=path.join(home,'context.md'),receipt=path.join(home,'receipt.json');
  fs.writeFileSync(graph,JSON.stringify({'qa-감독':'qa-상위','qa-작업자':'qa-감독','qa-상위':'@user'}));
  fs.writeFileSync(context,'격리 CLI 시험만 승인');
@@ -96,18 +135,7 @@ function backgroundFixture({human=false,sqlite=false}={}) {
   fs.writeFileSync(receipt,JSON.stringify({taskIds:[],evidencePaths:[context],nextAction:'격리 시험 결과 확인'}));
   run(['handover','accept',f.s.id,'--receipt',receipt],'qa-감독-2');
  };
- f.cleanup=()=>{
-  if(f.watch?.exitCode===null)f.watch.kill('SIGTERM');
-  if(f.s?.runner.pid){
-   const command=spawnSync('ps',['-p',String(f.s.runner.pid),'-o','command='],{encoding:'utf8'}).stdout;
-   if(command.includes(runnerFile)&&command.includes(f.s.id)){
-    // ps로 본 뒤 스스로 끝났으면 치울 것이 없다. 권한 없음 같은 다른 오류는 그대로 던진다.
-    try{process.kill(f.s.runner.pid,'SIGTERM');}catch(error){if(error.code!=='ESRCH')throw error;}
-   }
-  }
-  for(const role of [...roles,'qa-감독-2'])spawnSync('tmux',['-L',env.KADAN_SOCKET,'kill-session','-t',`=kadan-${role}`],{encoding:'utf8'});
-  spawnSync('tmux',['-L',env.KADAN_SOCKET,'kill-server'],{encoding:'utf8'}); // 이 시험이 띄운 서버만
- };
+ f.cleanup=()=>stopOwned({socket:env.KADAN_SOCKET,marker,children:[f.watch,f.runnerChild]});
  return f;
 }
 
@@ -142,6 +170,49 @@ runWatch({floor:tmuxFloor,readEntries:()=>readLedger(),readCards:()=>[],readWork
  return f.watch;
 }
 
+test('정리: tmux 조회가 오류나 신호로 끝나면 서버가 없는 것으로 보지 않고 실패한다', async t=>{
+ const original=cp.spawnSync;let answer;
+ t.after(()=>{cp.spawnSync=original;syncBuiltinESMExports();});
+ cp.spawnSync=command=>command==='tmux'?answer:{status:0,stdout:''}; // ps에는 표지 있는 프로세스가 없다
+ syncBuiltinESMExports();
+ const clean=()=>stopOwned({socket:'kadan-handover-fake',marker:ownerMarker()});
+ for(const [failed,reason] of [
+  [{status:null,signal:null,error:new Error('spawnSync tmux EAGAIN')},/조회 실패: .*EAGAIN/],
+  [{status:null,signal:'SIGKILL'},/조회 실패: SIGKILL/],
+  [{status:127,signal:null},/조회 실패: 종료 127/],
+ ]){answer=failed;await assert.rejects(clean,reason);}
+ answer={status:1,signal:null,stdout:'',stderr:'no server running'};
+ await clean(); // 대조: 정상적인 서버 부재
+});
+
+// 바쁜 맥에서 CLI가 시간 상한에 끊기면 그 자식 tmux가 뒤늦게 세션을 만든다. 정리가 먼저 지나가면 서버가 남았다(KDN-TODO-423).
+test('정리: 끊긴 CLI의 tmux가 늦게 만들려던 세션까지 남기지 않는다', {skip:!hasTmux,timeout:60000},async()=>{
+ const f=backgroundFixture(),bin=path.join(f.home,'bin'),asked=path.join(f.home,'asked');
+ try {
+  // new-session만 2초 늦추는 tmux. 부르는 쪽이 끊겨도 혼자 이어 간다.
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin,'tmux'),`#!${process.execPath}
+const {spawnSync}=require('node:child_process'),args=process.argv.slice(2);
+if(args.includes('new-session')){
+ require('node:fs').writeFileSync(${JSON.stringify(asked)},'x');
+ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2000);
+}
+const r=spawnSync('tmux',args,{stdio:'inherit',env:{...process.env,PATH:${JSON.stringify(process.env.PATH)}}});
+process.exit(r.status??1);
+`,{mode:0o755});
+  const started=spawn(process.execPath,[cli,'start','qa-감독','--cmd','cat'],
+   {cwd:os.tmpdir(),env:{...f.env,PATH:bin+path.delimiter+f.env.PATH},stdio:'ignore'});
+  const exited=new Promise(resolve=>started.once('exit',resolve));
+  await until(()=>fs.existsSync(asked));
+  started.kill('SIGTERM');await exited;
+  await f.cleanup();
+  await delay(3000); // 늦춘 2초가 지난 뒤에도 서버가 없어야 한다
+  assert.equal(serverAlive(f.env.KADAN_SOCKET),false,'정리 뒤에 tmux 서버가 다시 생겼다');
+ } finally {
+  await f.cleanup();
+ }
+});
+
 test('독립 CLI 한 사이클: 부모 종료→지연 accept→실제 watch 기록→정확 선임 종료/하위 보존/활성화와 최종통지 1회', {skip:!hasTmux,timeout:35000},async t=>{
  const f=backgroundFixture({sqlite:true});
  try {
@@ -174,7 +245,7 @@ test('독립 CLI 한 사이클: 부모 종료→지연 accept→실제 watch 기
   assert.equal(readLedger(f.home).filter(e=>e.kind==='send').length,rows.filter(e=>e.kind==='send').length);
   const status=JSON.parse(f.run(['handover','status',s.id]));assert.equal(status.originalHierarchy,undefined);assert.equal(status.runner.resultPath,s.runner.resultPath);
   t.diagnostic(`home=${f.home}; begin=${f.elapsed}ms; parent=${f.parentPid}; runner=${s.runner.pid}; transfer/stop/activation/notification=1/1/1/1`);
- } finally {f.cleanup();}
+ } finally {await f.cleanup();}
 });
 
 test('사람 CLI는 상한 뒤 기존 비서 우편 1건을 보관하고 가상 비서 역할을 생성하지 않는다', {skip:!hasTmux,timeout:30000},async t=>{
@@ -191,7 +262,7 @@ test('사람 CLI는 상한 뒤 기존 비서 우편 1건을 보관하고 가상 
   assert.equal(f.raw(['handover','finish',f.s.id,'--wait-timeout','1']).status,1);
   assert.equal(f.raw([...f.beginArgs,'--timeout','90']).status,1);
   t.diagnostic(`home=${f.home}; timeout=${result.status}; secretary-mail=1; source-preserved=true`);
- } finally {f.cleanup();}
+ } finally {await f.cleanup();}
 });
 
 test('CLI 수신자 세대 변경과 명시 notify: 새 PID로 자동 우회 없이 통지 실패 보관', {skip:!hasTmux,timeout:30000},async t=>{
@@ -209,7 +280,7 @@ test('CLI 수신자 세대 변경과 명시 notify: 새 PID로 자동 우회 없
   assert.equal(result.notification.error.code,'KADAN_PID_MISMATCH');
   assert.equal(readLedger(f.home).filter(e=>e.kind==='send'&&e.role==='qa-상위').length,0);
   t.diagnostic(`home=${f.home}; recipient-generation-mismatch=not-sent; fallback=0`);
- } finally {f.cleanup();}
+ } finally {await f.cleanup();}
 });
 
 // CLI가 띄우는 runner는 detached라 종료 코드를 볼 수 없다. 예약까지만 하고 runner 파일은 시험의 자식으로 띄운다.
@@ -268,9 +339,7 @@ test(`CLI 수신자 창에 사람이 입력 중이면 ${ending} 통지를 우편
   assert.ok(nudges[0][1].includes(result.notification.mailId));
   t.diagnostic(`home=${f.home}; ${ending}=stored; exit=${expectedExit}; watch-nudge=1`);
  } finally {
-  if(f.runnerChild?.exitCode===null)f.runnerChild.kill('SIGTERM');
-  if(f.s)f.s.runner={}; // cleanup의 PID 종료 대상은 CLI가 띄운 runner뿐이다.
-  f.cleanup();
+  await f.cleanup();
  }
 });
 
@@ -290,7 +359,7 @@ test('CLI runner 중단은 status에 드러나며 자동 재실행 없이 수동
   assert.ok(f.pid('qa-감독'));assert.ok(f.pid('qa-감독-2'));
   assert.equal(readLedger(f.home).filter(e=>e.kind==='send'&&e.role==='qa-상위').length,0);
   t.diagnostic(`home=${f.home}; interrupted=true; duplicate-send=0; manual-abort=aborted`);
- } finally {f.cleanup();}
+ } finally {await f.cleanup();}
 });
 
 test('자동 시작 stdout만 수신자와 응답종료 안내를 담고 status/실패 결과에는 안내를 넣지 않는다', {skip:!hasTmux,timeout:30000},async t=>{
@@ -308,5 +377,5 @@ test('자동 시작 stdout만 수신자와 응답종료 안내를 담고 status/
   assert.equal(status.runner.status,'timed-out');assert.equal(status.nextAction,undefined);
   assert.equal(status.runner.nextAction,undefined);assert.equal(f.result().nextAction,undefined);
   t.diagnostic(`home=${f.home}; start-nextAction=1; status/failure-nextAction=0; recipient-pid=${recipientPid}`);
- } finally {f.cleanup();}
+ } finally {await f.cleanup();}
 });

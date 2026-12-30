@@ -37,6 +37,16 @@ export function liveSessionTree(cards,liveSessions) {
 // 첫 발령에 유효한 시각이 없으면 null로 남는다 — 뒤 재발령의 시각으로 메우면 먼저·나중 순서를 지어내게 된다.
 const firstSentAtOf=(old,e)=>old&&Object.hasOwn(old,'firstSentAt')?old.firstSentAt:Date.parse(e.t)?e.t:null;
 
+// 완료(doneAt) 뒤에 상태·담당을 바꿨는가. 저장은 언제나 지금 담당을 함께 적으므로, 인계받은 후임이 끝낸 카드는 완료 뒤 첫 메모가
+// 담당이 바뀐 줄이 된다. 그 줄이 완료 전에 확정된 이 실행의 인계(inheritedAt)를 뒤늦게 적은 것이면 그 줄이 없었을 때로 읽는다
+// (card-turn.mjs turnBoundary와 같은 원리). 인계 시각을 모르거나 그 밖의 재배정이면 바뀐 것이다.
+function changedAfterDone(facts,run,doneAt) {
+  const change=facts.roleChange,owned=Date.parse(run.inheritedAt);
+  const inherited=change&&change.role===run.role&&owned<=doneAt
+    &&owned>=Date.parse(change.after)&&owned<=Date.parse(change.at);
+  const changedAt=inherited?change.before:facts.changedAt;
+  return changedAt!==null&&changedAt>doneAt;
+}
 // 착수한 실행에 온 보충 글이면 그 앞의 명시 발령 시각(explicit)을 이어 싣는다. 순서 판단(execution-moved-on.mjs)만 쓴다.
 // sentAt은 지금처럼 마지막 전달 시각이다. 표시가 없는 발령(명시 재발령)과 끝난 실행에 온 발령은 새 기준이라 싣지 않는다.
 const supplementOf=(old,e)=>e.startReportAt===undefined?{}:{startReportAt:e.startReportAt,...(old?.state==='unconfirmed'
@@ -53,6 +63,9 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
   entries=identity.project(entries);
   const roles=new Map(tree.flatMap(b=>b.roles).map(r=>[r.role,r]));
   const plans=new Map(),runs=new Map();
+  // 마지막 인계 시각(inheritedAt). 후임에게 추가 발령해도 이어 간다. ownedAt은 이어 가지 않는다:
+  // 그 칸은 "지금 담당에게 붙은 시각"이라 추가 발령을 옛 시각으로 읽으면 넘어간 실행으로 숨는다(execution-moved-on).
+  const inheritedAtOf=(old,e)=>Object.hasOwn(e,'ownedAt')?e.ownedAt:old?.inheritedAt;
   for(const e of workEntries(entries,identity)) {
     if(!e?.taskId)continue;
     if(e.kind==='plan') {
@@ -61,8 +74,8 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     }
     if(!['send','done'].includes(e.kind)||!e.role)continue;
     const key=`${e.role}\0${taskEventKey(e)}`;
-    const old=runs.get(key);
-    if(e.kind==='send')runs.set(key,{role:e.role,taskId:e.taskId,by:e.by??'모름',sentAt:e.t,firstSentAt:firstSentAtOf(old,e),...(Object.hasOwn(e,'ownedAt')?{ownedAt:e.ownedAt,inheritedFrom:e.inheritedFrom}:{}),...supplementOf(old,e),at:e.t,state:'unconfirmed',board:e.board??null,executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
+    const old=runs.get(key),inheritedAt=inheritedAtOf(old,e);
+    if(e.kind==='send')runs.set(key,{...(inheritedAt?{inheritedAt}:{}),role:e.role,taskId:e.taskId,by:e.by??'모름',sentAt:e.t,firstSentAt:firstSentAtOf(old,e),...(Object.hasOwn(e,'ownedAt')?{ownedAt:e.ownedAt,inheritedFrom:e.inheritedFrom}:{}),...supplementOf(old,e),at:e.t,state:'unconfirmed',board:e.board??null,executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
     else runs.set(key,{...old,role:e.role,taskId:e.taskId,at:e.t,state:e.result==='ok'?'done':'failed',result:e.result,doneBy:e.by??'모름',executionKey:e.executionKey,rawTaskId:e.rawTaskId,taskConnection:e.taskConnection});
   }
   // 역할별 지금(끈 역할은 마지막) 세대를 띄운 기록의 실행기·모델. 다시 친 start는 그 세대의 모델을 지키고,
@@ -134,9 +147,7 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     const last=[...c.runs].sort((a,b)=>(Date.parse(a.sentAt??a.at)||0)-(Date.parse(b.sentAt??b.at)||0)).at(-1);
     if(last?.state!=='done')return [];
     const doneAt=Date.parse(last.at)||0;
-    const changedAt=(c.watchHistorySummary??listFactsOf(c).center).changedAt;
-    const changed=changedAt!==null&&changedAt>doneAt;
-    if(changed)return [];
+    if(changedAfterDone(c.watchHistorySummary??listFactsOf(c).center,last,doneAt))return [];
     return [{key:c.key,title:c.title,status:c.status,role:last.role,doneAt:last.at,doneBy:last.doneBy??'모름',revision:c.revision}];
   });
   const execution=result.filter(c=>c.workType!=='coordination');

@@ -153,7 +153,7 @@ kadan start worker --cmd 'codex --model <model>'
 kadan dispatch worker --task card-1 \
   "Do card-1. When finished, print KADAN:DONE <card-id> <ok|failed> as the last line. The card id is card-1."
 kadan wait worker      # reports the DONE marker or silence without guessing
-kadan attach worker    # opens the session (or run: tmux -L kadan attach -t kadan-worker)
+kadan attach worker    # opens a window, or with none configured prints: tmux -L kadan attach -t kadan-worker
 kadan status           # live roles
 kadan stop worker      # stops only sessions created by Kadan
 ```

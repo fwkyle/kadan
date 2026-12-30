@@ -265,3 +265,32 @@ test('실행기 그물(정적): kill-server는 -S 절대경로나 실행기 자�
     assert.doesNotMatch(source, /['"]-L['"],\s*['"]kadan['"]/, file);
   }
 });
+
+// 실행기의 KADAN_SOCKET은 함께 도는 시험 파일이 같이 쓴다. 거기에 kill-server를 치면 다른 파일의 세션이 사라진다
+// (window-env-leak, 2026-12-31). 흔히 쓰는 두 꼴만 글자로 본다. 다른 꼴로 돌려 쓰면 잡지 못한다.
+function killsSharedServer(source) {
+  // (1) 바닥의 tmux()는 process.env.KADAN_SOCKET을 쓴다. 파일이 그 값을 자기 이름으로 바꿔야 한다.
+  const floorKill = /import \{[^}]*\btmux\b[^}]*\} from '[^']*floor-tmux\.mjs'/.test(source) && /\btmux\(\['kill-server'\]\)/.test(source);
+  // withEnv에 넣은 변수는 이름이 무엇이든 된다. 다만 물려받은 소켓을 담은 변수면 자기 이름이 아니다.
+  const ownName = [...source.matchAll(/\bwithEnv\(\{[^}]*\bKADAN_SOCKET: (\w+)/g)].some(([, name]) =>
+    new RegExp(`\\b${name}\\s*=(?!=|\\s*(?:process\\.env\\.KADAN_SOCKET|currentSocket\\())`).test(source));
+  const ownSocket = ownName || /process\.env\.KADAN_SOCKET\s*=[^=]|\bKADAN_SOCKET: `/.test(source);
+  // (2) 물려받은 이름을 변수에 담아 -L로 끈다.
+  const inherited = /\bsocket\s*=\s*(?:process\.env\.KADAN_SOCKET|currentSocket\(\))/.test(source) && /'-L', socket, 'kill-server'/.test(source);
+  return (floorKill && !ownSocket) || inherited;
+}
+
+test('시험 파일(정적): 실행기와 함께 쓰는 소켓에 kill-server를 치지 않는다', () => {
+  const dir = fileURLToPath(new URL('./', import.meta.url));
+  const read = name => fs.readFileSync(path.join(dir, name), 'utf8');
+  assert.deepEqual(fs.readdirSync(dir).filter(file => file.endsWith('.test.mjs') && killsSharedServer(read(file))), []);
+  // 대조: 변수 이름만 다른 전용 소켓은 두고, 위험한 두 꼴은 잡는다. 실제 시험 파일의 글자에 기대지 않는 예시다.
+  // 이 파일도 검사 대상이라 위험한 글을 한 줄로 이어 적지 않는다.
+  const kill = "'kill-server'", inherited = 'currentSocket()';
+  const floor = (declared, env) => `import {tmux} from '../src/floor-tmux.mjs';
+const ${declared}; withEnv({${env}}, () => tmux([${kill}]));`;
+  assert.equal(killsSharedServer(floor("privateName = 'x1'", 'KADAN_SOCKET: privateName')), false, '전용 소켓의 다른 변수 이름');
+  assert.equal(killsSharedServer(floor("privateName = 'x1'", '')), true, '공용 소켓 그대로');
+  assert.equal(killsSharedServer(floor(`shared = ${inherited}`, 'KADAN_SOCKET: shared')), true, '물려받은 소켓을 담은 변수');
+  assert.equal(killsSharedServer(`const socket = ${inherited}; run('tmux', ['-L', socket, ${kill}]);`), true, '-L로 직접');
+});

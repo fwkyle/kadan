@@ -95,3 +95,35 @@ console.log(JSON.stringify({ ok: true, result: { terminal: { id: "t-new", pid: 1
   assert.deepEqual([window?.cwd, String(window?.panePid), window?.rottieTerminalId],
     [work, String(starts[0].panePid), "t-new"]);
 });
+
+// 창 설정이 none(기본값)이면 창을 열지 않는다. 열렸다고 하지 않고 직접 붙는 명령을 알려 준다(KDN-TODO-351).
+test("창 설정이 none이면 attach는 창 열림이라 하지 않고 직접 붙는 명령을 알려 준다", {
+  skip: process.platform !== "darwin" || spawnSync("tmux", ["-V"]).status !== 0,
+}, (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMUX_TMPDIR || "/tmp", "kan-")));
+  const socket = `kan${process.pid}`, role = "attach-none", session = `kadan-${role}`;
+  const env = { ...process.env, KADAN_SOCKET: socket, TMUX_TMPDIR: root, KADAN_FLOOR: "tmux",
+    KADAN_WINDOW: "none", KADAN_ROTTIE_AUTO_ATTACH: "off", KADAN_NOTIFY: "off", KADAN_ROLE: "" };
+  delete env.TMUX; delete env.TMUX_PANE;
+  t.after(() => {
+    console.error(`격리 소켓 kill-server: -L ${socket} (TMUX_TMPDIR=${root})`);
+    spawnSync("tmux", ["-L", socket, "kill-server"], { env }); // 이 시험이 만든 격리 소켓만 끈다
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
+  const kadan = (args, childEnv = env) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: "utf8", timeout: 60000, env: childEnv });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return result.stdout;
+  };
+  kadan(["start", role, "--cmd", "sleep 120", "--no-prompt", "--hidden"]);
+  const unset = { ...env };
+  delete unset.KADAN_WINDOW; // 환경변수가 없으면 기계 설정, 그것도 없으면 기본값 none이다
+  for (const [name, childEnv] of [["환경변수 none", env], ["설정 없음(기본값)", unset], ["기계 설정 none", unset]]) {
+    if (name === "기계 설정 none") kadan(["window", "set", "none"], childEnv);
+    const out = kadan(["attach", role], childEnv);
+    assert.doesNotMatch(out, /창 열림/, name);
+    assert.match(out, /창 설정이 none/, name);
+    assert.ok(out.includes(`tmux -L ${socket} attach -t ${session}`), `${name}: ${out}`);
+  }
+});
